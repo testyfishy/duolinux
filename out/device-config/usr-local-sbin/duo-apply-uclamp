@@ -10,7 +10,7 @@ for _ in $(seq 1 25); do
 done
 
 for p in "$root" "$u" "$u1" "$srv"; do
-  [ -w "$p/cgroup.subtree_control" ] && echo "+cpu" > "$p/cgroup.subtree_control" 2>/dev/null || true
+  [ -w "$p/cgroup.subtree_control" ] && echo "+cpu +cpuset" > "$p/cgroup.subtree_control" 2>/dev/null || true
 done
 
 for d in "$u" "$u1" "$srv" "$srv/session.slice" "$srv/app.slice"; do

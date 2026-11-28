@@ -42,9 +42,6 @@ tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"wi
 [Tiling][fc62fab3-6527-58b5-bbed-da06ca486391]
 tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"width":0.25}]}
 
-[Wayland]
-InputMethod=/usr/bin/maliit-keyboard
-
 [Windows]
 ActiveMouseScreen=true
 AutoRaise=false

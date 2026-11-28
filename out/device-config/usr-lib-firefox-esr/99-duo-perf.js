@@ -10,3 +10,5 @@ pref("browser.cache.disk.enable", false);
 pref("browser.cache.memory.enable", true);
 pref("browser.cache.memory.capacity", 262144);
 pref("media.ffmpeg.vaapi.enabled", false);
+pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
+pref("browser.urlbar.suggest.quicksuggest.nonsponsored", false);

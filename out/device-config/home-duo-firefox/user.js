@@ -1,0 +1,16 @@
+user_pref("network.trr.mode", 5);
+user_pref("media.av1.enabled", false);
+user_pref("gfx.webrender.all", true);
+user_pref("widget.dmabuf.force-enabled", true);
+user_pref("browser.sessionstore.interval", 60000);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("accessibility.force_disabled", 1);
+user_pref("nglayout.initialpaint.delay", 0);
+user_pref("nglayout.initialpaint.delay_in_oopif", 0);
+user_pref("gfx.webrender.precache-shaders", true);
+user_pref("browser.cache.disk.enable", false);
+user_pref("browser.cache.memory.enable", true);
+user_pref("browser.cache.memory.capacity", 262144);
+user_pref("media.ffmpeg.vaapi.enabled", false);
+user_pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
+user_pref("browser.urlbar.suggest.quicksuggest.nonsponsored", false);

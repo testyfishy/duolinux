@@ -38,7 +38,12 @@
   - Disabled `duo-padhotkeys.service`; masked `drkonqi-coredump-launcher.socket`, `drkonqi-coredump-pickup.service`, `plasma-ksplash.service`, and `kde-baloo.service`.
   - Added low-priority post-boot sequential pre-warm (`Nice=19`, `IOSchedulingClass=idle`) for `libxul.so`, `omni.ja`, and `libQt6*.so`.
 - **GPU & eMMC (`out/device-config/etc-udev/60-duo-perf.rules`):** Set `5900000.gpu` `polling_interval = 10` ms and `mmcblk1` `scheduler = none` with `read_ahead_kb = 256`.
-- **Plasma & Firefox ([`environment.d-10-duo.conf`](../../out/device-config/etc-xdg/environment.d-10-duo.conf), [`kwinrc`](../../out/device-config/etc-xdg/kwinrc), [`99-duo-perf.js`](../../out/device-config/etc-firefox-esr/99-duo-perf.js)):** Disabled `ksplash`, `DiscoverNotifier`, and AT-SPI bridges (`NO_AT_BRIDGE=1`, `QT_ACCESSIBILITY=0`); enabled `LatencyPolicy=Low` in `kwinrc`; configured Firefox WebRender, DMA-BUF, `accessibility.force_disabled = 1`, zero initial paint delay, and `256 MiB` memory cache (`browser.cache.disk.enable = false`).
+- **Plasma & KWin popup latency ([`environment.d-10-duo.conf`](../../out/device-config/etc-xdg/environment.d-10-duo.conf), [`kwinrc`](../../out/device-config/etc-xdg/kwinrc), [`plasma-kwin_wayland`](../../out/device-config/etc-systemd-user/plasma-kwin_wayland.service.d/10-duo-a73.conf), [`plasma-plasmashell`](../../out/device-config/etc-systemd-user/plasma-plasmashell.service.d/10-duo-a73.conf)):**
+  - Enabled `Delegate=cpu cpuset io memory pids` on `user@1000.service` and pinned `plasma-kwin_wayland.service` & `plasma-plasmashell.service` to `AllowedCPUs=4-7` (`A73` big cores).
+  - Removed bogus `InputMethod=/usr/bin/maliit-keyboard` from `kwinrc` (which caused `KConfigIni` to parse the ELF binary, logging 1,466+ errors at session start).
+  - Set `QSG_RENDER_LOOP=basic` (eliminating `eglSwapBuffers failed with 0x300d` Wayland surface stalls on popups) and `PLASMA_PRELOAD_POLICY=aggressive` (`Applet preload policy set to 2`, preloading Kickoff/panel popups at login).
+  - Disabled `ksplash`, `DiscoverNotifier`, and AT-SPI bridges (`NO_AT_BRIDGE=1`, `QT_ACCESSIBILITY=0`); set `LatencyPolicy=Low` in `kwinrc`.
+- **Firefox ESR ([`99-duo-perf.js`](../../out/device-config/usr-lib-firefox-esr/99-duo-perf.js), [`user.js`](../../out/device-config/home-duo-firefox/user.js)):** Moved system defaults to `/usr/lib/firefox-esr/browser/defaults/preferences/99-duo-perf.js` (where Debian Firefox ESR loads them, replacing ignored `/etc/firefox-esr/99-duo-perf.js`) and mirrored into `efylxz33.default-esr/user.js` (WebRender, DMA-BUF, `accessibility.force_disabled = 1`, zero initial paint delay, `256 MiB` memory cache with `browser.cache.disk.enable = false`, quicksuggest disabled).
 
 ---
 
@@ -53,9 +58,12 @@
 
 ### Application Startup Latency (Wayland Session, `duo` User, Unpinned)
 
-| Workload | Baseline (`7.2.11-nf #4`, `EAS=1`) | After `0087` + Scheduler, A53 Isolation & Boost (`#5`) | Improvement |
-|---|---:|---:|---:|
-| **Firefox ESR** (`--headless --screenshot about:blank`, warm profile) | `4,925 ms` | **`2,863–3,222 ms`** | **`-35%` to `-42%` (`~2.06 s` faster)** |
+| Workload | Baseline | Current Measured Result | Notes / Gain |
+|---|---:|---:|---|
+| **Firefox ESR — real Wayland GUI (`efylxz33.default-esr`, 4 extensions)** | — | **`4,849 ms`** to first `wl_surface.commit` | Cold GUI (`122 MiB` storage + 4 extensions) |
+| **Firefox ESR — real Wayland GUI (`--safe-mode`, no extensions)** | — | **`2,974 ms`** to first `wl_surface.commit` | **`-1.88 s`** vs 4-extension cold start |
+| **Firefox ESR — resident `--new-window` (Wayland GUI)** | — | **`681 ms`** | Opening a new window while resident in RAM |
+| **Firefox ESR** (`--headless --screenshot about:blank`, warm profile) | `4,925 ms` | **`2,863–3,222 ms`** (`2,610 ms` real profile w/ `user.js`) | **`-35%` to `-42%`** (headless init) |
 | **`konsole --nofork -e /bin/true`** (`3` runs) | `2,016–2,487 ms` | **`1,168–1,476 ms`** (`1,182 ms` w/ boost) | **`-42%` to `-53%`** |
 | **`footclient /bin/true`** | `280 ms` | **`130–177 ms`** | **`1.6×–2.2×` faster** |
 | **`kdialog --version`** | `537 ms` | **`260–287 ms`** | **`1.9×–2.1×` faster** |
@@ -65,7 +73,8 @@
 
 ## 4. Qualitative & Regression Checks
 
-- **Post-reboot systemd health:** `0` failed system units, `0` failed `duo` user units, `duo-padhotkeys.service` `inactive`, zero `drkonqi` timeout/retry failures.
-- **Persistent sysfs / cgroup state after reboot:** `5900000.gpu/polling_interval = 10`, `mmcblk1/queue/scheduler = [none]`, `read_ahead_kb = 256`, `/sys/kernel/debug/sched/base_slice_ns = 1500000`, `session.slice` & `app.slice` `cpu.uclamp.min = 60.00` (`CPUWeight = 200`), background daemons (`syncthing`, `tailscaled`, `inputplumber`, `systemd-udevd`, `NetworkManager`) isolated to `Cpus_allowed_list=0-3` (`PSR=2..3`), while `kwin_wayland` (`PSR=7`) and `plasmashell` (`PSR=6`) run on A73 big cores.
+- **Post-reboot systemd health:** `0` failed system units, `0` failed `duo` user units, `duo-padhotkeys.service` `inactive`, `0` `maliit-keyboard` `KConfigIni` parse errors, `0` `drkonqi` timeout/retry failures.
+- **Persistent sysfs / cgroup state after reboot:** `5900000.gpu/polling_interval = 10`, `mmcblk1/queue/scheduler = [none]`, `read_ahead_kb = 256`, `/sys/kernel/debug/sched/base_slice_ns = 1500000`, `session.slice` & `app.slice` `cpu.uclamp.min = 60.00` (`CPUWeight = 200`), background daemons (`syncthing`, `tailscaled`, `inputplumber`, `systemd-udevd`, `NetworkManager`) isolated to `Cpus_allowed_list=0-3` (`PSR=2..3`), while `kwin_wayland` (`PSR=4`) and `plasmashell` (`PSR=5`) run exclusively on `Cpus_allowed_list=4-7` with `PLASMA_PRELOAD_POLICY=aggressive` (`Applet preload policy set to 2`) and `QSG_RENDER_LOOP=basic`.
+- **Kickoff popup test:** Toggling Kickoff via `qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.activateLauncherMenu` logged **zero** `eglSwapBuffers failed with 0x300d` errors.
 - **Live PowerHAL input boost (`duo-input-boost`):** Verified all 7 input devices (`Himax`, `ft5x06`, `InputPlumber Mouse/Keyboard`, `X-Box 360 pad`, `Retroid Gamepad`, `duo-on-screen keyboard`) attached via `epoll`+`inotify`; non-zero input event raised floors from `('300000', '300000', '320000000')` to `('2016000', '1305600', '600000000')` and cleanly restored them after expiry (`0.0%` idle CPU, settled idle thermals `51–53 °C`).
 - **Subsystem parity:** Venus `h264_v4l2m2m` `720p30` `2 s` decode completed cleanly (`0.448 s` `rtime`, `4.5×`), returning `memcpy` to `4,485 MB/s` afterward; DPU hardware cursor (`plane-2`), PipeWire speaker EQ + DMIC, and `5745 MHz` VHT 80 MHz Wi-Fi (`433.3 Mbit/s` RX) remained healthy with zero new kernel errors.
