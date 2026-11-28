@@ -2,7 +2,7 @@
 
 Every resolved goal on **Retroid Pocket Duo Lite** (`SM6125`, Debian 13, kernel `7.2.11-nf`) was ratified with live hardware measurements, paired A/B tests, and qualitative fidelity/listening/dmesg checks.
 
-## Summary Ledger (Goals 1–8)
+## Summary Ledger (Goals 1–11)
 
 | Goal | Area | Headline Quantitative Result | Qualitative Verification | Full Report & Primary Citations |
 |---|---|---|---|---|
@@ -17,3 +17,4 @@ Every resolved goal on **Retroid Pocket Duo Lite** (`SM6125`, Debian 13, kernel 
 | **Goal 8b** | **`7.3.5-nf` Audio Diff** | Audit-only (`0` runtime diffs on `q6adm`/`q6afe-clocks`/`apr`/`smd-rpm`) | Narrowed `MultiMedia1` stall to `q6asm_dai_pointer()`, `sm8250_snd_shutdown()`, `lpass-*-macro` `pm_clk`, and `aw88166.c` | [STATE.md](../STATE.md#next-steps--future-goals) |
 | **Goal 9** | **Responsiveness, Scheduler & PowerHAL Boost (`0087`)** | DRAM `memcpy` **`4,612` vs `420 MB/s`** (**`10.6×`**); Firefox **`2,863` vs `4,925 ms`** (**`-42%`**); `konsole` **`1,168` vs `2,016–2,487 ms`** (**`-53%`**) | Fixed `19.2 MHz` BIMC collapse (`0087`), `sched_energy_aware=0`, full cgroupv2 `uclamp=60` chain, A53 `0-3` daemon isolation, `1.5 ms` EEVDF slice, `duo-input-boost`, & `duo-preload`; `0` failed units | [SYSTEM-RESPONSIVENESS.md](SYSTEM-RESPONSIVENESS.md) ([`0087`](../../kernel/patches/7.2.11/0087-interconnect-qcom-sm6125-add-active-bus-clock-floor.patch)) |
 | **Goal 10** | **Hardware & Plasma 6 Polish (`0091` + System)** | `qcom_hwrng` **`4.9 MB/s`** (was `none`); `krunner` **`42.4` vs `1,798.9 ms`** (**`42.4×`**); `konsole` **`1,178.7` vs `1,471.0 ms`** | Fixed `duo-preload` boot cycle, added `rtkit` (`RR 99`), `power-profiles-daemon`, `libnotify-bin`, `va_macro` DMIC rate (`0` errors, DMIC2 verified), & verified `aw86927` `EV_FF`; `0` failed units | [HARDWARE-AND-PLASMA-POLISH.md](HARDWARE-AND-PLASMA-POLISH.md) ([`0091`](../../kernel/patches/7.2.11/0091-arm64-dts-qcom-sm6125-duo-lite-set-VA-DMIC-rate-and-.patch)) |
+| **Goal 11** | **C++20 Stack Rewrite & System Efficiency** | Daemons `VmRSS` **`14.2` vs `59.6 MiB`** (`-76.2%`); **DuoLite Control** Qt6 startup **`162–170 ms`** (was `868 ms` CLI probes); `pipewire-pulse` **`91.5` vs `264.5 wakeups/s`** | Converted 8 Python tools + GUI to C++20/Qt6/`sd-bus`, tuned `duo-input-boost` (`450 ms`), GPU polling (`50 ms`), PipeWire quantum (`1024`), masked unused tray/a11y daemons (`~143.5 MiB`), removed `14 MB` legacy Sway clutter; **`ZERO_PYTHON_PROCESSES`**, `0` failed units *(helper/battery deltas noted as estimates)* | [CPP-DAEMONS-AND-EFFICIENCY.md](CPP-DAEMONS-AND-EFFICIENCY.md) ([`tools/duo-daemons`](../../tools/duo-daemons/CMakeLists.txt), [`tools/duolite-control`](../../tools/duolite-control/main.cpp)) |
