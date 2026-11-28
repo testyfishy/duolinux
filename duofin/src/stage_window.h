@@ -1,0 +1,87 @@
+#pragma once
+
+#include "models.h"
+
+#include <QPixmap>
+#include <QString>
+#include <QWidget>
+
+class QLabel;
+class QProgressBar;
+class QStackedWidget;
+
+namespace duofin {
+
+class JellyfinClient;
+class MpvWidget;
+
+class ShowcaseWidget : public QWidget {
+    Q_OBJECT
+public:
+    explicit ShowcaseWidget(QWidget *parent = nullptr);
+
+    void setBackdrop(const QPixmap &backdrop);
+    void clearBackdrop();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QPixmap m_backdrop;
+};
+
+class StageWindow : public QWidget {
+    Q_OBJECT
+public:
+    explicit StageWindow(JellyfinClient *client, QWidget *parent = nullptr);
+    ~StageWindow() override;
+
+    MpvWidget *mpvWidget() const { return m_mpv; }
+
+    void showWelcome(const QString &statusText = {});
+    void showShowcaseItem(const MediaItem &item);
+    void startPlayback(const PlaybackSession &session,
+                       const QString &hwdecMode,
+                       int volume,
+                       double subScale);
+    void stopPlayback();
+
+Q_SIGNALS:
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
+private Q_SLOTS:
+    void onImageReady(const QString &cacheKey, const QPixmap &pixmap);
+
+private:
+    JellyfinClient *m_client = nullptr;
+    QStackedWidget *m_stack = nullptr;
+
+    QWidget *m_welcomePage = nullptr;
+    QLabel *m_welcomeStatus = nullptr;
+
+    ShowcaseWidget *m_showcasePage = nullptr;
+    QLabel *m_posterLabel = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QLabel *m_subtitleLabel = nullptr;
+    QLabel *m_metaLabel = nullptr;
+    QLabel *m_genresLabel = nullptr;
+    QLabel *m_overviewLabel = nullptr;
+    QProgressBar *m_resumeBar = nullptr;
+    QLabel *m_resumeText = nullptr;
+
+    MpvWidget *m_mpv = nullptr;
+
+    MediaItem m_currentItem;
+    QString m_expectedPosterKey;
+    QString m_expectedBackdropKey;
+    bool m_inhibited = false;
+    unsigned int m_inhibitCookie = 0;
+
+    void setScreenInhibited(bool inhibit);
+    static QPixmap roundedPoster(const QPixmap &src, const QSize &targetSize, int radius);
+};
+
+} // namespace duofin

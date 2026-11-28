@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DuoFin
+Comment=Dual-screen native Jellyfin client for Retroid Pocket Duo Lite
+Exec=/usr/local/bin/duofin
+Icon=video-television
+Terminal=false
+Categories=AudioVideo;Video;Player;Network;
+StartupNotify=true

@@ -1,0 +1,254 @@
+#pragma once
+
+#include "models.h"
+#include "screen_router.h"
+
+#include <QHash>
+#include <QWidget>
+
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QListWidgetItem;
+class QProgressBar;
+class QPushButton;
+class QSlider;
+class QStackedWidget;
+class QTimer;
+
+namespace duofin {
+
+class JellyfinClient;
+class MpvWidget;
+class StageWindow;
+
+struct BrowseLevel {
+    QString title;
+    QString parentId;
+    QString includeTypes;
+};
+
+class CinemaDimOverlay : public QWidget {
+    Q_OBJECT
+public:
+    explicit CinemaDimOverlay(QWidget *parent = nullptr);
+
+    void updateStatus(double posSec, double durSec);
+
+Q_SIGNALS:
+    void wakeRequested();
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+
+private:
+    QLabel *m_clockLabel = nullptr;
+    QLabel *m_progressText = nullptr;
+    QProgressBar *m_progressBar = nullptr;
+};
+
+class DeckWindow : public QWidget {
+    Q_OBJECT
+public:
+    explicit DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *parent = nullptr);
+
+    void autoConnectSavedSession();
+    void startLocalTestPlayback(const QString &pathOrUrl);
+
+public Q_SLOTS:
+    void onScreensChanged(const duofin::ScreenAssignment &assignment);
+    void shutdownPlayback();
+
+Q_SIGNALS:
+    void windowClosing();
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+
+private Q_SLOTS:
+    void onProbeServer();
+    void onServerProbed(bool ok, const duofin::ServerInfo &info, const QString &normalizedUrl, const QString &error);
+    void onStartQuickConnect();
+    void onQuickConnectStarted(bool ok, const duofin::QuickConnectState &state, const QString &error);
+    void onQuickConnectPollTick();
+    void onQuickConnectPolled(bool ok, const duofin::QuickConnectState &state, const QString &error);
+    void onPasswordLogin();
+    void onAuthenticated(bool ok,
+                         const QString &userId,
+                         const QString &userName,
+                         const QString &token,
+                         const QString &error);
+
+    void onViewsLoaded(bool ok, const QVector<duofin::LibraryView> &views, const QString &error);
+    void onResumeLoaded(bool ok, const QVector<duofin::MediaItem> &items, const QString &error);
+    void onNextUpLoaded(bool ok, const QVector<duofin::MediaItem> &items, const QString &error);
+    void onLatestLoaded(bool ok, const QVector<duofin::MediaItem> &items, const QString &error);
+    void onItemsLoaded(const QString &contextKey,
+                       bool ok,
+                       const QVector<duofin::MediaItem> &items,
+                       int totalCount,
+                       const QString &error);
+    void onItemDetailsLoaded(const QString &contextKey,
+                             bool ok,
+                             const duofin::MediaItem &item,
+                             const QString &error);
+    void onPlaybackReady(bool ok, const duofin::PlaybackSession &session, const QString &error);
+    void onImageReady(const QString &cacheKey, const QPixmap &pixmap);
+
+    void onMpvPositionChanged(double seconds);
+    void onMpvDurationChanged(double seconds);
+    void onMpvPauseChanged(bool paused);
+    void onMpvBufferingChanged(bool buffering, int percent);
+    void onMpvVolumeChanged(int volume);
+    void onMpvSpeedChanged(double speed);
+    void onMpvTracksChanged(const QVector<duofin::StreamTrack> &audio,
+                            const QVector<duofin::StreamTrack> &subs,
+                            int activeAid,
+                            int activeSid);
+    void onMpvChaptersChanged(const QVector<duofin::ChapterInfo> &chapters);
+    void onMpvMediaStatsChanged(const QString &codec, const QString &hwdec, int w, int h);
+    void onMpvDelaysChanged(double subDelay, double audioDelay, double subScale);
+    void onMpvPlaybackEnded();
+    void onMpvPlaybackError(const QString &message);
+
+private:
+    JellyfinClient *m_client = nullptr;
+    StageWindow *m_stage = nullptr;
+    AppConfig m_cfg;
+
+    QStackedWidget *m_rootStack = nullptr;
+    CinemaDimOverlay *m_dimOverlay = nullptr;
+
+    // Page 0: Login / Connect
+    QLineEdit *m_serverEdit = nullptr;
+    QLabel *m_serverStatusLabel = nullptr;
+    QLabel *m_qcCodeLabel = nullptr;
+    QLabel *m_qcStatusLabel = nullptr;
+    QPushButton *m_qcBtn = nullptr;
+    QLineEdit *m_userEdit = nullptr;
+    QLineEdit *m_passEdit = nullptr;
+    QLabel *m_loginErrorLabel = nullptr;
+    QTimer *m_qcPollTimer = nullptr;
+    QString m_qcSecret;
+    QString m_validatedServerUrl;
+
+    // Page 1: Browse Deck
+    QStackedWidget *m_browseStack = nullptr;
+    QPushButton *m_navHomeBtn = nullptr;
+    QPushButton *m_navLibBtn = nullptr;
+    QPushButton *m_navSearchBtn = nullptr;
+    QPushButton *m_navSettingsBtn = nullptr;
+    QLabel *m_userPillLabel = nullptr;
+
+    // Home section selector + list
+    QPushButton *m_homeResumeBtn = nullptr;
+    QPushButton *m_homeNextBtn = nullptr;
+    QPushButton *m_homeLatestBtn = nullptr;
+    QListWidget *m_homeList = nullptr;
+    int m_homeSection = 0; // 0=Resume, 1=NextUp, 2=Latest
+    QVector<MediaItem> m_resumeItems;
+    QVector<MediaItem> m_nextUpItems;
+    QVector<MediaItem> m_latestItems;
+
+    // Libraries
+    QWidget *m_libBarWidget = nullptr;
+    QPushButton *m_libBackBtn = nullptr;
+    QLabel *m_libBreadcrumbLabel = nullptr;
+    QListWidget *m_libList = nullptr;
+    QVector<LibraryView> m_views;
+    QVector<BrowseLevel> m_browsePath;
+    QVector<MediaItem> m_libItems;
+
+    // Search
+    QLineEdit *m_searchEdit = nullptr;
+    QListWidget *m_searchList = nullptr;
+    QVector<MediaItem> m_searchItems;
+
+    // Action bar shared across Home/Lib/Search
+    QWidget *m_actionBar = nullptr;
+    QLabel *m_selectedSummaryLabel = nullptr;
+    QPushButton *m_openItemBtn = nullptr;
+    QPushButton *m_playItemBtn = nullptr;
+    MediaItem m_selectedItem;
+    bool m_hasSelectedItem = false;
+
+    // Settings
+    QComboBox *m_settingsHwdecCombo = nullptr;
+    QComboBox *m_settingsBitrateCombo = nullptr;
+    QComboBox *m_settingsSubScaleCombo = nullptr;
+    QSlider *m_settingsVolSlider = nullptr;
+    QLabel *m_settingsVolLabel = nullptr;
+    QLabel *m_settingsScreenLabel = nullptr;
+    QLineEdit *m_settingsTestFileEdit = nullptr;
+    QLabel *m_settingsAccountLabel = nullptr;
+
+    // Page 2: Playback Deck
+    QLabel *m_playTitleLabel = nullptr;
+    QLabel *m_playStatsLabel = nullptr;
+    QLabel *m_playDeviceStatusLabel = nullptr;
+    QLabel *m_elapsedLabel = nullptr;
+    QLabel *m_durationLabel = nullptr;
+    QSlider *m_seekSlider = nullptr;
+    QPushButton *m_playPauseBtn = nullptr;
+    QPushButton *m_prevEpBtn = nullptr;
+    QPushButton *m_nextEpBtn = nullptr;
+
+    QComboBox *m_audioCombo = nullptr;
+    QComboBox *m_subCombo = nullptr;
+    QLabel *m_subDelayLabel = nullptr;
+    QLabel *m_audioDelayLabel = nullptr;
+    QLabel *m_subScaleLabel = nullptr;
+    QSlider *m_volSlider = nullptr;
+    QLabel *m_volValueLabel = nullptr;
+    QPushButton *m_muteBtn = nullptr;
+    QComboBox *m_liveHwdecCombo = nullptr;
+    QComboBox *m_liveQualityCombo = nullptr;
+    QListWidget *m_chaptersList = nullptr;
+    QListWidget *m_queueList = nullptr;
+
+    PlaybackSession m_activeSession;
+    QVector<MediaItem> m_episodeQueue;
+    bool m_hasActiveSession = false;
+    bool m_syncingControls = false;
+    bool m_muted = false;
+    int m_preMuteVol = 100;
+    double m_curSubDelay = 0.0;
+    double m_curAudioDelay = 0.0;
+    double m_curSubScale = 1.0;
+
+    QTimer *m_progressReportTimer = nullptr;
+    QTimer *m_deviceStatusTimer = nullptr;
+
+    // Poster cache tracking for list widgets: imageCacheKey -> (list, row)
+    struct ThumbTarget {
+        QListWidget *list = nullptr;
+        int row = -1;
+    };
+    QHash<QString, QVector<ThumbTarget>> m_thumbTargets;
+
+    void buildUi();
+    QWidget *createLoginPage();
+    QWidget *createBrowsePage();
+    QWidget *createPlaybackPage();
+
+    void applyTheme();
+    void updateActionBar(const MediaItem &item);
+    void populateItemList(QListWidget *list, const QVector<MediaItem> &items);
+    void switchHomeSection(int idx);
+    void switchBrowseTab(int idx);
+    void openBrowseItem(const MediaItem &item);
+    void playBrowseItem(const MediaItem &item, int overrideBitrateMbps = -1, double overridePosSec = -1.0);
+    void playEpisodeOffset(int delta);
+    void updateEpisodeQueueButtons();
+    void updateDeviceTelemetry();
+    void stopQuickConnect();
+    void saveConfig();
+    QString buildStatsText(const QString &codec, const QString &hwdec, int w, int h) const;
+};
+
+} // namespace duofin

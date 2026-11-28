@@ -1,0 +1,24 @@
+FROM debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN dpkg --add-architecture arm64 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        build-essential \
+        cmake \
+        ninja-build \
+        pkg-config \
+        file \
+        g++-aarch64-linux-gnu \
+        binutils-aarch64-linux-gnu \
+        qt6-base-dev-tools \
+        qt6-base-dev:arm64 \
+        libqt6opengl6-dev:arm64 \
+        libgl-dev:arm64 \
+        libgles-dev:arm64 \
+        libmpv-dev:arm64 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src

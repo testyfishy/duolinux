@@ -1,0 +1,154 @@
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace duofin {
+
+struct AppConfig {
+    QString serverUrl;
+    QString accessToken;
+    QString userId;
+    QString userName;
+    QString deviceId;
+    QString hwdecMode = QStringLiteral("no");
+    int maxBitrateMbps = 0; // 0 = Direct Play / Original
+    double subtitleScale = 1.0;
+    int defaultVolume = 100;
+
+    bool hasSession() const {
+        return !serverUrl.trimmed().isEmpty() && !accessToken.trimmed().isEmpty() &&
+               !userId.trimmed().isEmpty();
+    }
+};
+
+struct ServerInfo {
+    QString serverName;
+    QString version;
+    QString id;
+};
+
+struct QuickConnectState {
+    QString code;
+    QString secret;
+    bool authenticated = false;
+};
+
+struct LibraryView {
+    QString id;
+    QString name;
+    QString collectionType;
+};
+
+struct StreamTrack {
+    int id = -1;
+    int index = -1;
+    QString type; // Audio | Subtitle
+    QString title;
+    QString language;
+    QString codec;
+    bool isDefault = false;
+    bool isSelected = false;
+    bool isExternal = false;
+    QString deliveryUrl;
+};
+
+struct ChapterInfo {
+    QString name;
+    double startSeconds = 0.0;
+};
+
+struct MediaItem {
+    QString id;
+    QString name;
+    QString type; // Movie, Series, Season, Episode, BoxSet, Folder, etc.
+    QString seriesId;
+    QString seriesName;
+    QString seasonId;
+    int seasonNumber = 0;
+    int episodeNumber = 0;
+    int productionYear = 0;
+    int childCount = 0;
+    qint64 runtimeTicks = 0;
+    qint64 playbackPositionTicks = 0;
+    bool played = false;
+    bool isFolder = false;
+    QString officialRating;
+    double communityRating = 0.0;
+    QString overview;
+    QStringList genres;
+    QString mediaSummary;
+    QString primaryImageTag;
+    QString backdropImageTag;
+    QString seriesPrimaryImageTag;
+
+    double runtimeSeconds() const {
+        return static_cast<double>(runtimeTicks) / 10000000.0;
+    }
+
+    double resumeSeconds() const {
+        return static_cast<double>(playbackPositionTicks) / 10000000.0;
+    }
+
+    bool canBrowseChildren() const {
+        return isFolder || type == QLatin1String("Series") || type == QLatin1String("Season") ||
+               type == QLatin1String("BoxSet") || type == QLatin1String("CollectionFolder") ||
+               type == QLatin1String("Folder");
+    }
+
+    QString displayTitle() const {
+        if (type == QLatin1String("Episode") && episodeNumber > 0) {
+            const QString se = QStringLiteral("S%1E%2")
+                                   .arg(seasonNumber, 2, 10, QLatin1Char('0'))
+                                   .arg(episodeNumber, 2, 10, QLatin1Char('0'));
+            return seriesName.isEmpty() ? QStringLiteral("%1 · %2").arg(se, name)
+                                        : QStringLiteral("%1 — %2 · %3").arg(seriesName, se, name);
+        }
+        if (productionYear > 0 && type == QLatin1String("Movie"))
+            return QStringLiteral("%1 (%2)").arg(name).arg(productionYear);
+        return name;
+    }
+
+    QString posterTargetId() const {
+        if (!primaryImageTag.isEmpty())
+            return id;
+        if (!seriesId.isEmpty() && !seriesPrimaryImageTag.isEmpty())
+            return seriesId;
+        return id;
+    }
+};
+
+struct PlaybackSession {
+    MediaItem item;
+    QString streamUrl;
+    QString playSessionId;
+    QString mediaSourceId;
+    bool isDirectPlay = true;
+    bool isLocalTest = false;
+    double startPositionSec = 0.0;
+    int maxBitrateMbps = 0;
+    QVector<StreamTrack> audioTracks;
+    QVector<StreamTrack> subtitleTracks;
+    QVector<ChapterInfo> chapters;
+};
+
+inline QString formatDuration(double seconds) {
+    if (seconds < 0.0)
+        seconds = 0.0;
+    const qint64 total = static_cast<qint64>(seconds + 0.5);
+    const qint64 h = total / 3600;
+    const qint64 m = (total % 3600) / 60;
+    const qint64 s = total % 60;
+    if (h > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(h)
+            .arg(m, 2, 10, QLatin1Char('0'))
+            .arg(s, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2")
+        .arg(m, 2, 10, QLatin1Char('0'))
+        .arg(s, 2, 10, QLatin1Char('0'));
+}
+
+} // namespace duofin

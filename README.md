@@ -35,10 +35,21 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 
 ---
 
+## DuoFin (Dual-Screen Jellyfin Client)
+
+[`duofin/`](duofin/) is a self-contained **C++20 / Qt 6 + `libmpv2`** sub-project built specifically for the Duo Lite's dual-display layout and cross-compiled on an x86_64 laptop via a reproducible Debian 13 `arm64` Docker toolchain:
+
+- **Top Screen (`DSI-1` `1200×675` fullscreen) — *Stage*:** Ambient welcome, synchronized backdrop + poster + metadata showcase while browsing, and edge-to-edge `libmpv2` OpenGL playback with screen-blanking inhibition.
+- **Bottom Screen (`DP-1` `800×600` maximized below the bottom bar) — *Deck*:** Quick Connect (6-digit code) & password auth, library navigation, search, playback seek/transport controls, live audio/subtitle track & delay tuning, quality switching, chapters/episode queue, and a tap-to-wake **Cinema Dim** veil.
+- **Standalone extractable folder:** Copy [`duofin/`](duofin/) on its own and run `./scripts/cross-build.sh` + `./scripts/install-duo.sh` (`GPLv3`, `392 KiB` stripped `aarch64` ELF). See [`duofin/README.md`](duofin/README.md) for architecture, build steps, and CLI flags (`--test-video`, `--single-screen`).
+
+---
+
 ## Repository structure
 
 | Path | What it is |
 |---|---|
+| [`duofin/`](duofin/) | Standalone C++20/Qt6/`libmpv2` dual-screen Jellyfin client + Debian 13 `arm64` cross-builder ([`duofin/README.md`](duofin/README.md)) |
 | [`docs/README.md`](docs/README.md) | Documentation index, [`docs/STATE.md`](docs/STATE.md) full subsystem ledger, and [`docs/archive/`](docs/archive/) |
 | [`docs/benchmarks/`](docs/benchmarks/README.md) | Quantitative benchmarks & verification reports (`AUDIO-AND-DMIC`, `WIFI-5GHZ`, `DISPLAY-SYNC-AND-DPU`, `MESA-A610`, `INTERCONNECT-AND-VENUS`, `SYSTEM-RESPONSIVENESS`) |
 | [`kernel/patches/7.2.11/`](kernel/patches/7.2.11/) | Full patch `SERIES` for `7.2.11-nf` (`0001`–`0079` + `0080`–`0093`) |
@@ -60,7 +71,7 @@ Reach the Duo Lite over the USB gadget (`10.55.0.1`, PC `10.55.0.2`; [`out/remot
 
 ## Licence
 
-- **Project code** (`toolkit/`, `out/remote/`, `out/device-config/`, overlays, docs): **GPLv3** — see [`LICENSE`](LICENSE). Pre-2026-11-09 commits remain MIT.
+- **Project code** (`toolkit/`, `duofin/`, `out/remote/`, `out/device-config/`, overlays, docs): **GPLv3** — see [`LICENSE`](LICENSE). Pre-2026-11-09 commits remain MIT.
 - **`kernel/patches/`**: **GPL-2.0**, matching the patched Linux kernel files.
 - **`out/wvkbd-0.15/`**: Modified [wvkbd](https://git.sr.ht/~proycon/wvkbd), **GPLv3** (`os-compatibility.[ch]` MIT/X).
 - **`out/inputplumber-fork/`**: Patch set only, **GPLv3**. Upstream kernel, firmware, openABL, and InputPlumber keep their own licences and are not redistributed here.
