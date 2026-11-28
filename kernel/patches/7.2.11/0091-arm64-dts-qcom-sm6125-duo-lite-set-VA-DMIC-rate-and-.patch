@@ -1,0 +1,36 @@
+From 4cb37c7fb5bff9cd8ef514a372d4ddeef6e2b637 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Sat, 28 Nov 2026 12:38:37 -0700
+Subject: [PATCH] arm64: dts: qcom: sm6125-duo-lite: set VA DMIC rate and
+ enable TRNG
+
+---
+ arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+index 94d674eef..b446f5997 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
++++ b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+@@ -1012,6 +1012,7 @@ wcd937x_tx: codec@0,3 {
+ 	vamacro: codec@a4a0000 {
+ 		compatible = "qcom,sm6125-lpass-va-macro", "qcom,sm8250-lpass-va-macro";
+ 		reg = <0x0 0x0a4a0000 0x0 0x1000>;
++		qcom,dmic-sample-rate = <2400000>;
+ 
+ 		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+ 		clock-names = "mclk";
+@@ -2385,6 +2386,10 @@ rpm-master-stats {
+ 	};
+ };
+ 
++&rng {
++	compatible = "qcom,trng";
++};
++
+ &venus {
+ 	status = "okay";
+ };
+-- 
+2.53.0
+

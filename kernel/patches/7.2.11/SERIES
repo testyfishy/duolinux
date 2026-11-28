@@ -190,3 +190,5 @@
                DuoLinux Builder <builder@duolinux.local>
 0090  duolinux  arm64: dts: qcom: sm6125: wire MDSS and GPU interconnects
                DuoLinux Builder <builder@duolinux.local>
+0091  duolinux  arm64: dts: qcom: sm6125-duo-lite: set VA DMIC rate and enable TRNG
+               DuoLinux Builder <builder@duolinux.local>

@@ -96,4 +96,8 @@ Cross-compiled components (wvkbd, whisper.cpp) build on the PC:
 
 ## If you pick this up
 
+13. **Hardware & Plasma 6 polish (`0091` + Track A system fixes, verified live after reboot on `7.2.11-nf #7`)**:
+    - **Track A (`out/device-config` & packages):** Fixed the `duo-preload.service` `graphical.target` ordering cycle (`After=sddm.service` + `WantedBy=graphical.target`, exiting `0/SUCCESS`, `konsole` **`1,471.0 → 1,178.7 ms`**, `kdialog` **`314.5 → 276.4 ms`**); installed & enabled `rtkit` (`RR 99`), `power-profiles-daemon` (`balanced` / `power-saver`), and `libnotify-bin` (`org.freedesktop.Notifications` active via `plasmashell` `:1.25`); pre-warmed `plasma-krunner.service` pinned to `A73` (`AllowedCPUs=4-7`, `1,798.9 → 42.4 ms`, **`42.4×`** faster).
+    - **Track B ([`0091`](../kernel/patches/7.2.11/0091-arm64-dts-qcom-sm6125-duo-lite-set-VA-DMIC-rate-and-.patch)):** Verified via stock Android `vendor_boot_a` / `dtbo_a` RE: enabled `&rng { compatible = "qcom,trng"; }` (`qcom_hwrng` delivering **`4.9 MB/s`**) and added `qcom,dmic-sample-rate = <2400000>;` to `vamacro` (`0` missing-rate errors, DMIC2 capture verified); confirmed `aw86927-haptics` bound (`EV_FF` ready) and documented why `bwmon_ddr`, `sdhc` ICC, `tsens` `uplow`, SoundWire port counts, and SSC-only IMU stay unchanged ([HARDWARE-AND-PLASMA-POLISH.md](benchmarks/HARDWARE-AND-PLASMA-POLISH.md)).
+
 With both the DMIC clock (`0081`) and Venus AR50 / `videocc-qcs615` (`0084`/`0085`) now solved on `7.2.11-nf`, the highest-value open items are upstreaming the SM6125 kernel/Mesa/AW88166 patches and finishing the `7.3.5-nf` Q6DSP audio rebase (`02` above) plus investigating `pa stop check fail:0x0330` (`docs/HELP-WANTED.md`).

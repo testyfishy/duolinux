@@ -1,0 +1,44 @@
+# DuoLinux Hardware & Plasma 6 Polish (`0091` + System Fixes)
+
+Every track in this milestone paired **before** and **after** live measurements on **Retroid Pocket Duo Lite** (`SM6125`, Debian 13, `7.2.11-nf #7`) with stock Android eMMC (`vendor_boot_a` / `dtbo_a`) reverse-engineering checks. Only changes verified cleanly against extracted `.dts` hardware definitions and Linux `7.2.11` drivers were applied.
+
+## 1. Track A — Systemd, Audio Scheduling, Power Profiles & KDE Plasma 6
+
+| Component / Metric | Before (Live Baseline) | Change Applied | After (Post-Reboot Live) | Delta / Notes |
+|---|---|---|---|---|
+| `duo-preload.service` | Job deleted on boot (`graphical.target` ordering cycle from `After=graphical.target` + `WantedBy=multi-user.target`) | Fixed [duo-preload.service](../../out/device-config/etc-systemd/duo-preload.service) (`After=sddm.service`, `WantedBy=graphical.target`) | Active cleanly on boot (`status=0/SUCCESS`, `Mem peak: 286.9M`, `CPU: 567ms`, `0` ordering cycles) | `0` failed systemd units |
+| `rtkit-daemon` / PipeWire | Missing (`RTKit ServiceUnknown` warnings) | Installed `rtkit` (`0.13-5.1+b1`), enabled service | `rtkit-daemon` active with `RR 99` RT thread; `pipewire` / `wireplumber` / `pipewire-pulse` at `nice -11` | Eliminates RTKit warnings |
+| Power profiles | `power-profiles-daemon` missing / inactive | Installed `power-profiles-daemon` (`0.30-1.1`), enabled service | Active (`* balanced`, `power-saver` via `placeholder` driver) | Exposes Plasma power slider |
+| Notifications | `notify-send` missing; unverified bus owner | Installed `libnotify-bin` (`0.8.6-1`); verified `org.freedesktop.Notifications` host | Owned by `plasmashell` (`:1.25`), `notify-send` exits `0` | Working desktop notifications |
+| `krunner` D-Bus `Introspect` | **`1,798.9 ms`** (cold activation) | Added [10-duo-a73.conf](../../out/device-config/etc-systemd-user/plasma-krunner.service.d/10-duo-a73.conf) (`AllowedCPUs=4-7`, `CPUWeight=200`) + `plasma-workspace.target.wants` pre-warm | **`42.4 ms`** post-reboot median (`[42.4, 47.3, 39.2]`; `56.0 ms` immediate post-apply) | **`42.4×` faster** (`-97.6%`) |
+| `konsole --nofork -e /bin/true` | **`1,471.0 ms`** | Fixed `duo-preload.service` Qt6/Plasma page-cache warm | **`1,178.7 ms`** post-reboot median (`[1482.8, 1178.7, 1144.2]`; `1,166.7 ms` post-apply) | **`-19.9%`** |
+| `kdialog --version` | **`314.5 ms`** | Same (`duo-preload` + session settle) | **`276.4 ms`** post-reboot median (`[276.4, 258.9, 287.4]`; `278.7 ms` post-apply) | **`-12.1%`** |
+
+Note on `kded6` `baloosearchmodule`: `[Module-baloosearchmodule] autoload=false` was written to user `kded6rc` and unloaded live, though `krunner` / Plasma session activation still loads `baloosearchmodule` across reboots.
+
+## 2. Track B — Kernel Device-Tree Fixes (`0091`)
+
+Patch [`0091`](../../kernel/patches/7.2.11/0091-arm64-dts-qcom-sm6125-duo-lite-set-VA-DMIC-rate-and-.patch) applies two verified SM6125 Duo Lite DT updates backed by stock Android DT extraction:
+
+| Subsystem | Before (`7.2.11-nf #7`) | Android RE Evidence & Mainline Change (`0091`) | After (Post-Reboot Live) |
+|---|---|---|---|
+| **`hw_random` (`rng@1b53000`)** | `rng_available = none`, `rng_current = none`; `dmesg`: `qcom_rng 1b53000.rng: TRNG support not detected` | Android `qrng@1b53000` sets `qcom,msm-rng` + `qcom,no-qrng-config`. Mainline `qcom-rng.c` `qcom,trng` only reads `PRNG_STATUS`/`PRNG_DATA_OUT` without writing `PRNG_CONFIG`; overrode `&rng { compatible = "qcom,trng"; };` | `rng_available = qcom_hwrng none`, `rng_current = qcom_hwrng`; `dd if=/dev/hwrng of=/dev/null bs=4096 count=256`: **`1,048,576 B` in `0.2158 s` (`4.9 MB/s`)**; Python `65,536 B` read in `0.0134 s` (`4.904 MB/s`, `65,292` non-zero bytes) |
+| **`va_macro` (`a4a0000.codec`)** | `dmesg`: `va_macro a4a0000.codec: qcom,dmic-sample-rate dt entry missing` | Android TX macro uses `<0x249f00>` (`2400000 Hz`). `lpass-va-macro.c` (`VA_MACRO_MCLK_FREQ = 9600000`) selects valid `VA_MACRO_CLK_DIV_4`. Added `qcom,dmic-sample-rate = <2400000>;` | **`0`** `qcom,dmic-sample-rate` missing lines in `dmesg`; `pw-record` DMIC2 capture verified (`62,464` frames, `rms = 622.3`, `peak = 1655`) |
+| **`aw86927` Haptics (`0-005a`)** | Listed in Milestone 7 for verification | Absent from Android AP DTBO; mainline `duo-lite.dts` `haptics@5a` already configures `0x5a` (`tlmm 36` IRQ, `tlmm 41` reset) | Bound cleanly as `input5` / `/dev/input/event6` (`aw86927-haptics`) with non-zero `EV_FF` bitmask |
+
+## 3. Post-Reboot Regression Checks
+
+- **Systemd & Networking:** `0` failed units; `wlan0` online.
+- **Displays (`kscreen-doctor -o`):** `DSI-1` `1080x1920@60` (`1200x675`, `Scale: 1.6`) + `DP-1` `1280x960@60` (`0,675 800x600`, `Scale: 1.6`).
+- **Audio Sink (`wpctl status`):** Single active speaker sink (`Built-in Audio Speaker Playback`, `vol: 1.00`).
+- **Memory Bandwidth (`64 MiB` `ctypes.memmove`):** **`4,933.9 MB/s`** median (`[4933.9, 4932.6, 4970.3, 4971.3, 4906.1]`).
+
+## 4. Android eMMC Reverse-Engineering Findings (Intentionally Deferred)
+
+Inspecting stock `vendor_boot_a` (Trinket SoC DTB) and `dtbo_a` (board overlay containing `wl818s`, `hx83112a`, `aw883xx`, `hall@0`) explained why the remaining Milestone 7/8 items cannot be dropped straight into mainline without further upstream driver work or hardware characterization:
+
+1. **`bwmon_ddr@01b8e200` (`0x1b8e200`/`0x1b8e100`, `GIC_SPI 421`, `ddr-freq-table` `200..1804 MHz`):** Android uses `qcom,bwmon4` with separate `base`/`global_base` spaces wired to downstream `qcom,dcvs`/`memlat`, rather than SM6115's unified `qcom,sdm845-bwmon` at `0x1b8e300`. Keeping [`0087`](../../kernel/patches/7.2.11/0087-interconnect-qcom-sm6125-add-active-bus-clock-floor.patch)'s `1804.8 MHz` active BIMC floor preserves full `4.9 GB/s` DRAM throughput without risking mis-offset BWMON IRQs.
+2. **SDHC Interconnects (`sdhc_1`/`sdhc_2`):** Android tuples reference downstream `msm-bus` master/slave IDs (`0x1c`, `0x1d`, `0x218`, `0x219`), which do not exist in mainline [`drivers/interconnect/qcom/sm6125.c`](../../kernel/patches/7.2.11/0084-interconnect-qcom-add-SM6125-provider-and-videocc-DT-nodes.patch) (`qcom,sm6125.h`).
+3. **`tsens0` `uplow` IRQ & `mpm@45f01b8`:** Android `tsens@4410000` routes `tsens-upper-lower` via `<&mpm 2 IRQ_TYPE_LEVEL_HIGH>`, whereas mainline Duo Lite DT currently populates only 3 MPM pin mappings (`<12 422>`, `<86 183>`, `<90 260>`). Without a verified SM6125 GIC hwirq entry for MPM pin `2`, TSENS stays on safe thermal-zone polling.
+4. **SoundWire (`a450000` / `a470000`) Port Counts:** Hardware `SWRM_COMP_PARAMS` reports `(din=1, dout=6)` on `swr_rx` and `(din=6, dout=1)` on `swr_tx`, versus DT `(0, 5)` and `(3, 0)`. In `drivers/soundwire/qcom.c`, increasing `swr_tx` `qcom,dout-ports` from `0` to `1` shifts `qcom_swrm_register_dais()` capture DAI indices and would break `wcd937x_tx` / UCM routing, so the mismatch warnings are left untouched.
+5. **IMU (`iio`), USB-PD, & `ath10k_hwmon`:** The Android AP DTBO defines no I2C/SPI IMU (Android handles the IMU through the ADSP/SSC SLPI FastRPC path) and no dedicated TCPCI controller (`pmi632` + parallel `smb1355@c` uses Qualcomm HVDCP on Android; mainline `tcpm` currently negotiates `5 V` / `3.0 A` on `typec@1500`). `ath10k_hwmon` firmware continues to log `failed to synchronize thermal read` during WCN3990 QMI polling.

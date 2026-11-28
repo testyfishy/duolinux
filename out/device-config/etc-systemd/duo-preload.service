@@ -1,6 +1,6 @@
 [Unit]
 Description=Low-priority page-cache pre-warm for Firefox and Qt6
-After=graphical.target
+After=sddm.service
 
 [Service]
 Type=oneshot
@@ -11,4 +11,4 @@ ExecStartPre=/bin/sleep 15
 ExecStart=/usr/local/sbin/duo-preload
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target
