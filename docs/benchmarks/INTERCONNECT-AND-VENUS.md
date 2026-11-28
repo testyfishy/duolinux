@@ -2,7 +2,7 @@
 
 **Status:** Ratified & Coldplug-Verified (`7.2.11-nf`)  
 **Commits:** [`ce2f872`](https://github.com/testyfishy/duolinux/commit/ce2f872) (Goal 6), [`4c06556`](https://github.com/testyfishy/duolinux/commit/4c06556) (Goal 7)  
-**Primary Docs & Patches:** [CPU/GPU & Video Stack](../CPU-GPU.md) · [Help Wanted (Venus Solved)](../HELP-WANTED.md#3-hardware-video-venus-working-on-7211-nf-vpu_version_ar50--videocc-qcs615) · [`0084-...patch`](../../kernel/patches/7.2.11/0084-interconnect-qcom-add-SM6125-provider-and-videocc-DT-nodes.patch) · [`0085-...patch`](../../kernel/patches/7.2.11/0085-media-qcom-venus-enable-SM6125-AR50-and-DT-node.patch) · [`0086-...patch`](../../kernel/patches/7.2.11/0086-media-qcom-venus-fix-encoder-capture-buffer-size.patch)
+**Primary Docs & Patches:** [CPU/GPU & Video Stack](../CPU-GPU.md) · [Help Wanted (Venus Solved)](../HELP-WANTED.md#3-hardware-video-venus-working-on-7211-nf-vpu_version_ar50--videocc-qcs615) · [`0084-...patch`](../../kernel/patches/7.2.11/0084-interconnect-qcom-add-SM6125-provider-and-videocc-DT-nodes.patch) · [`0085-...patch`](../../kernel/patches/7.2.11/0085-media-qcom-venus-enable-SM6125-AR50-and-DT-node.patch) · [`0086-...patch`](../../kernel/patches/7.2.11/0086-media-qcom-venus-fix-encoder-capture-buffer-size.patch) · [`0090-...patch`](../../kernel/patches/7.2.11/0090-arm64-dts-qcom-sm6125-wire-MDSS-and-GPU-interconnects.patch)
 
 ---
 

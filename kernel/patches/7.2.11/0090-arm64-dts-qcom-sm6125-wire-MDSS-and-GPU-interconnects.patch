@@ -1,0 +1,90 @@
+From 2a9a5937890736989eb1c735429a821e9c4b2ff3 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Sat, 28 Nov 2026 11:31:56 -0700
+Subject: [PATCH] arm64: dts: qcom: sm6125: wire MDSS and GPU interconnects
+
+---
+ .../boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts  | 11 +++++++++++
+ arch/arm64/boot/dts/qcom/sm6125.dtsi                  |  6 ++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+index b43605235..94d674eef 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
++++ b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+@@ -775,6 +775,10 @@ gpu: gpu@5900000 {
+ 		power-domains = <&rpmpd RPMPD_VDDCX>;
+ 		qcom,gmu = <&gmu_wrapper>;
+ 
++		interconnects = <&bimc SM6125_ICC_MASTER_GRAPHICS_3D
++				 &bimc SM6125_ICC_SLAVE_EBI_CH0>;
++		interconnect-names = "gfx-mem";
++
+ 		#cooling-cells = <2>;
+ 
+ 		status = "okay";
+@@ -790,37 +794,44 @@ gpu_opp_table: opp-table {
+ 			opp-320000000 {
+ 				opp-hz = /bits/ 64 <320000000>;
+ 				required-opps = <&rpmpd_opp_low_svs>;
++				opp-peak-kBps = <2400000>;
+ 			};
+ 
+ 			opp-465000000 {
+ 				opp-hz = /bits/ 64 <465000000>;
+ 				required-opps = <&rpmpd_opp_svs>;
++				opp-peak-kBps = <3600000>;
+ 			};
+ 
+ 			opp-600000000 {
+ 				opp-hz = /bits/ 64 <600000000>;
+ 				required-opps = <&rpmpd_opp_svs_plus>;
++				opp-peak-kBps = <4800000>;
+ 			};
+ 
+ 			opp-745000000 {
+ 				opp-hz = /bits/ 64 <745000000>;
+ 				required-opps = <&rpmpd_opp_nom>;
++				opp-peak-kBps = <6000000>;
+ 			};
+ 
+ 			opp-820000000 {
+ 				opp-hz = /bits/ 64 <820000000>;
+ 				required-opps = <&rpmpd_opp_nom_plus>;
++				opp-peak-kBps = <7216000>;
+ 			};
+ 
+ 			opp-900000000 {
+ 				opp-hz = /bits/ 64 <900000000>;
+ 				required-opps = <&rpmpd_opp_turbo>;
++				opp-peak-kBps = <7216000>;
+ 			};
+ 
+ 			/* Downstream TURBO_L1; stability still unverified */
+ 			opp-950000000 {
+ 				opp-hz = /bits/ 64 <950000000>;
+ 				required-opps = <&rpmpd_opp_turbo_no_cpr>;
++				opp-peak-kBps = <7216000>;
+ 			};
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index 49d9e34d4..61d3cb86e 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -1302,6 +1302,12 @@ mdss: display-subsystem@5e00000 {
+ 
+ 			iommus = <&apps_smmu 0x400 0x0>;
+ 
++			interconnects = <&mmrt_virt SM6125_ICC_MASTER_MDP_PORT0
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>,
++					<&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &config_noc SM6125_ICC_SLAVE_DISPLAY_CFG>;
++			interconnect-names = "mdp0-mem", "cpu-cfg";
++
+ 			#address-cells = <2>;
+ 			#size-cells = <2>;
+ 			ranges;
+-- 
+2.53.0
+

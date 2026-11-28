@@ -93,7 +93,7 @@
 +}
 --- a/src/input/target/mouse.rs
 +++ b/src/input/target/mouse.rs
-@@ -1,9 +1,13 @@
+@@ -1,4 +1,8 @@
 -use std::{collections::HashMap, error::Error, time::Instant};
 +use std::{
 +    collections::HashMap,
@@ -103,32 +103,7 @@
  
  use evdev::{
      uinput::{VirtualDevice, VirtualDeviceBuilder},
--    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, InputEvent, InputId, KeyCode,
--    RelativeAxisCode,
-+    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventType, InputEvent, InputId,
-+    KeyCode, RelativeAxisCode,
- };
- 
- use crate::{
-@@ -48,6 +52,8 @@
- pub struct MouseMotionState {
-     mouse_remainder: (f64, f64),
-     mouse_velocity: (f64, f64),
-+    wheel_velocity: f64,
-+    wheel_remainder: f64,
- }
- 
- /// [MouseDevice] is a target virtual mouse that can be used to send mouse input
-@@ -109,6 +115,8 @@
-                 RelativeAxisCode::REL_Y,
-                 RelativeAxisCode::REL_WHEEL,
-                 RelativeAxisCode::REL_HWHEEL,
-+                RelativeAxisCode::REL_WHEEL_HI_RES,
-+                RelativeAxisCode::REL_HWHEEL_HI_RES,
-             ]))?
-             .build()?;
- 
-@@ -126,6 +134,8 @@
+@@ -130,6 +134,8 @@
          };
  
          // Update the mouse velocity
@@ -137,7 +112,7 @@
          if let Some(x) = x {
              self.state.mouse_velocity.0 = x;
              log::trace!("Updating mouse state: {:?}", self.state.mouse_velocity);
-@@ -134,6 +144,14 @@
+@@ -138,6 +144,14 @@
              self.state.mouse_velocity.1 = y;
              log::trace!("Updating mouse state: {:?}", self.state.mouse_velocity);
          }
@@ -152,35 +127,7 @@
      }
  }
  
-@@ -161,6 +179,21 @@
-             return Ok(());
-         }
- 
-+        // Wheel velocity from an axis is integrated in poll(), so the scroll
-+        // rate does not depend on how often the controller reports.
-+        if event.is_translated()
-+            && matches!(event.as_capability(), Capability::Mouse(Mouse::Wheel))
-+        {
-+            if let InputValue::Vector2 { x, y } = event.get_value() {
-+                if let Some(v) = y {
-+                    self.state.wheel_velocity = v;
-+                } else if let Some(v) = x {
-+                    self.state.wheel_velocity = v;
-+                }
-+            }
-+            return Ok(());
-+        }
-+
-         // Translate and emit the event(s)
-         let evdev_events = self.translate_event(event);
-         if let Err(e) = self.device.emit(evdev_events.as_slice()) {
-@@ -187,14 +220,22 @@
-     fn clear_state(&mut self) {
-         self.state.mouse_velocity = (0.0, 0.0);
-         self.state.mouse_remainder = (0.0, 0.0);
-+        self.state.wheel_velocity = 0.0;
-+        self.state.wheel_remainder = 0.0;
-     }
+@@ -212,10 +226,16 @@
  }
  
  impl TargetOutputDevice for MouseDevice {
@@ -199,40 +146,3 @@
          self.last_poll = Instant::now();
  
          // Calculate how much the mouse should move based on the current mouse velocity
-@@ -249,6 +290,36 @@
-             }
-         }
- 
-+        // Integrate wheel velocity: 120 hi-res units make one detent, and the
-+        // legacy event is emitted alongside for consumers that ignore hi-res.
-+        let wheel_delta = delta.as_secs_f64() * self.state.wheel_velocity;
-+        if wheel_delta != 0.0 {
-+            self.state.wheel_remainder += wheel_delta;
-+            let hi_res = self.state.wheel_remainder.trunc() as i32;
-+            self.state.wheel_remainder -= hi_res as f64;
-+            let notches = hi_res / 120;
-+            let mut events = Vec::new();
-+            if hi_res != 0 {
-+                events.push(InputEvent::new(
-+                    EventType::RELATIVE.0,
-+                    RelativeAxisCode::REL_WHEEL_HI_RES.0,
-+                    hi_res,
-+                ));
-+            }
-+            if notches != 0 {
-+                events.push(InputEvent::new(
-+                    EventType::RELATIVE.0,
-+                    RelativeAxisCode::REL_WHEEL.0,
-+                    notches,
-+                ));
-+            }
-+            if !events.is_empty() {
-+                if let Err(e) = self.device.emit(&events) {
-+                    return Err(e.to_string().into());
-+                }
-+            }
-+        }
-+
-         Ok(vec![])
-     }
- }

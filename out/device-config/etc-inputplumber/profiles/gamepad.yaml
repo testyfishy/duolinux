@@ -64,52 +64,6 @@ mapping:
         direction: clockwise
   target_events:
   - keyboard: KeyBrightnessUp
-- name: Duo dpad_down
-  source_event:
-    gamepad:
-      button: DPad Down
-  target_events:
-  - gamepad:
-      button: DPad Down
-  - keyboard: KeyDown
-- name: Duo dpad_left
-  source_event:
-    gamepad:
-      button: DPad Left
-  target_events:
-  - gamepad:
-      button: DPad Left
-  - keyboard: KeyLeft
-- name: Duo dpad_right
-  source_event:
-    gamepad:
-      button: DPad Right
-  target_events:
-  - gamepad:
-      button: DPad Right
-  - keyboard: KeyRight
-- name: Duo dpad_up
-  source_event:
-    gamepad:
-      button: DPad Up
-  target_events:
-  - gamepad:
-      button: DPad Up
-  - keyboard: KeyUp
-- name: Duo l1
-  source_event:
-    gamepad:
-      button: Left Bumper
-  target_events:
-  - gamepad:
-      button: Left Bumper
-- name: Duo r1
-  source_event:
-    gamepad:
-      button: Right Bumper
-  target_events:
-  - gamepad:
-      button: Right Bumper
 - name: Duo a
   source_event:
     gamepad:
@@ -220,3 +174,21 @@ mapping:
   - gamepad:
       button: West
   - keyboard: KeyCompose
+- name: Duo l2
+  source_event:
+    gamepad:
+      trigger:
+        name: LeftTrigger
+  target_events:
+  - gamepad:
+      trigger:
+        name: LeftTrigger
+- name: Duo r2
+  source_event:
+    gamepad:
+      trigger:
+        name: RightTrigger
+  target_events:
+  - gamepad:
+      trigger:
+        name: RightTrigger

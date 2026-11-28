@@ -2,7 +2,7 @@
 
 **Status:** Ratified & Verified Across Reboot (`7.2.11-nf`)  
 **Commits:** [`affb24d`](https://github.com/testyfishy/duolinux/commit/affb24d) (Goal 1 Phase 1), [`cd3b0df`](https://github.com/testyfishy/duolinux/commit/cd3b0df) (Goal 3), [`7d4d6dd`](https://github.com/testyfishy/duolinux/commit/7d4d6dd) (Goal 1 Phase 2)  
-**Primary Docs & Artifacts:** [Speakers Deep-Dive](../SPEAKERS-NEXT.md) · [Microphone Guide](../MICROPHONE.md) · [`0080-...patch`](../../kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch) · [`0081-...patch`](../../kernel/patches/7.2.11/0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch) · [`patch-aw88166-acf-vol0.py`](../../toolkit/apps/patch-aw88166-acf-vol0.py) · [`q6asm-duo.conf`](../../out/device-config/etc-modprobe.d/q6asm-duo.conf) · [`90-duo-loudness.conf`](../../out/device-config/home-duo-pipewire/90-duo-loudness.conf)
+**Primary Docs & Artifacts:** [Speakers Deep-Dive](../SPEAKERS-NEXT.md) · [Microphone Guide](../MICROPHONE.md) · [`0080-...patch`](../../kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch) · [`0081-...patch`](../../kernel/patches/7.2.11/0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch) · [`0089-...patch`](../../kernel/patches/7.2.11/0089-ASoC-codecs-aw88166-check-fault-bits-on-stop.patch) · [`patch-aw88166-acf-vol0.py`](../../toolkit/apps/patch-aw88166-acf-vol0.py) · [`q6asm-duo.conf`](../../out/device-config/etc-modprobe.d/q6asm-duo.conf) · [`90-duo-loudness.conf`](../../out/device-config/home-duo-pipewire/90-duo-loudness.conf)
 
 ---
 

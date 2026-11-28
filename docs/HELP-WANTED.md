@@ -16,11 +16,9 @@ the linked docs.
 
 **Solved (`Goal 7`, 2026-11-27 / `0086` buffer fix 2026-11-28):** Added provider-first `qnoc-sm6125` + `videocc-qcs615` (`0084-...patch`), `VPU_VERSION_AR50` `sm6125_res` (`0085-...patch`), and compressed encoder capture buffer sizing + `bufreq.size` clamping (`0086-...patch`). Coldplugs cleanly on `7.2.11-nf` (`/dev/video0` encoder, `/dev/video1` decoder, `0` kernel/SMMU faults): `1080p30` H.264 (`52.49 fps`, `-87.7%` CPU, `PSNR=inf`), `720p30` VP8 / HEVC(`.mp4`) / VP9 (`PSNR=inf`), and `640x480` H.264 encode (`0.9976` SSIM). Remaining userspace quirk: Debian `ffmpeg` `*_v4l2m2m` wrapper segfaults in userspace on `>=1280x720` encode despite clean kernel buffers, and `720p30` H.264/B-frame decode can log FW `4.44.10a` `h264Dec_Continue(216)` `output2` dimension mismatch. See [benchmarks/INTERCONNECT-AND-VENUS.md](benchmarks/INTERCONNECT-AND-VENUS.md).
 
-## 4. `pa stop check fail:0x0330`
+## 4. `pa stop check fail:0x0330` — solved on `7.2.11-nf` (`0089`)
 
-Both AW88166 amps log this whenever playback stops. Playback works, so it is
-cosmetic, but it indicates the amp's interrupt status is not clean after a stop -
-possibly I2S-stop ordering.
+**Solved (`0089`, 2026-11-28):** `aw88166_stop()` runs on `SND_SOC_DAPM_POST_PMD` after `PRIMARY_MI2S_RX` BCLK/WCLK has already stopped, so reading `AW88166_SYSINT_REG` returns `0x0330` (`CLKI` `0x0010` | `NOCLKI` `0x0020` | switch/boost transition bits `0x0300`), which failed `AW88166_BIT_SYSINT_CHECK` (`PLLI | CLKI | NOCLKI = 0x0031`). Replaced the stop-time check mask with genuine fault bits (`AW88166_BIT_SYSINT_STOP_CHECK`: `OTHS | OCDS | BSTOCS | UVLS = 0x480a`) in [`0089-...patch`](../kernel/patches/7.2.11/0089-ASoC-codecs-aw88166-check-fault-bits-on-stop.patch). Verified post-reboot across `pw-play` speaker playback/teardown and DMIC2 capture (`0` `pa stop check` hits in `dmesg`).
 
 ## 5. Amp volume-control semantics upstream
 

@@ -186,3 +186,7 @@
                DuoLinux Builder <builder@duolinux.local>
 0088  duolinux  power: supply: qcom_smbx: add charge_control start/end thresholds
                DuoLinux Builder <builder@duolinux.local>
+0089  duolinux  ASoC: codecs: aw88166: check only fault bits on stop
+               DuoLinux Builder <builder@duolinux.local>
+0090  duolinux  arm64: dts: qcom: sm6125: wire MDSS and GPU interconnects
+               DuoLinux Builder <builder@duolinux.local>
