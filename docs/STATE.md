@@ -47,7 +47,7 @@ Pocket Duo Lite, not inferred. Deep detail is linked per row.
 | Audio playback & loudness | **works (Phase 1 + 2 verified across reboot)** | `MultiMedia1` on `7.2.11-nf`; `0080-...patch` + `q6asm-duo.conf` (`popp_topo=0x10be4 vol_gain=0xffff ch_gain=0x4500`) + `aw883xx_acf.bin` (`0x8001`, `-0.125 dB`) + PipeWire `90-duo-loudness.conf` (`180 Hz` HPF, `500/2000 Hz` EQ, compressor/limiter) verified across reboot with `0` clips | `docs/SPEAKERS-NEXT.md` |
 | Volume slider | **works (software mixer)** | PipeWire filter-chain + WirePlumber `api.alsa.soft-mixer = true` scale volume smoothly (`amixer -c 0` still aborts, `-D hw:0` works) | `docs/SPEAKERS-NEXT.md` |
 | Microphone | **works (`7.2.11-nf`)** | `0081-...patch` toggles VA `DMIC_CFG` (`0x0a4a0094` reset clear) + `DMIC1_CTL` (`0x05`, `2.4 MHz`); `52-duo-mic-s16.conf` forces `S16LE` on `hw:0,2`; UCM `TX_DEC0 Volume=108` (`+24 dB`); verified clean via `pw-record` post-reboot (`-27.2 dBFS` RMS / `-6.0 dBFS` peak / `0` clips) | `docs/MICROPHONE.md` |
-| Hardware video (Venus) | **partial** | driver, `videocc`, DTS and DTB in place; decoder/encoder nodes register, but the core never powers (`venus_gdsc off`, reset timeout) | `docs/HELP-WANTED.md` |
+| Hardware video (Venus) | **works (Goal 7 verified across coldplug reboot)** | `0085-...patch` + `0084-...patch` (`qnoc-sm6125`, `videocc-qcs615`, `VPU_VERSION_AR50`, stock `qcom/sm6125/venus.mdt`); `/dev/video0` (`qcom-venus-decoder`) + `/dev/video1` (`qcom-venus-encoder`) coldplug cleanly; 1080p30 H.264 decode 61–71 fps & 640x480 encode/decode round-trip pass | `docs/CPU-GPU.md` |
 | Amp stop-check message | **cosmetic** | `pa stop check fail:0x0330` on every stop; playback works | `docs/HARDWARE.md` |
 
 ## Next steps & future goals
@@ -61,7 +61,7 @@ Prioritized work items grounded in live hardware measurements:
 5. **SM6125 interconnect (`Goal 6 provider-first verified across reboot`) + `videocc-qcs615` clocks:** `0084-interconnect-qcom-add-SM6125-provider-and-videocc-DT-nodes.patch` adds minimal provider-first `qnoc-sm6125.ko` (`bimc@4480000`, `config_noc@1900000`, `system_noc@1880000`, `interconnect-mmrt`, `interconnect-mmnrt`, RPM bus clock voting without unverified QoS MMIO) and `videocc@5b00000` (`qcom,qcs615-videocc`). Verified post-reboot on `7.2.11-nf`: both modules load, `interconnect_summary` exposes all 18 nodes, and `venus_gdsc`/`vcodec0_gdsc` + `video_cc_*` clocks register cleanly (ready for Venus consumer attach in Goal 7).
 6. **5 GHz Wi-Fi & `wireless-regdb` (`Goal 2 done`):** Verified `wireless-regdb 2026.09.03-1~deb13u1` installed and cleared NM `band=bg` (`802-11-wireless.band ""`). Multi-run benchmark (`5×25 MB` DL, `5×10 MB` UL, `20×` LAN RTT) on `5745 MHz` VHT 80 MHz vs `2.4 GHz`: **`81.73` vs `14.90 Mbps` median DL** (`5.49x`), **`9.80` vs `7.67 Mbps` median UL** (`30.81 Mbps` peak), **`3.96` vs `5.88 ms` median LAN RTT** (`6.28` vs `34.65 ms` p95), `0.10%` TX fail, zero `ath10k` errors, `tailscaled` active. See `docs/WIRELESS.md`.
 7. **Built-in DMIC (`Goal 3 done`):** Patched `lpass-tx-macro.c` (`0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch`) to clear `VA_DMIC_CFG` bit 7 (`RESET_ALL_DMICS`) and enable `VA_DMIC1_CTL` (`0x05` = `DIV4 / 2.4 MHz`), added `/etc/wireplumber/wireplumber.conf.d/52-duo-mic-s16.conf` (`audio.format = "S16LE"` fixing 8-bit `S24_LE` packing on `hw:0,2`), and raised UCM `TX_DEC0 Volume` to `108` (`+24 dB`). Verified post-reboot with automatic `0x80<->0x00`/`0x00<->0x05` lifecycle and clean 16-bit `pw-record` music capture (`-27.2 dBFS` RMS, `-6.0 dBFS` peak, `0` clips, `uniq_b0=256`). See `docs/MICROPHONE.md`.
-8. **Venus hardware video decode (`AR50` + `videocc-sm6125`):** Derive `iommus` SIDs and `pil_video_mem` from stock Android DTB, wire branch clock `VIDEO_CC_VENUS_CTL_CORE_CLK` (`0x850`) and non-critical GCC video bus clocks; never repeat `AR50_LITE` + `venus-6.0/venus.mbn`.
+8. **Venus hardware video (`Goal 7 done — verified across coldplug reboot`):** Derived `iommus = <&apps_smmu 0x840 0x20>`, `venus_mem` (`0x52e00000`, `0x500000`), virtual address pools, and `133.3M`–`410M Hz` OPPs from stock Android DTB; added `sm6125_res` (`VPU_VERSION_AR50`, `qcom/sm6125/venus.mdt`) and `video-codec@5a00000` in `0085-media-qcom-venus-enable-SM6125-AR50-and-DT-node.patch`. Unblacklisted and coldplug-verified on `7.2.11-nf`: `venus_gdsc on`, zero kernel/SMMU faults, 1080p30 H.264 decode (`90/90` frames, `61–71 fps`), and `640x480` H.264 encode->remux->decode round-trip (`10.4x`). See `docs/CPU-GPU.md` and `docs/HELP-WANTED.md`.
 9. **Live user validation (Jellyfin & Firefox YouTube over Tailscale) & InputPlumber patch hygiene:** Validate Tailscale Jellyfin playback, isolate `PopUpOFF` / `Privacy Badger` / `uBlock Origin` overlap on YouTube if needed, and split duplicated `mouse.rs` hunks out of `out/inputplumber-fork/0003-needs-poll.patch`.
 
 ## Out of scope
@@ -73,7 +73,6 @@ Stated so the open rows read as known limits rather than unfinished work:
   `aw88166_acf.bin` profiles, and mainline `q6asm`/DT/driver parameters for
   speaker loudness, microphone clocking, and ADSP/ACDB behaviour is actively
   in scope.
-- **Hardware video decode/encode** until the SM6125 `videocc` table is known.
 - **Other devices.** This port targets the Duo Lite (SM6125) only.
 - **OTA updates, package repositories, CI.** One image, one device.
 - **Support.** It is a hobby port; see `docs/HELP-WANTED.md` if you want to pick
@@ -101,7 +100,4 @@ Cross-compiled components (wvkbd, whisper.cpp) build on the PC:
 
 ## If you pick this up
 
-The two highest-value items are the microphone clock and the SM6125 `videocc`
-table. Both need configuration values that only the vendor (or someone with
-working vendor Android) can supply; `docs/OUTREACH.md` records the request and
-the channel that works.
+With both the DMIC clock (`0081`) and Venus AR50 / `videocc-qcs615` (`0084`/`0085`) now solved on `7.2.11-nf`, the highest-value open items are upstreaming the SM6125 kernel/Mesa/AW88166 patches and finishing the `7.3.5-nf` Q6DSP audio rebase (`02` above) plus investigating `pa stop check fail:0x0330` (`docs/HELP-WANTED.md`).

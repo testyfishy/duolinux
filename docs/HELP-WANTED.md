@@ -52,21 +52,9 @@ Two separate defects:
 PowerWire build whose LV2 filter-chain works, or confirmation of the amp
 registers Android actually uses at full volume (we could match them).
 
-## 3. Hardware video (Venus): nodes exist, core never powers
+## 3. Hardware video (Venus): working on `7.2.11-nf` (`VPU_VERSION_AR50` + `videocc-qcs615`)
 
-**Proven:** a `videocc-sm6125` clock driver, a `qcom,sm6125-venus` resource set,
-the DTS nodes and a hand-authored DTB are all in place and boot. The driver
-binds and registers `video0 = qcom-venus-decoder` and
-`video1 = qcom-venus-encoder`.
-
-**Missing:** the core never powers up. `venus_gdsc` and `vcodec0_gdsc` read
-`off-0` with zero users, `video_cc_venus_clk_src` shows 19.2 MHz but is never
-enabled, and the first probe logged `failed to reset venus core` (-ETIMEDOUT).
-Any real ioctl fails (`VIDIOC_G_FMT`, encoder `-EINVAL`).
-
-**Would settle it:** the correct `videocc` clock/GDSC table or the power-domain
-wiring for SM6125 - the current driver is modelled on `videocc-qcs615.c` and the
-vendor's `videocc-trinket.c` register map.
+**Solved (`Goal 7`, 2026-11-27):** Replaced the stalled `videocc-sm6125` / `AR50_LITE` experiment with minimal provider-first `qnoc-sm6125` + upstream `videocc-qcs615` (`0084-...patch`) and `VPU_VERSION_AR50` `sm6125_res` loading stock `qcom/sm6125/venus.mdt` (`0085-...patch`), wired with Android DTB `iommus = <&apps_smmu 0x840 0x20>` and `venus_mem@52e00000`. Coldplugs on `7.2.11-nf` with `venus_gdsc on`, `/dev/video0` + `/dev/video1` active, 0 kernel/SMMU faults, 1080p30 H.264 HW decode (`90/90` frames at `61–71 fps`), and 640x480 H.264 HW encode->decode round-trip (`10.4x`). Remaining userspace quirk: Debian `ffmpeg` `h264_v4l2m2m` encoder segfaulted at 1280x720, and HEVC/VP8/VP9 container decode paths were not tested with bitstream filters.
 
 ## 4. `pa stop check fail:0x0330`
 

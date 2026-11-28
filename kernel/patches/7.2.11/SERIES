@@ -176,3 +176,5 @@
                duolinux kernel port <port@localhost>
 0084  duolinux  interconnect: qcom: add SM6125 provider and videocc-qcs615 DT nodes
                duolinux kernel port <port@localhost>
+0085  duolinux  media: qcom: venus: enable SM6125 AR50 and DT node
+               duolinux kernel port <port@localhost>
