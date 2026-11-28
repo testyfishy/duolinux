@@ -59,6 +59,10 @@ PlasmaExtras.Representation {
         id: scrollView
 
         focus: false
+        implicitHeight: Math.min(batteryRepeater.contentHeight + Kirigami.Units.smallSpacing * 2, Kirigami.Units.gridUnit * 26)
+        PlasmaComponents3.ScrollBar.vertical.policy: batteryRepeater.contentHeight > scrollView.availableHeight + 2
+            ? PlasmaComponents3.ScrollBar.AsNeeded
+            : PlasmaComponents3.ScrollBar.AlwaysOff
 
         function positionViewAtItem(item: Item): void {
             if (!PlasmaComponents3.ScrollBar.vertical.visible) {
@@ -75,6 +79,7 @@ PlasmaExtras.Representation {
         ListView {
             id: batteryRepeater
 
+            boundsBehavior: Flickable.StopAtBounds
             spacing: Kirigami.Units.smallSpacing * 2
 
             // Note: this Column prevents ListView from throwing a cryptic warning and breaking CI:
