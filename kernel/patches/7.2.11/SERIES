@@ -172,3 +172,5 @@
                duolinux kernel port <port@localhost>
 0082  duolinux  drm/panel: retroid-duolite-bottom: align pixel clock with top DSI panel
                duolinux kernel port <port@localhost>
+0083  duolinux  drm/msm/dpu: sm6125: enable SmartDMA and hardware cursor plane
+               duolinux kernel port <port@localhost>
