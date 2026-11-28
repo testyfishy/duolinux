@@ -1,0 +1,1548 @@
+// DuoLite Control — native C++20 / Qt6 settings hub for Retroid Pocket Duo Lite.
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusReply>
+#include <QDBusVariant>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QGridLayout>
+#include <QHeaderView>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QMetaObject>
+#include <QPair>
+#include <QProcess>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QScrollArea>
+#include <QScroller>
+#include <QSet>
+#include <QSlider>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QStyle>
+#include <QTableWidget>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <functional>
+#include <linux/input.h>
+#include <poll.h>
+#include <sys/utsname.h>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+
+const QString kConfigJson = QStringLiteral("/etc/duo/controller.json");
+const QString kScrollFile = QStringLiteral("/etc/duo/scroll-direction");
+const QString kFanFile = QStringLiteral("/etc/duo/fan-profile");
+const QString kMouseFile = QStringLiteral("/etc/duo/mouse-mode");
+const QString kMouseProfileRight = QStringLiteral("/etc/inputplumber/profiles/mouse-right.yaml");
+const QString kChargeFile = QStringLiteral("/etc/duo/charge-limit");
+const QString kBatDir = QStringLiteral("/sys/class/power_supply/battery");
+const QString kSysSet = QStringLiteral("/usr/local/bin/duo-sys-set");
+const QString kBottomBar = QStringLiteral("/usr/local/bin/duo-bottom-bar");
+
+QString duoUserConfigDir() {
+    return QDir::homePath() + QStringLiteral("/.config/duo");
+}
+
+QString readTrimmed(const QString &path, const QString &fallback = {}) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return fallback;
+    return QString::fromUtf8(f.readAll()).trimmed();
+}
+
+bool writeTextFile(const QString &path, const QString &content) {
+    QFileInfo fi(path);
+    QDir().mkpath(fi.absolutePath());
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    f.write(content.toUtf8());
+    return f.commit();
+}
+
+QString stripAnsi(const QString &text) {
+    static const QRegularExpression re(QStringLiteral(R"(\x1b\[[0-9;?]*[a-zA-Z])"));
+    QString out = text;
+    out.remove(re);
+    return out;
+}
+
+QString readMouseSpeed() {
+    const QString text = readTrimmed(kMouseProfileRight);
+    static const QRegularExpression re(QStringLiteral(R"(speed_pps:\s*(\d+))"));
+    const auto m = re.match(text);
+    return m.hasMatch() ? m.captured(1) : QStringLiteral("900");
+}
+
+QString readVmRssKb() {
+    const QString status = readTrimmed(QStringLiteral("/proc/self/status"));
+    for (const QString &line : status.split(u'\n')) {
+        if (line.startsWith(QStringLiteral("VmRSS:")))
+            return line.mid(6).trimmed();
+    }
+    return QStringLiteral("?");
+}
+
+struct ActionEntry {
+    QString id;
+    QString label;
+};
+
+const QVector<ActionEntry> kActions = {
+    {QStringLiteral("none"), QStringLiteral("Nothing (pass through to games only)")},
+    {QStringLiteral("esc"), QStringLiteral("Escape - go back")},
+    {QStringLiteral("enter"), QStringLiteral("Enter - confirm")},
+    {QStringLiteral("space"), QStringLiteral("Space - press the focused button")},
+    {QStringLiteral("tab"), QStringLiteral("Tab - next control")},
+    {QStringLiteral("menu"), QStringLiteral("Menu - open context menu")},
+    {QStringLiteral("up"), QStringLiteral("Arrow up")},
+    {QStringLiteral("down"), QStringLiteral("Arrow down")},
+    {QStringLiteral("left"), QStringLiteral("Arrow left")},
+    {QStringLiteral("right"), QStringLiteral("Arrow right")},
+    {QStringLiteral("click"), QStringLiteral("Mouse left click (from the mouse profile)")},
+    {QStringLiteral("right_click"), QStringLiteral("Mouse right click (from the mouse profile)")},
+    {QStringLiteral("scroll_up"), QStringLiteral("Scroll up (mouse wheel)")},
+    {QStringLiteral("scroll_down"), QStringLiteral("Scroll down (mouse wheel)")},
+    {QStringLiteral("window_next"), QStringLiteral("Move window to the other screen (tap) / toggle bottom screen (hold 3s)")},
+    {QStringLiteral("window_prev"), QStringLiteral("Move window back (tap) / toggle bottom screen (hold 3s)")},
+    {QStringLiteral("window_close"), QStringLiteral("Close the focused window (mouse mode)")},
+};
+
+const QVector<ActionEntry> kHomeActions = {
+    {QStringLiteral("launcher"), QStringLiteral("Open the application launcher (Super)")},
+    {QStringLiteral("keyboard"), QStringLiteral("Show or hide the on-screen keyboard")},
+    {QStringLiteral("none"), QStringLiteral("Nothing (leave it to applications)")},
+};
+
+const QVector<ActionEntry> kButtons = {
+    {QStringLiteral("dpad_up"), QStringLiteral("D-pad up")},
+    {QStringLiteral("dpad_down"), QStringLiteral("D-pad down")},
+    {QStringLiteral("dpad_left"), QStringLiteral("D-pad left")},
+    {QStringLiteral("dpad_right"), QStringLiteral("D-pad right")},
+    {QStringLiteral("a"), QStringLiteral("A (east)")},
+    {QStringLiteral("b"), QStringLiteral("B (south)")},
+    {QStringLiteral("x"), QStringLiteral("X (north)")},
+    {QStringLiteral("y"), QStringLiteral("Y (west)")},
+    {QStringLiteral("l1"), QStringLiteral("L1")},
+    {QStringLiteral("r1"), QStringLiteral("R1")},
+    {QStringLiteral("l2"), QStringLiteral("L2 (analog)")},
+    {QStringLiteral("r2"), QStringLiteral("R2 (analog)")},
+    {QStringLiteral("l3"), QStringLiteral("L3 (left stick click)")},
+    {QStringLiteral("r3"), QStringLiteral("R3 (right stick click)")},
+    {QStringLiteral("select"), QStringLiteral("Select")},
+    {QStringLiteral("start"), QStringLiteral("Start")},
+    {QStringLiteral("home"), QStringLiteral("Home button")},
+};
+
+const QMap<QString, QString> kDefaults = {
+    {QStringLiteral("dpad_up"), QStringLiteral("up")},
+    {QStringLiteral("dpad_down"), QStringLiteral("down")},
+    {QStringLiteral("dpad_left"), QStringLiteral("left")},
+    {QStringLiteral("dpad_right"), QStringLiteral("right")},
+    {QStringLiteral("a"), QStringLiteral("enter")},
+    {QStringLiteral("b"), QStringLiteral("esc")},
+    {QStringLiteral("x"), QStringLiteral("space")},
+    {QStringLiteral("y"), QStringLiteral("menu")},
+    {QStringLiteral("l1"), QStringLiteral("click")},
+    {QStringLiteral("r1"), QStringLiteral("right_click")},
+    {QStringLiteral("l2"), QStringLiteral("scroll_up")},
+    {QStringLiteral("r2"), QStringLiteral("scroll_down")},
+    {QStringLiteral("l3"), QStringLiteral("none")},
+    {QStringLiteral("r3"), QStringLiteral("none")},
+    {QStringLiteral("select"), QStringLiteral("none")},
+    {QStringLiteral("start"), QStringLiteral("none")},
+    {QStringLiteral("home"), QStringLiteral("launcher")},
+};
+
+const QVector<ActionEntry> kWidgetCatalog = {
+    {QStringLiteral("org.kde.plasma.kickoff"), QStringLiteral("App Launcher")},
+    {QStringLiteral("org.kde.plasma.volume"), QStringLiteral("Audio Volume")},
+    {QStringLiteral("org.kde.plasma.brightness"), QStringLiteral("Brightness")},
+    {QStringLiteral("org.kde.plasma.networkmanagement"), QStringLiteral("Wi-Fi / Networks")},
+    {QStringLiteral("org.kde.plasma.battery"), QStringLiteral("Battery & Power")},
+    {QStringLiteral("org.kde.plasma.mediacontroller"), QStringLiteral("Media Player")},
+    {QStringLiteral("org.kde.plasma.notifications"), QStringLiteral("Notifications")},
+    {QStringLiteral("org.kde.plasma.clipboard"), QStringLiteral("Clipboard")},
+    {QStringLiteral("org.kde.plasma.devicenotifier"), QStringLiteral("Disks & Devices")},
+    {QStringLiteral("org.kde.plasma.digitalclock"), QStringLiteral("Clock")},
+    {QStringLiteral("org.kde.plasma.lock_logout"), QStringLiteral("Lock / Logout")},
+};
+
+const QStringList kDefaultBarWidgets = {
+    QStringLiteral("org.kde.plasma.kickoff"),
+    QStringLiteral("org.kde.plasma.volume"),
+    QStringLiteral("org.kde.plasma.brightness"),
+    QStringLiteral("org.kde.plasma.networkmanagement"),
+    QStringLiteral("org.kde.plasma.battery"),
+    QStringLiteral("org.kde.plasma.mediacontroller"),
+    QStringLiteral("org.kde.plasma.notifications"),
+};
+
+QString lookupActionLabel(const QString &button, const QString &action) {
+    const auto &list = (button == QStringLiteral("home")) ? kHomeActions : kActions;
+    for (const auto &entry : list) {
+        if (entry.id == action)
+            return entry.label;
+    }
+    return QStringLiteral("?");
+}
+
+QString padDevicePath() {
+    QFile f(QStringLiteral("/proc/bus/input/devices"));
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    QString currentName;
+    const QString text = QString::fromUtf8(f.readAll());
+    for (const QString &rawLine : text.split(u'\n')) {
+        const QString line = rawLine.trimmed();
+        if (line.startsWith(QStringLiteral("N: Name="))) {
+            currentName = line.section(u'=', 1).trimmed();
+            if (currentName.startsWith(u'"') && currentName.endsWith(u'"') && currentName.size() >= 2)
+                currentName = currentName.mid(1, currentName.size() - 2);
+        } else if (line.startsWith(QStringLiteral("H: Handlers=")) &&
+                   currentName == QStringLiteral("Retroid Pocket Duo Lite Gamepad")) {
+            const QStringList handlers = line.section(u'=', 1).split(u' ', Qt::SkipEmptyParts);
+            for (const QString &h : handlers) {
+                if (h.startsWith(QStringLiteral("event")))
+                    return QStringLiteral("/dev/input/") + h;
+            }
+        }
+    }
+    return {};
+}
+
+QString captureOneButton(int timeoutMs = 5000) {
+    static const QMap<int, QString> kCaptureCodes = {
+        {304, QStringLiteral("b")},
+        {305, QStringLiteral("a")},
+        {307, QStringLiteral("x")},
+        {308, QStringLiteral("y")},
+        {310, QStringLiteral("l1")},
+        {311, QStringLiteral("r1")},
+        {312, QStringLiteral("l2")},
+        {313, QStringLiteral("r2")},
+        {314, QStringLiteral("select")},
+        {315, QStringLiteral("start")},
+        {317, QStringLiteral("l3")},
+        {318, QStringLiteral("r3")},
+    };
+    const QString dev = padDevicePath();
+    if (dev.isEmpty())
+        return {};
+    const int fd = ::open(dev.toUtf8().constData(), O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+        return {};
+
+    QElapsedTimer timer;
+    timer.start();
+    QString hit;
+    while (timer.elapsed() < timeoutMs && hit.isEmpty()) {
+        struct pollfd pfd{fd, POLLIN, 0};
+        const int pr = ::poll(&pfd, 1, 200);
+        if (pr <= 0)
+            continue;
+        struct input_event evs[32];
+        const ssize_t n = ::read(fd, evs, sizeof(evs));
+        if (n <= 0)
+            break;
+        const size_t count = static_cast<size_t>(n) / sizeof(struct input_event);
+        for (size_t i = 0; i < count; ++i) {
+            if (evs[i].type == EV_KEY && evs[i].value == 1 && kCaptureCodes.contains(evs[i].code)) {
+                hit = kCaptureCodes.value(evs[i].code);
+                break;
+            }
+        }
+    }
+    ::close(fd);
+    return hit;
+}
+
+// ------------------------------------------------------------------
+// Native QtDBus helpers (zero CLI forks)
+// ------------------------------------------------------------------
+QString dbusGetPowerProfile() {
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.UPower.PowerProfiles"),
+        QStringLiteral("/org/freedesktop/UPower/PowerProfiles"),
+        QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Get"));
+    msg << QStringLiteral("org.freedesktop.UPower.PowerProfiles")
+        << QStringLiteral("ActiveProfile");
+    const QDBusMessage reply = QDBusConnection::systemBus().call(msg, QDBus::Block, 500);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return QStringLiteral("?");
+    const QDBusVariant dv = reply.arguments().at(0).value<QDBusVariant>();
+    return dv.variant().toString();
+}
+
+bool dbusSetPowerProfile(const QString &profile, QString *errOut = nullptr) {
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.UPower.PowerProfiles"),
+        QStringLiteral("/org/freedesktop/UPower/PowerProfiles"),
+        QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Set"));
+    msg << QStringLiteral("org.freedesktop.UPower.PowerProfiles")
+        << QStringLiteral("ActiveProfile")
+        << QVariant::fromValue(QDBusVariant(profile));
+    const QDBusMessage reply = QDBusConnection::systemBus().call(msg, QDBus::Block, 1000);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        if (errOut)
+            *errOut = reply.errorMessage();
+        return false;
+    }
+    return true;
+}
+
+QString dbusServiceActiveState(const QString &unit) {
+    QDBusMessage getUnit = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.systemd1"),
+        QStringLiteral("/org/freedesktop/systemd1"),
+        QStringLiteral("org.freedesktop.systemd1.Manager"),
+        QStringLiteral("GetUnit"));
+    getUnit << unit;
+    const QDBusMessage unitReply = QDBusConnection::systemBus().call(getUnit, QDBus::Block, 500);
+    if (unitReply.type() != QDBusMessage::ReplyMessage || unitReply.arguments().isEmpty())
+        return QStringLiteral("inactive");
+    const QDBusObjectPath path = unitReply.arguments().at(0).value<QDBusObjectPath>();
+    if (path.path().isEmpty())
+        return QStringLiteral("inactive");
+
+    QDBusMessage prop = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.systemd1"),
+        path.path(),
+        QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Get"));
+    prop << QStringLiteral("org.freedesktop.systemd1.Unit") << QStringLiteral("ActiveState");
+    const QDBusMessage propReply = QDBusConnection::systemBus().call(prop, QDBus::Block, 500);
+    if (propReply.type() != QDBusMessage::ReplyMessage || propReply.arguments().isEmpty())
+        return QStringLiteral("inactive");
+    return propReply.arguments().at(0).value<QDBusVariant>().variant().toString();
+}
+
+int dbusFailedUnitsCount() {
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.systemd1"),
+        QStringLiteral("/org/freedesktop/systemd1"),
+        QStringLiteral("org.freedesktop.systemd1.Manager"),
+        QStringLiteral("ListUnitsFiltered"));
+    msg << QStringList{QStringLiteral("failed")};
+    const QDBusMessage reply = QDBusConnection::systemBus().call(msg, QDBus::Block, 500);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return -1;
+    const QDBusArgument arg = reply.arguments().at(0).value<QDBusArgument>();
+    int count = 0;
+    arg.beginArray();
+    while (!arg.atEnd()) {
+        QString s1, s2, s3, s4, s5, s6, s8;
+        QDBusObjectPath op1, op2;
+        uint u = 0;
+        arg.beginStructure();
+        arg >> s1 >> s2 >> s3 >> s4 >> s5 >> s6 >> op1 >> u >> s8 >> op2;
+        arg.endStructure();
+        ++count;
+    }
+    arg.endArray();
+    return count;
+}
+
+struct DisplayBrightInfo {
+    QString id;
+    QString label;
+    int brightness = 0;
+    int maxBrightness = 10000;
+    bool isInternal = false;
+};
+
+QVector<DisplayBrightInfo> dbusDisplays() {
+    QVector<DisplayBrightInfo> result;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.Solid.PowerManagement"),
+        QStringLiteral("/org/kde/ScreenBrightness"),
+        QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Get"));
+    msg << QStringLiteral("org.kde.ScreenBrightness")
+        << QStringLiteral("DisplaysDBusNames");
+    const QDBusMessage reply = QDBusConnection::sessionBus().call(msg, QDBus::Block, 500);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return result;
+
+    const QStringList names = reply.arguments().at(0).value<QDBusVariant>().variant().toStringList();
+    for (const QString &dname : names) {
+        QDBusMessage getAll = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.Solid.PowerManagement"),
+            QStringLiteral("/org/kde/ScreenBrightness/") + dname,
+            QStringLiteral("org.freedesktop.DBus.Properties"),
+            QStringLiteral("GetAll"));
+        getAll << QStringLiteral("org.kde.ScreenBrightness.Display");
+        const QDBusMessage propReply = QDBusConnection::sessionBus().call(getAll, QDBus::Block, 500);
+        if (propReply.type() != QDBusMessage::ReplyMessage || propReply.arguments().isEmpty())
+            continue;
+        QVariantMap map;
+        const QDBusArgument arg = propReply.arguments().at(0).value<QDBusArgument>();
+        arg >> map;
+        DisplayBrightInfo info;
+        info.id = dname;
+        info.label = map.value(QStringLiteral("Label"), dname).toString();
+        if (info.label == QStringLiteral("Built-in Screen"))
+            info.label = QStringLiteral("Top Screen");
+        info.isInternal = map.value(QStringLiteral("IsInternal"), false).toBool();
+        info.brightness = map.value(QStringLiteral("Brightness"), 0).toInt();
+        info.maxBrightness = qMax(1, map.value(QStringLiteral("MaxBrightness"), 10000).toInt());
+        result.append(info);
+    }
+    return result;
+}
+
+void dbusSetBrightnessAsync(const QString &did, int val) {
+    if (did.isEmpty())
+        return;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.Solid.PowerManagement"),
+        QStringLiteral("/org/kde/ScreenBrightness/") + did,
+        QStringLiteral("org.kde.ScreenBrightness.Display"),
+        QStringLiteral("SetBrightness"));
+    msg << val << static_cast<uint>(1);
+    QDBusConnection::sessionBus().asyncCall(msg);
+}
+
+QLabel *makeSectionLabel(const QString &title) {
+    auto *lbl = new QLabel(title);
+    QFont f = lbl->font();
+    f.setBold(true);
+    lbl->setFont(f);
+    return lbl;
+}
+
+QLabel *makeDescLabel(const QString &text) {
+    auto *lbl = new QLabel(text);
+    lbl->setWordWrap(true);
+    lbl->setProperty("duoDesc", true);
+    return lbl;
+}
+
+QScrollArea *wrapScroll(QWidget *content) {
+    auto *sa = new QScrollArea();
+    sa->setWidgetResizable(true);
+    sa->setFrameShape(QFrame::NoFrame);
+    sa->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sa->setWidget(content);
+    QScroller::grabGesture(sa->viewport(), QScroller::LeftMouseButtonGesture);
+    return sa;
+}
+
+}  // namespace
+
+class MainWindow final : public QMainWindow {
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget *parent = nullptr) : QMainWindow(parent) {
+        setWindowTitle(QStringLiteral("DuoLite Control"));
+        resize(900, 620);
+
+        m_darkMode = readTrimmed(duoUserConfigDir() + QStringLiteral("/theme"), QStringLiteral("dark"))
+                         .compare(QStringLiteral("light"), Qt::CaseInsensitive) != 0;
+
+        auto *central = new QWidget(this);
+        setCentralWidget(central);
+        auto *root = new QVBoxLayout(central);
+        root->setContentsMargins(10, 10, 10, 8);
+        root->setSpacing(8);
+
+        // Top bar with title + Dark/Light toggle
+        auto *topBar = new QHBoxLayout();
+        auto *titleLbl = new QLabel(QStringLiteral("DuoLite Control"));
+        QFont tf = titleLbl->font();
+        tf.setBold(true);
+        tf.setPointSize(tf.pointSize() + 2);
+        titleLbl->setFont(tf);
+        m_themeBtn = new QPushButton();
+        m_themeBtn->setToolTip(QStringLiteral("Switch between Dark and Light appearance"));
+        connect(m_themeBtn, &QPushButton::clicked, this, &MainWindow::onToggleTheme);
+        topBar->addWidget(titleLbl);
+        topBar->addStretch(1);
+        topBar->addWidget(m_themeBtn);
+        root->addLayout(topBar);
+
+        // Sidebar + stacked pages (lazy-built for tabs 1..4)
+        auto *split = new QHBoxLayout();
+        split->setSpacing(12);
+        root->addLayout(split, 1);
+
+        m_sidebar = new QListWidget();
+        m_sidebar->setFixedWidth(175);
+        m_sidebar->addItems({
+            QStringLiteral("Buttons"),
+            QStringLiteral("Bottom Bar"),
+            QStringLiteral("Displays"),
+            QStringLiteral("Power & Cooling"),
+            QStringLiteral("System"),
+        });
+        split->addWidget(m_sidebar);
+
+        m_stack = new QStackedWidget();
+        split->addWidget(m_stack, 1);
+
+        // Page 0 built synchronously (pure file I/O, <1 ms); pages 1..4 are placeholders until clicked.
+        m_stack->addWidget(buildButtonsPage());
+        for (int i = 1; i <= 4; ++i)
+            m_stack->addWidget(new QWidget());
+
+        connect(m_sidebar, &QListWidget::currentRowChanged, this, &MainWindow::onTabChanged);
+        m_sidebar->setCurrentRow(0);
+
+        m_statusLbl = new QLabel(QStringLiteral("Ready."));
+        root->addWidget(m_statusLbl);
+
+        applyTheme();
+    }
+
+private slots:
+    void onToggleTheme() {
+        m_darkMode = !m_darkMode;
+        writeTextFile(duoUserConfigDir() + QStringLiteral("/theme"),
+                      m_darkMode ? QStringLiteral("dark\n") : QStringLiteral("light\n"));
+        applyTheme();
+        setStatus(m_darkMode ? QStringLiteral("Theme set to Dark mode.")
+                             : QStringLiteral("Theme set to Light mode."));
+    }
+
+    void onTabChanged(int idx) {
+        if (idx < 0 || idx > 4)
+            return;
+        if (!m_builtTabs[idx]) {
+            m_builtTabs[idx] = true;
+            QWidget *oldW = m_stack->widget(idx);
+            QWidget *newW = nullptr;
+            if (idx == 1)
+                newW = buildBottomBarPage();
+            else if (idx == 2)
+                newW = buildDisplaysPage();
+            else if (idx == 3)
+                newW = buildPowerPage();
+            else if (idx == 4)
+                newW = buildSystemPage();
+            if (newW) {
+                m_stack->insertWidget(idx, newW);
+                m_stack->removeWidget(oldW);
+                delete oldW;
+            }
+        }
+        m_stack->setCurrentIndex(idx);
+    }
+
+private:
+    void applyTheme() {
+        m_themeBtn->setText(m_darkMode ? QStringLiteral("Light Mode") : QStringLiteral("Dark Mode"));
+        if (m_darkMode) {
+            qApp->setStyleSheet(QStringLiteral(R"(
+                QMainWindow, QDialog { background-color: #181b20; color: #e5e7eb; }
+                QWidget { color: #e5e7eb; }
+                QListWidget, QTableWidget { background-color: #20242c; border: 1px solid #303642; border-radius: 6px; }
+                QListWidget::item { padding: 8px 10px; }
+                QListWidget::item:selected { background-color: #2563eb; color: #ffffff; border-radius: 4px; }
+                QHeaderView::section { background-color: #252a34; color: #e5e7eb; padding: 5px; border: 0; border-bottom: 1px solid #303642; }
+                QPushButton { background-color: #272c36; border: 1px solid #3a4150; border-radius: 6px; min-height: 32px; padding: 4px 12px; }
+                QPushButton:hover { background-color: #323946; }
+                QPushButton[duoActive="true"] { background-color: #2563eb; color: #ffffff; border: 1px solid #1d4ed8; font-weight: bold; }
+                QPushButton[duoActive="true"]:hover { background-color: #1d4ed8; }
+                QComboBox, QSpinBox { background-color: #272c36; border: 1px solid #3a4150; border-radius: 5px; min-height: 28px; padding: 2px 8px; }
+                QLabel[duoDesc="true"] { color: #9ca3af; font-size: 9pt; }
+                QLabel[duoMono="true"] { font-family: monospace; }
+            )"));
+        } else {
+            qApp->setStyleSheet(QStringLiteral(R"(
+                QPushButton { border: 1px solid #cbd5e1; border-radius: 6px; min-height: 32px; padding: 4px 12px; }
+                QPushButton[duoActive="true"] { background-color: #2563eb; color: #ffffff; border: 1px solid #1d4ed8; font-weight: bold; }
+                QPushButton[duoActive="true"]:hover { background-color: #1d4ed8; }
+                QListWidget::item { padding: 8px 10px; }
+                QListWidget::item:selected { background-color: #2563eb; color: #ffffff; border-radius: 4px; }
+                QLabel[duoDesc="true"] { color: #4b5563; font-size: 9pt; }
+                QLabel[duoMono="true"] { font-family: monospace; }
+            )"));
+        }
+    }
+
+    void setStatus(const QString &msg) {
+        m_statusLbl->setText(msg);
+    }
+
+    static void setActiveGroup(const QMap<QString, QPushButton *> &btns, const QString &activeKey) {
+        for (auto it = btns.cbegin(); it != btns.cend(); ++it) {
+            QPushButton *b = it.value();
+            b->setProperty("duoActive", it.key() == activeKey);
+            b->style()->unpolish(b);
+            b->style()->polish(b);
+        }
+    }
+
+    void runAsync(const QString &program,
+                  const QStringList &args,
+                  const QByteArray &stdinData,
+                  std::function<void(int, const QString &)> cb) {
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [proc, cb = std::move(cb)](int exitCode, QProcess::ExitStatus) {
+                    const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                    const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                    const QString msg = out.isEmpty() ? err : out;
+                    proc->deleteLater();
+                    if (cb)
+                        cb(exitCode, msg);
+                });
+        proc->start(program, args);
+        if (!stdinData.isEmpty()) {
+            proc->write(stdinData);
+        }
+        proc->closeWriteChannel();
+    }
+
+    // ------------------------------------------------------------------
+    // Page 0: Buttons & Mouse
+    // ------------------------------------------------------------------
+    QMap<QString, QString> loadBindings() const {
+        QMap<QString, QString> res = kDefaults;
+        const QString raw = readTrimmed(kConfigJson);
+        if (!raw.isEmpty()) {
+            const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+            if (doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                for (auto it = obj.begin(); it != obj.end(); ++it) {
+                    if (it.value().isString())
+                        res[it.key()] = it.value().toString();
+                }
+            }
+        }
+        return res;
+    }
+
+    void saveBindings() {
+        QJsonObject obj;
+        for (auto it = m_bindings.cbegin(); it != m_bindings.cend(); ++it)
+            obj.insert(it.key(), it.value());
+        const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+        runAsync(kSysSet, {QStringLiteral("controller-json")}, payload,
+                 [this](int rc, const QString &out) {
+                     if (rc != 0)
+                         setStatus(QStringLiteral("Failed saving bindings: ") + out);
+                 });
+    }
+
+    QWidget *buildButtonsPage() {
+        m_bindings = loadBindings();
+
+        auto *page = new QWidget();
+        auto *box = new QVBoxLayout(page);
+        box->setContentsMargins(6, 6, 6, 6);
+        box->setSpacing(8);
+
+        auto *ctrlRow = new QHBoxLayout();
+        ctrlRow->setSpacing(10);
+        m_mouseCheck = new QCheckBox(QStringLiteral("Desktop mouse mode"));
+        m_mouseCheck->setChecked(readTrimmed(kMouseFile, QStringLiteral("on")).compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
+        connect(m_mouseCheck, &QCheckBox::toggled, this, [this](bool on) {
+            const QString val = on ? QStringLiteral("on") : QStringLiteral("off");
+            runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("mouse-mode"), val}, {},
+                     [this, val](int rc, const QString &out) {
+                         setStatus(rc == 0 ? QStringLiteral("Mouse mode: ") + val : QStringLiteral("Failed setting mouse mode: ") + out);
+                     });
+        });
+        ctrlRow->addWidget(m_mouseCheck);
+
+        ctrlRow->addWidget(new QLabel(QStringLiteral("Pointer stick:")));
+        m_stickCombo = new QComboBox();
+        m_stickCombo->addItem(QStringLiteral("Right stick"), QStringLiteral("right"));
+        m_stickCombo->addItem(QStringLiteral("Left stick"), QStringLiteral("left"));
+        const QString stickCur = readTrimmed(duoUserConfigDir() + QStringLiteral("/mouse-stick"), QStringLiteral("right")).toLower();
+        m_stickCombo->setCurrentIndex(stickCur == QStringLiteral("left") ? 1 : 0);
+        connect(m_stickCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+            const QString stick = m_stickCombo->currentData().toString();
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/mouse-stick"), stick + QStringLiteral("\n"));
+            runAsync(QStringLiteral("/usr/local/bin/duo-mouse-apply"), {}, {}, nullptr);
+            setStatus(QStringLiteral("Pointer stick set to ") + stick + QStringLiteral("."));
+        });
+        ctrlRow->addWidget(m_stickCombo);
+        ctrlRow->addStretch(1);
+        box->addLayout(ctrlRow);
+
+        m_naturalCheck = new QCheckBox(QStringLiteral("Natural scrolling (stick up scrolls up)"));
+        m_naturalCheck->setChecked(readTrimmed(kScrollFile, QStringLiteral("natural")).compare(QStringLiteral("standard"), Qt::CaseInsensitive) != 0);
+        connect(m_naturalCheck, &QCheckBox::toggled, this, [this](bool on) {
+            const QString val = on ? QStringLiteral("natural") : QStringLiteral("standard");
+            runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), QStringLiteral("/usr/local/bin/duo-scroll-set"), val}, {},
+                     [this, val](int, const QString &) {
+                         setStatus(QStringLiteral("Scrolling: ") + val);
+                     });
+        });
+        box->addWidget(m_naturalCheck);
+        box->addWidget(makeDescLabel(QStringLiteral("Desktop mouse mode maps the chosen stick to cursor movement and triggers/bumpers to clicks and scrolling.")));
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Mouse Pointer Speed")));
+        box->addWidget(makeDescLabel(QStringLiteral("Controls cursor movement speed when using the analog stick in desktop mouse mode.")));
+        auto *speedRow = new QHBoxLayout();
+        speedRow->setSpacing(8);
+        for (const auto &[spd, lbl] : QVector<QPair<QString, QString>>{
+                 {QStringLiteral("500"), QStringLiteral("Slow (500)")},
+                 {QStringLiteral("900"), QStringLiteral("Normal (900)")},
+                 {QStringLiteral("1400"), QStringLiteral("Fast (1400)")},
+                 {QStringLiteral("2000"), QStringLiteral("Very fast (2000)")},
+             }) {
+            auto *b = new QPushButton(lbl);
+            connect(b, &QPushButton::clicked, this, [this, spd]() {
+                runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("mouse-speed"), spd}, {},
+                         [this, spd](int rc, const QString &out) {
+                             if (rc == 0) {
+                                 setActiveGroup(m_mouseSpeedBtns, spd);
+                                 setStatus(QStringLiteral("Mouse pointer speed set to ") + spd + QStringLiteral(" pps."));
+                             } else {
+                                 setStatus(QStringLiteral("Failed setting mouse speed: ") + out);
+                             }
+                         });
+            });
+            speedRow->addWidget(b);
+            m_mouseSpeedBtns.insert(spd, b);
+        }
+        speedRow->addStretch(1);
+        box->addLayout(speedRow);
+        setActiveGroup(m_mouseSpeedBtns, readMouseSpeed());
+
+        m_btnTable = new QTableWidget(kButtons.size(), 2);
+        m_btnTable->setHorizontalHeaderLabels({QStringLiteral("Button"), QStringLiteral("Action")});
+        m_btnTable->horizontalHeader()->setStretchLastSection(true);
+        m_btnTable->verticalHeader()->setVisible(false);
+        m_btnTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+        m_btnTable->setSelectionMode(QAbstractItemView::SingleSelection);
+        m_btnTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        QScroller::grabGesture(m_btnTable->viewport(), QScroller::LeftMouseButtonGesture);
+        for (int i = 0; i < kButtons.size(); ++i) {
+            const auto &b = kButtons[i];
+            const QString act = m_bindings.value(b.id, QStringLiteral("none"));
+            auto *col0 = new QTableWidgetItem(b.label);
+            col0->setData(Qt::UserRole, b.id);
+            auto *col1 = new QTableWidgetItem(lookupActionLabel(b.id, act));
+            m_btnTable->setItem(i, 0, col0);
+            m_btnTable->setItem(i, 1, col1);
+        }
+        m_btnTable->resizeColumnToContents(0);
+        box->addWidget(m_btnTable, 1);
+
+        auto *btnRow = new QHBoxLayout();
+        auto *changeBtn = new QPushButton(QStringLiteral("Change action…"));
+        connect(changeBtn, &QPushButton::clicked, this, &MainWindow::onChangeButtonAction);
+        auto *learnBtn = new QPushButton(QStringLiteral("Learn: press a button…"));
+        connect(learnBtn, &QPushButton::clicked, this, [this, learnBtn]() {
+            learnBtn->setEnabled(false);
+            setStatus(QStringLiteral("Press the physical button you want to change…"));
+            std::thread([this, learnBtn]() {
+                const QString hit = captureOneButton(5000);
+                QMetaObject::invokeMethod(this, [this, learnBtn, hit]() {
+                    learnBtn->setEnabled(true);
+                    if (hit.isEmpty()) {
+                        setStatus(QStringLiteral("No button pressed (timed out)."));
+                        return;
+                    }
+                    for (int r = 0; r < m_btnTable->rowCount(); ++r) {
+                        if (m_btnTable->item(r, 0)->data(Qt::UserRole).toString() == hit) {
+                            m_btnTable->selectRow(r);
+                            m_btnTable->scrollToItem(m_btnTable->item(r, 0));
+                            setStatus(QStringLiteral("Detected: ") + m_btnTable->item(r, 0)->text());
+                            onChangeButtonAction();
+                            break;
+                        }
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
+        });
+        auto *resetBtn = new QPushButton(QStringLiteral("Restore defaults"));
+        connect(resetBtn, &QPushButton::clicked, this, [this]() {
+            m_bindings = kDefaults;
+            for (int r = 0; r < m_btnTable->rowCount(); ++r) {
+                const QString bid = m_btnTable->item(r, 0)->data(Qt::UserRole).toString();
+                m_btnTable->item(r, 1)->setText(lookupActionLabel(bid, m_bindings.value(bid, QStringLiteral("none"))));
+            }
+            saveBindings();
+            setStatus(QStringLiteral("Restored default button bindings."));
+        });
+        btnRow->addWidget(changeBtn);
+        btnRow->addWidget(learnBtn);
+        btnRow->addStretch(1);
+        btnRow->addWidget(resetBtn);
+        box->addLayout(btnRow);
+        return page;
+    }
+
+    void onChangeButtonAction() {
+        const int row = m_btnTable->currentRow();
+        if (row < 0) {
+            setStatus(QStringLiteral("Select a button row first."));
+            return;
+        }
+        const QString bid = m_btnTable->item(row, 0)->data(Qt::UserRole).toString();
+        const QString blabel = m_btnTable->item(row, 0)->text();
+        const QString current = m_bindings.value(bid, QStringLiteral("none"));
+
+        QDialog dlg(this);
+        dlg.setWindowTitle(blabel + QStringLiteral(" sends…"));
+        dlg.resize(500, 480);
+        auto *vbox = new QVBoxLayout(&dlg);
+        auto *content = new QWidget();
+        auto *rbox = new QVBoxLayout(content);
+        const auto &choices = (bid == QStringLiteral("home")) ? kHomeActions : kActions;
+        QMap<QString, QRadioButton *> radios;
+        for (const auto &ch : choices) {
+            auto *rb = new QRadioButton(ch.label);
+            rb->setChecked(ch.id == current);
+            rbox->addWidget(rb);
+            radios.insert(ch.id, rb);
+        }
+        rbox->addStretch(1);
+        vbox->addWidget(wrapScroll(content), 1);
+
+        auto *bbox = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Ok);
+        connect(bbox, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(bbox, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        vbox->addWidget(bbox);
+        if (dlg.exec() != QDialog::Accepted)
+            return;
+
+        QString chosen = current;
+        for (auto it = radios.cbegin(); it != radios.cend(); ++it) {
+            if (it.value()->isChecked()) {
+                chosen = it.key();
+                break;
+            }
+        }
+        m_bindings[bid] = chosen;
+        m_btnTable->item(row, 1)->setText(lookupActionLabel(bid, chosen));
+        saveBindings();
+        setStatus(QStringLiteral("Saved: %1 -> %2").arg(blabel, lookupActionLabel(bid, chosen)));
+    }
+
+    // ------------------------------------------------------------------
+    // Page 1: Bottom Bar (lazy)
+    // ------------------------------------------------------------------
+    void loadBottomBarUi() {
+        int height = 64;
+        bool floating = true;
+        QString spacing = QStringLiteral("even");
+        QStringList widgets = kDefaultBarWidgets;
+
+        const QString raw = readTrimmed(duoUserConfigDir() + QStringLiteral("/bottom-bar.json"));
+        if (!raw.isEmpty()) {
+            const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+            if (doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                const int h = obj.value(QStringLiteral("height")).toInt(height);
+                if (h >= 48 && h <= 88)
+                    height = h;
+                if (obj.value(QStringLiteral("floating")).isBool())
+                    floating = obj.value(QStringLiteral("floating")).toBool();
+                const QString sp = obj.value(QStringLiteral("spacing")).toString();
+                if (sp == QStringLiteral("even") || sp == QStringLiteral("fixed") || sp == QStringLiteral("compact"))
+                    spacing = sp;
+                if (obj.value(QStringLiteral("widgets")).isArray()) {
+                    QStringList valid;
+                    for (const auto &v : obj.value(QStringLiteral("widgets")).toArray()) {
+                        const QString pid = v.toString();
+                        for (const auto &cat : kWidgetCatalog) {
+                            if (cat.id == pid) {
+                                valid.append(pid);
+                                break;
+                            }
+                        }
+                    }
+                    if (!valid.isEmpty())
+                        widgets = valid;
+                }
+            }
+        }
+
+        m_barList->clear();
+        QMap<QString, QString> labels;
+        for (const auto &cat : kWidgetCatalog)
+            labels.insert(cat.id, cat.label);
+
+        QSet<QString> added;
+        auto addEntry = [&](const QString &pid, bool checked) {
+            auto *item = new QListWidgetItem(labels.value(pid, pid));
+            item->setData(Qt::UserRole, pid);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+            item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+            m_barList->addItem(item);
+            added.insert(pid);
+        };
+        for (const QString &pid : widgets) {
+            if (labels.contains(pid) && !added.contains(pid))
+                addEntry(pid, true);
+        }
+        for (const auto &cat : kWidgetCatalog) {
+            if (!added.contains(cat.id))
+                addEntry(cat.id, false);
+        }
+        m_barHeight->setValue(height);
+        const int spIdx = m_barSpacing->findData(spacing);
+        if (spIdx >= 0)
+            m_barSpacing->setCurrentIndex(spIdx);
+        m_barFloating->setChecked(floating);
+    }
+
+    QWidget *buildBottomBarPage() {
+        auto *page = new QWidget();
+        auto *box = new QVBoxLayout(page);
+        box->setContentsMargins(6, 6, 6, 6);
+        box->setSpacing(10);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Standalone Bottom Screen Widget Bar")));
+        box->addWidget(makeDescLabel(QStringLiteral("Configures the touch-friendly standalone bottom panel widgets, spacing, and height without a compressed system tray.")));
+
+        m_barList = new QListWidget();
+        QScroller::grabGesture(m_barList->viewport(), QScroller::LeftMouseButtonGesture);
+        box->addWidget(m_barList, 1);
+
+        auto *orderRow = new QHBoxLayout();
+        auto *upBtn = new QPushButton(QStringLiteral("Move Up"));
+        auto *dnBtn = new QPushButton(QStringLiteral("Move Down"));
+        auto moveRow = [this](int delta) {
+            const int r = m_barList->currentRow();
+            const int nr = r + delta;
+            if (r < 0 || nr < 0 || nr >= m_barList->count())
+                return;
+            QListWidgetItem *it = m_barList->takeItem(r);
+            m_barList->insertItem(nr, it);
+            m_barList->setCurrentRow(nr);
+        };
+        connect(upBtn, &QPushButton::clicked, this, [moveRow]() { moveRow(-1); });
+        connect(dnBtn, &QPushButton::clicked, this, [moveRow]() { moveRow(1); });
+        orderRow->addWidget(upBtn);
+        orderRow->addWidget(dnBtn);
+        orderRow->addStretch(1);
+        box->addLayout(orderRow);
+
+        auto *optsRow = new QHBoxLayout();
+        optsRow->setSpacing(10);
+        optsRow->addWidget(new QLabel(QStringLiteral("Bar height (px):")));
+        m_barHeight = new QSpinBox();
+        m_barHeight->setRange(48, 88);
+        m_barHeight->setSingleStep(2);
+        optsRow->addWidget(m_barHeight);
+
+        optsRow->addWidget(new QLabel(QStringLiteral("Spacing:")));
+        m_barSpacing = new QComboBox();
+        m_barSpacing->addItem(QStringLiteral("Evenly spaced (full width)"), QStringLiteral("even"));
+        m_barSpacing->addItem(QStringLiteral("Fixed gap (24 px)"), QStringLiteral("fixed"));
+        m_barSpacing->addItem(QStringLiteral("Compact (no gaps)"), QStringLiteral("compact"));
+        optsRow->addWidget(m_barSpacing);
+
+        m_barFloating = new QCheckBox(QStringLiteral("Floating panel"));
+        optsRow->addWidget(m_barFloating);
+        optsRow->addStretch(1);
+        box->addLayout(optsRow);
+
+        auto *btnRow = new QHBoxLayout();
+        auto *applyBtn = new QPushButton(QStringLiteral("Apply Bottom Bar"));
+        connect(applyBtn, &QPushButton::clicked, this, [this]() {
+            QJsonArray widgets;
+            for (int i = 0; i < m_barList->count(); ++i) {
+                QListWidgetItem *it = m_barList->item(i);
+                if (it->checkState() == Qt::Checked)
+                    widgets.append(it->data(Qt::UserRole).toString());
+            }
+            if (widgets.isEmpty()) {
+                setStatus(QStringLiteral("Select at least one bottom bar widget."));
+                return;
+            }
+            QJsonObject cfg;
+            cfg.insert(QStringLiteral("height"), m_barHeight->value());
+            cfg.insert(QStringLiteral("floating"), m_barFloating->isChecked());
+            const QString sp = m_barSpacing->currentData().toString();
+            cfg.insert(QStringLiteral("spacing"), sp);
+            cfg.insert(QStringLiteral("widgets"), widgets);
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/bottom-bar.json"),
+                          QString::fromUtf8(QJsonDocument(cfg).toJson(QJsonDocument::Indented)));
+            const int count = widgets.size();
+            const int h = m_barHeight->value();
+            setStatus(QStringLiteral("Applying bottom bar…"));
+            runAsync(kBottomBar, {QStringLiteral("apply")}, {},
+                     [this, count, sp, h](int rc, const QString &out) {
+                         setStatus(rc == 0
+                                       ? QStringLiteral("Applied bottom bar (%1 widgets, %2, %3px).").arg(count).arg(sp).arg(h)
+                                       : QStringLiteral("Failed applying bottom bar: ") + out);
+                     });
+        });
+        auto *resetBtn = new QPushButton(QStringLiteral("Restore Default Bar"));
+        connect(resetBtn, &QPushButton::clicked, this, [this]() {
+            setStatus(QStringLiteral("Restoring default bottom bar…"));
+            runAsync(kBottomBar, {QStringLiteral("reset")}, {},
+                     [this](int rc, const QString &out) {
+                         loadBottomBarUi();
+                         setStatus(rc == 0 ? QStringLiteral("Restored default bottom widget bar.")
+                                           : QStringLiteral("Failed resetting bottom bar: ") + out);
+                     });
+        });
+        btnRow->addWidget(applyBtn);
+        btnRow->addStretch(1);
+        btnRow->addWidget(resetBtn);
+        box->addLayout(btnRow);
+
+        loadBottomBarUi();
+        return page;
+    }
+
+    // ------------------------------------------------------------------
+    // Page 2: Displays & Backlight (lazy + native QtDBus)
+    // ------------------------------------------------------------------
+    void refreshBrightnessSliders() {
+        m_suppressBr = true;
+        int topPct = -1, botPct = -1;
+        for (const auto &d : dbusDisplays()) {
+            const int pct = qBound(12, static_cast<int>(std::lround(d.brightness * 100.0 / d.maxBrightness)), 100);
+            if (d.isInternal) {
+                m_topDispId = d.id;
+                m_topDispMax = d.maxBrightness;
+                m_topSlider->setValue(pct);
+                topPct = pct;
+            } else {
+                m_botDispId = d.id;
+                m_botDispMax = d.maxBrightness;
+                m_botSlider->setValue(pct);
+                botPct = pct;
+            }
+        }
+        if (topPct >= 0 && botPct >= 0)
+            m_bothSlider->setValue(qRound((topPct + botPct) / 2.0));
+        else if (topPct >= 0)
+            m_bothSlider->setValue(topPct);
+        else if (botPct >= 0)
+            m_bothSlider->setValue(botPct);
+        m_suppressBr = false;
+    }
+
+    void applyDisplayPct(bool isTop, int pct) {
+        const QString &did = isTop ? m_topDispId : m_botDispId;
+        const int mx = isTop ? m_topDispMax : m_botDispMax;
+        if (did.isEmpty())
+            return;
+        const int val = qMax(1, static_cast<int>(std::lround(pct * mx / 100.0)));
+        dbusSetBrightnessAsync(did, val);
+    }
+
+    QWidget *buildDisplaysPage() {
+        auto *content = new QWidget();
+        auto *box = new QVBoxLayout(content);
+        box->setContentsMargins(8, 8, 8, 8);
+        box->setSpacing(12);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Independent Backlight & Dual Display Controls")));
+        box->addWidget(makeDescLabel(QStringLiteral("Adjust Top and Bottom screen brightness independently via native PowerDevil D-Bus, or drag Both Screens to synchronize them together.")));
+
+        auto *grid = new QGridLayout();
+        grid->setHorizontalSpacing(12);
+        grid->setVerticalSpacing(10);
+
+        auto makeSlider = []() {
+            auto *s = new QSlider(Qt::Horizontal);
+            s->setRange(12, 100);
+            return s;
+        };
+        m_bothSlider = makeSlider();
+        m_topSlider = makeSlider();
+        m_botSlider = makeSlider();
+        auto *bothVal = new QLabel(QStringLiteral("--%"));
+        auto *topVal = new QLabel(QStringLiteral("--%"));
+        auto *botVal = new QLabel(QStringLiteral("--%"));
+
+        grid->addWidget(new QLabel(QStringLiteral("Both Screens:")), 0, 0);
+        grid->addWidget(m_bothSlider, 0, 1);
+        grid->addWidget(bothVal, 0, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Top Screen:")), 1, 0);
+        grid->addWidget(m_topSlider, 1, 1);
+        grid->addWidget(topVal, 1, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Bottom Screen:")), 2, 0);
+        grid->addWidget(m_botSlider, 2, 1);
+        grid->addWidget(botVal, 2, 2);
+        box->addLayout(grid);
+
+        connect(m_bothSlider, &QSlider::valueChanged, this, [this, bothVal](int pct) {
+            bothVal->setText(QString::number(pct) + QStringLiteral("%"));
+            if (m_suppressBr)
+                return;
+            m_suppressBr = true;
+            m_topSlider->setValue(pct);
+            m_botSlider->setValue(pct);
+            m_suppressBr = false;
+            applyDisplayPct(true, pct);
+            applyDisplayPct(false, pct);
+            setStatus(QStringLiteral("Both screens brightness: %1%").arg(pct));
+        });
+        connect(m_topSlider, &QSlider::valueChanged, this, [this, topVal](int pct) {
+            topVal->setText(QString::number(pct) + QStringLiteral("%"));
+            if (m_suppressBr)
+                return;
+            applyDisplayPct(true, pct);
+            m_suppressBr = true;
+            m_bothSlider->setValue(qRound((m_topSlider->value() + m_botSlider->value()) / 2.0));
+            m_suppressBr = false;
+            setStatus(QStringLiteral("Top screen brightness: %1%").arg(pct));
+        });
+        connect(m_botSlider, &QSlider::valueChanged, this, [this, botVal](int pct) {
+            botVal->setText(QString::number(pct) + QStringLiteral("%"));
+            if (m_suppressBr)
+                return;
+            applyDisplayPct(false, pct);
+            m_suppressBr = true;
+            m_bothSlider->setValue(qRound((m_topSlider->value() + m_botSlider->value()) / 2.0));
+            m_suppressBr = false;
+            setStatus(QStringLiteral("Bottom screen brightness: %1%").arg(pct));
+        });
+
+        refreshBrightnessSliders();
+
+        auto *btnRow = new QHBoxLayout();
+        auto *togBtn = new QPushButton(QStringLiteral("Toggle Bottom Screen On / Off"));
+        connect(togBtn, &QPushButton::clicked, this, [this]() {
+            runAsync(QStringLiteral("python3"),
+                     {QStringLiteral("-c"),
+                      QStringLiteral("import importlib.machinery,importlib.util;l=importlib.machinery.SourceFileLoader('b','/usr/local/bin/duo-backkey');s=importlib.util.spec_from_loader('b',l);m=importlib.util.module_from_spec(s);l.exec_module(m);print(m.toggle_bottom_screen())")},
+                     {},
+                     [this](int rc, const QString &out) {
+                         setStatus(rc == 0 ? QStringLiteral("Bottom screen turned ") + out + QStringLiteral(".")
+                                           : QStringLiteral("Toggle failed: ") + out);
+                     });
+        });
+        auto *detBtn = new QPushButton(QStringLiteral("Re-detect Bottom Screen (DP-1)"));
+        connect(detBtn, &QPushButton::clicked, this, [this]() {
+            runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), QStringLiteral("/usr/local/bin/duo-bottom-detect")}, {},
+                     [this](int rc, const QString &) {
+                         setStatus(rc == 0 ? QStringLiteral("Re-detected DP-1.") : QStringLiteral("DP-1 re-detect failed."));
+                     });
+        });
+        auto *refBtn = new QPushButton(QStringLiteral("Refresh Sliders"));
+        connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshBrightnessSliders);
+        btnRow->addWidget(togBtn);
+        btnRow->addWidget(detBtn);
+        btnRow->addStretch(1);
+        btnRow->addWidget(refBtn);
+        box->addLayout(btnRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("On-Screen Keyboard Height")));
+        box->addWidget(makeDescLabel(QStringLiteral("Sets the vertical height of the bottom-screen touch keyboard and restarts wvkbd.")));
+        auto *kbdRow = new QHBoxLayout();
+        const QString curKbd = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-height"), QStringLiteral("560"));
+        for (const auto &[px, lbl] : QVector<QPair<QString, QString>>{
+                 {QStringLiteral("420"), QStringLiteral("Small (420)")},
+                 {QStringLiteral("560"), QStringLiteral("Medium (560)")},
+                 {QStringLiteral("700"), QStringLiteral("Large (700)")},
+                 {QStringLiteral("960"), QStringLiteral("Full (960)")},
+             }) {
+            auto *b = new QPushButton(lbl);
+            connect(b, &QPushButton::clicked, this, [this, px]() {
+                writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-height"), px + QStringLiteral("\n"));
+                setActiveGroup(m_kbdBtns, px);
+                runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("restart")}, {}, nullptr);
+                setStatus(QStringLiteral("On-screen keyboard height set to ") + px + QStringLiteral(" px."));
+            });
+            kbdRow->addWidget(b);
+            m_kbdBtns.insert(px, b);
+        }
+        kbdRow->addStretch(1);
+        box->addLayout(kbdRow);
+        setActiveGroup(m_kbdBtns, curKbd);
+
+        box->addStretch(1);
+        return wrapScroll(content);
+    }
+
+    // ------------------------------------------------------------------
+    // Page 3: Power & Cooling (lazy + native QtDBus)
+    // ------------------------------------------------------------------
+    void refreshPowerInfo() {
+        const QString fanProf = readTrimmed(kFanFile, QStringLiteral("quiet"));
+        const QString cap = readTrimmed(kBatDir + QStringLiteral("/capacity"), QStringLiteral("?"));
+        const QString bstat = readTrimmed(kBatDir + QStringLiteral("/status"), QStringLiteral("?"));
+        const QString cStart = readTrimmed(kBatDir + QStringLiteral("/charge_control_start_threshold"), QStringLiteral("?"));
+        const QString cEnd = readTrimmed(kBatDir + QStringLiteral("/charge_control_end_threshold"), QStringLiteral("?"));
+        const QString ppCur = dbusGetPowerProfile();
+
+        QString rpm = QStringLiteral("?");
+        QDir hwDir(QStringLiteral("/sys/class/hwmon"));
+        for (const QString &entry : hwDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (readTrimmed(hwDir.filePath(entry) + QStringLiteral("/name")) == QStringLiteral("pwmfan")) {
+                rpm = readTrimmed(hwDir.filePath(entry) + QStringLiteral("/fan1_input"), QStringLiteral("?"));
+                break;
+            }
+        }
+        double maxC = 0.0;
+        QDir tzDir(QStringLiteral("/sys/class/thermal"));
+        for (const QString &entry : tzDir.entryList({QStringLiteral("thermal_zone*")}, QDir::Dirs)) {
+            bool ok = false;
+            const int mc = readTrimmed(tzDir.filePath(entry) + QStringLiteral("/temp")).toInt(&ok);
+            if (ok)
+                maxC = qMax(maxC, mc / 1000.0);
+        }
+
+        m_thermalLbl->setText(
+            QStringLiteral("Fan profile: %1 (%2 RPM)  |  Peak sensor: %3°C\n"
+                           "Battery: %4% (%5)  |  Charge limits: %6–%7%  |  Power profile: %8")
+                .arg(fanProf, rpm, QString::number(maxC, 'f', 1), cap, bstat, cStart, cEnd, ppCur));
+
+        setActiveGroup(m_fanBtns, fanProf);
+        setActiveGroup(m_chgBtns, m_chgBtns.contains(cEnd) ? cEnd : QString());
+        setActiveGroup(m_ppBtns, m_ppBtns.contains(ppCur) ? ppCur : QString());
+
+        bool okEnd = false;
+        const int endInt = cEnd.toInt(&okEnd);
+        if (okEnd) {
+            m_suppressChg = true;
+            m_chgSlider->setValue(qBound(70, endInt, 100));
+            m_suppressChg = false;
+        }
+
+        const bool lidActive = dbusServiceActiveState(QStringLiteral("duo-lid.service")) == QStringLiteral("active");
+        const bool boostActive = dbusServiceActiveState(QStringLiteral("duo-input-boost.service")) == QStringLiteral("active");
+        m_suppressToggles = true;
+        m_lidCheck->setChecked(lidActive);
+        m_boostCheck->setChecked(boostActive);
+        m_suppressToggles = false;
+    }
+
+    QWidget *buildPowerPage() {
+        auto *content = new QWidget();
+        auto *box = new QVBoxLayout(content);
+        box->setContentsMargins(8, 8, 8, 8);
+        box->setSpacing(10);
+
+        m_thermalLbl = new QLabel();
+        box->addWidget(m_thermalLbl);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Fan Profile")));
+        box->addWidget(makeDescLabel(QStringLiteral("Controls when the cooling fan spins up based on SoC temperature.")));
+        auto *fanRow = new QHBoxLayout();
+        for (const auto &[prof, desc] : QVector<QPair<QString, QString>>{
+                 {QStringLiteral("quiet"), QStringLiteral("Quiet (off <72°C)")},
+                 {QStringLiteral("balanced"), QStringLiteral("Balanced (>62°C)")},
+                 {QStringLiteral("performance"), QStringLiteral("Performance (>55°C)")},
+             }) {
+            auto *b = new QPushButton(desc);
+            connect(b, &QPushButton::clicked, this, [this, prof]() {
+                runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("fan-profile"), prof}, {},
+                         [this, prof](int rc, const QString &out) {
+                             refreshPowerInfo();
+                             setStatus(rc == 0 ? QStringLiteral("Fan profile set to ") + prof + QStringLiteral(".")
+                                               : QStringLiteral("Failed: ") + out);
+                         });
+            });
+            fanRow->addWidget(b);
+            m_fanBtns.insert(prof, b);
+        }
+        fanRow->addStretch(1);
+        box->addLayout(fanRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Battery Charge Limit")));
+        box->addWidget(makeDescLabel(QStringLiteral("Stops charging at the target percentage to reduce battery wear. On USB power the device runs in bypass mode without force-discharging.")));
+        auto *chgRow = new QHBoxLayout();
+        auto applyCharge = [this](int start, int end) {
+            runAsync(QStringLiteral("sudo"),
+                     {QStringLiteral("-n"), kSysSet, QStringLiteral("charge-limit"), QString::number(start), QString::number(end)},
+                     {},
+                     [this, start, end](int rc, const QString &out) {
+                         refreshPowerInfo();
+                         setStatus(rc == 0 ? QStringLiteral("Battery charge limit set to %1–%2%.").arg(start).arg(end)
+                                           : QStringLiteral("Failed: ") + out);
+                     });
+        };
+        struct ChgPreset { int s; int e; QString lbl; };
+        for (const auto &p : QVector<ChgPreset>{
+                 {95, 100, QStringLiteral("100% Full")},
+                 {90, 95, QStringLiteral("95% High")},
+                 {80, 85, QStringLiteral("85% Daily")},
+                 {75, 80, QStringLiteral("80% Longevity")},
+             }) {
+            auto *b = new QPushButton(p.lbl);
+            connect(b, &QPushButton::clicked, this, [applyCharge, s = p.s, e = p.e]() { applyCharge(s, e); });
+            chgRow->addWidget(b);
+            m_chgBtns.insert(QString::number(p.e), b);
+        }
+        chgRow->addStretch(1);
+        box->addLayout(chgRow);
+
+        m_chgDebounce = new QTimer(this);
+        m_chgDebounce->setSingleShot(true);
+        m_chgDebounce->setInterval(150);
+        m_chgSlider = new QSlider(Qt::Horizontal);
+        m_chgSlider->setRange(70, 100);
+        auto *chgValLbl = new QLabel(QStringLiteral("--%"));
+        connect(m_chgSlider, &QSlider::valueChanged, this, [this, chgValLbl](int val) {
+            chgValLbl->setText(QString::number(val) + QStringLiteral("%"));
+            if (!m_suppressChg)
+                m_chgDebounce->start();
+        });
+        connect(m_chgDebounce, &QTimer::timeout, this, [this, applyCharge]() {
+            const int end = m_chgSlider->value();
+            applyCharge(qMax(50, end - 5), end);
+        });
+        auto *sliderRow = new QHBoxLayout();
+        sliderRow->addWidget(new QLabel(QStringLiteral("Custom limit:")));
+        sliderRow->addWidget(m_chgSlider, 1);
+        sliderRow->addWidget(chgValLbl);
+        box->addLayout(sliderRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("System Power Profile")));
+        box->addWidget(makeDescLabel(QStringLiteral("Switches KDE power-profiles-daemon CPU and platform power policy via native D-Bus.")));
+        auto *ppRow = new QHBoxLayout();
+        for (const QString &pp : {QStringLiteral("balanced"), QStringLiteral("power-saver")}) {
+            auto *b = new QPushButton(pp);
+            connect(b, &QPushButton::clicked, this, [this, pp]() {
+                QString err;
+                const bool ok = dbusSetPowerProfile(pp, &err);
+                refreshPowerInfo();
+                setStatus(ok ? QStringLiteral("Power profile: ") + pp : QStringLiteral("Failed: ") + err);
+            });
+            ppRow->addWidget(b);
+            m_ppBtns.insert(pp, b);
+        }
+        ppRow->addStretch(1);
+        box->addLayout(ppRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Lid-Close Suspend")));
+        box->addWidget(makeDescLabel(QStringLiteral("Automatically blanks both screens and suspends after the lid stays closed for 2 seconds. Turn off to keep audio or background tasks running with the lid shut.")));
+        m_lidCheck = new QCheckBox(QStringLiteral("Suspend when lid closes"));
+        connect(m_lidCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            const QString mode = on ? QStringLiteral("on") : QStringLiteral("off");
+            runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("lid-suspend"), mode}, {},
+                     [this, mode](int rc, const QString &out) {
+                         setStatus(rc == 0 ? QStringLiteral("Lid-close suspend: ") + mode : QStringLiteral("Failed: ") + out);
+                     });
+        });
+        box->addWidget(m_lidCheck);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("CPU Input Boost")));
+        box->addWidget(makeDescLabel(QStringLiteral("Briefly boosts CPU clocks on touch, gamepad, or button input for snappier UI responsiveness. Turn off to prioritize battery life.")));
+        m_boostCheck = new QCheckBox(QStringLiteral("Enable CPU input boost"));
+        connect(m_boostCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            const QString mode = on ? QStringLiteral("on") : QStringLiteral("off");
+            runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("input-boost"), mode}, {},
+                     [this, mode](int rc, const QString &out) {
+                         setStatus(rc == 0 ? QStringLiteral("CPU input boost: ") + mode : QStringLiteral("Failed: ") + out);
+                     });
+        });
+        box->addWidget(m_boostCheck);
+
+        auto *refBtn = new QPushButton(QStringLiteral("Refresh Sensors"));
+        connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshPowerInfo);
+        auto *refRow = new QHBoxLayout();
+        refRow->addWidget(refBtn);
+        refRow->addStretch(1);
+        box->addLayout(refRow);
+        box->addStretch(1);
+
+        refreshPowerInfo();
+        return wrapScroll(content);
+    }
+
+    // ------------------------------------------------------------------
+    // Page 4: System (lazy + async kscreen-doctor/wpctl + native QtDBus)
+    // ------------------------------------------------------------------
+    void updateSystemLabelText() {
+        QString kver = QStringLiteral("?");
+        struct utsname u{};
+        if (::uname(&u) == 0)
+            kver = QString::fromLocal8Bit(u.release);
+        const QString rng = readTrimmed(QStringLiteral("/sys/class/misc/hw_random/rng_current"), QStringLiteral("none"));
+        const int failedN = dbusFailedUnitsCount();
+        const QString lidSt = dbusServiceActiveState(QStringLiteral("duo-lid.service"));
+        const QString boostSt = dbusServiceActiveState(QStringLiteral("duo-input-boost.service"));
+
+        m_sysLbl->setText(
+            QStringLiteral("Kernel: %1\n"
+                           "HW RNG: %2\n"
+                           "Default Audio Sink: %3\n"
+                           "Lid Suspend: %4  |  CPU Input Boost: %5\n"
+                           "Failed systemd units: %6\n\n%7")
+                .arg(kver, rng, m_cachedSinkDesc, lidSt, boostSt)
+                .arg(failedN)
+                .arg(m_cachedDisplaySummary));
+    }
+
+    void refreshSystemInfo() {
+        updateSystemLabelText();
+        runAsync(QStringLiteral("wpctl"), {QStringLiteral("inspect"), QStringLiteral("@DEFAULT_AUDIO_SINK@")}, {},
+                 [this](int, const QString &out) {
+                     QString sink = QStringLiteral("?");
+                     for (const QString &line : out.split(u'\n')) {
+                         if (line.contains(QStringLiteral("node.description"))) {
+                             sink = line.section(u'=', 1).trimmed();
+                             if (sink.startsWith(u'"') && sink.endsWith(u'"') && sink.size() >= 2)
+                                 sink = sink.mid(1, sink.size() - 2);
+                             break;
+                         }
+                     }
+                     m_cachedSinkDesc = sink;
+                     updateSystemLabelText();
+                 });
+        runAsync(QStringLiteral("kscreen-doctor"), {QStringLiteral("-o")}, {},
+                 [this](int, const QString &out) {
+                     const QString clean = stripAnsi(out);
+                     QStringList outs;
+                     for (const QString &rawLine : clean.split(u'\n')) {
+                         const QString line = rawLine.trimmed();
+                         if (line.startsWith(QStringLiteral("Output:"))) {
+                             outs.append(line);
+                         } else if (!outs.isEmpty() &&
+                                    (line == QStringLiteral("enabled") ||
+                                     line == QStringLiteral("disabled") ||
+                                     line.startsWith(QStringLiteral("Geometry:")) ||
+                                     line.startsWith(QStringLiteral("Scale:")) ||
+                                     line.startsWith(QStringLiteral("Brightness control:")))) {
+                             outs.append(QStringLiteral("  ") + line);
+                         }
+                     }
+                     m_cachedDisplaySummary = outs.isEmpty() ? QStringLiteral("(querying displays…)") : outs.join(u'\n');
+                     updateSystemLabelText();
+                 });
+    }
+
+    QWidget *buildSystemPage() {
+        auto *content = new QWidget();
+        auto *box = new QVBoxLayout(content);
+        box->setContentsMargins(8, 8, 8, 8);
+        box->setSpacing(10);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Hardware & OS Telemetry")));
+        box->addWidget(makeDescLabel(QStringLiteral("Live kernel, audio sink, service health, and display topology reported by KWin.")));
+
+        m_sysLbl = new QLabel();
+        m_sysLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_sysLbl->setProperty("duoMono", true);
+        box->addWidget(m_sysLbl);
+
+        auto *refBtn = new QPushButton(QStringLiteral("Refresh Status"));
+        connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshSystemInfo);
+        auto *refRow = new QHBoxLayout();
+        refRow->addWidget(refBtn);
+        refRow->addStretch(1);
+        box->addLayout(refRow);
+        box->addStretch(1);
+
+        refreshSystemInfo();
+        return wrapScroll(content);
+    }
+
+    bool m_darkMode = true;
+    bool m_builtTabs[5] = {true, false, false, false, false};
+
+    QPushButton *m_themeBtn = nullptr;
+    QListWidget *m_sidebar = nullptr;
+    QStackedWidget *m_stack = nullptr;
+    QLabel *m_statusLbl = nullptr;
+
+    // Page 0
+    QMap<QString, QString> m_bindings;
+    QCheckBox *m_mouseCheck = nullptr;
+    QComboBox *m_stickCombo = nullptr;
+    QCheckBox *m_naturalCheck = nullptr;
+    QMap<QString, QPushButton *> m_mouseSpeedBtns;
+    QTableWidget *m_btnTable = nullptr;
+
+    // Page 1
+    QListWidget *m_barList = nullptr;
+    QSpinBox *m_barHeight = nullptr;
+    QComboBox *m_barSpacing = nullptr;
+    QCheckBox *m_barFloating = nullptr;
+
+    // Page 2
+    bool m_suppressBr = false;
+    QString m_topDispId;
+    QString m_botDispId;
+    int m_topDispMax = 10000;
+    int m_botDispMax = 10000;
+    QSlider *m_bothSlider = nullptr;
+    QSlider *m_topSlider = nullptr;
+    QSlider *m_botSlider = nullptr;
+    QMap<QString, QPushButton *> m_kbdBtns;
+
+    // Page 3
+    bool m_suppressChg = false;
+    bool m_suppressToggles = false;
+    QLabel *m_thermalLbl = nullptr;
+    QMap<QString, QPushButton *> m_fanBtns;
+    QMap<QString, QPushButton *> m_chgBtns;
+    QMap<QString, QPushButton *> m_ppBtns;
+    QSlider *m_chgSlider = nullptr;
+    QTimer *m_chgDebounce = nullptr;
+    QCheckBox *m_lidCheck = nullptr;
+    QCheckBox *m_boostCheck = nullptr;
+
+    // Page 4
+    QLabel *m_sysLbl = nullptr;
+    QString m_cachedSinkDesc = QStringLiteral("querying…");
+    QString m_cachedDisplaySummary = QStringLiteral("querying displays…");
+};
+
+int main(int argc, char *argv[]) {
+    if (::geteuid() == 0) {
+        std::fprintf(stderr, "Run as the desktop user, not root.\n");
+        return 1;
+    }
+
+    QElapsedTimer benchTimer;
+    benchTimer.start();
+    bool benchStartup = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--bench-startup") == 0)
+            benchStartup = true;
+    }
+
+    QApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("duolite-control"));
+    app.setApplicationDisplayName(QStringLiteral("DuoLite Control"));
+
+    MainWindow win;
+    win.show();
+
+    if (benchStartup) {
+        QTimer::singleShot(0, &app, [&]() {
+            const qint64 ms = benchTimer.elapsed();
+            const QString rss = readVmRssKb();
+            std::printf("BENCH_STARTUP_MS=%lld\nBENCH_VMRSS=%s\n",
+                        static_cast<long long>(ms), rss.toUtf8().constData());
+            std::fflush(stdout);
+            app.quit();
+        });
+    }
+
+    return app.exec();
+}
+
+#include "main.moc"
