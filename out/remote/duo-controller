@@ -588,19 +588,24 @@ class Window(Gtk.Window):
         box.pack_start(make_section_label("Independent Backlight & Dual Display Controls"), False, False, 0)
 
         self._disp_ids: dict[str, tuple[str, int]] = {}
+        self.both_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 12, 100, 1)
         self.top_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 12, 100, 1)
         self.bot_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 12, 100, 1)
+        self.both_scale.connect("value-changed", self._on_both_brightness_scale)
         self.top_scale.connect("value-changed", lambda s: self._on_brightness_scale("top", s))
         self.bot_scale.connect("value-changed", lambda s: self._on_brightness_scale("bot", s))
 
         grid = Gtk.Grid(column_spacing=12, row_spacing=10)
         box.pack_start(grid, False, False, 0)
-        grid.attach(Gtk.Label(label="Top Screen (%):", xalign=0), 0, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Both Screens (%):", xalign=0), 0, 0, 1, 1)
+        self.both_scale.set_hexpand(True)
+        grid.attach(self.both_scale, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Top Screen (%):", xalign=0), 0, 1, 1, 1)
         self.top_scale.set_hexpand(True)
-        grid.attach(self.top_scale, 1, 0, 1, 1)
-        grid.attach(Gtk.Label(label="Bottom Screen (%):", xalign=0), 0, 1, 1, 1)
+        grid.attach(self.top_scale, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="Bottom Screen (%):", xalign=0), 0, 2, 1, 1)
         self.bot_scale.set_hexpand(True)
-        grid.attach(self.bot_scale, 1, 1, 1, 1)
+        grid.attach(self.bot_scale, 1, 2, 1, 1)
 
         self._refresh_brightness_sliders()
 
@@ -631,31 +636,60 @@ class Window(Gtk.Window):
         self._suppress_br = True
         try:
             props = screen_brightness_props()
+            top_pct, bot_pct = None, None
             for did, (lbl, cur, mx, is_int) in props.items():
                 pct = max(12, min(100, round(cur * 100 / mx))) if mx else 70
                 if is_int:
                     self._disp_ids["top"] = (did, mx)
                     self.top_scale.set_value(pct)
+                    top_pct = pct
                 elif lbl == "Bottom Screen" or not is_int:
                     self._disp_ids["bot"] = (did, mx)
                     self.bot_scale.set_value(pct)
+                    bot_pct = pct
+            vals = [v for v in (top_pct, bot_pct) if v is not None]
+            if vals:
+                self.both_scale.set_value(round(sum(vals) / len(vals)))
         finally:
             self._suppress_br = False
 
-    def _on_brightness_scale(self, which: str, scale: Gtk.Scale) -> None:
-        if getattr(self, "_suppress_br", False):
-            return
+    def _apply_display_pct(self, which: str, pct: int) -> None:
         info = self._disp_ids.get(which)
         if not info:
             return
         did, mx = info
-        pct = int(round(scale.get_value()))
         val = max(1, round(pct * mx / 100))
         run_cmd([
             "qdbus6", "org.kde.Solid.PowerManagement",
             f"/org/kde/ScreenBrightness/{did}",
             "org.kde.ScreenBrightness.Display.SetBrightness", str(val), "1",
         ])
+
+    def _on_both_brightness_scale(self, scale: Gtk.Scale) -> None:
+        if getattr(self, "_suppress_br", False):
+            return
+        pct = int(round(scale.get_value()))
+        self._suppress_br = True
+        try:
+            self.top_scale.set_value(pct)
+            self.bot_scale.set_value(pct)
+        finally:
+            self._suppress_br = False
+        self._apply_display_pct("top", pct)
+        self._apply_display_pct("bot", pct)
+        self.set_status(f"Both screens brightness: {pct}%")
+
+    def _on_brightness_scale(self, which: str, scale: Gtk.Scale) -> None:
+        if getattr(self, "_suppress_br", False):
+            return
+        pct = int(round(scale.get_value()))
+        self._apply_display_pct(which, pct)
+        self._suppress_br = True
+        try:
+            avg = round((self.top_scale.get_value() + self.bot_scale.get_value()) / 2)
+            self.both_scale.set_value(avg)
+        finally:
+            self._suppress_br = False
         self.set_status(f"{'Top' if which == 'top' else 'Bottom'} screen brightness: {pct}%")
 
     def on_toggle_bottom(self, _widget) -> None:
