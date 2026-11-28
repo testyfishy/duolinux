@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Validated root helper for Duo Controller system settings."""
+"""Validated root helper for DuoLite Control system settings."""
 from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -12,8 +13,13 @@ MOUSE_FILE = pathlib.Path("/etc/duo/mouse-mode")
 CHARGE_FILE = pathlib.Path("/etc/duo/charge-limit")
 CTRL_FILE = pathlib.Path("/etc/duo/controller.json")
 BAT_DIR = pathlib.Path("/sys/class/power_supply/battery")
+MOUSE_PROFILES = (
+    pathlib.Path("/etc/inputplumber/profiles/mouse-left.yaml"),
+    pathlib.Path("/etc/inputplumber/profiles/mouse-right.yaml"),
+)
 
 VALID_FANS = ("quiet", "balanced", "performance")
+VALID_SPEEDS = ("500", "900", "1400", "2000")
 
 
 def write_text(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
@@ -83,18 +89,45 @@ def set_controller_json() -> int:
     return subprocess.run(["/usr/local/bin/duo-controller-apply"], check=False).returncode
 
 
+def set_mouse_speed(speed: str) -> int:
+    if speed not in VALID_SPEEDS:
+        print(f"invalid mouse speed: {speed}", file=sys.stderr)
+        return 2
+    for profile in MOUSE_PROFILES:
+        if profile.exists():
+            text = profile.read_text()
+            updated = re.sub(r"speed_pps:\s*\d+", f"speed_pps: {speed}", text)
+            write_text(profile, updated)
+    return subprocess.run(["/usr/local/bin/duo-mouse-apply"], check=False).returncode
+
+
+def set_systemd_toggle(unit: str, mode: str) -> int:
+    if mode not in ("on", "off"):
+        print(f"invalid mode for {unit}: {mode}", file=sys.stderr)
+        return 2
+    action = "enable" if mode == "on" else "disable"
+    return subprocess.run(["systemctl", action, "--now", unit], check=False).returncode
+
+
 def main() -> int:
     args = sys.argv[1:]
     if len(args) == 2 and args[0] == "fan-profile":
         return set_fan_profile(args[1])
     if len(args) == 2 and args[0] == "mouse-mode":
         return set_mouse_mode(args[1])
+    if len(args) == 2 and args[0] == "mouse-speed":
+        return set_mouse_speed(args[1])
+    if len(args) == 2 and args[0] == "lid-suspend":
+        return set_systemd_toggle("duo-lid.service", args[1])
+    if len(args) == 2 and args[0] == "input-boost":
+        return set_systemd_toggle("duo-input-boost.service", args[1])
     if len(args) == 3 and args[0] == "charge-limit":
         return set_charge_limit(args[1], args[2])
     if len(args) == 1 and args[0] == "controller-json":
         return set_controller_json()
     print(
-        "Usage: duo-sys-set <fan-profile P|mouse-mode on|off|charge-limit S E|controller-json>",
+        "Usage: duo-sys-set <fan-profile P|mouse-mode on|off|mouse-speed 500|900|1400|2000|"
+        "lid-suspend on|off|input-boost on|off|charge-limit S E|controller-json>",
         file=sys.stderr,
     )
     return 2
