@@ -1,0 +1,931 @@
+// Duo pad, window-swap, 3s bottom-screen hold, and Plasma bottom brightness sync daemon.
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <condition_variable>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <linux/input.h>
+#include <linux/uinput.h>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <poll.h>
+#include <regex>
+#include <sstream>
+#include <string>
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <systemd/sd-bus.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr double kHoldBottomToggleSec = 3.0;
+constexpr int kHoldPollMs = 100;
+constexpr int kScrollTickMs = 5;
+constexpr int kIdleTickMs = 250;
+constexpr double kScrollDeadzone = 0.12;
+constexpr double kScrollMaxHiResPerSec = 2400.0;
+constexpr int kHiResStep = 120;
+
+const char *kBottomOffFlag = "/run/duo-bottom-off";
+const char *kConfigPath = "/etc/duo/controller.json";
+const char *kScrollDirPath = "/etc/duo/scroll-direction";
+const char *kScrollSourcePath = "/etc/duo/scroll-source";
+
+const char *kWatchedDevices[] = {
+    "InputPlumber Keyboard",
+    "duo-on-screen keyboard",
+    "Retroid Pocket Duo Lite Gamepad",
+    "Sony Interactive Entertainment DualSense Wireless Controller",
+};
+
+volatile std::sig_atomic_t gStop = 0;
+
+void handleSignal(int) {
+    gStop = 1;
+}
+
+double monoNow() {
+    struct timespec ts{};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+
+void ensureSessionEnv() {
+    const uid_t uid = ::getuid();
+    std::string runtimeDir = "/run/user/" + std::to_string(uid);
+    std::string dbusAddr = "unix:path=" + runtimeDir + "/bus";
+    ::setenv("XDG_RUNTIME_DIR", runtimeDir.c_str(), 0);
+    ::setenv("WAYLAND_DISPLAY", "wayland-0", 0);
+    ::setenv("DBUS_SESSION_BUS_ADDRESS", dbusAddr.c_str(), 0);
+}
+
+std::string readTrimmed(const char *path) {
+    std::ifstream in(path);
+    if (!in)
+        return {};
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    std::string s = ss.str();
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' '))
+        s.pop_back();
+    return s;
+}
+
+std::string toLower(std::string s) {
+    for (char &c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+int runExecWait(const std::vector<const char *> &argv, std::string *stdoutOut = nullptr) {
+    int pipefd[2] = {-1, -1};
+    if (stdoutOut && ::pipe(pipefd) != 0)
+        return 1;
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        if (stdoutOut) {
+            ::close(pipefd[0]);
+            ::close(pipefd[1]);
+        }
+        return 1;
+    }
+    if (pid == 0) {
+        if (stdoutOut) {
+            ::close(pipefd[0]);
+            ::dup2(pipefd[1], STDOUT_FILENO);
+            ::close(pipefd[1]);
+        } else {
+            int devnull = ::open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                ::dup2(devnull, STDOUT_FILENO);
+                ::dup2(devnull, STDERR_FILENO);
+                ::close(devnull);
+            }
+        }
+        std::vector<char *> mutArgs;
+        mutArgs.reserve(argv.size() + 1);
+        for (const char *a : argv)
+            mutArgs.push_back(const_cast<char *>(a));
+        mutArgs.push_back(nullptr);
+        ::execvp(mutArgs[0], mutArgs.data());
+        _exit(127);
+    }
+
+    if (stdoutOut) {
+        ::close(pipefd[1]);
+        stdoutOut->clear();
+        char buf[1024];
+        ssize_t r;
+        while ((r = ::read(pipefd[0], buf, sizeof(buf))) > 0)
+            stdoutOut->append(buf, static_cast<size_t>(r));
+        ::close(pipefd[0]);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+void spawnDetached(const std::vector<const char *> &argv) {
+    pid_t pid = ::fork();
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        pid_t inner = ::fork();
+        if (inner == 0) {
+            int devnull = ::open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                ::dup2(devnull, STDOUT_FILENO);
+                ::dup2(devnull, STDERR_FILENO);
+                ::close(devnull);
+            }
+            std::vector<char *> mutArgs;
+            mutArgs.reserve(argv.size() + 1);
+            for (const char *a : argv)
+                mutArgs.push_back(const_cast<char *>(a));
+            mutArgs.push_back(nullptr);
+            ::execvp(mutArgs[0], mutArgs.data());
+            _exit(127);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+}
+
+bool scrollEnabled() {
+    static double cachedAt = -10.0;
+    static bool cachedVal = true;
+    const double now = monoNow();
+    if (now - cachedAt < 5.0)
+        return cachedVal;
+    std::string v = toLower(readTrimmed(kScrollSourcePath));
+    cachedVal = (v != "inputplumber" && v != "wheel");
+    cachedAt = now;
+    return cachedVal;
+}
+
+bool naturalScroll() {
+    static double cachedAt = -10.0;
+    static bool cachedVal = true;
+    const double now = monoNow();
+    if (now - cachedAt < 1.0)
+        return cachedVal;
+    std::string v = toLower(readTrimmed(kScrollDirPath));
+    cachedVal = (v != "standard" && v != "inverted" && v != "off");
+    cachedAt = now;
+    return cachedVal;
+}
+
+std::string homeAction() {
+    std::string json = readTrimmed(kConfigPath);
+    if (json.empty())
+        return "launcher";
+    static const std::regex re(R"DELIM("home"\s*:\s*"([^"]*)")DELIM");
+    std::smatch m;
+    if (std::regex_search(json, m, re))
+        return m[1].str();
+    return "launcher";
+}
+
+// ------------------------------------------------------------------
+// Native sd-bus KWin global shortcut invocations
+// ------------------------------------------------------------------
+void invokeKwinShortcut(sd_bus *&bus, const char *shortcut) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!bus) {
+            if (sd_bus_open_user(&bus) < 0) {
+                bus = nullptr;
+                return;
+            }
+        }
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        int rc = sd_bus_call_method(
+            bus,
+            "org.kde.kglobalaccel",
+            "/component/kwin",
+            "org.kde.kglobalaccel.Component",
+            "invokeShortcut",
+            &err,
+            nullptr,
+            "s",
+            shortcut);
+        sd_bus_error_free(&err);
+        if (rc >= 0)
+            return;
+        sd_bus_unref(bus);
+        bus = nullptr;
+    }
+}
+
+void moveWindow(sd_bus *&bus, const char *direction) {
+    std::printf("duo-backkey: window %s\n", direction);
+    std::fflush(stdout);
+    const char *shortcut = (std::strcmp(direction, "previous") == 0)
+                               ? "Window to Previous Screen"
+                               : "Window to Next Screen";
+    invokeKwinShortcut(bus, shortcut);
+}
+
+void closeWindow(sd_bus *&bus) {
+    std::printf("duo-backkey: close window\n");
+    std::fflush(stdout);
+    invokeKwinShortcut(bus, "Window Close");
+}
+
+// ------------------------------------------------------------------
+// Bottom screen on/off toggle
+// ------------------------------------------------------------------
+bool isBottomOff() {
+    std::error_code ec;
+    if (fs::exists(kBottomOffFlag, ec))
+        return true;
+    std::string out;
+    runExecWait({"kscreen-doctor", "-o"}, &out);
+    bool inDp1 = false;
+    std::istringstream ss(out);
+    std::string line;
+    while (std::getline(ss, line)) {
+        if (line.find("Output:") != std::string::npos) {
+            inDp1 = (line.find("DP-1") != std::string::npos);
+        } else if (inDp1) {
+            std::string trimmed = line;
+            while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t'))
+                trimmed.erase(trimmed.begin());
+            while (!trimmed.empty() && (trimmed.back() == '\r' || trimmed.back() == ' '))
+                trimmed.pop_back();
+            if (trimmed == "disabled")
+                return true;
+        }
+    }
+    return false;
+}
+
+std::string toggleBottomScreen() {
+    if (isBottomOff()) {
+        std::printf("duo-backkey: bottom screen on\n");
+        std::fflush(stdout);
+        runExecWait({"sudo", "-n", "/usr/local/bin/duo-bottom-backlight", "on"});
+        runExecWait({
+            "kscreen-doctor",
+            "output.DP-1.enable",
+            "output.DP-1.mode.1280x960@60",
+            "output.DP-1.scale.1.6",
+            "output.DP-1.position.0,675",
+        });
+        spawnDetached({"notify-send", "-t", "1500", "DuoLite Control", "Bottom screen on"});
+        return "on";
+    }
+
+    std::printf("duo-backkey: bottom screen off\n");
+    std::fflush(stdout);
+    runExecWait({"kscreen-doctor", "output.DP-1.disable"});
+    runExecWait({"sudo", "-n", "/usr/local/bin/duo-bottom-backlight", "off"});
+    spawnDetached({
+        "notify-send",
+        "-t",
+        "1500",
+        "DuoLite Control",
+        "Bottom screen off (hold 3s to turn back on)",
+    });
+    return "off";
+}
+
+// ------------------------------------------------------------------
+// Native sd-bus Bottom Screen brightness sync worker
+// ------------------------------------------------------------------
+struct BrightnessSyncState {
+    std::mutex mtx;
+    std::condition_variable cv;
+    int pendingLevel = -1;
+    bool stop = false;
+
+    std::string cachedName;
+    int cachedMax = 10000;
+};
+
+void queueHwLevel(BrightnessSyncState &st, int brightness, int maxBrightness) {
+    if (maxBrightness <= 0)
+        return;
+    int lvl = std::clamp(
+        static_cast<int>(std::lround(static_cast<double>(brightness) * 255.0 / maxBrightness)),
+        0, 255);
+    {
+        std::lock_guard<std::mutex> lock(st.mtx);
+        st.pendingLevel = lvl;
+    }
+    st.cv.notify_all();
+}
+
+bool dbusGetStrProp(sd_bus *bus, const char *path, const char *iface, const char *prop, std::string &out) {
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = nullptr;
+    int rc = sd_bus_call_method(
+        bus, "org.kde.Solid.PowerManagement", path,
+        "org.freedesktop.DBus.Properties", "Get",
+        &err, &reply, "ss", iface, prop);
+    sd_bus_error_free(&err);
+    if (rc < 0 || !reply) {
+        if (reply) sd_bus_message_unref(reply);
+        return false;
+    }
+    const char *val = nullptr;
+    bool ok = (sd_bus_message_enter_container(reply, 'v', "s") >= 0 &&
+               sd_bus_message_read_basic(reply, 's', &val) >= 0 && val);
+    if (ok)
+        out = val;
+    sd_bus_message_unref(reply);
+    return ok;
+}
+
+bool dbusGetBoolProp(sd_bus *bus, const char *path, const char *iface, const char *prop, bool &out) {
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = nullptr;
+    int rc = sd_bus_call_method(
+        bus, "org.kde.Solid.PowerManagement", path,
+        "org.freedesktop.DBus.Properties", "Get",
+        &err, &reply, "ss", iface, prop);
+    sd_bus_error_free(&err);
+    if (rc < 0 || !reply) {
+        if (reply) sd_bus_message_unref(reply);
+        return false;
+    }
+    int bval = 0;
+    bool ok = (sd_bus_message_enter_container(reply, 'v', "b") >= 0 &&
+               sd_bus_message_read_basic(reply, 'b', &bval) >= 0);
+    if (ok)
+        out = (bval != 0);
+    sd_bus_message_unref(reply);
+    return ok;
+}
+
+bool dbusGetIntProp(sd_bus *bus, const char *path, const char *iface, const char *prop, int &out) {
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = nullptr;
+    int rc = sd_bus_call_method(
+        bus, "org.kde.Solid.PowerManagement", path,
+        "org.freedesktop.DBus.Properties", "Get",
+        &err, &reply, "ss", iface, prop);
+    sd_bus_error_free(&err);
+    if (rc < 0 || !reply) {
+        if (reply) sd_bus_message_unref(reply);
+        return false;
+    }
+    int32_t ival = 0;
+    bool ok = (sd_bus_message_enter_container(reply, 'v', "i") >= 0 &&
+               sd_bus_message_read_basic(reply, 'i', &ival) >= 0);
+    if (ok)
+        out = static_cast<int>(ival);
+    sd_bus_message_unref(reply);
+    return ok;
+}
+
+void refreshBottomDisplay(sd_bus *bus, BrightnessSyncState &st, bool syncNow) {
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = nullptr;
+    int rc = sd_bus_call_method(
+        bus, "org.kde.Solid.PowerManagement", "/org/kde/ScreenBrightness",
+        "org.freedesktop.DBus.Properties", "Get",
+        &err, &reply, "ss", "org.kde.ScreenBrightness", "DisplaysDBusNames");
+    sd_bus_error_free(&err);
+    if (rc < 0 || !reply) {
+        if (reply) sd_bus_message_unref(reply);
+        return;
+    }
+
+    std::vector<std::string> names;
+    if (sd_bus_message_enter_container(reply, 'v', "as") >= 0 &&
+        sd_bus_message_enter_container(reply, 'a', "s") >= 0) {
+        const char *name = nullptr;
+        while (sd_bus_message_read_basic(reply, 's', &name) > 0 && name)
+            names.emplace_back(name);
+    }
+    sd_bus_message_unref(reply);
+
+    for (const std::string &name : names) {
+        const std::string path = "/org/kde/ScreenBrightness/" + name;
+        std::string label;
+        bool isInternal = true;
+        if (!dbusGetStrProp(bus, path.c_str(), "org.kde.ScreenBrightness.Display", "Label", label))
+            continue;
+        if (!dbusGetBoolProp(bus, path.c_str(), "org.kde.ScreenBrightness.Display", "IsInternal", isInternal))
+            continue;
+        if (label == "Bottom Screen" || !isInternal) {
+            st.cachedName = name;
+            int maxB = 10000, curB = 0;
+            if (dbusGetIntProp(bus, path.c_str(), "org.kde.ScreenBrightness.Display", "MaxBrightness", maxB) &&
+                dbusGetIntProp(bus, path.c_str(), "org.kde.ScreenBrightness.Display", "Brightness", curB)) {
+                st.cachedMax = (maxB > 0) ? maxB : 10000;
+                if (syncNow)
+                    queueHwLevel(st, curB, st.cachedMax);
+            }
+            return;
+        }
+    }
+}
+
+struct SyncCbCtx {
+    sd_bus *bus;
+    BrightnessSyncState *st;
+};
+
+int onBrightnessChanged(sd_bus_message *m, void *userdata, sd_bus_error *) {
+    auto *ctx = static_cast<SyncCbCtx *>(userdata);
+    const char *dname = nullptr;
+    int32_t brightness = 0;
+    const char *s1 = nullptr, *s2 = nullptr;
+    if (sd_bus_message_read(m, "siss", &dname, &brightness, &s1, &s2) < 0)
+        return 0;
+    if (ctx->st->cachedName.empty())
+        refreshBottomDisplay(ctx->bus, *ctx->st, false);
+    if (dname && ctx->st->cachedName == dname)
+        queueHwLevel(*ctx->st, static_cast<int>(brightness), ctx->st->cachedMax);
+    return 0;
+}
+
+int onDisplayAdded(sd_bus_message *, void *userdata, sd_bus_error *) {
+    auto *ctx = static_cast<SyncCbCtx *>(userdata);
+    refreshBottomDisplay(ctx->bus, *ctx->st, true);
+    return 0;
+}
+
+void startBottomBrightnessSync(BrightnessSyncState &st, std::vector<std::thread> &threads) {
+    threads.emplace_back([&st]() {
+        int lastApplied = -1;
+        while (true) {
+            int lvl = -1;
+            {
+                std::unique_lock<std::mutex> lock(st.mtx);
+                st.cv.wait(lock, [&st]() { return st.pendingLevel >= 0 || st.stop; });
+                if (st.stop)
+                    return;
+                lvl = st.pendingLevel;
+                st.pendingLevel = -1;
+            }
+            if (lvl < 0 || lvl == lastApplied)
+                continue;
+            lastApplied = lvl;
+            std::string lvlStr = std::to_string(lvl);
+            runExecWait({"sudo", "-n", "/usr/local/bin/duo-bottom-backlight", "set", lvlStr.c_str()});
+        }
+    });
+
+    threads.emplace_back([&st]() {
+        sd_bus *bus = nullptr;
+        if (sd_bus_open_user(&bus) < 0 || !bus) {
+            std::printf("duo-backkey: session D-Bus connect failed\n");
+            std::fflush(stdout);
+            return;
+        }
+        SyncCbCtx ctx{bus, &st};
+        sd_bus_slot *s1 = nullptr;
+        sd_bus_slot *s2 = nullptr;
+        sd_bus_match_signal(
+            bus, &s1,
+            nullptr, "/org/kde/ScreenBrightness", "org.kde.ScreenBrightness", "BrightnessChanged",
+            onBrightnessChanged, &ctx);
+        sd_bus_match_signal(
+            bus, &s2,
+            nullptr, "/org/kde/ScreenBrightness", "org.kde.ScreenBrightness", "DisplayAdded",
+            onDisplayAdded, &ctx);
+
+        int initAttempts = 0;
+        double nextInitPoll = 0.0;
+        while (!gStop && !st.stop) {
+            double now = monoNow();
+            if (st.cachedName.empty() && initAttempts < 15 && now >= nextInitPoll) {
+                ++initAttempts;
+                nextInitPoll = now + 2.0;
+                refreshBottomDisplay(bus, st, true);
+            }
+            while (sd_bus_process(bus, nullptr) > 0) {}
+            sd_bus_wait(bus, 250000);  // 250 ms
+        }
+        if (s1) sd_bus_slot_unref(s1);
+        if (s2) sd_bus_slot_unref(s2);
+        sd_bus_unref(bus);
+    });
+}
+
+// ------------------------------------------------------------------
+// Native uinput hi-res wheel emitter
+// ------------------------------------------------------------------
+class WheelDevice {
+public:
+    ~WheelDevice() { closeDev(); }
+
+    void emitHiRes(bool vertical, int hiRes) {
+        if (hiRes == 0)
+            return;
+        if (fd_ < 0 && !openDev())
+            return;
+
+        auto send = [this](uint16_t type, uint16_t code, int32_t value) {
+            struct input_event ev{};
+            ev.type = type;
+            ev.code = code;
+            ev.value = value;
+            ssize_t ignored = ::write(fd_, &ev, sizeof(ev));
+            (void)ignored;
+        };
+
+        if (vertical) {
+            send(EV_REL, REL_WHEEL_HI_RES, hiRes);
+            send(EV_REL, REL_WHEEL, hiRes / kHiResStep);
+        } else {
+            send(EV_REL, REL_HWHEEL_HI_RES, hiRes);
+            send(EV_REL, REL_HWHEEL, hiRes / kHiResStep);
+        }
+        send(EV_SYN, SYN_REPORT, 0);
+    }
+
+private:
+    bool openDev() {
+        int fd = ::open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+        if (fd < 0)
+            return false;
+        ::ioctl(fd, UI_SET_EVBIT, EV_REL);
+        ::ioctl(fd, UI_SET_RELBIT, REL_WHEEL);
+        ::ioctl(fd, UI_SET_RELBIT, REL_HWHEEL);
+        ::ioctl(fd, UI_SET_RELBIT, REL_WHEEL_HI_RES);
+        ::ioctl(fd, UI_SET_RELBIT, REL_HWHEEL_HI_RES);
+
+        struct uinput_setup usetup{};
+        usetup.id.bustype = BUS_VIRTUAL;
+        usetup.id.vendor = 0x1;
+        usetup.id.product = 0x1;
+        std::snprintf(usetup.name, sizeof(usetup.name), "duo-scroll");
+        if (::ioctl(fd, UI_DEV_SETUP, &usetup) < 0 || ::ioctl(fd, UI_DEV_CREATE) < 0) {
+            ::close(fd);
+            return false;
+        }
+        fd_ = fd;
+        return true;
+    }
+
+    void closeDev() {
+        if (fd_ >= 0) {
+            ::ioctl(fd_, UI_DEV_DESTROY);
+            ::close(fd_);
+            fd_ = -1;
+        }
+    }
+
+    int fd_ = -1;
+};
+
+struct WatchedDev {
+    std::string path;
+    std::string name;
+    int fd = -1;
+    double cx = 0.0, hx = 1.0;
+    double cy = 0.0, hy = 1.0;
+    bool hasX = false, hasY = false;
+    int rawX = 0, rawY = 0;
+    double lastAbs = 0.0;
+};
+
+void readAxisRange(int fd, int code, double &centre, double &half) {
+    struct input_absinfo abs{};
+    if (::ioctl(fd, EVIOCGABS(code), &abs) < 0) {
+        centre = 0.0;
+        half = 1.0;
+        return;
+    }
+    centre = (abs.minimum + abs.maximum) / 2.0;
+    double h = (abs.maximum - abs.minimum) / 2.0;
+    half = (h != 0.0) ? h : 1.0;
+}
+
+std::vector<std::pair<std::string, std::string>> scanWatchedPaths() {
+    std::vector<std::pair<std::string, std::string>> found;
+    std::ifstream in("/proc/bus/input/devices");
+    if (!in)
+        return found;
+    std::string line, name;
+    while (std::getline(in, line)) {
+        if (line.rfind("N: Name=", 0) == 0) {
+            name = line.substr(8);
+            while (!name.empty() && (name.back() == '\r' || name.back() == ' '))
+                name.pop_back();
+            if (name.size() >= 2 && name.front() == '"' && name.back() == '"')
+                name = name.substr(1, name.size() - 2);
+        } else if (line.rfind("H: Handlers=", 0) == 0) {
+            bool watched = false;
+            for (const char *w : kWatchedDevices) {
+                if (name == w) {
+                    watched = true;
+                    break;
+                }
+            }
+            if (!watched)
+                continue;
+            std::istringstream ss(line.substr(12));
+            std::string tok;
+            while (ss >> tok) {
+                if (tok.rfind("event", 0) == 0) {
+                    found.emplace_back("/dev/input/" + tok, name);
+                    break;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+void toggleKeyboard() {
+    spawnDetached({"/usr/local/bin/duo-osk", "toggle"});
+}
+
+void pressSuper() {
+    spawnDetached({"fuzzel", "--output", "DSI-1"});
+}
+
+void handleHome() {
+    const std::string action = homeAction();
+    runExecWait({"kscreen-doctor", "--dpms", "on"});
+    if (action == "launcher")
+        pressSuper();
+    else if (action == "keyboard")
+        toggleKeyboard();
+}
+
+}  // namespace
+
+int main(int argc, char *argv[]) {
+    ensureSessionEnv();
+
+    if (argc >= 2 && std::strcmp(argv[1], "--toggle-bottom") == 0) {
+        std::string res = toggleBottomScreen();
+        std::printf("%s\n", res.c_str());
+        return 0;
+    }
+
+    const std::string lockPath = "/run/user/" + std::to_string(::getuid()) + "/duo-backkey.lock";
+    int lockFd = ::open(lockPath.c_str(), O_WRONLY | O_CREAT, 0644);
+    if (lockFd >= 0 && ::flock(lockFd, LOCK_EX | LOCK_NB) < 0) {
+        std::printf("duo-backkey: another instance is already running\n");
+        std::fflush(stdout);
+        ::close(lockFd);
+        return 0;
+    }
+
+    struct sigaction sa{};
+    sa.sa_handler = handleSignal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+
+    BrightnessSyncState syncState;
+    std::vector<std::thread> bgThreads;
+    startBottomBrightnessSync(syncState, bgThreads);
+
+    sd_bus *kwinBus = nullptr;
+    WheelDevice wheel;
+    std::map<std::string, WatchedDev> devs;
+    std::string activeSource;
+
+    bool f1Down = false;
+    bool homeDown = false;
+    bool selectDown = false;
+    struct HoldState {
+        double pressedAt = 0.0;
+        bool fired = false;
+    };
+    std::map<uint16_t, HoldState> swapDown;
+
+    double emitLast = monoNow();
+    double accumV = 0.0, accumH = 0.0;
+    double nextScan = 0.0;
+
+    auto emitScroll = [&](const std::string &path) {
+        auto it = devs.find(path);
+        if (it == devs.end())
+            return;
+        const WatchedDev &d = it->second;
+        double vertical = d.hasY ? (d.rawY - d.cy) / d.hy : 0.0;
+        double horizontal = d.hasX ? (d.rawX - d.cx) / d.hx : 0.0;
+        vertical = std::clamp(vertical, -1.0, 1.0);
+        horizontal = std::clamp(horizontal, -1.0, 1.0);
+        if (!naturalScroll())
+            vertical = -vertical;
+
+        const double now = monoNow();
+        const double dt = std::clamp(now - emitLast, 0.002, 0.05);
+        auto rate = [dt](double v) -> double {
+            double mag = (std::abs(v) - kScrollDeadzone) / (1.0 - kScrollDeadzone);
+            if (mag <= 0.0)
+                return 0.0;
+            return std::pow(mag, 1.15) * kScrollMaxHiResPerSec * dt;
+        };
+
+        double stepV = rate(vertical) * (vertical > 0.0 ? -1.0 : 1.0);
+        double stepH = rate(horizontal) * (horizontal > 0.0 ? 1.0 : -1.0);
+        if (stepV == 0.0 && stepH == 0.0)
+            return;
+        emitLast = now;
+
+        if (stepV != 0.0) {
+            accumV += stepV;
+            int whole = static_cast<int>(accumV);
+            if (whole != 0) {
+                accumV -= whole;
+                wheel.emitHiRes(true, whole);
+            }
+        }
+        if (stepH != 0.0) {
+            accumH += stepH;
+            int whole = static_cast<int>(accumH);
+            if (whole != 0) {
+                accumH -= whole;
+                wheel.emitHiRes(false, whole);
+            }
+        }
+    };
+
+    while (!gStop) {
+        const double now = monoNow();
+        if (now >= nextScan) {
+            nextScan = now + 2.0;
+            for (const auto &[path, name] : scanWatchedPaths()) {
+                if (devs.count(path))
+                    continue;
+                int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+                if (fd < 0)
+                    continue;
+                WatchedDev wd;
+                wd.path = path;
+                wd.name = name;
+                wd.fd = fd;
+                readAxisRange(fd, ABS_RX, wd.cx, wd.hx);
+                readAxisRange(fd, ABS_RY, wd.cy, wd.hy);
+                std::printf("duo-backkey: listening on %s (%s) x=%.0f+-%.0f y=%.0f+-%.0f\n",
+                            name.c_str(), path.c_str(), wd.cx, wd.hx, wd.cy, wd.hy);
+                std::fflush(stdout);
+                devs.emplace(path, std::move(wd));
+            }
+        }
+
+        if (devs.empty()) {
+            ::poll(nullptr, 0, 1000);
+            continue;
+        }
+
+        bool scrolling = scrollEnabled() && !activeSource.empty() &&
+                         devs.count(activeSource) &&
+                         (now - devs[activeSource].lastAbs) < 3.0;
+        int timeoutMs = !swapDown.empty() ? kHoldPollMs : (scrolling ? kScrollTickMs : kIdleTickMs);
+
+        std::vector<struct pollfd> pfds;
+        std::vector<std::string> pfdPaths;
+        pfds.reserve(devs.size());
+        pfdPaths.reserve(devs.size());
+        for (const auto &[p, wd] : devs) {
+            pfds.push_back(pollfd{wd.fd, POLLIN, 0});
+            pfdPaths.push_back(p);
+        }
+
+        int pr = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), timeoutMs);
+        if (pr > 0) {
+            for (size_t i = 0; i < pfds.size(); ++i) {
+                if (pfds[i].revents == 0)
+                    continue;
+                const std::string &path = pfdPaths[i];
+                if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                    ::close(pfds[i].fd);
+                    devs.erase(path);
+                    continue;
+                }
+                if (!(pfds[i].revents & POLLIN))
+                    continue;
+
+                struct input_event evs[128];
+                ssize_t n = ::read(pfds[i].fd, evs, sizeof(evs));
+                if (n < 0) {
+                    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                        ::close(pfds[i].fd);
+                        devs.erase(path);
+                    }
+                    continue;
+                }
+                if (n == 0) {
+                    ::close(pfds[i].fd);
+                    devs.erase(path);
+                    continue;
+                }
+
+                auto it = devs.find(path);
+                if (it == devs.end())
+                    continue;
+                WatchedDev &wd = it->second;
+
+                const size_t cnt = static_cast<size_t>(n) / sizeof(struct input_event);
+                for (size_t k = 0; k < cnt; ++k) {
+                    const auto &ev = evs[k];
+                    if (ev.type == EV_ABS) {
+                        if (ev.code == ABS_RY) {
+                            wd.rawY = ev.value;
+                            wd.hasY = true;
+                        } else if (ev.code == ABS_RX) {
+                            wd.rawX = ev.value;
+                            wd.hasX = true;
+                        } else {
+                            continue;
+                        }
+                        wd.lastAbs = monoNow();
+                        activeSource = path;
+                    } else if (ev.type == EV_KEY && ev.code == KEY_F15) {
+                        if (ev.value != 0)
+                            closeWindow(kwinBus);
+                    } else if (ev.type == EV_KEY && (ev.code == KEY_F13 || ev.code == KEY_F14)) {
+                        if (ev.value == 1) {
+                            if (!swapDown.count(ev.code))
+                                swapDown.emplace(ev.code, HoldState{monoNow(), false});
+                        } else if (ev.value == 0) {
+                            auto sit = swapDown.find(ev.code);
+                            if (sit != swapDown.end()) {
+                                bool fired = sit->second.fired;
+                                swapDown.erase(sit);
+                                if (!fired)
+                                    moveWindow(kwinBus, (ev.code == KEY_F13) ? "next" : "previous");
+                            }
+                        }
+                    } else if (ev.type == EV_KEY &&
+                               (ev.code == BTN_SELECT || ev.code == BTN_DPAD_LEFT || ev.code == BTN_DPAD_RIGHT)) {
+                        if (ev.code == BTN_SELECT) {
+                            selectDown = (ev.value != 0);
+                        } else if (ev.value != 0 && selectDown) {
+                            moveWindow(kwinBus, (ev.code == BTN_DPAD_RIGHT) ? "next" : "previous");
+                        }
+                    } else if (ev.type == EV_KEY && (ev.code == KEY_F1 || ev.code == KEY_HOME)) {
+                        if (ev.value == 0) {
+                            if (ev.code == KEY_F1) f1Down = false;
+                            else homeDown = false;
+                        } else if (ev.code == KEY_F1) {
+                            if (!f1Down) {
+                                f1Down = true;
+                                toggleKeyboard();
+                            }
+                        } else {
+                            if (!homeDown) {
+                                homeDown = true;
+                                handleHome();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!swapDown.empty()) {
+            const double holdNow = monoNow();
+            for (auto &[code, hs] : swapDown) {
+                (void)code;
+                if (!hs.fired && (holdNow - hs.pressedAt) >= kHoldBottomToggleSec) {
+                    hs.fired = true;
+                    toggleBottomScreen();
+                }
+            }
+        }
+
+        if (scrollEnabled() && !activeSource.empty() && devs.count(activeSource) &&
+            (monoNow() - devs[activeSource].lastAbs) < 3.0) {
+            emitScroll(activeSource);
+        }
+    }
+
+    for (auto &[p, wd] : devs) {
+        (void)p;
+        if (wd.fd >= 0) ::close(wd.fd);
+    }
+    if (kwinBus)
+        sd_bus_unref(kwinBus);
+
+    {
+        std::lock_guard<std::mutex> lock(syncState.mtx);
+        syncState.stop = true;
+    }
+    syncState.cv.notify_all();
+    for (auto &t : bgThreads) {
+        if (t.joinable()) t.join();
+    }
+    if (lockFd >= 0)
+        ::close(lockFd);
+    return 0;
+}

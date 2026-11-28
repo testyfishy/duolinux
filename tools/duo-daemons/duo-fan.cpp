@@ -1,0 +1,441 @@
+// Fan control for the Duo Lite: quiet by default, data-driven, never hunting.
+
+#include <algorithm>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <deque>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <poll.h>
+#include <string>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr double kPollFastSec = 2.0;
+constexpr double kPollSlowSec = 5.0;
+constexpr double kWindowSec = 16.0;
+constexpr int kHysteresis = 2;
+constexpr int kNearStart = 10;
+constexpr double kHeartbeatSec = 900.0;
+constexpr double kReassertSec = 45.0;
+constexpr double kZoneRescanSec = 60.0;
+
+const fs::path kProfileFile("/etc/duo/fan-profile");
+
+volatile std::sig_atomic_t gStop = 0;
+
+void handleSignal(int) {
+    gStop = 1;
+}
+
+double monoNow() {
+    struct timespec ts{};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+
+std::string readTrimmed(const fs::path &path) {
+    std::ifstream in(path);
+    if (!in)
+        return {};
+    std::string raw;
+    std::getline(in, raw);
+    while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' '))
+        raw.pop_back();
+    return raw;
+}
+
+std::optional<int> readInt(const fs::path &path) {
+    std::string s = readTrimmed(path);
+    if (s.empty())
+        return std::nullopt;
+    char *end = nullptr;
+    long v = std::strtol(s.c_str(), &end, 10);
+    if (end == s.c_str())
+        return std::nullopt;
+    return static_cast<int>(v);
+}
+
+bool writeText(const fs::path &path, const std::string &val) {
+    std::ofstream out(path);
+    if (!out)
+        return false;
+    out << val;
+    out.flush();
+    return static_cast<bool>(out);
+}
+
+struct ProfileCfg {
+    std::string name;
+    std::vector<std::pair<int, int>> curve;
+    int start = 55;
+    int stop = 48;
+    int minpwm = 26;
+    int minstop = 24;
+    int minstart = 70;
+    int step_up = 3;
+    int step_down = 2;
+};
+
+ProfileCfg loadProfile() {
+    static const std::vector<std::pair<int, int>> kBase = {
+        {50, 0}, {55, 45}, {60, 80}, {65, 110}, {70, 140}, {75, 175}, {80, 210}, {85, 255},
+    };
+    std::string name = readTrimmed(kProfileFile);
+    if (name.empty())
+        name = "quiet";
+
+    ProfileCfg cfg;
+    if (name == "balanced") {
+        cfg.name = "balanced";
+        cfg.start = 62;
+        cfg.stop = 52;
+        cfg.minpwm = 55;
+        cfg.minstop = 40;
+        cfg.minstart = 200;
+        cfg.step_up = 8;
+        cfg.step_down = 5;
+        for (const auto &[t, p] : kBase)
+            cfg.curve.emplace_back(std::max(30, t + 4), std::min(p, 190));
+    } else if (name == "performance") {
+        cfg.name = "performance";
+        cfg.start = 55;
+        cfg.stop = 48;
+        cfg.minpwm = 70;
+        cfg.minstop = 45;
+        cfg.minstart = 220;
+        cfg.step_up = 12;
+        cfg.step_down = 8;
+        for (const auto &[t, p] : kBase)
+            cfg.curve.emplace_back(std::max(30, t), std::min(p, 255));
+    } else {
+        cfg.name = "quiet";
+        cfg.curve = {{50, 0}, {55, 26}, {65, 30}, {70, 40}, {76, 70}, {82, 100}, {85, 110}};
+        cfg.start = 55;
+        cfg.stop = 48;
+        cfg.minpwm = 26;
+        cfg.minstop = 24;
+        cfg.minstart = 70;
+        cfg.step_up = 3;
+        cfg.step_down = 2;
+    }
+    return cfg;
+}
+
+int interpolate(double tempC, const std::vector<std::pair<int, int>> &curve) {
+    if (tempC <= curve.front().first)
+        return curve.front().second;
+    if (tempC >= curve.back().first)
+        return curve.back().second;
+    for (size_t i = 0; i + 1 < curve.size(); ++i) {
+        int t0 = curve[i].first, p0 = curve[i].second;
+        int t1 = curve[i + 1].first, p1 = curve[i + 1].second;
+        if (t0 <= tempC && tempC <= t1) {
+            double ratio = (tempC - t0) / static_cast<double>(t1 - t0);
+            return static_cast<int>(std::lround(p0 + ratio * (p1 - p0)));
+        }
+    }
+    return curve.back().second;
+}
+
+class FanController {
+public:
+    explicit FanController(const ProfileCfg &cfg) : cfg_(cfg) {
+        for (const auto &[t, p] : cfg_.curve)
+            maxCurvePwm_ = std::max(maxCurvePwm_, p);
+    }
+
+    int step(int tempMc, double now) {
+        samples_.emplace_back(now, tempMc);
+        const double cutoff = now - kWindowSec;
+        while (!samples_.empty() && samples_.front().first < cutoff)
+            samples_.pop_front();
+
+        long long sum = 0;
+        for (const auto &[ts, val] : samples_)
+            sum += val;
+        avgC_ = static_cast<int>(static_cast<double>(sum) / static_cast<double>(samples_.size()) / 1000.0);
+
+        if (avgC_ >= cfg_.start) {
+            ++above_;
+            below_ = 0;
+        } else if (avgC_ <= cfg_.stop) {
+            ++below_;
+            above_ = 0;
+        } else {
+            above_ = 0;
+            below_ = 0;
+        }
+
+        if (!running_ && above_ >= 2) {
+            running_ = true;
+            kickUntil_ = now + 1.0;
+            applied_ = cfg_.minstart;
+        } else if (running_ && below_ >= 10) {
+            running_ = false;
+            applied_ = 0;
+        }
+
+        if (running_) {
+            int wanted = std::max(cfg_.minpwm, interpolate(avgC_, cfg_.curve));
+            wanted = std::min(wanted, maxCurvePwm_);
+            if (wanted > target_ + kHysteresis || wanted < target_ - kHysteresis)
+                target_ = wanted;
+
+            if (now < kickUntil_)
+                applied_ = cfg_.minstart;
+            else if (target_ > applied_)
+                applied_ = std::min(target_, applied_ + cfg_.step_up);
+            else if (target_ < applied_)
+                applied_ = std::max(target_, applied_ - cfg_.step_down);
+            applied_ = std::max(applied_, cfg_.minstop);
+        } else {
+            applied_ = 0;
+            target_ = 0;
+        }
+        return applied_;
+    }
+
+    int avgC() const { return avgC_; }
+    int target() const { return target_; }
+    bool running() const { return running_; }
+    int maxPwm() const { return maxCurvePwm_; }
+
+private:
+    ProfileCfg cfg_;
+    std::deque<std::pair<double, int>> samples_;
+    int applied_ = 0;
+    int target_ = 0;
+    bool running_ = false;
+    int above_ = 0;
+    int below_ = 0;
+    double kickUntil_ = 0.0;
+    int avgC_ = 0;
+    int maxCurvePwm_ = 0;
+};
+
+class Zones {
+public:
+    ~Zones() { closeAll(); }
+
+    void scanIfNeeded(double now, bool force = false) {
+        if (!force && (now - lastScan_) < kZoneRescanSec && !fds_.empty())
+            return;
+        lastScan_ = now;
+        closeAll();
+        std::error_code ec;
+        for (const auto &ent : fs::directory_iterator("/sys/class/thermal", ec)) {
+            const std::string fname = ent.path().filename().string();
+            if (fname.rfind("thermal_zone", 0) != 0)
+                continue;
+            const std::string name = readTrimmed(ent.path() / "type");
+            if (name.rfind("cpuss", 0) != 0 && name.rfind("cpu-", 0) != 0 &&
+                name.rfind("gpu", 0) != 0 && name.rfind("pm6125", 0) != 0) {
+                continue;
+            }
+            int fd = ::open((ent.path() / "temp").c_str(), O_RDONLY);
+            if (fd >= 0)
+                fds_.push_back(fd);
+        }
+    }
+
+    int hottest() const {
+        int best = 0;
+        char buf[32];
+        for (int fd : fds_) {
+            ssize_t n = ::pread(fd, buf, sizeof(buf) - 1, 0);
+            if (n > 0) {
+                buf[n] = '\0';
+                char *end = nullptr;
+                long v = std::strtol(buf, &end, 10);
+                if (end != buf)
+                    best = std::max(best, static_cast<int>(v));
+            }
+        }
+        return best;
+    }
+
+private:
+    void closeAll() {
+        for (int fd : fds_)
+            ::close(fd);
+        fds_.clear();
+    }
+
+    std::vector<int> fds_;
+    double lastScan_ = 0.0;
+};
+
+std::optional<fs::path> findFan() {
+    std::error_code ec;
+    for (const auto &ent : fs::directory_iterator("/sys/class/hwmon", ec)) {
+        if (ent.path().filename().string().rfind("hwmon", 0) != 0)
+            continue;
+        if (readTrimmed(ent.path() / "name") == "pwmfan")
+            return ent.path();
+    }
+    return std::nullopt;
+}
+
+void claimFan() {
+    std::vector<std::string> claimed;
+    std::error_code ec;
+    for (const auto &ent : fs::directory_iterator("/sys/class/thermal", ec)) {
+        if (ent.path().filename().string().rfind("thermal_zone", 0) != 0)
+            continue;
+        bool drivesFan = false;
+        for (const auto &sub : fs::directory_iterator(ent.path(), ec)) {
+            if (sub.path().filename().string().rfind("cdev", 0) != 0)
+                continue;
+            if (readTrimmed(sub.path() / "type") == "pwm-fan") {
+                drivesFan = true;
+                break;
+            }
+        }
+        if (!drivesFan)
+            continue;
+        if (writeText(ent.path() / "policy", "user_space")) {
+            std::string zt = readTrimmed(ent.path() / "type");
+            if (!zt.empty())
+                claimed.push_back(zt);
+        }
+    }
+    if (!claimed.empty()) {
+        std::printf("fan: claimed from governor: ");
+        for (size_t i = 0; i < claimed.size(); ++i)
+            std::printf("%s%s", i ? ", " : "", claimed[i].c_str());
+        std::printf("\n");
+        std::fflush(stdout);
+    }
+}
+
+class Pwm {
+public:
+    explicit Pwm(fs::path fan) : fan_(std::move(fan)) {}
+
+    bool exists() const {
+        std::error_code ec;
+        return fs::exists(fan_ / "pwm1", ec);
+    }
+
+    bool write(int value, double now) {
+        value = std::clamp(value, 0, 255);
+        if (!enabled_ || (now - lastCheck_) >= kReassertSec) {
+            lastCheck_ = now;
+            auto en = readInt(fan_ / "pwm1_enable");
+            auto cur = readInt(fan_ / "pwm1");
+            if (!en || *en != 1) {
+                if (!writeText(fan_ / "pwm1_enable", "1")) {
+                    enabled_ = false;
+                    return false;
+                }
+            }
+            if (hasValue_ && (!cur || *cur != value_)) {
+                if (!writeText(fan_ / "pwm1", std::to_string(value_))) {
+                    enabled_ = false;
+                    return false;
+                }
+            }
+        }
+        if (!enabled_) {
+            if (!writeText(fan_ / "pwm1_enable", "1"))
+                return false;
+            enabled_ = true;
+        }
+        if (!hasValue_ || value != value_) {
+            if (!writeText(fan_ / "pwm1", std::to_string(value))) {
+                enabled_ = false;
+                return false;
+            }
+            value_ = value;
+            hasValue_ = true;
+        }
+        return true;
+    }
+
+private:
+    fs::path fan_;
+    int value_ = 0;
+    bool hasValue_ = false;
+    bool enabled_ = false;
+    double lastCheck_ = 0.0;
+};
+
+}  // namespace
+
+int main() {
+    struct sigaction sa{};
+    sa.sa_handler = handleSignal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+
+    claimFan();
+    ProfileCfg cfg = loadProfile();
+    FanController ctrl(cfg);
+    std::printf("fan: profile %s start %dC stop %dC max %d\n",
+                cfg.name.c_str(), cfg.start, cfg.stop, ctrl.maxPwm());
+    std::fflush(stdout);
+
+    Zones zones;
+    zones.scanIfNeeded(monoNow(), true);
+    std::optional<Pwm> pwm;
+    double lastLog = 0.0;
+    bool hasLogState = false;
+    bool lastLogState = false;
+    int lastLogPwm = -1;
+
+    while (!gStop) {
+        double now = monoNow();
+        if (!pwm || !pwm->exists()) {
+            auto fanPath = findFan();
+            ctrl = FanController(cfg);
+            if (!fanPath) {
+                pwm.reset();
+                ::poll(nullptr, 0, 5000);
+                continue;
+            }
+            pwm.emplace(*fanPath);
+            pwm->write(0, now);
+        }
+
+        zones.scanIfNeeded(now);
+        int temp = zones.hottest();
+        int applied = ctrl.step(temp, now);
+        int tempC = temp / 1000;
+
+        if (!pwm->write(applied, now)) {
+            pwm.reset();
+            continue;
+        }
+
+        bool changed = !hasLogState || (ctrl.running() != lastLogState) || std::abs(applied - lastLogPwm) >= 4;
+        if (changed || (now - lastLog) >= kHeartbeatSec) {
+            std::printf("fan: avg %dC now %dC target %d pwm %d %s [%s]\n",
+                        ctrl.avgC(), tempC, ctrl.target(), applied,
+                        ctrl.running() ? "on" : "off", cfg.name.c_str());
+            std::fflush(stdout);
+            lastLog = now;
+            hasLogState = true;
+            lastLogState = ctrl.running();
+            lastLogPwm = applied;
+        }
+
+        int delayMs = (ctrl.running() || tempC >= cfg.start - kNearStart)
+                          ? static_cast<int>(kPollFastSec * 1000)
+                          : static_cast<int>(kPollSlowSec * 1000);
+        ::poll(nullptr, 0, delayMs);
+    }
+
+    return 0;
+}

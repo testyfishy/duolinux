@@ -1128,12 +1128,10 @@ private:
         auto *btnRow = new QHBoxLayout();
         auto *togBtn = new QPushButton(QStringLiteral("Toggle Bottom Screen On / Off"));
         connect(togBtn, &QPushButton::clicked, this, [this]() {
-            runAsync(QStringLiteral("python3"),
-                     {QStringLiteral("-c"),
-                      QStringLiteral("import importlib.machinery,importlib.util;l=importlib.machinery.SourceFileLoader('b','/usr/local/bin/duo-backkey');s=importlib.util.spec_from_loader('b',l);m=importlib.util.module_from_spec(s);l.exec_module(m);print(m.toggle_bottom_screen())")},
-                     {},
+            runAsync(QStringLiteral("/usr/local/bin/duo-backkey"), {QStringLiteral("--toggle-bottom")}, {},
                      [this](int rc, const QString &out) {
-                         setStatus(rc == 0 ? QStringLiteral("Bottom screen turned ") + out + QStringLiteral(".")
+                         const QString state = out.section(u'\n', -1).trimmed();
+                         setStatus(rc == 0 ? QStringLiteral("Bottom screen turned ") + state + QStringLiteral(".")
                                            : QStringLiteral("Toggle failed: ") + out);
                      });
         });
