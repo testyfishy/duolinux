@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply persisted Duo battery charge limit
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '[ -f /etc/duo/charge-limit ] && /usr/local/bin/duo-sys-set charge-limit $(cat /etc/duo/charge-limit) || true'
+
+[Install]
+WantedBy=multi-user.target
