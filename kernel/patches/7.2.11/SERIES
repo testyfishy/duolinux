@@ -170,3 +170,5 @@
                sunshineinabox <aqemail@gmail.com>
 0081  duolinux  ASoC: codecs: lpass-tx-macro: enable VA DMIC clock on SM6125
                duolinux kernel port <port@localhost>
+0082  duolinux  drm/panel: retroid-duolite-bottom: align pixel clock with top DSI panel
+               duolinux kernel port <port@localhost>

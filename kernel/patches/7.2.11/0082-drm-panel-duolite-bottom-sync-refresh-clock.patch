@@ -1,0 +1,20 @@
+From: duolinux kernel port <port@localhost>
+Subject: [PATCH] drm/panel: retroid-duolite-bottom: align pixel clock with top DSI panel
+
+Adjust DP-1 bottom panel pixel clock from 85090 kHz (59.983363 Hz at 1430x992)
+to 85113 kHz (59.999577 Hz), matching DSI-1 top panel (134547 kHz / 1136x1974 =
+59.999625 Hz) within ~49 uHz (~5.7h beat instead of ~61.5s drift).
+
+diff --git a/drivers/gpu/drm/panel/panel-retroid-duolite-bottom.c b/drivers/gpu/drm/panel/panel-retroid-duolite-bottom.c
+index 2f19ac5ea..41b62e77a 100644
+--- a/drivers/gpu/drm/panel/panel-retroid-duolite-bottom.c
++++ b/drivers/gpu/drm/panel/panel-retroid-duolite-bottom.c
+@@ -70,7 +70,7 @@ static int duolite_bottom_unprepare(struct drm_panel *panel)
+ 
+ /* From the bridge EDID ("GH7005"), which reports no physical size */
+ static const struct drm_display_mode duolite_bottom_mode = {
+-	.clock = 85090,
++	.clock = 85113,
+ 	.hdisplay = 1280,
+ 	.hsync_start = 1280 + 90,
+ 	.hsync_end = 1280 + 90 + 40,
