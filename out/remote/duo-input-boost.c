@@ -26,8 +26,8 @@
 
 #define MAX_DEVS 32
 #define INOTIFY_TAG 0xFFFFU
-#define BOOST_TAP_MS 1200
-#define BOOST_MOVE_MS 350
+#define BOOST_TAP_MS 450
+#define BOOST_MOVE_MS 200
 
 #define SYS_P4_MIN "/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq"
 #define SYS_P0_MIN "/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq"
@@ -73,9 +73,9 @@ static void set_boost(bool on) {
     if (on == g_boosted)
         return;
     if (on) {
-        write_val(g_fd_p4, "2016000");
-        write_val(g_fd_p0, "1305600");
-        write_val(g_fd_gpu, "600000000");
+        write_val(g_fd_p4, "1536000");
+        write_val(g_fd_p0, "1017600");
+        write_val(g_fd_gpu, "465000000");
     } else {
         write_val(g_fd_p4, "300000");
         write_val(g_fd_p0, "300000");
