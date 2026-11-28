@@ -3,7 +3,7 @@
 # local whisper fallback with the same clip the on-device build used.
 set -uo pipefail
 KEY=$HOME/.ssh/duo_key
-H=root@192.168.1.33
+H=${DUO_HOST:-root@10.55.0.1}
 SSH="ssh -i $KEY -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10"
 OUT=$HOME/builds/out
 

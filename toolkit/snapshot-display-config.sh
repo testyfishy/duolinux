@@ -3,7 +3,7 @@
 # install can reproduce it exactly.
 set -euo pipefail
 K=$HOME/.ssh/duo_key
-H=root@192.168.1.33
+H=${DUO_HOST:-root@10.55.0.1}
 REPO="/mnt/c/Users/user/Documents/Default Project/duolinux/out/device-config"
 
 echo "=== what KDE keeps for outputs"

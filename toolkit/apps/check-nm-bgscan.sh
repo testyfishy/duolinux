@@ -3,14 +3,16 @@ set -u
 echo "=== NetworkManager version"
 nmcli --version
 
+CON="${DUO_WIFI_CON:-$(nmcli -t -f NAME connection show --active | head -1)}"
+
 echo
 echo "=== does this NM expose bgscan?"
-nmcli -f 802-11-wireless.bgscan connection show "PrivateA" 2>&1 | head -3
+nmcli -f 802-11-wireless.bgscan connection show "${CON:-my-wifi}" 2>&1 | head -3
 echo "  (empty/error means the property does not exist in this build)"
 
 echo
 echo "=== roaming-related properties that DO exist"
-nmcli connection show "PrivateA" 2>/dev/null | grep -iE "band|bssid|bgscan|powersave|ap-" | head -8
+nmcli connection show "${CON:-my-wifi}" 2>/dev/null | grep -iE "band|bssid|bgscan|powersave|ap-" | head -8
 
 echo
 echo "=== driver"

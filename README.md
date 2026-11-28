@@ -4,6 +4,8 @@ Debian 13 (trixie) with a KDE Plasma 6.3 Wayland desktop on the **Retroid Pocket
 
 The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased onto Linux `7.2.11` plus 14 DuoLinux patches ([`0080`](kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch)–[`0093`](kernel/patches/7.2.11/0093-interconnect-qcom-sm6125-enable-BWMONv4-SDHC-ICC-and-dynamic-BIMC.patch)) with netfilter enabled for Tailscale TUN mode and `/opt/mesa-a610` (`Mesa 25.0.7` Adreno 610 backport) promoted system-wide across GLVND and Vulkan. A `7.3.5-nf` rebase is kept on `mmcblk1p88` (`.735nf`) for bisecting upstream audio.
 
+> **Quick Start (`v0.1.0`):** Download `duolinux-v0.1.0-duol-sd.img.xz` + `SHA256SUMS` and follow the step-by-step [**Install Guide**](docs/INSTALL.md) (microSD flash + one-time `openABL` backup/install; Android stays intact). See [**Release Notes**](docs/releases/v0.1.0.md) and [**Changelog**](CHANGELOG.md).
+
 > **Everything resolved so far** — audio (`q6asm`, `aw88166`, `0089` stop-check fix, DMIC2), 5 GHz Wi-Fi, dual-screen vblank sync + DPU cursor plane, Mesa 25.0.7 A610, `qnoc-sm6125` (Venus + MDSS/GPU consumers `0090`), Venus `AR50` video, Tailscale TUN, 80% hardware charge-limit passthrough (`0088`), InputPlumber `0003` stack + L2/R2 profile triggers, and DDR/scheduler responsiveness (`10.6×` RAM bandwidth lift) — is recorded with full measurements in [**`docs/STATE.md`**](docs/STATE.md) and [**`docs/benchmarks/README.md`**](docs/benchmarks/README.md). Browse all subsystem notes in [**`docs/README.md`**](docs/README.md).
 
 ---
@@ -54,7 +56,7 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 | [`docs/benchmarks/`](docs/benchmarks/README.md) | Quantitative benchmarks & verification reports (`AUDIO-AND-DMIC`, `WIFI-5GHZ`, `DISPLAY-SYNC-AND-DPU`, `MESA-A610`, `INTERCONNECT-AND-VENUS`, `SYSTEM-RESPONSIVENESS`) |
 | [`kernel/patches/7.2.11/`](kernel/patches/7.2.11/) | Full patch `SERIES` for `7.2.11-nf` (`0001`–`0079` + `0080`–`0093`) |
 | [`patches/mesa/`](patches/mesa/0001-freedreno-a610-registers-25.0.7.patch) | Adreno 610 register + 8bpp UBWC patch for `Mesa 25.0.7` |
-| [`toolkit/`](toolkit/) | Cross-builders ([`build-nf-7.2.11.sh`](toolkit/kernel/build-nf-7.2.11.sh), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)), audio/ACF helpers ([`patch-aw88166-acf-vol0.py`](toolkit/apps/patch-aw88166-acf-vol0.py)), USB/Tailscale checks ([`toolkit/test-env/`](toolkit/test-env/)), local LLM & Colab tooling |
+| [`toolkit/`](toolkit/) | Cross-builders ([`build-nf-7.2.11.sh`](toolkit/kernel/build-nf-7.2.11.sh), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)), release image packager ([`build-v0.1-image.sh`](toolkit/release/build-v0.1-image.sh)), audio/ACF helpers, USB/Tailscale checks |
 | [`out/device-config/`](out/device-config/) | Live device config snapshot (udev rules, `uclamp` slice configs, `q6asm-duo.conf`, PipeWire, WirePlumber, InputPlumber, KWin/KDE, Firefox perf tuning, systemd units) |
 | [`out/remote/`](out/remote/) | Deployed Plasma/daemon helpers (`duo-fan`, `duo-pad-node`, `duo-backkey`, `duo-wifi-band`, `duo-tailscale`, settings UIs) |
 | [`out/wvkbd-0.15/`](out/wvkbd-0.15/), [`out/inputplumber-fork/`](out/inputplumber-fork/) | On-screen keyboard uinput fork and InputPlumber `v0.85.0` patches |

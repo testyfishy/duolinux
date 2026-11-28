@@ -6,7 +6,7 @@
 # Finally restore the pin, whatever happened.
 set -u
 LOG=/tmp/wifi-roam.log
-CON=PrivateA
+CON="${DUO_WIFI_CON:-my-wifi}"
 STRONG=02:00:00:00:00:30     # 2.4 GHz, ch 6
 WEAK=02:00:00:00:00:34       # 5 GHz, ch 36
 

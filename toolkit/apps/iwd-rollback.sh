@@ -24,8 +24,9 @@ if ! iw dev wlan0 link >/dev/null 2>&1; then
 fi
 
 say "=== restoring the 2.4 GHz pin and reconnecting"
-nmcli connection modify PrivateA 802-11-wireless.band bg >>"$LOG" 2>&1
-nmcli connection up PrivateA >>"$LOG" 2>&1
+CON="${DUO_WIFI_CON:-my-wifi}"
+nmcli connection modify "$CON" 802-11-wireless.band bg >>"$LOG" 2>&1
+nmcli connection up "$CON" >>"$LOG" 2>&1
 sleep 6
 
 say "=== state"

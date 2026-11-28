@@ -14,7 +14,7 @@ Subcommands:
     --file WAV      transcribe a file and type it (for testing the typing path)
 
 Everything is configurable by environment:
-    DUO_STT_URL     default http://100.64.0.10:8090/v1/audio/transcriptions
+    DUO_STT_URL     default http://127.0.0.1:8090/v1/audio/transcriptions
     DUO_STT_LOCAL   local whisper-cli used when the server is unreachable
 """
 import os
@@ -29,7 +29,7 @@ import uuid
 STATE = f"/run/user/{os.getuid()}/duo-dictate.state"
 RAW = f"/run/user/{os.getuid()}/duo-dictate.raw"
 WAV = f"/run/user/{os.getuid()}/duo-dictate.wav"
-SERVER = os.environ.get("DUO_STT_URL", "http://100.64.0.10:8090/v1/audio/transcriptions")
+SERVER = os.environ.get("DUO_STT_URL", "http://127.0.0.1:8090/v1/audio/transcriptions")
 LOCAL_CLI = os.environ.get("DUO_STT_LOCAL", "/opt/duo-stt/bin/whisper-cli")
 LOCAL_MODEL = os.environ.get("DUO_STT_MODEL", "/opt/duo-stt/models/ggml-tiny.en.bin")
 CAPTURE = os.environ.get("DUO_STT_CAPTURE", "hw:0,2")

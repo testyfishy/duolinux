@@ -6,7 +6,8 @@ echo "=== wifi health"
 echo "  global: $(nmcli -t -f STATE g 2>/dev/null)"
 echo "  device: $(nmcli -t -f DEVICE,STATE dev 2>/dev/null | grep wlan)"
 iw dev wlan0 link 2>/dev/null | grep -E "SSID|freq|signal|bitrate" | sed 's/^/  /'
-echo "  ping gateway: $(ping -c1 -W2 192.168.1.1 >/dev/null 2>&1 && echo ok || echo FAIL)"
+GW="${DUO_GW:-$(ip route show default | awk '{print $3; exit}')}"
+echo "  ping gateway: $([ -n "$GW" ] && ping -c1 -W2 "$GW" >/dev/null 2>&1 && echo ok || echo skip)"
 echo "  recent driver errors:"
 dmesg | grep -iE "ath10k.*(fail|error|-110|timeout)" | tail -4 | sed 's/^/    /'
 

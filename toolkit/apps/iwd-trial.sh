@@ -7,8 +7,8 @@
 # itself if it fails. Everything is logged to /tmp/iwd-trial.log.
 set -u
 LOG=/tmp/iwd-trial.log
-CON=PrivateA
-GW=192.168.1.1
+CON="${DUO_WIFI_CON:-my-wifi}"
+GW="${DUO_GW:-$(ip route show default | awk '{print $3; exit}')}"
 say() { echo "$(date +%H:%M:%S) $*" >> "$LOG"; }
 
 : > "$LOG"

@@ -3,7 +3,7 @@
 set -euo pipefail
 W=$HOME/rocknix-nf
 KEY=$HOME/.ssh/duo_key
-H=root@192.168.1.33
+H=${DUO_HOST:-root@10.55.0.1}
 
 echo "=== artefacts"
 ls -l "$W/KERNEL-7.2.11-nf" "$W/modules-7.2.11-nf.tgz"

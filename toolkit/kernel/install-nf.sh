@@ -9,7 +9,7 @@
 set -euo pipefail
 W=$HOME/rocknix-nf
 KEY=$HOME/.ssh/duo_key
-H=root@192.168.1.33
+H=${DUO_HOST:-root@10.55.0.1}
 SSH="ssh -i $KEY -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10"
 SCP="scp -q -i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 DTB=$W/port/repo/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dtb

@@ -7,14 +7,15 @@
 set -uo pipefail
 KEY=$HOME/.ssh/duo_key
 SSH="ssh -i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
-SRC=root@192.168.1.33:/mnt/usb/duo-backup-20261031-1935/
+HOST="${DUO_HOST:-root@10.55.0.1}"
+SRC="$HOST:/mnt/usb/duo-backup-20261031-1935/"
 DST="/mnt/c/Users/user/Documents/duo-backups/20261031-1935/"
 FILE=sd-rootfs.tar.zst
 
 echo "=== holding sleep off on the device"
-$SSH root@192.168.1.33 'pkill -f "systemd-inhibit.*usb backup" 2>/dev/null; setsid systemd-inhibit --what=sleep:idle --mode=block --why="usb backup" sleep 3600 >/dev/null 2>&1 & echo started'
+$SSH "$HOST" 'pkill -f "systemd-inhibit.*usb backup" 2>/dev/null; setsid systemd-inhibit --what=sleep:idle --mode=block --why="usb backup" sleep 3600 >/dev/null 2>&1 & echo started'
 
-remote=$( $SSH root@192.168.1.33 "stat -c %s /mnt/usb/duo-backup-20261031-1935/$FILE" )
+remote=$( $SSH "$HOST" "stat -c %s /mnt/usb/duo-backup-20261031-1935/$FILE" )
 echo "  remote size: $remote"
 
 for i in $(seq 1 8); do
@@ -31,7 +32,7 @@ echo "  local:  $l"
 echo "  remote: $remote"
 if [ "$l" = "$remote" ]; then
     echo "  MATCH - checking digests"
-    a=$($SSH root@192.168.1.33 "sha256sum /mnt/usb/duo-backup-20261031-1935/$FILE" | cut -d" " -f1)
+    a=$($SSH "$HOST" "sha256sum /mnt/usb/duo-backup-20261031-1935/$FILE" | cut -d" " -f1)
     b=$(sha256sum "$DST$FILE" | cut -d" " -f1)
     echo "  remote sha256: $a"
     echo "  local  sha256: $b"
@@ -41,4 +42,4 @@ else
 fi
 
 echo "=== releasing sleep inhibitor"
-$SSH root@192.168.1.33 'pkill -f "systemd-inhibit.*usb backup" 2>/dev/null; echo released'
+$SSH "$HOST" 'pkill -f "systemd-inhibit.*usb backup" 2>/dev/null; echo released'

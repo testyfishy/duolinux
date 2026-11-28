@@ -3,7 +3,7 @@
 set -euo pipefail
 W=$HOME/rocknix-nf
 KEY=$HOME/.ssh/duo_key
-H=root@192.168.1.33
+H=${DUO_HOST:-root@10.55.0.1}
 SSH="ssh -i $KEY -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=10"
 
 echo "=== artefact"

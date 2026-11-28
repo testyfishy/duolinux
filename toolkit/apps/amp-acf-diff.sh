@@ -3,7 +3,7 @@
 # profile, to find registers the driver did not apply.
 set -u
 KEY=$HOME/.ssh/duo_key
-H=root@192.168.1.33
+H=${DUO_HOST:-root@10.55.0.1}
 SSH="ssh -i $KEY -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10"
 REPO="/mnt/c/Users/user/Documents/Default Project/duolinux"
 

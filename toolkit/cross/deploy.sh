@@ -9,7 +9,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-HOST="${DUO_HOST:-root@192.168.1.10}"
+HOST="${DUO_HOST:-${DUO_HOST:-root@10.55.0.1}}"
 BIN="$REPO/out/build/inputplumber"
 KEY="$HOME/.ssh/duo_ssh_key"
 

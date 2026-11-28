@@ -46,5 +46,5 @@ PY
 
 echo
 echo "=== transcript"
-curl -s -m 60 -F "file=@/tmp/an.wav" -F "model=whisper-1" -F "response_format=text" http://100.64.0.10:8090/v1/audio/transcriptions 2>&1 | head -c 300
+curl -s -m 60 -F "file=@/tmp/an.wav" -F "model=whisper-1" -F "response_format=text" "${DUO_STT_URL:-http://127.0.0.1:8090/v1/audio/transcriptions}" 2>&1 | head -c 300
 echo

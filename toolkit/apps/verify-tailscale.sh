@@ -15,8 +15,12 @@ tailscale status --json 2>/dev/null | grep -oE '"BackendState":"[^"]*"|"Online":
 tailscale debug prefs 2>/dev/null | grep -E 'RouteAll|ExitNode|CorpDNS' | sed 's/^/  /'
 
 echo
-echo "=== path to the HTPC (direct or relayed?)"
-tailscale ping -c 3 100.64.0.10 2>&1 | head -6 | sed 's/^/  /'
+echo "=== path to tailscale peer (direct or relayed?)"
+if [ -n "${DUO_TS_PEER:-}" ]; then
+  tailscale ping -c 3 "$DUO_TS_PEER" 2>&1 | head -6 | sed 's/^/  /'
+else
+  echo "  (set DUO_TS_PEER=<tailscale-ip-or-host> to test peer latency)"
+fi
 
 echo
 echo "=== interface"

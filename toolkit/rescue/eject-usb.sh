@@ -4,7 +4,7 @@
 set -uo pipefail
 KEY=$HOME/.ssh/duo_key
 SSH="ssh -i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=6 -o BatchMode=yes"
-H=root@192.168.1.33
+H=${DUO_HOST:-root@10.55.0.1}
 
 echo "waiting for the device (up to 3 minutes)"
 for i in $(seq 1 36); do

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Pin the PrivateA connection to 2.4 GHz: the 5 GHz AP is at -84 dBm while the
-# 2.4 GHz AP on the same SSID is at 99%. Run detached so a dropped SSH link
+# Pin the active Wi-Fi connection to 2.4 GHz: useful if the 5 GHz AP is weak while the
+# 2.4 GHz AP on the same SSID is stronger. Run detached so a dropped SSH link
 # cannot abort the change halfway.
 set -u
 CON="$(nmcli -t -f NAME connection show --active | head -1)"
