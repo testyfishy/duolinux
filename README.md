@@ -5,18 +5,21 @@ dual-screen handheld (Qualcomm SM6125, Adreno 610). Linux runs from the internal
 through a custom openABL; Android on internal storage is left intact as a 32 GiB userdata, and a
 microSD card carries an independent rescue system.
 
-The kernel is our own build, **7.2.11-nf**: ROCKNIX's 79-patch SM6115 device series rebased onto
-the 7.2.11 stable tarball, with netfilter enabled so Tailscale runs in TUN mode. See
-[`docs/KERNEL.md`](docs/KERNEL.md) for how it is ported and verified.
+The kernel on internal eMMC is our own build, **7.2.11-nf**: ROCKNIX's 79-patch SM6115 device series
+rebased onto Linux `7.2.11`, with netfilter enabled so Tailscale runs in TUN mode. A **`7.3.5-nf`** port
+(76-patch ROCKNIX `7.3.5` series + `mainline`/`7.3` patches + two-cell `0a8f78df` Duo Lite DTS +
+built-in AW88166 volume-inversion fix) is also built and kept on `mmcblk1p88` (`.735nf`), currently
+held back due to a `MultiMedia1` Q6DSP audio DMA stall on `7.3.5-nf`.
+See [`docs/KERNEL.md`](docs/KERNEL.md) and [`docs/STATE.md`](docs/STATE.md) for how it is ported and verified.
 
 > **Hobby project, maintained in bursts.** It works as described below and is
-> built for one device; I come back to it when time allows. Current state and
-> known limits are in
-> [`docs/STATE.md`](docs/STATE.md), and what would need help is in
-> [`docs/HELP-WANTED.md`](docs/HELP-WANTED.md).
+> built for one device; I come back to it when time allows. Current state, recent
+> changes, and prioritized goals are in [`docs/STATE.md`](docs/STATE.md), and
+> what would need help is in [`docs/HELP-WANTED.md`](docs/HELP-WANTED.md).
 >
-> **On hold as of 2026-11-01.** The device works and boots from the internal
-> eMMC, but I have paused active work. Issues and PRs may sit for a while.
+> **Active development resumed 2026-11-26** — running Linux **7.2.11-nf** from
+> internal eMMC with KDE Plasma 6.3, InputPlumber **v0.85.0**, Tailscale TUN +
+> MagicDNS (`duo-clock-restore.service`), and a local WSL2 (`Ubuntu-26.04`) cross-build workflow.
 
 There is no physical keyboard. Input is the built-in gamepad (through
 [InputPlumber](https://github.com/ShadowBlip/InputPlumber)) and two touchscreens, so most of this
@@ -36,10 +39,11 @@ gift.
 
 | Area | State | What would settle it |
 |---|---|---|
-| **Microphone** | Powered and routed, but the LPASS DMIC clock is never enabled, so capture stays silent | the board's DMIC wiring, or a working mainline clock sequence |
-| **Speaker level** | Works, but quieter than stock Android; both amps are already at their profile maximum | the ADSP calibration Android applies (`acdbdata`) |
-| **Volume slider** | Does nothing: the card's `ELEM_INFO` is broken, so PipeWire cannot drive the amp | a fix for the ALSA control path |
-| **Hardware video (Venus)** | Clock driver, DTS and DTB in place; decoder/encoder nodes register, but the core never powers up | the correct SM6125 `videocc` table and IOMMU stream IDs |
+| **Microphone** | Powered and routed, but the LPASS DMIC clock is never enabled (`va_macro`: `qcom,dmic-sample-rate dt entry missing`) | testing `qcom,dmic-sample-rate` in DT or matching `bolero_dmic_clk_enable` in mainline |
+| **Speaker level** | Sliders work, but PipeWire LV2 boost only raises quiet inputs (`+16.1 dB` on `-24 dBFS` test tones) and gives **no audible loudness increase on mastered music** (already at `0 dBFS`); `persist` has no `aw_cali` | **hardware/firmware reverse engineering** of AW88166 boost/DSP/analog registers (`0x04–0x08`, `0x23`, `0x47`, `0x4a`, `0x60–0x64`), `aw88166_acf.bin`, or Q6DSP `PRI_MI2S_RX` / ACDB calibration |
+| **Volume slider** | **Works** via WirePlumber `api.alsa.soft-mixer = true` + PipeWire filter-chain (`ELEM_INFO` passes across all 1,230 controls via `-D hw:0`; only `amixer -c 0` UCM lookup aborts) | upstream UCM2 stereo `PlaybackMixerElem` mapping |
+| **Hardware video (Venus)** | `videocc-sm6125` + `AR50` researched (`AR50_LITE` wedges SM6125); Venus stays disabled | safe `AR50` `videocc-sm6125` branch clock + Android DTB `iommus` SIDs and `pil_video_mem` |
+| **Performance & GPU/bus tuning** | Core hardware drivers are real (`cpufreq-hw`, `freedreno FD610`, `sdhci_msm` HS400), but SM6125 interconnect scaling is empty, Debian ships `Mesa 25.0.7`, and dual-screen compositing lacks a hardware cursor plane | ROCKNIX `Mesa 26.2.x` + Adreno 610 regs, SM6125 `qnoc` DDR scaling, cursor seam tuning (see [`docs/STATE.md`](docs/STATE.md) & [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)) |
 
 The measurements behind each row, and what has already been ruled out, are in
 [`docs/HELP-WANTED.md`](docs/HELP-WANTED.md). What I have asked the vendor for is
@@ -50,12 +54,12 @@ in [`docs/OUTREACH.md`](docs/OUTREACH.md).
 | Part | Details |
 |---|---|
 | SoC / GPU | Qualcomm SM6125 (SM6115 family), Adreno 610 |
-| Top screen | `DSI-1`, 1080x1920@60 (rotated), scale 1.75 → 1098x618 logical |
-| Bottom screen | `DP-1`, 1280x960@60, behind an Analogix DSI-to-DP bridge, scale 1.16667 → 1098x823 logical, placed below DSI-1 |
-| Input | built-in gamepad (via InputPlumber), two touch panels, no keyboard |
-| Boot | openABL from the ROCKNIX project; `KERNEL` is our 7.2.11-nf `Image.gz` on a FAT partition, DTB loaded from the same partition |
-| Storage | Debian rootfs on the eMMC (70 GiB ext4, `LINUXROOT`); Android kept with a 32 GiB userdata; microSD is a self-contained rescue system |
-| Kernel | 7.2.11-nf, 280 modules in `/lib/modules/7.2.11-nf`, `KERNEL.720nf` and `KERNEL.720` kept for rollback |
+| Top screen | `DSI-1`, 1080x1920@60 (rotated), scale 1.6 → 1200x675 logical |
+| Bottom screen | `DP-1`, 1280x960@60, behind a WL818S DSI-to-DP bridge, scale 1.6 → 800x600 logical, placed below DSI-1 |
+| Input | built-in gamepad (via InputPlumber `v0.85.0` fork), two touch panels, no keyboard |
+| Boot | openABL from the ROCKNIX project; `KERNEL` is our `7.2.11-nf` `Image.gz` on FAT (`mmcblk1p88`), `.dtb.audio` DTB loaded from the same partition |
+| Storage | Debian rootfs on the eMMC (69 GiB ext4, `LINUXROOT`); Android kept with a 32 GiB userdata; microSD is a self-contained rescue system |
+| Kernel | `7.2.11-nf` (`280` modules in `/lib/modules/7.2.11-nf`); `KERNEL.735nf` / `.dtb.735nf` (`7.3.5-nf`, `293` modules) and `KERNEL.720nf` kept for testing/rollback |
 
 ## What is in this repository
 
@@ -68,10 +72,13 @@ in [`docs/OUTREACH.md`](docs/OUTREACH.md).
 | `out/device-config/` | Snapshot of the live device configuration: `/etc/duo`, InputPlumber profiles, systemd units, udev and polkit rules, KWin/KDE settings, `duo-session`. This is what makes the setup reproducible rather than just the scripts |
 | `out/overlay/` | USB-gadget networking, ssh self-heal and diagnostics units |
 | `out/wvkbd-0.15/` | Forked on-screen keyboard (GPLv3), see below |
-| `out/inputplumber-fork/` | Patch adding axis-to-wheel support to InputPlumber, plus publishing notes |
-| `kernel/patches/7.2.11/` | The 79-patch SM6115 series rebased onto Linux 7.2.11, cleanly applicable in order, with the original authors preserved and a README covering how to carry it to a newer stable kernel |
-| `toolkit/kernel/` | The kernel: port the SM6115 series to a new stable base, build it with netfilter, and every check used before and after installing (boot-critical built-ins, config diff, DTB compatibility, suspend, charging) |
-| `docs/` | Bring-up notes: boot chain, hardware map, build pipeline, status ledger |
+| `out/inputplumber-fork/` | Patches adding axis-to-wheel, idle poll back-off, and keyboard `needs_poll` to InputPlumber (cross-built on `v0.85.0` in `toolkit/cross/`) |
+| `kernel/patches/7.2.11/` | Rebased SM6115 patch series for Linux 7.2.11 (see `docs/COMMUNITY-LIBRARY.md` for the `7.3.5-nf` delta) |
+| `toolkit/kernel/` | Kernel port/build/gate scripts (`build-nf-7.2.11.sh`, `check-boot-critical.sh`, `fix-aw88166-volume-v3.sh`, suspend & charging checks) |
+| `toolkit/test-env/` | USB/Tailscale device check & read-only audit scripts (`duo-test.ps1`, `audit-device.sh`) |
+| `toolkit/local-llm/` | Local OpenAI-compatible LLM overnight reverse-engineering runner (auto-discovers `~/.config/opencode/opencode.jsonc`) producing reports in gitignored `out/llm-findings/` |
+| `toolkit/colab/` | Turnkey Google Colab notebook & guide to run open-weight GLM models for kernel/driver reverse-engineering |
+| `docs/` | Bring-up notes, live state & goals (`STATE.md`, `COMMUNITY-LIBRARY.md`, `PERFORMANCE.md`), hardware map |
 | `docs/KERNEL.md` | 7.2.11-nf: how the series is rebased, the one conflict and how it is resolved, how the port is proven, install and rollback |
 | `docs/SUSPEND.md` | Who really suspends on lid close, why PowerDevil does not, and how to prove a suspend is real rather than a blanked display |
 | `docs/EMMC.md` | Moving the rootfs to the eMMC beside a kept Android install |
@@ -89,18 +96,18 @@ repository (see `.gitignore`).
   - `--output NAME` pins the layer-shell surface to a named output (e.g. `DP-1`);
   - a **uinput key backend**. KWin does not implement `zwp_virtual_keyboard_v1`, so stock wvkbd
     cannot type on Plasma at all; keys now go through a kernel uinput device.
-- **Controller mapping**: InputPlumber device profiles (`gamepad.yaml`, `mouse-left.yaml`,
-  `mouse-right.yaml`) are generated from `/etc/duo/controller.json` by `duo-controller-apply`.
-  `duo-controller` is a GTK "Controller" settings page for remapping buttons by name.
-- **`duo-backkey`** (user service): back button toggles the keyboard (it arrives as `KEY_F1` on
-  InputPlumber's virtual keyboard), Home runs a configurable action, and the right stick becomes
-  hi-res wheel scrolling (InputPlumber profiles cannot emit wheel events).
+- **Controller mapping**: InputPlumber `v0.85.0` fork (`out/inputplumber-fork/` patches adding
+  axis-to-wheel, source idle backoff, and keyboard `needs_poll`) generates gamepad/mouse
+  profiles (`gamepad.yaml`, `mouse-left.yaml`, `mouse-right.yaml`) from `/etc/duo/controller.json`
+  via `duo-controller-apply`. `duo-controller` is a GTK "Controller" settings page for remapping
+  buttons by name.
+- **`duo-backkey`** (user service): fallback user-space helper; back button toggles the keyboard
+  and Home runs a configurable action.
 - **`duo-pad-node`**: recreates the physical gamepad's `/dev/input/event*` node, which InputPlumber
   hides from userspace.
-- **`duo-tailscale`**: a tray indicator for tailscaled. Tailscale's Linux package ships no GUI at
-  all (only `tailscale` and `tailscaled`), so this is a small GTK/Ayatana indicator over the local
-  CLI: state and Tailscale IP, log in (opens the auth URL), connect/disconnect, copy IP. It needs
-  `tailscale set --operator=<user>` on the daemon and autostarts with the session.
+- **`duo-tailscale`**: tray/status helper for `tailscaled` running in full TUN mode with
+  MagicDNS + subnet routes (`--accept-dns=true --accept-routes=true`, `--operator=<user>`); paired
+  with `duo-clock-restore.service` so early-boot TLS succeeds before NTP.
 - **`duo-fan`**: a fan-curve daemon modelled on lm-sensors `fancontrol` (averaging window,
   interpolated curve, hysteresis, dwell, MINSTART kick, MINSTOP floor, rate limiting) with
   quiet / balanced / performance profiles. It takes `pwm1` away from the kernel thermal governor.
@@ -180,18 +187,17 @@ make            # needs wayland, pango/cairo, xkbcommon dev packages
 
 | Area | Evidence |
 |---|---|
-| Boot from eMMC | Debian on `LINUXROOT`, 4K QD1 2,567 IOPS, 320 MiB/s sequential, 98 % idle |
-| Both panels | `DSI-1` + `DP-1` connected, correct layout and scale, 3/3 blank/unblank cycles |
+| Boot from eMMC | Debian on `LINUXROOT`, HS400 Enhanced Strobe @ 192 MHz (`294 MB/s` direct read), 4K QD1 2,567 IOPS, 98 % idle |
+| Both panels | `DSI-1` + `DP-1` connected, `freedreno FD610` OpenGL 4.6 compositing (`Mesa 25.0.7`), 3/3 blank/unblank cycles |
 | Lid | close suspends (real sleep, 0 failures), open resumes, Wi-Fi drops and returns; idle never suspends |
 | Power | battery gauge, charger hot-plug, JEITA path, charging at ~1.7 A |
-| Kernel | 7.2.11-nf, 0 failed units, both remoteprocs running, audio card present |
-| Netfilter | `nft`, `iptables`, `ip rule`; Tailscale runs in TUN mode (needs approval on first use) |
+| Kernel | `7.2.11-nf` live (`0` failed units, remoteprocs + working `MultiMedia1` audio DMA); `7.3.5-nf` booted cleanly on all non-audio subsystems and is saved as `.735nf` pending Q6DSP `hw_ptr` DMA fix |
+| Input | InputPlumber `v0.85.0` fork (axis-to-wheel, idle backoff, `needs_poll`, ~4.8% settled idle CPU, clean udev hide rules) |
+| Netfilter | `nft`, `iptables`, `ip rule`; Tailscale runs in TUN mode with MagicDNS + subnet routes + `duo-clock-restore.service` |
 
 ## Status and known limitations
 
-- **Right-stick scrolling** is implemented in `duo-backkey` as hi-res wheel events, because
-  InputPlumber 0.82 has no axis-to-wheel target. Speed, dead-zone and direction (natural or
-  inverted) are tunable; a proper upstream wheel mapping is the cleaner long-term fix.
+- **Right-stick scrolling** is implemented both via `out/inputplumber-fork/` (compiled into `InputPlumber v0.85.0`) and `duo-backkey` fallback; mouse-transition smoothing at the `DSI-1` / `DP-1` seam remains on the roadmap (`docs/STATE.md`).
 - **L2/R2 are unassigned** in the default controller map.
 - **The button-mapping UI is minimal**: remap by name only, no live capture/preview, no per-app
   profiles.
@@ -218,8 +224,8 @@ make            # needs wayland, pango/cairo, xkbcommon dev packages
   `os-compatibility.[ch]` under MIT/X (`COPYING_WESTON`). The changes are listed in
   `NOTICE.duolinux` and are themselves GPLv3. The commit history shows the unmodified upstream
   import followed by the patch.
-- **`out/inputplumber-fork/`** is a patch against [InputPlumber](https://github.com/ShadowBlip/InputPlumber)
-  v0.82.0, **GPLv3** like upstream. It is a patch file, not a redistribution of the source.
+- **`out/inputplumber-fork/`** is a 3-patch set for [InputPlumber](https://github.com/ShadowBlip/InputPlumber)
+  (originally against `v0.82.0`, cross-built against `v0.85.0`), **GPLv3** like upstream. It is a patch set, not a redistribution of the source.
 - Kernel, firmware, openABL and InputPlumber come from their upstream projects under their own
   licences and are not redistributed here.
 

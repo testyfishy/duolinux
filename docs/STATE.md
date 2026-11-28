@@ -3,18 +3,16 @@
 One page, current as of the last commit. Everything here was measured on a
 Pocket Duo Lite, not inferred. Deep detail is linked per row.
 
-## On hold (2026-11-01)
+## Resumed & verified (2026-11-26)
 
-Work is paused, not abandoned. Nothing is half-installed and nothing is
-uncommitted; the device and the repo are both in a state that boots and builds.
-
-Where things were left:
-
-- **Device.** Booted from the SD rescue card. The eMMC kernel was restored after
-  the Venus experiment: `KERNEL.prev` (14,079,961 B) was copied back over
-  `KERNEL`, so the eMMC holds the last known-good build. That restore has **not
-  been boot-tested** - first thing to do on resume is boot the eMMC and check
-  `dmesg | grep -c venus` matches the old clean probe.
+- **eMMC bootloop resolved & live kernel (`7.2.11-nf`):** The bootloop on internal eMMC (`mmcblk1p89`) was caused by a leftover Venus test DTB (`92,987 B`) auto-loading `AR50_LITE` `venus-core.ko` at udev coldplug. Restored `.dtb.audio` (`92,127 B`), added `/etc/modprobe.d/blacklist-venus.conf`, and cleared the `vfat` dirty bit on `mmcblk1p88`. After testing `7.3.5-nf`, eMMC was rolled back to `7.2.11-nf` (`0` failed units; microSD rescue card untouched).
+- **Networking, clock restore & Tailscale TUN mode working:** Switched `wlan0` from colliding static IPv4 to DHCP (`band=bg`), added `duo-clock-restore.service` (`/usr/local/bin/duo-clock-restore` restoring `/var/lib/duo/lastclock` before `time-sync.target`/`tailscaled.service` and saving on clean shutdown — verified across reboot), and authenticated Tailscale in full TUN mode (`Online: True`, `Health: []`, `nft: ok`, `iptables: ok`, `--operator=duo`).
+- **Systemd & journal hygiene:** Fixed the `multi-user.target` ordering cycle on `duo-padhotkeys.service`, disabled PowerDevil `/dev/i2c-*` DDC probing (`/etc/environment.d/20-duo-powerdevil.conf`), disabled Bluetooth SAP (`/etc/systemd/system/bluetooth.service.d/no-sap.conf`), and masked missing optional `modules-load.d` entries (`inputplumber-hrtimer.conf`, `pkcs8.conf`).
+- **Volume sliders work; PipeWire LV2 boost exhausted on mastered music (`0 dBFS` ceiling):** Configured WirePlumber soft-mixer (`51-duo-soft-volume.conf`) and upgraded `90-duo-loudness.conf` to chain `compressor_stereo` (`3.5:1` @ `-18 dB`, `+12 dB` makeup) → `limiter_stereo` (`g_in = 2.0`, `th = 0.944`, `alr = 1.0`). Digital measurement on the PipeWire sink monitor (`ffmpeg -f pulse`) showed `+16.1 dB` RMS gain on a quiet `-24 dBFS` test tone (`-27.0 dBFS` dry → `-10.9 dBFS` wet, peak `0.4025`, `pwplay_rc=0`), but live listening on mastered music confirmed **no audible loudness increase** because real music already hits the `0 dBFS` digital ceiling. Fixing speaker loudness requires **hardware/firmware reverse engineering** below PipeWire (AW88166 boost/DSP/gain registers, `aw88166_acf.bin`, or Q6DSP `PRI_MI2S_RX`/ACDB). Also confirmed Android `persist` (`mmcblk1p9`) holds no `aw_cali` files.
+- **WSL2 cross-build host ready (`Ubuntu-26.04`):** Configured `aarch64-linux-gnu-gcc 15.2.0`, Debian trixie arm64 sysroot (`/srv/duo-arm64-sysroot`), and Rust (`cargo 1.100.0` + `aarch64-unknown-linux-gnu`) for local kernel and userspace cross-builds.
+- **InputPlumber `v0.85.0` live:** Cross-built `v0.85.0` with all three fork features (axis-to-wheel, source idle backoff, keyboard `needs_poll`, max `GLIBC_2.39`), deployed to `/usr/local/bin/inputplumber` (keeping `inputplumber.bak-0.82`), and verified `ProfilePath` `mouse-left.yaml`, zero `systemd-udevd` early-hide label warnings, and `4.79%` settled idle CPU.
+- **Tailscale DNS/routes & Firefox resolver configured:** Enabled `tailscale set --accept-dns=true --accept-routes=true` (`CorpDNS: true`, `RouteAll: true`, `tailscale0` DNS scope active) and created Firefox `user.js` (`network.trr.mode = 5`, `media.av1.enabled = false`) so Tailscale MagicDNS/local hostnames resolve cleanly without DoH or CPU-heavy AV1 decode (verified `YouTube` HTTP `200` after reboot).
+- **Kernel `7.3.5-nf` tested on eMMC & held as `.735nf`:** Built and booted `KERNEL-7.3.5-nf` (`14M`, `293` modules, `0` Venus modules, `170/170` boot-critical `=y`, `63/63` display parity, two-cell `0a8f78df` DTB). Non-audio subsystems passed (`0` failed units, dual displays, `FD610`, Wi-Fi, InputPlumber `v0.85.0`), but `MultiMedia1` Q6DSP playback stalled (`hw_ptr` frozen at `480–960` frames in `state: RUNNING`, `aplay -D hw:0,0` hung). Preserved on `mmcblk1p88` as `KERNEL.735nf` + `.dtb.735nf` and rolled live boot back to `7.2.11-nf`.
 - **Venus: do not repeat the AR50_LITE attempt.** Switching `sm6125_res` to
   `VPU_VERSION_AR50_LITE` with `qcom/venus-6.0/venus.mbn` wedges the bus: no
   ping, no SSH, hang instead of a probe error. The safe state is the AR50
@@ -37,28 +35,44 @@ Where things were left:
 |---|---|---|---|
 | Both panels, touch, 2-screen layout | **works** | - | `docs/HARDWARE.md` |
 | Plasma 6 desktop, KWin rules, taskbars | **works** | - | `docs/PLASMA.md` |
-| Gamepad input, stick-to-mouse, mapping | **works** | - | `docs/DAILY.md` |
+| Gamepad input, stick-to-mouse, mapping | **works (`v0.85.0`)** | InputPlumber `v0.85.0` fork (~4.8% idle CPU, clean udev rules); KWin software cursor still causes minor stutter at the top/bottom seam | `docs/DAILY.md` |
 | On-screen keyboard (wvkbd fork) | **works** | - | `docs/PLASMA.md` |
 | Wi-Fi (2.4 GHz pinned), Bluetooth | **works** | 5 GHz links at unusable rates on this board | `docs/WIRELESS.md` |
 | Lid suspend / resume | **works** | - | `docs/SUSPEND.md` |
 | Fan curve | **works** | - | `docs/PERFORMANCE.md` |
 | Chargers, battery reporting | **works** | - | `docs/HARDWARE.md` |
-| Tailscale (TUN mode, survives suspend) | **works** | needs netfilter in the kernel | `docs/WIRELESS.md` |
+| Tailscale (TUN mode, survives suspend) | **works** | `--accept-dns=true --accept-routes=true` + netfilter in kernel | `docs/WIRELESS.md` |
 | Streaming (Moonlight/Sunshine) | **works** | software decode only | `docs/GAMING.md` |
 | Jellyfin playback | **works** | cap the stream to 6-10 Mbit/s | `docs/GAMING.md` |
-| Audio playback | **works, quiet** | amps at their profile maximum; Android's extra gain is ADSP ACDB/COPP, which mainline cannot load | `docs/SPEAKERS-NEXT.md` |
-| Volume slider | **dead** | the card's `ELEM_INFO` is broken, so PipeWire cannot drive the amp; `alsactl` still works | `docs/SPEAKERS-NEXT.md` |
+| Audio playback & loudness | **works (Phase 1 fixed via `q6asm` POPP/VOL_CTRL)** | `MultiMedia1` working on `7.2.11-nf`; `0080-...patch` + `/etc/modprobe.d/q6asm-duo.conf` (`popp_topo=0x10be4 vol_gain=0xffff ch_gain=0x3000`) enables ADSP `VOL_CTRL` master + multichannel gain cleanly without clipping (persisted across reboot; final acoustic match waits on DMIC) | `docs/SPEAKERS-NEXT.md` |
+| Volume slider | **works (software mixer)** | PipeWire filter-chain + WirePlumber `api.alsa.soft-mixer = true` scale volume smoothly (`amixer -c 0` still aborts, `-D hw:0` works) | `docs/SPEAKERS-NEXT.md` |
 | Microphone | **not working** | no PDM clock; the vendor enables it through a clock-resource layer mainline lacks, and audioreach needs SPF firmware bengal does not ship | `docs/MICROPHONE.md` |
 | Hardware video (Venus) | **partial** | driver, `videocc`, DTS and DTB in place; decoder/encoder nodes register, but the core never powers (`venus_gdsc off`, reset timeout) | `docs/HELP-WANTED.md` |
 | Amp stop-check message | **cosmetic** | `pa stop check fail:0x0330` on every stop; playback works | `docs/HARDWARE.md` |
+
+## Next steps & future goals
+
+Prioritized work items grounded in live hardware measurements:
+
+1. **Speaker loudness (`Goal 1 Phase 1 done — acoustic verification after DMIC`):** Ruled out AW88166 `Receiver` profile and `3.072 MHz` `S24_LE` BCLK; implemented `ASM_STREAM_POSTPROC_TOPO_ID_DEFAULT` (`0x00010BE4`) + `ASM_STREAM_CMD_SET_PP_PARAMS_V2` (`0x00010DA1`) `VOL_CTRL` `MASTER_GAIN` (`0x00010BFF`) & `MULTICHANNEL_GAIN` (`0x00010713`) in `0080-...patch` + `/etc/modprobe.d/q6asm-duo.conf` (`popp_topo=0x10be4 vol_gain=0xffff ch_gain=0x3000`). Persisted across reboot with clean, loud playback; revisit for acoustic tuning after Goal 3 (DMIC).
+2. **Debug & fix `7.3.5-nf` `MultiMedia1` Q6DSP audio DMA stall (plus 8-track local LLM / Colab research):** `0035-rk-0041`, `sm8250.c`, `0080`, `0052`, Kconfig, and 1-cell `q6afe-dais` DTB nodes are cleared; capture a 1-boot APR/dmesg clock-set & LPAIF vote trace (`0x000100f3` / `0x000100f4`) to isolate why `hw_ptr` freezes at `480–960` frames on `7.3.5-nf`. Automation: `toolkit/local-llm/run-research.py` (`01`–`08`) and `toolkit/colab/duolinux-glm-research.ipynb`.
+3. **Mesa `26.2.x` vs clean A610 backport onto Debian `25.0.7`:** ROCKNIX `0001-freedreno-a610-registers-from-the-stock-blob.patch` touches only `src/freedreno/common/freedreno_devices.py` (separating `GPUId(610)` from `605`, Android 14 `a610_raw_magic_regs`, `prim_alloc_threshold = 0x3`, `highest_bank_bit = 14`, `has_8bpp_ubwc = False`); test clean backport on `25.0.7` first or stage `26.2.x` in `/opt/`.
+4. **Unsynchronized panel refresh clocks & DRM/DPU hardware cursor plane:** `DSI-1` runs at `134,547 kHz / (1136×1974) = 59.9996 Hz` while `DP-1` runs at `85,090 kHz / (1430×992) = 59.9834 Hz` (~`16.26 mHz` / `61.5s` beat drift), and SM6125 DPU 5.4 exposes only 3 SSPPs (`sspp_0/8/9`) for 2 CRTCs (`2 PRIMARY + 1 OVERLAY + 0 CURSOR` planes) with back-to-back Plasma panels at `y = 675` and `1.6×` scaling. Test synced panel timings (`85113 kHz` on `DP-1` or `136144 kHz`, `1144×1984` on `DSI-1`), KWin layout tuning, and SmartDMA (`_SDMA`) evaluation.
+5. **SM6125 interconnect (`qnoc`) / DDR bandwidth scaling:** `/sys/kernel/debug/interconnect/interconnect_summary` is empty (`sm6125.dtsi` has zero interconnect providers/consumers and `sm6115.c` only binds `qcom,sm6115-*`, while `clk-smd-rpm.c` confirms `rpm_clk_sm6125` already shares `sm_qnoc_icc_clks`); verify SM6125 NoC compatibles & RPM IDs from Android DTB before provider-first bring-up.
+6. **5 GHz Wi-Fi & `wireless-regdb`:** `kernel/patches/7.2.11/` already includes `0068-rk-0078` and `0069-rk-0079`; install `wireless-regdb` (fixes `regulatory.db` `-2`) and clear the 2.4 GHz `band=bg` (~23 Mbps) pin with timed rollback.
+7. **Microphone DMIC clock (`qcom,dmic-sample-rate`):** Test MSM DMIC clock enable in `lpass-tx-macro.c` (`CDC_TX_TOP_CSR_SWR_DMICn_CTL`) or DTS-only `&vamacro` capture routing (`qcom,dmic-sample-rate = <2400000>`, `&q6afedai VA_CODEC_DMA_TX_0`).
+8. **Venus hardware video decode (`AR50` + `videocc-sm6125`):** Derive `iommus` SIDs and `pil_video_mem` from stock Android DTB, wire branch clock `VIDEO_CC_VENUS_CTL_CORE_CLK` (`0x850`) and non-critical GCC video bus clocks; never repeat `AR50_LITE` + `venus-6.0/venus.mbn`.
+9. **Live user validation (Jellyfin & Firefox YouTube over Tailscale) & InputPlumber patch hygiene:** Validate Tailscale Jellyfin playback, isolate `PopUpOFF` / `Privacy Badger` / `uBlock Origin` overlap on YouTube if needed, and split duplicated `mouse.rs` hunks out of `out/inputplumber-fork/0003-needs-poll.patch`.
 
 ## Out of scope
 
 Stated so the open rows read as known limits rather than unfinished work:
 
-- **Anything requiring vendor DSP firmware or calibration.** This covers the
-  microphone clock, ADSP/ACDB/COPP audio processing and the speaker loudness.
-  The firmware is signed and cannot be replaced.
+- **Replacing signed vendor DSP firmware blobs.** The DSP firmware is signed and
+  cannot be replaced; however, reverse-engineering AW88166 I2C registers,
+  `aw88166_acf.bin` profiles, and mainline `q6asm`/DT/driver parameters for
+  speaker loudness, microphone clocking, and ADSP/ACDB behaviour is actively
+  in scope.
 - **Hardware video decode/encode** until the SM6125 `videocc` table is known.
 - **Other devices.** This port targets the Duo Lite (SM6125) only.
 - **OTA updates, package repositories, CI.** One image, one device.

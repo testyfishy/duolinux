@@ -1,6 +1,6 @@
 [Unit]
 Description=Duo Lite pad hotkeys (Select modifier + help overlay)
-After=inputplumber.service graphical.target
+After=inputplumber.service
 Wants=inputplumber.service
 
 [Service]

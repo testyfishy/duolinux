@@ -78,6 +78,22 @@ compared ticks.
 
 These are the two biggest cheap wins left, and neither is ours to break.
 
+## Measured hardware baseline & larger optimization targets (2026-11-26)
+
+Live checks confirmed the core SoC drivers are real hardware drivers, not generic software fallbacks:
+
+- **CPU (`qcom-cpufreq-hw`, `schedutil`):** 4× little up to `1.80 GHz`, 4× big up to `2.02 GHz`, `56–58 °C` (no thermal throttling).
+- **GPU (`freedreno FD610`, `simple_ondemand`):** up to `950 MHz`, `OpenGL 4.6` / `EGL 1.5` (`Mesa 25.0.7`); active in both KWin and Firefox (`/dev/dri/renderD128`).
+- **eMMC (`sdhci_msm`):** `HS400 Enhanced Strobe` @ `192 MHz`, 8-bit, CQE (`294 MB/s` direct read).
+
+Remaining system bottlenecks identified for follow-up work:
+
+- **Empty SM6125 interconnect scaling:** `/sys/kernel/debug/interconnect/interconnect_summary` is empty (`qnoc-sm6115` unbound on SM6125), so memory/bus fabric (BIMC/DDR/SNOC/MNOC) does not dynamically scale bandwidth for GPU, display, and browser bursts.
+- **Older Mesa (`25.0.7`):** Misses ROCKNIX `Mesa 26.2.0` Freedreno improvements and `0001-freedreno-a610-registers-from-the-stock-blob.patch` (Android 14 context init regs, `prim_alloc_threshold = 0x3`, `highest_bank_bit = 14`, 8bpp UBWC fix).
+- **Dual-screen compositor & cursor overhead:** No dedicated DRM hardware `CURSOR` plane on DPU (`plane-0`/`plane-1`/`plane-2` only), unsynchronized `60.000 Hz` `DSI-1` vs `59.983 Hz` `DP-1`, back-to-back Plasma panels (`location=4`/`3`) at the `y = 675` seam, and `1.6×` fractional scaling on both outputs.
+- **Software-only video decode (`CONFIG_VIDEO_QCOM_VENUS` off):** Browser/media streams decode on CPU until `AR50` + `videocc-sm6125` Venus bring-up works safely; `media.av1.enabled = false` in Firefox `user.js` avoids worst-case AV1 CPU load.
+- **2.4 GHz Wi-Fi cap & browser extension stack:** `wlan0` is pinned to `band=bg` (~23 Mbps) without `regulatory.db` or WCN3990 5 GHz fixes; Firefox simultaneously ran four extensions (`uBlock Origin`, `Privacy Badger`, `PopUpOFF`, `Bitwarden`).
+
 ## How to reproduce the numbers
 
 | Script | What it reports |

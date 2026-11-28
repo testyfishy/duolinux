@@ -65,11 +65,8 @@ The Android partitions are intact on the eMMC and were used as the reference:
 
 ## Next step
 
-Get the vendor audio-kernel source (its debug strings name
-`vendor/qcom/opensource/audio-kernel/legacy/asoc/...`), read
-`bolero_dmic_clk_enable` and its callers, and find the register or clock-gate
-sequence that actually makes the pad produce a clock. Qualcomm's audio-kernel is
-public, so this needs no hardware access.
+1. Live `dmesg` logs `va_macro a4a0000.codec: qcom,dmic-sample-rate dt entry missing`. Mainline `lpass-va-macro.c` and `lpass-tx-macro.c` parse `qcom,dmic-sample-rate` (e.g. `<2400000>` or `<600000>`) during probe/setup, so adding that property to `va_macro` (or checking how Linaro's `qrb4210-rb2` sets up `lpass-va-macro` + `lpass_tlmm`) is worth testing on the next DTB iteration.
+2. Get Qualcomm's public `audio-kernel` source (its debug strings name `vendor/qcom/opensource/audio-kernel/legacy/asoc/...` and `qcom,bolero-clk-rsc-mngr`), read `bolero_dmic_clk_enable` and its callers, and find the register or clock-gate sequence that actually makes the pad produce a clock. Qualcomm's `audio-kernel` is public, so this needs no hardware access.
 
 ## Tooling this produced
 
