@@ -93,10 +93,11 @@ Stock Debian 13 `Mesa 25.0.7-2+deb13u1` groups `GPUId(610)` under the generic A6
 3. **Verification on Duo (`7.2.11-nf`):**
    - `LD_LIBRARY_PATH=/opt/mesa-a610/lib/aarch64-linux-gnu eglinfo -B` loads `/opt/mesa-a610/lib/aarch64-linux-gnu/{libEGL.so.1,libgallium-25.0.7.so,libgbm.so.1,gbm/dri_gbm.so}` and reports `FD610` (`OpenGL 4.6` / `OpenGL ES 3.2 Mesa 25.0.7`).
    - `VK_DRIVER_FILES=/opt/mesa-a610/share/vulkan/icd.d/freedreno_icd.cortex-a53.json` loads `/opt/mesa-a610/lib/aarch64-linux-gnu/libvulkan_freedreno.so` (`Turnip Adreno (TM) 610`, `driverInfo = Mesa 25.0.7`).
-   - `vkcube --wsi wayland --c 300`: `rc=0, elapsed=5.267s, 56.96 fps` (vs baseline `5.498s, 54.57 fps`), `es2gears_wayland` runs cleanly, and `dmesg` shows zero GPU faults, hangs, or SMMU errors.
+   - Paired interleaved Wayland benchmarks (`5×` `vkcube --wsi wayland --c 300`, `3×` `es2gears_wayland`): `vkcube` `42.85 ± 4.16` vs `40.87 ± 8.36 fps` mean (eliminating `27.43 fps` cold stall), `es2gears_wayland` `56.17` vs `55.50 fps` median (`58.85 fps` peak), and `0` GPU/SMMU faults in `dmesg` (see [benchmarks/MESA-A610.md](benchmarks/MESA-A610.md)).
    - To run any app against the isolated build:
      ```sh
      LD_LIBRARY_PATH=/opt/mesa-a610/lib/aarch64-linux-gnu \
        VK_DRIVER_FILES=/opt/mesa-a610/share/vulkan/icd.d/freedreno_icd.cortex-a53.json \
+       VK_ICD_FILENAMES=/opt/mesa-a610/share/vulkan/icd.d/freedreno_icd.cortex-a53.json \
        <command>
      ```

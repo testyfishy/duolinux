@@ -96,7 +96,7 @@ Because mastered music already sits near `0 dBFS` digitally, fixing speaker loud
 
 1. **`aw883xx_acf.bin` decoded & verified byte-identical (`sha256: 507e4639...`):**
    - `/lib/firmware/aw88166_acf.bin` is unused/absent; DuoLinux loads `/lib/firmware/qcom/sm6125/aw883xx_acf.bin` (`144,920` bytes, `Project='A1901' | Custom='X7'`), which is byte-identical to Android `vendor/firmware/aw883xx_acf.bin`.
-   - Fixed the DDE table stride bug (`ddt_size // ddt_num`) in [decode-aw88166-acf.py](toolkit/apps/decode-aw88166-acf.py) and decoded all `4` profiles (`chk=OK`): `profile#0` (`Music`) and `profile#10` (`Receiver`) for both Left (`idx=0`, `0-0035`) and Right (`idx=1`, `0-0034`).
+   - Fixed the DDE table stride bug (`ddt_size // ddt_num`) in [decode-aw88166-acf.py](../toolkit/apps/decode-aw88166-acf.py) and decoded all `4` profiles (`chk=OK`): `profile#0` (`Music`) and `profile#10` (`Receiver`) for both Left (`idx=0`, `0-0035`) and Right (`idx=1`, `0-0034`).
    - `Music` (`profile#0`) sets `0x04 (SYSCTRL) = 0x5644` (`DSPBY=BYPASS`), `0x05 (SYSCTRL2) = 0x800b` (`-1.375 dB`), and `0x60..0x65 (BSTCTRL1..6) = 1c1a 5b79 6440 f004 8098 6a8f`. Live DuoLinux regmaps (`0-0034`/`0-0035`) already match `profile#0` verbatim. `Receiver` (`profile#10`) enables internal DSP (`0x04=0xa2c0`, `DSPBY=WORKING`) for earpiece mode, keeping `vol_code=11` (`-1.375 dB`).
 2. **`aw883xx_dlkm.ko` ARM64 disassembly rules out AW88166 as the main bottleneck (`HIGH` confidence):**
    - Android's `/vendor_dlkm/lib/modules/aw883xx_dlkm.ko` (`326,032` bytes) has **zero** ADSP/APR/`q6afe`/`afe_send_data_to_dsp` transfer paths. Its multi-bin parser (`aw_dev_prof_parse_multi_bin`) writes `[AWBIN #3] DATA_TYPE_SOC_APP` (`4,024` bytes) to AW88166 internal DSP RAM over I2C (matching mainline `aw88395_lib.c`) and ignores unknown `[AWBIN #4] type=0x12` (`29,440` bytes, matching mainline).
@@ -131,6 +131,8 @@ Because mastered music already sits near `0 dBFS` digitally, fixing speaker loud
    - Verified across reboot on `7.2.11-nf`: `dmesg` confirms `popp=0x10be4 vol_gain=0xffff rc=0` and `ch_gain=0x3000 rc=0` (`0-0034`/`0-0035` locked `01: 0311`, `04: 5644`, `05: 800b`, `SPK_L/R = 1023`), and user confirmed clean, loud, unclipped Jellyfin playback close to Android. Marked Phase 1 complete; revisit with acoustic microphone measurement once Goal 3 (DMIC) is working.
 
 ## Goal 1 Phase 2 Complete (2026-11-27)
+
+See also the dedicated benchmark summary in [benchmarks/AUDIO-AND-DMIC.md](benchmarks/AUDIO-AND-DMIC.md).
 
 1. **6-Frequency Stepped Sweep (`250, 500, 1000, 3000, 6000 Hz @ -6 dBFS` + `-3 dBFS` chord via DMIC):**
    - Swept `q6asm` `ch_gain` upward while monitoring AW88166 regmap and DMIC capture (`TX_DEC0 = 104`). Q6DSP digital saturation (`0x00010713`) hit a hard stop at `ch_gain = 0x4e00` (`+0.06 dB` over `0x4500`).

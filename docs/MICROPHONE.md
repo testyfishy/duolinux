@@ -18,6 +18,8 @@ Three independent issues blocked clean DMIC capture on stock `7.2.11-nf`:
 
 ## Verified post-reboot measurements (`7.2.11-nf`, zero `/dev/mem` writes)
 
+See also the consolidated audio benchmark report in [benchmarks/AUDIO-AND-DMIC.md](benchmarks/AUDIO-AND-DMIC.md).
+
 - **`dmesg`:** `tx_macro a460000.codec: mapped VA macro [mem 0x0a4a0000-0x0a4a0fff] for MSM DMIC clock`
 - **Automatic VA register lifecycle:**
   - Idle / suspended: `0x0a4a0094 = 0x00000080`, `0x0a4a0088 = 0x00000000`

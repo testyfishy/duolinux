@@ -220,6 +220,8 @@ link.
 
 ## Wi-Fi 5 GHz Multi-Run Benchmark (2026-11-27)
 
+See also the dedicated report in [benchmarks/WIFI-5GHZ.md](benchmarks/WIFI-5GHZ.md).
+
 Switching the active NetworkManager connection from pinned `band=bg` to auto (`802-11-wireless.band ""`) with `wireless-regdb 2026.09.03-1~deb13u1` installed (`ath10k_snoc` WCN3990 self-managed `country 99`, `5140-5360` & `5715-5860` MHz at `30 dBm` 80 MHz) automatically selects 5 GHz and eliminates the 2.4 GHz jitter/throughput bottleneck, even at moderate wall-attenuated signal (`-78 dBm` vs `-54 dBm`).
 
 | Metric (over `wlan0`) | 2.4 GHz (`band=bg`, ch 6 / `2437 MHz`) | 5 GHz (`band=""` auto, ch 149 / `5745 MHz`) | Delta |

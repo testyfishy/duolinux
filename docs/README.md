@@ -1,0 +1,62 @@
+# DuoLinux Documentation Index
+
+Structured index of engineering docs, benchmarks, bring-up records, and kernel notes for **Retroid Pocket Duo Lite** (`SM6125`, `7.2.11-nf`).
+
+---
+
+## Benchmarks & Quantitative Verification (`docs/benchmarks/`)
+
+Independent hardware benchmarks, paired A/B comparisons, and qualitative validation reports covering every resolved goal:
+
+- [**Master Benchmark Index**](benchmarks/README.md) — Summary table across Goals 1–8 with citations to patches, scripts, and configs
+- [**Audio & Built-in DMIC (Goals 1 & 3)**](benchmarks/AUDIO-AND-DMIC.md) — `q6asm` POPP gain (`0x4500`), `aw883xx_acf.bin` (`0x8001`), PipeWire HPF/EQ, and VA DMIC multi-frequency THD/clip sweeps
+- [**5 GHz Wi-Fi (Goal 2)**](benchmarks/WIFI-5GHZ.md) — Paired multi-run throughput (`81.73` vs `14.90 Mbps`) & RTT (`3.96` vs `5.88 ms`) on `WCN3990` / `ath10k_snoc`
+- [**Dual-Display Refresh Sync & DPU 5.4 Cursor Plane (Goals 4 & 8a)**](benchmarks/DISPLAY-SYNC-AND-DPU.md) — Hardware `DRM_IOCTL_WAIT_VBLANK` cadence analysis, `84848 kHz` `DP-1` alignment, SmartDMA (`_SDMA`), and `plane-2` cursor scanout
+- [**Mesa `25.0.7` Adreno 610 Backport (Goal 5)**](benchmarks/MESA-A610.md) — Paired interleaved `vkcube` & `es2gears_wayland` A/B results (`/opt/mesa-a610` vs stock) and GPU devfreq health
+- [**SM6125 Interconnect (`qnoc`) & Venus `AR50` Video (Goals 6 & 7)**](benchmarks/INTERCONNECT-AND-VENUS.md) — Idle vs active `qnoc-sm6125` / `videocc-qcs615` clock/BW telemetry, SW vs `h264_v4l2m2m` decode speed/CPU, and `PSNR`/`SSIM` fidelity
+
+---
+
+## Status, Hardware & Architecture
+
+- [**Port Status & Open Roadmap**](STATE.md) — Current `7.2.11-nf` subsystem ledger, Goal 8b `7.3.5-nf` audio stall diff, and open items
+- [**Help Wanted**](HELP-WANTED.md) — Remaining upstream/kernel work (`pa stop check fail:0x0330`, AW88166 upstreaming, `7.3.5-nf` audio)
+- [**Hardware Map**](HARDWARE.md) — Pinout, I2C/SPI buses, panels, regulators, soundwire, and storage layout
+- [**CPU, GPU, Interconnect & Video**](CPU-GPU.md) — `cpufreq-hw`, Freedreno `FD610`, `/opt/mesa-a610`, `qnoc-sm6125`, and Venus `AR50`
+- [**Performance & Resource Use**](PERFORMANCE.md) — Per-process PSS footprint, `duo-fan` optimization, and display/bus baseline
+
+---
+
+## Subsystem & Feature Guides
+
+- [**Kernel Port (`7.2.11-nf` / `7.3.5-nf`)**](KERNEL.md) — Patch rebase procedure, boot-critical gates, install & rollback
+- [**Community Kernel & Mesa Library Notes**](COMMUNITY-LIBRARY.md) — Upstream/ROCKNIX delta reference
+- [**Speakers & Q6DSP / AW88166 RE**](SPEAKERS-NEXT.md) — Deep register, ACF, ACDB, and `q6asm` POPP bring-up record
+- [**Built-in Microphone (DMIC)**](MICROPHONE.md) — `lpass-tx-macro` VA clock fix, WirePlumber `S16LE`, UCM `+24 dB`, and sweeps
+- [**Wireless Setup & 5 GHz Band Tuning**](WIRELESS.md) — ADB/Wi-Fi deploy, WCN3990 roaming analysis, and `duo-wifi-band`
+- [**Tailscale (TUN Mode)**](TAILSCALE.md) — Netfilter requirements, `duo-clock-restore.service`, and MagicDNS
+- [**Suspend & Lid Sleep**](SUSPEND.md) — PowerDevil vs `duo-lid`, `s2idle`/deep sleep verification
+- [**Plasma 6 Desktop & Input**](PLASMA.md) — User systemd desktop session, `wvkbd` uinput fork, dual-screen layout
+- [**Daily Use & InputPlumber**](DAILY.md) — Controller mapping, mouse mode, fan profiles, OSK workflows
+- [**Game Streaming (Moonlight / Sunshine)**](GAMING.md) — Streaming setup and notes
+
+---
+
+## Building & Storage
+
+- [**Image Build Guide**](BUILD.md) — `mmdebstrap` rootfs, `boot.img`, GPT image creation, cross-builds
+- [**Boot Architecture & openABL**](BOOT.md) — Boot chain and kernel/DTB layout on `mmcblk1p88`
+- [**First Bring-Up Notes**](BRINGUP.md) — Initial hardware bring-up record
+- [**eMMC Rootfs Migration**](EMMC.md) — Dual-boot Linux eMMC layout alongside Android userdata
+- [**Historical Bring-Up Fixes**](FIXES.md) — Early bring-up fixes log
+
+---
+
+## Upstream, Outreach & Archive
+
+- [**Upstream Status**](UPSTREAM.md) — Mainline patch alignment notes
+- [**Vendor Outreach**](OUTREACH.md) — Retroid inquiry record
+- [**Archive**](archive/) — Historical point-in-time docs:
+  - [`STATUS.md`](archive/STATUS.md) (2026-10-30 initial ledger)
+  - [`FORUM-POST.md`](archive/FORUM-POST.md) (early Level1Techs draft)
+  - [`bug-keyboard-color.md`](archive/bug-keyboard-color.md) (KDE Bug #528087 Charger LED write-up)

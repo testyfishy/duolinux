@@ -1,232 +1,116 @@
 # DuoLinux
 
-Debian 13 (trixie) with a KDE Plasma 6.3 Wayland desktop on the **Retroid Pocket Duo Lite**
-dual-screen handheld (Qualcomm SM6125, Adreno 610). Linux runs from the internal eMMC and boots
-through a custom openABL; Android on internal storage is left intact as a 32 GiB userdata, and a
-microSD card carries an independent rescue system.
+Debian 13 (trixie) with a KDE Plasma 6.3 Wayland desktop on the **Retroid Pocket Duo Lite** dual-screen handheld (Qualcomm SM6125, Adreno 610). Linux boots from the internal eMMC through a custom openABL (`KERNEL` + DTB on `mmcblk1p88`); Android remains intact with 32 GiB userdata, and a microSD card carries an independent rescue system.
 
-The kernel on internal eMMC is our own build, **7.2.11-nf**: ROCKNIX's 79-patch SM6115 device series
-rebased onto Linux `7.2.11`, with netfilter enabled so Tailscale runs in TUN mode. A **`7.3.5-nf`** port
-(76-patch ROCKNIX `7.3.5` series + `mainline`/`7.3` patches + two-cell `0a8f78df` Duo Lite DTS +
-built-in AW88166 volume-inversion fix) is also built and kept on `mmcblk1p88` (`.735nf`), currently
-held back due to a `MultiMedia1` Q6DSP audio DMA stall on `7.3.5-nf`.
-See [`docs/KERNEL.md`](docs/KERNEL.md) and [`docs/STATE.md`](docs/STATE.md) for how it is ported and verified.
+The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased onto Linux `7.2.11` plus 6 DuoLinux subsystem patches (`0080`–`0085` in [`kernel/patches/7.2.11/`](kernel/patches/7.2.11/)) with netfilter enabled for Tailscale TUN mode. A `7.3.5-nf` rebase is also built and kept on `mmcblk1p88` (`.735nf`), currently held back pending a Q6DSP `MultiMedia1` playback stall bisect documented in [`docs/STATE.md`](docs/STATE.md#next-steps--future-goals).
 
-> **Hobby project, maintained in bursts.** It works as described below and is
-> built for one device; I come back to it when time allows. Current state, recent
-> changes, and prioritized goals are in [`docs/STATE.md`](docs/STATE.md), and
-> what would need help is in [`docs/HELP-WANTED.md`](docs/HELP-WANTED.md).
->
-> **Active development resumed 2026-11-26** — running Linux **7.2.11-nf** from
-> internal eMMC with KDE Plasma 6.3, InputPlumber **v0.85.0**, Tailscale TUN +
-> MagicDNS (`duo-clock-restore.service`), and a local WSL2 (`Ubuntu-26.04`) cross-build workflow.
+> **Hobby project, maintained in bursts.** Built for one device; every feature in this repository runs on real hardware and is backed by live device measurements. Browse the organized documentation index in [**`docs/README.md`**](docs/README.md) and the full benchmark suite in [**`docs/benchmarks/README.md`**](docs/benchmarks/README.md).
 
-There is no physical keyboard. Input is the built-in gamepad (through
-[InputPlumber](https://github.com/ShadowBlip/InputPlumber)) and two touchscreens, so most of this
-repo is about making a normal desktop usable with those.
+There is no physical keyboard. Input uses the built-in gamepad (via an [InputPlumber](https://github.com/ShadowBlip/InputPlumber) `v0.85.0` fork) and two touchscreens.
 
-> The first pass of this project targeted a Sway "cockpit" session; `docs/` and the Python
-> toolkit still describe that. The device now runs Plasma, and the scripts in `out/remote/` are
-> what is actually deployed.
+---
 
-## Where it stands, and where I'd love help
+## Where it stands
 
-This is a **fun project**. I love this little dual-screen handheld, and I want it
-to be a genuinely good Linux machine rather than a proof of concept - every
-feature in this repo runs on my own device, and the gaps below are the reason it
-is public. If you know Qualcomm audio or video, any of these would be a real
-gift.
-
-| Area | State | What would settle it |
+| Area | State | Implementation & Citation |
 |---|---|---|
-| **Microphone** | Powered and routed, but the LPASS DMIC clock is never enabled (`va_macro`: `qcom,dmic-sample-rate dt entry missing`) | testing `qcom,dmic-sample-rate` in DT or matching `bolero_dmic_clk_enable` in mainline |
-| **Speaker level** | Sliders work, but PipeWire LV2 boost only raises quiet inputs (`+16.1 dB` on `-24 dBFS` test tones) and gives **no audible loudness increase on mastered music** (already at `0 dBFS`); `persist` has no `aw_cali` | **hardware/firmware reverse engineering** of AW88166 boost/DSP/analog registers (`0x04–0x08`, `0x23`, `0x47`, `0x4a`, `0x60–0x64`), `aw88166_acf.bin`, or Q6DSP `PRI_MI2S_RX` / ACDB calibration |
-| **Volume slider** | **Works** via WirePlumber `api.alsa.soft-mixer = true` + PipeWire filter-chain (`ELEM_INFO` passes across all 1,230 controls via `-D hw:0`; only `amixer -c 0` UCM lookup aborts) | upstream UCM2 stereo `PlaybackMixerElem` mapping |
-| **Hardware video (Venus)** | `videocc-sm6125` + `AR50` researched (`AR50_LITE` wedges SM6125); Venus stays disabled | safe `AR50` `videocc-sm6125` branch clock + Android DTB `iommus` SIDs and `pil_video_mem` |
-| **Performance & GPU/bus tuning** | Core hardware drivers are real (`cpufreq-hw`, `freedreno FD610`, `sdhci_msm` HS400), but SM6125 interconnect scaling is empty, Debian ships `Mesa 25.0.7`, and dual-screen compositing lacks a hardware cursor plane | ROCKNIX `Mesa 26.2.x` + Adreno 610 regs, SM6125 `qnoc` DDR scaling, cursor seam tuning (see [`docs/STATE.md`](docs/STATE.md) & [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)) |
+| **Speakers & loudness** | **Works** (`+3.87 dB` broadband RMS, `0` clips) | `q6asm` POPP `VOL_CTRL` (`0x4500`, [`0080`](kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch)), patched `aw883xx_acf.bin` (`0x8001` via [`patch-aw88166-acf-vol0.py`](toolkit/apps/patch-aw88166-acf-vol0.py)), WirePlumber soft-mixer, and PipeWire `180 Hz` HPF/EQ/limiter ([`90-duo-loudness.conf`](out/device-config/home-duo-pipewire/90-duo-loudness.conf)) — [Speakers](docs/SPEAKERS-NEXT.md) · [Audio Benchmark](docs/benchmarks/AUDIO-AND-DMIC.md) |
+| **Built-in microphone (DMIC2)** | **Works** (`48 kHz` `S16_LE`, `+24 dB`) | `lpass-tx-macro` VA clock lifecycle toggle ([`0081`](kernel/patches/7.2.11/0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch)), WirePlumber `S16LE` rule (`52-duo-mic-s16.conf`), UCM `TX_DEC0 = 108` — [Microphone](docs/MICROPHONE.md) · [Audio Benchmark](docs/benchmarks/AUDIO-AND-DMIC.md) |
+| **5 GHz Wi-Fi (`WCN3990`)** | **Works** (`81.73 Mbps` DL, `3.96 ms` RTT) | `wireless-regdb 2026.09.03` + `band=""` auto with [`0068`](kernel/patches/7.2.11/0068-rk-0078-wifi-ath10k-wcn3990-firmware-workarounds.pat.patch) / [`0069`](kernel/patches/7.2.11/0069-rk-0079-wifi-ath10k-wcn3990-defer-sta-vdev-start-unt.patch) — [Wireless](docs/WIRELESS.md) · [Wi-Fi Benchmark](docs/benchmarks/WIFI-5GHZ.md) |
+| **Dual displays & cursor plane** | **Works** (`59.812 Hz` sync, HW cursor) | `DP-1` pixel clock aligned to `84848 kHz` ([`0082`](kernel/patches/7.2.11/0082-drm-panel-duolite-bottom-sync-refresh-clock.patch)) matching physical `DSI-1`; DPU 5.4 SmartDMA + `plane-2` HW cursor ([`0083`](kernel/patches/7.2.11/0083-drm-msm-dpu-sm6125-enable-SmartDMA-and-cursor-plane.patch)) — [Display & DPU Benchmark](docs/benchmarks/DISPLAY-SYNC-AND-DPU.md) |
+| **GPU (`Adreno 610`)** | **Works** (`/opt/mesa-a610` backport) | ROCKNIX A610 register/UBWC fix backported onto Debian `Mesa 25.0.7` ([A610 patch](patches/mesa/0001-freedreno-a610-registers-25.0.7.patch), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)) — [CPU/GPU](docs/CPU-GPU.md) · [Mesa Benchmark](docs/benchmarks/MESA-A610.md) |
+| **SM6125 Interconnect (`qnoc`)** | **Works** (`bimc`/`cnoc`/`snoc`/`mmrt`/`mmnrt`) | Provider-first `qnoc-sm6125.ko` RPM bus clock scaling + `videocc-qcs615` DT nodes ([`0084`](kernel/patches/7.2.11/0084-interconnect-qcom-add-SM6125-provider-and-videocc-DT-nodes.patch)) — [Interconnect Benchmark](docs/benchmarks/INTERCONNECT-AND-VENUS.md) |
+| **Hardware video (`Venus AR50`)** | **Works** (`H.264` decode & encode) | `sm6125_res` (`VPU_VERSION_AR50`, stock `venus.mdt`, Android SID `0x840`/`0x20`, [`0085`](kernel/patches/7.2.11/0085-media-qcom-venus-enable-SM6125-AR50-and-DT-node.patch)); coldplugs `/dev/video0` & `/dev/video1` — [Help Wanted](docs/HELP-WANTED.md#3-hardware-video-venus-working-on-7211-nf-vpu_version_ar50--videocc-qcs615) · [Venus Benchmark](docs/benchmarks/INTERCONNECT-AND-VENUS.md) |
+| **Open items** | **Upstream & polishing** | `pa stop check fail:0x0330` cosmetic amp log, upstreaming AW88166/SM6125 patches, `7.3.5-nf` Q6DSP `hw_ptr` bisect — [Help Wanted](docs/HELP-WANTED.md) · [State](docs/STATE.md) |
 
-The measurements behind each row, and what has already been ruled out, are in
-[`docs/HELP-WANTED.md`](docs/HELP-WANTED.md). What I have asked the vendor for is
-in [`docs/OUTREACH.md`](docs/OUTREACH.md).
+---
+
+## Benchmarks & Verification Highlights
+
+Full methodologies, interleaved multi-run A/B data, and qualitative checks live in [**`docs/benchmarks/README.md`**](docs/benchmarks/README.md):
+
+| Benchmark | Baseline -> Result | Qualitative Check | Report |
+|---|---|---|---|
+| **Speaker Sweep (`q6asm` + ACF)** | `-28.18 -> -24.31 dBFS` (**`+3.87 dB`**) | `0` DMIC clips (`250 Hz–6 kHz`), `180 Hz` HPF active | [AUDIO-AND-DMIC.md](docs/benchmarks/AUDIO-AND-DMIC.md) |
+| **DMIC Capture (`TX_DEC0 = 108`)** | `S16_LE`, `-27.2 dBFS` RMS / `-6.0 dBFS` peak | `0` clips, `uniq_b0=256`, `0.1%` >12 kHz PDM noise | [AUDIO-AND-DMIC.md](docs/benchmarks/AUDIO-AND-DMIC.md) |
+| **5 GHz Wi-Fi (`5745 MHz` VHT)** | `14.90 -> 81.73 Mbps` DL (**`5.49×`**), p95 RTT `34.65 -> 6.28 ms` | `20/20` RTT pass, `0.10%` TX fail, zero `ath10k` errors | [WIFI-5GHZ.md](docs/benchmarks/WIFI-5GHZ.md) |
+| **Dual-Panel Refresh (`WAIT_VBLANK`)** | Beat delta `186.8 mHz` (`5.4 s`) -> **`131.2 µHz` (`2.12 h`)** | `300`-frame sampling: `0` missed vblanks, `0` underruns | [DISPLAY-SYNC-AND-DPU.md](docs/benchmarks/DISPLAY-SYNC-AND-DPU.md) |
+| **DPU 5.4 Cursor (`plane-2`)** | `2 Primary` -> **`2 Primary + 1 Cursor` (`512x512 AR30`)** | Active HW cursor in `/sys/kernel/debug/dri/0/state`, `0` underruns | [DISPLAY-SYNC-AND-DPU.md](docs/benchmarks/DISPLAY-SYNC-AND-DPU.md) |
+| **`/opt/mesa-a610` (`vkcube`/`es2gears`)** | `vkcube` stdev `8.36 -> 4.16 fps`; `es2gears` `55.50 -> 56.17 fps` | Eliminated `27.43 fps` cold stall, Turnip A610 + `0` GPU faults | [MESA-A610.md](docs/benchmarks/MESA-A610.md) |
+| **Venus `1080p30` H.264 Decode** | `32.35 -> 52.49 fps` (**`+62.3%`**), CPU `19.50 -> 2.40 s` (**`-87.7%`**) | **`PSNR = inf`**, **`SSIM = 1.000000`**, `-4.5 °C`, `0` faults | [INTERCONNECT-AND-VENUS.md](docs/benchmarks/INTERCONNECT-AND-VENUS.md) |
+| **Venus `640x480` H.264 Encode** | `2 Mbps` `h264_v4l2m2m` (`516,883 B`, `60/60` frames) | **`PSNR = 47.55 dB`**, **`SSIM = 0.997591`** vs raw source | [INTERCONNECT-AND-VENUS.md](docs/benchmarks/INTERCONNECT-AND-VENUS.md) |
+
+---
 
 ## Hardware at a glance
 
 | Part | Details |
 |---|---|
-| SoC / GPU | Qualcomm SM6125 (SM6115 family), Adreno 610 |
-| Top screen | `DSI-1`, 1080x1920@60 (rotated), scale 1.6 → 1200x675 logical |
-| Bottom screen | `DP-1`, 1280x960@60, behind a WL818S DSI-to-DP bridge, scale 1.6 → 800x600 logical, placed below DSI-1 |
-| Input | built-in gamepad (via InputPlumber `v0.85.0` fork), two touch panels, no keyboard |
-| Boot | openABL from the ROCKNIX project; `KERNEL` is our `7.2.11-nf` `Image.gz` on FAT (`mmcblk1p88`), `.dtb.audio` DTB loaded from the same partition |
-| Storage | Debian rootfs on the eMMC (69 GiB ext4, `LINUXROOT`); Android kept with a 32 GiB userdata; microSD is a self-contained rescue system |
-| Kernel | `7.2.11-nf` (`280` modules in `/lib/modules/7.2.11-nf`); `KERNEL.735nf` / `.dtb.735nf` (`7.3.5-nf`, `293` modules) and `KERNEL.720nf` kept for testing/rollback |
+| SoC / GPU | Qualcomm SM6125 (`4× A53` @ `1.80 GHz` + `4× A73` @ `2.02 GHz`), Adreno 610 (`320–950 MHz`) |
+| Top screen | `DSI-1`, `1080x1920@60` (`59.812 Hz` measured), scale `1.6` → `1200x675` logical |
+| Bottom screen | `DP-1`, `1280x960@60` behind WL818S bridge (`84848 kHz` / `59.812 Hz` synced), scale `1.6` → `800x600` |
+| Input | Built-in gamepad (`InputPlumber v0.85.0` fork), two touch panels, no keyboard |
+| Boot & storage | openABL (`KERNEL` + DTB on `mmcblk1p88`), 69 GiB eMMC ext4 (`LINUXROOT`), 32 GiB Android userdata kept, rescue microSD |
+| Kernel & Mesa | `7.2.11-nf` (`0001`–`0085`), `/opt/mesa-a610` (`Mesa 25.0.7` A610 backport), `.735nf` preserved for bisecting |
 
-## What is in this repository
+---
+
+## Repository structure
 
 | Path | What it is |
 |---|---|
-| `toolkit/`, `duo`, `duo.ps1`, `Makefile` | Image tooling: fetch the kernel and firmware, build the Debian rootfs, `boot.img` and the GPT SD image, install helpers, the wvkbd patch script |
-| `configs/`, `overlay/` | Rootfs package list, setup script and the original (Sway-era) overlay |
-| `out/abl/`, `out/*.sh`, `out/patch/` | Android-side "run script as root" helpers (ABL backup/flash, SD writer, verification) and the in-place boot partition patcher |
-| `out/remote/` | Scripts deployed to the running device: settings pages, daemons, install/fix scripts |
-| `out/device-config/` | Snapshot of the live device configuration: `/etc/duo`, InputPlumber profiles, systemd units, udev and polkit rules, KWin/KDE settings, `duo-session`. This is what makes the setup reproducible rather than just the scripts |
-| `out/overlay/` | USB-gadget networking, ssh self-heal and diagnostics units |
-| `out/wvkbd-0.15/` | Forked on-screen keyboard (GPLv3), see below |
-| `out/inputplumber-fork/` | Patches adding axis-to-wheel, idle poll back-off, and keyboard `needs_poll` to InputPlumber (cross-built on `v0.85.0` in `toolkit/cross/`) |
-| `kernel/patches/7.2.11/` | Rebased SM6115 patch series for Linux 7.2.11 (see `docs/COMMUNITY-LIBRARY.md` for the `7.3.5-nf` delta) |
-| `toolkit/kernel/` | Kernel port/build/gate scripts (`build-nf-7.2.11.sh`, `check-boot-critical.sh`, `fix-aw88166-volume-v3.sh`, suspend & charging checks) |
-| `toolkit/test-env/` | USB/Tailscale device check & read-only audit scripts (`duo-test.ps1`, `audit-device.sh`) |
-| `toolkit/local-llm/` | Local OpenAI-compatible LLM overnight reverse-engineering runner (auto-discovers `~/.config/opencode/opencode.jsonc`) producing reports in gitignored `out/llm-findings/` |
-| `toolkit/colab/` | Turnkey Google Colab notebook & guide to run open-weight GLM models for kernel/driver reverse-engineering |
-| `docs/` | Bring-up notes, live state & goals (`STATE.md`, `COMMUNITY-LIBRARY.md`, `PERFORMANCE.md`), hardware map |
-| `docs/KERNEL.md` | 7.2.11-nf: how the series is rebased, the one conflict and how it is resolved, how the port is proven, install and rollback |
-| `docs/SUSPEND.md` | Who really suspends on lid close, why PowerDevil does not, and how to prove a suspend is real rather than a blanked display |
-| `docs/EMMC.md` | Moving the rootfs to the eMMC beside a kept Android install |
-| `docs/PLASMA.md` | Plasma session: why plasmashell must run as a user unit, panel layout, battery |
-| `docs/TAILSCALE.md` | Tailscale: the netfilter requirement, what was missing on the stock kernel, and how it now runs in TUN mode |
-| `docs/CPU-GPU.md` | CPU/GPU driver stack, Turnip, energy-model and cluster-idle gaps |
-| `tests/` | Unit tests for the image/boot.img builders |
+| [`docs/README.md`](docs/README.md) | Organized documentation index (Status, Hardware, Kernel, Desktop, Build, [`docs/archive/`](docs/archive/)) |
+| [`docs/benchmarks/`](docs/benchmarks/README.md) | Dedicated quantitative benchmarks & qualitative verification reports (`AUDIO-AND-DMIC`, `WIFI-5GHZ`, `DISPLAY-SYNC-AND-DPU`, `MESA-A610`, `INTERCONNECT-AND-VENUS`) |
+| [`kernel/patches/7.2.11/`](kernel/patches/7.2.11/) | Full patch `SERIES` for `7.2.11-nf` (ROCKNIX `0001`–`0079` + DuoLinux `0080`–`0085`) |
+| [`patches/mesa/`](patches/mesa/0001-freedreno-a610-registers-25.0.7.patch) | Adreno 610 register + 8bpp UBWC patch for Debian `Mesa 25.0.7` |
+| [`toolkit/`](toolkit/) | Image builders ([`build-nf-7.2.11.sh`](toolkit/kernel/build-nf-7.2.11.sh), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)), audio/ACF helpers ([`patch-aw88166-acf-vol0.py`](toolkit/apps/patch-aw88166-acf-vol0.py)), USB/Tailscale device checks ([`toolkit/test-env/`](toolkit/test-env/)), and LLM/Colab RE tooling |
+| [`out/device-config/`](out/device-config/) | Reproducible device configuration snapshot (`/etc/modprobe.d/q6asm-duo.conf`, PipeWire `90-duo-loudness.conf`, WirePlumber, InputPlumber, KWin/KDE, systemd units) |
+| [`out/remote/`](out/remote/) | Deployed Plasma/daemon helpers (`duo-fan`, `duo-pad-node`, `duo-backkey`, `duo-wifi-band`, `duo-tailscale`, settings UIs) |
+| [`out/wvkbd-0.15/`](out/wvkbd-0.15/) | Forked on-screen keyboard (`--output NAME` + kernel `uinput` backend for KWin) |
+| [`out/inputplumber-fork/`](out/inputplumber-fork/) | 3-patch set for InputPlumber (axis-to-wheel, idle poll backoff, keyboard `needs_poll`) |
+| [`configs/`](configs/), [`overlay/`](overlay/), [`out/overlay/`](out/overlay/) | Rootfs package list, kernel fragment, USB gadget / SSH self-heal / diagnostic units |
+| `duo`, `duo.ps1`, `Makefile`, `tests/` | Top-level image/boot tooling & builder unit tests |
 
-Built images, the kernel, firmware, InputPlumber binaries, logs and SSH keys are **not** in the
-repository (see `.gitignore`).
+Built images, compiled kernels, proprietary firmware blobs, and SSH keys are excluded via [`.gitignore`](.gitignore).
 
-### Main features
+---
 
-- **On-screen keyboard**: a fork of wvkbd 0.15 with two patches:
-  - `--output NAME` pins the layer-shell surface to a named output (e.g. `DP-1`);
-  - a **uinput key backend**. KWin does not implement `zwp_virtual_keyboard_v1`, so stock wvkbd
-    cannot type on Plasma at all; keys now go through a kernel uinput device.
-- **Controller mapping**: InputPlumber `v0.85.0` fork (`out/inputplumber-fork/` patches adding
-  axis-to-wheel, source idle backoff, and keyboard `needs_poll`) generates gamepad/mouse
-  profiles (`gamepad.yaml`, `mouse-left.yaml`, `mouse-right.yaml`) from `/etc/duo/controller.json`
-  via `duo-controller-apply`. `duo-controller` is a GTK "Controller" settings page for remapping
-  buttons by name.
-- **`duo-backkey`** (user service): fallback user-space helper; back button toggles the keyboard
-  and Home runs a configurable action.
-- **`duo-pad-node`**: recreates the physical gamepad's `/dev/input/event*` node, which InputPlumber
-  hides from userspace.
-- **`duo-tailscale`**: tray/status helper for `tailscaled` running in full TUN mode with
-  MagicDNS + subnet routes (`--accept-dns=true --accept-routes=true`, `--operator=<user>`); paired
-  with `duo-clock-restore.service` so early-boot TLS succeeds before NTP.
-- **`duo-fan`**: a fan-curve daemon modelled on lm-sensors `fancontrol` (averaging window,
-  interpolated curve, hysteresis, dwell, MINSTART kick, MINSTOP floor, rate limiting) with
-  quiet / balanced / performance profiles. It takes `pwm1` away from the kernel thermal governor.
-- Display setup (`duo-display`, `duo-bottom-detect`), touch-to-output mapping (`duo-touch-map`,
-  `plasma-touch-map.sh`), Wi-Fi picker (`duo-wifi`), status bar (`duo-status`), clock sync
-  (`clock-unit.sh`, `clock2.sh`), mouse mode (`duo-mouse-*`), and OpenSSH over a USB gadget link as
-  a rescue path (`out/overlay`, `duo-remote.ps1`, `deploy.ps1`).
+## Key daemons & hardware quirks
 
-## Hardware and firmware quirks
+- **DP-1 manual detect & sync:** Analogix/WL818S bridge requires `echo detect > /sys/class/drm/card0-DP-1/status` before compositor start (`duo-bottom-detect.service`), and pixel clock `84848 kHz` ([`0082`](kernel/patches/7.2.11/0082-drm-panel-duolite-bottom-sync-refresh-clock.patch)) to lock onto physical `DSI-1` (`59.812 Hz`).
+- **InputPlumber hides physical pad:** `duo-pad-node` recreates the raw evdev node from sysfs so right-stick scrolling remains readable. Stick scaling differs between physical (`+/-850`) and virtual DualSense (`0..255`).
+- **KWin OSK:** KWin lacks `zwp_virtual_keyboard_v1`, so [`out/wvkbd-0.15/`](out/wvkbd-0.15/) emits key events through `/dev/uinput`.
+- **Thermal fan takeover:** [`duo-fan`](out/remote/) switches thermal zones off kernel `pwm1` before applying adaptive hysteresis profiles (`0.124%` CPU).
+- **Audio controls:** `amixer -c 0` aborts on UCM `PlaybackMixerElem` lookup (`amixer -D hw:0` and `alsactl` work); PipeWire + WirePlumber (`api.alsa.soft-mixer = true`) drive volume smoothly.
 
-- **DP-1 needs a manual detect.** The bottom panel sits behind an Analogix bridge that does not
-  report hotplug at boot. Run `echo detect > /sys/class/drm/card0-DP-1/status` (as root) before
-  the compositor starts; `duo-bottom-detect` and the unit written by `early-detect-unit.sh` do this.
-- **InputPlumber hides the physical pad.** To stop games seeing two controllers it removes the real
-  gamepad's evdev node. The right stick is only readable there, so `duo-pad-node` recreates the node
-  from sysfs (`mknod`, `root:input`, 0660).
-- **KWin has no `zwp_virtual_keyboard_v1`.** Any Wayland OSK that relies on it (stock wvkbd,
-  squeekboard-style tools) silently does nothing on Plasma; hence the uinput backend. The user
-  needs write access to `/dev/uinput` (udev rule in `overlay/etc/udev/rules.d/99-duo-uinput.rules`).
-- **Stick scaling differs per device.** The physical pad reports roughly **+/-850** on both sticks;
-  InputPlumber's virtual DualSense reports **0..255 centred at 127** (8-bit). Thresholds and
-  dead-zones must be computed from each device's `EVIOCGABS` range, not hard-coded.
-- **The fan has two masters by default.** The kernel thermal governor also drives `pwm1`;
-  `duo-fan` switches the relevant thermal zones away from it before taking over.
+---
 
-## Deploying to the device
+## Deploying & building
 
-The device is reached over the USB gadget link (`10.55.0.1`, PC side `10.55.0.2`; see
-`out/remote/duo-remote.ps1` and `set-duo-link.ps1`) or over Wi-Fi. Use your own SSH key; none is
-included here.
-
-```powershell
-# copy scripts to the device and install them
-scp -i <your_key> out\remote\duo-* duo@10.55.0.1:/tmp/
-ssh -i <your_key> duo@10.55.0.1 "sudo install -m 755 /tmp/duo-* /usr/local/bin/"
-```
-
-Most features have an `install-*.sh` script in `out/remote/` that writes the systemd unit and
-config, for example:
-
-| Feature | Installer | Unit |
-|---|---|---|
-| Fan control | `install-fan.sh`, `install-fan-settings.sh` | `duo-fan.service` (system) |
-| Back key / scroll | `install-backkey.sh` | `duo-backkey.service` (user, `systemctl --user`) |
-| Controller profiles | `install-controller-settings.sh`, `deploy-controller-v2.sh` | writes `/etc/duo/controller.json`, then `duo-controller-apply` |
-| Bottom screen detect | `early-detect-unit.sh` | `duo-bottom-detect.service` |
-| Clock | `clock-unit.sh`, `clock2.sh` | `duo-clock.service`, `duo-clock-save.timer` |
-| USB link / ssh self-heal | `out/overlay/` | `duo-usb-gadget`, `duo-sshfix`, `duo-diag` |
-
-Run installers as root on the device (`sudo bash install-fan.sh`). `deploy.ps1 push <tree>` pushes
-a whole tree with a dead-man rollback timer. Many other scripts in `out/remote/` are one-off probes
-and fixes kept as a record of the bring-up; read a script before running it.
-
-Building the SD image itself is covered in `docs/BUILD.md` and `docs/BOOT.md`.
-
-### Building the keyboard
-
-```sh
-cd out/wvkbd-0.15
-make            # needs wayland, pango/cairo, xkbcommon dev packages
-./wvkbd-mobintl --output DP-1 -L 300
-```
-
-## Settings surfaces
-
-| Command | What it changes |
-|---|---|
-| `duo-settings` | fuzzel menu on DSI-1: scale, keyboard size, mouse speed, Wi-Fi, apps, power |
-| `duo-controller` | Button remapping (GTK), writes `/etc/duo/controller.json`, scroll direction |
-| `duo-fan-settings` | Fan profile (`/etc/duo/fan-profile`) |
-| `duo-mouse-settings`, `duo-mouse-speed`, `duo-mouse-toggle` | Stick-as-mouse mode and speed |
-| `duo-kbd-settings` | On-screen keyboard size |
-| `duo-wifi` | Wi-Fi network picker |
-| `duo-scale`, `duo-display` | Output scale and layout |
+Device link reaches the Duo Lite over USB gadget (`10.55.0.1`, PC `10.55.0.2`; [`out/remote/duo-remote.ps1`](out/remote/duo-remote.ps1)) or 5 GHz Wi-Fi / Tailscale with your own SSH key. See [`docs/BUILD.md`](docs/BUILD.md), [`docs/KERNEL.md`](docs/KERNEL.md), [`docs/BOOT.md`](docs/BOOT.md), and [`docs/EMMC.md`](docs/EMMC.md) for image creation, kernel compilation, and eMMC deployment.
 
 ## Verified on the hardware
 
 | Area | Evidence |
 |---|---|
-| Boot from eMMC | Debian on `LINUXROOT`, HS400 Enhanced Strobe @ 192 MHz (`294 MB/s` direct read), 4K QD1 2,567 IOPS, 98 % idle |
-| Both panels | `DSI-1` + `DP-1` connected, `freedreno FD610` OpenGL 4.6 compositing (`Mesa 25.0.7`), 3/3 blank/unblank cycles |
-| Lid | close suspends (real sleep, 0 failures), open resumes, Wi-Fi drops and returns; idle never suspends |
-| Power | battery gauge, charger hot-plug, JEITA path, charging at ~1.7 A |
-| Kernel | `7.2.11-nf` live (`0` failed units, remoteprocs + working `MultiMedia1` audio DMA); `7.3.5-nf` booted cleanly on all non-audio subsystems and is saved as `.735nf` pending Q6DSP `hw_ptr` DMA fix |
-| Input | InputPlumber `v0.85.0` fork (axis-to-wheel, idle backoff, `needs_poll`, ~4.8% settled idle CPU, clean udev hide rules) |
-| Netfilter | `nft`, `iptables`, `ip rule`; Tailscale runs in TUN mode with MagicDNS + subnet routes + `duo-clock-restore.service` |
+| Boot & storage | eMMC `LINUXROOT`, HS400 Enhanced Strobe @ `192 MHz` (`294 MB/s` direct read), `0` failed systemd units |
+| Panels & GPU | `DSI-1` (`59.8121 Hz`) + `DP-1` (`59.8123 Hz`), `plane-2` HW cursor active, `/opt/mesa-a610` `FD610` OpenGL `4.6` / Turnip Vulkan, `0` underruns/GPU faults |
+| Video (Venus) | Coldplugged `/dev/video0` & `/dev/video1` (`VPU_VERSION_AR50`), `1080p30` H.264 `52.49 fps` (`PSNR=inf`, `-87.7%` CPU), `640x480` encode (`0.9976` SSIM) |
+| Audio & mic | Speakers `+3.87 dB` (`0` clips, `q6asm 0x4500` + ACF `0x8001` + `180 Hz` HPF); DMIC2 `S16_LE` `+24 dB` (`0` clips, `0.1%` PDM >12 kHz) |
+| Wireless & VPN | 5 GHz `80 MHz` VHT `81.73 Mbps` DL / `3.96 ms` RTT; Tailscale TUN mode + MagicDNS + `duo-clock-restore.service` |
+| Power & input | Real lid suspend/resume (`0` failures), JEITA charging (~1.7 A), InputPlumber `v0.85.0` (~4.8% idle CPU) |
 
 ## Status and known limitations
 
-- **Right-stick scrolling** is implemented both via `out/inputplumber-fork/` (compiled into `InputPlumber v0.85.0`) and `duo-backkey` fallback; mouse-transition smoothing at the `DSI-1` / `DP-1` seam remains on the roadmap (`docs/STATE.md`).
-- **L2/R2 are unassigned** in the default controller map.
-- **The button-mapping UI is minimal**: remap by name only, no live capture/preview, no per-app
-  profiles.
-- **Battery and audio applets came from packages the initial Plasma install skipped**
-  (`powerdevil`, `plasma-pa`). Both are now part of the documented package set; without them the
-  panel shows no battery and the tray reports a missing QML module.
-- **No floating keyboard**: wvkbd is a docked layer-shell panel on one output; it cannot be moved
-  or resized by touch.
-- The Python toolkit and `docs/` still describe the Sway first pass; the Plasma setup is
-  reproduced by the scripts in `out/remote/`, not by the image builder.
-- The USB rescue shell (`duo-rescue-shell` and its clients) is **not** in this repository because it
-  used a hard-coded token. Re-add it only with the token read from a file outside the repo.
+- **Debian `ffmpeg` `*_v4l2m2m` userspace quirks:** `h264_v4l2m2m` decode needs `-num_capture_buffers 64` (2 frames logged `driver decode error` on `720p30`), `h264_v4l2m2m` encode segfaults at `720p` in userspace while `480p` succeeds, and `hevc_v4l2m2m` yielded `0` frames on raw Annex-B `.h265` ([INTERCONNECT-AND-VENUS.md](docs/benchmarks/INTERCONNECT-AND-VENUS.md)).
+- **`7.3.5-nf` audio DMA stall:** `MultiMedia1` stalls at `480–960` frames on `7.3.5-nf`; root-cause candidates isolated in [`docs/STATE.md`](docs/STATE.md#next-steps--future-goals).
+- **L2/R2 triggers** are unassigned in the default controller profile; the GTK remapper works by button name.
+- **Documentation scope:** Older Sway-era notes remain labeled as historical context inside [`docs/README.md`](docs/README.md) & [`docs/archive/`](docs/archive/); the active Plasma desktop configuration lives in [`out/device-config/`](out/device-config/) and [`out/remote/`](out/remote/).
+- The USB rescue shell (`duo-rescue-shell`) is excluded from the repo because of a legacy hard-coded token.
 
 ## Licence
 
-- **This project's own code** (toolkit, scripts, overlays, docs, the Duo Lite scripts in
-  `out/remote/`, `out/device-config/`): **GPLv3**, see [`LICENSE`](LICENSE). Copyright (C) 2026
-  The DuoLinux authors. Use it, change it and share it; if you distribute a modified version,
-  share its source under GPLv3 too. Versions before 2026-11-09 were published under MIT and stay MIT.
-- **`kernel/patches/`** change the Linux kernel and stay **GPL-2.0**, like the kernel files they
-  patch (see the SPDX line in each patch).
-- **`out/wvkbd-0.15/`** is a modified copy of [wvkbd](https://git.sr.ht/~proycon/wvkbd),
-  (c) 2020 John Sullivan and contributors, **GPLv3** (`LICENSE`, `COPYING`), with
-  `os-compatibility.[ch]` under MIT/X (`COPYING_WESTON`). The changes are listed in
-  `NOTICE.duolinux` and are themselves GPLv3. The commit history shows the unmodified upstream
-  import followed by the patch.
-- **`out/inputplumber-fork/`** is a 3-patch set for [InputPlumber](https://github.com/ShadowBlip/InputPlumber)
-  (originally against `v0.82.0`, cross-built against `v0.85.0`), **GPLv3** like upstream. It is a patch set, not a redistribution of the source.
-- Kernel, firmware, openABL and InputPlumber come from their upstream projects under their own
-  licences and are not redistributed here.
-
-If you redistribute the keyboard fork, keep its licence files and copyright notices intact.
+- **Project code** (`toolkit/`, `out/remote/`, `out/device-config/`, overlays, docs): **GPLv3** — see [`LICENSE`](LICENSE). Pre-2026-11-09 commits remain MIT.
+- **`kernel/patches/`**: **GPL-2.0**, matching the patched Linux kernel files.
+- **`out/wvkbd-0.15/`**: Modified [wvkbd](https://git.sr.ht/~proycon/wvkbd), **GPLv3** (`os-compatibility.[ch]` MIT/X).
+- **`out/inputplumber-fork/`**: Patch set only, **GPLv3**. Upstream kernel, firmware, openABL, and InputPlumber keep their own licences and are not redistributed here.
