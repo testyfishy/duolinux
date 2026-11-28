@@ -1,0 +1,551 @@
+From 617d9b02e91f8a8a64cf8903182ae6f7adab984b Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Fri, 27 Nov 2026 22:21:37 -0700
+Subject: [PATCH] interconnect: qcom: add SM6125 provider and videocc-qcs615 DT
+ nodes
+
+---
+ arch/arm64/boot/dts/qcom/sm6125.dtsi          |  41 ++
+ drivers/interconnect/qcom/Kconfig             |  10 +
+ drivers/interconnect/qcom/Makefile            |   3 +
+ drivers/interconnect/qcom/sm6125.c            | 385 ++++++++++++++++++
+ .../dt-bindings/interconnect/qcom,sm6125.h    |  37 ++
+ 5 files changed, 476 insertions(+)
+ create mode 100644 drivers/interconnect/qcom/sm6125.c
+ create mode 100644 include/dt-bindings/interconnect/qcom,sm6125.h
+
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index a3caf5c87..4b9a30cd2 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -1245,6 +1245,34 @@ usb3_dwc3: usb@4e00000 {
+ 			};
+ 		};
+ 
++		system_noc: interconnect@1880000 {
++			compatible = "qcom,sm6125-snoc";
++			reg = <0x0 0x01880000 0x0 0x60200>;
++			#interconnect-cells = <1>;
++		};
++
++		config_noc: interconnect@1900000 {
++			compatible = "qcom,sm6125-cnoc";
++			reg = <0x0 0x01900000 0x0 0x8200>;
++			#interconnect-cells = <1>;
++		};
++
++		mmrt_virt: interconnect-mmrt {
++			compatible = "qcom,sm6125-mmrt-virt";
++			#interconnect-cells = <1>;
++		};
++
++		mmnrt_virt: interconnect-mmnrt {
++			compatible = "qcom,sm6125-mmnrt-virt";
++			#interconnect-cells = <1>;
++		};
++
++		bimc: interconnect@4480000 {
++			compatible = "qcom,sm6125-bimc";
++			reg = <0x0 0x04480000 0x0 0x80000>;
++			#interconnect-cells = <1>;
++		};
++
+ 		sram@4690000 {
+ 			compatible = "qcom,rpm-stats";
+ 			reg = <0x0 0x04690000 0x0 0x10000>;
+@@ -1442,6 +1470,19 @@ mdss_dsi0_phy: phy@5e94400 {
+ 			};
+ 		};
+ 
++		videocc: clock-controller@5b00000 {
++			compatible = "qcom,qcs615-videocc";
++			reg = <0x0 0x05b00000 0x0 0x10000>;
++			clocks = <&rpmcc RPM_SMD_XO_CLK_SRC>,
++				 <&sleep_clk>;
++			clock-names = "bi_tcxo", "sleep_clk";
++			power-domains = <&rpmpd SM6125_VDDCX>;
++			required-opps = <&rpmpd_opp_ret>;
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++			#power-domain-cells = <1>;
++		};
++
+ 		dispcc: clock-controller@5f00000 {
+ 			compatible = "qcom,sm6125-dispcc";
+ 			reg = <0x0 0x05f00000 0x0 0x20000>;
+diff --git a/drivers/interconnect/qcom/Kconfig b/drivers/interconnect/qcom/Kconfig
+index 5b8a094ca..1f4b1e32f 100644
+--- a/drivers/interconnect/qcom/Kconfig
++++ b/drivers/interconnect/qcom/Kconfig
+@@ -348,6 +348,16 @@ config INTERCONNECT_QCOM_SM6115
+ 	  This is a driver for the Qualcomm Network-on-Chip on sm6115-based
+ 	  platforms.
+ 
++config INTERCONNECT_QCOM_SM6125
++	tristate "Qualcomm SM6125 interconnect driver"
++	depends on INTERCONNECT_QCOM
++	depends on QCOM_SMD_RPM
++	depends on ARM64 || COMPILE_TEST
++	select INTERCONNECT_QCOM_SMD_RPM
++	help
++	  This is a minimal provider-first driver for the Qualcomm Network-on-Chip
++	  on sm6125-based platforms.
++
+ config INTERCONNECT_QCOM_SM6350
+ 	tristate "Qualcomm SM6350 interconnect driver"
+ 	depends on INTERCONNECT_QCOM_RPMH_POSSIBLE
+diff --git a/drivers/interconnect/qcom/Makefile b/drivers/interconnect/qcom/Makefile
+index 1c7d410b4..3b01b88ee 100644
+--- a/drivers/interconnect/qcom/Makefile
++++ b/drivers/interconnect/qcom/Makefile
+@@ -87,6 +87,7 @@ obj-$(CONFIG_INTERCONNECT_QCOM_SDX65) += qnoc-sdx65.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SDX75) += qnoc-sdx75.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SHIKRA) += qnoc-shikra.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM6115) += qnoc-sm6115.o
++obj-$(CONFIG_INTERCONNECT_QCOM_SM6125) += qnoc-sm6125.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM6350) += qnoc-sm6350.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM7150) += qnoc-sm7150.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM8150) += qnoc-sm8150.o
+@@ -98,3 +99,5 @@ obj-$(CONFIG_INTERCONNECT_QCOM_SM8650) += qnoc-sm8650.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM8750) += qnoc-sm8750.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_X1E80100) += qnoc-x1e80100.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SMD_RPM) += icc-smd-rpm.o
++
++qnoc-sm6125-y				:= sm6125.o
+diff --git a/drivers/interconnect/qcom/sm6125.c b/drivers/interconnect/qcom/sm6125.c
+new file mode 100644
+index 000000000..e7094b6df
+--- /dev/null
++++ b/drivers/interconnect/qcom/sm6125.c
+@@ -0,0 +1,385 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal provider-first Qualcomm SM6125 NoC interconnect driver.
++ * Votes verified SMD RPM bus clocks without unverified QoS register writes.
++ */
++
++#include <dt-bindings/interconnect/qcom,sm6125.h>
++#include <linux/device.h>
++#include <linux/interconnect-provider.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++#include "icc-rpm.h"
++
++enum {
++	SM6125_G_MASTER_AMPSS_M0,
++	SM6125_G_MASTER_SNOC_BIMC_RT,
++	SM6125_G_MASTER_SNOC_BIMC_NRT,
++	SM6125_G_MASTER_GRAPHICS_3D,
++	SM6125_G_SLAVE_EBI_CH0,
++	SM6125_G_SLAVE_BIMC_SNOC,
++
++	SM6125_G_MASTER_BIMC_SNOC,
++	SM6125_G_SLAVE_SNOC_CNOC,
++	SM6125_G_SLAVE_SNOC_BIMC_RT,
++	SM6125_G_SLAVE_SNOC_BIMC_NRT,
++
++	SM6125_G_MASTER_SNOC_CNOC,
++	SM6125_G_SLAVE_DISPLAY_CFG,
++	SM6125_G_SLAVE_GPU_CFG,
++	SM6125_G_SLAVE_VENUS_CFG,
++
++	SM6125_G_MASTER_MDP_PORT0,
++	SM6125_G_SLAVE_MMRT_BIMC,
++
++	SM6125_G_MASTER_VIDEO_P0,
++	SM6125_G_SLAVE_MMNRT_BIMC,
++};
++
++static const u16 link_apps_proc[] = {
++	SM6125_G_SLAVE_EBI_CH0,
++	SM6125_G_SLAVE_BIMC_SNOC,
++};
++
++static const u16 link_slv_ebi[] = {
++	SM6125_G_SLAVE_EBI_CH0,
++};
++
++static const u16 link_bimc_snoc[] = {
++	SM6125_G_MASTER_BIMC_SNOC,
++};
++
++static const u16 link_snoc_cnoc_slv[] = {
++	SM6125_G_SLAVE_SNOC_CNOC,
++};
++
++static const u16 link_snoc_cnoc_mas[] = {
++	SM6125_G_MASTER_SNOC_CNOC,
++};
++
++static const u16 link_cnoc_slaves[] = {
++	SM6125_G_SLAVE_DISPLAY_CFG,
++	SM6125_G_SLAVE_GPU_CFG,
++	SM6125_G_SLAVE_VENUS_CFG,
++};
++
++static const u16 link_mmrt_slv[] = {
++	SM6125_G_SLAVE_MMRT_BIMC,
++};
++
++static const u16 link_mmrt_to_snoc[] = {
++	SM6125_G_SLAVE_SNOC_BIMC_RT,
++};
++
++static const u16 link_snoc_to_bimc_rt[] = {
++	SM6125_G_MASTER_SNOC_BIMC_RT,
++};
++
++static const u16 link_mmnrt_slv[] = {
++	SM6125_G_SLAVE_MMNRT_BIMC,
++};
++
++static const u16 link_mmnrt_to_snoc[] = {
++	SM6125_G_SLAVE_SNOC_BIMC_NRT,
++};
++
++static const u16 link_snoc_to_bimc_nrt[] = {
++	SM6125_G_MASTER_SNOC_BIMC_NRT,
++};
++
++static struct qcom_icc_node apps_proc = {
++	.name = "apps_proc",
++	.id = SM6125_G_MASTER_AMPSS_M0,
++	.channels = 2,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_apps_proc),
++	.links = link_apps_proc,
++};
++
++static struct qcom_icc_node mas_snoc_bimc_rt = {
++	.name = "mas_snoc_bimc_rt",
++	.id = SM6125_G_MASTER_SNOC_BIMC_RT,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_slv_ebi),
++	.links = link_slv_ebi,
++};
++
++static struct qcom_icc_node mas_snoc_bimc_nrt = {
++	.name = "mas_snoc_bimc_nrt",
++	.id = SM6125_G_MASTER_SNOC_BIMC_NRT,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_slv_ebi),
++	.links = link_slv_ebi,
++};
++
++static struct qcom_icc_node qnm_gpu_nrt = {
++	.name = "qnm_gpu_nrt",
++	.id = SM6125_G_MASTER_GRAPHICS_3D,
++	.channels = 2,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_slv_ebi),
++	.links = link_slv_ebi,
++};
++
++static struct qcom_icc_node ebi = {
++	.name = "ebi",
++	.id = SM6125_G_SLAVE_EBI_CH0,
++	.channels = 2,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
++static struct qcom_icc_node slv_bimc_snoc = {
++	.name = "slv_bimc_snoc",
++	.id = SM6125_G_SLAVE_BIMC_SNOC,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_bimc_snoc),
++	.links = link_bimc_snoc,
++};
++
++static struct qcom_icc_node mas_bimc_snoc = {
++	.name = "mas_bimc_snoc",
++	.id = SM6125_G_MASTER_BIMC_SNOC,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_snoc_cnoc_slv),
++	.links = link_snoc_cnoc_slv,
++};
++
++static struct qcom_icc_node slv_snoc_cnoc = {
++	.name = "slv_snoc_cnoc",
++	.id = SM6125_G_SLAVE_SNOC_CNOC,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_snoc_cnoc_mas),
++	.links = link_snoc_cnoc_mas,
++};
++
++static struct qcom_icc_node slv_snoc_bimc_rt = {
++	.name = "slv_snoc_bimc_rt",
++	.id = SM6125_G_SLAVE_SNOC_BIMC_RT,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_snoc_to_bimc_rt),
++	.links = link_snoc_to_bimc_rt,
++};
++
++static struct qcom_icc_node slv_snoc_bimc_nrt = {
++	.name = "slv_snoc_bimc_nrt",
++	.id = SM6125_G_SLAVE_SNOC_BIMC_NRT,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_snoc_to_bimc_nrt),
++	.links = link_snoc_to_bimc_nrt,
++};
++
++static struct qcom_icc_node mas_snoc_cnoc = {
++	.name = "mas_snoc_cnoc",
++	.id = SM6125_G_MASTER_SNOC_CNOC,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_cnoc_slaves),
++	.links = link_cnoc_slaves,
++};
++
++static struct qcom_icc_node slv_display_cfg = {
++	.name = "slv_display_cfg",
++	.id = SM6125_G_SLAVE_DISPLAY_CFG,
++	.channels = 1,
++	.buswidth = 4,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
++static struct qcom_icc_node slv_gpu_cfg = {
++	.name = "slv_gpu_cfg",
++	.id = SM6125_G_SLAVE_GPU_CFG,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
++static struct qcom_icc_node slv_venus_cfg = {
++	.name = "slv_venus_cfg",
++	.id = SM6125_G_SLAVE_VENUS_CFG,
++	.channels = 1,
++	.buswidth = 4,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
++static struct qcom_icc_node qxm_mdp0 = {
++	.name = "qxm_mdp0",
++	.id = SM6125_G_MASTER_MDP_PORT0,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_mmrt_slv),
++	.links = link_mmrt_slv,
++};
++
++static struct qcom_icc_node slv_mmrt_bimc = {
++	.name = "slv_mmrt_bimc",
++	.id = SM6125_G_SLAVE_MMRT_BIMC,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_mmrt_to_snoc),
++	.links = link_mmrt_to_snoc,
++};
++
++static struct qcom_icc_node qxm_venus0 = {
++	.name = "qxm_venus0",
++	.id = SM6125_G_MASTER_VIDEO_P0,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_mmnrt_slv),
++	.links = link_mmnrt_slv,
++};
++
++static struct qcom_icc_node slv_mmnrt_bimc = {
++	.name = "slv_mmnrt_bimc",
++	.id = SM6125_G_SLAVE_MMNRT_BIMC,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_mmnrt_to_snoc),
++	.links = link_mmnrt_to_snoc,
++};
++
++static struct qcom_icc_node * const sm6125_bimc_nodes[] = {
++	[SM6125_ICC_MASTER_AMPSS_M0] = &apps_proc,
++	[SM6125_ICC_MASTER_SNOC_BIMC_RT] = &mas_snoc_bimc_rt,
++	[SM6125_ICC_MASTER_SNOC_BIMC_NRT] = &mas_snoc_bimc_nrt,
++	[SM6125_ICC_MASTER_GRAPHICS_3D] = &qnm_gpu_nrt,
++	[SM6125_ICC_SLAVE_EBI_CH0] = &ebi,
++	[SM6125_ICC_SLAVE_BIMC_SNOC] = &slv_bimc_snoc,
++};
++
++static const struct qcom_icc_desc sm6125_bimc = {
++	.type = QCOM_ICC_BIMC,
++	.nodes = sm6125_bimc_nodes,
++	.num_nodes = ARRAY_SIZE(sm6125_bimc_nodes),
++	.bus_clk_desc = &bimc_clk,
++	.keep_alive = true,
++	.ignore_enxio = true,
++};
++
++static struct qcom_icc_node * const sm6125_cnoc_nodes[] = {
++	[SM6125_ICC_MASTER_SNOC_CNOC] = &mas_snoc_cnoc,
++	[SM6125_ICC_SLAVE_DISPLAY_CFG] = &slv_display_cfg,
++	[SM6125_ICC_SLAVE_GPU_CFG] = &slv_gpu_cfg,
++	[SM6125_ICC_SLAVE_VENUS_CFG] = &slv_venus_cfg,
++};
++
++static const struct qcom_icc_desc sm6125_cnoc = {
++	.type = QCOM_ICC_QNOC,
++	.nodes = sm6125_cnoc_nodes,
++	.num_nodes = ARRAY_SIZE(sm6125_cnoc_nodes),
++	.bus_clk_desc = &bus_1_clk,
++	.keep_alive = true,
++	.ignore_enxio = true,
++};
++
++static struct qcom_icc_node * const sm6125_snoc_nodes[] = {
++	[SM6125_ICC_MASTER_BIMC_SNOC] = &mas_bimc_snoc,
++	[SM6125_ICC_SLAVE_SNOC_CNOC] = &slv_snoc_cnoc,
++	[SM6125_ICC_SLAVE_SNOC_BIMC_RT] = &slv_snoc_bimc_rt,
++	[SM6125_ICC_SLAVE_SNOC_BIMC_NRT] = &slv_snoc_bimc_nrt,
++};
++
++static const struct qcom_icc_desc sm6125_snoc = {
++	.type = QCOM_ICC_QNOC,
++	.nodes = sm6125_snoc_nodes,
++	.num_nodes = ARRAY_SIZE(sm6125_snoc_nodes),
++	.bus_clk_desc = &bus_2_clk,
++	.keep_alive = true,
++	.ignore_enxio = true,
++};
++
++static struct qcom_icc_node * const sm6125_mmrt_virt_nodes[] = {
++	[SM6125_ICC_MASTER_MDP_PORT0] = &qxm_mdp0,
++	[SM6125_ICC_SLAVE_MMRT_BIMC] = &slv_mmrt_bimc,
++};
++
++static const struct qcom_icc_desc sm6125_mmrt_virt = {
++	.type = QCOM_ICC_QNOC,
++	.nodes = sm6125_mmrt_virt_nodes,
++	.num_nodes = ARRAY_SIZE(sm6125_mmrt_virt_nodes),
++	.bus_clk_desc = &mmaxi_1_clk,
++	.keep_alive = true,
++	.ignore_enxio = true,
++	.ab_coeff = 139,
++};
++
++static struct qcom_icc_node * const sm6125_mmnrt_virt_nodes[] = {
++	[SM6125_ICC_MASTER_VIDEO_P0] = &qxm_venus0,
++	[SM6125_ICC_SLAVE_MMNRT_BIMC] = &slv_mmnrt_bimc,
++};
++
++static const struct qcom_icc_desc sm6125_mmnrt_virt = {
++	.type = QCOM_ICC_QNOC,
++	.nodes = sm6125_mmnrt_virt_nodes,
++	.num_nodes = ARRAY_SIZE(sm6125_mmnrt_virt_nodes),
++	.bus_clk_desc = &mmaxi_0_clk,
++	.keep_alive = true,
++	.ignore_enxio = true,
++	.ab_coeff = 142,
++};
++
++static const struct of_device_id qnoc_sm6125_of_match[] = {
++	{ .compatible = "qcom,sm6125-bimc", .data = &sm6125_bimc },
++	{ .compatible = "qcom,sm6125-cnoc", .data = &sm6125_cnoc },
++	{ .compatible = "qcom,sm6125-snoc", .data = &sm6125_snoc },
++	{ .compatible = "qcom,sm6125-mmrt-virt", .data = &sm6125_mmrt_virt },
++	{ .compatible = "qcom,sm6125-mmnrt-virt", .data = &sm6125_mmnrt_virt },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, qnoc_sm6125_of_match);
++
++static struct platform_driver qnoc_sm6125_driver = {
++	.probe = qnoc_probe,
++	.remove = qnoc_remove,
++	.driver = {
++		.name = "qnoc-sm6125",
++		.of_match_table = qnoc_sm6125_of_match,
++		.sync_state = icc_sync_state,
++	},
++};
++
++module_platform_driver(qnoc_sm6125_driver);
++
++MODULE_DESCRIPTION("Qualcomm SM6125 minimal NoC driver");
++MODULE_LICENSE("GPL");
+diff --git a/include/dt-bindings/interconnect/qcom,sm6125.h b/include/dt-bindings/interconnect/qcom,sm6125.h
+new file mode 100644
+index 000000000..94e8a217c
+--- /dev/null
++++ b/include/dt-bindings/interconnect/qcom,sm6125.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * SM6125 minimal interconnect IDs
++ */
++
++#ifndef __DT_BINDINGS_INTERCONNECT_QCOM_SM6125_H
++#define __DT_BINDINGS_INTERCONNECT_QCOM_SM6125_H
++
++/* BIMC */
++#define SM6125_ICC_MASTER_AMPSS_M0		0
++#define SM6125_ICC_MASTER_SNOC_BIMC_RT		1
++#define SM6125_ICC_MASTER_SNOC_BIMC_NRT		2
++#define SM6125_ICC_MASTER_GRAPHICS_3D		3
++#define SM6125_ICC_SLAVE_EBI_CH0		4
++#define SM6125_ICC_SLAVE_BIMC_SNOC		5
++
++/* CNOC */
++#define SM6125_ICC_MASTER_SNOC_CNOC		0
++#define SM6125_ICC_SLAVE_DISPLAY_CFG		1
++#define SM6125_ICC_SLAVE_GPU_CFG		2
++#define SM6125_ICC_SLAVE_VENUS_CFG		3
++
++/* SNOC */
++#define SM6125_ICC_MASTER_BIMC_SNOC		0
++#define SM6125_ICC_SLAVE_SNOC_CNOC		1
++#define SM6125_ICC_SLAVE_SNOC_BIMC_RT		2
++#define SM6125_ICC_SLAVE_SNOC_BIMC_NRT		3
++
++/* MMRT_VIRT */
++#define SM6125_ICC_MASTER_MDP_PORT0		0
++#define SM6125_ICC_SLAVE_MMRT_BIMC		1
++
++/* MMNRT_VIRT */
++#define SM6125_ICC_MASTER_VIDEO_P0		0
++#define SM6125_ICC_SLAVE_MMNRT_BIMC		1
++
++#endif
+-- 
+2.53.0
+

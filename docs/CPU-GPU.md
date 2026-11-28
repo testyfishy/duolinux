@@ -66,9 +66,7 @@ desktop or WebGL.
   for SM6115/SM6125. Video is decoded in software: 1080p H.264 is fine on the big cores, HEVC and VP9
   at 1080p are marginal. Do not install VA-API or VDPAU packages, there is no backend for them.
 - **Camera (CAMSS).** No upstream support for this part.
-- **Interconnect / DDR bandwidth votes** are not exposed by this tree
-  (`/sys/kernel/debug/interconnect/interconnect_summary` is empty), so DDR scaling cannot be checked
-  or tuned from userspace.
+- **Interconnect / DDR bandwidth votes (`Goal 6 provider-first bring-up verified 2026-11-27`):** `0084-...patch` adds a minimal provider-first `qnoc-sm6125.ko` (`bimc`, `cnoc`, `snoc`, `mmrt-virt`, `mmnrt-virt`, zero unverified QoS MMIO writes, `ignore_enxio=true`) plus `videocc@5b00000` (`qcom,qcs615-videocc`). Verified across reboot on `7.2.11-nf`: `qnoc_sm6125` and `videocc_qcs615` load cleanly, `/sys/kernel/debug/interconnect/interconnect_summary` exposes all 18 nodes across all 5 buses, and `venus_gdsc`/`vcodec0_gdsc` plus `video_cc_*` clocks register with zero RPM errors. Consumer `interconnects` links can now attach safely.
 
 ## Qualcomm's own Linux is not usable here
 
