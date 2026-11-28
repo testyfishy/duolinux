@@ -8,10 +8,20 @@
 #     glslang-tools wayland-protocols libwayland-bin python3-packaging \
 #     python3-pycparser python3-ply dpkg-dev
 #   bash toolkit/cross/setup-sysroot.sh \
+#     libglvnd-dev libglvnd0 \
 #     libdrm-dev libdrm2 libdrm-freedreno1 libelf-dev libelf1t64 \
 #     zlib1g-dev zlib1g libzstd-dev libzstd1 libexpat1-dev libexpat1 \
 #     libsensors-dev libsensors5 libdisplay-info-dev libdisplay-info2 \
-#     libwayland-egl-backend-dev libwayland-egl1 wayland-protocols
+#     libwayland-egl-backend-dev libwayland-egl1 \
+#     libx11-dev libx11-6 libx11-xcb-dev libx11-xcb1 \
+#     libxext-dev libxext6 libxdamage-dev libxdamage1 \
+#     libxfixes-dev libxfixes3 libxrandr-dev libxrandr2 \
+#     libxrender-dev libxrender1 libxcb-glx0-dev libxcb-glx0 \
+#     libxcb-dri3-dev libxcb-dri3-0 libxcb-present-dev libxcb-present0 \
+#     libxcb-shm0-dev libxcb-shm0 libxcb-xfixes0-dev libxcb-xfixes0 \
+#     libxshmfence-dev libxshmfence1 libxxf86vm-dev libxxf86vm1 \
+#     x11proto-dev libxml2-dev libxml2 libarchive-dev libarchive13t64 \
+#     libvulkan-dev libvulkan1
 #
 # Output: ~/duo-build/mesa-a610.tar.gz (extract to /opt/ on Duo)
 set -euo pipefail
@@ -92,11 +102,14 @@ EOF
 rm -rf "$BUILD" "$DEST"
 meson setup "$BUILD" "$SRC" \
     --cross-file /tmp/meson-aarch64-duo.txt \
+    --wrap-mode=nodownload \
     --prefix=/opt/mesa-a610 \
     --libdir=lib/aarch64-linux-gnu \
     --buildtype=release \
     -Dc_std=gnu17 \
-    -Dplatforms=wayland \
+    -Dplatforms=x11,wayland \
+    -Dglx=dri \
+    -Dglvnd=enabled \
     -Dgallium-drivers=freedreno \
     -Dvulkan-drivers=freedreno \
     -Dgles1=disabled \
@@ -104,7 +117,6 @@ meson setup "$BUILD" "$SRC" \
     -Dopengl=true \
     -Degl=enabled \
     -Dgbm=enabled \
-    -Dglx=disabled \
     -Dllvm=disabled \
     -Dshared-glapi=enabled \
     -Dxmlconfig=enabled \
@@ -118,6 +130,19 @@ meson setup "$BUILD" "$SRC" \
 
 ninja -C "$BUILD" -j"$(nproc)"
 DESTDIR="$DEST" ninja -C "$BUILD" install
+
+LIBDIR="$DEST/opt/mesa-a610/lib/aarch64-linux-gnu"
+for req in libEGL_mesa.so.0 libGLX_mesa.so.0 libgallium-25.0.7.so libgbm.so.1 libvulkan_freedreno.so gbm/dri_gbm.so; do
+    if [ ! -e "$LIBDIR/$req" ]; then
+        echo "missing expected Mesa library: $LIBDIR/$req" >&2
+        exit 1
+    fi
+done
+if find "$LIBDIR" -maxdepth 1 \( -name 'libxml2*' -o -name 'libarchive*' \) | grep -q .; then
+    echo "unexpected bundled subproject library in $LIBDIR" >&2
+    find "$LIBDIR" -maxdepth 1 \( -name 'libxml2*' -o -name 'libarchive*' \) >&2
+    exit 1
+fi
 
 mkdir -p "$WORK"
 tar -C "$DEST/opt" -czf "$WORK/mesa-a610.tar.gz" mesa-a610

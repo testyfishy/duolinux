@@ -2,7 +2,7 @@
 
 **Status:** Ratified & Coldplug-Verified (`7.2.11-nf`)  
 **Commits:** [`ce2f872`](https://github.com/testyfishy/duolinux/commit/ce2f872) (Goal 6), [`4c06556`](https://github.com/testyfishy/duolinux/commit/4c06556) (Goal 7)  
-**Primary Docs & Patches:** [CPU/GPU & Video Stack](../CPU-GPU.md) · [Help Wanted (Venus Solved)](../HELP-WANTED.md#3-hardware-video-venus-working-on-7211-nf-vpu_version_ar50--videocc-qcs615) · [`0084-...patch`](../../kernel/patches/7.2.11/0084-interconnect-qcom-add-SM6125-provider-and-videocc-DT-nodes.patch) · [`0085-...patch`](../../kernel/patches/7.2.11/0085-media-qcom-venus-enable-SM6125-AR50-and-DT-node.patch)
+**Primary Docs & Patches:** [CPU/GPU & Video Stack](../CPU-GPU.md) · [Help Wanted (Venus Solved)](../HELP-WANTED.md#3-hardware-video-venus-working-on-7211-nf-vpu_version_ar50--videocc-qcs615) · [`0084-...patch`](../../kernel/patches/7.2.11/0084-interconnect-qcom-add-SM6125-provider-and-videocc-DT-nodes.patch) · [`0085-...patch`](../../kernel/patches/7.2.11/0085-media-qcom-venus-enable-SM6125-AR50-and-DT-node.patch) · [`0086-...patch`](../../kernel/patches/7.2.11/0086-media-qcom-venus-fix-encoder-capture-buffer-size.patch)
 
 ---
 
@@ -37,18 +37,23 @@ All decode benchmarks interleaved **3× paired trials** of CPU software decode (
 | `1080p30` (`8 Mbps`) | CPU Software (`h264`) | `4.6367 s` | `32.35 fps` (`1.08×`) | `19.4954 s` (`~16.79 s + ~2.71 s`) | `420.5%` | `61.6 °C` |
 | **`1080p30` (`8 Mbps`)** | **Venus HW (`h264_v4l2m2m`)** | **`2.8578 s`** | **`52.49 fps` (`1.75×`, `+62.3%`)** | **`2.4017 s` (`-87.7%` / `8.1×` less)** | **`84.0%`** | **`57.1 °C` (`-4.5 °C`)** |
 
-### Qualitative Visual Fidelity (`PSNR` & `SSIM`, `60`-Frame Reference Check)
+### Qualitative Visual Fidelity (`PSNR` & `SSIM`, `60`-Frame Matched-Framerate Check)
 
-| Workload | Frames | `PSNR` (Average / Range) | `SSIM` (`All` / Y-U-V) | Kernel Faults |
+| Workload (`60` frames, `-framerate 30`) | Bytes (`hw` vs `sw`) | `PSNR` vs SW Decode / Source | `SSIM` (`All`) | FFmpeg `driver decode error` & Notes |
 |---|---|---|---|---|
-| **`1080p30` HW Decode vs SW** (`8 Mbps`) | `60 / 60` | **`inf` (bit-exact `min:inf max:inf`)** | **`1.000000` (`inf`)** | `0` |
-| `720p30` HW Decode vs SW (`4 Mbps`) | `60 / 60` | `25.06 dB` (`min: 23.29`, `max: inf`) | `0.949318` (`Y: 0.9572`, `U: 0.9350`, `V: 0.9320`) | `0` (`2×` FFmpeg `driver decode error` frames on input clip) |
-| **`640x480@30` HW Encode** (`h264_v4l2m2m`, `2 Mbps`) vs Source | `60 / 60` (`516,883 B`) | **`47.55 dB`** (`y:47.96 u:46.75 v:46.94`, min `45.95`) | **`0.997591`** (`Y:0.9972 U:0.9982 V:0.9987`) | `0` |
+| **`1080p30` H.264 HW Decode (`-bf 0`)** | `186,624,000` / `186,624,000` | **`inf`** (bit-exact) | **`1.000000`** | `0` errors (`0` `Downscale` FW errors since `1088` is 32-aligned) |
+| **`720p30` H.264 HW Decode (`-bf 0`)** | `82,944,000` / `82,944,000` | **`inf`** (on clean runs) | **`1.000000`** | Clean 60-frame runs are bit-exact; some runs hit FW `h264Dec_Continue(216)` `output2` mismatch (`720` vs `736`) and `driver decode error` (`-bf 2` / 30-frame EOS race) |
+| **`720p30` HEVC HW Decode (`.mp4`, `hvc1`)** | `82,944,000` / `82,944,000` | **`inf`** (bit-exact) | **`1.000000`** | `0` FFmpeg errors (`60/60`); FW logs non-fatal `DMAConfigDec(245): Error on LCU size: 3`; `1080p` HEVC hits `14` error lines |
+| **`720p30` VP8 HW Decode (`.webm`)** | `82,944,000` / `82,944,000` | **`inf`** (bit-exact) | **`1.000000`** | `0` FFmpeg errors (`60/60`) |
+| **`720p30` VP9 HW Decode (`.webm`)** | `82,944,000` / `82,944,000` | **`inf`** (bit-exact) | **`1.000000`** | Output frames match `60/60` (`PSNR = inf`); FFmpeg logs `6` non-fatal `driver decode error` lines |
+| **`640x480@30` H.264 HW Encode (`2 Mbps`)** | `516,883 B` (60f `.mp4`) | **`47.55 dB`** (`min 45.95`) | **`0.997591`** | `0` kernel/SMMU faults; clean after cold reboot (`0086` active) |
 
-## Qualitative Ratification & Known Userspace Boundaries
-- **Verified capabilities (`/dev/video0` & `/dev/video1`):** V4L2 `ENUM_FMT` exposes `H264`, `VP80`, `VP90`, `HEVC`, `MPG2` -> `NV12`/`Q08C` on `/dev/video0` and `NV12` -> `H264`, `VP80`, `HEVC` on `/dev/video1`. `1080p30` H.264 playback achieves bit-exact `PSNR = inf` (`SSIM = 1.000000`) while cutting CPU load by **`8.1×`** (`19.50 s -> 2.40 s`) and dropping SoC temperatures by **`4.5 °C`**.
-- **Debian `ffmpeg` `*_v4l2m2m` wrapper caveats (userspace only, zero kernel faults):**
-  1. Always pass `-num_capture_buffers 64` to `h264_v4l2m2m` decoder to avoid capture buffer exhaustion.
-  2. Two frames on the `720p30` synthetic clip triggered Debian `ffmpeg`'s `capture: driver decode error` (pulling aggregate 720p30 PSNR down while intact frames remained `PSNR = inf`).
-  3. Debian `ffmpeg` `h264_v4l2m2m` encoder segfaulted in userspace on `1280x720` (while `640x480` encodes cleanly at `0.9976` SSIM), and `hevc_v4l2m2m` over raw Annex-B `.h265` returned `0` frames after `VIDIOC_G_FMT` negotiation.
+## Qualitative Ratification, `0086` Buffer Fix & Userspace Boundaries
+- **Verified capabilities (`/dev/video0` encoder & `/dev/video1` decoder):** `1080p30` H.264 (`-bf 0`), `720p30` VP8, `720p30` HEVC (`.mp4` container), and `720p30` VP9 achieve bit-exact `PSNR = inf` (`SSIM = 1.000000`) while cutting CPU load up to **`8.1×`** (`19.50 s -> 2.40 s`) and dropping SoC temperatures by **`4.5 °C`**.
+- **Encoder capture buffer fix ([`0086-...patch`](../../kernel/patches/7.2.11/0086-media-qcom-venus-fix-encoder-capture-buffer-size.patch)):** Venus FW `4.44.10a` rejected `1280x720` H.264 encode with `<VFW_E:HostDr:264e> venc_FillThisBuffer(9799): allocLen 708608 [expected is greater than 942080] is wrong!` because `helpers.c` divided compressed `sizeimage` by `2 / 2` for `width >= 1280 && height >= 720`. Updating `venus_helper_get_framesz()` (`sz = ALIGN(h,32)*ALIGN(w,32)*3/2`) and clamping `sizes[0]` to `bufreq.size` in `venc_queue_setup()` eliminates the `venc_FillThisBuffer` firmware error (`dmesg` clean).
+- **Remaining Debian `ffmpeg 7.1.5` `*_v4l2m2m` wrapper quirks (userspace only, zero kernel/SMMU faults):**
+  1. Device node assignment is `/dev/video0` (`qcom-venus-encoder`) and `/dev/video1` (`qcom-venus-decoder`). `vdec_ctrls.c` already exposes `V4L2_CID_MIN_BUFFERS_FOR_CAPTURE` (`1..32`, `VB2_MAX_FRAME=32`); passing `-num_capture_buffers 24`/`32`/`64` can actually trigger FFmpeg DRC/EOS `driver decode error`s, whereas FFmpeg's default (`20`) decoded clean 60-frame `H264 720p/1080p`, `HEVC 720p`, and `VP8 720p`.
+  2. On FW `4.44.10a`, 32-aligned height mismatch at `1280x720` (`720` vs `736`) emits `h264Dec_Continue(216): Downscale is not supported: Invalid frame dimensions for output2!`, and `-bf 2` / short `30`-frame streams expose FFmpeg `v4l2m2m` EOS/B-frame capture error flags.
+  3. Despite `0086` fixing kernel capture buffer sizes (`0` FW errors in `dmesg`), Debian `ffmpeg`'s `h264_v4l2m2m` encoder wrapper still segfaults in userspace (`rc=139`) at `>= 1280x720`, and raw Annex-B `.h265` fails to flush output frames in `hevc_v4l2m2m` (use MP4/MKV container).
+  4. `gstreamer1.0-plugins-good` provides `/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so` (`v4l2h264*`/`v4l2h265*`/`v4l2vp8*`/`v4l2vp9*`); Firefox ESR 153 (`about:config` / `user.js`) does not use stateful V4L2 M2M directly (`media.av1.enabled = false` avoids CPU-heavy AV1 software decode).
 - **Coldplug & system health:** `venus_core`/`venus_dec`/`venus_enc`/`videocc_qcs615`/`qnoc_sm6125` load automatically at boot without blacklists, with **`0` failed systemd units** and **`0` SMMU/Venus faults** in `dmesg`.

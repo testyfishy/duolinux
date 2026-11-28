@@ -4,57 +4,17 @@ Everything below is measured on the hardware, not inferred. Each item says what
 is proven, what is missing, and what would actually settle it. Details live in
 the linked docs.
 
-## 1. Microphone: no PDM clock
+## 1. Microphone: solved on `7.2.11-nf` (`0081` + `52-duo-mic-s16.conf` + `TX_DEC0 = 108`)
 
-`docs/MICROPHONE.md`
+**Solved (`Goal 3`, 2026-11-27):** Mapped sibling `va-macro` (`0x0a4a0000`) inside `lpass-tx-macro` ([`0081-...patch`](../kernel/patches/7.2.11/0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch)) to clear `VA_DMIC_CFG` reset and program `VA_DMIC1_CTL = 0x05` (`DIV4 / 2.4 MHz`) automatically across stream open/close, forced `audio.format = "S16LE"` on `hw:0,2` via [`52-duo-mic-s16.conf`](../out/device-config/etc-wireplumber/52-duo-mic-s16.conf), and raised `TX_DEC0 Volume` to `108` (`+24 dB`). Verified post-reboot (`-27.2 dBFS` RMS / `-6.0 dBFS` peak, `0` clips, `0.1%` >12 kHz PDM noise). See [MICROPHONE.md](MICROPHONE.md) and [benchmarks/AUDIO-AND-DMIC.md](benchmarks/AUDIO-AND-DMIC.md).
 
-**Proven:** the mic is powered (the `TX DMIC2 -> MIC BIAS1` route switches the
-codec's bias on, which changed the capture from exact digital zeros to real
-signal), the pads are muxed (`gpio127/128` = `dmic1_clk`/`dmic1_data`), the
-decimator runs (`0x0400`: `0x04 -> 0x24` while capturing), and the capture path
-plus transcription work.
+## 2. Speakers: solved on `7.2.11-nf` (`0080` + `aw883xx_acf.bin` `0x8001` + `90-duo-loudness.conf`)
 
-**Missing:** the data line only produces a slow DC wander. `SWR_DMICn_CTL`
-(0x00C0/0x00C4) is never programmed by mainline, and its bit 0 is read-only
-status, not an enable. The vendor enables the clock through
-`bolero_clk_rsc_request_clock`, a clock-resource framework mainline does not
-have. Android on this device captures through the **TX** macro (`TX DMIC2`);
-Retroid's Linux port for the Duo uses the **VA** macro
-(`VA_CODEC_DMA_TX_0`, `qcom,dmic-sample-rate`), which we could not reproduce
-because audioreach needs SPF firmware that bengal does not ship.
-
-**Would settle it:** the vendor's SM6125 audio-kernel source, the board's
-`sound` node from their Android DTS, or a working mainline DMIC sequence from
-another SM6125 board.
-
-## 2. Speakers: quiet, and the volume control is dead
-
-`docs/SPEAKERS-NEXT.md`
-
-**Proven:** the amps are at their profile maximum (attenuation register 05 = 11,
--1.4 dB), PLL locked (status 0x0311), codec digital volumes 0 dB, streams routed.
-Android's own driver uses the same `min(value + min_vol, max_vol)` arithmetic and
-its `mixer_paths.xml` sets no amp controls, so Android's maximum is the same
-value - yet it is much louder.
-
-Two separate defects:
-
-- **Volume control does nothing.** `amixer` cannot read or write any control on
-  this card (`snd_ctl_elem_info` fails, rc 134) while `alsactl` can, so PipeWire
-  applies no gain and the UI slider is inert.
-- **The ceiling is real.** The extra loudness is in Android's ADSP: ACDB
-  calibration/compression that mainline has no equivalent for. The newer
-  audioreach topology exposes `stream*.vol_ctrl*`; bengal's firmware cannot run
-  it. A PipeWire limiter chain would be the workaround, but this PipeWire build
-  cannot host LV2 nodes (`can't load plugin type 'lv2'`).
-
-**Would settle it:** a working ACDB/COPP calibration path on mainline, or a
-PowerWire build whose LV2 filter-chain works, or confirmation of the amp
-registers Android actually uses at full volume (we could match them).
+**Solved (`Goal 1`, 2026-11-27):** Restored in-band Q6DSP `VOL_CTRL` gain ([`0080-...patch`](../kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch), `popp_topo=0x10be4 vol_gain=0xffff ch_gain=0x4500`), patched local `aw883xx_acf.bin` attenuation from `0x800b` to `0x8001` ([`patch-aw88166-acf-vol0.py`](../toolkit/apps/patch-aw88166-acf-vol0.py)), enabled WirePlumber soft-mixer, and configured PipeWire `180 Hz` HPF + EQ/compressor/limiter ([`90-duo-loudness.conf`](../out/device-config/home-duo-pipewire/90-duo-loudness.conf)). Verified across reboot (`+3.87 dB` broadband RMS lift, `0` clips). Remaining minor quirk: `amixer -c 0` fails UCM `PlaybackMixerElem` lookup (`amixer -D hw:0` and PipeWire soft-mixer work). See [SPEAKERS-NEXT.md](SPEAKERS-NEXT.md) and [benchmarks/AUDIO-AND-DMIC.md](benchmarks/AUDIO-AND-DMIC.md).
 
 ## 3. Hardware video (Venus): working on `7.2.11-nf` (`VPU_VERSION_AR50` + `videocc-qcs615`)
 
-**Solved (`Goal 7`, 2026-11-27):** Replaced the stalled `videocc-sm6125` / `AR50_LITE` experiment with minimal provider-first `qnoc-sm6125` + upstream `videocc-qcs615` (`0084-...patch`) and `VPU_VERSION_AR50` `sm6125_res` loading stock `qcom/sm6125/venus.mdt` (`0085-...patch`), wired with Android DTB `iommus = <&apps_smmu 0x840 0x20>` and `venus_mem@52e00000`. Coldplugs on `7.2.11-nf` with `venus_gdsc on`, `/dev/video0` + `/dev/video1` active, 0 kernel/SMMU faults, 1080p30 H.264 HW decode (`90/90` frames at `61–71 fps`), and 640x480 H.264 HW encode->decode round-trip (`10.4x`). Remaining userspace quirk: Debian `ffmpeg` `h264_v4l2m2m` encoder segfaulted at 1280x720, and HEVC/VP8/VP9 container decode paths were not tested with bitstream filters.
+**Solved (`Goal 7`, 2026-11-27 / `0086` buffer fix 2026-11-28):** Added provider-first `qnoc-sm6125` + `videocc-qcs615` (`0084-...patch`), `VPU_VERSION_AR50` `sm6125_res` (`0085-...patch`), and compressed encoder capture buffer sizing + `bufreq.size` clamping (`0086-...patch`). Coldplugs cleanly on `7.2.11-nf` (`/dev/video0` encoder, `/dev/video1` decoder, `0` kernel/SMMU faults): `1080p30` H.264 (`52.49 fps`, `-87.7%` CPU, `PSNR=inf`), `720p30` VP8 / HEVC(`.mp4`) / VP9 (`PSNR=inf`), and `640x480` H.264 encode (`0.9976` SSIM). Remaining userspace quirk: Debian `ffmpeg` `*_v4l2m2m` wrapper segfaults in userspace on `>=1280x720` encode despite clean kernel buffers, and `720p30` H.264/B-frame decode can log FW `4.44.10a` `h264Dec_Continue(216)` `output2` dimension mismatch. See [benchmarks/INTERCONNECT-AND-VENUS.md](benchmarks/INTERCONNECT-AND-VENUS.md).
 
 ## 4. `pa stop check fail:0x0330`
 

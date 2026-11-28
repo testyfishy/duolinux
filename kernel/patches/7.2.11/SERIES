@@ -178,3 +178,5 @@
                duolinux kernel port <port@localhost>
 0085  duolinux  media: qcom: venus: enable SM6125 AR50 and DT node
                duolinux kernel port <port@localhost>
+0086  duolinux  media: qcom: venus: fix encoder capture buffer size for >=720p
+               duolinux kernel port <port@localhost>

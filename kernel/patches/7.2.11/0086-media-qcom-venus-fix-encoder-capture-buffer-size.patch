@@ -1,0 +1,57 @@
+From 155eaad13c6410323eac559edb349d7fa505941f Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Sat, 28 Nov 2026 04:09:11 -0700
+Subject: [PATCH] media: qcom: venus: fix encoder capture buffer size for
+ >=720p
+
+---
+ drivers/media/platform/qcom/venus/helpers.c | 4 ++--
+ drivers/media/platform/qcom/venus/venc.c    | 7 ++++++-
+ 2 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/venus/helpers.c b/drivers/media/platform/qcom/venus/helpers.c
+index 59eee3dd9..9ebc39128 100644
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -1106,9 +1106,9 @@ u32 venus_helper_get_framesz(u32 v4l2_fmt, u32 width, u32 height)
+ 	}
+ 
+ 	if (compressed) {
+-		sz = ALIGN(height, 32) * ALIGN(width, 32) * 3 / 2 / 2;
++		sz = ALIGN(height, 32) * ALIGN(width, 32) * 3 / 2;
+ 		if (width < 1280 || height < 720)
+-			sz *= 8;
++			sz *= 4;
+ 		return ALIGN(sz, SZ_4K);
+ 	}
+ 
+diff --git a/drivers/media/platform/qcom/venus/venc.c b/drivers/media/platform/qcom/venus/venc.c
+index 79acf7c1e..b637cdb86 100644
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -1149,16 +1149,21 @@ static int venc_queue_setup(struct vb2_queue *q,
+ 						    inst->out_height);
+ 		inst->input_buf_size = sizes[0];
+ 		break;
+-	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
++	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE: {
++		struct hfi_buffer_requirements bufreq;
++
+ 		*num_planes = inst->fmt_cap->num_planes;
+ 		*num_buffers = max(*num_buffers, min);
+ 		inst->num_output_bufs = *num_buffers;
+ 		sizes[0] = venus_helper_get_framesz(inst->fmt_cap->pixfmt,
+ 						    inst->width,
+ 						    inst->height);
++		if (!venus_helper_get_bufreq(inst, HFI_BUFFER_OUTPUT, &bufreq))
++			sizes[0] = max(sizes[0], bufreq.size);
+ 		sizes[0] = max(sizes[0], inst->output_buf_size);
+ 		inst->output_buf_size = sizes[0];
+ 		break;
++	}
+ 	default:
+ 		ret = -EINVAL;
+ 		break;
+-- 
+2.53.0
+
