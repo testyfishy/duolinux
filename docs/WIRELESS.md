@@ -217,3 +217,19 @@ not a daemon. Pinning is the only configuration-level control on this stack:
 there is no signal threshold or per-BSSID blacklist exposed by NetworkManager
 1.52, and wpa_supplicant's own preference is what keeps choosing the weak 5 GHz
 link.
+
+## Wi-Fi 5 GHz Multi-Run Benchmark (2026-11-27)
+
+Switching the active NetworkManager connection from pinned `band=bg` to auto (`802-11-wireless.band ""`) with `wireless-regdb 2026.09.03-1~deb13u1` installed (`ath10k_snoc` WCN3990 self-managed `country 99`, `5140-5360` & `5715-5860` MHz at `30 dBm` 80 MHz) automatically selects 5 GHz and eliminates the 2.4 GHz jitter/throughput bottleneck, even at moderate wall-attenuated signal (`-78 dBm` vs `-54 dBm`).
+
+| Metric (over `wlan0`) | 2.4 GHz (`band=bg`, ch 6 / `2437 MHz`) | 5 GHz (`band=""` auto, ch 149 / `5745 MHz`) | Delta |
+|---|---|---|---|
+| Signal & PHY link | `-54 dBm`, `72.2 MBit/s` MCS 7 (20 MHz) | `-75` to `-78 dBm`, `195–390 MBit/s` VHT-MCS 4–8 (80 MHz) | `2.7–5.4×` PHY |
+| Local gateway RTT (20× TCP connect) | `20/20` OK, min `2.23 ms`, med **`5.88 ms`**, p95/max **`34.65 ms`** | `20/20` OK, min `2.96 ms`, med **`3.96 ms`**, p95/max **`6.28 ms`** | **`5.5×` lower p95 tail** |
+| Download (`speed.cloudflare.com`) | `3× 10 MB`: `14.00`, `17.66`, `14.90 Mbps` (med **`14.90 Mbps`**) | `5× 25 MB`: `90.02`, `86.10`, `81.73`, `30.22`, `78.34 Mbps` (med **`81.73 Mbps`**) | **`5.49×` median DL** |
+| Upload (`speed.cloudflare.com`) | `3× 5 MB`: `8.88`, `7.67`, `5.49 Mbps` (med **`7.67 Mbps`**) | `5× 10 MB`: `8.41`, `9.80`, `8.48`, `18.87`, `30.81 Mbps` (med **`9.80 Mbps`**, peak **`30.81 Mbps`**) | **`1.28×` median / `3.5×` peak UL** |
+| Station TX fail rate | `16 / 17,050` pkts (`0.09%`), `0` retries | `53 / 53,423` pkts (`0.10%`), `0` retries | Parity |
+| `tailscaled` & `dmesg` | Active | Active, zero `ath10k` errors/disconnects | Clean |
+
+> [!NOTE]
+> Early boot still logs `faux_driver regulatory: Direct firmware load for regulatory.db failed with error -2` at `t=1.34s` before initramfs mounts `/lib/firmware`; on WCN3990 (`ath10k` self-managed `country 99`), 5 GHz UNII-1/3 80 MHz operation works normally regardless. Keep `duo-wifi-band 2g` as a manual fallback only at extreme range (`<-84 dBm`).
