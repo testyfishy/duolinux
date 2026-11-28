@@ -20,4 +20,8 @@ done
 for svc in "$srv/session.slice"/*.service "$srv/app.slice"/*.service; do
   [ -w "$svc/cpu.uclamp.min" ] && echo 60 > "$svc/cpu.uclamp.min" 2>/dev/null || true
 done
+
+if [ -w /sys/kernel/debug/sched/base_slice_ns ]; then
+  echo 1500000 > /sys/kernel/debug/sched/base_slice_ns 2>/dev/null || true
+fi
 exit 0

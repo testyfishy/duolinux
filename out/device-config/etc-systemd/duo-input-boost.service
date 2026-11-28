@@ -1,0 +1,15 @@
+[Unit]
+Description=Duo Lite input-boost governor helper
+After=inputplumber.service systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/duo-input-boost
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=10
+AllowedCPUs=0-3
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

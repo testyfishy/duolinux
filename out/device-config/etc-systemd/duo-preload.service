@@ -6,6 +6,7 @@ After=graphical.target
 Type=oneshot
 Nice=19
 IOSchedulingClass=idle
+AllowedCPUs=0-3
 ExecStartPre=/bin/sleep 15
 ExecStart=/usr/local/sbin/duo-preload
 

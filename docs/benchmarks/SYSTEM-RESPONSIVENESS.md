@@ -28,9 +28,12 @@
   - `sm6125_bimc`: `1804800 kHz`
   - `sm6125_snoc`: `200000 kHz`
   - `sm6125_cnoc`: `75000 kHz`
-- **Scheduler & full cgroupv2 `uclamp` propagation ([`99-duo-sched.conf`](../../out/device-config/etc-sysctl.d/99-duo-sched.conf), [`duo-apply-uclamp`](../../out/device-config/usr-local-sbin/duo-apply-uclamp)):**
+- **Scheduler, EEVDF slice & full cgroupv2 `uclamp` propagation ([`99-duo-sched.conf`](../../out/device-config/etc-sysctl.d/99-duo-sched.conf), [`duo-apply-uclamp`](../../out/device-config/usr-local-sbin/duo-apply-uclamp), [`10-duo-a53.conf`](../../out/device-config/etc-systemd/10-duo-a53.conf)):**
   - Set `kernel.sched_energy_aware = 0` and `vm.vfs_cache_pressure = 50` in `/etc/sysctl.d/99-duo-sched.conf`.
-  - Updated `/usr/local/sbin/duo-apply-uclamp` to apply `cpu.uclamp.min = 60.00` across the entire hierarchy (`user.slice` → `user-1000.slice` → `user@1000.service` → `session.slice` / `app.slice` + active services) with `CPUWeight=200`.
+  - Updated `/usr/local/sbin/duo-apply-uclamp` to apply `cpu.uclamp.min = 60.00` across the entire hierarchy (`user.slice` → `user-1000.slice` → `user@1000.service` → `session.slice` / `app.slice` + active services) with `CPUWeight=200`, and tighten EEVDF `base_slice_ns = 1500000` (`1.5 ms`, down from `2.8 ms`).
+  - Android-style background `cpuset` isolation (`AllowedCPUs=0-3`): pinned 11 background daemons (`syncthing`, `tailscaled`, `NetworkManager`, `udisks2`, `upower`, `chrony`, `systemd-journald`, `systemd-udevd`, `bluetooth`, `accounts-daemon`, `inputplumber`) plus `duo-preload.service` strictly to Cortex-A53 cores `0-3` so A73 cores `4-7` remain clear for Plasma, KWin, and foreground apps.
+- **Android-style PowerHAL input boost ([`duo-input-boost.c`](../../out/remote/duo-input-boost.c), [`duo-input-boost.service`](../../out/device-config/etc-systemd/duo-input-boost.service)):**
+  - `epoll` + `inotify` C daemon (`SCHED_FIFO` prio 10 on `0-3`, `0.0%` idle CPU) watching touchscreens (`Himax Touchscreen`, `ft5x06`) plus InputPlumber/gamepad/OSK virtual nodes; immediately raises `policy4/scaling_min_freq` to `2016000` (`2.02 GHz`), `policy0` to `1305600` (`1.31 GHz`), and `5900000.gpu` to `600000000` (`600 MHz`) for `1200 ms` on tap/click release or `350 ms` on motion, then cleanly restores idle floors (`300000` / `300000` / `320000000`).
 - **Services, crash handlers & page-cache pre-warm ([`duo-preload.service`](../../out/device-config/etc-systemd/duo-preload.service), [`duo-preload`](../../out/device-config/usr-local-sbin/duo-preload)):**
   - Disabled `duo-padhotkeys.service`; masked `drkonqi-coredump-launcher.socket`, `drkonqi-coredump-pickup.service`, `plasma-ksplash.service`, and `kde-baloo.service`.
   - Added low-priority post-boot sequential pre-warm (`Nice=19`, `IOSchedulingClass=idle`) for `libxul.so`, `omni.ja`, and `libQt6*.so`.
@@ -45,17 +48,17 @@
 
 | Metric | Baseline (`19.2 MHz` BIMC floor) | After `0087` (`1804.8 MHz` active floor) | Post-Venus Decode Idle Check | Speedup |
 |---|---:|---:|---:|---:|
-| **`memcpy` `64 MiB`** (`5` runs) | `124.1–153.6 ms` (**`417–516 MB/s`**) | `14.1–14.7 ms` (**`4,359–4,547 MB/s`**) | `14.3–15.2 ms` (**`4,207–4,485 MB/s`**) | **`10.6×`** |
+| **`memcpy` `64 MiB`** (`5` runs) | `124.1–153.6 ms` (**`417–516 MB/s`**) | `13.9–14.7 ms` (**`4,359–4,612 MB/s`**) | `14.3–15.2 ms` (**`4,207–4,485 MB/s`**) | **`10.6×`** |
 | **Stride-64 `read` `64 MiB`** | `60.8–66.7 ms` (**`960–1,053 MB/s`**) | `6.1–6.4 ms` (**`10,061–10,416 MB/s`**) | `5.9–6.2 ms` (**`10,266–10,760 MB/s`**) | **`10.1×`** |
 
 ### Application Startup Latency (Wayland Session, `duo` User, Unpinned)
 
-| Workload | Baseline (`7.2.11-nf #4`, `EAS=1`) | After `0087` + Scheduler & Preload (`#5`) | Improvement |
+| Workload | Baseline (`7.2.11-nf #4`, `EAS=1`) | After `0087` + Scheduler, A53 Isolation & Boost (`#5`) | Improvement |
 |---|---:|---:|---:|
-| **Firefox ESR** (`--headless --screenshot about:blank`, warm profile) | `4,925 ms` | **`2,951–3,071 ms`** | **`-38%` to `-40%` (`~2.0 s` faster)** |
-| **`konsole --nofork -e /bin/true`** (`3` runs) | `2,016–2,487 ms` | **`1,168–1,476 ms`** (`1,168 ms` settled) | **`-42%` to `-53%`** |
+| **Firefox ESR** (`--headless --screenshot about:blank`, warm profile) | `4,925 ms` | **`2,863–3,222 ms`** | **`-35%` to `-42%` (`~2.06 s` faster)** |
+| **`konsole --nofork -e /bin/true`** (`3` runs) | `2,016–2,487 ms` | **`1,168–1,476 ms`** (`1,182 ms` w/ boost) | **`-42%` to `-53%`** |
 | **`footclient /bin/true`** | `280 ms` | **`130–177 ms`** | **`1.6×–2.2×` faster** |
-| **`kdialog --version`** | `537 ms` | **`293–313 ms`** | **`1.7×–1.8×` faster** |
+| **`kdialog --version`** | `537 ms` | **`260–287 ms`** | **`1.9×–2.1×` faster** |
 | **`python3` (`gi.repository.Gtk 3.0`)** | `1,587 ms` | **`742–1,043 ms`** | **`1.5×–2.1×` faster** |
 
 ---
@@ -63,5 +66,6 @@
 ## 4. Qualitative & Regression Checks
 
 - **Post-reboot systemd health:** `0` failed system units, `0` failed `duo` user units, `duo-padhotkeys.service` `inactive`, zero `drkonqi` timeout/retry failures.
-- **Persistent sysfs / cgroup state after reboot:** `5900000.gpu/polling_interval = 10`, `mmcblk1/queue/scheduler = [none]`, `read_ahead_kb = 256`, `session.slice` & `app.slice` `cpu.uclamp.min = 60.00` (`CPUWeight = 200`), with `kwin_wayland` (`PSR=7`) and `plasmashell` (`PSR=4`) scheduled on A73 big cores.
+- **Persistent sysfs / cgroup state after reboot:** `5900000.gpu/polling_interval = 10`, `mmcblk1/queue/scheduler = [none]`, `read_ahead_kb = 256`, `/sys/kernel/debug/sched/base_slice_ns = 1500000`, `session.slice` & `app.slice` `cpu.uclamp.min = 60.00` (`CPUWeight = 200`), background daemons (`syncthing`, `tailscaled`, `inputplumber`, `systemd-udevd`, `NetworkManager`) isolated to `Cpus_allowed_list=0-3` (`PSR=2..3`), while `kwin_wayland` (`PSR=7`) and `plasmashell` (`PSR=6`) run on A73 big cores.
+- **Live PowerHAL input boost (`duo-input-boost`):** Verified all 7 input devices (`Himax`, `ft5x06`, `InputPlumber Mouse/Keyboard`, `X-Box 360 pad`, `Retroid Gamepad`, `duo-on-screen keyboard`) attached via `epoll`+`inotify`; non-zero input event raised floors from `('300000', '300000', '320000000')` to `('2016000', '1305600', '600000000')` and cleanly restored them after expiry (`0.0%` idle CPU, settled idle thermals `51–53 °C`).
 - **Subsystem parity:** Venus `h264_v4l2m2m` `720p30` `2 s` decode completed cleanly (`0.448 s` `rtime`, `4.5×`), returning `memcpy` to `4,485 MB/s` afterward; DPU hardware cursor (`plane-2`), PipeWire speaker EQ + DMIC, and `5745 MHz` VHT 80 MHz Wi-Fi (`433.3 Mbit/s` RX) remained healthy with zero new kernel errors.
