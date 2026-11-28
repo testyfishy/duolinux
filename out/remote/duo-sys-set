@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Validated root helper for Duo Controller system settings."""
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+
+FAN_FILE = pathlib.Path("/etc/duo/fan-profile")
+MOUSE_FILE = pathlib.Path("/etc/duo/mouse-mode")
+CHARGE_FILE = pathlib.Path("/etc/duo/charge-limit")
+CTRL_FILE = pathlib.Path("/etc/duo/controller.json")
+BAT_DIR = pathlib.Path("/sys/class/power_supply/battery")
+
+VALID_FANS = ("quiet", "balanced", "performance")
+
+
+def write_text(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    path.chmod(mode)
+
+
+def set_fan_profile(profile: str) -> int:
+    if profile not in VALID_FANS:
+        print(f"invalid fan profile: {profile}", file=sys.stderr)
+        return 2
+    write_text(FAN_FILE, profile + "\n")
+    return subprocess.run(["systemctl", "restart", "duo-fan.service"], check=False).returncode
+
+
+def set_mouse_mode(mode: str) -> int:
+    if mode not in ("on", "off"):
+        print(f"invalid mouse mode: {mode}", file=sys.stderr)
+        return 2
+    write_text(MOUSE_FILE, mode + "\n")
+    return subprocess.run(["/usr/local/bin/duo-mouse-apply"], check=False).returncode
+
+
+def set_charge_limit(start_str: str, end_str: str) -> int:
+    try:
+        start = int(start_str)
+        end = int(end_str)
+    except ValueError:
+        print("charge thresholds must be integers", file=sys.stderr)
+        return 2
+    if not (50 <= start < end <= 100):
+        print("require 50 <= start < end <= 100", file=sys.stderr)
+        return 2
+
+    start_p = BAT_DIR / "charge_control_start_threshold"
+    end_p = BAT_DIR / "charge_control_end_threshold"
+    if not start_p.exists() or not end_p.exists():
+        print("charge_control sysfs missing", file=sys.stderr)
+        return 1
+
+    cur_end = int(end_p.read_text().strip())
+    if start < cur_end:
+        start_p.write_text(f"{start}\n")
+        end_p.write_text(f"{end}\n")
+    else:
+        end_p.write_text(f"{end}\n")
+        start_p.write_text(f"{start}\n")
+
+    write_text(CHARGE_FILE, f"{start} {end}\n")
+    return 0
+
+
+def set_controller_json() -> int:
+    raw = sys.stdin.read()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(f"invalid JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(data, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in data.items()
+    ):
+        print("controller config must be a string->string JSON object", file=sys.stderr)
+        return 2
+    write_text(CTRL_FILE, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return subprocess.run(["/usr/local/bin/duo-controller-apply"], check=False).returncode
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "fan-profile":
+        return set_fan_profile(args[1])
+    if len(args) == 2 and args[0] == "mouse-mode":
+        return set_mouse_mode(args[1])
+    if len(args) == 3 and args[0] == "charge-limit":
+        return set_charge_limit(args[1], args[2])
+    if len(args) == 1 and args[0] == "controller-json":
+        return set_controller_json()
+    print(
+        "Usage: duo-sys-set <fan-profile P|mouse-mode on|off|charge-limit S E|controller-json>",
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

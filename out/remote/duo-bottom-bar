@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Configure and apply the bottom screen standalone Plasma 6 widget bar."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+CONFIG_PATH = pathlib.Path.home() / ".config/duo/bottom-bar.json"
+
+WIDGET_CATALOG: list[tuple[str, str]] = [
+    ("org.kde.plasma.kickoff", "App Launcher"),
+    ("org.kde.plasma.volume", "Audio Volume"),
+    ("org.kde.plasma.brightness", "Brightness"),
+    ("org.kde.plasma.networkmanagement", "Wi-Fi / Networks"),
+    ("org.kde.plasma.battery", "Battery & Power"),
+    ("org.kde.plasma.mediacontroller", "Media Player"),
+    ("org.kde.plasma.notifications", "Notifications"),
+    ("org.kde.plasma.clipboard", "Clipboard"),
+    ("org.kde.plasma.devicenotifier", "Disks & Devices"),
+    ("org.kde.plasma.digitalclock", "Clock"),
+    ("org.kde.plasma.lock_logout", "Lock / Logout"),
+]
+
+VALID_PLUGINS = {p for p, _ in WIDGET_CATALOG}
+
+DEFAULT_CONFIG: dict = {
+    "height": 64,
+    "floating": True,
+    "spacing": "even",
+    "widgets": [
+        "org.kde.plasma.kickoff",
+        "org.kde.plasma.volume",
+        "org.kde.plasma.brightness",
+        "org.kde.plasma.networkmanagement",
+        "org.kde.plasma.battery",
+        "org.kde.plasma.mediacontroller",
+        "org.kde.plasma.notifications",
+    ],
+}
+
+
+def load_config() -> dict:
+    cfg = {
+        "height": DEFAULT_CONFIG["height"],
+        "floating": DEFAULT_CONFIG["floating"],
+        "spacing": DEFAULT_CONFIG["spacing"],
+        "widgets": list(DEFAULT_CONFIG["widgets"]),
+    }
+    if CONFIG_PATH.exists():
+        try:
+            raw = json.loads(CONFIG_PATH.read_text())
+            if isinstance(raw, dict):
+                h = raw.get("height", cfg["height"])
+                if isinstance(h, int) and 48 <= h <= 88:
+                    cfg["height"] = h
+                if isinstance(raw.get("floating"), bool):
+                    cfg["floating"] = raw["floating"]
+                sp = raw.get("spacing", cfg["spacing"])
+                if sp in ("even", "fixed", "compact"):
+                    cfg["spacing"] = sp
+                ws = raw.get("widgets")
+                if isinstance(ws, list):
+                    cleaned = [w for w in ws if isinstance(w, str) and w in VALID_PLUGINS]
+                    if cleaned:
+                        cfg["widgets"] = cleaned
+        except (OSError, json.JSONDecodeError):
+            pass
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
+
+
+def session_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    env.setdefault("WAYLAND_DISPLAY", "wayland-0")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
+    return env
+
+
+def build_plasma_script(cfg: dict) -> str:
+    widgets_json = json.dumps(cfg["widgets"])
+    height = int(cfg["height"])
+    floating = "true" if cfg["floating"] else "false"
+    spacing = cfg["spacing"]
+    return f"""
+var allPanels = panels();
+var target = null;
+for (var i = 0; i < allPanels.length; i++) {{
+    if (allPanels[i].screen === 1) {{
+        target = allPanels[i];
+        break;
+    }}
+}}
+if (!target) {{
+    for (var i = 0; i < allPanels.length; i++) {{
+        if (allPanels[i].id === 43) {{
+            target = allPanels[i];
+            break;
+        }}
+    }}
+}}
+if (!target) {{
+    throw new Error("Bottom panel not found");
+}}
+target.height = {height};
+target.floating = {floating};
+var existing = target.widgets();
+for (var i = 0; i < existing.length; i++) {{
+    existing[i].remove();
+}}
+var desired = {widgets_json};
+var spacingMode = {json.dumps(spacing)};
+for (var i = 0; i < desired.length; i++) {{
+    var w = target.addWidget(desired[i]);
+    if (spacingMode !== "compact" && i < desired.length - 1) {{
+        var sp = target.addWidget("org.kde.plasma.panelspacer");
+        if (spacingMode === "fixed") {{
+            sp.currentConfigGroup = ["General"];
+            sp.writeConfig("expanding", false);
+            sp.writeConfig("length", 24);
+        }}
+    }}
+}}
+"ok:" + target.id + ":" + desired.length;
+"""
+
+
+def apply_config(cfg: dict | None = None) -> int:
+    if cfg is None:
+        cfg = load_config()
+    save_config(cfg)
+    js = build_plasma_script(cfg)
+    res = subprocess.run(
+        [
+            "qdbus6",
+            "org.kde.plasmashell",
+            "/PlasmaShell",
+            "org.kde.PlasmaShell.evaluateScript",
+            js,
+        ],
+        env=session_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        sys.stderr.write(res.stderr or res.stdout)
+        return res.returncode or 1
+    if res.stdout.strip():
+        print(res.stdout.strip())
+    return 0
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "apply"
+    if cmd == "dump":
+        print(json.dumps(load_config(), indent=2))
+        return 0
+    if cmd == "reset":
+        cfg = {
+            "height": DEFAULT_CONFIG["height"],
+            "floating": DEFAULT_CONFIG["floating"],
+            "spacing": DEFAULT_CONFIG["spacing"],
+            "widgets": list(DEFAULT_CONFIG["widgets"]),
+        }
+        return apply_config(cfg)
+    if cmd == "apply":
+        return apply_config()
+    print("Usage: duo-bottom-bar [apply|dump|reset]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

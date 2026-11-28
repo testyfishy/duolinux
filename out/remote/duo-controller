@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
-"""Duo Controller settings.
-
-Shows what every physical button sends, and lets each one be reassigned without
-a keyboard: pick a row, press "Change", then choose the action from a list.
-
-The bindings are the source of truth in /etc/duo/controller.json; applying them
-regenerates the InputPlumber device profile (never editing the shipped
-ROCKNIX files) and restarts the service.
-"""
+"""Duo Controller — unified control hub for Retroid Pocket Duo Lite."""
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
+import select
+import struct
 import subprocess
 import sys
 
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
 
 CONFIG = pathlib.Path("/etc/duo/controller.json")
 SCROLL_FILE = pathlib.Path("/etc/duo/scroll-direction")
-PROFILE = pathlib.Path("/etc/inputplumber/profiles/gamepad.yaml")
+FAN_FILE = pathlib.Path("/etc/duo/fan-profile")
+MOUSE_FILE = pathlib.Path("/etc/duo/mouse-mode")
+STICK_FILE = pathlib.Path.home() / ".config/duo/mouse-stick"
+KBD_HEIGHT_FILE = pathlib.Path.home() / ".config/duo/kbd-height"
+CHARGE_FILE = pathlib.Path("/etc/duo/charge-limit")
+BAT_DIR = pathlib.Path("/sys/class/power_supply/battery")
+HWMON_FAN_DIR = pathlib.Path("/sys/class/hwmon")
+
+BOTTOM_BAR_PATH = "/usr/local/bin/duo-bottom-bar"
+SYS_SET_PATH = "/usr/local/bin/duo-sys-set"
 
 # action id -> (label, keyboard target or None)
 ACTIONS: dict[str, tuple[str, str | None]] = {
@@ -46,14 +51,11 @@ ACTIONS: dict[str, tuple[str, str | None]] = {
     "window_close": ("Close the focused window (mouse mode)", None),
 }
 
-# Physical button codes as the kernel reports them, mapped to the rows above.
-# Used by the "Learn" flow so assigning a button does not require knowing its
-# InputPlumber name.
 CAPTURE_CODES = {
-    304: "b",       # BTN_SOUTH
-    305: "a",       # BTN_EAST
-    307: "x",       # BTN_NORTH
-    308: "y",       # BTN_WEST
+    304: "b",
+    305: "a",
+    307: "x",
+    308: "y",
     310: "l1",
     311: "r1",
     312: "l2",
@@ -66,68 +68,12 @@ CAPTURE_CODES = {
 
 PAD_NAME = "Retroid Pocket Duo Lite Gamepad"
 
-
-def pad_device() -> str | None:
-    name = None
-    for line in open("/proc/bus/input/devices"):
-        line = line.strip()
-        if line.startswith("N: Name="):
-            name = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("H: Handlers=") and name == PAD_NAME:
-            for handler in line.split("=", 1)[1].split():
-                if handler.startswith("event"):
-                    return f"/dev/input/{handler}"
-    return None
-
-
-def capture_button(timeout: float = 5.0) -> str | None:
-    """Wait for one physical button press and return its binding id."""
-    import select
-    import struct
-    import time
-
-    path = pad_device()
-    if path is None:
-        return None
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
-        return None
-
-    deadline = time.time() + timeout
-    hit = None
-    try:
-        while time.time() < deadline and hit is None:
-            try:
-                readable, _, _ = select.select([fd], [], [], 0.2)
-            except InterruptedError:
-                continue
-            if not readable:
-                continue
-            try:
-                data = os.read(fd, 24 * 32)
-            except OSError:
-                break
-            for offset in range(0, len(data) - 23, 24):
-                _s, _u, kind, code, value = struct.unpack(
-                    "@llHHi", data[offset:offset + 24])
-                if kind == 1 and value == 1 and code in CAPTURE_CODES:
-                    hit = CAPTURE_CODES[code]
-                    break
-    finally:
-        os.close(fd)
-    return hit
-
-
-# The Home button arrives as a plain KEY_HOME, not a gamepad button, so it is
-# handled by the key daemon rather than by an InputPlumber profile.
 HOME_ACTIONS = {
     "launcher": "Open the application launcher (Super)",
     "keyboard": "Show or hide the on-screen keyboard",
     "none": "Nothing (leave it to applications)",
 }
 
-# button id -> (label, InputPlumber button name)
 BUTTONS: dict[str, tuple[str, str]] = {
     "dpad_up": ("D-pad up", "DPad Up"),
     "dpad_down": ("D-pad down", "DPad Down"),
@@ -160,7 +106,81 @@ DEFAULTS = {
 }
 
 
-def load() -> dict[str, str]:
+def load_module(name: str, path: str):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def read_stripped(path: pathlib.Path, default: str = "") -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return default
+
+
+def run_cmd(cmd: list[str], stdin_text: str | None = None) -> tuple[int, str]:
+    res = subprocess.run(
+        cmd, input=stdin_text, capture_output=True, text=True, check=False
+    )
+    out = (res.stdout or res.stderr or "").strip()
+    return res.returncode, out
+
+
+def pad_device() -> str | None:
+    name = None
+    for line in open("/proc/bus/input/devices"):
+        line = line.strip()
+        if line.startswith("N: Name="):
+            name = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("H: Handlers=") and name == PAD_NAME:
+            for handler in line.split("=", 1)[1].split():
+                if handler.startswith("event"):
+                    return f"/dev/input/{handler}"
+    return None
+
+
+def capture_button(timeout: float = 5.0) -> str | None:
+    """Wait for one physical button press and return its binding id."""
+    import time
+
+    path = pad_device()
+    if path is None:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+
+    deadline = time.time() + timeout
+    hit = None
+    try:
+        while time.time() < deadline and hit is None:
+            try:
+                readable, _, _ = select.select([fd], [], [], 0.2)
+            except InterruptedError:
+                continue
+            if not readable:
+                continue
+            try:
+                data = os.read(fd, 24 * 32)
+            except OSError:
+                break
+            for offset in range(0, len(data) - 23, 24):
+                _s, _u, kind, code, value = struct.unpack(
+                    "@llHHi", data[offset:offset + 24]
+                )
+                if kind == 1 and value == 1 and code in CAPTURE_CODES:
+                    hit = CAPTURE_CODES[code]
+                    break
+    finally:
+        os.close(fd)
+    return hit
+
+
+def load_bindings() -> dict[str, str]:
     if CONFIG.exists():
         try:
             return {**DEFAULTS, **json.loads(CONFIG.read_text())}
@@ -169,45 +189,147 @@ def load() -> dict[str, str]:
     return dict(DEFAULTS)
 
 
-def save(bindings: dict[str, str]) -> None:
-    CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG.write_text(json.dumps(bindings, indent=2, sort_keys=True) + "\n")
-    subprocess.run([sys.executable, "/usr/local/bin/duo-controller-apply"],
-                   check=False)
+def save_bindings(bindings: dict[str, str]) -> int:
+    rc, _ = run_cmd(
+        ["sudo", "-n", SYS_SET_PATH, "controller-json"],
+        stdin_text=json.dumps(bindings, indent=2, sort_keys=True) + "\n",
+    )
+    if rc != 0:
+        try:
+            CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG.write_text(json.dumps(bindings, indent=2, sort_keys=True) + "\n")
+            run_cmd(["sudo", "-n", "/usr/local/bin/duo-controller-apply"])
+        except OSError:
+            return 1
+    return 0
+
+
+def screen_brightness_props() -> dict[str, tuple[str, int, int, bool]]:
+    """Return display_id -> (label, brightness, max_brightness, is_internal)."""
+    rc, raw = run_cmd([
+        "qdbus6", "org.kde.Solid.PowerManagement", "/org/kde/ScreenBrightness",
+        "org.freedesktop.DBus.Properties.Get", "org.kde.ScreenBrightness",
+        "DisplaysDBusNames",
+    ])
+    result: dict[str, tuple[str, int, int, bool]] = {}
+    if rc != 0:
+        return result
+    for dname in raw.splitlines():
+        dname = dname.strip()
+        if not dname:
+            continue
+        path = f"/org/kde/ScreenBrightness/{dname}"
+        _, props_raw = run_cmd([
+            "qdbus6", "org.kde.Solid.PowerManagement", path,
+            "org.freedesktop.DBus.Properties.GetAll", "org.kde.ScreenBrightness.Display",
+        ])
+        parsed: dict[str, str] = {}
+        for line in props_raw.splitlines():
+            if ": " in line:
+                k, v = line.split(": ", 1)
+                parsed[k.strip()] = v.strip()
+        lbl = parsed.get("Label", dname)
+        is_int = parsed.get("IsInternal", "false").lower() == "true"
+        if lbl == "Built-in Screen":
+            lbl = "Top Screen"
+        try:
+            cur = int(parsed.get("Brightness", "0"))
+            mx = int(parsed.get("MaxBrightness", "10000")) or 10000
+        except ValueError:
+            cur, mx = 0, 10000
+        result[dname] = (lbl, cur, mx, is_int)
+    return result
+
+
+def wrap_scroll(widget: Gtk.Widget) -> Gtk.ScrolledWindow:
+    sw = Gtk.ScrolledWindow()
+    sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    sw.add(widget)
+    return sw
+
+
+def make_section_label(title: str) -> Gtk.Label:
+    lbl = Gtk.Label()
+    lbl.set_markup(f"<b>{GLib.markup_escape_text(title)}</b>")
+    lbl.set_xalign(0)
+    return lbl
 
 
 class Window(Gtk.Window):
     def __init__(self) -> None:
         super().__init__(title="Duo Controller")
-        self.set_default_size(760, 620)
+        self.set_default_size(880, 560)
         self.set_position(Gtk.WindowPosition.CENTER)
-        self.bindings = load()
+        self.bindings = load_bindings()
+        self.bottom_bar = load_module("duo_bottom_bar", BOTTOM_BAR_PATH)
 
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
         header.set_title("Duo Controller")
         self.set_titlebar(header)
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        outer.set_border_width(12)
-        self.add(outer)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        root.set_border_width(8)
+        self.add(root)
 
-        hint = Gtk.Label(
-            label="Choose a row, then pick what that button should do. "
-                  "Games always receive the original button as well.")
-        hint.set_xalign(0)
-        hint.set_line_wrap(True)
-        outer.pack_start(hint, False, False, 0)
+        split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        root.pack_start(split, True, True, 0)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        sidebar = Gtk.StackSidebar()
+        sidebar.set_stack(self.stack)
+        sidebar.set_size_request(175, -1)
+        split.pack_start(sidebar, False, False, 0)
+        split.pack_start(self.stack, True, True, 0)
+
+        self.status = Gtk.Label(label="Ready.")
+        self.status.set_xalign(0)
+        root.pack_end(self.status, False, False, 2)
+
+        self.stack.add_titled(self._build_buttons_page(), "buttons", "Buttons")
+        self.stack.add_titled(self._build_bottom_bar_page(), "bottom_bar", "Bottom Bar")
+        self.stack.add_titled(self._build_displays_page(), "displays", "Displays")
+        self.stack.add_titled(self._build_power_page(), "power", "Power & Cooling")
+        self.stack.add_titled(self._build_system_page(), "system", "System")
+
+        self.show_all()
+
+    def set_status(self, msg: str) -> None:
+        self.status.set_text(msg)
+
+    # ------------------------------------------------------------------
+    # Page 1: Buttons
+    # ------------------------------------------------------------------
+    def _build_buttons_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(8)
+
+        ctrl_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        box.pack_start(ctrl_row, False, False, 0)
+
+        self.mouse_switch = Gtk.Switch()
+        self.mouse_switch.set_active(read_stripped(MOUSE_FILE, "on").lower() == "on")
+        self.mouse_switch.connect("notify::active", self.on_mouse_toggled)
+        ctrl_row.pack_start(Gtk.Label(label="Desktop mouse mode:"), False, False, 0)
+        ctrl_row.pack_start(self.mouse_switch, False, False, 0)
+
+        ctrl_row.pack_start(Gtk.Label(label="Pointer stick:"), False, False, 6)
+        self.stick_combo = Gtk.ComboBoxText()
+        self.stick_combo.append("right", "Right stick")
+        self.stick_combo.append("left", "Left stick")
+        self.stick_combo.set_active_id(
+            "left" if read_stripped(STICK_FILE, "right").lower() == "left" else "right"
+        )
+        self.stick_combo.connect("changed", self.on_stick_changed)
+        ctrl_row.pack_start(self.stick_combo, False, False, 0)
 
         self.natural = Gtk.CheckButton(
-            label="Right stick: natural scrolling (stick up scrolls up)")
-        try:
-            current = SCROLL_FILE.read_text().strip().lower()
-        except OSError:
-            current = "natural"
-        self.natural.set_active(current != "standard")
+            label="Natural scrolling (stick up scrolls up)"
+        )
+        self.natural.set_active(read_stripped(SCROLL_FILE, "natural").lower() != "standard")
         self.natural.connect("toggled", self.on_natural_toggled)
-        outer.pack_start(self.natural, False, False, 0)
+        box.pack_start(self.natural, False, False, 0)
 
         store = Gtk.ListStore(str, str, str, str)
         self.store = store
@@ -216,45 +338,48 @@ class Window(Gtk.Window):
             store.append([button, label, self.action_label(button, action), action])
 
         view = Gtk.TreeView(model=store)
-        for index, title in enumerate(["Button", "Sends"]):
+        for index, title in enumerate(["Button", "Action"]):
             renderer = Gtk.CellRendererText()
             column = Gtk.TreeViewColumn(title, renderer, text=index + 1)
             column.set_expand(index == 1)
             view.append_column(column)
-        view.set_headers_visible(True)
+        box.pack_start(wrap_scroll(view), True, True, 0)
 
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.add(view)
-        outer.pack_start(scroll, True, True, 0)
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        outer.pack_start(buttons, False, False, 0)
-
+        actions_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(actions_row, False, False, 0)
         change = Gtk.Button(label="Change action…")
         change.connect("clicked", self.on_change, view)
-        buttons.pack_start(change, False, False, 0)
+        actions_row.pack_start(change, False, False, 0)
 
         learn = Gtk.Button(label="Learn: press a button…")
         learn.connect("clicked", self.on_learn, view)
-        buttons.pack_start(learn, False, False, 0)
+        actions_row.pack_start(learn, False, False, 0)
 
         reset = Gtk.Button(label="Restore defaults")
-        reset.connect("clicked", self.on_reset)
-        buttons.pack_end(reset, False, False, 0)
+        reset.connect("clicked", self.on_reset_buttons)
+        actions_row.pack_end(reset, False, False, 0)
+        return box
 
-        self.status = Gtk.Label(label="")
-        self.status.set_xalign(0)
-        outer.pack_end(self.status, False, False, 0)
+    def on_mouse_toggled(self, switch: Gtk.Switch, _pspec) -> None:
+        val = "on" if switch.get_active() else "off"
+        rc, out = run_cmd(["sudo", "-n", SYS_SET_PATH, "mouse-mode", val])
+        self.set_status(
+            f"Mouse mode: {val}" if rc == 0 else f"Failed setting mouse mode: {out}"
+        )
 
-        self.show_all()
+    def on_stick_changed(self, combo: Gtk.ComboBoxText) -> None:
+        stick = combo.get_active_id() or "right"
+        STICK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STICK_FILE.write_text(stick + "\n")
+        run_cmd(["/usr/local/bin/duo-mouse-apply"])
+        self.set_status(f"Pointer stick set to {stick}.")
 
-    def on_natural_toggled(self, widget) -> None:
+    def on_natural_toggled(self, widget: Gtk.CheckButton) -> None:
         value = "natural" if widget.get_active() else "standard"
-        subprocess.run(["sudo", "-n", "/usr/local/bin/duo-scroll-set", value],
-                       check=False)
-        self.status.set_text("Right stick: " + (
-            "up scrolls up" if widget.get_active() else "inverted"))
+        run_cmd(["sudo", "-n", "/usr/local/bin/duo-scroll-set", value])
+        self.set_status(
+            "Scrolling: natural" if widget.get_active() else "Scrolling: standard"
+        )
 
     @staticmethod
     def action_label(button: str, action: str) -> str:
@@ -265,57 +390,53 @@ class Window(Gtk.Window):
 
     def selected_button(self, view: Gtk.TreeView) -> str | None:
         model, treeiter = view.get_selection().get_selected()
-        if treeiter is None:
-            return None
-        return model[treeiter][0]
+        return None if treeiter is None else model[treeiter][0]
 
     def on_learn(self, _widget, view: Gtk.TreeView) -> None:
-        """Wait for a physical press, select that row, then ask for the action."""
-        self.status.set_text("Press the button you want to change…")
+        self.set_status("Press the physical button you want to change…")
         while Gtk.events_pending():
             Gtk.main_iteration_do(False)
         binding = capture_button()
         if binding is None:
-            self.status.set_text("No button pressed (timed out).")
+            self.set_status("No button pressed (timed out).")
             return
         for index, row in enumerate(self.store):
             if row[0] == binding:
                 view.get_selection().select_path(Gtk.TreePath.new_from_indices([index]))
                 view.scroll_to_cell(Gtk.TreePath.new_from_indices([index]), None, False, 0, 0)
                 break
-        self.status.set_text(f"Detected: {BUTTONS[binding][0]}")
+        self.set_status(f"Detected: {BUTTONS[binding][0]}")
         self.on_change(None, view)
 
     def on_change(self, _widget, view: Gtk.TreeView) -> None:
         button = self.selected_button(view)
         if button is None:
-            self.status.set_text("Select a row first.")
+            self.set_status("Select a button row first.")
             return
-
-        dialog = Gtk.Dialog(title=f"{BUTTONS[button][0]} sends…",
-                           transient_for=self, modal=True)
+        dialog = Gtk.Dialog(
+            title=f"{BUTTONS[button][0]} sends…", transient_for=self, modal=True
+        )
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Apply", Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
-        dialog.set_default_size(460, 480)
-        box = dialog.get_content_area()
-        box.set_spacing(4)
+        dialog.set_default_size(480, 480)
+        area = dialog.get_content_area()
+        area.set_spacing(4)
 
         current = self.bindings.get(button, "none")
         group = None
         radio = {}
-        if button == "home":
-            choices = {key: (label, None) for key, label in HOME_ACTIONS.items()}
-        else:
-            choices = ACTIONS
+        choices = (
+            {k: (v, None) for k, v in HOME_ACTIONS.items()}
+            if button == "home" else ACTIONS
+        )
         for action, value in choices.items():
             label = value if isinstance(value, str) else value[0]
-            radio[action] = Gtk.RadioButton.new_with_label_from_widget(
-                group, label)
+            radio[action] = Gtk.RadioButton.new_with_label_from_widget(group, label)
             group = group or radio[action]
             radio[action].set_active(action == current)
-            box.pack_start(radio[action], False, False, 0)
-        box.show_all()
+            area.pack_start(radio[action], False, False, 0)
+        area.show_all()
 
         response = dialog.run()
         chosen = next((a for a, r in radio.items() if r.get_active()), current)
@@ -328,18 +449,360 @@ class Window(Gtk.Window):
             if row[0] == button:
                 row[2] = self.action_label(button, chosen)
                 row[3] = chosen
-        save(self.bindings)
-        self.status.set_text(
-            f"Saved: {BUTTONS[button][0]} -> {self.action_label(button, chosen)}")
+        save_bindings(self.bindings)
+        self.set_status(f"Saved: {BUTTONS[button][0]} -> {self.action_label(button, chosen)}")
 
-    def on_reset(self, _widget) -> None:
+    def on_reset_buttons(self, _widget) -> None:
         self.bindings = dict(DEFAULTS)
         for row in self.store:
             action = DEFAULTS.get(row[0], "none")
             row[2] = self.action_label(row[0], action)
             row[3] = action
-        save(self.bindings)
-        self.status.set_text("Restored defaults.")
+        save_bindings(self.bindings)
+        self.set_status("Restored default button bindings.")
+
+    # ------------------------------------------------------------------
+    # Page 2: Bottom Bar
+    # ------------------------------------------------------------------
+    def _build_bottom_bar_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(8)
+        box.pack_start(
+            make_section_label("Standalone Bottom Screen Widget Bar (no compressed system tray)"),
+            False, False, 0,
+        )
+
+        # enabled, label, plugin_id
+        self.bar_store = Gtk.ListStore(bool, str, str)
+        self.bar_view = Gtk.TreeView(model=self.bar_store)
+
+        toggle_rend = Gtk.CellRendererToggle()
+        toggle_rend.connect("toggled", self.on_bar_widget_toggled)
+        col_on = Gtk.TreeViewColumn("Show", toggle_rend, active=0)
+        self.bar_view.append_column(col_on)
+
+        txt_rend = Gtk.CellRendererText()
+        col_name = Gtk.TreeViewColumn("Widget (top = left -> bottom = right)", txt_rend, text=1)
+        col_name.set_expand(True)
+        self.bar_view.append_column(col_name)
+
+        box.pack_start(wrap_scroll(self.bar_view), True, True, 0)
+
+        order_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(order_row, False, False, 0)
+        up_btn = Gtk.Button(label="Move Up")
+        up_btn.connect("clicked", lambda _w: self._move_bar_row(-1))
+        dn_btn = Gtk.Button(label="Move Down")
+        dn_btn.connect("clicked", lambda _w: self._move_bar_row(1))
+        order_row.pack_start(up_btn, False, False, 0)
+        order_row.pack_start(dn_btn, False, False, 0)
+
+        opts_grid = Gtk.Grid(column_spacing=14, row_spacing=8)
+        box.pack_start(opts_grid, False, False, 0)
+
+        opts_grid.attach(Gtk.Label(label="Bar height (px):"), 0, 0, 1, 1)
+        self.bar_height = Gtk.SpinButton.new_with_range(48, 88, 2)
+        opts_grid.attach(self.bar_height, 1, 0, 1, 1)
+
+        opts_grid.attach(Gtk.Label(label="Spacing:"), 2, 0, 1, 1)
+        self.bar_spacing = Gtk.ComboBoxText()
+        self.bar_spacing.append("even", "Evenly spaced (full width)")
+        self.bar_spacing.append("fixed", "Fixed gap (24 px)")
+        self.bar_spacing.append("compact", "Compact (no gaps)")
+        opts_grid.attach(self.bar_spacing, 3, 0, 1, 1)
+
+        opts_grid.attach(Gtk.Label(label="Floating panel:"), 4, 0, 1, 1)
+        self.bar_floating = Gtk.Switch()
+        opts_grid.attach(self.bar_floating, 5, 0, 1, 1)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(btn_row, False, False, 0)
+        apply_btn = Gtk.Button(label="Apply Bottom Bar")
+        apply_btn.connect("clicked", self.on_apply_bottom_bar)
+        reset_btn = Gtk.Button(label="Restore Default Bar")
+        reset_btn.connect("clicked", self.on_reset_bottom_bar)
+        btn_row.pack_start(apply_btn, False, False, 0)
+        btn_row.pack_end(reset_btn, False, False, 0)
+
+        self._load_bottom_bar_ui(self.bottom_bar.load_config())
+        return box
+
+    def _load_bottom_bar_ui(self, cfg: dict) -> None:
+        self.bar_store.clear()
+        labels = dict(self.bottom_bar.WIDGET_CATALOG)
+        enabled_list = [p for p in cfg["widgets"] if p in labels]
+        for p in enabled_list:
+            self.bar_store.append([True, labels[p], p])
+        for p, lbl in self.bottom_bar.WIDGET_CATALOG:
+            if p not in enabled_list:
+                self.bar_store.append([False, lbl, p])
+        self.bar_height.set_value(cfg["height"])
+        self.bar_spacing.set_active_id(cfg["spacing"])
+        self.bar_floating.set_active(bool(cfg["floating"]))
+
+    def on_bar_widget_toggled(self, _rend, path_str: str) -> None:
+        it = self.bar_store.get_iter(path_str)
+        self.bar_store[it][0] = not self.bar_store[it][0]
+
+    def _move_bar_row(self, delta: int) -> None:
+        model, it = self.bar_view.get_selection().get_selected()
+        if it is None:
+            return
+        idx = model.get_path(it).get_indices()[0]
+        target = idx + delta
+        if target < 0 or target >= len(model):
+            return
+        target_it = model.get_iter((target,))
+        model.swap(it, target_it)
+
+    def on_apply_bottom_bar(self, _widget) -> None:
+        selected = [row[2] for row in self.bar_store if row[0]]
+        if not selected:
+            self.set_status("Select at least one bottom bar widget.")
+            return
+        cfg = {
+            "height": int(self.bar_height.get_value()),
+            "floating": self.bar_floating.get_active(),
+            "spacing": self.bar_spacing.get_active_id() or "even",
+            "widgets": selected,
+        }
+        rc = self.bottom_bar.apply_config(cfg)
+        self.set_status(
+            f"Applied bottom bar ({len(selected)} widgets, {cfg['spacing']}, {cfg['height']}px)."
+            if rc == 0 else "Failed applying bottom bar."
+        )
+
+    def on_reset_bottom_bar(self, _widget) -> None:
+        rc = self.bottom_bar.apply_config(dict(self.bottom_bar.DEFAULT_CONFIG))
+        self._load_bottom_bar_ui(self.bottom_bar.load_config())
+        self.set_status(
+            "Restored default bottom widget bar." if rc == 0 else "Failed resetting bottom bar."
+        )
+
+    # ------------------------------------------------------------------
+    # Page 3: Displays & Backlight
+    # ------------------------------------------------------------------
+    def _build_displays_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_border_width(10)
+        box.pack_start(make_section_label("Independent Backlight & Dual Display Controls"), False, False, 0)
+
+        self._disp_ids: dict[str, tuple[str, int]] = {}
+        self.top_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 12, 100, 1)
+        self.bot_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 12, 100, 1)
+        self.top_scale.connect("value-changed", lambda s: self._on_brightness_scale("top", s))
+        self.bot_scale.connect("value-changed", lambda s: self._on_brightness_scale("bot", s))
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        box.pack_start(grid, False, False, 0)
+        grid.attach(Gtk.Label(label="Top Screen (%):", xalign=0), 0, 0, 1, 1)
+        self.top_scale.set_hexpand(True)
+        grid.attach(self.top_scale, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Bottom Screen (%):", xalign=0), 0, 1, 1, 1)
+        self.bot_scale.set_hexpand(True)
+        grid.attach(self.bot_scale, 1, 1, 1, 1)
+
+        self._refresh_brightness_sliders()
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(btn_row, False, False, 0)
+        tog_btn = Gtk.Button(label="Toggle Bottom Screen On / Off")
+        tog_btn.connect("clicked", self.on_toggle_bottom)
+        det_btn = Gtk.Button(label="Re-detect Bottom Screen (DP-1)")
+        det_btn.connect("clicked", self.on_redetect_bottom)
+        ref_btn = Gtk.Button(label="Refresh Sliders")
+        ref_btn.connect("clicked", lambda _w: self._refresh_brightness_sliders())
+        btn_row.pack_start(tog_btn, False, False, 0)
+        btn_row.pack_start(det_btn, False, False, 0)
+        btn_row.pack_end(ref_btn, False, False, 0)
+
+        kbd_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.pack_start(kbd_row, False, False, 4)
+        kbd_row.pack_start(Gtk.Label(label="On-screen keyboard height:"), False, False, 0)
+        cur_kbd = read_stripped(KBD_HEIGHT_FILE, "560")
+        for px, lbl in [("420", "Small (420)"), ("560", "Medium (560)"), ("700", "Large (700)"), ("960", "Full (960)")]:
+            b = Gtk.Button(label=f"{lbl}{' *' if px == cur_kbd else ''}")
+            b.connect("clicked", self.on_kbd_height, px)
+            kbd_row.pack_start(b, False, False, 0)
+
+        return wrap_scroll(box)
+
+    def _refresh_brightness_sliders(self) -> None:
+        self._suppress_br = True
+        try:
+            props = screen_brightness_props()
+            for did, (lbl, cur, mx, is_int) in props.items():
+                pct = max(12, min(100, round(cur * 100 / mx))) if mx else 70
+                if is_int:
+                    self._disp_ids["top"] = (did, mx)
+                    self.top_scale.set_value(pct)
+                elif lbl == "Bottom Screen" or not is_int:
+                    self._disp_ids["bot"] = (did, mx)
+                    self.bot_scale.set_value(pct)
+        finally:
+            self._suppress_br = False
+
+    def _on_brightness_scale(self, which: str, scale: Gtk.Scale) -> None:
+        if getattr(self, "_suppress_br", False):
+            return
+        info = self._disp_ids.get(which)
+        if not info:
+            return
+        did, mx = info
+        pct = int(round(scale.get_value()))
+        val = max(1, round(pct * mx / 100))
+        run_cmd([
+            "qdbus6", "org.kde.Solid.PowerManagement",
+            f"/org/kde/ScreenBrightness/{did}",
+            "org.kde.ScreenBrightness.Display.SetBrightness", str(val), "1",
+        ])
+        self.set_status(f"{'Top' if which == 'top' else 'Bottom'} screen brightness: {pct}%")
+
+    def on_toggle_bottom(self, _widget) -> None:
+        try:
+            dbk = load_module("duo_backkey_mod", "/usr/local/bin/duo-backkey")
+            state = dbk.toggle_bottom_screen()
+            self.set_status(f"Bottom screen turned {state}.")
+        except Exception as exc:               # noqa: BLE001
+            self.set_status(f"Toggle failed: {exc}")
+
+    def on_redetect_bottom(self, _widget) -> None:
+        rc, _ = run_cmd(["sudo", "-n", "/usr/local/bin/duo-bottom-detect"])
+        self.set_status("Re-detected DP-1." if rc == 0 else "DP-1 re-detect failed.")
+
+    def on_kbd_height(self, _widget, px: str) -> None:
+        KBD_HEIGHT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        KBD_HEIGHT_FILE.write_text(px + "\n")
+        run_cmd(["/usr/local/bin/duo-osk", "restart"])
+        self.set_status(f"On-screen keyboard height set to {px} px.")
+
+    # ------------------------------------------------------------------
+    # Page 4: Power & Cooling
+    # ------------------------------------------------------------------
+    def _build_power_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_border_width(10)
+
+        self.thermal_lbl = Gtk.Label(xalign=0)
+        box.pack_start(self.thermal_lbl, False, False, 0)
+
+        box.pack_start(make_section_label("Fan Profile"), False, False, 0)
+        fan_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(fan_row, False, False, 0)
+        for prof, desc in [
+            ("quiet", "Quiet (off <72°C)"),
+            ("balanced", "Balanced (>62°C)"),
+            ("performance", "Performance (>55°C)"),
+        ]:
+            b = Gtk.Button(label=desc)
+            b.connect("clicked", self.on_fan_profile, prof)
+            fan_row.pack_start(b, False, False, 0)
+
+        box.pack_start(make_section_label("Battery Charge Limit"), False, False, 0)
+        chg_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(chg_row, False, False, 0)
+        for s, e, desc in [
+            (95, 100, "100% Full (95–100%)"),
+            (80, 85, "85% Daily (80–85%)"),
+            (75, 80, "80% Longevity (75–80%)"),
+        ]:
+            b = Gtk.Button(label=desc)
+            b.connect("clicked", self.on_charge_limit, s, e)
+            chg_row.pack_start(b, False, False, 0)
+
+        box.pack_start(make_section_label("System Power Profile"), False, False, 0)
+        pp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(pp_row, False, False, 0)
+        for pp in ("balanced", "power-saver"):
+            b = Gtk.Button(label=pp)
+            b.connect("clicked", self.on_power_profile, pp)
+            pp_row.pack_start(b, False, False, 0)
+
+        ref = Gtk.Button(label="Refresh Sensors")
+        ref.connect("clicked", lambda _w: self._refresh_power_info())
+        box.pack_start(ref, False, False, 4)
+
+        self._refresh_power_info()
+        return wrap_scroll(box)
+
+    def _refresh_power_info(self) -> None:
+        fan_prof = read_stripped(FAN_FILE, "quiet")
+        cap = read_stripped(BAT_DIR / "capacity", "?")
+        bstat = read_stripped(BAT_DIR / "status", "?")
+        c_s = read_stripped(BAT_DIR / "charge_control_start_threshold", "?")
+        c_e = read_stripped(BAT_DIR / "charge_control_end_threshold", "?")
+        _, pp_cur = run_cmd(["powerprofilesctl", "get"])
+        rpm = "?"
+        for p in HWMON_FAN_DIR.glob("hwmon*/name"):
+            if read_stripped(p) == "pwmfan":
+                rpm = read_stripped(p.parent / "fan1_input", "?")
+                break
+        max_c = 0.0
+        for tz in pathlib.Path("/sys/class/thermal").glob("thermal_zone*/temp"):
+            t = read_stripped(tz)
+            if t.isdigit():
+                max_c = max(max_c, int(t) / 1000.0)
+        self.thermal_lbl.set_text(
+            f"Fan profile: {fan_prof} ({rpm} RPM)  |  Peak sensor: {max_c:.1f}°C\n"
+            f"Battery: {cap}% ({bstat})  |  Charge limits: {c_s}–{c_e}%  |  Power profile: {pp_cur or '?'}"
+        )
+
+    def on_fan_profile(self, _w, prof: str) -> None:
+        rc, out = run_cmd(["sudo", "-n", SYS_SET_PATH, "fan-profile", prof])
+        self._refresh_power_info()
+        self.set_status(f"Fan profile set to {prof}." if rc == 0 else f"Failed: {out}")
+
+    def on_charge_limit(self, _w, start: int, end: int) -> None:
+        rc, out = run_cmd(["sudo", "-n", SYS_SET_PATH, "charge-limit", str(start), str(end)])
+        self._refresh_power_info()
+        self.set_status(
+            f"Battery charge limit set to {start}–{end}%." if rc == 0 else f"Failed: {out}"
+        )
+
+    def on_power_profile(self, _w, pp: str) -> None:
+        rc, out = run_cmd(["powerprofilesctl", "set", pp])
+        self._refresh_power_info()
+        self.set_status(f"Power profile: {pp}" if rc == 0 else f"Failed: {out}")
+
+    # ------------------------------------------------------------------
+    # Page 5: System
+    # ------------------------------------------------------------------
+    def _build_system_page(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(10)
+        box.pack_start(make_section_label("Hardware & OS Telemetry"), False, False, 0)
+        self.sys_label = Gtk.Label(xalign=0)
+        self.sys_label.set_selectable(True)
+        box.pack_start(self.sys_label, False, False, 0)
+
+        ref = Gtk.Button(label="Refresh Status")
+        ref.connect("clicked", lambda _w: self._refresh_system_info())
+        box.pack_start(ref, False, False, 4)
+        self._refresh_system_info()
+        return wrap_scroll(box)
+
+    def _refresh_system_info(self) -> None:
+        _, kver = run_cmd(["uname", "-r"])
+        rng = read_stripped(pathlib.Path("/sys/class/misc/hw_random/rng_current"), "none")
+        _, failed = run_cmd(["systemctl", "--failed", "--no-legend"])
+        failed_n = len([l for l in failed.splitlines() if l.strip()])
+        _, sink = run_cmd(["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"])
+        sink_desc = next(
+            (l.split("=", 1)[1].strip().strip('"') for l in sink.splitlines() if "node.description" in l),
+            "?",
+        )
+        _, ks = run_cmd(["kscreen-doctor", "-o"])
+        outs = [
+            l.strip() for l in ks.splitlines()
+            if any(k in l for k in ("Output:", "enabled", "disabled", "Geometry:", "Scale:"))
+        ]
+        self.sys_label.set_text(
+            f"Kernel: {kver}\n"
+            f"HW RNG: {rng}\n"
+            f"Default Audio Sink: {sink_desc}\n"
+            f"Failed systemd units: {failed_n}\n\n"
+            + "\n".join(outs[:14])
+        )
 
 
 def main() -> int:
