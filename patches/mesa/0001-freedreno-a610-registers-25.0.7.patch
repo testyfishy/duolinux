@@ -1,0 +1,92 @@
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -445,7 +445,6 @@
+ add_gpus([
+         GPUId(605), # TODO: Test it, based only on libwrapfake dumps
+         GPUId(608), # TODO: Test it, based only on libwrapfake dumps
+-        GPUId(610),
+         GPUId(612), # TODO: Test it, based only on libwrapfake dumps
+     ], A6xxGPUInfo(
+         CHIP.A6XX,
+@@ -477,6 +476,81 @@
+         ),
+     ))
+ 
++# Adreno 610: values the stock Android 14 blob writes in its context init on
++# SM6115/SM6125. Note in Mesa 25.0.7 magic.* is emitted after magic_raw[],
++# so matching overrides are also set in magic_regs below.
++a610_raw_magic_regs = [
++        [A6XXRegs.REG_A6XX_PC_MODE_CNTL, 0xf],
++        [A6XXRegs.REG_A6XX_PC_POWER_CNTL, 0],
++        [A6XXRegs.REG_A6XX_VFD_POWER_CNTL, 0],
++        [A6XXRegs.REG_A6XX_TPL1_DBG_ECO_CNTL, 0x00008000],
++        [A6XXRegs.REG_A6XX_GRAS_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_SP_CHICKEN_BITS, 0x00000400],
++        [A6XXRegs.REG_A6XX_SP_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_HLSQ_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_VPC_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_UCHE_UNKNOWN_0E12, 0x10000001],
++        [A6XXRegs.REG_A7XX_UCHE_UNKNOWN_0E11, 0],
++        [A6XXRegs.REG_A7XX_VFD_UNKNOWN_A600, 0],
++        [A6XXRegs.REG_A7XX_RB_UNKNOWN_8E09, 0x00000004],
++
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE2,   0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE2+1, 0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE4,   0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE4+1, 0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE6,   0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE6+1, 0],
++
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00,   0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+1, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+2, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+3, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+4, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+5, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10,   0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+1, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+2, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+3, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+4, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+5, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A20,   0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A30,   0],
++    ]
++
++add_gpus([
++        GPUId(610),
++    ], A6xxGPUInfo(
++        CHIP.A6XX,
++        [a6xx_base, a6xx_gen1_low,
++         A6XXProps(prim_alloc_threshold = 0x3, has_8bpp_ubwc = False)],
++        num_ccu = 1,
++        tile_align_w = 32,
++        tile_align_h = 16,
++        num_vsc_pipes = 16,
++        cs_shared_mem_size = 16 * 1024,
++        wave_granularity = 1,
++        fibers_per_sp = 128 * 16,
++        highest_bank_bit = 14,
++        ubwc_swizzle = 0x7,
++        macrotile_mode = 0,
++        magic_regs = dict(
++            PC_POWER_CNTL = 0,
++            TPL1_DBG_ECO_CNTL = 0x00008000,
++            GRAS_DBG_ECO_CNTL = 0,
++            SP_CHICKEN_BITS = 0x00000400,
++            UCHE_CLIENT_PF = 0x00000004,
++            PC_MODE_CNTL = 0xf,
++            SP_DBG_ECO_CNTL = 0x0,
++            RB_DBG_ECO_CNTL = 0x04100000,
++            RB_DBG_ECO_CNTL_blit = 0x04100000,
++            HLSQ_DBG_ECO_CNTL = 0,
++            RB_UNKNOWN_8E01 = 0x00000001,
++            VPC_DBG_ECO_CNTL = 0x0,
++            UCHE_UNKNOWN_0E12 = 0x10000001,
++        ),
++        raw_magic_regs = a610_raw_magic_regs,
++    ))
++
+ add_gpus([
+         GPUId(615),
+         GPUId(616),

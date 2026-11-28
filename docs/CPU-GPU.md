@@ -84,3 +84,23 @@ authenticate on a Retroid; the blobs used here come from this device's own Andro
 - VA-API/VDPAU, or chasing Venus without an upstream port.
 - A kernel upgrade for CPU or GPU performance: capability there comes from Mesa, and desktop
   performance from the compositor's GL path.
+
+## Goal 5: Mesa 25.0.7 Adreno 610 Register Backport (`/opt/mesa-a610`, 2026-11-27)
+
+Stock Debian 13 `Mesa 25.0.7-2+deb13u1` groups `GPUId(610)` under the generic A605 `a6xx_gen1_low` table (`highest_bank_bit = 13`, `has_8bpp_ubwc = True` from `a6xx_base`, `prim_alloc_threshold = 0x7`, and stock A605 magic registers).
+
+1. **Backport Analysis & Fix ([`patches/mesa/0001-freedreno-a610-registers-25.0.7.patch`](../patches/mesa/0001-freedreno-a610-registers-25.0.7.patch)):**
+   - Inspected `Mesa 25.0.7` (`src/freedreno/common/freedreno_devices.py`, `freedreno_dev_info.h`, `a6xx/fd6_emit.cc`, `vulkan/tu_cmd_buffer.cc`, `registers/adreno/a6xx.xml`): `has_8bpp_ubwc`, `prim_alloc_threshold`, `magic_raw[64]`, and register `0xa600` (`VFD_UNKNOWN_A600`, renamed to `VFD_DBG_ECO_CNTL` in 26.x) already exist in `25.0.7`.
+   - Separated `GPUId(610)` with `highest_bank_bit = 14`, `ubwc_swizzle = 0x7`, `macrotile_mode = 0`, `A6XXProps(prim_alloc_threshold = 0x3, has_8bpp_ubwc = False)`, and the full 33-entry `a610_raw_magic_regs` context-init sequence from the stock Android 14 blob. Because `Mesa 25.0.7` emits `magic.*` after `magic_raw[]`, `magic_regs` for `GPUId(610)` also sets `TPL1_DBG_ECO_CNTL = 0x00008000`, `SP_CHICKEN_BITS = 0x00000400`, and `UCHE_UNKNOWN_0E12 = 0x10000001`.
+2. **Reproducible Cross-Build & Isolated Deployment ([`toolkit/cross/build-mesa-a610.sh`](../toolkit/cross/build-mesa-a610.sh)):**
+   - Cross-compiled `freedreno` (Gallium + Turnip, Wayland/EGL/GBM) against the Debian trixie arm64 sysroot (`-Dc_std=gnu17`, glibc `<= 2.41` verified cleanly) into `/opt/mesa-a610` on Duo without touching system `/usr/lib/aarch64-linux-gnu/` packages or KWin.
+3. **Verification on Duo (`7.2.11-nf`):**
+   - `LD_LIBRARY_PATH=/opt/mesa-a610/lib/aarch64-linux-gnu eglinfo -B` loads `/opt/mesa-a610/lib/aarch64-linux-gnu/{libEGL.so.1,libgallium-25.0.7.so,libgbm.so.1,gbm/dri_gbm.so}` and reports `FD610` (`OpenGL 4.6` / `OpenGL ES 3.2 Mesa 25.0.7`).
+   - `VK_DRIVER_FILES=/opt/mesa-a610/share/vulkan/icd.d/freedreno_icd.cortex-a53.json` loads `/opt/mesa-a610/lib/aarch64-linux-gnu/libvulkan_freedreno.so` (`Turnip Adreno (TM) 610`, `driverInfo = Mesa 25.0.7`).
+   - `vkcube --wsi wayland --c 300`: `rc=0, elapsed=5.267s, 56.96 fps` (vs baseline `5.498s, 54.57 fps`), `es2gears_wayland` runs cleanly, and `dmesg` shows zero GPU faults, hangs, or SMMU errors.
+   - To run any app against the isolated build:
+     ```sh
+     LD_LIBRARY_PATH=/opt/mesa-a610/lib/aarch64-linux-gnu \
+       VK_DRIVER_FILES=/opt/mesa-a610/share/vulkan/icd.d/freedreno_icd.cortex-a53.json \
+       <command>
+     ```
