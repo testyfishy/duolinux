@@ -130,4 +130,20 @@ Because mastered music already sits near `0 dBFS` digitally, fixing speaker loud
    - Exported `kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch` (keeps `ASM_NULL_POPP_TOPOLOGY` as code default, adds writable `/sys/module/q6asm/parameters/{popp_topo,vol_gain,ch_gain}`) and `out/device-config/etc-modprobe.d/q6asm-duo.conf` (`options q6asm popp_topo=0x10be4 vol_gain=0xffff ch_gain=0x3000`).
    - Verified across reboot on `7.2.11-nf`: `dmesg` confirms `popp=0x10be4 vol_gain=0xffff rc=0` and `ch_gain=0x3000 rc=0` (`0-0034`/`0-0035` locked `01: 0311`, `04: 5644`, `05: 800b`, `SPK_L/R = 1023`), and user confirmed clean, loud, unclipped Jellyfin playback close to Android. Marked Phase 1 complete; revisit with acoustic microphone measurement once Goal 3 (DMIC) is working.
 
+## Goal 1 Phase 2 Complete (2026-11-27)
+
+1. **6-Frequency Stepped Sweep (`250, 500, 1000, 3000, 6000 Hz @ -6 dBFS` + `-3 dBFS` chord via DMIC):**
+   - Swept `q6asm` `ch_gain` upward while monitoring AW88166 regmap and DMIC capture (`TX_DEC0 = 104`). Q6DSP digital saturation (`0x00010713`) hit a hard stop at `ch_gain = 0x4e00` (`+0.06 dB` over `0x4500`).
+   - Verified linear ceiling `0x3d00` and loudest clean ceiling `0x4500` (`+17664` linear -> `0` digital clips, AW88166 `01:0311`, `02:0000`, `23:027a/0274`).
+2. **AW88166 Hardware Headroom Audit & `aw883xx_acf.bin` `0x8001` Patch:**
+   - Analyzed AW88166 driver & register limits: `DACCFG/BSTCTRL2/CDACTRL2/DSPVCALB` are already at rated maxima (`PVDD ~6.34 V`, `SET_GAIN 6.75 V/V`); `SYSCTRL2` `0x8000` (`EN_MPD=1`) outperforms `0x0000` (`EN_MPD=0` lost `3.3 dB` at `6 kHz`). Stock Android `Music` (`profile#0`) applied `-1.375 dB` (`0x800b`, `init_volume=11`).
+   - Built-in `aw88166` driver (`CONFIG_SND_SOC_AW88166=y`) triggers a `512` (`0x8200`, `-64 dB`) attenuation fallback when `init_volume=0` (`0x8000`), whereas `init_volume=1` (`0x8001`, `-0.125 dB`, `+1.25 dB` gain over stock) bypasses the fallback cleanly.
+   - Added [`toolkit/apps/patch-aw88166-acf-vol0.py`](../toolkit/apps/patch-aw88166-acf-vol0.py) (default `--val 0x8001`, updates `crc8_lsb`) to patch `/lib/firmware/qcom/sm6125/aw883xx_acf.bin` locally (firmware binaries stay gitignored via `*.bin`).
+   - Measured improvement (`0x8001 + ch_gain=0x4500` vs stock `0x800b`): broadband chord `+3.87 dB` (`-28.18 -> -24.31 dBFS`), peak `-7064/+6958` (up from `-3981/+4074`), `0` DMIC clips, clean THD across all bands (`250 Hz` `2.59%`, `500 Hz` `1.00%`, `1 kHz` `2.15%`, `3 kHz` `1.80%`, `6 kHz` `0.20%`).
+3. **PipeWire Protective HPF + EQ (`90-duo-loudness.conf`):**
+   - Configured [`out/device-config/home-duo-pipewire/90-duo-loudness.conf`](../out/device-config/home-duo-pipewire/90-duo-loudness.conf) as default `effect_input.speaker_loudness` sink: `180 Hz` `bq_highpass` (`Q=0.707`) to protect micro-speakers from sub-bass excursion, `500 Hz` (`+2.0 dB`, `Q=0.9`) + `2000 Hz` (`+2.5 dB`, `Q=1.0`) peaking filters, `compressor_stereo` (`cr=3.0, mk=2.51`), and `limiter_stereo` (`g_in=1.5, th=0.944`). Verified `0` clips via DMIC loopback.
+4. **Post-Reboot Verification (`7.2.11-nf`):**
+   - [`out/device-config/etc-modprobe.d/q6asm-duo.conf`](../out/device-config/etc-modprobe.d/q6asm-duo.conf) updated to `options q6asm popp_topo=0x10be4 vol_gain=0xffff ch_gain=0x4500`.
+   - Verified across clean reboot: `systemctl --failed` `0`, `q6asm` sysfs (`popp_topo=68580`, `vol_gain=65535`, `ch_gain=17664`), `dmesg` `ch_gain=0x4500 rc=0`, `effect_input.speaker_loudness` active default sink, steady-state `0-0034` & `0-0035` regmaps locked (`01: 0311`, `02: 0000`, `04: 5644`, `05: 8001`, `23: 027c/0276`), `TX_DEC0` `108` (`+24.00 dB`), DMIC loopback `clips=0`.
+
 
