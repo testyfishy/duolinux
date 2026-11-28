@@ -1,13 +1,23 @@
 #!/bin/bash
-base="/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service"
+root="/sys/fs/cgroup"
+u="${root}/user.slice"
+u1="${u}/user-1000.slice"
+srv="${u1}/user@1000.service"
+
 for _ in $(seq 1 25); do
-  [ -d "$base/session.slice" ] && [ -d "$base/app.slice" ] && break
+  [ -d "$srv/session.slice" ] && [ -d "$srv/app.slice" ] && break
   sleep 0.2
 done
-[ -d "$base" ] || exit 0
-echo "+cpu" > "$base/cgroup.subtree_control" 2>/dev/null || true
-for s in session.slice app.slice; do
-  if [ -w "$base/$s/cpu.uclamp.min" ]; then
-    echo 60 > "$base/$s/cpu.uclamp.min" 2>/dev/null || true
-  fi
+
+for p in "$root" "$u" "$u1" "$srv"; do
+  [ -w "$p/cgroup.subtree_control" ] && echo "+cpu" > "$p/cgroup.subtree_control" 2>/dev/null || true
 done
+
+for d in "$u" "$u1" "$srv" "$srv/session.slice" "$srv/app.slice"; do
+  [ -w "$d/cpu.uclamp.min" ] && echo 60 > "$d/cpu.uclamp.min" 2>/dev/null || true
+done
+
+for svc in "$srv/session.slice"/*.service "$srv/app.slice"/*.service; do
+  [ -w "$svc/cpu.uclamp.min" ] && echo 60 > "$svc/cpu.uclamp.min" 2>/dev/null || true
+done
+exit 0

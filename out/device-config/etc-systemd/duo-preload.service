@@ -1,0 +1,13 @@
+[Unit]
+Description=Low-priority page-cache pre-warm for Firefox and Qt6
+After=graphical.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStartPre=/bin/sleep 15
+ExecStart=/usr/local/sbin/duo-preload
+
+[Install]
+WantedBy=multi-user.target

@@ -12,12 +12,13 @@
    - Whenever Venus closed or idled (`bw = 0`), `qcom_icc_set()` in `drivers/interconnect/qcom/icc-rpm.c` clamped `active_rate` down to `ICC_BUS_CLK_MIN_RATE` (`19200 kHz`), pinning LPDDR4X (`bimc_clk`), `snoc`, and `cnoc` to their minimum `19.2 MHz` OPP (`420 MB/s` C `memcpy` and `2479 ms` Firefox WebRender `WaitFlushedEvent` stalls).
 2. **Kernel `synchronize_rcu_normal` stalls from obsolete `duo-padhotkeys.service`:**
    - `/usr/local/bin/padhotkeys` (a Sway-era script superseded by `duo-backkey.service`) spun every `1.0 s` scanning `/dev/input/event*` for `"DualSense"`, triggering kernel evdev RCU teardown stalls (`D` state on `synchronize_rcu_normal`) and `2.4%` idle CPU usage.
-3. **EAS placing Plasma & interactive apps on Cortex-A53 (`cap = 573` vs `A73 cap = 1024`):**
-   - With `cpu.uclamp.min = 0.00` on `session.slice` and `app.slice`, newly launched apps landed on A53 cores (`konsole` launched ~`+40–74%` slower than when scheduled on A73).
-4. **Slow GPU `devfreq` polling (`50 ms`), `mq-deadline` on eMMC, and DrKonqi socket spin-loops:**
+3. **EAS + cgroupv2 parent `uclamp` clamping forcing Plasma & Firefox onto Cortex-A53 (`cap = 573` vs `A73 cap = 1024`):**
+   - Linux `cpu_util_update_eff()` (`kernel/sched/core.c:9686`) caps child `cpu.uclamp.min` by the parent cgroup. Because `user.slice`, `user-1000.slice`, and `user@1000.service` still had `cpu.uclamp.min = 0.00`, setting `60.00` only on `session.slice`/`app.slice` was silently clamped to `0.00`.
+   - With `kernel.sched_energy_aware = 1`, EAS packed `plasmashell`, `Xwayland`, and Firefox threads onto slow A53 cores: unpinned clean Firefox ESR took **`4,925 ms`** vs **`3,048 ms`** when pinned to `A73` (`-1.88 s` / **`-38%`**).
+4. **Desktop startup bloat, AT-SPI bridges, `ksplash` timeout, & Firefox eMMC disk cache:**
    - `5900000.gpu/polling_interval = 50` ms waited ~3 frames at `60 Hz` before scaling above `320 MHz`.
-   - `drkonqi-coredump-launcher.socket` triggered rate-limited retry warnings on every session spawn and timed out `drkonqi-coredump-pickup.service`.
-   - `DiscoverNotifier` (`68 MB` RSS + `packagekit.service` activation) and `ksplash` (`3.9 s` CPU / `151.5 MB` peak during login) added desktop startup drag.
+   - `drkonqi-coredump-launcher.socket` triggered rate-limited retry warnings on every session spawn, and `org.kde.KSplash` (`plasma-ksplash.service`) hit a `WaitForName` timeout at login.
+   - `DiscoverNotifier` (`68 MB` RSS + `packagekit.service`), `kde-baloo.service` (`325 ms`), AT-SPI bridges (`NO_AT_BRIDGE`), cold `libxul.so` (`164 MiB`) + `omni.ja` (`42 MiB`) eMMC page faults, and Firefox HTTP disk cache added multi-second startup drag.
 
 ---
 
@@ -27,10 +28,14 @@
   - `sm6125_bimc`: `1804800 kHz`
   - `sm6125_snoc`: `200000 kHz`
   - `sm6125_cnoc`: `75000 kHz`
-- **Services & crash handlers:** Disabled `duo-padhotkeys.service`; masked `/etc/systemd/user/drkonqi-coredump-launcher.socket` and `drkonqi-coredump-pickup.service`.
+- **Scheduler & full cgroupv2 `uclamp` propagation ([`99-duo-sched.conf`](../../out/device-config/etc-sysctl.d/99-duo-sched.conf), [`duo-apply-uclamp`](../../out/device-config/usr-local-sbin/duo-apply-uclamp)):**
+  - Set `kernel.sched_energy_aware = 0` and `vm.vfs_cache_pressure = 50` in `/etc/sysctl.d/99-duo-sched.conf`.
+  - Updated `/usr/local/sbin/duo-apply-uclamp` to apply `cpu.uclamp.min = 60.00` across the entire hierarchy (`user.slice` → `user-1000.slice` → `user@1000.service` → `session.slice` / `app.slice` + active services) with `CPUWeight=200`.
+- **Services, crash handlers & page-cache pre-warm ([`duo-preload.service`](../../out/device-config/etc-systemd/duo-preload.service), [`duo-preload`](../../out/device-config/usr-local-sbin/duo-preload)):**
+  - Disabled `duo-padhotkeys.service`; masked `drkonqi-coredump-launcher.socket`, `drkonqi-coredump-pickup.service`, `plasma-ksplash.service`, and `kde-baloo.service`.
+  - Added low-priority post-boot sequential pre-warm (`Nice=19`, `IOSchedulingClass=idle`) for `libxul.so`, `omni.ja`, and `libQt6*.so`.
 - **GPU & eMMC (`out/device-config/etc-udev/60-duo-perf.rules`):** Set `5900000.gpu` `polling_interval = 10` ms and `mmcblk1` `scheduler = none` with `read_ahead_kb = 256`.
-- **EAS `uclamp` (`user@1000.service.d`, `session.slice.d`, `app.slice.d`, `duo-apply-uclamp`):** Applied `CPUWeight=200` and `cpu.uclamp.min = 60.00` (`614 > 573`, steering active desktop & app threads onto `2.02 GHz` Cortex-A73 cores cleanly).
-- **Plasma & Firefox (`ksplashrc`, `kwinrc`, `99-duo-perf.js`):** Disabled `ksplash` and `DiscoverNotifier` autostart, enabled `LatencyPolicy=Low` in `kwinrc`, and enabled `gfx.webrender.all` + `widget.dmabuf.force-enabled` + `browser.sessionstore.interval = 60000` in `/etc/firefox-esr/99-duo-perf.js`.
+- **Plasma & Firefox ([`environment.d-10-duo.conf`](../../out/device-config/etc-xdg/environment.d-10-duo.conf), [`kwinrc`](../../out/device-config/etc-xdg/kwinrc), [`99-duo-perf.js`](../../out/device-config/etc-firefox-esr/99-duo-perf.js)):** Disabled `ksplash`, `DiscoverNotifier`, and AT-SPI bridges (`NO_AT_BRIDGE=1`, `QT_ACCESSIBILITY=0`); enabled `LatencyPolicy=Low` in `kwinrc`; configured Firefox WebRender, DMA-BUF, `accessibility.force_disabled = 1`, zero initial paint delay, and `256 MiB` memory cache (`browser.cache.disk.enable = false`).
 
 ---
 
@@ -40,17 +45,18 @@
 
 | Metric | Baseline (`19.2 MHz` BIMC floor) | After `0087` (`1804.8 MHz` active floor) | Post-Venus Decode Idle Check | Speedup |
 |---|---:|---:|---:|---:|
-| **`memcpy` `64 MiB`** (`5` runs) | `124.1–153.6 ms` (**`417–516 MB/s`**) | `14.2–14.7 ms` (**`4,359–4,493 MB/s`**) | `14.3–15.2 ms` (**`4,207–4,485 MB/s`**) | **`10.6×`** |
+| **`memcpy` `64 MiB`** (`5` runs) | `124.1–153.6 ms` (**`417–516 MB/s`**) | `14.1–14.7 ms` (**`4,359–4,547 MB/s`**) | `14.3–15.2 ms` (**`4,207–4,485 MB/s`**) | **`10.6×`** |
 | **Stride-64 `read` `64 MiB`** | `60.8–66.7 ms` (**`960–1,053 MB/s`**) | `6.1–6.4 ms` (**`10,061–10,416 MB/s`**) | `5.9–6.2 ms` (**`10,266–10,760 MB/s`**) | **`10.1×`** |
 
-### Application Startup Latency (Wayland Session, `duo` User)
+### Application Startup Latency (Wayland Session, `duo` User, Unpinned)
 
-| Workload | Baseline (`7.2.11-nf #4`) | After `0087` + Tuning (`#5`) | Improvement |
+| Workload | Baseline (`7.2.11-nf #4`, `EAS=1`) | After `0087` + Scheduler & Preload (`#5`) | Improvement |
 |---|---:|---:|---:|
-| **`konsole --nofork -e /bin/true`** (`3` runs) | `2,016–2,487 ms` | `1,228–1,624 ms` (`1,228 ms` warm) | **`-35%` to `-51%`** |
-| **`footclient /bin/true`** | `280 ms` | `122–163 ms` | **`1.7×–2.3×` faster** |
-| **`kdialog --version`** | `537 ms` | `252–287 ms` | **`1.9×–2.1×` faster** |
-| **`python3` (`gi.repository.Gtk 3.0`)** | `1,587 ms` | `745–1,047 ms` | **`1.5×–2.1×` faster** |
+| **Firefox ESR** (`--headless --screenshot about:blank`, warm profile) | `4,925 ms` | **`2,951–3,071 ms`** | **`-38%` to `-40%` (`~2.0 s` faster)** |
+| **`konsole --nofork -e /bin/true`** (`3` runs) | `2,016–2,487 ms` | **`1,168–1,476 ms`** (`1,168 ms` settled) | **`-42%` to `-53%`** |
+| **`footclient /bin/true`** | `280 ms` | **`130–177 ms`** | **`1.6×–2.2×` faster** |
+| **`kdialog --version`** | `537 ms` | **`293–313 ms`** | **`1.7×–1.8×` faster** |
+| **`python3` (`gi.repository.Gtk 3.0`)** | `1,587 ms` | **`742–1,043 ms`** | **`1.5×–2.1×` faster** |
 
 ---
 
