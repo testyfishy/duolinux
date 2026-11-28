@@ -8,10 +8,9 @@ Repeated kscreen config attempts are what killed the display (a rejected modeset
 leaves KWin without scanout), so that path is gone for good.
 
 What it does:
-  * syncs the bottom panel (serial0-0) to the top panel once on startup so
-    Plasma's Built-in Screen brightness slider controls both panels in lockstep
-  * keeps both the built-in screen (backlight) and bottom panel (serial0-0)
-    above a 12% floor so neither panel goes pitch black
+  * keeps both the top screen (backlight) and bottom panel (serial0-0) above
+    a 12% floor so neither panel goes pitch black while leaving them independent
+  * leaves serial0-0 alone whenever /run/duo-bottom-off is present
 """
 import pathlib
 import time
@@ -50,28 +49,7 @@ def clamp_floor(device: str) -> None:
             pass
 
 
-def sync_bottom_to_top() -> None:
-    top_dir = BACKLIGHT_ROOT / TOP
-    bot_dir = BACKLIGHT_ROOT / BOTTOM
-    top_cur = read_int(top_dir / "brightness")
-    top_max = read_int(top_dir / "max_brightness")
-    bot_max = read_int(bot_dir / "max_brightness")
-    if top_cur is None or top_max is None or bot_max is None or top_max <= 0:
-        return
-    target = round(top_cur * bot_max / top_max)
-    target = max(floor_for(bot_max), min(bot_max, target))
-    if read_int(bot_dir / "brightness") != target:
-        try:
-            (bot_dir / "brightness").write_text(str(target))
-            print(f"brightness-guard: initial sync {BOTTOM} -> {target}", flush=True)
-        except OSError:
-            pass
-
-
 def main() -> None:
-    clamp_floor(TOP)
-    if not BOTTOM_OFF_FLAG.exists():
-        sync_bottom_to_top()
     while True:
         clamp_floor(TOP)
         if not BOTTOM_OFF_FLAG.exists():

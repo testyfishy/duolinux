@@ -192,3 +192,5 @@
                DuoLinux Builder <builder@duolinux.local>
 0091  duolinux  arm64: dts: qcom: sm6125-duo-lite: set VA DMIC rate and enable TRNG
                DuoLinux Builder <builder@duolinux.local>
+0092  duolinux  backlight: pwm_bl: allow platform type to isolate Duo Lite top backlight
+               DuoLinux Builder <builder@duolinux.local>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root helper to power the bottom panel backlight off or back on."""
+"""Root helper to control the bottom panel backlight independently."""
 from __future__ import annotations
 
 import pathlib
@@ -9,12 +9,13 @@ BACKLIGHT_ROOT = pathlib.Path("/sys/class/backlight")
 TOP = "backlight"
 BOTTOM = "serial0-0"
 BOTTOM_OFF_FLAG = pathlib.Path("/run/duo-bottom-off")
+BOTTOM_LEVEL_FILE = pathlib.Path("/run/duo-bottom-level")
 FLOOR_PERCENT = 12
 
 
 def read_int(path: pathlib.Path) -> int | None:
     try:
-        return int(path.read_text())
+        return int(path.read_text().strip())
     except (OSError, ValueError):
         return None
 
@@ -26,6 +27,17 @@ def write_quiet(path: pathlib.Path, value: str) -> None:
         pass
 
 
+def floor_for(maximum: int) -> int:
+    return max(1, maximum * FLOOR_PERCENT // 100)
+
+
+def clamped_bottom(level: int) -> int | None:
+    bot_max = read_int(BACKLIGHT_ROOT / BOTTOM / "max_brightness")
+    if bot_max is None or bot_max <= 0:
+        return None
+    return max(floor_for(bot_max), min(bot_max, level))
+
+
 def turn_off() -> int:
     BOTTOM_OFF_FLAG.touch(exist_ok=True)
     bot_dir = BACKLIGHT_ROOT / BOTTOM
@@ -34,33 +46,54 @@ def turn_off() -> int:
     return 0
 
 
+def set_level(raw_level: int) -> int:
+    target = clamped_bottom(raw_level)
+    if target is None:
+        return 1
+    write_quiet(BOTTOM_LEVEL_FILE, str(target))
+    if BOTTOM_OFF_FLAG.exists():
+        return 0
+    write_quiet(BACKLIGHT_ROOT / BOTTOM / "brightness", str(target))
+    return 0
+
+
 def turn_on() -> int:
     try:
         BOTTOM_OFF_FLAG.unlink(missing_ok=True)
     except OSError:
         pass
-    top_dir = BACKLIGHT_ROOT / TOP
     bot_dir = BACKLIGHT_ROOT / BOTTOM
     write_quiet(bot_dir / "bl_power", "0")
 
-    top_cur = read_int(top_dir / "brightness")
-    top_max = read_int(top_dir / "max_brightness")
-    bot_max = read_int(bot_dir / "max_brightness")
-    if bot_max is not None and bot_max > 0:
-        floor = max(1, bot_max * FLOOR_PERCENT // 100)
-        if top_cur is not None and top_max is not None and top_max > 0:
-            target = max(floor, min(bot_max, round(top_cur * bot_max / top_max)))
+    saved = read_int(BOTTOM_LEVEL_FILE)
+    if saved is not None:
+        target = clamped_bottom(saved)
+    else:
+        top_dir = BACKLIGHT_ROOT / TOP
+        top_cur = read_int(top_dir / "brightness")
+        top_max = read_int(top_dir / "max_brightness")
+        bot_max = read_int(bot_dir / "max_brightness")
+        if top_cur is not None and top_max and bot_max:
+            target = clamped_bottom(round(top_cur * bot_max / top_max))
         else:
-            target = floor
+            target = clamped_bottom(0)
+    if target is not None:
         write_quiet(bot_dir / "brightness", str(target))
     return 0
 
 
 def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in ("on", "off"):
-        print("Usage: duo-bottom-backlight <on|off>", file=sys.stderr)
-        return 2
-    return turn_off() if sys.argv[1] == "off" else turn_on()
+    if len(sys.argv) == 2 and sys.argv[1] in ("on", "off"):
+        return turn_off() if sys.argv[1] == "off" else turn_on()
+    if len(sys.argv) == 3 and sys.argv[1] == "set":
+        try:
+            level = int(sys.argv[2])
+        except ValueError:
+            print("Usage: duo-bottom-backlight set <0..255>", file=sys.stderr)
+            return 2
+        return set_level(level)
+    print("Usage: duo-bottom-backlight <on|off|set N>", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
