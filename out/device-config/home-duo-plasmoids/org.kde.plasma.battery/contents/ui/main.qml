@@ -264,9 +264,9 @@ PlasmoidItem {
         Layout.maximumWidth: Kirigami.Units.gridUnit * 80
         Layout.preferredWidth: Kirigami.Units.gridUnit * 20
 
-        Layout.minimumHeight: Math.max(Kirigami.Units.gridUnit * 22, Math.min(implicitHeight, Kirigami.Units.gridUnit * 26))
+        Layout.minimumHeight: Math.max(Kirigami.Units.gridUnit * 19, Math.min(implicitHeight, Kirigami.Units.gridUnit * 26))
         Layout.maximumHeight: Kirigami.Units.gridUnit * 40
-        Layout.preferredHeight: Math.max(Kirigami.Units.gridUnit * 22, implicitHeight)
+        Layout.preferredHeight: Math.max(Kirigami.Units.gridUnit * 19, implicitHeight)
 
         model: batteryControl
 

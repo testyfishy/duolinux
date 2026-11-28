@@ -59,7 +59,7 @@ PlasmaExtras.Representation {
         id: scrollView
 
         focus: false
-        implicitHeight: Math.min(batteryRepeater.contentHeight + Kirigami.Units.smallSpacing * 2, Kirigami.Units.gridUnit * 26)
+        implicitHeight: Math.min(batteryRepeater.contentHeight, Kirigami.Units.gridUnit * 26)
         PlasmaComponents3.ScrollBar.vertical.policy: batteryRepeater.contentHeight > scrollView.availableHeight + 2
             ? PlasmaComponents3.ScrollBar.AsNeeded
             : PlasmaComponents3.ScrollBar.AlwaysOff
