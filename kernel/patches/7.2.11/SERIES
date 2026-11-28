@@ -194,3 +194,5 @@
                DuoLinux Builder <builder@duolinux.local>
 0092  duolinux  backlight: pwm_bl: allow platform type to isolate Duo Lite top backlight
                DuoLinux Builder <builder@duolinux.local>
+0093  duolinux  interconnect: qcom: sm6125: enable BWMONv4, SDHC ICC, and dynamic BIMC floor
+               DuoLinux Builder <builder@duolinux.local>

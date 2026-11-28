@@ -1,0 +1,349 @@
+From 43ff2bcd3f52107856d1146681e7de9a981742b1 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Sat, 28 Nov 2026 15:54:21 -0700
+Subject: [PATCH] interconnect: qcom: sm6125: enable BWMONv4, SDHC ICC, and
+ dynamic BIMC floor
+
+---
+ arch/arm64/boot/dts/qcom/sm6125.dtsi          | 88 ++++++++++++++++++
+ drivers/interconnect/qcom/sm6125.c            | 92 ++++++++++++++++++-
+ .../dt-bindings/interconnect/qcom,sm6125.h    |  6 ++
+ 3 files changed, 182 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index 61d3cb86e..e79befcb9 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -703,6 +703,50 @@ rng: rng@1b53000 {
+ 			clock-names = "core";
+ 		};
+ 
++		bwmon_ddr: pmu@1b8e200 {
++			compatible = "qcom,sm6125-cpu-bwmon", "qcom,sdm845-bwmon";
++			reg = <0x0 0x01b8e200 0x0 0x300>;
++			interrupts = <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>;
++			interconnects = <&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>;
++			operating-points-v2 = <&cpu_bwmon_opp_table>;
++
++			cpu_bwmon_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-0 {
++					opp-peak-kBps = <800000>;
++				};
++				opp-1 {
++					opp-peak-kBps = <1200000>;
++				};
++				opp-2 {
++					opp-peak-kBps = <1804000>;
++				};
++				opp-3 {
++					opp-peak-kBps = <2188000>;
++				};
++				opp-4 {
++					opp-peak-kBps = <2724000>;
++				};
++				opp-5 {
++					opp-peak-kBps = <3072000>;
++				};
++				opp-6 {
++					opp-peak-kBps = <4068000>;
++				};
++				opp-7 {
++					opp-peak-kBps = <5412000>;
++				};
++				opp-8 {
++					opp-peak-kBps = <6220000>;
++				};
++				opp-9 {
++					opp-peak-kBps = <7216000>;
++				};
++			};
++		};
++
+ 		spmi_bus: spmi@1c40000 {
+ 			compatible = "qcom,spmi-pmic-arb";
+ 			reg = <0x0 0x01c40000 0x0 0x1100>,
+@@ -743,6 +787,12 @@ sdhc_1: mmc@4744000 {
+ 			iommus = <&apps_smmu 0x160 0x0>;
+ 
+ 			power-domains = <&rpmpd RPMPD_VDDCX>;
++			operating-points-v2 = <&sdhc1_opp_table>;
++			interconnects = <&system_noc SM6125_ICC_MASTER_SDCC_1
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>,
++					<&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &config_noc SM6125_ICC_SLAVE_SDCC_1>;
++			interconnect-names = "sdhc-ddr", "cpu-sdhc";
+ 
+ 			qcom,dll-config = <0x000f642c>;
+ 			qcom,ddr-config = <0x80040873>;
+@@ -752,6 +802,22 @@ sdhc_1: mmc@4744000 {
+ 			supports-cqe;
+ 
+ 			status = "disabled";
++
++			sdhc1_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-100000000 {
++					opp-hz = /bits/ 64 <100000000>;
++					opp-peak-kBps = <200000 100000>;
++					opp-avg-kBps = <104000 0>;
++				};
++
++				opp-384000000 {
++					opp-hz = /bits/ 64 <384000000>;
++					opp-peak-kBps = <400000 300000>;
++					opp-avg-kBps = <400000 0>;
++				};
++			};
+ 		};
+ 
+ 		sdhc_2: mmc@4784000 {
+@@ -774,12 +840,34 @@ sdhc_2: mmc@4784000 {
+ 			pinctrl-names = "default", "sleep";
+ 
+ 			power-domains = <&rpmpd RPMPD_VDDCX>;
++			operating-points-v2 = <&sdhc2_opp_table>;
++			interconnects = <&system_noc SM6125_ICC_MASTER_SDCC_2
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>,
++					<&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &config_noc SM6125_ICC_SLAVE_SDCC_2>;
++			interconnect-names = "sdhc-ddr", "cpu-sdhc";
+ 
+ 			qcom,dll-config = <0x0007642c>;
+ 			qcom,ddr-config = <0x80040873>;
+ 
+ 			bus-width = <4>;
+ 			status = "disabled";
++
++			sdhc2_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-100000000 {
++					opp-hz = /bits/ 64 <100000000>;
++					opp-peak-kBps = <400000 150000>;
++					opp-avg-kBps = <50000 0>;
++				};
++
++				opp-202000000 {
++					opp-hz = /bits/ 64 <202000000>;
++					opp-peak-kBps = <800000 300000>;
++					opp-avg-kBps = <104000 0>;
++				};
++			};
+ 		};
+ 
+ 		ufs_mem_hc: ufshc@4804000 {
+diff --git a/drivers/interconnect/qcom/sm6125.c b/drivers/interconnect/qcom/sm6125.c
+index 319978875..b655dad6d 100644
+--- a/drivers/interconnect/qcom/sm6125.c
++++ b/drivers/interconnect/qcom/sm6125.c
+@@ -20,16 +20,22 @@ enum {
+ 	SM6125_G_MASTER_GRAPHICS_3D,
+ 	SM6125_G_SLAVE_EBI_CH0,
+ 	SM6125_G_SLAVE_BIMC_SNOC,
++	SM6125_G_MASTER_SNOC_BIMC,
+ 
+ 	SM6125_G_MASTER_BIMC_SNOC,
+ 	SM6125_G_SLAVE_SNOC_CNOC,
+ 	SM6125_G_SLAVE_SNOC_BIMC_RT,
+ 	SM6125_G_SLAVE_SNOC_BIMC_NRT,
++	SM6125_G_MASTER_SDCC_1,
++	SM6125_G_MASTER_SDCC_2,
++	SM6125_G_SLAVE_SNOC_BIMC,
+ 
+ 	SM6125_G_MASTER_SNOC_CNOC,
+ 	SM6125_G_SLAVE_DISPLAY_CFG,
+ 	SM6125_G_SLAVE_GPU_CFG,
+ 	SM6125_G_SLAVE_VENUS_CFG,
++	SM6125_G_SLAVE_SDCC_1,
++	SM6125_G_SLAVE_SDCC_2,
+ 
+ 	SM6125_G_MASTER_MDP_PORT0,
+ 	SM6125_G_SLAVE_MMRT_BIMC,
+@@ -63,6 +69,8 @@ static const u16 link_cnoc_slaves[] = {
+ 	SM6125_G_SLAVE_DISPLAY_CFG,
+ 	SM6125_G_SLAVE_GPU_CFG,
+ 	SM6125_G_SLAVE_VENUS_CFG,
++	SM6125_G_SLAVE_SDCC_1,
++	SM6125_G_SLAVE_SDCC_2,
+ };
+ 
+ static const u16 link_mmrt_slv[] = {
+@@ -89,10 +97,18 @@ static const u16 link_snoc_to_bimc_nrt[] = {
+ 	SM6125_G_MASTER_SNOC_BIMC_NRT,
+ };
+ 
++static const u16 link_sdcc_to_snoc[] = {
++	SM6125_G_SLAVE_SNOC_BIMC,
++};
++
++static const u16 link_snoc_to_bimc[] = {
++	SM6125_G_MASTER_SNOC_BIMC,
++};
++
+ static struct qcom_icc_node apps_proc = {
+ 	.name = "apps_proc",
+ 	.id = SM6125_G_MASTER_AMPSS_M0,
+-	.channels = 2,
++	.channels = 1,
+ 	.buswidth = 8,
+ 	.mas_rpm_id = -1,
+ 	.slv_rpm_id = -1,
+@@ -125,7 +141,7 @@ static struct qcom_icc_node mas_snoc_bimc_nrt = {
+ static struct qcom_icc_node qnm_gpu_nrt = {
+ 	.name = "qnm_gpu_nrt",
+ 	.id = SM6125_G_MASTER_GRAPHICS_3D,
+-	.channels = 2,
++	.channels = 1,
+ 	.buswidth = 8,
+ 	.mas_rpm_id = -1,
+ 	.slv_rpm_id = -1,
+@@ -137,7 +153,7 @@ static struct qcom_icc_node ebi = {
+ 	.name = "ebi",
+ 	.id = SM6125_G_SLAVE_EBI_CH0,
+ 	.channels = 2,
+-	.buswidth = 8,
++	.buswidth = 4,
+ 	.mas_rpm_id = -1,
+ 	.slv_rpm_id = -1,
+ };
+@@ -226,6 +242,68 @@ static struct qcom_icc_node slv_gpu_cfg = {
+ 	.slv_rpm_id = -1,
+ };
+ 
++static struct qcom_icc_node mas_snoc_bimc = {
++	.name = "mas_snoc_bimc",
++	.id = SM6125_G_MASTER_SNOC_BIMC,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_slv_ebi),
++	.links = link_slv_ebi,
++};
++
++static struct qcom_icc_node slv_snoc_bimc = {
++	.name = "slv_snoc_bimc",
++	.id = SM6125_G_SLAVE_SNOC_BIMC,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_snoc_to_bimc),
++	.links = link_snoc_to_bimc,
++};
++
++static struct qcom_icc_node xm_sdc1 = {
++	.name = "xm_sdc1",
++	.id = SM6125_G_MASTER_SDCC_1,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_sdcc_to_snoc),
++	.links = link_sdcc_to_snoc,
++};
++
++static struct qcom_icc_node xm_sdc2 = {
++	.name = "xm_sdc2",
++	.id = SM6125_G_MASTER_SDCC_2,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_sdcc_to_snoc),
++	.links = link_sdcc_to_snoc,
++};
++
++static struct qcom_icc_node qhs_sdc1 = {
++	.name = "qhs_sdc1",
++	.id = SM6125_G_SLAVE_SDCC_1,
++	.channels = 1,
++	.buswidth = 4,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
++static struct qcom_icc_node qhs_sdc2 = {
++	.name = "qhs_sdc2",
++	.id = SM6125_G_SLAVE_SDCC_2,
++	.channels = 1,
++	.buswidth = 4,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
+ static struct qcom_icc_node slv_venus_cfg = {
+ 	.name = "slv_venus_cfg",
+ 	.id = SM6125_G_SLAVE_VENUS_CFG,
+@@ -286,6 +364,7 @@ static struct qcom_icc_node * const sm6125_bimc_nodes[] = {
+ 	[SM6125_ICC_MASTER_GRAPHICS_3D] = &qnm_gpu_nrt,
+ 	[SM6125_ICC_SLAVE_EBI_CH0] = &ebi,
+ 	[SM6125_ICC_SLAVE_BIMC_SNOC] = &slv_bimc_snoc,
++	[SM6125_ICC_MASTER_SNOC_BIMC] = &mas_snoc_bimc,
+ };
+ 
+ static const struct qcom_icc_desc sm6125_bimc = {
+@@ -294,7 +373,7 @@ static const struct qcom_icc_desc sm6125_bimc = {
+ 	.num_nodes = ARRAY_SIZE(sm6125_bimc_nodes),
+ 	.bus_clk_desc = &bimc_clk,
+ 	.keep_alive = true,
+-	.min_active_rate = 1804800,
++	.min_active_rate = 547200,
+ 	.ignore_enxio = true,
+ };
+ 
+@@ -303,6 +382,8 @@ static struct qcom_icc_node * const sm6125_cnoc_nodes[] = {
+ 	[SM6125_ICC_SLAVE_DISPLAY_CFG] = &slv_display_cfg,
+ 	[SM6125_ICC_SLAVE_GPU_CFG] = &slv_gpu_cfg,
+ 	[SM6125_ICC_SLAVE_VENUS_CFG] = &slv_venus_cfg,
++	[SM6125_ICC_SLAVE_SDCC_1] = &qhs_sdc1,
++	[SM6125_ICC_SLAVE_SDCC_2] = &qhs_sdc2,
+ };
+ 
+ static const struct qcom_icc_desc sm6125_cnoc = {
+@@ -320,6 +401,9 @@ static struct qcom_icc_node * const sm6125_snoc_nodes[] = {
+ 	[SM6125_ICC_SLAVE_SNOC_CNOC] = &slv_snoc_cnoc,
+ 	[SM6125_ICC_SLAVE_SNOC_BIMC_RT] = &slv_snoc_bimc_rt,
+ 	[SM6125_ICC_SLAVE_SNOC_BIMC_NRT] = &slv_snoc_bimc_nrt,
++	[SM6125_ICC_MASTER_SDCC_1] = &xm_sdc1,
++	[SM6125_ICC_MASTER_SDCC_2] = &xm_sdc2,
++	[SM6125_ICC_SLAVE_SNOC_BIMC] = &slv_snoc_bimc,
+ };
+ 
+ static const struct qcom_icc_desc sm6125_snoc = {
+diff --git a/include/dt-bindings/interconnect/qcom,sm6125.h b/include/dt-bindings/interconnect/qcom,sm6125.h
+index 94e8a217c..380281661 100644
+--- a/include/dt-bindings/interconnect/qcom,sm6125.h
++++ b/include/dt-bindings/interconnect/qcom,sm6125.h
+@@ -13,18 +13,24 @@
+ #define SM6125_ICC_MASTER_GRAPHICS_3D		3
+ #define SM6125_ICC_SLAVE_EBI_CH0		4
+ #define SM6125_ICC_SLAVE_BIMC_SNOC		5
++#define SM6125_ICC_MASTER_SNOC_BIMC		6
+ 
+ /* CNOC */
+ #define SM6125_ICC_MASTER_SNOC_CNOC		0
+ #define SM6125_ICC_SLAVE_DISPLAY_CFG		1
+ #define SM6125_ICC_SLAVE_GPU_CFG		2
+ #define SM6125_ICC_SLAVE_VENUS_CFG		3
++#define SM6125_ICC_SLAVE_SDCC_1			4
++#define SM6125_ICC_SLAVE_SDCC_2			5
+ 
+ /* SNOC */
+ #define SM6125_ICC_MASTER_BIMC_SNOC		0
+ #define SM6125_ICC_SLAVE_SNOC_CNOC		1
+ #define SM6125_ICC_SLAVE_SNOC_BIMC_RT		2
+ #define SM6125_ICC_SLAVE_SNOC_BIMC_NRT		3
++#define SM6125_ICC_MASTER_SDCC_1		4
++#define SM6125_ICC_MASTER_SDCC_2		5
++#define SM6125_ICC_SLAVE_SNOC_BIMC		6
+ 
+ /* MMRT_VIRT */
+ #define SM6125_ICC_MASTER_MDP_PORT0		0
+-- 
+2.53.0
+
