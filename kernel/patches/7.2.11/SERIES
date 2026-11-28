@@ -168,6 +168,8 @@
                sunshineinabox <aqemail@gmail.com>
 0079  asis   rk: 0211-drm-msm-dpu-sm6115-vbif-non-shareable.patch
                sunshineinabox <aqemail@gmail.com>
+0080  duolinux  ASoC: qcom: qdsp6: q6asm: add POPP VOL_CTRL gain params
+               duolinux kernel port <port@localhost>
 0081  duolinux  ASoC: codecs: lpass-tx-macro: enable VA DMIC clock on SM6125
                duolinux kernel port <port@localhost>
 0082  duolinux  drm/panel: retroid-duolite-bottom: align pixel clock with top DSI panel
