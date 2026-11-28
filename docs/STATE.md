@@ -33,7 +33,7 @@ Pocket Duo Lite, not inferred. Deep detail is linked per row.
 | Wi-Fi (5 GHz 80 MHz VHT), Bluetooth | **works** | Cleared `band=bg` pin (`band=""` auto); multi-run benchmark at `-78 dBm` shows `5745 MHz` VHT 80 MHz **81.7 Mbps** med DL (`90.0` peak) & **9.8 Mbps** med UL (`30.8` peak) with `3.96 ms` med / `6.28 ms` p95 LAN RTT vs `14.9 Mbps` DL / `7.7 Mbps` UL / `34.65 ms` p95 on 2.4 GHz; `tailscaled` active | [WIRELESS.md](WIRELESS.md) · [WIFI-5GHZ.md](benchmarks/WIFI-5GHZ.md) |
 | Lid suspend / resume | **works** | - | [SUSPEND.md](SUSPEND.md) |
 | Fan curve | **works** | - | [PERFORMANCE.md](PERFORMANCE.md) |
-| Chargers, battery reporting | **works** | - | [HARDWARE.md](HARDWARE.md) |
+| Chargers, battery reporting & charge limit | **works (`0088` charge-limit passthrough)** | `0088-...patch` exposes writable `charge_control_{start,end}_threshold` in `qcom_smbx.c` (`CHARGING_ENABLE_CMD_BIT`), enabling KDE PowerDevil `chargethresholdhelper` and true `0 uA` battery passthrough when capped (tested `80%`/`75%`) | [HARDWARE.md](HARDWARE.md) |
 | Tailscale (TUN mode, survives suspend) | **works** | `--accept-dns=true --accept-routes=true` + netfilter in kernel | [TAILSCALE.md](TAILSCALE.md) |
 | Streaming (Moonlight/Sunshine) | **works** | `h264_v4l2m2m` hardware decode active (`/dev/video1`) | [GAMING.md](GAMING.md) · [INTERCONNECT-AND-VENUS.md](benchmarks/INTERCONNECT-AND-VENUS.md) |
 | Jellyfin playback | **works** | `1080p30` H.264 HW decode (`52.49 fps`, `-87.7%` CPU vs SW) | [GAMING.md](GAMING.md) · [INTERCONNECT-AND-VENUS.md](benchmarks/INTERCONNECT-AND-VENUS.md) |

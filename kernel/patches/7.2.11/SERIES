@@ -184,3 +184,5 @@
                duolinux kernel port <port@localhost>
 0087  duolinux  interconnect: qcom: sm6125: add active bus clock floor
                DuoLinux Builder <builder@duolinux.local>
+0088  duolinux  power: supply: qcom_smbx: add charge_control start/end thresholds
+               DuoLinux Builder <builder@duolinux.local>

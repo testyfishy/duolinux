@@ -1,0 +1,192 @@
+From 64f399e9ff0cd05b4ff0085d5684167dedf4e787 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Sat, 28 Nov 2026 10:45:00 -0700
+Subject: [PATCH] power: supply: qcom_smbx: add charge_control start/end
+ thresholds
+
+Signed-off-by: DuoLinux Builder <builder@duolinux.local>
+---
+ drivers/power/supply/qcom_smbx.c | 106 +++++++++++++++++++++++++++++++
+ 1 file changed, 106 insertions(+)
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+index 90b3d90bd..7ef2a693a 100644
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -807,6 +807,10 @@ struct smb_chip {
+ 	int charge_full_uah;
+ 	s64 fg_learn_ua_ms;
+ 	int fg_learn_soc;
++
++	int charge_start_thresh;
++	int charge_end_thresh;
++	bool charge_limit_inhibited;
+ };
+ 
+ static enum power_supply_property smb_properties[] = {
+@@ -883,6 +887,49 @@ static int smb_apsd_get_charger_type(struct smb_chip *chip, int *val)
+ 	return 0;
+ }
+ 
++static int smb_get_batt_capacity(struct smb_chip *chip, int *val);
++
++static void smb_update_charge_limit(struct smb_chip *chip)
++{
++	int cap = 0, rc;
++	bool want_inhibit;
++
++	if (!chip->batt_psy)
++		return;
++
++	if (chip->charge_end_thresh >= 100) {
++		want_inhibit = false;
++	} else {
++		rc = smb_get_batt_capacity(chip, &cap);
++		if (rc < 0)
++			return;
++
++		if (!chip->charge_limit_inhibited && cap >= chip->charge_end_thresh)
++			want_inhibit = true;
++		else if (chip->charge_limit_inhibited && cap <= chip->charge_start_thresh)
++			want_inhibit = false;
++		else
++			return;
++	}
++
++	if (want_inhibit == chip->charge_limit_inhibited)
++		return;
++
++	rc = regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
++				CHARGING_ENABLE_CMD_BIT,
++				want_inhibit ? 0 : CHARGING_ENABLE_CMD_BIT);
++	if (rc < 0) {
++		dev_err(chip->dev, "Failed to %s charging: %d\n",
++			want_inhibit ? "inhibit" : "enable", rc);
++		return;
++	}
++
++	chip->charge_limit_inhibited = want_inhibit;
++	power_supply_changed(chip->batt_psy);
++	if (chip->chg_psy)
++		power_supply_changed(chip->chg_psy);
++}
++
+ static int smb_get_prop_status(struct smb_chip *chip, int *val)
+ {
+ 	unsigned char stat[2];
+@@ -895,6 +942,11 @@ static int smb_get_prop_status(struct smb_chip *chip, int *val)
+ 		return rc;
+ 	}
+ 
++	if (chip->charge_limit_inhibited) {
++		*val = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		return 0;
++	}
++
+ 	rc = regmap_bulk_read(chip->regmap,
+ 			      chip->base + BATTERY_CHARGER_STATUS_1, &stat, 2);
+ 	if (rc < 0) {
+@@ -1149,6 +1201,7 @@ static void smb_status_change_work(struct work_struct *work)
+ 	power_supply_changed(chip->chg_psy);
+ 	if (chip->batt_psy)
+ 		power_supply_changed(chip->batt_psy);
++	smb_update_charge_limit(chip);
+ }
+ 
+ static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
+@@ -1386,6 +1439,8 @@ static enum power_supply_property smb_batt_properties[] = {
+ 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+ };
+ 
+ /**
+@@ -1930,6 +1985,7 @@ static void smb_fg_work(struct work_struct *work)
+ 	if (smb_fg_update(chip))
+ 		power_supply_changed(chip->batt_psy);
+ 
++	smb_update_charge_limit(chip);
+ 	smb_fg_sdam_store(chip);
+ 
+ 	schedule_delayed_work(&chip->fg_work, msecs_to_jiffies(SMB_FG_POLL_MS));
+@@ -2208,18 +2264,66 @@ static int smb_batt_get_property(struct power_supply *psy,
+ 		return smb_get_batt_current(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_TEMP:
+ 		return smb_get_batt_temp(chip, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		val->intval = chip->charge_start_thresh;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		val->intval = chip->charge_end_thresh;
++		return 0;
+ 	default:
+ 		dev_err(chip->dev, "invalid battery property: %d\n", psp);
+ 		return -EINVAL;
+ 	}
+ }
+ 
++static int smb_batt_set_property(struct power_supply *psy,
++				 enum power_supply_property psp,
++				 const union power_supply_propval *val)
++{
++	struct smb_chip *chip = power_supply_get_drvdata(psy);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		if (val->intval < 20 || val->intval > 100)
++			return -EINVAL;
++		chip->charge_end_thresh = val->intval;
++		if (val->intval >= 100)
++			chip->charge_start_thresh = 95;
++		else if (chip->charge_start_thresh >= val->intval)
++			chip->charge_start_thresh = val->intval - 5;
++		smb_update_charge_limit(chip);
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		if (val->intval < 10 || val->intval >= chip->charge_end_thresh)
++			return -EINVAL;
++		chip->charge_start_thresh = val->intval;
++		smb_update_charge_limit(chip);
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int smb_batt_property_is_writable(struct power_supply *psy,
++					 enum power_supply_property psp)
++{
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		return 1;
++	default:
++		return 0;
++	}
++}
++
+ static const struct power_supply_desc smb_batt_psy_desc = {
+ 	.name = "battery",
+ 	.type = POWER_SUPPLY_TYPE_BATTERY,
+ 	.properties = smb_batt_properties,
+ 	.num_properties = ARRAY_SIZE(smb_batt_properties),
+ 	.get_property = smb_batt_get_property,
++	.set_property = smb_batt_set_property,
++	.property_is_writeable = smb_batt_property_is_writable,
+ };
+ 
+ static const struct power_supply_desc smb_psy_desc = {
+@@ -3079,6 +3183,8 @@ static int smb_probe(struct platform_device *pdev)
+ 
+ 	chip->dev = &pdev->dev;
+ 	chip->name = pdev->name;
++	chip->charge_start_thresh = 95;
++	chip->charge_end_thresh = 100;
+ 
+ 	chip->var = device_get_match_data(&pdev->dev);
+ 	if (!chip->var)
+-- 
+2.53.0
+
