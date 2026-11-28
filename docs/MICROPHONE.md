@@ -1,72 +1,51 @@
 # Microphone
 
-**Status: not working. The mic is powered, its pins are muxed, and both LPASS
-macros' DMIC clocks can be enabled by hand; the data line still returns only
-slow DC wander, never audio.** Everything below is measured on the device.
+**Status: works (verified across reboot on `7.2.11-nf`, zero `/dev/mem` workarounds).**
+Built-in DMIC2 capture runs natively through PipeWire (`hw:0,2` / `MultiMedia3` <- `TX_CODEC_DMA_TX_3` <- `TX_DEC0` <- `DMIC2`) at `48000 Hz`, `S16_LE` mono, with full 16-bit resolution and `+24 dB` digital gain (`TX_DEC0 Volume = 108`).
 
-## What works
+## Root causes & permanent fixes (Goal 3)
 
-- The microphone is **powered**: after routing `"TX DMIC2", "MIC BIAS1"` in the
-  device tree the capture changed from exact digital zeros to real signal, so
-  the WCD9370's MIC BIAS1 is switching on.
-- The pads are muxed correctly: `gpio127` = `dmic1_clk`, `gpio128` =
-  `dmic1_data` (pair 1 = TX DMIC2/DMIC3), confirmed in
-  `/sys/kernel/debug/pinctrl/500000.pinctrl/pinmux-pins` during capture.
-- The capture path itself is healthy: `hw:0,2` opens, the decimator runs
-  (TX macro `0x0400` goes `0x04` → `0x24` while streaming), gain is 84, and
-  transcription works on any clip that contains speech.
+Three independent issues blocked clean DMIC capture on stock `7.2.11-nf`:
 
-## What is wrong
+1. **VA macro DMIC clock stuck in reset (`0x0a4a0094 = 0x80`, `0x0a4a0088 = 0x00`):**
+   - On SM6125, DMIC clock gating (`CDC_VA_TOP_CSR_DMIC_CFG` `0x0094` bit 7 `RESET_ALL_DMICS`) and pair clock dividers (`CDC_VA_TOP_CSR_DMIC0..3_CTL` `0x0084..0x0090`) live in `va-macro` (`a4a0000.codec`), while `MSM_DMIC` capture runs through `tx-macro` (`a460000.codec`) without a VA DAI link in DT. Mainline `lpass-va-macro` never opened a stream and left `RESET_ALL_DMICS` asserted.
+   - **Fix (`kernel/patches/7.2.11/0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch`):** For `qcom,sm6125-lpass-tx-macro`, `lpass-tx-macro` maps the sibling `qcom,sm6125-lpass-va-macro` MMIO region via `devm_ioremap()` and symmetrically toggles `0x0094` bit 7 and the DMIC pair clock (`DIV4 = 2.4 MHz` @ `9.6 MHz` MCLK, configurable via `va_dmic_clk_div`, default `2` -> `0x05`) inside `tx_macro_enable_dec()`.
+2. **PipeWire `S24_LE` negotiation causing 8-bit (`0xXX00`) quantization:**
+   - `sm8250_be_hw_params_fixup` constrains `TX_CODEC_DMA_TX_3` to `S16_LE`, whereas PipeWire defaulted `hw:0,2` (`MultiMedia3`) to `S24_LE`, packing 16-bit samples into bits `[31:16]` with bits `[15:0] = 0` (`uniq_b0 = 1`).
+   - **Fix (`/etc/wireplumber/wireplumber.conf.d/52-duo-mic-s16.conf`):** Matches `~alsa_input.platform-sound.*` and sets `audio.format = "S16LE"`, forcing `pcm2c` `hw_params` to `S16_LE` (`48000 Hz`, mono, `uniq_b0 = 256`).
+3. **Conservative default decimator gain (`TX_DEC0 Volume = 84` / `0.00 dB`):**
+   - **Fix (`/usr/share/alsa/ucm2/Qualcomm/sm6125/HiFi-RetroidPocketDuoLite.conf`):** Updated `SectionDevice."Mic"` from `TX_DEC0 Volume 84` (`0 dB`) to **`108` (`+24.00 dB`)** (max `124` / `+40 dB`), avoiding transient clipping while providing strong speech/music sensitivity.
 
-The data line carries no PDM data. Measured via `/dev/mem` MMIO:
+## Verified post-reboot measurements (`7.2.11-nf`, zero `/dev/mem` writes)
 
-| Register | Idle | During capture | Meaning |
-|---|---|---|---|
-| TX `0x0400` (DEC0 path) | `0x04` | `0x24` | decimator genuinely running |
-| TX `0x00C0/0x00C4` (DMIC clock) | `0x0E` | `0x0E` | never programmed by mainline |
-| TX `0x00C4` bit 0 | — | never sets, even written as `1` | **read-only status, not an enable** |
-| VA `0x0000` (MCLK) | `0x1` | `0x1` | VA macro clocked |
-| VA `0x0084/0x0088` (DMIC clock) | `0x00` → written `0x09` | stays `0x09` | clock enabled by hand, no effect |
+- **`dmesg`:** `tx_macro a460000.codec: mapped VA macro [mem 0x0a4a0000-0x0a4a0fff] for MSM DMIC clock`
+- **Automatic VA register lifecycle:**
+  - Idle / suspended: `0x0a4a0094 = 0x00000080`, `0x0a4a0088 = 0x00000000`
+  - During `pw-record`: `0x0a4a0094 = 0x00000000`, `0x0a4a0088 = 0x00000005`
+  - Return to idle (~6s post-close): `0x0a4a0094 = 0x00000080`, `0x0a4a0088 = 0x00000000`
+- **ALSA `pcm2c` (`hw:0,2`) `hw_params` under PipeWire:** `access: MMAP_INTERLEAVED`, `format: S16_LE`, `channels: 1`, `rate: 48000`
 
-With the VA DMIC clocks *and* both macros' MCLK running, a 1 kHz tone at full
-speaker level still yields `rms ~3000` with **2 zero crossings per second** —
-i.e. a slow DC wander, not audio. Real speech is hundreds to thousands.
+### `TX_DEC0 Volume` sweep (`pw-record`, ambient vs 600 Hz speaker reference tone)
 
-## What Android does (from the vendor's own binaries)
+| `TX_DEC0` | Ambient `ac_rms` (`dBFS`) | 600 Hz Tone `ac_rms` (`dBFS`) | `uniq_b0` | Clips | `dc` | 600 Hz Spectral Purity |
+|---|---|---|---|---|---|---|
+| `100` (`+16 dB`) | `98.5` (`-50.4 dBFS`) | `430.3` (`-37.6 dBFS`) | `256` | `0` | `-0.9` | `92.4%` (ambient `0.3%`) |
+| **`108` (`+24 dB`)** *(chosen)* | `219.5` (`-43.5 dBFS`) | `1083.1` (`-29.6 dBFS`) | `256` | `0` | `-1.6` | `90.3%` (ambient `0.5%`) |
+| `114` (`+30 dB`) | `584.8` (`-35.0 dBFS`) | `2166.1` (`-23.6 dBFS`) | `256` | `0` | `-11.9` | `91.0%` (ambient `0.1%`) |
 
-The Android partitions are intact on the eMMC and were used as the reference:
+### Live music capture check (9.81s `pw-record`, *Brand New Day* via Jellyfin on speakers)
 
-- `vendor_dlkm` (a logical partition inside `super`) mounts read-only at
-  offset `0x128300000` and contains the vendor modules with **full symbols**.
-- `bolero_cdc_dlkm.ko` has `bolero_dmic_clk_enable`. Its `.rodata` tables map
-  DMIC index → register and enable bit:
+- `sample format`: `48000 Hz`, `S16_LE`, mono, `454,240` analyzed frames (post-0.35s settle)
+- `uniq_b0 = 256`, `uniq_b1 = 111` (full 16-bit PCM dynamic range), `min = -15818`, `max = 16384`, **`clips = 0`**, `dc = -73.81`
+- `ac_rms = 1438.3` (`-27.2 dBFS`), `peak = 16457.8` (`-6.0 dBFS`), `crest = 21.2 dB`
+- Spectral bands: `<150 Hz = 4.5%` | `150–500 Hz = 2.6%` | `500–2000 Hz = 10.8%` | `2–6 kHz = 29.3%` | `6–12 kHz = 52.7%` | `12–24 kHz = 0.1%` (virtually zero ultrasonic PDM noise)
+- Direct listening verified clear, natural vocals and instrumentation with zero static, crackling, or robotic quantization.
 
-  | Table | Values |
-  |---|---|
-  | register | `0x3084, 0x3088, 0x308c, 0x3090` |
-  | enable bit | `1, 2, 4, 8` |
+## Hardware & pinmux reference
 
-  i.e. the **VA macro's** `DMIC0..3_CTL` block, not the TX macro's.
-- The vendor tx-macro node carries `qcom,tx-dmic-sample-rate = <0x249f00>`
-  (2.4 MHz), so the intended PDM clock is MCLK/4 from the 9.6 MHz MCLK.
-- The vendor's own `mixer_paths.xml` selects the mic with `TX DMIC MUX0=DMIC2`
-  (path `handset-dmic-endfire`), matching our mux.
-
-## Dead ends (do not repeat)
-
-- Writing the TX macro divider: the field takes (`0x08`) but bit 0 never
-  latches and the register is reset to `0x0E` at stream start.
-- Poking the VA macro DMIC registers and MCLK: values stick, audio does not
-  appear.
-- Sweeping `TX DMIC MUX0` across DMIC0..7 with the clock programmed: all zero
-  except the unmuxed pair-0 pad, which floats.
-- The TX macro DMIC clock is *not* an enable bit; the driver's own comment says
-  the default value `0` means DIV2 (4.8 MHz), which is above a PDM mic's limit.
-
-## Next step
-
-1. Live `dmesg` logs `va_macro a4a0000.codec: qcom,dmic-sample-rate dt entry missing`. Mainline `lpass-va-macro.c` and `lpass-tx-macro.c` parse `qcom,dmic-sample-rate` (e.g. `<2400000>` or `<600000>`) during probe/setup, so adding that property to `va_macro` (or checking how Linaro's `qrb4210-rb2` sets up `lpass-va-macro` + `lpass_tlmm`) is worth testing on the next DTB iteration.
-2. Get Qualcomm's public `audio-kernel` source (its debug strings name `vendor/qcom/opensource/audio-kernel/legacy/asoc/...` and `qcom,bolero-clk-rsc-mngr`), read `bolero_dmic_clk_enable` and its callers, and find the register or clock-gate sequence that actually makes the pad produce a clock. Qualcomm's `audio-kernel` is public, so this needs no hardware access.
+- **Power & bias:** `"TX DMIC2", "MIC BIAS1"` switches on WCD9370 `MIC BIAS1`.
+- **Pinmux:** `gpio127` = `dmic1_clk`, `gpio128` = `dmic1_data` (pair 1 = TX `DMIC2`/`DMIC3`), confirmed in `/sys/kernel/debug/pinctrl/500000.pinctrl/pinmux-pins`.
+- **Vendor reference:** `bolero_cdc_dlkm.ko` (`bolero_dmic_clk_enable`) clears `0x3094` bit 7 and enables `0x3084..0x3090` in the VA macro block (`qcom,tx-dmic-sample-rate = <2400000>` = MCLK/4 from `9.6 MHz` MCLK). Divider sweep (`0x03`, `0x05`, `0x09`, `0x0b`) confirmed `0x05` (`DIV4 = 2.4 MHz`) gives clean audio while `0x09`/`0x0b` inject 63–65% >4 kHz PDM noise.
 
 ## Tooling this produced
 

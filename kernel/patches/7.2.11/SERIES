@@ -168,3 +168,5 @@
                sunshineinabox <aqemail@gmail.com>
 0079  asis   rk: 0211-drm-msm-dpu-sm6115-vbif-non-shareable.patch
                sunshineinabox <aqemail@gmail.com>
+0081  duolinux  ASoC: codecs: lpass-tx-macro: enable VA DMIC clock on SM6125
+               duolinux kernel port <port@localhost>
