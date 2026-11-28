@@ -21,6 +21,7 @@ POLL = 2.0
 BOTTOM = "serial0-0"
 TOP = "backlight"
 BACKLIGHT_ROOT = pathlib.Path("/sys/class/backlight")
+BOTTOM_OFF_FLAG = pathlib.Path("/run/duo-bottom-off")
 
 
 def read_int(path: pathlib.Path) -> int | None:
@@ -69,10 +70,12 @@ def sync_bottom_to_top() -> None:
 
 def main() -> None:
     clamp_floor(TOP)
-    sync_bottom_to_top()
+    if not BOTTOM_OFF_FLAG.exists():
+        sync_bottom_to_top()
     while True:
-        for dev in (TOP, BOTTOM):
-            clamp_floor(dev)
+        clamp_floor(TOP)
+        if not BOTTOM_OFF_FLAG.exists():
+            clamp_floor(BOTTOM)
         time.sleep(POLL)
 
 

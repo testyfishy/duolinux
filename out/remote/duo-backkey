@@ -46,6 +46,9 @@ ABS_RX = 3
 ABS_RY = 4
 
 DEBOUNCE = 0.4
+HOLD_BOTTOM_TOGGLE_SEC = 3.0
+HOLD_POLL_SEC = 0.1
+BOTTOM_OFF_FLAG = "/run/duo-bottom-off"
 SCROLL_DEADZONE = 0.12
 SCROLL_MAX_HI_RES_PER_SEC = 2400   # 20 notches/second at full deflection
 HI_RES_STEP = 120
@@ -183,6 +186,55 @@ def close_window() -> None:
         env=session_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def is_bottom_off() -> bool:
+    if os.path.exists(BOTTOM_OFF_FLAG):
+        return True
+    res = subprocess.run(
+        ["kscreen-doctor", "-o"],
+        env=session_env(), capture_output=True, text=True, check=False)
+    in_dp1 = False
+    for line in res.stdout.splitlines():
+        if "Output:" in line:
+            in_dp1 = "DP-1" in line
+        elif in_dp1 and line.strip() == "disabled":
+            return True
+    return False
+
+
+def toggle_bottom_screen() -> str:
+    """Turn DP-1 and its backlight off, or bring it back on at synced brightness."""
+    env = session_env()
+    if is_bottom_off():
+        print("duo-backkey: bottom screen on", flush=True)
+        subprocess.run(
+            ["sudo", "-n", "/usr/local/bin/duo-bottom-backlight", "on"],
+            check=False)
+        subprocess.run(
+            ["kscreen-doctor", "output.DP-1.enable",
+             "output.DP-1.mode.1280x960@60", "output.DP-1.scale.1.6",
+             "output.DP-1.position.0,675"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=False)
+        subprocess.Popen(
+            ["notify-send", "-t", "1500", "Duo Controller", "Bottom screen on"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "on"
+
+    print("duo-backkey: bottom screen off", flush=True)
+    subprocess.run(
+        ["kscreen-doctor", "output.DP-1.disable"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=False)
+    subprocess.run(
+        ["sudo", "-n", "/usr/local/bin/duo-bottom-backlight", "off"],
+        check=False)
+    subprocess.Popen(
+        ["notify-send", "-t", "1500", "Duo Controller",
+         "Bottom screen off (hold 3s to turn back on)"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "off"
+
+
 
 def toggle_keyboard() -> None:
     subprocess.Popen(["/usr/local/bin/duo-osk", "toggle"], env=session_env(),
@@ -266,6 +318,7 @@ def main() -> int:
     f1_down = False
     home_down = False
     select_down = False
+    swap_down: dict[int, tuple[float, bool]] = {}
     active_source = None
 
     state = {"emit": time.time(), "v": 0.0, "h": 0.0}
@@ -350,7 +403,7 @@ def main() -> int:
         # around the clock for no work at all.
         scrolling = (scroll_enabled() and active_source is not None
                      and now - last_abs.get(active_source, 0) < 3.0)
-        timeout = TICK if scrolling else TICK_IDLE
+        timeout = HOLD_POLL_SEC if swap_down else (TICK if scrolling else TICK_IDLE)
         try:
             readable, _, _ = select.select(list(handles.values()), [], [], timeout)
         except InterruptedError:
@@ -385,8 +438,14 @@ def main() -> int:
                 elif kind == EV_KEY and code in (KEY_F13, KEY_F14):
                     # Select / Start are mapped to F13 / F14 in the InputPlumber
                     # profile, so these arrive on the InputPlumber keyboard node.
-                    if value:
-                        move_window("next" if code == KEY_F13 else "previous")
+                    # Tap swaps the active window; hold >= 3s toggles bottom screen.
+                    if value == 1:
+                        if code not in swap_down:
+                            swap_down[code] = (time.monotonic(), False)
+                    elif value == 0:
+                        entry = swap_down.pop(code, None)
+                        if entry is not None and not entry[1]:
+                            move_window("next" if code == KEY_F13 else "previous")
                     continue
                 elif kind == EV_KEY and code in (BTN_SELECT, BTN_DPAD_LEFT, BTN_DPAD_RIGHT):
                     # Select + d-pad moves the active window between the two
@@ -418,6 +477,13 @@ def main() -> int:
                             continue
                         home_down = True
                         handle_home()
+
+        if swap_down:
+            now_mono = time.monotonic()
+            for hold_code, (pressed_at, fired) in list(swap_down.items()):
+                if not fired and now_mono - pressed_at >= HOLD_BOTTOM_TOGGLE_SEC:
+                    swap_down[hold_code] = (pressed_at, True)
+                    toggle_bottom_screen()
 
         # Scrolling is handled by InputPlumber when /etc/duo/scroll-source says
         # so (its patched build supports axis -> wheel natively). The daemon then

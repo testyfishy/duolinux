@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Duo Controller
+Comment=Button mappings for the Retroid Pocket Duo Lite controls
+Exec=/usr/local/bin/duo-controller
+Icon=input-gaming
+Categories=Settings;HardwareSettings;

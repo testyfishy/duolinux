@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Root helper to power the bottom panel backlight off or back on."""
+from __future__ import annotations
+
+import pathlib
+import sys
+
+BACKLIGHT_ROOT = pathlib.Path("/sys/class/backlight")
+TOP = "backlight"
+BOTTOM = "serial0-0"
+BOTTOM_OFF_FLAG = pathlib.Path("/run/duo-bottom-off")
+FLOOR_PERCENT = 12
+
+
+def read_int(path: pathlib.Path) -> int | None:
+    try:
+        return int(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_quiet(path: pathlib.Path, value: str) -> None:
+    try:
+        path.write_text(value)
+    except OSError:
+        pass
+
+
+def turn_off() -> int:
+    BOTTOM_OFF_FLAG.touch(exist_ok=True)
+    bot_dir = BACKLIGHT_ROOT / BOTTOM
+    write_quiet(bot_dir / "brightness", "0")
+    write_quiet(bot_dir / "bl_power", "1")
+    return 0
+
+
+def turn_on() -> int:
+    try:
+        BOTTOM_OFF_FLAG.unlink(missing_ok=True)
+    except OSError:
+        pass
+    top_dir = BACKLIGHT_ROOT / TOP
+    bot_dir = BACKLIGHT_ROOT / BOTTOM
+    write_quiet(bot_dir / "bl_power", "0")
+
+    top_cur = read_int(top_dir / "brightness")
+    top_max = read_int(top_dir / "max_brightness")
+    bot_max = read_int(bot_dir / "max_brightness")
+    if bot_max is not None and bot_max > 0:
+        floor = max(1, bot_max * FLOOR_PERCENT // 100)
+        if top_cur is not None and top_max is not None and top_max > 0:
+            target = max(floor, min(bot_max, round(top_cur * bot_max / top_max)))
+        else:
+            target = floor
+        write_quiet(bot_dir / "brightness", str(target))
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) != 2 or sys.argv[1] not in ("on", "off"):
+        print("Usage: duo-bottom-backlight <on|off>", file=sys.stderr)
+        return 2
+    return turn_off() if sys.argv[1] == "off" else turn_on()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
