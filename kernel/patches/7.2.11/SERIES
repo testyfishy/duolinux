@@ -182,3 +182,5 @@
                duolinux kernel port <port@localhost>
 0086  duolinux  media: qcom: venus: fix encoder capture buffer size for >=720p
                duolinux kernel port <port@localhost>
+0087  duolinux  interconnect: qcom: sm6125: add active bus clock floor
+               DuoLinux Builder <builder@duolinux.local>

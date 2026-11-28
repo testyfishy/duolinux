@@ -14,6 +14,7 @@ Independent hardware benchmarks, paired A/B comparisons, and qualitative validat
 - [**Dual-Display Refresh Sync & DPU 5.4 Cursor Plane (Goals 4 & 8a)**](benchmarks/DISPLAY-SYNC-AND-DPU.md) — Hardware `DRM_IOCTL_WAIT_VBLANK` cadence analysis, `84848 kHz` `DP-1` alignment, SmartDMA (`_SDMA`), and `plane-2` cursor scanout
 - [**Mesa `25.0.7` Adreno 610 Backport (Goal 5)**](benchmarks/MESA-A610.md) — Paired interleaved `vkcube` & `es2gears_wayland` A/B results (`/opt/mesa-a610` vs stock) and GPU devfreq health
 - [**SM6125 Interconnect (`qnoc`) & Venus `AR50` Video (Goals 6 & 7)**](benchmarks/INTERCONNECT-AND-VENUS.md) — Idle vs active `qnoc-sm6125` / `videocc-qcs615` clock/BW telemetry, SW vs `h264_v4l2m2m` decode speed/CPU, and `PSNR`/`SSIM` fidelity
+- [**System Responsiveness & Stall Elimination (Goal 9)**](benchmarks/SYSTEM-RESPONSIVENESS.md) — Active `BIMC`/NoC floor (`0087`, `10.6×` DRAM bandwidth), `uclamp` A73 placement, GPU/MMC tuning, and stall fixes
 
 ---
 

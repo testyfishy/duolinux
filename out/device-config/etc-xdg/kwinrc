@@ -1,3 +1,6 @@
+[Compositing]
+LatencyPolicy=Low
+
 [Desktops]
 Id_1=5d252e28-44d6-4382-a738-182cff668449
 Number=1
@@ -7,11 +10,16 @@ Rows=1
 CornerBarrier=false
 EdgeBarrier=0
 
+[Effect-overview]
+BorderActivate=9
+
 [ElectricBorders]
 BottomLeft=None
 BottomRight=None
-TopLeft=None
 TopRight=None
+
+[NightColor]
+Active=true
 
 [Plugins]
 blurEnabled=false
@@ -38,12 +46,13 @@ tiles={"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"wi
 InputMethod=/usr/bin/maliit-keyboard
 
 [Windows]
+ActiveMouseScreen=true
 AutoRaise=false
 BorderlessMaximizedWindows=true
 DelayFocusInterval=0
 FocusPolicy=1
 FocusStealingPreventionLevel=0
-Placement=Maximizing
+Placement=UnderMouse
 
 [Xwayland]
-Scale=1.75
+Scale=1.6

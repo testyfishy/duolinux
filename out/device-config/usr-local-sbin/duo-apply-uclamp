@@ -1,0 +1,13 @@
+#!/bin/bash
+base="/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service"
+for _ in $(seq 1 25); do
+  [ -d "$base/session.slice" ] && [ -d "$base/app.slice" ] && break
+  sleep 0.2
+done
+[ -d "$base" ] || exit 0
+echo "+cpu" > "$base/cgroup.subtree_control" 2>/dev/null || true
+for s in session.slice app.slice; do
+  if [ -w "$base/$s/cpu.uclamp.min" ]; then
+    echo 60 > "$base/$s/cpu.uclamp.min" 2>/dev/null || true
+  fi
+done
