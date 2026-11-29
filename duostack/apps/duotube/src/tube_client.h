@@ -17,6 +17,7 @@ class TubeClient : public QObject {
     Q_OBJECT
 public:
     explicit TubeClient(QObject *parent = nullptr);
+    ~TubeClient() override;
 
     void setConfig(const TubeConfig &cfg);
     const TubeConfig &config() const { return m_cfg; }

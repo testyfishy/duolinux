@@ -15,6 +15,10 @@ add_library(duo_shared STATIC
     duo_ui.cpp
     duo_osk.h
     duo_osk.cpp
+    duo_power.h
+    duo_power.cpp
+    duo_stage_gestures.h
+    duo_stage_gestures.cpp
 )
 
 target_include_directories(duo_shared PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

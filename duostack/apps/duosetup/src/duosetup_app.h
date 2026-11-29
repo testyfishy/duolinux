@@ -12,15 +12,19 @@ class QCheckBox;
 class QCloseEvent;
 class QComboBox;
 class QLabel;
+class QLayout;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QStackedWidget;
+class QTimer;
+class QVBoxLayout;
 
 namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
-class DuoKeyboardMirrorWidget;
+class DuoOskDeckPlaceholder;
+class DuoOskDockHost;
 class DuoOskWatcher;
 } // namespace duoshared
 
@@ -39,14 +43,9 @@ public:
                         const QVector<AppAccountSummary> &summaries,
                         const QString &statusText,
                         const QString &highlightAppId = {});
-    void showKeyboardMirror(const QString &contextTitle,
-                            const QString &fieldLabel,
-                            const QString &valueText,
-                            bool isPassword,
-                            const QString &statusText,
-                            const QString &errorText = {},
-                            const QStringList &contextLines = {});
-    void hideKeyboardMirror();
+    void dockInteractiveDeck(QWidget *deckContent);
+    void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
+    bool isDeckDocked() const;
 
 Q_SIGNALS:
     void themeToggleRequested();
@@ -61,7 +60,7 @@ private:
     QPushButton *m_themeBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
     QListWidget *m_overviewList = nullptr;
-    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
     QString m_lastStatus;
 
     void buildUi();
@@ -107,6 +106,11 @@ private:
     QVector<AppAccountSummary> m_summaries;
 
     QStackedWidget *m_tabStack = nullptr;
+    QVBoxLayout *m_outerLayout = nullptr;
+    QWidget *m_deckBody = nullptr;
+    duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
+    QTimer *m_telemetryTimer = nullptr;
+    bool m_lastDualScreen = true;
 
     // Tab 0: Apps / Status checklist
     QMap<QString, QCheckBox *> m_checks;

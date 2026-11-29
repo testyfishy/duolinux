@@ -1,4 +1,5 @@
 #include "duo_icon.h"
+#include "duo_power.h"
 #include "duo_screen_router.h"
 #include "duo_theme.h"
 #include "duospot_app.h"
@@ -35,6 +36,10 @@ int main(int argc, char *argv[]) {
     parser.addOption(singleOpt);
     parser.process(app);
 
+    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duospot"));
+    if (!instanceLock)
+        return 0;
+
     const duospot::SpotConfig cfg = duospot::SpotConfigStore::loadConfig();
     duospot::SpotClient client;
     client.setConfig(cfg);
@@ -47,16 +52,16 @@ int main(int argc, char *argv[]) {
         QStringLiteral("DuoSpot Library"),
         QStringLiteral("DuoSpot Player"),
         true,
-        false);
+        true);
 
     QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
                      &deckWin, &duospot::SpotDeckWindow::onScreensChanged);
+    duoshared::wireDualWindowClose(&stageWin, &deckWin, [&deckWin]() {
+        deckWin.stopPlayback();
+        duoshared::syncAudioKeepAwakePid(false);
+    });
     QObject::connect(&deckWin, &duospot::SpotDeckWindow::quitRequested,
-                     &app, &QApplication::quit);
-    QObject::connect(&deckWin, &duospot::SpotDeckWindow::windowClosing,
-                     &app, &QApplication::quit);
-    QObject::connect(&stageWin, &duospot::SpotStageWindow::windowClosing,
-                     &app, &QApplication::quit);
+                     &deckWin, &QWidget::close);
 
     router.attach(&stageWin, &deckWin, parser.isSet(singleOpt));
     router.applyPlacement();

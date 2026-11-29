@@ -319,8 +319,15 @@ public:
         const QPointF pt(deckWin.m_dimOverlay->width() * 0.5, deckWin.m_dimOverlay->height() * 0.5);
         QMouseEvent press(QEvent::MouseButtonPress, pt, deckWin.m_dimOverlay->mapToGlobal(pt),
                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, pt, deckWin.m_dimOverlay->mapToGlobal(pt),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
         QCoreApplication::sendEvent(deckWin.m_dimOverlay, &press);
-        check("Cinema Dim wakes on tap",
+        QCoreApplication::sendEvent(deckWin.m_dimOverlay, &release);
+        pumpEvents(120);
+        check("Cinema Dim ignores accidental quick tap in 2s hold mode", deckWin.m_dimOverlay->isVisible());
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(deckWin.m_dimOverlay, &esc);
+        check("Cinema Dim wakes cleanly",
               waitUntil([&]() { return !deckWin.m_dimOverlay->isVisible(); }));
 
         // 14. Close reader

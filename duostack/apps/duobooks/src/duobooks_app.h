@@ -13,6 +13,7 @@
 class QComboBox;
 class QFrame;
 class QLabel;
+class QLayout;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
@@ -21,12 +22,15 @@ class QPushButton;
 class QSlider;
 class QStackedWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace duoshared {
 class DuoGamepad;
-class DuoKeyboardMirrorWidget;
 class DuoMpvAudio;
+class DuoOskDeckPlaceholder;
+class DuoOskDockHost;
 class DuoOskWatcher;
+class DuoStageGestureFilter;
 } // namespace duoshared
 
 namespace duobooks {
@@ -42,15 +46,14 @@ public:
     void autoConnectSavedSession();
     void applyTheme(duoshared::ThemeMode mode);
     void refreshDownloadsList();
+    void setPlaybackActive(bool active) { m_playerActive = active; }
+    void dockInteractiveDeck(QWidget *deckContent);
+    void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
+    bool isDeckDocked() const;
+    duoshared::DuoStageGestureFilter *gestureFilter() const { return m_gestures; }
 
 public Q_SLOTS:
     void onBookProgressUpdated(const QString &itemId, double currentTimeSec);
-    void setKeyboardMirrorState(bool open,
-                                const QString &contextTitle,
-                                const QString &fieldLabel,
-                                const QString &valueText,
-                                bool isPassword,
-                                const QString &statusText);
 
 Q_SIGNALS:
     void playRequested(const duobooks::AbsBookItem &book, double overrideStartSec);
@@ -58,6 +61,7 @@ Q_SIGNALS:
     void offlineDownloadRequested(const duobooks::AbsBookItem &book);
     void configChanged(const duobooks::AbsConfig &cfg);
     void themeChangeRequested(duoshared::ThemeMode mode);
+    void gestureVolumeRequested(int percent);
     void quitRequested();
 
 protected:
@@ -120,9 +124,11 @@ private:
     QLabel *m_settingsAcctLabel = nullptr;
     QPushButton *m_serverOskBtn = nullptr;
     QPushButton *m_searchOskBtn = nullptr;
-    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
+    duoshared::DuoStageGestureFilter *m_gestures = nullptr;
     duoshared::DuoGamepad *m_libGamepad = nullptr;
     int m_preMirrorStackIdx = 0;
+    bool m_playerActive = false;
 
     // Right Detail Pane
     QFrame *m_detailPane = nullptr;
@@ -218,6 +224,8 @@ private:
     AbsConfig m_cfg;
 
     QStackedWidget *m_stack = nullptr;
+    QVBoxLayout *m_rootLayout = nullptr;
+    duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
 
     // Page 0: Companion Idle View
@@ -304,6 +312,8 @@ private:
     void setSleepTimerMode(int modeMinutes);
     void setThemeMode(duoshared::ThemeMode mode, bool persist = true);
     void syncOskMirror();
+    void updateDimDetails();
+    void syncAudioPowerFlag();
     bool handlePlayerKey(QKeyEvent *event);
 };
 

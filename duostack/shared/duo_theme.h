@@ -78,9 +78,22 @@ class CinemaDimOverlay : public QWidget {
     Q_OBJECT
 public:
     explicit CinemaDimOverlay(QWidget *parent = nullptr);
+    ~CinemaDimOverlay() override;
 
     void setAccentColor(const QString &accentHex);
+    void setHoldToUnlock(bool enabled);
+    bool holdToUnlock() const { return m_holdToUnlock; }
+    void setDimBottomBacklight(bool enabled);
+    bool dimBottomBacklight() const { return m_dimBottomBacklight; }
+    void setMediaDetails(const QString &primary,
+                         const QString &secondary = {},
+                         const QString &tertiary = {},
+                         bool showDetails = true);
     void updateStatus(double posSec, double durSec, const QString &subText = {});
+    void updateCustomProgress(double fraction,
+                              const QString &progressText,
+                              const QString &subText = {});
+    void restoreBacklightIfDimmed();
 
 Q_SIGNALS:
     void wakeRequested();
@@ -91,14 +104,30 @@ protected:
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
+    void updateHintText();
+    void cancelHold();
+
     QLabel *m_clockLabel = nullptr;
+    QLabel *m_detailPrimaryLabel = nullptr;
+    QLabel *m_detailSecondaryLabel = nullptr;
+    QLabel *m_detailTertiaryLabel = nullptr;
     QLabel *m_progressText = nullptr;
     QLabel *m_subTextLabel = nullptr;
+    QLabel *m_hintLabel = nullptr;
     QProgressBar *m_progressBar = nullptr;
+    QProgressBar *m_unlockBar = nullptr;
     QTimer *m_clockTimer = nullptr;
+    QTimer *m_holdTimer = nullptr;
+    qint64 m_holdStartMs = 0;
+    bool m_holding = false;
+    bool m_holdToUnlock = true;
+    bool m_dimBottomBacklight = true;
+    bool m_backlightDimmed = false;
+    int m_savedBottomBacklight = -1;
 };
 
 QString formatDuration(double seconds);

@@ -1,12 +1,16 @@
 #include "duo_screen_router.h"
+#include "duo_osk.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QGuiApplication>
+#include <QLockFile>
 #include <QSaveFile>
 #include <QScreen>
 #include <QStandardPaths>
@@ -14,7 +18,70 @@
 #include <QWidget>
 #include <QWindow>
 
+#include <memory>
+
 namespace duoshared {
+
+namespace {
+
+class DualWindowCloseFilter : public QObject {
+public:
+    DualWindowCloseFilter(QWidget *stage, QWidget *deck, std::function<void()> beforeQuit)
+        : QObject(qApp),
+          m_stage(stage),
+          m_deck(deck),
+          m_beforeQuit(std::move(beforeQuit)) {
+        if (m_stage)
+            m_stage->installEventFilter(this);
+        if (m_deck)
+            m_deck->installEventFilter(this);
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() == QEvent::Close && !m_shuttingDown &&
+            (watched == m_stage || watched == m_deck)) {
+            m_shuttingDown = true;
+            DuoOskWatcher::hideOsk();
+            if (m_beforeQuit)
+                m_beforeQuit();
+            if (m_stage)
+                m_stage->hide();
+            if (m_deck)
+                m_deck->hide();
+            if (watched != m_deck && m_deck)
+                m_deck->close();
+            if (watched != m_stage && m_stage)
+                m_stage->close();
+            QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QPointer<QWidget> m_stage;
+    QPointer<QWidget> m_deck;
+    std::function<void()> m_beforeQuit;
+    bool m_shuttingDown = false;
+};
+
+} // namespace
+
+std::unique_ptr<QLockFile> acquireSingleInstanceLock(const QString &appKey) {
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtimeDir.isEmpty())
+        runtimeDir = QDir::tempPath();
+    auto lock = std::make_unique<QLockFile>(QStringLiteral("%1/%2.lock").arg(runtimeDir, appKey));
+    lock->setStaleLockTime(0);
+    if (!lock->tryLock(50))
+        return nullptr;
+    return lock;
+}
+
+void wireDualWindowClose(QWidget *stageWindow,
+                         QWidget *deckWindow,
+                         std::function<void()> beforeQuit) {
+    new DualWindowCloseFilter(stageWindow, deckWindow, std::move(beforeQuit));
+}
 
 DuoScreenRouter::DuoScreenRouter(QString appClass,
                                  QString topTitle,
@@ -205,6 +272,7 @@ void DuoScreenRouter::routeViaKWinDbus() {
         "    if (w.resourceClass !== \"%1\") continue;\n"
         "    if (w.caption.indexOf(\"%2\") !== -1) {\n"
         "        workspace.sendClientToScreen(w, topScr);\n"
+        "        w.noBorder = true;\n"
         "        if (%4) w.fullScreen = true; else { w.fullScreen = false; w.setMaximize(true, true); }\n"
         "        w.keepAbove = %5;\n"
         "    } else if (w.caption.indexOf(\"%3\") !== -1) {\n"

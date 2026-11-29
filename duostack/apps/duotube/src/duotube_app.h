@@ -12,18 +12,23 @@
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QLayout;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QPushButton;
 class QStackedWidget;
+class QVBoxLayout;
 
 namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
-class DuoKeyboardMirrorWidget;
 class DuoMpvAudio;
+class DuoOskDeckPlaceholder;
+class DuoOskDockHost;
 class DuoOskWatcher;
+class DuoScreenInhibitor;
+class DuoStageGestureFilter;
 } // namespace duoshared
 
 namespace duotube {
@@ -64,14 +69,10 @@ public:
     void setStatusMessage(const QString &msg);
     void setHeaderUserText(const QString &text);
 
-    void setKeyboardMirrorState(bool open,
-                                const QString &contextTitle,
-                                const QString &fieldLabel,
-                                const QString &valueText,
-                                bool isPassword,
-                                const QString &statusText,
-                                const QString &errorText = {},
-                                const QStringList &contextLines = {});
+    void dockInteractiveDeck(QWidget *deckContent);
+    void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
+    bool isDeckDocked() const;
+    duoshared::DuoStageGestureFilter *videoGestureFilter() const { return m_videoGestures; }
 
 public Q_SLOTS:
     void onArtworkReady(const QString &cacheKey, const QPixmap &pixmap);
@@ -87,6 +88,7 @@ Q_SIGNALS:
     void playlistRequested(const QString &playlistId);
     void channelVideosRequested(const QString &channelId);
     void unsubscribeRequested(const QString &channelId);
+    void gestureVolumeRequested(int percent);
     void themeToggleRequested();
     void quitRequested();
     void windowClosing();
@@ -99,9 +101,13 @@ private:
     QStackedWidget *m_rootStack = nullptr;
     duoshared::DuoHeaderBar *m_header = nullptr;
     QStackedWidget *m_tabStack = nullptr;
-    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
     TubeVideoWidget *m_videoWidget = nullptr;
+    duoshared::DuoStageGestureFilter *m_videoGestures = nullptr;
+    duoshared::DuoStageGestureFilter *m_browserGestures = nullptr;
     int m_preMirrorIdx = 0;
+    int m_lastLoadedSubRow = -1;
+    int m_lastLoadedPlRow = -1;
 
     // Lists
     QListWidget *m_homeList = nullptr;
@@ -140,6 +146,7 @@ public:
 
     void playQueue(const QVector<TubeTrack> &queue, int startIndex);
     void playTrack(const TubeTrack &track, double startSeconds = 0.0, bool startPaused = false);
+    void stopPlayback();
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -171,12 +178,17 @@ private:
 
     QStackedWidget *m_rootStack = nullptr;
     QStackedWidget *m_setupStepStack = nullptr;
+    QVBoxLayout *m_outerLayout = nullptr;
+    duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
     duoshared::DuoMpvAudio *m_audio = nullptr;
     TubeVideoWidget *m_video = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
+    duoshared::DuoScreenInhibitor *m_screenInhibitor = nullptr;
+    QTimer *m_volSaveTimer = nullptr;
     QLineEdit *m_activeInput = nullptr;
+    bool m_lastDualScreen = true;
 
     bool m_playingVideo = false;
     bool m_mediaLoaded = false;
@@ -229,11 +241,13 @@ private:
     QPushButton *m_shuffleBtn = nullptr;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_playPauseBtn = nullptr;
+    QPushButton *m_stopBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_repeatBtn = nullptr;
 
     duoshared::TouchSlider *m_volSlider = nullptr;
     QLabel *m_volLabel = nullptr;
+    QPushButton *m_bgPlayBtn = nullptr;
     QPushButton *m_dimBtn = nullptr;
 
     QVector<TubeTrack> m_queue;
@@ -271,6 +285,8 @@ private:
     void onPlaybackEndTick(bool fromVideo);
     void onToggleMusicOnly(bool enabled);
     void onToggleSubscribe();
+    void updateDimDetails();
+    void syncPowerFlags();
 };
 
 } // namespace duotube

@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -24,22 +25,29 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
+#include <QLockFile>
 #include <QMainWindow>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QPair>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QScroller>
+#include <QScrollerProperties>
 #include <QSet>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QStyleFactory>
+#include <QStyleOptionSlider>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -450,13 +458,110 @@ QLabel *makeDescLabel(const QString &text) {
     return lbl;
 }
 
+class TouchSlider final : public QSlider {
+public:
+    explicit TouchSlider(Qt::Orientation orientation, QWidget *parent = nullptr)
+        : QSlider(orientation, parent) {
+        setMinimumHeight(40);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) {
+            setSliderDown(true);
+            const int v = valueFromPos(event->position());
+            setValue(v);
+            emit sliderPressed();
+            emit sliderMoved(v);
+            event->accept();
+            return;
+        }
+        QSlider::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if ((event->buttons() & Qt::LeftButton) && isSliderDown()) {
+            const int v = valueFromPos(event->position());
+            setValue(v);
+            emit sliderMoved(v);
+            event->accept();
+            return;
+        }
+        QSlider::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && isSliderDown()) {
+            const int v = valueFromPos(event->position());
+            setValue(v);
+            setSliderDown(false);
+            emit sliderReleased();
+            event->accept();
+            return;
+        }
+        QSlider::mouseReleaseEvent(event);
+    }
+
+private:
+    int valueFromPos(const QPointF &pos) const {
+        QStyleOptionSlider opt;
+        initStyleOption(&opt);
+        const QRect hr = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+        const int hw = std::max(1, hr.width());
+        const int span = std::max(1, width() - hw);
+        const int px = static_cast<int>(std::lround(pos.x())) - (hw / 2);
+        return QStyle::sliderValueFromPosition(minimum(), maximum(), std::clamp(px, 0, span), span, opt.upsideDown);
+    }
+};
+
+void tuneTouchScroller(QWidget *viewport) {
+    if (!viewport)
+        return;
+    QScroller::grabGesture(viewport, QScroller::LeftMouseButtonGesture);
+    if (QScroller *sc = QScroller::scroller(viewport)) {
+        QScrollerProperties props = sc->scrollerProperties();
+        props.setScrollMetric(QScrollerProperties::DragStartDistance, 0.002);
+        props.setScrollMetric(QScrollerProperties::MousePressEventDelay, 0.15);
+        props.setScrollMetric(QScrollerProperties::AxisLockThreshold, 0.85);
+        props.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy,
+                              QVariant::fromValue(QScrollerProperties::OvershootAlwaysOff));
+        props.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy,
+                              QVariant::fromValue(QScrollerProperties::OvershootAlwaysOff));
+        props.setScrollMetric(QScrollerProperties::OvershootDragDistanceFactor, 0.0);
+        props.setScrollMetric(QScrollerProperties::OvershootScrollDistanceFactor, 0.0);
+        props.setScrollMetric(QScrollerProperties::DecelerationFactor, 0.22);
+        props.setScrollMetric(QScrollerProperties::MaximumVelocity, 0.85);
+        props.setScrollMetric(QScrollerProperties::FrameRate,
+                              QVariant::fromValue(QScrollerProperties::Fps60));
+        sc->setScrollerProperties(props);
+    }
+}
+
+void tuneTouchView(QAbstractItemView *view) {
+    if (!view)
+        return;
+    view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    view->setAutoScroll(false);
+    view->setDragEnabled(false);
+    if (QScrollBar *vsb = view->verticalScrollBar())
+        vsb->setSingleStep(28);
+    tuneTouchScroller(view->viewport());
+}
+
 QScrollArea *wrapScroll(QWidget *content) {
+    if (content) {
+        content->setObjectName(QStringLiteral("ScrollContent"));
+        content->setAttribute(Qt::WA_StyledBackground, true);
+    }
     auto *sa = new QScrollArea();
     sa->setWidgetResizable(true);
     sa->setFrameShape(QFrame::NoFrame);
     sa->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    if (QScrollBar *vsb = sa->verticalScrollBar())
+        vsb->setSingleStep(28);
     sa->setWidget(content);
-    QScroller::grabGesture(sa->viewport(), QScroller::LeftMouseButtonGesture);
+    tuneTouchScroller(sa->viewport());
     return sa;
 }
 
@@ -468,39 +573,41 @@ class MainWindow final : public QMainWindow {
 public:
     explicit MainWindow(QWidget *parent = nullptr) : QMainWindow(parent) {
         setWindowTitle(QStringLiteral("DuoLite Control"));
-        resize(900, 620);
+        resize(780, 520);
 
-        m_darkMode = readTrimmed(duoUserConfigDir() + QStringLiteral("/theme"), QStringLiteral("dark"))
-                         .compare(QStringLiteral("light"), Qt::CaseInsensitive) != 0;
+        m_amoledMode = readTrimmed(duoUserConfigDir() + QStringLiteral("/theme"), QStringLiteral("amoled"))
+                           .compare(QStringLiteral("midnight"), Qt::CaseInsensitive) != 0;
 
         auto *central = new QWidget(this);
         setCentralWidget(central);
         auto *root = new QVBoxLayout(central);
-        root->setContentsMargins(10, 10, 10, 8);
+        root->setContentsMargins(10, 8, 10, 8);
         root->setSpacing(8);
 
-        // Top bar with title + Dark/Light toggle
+        // Top bar with title + AMOLED/Midnight toggle
         auto *topBar = new QHBoxLayout();
         auto *titleLbl = new QLabel(QStringLiteral("DuoLite Control"));
         QFont tf = titleLbl->font();
         tf.setBold(true);
-        tf.setPointSize(tf.pointSize() + 2);
+        tf.setPointSize(tf.pointSize() + 3);
         titleLbl->setFont(tf);
         m_themeBtn = new QPushButton();
-        m_themeBtn->setToolTip(QStringLiteral("Switch between Dark and Light appearance"));
+        m_themeBtn->setMinimumHeight(42);
+        m_themeBtn->setToolTip(QStringLiteral("Switch between AMOLED Black and Midnight Slate"));
         connect(m_themeBtn, &QPushButton::clicked, this, &MainWindow::onToggleTheme);
         topBar->addWidget(titleLbl);
         topBar->addStretch(1);
         topBar->addWidget(m_themeBtn);
         root->addLayout(topBar);
 
-        // Sidebar + stacked pages (lazy-built for tabs 1..4)
+        // Sidebar + stacked pages (lazy-built for tabs 1..5)
         auto *split = new QHBoxLayout();
-        split->setSpacing(12);
+        split->setSpacing(10);
         root->addLayout(split, 1);
 
         m_sidebar = new QListWidget();
-        m_sidebar->setFixedWidth(175);
+        m_sidebar->setFixedWidth(164);
+        tuneTouchView(m_sidebar);
         m_sidebar->addItems({
             QStringLiteral("Buttons"),
             QStringLiteral("Bottom Bar"),
@@ -523,6 +630,7 @@ public:
         m_sidebar->setCurrentRow(0);
 
         m_statusLbl = new QLabel(QStringLiteral("Ready."));
+        m_statusLbl->setWordWrap(true);
         root->addWidget(m_statusLbl);
 
         applyTheme();
@@ -530,12 +638,12 @@ public:
 
 private slots:
     void onToggleTheme() {
-        m_darkMode = !m_darkMode;
+        m_amoledMode = !m_amoledMode;
         writeTextFile(duoUserConfigDir() + QStringLiteral("/theme"),
-                      m_darkMode ? QStringLiteral("dark\n") : QStringLiteral("light\n"));
+                      m_amoledMode ? QStringLiteral("amoled\n") : QStringLiteral("midnight\n"));
         applyTheme();
-        setStatus(m_darkMode ? QStringLiteral("Theme set to Dark mode.")
-                             : QStringLiteral("Theme set to Light mode."));
+        setStatus(m_amoledMode ? QStringLiteral("Theme set to AMOLED Black.")
+                               : QStringLiteral("Theme set to Midnight Slate."));
     }
 
     void onTabChanged(int idx) {
@@ -566,34 +674,52 @@ private slots:
 
 private:
     void applyTheme() {
-        m_themeBtn->setText(m_darkMode ? QStringLiteral("Light Mode") : QStringLiteral("Dark Mode"));
-        if (m_darkMode) {
-            qApp->setStyleSheet(QStringLiteral(R"(
-                QMainWindow, QDialog { background-color: #181b20; color: #e5e7eb; }
-                QWidget { color: #e5e7eb; }
-                QListWidget, QTableWidget { background-color: #20242c; border: 1px solid #303642; border-radius: 6px; }
-                QListWidget::item { padding: 8px 10px; }
-                QListWidget::item:selected { background-color: #2563eb; color: #ffffff; border-radius: 4px; }
-                QHeaderView::section { background-color: #252a34; color: #e5e7eb; padding: 5px; border: 0; border-bottom: 1px solid #303642; }
-                QPushButton { background-color: #272c36; border: 1px solid #3a4150; border-radius: 6px; min-height: 32px; padding: 4px 12px; }
-                QPushButton:hover { background-color: #323946; }
-                QPushButton[duoActive="true"] { background-color: #2563eb; color: #ffffff; border: 1px solid #1d4ed8; font-weight: bold; }
-                QPushButton[duoActive="true"]:hover { background-color: #1d4ed8; }
-                QComboBox, QSpinBox { background-color: #272c36; border: 1px solid #3a4150; border-radius: 5px; min-height: 28px; padding: 2px 8px; }
-                QLabel[duoDesc="true"] { color: #9ca3af; font-size: 9pt; }
-                QLabel[duoMono="true"] { font-family: monospace; }
-            )"));
-        } else {
-            qApp->setStyleSheet(QStringLiteral(R"(
-                QPushButton { border: 1px solid #cbd5e1; border-radius: 6px; min-height: 32px; padding: 4px 12px; }
-                QPushButton[duoActive="true"] { background-color: #2563eb; color: #ffffff; border: 1px solid #1d4ed8; font-weight: bold; }
-                QPushButton[duoActive="true"]:hover { background-color: #1d4ed8; }
-                QListWidget::item { padding: 8px 10px; }
-                QListWidget::item:selected { background-color: #2563eb; color: #ffffff; border-radius: 4px; }
-                QLabel[duoDesc="true"] { color: #4b5563; font-size: 9pt; }
-                QLabel[duoMono="true"] { font-family: monospace; }
-            )"));
-        }
+        m_themeBtn->setText(m_amoledMode ? QStringLiteral("AMOLED Black") : QStringLiteral("Midnight Slate"));
+        const QString canvas = m_amoledMode ? QStringLiteral("#000000") : QStringLiteral("#0D1117");
+        const QString card = m_amoledMode ? QStringLiteral("#08080C") : QStringLiteral("#121823");
+        const QString btnBg = m_amoledMode ? QStringLiteral("#111118") : QStringLiteral("#1A2332");
+        const QString btnHov = m_amoledMode ? QStringLiteral("#1B1B26") : QStringLiteral("#222E42");
+        const QString border = m_amoledMode ? QStringLiteral("#232332") : QStringLiteral("#2A364B");
+        const QString desc = m_amoledMode ? QStringLiteral("#8B95A7") : QStringLiteral("#94A3B8");
+        const QString groove = m_amoledMode ? QStringLiteral("#16161F") : QStringLiteral("#1E293B");
+        const QString handle = m_amoledMode ? QStringLiteral("#2B2B3D") : QStringLiteral("#334155");
+
+        qApp->setStyleSheet(QStringLiteral(
+            "QMainWindow, QDialog, QScrollArea, QStackedWidget, QWidget#ScrollContent { background-color: %1; color: #DCE3EE; }\n"
+            "QScrollArea > QWidget > QWidget { background-color: %1; }\n"
+            "QWidget { color: #DCE3EE; font-size: 14px; }\n"
+            "QLabel { background-color: transparent; }\n"
+            "QListWidget, QTableWidget { background-color: %2; border: 1px solid %5; border-radius: 10px; outline: none; }\n"
+            "QListWidget::item { padding: 10px 12px; min-height: 36px; border-radius: 8px; }\n"
+            "QListWidget::item:selected { background-color: #075985; color: #FFFFFF; border: 1px solid #38BDF8; }\n"
+            "QTableWidget::item { padding: 8px 10px; }\n"
+            "QTableWidget::item:selected { background-color: #075985; color: #FFFFFF; }\n"
+            "QHeaderView::section { background-color: %3; color: #DCE3EE; padding: 8px; border: 0; border-bottom: 1px solid %5; font-weight: 700; }\n"
+            "QPushButton { background-color: %3; border: 1px solid %5; border-radius: 10px; min-height: 42px; padding: 5px 12px; font-weight: 600; color: #DCE3EE; }\n"
+            "QPushButton:hover { background-color: %4; }\n"
+            "QPushButton[duoActive=\"true\"] { background-color: #075985; color: #FFFFFF; border: 2px solid #38BDF8; font-weight: 700; }\n"
+            "QPushButton[duoActive=\"true\"]:hover { background-color: #0369A1; }\n"
+            "QComboBox, QSpinBox { background-color: %2; border: 1px solid %5; border-radius: 10px; min-height: 42px; padding: 4px 10px; color: #DCE3EE; combobox-popup: 0; }\n"
+            "QComboBox QAbstractItemView { background-color: %2; border: 1px solid #38BDF8; color: #DCE3EE; selection-background-color: #075985; }\n"
+            "QComboBox QAbstractItemView::item { min-height: 44px; padding: 8px 12px; }\n"
+            "QCheckBox, QRadioButton { spacing: 10px; min-height: 38px; }\n"
+            "QCheckBox::indicator { width: 22px; height: 22px; border-radius: 6px; border: 2px solid %5; background-color: %2; }\n"
+            "QCheckBox::indicator:checked { background-color: #38BDF8; border: 2px solid #38BDF8; }\n"
+            "QRadioButton::indicator { width: 20px; height: 20px; border-radius: 10px; border: 2px solid %5; background-color: %2; }\n"
+            "QRadioButton::indicator:checked { background-color: #38BDF8; border: 2px solid #38BDF8; }\n"
+            "QSlider { min-height: 40px; background: transparent; }\n"
+            "QSlider::groove:horizontal { height: 14px; background: %7; border-radius: 7px; }\n"
+            "QSlider::sub-page:horizontal { background: #38BDF8; border-radius: 7px; }\n"
+            "QSlider::handle:horizontal { background: #DCE3EE; border: 2px solid #38BDF8; width: 30px; height: 30px; margin: -8px 0; border-radius: 15px; }\n"
+            "QScrollBar:vertical { background: %1; width: 16px; margin: 2px; border-radius: 8px; }\n"
+            "QScrollBar::handle:vertical { background: %8; min-height: 44px; border-radius: 8px; }\n"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
+            "QScrollBar:horizontal { background: transparent; height: 0px; width: 0px; }\n"
+            "QScrollBar::handle:horizontal { height: 0px; width: 0px; }\n"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }\n"
+            "QLabel[duoDesc=\"true\"] { color: %6; font-size: 13px; }\n"
+            "QLabel[duoMono=\"true\"] { font-family: monospace; font-size: 13px; color: #94A3B8; }\n")
+            .arg(canvas, card, btnBg, btnHov, border, desc, groove, handle));
     }
 
     void setStatus(const QString &msg) {
@@ -654,7 +780,7 @@ private:
         for (auto it = m_bindings.cbegin(); it != m_bindings.cend(); ++it)
             obj.insert(it.key(), it.value());
         const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
-        runAsync(kSysSet, {QStringLiteral("controller-json")}, payload,
+        runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("controller-json")}, payload,
                  [this](int rc, const QString &out) {
                      if (rc != 0)
                          setStatus(QStringLiteral("Failed saving bindings: ") + out);
@@ -712,8 +838,9 @@ private:
 
         box->addWidget(makeSectionLabel(QStringLiteral("Mouse Pointer Speed")));
         box->addWidget(makeDescLabel(QStringLiteral("Controls cursor movement speed when using the analog stick in desktop mouse mode.")));
-        auto *speedRow = new QHBoxLayout();
-        speedRow->setSpacing(8);
+        auto *speedGrid = new QGridLayout();
+        speedGrid->setSpacing(8);
+        int spIdx = 0;
         for (const auto &[spd, lbl] : QVector<QPair<QString, QString>>{
                  {QStringLiteral("500"), QStringLiteral("Slow (500)")},
                  {QStringLiteral("900"), QStringLiteral("Normal (900)")},
@@ -732,21 +859,23 @@ private:
                              }
                          });
             });
-            speedRow->addWidget(b);
+            speedGrid->addWidget(b, spIdx / 2, spIdx % 2);
+            ++spIdx;
             m_mouseSpeedBtns.insert(spd, b);
         }
-        speedRow->addStretch(1);
-        box->addLayout(speedRow);
+        box->addLayout(speedGrid);
         setActiveGroup(m_mouseSpeedBtns, readMouseSpeed());
 
         m_btnTable = new QTableWidget(kButtons.size(), 2);
         m_btnTable->setHorizontalHeaderLabels({QStringLiteral("Button"), QStringLiteral("Action")});
         m_btnTable->horizontalHeader()->setStretchLastSection(true);
         m_btnTable->verticalHeader()->setVisible(false);
+        m_btnTable->verticalHeader()->setDefaultSectionSize(44);
         m_btnTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_btnTable->setSelectionMode(QAbstractItemView::SingleSelection);
         m_btnTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        QScroller::grabGesture(m_btnTable->viewport(), QScroller::LeftMouseButtonGesture);
+        m_btnTable->setMinimumHeight(260);
+        tuneTouchView(m_btnTable);
         for (int i = 0; i < kButtons.size(); ++i) {
             const auto &b = kButtons[i];
             const QString act = m_bindings.value(b.id, QStringLiteral("none"));
@@ -759,27 +888,35 @@ private:
         m_btnTable->resizeColumnToContents(0);
         box->addWidget(m_btnTable, 1);
 
-        auto *btnRow = new QHBoxLayout();
+        auto *btnRow = new QGridLayout();
+        btnRow->setSpacing(8);
         auto *changeBtn = new QPushButton(QStringLiteral("Change action…"));
         connect(changeBtn, &QPushButton::clicked, this, &MainWindow::onChangeButtonAction);
-        auto *learnBtn = new QPushButton(QStringLiteral("Learn: press a button…"));
+        auto *learnBtn = new QPushButton(QStringLiteral("Learn button…"));
         connect(learnBtn, &QPushButton::clicked, this, [this, learnBtn]() {
             learnBtn->setEnabled(false);
             setStatus(QStringLiteral("Press the physical button you want to change…"));
-            std::thread([this, learnBtn]() {
+            QPointer<MainWindow> safeSelf(this);
+            QPointer<QPushButton> safeBtn(learnBtn);
+            std::thread([safeSelf, safeBtn]() {
                 const QString hit = captureOneButton(5000);
-                QMetaObject::invokeMethod(this, [this, learnBtn, hit]() {
-                    learnBtn->setEnabled(true);
+                if (!safeSelf)
+                    return;
+                QMetaObject::invokeMethod(safeSelf, [safeSelf, safeBtn, hit]() {
+                    if (!safeSelf)
+                        return;
+                    if (safeBtn)
+                        safeBtn->setEnabled(true);
                     if (hit.isEmpty()) {
-                        setStatus(QStringLiteral("No button pressed (timed out)."));
+                        safeSelf->setStatus(QStringLiteral("No button pressed (timed out)."));
                         return;
                     }
-                    for (int r = 0; r < m_btnTable->rowCount(); ++r) {
-                        if (m_btnTable->item(r, 0)->data(Qt::UserRole).toString() == hit) {
-                            m_btnTable->selectRow(r);
-                            m_btnTable->scrollToItem(m_btnTable->item(r, 0));
-                            setStatus(QStringLiteral("Detected: ") + m_btnTable->item(r, 0)->text());
-                            onChangeButtonAction();
+                    for (int r = 0; r < safeSelf->m_btnTable->rowCount(); ++r) {
+                        if (safeSelf->m_btnTable->item(r, 0)->data(Qt::UserRole).toString() == hit) {
+                            safeSelf->m_btnTable->selectRow(r);
+                            safeSelf->m_btnTable->scrollToItem(safeSelf->m_btnTable->item(r, 0));
+                            safeSelf->setStatus(QStringLiteral("Detected: ") + safeSelf->m_btnTable->item(r, 0)->text());
+                            safeSelf->onChangeButtonAction();
                             break;
                         }
                     }
@@ -796,12 +933,11 @@ private:
             saveBindings();
             setStatus(QStringLiteral("Restored default button bindings."));
         });
-        btnRow->addWidget(changeBtn);
-        btnRow->addWidget(learnBtn);
-        btnRow->addStretch(1);
-        btnRow->addWidget(resetBtn);
+        btnRow->addWidget(changeBtn, 0, 0);
+        btnRow->addWidget(learnBtn, 0, 1);
+        btnRow->addWidget(resetBtn, 1, 0, 1, 2);
         box->addLayout(btnRow);
-        return page;
+        return wrapScroll(page);
     }
 
     void onChangeButtonAction() {
@@ -929,7 +1065,8 @@ private:
         box->addWidget(makeDescLabel(QStringLiteral("Configures the touch-friendly standalone bottom panel widgets, spacing, and height without a compressed system tray.")));
 
         m_barList = new QListWidget();
-        QScroller::grabGesture(m_barList->viewport(), QScroller::LeftMouseButtonGesture);
+        tuneTouchView(m_barList);
+        m_barList->setMinimumHeight(200);
         box->addWidget(m_barList, 1);
 
         auto *orderRow = new QHBoxLayout();
@@ -951,25 +1088,27 @@ private:
         orderRow->addStretch(1);
         box->addLayout(orderRow);
 
-        auto *optsRow = new QHBoxLayout();
-        optsRow->setSpacing(10);
-        optsRow->addWidget(new QLabel(QStringLiteral("Bar height (px):")));
+        auto *optsRow1 = new QHBoxLayout();
+        optsRow1->setSpacing(10);
+        optsRow1->addWidget(new QLabel(QStringLiteral("Bar height (px):")));
         m_barHeight = new QSpinBox();
         m_barHeight->setRange(48, 88);
         m_barHeight->setSingleStep(2);
-        optsRow->addWidget(m_barHeight);
+        optsRow1->addWidget(m_barHeight);
+        m_barFloating = new QCheckBox(QStringLiteral("Floating panel"));
+        optsRow1->addWidget(m_barFloating);
+        optsRow1->addStretch(1);
+        box->addLayout(optsRow1);
 
-        optsRow->addWidget(new QLabel(QStringLiteral("Spacing:")));
+        auto *optsRow2 = new QHBoxLayout();
+        optsRow2->setSpacing(10);
+        optsRow2->addWidget(new QLabel(QStringLiteral("Spacing:")));
         m_barSpacing = new QComboBox();
         m_barSpacing->addItem(QStringLiteral("Evenly spaced (full width)"), QStringLiteral("even"));
         m_barSpacing->addItem(QStringLiteral("Fixed gap (24 px)"), QStringLiteral("fixed"));
         m_barSpacing->addItem(QStringLiteral("Compact (no gaps)"), QStringLiteral("compact"));
-        optsRow->addWidget(m_barSpacing);
-
-        m_barFloating = new QCheckBox(QStringLiteral("Floating panel"));
-        optsRow->addWidget(m_barFloating);
-        optsRow->addStretch(1);
-        box->addLayout(optsRow);
+        optsRow2->addWidget(m_barSpacing, 1);
+        box->addLayout(optsRow2);
 
         auto *btnRow = new QHBoxLayout();
         auto *applyBtn = new QPushButton(QStringLiteral("Apply Bottom Bar"));
@@ -1018,7 +1157,7 @@ private:
         box->addLayout(btnRow);
 
         loadBottomBarUi();
-        return page;
+        return wrapScroll(page);
     }
 
     // ------------------------------------------------------------------
@@ -1073,7 +1212,7 @@ private:
         grid->setVerticalSpacing(10);
 
         auto makeSlider = []() {
-            auto *s = new QSlider(Qt::Horizontal);
+            auto *s = new TouchSlider(Qt::Horizontal);
             s->setRange(12, 100);
             return s;
         };
@@ -1130,8 +1269,9 @@ private:
 
         refreshBrightnessSliders();
 
-        auto *btnRow = new QHBoxLayout();
-        auto *togBtn = new QPushButton(QStringLiteral("Toggle Bottom Screen On / Off"));
+        auto *btnGrid = new QGridLayout();
+        btnGrid->setSpacing(8);
+        auto *togBtn = new QPushButton(QStringLiteral("Toggle Bottom Screen"));
         connect(togBtn, &QPushButton::clicked, this, [this]() {
             runAsync(QStringLiteral("/usr/local/bin/duo-backkey"), {QStringLiteral("--toggle-bottom")}, {},
                      [this](int rc, const QString &out) {
@@ -1149,11 +1289,10 @@ private:
         });
         auto *refBtn = new QPushButton(QStringLiteral("Refresh Sliders"));
         connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshBrightnessSliders);
-        btnRow->addWidget(togBtn);
-        btnRow->addWidget(detBtn);
-        btnRow->addStretch(1);
-        btnRow->addWidget(refBtn);
-        box->addLayout(btnRow);
+        btnGrid->addWidget(togBtn, 0, 0);
+        btnGrid->addWidget(refBtn, 0, 1);
+        btnGrid->addWidget(detBtn, 1, 0, 1, 2);
+        box->addLayout(btnGrid);
 
         box->addStretch(1);
         return wrapScroll(content);
@@ -1442,11 +1581,13 @@ private:
         box->addWidget(makeDescLabel(QStringLiteral("Native Wayland layer-shell overlay keyboard with Gboard layers (ABC, ?123, =\\<, Fn), multi-touch rollover, floating key previews, and direct EV_FF haptics.")));
 
         m_kbdStatusLbl = new QLabel();
+        m_kbdStatusLbl->setWordWrap(true);
         m_kbdStatusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_kbdStatusLbl->setProperty("duoMono", true);
         box->addWidget(m_kbdStatusLbl);
 
-        auto *actRow = new QHBoxLayout();
+        auto *actGrid = new QGridLayout();
+        actGrid->setSpacing(8);
         auto *togBtn = new QPushButton(QStringLiteral("Show / Hide Keyboard"));
         connect(togBtn, &QPushButton::clicked, this, [this]() {
             runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("toggle")}, {},
@@ -1465,15 +1606,16 @@ private:
         });
         auto *refBtn = new QPushButton(QStringLiteral("Refresh Status"));
         connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshKeyboardInfo);
-        actRow->addWidget(togBtn);
-        actRow->addWidget(rstBtn);
-        actRow->addStretch(1);
-        actRow->addWidget(refBtn);
-        box->addLayout(actRow);
+        actGrid->addWidget(togBtn, 0, 0);
+        actGrid->addWidget(rstBtn, 0, 1);
+        actGrid->addWidget(refBtn, 1, 0, 1, 2);
+        box->addLayout(actGrid);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Overlay Height (DP-1 Logical PX)")));
         box->addWidget(makeDescLabel(QStringLiteral("Bottom panel logical resolution is 800×600 (scale 1.6). Changing height restarts duo-kbd in place.")));
-        auto *hRow = new QHBoxLayout();
+        auto *hGrid = new QGridLayout();
+        hGrid->setSpacing(8);
+        int hIdx = 0;
         for (const auto &[px, lbl] : QVector<QPair<QString, QString>>{
                  {QStringLiteral("340"), QStringLiteral("Compact (340)")},
                  {QStringLiteral("420"), QStringLiteral("Standard (420)")},
@@ -1490,11 +1632,11 @@ private:
                          });
                 setStatus(QStringLiteral("Keyboard height set to ") + px + QStringLiteral(" px."));
             });
-            hRow->addWidget(b);
+            hGrid->addWidget(b, hIdx / 2, hIdx % 2);
+            ++hIdx;
             m_kbdHeightBtns.insert(px, b);
         }
-        hRow->addStretch(1);
-        box->addLayout(hRow);
+        box->addLayout(hGrid);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Hardware LRA Haptics (aw86927 EV_FF)")));
         box->addWidget(makeDescLabel(QStringLiteral("Direct 18 ms light tap and 26 ms long-press LRA rumble feedback, live-reloaded via SIGHUP.")));
@@ -1566,6 +1708,7 @@ private:
         box->addWidget(makeDescLabel(QStringLiteral("Two-pass pure C++ dictation reusing /home/duo/.local/bin/whisper-cli and shared DuoGuac models on PipeWire.")));
 
         m_voiceStatusLbl = new QLabel();
+        m_voiceStatusLbl->setWordWrap(true);
         m_voiceStatusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_voiceStatusLbl->setProperty("duoMono", true);
         box->addWidget(m_voiceStatusLbl);
@@ -1585,8 +1728,10 @@ private:
         vmRow->addWidget(m_voiceModelCombo, 1);
         box->addLayout(vmRow);
 
-        auto *capRow = new QHBoxLayout();
-        capRow->addWidget(new QLabel(QStringLiteral("Max clip duration:")));
+        box->addWidget(new QLabel(QStringLiteral("Max clip duration:")));
+        auto *capGrid = new QGridLayout();
+        capGrid->setSpacing(8);
+        int capIdx = 0;
         for (const auto &[sec, lbl] : QVector<QPair<QString, QString>>{
                  {QStringLiteral("10"), QStringLiteral("10s")},
                  {QStringLiteral("15"), QStringLiteral("15s (Default)")},
@@ -1601,13 +1746,13 @@ private:
                 QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
                 setStatus(QStringLiteral("Voice max clip duration set to ") + sec + QStringLiteral("s."));
             });
-            capRow->addWidget(b);
+            capGrid->addWidget(b, capIdx / 2, capIdx % 2);
+            ++capIdx;
             m_voiceCapBtns.insert(sec, b);
         }
-        capRow->addStretch(1);
-        box->addLayout(capRow);
+        box->addLayout(capGrid);
 
-        m_voiceDraftCheck = new QCheckBox(QStringLiteral("Show live draft transcript while speaking (Pass 1, 2 threads @ nice +12)"));
+        m_voiceDraftCheck = new QCheckBox(QStringLiteral("Show live draft while speaking (Pass 1)"));
         connect(m_voiceDraftCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -1619,7 +1764,7 @@ private:
         });
         box->addWidget(m_voiceDraftCheck);
 
-        m_voicePolishCheck = new QCheckBox(QStringLiteral("Upgrade Pass 2 to ggml-base.en-q8_0.bin for prose punctuation polish"));
+        m_voicePolishCheck = new QCheckBox(QStringLiteral("Polish Pass 2 with ggml-base.en-q8_0"));
         connect(m_voicePolishCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -1708,13 +1853,16 @@ private:
         box->setSpacing(10);
 
         m_thermalLbl = new QLabel();
+        m_thermalLbl->setWordWrap(true);
         box->addWidget(m_thermalLbl);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Fan Profile")));
         box->addWidget(makeDescLabel(QStringLiteral("Controls when the cooling fan spins up based on SoC temperature.")));
-        auto *fanRow = new QHBoxLayout();
+        auto *fanGrid = new QGridLayout();
+        fanGrid->setSpacing(8);
+        int fanIdx = 0;
         for (const auto &[prof, desc] : QVector<QPair<QString, QString>>{
-                 {QStringLiteral("quiet"), QStringLiteral("Quiet (off <72°C)")},
+                 {QStringLiteral("quiet"), QStringLiteral("Quiet (<72°C)")},
                  {QStringLiteral("balanced"), QStringLiteral("Balanced (>62°C)")},
                  {QStringLiteral("performance"), QStringLiteral("Performance (>55°C)")},
              }) {
@@ -1727,15 +1875,16 @@ private:
                                                : QStringLiteral("Failed: ") + out);
                          });
             });
-            fanRow->addWidget(b);
+            fanGrid->addWidget(b, fanIdx / 2, fanIdx % 2);
+            ++fanIdx;
             m_fanBtns.insert(prof, b);
         }
-        fanRow->addStretch(1);
-        box->addLayout(fanRow);
+        box->addLayout(fanGrid);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Battery Charge Limit")));
         box->addWidget(makeDescLabel(QStringLiteral("Stops charging at the target percentage to reduce battery wear. On USB power the device runs in bypass mode without force-discharging.")));
-        auto *chgRow = new QHBoxLayout();
+        auto *chgGrid = new QGridLayout();
+        chgGrid->setSpacing(8);
         auto applyCharge = [this](int start, int end) {
             runAsync(QStringLiteral("sudo"),
                      {QStringLiteral("-n"), kSysSet, QStringLiteral("charge-limit"), QString::number(start), QString::number(end)},
@@ -1747,6 +1896,7 @@ private:
                      });
         };
         struct ChgPreset { int s; int e; QString lbl; };
+        int chgIdx = 0;
         for (const auto &p : QVector<ChgPreset>{
                  {95, 100, QStringLiteral("100% Full")},
                  {90, 95, QStringLiteral("95% High")},
@@ -1755,16 +1905,16 @@ private:
              }) {
             auto *b = new QPushButton(p.lbl);
             connect(b, &QPushButton::clicked, this, [applyCharge, s = p.s, e = p.e]() { applyCharge(s, e); });
-            chgRow->addWidget(b);
+            chgGrid->addWidget(b, chgIdx / 2, chgIdx % 2);
+            ++chgIdx;
             m_chgBtns.insert(QString::number(p.e), b);
         }
-        chgRow->addStretch(1);
-        box->addLayout(chgRow);
+        box->addLayout(chgGrid);
 
         m_chgDebounce = new QTimer(this);
         m_chgDebounce->setSingleShot(true);
         m_chgDebounce->setInterval(150);
-        m_chgSlider = new QSlider(Qt::Horizontal);
+        m_chgSlider = new TouchSlider(Qt::Horizontal);
         m_chgSlider->setRange(70, 100);
         auto *chgValLbl = new QLabel(QStringLiteral("--%"));
         connect(m_chgSlider, &QSlider::valueChanged, this, [this, chgValLbl](int val) {
@@ -1911,6 +2061,7 @@ private:
         box->addWidget(makeDescLabel(QStringLiteral("Live kernel, audio sink, service health, and display topology reported by KWin.")));
 
         m_sysLbl = new QLabel();
+        m_sysLbl->setWordWrap(true);
         m_sysLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_sysLbl->setProperty("duoMono", true);
         box->addWidget(m_sysLbl);
@@ -1927,7 +2078,7 @@ private:
         return wrapScroll(content);
     }
 
-    bool m_darkMode = true;
+    bool m_amoledMode = true;
     bool m_builtTabs[6] = {true, false, false, false, false, false};
 
     QPushButton *m_themeBtn = nullptr;
@@ -2005,9 +2156,19 @@ int main(int argc, char *argv[]) {
             benchStartup = true;
     }
 
+    QGuiApplication::setDesktopFileName(QStringLiteral("duo-controller"));
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("duolite-control"));
+    app.setApplicationName(QStringLiteral("duo-controller"));
     app.setApplicationDisplayName(QStringLiteral("DuoLite Control"));
+    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtimeDir.isEmpty())
+        runtimeDir = QDir::tempPath();
+    QLockFile instanceLock(runtimeDir + QStringLiteral("/duo-controller.lock"));
+    instanceLock.setStaleLockTime(0);
+    if (!benchStartup && !instanceLock.tryLock(50))
+        return 0;
 
     MainWindow win;
     win.show();

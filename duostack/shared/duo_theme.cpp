@@ -1,4 +1,5 @@
 #include "duo_theme.h"
+#include "duo_power.h"
 
 #include <QAbstractItemView>
 #include <QComboBox>
@@ -12,7 +13,9 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QScroller>
+#include <QScrollerProperties>
 #include <QShowEvent>
 #include <QStyle>
 #include <QStyleOptionSlider>
@@ -254,12 +257,18 @@ QString duoAppStyleSheet(ThemeMode mode,
         "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 168px; min-height: 28px; padding: 6px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 15px; font-weight: 700; }\n"
         "QTabBar::tab:selected { background-color: %12; color: %6; border-bottom: 2px solid %6; }\n"
         "QScrollArea { background-color: %9; border: none; }\n"
-        "QScrollBar:vertical { background: %9; width: 10px; margin: 2px; border-radius: 5px; }\n"
-        "QScrollBar::handle:vertical { background: %13; min-height: 36px; border-radius: 5px; }\n"
+        "QScrollBar:vertical { background: %9; width: 16px; margin: 2px; border-radius: 8px; }\n"
+        "QScrollBar::handle:vertical { background: %13; min-height: 44px; border-radius: 8px; }\n"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
-        "QScrollBar:horizontal { background: %9; height: 8px; margin: 2px; border-radius: 4px; }\n"
-        "QScrollBar::handle:horizontal { background: %13; min-width: 36px; border-radius: 4px; }\n"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }\n")
+        "QScrollBar:horizontal { background: transparent; height: 0px; width: 0px; }\n"
+        "QScrollBar::handle:horizontal { height: 0px; width: 0px; }\n"
+        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }\n"
+        "QCheckBox { spacing: 10px; font-size: 15px; min-height: 36px; }\n"
+        "QCheckBox::indicator { width: 22px; height: 22px; border-radius: 6px; border: 2px solid %2; background-color: %10; }\n"
+        "QCheckBox::indicator:checked { background-color: %6; border: 2px solid %6; }\n"
+        "QRadioButton { spacing: 10px; font-size: 15px; min-height: 36px; }\n"
+        "QRadioButton::indicator { width: 20px; height: 20px; border-radius: 10px; border: 2px solid %2; background-color: %10; }\n"
+        "QRadioButton::indicator:checked { background-color: %6; border: 2px solid %6; }\n")
         .arg(p.listBg, p.borderSoft, p.listItemHover, p.checkedBg, p.text, p.accent,
              p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg, p.scrollHandle);
 
@@ -340,14 +349,51 @@ CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
             m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
     });
 
+    m_holdTimer = new QTimer(this);
+    m_holdTimer->setInterval(25);
+    connect(m_holdTimer, &QTimer::timeout, this, [this]() {
+        if (!m_holding) {
+            m_holdTimer->stop();
+            return;
+        }
+        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_holdStartMs;
+        const int pct = std::clamp(static_cast<int>((elapsed * 100) / 2000), 0, 100);
+        if (m_unlockBar) {
+            m_unlockBar->setValue(pct);
+            m_unlockBar->show();
+        }
+        if (elapsed >= 2000) {
+            cancelHold();
+            Q_EMIT wakeRequested();
+        }
+    });
+
     auto *lay = new QVBoxLayout(this);
     lay->setAlignment(Qt::AlignCenter);
-    lay->setSpacing(14);
-    lay->setContentsMargins(60, 40, 60, 40);
+    lay->setSpacing(10);
+    lay->setContentsMargins(52, 32, 52, 32);
 
     m_clockLabel = new QLabel(QStringLiteral("--:--"), this);
     m_clockLabel->setAlignment(Qt::AlignCenter);
-    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 52px; font-weight: 700; color: #364152; background: transparent;"));
+    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 50px; font-weight: 700; color: #364152; background: transparent;"));
+
+    m_detailPrimaryLabel = new QLabel(this);
+    m_detailPrimaryLabel->setAlignment(Qt::AlignCenter);
+    m_detailPrimaryLabel->setWordWrap(true);
+    m_detailPrimaryLabel->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 700; color: #475569; background: transparent;"));
+    m_detailPrimaryLabel->hide();
+
+    m_detailSecondaryLabel = new QLabel(this);
+    m_detailSecondaryLabel->setAlignment(Qt::AlignCenter);
+    m_detailSecondaryLabel->setWordWrap(true);
+    m_detailSecondaryLabel->setStyleSheet(QStringLiteral("font-size: 13px; color: #334155; background: transparent;"));
+    m_detailSecondaryLabel->hide();
+
+    m_detailTertiaryLabel = new QLabel(this);
+    m_detailTertiaryLabel->setAlignment(Qt::AlignCenter);
+    m_detailTertiaryLabel->setWordWrap(true);
+    m_detailTertiaryLabel->setStyleSheet(QStringLiteral("font-size: 12px; color: #2A3444; background: transparent;"));
+    m_detailTertiaryLabel->hide();
 
     m_progressBar = new QProgressBar(this);
     m_progressBar->setRange(0, 1000);
@@ -359,34 +405,94 @@ CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
 
     m_progressText = new QLabel(QStringLiteral("00:00 / 00:00"), this);
     m_progressText->setAlignment(Qt::AlignCenter);
-    m_progressText->setStyleSheet(QStringLiteral("font-size: 16px; color: #364152; background: transparent;"));
+    m_progressText->setStyleSheet(QStringLiteral("font-size: 15px; color: #364152; background: transparent;"));
 
     m_subTextLabel = new QLabel(this);
     m_subTextLabel->setAlignment(Qt::AlignCenter);
-    m_subTextLabel->setStyleSheet(QStringLiteral("font-size: 14px; color: #2D3748; background: transparent;"));
+    m_subTextLabel->setWordWrap(true);
+    m_subTextLabel->setStyleSheet(QStringLiteral("font-size: 13px; color: #2D3748; background: transparent;"));
     m_subTextLabel->hide();
 
-    auto *hint = new QLabel(QStringLiteral("Tap anywhere to wake controls"), this);
-    hint->setAlignment(Qt::AlignCenter);
-    hint->setStyleSheet(QStringLiteral("font-size: 14px; color: #242C38; margin-top: 16px; background: transparent;"));
+    m_unlockBar = new QProgressBar(this);
+    m_unlockBar->setRange(0, 100);
+    m_unlockBar->setValue(0);
+    m_unlockBar->setTextVisible(false);
+    m_unlockBar->setFixedSize(260, 6);
+    m_unlockBar->setStyleSheet(QStringLiteral(
+        "QProgressBar { background-color: #111827; border-radius: 3px; border: none; }"
+        "QProgressBar::chunk { background-color: #38BDF8; border-radius: 3px; }"));
+    m_unlockBar->hide();
+
+    m_hintLabel = new QLabel(this);
+    m_hintLabel->setAlignment(Qt::AlignCenter);
+    m_hintLabel->setStyleSheet(QStringLiteral("font-size: 13px; color: #242C38; margin-top: 10px; background: transparent;"));
+    updateHintText();
 
     lay->addWidget(m_clockLabel);
+    lay->addWidget(m_detailPrimaryLabel);
+    lay->addWidget(m_detailSecondaryLabel);
+    lay->addWidget(m_detailTertiaryLabel);
     lay->addWidget(m_progressBar, 0, Qt::AlignCenter);
     lay->addWidget(m_progressText);
     lay->addWidget(m_subTextLabel);
-    lay->addWidget(hint);
+    lay->addWidget(m_unlockBar, 0, Qt::AlignCenter);
+    lay->addWidget(m_hintLabel);
     hide();
 }
 
+CinemaDimOverlay::~CinemaDimOverlay() {
+    restoreBacklightIfDimmed();
+}
+
 void CinemaDimOverlay::setAccentColor(const QString &accentHex) {
-    if (!m_progressBar || accentHex.trimmed().isEmpty())
+    if (accentHex.trimmed().isEmpty())
         return;
     const QColor dimCol(accentHex);
     const QColor blended(dimCol.red() / 2, dimCol.green() / 2, dimCol.blue() / 2);
-    m_progressBar->setStyleSheet(QStringLiteral(
-        "QProgressBar { background-color: #10141C; border-radius: 4px; border: none; }"
-        "QProgressBar::chunk { background-color: %1; border-radius: 4px; }")
-                                     .arg(blended.name(QColor::HexRgb)));
+    if (m_progressBar) {
+        m_progressBar->setStyleSheet(QStringLiteral(
+            "QProgressBar { background-color: #10141C; border-radius: 4px; border: none; }"
+            "QProgressBar::chunk { background-color: %1; border-radius: 4px; }")
+                                         .arg(blended.name(QColor::HexRgb)));
+    }
+    if (m_unlockBar) {
+        m_unlockBar->setStyleSheet(QStringLiteral(
+            "QProgressBar { background-color: #111827; border-radius: 3px; border: none; }"
+            "QProgressBar::chunk { background-color: %1; border-radius: 3px; }")
+                                       .arg(accentHex));
+    }
+}
+
+void CinemaDimOverlay::setHoldToUnlock(bool enabled) {
+    m_holdToUnlock = enabled;
+    cancelHold();
+    updateHintText();
+}
+
+void CinemaDimOverlay::setDimBottomBacklight(bool enabled) {
+    m_dimBottomBacklight = enabled;
+    if (!enabled)
+        restoreBacklightIfDimmed();
+}
+
+void CinemaDimOverlay::setMediaDetails(const QString &primary,
+                                       const QString &secondary,
+                                       const QString &tertiary,
+                                       bool showDetails) {
+    auto apply = [showDetails](QLabel *lbl, const QString &text) {
+        if (!lbl)
+            return;
+        if (showDetails && !text.trimmed().isEmpty()) {
+            lbl->setText(text.trimmed());
+            lbl->show();
+        } else {
+            lbl->clear();
+            lbl->hide();
+        }
+    };
+    apply(m_detailPrimaryLabel, primary);
+    apply(m_detailSecondaryLabel, secondary);
+    apply(m_detailTertiaryLabel, tertiary);
 }
 
 void CinemaDimOverlay::updateStatus(double posSec, double durSec, const QString &subText) {
@@ -410,6 +516,48 @@ void CinemaDimOverlay::updateStatus(double posSec, double durSec, const QString 
     }
 }
 
+void CinemaDimOverlay::updateCustomProgress(double fraction,
+                                            const QString &progressText,
+                                            const QString &subText) {
+    m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
+    const double clamped = std::clamp(fraction, 0.0, 1.0);
+    m_progressBar->setValue(static_cast<int>(std::lround(clamped * 1000.0)));
+    m_progressText->setText(progressText);
+    if (!subText.isEmpty()) {
+        m_subTextLabel->setText(subText);
+        m_subTextLabel->show();
+    } else {
+        m_subTextLabel->hide();
+    }
+}
+
+void CinemaDimOverlay::restoreBacklightIfDimmed() {
+    if (!m_backlightDimmed)
+        return;
+    m_backlightDimmed = false;
+    if (m_savedBottomBacklight > 1)
+        setBottomBacklight(m_savedBottomBacklight);
+    m_savedBottomBacklight = -1;
+}
+
+void CinemaDimOverlay::updateHintText() {
+    if (!m_hintLabel)
+        return;
+    m_hintLabel->setText(m_holdToUnlock
+                             ? QStringLiteral("Touch and hold 2 seconds to unlock controls")
+                             : QStringLiteral("Tap anywhere to wake controls"));
+}
+
+void CinemaDimOverlay::cancelHold() {
+    m_holding = false;
+    if (m_holdTimer)
+        m_holdTimer->stop();
+    if (m_unlockBar) {
+        m_unlockBar->setValue(0);
+        m_unlockBar->hide();
+    }
+}
+
 bool CinemaDimOverlay::eventFilter(QObject *watched, QEvent *event) {
     if (watched == parentWidget() && event->type() == QEvent::Resize)
         setGeometry(parentWidget()->rect());
@@ -426,26 +574,55 @@ void CinemaDimOverlay::showEvent(QShowEvent *event) {
     if (parentWidget())
         setGeometry(parentWidget()->rect());
     raise();
+    cancelHold();
     if (m_clockLabel)
         m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
     if (m_clockTimer)
         m_clockTimer->start();
+    if (m_dimBottomBacklight && !m_backlightDimmed) {
+        const int cur = readBottomBacklight();
+        if (cur > 1) {
+            m_savedBottomBacklight = cur;
+            m_backlightDimmed = true;
+            setBottomBacklight(1);
+        }
+    }
     QWidget::showEvent(event);
 }
 
 void CinemaDimOverlay::hideEvent(QHideEvent *event) {
+    cancelHold();
     if (m_clockTimer)
         m_clockTimer->stop();
+    restoreBacklightIfDimmed();
     QWidget::hideEvent(event);
 }
 
 void CinemaDimOverlay::mousePressEvent(QMouseEvent *event) {
     event->accept();
-    Q_EMIT wakeRequested();
+    if (!m_holdToUnlock) {
+        Q_EMIT wakeRequested();
+        return;
+    }
+    m_holding = true;
+    m_holdStartMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_unlockBar) {
+        m_unlockBar->setValue(0);
+        m_unlockBar->show();
+    }
+    if (m_holdTimer)
+        m_holdTimer->start();
+}
+
+void CinemaDimOverlay::mouseReleaseEvent(QMouseEvent *event) {
+    event->accept();
+    if (m_holding)
+        cancelHold();
 }
 
 void CinemaDimOverlay::keyPressEvent(QKeyEvent *event) {
     event->accept();
+    cancelHold();
     Q_EMIT wakeRequested();
 }
 
@@ -467,17 +644,54 @@ QString formatDuration(double seconds) {
         .arg(s, 2, 10, QLatin1Char('0'));
 }
 
+namespace {
+
+void configureTunedTouchScroller(QWidget *viewport) {
+    if (!viewport)
+        return;
+    QScroller::grabGesture(viewport, QScroller::LeftMouseButtonGesture);
+    QScroller *scroller = QScroller::scroller(viewport);
+    if (!scroller)
+        return;
+    QScrollerProperties props = scroller->scrollerProperties();
+    props.setScrollMetric(QScrollerProperties::DragStartDistance, 0.002);
+    props.setScrollMetric(QScrollerProperties::MousePressEventDelay, 0.15);
+    props.setScrollMetric(QScrollerProperties::AxisLockThreshold, 0.85);
+    props.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy,
+                          QVariant::fromValue(QScrollerProperties::OvershootAlwaysOff));
+    props.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy,
+                          QVariant::fromValue(QScrollerProperties::OvershootAlwaysOff));
+    props.setScrollMetric(QScrollerProperties::OvershootDragDistanceFactor, 0.0);
+    props.setScrollMetric(QScrollerProperties::OvershootScrollDistanceFactor, 0.0);
+    props.setScrollMetric(QScrollerProperties::DecelerationFactor, 0.22);
+    props.setScrollMetric(QScrollerProperties::MaximumVelocity, 0.85);
+    props.setScrollMetric(QScrollerProperties::FrameRate,
+                          QVariant::fromValue(QScrollerProperties::Fps60));
+    scroller->setScrollerProperties(props);
+}
+
+} // namespace
+
 void enableTouchScroll(QAbstractItemView *view) {
     if (!view)
         return;
+    view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    QScroller::grabGesture(view->viewport(), QScroller::LeftMouseButtonGesture);
+    view->setAutoScroll(false);
+    view->setDragEnabled(false);
+    view->setTextElideMode(Qt::ElideRight);
+    if (QScrollBar *vsb = view->verticalScrollBar())
+        vsb->setSingleStep(28);
+    configureTunedTouchScroller(view->viewport());
 }
 
 void enableTouchScroll(QScrollArea *area) {
     if (!area)
         return;
-    QScroller::grabGesture(area->viewport(), QScroller::LeftMouseButtonGesture);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    if (QScrollBar *vsb = area->verticalScrollBar())
+        vsb->setSingleStep(28);
+    configureTunedTouchScroller(area->viewport());
 }
 
 void enableHorizontalTouchScroll(QScrollArea *area) {
@@ -485,14 +699,20 @@ void enableHorizontalTouchScroll(QScrollArea *area) {
         return;
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    QScroller::grabGesture(area->viewport(), QScroller::LeftMouseButtonGesture);
+    configureTunedTouchScroller(area->viewport());
 }
 
 void enableTouchCombo(QComboBox *cb) {
     if (!cb || !cb->view())
         return;
+    cb->view()->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     cb->view()->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    QScroller::grabGesture(cb->view()->viewport(), QScroller::LeftMouseButtonGesture);
+    cb->view()->setAutoScroll(false);
+    cb->view()->setDragEnabled(false);
+    cb->view()->setTextElideMode(Qt::ElideRight);
+    if (QScrollBar *vsb = cb->view()->verticalScrollBar())
+        vsb->setSingleStep(28);
+    configureTunedTouchScroller(cb->view()->viewport());
 }
 
 } // namespace duoshared

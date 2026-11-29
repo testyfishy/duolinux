@@ -3,6 +3,8 @@
 #include "duo_icon.h"
 #include "duo_mpv_audio.h"
 #include "duo_osk.h"
+#include "duo_power.h"
+#include "duo_stage_gestures.h"
 #include "duo_ui.h"
 #include "spot_client.h"
 #include "spot_config.h"
@@ -117,13 +119,17 @@ void SpotStageWindow::buildUi() {
     m_playlistsList = makeList(plPage);
     m_playlistTracksList = makeList(plPage);
     connect(m_playlistsList, &QListWidget::currentRowChanged, this, [this](int r) {
-        if (r >= 0 && r < m_playlists.size())
+        if (r >= 0 && r < m_playlists.size() && r != m_lastLoadedPlRow) {
+            m_lastLoadedPlRow = r;
             Q_EMIT playlistRequested(m_playlists.at(r).id);
+        }
     });
     connect(m_playlistsList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
         const int r = m_playlistsList->row(item);
-        if (r >= 0 && r < m_playlists.size())
+        if (r >= 0 && r < m_playlists.size() && r != m_lastLoadedPlRow) {
+            m_lastLoadedPlRow = r;
             Q_EMIT playlistRequested(m_playlists.at(r).id);
+        }
     });
     connect(m_playlistTracksList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
         if (shouldDedupActivation(item, false))
@@ -199,9 +205,18 @@ void SpotStageWindow::buildUi() {
 
     m_rootStack->addWidget(mainPage);
 
-    // Page 1: Top-Screen OSK Mirror
-    m_kbdMirror = new duoshared::DuoKeyboardMirrorWidget(duoshared::AppId::DuoSpot, this);
-    m_rootStack->addWidget(m_kbdMirror);
+    // Page 1: Interactive Top-Screen OSK Dock Host
+    m_oskDockHost = new duoshared::DuoOskDockHost(duoshared::AppId::DuoSpot, this);
+    m_rootStack->addWidget(m_oskDockHost);
+
+    m_gestures = new duoshared::DuoStageGestureFilter(
+        this, m_tabStack, duoshared::DuoStageGestureFilter::Mode::EdgeStrips, this);
+    m_gestures->setAccentColor(QColor(duoshared::appBrand(duoshared::AppId::DuoSpot).accentHex));
+    m_gestures->setEnabledCallback([this]() {
+        return m_rootStack && m_rootStack->currentIndex() == 0;
+    });
+    connect(m_gestures, &duoshared::DuoStageGestureFilter::volumeRequested,
+            this, &SpotStageWindow::gestureVolumeRequested);
 
     m_rootStack->setCurrentIndex(0);
 }
@@ -229,7 +244,7 @@ void SpotStageWindow::closeEvent(QCloseEvent *event) {
 void SpotStageWindow::applyTheme(duoshared::ThemeMode mode) {
     setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoSpot));
     if (m_header) m_header->setThemeMode(mode);
-    if (m_kbdMirror) m_kbdMirror->applyTheme(mode);
+    if (m_oskDockHost) m_oskDockHost->applyTheme(mode);
 }
 
 void SpotStageWindow::switchTab(int tabIdx) {
@@ -293,6 +308,7 @@ void SpotStageWindow::populateTrackList(QListWidget *lw, const QVector<SpotTrack
 
 void SpotStageWindow::setPlaylists(const QVector<SpotPlaylist> &playlists) {
     m_playlists = playlists;
+    m_lastLoadedPlRow = -1;
     m_playlistsList->clear();
     for (const auto &pl : m_playlists) {
         auto *it = new QListWidgetItem(duoshared::placeholderCoverIcon(kStageArtSize, 8),
@@ -365,22 +381,26 @@ void SpotStageWindow::onArtworkReady(const QString &cacheKey, const QPixmap &pix
     }
 }
 
-void SpotStageWindow::setKeyboardMirrorState(bool open,
-                                             const QString &contextTitle,
-                                             const QString &fieldLabel,
-                                             const QString &valueText,
-                                             bool isPassword,
-                                             const QString &statusText,
-                                             const QString &errorText,
-                                             const QStringList &contextLines) {
-    if (open) {
-        if (m_rootStack->currentIndex() != 1)
-            m_preMirrorIdx = m_rootStack->currentIndex();
-        m_kbdMirror->setMirrorState(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
-        m_rootStack->setCurrentIndex(1);
-    } else if (m_rootStack->currentIndex() == 1) {
+void SpotStageWindow::dockInteractiveDeck(QWidget *deckContent) {
+    if (!m_oskDockHost || !deckContent)
+        return;
+    if (m_rootStack->currentIndex() != 1)
+        m_preMirrorIdx = m_rootStack->currentIndex();
+    m_oskDockHost->dockWidget(deckContent);
+    m_rootStack->setCurrentIndex(1);
+}
+
+void SpotStageWindow::undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent) {
+    if (!m_oskDockHost)
+        return;
+    if (m_oskDockHost->isDocked())
+        m_oskDockHost->undockWidget(originalParentLayout, originalParent);
+    if (m_rootStack->currentIndex() == 1)
         m_rootStack->setCurrentIndex(m_preMirrorIdx);
-    }
+}
+
+bool SpotStageWindow::isDeckDocked() const {
+    return m_oskDockHost && m_oskDockHost->isDocked();
 }
 
 // ---------------------------------------------------------------------------
@@ -432,18 +452,22 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
             m_seekSlider->setValue(static_cast<int>(m_connectPositionSec));
         }
         if (m_dimOverlay && m_dimOverlay->isVisible())
-            m_dimOverlay->updateStatus(m_connectPositionSec, m_connectDurationSec, m_titleLabel->text());
+            updateDimDetails();
     });
     m_connectTickTimer->start();
 
     m_dimClockTimer = new QTimer(this);
     m_dimClockTimer->setInterval(15000);
     connect(m_dimClockTimer, &QTimer::timeout, this, [this]() {
-        if (m_dimOverlay && m_dimOverlay->isVisible()) {
-            const double pos = m_usingConnectPlayback ? m_connectPositionSec : m_audio->position();
-            const double dur = m_usingConnectPlayback ? m_connectDurationSec : m_audio->duration();
-            m_dimOverlay->updateStatus(pos, dur, m_titleLabel->text());
+        if (m_stage) {
+            QStringList tags;
+            if (!m_cfg.userDisplayName.isEmpty())
+                tags.append(m_cfg.userDisplayName);
+            tags.append(m_lastDualScreen ? QStringLiteral("Dual") : QStringLiteral("Single"));
+            m_stage->setHeaderUserText(duoshared::readDeviceTelemetry(tags));
         }
+        if (m_dimOverlay && m_dimOverlay->isVisible())
+            updateDimDetails();
     });
     m_dimClockTimer->start();
 
@@ -489,7 +513,7 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
                 m_seekSlider->setValue(static_cast<int>(sec));
             }
             if (m_dimOverlay->isVisible())
-                m_dimOverlay->updateStatus(sec, m_audio->duration(), m_titleLabel->text());
+                updateDimDetails();
         });
         connect(m_audio, &duoshared::DuoMpvAudio::durationChanged, this, [this](double dur) {
             if (m_usingConnectPlayback)
@@ -503,6 +527,7 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
                 return;
             m_playing = !paused;
             m_playPauseBtn->setText(paused ? QStringLiteral("▶  Play") : QStringLiteral("⏸  Pause"));
+            syncAudioPowerFlag();
         });
         connect(m_audio, &duoshared::DuoMpvAudio::trackEnded, this, [this]() {
             if (m_usingConnectPlayback)
@@ -511,6 +536,11 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
                 playTrack(m_queue.at(m_queueIdx));
             else
                 stepQueue(+1);
+        });
+        connect(m_audio, &duoshared::DuoMpvAudio::playbackError, this, [this](const QString &msg) {
+            if (!m_usingConnectPlayback && m_statusLabel)
+                m_statusLabel->setText(QStringLiteral("Audio error: %1").arg(msg));
+            syncAudioPowerFlag();
         });
     }
 
@@ -536,13 +566,24 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
                 [this](const SpotTrack &, const QVector<SpotTrack> &ctx, int idx) { playQueue(ctx, idx); });
         connect(m_stage, &SpotStageWindow::queueIndexRequested, this,
                 [this](int idx) { playQueue(m_queue, idx); });
+        connect(m_stage, &SpotStageWindow::gestureVolumeRequested, this, [this](int pct) {
+            if (m_volSlider)
+                m_volSlider->setValue(std::clamp(pct, 0, 100));
+        });
+        if (auto *gf = m_stage->gestureFilter())
+            gf->setVolumeGetter([this]() { return m_cfg.volume; });
         connect(m_stage, &SpotStageWindow::themeToggleRequested, m_themeBtn, &QPushButton::click);
         connect(m_stage, &SpotStageWindow::quitRequested, this, &SpotDeckWindow::quitRequested);
     }
 }
 
 void SpotDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_stage && m_stage->isDeckDocked())
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
+    if (m_dimOverlay)
+        m_dimOverlay->restoreBacklightIfDimmed();
     if (m_audio) m_audio->stop();
+    duoshared::syncAudioKeepAwakePid(false);
     if (m_client) {
         m_client->cancelPendingProbe();
         m_client->cancelOAuthPkce();
@@ -558,14 +599,18 @@ void SpotDeckWindow::resizeEvent(QResizeEvent *event) {
 }
 
 void SpotDeckWindow::buildUi() {
-    auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(0);
+    m_outerLayout = new QVBoxLayout(this);
+    m_outerLayout->setContentsMargins(0, 0, 0, 0);
+    m_outerLayout->setSpacing(0);
+
+    m_oskPlaceholder = new duoshared::DuoOskDeckPlaceholder(QStringLiteral("DuoSpot"), this);
+    m_oskPlaceholder->hide();
+    m_outerLayout->addWidget(m_oskPlaceholder);
 
     m_rootStack = new QStackedWidget(this);
     m_rootStack->addWidget(createLoginPage());
     m_rootStack->addWidget(createPlayerPage());
-    outer->addWidget(m_rootStack);
+    m_outerLayout->addWidget(m_rootStack, 1);
 
     m_dimOverlay = new duoshared::CinemaDimOverlay(this);
     m_dimOverlay->setAccentColor(duoshared::appBrand(duoshared::AppId::DuoSpot).accentHex);
@@ -915,7 +960,7 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     });
 
     m_refreshDevicesBtn = new QPushButton(QStringLiteral("Refresh"), playerCard);
-    m_refreshDevicesBtn->setStyleSheet(QStringLiteral("min-height: 36px; padding: 4px 10px; font-size: 13px;"));
+    m_refreshDevicesBtn->setMinimumHeight(44);
     connect(m_refreshDevicesBtn, &QPushButton::clicked, this, [this]() {
         if (m_client) m_client->fetchDevices();
     });
@@ -973,7 +1018,7 @@ QWidget *SpotDeckWindow::createPlayerPage() {
 
     m_playPauseBtn = new QPushButton(QStringLiteral("▶  Play"), page);
     m_playPauseBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_playPauseBtn->setMinimumHeight(72);
+    m_playPauseBtn->setMinimumHeight(64);
     connect(m_playPauseBtn, &QPushButton::clicked, this, [this]() {
         if ((!m_mediaLoaded || m_queueIdx < 0) && !m_queue.isEmpty()) {
             const int startIdx = (m_queueIdx >= 0 && m_queueIdx < m_queue.size()) ? m_queueIdx : 0;
@@ -989,16 +1034,22 @@ QWidget *SpotDeckWindow::createPlayerPage() {
             m_client->sendConnectCommand(QStringLiteral("PUT"),
                                          m_playing ? QStringLiteral("/me/player/play") : QStringLiteral("/me/player/pause"));
         }
+        syncAudioPowerFlag();
     });
 
+    m_stopBtn = new QPushButton(QStringLiteral("■"), page);
+    m_stopBtn->setObjectName(QStringLiteral("DangerButton"));
+    m_stopBtn->setMinimumSize(58, 64);
+    connect(m_stopBtn, &QPushButton::clicked, this, &SpotDeckWindow::stopPlayback);
+
     m_nextBtn = new QPushButton(QStringLiteral("Next  ⏭"), page);
-    m_nextBtn->setMinimumHeight(72);
+    m_nextBtn->setMinimumHeight(64);
     connect(m_nextBtn, &QPushButton::clicked, this, [this]() { stepQueue(+1); });
 
     m_repeatBtn = new QPushButton(QStringLiteral("Repeat"), page);
     m_repeatBtn->setCheckable(true);
     m_repeatBtn->setChecked(m_cfg.repeatTrack);
-    m_repeatBtn->setMinimumHeight(62);
+    m_repeatBtn->setMinimumHeight(58);
     connect(m_repeatBtn, &QPushButton::clicked, this, [this](bool on) {
         m_cfg.repeatTrack = on;
         SpotConfigStore::saveConfig(m_cfg);
@@ -1012,13 +1063,14 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     transRow->addWidget(m_shuffleBtn);
     transRow->addWidget(m_prevBtn, 1);
     transRow->addWidget(m_playPauseBtn, 2);
+    transRow->addWidget(m_stopBtn);
     transRow->addWidget(m_nextBtn, 1);
     transRow->addWidget(m_repeatBtn);
     lay->addLayout(transRow);
 
-    // Volume + CinemaDim
+    // Volume + Background Play + Cinema Dim
     auto *volRow = new QHBoxLayout();
-    volRow->setSpacing(10);
+    volRow->setSpacing(6);
     auto *volDown = new QPushButton(QStringLiteral("Vol -"), page);
     volDown->setMinimumHeight(46);
     connect(volDown, &QPushButton::clicked, this, [this]() { m_volSlider->setValue(std::max(0, m_cfg.volume - 10)); });
@@ -1029,7 +1081,7 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int val) {
         m_cfg.volume = val;
         if (m_audio) m_audio->setVolume(val);
-        m_volLabel->setText(QStringLiteral("Vol %1%").arg(val));
+        m_volLabel->setText(val == 0 ? QStringLiteral("Muted") : QStringLiteral("%1%").arg(val));
         m_volDebounceTimer->start();
     });
 
@@ -1037,15 +1089,22 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     volUp->setMinimumHeight(46);
     connect(volUp, &QPushButton::clicked, this, [this]() { m_volSlider->setValue(std::min(100, m_cfg.volume + 10)); });
 
-    m_volLabel = new QLabel(QStringLiteral("Vol %1%").arg(m_cfg.volume), page);
+    m_volLabel = new QLabel(m_cfg.volume == 0 ? QStringLiteral("Muted") : QStringLiteral("%1%").arg(m_cfg.volume), page);
     m_volLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_volLabel->setMinimumWidth(46);
+
+    m_bgPlayBtn = new QPushButton(QStringLiteral("🌙 Bg"), page);
+    m_bgPlayBtn->setMinimumHeight(46);
+    connect(m_bgPlayBtn, &QPushButton::clicked, this, [this]() {
+        const QString title = m_titleLabel ? m_titleLabel->text() : QString();
+        if (duoshared::enterBackgroundAudioPlay(QStringLiteral("DuoSpot"), title, m_stage, this, true))
+            syncAudioPowerFlag();
+    });
 
     m_dimBtn = new QPushButton(QStringLiteral("Cinema Dim"), page);
     m_dimBtn->setMinimumHeight(46);
     connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
-        const double pos = m_usingConnectPlayback ? m_connectPositionSec : m_audio->position();
-        const double dur = m_usingConnectPlayback ? m_connectDurationSec : m_audio->duration();
-        m_dimOverlay->updateStatus(pos, dur, m_titleLabel->text());
+        updateDimDetails();
         m_dimOverlay->setGeometry(rect());
         m_dimOverlay->show();
         m_dimOverlay->raise();
@@ -1055,6 +1114,7 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     volRow->addWidget(m_volSlider, 1);
     volRow->addWidget(volUp);
     volRow->addWidget(m_volLabel);
+    volRow->addWidget(m_bgPlayBtn);
     volRow->addWidget(m_dimBtn);
     lay->addLayout(volRow);
 
@@ -1082,10 +1142,54 @@ void SpotDeckWindow::applyTheme(duoshared::ThemeMode mode) {
 }
 
 void SpotDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {
+    m_lastDualScreen = assignment.dualScreen;
     if (m_stage) {
         m_stage->setHeaderUserText(duoshared::readDeviceTelemetry(
             {assignment.dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
     }
+}
+
+void SpotDeckWindow::stopPlayback() {
+    m_mediaLoaded = false;
+    m_playing = false;
+    if (m_audio) m_audio->stop();
+    if (m_usingConnectPlayback && m_client)
+        m_client->sendConnectCommand(QStringLiteral("PUT"), QStringLiteral("/me/player/pause"));
+    m_usingConnectPlayback = false;
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        m_dimOverlay->hide();
+    if (m_playPauseBtn)
+        m_playPauseBtn->setText(QStringLiteral("▶  Play"));
+    if (m_posLabel) m_posLabel->setText(QStringLiteral("00:00"));
+    if (m_durLabel) m_durLabel->setText(QStringLiteral("00:00"));
+    if (m_seekSlider) {
+        QSignalBlocker sb(m_seekSlider);
+        m_seekSlider->setValue(0);
+    }
+    if (m_statusLabel)
+        m_statusLabel->setText(QStringLiteral("Stopped"));
+    syncAudioPowerFlag();
+}
+
+void SpotDeckWindow::updateDimDetails() {
+    if (!m_dimOverlay)
+        return;
+    const double pos = m_usingConnectPlayback ? m_connectPositionSec : (m_audio ? m_audio->position() : 0.0);
+    const double dur = m_usingConnectPlayback ? m_connectDurationSec : (m_audio ? m_audio->duration() : 0.0);
+    const QString title = m_titleLabel ? m_titleLabel->text() : QString();
+    const QString artist = m_artistLabel ? m_artistLabel->text() : QString();
+    const QString dev = m_deviceCombo ? m_deviceCombo->currentText() : QStringLiteral("Local");
+    const QString trackInfo = QStringLiteral("Track %1 / %2 · %3")
+                                  .arg(std::max(1, m_queueIdx + 1))
+                                  .arg(std::max(1, static_cast<int>(m_queue.size())))
+                                  .arg(dev);
+    m_dimOverlay->setMediaDetails(title, artist, trackInfo, true);
+    m_dimOverlay->updateStatus(pos, dur, {});
+}
+
+void SpotDeckWindow::syncAudioPowerFlag() {
+    const bool localAudioPlaying = m_mediaLoaded && m_playing && !m_usingConnectPlayback;
+    duoshared::syncAudioKeepAwakePid(localAudioPlaying);
 }
 
 void SpotDeckWindow::autoConnectSavedSession() {
@@ -1243,7 +1347,7 @@ void SpotDeckWindow::onPlayerStateLoaded(bool ok, const SpotPlayerState &st, con
         m_seekSlider->setValue(static_cast<int>(m_connectPositionSec));
     }
     if (m_dimOverlay && m_dimOverlay->isVisible())
-        m_dimOverlay->updateStatus(m_connectPositionSec, m_connectDurationSec, m_titleLabel->text());
+        updateDimDetails();
 
     {
         QSignalBlocker b1(m_shuffleBtn);
@@ -1354,6 +1458,7 @@ void SpotDeckWindow::playTrack(const SpotTrack &track) {
         m_playPauseBtn->setText(QStringLiteral("▶  Play"));
         m_statusLabel->setText(QStringLiteral("No preview URL; select a Spotify Connect device"));
     }
+    syncAudioPowerFlag();
 }
 
 void SpotDeckWindow::onArtworkReady(const QString &cacheKey, const QPixmap &pixmap) {
@@ -1415,46 +1520,20 @@ void SpotDeckWindow::stepQueue(int delta) {
 }
 
 void SpotDeckWindow::syncOskUiState() {
-    if (!m_stage)
+    if (!m_stage || !m_rootStack || !m_outerLayout)
         return;
     const bool open = m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen();
-    if (!open) {
-        m_stage->setKeyboardMirrorState(false, {}, {}, {}, false, {});
-        return;
-    }
-    const bool onPlayerPage = m_rootStack && m_rootStack->currentIndex() == 1;
-    QString field = QStringLiteral("Search Spotify");
-    QString val = m_searchEdit ? m_searchEdit->text() : QString();
-    bool isPass = false;
-    QString statusText = onPlayerPage
-                             ? (m_statusLabel ? m_statusLabel->text() : QString())
-                             : (m_probeStatusLabel ? m_probeStatusLabel->text() : QString());
-    QString errorText = (!onPlayerPage && m_loginErrorLabel && m_loginErrorLabel->isVisible())
-                            ? m_loginErrorLabel->text()
-                            : QString();
-
-    if (!onPlayerPage) {
-        if (m_activeInput == m_apiEdit) {
-            field = QStringLiteral("Spotify API / Bridge URL");
-            val = m_apiEdit->text();
-        } else if (m_activeInput == m_clientIdEdit) {
-            field = QStringLiteral("Spotify App Client ID");
-            val = m_clientIdEdit->text();
-        } else if (m_activeInput == m_tokenEdit) {
-            field = QStringLiteral("Spotify OAuth Bearer Token");
-            val = m_tokenEdit->text();
-            isPass = (!m_showTokenBtn || !m_showTokenBtn->isChecked());
+    if (open) {
+        if (!m_stage->isDeckDocked()) {
+            m_stage->dockInteractiveDeck(m_rootStack);
+            if (m_oskPlaceholder)
+                m_oskPlaceholder->show();
         }
+    } else if (m_stage->isDeckDocked()) {
+        if (m_oskPlaceholder)
+            m_oskPlaceholder->hide();
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
     }
-    m_stage->setKeyboardMirrorState(
-        true,
-        QStringLiteral("DuoSpot Keyboard Mirror"),
-        field,
-        val,
-        isPass,
-        statusText,
-        errorText,
-        {QStringLiteral("Spotify Connect + OAuth2 PKCE + libmpv2 preview supported")});
 }
 
 void SpotDeckWindow::onGamepadButton(int button) {

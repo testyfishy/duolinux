@@ -11,6 +11,7 @@
 #include <QInputMethod>
 #include <QLabel>
 #include <QProcess>
+#include <QPushButton>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -302,6 +303,105 @@ void DuoKeyboardMirrorWidget::setMirrorState(const QString &contextTitle,
         m_contextLinesLabel->setText(contextLines.join(QLatin1Char('\n')));
         m_contextLinesLabel->show();
     }
+}
+
+DuoOskDockHost::DuoOskDockHost(AppId appId, QWidget *parent)
+    : QWidget(parent), m_appId(appId) {
+    setObjectName(QStringLiteral("DuoRoot"));
+    setAttribute(Qt::WA_StyledBackground, true);
+    setAutoFillBackground(true);
+
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(14, 10, 14, 10);
+    outer->setSpacing(8);
+
+    auto *bar = new QFrame(this);
+    bar->setObjectName(QStringLiteral("CardFrame"));
+    auto *barLay = new QHBoxLayout(bar);
+    barLay->setContentsMargins(14, 6, 10, 6);
+    barLay->setSpacing(10);
+
+    m_bannerLabel = new QLabel(
+        QStringLiteral("⌨ %1 Docked — Type on bottom keyboard, tap any field or button below")
+            .arg(appBrand(m_appId).displayName),
+        bar);
+    m_bannerLabel->setObjectName(QStringLiteral("AccentText"));
+    m_bannerLabel->setWordWrap(false);
+
+    m_hideBtn = new QPushButton(QStringLiteral("Hide ⌨"), bar);
+    m_hideBtn->setMinimumHeight(38);
+    m_hideBtn->setMinimumWidth(104);
+    connect(m_hideBtn, &QPushButton::clicked, this, [this]() {
+        DuoOskWatcher::hideOsk();
+        Q_EMIT hideKeyboardRequested();
+    });
+
+    barLay->addWidget(m_bannerLabel, 1);
+    barLay->addWidget(m_hideBtn);
+    outer->addWidget(bar);
+
+    m_slotLayout = new QVBoxLayout();
+    m_slotLayout->setContentsMargins(0, 0, 0, 0);
+    m_slotLayout->setSpacing(0);
+    outer->addLayout(m_slotLayout, 1);
+
+    applyTheme(ThemeMode::Amoled);
+}
+
+void DuoOskDockHost::applyTheme(ThemeMode mode) {
+    setStyleSheet(duoAppStyleSheet(mode, m_appId));
+}
+
+void DuoOskDockHost::dockWidget(QWidget *deckContent) {
+    if (!deckContent || m_dockedWidget == deckContent)
+        return;
+    m_dockedWidget = deckContent;
+    if (deckContent->parentWidget() && deckContent->parentWidget()->layout())
+        deckContent->parentWidget()->layout()->removeWidget(deckContent);
+    deckContent->setParent(this);
+    m_slotLayout->addWidget(deckContent, 1);
+    deckContent->show();
+}
+
+void DuoOskDockHost::undockWidget(QLayout *originalParentLayout, QWidget *originalParent) {
+    if (!m_dockedWidget)
+        return;
+    QWidget *w = m_dockedWidget.data();
+    m_dockedWidget.clear();
+    m_slotLayout->removeWidget(w);
+    if (originalParent)
+        w->setParent(originalParent);
+    if (originalParentLayout)
+        originalParentLayout->addWidget(w);
+    w->show();
+}
+
+DuoOskDeckPlaceholder::DuoOskDeckPlaceholder(const QString &appName, QWidget *parent)
+    : QWidget(parent) {
+    setObjectName(QStringLiteral("DuoRoot"));
+    setAttribute(Qt::WA_StyledBackground, true);
+    setAutoFillBackground(true);
+    setStyleSheet(QStringLiteral("#DuoRoot { background-color: #000000; }"));
+
+    auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(18, 12, 18, 12);
+    lay->setSpacing(8);
+
+    auto *topRow = new QHBoxLayout();
+    auto *lbl = new QLabel(
+        QStringLiteral("⌨ %1 controls moved to top screen while typing").arg(appName), this);
+    lbl->setStyleSheet(QStringLiteral("color: #64748B; font-size: 13px; background: transparent;"));
+    m_hideBtn = new QPushButton(QStringLiteral("Hide ⌨"), this);
+    m_hideBtn->setMinimumHeight(38);
+    m_hideBtn->setMinimumWidth(96);
+    connect(m_hideBtn, &QPushButton::clicked, this, [this]() {
+        DuoOskWatcher::hideOsk();
+        Q_EMIT hideKeyboardRequested();
+    });
+    topRow->addWidget(lbl, 1);
+    topRow->addWidget(m_hideBtn);
+    lay->addLayout(topRow);
+    lay->addStretch(1);
 }
 
 } // namespace duoshared

@@ -21,7 +21,7 @@ fi
 echo "==> Checking runtime dependencies on $TARGET..."
 ssh -n "${SSH_OPTS[@]}" "$TARGET" '
     missing=""
-    for pkg in libmpv2 zlib1g python3 yt-dlp libqt6openglwidgets6 qt6-wayland; do
+    for pkg in libmpv2 zlib1g python3 yt-dlp libqt6openglwidgets6 libqt6network6 libqt6dbus6 qt6-wayland; do
         if ! dpkg -s "$pkg" >/dev/null 2>&1; then
             missing="$missing $pkg"
         fi
@@ -36,7 +36,8 @@ ssh -n "${SSH_OPTS[@]}" "$TARGET" '
     fi
 '
 
-stage_kwin_rules="/tmp/duo-suite-kwin-rules.ini"
+stage_kwin_rules="$(mktemp /tmp/duo-suite-kwin-rules.XXXXXX.ini)"
+trap 'rm -f "$stage_kwin_rules"' EXIT
 cat "$DUOFIN_DIR/packaging/kwin-rules.ini" > "$stage_kwin_rules"
 echo "" >> "$stage_kwin_rules"
 
@@ -66,20 +67,33 @@ rm -f "$stage_kwin_rules"
 ssh "${SSH_OPTS[@]}" "$TARGET" "INSTALLED_APPS='$INSTALLED_APPS' bash -s" <<'EOF'
 set -euo pipefail
 mkdir -p /usr/share/icons/hicolor/scalable/apps
+mkdir -p /usr/local/share/applications
 mkdir -p /home/duo/.local/share/icons/hicolor/scalable/apps
 mkdir -p /home/duo/.local/share/applications
+
+install_desktop_safe() {
+    local src="$1"
+    local app="$2"
+    install -m 0644 "$src" "/usr/local/share/applications/${app}.desktop"
+    local user_file="/home/duo/.local/share/applications/${app}.desktop"
+    if [ -f "$user_file" ] && grep -q '^X-DuoSetup-Managed=true' "$user_file"; then
+        # Preserve DuoSetup's NoDisplay visibility toggle across redeploys.
+        return 0
+    fi
+    install -o duo -g duo -m 0644 "$src" "$user_file"
+}
 
 install -m 0755 /tmp/duofin.new /usr/local/bin/duofin
 install -m 0644 /tmp/duofin.svg.new /usr/share/icons/hicolor/scalable/apps/duofin.svg
 install -o duo -g duo -m 0644 /tmp/duofin.svg.new /home/duo/.local/share/icons/hicolor/scalable/apps/duofin.svg
-install -o duo -g duo -m 0644 /tmp/duofin.desktop.new /home/duo/.local/share/applications/duofin.desktop
+install_desktop_safe /tmp/duofin.desktop.new duofin
 rm -f /tmp/duofin.new /tmp/duofin.svg.new /tmp/duofin.desktop.new
 
 for app in ${INSTALLED_APPS:-}; do
     install -m 0755 "/tmp/$app.new" "/usr/local/bin/$app"
     install -m 0644 "/tmp/$app.svg.new" "/usr/share/icons/hicolor/scalable/apps/$app.svg"
     install -o duo -g duo -m 0644 "/tmp/$app.svg.new" "/home/duo/.local/share/icons/hicolor/scalable/apps/$app.svg"
-    install -o duo -g duo -m 0644 "/tmp/$app.desktop.new" "/home/duo/.local/share/applications/$app.desktop"
+    install_desktop_safe "/tmp/$app.desktop.new" "$app"
     rm -f "/tmp/$app.new" "/tmp/$app.svg.new" "/tmp/$app.desktop.new"
 done
 
@@ -87,6 +101,7 @@ chown duo:duo /home/duo/.local/share/icons /home/duo/.local/share/icons/hicolor 
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    su - duo -s /bin/bash -c "gtk-update-icon-cache -f /home/duo/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus XDG_CURRENT_DESKTOP=KDE XDG_MENU_PREFIX=plasma- kbuildsycoca6 --noincremental" >/dev/null 2>&1 || true
 

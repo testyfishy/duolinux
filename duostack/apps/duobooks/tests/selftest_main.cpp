@@ -325,7 +325,7 @@ public:
               duoshared::parseThemeMode(libWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled &&
               duoshared::parseThemeMode(playerWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
 
-        // 10. Cinema Dim show (verify solid black pixels), wake & Stop
+        // 10. Cinema Dim show (verify solid black pixels, 2s hold guard, wake & Stop)
         clickButtonContaining(&playerWin, QStringLiteral("Cinema Dim"));
         check("Cinema Dim activates", waitUntil([&]() { return playerWin.m_dimOverlay->isVisible(); }));
         {
@@ -334,12 +334,22 @@ public:
             check("Cinema Dim renders solid AMOLED black background",
                   qRed(cornerPx) <= 8 && qGreen(cornerPx) <= 8 && qBlue(cornerPx) <= 8);
 
+            // Accidental quick tap must NOT wake 2s hold-to-unlock Cinema Dim
             const QPointF pt(playerWin.m_dimOverlay->width() * 0.5, playerWin.m_dimOverlay->height() * 0.5);
             QMouseEvent press(QEvent::MouseButtonPress, pt, playerWin.m_dimOverlay->mapToGlobal(pt),
                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, pt, playerWin.m_dimOverlay->mapToGlobal(pt),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
             QCoreApplication::sendEvent(playerWin.m_dimOverlay, &press);
+            QCoreApplication::sendEvent(playerWin.m_dimOverlay, &release);
+            pumpEvents(120);
+            check("Cinema Dim ignores accidental quick tap in 2s hold mode", playerWin.m_dimOverlay->isVisible());
+
+            // Escape wakes Cinema Dim cleanly
+            QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QCoreApplication::sendEvent(playerWin.m_dimOverlay, &esc);
         }
-        check("Cinema Dim wakes on tap", waitUntil([&]() { return !playerWin.m_dimOverlay->isVisible(); }));
+        check("Cinema Dim wakes cleanly", waitUntil([&]() { return !playerWin.m_dimOverlay->isVisible(); }));
 
         // Jump to Track 1 end to verify final-track EOF finishes cleanly with Replay button
         tapSliderRatio(playerWin.m_seekSlider, 0.96);

@@ -13,9 +13,11 @@
 
 class QButtonGroup;
 class QCheckBox;
+class QCloseEvent;
 class QComboBox;
 class QFrame;
 class QLabel;
+class QLayout;
 class QLineEdit;
 class QListWidget;
 class QProgressBar;
@@ -29,8 +31,10 @@ class QVBoxLayout;
 namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
-class DuoKeyboardMirrorWidget;
+class DuoOskDeckPlaceholder;
+class DuoOskDockHost;
 class DuoOskWatcher;
+class DuoStageGestureFilter;
 } // namespace duoshared
 
 namespace duomanga {
@@ -62,14 +66,10 @@ public:
     bool panOrStepHorizontal(int visualDelta, int pixels = 120);
     bool panOrStepVertical(int dir, int pixels = 120);
     void applyChapterInfo(int chapterId, int pages, int format);
-    void setKeyboardMirrorState(bool visible,
-                                const QString &contextTitle,
-                                const QString &fieldLabel,
-                                const QString &valueText,
-                                bool isPassword,
-                                const QString &statusText,
-                                const QString &errorText = {},
-                                const QStringList &contextLines = {});
+    void flushReadingProgress();
+    void dockInteractiveDeck(QWidget *deckContent);
+    void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
+    bool isDeckDocked() const;
 
     int currentPage() const { return m_currentPage; }
     int totalPages() const { return m_chapter.pages; }
@@ -91,11 +91,14 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     KavitaClient *m_client = nullptr;
     QStackedWidget *m_stack = nullptr;
-    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
+    duoshared::DuoStageGestureFilter *m_brightnessGesture = nullptr;
+    int m_preDockIdx = 0;
 
     // Idle showcase
     QLabel *m_idleCoverLabel = nullptr;
@@ -154,6 +157,7 @@ Q_SIGNALS:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
 
 private Q_SLOTS:
     void onPingServer();
@@ -180,6 +184,8 @@ private:
     KavitaConfig m_cfg;
 
     QStackedWidget *m_rootStack = nullptr;
+    QVBoxLayout *m_rootLayout = nullptr;
+    duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
 
     // Login page
@@ -299,6 +305,7 @@ private:
     void setThemeMode(duoshared::ThemeMode mode, bool persist = true);
     void syncReaderControlState();
     void updateTelemetry();
+    void updateDimDetails();
     void saveConfig();
     void handleAuthErrorRedirect(const QString &err);
     void syncOskMirror();

@@ -33,6 +33,10 @@ int main(int argc, char *argv[]) {
     parser.addOption(singleOpt);
     parser.process(app);
 
+    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duosetup"));
+    if (!instanceLock)
+        return 0;
+
     duosetup::SetupStageWindow stageWin;
     duosetup::SetupDeckWindow deckWin(&stageWin);
 
@@ -41,16 +45,13 @@ int main(int argc, char *argv[]) {
         QStringLiteral("DuoSetup Overview"),
         QStringLiteral("DuoSetup Checklist"),
         true,
-        false);
+        true);
 
     QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
                      &deckWin, &duosetup::SetupDeckWindow::onScreensChanged);
+    duoshared::wireDualWindowClose(&stageWin, &deckWin);
     QObject::connect(&deckWin, &duosetup::SetupDeckWindow::quitRequested,
-                     &app, &QApplication::quit);
-    QObject::connect(&deckWin, &duosetup::SetupDeckWindow::windowClosing,
-                     &app, &QApplication::quit);
-    QObject::connect(&stageWin, &duosetup::SetupStageWindow::windowClosing,
-                     &app, &QApplication::quit);
+                     &deckWin, &QWidget::close);
 
     router.attach(&stageWin, &deckWin, parser.isSet(singleOpt));
     router.applyPlacement();

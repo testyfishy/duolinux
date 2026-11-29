@@ -589,8 +589,6 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
             obj.insert(QStringLiteral("deviceId"), QUuid::createUuid().toString(QUuid::WithoutBraces));
         if (!obj.contains(QStringLiteral("themeMode")))
             obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
-        if (!obj.contains(QStringLiteral("mirrorTopOnKeyboard")))
-            obj.insert(QStringLiteral("mirrorTopOnKeyboard"), true);
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
 

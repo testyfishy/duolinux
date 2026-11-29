@@ -25,12 +25,15 @@ public:
     void seekAbsolute(double seconds);
     void seekRelative(double deltaSeconds);
     void setVolume(int volumePercent);
+    void setMuted(bool muted);
+    void toggleMute();
     void setSpeed(double speed);
 
     double position() const { return m_position; }
     double duration() const { return m_duration; }
     bool isPaused() const { return m_paused; }
     int volume() const { return m_volume; }
+    bool isMuted() const { return m_muted; }
     double speed() const { return m_speed; }
 
 Q_SIGNALS:
@@ -39,6 +42,7 @@ Q_SIGNALS:
     void pauseChanged(bool paused);
     void bufferingChanged(bool buffering, int percent);
     void volumeChanged(int volume);
+    void mutedChanged(bool muted);
     void speedChanged(double speed);
     void trackEnded();
     void playbackError(const QString &message);
@@ -55,6 +59,7 @@ private:
     bool m_buffering = false;
     int m_bufferingPercent = 0;
     int m_volume = 100;
+    bool m_muted = false;
     double m_speed = 1.0;
 
     static void onWakeup(void *ctx);

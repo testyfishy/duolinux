@@ -4,23 +4,28 @@
 #include "duo_gamepad.h"
 #include "duo_icon.h"
 #include "duo_osk.h"
+#include "duo_stage_gestures.h"
 #include "duo_ui.h"
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScroller>
+#include <QScrollerProperties>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QTextBrowser>
@@ -138,7 +143,18 @@ void ReadStageWindow::buildUi() {
     m_textBrowser->setReadOnly(true);
     m_textBrowser->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
     m_textBrowser->setFrameShape(QFrame::NoFrame);
+    m_textBrowser->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     QScroller::grabGesture(m_textBrowser->viewport(), QScroller::LeftMouseButtonGesture);
+    if (QScroller *sc = QScroller::scroller(m_textBrowser->viewport())) {
+        QScrollerProperties props = sc->scrollerProperties();
+        props.setScrollMetric(QScrollerProperties::AxisLockThreshold, 0.85);
+        props.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy,
+                              QVariant::fromValue(QScrollerProperties::OvershootAlwaysOff));
+        props.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy,
+                              QVariant::fromValue(QScrollerProperties::OvershootAlwaysOff));
+        props.setScrollMetric(QScrollerProperties::DecelerationFactor, 0.22);
+        sc->setScrollerProperties(props);
+    }
     rLay->addWidget(m_textBrowser, 1);
 
     m_hudPill = new QLabel(readerPage);
@@ -149,9 +165,17 @@ void ReadStageWindow::buildUi() {
 
     m_stack->addWidget(readerPage);
 
-    // Page 2: Top-screen OSK Input Mirror
-    m_kbdMirror = new duoshared::DuoKeyboardMirrorWidget(duoshared::AppId::DuoRead, this);
-    m_stack->addWidget(m_kbdMirror);
+    // Page 2: Interactive Top-Screen OSK Dock Host
+    m_oskDockHost = new duoshared::DuoOskDockHost(duoshared::AppId::DuoRead, this);
+    m_stack->addWidget(m_oskDockHost);
+
+    // Right-edge DSI-1-only brightness swipe without interfering with vertical text reading
+    m_brightnessGesture = new duoshared::DuoStageGestureFilter(
+        this, m_textBrowser->viewport(), duoshared::DuoStageGestureFilter::Mode::RightEdgeOnly, this);
+    m_brightnessGesture->setAccentColor(QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex));
+    m_brightnessGesture->setEnabledCallback([this]() {
+        return m_stack && m_stack->currentIndex() == 1 && hasOpenDocument();
+    });
 
     m_scrollEmitTimer = new QTimer(this);
     m_scrollEmitTimer->setSingleShot(true);
@@ -171,8 +195,8 @@ void ReadStageWindow::buildUi() {
 
 void ReadStageWindow::applyAppTheme(duoshared::ThemeMode mode) {
     setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoRead));
-    if (m_kbdMirror)
-        m_kbdMirror->applyTheme(mode);
+    if (m_oskDockHost)
+        m_oskDockHost->applyTheme(mode);
     if (hasOpenDocument())
         renderCurrentChapter();
 }
@@ -313,22 +337,26 @@ void ReadStageWindow::updateHudPill() {
                            .arg(pct));
 }
 
-void ReadStageWindow::setKeyboardMirrorState(bool open,
-                                             const QString &contextTitle,
-                                             const QString &fieldLabel,
-                                             const QString &valueText,
-                                             bool isPassword,
-                                             const QString &statusText,
-                                             const QString &errorText,
-                                             const QStringList &contextLines) {
-    if (open) {
-        if (m_stack->currentIndex() != 2)
-            m_preMirrorPage = m_stack->currentIndex();
-        m_kbdMirror->setMirrorState(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
-        m_stack->setCurrentIndex(2);
-    } else if (m_stack->currentIndex() == 2) {
+void ReadStageWindow::dockInteractiveDeck(QWidget *deckContent) {
+    if (!m_oskDockHost || !m_stack || !deckContent)
+        return;
+    if (m_stack->currentIndex() != 2)
+        m_preMirrorPage = m_stack->currentIndex();
+    m_oskDockHost->dockWidget(deckContent);
+    m_stack->setCurrentIndex(2);
+}
+
+void ReadStageWindow::undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent) {
+    if (!m_oskDockHost || !m_stack)
+        return;
+    if (m_oskDockHost->isDocked())
+        m_oskDockHost->undockWidget(originalParentLayout, originalParent);
+    if (m_stack->currentIndex() == 2)
         m_stack->setCurrentIndex(hasOpenDocument() ? 1 : m_preMirrorPage);
-    }
+}
+
+bool ReadStageWindow::isDeckDocked() const {
+    return m_oskDockHost && m_oskDockHost->isDocked();
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +413,19 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
     connect(m_stickTimer, &QTimer::timeout, this, &ReadDeckWindow::onStickTick);
     m_stickTimer->start();
 
+    m_telemetryTimer = new QTimer(this);
+    m_telemetryTimer->setInterval(15000);
+    connect(m_telemetryTimer, &QTimer::timeout, this, [this]() {
+        if (m_headerBar) {
+            m_headerBar->setUserText(duoshared::readDeviceTelemetry(
+                {m_cfg.username.isEmpty() ? QStringLiteral("DuoRead") : m_cfg.username,
+                 m_lastDualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
+        }
+        if (m_dimOverlay && m_dimOverlay->isVisible())
+            updateDimDetails();
+    });
+    m_telemetryTimer->start();
+
     if (m_client) {
         connect(m_client, &CalibreClient::serverProbed, this, &ReadDeckWindow::onServerProbed);
         connect(m_client, &CalibreClient::authenticated, this, &ReadDeckWindow::onAuthenticated);
@@ -401,14 +442,18 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
 }
 
 void ReadDeckWindow::buildUi() {
-    auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(0);
+    m_outerLayout = new QVBoxLayout(this);
+    m_outerLayout->setContentsMargins(0, 0, 0, 0);
+    m_outerLayout->setSpacing(0);
+
+    m_oskPlaceholder = new duoshared::DuoOskDeckPlaceholder(QStringLiteral("DuoRead"), this);
+    m_oskPlaceholder->hide();
+    m_outerLayout->addWidget(m_oskPlaceholder);
 
     m_rootStack = new QStackedWidget(this);
     m_rootStack->addWidget(createLoginPage());
     m_rootStack->addWidget(createMainPage());
-    outer->addWidget(m_rootStack);
+    m_outerLayout->addWidget(m_rootStack, 1);
 
     m_dimOverlay = new duoshared::CinemaDimOverlay(this);
     m_dimOverlay->setAccentColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex);
@@ -692,10 +737,22 @@ QWidget *ReadDeckWindow::createReaderTab() {
     m_dimBtn->setMinimumHeight(46);
     m_dimBtn->setMaximumWidth(74);
     connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
-        m_dimOverlay->updateStatus(0.0, 0.0, m_readerBookTitle->text());
+        updateDimDetails();
         m_dimOverlay->setGeometry(rect());
         m_dimOverlay->show();
         m_dimOverlay->raise();
+    });
+
+    auto *closeBookBtn = new QPushButton(QStringLiteral("Close"), infoCard);
+    closeBookBtn->setObjectName(QStringLiteral("DangerButton"));
+    closeBookBtn->setMinimumHeight(46);
+    connect(closeBookBtn, &QPushButton::clicked, this, [this]() {
+        if (m_dimOverlay && m_dimOverlay->isVisible())
+            m_dimOverlay->hide();
+        if (m_stage)
+            m_stage->closeDocument();
+        updateReaderDeckLabels();
+        switchTab(TabLibrary);
     });
 
     toolsRow->addWidget(m_addBookmarkBtn);
@@ -704,6 +761,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
     toolsRow->addWidget(m_fontDecBtn);
     toolsRow->addWidget(m_fontIncBtn);
     toolsRow->addWidget(m_dimBtn);
+    toolsRow->addWidget(closeBookBtn);
 
     iLay->addWidget(m_readerBookTitle);
     iLay->addWidget(m_readerChapterMeta);
@@ -739,9 +797,17 @@ QWidget *ReadDeckWindow::createReaderTab() {
     bigNavRow->addWidget(m_nextChapterBigBtn, 1);
     lay->addLayout(bigNavRow);
 
-    // Chapter Scrub Slider
+    // Chapter Scrub Slider with live preview
     m_chapterSlider = new duoshared::TouchSlider(Qt::Horizontal, tab);
     m_chapterSlider->setRange(0, 0);
+    connect(m_chapterSlider, &QSlider::sliderMoved, this, [this](int val) {
+        if (m_stage && m_stage->chapterCount() > 0) {
+            m_readerChapterMeta->setText(
+                QStringLiteral("Chapter %1 / %2 (release to jump)")
+                    .arg(val + 1)
+                    .arg(m_stage->chapterCount()));
+        }
+    });
     connect(m_chapterSlider, &QSlider::sliderReleased, this, [this]() {
         if (m_stage) m_stage->goToChapter(m_chapterSlider->value(), 0.0);
         updateReaderDeckLabels();
@@ -753,7 +819,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
     auto *bmHdr = new QLabel(QStringLiteral("Bookmarks (tap to jump)"), tab);
     bmHdr->setObjectName(QStringLiteral("SecondaryText"));
     m_removeBookmarkBtn = new QPushButton(QStringLiteral("Delete Bookmark"), tab);
-    m_removeBookmarkBtn->setMinimumHeight(40);
+    m_removeBookmarkBtn->setMinimumHeight(44);
     connect(m_removeBookmarkBtn, &QPushButton::clicked, this, [this]() {
         const int row = m_bookmarksList->currentRow();
         if (row >= 0 && row < m_bookmarks.size()) {
@@ -767,17 +833,16 @@ QWidget *ReadDeckWindow::createReaderTab() {
 
     m_bookmarksList = new QListWidget(tab);
     duoshared::enableTouchScroll(m_bookmarksList);
-    connect(m_bookmarksList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+    auto jumpToBookmark = [this](QListWidgetItem *item) {
         const int idx = m_bookmarksList->row(item);
         if (idx >= 0 && idx < m_bookmarks.size() && m_stage && m_stage->hasOpenDocument()) {
             const ReadBookmark &bm = m_bookmarks.at(idx);
             m_stage->goToChapter(bm.chapterIndex, bm.scrollRatio);
             updateReaderDeckLabels();
         }
-    });
-    connect(m_bookmarksList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-        Q_EMIT m_bookmarksList->itemActivated(item);
-    });
+    };
+    connect(m_bookmarksList, &QListWidget::itemActivated, this, jumpToBookmark);
+    connect(m_bookmarksList, &QListWidget::itemClicked, this, jumpToBookmark);
     lay->addWidget(m_bookmarksList, 1);
 
     return tab;
@@ -789,18 +854,20 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     lay->setContentsMargins(4, 4, 4, 4);
     lay->setSpacing(8);
 
-    auto *filterRow = new QHBoxLayout();
-    filterRow->setSpacing(6);
+    // Row 1: Catalog sub-tabs (generous width, never crushed by Search)
+    auto *catRow = new QHBoxLayout();
+    catRow->setSpacing(8);
 
     m_catAllBtn = new QPushButton(QStringLiteral("Catalog"), tab);
     m_catNewBtn = new QPushButton(QStringLiteral("New"), tab);
     m_catOfflineBtn = new QPushButton(QStringLiteral("Offline Copies"), tab);
     for (QPushButton *b : {m_catAllBtn, m_catNewBtn, m_catOfflineBtn}) {
         b->setCheckable(true);
-        b->setMinimumHeight(46);
-        filterRow->addWidget(b);
+        b->setMinimumHeight(44);
+        catRow->addWidget(b, 1);
     }
     m_catAllBtn->setChecked(true);
+    lay->addLayout(catRow);
 
     connect(m_catAllBtn, &QPushButton::clicked, this, [this]() {
         m_activeCatalogMode = QStringLiteral("all");
@@ -824,9 +891,12 @@ QWidget *ReadDeckWindow::createLibraryTab() {
         populateBooksList(m_client->offlineBooks());
     });
 
+    // Row 2: Full-width search bar
+    auto *searchRow = new QHBoxLayout();
+    searchRow->setSpacing(6);
     m_searchEdit = new QLineEdit(tab);
     m_searchEdit->setPlaceholderText(QStringLiteral("Search Calibre library..."));
-    m_searchEdit->setMinimumHeight(46);
+    m_searchEdit->setMinimumHeight(44);
     auto runSearch = [this]() {
         const QString q = m_searchEdit->text().trimmed();
         if (q.isEmpty())
@@ -841,7 +911,7 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     connect(m_searchEdit, &QLineEdit::returnPressed, this, runSearch);
 
     m_searchOskBtn = new QPushButton(QStringLiteral("⌨"), tab);
-    m_searchOskBtn->setMinimumSize(48, 46);
+    m_searchOskBtn->setMinimumSize(48, 44);
     connect(m_searchOskBtn, &QPushButton::clicked, this, [this]() {
         m_activeInput = m_searchEdit;
         m_searchEdit->setFocus();
@@ -850,13 +920,13 @@ QWidget *ReadDeckWindow::createLibraryTab() {
 
     m_searchBtn = new QPushButton(QStringLiteral("Go"), tab);
     m_searchBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_searchBtn->setMinimumSize(64, 46);
+    m_searchBtn->setMinimumSize(72, 44);
     connect(m_searchBtn, &QPushButton::clicked, this, runSearch);
 
-    filterRow->addWidget(m_searchEdit, 1);
-    filterRow->addWidget(m_searchOskBtn);
-    filterRow->addWidget(m_searchBtn);
-    lay->addLayout(filterRow);
+    searchRow->addWidget(m_searchEdit, 1);
+    searchRow->addWidget(m_searchOskBtn);
+    searchRow->addWidget(m_searchBtn);
+    lay->addLayout(searchRow);
 
     m_booksList = new QListWidget(tab);
     m_booksList->setIconSize(QSize(kListCoverW, kListCoverH));
@@ -1107,6 +1177,10 @@ QWidget *ReadDeckWindow::createSettingsTab() {
     auto *signOutBtn = new QPushButton(QStringLiteral("Switch Server / Account"), tab);
     signOutBtn->setMinimumHeight(46);
     connect(signOutBtn, &QPushButton::clicked, this, [this]() {
+        if (m_dimOverlay && m_dimOverlay->isVisible())
+            m_dimOverlay->hide();
+        if (m_stage)
+            m_stage->closeDocument();
         m_rootStack->setCurrentIndex(0);
         m_loginStepStack->setCurrentIndex(0);
     });
@@ -1131,6 +1205,7 @@ void ReadDeckWindow::switchTab(int tabIdx) {
 }
 
 void ReadDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {
+    m_lastDualScreen = assignment.dualScreen;
     m_headerBar->setUserText(duoshared::readDeviceTelemetry(
         {m_cfg.username.isEmpty() ? QStringLiteral("DuoRead") : m_cfg.username,
          assignment.dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
@@ -1379,6 +1454,8 @@ void ReadDeckWindow::updateReaderDeckLabels() {
     QSignalBlocker block(m_chapterSlider);
     m_chapterSlider->setRange(0, std::max(0, total - 1));
     m_chapterSlider->setValue(ch);
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        updateDimDetails();
 }
 
 void ReadDeckWindow::updateSettingsLabels() {
@@ -1393,50 +1470,71 @@ void ReadDeckWindow::updateSettingsLabels() {
                  m_cfg.serverUrl.isEmpty() ? QStringLiteral("Offline") : m_cfg.serverUrl));
 }
 
+void ReadDeckWindow::updateDimDetails() {
+    if (!m_dimOverlay || !m_stage)
+        return;
+    const int chIdx = m_stage->currentChapterIndex();
+    const int chCnt = std::max(1, m_stage->chapterCount());
+    const double ratio = m_stage->currentScrollRatio();
+    const double bookFrac = (static_cast<double>(chIdx) + ratio) / static_cast<double>(chCnt);
+    const int scrollPct = std::clamp(static_cast<int>(std::lround(ratio * 100.0)), 0, 100);
+    const QString primary = m_currentBook.displayTitle();
+    const QString secondary = m_currentBook.author;
+    const QString tertiary = m_stage->currentChapterTitle();
+    m_dimOverlay->setMediaDetails(primary, secondary, tertiary, true);
+    m_dimOverlay->updateCustomProgress(
+        bookFrac,
+        QStringLiteral("Chapter %1 / %2  ·  %3%").arg(chIdx + 1).arg(chCnt).arg(scrollPct));
+}
+
 void ReadDeckWindow::syncOskUiState() {
-    if (!m_stage)
+    if (!m_stage || !m_rootStack || !m_outerLayout)
         return;
     const bool open = m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen();
-    if (!open) {
-        m_stage->setKeyboardMirrorState(false, {}, {}, {}, false, {});
+    if (open) {
+        if (!m_stage->isDeckDocked()) {
+            m_stage->dockInteractiveDeck(m_rootStack);
+            if (m_oskPlaceholder)
+                m_oskPlaceholder->show();
+        }
+    } else if (m_stage->isDeckDocked()) {
+        if (m_oskPlaceholder)
+            m_oskPlaceholder->hide();
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
+    }
+}
+
+void ReadDeckWindow::resizeEvent(QResizeEvent *event) {
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        m_dimOverlay->setGeometry(rect());
+    QWidget::resizeEvent(event);
+}
+
+void ReadDeckWindow::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Escape && m_dimOverlay && m_dimOverlay->isVisible()) {
+        m_dimOverlay->hide();
+        event->accept();
         return;
     }
+    QWidget::keyPressEvent(event);
+}
 
-    QString field = QStringLiteral("Input");
-    QString val;
-    bool isPass = false;
-    if (m_activeInput == m_serverEdit) {
-        field = QStringLiteral("Calibre-Web Server URL");
-        val = m_serverEdit->text();
-    } else if (m_activeInput == m_userEdit) {
-        field = QStringLiteral("Username");
-        val = m_userEdit->text();
-    } else if (m_activeInput == m_passEdit) {
-        field = QStringLiteral("Password");
-        val = m_passEdit->text();
-        isPass = true;
-    } else if (m_activeInput == m_searchEdit) {
-        field = QStringLiteral("Search Calibre Catalog");
-        val = m_searchEdit->text();
-    } else if (m_serverEdit) {
-        field = QStringLiteral("Calibre-Web Server URL");
-        val = m_serverEdit->text();
-    }
-    m_stage->setKeyboardMirrorState(
-        true,
-        QStringLiteral("DuoRead Keyboard Mirror"),
-        field,
-        val,
-        isPass,
-        m_probeStatusLabel ? m_probeStatusLabel->text() : QString(),
-        m_loginErrorLabel && m_loginErrorLabel->isVisible() ? m_loginErrorLabel->text() : QString(),
-        {QStringLiteral("Auto HTTP/HTTPS probing enabled · Tap Check Server on bottom screen")});
+void ReadDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_stage && m_stage->isDeckDocked())
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
+    if (m_dimOverlay)
+        m_dimOverlay->restoreBacklightIfDimmed();
+    QWidget::closeEvent(event);
 }
 
 void ReadDeckWindow::handleStickSample(float lx, float ly, float rx, float ry) {
     Q_UNUSED(lx);
     Q_UNUSED(rx);
     if (!m_stage || !m_stage->hasOpenDocument())
+        return;
+    if (m_rootStack && m_rootStack->currentIndex() != 1)
+        return;
+    if (m_tabStack && m_tabStack->currentIndex() != TabReader)
         return;
     const ScrollStick active = parseScrollStick(m_cfg.scrollStick);
     const float yAxis = (active == ScrollStick::Left) ? ly : ry;

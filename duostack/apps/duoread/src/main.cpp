@@ -41,6 +41,10 @@ int main(int argc, char *argv[]) {
     parser.addOption(openEpubOpt);
     parser.process(app);
 
+    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duoread"));
+    if (!instanceLock)
+        return 0;
+
     const duoread::CalibreConfig cfg = duoread::CalibreConfigStore::loadConfig();
     duoread::CalibreClient client;
     client.setConfig(cfg);
@@ -53,12 +57,13 @@ int main(int argc, char *argv[]) {
         QStringLiteral("DuoRead Reader"),
         QStringLiteral("DuoRead Deck"),
         true,
-        false);
+        true);
 
     QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
                      &deckWin, &duoread::ReadDeckWindow::onScreensChanged);
+    duoshared::wireDualWindowClose(&stageWin, &deckWin);
     QObject::connect(&deckWin, &duoread::ReadDeckWindow::quitRequested,
-                     &app, &QApplication::quit);
+                     &deckWin, &QWidget::close);
 
     router.attach(&stageWin, &deckWin, parser.isSet(singleScreenOpt));
     router.applyPlacement();

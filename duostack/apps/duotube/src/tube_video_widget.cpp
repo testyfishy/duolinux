@@ -126,7 +126,7 @@ void TubeVideoWidget::initializeGL() {
 }
 
 void TubeVideoWidget::paintGL() {
-    if (!m_mpvGl) {
+    if (!m_mpvGl || m_stopped) {
         if (QOpenGLContext *ctx = QOpenGLContext::currentContext()) {
             if (QOpenGLFunctions *gl = ctx->functions()) {
                 gl->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -170,6 +170,7 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
         return;
 
     ++m_loadGen;
+    m_stopped = false;
     m_eofEmittedForCurrent = false;
     m_pendingAudioUrl = separateAudioUrl.trimmed();
     m_pendingAudioGen = m_pendingAudioUrl.isEmpty() ? 0 : m_loadGen;
@@ -236,6 +237,7 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
 
 void TubeVideoWidget::stop() {
     ++m_loadGen;
+    m_stopped = true;
     m_eofEmittedForCurrent = false;
     m_hasPendingLoad = false;
     m_pendingVideoUrl.clear();
@@ -246,6 +248,7 @@ void TubeVideoWidget::stop() {
     m_paused = false;
     m_videoWidth = 0;
     m_videoHeight = 0;
+    update();
     if (!m_mpv)
         return;
     const char *cmd[] = {"stop", nullptr};

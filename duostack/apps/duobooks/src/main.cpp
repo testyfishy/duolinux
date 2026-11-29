@@ -1,6 +1,7 @@
 #include "abs_client.h"
 #include "abs_config.h"
 #include "duo_icon.h"
+#include "duo_power.h"
 #include "duo_screen_router.h"
 #include "duo_theme.h"
 #include "duobooks_app.h"
@@ -41,6 +42,10 @@ int main(int argc, char *argv[]) {
     parser.addOption(singleScreenOpt);
     parser.process(app);
 
+    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duobooks"));
+    if (!instanceLock)
+        return 0;
+
     const duobooks::AbsConfig cfg = duobooks::AbsConfigStore::load();
 
     duobooks::AbsClient client;
@@ -54,7 +59,7 @@ int main(int argc, char *argv[]) {
         QStringLiteral("DuoBooks Library"),
         QStringLiteral("DuoBooks Player"),
         true,
-        false);
+        true);
 
     QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
                      &playerWin, &duobooks::PlayerWindow::onScreensChanged);
@@ -62,12 +67,14 @@ int main(int argc, char *argv[]) {
                      &playerWin, &duobooks::PlayerWindow::startBookPlayback);
     QObject::connect(&libWin, &duobooks::LibraryWindow::selectedBookChanged,
                      &playerWin, &duobooks::PlayerWindow::onSelectedBookChanged);
-    QObject::connect(&libWin, &duobooks::LibraryWindow::quitRequested,
-                     &app, &QApplication::quit);
     QObject::connect(&playerWin, &duobooks::PlayerWindow::bookProgressUpdated,
                      &libWin, &duobooks::LibraryWindow::onBookProgressUpdated);
-    QObject::connect(&playerWin, &duobooks::PlayerWindow::windowClosing,
-                     &app, &QApplication::quit);
+    duoshared::wireDualWindowClose(&libWin, &playerWin, [&playerWin]() {
+        playerWin.shutdownPlayback();
+        duoshared::syncAudioKeepAwakePid(false);
+    });
+    QObject::connect(&libWin, &duobooks::LibraryWindow::quitRequested,
+                     &playerWin, &QWidget::close);
 
     router.attach(&libWin, &playerWin, parser.isSet(singleScreenOpt));
     router.applyPlacement();

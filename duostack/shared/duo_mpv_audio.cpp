@@ -45,6 +45,7 @@ DuoMpvAudio::DuoMpvAudio(QObject *parent) : QObject(parent) {
     mpv_observe_property(m_mpv, 0, "core-idle", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 0, "cache-buffering-state", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "mute", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE);
 
     mpv_set_wakeup_callback(m_mpv, &DuoMpvAudio::onWakeup, this);
@@ -190,6 +191,20 @@ void DuoMpvAudio::setVolume(int volumePercent) {
     mpv_set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &val);
 }
 
+void DuoMpvAudio::setMuted(bool muted) {
+    m_muted = muted;
+    if (!m_mpv) {
+        Q_EMIT mutedChanged(m_muted);
+        return;
+    }
+    int flag = muted ? 1 : 0;
+    mpv_set_property_async(m_mpv, 0, "mute", MPV_FORMAT_FLAG, &flag);
+}
+
+void DuoMpvAudio::toggleMute() {
+    setMuted(!m_muted);
+}
+
 void DuoMpvAudio::setSpeed(double speed) {
     if (!m_mpv)
         return;
@@ -262,6 +277,9 @@ void DuoMpvAudio::handlePropertyChange(const char *name, int format, void *data)
     } else if (std::strcmp(name, "volume") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_volume = static_cast<int>(std::lround(*static_cast<double *>(data)));
         Q_EMIT volumeChanged(m_volume);
+    } else if (std::strcmp(name, "mute") == 0 && format == MPV_FORMAT_FLAG) {
+        m_muted = (*static_cast<int *>(data) != 0);
+        Q_EMIT mutedChanged(m_muted);
     } else if (std::strcmp(name, "speed") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_speed = *static_cast<double *>(data);
         Q_EMIT speedChanged(m_speed);

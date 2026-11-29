@@ -12,6 +12,7 @@ class QCheckBox;
 class QCloseEvent;
 class QComboBox;
 class QLabel;
+class QLayout;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
@@ -19,13 +20,16 @@ class QPushButton;
 class QResizeEvent;
 class QStackedWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
-class DuoKeyboardMirrorWidget;
 class DuoMpvAudio;
+class DuoOskDeckPlaceholder;
+class DuoOskDockHost;
 class DuoOskWatcher;
+class DuoStageGestureFilter;
 } // namespace duoshared
 
 namespace duospot {
@@ -57,14 +61,10 @@ public:
     void setQueue(const QVector<SpotTrack> &queue, int currentIdx);
     void setStatusMessage(const QString &msg);
 
-    void setKeyboardMirrorState(bool open,
-                                const QString &contextTitle,
-                                const QString &fieldLabel,
-                                const QString &valueText,
-                                bool isPassword,
-                                const QString &statusText,
-                                const QString &errorText = {},
-                                const QStringList &contextLines = {});
+    void dockInteractiveDeck(QWidget *deckContent);
+    void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
+    bool isDeckDocked() const;
+    duoshared::DuoStageGestureFilter *gestureFilter() const { return m_gestures; }
 
 public Q_SLOTS:
     void onArtworkReady(const QString &cacheKey, const QPixmap &pixmap);
@@ -73,6 +73,7 @@ Q_SIGNALS:
     void playlistRequested(const QString &playlistId);
     void trackPlayRequested(const duospot::SpotTrack &track, const QVector<duospot::SpotTrack> &contextList, int index);
     void queueIndexRequested(int index);
+    void gestureVolumeRequested(int percent);
     void themeToggleRequested();
     void quitRequested();
     void windowClosing();
@@ -85,8 +86,10 @@ private:
     QStackedWidget *m_rootStack = nullptr;
     duoshared::DuoHeaderBar *m_header = nullptr;
     QStackedWidget *m_tabStack = nullptr;
-    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
+    duoshared::DuoStageGestureFilter *m_gestures = nullptr;
     int m_preMirrorIdx = 0;
+    int m_lastLoadedPlRow = -1;
 
     QListWidget *m_playlistsList = nullptr;
     QListWidget *m_playlistTracksList = nullptr;
@@ -118,6 +121,7 @@ public:
 
     void playQueue(const QVector<SpotTrack> &queue, int startIndex);
     void playTrack(const SpotTrack &track);
+    void stopPlayback();
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -151,11 +155,14 @@ private:
 
     QStackedWidget *m_rootStack = nullptr;
     QStackedWidget *m_loginStepStack = nullptr;
+    QVBoxLayout *m_outerLayout = nullptr;
+    duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
     duoshared::DuoMpvAudio *m_audio = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     QLineEdit *m_activeInput = nullptr;
+    bool m_lastDualScreen = true;
 
     // Login Step 0 (API Endpoint) & Step 1 (OAuth2 PKCE / Bearer Token)
     QLineEdit *m_apiEdit = nullptr;
@@ -197,11 +204,13 @@ private:
     QPushButton *m_shuffleBtn = nullptr;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_playPauseBtn = nullptr;
+    QPushButton *m_stopBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_repeatBtn = nullptr;
 
     duoshared::TouchSlider *m_volSlider = nullptr;
     QLabel *m_volLabel = nullptr;
+    QPushButton *m_bgPlayBtn = nullptr;
     QPushButton *m_dimBtn = nullptr;
 
     QVector<SpotDevice> m_devices;
@@ -232,6 +241,8 @@ private:
     void onGamepadButton(int button);
     void resetSecretVisibility();
     void updateAuthButtonsUi();
+    void updateDimDetails();
+    void syncAudioPowerFlag();
 };
 
 } // namespace duospot

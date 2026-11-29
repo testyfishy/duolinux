@@ -250,8 +250,8 @@ public:
             deck.m_oskWatcher->setSimulatedOpen(true);
             pumpEvents(120);
             for (QLabel *lbl : stage.findChildren<QLabel *>()) {
-                if (lbl->text() == QLatin1String("Server URL"))
-                    return fail(QStringLiteral("OSK mirror leaked hidden Server URL in DuoTube ytdlp mode"));
+                if (lbl->isVisible() && lbl->text() == QLatin1String("Server URL"))
+                    return fail(QStringLiteral("OSK dock showed hidden Server URL in DuoTube ytdlp mode"));
             }
             deck.m_oskWatcher->setSimulatedOpen(false);
             pumpEvents(80);

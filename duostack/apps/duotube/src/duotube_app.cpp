@@ -3,6 +3,8 @@
 #include "duo_icon.h"
 #include "duo_mpv_audio.h"
 #include "duo_osk.h"
+#include "duo_power.h"
+#include "duo_stage_gestures.h"
 #include "duo_ui.h"
 #include "tube_client.h"
 #include "tube_config.h"
@@ -21,6 +23,7 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QResizeEvent>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QTimer>
@@ -174,7 +177,7 @@ void TubeStageWindow::buildUi() {
     subsLeftCol->setSpacing(6);
     m_subsList = makeList(subsPage);
     m_unsubTabBtn = new QPushButton(QStringLiteral("Unsubscribe Selected"), subsPage);
-    m_unsubTabBtn->setMinimumHeight(38);
+    m_unsubTabBtn->setMinimumHeight(44);
     m_unsubTabBtn->setEnabled(false);
     connect(m_unsubTabBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_subsList->currentRow();
@@ -185,8 +188,9 @@ void TubeStageWindow::buildUi() {
     subsLeftCol->addWidget(m_unsubTabBtn);
     m_subVideosList = makeList(subsPage);
     auto loadSubRow = [this](int r) {
-        if (r < 0 || r >= m_subs.size())
+        if (r < 0 || r >= m_subs.size() || r == m_lastLoadedSubRow)
             return;
+        m_lastLoadedSubRow = r;
         m_subTracks.clear();
         m_subVideosList->clear();
         m_unsubTabBtn->setEnabled(true);
@@ -194,7 +198,9 @@ void TubeStageWindow::buildUi() {
     };
     connect(m_subsList, &QListWidget::currentRowChanged, this, loadSubRow);
     connect(m_subsList, &QListWidget::itemClicked, this, [this, loadSubRow](QListWidgetItem *item) {
-        loadSubRow(m_subsList->row(item));
+        const int r = m_subsList->row(item);
+        if (r != m_lastLoadedSubRow)
+            loadSubRow(r);
     });
     connect(m_subVideosList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
         if (shouldDedupActivation(item, false))
@@ -220,15 +226,15 @@ void TubeStageWindow::buildUi() {
     plLeftCol->setSpacing(6);
     m_playlistInput = new QLineEdit(plPage);
     m_playlistInput->setPlaceholderText(QStringLiteral("Name or playlist ID..."));
-    m_playlistInput->setMinimumHeight(38);
+    m_playlistInput->setMinimumHeight(44);
     auto *plBtnRow = new QHBoxLayout();
-    plBtnRow->setSpacing(4);
+    plBtnRow->setSpacing(6);
     auto *savePlBtn = new QPushButton(QStringLiteral("+ Save Q"), plPage);
     auto *importPlBtn = new QPushButton(QStringLiteral("Import ID"), plPage);
     auto *delPlBtn = new QPushButton(QStringLiteral("Del"), plPage);
-    savePlBtn->setMinimumHeight(36);
-    importPlBtn->setMinimumHeight(36);
-    delPlBtn->setMinimumHeight(36);
+    savePlBtn->setMinimumHeight(44);
+    importPlBtn->setMinimumHeight(44);
+    delPlBtn->setMinimumHeight(44);
     connect(savePlBtn, &QPushButton::clicked, this, [this]() {
         const QString name = m_playlistInput->text().trimmed();
         Q_EMIT saveQueueAsPlaylistRequested(name);
@@ -252,15 +258,18 @@ void TubeStageWindow::buildUi() {
     m_playlistsList = makeList(plPage);
     m_playlistTracksList = makeList(plPage);
     auto loadPlRow = [this](int r) {
-        if (r < 0 || r >= m_playlists.size())
+        if (r < 0 || r >= m_playlists.size() || r == m_lastLoadedPlRow)
             return;
+        m_lastLoadedPlRow = r;
         m_playlistTracks.clear();
         m_playlistTracksList->clear();
         Q_EMIT playlistRequested(m_playlists.at(r).id);
     };
     connect(m_playlistsList, &QListWidget::currentRowChanged, this, loadPlRow);
     connect(m_playlistsList, &QListWidget::itemClicked, this, [this, loadPlRow](QListWidgetItem *item) {
-        loadPlRow(m_playlistsList->row(item));
+        const int r = m_playlistsList->row(item);
+        if (r != m_lastLoadedPlRow)
+            loadPlRow(r);
     });
     connect(m_playlistTracksList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
         if (shouldDedupActivation(item, false))
@@ -303,8 +312,8 @@ void TubeStageWindow::buildUi() {
     auto *qBar = new QHBoxLayout();
     auto *qRemBtn = new QPushButton(QStringLiteral("Remove Selected"), queuePage);
     auto *qClearBtn = new QPushButton(QStringLiteral("Clear Queue"), queuePage);
-    qRemBtn->setMinimumHeight(36);
-    qClearBtn->setMinimumHeight(36);
+    qRemBtn->setMinimumHeight(44);
+    qClearBtn->setMinimumHeight(44);
     connect(qRemBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_queueList->currentRow();
         if (r >= 0 && r < m_queue.size())
@@ -332,13 +341,30 @@ void TubeStageWindow::buildUi() {
 
     m_rootStack->addWidget(mainPage);
 
-    // Page 1: Top-Screen OSK Mirror
-    m_kbdMirror = new duoshared::DuoKeyboardMirrorWidget(duoshared::AppId::DuoTube, this);
-    m_rootStack->addWidget(m_kbdMirror);
+    // Page 1: Interactive Top-Screen OSK Dock Host
+    m_oskDockHost = new duoshared::DuoOskDockHost(duoshared::AppId::DuoTube, this);
+    m_rootStack->addWidget(m_oskDockHost);
 
-    // Page 2: Edge-to-Edge libmpv2 Video Canvas
+    // Page 2: Edge-to-Edge libmpv2 Video Canvas + Swipe Gestures (Left=Vol/Mute, Right=DSI-1 Brightness)
     m_videoWidget = new TubeVideoWidget(this);
     m_rootStack->addWidget(m_videoWidget);
+
+    const QColor tubeAccent(duoshared::appBrand(duoshared::AppId::DuoTube).accentHex);
+    m_videoGestures = new duoshared::DuoStageGestureFilter(
+        this, m_videoWidget, duoshared::DuoStageGestureFilter::Mode::FullSplit, this);
+    m_videoGestures->setAccentColor(tubeAccent);
+    m_videoGestures->setEnabledCallback([this]() { return isShowingVideo(); });
+    connect(m_videoGestures, &duoshared::DuoStageGestureFilter::volumeRequested,
+            this, &TubeStageWindow::gestureVolumeRequested);
+
+    m_browserGestures = new duoshared::DuoStageGestureFilter(
+        this, m_tabStack, duoshared::DuoStageGestureFilter::Mode::EdgeStrips, this);
+    m_browserGestures->setAccentColor(tubeAccent);
+    m_browserGestures->setEnabledCallback([this]() {
+        return m_rootStack && m_rootStack->currentIndex() == 0;
+    });
+    connect(m_browserGestures, &duoshared::DuoStageGestureFilter::volumeRequested,
+            this, &TubeStageWindow::gestureVolumeRequested);
 
     m_rootStack->setCurrentIndex(0);
 }
@@ -346,7 +372,7 @@ void TubeStageWindow::buildUi() {
 void TubeStageWindow::applyTheme(duoshared::ThemeMode mode) {
     setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoTube));
     if (m_header) m_header->setThemeMode(mode);
-    if (m_kbdMirror) m_kbdMirror->applyTheme(mode);
+    if (m_oskDockHost) m_oskDockHost->applyTheme(mode);
 }
 
 void TubeStageWindow::switchTab(int tabIdx) {
@@ -473,6 +499,7 @@ void TubeStageWindow::setTracksForSource(const QString &sourceTag, const QVector
 
 void TubeStageWindow::setPlaylists(const QVector<TubePlaylist> &playlists) {
     m_playlists = playlists;
+    m_lastLoadedPlRow = -1;
     m_playlistsList->clear();
     for (const auto &pl : m_playlists) {
         auto *it = new QListWidgetItem(duoshared::placeholderCoverIcon(kStageArtSize, 8),
@@ -488,6 +515,7 @@ void TubeStageWindow::setPlaylists(const QVector<TubePlaylist> &playlists) {
 
 void TubeStageWindow::setSubscriptions(const QVector<TubeChannel> &subs) {
     m_subs = subs;
+    m_lastLoadedSubRow = -1;
     m_subsList->clear();
     for (const auto &ch : m_subs) {
         auto *it = new QListWidgetItem(
@@ -559,22 +587,26 @@ void TubeStageWindow::onArtworkReady(const QString &cacheKey, const QPixmap &pix
     }
 }
 
-void TubeStageWindow::setKeyboardMirrorState(bool open,
-                                             const QString &contextTitle,
-                                             const QString &fieldLabel,
-                                             const QString &valueText,
-                                             bool isPassword,
-                                             const QString &statusText,
-                                             const QString &errorText,
-                                             const QStringList &contextLines) {
-    if (open) {
-        if (m_rootStack->currentIndex() != 1)
-            m_preMirrorIdx = m_rootStack->currentIndex();
-        m_kbdMirror->setMirrorState(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
-        m_rootStack->setCurrentIndex(1);
-    } else if (m_rootStack->currentIndex() == 1) {
+void TubeStageWindow::dockInteractiveDeck(QWidget *deckContent) {
+    if (!m_oskDockHost || !deckContent)
+        return;
+    if (m_rootStack->currentIndex() != 1)
+        m_preMirrorIdx = m_rootStack->currentIndex();
+    m_oskDockHost->dockWidget(deckContent);
+    m_rootStack->setCurrentIndex(1);
+}
+
+void TubeStageWindow::undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent) {
+    if (!m_oskDockHost)
+        return;
+    if (m_oskDockHost->isDocked())
+        m_oskDockHost->undockWidget(originalParentLayout, originalParent);
+    if (m_rootStack->currentIndex() == 1)
         m_rootStack->setCurrentIndex(m_preMirrorIdx);
-    }
+}
+
+bool TubeStageWindow::isDeckDocked() const {
+    return m_oskDockHost && m_oskDockHost->isDocked();
 }
 
 // ---------------------------------------------------------------------------
@@ -629,11 +661,23 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
         onGamepadButton(static_cast<int>(b));
     });
 
+    m_screenInhibitor = new duoshared::DuoScreenInhibitor(QStringLiteral("DuoTube"), this);
+    m_volSaveTimer = new QTimer(this);
+    m_volSaveTimer->setSingleShot(true);
+    m_volSaveTimer->setInterval(250);
+    connect(m_volSaveTimer, &QTimer::timeout, this, [this]() {
+        TubeConfigStore::saveConfig(m_cfg);
+    });
+
     m_dimClockTimer = new QTimer(this);
     m_dimClockTimer->setInterval(15000);
     connect(m_dimClockTimer, &QTimer::timeout, this, [this]() {
+        if (m_stage) {
+            m_stage->setHeaderUserText(duoshared::readDeviceTelemetry(
+                {m_lastDualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
+        }
         if (m_dimOverlay && m_dimOverlay->isVisible())
-            m_dimOverlay->updateStatus(activePosition(), activeDuration(), m_titleLabel->text());
+            updateDimDetails();
     });
     m_dimClockTimer->start();
 
@@ -783,6 +827,13 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
             if (m_stage) m_stage->setSubscriptions(m_subs);
             updateSubscribeButton();
         });
+        connect(m_stage, &TubeStageWindow::gestureVolumeRequested, this, [this](int pct) {
+            if (m_volSlider)
+                m_volSlider->setValue(std::clamp(pct, 0, 100));
+        });
+        if (auto *gf = m_stage->videoGestureFilter()) {
+            gf->setVolumeGetter([this]() { return m_cfg.volume; });
+        }
         connect(m_stage, &TubeStageWindow::themeToggleRequested, m_themeBtn, &QPushButton::click);
         connect(m_stage, &TubeStageWindow::quitRequested, this, &TubeDeckWindow::quitRequested);
 
@@ -793,8 +844,11 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
 }
 
 void TubeDeckWindow::closeEvent(QCloseEvent *event) {
-    if (m_video) m_video->stop();
-    if (m_audio) m_audio->stop();
+    if (m_stage && m_stage->isDeckDocked())
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
+    if (m_dimOverlay)
+        m_dimOverlay->restoreBacklightIfDimmed();
+    stopPlayback();
     Q_EMIT windowClosing();
     QWidget::closeEvent(event);
 }
@@ -806,14 +860,18 @@ void TubeDeckWindow::resizeEvent(QResizeEvent *event) {
 }
 
 void TubeDeckWindow::buildUi() {
-    auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(0);
+    m_outerLayout = new QVBoxLayout(this);
+    m_outerLayout->setContentsMargins(0, 0, 0, 0);
+    m_outerLayout->setSpacing(0);
+
+    m_oskPlaceholder = new duoshared::DuoOskDeckPlaceholder(QStringLiteral("DuoTube"), this);
+    m_oskPlaceholder->hide();
+    m_outerLayout->addWidget(m_oskPlaceholder);
 
     m_rootStack = new QStackedWidget(this);
     m_rootStack->addWidget(createSetupPage());
     m_rootStack->addWidget(createPlayerPage());
-    outer->addWidget(m_rootStack);
+    m_outerLayout->addWidget(m_rootStack, 1);
 
     m_dimOverlay = new duoshared::CinemaDimOverlay(this);
     m_dimOverlay->setAccentColor(duoshared::appBrand(duoshared::AppId::DuoTube).accentHex);
@@ -904,12 +962,16 @@ QWidget *TubeDeckWindow::createSetupPage() {
     s0Lay->addLayout(s0Btns);
     m_setupStepStack->addWidget(step0);
 
-    // Step 1: Preferences (Video + Music / Music-Only, Quality, SponsorBlock, OSK Mirror)
-    auto *step1 = new QFrame(page);
+    // Step 1: Preferences (scrollable so never clipped on 800x600 DP-1)
+    auto *step1Scroll = new QScrollArea(page);
+    step1Scroll->setWidgetResizable(true);
+    step1Scroll->setFrameShape(QFrame::NoFrame);
+    duoshared::enableTouchScroll(step1Scroll);
+    auto *step1 = new QFrame(step1Scroll);
     step1->setObjectName(QStringLiteral("CardFrame"));
     auto *s1Lay = new QVBoxLayout(step1);
     s1Lay->setContentsMargins(18, 14, 18, 14);
-    s1Lay->setSpacing(8);
+    s1Lay->setSpacing(10);
 
     auto *s1Top = new QHBoxLayout();
     auto *backBtn = new QPushButton(QStringLiteral("← Back"), step1);
@@ -974,7 +1036,8 @@ QWidget *TubeDeckWindow::createSetupPage() {
     s1Lay->addWidget(m_mirrorOskCheck);
     s1Lay->addStretch(1);
     s1Lay->addWidget(m_finishSetupBtn);
-    m_setupStepStack->addWidget(step1);
+    step1Scroll->setWidget(step1);
+    m_setupStepStack->addWidget(step1Scroll);
 
     return page;
 }
@@ -1055,15 +1118,15 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_musicOnlyBtn = new QPushButton(QStringLiteral("Music Only"), page);
     m_musicOnlyBtn->setCheckable(true);
     m_musicOnlyBtn->setChecked(m_cfg.musicOnlyMode);
-    m_musicOnlyBtn->setStyleSheet(QStringLiteral("min-height: 36px; padding: 4px 10px; font-size: 13px;"));
+    m_musicOnlyBtn->setMinimumHeight(44);
     connect(m_musicOnlyBtn, &QPushButton::toggled, this, &TubeDeckWindow::onToggleMusicOnly);
 
     m_stageToggleBtn = new QPushButton(QStringLiteral("Browse Library"), page);
-    m_stageToggleBtn->setStyleSheet(QStringLiteral("min-height: 36px; padding: 4px 10px; font-size: 13px;"));
+    m_stageToggleBtn->setMinimumHeight(44);
     connect(m_stageToggleBtn, &QPushButton::clicked, this, [this]() {
         if (!m_stage)
             return;
-        if (m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen())
+        if (m_stage->isDeckDocked())
             return;
         if (m_stage->isShowingVideo()) {
             m_stage->showLibraryStage();
@@ -1080,7 +1143,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_qualityCombo->addItems({QStringLiteral("360p"), QStringLiteral("480p"), QStringLiteral("720p"), QStringLiteral("1080p")});
     m_qualityCombo->setCurrentIndex(qualityIndexFromHeight(m_cfg.maxVideoHeight));
     duoshared::enableTouchCombo(m_qualityCombo);
-    m_qualityCombo->setStyleSheet(QStringLiteral("min-height: 36px; padding: 2px 8px; font-size: 13px;"));
+    m_qualityCombo->setMinimumHeight(44);
     connect(m_qualityCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         const int nextH = heightFromQualityIndex(idx);
         if (nextH == m_cfg.maxVideoHeight)
@@ -1095,7 +1158,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_sponsorBlockBtn = new QPushButton(m_cfg.sponsorBlockEnabled ? QStringLiteral("SB On") : QStringLiteral("SB Off"), page);
     m_sponsorBlockBtn->setCheckable(true);
     m_sponsorBlockBtn->setChecked(m_cfg.sponsorBlockEnabled);
-    m_sponsorBlockBtn->setStyleSheet(QStringLiteral("min-height: 36px; padding: 4px 10px; font-size: 13px;"));
+    m_sponsorBlockBtn->setMinimumHeight(44);
     connect(m_sponsorBlockBtn, &QPushButton::toggled, this, [this](bool on) {
         m_cfg.sponsorBlockEnabled = on;
         m_sponsorBlockBtn->setText(on ? QStringLiteral("SB On") : QStringLiteral("SB Off"));
@@ -1110,7 +1173,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     });
 
     m_speedBtn = new QPushButton(QStringLiteral("1.0x"), page);
-    m_speedBtn->setStyleSheet(QStringLiteral("min-height: 36px; padding: 4px 10px; font-size: 13px;"));
+    m_speedBtn->setMinimumHeight(44);
     connect(m_speedBtn, &QPushButton::clicked, this, [this]() {
         double next = 1.0;
         if (m_playbackSpeed < 1.15) next = 1.25;
@@ -1150,7 +1213,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_artistLabel = new QLabel(QStringLiteral("Pick a video or song on the top screen"), playerCard);
     m_artistLabel->setObjectName(QStringLiteral("AccentText"));
     m_subscribeBtn = new QPushButton(QStringLiteral("+ Subscribe"), playerCard);
-    m_subscribeBtn->setStyleSheet(QStringLiteral("min-height: 32px; padding: 2px 10px; font-size: 13px;"));
+    m_subscribeBtn->setMinimumHeight(40);
     m_subscribeBtn->setEnabled(false);
     connect(m_subscribeBtn, &QPushButton::clicked, this, &TubeDeckWindow::onToggleSubscribe);
     chanRow->addWidget(m_artistLabel, 1);
@@ -1161,7 +1224,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_statusLabel = new QLabel(QStringLiteral("libmpv2 Video + Music idle"), playerCard);
     m_statusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_chapterCombo = new QComboBox(playerCard);
-    m_chapterCombo->setStyleSheet(QStringLiteral("min-height: 32px; padding: 2px 8px; font-size: 12px;"));
+    m_chapterCombo->setMinimumHeight(40);
     duoshared::enableTouchCombo(m_chapterCombo);
     m_chapterCombo->hide();
     connect(m_chapterCombo, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
@@ -1216,7 +1279,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
 
     m_playPauseBtn = new QPushButton(QStringLiteral("▶  Play"), page);
     m_playPauseBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_playPauseBtn->setMinimumHeight(64);
+    m_playPauseBtn->setMinimumHeight(60);
     connect(m_playPauseBtn, &QPushButton::clicked, this, [this]() {
         if ((!m_mediaLoaded || m_queueIdx < 0) && !m_queue.isEmpty())
             playQueue(m_queue, (m_queueIdx >= 0 && m_queueIdx < m_queue.size()) ? m_queueIdx : 0);
@@ -1224,14 +1287,19 @@ QWidget *TubeDeckWindow::createPlayerPage() {
             toggleActivePause();
     });
 
+    m_stopBtn = new QPushButton(QStringLiteral("■"), page);
+    m_stopBtn->setObjectName(QStringLiteral("DangerButton"));
+    m_stopBtn->setMinimumSize(58, 60);
+    connect(m_stopBtn, &QPushButton::clicked, this, &TubeDeckWindow::stopPlayback);
+
     m_nextBtn = new QPushButton(QStringLiteral("Next  ⏭"), page);
-    m_nextBtn->setMinimumHeight(64);
+    m_nextBtn->setMinimumHeight(60);
     connect(m_nextBtn, &QPushButton::clicked, this, [this]() { stepQueue(+1); });
 
     m_repeatBtn = new QPushButton(QStringLiteral("Repeat"), page);
     m_repeatBtn->setCheckable(true);
     m_repeatBtn->setChecked(m_cfg.repeatOne);
-    m_repeatBtn->setMinimumHeight(56);
+    m_repeatBtn->setMinimumHeight(54);
     connect(m_repeatBtn, &QPushButton::clicked, this, [this](bool on) {
         m_cfg.repeatOne = on;
         TubeConfigStore::saveConfig(m_cfg);
@@ -1240,13 +1308,14 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     transRow->addWidget(m_shuffleBtn);
     transRow->addWidget(m_prevBtn, 1);
     transRow->addWidget(m_playPauseBtn, 2);
+    transRow->addWidget(m_stopBtn);
     transRow->addWidget(m_nextBtn, 1);
     transRow->addWidget(m_repeatBtn);
     lay->addLayout(transRow);
 
-    // Row 6: Volume + Cinema Dim
+    // Row 6: Volume + Background Play + Cinema Dim
     auto *volRow = new QHBoxLayout();
-    volRow->setSpacing(8);
+    volRow->setSpacing(6);
     auto *volDown = new QPushButton(QStringLiteral("Vol -"), page);
     volDown->setMinimumHeight(44);
     connect(volDown, &QPushButton::clicked, this, [this]() { m_volSlider->setValue(std::max(0, m_cfg.volume - 10)); });
@@ -1257,21 +1326,37 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int val) {
         m_cfg.volume = val;
         setActiveVolume(val);
-        m_volLabel->setText(QStringLiteral("Vol %1%").arg(val));
-        TubeConfigStore::saveConfig(m_cfg);
+        m_volLabel->setText(val == 0 ? QStringLiteral("Muted") : QStringLiteral("%1%").arg(val));
+        if (m_volSaveTimer)
+            m_volSaveTimer->start();
     });
 
     auto *volUp = new QPushButton(QStringLiteral("Vol +"), page);
     volUp->setMinimumHeight(44);
     connect(volUp, &QPushButton::clicked, this, [this]() { m_volSlider->setValue(std::min(100, m_cfg.volume + 10)); });
 
-    m_volLabel = new QLabel(QStringLiteral("Vol %1%").arg(m_cfg.volume), page);
+    m_volLabel = new QLabel(m_cfg.volume == 0 ? QStringLiteral("Muted") : QStringLiteral("%1%").arg(m_cfg.volume), page);
     m_volLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_volLabel->setMinimumWidth(46);
+
+    m_bgPlayBtn = new QPushButton(QStringLiteral("🌙 Bg"), page);
+    m_bgPlayBtn->setMinimumHeight(44);
+    connect(m_bgPlayBtn, &QPushButton::clicked, this, [this]() {
+        const QString title = (m_queueIdx >= 0 && m_queueIdx < m_queue.size())
+                                  ? m_queue.at(m_queueIdx).displayTitle()
+                                  : QString();
+        if (duoshared::enterBackgroundAudioPlay(QStringLiteral("DuoTube"), title, m_stage, this, true)) {
+            if (!m_cfg.musicOnlyMode && m_mediaLoaded) {
+                if (m_musicOnlyBtn) m_musicOnlyBtn->setChecked(true);
+            }
+            syncPowerFlags();
+        }
+    });
 
     m_dimBtn = new QPushButton(QStringLiteral("Cinema Dim"), page);
     m_dimBtn->setMinimumHeight(44);
     connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
-        m_dimOverlay->updateStatus(activePosition(), activeDuration(), m_titleLabel->text());
+        updateDimDetails();
         m_dimOverlay->setGeometry(rect());
         m_dimOverlay->show();
         m_dimOverlay->raise();
@@ -1281,6 +1366,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     volRow->addWidget(m_volSlider, 1);
     volRow->addWidget(volUp);
     volRow->addWidget(m_volLabel);
+    volRow->addWidget(m_bgPlayBtn);
     volRow->addWidget(m_dimBtn);
     lay->addLayout(volRow);
 
@@ -1293,10 +1379,61 @@ void TubeDeckWindow::applyTheme(duoshared::ThemeMode mode) {
 }
 
 void TubeDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {
+    m_lastDualScreen = assignment.dualScreen;
     if (m_stage) {
         m_stage->setHeaderUserText(duoshared::readDeviceTelemetry(
             {assignment.dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
     }
+}
+
+void TubeDeckWindow::stopPlayback() {
+    m_mediaLoaded = false;
+    m_playingVideo = false;
+    m_pendingStartSeconds = 0.0;
+    m_pendingStartPaused = false;
+    if (m_video) m_video->stop();
+    if (m_audio) m_audio->stop();
+    if (m_stage) m_stage->showLibraryStage();
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        m_dimOverlay->hide();
+    if (m_playPauseBtn)
+        m_playPauseBtn->setText(QStringLiteral("▶  Play"));
+    if (m_posLabel) m_posLabel->setText(QStringLiteral("00:00"));
+    if (m_durLabel) m_durLabel->setText(QStringLiteral("00:00"));
+    if (m_seekSlider) {
+        QSignalBlocker b(m_seekSlider);
+        m_seekSlider->setValue(0);
+    }
+    if (m_statusLabel)
+        m_statusLabel->setText(QStringLiteral("Stopped"));
+    syncPowerFlags();
+    updateModeUiState();
+}
+
+void TubeDeckWindow::updateDimDetails() {
+    if (!m_dimOverlay)
+        return;
+    const QString title = m_titleLabel ? m_titleLabel->text() : QString();
+    const QString artist = m_artistLabel ? m_artistLabel->text() : QString();
+    const QString modeStr = m_playingVideo
+                                ? QStringLiteral("Video %1p · %2 · %3x")
+                                      .arg(m_cfg.maxVideoHeight)
+                                      .arg(m_cfg.sponsorBlockEnabled ? QStringLiteral("SponsorBlock ON") : QStringLiteral("SponsorBlock OFF"))
+                                      .arg(m_playbackSpeed, 0, 'f', 2)
+                                : QStringLiteral("Audio Only · Track %1 / %2 · %3x")
+                                      .arg(std::max(1, m_queueIdx + 1))
+                                      .arg(std::max(1, static_cast<int>(m_queue.size())))
+                                      .arg(m_playbackSpeed, 0, 'f', 2);
+    m_dimOverlay->setMediaDetails(title, artist, modeStr, true);
+    m_dimOverlay->updateStatus(activePosition(), activeDuration(), {});
+}
+
+void TubeDeckWindow::syncPowerFlags() {
+    const bool playingAudio = m_mediaLoaded && !m_playingVideo && !activeIsPaused();
+    const bool playingVid = m_mediaLoaded && m_playingVideo && !activeIsPaused();
+    duoshared::syncAudioKeepAwakePid(playingAudio);
+    if (m_screenInhibitor)
+        m_screenInhibitor->setInhibited(playingVid, QStringLiteral("DuoTube video playback"));
 }
 
 void TubeDeckWindow::updateModeUiState() {
@@ -1377,7 +1514,7 @@ void TubeDeckWindow::onPlaybackPositionTick(bool fromVideo, double sec) {
         m_seekSlider->setValue(static_cast<int>(sec));
     }
     if (m_dimOverlay->isVisible())
-        m_dimOverlay->updateStatus(sec, activeDuration(), m_titleLabel->text());
+        updateDimDetails();
 
     if (m_cfg.sponsorBlockEnabled) {
         const double dur = activeDuration();
@@ -1413,6 +1550,7 @@ void TubeDeckWindow::onPlaybackPauseTick(bool fromVideo, bool paused) {
     if (fromVideo != m_playingVideo)
         return;
     m_playPauseBtn->setText(paused ? QStringLiteral("▶  Play") : QStringLiteral("⏸  Pause"));
+    syncPowerFlags();
 }
 
 void TubeDeckWindow::onPlaybackEndTick(bool fromVideo) {
@@ -1576,9 +1714,12 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
         if (m_audio) m_audio->stop();
         if (m_video) m_video->stop();
         m_playingVideo = false;
+        if (m_stage) m_stage->showLibraryStage();
         if (m_playPauseBtn)
             m_playPauseBtn->setText(QStringLiteral("▶  Play"));
         m_statusLabel->setText(QStringLiteral("Stream error: %1").arg(error));
+        syncPowerFlags();
+        updateModeUiState();
         return;
     }
 
@@ -1642,6 +1783,7 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
     }
     if (m_playPauseBtn)
         m_playPauseBtn->setText(startPaused ? QStringLiteral("▶  Play") : QStringLiteral("⏸  Pause"));
+    syncPowerFlags();
     updateModeUiState();
 
     if (m_cfg.sponsorBlockEnabled)
@@ -1754,40 +1896,20 @@ void TubeDeckWindow::stepQueue(int delta) {
 }
 
 void TubeDeckWindow::syncOskUiState() {
-    if (!m_stage)
+    if (!m_stage || !m_rootStack || !m_outerLayout)
         return;
     const bool open = m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen();
-    if (!open) {
-        m_stage->setKeyboardMirrorState(false, {}, {}, {}, false, {});
-        return;
-    }
-    const bool onPlayerPage = m_rootStack && m_rootStack->currentIndex() == 1;
-    QString field = m_cfg.musicOnlyMode ? QStringLiteral("Search Music") : QStringLiteral("Search YouTube / Music");
-    QString val = m_searchEdit ? m_searchEdit->text() : QString();
-    QString statusMsg = onPlayerPage
-                            ? (m_statusLabel ? m_statusLabel->text() : QString())
-                            : (m_setupStatusLabel ? m_setupStatusLabel->text() : QString());
-    if (!onPlayerPage) {
-        if (m_activeInput == m_serverEdit) {
-            field = QStringLiteral("Piped / Invidious Instance URL");
-            val = m_serverEdit->text();
-        } else if (m_activeInput == m_profileEdit) {
-            field = QStringLiteral("Profile Label");
-            val = m_profileEdit->text();
-        } else if (m_activeInput == m_regionEdit) {
-            field = QStringLiteral("Region Code");
-            val = m_regionEdit->text();
+    if (open) {
+        if (!m_stage->isDeckDocked()) {
+            m_stage->dockInteractiveDeck(m_rootStack);
+            if (m_oskPlaceholder)
+                m_oskPlaceholder->show();
         }
+    } else if (m_stage->isDeckDocked()) {
+        if (m_oskPlaceholder)
+            m_oskPlaceholder->hide();
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
     }
-    m_stage->setKeyboardMirrorState(
-        true,
-        QStringLiteral("DuoTube Keyboard Mirror"),
-        field,
-        val,
-        false,
-        statusMsg,
-        {},
-        {QStringLiteral("Top stage automatically returns when the keyboard closes")});
 }
 
 void TubeDeckWindow::onGamepadButton(int button) {

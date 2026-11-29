@@ -36,6 +36,10 @@ int main(int argc, char *argv[]) {
     parser.addOption(singleScreenOpt);
     parser.process(app);
 
+    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duomanga"));
+    if (!instanceLock)
+        return 0;
+
     const duomanga::KavitaConfig cfg = duomanga::KavitaConfigStore::load();
 
     duomanga::KavitaClient client;
@@ -49,12 +53,15 @@ int main(int argc, char *argv[]) {
         QStringLiteral("DuoManga Reader"),
         QStringLiteral("DuoManga Deck"),
         true,
-        false);
+        true);
 
     QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
                      &deckWin, &duomanga::MangaDeckWindow::onScreensChanged);
+    duoshared::wireDualWindowClose(&stageWin, &deckWin, [&stageWin]() {
+        stageWin.flushReadingProgress();
+    });
     QObject::connect(&deckWin, &duomanga::MangaDeckWindow::quitRequested,
-                     &app, &QApplication::quit);
+                     &deckWin, &QWidget::close);
 
     router.attach(&stageWin, &deckWin, parser.isSet(singleScreenOpt));
     router.applyPlacement();

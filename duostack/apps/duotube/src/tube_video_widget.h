@@ -65,6 +65,7 @@ private:
     quint64 m_loadGen = 0;
     quint64 m_pendingAudioGen = 0;
     bool m_eofEmittedForCurrent = false;
+    bool m_stopped = true;
 
     double m_position = 0.0;
     double m_duration = 0.0;

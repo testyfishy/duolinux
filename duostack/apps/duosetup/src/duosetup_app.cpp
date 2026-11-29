@@ -20,6 +20,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace duosetup {
@@ -111,14 +112,16 @@ void SetupStageWindow::buildUi() {
 
     m_stack->addWidget(dashPage);
 
-    m_kbdMirror = new duoshared::DuoKeyboardMirrorWidget(duoshared::AppId::DuoSetup, m_stack);
-    m_stack->addWidget(m_kbdMirror);
+    m_oskDockHost = new duoshared::DuoOskDockHost(duoshared::AppId::DuoSetup, m_stack);
+    m_stack->addWidget(m_oskDockHost);
 }
 
 void SetupStageWindow::applyTheme(duoshared::ThemeMode mode) {
     setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoSetup));
-    if (m_kbdMirror)
-        m_kbdMirror->applyTheme(mode);
+    if (m_themeBtn)
+        m_themeBtn->setText(duoshared::themeModeDisplayName(mode));
+    if (m_oskDockHost)
+        m_oskDockHost->applyTheme(mode);
 }
 
 void SetupStageWindow::updateOverview(const QMap<QString, bool> &enabledMap,
@@ -163,22 +166,23 @@ void SetupStageWindow::updateOverview(const QMap<QString, bool> &enabledMap,
     }
 }
 
-void SetupStageWindow::showKeyboardMirror(const QString &contextTitle,
-                                          const QString &fieldLabel,
-                                          const QString &valueText,
-                                          bool isPassword,
-                                          const QString &statusText,
-                                          const QString &errorText,
-                                          const QStringList &contextLines) {
-    if (!m_kbdMirror || !m_stack)
+void SetupStageWindow::dockInteractiveDeck(QWidget *deckContent) {
+    if (!m_oskDockHost || !m_stack || !deckContent)
         return;
-    m_kbdMirror->setMirrorState(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
+    m_oskDockHost->dockWidget(deckContent);
     m_stack->setCurrentIndex(1);
 }
 
-void SetupStageWindow::hideKeyboardMirror() {
-    if (m_stack)
-        m_stack->setCurrentIndex(0);
+void SetupStageWindow::undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent) {
+    if (!m_oskDockHost || !m_stack)
+        return;
+    if (m_oskDockHost->isDocked())
+        m_oskDockHost->undockWidget(originalParentLayout, originalParent);
+    m_stack->setCurrentIndex(0);
+}
+
+bool SetupStageWindow::isDeckDocked() const {
+    return m_oskDockHost && m_oskDockHost->isDocked();
 }
 
 void SetupStageWindow::closeEvent(QCloseEvent *event) {
@@ -283,9 +287,22 @@ SetupDeckWindow::SetupDeckWindow(SetupStageWindow *stage, QWidget *parent)
 
     if (m_stage)
         connect(m_stage, &SetupStageWindow::themeToggleRequested, this, &SetupDeckWindow::toggleTheme);
+
+    m_telemetryTimer = new QTimer(this);
+    m_telemetryTimer->setInterval(15000);
+    connect(m_telemetryTimer, &QTimer::timeout, this, [this]() {
+        if (m_header) {
+            m_header->setUserText(duoshared::readDeviceTelemetry(
+                {m_lastDualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
+        }
+    });
+    m_telemetryTimer->start();
 }
 
 void SetupDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_stage && m_stage->isDeckDocked())
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
+    duoshared::DuoOskWatcher::hideOsk();
     if (m_accounts)
         m_accounts->cancelPending();
     Q_EMIT windowClosing();
@@ -311,14 +328,25 @@ void SetupDeckWindow::resetSecretVisibility() {
 }
 
 void SetupDeckWindow::buildUi() {
-    auto *outer = new QVBoxLayout(this);
+    m_outerLayout = new QVBoxLayout(this);
+    m_outerLayout->setContentsMargins(0, 0, 0, 0);
+    m_outerLayout->setSpacing(0);
+
+    m_oskPlaceholder = new duoshared::DuoOskDeckPlaceholder(QStringLiteral("DuoSetup"), this);
+    m_oskPlaceholder->hide();
+    m_outerLayout->addWidget(m_oskPlaceholder);
+
+    m_deckBody = new QWidget(this);
+    m_deckBody->setObjectName(QStringLiteral("DuoRoot"));
+    auto *outer = new QVBoxLayout(m_deckBody);
     outer->setContentsMargins(12, 8, 12, 8);
     outer->setSpacing(6);
 
-    m_header = new duoshared::DuoHeaderBar(this);
+    m_header = new duoshared::DuoHeaderBar(m_deckBody);
     m_header->addTab(0, QStringLiteral("Apps / Status"));
     m_header->addTab(1, QStringLiteral("Configure Accounts"));
     m_header->setActiveTab(0);
+    m_header->setThemeButtonVisible(true);
     connect(m_header, &duoshared::DuoHeaderBar::tabSelected, this, [this](int id) {
         if (m_tabStack)
             m_tabStack->setCurrentIndex(id);
@@ -330,34 +358,41 @@ void SetupDeckWindow::buildUi() {
     connect(m_header, &duoshared::DuoHeaderBar::quitClicked, this, &SetupDeckWindow::quitRequested);
     outer->addWidget(m_header);
 
-    m_tabStack = new QStackedWidget(this);
+    m_tabStack = new QStackedWidget(m_deckBody);
     outer->addWidget(m_tabStack, 1);
+    m_outerLayout->addWidget(m_deckBody, 1);
 
     // =========================================================================
-    // Page 0: Apps / Status checklist (all 7 Duo apps + DuoGuac)
+    // Page 0: Scrollable Apps / Status checklist (all 7 Duo apps + DuoGuac)
     // =========================================================================
     auto *page0 = new QWidget(m_tabStack);
     page0->setObjectName(QStringLiteral("PageContainer"));
     auto *p0Lay = new QVBoxLayout(page0);
     p0Lay->setContentsMargins(0, 0, 0, 0);
-    p0Lay->setSpacing(5);
+    p0Lay->setSpacing(6);
 
-    auto *listLay = new QVBoxLayout();
-    listLay->setContentsMargins(0, 0, 0, 0);
-    listLay->setSpacing(4);
+    auto *appsScroll = new QScrollArea(page0);
+    appsScroll->setWidgetResizable(true);
+    appsScroll->setFrameShape(QFrame::NoFrame);
+    duoshared::enableTouchScroll(appsScroll);
+    auto *appsContent = new QWidget(appsScroll);
+    appsContent->setObjectName(QStringLiteral("ScrollContent"));
+    auto *listLay = new QVBoxLayout(appsContent);
+    listLay->setContentsMargins(0, 0, 2, 0);
+    listLay->setSpacing(6);
 
     for (const auto &app : m_catalog) {
-        auto *card = new QFrame(page0);
+        auto *card = new QFrame(appsContent);
         card->setObjectName(QStringLiteral("CardFrame"));
         auto *row = new QHBoxLayout(card);
-        row->setContentsMargins(10, 2, 10, 2);
+        row->setContentsMargins(10, 6, 10, 6);
         row->setSpacing(8);
 
         auto *iconLbl = new QLabel(card);
-        iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(28, app.brandId));
+        iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(34, app.brandId));
 
         auto *cb = new QCheckBox(QStringLiteral("%1 (%2)").arg(app.name, app.role), card);
-        cb->setMinimumHeight(30);
+        cb->setMinimumHeight(44);
         cb->setChecked(m_enabled.value(app.id, app.enabledByDefault));
         connect(cb, &QCheckBox::toggled, this, [this, id = app.id, defExec = app.execPath](bool checked) {
             m_enabled[id] = checked;
@@ -375,7 +410,7 @@ void SetupDeckWindow::buildUi() {
         m_credBadges.insert(app.id, badge);
 
         auto *cfgBtn = new QPushButton(QStringLiteral("Configure"), card);
-        cfgBtn->setStyleSheet(QStringLiteral("min-height: 28px; padding: 2px 10px; font-size: 13px;"));
+        cfgBtn->setMinimumHeight(44);
         connect(cfgBtn, &QPushButton::clicked, this, [this, id = app.id]() {
             selectAppForConfig(id, true);
         });
@@ -383,12 +418,16 @@ void SetupDeckWindow::buildUi() {
 
         const QString resolvedExec = SetupStore::resolveExecPath(app.id, app.execPath);
         auto *launchBtn = new QPushButton(QStringLiteral("Launch"), card);
-        launchBtn->setStyleSheet(QStringLiteral("min-height: 28px; padding: 2px 10px; font-size: 13px;"));
+        launchBtn->setMinimumHeight(44);
         launchBtn->setEnabled(cb->isChecked() && QFileInfo::exists(resolvedExec));
-        connect(launchBtn, &QPushButton::clicked, this, [id = app.id, defExec = app.execPath]() {
+        connect(launchBtn, &QPushButton::clicked, this, [this, id = app.id, defExec = app.execPath]() {
             const QString targetExec = SetupStore::resolveExecPath(id, defExec);
-            if (QFileInfo::exists(targetExec))
+            if (QFileInfo::exists(targetExec)) {
                 QProcess::startDetached(targetExec, {});
+                // Minimize DuoSetup so its keepAbove Stage does not obscure the launched app
+                if (m_stage) m_stage->showMinimized();
+                showMinimized();
+            }
         });
         m_launchBtns.insert(app.id, launchBtn);
 
@@ -400,7 +439,8 @@ void SetupDeckWindow::buildUi() {
         listLay->addWidget(card);
     }
     listLay->addStretch(1);
-    p0Lay->addLayout(listLay, 1);
+    appsScroll->setWidget(appsContent);
+    p0Lay->addWidget(appsScroll, 1);
 
     m_statusLabel = new QLabel(QStringLiteral("All 7 Duo Suite apps are selected by default."), page0);
     m_statusLabel->setObjectName(QStringLiteral("SecondaryText"));
@@ -631,6 +671,7 @@ void SetupDeckWindow::applyTheme(duoshared::ThemeMode mode) {
 }
 
 void SetupDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {
+    m_lastDualScreen = assignment.dualScreen;
     if (m_header) {
         m_header->setUserText(duoshared::readDeviceTelemetry(
             {assignment.dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
@@ -799,62 +840,23 @@ void SetupDeckWindow::setBusyState(bool busy) {
 }
 
 void SetupDeckWindow::syncOskUiState() {
-    if (!m_oskWatcher || !m_stage || !m_tabStack)
+    if (!m_oskWatcher || !m_stage || !m_tabStack || !m_deckBody || !m_outerLayout)
         return;
 
     const bool onConfigTab = (m_tabStack->currentIndex() == 1);
     const bool oskOpen = m_oskWatcher->isKeyboardOpen();
 
-    if (m_cfgSelectorBar)
-        m_cfgSelectorBar->setVisible(!(onConfigTab && oskOpen));
-
-    if (!(onConfigTab && oskOpen)) {
-        m_stage->hideKeyboardMirror();
-        return;
-    }
-
-    QLineEdit *focused = qobject_cast<QLineEdit *>(QApplication::focusWidget());
-    if (!focused || !isAncestorOf(focused) || !focused->isVisible()) {
-        focused = nullptr;
-        for (QLineEdit *cand : {m_profileEdit, m_serverEdit, m_userEdit, m_secretEdit, m_regionEdit}) {
-            if (cand && cand->isVisible()) {
-                focused = cand;
-                break;
-            }
+    if (onConfigTab && oskOpen) {
+        if (!m_stage->isDeckDocked()) {
+            m_stage->dockInteractiveDeck(m_deckBody);
+            if (m_oskPlaceholder)
+                m_oskPlaceholder->show();
         }
+    } else if (m_stage->isDeckDocked()) {
+        if (m_oskPlaceholder)
+            m_oskPlaceholder->hide();
+        m_stage->undockInteractiveDeck(m_outerLayout, this);
     }
-
-    QString fieldName = QStringLiteral("Input Field");
-    if (focused == m_serverEdit)
-        fieldName = QStringLiteral("Server URL");
-    else if (focused == m_profileEdit)
-        fieldName = QStringLiteral("Profile Name");
-    else if (focused == m_userEdit)
-        fieldName = QStringLiteral("Username");
-    else if (focused == m_secretEdit)
-        fieldName = (m_currentAppId == QLatin1String("duospot")) ? QStringLiteral("OAuth Bearer Token") : QStringLiteral("Password");
-    else if (focused == m_regionEdit)
-        fieldName = QStringLiteral("Region");
-
-    const bool isSecret = focused && (focused == m_secretEdit) && (focused->echoMode() == QLineEdit::Password);
-    const auto &app = m_catalog[appIndexForId(m_catalog, m_currentAppId)];
-    const QString title = QStringLiteral("Configure %1 (%2)").arg(app.name, app.role);
-    QStringList tips;
-    if (m_currentAppId == QLatin1String("duoguac"))
-        tips << QStringLiteral("Writes OpenMobileGuac profiles.json & credentials.json (0600)");
-    else if (m_currentAppId == QLatin1String("duotube"))
-        tips << QStringLiteral("Choose Local yt-dlp for zero-server YouTube + Music streaming");
-    else
-        tips << QStringLiteral("Scheme optional: host:port automatically tests HTTP and HTTPS");
-
-    m_stage->showKeyboardMirror(
-        title,
-        fieldName,
-        focused ? focused->text() : QString(),
-        isSecret,
-        m_cfgStatusLabel ? m_cfgStatusLabel->text() : QString(),
-        (m_cfgErrorLabel && m_cfgErrorLabel->isVisible()) ? m_cfgErrorLabel->text() : QString(),
-        tips);
 }
 
 void SetupDeckWindow::onAppComboChanged(int index) {

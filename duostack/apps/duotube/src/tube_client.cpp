@@ -239,6 +239,17 @@ TubeClient::TubeClient(QObject *parent)
     : QObject(parent),
       m_nam(new QNetworkAccessManager(this)) {}
 
+TubeClient::~TubeClient() {
+    auto killProc = [](QPointer<QProcess> &proc) {
+        if (proc && proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(500);
+        }
+    };
+    killProc(m_ytdlpSearchProc);
+    killProc(m_ytdlpResolveProc);
+}
+
 void TubeClient::setConfig(const TubeConfig &cfg) {
     m_cfg = cfg;
     while (m_cfg.serverUrl.endsWith(QLatin1Char('/')))

@@ -11,21 +11,28 @@
 #include <QWidget>
 
 class QCheckBox;
+class QCloseEvent;
 class QComboBox;
 class QFrame;
+class QKeyEvent;
 class QLabel;
+class QLayout;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QResizeEvent;
 class QStackedWidget;
 class QTextBrowser;
 class QTimer;
+class QVBoxLayout;
 
 namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
-class DuoKeyboardMirrorWidget;
+class DuoOskDeckPlaceholder;
+class DuoOskDockHost;
 class DuoOskWatcher;
+class DuoStageGestureFilter;
 } // namespace duoshared
 
 namespace duoread {
@@ -54,14 +61,9 @@ public:
 
     void setReaderAppearance(ReaderTheme theme, int fontSizePx, int lineHeightPct);
 
-    void setKeyboardMirrorState(bool open,
-                                const QString &contextTitle,
-                                const QString &fieldLabel,
-                                const QString &valueText,
-                                bool isPassword,
-                                const QString &statusText,
-                                const QString &errorText = {},
-                                const QStringList &contextLines = {});
+    void dockInteractiveDeck(QWidget *deckContent);
+    void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
+    bool isDeckDocked() const;
 
 public Q_SLOTS:
     void onCoverReady(const QString &cacheKey, const QPixmap &pixmap);
@@ -85,9 +87,10 @@ private:
     QTextBrowser *m_textBrowser = nullptr;
     QLabel *m_hudPill = nullptr;
     QTimer *m_scrollEmitTimer = nullptr;
+    duoshared::DuoStageGestureFilter *m_brightnessGesture = nullptr;
 
-    // Page 2: Top-screen OSK mirror
-    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    // Page 2: Interactive Top-Screen OSK Dock Host
+    duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
 
     CalibreBook m_book;
     EpubDocument m_doc;
@@ -119,6 +122,11 @@ public Q_SLOTS:
 Q_SIGNALS:
     void quitRequested();
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+
 private Q_SLOTS:
     void onProbeClicked();
     void onServerProbed(bool ok, const QString &resolvedUrl, const QString &message);
@@ -142,13 +150,17 @@ private:
     CalibreConfig m_cfg;
 
     QStackedWidget *m_rootStack = nullptr;
+    QVBoxLayout *m_outerLayout = nullptr;
+    duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
     QStackedWidget *m_loginStepStack = nullptr;
     QStackedWidget *m_tabStack = nullptr;
     duoshared::DuoHeaderBar *m_headerBar = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
+    QTimer *m_telemetryTimer = nullptr;
     QLineEdit *m_activeInput = nullptr;
+    bool m_lastDualScreen = true;
 
     // Login Step 0 (Server ONLY) & Step 1 (Auth)
     QLineEdit *m_serverEdit = nullptr;
@@ -237,6 +249,7 @@ private:
     void openBookInReader(const CalibreBook &book);
     void updateReaderDeckLabels();
     void updateSettingsLabels();
+    void updateDimDetails();
     void navigateOpds(const QString &pathOrUrl, bool pushHistory);
     void syncOskUiState();
     void onStickTick();
