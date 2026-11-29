@@ -56,7 +56,6 @@ grim
 slurp
 wlr-randr
 wl-clipboard
-wvkbd
 xdg-desktop-portal-wlr
 xdg-utils
 fontconfig

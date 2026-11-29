@@ -26,6 +26,7 @@ public:
 
     bool init(bool debug = false);
     void shutdown();
+    void reloadPreference();
 
     bool isDeviceReady() const { return fd_ >= 0 && light_id_ >= 0; }
     const std::string &deviceNode() const { return dev_path_; }
@@ -39,7 +40,6 @@ public:
 private:
     static uint64_t monotonicNowMs();
     static std::string configPath();
-    void loadPreference();
     void savePreference() const;
     void playEffect(int effect_id, bool is_medium);
 

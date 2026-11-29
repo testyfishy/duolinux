@@ -2249,7 +2249,7 @@ void DeckWindow::syncOskUiState() {
 
     const bool open = m_oskWatcher->isKeyboardOpen();
 
-    // Compact bottom-screen widgets whenever wvkbd opens so active inputs sit cleanly above keyboard
+    // Compact bottom-screen widgets whenever duo-kbd opens so active inputs sit cleanly above keyboard
     if (m_loginStep0Header)
         m_loginStep0Header->setVisible(!open);
     if (m_step0TopSpacer)

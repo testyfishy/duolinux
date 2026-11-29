@@ -48,6 +48,31 @@
                 "transform": "Normal",
                 "vrrPolicy": "Never",
                 "wideColorGamut": false
+            },
+            {
+                "allowSdrSoftwareBrightness": true,
+                "autoRotation": "InTabletMode",
+                "brightness": 0.8,
+                "colorPowerTradeoff": "PreferEfficiency",
+                "colorProfileSource": "sRGB",
+                "connectorName": "DP-1",
+                "edidHash": "ea8c031df3d2dce43707b7ecd8e3df04",
+                "edidIdentifier": "@@@ 20993 0 16 2019 0",
+                "highDynamicRange": false,
+                "iccProfilePath": "",
+                "mode": {
+                    "height": 960,
+                    "refreshRate": 59813,
+                    "width": 1280
+                },
+                "overscan": 0,
+                "rgbRange": "Automatic",
+                "scale": 1.6,
+                "sdrBrightness": 200,
+                "sdrGamutWideness": 0,
+                "transform": "Normal",
+                "vrrPolicy": "Never",
+                "wideColorGamut": false
             }
         ],
         "name": "outputs"
@@ -81,22 +106,68 @@
                 "lidClosed": true,
                 "outputs": [
                     {
-                        "enabled": false,
+                        "enabled": true,
                         "outputIndex": 0,
                         "position": {
                             "x": 0,
                             "y": 0
                         },
-                        "priority": -1
+                        "priority": 0
                     },
                     {
                         "enabled": true,
                         "outputIndex": 1,
                         "position": {
                             "x": 0,
-                            "y": 618
+                            "y": 675
+                        },
+                        "priority": 1
+                    }
+                ]
+            },
+            {
+                "lidClosed": false,
+                "outputs": [
+                    {
+                        "enabled": true,
+                        "outputIndex": 0,
+                        "position": {
+                            "x": 0,
+                            "y": 0
                         },
                         "priority": 0
+                    },
+                    {
+                        "enabled": true,
+                        "outputIndex": 2,
+                        "position": {
+                            "x": 0,
+                            "y": 675
+                        },
+                        "priority": 1
+                    }
+                ]
+            },
+            {
+                "lidClosed": true,
+                "outputs": [
+                    {
+                        "enabled": true,
+                        "outputIndex": 0,
+                        "position": {
+                            "x": 0,
+                            "y": 0
+                        },
+                        "priority": 0
+                    },
+                    {
+                        "enabled": true,
+                        "outputIndex": 2,
+                        "position": {
+                            "x": 0,
+                            "y": 675
+                        },
+                        "priority": 1
                     }
                 ]
             }

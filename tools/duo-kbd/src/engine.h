@@ -56,6 +56,13 @@ public:
     LayerId layer() const { return layer_; }
     const LayoutMetrics &layout() const { return metrics_; }
 
+    void setLongPressMs(uint64_t ms);
+    uint64_t longPressMs() const { return long_press_ms_; }
+    void setPreviewEnabled(bool enabled) { preview_enabled_ = enabled; }
+    bool previewEnabled() const { return preview_enabled_; }
+    void setSpaceSlideEnabled(bool enabled) { space_slide_enabled_ = enabled; }
+    bool spaceSlideEnabled() const { return space_slide_enabled_; }
+
     // Touch / pointer event handlers. Return true if visual redraw is needed.
     bool onTouchDown(int32_t touch_id, float x, float y, uint64_t now_ms);
     bool onTouchMotion(int32_t touch_id, float x, float y, uint64_t now_ms);
@@ -100,6 +107,9 @@ private:
     LayerId layer_ = LayerId::Letters;
     LayerId prev_non_fn_layer_ = LayerId::Letters;
     LayoutMetrics metrics_;
+    uint64_t long_press_ms_ = kLongPressMs;
+    bool preview_enabled_ = true;
+    bool space_slide_enabled_ = true;
 
     // Shift, Ctrl, Alt, Win
     ModState mod_states_[4] = {ModState::Off, ModState::Off, ModState::Off, ModState::Off};

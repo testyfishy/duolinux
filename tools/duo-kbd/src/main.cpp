@@ -26,6 +26,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <string>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
@@ -522,6 +523,58 @@ void triggerRedraw(AppState &app) {
     renderAndCommit(app);
 }
 
+bool readBoolPrefFile(const std::string &path, bool default_val) {
+    FILE *f = std::fopen(path.c_str(), "r");
+    if (!f)
+        return default_val;
+    char buf[32]{};
+    bool res = default_val;
+    if (std::fgets(buf, sizeof(buf), f)) {
+        if (buf[0] == '0' || !strncasecmp(buf, "off", 3) || !strncasecmp(buf, "false", 5))
+            res = false;
+        else if (buf[0] == '1' || !strncasecmp(buf, "on", 2) || !strncasecmp(buf, "true", 4))
+            res = true;
+    }
+    std::fclose(f);
+    return res;
+}
+
+uint64_t readIntPrefFile(const std::string &path, uint64_t default_val) {
+    FILE *f = std::fopen(path.c_str(), "r");
+    if (!f)
+        return default_val;
+    char buf[32]{};
+    uint64_t res = default_val;
+    if (std::fgets(buf, sizeof(buf), f)) {
+        const long v = std::strtol(buf, nullptr, 10);
+        if (v > 0)
+            res = static_cast<uint64_t>(v);
+    }
+    std::fclose(f);
+    return res;
+}
+
+void loadUserPrefs(AppState &app) {
+    app.haptics.reloadPreference();
+    if (!app.engine)
+        return;
+    const char *home = std::getenv("HOME");
+    if (!home || !*home)
+        return;
+    const std::string base = std::string(home) + "/.config/duo/";
+    app.engine->setLongPressMs(
+        readIntPrefFile(base + "kbd-longpress-ms", duokbd::KeyboardEngine::kLongPressMs));
+    app.engine->setPreviewEnabled(readBoolPrefFile(base + "kbd-preview", true));
+    app.engine->setSpaceSlideEnabled(readBoolPrefFile(base + "kbd-space-slide", true));
+    if (app.debug) {
+        std::fprintf(stderr, "duo-kbd: prefs reloaded (haptics=%d, lp=%llu ms, preview=%d, slide=%d)\n",
+                     app.haptics.isEnabled() ? 1 : 0,
+                     static_cast<unsigned long long>(app.engine->longPressMs()),
+                     app.engine->previewEnabled() ? 1 : 0,
+                     app.engine->spaceSlideEnabled() ? 1 : 0);
+    }
+}
+
 // Wayland seat listeners
 const wl_touch_listener kTouchListener = {
     [](void *d, wl_touch *, uint32_t, uint32_t, wl_surface *surf,
@@ -666,6 +719,7 @@ int main(int argc, char **argv) {
     sigemptyset(&mask);
     sigaddset(&mask, SIGUSR1);
     sigaddset(&mask, SIGUSR2);
+    sigaddset(&mask, SIGHUP);
     sigaddset(&mask, SIGRTMIN);
     sigaddset(&mask, SIGTERM);
     sigaddset(&mask, SIGINT);
@@ -784,6 +838,7 @@ int main(int argc, char **argv) {
 
     duokbd::KeyboardEngine eng(app.emitter, app.haptics);
     app.engine = &eng;
+    loadUserPrefs(app);
     eng.setSurfaceSize(static_cast<float>(app.logical_w), static_cast<float>(app.requested_height));
 
     app.timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
@@ -831,6 +886,10 @@ int main(int argc, char **argv) {
                     hideKeyboard(app);
                 } else if (si.ssi_signo == SIGUSR2) {
                     showKeyboard(app);
+                } else if (si.ssi_signo == SIGHUP) {
+                    loadUserPrefs(app);
+                    if (!app.hidden)
+                        triggerRedraw(app);
                 } else if (si.ssi_signo == static_cast<uint32_t>(SIGRTMIN)) {
                     if (app.hidden)
                         showKeyboard(app);

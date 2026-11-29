@@ -118,6 +118,10 @@ void KeyboardEngine::commitLongPressKey(const KeyDef &def) {
     clearOneShotMods(false);
 }
 
+void KeyboardEngine::setLongPressMs(uint64_t ms) {
+    long_press_ms_ = std::clamp<uint64_t>(ms, 150, 800);
+}
+
 void KeyboardEngine::armSlotTimers(TouchSlot &slot, const KeyDef &def, float x, uint64_t now_ms) {
     slot.press_ms = now_ms;
     slot.next_long_press_ms = 0;
@@ -129,7 +133,7 @@ void KeyboardEngine::armSlotTimers(TouchSlot &slot, const KeyDef &def, float x, 
     slot.last_slide_x = x;
 
     if (def.allow_long_press)
-        slot.next_long_press_ms = now_ms + kLongPressMs;
+        slot.next_long_press_ms = now_ms + long_press_ms_;
 
     if (def.repeatable) {
         // Repeatable navigation / erase keys fire immediately on press + 350ms/68ms repeat.
@@ -236,7 +240,7 @@ bool KeyboardEngine::onTouchMotion(int32_t touch_id, float x, float y, uint64_t 
     const KeyDef &cur_def = *metrics_.keys[slot.key_index].def;
 
     // Spacebar cursor sliding takes priority once started on Spacebar.
-    if (cur_def.role == KeyRole::Space) {
+    if (cur_def.role == KeyRole::Space && space_slide_enabled_) {
         if (!slot.space_sliding) {
             const float total_dx = x - slot.start_x;
             if (std::abs(total_dx) >= kSpaceSlideStepPx) {
@@ -399,6 +403,8 @@ bool KeyboardEngine::isSpaceSliding() const {
 
 std::vector<PreviewBubble> KeyboardEngine::activePreviews() const {
     std::vector<PreviewBubble> out;
+    if (!preview_enabled_)
+        return out;
     for (const auto &[id, slot] : touches_) {
         (void)id;
         if (slot.key_index < 0 || slot.key_index >= static_cast<int>(metrics_.keys.size()))

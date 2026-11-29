@@ -104,6 +104,11 @@ open, check in this order:
 3. `cat /proc/bus/input/devices` and confirm the lid switch reports open
    (`evtest /dev/input/event3`).
 
+Look-out for boot-time `SW_LID=1` (clamshell footgun):
+
+- If `/dev/input/event3` (`gpio-keys-lid`, `msmgpio 94`) reads `SW_LID=1` at boot (for example if the device sits near an external magnet), `UPower` and `logind` report `LidClosed=true` while `DP-1` looks like an external DisplayPort monitor. KWin would normally switch to its `"lidClosed": true` output profile and turn `DSI-1` off.
+- To prevent unintended blanking of the top display, [`out/device-config/kwinoutputconfig.json`](../out/device-config/kwinoutputconfig.json) keeps both `DSI-1` (`0,0`, `priority 0`) and `DP-1` (`0,675`, `priority 1`) `"enabled": true` even under `"lidClosed": true`, while `duo-lid` handles genuine lid-close backlight blanking and suspend directly.
+
 ## Scripts
 
 - `pre-lid-test.sh` - baseline: charging, lid policy, inhibitors, suspend count

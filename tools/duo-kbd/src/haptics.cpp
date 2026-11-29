@@ -52,7 +52,7 @@ std::string EvdevHaptics::configPath() {
     return std::string(home) + "/.config/duo/kbd-haptics";
 }
 
-void EvdevHaptics::loadPreference() {
+void EvdevHaptics::reloadPreference() {
     enabled_ = true;
     const std::string p = configPath();
     if (p.empty())
@@ -87,7 +87,7 @@ void EvdevHaptics::savePreference() const {
 
 bool EvdevHaptics::init(bool debug) {
     shutdown();
-    loadPreference();
+    reloadPreference();
 
     DIR *dir = opendir("/dev/input");
     if (!dir)

@@ -334,6 +334,39 @@ void testOffscreenRenderSmoke() {
     cairo_surface_destroy(s);
 }
 
+void testCustomPrefs() {
+    RecordingSink sink;
+    RecordingHaptics hap;
+    duokbd::KeyboardEngine eng(sink, hap);
+    eng.setSurfaceSize(800.0f, 420.0f);
+
+    // Custom long-press delay 250ms & disabled preview bubble
+    eng.setLongPressMs(250);
+    eng.setPreviewEnabled(false);
+    eng.setSpaceSlideEnabled(false);
+    assert(eng.longPressMs() == 250);
+
+    const auto &w_key = findKey(eng.layout(), "w");
+    eng.onTouchDown(0, w_key.x + w_key.w * 0.5f, w_key.y + w_key.h * 0.5f, 1000);
+    assert(eng.activePreviews().empty());
+    assert(eng.nextDeadlineMs() == 1250);
+    assert(!eng.onTick(1249));
+    assert(eng.onTick(1250));
+    assert(sink.events.size() == 1 && sink.events[0].code == KEY_2);
+    eng.onTouchUp(0, 1300);
+
+    // Spacebar sliding disabled -> emits space on release instead of arrows
+    sink.clear();
+    const auto &sp = findKey(eng.layout(), "Space");
+    const float sx = sp.x + sp.w * 0.5f;
+    const float sy = sp.y + sp.h * 0.5f;
+    eng.onTouchDown(1, sx, sy, 2000);
+    eng.onTouchMotion(1, sx + 40.0f, sy, 2030);
+    assert(sink.events.empty());
+    eng.onTouchUp(1, 2050);
+    assert(sink.events.size() == 1 && sink.events[0].code == KEY_SPACE);
+}
+
 } // namespace
 
 int main() {
@@ -345,6 +378,7 @@ int main() {
     testSpacebarSliding();
     testLayersCombosAndVib();
     testOffscreenRenderSmoke();
-    std::printf("ALL 8 duo-kbd-tests PASSED\n");
+    testCustomPrefs();
+    std::printf("ALL 9 duo-kbd-tests PASSED\n");
     return 0;
 }

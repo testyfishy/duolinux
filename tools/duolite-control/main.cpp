@@ -51,6 +51,7 @@
 #include <functional>
 #include <linux/input.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/utsname.h>
 #include <thread>
 #include <unistd.h>
@@ -503,6 +504,7 @@ public:
             QStringLiteral("Buttons"),
             QStringLiteral("Bottom Bar"),
             QStringLiteral("Displays"),
+            QStringLiteral("Keyboard"),
             QStringLiteral("Power & Cooling"),
             QStringLiteral("System"),
         });
@@ -511,9 +513,9 @@ public:
         m_stack = new QStackedWidget();
         split->addWidget(m_stack, 1);
 
-        // Page 0 built synchronously (pure file I/O, <1 ms); pages 1..4 are placeholders until clicked.
+        // Page 0 built synchronously (pure file I/O, <1 ms); pages 1..5 are placeholders until clicked.
         m_stack->addWidget(buildButtonsPage());
-        for (int i = 1; i <= 4; ++i)
+        for (int i = 1; i <= 5; ++i)
             m_stack->addWidget(new QWidget());
 
         connect(m_sidebar, &QListWidget::currentRowChanged, this, &MainWindow::onTabChanged);
@@ -536,7 +538,7 @@ private slots:
     }
 
     void onTabChanged(int idx) {
-        if (idx < 0 || idx > 4)
+        if (idx < 0 || idx > 5)
             return;
         if (!m_builtTabs[idx]) {
             m_builtTabs[idx] = true;
@@ -547,8 +549,10 @@ private slots:
             else if (idx == 2)
                 newW = buildDisplaysPage();
             else if (idx == 3)
-                newW = buildPowerPage();
+                newW = buildKeyboardPage();
             else if (idx == 4)
+                newW = buildPowerPage();
+            else if (idx == 5)
                 newW = buildSystemPage();
             if (newW) {
                 m_stack->insertWidget(idx, newW);
@@ -1150,36 +1154,298 @@ private:
         btnRow->addWidget(refBtn);
         box->addLayout(btnRow);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("On-Screen Keyboard Height")));
-        box->addWidget(makeDescLabel(QStringLiteral("Sets the vertical height of the bottom-screen touch keyboard and restarts wvkbd.")));
-        auto *kbdRow = new QHBoxLayout();
-        const QString curKbd = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-height"), QStringLiteral("560"));
-        for (const auto &[px, lbl] : QVector<QPair<QString, QString>>{
-                 {QStringLiteral("420"), QStringLiteral("Small (420)")},
-                 {QStringLiteral("560"), QStringLiteral("Medium (560)")},
-                 {QStringLiteral("700"), QStringLiteral("Large (700)")},
-                 {QStringLiteral("960"), QStringLiteral("Full (960)")},
-             }) {
-            auto *b = new QPushButton(lbl);
-            connect(b, &QPushButton::clicked, this, [this, px]() {
-                writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-height"), px + QStringLiteral("\n"));
-                setActiveGroup(m_kbdBtns, px);
-                runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("restart")}, {}, nullptr);
-                setStatus(QStringLiteral("On-screen keyboard height set to ") + px + QStringLiteral(" px."));
-            });
-            kbdRow->addWidget(b);
-            m_kbdBtns.insert(px, b);
-        }
-        kbdRow->addStretch(1);
-        box->addLayout(kbdRow);
-        setActiveGroup(m_kbdBtns, curKbd);
-
         box->addStretch(1);
         return wrapScroll(content);
     }
 
     // ------------------------------------------------------------------
-    // Page 3: Power & Cooling (lazy + native QtDBus)
+    // Page 3: Keyboard (Duo Keyboard / duo-kbd)
+    // ------------------------------------------------------------------
+    static bool readBoolConfig(const QString &path, bool defaultVal) {
+        const QString v = readTrimmed(path);
+        if (v.isEmpty())
+            return defaultVal;
+        if (v.startsWith(u'0') || v.compare(QLatin1String("off"), Qt::CaseInsensitive) == 0 ||
+            v.compare(QLatin1String("false"), Qt::CaseInsensitive) == 0) {
+            return false;
+        }
+        return true;
+    }
+
+    static QString findProcessPid(const QString &commName) {
+        QDir proc(QStringLiteral("/proc"));
+        for (const QString &entry : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            bool ok = false;
+            entry.toInt(&ok);
+            if (!ok)
+                continue;
+            if (readTrimmed(QStringLiteral("/proc/") + entry + QStringLiteral("/comm")) == commName)
+                return entry;
+        }
+        return {};
+    }
+
+    static QString findInputDeviceByName(const QString &needle) {
+        QDir sysIn(QStringLiteral("/sys/class/input"));
+        for (const QString &entry : sysIn.entryList({QStringLiteral("event*")}, QDir::Dirs)) {
+            const QString n = readTrimmed(sysIn.filePath(entry) + QStringLiteral("/device/name"));
+            if (n.contains(needle, Qt::CaseInsensitive))
+                return QStringLiteral("/dev/input/") + entry + QStringLiteral(" (") + n + QStringLiteral(")");
+        }
+        return {};
+    }
+
+    void reloadDuoKbdPrefs() {
+        QProcess::startDetached(QStringLiteral("pkill"),
+                                {QStringLiteral("-HUP"), QStringLiteral("-x"), QStringLiteral("duo-kbd")});
+    }
+
+    void triggerTestHapticPulse() {
+        auto testBit = [](const unsigned long *bits, int bit) {
+            const int word = bit / static_cast<int>(sizeof(unsigned long) * 8);
+            const int off = bit % static_cast<int>(sizeof(unsigned long) * 8);
+            return (bits[word] & (1UL << off)) != 0;
+        };
+
+        QDir sysIn(QStringLiteral("/sys/class/input"));
+        QString devPath;
+        for (const QString &entry : sysIn.entryList({QStringLiteral("event*")}, QDir::Dirs)) {
+            const QString n = readTrimmed(sysIn.filePath(entry) + QStringLiteral("/device/name"));
+            if (n.contains(QLatin1String("aw86927"), Qt::CaseInsensitive) ||
+                n.contains(QLatin1String("haptics"), Qt::CaseInsensitive)) {
+                devPath = QStringLiteral("/dev/input/") + entry;
+                break;
+            }
+        }
+        if (devPath.isEmpty()) {
+            setStatus(QStringLiteral("No EV_FF haptics device found."));
+            return;
+        }
+
+        const int fd = ::open(devPath.toLocal8Bit().constData(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            setStatus(QStringLiteral("Failed opening ") + devPath + QStringLiteral(" (check input group permission)."));
+            return;
+        }
+
+        unsigned long evBits[(EV_MAX / (sizeof(unsigned long) * 8)) + 1]{};
+        unsigned long ffBits[(FF_MAX / (sizeof(unsigned long) * 8)) + 1]{};
+        if (::ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0 || !testBit(evBits, EV_FF) ||
+            ::ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ffBits)), ffBits) < 0 || !testBit(ffBits, FF_RUMBLE)) {
+            ::close(fd);
+            setStatus(devPath + QStringLiteral(" does not support FF_RUMBLE."));
+            return;
+        }
+
+        struct input_event gain{};
+        gain.type = EV_FF;
+        gain.code = FF_GAIN;
+        gain.value = 0xFFFF;
+        (void)::write(fd, &gain, sizeof(gain));
+
+        struct ff_effect eff{};
+        eff.type = FF_RUMBLE;
+        eff.id = -1;
+        eff.u.rumble.strong_magnitude = 0x9000;
+        eff.u.rumble.weak_magnitude = 0x9000;
+        eff.replay.length = 26;
+        if (::ioctl(fd, EVIOCSFF, &eff) < 0) {
+            ::close(fd);
+            setStatus(QStringLiteral("Haptic effect upload failed on ") + devPath + QStringLiteral("."));
+            return;
+        }
+
+        struct input_event play{};
+        play.type = EV_FF;
+        play.code = static_cast<uint16_t>(eff.id);
+        play.value = 1;
+        (void)::write(fd, &play, sizeof(play));
+
+        const int effId = eff.id;
+        QTimer::singleShot(45, this, [fd, effId]() {
+            ::ioctl(fd, EVIOCRMFF, effId);
+            ::close(fd);
+        });
+        setStatus(QStringLiteral("Sent 26 ms test LRA haptic pulse on ") + devPath + QStringLiteral("."));
+    }
+
+    void refreshKeyboardInfo() {
+        if (!m_kbdStatusLbl)
+            return;
+        const QString pid = findProcessPid(QStringLiteral("duo-kbd"));
+        const QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR",
+                                               QStringLiteral("/run/user/%1").arg(static_cast<qulonglong>(::getuid())));
+        const bool shown = QFileInfo::exists(xdg + QStringLiteral("/duo-osk.on"));
+        const QString uinputDev = findInputDeviceByName(QStringLiteral("duo-on-screen keyboard"));
+        const QString hapDev = findInputDeviceByName(QStringLiteral("aw86927"));
+
+        const QString curH = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-height"), QStringLiteral("420"));
+        const QString curLp = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-longpress-ms"), QStringLiteral("320"));
+        const bool hapOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-haptics"), true);
+        const bool prevOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-preview"), true);
+        const bool slideOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-space-slide"), true);
+
+        m_kbdStatusLbl->setText(
+            QStringLiteral("Process: %1  |  Overlay state: %2\n"
+                           "Input device: %3\n"
+                           "LRA haptics: %4\n"
+                           "Config: height=%5 px, long-press=%6 ms, vib=%7, preview=%8, space-slide=%9")
+                .arg(pid.isEmpty() ? QStringLiteral("not running") : (QStringLiteral("duo-kbd (PID ") + pid + QStringLiteral(")")),
+                     shown ? QStringLiteral("visible") : QStringLiteral("hidden"),
+                     uinputDev.isEmpty() ? QStringLiteral("not registered") : uinputDev,
+                     hapDev.isEmpty() ? QStringLiteral("not found") : hapDev,
+                     curH, curLp,
+                     hapOn ? QStringLiteral("on") : QStringLiteral("off"),
+                     prevOn ? QStringLiteral("on") : QStringLiteral("off"),
+                     slideOn ? QStringLiteral("on") : QStringLiteral("off")));
+
+        setActiveGroup(m_kbdHeightBtns, curH);
+        setActiveGroup(m_kbdLpBtns, curLp);
+
+        m_suppressToggles = true;
+        if (m_kbdVibCheck) m_kbdVibCheck->setChecked(hapOn);
+        if (m_kbdPreviewCheck) m_kbdPreviewCheck->setChecked(prevOn);
+        if (m_kbdSlideCheck) m_kbdSlideCheck->setChecked(slideOn);
+        m_suppressToggles = false;
+    }
+
+    QWidget *buildKeyboardPage() {
+        auto *content = new QWidget();
+        auto *box = new QVBoxLayout(content);
+        box->setContentsMargins(8, 8, 8, 8);
+        box->setSpacing(10);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Duo Keyboard (duo-kbd on DP-1)")));
+        box->addWidget(makeDescLabel(QStringLiteral("Native Wayland layer-shell overlay keyboard with Gboard layers (ABC, ?123, =\\<, Fn), multi-touch rollover, floating key previews, and direct EV_FF haptics.")));
+
+        m_kbdStatusLbl = new QLabel();
+        m_kbdStatusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_kbdStatusLbl->setProperty("duoMono", true);
+        box->addWidget(m_kbdStatusLbl);
+
+        auto *actRow = new QHBoxLayout();
+        auto *togBtn = new QPushButton(QStringLiteral("Show / Hide Keyboard"));
+        connect(togBtn, &QPushButton::clicked, this, [this]() {
+            runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("toggle")}, {},
+                     [this](int, const QString &) {
+                         QTimer::singleShot(150, this, &MainWindow::refreshKeyboardInfo);
+                         setStatus(QStringLiteral("Toggled Duo Keyboard visibility."));
+                     });
+        });
+        auto *rstBtn = new QPushButton(QStringLiteral("Restart Keyboard"));
+        connect(rstBtn, &QPushButton::clicked, this, [this]() {
+            runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("restart")}, {},
+                     [this](int, const QString &) {
+                         QTimer::singleShot(250, this, &MainWindow::refreshKeyboardInfo);
+                         setStatus(QStringLiteral("Restarted Duo Keyboard."));
+                     });
+        });
+        auto *refBtn = new QPushButton(QStringLiteral("Refresh Status"));
+        connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshKeyboardInfo);
+        actRow->addWidget(togBtn);
+        actRow->addWidget(rstBtn);
+        actRow->addStretch(1);
+        actRow->addWidget(refBtn);
+        box->addLayout(actRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Overlay Height (DP-1 Logical PX)")));
+        box->addWidget(makeDescLabel(QStringLiteral("Bottom panel logical resolution is 800×600 (scale 1.6). Changing height restarts duo-kbd in place.")));
+        auto *hRow = new QHBoxLayout();
+        for (const auto &[px, lbl] : QVector<QPair<QString, QString>>{
+                 {QStringLiteral("340"), QStringLiteral("Compact (340)")},
+                 {QStringLiteral("420"), QStringLiteral("Standard (420)")},
+                 {QStringLiteral("490"), QStringLiteral("Tall (490)")},
+                 {QStringLiteral("560"), QStringLiteral("Full (560)")},
+             }) {
+            auto *b = new QPushButton(lbl);
+            connect(b, &QPushButton::clicked, this, [this, px]() {
+                writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-height"), px + QStringLiteral("\n"));
+                setActiveGroup(m_kbdHeightBtns, px);
+                runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("restart")}, {},
+                         [this](int, const QString &) {
+                             QTimer::singleShot(250, this, &MainWindow::refreshKeyboardInfo);
+                         });
+                setStatus(QStringLiteral("Keyboard height set to ") + px + QStringLiteral(" px."));
+            });
+            hRow->addWidget(b);
+            m_kbdHeightBtns.insert(px, b);
+        }
+        hRow->addStretch(1);
+        box->addLayout(hRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Hardware LRA Haptics (aw86927 EV_FF)")));
+        box->addWidget(makeDescLabel(QStringLiteral("Direct 18 ms light tap and 26 ms long-press LRA rumble feedback, live-reloaded via SIGHUP.")));
+        auto *vibRow = new QHBoxLayout();
+        m_kbdVibCheck = new QCheckBox(QStringLiteral("Enable key press & long-press vibration"));
+        connect(m_kbdVibCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-haptics"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            reloadDuoKbdPrefs();
+            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Keyboard haptics ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        auto *testVibBtn = new QPushButton(QStringLiteral("Test Haptic Pulse"));
+        connect(testVibBtn, &QPushButton::clicked, this, &MainWindow::triggerTestHapticPulse);
+        vibRow->addWidget(m_kbdVibCheck);
+        vibRow->addStretch(1);
+        vibRow->addWidget(testVibBtn);
+        box->addLayout(vibRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Touch & Typing Behavior")));
+        box->addWidget(makeDescLabel(QStringLiteral("Configure long-press alternate delay, floating preview bubbles, and Spacebar cursor sliding.")));
+        auto *lpRow = new QHBoxLayout();
+        for (const auto &[ms, lbl] : QVector<QPair<QString, QString>>{
+                 {QStringLiteral("250"), QStringLiteral("Fast (250 ms)")},
+                 {QStringLiteral("320"), QStringLiteral("Default (320 ms)")},
+                 {QStringLiteral("450"), QStringLiteral("Slow (450 ms)")},
+             }) {
+            auto *b = new QPushButton(lbl);
+            connect(b, &QPushButton::clicked, this, [this, ms]() {
+                writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-longpress-ms"), ms + QStringLiteral("\n"));
+                setActiveGroup(m_kbdLpBtns, ms);
+                reloadDuoKbdPrefs();
+                QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+                setStatus(QStringLiteral("Long-press alternate delay set to ") + ms + QStringLiteral(" ms."));
+            });
+            lpRow->addWidget(b);
+            m_kbdLpBtns.insert(ms, b);
+        }
+        lpRow->addStretch(1);
+        box->addLayout(lpRow);
+
+        m_kbdPreviewCheck = new QCheckBox(QStringLiteral("Show floating key preview bubble above pressed keys"));
+        connect(m_kbdPreviewCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-preview"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            reloadDuoKbdPrefs();
+            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Key preview bubble ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_kbdPreviewCheck);
+
+        m_kbdSlideCheck = new QCheckBox(QStringLiteral("Spacebar horizontal cursor sliding (18 px / step)"));
+        connect(m_kbdSlideCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-space-slide"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            reloadDuoKbdPrefs();
+            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Spacebar cursor sliding ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_kbdSlideCheck);
+
+        box->addStretch(1);
+        refreshKeyboardInfo();
+        return wrapScroll(content);
+    }
+
+    // ------------------------------------------------------------------
+    // Page 4: Power & Cooling (lazy + native QtDBus)
     // ------------------------------------------------------------------
     void refreshPowerInfo() {
         const QString fanProf = readTrimmed(kFanFile, QStringLiteral("quiet"));
@@ -1458,7 +1724,7 @@ private:
     }
 
     bool m_darkMode = true;
-    bool m_builtTabs[5] = {true, false, false, false, false};
+    bool m_builtTabs[6] = {true, false, false, false, false, false};
 
     QPushButton *m_themeBtn = nullptr;
     QListWidget *m_sidebar = nullptr;
@@ -1488,7 +1754,14 @@ private:
     QSlider *m_bothSlider = nullptr;
     QSlider *m_topSlider = nullptr;
     QSlider *m_botSlider = nullptr;
-    QMap<QString, QPushButton *> m_kbdBtns;
+
+    // Page 3 (Keyboard)
+    QLabel *m_kbdStatusLbl = nullptr;
+    QMap<QString, QPushButton *> m_kbdHeightBtns;
+    QMap<QString, QPushButton *> m_kbdLpBtns;
+    QCheckBox *m_kbdVibCheck = nullptr;
+    QCheckBox *m_kbdPreviewCheck = nullptr;
+    QCheckBox *m_kbdSlideCheck = nullptr;
 
     // Page 3
     bool m_suppressChg = false;

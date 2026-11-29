@@ -243,16 +243,28 @@ no client has to live with fractional logical geometry:
 | DP-1 (bottom) | 1280x960 | 1.6 | 800x600 | 0,675 |
 
 Why it matters: at 1.75 the bottom screen was 731.43 logical px wide, so a
-layer-shell surface could never sit flush and wvkbd showed a hairline of
+layer-shell surface could never sit flush and a bottom OSK showed a hairline of
 background at the bottom/right edges. At 1.6 the keyboard is flush.
 
 The position matters too. After changing the top scale its logical height became
 675, so DP-1 had to move from y=618 to y=675; otherwise the screens overlap by
 57 px and the top panel draws into the bottom display.
 
-    kscreen-doctor output.DSI-1.scale.1.6
-    kscreen-doctor output.DP-1.scale.1.6
-    kscreen-doctor output.DP-1.position.0,675
+    kscreen-doctor output.DSI-1.enable output.DSI-1.scale.1.6 output.DSI-1.position.0,0 output.DSI-1.priority.1 \
+                   output.DP-1.enable output.DP-1.scale.1.6 output.DP-1.position.0,675 output.DP-1.priority.2
+
+### Display Layout, Priority & Anti-Clamshell Specification
+
+Always specify **both position and priority** when enabling or reconfiguring displays via `kscreen-doctor`:
+
+| Connector | Role | Physical Mode / Scale / Transform | Logical Geometry | KScreen Priority / JSON |
+|---|---|---|---|---|
+| `DSI-1` | Top primary screen (`Panel 3` taskbar, main windows) | `1080x1920@60` / `1.6` / `Rotation: 2` (`Rotated90`) | `0,0 1200x675` | `priority 1` (`"priority": 0`) |
+| `DP-1` | Bottom secondary screen (`Panel 43` bar, `duo-kbd`) | `1280x960@60` / `1.6` / `Rotation: 1` (`Normal`) | `0,675 800x600` | `priority 2` (`"priority": 1`) |
+
+- **Why explicit priority matters:** Enabling `DSI-1` without `output.DSI-1.priority.1 output.DP-1.priority.2` after `DP-1` was sole active display leaves `DP-1` as Plasma screen `0` (`priority 1`), causing KDE Plasma to swap `Panel 3` (`lastScreen=0`) onto `DP-1` and `Panel 43` (`lastScreen=1`) onto `DSI-1`.
+- **Anti-clamshell hardening (`kwinoutputconfig.json`):** Because `DP-1` (ANX7625 bridge) looks like an external DisplayPort monitor to KDE, if `/dev/input/event3` (`gpio-keys-lid`) reads `SW_LID=1` at boot (e.g., near a magnet), KWin loads the `"lidClosed": true` entry in `~/.config/kwinoutputconfig.json`. Both `~/.config/kwinoutputconfig.json` and [`out/device-config/kwinoutputconfig.json`](../out/device-config/kwinoutputconfig.json) keep `DSI-1` `"enabled": true` at `(0,0)` (`priority: 0`) and `DP-1` at `(0,675)` (`priority: 1`) across all `"lidClosed": false/true` setups (covering both `ANX 20993` and `@@@ 20993` EDIDs).
+- **Mandatory regression gate:** Run [`toolkit/duo-health-check.sh`](../toolkit/duo-health-check.sh) after any kernel, display, daemon, or UI change to verify DRM state, backlights, exact `kscreen-doctor -o` priorities/geometries/rotations, touchscreen bindings (`Himax` -> `DSI-1`, `ft5x06` -> `DP-1`), PipeWire audio, services, connectivity, and `duo-kbd`.
 
 ## A taskbar on both screens
 
@@ -281,7 +293,7 @@ scripts: `add-second-taskbar.sh` (idempotent), `split-taskbars.sh`,
 
 ## Verified Plasma 6.3.6 Session State
 
-- **Displays (`kscreen-doctor -o`):** `DSI-1` enabled at `0,0 1200x675` (`Scale: 1.6`), `DP-1` enabled at `0,675 800x600` (`Scale: 1.6`).
+- **Displays (`kscreen-doctor -o`):** `DSI-1` enabled primary (`priority 1`) at `0,0 1200x675` (`Scale: 1.6`, `Rotation: 2`), `DP-1` enabled secondary (`priority 2`) at `0,675 800x600` (`Scale: 1.6`, `Rotation: 1`); all `"lidClosed"` setups hardened in [`out/device-config/kwinoutputconfig.json`](../out/device-config/kwinoutputconfig.json).
 - **KRunner & `baloosearchmodule`:** Disabled `[Plugins] baloosearchEnabled=false` in `~/.config/krunnerrc` and `[Module-baloosearchmodule] autoload=false` in `~/.config/kded6rc` with `kded6` `unloadModule baloosearchmodule`; confirmed it remains unloaded across `org.kde.krunner` `Introspect` calls.
-- **Captures & OSK (`duo-kbd`):** `spectacle -b -n` headless capture **`1,655.0 ms`** median (`KWin.ScreenShot2` rejects non-restricted callers via `NoAuthorized`); [`duo-osk`](../out/remote/duo-osk) launches native C++20 [`tools/duo-kbd/`](../tools/duo-kbd/) on `DP-1` (dark Gboard `#1b1c1f` theme, 4 layers `ABC`/`?123`/`=\<`/`Fn` + desktop utility bar, multi-touch rollover, `320 ms` long-press hints + floating preview bubbles, `350/68 ms` repeat, `18 px` spacebar cursor slide, 3-state sticky modifiers, and direct `aw86927-haptics` `EV_FF` LRA rumble), completing `duo-osk show/hide` in **`285.81 ms` / `137.94 ms`** median with `0` `plasma-kwin_wayland` errors and `0` failed system or user systemd units.
+- **Captures, OSK (`duo-kbd`) & `DuoLite Control`:** `spectacle -b -n` headless capture **`1,655.0 ms`** median (`KWin.ScreenShot2` rejects non-restricted callers via `NoAuthorized`); [`duo-osk`](../out/remote/duo-osk) launches native C++20 [`tools/duo-kbd/`](../tools/duo-kbd/) on `DP-1` (`ALL 9 duo-kbd-tests PASSED`, dark Gboard `#1b1c1f` theme, 4 layers `ABC`/`?123`/`=\<`/`Fn` + desktop utility bar, multi-touch rollover, `320 ms` default long-press hints + floating preview bubbles, `350/68 ms` repeat, `18 px` spacebar cursor slide, 3-state sticky modifiers, `SIGHUP` live prefs reload, and direct `aw86927-haptics` `EV_FF` LRA rumble), configurable live via [`DuoLite Control`](../tools/duolite-control/) (`Keyboard` tab, `207 ms` startup). Legacy `wvkbd` fork/package/binary removed.
 - See [`HARDWARE-AND-PLASMA-POLISH.md`](benchmarks/HARDWARE-AND-PLASMA-POLISH.md) for latency and service benchmarks.

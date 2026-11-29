@@ -20,12 +20,12 @@ for i in 1 2 3; do
 done
 
 echo
-echo "=== wvkbd"
-/usr/local/bin/wvkbd-mobintl --help 2>&1 | head -1 | sed "s/^/  /"
-echo "  running: $(pgrep -x wvkbd-mobintl >/dev/null && echo yes || echo no)"
+echo "=== duo-kbd ==="
+/usr/local/bin/duo-kbd --help 2>&1 | head -1 | sed "s/^/  /"
+echo "  running: $(pgrep -x duo-kbd >/dev/null && echo yes || echo no)"
 
 echo
-echo "=== binaries"
-ls -l /usr/local/bin/wvkbd-mobintl /usr/local/bin/wvkbd-mobintl.bak-cross \
+echo "=== binaries ==="
+ls -l /usr/local/bin/duo-kbd /usr/local/bin/duo-osk \
       /opt/duo-stt/whisper.cpp/build/bin/whisper-cli* 2>/dev/null | sed "s/^/  /"
 '

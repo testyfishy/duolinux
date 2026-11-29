@@ -64,10 +64,10 @@ Copy [`duostack/`](duostack/) on its own and run `./scripts/cross-build.sh` + `.
 | [`docs/benchmarks/`](docs/benchmarks/README.md) | Quantitative benchmarks & verification reports (`AUDIO-AND-DMIC`, `WIFI-5GHZ`, `DISPLAY-SYNC-AND-DPU`, `MESA-A610`, `INTERCONNECT-AND-VENUS`, `SYSTEM-RESPONSIVENESS`, `CONTROLLER-AND-STREAMING-SOAK`, `HARDWARE-AND-PLASMA-POLISH`) |
 | [`kernel/patches/7.2.11/`](kernel/patches/7.2.11/) | Full patch `SERIES` for `7.2.11-nf` (`0001`–`0079` + `0080`–`0094`) + verified `7.3.5` audio bisect stack under [`kernel/patches/7.3.5/`](kernel/patches/7.3.5/) |
 | [`patches/mesa/`](patches/mesa/0001-freedreno-a610-registers-25.0.7.patch) | Adreno 610 register + 8bpp UBWC patch for `Mesa 25.0.7` |
-| [`toolkit/`](toolkit/) | Cross-builders ([`build-nf-7.2.11.sh`](toolkit/kernel/build-nf-7.2.11.sh), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)), release image packager ([`build-v0.1-image.sh`](toolkit/release/build-v0.1-image.sh)), audio/ACF helpers, USB/Tailscale checks |
-| [`out/device-config/`](out/device-config/) | Live device config snapshot (udev rules, `uclamp` slice configs, `q6asm-duo.conf`, PipeWire, WirePlumber, InputPlumber, KWin/KDE, Firefox perf tuning, systemd units) |
+| [`toolkit/`](toolkit/) | Cross-builders ([`build-nf-7.2.11.sh`](toolkit/kernel/build-nf-7.2.11.sh), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)), release image packager ([`build-v0.1-image.sh`](toolkit/release/build-v0.1-image.sh)), audio/ACF helpers, USB/Tailscale checks, and [`duo-health-check.sh`](toolkit/duo-health-check.sh) regression gate |
+| [`out/device-config/`](out/device-config/) | Live device config snapshot (udev rules, `uclamp` slice configs, `q6asm-duo.conf`, PipeWire, WirePlumber, InputPlumber, hardened KWin/KDE display layout, Firefox perf tuning, systemd units) |
 | [`out/remote/`](out/remote/) | Deployed Plasma/daemon helpers (`duo-fan`, `duo-pad-node`, `duo-backkey`, `duo-wifi-band`, `duo-tailscale`, settings UIs) |
-| [`tools/duo-kbd/`](tools/duo-kbd/), [`out/wvkbd-0.15/`](out/wvkbd-0.15/), [`out/inputplumber-fork/`](out/inputplumber-fork/) | Pure C++20/Cairo/Wayland [`duo-kbd`](tools/duo-kbd/) Gboard-style OSK (multi-touch, long-press, spacebar cursor slide, `aw86927-haptics` `EV_FF`), legacy `wvkbd` fork, and InputPlumber `v0.85.0` patches |
+| [`tools/duo-kbd/`](tools/duo-kbd/), [`tools/duolite-control/`](tools/duolite-control/), [`out/inputplumber-fork/`](out/inputplumber-fork/) | Original C++20/Cairo/Wayland [`duo-kbd`](tools/duo-kbd/) Gboard-style OSK (multi-touch, long-press, spacebar cursor slide, `aw86927-haptics` `EV_FF`, live `SIGHUP` prefs), **DuoLite Control** (`Keyboard` tab & hardware UI), and InputPlumber `v0.85.0` patches |
 | [`configs/`](configs/), [`overlay/`](overlay/), [`out/overlay/`](out/overlay/) | Rootfs package list, kernel fragment, USB gadget & initramfs/diagnostic overlays |
 | `duo`, `duo.ps1`, `Makefile`, `tests/` | Top-level image/boot tooling & builder unit tests |
 
@@ -77,11 +77,10 @@ Built images, compiled kernels, proprietary firmware blobs, and SSH keys are exc
 
 ## Deploying & building
 
-Reach the Duo Lite over the USB gadget (`10.55.0.1`, PC `10.55.0.2`; [`out/remote/duo-remote.ps1`](out/remote/duo-remote.ps1)) or Wi-Fi / Tailscale with your own SSH key. See [`docs/BUILD.md`](docs/BUILD.md), [`docs/KERNEL.md`](docs/KERNEL.md), [`docs/BOOT.md`](docs/BOOT.md), and [`docs/EMMC.md`](docs/EMMC.md) for image creation, kernel builds, and eMMC deployment.
+Reach the Duo Lite over the USB gadget (`10.55.0.1`, PC `10.55.0.2`; [`out/remote/duo-remote.ps1`](out/remote/duo-remote.ps1)) or Wi-Fi / Tailscale with your own SSH key. See [`docs/BUILD.md`](docs/BUILD.md), [`docs/KERNEL.md`](docs/KERNEL.md), [`docs/BOOT.md`](docs/BOOT.md), and [`docs/EMMC.md`](docs/EMMC.md) for image creation, kernel builds, and eMMC deployment. Run [`toolkit/duo-health-check.sh`](toolkit/duo-health-check.sh) after device updates to verify displays, touch mappings, audio, services, and OSK health.
 
 ## Licence
 
-- **Project code** (`toolkit/`, `duostack/`, `out/remote/`, `out/device-config/`, overlays, docs): **GPLv3** — see [`LICENSE`](LICENSE). Pre-2026-11-09 commits remain MIT.
+- **Project code** (`tools/duo-kbd/`, `tools/duolite-control/`, `tools/duo-daemons/`, `toolkit/`, `duostack/`, `out/remote/`, `out/device-config/`, overlays, docs): **GPLv3** — see [`LICENSE`](LICENSE). Pre-2026-11-09 commits remain MIT.
 - **`kernel/patches/`**: **GPL-2.0**, matching the patched Linux kernel files.
-- **`out/wvkbd-0.15/`**: Modified [wvkbd](https://git.sr.ht/~proycon/wvkbd), **GPLv3** (`os-compatibility.[ch]` MIT/X).
 - **`out/inputplumber-fork/`**: Patch set only, **GPLv3**. Upstream kernel, firmware, openABL, and InputPlumber keep their own licences and are not redistributed here.
