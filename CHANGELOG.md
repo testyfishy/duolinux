@@ -21,9 +21,10 @@ First public flashable release of **DuoLinux** (Debian 13 `trixie` `aarch64` + K
 - Tuned EEVDF scheduler (`1.5 ms` slice), cgroupv2 `cpu.uclamp.min` / `A53`/`A73` CPU affinity isolation, `duo-input-boost`, `duo-preload`, `QSG_RENDER_LOOP=basic`, `rtkit`, `power-profiles-daemon`, and Firefox ESR defaults.
 
 ### DuoFin (`duofin/`)
-- Added **DuoFin**, a standalone GPLv3 C++20 / Qt 6 + `libmpv2` dual-screen Jellyfin client (`duofin/README.md`) with a reproducible Debian 13 `arm64` Docker cross-builder (`duofin/scripts/cross-build.sh`).
+- Added **DuoFin**, a standalone GPLv3 C++20 / Qt 6 + `libmpv2` dual-screen Jellyfin client (`duofin/README.md`) with a reproducible Debian 13 `arm64` Docker cross-builder (`duofin/scripts/cross-build.sh`), custom dual-screen SVG/Qt icon (`assets/duofin.svg`), true `#000000` **AMOLED Black** theme (plus Midnight Slate toggle), and enlarged handheld touch controls (`TouchSlider`, scrollable dropdowns).
 - Automatic KWin Wayland routing splits launch cleanly into fullscreen **DuoFin Stage** (`DSI-1` top screen for synced artwork Showcase & edge-to-edge video) and maximized **DuoFin Deck** (`DP-1` bottom screen for 6-digit Quick Connect login, library navigation, playback transport/tracks/sync/quality/chapters, and tap-to-wake **Cinema Dim**).
+- Verified with a `48/48` end-to-end hardware test suite (`duofin/tests/selftest_main.cpp` + `mock_jellyfin_server.py`) under live Wayland on the Duo Lite, fixing external subtitle auth (`api_key=`), server chapter parsing/fallback, Restart from `00:00`, clean sign-out resets, and HTTP header handling.
 
 ### Release Packaging & Privacy
-- Added reproducible sanitized release packager (`toolkit/release/build-v0.1-image.sh`) producing `duolinux-v0.1.0-duol-sd.img.xz` with cleared personal network/account state, reset default passwords (`duo`), empty `/etc/machine-id`, and first-boot partition expansion + SSH host-key regeneration.
+- Added reproducible sanitized release packager (`toolkit/release/build-v0.1-image.sh`) producing `duolinux-v0.1.0-duol-sd.img.xz` with `initrd.img` rewritten to boot `LABEL=STORAGE` (preserving the bottom-screen EDID stream), cleared personal network/account state, reset default passwords (`duo`), empty `/etc/machine-id`, and first-boot partition expansion + SSH host-key regeneration.
 - Parameterized helper scripts under `toolkit/` and `out/remote/duo-dictate` to remove hardcoded LAN IPs and Wi-Fi connection names.

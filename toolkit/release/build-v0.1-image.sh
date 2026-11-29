@@ -54,6 +54,77 @@ ssh -n "${SSH_OPTS[@]}" "$DUO_HOST" '
         abl/README.txt
 ' | tar -C "$BOOT_DIR" -xf -
 
+echo "==> Rewriting SD initrd.img duo-init to target LABEL=STORAGE (preserving EDID stream)..."
+python3 - "$BOOT_DIR/initrd.img" <<'PY'
+import gzip, sys
+
+initrd_path = sys.argv[1]
+
+def parse_cpio_raw(raw):
+    pos = 0
+    streams = []
+    while pos < len(raw):
+        while pos < len(raw) and raw[pos] == 0:
+            pos += 1
+        if pos + 6 > len(raw) or raw[pos:pos+6] != b"070701":
+            break
+        start = pos
+        entries = []
+        while pos + 110 <= len(raw) and raw[pos:pos+6] == b"070701":
+            hdr = raw[pos:pos+110]
+            nsize = int(hdr[94:102], 16)
+            fsize = int(hdr[54:62], 16)
+            name_end = (pos + 110 + nsize + 3) & ~3
+            name_padded = raw[pos+110:name_end]
+            fname = raw[pos+110:pos+110+nsize-1].decode("utf-8", "replace")
+            data = raw[name_end:name_end+fsize]
+            pos = (name_end + fsize + 3) & ~3
+            entries.append((hdr, name_padded, fname, data))
+            if fname == "TRAILER!!!":
+                break
+        streams.append((start, pos, entries))
+    return streams
+
+raw = gzip.decompress(open(initrd_path, "rb").read())
+streams = parse_cpio_raw(raw)
+assert len(streams) == 2, f"Expected 2 CPIO streams in initrd.img, got {len(streams)}"
+
+out = bytearray()
+for hdr, name_padded, fname, data in streams[0][2]:
+    h = bytearray(hdr)
+    payload = data
+    if fname == "duo-init":
+        payload = data.replace(b"LABEL=LINUXROOT", b"LABEL=STORAGE").replace(b"grep -i LINUXROOT", b"grep -i STORAGE")
+        assert b"LABEL=STORAGE" in payload and b"LINUXROOT" not in payload, "Failed to rewrite duo-init labels"
+        h[54:62] = f"{len(payload):08X}".encode("ascii")
+    out += h
+    out += name_padded
+    out += payload
+    if len(out) % 4:
+        out += b"\x00" * (4 - (len(out) % 4))
+
+if len(out) % 512:
+    out += b"\x00" * (512 - (len(out) % 512))
+
+s2_start, s2_end, _ = streams[1]
+combined = bytes(out) + raw[s2_start:s2_end]
+if len(combined) % 512:
+    combined += b"\x00" * (512 - (len(combined) % 512))
+
+with open(initrd_path, "wb") as f:
+    f.write(gzip.compress(combined, compresslevel=9, mtime=0))
+
+verify_streams = parse_cpio_raw(gzip.decompress(open(initrd_path, "rb").read()))
+assert len(verify_streams) == 2, f"Expected 2 verified CPIO streams, got {len(verify_streams)}"
+s1_map = {fname: data for _, _, fname, data in verify_streams[0][2]}
+s2_map = {fname: data for _, _, fname, data in verify_streams[1][2]}
+assert b"LABEL=STORAGE" in s1_map["duo-init"] and b"LINUXROOT" not in s1_map["duo-init"]
+assert "bin/busybox" in s1_map and "dev/console" in s1_map
+assert len(s2_map.get("lib/firmware/edid/bottom-screen.bin", b"")) == 128
+print(f"SD initrd.img verified cleanly ({len(s1_map)} s1 entries, EDID 128B)")
+PY
+gunzip -t "$BOOT_DIR/initrd.img"
+
 mkdir -p "$BOOT_DIR/loader/entries" "$BOOT_DIR/extlinux"
 
 BOOT_OPTS="console=tty0 root=LABEL=STORAGE rw rootwait loglevel=7 panic=30 video=efifb:off gpt clk_ignore_unused rdinit=/duo-init boot=LABEL=ROCKNIX disk=LABEL=STORAGE allow_mismatched_32bit_el0 systemd.show_status=1 drm.edid_firmware=DP-1:edid/bottom-screen.bin"
