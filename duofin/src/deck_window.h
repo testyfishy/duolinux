@@ -2,19 +2,21 @@
 
 #include "models.h"
 #include "screen_router.h"
+#include "theme.h"
 
 #include <QHash>
+#include <QPair>
+#include <QSlider>
+#include <QVector>
 #include <QWidget>
 
-class QCheckBox;
-class QComboBox;
 class QLabel;
 class QLineEdit;
+class QComboBox;
 class QListWidget;
 class QListWidgetItem;
 class QProgressBar;
 class QPushButton;
-class QSlider;
 class QStackedWidget;
 class QTimer;
 
@@ -28,6 +30,20 @@ struct BrowseLevel {
     QString title;
     QString parentId;
     QString includeTypes;
+};
+
+class TouchSlider : public QSlider {
+    Q_OBJECT
+public:
+    explicit TouchSlider(Qt::Orientation orientation, QWidget *parent = nullptr);
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+
+private:
+    int valueFromPos(const QPointF &pos) const;
 };
 
 class CinemaDimOverlay : public QWidget {
@@ -136,6 +152,7 @@ private:
     QTimer *m_qcPollTimer = nullptr;
     QString m_qcSecret;
     QString m_validatedServerUrl;
+    QPushButton *m_loginThemeBtn = nullptr;
 
     // Page 1: Browse Deck
     QStackedWidget *m_browseStack = nullptr;
@@ -157,6 +174,7 @@ private:
 
     // Libraries
     QWidget *m_libBarWidget = nullptr;
+    QVector<QPushButton *> m_libViewButtons;
     QPushButton *m_libBackBtn = nullptr;
     QLabel *m_libBreadcrumbLabel = nullptr;
     QListWidget *m_libList = nullptr;
@@ -178,6 +196,7 @@ private:
     bool m_hasSelectedItem = false;
 
     // Settings
+    QComboBox *m_settingsThemeCombo = nullptr;
     QComboBox *m_settingsHwdecCombo = nullptr;
     QComboBox *m_settingsBitrateCombo = nullptr;
     QComboBox *m_settingsSubScaleCombo = nullptr;
@@ -190,6 +209,7 @@ private:
     // Page 2: Playback Deck
     QLabel *m_playTitleLabel = nullptr;
     QLabel *m_playStatsLabel = nullptr;
+    QString m_lastStatsText;
     QLabel *m_playDeviceStatusLabel = nullptr;
     QLabel *m_elapsedLabel = nullptr;
     QLabel *m_durationLabel = nullptr;
@@ -206,6 +226,10 @@ private:
     QSlider *m_volSlider = nullptr;
     QLabel *m_volValueLabel = nullptr;
     QPushButton *m_muteBtn = nullptr;
+    QVector<QPair<double, QPushButton *>> m_speedBtns;
+    QVector<QPair<QString, QPushButton *>> m_aspectBtns;
+    QPushButton *m_playAmoledBtn = nullptr;
+    QPushButton *m_playMidnightBtn = nullptr;
     QComboBox *m_liveHwdecCombo = nullptr;
     QComboBox *m_liveQualityCombo = nullptr;
     QListWidget *m_chaptersList = nullptr;
@@ -237,6 +261,7 @@ private:
     QWidget *createPlaybackPage();
 
     void applyTheme();
+    void setThemeMode(ThemeMode mode, bool persist = true);
     void updateActionBar(const MediaItem &item);
     void populateItemList(QListWidget *list, const QVector<MediaItem> &items);
     void switchHomeSection(int idx);

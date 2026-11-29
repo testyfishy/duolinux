@@ -28,11 +28,17 @@ void ShowcaseWidget::clearBackdrop() {
     update();
 }
 
+void ShowcaseWidget::setAmoled(bool amoled) {
+    m_amoled = amoled;
+    update();
+}
+
 void ShowcaseWidget::paintEvent(QPaintEvent *event) {
     Q_UNUSED(event);
     QPainter p(this);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    p.fillRect(rect(), QColor(9, 12, 18));
+    const QColor base = m_amoled ? QColor(0, 0, 0) : QColor(9, 12, 18);
+    p.fillRect(rect(), base);
 
     if (!m_backdrop.isNull()) {
         const QPixmap scaled = m_backdrop.scaled(size(),
@@ -44,22 +50,21 @@ void ShowcaseWidget::paintEvent(QPaintEvent *event) {
     }
 
     QLinearGradient hGrad(0, 0, width(), 0);
-    hGrad.setColorAt(0.0, QColor(9, 12, 18, 245));
-    hGrad.setColorAt(0.45, QColor(9, 12, 18, 210));
-    hGrad.setColorAt(1.0, QColor(9, 12, 18, 125));
+    hGrad.setColorAt(0.0, QColor(base.red(), base.green(), base.blue(), 248));
+    hGrad.setColorAt(0.45, QColor(base.red(), base.green(), base.blue(), 215));
+    hGrad.setColorAt(1.0, QColor(base.red(), base.green(), base.blue(), 130));
     p.fillRect(rect(), hGrad);
 
     QLinearGradient vGrad(0, 0, 0, height());
-    vGrad.setColorAt(0.0, QColor(9, 12, 18, 110));
-    vGrad.setColorAt(0.6, QColor(9, 12, 18, 40));
-    vGrad.setColorAt(1.0, QColor(9, 12, 18, 235));
+    vGrad.setColorAt(0.0, QColor(base.red(), base.green(), base.blue(), 115));
+    vGrad.setColorAt(0.6, QColor(base.red(), base.green(), base.blue(), 45));
+    vGrad.setColorAt(1.0, QColor(base.red(), base.green(), base.blue(), 240));
     p.fillRect(rect(), vGrad);
 }
 
 StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     : QWidget(parent), m_client(client) {
     setWindowTitle(QStringLiteral("DuoFin Stage"));
-    setStyleSheet(QStringLiteral("StageWindow { background-color: #090C12; color: #F1F5F9; }"));
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -69,25 +74,28 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
 
     // Page 0: Welcome / Ambient Stage
     m_welcomePage = new QWidget(this);
-    m_welcomePage->setStyleSheet(QStringLiteral(
-        "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #090C12, stop:1 #111927);"));
+    m_welcomePage->setObjectName(QStringLiteral("WelcomePage"));
     auto *wLay = new QVBoxLayout(m_welcomePage);
     wLay->setAlignment(Qt::AlignCenter);
     wLay->setSpacing(14);
 
+    auto *emblem = new QLabel(m_welcomePage);
+    emblem->setAlignment(Qt::AlignCenter);
+    emblem->setPixmap(renderAppIconPixmap(96));
+
     auto *brand = new QLabel(QStringLiteral("DUOFIN"), m_welcomePage);
+    brand->setObjectName(QStringLiteral("WelcomeBrand"));
     brand->setAlignment(Qt::AlignCenter);
-    brand->setStyleSheet(QStringLiteral(
-        "font-size: 56px; font-weight: 800; letter-spacing: 10px; color: #38BDF8; background: transparent;"));
 
     auto *tag = new QLabel(QStringLiteral("Dual-Screen Cinema for Retroid Pocket Duo Lite"), m_welcomePage);
+    tag->setObjectName(QStringLiteral("WelcomeTag"));
     tag->setAlignment(Qt::AlignCenter);
-    tag->setStyleSheet(QStringLiteral("font-size: 20px; color: #CBD5E1; background: transparent;"));
 
     m_welcomeStatus = new QLabel(QStringLiteral("Sign in or start Quick Connect on the bottom screen"), m_welcomePage);
+    m_welcomeStatus->setObjectName(QStringLiteral("WelcomeStatus"));
     m_welcomeStatus->setAlignment(Qt::AlignCenter);
-    m_welcomeStatus->setStyleSheet(QStringLiteral("font-size: 15px; color: #64748B; background: transparent;"));
 
+    wLay->addWidget(emblem);
     wLay->addWidget(brand);
     wLay->addWidget(tag);
     wLay->addWidget(m_welcomeStatus);
@@ -100,11 +108,9 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     sLay->setSpacing(40);
 
     m_posterLabel = new QLabel(m_showcasePage);
+    m_posterLabel->setObjectName(QStringLiteral("PosterFrame"));
     m_posterLabel->setFixedSize(230, 345);
     m_posterLabel->setAlignment(Qt::AlignCenter);
-    m_posterLabel->setStyleSheet(QStringLiteral(
-        "background-color: #151C28; border: 1px solid #263143; border-radius: 14px;"
-        "font-size: 16px; color: #64748B;"));
     sLay->addWidget(m_posterLabel, 0, Qt::AlignVCenter);
 
     auto *infoCol = new QVBoxLayout();
@@ -112,39 +118,36 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     infoCol->setAlignment(Qt::AlignVCenter);
 
     m_subtitleLabel = new QLabel(m_showcasePage);
-    m_subtitleLabel->setStyleSheet(QStringLiteral(
-        "font-size: 15px; font-weight: 600; color: #38BDF8; text-transform: uppercase; letter-spacing: 1px;"));
+    m_subtitleLabel->setObjectName(QStringLiteral("ShowcaseSubtitle"));
     m_subtitleLabel->setWordWrap(true);
 
     m_titleLabel = new QLabel(m_showcasePage);
-    m_titleLabel->setStyleSheet(QStringLiteral("font-size: 36px; font-weight: 800; color: #F8FAFC;"));
+    m_titleLabel->setObjectName(QStringLiteral("ShowcaseTitle"));
     m_titleLabel->setWordWrap(true);
 
     m_metaLabel = new QLabel(m_showcasePage);
-    m_metaLabel->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 600; color: #CBD5E1;"));
+    m_metaLabel->setObjectName(QStringLiteral("ShowcaseMeta"));
     m_metaLabel->setWordWrap(true);
 
     m_genresLabel = new QLabel(m_showcasePage);
-    m_genresLabel->setStyleSheet(QStringLiteral("font-size: 14px; color: #94A3B8;"));
+    m_genresLabel->setObjectName(QStringLiteral("ShowcaseGenres"));
     m_genresLabel->setWordWrap(true);
 
     m_overviewLabel = new QLabel(m_showcasePage);
-    m_overviewLabel->setStyleSheet(QStringLiteral("font-size: 16px; color: #E2E8F0; line-height: 1.45;"));
+    m_overviewLabel->setObjectName(QStringLiteral("ShowcaseOverview"));
     m_overviewLabel->setWordWrap(true);
     m_overviewLabel->setMaximumHeight(220);
 
     auto *progRow = new QHBoxLayout();
     progRow->setSpacing(12);
     m_resumeBar = new QProgressBar(m_showcasePage);
+    m_resumeBar->setObjectName(QStringLiteral("ShowcaseResumeBar"));
     m_resumeBar->setRange(0, 1000);
     m_resumeBar->setTextVisible(false);
-    m_resumeBar->setFixedHeight(7);
+    m_resumeBar->setFixedHeight(8);
     m_resumeBar->setMaximumWidth(420);
-    m_resumeBar->setStyleSheet(QStringLiteral(
-        "QProgressBar { background-color: rgba(255,255,255,0.16); border-radius: 3px; border: none; }"
-        "QProgressBar::chunk { background-color: #38BDF8; border-radius: 3px; }"));
     m_resumeText = new QLabel(m_showcasePage);
-    m_resumeText->setStyleSheet(QStringLiteral("font-size: 13px; color: #38BDF8; font-weight: 600;"));
+    m_resumeText->setObjectName(QStringLiteral("ShowcaseResumeText"));
     progRow->addWidget(m_resumeBar, 1);
     progRow->addWidget(m_resumeText);
 
@@ -162,6 +165,7 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_stack->addWidget(m_mpv);
 
     m_stack->setCurrentIndex(0);
+    applyTheme(ThemeMode::Amoled);
 
     if (m_client) {
         connect(m_client, &JellyfinClient::imageReady, this, &StageWindow::onImageReady);
@@ -170,6 +174,12 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
 
 StageWindow::~StageWindow() {
     setScreenInhibited(false);
+}
+
+void StageWindow::applyTheme(ThemeMode mode) {
+    setStyleSheet(stageStyleSheet(mode));
+    if (m_showcasePage)
+        m_showcasePage->setAmoled(mode == ThemeMode::Amoled);
 }
 
 void StageWindow::showWelcome(const QString &statusText) {

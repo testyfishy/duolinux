@@ -1,6 +1,7 @@
 #pragma once
 
 #include "models.h"
+#include "theme.h"
 
 #include <QPixmap>
 #include <QString>
@@ -22,12 +23,14 @@ public:
 
     void setBackdrop(const QPixmap &backdrop);
     void clearBackdrop();
+    void setAmoled(bool amoled);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
     QPixmap m_backdrop;
+    bool m_amoled = true;
 };
 
 class StageWindow : public QWidget {
@@ -38,6 +41,7 @@ public:
 
     MpvWidget *mpvWidget() const { return m_mpv; }
 
+    void applyTheme(ThemeMode mode);
     void showWelcome(const QString &statusText = {});
     void showShowcaseItem(const MediaItem &item);
     void startPlayback(const PlaybackSession &session,

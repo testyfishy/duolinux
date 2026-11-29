@@ -3,6 +3,7 @@
 #include "jellyfin_client.h"
 #include "screen_router.h"
 #include "stage_window.h"
+#include "theme.h"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -20,6 +21,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationDisplayName(QStringLiteral("DuoFin"));
     app.setApplicationVersion(QStringLiteral(DUOFIN_VERSION));
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    app.setWindowIcon(duofin::createAppIcon());
 
     // Required by libmpv before mpv_create()
     std::setlocale(LC_NUMERIC, "C");
@@ -46,6 +48,7 @@ int main(int argc, char *argv[]) {
     client.setConfig(cfg);
 
     duofin::StageWindow stage(&client);
+    stage.applyTheme(duofin::parseThemeMode(cfg.themeMode));
     duofin::DeckWindow deck(&client, &stage);
     duofin::ScreenRouter router;
 

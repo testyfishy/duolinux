@@ -26,6 +26,8 @@ add_executable(duofin
     src/config.cpp
     src/screen_router.h
     src/screen_router.cpp
+    src/theme.h
+    src/theme.cpp
     src/jellyfin_client.h
     src/jellyfin_client.cpp
     src/mpv_widget.h

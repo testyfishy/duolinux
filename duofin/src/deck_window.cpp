@@ -12,6 +12,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -25,8 +26,13 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScroller>
+#include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStyle>
+#include <QStyleOptionSlider>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -38,6 +44,9 @@ namespace duofin {
 
 namespace {
 
+constexpr int kThumbWidth = 54;
+constexpr int kThumbHeight = 78;
+
 void enableTouchScroll(QAbstractItemView *view) {
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     QScroller::grabGesture(view->viewport(), QScroller::LeftMouseButtonGesture);
@@ -47,14 +56,27 @@ void enableTouchScroll(QScrollArea *area) {
     QScroller::grabGesture(area->viewport(), QScroller::LeftMouseButtonGesture);
 }
 
+void enableHorizontalTouchScroll(QScrollArea *area) {
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    QScroller::grabGesture(area->viewport(), QScroller::LeftMouseButtonGesture);
+}
+
+void enableTouchCombo(QComboBox *cb) {
+    if (!cb || !cb->view())
+        return;
+    cb->view()->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    QScroller::grabGesture(cb->view()->viewport(), QScroller::LeftMouseButtonGesture);
+}
+
 QIcon placeholderThumbIcon() {
     static QIcon icon;
     if (icon.isNull()) {
-        QPixmap px(44, 64);
-        px.fill(QColor(25, 33, 46));
+        QPixmap px(kThumbWidth, kThumbHeight);
+        px.fill(QColor(16, 20, 29));
         QPainter p(&px);
-        p.setPen(QColor(56, 72, 95));
-        p.drawRect(0, 0, 43, 63);
+        p.setPen(QColor(42, 54, 74));
+        p.drawRect(0, 0, kThumbWidth - 1, kThumbHeight - 1);
         icon = QIcon(px);
     }
     return icon;
@@ -85,6 +107,57 @@ QString formatListSubtitle(const MediaItem &item) {
 
 } // namespace
 
+TouchSlider::TouchSlider(Qt::Orientation orientation, QWidget *parent)
+    : QSlider(orientation, parent) {
+    setMinimumHeight(40);
+}
+
+int TouchSlider::valueFromPos(const QPointF &pos) const {
+    QStyleOptionSlider opt;
+    initStyleOption(&opt);
+    const QRect handleRect = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+    const int handleW = std::max(1, handleRect.width());
+    const int span = std::max(1, width() - handleW);
+    const int px = static_cast<int>(std::lround(pos.x())) - (handleW / 2);
+    return QStyle::sliderValueFromPosition(minimum(), maximum(), std::clamp(px, 0, span), span, opt.upsideDown);
+}
+
+void TouchSlider::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        setSliderDown(true);
+        const int val = valueFromPos(event->position());
+        setValue(val);
+        Q_EMIT sliderPressed();
+        Q_EMIT sliderMoved(val);
+        event->accept();
+        return;
+    }
+    QSlider::mousePressEvent(event);
+}
+
+void TouchSlider::mouseMoveEvent(QMouseEvent *event) {
+    if ((event->buttons() & Qt::LeftButton) && isSliderDown()) {
+        const int val = valueFromPos(event->position());
+        setValue(val);
+        Q_EMIT sliderMoved(val);
+        event->accept();
+        return;
+    }
+    QSlider::mouseMoveEvent(event);
+}
+
+void TouchSlider::mouseReleaseEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && isSliderDown()) {
+        const int val = valueFromPos(event->position());
+        setValue(val);
+        setSliderDown(false);
+        Q_EMIT sliderReleased();
+        event->accept();
+        return;
+    }
+    QSlider::mouseReleaseEvent(event);
+}
+
 CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
     setStyleSheet(QStringLiteral("CinemaDimOverlay { background-color: #000000; }"));
     setFocusPolicy(Qt::StrongFocus);
@@ -96,23 +169,23 @@ CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
 
     m_clockLabel = new QLabel(QStringLiteral("--:--"), this);
     m_clockLabel->setAlignment(Qt::AlignCenter);
-    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 46px; font-weight: 700; color: #364152;"));
+    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 52px; font-weight: 700; color: #364152; background: transparent;"));
 
     m_progressBar = new QProgressBar(this);
     m_progressBar->setRange(0, 1000);
     m_progressBar->setTextVisible(false);
-    m_progressBar->setFixedSize(360, 6);
+    m_progressBar->setFixedSize(400, 8);
     m_progressBar->setStyleSheet(QStringLiteral(
-        "QProgressBar { background-color: #141821; border-radius: 3px; border: none; }"
-        "QProgressBar::chunk { background-color: #1D4E6E; border-radius: 3px; }"));
+        "QProgressBar { background-color: #10141C; border-radius: 4px; border: none; }"
+        "QProgressBar::chunk { background-color: #1D4E6E; border-radius: 4px; }"));
 
     m_progressText = new QLabel(QStringLiteral("00:00 / 00:00"), this);
     m_progressText->setAlignment(Qt::AlignCenter);
-    m_progressText->setStyleSheet(QStringLiteral("font-size: 15px; color: #364152;"));
+    m_progressText->setStyleSheet(QStringLiteral("font-size: 16px; color: #364152; background: transparent;"));
 
     auto *hint = new QLabel(QStringLiteral("Tap anywhere to wake controls"), this);
     hint->setAlignment(Qt::AlignCenter);
-    hint->setStyleSheet(QStringLiteral("font-size: 13px; color: #242C38; margin-top: 16px;"));
+    hint->setStyleSheet(QStringLiteral("font-size: 14px; color: #242C38; margin-top: 16px; background: transparent;"));
 
     lay->addWidget(m_clockLabel);
     lay->addWidget(m_progressBar, 0, Qt::AlignCenter);
@@ -148,12 +221,13 @@ void CinemaDimOverlay::keyPressEvent(QKeyEvent *event) {
 
 DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *parent)
     : QWidget(parent), m_client(client), m_stage(stage) {
+    setObjectName(QStringLiteral("DeckRoot"));
     setWindowTitle(QStringLiteral("DuoFin Deck"));
     m_cfg = m_client ? m_client->config() : ConfigStore::load();
     m_curSubScale = m_cfg.subtitleScale;
 
     buildUi();
-    applyTheme();
+    setThemeMode(parseThemeMode(m_cfg.themeMode), false);
 
     m_qcPollTimer = new QTimer(this);
     m_qcPollTimer->setInterval(2000);
@@ -228,27 +302,41 @@ void DeckWindow::buildUi() {
 
 QWidget *DeckWindow::createLoginPage() {
     auto *page = new QWidget(this);
+    page->setObjectName(QStringLiteral("PageContainer"));
     auto *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(18, 14, 18, 14);
+    lay->setContentsMargins(16, 12, 16, 12);
     lay->setSpacing(10);
 
     auto *topRow = new QHBoxLayout();
+    topRow->setSpacing(10);
     auto *title = new QLabel(QStringLiteral("Connect to Jellyfin"), page);
-    title->setStyleSheet(QStringLiteral("font-size: 20px; font-weight: 800; color: #F8FAFC;"));
+    title->setObjectName(QStringLiteral("PageTitle"));
+
+    m_loginThemeBtn = new QPushButton(themeModeDisplayName(parseThemeMode(m_cfg.themeMode)), page);
+    m_loginThemeBtn->setMinimumSize(142, 46);
+    connect(m_loginThemeBtn, &QPushButton::clicked, this, [this]() {
+        const ThemeMode next = (parseThemeMode(m_cfg.themeMode) == ThemeMode::Amoled)
+                                   ? ThemeMode::Midnight
+                                   : ThemeMode::Amoled;
+        setThemeMode(next, true);
+    });
+
     auto *quitBtn = new QPushButton(QStringLiteral("Quit"), page);
-    quitBtn->setFixedWidth(84);
+    quitBtn->setMinimumSize(92, 46);
     connect(quitBtn, &QPushButton::clicked, this, [this]() { close(); });
     topRow->addWidget(title, 1);
+    topRow->addWidget(m_loginThemeBtn);
     topRow->addWidget(quitBtn);
     lay->addLayout(topRow);
 
     auto *srvRow = new QHBoxLayout();
+    srvRow->setSpacing(10);
     m_serverEdit = new QLineEdit(page);
     m_serverEdit->setPlaceholderText(QStringLiteral("http://your-jellyfin-server:8096"));
     m_serverEdit->setText(m_cfg.serverUrl);
     auto *probeBtn = new QPushButton(QStringLiteral("Check Server"), page);
     probeBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    probeBtn->setFixedWidth(130);
+    probeBtn->setMinimumWidth(156);
     connect(probeBtn, &QPushButton::clicked, this, &DeckWindow::onProbeServer);
     connect(m_serverEdit, &QLineEdit::returnPressed, this, &DeckWindow::onProbeServer);
     srvRow->addWidget(m_serverEdit, 1);
@@ -256,7 +344,8 @@ QWidget *DeckWindow::createLoginPage() {
     lay->addLayout(srvRow);
 
     m_serverStatusLabel = new QLabel(QStringLiteral("Enter your Jellyfin server address, then use Quick Connect or Password."), page);
-    m_serverStatusLabel->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 12px;"));
+    m_serverStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_serverStatusLabel->setWordWrap(true);
     lay->addWidget(m_serverStatusLabel);
 
     auto *cardsRow = new QHBoxLayout();
@@ -265,32 +354,31 @@ QWidget *DeckWindow::createLoginPage() {
     // Quick Connect Card
     auto *qcBox = new QGroupBox(QStringLiteral("Quick Connect (No Typing Needed)"), page);
     auto *qcLay = new QVBoxLayout(qcBox);
-    qcLay->setSpacing(8);
+    qcLay->setSpacing(10);
 
     m_qcCodeLabel = new QLabel(QStringLiteral("--- ---"), qcBox);
+    m_qcCodeLabel->setObjectName(QStringLiteral("QuickConnectCode"));
     m_qcCodeLabel->setAlignment(Qt::AlignCenter);
-    m_qcCodeLabel->setStyleSheet(QStringLiteral(
-        "font-size: 32px; font-weight: 800; letter-spacing: 6px; color: #38BDF8;"
-        "background-color: #0B1018; border: 1px solid #243044; border-radius: 10px; padding: 10px;"));
 
     m_qcStatusLabel = new QLabel(QStringLiteral("Tap below to generate a 6-digit login code"), qcBox);
+    m_qcStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_qcStatusLabel->setAlignment(Qt::AlignCenter);
     m_qcStatusLabel->setWordWrap(true);
-    m_qcStatusLabel->setStyleSheet(QStringLiteral("font-size: 12px; color: #94A3B8;"));
 
     m_qcBtn = new QPushButton(QStringLiteral("Start Quick Connect"), qcBox);
     m_qcBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_qcBtn->setMinimumHeight(54);
     connect(m_qcBtn, &QPushButton::clicked, this, &DeckWindow::onStartQuickConnect);
 
     qcLay->addWidget(m_qcCodeLabel);
-    qcLay->addWidget(m_qcStatusLabel);
+    qcLay->addWidget(m_qcStatusLabel, 1);
     qcLay->addWidget(m_qcBtn);
     cardsRow->addWidget(qcBox, 1);
 
     // Password Card
     auto *pwBox = new QGroupBox(QStringLiteral("Username && Password"), page);
     auto *pwLay = new QVBoxLayout(pwBox);
-    pwLay->setSpacing(8);
+    pwLay->setSpacing(10);
 
     m_userEdit = new QLineEdit(pwBox);
     m_userEdit->setPlaceholderText(QStringLiteral("Username"));
@@ -302,6 +390,7 @@ QWidget *DeckWindow::createLoginPage() {
     connect(m_passEdit, &QLineEdit::returnPressed, this, &DeckWindow::onPasswordLogin);
 
     auto *signBtn = new QPushButton(QStringLiteral("Sign In"), pwBox);
+    signBtn->setMinimumHeight(54);
     connect(signBtn, &QPushButton::clicked, this, &DeckWindow::onPasswordLogin);
 
     pwLay->addWidget(m_userEdit);
@@ -313,8 +402,8 @@ QWidget *DeckWindow::createLoginPage() {
     lay->addLayout(cardsRow, 1);
 
     m_loginErrorLabel = new QLabel(page);
+    m_loginErrorLabel->setObjectName(QStringLiteral("ErrorText"));
     m_loginErrorLabel->setWordWrap(true);
-    m_loginErrorLabel->setStyleSheet(QStringLiteral("color: #F87171; font-size: 12px; font-weight: 600;"));
     m_loginErrorLabel->hide();
     lay->addWidget(m_loginErrorLabel);
 
@@ -323,13 +412,14 @@ QWidget *DeckWindow::createLoginPage() {
 
 QWidget *DeckWindow::createBrowsePage() {
     auto *page = new QWidget(this);
+    page->setObjectName(QStringLiteral("PageContainer"));
     auto *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(10, 8, 10, 8);
+    lay->setContentsMargins(12, 10, 12, 10);
     lay->setSpacing(8);
 
     // Top Navigation Bar
     auto *navRow = new QHBoxLayout();
-    navRow->setSpacing(6);
+    navRow->setSpacing(8);
 
     m_navHomeBtn = new QPushButton(QStringLiteral("Home"), page);
     m_navLibBtn = new QPushButton(QStringLiteral("Libraries"), page);
@@ -337,7 +427,7 @@ QWidget *DeckWindow::createBrowsePage() {
     m_navSettingsBtn = new QPushButton(QStringLiteral("Settings"), page);
     for (QPushButton *b : {m_navHomeBtn, m_navLibBtn, m_navSearchBtn, m_navSettingsBtn}) {
         b->setCheckable(true);
-        b->setMinimumHeight(36);
+        b->setMinimumHeight(48);
     }
 
     connect(m_navHomeBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(0); });
@@ -346,12 +436,11 @@ QWidget *DeckWindow::createBrowsePage() {
     connect(m_navSettingsBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(3); });
 
     m_userPillLabel = new QLabel(QStringLiteral("Ready"), page);
-    m_userPillLabel->setStyleSheet(QStringLiteral(
-        "background-color: #151F2E; color: #7DD3FC; border: 1px solid #26354B;"
-        "border-radius: 12px; padding: 4px 10px; font-size: 12px;"));
+    m_userPillLabel->setObjectName(QStringLiteral("UserPill"));
+    m_userPillLabel->setMaximumWidth(180);
 
     auto *quitBtn = new QPushButton(QStringLiteral("Quit"), page);
-    quitBtn->setFixedSize(64, 36);
+    quitBtn->setMinimumSize(82, 48);
     connect(quitBtn, &QPushButton::clicked, this, [this]() { close(); });
 
     navRow->addWidget(m_navHomeBtn);
@@ -368,19 +457,21 @@ QWidget *DeckWindow::createBrowsePage() {
 
     // Subpage 0: Home
     auto *homePage = new QWidget(page);
+    homePage->setObjectName(QStringLiteral("PageContainer"));
     auto *homeLay = new QVBoxLayout(homePage);
     homeLay->setContentsMargins(0, 0, 0, 0);
-    homeLay->setSpacing(6);
+    homeLay->setSpacing(8);
 
     auto *hFilterRow = new QHBoxLayout();
+    hFilterRow->setSpacing(8);
     m_homeResumeBtn = new QPushButton(QStringLiteral("Continue Watching"), homePage);
     m_homeNextBtn = new QPushButton(QStringLiteral("Next Up"), homePage);
     m_homeLatestBtn = new QPushButton(QStringLiteral("Recently Added"), homePage);
     auto *refreshBtn = new QPushButton(QStringLiteral("Refresh"), homePage);
-    refreshBtn->setFixedWidth(84);
+    refreshBtn->setMinimumSize(102, 46);
     for (QPushButton *b : {m_homeResumeBtn, m_homeNextBtn, m_homeLatestBtn}) {
         b->setCheckable(true);
-        b->setMinimumHeight(34);
+        b->setMinimumHeight(46);
     }
     connect(m_homeResumeBtn, &QPushButton::clicked, this, [this]() { switchHomeSection(0); });
     connect(m_homeNextBtn, &QPushButton::clicked, this, [this]() { switchHomeSection(1); });
@@ -394,8 +485,8 @@ QWidget *DeckWindow::createBrowsePage() {
     homeLay->addLayout(hFilterRow);
 
     m_homeList = new QListWidget(homePage);
-    m_homeList->setIconSize(QSize(44, 64));
-    m_homeList->setSpacing(2);
+    m_homeList->setIconSize(QSize(kThumbWidth, kThumbHeight));
+    m_homeList->setSpacing(4);
     enableTouchScroll(m_homeList);
     connect(m_homeList, &QListWidget::currentRowChanged, this, [this](int row) {
         const auto &vec = (m_homeSection == 0) ? m_resumeItems : (m_homeSection == 1 ? m_nextUpItems : m_latestItems);
@@ -417,19 +508,29 @@ QWidget *DeckWindow::createBrowsePage() {
 
     // Subpage 1: Libraries
     auto *libPage = new QWidget(page);
+    libPage->setObjectName(QStringLiteral("PageContainer"));
     auto *libLay = new QVBoxLayout(libPage);
     libLay->setContentsMargins(0, 0, 0, 0);
     libLay->setSpacing(6);
 
-    m_libBarWidget = new QWidget(libPage);
+    auto *libScroll = new QScrollArea(libPage);
+    libScroll->setFixedHeight(54);
+    libScroll->setFrameShape(QFrame::NoFrame);
+    libScroll->setWidgetResizable(true);
+    enableHorizontalTouchScroll(libScroll);
+
+    m_libBarWidget = new QWidget(libScroll);
+    m_libBarWidget->setObjectName(QStringLiteral("PageContainer"));
     auto *libPillsLay = new QHBoxLayout(m_libBarWidget);
-    libPillsLay->setContentsMargins(0, 0, 0, 0);
-    libPillsLay->setSpacing(6);
-    libLay->addWidget(m_libBarWidget);
+    libPillsLay->setContentsMargins(0, 2, 0, 2);
+    libPillsLay->setSpacing(8);
+    libScroll->setWidget(m_libBarWidget);
+    libLay->addWidget(libScroll);
 
     auto *crumbRow = new QHBoxLayout();
+    crumbRow->setSpacing(10);
     m_libBackBtn = new QPushButton(QStringLiteral("← Back"), libPage);
-    m_libBackBtn->setFixedWidth(84);
+    m_libBackBtn->setMinimumSize(108, 46);
     m_libBackBtn->setEnabled(false);
     connect(m_libBackBtn, &QPushButton::clicked, this, [this]() {
         if (m_browsePath.size() > 1) {
@@ -441,14 +542,14 @@ QWidget *DeckWindow::createBrowsePage() {
         }
     });
     m_libBreadcrumbLabel = new QLabel(QStringLiteral("Select a library"), libPage);
-    m_libBreadcrumbLabel->setStyleSheet(QStringLiteral("font-weight: 700; color: #CBD5E1;"));
+    m_libBreadcrumbLabel->setObjectName(QStringLiteral("SectionHeading"));
     crumbRow->addWidget(m_libBackBtn);
     crumbRow->addWidget(m_libBreadcrumbLabel, 1);
     libLay->addLayout(crumbRow);
 
     m_libList = new QListWidget(libPage);
-    m_libList->setIconSize(QSize(44, 64));
-    m_libList->setSpacing(2);
+    m_libList->setIconSize(QSize(kThumbWidth, kThumbHeight));
+    m_libList->setSpacing(4);
     enableTouchScroll(m_libList);
     connect(m_libList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_libItems.size())
@@ -468,16 +569,18 @@ QWidget *DeckWindow::createBrowsePage() {
 
     // Subpage 2: Search
     auto *searchPage = new QWidget(page);
+    searchPage->setObjectName(QStringLiteral("PageContainer"));
     auto *searchLay = new QVBoxLayout(searchPage);
     searchLay->setContentsMargins(0, 0, 0, 0);
-    searchLay->setSpacing(6);
+    searchLay->setSpacing(8);
 
     auto *sRow = new QHBoxLayout();
+    sRow->setSpacing(10);
     m_searchEdit = new QLineEdit(searchPage);
     m_searchEdit->setPlaceholderText(QStringLiteral("Search movies, series, episodes..."));
     auto *goBtn = new QPushButton(QStringLiteral("Search"), searchPage);
     goBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    goBtn->setFixedWidth(96);
+    goBtn->setMinimumSize(116, 48);
     auto runSearch = [this]() {
         const QString term = m_searchEdit->text().trimmed();
         if (!term.isEmpty())
@@ -490,8 +593,8 @@ QWidget *DeckWindow::createBrowsePage() {
     searchLay->addLayout(sRow);
 
     m_searchList = new QListWidget(searchPage);
-    m_searchList->setIconSize(QSize(44, 64));
-    m_searchList->setSpacing(2);
+    m_searchList->setIconSize(QSize(kThumbWidth, kThumbHeight));
+    m_searchList->setSpacing(4);
     enableTouchScroll(m_searchList);
     connect(m_searchList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_searchItems.size())
@@ -511,17 +614,30 @@ QWidget *DeckWindow::createBrowsePage() {
 
     // Subpage 3: Settings
     auto *settingsScroll = new QScrollArea(page);
+    settingsScroll->setFrameShape(QFrame::NoFrame);
     settingsScroll->setWidgetResizable(true);
     enableTouchScroll(settingsScroll);
     auto *settingsInner = new QWidget(settingsScroll);
+    settingsInner->setObjectName(QStringLiteral("ScrollContent"));
     auto *form = new QFormLayout(settingsInner);
     form->setContentsMargins(12, 10, 12, 10);
-    form->setSpacing(10);
+    form->setSpacing(12);
+
+    m_settingsThemeCombo = new QComboBox(settingsInner);
+    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black (True #000 — Best for Night)"), QStringLiteral("amoled"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate (Soft Dark Blue-Grey)"), QStringLiteral("midnight"));
+    enableTouchCombo(m_settingsThemeCombo);
+    connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        if (m_syncingControls)
+            return;
+        setThemeMode(parseThemeMode(m_settingsThemeCombo->currentData().toString()), true);
+    });
 
     m_settingsHwdecCombo = new QComboBox(settingsInner);
     m_settingsHwdecCombo->addItem(QStringLiteral("Auto Safe (Recommended)"), QStringLiteral("auto-safe"));
     m_settingsHwdecCombo->addItem(QStringLiteral("Qualcomm Venus V4L2-M2M (Copy)"), QStringLiteral("v4l2m2m-copy"));
     m_settingsHwdecCombo->addItem(QStringLiteral("Software CPU Decode"), QStringLiteral("no"));
+    enableTouchCombo(m_settingsHwdecCombo);
     if (const int idx = m_settingsHwdecCombo->findData(m_cfg.hwdecMode); idx >= 0)
         m_settingsHwdecCombo->setCurrentIndex(idx);
     connect(m_settingsHwdecCombo, &QComboBox::currentIndexChanged, this, [this]() {
@@ -536,6 +652,7 @@ QWidget *DeckWindow::createBrowsePage() {
     m_settingsBitrateCombo->addItem(QStringLiteral("8 Mbps (720p/1080p)"), 8);
     m_settingsBitrateCombo->addItem(QStringLiteral("4 Mbps (720p)"), 4);
     m_settingsBitrateCombo->addItem(QStringLiteral("2 Mbps (Mobile)"), 2);
+    enableTouchCombo(m_settingsBitrateCombo);
     if (const int idx = m_settingsBitrateCombo->findData(m_cfg.maxBitrateMbps); idx >= 0)
         m_settingsBitrateCombo->setCurrentIndex(idx);
     connect(m_settingsBitrateCombo, &QComboBox::currentIndexChanged, this, [this]() {
@@ -547,6 +664,7 @@ QWidget *DeckWindow::createBrowsePage() {
     for (double sc : {0.7, 0.85, 1.0, 1.2, 1.4, 1.6}) {
         m_settingsSubScaleCombo->addItem(QStringLiteral("%1x").arg(sc, 0, 'f', 2), sc);
     }
+    enableTouchCombo(m_settingsSubScaleCombo);
     if (const int idx = m_settingsSubScaleCombo->findData(m_cfg.subtitleScale); idx >= 0)
         m_settingsSubScaleCombo->setCurrentIndex(idx);
     else
@@ -558,11 +676,13 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     auto *volRow = new QHBoxLayout();
-    m_settingsVolSlider = new QSlider(Qt::Horizontal, settingsInner);
+    volRow->setSpacing(10);
+    m_settingsVolSlider = new TouchSlider(Qt::Horizontal, settingsInner);
     m_settingsVolSlider->setRange(0, 100);
     m_settingsVolSlider->setValue(m_cfg.defaultVolume);
     m_settingsVolLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.defaultVolume), settingsInner);
-    m_settingsVolLabel->setFixedWidth(44);
+    m_settingsVolLabel->setMinimumWidth(52);
+    m_settingsVolLabel->setAlignment(Qt::AlignCenter);
     connect(m_settingsVolSlider, &QSlider::valueChanged, this, [this](int val) {
         m_cfg.defaultVolume = val;
         m_settingsVolLabel->setText(QStringLiteral("%1%").arg(val));
@@ -572,14 +692,18 @@ QWidget *DeckWindow::createBrowsePage() {
     volRow->addWidget(m_settingsVolLabel);
 
     m_settingsScreenLabel = new QLabel(ScreenRouter::detectScreens().summary, settingsInner);
+    m_settingsScreenLabel->setObjectName(QStringLiteral("AccentText"));
     m_settingsScreenLabel->setWordWrap(true);
-    m_settingsScreenLabel->setStyleSheet(QStringLiteral("color: #7DD3FC;"));
 
     auto *testRow = new QHBoxLayout();
+    testRow->setSpacing(8);
     m_settingsTestFileEdit = new QLineEdit(settingsInner);
     m_settingsTestFileEdit->setPlaceholderText(QStringLiteral("/path/to/video.mp4 or stream URL"));
     auto *pickBtn = new QPushButton(QStringLiteral("Browse"), settingsInner);
+    pickBtn->setMinimumWidth(104);
     auto *playTestBtn = new QPushButton(QStringLiteral("Play"), settingsInner);
+    playTestBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    playTestBtn->setMinimumWidth(94);
     connect(pickBtn, &QPushButton::clicked, this, [this]() {
         const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Select Video File"));
         if (!f.isEmpty())
@@ -594,8 +718,13 @@ QWidget *DeckWindow::createBrowsePage() {
     testRow->addWidget(pickBtn);
     testRow->addWidget(playTestBtn);
 
-    auto *acctRow = new QHBoxLayout();
+    auto *acctCol = new QVBoxLayout();
+    acctCol->setSpacing(8);
     m_settingsAccountLabel = new QLabel(QStringLiteral("Not signed in"), settingsInner);
+    m_settingsAccountLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_settingsAccountLabel->setWordWrap(true);
+    auto *acctBtns = new QHBoxLayout();
+    acctBtns->setSpacing(10);
     auto *clearCacheBtn = new QPushButton(QStringLiteral("Clear Image Cache"), settingsInner);
     auto *logoutBtn = new QPushButton(QStringLiteral("Sign Out / Switch Server"), settingsInner);
     logoutBtn->setObjectName(QStringLiteral("DangerButton"));
@@ -610,33 +739,37 @@ QWidget *DeckWindow::createBrowsePage() {
         m_rootStack->setCurrentIndex(0);
         m_stage->showWelcome(QStringLiteral("Signed out — sign in on the bottom screen"));
     });
-    acctRow->addWidget(m_settingsAccountLabel, 1);
-    acctRow->addWidget(clearCacheBtn);
-    acctRow->addWidget(logoutBtn);
+    acctBtns->addWidget(clearCacheBtn);
+    acctBtns->addWidget(logoutBtn);
+    acctCol->addWidget(m_settingsAccountLabel);
+    acctCol->addLayout(acctBtns);
 
+    form->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
     form->addRow(QStringLiteral("Hardware Decode"), m_settingsHwdecCombo);
     form->addRow(QStringLiteral("Max Streaming Quality"), m_settingsBitrateCombo);
     form->addRow(QStringLiteral("Subtitle Scale"), m_settingsSubScaleCombo);
     form->addRow(QStringLiteral("Default Volume"), volRow);
     form->addRow(QStringLiteral("Display Routing"), m_settingsScreenLabel);
     form->addRow(QStringLiteral("Local Video Test"), testRow);
-    form->addRow(QStringLiteral("Account && Cache"), acctRow);
+    form->addRow(QStringLiteral("Account && Cache"), acctCol);
 
     settingsScroll->setWidget(settingsInner);
     m_browseStack->addWidget(settingsScroll);
 
     // Shared Bottom Action Bar
-    m_actionBar = new QWidget(page);
-    m_actionBar->setStyleSheet(QStringLiteral(
-        "background-color: #141B26; border: 1px solid #263246; border-radius: 10px;"));
+    auto *actionFrame = new QFrame(page);
+    actionFrame->setObjectName(QStringLiteral("ActionBar"));
+    m_actionBar = actionFrame;
     auto *actLay = new QHBoxLayout(m_actionBar);
-    actLay->setContentsMargins(10, 6, 10, 6);
-    actLay->setSpacing(8);
+    actLay->setContentsMargins(12, 8, 12, 8);
+    actLay->setSpacing(10);
 
     m_selectedSummaryLabel = new QLabel(QStringLiteral("Select an item to preview on top screen"), m_actionBar);
-    m_selectedSummaryLabel->setStyleSheet(QStringLiteral("border: none; background: transparent; color: #CBD5E1; font-weight: 600;"));
+    m_selectedSummaryLabel->setObjectName(QStringLiteral("ActionSummary"));
+    m_selectedSummaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
     m_openItemBtn = new QPushButton(QStringLiteral("Open"), m_actionBar);
-    m_openItemBtn->setFixedWidth(90);
+    m_openItemBtn->setMinimumSize(104, 50);
     m_openItemBtn->hide();
     connect(m_openItemBtn, &QPushButton::clicked, this, [this]() {
         if (m_hasSelectedItem)
@@ -645,7 +778,7 @@ QWidget *DeckWindow::createBrowsePage() {
 
     m_playItemBtn = new QPushButton(QStringLiteral("▶ Play"), m_actionBar);
     m_playItemBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_playItemBtn->setMinimumWidth(130);
+    m_playItemBtn->setMinimumSize(168, 52);
     m_playItemBtn->setEnabled(false);
     connect(m_playItemBtn, &QPushButton::clicked, this, [this]() {
         if (m_hasSelectedItem) {
@@ -668,28 +801,32 @@ QWidget *DeckWindow::createBrowsePage() {
 
 QWidget *DeckWindow::createPlaybackPage() {
     auto *page = new QWidget(this);
+    page->setObjectName(QStringLiteral("PageContainer"));
     auto *lay = new QVBoxLayout(page);
     lay->setContentsMargins(12, 8, 12, 8);
     lay->setSpacing(8);
 
     // Header Row
     auto *hdrRow = new QHBoxLayout();
-    hdrRow->setSpacing(8);
+    hdrRow->setSpacing(10);
 
     auto *titleCol = new QVBoxLayout();
     titleCol->setSpacing(2);
     m_playTitleLabel = new QLabel(QStringLiteral("Now Playing"), page);
-    m_playTitleLabel->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 800; color: #F8FAFC;"));
+    m_playTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
+    m_playTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
     m_playStatsLabel = new QLabel(QStringLiteral("Initializing player..."), page);
-    m_playStatsLabel->setStyleSheet(QStringLiteral("font-size: 12px; color: #7DD3FC;"));
+    m_playStatsLabel->setObjectName(QStringLiteral("PlayStats"));
+    m_playStatsLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     titleCol->addWidget(m_playTitleLabel);
     titleCol->addWidget(m_playStatsLabel);
 
     m_playDeviceStatusLabel = new QLabel(page);
-    m_playDeviceStatusLabel->setStyleSheet(QStringLiteral("font-size: 12px; color: #94A3B8; padding: 0 6px;"));
+    m_playDeviceStatusLabel->setObjectName(QStringLiteral("DeviceStatus"));
 
     auto *dimBtn = new QPushButton(QStringLiteral("Cinema Dim"), page);
-    dimBtn->setFixedSize(106, 36);
+    dimBtn->setMinimumSize(124, 48);
     connect(dimBtn, &QPushButton::clicked, this, [this]() {
         if (m_stage && m_stage->mpvWidget())
             m_dimOverlay->updateStatus(m_stage->mpvWidget()->position(), m_stage->mpvWidget()->duration());
@@ -701,7 +838,7 @@ QWidget *DeckWindow::createPlaybackPage() {
 
     auto *stopBtn = new QPushButton(QStringLiteral("■ Stop"), page);
     stopBtn->setObjectName(QStringLiteral("DangerButton"));
-    stopBtn->setFixedSize(84, 36);
+    stopBtn->setMinimumSize(98, 48);
     connect(stopBtn, &QPushButton::clicked, this, &DeckWindow::shutdownPlayback);
 
     hdrRow->addLayout(titleCol, 1);
@@ -714,10 +851,10 @@ QWidget *DeckWindow::createPlaybackPage() {
     auto *seekRow = new QHBoxLayout();
     seekRow->setSpacing(10);
     m_elapsedLabel = new QLabel(QStringLiteral("00:00"), page);
-    m_elapsedLabel->setFixedWidth(58);
+    m_elapsedLabel->setFixedWidth(66);
     m_elapsedLabel->setAlignment(Qt::AlignCenter);
 
-    m_seekSlider = new QSlider(Qt::Horizontal, page);
+    m_seekSlider = new TouchSlider(Qt::Horizontal, page);
     m_seekSlider->setRange(0, 0);
     connect(m_seekSlider, &QSlider::sliderMoved, this, [this](int val) {
         m_elapsedLabel->setText(formatDuration(static_cast<double>(val)));
@@ -728,7 +865,7 @@ QWidget *DeckWindow::createPlaybackPage() {
     });
 
     m_durationLabel = new QLabel(QStringLiteral("00:00"), page);
-    m_durationLabel->setFixedWidth(68);
+    m_durationLabel->setFixedWidth(72);
     m_durationLabel->setAlignment(Qt::AlignCenter);
 
     seekRow->addWidget(m_elapsedLabel);
@@ -744,14 +881,16 @@ QWidget *DeckWindow::createPlaybackPage() {
     auto *back30Btn = new QPushButton(QStringLiteral("-30s"), page);
     auto *back10Btn = new QPushButton(QStringLiteral("-10s"), page);
     m_playPauseBtn = new QPushButton(QStringLiteral("⏸ Pause"), page);
-    m_playPauseBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_playPauseBtn->setMinimumWidth(140);
+    m_playPauseBtn->setObjectName(QStringLiteral("TransportPlayButton"));
+    m_playPauseBtn->setMinimumWidth(148);
     auto *fwd10Btn = new QPushButton(QStringLiteral("+10s"), page);
     auto *fwd30Btn = new QPushButton(QStringLiteral("+30s"), page);
     m_nextEpBtn = new QPushButton(QStringLiteral("Ep ⏭"), page);
 
-    for (QPushButton *b : {m_prevEpBtn, back30Btn, back10Btn, m_playPauseBtn, fwd10Btn, fwd30Btn, m_nextEpBtn})
-        b->setMinimumHeight(42);
+    for (QPushButton *b : {m_prevEpBtn, back30Btn, back10Btn, fwd10Btn, fwd30Btn, m_nextEpBtn}) {
+        b->setObjectName(QStringLiteral("TransportButton"));
+        b->setMinimumWidth(68);
+    }
 
     connect(m_prevEpBtn, &QPushButton::clicked, this, [this]() { playEpisodeOffset(-1); });
     connect(back30Btn, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->seekRelative(-30.0); });
@@ -772,15 +911,22 @@ QWidget *DeckWindow::createPlaybackPage() {
 
     // Nuanced Controls Tabs
     auto *tabs = new QTabWidget(page);
+    tabs->tabBar()->setExpanding(true);
     lay->addWidget(tabs, 1);
 
-    // Tab 1: Tracks & Sync
-    auto *tracksTab = new QWidget(tabs);
+    // Tab 1: Tracks & Sync (scrollable)
+    auto *tracksScroll = new QScrollArea(tabs);
+    tracksScroll->setFrameShape(QFrame::NoFrame);
+    tracksScroll->setWidgetResizable(true);
+    enableTouchScroll(tracksScroll);
+    auto *tracksTab = new QWidget(tracksScroll);
+    tracksTab->setObjectName(QStringLiteral("ScrollContent"));
     auto *tForm = new QFormLayout(tracksTab);
-    tForm->setContentsMargins(12, 10, 12, 10);
-    tForm->setSpacing(10);
+    tForm->setContentsMargins(10, 6, 10, 6);
+    tForm->setSpacing(6);
 
     m_audioCombo = new QComboBox(tracksTab);
+    enableTouchCombo(m_audioCombo);
     connect(m_audioCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (m_syncingControls || idx < 0)
             return;
@@ -790,6 +936,7 @@ QWidget *DeckWindow::createPlaybackPage() {
     });
 
     m_subCombo = new QComboBox(tracksTab);
+    enableTouchCombo(m_subCombo);
     connect(m_subCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (m_syncingControls || idx < 0)
             return;
@@ -797,13 +944,15 @@ QWidget *DeckWindow::createPlaybackPage() {
     });
 
     auto *subDelayRow = new QHBoxLayout();
+    subDelayRow->setSpacing(6);
     auto *sdM5 = new QPushButton(QStringLiteral("-0.5s"), tracksTab);
     auto *sdM1 = new QPushButton(QStringLiteral("-0.1s"), tracksTab);
     auto *sd0 = new QPushButton(QStringLiteral("0.0s"), tracksTab);
     auto *sdP1 = new QPushButton(QStringLiteral("+0.1s"), tracksTab);
     auto *sdP5 = new QPushButton(QStringLiteral("+0.5s"), tracksTab);
     m_subDelayLabel = new QLabel(QStringLiteral("0.0s"), tracksTab);
-    m_subDelayLabel->setFixedWidth(56);
+    m_subDelayLabel->setFixedWidth(60);
+    m_subDelayLabel->setAlignment(Qt::AlignCenter);
     connect(sdM5, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(m_curSubDelay - 0.5); });
     connect(sdM1, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(m_curSubDelay - 0.1); });
     connect(sd0, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(0.0); });
@@ -814,11 +963,13 @@ QWidget *DeckWindow::createPlaybackPage() {
         subDelayRow->addWidget(b);
 
     auto *audDelayRow = new QHBoxLayout();
+    audDelayRow->setSpacing(6);
     auto *adM50 = new QPushButton(QStringLiteral("-50ms"), tracksTab);
     auto *ad0 = new QPushButton(QStringLiteral("0ms"), tracksTab);
     auto *adP50 = new QPushButton(QStringLiteral("+50ms"), tracksTab);
     m_audioDelayLabel = new QLabel(QStringLiteral("0 ms"), tracksTab);
-    m_audioDelayLabel->setFixedWidth(56);
+    m_audioDelayLabel->setFixedWidth(64);
+    m_audioDelayLabel->setAlignment(Qt::AlignCenter);
     connect(adM50, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setAudioDelay(m_curAudioDelay - 0.05); });
     connect(ad0, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setAudioDelay(0.0); });
     connect(adP50, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setAudioDelay(m_curAudioDelay + 0.05); });
@@ -828,11 +979,13 @@ QWidget *DeckWindow::createPlaybackPage() {
     audDelayRow->addWidget(adP50);
 
     auto *subScaleRow = new QHBoxLayout();
+    subScaleRow->setSpacing(6);
     auto *ssDown = new QPushButton(QStringLiteral("Smaller"), tracksTab);
     auto *ssReset = new QPushButton(QStringLiteral("1.0x"), tracksTab);
     auto *ssUp = new QPushButton(QStringLiteral("Larger"), tracksTab);
     m_subScaleLabel = new QLabel(QStringLiteral("1.00x"), tracksTab);
-    m_subScaleLabel->setFixedWidth(56);
+    m_subScaleLabel->setFixedWidth(60);
+    m_subScaleLabel->setAlignment(Qt::AlignCenter);
     connect(ssDown, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubScale(m_curSubScale - 0.15); });
     connect(ssReset, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubScale(1.0); });
     connect(ssUp, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubScale(m_curSubScale + 0.15); });
@@ -846,23 +999,31 @@ QWidget *DeckWindow::createPlaybackPage() {
     tForm->addRow(QStringLiteral("Sub Delay"), subDelayRow);
     tForm->addRow(QStringLiteral("Audio Sync"), audDelayRow);
     tForm->addRow(QStringLiteral("Sub Size"), subScaleRow);
-    tabs->addTab(tracksTab, QStringLiteral("Tracks && Sync"));
+    tracksScroll->setWidget(tracksTab);
+    tabs->addTab(tracksScroll, QStringLiteral("Tracks && Sync"));
 
-    // Tab 2: Video & Quality
-    auto *vidTab = new QWidget(tabs);
+    // Tab 2: Video & Quality (scrollable)
+    auto *vidScroll = new QScrollArea(tabs);
+    vidScroll->setFrameShape(QFrame::NoFrame);
+    vidScroll->setWidgetResizable(true);
+    enableTouchScroll(vidScroll);
+    auto *vidTab = new QWidget(vidScroll);
+    vidTab->setObjectName(QStringLiteral("ScrollContent"));
     auto *vForm = new QFormLayout(vidTab);
-    vForm->setContentsMargins(12, 10, 12, 10);
-    vForm->setSpacing(10);
+    vForm->setContentsMargins(10, 6, 10, 6);
+    vForm->setSpacing(6);
 
     auto *volRow = new QHBoxLayout();
-    m_volSlider = new QSlider(Qt::Horizontal, vidTab);
+    volRow->setSpacing(10);
+    m_volSlider = new TouchSlider(Qt::Horizontal, vidTab);
     m_volSlider->setRange(0, 100);
     m_volSlider->setValue(m_cfg.defaultVolume);
     m_volValueLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.defaultVolume), vidTab);
-    m_volValueLabel->setFixedWidth(44);
+    m_volValueLabel->setFixedWidth(50);
+    m_volValueLabel->setAlignment(Qt::AlignCenter);
     m_muteBtn = new QPushButton(QStringLiteral("Mute"), vidTab);
     m_muteBtn->setCheckable(true);
-    m_muteBtn->setFixedWidth(72);
+    m_muteBtn->setMinimumWidth(92);
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int val) {
         if (!m_syncingControls)
             m_stage->mpvWidget()->setVolume(val);
@@ -882,22 +1043,38 @@ QWidget *DeckWindow::createPlaybackPage() {
     volRow->addWidget(m_muteBtn);
 
     auto *speedRow = new QHBoxLayout();
+    speedRow->setSpacing(6);
+    m_speedBtns.clear();
     for (double spd : {0.75, 1.0, 1.25, 1.5, 2.0}) {
         auto *sb = new QPushButton(QStringLiteral("%1x").arg(spd), vidTab);
-        connect(sb, &QPushButton::clicked, this, [this, spd]() { m_stage->mpvWidget()->setSpeed(spd); });
+        sb->setCheckable(true);
+        sb->setChecked(std::abs(spd - 1.0) < 0.01);
+        connect(sb, &QPushButton::clicked, this, [this, spd]() {
+            for (const auto &pair : std::as_const(m_speedBtns))
+                pair.second->setChecked(std::abs(pair.first - spd) < 0.01);
+            m_stage->mpvWidget()->setSpeed(spd);
+        });
+        m_speedBtns.append(qMakePair(spd, sb));
         speedRow->addWidget(sb);
     }
 
     auto *aspectRow = new QHBoxLayout();
+    aspectRow->setSpacing(6);
+    m_aspectBtns.clear();
     for (const QPair<QString, QString> &ap : QList<QPair<QString, QString>>{
              {QStringLiteral("Fit"), QStringLiteral("fit")},
              {QStringLiteral("Fill Crop"), QStringLiteral("fill")},
              {QStringLiteral("16:9"), QStringLiteral("16:9")},
              {QStringLiteral("4:3"), QStringLiteral("4:3")}}) {
         auto *ab = new QPushButton(ap.first, vidTab);
+        ab->setCheckable(true);
+        ab->setChecked(ap.second == QLatin1String("fit"));
         connect(ab, &QPushButton::clicked, this, [this, mode = ap.second]() {
+            for (const auto &pair : std::as_const(m_aspectBtns))
+                pair.second->setChecked(pair.first == mode);
             m_stage->mpvWidget()->setAspectMode(mode);
         });
+        m_aspectBtns.append(qMakePair(ap.second, ab));
         aspectRow->addWidget(ab);
     }
 
@@ -905,6 +1082,7 @@ QWidget *DeckWindow::createPlaybackPage() {
     m_liveHwdecCombo->addItem(QStringLiteral("Auto Safe"), QStringLiteral("auto-safe"));
     m_liveHwdecCombo->addItem(QStringLiteral("Venus V4L2-M2M Copy"), QStringLiteral("v4l2m2m-copy"));
     m_liveHwdecCombo->addItem(QStringLiteral("Software CPU"), QStringLiteral("no"));
+    enableTouchCombo(m_liveHwdecCombo);
     connect(m_liveHwdecCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls)
             return;
@@ -918,6 +1096,7 @@ QWidget *DeckWindow::createPlaybackPage() {
     m_liveQualityCombo->addItem(QStringLiteral("8 Mbps"), 8);
     m_liveQualityCombo->addItem(QStringLiteral("4 Mbps"), 4);
     m_liveQualityCombo->addItem(QStringLiteral("2 Mbps"), 2);
+    enableTouchCombo(m_liveQualityCombo);
     connect(m_liveQualityCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls || !m_hasActiveSession || m_activeSession.isLocalTest)
             return;
@@ -926,22 +1105,40 @@ QWidget *DeckWindow::createPlaybackPage() {
         playBrowseItem(m_activeSession.item, newMbps, pos);
     });
 
+    auto *themeRow = new QHBoxLayout();
+    themeRow->setSpacing(8);
+    m_playAmoledBtn = new QPushButton(QStringLiteral("AMOLED Black"), vidTab);
+    m_playMidnightBtn = new QPushButton(QStringLiteral("Midnight Slate"), vidTab);
+    m_playAmoledBtn->setCheckable(true);
+    m_playMidnightBtn->setCheckable(true);
+    connect(m_playAmoledBtn, &QPushButton::clicked, this, [this]() {
+        setThemeMode(ThemeMode::Amoled, true);
+    });
+    connect(m_playMidnightBtn, &QPushButton::clicked, this, [this]() {
+        setThemeMode(ThemeMode::Midnight, true);
+    });
+    themeRow->addWidget(m_playAmoledBtn, 1);
+    themeRow->addWidget(m_playMidnightBtn, 1);
+
     vForm->addRow(QStringLiteral("Volume"), volRow);
     vForm->addRow(QStringLiteral("Speed"), speedRow);
     vForm->addRow(QStringLiteral("Aspect"), aspectRow);
     vForm->addRow(QStringLiteral("HW Decode"), m_liveHwdecCombo);
     vForm->addRow(QStringLiteral("Stream Bitrate"), m_liveQualityCombo);
-    tabs->addTab(vidTab, QStringLiteral("Video && Quality"));
+    vForm->addRow(QStringLiteral("Theme"), themeRow);
+    vidScroll->setWidget(vidTab);
+    tabs->addTab(vidScroll, QStringLiteral("Video && Quality"));
 
     // Tab 3: Chapters & Episode Queue
     auto *chapTab = new QWidget(tabs);
+    chapTab->setObjectName(QStringLiteral("ScrollContent"));
     auto *chapLay = new QHBoxLayout(chapTab);
-    chapLay->setContentsMargins(8, 8, 8, 8);
+    chapLay->setContentsMargins(10, 8, 10, 8);
     chapLay->setSpacing(10);
 
     auto *chCol = new QVBoxLayout();
     auto *chLbl = new QLabel(QStringLiteral("Chapters"), chapTab);
-    chLbl->setStyleSheet(QStringLiteral("font-weight: 700; color: #94A3B8;"));
+    chLbl->setObjectName(QStringLiteral("SectionHeading"));
     m_chaptersList = new QListWidget(chapTab);
     enableTouchScroll(m_chaptersList);
     connect(m_chaptersList, &QListWidget::itemActivated, this, [this](QListWidgetItem *it) {
@@ -957,10 +1154,15 @@ QWidget *DeckWindow::createPlaybackPage() {
 
     auto *qCol = new QVBoxLayout();
     auto *qLbl = new QLabel(QStringLiteral("Season Queue"), chapTab);
-    qLbl->setStyleSheet(QStringLiteral("font-weight: 700; color: #94A3B8;"));
+    qLbl->setObjectName(QStringLiteral("SectionHeading"));
     m_queueList = new QListWidget(chapTab);
     enableTouchScroll(m_queueList);
-    connect(m_queueList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
+    connect(m_queueList, &QListWidget::itemClicked, this, [this](QListWidgetItem *) {
+        const int r = m_queueList->currentRow();
+        if (r >= 0 && r < m_episodeQueue.size())
+            playBrowseItem(m_episodeQueue[r]);
+    });
+    connect(m_queueList, &QListWidget::itemActivated, this, [this](QListWidgetItem *) {
         const int r = m_queueList->currentRow();
         if (r >= 0 && r < m_episodeQueue.size())
             playBrowseItem(m_episodeQueue[r]);
@@ -976,28 +1178,29 @@ QWidget *DeckWindow::createPlaybackPage() {
 }
 
 void DeckWindow::applyTheme() {
-    setStyleSheet(QStringLiteral(
-        "QWidget { background-color: #0D1117; color: #F1F5F9; font-size: 13px; }"
-        "QGroupBox { border: 1px solid #243044; border-radius: 10px; margin-top: 12px; padding-top: 10px; font-weight: 700; color: #CBD5E1; }"
-        "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }"
-        "QLineEdit, QComboBox { background-color: #151C28; border: 1px solid #2A364B; border-radius: 8px; padding: 7px 10px; min-height: 22px; color: #F8FAFC; }"
-        "QLineEdit:focus, QComboBox:focus { border: 2px solid #38BDF8; }"
-        "QPushButton { background-color: #1A2332; border: 1px solid #2B394F; border-radius: 8px; padding: 6px 12px; font-weight: 600; color: #E2E8F0; }"
-        "QPushButton:hover { background-color: #222E42; }"
-        "QPushButton:checked { background-color: #1B3B5A; border-color: #38BDF8; color: #7DD3FC; }"
-        "QPushButton:focus { border: 2px solid #38BDF8; }"
-        "QPushButton#PrimaryButton { background-color: #0284C7; border: 1px solid #38BDF8; color: #FFFFFF; font-weight: 700; }"
-        "QPushButton#PrimaryButton:hover { background-color: #0369A1; }"
-        "QPushButton#DangerButton { background-color: #7F1D1D; border: 1px solid #EF4444; color: #FEE2E2; }"
-        "QListWidget { background-color: #11161F; border: 1px solid #222C3D; border-radius: 8px; padding: 4px; outline: none; }"
-        "QListWidget::item { padding: 6px 8px; border-radius: 6px; margin: 1px 0; }"
-        "QListWidget::item:selected { background-color: #1A3654; color: #FFFFFF; }"
-        "QSlider::groove:horizontal { height: 10px; background: #1E293B; border-radius: 5px; }"
-        "QSlider::sub-page:horizontal { background: #38BDF8; border-radius: 5px; }"
-        "QSlider::handle:horizontal { background: #F8FAFC; border: 2px solid #38BDF8; width: 22px; height: 22px; margin: -7px 0; border-radius: 12px; }"
-        "QTabWidget::pane { border: 1px solid #222C3D; border-radius: 8px; background: #10151E; }"
-        "QTabBar::tab { background: #151C28; border: 1px solid #222C3D; padding: 8px 14px; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 4px; color: #94A3B8; font-weight: 600; }"
-        "QTabBar::tab:selected { background: #1C2738; color: #38BDF8; border-bottom-color: #38BDF8; }"));
+    const ThemeMode mode = parseThemeMode(m_cfg.themeMode);
+    setStyleSheet(deckStyleSheet(mode));
+    if (m_stage)
+        m_stage->applyTheme(mode);
+}
+
+void DeckWindow::setThemeMode(ThemeMode mode, bool persist) {
+    m_cfg.themeMode = themeModeKey(mode);
+    if (m_loginThemeBtn)
+        m_loginThemeBtn->setText(themeModeDisplayName(mode));
+    if (m_settingsThemeCombo) {
+        const QSignalBlocker blocker(m_settingsThemeCombo);
+        const int idx = m_settingsThemeCombo->findData(m_cfg.themeMode);
+        if (idx >= 0)
+            m_settingsThemeCombo->setCurrentIndex(idx);
+    }
+    if (m_playAmoledBtn && m_playMidnightBtn) {
+        m_playAmoledBtn->setChecked(mode == ThemeMode::Amoled);
+        m_playMidnightBtn->setChecked(mode == ThemeMode::Midnight);
+    }
+    applyTheme();
+    if (persist)
+        saveConfig();
 }
 
 void DeckWindow::autoConnectSavedSession() {
@@ -1031,16 +1234,23 @@ void DeckWindow::startLocalTestPlayback(const QString &pathOrUrl) {
 
     m_syncingControls = true;
     m_playTitleLabel->setText(sess.item.name);
-    m_playStatsLabel->setText(QStringLiteral("Local / Direct Test Stream"));
+    m_lastStatsText = QStringLiteral("Local / Direct Test Stream");
+    m_playStatsLabel->setText(m_lastStatsText);
     if (const int idx = m_liveHwdecCombo->findData(m_cfg.hwdecMode); idx >= 0)
         m_liveHwdecCombo->setCurrentIndex(idx);
     m_liveQualityCombo->setEnabled(false);
     m_volSlider->setValue(m_cfg.defaultVolume);
+    for (const auto &pair : std::as_const(m_speedBtns))
+        pair.second->setChecked(std::abs(pair.first - 1.0) < 0.01);
+    for (const auto &pair : std::as_const(m_aspectBtns))
+        pair.second->setChecked(pair.first == QLatin1String("fit"));
     m_syncingControls = false;
 
     updateEpisodeQueueButtons();
     m_rootStack->setCurrentIndex(2);
     m_stage->startPlayback(sess, m_cfg.hwdecMode, m_cfg.defaultVolume, m_cfg.subtitleScale);
+    m_stage->mpvWidget()->setSpeed(1.0);
+    m_stage->mpvWidget()->setAspectMode(QStringLiteral("fit"));
 }
 
 void DeckWindow::onScreensChanged(const ScreenAssignment &assignment) {
@@ -1168,6 +1378,7 @@ void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const
         return;
     }
     m_views = views;
+    m_libViewButtons.clear();
 
     auto *lay = qobject_cast<QHBoxLayout *>(m_libBarWidget->layout());
     while (lay && lay->count() > 0) {
@@ -1177,15 +1388,21 @@ void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const
         delete item;
     }
 
-    for (const auto &v : m_views) {
+    for (int i = 0; i < m_views.size(); ++i) {
+        const auto &v = m_views[i];
         auto *btn = new QPushButton(v.name, m_libBarWidget);
-        btn->setMinimumHeight(34);
-        connect(btn, &QPushButton::clicked, this, [this, v]() {
+        btn->setCheckable(true);
+        btn->setMinimumHeight(46);
+        btn->setChecked(i == 0);
+        connect(btn, &QPushButton::clicked, this, [this, btn, v]() {
+            for (QPushButton *other : std::as_const(m_libViewButtons))
+                other->setChecked(other == btn);
             m_browsePath = {{v.name, v.id, QString()}};
             m_libBreadcrumbLabel->setText(v.name);
             m_libBackBtn->setEnabled(false);
             m_client->fetchItems(QStringLiteral("lib"), v.id);
         });
+        m_libViewButtons.append(btn);
         lay->addWidget(btn);
     }
     lay->addStretch(1);
@@ -1276,6 +1493,17 @@ void DeckWindow::onItemDetailsLoaded(const QString &contextKey,
 }
 
 void DeckWindow::populateItemList(QListWidget *list, const QVector<MediaItem> &items) {
+    for (auto it = m_thumbTargets.begin(); it != m_thumbTargets.end();) {
+        auto &vec = it.value();
+        vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                 [list](const ThumbTarget &t) { return t.list == list; }),
+                  vec.end());
+        if (vec.isEmpty())
+            it = m_thumbTargets.erase(it);
+        else
+            ++it;
+    }
+
     list->clear();
     const QIcon fallback = placeholderThumbIcon();
 
@@ -1299,7 +1527,9 @@ void DeckWindow::onImageReady(const QString &cacheKey, const QPixmap &pixmap) {
     const auto it = m_thumbTargets.constFind(cacheKey);
     if (it == m_thumbTargets.constEnd() || pixmap.isNull())
         return;
-    const QPixmap scaled = pixmap.scaled(QSize(44, 64), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    const QPixmap scaled = pixmap.scaled(QSize(kThumbWidth, kThumbHeight),
+                                         Qt::KeepAspectRatioByExpanding,
+                                         Qt::SmoothTransformation);
     const QIcon icon(scaled);
     for (const auto &target : it.value()) {
         if (target.list && target.row >= 0 && target.row < target.list->count()) {
@@ -1367,7 +1597,8 @@ void DeckWindow::openBrowseItem(const MediaItem &item) {
 void DeckWindow::playBrowseItem(const MediaItem &item, int overrideBitrateMbps, double overridePosSec) {
     const int bitrate = (overrideBitrateMbps >= 0) ? overrideBitrateMbps : m_cfg.maxBitrateMbps;
     m_playTitleLabel->setText(item.displayTitle());
-    m_playStatsLabel->setText(QStringLiteral("Requesting stream from Jellyfin..."));
+    m_lastStatsText = QStringLiteral("Requesting stream from Jellyfin...");
+    m_playStatsLabel->setText(m_lastStatsText);
     m_client->requestPlayback(item, bitrate, overridePosSec);
 }
 
@@ -1387,15 +1618,20 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
 
     m_syncingControls = true;
     m_playTitleLabel->setText(session.item.displayTitle());
-    m_playStatsLabel->setText(session.isDirectPlay ? QStringLiteral("Direct Play · Connecting...")
-                                                   : QStringLiteral("Transcode (%1 Mbps) · Connecting...")
-                                                         .arg(session.maxBitrateMbps));
+    m_lastStatsText = session.isDirectPlay ? QStringLiteral("Direct Play · Connecting...")
+                                           : QStringLiteral("Transcode (%1 Mbps) · Connecting...")
+                                                 .arg(session.maxBitrateMbps);
+    m_playStatsLabel->setText(m_lastStatsText);
     if (const int idx = m_liveHwdecCombo->findData(m_cfg.hwdecMode); idx >= 0)
         m_liveHwdecCombo->setCurrentIndex(idx);
     if (const int idx = m_liveQualityCombo->findData(session.maxBitrateMbps); idx >= 0)
         m_liveQualityCombo->setCurrentIndex(idx);
     m_liveQualityCombo->setEnabled(true);
     m_volSlider->setValue(m_cfg.defaultVolume);
+    for (const auto &pair : std::as_const(m_speedBtns))
+        pair.second->setChecked(std::abs(pair.first - 1.0) < 0.01);
+    for (const auto &pair : std::as_const(m_aspectBtns))
+        pair.second->setChecked(pair.first == QLatin1String("fit"));
     m_syncingControls = false;
 
     if (session.item.type == QLatin1String("Episode") && !session.item.seasonId.isEmpty()) {
@@ -1408,6 +1644,8 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
 
     m_rootStack->setCurrentIndex(2);
     m_stage->startPlayback(session, m_cfg.hwdecMode, m_cfg.defaultVolume, m_cfg.subtitleScale);
+    m_stage->mpvWidget()->setSpeed(1.0);
+    m_stage->mpvWidget()->setAspectMode(QStringLiteral("fit"));
     m_client->reportPlaybackStart(session);
     m_progressReportTimer->start();
 }
@@ -1477,8 +1715,8 @@ void DeckWindow::onMpvBufferingChanged(bool buffering, int percent) {
         return;
     if (buffering) {
         m_playStatsLabel->setText(QStringLiteral("Buffering %1%...").arg(percent));
-    } else if (m_stage && m_stage->mpvWidget()) {
-        // Trigger clean stats display next change or restore summary
+    } else if (!m_lastStatsText.isEmpty()) {
+        m_playStatsLabel->setText(m_lastStatsText);
     }
 }
 
@@ -1491,7 +1729,8 @@ void DeckWindow::onMpvVolumeChanged(int volume) {
 }
 
 void DeckWindow::onMpvSpeedChanged(double speed) {
-    Q_UNUSED(speed);
+    for (const auto &pair : std::as_const(m_speedBtns))
+        pair.second->setChecked(std::abs(pair.first - speed) < 0.05);
 }
 
 void DeckWindow::onMpvTracksChanged(const QVector<StreamTrack> &audio,
@@ -1534,14 +1773,17 @@ QString DeckWindow::buildStatsText(const QString &codec, const QString &hwdec, i
                                                      : QStringLiteral("Transcode")));
     if (w > 0 && h > 0)
         parts.append(QStringLiteral("%1×%2").arg(w).arg(h));
-    if (!codec.isEmpty())
-        parts.append(codec.toUpper());
+    if (!codec.isEmpty()) {
+        const QString shortCodec = codec.section(QLatin1Char('/'), 0, 0).trimmed();
+        parts.append(shortCodec.toUpper());
+    }
     parts.append(hwdec.isEmpty() ? QStringLiteral("swdec") : QStringLiteral("hw:%1").arg(hwdec));
     return parts.join(QStringLiteral(" · "));
 }
 
 void DeckWindow::onMpvMediaStatsChanged(const QString &codec, const QString &hwdec, int w, int h) {
-    m_playStatsLabel->setText(buildStatsText(codec, hwdec, w, h));
+    m_lastStatsText = buildStatsText(codec, hwdec, w, h);
+    m_playStatsLabel->setText(m_lastStatsText);
 }
 
 void DeckWindow::onMpvDelaysChanged(double subDelay, double audioDelay, double subScale) {

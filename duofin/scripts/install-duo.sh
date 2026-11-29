@@ -25,16 +25,26 @@ ssh -n "${SSH_OPTS[@]}" "$TARGET" '
     }
 '
 
-echo "==> Installing duofin binary & desktop launcher..."
+echo "==> Installing duofin binary, icon & desktop launcher..."
 scp "${SSH_OPTS[@]}" "$BIN_PATH" "$TARGET:/tmp/duofin.new"
+scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/assets/duofin.svg" "$TARGET:/tmp/duofin.svg.new"
 scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/packaging/duofin.desktop" "$TARGET:/tmp/duofin.desktop.new"
 scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/packaging/kwin-rules.ini" "$TARGET:/tmp/duofin-kwin-rules.ini"
 
 ssh "${SSH_OPTS[@]}" "$TARGET" 'bash -s' <<'EOF'
 set -euo pipefail
 install -m 0755 /tmp/duofin.new /usr/local/bin/duofin
+mkdir -p /usr/share/icons/hicolor/scalable/apps
+install -m 0644 /tmp/duofin.svg.new /usr/share/icons/hicolor/scalable/apps/duofin.svg
+mkdir -p /home/duo/.local/share/icons/hicolor/scalable/apps
+install -o duo -g duo -m 0644 /tmp/duofin.svg.new /home/duo/.local/share/icons/hicolor/scalable/apps/duofin.svg
+chown duo:duo /home/duo/.local/share/icons /home/duo/.local/share/icons/hicolor /home/duo/.local/share/icons/hicolor/scalable /home/duo/.local/share/icons/hicolor/scalable/apps 2>/dev/null || true
 mkdir -p /home/duo/.local/share/applications
 install -o duo -g duo -m 0644 /tmp/duofin.desktop.new /home/duo/.local/share/applications/duofin.desktop
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus kbuildsycoca6 --noincremental" >/dev/null 2>&1 || true
 
 KWINRC="/home/duo/.config/kwinrulesrc"
 if [ -f "$KWINRC" ]; then
@@ -77,7 +87,7 @@ with open(kwin_path, "w", encoding="utf-8") as f:
 PY
 
 chown duo:duo "$KWINRC"
-rm -f /tmp/duofin.new /tmp/duofin.desktop.new /tmp/duofin-kwin-rules.ini
+rm -f /tmp/duofin.new /tmp/duofin.svg.new /tmp/duofin.desktop.new /tmp/duofin-kwin-rules.ini
 
 if su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure || XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus qdbus6 org.kde.KWin /KWin reconfigure" >/dev/null 2>&1; then
     echo "==> KWin rules reconfigured cleanly."

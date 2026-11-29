@@ -13,6 +13,7 @@ struct AppConfig {
     QString userName;
     QString deviceId;
     QString hwdecMode = QStringLiteral("no");
+    QString themeMode = QStringLiteral("amoled");
     int maxBitrateMbps = 0; // 0 = Direct Play / Original
     double subtitleScale = 1.0;
     int defaultVolume = 100;
