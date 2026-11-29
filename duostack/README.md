@@ -10,7 +10,7 @@ All seven applications share the common [`duo_shared`](shared/) UI core, standar
 
 | App | Binary (`/usr/local/bin/`) | Stripped Size | Backend / Purpose | Top (`DSI-1`) & Bottom (`DP-1`) Split |
 |---|---|---|---|---|
-| **DuoFin** | `duofin` | `651K` | Jellyfin video, TV & music streaming | Stage: `keepAbove` fullscreen artwork showcase (Series poster + full-width synopsis) & edge-to-edge `libmpv2` OpenGL video; Deck: zero-hscroll Compact/Cards/List views, scroll-consolidated sticky header, per-library search, Music Playlists sub-tab, transport, tracks, Cinema Dim |
+| **DuoFin** | `duofin` | `650K` | Jellyfin video, TV & music streaming | Stage: `keepAbove` fullscreen artwork showcase (Series poster + full-width synopsis), `1080p`/`10 Mbps` hardware-matched streaming (`auto-safe` hwdec, no SW AV1), interactive full-Deck docking whenever `duo-osk` opens & edge-to-edge `libmpv2` OpenGL video; Deck: zero-hscroll Compact/Cards/List views, scroll-consolidated sticky header, per-library search, Music Playlists sub-tab, transport, tracks, Cinema Dim |
 | **DuoBooks** | `duobooks` | `585K` | Audiobookshelf client | Stage: library & chapters browser + cover view; Deck: multi-track `DuoMpvAudio` player, seek/chapter jumps, bookmarks, offline downloads, sleep timer |
 | **DuoManga** | `duomanga` | `521K` | Kavita OPDS & REST manga/comic reader | Stage: fullscreen reader (continuous scroll, Fit Width/Height, LTR/RTL, zoom, analog scroll); Deck: library search, page slider, offline cache, settings |
 | **DuoRead** | `duoread` | `521K` | Calibre-Web OPDS & EPUB ebook reader | Stage: paginated/scrollable EPUB text view with single-stick scroll isolation & bookmark view; Deck: OPDS catalog, extra-large Prev/Next chapter buttons (`L1`/`R1` + touch), stick selector (`Left` / `Right`), bookmarks, offline EPUB sync |
@@ -78,7 +78,7 @@ cmake --build build -j"$(nproc)"
 
 All 7 applications ship standalone Wayland self-test executables (`*-selftest` + local Python mock servers) that exercise dual-screen KWin `rule=3` placement, auto HTTP/HTTPS probing, OSK mirroring, touch controls, gamepad stick/shoulder inputs, offline caching, `libmpv2` A/V playback, OAuth2 PKCE + token refresh, Calibre-Web CSRF `/login` + read-state toggle, and `0600` XDG launcher config persistence directly on the Duo Lite (`DSI-1` `1200×675` + `DP-1` `800×600`):
 
-- `duofin-selftest`: **65/65** checks passed (`0` failed)
+- `duofin-selftest`: **66/66** checks passed (`0` failed)
 - `duobooks-selftest`: **31/31** checks passed (`0` failed)
 - `duomanga-selftest`: **31/31** checks passed (`0` failed)
 - `duoread-selftest`: **passed** (`opds_hits=6`, `downloads=1`, `web_logins=1`, `toggleread=1`)

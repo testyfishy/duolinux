@@ -538,7 +538,20 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
             direct = bool(payload.get("EnableDirectPlay", True))
             max_br = int(payload.get("MaxStreamingBitrate", 0) or 0)
-            is_transcode = (not direct) or (0 < max_br < 50_000_000)
+            dp = payload.get("DeviceProfile") or {}
+            dp_codecs = [p.get("VideoCodec", "") for p in dp.get("DirectPlayProfiles", [])]
+            has_av1 = any("av1" in c.lower() for c in dp_codecs)
+            cp = dp.get("CodecProfiles") or []
+            has_1080p_cap = any(
+                any(cond.get("Property") == "Width" and cond.get("Value") == "1920" for cond in p.get("Conditions", []))
+                for p in cp
+            )
+            with st.lock:
+                st.audit["device_profile_no_av1"] = not has_av1
+                if has_1080p_cap:
+                    st.audit["device_profile_1080p_cap"] = True
+            # 720p mock item Direct Plays at >=10 Mbps (and 0=Original); transcodes when capped <=8 Mbps
+            is_transcode = (not direct) or (0 < max_br <= 8_000_000)
 
             item = st.items.get(item_id, st.items["ep-1"])
             src_streams = list(item["MediaSources"][0]["MediaStreams"])

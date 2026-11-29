@@ -50,12 +50,16 @@ QVector<ChapterInfo> parseChapters(const QJsonArray &arr) {
 }
 
 QJsonObject buildDeviceProfile(int maxBitrateMbps) {
+    // Hardware-matched profile for Retroid Pocket Duo Lite:
+    // DSI-1 top display is 1920x1080 SDR; Qualcomm Venus AR50 hardware-decodes H.264/HEVC/VP8/VP9
+    // (no HW AV1 decoder). Capping resolution to 1920x1080 lets <=1080p streams Direct Play while
+    // automatically downscaling 4K/AV1/remuxes cleanly on the server.
     QJsonArray directProfiles;
     for (const char *cont : {"mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "wmv"}) {
         QJsonObject dp;
         dp.insert(QStringLiteral("Container"), QString::fromLatin1(cont));
         dp.insert(QStringLiteral("Type"), QStringLiteral("Video"));
-        dp.insert(QStringLiteral("VideoCodec"), QStringLiteral("h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video"));
+        dp.insert(QStringLiteral("VideoCodec"), QStringLiteral("h264,hevc,vp8,vp9,mpeg4,mpeg2video"));
         dp.insert(QStringLiteral("AudioCodec"), QStringLiteral("aac,mp3,opus,flac,vorbis,ac3,eac3,dts,dca,truehd,pcm,mp2,alac"));
         directProfiles.append(dp);
     }
@@ -74,6 +78,28 @@ QJsonObject buildDeviceProfile(int maxBitrateMbps) {
     QJsonArray transProfiles;
     transProfiles.append(hlsTranscode);
 
+    // Cap Direct Play video resolution to the DSI-1 1920x1080 panel when bitrate cap is active
+    QJsonArray codecProfiles;
+    if (maxBitrateMbps > 0) {
+        QJsonArray conds;
+        auto addCond = [&conds](const QString &prop, const QString &val) {
+            QJsonObject c;
+            c.insert(QStringLiteral("Condition"), QStringLiteral("LessThanEqual"));
+            c.insert(QStringLiteral("Property"), prop);
+            c.insert(QStringLiteral("Value"), val);
+            c.insert(QStringLiteral("IsRequired"), false);
+            conds.append(c);
+        };
+        addCond(QStringLiteral("Width"), QStringLiteral("1920"));
+        addCond(QStringLiteral("Height"), QStringLiteral("1080"));
+        addCond(QStringLiteral("VideoBitrate"), QString::number(maxBitrateMbps * 1000000));
+
+        QJsonObject vp;
+        vp.insert(QStringLiteral("Type"), QStringLiteral("Video"));
+        vp.insert(QStringLiteral("Conditions"), conds);
+        codecProfiles.append(vp);
+    }
+
     QJsonArray subProfiles;
     for (const char *fmt : {"subrip", "srt", "ass", "ssa", "vtt", "pgssub", "dvdsub", "sub"}) {
         QJsonObject sp;
@@ -89,7 +115,7 @@ QJsonObject buildDeviceProfile(int maxBitrateMbps) {
     }
 
     QJsonObject profile;
-    profile.insert(QStringLiteral("Name"), QStringLiteral("DuoFin"));
+    profile.insert(QStringLiteral("Name"), QStringLiteral("DuoFin-1080p"));
     if (maxBitrateMbps > 0) {
         profile.insert(QStringLiteral("MaxStreamingBitrate"), maxBitrateMbps * 1000000);
         profile.insert(QStringLiteral("MaxStaticBitrate"), maxBitrateMbps * 1000000);
@@ -99,6 +125,8 @@ QJsonObject buildDeviceProfile(int maxBitrateMbps) {
     }
     profile.insert(QStringLiteral("DirectPlayProfiles"), directProfiles);
     profile.insert(QStringLiteral("TranscodingProfiles"), transProfiles);
+    if (!codecProfiles.isEmpty())
+        profile.insert(QStringLiteral("CodecProfiles"), codecProfiles);
     profile.insert(QStringLiteral("SubtitleProfiles"), subProfiles);
     return profile;
 }
@@ -560,8 +588,8 @@ void JellyfinClient::requestPlayback(const MediaItem &item,
     body.insert(QStringLiteral("StartTimeTicks"), static_cast<qint64>(startSec * kTicksPerSecond));
     body.insert(QStringLiteral("IsPlayback"), true);
     body.insert(QStringLiteral("AutoOpenLiveStream"), true);
-    body.insert(QStringLiteral("EnableDirectPlay"), maxBitrateMbps == 0);
-    body.insert(QStringLiteral("EnableDirectStream"), maxBitrateMbps == 0);
+    body.insert(QStringLiteral("EnableDirectPlay"), true);
+    body.insert(QStringLiteral("EnableDirectStream"), true);
     body.insert(QStringLiteral("AllowVideoStreamCopy"), true);
     body.insert(QStringLiteral("EnableTranscoding"), true);
     if (audioStreamIndex >= 0)
@@ -603,7 +631,7 @@ void JellyfinClient::requestPlayback(const MediaItem &item,
                                           : true;
         const QString transUrl = ms.value(QStringLiteral("TranscodingUrl")).toString();
 
-        if (maxBitrateMbps == 0 && serverDirectPlay) {
+        if (serverDirectPlay) {
             sess.isDirectPlay = true;
             sess.streamUrl = QStringLiteral("%1/Videos/%2/stream?Static=true&MediaSourceId=%3&api_key=%4")
                                  .arg(m_config.serverUrl, item.id, sess.mediaSourceId, m_config.accessToken);
@@ -621,10 +649,11 @@ void JellyfinClient::requestPlayback(const MediaItem &item,
             sess.streamUrl = full;
         } else {
             sess.isDirectPlay = false;
-            const int bps = (maxBitrateMbps > 0 ? maxBitrateMbps : 12) * 1000000;
+            const int bps = (maxBitrateMbps > 0 ? maxBitrateMbps : 10) * 1000000;
             sess.streamUrl = QStringLiteral(
                 "%1/Videos/%2/master.m3u8?MediaSourceId=%3&VideoCodec=h264&AudioCodec=aac"
-                "&MaxStreamingBitrate=%4&TranscodingMaxAudioChannels=2&PlaySessionId=%5&api_key=%6%7")
+                "&MaxWidth=1920&MaxHeight=1080&MaxStreamingBitrate=%4&TranscodingMaxAudioChannels=2"
+                "&PlaySessionId=%5&api_key=%6%7")
                                  .arg(m_config.serverUrl,
                                       item.id,
                                       sess.mediaSourceId,

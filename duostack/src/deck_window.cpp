@@ -380,16 +380,10 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
     });
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
         if (auto *le = qobject_cast<QLineEdit *>(now)) {
-            if (isAncestorOf(le))
+            if (m_rootStack && m_rootStack->isAncestorOf(le))
                 m_activeInput = le;
         }
-        if (m_oskWatcher && m_oskWatcher->isKeyboardOpen())
-            syncOskUiState();
     });
-    for (QLineEdit *le : {m_serverEdit, m_userEdit, m_passEdit, m_libSearchEdit, m_settingsTestFileEdit}) {
-        if (le)
-            connect(le, &QLineEdit::textChanged, this, [this]() { syncOskUiState(); });
-    }
     if (!duoshared::DuoOskWatcher::isOskScriptAvailable()) {
         for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_libSearchOskBtn, m_settingsTestOskBtn}) {
             if (b)
@@ -430,11 +424,34 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
 }
 
 void DeckWindow::buildUi() {
-    auto *rootLay = new QVBoxLayout(this);
-    rootLay->setContentsMargins(0, 0, 0, 0);
+    m_rootLay = new QVBoxLayout(this);
+    m_rootLay->setContentsMargins(0, 0, 0, 0);
 
     m_rootStack = new QStackedWidget(this);
-    rootLay->addWidget(m_rootStack);
+    m_rootLay->addWidget(m_rootStack, 1);
+
+    // Lightweight AMOLED backdrop shown on DP-1 while the interactive Deck is docked on DSI-1 for OSK typing
+    m_oskPlaceholder = new QWidget(this);
+    m_oskPlaceholder->setObjectName(QStringLiteral("PageContainer"));
+    auto *phLay = new QVBoxLayout(m_oskPlaceholder);
+    phLay->setContentsMargins(20, 14, 20, 14);
+    phLay->setSpacing(10);
+    auto *phTopRow = new QHBoxLayout();
+    auto *phLbl = new QLabel(QStringLiteral("⌨ Keyboard active — tap fields & buttons on the top screen"), m_oskPlaceholder);
+    phLbl->setObjectName(QStringLiteral("AccentText"));
+    phLbl->setWordWrap(true);
+    auto *phHideBtn = new QPushButton(QStringLiteral("Hide ⌨"), m_oskPlaceholder);
+    phHideBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    phHideBtn->setMinimumSize(112, 42);
+    connect(phHideBtn, &QPushButton::clicked, this, []() {
+        duoshared::DuoOskWatcher::hideOsk();
+    });
+    phTopRow->addWidget(phLbl, 1);
+    phTopRow->addWidget(phHideBtn);
+    phLay->addLayout(phTopRow);
+    phLay->addStretch(1);
+    m_oskPlaceholder->hide();
+    m_rootLay->addWidget(m_oskPlaceholder, 1);
 
     m_rootStack->addWidget(createLoginPage());
     m_rootStack->addWidget(createBrowsePage());
@@ -1034,19 +1051,6 @@ QWidget *DeckWindow::createBrowsePage() {
         setLibraryViewMode(m_settingsViewModeCombo->currentData().toString(), true);
     });
 
-    m_settingsOskMirrorCombo = new QComboBox(settingsInner);
-    m_settingsOskMirrorCombo->addItem(QStringLiteral("Mirror Active Input to Top Screen (Recommended)"), true);
-    m_settingsOskMirrorCombo->addItem(QStringLiteral("Compact Bottom Screen Only"), false);
-    enableTouchCombo(m_settingsOskMirrorCombo);
-    m_settingsOskMirrorCombo->setCurrentIndex(m_cfg.mirrorTopOnKeyboard ? 0 : 1);
-    connect(m_settingsOskMirrorCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        if (m_syncingControls)
-            return;
-        m_cfg.mirrorTopOnKeyboard = m_settingsOskMirrorCombo->currentData().toBool();
-        saveConfig();
-        syncOskUiState();
-    });
-
     m_settingsHwdecCombo = new QComboBox(settingsInner);
     m_settingsHwdecCombo->addItem(QStringLiteral("Auto Safe (Recommended)"), QStringLiteral("auto-safe"));
     m_settingsHwdecCombo->addItem(QStringLiteral("Qualcomm Venus V4L2-M2M (Copy)"), QStringLiteral("v4l2m2m-copy"));
@@ -1060,15 +1064,17 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsBitrateCombo = new QComboBox(settingsInner);
-    m_settingsBitrateCombo->addItem(QStringLiteral("Direct Play (Original)"), 0);
-    m_settingsBitrateCombo->addItem(QStringLiteral("20 Mbps (1080p High)"), 20);
-    m_settingsBitrateCombo->addItem(QStringLiteral("10 Mbps (1080p)"), 10);
-    m_settingsBitrateCombo->addItem(QStringLiteral("8 Mbps (720p/1080p)"), 8);
+    m_settingsBitrateCombo->addItem(QStringLiteral("10 Mbps (1080p Full HD — Recommended)"), 10);
+    m_settingsBitrateCombo->addItem(QStringLiteral("15 Mbps (1080p High)"), 15);
+    m_settingsBitrateCombo->addItem(QStringLiteral("8 Mbps (1080p Balanced)"), 8);
     m_settingsBitrateCombo->addItem(QStringLiteral("4 Mbps (720p)"), 4);
     m_settingsBitrateCombo->addItem(QStringLiteral("2 Mbps (Mobile)"), 2);
+    m_settingsBitrateCombo->addItem(QStringLiteral("Direct Play (Original Uncapped)"), 0);
     enableTouchCombo(m_settingsBitrateCombo);
     if (const int idx = m_settingsBitrateCombo->findData(m_cfg.maxBitrateMbps); idx >= 0)
         m_settingsBitrateCombo->setCurrentIndex(idx);
+    else
+        m_settingsBitrateCombo->setCurrentIndex(0);
     connect(m_settingsBitrateCombo, &QComboBox::currentIndexChanged, this, [this]() {
         m_cfg.maxBitrateMbps = m_settingsBitrateCombo->currentData().toInt();
         saveConfig();
@@ -1224,7 +1230,6 @@ QWidget *DeckWindow::createBrowsePage() {
 
     form->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
     form->addRow(QStringLiteral("Library View Mode"), m_settingsViewModeCombo);
-    form->addRow(QStringLiteral("On-Screen Keyboard"), m_settingsOskMirrorCombo);
     form->addRow(QStringLiteral("Hardware Decode"), m_settingsHwdecCombo);
     form->addRow(QStringLiteral("Max Streaming Quality"), m_settingsBitrateCombo);
     form->addRow(QStringLiteral("Subtitle Scale"), m_settingsSubScaleCombo);
@@ -1619,12 +1624,12 @@ QWidget *DeckWindow::createPlaybackPage() {
     });
 
     m_liveQualityCombo = new QComboBox(vidTab);
+    m_liveQualityCombo->addItem(QStringLiteral("10 Mbps (1080p Recommended)"), 10);
+    m_liveQualityCombo->addItem(QStringLiteral("15 Mbps (1080p High)"), 15);
+    m_liveQualityCombo->addItem(QStringLiteral("8 Mbps (1080p)"), 8);
+    m_liveQualityCombo->addItem(QStringLiteral("4 Mbps (720p)"), 4);
+    m_liveQualityCombo->addItem(QStringLiteral("2 Mbps (Mobile)"), 2);
     m_liveQualityCombo->addItem(QStringLiteral("Direct Play (Original)"), 0);
-    m_liveQualityCombo->addItem(QStringLiteral("20 Mbps"), 20);
-    m_liveQualityCombo->addItem(QStringLiteral("10 Mbps"), 10);
-    m_liveQualityCombo->addItem(QStringLiteral("8 Mbps"), 8);
-    m_liveQualityCombo->addItem(QStringLiteral("4 Mbps"), 4);
-    m_liveQualityCombo->addItem(QStringLiteral("2 Mbps"), 2);
     enableTouchCombo(m_liveQualityCombo);
     connect(m_liveQualityCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls || !m_hasActiveSession || m_activeSession.isLocalTest)
@@ -1785,6 +1790,12 @@ void DeckWindow::startLocalTestPlayback(const QString &pathOrUrl) {
     m_syncingControls = false;
 
     updateEpisodeQueueButtons();
+    duoshared::DuoOskWatcher::hideOsk();
+    if (m_deckDockedOnStage && m_stage && m_rootLay) {
+        m_oskPlaceholder->hide();
+        m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
+        m_deckDockedOnStage = false;
+    }
     m_rootStack->setCurrentIndex(2);
     m_stage->startPlayback(sess, m_cfg.hwdecMode, m_cfg.defaultVolume, m_cfg.subtitleScale);
     m_stage->mpvWidget()->setSpeed(1.0);
@@ -2531,6 +2542,12 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
         updateEpisodeQueueButtons();
     }
 
+    duoshared::DuoOskWatcher::hideOsk();
+    if (m_deckDockedOnStage && m_stage && m_rootLay) {
+        m_oskPlaceholder->hide();
+        m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
+        m_deckDockedOnStage = false;
+    }
     m_rootStack->setCurrentIndex(2);
     m_stage->startPlayback(session, m_cfg.hwdecMode, m_cfg.defaultVolume, m_cfg.subtitleScale);
     m_stage->mpvWidget()->setSpeed(1.0);
@@ -2741,124 +2758,49 @@ void DeckWindow::syncOskUiState() {
 
     const bool open = m_oskWatcher->isKeyboardOpen();
 
-    // Compact bottom-screen widgets whenever duo-kbd opens so active inputs sit cleanly above keyboard
-    if (m_loginStep0Header)
-        m_loginStep0Header->setVisible(!open);
-    if (m_step0TopSpacer)
-        m_step0TopSpacer->setVisible(!open);
-    if (m_step0BottomSpacer)
-        m_step0BottomSpacer->setVisible(true);
-    if (m_step0TitleLabel)
-        m_step0TitleLabel->setVisible(!open);
-    if (m_loginStep1Header)
-        m_loginStep1Header->setVisible(!open);
-    if (m_qcCard)
-        m_qcCard->setVisible(!open);
-    if (m_pwSpacer)
-        m_pwSpacer->setVisible(!open);
-    if (m_step1BottomSpacer)
-        m_step1BottomSpacer->setVisible(open);
-    if (m_loginStepStack && m_loginStepStack->count() > 1) {
-        if (auto *s1 = qobject_cast<QVBoxLayout *>(m_loginStepStack->widget(1)->layout()))
-            s1->setStretch(1, open ? 0 : 1);
-    }
-    const int bIdxCur = m_browseStack ? m_browseStack->currentIndex() : 0;
-    const bool libSearchActive = (bIdxCur == 1 && m_libSearchBar && m_libSearchBar->isVisible());
-    const bool browseWantsOsk = (m_rootStack->currentIndex() == 1) &&
-                                (libSearchActive ||
-                                 (bIdxCur == 2 && m_settingsTestFileEdit && m_settingsTestFileEdit->hasFocus()));
-    const bool compactBrowse = open && browseWantsOsk;
-    if (m_browseNavWidget)
-        m_browseNavWidget->setVisible(!compactBrowse && !m_headersCollapsed);
-    if (m_libBarWidget && bIdxCur == 1)
-        m_libBarWidget->setVisible(!compactBrowse);
-    if (m_musicSubBar && bIdxCur == 1)
-        m_musicSubBar->setVisible(!compactBrowse && isMusicView(m_activeLibrary));
-    if (m_actionBar && m_browseStack)
-        m_actionBar->setVisible(!compactBrowse && m_browseStack->currentIndex() < 2);
-
     const QString kbdBtnText = open ? QStringLiteral("Hide ⌨") : QStringLiteral("⌨");
     for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_libSearchOskBtn, m_settingsTestOskBtn}) {
         if (b) {
             b->setText(kbdBtnText);
-            if (open)
-                b->setMinimumWidth(92);
-            else
-                b->setMinimumWidth(50);
+            b->setMinimumWidth(open ? 92 : 50);
         }
     }
 
-    if (!m_stage)
+    if (!m_stage || !m_rootStack || !m_rootLay)
         return;
 
-    if (!open || !m_cfg.mirrorTopOnKeyboard || m_rootStack->currentIndex() == 2 ||
-        (m_rootStack->currentIndex() == 1 && !browseWantsOsk)) {
-        m_stage->hideKeyboardMirror();
-        return;
-    }
+    // Always dock the entire interactive Deck onto the top screen (DSI-1) while duo-kbd is open
+    // (except during full-screen video playback), so users can tap between input boxes & buttons
+    // directly on the top screen without closing and reopening the keyboard.
+    const bool shouldDock = open && (m_rootStack->currentIndex() != 2);
 
-    QString contextTitle = QStringLiteral("DuoFin");
-    QString fieldLabel = QStringLiteral("Input");
-    QString valueText;
-    bool isPassword = false;
-    QString statusText;
-    QString errorText;
-    QStringList contextLines;
-
-    if (m_rootStack->currentIndex() == 0) {
-        const int step = m_loginStepStack ? m_loginStepStack->currentIndex() : 0;
-        errorText = (m_loginErrorLabel && m_loginErrorLabel->isVisible()) ? m_loginErrorLabel->text() : QString();
-        if (step == 0) {
-            contextTitle = QStringLiteral("DuoFin · Step 1 of 2 · Server Setup");
-            fieldLabel = QStringLiteral("Jellyfin Server Address (HTTP / HTTPS auto-detected)");
-            valueText = m_serverEdit ? m_serverEdit->text() : QString();
-            statusText = m_serverStatusLabel ? m_serverStatusLabel->text() : QString();
-            contextLines << QStringLiteral("Examples: 192.168.1.50:8096   |   jellyfin.example.com:8920")
-                         << QStringLiteral("Press Connect → on the bottom screen to probe HTTP & HTTPS automatically.");
-        } else {
-            const QString srvName = m_validatedServerInfo.serverName.isEmpty()
-                                        ? QStringLiteral("Jellyfin")
-                                        : m_validatedServerInfo.serverName;
-            contextTitle = QStringLiteral("DuoFin · Step 2 of 2 · Sign In to %1").arg(srvName);
-            const bool editingPass = (m_activeInput == m_passEdit) ||
-                                     (m_passEdit && m_passEdit->hasFocus()) ||
-                                     (m_activeInput == nullptr && m_userEdit && !m_userEdit->text().isEmpty() && m_passEdit && m_passEdit->text().isEmpty());
-            if (editingPass && m_passEdit) {
-                fieldLabel = QStringLiteral("Password");
-                valueText = m_passEdit->text();
-                isPassword = true;
-            } else if (m_userEdit) {
-                fieldLabel = QStringLiteral("Username");
-                valueText = m_userEdit->text();
+    if (shouldDock) {
+        if (!m_deckDockedOnStage) {
+            QWidget *focused = QApplication::focusWidget();
+            if (!focused || !m_rootStack->isAncestorOf(focused))
+                focused = m_activeInput;
+            setHeadersCollapsed(false);
+            m_rootLay->removeWidget(m_rootStack);
+            if (m_oskPlaceholder)
+                m_oskPlaceholder->show();
+            m_stage->dockInteractiveDeck(m_rootStack);
+            m_deckDockedOnStage = true;
+            if (focused && m_rootStack->isAncestorOf(focused)) {
+                focused->setFocus();
+                QTimer::singleShot(30, focused, [focused]() {
+                    if (focused && focused->isVisible())
+                        focused->setFocus();
+                });
             }
-            statusText = QStringLiteral("Connected to %1").arg(m_validatedServerUrl);
-            contextLines << QStringLiteral("Username: %1").arg(
-                                (!m_userEdit || m_userEdit->text().isEmpty()) ? QStringLiteral("(not entered)") : m_userEdit->text())
-                         << QStringLiteral("Password: %1").arg(
-                                (!m_passEdit || m_passEdit->text().isEmpty()) ? QStringLiteral("(blank)") : QStringLiteral("%1 chars entered").arg(m_passEdit->text().size()));
-            if (m_qcPollTimer && m_qcPollTimer->isActive() && m_qcCodeLabel)
-                contextLines << QStringLiteral("Quick Connect Code: %1").arg(m_qcCodeLabel->text());
         }
-    } else if (m_rootStack->currentIndex() == 1) {
-        const int bIdx = m_browseStack ? m_browseStack->currentIndex() : 0;
-        if (bIdx == 2) {
-            contextTitle = QStringLiteral("DuoFin · Local Stream URL");
-            fieldLabel = QStringLiteral("Video File Path or URL");
-            valueText = m_settingsTestFileEdit ? m_settingsTestFileEdit->text() : QString();
-            statusText = QStringLiteral("Tap Play in Settings to test stream on DSI-1.");
-        } else {
-            const QString scopeName = m_activeLibrary.name.isEmpty() ? QStringLiteral("Library") : m_activeLibrary.name;
-            contextTitle = QStringLiteral("DuoFin · Search in %1").arg(scopeName);
-            fieldLabel = QStringLiteral("Search inside %1").arg(scopeName);
-            valueText = m_libSearchEdit ? m_libSearchEdit->text() : QString();
-            statusText = QStringLiteral("%1 matching result(s)").arg(m_libItems.size());
-            const int showN = std::min<int>(5, m_libItems.size());
-            for (int i = 0; i < showN; ++i)
-                contextLines << QStringLiteral("• %1").arg(m_libItems[i].displayTitle());
-        }
+    } else if (m_deckDockedOnStage) {
+        if (m_oskPlaceholder)
+            m_oskPlaceholder->hide();
+        m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
+        m_deckDockedOnStage = false;
+        raise();
+        activateWindow();
     }
-
-    m_stage->showKeyboardMirror(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
 }
 
 void DeckWindow::resizeEvent(QResizeEvent *event) {
@@ -2919,6 +2861,10 @@ void DeckWindow::keyPressEvent(QKeyEvent *event) {
 }
 
 void DeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_deckDockedOnStage && m_stage && m_rootLay) {
+        m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
+        m_deckDockedOnStage = false;
+    }
     shutdownPlayback();
     Q_EMIT windowClosing();
     QWidget::closeEvent(event);

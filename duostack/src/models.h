@@ -12,13 +12,12 @@ struct AppConfig {
     QString userId;
     QString userName;
     QString deviceId;
-    QString hwdecMode = QStringLiteral("no");
+    QString hwdecMode = QStringLiteral("auto-safe");
     QString themeMode = QStringLiteral("amoled");
     QString libraryViewMode = QStringLiteral("compact"); // cards | compact | list
-    int maxBitrateMbps = 0; // 0 = Direct Play / Original
+    int maxBitrateMbps = 10; // 10 = 1080p Full HD cap (0 = Direct Play Original)
     double subtitleScale = 1.0;
     int defaultVolume = 100;
-    bool mirrorTopOnKeyboard = true;
 
     bool hasSession() const {
         return !serverUrl.trimmed().isEmpty() && !accessToken.trimmed().isEmpty() &&

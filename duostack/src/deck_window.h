@@ -19,6 +19,7 @@ class QProgressBar;
 class QPushButton;
 class QStackedWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace duoshared {
 class DuoOskWatcher;
@@ -148,7 +149,10 @@ private:
     StageWindow *m_stage = nullptr;
     AppConfig m_cfg;
 
+    QVBoxLayout *m_rootLay = nullptr;
     QStackedWidget *m_rootStack = nullptr;
+    QWidget *m_oskPlaceholder = nullptr;
+    bool m_deckDockedOnStage = false;
     CinemaDimOverlay *m_dimOverlay = nullptr;
 
     // Page 0: Login / Connect (2-Step Flow)
@@ -249,7 +253,6 @@ private:
     // Settings
     QComboBox *m_settingsThemeCombo = nullptr;
     QComboBox *m_settingsViewModeCombo = nullptr;
-    QComboBox *m_settingsOskMirrorCombo = nullptr;
     QComboBox *m_settingsHwdecCombo = nullptr;
     QComboBox *m_settingsBitrateCombo = nullptr;
     QComboBox *m_settingsSubScaleCombo = nullptr;

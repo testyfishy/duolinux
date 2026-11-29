@@ -171,24 +171,33 @@ public:
             saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-step0.png"));
         }
 
-        // 1. Virtual Keyboard compaction + Top-Screen Mirroring on DSI-1
+        // 1. Interactive Full-Deck Transfer to Top Screen (DSI-1) while OSK is Open (always on!)
+        check("Default streaming quality is 10 Mbps (1080p Full HD) with auto-safe hwdec",
+              deck.m_cfg.maxBitrateMbps == 10 &&
+              deck.m_cfg.hwdecMode == QLatin1String("auto-safe"));
         const QUrl srvParsed(serverUrl);
         const QString noSchemeUrl = srvParsed.host() + QStringLiteral(":") + QString::number(srvParsed.port(18096)) + QStringLiteral("/");
         deck.m_serverEdit->setFocus();
         deck.m_oskWatcher->setSimulatedOpen(true);
         deck.m_serverEdit->setText(noSchemeUrl);
         pumpEvents(200);
-        check("Opening OSK compacts bottom Step 0 & mirrors live input to top screen DSI-1",
-              !deck.m_loginStep0Header->isVisible() &&
-              stage.m_stack->currentIndex() == 3);
+        check("Opening OSK docks entire live interactive Deck onto top screen DSI-1 (always on)",
+              stage.isDeckDocked() &&
+              stage.m_stack->currentIndex() == 3 &&
+              deck.m_rootStack->parentWidget() == stage.m_deckHostPage &&
+              deck.m_loginStep0Header->isVisible() &&
+              deck.m_oskPlaceholder->isVisible());
         if (!captureDir.isEmpty()) {
             saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-kbd-stage.png"));
             saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-kbd-deck.png"));
         }
         deck.m_oskWatcher->setSimulatedOpen(false);
         pumpEvents(150);
-        check("Closing OSK restores bottom headers & top Welcome stage",
-              deck.m_loginStep0Header->isVisible() && stage.m_stack->currentIndex() == 0);
+        check("Closing OSK cleanly undocks Deck back to bottom screen DP-1 & restores Stage",
+              !stage.isDeckDocked() &&
+              deck.m_rootStack->parentWidget() == &deck &&
+              !deck.m_oskPlaceholder->isVisible() &&
+              stage.m_stack->currentIndex() == 0);
         deck.m_oskWatcher->setSimulatedOpen(std::nullopt);
 
         // 2. Auto HTTP/HTTPS fallback probe (deliberately pass https:// to HTTP server!)
@@ -424,18 +433,19 @@ public:
         check("Settings Appearance switches back to AMOLED Black",
               parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
 
-        // Verify Top-Screen OSK Mirror setting toggle disables/restores Stage mirror cleanly
+        // Verify interactive Deck docking on top screen during Library Search (always on, no toggle)
         deck.switchBrowseTab(1);
-        deck.m_libSearchToggleBtn->click(); // Inline library search active -> browseWantsOsk=true
-        deck.m_settingsOskMirrorCombo->setCurrentIndex(1); // false
+        deck.m_libSearchToggleBtn->click();
         deck.m_oskWatcher->setSimulatedOpen(true);
         pumpEvents(120);
-        check("Disabling Top-Screen Keyboard Mirror keeps Stage off page 3 when OSK opens",
-              !deck.m_cfg.mirrorTopOnKeyboard && stage.m_stack->currentIndex() != 3);
-        deck.m_settingsOskMirrorCombo->setCurrentIndex(0); // true
+        check("Opening OSK in Libraries docks entire interactive Library+Search view onto top screen",
+              stage.isDeckDocked() &&
+              deck.m_libSearchEdit->isVisible() &&
+              deck.m_libList->isVisible());
+        deck.m_oskWatcher->setSimulatedOpen(false);
         pumpEvents(120);
-        check("Enabling Top-Screen Keyboard Mirror activates Stage mirror cleanly",
-              deck.m_cfg.mirrorTopOnKeyboard && stage.m_stack->currentIndex() == 3);
+        check("Closing OSK returns interactive Library view back to bottom screen",
+              !stage.isDeckDocked() && deck.m_rootStack->parentWidget() == &deck);
         deck.m_oskWatcher->setSimulatedOpen(std::nullopt);
         deck.m_libSearchToggleBtn->click();
         deck.switchBrowseTab(2);
@@ -637,6 +647,8 @@ public:
               audit.value(QStringLiteral("ext_sub_hits")).toInt() >= 1 &&
               audit.value(QStringLiteral("ext_sub_401_missing_key")).toInt() == 0 &&
               audit.value(QStringLiteral("last_search_parent_id")).toString() == QLatin1String("view-movies") &&
+              audit.value(QStringLiteral("device_profile_no_av1")).toBool() &&
+              audit.value(QStringLiteral("device_profile_1080p_cap")).toBool() &&
               audit.value(QStringLiteral("stream_range_206")).toInt() >= 1 &&
               audit.value(QStringLiteral("auth_failures")).toInt() == 0);
 

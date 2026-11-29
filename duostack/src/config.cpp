@@ -49,10 +49,9 @@ AppConfig ConfigStore::load() {
             const QString vm = obj.value(QStringLiteral("libraryViewMode")).toString().trimmed();
             if (vm == QLatin1String("cards") || vm == QLatin1String("compact") || vm == QLatin1String("list"))
                 cfg.libraryViewMode = vm;
-            cfg.maxBitrateMbps = std::clamp(obj.value(QStringLiteral("maxBitrateMbps")).toInt(0), 0, 200);
+            cfg.maxBitrateMbps = std::clamp(obj.value(QStringLiteral("maxBitrateMbps")).toInt(10), 0, 200);
             cfg.subtitleScale = std::clamp(obj.value(QStringLiteral("subtitleScale")).toDouble(1.0), 0.4, 3.0);
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
-            cfg.mirrorTopOnKeyboard = obj.value(QStringLiteral("mirrorTopOnKeyboard")).toBool(true);
         }
     }
 
@@ -79,7 +78,6 @@ bool ConfigStore::save(const AppConfig &cfg) {
     obj.insert(QStringLiteral("maxBitrateMbps"), cfg.maxBitrateMbps);
     obj.insert(QStringLiteral("subtitleScale"), cfg.subtitleScale);
     obj.insert(QStringLiteral("defaultVolume"), cfg.defaultVolume);
-    obj.insert(QStringLiteral("mirrorTopOnKeyboard"), cfg.mirrorTopOnKeyboard);
 
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly))

@@ -6,12 +6,14 @@
 #include <QCloseEvent>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
@@ -185,9 +187,36 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_mpv = new MpvWidget(this);
     m_stack->addWidget(m_mpv);
 
-    // Page 3: Top-Screen OSK Input Mirror
-    m_kbdMirror = new duoshared::DuoKeyboardMirrorWidget(duoshared::AppId::DuoFin, this);
-    m_stack->addWidget(m_kbdMirror);
+    // Page 3: Interactive Full-Deck Host while Bottom-Screen OSK is Open
+    m_deckHostPage = new QWidget(this);
+    m_deckHostPage->setObjectName(QStringLiteral("DeckRoot"));
+    auto *hostLay = new QVBoxLayout(m_deckHostPage);
+    hostLay->setContentsMargins(16, 10, 16, 10);
+    hostLay->setSpacing(8);
+
+    auto *dockBanner = new QFrame(m_deckHostPage);
+    dockBanner->setObjectName(QStringLiteral("StickyMiniBar"));
+    auto *banLay = new QHBoxLayout(dockBanner);
+    banLay->setContentsMargins(12, 5, 12, 5);
+    banLay->setSpacing(10);
+    auto *banLbl = new QLabel(
+        QStringLiteral("⌨ Keyboard active on bottom screen — tap any input box or button directly here"),
+        dockBanner);
+    banLbl->setObjectName(QStringLiteral("AccentText"));
+    auto *hideKbdBtn = new QPushButton(QStringLiteral("Hide ⌨"), dockBanner);
+    hideKbdBtn->setObjectName(QStringLiteral("CompactPill"));
+    hideKbdBtn->setMinimumWidth(96);
+    connect(hideKbdBtn, &QPushButton::clicked, this, []() {
+        duoshared::DuoOskWatcher::hideOsk();
+    });
+    banLay->addWidget(banLbl, 1);
+    banLay->addWidget(hideKbdBtn);
+    hostLay->addWidget(dockBanner);
+
+    m_deckHostSlot = new QVBoxLayout();
+    m_deckHostSlot->setContentsMargins(0, 0, 0, 0);
+    hostLay->addLayout(m_deckHostSlot, 1);
+    m_stack->addWidget(m_deckHostPage);
 
     m_stack->setCurrentIndex(0);
     applyTheme(ThemeMode::Amoled);
@@ -202,13 +231,12 @@ StageWindow::~StageWindow() {
 }
 
 void StageWindow::applyTheme(ThemeMode mode) {
+    m_themeMode = mode;
     setStyleSheet(stageStyleSheet(mode));
     if (m_showcasePage)
         m_showcasePage->setAmoled(mode == ThemeMode::Amoled);
-    if (m_kbdMirror) {
-        m_kbdMirror->applyTheme(mode == ThemeMode::Amoled ? duoshared::ThemeMode::Amoled
-                                                          : duoshared::ThemeMode::Midnight);
-    }
+    if (m_deckHostPage)
+        m_deckHostPage->setStyleSheet(deckStyleSheet(mode));
 }
 
 void StageWindow::showWelcome(const QString &statusText) {
@@ -320,26 +348,46 @@ void StageWindow::showShowcaseItem(const MediaItem &item) {
     }
 }
 
-void StageWindow::showKeyboardMirror(const QString &contextTitle,
-                                       const QString &fieldLabel,
-                                       const QString &valueText,
-                                       bool isPassword,
-                                       const QString &statusText,
-                                       const QString &errorText,
-                                       const QStringList &contextLines) {
+void StageWindow::dockInteractiveDeck(QWidget *deckContent) {
+    if (!deckContent || !m_deckHostPage || !m_deckHostSlot)
+        return;
     if (m_stack->currentIndex() == 2)
         return;
     if (m_stack->currentIndex() != 3)
         m_preMirrorIndex = m_stack->currentIndex();
-    m_kbdMirror->setMirrorState(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
+    if (m_dockedDeck != deckContent) {
+        m_dockedDeck = deckContent;
+        deckContent->setParent(m_deckHostPage);
+        m_deckHostSlot->addWidget(deckContent, 1);
+        deckContent->show();
+    }
     m_stack->setCurrentIndex(3);
+    raise();
+    activateWindow();
 }
 
-void StageWindow::hideKeyboardMirror() {
-    if (m_stack->currentIndex() != 3)
-        return;
-    const int restore = (m_preMirrorIndex == 1 && !m_currentItem.id.isEmpty()) ? 1 : 0;
-    m_stack->setCurrentIndex(restore);
+void StageWindow::undockInteractiveDeck(QWidget *deckContent, QVBoxLayout *returnLayout) {
+    if (m_dockedDeck && m_deckHostSlot) {
+        m_deckHostSlot->removeWidget(m_dockedDeck);
+        if (returnLayout && returnLayout->parentWidget()) {
+            m_dockedDeck->setParent(returnLayout->parentWidget());
+            returnLayout->addWidget(m_dockedDeck, 1);
+            m_dockedDeck->show();
+        }
+        m_dockedDeck = nullptr;
+    } else if (deckContent && returnLayout && returnLayout->parentWidget() && deckContent->parentWidget() != returnLayout->parentWidget()) {
+        deckContent->setParent(returnLayout->parentWidget());
+        returnLayout->addWidget(deckContent, 1);
+        deckContent->show();
+    }
+    if (m_stack->currentIndex() == 3) {
+        const int restore = (m_preMirrorIndex == 1 && !m_currentItem.id.isEmpty()) ? 1 : 0;
+        m_stack->setCurrentIndex(restore);
+    }
+}
+
+bool StageWindow::isDeckDocked() const {
+    return m_dockedDeck != nullptr && m_stack && m_stack->currentIndex() == 3;
 }
 
 void StageWindow::startPlayback(const PlaybackSession &session,
