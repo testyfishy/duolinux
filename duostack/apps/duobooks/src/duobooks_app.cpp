@@ -365,6 +365,7 @@ QWidget *LibraryWindow::createLibraryPage() {
     m_libList->setIconSize(QSize(kListCoverSize, kListCoverSize));
     m_libList->setSpacing(4);
     duoshared::enableTouchScroll(m_libList);
+    duoshared::attachAlphabetFastScroll(m_libList, QColor(duoshared::appBrand(duoshared::AppId::DuoBooks).accentHex));
     connect(m_libList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_libItems.size())
             showBookDetail(m_libItems[row]);

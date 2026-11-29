@@ -300,10 +300,21 @@ void MpvWidget::togglePause() {
     mpv_command_async(m_mpv, 0, cmd);
 }
 
+double MpvWidget::position() const {
+    if (m_mpv) {
+        double livePos = -1.0;
+        if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &livePos) >= 0 && livePos >= 0.0)
+            return livePos;
+    }
+    return m_position;
+}
+
 void MpvWidget::seekAbsolute(double seconds) {
     if (!m_mpv)
         return;
-    const QByteArray pos = QByteArray::number(std::max(0.0, seconds), 'f', 2);
+    const double clamped = std::max(0.0, seconds);
+    m_position = clamped;
+    const QByteArray pos = QByteArray::number(clamped, 'f', 2);
     const char *cmd[] = {"seek", pos.constData(), "absolute", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
 }
@@ -311,6 +322,9 @@ void MpvWidget::seekAbsolute(double seconds) {
 void MpvWidget::seekRelative(double deltaSeconds) {
     if (!m_mpv)
         return;
+    const double cur = position();
+    const double maxDur = (m_duration > 0.0) ? m_duration : (cur + std::max(0.0, deltaSeconds));
+    m_position = std::clamp(cur + deltaSeconds, 0.0, maxDur);
     const QByteArray delta = QByteArray::number(deltaSeconds, 'f', 1);
     const char *cmd[] = {"seek", delta.constData(), "relative", nullptr};
     mpv_command_async(m_mpv, 0, cmd);

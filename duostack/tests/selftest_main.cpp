@@ -35,6 +35,7 @@
 #include <QStyleFactory>
 #include <QTabWidget>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 
 #include <clocale>
@@ -490,9 +491,30 @@ public:
             pumpEvents(80);
         }
 
-        // 6c. View modes (Compact -> Cards -> List -> Compact) & Scroll-consolidated sticky header
+        // 6c. View modes (Compact -> Cards -> List -> Compact), Sort/Filter chips & Scroll-consolidated sticky header
         deck.m_libViewButtons[0]->click(); // Movies
         waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+
+        // Test Unwatched filter + Sort cycling (A-Z -> Newest -> Year -> A-Z)
+        deck.m_libFilterBtn->click();
+        check("Library Unwatched filter toggles pill and passes IsUnplayed to server",
+              waitUntil([&]() {
+                  return deck.m_libUnwatchedOnly &&
+                         deck.m_libFilterBtn->text() == QLatin1String("Unwatched") &&
+                         !deck.m_libLoading;
+              }));
+        deck.m_libSortBtn->click();
+        check("Library Sort cycles A-Z -> Newest and suppresses A-Z alphabet badge",
+              waitUntil([&]() {
+                  return deck.m_libSortMode == 1 &&
+                         deck.m_libSortBtn->text() == QLatin1String("Newest") &&
+                         !deck.m_libLoading;
+              }));
+        deck.m_libSortBtn->click();
+        waitUntil([&]() { return deck.m_libSortMode == 2 && !deck.m_libLoading; });
+        deck.m_libSortBtn->click(); // back to A-Z
+        deck.m_libFilterBtn->click(); // back to All
+        waitUntil([&]() { return deck.m_libSortMode == 0 && !deck.m_libUnwatchedOnly && !deck.m_libLoading; });
         deck.cycleLibraryViewMode();
         pumpEvents(120);
         check("Card Grid view switches m_libList to IconMode with zero horizontal scroll",
@@ -563,8 +585,44 @@ public:
         deck.m_libSearchClearBtn->click();
         deck.m_libSearchToggleBtn->click();
 
-        // 8. Settings theme switch, OSK mirror toggle + Clear Image Cache
+        // 8. Two-Column Grouped Settings (5 categories), theme switch, haptics/auto-next persistence & Clear Image Cache
         deck.switchBrowseTab(2);
+        pumpEvents(100);
+        check("Settings redesigned as 2-column sidebar (5 categories) + spacious right detail stack",
+              deck.m_settingsCatList && deck.m_settingsCatStack &&
+              deck.m_settingsCatList->count() == 5 &&
+              deck.m_settingsCatStack->count() == 5);
+        deck.m_settingsCatList->setCurrentRow(2); // Audio & Subs
+        pumpEvents(80);
+        const bool cat2Switched = (deck.m_settingsCatStack->currentIndex() == 2 &&
+                                   deck.m_settingsPrefAudioCombo->isVisible());
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-settings-2col.png"));
+        deck.m_settingsCatList->setCurrentRow(0); // Display & UI
+        pumpEvents(80);
+        check("Settings category sidebar switches right pane live",
+              cat2Switched && deck.m_settingsCatStack->currentIndex() == 0 &&
+              deck.m_settingsThemeCombo->isVisible());
+
+        // Verify Haptics & Auto-Play Next persistence
+        {
+            const int hapOff = deck.m_settingsHapticsCombo->findData(false);
+            deck.m_settingsHapticsCombo->setCurrentIndex(hapOff);
+            deck.m_settingsCatList->setCurrentRow(1);
+            pumpEvents(60);
+            const int nextImm = deck.m_settingsAutoNextCombo->findData(QStringLiteral("immediate"));
+            deck.m_settingsAutoNextCombo->setCurrentIndex(nextImm);
+            pumpEvents(60);
+            const AppConfig reloaded2 = ConfigStore::load();
+            check("Haptics and Auto-Play Next Episode settings persist cleanly",
+                  !reloaded2.hapticsEnabled && reloaded2.autoPlayNextMode == QLatin1String("immediate"));
+            // Restore defaults
+            deck.m_settingsAutoNextCombo->setCurrentIndex(deck.m_settingsAutoNextCombo->findData(QStringLiteral("countdown")));
+            deck.m_settingsCatList->setCurrentRow(0);
+            deck.m_settingsHapticsCombo->setCurrentIndex(deck.m_settingsHapticsCombo->findData(true));
+            pumpEvents(60);
+        }
+
         const int midnightIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("midnight"));
         const int amoledIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("amoled"));
         deck.m_settingsThemeCombo->setCurrentIndex(midnightIdx);
@@ -659,6 +717,7 @@ public:
         deck.m_oskWatcher->setSimulatedOpen(std::nullopt);
         deck.m_libSearchToggleBtn->click();
         deck.switchBrowseTab(2);
+        deck.m_settingsCatList->setCurrentRow(4); // Account & Tools
         pumpEvents(100);
 
         clickButtonContaining(&deck, QStringLiteral("Clear Image Cache"));
@@ -694,17 +753,60 @@ public:
                          deck.m_subCombo->currentData().toInt() == 0;
               }, 5000));
 
-        // 10. Transport: Pause/Resume, +10s/-10s, TouchSlider tap-seek, TouchSlider volume + Mute
+        // 10. Transport: Vector Play/Pause/Stop icons, Pause/Resume, +10s/-10s, Scrub Preview HUD, Skip Intro
+        check("Transport buttons use optically centered vector QIcons (no off-center glyph)",
+              !deck.m_playPauseBtn->icon().isNull() &&
+              !deck.m_playStopBtn->icon().isNull() &&
+              !deck.m_bannerPauseBtn->icon().isNull() &&
+              deck.m_bannerPauseBtn->text().isEmpty() &&
+              !deck.m_bannerStopBtn->icon().isNull() &&
+              !stage.m_musicPlayPauseBtn->icon().isNull());
+
         deck.m_playPauseBtn->click();
         check("Pause toggles mpv pause state",
               waitUntil([&]() { return mpv->isPaused() && deck.m_playPauseBtn->text().contains(QStringLiteral("Play")); }));
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-deck-paused.png"));
         deck.m_playPauseBtn->click();
         check("Resume unpauses mpv playback",
               waitUntil([&]() { return !mpv->isPaused() && deck.m_playPauseBtn->text().contains(QStringLiteral("Pause")); }));
 
-        tapSliderRatio(deck.m_seekSlider, 0.55);
+        // Verify Top-Screen Scrub Preview HUD appears during seekbar drag and hides on release
+        {
+            const QPointF pPress(deck.m_seekSlider->width() * 0.55, deck.m_seekSlider->height() * 0.5);
+            QMouseEvent sp(QEvent::MouseButtonPress, pPress, deck.m_seekSlider->mapToGlobal(pPress),
+                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_seekSlider, &sp);
+            pumpEvents(80);
+            const bool scrubShown = stage.m_scrubHud && stage.m_scrubHud->isVisible() &&
+                                    !stage.m_scrubHud->property("scrubText").toString().isEmpty();
+            if (!captureDir.isEmpty())
+                saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-stage-scrub-hud.png"));
+            QMouseEvent sr(QEvent::MouseButtonRelease, pPress, deck.m_seekSlider->mapToGlobal(pPress),
+                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_seekSlider, &sr);
+            pumpEvents(80);
+            check("Dragging seekbar shows live Top-Screen Scrub Preview HUD and hides cleanly on release",
+                  scrubShown && stage.m_scrubHud && !stage.m_scrubHud->isVisible());
+        }
         check("TouchSlider tap-to-seek jumps playhead (~10s)",
               waitUntil([&]() { return mpv->position() >= 7.5 && mpv->position() <= 13.5; }, 5000));
+
+        // Verify Skip Intro segment pill appears inside 1s..6s and jumps cleanly past Intro
+        mpv->seekAbsolute(2.5);
+        check("Skip Intro pill appears on both Stage & Deck inside Intro media segment",
+              waitUntil([&]() {
+                  return deck.m_playSkipSegBtn->isVisible() &&
+                         stage.m_skipSegmentBtn->isVisible() &&
+                         stage.m_skipSegmentBtn->text().contains(QStringLiteral("Skip Intro"));
+              }, 5000));
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-stage-skip-intro.png"));
+        stage.m_skipSegmentBtn->click();
+        check("Tapping Skip Intro jumps playhead past Intro end (>= 5.5s) and hides pill",
+              waitUntil([&]() {
+                  return mpv->position() >= 5.5 && !stage.m_skipSegmentBtn->isVisible();
+              }, 5000));
 
         const double posBeforeStep = mpv->position();
         clickButtonContaining(&deck, QStringLiteral("-10s"));
@@ -813,12 +915,20 @@ public:
                   waitUntil([&]() { return mpv->position() >= 10.0; }, 5000));
         }
 
-        // Seek near EOF to verify keep-open=yes + eof-reached triggers auto-next-episode to ep-2
+        // Seek near EOF to verify keep-open=yes + eof-reached shows 5s Next Up countdown & auto-advances to ep-2
         mpv->seekAbsolute(mpv->duration() - 0.6);
-        check("EOF triggers eof-reached and auto-advances to Episode 2 (ep-2)",
+        check("EOF triggers Next Up 5s countdown card on top screen",
+              waitUntil([&]() {
+                  return stage.m_nextUpCard && stage.m_nextUpCard->isVisible() &&
+                         deck.m_nextUpTimer && deck.m_nextUpTimer->isActive();
+              }, 8000));
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-stage-next-up.png"));
+        check("Next Up countdown completes and auto-advances to Episode 2 (ep-2)",
               waitUntil([&]() {
                   return deck.m_activeSession.item.id == QLatin1String("ep-2") &&
-                         mpv->duration() > 15.0;
+                         mpv->duration() > 15.0 &&
+                         (!stage.m_nextUpCard || !stage.m_nextUpCard->isVisible());
               }, 15000));
 
         // 15. Cinema Dim veil show, solid black paint check, Video Audio/Sub details, & 2s hold-to-unlock
@@ -956,12 +1066,70 @@ public:
               }));
         // Verify selecting another item after Stop updates top-screen Showcase (never stuck on video frame!)
         deck.m_libViewButtons[0]->click(); // Movies
-        waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+        waitUntil([&]() { return !deck.m_libLoading && deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
         deck.m_libList->setCurrentRow(0);
         pumpEvents(120);
         check("Selecting another item after Stop updates top-screen Showcase cleanly (not stuck on stopped video frame)",
               stage.m_stack->currentIndex() == 1 &&
               stage.m_titleLabel->text().contains(QStringLiteral("Horizon")));
+
+        // 16b. Repeated Seek -> Stop -> Reopen exact resume sync (no 30s regression & no stale position on 2nd/3rd stop)
+        {
+            deck.m_playItemBtn->click(); // Start mov-1
+            check("Movie starts for repeated seek/stop resume accuracy test",
+                  waitUntil([&]() {
+                      return deck.m_rootStack->currentIndex() == 2 &&
+                             deck.m_activeSession.item.id == QLatin1String("mov-1") &&
+                             mpv->duration() > 15.0;
+                  }, 12000));
+
+            // Stop #1 at ~8s
+            mpv->seekAbsolute(8.0);
+            waitUntil([&]() { return mpv->position() >= 7.2; }, 4000);
+            mpv->setPaused(true);
+            pumpEvents(120);
+            deck.m_playStopBtn->click();
+            check("Stop #1 at 8s immediately updates local Resume badge without regression",
+                  waitUntil([&]() {
+                      return deck.m_rootStack->currentIndex() == 1 &&
+                             !deck.m_hasActiveSession &&
+                             deck.m_localResumeTicks.value(QStringLiteral("mov-1")) >= 65000000LL &&
+                             deck.m_playItemBtn->text().contains(QStringLiteral("Resume 00:0"));
+                  }, 5000));
+
+            // Reopen #2 -> verify starts near 8s -> seek ahead to 14s -> Stop #2
+            deck.m_playItemBtn->click();
+            check("Reopen #2 resumes right at Stop #1 (~8s, zero regression)",
+                  waitUntil([&]() {
+                      return deck.m_rootStack->currentIndex() == 2 &&
+                             mpv->duration() > 15.0 &&
+                             mpv->position() >= 6.8;
+                  }, 12000));
+
+            mpv->seekAbsolute(14.0);
+            waitUntil([&]() { return mpv->position() >= 13.0; }, 4000);
+            mpv->setPaused(true);
+            pumpEvents(120);
+            deck.m_playStopBtn->click();
+            check("Stop #2 at 14s updates local Resume immediately (never stuck on Stop #1)",
+                  waitUntil([&]() {
+                      return deck.m_rootStack->currentIndex() == 1 &&
+                             !deck.m_hasActiveSession &&
+                             deck.m_localResumeTicks.value(QStringLiteral("mov-1")) >= 125000000LL &&
+                             deck.m_playItemBtn->text().contains(QStringLiteral("Resume 00:1"));
+                  }, 5000));
+
+            // Reopen #3 -> verify starts near 14s -> Stop cleanly
+            deck.m_playItemBtn->click();
+            check("Reopen #3 resumes right at Stop #2 (~14s, zero stale position)",
+                  waitUntil([&]() {
+                      return deck.m_rootStack->currentIndex() == 2 &&
+                             mpv->duration() > 15.0 &&
+                             mpv->position() >= 12.2;
+                  }, 12000));
+            deck.m_playStopBtn->click();
+            waitUntil([&]() { return deck.m_rootStack->currentIndex() == 1 && !deck.m_hasActiveSession; }, 5000);
+        }
 
         // Verify toggleable On Stop -> Return to Home Screen setting works
         deck.m_cfg.stopReturnsToLastSpot = false;
@@ -993,6 +1161,8 @@ public:
               audit.value(QStringLiteral("device_profile_no_av1")).toBool() &&
               audit.value(QStringLiteral("device_profile_1080p_cap")).toBool() &&
               audit.value(QStringLiteral("stream_range_206")).toInt() >= 1 &&
+              audit.value(QStringLiteral("media_segments_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("last_filters")).toString() == QLatin1String("IsUnplayed") &&
               audit.value(QStringLiteral("auth_failures")).toInt() == 0);
 
         std::printf("\n=== DuoFin Self-Test Summary: %d passed, %d failed ===\n", passed, failed);

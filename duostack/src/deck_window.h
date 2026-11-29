@@ -171,6 +171,8 @@ private Q_SLOTS:
                              const duofin::MediaItem &item,
                              const QString &error);
     void onPlaybackReady(bool ok, const duofin::PlaybackSession &session, const QString &error);
+    void onPlaybackStoppedReported(const QString &itemId);
+    void onMediaSegmentsLoaded(const QString &itemId, const QVector<duofin::MediaSegment> &segments);
     void onImageReady(const QString &cacheKey, const QPixmap &pixmap);
 
     void onMpvPositionChanged(double seconds);
@@ -282,8 +284,14 @@ private:
     int m_musicSubSection = 0; // 0=Library, 1=Albums, 2=Playlists
     QPushButton *m_libBackBtn = nullptr;
     QLabel *m_libBreadcrumbLabel = nullptr;
+    QPushButton *m_libFilterBtn = nullptr;
+    QPushButton *m_libSortBtn = nullptr;
     QPushButton *m_libSearchToggleBtn = nullptr;
     QPushButton *m_libViewModeBtn = nullptr;
+    QProgressBar *m_libLoadingBar = nullptr;
+    bool m_libLoading = false;
+    bool m_libUnwatchedOnly = false;
+    int m_libSortMode = 0; // 0=A-Z, 1=Newest, 2=Year
     QWidget *m_libSearchBar = nullptr;
     QLineEdit *m_libSearchEdit = nullptr;
     QPushButton *m_libSearchOskBtn = nullptr;
@@ -306,11 +314,15 @@ private:
     MediaItem m_selectedItem;
     bool m_hasSelectedItem = false;
 
-    // Settings
+    // Settings (2-column category sidebar + detail stack)
+    QListWidget *m_settingsCatList = nullptr;
+    QStackedWidget *m_settingsCatStack = nullptr;
     QComboBox *m_settingsThemeCombo = nullptr;
     QComboBox *m_settingsViewModeCombo = nullptr;
+    QComboBox *m_settingsHapticsCombo = nullptr;
     QComboBox *m_settingsHwdecCombo = nullptr;
     QComboBox *m_settingsBitrateCombo = nullptr;
+    QComboBox *m_settingsAutoNextCombo = nullptr;
     QComboBox *m_settingsBgLidCombo = nullptr;
     QComboBox *m_settingsDimBacklightCombo = nullptr;
     QComboBox *m_settingsDimUnlockCombo = nullptr;
@@ -338,6 +350,8 @@ private:
     QLabel *m_durationLabel = nullptr;
     QSlider *m_seekSlider = nullptr;
     QPushButton *m_playPauseBtn = nullptr;
+    QPushButton *m_playStopBtn = nullptr;
+    QPushButton *m_playSkipSegBtn = nullptr;
     QPushButton *m_prevEpBtn = nullptr;
     QPushButton *m_nextEpBtn = nullptr;
 
@@ -360,6 +374,13 @@ private:
 
     PlaybackSession m_activeSession;
     QVector<MediaItem> m_episodeQueue;
+    QHash<QString, qint64> m_localResumeTicks;
+    bool m_pendingHomeRefreshAfterStop = false;
+    QVector<MediaSegment> m_activeSegments;
+    int m_activeSegmentIndex = -1;
+    QTimer *m_nextUpTimer = nullptr;
+    int m_nextUpCountdownSec = 0;
+    MediaItem m_nextUpTargetItem;
     MediaItem m_viewedMusicCollection;
     QVector<MediaItem> m_viewedMusicTracks;
     QVector<MediaItem> m_musicQueue;
@@ -430,6 +451,18 @@ private:
     static QString audioKeepAwakePidPath();
     void runLibrarySearch();
     void clearLibrarySearch(bool refetch = true);
+    void fetchCurrentLibraryLevel();
+    void setLibraryLoading(bool loading, const QString &label = {});
+    void updateLibraryFilterButtons();
+    void recordLocalPlaybackPosition(const QString &itemId, double posSec, double durSec);
+    void applyLocalResumeOverlay(QVector<MediaItem> &items) const;
+    void refreshItemRowLabel(QListWidget *list, const QVector<MediaItem> &items, const QString &itemId);
+    void reportCurrentProgressNow();
+    void rebuildFallbackSegmentsFromChapters(const QVector<ChapterInfo> &chapters);
+    void updateActiveSkipSegment(double seconds);
+    void skipActiveSegment();
+    void startNextUpCountdown(const MediaItem &nextEp);
+    void cancelNextUpCountdown();
     void setHeadersCollapsed(bool collapsed);
     void wireScrollHeaderCollapse(QListWidget *list, int tabIndex);
     void evaluateBrowseHeaderCollapse(QListWidget *list);

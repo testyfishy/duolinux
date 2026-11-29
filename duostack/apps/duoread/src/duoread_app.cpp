@@ -931,6 +931,7 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     m_booksList = new QListWidget(tab);
     m_booksList->setIconSize(QSize(kListCoverW, kListCoverH));
     duoshared::enableTouchScroll(m_booksList);
+    duoshared::attachAlphabetFastScroll(m_booksList, QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex));
     connect(m_booksList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_books.size()) {
             m_selectedBook = m_books.at(row);

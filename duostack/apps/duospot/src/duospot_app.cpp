@@ -118,6 +118,9 @@ void SpotStageWindow::buildUi() {
     plLay->setSpacing(12);
     m_playlistsList = makeList(plPage);
     m_playlistTracksList = makeList(plPage);
+    const QColor spotAccent(duoshared::appBrand(duoshared::AppId::DuoSpot).accentHex);
+    duoshared::attachAlphabetFastScroll(m_playlistsList, spotAccent);
+    duoshared::attachAlphabetFastScroll(m_playlistTracksList, spotAccent);
     connect(m_playlistsList, &QListWidget::currentRowChanged, this, [this](int r) {
         if (r >= 0 && r < m_playlists.size() && r != m_lastLoadedPlRow) {
             m_lastLoadedPlRow = r;
@@ -151,6 +154,7 @@ void SpotStageWindow::buildUi() {
 
     // Tab 1: Saved Albums tracks
     m_albumsList = makeList(mainPage);
+    duoshared::attachAlphabetFastScroll(m_albumsList, spotAccent);
     connect(m_albumsList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
         if (shouldDedupActivation(item, false))
             return;

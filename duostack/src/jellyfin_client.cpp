@@ -498,7 +498,10 @@ void JellyfinClient::fetchItems(const QString &contextKey,
                                 const QString &includeItemTypes,
                                 const QString &searchTerm,
                                 int startIndex,
-                                int limit) {
+                                int limit,
+                                const QString &sortBy,
+                                const QString &sortOrder,
+                                const QString &filters) {
     if (!m_config.hasSession())
         return;
 
@@ -531,9 +534,14 @@ void JellyfinClient::fetchItems(const QString &contextKey,
         }
     }
 
+    if (!filters.isEmpty())
+        q.addQueryItem(QStringLiteral("Filters"), filters);
+
     if (searchTerm.isEmpty()) {
-        q.addQueryItem(QStringLiteral("SortBy"), QStringLiteral("ParentIndexNumber,IndexNumber,SortName"));
-        q.addQueryItem(QStringLiteral("SortOrder"), QStringLiteral("Ascending"));
+        q.addQueryItem(QStringLiteral("SortBy"),
+                       sortBy.isEmpty() ? QStringLiteral("ParentIndexNumber,IndexNumber,SortName") : sortBy);
+        q.addQueryItem(QStringLiteral("SortOrder"),
+                       sortOrder.isEmpty() ? QStringLiteral("Ascending") : sortOrder);
     }
 
     url.setQuery(q);
@@ -575,6 +583,35 @@ void JellyfinClient::fetchItemDetails(const QString &contextKey, const QString &
         }
         const auto obj = QJsonDocument::fromJson(body).object();
         Q_EMIT itemDetailsLoaded(contextKey, true, parseItem(obj), {});
+    });
+}
+
+void JellyfinClient::fetchMediaSegments(const QString &itemId) {
+    if (!m_config.hasSession() || itemId.isEmpty())
+        return;
+
+    const QString url = QStringLiteral("%1/MediaSegments/%2").arg(m_config.serverUrl, itemId);
+    auto *reply = m_nam->get(makeRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId]() {
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
+        QVector<MediaSegment> out;
+        if (okNet) {
+            const auto doc = QJsonDocument::fromJson(body);
+            const QJsonArray arr = doc.isArray() ? doc.array()
+                                                 : doc.object().value(QStringLiteral("Items")).toArray();
+            for (const auto &v : arr) {
+                const auto o = v.toObject();
+                MediaSegment seg;
+                seg.type = o.value(QStringLiteral("Type")).toString();
+                seg.startSeconds = static_cast<double>(o.value(QStringLiteral("StartTicks")).toVariant().toLongLong()) / kTicksPerSecond;
+                seg.endSeconds = static_cast<double>(o.value(QStringLiteral("EndTicks")).toVariant().toLongLong()) / kTicksPerSecond;
+                if (seg.endSeconds > seg.startSeconds + 1.0 && !seg.type.isEmpty())
+                    out.append(seg);
+            }
+        }
+        Q_EMIT mediaSegmentsLoaded(itemId, out);
     });
 }
 
@@ -782,11 +819,18 @@ void JellyfinClient::reportPlaybackStopped(const PlaybackSession &session, doubl
     obj.insert(QStringLiteral("ItemId"), session.item.id);
     obj.insert(QStringLiteral("MediaSourceId"), session.mediaSourceId);
     obj.insert(QStringLiteral("PlaySessionId"), session.playSessionId);
-    obj.insert(QStringLiteral("PositionTicks"), static_cast<qint64>(std::max(0.0, positionSec) * kTicksPerSecond));
+    obj.insert(QStringLiteral("PositionTicks"), static_cast<qint64>(std::llround(std::max(0.0, positionSec) * kTicksPerSecond)));
+    obj.insert(QStringLiteral("Failed"), false);
+    obj.insert(QStringLiteral("PlayMethod"),
+               session.isDirectPlay ? QStringLiteral("DirectPlay") : QStringLiteral("Transcode"));
 
+    const QString itemId = session.item.id;
     auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Playing/Stopped"), true, true),
                               QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId]() {
+        reply->deleteLater();
+        Q_EMIT playbackStoppedReported(itemId);
+    });
 }
 
 void JellyfinClient::requestImage(const QString &itemId, const QString &kind, int maxWidth) {

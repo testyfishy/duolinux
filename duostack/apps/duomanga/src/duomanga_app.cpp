@@ -1212,6 +1212,7 @@ QWidget *MangaDeckWindow::createLibraryPane() {
     m_libSeriesList = new QListWidget(libPage);
     m_libSeriesList->setIconSize(QSize(kListCoverW, kListCoverH));
     duoshared::enableTouchScroll(m_libSeriesList);
+    duoshared::attachAlphabetFastScroll(m_libSeriesList, QColor(duoshared::appBrand(duoshared::AppId::DuoManga).accentHex));
     connect(m_libSeriesList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         const int idx = m_libSeriesList->row(it);
         if (idx >= 0 && idx < m_libSeries.size())

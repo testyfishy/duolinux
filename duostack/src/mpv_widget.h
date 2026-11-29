@@ -42,7 +42,7 @@ public:
     void setAudioOnly(bool audioOnly);
     void setHttpAuthHeader(const QString &headerValue);
 
-    double position() const { return m_position; }
+    double position() const;
     double duration() const { return m_duration; }
     bool isPaused() const { return m_paused; }
     int volume() const { return m_volume; }

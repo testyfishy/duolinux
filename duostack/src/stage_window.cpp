@@ -1,5 +1,6 @@
 #include "stage_window.h"
 #include "duo_osk.h"
+#include "duo_theme.h"
 #include "jellyfin_client.h"
 #include "mpv_widget.h"
 
@@ -179,6 +180,98 @@ private:
     QString m_label;
     int m_pct = 0;
     bool m_muted = false;
+};
+
+class ScrubPreviewOverlay : public QWidget {
+public:
+    explicit ScrubPreviewOverlay(QWidget *parent = nullptr) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFixedSize(376, 82);
+    }
+
+    void setPreview(double targetSec, double curSec, double durSec) {
+        m_targetSec = std::max(0.0, targetSec);
+        m_curSec = std::max(0.0, curSec);
+        m_durSec = std::max(0.0, durSec);
+        const double delta = m_targetSec - m_curSec;
+        const QString sign = (delta >= 0.0) ? QStringLiteral("+") : QStringLiteral("-");
+        m_mainText = formatDuration(m_targetSec);
+        m_deltaText = QStringLiteral("(%1%2)").arg(sign, formatDuration(std::abs(delta)));
+        m_durText = (m_durSec > 0.0) ? QStringLiteral("/ %1").arg(formatDuration(m_durSec)) : QString();
+        setProperty("scrubText", QStringLiteral("%1 %2 %3").arg(m_mainText, m_deltaText, m_durText).trimmed());
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF pill = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
+        p.setBrush(QColor(8, 12, 22, 224));
+        p.setPen(QPen(QColor(56, 189, 248, 195), 1.8));
+        p.drawRoundedRect(pill, 18.0, 18.0);
+
+        // Timestamp + delta + duration on top row
+        QFont mainFont = font();
+        mainFont.setPixelSize(26);
+        mainFont.setWeight(QFont::Bold);
+        QFontMetrics mainFm(mainFont);
+
+        QFont subFont = font();
+        subFont.setPixelSize(16);
+        subFont.setWeight(QFont::DemiBold);
+        QFontMetrics subFm(subFont);
+
+        const int gap = 10;
+        const int wMain = mainFm.horizontalAdvance(m_mainText);
+        const int wDelta = subFm.horizontalAdvance(m_deltaText);
+        const int wDur = m_durText.isEmpty() ? 0 : subFm.horizontalAdvance(m_durText);
+        const int totalW = wMain + gap + wDelta + (wDur > 0 ? (gap + wDur) : 0);
+        int x = std::max(16, (width() - totalW) / 2);
+
+        p.setFont(mainFont);
+        p.setPen(QColor(248, 250, 252));
+        p.drawText(QRectF(x, 12.0, wMain + 4, 34.0), Qt::AlignLeft | Qt::AlignVCenter, m_mainText);
+        x += wMain + gap;
+
+        p.setFont(subFont);
+        p.setPen((m_targetSec >= m_curSec) ? QColor(56, 189, 248) : QColor(251, 191, 36));
+        p.drawText(QRectF(x, 16.0, wDelta + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_deltaText);
+        x += wDelta + gap;
+
+        if (!m_durText.isEmpty()) {
+            p.setPen(QColor(148, 163, 184));
+            p.drawText(QRectF(x, 16.0, wDur + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_durText);
+        }
+
+        // Sleek horizontal seek progress bar at bottom of pill
+        const QRectF track(22.0, 58.0, width() - 44.0, 7.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255, 255, 255, 36));
+        p.drawRoundedRect(track, 3.5, 3.5);
+
+        if (m_durSec > 0.0) {
+            const qreal ratio = std::clamp(m_targetSec / m_durSec, 0.0, 1.0);
+            const qreal fillW = std::max(7.0, track.width() * ratio);
+            const QRectF fill(track.left(), track.top(), fillW, track.height());
+            QLinearGradient grad(fill.left(), 0, fill.right(), 0);
+            grad.setColorAt(0.0, QColor(14, 165, 233));
+            grad.setColorAt(1.0, QColor(125, 211, 252));
+            p.setBrush(grad);
+            p.drawRoundedRect(fill, 3.5, 3.5);
+        }
+    }
+
+private:
+    double m_targetSec = 0.0;
+    double m_curSec = 0.0;
+    double m_durSec = 0.0;
+    QString m_mainText;
+    QString m_deltaText;
+    QString m_durText;
 };
 
 void configureStageTouchList(QListWidget *list) {
@@ -386,6 +479,88 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
             m_gestureHud->hide();
     });
 
+    // Top-screen live scrub timestamp HUD while dragging bottom seekbar
+    m_scrubHud = new ScrubPreviewOverlay(this);
+    m_scrubHud->hide();
+
+    // Floating bottom-right Skip Intro / Skip Credits touch button over live video
+    m_skipSegmentBtn = new QPushButton(QStringLiteral("⏭ Skip Intro"), this);
+    m_skipSegmentBtn->setObjectName(QStringLiteral("StageSkipButton"));
+    m_skipSegmentBtn->setMinimumSize(172, 50);
+    m_skipSegmentBtn->setStyleSheet(QStringLiteral(
+        "QPushButton#StageSkipButton {"
+        "  background-color: rgba(8, 12, 22, 224);"
+        "  border: 2px solid #38BDF8;"
+        "  border-radius: 14px;"
+        "  color: #F8FAFC;"
+        "  font-size: 16px;"
+        "  font-weight: 800;"
+        "  padding: 8px 20px;"
+        "}"
+        "QPushButton#StageSkipButton:hover { background-color: rgba(14, 165, 233, 210); }"
+        "QPushButton#StageSkipButton:pressed { background-color: #0284C7; }"));
+    connect(m_skipSegmentBtn, &QPushButton::clicked, this, &StageWindow::skipSegmentRequested);
+    m_skipSegmentBtn->hide();
+
+    // Floating bottom-right Auto-Play Next Episode countdown card
+    m_nextUpCard = new QFrame(this);
+    m_nextUpCard->setObjectName(QStringLiteral("StageNextUpCard"));
+    m_nextUpCard->setFixedWidth(430);
+    m_nextUpCard->setStyleSheet(QStringLiteral(
+        "QFrame#StageNextUpCard {"
+        "  background-color: rgba(8, 12, 22, 236);"
+        "  border: 2px solid #38BDF8;"
+        "  border-radius: 16px;"
+        "}"));
+    auto *nuLay = new QVBoxLayout(m_nextUpCard);
+    nuLay->setContentsMargins(18, 14, 18, 14);
+    nuLay->setSpacing(8);
+
+    m_nextUpCountdownLabel = new QLabel(QStringLiteral("NEXT UP · STARTING IN 5s"), m_nextUpCard);
+    m_nextUpCountdownLabel->setStyleSheet(QStringLiteral(
+        "font-size: 13px; font-weight: 800; letter-spacing: 1px; color: #38BDF8; background: transparent;"));
+    m_nextUpTitleLabel = new QLabel(QStringLiteral("Next Episode"), m_nextUpCard);
+    m_nextUpTitleLabel->setWordWrap(true);
+    m_nextUpTitleLabel->setStyleSheet(QStringLiteral(
+        "font-size: 18px; font-weight: 800; color: #F8FAFC; background: transparent;"));
+
+    m_nextUpProgressBar = new QProgressBar(m_nextUpCard);
+    m_nextUpProgressBar->setRange(0, 100);
+    m_nextUpProgressBar->setValue(100);
+    m_nextUpProgressBar->setTextVisible(false);
+    m_nextUpProgressBar->setFixedHeight(6);
+    m_nextUpProgressBar->setStyleSheet(QStringLiteral(
+        "QProgressBar { background-color: rgba(255,255,255,34); border: none; border-radius: 3px; }"
+        "QProgressBar::chunk { background-color: #38BDF8; border-radius: 3px; }"));
+
+    auto *nuBtns = new QHBoxLayout();
+    nuBtns->setSpacing(10);
+    m_nextUpPlayNowBtn = new QPushButton(QStringLiteral(" Play Now"), m_nextUpCard);
+    m_nextUpPlayNowBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 16, QColor(240, 249, 255)));
+    m_nextUpPlayNowBtn->setIconSize(QSize(16, 16));
+    m_nextUpPlayNowBtn->setMinimumHeight(44);
+    m_nextUpPlayNowBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background-color: #0284C7; border: 1px solid #38BDF8; border-radius: 10px;"
+        "  color: #FFFFFF; font-size: 15px; font-weight: 800; padding: 6px 16px; }"
+        "QPushButton:hover { background-color: #0369A1; }"));
+    connect(m_nextUpPlayNowBtn, &QPushButton::clicked, this, &StageWindow::nextUpPlayNowRequested);
+
+    m_nextUpCancelBtn = new QPushButton(QStringLiteral("✕ Cancel"), m_nextUpCard);
+    m_nextUpCancelBtn->setMinimumHeight(44);
+    m_nextUpCancelBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background-color: #161C2A; border: 1px solid #334155; border-radius: 10px;"
+        "  color: #E2E8F0; font-size: 15px; font-weight: 700; padding: 6px 14px; }"
+        "QPushButton:hover { background-color: #232D42; }"));
+    connect(m_nextUpCancelBtn, &QPushButton::clicked, this, &StageWindow::nextUpCancelRequested);
+
+    nuBtns->addWidget(m_nextUpPlayNowBtn, 1);
+    nuBtns->addWidget(m_nextUpCancelBtn);
+    nuLay->addWidget(m_nextUpCountdownLabel);
+    nuLay->addWidget(m_nextUpTitleLabel);
+    nuLay->addWidget(m_nextUpProgressBar);
+    nuLay->addLayout(nuBtns);
+    m_nextUpCard->hide();
+
     // Page 3: Interactive Full-Deck Host while Bottom-Screen OSK is Open
     m_deckHostPage = new QWidget(this);
     m_deckHostPage->setObjectName(QStringLiteral("DeckRoot"));
@@ -453,7 +628,9 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
 
     auto *albumBtns = new QHBoxLayout();
     albumBtns->setSpacing(8);
-    m_musicPlayAllBtn = new QPushButton(QStringLiteral("▶ Play All"), leftColWrap);
+    m_musicPlayAllBtn = new QPushButton(QStringLiteral(" Play All"), leftColWrap);
+    m_musicPlayAllBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 16, QColor(224, 242, 254)));
+    m_musicPlayAllBtn->setIconSize(QSize(16, 16));
     m_musicPlayAllBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_musicPlayAllBtn->setMinimumHeight(40);
     connect(m_musicPlayAllBtn, &QPushButton::clicked, this, [this]() {
@@ -560,7 +737,9 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_musicPrevBtn->setMinimumHeight(40);
     connect(m_musicPrevBtn, &QPushButton::clicked, this, &StageWindow::musicPrevRequested);
 
-    m_musicPlayPauseBtn = new QPushButton(QStringLiteral("▶ Play"), musicBar);
+    m_musicPlayPauseBtn = new QPushButton(QStringLiteral(" Play"), musicBar);
+    m_musicPlayPauseBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 18, QColor(224, 242, 254)));
+    m_musicPlayPauseBtn->setIconSize(QSize(18, 18));
     m_musicPlayPauseBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_musicPlayPauseBtn->setMinimumSize(116, 40);
     connect(m_musicPlayPauseBtn, &QPushButton::clicked, this, &StageWindow::musicPlayPauseRequested);
@@ -569,7 +748,9 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_musicNextBtn->setMinimumHeight(40);
     connect(m_musicNextBtn, &QPushButton::clicked, this, &StageWindow::musicNextRequested);
 
-    m_musicStopBtn = new QPushButton(QStringLiteral("⏹ Stop"), musicBar);
+    m_musicStopBtn = new QPushButton(QStringLiteral(" Stop"), musicBar);
+    m_musicStopBtn->setIcon(duoshared::transportIcon(QStringLiteral("stop"), 15, QColor(220, 227, 238)));
+    m_musicStopBtn->setIconSize(QSize(15, 15));
     m_musicStopBtn->setMinimumHeight(40);
     connect(m_musicStopBtn, &QPushButton::clicked, this, &StageWindow::musicStopRequested);
 
@@ -968,7 +1149,10 @@ void StageWindow::updateMusicNowPlaying(const MediaItem &track, const QString &s
         sub.append(track.mediaSummary);
     m_musicNowSubLabel->setText(sub.join(QStringLiteral(" · ")));
     m_musicStatePill->setText(statusText.isEmpty() ? QStringLiteral("Playing") : statusText);
-    m_musicPlayPauseBtn->setText(statusText == QLatin1String("Paused") ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+    const bool isPaused = (statusText == QLatin1String("Paused"));
+    m_musicPlayPauseBtn->setText(isPaused ? QStringLiteral(" Play") : QStringLiteral(" Pause"));
+    m_musicPlayPauseBtn->setIcon(duoshared::transportIcon(isPaused ? QStringLiteral("play") : QStringLiteral("pause"),
+                                                          18, QColor(224, 242, 254)));
 }
 
 void StageWindow::updateMusicProgress(double posSec, double durSec) {
@@ -987,7 +1171,9 @@ void StageWindow::updateMusicProgress(double posSec, double durSec) {
 void StageWindow::updateMusicPaused(bool paused) {
     if (m_playingTrackId.isEmpty())
         return;
-    m_musicPlayPauseBtn->setText(paused ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+    m_musicPlayPauseBtn->setText(paused ? QStringLiteral(" Play") : QStringLiteral(" Pause"));
+    m_musicPlayPauseBtn->setIcon(duoshared::transportIcon(paused ? QStringLiteral("play") : QStringLiteral("pause"),
+                                                          18, QColor(224, 242, 254)));
     m_musicStatePill->setText(paused ? QStringLiteral("Paused") : QStringLiteral("Playing"));
 }
 
@@ -1005,7 +1191,8 @@ void StageWindow::setMusicStopped() {
     m_musicNowTitleLabel->setText(QStringLiteral("Not playing — tap a song above"));
     m_musicNowSubLabel->clear();
     m_musicStatePill->setText(QStringLiteral("Stopped"));
-    m_musicPlayPauseBtn->setText(QStringLiteral("▶ Play"));
+    m_musicPlayPauseBtn->setText(QStringLiteral(" Play"));
+    m_musicPlayPauseBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 18, QColor(224, 242, 254)));
     m_musicElapsedLabel->setText(QStringLiteral("00:00"));
     m_musicDurationLabel->setText(QStringLiteral("00:00"));
     m_musicSeekSlider->setRange(0, 0);
@@ -1019,6 +1206,9 @@ void StageWindow::startPlayback(const PlaybackSession &session,
                                 double subScale) {
     if (!session.item.id.isEmpty())
         m_currentItem = session.item;
+    hideScrubPreview();
+    setSkipSegment(QString());
+    hideNextUpCountdown();
     m_stack->setCurrentIndex(2);
     m_mpv->setHttpAuthHeader(session.isLocalTest ? QString() : session.authHeader);
     m_mpv->setAudioOnly(false);
@@ -1037,6 +1227,9 @@ void StageWindow::startPlayback(const PlaybackSession &session,
 }
 
 void StageWindow::stopPlayback() {
+    hideScrubPreview();
+    setSkipSegment(QString());
+    hideNextUpCountdown();
     m_mpv->stop();
     setScreenInhibited(false);
     if (m_stack && m_stack->currentIndex() == 2)
@@ -1045,6 +1238,82 @@ void StageWindow::stopPlayback() {
         showShowcaseItem(m_currentItem);
     else
         showWelcome(QStringLiteral("Playback stopped"));
+}
+
+void StageWindow::repositionVideoOverlays() {
+    const int w = std::max(1, width());
+    const int h = std::max(1, height());
+    if (m_scrubHud && m_scrubHud->isVisible()) {
+        const int x = std::max(16, (w - m_scrubHud->width()) / 2);
+        const int y = std::max(24, h - m_scrubHud->height() - 68);
+        m_scrubHud->move(x, y);
+        m_scrubHud->raise();
+    }
+    if (m_skipSegmentBtn && m_skipSegmentBtn->isVisible()) {
+        m_skipSegmentBtn->adjustSize();
+        const int bw = std::max(176, m_skipSegmentBtn->width());
+        const int bh = std::max(50, m_skipSegmentBtn->height());
+        m_skipSegmentBtn->resize(bw, bh);
+        m_skipSegmentBtn->move(std::max(16, w - bw - 34), std::max(24, h - bh - 34));
+        m_skipSegmentBtn->raise();
+    }
+    if (m_nextUpCard && m_nextUpCard->isVisible()) {
+        m_nextUpCard->adjustSize();
+        const int cw = m_nextUpCard->width();
+        const int ch = m_nextUpCard->height();
+        m_nextUpCard->move(std::max(16, w - cw - 34), std::max(24, h - ch - 34));
+        m_nextUpCard->raise();
+    }
+}
+
+void StageWindow::showScrubPreview(double targetSec, double curSec, double durSec) {
+    auto *hud = static_cast<ScrubPreviewOverlay *>(m_scrubHud);
+    if (!hud || !m_stack || m_stack->currentIndex() != 2)
+        return;
+    hud->setPreview(targetSec, curSec, durSec);
+    hud->show();
+    repositionVideoOverlays();
+}
+
+void StageWindow::hideScrubPreview() {
+    if (m_scrubHud)
+        m_scrubHud->hide();
+}
+
+void StageWindow::setSkipSegment(const QString &label) {
+    if (!m_skipSegmentBtn)
+        return;
+    if (label.isEmpty() || !m_stack || m_stack->currentIndex() != 2) {
+        m_skipSegmentBtn->hide();
+        return;
+    }
+    m_skipSegmentBtn->setText(label);
+    m_skipSegmentBtn->show();
+    repositionVideoOverlays();
+}
+
+void StageWindow::showNextUpCountdown(const QString &title, int secondsRemaining, int totalSeconds) {
+    if (!m_nextUpCard || !m_stack || m_stack->currentIndex() != 2)
+        return;
+    if (m_skipSegmentBtn)
+        m_skipSegmentBtn->hide();
+    const int rem = std::max(0, secondsRemaining);
+    const int tot = std::max(1, totalSeconds);
+    if (m_nextUpCountdownLabel)
+        m_nextUpCountdownLabel->setText(QStringLiteral("NEXT UP  ·  STARTING IN %1s").arg(rem));
+    if (m_nextUpTitleLabel)
+        m_nextUpTitleLabel->setText(title.isEmpty() ? QStringLiteral("Next Episode") : title);
+    if (m_nextUpProgressBar) {
+        m_nextUpProgressBar->setRange(0, tot * 10);
+        m_nextUpProgressBar->setValue(std::clamp(rem * 10, 0, tot * 10));
+    }
+    m_nextUpCard->show();
+    repositionVideoOverlays();
+}
+
+void StageWindow::hideNextUpCountdown() {
+    if (m_nextUpCard)
+        m_nextUpCard->hide();
 }
 
 void StageWindow::onImageReady(const QString &cacheKey, const QPixmap &pixmap) {
@@ -1288,6 +1557,11 @@ bool StageWindow::eventFilter(QObject *watched, QEvent *event) {
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void StageWindow::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    repositionVideoOverlays();
 }
 
 void StageWindow::closeEvent(QCloseEvent *event) {

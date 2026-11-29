@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QIcon>
 #include <QSlider>
 #include <QString>
 #include <QWidget>
@@ -8,11 +9,13 @@
 class QAbstractItemView;
 class QComboBox;
 class QLabel;
+class QListWidget;
 class QMouseEvent;
 class QKeyEvent;
 class QEvent;
 class QPaintEvent;
 class QProgressBar;
+class QPropertyAnimation;
 class QScrollArea;
 class QShowEvent;
 class QHideEvent;
@@ -130,6 +133,33 @@ private:
     int m_savedBottomBacklight = -1;
 };
 
+class DuoAlphabetOverlay : public QWidget {
+    Q_OBJECT
+    Q_PROPERTY(qreal overlayOpacity READ overlayOpacity WRITE setOverlayOpacity)
+public:
+    explicit DuoAlphabetOverlay(QWidget *parent = nullptr, const QColor &accentColor = QColor(56, 189, 248));
+    void setAccentColor(const QColor &accentColor);
+    void showLetter(const QString &letter, const QString &posText, double scrollRatio, bool hapticOnChange = true);
+    void hideImmediate();
+    qreal overlayOpacity() const { return m_opacity; }
+    void setOverlayOpacity(qreal opacity);
+    QString currentLetter() const { return m_letter; }
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QColor m_accent;
+    QString m_letter;
+    QString m_posText;
+    qreal m_opacity = 0.0;
+    QTimer *m_hideTimer = nullptr;
+    QPropertyAnimation *m_fadeAnim = nullptr;
+};
+
+QIcon transportIcon(const QString &kind, int sizePx = 20, const QColor &color = QColor(241, 245, 249));
+QString sortLetterForTitle(const QString &title);
+DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list, const QColor &accentColor = QColor(56, 189, 248), int minItems = 8);
 QString formatDuration(double seconds);
 void enableTouchScroll(QAbstractItemView *view);
 void enableTouchScroll(QScrollArea *area);

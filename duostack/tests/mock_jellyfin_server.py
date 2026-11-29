@@ -141,6 +141,9 @@ class ServerState:
             "sessions_start": [],
             "sessions_progress": [],
             "sessions_stopped": [],
+            "media_segments_fetched": 0,
+            "last_sort_by": "",
+            "last_filters": "",
             "init_no_content_type_or_empty_ok": True,
             "auth_failures": 0,
         }
@@ -522,6 +525,13 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             search = (query.get("SearchTerm") or [""])[0]
             inc_types_raw = (query.get("IncludeItemTypes") or [""])[0]
             inc_types = {t.strip() for t in inc_types_raw.split(",") if t.strip()}
+            sort_by = (query.get("SortBy") or [""])[0]
+            filters = (query.get("Filters") or [""])[0]
+            with st.lock:
+                if sort_by:
+                    st.audit["last_sort_by"] = sort_by
+                if filters:
+                    st.audit["last_filters"] = filters
             if search:
                 with st.lock:
                     st.audit["search_terms"].append(search)
@@ -538,8 +548,20 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
                 it for it in st.items.values()
                 if (not parent_id or it.get("ParentId") == parent_id)
                 and (not inc_types or it.get("Type") in inc_types)
+                and ("IsUnplayed" not in filters or not it.get("UserData", {}).get("Played", False))
             ]
             self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched})
+            return
+
+        if path.startswith("/MediaSegments/"):
+            with st.lock:
+                st.audit["media_segments_fetched"] += 1
+            self._send_json(200, {
+                "Items": [
+                    {"Type": "Intro", "StartTicks": 1 * TICKS_PER_SEC, "EndTicks": 6 * TICKS_PER_SEC},
+                    {"Type": "Outro", "StartTicks": 13 * TICKS_PER_SEC, "EndTicks": 17 * TICKS_PER_SEC},
+                ]
+            })
             return
 
         if path.startswith("/Users/u-1/Items/"):
@@ -664,8 +686,12 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/Sessions/Playing/Stopped":
             payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            item_id = payload.get("ItemId")
+            pos_ticks = int(payload.get("PositionTicks", 0) or 0)
             with st.lock:
                 st.audit["sessions_stopped"].append(payload)
+                if item_id in st.items:
+                    st.items[item_id].setdefault("UserData", {})["PlaybackPositionTicks"] = pos_ticks
             self.send_response(204)
             self.end_headers()
             return

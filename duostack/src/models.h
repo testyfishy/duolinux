@@ -25,6 +25,8 @@ struct AppConfig {
     QString secondaryAudioLang = QStringLiteral("jpn");    // Fallback audio when primary unavailable
     QString preferredSubtitleLang = QStringLiteral("eng"); // Preferred subtitle language ("eng", "jpn", ...)
     QString subtitleMode = QStringLiteral("smart");        // smart | always | off | default
+    bool hapticsEnabled = true;                            // EV_FF LRA detent ticks on fast-scroll & 2s unlock
+    QString autoPlayNextMode = QStringLiteral("countdown"); // countdown | immediate | off
     int maxBitrateMbps = 10; // 10 = 1080p Full HD cap (0 = Direct Play Original)
     double subtitleScale = 1.0;
     int defaultVolume = 100;
@@ -70,6 +72,12 @@ struct StreamTrack {
 struct ChapterInfo {
     QString name;
     double startSeconds = 0.0;
+};
+
+struct MediaSegment {
+    QString type; // Intro | Outro | Recap | Commercial
+    double startSeconds = 0.0;
+    double endSeconds = 0.0;
 };
 
 struct MediaItem {

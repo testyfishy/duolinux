@@ -68,6 +68,12 @@ AppConfig ConfigStore::load() {
                 sm == QLatin1String("off") || sm == QLatin1String("default")) {
                 cfg.subtitleMode = sm;
             }
+            cfg.hapticsEnabled = obj.value(QStringLiteral("hapticsEnabled")).toBool(true);
+            const QString apn = obj.value(QStringLiteral("autoPlayNextMode")).toString().trimmed().toLower();
+            if (apn == QLatin1String("countdown") || apn == QLatin1String("immediate") ||
+                apn == QLatin1String("off")) {
+                cfg.autoPlayNextMode = apn;
+            }
             cfg.maxBitrateMbps = std::clamp(obj.value(QStringLiteral("maxBitrateMbps")).toInt(10), 0, 200);
             cfg.subtitleScale = std::clamp(obj.value(QStringLiteral("subtitleScale")).toDouble(1.0), 0.4, 3.0);
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
@@ -104,6 +110,8 @@ bool ConfigStore::save(const AppConfig &cfg) {
     obj.insert(QStringLiteral("secondaryAudioLang"), cfg.secondaryAudioLang);
     obj.insert(QStringLiteral("preferredSubtitleLang"), cfg.preferredSubtitleLang);
     obj.insert(QStringLiteral("subtitleMode"), cfg.subtitleMode);
+    obj.insert(QStringLiteral("hapticsEnabled"), cfg.hapticsEnabled);
+    obj.insert(QStringLiteral("autoPlayNextMode"), cfg.autoPlayNextMode);
     obj.insert(QStringLiteral("maxBitrateMbps"), cfg.maxBitrateMbps);
     obj.insert(QStringLiteral("subtitleScale"), cfg.subtitleScale);
     obj.insert(QStringLiteral("defaultVolume"), cfg.defaultVolume);

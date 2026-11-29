@@ -70,9 +70,17 @@ public:
                        int volume,
                        double subScale);
     void stopPlayback();
+    void showScrubPreview(double targetSec, double curSec, double durSec);
+    void hideScrubPreview();
+    void setSkipSegment(const QString &label);
+    void showNextUpCountdown(const QString &title, int secondsRemaining, int totalSeconds = 5);
+    void hideNextUpCountdown();
 
 Q_SIGNALS:
     void windowClosing();
+    void skipSegmentRequested();
+    void nextUpPlayNowRequested();
+    void nextUpCancelRequested();
     void musicTrackSelected(int trackIndex);
     void musicPlayAllRequested(bool shuffle);
     void musicPrevRequested();
@@ -87,6 +95,7 @@ Q_SIGNALS:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
 private Q_SLOTS:
@@ -168,6 +177,17 @@ private:
     int readTopScreenBrightnessPct();
     void setTopScreenBrightnessPct(int pct);
     void showGestureHud(const QString &iconText, const QString &labelText, int pct, bool leftSide, bool muted = false);
+    void repositionVideoOverlays();
+
+    // Top-screen video playback HUD overlays (Scrub preview, Skip Intro/Credits, Next Up countdown)
+    QWidget *m_scrubHud = nullptr;
+    QPushButton *m_skipSegmentBtn = nullptr;
+    QWidget *m_nextUpCard = nullptr;
+    QLabel *m_nextUpCountdownLabel = nullptr;
+    QLabel *m_nextUpTitleLabel = nullptr;
+    QProgressBar *m_nextUpProgressBar = nullptr;
+    QPushButton *m_nextUpPlayNowBtn = nullptr;
+    QPushButton *m_nextUpCancelBtn = nullptr;
 
     MediaItem m_currentItem;
     QString m_expectedPosterKey;

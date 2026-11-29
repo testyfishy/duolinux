@@ -36,8 +36,12 @@ public:
                     const QString &includeItemTypes = {},
                     const QString &searchTerm = {},
                     int startIndex = 0,
-                    int limit = 100);
+                    int limit = 250,
+                    const QString &sortBy = {},
+                    const QString &sortOrder = {},
+                    const QString &filters = {});
     void fetchItemDetails(const QString &contextKey, const QString &itemId);
+    void fetchMediaSegments(const QString &itemId);
     void requestPlayback(const MediaItem &item,
                          int maxBitrateMbps,
                          double overrideStartSec = -1.0,
@@ -74,6 +78,8 @@ Q_SIGNALS:
                            const duofin::MediaItem &item,
                            const QString &error);
     void playbackReady(bool ok, const duofin::PlaybackSession &session, const QString &error);
+    void playbackStoppedReported(const QString &itemId);
+    void mediaSegmentsLoaded(const QString &itemId, const QVector<duofin::MediaSegment> &segments);
     void imageReady(const QString &cacheKey, const QPixmap &pixmap);
 
 private:
