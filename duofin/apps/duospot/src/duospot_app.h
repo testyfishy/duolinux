@@ -4,16 +4,21 @@
 #include "duo_theme.h"
 #include "spot_models.h"
 
+#include <QElapsedTimer>
 #include <QVector>
 #include <QWidget>
 
 class QCheckBox;
+class QCloseEvent;
 class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
+class QResizeEvent;
 class QStackedWidget;
+class QTimer;
 
 namespace duoshared {
 class DuoGamepad;
@@ -44,6 +49,7 @@ public:
     void switchTab(int tabIdx);
     void setHeaderUserText(const QString &text);
     void moveCursor(int delta);
+    void toggleSplitPaneFocus();
     void activateCursor();
 
     void setPlaylists(const QVector<SpotPlaylist> &playlists);
@@ -69,6 +75,10 @@ Q_SIGNALS:
     void queueIndexRequested(int index);
     void themeToggleRequested();
     void quitRequested();
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     SpotClient *m_client = nullptr;
@@ -91,9 +101,13 @@ private:
     QVector<SpotTrack> m_searchTracks;
     QVector<SpotTrack> m_queue;
     int m_currentQueueIdx = -1;
+    bool m_focusLeftSplitPane = false;
+    QListWidgetItem *m_lastClickedItem = nullptr;
+    QElapsedTimer m_lastClickClock;
 
     void buildUi();
     void populateTrackList(QListWidget *lw, const QVector<SpotTrack> &tracks);
+    bool shouldDedupActivation(QListWidgetItem *item, bool fromClick);
 };
 
 class SpotDeckWindow : public QWidget {
@@ -111,15 +125,22 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void quitRequested();
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private Q_SLOTS:
     void onProbeClicked();
     void onEndpointProbed(bool ok, const QString &resolvedUrl, const QString &message);
+    void onStartOAuthPkceClicked();
     void onVerifyTokenClicked();
     void onAuthenticated(bool ok, const QString &displayName, const QString &error);
     void onPlaylistsLoaded(bool ok, const QVector<duospot::SpotPlaylist> &playlists, const QString &error);
     void onTracksLoaded(const QString &sourceTag, bool ok, const QVector<duospot::SpotTrack> &tracks, const QString &error);
     void onDevicesLoaded(bool ok, const QVector<duospot::SpotDevice> &devices, const QString &error);
+    void onPlayerStateLoaded(bool ok, const duospot::SpotPlayerState &state, const QString &error);
     void onConnectResult(const QString &action, bool ok, const QString &error);
     void onArtworkReady(const QString &cacheKey, const QPixmap &pixmap);
 
@@ -136,16 +157,21 @@ private:
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     QLineEdit *m_activeInput = nullptr;
 
-    // Login Step 0 (API Endpoint) & Step 1 (Bearer Token)
+    // Login Step 0 (API Endpoint) & Step 1 (OAuth2 PKCE / Bearer Token)
     QLineEdit *m_apiEdit = nullptr;
     QPushButton *m_probeBtn = nullptr;
     QPushButton *m_step0OskBtn = nullptr;
     QLabel *m_probeStatusLabel = nullptr;
 
     QLabel *m_step1ApiLabel = nullptr;
+    QLineEdit *m_clientIdEdit = nullptr;
+    QPushButton *m_oauthBtn = nullptr;
+    QPushButton *m_cancelOAuthBtn = nullptr;
     QLineEdit *m_tokenEdit = nullptr;
+    QPushButton *m_showTokenBtn = nullptr;
     QCheckBox *m_mirrorOskCheck = nullptr;
     QPushButton *m_signInBtn = nullptr;
+    QPushButton *m_signOutBtn = nullptr;
     QPushButton *m_step1OskBtn = nullptr;
     QLabel *m_loginErrorLabel = nullptr;
 
@@ -162,6 +188,7 @@ private:
     QLabel *m_statusLabel = nullptr;
 
     QComboBox *m_deviceCombo = nullptr;
+    QPushButton *m_refreshDevicesBtn = nullptr;
     duoshared::TouchSlider *m_seekSlider = nullptr;
     QLabel *m_posLabel = nullptr;
     QLabel *m_durLabel = nullptr;
@@ -181,7 +208,17 @@ private:
     QVector<SpotTrack> m_queue;
     int m_queueIdx = -1;
     QString m_expectedArtKey;
+    QString m_connectTrackId;
     bool m_playing = false;
+    bool m_mediaLoaded = false;
+    bool m_usingConnectPlayback = false;
+    double m_connectPositionSec = 0.0;
+    double m_connectDurationSec = 0.0;
+
+    QTimer *m_volDebounceTimer = nullptr;
+    QTimer *m_connectPollTimer = nullptr;
+    QTimer *m_connectTickTimer = nullptr;
+    QTimer *m_dimClockTimer = nullptr;
 
     void buildUi();
     QWidget *createLoginPage();
@@ -190,8 +227,11 @@ private:
     void loadLibraryData();
     void updateNowPlayingCard();
     void stepQueue(int delta);
+    void seekActive(double seconds);
     void syncOskUiState();
     void onGamepadButton(int button);
+    void resetSecretVisibility();
+    void updateAuthButtonsUi();
 };
 
 } // namespace duospot

@@ -4,6 +4,7 @@
 #include "duo_theme.h"
 #include "tube_models.h"
 
+#include <QElapsedTimer>
 #include <QSet>
 #include <QVector>
 #include <QWidget>
@@ -13,6 +14,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 class QStackedWidget;
 
@@ -52,6 +54,7 @@ public:
     bool isShowingVideo() const;
 
     void moveCursor(int delta);
+    void toggleSplitPaneFocus();
     void activateCursor();
 
     void setTracksForSource(const QString &sourceTag, const QVector<TubeTrack> &tracks);
@@ -76,11 +79,20 @@ public Q_SLOTS:
 Q_SIGNALS:
     void trackPlayRequested(const duotube::TubeTrack &track, const QVector<duotube::TubeTrack> &contextList, int index);
     void queueIndexRequested(int index);
+    void queueRemoveRequested(int index);
+    void queueClearRequested();
+    void saveQueueAsPlaylistRequested(const QString &name);
+    void importPlaylistRequested(const QString &playlistIdOrUrl);
+    void deletePlaylistRequested(const QString &playlistId);
     void playlistRequested(const QString &playlistId);
     void channelVideosRequested(const QString &channelId);
     void unsubscribeRequested(const QString &channelId);
     void themeToggleRequested();
     void quitRequested();
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     TubeClient *m_client = nullptr;
@@ -94,8 +106,10 @@ private:
     // Lists
     QListWidget *m_homeList = nullptr;
     QListWidget *m_subsList = nullptr;
+    QPushButton *m_unsubTabBtn = nullptr;
     QListWidget *m_subVideosList = nullptr;
     QListWidget *m_playlistsList = nullptr;
+    QLineEdit *m_playlistInput = nullptr;
     QListWidget *m_playlistTracksList = nullptr;
     QListWidget *m_searchList = nullptr;
     QListWidget *m_queueList = nullptr;
@@ -109,9 +123,13 @@ private:
     QVector<TubeTrack> m_searchTracks;
     QVector<TubeTrack> m_queue;
     int m_currentQueueIdx = -1;
+    bool m_focusLeftSplitPane = false;
+    QListWidgetItem *m_lastClickedItem = nullptr;
+    QElapsedTimer m_lastClickClock;
 
     void buildUi();
     void populateTrackList(QListWidget *lw, const QVector<TubeTrack> &tracks);
+    bool shouldDedupActivation(QListWidgetItem *item, bool fromClick);
 };
 
 class TubeDeckWindow : public QWidget {
@@ -121,7 +139,7 @@ public:
     explicit TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidget *parent = nullptr);
 
     void playQueue(const QVector<TubeTrack> &queue, int startIndex);
-    void playTrack(const TubeTrack &track);
+    void playTrack(const TubeTrack &track, double startSeconds = 0.0, bool startPaused = false);
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -129,6 +147,11 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void quitRequested();
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private Q_SLOTS:
     void onProbeClicked();
@@ -156,6 +179,9 @@ private:
     QLineEdit *m_activeInput = nullptr;
 
     bool m_playingVideo = false;
+    bool m_mediaLoaded = false;
+    bool m_pendingStartPaused = false;
+    double m_pendingStartSeconds = 0.0;
     double m_playbackSpeed = 1.0;
 
     // Setup step 0 & step 1
@@ -168,6 +194,7 @@ private:
     QLabel *m_step1BackendLabel = nullptr;
     QLineEdit *m_profileEdit = nullptr;
     QLineEdit *m_regionEdit = nullptr;
+    QPushButton *m_step1OskBtn = nullptr;
     QCheckBox *m_setupMusicOnlyCheck = nullptr;
     QCheckBox *m_setupSponsorBlockCheck = nullptr;
     QCheckBox *m_mirrorOskCheck = nullptr;
@@ -213,9 +240,11 @@ private:
     int m_queueIdx = -1;
     QString m_expectedArtKey;
     QVector<TubeChannel> m_subs;
+    QVector<TubePlaylist> m_playlists;
     QVector<TubeChapter> m_chapters;
     QVector<TubeSponsorSegment> m_sponsorSegs;
     QSet<int> m_skippedSegs;
+    QTimer *m_dimClockTimer = nullptr;
 
     void buildUi();
     QWidget *createSetupPage();

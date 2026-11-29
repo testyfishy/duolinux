@@ -2,12 +2,14 @@
 
 #include <QFile>
 #include <fcntl.h>
+#include <linux/input.h>
 #include <linux/joystick.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <sys/ioctl.h>
 
 namespace duoshared {
@@ -52,11 +54,32 @@ void DuoGamepad::closeDevice() {
         ::close(m_fd);
         m_fd = -1;
         m_devicePath.clear();
+        m_hasAxisMap = false;
+        m_hasBtnMap = false;
+        m_receivedNonInitEvent = false;
+        m_lx = m_ly = m_rx = m_ry = m_l2 = m_r2 = 0.0f;
+        m_l2Active = m_r2Active = false;
+        m_dpadX = m_dpadY = 0;
+        Q_EMIT axesUpdated(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         Q_EMIT connectionChanged(false);
     }
 }
 
 void DuoGamepad::scanDevice() {
+    // If we attached early to js0 before InputPlumber finished creating virtual js1
+    // and js0 has produced zero events, upgrade seamlessly to js1 once it appears.
+    if (m_fd >= 0 && m_devicePath == QLatin1String("/dev/input/js0") && !m_receivedNonInitEvent) {
+        const int probeFd = ::open("/dev/input/js1", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (probeFd >= 0) {
+            char nameBuf[128] = {};
+            const bool isAccel = (::ioctl(probeFd, JSIOCGNAME(sizeof(nameBuf)), nameBuf) >= 0 &&
+                                  QString::fromUtf8(nameBuf).contains(QLatin1String("Accelerometer"), Qt::CaseInsensitive));
+            ::close(probeFd);
+            if (!isAccel)
+                closeDevice();
+        }
+    }
+
     if (m_fd >= 0)
         return;
 
@@ -76,6 +99,12 @@ void DuoGamepad::scanDevice() {
         }
         m_fd = fd;
         m_devicePath = QString::fromLatin1(cand);
+        m_receivedNonInitEvent = false;
+        m_axisMap.fill(0, ABS_CNT);
+        m_btnMap.fill(0, KEY_MAX - BTN_MISC + 1);
+        m_hasAxisMap = (::ioctl(m_fd, JSIOCGAXMAP, m_axisMap.data()) >= 0);
+        m_hasBtnMap = (::ioctl(m_fd, JSIOCGBTNMAP, m_btnMap.data()) >= 0);
+
         m_notifier = new QSocketNotifier(m_fd, QSocketNotifier::Read, this);
         connect(m_notifier, &QSocketNotifier::activated, this, &DuoGamepad::onReadyRead);
         Q_EMIT connectionChanged(true);
@@ -101,19 +130,33 @@ void DuoGamepad::onReadyRead() {
             break;
 
         const bool isInit = (ev.type & JS_EVENT_INIT) != 0;
+        if (!isInit)
+            m_receivedNonInitEvent = true;
         const __u8 type = static_cast<__u8>(ev.type & ~JS_EVENT_INIT);
 
         if (type == JS_EVENT_AXIS) {
-            switch (ev.number) {
-            case 0:
+            int code = -1;
+            if (m_hasAxisMap && ev.number < m_axisMap.size()) {
+                code = m_axisMap[ev.number];
+            } else {
+                static constexpr int kFallbackAxes[] = {
+                    ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y
+                };
+                if (ev.number < 8)
+                    code = kFallbackAxes[ev.number];
+            }
+
+            switch (code) {
+            case ABS_X:
                 m_lx = normalizeStick(ev.value);
                 axesDirty = true;
                 break;
-            case 1:
+            case ABS_Y:
                 m_ly = normalizeStick(ev.value);
                 axesDirty = true;
                 break;
-            case 2:
+            case ABS_Z:
+            case ABS_BRAKE:
                 m_l2 = normalizeTrigger(ev.value);
                 axesDirty = true;
                 if (!isInit) {
@@ -123,15 +166,16 @@ void DuoGamepad::onReadyRead() {
                     m_l2Active = pressed;
                 }
                 break;
-            case 3:
+            case ABS_RX:
                 m_rx = normalizeStick(ev.value);
                 axesDirty = true;
                 break;
-            case 4:
+            case ABS_RY:
                 m_ry = normalizeStick(ev.value);
                 axesDirty = true;
                 break;
-            case 5:
+            case ABS_RZ:
+            case ABS_GAS:
                 m_r2 = normalizeTrigger(ev.value);
                 axesDirty = true;
                 if (!isInit) {
@@ -141,7 +185,7 @@ void DuoGamepad::onReadyRead() {
                     m_r2Active = pressed;
                 }
                 break;
-            case 6: {
+            case ABS_HAT0X: {
                 const int dir = (ev.value < -16000) ? -1 : (ev.value > 16000 ? 1 : 0);
                 if (!isInit && dir != m_dpadX) {
                     if (dir < 0) Q_EMIT buttonPressed(Button::DpadLeft);
@@ -150,7 +194,7 @@ void DuoGamepad::onReadyRead() {
                 m_dpadX = dir;
                 break;
             }
-            case 7: {
+            case ABS_HAT0Y: {
                 const int dir = (ev.value < -16000) ? -1 : (ev.value > 16000 ? 1 : 0);
                 if (!isInit && dir != m_dpadY) {
                     if (dir < 0) Q_EMIT buttonPressed(Button::DpadUp);
@@ -163,15 +207,33 @@ void DuoGamepad::onReadyRead() {
                 break;
             }
         } else if (type == JS_EVENT_BUTTON && !isInit && ev.value == 1) {
-            switch (ev.number) {
-            case 0: Q_EMIT buttonPressed(Button::South); break;
-            case 1: Q_EMIT buttonPressed(Button::East); break;
-            case 2: Q_EMIT buttonPressed(Button::West); break;
-            case 3: Q_EMIT buttonPressed(Button::North); break;
-            case 4: Q_EMIT buttonPressed(Button::L1); break;
-            case 5: Q_EMIT buttonPressed(Button::R1); break;
-            case 6: Q_EMIT buttonPressed(Button::Select); break;
-            case 7: Q_EMIT buttonPressed(Button::Start); break;
+            int code = -1;
+            if (m_hasBtnMap && ev.number < m_btnMap.size()) {
+                code = m_btnMap[ev.number];
+            } else {
+                static constexpr int kFallbackBtns[] = {
+                    BTN_SOUTH, BTN_EAST, BTN_WEST, BTN_NORTH,
+                    BTN_TL, BTN_TR, BTN_SELECT, BTN_START
+                };
+                if (ev.number < 8)
+                    code = kFallbackBtns[ev.number];
+            }
+
+            switch (code) {
+            case BTN_SOUTH: Q_EMIT buttonPressed(Button::South); break;
+            case BTN_EAST: Q_EMIT buttonPressed(Button::East); break;
+            case BTN_WEST: Q_EMIT buttonPressed(Button::West); break;
+            case BTN_NORTH: Q_EMIT buttonPressed(Button::North); break;
+            case BTN_TL: Q_EMIT buttonPressed(Button::L1); break;
+            case BTN_TR: Q_EMIT buttonPressed(Button::R1); break;
+            case BTN_TL2: Q_EMIT buttonPressed(Button::L2); break;
+            case BTN_TR2: Q_EMIT buttonPressed(Button::R2); break;
+            case BTN_SELECT: Q_EMIT buttonPressed(Button::Select); break;
+            case BTN_START: Q_EMIT buttonPressed(Button::Start); break;
+            case BTN_DPAD_UP: Q_EMIT buttonPressed(Button::DpadUp); break;
+            case BTN_DPAD_DOWN: Q_EMIT buttonPressed(Button::DpadDown); break;
+            case BTN_DPAD_LEFT: Q_EMIT buttonPressed(Button::DpadLeft); break;
+            case BTN_DPAD_RIGHT: Q_EMIT buttonPressed(Button::DpadRight); break;
             default: break;
             }
         }

@@ -10,12 +10,12 @@ All seven applications share the common [`duo_shared`](shared/) UI core, standar
 
 | App | Binary (`/usr/local/bin/`) | Stripped Size | Backend / Purpose | Top (`DSI-1`) & Bottom (`DP-1`) Split |
 |---|---|---|---|---|
-| **DuoFin** | `duofin` | `586K` | Jellyfin video & TV streaming | Stage: artwork showcase & edge-to-edge `libmpv2` OpenGL video; Deck: Quick Connect / auth, browse, transport, audio/sub tracks & delay, quality switch, chapters, Cinema Dim |
-| **DuoBooks** | `duobooks` | `521K` | Audiobookshelf client | Stage: library & chapters browser + cover view; Deck: multi-track `DuoMpvAudio` player, seek/chapter jumps, bookmarks, offline downloads, sleep timer |
-| **DuoManga** | `duomanga` | `457K` | Kavita OPDS & REST manga/comic reader | Stage: fullscreen reader (continuous scroll, Fit Width/Height, LTR/RTL, zoom, analog scroll); Deck: library search, page slider, offline cache, settings |
-| **DuoRead** | `duoread` | `457K` | Calibre-Web OPDS & EPUB ebook reader | Stage: paginated/scrollable EPUB text view with single-stick scroll isolation & bookmark view; Deck: OPDS catalog, extra-large Prev/Next chapter buttons (`L1`/`R1` + touch), stick selector (`Left` / `Right`), bookmarks, offline EPUB sync |
-| **DuoTube** | `duotube` | `457K` | YouTube Video & YouTube Music client (`Piped` / `Invidious` + local `yt-dlp`, SponsorBlock, local subscriptions) | Stage: `TubeVideoWidget` (`libmpv2` OpenGL), `Home`/`Subscriptions`/`Playlists`/`Search`/`Queue`, OSK mirror; Deck: toggleable `Music Only` switch, Video/Library switcher, quality cap (`360p`–`1080p`), SponsorBlock auto-skip, chapters, `TouchSlider`, `Cinema Dim` |
-| **DuoSpot** | `duospot` | `328K` | Spotify client (`Spotify Connect` + `libmpv2` preview) | Stage: playlists, albums, search results & queue; Deck: Spotify Connect device picker & `/me/player/*` controls + preview audio playback |
+| **DuoFin** | `duofin` | `650K` | Jellyfin video & TV streaming | Stage: artwork showcase & edge-to-edge `libmpv2` OpenGL video; Deck: Quick Connect / auth, browse, transport, audio/sub tracks & delay, quality switch, chapters, Cinema Dim |
+| **DuoBooks** | `duobooks` | `585K` | Audiobookshelf client | Stage: library & chapters browser + cover view; Deck: multi-track `DuoMpvAudio` player, seek/chapter jumps, bookmarks, offline downloads, sleep timer |
+| **DuoManga** | `duomanga` | `521K` | Kavita OPDS & REST manga/comic reader | Stage: fullscreen reader (continuous scroll, Fit Width/Height, LTR/RTL, zoom, analog scroll); Deck: library search, page slider, offline cache, settings |
+| **DuoRead** | `duoread` | `521K` | Calibre-Web OPDS & EPUB ebook reader | Stage: paginated/scrollable EPUB text view with single-stick scroll isolation & bookmark view; Deck: OPDS catalog, extra-large Prev/Next chapter buttons (`L1`/`R1` + touch), stick selector (`Left` / `Right`), bookmarks, offline EPUB sync |
+| **DuoTube** | `duotube` | `521K` | YouTube Video & YouTube Music client (`Piped` / `Invidious` + local `yt-dlp`, SponsorBlock, local subscriptions) | Stage: `TubeVideoWidget` (`libmpv2` OpenGL), `Home`/`Subscriptions`/`Playlists`/`Search`/`Queue`, OSK mirror; Deck: toggleable `Music Only` switch, Video/Library switcher, quality cap (`360p`–`1080p`), SponsorBlock auto-skip, chapters, `TouchSlider`, `Cinema Dim` |
+| **DuoSpot** | `duospot` | `457K` | Spotify client (`Spotify Connect` + OAuth2 PKCE + `libmpv2` preview) | Stage: playlists, Liked Songs, albums, search results & queue; Deck: Spotify Connect playback/device transfer & `/me/player/*` controls + preview audio playback |
 | **DuoSetup** | `duosetup` | `456K` | Unified 7-app setup, launcher & credentials (`DuoFin`..`DuoGuac`) | Stage: 7-app live status dashboard & OSK mirror; Deck: launcher visibility toggle (`enabled.json`/`.desktop`), live HTTP/HTTPS probe & auth (`0600` native configs across all 7 apps including [`OpenMobileGuac`](https://github.com/testyfishy/OpenMobileGuac) `DuoGuac`), and Jellyfin Quick Connect |
 
 ---
@@ -76,9 +76,12 @@ cmake --build build -j"$(nproc)"
 
 ## Live End-to-End Hardware Verification
 
-All 7 applications ship standalone Wayland self-test executables (`*-selftest` + local Python mock servers) that exercise dual-screen KWin placement, auto HTTP/HTTPS probing, OSK mirroring, touch controls, gamepad stick/shoulder inputs, offline caching, `libmpv2` A/V playback, and XDG launcher config persistence directly on the Duo Lite:
+All 7 applications ship standalone Wayland self-test executables (`*-selftest` + local Python mock servers) that exercise dual-screen KWin `rule=3` placement, auto HTTP/HTTPS probing, OSK mirroring, touch controls, gamepad stick/shoulder inputs, offline caching, `libmpv2` A/V playback, OAuth2 PKCE + token refresh, Calibre-Web CSRF `/login` + read-state toggle, and `0600` XDG launcher config persistence directly on the Duo Lite (`DSI-1` `1200×675` + `DP-1` `800×600`):
 
-- `duofin-selftest`: **53/53** checks passed
-- `duobooks-selftest`: **29/29** checks passed
-- `duomanga-selftest`: **28/28** checks passed
-- `duoread-selftest`, `duotube-selftest`, `duospot-selftest`, `duosetup-selftest`: all passed cleanly on live Wayland (`DSI-1` + `DP-1`).
+- `duofin-selftest`: **56/56** checks passed (`0` failed)
+- `duobooks-selftest`: **31/31** checks passed (`0` failed)
+- `duomanga-selftest`: **31/31** checks passed (`0` failed)
+- `duoread-selftest`: **passed** (`opds_hits=6`, `downloads=1`, `web_logins=1`, `toggleread=1`)
+- `duotube-selftest`: **passed** (`video=3`, `audio=7`, `sb=5`, `invidious=3`, `av01=0`, `dubbed=0`, `yt-dlp=yes`)
+- `duospot-selftest`: **passed** (`refresh=2`, `items=1`, `liked=2`, `polls=4`, `vol_puts=1`)
+- `duosetup-selftest`: **passed** (7-app default-all-ON `.desktop` toggle, OSK mirror, and live test/save across `DuoFin`..`DuoGuac`)

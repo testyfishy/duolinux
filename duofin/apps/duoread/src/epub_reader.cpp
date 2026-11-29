@@ -77,18 +77,22 @@ public:
                 if (errorOut) *errorOut = QStringLiteral("Corrupt ZIP central directory header");
                 return false;
             }
-            const quint16 method = readU16(raw + pos + 10);
-            const quint32 compSize = readU32(raw + pos + 20);
-            const quint32 uncompSize = readU32(raw + pos + 24);
-            const quint16 nameLen = readU16(raw + pos + 28);
-            const quint16 extraLen = readU16(raw + pos + 30);
-            const quint16 cmtLen = readU16(raw + pos + 32);
-            const quint32 localOff = readU32(raw + pos + 42);
-            if (pos + 46 + nameLen + extraLen + cmtLen > m_data.size())
-                break;
+        const quint16 method = readU16(raw + pos + 10);
+        const quint32 compSize = readU32(raw + pos + 20);
+        const quint32 uncompSize = readU32(raw + pos + 24);
+        const quint16 nameLen = readU16(raw + pos + 28);
+        const quint16 extraLen = readU16(raw + pos + 30);
+        const quint16 cmtLen = readU16(raw + pos + 32);
+        const quint32 localOff = readU32(raw + pos + 42);
+        if (pos + 46 + nameLen + extraLen + cmtLen > m_data.size())
+            break;
 
-            QString name = QString::fromUtf8(reinterpret_cast<const char *>(raw + pos + 46), nameLen);
-            name.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        const quint16 flags = readU16(raw + pos + 8);
+        const QByteArray nameRaw(reinterpret_cast<const char *>(raw + pos + 46), nameLen);
+        QString name = (flags & 0x0800) ? QString::fromUtf8(nameRaw) : QString::fromUtf8(nameRaw);
+        if (name.contains(QChar(0xFFFD)))
+            name = QString::fromLatin1(nameRaw);
+        name.replace(QLatin1Char('\\'), QLatin1Char('/'));
             ZipEntry e{name, method, compSize, uncompSize, localOff};
             const int storedIdx = m_entries.size();
             m_entries.append(e);
@@ -185,7 +189,12 @@ QString normalizeZipRelPath(const QString &baseDir, const QString &href) {
         raw = raw.left(hash);
     raw.replace(QLatin1Char('\\'), QLatin1Char('/'));
 
-    QString combined = baseDir.isEmpty() ? raw : (baseDir + QLatin1Char('/') + raw);
+    const bool rootRelative = raw.startsWith(QLatin1Char('/'));
+    if (rootRelative) {
+        while (raw.startsWith(QLatin1Char('/')))
+            raw.remove(0, 1);
+    }
+    const QString combined = (baseDir.isEmpty() || rootRelative) ? raw : (baseDir + QLatin1Char('/') + raw);
     const QStringList parts = combined.split(QLatin1Char('/'), Qt::SkipEmptyParts);
     QStringList norm;
     for (const QString &p : parts) {
@@ -201,14 +210,94 @@ QString normalizeZipRelPath(const QString &baseDir, const QString &href) {
     return norm.join(QLatin1Char('/'));
 }
 
+QString dirNameOfZipPath(const QString &path) {
+    const int slash = path.lastIndexOf(QLatin1Char('/'));
+    return (slash > 0) ? path.left(slash) : QString();
+}
+
+QString guessImageMime(const QString &path) {
+    const QString low = path.toLower();
+    if (low.endsWith(QLatin1String(".jpg")) || low.endsWith(QLatin1String(".jpeg")))
+        return QStringLiteral("image/jpeg");
+    if (low.endsWith(QLatin1String(".gif")))
+        return QStringLiteral("image/gif");
+    if (low.endsWith(QLatin1String(".webp")))
+        return QStringLiteral("image/webp");
+    if (low.endsWith(QLatin1String(".svg")))
+        return QStringLiteral("image/svg+xml");
+    return QStringLiteral("image/png");
+}
+
+QString inlineZipImageUri(const SimpleZip &zip, const QString &chDir, const QString &src) {
+    if (src.isEmpty() || src.startsWith(QLatin1String("data:"), Qt::CaseInsensitive) ||
+        src.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
+        return src;
+    }
+    const QString resolved = normalizeZipRelPath(chDir, src);
+    QByteArray imgBytes;
+    if (!zip.readEntry(resolved, &imgBytes) || imgBytes.isEmpty())
+        return {};
+    return QStringLiteral("data:%1;base64,%2")
+        .arg(guessImageMime(resolved), QString::fromLatin1(imgBytes.toBase64()));
+}
+
+QString preprocessHtmlEntities(const QString &raw) {
+    QString s = raw;
+    static const QPair<const char *, const char *> kNamed[] = {
+        {"&nbsp;", "&#160;"},   {"&mdash;", "&#8212;"}, {"&ndash;", "&#8211;"},
+        {"&ldquo;", "&#8220;"}, {"&rdquo;", "&#8221;"}, {"&lsquo;", "&#8216;"},
+        {"&rsquo;", "&#8217;"}, {"&hellip;", "&#8230;"},{"&bull;", "&#8226;"},
+        {"&copy;", "&#169;"},   {"&reg;", "&#174;"},    {"&trade;", "&#8482;"},
+        {"&times;", "&#215;"},  {"&divide;", "&#247;"}, {"&deg;", "&#176;"},
+        {"&frac12;", "&#189;"}, {"&frac14;", "&#188;"}, {"&frac34;", "&#190;"},
+        {"&eacute;", "&#233;"}, {"&egrave;", "&#232;"}, {"&ecirc;", "&#234;"},
+        {"&agrave;", "&#224;"}, {"&aacute;", "&#225;"}, {"&uuml;", "&#252;"},
+        {"&ouml;", "&#246;"},   {"&auml;", "&#228;"},   {"&ccedil;", "&#231;"},
+        {"&sect;", "&#167;"},   {"&para;", "&#182;"},   {"&prime;", "&#8242;"},
+        {"&Prime;", "&#8243;"},
+    };
+    for (const auto &kv : kNamed)
+        s.replace(QLatin1String(kv.first), QLatin1String(kv.second));
+    s.remove(QRegularExpression(QStringLiteral("(?is)<!DOCTYPE[^>]*>")));
+    return s;
+}
+
+QString buildFallbackBodyHtml(const QString &preText, const SimpleZip &zip, const QString &chDir) {
+    QString s = preText;
+    static const QRegularExpression bodyRe(QStringLiteral("(?is)<body[^>]*>(.*)</body>"));
+    const auto bm = bodyRe.match(s);
+    if (bm.hasMatch())
+        s = bm.captured(1);
+    s.remove(QRegularExpression(QStringLiteral("(?is)<(head|style|script)[^>]*>.*?</\\1>")));
+    s.replace(QRegularExpression(QStringLiteral("(?is)<svg[^>]*>.*?</svg>")), QString());
+
+    // Inline <img src="..."> inside fallback HTML cleanly
+    static const QRegularExpression imgRe(QStringLiteral("(?is)<img\\b[^>]*\\bsrc=[\"']([^\"']+)[\"'][^>]*>"));
+    QString out;
+    int last = 0;
+    auto it = imgRe.globalMatch(s);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += s.mid(last, m.capturedStart() - last);
+        const QString uri = inlineZipImageUri(zip, chDir, m.captured(1));
+        if (!uri.isEmpty())
+            out += QStringLiteral("<img src=\"%1\"/>").arg(uri);
+        last = m.capturedEnd();
+    }
+    out += s.mid(last);
+    return out;
+}
+
 struct XhtmlResult {
     QString title;
     QString bodyHtml;
 };
 
-XhtmlResult extractCleanXhtml(const QByteArray &rawBytes) {
+XhtmlResult extractCleanXhtml(const QByteArray &rawBytes, const SimpleZip &zip, const QString &chapterPath) {
     XhtmlResult res;
-    QXmlStreamReader xml(rawBytes);
+    const QString chDir = dirNameOfZipPath(chapterPath);
+    const QString preText = preprocessHtmlEntities(QString::fromUtf8(rawBytes));
+    QXmlStreamReader xml(preText);
     bool inHead = false;
     bool inTitle = false;
     bool inScriptOrStyle = false;
@@ -222,14 +311,22 @@ XhtmlResult extractCleanXhtml(const QByteArray &rawBytes) {
     auto isAllowedTag = [](const QString &tag) {
         return tag == QLatin1String("h1") || tag == QLatin1String("h2") ||
                tag == QLatin1String("h3") || tag == QLatin1String("h4") ||
+               tag == QLatin1String("h5") || tag == QLatin1String("h6") ||
                tag == QLatin1String("p") || tag == QLatin1String("div") ||
                tag == QLatin1String("blockquote") || tag == QLatin1String("ul") ||
                tag == QLatin1String("ol") || tag == QLatin1String("li") ||
                tag == QLatin1String("em") || tag == QLatin1String("i") ||
                tag == QLatin1String("strong") || tag == QLatin1String("b") ||
+               tag == QLatin1String("u") || tag == QLatin1String("s") ||
+               tag == QLatin1String("sup") || tag == QLatin1String("sub") ||
                tag == QLatin1String("br") || tag == QLatin1String("hr") ||
                tag == QLatin1String("pre") || tag == QLatin1String("code") ||
-               tag == QLatin1String("span");
+               tag == QLatin1String("span") || tag == QLatin1String("a") ||
+               tag == QLatin1String("figure") || tag == QLatin1String("figcaption") ||
+               tag == QLatin1String("table") || tag == QLatin1String("caption") ||
+               tag == QLatin1String("thead") || tag == QLatin1String("tbody") ||
+               tag == QLatin1String("tfoot") || tag == QLatin1String("tr") ||
+               tag == QLatin1String("th") || tag == QLatin1String("td");
     };
 
     while (!xml.atEnd()) {
@@ -240,12 +337,35 @@ XhtmlResult extractCleanXhtml(const QByteArray &rawBytes) {
             else if (tag == QLatin1String("title")) inTitle = true;
             else if (tag == QLatin1String("script") || tag == QLatin1String("style")) inScriptOrStyle = true;
             else if (tag == QLatin1String("body")) { inBody = true; sawBody = true; }
-            else if ((inBody || !inHead) && !inScriptOrStyle && isAllowedTag(tag)) {
-                if (tag == QLatin1String("br") || tag == QLatin1String("hr"))
+            else if ((inBody || !inHead) && !inScriptOrStyle && (tag == QLatin1String("img") || tag == QLatin1String("image"))) {
+                QString src = xml.attributes().value(QLatin1String("src")).toString();
+                if (src.isEmpty())
+                    src = xml.attributes().value(QLatin1String("href")).toString();
+                if (src.isEmpty()) {
+                    for (const auto &attr : xml.attributes()) {
+                        if (attr.name() == QLatin1String("href")) {
+                            src = attr.value().toString();
+                            break;
+                        }
+                    }
+                }
+                const QString uri = inlineZipImageUri(zip, chDir, src);
+                if (!uri.isEmpty())
+                    bodyHtml += QStringLiteral("<img src=\"%1\"/>").arg(uri);
+            } else if ((inBody || !inHead) && !inScriptOrStyle && isAllowedTag(tag)) {
+                if (tag == QLatin1String("br") || tag == QLatin1String("hr")) {
                     bodyHtml += QStringLiteral("<%1/>").arg(tag);
-                else
-                    bodyHtml += QStringLiteral("<%1>").arg(tag);
-                if (tag == QLatin1String("h1") || tag == QLatin1String("h2"))
+                } else {
+                    QString attrsOut;
+                    const QString colspan = xml.attributes().value(QLatin1String("colspan")).toString();
+                    const QString rowspan = xml.attributes().value(QLatin1String("rowspan")).toString();
+                    if (!colspan.isEmpty())
+                        attrsOut += QStringLiteral(" colspan=\"%1\"").arg(colspan.toHtmlEscaped());
+                    if (!rowspan.isEmpty())
+                        attrsOut += QStringLiteral(" rowspan=\"%1\"").arg(rowspan.toHtmlEscaped());
+                    bodyHtml += QStringLiteral("<%1%2>").arg(tag, attrsOut);
+                }
+                if (tag == QLatin1String("h1") || tag == QLatin1String("h2") || tag == QLatin1String("h3"))
                     headingText.clear();
             }
         } else if (tok == QXmlStreamReader::EndElement) {
@@ -273,20 +393,112 @@ XhtmlResult extractCleanXhtml(const QByteArray &rawBytes) {
         }
     }
 
-    if (xml.hasError() && bodyHtml.trimmed().isEmpty()) {
-        QString s = QString::fromUtf8(rawBytes);
-        s.remove(QRegularExpression(QStringLiteral("(?is)<(head|style|script)[^>]*>.*?</\\1>")));
-        s.replace(QRegularExpression(QStringLiteral("(?i)</?(html|body)[^>]*>")), QString());
-        bodyHtml = s;
-    }
+    if (xml.hasError())
+        bodyHtml = buildFallbackBodyHtml(preText, zip, chDir);
     if (bodyHtml.trimmed().isEmpty() && !fallbackText.trimmed().isEmpty())
         bodyHtml = QStringLiteral("<p>%1</p>").arg(fallbackText.toHtmlEscaped());
 
     res.title = titleText.trimmed();
     if (res.title.isEmpty())
         res.title = headingText.simplified().left(80);
+    if (res.title.isEmpty() && xml.hasError()) {
+        static const QRegularExpression hRe(QStringLiteral("(?is)<h[123][^>]*>(.*?)</h[123]>"));
+        const auto m = hRe.match(preText);
+        if (m.hasMatch())
+            res.title = QString(m.captured(1)).remove(QRegularExpression(QStringLiteral("<[^>]+>"))).simplified().left(80);
+    }
     res.bodyHtml = bodyHtml;
     return res;
+}
+
+void parseNcxToc(const QByteArray &ncxBytes, const QString &ncxDir, QHash<QString, QString> *outTitles) {
+    QXmlStreamReader xr(preprocessHtmlEntities(QString::fromUtf8(ncxBytes)));
+    QString currentLabel;
+    bool inNavLabel = false;
+    bool inText = false;
+    while (!xr.atEnd()) {
+        const auto tok = xr.readNext();
+        if (tok == QXmlStreamReader::StartElement) {
+            const QString tag = xr.name().toString().toLower();
+            if (tag == QLatin1String("navlabel")) { inNavLabel = true; currentLabel.clear(); }
+            else if (inNavLabel && tag == QLatin1String("text")) inText = true;
+            else if (tag == QLatin1String("content")) {
+                const QString src = xr.attributes().value(QLatin1String("src")).toString();
+                const QString norm = normalizeZipRelPath(ncxDir, src);
+                const QString label = currentLabel.simplified();
+                if (!norm.isEmpty() && !label.isEmpty() && !outTitles->contains(norm))
+                    outTitles->insert(norm, label);
+            }
+        } else if (tok == QXmlStreamReader::EndElement) {
+            const QString tag = xr.name().toString().toLower();
+            if (tag == QLatin1String("navlabel")) inNavLabel = false;
+            else if (tag == QLatin1String("text")) inText = false;
+        } else if (tok == QXmlStreamReader::Characters && inNavLabel && inText) {
+            currentLabel += xr.text().toString();
+        }
+    }
+}
+
+void parseEpub3NavToc(const QByteArray &navBytes, const QString &navDir, QHash<QString, QString> *outTitles) {
+    QXmlStreamReader xr(preprocessHtmlEntities(QString::fromUtf8(navBytes)));
+    bool inTocNav = false;
+    int navDepth = 0;
+    QString curHref;
+    QString curLabel;
+    bool inAnchor = false;
+    while (!xr.atEnd()) {
+        const auto tok = xr.readNext();
+        if (tok == QXmlStreamReader::StartElement) {
+            const QString tag = xr.name().toString().toLower();
+            if (tag == QLatin1String("nav")) {
+                const QString epubType = xr.attributes().value(QLatin1String("epub:type")).toString()
+                                         + QLatin1Char(' ')
+                                         + xr.attributes().value(QLatin1String("type")).toString();
+                if (!inTocNav && (epubType.contains(QLatin1String("toc"), Qt::CaseInsensitive) || epubType.trimmed().isEmpty())) {
+                    inTocNav = true;
+                    navDepth = 1;
+                } else if (inTocNav) {
+                    ++navDepth;
+                }
+            } else if (inTocNav && tag == QLatin1String("a")) {
+                inAnchor = true;
+                curHref = xr.attributes().value(QLatin1String("href")).toString();
+                curLabel.clear();
+            }
+        } else if (tok == QXmlStreamReader::EndElement) {
+            const QString tag = xr.name().toString().toLower();
+            if (tag == QLatin1String("nav") && inTocNav) {
+                if (--navDepth <= 0)
+                    inTocNav = false;
+            } else if (inTocNav && tag == QLatin1String("a") && inAnchor) {
+                inAnchor = false;
+                const QString norm = normalizeZipRelPath(navDir, curHref);
+                const QString label = curLabel.simplified();
+                if (!norm.isEmpty() && !label.isEmpty() && !outTitles->contains(norm))
+                    outTitles->insert(norm, label);
+            }
+        } else if (tok == QXmlStreamReader::Characters && inAnchor) {
+            curLabel += xr.text().toString();
+        }
+    }
+}
+
+bool hasNonFontDrm(const QByteArray &encXml) {
+    QXmlStreamReader xr(encXml);
+    while (!xr.atEnd()) {
+        if (xr.readNext() == QXmlStreamReader::StartElement &&
+            xr.name().toString().compare(QLatin1String("EncryptionMethod"), Qt::CaseInsensitive) == 0) {
+            const QString alg = xr.attributes().value(QLatin1String("Algorithm")).toString();
+            if (!alg.isEmpty() &&
+                !alg.contains(QLatin1String("idpf.org/epub/2008/embedding"), Qt::CaseInsensitive) &&
+                !alg.contains(QLatin1String("ns.adobe.com/pdf/enc#rc"), Qt::CaseInsensitive)) {
+                return true;
+            }
+        }
+    }
+    return encXml.contains("EncryptedData") &&
+           !encXml.contains("idpf.org/epub/2008/embedding") &&
+           !encXml.contains("ns.adobe.com/pdf/enc#rc");
 }
 
 } // namespace
@@ -306,6 +518,12 @@ EpubDocument EpubReader::loadFromFile(const QString &filePath) {
     QString err;
     if (!zip.open(bytes, &err)) {
         doc.error = err;
+        return doc;
+    }
+
+    QByteArray encXml;
+    if (zip.readEntry(QStringLiteral("META-INF/encryption.xml"), &encXml) && hasNonFontDrm(encXml)) {
+        doc.error = QStringLiteral("This EPUB is DRM-encrypted and cannot be opened.");
         return doc;
     }
 
@@ -343,9 +561,14 @@ EpubDocument EpubReader::loadFromFile(const QString &filePath) {
     struct ManifestItem {
         QString href;
         QString mediaType;
+        QString properties;
     };
     QHash<QString, ManifestItem> manifest;
     QStringList spineIds;
+    QStringList linearSpineIds;
+    QString spineTocId;
+    QString navHref;
+    QString ncxHref;
 
     {
         QXmlStreamReader opf(opfBytes);
@@ -360,38 +583,75 @@ EpubDocument EpubReader::loadFromFile(const QString &filePath) {
                     const QString id = opf.attributes().value(QStringLiteral("id")).toString();
                     const QString href = opf.attributes().value(QStringLiteral("href")).toString();
                     const QString mt = opf.attributes().value(QStringLiteral("media-type")).toString();
-                    if (!id.isEmpty() && !href.isEmpty())
-                        manifest.insert(id, {normalizeZipRelPath(opfDir, href), mt});
+                    const QString props = opf.attributes().value(QStringLiteral("properties")).toString();
+                    if (!id.isEmpty() && !href.isEmpty()) {
+                        const QString normHref = normalizeZipRelPath(opfDir, href);
+                        manifest.insert(id, {normHref, mt, props});
+                        if (props.split(QLatin1Char(' '), Qt::SkipEmptyParts).contains(QLatin1String("nav")))
+                            navHref = normHref;
+                        if (mt.contains(QLatin1String("dtbncx"), Qt::CaseInsensitive))
+                            ncxHref = normHref;
+                    }
+                } else if (name == QLatin1String("spine")) {
+                    spineTocId = opf.attributes().value(QStringLiteral("toc")).toString();
                 } else if (name == QLatin1String("itemref")) {
                     const QString idref = opf.attributes().value(QStringLiteral("idref")).toString();
-                    if (!idref.isEmpty())
+                    const QString linear = opf.attributes().value(QStringLiteral("linear")).toString().toLower();
+                    if (!idref.isEmpty()) {
                         spineIds.append(idref);
+                        if (linear != QLatin1String("no"))
+                            linearSpineIds.append(idref);
+                    }
                 }
             }
         }
     }
 
+    if (ncxHref.isEmpty() && !spineTocId.isEmpty() && manifest.contains(spineTocId))
+        ncxHref = manifest.value(spineTocId).href;
+
+    QHash<QString, QString> tocTitles;
+    if (!navHref.isEmpty()) {
+        QByteArray navBytes;
+        if (zip.readEntry(navHref, &navBytes))
+            parseEpub3NavToc(navBytes, dirNameOfZipPath(navHref), &tocTitles);
+    }
+    if (!ncxHref.isEmpty()) {
+        QByteArray ncxBytes;
+        if (zip.readEntry(ncxHref, &ncxBytes))
+            parseNcxToc(ncxBytes, dirNameOfZipPath(ncxHref), &tocTitles);
+    }
+
     if (doc.title.isEmpty())
         doc.title = QFileInfo(filePath).completeBaseName();
 
-    for (const QString &idref : spineIds) {
+    const QStringList &effectiveSpine = linearSpineIds.isEmpty() ? spineIds : linearSpineIds;
+    for (const QString &idref : effectiveSpine) {
         if (!manifest.contains(idref))
             continue;
         const ManifestItem item = manifest.value(idref);
         if (!item.mediaType.isEmpty() &&
             !item.mediaType.contains(QLatin1String("html"), Qt::CaseInsensitive) &&
-            !item.mediaType.contains(QLatin1String("xml"), Qt::CaseInsensitive)) {
+            !item.mediaType.contains(QLatin1String("svg"), Qt::CaseInsensitive)) {
             continue;
         }
         QByteArray chBytes;
         if (!zip.readEntry(item.href, &chBytes))
             continue;
 
-        const XhtmlResult xres = extractCleanXhtml(chBytes);
+        const XhtmlResult xres = extractCleanXhtml(chBytes, zip, item.href);
+        if (xres.bodyHtml.trimmed().isEmpty())
+            continue;
         EpubChapter ch;
         ch.index = doc.chapters.size();
         ch.href = item.href;
-        ch.title = xres.title.isEmpty() ? QStringLiteral("Chapter %1").arg(ch.index + 1) : xres.title;
+        const QString tocName = tocTitles.value(item.href);
+        if (!tocName.isEmpty())
+            ch.title = tocName;
+        else if (!xres.title.isEmpty())
+            ch.title = xres.title;
+        else
+            ch.title = QStringLiteral("Chapter %1").arg(ch.index + 1);
         ch.htmlBody = xres.bodyHtml;
         doc.chapters.append(ch);
     }
@@ -436,9 +696,12 @@ QString EpubReader::renderChapterHtml(const EpubChapter &chapter,
                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
                "body { background-color:%1; color:%2; font-family:'Noto Serif','DejaVu Serif',Georgia,serif;"
                " font-size:%3px; line-height:%4%; margin:28px 56px 40px 56px; }"
-               "h1,h2,h3 { font-family:'Noto Sans','DejaVu Sans',sans-serif; color:%5; margin-top:0.8em; margin-bottom:0.5em; }"
-               "p { margin:0.65em 0; text-align:left; }"
-               "blockquote { border-left:3px solid %5; margin-left:14px; padding-left:14px; color:%6; }"
+               "h1,h2,h3,h4 { font-family:'Noto Sans','DejaVu Sans',sans-serif; color:%5; margin-top:0.8em; margin-bottom:0.5em; }"
+               "p, div, li { margin:0.65em 0; text-align:left; line-height:%4%; }"
+               "blockquote { border-left:3px solid %5; margin-left:14px; padding-left:14px; color:%6; line-height:%4%; }"
+               "img { max-width:100%; height:auto; display:block; margin:12px auto; }"
+               "table { border-collapse:collapse; margin:12px 0; }"
+               "th, td { border:1px solid %6; padding:6px 10px; }"
                ".duo-meta { font-family:sans-serif; font-size:%7px; color:%6; border-bottom:1px solid %6; "
                "padding-bottom:8px; margin-bottom:18px; }"
                "</style></head><body>"

@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
@@ -226,6 +227,24 @@ bool SetupStore::saveEnabledMap(const QMap<QString, bool> &enabled, const QStrin
     return writeJsonDocAtomic(configPath(), QJsonDocument(root), false);
 }
 
+QString SetupStore::resolveExecPath(const QString &appId, const QString &defaultPath) {
+    if (!defaultPath.isEmpty() && QFileInfo::exists(defaultPath))
+        return defaultPath;
+    const QString homeLocal = QDir::homePath() + QStringLiteral("/.local/bin/") + appId;
+    if (QFileInfo::exists(homeLocal))
+        return homeLocal;
+    const QString duoLocal = QStringLiteral("/home/duo/.local/bin/") + appId;
+    if (QFileInfo::exists(duoLocal))
+        return duoLocal;
+    const QString sysLocal = QStringLiteral("/usr/local/bin/") + appId;
+    if (QFileInfo::exists(sysLocal))
+        return sysLocal;
+    const QString found = QStandardPaths::findExecutable(appId);
+    if (!found.isEmpty())
+        return found;
+    return defaultPath;
+}
+
 bool SetupStore::applyDesktopVisibility(const QMap<QString, bool> &enabled, QString *errorOut) {
     const QString appDir = applicationsDir();
     if (!QDir().mkpath(appDir)) {
@@ -236,18 +255,29 @@ bool SetupStore::applyDesktopVisibility(const QMap<QString, bool> &enabled, QStr
     for (const auto &item : catalog()) {
         const bool isOn = enabled.value(item.id, item.enabledByDefault);
         const QString target = desktopFilePath(item.id);
+        const QString sysPath = QStringLiteral("/usr/share/applications/%1.desktop").arg(item.id);
+        const QString sysLocalPath = QStringLiteral("/usr/local/share/applications/%1.desktop").arg(item.id);
+        const QString homeAppPath = QDir::homePath() + QStringLiteral("/.local/share/applications/%1.desktop").arg(item.id);
+        const QString resolvedExec = resolveExecPath(item.id, item.execPath);
+        const bool installed = QFileInfo::exists(resolvedExec);
+
         QString content;
-        if (QFileInfo::exists(target)) {
-            QFile in(target);
-            if (in.open(QIODevice::ReadOnly))
-                content = QString::fromUtf8(in.readAll());
-        } else {
-            const QString sysPath = QStringLiteral("/usr/share/applications/%1.desktop").arg(item.id);
-            if (QFileInfo::exists(sysPath)) {
-                QFile in(sysPath);
-                if (in.open(QIODevice::ReadOnly))
+        bool hadExistingFile = false;
+        for (const QString &candPath : {target, sysLocalPath, sysPath, homeAppPath}) {
+            if (QFileInfo::exists(candPath)) {
+                QFile in(candPath);
+                if (in.open(QIODevice::ReadOnly)) {
                     content = QString::fromUtf8(in.readAll());
+                    hadExistingFile = !content.trimmed().isEmpty();
+                    if (hadExistingFile)
+                        break;
+                }
             }
+        }
+
+        // Never fabricate dead .desktop stubs for uninstalled apps without an existing .desktop entry
+        if (!hadExistingFile && !installed) {
+            continue;
         }
 
         if (content.trimmed().isEmpty()) {
@@ -261,30 +291,49 @@ bool SetupStore::applyDesktopVisibility(const QMap<QString, bool> &enabled, QStr
                           "Terminal=false\n"
                           "Categories=%5\n"
                           "StartupNotify=true\n")
-                          .arg(item.name, item.role, item.execPath, item.id, item.categories);
+                          .arg(item.name, item.role, resolvedExec, item.id, item.categories);
         }
 
-        QStringList filtered;
+        // Rebuild lines cleanly placing NoDisplay= strictly inside [Desktop Entry] before any [Desktop Action ...]
+        QStringList rebuilt;
+        bool inMainGroup = false;
+        bool insertedKeys = false;
         const QStringList lines = content.split(QLatin1Char('\n'));
+        auto appendManagedKeys = [&rebuilt, &insertedKeys, isOn]() {
+            if (!insertedKeys) {
+                rebuilt.append(QStringLiteral("NoDisplay=%1").arg(isOn ? QStringLiteral("false") : QStringLiteral("true")));
+                rebuilt.append(QStringLiteral("X-DuoSetup-Managed=true"));
+                insertedKeys = true;
+            }
+        };
+
         for (const QString &rawLine : lines) {
             const QString trimmed = rawLine.trimmed();
             if (trimmed.isEmpty())
                 continue;
-            if (trimmed.startsWith(QLatin1String("Hidden=")) ||
-                trimmed.startsWith(QLatin1String("X-DuoSetup-Managed="))) {
+            if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+                if (inMainGroup)
+                    appendManagedKeys();
+                inMainGroup = (trimmed == QLatin1String("[Desktop Entry]"));
+                rebuilt.append(rawLine);
                 continue;
             }
-            filtered.append(rawLine);
+            if (inMainGroup && (trimmed.startsWith(QLatin1String("Hidden=")) ||
+                                trimmed.startsWith(QLatin1String("NoDisplay=")) ||
+                                trimmed.startsWith(QLatin1String("X-DuoSetup-Managed=")))) {
+                continue;
+            }
+            rebuilt.append(rawLine);
         }
-        filtered.append(QStringLiteral("Hidden=%1").arg(isOn ? QStringLiteral("false") : QStringLiteral("true")));
-        filtered.append(QStringLiteral("X-DuoSetup-Managed=true"));
+        if (inMainGroup)
+            appendManagedKeys();
 
         QSaveFile out(target);
         if (!out.open(QIODevice::WriteOnly)) {
             if (errorOut) *errorOut = QStringLiteral("Failed to write %1").arg(target);
             return false;
         }
-        const QByteArray payload = (filtered.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
+        const QByteArray payload = (rebuilt.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
         if (out.write(payload) != payload.size() || !out.commit()) {
             if (errorOut) *errorOut = QStringLiteral("Short write on %1").arg(target);
             return false;
@@ -297,14 +346,22 @@ void SetupStore::refreshSycocaIfAllowed() {
     if (!qEnvironmentVariableIsEmpty("DUOSETUP_SKIP_SYCOCA"))
         return;
     const QString bin = QStandardPaths::findExecutable(QStringLiteral("kbuildsycoca6"));
-    if (!bin.isEmpty())
-        QProcess::startDetached(bin, {QStringLiteral("--noincremental")});
+    if (bin.isEmpty())
+        return;
+    QProcess proc;
+    proc.setProgram(bin);
+    proc.setArguments({QStringLiteral("--noincremental")});
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("XDG_CURRENT_DESKTOP"), QStringLiteral("KDE"));
+    env.insert(QStringLiteral("XDG_MENU_PREFIX"), QStringLiteral("plasma-"));
+    proc.setProcessEnvironment(env);
+    proc.startDetached();
 }
 
 AppAccountSummary SetupStore::loadAppSummary(const SuiteAppEntry &entry) {
     AppAccountSummary s;
     s.appId = entry.id;
-    s.installed = QFileInfo::exists(entry.execPath);
+    s.installed = QFileInfo::exists(resolveExecPath(entry.id, entry.execPath));
 
     if (entry.id == QLatin1String("duofin")) {
         const QJsonObject o = readJsonObjectFile(appConfigPath(entry.id));
@@ -369,6 +426,10 @@ AppAccountSummary SetupStore::loadAppSummary(const SuiteAppEntry &entry) {
         s.mode = (rawMode.compare(QLatin1String("ytdlp"), Qt::CaseInsensitive) == 0)
                      ? QStringLiteral("ytdlp")
                      : QStringLiteral("piped");
+        const QString rawFlavor = o.value(QStringLiteral("apiFlavor")).toString(QStringLiteral("piped"));
+        s.apiFlavor = (rawFlavor.compare(QLatin1String("invidious"), Qt::CaseInsensitive) == 0)
+                          ? QStringLiteral("invidious")
+                          : QStringLiteral("piped");
         s.serverUrl = o.value(QStringLiteral("serverUrl")).toString().trimmed();
         s.region = o.value(QStringLiteral("region")).toString(QStringLiteral("US")).trimmed();
         if (s.region.isEmpty())
@@ -382,8 +443,11 @@ AppAccountSummary SetupStore::loadAppSummary(const SuiteAppEntry &entry) {
                                               : QStringLiteral("yt-dlp binary missing on PATH"));
         } else {
             s.configured = !s.serverUrl.isEmpty();
+            const QString flavorTag = (s.apiFlavor == QLatin1String("invidious"))
+                                          ? QStringLiteral("Invidious")
+                                          : QStringLiteral("Piped");
             s.statusSummary = s.configured
-                                  ? QStringLiteral("Ready · Piped %1 (%2)").arg(s.serverUrl, s.region)
+                                  ? QStringLiteral("Ready · %1 %2 (%3)").arg(flavorTag, s.serverUrl, s.region)
                                   : QStringLiteral("Not configured");
         }
     } else if (entry.id == QLatin1String("duospot")) {
@@ -436,6 +500,7 @@ AppCredentialDraft SetupStore::loadDraft(const QString &appId) {
         d.serverUrl = o.value(QStringLiteral("serverUrl")).toString();
         d.username = o.value(QStringLiteral("userName")).toString();
         d.userId = o.value(QStringLiteral("userId")).toString();
+        d.deviceId = o.value(QStringLiteral("deviceId")).toString();
         d.token = o.value(QStringLiteral("accessToken")).toString();
     } else if (appId == QLatin1String("duobooks")) {
         const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
@@ -460,9 +525,10 @@ AppCredentialDraft SetupStore::loadDraft(const QString &appId) {
     } else if (appId == QLatin1String("duotube")) {
         const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
         d.mode = o.value(QStringLiteral("backendMode")).toString(QStringLiteral("piped"));
+        d.apiFlavor = o.value(QStringLiteral("apiFlavor")).toString(QStringLiteral("piped"));
         d.serverUrl = o.value(QStringLiteral("serverUrl")).toString();
         d.region = o.value(QStringLiteral("region")).toString(QStringLiteral("US"));
-        d.profileName = o.value(QStringLiteral("profileLabel")).toString(QStringLiteral("YouTube Music"));
+        d.profileName = o.value(QStringLiteral("profileLabel")).toString(QStringLiteral("YouTube + Music"));
     } else if (appId == QLatin1String("duospot")) {
         const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
         d.serverUrl = o.value(QStringLiteral("apiBaseUrl")).toString(QStringLiteral("https://api.spotify.com/v1"));
@@ -497,18 +563,29 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
     if (appId == QLatin1String("duofin")) {
         const QString path = appConfigPath(appId);
         QJsonObject obj = readJsonObjectFile(path);
+        const QString oldServer = stripTrailingSlashes(obj.value(QStringLiteral("serverUrl")).toString());
+        const QString oldUser = obj.value(QStringLiteral("userName")).toString().trimmed();
         const QString server = stripTrailingSlashes(draft.serverUrl);
+        const QString newUser = draft.username.trimmed();
+        const bool identityChanged = (!urlsEquivalentIgnoreSlash(oldServer, server) ||
+                                      oldUser.compare(newUser, Qt::CaseInsensitive) != 0);
         if (!server.isEmpty())
             obj.insert(QStringLiteral("serverUrl"), server);
         else
             obj.insert(QStringLiteral("serverUrl"), QString());
         if (!draft.token.isEmpty())
             obj.insert(QStringLiteral("accessToken"), draft.token.trimmed());
+        else if (draft.clearStaleTokensOnChange && identityChanged)
+            obj.insert(QStringLiteral("accessToken"), QString());
         if (!draft.userId.isEmpty())
             obj.insert(QStringLiteral("userId"), draft.userId.trimmed());
-        if (!draft.username.trimmed().isEmpty())
-            obj.insert(QStringLiteral("userName"), draft.username.trimmed());
-        if (obj.value(QStringLiteral("deviceId")).toString().trimmed().isEmpty())
+        else if (draft.clearStaleTokensOnChange && identityChanged)
+            obj.insert(QStringLiteral("userId"), QString());
+        if (!newUser.isEmpty())
+            obj.insert(QStringLiteral("userName"), newUser);
+        if (!draft.deviceId.trimmed().isEmpty())
+            obj.insert(QStringLiteral("deviceId"), draft.deviceId.trimmed());
+        else if (obj.value(QStringLiteral("deviceId")).toString().trimmed().isEmpty())
             obj.insert(QStringLiteral("deviceId"), QUuid::createUuid().toString(QUuid::WithoutBraces));
         if (!obj.contains(QStringLiteral("themeMode")))
             obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
@@ -520,13 +597,23 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
     if (appId == QLatin1String("duobooks")) {
         const QString path = appConfigPath(appId);
         QJsonObject obj = readJsonObjectFile(path);
-        obj.insert(QStringLiteral("serverUrl"), stripTrailingSlashes(draft.serverUrl));
+        const QString oldServer = stripTrailingSlashes(obj.value(QStringLiteral("serverUrl")).toString());
+        const QString oldUser = obj.value(QStringLiteral("username")).toString().trimmed();
+        const QString server = stripTrailingSlashes(draft.serverUrl);
+        const QString newUser = draft.username.trimmed();
+        const bool identityChanged = (!urlsEquivalentIgnoreSlash(oldServer, server) ||
+                                      oldUser.compare(newUser, Qt::CaseInsensitive) != 0);
+        obj.insert(QStringLiteral("serverUrl"), server);
         if (!draft.token.isEmpty())
             obj.insert(QStringLiteral("token"), draft.token.trimmed());
+        else if (draft.clearStaleTokensOnChange && identityChanged)
+            obj.insert(QStringLiteral("token"), QString());
         if (!draft.userId.isEmpty())
             obj.insert(QStringLiteral("userId"), draft.userId.trimmed());
-        if (!draft.username.trimmed().isEmpty())
-            obj.insert(QStringLiteral("username"), draft.username.trimmed());
+        else if (draft.clearStaleTokensOnChange && identityChanged)
+            obj.insert(QStringLiteral("userId"), QString());
+        if (!newUser.isEmpty())
+            obj.insert(QStringLiteral("username"), newUser);
         if (!obj.contains(QStringLiteral("themeMode")))
             obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
@@ -535,6 +622,8 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
     if (appId == QLatin1String("duomanga")) {
         const QString path = appConfigPath(appId);
         QJsonObject obj = readJsonObjectFile(path);
+        const QString oldServer = stripTrailingSlashes(obj.value(QStringLiteral("serverUrl")).toString());
+        const QString oldUser = obj.value(QStringLiteral("username")).toString().trimmed();
         const QString mode = (draft.mode.compare(QLatin1String("opds"), Qt::CaseInsensitive) == 0)
                                  ? QStringLiteral("opds")
                                  : QStringLiteral("rest");
@@ -542,13 +631,21 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         if (mode == QLatin1String("opds")) {
             obj.insert(QStringLiteral("opdsUrl"), stripTrailingSlashes(draft.serverUrl));
         } else {
-            obj.insert(QStringLiteral("serverUrl"), stripTrailingSlashes(draft.serverUrl));
-            if (!draft.username.trimmed().isEmpty())
-                obj.insert(QStringLiteral("username"), draft.username.trimmed());
+            const QString server = stripTrailingSlashes(draft.serverUrl);
+            const QString newUser = draft.username.trimmed();
+            const bool identityChanged = (!urlsEquivalentIgnoreSlash(oldServer, server) ||
+                                          oldUser.compare(newUser, Qt::CaseInsensitive) != 0);
+            obj.insert(QStringLiteral("serverUrl"), server);
+            if (!newUser.isEmpty())
+                obj.insert(QStringLiteral("username"), newUser);
             if (!draft.token.isEmpty())
                 obj.insert(QStringLiteral("token"), draft.token.trimmed());
+            else if (draft.clearStaleTokensOnChange && identityChanged)
+                obj.insert(QStringLiteral("token"), QString());
             if (!draft.apiKey.isEmpty())
                 obj.insert(QStringLiteral("apiKey"), draft.apiKey.trimmed());
+            else if (draft.clearStaleTokensOnChange && identityChanged)
+                obj.insert(QStringLiteral("apiKey"), QString());
         }
         if (!obj.contains(QStringLiteral("themeMode")))
             obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
@@ -573,12 +670,19 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
                                  ? QStringLiteral("ytdlp")
                                  : QStringLiteral("piped");
         obj.insert(QStringLiteral("backendMode"), mode);
-        if (mode == QLatin1String("piped"))
+        if (mode == QLatin1String("piped")) {
             obj.insert(QStringLiteral("serverUrl"), stripTrailingSlashes(draft.serverUrl));
+            const QString flavor = (draft.apiFlavor.compare(QLatin1String("invidious"), Qt::CaseInsensitive) == 0)
+                                       ? QStringLiteral("invidious")
+                                       : QStringLiteral("piped");
+            obj.insert(QStringLiteral("apiFlavor"), flavor);
+        } else {
+            obj.remove(QStringLiteral("apiFlavor"));
+        }
         const QString region = draft.region.trimmed().isEmpty() ? QStringLiteral("US") : draft.region.trimmed().toUpper();
         obj.insert(QStringLiteral("region"), region);
         obj.insert(QStringLiteral("profileLabel"),
-                   draft.profileName.trimmed().isEmpty() ? QStringLiteral("YouTube Music") : draft.profileName.trimmed());
+                   draft.profileName.trimmed().isEmpty() ? QStringLiteral("YouTube + Music") : draft.profileName.trimmed());
         if (!obj.contains(QStringLiteral("themeMode")))
             obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
@@ -587,12 +691,21 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
     if (appId == QLatin1String("duospot")) {
         const QString path = appConfigPath(appId);
         QJsonObject obj = readJsonObjectFile(path);
+        const QString oldBase = stripTrailingSlashes(obj.value(QStringLiteral("apiBaseUrl")).toString());
         QString apiBase = stripTrailingSlashes(draft.serverUrl);
         if (apiBase.isEmpty())
             apiBase = QStringLiteral("https://api.spotify.com/v1");
         obj.insert(QStringLiteral("apiBaseUrl"), apiBase);
         const QString tok = !draft.token.trimmed().isEmpty() ? draft.token.trimmed() : draft.secret.trimmed();
-        obj.insert(QStringLiteral("accessToken"), tok);
+        if (!tok.isEmpty()) {
+            obj.insert(QStringLiteral("accessToken"), tok);
+        } else if (draft.clearStaleTokensOnChange && !urlsEquivalentIgnoreSlash(oldBase, apiBase)) {
+            obj.insert(QStringLiteral("accessToken"), QString());
+            obj.insert(QStringLiteral("refreshToken"), QString());
+            obj.insert(QStringLiteral("tokenExpiresAtEpoch"), 0);
+        } else if (draft.token.trimmed().isEmpty() && draft.secret.trimmed().isEmpty()) {
+            obj.insert(QStringLiteral("accessToken"), QString());
+        }
         if (!draft.username.trimmed().isEmpty())
             obj.insert(QStringLiteral("userDisplayName"), draft.username.trimmed());
         if (!obj.contains(QStringLiteral("themeMode")))
@@ -613,13 +726,33 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         QJsonObject creds = readJsonObjectFile(credPath);
 
         int matchIdx = -1;
-        for (int i = 0; i < profiles.size(); ++i) {
-            if (!profiles[i].isObject())
-                continue;
-            const QJsonObject p = profiles[i].toObject();
-            if (urlsEquivalentIgnoreSlash(p.value(QStringLiteral("baseUrl")).toString(), baseUrl)) {
-                matchIdx = i;
-                break;
+        const QString wantExtraId = draft.extraId.trimmed();
+        if (!wantExtraId.isEmpty()) {
+            const QString wantName = draft.profileName.trimmed().isEmpty()
+                                         ? QStringLiteral("Home Guacamole")
+                                         : draft.profileName.trimmed();
+            for (int i = 0; i < profiles.size(); ++i) {
+                if (!profiles[i].isObject())
+                    continue;
+                const QJsonObject p = profiles[i].toObject();
+                if (p.value(QStringLiteral("id")).toString() == wantExtraId) {
+                    const bool sameHost = urlsEquivalentIgnoreSlash(p.value(QStringLiteral("baseUrl")).toString(), baseUrl);
+                    const bool sameName = p.value(QStringLiteral("name")).toString().trimmed().compare(wantName, Qt::CaseInsensitive) == 0;
+                    if (sameHost || sameName)
+                        matchIdx = i;
+                    break;
+                }
+            }
+        }
+        if (matchIdx < 0) {
+            for (int i = 0; i < profiles.size(); ++i) {
+                if (!profiles[i].isObject())
+                    continue;
+                const QJsonObject p = profiles[i].toObject();
+                if (urlsEquivalentIgnoreSlash(p.value(QStringLiteral("baseUrl")).toString(), baseUrl)) {
+                    matchIdx = i;
+                    break;
+                }
             }
         }
 
@@ -631,13 +764,18 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         if (profileId.isEmpty())
             profileId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 
+        // Preserve existing saved password if user left secret blank while editing host/profile
+        QString effectiveSecret = draft.secret;
+        if (effectiveSecret.isEmpty() && creds.contains(profileId))
+            effectiveSecret = creds.value(profileId).toObject().value(QStringLiteral("password")).toString();
+
         QJsonObject newEntry;
         newEntry.insert(QStringLiteral("id"), profileId);
         newEntry.insert(QStringLiteral("name"),
                         draft.profileName.trimmed().isEmpty() ? QStringLiteral("Home Guacamole") : draft.profileName.trimmed());
         newEntry.insert(QStringLiteral("baseUrl"), baseUrl);
         newEntry.insert(QStringLiteral("username"), draft.username.trimmed());
-        const bool hasSecret = !draft.secret.isEmpty();
+        const bool hasSecret = !effectiveSecret.isEmpty();
         newEntry.insert(QStringLiteral("rememberPassword"), hasSecret);
         newEntry.insert(QStringLiteral("createdAtMs"), QDateTime::currentMSecsSinceEpoch());
 
@@ -649,7 +787,7 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         if (hasSecret) {
             QJsonObject c;
             c.insert(QStringLiteral("username"), draft.username.trimmed());
-            c.insert(QStringLiteral("password"), draft.secret);
+            c.insert(QStringLiteral("password"), effectiveSecret);
             creds.insert(profileId, c);
         } else {
             creds.remove(profileId);
@@ -706,12 +844,15 @@ bool SetupStore::clearAppCredentials(const QString &appId, QString *errorOut) {
         QJsonObject obj = readJsonObjectFile(path);
         obj.insert(QStringLiteral("serverUrl"), QString());
         obj.insert(QStringLiteral("backendMode"), QStringLiteral("piped"));
+        obj.insert(QStringLiteral("apiFlavor"), QStringLiteral("piped"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
     if (appId == QLatin1String("duospot")) {
         const QString path = appConfigPath(appId);
         QJsonObject obj = readJsonObjectFile(path);
         obj.insert(QStringLiteral("accessToken"), QString());
+        obj.insert(QStringLiteral("refreshToken"), QString());
+        obj.insert(QStringLiteral("tokenExpiresAtEpoch"), 0);
         obj.insert(QStringLiteral("userDisplayName"), QString());
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }

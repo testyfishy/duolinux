@@ -3,6 +3,9 @@
 #include <QObject>
 #include <QSocketNotifier>
 #include <QTimer>
+#include <QVector>
+
+#include <cstdint>
 
 namespace duoshared {
 
@@ -60,6 +63,11 @@ private:
     bool m_r2Active = false;
     int m_dpadX = 0;
     int m_dpadY = 0;
+    bool m_receivedNonInitEvent = false;
+    bool m_hasAxisMap = false;
+    bool m_hasBtnMap = false;
+    QVector<uint8_t> m_axisMap;
+    QVector<uint16_t> m_btnMap;
 
     void closeDevice();
 };

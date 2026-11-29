@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 struct mpv_handle;
 
@@ -13,9 +14,11 @@ public:
     explicit DuoMpvAudio(QObject *parent = nullptr);
     ~DuoMpvAudio() override;
 
+    bool isAvailable() const { return m_mpv != nullptr; }
     void loadTrack(const QString &urlOrPath,
                    double startSeconds = 0.0,
-                   const QString &authBearerToken = {});
+                   const QString &authBearerToken = {},
+                   const QStringList &extraHeaders = {});
     void stop();
     void setPaused(bool paused);
     void togglePause();
@@ -45,6 +48,7 @@ private Q_SLOTS:
 
 private:
     mpv_handle *m_mpv = nullptr;
+    QString m_initError;
     double m_position = 0.0;
     double m_duration = 0.0;
     bool m_paused = false;

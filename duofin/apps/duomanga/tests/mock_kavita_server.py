@@ -207,6 +207,7 @@ class KavitaState:
             "libraries_fetched": 0,
             "on_deck_fetched": 0,
             "volumes_fetched": 0,
+            "chapter_info_fetched": 0,
             "covers_fetched": 0,
             "pages_fetched": 0,
             "search_queries": [],
@@ -350,6 +351,21 @@ class MockKavitaHandler(http.server.BaseHTTPRequestHandler):
             with st.lock:
                 st.audit["pages_fetched"] += 1
             self._send_bytes(200, "image/png", png)
+            return
+
+        if path == "/api/Reader/chapter-info":
+            cid = int(qs.get("chapterId", ["101"])[0])
+            pages = 5
+            fmt = 1
+            with st.lock:
+                st.audit["chapter_info_fetched"] += 1
+                for sid, vols in st.volumes.items():
+                    for v in vols:
+                        for c in v["chapters"]:
+                            if c["id"] == cid:
+                                pages = int(c.get("pages", 5))
+                                fmt = int(st.series.get(sid, {}).get("format", 1))
+            self._send_json(200, {"pages": pages, "seriesFormat": fmt, "chapterId": cid})
             return
 
         if path == "/api/Reader/get-progress":

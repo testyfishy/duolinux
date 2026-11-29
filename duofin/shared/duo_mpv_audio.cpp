@@ -1,6 +1,8 @@
 #include "duo_mpv_audio.h"
 
+#include <QByteArray>
 #include <QMetaObject>
+#include <QVector>
 #include <mpv/client.h>
 
 #include <algorithm>
@@ -12,7 +14,8 @@ namespace duoshared {
 DuoMpvAudio::DuoMpvAudio(QObject *parent) : QObject(parent) {
     m_mpv = mpv_create();
     if (!m_mpv) {
-        qFatal("duoshared: failed to create mpv audio handle");
+        m_initError = QStringLiteral("libmpv failed to allocate audio handle");
+        qWarning("duoshared: %s", qPrintable(m_initError));
         return;
     }
 
@@ -29,7 +32,10 @@ DuoMpvAudio::DuoMpvAudio(QObject *parent) : QObject(parent) {
     mpv_set_option_string(m_mpv, "ytdl", "no");
 
     if (mpv_initialize(m_mpv) < 0) {
-        qFatal("duoshared: mpv audio initialize failed");
+        m_initError = QStringLiteral("libmpv audio initialization failed");
+        qWarning("duoshared: %s", qPrintable(m_initError));
+        mpv_terminate_destroy(m_mpv);
+        m_mpv = nullptr;
         return;
     }
 
@@ -59,27 +65,76 @@ void DuoMpvAudio::onWakeup(void *ctx) {
 
 void DuoMpvAudio::loadTrack(const QString &urlOrPath,
                             double startSeconds,
-                            const QString &authBearerToken) {
-    if (!m_mpv || urlOrPath.isEmpty())
+                            const QString &authBearerToken,
+                            const QStringList &extraHeaders) {
+    if (!m_mpv) {
+        Q_EMIT playbackError(m_initError.isEmpty() ? QStringLiteral("Audio engine unavailable") : m_initError);
+        return;
+    }
+    if (urlOrPath.isEmpty())
         return;
 
     m_position = std::max(0.0, startSeconds);
     m_duration = 0.0;
     m_paused = false;
+    m_buffering = false;
+    m_bufferingPercent = 0;
 
-    if (!authBearerToken.isEmpty() && urlOrPath.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
-        const QByteArray hdr = QStringLiteral("Authorization: Bearer %1").arg(authBearerToken).toUtf8();
-        mpv_set_option_string(m_mpv, "http-header-fields", hdr.constData());
-    } else {
-        mpv_set_option_string(m_mpv, "http-header-fields", "");
+    QStringList headers;
+    QString userAgent;
+    if (urlOrPath.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
+        for (const QString &h : extraHeaders) {
+            const QString trimmed = h.trimmed();
+            if (trimmed.isEmpty())
+                continue;
+            if (trimmed.startsWith(QLatin1String("User-Agent:"), Qt::CaseInsensitive))
+                userAgent = trimmed.mid(11).trimmed();
+            else
+                headers.append(trimmed);
+        }
+        if (!authBearerToken.isEmpty())
+            headers.append(QStringLiteral("Authorization: Bearer %1").arg(authBearerToken));
     }
 
-    if (startSeconds > 0.5) {
+    const QByteArray uaUtf8 = userAgent.toUtf8();
+    mpv_set_property_string(m_mpv, "user-agent", userAgent.isEmpty() ? "" : uaUtf8.constData());
+
+    if (!headers.isEmpty()) {
+        QVector<QByteArray> utf8Bufs;
+        QVector<mpv_node> nodes;
+        utf8Bufs.reserve(headers.size());
+        nodes.reserve(headers.size());
+        for (const QString &h : headers)
+            utf8Bufs.append(h.toUtf8());
+        for (const QByteArray &b : utf8Bufs) {
+            mpv_node n{};
+            n.format = MPV_FORMAT_STRING;
+            n.u.string = const_cast<char *>(b.constData());
+            nodes.append(n);
+        }
+        mpv_node_list list{};
+        list.num = nodes.size();
+        list.values = nodes.data();
+        mpv_node arr{};
+        arr.format = MPV_FORMAT_NODE_ARRAY;
+        arr.u.list = &list;
+        mpv_set_property(m_mpv, "http-header-fields", MPV_FORMAT_NODE, &arr);
+    } else {
+        mpv_node_list emptyList{};
+        mpv_node emptyArr{};
+        emptyArr.format = MPV_FORMAT_NODE_ARRAY;
+        emptyArr.u.list = &emptyList;
+        mpv_set_property(m_mpv, "http-header-fields", MPV_FORMAT_NODE, &emptyArr);
+    }
+
+    if (startSeconds > 0.05) {
         const QByteArray startOpt = QByteArray::number(startSeconds, 'f', 2);
-        mpv_set_option_string(m_mpv, "start", startOpt.constData());
+        mpv_set_property_string(m_mpv, "start", startOpt.constData());
     } else {
-        mpv_set_option_string(m_mpv, "start", "none");
+        mpv_set_property_string(m_mpv, "start", "none");
     }
+
+    mpv_set_property_string(m_mpv, "pause", "no");
 
     const QByteArray utf8Url = urlOrPath.toUtf8();
     const char *cmd[] = {"loadfile", utf8Url.constData(), "replace", nullptr};
@@ -87,6 +142,11 @@ void DuoMpvAudio::loadTrack(const QString &urlOrPath,
 }
 
 void DuoMpvAudio::stop() {
+    m_position = 0.0;
+    m_duration = 0.0;
+    m_paused = false;
+    m_buffering = false;
+    m_bufferingPercent = 0;
     if (!m_mpv)
         return;
     const char *cmd[] = {"stop", nullptr};
@@ -149,6 +209,13 @@ void DuoMpvAudio::onMpvEvents() {
             handlePropertyChange(prop->name, prop->format, prop->data);
             break;
         }
+        case MPV_EVENT_COMMAND_REPLY: {
+            if (ev->error < 0) {
+                Q_EMIT playbackError(QStringLiteral("Audio command error: %1")
+                                           .arg(QString::fromUtf8(mpv_error_string(ev->error))));
+            }
+            break;
+        }
         case MPV_EVENT_END_FILE: {
             auto *eef = static_cast<mpv_event_end_file *>(ev->data);
             if (eef && eef->reason == MPV_END_FILE_REASON_ERROR) {
@@ -177,6 +244,10 @@ void DuoMpvAudio::handlePropertyChange(const char *name, int format, void *data)
         Q_EMIT durationChanged(m_duration);
     } else if (std::strcmp(name, "pause") == 0 && format == MPV_FORMAT_FLAG) {
         m_paused = (*static_cast<int *>(data) != 0);
+        if (m_paused) {
+            m_buffering = false;
+            m_bufferingPercent = 0;
+        }
         Q_EMIT pauseChanged(m_paused);
     } else if (std::strcmp(name, "cache-buffering-state") == 0 && format == MPV_FORMAT_INT64) {
         m_bufferingPercent = static_cast<int>(*static_cast<int64_t *>(data));
@@ -184,7 +255,10 @@ void DuoMpvAudio::handlePropertyChange(const char *name, int format, void *data)
         Q_EMIT bufferingChanged(m_buffering, m_bufferingPercent);
     } else if (std::strcmp(name, "core-idle") == 0 && format == MPV_FORMAT_FLAG) {
         const bool idle = (*static_cast<int *>(data) != 0);
-        Q_EMIT bufferingChanged(idle && !m_paused && m_duration > 0.0, m_bufferingPercent);
+        const bool activelyBuffering = idle && !m_paused && m_duration > 0.0;
+        if (!activelyBuffering)
+            m_bufferingPercent = 0;
+        Q_EMIT bufferingChanged(activelyBuffering, m_bufferingPercent);
     } else if (std::strcmp(name, "volume") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_volume = static_cast<int>(std::lround(*static_cast<double *>(data)));
         Q_EMIT volumeChanged(m_volume);

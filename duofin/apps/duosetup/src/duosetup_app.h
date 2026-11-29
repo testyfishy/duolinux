@@ -9,6 +9,7 @@
 #include <QWidget>
 
 class QCheckBox;
+class QCloseEvent;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -47,9 +48,17 @@ public:
                             const QStringList &contextLines = {});
     void hideKeyboardMirror();
 
+Q_SIGNALS:
+    void themeToggleRequested();
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
 private:
     QStackedWidget *m_stack = nullptr;
     QLabel *m_summaryLabel = nullptr;
+    QPushButton *m_themeBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
     QListWidget *m_overviewList = nullptr;
     duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
@@ -69,6 +78,10 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void quitRequested();
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private Q_SLOTS:
     void onApplyClicked();
@@ -155,6 +168,8 @@ private:
     void updateFormVisibility();
     AppCredentialDraft collectFormDraft() const;
     void setBusyState(bool busy);
+    void resetSecretVisibility();
+    void toggleTheme();
     void syncOskUiState();
 };
 

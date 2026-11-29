@@ -156,6 +156,9 @@ QString SuiteAccountManager::jellyfinAuthHeader(const QString &token) const {
 bool SuiteAccountManager::saveOffline(const AppCredentialDraft &draft, QString *statusOut) {
     cancelPending();
     AppCredentialDraft clean = draft;
+    clean.clearStaleTokensOnChange = true;
+    if (clean.appId == QLatin1String("duofin"))
+        clean.deviceId = ensureJellyfinDeviceId();
     if (clean.appId == QLatin1String("duotube") && clean.mode.compare(QLatin1String("ytdlp"), Qt::CaseInsensitive) == 0) {
         if (QStandardPaths::findExecutable(QStringLiteral("yt-dlp")).isEmpty()) {
             if (statusOut) *statusOut = QStringLiteral("yt-dlp executable was not found on PATH.");
@@ -170,14 +173,19 @@ bool SuiteAccountManager::saveOffline(const AppCredentialDraft &draft, QString *
         return true;
     }
 
-    const QStringList cands = duoshared::buildServerUrlCandidates(clean.serverUrl);
+    QStringList cands;
+    if (clean.appId == QLatin1String("duoguac"))
+        cands = buildGuacCandidates(clean.serverUrl);
+    else if (clean.appId == QLatin1String("duospot"))
+        cands = buildSpotCandidates(clean.serverUrl);
+    else
+        cands = duoshared::buildServerUrlCandidates(clean.serverUrl);
+
     if (cands.isEmpty()) {
         if (statusOut) *statusOut = QStringLiteral("Enter a server URL first.");
         return false;
     }
     clean.serverUrl = cands.first();
-    if (clean.appId == QLatin1String("duospot"))
-        clean.serverUrl = buildSpotCandidates(clean.serverUrl).first();
 
     QString err;
     if (!SetupStore::saveAccountDraft(clean, &err)) {
@@ -348,6 +356,7 @@ void SuiteAccountManager::authFinPassword(const AppCredentialDraft &draft, const
         saved.token = token;
         saved.userId = uid;
         saved.username = uname;
+        saved.deviceId = ensureJellyfinDeviceId();
         QString saveErr;
         if (!SetupStore::saveAccountDraft(saved, &saveErr)) {
             finishOp(draft.appId, false, saveErr);
@@ -520,6 +529,7 @@ void SuiteAccountManager::completeFinQuickConnect() {
         saved.token = token;
         saved.userId = uid;
         saved.username = uname;
+        saved.deviceId = ensureJellyfinDeviceId();
         QString saveErr;
         if (!SetupStore::saveAccountDraft(saved, &saveErr)) {
             finishOp(QStringLiteral("duofin"), false, saveErr);
@@ -545,14 +555,15 @@ void SuiteAccountManager::probeBooks(const AppCredentialDraft &draft, const QStr
     trackReply(reply);
     connect(reply, &QNetworkReply::finished, this, [this, reply, draft, cands, idx, cand, firstErr]() {
         const QByteArray body = reply->readAll();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool okNet = (reply->error() == QNetworkReply::NoError);
         const QString err = okNet ? QString() : replyErrorText(reply, body);
         const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (okNet) {
+        if (okNet && code == 200) {
             const auto doc = QJsonDocument::fromJson(body);
-            const bool okPing = doc.isObject() ? doc.object().value(QStringLiteral("success")).toBool(true) : true;
+            const bool okPing = doc.isObject() && doc.object().value(QStringLiteral("success")).toBool(false);
             if (okPing) {
                 QString resolved = finalUrl.toString();
                 const QString suffix = QStringLiteral("/ping");
@@ -654,7 +665,7 @@ void SuiteAccountManager::probeManga(const AppCredentialDraft &draft, const QStr
         if (resolved.isEmpty())
             resolved = cand;
 
-        if (!opdsMode && (code == 200 || code == 401 || code == 403)) {
+        if (!opdsMode && ((code == 200 && QJsonDocument::fromJson(body).isObject()) || code == 401 || code == 403)) {
             Q_EMIT operationStatus(draft.appId, QStringLiteral("Kavita reachable — signing in..."));
             authMangaRest(draft, resolved);
             return;
@@ -748,22 +759,32 @@ void SuiteAccountManager::probeRead(const AppCredentialDraft &draft, const QStri
     connect(reply, &QNetworkReply::finished, this, [this, reply, draft, cands, idx, cand, firstErr]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QString errStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (code == 200 || code == 401 || code == 403) {
+        QString resolved = finalUrl.toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
+        if (resolved.endsWith(QLatin1String("/opds"), Qt::CaseInsensitive))
+            resolved.chop(5);
+        resolved = stripTrailingSlashes(resolved);
+        if (resolved.isEmpty())
+            resolved = cand;
+
+        const bool looksAtom = (code == 200 && body.contains("<feed"));
+        if (looksAtom || code == 401 || code == 403) {
             if (!draft.username.trimmed().isEmpty() || code == 401 || code == 403) {
                 Q_EMIT operationStatus(draft.appId, QStringLiteral("Calibre-Web OPDS reachable — verifying credentials..."));
-                authRead(draft, cand);
+                authRead(draft, resolved);
                 return;
             }
             AppCredentialDraft saved = draft;
-            saved.serverUrl = cand;
+            saved.serverUrl = resolved;
             QString saveErr;
             if (!SetupStore::saveAccountDraft(saved, &saveErr)) {
                 finishOp(draft.appId, false, saveErr);
                 return;
             }
-            finishOp(draft.appId, true, QStringLiteral("Verified & saved open Calibre-Web OPDS @ %1").arg(cand));
+            finishOp(draft.appId, true, QStringLiteral("Verified & saved open Calibre-Web OPDS @ %1").arg(resolved));
             return;
         }
         const QString reason = (code > 0) ? QStringLiteral("HTTP %1").arg(code) : errStr;
@@ -779,6 +800,7 @@ void SuiteAccountManager::probeRead(const AppCredentialDraft &draft, const QStri
 void SuiteAccountManager::authRead(const AppCredentialDraft &draft, const QString &resolvedUrl) {
     QNetworkRequest req{QUrl(resolvedUrl + QStringLiteral("/opds"))};
     req.setTransferTimeout(kAuthTimeoutMs);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("Accept", "application/atom+xml, application/xml, */*");
     if (!draft.username.trimmed().isEmpty()) {
         const QByteArray token = (draft.username.trimmed() + QLatin1Char(':') + draft.secret).toUtf8().toBase64();
@@ -791,18 +813,27 @@ void SuiteAccountManager::authRead(const AppCredentialDraft &draft, const QStrin
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto err = reply->error();
         const QString errStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (err == QNetworkReply::NoError && code >= 200 && code < 300) {
+        QString finalBase = finalUrl.toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
+        if (finalBase.endsWith(QLatin1String("/opds"), Qt::CaseInsensitive))
+            finalBase.chop(5);
+        finalBase = stripTrailingSlashes(finalBase);
+        if (finalBase.isEmpty())
+            finalBase = resolvedUrl;
+
+        if (err == QNetworkReply::NoError && code >= 200 && code < 300 && body.contains("<feed")) {
             AppCredentialDraft saved = draft;
-            saved.serverUrl = resolvedUrl;
+            saved.serverUrl = finalBase;
             QString saveErr;
             if (!SetupStore::saveAccountDraft(saved, &saveErr)) {
                 finishOp(draft.appId, false, saveErr);
                 return;
             }
             const QString u = draft.username.trimmed().isEmpty() ? QStringLiteral("Guest") : draft.username.trimmed();
-            finishOp(draft.appId, true, QStringLiteral("Verified & saved DuoRead account (%1) @ %2").arg(u, resolvedUrl));
+            finishOp(draft.appId, true, QStringLiteral("Verified & saved DuoRead account (%1) @ %2").arg(u, finalBase));
             return;
         }
         finishOp(draft.appId, false,
@@ -830,18 +861,32 @@ void SuiteAccountManager::probeTubePiped(const AppCredentialDraft &draft, const 
         const auto err = reply->error();
         const QString errStr = reply->errorString();
         const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (err == QNetworkReply::NoError && code >= 200 && code < 300 && !body.isEmpty()) {
+        const QJsonDocument pipedDoc = QJsonDocument::fromJson(body);
+        const bool isPipedJson = pipedDoc.isArray() ||
+                                 (pipedDoc.isObject() &&
+                                  (pipedDoc.object().contains(QStringLiteral("items")) ||
+                                   pipedDoc.object().contains(QStringLiteral("trending"))));
+        if (err == QNetworkReply::NoError && code >= 200 && code < 300 && isPipedJson) {
+            QString resolved = finalUrl.toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
+            if (resolved.endsWith(QLatin1String("/trending"), Qt::CaseInsensitive))
+                resolved.chop(9);
+            resolved = stripTrailingSlashes(resolved);
+            if (resolved.isEmpty())
+                resolved = cand;
+
             AppCredentialDraft saved = draft;
             saved.mode = QStringLiteral("piped");
-            saved.serverUrl = cand;
+            saved.apiFlavor = QStringLiteral("piped");
+            saved.serverUrl = resolved;
             QString saveErr;
             if (!SetupStore::saveAccountDraft(saved, &saveErr)) {
                 finishOp(draft.appId, false, saveErr);
                 return;
             }
-            finishOp(draft.appId, true, QStringLiteral("Verified & saved Piped backend @ %1").arg(cand));
+            finishOp(draft.appId, true, QStringLiteral("Verified & saved Piped backend @ %1").arg(resolved));
             return;
         }
         // Fallback check for Invidious /api/v1/trending on same host
@@ -857,17 +902,31 @@ void SuiteAccountManager::probeTubePiped(const AppCredentialDraft &draft, const 
                 const int ic = invReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                 const auto ie = invReply->error();
                 const QByteArray ib = invReply->readAll();
+                const QUrl invFinal = invReply->url();
                 invReply->deleteLater();
-                if (ie == QNetworkReply::NoError && ic >= 200 && ic < 300 && !ib.isEmpty()) {
+                const QJsonDocument invDoc = QJsonDocument::fromJson(ib);
+                const bool isInvJson = invDoc.isArray() ||
+                                       (invDoc.isObject() &&
+                                        (invDoc.object().contains(QStringLiteral("items")) ||
+                                         invDoc.object().contains(QStringLiteral("videos"))));
+                if (ie == QNetworkReply::NoError && ic >= 200 && ic < 300 && isInvJson) {
+                    QString resolved = invFinal.toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
+                    if (resolved.endsWith(QLatin1String("/api/v1/trending"), Qt::CaseInsensitive))
+                        resolved.chop(16);
+                    resolved = stripTrailingSlashes(resolved);
+                    if (resolved.isEmpty())
+                        resolved = cand;
+
                     AppCredentialDraft saved = draft;
                     saved.mode = QStringLiteral("piped");
-                    saved.serverUrl = cand;
+                    saved.apiFlavor = QStringLiteral("invidious");
+                    saved.serverUrl = resolved;
                     QString saveErr;
                     if (!SetupStore::saveAccountDraft(saved, &saveErr)) {
                         finishOp(draft.appId, false, saveErr);
                         return;
                     }
-                    finishOp(draft.appId, true, QStringLiteral("Verified & saved Invidious backend @ %1").arg(cand));
+                    finishOp(draft.appId, true, QStringLiteral("Verified & saved Invidious backend @ %1").arg(resolved));
                     return;
                 }
                 const QString reason = (code > 0) ? QStringLiteral("HTTP %1").arg(code) : errStr;
@@ -909,15 +968,25 @@ void SuiteAccountManager::probeSpot(const AppCredentialDraft &draft, const QStri
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto err = reply->error();
         const QString errStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (code == 200 || code == 401 || code == 403) {
+        const bool looksSpot = QJsonDocument::fromJson(body).isObject();
+        if ((code == 200 || code == 401 || code == 403) && looksSpot) {
+            QString resolved = finalUrl.toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
+            if (resolved.endsWith(QLatin1String("/me"), Qt::CaseInsensitive))
+                resolved.chop(3);
+            resolved = stripTrailingSlashes(resolved);
+            if (resolved.isEmpty())
+                resolved = cand;
+
             if (draft.secret.trimmed().isEmpty()) {
-                finishOp(draft.appId, false, QStringLiteral("Endpoint %1 reachable — enter Spotify OAuth Bearer token.").arg(cand));
+                finishOp(draft.appId, false, QStringLiteral("Endpoint %1 reachable — enter Spotify OAuth Bearer token.").arg(resolved));
                 return;
             }
             Q_EMIT operationStatus(draft.appId, QStringLiteral("Spotify endpoint reachable — verifying Bearer token..."));
-            authSpot(draft, cand);
+            authSpot(draft, resolved);
             return;
         }
         const QString reason = (err == QNetworkReply::NoError) ? QStringLiteral("HTTP %1").arg(code) : errStr;

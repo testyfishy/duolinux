@@ -2,10 +2,12 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 namespace duoread {
@@ -35,12 +37,15 @@ bool writeJsonFile(const QString &path, const QJsonObject &obj, bool secret = fa
     const QString dir = QFileInfo(path).absolutePath();
     if (!QDir().mkpath(dir))
         return false;
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    if (f.write(payload) != payload.size() || !f.commit())
         return false;
     if (secret)
-        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    return f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented)) >= 0;
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
 }
 
 } // namespace
@@ -87,6 +92,7 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(cfg.scrollSpeed), 1, 5);
     cfg.fontSizePx = std::clamp(obj.value(QStringLiteral("fontSizePx")).toInt(cfg.fontSizePx), 16, 36);
     cfg.lineHeightPct = std::clamp(obj.value(QStringLiteral("lineHeightPct")).toInt(cfg.lineHeightPct), 125, 200);
+    cfg.allowSelfSignedSsl = obj.value(QStringLiteral("allowSelfSignedSsl")).toBool(false);
     cfg.mirrorOskToTop = obj.value(QStringLiteral("mirrorOskToTop")).toBool(true);
     cfg.autoSyncReadState = obj.value(QStringLiteral("autoSyncReadState")).toBool(true);
     cfg.lastBookKey = obj.value(QStringLiteral("lastBookKey")).toString();
@@ -104,6 +110,7 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("scrollSpeed"), cfg.scrollSpeed);
     obj.insert(QStringLiteral("fontSizePx"), cfg.fontSizePx);
     obj.insert(QStringLiteral("lineHeightPct"), cfg.lineHeightPct);
+    obj.insert(QStringLiteral("allowSelfSignedSsl"), cfg.allowSelfSignedSsl);
     obj.insert(QStringLiteral("mirrorOskToTop"), cfg.mirrorOskToTop);
     obj.insert(QStringLiteral("autoSyncReadState"), cfg.autoSyncReadState);
     obj.insert(QStringLiteral("lastBookKey"), cfg.lastBookKey);
@@ -146,6 +153,7 @@ bool CalibreConfigStore::saveOfflineBook(const CalibreBook &book) {
         cur.id = o.value(QStringLiteral("id")).toString();
         cur.calibreId = o.value(QStringLiteral("calibreId")).toString();
         cur.title = o.value(QStringLiteral("title")).toString();
+        cur.offlineEpubPath = o.value(QStringLiteral("offlineEpubPath")).toString();
         if (cur.uniqueKey() != targetKey)
             next.append(o);
     }
@@ -176,6 +184,7 @@ bool CalibreConfigStore::removeOfflineBook(const QString &bookKey) {
         cur.id = o.value(QStringLiteral("id")).toString();
         cur.calibreId = o.value(QStringLiteral("calibreId")).toString();
         cur.title = o.value(QStringLiteral("title")).toString();
+        cur.offlineEpubPath = o.value(QStringLiteral("offlineEpubPath")).toString();
         if (cur.uniqueKey() == bookKey) {
             const QString epub = o.value(QStringLiteral("offlineEpubPath")).toString();
             if (!epub.isEmpty())

@@ -32,21 +32,24 @@ public:
 
     void fetchLibraries();
     void fetchInProgress();
-    void fetchLibraryItems(const QString &libraryId);
+    void fetchLibraryItems(const QString &libraryId, int page = 0);
     void searchLibrary(const QString &libraryId, const QString &query);
     void fetchBookDetails(const QString &itemId);
+    void refreshUserProgress();
 
-    void startPlaySession(const QString &itemId);
+    void startPlaySession(const QString &itemId, const QString &episodeId = {});
     void syncSession(const QString &sessionId, double currentTimeSec, double timeListenedSec, double durationSec);
     void closeSession(const QString &sessionId, double currentTimeSec, double timeListenedSec, double durationSec);
-    void updateProgressFallback(const QString &itemId, double currentTimeSec, double durationSec);
+    void updateProgressFallback(const QString &itemId, double currentTimeSec, double durationSec, bool isFinished = false);
 
     void createBookmark(const QString &itemId, double timeSec, const QString &title);
-    void deleteBookmark(const QString &itemId, double timeSec);
+    void deleteBookmark(const QString &itemId, double timeSec, const QString &rawTimeStr = {});
 
     void requestCover(const QString &itemId, int width = 400);
     void clearCoverCache();
 
+    bool isDownloadingOffline() const { return !m_downloadingItemId.isEmpty(); }
+    QString downloadingItemId() const { return m_downloadingItemId; }
     void downloadBookOffline(const AbsBookItem &book);
     QVector<AbsBookmark> bookmarksForItem(const QString &itemId) const;
     QPair<double, bool> cachedProgressForItem(const QString &itemId) const;
@@ -78,9 +81,11 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
 
     void pingCandidates(const QStringList &candidates, int index, const QString &firstError);
+    void fetchLibraryItemsPage(const QString &libraryId, int page, QVector<AbsBookItem> accumulated);
     AbsConfig m_config;
     QCache<QString, QPixmap> m_coverCache;
     QSet<QString> m_inFlightCovers;
+    QString m_downloadingItemId;
 
     struct ProgressEntry {
         double currentTime = 0.0;

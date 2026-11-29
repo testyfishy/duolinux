@@ -45,6 +45,20 @@ def build_epub_bytes(title: str, author: str) -> bytes:
             "</container>",
         )
         zf.writestr(
+            "OEBPS/images/fig.png",
+            make_cover_png(16, 185, 129, 59, 130, 246),
+        )
+        zf.writestr(
+            "OEBPS/toc.ncx",
+            f'<?xml version="1.0" encoding="UTF-8"?>'
+            f'<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+            f"<head></head><docTitle><text>{title}</text></docTitle><navMap>"
+            f'<navPoint id="np1" playOrder="1"><navLabel><text>I. Dawn on the Handheld (TOC)</text></navLabel><content src="ch1.xhtml"/></navPoint>'
+            f'<navPoint id="np2" playOrder="2"><navLabel><text>II. Dual Screen Typography</text></navLabel><content src="ch2.xhtml"/></navPoint>'
+            f'<navPoint id="np3" playOrder="3"><navLabel><text>III. Epilogue &amp; Spec Table</text></navLabel><content src="ch3.xhtml"/></navPoint>'
+            f"</navMap></ncx>",
+        )
+        zf.writestr(
             "OEBPS/content.opf",
             f'<?xml version="1.0" encoding="UTF-8"?>'
             f'<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="2.0">'
@@ -52,24 +66,33 @@ def build_epub_bytes(title: str, author: str) -> bytes:
             f"<dc:title>{title}</dc:title><dc:creator>{author}</dc:creator>"
             f"</metadata>"
             f"<manifest>"
+            f'<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            f'<item id="fig" href="images/fig.png" media-type="image/png"/>'
             f'<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
             f'<item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>'
             f'<item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>'
             f"</manifest>"
-            f'<spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine>'
+            f'<spine toc="ncx"><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine>'
             f"</package>",
         )
         for ch_idx, heading in [(1, "Dawn on the Handheld"), (2, "The Dual Screen Scroll"), (3, "Nightlight Epilogue")]:
             paras = "\n".join(
-                f"<p>Chapter {ch_idx} paragraph {p}: Designed specifically for DuoRead on the Retroid Pocket Duo Lite "
-                f"so top-screen typography stays calm while large chapter controls sit below.</p>"
+                f"<p>Chapter {ch_idx} paragraph {p}&nbsp;&mdash; &ldquo;DuoRead&rdquo; typography check "
+                f"so top-screen reading stays crisp after named HTML entities.</p>"
                 for p in range(1, 28)
+            )
+            extra = (
+                '<p><img src="images/fig.png" alt="Device Diagram"/></p>'
+                '<table><tr><th>Display</th><th>Panel</th></tr><tr><td>Top</td><td>DSI AMOLED</td></tr></table>'
+                '<p>Post-entity &amp; post-table tail marker: END_MARKER_PRESENT.</p>'
+                if ch_idx == 1
+                else ""
             )
             zf.writestr(
                 f"OEBPS/ch{ch_idx}.xhtml",
                 f'<?xml version="1.0" encoding="UTF-8"?>'
-                f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{heading}</title></head>'
-                f"<body><h1>{heading}</h1>{paras}</body></html>",
+                f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{title}</title></head>'
+                f"<body><h1>{heading}</h1>{paras}{extra}</body></html>",
             )
     return buf.getvalue()
 
@@ -96,6 +119,9 @@ STATE = {
     "downloads": [],
     "auth_ok": 0,
     "opds_hits": 0,
+    "web_logins": 0,
+    "csrf_token": "cw-csrf-tok-99",
+    "session_cookie": "cw-session-xyz",
 }
 STATE_LOCK = threading.Lock()
 
@@ -106,10 +132,13 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _send(self, code: int, ctype: str, body: bytes):
+    def _send(self, code: int, ctype: str, body: bytes, extra_headers=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -134,6 +163,30 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, "application/json", json.dumps(snap).encode())
             return
 
+        if path == "/":
+            cookie = self.headers.get("Cookie", "")
+            if STATE["session_cookie"] in cookie:
+                html = f'<!DOCTYPE html><html><head><meta name="csrf-token" content="{STATE["csrf_token"]}"/></head><body>OK</body></html>'.encode()
+                self._send(200, "text/html; charset=utf-8", html)
+            else:
+                self._send(200, "text/html; charset=utf-8", b'<form action="/login"><input name="password"/></form>')
+            return
+
+        if path == "/login":
+            html = (
+                f'<!DOCTYPE html><html><body><form method="post" action="/login">'
+                f'<input type="hidden" name="csrf_token" value="{STATE["csrf_token"]}"/>'
+                f'<input type="text" name="username"/><input type="password" name="password"/>'
+                f"</form></body></html>"
+            ).encode()
+            self._send(
+                200,
+                "text/html; charset=utf-8",
+                html,
+                extra_headers=[("Set-Cookie", f'session={STATE["session_cookie"]}; Path=/')],
+            )
+            return
+
         if path.startswith("/opds"):
             if not self._check_auth():
                 self.send_response(401)
@@ -142,14 +195,46 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 return
 
-        if path in ("/opds", "/opds/new", "/opds/search"):
+        if path == "/opds":
+            with STATE_LOCK:
+                STATE["opds_hits"] += 1
+            xml = (
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<feed xmlns="http://www.w3.org/2005/Atom">'
+                "<title>Calibre-Web Mock Library</title>"
+                "<entry>"
+                "<id>urn:opds:books</id>"
+                "<title>All Books</title>"
+                "<summary>Browse complete library</summary>"
+                '<link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=acquisition" href="/opds/books"/>'
+                "</entry>"
+                "<entry>"
+                "<id>urn:opds:new</id>"
+                "<title>New Books</title>"
+                "<summary>Recently added ebooks</summary>"
+                '<link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=acquisition" href="/opds/new"/>'
+                "</entry>"
+                "</feed>"
+            ).encode()
+            self._send(200, "application/atom+xml; charset=utf-8", xml)
+            return
+
+        if path in ("/opds/books", "/opds/new", "/opds/search"):
             with STATE_LOCK:
                 STATE["opds_hits"] += 1
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("query") or [""])[0].strip().lower()
+            offset = int((qs.get("offset") or ["0"])[0] or 0)
             selected = [b for b in BOOKS if not q or q in b["title"].lower() or q in b["author"].lower()]
             if path == "/opds/new":
                 selected = list(reversed(selected))
+            next_link = ""
+            if path == "/opds/books" and not q:
+                if offset == 0 and len(selected) > 1:
+                    next_link = '<link rel="next" href="/opds/books?offset=1"/>'
+                    selected = selected[:1]
+                elif offset > 0:
+                    selected = selected[offset:offset + 1]
             entries = []
             for b in selected:
                 entries.append(
@@ -157,7 +242,7 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
                     f"<id>urn:calibre:book:{b['id']}</id>"
                     f"<title>{b['title']}</title>"
                     f"<author><name>{b['author']}</name></author>"
-                    f"<summary>{b['summary']}</summary>"
+                    f"<summary>&lt;p&gt;{b['summary']}&lt;/p&gt;</summary>"
                     f'<link rel="http://opds-spec.org/image" type="image/png" href="/opds/cover/{b["id"]}.png"/>'
                     f'<link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/opds/download/{b["id"]}/epub/"/>'
                     f"</entry>"
@@ -165,7 +250,8 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
             xml = (
                 '<?xml version="1.0" encoding="utf-8"?>'
                 '<feed xmlns="http://www.w3.org/2005/Atom">'
-                "<title>Calibre-Web Mock Library</title>"
+                "<title>Calibre-Web Mock Books</title>"
+                + next_link
                 + "".join(entries)
                 + "</feed>"
             ).encode()
@@ -194,7 +280,35 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         n = int(self.headers.get("Content-Length", "0") or 0)
         body = self.rfile.read(n).decode("utf-8", errors="replace")
+        if parsed.path == "/login":
+            form = urllib.parse.parse_qs(body)
+            cookie = self.headers.get("Cookie", "")
+            csrf = (form.get("csrf_token") or [""])[0]
+            user = (form.get("username") or [""])[0]
+            pw = (form.get("password") or [""])[0]
+            if (
+                STATE["session_cookie"] in cookie
+                and csrf == STATE["csrf_token"]
+                and user == "reader"
+                and pw == "secret123"
+            ):
+                with STATE_LOCK:
+                    STATE["web_logins"] += 1
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie", f'session={STATE["session_cookie"]}; Path=/')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send(401, "text/html", b'<form><input name="password"/></form>')
+            return
+
         if parsed.path.startswith("/ajax/toggleread/"):
+            cookie = self.headers.get("Cookie", "")
+            csrf_hdr = self.headers.get("X-CSRFToken", "")
+            if STATE["session_cookie"] not in cookie or csrf_hdr != STATE["csrf_token"]:
+                self._send(400, "text/html", b"<form>CSRF or session required</form>")
+                return
             bid = parsed.path.rsplit("/", 1)[-1]
             with STATE_LOCK:
                 STATE["toggleread"].append({"bookId": bid, "body": body})

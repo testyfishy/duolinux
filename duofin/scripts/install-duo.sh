@@ -20,9 +20,20 @@ fi
 
 echo "==> Checking runtime dependencies on $TARGET..."
 ssh -n "${SSH_OPTS[@]}" "$TARGET" '
-    dpkg -s libmpv2 >/dev/null 2>&1 || {
-        apt-get update && apt-get install -y --no-install-recommends libmpv2
-    }
+    missing=""
+    for pkg in libmpv2 zlib1g python3 yt-dlp libqt6openglwidgets6 qt6-wayland; do
+        if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+            missing="$missing $pkg"
+        fi
+    done
+    if [ -n "$missing" ]; then
+        echo "==> Missing runtime packages:$missing (attempting install)..."
+        if apt-get update && apt-get install -y --no-install-recommends $missing; then
+            echo "==> Runtime dependencies installed."
+        else
+            echo "==> Warning: could not auto-install:$missing (continuing install)" >&2
+        fi
+    fi
 '
 
 stage_kwin_rules="/tmp/duo-suite-kwin-rules.ini"
@@ -77,7 +88,7 @@ chown duo:duo /home/duo/.local/share/icons /home/duo/.local/share/icons/hicolor 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
-su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus kbuildsycoca6 --noincremental" >/dev/null 2>&1 || true
+su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus XDG_CURRENT_DESKTOP=KDE XDG_MENU_PREFIX=plasma- kbuildsycoca6 --noincremental" >/dev/null 2>&1 || true
 
 KWINRC="/home/duo/.config/kwinrulesrc"
 if [ -f "$KWINRC" ]; then
@@ -90,13 +101,16 @@ import configparser, sys
 kwin_path, rules_path = sys.argv[1], sys.argv[2]
 
 class RawCaseConfig(configparser.RawConfigParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("strict", False)
+        super().__init__(*args, **kwargs)
     def optionxform(self, optionstr):
         return optionstr
 
-dst = RawCaseConfig()
+dst = RawCaseConfig(strict=False)
 dst.read(kwin_path, encoding="utf-8")
 
-src = RawCaseConfig()
+src = RawCaseConfig(strict=False)
 src.read(rules_path, encoding="utf-8")
 
 if not dst.has_section("General"):

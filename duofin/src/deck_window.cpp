@@ -10,6 +10,8 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -17,17 +19,20 @@
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScroller>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QSlider>
@@ -161,8 +166,21 @@ void TouchSlider::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
-    setStyleSheet(QStringLiteral("CinemaDimOverlay { background-color: #000000; }"));
+    setObjectName(QStringLiteral("CinemaDimOverlay"));
+    setAttribute(Qt::WA_StyledBackground, true);
+    setAutoFillBackground(true);
+    setStyleSheet(QStringLiteral("#CinemaDimOverlay { background-color: #000000; }"));
     setFocusPolicy(Qt::StrongFocus);
+    if (parent) {
+        parent->installEventFilter(this);
+        setGeometry(parent->rect());
+    }
+    m_clockTimer = new QTimer(this);
+    m_clockTimer->setInterval(15000);
+    connect(m_clockTimer, &QTimer::timeout, this, [this]() {
+        if (m_clockLabel && isVisible())
+            m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
+    });
 
     auto *lay = new QVBoxLayout(this);
     lay->setAlignment(Qt::AlignCenter);
@@ -211,6 +229,35 @@ void CinemaDimOverlay::updateStatus(double posSec, double durSec) {
     }
 }
 
+bool CinemaDimOverlay::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == parentWidget() && event->type() == QEvent::Resize)
+        setGeometry(parentWidget()->rect());
+    return QWidget::eventFilter(watched, event);
+}
+
+void CinemaDimOverlay::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter p(this);
+    p.fillRect(rect(), Qt::black);
+}
+
+void CinemaDimOverlay::showEvent(QShowEvent *event) {
+    if (parentWidget())
+        setGeometry(parentWidget()->rect());
+    raise();
+    if (m_clockLabel)
+        m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
+    if (m_clockTimer)
+        m_clockTimer->start();
+    QWidget::showEvent(event);
+}
+
+void CinemaDimOverlay::hideEvent(QHideEvent *event) {
+    if (m_clockTimer)
+        m_clockTimer->stop();
+    QWidget::hideEvent(event);
+}
+
 void CinemaDimOverlay::mousePressEvent(QMouseEvent *event) {
     event->accept();
     Q_EMIT wakeRequested();
@@ -230,6 +277,7 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
 
     buildUi();
     setThemeMode(parseThemeMode(m_cfg.themeMode), false);
+    qApp->installEventFilter(this);
 
     m_qcPollTimer = new QTimer(this);
     m_qcPollTimer->setInterval(2000);
@@ -269,7 +317,7 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
             connect(le, &QLineEdit::textChanged, this, [this]() { syncOskUiState(); });
     }
     if (!duoshared::DuoOskWatcher::isOskScriptAvailable()) {
-        for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn}) {
+        for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn, m_settingsTestOskBtn}) {
             if (b)
                 b->hide();
         }
@@ -867,6 +915,13 @@ QWidget *DeckWindow::createBrowsePage() {
     testRow->setSpacing(8);
     m_settingsTestFileEdit = new QLineEdit(settingsInner);
     m_settingsTestFileEdit->setPlaceholderText(QStringLiteral("/path/to/video.mp4 or stream URL"));
+    m_settingsTestOskBtn = new QPushButton(QStringLiteral("⌨"), settingsInner);
+    m_settingsTestOskBtn->setMinimumSize(54, 48);
+    connect(m_settingsTestOskBtn, &QPushButton::clicked, this, [this]() {
+        m_settingsTestFileEdit->setFocus();
+        m_activeInput = m_settingsTestFileEdit;
+        duoshared::DuoOskWatcher::toggleOsk();
+    });
     auto *pickBtn = new QPushButton(QStringLiteral("Browse"), settingsInner);
     pickBtn->setMinimumWidth(104);
     auto *playTestBtn = new QPushButton(QStringLiteral("Play"), settingsInner);
@@ -883,6 +938,7 @@ QWidget *DeckWindow::createBrowsePage() {
             startLocalTestPlayback(p);
     });
     testRow->addWidget(m_settingsTestFileEdit, 1);
+    testRow->addWidget(m_settingsTestOskBtn);
     testRow->addWidget(pickBtn);
     testRow->addWidget(playTestBtn);
 
@@ -1149,8 +1205,13 @@ QWidget *DeckWindow::createPlaybackPage() {
         if (m_syncingControls || idx < 0)
             return;
         const int id = m_audioCombo->currentData().toInt();
-        if (id > 0)
+        if (!m_activeSession.isDirectPlay && m_hasActiveSession && !m_activeSession.isLocalTest &&
+            m_activeSession.audioTracks.size() > 1 && id >= 0) {
+            const double pos = m_stage->mpvWidget()->position();
+            playBrowseItem(m_activeSession.item, m_activeSession.maxBitrateMbps, pos, id);
+        } else if (id > 0) {
             m_stage->mpvWidget()->setAudioTrack(id);
+        }
     });
 
     m_subCombo = new QComboBox(tracksTab);
@@ -1171,11 +1232,26 @@ QWidget *DeckWindow::createPlaybackPage() {
     m_subDelayLabel = new QLabel(QStringLiteral("0.0s"), tracksTab);
     m_subDelayLabel->setFixedWidth(60);
     m_subDelayLabel->setAlignment(Qt::AlignCenter);
-    connect(sdM5, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(m_curSubDelay - 0.5); });
-    connect(sdM1, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(m_curSubDelay - 0.1); });
-    connect(sd0, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(0.0); });
-    connect(sdP1, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(m_curSubDelay + 0.1); });
-    connect(sdP5, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubDelay(m_curSubDelay + 0.5); });
+    connect(sdM5, &QPushButton::clicked, this, [this]() {
+        m_curSubDelay -= 0.5;
+        m_stage->mpvWidget()->setSubDelay(m_curSubDelay);
+    });
+    connect(sdM1, &QPushButton::clicked, this, [this]() {
+        m_curSubDelay -= 0.1;
+        m_stage->mpvWidget()->setSubDelay(m_curSubDelay);
+    });
+    connect(sd0, &QPushButton::clicked, this, [this]() {
+        m_curSubDelay = 0.0;
+        m_stage->mpvWidget()->setSubDelay(0.0);
+    });
+    connect(sdP1, &QPushButton::clicked, this, [this]() {
+        m_curSubDelay += 0.1;
+        m_stage->mpvWidget()->setSubDelay(m_curSubDelay);
+    });
+    connect(sdP5, &QPushButton::clicked, this, [this]() {
+        m_curSubDelay += 0.5;
+        m_stage->mpvWidget()->setSubDelay(m_curSubDelay);
+    });
     subDelayRow->addWidget(m_subDelayLabel);
     for (QPushButton *b : {sdM5, sdM1, sd0, sdP1, sdP5})
         subDelayRow->addWidget(b);
@@ -1188,9 +1264,18 @@ QWidget *DeckWindow::createPlaybackPage() {
     m_audioDelayLabel = new QLabel(QStringLiteral("0 ms"), tracksTab);
     m_audioDelayLabel->setFixedWidth(64);
     m_audioDelayLabel->setAlignment(Qt::AlignCenter);
-    connect(adM50, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setAudioDelay(m_curAudioDelay - 0.05); });
-    connect(ad0, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setAudioDelay(0.0); });
-    connect(adP50, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setAudioDelay(m_curAudioDelay + 0.05); });
+    connect(adM50, &QPushButton::clicked, this, [this]() {
+        m_curAudioDelay -= 0.05;
+        m_stage->mpvWidget()->setAudioDelay(m_curAudioDelay);
+    });
+    connect(ad0, &QPushButton::clicked, this, [this]() {
+        m_curAudioDelay = 0.0;
+        m_stage->mpvWidget()->setAudioDelay(0.0);
+    });
+    connect(adP50, &QPushButton::clicked, this, [this]() {
+        m_curAudioDelay += 0.05;
+        m_stage->mpvWidget()->setAudioDelay(m_curAudioDelay);
+    });
     audDelayRow->addWidget(m_audioDelayLabel);
     audDelayRow->addWidget(adM50);
     audDelayRow->addWidget(ad0);
@@ -1204,9 +1289,18 @@ QWidget *DeckWindow::createPlaybackPage() {
     m_subScaleLabel = new QLabel(QStringLiteral("1.00x"), tracksTab);
     m_subScaleLabel->setFixedWidth(60);
     m_subScaleLabel->setAlignment(Qt::AlignCenter);
-    connect(ssDown, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubScale(m_curSubScale - 0.15); });
-    connect(ssReset, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubScale(1.0); });
-    connect(ssUp, &QPushButton::clicked, this, [this]() { m_stage->mpvWidget()->setSubScale(m_curSubScale + 0.15); });
+    connect(ssDown, &QPushButton::clicked, this, [this]() {
+        m_curSubScale = std::clamp(m_curSubScale - 0.15, 0.3, 3.0);
+        m_stage->mpvWidget()->setSubScale(m_curSubScale);
+    });
+    connect(ssReset, &QPushButton::clicked, this, [this]() {
+        m_curSubScale = 1.0;
+        m_stage->mpvWidget()->setSubScale(1.0);
+    });
+    connect(ssUp, &QPushButton::clicked, this, [this]() {
+        m_curSubScale = std::clamp(m_curSubScale + 0.15, 0.3, 3.0);
+        m_stage->mpvWidget()->setSubScale(m_curSubScale);
+    });
     subScaleRow->addWidget(m_subScaleLabel);
     subScaleRow->addWidget(ssDown);
     subScaleRow->addWidget(ssReset);
@@ -1304,7 +1398,14 @@ QWidget *DeckWindow::createPlaybackPage() {
     connect(m_liveHwdecCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls)
             return;
-        m_stage->mpvWidget()->setHwdec(m_liveHwdecCombo->currentData().toString());
+        m_cfg.hwdecMode = m_liveHwdecCombo->currentData().toString();
+        if (m_settingsHwdecCombo) {
+            const QSignalBlocker b(m_settingsHwdecCombo);
+            if (const int idx = m_settingsHwdecCombo->findData(m_cfg.hwdecMode); idx >= 0)
+                m_settingsHwdecCombo->setCurrentIndex(idx);
+        }
+        saveConfig();
+        m_stage->mpvWidget()->setHwdec(m_cfg.hwdecMode);
     });
 
     m_liveQualityCombo = new QComboBox(vidTab);
@@ -1320,7 +1421,7 @@ QWidget *DeckWindow::createPlaybackPage() {
             return;
         const int newMbps = m_liveQualityCombo->currentData().toInt();
         const double pos = m_stage->mpvWidget()->position();
-        playBrowseItem(m_activeSession.item, newMbps, pos);
+        playBrowseItem(m_activeSession.item, newMbps, pos, m_activeSession.audioStreamIndex);
     });
 
     auto *themeRow = new QHBoxLayout();
@@ -1359,14 +1460,18 @@ QWidget *DeckWindow::createPlaybackPage() {
     chLbl->setObjectName(QStringLiteral("SectionHeading"));
     m_chaptersList = new QListWidget(chapTab);
     enableTouchScroll(m_chaptersList);
-    connect(m_chaptersList, &QListWidget::itemActivated, this, [this](QListWidgetItem *it) {
-        if (it)
-            m_stage->mpvWidget()->seekAbsolute(it->data(Qt::UserRole).toDouble());
-    });
-    connect(m_chaptersList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
-        if (it)
-            m_stage->mpvWidget()->seekAbsolute(it->data(Qt::UserRole).toDouble());
-    });
+    auto seekChapterOnce = [this](QListWidgetItem *it) {
+        if (!it)
+            return;
+        static qint64 lastMs = 0;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - lastMs < 150)
+            return;
+        lastMs = now;
+        m_stage->mpvWidget()->seekAbsolute(it->data(Qt::UserRole).toDouble());
+    };
+    connect(m_chaptersList, &QListWidget::itemActivated, this, seekChapterOnce);
+    connect(m_chaptersList, &QListWidget::itemClicked, this, seekChapterOnce);
     chCol->addWidget(chLbl);
     chCol->addWidget(m_chaptersList, 1);
 
@@ -1375,16 +1480,19 @@ QWidget *DeckWindow::createPlaybackPage() {
     qLbl->setObjectName(QStringLiteral("SectionHeading"));
     m_queueList = new QListWidget(chapTab);
     enableTouchScroll(m_queueList);
-    connect(m_queueList, &QListWidget::itemClicked, this, [this](QListWidgetItem *) {
-        const int r = m_queueList->currentRow();
-        if (r >= 0 && r < m_episodeQueue.size())
-            playBrowseItem(m_episodeQueue[r]);
-    });
-    connect(m_queueList, &QListWidget::itemActivated, this, [this](QListWidgetItem *) {
-        const int r = m_queueList->currentRow();
-        if (r >= 0 && r < m_episodeQueue.size())
-            playBrowseItem(m_episodeQueue[r]);
-    });
+    auto openQueueRow = [this](QListWidgetItem *it) {
+        const int r = it ? m_queueList->row(it) : m_queueList->currentRow();
+        if (r < 0 || r >= m_episodeQueue.size())
+            return;
+        static qint64 lastMs = 0;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - lastMs < 150)
+            return;
+        lastMs = now;
+        playBrowseItem(m_episodeQueue[r]);
+    };
+    connect(m_queueList, &QListWidget::itemClicked, this, openQueueRow);
+    connect(m_queueList, &QListWidget::itemActivated, this, openQueueRow);
     qCol->addWidget(qLbl);
     qCol->addWidget(m_queueList, 1);
 
@@ -1555,9 +1663,16 @@ void DeckWindow::onQuickConnectPollTick() {
 void DeckWindow::onQuickConnectPolled(bool ok, const QuickConnectState &state, const QString &error) {
     if (!ok) {
         m_qcStatusLabel->setText(QStringLiteral("Waiting (%1)").arg(error));
+        if (error.contains(QLatin1String("401")) || error.contains(QLatin1String("403")) ||
+            error.contains(QLatin1String("404"))) {
+            stopQuickConnect();
+            m_loginErrorLabel->setText(QStringLiteral("Quick Connect expired or unavailable: %1").arg(error));
+            m_loginErrorLabel->show();
+        }
         return;
     }
-    if (state.authenticated) {
+    if (state.authenticated && !m_qcAuthenticating) {
+        m_qcAuthenticating = true;
         m_qcPollTimer->stop();
         m_qcStatusLabel->setText(QStringLiteral("Approved! Signing in..."));
         m_client->authenticateWithQuickConnect(m_validatedServerUrl, m_qcSecret);
@@ -1567,6 +1682,7 @@ void DeckWindow::onQuickConnectPolled(bool ok, const QuickConnectState &state, c
 void DeckWindow::stopQuickConnect() {
     m_qcPollTimer->stop();
     m_qcSecret.clear();
+    m_qcAuthenticating = false;
     m_qcCodeLabel->setText(QStringLiteral("--- ---"));
     m_qcStatusLabel->setText(QStringLiteral("Tap below to generate a 6-digit login code"));
     m_qcBtn->setText(QStringLiteral("Start Quick Connect"));
@@ -1619,12 +1735,28 @@ void DeckWindow::onAuthenticated(bool ok,
 
 void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const QString &error) {
     if (!ok) {
+        if (error.contains(QLatin1String("401")) || error.contains(QLatin1String("Unauthorized"), Qt::CaseInsensitive)) {
+            m_cfg.accessToken.clear();
+            m_cfg.userId.clear();
+            saveConfig();
+            m_rootStack->setCurrentIndex(0);
+            if (m_loginStepStack)
+                m_loginStepStack->setCurrentIndex(!m_cfg.serverUrl.isEmpty() ? 1 : 0);
+            if (m_connectedServerPill && !m_cfg.serverUrl.isEmpty())
+                m_connectedServerPill->setText(m_cfg.serverUrl);
+            m_loginErrorLabel->setText(QStringLiteral("Session expired — please sign in again (%1)").arg(error));
+            m_loginErrorLabel->show();
+            m_stage->showWelcome(QStringLiteral("Session expired — sign in on the bottom screen"));
+            return;
+        }
         m_selectedSummaryLabel->setText(QStringLiteral("Library load failed: %1").arg(error));
         m_stage->showWelcome(QStringLiteral("Failed to load libraries: %1").arg(error));
         return;
     }
     m_views = views;
     m_libViewButtons.clear();
+
+    const QString activeRootId = m_browsePath.isEmpty() ? QString() : m_browsePath.first().parentId;
 
     auto *lay = qobject_cast<QHBoxLayout *>(m_libBarWidget->layout());
     while (lay && lay->count() > 0) {
@@ -1639,7 +1771,8 @@ void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const
         auto *btn = new QPushButton(v.name, m_libBarWidget);
         btn->setCheckable(true);
         btn->setMinimumHeight(46);
-        btn->setChecked(i == 0);
+        const bool isCurrentRoot = !activeRootId.isEmpty() ? (v.id == activeRootId) : (i == 0);
+        btn->setChecked(isCurrentRoot);
         connect(btn, &QPushButton::clicked, this, [this, btn, v]() {
             for (QPushButton *other : std::as_const(m_libViewButtons))
                 other->setChecked(other == btn);
@@ -1845,17 +1978,21 @@ void DeckWindow::openBrowseItem(const MediaItem &item) {
     m_client->fetchItems(QStringLiteral("lib"), item.id);
 }
 
-void DeckWindow::playBrowseItem(const MediaItem &item, int overrideBitrateMbps, double overridePosSec) {
+void DeckWindow::playBrowseItem(const MediaItem &item, int overrideBitrateMbps, double overridePosSec, int audioStreamIndex) {
     const int bitrate = (overrideBitrateMbps >= 0) ? overrideBitrateMbps : m_cfg.maxBitrateMbps;
     m_playTitleLabel->setText(item.displayTitle());
     m_lastStatsText = QStringLiteral("Requesting stream from Jellyfin...");
     m_playStatsLabel->setText(m_lastStatsText);
-    m_client->requestPlayback(item, bitrate, overridePosSec);
+    m_client->requestPlayback(item, bitrate, overridePosSec, audioStreamIndex);
 }
 
 void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const QString &error) {
     if (!ok) {
         const QString msg = QStringLiteral("Playback error: %1").arg(error);
+        m_progressReportTimer->stop();
+        if (m_hasActiveSession && m_stage && m_stage->mpvWidget())
+            m_stage->mpvWidget()->stop();
+        m_hasActiveSession = false;
         if (m_rootStack->currentIndex() == 2)
             m_playStatsLabel->setText(msg);
         else
@@ -1870,13 +2007,17 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
 
     m_hasActiveSession = true;
     m_activeSession = session;
+    m_curSubDelay = 0.0;
+    m_curAudioDelay = 0.0;
     onMpvChaptersChanged(session.chapters);
 
     m_syncingControls = true;
     m_playTitleLabel->setText(session.item.displayTitle());
-    m_lastStatsText = session.isDirectPlay ? QStringLiteral("Direct Play · Connecting...")
-                                           : QStringLiteral("Transcode (%1 Mbps) · Connecting...")
-                                                 .arg(session.maxBitrateMbps);
+    m_lastStatsText = session.isDirectPlay
+                          ? QStringLiteral("Direct Play · Connecting...")
+                          : (session.maxBitrateMbps > 0
+                                 ? QStringLiteral("Transcode (%1 Mbps) · Connecting...").arg(session.maxBitrateMbps)
+                                 : QStringLiteral("Transcode (Auto) · Connecting..."));
     m_playStatsLabel->setText(m_lastStatsText);
     if (const int idx = m_liveHwdecCombo->findData(m_cfg.hwdecMode); idx >= 0)
         m_liveHwdecCombo->setCurrentIndex(idx);
@@ -1914,10 +2055,13 @@ void DeckWindow::shutdownPlayback() {
             m_client->reportPlaybackStopped(m_activeSession, m_stage->mpvWidget()->position());
         m_stage->stopPlayback();
     }
+    const bool wasLocalTest = m_activeSession.isLocalTest;
     m_hasActiveSession = false;
     m_rootStack->setCurrentIndex(1);
     if (!m_cfg.hasSession())
         m_rootStack->setCurrentIndex(0);
+    else if (!wasLocalTest && m_client)
+        m_client->fetchHomeData();
 }
 
 void DeckWindow::playEpisodeOffset(int delta) {
@@ -1995,10 +2139,24 @@ void DeckWindow::onMpvTracksChanged(const QVector<StreamTrack> &audio,
                                     int activeSid) {
     m_syncingControls = true;
     m_audioCombo->clear();
-    for (const auto &a : audio)
-        m_audioCombo->addItem(a.title, a.id);
-    if (const int idx = m_audioCombo->findData(activeAid); idx >= 0)
-        m_audioCombo->setCurrentIndex(idx);
+    if (!m_activeSession.isDirectPlay && m_activeSession.audioTracks.size() > 1) {
+        int chosen = m_activeSession.audioStreamIndex;
+        for (const auto &a : std::as_const(m_activeSession.audioTracks)) {
+            QString lbl = a.title.isEmpty()
+                              ? (a.language.isEmpty() ? QStringLiteral("Audio %1").arg(a.index) : a.language.toUpper())
+                              : a.title;
+            m_audioCombo->addItem(lbl, a.index);
+            if (chosen < 0 && a.isDefault)
+                chosen = a.index;
+        }
+        if (const int idx = m_audioCombo->findData(chosen); idx >= 0)
+            m_audioCombo->setCurrentIndex(idx);
+    } else {
+        for (const auto &a : audio)
+            m_audioCombo->addItem(a.title, a.id);
+        if (const int idx = m_audioCombo->findData(activeAid); idx >= 0)
+            m_audioCombo->setCurrentIndex(idx);
+    }
 
     m_subCombo->clear();
     m_subCombo->addItem(QStringLiteral("Off"), 0);
@@ -2112,13 +2270,18 @@ void DeckWindow::syncOskUiState() {
         if (auto *s1 = qobject_cast<QVBoxLayout *>(m_loginStepStack->widget(1)->layout()))
             s1->setStretch(1, open ? 0 : 1);
     }
+    const int bIdxCur = m_browseStack ? m_browseStack->currentIndex() : 0;
+    const bool browseWantsOsk = (m_rootStack->currentIndex() == 1) &&
+                                (bIdxCur == 2 ||
+                                 (bIdxCur == 3 && m_settingsTestFileEdit && m_settingsTestFileEdit->hasFocus()));
+    const bool compactBrowse = open && browseWantsOsk;
     if (m_browseNavWidget)
-        m_browseNavWidget->setVisible(!open);
+        m_browseNavWidget->setVisible(!compactBrowse);
     if (m_actionBar && m_browseStack)
-        m_actionBar->setVisible(!open && m_browseStack->currentIndex() < 3);
+        m_actionBar->setVisible(!compactBrowse && m_browseStack->currentIndex() < 3);
 
     const QString kbdBtnText = open ? QStringLiteral("Hide ⌨") : QStringLiteral("⌨");
-    for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn}) {
+    for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn, m_settingsTestOskBtn}) {
         if (b) {
             b->setText(kbdBtnText);
             if (open)
@@ -2131,7 +2294,8 @@ void DeckWindow::syncOskUiState() {
     if (!m_stage)
         return;
 
-    if (!open || !m_cfg.mirrorTopOnKeyboard || m_rootStack->currentIndex() == 2) {
+    if (!open || !m_cfg.mirrorTopOnKeyboard || m_rootStack->currentIndex() == 2 ||
+        (m_rootStack->currentIndex() == 1 && !browseWantsOsk)) {
         m_stage->hideKeyboardMirror();
         return;
     }
@@ -2205,37 +2369,54 @@ void DeckWindow::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
 }
 
-void DeckWindow::keyPressEvent(QKeyEvent *event) {
-    if (m_rootStack->currentIndex() == 2 && m_stage && m_stage->mpvWidget()) {
-        switch (event->key()) {
-        case Qt::Key_Space:
-        case Qt::Key_K:
-            m_stage->mpvWidget()->togglePause();
-            event->accept();
-            return;
-        case Qt::Key_Left:
-            m_stage->mpvWidget()->seekRelative(-10.0);
-            event->accept();
-            return;
-        case Qt::Key_Right:
-            m_stage->mpvWidget()->seekRelative(10.0);
-            event->accept();
-            return;
-        case Qt::Key_M:
-            m_muteBtn->click();
-            event->accept();
-            return;
-        case Qt::Key_Escape:
-            if (m_dimOverlay->isVisible())
-                m_dimOverlay->hide();
-            else
-                shutdownPlayback();
-            event->accept();
-            return;
-        default:
-            break;
+bool DeckWindow::handlePlaybackKey(QKeyEvent *event) {
+    if (m_rootStack->currentIndex() != 2 || !m_stage || !m_stage->mpvWidget())
+        return false;
+    switch (event->key()) {
+    case Qt::Key_Space:
+    case Qt::Key_K:
+        m_stage->mpvWidget()->togglePause();
+        event->accept();
+        return true;
+    case Qt::Key_Left:
+        m_stage->mpvWidget()->seekRelative(-10.0);
+        event->accept();
+        return true;
+    case Qt::Key_Right:
+        m_stage->mpvWidget()->seekRelative(10.0);
+        event->accept();
+        return true;
+    case Qt::Key_M:
+        m_muteBtn->click();
+        event->accept();
+        return true;
+    case Qt::Key_Escape:
+        if (m_dimOverlay->isVisible())
+            m_dimOverlay->hide();
+        else
+            shutdownPlayback();
+        event->accept();
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool DeckWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::KeyPress && m_rootStack && m_rootStack->currentIndex() == 2) {
+        auto *w = qobject_cast<QWidget *>(watched);
+        if (w && isAncestorOf(w) && w != m_dimOverlay &&
+            !qobject_cast<QLineEdit *>(w) && !qobject_cast<QComboBox *>(w)) {
+            if (handlePlaybackKey(static_cast<QKeyEvent *>(event)))
+                return true;
         }
     }
+    return QWidget::eventFilter(watched, event);
+}
+
+void DeckWindow::keyPressEvent(QKeyEvent *event) {
+    if (handlePlaybackKey(event))
+        return;
     QWidget::keyPressEvent(event);
 }
 

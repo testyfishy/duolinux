@@ -156,6 +156,7 @@ class AbsState:
             "search_queries": [],
             "covers_fetched": 0,
             "play_sessions": 0,
+            "device_id_seen": "",
             "track0_hits": 0,
             "track1_hits": 0,
             "range_206_hits": 0,
@@ -375,9 +376,13 @@ class MockAbsHandler(http.server.BaseHTTPRequestHandler):
 
         if path.startswith("/api/items/") and path.endswith("/play"):
             iid = path.split("/")[3]
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+            dev_id = (payload.get("deviceInfo") or {}).get("deviceId", "")
             item = st.items.get(iid, st.items["book-1"])
             with st.lock:
                 st.audit["play_sessions"] += 1
+                if dev_id:
+                    st.audit["device_id_seen"] = dev_id
                 cur = st.progress.get(iid, {}).get("currentTime", 0.0)
             self._send_json(200, {
                 "id": "abs-sess-1",

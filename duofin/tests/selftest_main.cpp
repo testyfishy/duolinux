@@ -362,6 +362,7 @@ public:
               parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
 
         // Verify Top-Screen OSK Mirror setting toggle disables/restores Stage mirror cleanly
+        deck.switchBrowseTab(2); // Search tab has active text input -> browseWantsOsk=true
         deck.m_settingsOskMirrorCombo->setCurrentIndex(1); // false
         deck.m_oskWatcher->setSimulatedOpen(true);
         pumpEvents(120);
@@ -372,6 +373,7 @@ public:
         check("Enabling Top-Screen Keyboard Mirror activates Stage mirror cleanly",
               deck.m_cfg.mirrorTopOnKeyboard && stage.m_stack->currentIndex() == 3);
         deck.m_oskWatcher->setSimulatedOpen(std::nullopt);
+        deck.switchBrowseTab(3);
         pumpEvents(100);
 
         clickButtonContaining(&deck, QStringLiteral("Clear Image Cache"));
@@ -435,6 +437,13 @@ public:
         check("Subtitle selector picks external SRT track",
               deck.m_subCombo->currentIndex() == deck.m_subCombo->count() - 1);
         deck.m_subCombo->setCurrentIndex(0);
+        check("Subtitle selector turns Off cleanly",
+              waitUntil([&]() { return mpv->isVisible() && deck.m_subCombo->currentData().toInt() == 0; }));
+        deck.m_audioCombo->setCurrentIndex(1);
+        pumpEvents(350);
+        check("Subtitles remain Off across subsequent tracksChanged updates",
+              deck.m_subCombo->currentData().toInt() == 0);
+        deck.m_audioCombo->setCurrentIndex(0);
 
         clickButtonContaining(&deck, QStringLiteral("+0.5s"));
         check("Sub Delay +0.5s updates mpv & label",
@@ -514,18 +523,24 @@ public:
                   waitUntil([&]() { return mpv->position() >= 10.0; }, 5000));
         }
 
-        deck.m_nextEpBtn->click();
-        check("Next Episode button switches playback to Episode 2 (ep-2)",
+        // Seek near EOF to verify keep-open=yes + eof-reached triggers auto-next-episode to ep-2
+        mpv->seekAbsolute(mpv->duration() - 0.6);
+        check("EOF triggers eof-reached and auto-advances to Episode 2 (ep-2)",
               waitUntil([&]() {
                   return deck.m_activeSession.item.id == QLatin1String("ep-2") &&
                          mpv->duration() > 15.0;
               }, 15000));
 
-        // 15. Cinema Dim veil show & tap-to-wake
+        // 15. Cinema Dim veil show, solid black paint check, & tap-to-wake
         clickButtonContaining(&deck, QStringLiteral("Cinema Dim"));
         check("Cinema Dim veil activates",
               waitUntil([&]() { return deck.m_dimOverlay->isVisible(); }));
         {
+            const QImage dimShot = deck.m_dimOverlay->grab().toImage();
+            const QRgb cornerPx = dimShot.pixel(8, 8);
+            check("Cinema Dim renders solid AMOLED black background",
+                  qRed(cornerPx) <= 8 && qGreen(cornerPx) <= 8 && qBlue(cornerPx) <= 8);
+
             const QPointF pt(deck.m_dimOverlay->width() * 0.5, deck.m_dimOverlay->height() * 0.5);
             const QPointF gPt = deck.m_dimOverlay->mapToGlobal(pt);
             QMouseEvent press(QEvent::MouseButtonPress, pt, gPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);

@@ -9,6 +9,8 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QSslError>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QXmlStreamReader>
@@ -31,9 +33,48 @@ QString extractCalibreIdFromHref(const QString &href, const QString &entryId) {
     QRegularExpressionMatch m = dlRe.match(href);
     if (m.hasMatch())
         return m.captured(1);
-    static const QRegularExpression idRe(QStringLiteral("(\\d+)$"));
+    static const QRegularExpression idRe(QStringLiteral("calibre:(?:book:)?(\\d+)$"));
     m = idRe.match(entryId);
     return m.hasMatch() ? m.captured(1) : QString();
+}
+
+QString stripHtmlSummary(const QString &raw) {
+    QString s = raw;
+    s.remove(QRegularExpression(QStringLiteral("<[^>]+>")));
+    s.replace(QLatin1String("&nbsp;"), QLatin1String(" "));
+    s.replace(QLatin1String("&amp;"), QLatin1String("&"));
+    s.replace(QLatin1String("&lt;"), QLatin1String("<"));
+    s.replace(QLatin1String("&gt;"), QLatin1String(">"));
+    s.replace(QLatin1String("&quot;"), QLatin1String("\""));
+    s.replace(QLatin1String("&#39;"), QLatin1String("'"));
+    s.replace(QLatin1String("&apos;"), QLatin1String("'"));
+    return s.simplified();
+}
+
+QString extractCsrfToken(const QByteArray &htmlBytes) {
+    const QString html = QString::fromUtf8(htmlBytes);
+    static const QRegularExpression metaRe(
+        QStringLiteral("(?i)<meta[^>]+name=[\"']csrf-token[\"'][^>]+content=[\"']([^\"']+)[\"']"));
+    auto m = metaRe.match(html);
+    if (m.hasMatch())
+        return m.captured(1);
+    static const QRegularExpression inputRe1(
+        QStringLiteral("(?i)<input[^>]+name=[\"']csrf_token[\"'][^>]+value=[\"']([^\"']+)[\"']"));
+    m = inputRe1.match(html);
+    if (m.hasMatch())
+        return m.captured(1);
+    static const QRegularExpression inputRe2(
+        QStringLiteral("(?i)<input[^>]+value=[\"']([^\"']+)[\"'][^>]+name=[\"']csrf_token[\"']"));
+    m = inputRe2.match(html);
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+bool isLoginRedirect(const QUrl &finalUrl, const QByteArray &body) {
+    const QString path = finalUrl.path().toLower();
+    if (path.endsWith(QLatin1String("/login")) || path.contains(QLatin1String("/login?")))
+        return true;
+    const QByteArray low = body.left(2048).toLower();
+    return low.contains("<html") && low.contains("name=\"password\"");
 }
 
 QString safeCoverPath(const QString &key) {
@@ -52,12 +93,23 @@ QString safeCoverPath(const QString &key) {
 CalibreClient::CalibreClient(QObject *parent)
     : QObject(parent),
       m_nam(new QNetworkAccessManager(this)) {
+    connect(m_nam, &QNetworkAccessManager::sslErrors, this,
+            [this](QNetworkReply *reply, const QList<QSslError> &) {
+                if (m_cfg.allowSelfSignedSsl)
+                    reply->ignoreSslErrors();
+            });
     refreshOfflineIndex();
 }
 
 void CalibreClient::setConfig(const CalibreConfig &cfg) {
+    const QString nextUrl = normalizeUrl(cfg.serverUrl);
+    if (nextUrl != m_cfg.serverUrl || cfg.username != m_cfg.username || cfg.password != m_cfg.password) {
+        m_webSessionAuthed = false;
+        m_webSessionBaseUrl.clear();
+        m_lastCsrfToken.clear();
+    }
     m_cfg = cfg;
-    m_cfg.serverUrl = normalizeUrl(m_cfg.serverUrl);
+    m_cfg.serverUrl = nextUrl;
 }
 
 QString CalibreClient::normalizeUrl(const QString &raw) {
@@ -152,19 +204,23 @@ void CalibreClient::probeCandidates(const QStringList &candidates, int index, co
         const auto err = reply->error();
         const QString errStr = reply->errorString();
         const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (code == 200 || code == 401 || code == 403) {
-            const bool needsAuth = (code == 401 || code == 403);
-            const QString msg = needsAuth
-                                    ? QStringLiteral("Calibre-Web OPDS reachable (sign-in required)")
-                                    : (body.contains("<feed") ? QStringLiteral("Calibre-Web OPDS reachable")
-                                                              : QStringLiteral("Server reachable (HTTP %1)").arg(code));
-            Q_EMIT serverProbed(true, candidate, msg);
+        const bool redirectedLogin = isLoginRedirect(finalUrl, body);
+        const bool isFeed = body.contains("<feed");
+        if ((code == 401 || code == 403 || redirectedLogin) && code > 0) {
+            Q_EMIT serverProbed(true, candidate, QStringLiteral("Calibre-Web reachable (sign-in required)"));
+            return;
+        }
+        if (err == QNetworkReply::NoError && code == 200 && isFeed) {
+            Q_EMIT serverProbed(true, candidate, QStringLiteral("Calibre-Web OPDS reachable"));
             return;
         }
 
-        const QString reason = (err == QNetworkReply::NoError) ? QStringLiteral("HTTP %1").arg(code) : errStr;
+        const QString reason = (code == 200 && !isFeed)
+                                   ? QStringLiteral("Not an OPDS Atom feed")
+                                   : ((err == QNetworkReply::NoError) ? QStringLiteral("HTTP %1").arg(code) : errStr);
         const QString primary = firstError.isEmpty() ? QStringLiteral("%1 (%2)").arg(candidate, reason) : firstError;
         if (index + 1 < candidates.size()) {
             probeCandidates(candidates, index + 1, primary);
@@ -187,45 +243,60 @@ void CalibreClient::verifyAuth(const QString &baseUrl, const QString &username, 
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto err = reply->error();
         const QString errStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (err == QNetworkReply::NoError && code >= 200 && code < 300) {
+        if (err == QNetworkReply::NoError && code >= 200 && code < 300 &&
+            !isLoginRedirect(finalUrl, body) && body.contains("<feed")) {
             m_cfg.serverUrl = base;
             m_cfg.username = username.trimmed();
             m_cfg.password = password;
+            m_webSessionAuthed = false;
+            m_lastCsrfToken.clear();
             CalibreConfigStore::saveConfig(m_cfg);
             Q_EMIT authenticated(true,
                                  m_cfg.username.isEmpty() ? QStringLiteral("Guest") : m_cfg.username,
                                  QStringLiteral("Connected to Calibre-Web"));
             return;
         }
-        Q_EMIT authenticated(false, username,
-                             code > 0 ? QStringLiteral("Authentication failed (HTTP %1)").arg(code) : errStr);
+        const QString msg = isLoginRedirect(finalUrl, body) || (code >= 200 && code < 300 && !body.contains("<feed"))
+                                ? QStringLiteral("Server did not return a valid OPDS Atom feed (check OPDS settings / credentials)")
+                                : (code > 0 ? QStringLiteral("Authentication failed (HTTP %1)").arg(code) : errStr);
+        Q_EMIT authenticated(false, username, msg);
     });
 }
 
 void CalibreClient::fetchOpdsFeed(const QString &pathOrUrl) {
     if (m_cfg.serverUrl.isEmpty()) {
-        Q_EMIT feedLoaded({}, false, {}, QStringLiteral("No Calibre-Web server configured"));
+        Q_EMIT feedLoaded({}, false, {}, {}, QStringLiteral("No Calibre-Web server configured"));
         return;
     }
     const QString url = resolveUrl(m_cfg.serverUrl + QLatin1Char('/'),
                                    pathOrUrl.startsWith(QLatin1Char('/')) ? (m_cfg.serverUrl + pathOrUrl) : pathOrUrl);
     QNetworkReply *reply = m_nam->get(makeRequest(url, true));
     connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto err = reply->error();
         const QString errStr = reply->errorString();
         const QByteArray bytes = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
-        if (err != QNetworkReply::NoError) {
-            Q_EMIT feedLoaded({}, false, {}, errStr);
+        if (err != QNetworkReply::NoError || code >= 400 || isLoginRedirect(finalUrl, bytes) || !bytes.contains("<feed")) {
+            const QString reason = isLoginRedirect(finalUrl, bytes)
+                                       ? QStringLiteral("OPDS redirected to login page (HTTP 401/Auth required)")
+                                       : (!bytes.contains("<feed") && err == QNetworkReply::NoError
+                                              ? QStringLiteral("Response is not an OPDS Atom feed")
+                                              : errStr);
+            Q_EMIT feedLoaded({}, false, {}, {}, reason);
             return;
         }
         QString title;
-        QVector<CalibreBook> books = parseOpdsFeed(bytes, url, &title);
+        QString nextUrl;
+        QVector<CalibreBook> books = parseOpdsFeed(bytes, url, &title, &nextUrl);
         for (auto &b : books)
             annotateBook(b);
-        Q_EMIT feedLoaded(title, true, books, {});
+        Q_EMIT feedLoaded(title, true, books, nextUrl, {});
     });
 }
 
@@ -239,13 +310,16 @@ void CalibreClient::searchOpds(const QString &query) {
 
 QVector<CalibreBook> CalibreClient::parseOpdsFeed(const QByteArray &xmlBytes,
                                                   const QString &baseUrl,
-                                                  QString *titleOut) const {
+                                                  QString *titleOut,
+                                                  QString *nextUrlOut) const {
     QVector<CalibreBook> books;
     QXmlStreamReader xr(xmlBytes);
     bool inEntry = false;
     bool inAuthor = false;
+    bool sawEpub = false;
     CalibreBook cur;
     QString feedTitle;
+    QString nextUrl;
 
     while (!xr.atEnd()) {
         const auto tok = xr.readNext();
@@ -253,9 +327,15 @@ QVector<CalibreBook> CalibreClient::parseOpdsFeed(const QByteArray &xmlBytes,
             const QString tag = xr.name().toString().toLower();
             if (tag == QLatin1String("entry")) {
                 inEntry = true;
+                sawEpub = false;
                 cur = CalibreBook{};
             } else if (!inEntry && tag == QLatin1String("title") && feedTitle.isEmpty()) {
                 feedTitle = xr.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
+            } else if (!inEntry && tag == QLatin1String("link")) {
+                const QString rel = xr.attributes().value(QStringLiteral("rel")).toString().toLower();
+                const QString href = resolveUrl(baseUrl, xr.attributes().value(QStringLiteral("href")).toString());
+                if (rel == QLatin1String("next") && !href.isEmpty() && nextUrl.isEmpty())
+                    nextUrl = href;
             } else if (inEntry) {
                 if (tag == QLatin1String("id")) {
                     cur.id = xr.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
@@ -269,7 +349,7 @@ QVector<CalibreBook> CalibreClient::parseOpdsFeed(const QByteArray &xmlBytes,
                         cur.author = cur.author.isEmpty() ? a : (cur.author + QStringLiteral(", ") + a);
                 } else if (tag == QLatin1String("summary") || tag == QLatin1String("content")) {
                     if (cur.summary.isEmpty())
-                        cur.summary = xr.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
+                        cur.summary = stripHtmlSummary(xr.readElementText(QXmlStreamReader::IncludeChildElements));
                 } else if (tag == QLatin1String("updated")) {
                     cur.updatedAt = xr.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
                 } else if (tag == QLatin1String("link")) {
@@ -279,10 +359,21 @@ QVector<CalibreBook> CalibreClient::parseOpdsFeed(const QByteArray &xmlBytes,
                     if ((rel.contains(QLatin1String("image")) || rel.contains(QLatin1String("thumbnail"))) &&
                         cur.coverUrl.isEmpty()) {
                         cur.coverUrl = href;
-                    } else if (rel.contains(QLatin1String("acquisition")) ||
-                               type.contains(QLatin1String("epub"))) {
-                        if (cur.downloadUrl.isEmpty() || type.contains(QLatin1String("epub")))
+                    } else if (type.contains(QLatin1String("epub")) ||
+                               (rel.contains(QLatin1String("acquisition")) &&
+                                !type.contains(QLatin1String("pdf")) &&
+                                !type.contains(QLatin1String("mobi")) &&
+                                !type.contains(QLatin1String("azw")) &&
+                                !href.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive) &&
+                                !href.endsWith(QLatin1String(".mobi"), Qt::CaseInsensitive))) {
+                        if (!sawEpub || type.contains(QLatin1String("epub"))) {
                             cur.downloadUrl = href;
+                            if (type.contains(QLatin1String("epub")))
+                                sawEpub = true;
+                        }
+                    } else if ((rel.contains(QLatin1String("subsection")) || type.contains(QLatin1String("atom+xml"))) &&
+                               !href.isEmpty() && cur.subsectionUrl.isEmpty()) {
+                        cur.subsectionUrl = href;
                     }
                 }
             }
@@ -293,7 +384,13 @@ QVector<CalibreBook> CalibreClient::parseOpdsFeed(const QByteArray &xmlBytes,
             } else if (tag == QLatin1String("entry") && inEntry) {
                 inEntry = false;
                 if (!cur.downloadUrl.isEmpty()) {
+                    cur.isSubsection = false;
                     cur.calibreId = extractCalibreIdFromHref(cur.downloadUrl, cur.id);
+                    books.append(cur);
+                } else if (!cur.subsectionUrl.isEmpty()) {
+                    cur.isSubsection = true;
+                    if (cur.id.isEmpty())
+                        cur.id = QStringLiteral("nav_") + cur.subsectionUrl;
                     books.append(cur);
                 }
             }
@@ -301,6 +398,8 @@ QVector<CalibreBook> CalibreClient::parseOpdsFeed(const QByteArray &xmlBytes,
     }
     if (titleOut)
         *titleOut = feedTitle;
+    if (nextUrlOut)
+        *nextUrlOut = nextUrl;
     return books;
 }
 
@@ -318,22 +417,30 @@ void CalibreClient::downloadBook(const CalibreBook &book, bool openAfterDownload
 
     QNetworkReply *reply = m_nam->get(makeRequest(target.downloadUrl, true));
     connect(reply, &QNetworkReply::finished, this, [this, reply, target, openAfterDownload]() mutable {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString ctype = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
         const auto err = reply->error();
         const QString errStr = reply->errorString();
         const QByteArray bytes = reply->readAll();
         reply->deleteLater();
-        if (err != QNetworkReply::NoError || bytes.isEmpty()) {
+        if (err != QNetworkReply::NoError || code >= 400 || bytes.isEmpty()) {
             Q_EMIT bookDownloadFinished(target, openAfterDownload, false,
-                                        errStr.isEmpty() ? QStringLiteral("Empty EPUB download") : errStr);
+                                        errStr.isEmpty() ? QStringLiteral("EPUB download failed (HTTP %1)").arg(code) : errStr);
+            return;
+        }
+        const bool looksZip = (bytes.size() >= 4 && bytes[0] == 'P' && bytes[1] == 'K');
+        if (ctype.contains(QLatin1String("text/html")) || !looksZip) {
+            Q_EMIT bookDownloadFinished(target, openAfterDownload, false,
+                                        QStringLiteral("Server did not return a valid EPUB/ZIP file (check format/permissions)"));
             return;
         }
         const QString outPath = CalibreConfigStore::offlineEpubPath(target.uniqueKey());
-        QFile f(outPath);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
+        QDir().mkpath(QFileInfo(outPath).absolutePath());
+        QSaveFile f(outPath);
+        if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() || !f.commit()) {
             Q_EMIT bookDownloadFinished(target, openAfterDownload, false, QStringLiteral("Failed writing offline EPUB"));
             return;
         }
-        f.close();
         target.offlineEpubPath = outPath;
         target.isDownloadedOffline = true;
         CalibreConfigStore::saveOfflineBook(target);
@@ -355,20 +462,113 @@ void CalibreClient::toggleReadStatus(const CalibreBook &book, bool markRead) {
         return;
     }
 
+    if (m_webSessionAuthed && m_webSessionBaseUrl == m_cfg.serverUrl && !m_lastCsrfToken.isEmpty())
+        performWebToggleRead(updated, markRead, false);
+    else
+        fetchWebLoginAndToggle(updated, markRead);
+}
+
+void CalibreClient::fetchWebLoginAndToggle(const CalibreBook &book, bool markRead) {
+    const QString loginUrl = m_cfg.serverUrl + QStringLiteral("/login");
+    QNetworkRequest getReq = makeRequest(loginUrl, false);
+    getReq.setRawHeader("Accept", "text/html, */*");
+    QNetworkReply *getReply = m_nam->get(getReq);
+    connect(getReply, &QNetworkReply::finished, this, [this, getReply, book, markRead, loginUrl]() {
+        const QByteArray html = getReply->readAll();
+        const int code = getReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString errStr = getReply->errorString();
+        getReply->deleteLater();
+        const QString key = book.uniqueKey();
+        if (code < 200 || code >= 400) {
+            Q_EMIT readStatusSynced(key, markRead, false,
+                                    QStringLiteral("Saved locally (web login unavailable: %1)").arg(errStr));
+            return;
+        }
+
+        const QString csrf = extractCsrfToken(html);
+        if (m_cfg.username.trimmed().isEmpty()) {
+            Q_EMIT readStatusSynced(key, markRead, false,
+                                    QStringLiteral("Saved locally (sign in with a Calibre-Web account to sync read state)"));
+            return;
+        }
+
+        QUrlQuery form;
+        if (!csrf.isEmpty())
+            form.addQueryItem(QStringLiteral("csrf_token"), csrf);
+        form.addQueryItem(QStringLiteral("username"), m_cfg.username.trimmed());
+        form.addQueryItem(QStringLiteral("password"), m_cfg.password);
+        form.addQueryItem(QStringLiteral("next"), QStringLiteral("/"));
+
+        QNetworkRequest postReq(QUrl{loginUrl});
+        postReq.setTransferTimeout(10000);
+        postReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        postReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+        postReq.setRawHeader("Referer", loginUrl.toUtf8());
+        if (!csrf.isEmpty())
+            postReq.setRawHeader("X-CSRFToken", csrf.toUtf8());
+
+        QNetworkReply *postReply = m_nam->post(postReq, form.toString(QUrl::FullyEncoded).toUtf8());
+        connect(postReply, &QNetworkReply::finished, this, [this, postReply, book, markRead, csrf]() {
+            const int pCode = postReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray pBody = postReply->readAll();
+            const QUrl finalUrl = postReply->url();
+            const bool netOk = (postReply->error() == QNetworkReply::NoError && pCode >= 200 && pCode < 400);
+            postReply->deleteLater();
+
+            if (!netOk || isLoginRedirect(finalUrl, pBody)) {
+                m_webSessionAuthed = false;
+                Q_EMIT readStatusSynced(book.uniqueKey(), markRead, false,
+                                        QStringLiteral("Saved locally (Calibre-Web login failed for read sync)"));
+                return;
+            }
+            const QString nextCsrf = extractCsrfToken(pBody);
+            m_lastCsrfToken = nextCsrf.isEmpty() ? csrf : nextCsrf;
+            m_webSessionAuthed = true;
+            m_webSessionBaseUrl = m_cfg.serverUrl;
+            performWebToggleRead(book, markRead, true);
+        });
+    });
+}
+
+void CalibreClient::performWebToggleRead(const CalibreBook &book, bool markRead, bool retriedLogin) {
+    const QString key = book.uniqueKey();
     const QString url = QStringLiteral("%1/ajax/toggleread/%2").arg(m_cfg.serverUrl, book.calibreId);
-    QNetworkRequest req = makeRequest(url, true);
+    QNetworkRequest req(QUrl{url});
+    req.setTransferTimeout(10000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("Accept", "application/json, */*");
+    req.setRawHeader("X-Requested-With", "XMLHttpRequest");
+    req.setRawHeader("Referer", (m_cfg.serverUrl + QLatin1Char('/')).toUtf8());
+    if (!m_lastCsrfToken.isEmpty())
+        req.setRawHeader("X-CSRFToken", m_lastCsrfToken.toUtf8());
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
-    const QByteArray payload = markRead ? QByteArray("read=true") : QByteArray("read=false");
-    QNetworkReply *reply = m_nam->post(req, payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, key, markRead]() {
+
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("read"), markRead ? QStringLiteral("true") : QStringLiteral("false"));
+    if (!m_lastCsrfToken.isEmpty())
+        q.addQueryItem(QStringLiteral("csrf_token"), m_lastCsrfToken);
+
+    QNetworkReply *reply = m_nam->post(req, q.toString(QUrl::FullyEncoded).toUtf8());
+    connect(reply, &QNetworkReply::finished, this, [this, reply, book, key, markRead, retriedLogin]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto err = reply->error();
         const QString errStr = reply->errorString();
+        const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
-        const bool ok = (err == QNetworkReply::NoError && code >= 200 && code < 400);
+
+        const bool redirected = isLoginRedirect(finalUrl, body);
+        if ((code == 400 || code == 401 || code == 403 || redirected) && !retriedLogin) {
+            m_webSessionAuthed = false;
+            fetchWebLoginAndToggle(book, markRead);
+            return;
+        }
+        const bool ok = (err == QNetworkReply::NoError && code >= 200 && code < 300 && !redirected &&
+                         !body.trimmed().startsWith('<'));
         Q_EMIT readStatusSynced(key, markRead, ok,
                                 ok ? QStringLiteral("Synced to Calibre-Web")
-                                   : QStringLiteral("Saved locally (server sync: %1)").arg(errStr));
+                                   : QStringLiteral("Saved locally (server sync failed: %1)")
+                                         .arg(redirected ? QStringLiteral("session expired") : errStr));
     });
 }
 

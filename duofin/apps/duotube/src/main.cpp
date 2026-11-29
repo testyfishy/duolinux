@@ -10,11 +10,20 @@
 #include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QStyleFactory>
+#include <QSurfaceFormat>
 #include <QTimer>
 
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    QSurfaceFormat fmt;
+    fmt.setRenderableType(QSurfaceFormat::OpenGLES);
+    fmt.setVersion(3, 0);
+    fmt.setDepthBufferSize(0);
+    fmt.setStencilBufferSize(0);
+    fmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+    QSurfaceFormat::setDefaultFormat(fmt);
+
     QGuiApplication::setDesktopFileName(QStringLiteral("duotube"));
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("duotube"));
@@ -52,6 +61,10 @@ int main(int argc, char *argv[]) {
     QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
                      &deckWin, &duotube::TubeDeckWindow::onScreensChanged);
     QObject::connect(&deckWin, &duotube::TubeDeckWindow::quitRequested,
+                     &app, &QApplication::quit);
+    QObject::connect(&deckWin, &duotube::TubeDeckWindow::windowClosing,
+                     &app, &QApplication::quit);
+    QObject::connect(&stageWin, &duotube::TubeStageWindow::windowClosing,
                      &app, &QApplication::quit);
 
     router.attach(&stageWin, &deckWin, parser.isSet(singleOpt));

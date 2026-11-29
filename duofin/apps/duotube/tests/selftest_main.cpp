@@ -18,6 +18,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -30,6 +31,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyleFactory>
+#include <QSurfaceFormat>
 #include <QThread>
 #include <QUrl>
 
@@ -134,22 +136,29 @@ public:
         std::printf("PASS: Piped auto-probe, OSK mirror, and Video+Music Home populated (%d items)\n",
                     static_cast<int>(stage.m_homeTracks.size()));
 
-        // 2. Search in Video+Music mode -> confirm filter=videos -> play yt_01 as Stage Video + SponsorBlock
-        deck.m_searchEdit->setText(QStringLiteral("Nightwave"));
-        deck.m_searchBtn->click();
-        if (!waitUntil([&]() { return !stage.m_searchTracks.isEmpty(); }, 6000))
-            return fail(QStringLiteral("Video search did not populate Search Results"));
+        // Idle guard: toggling Music Only before any playback started must NOT auto-start playback
+        if (deck.m_mediaLoaded)
+            return fail(QStringLiteral("Expected m_mediaLoaded=false right after setup"));
+        deck.m_musicOnlyBtn->click();
+        pumpEvents(250);
+        if (deck.m_mediaLoaded || deck.m_playingVideo)
+            return fail(QStringLiteral("Toggling Music Only while idle must not start playback"));
+        deck.m_musicOnlyBtn->click();
+        pumpEvents(250);
 
-        Q_EMIT stage.m_searchList->itemActivated(stage.m_searchList->item(0));
+        // Restored/preloaded queue Play button must start playback when !m_mediaLoaded
+        deck.m_playPauseBtn->click();
         auto *vw = stage.videoWidget();
         if (!vw || !waitUntil([&]() {
-                return stage.isShowingVideo() &&
+                return deck.m_mediaLoaded &&
+                       stage.isShowingVideo() &&
                        vw->videoWidth() == 640 &&
                        vw->videoHeight() == 360 &&
                        vw->duration() > 5.0 &&
                        vw->position() >= 2.5; // SponsorBlock [0.8, 2.8] auto-skip
             }, 12000)) {
-            return fail(QStringLiteral("Video stage/decode/SponsorBlock failed (showVideo=%1 w=%2 h=%3 dur=%4 pos=%5)")
+            return fail(QStringLiteral("Preloaded-queue Play/Video stage/SponsorBlock failed (loaded=%1 showVideo=%2 w=%3 h=%4 dur=%5 pos=%6)")
+                            .arg(deck.m_mediaLoaded ? 1 : 0)
                             .arg(stage.isShowingVideo() ? 1 : 0)
                             .arg(vw ? vw->videoWidth() : -1)
                             .arg(vw ? vw->videoHeight() : -1)
@@ -157,7 +166,65 @@ public:
                             .arg(vw ? vw->position() : -1.0));
         }
         deck.m_volSlider->setValue(0); // quiet hardware output cleanly
-        pumpEvents(250);
+        pumpEvents(200);
+
+        // Verify opaque solid-black CinemaDimOverlay (pixels near corners <= 12)
+        deck.m_dimBtn->click();
+        pumpEvents(200);
+        if (!deck.m_dimOverlay->isVisible())
+            return fail(QStringLiteral("CinemaDimOverlay did not open on click"));
+        {
+            const QImage dimImg = deck.grab().toImage();
+            const QColor tl = dimImg.pixelColor(4, 4);
+            const QColor br = dimImg.pixelColor(std::max(4, dimImg.width() - 5), std::max(4, dimImg.height() - 5));
+            if (tl.red() > 12 || tl.green() > 12 || tl.blue() > 12 ||
+                br.red() > 12 || br.green() > 12 || br.blue() > 12) {
+                return fail(QStringLiteral("CinemaDimOverlay corner pixels not solid black: tl=(%1,%2,%3) br=(%4,%5,%6)")
+                                .arg(tl.red()).arg(tl.green()).arg(tl.blue())
+                                .arg(br.red()).arg(br.green()).arg(br.blue()));
+            }
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                dimImg.save(shotDir + QStringLiteral("/duotube_cinema_dim.png"));
+            }
+        }
+        deck.m_dimOverlay->hide();
+        pumpEvents(150);
+
+        // Video Mode Queue Auto-Next on EOF: seek near end of 10s yt_01 -> verify auto-advance to yt_02
+        vw->seekAbsolute(8.6);
+        if (!waitUntil([&]() {
+                return deck.m_queueIdx == 1 &&
+                       deck.m_queue.size() >= 2 &&
+                       deck.m_queue.at(1).id == QLatin1String("yt_02") &&
+                       vw->duration() > 5.0 &&
+                       vw->position() >= 0.05;
+            }, 10000)) {
+            return fail(QStringLiteral("Video EOF auto-next to yt_02 failed (queueIdx=%1 pos=%2 dur=%3)")
+                            .arg(deck.m_queueIdx)
+                            .arg(vw->position())
+                            .arg(vw->duration()));
+        }
+        std::printf("PASS: Preloaded Play, opaque CinemaDimOverlay, and Video EOF auto-next verified\n");
+
+        // 2. Search in Video+Music mode -> confirm filter=videos -> play yt_01 + check Subscribe + Chapters
+        deck.m_searchEdit->setText(QStringLiteral("Nightwave"));
+        deck.m_searchBtn->click();
+        if (!waitUntil([&]() { return !stage.m_searchTracks.isEmpty(); }, 6000))
+            return fail(QStringLiteral("Video search did not populate Search Results"));
+
+        Q_EMIT stage.m_searchList->itemActivated(stage.m_searchList->item(0));
+        if (!waitUntil([&]() {
+                return stage.isShowingVideo() &&
+                       deck.m_queueIdx == 0 &&
+                       vw->videoWidth() == 640 &&
+                       vw->videoHeight() == 360 &&
+                       vw->duration() > 5.0 &&
+                       vw->position() >= 2.5; // SponsorBlock [0.8, 2.8] auto-skip
+            }, 12000)) {
+            return fail(QStringLiteral("Search playback/SponsorBlock failed"));
+        }
+        pumpEvents(200);
 
         // Local subscription persistence + Chapters combo + Browse/Show Video toggle
         if (deck.m_chapterCombo->count() != 2 || deck.m_chapterCombo->isHidden())
@@ -183,21 +250,39 @@ public:
         stage.switchTab(TubeStageWindow::TabSubs);
         if (!waitUntil([&]() { return stage.m_subVideosList->count() > 0; }, 5000))
             return fail(QStringLiteral("Subscriptions tab did not load subscribed channel uploads"));
+
+        // Local Playlists: save queue locally AND import remote playlist without hitting 404 GET /playlists
+        stage.switchTab(TubeStageWindow::TabPlaylists);
+        Q_EMIT stage.saveQueueAsPlaylistRequested(QStringLiteral("Selftest Local Mix"));
+        pumpEvents(120);
+        stage.m_playlistInput->setText(QStringLiteral("pl_focus"));
+        Q_EMIT stage.importPlaylistRequested(QStringLiteral("pl_focus"));
+        if (!waitUntil([&]() { return TubeConfigStore::loadPlaylists().size() >= 2 && stage.m_playlistsList->count() >= 2; }, 6000))
+            return fail(QStringLiteral("Local save queue / remote playlist import failed"));
+        stage.m_playlistsList->setCurrentRow(1);
+        Q_EMIT stage.m_playlistsList->itemActivated(stage.m_playlistsList->item(1));
+        if (!waitUntil([&]() { return stage.m_playlistTracksList->count() == 2; }, 5000))
+            return fail(QStringLiteral("Activating imported playlist did not load its 2 tracks"));
+
         deck.m_stageToggleBtn->click();
         pumpEvents(150);
         if (!stage.isShowingVideo())
             return fail(QStringLiteral("Show Video button did not return Stage to Video player"));
-        std::printf("PASS: Stage Video 640x360, SponsorBlock skip, chapters, and local Subscriptions verified\n");
+        std::printf("PASS: Stage Video 640x360, SponsorBlock skip, chapters, local Subscriptions, and Playlists verified\n");
 
-        // 3. Toggle Music Only ON -> drops Video stage, plays audio via DuoMpvAudio, searches filter=music_songs
+        // 3. Seek video to 4.5s then toggle Music Only ON -> preserves playback position cleanly in DuoMpvAudio
+        vw->seekAbsolute(4.5);
+        if (!waitUntil([&]() { return vw->position() >= 3.8; }, 5000))
+            return fail(QStringLiteral("Video seek before Music Only toggle failed"));
         deck.m_musicOnlyBtn->click();
         if (!waitUntil([&]() {
                 return deck.m_cfg.musicOnlyMode &&
                        !stage.isShowingVideo() &&
                        deck.m_audio->duration() > 5.0 &&
-                       deck.m_audio->position() > 0.15;
+                       deck.m_audio->position() >= 3.0;
             }, 10000)) {
-            return fail(QStringLiteral("Toggling Music Only ON failed to switch to DuoMpvAudio"));
+            return fail(QStringLiteral("Toggling Music Only ON failed to preserve position in DuoMpvAudio (pos=%1)")
+                            .arg(deck.m_audio->position()));
         }
 
         deck.m_searchEdit->setText(QStringLiteral("Transit"));
@@ -223,7 +308,7 @@ public:
         deck.m_audio->stop();
         if (vw) vw->stop();
 
-        // 4. Verify Invidious auto-detection & API fetch against /invidious mount
+        // 4. Verify Invidious auto-detection, trending, local=true stream + h264>av01 + description chapters
         TubeClient invClient;
         QString probedFlavor;
         bool invProbed = false;
@@ -236,22 +321,41 @@ public:
                                  ic.serverUrl = resolvedUrl;
                                  ic.apiFlavor = flavor;
                                  ic.musicOnlyMode = false;
+                                 ic.maxVideoHeight = 720;
                                  invClient.setConfig(ic);
                              }
                          });
-        bool invLoaded = false;
+        QVector<TubeTrack> invTracks;
         QObject::connect(&invClient, &TubeClient::tracksLoaded,
                          [&](const QString &, bool ok, const QVector<TubeTrack> &items, const QString &) {
                              if (ok && !items.isEmpty())
-                                 invLoaded = true;
+                                 invTracks = items;
+                         });
+        ResolvedPlayback invPb;
+        bool invResolved = false;
+        QObject::connect(&invClient, &TubeClient::playbackResolved,
+                         [&](const ResolvedPlayback &pb, bool ok, const QString &) {
+                             if (ok) {
+                                 invPb = pb;
+                                 invResolved = true;
+                             }
                          });
         invClient.probeServer(serverUrl + QStringLiteral("/invidious"));
         if (!waitUntil([&]() { return invProbed && probedFlavor == QLatin1String("invidious"); }, 6000))
             return fail(QStringLiteral("Invidious auto-detection probe failed"));
         invClient.fetchTrending();
-        if (!waitUntil([&]() { return invLoaded; }, 6000))
+        if (!waitUntil([&]() { return !invTracks.isEmpty(); }, 6000))
             return fail(QStringLiteral("Invidious /api/v1/trending fetch failed"));
-        std::printf("PASS: Music Only toggle + seek/pause + Invidious auto-detect verified\n");
+        invClient.resolveStream(invTracks.first(), false);
+        if (!waitUntil([&]() { return invResolved; }, 6000))
+            return fail(QStringLiteral("Invidious resolveStream failed"));
+        if (!invPb.isVideo || !invPb.primaryUrl.contains(QLatin1String("_inv_h264.mp4")) ||
+            invPb.chapters.size() != 2 || invPb.chapters.at(1).title != QLatin1String("Main Act")) {
+            return fail(QStringLiteral("Invidious h264/720p/description-chapters selection wrong: url=%1 chapters=%2")
+                            .arg(invPb.primaryUrl)
+                            .arg(invPb.chapters.size()));
+        }
+        std::printf("PASS: Music Only position preservation, playlists, and Invidious h264+chapters verified\n");
 
         const QJsonObject audit = fetchAudit(serverUrl);
         const QJsonArray filters = audit.value(QStringLiteral("search_filters")).toArray();
@@ -260,20 +364,27 @@ public:
             if (v.toString() == QLatin1String("videos")) sawVideos = true;
             if (v.toString() == QLatin1String("music_songs")) sawMusic = true;
         }
-        if (audit.value(QStringLiteral("video_hits")).toInt() < 1 ||
+        if (audit.value(QStringLiteral("video_hits")).toInt() < 2 ||
             audit.value(QStringLiteral("audio_hits")).toInt() < 1 ||
             audit.value(QStringLiteral("sponsorblock_hits")).toInt() < 1 ||
-            audit.value(QStringLiteral("invidious_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("invidious_hits")).toInt() < 3 ||
+            !audit.value(QStringLiteral("invidious_local_query")).toBool() ||
+            audit.value(QStringLiteral("invidious_deprecated_type_music")).toBool() ||
+            audit.value(QStringLiteral("playlists_root_404")).toInt() != 0 ||
+            audit.value(QStringLiteral("av01_hits")).toInt() != 0 ||
+            audit.value(QStringLiteral("audio_dubbed_hits")).toInt() != 0 ||
             !sawVideos || !sawMusic) {
-            return fail(QStringLiteral("Audit missing expected video/music/SponsorBlock/Invidious activity: %1")
+            return fail(QStringLiteral("Audit assertion failed: %1")
                             .arg(QString::fromUtf8(QJsonDocument(audit).toJson(QJsonDocument::Compact))));
         }
 
-        std::printf("PASS: DuoTube audit complete (video=%d, audio=%d, sb=%d, invidious=%d, yt-dlp=%s)\n",
+        std::printf("PASS: DuoTube audit complete (video=%d, audio=%d, sb=%d, invidious=%d, av01=%d, dubbed=%d, yt-dlp=%s)\n",
                     audit.value(QStringLiteral("video_hits")).toInt(),
                     audit.value(QStringLiteral("audio_hits")).toInt(),
                     audit.value(QStringLiteral("sponsorblock_hits")).toInt(),
                     audit.value(QStringLiteral("invidious_hits")).toInt(),
+                    audit.value(QStringLiteral("av01_hits")).toInt(),
+                    audit.value(QStringLiteral("audio_dubbed_hits")).toInt(),
                     TubeClient::isYtDlpAvailable() ? "yes" : "no");
         return 0;
     }
@@ -282,6 +393,14 @@ public:
 } // namespace duotube
 
 int main(int argc, char *argv[]) {
+    QSurfaceFormat glFmt;
+    glFmt.setRenderableType(QSurfaceFormat::OpenGLES);
+    glFmt.setVersion(3, 0);
+    glFmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+    glFmt.setDepthBufferSize(0);
+    glFmt.setStencilBufferSize(0);
+    QSurfaceFormat::setDefaultFormat(glFmt);
+
     QGuiApplication::setDesktopFileName(QStringLiteral("duotube"));
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("duotube"));

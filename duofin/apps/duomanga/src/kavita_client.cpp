@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -101,6 +102,8 @@ QString KavitaClient::readerPageUrl(const KavitaChapter &ch, int pageIndex) cons
                     .arg(pageIndex);
     if (!m_cfg.apiKey.isEmpty())
         u += QStringLiteral("&apiKey=%1").arg(QString::fromUtf8(QUrl::toPercentEncoding(m_cfg.apiKey)));
+    if (ch.format == 4) // MangaFormat.Pdf
+        u += QStringLiteral("&extractPdf=true");
     return u;
 }
 
@@ -232,9 +235,12 @@ void KavitaClient::fetchLibraries() {
         return;
     QNetworkReply *reply = m_nam->get(makeRequest(m_cfg.serverUrl + QStringLiteral("/api/Library/libraries")));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError);
-        const QString errStr = reply->errorString();
+        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
+        QString errStr = reply->errorString();
+        if (code == 401 || code == 403)
+            errStr = QStringLiteral("HTTP %1 Unauthorized (%2)").arg(code).arg(errStr);
         reply->deleteLater();
 
         if (bad) {
@@ -287,25 +293,53 @@ QVector<KavitaSeries> KavitaClient::parseSeriesArray(const QByteArray &data) con
 void KavitaClient::fetchOnDeck() {
     if (m_cfg.serverUrl.isEmpty() || m_cfg.token.isEmpty())
         return;
-    const QString url = m_cfg.serverUrl + QStringLiteral("/api/Series/on-deck?PageNumber=1&PageSize=30");
+    fetchOnDeckPage(1, {});
+}
+
+void KavitaClient::fetchOnDeckPage(int pageNumber, QVector<KavitaSeries> acc) {
+    constexpr int kPageSize = 50;
+    const QString url = QStringLiteral("%1/api/Series/on-deck?PageNumber=%2&PageSize=%3")
+                            .arg(m_cfg.serverUrl)
+                            .arg(pageNumber)
+                            .arg(kPageSize);
     QNetworkReply *reply = m_nam->post(makeRequest(url, true, true), QByteArrayLiteral("{}"));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, pageNumber, acc, reply]() mutable {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError);
-        const QString errStr = reply->errorString();
+        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
+        QString errStr = reply->errorString();
+        if (code == 401 || code == 403)
+            errStr = QStringLiteral("HTTP %1 Unauthorized (%2)").arg(code).arg(errStr);
         reply->deleteLater();
         if (bad) {
-            Q_EMIT onDeckLoaded(false, {}, errStr);
+            if (!acc.isEmpty())
+                Q_EMIT onDeckLoaded(true, acc, {});
+            else
+                Q_EMIT onDeckLoaded(false, {}, errStr);
             return;
         }
-        Q_EMIT onDeckLoaded(true, parseSeriesArray(body), {});
+        const QVector<KavitaSeries> batch = parseSeriesArray(body);
+        acc += batch;
+        if (batch.size() >= kPageSize && pageNumber < 20) {
+            fetchOnDeckPage(pageNumber + 1, std::move(acc));
+            return;
+        }
+        Q_EMIT onDeckLoaded(true, acc, {});
     });
 }
 
 void KavitaClient::fetchLibrarySeries(int libraryId) {
     if (m_cfg.serverUrl.isEmpty() || m_cfg.token.isEmpty())
         return;
-    const QString url = m_cfg.serverUrl + QStringLiteral("/api/Series/all-v2?PageNumber=1&PageSize=50");
+    fetchLibrarySeriesPage(libraryId, 1, {});
+}
+
+void KavitaClient::fetchLibrarySeriesPage(int libraryId, int pageNumber, QVector<KavitaSeries> acc) {
+    constexpr int kPageSize = 50;
+    const QString url = QStringLiteral("%1/api/Series/all-v2?PageNumber=%2&PageSize=%3")
+                            .arg(m_cfg.serverUrl)
+                            .arg(pageNumber)
+                            .arg(kPageSize);
     QJsonObject stmt;
     stmt.insert(QStringLiteral("comparison"), 0);
     stmt.insert(QStringLiteral("field"), 19); // Libraries
@@ -315,19 +349,31 @@ void KavitaClient::fetchLibrarySeries(int libraryId) {
     QJsonObject filter;
     filter.insert(QStringLiteral("statements"), stmts);
     filter.insert(QStringLiteral("combination"), 0);
-    filter.insert(QStringLiteral("limitTo"), 50);
+    filter.insert(QStringLiteral("limitTo"), 0);
 
     QNetworkReply *reply = m_nam->post(makeRequest(url, true, true), QJsonDocument(filter).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, libraryId, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, libraryId, pageNumber, acc, reply]() mutable {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError);
-        const QString errStr = reply->errorString();
+        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
+        QString errStr = reply->errorString();
+        if (code == 401 || code == 403)
+            errStr = QStringLiteral("HTTP %1 Unauthorized (%2)").arg(code).arg(errStr);
         reply->deleteLater();
         if (bad) {
-            Q_EMIT librarySeriesLoaded(libraryId, false, {}, errStr);
+            if (!acc.isEmpty())
+                Q_EMIT librarySeriesLoaded(libraryId, true, acc, {});
+            else
+                Q_EMIT librarySeriesLoaded(libraryId, false, {}, errStr);
             return;
         }
-        Q_EMIT librarySeriesLoaded(libraryId, true, parseSeriesArray(body), {});
+        const QVector<KavitaSeries> batch = parseSeriesArray(body);
+        acc += batch;
+        if (batch.size() >= kPageSize && pageNumber < 20) {
+            fetchLibrarySeriesPage(libraryId, pageNumber + 1, std::move(acc));
+            return;
+        }
+        Q_EMIT librarySeriesLoaded(libraryId, true, acc, {});
     });
 }
 
@@ -338,9 +384,12 @@ void KavitaClient::searchSeries(const QString &query) {
                             .arg(m_cfg.serverUrl, QString::fromUtf8(QUrl::toPercentEncoding(query.trimmed())));
     QNetworkReply *reply = m_nam->get(makeRequest(url));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError);
-        const QString errStr = reply->errorString();
+        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
+        QString errStr = reply->errorString();
+        if (code == 401 || code == 403)
+            errStr = QStringLiteral("HTTP %1 Unauthorized (%2)").arg(code).arg(errStr);
         reply->deleteLater();
         if (bad) {
             Q_EMIT searchResultsLoaded(false, {}, errStr);
@@ -366,16 +415,19 @@ void KavitaClient::searchSeries(const QString &query) {
     });
 }
 
-void KavitaClient::fetchSeriesVolumes(int seriesId, const QString &seriesTitle) {
+void KavitaClient::fetchSeriesVolumes(int seriesId, const QString &seriesTitle, int seriesFormat) {
     if (m_cfg.serverUrl.isEmpty() || m_cfg.token.isEmpty() || seriesId <= 0)
         return;
     refreshOfflineIndex();
     const QString url = QStringLiteral("%1/api/Series/volumes?seriesId=%2").arg(m_cfg.serverUrl).arg(seriesId);
     QNetworkReply *reply = m_nam->get(makeRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, seriesId, seriesTitle, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, seriesId, seriesTitle, seriesFormat, reply]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError);
-        const QString errStr = reply->errorString();
+        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
+        QString errStr = reply->errorString();
+        if (code == 401 || code == 403)
+            errStr = QStringLiteral("HTTP %1 Unauthorized (%2)").arg(code).arg(errStr);
         reply->deleteLater();
         if (bad) {
             Q_EMIT seriesVolumesLoaded(seriesId, false, {}, errStr);
@@ -394,12 +446,14 @@ void KavitaClient::fetchSeriesVolumes(int seriesId, const QString &seriesTitle) 
                 ch.id = co.value(QStringLiteral("id")).toInt();
                 ch.volumeId = co.value(QStringLiteral("volumeId")).toInt(vol.id);
                 ch.seriesId = seriesId;
+                ch.libraryId = co.value(QStringLiteral("libraryId")).toInt();
                 ch.seriesTitle = seriesTitle;
                 ch.volumeName = vol.name;
                 ch.number = co.value(QStringLiteral("range")).toString(co.value(QStringLiteral("number")).toString());
                 ch.title = co.value(QStringLiteral("title")).toString();
                 ch.pages = co.value(QStringLiteral("pages")).toInt();
                 ch.pagesRead = co.value(QStringLiteral("pagesRead")).toInt();
+                ch.format = co.value(QStringLiteral("format")).toInt(seriesFormat);
                 ch.isSpecial = co.value(QStringLiteral("isSpecial")).toBool();
                 ch.coverUrl = seriesCoverUrl(seriesId);
                 ch.offlineKey = ch.uniqueKey();
@@ -417,21 +471,32 @@ void KavitaClient::fetchOpdsCatalog(const QString &feedUrl) {
     const QString target = normalizeUrl(feedUrl);
     if (target.isEmpty())
         return;
+    fetchOpdsCatalogPage(target, 0, {}, {});
+}
 
+void KavitaClient::fetchOpdsCatalogPage(const QString &target, int depth, QString firstTitle, QVector<KavitaSeries> acc) {
     QNetworkReply *reply = m_nam->get(makeRequest(target, false, false));
-    connect(reply, &QNetworkReply::finished, this, [this, target, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, target, depth, firstTitle, acc, reply]() mutable {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray raw = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError);
-        const QString errStr = reply->errorString();
+        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
+        const QString errStr = (code == 401 || code == 403)
+                                   ? QStringLiteral("HTTP %1 Unauthorized (%2)").arg(code).arg(reply->errorString())
+                                   : reply->errorString();
         reply->deleteLater();
         if (bad) {
-            Q_EMIT opdsCatalogLoaded({}, false, {}, errStr);
+            if (!acc.isEmpty())
+                Q_EMIT opdsCatalogLoaded(firstTitle, true, acc, {});
+            else
+                Q_EMIT opdsCatalogLoaded({}, false, {}, errStr);
             return;
         }
 
         QXmlStreamReader xml(raw);
         QString feedTitle;
+        QString nextHref;
         QVector<KavitaSeries> items;
+        bool sawFeedRoot = false;
         bool inEntry = false;
         KavitaSeries current;
         KavitaChapter opdsCh;
@@ -440,12 +505,18 @@ void KavitaClient::fetchOpdsCatalog(const QString &feedUrl) {
             xml.readNext();
             if (xml.isStartElement()) {
                 const QString tag = xml.name().toString();
+                if (tag == QLatin1String("feed"))
+                    sawFeedRoot = true;
                 if (tag == QLatin1String("entry")) {
                     inEntry = true;
                     current = KavitaSeries{};
                     opdsCh = KavitaChapter{};
                 } else if (!inEntry && tag == QLatin1String("title")) {
                     feedTitle = xml.readElementText();
+                } else if (!inEntry && tag == QLatin1String("link")) {
+                    const auto attrs = xml.attributes();
+                    if (attrs.value(QLatin1String("rel")) == QLatin1String("next"))
+                        nextHref = resolveRelativeUrl(target, attrs.value(QLatin1String("href")).toString());
                 } else if (inEntry && tag == QLatin1String("title")) {
                     current.name = xml.readElementText();
                     opdsCh.title = current.name;
@@ -460,13 +531,12 @@ void KavitaClient::fetchOpdsCatalog(const QString &feedUrl) {
                     if (rel.contains(QLatin1String("opds-pse/stream"))) {
                         opdsCh.opdsStreamTemplate = href;
                         opdsCh.pages = attrs.value(QLatin1String("pse:count")).toInt();
-                        if (opdsCh.pages == 0) {
-                            for (const auto &a : attrs) {
-                                if (a.name() == QLatin1String("count"))
-                                    opdsCh.pages = a.value().toInt();
-                                else if (a.name() == QLatin1String("lastRead"))
-                                    opdsCh.pagesRead = a.value().toInt();
-                            }
+                        for (const auto &a : attrs) {
+                            const auto local = a.name();
+                            if (local == QLatin1String("count") && opdsCh.pages <= 0)
+                                opdsCh.pages = a.value().toInt();
+                            else if (local == QLatin1String("lastRead"))
+                                opdsCh.pagesRead = a.value().toInt();
                         }
                         opdsCh.offlineKey = opdsCh.uniqueKey();
                         annotateOfflineChapter(opdsCh);
@@ -493,11 +563,41 @@ void KavitaClient::fetchOpdsCatalog(const QString &feedUrl) {
             }
         }
 
-        if (xml.hasError()) {
-            Q_EMIT opdsCatalogLoaded(feedTitle, false, {}, xml.errorString());
+        if (xml.hasError() || !sawFeedRoot) {
+            Q_EMIT opdsCatalogLoaded(feedTitle, false, {},
+                                     xml.hasError() ? xml.errorString() : QStringLiteral("Invalid OPDS Atom feed"));
             return;
         }
-        Q_EMIT opdsCatalogLoaded(feedTitle, true, items, {});
+        if (firstTitle.isEmpty())
+            firstTitle = feedTitle;
+        acc += items;
+        if (!nextHref.isEmpty() && nextHref != target && depth < 10) {
+            fetchOpdsCatalogPage(nextHref, depth + 1, std::move(firstTitle), std::move(acc));
+            return;
+        }
+        Q_EMIT opdsCatalogLoaded(firstTitle, true, acc, {});
+    });
+}
+
+void KavitaClient::fetchChapterInfo(int chapterId) {
+    if (m_cfg.serverUrl.isEmpty() || m_cfg.token.isEmpty() || chapterId <= 0)
+        return;
+    const QString url = QStringLiteral("%1/api/Reader/chapter-info?chapterId=%2").arg(m_cfg.serverUrl).arg(chapterId);
+    QNetworkReply *reply = m_nam->get(makeRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, chapterId, reply]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const bool ok = (reply->error() == QNetworkReply::NoError && code < 400);
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+        if (!ok) {
+            Q_EMIT chapterInfoLoaded(chapterId, false, 0, 0, errStr);
+            return;
+        }
+        const QJsonObject obj = QJsonDocument::fromJson(raw).object();
+        const int pages = obj.value(QStringLiteral("pages")).toInt();
+        const int fmt = obj.value(QStringLiteral("seriesFormat")).toInt();
+        Q_EMIT chapterInfoLoaded(chapterId, true, pages, fmt, {});
     });
 }
 
@@ -518,9 +618,10 @@ void KavitaClient::fetchChapterProgress(int chapterId) {
 }
 
 void KavitaClient::saveChapterProgress(const KavitaChapter &ch, int pageNum) {
+    const int clampedPageNum = (ch.pages > 0) ? std::clamp(pageNum, 1, ch.pages) : std::max(1, pageNum);
     if (ch.isDownloadedOffline) {
         KavitaChapter updated = ch;
-        updated.pagesRead = pageNum;
+        updated.pagesRead = clampedPageNum;
         KavitaConfigStore::saveOfflineChapter(updated);
         m_offlineByKey.insert(updated.uniqueKey(), updated);
     }
@@ -530,13 +631,22 @@ void KavitaClient::saveChapterProgress(const KavitaChapter &ch, int pageNum) {
     QJsonObject body;
     body.insert(QStringLiteral("volumeId"), ch.volumeId);
     body.insert(QStringLiteral("chapterId"), ch.id);
-    body.insert(QStringLiteral("pageNum"), pageNum);
+    body.insert(QStringLiteral("pageNum"), clampedPageNum);
     body.insert(QStringLiteral("seriesId"), ch.seriesId);
     body.insert(QStringLiteral("libraryId"), ch.libraryId);
 
     QNetworkReply *reply = m_nam->post(makeRequest(m_cfg.serverUrl + QStringLiteral("/api/Reader/progress"), true, true),
                                        QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
+}
+
+void KavitaClient::syncPendingOfflineProgress() {
+    if (m_cfg.authMode == QLatin1String("opds") || !m_cfg.hasSession())
+        return;
+    for (const KavitaChapter &ch : std::as_const(m_offlineByKey)) {
+        if (ch.id > 0 && ch.pagesRead > 0)
+            saveChapterProgress(ch, ch.pagesRead);
+    }
 }
 
 void KavitaClient::requestCover(const QString &cacheKey, const QString &url) {
@@ -626,22 +736,39 @@ void KavitaClient::clearCaches() {
 }
 
 void KavitaClient::downloadChapterOffline(const KavitaChapter &chapter) {
-    if (chapter.pages <= 0) {
-        Q_EMIT offlineDownloadFinished(chapter.uniqueKey(), false, QStringLiteral("Unknown chapter page count"));
+    const QString key = chapter.uniqueKey();
+    if (chapter.format == 3) {
+        Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("EPUB format cannot be downloaded as manga images (use DuoRead)"));
         return;
     }
+    if (chapter.pages <= 0) {
+        Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("Unknown chapter page count"));
+        return;
+    }
+    if (!m_activeOfflineDownloadKey.isEmpty()) {
+        Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("Another offline chapter download is already in progress"));
+        return;
+    }
+    m_activeOfflineDownloadKey = key;
     KavitaChapter target = chapter;
-    target.offlineKey = target.uniqueKey();
+    target.offlineKey = key;
     target.isDownloadedOffline = true;
     target.offlineDir = KavitaConfigStore::chapterOfflineDir(target.offlineKey);
+    QDir(target.offlineDir).removeRecursively();
     QDir().mkpath(target.offlineDir);
-    KavitaConfigStore::saveOfflineChapter(target);
     downloadNextPage(target, 0);
 }
 
 void KavitaClient::downloadNextPage(const KavitaChapter &chapter, int pageIdx) {
     const QString key = chapter.uniqueKey();
     if (pageIdx >= chapter.pages) {
+        if (!KavitaConfigStore::saveOfflineChapter(chapter)) {
+            m_activeOfflineDownloadKey.clear();
+            QDir(chapter.offlineDir).removeRecursively();
+            Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("Failed to write chapter metadata"));
+            return;
+        }
+        m_activeOfflineDownloadKey.clear();
         refreshOfflineIndex();
         Q_EMIT offlineDownloadFinished(key, true, {});
         return;
@@ -649,21 +776,33 @@ void KavitaClient::downloadNextPage(const KavitaChapter &chapter, int pageIdx) {
 
     QNetworkReply *reply = m_nam->get(makeRequest(readerPageUrl(chapter, pageIdx), chapter.opdsStreamTemplate.isEmpty(), false));
     connect(reply, &QNetworkReply::finished, this, [this, chapter, key, pageIdx, reply]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray bytes = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError);
+        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
         const QString errStr = reply->errorString();
         reply->deleteLater();
+        auto failDownload = [&](const QString &reason) {
+            m_activeOfflineDownloadKey.clear();
+            QDir(chapter.offlineDir).removeRecursively();
+            refreshOfflineIndex();
+            Q_EMIT offlineDownloadFinished(key, false, reason);
+        };
         if (bad || bytes.isEmpty()) {
-            Q_EMIT offlineDownloadFinished(key, false, errStr);
+            failDownload(errStr.isEmpty() ? QStringLiteral("Page %1 download failed").arg(pageIdx + 1) : errStr);
+            return;
+        }
+        const QImage img = QImage::fromData(bytes);
+        if (img.isNull()) {
+            failDownload(QStringLiteral("Page %1 returned invalid image data").arg(pageIdx + 1));
             return;
         }
         const QString dst = KavitaConfigStore::offlinePagePath(chapter.offlineDir, pageIdx);
         QFile f(dst);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("Disk write failed"));
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
+            f.close();
+            failDownload(QStringLiteral("Disk write failed on page %1").arg(pageIdx + 1));
             return;
         }
-        f.write(bytes);
         f.close();
         Q_EMIT offlineDownloadProgress(key, pageIdx + 1, chapter.pages);
         downloadNextPage(chapter, pageIdx + 1);

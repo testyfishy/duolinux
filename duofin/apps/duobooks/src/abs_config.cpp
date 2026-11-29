@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUuid>
 
 #include <algorithm>
 
@@ -66,6 +67,7 @@ AbsConfig AbsConfigStore::load() {
             cfg.token = obj.value(QStringLiteral("token")).toString().trimmed();
             cfg.userId = obj.value(QStringLiteral("userId")).toString().trimmed();
             cfg.username = obj.value(QStringLiteral("username")).toString().trimmed();
+            cfg.deviceId = obj.value(QStringLiteral("deviceId")).toString().trimmed();
             const QString tm = obj.value(QStringLiteral("themeMode")).toString().trimmed();
             if (tm == QLatin1String("amoled") || tm == QLatin1String("midnight"))
                 cfg.themeMode = tm;
@@ -73,8 +75,11 @@ AbsConfig AbsConfigStore::load() {
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
             cfg.skipBackSec = std::clamp(obj.value(QStringLiteral("skipBackSec")).toInt(15), 5, 60);
             cfg.skipFwdSec = std::clamp(obj.value(QStringLiteral("skipFwdSec")).toInt(30), 5, 120);
+            cfg.mirrorTopOnKeyboard = obj.value(QStringLiteral("mirrorTopOnKeyboard")).toBool(true);
         }
     }
+    if (cfg.deviceId.isEmpty())
+        cfg.deviceId = QStringLiteral("duobooks-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12));
     return cfg;
 }
 
@@ -87,11 +92,15 @@ bool AbsConfigStore::save(const AbsConfig &cfg) {
     obj.insert(QStringLiteral("token"), cfg.token);
     obj.insert(QStringLiteral("userId"), cfg.userId);
     obj.insert(QStringLiteral("username"), cfg.username);
+    obj.insert(QStringLiteral("deviceId"), cfg.deviceId.isEmpty()
+                                                ? QStringLiteral("duobooks-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12))
+                                                : cfg.deviceId);
     obj.insert(QStringLiteral("themeMode"), cfg.themeMode);
     obj.insert(QStringLiteral("defaultSpeed"), cfg.defaultSpeed);
     obj.insert(QStringLiteral("defaultVolume"), cfg.defaultVolume);
     obj.insert(QStringLiteral("skipBackSec"), cfg.skipBackSec);
     obj.insert(QStringLiteral("skipFwdSec"), cfg.skipFwdSec);
+    obj.insert(QStringLiteral("mirrorTopOnKeyboard"), cfg.mirrorTopOnKeyboard);
 
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly))
@@ -231,6 +240,26 @@ QVector<AbsBookItem> AbsConfigStore::loadOfflineBooks() {
             out.append(b);
     }
     return out;
+}
+
+bool AbsConfigStore::isOfflineBookComplete(const QString &itemId) {
+    if (itemId.isEmpty())
+        return false;
+    QFile f(bookOfflineDir(itemId) + QStringLiteral("/metadata.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const auto doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject())
+        return false;
+    const auto trArr = doc.object().value(QStringLiteral("tracks")).toArray();
+    if (trArr.isEmpty())
+        return false;
+    for (const auto &v : trArr) {
+        const QString lp = v.toObject().value(QStringLiteral("localPath")).toString();
+        if (lp.isEmpty() || !QFile::exists(lp))
+            return false;
+    }
+    return true;
 }
 
 bool AbsConfigStore::removeOfflineBook(const QString &itemId) {

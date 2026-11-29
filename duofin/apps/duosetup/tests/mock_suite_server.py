@@ -7,6 +7,7 @@ import argparse
 import base64
 import http.server
 import json
+import re
 import socketserver
 import sys
 import threading
@@ -17,16 +18,18 @@ from pathlib import Path
 class AuditState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.counts: dict[str, int] = {
+        self.counts: dict[str, object] = {
             "jellyfin_probe": 0,
             "jellyfin_pw": 0,
             "jellyfin_qc": 0,
+            "jellyfin_device_ids": [],
             "abs_ping": 0,
             "abs_login": 0,
             "kavita_info": 0,
             "kavita_login": 0,
             "calibre_opds": 0,
             "piped_trending": 0,
+            "invidious_trending": 0,
             "spotify_me": 0,
             "guac_languages": 0,
             "guac_tokens": 0,
@@ -61,7 +64,7 @@ class MockSuiteHandler(http.server.BaseHTTPRequestHandler):
 
     def _inc(self, key: str) -> None:
         with self.server.state.lock:
-            self.server.state.counts[key] += 1
+            self.server.state.counts[key] = int(self.server.state.counts[key]) + 1
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -115,10 +118,14 @@ class MockSuiteHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        # Piped (DuoTube)
+        # Piped & Invidious (DuoTube)
         if path == "/trending":
             self._inc("piped_trending")
             self._send_json(200, [{"url": "/watch?v=test0000001", "title": "Night Drive", "uploaderName": "Artist", "duration": 180}])
+            return
+        if path == "/invidious/api/v1/trending" or path == "/api/v1/trending":
+            self._inc("invidious_trending")
+            self._send_json(200, [{"videoId": "test0000001", "title": "Night Drive Inv", "author": "Artist", "lengthSeconds": 180}])
             return
 
         # Spotify (DuoSpot)
@@ -146,6 +153,13 @@ class MockSuiteHandler(http.server.BaseHTTPRequestHandler):
         # Jellyfin
         if path == "/Users/AuthenticateByName":
             data = json.loads(raw.decode("utf-8") or "{}")
+            auth_hdr = self.headers.get("Authorization", "")
+            m = re.search(r'DeviceId="([^"]+)"', auth_hdr)
+            if m:
+                with self.server.state.lock:
+                    cast = list(self.server.state.counts["jellyfin_device_ids"])  # type: ignore[arg-type]
+                    cast.append(m.group(1))
+                    self.server.state.counts["jellyfin_device_ids"] = cast
             if data.get("Username") == "finuser" and data.get("Pw") == "finpass":
                 self._inc("jellyfin_pw")
                 self._send_json(200, {"AccessToken": "fin-tok-1", "User": {"Id": "u-fin-1", "Name": "finuser"}})

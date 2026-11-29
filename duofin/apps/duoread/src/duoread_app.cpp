@@ -18,6 +18,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QScroller>
 #include <QSignalBlocker>
@@ -39,6 +40,10 @@ constexpr int kStageCoverW = 196;
 constexpr int kStageCoverH = 280;
 
 QString formatBookListLine(const CalibreBook &b) {
+    if (b.isSubsection) {
+        return b.displayTitle() + QLatin1Char('\n') +
+               (b.summary.isEmpty() ? QStringLiteral("OPDS Shelf / Sub-Catalog →") : b.summary.left(90));
+    }
     QStringList meta;
     if (!b.author.isEmpty())
         meta.append(b.author);
@@ -101,7 +106,7 @@ void ReadStageWindow::buildUi() {
     kicker->setObjectName(QStringLiteral("AccentText"));
 
     m_idleTitleLabel = new QLabel(QStringLiteral("Ready for Reading"), idlePage);
-    m_idleTitleLabel->setObjectName(QStringLiteral("HeroTitle"));
+    m_idleTitleLabel->setObjectName(QStringLiteral("PageTitle"));
     m_idleTitleLabel->setWordWrap(true);
 
     m_idleAuthorLabel = new QLabel(QStringLiteral("Connect to Calibre-Web OPDS or open an offline EPUB on the bottom screen."), idlePage);
@@ -131,6 +136,7 @@ void ReadStageWindow::buildUi() {
     m_textBrowser->setObjectName(QStringLiteral("DuoReaderCanvas"));
     m_textBrowser->setOpenLinks(false);
     m_textBrowser->setReadOnly(true);
+    m_textBrowser->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
     m_textBrowser->setFrameShape(QFrame::NoFrame);
     QScroller::grabGesture(m_textBrowser->viewport(), QScroller::LeftMouseButtonGesture);
     rLay->addWidget(m_textBrowser, 1);
@@ -138,7 +144,7 @@ void ReadStageWindow::buildUi() {
     m_hudPill = new QLabel(readerPage);
     m_hudPill->setObjectName(QStringLiteral("UserPill"));
     m_hudPill->setAlignment(Qt::AlignCenter);
-    m_hudPill->setFixedHeight(28);
+    m_hudPill->setFixedHeight(36);
     rLay->addWidget(m_hudPill);
 
     m_stack->addWidget(readerPage);
@@ -441,7 +447,7 @@ QWidget *ReadDeckWindow::createLoginPage() {
     s0Lay->setSpacing(12);
 
     auto *s0Title = new QLabel(QStringLiteral("Step 1 of 2  ·  Enter Calibre-Web Server Address"), step0);
-    s0Title->setObjectName(QStringLiteral("SectionLabel"));
+    s0Title->setObjectName(QStringLiteral("SectionHeading"));
     auto *s0Hint = new QLabel(QStringLiteral("Enter host:port or domain (HTTP and HTTPS are probed automatically)."), step0);
     s0Hint->setObjectName(QStringLiteral("SecondaryText"));
     s0Hint->setWordWrap(true);
@@ -452,13 +458,26 @@ QWidget *ReadDeckWindow::createLoginPage() {
     m_serverEdit->setMinimumHeight(48);
     connect(m_serverEdit, &QLineEdit::returnPressed, this, &ReadDeckWindow::onProbeClicked);
 
+    m_selfSignedCheck = new QCheckBox(QStringLiteral("Allow self-signed HTTPS certificates"), step0);
+    m_selfSignedCheck->setChecked(m_cfg.allowSelfSignedSsl);
+    connect(m_selfSignedCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg.allowSelfSignedSsl = on;
+        if (m_settingsSslCheck && m_settingsSslCheck->isChecked() != on) {
+            QSignalBlocker b(m_settingsSslCheck);
+            m_settingsSslCheck->setChecked(on);
+        }
+        CalibreConfigStore::saveConfig(m_cfg);
+        if (m_client)
+            m_client->setConfig(m_cfg);
+    });
+
     m_probeStatusLabel = new QLabel(step0);
     m_probeStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_probeStatusLabel->setWordWrap(true);
 
     auto *s0Btns = new QHBoxLayout();
     m_probeBtn = new QPushButton(QStringLiteral("Check Server →"), step0);
-    m_probeBtn->setObjectName(QStringLiteral("PrimaryBtn"));
+    m_probeBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_probeBtn->setMinimumHeight(50);
     connect(m_probeBtn, &QPushButton::clicked, this, &ReadDeckWindow::onProbeClicked);
 
@@ -485,6 +504,7 @@ QWidget *ReadDeckWindow::createLoginPage() {
     s0Lay->addWidget(s0Title);
     s0Lay->addWidget(s0Hint);
     s0Lay->addWidget(m_serverEdit);
+    s0Lay->addWidget(m_selfSignedCheck);
     s0Lay->addWidget(m_probeStatusLabel);
     s0Lay->addStretch(1);
     s0Lay->addLayout(s0Btns);
@@ -523,7 +543,7 @@ QWidget *ReadDeckWindow::createLoginPage() {
 
     auto *s1Btns = new QHBoxLayout();
     m_signInBtn = new QPushButton(QStringLiteral("Sign In / Open Library"), step1);
-    m_signInBtn->setObjectName(QStringLiteral("PrimaryBtn"));
+    m_signInBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_signInBtn->setMinimumHeight(50);
     connect(m_signInBtn, &QPushButton::clicked, this, &ReadDeckWindow::onSignInClicked);
 
@@ -602,7 +622,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
     iLay->setSpacing(6);
 
     m_readerBookTitle = new QLabel(QStringLiteral("No Book Opened"), infoCard);
-    m_readerBookTitle->setObjectName(QStringLiteral("SectionLabel"));
+    m_readerBookTitle->setObjectName(QStringLiteral("SectionHeading"));
     m_readerChapterMeta = new QLabel(QStringLiteral("Select a book from Library to begin reading."), infoCard);
     m_readerChapterMeta->setObjectName(QStringLiteral("SecondaryText"));
 
@@ -630,7 +650,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
     m_markReadBtn->setCheckable(true);
     m_markReadBtn->setMinimumHeight(46);
     connect(m_markReadBtn, &QPushButton::clicked, this, [this]() {
-        if (m_currentBook.displayTitle().isEmpty())
+        if (!m_stage || !m_stage->hasOpenDocument())
             return;
         m_currentBook.isRead = !m_currentBook.isRead;
         m_client->toggleReadStatus(m_currentBook, m_currentBook.isRead);
@@ -654,8 +674,18 @@ QWidget *ReadDeckWindow::createReaderTab() {
     m_offlineBtn = new QPushButton(QStringLiteral("Save Offline"), infoCard);
     m_offlineBtn->setMinimumHeight(46);
     connect(m_offlineBtn, &QPushButton::clicked, this, [this]() {
-        if (!m_currentBook.downloadUrl.isEmpty())
+        if (!m_stage || !m_stage->hasOpenDocument())
+            return;
+        if (m_currentBook.isDownloadedOffline) {
+            if (!m_currentBook.downloadUrl.isEmpty() || !m_currentBook.offlineEpubPath.isEmpty()) {
+                CalibreConfigStore::removeOfflineBook(m_currentBook.uniqueKey());
+                m_client->refreshOfflineIndex();
+                m_currentBook.isDownloadedOffline = false;
+                updateReaderDeckLabels();
+            }
+        } else if (!m_currentBook.downloadUrl.isEmpty()) {
             m_client->downloadBook(m_currentBook, false);
+        }
     });
 
     m_dimBtn = new QPushButton(QStringLiteral("Dim"), infoCard);
@@ -697,7 +727,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
     });
 
     m_nextChapterBigBtn = new QPushButton(QStringLiteral("NEXT CHAPTER   ▶\n(R1 / R2)"), tab);
-    m_nextChapterBigBtn->setObjectName(QStringLiteral("PrimaryBtn"));
+    m_nextChapterBigBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_nextChapterBigBtn->setMinimumHeight(96);
     m_nextChapterBigBtn->setFont(bigNavFont);
     connect(m_nextChapterBigBtn, &QPushButton::clicked, this, [this]() {
@@ -775,26 +805,40 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     connect(m_catAllBtn, &QPushButton::clicked, this, [this]() {
         m_activeCatalogMode = QStringLiteral("all");
         m_catAllBtn->setChecked(true); m_catNewBtn->setChecked(false); m_catOfflineBtn->setChecked(false);
-        m_client->fetchOpdsFeed(QStringLiteral("/opds"));
+        m_opdsHistory.clear();
+        m_nextOpdsUrl.clear();
+        navigateOpds(QStringLiteral("/opds"), false);
     });
     connect(m_catNewBtn, &QPushButton::clicked, this, [this]() {
         m_activeCatalogMode = QStringLiteral("new");
         m_catAllBtn->setChecked(false); m_catNewBtn->setChecked(true); m_catOfflineBtn->setChecked(false);
-        m_client->fetchOpdsFeed(QStringLiteral("/opds/new"));
+        m_opdsHistory.clear();
+        m_nextOpdsUrl.clear();
+        navigateOpds(QStringLiteral("/opds/new"), false);
     });
     connect(m_catOfflineBtn, &QPushButton::clicked, this, [this]() {
         m_activeCatalogMode = QStringLiteral("offline");
         m_catAllBtn->setChecked(false); m_catNewBtn->setChecked(false); m_catOfflineBtn->setChecked(true);
+        m_opdsBackBtn->hide();
+        m_nextPageBtn->hide();
         populateBooksList(m_client->offlineBooks());
     });
 
     m_searchEdit = new QLineEdit(tab);
     m_searchEdit->setPlaceholderText(QStringLiteral("Search Calibre library..."));
     m_searchEdit->setMinimumHeight(46);
-    connect(m_searchEdit, &QLineEdit::returnPressed, this, [this]() {
-        if (!m_searchEdit->text().trimmed().isEmpty())
-            m_client->searchOpds(m_searchEdit->text());
-    });
+    auto runSearch = [this]() {
+        const QString q = m_searchEdit->text().trimmed();
+        if (q.isEmpty())
+            return;
+        duoshared::DuoOskWatcher::hideOsk();
+        m_activeCatalogMode = QStringLiteral("search");
+        m_catAllBtn->setChecked(false); m_catNewBtn->setChecked(false); m_catOfflineBtn->setChecked(false);
+        m_opdsHistory.clear();
+        m_nextOpdsUrl.clear();
+        m_client->searchOpds(q);
+    };
+    connect(m_searchEdit, &QLineEdit::returnPressed, this, runSearch);
 
     m_searchOskBtn = new QPushButton(QStringLiteral("⌨"), tab);
     m_searchOskBtn->setMinimumSize(48, 46);
@@ -804,8 +848,14 @@ QWidget *ReadDeckWindow::createLibraryTab() {
         duoshared::DuoOskWatcher::toggleOsk();
     });
 
+    m_searchBtn = new QPushButton(QStringLiteral("Go"), tab);
+    m_searchBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_searchBtn->setMinimumSize(64, 46);
+    connect(m_searchBtn, &QPushButton::clicked, this, runSearch);
+
     filterRow->addWidget(m_searchEdit, 1);
     filterRow->addWidget(m_searchOskBtn);
+    filterRow->addWidget(m_searchBtn);
     lay->addLayout(filterRow);
 
     m_booksList = new QListWidget(tab);
@@ -814,13 +864,20 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     connect(m_booksList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_books.size()) {
             m_selectedBook = m_books.at(row);
-            if (m_stage && !m_stage->hasOpenDocument())
+            if (m_stage && !m_stage->hasOpenDocument() && !m_selectedBook.isSubsection)
                 m_stage->showBookIdle(m_selectedBook);
             m_bookSummaryLabel->setText(m_selectedBook.summary.isEmpty()
                                             ? m_selectedBook.displayTitle()
                                             : m_selectedBook.summary.left(180));
             m_openSelectedBtn->setEnabled(true);
-            m_downloadSelectedBtn->setEnabled(!m_selectedBook.downloadUrl.isEmpty());
+            m_openSelectedBtn->setText(m_selectedBook.isSubsection ? QStringLiteral("Open Shelf") : QStringLiteral("Open Book"));
+            m_downloadSelectedBtn->setEnabled(!m_selectedBook.isSubsection &&
+                                              (!m_selectedBook.downloadUrl.isEmpty() || m_selectedBook.isDownloadedOffline));
+            m_downloadSelectedBtn->setText(m_selectedBook.isDownloadedOffline ? QStringLiteral("Delete Offline")
+                                                                              : QStringLiteral("Save Offline"));
+        } else {
+            m_openSelectedBtn->setEnabled(false);
+            m_downloadSelectedBtn->setEnabled(false);
         }
     });
     connect(m_booksList, &QListWidget::itemDoubleClicked, this, [this]() {
@@ -829,6 +886,24 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     lay->addWidget(m_booksList, 1);
 
     auto *footRow = new QHBoxLayout();
+    m_opdsBackBtn = new QPushButton(QStringLiteral("← Back"), tab);
+    m_opdsBackBtn->setMinimumHeight(48);
+    m_opdsBackBtn->hide();
+    connect(m_opdsBackBtn, &QPushButton::clicked, this, [this]() {
+        if (m_opdsHistory.isEmpty())
+            return;
+        const QString prev = m_opdsHistory.takeLast();
+        navigateOpds(prev, false);
+    });
+
+    m_nextPageBtn = new QPushButton(QStringLiteral("Next →"), tab);
+    m_nextPageBtn->setMinimumHeight(48);
+    m_nextPageBtn->hide();
+    connect(m_nextPageBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_nextOpdsUrl.isEmpty())
+            navigateOpds(m_nextOpdsUrl, true);
+    });
+
     m_bookSummaryLabel = new QLabel(QStringLiteral("Pick a book to preview or read."), tab);
     m_bookSummaryLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_bookSummaryLabel->setWordWrap(true);
@@ -837,19 +912,51 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     m_downloadSelectedBtn->setMinimumHeight(48);
     m_downloadSelectedBtn->setEnabled(false);
     connect(m_downloadSelectedBtn, &QPushButton::clicked, this, [this]() {
-        if (!m_selectedBook.downloadUrl.isEmpty())
+        if (m_selectedBook.isSubsection)
+            return;
+        if (m_selectedBook.isDownloadedOffline) {
+            CalibreConfigStore::removeOfflineBook(m_selectedBook.uniqueKey());
+            m_client->refreshOfflineIndex();
+            m_selectedBook.isDownloadedOffline = false;
+            m_selectedBook.offlineEpubPath.clear();
+            if (m_currentBook.uniqueKey() == m_selectedBook.uniqueKey()) {
+                m_currentBook.isDownloadedOffline = false;
+                updateReaderDeckLabels();
+            }
+            if (m_activeCatalogMode == QLatin1String("offline")) {
+                populateBooksList(m_client->offlineBooks());
+            } else {
+                const int row = m_booksList->currentRow();
+                if (row >= 0 && row < m_books.size()) {
+                    m_books[row].isDownloadedOffline = false;
+                    m_books[row].offlineEpubPath.clear();
+                    m_booksList->item(row)->setText(formatBookListLine(m_books[row]));
+                }
+                m_downloadSelectedBtn->setText(QStringLiteral("Save Offline"));
+                m_downloadSelectedBtn->setEnabled(!m_selectedBook.downloadUrl.isEmpty());
+            }
+        } else if (!m_selectedBook.downloadUrl.isEmpty()) {
             m_client->downloadBook(m_selectedBook, false);
+        }
     });
 
     m_openSelectedBtn = new QPushButton(QStringLiteral("Open Book"), tab);
-    m_openSelectedBtn->setObjectName(QStringLiteral("PrimaryBtn"));
+    m_openSelectedBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_openSelectedBtn->setMinimumHeight(48);
     m_openSelectedBtn->setEnabled(false);
     connect(m_openSelectedBtn, &QPushButton::clicked, this, [this]() {
-        if (!m_selectedBook.displayTitle().isEmpty())
+        if (m_selectedBook.isSubsection && !m_selectedBook.subsectionUrl.isEmpty()) {
+            navigateOpds(m_selectedBook.subsectionUrl, true);
+            return;
+        }
+        if (!m_selectedBook.downloadUrl.isEmpty() ||
+            (m_selectedBook.isDownloadedOffline && QFileInfo::exists(m_selectedBook.offlineEpubPath))) {
             openBookInReader(m_selectedBook);
+        }
     });
 
+    footRow->addWidget(m_opdsBackBtn);
+    footRow->addWidget(m_nextPageBtn);
     footRow->addWidget(m_bookSummaryLabel, 1);
     footRow->addWidget(m_downloadSelectedBtn);
     footRow->addWidget(m_openSelectedBtn);
@@ -859,7 +966,14 @@ QWidget *ReadDeckWindow::createLibraryTab() {
 }
 
 QWidget *ReadDeckWindow::createSettingsTab() {
-    auto *tab = new QWidget(this);
+    auto *scroll = new QScrollArea(this);
+    scroll->setObjectName(QStringLiteral("PageContainer"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *tab = new QWidget(scroll);
+    tab->setObjectName(QStringLiteral("ScrollContent"));
     auto *lay = new QVBoxLayout(tab);
     lay->setContentsMargins(10, 8, 10, 8);
     lay->setSpacing(10);
@@ -897,6 +1011,17 @@ QWidget *ReadDeckWindow::createSettingsTab() {
     m_fontSizeLabel = new QLabel(card);
     connect(m_fontSizeSlider, &QSlider::valueChanged, this, [this](int val) {
         m_cfg.fontSizePx = val;
+        CalibreConfigStore::saveConfig(m_cfg);
+        if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
+        updateSettingsLabels();
+    });
+
+    m_lineHeightSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+    m_lineHeightSlider->setRange(125, 200);
+    m_lineHeightSlider->setValue(m_cfg.lineHeightPct);
+    m_lineHeightLabel = new QLabel(card);
+    connect(m_lineHeightSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_cfg.lineHeightPct = val;
         CalibreConfigStore::saveConfig(m_cfg);
         if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
         updateSettingsLabels();
@@ -944,6 +1069,18 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         CalibreConfigStore::saveConfig(m_cfg);
     });
 
+    m_settingsSslCheck = new QCheckBox(QStringLiteral("Allow self-signed HTTPS certificates"), card);
+    m_settingsSslCheck->setChecked(m_cfg.allowSelfSignedSsl);
+    connect(m_settingsSslCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg.allowSelfSignedSsl = on;
+        if (m_selfSignedCheck && m_selfSignedCheck->isChecked() != on) {
+            QSignalBlocker b(m_selfSignedCheck);
+            m_selfSignedCheck->setChecked(on);
+        }
+        CalibreConfigStore::saveConfig(m_cfg);
+        if (m_client) m_client->setConfig(m_cfg);
+    });
+
     grid->addWidget(new QLabel(QStringLiteral("Analog Stick Scroll"), card), 0, 0);
     grid->addWidget(m_stickCombo, 0, 1, 1, 2);
     grid->addWidget(new QLabel(QStringLiteral("Scroll Speed"), card), 1, 0);
@@ -952,12 +1089,16 @@ QWidget *ReadDeckWindow::createSettingsTab() {
     grid->addWidget(new QLabel(QStringLiteral("Font Size"), card), 2, 0);
     grid->addWidget(m_fontSizeSlider, 2, 1);
     grid->addWidget(m_fontSizeLabel, 2, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Reader Theme"), card), 3, 0);
-    grid->addWidget(m_readerThemeCombo, 3, 1, 1, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Deck UI Theme"), card), 4, 0);
-    grid->addWidget(m_appThemeCombo, 4, 1, 1, 2);
-    grid->addWidget(m_mirrorOskCheck, 5, 0, 1, 3);
-    grid->addWidget(m_autoSyncCheck, 6, 0, 1, 3);
+    grid->addWidget(new QLabel(QStringLiteral("Line Height"), card), 3, 0);
+    grid->addWidget(m_lineHeightSlider, 3, 1);
+    grid->addWidget(m_lineHeightLabel, 3, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Reader Theme"), card), 4, 0);
+    grid->addWidget(m_readerThemeCombo, 4, 1, 1, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Deck UI Theme"), card), 5, 0);
+    grid->addWidget(m_appThemeCombo, 5, 1, 1, 2);
+    grid->addWidget(m_mirrorOskCheck, 6, 0, 1, 3);
+    grid->addWidget(m_autoSyncCheck, 7, 0, 1, 3);
+    grid->addWidget(m_settingsSslCheck, 8, 0, 1, 3);
     lay->addWidget(card);
 
     auto *footRow = new QHBoxLayout();
@@ -974,7 +1115,8 @@ QWidget *ReadDeckWindow::createSettingsTab() {
     lay->addLayout(footRow);
     lay->addStretch(1);
 
-    return tab;
+    scroll->setWidget(tab);
+    return scroll;
 }
 
 void ReadDeckWindow::applyTheme(duoshared::ThemeMode mode) {
@@ -994,11 +1136,19 @@ void ReadDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignm
          assignment.dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
 }
 
+void ReadDeckWindow::navigateOpds(const QString &pathOrUrl, bool pushHistory) {
+    if (pushHistory && !m_currentOpdsPath.isEmpty() && m_currentOpdsPath != pathOrUrl)
+        m_opdsHistory.append(m_currentOpdsPath);
+    m_currentOpdsPath = pathOrUrl;
+    m_client->fetchOpdsFeed(pathOrUrl);
+}
+
 void ReadDeckWindow::autoConnectSavedSession() {
     if (m_cfg.hasSession() && m_client) {
         m_client->setConfig(m_cfg);
         m_rootStack->setCurrentIndex(1);
-        m_client->fetchOpdsFeed(QStringLiteral("/opds"));
+        m_opdsHistory.clear();
+        navigateOpds(QStringLiteral("/opds"), false);
     }
 }
 
@@ -1045,19 +1195,28 @@ void ReadDeckWindow::onAuthenticated(bool ok, const QString &username, const QSt
     duoshared::DuoOskWatcher::hideOsk();
     m_rootStack->setCurrentIndex(1);
     switchTab(TabLibrary);
-    m_client->fetchOpdsFeed(QStringLiteral("/opds"));
+    m_opdsHistory.clear();
+    navigateOpds(QStringLiteral("/opds"), false);
     syncOskUiState();
 }
 
-void ReadDeckWindow::onFeedLoaded(const QString &feedTitle, bool ok, const QVector<CalibreBook> &books, const QString &error) {
+void ReadDeckWindow::onFeedLoaded(const QString &feedTitle,
+                                  bool ok,
+                                  const QVector<CalibreBook> &books,
+                                  const QString &nextPageUrl,
+                                  const QString &error) {
     if (!ok) {
         m_bookSummaryLabel->setText(QStringLiteral("OPDS error: %1").arg(error));
+        m_nextPageBtn->hide();
         return;
     }
     if (m_activeCatalogMode != QLatin1String("offline")) {
+        m_nextOpdsUrl = nextPageUrl;
+        m_opdsBackBtn->setVisible(!m_opdsHistory.isEmpty());
+        m_nextPageBtn->setVisible(!m_nextOpdsUrl.isEmpty());
         populateBooksList(books);
         if (!feedTitle.isEmpty())
-            m_bookSummaryLabel->setText(QStringLiteral("%1 (%2 books)").arg(feedTitle).arg(books.size()));
+            m_bookSummaryLabel->setText(QStringLiteral("%1 (%2 items)").arg(feedTitle).arg(books.size()));
     }
 }
 
@@ -1070,8 +1229,12 @@ void ReadDeckWindow::populateBooksList(const QVector<CalibreBook> &books) {
         if (!b.coverUrl.isEmpty())
             m_client->requestCover(b.uniqueKey(), b.coverUrl);
     }
-    if (!m_books.isEmpty())
+    if (!m_books.isEmpty()) {
         m_booksList->setCurrentRow(0);
+    } else {
+        m_openSelectedBtn->setEnabled(false);
+        m_downloadSelectedBtn->setEnabled(false);
+    }
 }
 
 void ReadDeckWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixmap) {
@@ -1087,22 +1250,27 @@ void ReadDeckWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixmap
 void ReadDeckWindow::openBookInReader(const CalibreBook &book) {
     m_currentBook = book;
     if (book.isDownloadedOffline && QFileInfo::exists(book.offlineEpubPath)) {
-        openLocalEpubPath(book.offlineEpubPath, book.displayTitle());
+        openLocalEpubPath(book.offlineEpubPath, book.displayTitle(), false);
         return;
     }
     m_bookSummaryLabel->setText(QStringLiteral("Downloading EPUB for reading..."));
     m_client->downloadBook(book, true);
 }
 
-void ReadDeckWindow::openLocalEpubPath(const QString &path, const QString &title) {
+void ReadDeckWindow::openLocalEpubPath(const QString &path, const QString &title, bool standalone) {
+    m_rootStack->setCurrentIndex(1);
     const EpubDocument doc = EpubReader::loadFromFile(path);
     if (!doc.valid) {
-        m_bookSummaryLabel->setText(QStringLiteral("EPUB error: %1").arg(doc.error));
+        const QString errMsg = QStringLiteral("EPUB error: %1").arg(doc.error);
+        m_bookSummaryLabel->setText(errMsg);
+        m_readerChapterMeta->setText(errMsg);
+        switchTab(TabLibrary);
         return;
     }
-    if (m_currentBook.displayTitle().isEmpty() || m_currentBook.offlineEpubPath != path) {
-        if (m_currentBook.title.isEmpty())
-            m_currentBook.title = title.isEmpty() ? doc.title : title;
+    if (standalone || m_currentBook.offlineEpubPath != path) {
+        m_currentBook = CalibreBook{};
+        m_currentBook.title = title.isEmpty() ? doc.title : title;
+        m_currentBook.author = doc.author;
         m_currentBook.offlineEpubPath = path;
         m_currentBook.isDownloadedOffline = true;
     }
@@ -1137,6 +1305,11 @@ void ReadDeckWindow::onBookDownloadFinished(const CalibreBook &book, bool openAf
             if (i < m_booksList->count())
                 m_booksList->item(i)->setText(formatBookListLine(book));
         }
+    }
+    if (m_selectedBook.uniqueKey() == book.uniqueKey()) {
+        m_selectedBook = book;
+        m_downloadSelectedBtn->setText(book.isDownloadedOffline ? QStringLiteral("Delete Offline")
+                                                                : QStringLiteral("Save Offline"));
     }
     if (m_currentBook.uniqueKey() == book.uniqueKey())
         m_currentBook = book;
@@ -1200,7 +1373,8 @@ void ReadDeckWindow::updateReaderDeckLabels() {
     m_nextChapterBigBtn->setEnabled(ch + 1 < total);
     m_markReadBtn->setChecked(m_currentBook.isRead);
     m_markReadBtn->setText(m_currentBook.isRead ? QStringLiteral("Read ✓") : QStringLiteral("Mark Read"));
-    m_offlineBtn->setText(m_currentBook.isDownloadedOffline ? QStringLiteral("Offline ✓") : QStringLiteral("Save Offline"));
+    m_offlineBtn->setText(m_currentBook.isDownloadedOffline ? QStringLiteral("Delete Offline")
+                                                            : QStringLiteral("Save Offline"));
 
     QSignalBlocker block(m_chapterSlider);
     m_chapterSlider->setRange(0, std::max(0, total - 1));
@@ -1210,6 +1384,8 @@ void ReadDeckWindow::updateReaderDeckLabels() {
 void ReadDeckWindow::updateSettingsLabels() {
     m_scrollSpeedLabel->setText(QStringLiteral("%1x").arg(m_cfg.scrollSpeed));
     m_fontSizeLabel->setText(QStringLiteral("%1 px").arg(m_cfg.fontSizePx));
+    if (m_lineHeightLabel)
+        m_lineHeightLabel->setText(QStringLiteral("%1%").arg(m_cfg.lineHeightPct));
     const ScrollStick stick = parseScrollStick(m_cfg.scrollStick);
     m_settingsStatusLabel->setText(
         QStringLiteral("Stick: %1 active (other disabled) · Server: %2")
@@ -1280,22 +1456,35 @@ void ReadDeckWindow::onStickTick() {
 void ReadDeckWindow::onGamepadButton(int button) {
     using B = duoshared::DuoGamepad::Button;
     const auto b = static_cast<B>(button);
-    if (b == B::L1 || b == B::L2) {
+    if (m_rootStack->currentIndex() != 1)
+        return;
+
+    if (m_tabStack->currentIndex() == TabLibrary) {
+        if (b == B::DpadUp && m_booksList && m_booksList->count() > 0) {
+            m_booksList->setCurrentRow(std::max(0, m_booksList->currentRow() - 1));
+        } else if (b == B::DpadDown && m_booksList && m_booksList->count() > 0) {
+            m_booksList->setCurrentRow(std::min(m_booksList->count() - 1, m_booksList->currentRow() + 1));
+        } else if (b == B::South && m_openSelectedBtn && m_openSelectedBtn->isEnabled()) {
+            m_openSelectedBtn->click();
+        } else if (b == B::East && m_opdsBackBtn && m_opdsBackBtn->isVisible()) {
+            m_opdsBackBtn->click();
+        }
+        return;
+    }
+
+    if (m_tabStack->currentIndex() != TabReader)
+        return;
+
+    if (b == B::L1 || b == B::L2 || b == B::DpadLeft) {
         if (m_stage) m_stage->stepChapter(-1);
         updateReaderDeckLabels();
-    } else if (b == B::R1 || b == B::R2) {
+    } else if (b == B::R1 || b == B::R2 || b == B::DpadRight) {
         if (m_stage) m_stage->stepChapter(+1);
         updateReaderDeckLabels();
     } else if (b == B::DpadUp && m_stage && m_stage->hasOpenDocument()) {
         m_stage->scrollVertical(-140);
     } else if (b == B::DpadDown && m_stage && m_stage->hasOpenDocument()) {
         m_stage->scrollVertical(+140);
-    } else if (b == B::DpadLeft && m_tabStack->currentIndex() == TabReader) {
-        if (m_stage) m_stage->stepChapter(-1);
-        updateReaderDeckLabels();
-    } else if (b == B::DpadRight && m_tabStack->currentIndex() == TabReader) {
-        if (m_stage) m_stage->stepChapter(+1);
-        updateReaderDeckLabels();
     }
 }
 

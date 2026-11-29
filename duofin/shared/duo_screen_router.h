@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
 #include <QString>
 
 class QScreen;
@@ -40,8 +41,8 @@ private:
     bool m_topFullScreen = true;
     bool m_topKeepAbove = false;
 
-    QWidget *m_topWindow = nullptr;
-    QWidget *m_bottomWindow = nullptr;
+    QPointer<QWidget> m_topWindow;
+    QPointer<QWidget> m_bottomWindow;
     bool m_forceSingleScreen = false;
     bool m_reapplyScheduled = false;
 

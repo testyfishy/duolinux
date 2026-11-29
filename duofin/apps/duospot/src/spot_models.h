@@ -37,9 +37,27 @@ struct SpotDevice {
     int volumePercent = 80;
 };
 
+struct SpotPlayerState {
+    bool hasActivePlayback = false;
+    bool isPlaying = false;
+    double progressSeconds = 0.0;
+    double durationSeconds = 0.0;
+    int volumePercent = -1;
+    bool shuffleState = false;
+    QString repeatState = QStringLiteral("off");
+    QString deviceId;
+    QString deviceName;
+    SpotTrack track;
+};
+
 struct SpotConfig {
     QString apiBaseUrl = QStringLiteral("https://api.spotify.com/v1");
+    QString accountsBaseUrl;
+    QString clientId;
+    QString oauthRedirectUri = QStringLiteral("http://127.0.0.1:8888/callback");
     QString accessToken;
+    QString refreshToken;
+    qint64 tokenExpiresAtEpoch = 0;
     QString userDisplayName;
     QString preferredDeviceId;
     QString themeMode = QStringLiteral("amoled");
@@ -50,7 +68,8 @@ struct SpotConfig {
     bool useConnectControl = true;
 
     bool hasSession() const {
-        return !apiBaseUrl.trimmed().isEmpty() && !accessToken.trimmed().isEmpty();
+        return !apiBaseUrl.trimmed().isEmpty() &&
+               (!accessToken.trimmed().isEmpty() || !refreshToken.trimmed().isEmpty());
     }
 };
 

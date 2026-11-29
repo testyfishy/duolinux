@@ -2,6 +2,7 @@
 #include "config.h"
 #include "duo_osk.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -50,12 +51,12 @@ QVector<ChapterInfo> parseChapters(const QJsonArray &arr) {
 
 QJsonObject buildDeviceProfile(int maxBitrateMbps) {
     QJsonArray directProfiles;
-    for (const char *cont : {"mp4", "m4v", "mkv", "webm", "mov"}) {
+    for (const char *cont : {"mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "wmv"}) {
         QJsonObject dp;
         dp.insert(QStringLiteral("Container"), QString::fromLatin1(cont));
         dp.insert(QStringLiteral("Type"), QStringLiteral("Video"));
-        dp.insert(QStringLiteral("VideoCodec"), QStringLiteral("h264,hevc,vp8,vp9,av1"));
-        dp.insert(QStringLiteral("AudioCodec"), QStringLiteral("aac,mp3,opus,flac,vorbis,ac3,eac3"));
+        dp.insert(QStringLiteral("VideoCodec"), QStringLiteral("h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video"));
+        dp.insert(QStringLiteral("AudioCodec"), QStringLiteral("aac,mp3,opus,flac,vorbis,ac3,eac3,dts,dca,truehd,pcm,mp2,alac"));
         directProfiles.append(dp);
     }
 
@@ -74,7 +75,13 @@ QJsonObject buildDeviceProfile(int maxBitrateMbps) {
     transProfiles.append(hlsTranscode);
 
     QJsonArray subProfiles;
-    for (const char *fmt : {"srt", "ass", "ssa", "vtt", "pgssub", "dvdsub"}) {
+    for (const char *fmt : {"subrip", "srt", "ass", "ssa", "vtt", "pgssub", "dvdsub", "sub"}) {
+        QJsonObject sp;
+        sp.insert(QStringLiteral("Format"), QString::fromLatin1(fmt));
+        sp.insert(QStringLiteral("Method"), QStringLiteral("Embed"));
+        subProfiles.append(sp);
+    }
+    for (const char *fmt : {"subrip", "srt", "ass", "ssa", "vtt", "smi"}) {
         QJsonObject sp;
         sp.insert(QStringLiteral("Format"), QString::fromLatin1(fmt));
         sp.insert(QStringLiteral("Method"), QStringLiteral("External"));
@@ -104,8 +111,11 @@ JellyfinClient::JellyfinClient(QObject *parent)
       m_imageCache(kImageCacheMaxBytes) {}
 
 void JellyfinClient::setConfig(const AppConfig &cfg) {
+    const QString prevServer = m_config.serverUrl;
     m_config = cfg;
     m_config.serverUrl = normalizeUrl(m_config.serverUrl);
+    if (!prevServer.isEmpty() && prevServer != m_config.serverUrl)
+        m_imageCache.clear();
 }
 
 QString JellyfinClient::normalizeUrl(const QString &rawUrl) {
@@ -427,6 +437,7 @@ void JellyfinClient::fetchHomeData() {
     {
         const QString url = QStringLiteral(
             "%1/Users/%2/Items/Latest?Limit=20"
+            "&IncludeItemTypes=Movie,Episode,Series"
             "&Fields=Overview,Genres,MediaSources,Chapters"
             "&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop")
                                 .arg(m_config.serverUrl, m_config.userId);
@@ -526,7 +537,10 @@ void JellyfinClient::fetchItemDetails(const QString &contextKey, const QString &
     });
 }
 
-void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, double overrideStartSec) {
+void JellyfinClient::requestPlayback(const MediaItem &item,
+                                     int maxBitrateMbps,
+                                     double overrideStartSec,
+                                     int audioStreamIndex) {
     if (!m_config.hasSession() || item.id.isEmpty())
         return;
 
@@ -541,14 +555,16 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
     body.insert(QStringLiteral("AutoOpenLiveStream"), true);
     body.insert(QStringLiteral("EnableDirectPlay"), maxBitrateMbps == 0);
     body.insert(QStringLiteral("EnableDirectStream"), maxBitrateMbps == 0);
-    body.insert(QStringLiteral("AllowVideoStreamCopy"), maxBitrateMbps == 0);
+    body.insert(QStringLiteral("AllowVideoStreamCopy"), true);
     body.insert(QStringLiteral("EnableTranscoding"), true);
+    if (audioStreamIndex >= 0)
+        body.insert(QStringLiteral("AudioStreamIndex"), audioStreamIndex);
     if (maxBitrateMbps > 0)
         body.insert(QStringLiteral("MaxStreamingBitrate"), maxBitrateMbps * 1000000);
     body.insert(QStringLiteral("DeviceProfile"), buildDeviceProfile(maxBitrateMbps));
 
     auto *reply = m_nam->post(makeRequest(url, true, true), QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, item, maxBitrateMbps, startSec]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, item, maxBitrateMbps, startSec, audioStreamIndex]() {
         const QByteArray raw = reply->readAll();
         const bool okNet = (reply->error() == QNetworkReply::NoError);
         const QString err = okNet ? QString() : replyError(reply, raw);
@@ -572,11 +588,15 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
         sess.mediaSourceId = ms.value(QStringLiteral("Id")).toString(item.id);
         sess.startPositionSec = startSec;
         sess.maxBitrateMbps = maxBitrateMbps;
+        sess.audioStreamIndex = audioStreamIndex;
 
-        const bool serverDirectPlay = ms.value(QStringLiteral("SupportsDirectPlay")).toBool(false);
+        const bool hasDirectPlayField = ms.contains(QStringLiteral("SupportsDirectPlay"));
+        const bool serverDirectPlay = hasDirectPlayField
+                                          ? ms.value(QStringLiteral("SupportsDirectPlay")).toBool(false)
+                                          : true;
         const QString transUrl = ms.value(QStringLiteral("TranscodingUrl")).toString();
 
-        if (maxBitrateMbps == 0 && (serverDirectPlay || transUrl.isEmpty())) {
+        if (maxBitrateMbps == 0 && serverDirectPlay) {
             sess.isDirectPlay = true;
             sess.streamUrl = QStringLiteral("%1/Videos/%2/stream?Static=true&MediaSourceId=%3&api_key=%4")
                                  .arg(m_config.serverUrl, item.id, sess.mediaSourceId, m_config.accessToken);
@@ -589,19 +609,24 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
                 full += (full.contains(QLatin1Char('?')) ? QLatin1Char('&') : QLatin1Char('?'));
                 full += QStringLiteral("api_key=%1").arg(m_config.accessToken);
             }
+            if (audioStreamIndex >= 0 && !full.contains(QLatin1String("AudioStreamIndex="), Qt::CaseInsensitive))
+                full += QStringLiteral("&AudioStreamIndex=%1").arg(audioStreamIndex);
             sess.streamUrl = full;
         } else {
             sess.isDirectPlay = false;
             const int bps = (maxBitrateMbps > 0 ? maxBitrateMbps : 12) * 1000000;
             sess.streamUrl = QStringLiteral(
                 "%1/Videos/%2/master.m3u8?MediaSourceId=%3&VideoCodec=h264&AudioCodec=aac"
-                "&MaxStreamingBitrate=%4&TranscodingMaxAudioChannels=2&PlaySessionId=%5&api_key=%6")
+                "&MaxStreamingBitrate=%4&TranscodingMaxAudioChannels=2&PlaySessionId=%5&api_key=%6%7")
                                  .arg(m_config.serverUrl,
                                       item.id,
                                       sess.mediaSourceId,
                                       QString::number(bps),
                                       sess.playSessionId,
-                                      m_config.accessToken);
+                                      m_config.accessToken,
+                                      audioStreamIndex >= 0
+                                          ? QStringLiteral("&AudioStreamIndex=%1").arg(audioStreamIndex)
+                                          : QString());
         }
 
         const auto streams = ms.value(QStringLiteral("MediaStreams")).toArray();
@@ -612,6 +637,7 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
                 continue;
             StreamTrack tr;
             tr.index = st.value(QStringLiteral("Index")).toInt(-1);
+            tr.id = tr.index;
             tr.type = stType;
             tr.title = st.value(QStringLiteral("DisplayTitle")).toString();
             if (tr.title.isEmpty())
@@ -619,8 +645,11 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
             tr.language = st.value(QStringLiteral("Language")).toString();
             tr.codec = st.value(QStringLiteral("Codec")).toString();
             tr.isDefault = st.value(QStringLiteral("IsDefault")).toBool(false);
-            tr.isExternal = st.value(QStringLiteral("IsExternal")).toBool(false) ||
-                            st.value(QStringLiteral("DeliveryMethod")).toString() == QLatin1String("External");
+            const bool apiIsExternal = st.value(QStringLiteral("IsExternal")).toBool(false);
+            const QString deliveryMethod = st.value(QStringLiteral("DeliveryMethod")).toString();
+            // When DirectPlaying an MKV/MP4 container, embedded subs are read natively by libmpv;
+            // only load external sidecars (unless server is transcoding and marked DeliveryMethod=External).
+            tr.isExternal = apiIsExternal || (!sess.isDirectPlay && deliveryMethod == QLatin1String("External"));
             if (tr.isExternal && stType == QLatin1String("Subtitle")) {
                 const QString deliv = st.value(QStringLiteral("DeliveryUrl")).toString();
                 if (deliv.isEmpty()) {
@@ -719,8 +748,10 @@ void JellyfinClient::requestImage(const QString &itemId, const QString &kind, in
         return;
     }
 
+    const QString hostHash = QString::fromLatin1(
+        QCryptographicHash::hash(m_config.serverUrl.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
     const QString dirPath = ConfigStore::cacheDir();
-    const QString diskPath = dirPath + QLatin1Char('/') + key + QStringLiteral(".img");
+    const QString diskPath = QStringLiteral("%1/%2_%3.img").arg(dirPath, hostHash, key);
     if (QFile::exists(diskPath)) {
         QPixmap px(diskPath);
         if (!px.isNull()) {

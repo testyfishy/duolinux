@@ -24,7 +24,9 @@ class QTimer;
 
 namespace duoshared {
 class DuoGamepad;
+class DuoKeyboardMirrorWidget;
 class DuoMpvAudio;
+class DuoOskWatcher;
 } // namespace duoshared
 
 namespace duobooks {
@@ -43,11 +45,18 @@ public:
 
 public Q_SLOTS:
     void onBookProgressUpdated(const QString &itemId, double currentTimeSec);
+    void setKeyboardMirrorState(bool open,
+                                const QString &contextTitle,
+                                const QString &fieldLabel,
+                                const QString &valueText,
+                                bool isPassword,
+                                const QString &statusText);
 
 Q_SIGNALS:
     void playRequested(const duobooks::AbsBookItem &book, double overrideStartSec);
     void selectedBookChanged(const duobooks::AbsBookItem &book, bool hasSelection);
     void offlineDownloadRequested(const duobooks::AbsBookItem &book);
+    void configChanged(const duobooks::AbsConfig &cfg);
     void themeChangeRequested(duoshared::ThemeMode mode);
     void quitRequested();
 
@@ -103,10 +112,17 @@ private:
     // Settings subpage
     QComboBox *m_settingsThemeCombo = nullptr;
     QComboBox *m_settingsSpeedCombo = nullptr;
+    QComboBox *m_settingsSkipBackCombo = nullptr;
+    QComboBox *m_settingsSkipFwdCombo = nullptr;
     QSlider *m_settingsVolSlider = nullptr;
     QLabel *m_settingsVolLabel = nullptr;
     QLabel *m_settingsScreenLabel = nullptr;
     QLabel *m_settingsAcctLabel = nullptr;
+    QPushButton *m_serverOskBtn = nullptr;
+    QPushButton *m_searchOskBtn = nullptr;
+    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    duoshared::DuoGamepad *m_libGamepad = nullptr;
+    int m_preMirrorStackIdx = 0;
 
     // Right Detail Pane
     QFrame *m_detailPane = nullptr;
@@ -167,6 +183,7 @@ public:
 
 public Q_SLOTS:
     void onSelectedBookChanged(const duobooks::AbsBookItem &book, bool hasSelection);
+    void onConfigChanged(const duobooks::AbsConfig &cfg);
     void onScreensChanged(const duoshared::ScreenAssignment &assign);
 
 Q_SIGNALS:
@@ -174,6 +191,7 @@ Q_SIGNALS:
     void windowClosing();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
@@ -225,8 +243,11 @@ private:
     QLabel *m_durationLabel = nullptr;
     QSlider *m_seekSlider = nullptr;
     QPushButton *m_prevChBtn = nullptr;
+    QPushButton *m_backSkipBtn = nullptr;
     QPushButton *m_playPauseBtn = nullptr;
+    QPushButton *m_fwdSkipBtn = nullptr;
     QPushButton *m_nextChBtn = nullptr;
+    QPushButton *m_bmOskBtn = nullptr;
 
     QListWidget *m_chaptersList = nullptr;
     QLineEdit *m_bmNoteEdit = nullptr;
@@ -244,10 +265,12 @@ private:
 
     AbsPlaybackSession m_session;
     bool m_hasActiveSession = false;
+    bool m_sessionEnded = false;
     int m_currentTrackIdx = -1;
     bool m_switchingTrack = false;
     double m_pendingTrackLocalPos = 0.0;
     double m_currentGlobalPos = 0.0;
+    quint64 m_playReqGen = 0;
     bool m_syncingControls = false;
     bool m_muted = false;
     int m_preMuteVol = 100;
@@ -259,9 +282,11 @@ private:
 
     // Progress sync timing
     QTimer *m_syncTimer = nullptr;
+    QTimer *m_switchTimeoutTimer = nullptr;
     QTimer *m_sleepTimer = nullptr;
     QTimer *m_deviceTimer = nullptr;
     QElapsedTimer m_listenedClock;
+    duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
 
     void buildUi();
     QWidget *createIdlePage();
@@ -275,9 +300,11 @@ private:
     void refreshBookmarkList();
     void updateActiveChapterUi();
     void updateTelemetry();
-    void flushProgressSync(bool closeRemote);
+    void flushProgressSync(bool closeRemote, bool isFinished = false);
     void setSleepTimerMode(int modeMinutes);
     void setThemeMode(duoshared::ThemeMode mode, bool persist = true);
+    void syncOskMirror();
+    bool handlePlayerKey(QKeyEvent *event);
 };
 
 } // namespace duobooks

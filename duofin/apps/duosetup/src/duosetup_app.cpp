@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QFileInfo>
 #include <QFrame>
@@ -16,6 +17,7 @@
 #include <QListWidget>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -88,9 +90,14 @@ void SetupStageWindow::buildUi() {
     m_summaryLabel = new QLabel(QStringLiteral("7 / 7 Enabled  ·  0 / 7 Ready"), dashPage);
     m_summaryLabel->setObjectName(QStringLiteral("UserPill"));
 
+    m_themeBtn = new QPushButton(QStringLiteral("Theme"), dashPage);
+    m_themeBtn->setMinimumHeight(40);
+    connect(m_themeBtn, &QPushButton::clicked, this, &SetupStageWindow::themeToggleRequested);
+
     hdrRow->addWidget(iconLbl);
     hdrRow->addLayout(titleCol, 1);
     hdrRow->addWidget(m_summaryLabel);
+    hdrRow->addWidget(m_themeBtn);
     lay->addLayout(hdrRow);
 
     m_overviewList = new QListWidget(dashPage);
@@ -172,6 +179,11 @@ void SetupStageWindow::showKeyboardMirror(const QString &contextTitle,
 void SetupStageWindow::hideKeyboardMirror() {
     if (m_stack)
         m_stack->setCurrentIndex(0);
+}
+
+void SetupStageWindow::closeEvent(QCloseEvent *event) {
+    Q_EMIT windowClosing();
+    QWidget::closeEvent(event);
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +280,34 @@ SetupDeckWindow::SetupDeckWindow(SetupStageWindow *stage, QWidget *parent)
             selectAppForConfig(m_catalog[next].id, false);
         }
     });
+
+    if (m_stage)
+        connect(m_stage, &SetupStageWindow::themeToggleRequested, this, &SetupDeckWindow::toggleTheme);
+}
+
+void SetupDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_accounts)
+        m_accounts->cancelPending();
+    Q_EMIT windowClosing();
+    QWidget::closeEvent(event);
+}
+
+void SetupDeckWindow::toggleTheme() {
+    const auto cur = duoshared::parseThemeMode(m_themeMode);
+    const auto next = (cur == duoshared::ThemeMode::Amoled) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
+    m_themeMode = duoshared::themeModeKey(next);
+    SetupStore::saveEnabledMap(m_enabled, m_themeMode);
+    applyTheme(next);
+}
+
+void SetupDeckWindow::resetSecretVisibility() {
+    if (m_showSecretBtn) {
+        QSignalBlocker b(m_showSecretBtn);
+        m_showSecretBtn->setChecked(false);
+        m_showSecretBtn->setText(QStringLiteral("Show"));
+    }
+    if (m_secretEdit)
+        m_secretEdit->setEchoMode(QLineEdit::Password);
 }
 
 void SetupDeckWindow::buildUi() {
@@ -286,13 +326,7 @@ void SetupDeckWindow::buildUi() {
         syncChecklistUi();
         syncOskUiState();
     });
-    connect(m_header, &duoshared::DuoHeaderBar::themeToggleClicked, this, [this]() {
-        const auto cur = duoshared::parseThemeMode(m_themeMode);
-        const auto next = (cur == duoshared::ThemeMode::Amoled) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
-        m_themeMode = duoshared::themeModeKey(next);
-        SetupStore::saveEnabledMap(m_enabled, m_themeMode);
-        applyTheme(next);
-    });
+    connect(m_header, &duoshared::DuoHeaderBar::themeToggleClicked, this, &SetupDeckWindow::toggleTheme);
     connect(m_header, &duoshared::DuoHeaderBar::quitClicked, this, &SetupDeckWindow::quitRequested);
     outer->addWidget(m_header);
 
@@ -325,10 +359,10 @@ void SetupDeckWindow::buildUi() {
         auto *cb = new QCheckBox(QStringLiteral("%1 (%2)").arg(app.name, app.role), card);
         cb->setMinimumHeight(30);
         cb->setChecked(m_enabled.value(app.id, app.enabledByDefault));
-        connect(cb, &QCheckBox::toggled, this, [this, id = app.id](bool checked) {
+        connect(cb, &QCheckBox::toggled, this, [this, id = app.id, defExec = app.execPath](bool checked) {
             m_enabled[id] = checked;
             if (auto *lb = m_launchBtns.value(id, nullptr))
-                lb->setEnabled(checked && QFileInfo::exists(QStringLiteral("/usr/local/bin/") + id));
+                lb->setEnabled(checked && QFileInfo::exists(SetupStore::resolveExecPath(id, defExec)));
             if (m_stage)
                 m_stage->updateOverview(m_enabled, m_summaries, QStringLiteral("Unsaved launcher changes — tap Apply Launcher"));
         });
@@ -347,12 +381,14 @@ void SetupDeckWindow::buildUi() {
         });
         m_cfgBtns.insert(app.id, cfgBtn);
 
+        const QString resolvedExec = SetupStore::resolveExecPath(app.id, app.execPath);
         auto *launchBtn = new QPushButton(QStringLiteral("Launch"), card);
         launchBtn->setStyleSheet(QStringLiteral("min-height: 28px; padding: 2px 10px; font-size: 13px;"));
-        launchBtn->setEnabled(cb->isChecked() && QFileInfo::exists(app.execPath));
-        connect(launchBtn, &QPushButton::clicked, this, [execPath = app.execPath]() {
-            if (QFileInfo::exists(execPath))
-                QProcess::startDetached(execPath, {});
+        launchBtn->setEnabled(cb->isChecked() && QFileInfo::exists(resolvedExec));
+        connect(launchBtn, &QPushButton::clicked, this, [id = app.id, defExec = app.execPath]() {
+            const QString targetExec = SetupStore::resolveExecPath(id, defExec);
+            if (QFileInfo::exists(targetExec))
+                QProcess::startDetached(targetExec, {});
         });
         m_launchBtns.insert(app.id, launchBtn);
 
@@ -436,8 +472,13 @@ void SetupDeckWindow::buildUi() {
     selRow->addWidget(m_oskToggleBtn);
     p1Lay->addWidget(m_cfgSelectorBar);
 
-    // Compact adaptive credentials card at top of Page 1 (stays visible above bottom OSK)
-    auto *formCard = new QFrame(page1);
+    // Compact scrollable adaptive credentials card at top of Page 1 (keeps all inputs reachable under OSK)
+    auto *formScroll = new QScrollArea(page1);
+    formScroll->setFrameShape(QFrame::NoFrame);
+    formScroll->setWidgetResizable(true);
+    duoshared::enableTouchScroll(formScroll);
+
+    auto *formCard = new QFrame(formScroll);
     formCard->setObjectName(QStringLiteral("CardFrame"));
     auto *fLay = new QVBoxLayout(formCard);
     fLay->setContentsMargins(14, 10, 14, 10);
@@ -545,7 +586,8 @@ void SetupDeckWindow::buildUi() {
     qcLay->addWidget(m_qcCodeLabel, 1);
     fLay->addWidget(m_qcRow);
 
-    p1Lay->addWidget(formCard);
+    formScroll->setWidget(formCard);
+    p1Lay->addWidget(formScroll, 1);
 
     m_cfgStatusLabel = new QLabel(QStringLiteral("Ready to configure."), page1);
     m_cfgStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
@@ -557,8 +599,6 @@ void SetupDeckWindow::buildUi() {
     m_cfgErrorLabel->setWordWrap(true);
     m_cfgErrorLabel->hide();
     p1Lay->addWidget(m_cfgErrorLabel);
-
-    p1Lay->addStretch(1);
 
     auto *cfgFoot = new QHBoxLayout();
     cfgFoot->setSpacing(8);
@@ -610,7 +650,7 @@ void SetupDeckWindow::syncChecklistUi() {
             cb->setChecked(on);
         }
         if (auto *lb = m_launchBtns.value(app.id, nullptr)) {
-            lb->setEnabled(on && QFileInfo::exists(app.execPath));
+            lb->setEnabled(on && QFileInfo::exists(SetupStore::resolveExecPath(app.id, app.execPath)));
         }
         if (auto *badge = m_credBadges.value(app.id, nullptr)) {
             const auto sum = summaryForId(m_summaries, app.id);
@@ -631,6 +671,7 @@ void SetupDeckWindow::selectAppForConfig(const QString &appId, bool switchToTab)
     m_currentAppId = appId;
     m_accounts->cancelPending();
     setBusyState(false);
+    resetSecretVisibility();
 
     const int idx = appIndexForId(m_catalog, appId);
     if (m_appCombo) {
@@ -773,11 +814,20 @@ void SetupDeckWindow::syncOskUiState() {
     }
 
     QLineEdit *focused = qobject_cast<QLineEdit *>(QApplication::focusWidget());
-    if (!focused)
-        focused = m_serverEdit;
+    if (!focused || !isAncestorOf(focused) || !focused->isVisible()) {
+        focused = nullptr;
+        for (QLineEdit *cand : {m_profileEdit, m_serverEdit, m_userEdit, m_secretEdit, m_regionEdit}) {
+            if (cand && cand->isVisible()) {
+                focused = cand;
+                break;
+            }
+        }
+    }
 
-    QString fieldName = QStringLiteral("Server URL");
-    if (focused == m_profileEdit)
+    QString fieldName = QStringLiteral("Input Field");
+    if (focused == m_serverEdit)
+        fieldName = QStringLiteral("Server URL");
+    else if (focused == m_profileEdit)
         fieldName = QStringLiteral("Profile Name");
     else if (focused == m_userEdit)
         fieldName = QStringLiteral("Username");
@@ -786,14 +836,14 @@ void SetupDeckWindow::syncOskUiState() {
     else if (focused == m_regionEdit)
         fieldName = QStringLiteral("Region");
 
-    const bool isSecret = (focused == m_secretEdit) && (focused->echoMode() == QLineEdit::Password);
+    const bool isSecret = focused && (focused == m_secretEdit) && (focused->echoMode() == QLineEdit::Password);
     const auto &app = m_catalog[appIndexForId(m_catalog, m_currentAppId)];
     const QString title = QStringLiteral("Configure %1 (%2)").arg(app.name, app.role);
     QStringList tips;
     if (m_currentAppId == QLatin1String("duoguac"))
         tips << QStringLiteral("Writes OpenMobileGuac profiles.json & credentials.json (0600)");
     else if (m_currentAppId == QLatin1String("duotube"))
-        tips << QStringLiteral("Choose Local yt-dlp for zero-server YouTube Music streaming");
+        tips << QStringLiteral("Choose Local yt-dlp for zero-server YouTube + Music streaming");
     else
         tips << QStringLiteral("Scheme optional: host:port automatically tests HTTP and HTTPS");
 
@@ -817,6 +867,7 @@ void SetupDeckWindow::onModeComboChanged(int) {
     if (m_loadingForm)
         return;
     updateFormVisibility();
+    syncOskUiState();
 }
 
 void SetupDeckWindow::onTestAndSaveClicked() {
@@ -856,6 +907,7 @@ void SetupDeckWindow::onClearCredsClicked() {
 void SetupDeckWindow::onQuickConnectClicked() {
     if (m_accounts->isQuickConnectActive()) {
         m_accounts->cancelPending();
+        setBusyState(false);
         m_qcBtn->setText(QStringLiteral("Quick Connect"));
         m_qcCodeLabel->setText(QStringLiteral("--- ---"));
         m_cfgStatusLabel->setText(QStringLiteral("Quick Connect cancelled."));

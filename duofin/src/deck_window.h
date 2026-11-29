@@ -61,6 +61,10 @@ Q_SIGNALS:
     void wakeRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 
@@ -68,6 +72,7 @@ private:
     QLabel *m_clockLabel = nullptr;
     QLabel *m_progressText = nullptr;
     QProgressBar *m_progressBar = nullptr;
+    QTimer *m_clockTimer = nullptr;
 };
 
 class DeckWindow : public QWidget {
@@ -87,6 +92,7 @@ Q_SIGNALS:
     void windowClosing();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
@@ -170,6 +176,7 @@ private:
     QLabel *m_loginErrorLabel = nullptr;
     QTimer *m_qcPollTimer = nullptr;
     QString m_qcSecret;
+    bool m_qcAuthenticating = false;
     QString m_validatedServerUrl;
     ServerInfo m_validatedServerInfo;
     QPushButton *m_loginThemeBtn = nullptr;
@@ -228,6 +235,7 @@ private:
     QLabel *m_settingsVolLabel = nullptr;
     QLabel *m_settingsScreenLabel = nullptr;
     QLineEdit *m_settingsTestFileEdit = nullptr;
+    QPushButton *m_settingsTestOskBtn = nullptr;
     QLabel *m_settingsAccountLabel = nullptr;
 
     // Page 2: Playback Deck
@@ -293,13 +301,14 @@ private:
     void switchHomeSection(int idx);
     void switchBrowseTab(int idx);
     void openBrowseItem(const MediaItem &item);
-    void playBrowseItem(const MediaItem &item, int overrideBitrateMbps = -1, double overridePosSec = -1.0);
+    void playBrowseItem(const MediaItem &item, int overrideBitrateMbps = -1, double overridePosSec = -1.0, int audioStreamIndex = -1);
     void playEpisodeOffset(int delta);
     void updateEpisodeQueueButtons();
     void updateDeviceTelemetry();
     void syncOskUiState();
     void stopQuickConnect();
     void saveConfig();
+    bool handlePlaybackKey(QKeyEvent *event);
     QString buildStatsText(const QString &codec, const QString &hwdec, int w, int h) const;
 };
 

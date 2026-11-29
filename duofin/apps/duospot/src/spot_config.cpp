@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -34,7 +35,12 @@ SpotConfig SpotConfigStore::loadConfig() {
     if (obj.isEmpty())
         return cfg;
     cfg.apiBaseUrl = obj.value(QStringLiteral("apiBaseUrl")).toString(cfg.apiBaseUrl);
+    cfg.accountsBaseUrl = obj.value(QStringLiteral("accountsBaseUrl")).toString();
+    cfg.clientId = obj.value(QStringLiteral("clientId")).toString();
+    cfg.oauthRedirectUri = obj.value(QStringLiteral("oauthRedirectUri")).toString(cfg.oauthRedirectUri);
     cfg.accessToken = obj.value(QStringLiteral("accessToken")).toString();
+    cfg.refreshToken = obj.value(QStringLiteral("refreshToken")).toString();
+    cfg.tokenExpiresAtEpoch = obj.value(QStringLiteral("tokenExpiresAtEpoch")).toInteger(0);
     cfg.userDisplayName = obj.value(QStringLiteral("userDisplayName")).toString();
     cfg.preferredDeviceId = obj.value(QStringLiteral("preferredDeviceId")).toString();
     cfg.themeMode = obj.value(QStringLiteral("themeMode")).toString(cfg.themeMode);
@@ -52,7 +58,12 @@ bool SpotConfigStore::saveConfig(const SpotConfig &cfg) {
         return false;
     QJsonObject obj;
     obj.insert(QStringLiteral("apiBaseUrl"), cfg.apiBaseUrl);
+    obj.insert(QStringLiteral("accountsBaseUrl"), cfg.accountsBaseUrl);
+    obj.insert(QStringLiteral("clientId"), cfg.clientId);
+    obj.insert(QStringLiteral("oauthRedirectUri"), cfg.oauthRedirectUri);
     obj.insert(QStringLiteral("accessToken"), cfg.accessToken);
+    obj.insert(QStringLiteral("refreshToken"), cfg.refreshToken);
+    obj.insert(QStringLiteral("tokenExpiresAtEpoch"), static_cast<qint64>(cfg.tokenExpiresAtEpoch));
     obj.insert(QStringLiteral("userDisplayName"), cfg.userDisplayName);
     obj.insert(QStringLiteral("preferredDeviceId"), cfg.preferredDeviceId);
     obj.insert(QStringLiteral("themeMode"), cfg.themeMode);
@@ -62,11 +73,13 @@ bool SpotConfigStore::saveConfig(const SpotConfig &cfg) {
     obj.insert(QStringLiteral("repeatTrack"), cfg.repeatTrack);
     obj.insert(QStringLiteral("useConnectControl"), cfg.useConnectControl);
 
-    QFile f(configPath());
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile f(configPath());
+    if (!f.open(QIODevice::WriteOnly))
         return false;
     f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    return f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented)) >= 0;
+    if (f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented)) < 0)
+        return false;
+    return f.commit();
 }
 
 } // namespace duospot

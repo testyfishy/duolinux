@@ -147,9 +147,12 @@ void DuoScreenRouter::applyPlacement() {
         m_bottomWindow->activateWindow();
 
         QTimer::singleShot(200, this, &DuoScreenRouter::routeViaKWinDbus);
+        QTimer::singleShot(750, this, &DuoScreenRouter::routeViaKWinDbus);
     } else {
+        m_topWindow->showNormal();
         m_topWindow->resize(960, 540);
         m_topWindow->show();
+        m_bottomWindow->showNormal();
         m_bottomWindow->resize(800, 540);
         m_bottomWindow->show();
         m_bottomWindow->raise();
@@ -182,11 +185,19 @@ void DuoScreenRouter::routeViaKWinDbus() {
     safeBottom.replace(QLatin1Char('"'), QString());
 
     const QString script = QStringLiteral(
-        "var topScr = workspace.screens[0];\n"
-        "var botScr = workspace.screens.length > 1 ? workspace.screens[1] : workspace.screens[0];\n"
+        "var topScr = null;\n"
+        "var botScr = null;\n"
         "for (var i = 0; i < workspace.screens.length; i++) {\n"
-        "    if (workspace.screens[i].name.indexOf(\"DSI\") !== -1) topScr = workspace.screens[i];\n"
-        "    if (workspace.screens[i].name.indexOf(\"DP\") !== -1) botScr = workspace.screens[i];\n"
+        "    var s = workspace.screens[i];\n"
+        "    if (!topScr && s.name.indexOf(\"DSI\") !== -1) topScr = s;\n"
+        "    if (!botScr && s.name.indexOf(\"DP\") !== -1 && s.name.indexOf(\"DSI\") === -1) botScr = s;\n"
+        "}\n"
+        "if (!topScr) topScr = workspace.screens[0];\n"
+        "if (!botScr) {\n"
+        "    for (var i = 0; i < workspace.screens.length; i++) {\n"
+        "        if (workspace.screens[i] !== topScr) { botScr = workspace.screens[i]; break; }\n"
+        "    }\n"
+        "    if (!botScr) botScr = topScr;\n"
         "}\n"
         "var wins = workspace.windowList();\n"
         "for (var i = 0; i < wins.length; i++) {\n"

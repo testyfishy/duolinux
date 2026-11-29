@@ -18,6 +18,7 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -124,13 +125,32 @@ public:
         if (!waitUntil([&]() { return deck.m_loginStepStack->currentIndex() == 1; }, 6000))
             return fail(QStringLiteral("Auto HTTP/HTTPS server probe failed for bare host:port"));
 
-        // 3. Step 1 Basic Auth Sign In & OPDS Catalog Load
+        // 3. Step 1 Basic Auth Sign In & OPDS Navigation Feed -> Sub-Catalog Drill-Down
         deck.m_userEdit->setText(QStringLiteral("reader"));
         deck.m_passEdit->setText(QStringLiteral("secret123"));
         deck.m_signInBtn->click();
         if (!waitUntil([&]() { return deck.m_rootStack->currentIndex() == 1 && !deck.m_books.isEmpty(); }, 8000))
-            return fail(QStringLiteral("OPDS catalog failed to load after sign-in"));
-        std::printf("PASS: Calibre-Web auto-probe, OSK mirror, and OPDS catalog loaded (%d books)\n",
+            return fail(QStringLiteral("OPDS navigation feed failed to load after sign-in"));
+        if (!deck.m_books.first().isSubsection)
+            return fail(QStringLiteral("Expected real Calibre-Web /opds navigation feed with subsection entries"));
+
+        // Drill into "All Books" subsection, verify rel="next" pagination + Back nav
+        deck.m_booksList->setCurrentRow(0);
+        deck.m_openSelectedBtn->click();
+        if (!waitUntil([&]() {
+                return !deck.m_books.isEmpty() && !deck.m_books.first().isSubsection && deck.m_nextPageBtn->isVisible();
+            }, 8000)) {
+            return fail(QStringLiteral("Failed drilling into /opds/books subsection or missing rel=next pagination"));
+        }
+        const QString page1Title = deck.m_books.first().title;
+        deck.m_nextPageBtn->click();
+        if (!waitUntil([&]() { return !deck.m_books.isEmpty() && deck.m_books.first().title != page1Title; }, 6000))
+            return fail(QStringLiteral("OPDS Next Page button did not load page 2"));
+        deck.m_opdsBackBtn->click();
+        if (!waitUntil([&]() { return !deck.m_books.isEmpty() && deck.m_books.first().title == page1Title; }, 6000))
+            return fail(QStringLiteral("OPDS Back button did not restore page 1"));
+
+        std::printf("PASS: Calibre-Web auto-probe, OSK mirror, OPDS navigation & pagination loaded (%d books)\n",
                     static_cast<int>(deck.m_books.size()));
 
         // 4. Verify Library cover thumbnail fetch & extra-large chapter button geometry
@@ -140,14 +160,25 @@ public:
                             .arg(deck.m_prevChapterBigBtn->height())
                             .arg(deck.m_nextChapterBigBtn->height()));
 
-        // 5. Open first book -> downloads deflated EPUB -> renders chapter 1 on DSI-1
+        // 5. Open first book -> downloads deflated EPUB -> verifies TOC title, entities, img base64 & table
         deck.m_booksList->setCurrentRow(0);
         deck.m_openSelectedBtn->click();
         if (!waitUntil([&]() { return stage.hasOpenDocument() && stage.currentChapterIndex() == 0; }, 8000))
             return fail(QStringLiteral("Book download / EPUB parse / open failed"));
         pumpEvents(250);
 
-        if (!deck.m_currentBook.isDownloadedOffline || !QFileInfo::exists(deck.m_currentBook.offlineEpubPath))
+        if (stage.currentChapterTitle() != QLatin1String("I. Dawn on the Handheld (TOC)"))
+            return fail(QStringLiteral("toc.ncx title not applied: got '%1'").arg(stage.currentChapterTitle()));
+        const QString ch1Plain = stage.m_textBrowser->toPlainText();
+        const QString ch1Html = stage.m_textBrowser->toHtml();
+        if (!ch1Plain.contains(QLatin1String("END_MARKER_PRESENT")) ||
+            !ch1Html.contains(QLatin1String("data:image/png;base64,")) ||
+            !ch1Html.contains(QLatin1String("<table"))) {
+            return fail(QStringLiteral("EPUB chapter truncated or missing table/base64 image after HTML entities"));
+        }
+
+        const QString downloadedEpubPath = deck.m_currentBook.offlineEpubPath;
+        if (!deck.m_currentBook.isDownloadedOffline || !QFileInfo::exists(downloadedEpubPath))
             return fail(QStringLiteral("Downloaded EPUB missing from offline storage"));
 
         // 6. Verify single-stick scroll routing & non-selected stick completely ignored
@@ -211,14 +242,28 @@ public:
             return fail(QStringLiteral("Bookmark jump did not restore Ch 1 & scroll offset"));
         std::printf("PASS: Chapter nav (giant buttons + L1/R1) and bookmark jump verified\n");
 
-        // 8. Sync read status via /ajax/toggleread/<id> and verify offline reopen
+        // 8. Sync read status via CSRF-authenticated Flask /login + /ajax/toggleread/<id> & Cinema Dim check
         deck.m_markReadBtn->click();
         if (!waitUntil([&]() {
                 const QJsonObject audit = fetchAudit(serverUrl);
-                return !audit.value(QStringLiteral("toggleread")).toArray().isEmpty();
+                return audit.value(QStringLiteral("web_logins")).toInt() >= 1 &&
+                       !audit.value(QStringLiteral("toggleread")).toArray().isEmpty();
             }, 6000)) {
-            return fail(QStringLiteral("Calibre-Web /ajax/toggleread/<id> sync not recorded"));
+            return fail(QStringLiteral("Calibre-Web Flask CSRF /login + /ajax/toggleread/<id> sync not recorded"));
         }
+
+        deck.m_dimBtn->click();
+        if (!waitUntil([&]() {
+                if (!deck.m_dimOverlay->isVisible())
+                    return false;
+                const QImage img = deck.m_dimOverlay->grab(QRect(0, 0, 8, 8)).toImage();
+                const QColor c = img.pixelColor(4, 4);
+                return c.alpha() == 255 && c.red() <= 5 && c.green() <= 5 && c.blue() <= 5;
+            }, 3000)) {
+            return fail(QStringLiteral("Cinema Dim overlay is not solid opaque black"));
+        }
+        deck.m_dimOverlay->hide();
+        pumpEvents(100);
 
         // Capture screenshots of Stage (reader) and Deck (reader tab with large Prev/Next buttons)
         if (!shotDir.isEmpty()) {
@@ -227,20 +272,53 @@ public:
             deck.grab().save(shotDir + QStringLiteral("/duoread_deck.png"));
         }
 
+        // Verify Search from Offline tab & removeOfflineBook
         deck.switchTab(ReadDeckWindow::TabLibrary);
+        const int chBeforeLibL1 = stage.currentChapterIndex();
+        deck.onGamepadButton(static_cast<int>(duoshared::DuoGamepad::Button::L1));
+        if (stage.currentChapterIndex() != chBeforeLibL1)
+            return fail(QStringLiteral("L1 stepped chapter while on Library tab"));
+
         deck.m_catOfflineBtn->click();
         pumpEvents(200);
         if (deck.m_books.isEmpty() || !deck.m_books.first().isDownloadedOffline)
             return fail(QStringLiteral("Offline Copies filter did not list downloaded EPUB"));
 
+        deck.m_searchEdit->setText(QStringLiteral("Architecture"));
+        deck.m_searchBtn->click();
+        if (!waitUntil([&]() {
+                return !deck.m_books.isEmpty() && deck.m_books.first().title.contains(QLatin1String("Architecture"));
+            }, 6000)) {
+            return fail(QStringLiteral("Search from Offline Copies tab dropped search results"));
+        }
+
         if (!shotDir.isEmpty()) {
             deck.grab().save(shotDir + QStringLiteral("/duoread_library.png"));
         }
 
+        // Verify --open-epub standalone path exits Login screen and resets stale calibreId
+        deck.m_rootStack->setCurrentIndex(0);
+        deck.openLocalEpubPath(downloadedEpubPath);
+        if (deck.m_rootStack->currentIndex() != 1 || !deck.m_currentBook.calibreId.isEmpty() ||
+            !deck.m_currentBook.uniqueKey().startsWith(QLatin1String("local_"))) {
+            return fail(QStringLiteral("--open-epub standalone open failed to unlock deck or isolate uniqueKey"));
+        }
+
+        // Verify Delete Offline cleans book cleanly
+        deck.switchTab(ReadDeckWindow::TabLibrary);
+        deck.m_catOfflineBtn->click();
+        pumpEvents(150);
+        deck.m_booksList->setCurrentRow(0);
+        deck.m_downloadSelectedBtn->click();
+        pumpEvents(150);
+        if (!deck.m_books.isEmpty() || QFileInfo::exists(downloadedEpubPath))
+            return fail(QStringLiteral("Delete Offline did not remove downloaded EPUB"));
+
         const QJsonObject audit = fetchAudit(serverUrl);
-        std::printf("PASS: DuoRead audit complete (opds_hits=%d, downloads=%d, toggleread=%d)\n",
+        std::printf("PASS: DuoRead audit complete (opds_hits=%d, downloads=%d, web_logins=%d, toggleread=%d)\n",
                     audit.value(QStringLiteral("opds_hits")).toInt(),
                     static_cast<int>(audit.value(QStringLiteral("downloads")).toArray().size()),
+                    audit.value(QStringLiteral("web_logins")).toInt(),
                     static_cast<int>(audit.value(QStringLiteral("toggleread")).toArray().size()));
         return 0;
     }

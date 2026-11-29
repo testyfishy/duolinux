@@ -38,7 +38,10 @@ public:
                     int startIndex = 0,
                     int limit = 100);
     void fetchItemDetails(const QString &contextKey, const QString &itemId);
-    void requestPlayback(const MediaItem &item, int maxBitrateMbps, double overrideStartSec = -1.0);
+    void requestPlayback(const MediaItem &item,
+                         int maxBitrateMbps,
+                         double overrideStartSec = -1.0,
+                         int audioStreamIndex = -1);
 
     void reportPlaybackStart(const PlaybackSession &session);
     void reportPlaybackProgress(const PlaybackSession &session, double positionSec, bool paused);

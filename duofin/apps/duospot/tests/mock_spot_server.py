@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Local Spotify Web API + Connect + preview WAV stream mock server for DuoSpot selftest."""
+"""Local Spotify Web API + OAuth2 PKCE + Connect + preview WAV mock server for DuoSpot selftest."""
 
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import http.server
 import io
 import json
@@ -71,10 +73,43 @@ TRACKS = [
         "preview_url": "/audio/sp_02.wav",
         "colors": (56, 189, 248, 30, 58, 138),
     },
+    {
+        "id": "sp_03",
+        "uri": "spotify:track:sp_03",
+        "name": "Night Drive Connect",
+        "artists": [{"name": "Connect Horizon"}],
+        "album": {"name": "Remote Stage", "images": [{"url": "/art/3.png"}]},
+        "duration_ms": 180000,
+        "preview_url": None,
+        "colors": (168, 85, 247, 59, 7, 100),
+    },
 ]
 
-AUDIT = {"connect_cmds": [], "search": 0}
 LOCK = threading.Lock()
+VALID_TOKENS = {"spot_test_token"}
+PKCE_CHALLENGES: dict[str, str] = {}
+PLAYER_STATE = {
+    "device": {"id": "dev_librespot", "name": "Duo Lite librespot", "type": "Smartphone", "is_active": True, "volume_percent": 85},
+    "is_playing": False,
+    "progress_ms": 0,
+    "shuffle_state": False,
+    "repeat_state": "off",
+    "item": TRACKS[0],
+}
+AUDIT: dict[str, object] = {
+    "connect_cmds": [],
+    "connect_queries": [],
+    "play_uris_count": 0,
+    "play_offset": -1,
+    "volume_puts": 0,
+    "search": 0,
+    "search_limits": [],
+    "playlist_items_hits": 0,
+    "liked_tracks_hits": 0,
+    "player_state_polls": 0,
+    "refresh_hits": 0,
+    "art_auth_leaks": 0,
+}
 WAV_BYTES = make_wav_bytes(10.0, 261.6)
 
 
@@ -127,24 +162,136 @@ class SpotHandler(http.server.BaseHTTPRequestHandler):
             pass
 
     def _authed(self) -> bool:
-        return self.headers.get("Authorization", "") == "Bearer spot_test_token"
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            return False
+        tok = auth[7:].strip()
+        with LOCK:
+            return tok in VALID_TOKENS
+
+    def _read_body(self) -> bytes:
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        return self.rfile.read(n) if n > 0 else b""
 
     def _handle_connect(self, method: str):
         parsed = urllib.parse.urlparse(self.path)
-        n = int(self.headers.get("Content-Length", "0") or 0)
-        if n > 0:
-            _ = self.rfile.read(n)
+        body_raw = self._read_body()
         if not self._authed():
-            self._send(401, "application/json", b'{"error":{"status":401}}')
+            self._send(401, "application/json", b'{"error":{"status":401,"message":"The access token expired"}}')
             return
+        qs = urllib.parse.parse_qs(parsed.query)
+        try:
+            body = json.loads(body_raw.decode("utf-8")) if body_raw else {}
+        except Exception:
+            body = {}
+
         with LOCK:
             AUDIT["connect_cmds"].append(f"{method} {parsed.path}")
+            AUDIT["connect_queries"].append(parsed.query)
+            if parsed.path == "/v1/me/player" and method == "PUT":
+                dev_ids = body.get("device_ids") or []
+                if dev_ids:
+                    PLAYER_STATE["device"] = {
+                        "id": dev_ids[0],
+                        "name": "Living Room Speaker" if dev_ids[0] == "dev_speaker" else "Duo Lite librespot",
+                        "type": "Speaker" if dev_ids[0] == "dev_speaker" else "Smartphone",
+                        "is_active": True,
+                        "volume_percent": PLAYER_STATE["device"]["volume_percent"],
+                    }
+                if "play" in body:
+                    PLAYER_STATE["is_playing"] = bool(body["play"])
+            elif parsed.path == "/v1/me/player/play":
+                PLAYER_STATE["is_playing"] = True
+                uris = body.get("uris") or []
+                off = int((body.get("offset") or {}).get("position", 0))
+                AUDIT["play_uris_count"] = len(uris)
+                AUDIT["play_offset"] = off
+                if 0 <= off < len(uris):
+                    target_uri = uris[off]
+                    for tr in TRACKS:
+                        if tr["uri"] == target_uri:
+                            PLAYER_STATE["item"] = tr
+                            PLAYER_STATE["progress_ms"] = 1800
+                            break
+            elif parsed.path == "/v1/me/player/pause":
+                PLAYER_STATE["is_playing"] = False
+            elif parsed.path == "/v1/me/player/seek":
+                PLAYER_STATE["progress_ms"] = int((qs.get("position_ms") or ["0"])[0])
+            elif parsed.path == "/v1/me/player/volume":
+                AUDIT["volume_puts"] = int(AUDIT["volume_puts"]) + 1
+                PLAYER_STATE["device"]["volume_percent"] = int((qs.get("volume_percent") or ["50"])[0])
+            elif parsed.path == "/v1/me/player/shuffle":
+                PLAYER_STATE["shuffle_state"] = (qs.get("state") or ["false"])[0] == "true"
+            elif parsed.path == "/v1/me/player/repeat":
+                PLAYER_STATE["repeat_state"] = (qs.get("state") or ["off"])[0]
+
         self._send(204, "application/json", b"")
 
     def do_PUT(self):
         self._handle_connect("PUT")
 
     def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/__test/expire_token":
+            _ = self._read_body()
+            with LOCK:
+                VALID_TOKENS.discard("spot_pkce_token")
+                VALID_TOKENS.discard("spot_test_token")
+            self._send(200, "application/json", b'{"expired":true}')
+            return
+
+        if parsed.path == "/api/token":
+            raw = self._read_body().decode("utf-8", errors="ignore")
+            form = urllib.parse.parse_qs(raw)
+            grant = (form.get("grant_type") or [""])[0]
+            if grant == "authorization_code":
+                code = (form.get("code") or [""])[0]
+                verifier = (form.get("code_verifier") or [""])[0]
+                expected_challenge = PKCE_CHALLENGES.get(code, "")
+                computed = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+                if not expected_challenge or computed != expected_challenge:
+                    self._send(400, "application/json", b'{"error":"invalid_grant","error_description":"PKCE mismatch"}')
+                    return
+                with LOCK:
+                    VALID_TOKENS.add("spot_pkce_token")
+                self._send(
+                    200,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "access_token": "spot_pkce_token",
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                            "refresh_token": "spot_refresh_1",
+                        }
+                    ).encode(),
+                )
+                return
+
+            if grant == "refresh_token":
+                rtok = (form.get("refresh_token") or [""])[0]
+                if rtok != "spot_refresh_1":
+                    self._send(400, "application/json", b'{"error":"invalid_grant","error_description":"Bad refresh token"}')
+                    return
+                with LOCK:
+                    AUDIT["refresh_hits"] = int(AUDIT["refresh_hits"]) + 1
+                    VALID_TOKENS.add("spot_refreshed_token")
+                self._send(
+                    200,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "access_token": "spot_refreshed_token",
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                        }
+                    ).encode(),
+                )
+                return
+
+            self._send(400, "application/json", b'{"error":"unsupported_grant_type"}')
+            return
+
         self._handle_connect("POST")
 
     def do_GET(self):
@@ -157,7 +304,30 @@ class SpotHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, "application/json", json.dumps(snap).encode())
             return
 
+        if path == "/authorize":
+            qs = urllib.parse.parse_qs(parsed.query)
+            redir = (qs.get("redirect_uri") or [""])[0]
+            state = (qs.get("state") or [""])[0]
+            challenge = (qs.get("code_challenge") or [""])[0]
+            method = (qs.get("code_challenge_method") or [""])[0]
+            if not redir or method != "S256" or not challenge:
+                self._send(400, "text/plain", b"Bad OAuth authorize request")
+                return
+            code = "pkce_code_1"
+            with LOCK:
+                PKCE_CHALLENGES[code] = challenge
+            sep = "&" if "?" in redir else "?"
+            loc = f"{redir}{sep}code={code}&state={urllib.parse.quote(state)}"
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
         if path.startswith("/art/"):
+            if "Authorization" in self.headers:
+                with LOCK:
+                    AUDIT["art_auth_leaks"] = int(AUDIT["art_auth_leaks"]) + 1
             idx = max(0, min(len(TRACKS) - 1, int(path.rsplit("/", 1)[-1].split(".")[0]) - 1))
             self._send(200, "image/png", make_art_png(*TRACKS[idx]["colors"]))
             return
@@ -167,7 +337,7 @@ class SpotHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if not self._authed():
-            self._send(401, "application/json", b'{"error":{"status":401}}')
+            self._send(401, "application/json", b'{"error":{"status":401,"message":"Invalid or expired access token"}}')
             return
 
         if path == "/v1/me":
@@ -182,7 +352,7 @@ class SpotHandler(http.server.BaseHTTPRequestHandler):
                         "uri": "spotify:playlist:pl_duo",
                         "name": "Duo Favorites",
                         "owner": {"display_name": "Duo Listener"},
-                        "tracks": {"total": 2},
+                        "items": {"total": 3},
                         "images": [{"url": "/art/1.png"}],
                     }
                 ]
@@ -190,8 +360,21 @@ class SpotHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, "application/json", json.dumps(payload).encode())
             return
 
+        if path == "/v1/playlists/pl_duo/items":
+            with LOCK:
+                AUDIT["playlist_items_hits"] = int(AUDIT["playlist_items_hits"]) + 1
+            self._send(200, "application/json", json.dumps({"items": [{"item": t} for t in TRACKS]}).encode())
+            return
+
         if path == "/v1/playlists/pl_duo/tracks":
             self._send(200, "application/json", json.dumps({"items": [{"track": t} for t in TRACKS]}).encode())
+            return
+
+        if path == "/v1/me/tracks":
+            with LOCK:
+                AUDIT["liked_tracks_hits"] = int(AUDIT["liked_tracks_hits"]) + 1
+            items = [{"added_at": "2026-01-01T00:00:00Z", "track": t} for t in TRACKS[1:]]
+            self._send(200, "application/json", json.dumps({"total": len(items), "items": items}).encode())
             return
 
         if path == "/v1/me/albums":
@@ -210,19 +393,50 @@ class SpotHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/v1/search":
+            qs = urllib.parse.parse_qs(parsed.query)
+            limit = int((qs.get("limit") or ["10"])[0])
             with LOCK:
                 AUDIT["search"] += 1
-            q = (urllib.parse.parse_qs(parsed.query).get("q") or [""])[0].strip().lower()
+                cast = list(AUDIT["search_limits"])
+                cast.append(limit)
+                AUDIT["search_limits"] = cast
+            if limit > 10:
+                self._send(400, "application/json", b'{"error":{"status":400,"message":"Invalid limit > 10"}}')
+                return
+            q = (qs.get("q") or [""])[0].strip().lower()
             items = [t for t in TRACKS if not q or q in t["name"].lower()]
             self._send(200, "application/json", json.dumps({"tracks": {"items": items}}).encode())
             return
 
         if path == "/v1/me/player/devices":
-            devs = {"devices": [{"id": "dev_librespot", "name": "Duo Lite librespot", "type": "Smartphone", "is_active": True, "volume_percent": 85}]}
+            with LOCK:
+                active_id = PLAYER_STATE["device"]["id"]
+            devs = {
+                "devices": [
+                    {"id": "dev_librespot", "name": "Duo Lite librespot", "type": "Smartphone", "is_active": active_id == "dev_librespot", "volume_percent": 85},
+                    {"id": "dev_speaker", "name": "Living Room Speaker", "type": "Speaker", "is_active": active_id == "dev_speaker", "volume_percent": 75},
+                ]
+            }
             self._send(200, "application/json", json.dumps(devs).encode())
             return
 
-        self._send(404, "application/json", b'{"error":{"status":404}}')
+        if path == "/v1/me/player":
+            with LOCK:
+                AUDIT["player_state_polls"] = int(AUDIT["player_state_polls"]) + 1
+                if PLAYER_STATE["is_playing"]:
+                    PLAYER_STATE["progress_ms"] = min(PLAYER_STATE["item"]["duration_ms"], PLAYER_STATE["progress_ms"] + 1500)
+                st = {
+                    "device": dict(PLAYER_STATE["device"]),
+                    "is_playing": PLAYER_STATE["is_playing"],
+                    "progress_ms": PLAYER_STATE["progress_ms"],
+                    "shuffle_state": PLAYER_STATE["shuffle_state"],
+                    "repeat_state": PLAYER_STATE["repeat_state"],
+                    "item": PLAYER_STATE["item"],
+                }
+            self._send(200, "application/json", json.dumps(st).encode())
+            return
+
+        self._send(404, "application/json", b'{"error":{"status":404,"message":"Not found"}}')
 
 
 class ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):

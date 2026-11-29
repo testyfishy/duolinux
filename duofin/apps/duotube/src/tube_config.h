@@ -14,6 +14,7 @@ public:
     static QString coverCacheDir();
     static QString statePath();
     static QString subscriptionsPath();
+    static QString playlistsPath();
 
     static TubeConfig loadConfig();
     static bool saveConfig(const TubeConfig &cfg);
@@ -24,6 +25,9 @@ public:
 
     static QVector<TubeChannel> loadSubscriptions();
     static bool saveSubscriptions(const QVector<TubeChannel> &subs);
+
+    static QVector<TubePlaylist> loadPlaylists();
+    static bool savePlaylists(const QVector<TubePlaylist> &playlists);
 };
 
 } // namespace duotube

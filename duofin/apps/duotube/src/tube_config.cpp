@@ -66,6 +66,10 @@ QString TubeConfigStore::subscriptionsPath() {
     return configDir() + QStringLiteral("/subscriptions.json");
 }
 
+QString TubeConfigStore::playlistsPath() {
+    return configDir() + QStringLiteral("/playlists.json");
+}
+
 QString TubeConfigStore::coverCacheDir() {
     QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     if (base.isEmpty())
@@ -200,6 +204,70 @@ bool TubeConfigStore::saveSubscriptions(const QVector<TubeChannel> &subs) {
     QJsonObject root;
     root.insert(QStringLiteral("subscriptions"), arr);
     return writeJson(subscriptionsPath(), root, false);
+}
+
+QVector<TubePlaylist> TubeConfigStore::loadPlaylists() {
+    QVector<TubePlaylist> out;
+    const QJsonObject root = readJson(playlistsPath());
+    const QJsonArray arr = root.value(QStringLiteral("playlists")).toArray();
+    for (const QJsonValue &v : arr) {
+        const QJsonObject po = v.toObject();
+        TubePlaylist pl;
+        pl.id = po.value(QStringLiteral("id")).toString().trimmed();
+        pl.name = po.value(QStringLiteral("name")).toString().trimmed();
+        pl.thumbnailUrl = po.value(QStringLiteral("thumbnailUrl")).toString().trimmed();
+        for (const QJsonValue &tv : po.value(QStringLiteral("tracks")).toArray()) {
+            const QJsonObject o = tv.toObject();
+            TubeTrack t;
+            t.id = o.value(QStringLiteral("id")).toString();
+            t.title = o.value(QStringLiteral("title")).toString();
+            t.artist = o.value(QStringLiteral("artist")).toString();
+            t.channelId = o.value(QStringLiteral("channelId")).toString();
+            t.channelUrl = o.value(QStringLiteral("channelUrl")).toString();
+            t.artworkUrl = o.value(QStringLiteral("artworkUrl")).toString();
+            t.durationSeconds = o.value(QStringLiteral("durationSeconds")).toDouble(0.0);
+            if (!t.id.isEmpty())
+                pl.tracks.append(t);
+        }
+        pl.trackCount = po.value(QStringLiteral("trackCount")).toInt(pl.tracks.size());
+        if (pl.tracks.size() > pl.trackCount)
+            pl.trackCount = pl.tracks.size();
+        if (!pl.id.isEmpty() && !pl.name.isEmpty())
+            out.append(pl);
+    }
+    return out;
+}
+
+bool TubeConfigStore::savePlaylists(const QVector<TubePlaylist> &playlists) {
+    QJsonArray arr;
+    for (const auto &pl : playlists) {
+        if (pl.id.isEmpty() || pl.name.isEmpty())
+            continue;
+        QJsonObject po;
+        po.insert(QStringLiteral("id"), pl.id);
+        po.insert(QStringLiteral("name"), pl.name);
+        po.insert(QStringLiteral("thumbnailUrl"), pl.thumbnailUrl);
+        po.insert(QStringLiteral("trackCount"), std::max(pl.trackCount, static_cast<int>(pl.tracks.size())));
+        QJsonArray tarr;
+        for (const auto &t : pl.tracks) {
+            if (t.id.isEmpty())
+                continue;
+            QJsonObject to;
+            to.insert(QStringLiteral("id"), t.id);
+            to.insert(QStringLiteral("title"), t.title);
+            to.insert(QStringLiteral("artist"), t.artist);
+            to.insert(QStringLiteral("channelId"), t.channelId);
+            to.insert(QStringLiteral("channelUrl"), t.channelUrl);
+            to.insert(QStringLiteral("artworkUrl"), t.artworkUrl);
+            to.insert(QStringLiteral("durationSeconds"), t.durationSeconds);
+            tarr.append(to);
+        }
+        po.insert(QStringLiteral("tracks"), tarr);
+        arr.append(po);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("playlists"), arr);
+    return writeJson(playlistsPath(), root, false);
 }
 
 } // namespace duotube

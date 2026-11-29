@@ -13,6 +13,7 @@
 #include <QSaveFile>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QUuid>
 
 #include <algorithm>
 #include <cmath>
@@ -113,6 +114,8 @@ void AbsClient::ingestUserObject(const QJsonObject &userObj) {
         bm.libraryItemId = o.value(QStringLiteral("libraryItemId")).toString();
         bm.title = o.value(QStringLiteral("title")).toString();
         bm.timeSec = o.value(QStringLiteral("time")).toDouble(0.0);
+        if (o.contains(QStringLiteral("time")))
+            bm.rawTimeStr = o.value(QStringLiteral("time")).toVariant().toString();
         bm.createdAtMs = static_cast<qint64>(o.value(QStringLiteral("createdAt")).toDouble(0.0));
         if (!bm.libraryItemId.isEmpty())
             m_bookmarksByItem[bm.libraryItemId].append(bm);
@@ -194,7 +197,11 @@ void AbsClient::login(const QString &serverUrl, const QString &username, const Q
 
         const auto root = QJsonDocument::fromJson(body).object();
         const auto userObj = root.value(QStringLiteral("user")).toObject();
-        const QString tok = userObj.value(QStringLiteral("token")).toString();
+        QString tok = userObj.value(QStringLiteral("token")).toString();
+        if (tok.isEmpty())
+            tok = userObj.value(QStringLiteral("accessToken")).toString();
+        if (tok.isEmpty())
+            tok = root.value(QStringLiteral("accessToken")).toString();
         const QString uid = userObj.value(QStringLiteral("id")).toString();
         const QString uname = userObj.value(QStringLiteral("username")).toString();
         if (tok.isEmpty() || uid.isEmpty()) {
@@ -206,8 +213,28 @@ void AbsClient::login(const QString &serverUrl, const QString &username, const Q
         m_config.token = tok;
         m_config.userId = uid;
         m_config.username = uname;
+        if (m_config.deviceId.isEmpty())
+            m_config.deviceId = QStringLiteral("duobooks-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12));
         ingestUserObject(userObj);
         Q_EMIT authenticated(true, uid, uname, tok, {});
+    });
+}
+
+void AbsClient::refreshUserProgress() {
+    if (!m_config.hasSession())
+        return;
+
+    auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/api/authorize")), QByteArray{});
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
+        if (!okNet)
+            return;
+        const auto root = QJsonDocument::fromJson(body).object();
+        const auto userObj = root.value(QStringLiteral("user")).toObject();
+        if (!userObj.isEmpty())
+            ingestUserObject(userObj);
     });
 }
 
@@ -285,27 +312,43 @@ void AbsClient::fetchInProgress() {
     });
 }
 
-void AbsClient::fetchLibraryItems(const QString &libraryId) {
+void AbsClient::fetchLibraryItems(const QString &libraryId, int page) {
+    if (!m_config.hasSession() || libraryId.isEmpty())
+        return;
+    fetchLibraryItemsPage(libraryId, std::max(0, page), {});
+}
+
+void AbsClient::fetchLibraryItemsPage(const QString &libraryId, int page, QVector<AbsBookItem> accumulated) {
     if (!m_config.hasSession() || libraryId.isEmpty())
         return;
 
-    const QString url = QStringLiteral("%1/api/libraries/%2/items?limit=200&minified=0")
-                            .arg(m_config.serverUrl, libraryId);
+    const QString url = QStringLiteral("%1/api/libraries/%2/items?limit=200&page=%3&minified=0")
+                            .arg(m_config.serverUrl, libraryId)
+                            .arg(page);
     auto *reply = m_nam->get(makeRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, libraryId]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, libraryId, page, accumulated = std::move(accumulated)]() mutable {
         const QByteArray body = reply->readAll();
         const bool okNet = (reply->error() == QNetworkReply::NoError);
         const QString err = okNet ? QString() : replyError(reply, body);
         reply->deleteLater();
         if (!okNet) {
+            if (!accumulated.isEmpty()) {
+                Q_EMIT libraryItemsLoaded(libraryId, true, accumulated, {});
+                return;
+            }
             Q_EMIT libraryItemsLoaded(libraryId, false, {}, err);
             return;
         }
-        QVector<AbsBookItem> items;
-        const auto arr = QJsonDocument::fromJson(body).object().value(QStringLiteral("results")).toArray();
+        const auto obj = QJsonDocument::fromJson(body).object();
+        const auto arr = obj.value(QStringLiteral("results")).toArray();
+        const int total = obj.value(QStringLiteral("total")).toInt(arr.size());
         for (const auto &v : arr)
-            items.append(parseBookObject(v.toObject()));
-        Q_EMIT libraryItemsLoaded(libraryId, true, items, {});
+            accumulated.append(parseBookObject(v.toObject()));
+        if (!arr.isEmpty() && accumulated.size() < total && page + 1 < 10) {
+            fetchLibraryItemsPage(libraryId, page + 1, std::move(accumulated));
+            return;
+        }
+        Q_EMIT libraryItemsLoaded(libraryId, true, accumulated, {});
     });
 }
 
@@ -363,11 +406,15 @@ void AbsClient::fetchBookDetails(const QString &itemId) {
     });
 }
 
-void AbsClient::startPlaySession(const QString &itemId) {
+void AbsClient::startPlaySession(const QString &itemId, const QString &episodeId) {
     if (!m_config.hasSession() || itemId.isEmpty())
         return;
 
+    const QString devId = m_config.deviceId.isEmpty()
+                              ? QStringLiteral("duobooks-device")
+                              : m_config.deviceId;
     QJsonObject devInfo;
+    devInfo.insert(QStringLiteral("deviceId"), devId);
     devInfo.insert(QStringLiteral("clientName"), QStringLiteral("DuoBooks"));
     devInfo.insert(QStringLiteral("clientVersion"), QStringLiteral(DUOBOOKS_VERSION));
     devInfo.insert(QStringLiteral("deviceName"), QStringLiteral("Retroid Pocket Duo Lite"));
@@ -385,9 +432,11 @@ void AbsClient::startPlaySession(const QString &itemId) {
     body.insert(QStringLiteral("supportedMimeTypes"), mimes);
     body.insert(QStringLiteral("mediaPlayer"), QStringLiteral("libmpv"));
 
-    const QString url = QStringLiteral("%1/api/items/%2/play").arg(m_config.serverUrl, itemId);
+    const QString url = episodeId.isEmpty()
+                            ? QStringLiteral("%1/api/items/%2/play").arg(m_config.serverUrl, itemId)
+                            : QStringLiteral("%1/api/items/%2/play/%3").arg(m_config.serverUrl, itemId, episodeId);
     auto *reply = m_nam->post(makeRequest(url, true, true), QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId, episodeId]() {
         const QByteArray raw = reply->readAll();
         const bool okNet = (reply->error() == QNetworkReply::NoError);
         const QString err = okNet ? QString() : replyError(reply, raw);
@@ -435,6 +484,7 @@ void AbsClient::startPlaySession(const QString &itemId) {
         AbsPlaybackSession sess;
         sess.sessionId = sessionId;
         sess.itemId = book.id;
+        sess.episodeId = episodeId;
         sess.book = book;
         sess.startTimeSec = obj.contains(QStringLiteral("currentTime"))
                                 ? obj.value(QStringLiteral("currentTime")).toDouble(0.0)
@@ -481,7 +531,7 @@ void AbsClient::closeSession(const QString &sessionId,
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }
 
-void AbsClient::updateProgressFallback(const QString &itemId, double currentTimeSec, double durationSec) {
+void AbsClient::updateProgressFallback(const QString &itemId, double currentTimeSec, double durationSec, bool isFinished) {
     if (!m_config.hasSession() || itemId.isEmpty())
         return;
 
@@ -491,6 +541,8 @@ void AbsClient::updateProgressFallback(const QString &itemId, double currentTime
         obj.insert(QStringLiteral("duration"), durationSec);
         obj.insert(QStringLiteral("progress"), std::clamp(currentTimeSec / durationSec, 0.0, 1.0));
     }
+    if (isFinished)
+        obj.insert(QStringLiteral("isFinished"), true);
 
     const QString url = QStringLiteral("%1/api/me/progress/%2").arg(m_config.serverUrl, itemId);
     auto *reply = m_nam->sendCustomRequest(makeRequest(url, true, true), "PATCH",
@@ -526,20 +578,31 @@ void AbsClient::createBookmark(const QString &itemId, double timeSec, const QStr
         bm.timeSec = resObj.contains(QStringLiteral("time"))
                          ? resObj.value(QStringLiteral("time")).toDouble(cleanTime)
                          : cleanTime;
+        bm.rawTimeStr = resObj.contains(QStringLiteral("time"))
+                            ? resObj.value(QStringLiteral("time")).toVariant().toString()
+                            : QString::number(static_cast<qint64>(cleanTime));
         bm.createdAtMs = static_cast<qint64>(resObj.value(QStringLiteral("createdAt")).toDouble(0.0));
-        m_bookmarksByItem[itemId].append(bm);
+        auto &vec = m_bookmarksByItem[itemId];
+        vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                 [&bm](const AbsBookmark &existing) {
+                                     return std::abs(existing.timeSec - bm.timeSec) < 0.5;
+                                 }),
+                  vec.end());
+        vec.append(bm);
         Q_EMIT bookmarkCreated(true, bm, {});
     });
 }
 
-void AbsClient::deleteBookmark(const QString &itemId, double timeSec) {
+void AbsClient::deleteBookmark(const QString &itemId, double timeSec, const QString &rawTimeStr) {
     if (!m_config.hasSession() || itemId.isEmpty())
         return;
 
     const qint64 cleanInt = static_cast<qint64>(std::llround(std::max(0.0, timeSec)));
+    const QString tsParam = !rawTimeStr.trimmed().isEmpty()
+                                ? rawTimeStr.trimmed()
+                                : QString::number(cleanInt);
     const QString url = QStringLiteral("%1/api/me/item/%2/bookmark/%3")
-                            .arg(m_config.serverUrl, itemId)
-                            .arg(cleanInt);
+                            .arg(m_config.serverUrl, itemId, tsParam);
     auto *reply = m_nam->deleteResource(makeRequest(url));
     connect(reply, &QNetworkReply::finished, this, [this, reply, itemId, timeSec, cleanInt]() {
         const QByteArray body = reply->readAll();
@@ -635,8 +698,13 @@ void AbsClient::downloadBookOffline(const AbsBookItem &book) {
         Q_EMIT offlineDownloadFinished(book.id, false, QStringLiteral("Offline download requires an active server session"));
         return;
     }
+    if (!m_downloadingItemId.isEmpty()) {
+        Q_EMIT offlineDownloadFinished(book.id, false, QStringLiteral("Another offline download is already active"));
+        return;
+    }
+    m_downloadingItemId = book.id;
 
-    // Start a play session or expanded details fetch so we have exact track URLs
+    // Expanded details fetch so we have exact track URLs and chapters
     const QString url = QStringLiteral("%1/api/items/%2?expanded=1&include=progress")
                             .arg(m_config.serverUrl, book.id);
     auto *reply = m_nam->get(makeRequest(url));
@@ -646,11 +714,13 @@ void AbsClient::downloadBookOffline(const AbsBookItem &book) {
         const QString err = okNet ? QString() : replyError(reply, body);
         reply->deleteLater();
         if (!okNet) {
+            m_downloadingItemId.clear();
             Q_EMIT offlineDownloadFinished(book.id, false, err);
             return;
         }
         AbsBookItem full = parseBookObject(QJsonDocument::fromJson(body).object());
         if (full.tracks.isEmpty()) {
+            m_downloadingItemId.clear();
             Q_EMIT offlineDownloadFinished(book.id, false, QStringLiteral("Book has no downloadable audio tracks"));
             return;
         }
@@ -660,10 +730,27 @@ void AbsClient::downloadBookOffline(const AbsBookItem &book) {
         const QString dirPath = AbsConfigStore::bookOfflineDir(full.id);
         QDir().mkpath(dirPath);
 
-        // Save cached cover next to offline book if available on disk
+        const QString offlineCoverPath = dirPath + QStringLiteral("/cover.img");
         const QString coverCached = AbsConfigStore::cacheDir() + QStringLiteral("/%1_cover_400.img").arg(full.id);
-        if (QFile::exists(coverCached))
-            QFile::copy(coverCached, dirPath + QStringLiteral("/cover.img"));
+        if (QFile::exists(coverCached)) {
+            QFile::remove(offlineCoverPath);
+            QFile::copy(coverCached, offlineCoverPath);
+        } else {
+            const QString coverUrl = QStringLiteral("%1/api/items/%2/cover?width=400").arg(m_config.serverUrl, full.id);
+            auto *covReply = m_nam->get(makeRequest(coverUrl, true, false, true));
+            connect(covReply, &QNetworkReply::finished, this, [covReply, offlineCoverPath]() {
+                const QByteArray cBytes = covReply->readAll();
+                const bool cOk = (covReply->error() == QNetworkReply::NoError && !cBytes.isEmpty());
+                covReply->deleteLater();
+                if (cOk) {
+                    QSaveFile cf(offlineCoverPath);
+                    if (cf.open(QIODevice::WriteOnly)) {
+                        cf.write(cBytes);
+                        cf.commit();
+                    }
+                }
+            });
+        }
 
         Q_EMIT offlineDownloadProgress(full.id, 0, full.tracks.size());
         downloadNextOfflineTrack(full, 0);
@@ -675,7 +762,9 @@ void AbsClient::downloadNextOfflineTrack(const AbsBookItem &book, int idx) {
         AbsBookItem finalBook = book;
         finalBook.isDownloadedOffline = true;
         finalBook.offlineDir = AbsConfigStore::bookOfflineDir(book.id);
+        m_downloadingItemId.clear();
         if (!AbsConfigStore::saveOfflineBook(finalBook)) {
+            AbsConfigStore::removeOfflineBook(book.id);
             Q_EMIT offlineDownloadFinished(book.id, false, QStringLiteral("Failed to write offline metadata"));
             return;
         }
@@ -699,6 +788,8 @@ void AbsClient::downloadNextOfflineTrack(const AbsBookItem &book, int idx) {
     auto *file = new QSaveFile(dstPath, this);
     if (!file->open(QIODevice::WriteOnly)) {
         delete file;
+        m_downloadingItemId.clear();
+        AbsConfigStore::removeOfflineBook(book.id);
         Q_EMIT offlineDownloadFinished(book.id, false, QStringLiteral("Cannot open %1 for writing").arg(dstPath));
         return;
     }
@@ -715,6 +806,8 @@ void AbsClient::downloadNextOfflineTrack(const AbsBookItem &book, int idx) {
         if (!okNet || !file->commit()) {
             file->cancelWriting();
             delete file;
+            m_downloadingItemId.clear();
+            AbsConfigStore::removeOfflineBook(updated.id);
             Q_EMIT offlineDownloadFinished(updated.id, false, okNet ? QStringLiteral("Disk commit failed") : err);
             return;
         }
@@ -745,24 +838,30 @@ QVector<AbsAudioTrack> AbsClient::parseTracksFromMediaOrSession(const QJsonObjec
                                                                 const QString &itemId,
                                                                 const QString &sessionId) const {
     QVector<AbsAudioTrack> out;
+    bool fromAudioFiles = false;
     QJsonArray arr = obj.value(QStringLiteral("audioTracks")).toArray();
     if (arr.isEmpty()) {
         const auto media = obj.value(QStringLiteral("media")).toObject();
         arr = media.value(QStringLiteral("tracks")).toArray();
-        if (arr.isEmpty())
+        if (arr.isEmpty()) {
             arr = media.value(QStringLiteral("audioFiles")).toArray();
+            fromAudioFiles = true;
+        }
     }
 
     double cumulative = 0.0;
     for (int i = 0; i < arr.size(); ++i) {
         const auto to = arr[i].toObject();
+        if (to.value(QStringLiteral("exclude")).toBool(false))
+            continue;
+        const int zeroIdx = out.size();
         AbsAudioTrack tr;
-        tr.index = to.value(QStringLiteral("index")).toInt(i);
+        tr.index = to.value(QStringLiteral("index")).toInt(zeroIdx);
         tr.title = to.value(QStringLiteral("title")).toString();
         if (tr.title.isEmpty())
             tr.title = to.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("filename")).toString();
         if (tr.title.isEmpty())
-            tr.title = QStringLiteral("Track %1").arg(i + 1);
+            tr.title = QStringLiteral("Track %1").arg(zeroIdx + 1);
         tr.ino = to.value(QStringLiteral("ino")).toString();
         tr.mimeType = to.value(QStringLiteral("mimeType")).toString(QStringLiteral("audio/mp4"));
         tr.durationSec = to.value(QStringLiteral("duration")).toDouble(0.0);
@@ -775,7 +874,7 @@ QVector<AbsAudioTrack> AbsClient::parseTracksFromMediaOrSession(const QJsonObjec
         if (cUrl.isEmpty() && !tr.ino.isEmpty())
             cUrl = QStringLiteral("/api/items/%1/file/%2").arg(itemId, tr.ino);
         else if (cUrl.isEmpty() && !sessionId.isEmpty())
-            cUrl = QStringLiteral("/public/session/%1/track/%2").arg(sessionId).arg(tr.index);
+            cUrl = QStringLiteral("/public/session/%1/track/%2").arg(sessionId).arg(fromAudioFiles ? zeroIdx : tr.index);
 
         if (!cUrl.isEmpty()) {
             tr.contentUrl = cUrl.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
@@ -848,12 +947,56 @@ AbsBookItem AbsClient::parseBookObject(const QJsonObject &obj) const {
         book.chapters.append(ch);
     }
 
+    const auto epArr = media.value(QStringLiteral("episodes")).toArray();
+    if (!epArr.isEmpty() || obj.value(QStringLiteral("mediaType")).toString() == QLatin1String("podcast")) {
+        book.isPodcast = true;
+        double epDurSum = 0.0;
+        for (const auto &ev : epArr) {
+            const auto eo = ev.toObject();
+            AbsPodcastEpisode ep;
+            ep.id = eo.value(QStringLiteral("id")).toString();
+            ep.title = eo.value(QStringLiteral("title")).toString(ep.id);
+            const auto af = eo.value(QStringLiteral("audioFile")).toObject();
+            const auto at = eo.value(QStringLiteral("audioTrack")).toObject();
+            ep.durationSec = at.value(QStringLiteral("duration")).toDouble(
+                af.value(QStringLiteral("duration")).toDouble(eo.value(QStringLiteral("duration")).toDouble(0.0)));
+            ep.track.index = book.episodes.size();
+            ep.track.title = ep.title;
+            ep.track.ino = af.value(QStringLiteral("ino")).toString();
+            ep.track.mimeType = at.value(QStringLiteral("mimeType")).toString(
+                af.value(QStringLiteral("mimeType")).toString(QStringLiteral("audio/mpeg")));
+            ep.track.durationSec = ep.durationSec;
+            ep.track.startOffsetSec = 0.0;
+            QString cUrl = at.value(QStringLiteral("contentUrl")).toString();
+            if (cUrl.isEmpty() && !ep.track.ino.isEmpty())
+                cUrl = QStringLiteral("/api/items/%1/file/%2").arg(book.id, ep.track.ino);
+            if (!cUrl.isEmpty()) {
+                ep.track.contentUrl = cUrl.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
+                                          ? cUrl
+                                          : (m_config.serverUrl +
+                                             (cUrl.startsWith(QLatin1Char('/')) ? QString() : QStringLiteral("/")) +
+                                             cUrl);
+            }
+            epDurSum += ep.durationSec;
+            if (!ep.id.isEmpty())
+                book.episodes.append(ep);
+        }
+        if (book.durationSec <= 0.0 && epDurSum > 0.0)
+            book.durationSec = epDurSum;
+        if (book.numAudioFiles == 0)
+            book.numAudioFiles = book.episodes.size();
+        if (!book.episodes.isEmpty() && book.activeEpisodeId.isEmpty())
+            book.activeEpisodeId = book.episodes.last().id;
+    }
+
     book.tracks = parseTracksFromMediaOrSession(obj, book.id, {});
+    if (book.tracks.isEmpty() && !book.episodes.isEmpty())
+        book.tracks.append(book.episodes.last().track);
     if (book.numAudioFiles == 0)
         book.numAudioFiles = book.tracks.size();
 
     book.bookmarks = bookmarksForItem(book.id);
-    if (QFile::exists(AbsConfigStore::bookOfflineDir(book.id) + QStringLiteral("/metadata.json"))) {
+    if (AbsConfigStore::isOfflineBookComplete(book.id)) {
         book.isDownloadedOffline = true;
         book.offlineDir = AbsConfigStore::bookOfflineDir(book.id);
     }

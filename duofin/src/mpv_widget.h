@@ -20,7 +20,10 @@ public:
 
     void loadMedia(const QString &url,
                    double startSeconds = 0.0,
-                   const QStringList &externalSubtitleUrls = {});
+                   const QVector<duofin::StreamTrack> &externalSubtitles = {});
+    void loadMedia(const QString &url,
+                   double startSeconds,
+                   const QStringList &externalSubtitleUrls);
     void stop();
 
     void setPaused(bool paused);
@@ -74,7 +77,9 @@ private:
     mpv_render_context *m_mpvGl = nullptr;
 
     QString m_hwdecMode = QStringLiteral("no");
-    QStringList m_pendingExternalSubs;
+    QVector<StreamTrack> m_pendingExternalSubs;
+    quint64 m_loadGeneration = 0;
+    bool m_eofEmittedForCurrent = false;
     double m_pendingStartSec = 0.0;
 
     double m_position = 0.0;

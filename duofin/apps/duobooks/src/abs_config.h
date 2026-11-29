@@ -16,6 +16,7 @@ public:
 
     static bool saveOfflineBook(const AbsBookItem &book);
     static QVector<AbsBookItem> loadOfflineBooks();
+    static bool isOfflineBookComplete(const QString &itemId);
     static bool removeOfflineBook(const QString &itemId);
 };
 

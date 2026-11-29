@@ -11,11 +11,13 @@ struct AbsConfig {
     QString token;
     QString userId;
     QString username;
+    QString deviceId;
     QString themeMode = QStringLiteral("amoled");
     double defaultSpeed = 1.0;
     int defaultVolume = 100;
     int skipBackSec = 15;
     int skipFwdSec = 30;
+    bool mirrorTopOnKeyboard = true;
 
     bool hasSession() const {
         return !serverUrl.trimmed().isEmpty() && !token.trimmed().isEmpty();
@@ -50,7 +52,15 @@ struct AbsBookmark {
     QString libraryItemId;
     QString title;
     double timeSec = 0.0;
+    QString rawTimeStr;
     qint64 createdAtMs = 0;
+};
+
+struct AbsPodcastEpisode {
+    QString id;
+    QString title;
+    double durationSec = 0.0;
+    AbsAudioTrack track;
 };
 
 struct AbsBookItem {
@@ -67,6 +77,9 @@ struct AbsBookItem {
     bool isFinished = false;
     QString coverPath;
     int numAudioFiles = 0;
+    bool isPodcast = false;
+    QString activeEpisodeId;
+    QVector<AbsPodcastEpisode> episodes;
     QVector<AbsChapter> chapters;
     QVector<AbsAudioTrack> tracks;
     QVector<AbsBookmark> bookmarks;
@@ -93,6 +106,7 @@ struct AbsBookItem {
 struct AbsPlaybackSession {
     QString sessionId;
     QString itemId;
+    QString episodeId;
     AbsBookItem book;
     double startTimeSec = 0.0;
     bool isOffline = false;

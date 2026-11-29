@@ -3,14 +3,20 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QDateTime>
+#include <QEvent>
+#include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QProgressBar>
 #include <QScrollArea>
 #include <QScroller>
+#include <QShowEvent>
 #include <QStyle>
 #include <QStyleOptionSlider>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -317,8 +323,22 @@ void TouchSlider::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
-    setStyleSheet(QStringLiteral("CinemaDimOverlay { background-color: #000000; }"));
+    setObjectName(QStringLiteral("CinemaDimOverlay"));
+    setAttribute(Qt::WA_StyledBackground, true);
+    setAutoFillBackground(true);
+    setStyleSheet(QStringLiteral("#CinemaDimOverlay { background-color: #000000; }"));
     setFocusPolicy(Qt::StrongFocus);
+    if (parent) {
+        parent->installEventFilter(this);
+        setGeometry(parent->rect());
+    }
+
+    m_clockTimer = new QTimer(this);
+    m_clockTimer->setInterval(15000);
+    connect(m_clockTimer, &QTimer::timeout, this, [this]() {
+        if (m_clockLabel && isVisible())
+            m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
+    });
 
     auto *lay = new QVBoxLayout(this);
     lay->setAlignment(Qt::AlignCenter);
@@ -388,6 +408,35 @@ void CinemaDimOverlay::updateStatus(double posSec, double durSec, const QString 
     } else {
         m_subTextLabel->hide();
     }
+}
+
+bool CinemaDimOverlay::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == parentWidget() && event->type() == QEvent::Resize)
+        setGeometry(parentWidget()->rect());
+    return QWidget::eventFilter(watched, event);
+}
+
+void CinemaDimOverlay::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter p(this);
+    p.fillRect(rect(), Qt::black);
+}
+
+void CinemaDimOverlay::showEvent(QShowEvent *event) {
+    if (parentWidget())
+        setGeometry(parentWidget()->rect());
+    raise();
+    if (m_clockLabel)
+        m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
+    if (m_clockTimer)
+        m_clockTimer->start();
+    QWidget::showEvent(event);
+}
+
+void CinemaDimOverlay::hideEvent(QHideEvent *event) {
+    if (m_clockTimer)
+        m_clockTimer->stop();
+    QWidget::hideEvent(event);
 }
 
 void CinemaDimOverlay::mousePressEvent(QMouseEvent *event) {

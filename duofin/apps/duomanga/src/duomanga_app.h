@@ -12,6 +12,7 @@
 #include <QWidget>
 
 class QButtonGroup;
+class QCheckBox;
 class QComboBox;
 class QFrame;
 class QLabel;
@@ -28,6 +29,8 @@ class QVBoxLayout;
 namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
+class DuoKeyboardMirrorWidget;
+class DuoOskWatcher;
 } // namespace duoshared
 
 namespace duomanga {
@@ -53,6 +56,20 @@ public:
     void stepPage(int logicalDelta);      // +1 = next reading page, -1 = previous
     void stepHorizontal(int visualDelta); // +1 = visual right, -1 = visual left (handles RTL/LTR)
     void scrollVertical(int deltaPixels);
+    void scrollHorizontal(int deltaPixels);
+    bool canPanVertically() const;
+    bool canPanHorizontally() const;
+    bool panOrStepHorizontal(int visualDelta, int pixels = 120);
+    bool panOrStepVertical(int dir, int pixels = 120);
+    void applyChapterInfo(int chapterId, int pages, int format);
+    void setKeyboardMirrorState(bool visible,
+                                const QString &contextTitle,
+                                const QString &fieldLabel,
+                                const QString &valueText,
+                                bool isPassword,
+                                const QString &statusText,
+                                const QString &errorText = {},
+                                const QStringList &contextLines = {});
 
     int currentPage() const { return m_currentPage; }
     int totalPages() const { return m_chapter.pages; }
@@ -73,10 +90,12 @@ Q_SIGNALS:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
 private:
     KavitaClient *m_client = nullptr;
     QStackedWidget *m_stack = nullptr;
+    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
 
     // Idle showcase
     QLabel *m_idleCoverLabel = nullptr;
@@ -99,6 +118,8 @@ private:
     ReadingDirection m_direction = ReadingDirection::Rtl;
     int m_zoomPercent = 100;
     bool m_ignoreScrollUpdate = false;
+    QTimer *m_progressSyncTimer = nullptr;
+    bool m_progressDirty = false;
 
     void buildUi();
     void rebuildCanvas();
@@ -107,6 +128,8 @@ private:
     void updateHud();
     void onScrollValueChanged();
     void scrollContinuousToPage(int pageIndex);
+    void scheduleProgressSync();
+    void flushProgressSync();
 };
 
 class MangaDeckWindow : public QWidget {
@@ -143,6 +166,7 @@ private Q_SLOTS:
     void onSearchResultsLoaded(bool ok, const QVector<duomanga::KavitaSeries> &series, const QString &error);
     void onSeriesVolumesLoaded(int seriesId, bool ok, const QVector<duomanga::KavitaVolume> &volumes, const QString &error);
     void onOpdsCatalogLoaded(const QString &feedTitle, bool ok, const QVector<duomanga::KavitaSeries> &entries, const QString &error);
+    void onChapterInfoLoaded(int chapterId, bool ok, int pages, int seriesFormat, const QString &error);
     void onCoverReady(const QString &cacheKey, const QPixmap &pixmap);
     void onOfflineDownloadProgress(const QString &chapterKey, int donePages, int totalPages);
     void onOfflineDownloadFinished(const QString &chapterKey, bool ok, const QString &error);
@@ -152,6 +176,7 @@ private:
     KavitaClient *m_client = nullptr;
     MangaStageWindow *m_stageWin = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
+    duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     KavitaConfig m_cfg;
 
     QStackedWidget *m_rootStack = nullptr;
@@ -161,6 +186,7 @@ private:
     QPushButton *m_authRestBtn = nullptr;
     QPushButton *m_authOpdsBtn = nullptr;
     QLineEdit *m_serverEdit = nullptr;
+    QPushButton *m_serverOskBtn = nullptr;
     QLabel *m_serverStatusLabel = nullptr;
     QWidget *m_restCredWidget = nullptr;
     QLineEdit *m_userEdit = nullptr;
@@ -178,6 +204,8 @@ private:
     QPushButton *m_subLibBtn = nullptr;
     QPushButton *m_subDownloadsBtn = nullptr;
     QPushButton *m_subSearchBtn = nullptr;
+    QPushButton *m_opdsBackBtn = nullptr;
+    QLabel *m_opdsTitleLabel = nullptr;
     QStackedWidget *m_libListStack = nullptr;
     QListWidget *m_onDeckList = nullptr;
     QWidget *m_libFilterBar = nullptr;
@@ -186,6 +214,7 @@ private:
     QListWidget *m_offlineList = nullptr;
     QLabel *m_offlineStatusLabel = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    QPushButton *m_searchOskBtn = nullptr;
     QListWidget *m_searchList = nullptr;
 
     // Library right pane: Selected series chapters
@@ -223,6 +252,7 @@ private:
     QComboBox *m_settingsViewCombo = nullptr;
     QComboBox *m_settingsDirCombo = nullptr;
     QComboBox *m_settingsSpeedCombo = nullptr;
+    QCheckBox *m_mirrorTopChk = nullptr;
     QLabel *m_settingsScreenLabel = nullptr;
     QLabel *m_settingsAcctLabel = nullptr;
 
@@ -234,6 +264,9 @@ private:
     QVector<KavitaSeries> m_searchSeries;
     QVector<KavitaChapter> m_offlineChapters;
     QVector<KavitaChapter> m_seriesChapters;
+    QStringList m_opdsHistory;
+    QString m_currentOpdsUrl;
+    QString m_pendingOpdsUrl;
     KavitaSeries m_selectedSeries;
     bool m_hasSelectedSeries = false;
     int m_selectedChapterRow = -1;
@@ -267,6 +300,12 @@ private:
     void syncReaderControlState();
     void updateTelemetry();
     void saveConfig();
+    void handleAuthErrorRedirect(const QString &err);
+    void syncOskMirror();
+    void navigateOpds(const QString &url, bool pushHistory);
+    void updateOpdsUiChrome();
+    void rebuildChaptersListWidget();
+    void updateChapterRowDisplay(int row);
 };
 
 } // namespace duomanga

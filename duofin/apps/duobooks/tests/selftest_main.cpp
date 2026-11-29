@@ -325,16 +325,29 @@ public:
               duoshared::parseThemeMode(libWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled &&
               duoshared::parseThemeMode(playerWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
 
-        // 10. Cinema Dim show/wake & Stop
+        // 10. Cinema Dim show (verify solid black pixels), wake & Stop
         clickButtonContaining(&playerWin, QStringLiteral("Cinema Dim"));
         check("Cinema Dim activates", waitUntil([&]() { return playerWin.m_dimOverlay->isVisible(); }));
         {
+            const QImage dimShot = playerWin.m_dimOverlay->grab().toImage();
+            const QRgb cornerPx = dimShot.pixel(8, 8);
+            check("Cinema Dim renders solid AMOLED black background",
+                  qRed(cornerPx) <= 8 && qGreen(cornerPx) <= 8 && qBlue(cornerPx) <= 8);
+
             const QPointF pt(playerWin.m_dimOverlay->width() * 0.5, playerWin.m_dimOverlay->height() * 0.5);
             QMouseEvent press(QEvent::MouseButtonPress, pt, playerWin.m_dimOverlay->mapToGlobal(pt),
                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
             QCoreApplication::sendEvent(playerWin.m_dimOverlay, &press);
         }
         check("Cinema Dim wakes on tap", waitUntil([&]() { return !playerWin.m_dimOverlay->isVisible(); }));
+
+        // Jump to Track 1 end to verify final-track EOF finishes cleanly with Replay button
+        tapSliderRatio(playerWin.m_seekSlider, 0.96);
+        check("Final track EOF completes cleanly with Replay state",
+              waitUntil([&]() {
+                  return playerWin.m_sessionEnded &&
+                         playerWin.m_playPauseBtn->text().contains(QStringLiteral("Replay"));
+              }, 10000));
 
         clickButtonContaining(&playerWin, QStringLiteral("Stop"));
         check("Stop closes playback and returns to Companion Idle page",
@@ -380,6 +393,7 @@ public:
               audit.value(QStringLiteral("in_progress_fetched")).toInt() >= 1 &&
               audit.value(QStringLiteral("covers_fetched")).toInt() >= 1 &&
               audit.value(QStringLiteral("play_sessions")).toInt() >= 1 &&
+              !audit.value(QStringLiteral("device_id_seen")).toString().isEmpty() &&
               audit.value(QStringLiteral("track0_hits")).toInt() >= 1 &&
               audit.value(QStringLiteral("track1_hits")).toInt() >= 1 &&
               audit.value(QStringLiteral("range_206_hits")).toInt() >= 1 &&

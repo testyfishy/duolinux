@@ -47,6 +47,10 @@ int main(int argc, char *argv[]) {
                      &deckWin, &duosetup::SetupDeckWindow::onScreensChanged);
     QObject::connect(&deckWin, &duosetup::SetupDeckWindow::quitRequested,
                      &app, &QApplication::quit);
+    QObject::connect(&deckWin, &duosetup::SetupDeckWindow::windowClosing,
+                     &app, &QApplication::quit);
+    QObject::connect(&stageWin, &duosetup::SetupStageWindow::windowClosing,
+                     &app, &QApplication::quit);
 
     router.attach(&stageWin, &deckWin, parser.isSet(singleOpt));
     router.applyPlacement();

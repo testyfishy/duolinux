@@ -131,6 +131,7 @@ struct PlaybackSession {
     bool isLocalTest = false;
     double startPositionSec = 0.0;
     int maxBitrateMbps = 0;
+    int audioStreamIndex = -1;
     QVector<StreamTrack> audioTracks;
     QVector<StreamTrack> subtitleTracks;
     QVector<ChapterInfo> chapters;

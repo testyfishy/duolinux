@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -83,6 +84,7 @@ KavitaConfig KavitaConfigStore::load() {
     cfg.readingDirection = obj.value(QStringLiteral("readingDirection")).toString(QStringLiteral("rtl"));
     cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(3), 1, 5);
     cfg.zoomPercent = std::clamp(obj.value(QStringLiteral("zoomPercent")).toInt(100), 100, 175);
+    cfg.mirrorTopOnKeyboard = obj.value(QStringLiteral("mirrorTopOnKeyboard")).toBool(true);
     return cfg;
 }
 
@@ -102,13 +104,15 @@ bool KavitaConfigStore::save(const KavitaConfig &cfg) {
     obj.insert(QStringLiteral("readingDirection"), cfg.readingDirection);
     obj.insert(QStringLiteral("scrollSpeed"), std::clamp(cfg.scrollSpeed, 1, 5));
     obj.insert(QStringLiteral("zoomPercent"), std::clamp(cfg.zoomPercent, 100, 175));
+    obj.insert(QStringLiteral("mirrorTopOnKeyboard"), cfg.mirrorTopOnKeyboard);
 
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
         return false;
     f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    f.close();
-    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!f.commit())
+        return false;
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     return true;
 }
 
@@ -133,7 +137,10 @@ QVector<KavitaChapter> KavitaConfigStore::loadOfflineChapters() {
         ch.title = obj.value(QStringLiteral("title")).toString();
         ch.pages = obj.value(QStringLiteral("pages")).toInt();
         ch.pagesRead = obj.value(QStringLiteral("pagesRead")).toInt();
+        ch.format = obj.value(QStringLiteral("format")).toInt();
         ch.offlineKey = obj.value(QStringLiteral("offlineKey")).toString(d);
+        if (ch.pages <= 0)
+            continue;
         ch.isDownloadedOffline = true;
         ch.offlineDir = chDir;
         out.append(ch);
@@ -157,14 +164,15 @@ bool KavitaConfigStore::saveOfflineChapter(const KavitaChapter &chapter) {
     obj.insert(QStringLiteral("title"), chapter.title);
     obj.insert(QStringLiteral("pages"), chapter.pages);
     obj.insert(QStringLiteral("pagesRead"), chapter.pagesRead);
+    obj.insert(QStringLiteral("format"), chapter.format);
     obj.insert(QStringLiteral("offlineKey"), key);
 
-    QFile mf(dir + QStringLiteral("/meta.json"));
-    if (!mf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    const QString metaPath = dir + QStringLiteral("/meta.json");
+    QSaveFile mf(metaPath);
+    if (!mf.open(QIODevice::WriteOnly))
         return false;
     mf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    mf.close();
-    return true;
+    return mf.commit();
 }
 
 bool KavitaConfigStore::removeOfflineChapter(const QString &offlineKey) {

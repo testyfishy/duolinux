@@ -36,7 +36,7 @@ public:
 Q_SIGNALS:
     void serverProbed(bool ok, const QString &resolvedUrl, const QString &message);
     void authenticated(bool ok, const QString &username, const QString &message);
-    void feedLoaded(const QString &feedTitle, bool ok, const QVector<duoread::CalibreBook> &books, const QString &error);
+    void feedLoaded(const QString &feedTitle, bool ok, const QVector<duoread::CalibreBook> &books, const QString &nextPageUrl, const QString &error);
     void coverReady(const QString &cacheKey, const QPixmap &pixmap);
     void bookDownloadFinished(const duoread::CalibreBook &book, bool openAfterDownload, bool ok, const QString &error);
     void readStatusSynced(const QString &bookKey, bool isRead, bool ok, const QString &message);
@@ -46,12 +46,17 @@ private:
     CalibreConfig m_cfg;
     QSet<QString> m_inflightCovers;
     QHash<QString, CalibreBook> m_offlineByKey;
+    bool m_webSessionAuthed = false;
+    QString m_webSessionBaseUrl;
+    QString m_lastCsrfToken;
 
     QNetworkRequest makeRequest(const QString &url, bool withAuth = true) const;
     QNetworkRequest makeRequestWithCreds(const QString &url, const QString &user, const QString &pass) const;
     void probeCandidates(const QStringList &candidates, int index, const QString &firstError);
     void annotateBook(CalibreBook &b) const;
-    QVector<CalibreBook> parseOpdsFeed(const QByteArray &xmlBytes, const QString &baseUrl, QString *titleOut) const;
+    void performWebToggleRead(const CalibreBook &book, bool markRead, bool retriedLogin);
+    void fetchWebLoginAndToggle(const CalibreBook &book, bool markRead);
+    QVector<CalibreBook> parseOpdsFeed(const QByteArray &xmlBytes, const QString &baseUrl, QString *titleOut, QString *nextUrlOut) const;
 };
 
 } // namespace duoread

@@ -123,9 +123,14 @@ PLAYLISTS = [
 AUDIT: dict[str, object] = {
     "trending": 0,
     "invidious_hits": 0,
+    "invidious_local_query": False,
+    "invidious_deprecated_type_music": False,
     "search": 0,
     "search_filters": [],
     "sponsorblock_hits": 0,
+    "playlists_root_404": 0,
+    "av01_hits": 0,
+    "audio_dubbed_hits": 0,
     "streams": [],
     "video_hits": 0,
     "audio_hits": 0,
@@ -195,20 +200,59 @@ class TubeHandler(http.server.BaseHTTPRequestHandler):
 
         # Invidious mount (/invidious/api/v1/*)
         if path == "/invidious/api/v1/trending" or path == "/api/v1/trending":
+            qs = urllib.parse.parse_qs(parsed.query)
             with LOCK:
                 AUDIT["invidious_hits"] = int(AUDIT["invidious_hits"]) + 1
+                if (qs.get("type") or [""])[0].lower() == "music":
+                    AUDIT["invidious_deprecated_type_music"] = True
             self._send(200, "application/json", json.dumps(TRACKS).encode())
             return
         if path.startswith("/invidious/api/v1/videos/") or path.startswith("/api/v1/videos/"):
             vid = path.rsplit("/", 1)[-1]
+            qs = urllib.parse.parse_qs(parsed.query)
             with LOCK:
                 AUDIT["invidious_hits"] = int(AUDIT["invidious_hits"]) + 1
+                if (qs.get("local") or [""])[0].lower() == "true":
+                    AUDIT["invidious_local_query"] = True
             payload = {
                 "title": next((t["title"] for t in TRACKS if vid == t["videoId"]), vid),
                 "author": "Neon Horizon",
                 "authorId": "ch_neon",
-                "formatStreams": [{"url": f"/video/{vid}.mp4", "resolution": "360p", "type": "video/mp4"}],
-                "adaptiveFormats": [{"url": f"/audio/{vid}.wav", "bitrate": "192000", "type": "audio/wav"}],
+                "description": "0:00 Intro\n0:05 Main Act\nChill synthwave showcase",
+                "videoThumbnails": [
+                    {"quality": "medium", "url": "/art/1.png", "width": 320, "height": 180},
+                    {"quality": "maxres", "url": "/art/2.png", "width": 1280, "height": 720},
+                ],
+                "formatStreams": [
+                    {
+                        "url": f"/video/{vid}_inv_av01.mp4",
+                        "qualityLabel": "720p",
+                        "resolution": "1280x720",
+                        "encoding": "av01",
+                        "type": "video/mp4",
+                    },
+                    {
+                        "url": f"/video/{vid}_inv_h264.mp4",
+                        "qualityLabel": "720p",
+                        "resolution": "1280x720",
+                        "encoding": "h264",
+                        "type": "video/mp4",
+                    },
+                ],
+                "adaptiveFormats": [
+                    {
+                        "url": f"/audio/{vid}_dubbed.wav",
+                        "bitrate": "256000",
+                        "audioTrackType": "DUBBED",
+                        "type": "audio/wav",
+                    },
+                    {
+                        "url": f"/audio/{vid}.wav",
+                        "bitrate": "160000",
+                        "audioTrackType": "ORIGINAL",
+                        "type": "audio/wav",
+                    },
+                ],
                 "recommendedVideos": TRACKS[1:],
             }
             self._send(200, "application/json", json.dumps(payload).encode())
@@ -234,7 +278,9 @@ class TubeHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/playlists":
-            self._send(200, "application/json", json.dumps(PLAYLISTS).encode())
+            with LOCK:
+                AUDIT["playlists_root_404"] = int(AUDIT["playlists_root_404"]) + 1
+            self._send(404, "application/json", json.dumps({"error": "Not found"}).encode())
             return
 
         if path.startswith("/playlists/"):
@@ -277,11 +323,44 @@ class TubeHandler(http.server.BaseHTTPRequestHandler):
                 ],
                 "relatedStreams": TRACKS[1:],
                 "videoStreams": [
-                    {"url": f"/video/{vid}.mp4", "quality": "720p", "height": 720, "videoOnly": False, "mimeType": "video/mp4"},
-                    {"url": f"/video/{vid}.mp4", "quality": "360p", "height": 360, "videoOnly": False, "mimeType": "video/mp4"},
+                    {
+                        "url": f"/video/{vid}_av01.mp4",
+                        "quality": "720p",
+                        "height": 720,
+                        "codec": "av01.0.05M.08",
+                        "videoOnly": False,
+                        "mimeType": "video/mp4",
+                    },
+                    {
+                        "url": f"/video/{vid}.mp4",
+                        "quality": "720p",
+                        "height": 720,
+                        "codec": "avc1.64001f",
+                        "videoOnly": False,
+                        "mimeType": "video/mp4",
+                    },
+                    {
+                        "url": f"/video/{vid}.mp4",
+                        "quality": "360p",
+                        "height": 360,
+                        "codec": "avc1.4d401e",
+                        "videoOnly": False,
+                        "mimeType": "video/mp4",
+                    },
                 ],
                 "audioStreams": [
-                    {"url": f"/audio/{vid}.wav", "bitrate": 192000, "mimeType": "audio/wav"},
+                    {
+                        "url": f"/audio/{vid}_dubbed.wav",
+                        "bitrate": 256000,
+                        "audioTrackType": "DUBBED",
+                        "mimeType": "audio/wav",
+                    },
+                    {
+                        "url": f"/audio/{vid}.wav",
+                        "bitrate": 160000,
+                        "audioTrackType": "ORIGINAL",
+                        "mimeType": "audio/wav",
+                    },
                 ],
             }
             self._send(200, "application/json", json.dumps(payload).encode())
@@ -295,12 +374,16 @@ class TubeHandler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/video/"):
             with LOCK:
                 AUDIT["video_hits"] = int(AUDIT["video_hits"]) + 1
+                if "_av01" in path:
+                    AUDIT["av01_hits"] = int(AUDIT["av01_hits"]) + 1
             self._send_range("video/mp4", MP4_BYTES)
             return
 
         if path.startswith("/audio/"):
             with LOCK:
                 AUDIT["audio_hits"] = int(AUDIT["audio_hits"]) + 1
+                if "_dubbed" in path:
+                    AUDIT["audio_dubbed_hits"] = int(AUDIT["audio_dubbed_hits"]) + 1
             self._send_range("audio/wav", WAV_BYTES)
             return
 

@@ -24,6 +24,7 @@ struct AppAccountSummary {
     bool configured = false;
     bool installed = false;
     QString mode;
+    QString apiFlavor;
     QString serverUrl;
     QString profileName;
     QString username;
@@ -34,15 +35,18 @@ struct AppAccountSummary {
 struct AppCredentialDraft {
     QString appId;
     QString mode;        // duomanga: rest|opds, duotube: piped|ytdlp
+    QString apiFlavor;   // duotube: piped|invidious
     QString profileName; // duoguac / duotube label
     QString serverUrl;
     QString username;
     QString secret;      // password for basic/form login apps, or OAuth Bearer token for duospot
     QString region = QStringLiteral("US");
     QString userId;      // resolved user ID (duofin / duobooks)
+    QString deviceId;    // consistent Jellyfin deviceId (duofin)
     QString token;       // resolved session/JWT token (duofin / duobooks / duomanga / duospot)
     QString apiKey;      // optional Kavita apiKey
     QString extraId;     // optional profile UUID (duoguac)
+    bool clearStaleTokensOnChange = false;
 };
 
 class SetupStore {
@@ -56,6 +60,7 @@ public:
     static QString appConfigPath(const QString &appId);
     static QString duoGuacProfilesPath();
     static QString duoGuacCredentialsPath();
+    static QString resolveExecPath(const QString &appId, const QString &defaultPath = {});
 
     static QMap<QString, bool> loadEnabledMap();
     static bool saveEnabledMap(const QMap<QString, bool> &enabled, const QString &themeMode = QStringLiteral("amoled"));

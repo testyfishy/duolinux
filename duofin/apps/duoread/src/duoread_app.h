@@ -110,7 +110,7 @@ public:
     explicit ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QWidget *parent = nullptr);
 
     void handleStickSample(float lx, float ly, float rx, float ry);
-    void openLocalEpubPath(const QString &path, const QString &title = {});
+    void openLocalEpubPath(const QString &path, const QString &title = {}, bool standalone = true);
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -124,7 +124,7 @@ private Q_SLOTS:
     void onServerProbed(bool ok, const QString &resolvedUrl, const QString &message);
     void onSignInClicked();
     void onAuthenticated(bool ok, const QString &username, const QString &message);
-    void onFeedLoaded(const QString &feedTitle, bool ok, const QVector<duoread::CalibreBook> &books, const QString &error);
+    void onFeedLoaded(const QString &feedTitle, bool ok, const QVector<duoread::CalibreBook> &books, const QString &nextPageUrl, const QString &error);
     void onBookDownloadFinished(const duoread::CalibreBook &book, bool openAfterDownload, bool ok, const QString &error);
     void onCoverReady(const QString &cacheKey, const QPixmap &pixmap);
     void onReadStatusSynced(const QString &bookKey, bool isRead, bool ok, const QString &message);
@@ -154,6 +154,7 @@ private:
     QLineEdit *m_serverEdit = nullptr;
     QPushButton *m_probeBtn = nullptr;
     QPushButton *m_step0OskBtn = nullptr;
+    QCheckBox *m_selfSignedCheck = nullptr;
     QLabel *m_probeStatusLabel = nullptr;
 
     QLabel *m_step1ServerLabel = nullptr;
@@ -184,6 +185,9 @@ private:
     QPushButton *m_catOfflineBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QPushButton *m_searchOskBtn = nullptr;
+    QPushButton *m_searchBtn = nullptr;
+    QPushButton *m_opdsBackBtn = nullptr;
+    QPushButton *m_nextPageBtn = nullptr;
     QListWidget *m_booksList = nullptr;
     QLabel *m_bookSummaryLabel = nullptr;
     QPushButton *m_openSelectedBtn = nullptr;
@@ -195,10 +199,13 @@ private:
     QLabel *m_scrollSpeedLabel = nullptr;
     duoshared::TouchSlider *m_fontSizeSlider = nullptr;
     QLabel *m_fontSizeLabel = nullptr;
+    duoshared::TouchSlider *m_lineHeightSlider = nullptr;
+    QLabel *m_lineHeightLabel = nullptr;
     QComboBox *m_readerThemeCombo = nullptr;
     QComboBox *m_appThemeCombo = nullptr;
     QCheckBox *m_mirrorOskCheck = nullptr;
     QCheckBox *m_autoSyncCheck = nullptr;
+    QCheckBox *m_settingsSslCheck = nullptr;
     QLabel *m_settingsStatusLabel = nullptr;
 
     // State
@@ -207,6 +214,9 @@ private:
     CalibreBook m_currentBook;
     CalibreBook m_selectedBook;
     QString m_activeCatalogMode = QStringLiteral("all");
+    QString m_currentOpdsPath;
+    QStringList m_opdsHistory;
+    QString m_nextOpdsUrl;
     float m_lx = 0.0f;
     float m_ly = 0.0f;
     float m_rx = 0.0f;
@@ -227,6 +237,7 @@ private:
     void openBookInReader(const CalibreBook &book);
     void updateReaderDeckLabels();
     void updateSettingsLabels();
+    void navigateOpds(const QString &pathOrUrl, bool pushHistory);
     void syncOskUiState();
     void onStickTick();
     void onGamepadButton(int button);

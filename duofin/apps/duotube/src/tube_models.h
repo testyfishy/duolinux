@@ -49,6 +49,7 @@ struct TubeTrack {
     QString streamUrl;   // Direct audio stream URL when pre-supplied
     QString videoUrl;    // Direct video URL when pre-supplied
     QString audioUrl;    // Separate DASH audio URL if paired with video-only stream
+    QStringList httpHeaders;
     double durationSeconds = 0.0;
     qint64 views = -1;
     bool isShort = false;
@@ -63,6 +64,7 @@ struct ResolvedPlayback {
     TubeTrack track;
     QString primaryUrl;
     QString separateAudioUrl;
+    QStringList httpHeaders;
     bool isVideo = false;
     QVector<TubeChapter> chapters;
     QVector<TubeTrack> related;
@@ -83,7 +85,7 @@ struct TubeConfig {
     QString profileLabel = QStringLiteral("YouTube + Music");
     QString region = QStringLiteral("US");
     QString themeMode = QStringLiteral("amoled");
-    QString hwdecMode = QStringLiteral("auto-safe");
+    QString hwdecMode = QStringLiteral("no");
     QString sponsorBlockServer = QStringLiteral("https://sponsor.ajay.app");
     int volume = 90;
     int maxVideoHeight = 720; // 360 | 480 | 720 | 1080

@@ -92,6 +92,7 @@ MpvWidget::MpvWidget(QWidget *parent) : QOpenGLWidget(parent) {
     mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 0, "eof-reached", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 0, "core-idle", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 0, "cache-buffering-state", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE);
@@ -163,6 +164,17 @@ void MpvWidget::initializeGL() {
         return;
     }
     mpv_render_context_set_update_callback(m_mpvGl, &MpvWidget::onRenderUpdate, this);
+    if (auto *ctx = QOpenGLContext::currentContext()) {
+        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this]() {
+            if (m_mpvGl) {
+                makeCurrent();
+                mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+                mpv_render_context_free(m_mpvGl);
+                m_mpvGl = nullptr;
+                doneCurrent();
+            }
+        });
+    }
 }
 
 void MpvWidget::paintGL() {
@@ -184,19 +196,39 @@ void MpvWidget::paintGL() {
 }
 
 void MpvWidget::onMpvFrameReady() {
-    if (m_mpvGl && isVisible())
+    if (!m_mpvGl)
+        return;
+    const uint64_t flags = mpv_render_context_update(m_mpvGl);
+    if ((flags & MPV_RENDER_UPDATE_FRAME) && isVisible())
         update();
 }
 
 void MpvWidget::loadMedia(const QString &url, double startSeconds, const QStringList &externalSubtitleUrls) {
+    QVector<StreamTrack> subs;
+    subs.reserve(externalSubtitleUrls.size());
+    for (int i = 0; i < externalSubtitleUrls.size(); ++i) {
+        StreamTrack st;
+        st.isExternal = true;
+        st.deliveryUrl = externalSubtitleUrls[i];
+        st.title = QStringLiteral("External %1").arg(i + 1);
+        subs.append(st);
+    }
+    loadMedia(url, startSeconds, subs);
+}
+
+void MpvWidget::loadMedia(const QString &url, double startSeconds, const QVector<StreamTrack> &externalSubtitles) {
     if (!m_mpv || url.isEmpty())
         return;
 
-    m_pendingExternalSubs = externalSubtitleUrls;
+    ++m_loadGeneration;
+    m_eofEmittedForCurrent = false;
+    m_pendingExternalSubs = externalSubtitles;
     m_pendingStartSec = startSeconds;
     m_position = startSeconds;
     m_duration = 0.0;
     m_paused = false;
+    m_buffering = false;
+    m_bufferingPercent = 0;
     m_audioTracks.clear();
     m_subtitleTracks.clear();
     m_chapters.clear();
@@ -206,30 +238,45 @@ void MpvWidget::loadMedia(const QString &url, double startSeconds, const QString
     m_hwdecCurrent.clear();
     m_videoWidth = 0;
     m_videoHeight = 0;
+    m_subDelay = 0.0;
+    m_audioDelay = 0.0;
     Q_EMIT tracksChanged(m_audioTracks, m_subtitleTracks, m_aid, m_sid);
     Q_EMIT chaptersChanged(m_chapters);
+    Q_EMIT delaysChanged(0.0, 0.0, m_subScale);
 
-    if (startSeconds > 1.0) {
+    double zero = 0.0;
+    mpv_set_property_async(m_mpv, 0, "sub-delay", MPV_FORMAT_DOUBLE, &zero);
+    mpv_set_property_async(m_mpv, 0, "audio-delay", MPV_FORMAT_DOUBLE, &zero);
+    mpv_set_property_string(m_mpv, "pause", "no");
+
+    if (startSeconds > 0.5) {
         const QByteArray startOpt = QByteArray::number(startSeconds, 'f', 2);
-        mpv_set_option_string(m_mpv, "start", startOpt.constData());
+        mpv_set_property_string(m_mpv, "start", startOpt.constData());
     } else {
-        mpv_set_option_string(m_mpv, "start", "none");
+        mpv_set_property_string(m_mpv, "start", "none");
     }
 
     const QByteArray utf8Url = url.toUtf8();
     const char *cmd[] = {"loadfile", utf8Url.constData(), "replace", nullptr};
-    mpv_command_async(m_mpv, 0, cmd);
+    mpv_command_async(m_mpv, m_loadGeneration, cmd);
 }
 
 void MpvWidget::stop() {
     if (!m_mpv)
         return;
+    ++m_loadGeneration;
+    m_eofEmittedForCurrent = false;
     m_pendingExternalSubs.clear();
     m_audioTracks.clear();
     m_subtitleTracks.clear();
     m_chapters.clear();
     m_aid = 0;
     m_sid = 0;
+    m_position = 0.0;
+    m_duration = 0.0;
+    m_paused = false;
+    m_buffering = false;
+    m_bufferingPercent = 0;
     m_videoCodec.clear();
     m_hwdecCurrent.clear();
     m_videoWidth = 0;
@@ -359,11 +406,20 @@ void MpvWidget::onMpvEvents() {
             break;
         }
         case MPV_EVENT_FILE_LOADED: {
-            for (const QString &subUrl : std::as_const(m_pendingExternalSubs)) {
-                if (subUrl.isEmpty())
+            for (const auto &st : std::as_const(m_pendingExternalSubs)) {
+                if (st.deliveryUrl.isEmpty())
                     continue;
-                const QByteArray subBytes = subUrl.toUtf8();
-                const char *cmd[] = {"sub-add", subBytes.constData(), "auto", nullptr};
+                const QByteArray subBytes = st.deliveryUrl.toUtf8();
+                const QByteArray titleBytes = st.title.toUtf8();
+                const QByteArray langBytes = st.language.toUtf8();
+                const char *cmd[] = {
+                    "sub-add",
+                    subBytes.constData(),
+                    "auto",
+                    titleBytes.isEmpty() ? nullptr : titleBytes.constData(),
+                    (titleBytes.isEmpty() || langBytes.isEmpty()) ? nullptr : langBytes.constData(),
+                    nullptr
+                };
                 mpv_command_async(m_mpv, 0, cmd);
             }
             m_pendingExternalSubs.clear();
@@ -374,7 +430,8 @@ void MpvWidget::onMpvEvents() {
             if (eef && eef->reason == MPV_END_FILE_REASON_ERROR) {
                 Q_EMIT playbackError(QStringLiteral("Playback failed: %1")
                                            .arg(QString::fromUtf8(mpv_error_string(eef->error))));
-            } else if (eef && eef->reason == MPV_END_FILE_REASON_EOF) {
+            } else if (eef && eef->reason == MPV_END_FILE_REASON_EOF && !m_eofEmittedForCurrent) {
+                m_eofEmittedForCurrent = true;
                 Q_EMIT playbackEnded();
             }
             break;
@@ -386,8 +443,19 @@ void MpvWidget::onMpvEvents() {
 }
 
 void MpvWidget::handlePropertyChange(const char *name, int format, void *data) {
-    if (!name || !data)
+    if (!name)
         return;
+
+    if (format == MPV_FORMAT_NONE || !data) {
+        if (std::strcmp(name, "sid") == 0 && m_sid != 0) {
+            m_sid = 0;
+            Q_EMIT tracksChanged(m_audioTracks, m_subtitleTracks, m_aid, m_sid);
+        } else if (std::strcmp(name, "aid") == 0 && m_aid != 0) {
+            m_aid = 0;
+            Q_EMIT tracksChanged(m_audioTracks, m_subtitleTracks, m_aid, m_sid);
+        }
+        return;
+    }
 
     if (std::strcmp(name, "time-pos") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_position = *static_cast<double *>(data);
@@ -397,14 +465,27 @@ void MpvWidget::handlePropertyChange(const char *name, int format, void *data) {
         Q_EMIT durationChanged(m_duration);
     } else if (std::strcmp(name, "pause") == 0 && format == MPV_FORMAT_FLAG) {
         m_paused = (*static_cast<int *>(data) != 0);
+        if (m_paused) {
+            m_buffering = false;
+            m_bufferingPercent = 0;
+        }
         Q_EMIT pauseChanged(m_paused);
+    } else if (std::strcmp(name, "eof-reached") == 0 && format == MPV_FORMAT_FLAG) {
+        const bool eof = (*static_cast<int *>(data) != 0);
+        if (eof && m_duration > 0.0 && !m_eofEmittedForCurrent) {
+            m_eofEmittedForCurrent = true;
+            Q_EMIT playbackEnded();
+        }
     } else if (std::strcmp(name, "cache-buffering-state") == 0 && format == MPV_FORMAT_INT64) {
         m_bufferingPercent = static_cast<int>(*static_cast<int64_t *>(data));
         m_buffering = (m_bufferingPercent > 0 && m_bufferingPercent < 100);
         Q_EMIT bufferingChanged(m_buffering, m_bufferingPercent);
     } else if (std::strcmp(name, "core-idle") == 0 && format == MPV_FORMAT_FLAG) {
         const bool idle = (*static_cast<int *>(data) != 0);
-        Q_EMIT bufferingChanged(idle && !m_paused && m_duration > 0.0, m_bufferingPercent);
+        const bool activelyBuffering = idle && !m_paused && m_duration > 0.0;
+        if (!activelyBuffering)
+            m_bufferingPercent = 0;
+        Q_EMIT bufferingChanged(activelyBuffering, m_bufferingPercent);
     } else if (std::strcmp(name, "volume") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_volume = static_cast<int>(std::lround(*static_cast<double *>(data)));
         Q_EMIT volumeChanged(m_volume);

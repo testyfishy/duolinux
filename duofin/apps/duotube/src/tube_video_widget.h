@@ -2,6 +2,7 @@
 
 #include <QOpenGLWidget>
 #include <QString>
+#include <QStringList>
 
 struct mpv_handle;
 struct mpv_render_context;
@@ -16,7 +17,8 @@ public:
 
     void loadMedia(const QString &videoUrl,
                    const QString &separateAudioUrl = {},
-                   double startSeconds = 0.0);
+                   double startSeconds = 0.0,
+                   const QStringList &extraHeaders = {});
     void stop();
 
     void setPaused(bool paused);
@@ -54,11 +56,15 @@ private:
     mpv_handle *m_mpv = nullptr;
     mpv_render_context *m_mpvGl = nullptr;
 
-    QString m_hwdecMode = QStringLiteral("auto-safe");
+    QString m_hwdecMode = QStringLiteral("no");
     QString m_pendingAudioUrl;
     QString m_pendingVideoUrl;
+    QStringList m_pendingHeaders;
     double m_pendingStartSec = 0.0;
     bool m_hasPendingLoad = false;
+    quint64 m_loadGen = 0;
+    quint64 m_pendingAudioGen = 0;
+    bool m_eofEmittedForCurrent = false;
 
     double m_position = 0.0;
     double m_duration = 0.0;

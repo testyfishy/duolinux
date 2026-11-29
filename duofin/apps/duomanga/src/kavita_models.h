@@ -67,10 +67,13 @@ struct KavitaConfig {
     int scrollSpeed = 3;   // 1..5
     int zoomPercent = 100; // 100..175
 
+    bool mirrorTopOnKeyboard = true;
+
     bool hasSession() const {
         if (authMode == QLatin1String("opds"))
             return !opdsUrl.trimmed().isEmpty();
-        return !serverUrl.trimmed().isEmpty() && !token.trimmed().isEmpty();
+        return !serverUrl.trimmed().isEmpty() && !token.trimmed().isEmpty() &&
+               !apiKey.trimmed().isEmpty();
     }
 };
 
@@ -91,6 +94,7 @@ struct KavitaChapter {
     QString title;
     int pages = 0;
     int pagesRead = 0;
+    int format = 0;
     bool isSpecial = false;
     QString coverUrl;
     QString opdsStreamTemplate;
@@ -108,10 +112,12 @@ struct KavitaChapter {
 
     QString displayTitle() const {
         QString base;
-        if (!number.isEmpty() && !number.startsWith(QLatin1String("-100000")))
+        if (!number.isEmpty() && !number.startsWith(QLatin1String("-100000")) &&
+            !(number == QLatin1String("0") && !volumeName.isEmpty() && volumeName != QLatin1String("0"))) {
             base = QStringLiteral("Ch. %1").arg(number);
-        else if (!volumeName.isEmpty())
+        } else if (!volumeName.isEmpty()) {
             base = volumeName;
+        }
         if (!title.isEmpty() && title != number && title != base) {
             if (base.isEmpty())
                 base = title;

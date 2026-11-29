@@ -10,8 +10,13 @@ class QComboBox;
 class QLabel;
 class QMouseEvent;
 class QKeyEvent;
+class QEvent;
+class QPaintEvent;
 class QProgressBar;
 class QScrollArea;
+class QShowEvent;
+class QHideEvent;
+class QTimer;
 
 namespace duoshared {
 
@@ -81,6 +86,10 @@ Q_SIGNALS:
     void wakeRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 
@@ -89,6 +98,7 @@ private:
     QLabel *m_progressText = nullptr;
     QLabel *m_subTextLabel = nullptr;
     QProgressBar *m_progressBar = nullptr;
+    QTimer *m_clockTimer = nullptr;
 };
 
 QString formatDuration(double seconds);

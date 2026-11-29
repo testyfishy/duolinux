@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QCryptographicHash>
+#include <QFileInfo>
 #include <QString>
 #include <QVector>
 
@@ -80,6 +82,8 @@ struct CalibreBook {
     bool isRead = false;
     bool isDownloadedOffline = false;
     QString offlineEpubPath;
+    bool isSubsection = false;
+    QString subsectionUrl;
     int lastChapter = 0;
     double lastScrollRatio = 0.0;
 
@@ -88,7 +92,15 @@ struct CalibreBook {
             return QStringLiteral("cal_") + calibreId;
         if (!id.isEmpty())
             return QStringLiteral("id_") + id;
-        return title;
+        if (!offlineEpubPath.isEmpty()) {
+            const QFileInfo fi(offlineEpubPath);
+            QString canon = fi.canonicalFilePath();
+            if (canon.isEmpty())
+                canon = fi.absoluteFilePath();
+            const QByteArray digest = QCryptographicHash::hash(canon.toUtf8(), QCryptographicHash::Sha1).toHex().left(16);
+            return QStringLiteral("local_") + QString::fromLatin1(digest);
+        }
+        return title.trimmed().isEmpty() ? QStringLiteral("untitled") : title.trimmed();
     }
 
     QString displayTitle() const {
@@ -105,7 +117,8 @@ struct CalibreConfig {
     QString scrollStick = QStringLiteral("right"); // right | left (other disabled)
     int scrollSpeed = 3;                           // 1..5
     int fontSizePx = 22;                           // 16..34
-    int lineHeightPct = 155;                       // 130..185
+    int lineHeightPct = 155;                       // 125..200
+    bool allowSelfSignedSsl = false;
     bool mirrorOskToTop = true;
     bool autoSyncReadState = true;
     QString lastBookKey;

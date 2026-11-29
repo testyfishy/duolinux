@@ -16,6 +16,7 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -223,11 +224,12 @@ public:
 
         // 5. Open Chapter 1 (resume at Page 2 / index 1) in Continuous Scroll
         deckWin.m_readSelectedBtn->click();
-        check("Chapter 1 opens fullscreen reader on top screen at saved page 2",
+        check("Chapter 1 opens fullscreen reader on top screen at saved page 2 (non-zero scroll)",
               waitUntil([&]() {
                   return stageWin.hasActiveChapter() &&
                          stageWin.m_stack->currentIndex() == 1 &&
                          stageWin.currentPage() == 1 &&
+                         stageWin.m_scrollArea->verticalScrollBar()->value() > 0 &&
                          stageWin.m_loadedPages.contains(1);
               }));
         pumpEvents(400);
@@ -276,10 +278,16 @@ public:
         check("TouchSlider scrubs to page 2 and syncs to Kavita",
               stageWin.currentPage() <= 2);
 
-        // 10. Zoom + bumps zoom to 125%
+        // 10. Zoom + bumps zoom to 125% and preserves non-zero scroll + FitHeight pan
+        stageWin.goToPage(2, true);
+        pumpEvents(150);
         clickButtonContaining(&deckWin, QStringLiteral("Zoom +"));
-        check("Zoom + scales reader to 125%",
-              stageWin.zoomPercent() == 125 && deckWin.m_zoomLabel->text() == QLatin1String("125%"));
+        pumpEvents(150);
+        check("Zoom + scales reader to 125% and preserves scroll position",
+              stageWin.zoomPercent() == 125 && deckWin.m_zoomLabel->text() == QLatin1String("125%") &&
+              stageWin.m_scrollArea->verticalScrollBar()->value() > 0);
+        stageWin.goToPage(4, true);
+        pumpEvents(200);
 
         // 11. Next Chapter / Previous Chapter
         deckWin.m_nextChBtn->click();
@@ -300,8 +308,14 @@ public:
 
         // 13. Cinema Dim
         clickButtonContaining(&deckWin, QStringLiteral("Cinema Dim"));
-        check("Cinema Dim activates on bottom deck",
-              waitUntil([&]() { return deckWin.m_dimOverlay->isVisible(); }));
+        check("Cinema Dim activates on bottom deck with solid black surface",
+              waitUntil([&]() {
+                  if (!deckWin.m_dimOverlay->isVisible())
+                      return false;
+                  const QImage img = deckWin.m_dimOverlay->grab(QRect(0, 0, 8, 8)).toImage();
+                  const QColor c = img.pixelColor(4, 4);
+                  return c.alpha() == 255 && c.red() <= 5 && c.green() <= 5 && c.blue() <= 5;
+              }));
         const QPointF pt(deckWin.m_dimOverlay->width() * 0.5, deckWin.m_dimOverlay->height() * 0.5);
         QMouseEvent press(QEvent::MouseButtonPress, pt, deckWin.m_dimOverlay->mapToGlobal(pt),
                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -314,7 +328,7 @@ public:
         check("Close Reader returns stage to Idle showcase and deck to Library",
               waitUntil([&]() { return !stageWin.hasActiveChapter() && deckWin.m_modeStack->currentIndex() == 0; }));
 
-        // 15. Offline download + offline read
+        // 15. Offline download + per-row Chapter 2 download without opening + offline read & stepping
         deckWin.m_selectedChapterRow = 0;
         deckWin.m_downloadSelectedBtn->click();
         check("Download Offline saves full chapter to local storage",
@@ -324,13 +338,35 @@ public:
                          QFileInfo::exists(KavitaConfigStore::offlinePagePath(deckWin.m_seriesChapters.first().offlineDir, 4));
               }, 12000));
 
+        QWidget *row2Widget = deckWin.m_chaptersList->itemWidget(deckWin.m_chaptersList->item(1));
+        QPushButton *row2Dl = row2Widget ? row2Widget->findChild<QPushButton *>(QStringLiteral("ChapterDlBtn")) : nullptr;
+        if (row2Dl)
+            row2Dl->click();
+        check("Per-row offline button downloads Chapter 2 without opening reader",
+              waitUntil([&]() {
+                  return !stageWin.hasActiveChapter() &&
+                         deckWin.m_seriesChapters.size() >= 2 &&
+                         deckWin.m_seriesChapters[1].isDownloadedOffline;
+              }, 12000));
+
         deckWin.m_subDownloadsBtn->click();
         deckWin.m_offlineList->itemClicked(deckWin.m_offlineList->item(0));
         check("Downloaded offline chapter opens and renders from disk",
               waitUntil([&]() { return stageWin.hasActiveChapter() && stageWin.m_chapter.isDownloadedOffline && stageWin.m_loadedPages.contains(stageWin.currentPage()); }));
+        const int offlineStartId = stageWin.m_chapter.id;
+        deckWin.onStageChapterStepRequested(1);
+        pumpEvents(150);
+        check("Offline chapter stepping switches between offline chapters",
+              stageWin.hasActiveChapter() && stageWin.m_chapter.id != offlineStartId);
         clickButtonContaining(&deckWin, QStringLiteral("Close"));
 
-        // 16. OPDS-PSE catalog parse test
+        // 16. OPDS-PSE catalog parse test + PDF extractPdf URL check
+        KavitaChapter pdfCh;
+        pdfCh.id = 301;
+        pdfCh.format = 4;
+        check("PDF readerPageUrl appends extractPdf=true",
+              client.readerPageUrl(pdfCh, 0).contains(QLatin1String("extractPdf=true")));
+
         bool opdsOk = false;
         QVector<KavitaSeries> opdsEntries;
         auto connOpds = QObject::connect(&client, &KavitaClient::opdsCatalogLoaded,
@@ -339,11 +375,12 @@ public:
                                              opdsEntries = entries;
                                          });
         client.fetchOpdsCatalog(serverUrl + QStringLiteral("/api/opds/kavita-api-key-1"));
-        check("OPDS-PSE catalog feed parses streaming entry & page count",
+        check("OPDS-PSE catalog feed parses streaming entry, page count & pse:lastRead",
               waitUntil([&]() {
                   return opdsOk && opdsEntries.size() == 1 &&
                          !opdsEntries.first().inlineChapters.isEmpty() &&
-                         opdsEntries.first().inlineChapters.first().pages == 4;
+                         opdsEntries.first().inlineChapters.first().pages == 4 &&
+                         opdsEntries.first().inlineChapters.first().pagesRead == 1;
               }));
         QObject::disconnect(connOpds);
 
@@ -355,17 +392,29 @@ public:
 
         // 18. Audit check
         const QJsonObject audit = fetchAuditJson(serverUrl);
-        check("Server recorded ping, auth, covers, pages, search, progress sync & OPDS",
+        const QJsonArray progEvents = audit.value(QStringLiteral("progress_events")).toArray();
+        bool sawPage5Completion = false;
+        bool allProgressOneBased = !progEvents.isEmpty();
+        for (const QJsonValue &pv : progEvents) {
+            const int pg = pv.toObject().value(QStringLiteral("pageNum")).toInt();
+            if (pg <= 0)
+                allProgressOneBased = false;
+            if (pv.toObject().value(QStringLiteral("chapterId")).toInt() == 101 && pg == 5)
+                sawPage5Completion = true;
+        }
+        check("Server recorded ping, auth, covers, chapter-info, 1-based progress & OPDS",
               audit.value(QStringLiteral("pinged")).toBool() &&
               audit.value(QStringLiteral("bad_login_401")).toBool() &&
               audit.value(QStringLiteral("logged_in")).toBool() &&
               audit.value(QStringLiteral("libraries_fetched")).toInt() >= 1 &&
               audit.value(QStringLiteral("on_deck_fetched")).toInt() >= 1 &&
               audit.value(QStringLiteral("volumes_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("chapter_info_fetched")).toInt() >= 1 &&
               audit.value(QStringLiteral("covers_fetched")).toInt() >= 1 &&
               audit.value(QStringLiteral("pages_fetched")).toInt() >= 5 &&
               audit.value(QStringLiteral("opds_fetched")).toInt() >= 1 &&
-              audit.value(QStringLiteral("progress_events")).toArray().size() >= 1 &&
+              allProgressOneBased &&
+              sawPage5Completion &&
               audit.value(QStringLiteral("auth_failures")).toInt() == 0);
 
         std::printf("\n=== DuoManga Self-Test Summary: %d passed, %d failed ===\n", passed, failed);

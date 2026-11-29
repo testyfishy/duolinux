@@ -309,15 +309,17 @@ void StageWindow::startPlayback(const PlaybackSession &session,
                                 const QString &hwdecMode,
                                 int volume,
                                 double subScale) {
+    if (!session.item.id.isEmpty())
+        m_currentItem = session.item;
     m_stack->setCurrentIndex(2);
     m_mpv->setHwdec(hwdecMode);
     m_mpv->setVolume(volume);
     m_mpv->setSubScale(subScale);
 
-    QStringList extSubs;
+    QVector<StreamTrack> extSubs;
     for (const auto &st : session.subtitleTracks) {
         if (st.isExternal && !st.deliveryUrl.isEmpty())
-            extSubs.append(st.deliveryUrl);
+            extSubs.append(st);
     }
 
     m_mpv->loadMedia(session.streamUrl, session.startPositionSec, extSubs);
@@ -327,10 +329,10 @@ void StageWindow::startPlayback(const PlaybackSession &session,
 void StageWindow::stopPlayback() {
     m_mpv->stop();
     setScreenInhibited(false);
-    if (!m_currentItem.id.isEmpty())
+    if (!m_currentItem.id.isEmpty() && m_currentItem.id != QLatin1String("local-test"))
         showShowcaseItem(m_currentItem);
     else
-        m_stack->setCurrentIndex(1);
+        showWelcome(QStringLiteral("Playback stopped"));
 }
 
 void StageWindow::onImageReady(const QString &cacheKey, const QPixmap &pixmap) {

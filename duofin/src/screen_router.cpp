@@ -134,9 +134,12 @@ void ScreenRouter::applyPlacement() {
         m_deckWindow->activateWindow();
 
         QTimer::singleShot(200, this, &ScreenRouter::routeViaKWinDbus);
+        QTimer::singleShot(750, this, &ScreenRouter::routeViaKWinDbus);
     } else {
+        m_stageWindow->showNormal();
         m_stageWindow->resize(960, 540);
         m_stageWindow->show();
+        m_deckWindow->showNormal();
         m_deckWindow->resize(800, 540);
         m_deckWindow->show();
         m_deckWindow->raise();
@@ -163,11 +166,19 @@ void ScreenRouter::routeViaKWinDbus() {
                                .arg(QCoreApplication::applicationPid());
 
     const QByteArray script =
-        "var topScr = workspace.screens[0];\n"
-        "var botScr = workspace.screens.length > 1 ? workspace.screens[1] : workspace.screens[0];\n"
+        "var topScr = null;\n"
+        "var botScr = null;\n"
         "for (var i = 0; i < workspace.screens.length; i++) {\n"
-        "    if (workspace.screens[i].name.indexOf(\"DSI\") !== -1) topScr = workspace.screens[i];\n"
-        "    if (workspace.screens[i].name.indexOf(\"DP\") !== -1) botScr = workspace.screens[i];\n"
+        "    var s = workspace.screens[i];\n"
+        "    if (!topScr && s.name.indexOf(\"DSI\") !== -1) topScr = s;\n"
+        "    if (!botScr && s.name.indexOf(\"DP\") !== -1 && s.name.indexOf(\"DSI\") === -1) botScr = s;\n"
+        "}\n"
+        "if (!topScr) topScr = workspace.screens[0];\n"
+        "if (!botScr) {\n"
+        "    for (var i = 0; i < workspace.screens.length; i++) {\n"
+        "        if (workspace.screens[i] !== topScr) { botScr = workspace.screens[i]; break; }\n"
+        "    }\n"
+        "    if (!botScr) botScr = topScr;\n"
         "}\n"
         "var wins = workspace.windowList();\n"
         "for (var i = 0; i < wins.length; i++) {\n"
@@ -176,7 +187,7 @@ void ScreenRouter::routeViaKWinDbus() {
         "    if (w.caption.indexOf(\"DuoFin Stage\") !== -1) {\n"
         "        workspace.sendClientToScreen(w, topScr);\n"
         "        w.fullScreen = true;\n"
-        "        w.keepAbove = true;\n"
+        "        w.keepAbove = false;\n"
         "    } else if (w.caption.indexOf(\"DuoFin Deck\") !== -1) {\n"
         "        w.fullScreen = false;\n"
         "        w.keepAbove = false;\n"

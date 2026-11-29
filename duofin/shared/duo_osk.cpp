@@ -6,7 +6,9 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QInputMethod>
 #include <QLabel>
 #include <QProcess>
 #include <QTimer>
@@ -122,6 +124,8 @@ DuoOskWatcher::DuoOskWatcher(QObject *parent)
     m_pollTimer->setInterval(250);
     connect(m_pollTimer, &QTimer::timeout, this, &DuoOskWatcher::evaluate);
     m_pollTimer->start();
+    if (auto *im = QGuiApplication::inputMethod())
+        connect(im, &QInputMethod::visibleChanged, this, &DuoOskWatcher::evaluate);
     evaluate();
 }
 
@@ -140,7 +144,8 @@ void DuoOskWatcher::setSimulatedOpen(std::optional<bool> simulated) {
 }
 
 bool DuoOskWatcher::isOskScriptAvailable() {
-    return QFileInfo::exists(QString::fromLatin1(kDuoOskBin));
+    const QFileInfo fi(QString::fromLatin1(kDuoOskBin));
+    return fi.exists() && fi.isExecutable();
 }
 
 bool DuoOskWatcher::isStateFileActive() {
@@ -176,7 +181,9 @@ void DuoOskWatcher::evaluate() {
         const bool byStateFile = QFileInfo::exists(m_stateFile);
         const bool byCrampedWindow = (m_bottomWindow && m_bottomWindow->isVisible() &&
                                       m_bottomWindow->height() > 0 && m_bottomWindow->height() < 340);
-        nextOpen = byStateFile || byCrampedWindow;
+        const auto *im = QGuiApplication::inputMethod();
+        const bool byInputMethod = (im && im->isVisible());
+        nextOpen = byStateFile || byCrampedWindow || byInputMethod;
     }
 
     if (nextOpen != m_open) {
