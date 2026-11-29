@@ -143,7 +143,7 @@ const QVector<ActionEntry> kActions = {
     {QStringLiteral("scroll_down"), QStringLiteral("Scroll down (mouse wheel)")},
     {QStringLiteral("window_next"), QStringLiteral("Move window to the other screen (tap) / toggle bottom screen (hold 3s)")},
     {QStringLiteral("window_prev"), QStringLiteral("Move window back (tap) / toggle bottom screen (hold 3s)")},
-    {QStringLiteral("window_close"), QStringLiteral("Close the focused window (mouse mode)")},
+    {QStringLiteral("window_close"), QStringLiteral("Minimize (tap) / close window (hold 2s)")},
 };
 
 const QVector<ActionEntry> kHomeActions = {
@@ -217,6 +217,13 @@ const QStringList kDefaultBarWidgets = {
 };
 
 QString lookupActionLabel(const QString &button, const QString &action) {
+    if (button != QStringLiteral("home") && action == QStringLiteral("window_close")) {
+        const bool holdClose = readTrimmed(duoUserConfigDir() + QStringLiteral("/select-hold-close"), QStringLiteral("on"))
+                                   .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
+        return holdClose
+                   ? QStringLiteral("Minimize (tap) / close window (hold 2s)")
+                   : QStringLiteral("Close the focused window (single press)");
+    }
     const auto &list = (button == QStringLiteral("home")) ? kHomeActions : kActions;
     for (const auto &entry : list) {
         if (entry.id == action)
@@ -865,6 +872,54 @@ private:
         }
         box->addLayout(speedGrid);
         setActiveGroup(m_mouseSpeedBtns, readMouseSpeed());
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Hold Actions & Countdown Overlay")));
+        box->addWidget(makeDescLabel(QStringLiteral("Adds a subtle screen dim and countdown while holding Select (2s) or Start (3s) with zero extra delay.")));
+
+        const bool holdCloseOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/select-hold-close"), QStringLiteral("on"))
+                                     .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
+        const bool animCloseOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/anim-hold-close"), QStringLiteral("on"))
+                                     .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
+        const bool animBottomOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/anim-hold-bottom"), QStringLiteral("on"))
+                                      .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
+
+        m_selectHoldCloseCheck = new QCheckBox(QStringLiteral("Select button: tap to minimize, hold 2s to close"));
+        m_selectHoldCloseCheck->setChecked(holdCloseOn);
+        m_animHoldCloseCheck = new QCheckBox(QStringLiteral("Show 2s countdown overlay when holding to close"));
+        m_animHoldCloseCheck->setChecked(animCloseOn);
+        m_animHoldCloseCheck->setEnabled(holdCloseOn);
+        m_animHoldBottomCheck = new QCheckBox(QStringLiteral("Show 3s countdown overlay when holding to toggle bottom screen"));
+        m_animHoldBottomCheck->setChecked(animBottomOn);
+
+        connect(m_selectHoldCloseCheck, &QCheckBox::toggled, this, [this](bool on) {
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/select-hold-close"),
+                          on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
+            m_animHoldCloseCheck->setEnabled(on);
+            if (m_btnTable) {
+                for (int r = 0; r < m_btnTable->rowCount(); ++r) {
+                    const QString bid = m_btnTable->item(r, 0)->data(Qt::UserRole).toString();
+                    if (m_bindings.value(bid) == QStringLiteral("window_close"))
+                        m_btnTable->item(r, 1)->setText(lookupActionLabel(bid, QStringLiteral("window_close")));
+                }
+            }
+            setStatus(on ? QStringLiteral("Select: tap to minimize, hold 2s to close.")
+                         : QStringLiteral("Select: single press closes immediately."));
+        });
+        connect(m_animHoldCloseCheck, &QCheckBox::toggled, this, [this](bool on) {
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/anim-hold-close"),
+                          on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
+            setStatus(on ? QStringLiteral("2s close countdown overlay enabled.")
+                         : QStringLiteral("2s close countdown overlay disabled."));
+        });
+        connect(m_animHoldBottomCheck, &QCheckBox::toggled, this, [this](bool on) {
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/anim-hold-bottom"),
+                          on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
+            setStatus(on ? QStringLiteral("3s bottom screen countdown overlay enabled.")
+                         : QStringLiteral("3s bottom screen countdown overlay disabled."));
+        });
+        box->addWidget(m_selectHoldCloseCheck);
+        box->addWidget(m_animHoldCloseCheck);
+        box->addWidget(m_animHoldBottomCheck);
 
         m_btnTable = new QTableWidget(kButtons.size(), 2);
         m_btnTable->setHorizontalHeaderLabels({QStringLiteral("Button"), QStringLiteral("Action")});
@@ -2092,6 +2147,9 @@ private:
     QComboBox *m_stickCombo = nullptr;
     QCheckBox *m_naturalCheck = nullptr;
     QMap<QString, QPushButton *> m_mouseSpeedBtns;
+    QCheckBox *m_selectHoldCloseCheck = nullptr;
+    QCheckBox *m_animHoldCloseCheck = nullptr;
+    QCheckBox *m_animHoldBottomCheck = nullptr;
     QTableWidget *m_btnTable = nullptr;
 
     // Page 1

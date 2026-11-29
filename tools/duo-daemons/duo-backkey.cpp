@@ -34,8 +34,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
+constexpr double kHoldCloseSec = 2.0;
 constexpr double kHoldBottomToggleSec = 3.0;
-constexpr int kHoldPollMs = 100;
+constexpr double kOverlayShowDelaySec = 0.25;
+constexpr double kHoldCancelTapCutoffSec = 0.55;
+constexpr int kHoldPollMs = 30;
 constexpr int kScrollTickMs = 5;
 constexpr int kIdleTickMs = 250;
 constexpr double kScrollDeadzone = 0.12;
@@ -46,6 +49,7 @@ const char *kBottomOffFlag = "/run/duo-bottom-off";
 const char *kConfigPath = "/etc/duo/controller.json";
 const char *kScrollDirPath = "/etc/duo/scroll-direction";
 const char *kScrollSourcePath = "/etc/duo/scroll-source";
+const char *kOverlayBin = "/usr/local/bin/duo-hold-overlay";
 
 const char *kWatchedDevices[] = {
     "InputPlumber Keyboard",
@@ -193,6 +197,82 @@ bool naturalScroll() {
     return cachedVal;
 }
 
+std::string duoUserConfigPath(const char *name) {
+    const char *home = std::getenv("HOME");
+    std::string base = (home && *home) ? std::string(home) : std::string("/home/duo");
+    return base + "/.config/duo/" + name;
+}
+
+bool readUserBoolSetting(const char *name, bool defaultVal = true) {
+    const std::string path = duoUserConfigPath(name);
+    const std::string v = toLower(readTrimmed(path.c_str()));
+    if (v.empty())
+        return defaultVal;
+    if (v == "off" || v == "0" || v == "false" || v == "no")
+        return false;
+    if (v == "on" || v == "1" || v == "true" || v == "yes")
+        return true;
+    return defaultVal;
+}
+
+bool selectHoldCloseEnabled() {
+    return readUserBoolSetting("select-hold-close", true);
+}
+
+bool closeHoldAnimEnabled() {
+    return readUserBoolSetting("anim-hold-close", true);
+}
+
+bool bottomHoldAnimEnabled() {
+    return readUserBoolSetting("anim-hold-bottom", true);
+}
+
+pid_t spawnOverlay(const char *mode, int durationMs, int elapsedMs) {
+    if (::access(kOverlayBin, X_OK) != 0)
+        return -1;
+    std::string durStr = std::to_string(durationMs);
+    std::string elapStr = std::to_string(elapsedMs);
+    pid_t pid = ::fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDOUT_FILENO);
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+        }
+        const char *argv[] = {
+            kOverlayBin,
+            "--mode", mode,
+            "--duration-ms", durStr.c_str(),
+            "--elapsed-ms", elapStr.c_str(),
+            nullptr,
+        };
+        ::execv(kOverlayBin, const_cast<char *const *>(argv));
+        _exit(127);
+    }
+    return pid;
+}
+
+void stopOverlay(pid_t &pid) {
+    if (pid <= 0)
+        return;
+    ::kill(pid, SIGTERM);
+    int status = 0;
+    for (int i = 0; i < 16; ++i) {
+        pid_t r = ::waitpid(pid, &status, WNOHANG);
+        if (r == pid || r < 0) {
+            pid = -1;
+            return;
+        }
+        ::usleep(5000);
+    }
+    ::kill(pid, SIGKILL);
+    ::waitpid(pid, &status, 0);
+    pid = -1;
+}
+
 std::string homeAction() {
     std::string json = readTrimmed(kConfigPath);
     if (json.empty())
@@ -243,6 +323,12 @@ void moveWindow(sd_bus *&bus, const char *direction) {
     invokeKwinShortcut(bus, shortcut);
 }
 
+void minimizeWindow(sd_bus *&bus) {
+    std::printf("duo-backkey: minimize window\n");
+    std::fflush(stdout);
+    invokeKwinShortcut(bus, "Window Minimize");
+}
+
 void closeWindow(sd_bus *&bus) {
     std::printf("duo-backkey: close window\n");
     std::fflush(stdout);
@@ -255,6 +341,12 @@ void closeWindow(sd_bus *&bus) {
 bool isBottomOff() {
     std::error_code ec;
     if (fs::exists(kBottomOffFlag, ec))
+        return true;
+    // Fast zero-fork DRM sysfs check (~0.05 ms vs ~330 ms for kscreen-doctor)
+    const std::string drmEnabled = toLower(readTrimmed("/sys/class/drm/card0-DP-1/enabled"));
+    if (drmEnabled == "enabled")
+        return false;
+    if (drmEnabled == "disabled")
         return true;
     std::string out;
     runExecWait({"kscreen-doctor", "-o"}, &out);
@@ -705,9 +797,17 @@ int main(int argc, char *argv[]) {
     bool homeDown = false;
     bool selectDown = false;
     struct HoldState {
+        bool active = false;
         double pressedAt = 0.0;
+        double durationSec = 0.0;
         bool fired = false;
+        bool cancelled = false;
+        bool animEnabled = true;
+        bool overlayStarted = false;
+        std::string overlayMode;
+        pid_t overlayPid = -1;
     };
+    HoldState closeHold;
     std::map<uint16_t, HoldState> swapDown;
 
     double emitLast = monoNow();
@@ -790,7 +890,8 @@ int main(int argc, char *argv[]) {
         bool scrolling = scrollEnabled() && !activeSource.empty() &&
                          devs.count(activeSource) &&
                          (now - devs[activeSource].lastAbs) < 3.0;
-        int timeoutMs = !swapDown.empty() ? kHoldPollMs : (scrolling ? kScrollTickMs : kIdleTickMs);
+        const bool anyHoldActive = closeHold.active || !swapDown.empty();
+        int timeoutMs = anyHoldActive ? kHoldPollMs : (scrolling ? kScrollTickMs : kIdleTickMs);
 
         std::vector<struct pollfd> pfds;
         std::vector<std::string> pfdPaths;
@@ -851,18 +952,49 @@ int main(int argc, char *argv[]) {
                         wd.lastAbs = monoNow();
                         activeSource = path;
                     } else if (ev.type == EV_KEY && ev.code == KEY_F15) {
-                        if (ev.value != 0)
-                            closeWindow(kwinBus);
+                        if (ev.value == 1) {
+                            if (!selectHoldCloseEnabled()) {
+                                closeWindow(kwinBus);
+                            } else if (!closeHold.active) {
+                                closeHold = HoldState{};
+                                closeHold.active = true;
+                                closeHold.pressedAt = monoNow();
+                                closeHold.durationSec = kHoldCloseSec;
+                                closeHold.animEnabled = closeHoldAnimEnabled();
+                                closeHold.overlayMode = "close";
+                            }
+                        } else if (ev.value == 0) {
+                            if (closeHold.active) {
+                                stopOverlay(closeHold.overlayPid);
+                                const double held = monoNow() - closeHold.pressedAt;
+                                const bool doMinimize =
+                                    !closeHold.fired && !closeHold.cancelled &&
+                                    (!closeHold.animEnabled || held < kHoldCancelTapCutoffSec);
+                                closeHold = HoldState{};
+                                if (doMinimize)
+                                    minimizeWindow(kwinBus);
+                            }
+                        }
                     } else if (ev.type == EV_KEY && (ev.code == KEY_F13 || ev.code == KEY_F14)) {
                         if (ev.value == 1) {
-                            if (!swapDown.count(ev.code))
-                                swapDown.emplace(ev.code, HoldState{monoNow(), false});
+                            if (!swapDown.count(ev.code)) {
+                                HoldState hs;
+                                hs.active = true;
+                                hs.pressedAt = monoNow();
+                                hs.durationSec = kHoldBottomToggleSec;
+                                hs.animEnabled = bottomHoldAnimEnabled();
+                                swapDown.emplace(ev.code, std::move(hs));
+                            }
                         } else if (ev.value == 0) {
                             auto sit = swapDown.find(ev.code);
                             if (sit != swapDown.end()) {
-                                bool fired = sit->second.fired;
+                                stopOverlay(sit->second.overlayPid);
+                                const double held = monoNow() - sit->second.pressedAt;
+                                const bool doSwap =
+                                    !sit->second.fired && !sit->second.cancelled &&
+                                    (!sit->second.animEnabled || held < kHoldCancelTapCutoffSec);
                                 swapDown.erase(sit);
-                                if (!fired)
+                                if (doSwap)
                                     moveWindow(kwinBus, (ev.code == KEY_F13) ? "next" : "previous");
                             }
                         }
@@ -871,6 +1003,10 @@ int main(int argc, char *argv[]) {
                         if (ev.code == BTN_SELECT) {
                             selectDown = (ev.value != 0);
                         } else if (ev.value != 0 && selectDown) {
+                            if (closeHold.active) {
+                                closeHold.cancelled = true;
+                                stopOverlay(closeHold.overlayPid);
+                            }
                             moveWindow(kwinBus, (ev.code == BTN_DPAD_RIGHT) ? "next" : "previous");
                         }
                     } else if (ev.type == EV_KEY && (ev.code == KEY_F1 || ev.code == KEY_HOME)) {
@@ -893,21 +1029,59 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        if (!swapDown.empty()) {
+        if (closeHold.active || !swapDown.empty()) {
             const double holdNow = monoNow();
+            if (closeHold.active && !closeHold.fired && !closeHold.cancelled) {
+                const double elapsed = holdNow - closeHold.pressedAt;
+                if (closeHold.animEnabled && !closeHold.overlayStarted &&
+                    elapsed >= kOverlayShowDelaySec && elapsed < closeHold.durationSec) {
+                    closeHold.overlayStarted = true;
+                    closeHold.overlayPid = spawnOverlay(
+                        closeHold.overlayMode.c_str(),
+                        static_cast<int>(std::lround(closeHold.durationSec * 1000.0)),
+                        static_cast<int>(std::lround(elapsed * 1000.0)));
+                }
+                if (elapsed >= closeHold.durationSec) {
+                    closeHold.fired = true;
+                    stopOverlay(closeHold.overlayPid);
+                    closeWindow(kwinBus);
+                }
+            }
             for (auto &[code, hs] : swapDown) {
                 (void)code;
-                if (!hs.fired && (holdNow - hs.pressedAt) >= kHoldBottomToggleSec) {
+                if (hs.fired || hs.cancelled)
+                    continue;
+                const double elapsed = holdNow - hs.pressedAt;
+                if (hs.animEnabled && !hs.overlayStarted &&
+                    elapsed >= kOverlayShowDelaySec && elapsed < hs.durationSec) {
+                    hs.overlayStarted = true;
+                    hs.overlayMode = isBottomOff() ? "bottom-on" : "bottom-off";
+                    hs.overlayPid = spawnOverlay(
+                        hs.overlayMode.c_str(),
+                        static_cast<int>(std::lround(hs.durationSec * 1000.0)),
+                        static_cast<int>(std::lround(elapsed * 1000.0)));
+                }
+                if (elapsed >= hs.durationSec) {
                     hs.fired = true;
+                    stopOverlay(hs.overlayPid);
                     toggleBottomScreen();
                 }
             }
         }
 
+        // Non-blocking reap of any finished overlay children
+        while (::waitpid(-1, nullptr, WNOHANG) > 0) {}
+
         if (scrollEnabled() && !activeSource.empty() && devs.count(activeSource) &&
             (monoNow() - devs[activeSource].lastAbs) < 3.0) {
             emitScroll(activeSource);
         }
+    }
+
+    stopOverlay(closeHold.overlayPid);
+    for (auto &[code, hs] : swapDown) {
+        (void)code;
+        stopOverlay(hs.overlayPid);
     }
 
     for (auto &[p, wd] : devs) {
