@@ -166,3 +166,12 @@ sudo tar -C / -czf /home/duo/duo-backup.tgz etc/duo home/duo/.ssh var/lib/tailsc
 | Tailscale stuck | `journalctl -u tailscaled`, `tailscale netcheck` |
 | Cockpit empty | `nano /etc/duo/duo.conf`, test `ssh server` manually |
 | Boots ROCKNIX instead of Debian | ABL ignored the external initrd; see BOOT.md |
+
+## Controller profiles, `Select +` window actions & soak checks
+
+- Three InputPlumber profiles live under [`out/device-config/etc-inputplumber/profiles/`](../out/device-config/etc-inputplumber/profiles/) and `/etc/inputplumber/profiles/`:
+  - `mouse-left.yaml` (default active profile): left stick points (`speed_pps: 900`), right stick scrolls, `Select` emits `KeyF15`, `Start` emits `KeyF14`.
+  - `mouse-right.yaml`: right stick points (`speed_pps: 900`), right stick scroll fallback, `Select -> KeyF15`, `Start -> KeyF14`.
+  - `gamepad.yaml`: full pass-through for face buttons, bumpers, sticks, D-pad, `Duo select`/`Duo start`, and **`Duo l2` (`LeftTrigger`) / `Duo r2` (`RightTrigger`)**, with no wheel mapping stealing `RightStick`.
+- User service `duo-backkey.service` watches `Retroid Pocket Duo Lite Gamepad`, `InputPlumber Keyboard`, and `duo-on-screen keyboard` at `~0.07%` CPU (`5.5 MiB` RSS) to dispatch KWin shortcuts (`Window to Previous Screen`, `Window to Next Screen`, `Window Close`), bottom-screen toggle (3s hold), and OSK toggles.
+- See [`CONTROLLER-AND-STREAMING-SOAK.md`](benchmarks/CONTROLLER-AND-STREAMING-SOAK.md) for the `5x` `LoadProfilePath` switch test and CPU/capability measurements.
