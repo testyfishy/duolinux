@@ -50,10 +50,11 @@ Pinning the connection to 2.4 GHz (`802-11-wireless.band bg`) took the link to
 72 Mbit/s and the stream from unusable to clean. Move back to 5 GHz only when
 the device is close enough for it to actually win.
 
-## Venus (hardware video codec): investigated, deliberately not enabled
+## Venus (hardware video codec): enabled and verified on `7.2.11-nf`
 
-The hardware and the driver are both present; what is missing is the SoC clock
-description.
+> **Update (`7.2.11-nf`):** Hardware Venus V4L2 decode and encode (`qcom-venus` / `v4l2h264dec` / `v4l2hevcdec` / `v4l2vp8dec` / `v4l2vp9dec` / `v4l2h264enc` / `v4l2hevcenc`) are now enabled and verified with `0` dmesg faults (see [`INTERCONNECT-AND-VENUS.md`](benchmarks/INTERCONNECT-AND-VENUS.md) and [`CONTROLLER-AND-STREAMING-SOAK.md`](benchmarks/CONTROLLER-AND-STREAMING-SOAK.md)). The historical `7.2.0` pre-patch notes below are preserved for reference.
+
+The hardware and the driver are both present; on the original `7.2.0` kernel, what was missing was the SoC clock and interconnect description.
 
 | Piece | State |
 |---|---|
@@ -90,7 +91,7 @@ four big cores and 3-6 ms/frame. Revisit if streaming moves to 1080p120, HEVC or
 | Tool | Package | State |
 |---|---|---|
 | Syncthing | Debian `syncthing` 1.29.5, `syncthing@duo.service` | **enabled and running** |
-| Tailscale | pkgs.tailscale.com 1.104.4, TUN mode on the 7.2.11-nf kernel | running, **needs login** |
+| Tailscale | pkgs.tailscale.com `1.104.7`, TUN mode (`tailscale0`) on `7.2.11-nf` | **online (`Running`, `TUN=True`)** |
 | Tailscale tray | upstream `tailscale systray` | installed and autostarting |
 
 Syncthing GUI: `http://127.0.0.1:8384` on the device, or tunnel it from the PC:

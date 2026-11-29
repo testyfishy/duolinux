@@ -1,7 +1,9 @@
-# Tailscale on the Duo Lite: blocked by the kernel
+# Tailscale on the Duo Lite
 
-Status as of 2026-10-30: **installed but not usable in normal mode on this image.** The blocker is
-in the kernel that ships with the device, not in the packaging.
+> **Status update (`7.2.11-nf`):** **Resolved and online.** Kernel `7.2.11-nf` enables netfilter tables and policy routing, so `tailscaled` runs in normal `--tun=tailscale0` mode (`tailscale 1.104.7`, `BackendState=Running`, `TUN=True`, `Self.Online=True`, `0` health warnings, verified during the 90-second Priority 6 streaming soak in [`CONTROLLER-AND-STREAMING-SOAK.md`](benchmarks/CONTROLLER-AND-STREAMING-SOAK.md)). The original 2026-10-30 diagnosis on ROCKNIX `7.2.0` below is kept for historical reference.
+
+Status as of 2026-10-30 (`7.2.0` kernel): **installed but not usable in normal mode on that image.** The blocker was
+in the `7.2.0` kernel, not in the packaging.
 
 ## What the kernel provides
 
