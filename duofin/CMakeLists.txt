@@ -69,5 +69,6 @@ target_link_libraries(duofin-selftest PRIVATE duofin_core)
 
 add_subdirectory(shared)
 add_subdirectory(apps/duobooks)
+add_subdirectory(apps/duomanga)
 
 install(TARGETS duofin RUNTIME DESTINATION bin)

@@ -11,6 +11,8 @@ add_library(duo_shared STATIC
     duo_gamepad.cpp
     duo_icon.h
     duo_icon.cpp
+    duo_ui.h
+    duo_ui.cpp
 )
 
 target_include_directories(duo_shared PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

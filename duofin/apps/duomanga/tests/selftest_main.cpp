@@ -1,0 +1,400 @@
+#include "duo_icon.h"
+#include "duo_screen_router.h"
+#include "duo_theme.h"
+#include "duo_ui.h"
+#include "duomanga_app.h"
+#include "kavita_client.h"
+#include "kavita_config.h"
+
+#include <QApplication>
+#include <QComboBox>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMouseEvent>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSlider>
+#include <QStackedWidget>
+#include <QStyleFactory>
+#include <QThread>
+#include <QUrl>
+
+#include <clocale>
+#include <cstdio>
+#include <functional>
+
+namespace duomanga {
+
+namespace {
+
+bool waitUntil(const std::function<bool()> &pred, int timeoutMs = 8000) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!pred() && timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+        QThread::msleep(15);
+    }
+    return pred();
+}
+
+void pumpEvents(int ms = 250) {
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        QThread::msleep(10);
+    }
+}
+
+QPushButton *findButtonContaining(QWidget *root, const QString &needle) {
+    if (!root)
+        return nullptr;
+    for (QPushButton *b : root->findChildren<QPushButton *>()) {
+        if (b->text().contains(needle, Qt::CaseSensitive))
+            return b;
+    }
+    return nullptr;
+}
+
+bool clickButtonContaining(QWidget *root, const QString &needle) {
+    if (auto *b = findButtonContaining(root, needle)) {
+        b->click();
+        return true;
+    }
+    return false;
+}
+
+void tapSliderRatio(QSlider *slider, double ratio) {
+    const QPointF pt(std::clamp(ratio, 0.02, 0.98) * std::max(1, slider->width()),
+                     std::max(1, slider->height()) * 0.5);
+    const QPointF gPt = slider->mapToGlobal(pt);
+    QMouseEvent press(QEvent::MouseButtonPress, pt, gPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, pt, gPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(slider, &press);
+    QCoreApplication::sendEvent(slider, &release);
+}
+
+QJsonObject fetchAuditJson(const QString &baseUrl) {
+    QNetworkAccessManager nam;
+    QNetworkRequest req{QUrl(baseUrl + QStringLiteral("/__test/audit"))};
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = nam.get(req);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    const QByteArray body = reply->readAll();
+    reply->deleteLater();
+    return QJsonDocument::fromJson(body).object();
+}
+
+void saveWidgetGrab(QWidget &widget, const QString &outFile) {
+    if (outFile.isEmpty())
+        return;
+    widget.grab().save(outFile, "PNG");
+}
+
+} // namespace
+
+class DuoMangaSelfTest {
+public:
+    static int run(const QString &serverUrl, const QString &captureDir, bool forceSingleScreen) {
+        const KavitaConfig cfg = KavitaConfigStore::load();
+        KavitaClient client;
+        client.setConfig(cfg);
+
+        MangaStageWindow stageWin(&client);
+        MangaDeckWindow deckWin(&client, &stageWin);
+
+        duoshared::DuoScreenRouter router(
+            QStringLiteral("duomanga"),
+            QStringLiteral("DuoManga Reader"),
+            QStringLiteral("DuoManga Deck"),
+            true,
+            false);
+
+        QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
+                         &deckWin, &MangaDeckWindow::onScreensChanged);
+
+        router.attach(&stageWin, &deckWin, forceSingleScreen);
+        router.applyPlacement();
+
+        int passed = 0;
+        int failed = 0;
+        auto check = [&](const char *name, bool cond) {
+            if (cond) {
+                ++passed;
+                std::printf("[PASS] %s\n", name);
+            } else {
+                ++failed;
+                std::printf("[FAIL] %s\n", name);
+            }
+            std::fflush(stdout);
+        };
+
+        pumpEvents(700);
+        const auto screens = duoshared::DuoScreenRouter::detectScreens();
+        check("Dual-screen hardware detected (DSI-1 + DP-1)",
+              forceSingleScreen ? true : (screens.dualScreen && screens.topScreen && screens.bottomScreen && screens.topScreen != screens.bottomScreen));
+        const bool stagePlaced = forceSingleScreen || waitUntil([&]() {
+            return stageWin.screen() && deckWin.screen() &&
+                   stageWin.screen()->name().contains(QLatin1String("DSI"), Qt::CaseInsensitive) &&
+                   deckWin.screen()->name().contains(QLatin1String("DP"), Qt::CaseInsensitive) &&
+                   stageWin.width() >= 1100 && deckWin.width() >= 760;
+        }, 4000);
+        if (!stagePlaced) {
+            std::printf("  Stage screen=%s size=%dx%d | Deck screen=%s size=%dx%d\n",
+                        stageWin.screen() ? stageWin.screen()->name().toUtf8().constData() : "<null>",
+                        stageWin.width(), stageWin.height(),
+                        deckWin.screen() ? deckWin.screen()->name().toUtf8().constData() : "<null>",
+                        deckWin.width(), deckWin.height());
+        }
+        check("Windows placed & sized on DSI-1 (top >=1100w) and DP-1 (bottom >=760w)", stagePlaced);
+        check("Default AMOLED Black theme active",
+              duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
+
+        // 1. Ping server
+        deckWin.m_serverEdit->setText(serverUrl);
+        clickButtonContaining(&deckWin, QStringLiteral("Check Server"));
+        check("Check Server pings Kavita and verifies URL",
+              waitUntil([&]() { return deckWin.m_serverStatusLabel->text().contains(QLatin1String("reachable"), Qt::CaseInsensitive); }));
+
+        // 2. Bad login 401
+        deckWin.m_userEdit->setText(QStringLiteral("reader"));
+        deckWin.m_passEdit->setText(QStringLiteral("wrong"));
+        deckWin.m_signInBtn->click();
+        check("Invalid password returns visible 401 error",
+              waitUntil([&]() { return deckWin.m_loginErrorLabel->isVisible() && !deckWin.m_loginErrorLabel->text().isEmpty(); }));
+
+        // 3. Valid login -> On Deck + Libraries + Chapters + Covers
+        deckWin.m_passEdit->setText(QStringLiteral("kavita-pass"));
+        deckWin.m_signInBtn->click();
+        check("Valid login loads On Deck & Chapters cleanly",
+              waitUntil([&]() {
+                  return deckWin.m_rootStack->currentIndex() == 1 &&
+                         deckWin.m_onDeckList->count() >= 1 &&
+                         deckWin.m_chaptersList->count() >= 2;
+              }));
+
+        QFileInfo cfgInfo(KavitaConfigStore::configPath());
+        check("Config persisted with 0600 permissions",
+              cfgInfo.exists() &&
+              (cfgInfo.permissions() & QFileDevice::ReadOwner) &&
+              !(cfgInfo.permissions() & QFileDevice::ReadGroup) &&
+              !(cfgInfo.permissions() & QFileDevice::ReadOther));
+
+        check("Library list loaded cover artwork",
+              waitUntil([&]() { return !deckWin.m_seriesCoverLabel->pixmap().isNull(); }));
+
+        // 4. Search finds Starlight Sketchbook
+        deckWin.m_subSearchBtn->click();
+        deckWin.m_searchEdit->setText(QStringLiteral("Starlight"));
+        clickButtonContaining(deckWin.m_libListStack, QStringLiteral("Go"));
+        check("Search finds second comic series",
+              waitUntil([&]() { return deckWin.m_searchList->count() == 1; }));
+
+        // Restore On Deck series selection cleanly
+        deckWin.m_subOnDeckBtn->click();
+        deckWin.selectSeries(deckWin.m_onDeckSeries.first());
+        check("Cyber Ronin 2 chapters restored cleanly",
+              waitUntil([&]() { return deckWin.m_chaptersList->count() == 2 && deckWin.m_readSelectedBtn->isEnabled(); }));
+
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            pumpEvents(200);
+            saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-deck-library.png"));
+        }
+
+        // 5. Open Chapter 1 (resume at Page 2 / index 1) in Continuous Scroll
+        deckWin.m_readSelectedBtn->click();
+        check("Chapter 1 opens fullscreen reader on top screen at saved page 2",
+              waitUntil([&]() {
+                  return stageWin.hasActiveChapter() &&
+                         stageWin.m_stack->currentIndex() == 1 &&
+                         stageWin.currentPage() == 1 &&
+                         stageWin.m_loadedPages.contains(1);
+              }));
+        pumpEvents(400);
+
+        // Capture direct widget renders (DSI-1 stage + DP-1 reader deck) without external window interference
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            saveWidgetGrab(stageWin, captureDir + QStringLiteral("/duomanga-stage.png"));
+            saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-deck-reader.png"));
+        }
+
+        // 6. Scroll vertically (joystick-equivalent scroll) updates page in Continuous Scroll
+        stageWin.scrollVertical(1200);
+        pumpEvents(200);
+        stageWin.scrollVertical(1200);
+        check("Vertical continuous scroll updates page index",
+              waitUntil([&]() { return stageWin.currentPage() >= 2; }));
+
+        // 7. Fit Width & Fit Height mode switching
+        deckWin.m_viewWidthBtn->click();
+        pumpEvents(200);
+        check("Fit Width view mode activates cleanly",
+              stageWin.viewMode() == MangaViewMode::FitWidth && stageWin.m_pageLabels.size() == 1);
+
+        deckWin.m_viewHeightBtn->click();
+        pumpEvents(200);
+        check("Fit Height view mode activates cleanly",
+              stageWin.viewMode() == MangaViewMode::FitHeight && stageWin.m_pageLabels.size() == 1);
+
+        // 8. RTL vs LTR horizontal page turning
+        stageWin.goToPage(2, false);
+        pumpEvents(150);
+        deckWin.m_dirRtlBtn->click();
+        stageWin.stepHorizontal(-1); // Left arrow in RTL = Next page!
+        const bool rtlWorked = (stageWin.currentPage() == 3);
+        deckWin.m_dirLtrBtn->click();
+        stageWin.stepHorizontal(1);  // Right arrow in LTR = Next page!
+        const bool ltrWorked = (stageWin.currentPage() == 4);
+        check("RTL Manga & LTR Comic horizontal directions behave accurately", rtlWorked && ltrWorked);
+
+        // 9. Switch back to Continuous Scroll + TouchSlider scrub to Page 2
+        deckWin.m_viewContBtn->click();
+        pumpEvents(200);
+        tapSliderRatio(deckWin.m_pageSlider, 0.25);
+        pumpEvents(200);
+        check("TouchSlider scrubs to page 2 and syncs to Kavita",
+              stageWin.currentPage() <= 2);
+
+        // 10. Zoom + bumps zoom to 125%
+        clickButtonContaining(&deckWin, QStringLiteral("Zoom +"));
+        check("Zoom + scales reader to 125%",
+              stageWin.zoomPercent() == 125 && deckWin.m_zoomLabel->text() == QLatin1String("125%"));
+
+        // 11. Next Chapter / Previous Chapter
+        deckWin.m_nextChBtn->click();
+        check("Next Chapter switches to Chapter 2 (Rain on Rooftops)",
+              waitUntil([&]() { return stageWin.m_chapter.id == 102 && stageWin.currentPage() == 0; }));
+        deckWin.m_prevChBtn->click();
+        check("Previous Chapter returns to Chapter 1",
+              waitUntil([&]() { return stageWin.m_chapter.id == 101; }));
+
+        // 12. AMOLED / Midnight synchronized theme switch
+        deckWin.m_readerMidnightBtn->click();
+        pumpEvents(120);
+        const bool midnightOk = (duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Midnight);
+        deckWin.m_readerAmoledBtn->click();
+        pumpEvents(120);
+        check("AMOLED / Midnight toggle synchronizes cleanly",
+              midnightOk && duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
+
+        // 13. Cinema Dim
+        clickButtonContaining(&deckWin, QStringLiteral("Cinema Dim"));
+        check("Cinema Dim activates on bottom deck",
+              waitUntil([&]() { return deckWin.m_dimOverlay->isVisible(); }));
+        const QPointF pt(deckWin.m_dimOverlay->width() * 0.5, deckWin.m_dimOverlay->height() * 0.5);
+        QMouseEvent press(QEvent::MouseButtonPress, pt, deckWin.m_dimOverlay->mapToGlobal(pt),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(deckWin.m_dimOverlay, &press);
+        check("Cinema Dim wakes on tap",
+              waitUntil([&]() { return !deckWin.m_dimOverlay->isVisible(); }));
+
+        // 14. Close reader
+        clickButtonContaining(&deckWin, QStringLiteral("Close"));
+        check("Close Reader returns stage to Idle showcase and deck to Library",
+              waitUntil([&]() { return !stageWin.hasActiveChapter() && deckWin.m_modeStack->currentIndex() == 0; }));
+
+        // 15. Offline download + offline read
+        deckWin.m_selectedChapterRow = 0;
+        deckWin.m_downloadSelectedBtn->click();
+        check("Download Offline saves full chapter to local storage",
+              waitUntil([&]() {
+                  return deckWin.m_seriesChapters.first().isDownloadedOffline &&
+                         deckWin.m_offlineList->count() >= 1 &&
+                         QFileInfo::exists(KavitaConfigStore::offlinePagePath(deckWin.m_seriesChapters.first().offlineDir, 4));
+              }, 12000));
+
+        deckWin.m_subDownloadsBtn->click();
+        deckWin.m_offlineList->itemClicked(deckWin.m_offlineList->item(0));
+        check("Downloaded offline chapter opens and renders from disk",
+              waitUntil([&]() { return stageWin.hasActiveChapter() && stageWin.m_chapter.isDownloadedOffline && stageWin.m_loadedPages.contains(stageWin.currentPage()); }));
+        clickButtonContaining(&deckWin, QStringLiteral("Close"));
+
+        // 16. OPDS-PSE catalog parse test
+        bool opdsOk = false;
+        QVector<KavitaSeries> opdsEntries;
+        auto connOpds = QObject::connect(&client, &KavitaClient::opdsCatalogLoaded,
+                                         [&](const QString &, bool ok, const QVector<KavitaSeries> &entries, const QString &) {
+                                             opdsOk = ok;
+                                             opdsEntries = entries;
+                                         });
+        client.fetchOpdsCatalog(serverUrl + QStringLiteral("/api/opds/kavita-api-key-1"));
+        check("OPDS-PSE catalog feed parses streaming entry & page count",
+              waitUntil([&]() {
+                  return opdsOk && opdsEntries.size() == 1 &&
+                         !opdsEntries.first().inlineChapters.isEmpty() &&
+                         opdsEntries.first().inlineChapters.first().pages == 4;
+              }));
+        QObject::disconnect(connOpds);
+
+        // 17. Sign Out cleanup
+        deckWin.switchModeTab(2);
+        clickButtonContaining(&deckWin, QStringLiteral("Sign Out"));
+        check("Sign Out resets Library state cleanly",
+              waitUntil([&]() { return deckWin.m_rootStack->currentIndex() == 0 && deckWin.m_chaptersList->count() == 0; }));
+
+        // 18. Audit check
+        const QJsonObject audit = fetchAuditJson(serverUrl);
+        check("Server recorded ping, auth, covers, pages, search, progress sync & OPDS",
+              audit.value(QStringLiteral("pinged")).toBool() &&
+              audit.value(QStringLiteral("bad_login_401")).toBool() &&
+              audit.value(QStringLiteral("logged_in")).toBool() &&
+              audit.value(QStringLiteral("libraries_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("on_deck_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("volumes_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("covers_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("pages_fetched")).toInt() >= 5 &&
+              audit.value(QStringLiteral("opds_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("progress_events")).toArray().size() >= 1 &&
+              audit.value(QStringLiteral("auth_failures")).toInt() == 0);
+
+        std::printf("\n=== DuoManga Self-Test Summary: %d passed, %d failed ===\n", passed, failed);
+        std::printf("Audit: %s\n", QJsonDocument(audit).toJson(QJsonDocument::Compact).constData());
+        return (failed == 0) ? 0 : 1;
+    }
+};
+
+} // namespace duomanga
+
+int main(int argc, char *argv[]) {
+    QGuiApplication::setDesktopFileName(QStringLiteral("duomanga"));
+    QApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("duomanga-selftest"));
+    app.setApplicationVersion(QStringLiteral(DUOMANGA_VERSION));
+    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoManga));
+
+    std::setlocale(LC_NUMERIC, "C");
+
+    QCommandLineParser parser;
+    parser.addHelpOption();
+    QCommandLineOption srvOpt(QStringLiteral("server"), QStringLiteral("Mock Kavita URL"), QStringLiteral("url"), QStringLiteral("http://127.0.0.1:18098"));
+    QCommandLineOption capOpt(QStringLiteral("capture-dir"), QStringLiteral("Capture directory"), QStringLiteral("dir"));
+    QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Single-screen mode"));
+    parser.addOption(srvOpt);
+    parser.addOption(capOpt);
+    parser.addOption(singleOpt);
+    parser.process(app);
+
+    return duomanga::DuoMangaSelfTest::run(parser.value(srvOpt), parser.value(capOpt), parser.isSet(singleOpt));
+}

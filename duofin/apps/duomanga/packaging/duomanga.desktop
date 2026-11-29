@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DuoManga
+Comment=Dual-screen Kavita manga & comic reader for Retroid Pocket Duo Lite
+Exec=/usr/local/bin/duomanga
+Icon=duomanga
+Terminal=false
+Categories=Graphics;Viewer;Network;
+StartupNotify=true

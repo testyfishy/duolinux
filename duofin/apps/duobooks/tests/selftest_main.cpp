@@ -402,8 +402,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("duobooks-selftest"));
     app.setApplicationVersion(QStringLiteral(DUOBOOKS_VERSION));
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
-    app.setWindowIcon(duoshared::createDualScreenAppIcon(
-        QColor(245, 158, 11), QColor(180, 83, 9), QStringLiteral("audiobooks")));
+    app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoBooks));
 
     std::setlocale(LC_NUMERIC, "C");
 

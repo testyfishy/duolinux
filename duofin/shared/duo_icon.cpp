@@ -130,6 +130,11 @@ QPixmap renderDualScreenAppIconPixmap(int size,
     return pm;
 }
 
+QPixmap renderDualScreenAppIconPixmap(int size, AppId id) {
+    const AppBrand b = appBrand(id);
+    return renderDualScreenAppIconPixmap(size, b.iconGradStart, b.iconGradEnd, b.glyphKind);
+}
+
 QIcon createDualScreenAppIcon(const QColor &topGradStart,
                                 const QColor &topGradEnd,
                                 const QString &glyphKind) {
@@ -137,6 +142,11 @@ QIcon createDualScreenAppIcon(const QColor &topGradStart,
     for (const int sz : {32, 64, 128, 256})
         icon.addPixmap(renderDualScreenAppIconPixmap(sz, topGradStart, topGradEnd, glyphKind));
     return icon;
+}
+
+QIcon createDualScreenAppIcon(AppId id) {
+    const AppBrand b = appBrand(id);
+    return createDualScreenAppIcon(b.iconGradStart, b.iconGradEnd, b.glyphKind);
 }
 
 } // namespace duoshared

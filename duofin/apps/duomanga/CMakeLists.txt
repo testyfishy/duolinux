@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.16)
+
+add_library(duomanga_core STATIC
+    src/kavita_models.h
+    src/kavita_config.h
+    src/kavita_config.cpp
+    src/kavita_client.h
+    src/kavita_client.cpp
+    src/duomanga_app.h
+    src/duomanga_app.cpp
+)
+
+target_include_directories(duomanga_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(duomanga_core PUBLIC DUOMANGA_VERSION="0.1.0")
+target_compile_options(duomanga_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_link_libraries(duomanga_core PUBLIC
+    duo_shared
+    Qt6::Network
+)
+
+add_executable(duomanga
+    src/main.cpp
+)
+target_compile_options(duomanga PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_link_libraries(duomanga PRIVATE duomanga_core)
+
+add_executable(duomanga-selftest
+    tests/selftest_main.cpp
+)
+target_compile_options(duomanga-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_link_libraries(duomanga-selftest PRIVATE duomanga_core)
+
+install(TARGETS duomanga RUNTIME DESTINATION bin)

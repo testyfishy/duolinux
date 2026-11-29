@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QSlider>
 #include <QString>
 #include <QWidget>
@@ -19,6 +20,30 @@ enum class ThemeMode {
     Midnight,
 };
 
+enum class AppId {
+    DuoFin,
+    DuoBooks,
+    DuoManga,
+    DuoRead,
+    DuoTube,
+    DuoSpot,
+    DuoSetup,
+};
+
+struct AppBrand {
+    AppId id = AppId::DuoFin;
+    QString appKey;
+    QString displayName;
+    QString accentHex;
+    QString primaryBgHex;
+    QString primaryHoverHex;
+    QColor iconGradStart;
+    QColor iconGradEnd;
+    QString glyphKind;
+};
+
+AppBrand appBrand(AppId id);
+
 ThemeMode parseThemeMode(const QString &value);
 QString themeModeKey(ThemeMode mode);
 QString themeModeDisplayName(ThemeMode mode);
@@ -27,6 +52,7 @@ QString duoAppStyleSheet(ThemeMode mode,
                          const QString &accentHex = QStringLiteral("#38BDF8"),
                          const QString &primaryBgHex = QStringLiteral("#075985"),
                          const QString &primaryHoverHex = QStringLiteral("#0369A1"));
+QString duoAppStyleSheet(ThemeMode mode, AppId id);
 
 class TouchSlider : public QSlider {
     Q_OBJECT
@@ -47,6 +73,7 @@ class CinemaDimOverlay : public QWidget {
 public:
     explicit CinemaDimOverlay(QWidget *parent = nullptr);
 
+    void setAccentColor(const QString &accentHex);
     void updateStatus(double posSec, double durSec, const QString &subText = {});
 
 Q_SIGNALS:

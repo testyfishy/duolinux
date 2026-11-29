@@ -4,6 +4,7 @@
 #include "duo_gamepad.h"
 #include "duo_icon.h"
 #include "duo_mpv_audio.h"
+#include "duo_ui.h"
 
 #include <QAbstractItemView>
 #include <QCloseEvent>
@@ -44,40 +45,6 @@ namespace {
 
 constexpr int kListCoverSize = 56;
 constexpr int kDetailCoverSize = 176;
-
-QString absAccent() { return QStringLiteral("#F59E0B"); }
-QString absPrimaryBg() { return QStringLiteral("#B45309"); }
-QString absPrimaryHover() { return QStringLiteral("#92400E"); }
-
-QPixmap roundedSquarePixmap(const QPixmap &src, int size, int radius) {
-    if (src.isNull())
-        return {};
-    const QPixmap scaled = src.scaled(QSize(size, size), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-    QPixmap dst(size, size);
-    dst.fill(Qt::transparent);
-    QPainter p(&dst);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    QPainterPath path;
-    path.addRoundedRect(QRectF(0, 0, size, size), radius, radius);
-    p.setClipPath(path);
-    const int sx = (scaled.width() - size) / 2;
-    const int sy = (scaled.height() - size) / 2;
-    p.drawPixmap(-sx, -sy, scaled);
-    return dst;
-}
-
-QIcon placeholderSquareIcon() {
-    static QIcon icon;
-    if (icon.isNull()) {
-        QPixmap px(kListCoverSize, kListCoverSize);
-        px.fill(QColor(20, 24, 34));
-        QPainter p(&px);
-        p.setPen(QColor(54, 65, 86));
-        p.drawRect(0, 0, kListCoverSize - 1, kListCoverSize - 1);
-        icon = QIcon(px);
-    }
-    return icon;
-}
 
 QString formatBookRowText(const AbsBookItem &book) {
     QStringList meta;
@@ -145,8 +112,7 @@ QWidget *LibraryWindow::createLoginPage() {
     auto *topRow = new QHBoxLayout();
     topRow->setSpacing(12);
     auto *iconLbl = new QLabel(page);
-    iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(
-        48, QColor(245, 158, 11), QColor(180, 83, 9), QStringLiteral("audiobooks")));
+    iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(48, duoshared::AppId::DuoBooks));
     auto *title = new QLabel(QStringLiteral("DuoBooks — Audiobookshelf"), page);
     title->setObjectName(QStringLiteral("PageTitle"));
 
@@ -631,7 +597,7 @@ QWidget *LibraryWindow::createLibraryPage() {
 
 void LibraryWindow::applyTheme(duoshared::ThemeMode mode) {
     m_cfg.themeMode = duoshared::themeModeKey(mode);
-    setStyleSheet(duoshared::duoAppStyleSheet(mode, absAccent(), absPrimaryBg(), absPrimaryHover()));
+    setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoBooks));
     m_syncingUi = true;
     if (m_loginThemeBtn)
         m_loginThemeBtn->setText(duoshared::themeModeDisplayName(mode));
@@ -831,7 +797,7 @@ void LibraryWindow::populateBookList(QListWidget *list, const QVector<AbsBookIte
     }
 
     list->clear();
-    const QIcon fallback = placeholderSquareIcon();
+    const QIcon fallback = duoshared::placeholderCoverIcon(kListCoverSize, 8);
     for (int i = 0; i < items.size(); ++i) {
         const auto &b = items[i];
         list->addItem(new QListWidgetItem(fallback, formatBookRowText(b)));
@@ -848,12 +814,12 @@ void LibraryWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixmap)
         return;
     if (cacheKey == m_expectedDetailCoverKey) {
         m_detailCoverLabel->setText(QString());
-        m_detailCoverLabel->setPixmap(roundedSquarePixmap(pixmap, kDetailCoverSize, 12));
+        m_detailCoverLabel->setPixmap(duoshared::roundedCoverPixmap(pixmap, kDetailCoverSize, 12));
     }
     const auto it = m_coverTargets.constFind(cacheKey);
     if (it == m_coverTargets.constEnd())
         return;
-    const QIcon icon(roundedSquarePixmap(pixmap, kListCoverSize, 8));
+    const QIcon icon(duoshared::roundedCoverPixmap(pixmap, kListCoverSize, 8));
     for (const auto &target : it.value()) {
         if (target.list && target.row >= 0 && target.row < target.list->count()) {
             if (auto *row = target.list->item(target.row))
@@ -1076,6 +1042,7 @@ void PlayerWindow::buildUi() {
     m_stack->addWidget(createPlayerPage());
 
     m_dimOverlay = new duoshared::CinemaDimOverlay(this);
+    m_dimOverlay->setAccentColor(duoshared::appBrand(duoshared::AppId::DuoBooks).accentHex);
     connect(m_dimOverlay, &duoshared::CinemaDimOverlay::wakeRequested, this, [this]() {
         m_dimOverlay->hide();
     });
@@ -1479,7 +1446,7 @@ QWidget *PlayerWindow::createPlayerPage() {
 
 void PlayerWindow::applyTheme(duoshared::ThemeMode mode) {
     m_cfg.themeMode = duoshared::themeModeKey(mode);
-    setStyleSheet(duoshared::duoAppStyleSheet(mode, absAccent(), absPrimaryBg(), absPrimaryHover()));
+    setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoBooks));
     if (m_idleThemeBtn)
         m_idleThemeBtn->setText(duoshared::themeModeDisplayName(mode));
     if (m_playAmoledBtn && m_playMidnightBtn) {
@@ -1924,10 +1891,6 @@ void PlayerWindow::shutdownPlayback() {
 }
 
 void PlayerWindow::updateTelemetry() {
-    QString cap;
-    QFile f(QStringLiteral("/sys/class/power_supply/battery/capacity"));
-    if (f.open(QIODevice::ReadOnly))
-        cap = QString::fromUtf8(f.readAll()).trimmed();
     QStringList parts;
     if (m_sleepModeMinutes > 0 && m_sleepRemainingSec > 0) {
         const QString s = duoshared::formatDuration(m_sleepRemainingSec);
@@ -1936,10 +1899,7 @@ void PlayerWindow::updateTelemetry() {
     } else if (m_sleepModeMinutes == -1) {
         parts.append(QStringLiteral("Sleep EndCh"));
     }
-    if (!cap.isEmpty())
-        parts.append(cap + QLatin1Char('%'));
-    parts.append(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
-    m_deviceStatusLabel->setText(parts.join(QStringLiteral(" · ")));
+    m_deviceStatusLabel->setText(duoshared::readDeviceTelemetry(parts));
 
     if (m_dimOverlay && m_dimOverlay->isVisible())
         m_dimOverlay->updateStatus(m_currentGlobalPos, m_session.book.durationSec, m_lastChapterText);

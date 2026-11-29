@@ -44,10 +44,20 @@ if [ -f "$BUILD_DIR/apps/duobooks/duobooks" ]; then
     echo "" >> "$stage_kwin_rules"
 fi
 
+HAS_DUOMANGA=0
+if [ -f "$BUILD_DIR/apps/duomanga/duomanga" ]; then
+    HAS_DUOMANGA=1
+    scp "${SSH_OPTS[@]}" "$BUILD_DIR/apps/duomanga/duomanga" "$TARGET:/tmp/duomanga.new"
+    scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/apps/duomanga/assets/duomanga.svg" "$TARGET:/tmp/duomanga.svg.new"
+    scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/apps/duomanga/packaging/duomanga.desktop" "$TARGET:/tmp/duomanga.desktop.new"
+    cat "$DUOFIN_DIR/apps/duomanga/packaging/kwin-rules.ini" >> "$stage_kwin_rules"
+    echo "" >> "$stage_kwin_rules"
+fi
+
 scp "${SSH_OPTS[@]}" "$stage_kwin_rules" "$TARGET:/tmp/duofin-kwin-rules.ini"
 rm -f "$stage_kwin_rules"
 
-ssh "${SSH_OPTS[@]}" "$TARGET" "HAS_DUOBOOKS=$HAS_DUOBOOKS bash -s" <<'EOF'
+ssh "${SSH_OPTS[@]}" "$TARGET" "HAS_DUOBOOKS=$HAS_DUOBOOKS HAS_DUOMANGA=$HAS_DUOMANGA bash -s" <<'EOF'
 set -euo pipefail
 mkdir -p /usr/share/icons/hicolor/scalable/apps
 mkdir -p /home/duo/.local/share/icons/hicolor/scalable/apps
@@ -63,6 +73,13 @@ if [ "${HAS_DUOBOOKS:-0}" -eq 1 ]; then
     install -m 0644 /tmp/duobooks.svg.new /usr/share/icons/hicolor/scalable/apps/duobooks.svg
     install -o duo -g duo -m 0644 /tmp/duobooks.svg.new /home/duo/.local/share/icons/hicolor/scalable/apps/duobooks.svg
     install -o duo -g duo -m 0644 /tmp/duobooks.desktop.new /home/duo/.local/share/applications/duobooks.desktop
+fi
+
+if [ "${HAS_DUOMANGA:-0}" -eq 1 ]; then
+    install -m 0755 /tmp/duomanga.new /usr/local/bin/duomanga
+    install -m 0644 /tmp/duomanga.svg.new /usr/share/icons/hicolor/scalable/apps/duomanga.svg
+    install -o duo -g duo -m 0644 /tmp/duomanga.svg.new /home/duo/.local/share/icons/hicolor/scalable/apps/duomanga.svg
+    install -o duo -g duo -m 0644 /tmp/duomanga.desktop.new /home/duo/.local/share/applications/duomanga.desktop
 fi
 
 chown duo:duo /home/duo/.local/share/icons /home/duo/.local/share/icons/hicolor /home/duo/.local/share/icons/hicolor/scalable /home/duo/.local/share/icons/hicolor/scalable/apps 2>/dev/null || true
@@ -115,6 +132,7 @@ PY
 chown duo:duo "$KWINRC"
 rm -f /tmp/duofin.new /tmp/duofin.svg.new /tmp/duofin.desktop.new \
       /tmp/duobooks.new /tmp/duobooks.svg.new /tmp/duobooks.desktop.new \
+      /tmp/duomanga.new /tmp/duomanga.svg.new /tmp/duomanga.desktop.new \
       /tmp/duofin-kwin-rules.ini
 
 if su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure || XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus qdbus6 org.kde.KWin /KWin reconfigure" >/dev/null 2>&1; then

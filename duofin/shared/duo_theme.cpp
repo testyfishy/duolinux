@@ -55,7 +55,19 @@ Palette makePalette(ThemeMode mode,
                     const QString &accentHex,
                     const QString &primaryBgHex,
                     const QString &primaryHoverHex) {
+    auto blendHex = [](const QColor &base, const QColor &accent, qreal ratio) -> QString {
+        if (!accent.isValid())
+            return base.name(QColor::HexRgb);
+        const int r = qRound(base.red() * (1.0 - ratio) + accent.red() * ratio);
+        const int g = qRound(base.green() * (1.0 - ratio) + accent.green() * ratio);
+        const int b = qRound(base.blue() * (1.0 - ratio) + accent.blue() * ratio);
+        return QColor(r, g, b).name(QColor::HexRgb);
+    };
+
+    const QColor accentCol(accentHex);
+
     if (mode == ThemeMode::Amoled) {
+        const QColor canvasCol(QStringLiteral("#000000"));
         return {
             /* canvas */ QStringLiteral("#000000"),
             /* cardBg */ QStringLiteral("#08080C"),
@@ -74,7 +86,7 @@ Palette makePalette(ThemeMode mode,
             /* primaryBg */ primaryBgHex,
             /* primaryHover */ primaryHoverHex,
             /* primaryText */ QStringLiteral("#FFFFFF"),
-            /* checkedBg */ QStringLiteral("#142131"),
+            /* checkedBg */ blendHex(canvasCol, accentCol, 0.14),
             /* dangerBg */ QStringLiteral("#450A0A"),
             /* dangerBorder */ QStringLiteral("#DC2626"),
             /* dangerText */ QStringLiteral("#FECACA"),
@@ -83,11 +95,12 @@ Palette makePalette(ThemeMode mode,
             /* listBg */ QStringLiteral("#000000"),
             /* listItemHover */ QStringLiteral("#101018"),
             /* tabBg */ QStringLiteral("#0A0A0F"),
-            /* tabSelectedBg */ QStringLiteral("#131C28"),
+            /* tabSelectedBg */ blendHex(canvasCol, accentCol, 0.12),
             /* scrollHandle */ QStringLiteral("#2B2B3D"),
         };
     }
 
+    const QColor canvasCol(QStringLiteral("#0D1117"));
     return {
         /* canvas */ QStringLiteral("#0D1117"),
         /* cardBg */ QStringLiteral("#121823"),
@@ -106,7 +119,7 @@ Palette makePalette(ThemeMode mode,
         /* primaryBg */ primaryBgHex,
         /* primaryHover */ primaryHoverHex,
         /* primaryText */ QStringLiteral("#FFFFFF"),
-        /* checkedBg */ QStringLiteral("#1B314A"),
+        /* checkedBg */ blendHex(canvasCol, accentCol, 0.20),
         /* dangerBg */ QStringLiteral("#7F1D1D"),
         /* dangerBorder */ QStringLiteral("#EF4444"),
         /* dangerText */ QStringLiteral("#FEE2E2"),
@@ -115,12 +128,46 @@ Palette makePalette(ThemeMode mode,
         /* listBg */ QStringLiteral("#11161F"),
         /* listItemHover */ QStringLiteral("#182130"),
         /* tabBg */ QStringLiteral("#151C28"),
-        /* tabSelectedBg */ QStringLiteral("#1C2738"),
+        /* tabSelectedBg */ blendHex(canvasCol, accentCol, 0.18),
         /* scrollHandle */ QStringLiteral("#334155"),
     };
 }
 
 } // namespace
+
+AppBrand appBrand(AppId id) {
+    switch (id) {
+    case AppId::DuoFin:
+        return {AppId::DuoFin, QStringLiteral("duofin"), QStringLiteral("DuoFin"),
+                QStringLiteral("#38BDF8"), QStringLiteral("#075985"), QStringLiteral("#0369A1"),
+                QColor(56, 189, 248), QColor(3, 105, 161), QStringLiteral("video")};
+    case AppId::DuoBooks:
+        return {AppId::DuoBooks, QStringLiteral("duobooks"), QStringLiteral("DuoBooks"),
+                QStringLiteral("#F59E0B"), QStringLiteral("#B45309"), QStringLiteral("#92400E"),
+                QColor(245, 158, 11), QColor(180, 83, 9), QStringLiteral("audiobooks")};
+    case AppId::DuoManga:
+        return {AppId::DuoManga, QStringLiteral("duomanga"), QStringLiteral("DuoManga"),
+                QStringLiteral("#A855F7"), QStringLiteral("#7E22CE"), QStringLiteral("#6B21A8"),
+                QColor(168, 85, 247), QColor(126, 34, 206), QStringLiteral("manga")};
+    case AppId::DuoRead:
+        return {AppId::DuoRead, QStringLiteral("duoread"), QStringLiteral("DuoRead"),
+                QStringLiteral("#10B981"), QStringLiteral("#047857"), QStringLiteral("#065F46"),
+                QColor(16, 185, 129), QColor(4, 120, 87), QStringLiteral("ebook")};
+    case AppId::DuoTube:
+        return {AppId::DuoTube, QStringLiteral("duotube"), QStringLiteral("DuoTube"),
+                QStringLiteral("#F43F5E"), QStringLiteral("#BE123C"), QStringLiteral("#9F1239"),
+                QColor(244, 63, 94), QColor(190, 18, 60), QStringLiteral("music")};
+    case AppId::DuoSpot:
+        return {AppId::DuoSpot, QStringLiteral("duospot"), QStringLiteral("DuoSpot"),
+                QStringLiteral("#22C55E"), QStringLiteral("#15803D"), QStringLiteral("#166534"),
+                QColor(34, 197, 94), QColor(21, 128, 61), QStringLiteral("music")};
+    case AppId::DuoSetup:
+        return {AppId::DuoSetup, QStringLiteral("duosetup"), QStringLiteral("Duo Suite Setup"),
+                QStringLiteral("#38BDF8"), QStringLiteral("#0284C7"), QStringLiteral("#0369A1"),
+                QColor(56, 189, 248), QColor(2, 132, 199), QStringLiteral("video")};
+    }
+    return appBrand(AppId::DuoFin);
+}
 
 ThemeMode parseThemeMode(const QString &value) {
     if (value.trimmed().compare(QLatin1String("midnight"), Qt::CaseInsensitive) == 0)
@@ -194,7 +241,7 @@ QString duoAppStyleSheet(ThemeMode mode,
         "QSlider::sub-page:horizontal { background: %6; border-radius: 7px; }\n"
         "QSlider::handle:horizontal { background: %8; border: 2px solid %6; width: 30px; height: 30px; margin: -8px 0; border-radius: 15px; }\n"
         "QTabWidget::pane { border: 1px solid %2; border-radius: 10px; background-color: %9; }\n"
-        "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 222px; min-height: 28px; padding: 6px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 15px; font-weight: 700; }\n"
+        "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 168px; min-height: 28px; padding: 6px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 15px; font-weight: 700; }\n"
         "QTabBar::tab:selected { background-color: %12; color: %6; border-bottom: 2px solid %6; }\n"
         "QScrollArea { background-color: %9; border: none; }\n"
         "QScrollBar:vertical { background: %9; width: 10px; margin: 2px; border-radius: 5px; }\n"
@@ -207,6 +254,11 @@ QString duoAppStyleSheet(ThemeMode mode,
              p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg, p.scrollHandle);
 
     return qss;
+}
+
+QString duoAppStyleSheet(ThemeMode mode, AppId id) {
+    const AppBrand b = appBrand(id);
+    return duoAppStyleSheet(mode, b.accentHex, b.primaryBgHex, b.primaryHoverHex);
 }
 
 TouchSlider::TouchSlider(Qt::Orientation orientation, QWidget *parent)
@@ -300,6 +352,17 @@ CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
     lay->addWidget(m_subTextLabel);
     lay->addWidget(hint);
     hide();
+}
+
+void CinemaDimOverlay::setAccentColor(const QString &accentHex) {
+    if (!m_progressBar || accentHex.trimmed().isEmpty())
+        return;
+    const QColor dimCol(accentHex);
+    const QColor blended(dimCol.red() / 2, dimCol.green() / 2, dimCol.blue() / 2);
+    m_progressBar->setStyleSheet(QStringLiteral(
+        "QProgressBar { background-color: #10141C; border-radius: 4px; border: none; }"
+        "QProgressBar::chunk { background-color: %1; border-radius: 4px; }")
+                                     .arg(blended.name(QColor::HexRgb)));
 }
 
 void CinemaDimOverlay::updateStatus(double posSec, double durSec, const QString &subText) {
