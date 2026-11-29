@@ -97,6 +97,90 @@ private:
     }
 };
 
+class GestureOverlayWidget : public QWidget {
+public:
+    explicit GestureOverlayWidget(QWidget *parent = nullptr) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setFixedSize(84, 248);
+    }
+
+    void setState(const QString &iconText, const QString &labelText, int pct, bool muted) {
+        m_icon = iconText;
+        m_label = labelText;
+        m_pct = std::clamp(pct, 0, 100);
+        m_muted = muted;
+        setProperty("hudText", QStringLiteral("%1 %2%").arg(labelText).arg(m_pct));
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        // Subtle translucent dark glass pill (video stays live and clearly visible behind it)
+        const QRectF pill = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+        p.setBrush(QColor(8, 12, 20, 178));
+        p.setPen(QPen(QColor(255, 255, 255, 42), 1.2));
+        p.drawRoundedRect(pill, 18.0, 18.0);
+
+        // Top icon
+        QFont iconFont = font();
+        iconFont.setPixelSize(22);
+        p.setFont(iconFont);
+        p.setPen(m_muted ? QColor(248, 113, 113) : QColor(226, 232, 240));
+        p.drawText(QRectF(0, 10, width(), 30), Qt::AlignCenter, m_icon);
+
+        // Vertical filling line / bar in center
+        const qreal barW = 10.0;
+        const qreal barH = 136.0;
+        const qreal barX = (width() - barW) * 0.5;
+        const qreal barY = 48.0;
+        const QRectF track(barX, barY, barW, barH);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255, 255, 255, 38));
+        p.drawRoundedRect(track, barW * 0.5, barW * 0.5);
+
+        if (m_pct > 0) {
+            const qreal fillH = std::max(barW, barH * (static_cast<qreal>(m_pct) / 100.0));
+            const QRectF fillRect(barX, barY + (barH - fillH), barW, fillH);
+            QLinearGradient grad(fillRect.left(), fillRect.bottom(), fillRect.left(), fillRect.top());
+            grad.setColorAt(0.0, QColor(14, 165, 233));
+            grad.setColorAt(1.0, QColor(125, 211, 252));
+            p.setBrush(grad);
+            p.drawRoundedRect(fillRect, barW * 0.5, barW * 0.5);
+        }
+
+        // Bold percentage readout at bottom
+        QFont pctFont = font();
+        pctFont.setPixelSize(16);
+        pctFont.setWeight(QFont::Bold);
+        p.setFont(pctFont);
+        p.setPen(m_muted ? QColor(248, 113, 113) : QColor(241, 245, 249));
+        p.drawText(QRectF(4, barY + barH + 10, width() - 8, 24),
+                   Qt::AlignCenter,
+                   QStringLiteral("%1%").arg(m_pct));
+
+        // Tiny subtle caption ("Mute" / "Vol" / "Bright")
+        QFont capFont = font();
+        capFont.setPixelSize(11);
+        capFont.setWeight(QFont::DemiBold);
+        p.setFont(capFont);
+        p.setPen(QColor(148, 163, 184, 210));
+        p.drawText(QRectF(4, barY + barH + 32, width() - 8, 18),
+                   Qt::AlignCenter,
+                   m_muted ? QStringLiteral("Muted") : m_label);
+    }
+
+private:
+    QString m_icon;
+    QString m_label;
+    int m_pct = 0;
+    bool m_muted = false;
+};
+
 void configureStageTouchList(QListWidget *list) {
     list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -291,26 +375,8 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_mpv->installEventFilter(this);
     m_stack->addWidget(m_mpv);
 
-    // Translucent HUD overlay shown during left-volume / right-brightness vertical swipes on DSI-1 video
-    m_gestureHud = new QWidget(m_mpv);
-    m_gestureHud->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_gestureHud->setStyleSheet(QStringLiteral(
-        "QWidget { background-color: rgba(8, 10, 16, 224); border: 1px solid #38BDF8; border-radius: 14px; }"
-        "QLabel { background: transparent; border: none; color: #F1F5F9; font-size: 17px; font-weight: 700; }"
-        "QProgressBar { background-color: #161B26; border: none; border-radius: 5px; }"
-        "QProgressBar::chunk { background-color: #38BDF8; border-radius: 5px; }"));
-    auto *hudLay = new QVBoxLayout(m_gestureHud);
-    hudLay->setContentsMargins(18, 14, 18, 14);
-    hudLay->setSpacing(10);
-    m_gestureTitleLabel = new QLabel(QStringLiteral("Volume 100%"), m_gestureHud);
-    m_gestureTitleLabel->setAlignment(Qt::AlignCenter);
-    m_gestureBar = new QProgressBar(m_gestureHud);
-    m_gestureBar->setRange(0, 100);
-    m_gestureBar->setTextVisible(false);
-    m_gestureBar->setFixedSize(210, 10);
-    hudLay->addWidget(m_gestureTitleLabel);
-    hudLay->addWidget(m_gestureBar, 0, Qt::AlignCenter);
-    m_gestureHud->setFixedSize(260, 82);
+    // Subtle translucent vertical gesture overlay parented to StageWindow (composites cleanly over live video!)
+    m_gestureHud = new GestureOverlayWidget(this);
     m_gestureHud->hide();
 
     m_gestureHideTimer = new QTimer(this);
@@ -1149,21 +1215,20 @@ void StageWindow::setTopScreenBrightnessPct(int pct) {
     }
 }
 
-void StageWindow::showGestureHud(const QString &title, int pct, bool leftSide) {
-    if (!m_gestureHud || !m_mpv)
+void StageWindow::showGestureHud(const QString &iconText, const QString &labelText, int pct, bool leftSide, bool muted) {
+    auto *hud = static_cast<GestureOverlayWidget *>(m_gestureHud);
+    if (!hud)
         return;
-    m_gestureTitleLabel->setText(title);
-    m_gestureBar->setValue(std::clamp(pct, 0, 100));
-    const int w = std::max(1, m_mpv->width());
-    const int h = std::max(1, m_mpv->height());
-    const int x = leftSide ? std::max(28, w / 4 - m_gestureHud->width() / 2)
-                           : std::min(w - m_gestureHud->width() - 28, (3 * w) / 4 - m_gestureHud->width() / 2);
-    const int y = std::max(24, (h - m_gestureHud->height()) / 2);
-    m_gestureHud->move(x, y);
-    m_gestureHud->show();
-    m_gestureHud->raise();
+    hud->setState(iconText, labelText, pct, muted);
+    const int w = std::max(1, width());
+    const int h = std::max(1, height());
+    const int x = leftSide ? 42 : (w - hud->width() - 42);
+    const int y = std::max(24, (h - hud->height()) / 2);
+    hud->move(x, y);
+    hud->show();
+    hud->raise();
     if (m_gestureHideTimer)
-        m_gestureHideTimer->start(1100);
+        m_gestureHideTimer->start(950);
 }
 
 bool StageWindow::eventFilter(QObject *watched, QEvent *event) {
@@ -1201,10 +1266,11 @@ bool StageWindow::eventFilter(QObject *watched, QEvent *event) {
                     0, 100);
                 m_mpv->setVolume(nextVol);
                 Q_EMIT musicVolumeRequested(nextVol);
-                const QString lbl = (nextVol == 0)
-                                        ? QStringLiteral("🔇 Muted · 0%")
-                                        : QStringLiteral("🔊 Volume · %1%").arg(nextVol);
-                showGestureHud(lbl, nextVol, true);
+                showGestureHud(nextVol == 0 ? QStringLiteral("🔇") : QStringLiteral("🔊"),
+                               QStringLiteral("Volume"),
+                               nextVol,
+                               true,
+                               nextVol == 0);
                 return true;
             } else if (m_gestureMode == GestureMode::Brightness) {
                 const qreal span = std::max<qreal>(160.0, m_mpv->height() * 0.55);
@@ -1212,7 +1278,7 @@ bool StageWindow::eventFilter(QObject *watched, QEvent *event) {
                     m_gestureStartBrightPct + static_cast<int>(std::lround((dy / span) * 100.0)),
                     5, 100);
                 setTopScreenBrightnessPct(nextPct);
-                showGestureHud(QStringLiteral("☀ Top Brightness · %1%").arg(nextPct), nextPct, false);
+                showGestureHud(QStringLiteral("☀"), QStringLiteral("Bright"), nextPct, false, false);
                 return true;
             }
         } else if (event->type() == QEvent::MouseButtonRelease && m_gestureTracking) {

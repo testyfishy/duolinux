@@ -742,6 +742,7 @@ public:
               !deck.m_isMusicPlayback &&
               stage.m_stack->currentIndex() == 2 &&
               deck.m_activePlayerBanner->isVisible() &&
+              !deck.m_actionBar->isVisible() &&
               deck.m_returnToPlayerBtn->text().contains(QStringLiteral("Back to Active Player")));
         deck.switchBrowseTab(1);
         pumpEvents(150);
@@ -780,7 +781,7 @@ public:
                   waitUntil([&]() {
                       return mpv->volume() == 0 &&
                              stage.m_gestureHud->isVisible() &&
-                             stage.m_gestureTitleLabel->text().contains(QStringLiteral("Muted"));
+                             stage.m_gestureHud->property("hudText").toString().contains(QStringLiteral("0%"));
                   }));
 
             // Left-side swipe UP -> Restore volume
@@ -810,8 +811,11 @@ public:
                 afterBotBright = QString::fromUtf8(botF2.readAll()).trimmed().toInt();
             check("Top-screen right swipe adjusts Top Brightness ONLY (bottom screen untouched)",
                   stage.m_gestureHud->isVisible() &&
-                  stage.m_gestureTitleLabel->text().contains(QStringLiteral("Top Brightness")) &&
+                  stage.m_gestureHud->property("hudText").toString().contains(QStringLiteral("Bright")) &&
+                  stage.m_gestureHud->property("hudText").toString().contains(QStringLiteral("%")) &&
                   afterBotBright == origBotBright);
+            if (!captureDir.isEmpty())
+                saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-gesture-hud.png"));
             // Restore original top-screen brightness cleanly
             stage.setTopScreenBrightnessPct(origTopBright);
             pumpEvents(150);

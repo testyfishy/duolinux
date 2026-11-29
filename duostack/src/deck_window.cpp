@@ -1013,58 +1013,6 @@ QWidget *DeckWindow::createBrowsePage() {
     m_stickyBar->hide();
     lay->addWidget(m_stickyBar);
 
-    // Obvious, always-accessible "Back to Active Player" banner whenever media is playing while browsing
-    auto *activeFrame = new QFrame(page);
-    activeFrame->setObjectName(QStringLiteral("StickyMiniBar"));
-    m_activePlayerBanner = activeFrame;
-    auto *actBannerLay = new QHBoxLayout(m_activePlayerBanner);
-    actBannerLay->setContentsMargins(8, 4, 8, 4);
-    actBannerLay->setSpacing(8);
-
-    m_returnToPlayerBtn = new QPushButton(QStringLiteral("▶ Back to Active Player"), m_activePlayerBanner);
-    m_returnToPlayerBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_returnToPlayerBtn->setMinimumHeight(38);
-    connect(m_returnToPlayerBtn, &QPushButton::clicked, this, [this]() {
-        if (!m_hasActiveSession)
-            return;
-        if (m_isMusicPlayback) {
-            if (m_stage && !m_viewedMusicCollection.id.isEmpty())
-                m_stage->showMusicAlbum(m_viewedMusicCollection, m_viewedMusicTracks, false);
-        } else {
-            duoshared::DuoOskWatcher::hideOsk();
-            if (m_deckDockedOnStage && m_stage && m_rootLay) {
-                m_oskPlaceholder->hide();
-                m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
-                m_deckDockedOnStage = false;
-            }
-            m_rootStack->setCurrentIndex(2);
-            updateActivePlayerBanner();
-        }
-    });
-
-    m_bannerPauseBtn = new QPushButton(QStringLiteral("⏸"), m_activePlayerBanner);
-    m_bannerPauseBtn->setMinimumSize(46, 38);
-    connect(m_bannerPauseBtn, &QPushButton::clicked, this, [this]() {
-        if (m_hasActiveSession && m_stage && m_stage->mpvWidget())
-            m_stage->mpvWidget()->togglePause();
-    });
-
-    m_bannerStopBtn = new QPushButton(QStringLiteral("■"), m_activePlayerBanner);
-    m_bannerStopBtn->setObjectName(QStringLiteral("DangerButton"));
-    m_bannerStopBtn->setMinimumSize(46, 38);
-    connect(m_bannerStopBtn, &QPushButton::clicked, this, [this]() {
-        if (m_isMusicPlayback)
-            stopMusicPlayback();
-        else
-            shutdownPlayback();
-    });
-
-    actBannerLay->addWidget(m_returnToPlayerBtn, 1);
-    actBannerLay->addWidget(m_bannerPauseBtn);
-    actBannerLay->addWidget(m_bannerStopBtn);
-    m_activePlayerBanner->hide();
-    lay->addWidget(m_activePlayerBanner);
-
     m_headerCollapseTimer = new QTimer(this);
     m_headerCollapseTimer->setSingleShot(true);
     connect(m_headerCollapseTimer, &QTimer::timeout, this, [this]() {
@@ -1629,6 +1577,58 @@ QWidget *DeckWindow::createBrowsePage() {
     actLay->addWidget(m_openItemBtn);
     actLay->addWidget(m_playItemBtn);
     lay->addWidget(m_actionBar);
+
+    // Bottom-most Active Player Bar (replaces m_actionBar whenever media is actively playing!)
+    auto *activeFrame = new QFrame(page);
+    activeFrame->setObjectName(QStringLiteral("ActionBar"));
+    m_activePlayerBanner = activeFrame;
+    auto *actBannerLay = new QHBoxLayout(m_activePlayerBanner);
+    actBannerLay->setContentsMargins(10, 5, 10, 5);
+    actBannerLay->setSpacing(8);
+
+    m_returnToPlayerBtn = new QPushButton(QStringLiteral("▶ Back to Active Player"), m_activePlayerBanner);
+    m_returnToPlayerBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_returnToPlayerBtn->setMinimumHeight(42);
+    connect(m_returnToPlayerBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_hasActiveSession)
+            return;
+        if (m_isMusicPlayback) {
+            if (m_stage && !m_viewedMusicCollection.id.isEmpty())
+                m_stage->showMusicAlbum(m_viewedMusicCollection, m_viewedMusicTracks, false);
+        } else {
+            duoshared::DuoOskWatcher::hideOsk();
+            if (m_deckDockedOnStage && m_stage && m_rootLay) {
+                m_oskPlaceholder->hide();
+                m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
+                m_deckDockedOnStage = false;
+            }
+            m_rootStack->setCurrentIndex(2);
+            updateActivePlayerBanner();
+        }
+    });
+
+    m_bannerPauseBtn = new QPushButton(QStringLiteral("⏸"), m_activePlayerBanner);
+    m_bannerPauseBtn->setMinimumSize(52, 42);
+    connect(m_bannerPauseBtn, &QPushButton::clicked, this, [this]() {
+        if (m_hasActiveSession && m_stage && m_stage->mpvWidget())
+            m_stage->mpvWidget()->togglePause();
+    });
+
+    m_bannerStopBtn = new QPushButton(QStringLiteral("■"), m_activePlayerBanner);
+    m_bannerStopBtn->setObjectName(QStringLiteral("DangerButton"));
+    m_bannerStopBtn->setMinimumSize(52, 42);
+    connect(m_bannerStopBtn, &QPushButton::clicked, this, [this]() {
+        if (m_isMusicPlayback)
+            stopMusicPlayback();
+        else
+            shutdownPlayback();
+    });
+
+    actBannerLay->addWidget(m_returnToPlayerBtn, 1);
+    actBannerLay->addWidget(m_bannerPauseBtn);
+    actBannerLay->addWidget(m_bannerStopBtn);
+    m_activePlayerBanner->hide();
+    lay->addWidget(m_activePlayerBanner);
 
     switchBrowseTab(0);
     switchHomeSection(0);
@@ -2787,8 +2787,13 @@ void DeckWindow::deactivateCinemaDim() {
 void DeckWindow::updateActivePlayerBanner() {
     if (!m_activePlayerBanner || !m_returnToPlayerBtn)
         return;
-    const bool showBanner = m_hasActiveSession && m_rootStack && m_rootStack->currentIndex() == 1;
+    const bool oskOpen = m_oskWatcher && m_oskWatcher->isKeyboardOpen();
+    const bool showBanner = m_hasActiveSession && m_rootStack && m_rootStack->currentIndex() == 1 && !oskOpen;
     m_activePlayerBanner->setVisible(showBanner);
+    if (m_actionBar && m_browseStack) {
+        const bool showAction = !showBanner && (m_browseStack->currentIndex() < 2) && !oskOpen;
+        m_actionBar->setVisible(showAction);
+    }
     if (!showBanner)
         return;
 
@@ -3103,7 +3108,8 @@ void DeckWindow::switchBrowseTab(int idx) {
     m_navLibBtn->setChecked(clamped == 1);
     m_navSettingsBtn->setChecked(clamped == 2);
     const bool oskOpen = m_oskWatcher && m_oskWatcher->isKeyboardOpen();
-    m_actionBar->setVisible(clamped < 2 && !oskOpen);
+    m_actionBar->setVisible(clamped < 2 && !oskOpen && !m_hasActiveSession);
+    updateActivePlayerBanner();
     updateStickyBar();
     syncOskUiState();
 }
@@ -3614,6 +3620,8 @@ void DeckWindow::syncOskUiState() {
             b->setMinimumWidth(open ? 92 : 50);
         }
     }
+
+    updateActivePlayerBanner();
 
     if (!m_stage || !m_rootStack || !m_rootLay)
         return;

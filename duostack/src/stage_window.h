@@ -154,8 +154,6 @@ private:
     // Top-screen video swipe gestures (Left = Volume 0..100/Mute, Right = Top Screen Brightness ONLY)
     enum class GestureMode { None, Volume, Brightness };
     QWidget *m_gestureHud = nullptr;
-    QLabel *m_gestureTitleLabel = nullptr;
-    QProgressBar *m_gestureBar = nullptr;
     QTimer *m_gestureHideTimer = nullptr;
     bool m_gestureTracking = false;
     GestureMode m_gestureMode = GestureMode::None;
@@ -169,7 +167,7 @@ private:
     bool ensureTopDisplayBrightnessBus();
     int readTopScreenBrightnessPct();
     void setTopScreenBrightnessPct(int pct);
-    void showGestureHud(const QString &title, int pct, bool leftSide);
+    void showGestureHud(const QString &iconText, const QString &labelText, int pct, bool leftSide, bool muted = false);
 
     MediaItem m_currentItem;
     QString m_expectedPosterKey;
