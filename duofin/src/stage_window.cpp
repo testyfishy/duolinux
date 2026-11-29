@@ -1,4 +1,5 @@
 #include "stage_window.h"
+#include "duo_osk.h"
 #include "jellyfin_client.h"
 #include "mpv_widget.h"
 
@@ -164,6 +165,10 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_mpv = new MpvWidget(this);
     m_stack->addWidget(m_mpv);
 
+    // Page 3: Top-Screen OSK Input Mirror
+    m_kbdMirror = new duoshared::DuoKeyboardMirrorWidget(duoshared::AppId::DuoFin, this);
+    m_stack->addWidget(m_kbdMirror);
+
     m_stack->setCurrentIndex(0);
     applyTheme(ThemeMode::Amoled);
 
@@ -180,13 +185,19 @@ void StageWindow::applyTheme(ThemeMode mode) {
     setStyleSheet(stageStyleSheet(mode));
     if (m_showcasePage)
         m_showcasePage->setAmoled(mode == ThemeMode::Amoled);
+    if (m_kbdMirror) {
+        m_kbdMirror->applyTheme(mode == ThemeMode::Amoled ? duoshared::ThemeMode::Amoled
+                                                          : duoshared::ThemeMode::Midnight);
+    }
 }
 
 void StageWindow::showWelcome(const QString &statusText) {
     setScreenInhibited(false);
     if (!statusText.isEmpty())
         m_welcomeStatus->setText(statusText);
-    m_stack->setCurrentIndex(0);
+    m_preMirrorIndex = 0;
+    if (m_stack->currentIndex() != 3)
+        m_stack->setCurrentIndex(0);
 }
 
 void StageWindow::showShowcaseItem(const MediaItem &item) {
@@ -194,7 +205,9 @@ void StageWindow::showShowcaseItem(const MediaItem &item) {
         return;
 
     m_currentItem = item;
-    m_stack->setCurrentIndex(1);
+    m_preMirrorIndex = 1;
+    if (m_stack->currentIndex() != 3)
+        m_stack->setCurrentIndex(1);
 
     if (item.type == QLatin1String("Episode") && !item.seriesName.isEmpty()) {
         m_subtitleLabel->setText(QStringLiteral("%1 · Season %2 · Episode %3")
@@ -268,6 +281,28 @@ void StageWindow::showShowcaseItem(const MediaItem &item) {
         m_expectedBackdropKey = QStringLiteral("%1_Backdrop_1280").arg(backdropId);
         m_client->requestImage(backdropId, QStringLiteral("Backdrop"), 1280);
     }
+}
+
+void StageWindow::showKeyboardMirror(const QString &contextTitle,
+                                       const QString &fieldLabel,
+                                       const QString &valueText,
+                                       bool isPassword,
+                                       const QString &statusText,
+                                       const QString &errorText,
+                                       const QStringList &contextLines) {
+    if (m_stack->currentIndex() == 2)
+        return;
+    if (m_stack->currentIndex() != 3)
+        m_preMirrorIndex = m_stack->currentIndex();
+    m_kbdMirror->setMirrorState(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
+    m_stack->setCurrentIndex(3);
+}
+
+void StageWindow::hideKeyboardMirror() {
+    if (m_stack->currentIndex() != 3)
+        return;
+    const int restore = (m_preMirrorIndex == 1 && !m_currentItem.id.isEmpty()) ? 1 : 0;
+    m_stack->setCurrentIndex(restore);
 }
 
 void StageWindow::startPlayback(const PlaybackSession &session,

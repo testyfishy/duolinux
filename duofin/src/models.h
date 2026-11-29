@@ -17,6 +17,7 @@ struct AppConfig {
     int maxBitrateMbps = 0; // 0 = Direct Play / Original
     double subtitleScale = 1.0;
     int defaultVolume = 100;
+    bool mirrorTopOnKeyboard = true;
 
     bool hasSession() const {
         return !serverUrl.trimmed().isEmpty() && !accessToken.trimmed().isEmpty() &&

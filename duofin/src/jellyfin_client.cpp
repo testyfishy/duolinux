@@ -1,5 +1,6 @@
 #include "jellyfin_client.h"
 #include "config.h"
+#include "duo_osk.h"
 
 #include <QDir>
 #include <QFile>
@@ -136,6 +137,7 @@ QNetworkRequest JellyfinClient::makeRequest(const QString &urlStr,
                                             bool isImage) const {
     QNetworkRequest req{QUrl(urlStr)};
     req.setTransferTimeout(15000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("Authorization", authHeaderValue(includeToken).toUtf8());
     req.setRawHeader("X-Emby-Authorization", authHeaderValue(includeToken).toUtf8());
     if (includeToken && !m_config.accessToken.isEmpty())
@@ -158,34 +160,65 @@ QString JellyfinClient::replyError(QNetworkReply *reply, const QByteArray &body)
 }
 
 void JellyfinClient::probeServer(const QString &rawUrl) {
-    const QString baseUrl = normalizeUrl(rawUrl);
-    if (baseUrl.isEmpty()) {
+    const QStringList candidates = duoshared::buildServerUrlCandidates(rawUrl);
+    if (candidates.isEmpty()) {
         Q_EMIT serverProbed(false, {}, {}, QStringLiteral("Enter a valid Jellyfin server URL"));
         return;
     }
+    probeServerCandidates(candidates, 0, {});
+}
 
-    auto *reply = m_nam->get(makeRequest(baseUrl + QStringLiteral("/System/Info/Public"), false));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, baseUrl]() {
+void JellyfinClient::probeServerCandidates(const QStringList &candidates, int index, const QString &firstError) {
+    if (index < 0 || index >= candidates.size()) {
+        Q_EMIT serverProbed(false, {}, {}, firstError.isEmpty() ? QStringLiteral("Unable to reach server") : firstError);
+        return;
+    }
+
+    const QString candidate = candidates.at(index);
+    QNetworkRequest req = makeRequest(candidate + QStringLiteral("/System/Info/Public"), false);
+    req.setTransferTimeout(6000);
+
+    auto *reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, candidates, index, candidate, firstError]() {
         const QByteArray body = reply->readAll();
         const bool okNet = (reply->error() == QNetworkReply::NoError);
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QString err = okNet ? QString() : replyError(reply, body);
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
 
-        if (!okNet) {
-            Q_EMIT serverProbed(false, {}, baseUrl, err);
+        QString failReason = err;
+        if (okNet && code == 200) {
+            const auto doc = QJsonDocument::fromJson(body);
+            if (doc.isObject()) {
+                const auto obj = doc.object();
+                ServerInfo info;
+                info.serverName = obj.value(QStringLiteral("ServerName")).toString(QStringLiteral("Jellyfin Server"));
+                info.version = obj.value(QStringLiteral("Version")).toString();
+                info.id = obj.value(QStringLiteral("Id")).toString();
+
+                QString resolved = finalUrl.toString();
+                const QString suffix = QStringLiteral("/System/Info/Public");
+                if (resolved.endsWith(suffix, Qt::CaseInsensitive))
+                    resolved.chop(suffix.size());
+                resolved = normalizeUrl(resolved);
+                if (resolved.isEmpty())
+                    resolved = candidate;
+
+                Q_EMIT serverProbed(true, info, resolved, {});
+                return;
+            }
+            failReason = QStringLiteral("Invalid JSON from /System/Info/Public");
+        } else if (failReason.isEmpty()) {
+            failReason = QStringLiteral("Unexpected HTTP %1").arg(code);
+        }
+
+        const QString primaryErr = firstError.isEmpty() ? QStringLiteral("%1 (%2)").arg(candidate, failReason) : firstError;
+        if (index + 1 < candidates.size()) {
+            probeServerCandidates(candidates, index + 1, primaryErr);
             return;
         }
-        const auto doc = QJsonDocument::fromJson(body);
-        if (!doc.isObject()) {
-            Q_EMIT serverProbed(false, {}, baseUrl, QStringLiteral("Invalid JSON from /System/Info/Public"));
-            return;
-        }
-        const auto obj = doc.object();
-        ServerInfo info;
-        info.serverName = obj.value(QStringLiteral("ServerName")).toString(QStringLiteral("Jellyfin Server"));
-        info.version = obj.value(QStringLiteral("Version")).toString();
-        info.id = obj.value(QStringLiteral("Id")).toString();
-        Q_EMIT serverProbed(true, info, baseUrl, {});
+        Q_EMIT serverProbed(false, {}, candidate, primaryErr);
     });
 }
 

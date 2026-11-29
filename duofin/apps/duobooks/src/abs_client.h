@@ -76,6 +76,8 @@ Q_SIGNALS:
 
 private:
     QNetworkAccessManager *m_nam = nullptr;
+
+    void pingCandidates(const QStringList &candidates, int index, const QString &firstError);
     AbsConfig m_config;
     QCache<QString, QPixmap> m_coverCache;
     QSet<QString> m_inFlightCovers;

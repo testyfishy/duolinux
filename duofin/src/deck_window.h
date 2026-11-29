@@ -20,6 +20,10 @@ class QPushButton;
 class QStackedWidget;
 class QTimer;
 
+namespace duoshared {
+class DuoOskWatcher;
+} // namespace duoshared
+
 namespace duofin {
 
 class JellyfinClient;
@@ -141,7 +145,21 @@ private:
     QStackedWidget *m_rootStack = nullptr;
     CinemaDimOverlay *m_dimOverlay = nullptr;
 
-    // Page 0: Login / Connect
+    // Page 0: Login / Connect (2-Step Flow)
+    QStackedWidget *m_loginStepStack = nullptr;
+    QWidget *m_loginStep0Header = nullptr;
+    QWidget *m_step0TopSpacer = nullptr;
+    QWidget *m_step0BottomSpacer = nullptr;
+    QLabel *m_step0TitleLabel = nullptr;
+    QPushButton *m_step0OskBtn = nullptr;
+    QWidget *m_loginStep1Header = nullptr;
+    QLabel *m_connectedServerPill = nullptr;
+    QPushButton *m_changeServerBtn = nullptr;
+    QWidget *m_qcCard = nullptr;
+    QWidget *m_pwCard = nullptr;
+    QWidget *m_pwSpacer = nullptr;
+    QWidget *m_step1BottomSpacer = nullptr;
+    QPushButton *m_step1OskBtn = nullptr;
     QLineEdit *m_serverEdit = nullptr;
     QLabel *m_serverStatusLabel = nullptr;
     QLabel *m_qcCodeLabel = nullptr;
@@ -153,9 +171,12 @@ private:
     QTimer *m_qcPollTimer = nullptr;
     QString m_qcSecret;
     QString m_validatedServerUrl;
+    ServerInfo m_validatedServerInfo;
     QPushButton *m_loginThemeBtn = nullptr;
+    QPushButton *m_loginStep1ThemeBtn = nullptr;
 
     // Page 1: Browse Deck
+    QWidget *m_browseNavWidget = nullptr;
     QStackedWidget *m_browseStack = nullptr;
     QPushButton *m_navHomeBtn = nullptr;
     QPushButton *m_navLibBtn = nullptr;
@@ -185,6 +206,7 @@ private:
 
     // Search
     QLineEdit *m_searchEdit = nullptr;
+    QPushButton *m_searchOskBtn = nullptr;
     QListWidget *m_searchList = nullptr;
     QVector<MediaItem> m_searchItems;
 
@@ -198,6 +220,7 @@ private:
 
     // Settings
     QComboBox *m_settingsThemeCombo = nullptr;
+    QComboBox *m_settingsOskMirrorCombo = nullptr;
     QComboBox *m_settingsHwdecCombo = nullptr;
     QComboBox *m_settingsBitrateCombo = nullptr;
     QComboBox *m_settingsSubScaleCombo = nullptr;
@@ -248,6 +271,8 @@ private:
 
     QTimer *m_progressReportTimer = nullptr;
     QTimer *m_deviceStatusTimer = nullptr;
+    duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
+    QLineEdit *m_activeInput = nullptr;
 
     // Poster cache tracking for list widgets: imageCacheKey -> (list, row)
     struct ThumbTarget {
@@ -272,6 +297,7 @@ private:
     void playEpisodeOffset(int delta);
     void updateEpisodeQueueButtons();
     void updateDeviceTelemetry();
+    void syncOskUiState();
     void stopQuickConnect();
     void saveConfig();
     QString buildStatsText(const QString &codec, const QString &hwdec, int w, int h) const;

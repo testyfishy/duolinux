@@ -19,6 +19,8 @@ find_package(Qt6 REQUIRED COMPONENTS
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 
+add_subdirectory(shared)
+
 add_library(duofin_core STATIC
     src/models.h
     src/config.h
@@ -45,6 +47,7 @@ target_compile_definitions(duofin_core PUBLIC
 )
 
 target_link_libraries(duofin_core PUBLIC
+    duo_shared
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -67,7 +70,6 @@ add_executable(duofin-selftest
 target_compile_options(duofin-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
 target_link_libraries(duofin-selftest PRIVATE duofin_core)
 
-add_subdirectory(shared)
 add_subdirectory(apps/duobooks)
 add_subdirectory(apps/duomanga)
 

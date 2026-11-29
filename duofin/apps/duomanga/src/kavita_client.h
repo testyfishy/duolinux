@@ -67,6 +67,7 @@ private:
     QHash<QString, KavitaChapter> m_offlineByKey;
 
     QNetworkRequest makeRequest(const QString &url, bool withAuth = true, bool jsonBody = false) const;
+    void pingCandidates(const QStringList &candidates, int index, bool opdsMode, const QString &firstError);
     QVector<KavitaSeries> parseSeriesArray(const QByteArray &data) const;
     void annotateOfflineChapter(KavitaChapter &ch) const;
     void downloadNextPage(const KavitaChapter &chapter, int pageIdx);

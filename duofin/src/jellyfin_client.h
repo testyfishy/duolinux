@@ -79,6 +79,7 @@ private:
     QCache<QString, QPixmap> m_imageCache;
     QSet<QString> m_inFlightImages;
 
+    void probeServerCandidates(const QStringList &candidates, int index, const QString &firstError);
     QNetworkRequest makeRequest(const QString &urlStr,
                                 bool includeToken = true,
                                 bool sendJsonBody = false,

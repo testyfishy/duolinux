@@ -1,4 +1,5 @@
 #include "kavita_client.h"
+#include "duo_osk.h"
 #include "kavita_config.h"
 
 #include <QDir>
@@ -69,6 +70,7 @@ QString KavitaClient::normalizeUrl(const QString &raw) {
 QNetworkRequest KavitaClient::makeRequest(const QString &url, bool withAuth, bool jsonBody) const {
     QNetworkRequest req{QUrl(url)};
     req.setTransferTimeout(15000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("Accept", "application/json, application/atom+xml, */*");
     if (jsonBody)
         req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -120,20 +122,42 @@ void KavitaClient::annotateOfflineChapter(KavitaChapter &ch) const {
 }
 
 void KavitaClient::pingServer(const QString &rawUrl, bool opdsMode) {
-    const QString norm = normalizeUrl(rawUrl);
-    if (norm.isEmpty()) {
+    const QStringList candidates = duoshared::buildServerUrlCandidates(rawUrl);
+    if (candidates.isEmpty()) {
         Q_EMIT serverPinged(false, {}, QStringLiteral("Server URL is empty"));
         return;
     }
+    pingCandidates(candidates, 0, opdsMode, {});
+}
 
-    const QString url = opdsMode ? norm : (norm + QStringLiteral("/api/Server/server-info"));
-    QNetworkReply *reply = m_nam->get(makeRequest(url, !opdsMode, false));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, norm, opdsMode]() {
+void KavitaClient::pingCandidates(const QStringList &candidates, int index, bool opdsMode, const QString &firstError) {
+    if (index < 0 || index >= candidates.size()) {
+        Q_EMIT serverPinged(false, {}, firstError);
+        return;
+    }
+
+    const QString candidate = candidates.at(index);
+    const QString url = opdsMode ? candidate : (candidate + QStringLiteral("/api/Server/server-info"));
+    QNetworkRequest req = makeRequest(url, !opdsMode, false);
+    req.setTransferTimeout(6000);
+
+    QNetworkReply *reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, candidates, index, candidate, opdsMode, firstError]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto netErr = reply->error();
         const QString errStr = reply->errorString();
         const QByteArray body = reply->readAll();
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
+
+        auto resolveBase = [&]() {
+            QString resolved = finalUrl.toString();
+            const QString suffix = QStringLiteral("/api/Server/server-info");
+            if (!opdsMode && resolved.endsWith(suffix, Qt::CaseInsensitive))
+                resolved.chop(suffix.size());
+            resolved = normalizeUrl(resolved);
+            return resolved.isEmpty() ? candidate : resolved;
+        };
 
         if (!opdsMode && (code == 200 || code == 401 || code == 403)) {
             QString msg = QStringLiteral("Kavita server reachable");
@@ -141,18 +165,21 @@ void KavitaClient::pingServer(const QString &rawUrl, bool opdsMode) {
             const QString ver = obj.value(QStringLiteral("kavitaVersion")).toString();
             if (!ver.isEmpty())
                 msg = QStringLiteral("Kavita %1 reachable").arg(ver);
-            Q_EMIT serverPinged(true, norm, msg);
+            Q_EMIT serverPinged(true, resolveBase(), msg);
             return;
         }
         if (opdsMode && netErr == QNetworkReply::NoError && body.contains("<feed")) {
-            Q_EMIT serverPinged(true, norm, QStringLiteral("OPDS feed reachable"));
+            Q_EMIT serverPinged(true, resolveBase(), QStringLiteral("OPDS feed reachable"));
             return;
         }
-        if (netErr != QNetworkReply::NoError && code == 0) {
-            Q_EMIT serverPinged(false, norm, errStr);
+
+        const QString reason = (code > 0) ? QStringLiteral("HTTP %1").arg(code) : errStr;
+        const QString primaryErr = firstError.isEmpty() ? QStringLiteral("%1 (%2)").arg(candidate, reason) : firstError;
+        if (index + 1 < candidates.size()) {
+            pingCandidates(candidates, index + 1, opdsMode, primaryErr);
             return;
         }
-        Q_EMIT serverPinged(false, norm, QStringLiteral("Unexpected HTTP %1").arg(code));
+        Q_EMIT serverPinged(false, candidate, primaryErr);
     });
 }
 

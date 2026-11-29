@@ -1,5 +1,6 @@
 #include "abs_client.h"
 #include "abs_config.h"
+#include "duo_osk.h"
 
 #include <QDir>
 #include <QFile>
@@ -70,6 +71,7 @@ QNetworkRequest AbsClient::makeRequest(const QString &urlStr,
                                        bool isImage) const {
     QNetworkRequest req{QUrl(urlStr)};
     req.setTransferTimeout(15000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     if (includeToken && !m_config.token.isEmpty())
         req.setRawHeader("Authorization", QStringLiteral("Bearer %1").arg(m_config.token).toUtf8());
     if (sendJsonBody)
@@ -118,29 +120,56 @@ void AbsClient::ingestUserObject(const QJsonObject &userObj) {
 }
 
 void AbsClient::pingServer(const QString &rawUrl) {
-    const QString baseUrl = normalizeUrl(rawUrl);
-    if (baseUrl.isEmpty()) {
+    const QStringList candidates = duoshared::buildServerUrlCandidates(rawUrl);
+    if (candidates.isEmpty()) {
         Q_EMIT serverPinged(false, {}, QStringLiteral("Enter an Audiobookshelf server URL"));
         return;
     }
+    pingCandidates(candidates, 0, {});
+}
 
-    auto *reply = m_nam->get(makeRequest(baseUrl + QStringLiteral("/ping"), false));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, baseUrl]() {
+void AbsClient::pingCandidates(const QStringList &candidates, int index, const QString &firstError) {
+    if (index < 0 || index >= candidates.size()) {
+        Q_EMIT serverPinged(false, {}, firstError);
+        return;
+    }
+
+    const QString candidate = candidates.at(index);
+    QNetworkRequest req = makeRequest(candidate + QStringLiteral("/ping"), false);
+    req.setTransferTimeout(6000);
+
+    auto *reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, candidates, index, candidate, firstError]() {
         const QByteArray body = reply->readAll();
         const bool okNet = (reply->error() == QNetworkReply::NoError);
         const QString err = okNet ? QString() : replyError(reply, body);
+        const QUrl finalUrl = reply->url();
         reply->deleteLater();
-        if (!okNet) {
-            Q_EMIT serverPinged(false, baseUrl, err);
+
+        QString failReason = err;
+        if (okNet) {
+            const auto doc = QJsonDocument::fromJson(body);
+            const bool success = doc.isObject() ? doc.object().value(QStringLiteral("success")).toBool(true) : true;
+            if (success) {
+                QString resolved = finalUrl.toString();
+                const QString suffix = QStringLiteral("/ping");
+                if (resolved.endsWith(suffix, Qt::CaseInsensitive))
+                    resolved.chop(suffix.size());
+                resolved = normalizeUrl(resolved);
+                if (resolved.isEmpty())
+                    resolved = candidate;
+                Q_EMIT serverPinged(true, resolved, QStringLiteral("Audiobookshelf server reachable"));
+                return;
+            }
+            failReason = QStringLiteral("Server ping returned success=false");
+        }
+
+        const QString primaryErr = firstError.isEmpty() ? QStringLiteral("%1 (%2)").arg(candidate, failReason) : firstError;
+        if (index + 1 < candidates.size()) {
+            pingCandidates(candidates, index + 1, primaryErr);
             return;
         }
-        const auto doc = QJsonDocument::fromJson(body);
-        const bool success = doc.isObject() ? doc.object().value(QStringLiteral("success")).toBool(true) : true;
-        if (!success) {
-            Q_EMIT serverPinged(false, baseUrl, QStringLiteral("Server ping returned success=false"));
-            return;
-        }
-        Q_EMIT serverPinged(true, baseUrl, QStringLiteral("Audiobookshelf server reachable"));
+        Q_EMIT serverPinged(false, candidate, primaryErr);
     });
 }
 

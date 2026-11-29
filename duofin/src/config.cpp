@@ -49,6 +49,7 @@ AppConfig ConfigStore::load() {
             cfg.maxBitrateMbps = std::clamp(obj.value(QStringLiteral("maxBitrateMbps")).toInt(0), 0, 200);
             cfg.subtitleScale = std::clamp(obj.value(QStringLiteral("subtitleScale")).toDouble(1.0), 0.4, 3.0);
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
+            cfg.mirrorTopOnKeyboard = obj.value(QStringLiteral("mirrorTopOnKeyboard")).toBool(true);
         }
     }
 
@@ -74,6 +75,7 @@ bool ConfigStore::save(const AppConfig &cfg) {
     obj.insert(QStringLiteral("maxBitrateMbps"), cfg.maxBitrateMbps);
     obj.insert(QStringLiteral("subtitleScale"), cfg.subtitleScale);
     obj.insert(QStringLiteral("defaultVolume"), cfg.defaultVolume);
+    obj.insert(QStringLiteral("mirrorTopOnKeyboard"), cfg.mirrorTopOnKeyboard);
 
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly))

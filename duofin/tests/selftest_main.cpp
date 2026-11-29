@@ -1,5 +1,6 @@
 #include "config.h"
 #include "deck_window.h"
+#include "duo_osk.h"
 #include "jellyfin_client.h"
 #include "mpv_widget.h"
 #include "screen_router.h"
@@ -25,7 +26,6 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QProcess>
 #include <QPushButton>
 #include <QSlider>
 #include <QStackedWidget>
@@ -70,6 +70,10 @@ QPushButton *findButtonContaining(QWidget *root, const QString &needle) {
         return nullptr;
     const auto btns = root->findChildren<QPushButton *>();
     for (QPushButton *b : btns) {
+        if (b->isVisible() && b->text().contains(needle, Qt::CaseSensitive))
+            return b;
+    }
+    for (QPushButton *b : btns) {
         if (b->text().contains(needle, Qt::CaseSensitive))
             return b;
     }
@@ -107,13 +111,10 @@ QJsonObject fetchAuditJson(const QString &baseUrl) {
     return QJsonDocument::fromJson(body).object();
 }
 
-void captureSpectacle(const QString &outFile) {
+void saveWidgetGrab(QWidget &widget, const QString &outFile) {
     if (outFile.isEmpty())
         return;
-    QProcess proc;
-    proc.start(QStringLiteral("spectacle"),
-               {QStringLiteral("-b"), QStringLiteral("-n"), QStringLiteral("-f"), QStringLiteral("-o"), outFile});
-    proc.waitForFinished(15000);
+    widget.grab().save(outFile, "PNG");
 }
 
 } // namespace
@@ -158,21 +159,66 @@ public:
             check("Single-screen mode active (--single-screen)", true);
         }
         check("Initial theme defaults to AMOLED Black", parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
-        check("Login screen shown initially", deck.m_rootStack->currentIndex() == 0);
+        check("Login screen starts on Step 0 (Server Entry only; Quick Connect & Password hidden)",
+              deck.m_rootStack->currentIndex() == 0 &&
+              deck.m_loginStepStack->currentIndex() == 0 &&
+              !deck.m_qcCard->isVisible() &&
+              !deck.m_pwCard->isVisible());
 
-        // 1. Server Probe & URL normalization
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            pumpEvents(200);
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-step0.png"));
+        }
+
+        // 1. Virtual Keyboard compaction + Top-Screen Mirroring on DSI-1
         const QUrl srvParsed(serverUrl);
         const QString noSchemeUrl = srvParsed.host() + QStringLiteral(":") + QString::number(srvParsed.port(18096)) + QStringLiteral("/");
+        deck.m_serverEdit->setFocus();
+        deck.m_oskWatcher->setSimulatedOpen(true);
         deck.m_serverEdit->setText(noSchemeUrl);
-        check("Probe server button triggers & normalizes URL",
-              clickButtonContaining(&deck, QStringLiteral("Check Server")) &&
-              waitUntil([&]() {
-                  return deck.m_serverStatusLabel->text().contains(QStringLiteral("Mock Jellyfin Lab"));
-              }));
-        check("URL normalized cleanly without trailing slash",
-              deck.m_serverEdit->text() == serverUrl);
+        pumpEvents(200);
+        check("Opening OSK compacts bottom Step 0 & mirrors live input to top screen DSI-1",
+              !deck.m_loginStep0Header->isVisible() &&
+              stage.m_stack->currentIndex() == 3);
+        if (!captureDir.isEmpty()) {
+            saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-kbd-stage.png"));
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-kbd-deck.png"));
+        }
+        deck.m_oskWatcher->setSimulatedOpen(false);
+        pumpEvents(150);
+        check("Closing OSK restores bottom headers & top Welcome stage",
+              deck.m_loginStep0Header->isVisible() && stage.m_stack->currentIndex() == 0);
+        deck.m_oskWatcher->setSimulatedOpen(std::nullopt);
 
-        // 2. Wrong password rejection (401 visible)
+        // 2. Auto HTTP/HTTPS fallback probe (deliberately pass https:// to HTTP server!)
+        const QString wrongHttpsUrl = QStringLiteral("https://") + srvParsed.host() + QStringLiteral(":") + QString::number(srvParsed.port(18096));
+        deck.m_serverEdit->setText(wrongHttpsUrl);
+        check("Wrong HTTPS scheme auto-falls back to HTTP & advances to Step 1 (Auth)",
+              clickButtonContaining(&deck, QStringLiteral("Connect →")) &&
+              waitUntil([&]() {
+                  return deck.m_loginStepStack->currentIndex() == 1 &&
+                         deck.m_serverStatusLabel->text().contains(QStringLiteral("Mock Jellyfin Lab")) &&
+                         deck.m_serverEdit->text() == serverUrl;
+              }));
+        if (!captureDir.isEmpty()) {
+            pumpEvents(200);
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-step1.png"));
+        }
+
+        // Verify Change Server returns to Step 0 & bare host:port also resolves cleanly
+        deck.m_changeServerBtn->click();
+        pumpEvents(120);
+        check("Change Server returns to Step 0", deck.m_loginStepStack->currentIndex() == 0);
+        deck.m_serverEdit->setText(noSchemeUrl);
+        check("No-scheme host:port resolves cleanly without trailing slash & enters Step 1",
+              clickButtonContaining(&deck, QStringLiteral("Connect →")) &&
+              waitUntil([&]() {
+                  return deck.m_loginStepStack->currentIndex() == 1 &&
+                         deck.m_serverEdit->text() == serverUrl;
+              }));
+
+        // 3. Wrong password rejection (401 visible)
         deck.m_userEdit->setText(QStringLiteral("tester"));
         deck.m_passEdit->setText(QStringLiteral("wrongpass"));
         check("Bad password login returns visible error",
@@ -182,7 +228,7 @@ public:
                          deck.m_loginErrorLabel->text().contains(QStringLiteral("401"));
               }));
 
-        // 3. Full Quick Connect pairing & 0600 persistence
+        // 4. Full Quick Connect pairing & 0600 persistence
         deck.m_qcBtn->click();
         check("Quick Connect initiates and displays 6-digit code",
               waitUntil([&]() {
@@ -204,13 +250,14 @@ public:
               !(perms & QFileDevice::ReadGroup) &&
               !(perms & QFileDevice::ReadOther));
 
-        // 4. Sign Out cleanup + Password login
+        // 5. Sign Out resets to Login Step 0 -> Re-connect -> Password Sign In
         deck.switchBrowseTab(3);
         pumpEvents(150);
-        check("Sign Out clears session & resets Browse state",
+        check("Sign Out clears session & resets to Login Step 0",
               clickButtonContaining(&deck, QStringLiteral("Sign Out")) &&
               waitUntil([&]() {
                   return deck.m_rootStack->currentIndex() == 0 &&
+                         deck.m_loginStepStack->currentIndex() == 0 &&
                          deck.m_views.isEmpty() &&
                          deck.m_resumeItems.isEmpty() &&
                          deck.m_homeList->count() == 0 &&
@@ -218,6 +265,8 @@ public:
               }));
 
         deck.m_serverEdit->setText(serverUrl);
+        clickButtonContaining(&deck, QStringLiteral("Connect →"));
+        waitUntil([&]() { return deck.m_loginStepStack->currentIndex() == 1; });
         deck.m_userEdit->setText(QStringLiteral("tester"));
         deck.m_passEdit->setText(QStringLiteral("secret123"));
         check("Username/password Sign In loads Home & Views",
@@ -246,7 +295,8 @@ public:
 
         if (!captureDir.isEmpty()) {
             pumpEvents(350);
-            captureSpectacle(captureDir + QStringLiteral("/duofin-browse-showcase.png"));
+            saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-showcase-stage.png"));
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-browse-deck.png"));
         }
 
         deck.m_homeNextBtn->click();
@@ -310,6 +360,20 @@ public:
         pumpEvents(100);
         check("Settings Appearance switches back to AMOLED Black",
               parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
+
+        // Verify Top-Screen OSK Mirror setting toggle disables/restores Stage mirror cleanly
+        deck.m_settingsOskMirrorCombo->setCurrentIndex(1); // false
+        deck.m_oskWatcher->setSimulatedOpen(true);
+        pumpEvents(120);
+        check("Disabling Top-Screen Keyboard Mirror keeps Stage off page 3 when OSK opens",
+              !deck.m_cfg.mirrorTopOnKeyboard && stage.m_stack->currentIndex() != 3);
+        deck.m_settingsOskMirrorCombo->setCurrentIndex(0); // true
+        pumpEvents(120);
+        check("Enabling Top-Screen Keyboard Mirror activates Stage mirror cleanly",
+              deck.m_cfg.mirrorTopOnKeyboard && stage.m_stack->currentIndex() == 3);
+        deck.m_oskWatcher->setSimulatedOpen(std::nullopt);
+        pumpEvents(100);
+
         clickButtonContaining(&deck, QStringLiteral("Clear Image Cache"));
         const bool cacheCleared = QDir(ConfigStore::cacheDir()).entryList(QDir::Files).isEmpty();
         check("Clear Image Cache button clears disk cache and reloads home",
@@ -425,7 +489,7 @@ public:
 
         if (!captureDir.isEmpty()) {
             pumpEvents(300);
-            captureSpectacle(captureDir + QStringLiteral("/duofin-video-tab.png"));
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-video-tab.png"));
         }
 
         // 13. Live Quality Switch (Direct -> 8 Mbps Transcode) & Chapter preservation

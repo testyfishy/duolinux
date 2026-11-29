@@ -11,6 +11,10 @@ class QLabel;
 class QProgressBar;
 class QStackedWidget;
 
+namespace duoshared {
+class DuoKeyboardMirrorWidget;
+} // namespace duoshared
+
 namespace duofin {
 
 class JellyfinClient;
@@ -46,6 +50,14 @@ public:
     void applyTheme(ThemeMode mode);
     void showWelcome(const QString &statusText = {});
     void showShowcaseItem(const MediaItem &item);
+    void showKeyboardMirror(const QString &contextTitle,
+                            const QString &fieldLabel,
+                            const QString &valueText,
+                            bool isPassword,
+                            const QString &statusText,
+                            const QString &errorText = {},
+                            const QStringList &contextLines = {});
+    void hideKeyboardMirror();
     void startPlayback(const PlaybackSession &session,
                        const QString &hwdecMode,
                        int volume,
@@ -79,6 +91,8 @@ private:
     QLabel *m_resumeText = nullptr;
 
     MpvWidget *m_mpv = nullptr;
+    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    int m_preMirrorIndex = 0;
 
     MediaItem m_currentItem;
     QString m_expectedPosterKey;

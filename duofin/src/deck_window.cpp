@@ -1,10 +1,12 @@
 #include "deck_window.h"
 #include "config.h"
+#include "duo_osk.h"
 #include "jellyfin_client.h"
 #include "mpv_widget.h"
 #include "stage_window.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
@@ -249,6 +251,30 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
     m_deviceStatusTimer->start();
     updateDeviceTelemetry();
 
+    m_oskWatcher = new duoshared::DuoOskWatcher(this);
+    m_oskWatcher->attachBottomWindow(this);
+    connect(m_oskWatcher, &duoshared::DuoOskWatcher::keyboardVisibilityChanged, this, [this](bool) {
+        syncOskUiState();
+    });
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
+        if (auto *le = qobject_cast<QLineEdit *>(now)) {
+            if (isAncestorOf(le))
+                m_activeInput = le;
+        }
+        if (m_oskWatcher && m_oskWatcher->isKeyboardOpen())
+            syncOskUiState();
+    });
+    for (QLineEdit *le : {m_serverEdit, m_userEdit, m_passEdit, m_searchEdit, m_settingsTestFileEdit}) {
+        if (le)
+            connect(le, &QLineEdit::textChanged, this, [this]() { syncOskUiState(); });
+    }
+    if (!duoshared::DuoOskWatcher::isOskScriptAvailable()) {
+        for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn}) {
+            if (b)
+                b->hide();
+        }
+    }
+
     if (m_client) {
         connect(m_client, &JellyfinClient::serverProbed, this, &DeckWindow::onServerProbed);
         connect(m_client, &JellyfinClient::quickConnectStarted, this, &DeckWindow::onQuickConnectStarted);
@@ -304,15 +330,27 @@ QWidget *DeckWindow::createLoginPage() {
     auto *page = new QWidget(this);
     page->setObjectName(QStringLiteral("PageContainer"));
     auto *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(16, 12, 16, 12);
-    lay->setSpacing(10);
+    lay->setContentsMargins(14, 10, 14, 10);
+    lay->setSpacing(8);
 
-    auto *topRow = new QHBoxLayout();
-    topRow->setSpacing(10);
-    auto *title = new QLabel(QStringLiteral("Connect to Jellyfin"), page);
-    title->setObjectName(QStringLiteral("PageTitle"));
+    m_loginStepStack = new QStackedWidget(page);
+    lay->addWidget(m_loginStepStack, 1);
 
-    m_loginThemeBtn = new QPushButton(themeModeDisplayName(parseThemeMode(m_cfg.themeMode)), page);
+    // Step 0: Server Setup ONLY (auto-detects HTTP/HTTPS)
+    auto *step0 = new QWidget(m_loginStepStack);
+    step0->setObjectName(QStringLiteral("PageContainer"));
+    auto *s0Lay = new QVBoxLayout(step0);
+    s0Lay->setContentsMargins(0, 0, 0, 0);
+    s0Lay->setSpacing(10);
+
+    m_loginStep0Header = new QWidget(step0);
+    auto *h0Lay = new QHBoxLayout(m_loginStep0Header);
+    h0Lay->setContentsMargins(0, 0, 0, 0);
+    h0Lay->setSpacing(10);
+    auto *title0 = new QLabel(QStringLiteral("Connect to Jellyfin"), m_loginStep0Header);
+    title0->setObjectName(QStringLiteral("PageTitle"));
+
+    m_loginThemeBtn = new QPushButton(themeModeDisplayName(parseThemeMode(m_cfg.themeMode)), m_loginStep0Header);
     m_loginThemeBtn->setMinimumSize(142, 46);
     connect(m_loginThemeBtn, &QPushButton::clicked, this, [this]() {
         const ThemeMode next = (parseThemeMode(m_cfg.themeMode) == ThemeMode::Amoled)
@@ -321,38 +359,117 @@ QWidget *DeckWindow::createLoginPage() {
         setThemeMode(next, true);
     });
 
-    auto *quitBtn = new QPushButton(QStringLiteral("Quit"), page);
-    quitBtn->setMinimumSize(92, 46);
-    connect(quitBtn, &QPushButton::clicked, this, [this]() { close(); });
-    topRow->addWidget(title, 1);
-    topRow->addWidget(m_loginThemeBtn);
-    topRow->addWidget(quitBtn);
-    lay->addLayout(topRow);
+    auto *quitBtn0 = new QPushButton(QStringLiteral("Quit"), m_loginStep0Header);
+    quitBtn0->setMinimumSize(92, 46);
+    connect(quitBtn0, &QPushButton::clicked, this, [this]() { close(); });
+    h0Lay->addWidget(title0, 1);
+    h0Lay->addWidget(m_loginThemeBtn);
+    h0Lay->addWidget(quitBtn0);
+    s0Lay->addWidget(m_loginStep0Header);
+
+    m_step0TopSpacer = new QWidget(step0);
+    m_step0TopSpacer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    s0Lay->addWidget(m_step0TopSpacer, 1);
+
+    auto *srvCard = new QFrame(step0);
+    srvCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *srvCardLay = new QVBoxLayout(srvCard);
+    srvCardLay->setContentsMargins(16, 12, 16, 12);
+    srvCardLay->setSpacing(8);
+
+    m_step0TitleLabel = new QLabel(QStringLiteral("Step 1 of 2 · Enter Your Jellyfin Server"), srvCard);
+    m_step0TitleLabel->setObjectName(QStringLiteral("SectionHeading"));
+    srvCardLay->addWidget(m_step0TitleLabel);
 
     auto *srvRow = new QHBoxLayout();
-    srvRow->setSpacing(10);
-    m_serverEdit = new QLineEdit(page);
-    m_serverEdit->setPlaceholderText(QStringLiteral("http://your-jellyfin-server:8096"));
+    srvRow->setSpacing(8);
+    m_serverEdit = new QLineEdit(srvCard);
+    m_serverEdit->setPlaceholderText(QStringLiteral("your-server:8096 or jellyfin.example.com"));
     m_serverEdit->setText(m_cfg.serverUrl);
-    auto *probeBtn = new QPushButton(QStringLiteral("Check Server"), page);
+    auto *probeBtn = new QPushButton(QStringLiteral("Connect →"), srvCard);
     probeBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    probeBtn->setMinimumWidth(156);
+    probeBtn->setMinimumWidth(148);
     connect(probeBtn, &QPushButton::clicked, this, &DeckWindow::onProbeServer);
     connect(m_serverEdit, &QLineEdit::returnPressed, this, &DeckWindow::onProbeServer);
+
+    m_step0OskBtn = new QPushButton(QStringLiteral("⌨"), srvCard);
+    m_step0OskBtn->setMinimumWidth(56);
+    connect(m_step0OskBtn, &QPushButton::clicked, this, [this]() {
+        if (m_serverEdit)
+            m_serverEdit->setFocus();
+        m_activeInput = m_serverEdit;
+        duoshared::DuoOskWatcher::toggleOsk();
+    });
+
     srvRow->addWidget(m_serverEdit, 1);
     srvRow->addWidget(probeBtn);
-    lay->addLayout(srvRow);
+    srvRow->addWidget(m_step0OskBtn);
+    srvCardLay->addLayout(srvRow);
 
-    m_serverStatusLabel = new QLabel(QStringLiteral("Enter your Jellyfin server address, then use Quick Connect or Password."), page);
+    m_serverStatusLabel = new QLabel(
+        QStringLiteral("Enter host and port (HTTP / HTTPS is detected automatically)."), srvCard);
     m_serverStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_serverStatusLabel->setWordWrap(true);
-    lay->addWidget(m_serverStatusLabel);
+    srvCardLay->addWidget(m_serverStatusLabel);
+
+    s0Lay->addWidget(srvCard);
+
+    m_step0BottomSpacer = new QWidget(step0);
+    m_step0BottomSpacer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    s0Lay->addWidget(m_step0BottomSpacer, 1);
+
+    m_loginStepStack->addWidget(step0);
+
+    // Step 1: Authenticate to Connected Server (Quick Connect or Username & Password)
+    auto *step1 = new QWidget(m_loginStepStack);
+    step1->setObjectName(QStringLiteral("PageContainer"));
+    auto *s1Lay = new QVBoxLayout(step1);
+    s1Lay->setContentsMargins(0, 0, 0, 0);
+    s1Lay->setSpacing(10);
+
+    m_loginStep1Header = new QWidget(step1);
+    auto *h1Lay = new QHBoxLayout(m_loginStep1Header);
+    h1Lay->setContentsMargins(0, 0, 0, 0);
+    h1Lay->setSpacing(8);
+
+    m_changeServerBtn = new QPushButton(QStringLiteral("← Change Server"), m_loginStep1Header);
+    m_changeServerBtn->setMinimumSize(148, 46);
+    connect(m_changeServerBtn, &QPushButton::clicked, this, [this]() {
+        stopQuickConnect();
+        m_loginErrorLabel->hide();
+        m_loginStepStack->setCurrentIndex(0);
+        m_stage->showWelcome(QStringLiteral("Enter your Jellyfin server on the bottom screen"));
+        syncOskUiState();
+    });
+
+    m_connectedServerPill = new QLabel(QStringLiteral("Server Connected"), m_loginStep1Header);
+    m_connectedServerPill->setObjectName(QStringLiteral("UserPill"));
+
+    m_loginStep1ThemeBtn = new QPushButton(themeModeDisplayName(parseThemeMode(m_cfg.themeMode)), m_loginStep1Header);
+    m_loginStep1ThemeBtn->setMinimumSize(134, 46);
+    connect(m_loginStep1ThemeBtn, &QPushButton::clicked, this, [this]() {
+        const ThemeMode next = (parseThemeMode(m_cfg.themeMode) == ThemeMode::Amoled)
+                                   ? ThemeMode::Midnight
+                                   : ThemeMode::Amoled;
+        setThemeMode(next, true);
+    });
+
+    auto *quitBtn1 = new QPushButton(QStringLiteral("Quit"), m_loginStep1Header);
+    quitBtn1->setMinimumSize(84, 46);
+    connect(quitBtn1, &QPushButton::clicked, this, [this]() { close(); });
+
+    h1Lay->addWidget(m_changeServerBtn);
+    h1Lay->addWidget(m_connectedServerPill, 1);
+    h1Lay->addWidget(m_loginStep1ThemeBtn);
+    h1Lay->addWidget(quitBtn1);
+    s1Lay->addWidget(m_loginStep1Header);
 
     auto *cardsRow = new QHBoxLayout();
     cardsRow->setSpacing(12);
 
-    // Quick Connect Card
-    auto *qcBox = new QGroupBox(QStringLiteral("Quick Connect (No Typing Needed)"), page);
+    // Quick Connect Card (hidden automatically when bottom OSK opens)
+    auto *qcBox = new QGroupBox(QStringLiteral("Quick Connect (No Typing Needed)"), step1);
+    m_qcCard = qcBox;
     auto *qcLay = new QVBoxLayout(qcBox);
     qcLay->setSpacing(10);
 
@@ -376,9 +493,10 @@ QWidget *DeckWindow::createLoginPage() {
     cardsRow->addWidget(qcBox, 1);
 
     // Password Card
-    auto *pwBox = new QGroupBox(QStringLiteral("Username && Password"), page);
+    auto *pwBox = new QGroupBox(QStringLiteral("Username && Password"), step1);
+    m_pwCard = pwBox;
     auto *pwLay = new QVBoxLayout(pwBox);
-    pwLay->setSpacing(10);
+    pwLay->setSpacing(8);
 
     m_userEdit = new QLineEdit(pwBox);
     m_userEdit->setPlaceholderText(QStringLiteral("Username"));
@@ -389,17 +507,42 @@ QWidget *DeckWindow::createLoginPage() {
     m_passEdit->setEchoMode(QLineEdit::Password);
     connect(m_passEdit, &QLineEdit::returnPressed, this, &DeckWindow::onPasswordLogin);
 
+    auto *pwBtns = new QHBoxLayout();
+    pwBtns->setSpacing(8);
     auto *signBtn = new QPushButton(QStringLiteral("Sign In"), pwBox);
-    signBtn->setMinimumHeight(54);
+    signBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    signBtn->setMinimumHeight(48);
     connect(signBtn, &QPushButton::clicked, this, &DeckWindow::onPasswordLogin);
+
+    m_step1OskBtn = new QPushButton(QStringLiteral("⌨"), pwBox);
+    m_step1OskBtn->setMinimumSize(56, 48);
+    connect(m_step1OskBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_activeInput || (m_activeInput != m_userEdit && m_activeInput != m_passEdit))
+            m_activeInput = m_userEdit;
+        if (m_activeInput)
+            m_activeInput->setFocus();
+        duoshared::DuoOskWatcher::toggleOsk();
+    });
+
+    pwBtns->addWidget(signBtn, 1);
+    pwBtns->addWidget(m_step1OskBtn);
+
+    m_pwSpacer = new QWidget(pwBox);
+    m_pwSpacer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
     pwLay->addWidget(m_userEdit);
     pwLay->addWidget(m_passEdit);
-    pwLay->addStretch(1);
-    pwLay->addWidget(signBtn);
+    pwLay->addWidget(m_pwSpacer, 1);
+    pwLay->addLayout(pwBtns);
     cardsRow->addWidget(pwBox, 1);
 
-    lay->addLayout(cardsRow, 1);
+    s1Lay->addLayout(cardsRow, 1);
+    m_step1BottomSpacer = new QWidget(step1);
+    m_step1BottomSpacer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    m_step1BottomSpacer->hide();
+    s1Lay->addWidget(m_step1BottomSpacer, 1);
+    m_loginStepStack->addWidget(step1);
+    m_loginStepStack->setCurrentIndex(0);
 
     m_loginErrorLabel = new QLabel(page);
     m_loginErrorLabel->setObjectName(QStringLiteral("ErrorText"));
@@ -417,14 +560,16 @@ QWidget *DeckWindow::createBrowsePage() {
     lay->setContentsMargins(12, 10, 12, 10);
     lay->setSpacing(8);
 
-    // Top Navigation Bar
-    auto *navRow = new QHBoxLayout();
+    // Top Navigation Bar (hidden while bottom OSK is active so inputs stay visible)
+    m_browseNavWidget = new QWidget(page);
+    auto *navRow = new QHBoxLayout(m_browseNavWidget);
+    navRow->setContentsMargins(0, 0, 0, 0);
     navRow->setSpacing(8);
 
-    m_navHomeBtn = new QPushButton(QStringLiteral("Home"), page);
-    m_navLibBtn = new QPushButton(QStringLiteral("Libraries"), page);
-    m_navSearchBtn = new QPushButton(QStringLiteral("Search"), page);
-    m_navSettingsBtn = new QPushButton(QStringLiteral("Settings"), page);
+    m_navHomeBtn = new QPushButton(QStringLiteral("Home"), m_browseNavWidget);
+    m_navLibBtn = new QPushButton(QStringLiteral("Libraries"), m_browseNavWidget);
+    m_navSearchBtn = new QPushButton(QStringLiteral("Search"), m_browseNavWidget);
+    m_navSettingsBtn = new QPushButton(QStringLiteral("Settings"), m_browseNavWidget);
     for (QPushButton *b : {m_navHomeBtn, m_navLibBtn, m_navSearchBtn, m_navSettingsBtn}) {
         b->setCheckable(true);
         b->setMinimumHeight(48);
@@ -435,11 +580,11 @@ QWidget *DeckWindow::createBrowsePage() {
     connect(m_navSearchBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(2); });
     connect(m_navSettingsBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(3); });
 
-    m_userPillLabel = new QLabel(QStringLiteral("Ready"), page);
+    m_userPillLabel = new QLabel(QStringLiteral("Ready"), m_browseNavWidget);
     m_userPillLabel->setObjectName(QStringLiteral("UserPill"));
     m_userPillLabel->setMaximumWidth(180);
 
-    auto *quitBtn = new QPushButton(QStringLiteral("Quit"), page);
+    auto *quitBtn = new QPushButton(QStringLiteral("Quit"), m_browseNavWidget);
     quitBtn->setMinimumSize(82, 48);
     connect(quitBtn, &QPushButton::clicked, this, [this]() { close(); });
 
@@ -450,7 +595,7 @@ QWidget *DeckWindow::createBrowsePage() {
     navRow->addStretch(1);
     navRow->addWidget(m_userPillLabel);
     navRow->addWidget(quitBtn);
-    lay->addLayout(navRow);
+    lay->addWidget(m_browseNavWidget);
 
     m_browseStack = new QStackedWidget(page);
     lay->addWidget(m_browseStack, 1);
@@ -583,13 +728,23 @@ QWidget *DeckWindow::createBrowsePage() {
     goBtn->setMinimumSize(116, 48);
     auto runSearch = [this]() {
         const QString term = m_searchEdit->text().trimmed();
-        if (!term.isEmpty())
+        if (!term.isEmpty()) {
+            duoshared::DuoOskWatcher::hideOsk();
             m_client->fetchItems(QStringLiteral("search"), {}, {}, term, 0, 80);
+        }
     };
+    m_searchOskBtn = new QPushButton(QStringLiteral("⌨"), searchPage);
+    m_searchOskBtn->setMinimumSize(54, 48);
+    connect(m_searchOskBtn, &QPushButton::clicked, this, [this]() {
+        m_searchEdit->setFocus();
+        m_activeInput = m_searchEdit;
+        duoshared::DuoOskWatcher::toggleOsk();
+    });
     connect(goBtn, &QPushButton::clicked, this, runSearch);
     connect(m_searchEdit, &QLineEdit::returnPressed, this, runSearch);
     sRow->addWidget(m_searchEdit, 1);
     sRow->addWidget(goBtn);
+    sRow->addWidget(m_searchOskBtn);
     searchLay->addLayout(sRow);
 
     m_searchList = new QListWidget(searchPage);
@@ -631,6 +786,19 @@ QWidget *DeckWindow::createBrowsePage() {
         if (m_syncingControls)
             return;
         setThemeMode(parseThemeMode(m_settingsThemeCombo->currentData().toString()), true);
+    });
+
+    m_settingsOskMirrorCombo = new QComboBox(settingsInner);
+    m_settingsOskMirrorCombo->addItem(QStringLiteral("Mirror Active Input to Top Screen (Recommended)"), true);
+    m_settingsOskMirrorCombo->addItem(QStringLiteral("Compact Bottom Screen Only"), false);
+    enableTouchCombo(m_settingsOskMirrorCombo);
+    m_settingsOskMirrorCombo->setCurrentIndex(m_cfg.mirrorTopOnKeyboard ? 0 : 1);
+    connect(m_settingsOskMirrorCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        if (m_syncingControls)
+            return;
+        m_cfg.mirrorTopOnKeyboard = m_settingsOskMirrorCombo->currentData().toBool();
+        saveConfig();
+        syncOskUiState();
     });
 
     m_settingsHwdecCombo = new QComboBox(settingsInner);
@@ -778,7 +946,11 @@ QWidget *DeckWindow::createBrowsePage() {
 
         switchBrowseTab(0);
         m_rootStack->setCurrentIndex(0);
-        m_stage->showWelcome(QStringLiteral("Signed out — sign in on the bottom screen"));
+        if (m_loginStepStack)
+            m_loginStepStack->setCurrentIndex(0);
+        m_serverStatusLabel->setText(QStringLiteral("Enter host and port (HTTP / HTTPS is detected automatically)."));
+        m_stage->showWelcome(QStringLiteral("Signed out — enter your server on the bottom screen"));
+        syncOskUiState();
     });
     acctBtns->addWidget(clearCacheBtn);
     acctBtns->addWidget(logoutBtn);
@@ -786,6 +958,7 @@ QWidget *DeckWindow::createBrowsePage() {
     acctCol->addLayout(acctBtns);
 
     form->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
+    form->addRow(QStringLiteral("On-Screen Keyboard"), m_settingsOskMirrorCombo);
     form->addRow(QStringLiteral("Hardware Decode"), m_settingsHwdecCombo);
     form->addRow(QStringLiteral("Max Streaming Quality"), m_settingsBitrateCombo);
     form->addRow(QStringLiteral("Subtitle Scale"), m_settingsSubScaleCombo);
@@ -1233,6 +1406,8 @@ void DeckWindow::setThemeMode(ThemeMode mode, bool persist) {
     m_cfg.themeMode = themeModeKey(mode);
     if (m_loginThemeBtn)
         m_loginThemeBtn->setText(themeModeDisplayName(mode));
+    if (m_loginStep1ThemeBtn)
+        m_loginStep1ThemeBtn->setText(themeModeDisplayName(mode));
     if (m_settingsThemeCombo) {
         const QSignalBlocker blocker(m_settingsThemeCombo);
         const int idx = m_settingsThemeCombo->findData(m_cfg.themeMode);
@@ -1305,19 +1480,34 @@ void DeckWindow::onScreensChanged(const ScreenAssignment &assignment) {
 
 void DeckWindow::onProbeServer() {
     m_loginErrorLabel->hide();
-    m_serverStatusLabel->setText(QStringLiteral("Checking server..."));
+    m_serverStatusLabel->setText(QStringLiteral("Detecting HTTP / HTTPS and checking Jellyfin..."));
+    syncOskUiState();
     m_client->probeServer(m_serverEdit->text());
 }
 
 void DeckWindow::onServerProbed(bool ok, const ServerInfo &info, const QString &normalizedUrl, const QString &error) {
     if (!ok) {
-        m_serverStatusLabel->setText(QStringLiteral("Reachability check failed: %1").arg(error));
+        const QString msg = QStringLiteral("Could not reach server: %1").arg(error);
+        m_serverStatusLabel->setText(msg);
+        m_loginErrorLabel->setText(msg);
+        m_loginErrorLabel->show();
+        syncOskUiState();
         return;
     }
+    m_loginErrorLabel->hide();
     m_validatedServerUrl = normalizedUrl;
+    m_validatedServerInfo = info;
     m_serverEdit->setText(normalizedUrl);
     m_serverStatusLabel->setText(QStringLiteral("Connected to %1 (Jellyfin %2)")
                                      .arg(info.serverName, info.version));
+    if (m_connectedServerPill) {
+        m_connectedServerPill->setText(QStringLiteral("%1 · %2").arg(info.serverName, normalizedUrl));
+    }
+    if (m_loginStepStack)
+        m_loginStepStack->setCurrentIndex(1);
+    m_stage->showWelcome(QStringLiteral("Connected to %1 — sign in on the bottom screen").arg(info.serverName));
+    duoshared::DuoOskWatcher::hideOsk();
+    syncOskUiState();
 }
 
 void DeckWindow::onStartQuickConnect() {
@@ -1326,7 +1516,9 @@ void DeckWindow::onStartQuickConnect() {
         return;
     }
     m_loginErrorLabel->hide();
-    const QString url = JellyfinClient::normalizeUrl(m_serverEdit->text());
+    const QString url = !m_validatedServerUrl.isEmpty()
+                            ? m_validatedServerUrl
+                            : JellyfinClient::normalizeUrl(m_serverEdit->text());
     if (url.isEmpty()) {
         m_loginErrorLabel->setText(QStringLiteral("Enter a Jellyfin server URL first."));
         m_loginErrorLabel->show();
@@ -1352,6 +1544,7 @@ void DeckWindow::onQuickConnectStarted(bool ok, const QuickConnectState &state, 
     m_qcStatusLabel->setText(QStringLiteral("In Jellyfin web/app -> Quick Connect, enter this code"));
     m_qcBtn->setText(QStringLiteral("Cancel Quick Connect"));
     m_qcPollTimer->start();
+    syncOskUiState();
 }
 
 void DeckWindow::onQuickConnectPollTick() {
@@ -1381,11 +1574,14 @@ void DeckWindow::stopQuickConnect() {
 
 void DeckWindow::onPasswordLogin() {
     m_loginErrorLabel->hide();
-    const QString url = JellyfinClient::normalizeUrl(m_serverEdit->text());
+    const QString url = !m_validatedServerUrl.isEmpty()
+                            ? m_validatedServerUrl
+                            : JellyfinClient::normalizeUrl(m_serverEdit->text());
     const QString user = m_userEdit->text().trimmed();
     if (url.isEmpty() || user.isEmpty()) {
         m_loginErrorLabel->setText(QStringLiteral("Server URL and username are required."));
         m_loginErrorLabel->show();
+        syncOskUiState();
         return;
     }
     m_validatedServerUrl = url;
@@ -1401,8 +1597,10 @@ void DeckWindow::onAuthenticated(bool ok,
     if (!ok) {
         m_loginErrorLabel->setText(QStringLiteral("Authentication failed: %1").arg(error));
         m_loginErrorLabel->show();
+        syncOskUiState();
         return;
     }
+    m_loginErrorLabel->hide();
     m_cfg.serverUrl = m_validatedServerUrl;
     m_cfg.userId = userId;
     m_cfg.userName = userName;
@@ -1413,7 +1611,9 @@ void DeckWindow::onAuthenticated(bool ok,
     m_userPillLabel->setText(userName);
     m_settingsAccountLabel->setText(QStringLiteral("%1 @ %2").arg(userName, m_cfg.serverUrl));
     m_rootStack->setCurrentIndex(1);
+    duoshared::DuoOskWatcher::hideOsk();
     m_stage->showWelcome(QStringLiteral("Loading libraries..."));
+    syncOskUiState();
     m_client->fetchHomeData();
 }
 
@@ -1508,6 +1708,7 @@ void DeckWindow::onItemsLoaded(const QString &contextKey,
     } else if (contextKey == QLatin1String("search")) {
         m_searchItems = items;
         populateItemList(m_searchList, m_searchItems);
+        syncOskUiState();
     } else if (contextKey == QLatin1String("queue")) {
         m_episodeQueue = items;
         m_queueList->clear();
@@ -1600,7 +1801,9 @@ void DeckWindow::switchBrowseTab(int idx) {
     m_navLibBtn->setChecked(idx == 1);
     m_navSearchBtn->setChecked(idx == 2);
     m_navSettingsBtn->setChecked(idx == 3);
-    m_actionBar->setVisible(idx < 3);
+    const bool oskOpen = m_oskWatcher && m_oskWatcher->isKeyboardOpen();
+    m_actionBar->setVisible(idx < 3 && !oskOpen);
+    syncOskUiState();
 }
 
 void DeckWindow::updateActionBar(const MediaItem &item) {
@@ -1880,6 +2083,120 @@ void DeckWindow::updateDeviceTelemetry() {
 void DeckWindow::saveConfig() {
     m_client->setConfig(m_cfg);
     ConfigStore::save(m_cfg);
+}
+
+void DeckWindow::syncOskUiState() {
+    if (!m_oskWatcher)
+        return;
+
+    const bool open = m_oskWatcher->isKeyboardOpen();
+
+    // Compact bottom-screen widgets whenever wvkbd opens so active inputs sit cleanly above keyboard
+    if (m_loginStep0Header)
+        m_loginStep0Header->setVisible(!open);
+    if (m_step0TopSpacer)
+        m_step0TopSpacer->setVisible(!open);
+    if (m_step0BottomSpacer)
+        m_step0BottomSpacer->setVisible(true);
+    if (m_step0TitleLabel)
+        m_step0TitleLabel->setVisible(!open);
+    if (m_loginStep1Header)
+        m_loginStep1Header->setVisible(!open);
+    if (m_qcCard)
+        m_qcCard->setVisible(!open);
+    if (m_pwSpacer)
+        m_pwSpacer->setVisible(!open);
+    if (m_step1BottomSpacer)
+        m_step1BottomSpacer->setVisible(open);
+    if (m_loginStepStack && m_loginStepStack->count() > 1) {
+        if (auto *s1 = qobject_cast<QVBoxLayout *>(m_loginStepStack->widget(1)->layout()))
+            s1->setStretch(1, open ? 0 : 1);
+    }
+    if (m_browseNavWidget)
+        m_browseNavWidget->setVisible(!open);
+    if (m_actionBar && m_browseStack)
+        m_actionBar->setVisible(!open && m_browseStack->currentIndex() < 3);
+
+    const QString kbdBtnText = open ? QStringLiteral("Hide ⌨") : QStringLiteral("⌨");
+    for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn}) {
+        if (b) {
+            b->setText(kbdBtnText);
+            if (open)
+                b->setMinimumWidth(92);
+            else
+                b->setMinimumWidth(56);
+        }
+    }
+
+    if (!m_stage)
+        return;
+
+    if (!open || !m_cfg.mirrorTopOnKeyboard || m_rootStack->currentIndex() == 2) {
+        m_stage->hideKeyboardMirror();
+        return;
+    }
+
+    QString contextTitle = QStringLiteral("DuoFin");
+    QString fieldLabel = QStringLiteral("Input");
+    QString valueText;
+    bool isPassword = false;
+    QString statusText;
+    QString errorText;
+    QStringList contextLines;
+
+    if (m_rootStack->currentIndex() == 0) {
+        const int step = m_loginStepStack ? m_loginStepStack->currentIndex() : 0;
+        errorText = (m_loginErrorLabel && m_loginErrorLabel->isVisible()) ? m_loginErrorLabel->text() : QString();
+        if (step == 0) {
+            contextTitle = QStringLiteral("DuoFin · Step 1 of 2 · Server Setup");
+            fieldLabel = QStringLiteral("Jellyfin Server Address (HTTP / HTTPS auto-detected)");
+            valueText = m_serverEdit ? m_serverEdit->text() : QString();
+            statusText = m_serverStatusLabel ? m_serverStatusLabel->text() : QString();
+            contextLines << QStringLiteral("Examples: 192.168.1.50:8096   |   jellyfin.example.com:8920")
+                         << QStringLiteral("Press Connect → on the bottom screen to probe HTTP & HTTPS automatically.");
+        } else {
+            const QString srvName = m_validatedServerInfo.serverName.isEmpty()
+                                        ? QStringLiteral("Jellyfin")
+                                        : m_validatedServerInfo.serverName;
+            contextTitle = QStringLiteral("DuoFin · Step 2 of 2 · Sign In to %1").arg(srvName);
+            const bool editingPass = (m_activeInput == m_passEdit) ||
+                                     (m_passEdit && m_passEdit->hasFocus()) ||
+                                     (m_activeInput == nullptr && m_userEdit && !m_userEdit->text().isEmpty() && m_passEdit && m_passEdit->text().isEmpty());
+            if (editingPass && m_passEdit) {
+                fieldLabel = QStringLiteral("Password");
+                valueText = m_passEdit->text();
+                isPassword = true;
+            } else if (m_userEdit) {
+                fieldLabel = QStringLiteral("Username");
+                valueText = m_userEdit->text();
+            }
+            statusText = QStringLiteral("Connected to %1").arg(m_validatedServerUrl);
+            contextLines << QStringLiteral("Username: %1").arg(
+                                (!m_userEdit || m_userEdit->text().isEmpty()) ? QStringLiteral("(not entered)") : m_userEdit->text())
+                         << QStringLiteral("Password: %1").arg(
+                                (!m_passEdit || m_passEdit->text().isEmpty()) ? QStringLiteral("(blank)") : QStringLiteral("%1 chars entered").arg(m_passEdit->text().size()));
+            if (m_qcPollTimer && m_qcPollTimer->isActive() && m_qcCodeLabel)
+                contextLines << QStringLiteral("Quick Connect Code: %1").arg(m_qcCodeLabel->text());
+        }
+    } else if (m_rootStack->currentIndex() == 1) {
+        const int bIdx = m_browseStack ? m_browseStack->currentIndex() : 0;
+        if (bIdx == 3) {
+            contextTitle = QStringLiteral("DuoFin · Local Stream URL");
+            fieldLabel = QStringLiteral("Video File Path or URL");
+            valueText = m_settingsTestFileEdit ? m_settingsTestFileEdit->text() : QString();
+            statusText = QStringLiteral("Tap Play in Settings to test stream on DSI-1.");
+        } else {
+            contextTitle = QStringLiteral("DuoFin · Search Catalog");
+            fieldLabel = QStringLiteral("Search Movies, Series & Episodes");
+            valueText = m_searchEdit ? m_searchEdit->text() : QString();
+            statusText = QStringLiteral("%1 matching result(s)").arg(m_searchItems.size());
+            const int showN = std::min<int>(5, m_searchItems.size());
+            for (int i = 0; i < showN; ++i)
+                contextLines << QStringLiteral("• %1").arg(m_searchItems[i].displayTitle());
+        }
+    }
+
+    m_stage->showKeyboardMirror(contextTitle, fieldLabel, valueText, isPassword, statusText, errorText, contextLines);
 }
 
 void DeckWindow::resizeEvent(QResizeEvent *event) {
