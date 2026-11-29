@@ -1,0 +1,108 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH 09/11] arm64: dts: qcom: sm6125: add Venus AR50 node and OPP table
+
+Add venus@5a00000 with videocc clocks/GDSCs and enable it on Duo Lite.
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index 4b9a30cd2..49d9e34d4 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -11,6 +11,8 @@
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/power/qcom-rpmpd.h>
++#include <dt-bindings/clock/qcom,qcs615-videocc.h>
++#include <dt-bindings/interconnect/qcom,sm6125.h>
+ 
+ / {
+ 	interrupt-parent = <&intc>;
+@@ -1470,6 +1472,72 @@ mdss_dsi0_phy: phy@5e94400 {
+ 			};
+ 		};
+ 
++		venus: video-codec@5a00000 {
++			compatible = "qcom,sm6125-venus";
++			reg = <0x0 0x05a00000 0x0 0xf0000>;
++			interrupts = <GIC_SPI 225 IRQ_TYPE_LEVEL_HIGH>;
++
++			power-domains = <&videocc VENUS_GDSC>,
++					<&videocc VCODEC0_GDSC>,
++					<&rpmpd SM6125_VDDCX>;
++			power-domain-names = "venus",
++					     "vcodec0",
++					     "cx";
++			operating-points-v2 = <&venus_opp_table>;
++
++			clocks = <&videocc VIDEO_CC_VENUS_CTL_CORE_CLK>,
++				 <&videocc VIDEO_CC_VENUS_AHB_CLK>,
++				 <&videocc VIDEO_CC_VENUS_CTL_AXI_CLK>,
++				 <&videocc VIDEO_CC_VCODEC0_CORE_CLK>,
++				 <&videocc VIDEO_CC_VCODEC0_AXI_CLK>;
++			clock-names = "core",
++				      "iface",
++				      "bus",
++				      "vcodec0_core",
++				      "vcodec0_bus";
++
++			iommus = <&apps_smmu 0x840 0x20>;
++			memory-region = <&venus_mem>;
++
++			interconnects = <&mmnrt_virt SM6125_ICC_MASTER_VIDEO_P0
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>,
++					<&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &config_noc SM6125_ICC_SLAVE_VENUS_CFG>;
++			interconnect-names = "video-mem",
++					     "cpu-cfg";
++
++			status = "disabled";
++
++			venus_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-133333333 {
++					opp-hz = /bits/ 64 <133333333>;
++					required-opps = <&rpmpd_opp_low_svs>;
++				};
++
++				opp-240000000 {
++					opp-hz = /bits/ 64 <240000000>;
++					required-opps = <&rpmpd_opp_svs>;
++				};
++
++				opp-300000000 {
++					opp-hz = /bits/ 64 <300000000>;
++					required-opps = <&rpmpd_opp_svs_plus>;
++				};
++
++				opp-380000000 {
++					opp-hz = /bits/ 64 <380000000>;
++					required-opps = <&rpmpd_opp_nom>;
++				};
++
++				opp-410000000 {
++					opp-hz = /bits/ 64 <410000000>;
++					required-opps = <&rpmpd_opp_turbo>;
++				};
++			};
++		};
++
+ 		videocc: clock-controller@5b00000 {
+ 			compatible = "qcom,qcs615-videocc";
+ 			reg = <0x0 0x05b00000 0x0 0x10000>;
+diff --git a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+index ec309600c..b43605235 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
++++ b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+@@ -2373,3 +2373,7 @@ rpm-master-stats {
+ 		qcom,master-names = "APSS", "MPSS", "ADSP", "CDSP", "TZ";
+ 	};
+ };
++
++&venus {
++	status = "okay";
++};
+-- 
+2.53.0

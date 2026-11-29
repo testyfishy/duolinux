@@ -85,6 +85,18 @@ actual code change). It has not been sent.
 > original `From:`/`Date:` headers preserved. Happy to test whatever you carry
 > forward.
 
+## Staged upstream-ready patch sets (`patches/upstream-ready/`, 2026-11-28)
+
+Clean, separated submission bundles for DuoLinux's own work (`0080`–`0093` and Mesa `25.0.7` Adreno 610) are staged under [`patches/upstream-ready/`](../patches/upstream-ready/) with DT binding headers split from drivers/DTS, commit messages wrapped `<=75` chars, `checkpatch.pl --no-tree --ignore FILE_PATH_CHANGES,MISSING_SIGN_OFF,FROM_SIGN_OFF_MISMATCH` reporting **`0` errors and `0` warnings** across all 19 kernel patches, and `0000-cover-letter.txt` checklists in each directory (`[OWNER-SOB-REQUIRED]` — add your real `From:` / `Signed-off-by:` via `git commit -s` before `git send-email` or opening MRs; nothing has been sent or pushed automatically):
+
+| Bundle | Scope & Source Commits | Target | Submission Readiness |
+|---|---|---|---|
+| [`01-sm6125-interconnect-venus/`](../patches/upstream-ready/01-sm6125-interconnect-venus/) (`11` patches) | `0084`, `0085`, `0086`, `0087`, `0090`, `0093` split into dt-bindings headers, `sm6125`/`icc-rpm` drivers, `venus` AR50 + buffer fix, `sm6125.dtsi`, and Duo Lite DTS | `linux-arm-msm`, `linux-pm`, `linux-media`, `devicetree` | `0007` (`venc` capture buffer fix) & `0006` (`sm6125_res`) are standalone upstreamable; `0001`–`0005` & `0008`–`0011` need companion DT binding YAML docs + `make dtbs_check` |
+| [`02-asoc-aw88166-lpass/`](../patches/upstream-ready/02-asoc-aw88166-lpass/) (`3` patches) | `0089` (`aw88166` stop-check mask `0x480a`), `0080` (`q6asm` POPP gain RFC), `0081` (`lpass-tx-macro` VA-DMIC RFC) + AW88166 volume alignment note | `alsa-devel`, `linux-arm-msm` | **`0001` (`0089`) ready for mainline submission**; `0002`–`0003` marked `[RFC]` (upstream will prefer mixer controls / proper clock consumer links) |
+| [`03-power-display-and-board/`](../patches/upstream-ready/03-power-display-and-board/) (`5` patches) | `0088` (`qcom_smbx` charge limits), `0091` (Duo Lite TRNG + VA DMIC rate DT), `0083` (DPU SmartDMA/cursor RFC), `0092` (`pwm_bl` RFC), `0082` (bottom panel clock RFC) | `linux-pm`, `linux-arm-msm`, `dri-devel` | `0001`–`0002` align with mainline interfaces; `0003`–`0005` marked `[RFC]` for board/downstream coordination |
+| [`04-mesa-25.0.7-a610/`](../patches/upstream-ready/04-mesa-25.0.7-a610/) (`1` patch) | [`0001-freedreno-a610-registers-25.0.7.patch`](../patches/mesa/0001-freedreno-a610-registers-25.0.7.patch) (`GPUId(610)` `highest_bank_bit=14`, `has_8bpp_ubwc=False`, `a610_raw_magic_regs`) | Mesa / Freedreno MR | Ready after renaming `A7XX_VFD_UNKNOWN_A600` to current mainline `a6xx.xml` naming (`VFD_DBG_ECO_CNTL`) |
+| [`05-rocknix-report/`](../patches/upstream-ready/05-rocknix-report/0000-rocknix-7.2.11-report.txt) | Updated `7.2.11` + `0032` + `0080`–`0093` + InputPlumber `v0.85.0` + `7.3.5` audio bisect summary | ROCKNIX Discord / PR | Draft report ready for manual posting |
+
 ## Not doing
 
 - submitting the DPU rotator, the PSCI fallback or the Wi-Fi workarounds

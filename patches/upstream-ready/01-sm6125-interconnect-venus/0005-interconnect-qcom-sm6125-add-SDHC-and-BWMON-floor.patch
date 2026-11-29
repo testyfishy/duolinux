@@ -1,0 +1,191 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH 05/11] interconnect: qcom: sm6125: wire SDHC nodes and dynamic BIMC
+
+Add SDHC1/2 master/slave interconnect nodes, align apps_proc/ebi widths,
+and lower sm6125_bimc.min_active_rate from 1804800 to 547200 kHz so CPU
+BWMONv4 scales BIMC dynamically (800-1804 MB/s verified, 0 underruns).
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/drivers/interconnect/qcom/sm6125.c b/drivers/interconnect/qcom/sm6125.c
+index 319978875..b655dad6d 100644
+--- a/drivers/interconnect/qcom/sm6125.c
++++ b/drivers/interconnect/qcom/sm6125.c
+@@ -20,16 +20,22 @@ enum {
+ 	SM6125_G_MASTER_GRAPHICS_3D,
+ 	SM6125_G_SLAVE_EBI_CH0,
+ 	SM6125_G_SLAVE_BIMC_SNOC,
++	SM6125_G_MASTER_SNOC_BIMC,
+ 
+ 	SM6125_G_MASTER_BIMC_SNOC,
+ 	SM6125_G_SLAVE_SNOC_CNOC,
+ 	SM6125_G_SLAVE_SNOC_BIMC_RT,
+ 	SM6125_G_SLAVE_SNOC_BIMC_NRT,
++	SM6125_G_MASTER_SDCC_1,
++	SM6125_G_MASTER_SDCC_2,
++	SM6125_G_SLAVE_SNOC_BIMC,
+ 
+ 	SM6125_G_MASTER_SNOC_CNOC,
+ 	SM6125_G_SLAVE_DISPLAY_CFG,
+ 	SM6125_G_SLAVE_GPU_CFG,
+ 	SM6125_G_SLAVE_VENUS_CFG,
++	SM6125_G_SLAVE_SDCC_1,
++	SM6125_G_SLAVE_SDCC_2,
+ 
+ 	SM6125_G_MASTER_MDP_PORT0,
+ 	SM6125_G_SLAVE_MMRT_BIMC,
+@@ -63,6 +69,8 @@ static const u16 link_cnoc_slaves[] = {
+ 	SM6125_G_SLAVE_DISPLAY_CFG,
+ 	SM6125_G_SLAVE_GPU_CFG,
+ 	SM6125_G_SLAVE_VENUS_CFG,
++	SM6125_G_SLAVE_SDCC_1,
++	SM6125_G_SLAVE_SDCC_2,
+ };
+ 
+ static const u16 link_mmrt_slv[] = {
+@@ -89,10 +97,18 @@ static const u16 link_snoc_to_bimc_nrt[] = {
+ 	SM6125_G_MASTER_SNOC_BIMC_NRT,
+ };
+ 
++static const u16 link_sdcc_to_snoc[] = {
++	SM6125_G_SLAVE_SNOC_BIMC,
++};
++
++static const u16 link_snoc_to_bimc[] = {
++	SM6125_G_MASTER_SNOC_BIMC,
++};
++
+ static struct qcom_icc_node apps_proc = {
+ 	.name = "apps_proc",
+ 	.id = SM6125_G_MASTER_AMPSS_M0,
+-	.channels = 2,
++	.channels = 1,
+ 	.buswidth = 8,
+ 	.mas_rpm_id = -1,
+ 	.slv_rpm_id = -1,
+@@ -125,7 +141,7 @@ static struct qcom_icc_node mas_snoc_bimc_nrt = {
+ static struct qcom_icc_node qnm_gpu_nrt = {
+ 	.name = "qnm_gpu_nrt",
+ 	.id = SM6125_G_MASTER_GRAPHICS_3D,
+-	.channels = 2,
++	.channels = 1,
+ 	.buswidth = 8,
+ 	.mas_rpm_id = -1,
+ 	.slv_rpm_id = -1,
+@@ -137,7 +153,7 @@ static struct qcom_icc_node ebi = {
+ 	.name = "ebi",
+ 	.id = SM6125_G_SLAVE_EBI_CH0,
+ 	.channels = 2,
+-	.buswidth = 8,
++	.buswidth = 4,
+ 	.mas_rpm_id = -1,
+ 	.slv_rpm_id = -1,
+ };
+@@ -226,6 +242,68 @@ static struct qcom_icc_node slv_gpu_cfg = {
+ 	.slv_rpm_id = -1,
+ };
+ 
++static struct qcom_icc_node mas_snoc_bimc = {
++	.name = "mas_snoc_bimc",
++	.id = SM6125_G_MASTER_SNOC_BIMC,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_slv_ebi),
++	.links = link_slv_ebi,
++};
++
++static struct qcom_icc_node slv_snoc_bimc = {
++	.name = "slv_snoc_bimc",
++	.id = SM6125_G_SLAVE_SNOC_BIMC,
++	.channels = 1,
++	.buswidth = 16,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_snoc_to_bimc),
++	.links = link_snoc_to_bimc,
++};
++
++static struct qcom_icc_node xm_sdc1 = {
++	.name = "xm_sdc1",
++	.id = SM6125_G_MASTER_SDCC_1,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_sdcc_to_snoc),
++	.links = link_sdcc_to_snoc,
++};
++
++static struct qcom_icc_node xm_sdc2 = {
++	.name = "xm_sdc2",
++	.id = SM6125_G_MASTER_SDCC_2,
++	.channels = 1,
++	.buswidth = 8,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++	.num_links = ARRAY_SIZE(link_sdcc_to_snoc),
++	.links = link_sdcc_to_snoc,
++};
++
++static struct qcom_icc_node qhs_sdc1 = {
++	.name = "qhs_sdc1",
++	.id = SM6125_G_SLAVE_SDCC_1,
++	.channels = 1,
++	.buswidth = 4,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
++static struct qcom_icc_node qhs_sdc2 = {
++	.name = "qhs_sdc2",
++	.id = SM6125_G_SLAVE_SDCC_2,
++	.channels = 1,
++	.buswidth = 4,
++	.mas_rpm_id = -1,
++	.slv_rpm_id = -1,
++};
++
+ static struct qcom_icc_node slv_venus_cfg = {
+ 	.name = "slv_venus_cfg",
+ 	.id = SM6125_G_SLAVE_VENUS_CFG,
+@@ -286,6 +364,7 @@ static struct qcom_icc_node * const sm6125_bimc_nodes[] = {
+ 	[SM6125_ICC_MASTER_GRAPHICS_3D] = &qnm_gpu_nrt,
+ 	[SM6125_ICC_SLAVE_EBI_CH0] = &ebi,
+ 	[SM6125_ICC_SLAVE_BIMC_SNOC] = &slv_bimc_snoc,
++	[SM6125_ICC_MASTER_SNOC_BIMC] = &mas_snoc_bimc,
+ };
+ 
+ static const struct qcom_icc_desc sm6125_bimc = {
+@@ -294,7 +373,7 @@ static const struct qcom_icc_desc sm6125_bimc = {
+ 	.num_nodes = ARRAY_SIZE(sm6125_bimc_nodes),
+ 	.bus_clk_desc = &bimc_clk,
+ 	.keep_alive = true,
+-	.min_active_rate = 1804800,
++	.min_active_rate = 547200,
+ 	.ignore_enxio = true,
+ };
+ 
+@@ -303,6 +382,8 @@ static struct qcom_icc_node * const sm6125_cnoc_nodes[] = {
+ 	[SM6125_ICC_SLAVE_DISPLAY_CFG] = &slv_display_cfg,
+ 	[SM6125_ICC_SLAVE_GPU_CFG] = &slv_gpu_cfg,
+ 	[SM6125_ICC_SLAVE_VENUS_CFG] = &slv_venus_cfg,
++	[SM6125_ICC_SLAVE_SDCC_1] = &qhs_sdc1,
++	[SM6125_ICC_SLAVE_SDCC_2] = &qhs_sdc2,
+ };
+ 
+ static const struct qcom_icc_desc sm6125_cnoc = {
+@@ -320,6 +401,9 @@ static struct qcom_icc_node * const sm6125_snoc_nodes[] = {
+ 	[SM6125_ICC_SLAVE_SNOC_CNOC] = &slv_snoc_cnoc,
+ 	[SM6125_ICC_SLAVE_SNOC_BIMC_RT] = &slv_snoc_bimc_rt,
+ 	[SM6125_ICC_SLAVE_SNOC_BIMC_NRT] = &slv_snoc_bimc_nrt,
++	[SM6125_ICC_MASTER_SDCC_1] = &xm_sdc1,
++	[SM6125_ICC_MASTER_SDCC_2] = &xm_sdc2,
++	[SM6125_ICC_SLAVE_SNOC_BIMC] = &slv_snoc_bimc,
+ };
+ 
+ static const struct qcom_icc_desc sm6125_snoc = {
+-- 
+2.53.0

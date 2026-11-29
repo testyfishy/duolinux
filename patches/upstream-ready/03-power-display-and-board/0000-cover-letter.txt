@@ -1,0 +1,16 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH/RFC 0/5] power/arm64/drm: SMBx charge limit, Duo Lite DTS, and display RFC
+
+1. UPSTREAMABLE WITH DRIVER COORDINATION:
+   - `0001` (`0088`): qcom_smbx charge_control_start/end_threshold properties
+     verified live at 0 uA battery passthrough (target `linux-pm`).
+   - `0002` (`0091`): Duo Lite DT fixes for qcom,trng (&rng) and VA DMIC rate
+     (target `linux-arm-msm` alongside board DTS).
+
+2. BOARD / DOWNSTREAM RFC (`0003`-`0005`):
+   - `0003` (`0083`): SM6125 DPU SmartDMA + hardware cursor plane.
+   - `0004` (`0092`): pwm_bl `backlight-type-platform` DT override to isolate
+     top vs bottom PWM backlights in KDE PowerDevil (requires DT binding doc
+     or upstream udev alternative).
+   - `0005` (`0082`): Duo Lite bottom panel driver aligned to 84848 kHz
+     matching DSI-1 physical 59.812 Hz vblank cadence.

@@ -1,0 +1,20 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [RFC PATCH] freedreno: split Adreno 610 (A610) context-init & UBWC table
+
+Target: Mesa / Freedreno MR (`mesa-dev` / `gitlab.freedesktop.org/mesa/mesa`)
+
+Why this change is needed:
+  Mesa 25.0.7 groups GPUId(610) with GPUId(605/608/612) using generic A605
+  parameters (`highest_bank_bit = 13`, `has_8bpp_ubwc = True`). On SM6125 /
+  SM6115 Adreno 610, stock Android 14 context initialization uses:
+    - highest_bank_bit = 14, ubwc_swizzle = 0x7, macrotile_mode = 0
+    - A6XXProps(prim_alloc_threshold = 0x3, has_8bpp_ubwc = False)
+    - 33-entry a610_raw_magic_regs sequence from Android 14 blob
+
+Note for Mesa main MR cleanup (versus this 25.0.7 backport):
+  1. In Mesa 25.0.7, `magic.*` emits after `magic_raw[]`, so both tables carry
+     the overrides (`TPL1_DBG_ECO_CNTL`, `SP_CHICKEN_BITS`, `UCHE_UNKNOWN_0E12`).
+  2. Newer Mesa renamed `A7XX_VFD_UNKNOWN_A600` -> `A6XX_VFD_DBG_ECO_CNTL`; align
+     register names with current `src/freedreno/registers/adreno/a6xx.xml` before
+     opening the upstream MR.
+  3. Add your real `[OWNER-SOB-REQUIRED]` line and CI hardware test notes.

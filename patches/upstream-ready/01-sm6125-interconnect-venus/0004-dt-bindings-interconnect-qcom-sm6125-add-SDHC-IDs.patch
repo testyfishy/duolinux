@@ -1,0 +1,40 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH 04/11] dt-bindings: interconnect: sm6125: add SDHC1/2 and SNOC IDs
+
+Add SM6125_ICC_MASTER_SNOC_BIMC, SM6125_ICC_MASTER_SDCC_{1,2}, and
+SM6125_ICC_SLAVE_SDCC_{1,2} binding IDs for eMMC/SDHC interconnect links.
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/include/dt-bindings/interconnect/qcom,sm6125.h b/include/dt-bindings/interconnect/qcom,sm6125.h
+index 94e8a217c..380281661 100644
+--- a/include/dt-bindings/interconnect/qcom,sm6125.h
++++ b/include/dt-bindings/interconnect/qcom,sm6125.h
+@@ -13,18 +13,24 @@
+ #define SM6125_ICC_MASTER_GRAPHICS_3D		3
+ #define SM6125_ICC_SLAVE_EBI_CH0		4
+ #define SM6125_ICC_SLAVE_BIMC_SNOC		5
++#define SM6125_ICC_MASTER_SNOC_BIMC		6
+ 
+ /* CNOC */
+ #define SM6125_ICC_MASTER_SNOC_CNOC		0
+ #define SM6125_ICC_SLAVE_DISPLAY_CFG		1
+ #define SM6125_ICC_SLAVE_GPU_CFG		2
+ #define SM6125_ICC_SLAVE_VENUS_CFG		3
++#define SM6125_ICC_SLAVE_SDCC_1			4
++#define SM6125_ICC_SLAVE_SDCC_2			5
+ 
+ /* SNOC */
+ #define SM6125_ICC_MASTER_BIMC_SNOC		0
+ #define SM6125_ICC_SLAVE_SNOC_CNOC		1
+ #define SM6125_ICC_SLAVE_SNOC_BIMC_RT		2
+ #define SM6125_ICC_SLAVE_SNOC_BIMC_NRT		3
++#define SM6125_ICC_MASTER_SDCC_1		4
++#define SM6125_ICC_MASTER_SDCC_2		5
++#define SM6125_ICC_SLAVE_SNOC_BIMC		6
+ 
+ /* MMRT_VIRT */
+ #define SM6125_ICC_MASTER_MDP_PORT0		0
+-- 
+2.53.0

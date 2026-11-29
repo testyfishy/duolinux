@@ -1,0 +1,24 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [RFC PATCH 00/12] interconnect/media: Qualcomm SM6125 NoC, Venus AR50, and BWMONv4
+
+This sequential 12-patch series separates DT binding headers, driver changes,
+and device-tree additions from DuoLinux commits 0084-0087, 0090, and 0093 so
+each patch touches a given file at most once and passes checkpatch cleanly:
+
+  0001 - dt-bindings: interconnect: qcom,sm6125.h base provider IDs (0084)
+  0002 - interconnect: qcom: SM6125 SMD-RPM NoC provider driver (0084)
+  0003 - interconnect: qcom: per-provider min_active_rate floor (0087)
+  0004 - dt-bindings: interconnect: qcom,sm6125.h SDHC1/2 IDs (0093)
+  0005 - interconnect: qcom: sm6125: SDHC nodes & 547.2 MHz floor (0093)
+  0006 - media: qcom: venus: SM6125 AR50 resource table (0085 driver)
+  0007 - media: qcom: venus: fix encoder capture buffer size >=720p (0086)
+  0008 - arm64: dts: qcom: sm6125: add NoC & videocc nodes (0084 DTS)
+  0009 - arm64: dts: qcom: sm6125: add Venus node & Duo Lite enable (0085 DTS)
+  0010 - arm64: dts: qcom: sm6125: wire MDSS & GPU ICC votes (0090 DTS)
+  0011 - arm64: dts: qcom: sm6125: add CPU BWMONv4 & SDHC1/2 ICC (0093 DTS)
+
+Note: Upstream mainline submission requires companion YAML binding docs
+for qcom,sm6125-{bimc,cnoc,snoc}, qcom,sm6125-cpu-bwmon, and qcom,sm6125-venus,
+plus running `make dtbs_check` and adding real `[OWNER-SOB-REQUIRED]` lines.
+Patches 0006-0007 can also be submitted standalone to `linux-media` (`0007` is
+a clean stable bugfix for AR50 >=720p encoding).

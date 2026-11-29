@@ -1,0 +1,70 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH 08/11] arm64: dts: qcom: sm6125: add interconnect and videocc nodes
+
+Add system_noc, config_noc, mmrt_virt, mmnrt_virt, bimc, and
+qcs615-compatible videocc@5b00000 nodes to sm6125.dtsi.
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index a3caf5c87..4b9a30cd2 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -1245,6 +1245,34 @@ usb3_dwc3: usb@4e00000 {
+ 			};
+ 		};
+ 
++		system_noc: interconnect@1880000 {
++			compatible = "qcom,sm6125-snoc";
++			reg = <0x0 0x01880000 0x0 0x60200>;
++			#interconnect-cells = <1>;
++		};
++
++		config_noc: interconnect@1900000 {
++			compatible = "qcom,sm6125-cnoc";
++			reg = <0x0 0x01900000 0x0 0x8200>;
++			#interconnect-cells = <1>;
++		};
++
++		mmrt_virt: interconnect-mmrt {
++			compatible = "qcom,sm6125-mmrt-virt";
++			#interconnect-cells = <1>;
++		};
++
++		mmnrt_virt: interconnect-mmnrt {
++			compatible = "qcom,sm6125-mmnrt-virt";
++			#interconnect-cells = <1>;
++		};
++
++		bimc: interconnect@4480000 {
++			compatible = "qcom,sm6125-bimc";
++			reg = <0x0 0x04480000 0x0 0x80000>;
++			#interconnect-cells = <1>;
++		};
++
+ 		sram@4690000 {
+ 			compatible = "qcom,rpm-stats";
+ 			reg = <0x0 0x04690000 0x0 0x10000>;
+@@ -1442,6 +1470,19 @@ mdss_dsi0_phy: phy@5e94400 {
+ 			};
+ 		};
+ 
++		videocc: clock-controller@5b00000 {
++			compatible = "qcom,qcs615-videocc";
++			reg = <0x0 0x05b00000 0x0 0x10000>;
++			clocks = <&rpmcc RPM_SMD_XO_CLK_SRC>,
++				 <&sleep_clk>;
++			clock-names = "bi_tcxo", "sleep_clk";
++			power-domains = <&rpmpd SM6125_VDDCX>;
++			required-opps = <&rpmpd_opp_ret>;
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++			#power-domain-cells = <1>;
++		};
++
+ 		dispcc: clock-controller@5f00000 {
+ 			compatible = "qcom,sm6125-dispcc";
+ 			reg = <0x0 0x05f00000 0x0 0x20000>;
+-- 
+2.53.0

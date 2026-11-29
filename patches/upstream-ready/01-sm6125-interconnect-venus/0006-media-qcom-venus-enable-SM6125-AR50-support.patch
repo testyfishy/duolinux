@@ -1,0 +1,70 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH 06/11] media: qcom: venus: add SM6125 AR50 resource table
+
+Add SM6125 Venus AR50 (HFI_VERSION_4XX) resource table and OF match entry
+loading qcom/sm6125/venus.mdt. Verified 1080p30 H.264 decode (-87.7% CPU)
+and GStreamer 1080p30/720p HW encode with zero kernel/SMMU faults.
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 243e342b0..64e879f95 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -964,6 +964,45 @@ static const struct bw_tbl sc7180_bw_table_dec[] = {
+ 	{  244800,  530000, 0,  583000, 0 },	/* 1920x1080@30 */
+ };
+ 
++static const struct freq_tbl sm6125_freq_table[] = {
++	{  0, 410000000 },
++	{  0, 380000000 },
++	{  0, 300000000 },
++	{  0, 240000000 },
++	{  0, 133333333 },
++};
++
++static const struct venus_resources sm6125_res = {
++	.freq_tbl = sm6125_freq_table,
++	.freq_tbl_size = ARRAY_SIZE(sm6125_freq_table),
++	.bw_tbl_enc = sc7180_bw_table_enc,
++	.bw_tbl_enc_size = ARRAY_SIZE(sc7180_bw_table_enc),
++	.bw_tbl_dec = sc7180_bw_table_dec,
++	.bw_tbl_dec_size = ARRAY_SIZE(sc7180_bw_table_dec),
++	.clks = { "core", "iface", "bus" },
++	.clks_num = 3,
++	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
++	.vcodec_clks_num = 2,
++	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
++	.vcodec_pmdomains_num = 2,
++	.opp_pmdomain = (const char *[]) { "cx" },
++	.opp_pmdomain_num = 1,
++	.vcodec_num = 1,
++	.hfi_version = HFI_VERSION_4XX,
++	.vpu_version = VPU_VERSION_AR50,
++	.vmem_id = VIDC_RESOURCE_NONE,
++	.vmem_size = 0,
++	.vmem_addr = 0,
++	.dma_mask = 0xe0000000 - 1,
++	.cp_start = 0,
++	.cp_size = 0x70800000,
++	.cp_nonpixel_start = 0x1000000,
++	.cp_nonpixel_size = 0x24800000,
++	.fwname = "qcom/sm6125/venus.mdt",
++	.dec_nodename = "video-decoder",
++	.enc_nodename = "video-encoder",
++};
++
+ static const struct venus_resources sc7180_res = {
+ 	.freq_tbl = sc7180_freq_table,
+ 	.freq_tbl_size = ARRAY_SIZE(sc7180_freq_table),
+@@ -1176,6 +1215,7 @@ static const struct of_device_id venus_dt_match[] = {
+ 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
+ 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
+ 	{ .compatible = "qcom,qcm2290-venus", .data = &qcm2290_res, },
++	{ .compatible = "qcom,sm6125-venus", .data = &sm6125_res, },
+ 	{ .compatible = "qcom,sc7180-venus", .data = &sc7180_res, },
+ 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
+ 	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },
+-- 
+2.53.0

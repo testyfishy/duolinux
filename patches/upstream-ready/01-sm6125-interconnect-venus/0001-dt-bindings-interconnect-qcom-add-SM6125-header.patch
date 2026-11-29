@@ -1,0 +1,54 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH 01/11] dt-bindings: interconnect: add Qualcomm SM6125 IDs
+
+Add initial Qualcomm SM6125 interconnect consumer IDs covering BIMC,
+CNOC, SNOC, MMRT_VIRT, and MMNRT_VIRT providers.
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/include/dt-bindings/interconnect/qcom,sm6125.h b/include/dt-bindings/interconnect/qcom,sm6125.h
+new file mode 100644
+index 000000000..94e8a217c
+--- /dev/null
++++ b/include/dt-bindings/interconnect/qcom,sm6125.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * SM6125 minimal interconnect IDs
++ */
++
++#ifndef __DT_BINDINGS_INTERCONNECT_QCOM_SM6125_H
++#define __DT_BINDINGS_INTERCONNECT_QCOM_SM6125_H
++
++/* BIMC */
++#define SM6125_ICC_MASTER_AMPSS_M0		0
++#define SM6125_ICC_MASTER_SNOC_BIMC_RT		1
++#define SM6125_ICC_MASTER_SNOC_BIMC_NRT		2
++#define SM6125_ICC_MASTER_GRAPHICS_3D		3
++#define SM6125_ICC_SLAVE_EBI_CH0		4
++#define SM6125_ICC_SLAVE_BIMC_SNOC		5
++
++/* CNOC */
++#define SM6125_ICC_MASTER_SNOC_CNOC		0
++#define SM6125_ICC_SLAVE_DISPLAY_CFG		1
++#define SM6125_ICC_SLAVE_GPU_CFG		2
++#define SM6125_ICC_SLAVE_VENUS_CFG		3
++
++/* SNOC */
++#define SM6125_ICC_MASTER_BIMC_SNOC		0
++#define SM6125_ICC_SLAVE_SNOC_CNOC		1
++#define SM6125_ICC_SLAVE_SNOC_BIMC_RT		2
++#define SM6125_ICC_SLAVE_SNOC_BIMC_NRT		3
++
++/* MMRT_VIRT */
++#define SM6125_ICC_MASTER_MDP_PORT0		0
++#define SM6125_ICC_SLAVE_MMRT_BIMC		1
++
++/* MMNRT_VIRT */
++#define SM6125_ICC_MASTER_VIDEO_P0		0
++#define SM6125_ICC_SLAVE_MMNRT_BIMC		1
++
++#endif
+-- 
+2.53.0

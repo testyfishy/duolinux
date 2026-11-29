@@ -1,0 +1,137 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH 11/11] arm64: dts: qcom: sm6125: add CPU BWMONv4 and SDHC1/2 ICC
+
+Wire bwmon_ddr@1b8e200 (qcom,sdm845-bwmon, GIC_SPI 421, 10-step OPP
+table) and SDHC1/SDHC2 interconnect properties on SM6125.
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index 61d3cb86e..e79befcb9 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -703,6 +703,50 @@ rng: rng@1b53000 {
+ 			clock-names = "core";
+ 		};
+ 
++		bwmon_ddr: pmu@1b8e200 {
++			compatible = "qcom,sm6125-cpu-bwmon", "qcom,sdm845-bwmon";
++			reg = <0x0 0x01b8e200 0x0 0x300>;
++			interrupts = <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>;
++			interconnects = <&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>;
++			operating-points-v2 = <&cpu_bwmon_opp_table>;
++
++			cpu_bwmon_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-0 {
++					opp-peak-kBps = <800000>;
++				};
++				opp-1 {
++					opp-peak-kBps = <1200000>;
++				};
++				opp-2 {
++					opp-peak-kBps = <1804000>;
++				};
++				opp-3 {
++					opp-peak-kBps = <2188000>;
++				};
++				opp-4 {
++					opp-peak-kBps = <2724000>;
++				};
++				opp-5 {
++					opp-peak-kBps = <3072000>;
++				};
++				opp-6 {
++					opp-peak-kBps = <4068000>;
++				};
++				opp-7 {
++					opp-peak-kBps = <5412000>;
++				};
++				opp-8 {
++					opp-peak-kBps = <6220000>;
++				};
++				opp-9 {
++					opp-peak-kBps = <7216000>;
++				};
++			};
++		};
++
+ 		spmi_bus: spmi@1c40000 {
+ 			compatible = "qcom,spmi-pmic-arb";
+ 			reg = <0x0 0x01c40000 0x0 0x1100>,
+@@ -743,6 +787,12 @@ sdhc_1: mmc@4744000 {
+ 			iommus = <&apps_smmu 0x160 0x0>;
+ 
+ 			power-domains = <&rpmpd RPMPD_VDDCX>;
++			operating-points-v2 = <&sdhc1_opp_table>;
++			interconnects = <&system_noc SM6125_ICC_MASTER_SDCC_1
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>,
++					<&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &config_noc SM6125_ICC_SLAVE_SDCC_1>;
++			interconnect-names = "sdhc-ddr", "cpu-sdhc";
+ 
+ 			qcom,dll-config = <0x000f642c>;
+ 			qcom,ddr-config = <0x80040873>;
+@@ -752,6 +802,22 @@ sdhc_1: mmc@4744000 {
+ 			supports-cqe;
+ 
+ 			status = "disabled";
++
++			sdhc1_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-100000000 {
++					opp-hz = /bits/ 64 <100000000>;
++					opp-peak-kBps = <200000 100000>;
++					opp-avg-kBps = <104000 0>;
++				};
++
++				opp-384000000 {
++					opp-hz = /bits/ 64 <384000000>;
++					opp-peak-kBps = <400000 300000>;
++					opp-avg-kBps = <400000 0>;
++				};
++			};
+ 		};
+ 
+ 		sdhc_2: mmc@4784000 {
+@@ -774,12 +840,34 @@ sdhc_2: mmc@4784000 {
+ 			pinctrl-names = "default", "sleep";
+ 
+ 			power-domains = <&rpmpd RPMPD_VDDCX>;
++			operating-points-v2 = <&sdhc2_opp_table>;
++			interconnects = <&system_noc SM6125_ICC_MASTER_SDCC_2
++					 &bimc SM6125_ICC_SLAVE_EBI_CH0>,
++					<&bimc SM6125_ICC_MASTER_AMPSS_M0
++					 &config_noc SM6125_ICC_SLAVE_SDCC_2>;
++			interconnect-names = "sdhc-ddr", "cpu-sdhc";
+ 
+ 			qcom,dll-config = <0x0007642c>;
+ 			qcom,ddr-config = <0x80040873>;
+ 
+ 			bus-width = <4>;
+ 			status = "disabled";
++
++			sdhc2_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-100000000 {
++					opp-hz = /bits/ 64 <100000000>;
++					opp-peak-kBps = <400000 150000>;
++					opp-avg-kBps = <50000 0>;
++				};
++
++				opp-202000000 {
++					opp-hz = /bits/ 64 <202000000>;
++					opp-peak-kBps = <800000 300000>;
++					opp-avg-kBps = <104000 0>;
++				};
++			};
+ 		};
+ 
+ 		ufs_mem_hc: ufshc@4804000 {
+-- 
+2.53.0

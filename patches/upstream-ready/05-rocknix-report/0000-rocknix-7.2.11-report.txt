@@ -1,0 +1,24 @@
+Subject: SM6115 series on 7.2.11 (+ 7.3.5 audio stall & InputPlumber notes)
+
+Draft message for ROCKNIX Discord / upstream coordination (not auto-sent):
+
+Hi ROCKNIX team — we run Debian 13 (trixie) on the Retroid Pocket Duo Lite
+(SM6125) on top of your `devices/SM6115/patches/linux` series and rebased it
+onto Linux 7.2.11 (`0001`-`0079`, published under `kernel/patches/7.2.11/`).
+
+Highlights & fixes from our hardware verification:
+  1. `0032` (`bq256xx` software JEITA): 78/79 patches applied via `git am -3`;
+     in `0032`, JEITA work initialization must precede `usb_register_notifier()`
+     and `devm_add_action_or_reset()`.
+  2. Additional SM6125 / Duo Lite fixes validated on hardware (`0080`-`0093`):
+     - `0089`: `aw88166_stop()` checks `OTHS|OCDS|BSTOCS|UVLS` (0x480a) after
+       Q6AFE MI2S teardown gates clocks, preventing `pa stop check fail:0x0330`.
+     - `0084`+`0085`+`0086`+`0090`+`0093`: provider-first `qnoc-sm6125` +
+       `videocc-qcs615` + Venus AR50 + encoder `bufreq.size` fix + CPU BWMONv4
+       and SDHC1/2 ICC scaling (`0` underruns, 4.66+ GB/s DDR bandwidth).
+  3. InputPlumber v0.85.0: rebased `0003-needs-poll.patch` cleanly atop `0001`
+     and `0002` with duplicate hunk removed (`out/inputplumber-fork/`).
+  4. `7.3.5-nf` rebase status: non-audio subsystems boot cleanly, while
+     `MultiMedia1` stalls at hw_ptr = 480-960; bisect patches for
+     `q6asm_dai_pointer()` and 100 ms LPASS macro autosuspend are staged in
+     `kernel/patches/7.3.5-candidates/`.

@@ -1,0 +1,24 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH/RFC 0/3] ASoC: aw88166 stop-check fix + Q6DSP/LPASS audio notes
+
+Triage for ALSA / ASoC (`alsa-devel`, `linux-arm-msm`):
+
+1. READY FOR UPSTREAM (`0001`):
+   ASoC: codecs: aw88166: check only genuine PA fault bits on stop
+   (`AW88166_BIT_SYSINT_STOP_CHECK` = OTHS | OCDS | BSTOCS | UVLS = 0x480a).
+   On platforms where Q6AFE stops PRIMARY_MI2S_RX BCLK before DAPM POST_PMD
+   calls aw88166_stop(), reading SYSINT returns 0x0330 (CLKI | NOCLKI |
+   switching transition), falsely triggering "pa stop check fail:0x0330".
+
+2. UPSTREAM COORDINATION NOTE (see docs/HELP-WANTED.md #5):
+   Upstream aw88166 exposes hardware attenuation directly (0 = max,
+   1023 = mute), inverting PipeWire/ALSA 0..100% volume curves. Our 7.3.5
+   rebase carries ROCKNIX's aw_dev_ctl_to_atten() / init_volume inversion;
+   aligning one upstream control shape avoids maintaining per-device forks.
+
+3. RFC / DOWNSTREAM WORKAROUNDS (`0002`, `0003`):
+   - `0002` (`0080`): adds popp_topo/vol_gain/ch_gain module parameters to q6asm.
+     Upstream reviewers will prefer an ALSA kcontrol / UCM mixer interface.
+   - `0003` (`0081`): maps sibling va-macro MMIO inside lpass-tx-macro for
+     SM6125 DMIC2/3 clocking. Upstream reviewers will prefer a proper clock
+     consumer / DAPM link rather than cross-node devm_ioremap().

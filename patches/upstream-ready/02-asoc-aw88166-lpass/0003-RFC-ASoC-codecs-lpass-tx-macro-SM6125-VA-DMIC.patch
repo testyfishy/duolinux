@@ -1,0 +1,212 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [RFC PATCH 3/3] ASoC: codecs: lpass-tx-macro: toggle SM6125 VA DMIC clock
+
+Downstream RFC workaround for SM6125 boards routing DMIC2/3 through TX
+decimators without a VA macro DAI link: maps sibling va-macro MMIO to
+clear RESET_ALL_DMICS and configure VA_DMICn_CTL dividers on capture.
+
+NOTE: Add your real From: and Signed-off-by: (`git commit -s`)
+before sending upstream (`[OWNER-SOB-REQUIRED]`).
+---
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index 0cbf50647..b2d72baeb 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -11,6 +11,8 @@
+ #include <sound/soc.h>
+ #include <sound/soc-dapm.h>
+ #include <sound/tlv.h>
++#include <linux/mutex.h>
++#include <linux/of_address.h>
+ #include <linux/of_clk.h>
+ #include <linux/clk-provider.h>
+ 
+@@ -27,6 +29,12 @@
+ #define CDC_TX_SWR_RESET_ENABLE		BIT(1)
+ #define CDC_TX_SWR_CLK_EN_MASK		BIT(0)
+ #define CDC_TX_SWR_CLK_ENABLE		BIT(0)
++#define CDC_VA_TOP_CSR_DMIC0_CTL	(0x0084)
++#define CDC_VA_TOP_CSR_DMIC_CFG		(0x0094)
++#define CDC_VA_DMIC_ENABLE		BIT(0)
++#define CDC_VA_RESET_ALL_DMICS_MASK	BIT(7)
++#define VA_DMIC_MAX_PAIRS		4
++
+ #define CDC_TX_TOP_CSR_TOP_CFG0		(0x0080)
+ #define CDC_TX_TOP_CSR_ANC_CFG		(0x0084)
+ #define CDC_TX_TOP_CSR_SWR_CTRL		(0x0088)
+@@ -254,9 +262,15 @@ struct hpf_work {
+ 	struct delayed_work dwork;
+ };
+ 
++static unsigned int va_dmic_clk_div = 2;
++module_param(va_dmic_clk_div, uint, 0644);
++MODULE_PARM_DESC(va_dmic_clk_div,
++		 "VA DMIC clock divider selector (default 2 = DIV4 / 2.4 MHz)");
++
+ struct tx_macro_data {
+ 	unsigned int flags;
+ 	unsigned int ver;
++	bool needs_va_dmic_clk;
+ 	const struct snd_soc_dapm_widget *extra_widgets;
+ 	size_t extra_widgets_num;
+ 	const struct snd_soc_dapm_route *extra_routes;
+@@ -285,6 +299,11 @@ struct tx_macro {
+ 	int dec_mode[NUM_DECIMATORS];
+ 	struct lpass_macro *pds;
+ 	bool bcs_clk_en;
++	void __iomem *va_base;
++	struct mutex va_dmic_lock;
++	int va_dmic_clk_users[VA_DMIC_MAX_PAIRS];
++	int va_dmic_total_users;
++	int dec_va_dmic_pair[NUM_DECIMATORS];
+ };
+ #define to_tx_macro(_hw) container_of(_hw, struct tx_macro, hw)
+ 
+@@ -906,6 +925,44 @@ static int tx_macro_tx_mixer_put(struct snd_kcontrol *kcontrol,
+ 	return 1;
+ }
+ 
++static void tx_macro_va_dmic_clk_enable(struct tx_macro *tx, int pair,
++					bool enable)
++{
++	u32 ctl_off, cfg;
++
++	if (!tx->va_base || pair < 0 || pair >= VA_DMIC_MAX_PAIRS)
++		return;
++
++	ctl_off = CDC_VA_TOP_CSR_DMIC0_CTL + 4 * pair;
++	mutex_lock(&tx->va_dmic_lock);
++	if (enable) {
++		if (tx->va_dmic_total_users == 0) {
++			cfg = readl(tx->va_base + CDC_VA_TOP_CSR_DMIC_CFG);
++			cfg &= ~CDC_VA_RESET_ALL_DMICS_MASK;
++			writel(cfg, tx->va_base + CDC_VA_TOP_CSR_DMIC_CFG);
++		}
++		tx->va_dmic_total_users++;
++		if (tx->va_dmic_clk_users[pair] == 0) {
++			u32 div = (va_dmic_clk_div & 0x7) << 1;
++
++			writel(div, tx->va_base + ctl_off);
++			writel(div | CDC_VA_DMIC_ENABLE, tx->va_base + ctl_off);
++		}
++		tx->va_dmic_clk_users[pair]++;
++	} else {
++		if (tx->va_dmic_clk_users[pair] > 0 &&
++		    --tx->va_dmic_clk_users[pair] == 0)
++			writel(0, tx->va_base + ctl_off);
++		if (tx->va_dmic_total_users > 0 &&
++		    --tx->va_dmic_total_users == 0) {
++			cfg = readl(tx->va_base + CDC_VA_TOP_CSR_DMIC_CFG);
++			cfg |= CDC_VA_RESET_ALL_DMICS_MASK;
++			writel(cfg, tx->va_base + CDC_VA_TOP_CSR_DMIC_CFG);
++		}
++	}
++	mutex_unlock(&tx->va_dmic_lock);
++}
++
+ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
+ 			       struct snd_kcontrol *kcontrol, int event)
+ {
+@@ -940,6 +997,17 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
+ 							CDC_TX_SWR_DMIC_CLK_SEL_MASK,
+ 							CDC_TX_SWR_MIC_CLK_DEFAULT);
+ 			}
++		} else if (tx->va_base &&
++			   (snd_soc_component_read(component, adc_mux_reg) & 0x03) == MSM_DMIC) {
++			u32 dmic_mux = (snd_soc_component_read(component,
++					CDC_TX_INP_MUX_ADC_MUXn_CFG0(decimator)) >> 4) & 0x0f;
++
++			if (dmic_mux >= 1 && dmic_mux <= 8) {
++				int pair = (dmic_mux - 1) / 2;
++
++				tx_macro_va_dmic_clk_enable(tx, pair, true);
++				tx->dec_va_dmic_pair[decimator] = pair;
++			}
+ 		}
+ 		snd_soc_component_write_field(component, dec_cfg_reg,
+ 					      CDC_TXn_ADC_MODE_MASK,
+@@ -1062,6 +1130,12 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
+ 						      0x0);
+ 			tx->bcs_clk_en = false;
+ 		}
++		if (tx->va_base && tx->dec_va_dmic_pair[decimator] >= 0) {
++			tx_macro_va_dmic_clk_enable(tx,
++						    tx->dec_va_dmic_pair[decimator],
++						    false);
++			tx->dec_va_dmic_pair[decimator] = -1;
++		}
+ 		break;
+ 	}
+ 	return 0;
+@@ -2245,7 +2319,7 @@ static int tx_macro_probe(struct platform_device *pdev)
+ 	struct device_node *np = dev->of_node;
+ 	struct tx_macro *tx;
+ 	void __iomem *base;
+-	int ret, reg;
++	int ret, reg, i;
+ 
+ 	tx = devm_kzalloc(dev, sizeof(*tx), GFP_KERNEL);
+ 	if (!tx)
+@@ -2314,6 +2388,32 @@ static int tx_macro_probe(struct platform_device *pdev)
+ 	tx->active_decimator[TX_MACRO_AIF2_CAP] = -1;
+ 	tx->active_decimator[TX_MACRO_AIF3_CAP] = -1;
+ 
++	mutex_init(&tx->va_dmic_lock);
++	for (i = 0; i < NUM_DECIMATORS; i++)
++		tx->dec_va_dmic_pair[i] = -1;
++
++	if (tx->data->needs_va_dmic_clk) {
++		struct device_node *va_np;
++		struct resource va_res;
++
++		va_np = of_find_compatible_node(NULL, NULL, "qcom,sm6125-lpass-va-macro");
++		if (va_np) {
++			if (of_address_to_resource(va_np, 0, &va_res) == 0) {
++				tx->va_base = devm_ioremap(dev, va_res.start,
++							   resource_size(&va_res));
++				if (tx->va_base)
++					dev_info(dev, "mapped VA macro %pR for MSM DMIC clock\n",
++						 &va_res);
++				else
++					dev_warn(dev, "failed to ioremap VA macro %pR\n",
++						 &va_res);
++			}
++			of_node_put(va_np);
++		} else {
++			dev_warn(dev, "VA macro DT node not found for MSM DMIC clock\n");
++		}
++	}
++
+ 	/* set MCLK and NPL rates */
+ 	clk_set_rate(tx->mclk, MCLK_FREQ);
+ 	clk_set_rate(tx->npl, MCLK_FREQ);
+@@ -2482,6 +2582,17 @@ static const struct tx_macro_data lpass_ver_10_sm6115 = {
+ 	.extra_routes_num	= ARRAY_SIZE(tx_audio_map_v9_2),
+ };
+ 
++static const struct tx_macro_data lpass_ver_10_sm6125 = {
++	.flags			= LPASS_MACRO_FLAG_HAS_NPL_CLOCK |
++				  LPASS_MACRO_FLAG_RESET_SWR,
++	.ver			= LPASS_VER_10_0_0,
++	.needs_va_dmic_clk	= true,
++	.extra_widgets		= tx_macro_dapm_widgets_v9_2,
++	.extra_widgets_num	= ARRAY_SIZE(tx_macro_dapm_widgets_v9_2),
++	.extra_routes		= tx_audio_map_v9_2,
++	.extra_routes_num	= ARRAY_SIZE(tx_audio_map_v9_2),
++};
++
+ static const struct tx_macro_data lpass_ver_11 = {
+ 	.flags			= LPASS_MACRO_FLAG_RESET_SWR,
+ 	.ver			= LPASS_VER_11_0_0,
+@@ -2501,6 +2612,9 @@ static const struct of_device_id tx_macro_dt_match[] = {
+ 		 */
+ 		.compatible = "qcom,sc7280-lpass-tx-macro",
+ 		.data = &lpass_ver_9,
++	}, {
++		.compatible = "qcom,sm6125-lpass-tx-macro",
++		.data = &lpass_ver_10_sm6125,
+ 	}, {
+ 		.compatible = "qcom,sm6115-lpass-tx-macro",
+ 		.data = &lpass_ver_10_sm6115,
+-- 
+2.53.0
