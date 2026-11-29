@@ -75,5 +75,6 @@ add_subdirectory(apps/duomanga)
 add_subdirectory(apps/duoread)
 add_subdirectory(apps/duotube)
 add_subdirectory(apps/duospot)
+add_subdirectory(apps/duosetup)
 
 install(TARGETS duofin RUNTIME DESTINATION bin)

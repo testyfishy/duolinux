@@ -25,24 +25,28 @@ docker run --rm \
             duomanga duomanga-selftest \
             duoread duoread-selftest \
             duotube duotube-selftest \
-            duospot duospot-selftest
+            duospot duospot-selftest \
+            duosetup duosetup-selftest
         aarch64-linux-gnu-strip -s \
             /src/build-arm64/duofin \
             /src/build-arm64/apps/duobooks/duobooks \
             /src/build-arm64/apps/duomanga/duomanga \
             /src/build-arm64/apps/duoread/duoread \
             /src/build-arm64/apps/duotube/duotube \
-            /src/build-arm64/apps/duospot/duospot
+            /src/build-arm64/apps/duospot/duospot \
+            /src/build-arm64/apps/duosetup/duosetup
         file /src/build-arm64/duofin /src/build-arm64/duofin-selftest \
              /src/build-arm64/apps/duobooks/duobooks /src/build-arm64/apps/duobooks/duobooks-selftest \
              /src/build-arm64/apps/duomanga/duomanga /src/build-arm64/apps/duomanga/duomanga-selftest \
              /src/build-arm64/apps/duoread/duoread /src/build-arm64/apps/duoread/duoread-selftest \
              /src/build-arm64/apps/duotube/duotube /src/build-arm64/apps/duotube/duotube-selftest \
-             /src/build-arm64/apps/duospot/duospot /src/build-arm64/apps/duospot/duospot-selftest
+             /src/build-arm64/apps/duospot/duospot /src/build-arm64/apps/duospot/duospot-selftest \
+             /src/build-arm64/apps/duosetup/duosetup /src/build-arm64/apps/duosetup/duosetup-selftest
         ls -lh /src/build-arm64/duofin /src/build-arm64/duofin-selftest \
                /src/build-arm64/apps/duobooks/duobooks /src/build-arm64/apps/duobooks/duobooks-selftest \
                /src/build-arm64/apps/duomanga/duomanga /src/build-arm64/apps/duomanga/duomanga-selftest \
                /src/build-arm64/apps/duoread/duoread /src/build-arm64/apps/duoread/duoread-selftest \
                /src/build-arm64/apps/duotube/duotube /src/build-arm64/apps/duotube/duotube-selftest \
-               /src/build-arm64/apps/duospot/duospot /src/build-arm64/apps/duospot/duospot-selftest
+               /src/build-arm64/apps/duospot/duospot /src/build-arm64/apps/duospot/duospot-selftest \
+               /src/build-arm64/apps/duosetup/duosetup /src/build-arm64/apps/duosetup/duosetup-selftest
     '

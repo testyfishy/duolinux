@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Duo Suite Setup
+Comment=Choose which Duo Suite media & reader applications are enabled
+Exec=/usr/local/bin/duosetup
+Icon=duosetup
+Terminal=false
+Categories=Settings;System;Utility;
+StartupNotify=true
