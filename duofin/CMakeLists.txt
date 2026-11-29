@@ -67,4 +67,7 @@ add_executable(duofin-selftest
 target_compile_options(duofin-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
 target_link_libraries(duofin-selftest PRIVATE duofin_core)
 
+add_subdirectory(shared)
+add_subdirectory(apps/duobooks)
+
 install(TARGETS duofin RUNTIME DESTINATION bin)

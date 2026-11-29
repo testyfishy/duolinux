@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DuoBooks
+Comment=Dual-screen Audiobookshelf player for Retroid Pocket Duo Lite
+Exec=/usr/local/bin/duobooks
+Icon=duobooks
+Terminal=false
+Categories=AudioVideo;Audio;Player;Network;
+StartupNotify=true

@@ -1,0 +1,197 @@
+#include "duo_mpv_audio.h"
+
+#include <QMetaObject>
+#include <mpv/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace duoshared {
+
+DuoMpvAudio::DuoMpvAudio(QObject *parent) : QObject(parent) {
+    m_mpv = mpv_create();
+    if (!m_mpv) {
+        qFatal("duoshared: failed to create mpv audio handle");
+        return;
+    }
+
+    mpv_set_option_string(m_mpv, "terminal", "no");
+    mpv_set_option_string(m_mpv, "msg-level", "all=warn");
+    mpv_set_option_string(m_mpv, "vo", "null");
+    mpv_set_option_string(m_mpv, "vid", "no");
+    mpv_set_option_string(m_mpv, "ao", "pipewire,pulse,alsa");
+    mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
+    mpv_set_option_string(m_mpv, "keep-open", "no");
+    mpv_set_option_string(m_mpv, "cache", "yes");
+    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
+    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
+    mpv_set_option_string(m_mpv, "ytdl", "no");
+
+    if (mpv_initialize(m_mpv) < 0) {
+        qFatal("duoshared: mpv audio initialize failed");
+        return;
+    }
+
+    mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 0, "core-idle", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 0, "cache-buffering-state", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE);
+
+    mpv_set_wakeup_callback(m_mpv, &DuoMpvAudio::onWakeup, this);
+}
+
+DuoMpvAudio::~DuoMpvAudio() {
+    if (m_mpv) {
+        mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
+        mpv_terminate_destroy(m_mpv);
+        m_mpv = nullptr;
+    }
+}
+
+void DuoMpvAudio::onWakeup(void *ctx) {
+    auto *self = static_cast<DuoMpvAudio *>(ctx);
+    QMetaObject::invokeMethod(self, "onMpvEvents", Qt::QueuedConnection);
+}
+
+void DuoMpvAudio::loadTrack(const QString &urlOrPath,
+                            double startSeconds,
+                            const QString &authBearerToken) {
+    if (!m_mpv || urlOrPath.isEmpty())
+        return;
+
+    m_position = std::max(0.0, startSeconds);
+    m_duration = 0.0;
+    m_paused = false;
+
+    if (!authBearerToken.isEmpty() && urlOrPath.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
+        const QByteArray hdr = QStringLiteral("Authorization: Bearer %1").arg(authBearerToken).toUtf8();
+        mpv_set_option_string(m_mpv, "http-header-fields", hdr.constData());
+    } else {
+        mpv_set_option_string(m_mpv, "http-header-fields", "");
+    }
+
+    if (startSeconds > 0.5) {
+        const QByteArray startOpt = QByteArray::number(startSeconds, 'f', 2);
+        mpv_set_option_string(m_mpv, "start", startOpt.constData());
+    } else {
+        mpv_set_option_string(m_mpv, "start", "none");
+    }
+
+    const QByteArray utf8Url = urlOrPath.toUtf8();
+    const char *cmd[] = {"loadfile", utf8Url.constData(), "replace", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
+}
+
+void DuoMpvAudio::stop() {
+    if (!m_mpv)
+        return;
+    const char *cmd[] = {"stop", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
+}
+
+void DuoMpvAudio::setPaused(bool paused) {
+    if (!m_mpv)
+        return;
+    int flag = paused ? 1 : 0;
+    mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
+}
+
+void DuoMpvAudio::togglePause() {
+    if (!m_mpv)
+        return;
+    const char *cmd[] = {"cycle", "pause", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
+}
+
+void DuoMpvAudio::seekAbsolute(double seconds) {
+    if (!m_mpv)
+        return;
+    const QByteArray pos = QByteArray::number(std::max(0.0, seconds), 'f', 2);
+    const char *cmd[] = {"seek", pos.constData(), "absolute", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
+}
+
+void DuoMpvAudio::seekRelative(double deltaSeconds) {
+    if (!m_mpv)
+        return;
+    const QByteArray delta = QByteArray::number(deltaSeconds, 'f', 1);
+    const char *cmd[] = {"seek", delta.constData(), "relative", nullptr};
+    mpv_command_async(m_mpv, 0, cmd);
+}
+
+void DuoMpvAudio::setVolume(int volumePercent) {
+    if (!m_mpv)
+        return;
+    double val = std::clamp(volumePercent, 0, 100);
+    mpv_set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &val);
+}
+
+void DuoMpvAudio::setSpeed(double speed) {
+    if (!m_mpv)
+        return;
+    double val = std::clamp(speed, 0.25, 3.5);
+    mpv_set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &val);
+}
+
+void DuoMpvAudio::onMpvEvents() {
+    while (m_mpv) {
+        mpv_event *ev = mpv_wait_event(m_mpv, 0);
+        if (!ev || ev->event_id == MPV_EVENT_NONE)
+            break;
+
+        switch (ev->event_id) {
+        case MPV_EVENT_PROPERTY_CHANGE: {
+            auto *prop = static_cast<mpv_event_property *>(ev->data);
+            handlePropertyChange(prop->name, prop->format, prop->data);
+            break;
+        }
+        case MPV_EVENT_END_FILE: {
+            auto *eef = static_cast<mpv_event_end_file *>(ev->data);
+            if (eef && eef->reason == MPV_END_FILE_REASON_ERROR) {
+                Q_EMIT playbackError(QStringLiteral("Audio error: %1")
+                                           .arg(QString::fromUtf8(mpv_error_string(eef->error))));
+            } else if (eef && eef->reason == MPV_END_FILE_REASON_EOF) {
+                Q_EMIT trackEnded();
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+void DuoMpvAudio::handlePropertyChange(const char *name, int format, void *data) {
+    if (!name || !data)
+        return;
+
+    if (std::strcmp(name, "time-pos") == 0 && format == MPV_FORMAT_DOUBLE) {
+        m_position = *static_cast<double *>(data);
+        Q_EMIT positionChanged(m_position);
+    } else if (std::strcmp(name, "duration") == 0 && format == MPV_FORMAT_DOUBLE) {
+        m_duration = *static_cast<double *>(data);
+        Q_EMIT durationChanged(m_duration);
+    } else if (std::strcmp(name, "pause") == 0 && format == MPV_FORMAT_FLAG) {
+        m_paused = (*static_cast<int *>(data) != 0);
+        Q_EMIT pauseChanged(m_paused);
+    } else if (std::strcmp(name, "cache-buffering-state") == 0 && format == MPV_FORMAT_INT64) {
+        m_bufferingPercent = static_cast<int>(*static_cast<int64_t *>(data));
+        m_buffering = (m_bufferingPercent > 0 && m_bufferingPercent < 100);
+        Q_EMIT bufferingChanged(m_buffering, m_bufferingPercent);
+    } else if (std::strcmp(name, "core-idle") == 0 && format == MPV_FORMAT_FLAG) {
+        const bool idle = (*static_cast<int *>(data) != 0);
+        Q_EMIT bufferingChanged(idle && !m_paused && m_duration > 0.0, m_bufferingPercent);
+    } else if (std::strcmp(name, "volume") == 0 && format == MPV_FORMAT_DOUBLE) {
+        m_volume = static_cast<int>(std::lround(*static_cast<double *>(data)));
+        Q_EMIT volumeChanged(m_volume);
+    } else if (std::strcmp(name, "speed") == 0 && format == MPV_FORMAT_DOUBLE) {
+        m_speed = *static_cast<double *>(data);
+        Q_EMIT speedChanged(m_speed);
+    }
+}
+
+} // namespace duoshared

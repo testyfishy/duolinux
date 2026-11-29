@@ -4,10 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DUOFIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TARGET="${1:-root@10.55.0.1}"
-BIN_PATH="$DUOFIN_DIR/build-arm64/duofin"
+BUILD_DIR="$DUOFIN_DIR/build-arm64"
 
-if [ ! -f "$BIN_PATH" ]; then
-    echo "Error: $BIN_PATH not found. Run scripts/cross-build.sh first." >&2
+if [ ! -f "$BUILD_DIR/duofin" ]; then
+    echo "Error: $BUILD_DIR/duofin not found. Run scripts/cross-build.sh first." >&2
     exit 1
 fi
 
@@ -18,29 +18,55 @@ elif [ -f "$HOME/.ssh/duo_key" ]; then
     SSH_OPTS+=(-i "$HOME/.ssh/duo_key")
 fi
 
-echo "==> Checking runtime dependency libmpv2 on $TARGET..."
+echo "==> Checking runtime dependencies on $TARGET..."
 ssh -n "${SSH_OPTS[@]}" "$TARGET" '
     dpkg -s libmpv2 >/dev/null 2>&1 || {
         apt-get update && apt-get install -y --no-install-recommends libmpv2
     }
 '
 
-echo "==> Installing duofin binary, icon & desktop launcher..."
-scp "${SSH_OPTS[@]}" "$BIN_PATH" "$TARGET:/tmp/duofin.new"
+stage_kwin_rules="/tmp/duo-suite-kwin-rules.ini"
+cat "$DUOFIN_DIR/packaging/kwin-rules.ini" > "$stage_kwin_rules"
+echo "" >> "$stage_kwin_rules"
+
+echo "==> Installing DuoFin (+ any built Duo suite apps)..."
+scp "${SSH_OPTS[@]}" "$BUILD_DIR/duofin" "$TARGET:/tmp/duofin.new"
 scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/assets/duofin.svg" "$TARGET:/tmp/duofin.svg.new"
 scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/packaging/duofin.desktop" "$TARGET:/tmp/duofin.desktop.new"
-scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/packaging/kwin-rules.ini" "$TARGET:/tmp/duofin-kwin-rules.ini"
 
-ssh "${SSH_OPTS[@]}" "$TARGET" 'bash -s' <<'EOF'
+HAS_DUOBOOKS=0
+if [ -f "$BUILD_DIR/apps/duobooks/duobooks" ]; then
+    HAS_DUOBOOKS=1
+    scp "${SSH_OPTS[@]}" "$BUILD_DIR/apps/duobooks/duobooks" "$TARGET:/tmp/duobooks.new"
+    scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/apps/duobooks/assets/duobooks.svg" "$TARGET:/tmp/duobooks.svg.new"
+    scp "${SSH_OPTS[@]}" "$DUOFIN_DIR/apps/duobooks/packaging/duobooks.desktop" "$TARGET:/tmp/duobooks.desktop.new"
+    cat "$DUOFIN_DIR/apps/duobooks/packaging/kwin-rules.ini" >> "$stage_kwin_rules"
+    echo "" >> "$stage_kwin_rules"
+fi
+
+scp "${SSH_OPTS[@]}" "$stage_kwin_rules" "$TARGET:/tmp/duofin-kwin-rules.ini"
+rm -f "$stage_kwin_rules"
+
+ssh "${SSH_OPTS[@]}" "$TARGET" "HAS_DUOBOOKS=$HAS_DUOBOOKS bash -s" <<'EOF'
 set -euo pipefail
-install -m 0755 /tmp/duofin.new /usr/local/bin/duofin
 mkdir -p /usr/share/icons/hicolor/scalable/apps
-install -m 0644 /tmp/duofin.svg.new /usr/share/icons/hicolor/scalable/apps/duofin.svg
 mkdir -p /home/duo/.local/share/icons/hicolor/scalable/apps
-install -o duo -g duo -m 0644 /tmp/duofin.svg.new /home/duo/.local/share/icons/hicolor/scalable/apps/duofin.svg
-chown duo:duo /home/duo/.local/share/icons /home/duo/.local/share/icons/hicolor /home/duo/.local/share/icons/hicolor/scalable /home/duo/.local/share/icons/hicolor/scalable/apps 2>/dev/null || true
 mkdir -p /home/duo/.local/share/applications
+
+install -m 0755 /tmp/duofin.new /usr/local/bin/duofin
+install -m 0644 /tmp/duofin.svg.new /usr/share/icons/hicolor/scalable/apps/duofin.svg
+install -o duo -g duo -m 0644 /tmp/duofin.svg.new /home/duo/.local/share/icons/hicolor/scalable/apps/duofin.svg
 install -o duo -g duo -m 0644 /tmp/duofin.desktop.new /home/duo/.local/share/applications/duofin.desktop
+
+if [ "${HAS_DUOBOOKS:-0}" -eq 1 ]; then
+    install -m 0755 /tmp/duobooks.new /usr/local/bin/duobooks
+    install -m 0644 /tmp/duobooks.svg.new /usr/share/icons/hicolor/scalable/apps/duobooks.svg
+    install -o duo -g duo -m 0644 /tmp/duobooks.svg.new /home/duo/.local/share/icons/hicolor/scalable/apps/duobooks.svg
+    install -o duo -g duo -m 0644 /tmp/duobooks.desktop.new /home/duo/.local/share/applications/duobooks.desktop
+fi
+
+chown duo:duo /home/duo/.local/share/icons /home/duo/.local/share/icons/hicolor /home/duo/.local/share/icons/hicolor/scalable /home/duo/.local/share/icons/hicolor/scalable/apps 2>/dev/null || true
+
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
@@ -87,7 +113,9 @@ with open(kwin_path, "w", encoding="utf-8") as f:
 PY
 
 chown duo:duo "$KWINRC"
-rm -f /tmp/duofin.new /tmp/duofin.svg.new /tmp/duofin.desktop.new /tmp/duofin-kwin-rules.ini
+rm -f /tmp/duofin.new /tmp/duofin.svg.new /tmp/duofin.desktop.new \
+      /tmp/duobooks.new /tmp/duobooks.svg.new /tmp/duobooks.desktop.new \
+      /tmp/duofin-kwin-rules.ini
 
 if su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure || XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus qdbus6 org.kde.KWin /KWin reconfigure" >/dev/null 2>&1; then
     echo "==> KWin rules reconfigured cleanly."
@@ -96,4 +124,4 @@ else
 fi
 EOF
 
-echo "==> DuoFin installed cleanly on $TARGET."
+echo "==> Duo apps installed cleanly on $TARGET."

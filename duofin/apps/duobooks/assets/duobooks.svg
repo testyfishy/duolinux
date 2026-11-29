@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A0E17"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="topGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bgGrad)" stroke="#26344A" stroke-width="2.5"/>
+  <rect x="18" y="20" width="92" height="50" rx="9" fill="url(#topGrad)"/>
+  <rect x="18" y="20" width="92" height="50" rx="9" fill="none" stroke="#FEF3C7" stroke-opacity="0.28" stroke-width="1.5"/>
+
+  <!-- Headphones + equalizer spine glyph -->
+  <path d="M 47 45 A 17 15 0 0 1 81 45" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round"/>
+  <rect x="43" y="43" width="7" height="15" rx="3.5" fill="#FFFFFF" fill-opacity="0.95"/>
+  <rect x="78" y="43" width="7" height="15" rx="3.5" fill="#FFFFFF" fill-opacity="0.95"/>
+  <rect x="56" y="47" width="3.5" height="11" rx="1.5" fill="#FFFFFF"/>
+  <rect x="62.25" y="42" width="3.5" height="16" rx="1.5" fill="#FFFFFF"/>
+  <rect x="68.5" y="47" width="3.5" height="11" rx="1.5" fill="#FFFFFF"/>
+
+  <rect x="46" y="73" width="36" height="3" rx="1.5" fill="#F59E0B" fill-opacity="0.8"/>
+
+  <rect x="30" y="79" width="68" height="31" rx="7" fill="#0B111E" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="2"/>
+  <rect x="38" y="87" width="52" height="4.5" rx="2.25" fill="#1E293B"/>
+  <rect x="38" y="87" width="30" height="4.5" rx="2.25" fill="#F59E0B"/>
+  <circle cx="68" cy="89.25" r="4" fill="#F8FAFC" stroke="#F59E0B" stroke-width="1.2"/>
+  <rect x="40" y="97.5" width="12" height="5.5" rx="2.75" fill="#334155"/>
+  <rect x="55" y="97" width="18" height="6.5" rx="3.25" fill="#F59E0B"/>
+  <rect x="76" y="97.5" width="12" height="5.5" rx="2.75" fill="#334155"/>
+</svg>
