@@ -9,7 +9,7 @@ BUILD_DIR="$DUOFIN_DIR/build-arm64"
 echo "==> Building cross-compile image ($IMAGE_NAME)..."
 docker build -t "$IMAGE_NAME" -f "$DUOFIN_DIR/Dockerfile.cross" "$DUOFIN_DIR"
 
-echo "==> Cross-compiling DuoFin (aarch64 Debian 13 trixie)..."
+echo "==> Cross-compiling DuoStack (aarch64 Debian 13 trixie)..."
 mkdir -p "$BUILD_DIR"
 docker run --rm \
     -v "$DUOFIN_DIR:/src" \

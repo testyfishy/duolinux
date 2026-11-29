@@ -1,6 +1,6 @@
-# Duo Suite (`duofin/`)
+# DuoStack (`duostack/`)
 
-`duofin/` is a standalone, **GPLv3** **C++20 / Qt 6 + `libmpv2`** application suite engineered specifically for the **Retroid Pocket Duo Lite** dual-screen handheld (`DSI-1` `1200×675` fullscreen *Stage* on top + `DP-1` `800×600` maximized *Deck* on bottom), with automatic single-screen windowed fallback (`--single-screen`) for desktop testing.
+`duostack/` is an in-repo **GPLv3** **C++20 / Qt 6 + `libmpv2`** subproject inside [`duolinux`](../README.md), maintained strictly in connection with the **Retroid Pocket Duo Lite** hardware (`DSI-1` `1200×675` fullscreen *Stage* on top + `DP-1` `800×600` maximized *Deck* on bottom) rather than as a standalone repository, with automatic single-screen windowed fallback (`--single-screen`) for desktop testing.
 
 All seven applications share the common [`duo_shared`](shared/) UI core, standardized typography/spacing, true `#000000` **AMOLED Black** + **Midnight Slate** themes, automatic HTTP/HTTPS URL probing (accepting bare `host:port` without schemes or failing back cleanly), 2-step server-first onboarding, live **top-screen OSK mirroring** onto `DSI-1` when the bottom-screen virtual keyboard (`duo-osk`) opens, hardware gamepad support (`DuoGamepad`), and merged KWin Wayland placement rules.
 
@@ -35,14 +35,14 @@ All seven applications share the common [`duo_shared`](shared/) UI core, standar
 
 ## Cross-Building on an x86_64 Host (Recommended)
 
-`duofin/` ships a reproducible `debian:trixie` (`amd64 → arm64`) Docker toolchain ([`Dockerfile.cross`](Dockerfile.cross) + [`cmake/toolchain-aarch64-debian.cmake`](cmake/toolchain-aarch64-debian.cmake)) that cross-compiles all 7 release binaries and all 7 `*-selftest` harnesses with zero QEMU CPU emulation:
+`duostack/` ships a reproducible `debian:trixie` (`amd64 → arm64`) Docker toolchain ([`Dockerfile.cross`](Dockerfile.cross) + [`cmake/toolchain-aarch64-debian.cmake`](cmake/toolchain-aarch64-debian.cmake)) that cross-compiles all 7 release binaries and all 7 `*-selftest` harnesses with zero QEMU CPU emulation:
 
 ```bash
-cd duofin
+cd duostack
 ./scripts/cross-build.sh
 ```
 
-Stripped `aarch64` binaries are written to `duofin/build-arm64/` (ignored by git).
+Stripped `aarch64` binaries are written to `duostack/build-arm64/` (ignored by git and Nextcloud sync).
 
 ### Deploying to the Duo Lite
 
@@ -66,7 +66,7 @@ sudo apt install --no-install-recommends \
   build-essential cmake ninja-build pkg-config \
   qt6-base-dev libqt6opengl6-dev libgl-dev libgles-dev libmpv-dev zlib1g-dev
 
-cd duofin
+cd duostack
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ./build/duofin --help

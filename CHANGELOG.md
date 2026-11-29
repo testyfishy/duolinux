@@ -10,10 +10,11 @@ All notable changes in **DuoLinux** for the **Retroid Pocket Duo Lite** (`Qualco
 - **Priority 5–6 (Controller, Tailscale & 90s Soak):** Restored `InputPlumber` `L2`/`R2` trigger passthrough and verified `5×` profile switches + 15s soak (`1.60%` of 1 core); verified Tailscale `1.104.7` TUN (`Online=True`, `Health=[]`), 5 GHz Wi-Fi (`5745 MHz`), and a 93.51s continuous `1080p30` Venus decode soak with `0` new `dmesg` errors.
 - **Priority 7–8 (Peripherals & Plasma 6 Polish):** Verified `aw86927-haptics` `EV_FF` force-feedback pulse, RTC, thermals, PD `5V/3A`, `wcd937x` jack detect, and `ath10k_hwmon` firmware `-ETIMEDOUT`; permanently disabled `baloosearchmodule` across `krunnerrc`/`kded6rc` and verified Plasma 6 KWin screenshot/OSK/kglobalaccel responsiveness with `0` failed units.
 
-### Duo Suite (`duofin/`)
+### DuoStack (`duostack/`)
+- Renamed the `duofin/` directory to `duostack/` as the in-repo C++20/Qt6/`libmpv2` application subproject maintained alongside the Duo Lite hardware in `duolinux`.
 - Extracted shared C++20/Qt6 UI core into `duo_shared` (standardized **AMOLED Black** / **Midnight Slate** theme language, opaque `CinemaDimOverlay` rendering, `TouchSlider`, `DuoGamepad`, `DuoMpvAudio`, `0600` atomic `QSaveFile` config writes, and `rule=3` KWin Wayland placement rules across all 7 apps + `duo-guac-*`), plus `install-duo.sh` runtime checks (`yt-dlp` and `/usr/local/bin/duoguac`).
 - Upgraded **DuoFin** (`duofin`) with automatic HTTP/HTTPS URL scheme probing (`host:port` without scheme -> candidate fallback), 2-step server-first onboarding, live **top-screen OSK mirroring** (`DSI-1`) when typing on the bottom virtual keyboard (`DP-1`), and subtitle/mirror persistence fixes (`56/56` live Wayland self-test checks).
-- Hardened and verified all six companion dual-screen C++20/Qt6 applications under `duofin/apps/` end-to-end on live Wayland (`DSI-1` + `DP-1`):
+- Hardened and verified all six companion dual-screen C++20/Qt6 applications under `duostack/apps/` end-to-end on live Wayland (`DSI-1` + `DP-1`):
   - **DuoBooks** (`duobooks`) — Audiobookshelf player & library viewer with multi-track playback, bookmarks, offline cache, sleep timer, and clean replay from start on completed audiobooks (`31/31` self-test checks).
   - **DuoManga** (`duomanga`) — Kavita OPDS-PSE & REST manga/comic reader (continuous scroll, Fit Width/Height, LTR/RTL, zoom, per-chapter offline downloads, PDF `extractPdf=true`, and `31/31` self-test checks).
   - **DuoRead** (`duoread`) — Calibre-Web OPDS & EPUB reader with single-stick scroll isolation, `L1`/`R1` + giant chapter buttons, bookmarks, offline EPUBs, standalone `--open-epub` key isolation, and Flask-Login CSRF `/login` + `/ajax/toggleread/<id>` sync.

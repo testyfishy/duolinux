@@ -31,10 +31,10 @@ Lightweight C++20 / Qt6 dual-screen **Audiobookshelf** client built specifically
 
 ```bash
 # Cross-compile duofin, duo_shared, duobooks, and self-test binaries (ARM64)
-bash duofin/scripts/cross-build.sh
+bash duostack/scripts/cross-build.sh
 
 # Install binaries, desktop entry, SVG icon, and KWin placement rules to the Duo Lite
-DUO_SSH_KEY=~/.ssh/duo_key bash duofin/scripts/install-duo.sh root@10.55.0.1
+DUO_SSH_KEY=~/.ssh/duo_key bash duostack/scripts/install-duo.sh root@10.55.0.1
 ```
 
 ## Self-Test Verification
@@ -42,6 +42,6 @@ DUO_SSH_KEY=~/.ssh/duo_key bash duofin/scripts/install-duo.sh root@10.55.0.1
 `duobooks-selftest` exercises the full UI and REST pipeline against `tests/mock_abs_server.py` (no external network required):
 
 ```bash
-python3 duofin/apps/duobooks/tests/mock_abs_server.py --port 18097 --media-dir /tmp/abs-media &
+python3 duostack/apps/duobooks/tests/mock_abs_server.py --port 18097 --media-dir /tmp/abs-media &
 ./duobooks-selftest --server http://127.0.0.1:18097
 ```

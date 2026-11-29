@@ -24,9 +24,9 @@ Lightweight C++20 / Qt6 dual-screen **Kavita** (REST + OPDS-PSE 1.2) manga and c
 ## Cross-Building, Installing & Self-Test
 
 ```bash
-bash duofin/scripts/cross-build.sh
-DUO_SSH_KEY=~/.ssh/duo_key bash duofin/scripts/install-duo.sh root@10.55.0.1
+bash duostack/scripts/cross-build.sh
+DUO_SSH_KEY=~/.ssh/duo_key bash duostack/scripts/install-duo.sh root@10.55.0.1
 
-python3 duofin/apps/duomanga/tests/mock_kavita_server.py --port 18098 &
+python3 duostack/apps/duomanga/tests/mock_kavita_server.py --port 18098 &
 ./duomanga-selftest --server http://127.0.0.1:18098
 ```

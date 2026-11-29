@@ -1,5 +1,7 @@
 # DuoLinux
 
+### Debian 13 + KDE Plasma 6.3 for the Retroid Pocket Duo Lite — including the [**`duostack`**](#duostack) dual-screen app subproject
+
 Debian 13 (trixie) with a KDE Plasma 6.3 Wayland desktop on the **Retroid Pocket Duo Lite** dual-screen handheld (Qualcomm SM6125, `4× Cortex-A53` + `4× Cortex-A73`, Adreno 610, `5.3 GiB` LPDDR4X). Linux boots from the internal eMMC (`LINUXROOT` ext4, openABL `KERNEL` + DTB on `mmcblk1p88`), Android remains intact with `32 GiB` userdata, and a microSD card carries an independent rescue system.
 
 The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased onto Linux `7.2.11` plus 14 DuoLinux patches ([`0080`](kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch)–[`0093`](kernel/patches/7.2.11/0093-interconnect-qcom-sm6125-enable-BWMONv4-SDHC-ICC-and-dynamic-BIMC.patch)) with netfilter enabled for Tailscale TUN mode and `/opt/mesa-a610` (`Mesa 25.0.7` Adreno 610 backport) promoted system-wide across GLVND and Vulkan. A `7.3.5-nf` rebase is kept on `mmcblk1p88` (`.735nf`) for bisecting upstream audio.
@@ -37,9 +39,9 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 
 ---
 
-## Duo Suite (Dual-Screen C++20 / Qt 6 Applications)
+## DuoStack
 
-[`duofin/`](duofin/) is a self-contained **C++20 / Qt 6 + `libmpv2`** sub-project built specifically for the Duo Lite's dual-display layout (`DSI-1` `1200×675` top *Stage* + `DP-1` `800×600` bottom *Deck*) and cross-compiled via a reproducible Debian 13 `arm64` Docker toolchain (`GPLv3`). All 7 apps share the common [`duo_shared`](duofin/shared/) UI language (true `#000000` **AMOLED Black** & **Midnight Slate** themes, auto HTTP/HTTPS URL probing, 2-step login flow, live top-screen OSK mirroring onto `DSI-1` when typing on the bottom keyboard, `DuoGamepad`, `TouchSlider`, `CinemaDimOverlay`, and KWin Wayland placement rules):
+[`duostack/`](duostack/) is an in-repo **C++20 / Qt 6 + `libmpv2`** subproject inside **`duolinux`** — maintained strictly in connection with the **Retroid Pocket Duo Lite** hardware (`DSI-1` `1200×675` top *Stage* + `DP-1` `800×600` bottom *Deck*) rather than as an actively maintained standalone repository. Cross-compiled via a reproducible Debian 13 `arm64` Docker toolchain (`GPLv3`), all 7 apps share the common [`duo_shared`](duostack/shared/) UI language (true `#000000` **AMOLED Black** & **Midnight Slate** themes, auto HTTP/HTTPS URL probing, 2-step login flow, live top-screen OSK mirroring onto `DSI-1` when typing on the bottom keyboard, `DuoGamepad`, `TouchSlider`, `CinemaDimOverlay`, and `rule=3` KWin Wayland placement rules):
 
 - **DuoFin (`duofin`, `650K`):** Dual-screen Jellyfin video client (top Stage artwork/playback + bottom Deck Quick Connect, library browse, transport, audio/sub tracks & sync, quality switch, chapters).
 - **DuoBooks (`duobooks`, `585K`):** Audiobookshelf client (top-screen library/chapters + bottom companion player, bookmarks, offline downloads, sleep timer).
@@ -49,7 +51,7 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 - **DuoSpot (`duospot`, `457K`):** Spotify Connect & `libmpv2` preview player (OAuth2 PKCE + token refresh, playlists, Liked Songs, albums, search, queue, Connect device transfer & control).
 - **DuoSetup (`duosetup`, `456K`):** Unified setup & onboarding hub for all **7** apps (`DuoFin`, `DuoBooks`, `DuoManga`, `DuoRead`, `DuoTube`, `DuoSpot`, plus [`OpenMobileGuac`](https://github.com/testyfishy/OpenMobileGuac) **`DuoGuac`**) — toggles launcher `.desktop` visibility (all enabled by default) and tests/saves `0600` credentials directly into each app's native config store so every client launches ready to use.
 
-Copy [`duofin/`](duofin/) on its own and run `./scripts/cross-build.sh` + `./scripts/install-duo.sh` — see [`duofin/README.md`](duofin/README.md) for architecture, build flags, and verification details.
+Copy [`duostack/`](duostack/) on its own and run `./scripts/cross-build.sh` + `./scripts/install-duo.sh` — see [`duostack/README.md`](duostack/README.md) for architecture, build flags, and verification details.
 
 ---
 
@@ -57,7 +59,7 @@ Copy [`duofin/`](duofin/) on its own and run `./scripts/cross-build.sh` + `./scr
 
 | Path | What it is |
 |---|---|
-| [`duofin/`](duofin/) | Standalone C++20/Qt6/`libmpv2` 7-app **Duo Suite** (`duofin`, `duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, `duosetup`) + Debian 13 `arm64` cross-builder ([`duofin/README.md`](duofin/README.md)) |
+| [`duostack/`](duostack/) | In-repo C++20/Qt6/`libmpv2` 7-app **DuoStack** subproject (`duofin`, `duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, `duosetup`) + Debian 13 `arm64` cross-builder ([`duostack/README.md`](duostack/README.md)) |
 | [`docs/README.md`](docs/README.md) | Documentation index, [`docs/STATE.md`](docs/STATE.md) full subsystem ledger, and [`docs/archive/`](docs/archive/) |
 | [`docs/benchmarks/`](docs/benchmarks/README.md) | Quantitative benchmarks & verification reports (`AUDIO-AND-DMIC`, `WIFI-5GHZ`, `DISPLAY-SYNC-AND-DPU`, `MESA-A610`, `INTERCONNECT-AND-VENUS`, `SYSTEM-RESPONSIVENESS`, `CONTROLLER-AND-STREAMING-SOAK`, `HARDWARE-AND-PLASMA-POLISH`) |
 | [`kernel/patches/7.2.11/`](kernel/patches/7.2.11/) | Full patch `SERIES` for `7.2.11-nf` (`0001`–`0079` + `0080`–`0093`) |
@@ -79,7 +81,7 @@ Reach the Duo Lite over the USB gadget (`10.55.0.1`, PC `10.55.0.2`; [`out/remot
 
 ## Licence
 
-- **Project code** (`toolkit/`, `duofin/`, `out/remote/`, `out/device-config/`, overlays, docs): **GPLv3** — see [`LICENSE`](LICENSE). Pre-2026-11-09 commits remain MIT.
+- **Project code** (`toolkit/`, `duostack/`, `out/remote/`, `out/device-config/`, overlays, docs): **GPLv3** — see [`LICENSE`](LICENSE). Pre-2026-11-09 commits remain MIT.
 - **`kernel/patches/`**: **GPL-2.0**, matching the patched Linux kernel files.
 - **`out/wvkbd-0.15/`**: Modified [wvkbd](https://git.sr.ht/~proycon/wvkbd), **GPLv3** (`os-compatibility.[ch]` MIT/X).
 - **`out/inputplumber-fork/`**: Patch set only, **GPLv3**. Upstream kernel, firmware, openABL, and InputPlumber keep their own licences and are not redistributed here.
