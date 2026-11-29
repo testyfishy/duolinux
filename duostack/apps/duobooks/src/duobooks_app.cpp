@@ -308,6 +308,9 @@ QWidget *LibraryWindow::createLibraryPage() {
     navRow->addWidget(quitBtn);
     lay->addLayout(navRow);
 
+    m_loadingBar = duoshared::createLoadingBar(page);
+    lay->addWidget(m_loadingBar);
+
     // Split body: left lists/settings + right detail showcase
     auto *bodyRow = new QHBoxLayout();
     bodyRow->setSpacing(12);
@@ -361,6 +364,32 @@ QWidget *LibraryWindow::createLibraryPage() {
     libScroll->setWidget(m_libBarWidget);
     libLay->addWidget(libScroll);
 
+    auto *filterRow = new QHBoxLayout();
+    filterRow->setSpacing(6);
+    m_filterAllBtn = new QPushButton(QStringLiteral("All"), libPage);
+    m_filterUnfinishedBtn = new QPushButton(QStringLiteral("Unfinished"), libPage);
+    m_filterOfflineBtn = new QPushButton(QStringLiteral("Offline"), libPage);
+    for (QPushButton *fb : {m_filterAllBtn, m_filterUnfinishedBtn, m_filterOfflineBtn}) {
+        fb->setCheckable(true);
+        fb->setMinimumHeight(38);
+    }
+    m_filterAllBtn->setChecked(true);
+    auto setFilter = [this](int mode) {
+        m_libFilterMode = mode;
+        m_filterAllBtn->setChecked(mode == 0);
+        m_filterUnfinishedBtn->setChecked(mode == 1);
+        m_filterOfflineBtn->setChecked(mode == 2);
+        applyLibraryFilter();
+    };
+    connect(m_filterAllBtn, &QPushButton::clicked, this, [setFilter]() { setFilter(0); });
+    connect(m_filterUnfinishedBtn, &QPushButton::clicked, this, [setFilter]() { setFilter(1); });
+    connect(m_filterOfflineBtn, &QPushButton::clicked, this, [setFilter]() { setFilter(2); });
+    filterRow->addWidget(m_filterAllBtn);
+    filterRow->addWidget(m_filterUnfinishedBtn);
+    filterRow->addWidget(m_filterOfflineBtn);
+    filterRow->addStretch(1);
+    libLay->addLayout(filterRow);
+
     m_libList = new QListWidget(libPage);
     m_libList->setIconSize(QSize(kListCoverSize, kListCoverSize));
     m_libList->setSpacing(4);
@@ -386,6 +415,7 @@ QWidget *LibraryWindow::createLibraryPage() {
     m_offlineList->setIconSize(QSize(kListCoverSize, kListCoverSize));
     m_offlineList->setSpacing(4);
     duoshared::enableTouchScroll(m_offlineList);
+    duoshared::attachAlphabetFastScroll(m_offlineList, QColor(duoshared::appBrand(duoshared::AppId::DuoBooks).accentHex));
     connect(m_offlineList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_offlineItems.size())
             showBookDetail(m_offlineItems[row], false);
@@ -418,6 +448,9 @@ QWidget *LibraryWindow::createLibraryPage() {
         const QString q = m_searchEdit->text().trimmed();
         if (!q.isEmpty() && !m_activeLibraryId.isEmpty()) {
             duoshared::DuoOskWatcher::hideOsk();
+            m_searchItems.clear();
+            m_searchList->clear();
+            setLoading(true);
             m_client->searchLibrary(m_activeLibraryId, q);
         }
     };
@@ -439,28 +472,32 @@ QWidget *LibraryWindow::createLibraryPage() {
     srchLay->addWidget(m_searchList, 1);
     m_leftStack->addWidget(srchPage);
 
-    // Left 4: Settings
+    // Left 4: Settings (2 side-by-side cards on 1200x675 Stage: Playback | Display & Account)
     auto *setScroll = new QScrollArea(m_leftStack);
     setScroll->setFrameShape(QFrame::NoFrame);
     setScroll->setWidgetResizable(true);
     duoshared::enableTouchScroll(setScroll);
     auto *setInner = new QWidget(setScroll);
     setInner->setObjectName(QStringLiteral("ScrollContent"));
-    auto *form = new QFormLayout(setInner);
-    form->setContentsMargins(16, 12, 16, 12);
-    form->setSpacing(12);
+    auto *setCols = new QHBoxLayout(setInner);
+    setCols->setContentsMargins(6, 6, 6, 6);
+    setCols->setSpacing(14);
 
-    m_settingsThemeCombo = new QComboBox(setInner);
-    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black (True #000)"), QStringLiteral("amoled"));
-    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate (Dark Blue-Grey)"), QStringLiteral("midnight"));
-    duoshared::enableTouchCombo(m_settingsThemeCombo);
-    connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        if (m_syncingUi)
-            return;
-        Q_EMIT themeChangeRequested(duoshared::parseThemeMode(m_settingsThemeCombo->currentData().toString()));
-    });
+    // Left Card: Playback
+    auto *playCard = new QFrame(setInner);
+    playCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *playLay = new QVBoxLayout(playCard);
+    playLay->setContentsMargins(18, 16, 18, 16);
+    playLay->setSpacing(12);
+    auto *playHeading = new QLabel(QStringLiteral("Playback Defaults"), playCard);
+    playHeading->setObjectName(QStringLiteral("SectionHeading"));
+    playLay->addWidget(playHeading);
 
-    m_settingsSpeedCombo = new QComboBox(setInner);
+    auto *playForm = new QFormLayout();
+    playForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    playForm->setSpacing(12);
+
+    m_settingsSpeedCombo = new QComboBox(playCard);
     for (double sp : {0.8, 1.0, 1.25, 1.5, 1.75, 2.0})
         m_settingsSpeedCombo->addItem(QStringLiteral("%1x").arg(sp, 0, 'f', 2), sp);
     duoshared::enableTouchCombo(m_settingsSpeedCombo);
@@ -475,7 +512,7 @@ QWidget *LibraryWindow::createLibraryPage() {
         saveConfig();
     });
 
-    m_settingsSkipBackCombo = new QComboBox(setInner);
+    m_settingsSkipBackCombo = new QComboBox(playCard);
     for (int sec : {10, 15, 30, 45})
         m_settingsSkipBackCombo->addItem(QStringLiteral("-%1s").arg(sec), sec);
     duoshared::enableTouchCombo(m_settingsSkipBackCombo);
@@ -488,7 +525,7 @@ QWidget *LibraryWindow::createLibraryPage() {
         saveConfig();
     });
 
-    m_settingsSkipFwdCombo = new QComboBox(setInner);
+    m_settingsSkipFwdCombo = new QComboBox(playCard);
     for (int sec : {15, 30, 45, 60})
         m_settingsSkipFwdCombo->addItem(QStringLiteral("+%1s").arg(sec), sec);
     duoshared::enableTouchCombo(m_settingsSkipFwdCombo);
@@ -502,10 +539,10 @@ QWidget *LibraryWindow::createLibraryPage() {
     });
 
     auto *volRow = new QHBoxLayout();
-    m_settingsVolSlider = new duoshared::TouchSlider(Qt::Horizontal, setInner);
+    m_settingsVolSlider = new duoshared::TouchSlider(Qt::Horizontal, playCard);
     m_settingsVolSlider->setRange(0, 100);
     m_settingsVolSlider->setValue(m_cfg.defaultVolume);
-    m_settingsVolLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.defaultVolume), setInner);
+    m_settingsVolLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.defaultVolume), playCard);
     m_settingsVolLabel->setMinimumWidth(52);
     m_settingsVolLabel->setAlignment(Qt::AlignCenter);
     connect(m_settingsVolSlider, &QSlider::valueChanged, this, [this](int val) {
@@ -516,18 +553,50 @@ QWidget *LibraryWindow::createLibraryPage() {
     volRow->addWidget(m_settingsVolSlider, 1);
     volRow->addWidget(m_settingsVolLabel);
 
-    m_settingsScreenLabel = new QLabel(duoshared::DuoScreenRouter::detectScreens().summary, setInner);
+    playForm->addRow(QStringLiteral("Default Speed"), m_settingsSpeedCombo);
+    playForm->addRow(QStringLiteral("Skip Back Step"), m_settingsSkipBackCombo);
+    playForm->addRow(QStringLiteral("Skip Forward Step"), m_settingsSkipFwdCombo);
+    playForm->addRow(QStringLiteral("Default Volume"), volRow);
+    playLay->addLayout(playForm);
+    playLay->addStretch(1);
+
+    // Right Card: Display & Account
+    auto *acctCard = new QFrame(setInner);
+    acctCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *acctCardLay = new QVBoxLayout(acctCard);
+    acctCardLay->setContentsMargins(18, 16, 18, 16);
+    acctCardLay->setSpacing(12);
+    auto *acctHeading = new QLabel(QStringLiteral("Display && Account"), acctCard);
+    acctHeading->setObjectName(QStringLiteral("SectionHeading"));
+    acctCardLay->addWidget(acctHeading);
+
+    auto *acctForm = new QFormLayout();
+    acctForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    acctForm->setSpacing(12);
+
+    m_settingsThemeCombo = new QComboBox(acctCard);
+    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black (True #000)"), QStringLiteral("amoled"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate (Dark Blue-Grey)"), QStringLiteral("midnight"));
+    duoshared::enableTouchCombo(m_settingsThemeCombo);
+    connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        if (m_syncingUi)
+            return;
+        Q_EMIT themeChangeRequested(duoshared::parseThemeMode(m_settingsThemeCombo->currentData().toString()));
+    });
+
+    m_settingsScreenLabel = new QLabel(duoshared::DuoScreenRouter::detectScreens().summary, acctCard);
     m_settingsScreenLabel->setObjectName(QStringLiteral("AccentText"));
     m_settingsScreenLabel->setWordWrap(true);
 
     auto *acctCol = new QVBoxLayout();
-    acctCol->setSpacing(8);
-    m_settingsAcctLabel = new QLabel(QStringLiteral("Offline / Not Signed In"), setInner);
+    acctCol->setSpacing(10);
+    m_settingsAcctLabel = new QLabel(QStringLiteral("Offline / Not Signed In"), acctCard);
     m_settingsAcctLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_settingsAcctLabel->setWordWrap(true);
     auto *acctBtns = new QHBoxLayout();
     acctBtns->setSpacing(10);
-    auto *clearCacheBtn = new QPushButton(QStringLiteral("Clear Cover Cache"), setInner);
-    auto *logoutBtn = new QPushButton(QStringLiteral("Sign Out / Switch Server"), setInner);
+    auto *clearCacheBtn = new QPushButton(QStringLiteral("Clear Cover Cache"), acctCard);
+    auto *logoutBtn = new QPushButton(QStringLiteral("Sign Out / Switch Server"), acctCard);
     logoutBtn->setObjectName(QStringLiteral("DangerButton"));
     connect(clearCacheBtn, &QPushButton::clicked, this, [this]() {
         m_client->clearCoverCache();
@@ -550,6 +619,7 @@ QWidget *LibraryWindow::createLibraryPage() {
             }
         }
         m_continueItems.clear();
+        m_allLibItems.clear();
         m_libItems.clear();
         m_searchItems.clear();
         m_coverTargets.clear();
@@ -581,13 +651,14 @@ QWidget *LibraryWindow::createLibraryPage() {
     acctCol->addWidget(m_settingsAcctLabel);
     acctCol->addLayout(acctBtns);
 
-    form->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
-    form->addRow(QStringLiteral("Default Speed"), m_settingsSpeedCombo);
-    form->addRow(QStringLiteral("Skip Back Step"), m_settingsSkipBackCombo);
-    form->addRow(QStringLiteral("Skip Forward Step"), m_settingsSkipFwdCombo);
-    form->addRow(QStringLiteral("Default Volume"), volRow);
-    form->addRow(QStringLiteral("Display Routing"), m_settingsScreenLabel);
-    form->addRow(QStringLiteral("Account && Cache"), acctCol);
+    acctForm->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
+    acctForm->addRow(QStringLiteral("Display Routing"), m_settingsScreenLabel);
+    acctForm->addRow(QStringLiteral("Account && Cache"), acctCol);
+    acctCardLay->addLayout(acctForm);
+    acctCardLay->addStretch(1);
+
+    setCols->addWidget(playCard, 1);
+    setCols->addWidget(acctCard, 1);
     setScroll->setWidget(setInner);
     m_leftStack->addWidget(setScroll);
 
@@ -642,8 +713,10 @@ QWidget *LibraryWindow::createLibraryPage() {
 
     auto *actRow = new QHBoxLayout();
     actRow->setSpacing(10);
-    m_listenBtn = new QPushButton(QStringLiteral("▶ Listen"), m_detailPane);
+    m_listenBtn = new QPushButton(QStringLiteral(" Listen"), m_detailPane);
     m_listenBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_listenBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 16));
+    m_listenBtn->setIconSize(QSize(16, 16));
     m_listenBtn->setEnabled(false);
     connect(m_listenBtn, &QPushButton::clicked, this, [this]() {
         if (m_hasSelectedBook)
@@ -777,9 +850,34 @@ void LibraryWindow::autoConnectSavedSession() {
     m_client->authorize();
 }
 
+void LibraryWindow::setLoading(bool loading) {
+    if (m_loadingBar)
+        m_loadingBar->setVisible(loading);
+}
+
+void LibraryWindow::applyLibraryFilter() {
+    m_libItems.clear();
+    if (m_libFilterMode == 0) {
+        m_libItems = m_allLibItems;
+    } else if (m_libFilterMode == 1) {
+        for (const auto &b : std::as_const(m_allLibItems)) {
+            const bool done = b.isFinished || (b.durationSec > 4.0 && b.currentTimeSec >= b.durationSec - 1.5);
+            if (!done)
+                m_libItems.append(b);
+        }
+    } else {
+        for (const auto &b : std::as_const(m_allLibItems)) {
+            if (b.isDownloadedOffline)
+                m_libItems.append(b);
+        }
+    }
+    populateBookList(m_libList, m_libItems);
+}
+
 void LibraryWindow::fetchOnlineHome() {
     if (!m_client->config().hasSession())
         return;
+    setLoading(true);
     m_client->refreshUserProgress();
     m_client->fetchLibraries();
     m_client->fetchInProgress();
@@ -888,6 +986,10 @@ void LibraryWindow::onLibrariesLoaded(bool ok, const QVector<AbsLibrary> &libs, 
                 for (QPushButton *other : std::as_const(m_libButtons))
                     other->setChecked(other == btn);
                 m_activeLibraryId = lib.id;
+                m_allLibItems.clear();
+                m_libItems.clear();
+                m_libList->clear();
+                setLoading(true);
                 m_client->fetchLibraryItems(lib.id);
             });
             m_libButtons.append(btn);
@@ -898,11 +1000,13 @@ void LibraryWindow::onLibrariesLoaded(bool ok, const QVector<AbsLibrary> &libs, 
 
     if (!m_libraries.isEmpty()) {
         m_activeLibraryId = m_libraries.first().id;
+        setLoading(true);
         m_client->fetchLibraryItems(m_activeLibraryId);
     }
 }
 
 void LibraryWindow::onInProgressLoaded(bool ok, const QVector<AbsBookItem> &items, const QString &error) {
+    setLoading(false);
     if (!ok) {
         m_offlineStatusLabel->setText(QStringLiteral("Continue load failed: %1").arg(error));
         return;
@@ -919,17 +1023,19 @@ void LibraryWindow::onLibraryItemsLoaded(const QString &libraryId,
                                          const QString &error) {
     if (libraryId != m_activeLibraryId)
         return;
+    setLoading(false);
     if (!ok) {
         m_detailMetaLabel->setText(QStringLiteral("Library load failed: %1").arg(error));
         return;
     }
-    m_libItems = items;
-    populateBookList(m_libList, m_libItems);
-    if (!items.isEmpty() && !m_hasSelectedBook)
-        showBookDetail(items.first());
+    m_allLibItems = items;
+    applyLibraryFilter();
+    if (!m_libItems.isEmpty() && !m_hasSelectedBook)
+        showBookDetail(m_libItems.first());
 }
 
 void LibraryWindow::onSearchResultsLoaded(bool ok, const QVector<AbsBookItem> &items, const QString &error) {
+    setLoading(false);
     if (!ok) {
         m_detailMetaLabel->setText(QStringLiteral("Search failed: %1").arg(error));
         return;
@@ -1021,12 +1127,12 @@ void LibraryWindow::showBookDetail(const AbsBookItem &book, bool fetchExpanded) 
                                        .arg(duoshared::formatDuration(book.currentTimeSec),
                                             duoshared::formatDuration(book.durationSec))
                                        .arg(pct / 10));
-        m_listenBtn->setText(QStringLiteral("▶ Resume %1").arg(duoshared::formatDuration(book.currentTimeSec)));
+        m_listenBtn->setText(QStringLiteral(" Resume %1").arg(duoshared::formatDuration(book.currentTimeSec)));
         m_restartBtn->show();
     } else {
         m_detailProgBar->setValue(atEndOrFinished ? 1000 : 0);
         m_detailProgLabel->setText(atEndOrFinished ? QStringLiteral("Finished") : QStringLiteral("Not started"));
-        m_listenBtn->setText(atEndOrFinished ? QStringLiteral("▶ Replay") : QStringLiteral("▶ Listen"));
+        m_listenBtn->setText(atEndOrFinished ? QStringLiteral(" Replay") : QStringLiteral(" Listen"));
         m_restartBtn->hide();
     }
     m_listenBtn->setEnabled(!book.id.isEmpty());
@@ -1105,32 +1211,48 @@ void LibraryWindow::onOfflineDownloadFinished(const QString &itemId, bool ok, co
     }
 }
 
-void LibraryWindow::onBookProgressUpdated(const QString &itemId, double currentTimeSec) {
+void LibraryWindow::onBookProgressUpdated(const QString &itemId, double currentTimeSec, bool isFinished) {
     auto updateVec = [&](QVector<AbsBookItem> &vec, QListWidget *list) {
         for (int i = 0; i < vec.size(); ++i) {
             if (vec[i].id == itemId) {
                 vec[i].currentTimeSec = currentTimeSec;
-                if (auto *row = list->item(i))
-                    row->setText(formatBookRowText(vec[i]));
+                vec[i].isFinished = isFinished;
+                if (list) {
+                    if (auto *row = list->item(i))
+                        row->setText(formatBookRowText(vec[i]));
+                }
             }
         }
     };
     updateVec(m_continueItems, m_continueList);
+    updateVec(m_allLibItems, nullptr);
     updateVec(m_libItems, m_libList);
     updateVec(m_offlineItems, m_offlineList);
     updateVec(m_searchItems, m_searchList);
     if (m_hasSelectedBook && m_selectedBook.id == itemId) {
         m_selectedBook.currentTimeSec = currentTimeSec;
-        // Update progress bar & label in place without rebuilding chapters or flickering cover art
-        if (m_detailProgBar && m_detailProgLabel) {
-            const double dur = m_selectedBook.durationSec;
-            const int pctVal = (dur > 0.5) ? std::clamp(static_cast<int>((currentTimeSec / dur) * 1000.0), 0, 1000) : 0;
-            m_detailProgBar->setValue(pctVal);
-            m_detailProgLabel->setText(QStringLiteral("%1 / %2 (%3%)")
-                                           .arg(duoshared::formatDuration(currentTimeSec),
-                                                duoshared::formatDuration(dur))
-                                           .arg(pctVal / 10));
+        m_selectedBook.isFinished = isFinished;
+        const double dur = m_selectedBook.durationSec;
+        const bool atEndOrFinished = isFinished || (dur > 4.0 && currentTimeSec >= dur - 1.5);
+        // Update progress bar, label, Resume/Replay button, and Deck preview immediately in place
+        if (m_detailProgBar && m_detailProgLabel && m_listenBtn && m_restartBtn) {
+            if (dur > 0.5 && currentTimeSec > 1.0 && !atEndOrFinished) {
+                const int pctVal = std::clamp(static_cast<int>(std::lround((currentTimeSec / dur) * 1000.0)), 1, 1000);
+                m_detailProgBar->setValue(pctVal);
+                m_detailProgLabel->setText(QStringLiteral("Progress: %1 / %2 (%3%)")
+                                               .arg(duoshared::formatDuration(currentTimeSec),
+                                                    duoshared::formatDuration(dur))
+                                               .arg(pctVal / 10));
+                m_listenBtn->setText(QStringLiteral(" Resume %1").arg(duoshared::formatDuration(currentTimeSec)));
+                m_restartBtn->show();
+            } else {
+                m_detailProgBar->setValue(atEndOrFinished ? 1000 : 0);
+                m_detailProgLabel->setText(atEndOrFinished ? QStringLiteral("Finished") : QStringLiteral("Not started"));
+                m_listenBtn->setText(atEndOrFinished ? QStringLiteral(" Replay") : QStringLiteral(" Listen"));
+                m_restartBtn->hide();
+            }
         }
+        Q_EMIT selectedBookChanged(m_selectedBook, true);
     }
 }
 
@@ -1347,8 +1469,10 @@ QWidget *PlayerWindow::createIdlePage() {
 
     auto *btnsRow = new QHBoxLayout();
     btnsRow->setSpacing(10);
-    m_idleListenBtn = new QPushButton(QStringLiteral("▶ Listen"), card);
+    m_idleListenBtn = new QPushButton(QStringLiteral(" Listen"), card);
     m_idleListenBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_idleListenBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 18));
+    m_idleListenBtn->setIconSize(QSize(18, 18));
     m_idleListenBtn->setMinimumHeight(54);
     m_idleListenBtn->setEnabled(false);
     connect(m_idleListenBtn, &QPushButton::clicked, this, [this]() {
@@ -1434,8 +1558,10 @@ QWidget *PlayerWindow::createPlayerPage() {
         m_dimOverlay->setFocus();
     });
 
-    auto *stopBtn = new QPushButton(QStringLiteral("■ Stop"), page);
+    auto *stopBtn = new QPushButton(QStringLiteral(" Stop"), page);
     stopBtn->setObjectName(QStringLiteral("DangerButton"));
+    stopBtn->setIcon(duoshared::transportIcon(QStringLiteral("stop"), 16));
+    stopBtn->setIconSize(QSize(16, 16));
     stopBtn->setMinimumWidth(88);
     connect(stopBtn, &QPushButton::clicked, this, &PlayerWindow::shutdownPlayback);
 
@@ -1476,9 +1602,10 @@ QWidget *PlayerWindow::createPlayerPage() {
     transRow->setSpacing(10);
     m_prevChBtn = new QPushButton(QStringLiteral("⏮ Ch"), page);
     m_backSkipBtn = new QPushButton(QStringLiteral("-%1s").arg(m_cfg.skipBackSec), page);
-    m_playPauseBtn = new QPushButton(QStringLiteral("⏸ Pause"), page);
+    m_playPauseBtn = new QPushButton(page);
     m_playPauseBtn->setObjectName(QStringLiteral("TransportPlayButton"));
     m_playPauseBtn->setMinimumWidth(164);
+    setPlayPauseButtonState(true);
     m_fwdSkipBtn = new QPushButton(QStringLiteral("+%1s").arg(m_cfg.skipFwdSec), page);
     m_nextChBtn = new QPushButton(QStringLiteral("Ch ⏭"), page);
 
@@ -1761,16 +1888,18 @@ void PlayerWindow::onSelectedBookChanged(const AbsBookItem &book, bool hasSelect
                                  .arg(duoshared::formatDuration(book.durationSec))
                                  .arg(book.chapters.size())
                                  .arg(book.isDownloadedOffline ? QStringLiteral("Saved Offline") : QStringLiteral("Online")));
-    if (book.durationSec > 0.0 && book.currentTimeSec > 1.0) {
+    const bool atEndOrFinished = book.isFinished ||
+                                 (book.durationSec > 4.0 && book.currentTimeSec >= book.durationSec - 1.5);
+    if (book.durationSec > 0.0 && book.currentTimeSec > 1.0 && !atEndOrFinished) {
         const int pct = std::clamp(static_cast<int>(std::lround((book.currentTimeSec / book.durationSec) * 1000.0)), 1, 1000);
         m_idleProgBar->setValue(pct);
         m_idleProgLabel->setText(QStringLiteral("Resume from %1").arg(duoshared::formatDuration(book.currentTimeSec)));
-        m_idleListenBtn->setText(QStringLiteral("▶ Resume %1").arg(duoshared::formatDuration(book.currentTimeSec)));
+        m_idleListenBtn->setText(QStringLiteral(" Resume %1").arg(duoshared::formatDuration(book.currentTimeSec)));
         m_idleRestartBtn->show();
     } else {
-        m_idleProgBar->setValue(0);
-        m_idleProgLabel->setText(QStringLiteral("Ready to listen"));
-        m_idleListenBtn->setText(QStringLiteral("▶ Listen"));
+        m_idleProgBar->setValue(atEndOrFinished ? 1000 : 0);
+        m_idleProgLabel->setText(atEndOrFinished ? QStringLiteral("Finished") : QStringLiteral("Ready to listen"));
+        m_idleListenBtn->setText(atEndOrFinished ? QStringLiteral(" Replay") : QStringLiteral(" Listen"));
         m_idleRestartBtn->hide();
     }
     m_idleListenBtn->setEnabled(true);
@@ -1895,7 +2024,7 @@ void PlayerWindow::beginSessionPlayback(const AbsPlaybackSession &session, doubl
     m_currentGlobalPos = std::clamp(startTimeSec, 0.0,
                                     m_session.book.durationSec > 0.0 ? m_session.book.durationSec : startTimeSec);
     m_idleStatusPill->setText(m_session.isOffline ? QStringLiteral("Offline") : QStringLiteral("Streaming"));
-    m_playPauseBtn->setText(QStringLiteral("⏸ Pause"));
+    setPlayPauseButtonState(true);
 
     m_playTitleLabel->setText(m_session.book.title);
     m_durationLabel->setText(duoshared::formatDuration(m_session.book.durationSec));
@@ -2113,12 +2242,23 @@ void PlayerWindow::onAudioDurationChanged(double trackDurSec) {
     }
 }
 
+void PlayerWindow::setPlayPauseButtonState(bool playing, bool replay) {
+    if (!m_playPauseBtn)
+        return;
+    m_playPauseBtn->setIcon(duoshared::transportIcon(playing ? QStringLiteral("pause") : QStringLiteral("play"), 18));
+    m_playPauseBtn->setIconSize(QSize(18, 18));
+    if (replay)
+        m_playPauseBtn->setText(QStringLiteral(" Replay"));
+    else
+        m_playPauseBtn->setText(playing ? QStringLiteral(" Pause") : QStringLiteral(" Play"));
+}
+
 void PlayerWindow::onAudioPauseChanged(bool paused) {
     if (m_sessionEnded) {
-        m_playPauseBtn->setText(QStringLiteral("▶ Replay"));
+        setPlayPauseButtonState(false, true);
         return;
     }
-    m_playPauseBtn->setText(paused ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+    setPlayPauseButtonState(!paused);
     if (!m_hasActiveSession)
         return;
     if (paused) {
@@ -2177,7 +2317,7 @@ void PlayerWindow::onAudioTrackEnded() {
         m_sessionEnded = true;
         flushProgressSync(true, true);
         m_audio->stop();
-        m_playPauseBtn->setText(QStringLiteral("▶ Replay"));
+        setPlayPauseButtonState(false, true);
         m_playChapterLabel->setText(QStringLiteral("Finished · %1").arg(m_session.book.title));
         syncAudioPowerFlag();
     }
@@ -2234,7 +2374,7 @@ void PlayerWindow::flushProgressSync(bool closeRemote, bool isFinished) {
         if (isFinished || m_session.sessionId.isEmpty())
             m_client->updateProgressFallback(m_session.itemId, m_currentGlobalPos, m_session.book.durationSec, isFinished);
     }
-    Q_EMIT bookProgressUpdated(m_session.itemId, m_currentGlobalPos);
+    Q_EMIT bookProgressUpdated(m_session.itemId, m_currentGlobalPos, isFinished);
 }
 
 void PlayerWindow::shutdownPlayback() {

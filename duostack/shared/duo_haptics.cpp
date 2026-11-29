@@ -1,10 +1,13 @@
 #include "duo_haptics.h"
 
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <fstream>
 #include <linux/input.h>
 #include <string>
 #include <strings.h>
@@ -60,6 +63,39 @@ DuoHaptics::~DuoHaptics() {
 
 void DuoHaptics::setEnabled(bool enabled) {
     m_enabled = enabled;
+}
+
+bool DuoHaptics::readGlobalPreference() {
+    static unsigned long long cachedAtMs = 0;
+    static bool cachedVal = true;
+    const unsigned long long now = monotonicNowMs();
+    if (cachedAtMs != 0 && (now - cachedAtMs) < 2000ULL)
+        return cachedVal;
+    cachedAtMs = now;
+
+    const char *home = std::getenv("HOME");
+    const std::string path = std::string((home && *home) ? home : "/home/duo") + "/.config/duo/ui-haptics";
+    std::ifstream in(path);
+    if (!in) {
+        cachedVal = true;
+        return cachedVal;
+    }
+    std::string raw;
+    std::getline(in, raw);
+    std::string low;
+    for (char c : raw) {
+        if (!std::isspace(static_cast<unsigned char>(c)))
+            low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (low == "off" || low == "0" || low == "false" || low == "no")
+        cachedVal = false;
+    else
+        cachedVal = true;
+    return cachedVal;
+}
+
+bool DuoHaptics::isEnabled() const {
+    return m_enabled && readGlobalPreference();
 }
 
 bool DuoHaptics::ensureInit() {
@@ -157,7 +193,7 @@ bool DuoHaptics::ensureInit() {
 }
 
 void DuoHaptics::playEffect(int effectId, unsigned long long minGapMs) {
-    if (!m_enabled || !ensureInit() || m_fd < 0 || effectId < 0)
+    if (!isEnabled() || !ensureInit() || m_fd < 0 || effectId < 0)
         return;
     const unsigned long long now = monotonicNowMs();
     if (m_lastPlayMs != 0 && (now - m_lastPlayMs) < minGapMs)

@@ -1,10 +1,13 @@
 #pragma once
 
 #include <QColor>
+#include <QFrame>
 #include <QIcon>
 #include <QSlider>
 #include <QString>
 #include <QWidget>
+
+#include <functional>
 
 class QAbstractItemView;
 class QComboBox;
@@ -16,6 +19,7 @@ class QEvent;
 class QPaintEvent;
 class QProgressBar;
 class QPropertyAnimation;
+class QPushButton;
 class QScrollArea;
 class QShowEvent;
 class QHideEvent;
@@ -157,9 +161,80 @@ private:
     QPropertyAnimation *m_fadeAnim = nullptr;
 };
 
+class DuoScrubOverlay : public QWidget {
+    Q_OBJECT
+public:
+    explicit DuoScrubOverlay(QWidget *parent = nullptr, const QColor &accentColor = QColor(56, 189, 248));
+    void setAccentColor(const QColor &accentColor);
+    void showTime(double targetSec, double curSec, double durSec);
+    void showLabel(const QString &mainText, const QString &subText, double ratio01);
+    void hideOverlay();
+    void reposition();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QColor m_accent;
+    QString m_mainText;
+    QString m_deltaText;
+    QString m_subText;
+    bool m_deltaPositive = true;
+    double m_ratio = 0.0;
+};
+
+class DuoToastPill : public QWidget {
+    Q_OBJECT
+public:
+    explicit DuoToastPill(QWidget *parent = nullptr, const QColor &accentColor = QColor(56, 189, 248));
+    void setAccentColor(const QColor &accentColor);
+    void showToast(const QString &text, int durationMs = 2600);
+    void hideImmediate();
+    void reposition();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QColor m_accent;
+    QString m_text;
+    QTimer *m_hideTimer = nullptr;
+};
+
+class DuoNextUpCard : public QFrame {
+    Q_OBJECT
+public:
+    explicit DuoNextUpCard(QWidget *parent = nullptr, const QColor &accentColor = QColor(56, 189, 248));
+    void setAccentColor(const QColor &accentColor);
+    void showCountdown(const QString &title, int secondsRemaining, int totalSeconds = 5);
+    void hideCard();
+    void reposition();
+
+Q_SIGNALS:
+    void playNowRequested();
+    void cancelRequested();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    QColor m_accent;
+    QLabel *m_countdownLabel = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QProgressBar *m_progressBar = nullptr;
+    QPushButton *m_playNowBtn = nullptr;
+    QPushButton *m_cancelBtn = nullptr;
+};
+
 QIcon transportIcon(const QString &kind, int sizePx = 20, const QColor &color = QColor(241, 245, 249));
+QProgressBar *createLoadingBar(QWidget *parent);
 QString sortLetterForTitle(const QString &title);
-DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list, const QColor &accentColor = QColor(56, 189, 248), int minItems = 8);
+DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
+                                             const QColor &accentColor = QColor(56, 189, 248),
+                                             int minItems = 8,
+                                             std::function<bool()> enabledPred = {});
 QString formatDuration(double seconds);
 void enableTouchScroll(QAbstractItemView *view);
 void enableTouchScroll(QScrollArea *area);

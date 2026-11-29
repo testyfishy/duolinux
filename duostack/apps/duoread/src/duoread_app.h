@@ -19,6 +19,7 @@ class QLabel;
 class QLayout;
 class QLineEdit;
 class QListWidget;
+class QProgressBar;
 class QPushButton;
 class QResizeEvent;
 class QStackedWidget;
@@ -32,6 +33,7 @@ class DuoHeaderBar;
 class DuoOskDeckPlaceholder;
 class DuoOskDockHost;
 class DuoOskWatcher;
+class DuoScrubOverlay;
 class DuoStageGestureFilter;
 } // namespace duoshared
 
@@ -58,6 +60,9 @@ public:
     int chapterCount() const { return m_doc.chapters.size(); }
     bool hasOpenDocument() const { return m_doc.valid && !m_doc.chapters.isEmpty(); }
     QString currentChapterTitle() const;
+    QString chapterTitleAt(int chapterIdx) const;
+    void showChapterScrub(int chapterIdx);
+    void hideChapterScrub();
 
     void setReaderAppearance(ReaderTheme theme, int fontSizePx, int lineHeightPct);
 
@@ -88,6 +93,7 @@ private:
     QLabel *m_hudPill = nullptr;
     QTimer *m_scrollEmitTimer = nullptr;
     duoshared::DuoStageGestureFilter *m_brightnessGesture = nullptr;
+    duoshared::DuoScrubOverlay *m_scrubOverlay = nullptr;
 
     // Page 2: Interactive Top-Screen OSK Dock Host
     duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
@@ -155,6 +161,7 @@ private:
     QStackedWidget *m_loginStepStack = nullptr;
     QStackedWidget *m_tabStack = nullptr;
     duoshared::DuoHeaderBar *m_headerBar = nullptr;
+    QProgressBar *m_loadingBar = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
@@ -248,6 +255,9 @@ private:
     void refreshBookmarksList();
     void openBookInReader(const CalibreBook &book);
     void updateReaderDeckLabels();
+    void updateOpenSelectedButtonLabel();
+    void syncLocalBookEntry(const CalibreBook &book);
+    void setLoading(bool loading);
     void updateSettingsLabels();
     void updateDimDetails();
     void navigateOpds(const QString &pathOrUrl, bool pushHistory);

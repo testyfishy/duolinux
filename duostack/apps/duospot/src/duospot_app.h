@@ -16,6 +16,7 @@ class QLayout;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QProgressBar;
 class QPushButton;
 class QResizeEvent;
 class QStackedWidget;
@@ -60,6 +61,7 @@ public:
     void setTracksForSource(const QString &sourceTag, const QVector<SpotTrack> &tracks);
     void setQueue(const QVector<SpotTrack> &queue, int currentIdx);
     void setStatusMessage(const QString &msg);
+    void setLoading(bool loading, const QString &msg = {});
 
     void dockInteractiveDeck(QWidget *deckContent);
     void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
@@ -97,6 +99,7 @@ private:
     QListWidget *m_searchList = nullptr;
     QListWidget *m_queueList = nullptr;
     QLabel *m_bannerLabel = nullptr;
+    QProgressBar *m_loadingBar = nullptr;
 
     QVector<SpotPlaylist> m_playlists;
     QVector<SpotTrack> m_playlistTracks;
@@ -193,6 +196,7 @@ private:
     QLabel *m_titleLabel = nullptr;
     QLabel *m_artistLabel = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QProgressBar *m_loadingBar = nullptr;
 
     QComboBox *m_deviceCombo = nullptr;
     QPushButton *m_refreshDevicesBtn = nullptr;
@@ -241,6 +245,7 @@ private:
     void onGamepadButton(int button);
     void resetSecretVisibility();
     void updateAuthButtonsUi();
+    void setPlayPauseButtonState(bool playing);
     void updateDimDetails();
     void syncAudioPowerFlag();
 };

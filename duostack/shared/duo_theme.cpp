@@ -7,9 +7,13 @@
 #include <QDateTime>
 #include <QEasingCurve>
 #include <QEvent>
+#include <QFontMetrics>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPaintEvent>
@@ -18,6 +22,7 @@
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPropertyAnimation>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScroller>
@@ -255,6 +260,8 @@ QString duoAppStyleSheet(ThemeMode mode,
         "QListWidget::item:selected { background-color: %4; color: %5; border: 1px solid %6; }\n"
         "QProgressBar { background-color: %7; border-radius: 4px; border: none; }\n"
         "QProgressBar::chunk { background-color: %6; border-radius: 4px; }\n"
+        "QProgressBar#DuoLoadingBar { background-color: transparent; border: none; max-height: 4px; min-height: 4px; }\n"
+        "QProgressBar#DuoLoadingBar::chunk { background-color: %6; border-radius: 2px; }\n"
         "QSlider { min-height: 40px; background: transparent; }\n"
         "QSlider::groove:horizontal { height: 14px; background: %7; border-radius: 7px; }\n"
         "QSlider::sub-page:horizontal { background: %6; border-radius: 7px; }\n"
@@ -849,6 +856,340 @@ void DuoAlphabetOverlay::paintEvent(QPaintEvent *) {
     }
 }
 
+DuoScrubOverlay::DuoScrubOverlay(QWidget *parent, const QColor &accentColor)
+    : QWidget(parent), m_accent(accentColor) {
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    setFixedSize(410, 82);
+    if (parent)
+        parent->installEventFilter(this);
+    hide();
+}
+
+void DuoScrubOverlay::setAccentColor(const QColor &accentColor) {
+    m_accent = accentColor;
+    update();
+}
+
+void DuoScrubOverlay::showTime(double targetSec, double curSec, double durSec) {
+    const double t = std::max(0.0, targetSec);
+    const double c = std::max(0.0, curSec);
+    const double d = std::max(0.0, durSec);
+    const double delta = t - c;
+    m_deltaPositive = (delta >= 0.0);
+    m_mainText = formatDuration(t);
+    m_deltaText = QStringLiteral("(%1%2)").arg(m_deltaPositive ? QStringLiteral("+") : QStringLiteral("-"),
+                                               formatDuration(std::abs(delta)));
+    m_subText = (d > 0.0) ? QStringLiteral("/ %1").arg(formatDuration(d)) : QString();
+    m_ratio = (d > 0.0) ? std::clamp(t / d, 0.0, 1.0) : 0.0;
+    setProperty("scrubText", QStringLiteral("%1 %2 %3").arg(m_mainText, m_deltaText, m_subText).trimmed());
+    show();
+    reposition();
+    update();
+}
+
+void DuoScrubOverlay::showLabel(const QString &mainText, const QString &subText, double ratio01) {
+    m_mainText = mainText;
+    m_deltaText.clear();
+    m_subText = subText;
+    m_ratio = std::clamp(ratio01, 0.0, 1.0);
+    setProperty("scrubText", QStringLiteral("%1 %2").arg(m_mainText, m_subText).trimmed());
+    show();
+    reposition();
+    update();
+}
+
+void DuoScrubOverlay::hideOverlay() {
+    hide();
+}
+
+void DuoScrubOverlay::reposition() {
+    if (!parentWidget() || !isVisible())
+        return;
+    const int pw = std::max(1, parentWidget()->width());
+    const int ph = std::max(1, parentWidget()->height());
+    const int x = std::max(16, (pw - width()) / 2);
+    const int y = std::max(24, ph - height() - 68);
+    move(x, y);
+    raise();
+}
+
+bool DuoScrubOverlay::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == parentWidget() && event->type() == QEvent::Resize && isVisible())
+        reposition();
+    return QWidget::eventFilter(watched, event);
+}
+
+void DuoScrubOverlay::paintEvent(QPaintEvent *) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF pill = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
+    p.setBrush(QColor(8, 12, 22, 226));
+    QColor rim = m_accent;
+    rim.setAlpha(205);
+    p.setPen(QPen(rim, 1.8));
+    p.drawRoundedRect(pill, 18.0, 18.0);
+
+    QFont mainFont = font();
+    mainFont.setPixelSize(22);
+    mainFont.setWeight(QFont::Bold);
+    QFontMetrics mainFm(mainFont);
+
+    QFont subFont = font();
+    subFont.setPixelSize(15);
+    subFont.setWeight(QFont::DemiBold);
+    QFontMetrics subFm(subFont);
+
+    if (!m_deltaText.isEmpty()) {
+        const int gap = 10;
+        const int wMain = mainFm.horizontalAdvance(m_mainText);
+        const int wDelta = subFm.horizontalAdvance(m_deltaText);
+        const int wSub = m_subText.isEmpty() ? 0 : subFm.horizontalAdvance(m_subText);
+        const int totalW = wMain + gap + wDelta + (wSub > 0 ? (gap + wSub) : 0);
+        int x = std::max(16, (width() - totalW) / 2);
+
+        p.setFont(mainFont);
+        p.setPen(QColor(248, 250, 252));
+        p.drawText(QRectF(x, 12.0, wMain + 4, 32.0), Qt::AlignLeft | Qt::AlignVCenter, m_mainText);
+        x += wMain + gap;
+
+        p.setFont(subFont);
+        p.setPen(m_deltaPositive ? m_accent : QColor(251, 191, 36));
+        p.drawText(QRectF(x, 15.0, wDelta + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_deltaText);
+        x += wDelta + gap;
+
+        if (!m_subText.isEmpty()) {
+            p.setPen(QColor(148, 163, 184));
+            p.drawText(QRectF(x, 15.0, wSub + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_subText);
+        }
+    } else {
+        const QString elidedMain = mainFm.elidedText(m_mainText, Qt::ElideRight, width() - 40);
+        p.setFont(mainFont);
+        p.setPen(QColor(248, 250, 252));
+        p.drawText(QRectF(18.0, 9.0, width() - 36.0, 28.0), Qt::AlignCenter, elidedMain);
+
+        if (!m_subText.isEmpty()) {
+            const QString elidedSub = subFm.elidedText(m_subText, Qt::ElideRight, width() - 40);
+            p.setFont(subFont);
+            p.setPen(QColor(148, 163, 184));
+            p.drawText(QRectF(18.0, 35.0, width() - 36.0, 20.0), Qt::AlignCenter, elidedSub);
+        }
+    }
+
+    const QRectF track(22.0, 60.0, width() - 44.0, 7.0);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(255, 255, 255, 36));
+    p.drawRoundedRect(track, 3.5, 3.5);
+
+    if (m_ratio > 0.0) {
+        const qreal fillW = std::max(7.0, track.width() * m_ratio);
+        const QRectF fill(track.left(), track.top(), fillW, track.height());
+        QLinearGradient grad(fill.left(), 0, fill.right(), 0);
+        grad.setColorAt(0.0, m_accent.darker(115));
+        grad.setColorAt(1.0, m_accent.lighter(125));
+        p.setBrush(grad);
+        p.drawRoundedRect(fill, 3.5, 3.5);
+    }
+}
+
+DuoToastPill::DuoToastPill(QWidget *parent, const QColor &accentColor)
+    : QWidget(parent), m_accent(accentColor) {
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    m_hideTimer = new QTimer(this);
+    m_hideTimer->setSingleShot(true);
+    connect(m_hideTimer, &QTimer::timeout, this, &QWidget::hide);
+    if (parent)
+        parent->installEventFilter(this);
+    hide();
+}
+
+void DuoToastPill::setAccentColor(const QColor &accentColor) {
+    m_accent = accentColor;
+    update();
+}
+
+void DuoToastPill::showToast(const QString &text, int durationMs) {
+    if (text.isEmpty() || !parentWidget())
+        return;
+    m_text = text;
+    QFont f = font();
+    f.setPixelSize(15);
+    f.setWeight(QFont::Bold);
+    QFontMetrics fm(f);
+    const int w = std::clamp(fm.horizontalAdvance(m_text) + 42, 180, std::max(260, parentWidget()->width() - 68));
+    setFixedSize(w, 46);
+    setProperty("toastText", m_text);
+    show();
+    reposition();
+    update();
+    if (m_hideTimer)
+        m_hideTimer->start(std::max(800, durationMs));
+}
+
+void DuoToastPill::hideImmediate() {
+    if (m_hideTimer)
+        m_hideTimer->stop();
+    hide();
+}
+
+void DuoToastPill::reposition() {
+    if (!parentWidget() || !isVisible())
+        return;
+    const int pw = std::max(1, parentWidget()->width());
+    const int ph = std::max(1, parentWidget()->height());
+    move(std::max(16, pw - width() - 32), std::max(20, ph - height() - 32));
+    raise();
+}
+
+bool DuoToastPill::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == parentWidget() && event->type() == QEvent::Resize && isVisible())
+        reposition();
+    return QWidget::eventFilter(watched, event);
+}
+
+void DuoToastPill::paintEvent(QPaintEvent *) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF pill = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+    p.setBrush(QColor(8, 12, 22, 232));
+    QColor rim = m_accent;
+    rim.setAlpha(215);
+    p.setPen(QPen(rim, 1.8));
+    p.drawRoundedRect(pill, 14.0, 14.0);
+
+    QFont f = font();
+    f.setPixelSize(15);
+    f.setWeight(QFont::Bold);
+    p.setFont(f);
+    p.setPen(QColor(248, 250, 252));
+    p.drawText(rect().adjusted(16, 0, -16, 0), Qt::AlignCenter, m_text);
+}
+
+DuoNextUpCard::DuoNextUpCard(QWidget *parent, const QColor &accentColor)
+    : QFrame(parent), m_accent(accentColor) {
+    setObjectName(QStringLiteral("DuoNextUpCard"));
+    setFixedWidth(430);
+    auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(18, 14, 18, 14);
+    lay->setSpacing(8);
+
+    m_countdownLabel = new QLabel(QStringLiteral("NEXT UP  ·  STARTING IN 5s"), this);
+    m_titleLabel = new QLabel(QStringLiteral("Up Next"), this);
+    m_titleLabel->setWordWrap(true);
+    m_titleLabel->setStyleSheet(QStringLiteral(
+        "font-size: 17px; font-weight: 800; color: #F8FAFC; background: transparent;"));
+
+    m_progressBar = new QProgressBar(this);
+    m_progressBar->setRange(0, 50);
+    m_progressBar->setValue(50);
+    m_progressBar->setTextVisible(false);
+    m_progressBar->setFixedHeight(6);
+
+    auto *btns = new QHBoxLayout();
+    btns->setSpacing(10);
+    m_playNowBtn = new QPushButton(QStringLiteral(" Play Now"), this);
+    m_playNowBtn->setIcon(transportIcon(QStringLiteral("play"), 16, QColor(248, 250, 252)));
+    m_playNowBtn->setIconSize(QSize(16, 16));
+    m_playNowBtn->setMinimumHeight(44);
+    connect(m_playNowBtn, &QPushButton::clicked, this, &DuoNextUpCard::playNowRequested);
+
+    m_cancelBtn = new QPushButton(QStringLiteral("✕ Cancel"), this);
+    m_cancelBtn->setMinimumHeight(44);
+    m_cancelBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background-color: #161C2A; border: 1px solid #334155; border-radius: 10px;"
+        "  color: #E2E8F0; font-size: 15px; font-weight: 700; padding: 6px 14px; }"
+        "QPushButton:hover { background-color: #232D42; }"));
+    connect(m_cancelBtn, &QPushButton::clicked, this, &DuoNextUpCard::cancelRequested);
+
+    btns->addWidget(m_playNowBtn, 1);
+    btns->addWidget(m_cancelBtn);
+    lay->addWidget(m_countdownLabel);
+    lay->addWidget(m_titleLabel);
+    lay->addWidget(m_progressBar);
+    lay->addLayout(btns);
+
+    setAccentColor(accentColor);
+    if (parent)
+        parent->installEventFilter(this);
+    hide();
+}
+
+void DuoNextUpCard::setAccentColor(const QColor &accentColor) {
+    m_accent = accentColor;
+    const QString hex = m_accent.name();
+    const QString darkHex = m_accent.darker(145).name();
+    setStyleSheet(QStringLiteral(
+        "QFrame#DuoNextUpCard {"
+        "  background-color: rgba(8, 12, 22, 238);"
+        "  border: 2px solid %1;"
+        "  border-radius: 16px;"
+        "}").arg(hex));
+    if (m_countdownLabel) {
+        m_countdownLabel->setStyleSheet(QStringLiteral(
+            "font-size: 13px; font-weight: 800; letter-spacing: 1px; color: %1; background: transparent;").arg(hex));
+    }
+    if (m_progressBar) {
+        m_progressBar->setStyleSheet(QStringLiteral(
+            "QProgressBar { background-color: rgba(255,255,255,34); border: none; border-radius: 3px; }"
+            "QProgressBar::chunk { background-color: %1; border-radius: 3px; }").arg(hex));
+    }
+    if (m_playNowBtn) {
+        m_playNowBtn->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: %1; border: 1px solid %2; border-radius: 10px;"
+            "  color: #FFFFFF; font-size: 15px; font-weight: 800; padding: 6px 16px; }"
+            "QPushButton:hover { background-color: %2; }").arg(darkHex, hex));
+    }
+}
+
+void DuoNextUpCard::showCountdown(const QString &title, int secondsRemaining, int totalSeconds) {
+    const int rem = std::max(0, secondsRemaining);
+    const int tot = std::max(1, totalSeconds);
+    if (m_countdownLabel)
+        m_countdownLabel->setText(QStringLiteral("NEXT UP  ·  STARTING IN %1s").arg(rem));
+    if (m_titleLabel)
+        m_titleLabel->setText(title.isEmpty() ? QStringLiteral("Up Next") : title);
+    if (m_progressBar) {
+        m_progressBar->setRange(0, tot * 10);
+        m_progressBar->setValue(std::clamp(rem * 10, 0, tot * 10));
+    }
+    show();
+    reposition();
+}
+
+void DuoNextUpCard::hideCard() {
+    hide();
+}
+
+void DuoNextUpCard::reposition() {
+    if (!parentWidget() || !isVisible())
+        return;
+    adjustSize();
+    const int pw = std::max(1, parentWidget()->width());
+    const int ph = std::max(1, parentWidget()->height());
+    move(std::max(16, pw - width() - 34), std::max(24, ph - height() - 34));
+    raise();
+}
+
+bool DuoNextUpCard::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == parentWidget() && event->type() == QEvent::Resize && isVisible())
+        reposition();
+    return QFrame::eventFilter(watched, event);
+}
+
+QProgressBar *createLoadingBar(QWidget *parent) {
+    auto *bar = new QProgressBar(parent);
+    bar->setObjectName(QStringLiteral("DuoLoadingBar"));
+    bar->setRange(0, 0);
+    bar->setTextVisible(false);
+    bar->setFixedHeight(4);
+    bar->hide();
+    return bar;
+}
+
 QIcon transportIcon(const QString &kind, int sizePx, const QColor &color) {
     const int px = std::max(16, sizePx * 2);
     QPixmap pm(px, px);
@@ -910,12 +1251,19 @@ QString sortLetterForTitle(const QString &title) {
     return QStringLiteral("#");
 }
 
-DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list, const QColor &accentColor, int minItems) {
+DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
+                                             const QColor &accentColor,
+                                             int minItems,
+                                             std::function<bool()> enabledPred) {
     if (!list || !list->viewport())
         return nullptr;
     auto *overlay = new DuoAlphabetOverlay(list->viewport(), accentColor);
     if (QScrollBar *sb = list->verticalScrollBar()) {
-        QObject::connect(sb, &QScrollBar::valueChanged, overlay, [list, sb, overlay, minItems]() {
+        QObject::connect(sb, &QScrollBar::valueChanged, overlay, [list, sb, overlay, minItems, pred = std::move(enabledPred)]() {
+            if (pred && !pred()) {
+                overlay->hideImmediate();
+                return;
+            }
             const int cnt = list->count();
             if (sb->maximum() <= 0 || cnt < minItems) {
                 overlay->hideImmediate();

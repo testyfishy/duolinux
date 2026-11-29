@@ -34,6 +34,7 @@ class DuoHeaderBar;
 class DuoOskDeckPlaceholder;
 class DuoOskDockHost;
 class DuoOskWatcher;
+class DuoScrubOverlay;
 class DuoStageGestureFilter;
 } // namespace duoshared
 
@@ -67,6 +68,8 @@ public:
     bool panOrStepVertical(int dir, int pixels = 120);
     void applyChapterInfo(int chapterId, int pages, int format);
     void flushReadingProgress();
+    void showPageScrub(int pageIndex, int totalPages, const QString &subtitle = {});
+    void hidePageScrub();
     void dockInteractiveDeck(QWidget *deckContent);
     void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
     bool isDeckDocked() const;
@@ -98,6 +101,7 @@ private:
     QStackedWidget *m_stack = nullptr;
     duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
     duoshared::DuoStageGestureFilter *m_brightnessGesture = nullptr;
+    duoshared::DuoScrubOverlay *m_scrubOverlay = nullptr;
     int m_preDockIdx = 0;
 
     // Idle showcase
@@ -203,6 +207,7 @@ private:
 
     // Main authenticated page
     duoshared::DuoHeaderBar *m_headerBar = nullptr;
+    QProgressBar *m_loadingBar = nullptr;
     QStackedWidget *m_modeStack = nullptr;
 
     // Mode 0: Library browser
@@ -216,6 +221,9 @@ private:
     QListWidget *m_onDeckList = nullptr;
     QWidget *m_libFilterBar = nullptr;
     QVector<QPushButton *> m_libFilterBtns;
+    QPushButton *m_filterAllBtn = nullptr;
+    QPushButton *m_filterUnreadBtn = nullptr;
+    bool m_libUnreadOnly = false;
     QListWidget *m_libSeriesList = nullptr;
     QListWidget *m_offlineList = nullptr;
     QLabel *m_offlineStatusLabel = nullptr;
@@ -266,6 +274,7 @@ private:
     QVector<KavitaLibrary> m_libraries;
     int m_activeLibraryId = 0;
     QVector<KavitaSeries> m_onDeckSeries;
+    QVector<KavitaSeries> m_allLibSeries;
     QVector<KavitaSeries> m_libSeries;
     QVector<KavitaSeries> m_searchSeries;
     QVector<KavitaChapter> m_offlineChapters;
@@ -298,6 +307,9 @@ private:
 
     void switchModeTab(int idx);
     void switchLibSubTab(int idx);
+    void setLoading(bool loading);
+    void applyLibSeriesFilter();
+    void updateReadButtonLabel();
     void fetchOnlineHome();
     void populateSeriesList(QListWidget *list, const QVector<KavitaSeries> &series);
     void selectSeries(const KavitaSeries &series);

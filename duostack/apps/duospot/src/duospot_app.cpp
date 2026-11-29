@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QResizeEvent>
@@ -101,6 +102,9 @@ void SpotStageWindow::buildUi() {
     m_bannerLabel->setObjectName(QStringLiteral("SecondaryText"));
     lay->addWidget(m_bannerLabel);
 
+    m_loadingBar = duoshared::createLoadingBar(mainPage);
+    lay->addWidget(m_loadingBar);
+
     m_tabStack = new QStackedWidget(mainPage);
     lay->addWidget(m_tabStack, 1);
 
@@ -124,6 +128,8 @@ void SpotStageWindow::buildUi() {
     connect(m_playlistsList, &QListWidget::currentRowChanged, this, [this](int r) {
         if (r >= 0 && r < m_playlists.size() && r != m_lastLoadedPlRow) {
             m_lastLoadedPlRow = r;
+            m_playlistTracks.clear();
+            m_playlistTracksList->clear();
             Q_EMIT playlistRequested(m_playlists.at(r).id);
         }
     });
@@ -131,6 +137,8 @@ void SpotStageWindow::buildUi() {
         const int r = m_playlistsList->row(item);
         if (r >= 0 && r < m_playlists.size() && r != m_lastLoadedPlRow) {
             m_lastLoadedPlRow = r;
+            m_playlistTracks.clear();
+            m_playlistTracksList->clear();
             Q_EMIT playlistRequested(m_playlists.at(r).id);
         }
     });
@@ -365,6 +373,13 @@ void SpotStageWindow::setStatusMessage(const QString &msg) {
     m_bannerLabel->setText(msg);
 }
 
+void SpotStageWindow::setLoading(bool loading, const QString &msg) {
+    if (m_loadingBar)
+        m_loadingBar->setVisible(loading);
+    if (!msg.isEmpty() && m_bannerLabel)
+        m_bannerLabel->setText(msg);
+}
+
 void SpotStageWindow::onArtworkReady(const QString &cacheKey, const QPixmap &pixmap) {
     if (pixmap.isNull())
         return;
@@ -530,7 +545,7 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
             if (m_usingConnectPlayback)
                 return;
             m_playing = !paused;
-            m_playPauseBtn->setText(paused ? QStringLiteral("▶  Play") : QStringLiteral("⏸  Pause"));
+            setPlayPauseButtonState(m_playing);
             syncAudioPowerFlag();
         });
         connect(m_audio, &duoshared::DuoMpvAudio::trackEnded, this, [this]() {
@@ -565,7 +580,10 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
     }
 
     if (m_stage) {
-        connect(m_stage, &SpotStageWindow::playlistRequested, m_client, &SpotClient::fetchPlaylistTracks);
+        connect(m_stage, &SpotStageWindow::playlistRequested, this, [this](const QString &pid) {
+            if (m_stage) m_stage->setLoading(true, QStringLiteral("Loading playlist tracks..."));
+            if (m_client) m_client->fetchPlaylistTracks(pid);
+        });
         connect(m_stage, &SpotStageWindow::trackPlayRequested, this,
                 [this](const SpotTrack &, const QVector<SpotTrack> &ctx, int idx) { playQueue(ctx, idx); });
         connect(m_stage, &SpotStageWindow::queueIndexRequested, this,
@@ -862,20 +880,19 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     m_searchEdit = new QLineEdit(page);
     m_searchEdit->setPlaceholderText(QStringLiteral("Search Spotify tracks..."));
     m_searchEdit->setMinimumHeight(46);
-    connect(m_searchEdit, &QLineEdit::returnPressed, this, [this]() {
+    auto runSearch = [this]() {
         duoshared::DuoOskWatcher::hideOsk();
+        if (m_loadingBar) m_loadingBar->show();
+        if (m_stage) m_stage->setLoading(true, QStringLiteral("Searching Spotify..."));
         m_client->searchTracks(m_searchEdit->text());
         syncOskUiState();
-    });
+    };
+    connect(m_searchEdit, &QLineEdit::returnPressed, this, runSearch);
 
     m_searchBtn = new QPushButton(QStringLiteral("Search"), page);
     m_searchBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_searchBtn->setMinimumHeight(46);
-    connect(m_searchBtn, &QPushButton::clicked, this, [this]() {
-        duoshared::DuoOskWatcher::hideOsk();
-        m_client->searchTracks(m_searchEdit->text());
-        syncOskUiState();
-    });
+    connect(m_searchBtn, &QPushButton::clicked, this, runSearch);
 
     m_playerOskBtn = new QPushButton(QStringLiteral("⌨"), page);
     m_playerOskBtn->setMinimumSize(48, 46);
@@ -913,6 +930,9 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     topRow->addWidget(m_accountBtn);
     topRow->addWidget(m_themeBtn);
     lay->addLayout(topRow);
+
+    m_loadingBar = duoshared::createLoadingBar(page);
+    lay->addWidget(m_loadingBar);
 
     // Active Player Card
     auto *playerCard = new QFrame(page);
@@ -989,6 +1009,9 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     m_durLabel = new QLabel(QStringLiteral("00:00"), page);
     m_durLabel->setObjectName(QStringLiteral("SecondaryText"));
     connect(m_seekSlider, &QSlider::sliderPressed, this, [this]() { m_userScrubbing = true; });
+    connect(m_seekSlider, &QSlider::sliderMoved, this, [this](int val) {
+        m_posLabel->setText(duoshared::formatDuration(static_cast<double>(val)));
+    });
     connect(m_seekSlider, &QSlider::sliderReleased, this, [this]() {
         m_userScrubbing = false;
         seekActive(static_cast<double>(m_seekSlider->value()));
@@ -1020,9 +1043,10 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     m_prevBtn->setMinimumHeight(72);
     connect(m_prevBtn, &QPushButton::clicked, this, [this]() { stepQueue(-1); });
 
-    m_playPauseBtn = new QPushButton(QStringLiteral("▶  Play"), page);
+    m_playPauseBtn = new QPushButton(page);
     m_playPauseBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_playPauseBtn->setMinimumHeight(64);
+    setPlayPauseButtonState(false);
     connect(m_playPauseBtn, &QPushButton::clicked, this, [this]() {
         if ((!m_mediaLoaded || m_queueIdx < 0) && !m_queue.isEmpty()) {
             const int startIdx = (m_queueIdx >= 0 && m_queueIdx < m_queue.size()) ? m_queueIdx : 0;
@@ -1030,7 +1054,7 @@ QWidget *SpotDeckWindow::createPlayerPage() {
             return;
         }
         m_playing = !m_playing;
-        m_playPauseBtn->setText(m_playing ? QStringLiteral("⏸  Pause") : QStringLiteral("▶  Play"));
+        setPlayPauseButtonState(m_playing);
         if (!m_usingConnectPlayback && m_audio)
             m_audio->setPaused(!m_playing);
         const QString devId = m_deviceCombo ? m_deviceCombo->currentData().toString() : QString();
@@ -1041,8 +1065,10 @@ QWidget *SpotDeckWindow::createPlayerPage() {
         syncAudioPowerFlag();
     });
 
-    m_stopBtn = new QPushButton(QStringLiteral("■"), page);
+    m_stopBtn = new QPushButton(page);
     m_stopBtn->setObjectName(QStringLiteral("DangerButton"));
+    m_stopBtn->setIcon(duoshared::transportIcon(QStringLiteral("stop"), 18));
+    m_stopBtn->setIconSize(QSize(18, 18));
     m_stopBtn->setMinimumSize(58, 64);
     connect(m_stopBtn, &QPushButton::clicked, this, &SpotDeckWindow::stopPlayback);
 
@@ -1153,6 +1179,14 @@ void SpotDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignm
     }
 }
 
+void SpotDeckWindow::setPlayPauseButtonState(bool playing) {
+    if (!m_playPauseBtn)
+        return;
+    m_playPauseBtn->setIcon(duoshared::transportIcon(playing ? QStringLiteral("pause") : QStringLiteral("play"), 18));
+    m_playPauseBtn->setIconSize(QSize(18, 18));
+    m_playPauseBtn->setText(playing ? QStringLiteral("  Pause") : QStringLiteral("  Play"));
+}
+
 void SpotDeckWindow::stopPlayback() {
     m_mediaLoaded = false;
     m_playing = false;
@@ -1162,8 +1196,7 @@ void SpotDeckWindow::stopPlayback() {
     m_usingConnectPlayback = false;
     if (m_dimOverlay && m_dimOverlay->isVisible())
         m_dimOverlay->hide();
-    if (m_playPauseBtn)
-        m_playPauseBtn->setText(QStringLiteral("▶  Play"));
+    setPlayPauseButtonState(false);
     if (m_posLabel) m_posLabel->setText(QStringLiteral("00:00"));
     if (m_durLabel) m_durLabel->setText(QStringLiteral("00:00"));
     if (m_seekSlider) {
@@ -1276,12 +1309,14 @@ void SpotDeckWindow::onAuthenticated(bool ok, const QString &displayName, const 
 }
 
 void SpotDeckWindow::loadLibraryData() {
+    if (m_stage) m_stage->setLoading(true, QStringLiteral("Loading Spotify library..."));
     m_client->fetchPlaylists();
     m_client->fetchSavedAlbums();
     m_client->fetchDevices();
 }
 
 void SpotDeckWindow::onPlaylistsLoaded(bool ok, const QVector<SpotPlaylist> &playlists, const QString &error) {
+    if (m_stage) m_stage->setLoading(false);
     if (!ok) {
         if (m_stage) m_stage->setStatusMessage(QStringLiteral("Playlist error: %1").arg(error));
         return;
@@ -1291,6 +1326,8 @@ void SpotDeckWindow::onPlaylistsLoaded(bool ok, const QVector<SpotPlaylist> &pla
 }
 
 void SpotDeckWindow::onTracksLoaded(const QString &sourceTag, bool ok, const QVector<SpotTrack> &tracks, const QString &error) {
+    if (m_loadingBar) m_loadingBar->hide();
+    if (m_stage) m_stage->setLoading(false);
     if (!ok) {
         m_statusLabel->setText(QStringLiteral("Error: %1").arg(error));
         return;
@@ -1342,7 +1379,7 @@ void SpotDeckWindow::onPlayerStateLoaded(bool ok, const SpotPlayerState &st, con
     if (st.durationSeconds > 0.5)
         m_connectDurationSec = st.durationSeconds;
 
-    m_playPauseBtn->setText(m_playing ? QStringLiteral("⏸  Pause") : QStringLiteral("▶  Play"));
+    setPlayPauseButtonState(m_playing);
     m_posLabel->setText(duoshared::formatDuration(m_connectPositionSec));
     m_durLabel->setText(duoshared::formatDuration(m_connectDurationSec));
     if (!m_userScrubbing) {
@@ -1400,7 +1437,7 @@ void SpotDeckWindow::playTrack(const SpotTrack &track) {
     m_connectTrackId = track.id;
     m_mediaLoaded = true;
     m_playing = true;
-    m_playPauseBtn->setText(QStringLiteral("⏸  Pause"));
+    setPlayPauseButtonState(true);
     updateNowPlayingCard();
 
     const QString devId = m_deviceCombo ? m_deviceCombo->currentData().toString() : QString();
@@ -1459,7 +1496,7 @@ void SpotDeckWindow::playTrack(const SpotTrack &track) {
         m_usingConnectPlayback = false;
         if (m_audio) m_audio->stop();
         m_playing = false;
-        m_playPauseBtn->setText(QStringLiteral("▶  Play"));
+        setPlayPauseButtonState(false);
         m_statusLabel->setText(QStringLiteral("No preview URL; select a Spotify Connect device"));
     }
     syncAudioPowerFlag();

@@ -16,6 +16,7 @@ class QLayout;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QProgressBar;
 class QPushButton;
 class QStackedWidget;
 class QVBoxLayout;
@@ -24,11 +25,14 @@ namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
 class DuoMpvAudio;
+class DuoNextUpCard;
 class DuoOskDeckPlaceholder;
 class DuoOskDockHost;
 class DuoOskWatcher;
 class DuoScreenInhibitor;
+class DuoScrubOverlay;
 class DuoStageGestureFilter;
+class DuoToastPill;
 } // namespace duoshared
 
 namespace duotube {
@@ -67,6 +71,12 @@ public:
     void setSubscriptions(const QVector<TubeChannel> &subs);
     void setQueue(const QVector<TubeTrack> &queue, int currentIdx);
     void setStatusMessage(const QString &msg);
+    void setLoading(bool loading, const QString &msg = {});
+    void showScrubPreview(double targetSec, double curSec, double durSec);
+    void hideScrubPreview();
+    void showToast(const QString &text, int durationMs = 2600);
+    void showNextUpCountdown(const QString &title, int secondsRemaining, int totalSeconds = 5);
+    void hideNextUpCountdown();
     void setHeaderUserText(const QString &text);
 
     void dockInteractiveDeck(QWidget *deckContent);
@@ -89,6 +99,8 @@ Q_SIGNALS:
     void channelVideosRequested(const QString &channelId);
     void unsubscribeRequested(const QString &channelId);
     void gestureVolumeRequested(int percent);
+    void nextUpPlayNowRequested();
+    void nextUpCancelRequested();
     void themeToggleRequested();
     void quitRequested();
     void windowClosing();
@@ -105,6 +117,10 @@ private:
     TubeVideoWidget *m_videoWidget = nullptr;
     duoshared::DuoStageGestureFilter *m_videoGestures = nullptr;
     duoshared::DuoStageGestureFilter *m_browserGestures = nullptr;
+    duoshared::DuoScrubOverlay *m_scrubOverlay = nullptr;
+    duoshared::DuoToastPill *m_toastPill = nullptr;
+    duoshared::DuoNextUpCard *m_nextUpCard = nullptr;
+    QProgressBar *m_loadingBar = nullptr;
     int m_preMirrorIdx = 0;
     int m_lastLoadedSubRow = -1;
     int m_lastLoadedPlRow = -1;
@@ -230,6 +246,7 @@ private:
     QLabel *m_titleLabel = nullptr;
     QLabel *m_artistLabel = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QProgressBar *m_loadingBar = nullptr;
     QPushButton *m_subscribeBtn = nullptr;
     QComboBox *m_chapterCombo = nullptr;
 
@@ -259,6 +276,13 @@ private:
     QVector<TubeSponsorSegment> m_sponsorSegs;
     QSet<int> m_skippedSegs;
     QTimer *m_dimClockTimer = nullptr;
+    QTimer *m_nextUpTimer = nullptr;
+    int m_nextUpCountdownSec = 0;
+    int m_nextUpTargetIdx = -1;
+
+    void setPlayPauseButtonState(bool paused);
+    void startNextUpCountdown(int targetIdx);
+    void cancelNextUpCountdown();
 
     void buildUi();
     QWidget *createSetupPage();

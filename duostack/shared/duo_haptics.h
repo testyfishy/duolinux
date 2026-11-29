@@ -7,7 +7,8 @@ public:
     static DuoHaptics &instance();
 
     void setEnabled(bool enabled);
-    bool isEnabled() const { return m_enabled; }
+    bool isEnabled() const;
+    static bool readGlobalPreference();
 
     // Ultra-light 12 ms LRA detent tick (e.g., A-Z alphabet scroll letter transition)
     void playTick();

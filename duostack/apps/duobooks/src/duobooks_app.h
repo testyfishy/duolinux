@@ -53,7 +53,7 @@ public:
     duoshared::DuoStageGestureFilter *gestureFilter() const { return m_gestures; }
 
 public Q_SLOTS:
-    void onBookProgressUpdated(const QString &itemId, double currentTimeSec);
+    void onBookProgressUpdated(const QString &itemId, double currentTimeSec, bool isFinished = false);
 
 Q_SIGNALS:
     void playRequested(const duobooks::AbsBookItem &book, double overrideStartSec);
@@ -104,9 +104,14 @@ private:
     QLabel *m_userPill = nullptr;
 
     QStackedWidget *m_leftStack = nullptr;
+    QProgressBar *m_loadingBar = nullptr;
     QListWidget *m_continueList = nullptr;
     QWidget *m_libBarWidget = nullptr;
     QVector<QPushButton *> m_libButtons;
+    QPushButton *m_filterAllBtn = nullptr;
+    QPushButton *m_filterUnfinishedBtn = nullptr;
+    QPushButton *m_filterOfflineBtn = nullptr;
+    int m_libFilterMode = 0; // 0=All, 1=Unfinished, 2=Offline
     QListWidget *m_libList = nullptr;
     QListWidget *m_offlineList = nullptr;
     QLabel *m_offlineStatusLabel = nullptr;
@@ -147,6 +152,7 @@ private:
     QVector<AbsLibrary> m_libraries;
     QString m_activeLibraryId;
     QVector<AbsBookItem> m_continueItems;
+    QVector<AbsBookItem> m_allLibItems;
     QVector<AbsBookItem> m_libItems;
     QVector<AbsBookItem> m_offlineItems;
     QVector<AbsBookItem> m_searchItems;
@@ -166,6 +172,8 @@ private:
     QWidget *createLoginPage();
     QWidget *createLibraryPage();
     void switchLeftTab(int idx);
+    void applyLibraryFilter();
+    void setLoading(bool loading);
     void populateBookList(QListWidget *list, const QVector<AbsBookItem> &items);
     void showBookDetail(const AbsBookItem &book, bool fetchExpanded = true);
     void updateOfflineButtonState();
@@ -193,7 +201,7 @@ public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assign);
 
 Q_SIGNALS:
-    void bookProgressUpdated(const QString &itemId, double currentTimeSec);
+    void bookProgressUpdated(const QString &itemId, double currentTimeSec, bool isFinished);
     void windowClosing();
 
 protected:
@@ -310,6 +318,7 @@ private:
     void updateTelemetry();
     void flushProgressSync(bool closeRemote, bool isFinished = false);
     void setSleepTimerMode(int modeMinutes);
+    void setPlayPauseButtonState(bool playing, bool replay = false);
     void setThemeMode(duoshared::ThemeMode mode, bool persist = true);
     void syncOskMirror();
     void updateDimDetails();

@@ -521,6 +521,53 @@ private:
     }
 };
 
+class TouchScrollBarFilter final : public QObject {
+public:
+    explicit TouchScrollBarFilter(QScrollBar *sb) : QObject(sb), m_sb(sb) {
+        if (m_sb)
+            m_sb->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *ev) override {
+        if (obj != m_sb || !m_sb)
+            return QObject::eventFilter(obj, ev);
+        const int range = m_sb->maximum() - m_sb->minimum();
+        if (range <= 0)
+            return QObject::eventFilter(obj, ev);
+
+        if (ev->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(ev);
+            if (me->button() == Qt::LeftButton) {
+                m_dragging = true;
+                scrubToY(me->position().y());
+                return true;
+            }
+        } else if (ev->type() == QEvent::MouseMove && m_dragging) {
+            auto *me = static_cast<QMouseEvent *>(ev);
+            scrubToY(me->position().y());
+            return true;
+        } else if (ev->type() == QEvent::MouseButtonRelease && m_dragging) {
+            auto *me = static_cast<QMouseEvent *>(ev);
+            scrubToY(me->position().y());
+            m_dragging = false;
+            return true;
+        }
+        return QObject::eventFilter(obj, ev);
+    }
+
+private:
+    void scrubToY(qreal y) {
+        const int h = std::max(1, m_sb->height());
+        const double frac = std::clamp(static_cast<double>(y) / static_cast<double>(h), 0.0, 1.0);
+        const int val = m_sb->minimum() + static_cast<int>(std::lround(frac * (m_sb->maximum() - m_sb->minimum())));
+        m_sb->setValue(val);
+    }
+
+    QScrollBar *m_sb = nullptr;
+    bool m_dragging = false;
+};
+
 void tuneTouchScroller(QWidget *viewport) {
     if (!viewport)
         return;
@@ -551,9 +598,19 @@ void tuneTouchView(QAbstractItemView *view) {
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setAutoScroll(false);
     view->setDragEnabled(false);
-    if (QScrollBar *vsb = view->verticalScrollBar())
+    if (QScrollBar *vsb = view->verticalScrollBar()) {
         vsb->setSingleStep(28);
+        new TouchScrollBarFilter(vsb);
+    }
     tuneTouchScroller(view->viewport());
+}
+
+void tuneTouchCombo(QComboBox *combo) {
+    if (!combo)
+        return;
+    combo->setMaxVisibleItems(10);
+    if (QAbstractItemView *view = combo->view())
+        tuneTouchView(view);
 }
 
 QScrollArea *wrapScroll(QWidget *content) {
@@ -565,8 +622,10 @@ QScrollArea *wrapScroll(QWidget *content) {
     sa->setWidgetResizable(true);
     sa->setFrameShape(QFrame::NoFrame);
     sa->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    if (QScrollBar *vsb = sa->verticalScrollBar())
+    if (QScrollBar *vsb = sa->verticalScrollBar()) {
         vsb->setSingleStep(28);
+        new TouchScrollBarFilter(vsb);
+    }
     sa->setWidget(content);
     tuneTouchScroller(sa->viewport());
     return sa;
@@ -718,8 +777,9 @@ private:
             "QSlider::groove:horizontal { height: 14px; background: %7; border-radius: 7px; }\n"
             "QSlider::sub-page:horizontal { background: #38BDF8; border-radius: 7px; }\n"
             "QSlider::handle:horizontal { background: #DCE3EE; border: 2px solid #38BDF8; width: 30px; height: 30px; margin: -8px 0; border-radius: 15px; }\n"
-            "QScrollBar:vertical { background: %1; width: 16px; margin: 2px; border-radius: 8px; }\n"
-            "QScrollBar::handle:vertical { background: %8; min-height: 44px; border-radius: 8px; }\n"
+            "QScrollBar:vertical { background: %1; width: 28px; margin: 2px; border-radius: 14px; }\n"
+            "QScrollBar::handle:vertical { background: %8; min-height: 64px; border-radius: 12px; margin: 2px; }\n"
+            "QScrollBar::handle:vertical:pressed { background: #38BDF8; }\n"
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
             "QScrollBar:horizontal { background: transparent; height: 0px; width: 0px; }\n"
             "QScrollBar::handle:horizontal { height: 0px; width: 0px; }\n"
@@ -819,6 +879,7 @@ private:
         m_stickCombo = new QComboBox();
         m_stickCombo->addItem(QStringLiteral("Right stick"), QStringLiteral("right"));
         m_stickCombo->addItem(QStringLiteral("Left stick"), QStringLiteral("left"));
+        tuneTouchCombo(m_stickCombo);
         const QString stickCur = readTrimmed(duoUserConfigDir() + QStringLiteral("/mouse-stick"), QStringLiteral("right")).toLower();
         m_stickCombo->setCurrentIndex(stickCur == QStringLiteral("left") ? 1 : 0);
         connect(m_stickCombo, &QComboBox::currentIndexChanged, this, [this](int) {
@@ -1162,6 +1223,7 @@ private:
         m_barSpacing->addItem(QStringLiteral("Evenly spaced (full width)"), QStringLiteral("even"));
         m_barSpacing->addItem(QStringLiteral("Fixed gap (24 px)"), QStringLiteral("fixed"));
         m_barSpacing->addItem(QStringLiteral("Compact (no gaps)"), QStringLiteral("compact"));
+        tuneTouchCombo(m_barSpacing);
         optsRow2->addWidget(m_barSpacing, 1);
         box->addLayout(optsRow2);
 
@@ -1602,6 +1664,11 @@ private:
 
         m_suppressToggles = true;
         if (m_kbdVibCheck) m_kbdVibCheck->setChecked(hapOn);
+        if (m_uiHapticsCheck) {
+            const bool uiHapOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/ui-haptics"), QStringLiteral("on"))
+                                     .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
+            m_uiHapticsCheck->setChecked(uiHapOn);
+        }
         if (m_kbdPreviewCheck) m_kbdPreviewCheck->setChecked(prevOn);
         if (m_kbdSlideCheck) m_kbdSlideCheck->setChecked(slideOn);
 
@@ -1713,6 +1780,16 @@ private:
         vibRow->addWidget(testVibBtn);
         box->addLayout(vibRow);
 
+        m_uiHapticsCheck = new QCheckBox(QStringLiteral("DuoStack UI haptic ticks (A–Z scroll, SponsorBlock & Cinema Dim)"));
+        connect(m_uiHapticsCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/ui-haptics"),
+                          on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
+            setStatus(QStringLiteral("DuoStack UI haptic ticks ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_uiHapticsCheck);
+
         box->addWidget(makeSectionLabel(QStringLiteral("Touch & Typing Behavior")));
         box->addWidget(makeDescLabel(QStringLiteral("Configure long-press alternate delay, floating preview bubbles, and Spacebar cursor sliding.")));
         auto *lpRow = new QHBoxLayout();
@@ -1771,6 +1848,7 @@ private:
         auto *vmRow = new QHBoxLayout();
         vmRow->addWidget(new QLabel(QStringLiteral("Whisper model:")));
         m_voiceModelCombo = new QComboBox();
+        tuneTouchCombo(m_voiceModelCombo);
         connect(m_voiceModelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
             if (m_suppressToggles || idx < 0)
                 return;
@@ -2173,6 +2251,7 @@ private:
     QMap<QString, QPushButton *> m_kbdHeightBtns;
     QMap<QString, QPushButton *> m_kbdLpBtns;
     QCheckBox *m_kbdVibCheck = nullptr;
+    QCheckBox *m_uiHapticsCheck = nullptr;
     QCheckBox *m_kbdPreviewCheck = nullptr;
     QCheckBox *m_kbdSlideCheck = nullptr;
     QLabel *m_voiceStatusLbl = nullptr;
