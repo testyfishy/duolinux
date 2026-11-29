@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DuoSpot
+Comment=Dual-screen Spotify Web API & Connect player for Retroid Pocket Duo Lite
+Exec=/usr/local/bin/duospot
+Icon=duospot
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+StartupNotify=true
