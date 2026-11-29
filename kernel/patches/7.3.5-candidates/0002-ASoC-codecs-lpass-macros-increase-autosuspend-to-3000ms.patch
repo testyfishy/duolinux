@@ -1,0 +1,69 @@
+From: DuoLinux Builder <builder@duolinux.local>
+Subject: [PATCH 2/4] ASoC: codecs: lpass-macros: restore 3000ms autosuspend for 7.3.5 bisect
+
+Linux 7.3.5 migrated lpass-{rx,tx,va,wsa}-macro.c to devm_pm_clk_create()
+with a 100 ms runtime PM autosuspend delay (down from 3000 ms in 7.2.11).
+Raise the autosuspend delay back to 3000 ms across all four LPASS macros as an
+isolated bisect test to determine whether early macro clock gating starves
+Q6AFE / PRI_MI2S_RX period transitions on 7.3.5-nf.
+---
+ sound/soc/codecs/lpass-rx-macro.c  | 2 +-
+ sound/soc/codecs/lpass-tx-macro.c  | 2 +-
+ sound/soc/codecs/lpass-va-macro.c  | 2 +-
+ sound/soc/codecs/lpass-wsa-macro.c | 2 +-
+ 4 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+index 111111111..222222222 100644
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -3886,7 +3886,7 @@ static int rx_macro_probe(struct platform_device *pdev)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	pm_runtime_set_autosuspend_delay(dev, 100);
++	pm_runtime_set_autosuspend_delay(dev, 3000);
+ 	pm_runtime_use_autosuspend(dev);
+ 	ret = devm_pm_runtime_enable(dev);
+ 	if (ret)
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index 111111111..222222222 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -2336,7 +2336,7 @@ static int tx_macro_probe(struct platform_device *pdev)
+ 	if (ret < 0)
+ 		goto err;
+ 
+-	pm_runtime_set_autosuspend_delay(dev, 100);
++	pm_runtime_set_autosuspend_delay(dev, 3000);
+ 	pm_runtime_use_autosuspend(dev);
+ 	ret = devm_pm_runtime_enable(dev);
+ 	if (ret)
+diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
+index 111111111..222222222 100644
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -1629,7 +1629,7 @@ static int va_macro_probe(struct platform_device *pdev)
+ 	if (ret < 0)
+ 		goto err;
+ 
+-	pm_runtime_set_autosuspend_delay(dev, 100);
++	pm_runtime_set_autosuspend_delay(dev, 3000);
+ 	pm_runtime_use_autosuspend(dev);
+ 	ret = devm_pm_runtime_enable(dev);
+ 	if (ret)
+diff --git a/sound/soc/codecs/lpass-wsa-macro.c b/sound/soc/codecs/lpass-wsa-macro.c
+index 111111111..222222222 100644
+--- a/sound/soc/codecs/lpass-wsa-macro.c
++++ b/sound/soc/codecs/lpass-wsa-macro.c
+@@ -2800,7 +2800,7 @@ static int wsa_macro_probe(struct platform_device *pdev)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	pm_runtime_set_autosuspend_delay(dev, 100);
++	pm_runtime_set_autosuspend_delay(dev, 3000);
+ 	pm_runtime_use_autosuspend(dev);
+ 	ret = devm_pm_runtime_enable(dev);
+ 	if (ret)
+-- 
+2.53.0

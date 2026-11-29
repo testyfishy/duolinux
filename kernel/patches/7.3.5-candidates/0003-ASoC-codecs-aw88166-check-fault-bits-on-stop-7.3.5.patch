@@ -1,0 +1,47 @@
+From: DuoLinux Builder <builder@duolinux.local>
+Subject: [PATCH 3/4] ASoC: codecs: aw88166: check only fault bits on stop (7.3.5 rebase)
+
+Forward-port DuoLinux 7.2.11 patch 0089 onto 7.3.5-nf so aw_dev_check_sysint()
+checks genuine PA fault bits (OTHS | OCDS | BSTOCS | UVLS = 0x480a) instead of
+BCLK/PLL lock bits after Q6AFE MI2S teardown stops clocks.
+---
+ sound/soc/codecs/aw88166.c |  2 +-
+ sound/soc/codecs/aw88166.h | 10 ++++++++++
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/codecs/aw88166.c b/sound/soc/codecs/aw88166.c
+index 111111111..222222222 100644
+--- a/sound/soc/codecs/aw88166.c
++++ b/sound/soc/codecs/aw88166.c
+@@ -1259,7 +1259,7 @@ static int aw_dev_check_sysint(struct aw_device *aw_dev)
+ 	u16 reg_val;
+ 
+ 	aw_dev_get_int_status(aw_dev, &reg_val);
+-	if (reg_val & AW88166_BIT_SYSINT_CHECK) {
++	if (reg_val & AW88166_BIT_SYSINT_STOP_CHECK) {
+ 		dev_err(aw_dev->dev, "pa stop check fail:0x%04x\n", reg_val);
+ 		return -EINVAL;
+ 	}
+diff --git a/sound/soc/codecs/aw88166.h b/sound/soc/codecs/aw88166.h
+index 111111111..222222222 100644
+--- a/sound/soc/codecs/aw88166.h
++++ b/sound/soc/codecs/aw88166.h
+@@ -369,6 +369,16 @@
+ 		AW88166_PLLS_LOCKED_VALUE | \
+ 		AW88166_SWS_SWITCHING_VALUE)
+ 
++#define AW88166_UVLS_FAULT		(1)
++#define AW88166_UVLS_FAULT_VALUE	\
++	(AW88166_UVLS_FAULT << AW88166_UVLS_START_BIT)
++
++#define AW88166_BIT_SYSINT_STOP_CHECK \
++		(AW88166_OTHS_OT_VALUE | \
++		AW88166_OCDS_OC_VALUE | \
++		AW88166_BSTOCS_OVER_CURRENT_VALUE | \
++		AW88166_UVLS_FAULT_VALUE)
++
+ #define AW88166_CCO_MUX_START_BIT	(14)
+ #define AW88166_CCO_MUX_BITS_LEN	(1)
+ #define AW88166_CCO_MUX_MASK		\
+-- 
+2.53.0
