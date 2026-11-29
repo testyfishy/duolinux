@@ -260,6 +260,57 @@ class ServerState:
                 "BackdropImageTags": ["bd-art1"],
                 "UserData": {"PlaybackPositionTicks": 0, "Played": False},
             },
+            "alb-1": {
+                "Id": "alb-1",
+                "Name": "Kyogen",
+                "Type": "MusicAlbum",
+                "ParentId": "view-music",
+                "AlbumArtist": "Ado",
+                "Artists": ["Ado"],
+                "ProductionYear": 2022,
+                "ChildCount": 2,
+                "IsFolder": True,
+                "ImageTags": {"Primary": "p-alb1"},
+                "UserData": {"PlaybackPositionTicks": 0, "Played": False},
+            },
+            "trk-1": {
+                "Id": "trk-1",
+                "Name": "Readymade",
+                "Type": "Audio",
+                "ParentId": "alb-1",
+                "AlbumId": "alb-1",
+                "Album": "Kyogen",
+                "AlbumArtist": "Ado",
+                "Artists": ["Ado"],
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "ProductionYear": 2022,
+                "RunTimeTicks": 18 * TICKS_PER_SEC,
+                "IsFolder": False,
+                "ImageTags": {"Primary": "p-alb1"},
+                "AlbumPrimaryImageTag": "p-alb1",
+                "MediaSources": [{"Id": "src-trk1", "MediaStreams": [{"Index": 0, "Type": "Audio", "Codec": "flac", "Channels": 2}]}],
+                "UserData": {"PlaybackPositionTicks": 0, "Played": False},
+            },
+            "trk-2": {
+                "Id": "trk-2",
+                "Name": "Odo",
+                "Type": "Audio",
+                "ParentId": "alb-1",
+                "AlbumId": "alb-1",
+                "Album": "Kyogen",
+                "AlbumArtist": "Ado",
+                "Artists": ["Ado"],
+                "ParentIndexNumber": 1,
+                "IndexNumber": 2,
+                "ProductionYear": 2022,
+                "RunTimeTicks": 18 * TICKS_PER_SEC,
+                "IsFolder": False,
+                "ImageTags": {"Primary": "p-alb1"},
+                "AlbumPrimaryImageTag": "p-alb1",
+                "MediaSources": [{"Id": "src-trk2", "MediaStreams": [{"Index": 0, "Type": "Audio", "Codec": "flac", "Channels": 2}]}],
+                "UserData": {"PlaybackPositionTicks": 0, "Played": False},
+            },
             "pl-1": {
                 "Id": "pl-1",
                 "Name": "Late Night Synth",
@@ -380,7 +431,7 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"Code": "482913", "Secret": sec, "Authenticated": authed})
             return
 
-        if path.startswith("/Videos/") and path.endswith("/stream"):
+        if (path.startswith("/Videos/") or path.startswith("/Audio/")) and path.endswith("/stream"):
             tok = (query.get("api_key") or query.get("ApiKey") or [""])[0]
             if tok not in st.valid_tokens and not self._has_valid_auth(query):
                 self._send_text(401, "Missing api_key")
@@ -469,6 +520,8 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
         if path == "/Users/u-1/Items":
             parent_id = (query.get("ParentId") or [""])[0]
             search = (query.get("SearchTerm") or [""])[0]
+            inc_types_raw = (query.get("IncludeItemTypes") or [""])[0]
+            inc_types = {t.strip() for t in inc_types_raw.split(",") if t.strip()}
             if search:
                 with st.lock:
                     st.audit["search_terms"].append(search)
@@ -481,7 +534,11 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
                 ]
                 self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched})
                 return
-            matched = [it for it in st.items.values() if it.get("ParentId") == parent_id]
+            matched = [
+                it for it in st.items.values()
+                if (not parent_id or it.get("ParentId") == parent_id)
+                and (not inc_types or it.get("Type") in inc_types)
+            ]
             self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched})
             return
 

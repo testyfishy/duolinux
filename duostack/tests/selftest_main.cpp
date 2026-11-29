@@ -378,6 +378,67 @@ public:
                          deck.m_libItems[0].id == QLatin1String("pl-1");
               }));
 
+        // 6b-2. Verify Music sub-tab memory (Albums persists across switching to Movies and back!)
+        deck.m_musicAlbumsBtn->click();
+        check("Music Albums sub-tab loads Kyogen album & persists musicSubTab=albums",
+              waitUntil([&]() {
+                  return deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("alb-1") &&
+                         deck.m_cfg.musicSubTab == QLatin1String("albums");
+              }));
+        deck.m_libViewButtons[0]->click(); // switch away to Movies
+        waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+        deck.m_libViewButtons[2]->click(); // switch back to Music
+        check("Returning to Music tab remembers Albums sub-tab instead of resetting",
+              waitUntil([&]() {
+                  return deck.m_musicAlbumsBtn->isChecked() &&
+                         deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("alb-1");
+              }));
+
+        // 6b-3. Verify dedicated Top-Screen Music Stage (Album Art Left | Tracklist Right | Player Bar Bottom) & NO bottom player for music!
+        deck.m_libList->setCurrentRow(0);
+        check("Selecting MusicAlbum opens top-screen Music Stage with Album Art, 2-song Tracklist, and Player Bar",
+              waitUntil([&]() {
+                  return stage.isMusicStageVisible() &&
+                         stage.m_musicTrackList &&
+                         stage.m_musicTrackList->count() == 2 &&
+                         stage.m_musicArtLabel->width() == 256 &&
+                         stage.m_musicBgPlayBtn->isVisible();
+              }));
+        Q_EMIT stage.musicTrackSelected(0);
+        check("Tapping track on top-screen Music Stage plays audio while keeping bottom screen on Browse Deck (no bottom player)",
+              waitUntil([&]() {
+                  return deck.m_isMusicPlayback &&
+                         deck.m_hasActiveSession &&
+                         deck.m_rootStack->currentIndex() == 1 &&
+                         stage.isMusicStageVisible() &&
+                         stage.m_mpv->duration() > 5.0;
+              }, 12000));
+        check("Active music playback writes lid-closed keepawake PID file when setting is ON",
+              QFileInfo::exists(DeckWindow::audioKeepAwakePidPath()));
+        if (!captureDir.isEmpty()) {
+            pumpEvents(350);
+            saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-music-stage.png"));
+        }
+
+        // Verify Music Cinema Dim shows Album Artist, Album, Song Name, and Playback details
+        deck.activateCinemaDim();
+        pumpEvents(150);
+        check("Music Cinema Dim displays Song Name, Album Artist/Album, Track count & Direct Play info",
+              deck.m_dimOverlay->isVisible() &&
+              deck.m_dimOverlay->m_mediaPrimaryLabel->text().contains(QStringLiteral("Readymade")) &&
+              deck.m_dimOverlay->m_mediaSecondaryLabel->text().contains(QStringLiteral("Ado")) &&
+              deck.m_dimOverlay->m_mediaSecondaryLabel->text().contains(QStringLiteral("Kyogen")) &&
+              deck.m_dimOverlay->m_mediaTertiaryLabel->text().contains(QStringLiteral("Track 1 of 2")));
+        deck.deactivateCinemaDim();
+        deck.stopMusicPlayback();
+        pumpEvents(150);
+        check("Stopping music cleans up lid-closed keepawake PID file",
+              !deck.m_isMusicPlayback && !QFileInfo::exists(DeckWindow::audioKeepAwakePidPath()));
+        // Reset musicSubTab back to library so later checks stay neutral
+        deck.switchMusicSubSection(0, true);
+
         // 6c. View modes (Compact -> Cards -> List -> Compact) & Scroll-consolidated sticky header
         deck.m_libViewButtons[0]->click(); // Movies
         waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
@@ -637,23 +698,40 @@ public:
                          mpv->duration() > 15.0;
               }, 15000));
 
-        // 15. Cinema Dim veil show, solid black paint check, & tap-to-wake
+        // 15. Cinema Dim veil show, solid black paint check, Video Audio/Sub details, & 2s hold-to-unlock
         clickButtonContaining(&deck, QStringLiteral("Cinema Dim"));
-        check("Cinema Dim veil activates",
-              waitUntil([&]() { return deck.m_dimOverlay->isVisible(); }));
+        check("Cinema Dim veil activates with Movie/TV Title, Audio & Subtitles details",
+              waitUntil([&]() {
+                  return deck.m_dimOverlay->isVisible() &&
+                         deck.m_dimOverlay->m_mediaSecondaryLabel->text().contains(QStringLiteral("Audio:")) &&
+                         deck.m_dimOverlay->m_mediaSecondaryLabel->text().contains(QStringLiteral("Subtitles:"));
+              }));
         {
             const QImage dimShot = deck.m_dimOverlay->grab().toImage();
             const QRgb cornerPx = dimShot.pixel(8, 8);
             check("Cinema Dim renders solid AMOLED black background",
                   qRed(cornerPx) <= 8 && qGreen(cornerPx) <= 8 && qBlue(cornerPx) <= 8);
+            if (!captureDir.isEmpty())
+                saveWidgetGrab(*deck.m_dimOverlay, captureDir + QStringLiteral("/duofin-cinema-dim.png"));
 
+            // Short accidental tap (< 2s) must NOT unlock Cinema Dim!
             const QPointF pt(deck.m_dimOverlay->width() * 0.5, deck.m_dimOverlay->height() * 0.5);
             const QPointF gPt = deck.m_dimOverlay->mapToGlobal(pt);
-            QMouseEvent press(QEvent::MouseButtonPress, pt, gPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(deck.m_dimOverlay, &press);
+            QMouseEvent press1(QEvent::MouseButtonPress, pt, gPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_dimOverlay, &press1);
+            pumpEvents(250);
+            QMouseEvent rel1(QEvent::MouseButtonRelease, pt, gPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_dimOverlay, &rel1);
+            pumpEvents(100);
+            check("Accidental short tap does NOT accidentally wake Cinema Dim (2s hold required)",
+                  deck.m_dimOverlay->isVisible());
+
+            // Touch & hold for 2.0s DOES unlock Cinema Dim cleanly!
+            QMouseEvent press2(QEvent::MouseButtonPress, pt, gPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_dimOverlay, &press2);
         }
-        check("Tapping Cinema Dim veil wakes controls",
-              waitUntil([&]() { return !deck.m_dimOverlay->isVisible(); }));
+        check("Holding Cinema Dim veil for 2s wakes controls & restores backlight",
+              waitUntil([&]() { return !deck.m_dimOverlay->isVisible() && !deck.m_bottomBacklightDimmed; }, 3500));
 
         // 16. Stop playback & verify Restart-from-00:00 button
         clickButtonContaining(&deck, QStringLiteral("Stop"));

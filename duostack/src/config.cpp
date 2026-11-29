@@ -49,6 +49,13 @@ AppConfig ConfigStore::load() {
             const QString vm = obj.value(QStringLiteral("libraryViewMode")).toString().trimmed();
             if (vm == QLatin1String("cards") || vm == QLatin1String("compact") || vm == QLatin1String("list"))
                 cfg.libraryViewMode = vm;
+            const QString mt = obj.value(QStringLiteral("musicSubTab")).toString().trimmed();
+            if (mt == QLatin1String("library") || mt == QLatin1String("albums") || mt == QLatin1String("playlists"))
+                cfg.musicSubTab = mt;
+            cfg.backgroundMusicLidClosed = obj.value(QStringLiteral("backgroundMusicLidClosed")).toBool(true);
+            cfg.cinemaDimHardwareBacklight = obj.value(QStringLiteral("cinemaDimHardwareBacklight")).toBool(true);
+            cfg.cinemaDimHoldToUnlock = obj.value(QStringLiteral("cinemaDimHoldToUnlock")).toBool(true);
+            cfg.cinemaDimShowDetails = obj.value(QStringLiteral("cinemaDimShowDetails")).toBool(true);
             cfg.maxBitrateMbps = std::clamp(obj.value(QStringLiteral("maxBitrateMbps")).toInt(10), 0, 200);
             cfg.subtitleScale = std::clamp(obj.value(QStringLiteral("subtitleScale")).toDouble(1.0), 0.4, 3.0);
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
@@ -75,6 +82,11 @@ bool ConfigStore::save(const AppConfig &cfg) {
     obj.insert(QStringLiteral("hwdecMode"), cfg.hwdecMode);
     obj.insert(QStringLiteral("themeMode"), cfg.themeMode);
     obj.insert(QStringLiteral("libraryViewMode"), cfg.libraryViewMode);
+    obj.insert(QStringLiteral("musicSubTab"), cfg.musicSubTab);
+    obj.insert(QStringLiteral("backgroundMusicLidClosed"), cfg.backgroundMusicLidClosed);
+    obj.insert(QStringLiteral("cinemaDimHardwareBacklight"), cfg.cinemaDimHardwareBacklight);
+    obj.insert(QStringLiteral("cinemaDimHoldToUnlock"), cfg.cinemaDimHoldToUnlock);
+    obj.insert(QStringLiteral("cinemaDimShowDetails"), cfg.cinemaDimShowDetails);
     obj.insert(QStringLiteral("maxBitrateMbps"), cfg.maxBitrateMbps);
     obj.insert(QStringLiteral("subtitleScale"), cfg.subtitleScale);
     obj.insert(QStringLiteral("defaultVolume"), cfg.defaultVolume);

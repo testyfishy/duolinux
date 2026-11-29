@@ -15,6 +15,11 @@ struct AppConfig {
     QString hwdecMode = QStringLiteral("auto-safe");
     QString themeMode = QStringLiteral("amoled");
     QString libraryViewMode = QStringLiteral("compact"); // cards | compact | list
+    QString musicSubTab = QStringLiteral("library"); // library | albums | playlists
+    bool backgroundMusicLidClosed = true;
+    bool cinemaDimHardwareBacklight = true;
+    bool cinemaDimHoldToUnlock = true;
+    bool cinemaDimShowDetails = true;
     int maxBitrateMbps = 10; // 10 = 1080p Full HD cap (0 = Direct Play Original)
     double subtitleScale = 1.0;
     int defaultVolume = 100;
@@ -86,6 +91,8 @@ struct MediaItem {
     QString seriesPrimaryImageTag;
     QString parentBackdropItemId;
     QString albumId;
+    QString albumName;
+    QString albumArtist;
     QString albumPrimaryImageTag;
     QVector<ChapterInfo> chapters;
 

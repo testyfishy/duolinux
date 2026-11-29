@@ -25,12 +25,15 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -41,6 +44,7 @@
 #include <QSizePolicy>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QTabBar>
@@ -50,6 +54,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unistd.h>
 
 namespace duofin {
 
@@ -66,6 +71,22 @@ QString normalizeViewMode(const QString &mode) {
     if (mode == QLatin1String("cards") || mode == QLatin1String("list") || mode == QLatin1String("compact"))
         return mode;
     return QStringLiteral("compact");
+}
+
+int musicSubTabIndex(const QString &key) {
+    if (key == QLatin1String("albums"))
+        return 1;
+    if (key == QLatin1String("playlists"))
+        return 2;
+    return 0;
+}
+
+QString musicSubTabKey(int idx) {
+    if (idx == 1)
+        return QStringLiteral("albums");
+    if (idx == 2)
+        return QStringLiteral("playlists");
+    return QStringLiteral("library");
 }
 
 QString viewModeButtonText(const QString &mode) {
@@ -284,36 +305,132 @@ CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
             m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
     });
 
+    m_holdTimer = new QTimer(this);
+    m_holdTimer->setInterval(25);
+    connect(m_holdTimer, &QTimer::timeout, this, [this]() {
+        if (!m_holding) {
+            m_holdTimer->stop();
+            return;
+        }
+        const qint64 ms = m_holdElapsed.elapsed();
+        const int pct = std::clamp(static_cast<int>((ms * 1000LL) / 2000LL), 0, 1000);
+        if (m_unlockBar) {
+            m_unlockBar->setValue(pct);
+            m_unlockBar->show();
+        }
+        const double rem = std::max(0.0, (2000.0 - static_cast<double>(ms)) / 1000.0);
+        if (m_hintLabel)
+            m_hintLabel->setText(QStringLiteral("Keep holding to unlock... %1s").arg(rem, 0, 'f', 1));
+        if (ms >= 2000) {
+            cancelHold();
+            Q_EMIT wakeRequested();
+        }
+    });
+
     auto *lay = new QVBoxLayout(this);
     lay->setAlignment(Qt::AlignCenter);
-    lay->setSpacing(14);
-    lay->setContentsMargins(60, 40, 60, 40);
+    lay->setSpacing(10);
+    lay->setContentsMargins(48, 28, 48, 28);
 
     m_clockLabel = new QLabel(QStringLiteral("--:--"), this);
     m_clockLabel->setAlignment(Qt::AlignCenter);
-    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 52px; font-weight: 700; color: #364152; background: transparent;"));
+    m_clockLabel->setStyleSheet(QStringLiteral("font-size: 46px; font-weight: 700; color: #364152; background: transparent;"));
+
+    m_mediaPrimaryLabel = new QLabel(this);
+    m_mediaPrimaryLabel->setAlignment(Qt::AlignCenter);
+    m_mediaPrimaryLabel->setWordWrap(true);
+    m_mediaPrimaryLabel->setStyleSheet(QStringLiteral("font-size: 18px; font-weight: 700; color: #475569; background: transparent;"));
+    m_mediaPrimaryLabel->hide();
+
+    m_mediaSecondaryLabel = new QLabel(this);
+    m_mediaSecondaryLabel->setAlignment(Qt::AlignCenter);
+    m_mediaSecondaryLabel->setWordWrap(true);
+    m_mediaSecondaryLabel->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 600; color: #3B4758; background: transparent;"));
+    m_mediaSecondaryLabel->hide();
+
+    m_mediaTertiaryLabel = new QLabel(this);
+    m_mediaTertiaryLabel->setAlignment(Qt::AlignCenter);
+    m_mediaTertiaryLabel->setWordWrap(true);
+    m_mediaTertiaryLabel->setStyleSheet(QStringLiteral("font-size: 13px; color: #2E3949; background: transparent;"));
+    m_mediaTertiaryLabel->hide();
 
     m_progressBar = new QProgressBar(this);
     m_progressBar->setRange(0, 1000);
     m_progressBar->setTextVisible(false);
-    m_progressBar->setFixedSize(400, 8);
+    m_progressBar->setFixedSize(420, 8);
     m_progressBar->setStyleSheet(QStringLiteral(
         "QProgressBar { background-color: #10141C; border-radius: 4px; border: none; }"
         "QProgressBar::chunk { background-color: #1D4E6E; border-radius: 4px; }"));
 
     m_progressText = new QLabel(QStringLiteral("00:00 / 00:00"), this);
     m_progressText->setAlignment(Qt::AlignCenter);
-    m_progressText->setStyleSheet(QStringLiteral("font-size: 16px; color: #364152; background: transparent;"));
+    m_progressText->setStyleSheet(QStringLiteral("font-size: 15px; color: #364152; background: transparent;"));
 
-    auto *hint = new QLabel(QStringLiteral("Tap anywhere to wake controls"), this);
-    hint->setAlignment(Qt::AlignCenter);
-    hint->setStyleSheet(QStringLiteral("font-size: 14px; color: #242C38; margin-top: 16px; background: transparent;"));
+    m_unlockBar = new QProgressBar(this);
+    m_unlockBar->setRange(0, 1000);
+    m_unlockBar->setValue(0);
+    m_unlockBar->setTextVisible(false);
+    m_unlockBar->setFixedSize(240, 6);
+    m_unlockBar->setStyleSheet(QStringLiteral(
+        "QProgressBar { background-color: #0D1117; border-radius: 3px; border: none; }"
+        "QProgressBar::chunk { background-color: #38BDF8; border-radius: 3px; }"));
+    m_unlockBar->hide();
+
+    m_hintLabel = new QLabel(QStringLiteral("Touch & hold 2s anywhere to unlock"), this);
+    m_hintLabel->setAlignment(Qt::AlignCenter);
+    m_hintLabel->setStyleSheet(QStringLiteral("font-size: 13px; color: #263040; margin-top: 8px; background: transparent;"));
 
     lay->addWidget(m_clockLabel);
+    lay->addWidget(m_mediaPrimaryLabel);
+    lay->addWidget(m_mediaSecondaryLabel);
+    lay->addWidget(m_mediaTertiaryLabel);
     lay->addWidget(m_progressBar, 0, Qt::AlignCenter);
     lay->addWidget(m_progressText);
-    lay->addWidget(hint);
+    lay->addWidget(m_unlockBar, 0, Qt::AlignCenter);
+    lay->addWidget(m_hintLabel);
     hide();
+}
+
+void CinemaDimOverlay::setHoldToUnlock(bool enabled) {
+    m_holdToUnlock = enabled;
+    cancelHold();
+    if (m_hintLabel) {
+        m_hintLabel->setText(enabled ? QStringLiteral("Touch & hold 2s anywhere to unlock")
+                                     : QStringLiteral("Tap anywhere to wake controls"));
+    }
+}
+
+void CinemaDimOverlay::setMediaDetails(const QString &primaryLine,
+                                       const QString &secondaryLine,
+                                       const QString &tertiaryLine,
+                                       bool showDetails) {
+    m_showDetails = showDetails;
+    if (m_mediaPrimaryLabel) {
+        m_mediaPrimaryLabel->setText(primaryLine);
+        m_mediaPrimaryLabel->setVisible(showDetails && !primaryLine.isEmpty());
+    }
+    if (m_mediaSecondaryLabel) {
+        m_mediaSecondaryLabel->setText(secondaryLine);
+        m_mediaSecondaryLabel->setVisible(showDetails && !secondaryLine.isEmpty());
+    }
+    if (m_mediaTertiaryLabel) {
+        m_mediaTertiaryLabel->setText(tertiaryLine);
+        m_mediaTertiaryLabel->setVisible(showDetails && !tertiaryLine.isEmpty());
+    }
+}
+
+void CinemaDimOverlay::cancelHold() {
+    m_holding = false;
+    if (m_holdTimer)
+        m_holdTimer->stop();
+    if (m_unlockBar) {
+        m_unlockBar->setValue(0);
+        m_unlockBar->hide();
+    }
+    if (m_hintLabel) {
+        m_hintLabel->setText(m_holdToUnlock ? QStringLiteral("Touch & hold 2s anywhere to unlock")
+                                            : QStringLiteral("Tap anywhere to wake controls"));
+    }
 }
 
 void CinemaDimOverlay::updateStatus(double posSec, double durSec) {
@@ -347,6 +464,7 @@ void CinemaDimOverlay::showEvent(QShowEvent *event) {
     if (parentWidget())
         setGeometry(parentWidget()->rect());
     raise();
+    cancelHold();
     if (m_clockLabel)
         m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
     if (m_clockTimer)
@@ -355,6 +473,7 @@ void CinemaDimOverlay::showEvent(QShowEvent *event) {
 }
 
 void CinemaDimOverlay::hideEvent(QHideEvent *event) {
+    cancelHold();
     if (m_clockTimer)
         m_clockTimer->stop();
     QWidget::hideEvent(event);
@@ -362,12 +481,39 @@ void CinemaDimOverlay::hideEvent(QHideEvent *event) {
 
 void CinemaDimOverlay::mousePressEvent(QMouseEvent *event) {
     event->accept();
-    Q_EMIT wakeRequested();
+    if (!m_holdToUnlock) {
+        Q_EMIT wakeRequested();
+        return;
+    }
+    m_holding = true;
+    m_holdElapsed.restart();
+    if (m_unlockBar) {
+        m_unlockBar->setValue(0);
+        m_unlockBar->show();
+    }
+    if (m_hintLabel)
+        m_hintLabel->setText(QStringLiteral("Keep holding to unlock... 2.0s"));
+    if (m_holdTimer)
+        m_holdTimer->start();
+}
+
+void CinemaDimOverlay::mouseReleaseEvent(QMouseEvent *event) {
+    event->accept();
+    if (m_holding)
+        cancelHold();
 }
 
 void CinemaDimOverlay::keyPressEvent(QKeyEvent *event) {
     event->accept();
+    cancelHold();
     Q_EMIT wakeRequested();
+}
+
+DeckWindow::~DeckWindow() {
+    restoreBottomBacklight();
+    const QString keepPath = audioKeepAwakePidPath();
+    if (!keepPath.isEmpty())
+        QFile::remove(keepPath);
 }
 
 DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *parent)
@@ -376,6 +522,7 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
     setWindowTitle(QStringLiteral("DuoFin Deck"));
     m_cfg = m_client ? m_client->config() : ConfigStore::load();
     m_curSubScale = m_cfg.subtitleScale;
+    m_musicSubSection = musicSubTabIndex(m_cfg.musicSubTab);
 
     buildUi();
     setThemeMode(parseThemeMode(m_cfg.themeMode), false);
@@ -449,6 +596,60 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
         connect(mpv, &MpvWidget::playbackEnded, this, &DeckWindow::onMpvPlaybackEnded);
         connect(mpv, &MpvWidget::playbackError, this, &DeckWindow::onMpvPlaybackError);
     }
+
+    if (m_stage) {
+        connect(m_stage, &StageWindow::musicTrackSelected, this, [this](int idx) {
+            if (idx >= 0 && idx < m_viewedMusicTracks.size())
+                playMusicTrackFromQueue(m_viewedMusicTracks, idx);
+        });
+        connect(m_stage, &StageWindow::musicPlayAllRequested, this, [this](bool shuffle) {
+            if (m_viewedMusicTracks.isEmpty())
+                return;
+            QVector<MediaItem> q = m_viewedMusicTracks;
+            if (shuffle && q.size() > 1) {
+                for (int i = q.size() - 1; i > 0; --i) {
+                    const int j = QRandomGenerator::global()->bounded(i + 1);
+                    std::swap(q[i], q[j]);
+                }
+            }
+            playMusicTrackFromQueue(q, 0);
+        });
+        connect(m_stage, &StageWindow::musicPrevRequested, this, [this]() { playMusicOffset(-1); });
+        connect(m_stage, &StageWindow::musicPlayPauseRequested, this, [this]() {
+            if (m_isMusicPlayback && m_hasActiveSession && m_stage && m_stage->mpvWidget()) {
+                m_stage->mpvWidget()->togglePause();
+            } else if (!m_viewedMusicTracks.isEmpty()) {
+                playMusicTrackFromQueue(m_viewedMusicTracks, 0);
+            }
+        });
+        connect(m_stage, &StageWindow::musicNextRequested, this, [this]() { playMusicOffset(1); });
+        connect(m_stage, &StageWindow::musicStopRequested, this, &DeckWindow::stopMusicPlayback);
+        connect(m_stage, &StageWindow::musicSeekRequested, this, [this](double sec) {
+            if (m_isMusicPlayback && m_stage && m_stage->mpvWidget())
+                m_stage->mpvWidget()->seekAbsolute(sec);
+        });
+        connect(m_stage, &StageWindow::musicVolumeRequested, this, [this](int vol) {
+            m_cfg.defaultVolume = std::clamp(vol, 0, 100);
+            if (m_stage && m_stage->mpvWidget())
+                m_stage->mpvWidget()->setVolume(m_cfg.defaultVolume);
+        });
+        connect(m_stage, &StageWindow::musicMuteToggled, this, [this]() {
+            if (!m_stage || !m_stage->mpvWidget())
+                return;
+            if (!m_muted) {
+                m_preMuteVol = std::max(10, m_cfg.defaultVolume);
+                m_muted = true;
+                m_stage->mpvWidget()->setVolume(0);
+                m_stage->updateMusicVolume(0, true);
+            } else {
+                m_muted = false;
+                m_stage->mpvWidget()->setVolume(m_preMuteVol);
+                m_stage->updateMusicVolume(m_preMuteVol, false);
+            }
+        });
+        connect(m_stage, &StageWindow::musicBackgroundPlayRequested, this, &DeckWindow::promptBackgroundMusicPlay);
+        connect(m_stage, &StageWindow::musicCinemaDimRequested, this, &DeckWindow::activateCinemaDim);
+    }
 }
 
 void DeckWindow::buildUi() {
@@ -486,9 +687,8 @@ void DeckWindow::buildUi() {
     m_rootStack->addWidget(createPlaybackPage());
 
     m_dimOverlay = new CinemaDimOverlay(this);
-    connect(m_dimOverlay, &CinemaDimOverlay::wakeRequested, this, [this]() {
-        m_dimOverlay->hide();
-    });
+    m_dimOverlay->setHoldToUnlock(m_cfg.cinemaDimHoldToUnlock);
+    connect(m_dimOverlay, &CinemaDimOverlay::wakeRequested, this, &DeckWindow::deactivateCinemaDim);
 
     m_rootStack->setCurrentIndex(0);
 }
@@ -745,6 +945,15 @@ QWidget *DeckWindow::createBrowsePage() {
     connect(m_navLibBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(1); });
     connect(m_navSettingsBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(2); });
 
+    m_navNowPlayingMusicBtn = new QPushButton(QStringLiteral("♪ Music"), m_browseNavWidget);
+    m_navNowPlayingMusicBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_navNowPlayingMusicBtn->setMinimumHeight(40);
+    m_navNowPlayingMusicBtn->hide();
+    connect(m_navNowPlayingMusicBtn, &QPushButton::clicked, this, [this]() {
+        if (m_stage && !m_viewedMusicCollection.id.isEmpty())
+            m_stage->showMusicAlbum(m_viewedMusicCollection, m_viewedMusicTracks, false);
+    });
+
     m_userPillLabel = new QLabel(QStringLiteral("Ready"), m_browseNavWidget);
     m_userPillLabel->setObjectName(QStringLiteral("UserPill"));
     m_userPillLabel->setMaximumWidth(160);
@@ -756,6 +965,7 @@ QWidget *DeckWindow::createBrowsePage() {
     navRow->addWidget(m_navHomeBtn);
     navRow->addWidget(m_navLibBtn);
     navRow->addWidget(m_navSettingsBtn);
+    navRow->addWidget(m_navNowPlayingMusicBtn);
     navRow->addStretch(1);
     navRow->addWidget(m_userPillLabel);
     navRow->addWidget(quitBtn);
@@ -1032,10 +1242,13 @@ QWidget *DeckWindow::createBrowsePage() {
     connect(m_libList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
         const int row = m_libList->currentRow();
         if (row >= 0 && row < m_libItems.size()) {
-            if (m_libItems[row].canBrowseChildren())
-                openBrowseItem(m_libItems[row]);
+            const auto &it = m_libItems[row];
+            if (it.type == QLatin1String("MusicAlbum") || it.type == QLatin1String("Playlist"))
+                openMusicCollectionOnStage(it, true, m_stage && m_stage->isMusicShuffleEnabled());
+            else if (it.canBrowseChildren())
+                openBrowseItem(it);
             else
-                playBrowseItem(m_libItems[row]);
+                playBrowseItem(it);
         }
     });
     libLay->addWidget(m_libList, 1);
@@ -1102,6 +1315,54 @@ QWidget *DeckWindow::createBrowsePage() {
     connect(m_settingsBitrateCombo, &QComboBox::currentIndexChanged, this, [this]() {
         m_cfg.maxBitrateMbps = m_settingsBitrateCombo->currentData().toInt();
         saveConfig();
+    });
+
+    m_settingsBgLidCombo = new QComboBox(settingsInner);
+    m_settingsBgLidCombo->addItem(QStringLiteral("Keep Playing (Screens Off, Low-Power)"), true);
+    m_settingsBgLidCombo->addItem(QStringLiteral("Suspend Normally on Lid Close"), false);
+    enableTouchCombo(m_settingsBgLidCombo);
+    if (const int idx = m_settingsBgLidCombo->findData(m_cfg.backgroundMusicLidClosed); idx >= 0)
+        m_settingsBgLidCombo->setCurrentIndex(idx);
+    connect(m_settingsBgLidCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.backgroundMusicLidClosed = m_settingsBgLidCombo->currentData().toBool();
+        saveConfig();
+        syncAudioKeepAwakeFlag();
+    });
+
+    m_settingsDimBacklightCombo = new QComboBox(settingsInner);
+    m_settingsDimBacklightCombo->addItem(QStringLiteral("Dim Bottom Backlight to Minimum (Default)"), true);
+    m_settingsDimBacklightCombo->addItem(QStringLiteral("AMOLED Black Overlay Only"), false);
+    enableTouchCombo(m_settingsDimBacklightCombo);
+    if (const int idx = m_settingsDimBacklightCombo->findData(m_cfg.cinemaDimHardwareBacklight); idx >= 0)
+        m_settingsDimBacklightCombo->setCurrentIndex(idx);
+    connect(m_settingsDimBacklightCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.cinemaDimHardwareBacklight = m_settingsDimBacklightCombo->currentData().toBool();
+        saveConfig();
+    });
+
+    m_settingsDimUnlockCombo = new QComboBox(settingsInner);
+    m_settingsDimUnlockCombo->addItem(QStringLiteral("Hold 2 Seconds to Unlock (Default)"), true);
+    m_settingsDimUnlockCombo->addItem(QStringLiteral("Single Tap to Unlock"), false);
+    enableTouchCombo(m_settingsDimUnlockCombo);
+    if (const int idx = m_settingsDimUnlockCombo->findData(m_cfg.cinemaDimHoldToUnlock); idx >= 0)
+        m_settingsDimUnlockCombo->setCurrentIndex(idx);
+    connect(m_settingsDimUnlockCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.cinemaDimHoldToUnlock = m_settingsDimUnlockCombo->currentData().toBool();
+        if (m_dimOverlay)
+            m_dimOverlay->setHoldToUnlock(m_cfg.cinemaDimHoldToUnlock);
+        saveConfig();
+    });
+
+    m_settingsDimDetailsCombo = new QComboBox(settingsInner);
+    m_settingsDimDetailsCombo->addItem(QStringLiteral("Show Track, Audio && Subtitle Info (Default)"), true);
+    m_settingsDimDetailsCombo->addItem(QStringLiteral("Minimal (Clock && Progress Only)"), false);
+    enableTouchCombo(m_settingsDimDetailsCombo);
+    if (const int idx = m_settingsDimDetailsCombo->findData(m_cfg.cinemaDimShowDetails); idx >= 0)
+        m_settingsDimDetailsCombo->setCurrentIndex(idx);
+    connect(m_settingsDimDetailsCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.cinemaDimShowDetails = m_settingsDimDetailsCombo->currentData().toBool();
+        saveConfig();
+        updateCinemaDimDetails();
     });
 
     m_settingsSubScaleCombo = new QComboBox(settingsInner);
@@ -1256,6 +1517,10 @@ QWidget *DeckWindow::createBrowsePage() {
     form->addRow(QStringLiteral("Library View Mode"), m_settingsViewModeCombo);
     form->addRow(QStringLiteral("Hardware Decode"), m_settingsHwdecCombo);
     form->addRow(QStringLiteral("Max Streaming Quality"), m_settingsBitrateCombo);
+    form->addRow(QStringLiteral("Music Background (Lid Closed)"), m_settingsBgLidCombo);
+    form->addRow(QStringLiteral("Cinema Dim Backlight"), m_settingsDimBacklightCombo);
+    form->addRow(QStringLiteral("Cinema Dim Unlock"), m_settingsDimUnlockCombo);
+    form->addRow(QStringLiteral("Cinema Dim Info"), m_settingsDimDetailsCombo);
     form->addRow(QStringLiteral("Subtitle Scale"), m_settingsSubScaleCombo);
     form->addRow(QStringLiteral("Default Volume"), volRow);
     form->addRow(QStringLiteral("Display Routing"), m_settingsScreenLabel);
@@ -1294,11 +1559,15 @@ QWidget *DeckWindow::createBrowsePage() {
     m_playItemBtn->setMinimumSize(150, 42);
     m_playItemBtn->setEnabled(false);
     connect(m_playItemBtn, &QPushButton::clicked, this, [this]() {
-        if (m_hasSelectedItem) {
-            if (m_selectedItem.canBrowseChildren())
-                openBrowseItem(m_selectedItem);
-            else
-                playBrowseItem(m_selectedItem);
+        if (!m_hasSelectedItem)
+            return;
+        if (m_selectedItem.type == QLatin1String("MusicAlbum") ||
+            m_selectedItem.type == QLatin1String("Playlist")) {
+            openMusicCollectionOnStage(m_selectedItem, true, m_stage && m_stage->isMusicShuffleEnabled());
+        } else if (m_selectedItem.canBrowseChildren()) {
+            openBrowseItem(m_selectedItem);
+        } else {
+            playBrowseItem(m_selectedItem);
         }
     });
 
@@ -1340,14 +1609,7 @@ QWidget *DeckWindow::createPlaybackPage() {
 
     auto *dimBtn = new QPushButton(QStringLiteral("Cinema Dim"), page);
     dimBtn->setMinimumSize(124, 48);
-    connect(dimBtn, &QPushButton::clicked, this, [this]() {
-        if (m_stage && m_stage->mpvWidget())
-            m_dimOverlay->updateStatus(m_stage->mpvWidget()->position(), m_stage->mpvWidget()->duration());
-        m_dimOverlay->setGeometry(rect());
-        m_dimOverlay->show();
-        m_dimOverlay->raise();
-        m_dimOverlay->setFocus();
-    });
+    connect(dimBtn, &QPushButton::clicked, this, &DeckWindow::activateCinemaDim);
 
     auto *stopBtn = new QPushButton(QStringLiteral("■ Stop"), page);
     stopBtn->setObjectName(QStringLiteral("DangerButton"));
@@ -2170,7 +2432,6 @@ void DeckWindow::updateStickyBar() {
 void DeckWindow::selectLibraryView(const LibraryView &v) {
     m_activeLibrary = v;
     m_activeLibSearchTerm.clear();
-    m_musicSubSection = 0;
     if (m_libSearchEdit) {
         m_libSearchEdit->clear();
         m_libSearchEdit->setPlaceholderText(QStringLiteral("Search inside %1...").arg(v.name));
@@ -2185,9 +2446,10 @@ void DeckWindow::selectLibraryView(const LibraryView &v) {
     if (m_musicSubBar)
         m_musicSubBar->setVisible(music);
     if (music) {
-        m_musicLibraryBtn->setChecked(true);
-        m_musicAlbumsBtn->setChecked(false);
-        m_musicPlaylistsBtn->setChecked(false);
+        // Restore the user's remembered Music sorting/sub-tab (Artists & Library / Albums / Playlists)
+        m_musicSubSection = musicSubTabIndex(m_cfg.musicSubTab);
+        switchMusicSubSection(m_musicSubSection, false);
+        return;
     }
 
     m_browsePath = {{v.name, v.id, QString()}};
@@ -2197,24 +2459,28 @@ void DeckWindow::selectLibraryView(const LibraryView &v) {
     m_client->fetchItems(QStringLiteral("lib"), v.id);
 }
 
-void DeckWindow::switchMusicSubSection(int idx) {
+void DeckWindow::switchMusicSubSection(int idx, bool persist) {
     if (!isMusicView(m_activeLibrary))
         return;
-    m_musicSubSection = idx;
-    m_musicLibraryBtn->setChecked(idx == 0);
-    m_musicAlbumsBtn->setChecked(idx == 1);
-    m_musicPlaylistsBtn->setChecked(idx == 2);
+    m_musicSubSection = std::clamp(idx, 0, 2);
+    if (persist) {
+        m_cfg.musicSubTab = musicSubTabKey(m_musicSubSection);
+        saveConfig();
+    }
+    m_musicLibraryBtn->setChecked(m_musicSubSection == 0);
+    m_musicAlbumsBtn->setChecked(m_musicSubSection == 1);
+    m_musicPlaylistsBtn->setChecked(m_musicSubSection == 2);
     m_activeLibSearchTerm.clear();
     if (m_libSearchEdit)
         m_libSearchEdit->clear();
     setHeadersCollapsed(false);
 
-    if (idx == 0) {
+    if (m_musicSubSection == 0) {
         m_browsePath = {{m_activeLibrary.name, m_activeLibrary.id, QString()}};
         m_libBreadcrumbLabel->setText(m_activeLibrary.name);
         m_libBackBtn->setEnabled(false);
         m_client->fetchItems(QStringLiteral("lib"), m_activeLibrary.id);
-    } else if (idx == 1) {
+    } else if (m_musicSubSection == 1) {
         const QString title = QStringLiteral("%1 > Albums").arg(m_activeLibrary.name);
         m_browsePath = {{title, m_activeLibrary.id, QStringLiteral("MusicAlbum")}};
         m_libBreadcrumbLabel->setText(title);
@@ -2235,6 +2501,223 @@ void DeckWindow::switchMusicSubSection(int idx) {
         }
     }
     updateStickyBar();
+}
+
+void DeckWindow::openMusicCollectionOnStage(const MediaItem &collection, bool autoPlay, bool shuffle) {
+    m_viewedMusicCollection = collection;
+    m_viewedMusicTracks.clear();
+    m_pendingAutoPlayMusic = autoPlay;
+    m_pendingMusicShuffle = shuffle;
+    if (m_stage)
+        m_stage->showMusicAlbum(collection, {}, true);
+    if (m_client && !collection.id.isEmpty())
+        m_client->fetchItems(QStringLiteral("music-stage"), collection.id, {}, {}, 0, 500);
+}
+
+void DeckWindow::playMusicTrackFromQueue(const QVector<MediaItem> &queue, int index) {
+    if (queue.isEmpty() || index < 0 || index >= queue.size())
+        return;
+    m_musicQueue = queue;
+    m_musicQueueIndex = index;
+    const MediaItem &track = m_musicQueue[index];
+    if (m_stage)
+        m_stage->updateMusicNowPlaying(track, QStringLiteral("Connecting..."));
+    playBrowseItem(track, -1, 0.0);
+}
+
+void DeckWindow::playMusicOffset(int delta) {
+    if (m_musicQueue.isEmpty() || m_musicQueueIndex < 0)
+        return;
+    int next = m_musicQueueIndex + delta;
+    if (next < 0) {
+        if (m_stage && m_stage->isMusicRepeatEnabled())
+            next = m_musicQueue.size() - 1;
+        else
+            next = 0;
+    } else if (next >= m_musicQueue.size()) {
+        if (m_stage && m_stage->isMusicRepeatEnabled())
+            next = 0;
+        else {
+            stopMusicPlayback();
+            return;
+        }
+    }
+    playMusicTrackFromQueue(m_musicQueue, next);
+}
+
+void DeckWindow::stopMusicPlayback() {
+    m_progressReportTimer->stop();
+    deactivateCinemaDim();
+    if (m_hasActiveSession && m_isMusicPlayback && m_stage && m_stage->mpvWidget()) {
+        if (!m_activeSession.isLocalTest)
+            m_client->reportPlaybackStopped(m_activeSession, m_stage->mpvWidget()->position());
+        m_stage->mpvWidget()->stop();
+    }
+    m_isMusicPlayback = false;
+    m_hasActiveSession = false;
+    m_musicQueueIndex = -1;
+    if (m_navNowPlayingMusicBtn)
+        m_navNowPlayingMusicBtn->hide();
+    if (m_stage)
+        m_stage->setMusicStopped();
+    syncAudioKeepAwakeFlag();
+}
+
+QString DeckWindow::audioKeepAwakePidPath() {
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtimeDir.isEmpty())
+        runtimeDir = QStringLiteral("/run/user/%1").arg(static_cast<qulonglong>(::getuid()));
+    return runtimeDir + QStringLiteral("/duo-audio-keepawake.pid");
+}
+
+void DeckWindow::syncAudioKeepAwakeFlag() {
+    const QString path = audioKeepAwakePidPath();
+    const bool paused = (m_stage && m_stage->mpvWidget()) ? m_stage->mpvWidget()->isPaused() : false;
+    const bool shouldKeepAwake = m_isMusicPlayback && m_hasActiveSession && !paused &&
+                                 m_cfg.backgroundMusicLidClosed && !m_closing;
+    if (shouldKeepAwake) {
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(QByteArray::number(static_cast<qint64>(::getpid())));
+            f.write("\n");
+        }
+    } else {
+        QFile::remove(path);
+    }
+}
+
+void DeckWindow::promptBackgroundMusicPlay() {
+    if (m_viewedMusicTracks.isEmpty() && !m_isMusicPlayback)
+        return;
+
+    QMessageBox box(m_stage ? static_cast<QWidget *>(m_stage) : static_cast<QWidget *>(this));
+    box.setWindowTitle(QStringLiteral("Background Play"));
+    box.setText(QStringLiteral("Do you want to do background play?"));
+    const QString lidNote = m_cfg.backgroundMusicLidClosed
+                                ? QStringLiteral("Lid-closed low-power mode is ON (screens turn off while music continues).")
+                                : QStringLiteral("Lid-closed low-power mode is OFF (can be enabled in Settings).");
+    box.setInformativeText(QStringLiteral(
+                               "DuoFin will minimize both windows and keep playing your music queue in the background.\n\n%1")
+                               .arg(lidNote));
+    box.setStyleSheet(deckStyleSheet(parseThemeMode(m_cfg.themeMode)));
+    auto *yesBtn = box.addButton(QStringLiteral("Yes — Background Play"), QMessageBox::AcceptRole);
+    yesBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    box.addButton(QStringLiteral("Cancel"), QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() == yesBtn)
+        activateBackgroundMusicPlay();
+}
+
+void DeckWindow::activateBackgroundMusicPlay() {
+    if (!m_isMusicPlayback && !m_viewedMusicTracks.isEmpty())
+        playMusicTrackFromQueue(m_viewedMusicTracks, 0);
+    deactivateCinemaDim();
+    syncAudioKeepAwakeFlag();
+
+    const QString title = m_isMusicPlayback && !m_activeSession.item.name.isEmpty()
+                              ? m_activeSession.item.name
+                              : (!m_viewedMusicCollection.name.isEmpty() ? m_viewedMusicCollection.name : QStringLiteral("Music"));
+    QProcess::startDetached(QStringLiteral("notify-send"),
+                            {QStringLiteral("-t"), QStringLiteral("2500"),
+                             QStringLiteral("DuoFin Background Play"),
+                             QStringLiteral("Playing %1 in the background").arg(title)});
+    if (m_stage)
+        m_stage->showMinimized();
+    showMinimized();
+}
+
+void DeckWindow::restoreBottomBacklight() {
+    if (!m_bottomBacklightDimmed)
+        return;
+    m_bottomBacklightDimmed = false;
+    const int restoreLvl = std::clamp(m_savedBottomBacklight, 30, 255);
+    if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duo-bottom-backlight"))) {
+        QProcess::startDetached(QStringLiteral("sudo"),
+                                {QStringLiteral("-n"),
+                                 QStringLiteral("/usr/local/bin/duo-bottom-backlight"),
+                                 QStringLiteral("set"),
+                                 QString::number(restoreLvl)});
+    }
+}
+
+void DeckWindow::updateCinemaDimDetails() {
+    if (!m_dimOverlay)
+        return;
+    if (!m_hasActiveSession) {
+        m_dimOverlay->setMediaDetails(QString(), QString(), QString(), m_cfg.cinemaDimShowDetails);
+        return;
+    }
+
+    if (m_isMusicPlayback) {
+        const auto &tr = m_activeSession.item;
+        const QString song = tr.name.isEmpty() ? QStringLiteral("Audio Track") : tr.name;
+        QStringList artistAlbum;
+        const QString artist = !tr.albumArtist.isEmpty() ? tr.albumArtist : m_viewedMusicCollection.albumArtist;
+        const QString album = !tr.albumName.isEmpty() ? tr.albumName : m_viewedMusicCollection.name;
+        if (!artist.isEmpty())
+            artistAlbum.append(artist);
+        if (!album.isEmpty())
+            artistAlbum.append(album);
+
+        QStringList playbackInfo;
+        if (m_musicQueueIndex >= 0 && !m_musicQueue.isEmpty())
+            playbackInfo.append(QStringLiteral("Track %1 of %2").arg(m_musicQueueIndex + 1).arg(m_musicQueue.size()));
+        playbackInfo.append(m_activeSession.isDirectPlay ? QStringLiteral("Direct Play") : QStringLiteral("Transcode"));
+        if (!tr.mediaSummary.isEmpty())
+            playbackInfo.append(tr.mediaSummary);
+        m_dimOverlay->setMediaDetails(song,
+                                      artistAlbum.join(QStringLiteral(" · ")),
+                                      playbackInfo.join(QStringLiteral(" · ")),
+                                      m_cfg.cinemaDimShowDetails);
+    } else {
+        const QString title = m_activeSession.item.displayTitle();
+        const QString audioName = (m_audioCombo && m_audioCombo->count() > 0)
+                                      ? m_audioCombo->currentText()
+                                      : QStringLiteral("Default");
+        const QString subName = (m_subCombo && m_subCombo->count() > 0)
+                                    ? m_subCombo->currentText()
+                                    : QStringLiteral("Off");
+        const QString tracksLine = QStringLiteral("Audio: %1   ·   Subtitles: %2").arg(audioName, subName);
+        m_dimOverlay->setMediaDetails(title, tracksLine, m_lastStatsText, m_cfg.cinemaDimShowDetails);
+    }
+}
+
+void DeckWindow::activateCinemaDim() {
+    if (!m_dimOverlay)
+        return;
+    m_dimOverlay->setHoldToUnlock(m_cfg.cinemaDimHoldToUnlock);
+    updateCinemaDimDetails();
+    if (m_stage && m_stage->mpvWidget())
+        m_dimOverlay->updateStatus(m_stage->mpvWidget()->position(), m_stage->mpvWidget()->duration());
+
+    if (m_cfg.cinemaDimHardwareBacklight && !m_bottomBacklightDimmed &&
+        QFileInfo::exists(QStringLiteral("/sys/class/backlight/serial0-0/brightness")) &&
+        QFileInfo::exists(QStringLiteral("/usr/local/bin/duo-bottom-backlight"))) {
+        QFile bf(QStringLiteral("/sys/class/backlight/serial0-0/brightness"));
+        if (bf.open(QIODevice::ReadOnly)) {
+            bool ok = false;
+            const int cur = QString::fromUtf8(bf.readAll()).trimmed().toInt(&ok);
+            if (ok && cur > 0)
+                m_savedBottomBacklight = cur;
+        }
+        m_bottomBacklightDimmed = true;
+        QProcess::startDetached(QStringLiteral("sudo"),
+                                {QStringLiteral("-n"),
+                                 QStringLiteral("/usr/local/bin/duo-bottom-backlight"),
+                                 QStringLiteral("set"),
+                                 QStringLiteral("1")});
+    }
+
+    m_dimOverlay->setGeometry(rect());
+    m_dimOverlay->show();
+    m_dimOverlay->raise();
+    m_dimOverlay->setFocus();
+}
+
+void DeckWindow::deactivateCinemaDim() {
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        m_dimOverlay->hide();
+    restoreBottomBacklight();
 }
 
 void DeckWindow::runLibrarySearch() {
@@ -2397,6 +2880,29 @@ void DeckWindow::onItemsLoaded(const QString &contextKey,
         m_libItems = items;
         populateItemList(m_libList, m_libItems);
         syncOskUiState();
+    } else if (contextKey == QLatin1String("music-stage")) {
+        QVector<MediaItem> tracks;
+        tracks.reserve(items.size());
+        for (const auto &it : items) {
+            if (it.type == QLatin1String("Audio") || !it.canBrowseChildren())
+                tracks.append(it);
+        }
+        m_viewedMusicTracks = tracks;
+        if (m_stage)
+            m_stage->setMusicTracks(m_viewedMusicCollection.id, m_viewedMusicTracks);
+        if (m_pendingAutoPlayMusic) {
+            m_pendingAutoPlayMusic = false;
+            if (!m_viewedMusicTracks.isEmpty()) {
+                QVector<MediaItem> q = m_viewedMusicTracks;
+                if (m_pendingMusicShuffle && q.size() > 1) {
+                    for (int i = q.size() - 1; i > 0; --i) {
+                        const int j = QRandomGenerator::global()->bounded(i + 1);
+                        std::swap(q[i], q[j]);
+                    }
+                }
+                playMusicTrackFromQueue(q, 0);
+            }
+        }
     } else if (contextKey == QLatin1String("queue")) {
         m_episodeQueue = items;
         m_queueList->clear();
@@ -2516,6 +3022,44 @@ void DeckWindow::updateActionBar(const MediaItem &item) {
     m_selectedItem = item;
     m_hasSelectedItem = true;
     m_selectedSummaryLabel->setText(item.displayTitle());
+
+    if (item.type == QLatin1String("MusicAlbum") || item.type == QLatin1String("Playlist")) {
+        openMusicCollectionOnStage(item, false, false);
+        m_openItemBtn->hide();
+        m_playItemBtn->setText(item.type == QLatin1String("Playlist")
+                                   ? QStringLiteral("▶ Play Playlist")
+                                   : QStringLiteral("▶ Play Album"));
+        m_playItemBtn->setEnabled(true);
+        return;
+    }
+
+    if (item.type == QLatin1String("Audio")) {
+        if (m_viewedMusicCollection.id != item.albumId || m_viewedMusicTracks.isEmpty()) {
+            MediaItem col;
+            col.id = !item.albumId.isEmpty() ? item.albumId : item.id;
+            col.name = !item.albumName.isEmpty() ? item.albumName : item.name;
+            col.type = QStringLiteral("MusicAlbum");
+            col.albumArtist = item.albumArtist;
+            col.productionYear = item.productionYear;
+            col.primaryImageTag = !item.albumPrimaryImageTag.isEmpty() ? item.albumPrimaryImageTag : item.primaryImageTag;
+            QVector<MediaItem> tracks;
+            for (const auto &cand : std::as_const(m_libItems)) {
+                if (cand.type == QLatin1String("Audio"))
+                    tracks.append(cand);
+            }
+            if (tracks.isEmpty())
+                tracks.append(item);
+            m_viewedMusicCollection = col;
+            m_viewedMusicTracks = tracks;
+            if (m_stage)
+                m_stage->showMusicAlbum(col, tracks, false);
+        }
+        m_openItemBtn->hide();
+        m_playItemBtn->setText(QStringLiteral("▶ Play Song"));
+        m_playItemBtn->setEnabled(true);
+        return;
+    }
+
     m_stage->showShowcaseItem(item);
 
     if (item.overview.isEmpty() && !item.id.isEmpty())
@@ -2586,8 +3130,48 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
         m_client->reportPlaybackStopped(m_activeSession, m_stage->mpvWidget()->position());
     }
 
+    const bool isAudio = (session.item.type == QLatin1String("Audio"));
     m_hasActiveSession = true;
+    m_isMusicPlayback = isAudio;
     m_activeSession = session;
+
+    if (isAudio) {
+        // Music plays exclusively on the top-screen Music Stage (DSI-1); bottom screen stays on Browse Deck!
+        if (m_musicQueue.isEmpty()) {
+            m_musicQueue = m_viewedMusicTracks.isEmpty() ? QVector<MediaItem>{session.item} : m_viewedMusicTracks;
+        }
+        m_musicQueueIndex = -1;
+        for (int i = 0; i < m_musicQueue.size(); ++i) {
+            if (m_musicQueue[i].id == session.item.id) {
+                m_musicQueueIndex = i;
+                break;
+            }
+        }
+        if (m_musicQueueIndex < 0) {
+            m_musicQueue = {session.item};
+            m_musicQueueIndex = 0;
+        }
+        if (m_navNowPlayingMusicBtn)
+            m_navNowPlayingMusicBtn->show();
+        duoshared::DuoOskWatcher::hideOsk();
+        if (m_deckDockedOnStage && m_stage && m_rootLay) {
+            m_oskPlaceholder->hide();
+            m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
+            m_deckDockedOnStage = false;
+        }
+        if (m_rootStack->currentIndex() != 1)
+            m_rootStack->setCurrentIndex(1);
+        m_stage->startMusicPlayback(session, m_cfg.defaultVolume);
+        updateCinemaDimDetails();
+        syncAudioKeepAwakeFlag();
+        m_client->reportPlaybackStart(session);
+        m_progressReportTimer->start();
+        return;
+    }
+
+    if (m_navNowPlayingMusicBtn)
+        m_navNowPlayingMusicBtn->hide();
+    syncAudioKeepAwakeFlag();
     m_curSubDelay = 0.0;
     m_curAudioDelay = 0.0;
     onMpvChaptersChanged(session.chapters);
@@ -2636,18 +3220,29 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
 
 void DeckWindow::shutdownPlayback() {
     m_progressReportTimer->stop();
-    m_dimOverlay->hide();
+    deactivateCinemaDim();
     if (m_hasActiveSession && m_stage && m_stage->mpvWidget()) {
         if (!m_activeSession.isLocalTest)
             m_client->reportPlaybackStopped(m_activeSession, m_stage->mpvWidget()->position());
-        m_stage->stopPlayback();
+        if (m_isMusicPlayback) {
+            m_stage->mpvWidget()->stop();
+            m_stage->setMusicStopped();
+        } else {
+            m_stage->stopPlayback();
+        }
     }
     const bool wasLocalTest = m_activeSession.isLocalTest;
+    const bool wasMusic = m_isMusicPlayback;
+    m_isMusicPlayback = false;
     m_hasActiveSession = false;
+    m_musicQueueIndex = -1;
+    if (m_navNowPlayingMusicBtn)
+        m_navNowPlayingMusicBtn->hide();
+    syncAudioKeepAwakeFlag();
     m_rootStack->setCurrentIndex(1);
     if (!m_cfg.hasSession())
         m_rootStack->setCurrentIndex(0);
-    else if (!wasLocalTest && !m_closing && m_client)
+    else if (!wasLocalTest && !wasMusic && !m_closing && m_client)
         m_client->fetchHomeData();
 }
 
@@ -2677,6 +3272,13 @@ void DeckWindow::updateEpisodeQueueButtons() {
 }
 
 void DeckWindow::onMpvPositionChanged(double seconds) {
+    if (m_isMusicPlayback) {
+        if (m_stage && m_stage->mpvWidget())
+            m_stage->updateMusicProgress(seconds, m_stage->mpvWidget()->duration());
+        if (m_dimOverlay->isVisible() && m_stage && m_stage->mpvWidget())
+            m_dimOverlay->updateStatus(seconds, m_stage->mpvWidget()->duration());
+        return;
+    }
     m_elapsedLabel->setText(formatDuration(seconds));
     if (!m_seekSlider->isSliderDown()) {
         m_seekSlider->setValue(static_cast<int>(seconds));
@@ -2687,12 +3289,23 @@ void DeckWindow::onMpvPositionChanged(double seconds) {
 }
 
 void DeckWindow::onMpvDurationChanged(double seconds) {
+    if (m_isMusicPlayback) {
+        if (m_stage && m_stage->mpvWidget())
+            m_stage->updateMusicProgress(m_stage->mpvWidget()->position(), seconds);
+        return;
+    }
     m_seekSlider->setRange(0, std::max(0, static_cast<int>(seconds)));
     m_durationLabel->setText(formatDuration(seconds));
 }
 
 void DeckWindow::onMpvPauseChanged(bool paused) {
-    m_playPauseBtn->setText(paused ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+    if (m_isMusicPlayback) {
+        if (m_stage)
+            m_stage->updateMusicPaused(paused);
+        syncAudioKeepAwakeFlag();
+    } else {
+        m_playPauseBtn->setText(paused ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+    }
     if (m_hasActiveSession && !m_activeSession.isLocalTest && m_stage && m_stage->mpvWidget())
         m_client->reportPlaybackProgress(m_activeSession, m_stage->mpvWidget()->position(), paused);
 }
@@ -2700,6 +3313,13 @@ void DeckWindow::onMpvPauseChanged(bool paused) {
 void DeckWindow::onMpvBufferingChanged(bool buffering, int percent) {
     if (!m_hasActiveSession)
         return;
+    if (m_isMusicPlayback) {
+        if (m_stage)
+            m_stage->updateMusicNowPlaying(m_activeSession.item,
+                                           buffering ? QStringLiteral("Buffering %1%").arg(percent)
+                                                     : QStringLiteral("Playing"));
+        return;
+    }
     if (buffering) {
         m_playStatsLabel->setText(QStringLiteral("Buffering %1%...").arg(percent));
     } else if (!m_lastStatsText.isEmpty()) {
@@ -2708,6 +3328,8 @@ void DeckWindow::onMpvBufferingChanged(bool buffering, int percent) {
 }
 
 void DeckWindow::onMpvVolumeChanged(int volume) {
+    if (m_isMusicPlayback && m_stage)
+        m_stage->updateMusicVolume(volume, volume == 0);
     m_syncingControls = true;
     m_volSlider->setValue(volume);
     m_volValueLabel->setText(QStringLiteral("%1%").arg(volume));
@@ -2754,6 +3376,8 @@ void DeckWindow::onMpvTracksChanged(const QVector<StreamTrack> &audio,
     else
         m_subCombo->setCurrentIndex(0);
     m_syncingControls = false;
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        updateCinemaDimDetails();
 }
 
 void DeckWindow::onMpvChaptersChanged(const QVector<ChapterInfo> &chapters) {
@@ -2787,6 +3411,8 @@ QString DeckWindow::buildStatsText(const QString &codec, const QString &hwdec, i
 void DeckWindow::onMpvMediaStatsChanged(const QString &codec, const QString &hwdec, int w, int h) {
     m_lastStatsText = buildStatsText(codec, hwdec, w, h);
     m_playStatsLabel->setText(m_lastStatsText);
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        updateCinemaDimDetails();
 }
 
 void DeckWindow::onMpvDelaysChanged(double subDelay, double audioDelay, double subScale) {
@@ -2799,7 +3425,9 @@ void DeckWindow::onMpvDelaysChanged(double subDelay, double audioDelay, double s
 }
 
 void DeckWindow::onMpvPlaybackEnded() {
-    if (m_hasActiveSession && m_nextEpBtn->isEnabled()) {
+    if (m_isMusicPlayback && m_hasActiveSession) {
+        playMusicOffset(1);
+    } else if (m_hasActiveSession && m_nextEpBtn->isEnabled()) {
         playEpisodeOffset(1);
     } else {
         shutdownPlayback();
@@ -2807,7 +3435,10 @@ void DeckWindow::onMpvPlaybackEnded() {
 }
 
 void DeckWindow::onMpvPlaybackError(const QString &message) {
-    m_playStatsLabel->setText(message);
+    if (m_isMusicPlayback && m_stage)
+        m_stage->updateMusicNowPlaying(m_activeSession.item, message);
+    else
+        m_playStatsLabel->setText(message);
 }
 
 void DeckWindow::updateDeviceTelemetry() {
@@ -2910,7 +3541,7 @@ bool DeckWindow::handlePlaybackKey(QKeyEvent *event) {
         return true;
     case Qt::Key_Escape:
         if (m_dimOverlay->isVisible())
-            m_dimOverlay->hide();
+            deactivateCinemaDim();
         else
             shutdownPlayback();
         event->accept();
@@ -2940,11 +3571,14 @@ void DeckWindow::keyPressEvent(QKeyEvent *event) {
 
 void DeckWindow::closeEvent(QCloseEvent *event) {
     m_closing = true;
+    deactivateCinemaDim();
+    restoreBottomBacklight();
     if (m_deckDockedOnStage && m_stage && m_rootLay) {
         m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
         m_deckDockedOnStage = false;
     }
     shutdownPlayback();
+    syncAudioKeepAwakeFlag();
     Q_EMIT windowClosing();
     QWidget::closeEvent(event);
 }

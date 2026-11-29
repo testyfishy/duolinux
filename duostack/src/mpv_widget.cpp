@@ -394,6 +394,13 @@ void MpvWidget::setHwdec(const QString &mode) {
     mpv_set_property_string(m_mpv, "hwdec", hw.constData());
 }
 
+void MpvWidget::setAudioOnly(bool audioOnly) {
+    if (!m_mpv)
+        return;
+    mpv_set_property_string(m_mpv, "vid", audioOnly ? "no" : "auto");
+    mpv_set_property_string(m_mpv, "audio-display", audioOnly ? "no" : "embedded-first");
+}
+
 void MpvWidget::setHttpAuthHeader(const QString &headerValue) {
     if (!m_mpv)
         return;

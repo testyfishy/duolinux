@@ -532,7 +532,7 @@ void JellyfinClient::fetchItems(const QString &contextKey,
     }
 
     if (searchTerm.isEmpty()) {
-        q.addQueryItem(QStringLiteral("SortBy"), QStringLiteral("IndexNumber,SortName"));
+        q.addQueryItem(QStringLiteral("SortBy"), QStringLiteral("ParentIndexNumber,IndexNumber,SortName"));
         q.addQueryItem(QStringLiteral("SortOrder"), QStringLiteral("Ascending"));
     }
 
@@ -875,6 +875,13 @@ MediaItem JellyfinClient::parseItem(const QJsonObject &obj) {
     item.seriesPrimaryImageTag = obj.value(QStringLiteral("SeriesPrimaryImageTag")).toString();
     item.parentBackdropItemId = obj.value(QStringLiteral("ParentBackdropItemId")).toString();
     item.albumId = obj.value(QStringLiteral("AlbumId")).toString();
+    item.albumName = obj.value(QStringLiteral("Album")).toString();
+    item.albumArtist = obj.value(QStringLiteral("AlbumArtist")).toString();
+    if (item.albumArtist.isEmpty()) {
+        const auto artists = obj.value(QStringLiteral("Artists")).toArray();
+        if (!artists.isEmpty())
+            item.albumArtist = artists.first().toString();
+    }
     item.albumPrimaryImageTag = obj.value(QStringLiteral("AlbumPrimaryImageTag")).toString();
 
     const auto userData = obj.value(QStringLiteral("UserData")).toObject();
@@ -919,6 +926,8 @@ MediaItem JellyfinClient::parseItem(const QJsonObject &obj) {
             item.mediaSummary = vSummary + QStringLiteral(" · ") + aSummary;
         else if (!vSummary.isEmpty())
             item.mediaSummary = vSummary;
+        else if (!aSummary.isEmpty())
+            item.mediaSummary = aSummary;
     }
 
     item.chapters = parseChapters(obj.value(QStringLiteral("Chapters")).toArray());

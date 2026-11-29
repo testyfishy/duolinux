@@ -3,6 +3,7 @@
 #include "jellyfin_client.h"
 #include "mpv_widget.h"
 
+#include <QAbstractItemView>
 #include <QCloseEvent>
 #include <QDBusInterface>
 #include <QDBusReply>
@@ -10,14 +11,111 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLinearGradient>
+#include <QListWidget>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QScroller>
+#include <QScrollerProperties>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QStackedWidget>
+#include <QStyle>
+#include <QStyleOptionSlider>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
+
 namespace duofin {
+
+namespace {
+
+class StageTouchSlider : public QSlider {
+public:
+    explicit StageTouchSlider(Qt::Orientation orientation, QWidget *parent = nullptr)
+        : QSlider(orientation, parent) {
+        setMinimumHeight(34);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) {
+            setSliderDown(true);
+            const int v = valueFromPos(event->position());
+            setSliderPosition(v);
+            setValue(v);
+            Q_EMIT sliderMoved(v);
+            event->accept();
+            return;
+        }
+        QSlider::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (isSliderDown()) {
+            const int v = valueFromPos(event->position());
+            setSliderPosition(v);
+            setValue(v);
+            Q_EMIT sliderMoved(v);
+            event->accept();
+            return;
+        }
+        QSlider::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && isSliderDown()) {
+            const int v = valueFromPos(event->position());
+            setSliderPosition(v);
+            setValue(v);
+            setSliderDown(false);
+            Q_EMIT sliderReleased();
+            event->accept();
+            return;
+        }
+        QSlider::mouseReleaseEvent(event);
+    }
+
+private:
+    int valueFromPos(const QPointF &pos) const {
+        QStyleOptionSlider opt;
+        initStyleOption(&opt);
+        const QRect handleRect = style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+        const int handleW = std::max(1, handleRect.width());
+        const int span = std::max(1, width() - handleW);
+        const int x = std::clamp(static_cast<int>(pos.x()) - handleW / 2, 0, span);
+        return QStyle::sliderValueFromPosition(minimum(), maximum(), x, span, invertedAppearance());
+    }
+};
+
+void configureStageTouchList(QListWidget *list) {
+    list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setAutoScroll(false);
+    list->setDragEnabled(false);
+    list->setTextElideMode(Qt::ElideRight);
+    if (auto *vsb = list->verticalScrollBar())
+        vsb->setSingleStep(28);
+    QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
+    auto *sc = QScroller::scroller(list->viewport());
+    QScrollerProperties sp = sc->scrollerProperties();
+    sp.setScrollMetric(QScrollerProperties::DragStartDistance, 0.002);
+    sp.setScrollMetric(QScrollerProperties::MousePressEventDelay, 0.15);
+    sp.setScrollMetric(QScrollerProperties::AxisLockThreshold, 0.85);
+    sp.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy, QScrollerProperties::OvershootAlwaysOff);
+    sp.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy, QScrollerProperties::OvershootAlwaysOff);
+    sp.setScrollMetric(QScrollerProperties::OvershootDragDistanceFactor, 0.0);
+    sp.setScrollMetric(QScrollerProperties::OvershootScrollDistanceFactor, 0.0);
+    sp.setScrollMetric(QScrollerProperties::DecelerationFactor, 0.22);
+    sp.setScrollMetric(QScrollerProperties::FrameRate, QScrollerProperties::Fps60);
+    sc->setScrollerProperties(sp);
+}
+
+} // namespace
 
 ShowcaseWidget::ShowcaseWidget(QWidget *parent) : QWidget(parent) {}
 
@@ -218,6 +316,197 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     hostLay->addLayout(m_deckHostSlot, 1);
     m_stack->addWidget(m_deckHostPage);
 
+    // Page 4: Dedicated Top-Screen Music Stage (Album Art Left | Tracklist Right | Player Bar Bottom)
+    m_musicPage = new QWidget(this);
+    m_musicPage->setObjectName(QStringLiteral("DeckRoot"));
+    auto *musicRoot = new QVBoxLayout(m_musicPage);
+    musicRoot->setContentsMargins(22, 14, 22, 14);
+    musicRoot->setSpacing(12);
+
+    auto *musicUpper = new QHBoxLayout();
+    musicUpper->setSpacing(22);
+
+    // Left Column: Square Album Art + Metadata + Play All / Shuffle / Background Play
+    auto *leftColWrap = new QWidget(m_musicPage);
+    leftColWrap->setFixedWidth(300);
+    auto *leftCol = new QVBoxLayout(leftColWrap);
+    leftCol->setContentsMargins(0, 0, 0, 0);
+    leftCol->setSpacing(8);
+
+    m_musicArtLabel = new QLabel(QStringLiteral("♪"), leftColWrap);
+    m_musicArtLabel->setObjectName(QStringLiteral("PosterFrame"));
+    m_musicArtLabel->setFixedSize(256, 256);
+    m_musicArtLabel->setAlignment(Qt::AlignCenter);
+    m_musicArtLabel->setWordWrap(true);
+    m_musicArtLabel->setStyleSheet(QStringLiteral(
+        "background-color: #0B0B10; border: 1px solid #232332; border-radius: 14px; font-size: 28px; color: #7DD3FC;"));
+
+    m_musicAlbumTitleLabel = new QLabel(QStringLiteral("Select an Album"), leftColWrap);
+    m_musicAlbumTitleLabel->setObjectName(QStringLiteral("PageTitle"));
+    m_musicAlbumTitleLabel->setWordWrap(true);
+    m_musicAlbumTitleLabel->setMaximumHeight(56);
+
+    m_musicAlbumMetaLabel = new QLabel(QStringLiteral("Choose an album or playlist on the bottom screen"), leftColWrap);
+    m_musicAlbumMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_musicAlbumMetaLabel->setWordWrap(true);
+
+    auto *albumBtns = new QHBoxLayout();
+    albumBtns->setSpacing(8);
+    m_musicPlayAllBtn = new QPushButton(QStringLiteral("▶ Play All"), leftColWrap);
+    m_musicPlayAllBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_musicPlayAllBtn->setMinimumHeight(40);
+    connect(m_musicPlayAllBtn, &QPushButton::clicked, this, [this]() {
+        Q_EMIT musicPlayAllRequested(m_musicShuffleBtn && m_musicShuffleBtn->isChecked());
+    });
+
+    m_musicShuffleBtn = new QPushButton(QStringLiteral("🔀 Shuffle"), leftColWrap);
+    m_musicShuffleBtn->setCheckable(true);
+    m_musicShuffleBtn->setMinimumHeight(40);
+    albumBtns->addWidget(m_musicPlayAllBtn, 1);
+    albumBtns->addWidget(m_musicShuffleBtn);
+
+    auto *modeBtns = new QHBoxLayout();
+    modeBtns->setSpacing(8);
+    m_musicBgPlayBtn = new QPushButton(QStringLiteral("🌙 Background Play"), leftColWrap);
+    m_musicBgPlayBtn->setMinimumHeight(40);
+    connect(m_musicBgPlayBtn, &QPushButton::clicked, this, &StageWindow::musicBackgroundPlayRequested);
+
+    m_musicDimBtn = new QPushButton(QStringLiteral("☾ Dim"), leftColWrap);
+    m_musicDimBtn->setMinimumHeight(40);
+    connect(m_musicDimBtn, &QPushButton::clicked, this, &StageWindow::musicCinemaDimRequested);
+
+    modeBtns->addWidget(m_musicBgPlayBtn, 1);
+    modeBtns->addWidget(m_musicDimBtn);
+
+    leftCol->addWidget(m_musicArtLabel, 0, Qt::AlignHCenter);
+    leftCol->addWidget(m_musicAlbumTitleLabel);
+    leftCol->addWidget(m_musicAlbumMetaLabel);
+    leftCol->addLayout(albumBtns);
+    leftCol->addLayout(modeBtns);
+    leftCol->addStretch(1);
+    musicUpper->addWidget(leftColWrap, 0);
+
+    // Right Column: Interactive Album/Playlist Tracklist
+    auto *rightCol = new QVBoxLayout();
+    rightCol->setContentsMargins(0, 0, 0, 0);
+    rightCol->setSpacing(8);
+
+    auto *trackHdrRow = new QHBoxLayout();
+    m_musicTrackHeaderLabel = new QLabel(QStringLiteral("Tracklist"), m_musicPage);
+    m_musicTrackHeaderLabel->setObjectName(QStringLiteral("SectionHeading"));
+    auto *tapHint = new QLabel(QStringLiteral("Tap any song to play"), m_musicPage);
+    tapHint->setObjectName(QStringLiteral("SecondaryText"));
+    trackHdrRow->addWidget(m_musicTrackHeaderLabel, 1);
+    trackHdrRow->addWidget(tapHint);
+
+    m_musicTrackList = new QListWidget(m_musicPage);
+    m_musicTrackList->setProperty("viewDensity", QStringLiteral("compact"));
+    configureStageTouchList(m_musicTrackList);
+    connect(m_musicTrackList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        const int row = m_musicTrackList->row(it);
+        if (row >= 0 && row < m_musicTracks.size())
+            Q_EMIT musicTrackSelected(row);
+    });
+
+    rightCol->addLayout(trackHdrRow);
+    rightCol->addWidget(m_musicTrackList, 1);
+    musicUpper->addLayout(rightCol, 1);
+    musicRoot->addLayout(musicUpper, 1);
+
+    // Horizontal Bottom Music Player Controller Bar
+    auto *musicBar = new QFrame(m_musicPage);
+    musicBar->setObjectName(QStringLiteral("ActionBar"));
+    auto *barLay = new QVBoxLayout(musicBar);
+    barLay->setContentsMargins(16, 10, 16, 10);
+    barLay->setSpacing(6);
+
+    auto *nowRow = new QHBoxLayout();
+    nowRow->setSpacing(10);
+    m_musicNowTitleLabel = new QLabel(QStringLiteral("Not playing — tap a song above"), musicBar);
+    m_musicNowTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
+    m_musicNowSubLabel = new QLabel(QString(), musicBar);
+    m_musicNowSubLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_musicStatePill = new QLabel(QStringLiteral("Ready"), musicBar);
+    m_musicStatePill->setObjectName(QStringLiteral("UserPill"));
+    nowRow->addWidget(m_musicNowTitleLabel);
+    nowRow->addWidget(m_musicNowSubLabel, 1);
+    nowRow->addWidget(m_musicStatePill);
+    barLay->addLayout(nowRow);
+
+    auto *seekRow = new QHBoxLayout();
+    seekRow->setSpacing(10);
+    m_musicElapsedLabel = new QLabel(QStringLiteral("00:00"), musicBar);
+    m_musicElapsedLabel->setFixedWidth(56);
+    m_musicElapsedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_musicSeekSlider = new StageTouchSlider(Qt::Horizontal, musicBar);
+    m_musicSeekSlider->setRange(0, 0);
+    connect(m_musicSeekSlider, &QSlider::sliderMoved, this, [this](int sec) {
+        m_musicElapsedLabel->setText(formatDuration(sec));
+    });
+    connect(m_musicSeekSlider, &QSlider::sliderReleased, this, [this]() {
+        Q_EMIT musicSeekRequested(static_cast<double>(m_musicSeekSlider->value()));
+    });
+    m_musicDurationLabel = new QLabel(QStringLiteral("00:00"), musicBar);
+    m_musicDurationLabel->setFixedWidth(56);
+    seekRow->addWidget(m_musicElapsedLabel);
+    seekRow->addWidget(m_musicSeekSlider, 1);
+    seekRow->addWidget(m_musicDurationLabel);
+    barLay->addLayout(seekRow);
+
+    auto *ctrlRow = new QHBoxLayout();
+    ctrlRow->setSpacing(8);
+    m_musicPrevBtn = new QPushButton(QStringLiteral("⏮ Prev"), musicBar);
+    m_musicPrevBtn->setMinimumHeight(40);
+    connect(m_musicPrevBtn, &QPushButton::clicked, this, &StageWindow::musicPrevRequested);
+
+    m_musicPlayPauseBtn = new QPushButton(QStringLiteral("▶ Play"), musicBar);
+    m_musicPlayPauseBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_musicPlayPauseBtn->setMinimumSize(116, 40);
+    connect(m_musicPlayPauseBtn, &QPushButton::clicked, this, &StageWindow::musicPlayPauseRequested);
+
+    m_musicNextBtn = new QPushButton(QStringLiteral("⏭ Next"), musicBar);
+    m_musicNextBtn->setMinimumHeight(40);
+    connect(m_musicNextBtn, &QPushButton::clicked, this, &StageWindow::musicNextRequested);
+
+    m_musicStopBtn = new QPushButton(QStringLiteral("⏹ Stop"), musicBar);
+    m_musicStopBtn->setMinimumHeight(40);
+    connect(m_musicStopBtn, &QPushButton::clicked, this, &StageWindow::musicStopRequested);
+
+    m_musicRepeatBtn = new QPushButton(QStringLiteral("🔁 Repeat"), musicBar);
+    m_musicRepeatBtn->setCheckable(true);
+    m_musicRepeatBtn->setMinimumHeight(40);
+
+    m_musicMuteBtn = new QPushButton(QStringLiteral("🔊"), musicBar);
+    m_musicMuteBtn->setMinimumSize(50, 40);
+    connect(m_musicMuteBtn, &QPushButton::clicked, this, &StageWindow::musicMuteToggled);
+
+    m_musicVolSlider = new StageTouchSlider(Qt::Horizontal, musicBar);
+    m_musicVolSlider->setRange(0, 100);
+    m_musicVolSlider->setValue(100);
+    m_musicVolSlider->setFixedWidth(160);
+    connect(m_musicVolSlider, &QSlider::valueChanged, this, [this](int v) {
+        m_musicVolLabel->setText(QStringLiteral("%1%").arg(v));
+        if (!m_syncingMusicUi)
+            Q_EMIT musicVolumeRequested(v);
+    });
+    m_musicVolLabel = new QLabel(QStringLiteral("100%"), musicBar);
+    m_musicVolLabel->setFixedWidth(48);
+    m_musicVolLabel->setAlignment(Qt::AlignCenter);
+
+    ctrlRow->addWidget(m_musicPrevBtn);
+    ctrlRow->addWidget(m_musicPlayPauseBtn);
+    ctrlRow->addWidget(m_musicNextBtn);
+    ctrlRow->addWidget(m_musicStopBtn);
+    ctrlRow->addWidget(m_musicRepeatBtn);
+    ctrlRow->addStretch(1);
+    ctrlRow->addWidget(m_musicMuteBtn);
+    ctrlRow->addWidget(m_musicVolSlider);
+    ctrlRow->addWidget(m_musicVolLabel);
+    barLay->addLayout(ctrlRow);
+    musicRoot->addWidget(musicBar, 0);
+
+    m_stack->addWidget(m_musicPage);
+
     m_stack->setCurrentIndex(0);
     applyTheme(ThemeMode::Amoled);
 
@@ -237,6 +526,8 @@ void StageWindow::applyTheme(ThemeMode mode) {
         m_showcasePage->setAmoled(mode == ThemeMode::Amoled);
     if (m_deckHostPage)
         m_deckHostPage->setStyleSheet(deckStyleSheet(mode));
+    if (m_musicPage)
+        m_musicPage->setStyleSheet(deckStyleSheet(mode));
 }
 
 void StageWindow::showWelcome(const QString &statusText) {
@@ -381,13 +672,244 @@ void StageWindow::undockInteractiveDeck(QWidget *deckContent, QVBoxLayout *retur
         deckContent->show();
     }
     if (m_stack->currentIndex() == 3) {
-        const int restore = (m_preMirrorIndex == 1 && !m_currentItem.id.isEmpty()) ? 1 : 0;
+        int restore = 0;
+        if (m_preMirrorIndex == 4 && !m_musicCollection.id.isEmpty())
+            restore = 4;
+        else if (m_preMirrorIndex == 1 && !m_currentItem.id.isEmpty())
+            restore = 1;
         m_stack->setCurrentIndex(restore);
     }
 }
 
 bool StageWindow::isDeckDocked() const {
     return m_dockedDeck != nullptr && m_stack && m_stack->currentIndex() == 3;
+}
+
+bool StageWindow::isMusicStageVisible() const {
+    return m_stack && m_stack->currentIndex() == 4;
+}
+
+bool StageWindow::isMusicRepeatEnabled() const {
+    return m_musicRepeatBtn && m_musicRepeatBtn->isChecked();
+}
+
+bool StageWindow::isMusicShuffleEnabled() const {
+    return m_musicShuffleBtn && m_musicShuffleBtn->isChecked();
+}
+
+void StageWindow::showMusicAlbum(const MediaItem &collection, const QVector<MediaItem> &tracks, bool loading) {
+    if (m_stack->currentIndex() == 2)
+        return;
+
+    m_musicCollection = collection;
+    m_musicTracks = tracks;
+    m_preMirrorIndex = 4;
+    if (m_stack->currentIndex() != 3)
+        m_stack->setCurrentIndex(4);
+
+    m_musicAlbumTitleLabel->setText(collection.name.isEmpty() ? QStringLiteral("Music") : collection.name);
+
+    QStringList meta;
+    if (!collection.albumArtist.isEmpty())
+        meta.append(collection.albumArtist);
+    if (collection.productionYear > 0)
+        meta.append(QString::number(collection.productionYear));
+    if (!tracks.isEmpty()) {
+        double totalSec = 0.0;
+        for (const auto &t : tracks)
+            totalSec += t.runtimeSeconds();
+        meta.append(QStringLiteral("%1 tracks").arg(tracks.size()));
+        if (totalSec > 0.0)
+            meta.append(QStringLiteral("%1 min").arg(std::max(1, static_cast<int>(totalSec / 60.0))));
+    } else if (loading) {
+        meta.append(QStringLiteral("Loading tracks..."));
+    } else if (collection.childCount > 0) {
+        meta.append(QStringLiteral("%1 tracks").arg(collection.childCount));
+    }
+    m_musicAlbumMetaLabel->setText(meta.join(QStringLiteral(" · ")));
+
+    m_musicArtLabel->setPixmap(QPixmap());
+    m_musicArtLabel->setText(collection.name.isEmpty() ? QStringLiteral("♪") : collection.name);
+    m_expectedMusicArtKey.clear();
+    m_fallbackMusicArtKey.clear();
+    m_gotMusicArt = false;
+
+    if (m_client && !collection.id.isEmpty()) {
+        const QString artId = collection.posterTargetId();
+        m_expectedMusicArtKey = QStringLiteral("%1_Primary_360").arg(artId);
+        m_client->requestImage(artId, QStringLiteral("Primary"), 360);
+        if (artId != collection.id) {
+            m_fallbackMusicArtKey = QStringLiteral("%1_Primary_360").arg(collection.id);
+            m_client->requestImage(collection.id, QStringLiteral("Primary"), 360);
+        }
+    }
+
+    if (loading && tracks.isEmpty()) {
+        m_musicTrackHeaderLabel->setText(QStringLiteral("Tracklist · Loading..."));
+        m_musicTrackList->clear();
+    } else {
+        refreshMusicTrackListRows();
+    }
+}
+
+void StageWindow::setMusicTracks(const QString &collectionId, const QVector<MediaItem> &tracks) {
+    if (!collectionId.isEmpty() && !m_musicCollection.id.isEmpty() && collectionId != m_musicCollection.id)
+        return;
+    m_musicTracks = tracks;
+
+    QStringList meta;
+    if (!m_musicCollection.albumArtist.isEmpty())
+        meta.append(m_musicCollection.albumArtist);
+    else if (!tracks.isEmpty() && !tracks.first().albumArtist.isEmpty())
+        meta.append(tracks.first().albumArtist);
+    if (m_musicCollection.productionYear > 0)
+        meta.append(QString::number(m_musicCollection.productionYear));
+    double totalSec = 0.0;
+    for (const auto &t : tracks)
+        totalSec += t.runtimeSeconds();
+    meta.append(QStringLiteral("%1 %2").arg(tracks.size()).arg(tracks.size() == 1 ? QStringLiteral("song") : QStringLiteral("songs")));
+    if (totalSec > 0.0)
+        meta.append(QStringLiteral("%1 min").arg(std::max(1, static_cast<int>(totalSec / 60.0))));
+    m_musicAlbumMetaLabel->setText(meta.join(QStringLiteral(" · ")));
+
+    if (!m_gotMusicArt && m_client && !tracks.isEmpty()) {
+        const QString altId = tracks.first().posterTargetId();
+        if (!altId.isEmpty()) {
+            m_fallbackMusicArtKey = QStringLiteral("%1_Primary_360").arg(altId);
+            m_client->requestImage(altId, QStringLiteral("Primary"), 360);
+        }
+    }
+
+    refreshMusicTrackListRows();
+}
+
+void StageWindow::refreshMusicTrackListRows() {
+    if (!m_musicTrackList)
+        return;
+    m_musicTrackList->clear();
+    m_musicTrackHeaderLabel->setText(
+        m_musicTracks.isEmpty()
+            ? QStringLiteral("Tracklist · Empty")
+            : QStringLiteral("Tracklist · %1 %2")
+                  .arg(m_musicTracks.size())
+                  .arg(m_musicTracks.size() == 1 ? QStringLiteral("song") : QStringLiteral("songs")));
+
+    bool multiDisc = false;
+    int firstDisc = 0;
+    for (const auto &t : m_musicTracks) {
+        if (t.seasonNumber > 0) {
+            if (firstDisc == 0)
+                firstDisc = t.seasonNumber;
+            else if (t.seasonNumber != firstDisc)
+                multiDisc = true;
+        }
+    }
+
+    int playingRow = -1;
+    for (int i = 0; i < m_musicTracks.size(); ++i) {
+        const auto &t = m_musicTracks[i];
+        const bool isPlaying = (!m_playingTrackId.isEmpty() && t.id == m_playingTrackId);
+        if (isPlaying)
+            playingRow = i;
+
+        const int num = (t.episodeNumber > 0) ? t.episodeNumber : (i + 1);
+        QString prefix = isPlaying ? QStringLiteral("▶  ") : QStringLiteral("    ");
+        if (multiDisc && t.seasonNumber > 0)
+            prefix += QStringLiteral("D%1 · %2.  ").arg(t.seasonNumber).arg(num, 2, 10, QLatin1Char('0'));
+        else
+            prefix += QStringLiteral("%1.  ").arg(num, 2, 10, QLatin1Char('0'));
+
+        QString label = prefix + t.name;
+        if (!t.albumArtist.isEmpty() && t.albumArtist != m_musicCollection.albumArtist)
+            label += QStringLiteral("  —  ") + t.albumArtist;
+        if (t.runtimeTicks > 0)
+            label += QStringLiteral("   ·   ") + formatDuration(t.runtimeSeconds());
+
+        auto *rowItem = new QListWidgetItem(label);
+        m_musicTrackList->addItem(rowItem);
+    }
+
+    if (playingRow >= 0) {
+        const QSignalBlocker blocker(m_musicTrackList);
+        m_musicTrackList->setCurrentRow(playingRow);
+    }
+}
+
+void StageWindow::startMusicPlayback(const PlaybackSession &session, int volume) {
+    m_playingTrackId = session.item.id;
+    m_preMirrorIndex = 4;
+    if (m_stack->currentIndex() != 3)
+        m_stack->setCurrentIndex(4);
+
+    updateMusicNowPlaying(session.item, QStringLiteral("Playing"));
+    updateMusicVolume(volume, volume == 0);
+    updateMusicProgress(0.0, session.item.runtimeSeconds());
+    refreshMusicTrackListRows();
+
+    m_mpv->setHttpAuthHeader(session.isLocalTest ? QString() : session.authHeader);
+    m_mpv->setAudioOnly(true);
+    m_mpv->setVolume(volume);
+    m_mpv->loadMedia(session.streamUrl, session.startPositionSec, QVector<StreamTrack>{});
+    setScreenInhibited(false);
+}
+
+void StageWindow::updateMusicNowPlaying(const MediaItem &track, const QString &statusText) {
+    m_playingTrackId = track.id;
+    m_musicNowTitleLabel->setText(track.name.isEmpty() ? QStringLiteral("Audio Track") : track.name);
+    QStringList sub;
+    if (!track.albumArtist.isEmpty())
+        sub.append(track.albumArtist);
+    if (!track.albumName.isEmpty())
+        sub.append(track.albumName);
+    else if (!m_musicCollection.name.isEmpty())
+        sub.append(m_musicCollection.name);
+    if (!track.mediaSummary.isEmpty())
+        sub.append(track.mediaSummary);
+    m_musicNowSubLabel->setText(sub.join(QStringLiteral(" · ")));
+    m_musicStatePill->setText(statusText.isEmpty() ? QStringLiteral("Playing") : statusText);
+    m_musicPlayPauseBtn->setText(statusText == QLatin1String("Paused") ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+}
+
+void StageWindow::updateMusicProgress(double posSec, double durSec) {
+    if (!m_musicSeekSlider)
+        return;
+    const int dur = std::max(0, static_cast<int>(durSec));
+    if (m_musicSeekSlider->maximum() != dur)
+        m_musicSeekSlider->setRange(0, dur);
+    m_musicDurationLabel->setText(formatDuration(durSec));
+    if (!m_musicSeekSlider->isSliderDown()) {
+        m_musicSeekSlider->setValue(std::clamp(static_cast<int>(posSec), 0, dur));
+        m_musicElapsedLabel->setText(formatDuration(posSec));
+    }
+}
+
+void StageWindow::updateMusicPaused(bool paused) {
+    if (m_playingTrackId.isEmpty())
+        return;
+    m_musicPlayPauseBtn->setText(paused ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+    m_musicStatePill->setText(paused ? QStringLiteral("Paused") : QStringLiteral("Playing"));
+}
+
+void StageWindow::updateMusicVolume(int volume, bool muted) {
+    m_syncingMusicUi = true;
+    const int v = std::clamp(volume, 0, 100);
+    m_musicVolSlider->setValue(v);
+    m_musicVolLabel->setText(QStringLiteral("%1%").arg(v));
+    m_musicMuteBtn->setText(muted || v == 0 ? QStringLiteral("🔇") : QStringLiteral("🔊"));
+    m_syncingMusicUi = false;
+}
+
+void StageWindow::setMusicStopped() {
+    m_playingTrackId.clear();
+    m_musicNowTitleLabel->setText(QStringLiteral("Not playing — tap a song above"));
+    m_musicNowSubLabel->clear();
+    m_musicStatePill->setText(QStringLiteral("Stopped"));
+    m_musicPlayPauseBtn->setText(QStringLiteral("▶ Play"));
+    m_musicElapsedLabel->setText(QStringLiteral("00:00"));
+    m_musicDurationLabel->setText(QStringLiteral("00:00"));
+    m_musicSeekSlider->setRange(0, 0);
+    m_musicSeekSlider->setValue(0);
+    refreshMusicTrackListRows();
 }
 
 void StageWindow::startPlayback(const PlaybackSession &session,
@@ -398,6 +920,7 @@ void StageWindow::startPlayback(const PlaybackSession &session,
         m_currentItem = session.item;
     m_stack->setCurrentIndex(2);
     m_mpv->setHttpAuthHeader(session.isLocalTest ? QString() : session.authHeader);
+    m_mpv->setAudioOnly(false);
     m_mpv->setHwdec(hwdecMode);
     m_mpv->setVolume(volume);
     m_mpv->setSubScale(subScale);
@@ -434,6 +957,17 @@ void StageWindow::onImageReady(const QString &cacheKey, const QPixmap &pixmap) {
         m_showcasePage->setBackdrop(pixmap);
     } else if (!m_gotBackdrop && !m_fallbackBackdropKey.isEmpty() && cacheKey == m_fallbackBackdropKey) {
         m_showcasePage->setBackdrop(pixmap);
+    }
+
+    if (m_musicArtLabel) {
+        if (cacheKey == m_expectedMusicArtKey) {
+            m_gotMusicArt = true;
+            m_musicArtLabel->setText(QString());
+            m_musicArtLabel->setPixmap(roundedPoster(pixmap, m_musicArtLabel->size(), 14));
+        } else if (!m_gotMusicArt && !m_fallbackMusicArtKey.isEmpty() && cacheKey == m_fallbackMusicArtKey) {
+            m_musicArtLabel->setText(QString());
+            m_musicArtLabel->setPixmap(roundedPoster(pixmap, m_musicArtLabel->size(), 14));
+        }
     }
 }
 

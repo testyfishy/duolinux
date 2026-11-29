@@ -54,10 +54,16 @@ private:
 
 class CinemaDimOverlay : public QWidget {
     Q_OBJECT
+    friend class DuoFinSelfTest;
 public:
     explicit CinemaDimOverlay(QWidget *parent = nullptr);
 
     void updateStatus(double posSec, double durSec);
+    void setHoldToUnlock(bool enabled);
+    void setMediaDetails(const QString &primaryLine,
+                         const QString &secondaryLine,
+                         const QString &tertiaryLine,
+                         bool showDetails);
 
 Q_SIGNALS:
     void wakeRequested();
@@ -68,13 +74,26 @@ protected:
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
     QLabel *m_clockLabel = nullptr;
+    QLabel *m_mediaPrimaryLabel = nullptr;
+    QLabel *m_mediaSecondaryLabel = nullptr;
+    QLabel *m_mediaTertiaryLabel = nullptr;
     QLabel *m_progressText = nullptr;
     QProgressBar *m_progressBar = nullptr;
+    QLabel *m_hintLabel = nullptr;
+    QProgressBar *m_unlockBar = nullptr;
     QTimer *m_clockTimer = nullptr;
+    QTimer *m_holdTimer = nullptr;
+    QElapsedTimer m_holdElapsed;
+    bool m_holdToUnlock = true;
+    bool m_holding = false;
+    bool m_showDetails = true;
+
+    void cancelHold();
 };
 
 class DeckWindow : public QWidget {
@@ -82,6 +101,7 @@ class DeckWindow : public QWidget {
     friend class DuoFinSelfTest;
 public:
     explicit DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *parent = nullptr);
+    ~DeckWindow() override;
 
     void autoConnectSavedSession();
     void startLocalTestPlayback(const QString &pathOrUrl);
@@ -193,6 +213,7 @@ private:
     QPushButton *m_navHomeBtn = nullptr;
     QPushButton *m_navLibBtn = nullptr;
     QPushButton *m_navSettingsBtn = nullptr;
+    QPushButton *m_navNowPlayingMusicBtn = nullptr;
     QLabel *m_userPillLabel = nullptr;
 
     // Consolidated sticky mini-bar shown while scrolled down
@@ -258,6 +279,10 @@ private:
     QComboBox *m_settingsViewModeCombo = nullptr;
     QComboBox *m_settingsHwdecCombo = nullptr;
     QComboBox *m_settingsBitrateCombo = nullptr;
+    QComboBox *m_settingsBgLidCombo = nullptr;
+    QComboBox *m_settingsDimBacklightCombo = nullptr;
+    QComboBox *m_settingsDimUnlockCombo = nullptr;
+    QComboBox *m_settingsDimDetailsCombo = nullptr;
     QComboBox *m_settingsSubScaleCombo = nullptr;
     QSlider *m_settingsVolSlider = nullptr;
     QLabel *m_settingsVolLabel = nullptr;
@@ -297,8 +322,17 @@ private:
 
     PlaybackSession m_activeSession;
     QVector<MediaItem> m_episodeQueue;
+    MediaItem m_viewedMusicCollection;
+    QVector<MediaItem> m_viewedMusicTracks;
+    QVector<MediaItem> m_musicQueue;
+    int m_musicQueueIndex = -1;
+    bool m_isMusicPlayback = false;
+    bool m_pendingAutoPlayMusic = false;
+    bool m_pendingMusicShuffle = false;
     bool m_hasActiveSession = false;
     bool m_closing = false;
+    bool m_bottomBacklightDimmed = false;
+    int m_savedBottomBacklight = 255;
     bool m_syncingControls = false;
     bool m_muted = false;
     int m_preMuteVol = 100;
@@ -329,7 +363,19 @@ private:
     void cycleLibraryViewMode();
     void applyViewModeToList(QListWidget *list);
     void selectLibraryView(const LibraryView &v);
-    void switchMusicSubSection(int idx);
+    void switchMusicSubSection(int idx, bool persist = true);
+    void openMusicCollectionOnStage(const MediaItem &collection, bool autoPlay = false, bool shuffle = false);
+    void playMusicTrackFromQueue(const QVector<MediaItem> &queue, int index);
+    void playMusicOffset(int delta);
+    void stopMusicPlayback();
+    void promptBackgroundMusicPlay();
+    void activateBackgroundMusicPlay();
+    void syncAudioKeepAwakeFlag();
+    void activateCinemaDim();
+    void deactivateCinemaDim();
+    void updateCinemaDimDetails();
+    void restoreBottomBacklight();
+    static QString audioKeepAwakePidPath();
     void runLibrarySearch();
     void clearLibrarySearch(bool refetch = true);
     void setHeadersCollapsed(bool collapsed);

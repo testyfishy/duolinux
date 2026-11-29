@@ -3,8 +3,10 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <linux/input.h>
 #include <poll.h>
@@ -15,11 +17,15 @@
 #include <unistd.h>
 #include <vector>
 
+namespace fs = std::filesystem;
+
 namespace {
 
 const char *kDeviceName = "gpio-keys-lid";
 constexpr int kTickMs = 250;
 constexpr double kCloseDwellSec = 2.0;
+constexpr double kAudioPollSec = 2.0;
+constexpr double kAudioEndGraceSec = 10.0;
 
 volatile std::sig_atomic_t gStop = 0;
 
@@ -100,6 +106,68 @@ void blank(bool writeOff) {
     }
 }
 
+bool isAudioKeepAwakeActive() {
+    std::error_code ec;
+    const fs::path runUser("/run/user");
+    if (!fs::exists(runUser, ec))
+        return false;
+    for (const auto &entry : fs::directory_iterator(runUser, ec)) {
+        if (!entry.is_directory(ec))
+            continue;
+        const fs::path flag = entry.path() / "duo-audio-keepawake.pid";
+        if (!fs::exists(flag, ec))
+            continue;
+        std::ifstream in(flag);
+        long pid = 0;
+        if (in && (in >> pid) && pid > 1) {
+            if (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM)
+                return true;
+        }
+        // Clean up stale PID file from a dead/crashed process so normal suspend always works.
+        fs::remove(flag, ec);
+    }
+    return false;
+}
+
+std::string readPowerProfile() {
+    int pipefd[2]{-1, -1};
+    if (::pipe(pipefd) != 0)
+        return "balanced";
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(pipefd[0]);
+        ::close(pipefd[1]);
+        return "balanced";
+    }
+    if (pid == 0) {
+        ::close(pipefd[0]);
+        ::dup2(pipefd[1], STDOUT_FILENO);
+        ::close(pipefd[1]);
+        ::execlp("powerprofilesctl", "powerprofilesctl", "get", nullptr);
+        _exit(127);
+    }
+    ::close(pipefd[1]);
+    std::string out;
+    char buf[128];
+    ssize_t r;
+    while ((r = ::read(pipefd[0], buf, sizeof(buf))) > 0)
+        out.append(buf, static_cast<size_t>(r));
+    ::close(pipefd[0]);
+    int st = 0;
+    while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' '))
+        out.pop_back();
+    if (out != "performance" && out != "balanced" && out != "power-saver")
+        return "balanced";
+    return out;
+}
+
+void setPowerProfile(const std::string &profile) {
+    if (profile.empty())
+        return;
+    runExec({"powerprofilesctl", "set", profile.c_str()});
+}
+
 }  // namespace
 
 int main() {
@@ -111,7 +179,11 @@ int main() {
 
     int fd = -1;
     bool pendingClose = false;
+    bool inLowPowerAudio = false;
     double closeStartedAt = 0.0;
+    double lastAudioCheckAt = 0.0;
+    double audioEndedAt = 0.0;
+    std::string savedProfile = "balanced";
 
     while (!gStop) {
         if (fd < 0) {
@@ -152,16 +224,26 @@ int main() {
                     if (evs[i].type != EV_SW || evs[i].code != SW_LID)
                         continue;
                     if (evs[i].value != 0) {
-                        pendingClose = true;
-                        closeStartedAt = monoNow();
-                        std::printf("duo-lid: lid closed, waiting before suspending\n");
-                        std::fflush(stdout);
+                        if (!inLowPowerAudio) {
+                            pendingClose = true;
+                            closeStartedAt = monoNow();
+                            std::printf("duo-lid: lid closed, waiting before suspending\n");
+                            std::fflush(stdout);
+                        }
                     } else {
                         if (pendingClose) {
                             std::printf("duo-lid: lid reopened, canceling suspend\n");
                             std::fflush(stdout);
                         }
                         pendingClose = false;
+                        if (inLowPowerAudio) {
+                            std::printf("duo-lid: lid reopened from low-power audio mode, restoring screens & profile (%s)\n",
+                                        savedProfile.c_str());
+                            std::fflush(stdout);
+                            inLowPowerAudio = false;
+                            audioEndedAt = 0.0;
+                            setPowerProfile(savedProfile);
+                        }
                         blank(false);
                     }
                 }
@@ -172,7 +254,8 @@ int main() {
             continue;
         }
 
-        if (pendingClose && (monoNow() - closeStartedAt) >= kCloseDwellSec) {
+        const double now = monoNow();
+        if (pendingClose && (now - closeStartedAt) >= kCloseDwellSec) {
             pendingClose = false;
             int st = switchClosed(fd);
             if (st != 1) {
@@ -181,13 +264,54 @@ int main() {
                 blank(false);
                 continue;
             }
-            std::printf("duo-lid: lid still closed, suspending\n");
-            std::fflush(stdout);
-            blank(true);
-            runExec({"systemctl", "suspend"});
+            if (isAudioKeepAwakeActive()) {
+                std::printf("duo-lid: lid closed with background audio active — blanking screens & switching to power-saver\n");
+                std::fflush(stdout);
+                savedProfile = readPowerProfile();
+                inLowPowerAudio = true;
+                lastAudioCheckAt = now;
+                audioEndedAt = 0.0;
+                blank(true);
+                setPowerProfile("power-saver");
+            } else {
+                std::printf("duo-lid: lid still closed, suspending\n");
+                std::fflush(stdout);
+                blank(true);
+                runExec({"systemctl", "suspend"});
+            }
+        }
+
+        if (inLowPowerAudio && (now - lastAudioCheckAt) >= kAudioPollSec) {
+            lastAudioCheckAt = now;
+            if (switchClosed(fd) != 1) {
+                inLowPowerAudio = false;
+                audioEndedAt = 0.0;
+                setPowerProfile(savedProfile);
+                blank(false);
+                continue;
+            }
+            if (isAudioKeepAwakeActive()) {
+                audioEndedAt = 0.0;
+            } else {
+                if (audioEndedAt <= 0.0) {
+                    audioEndedAt = now;
+                } else if ((now - audioEndedAt) >= kAudioEndGraceSec) {
+                    std::printf("duo-lid: background audio finished with lid closed — suspending now\n");
+                    std::fflush(stdout);
+                    inLowPowerAudio = false;
+                    audioEndedAt = 0.0;
+                    setPowerProfile(savedProfile);
+                    blank(true);
+                    runExec({"systemctl", "suspend"});
+                }
+            }
         }
     }
 
+    if (inLowPowerAudio) {
+        setPowerProfile(savedProfile);
+        blank(false);
+    }
     if (fd >= 0)
         ::close(fd);
     return 0;

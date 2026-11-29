@@ -8,7 +8,10 @@
 #include <QWidget>
 
 class QLabel;
+class QListWidget;
 class QProgressBar;
+class QPushButton;
+class QSlider;
 class QStackedWidget;
 class QVBoxLayout;
 
@@ -47,6 +50,17 @@ public:
     void applyTheme(ThemeMode mode);
     void showWelcome(const QString &statusText = {});
     void showShowcaseItem(const MediaItem &item);
+    void showMusicAlbum(const MediaItem &collection, const QVector<MediaItem> &tracks, bool loading = false);
+    void setMusicTracks(const QString &collectionId, const QVector<MediaItem> &tracks);
+    void startMusicPlayback(const PlaybackSession &session, int volume);
+    void updateMusicNowPlaying(const MediaItem &track, const QString &statusText);
+    void updateMusicProgress(double posSec, double durSec);
+    void updateMusicPaused(bool paused);
+    void updateMusicVolume(int volume, bool muted);
+    void setMusicStopped();
+    bool isMusicStageVisible() const;
+    bool isMusicRepeatEnabled() const;
+    bool isMusicShuffleEnabled() const;
     void dockInteractiveDeck(QWidget *deckContent);
     void undockInteractiveDeck(QWidget *deckContent, QVBoxLayout *returnLayout);
     bool isDeckDocked() const;
@@ -58,6 +72,17 @@ public:
 
 Q_SIGNALS:
     void windowClosing();
+    void musicTrackSelected(int trackIndex);
+    void musicPlayAllRequested(bool shuffle);
+    void musicPrevRequested();
+    void musicPlayPauseRequested();
+    void musicNextRequested();
+    void musicStopRequested();
+    void musicSeekRequested(double seconds);
+    void musicVolumeRequested(int volume);
+    void musicMuteToggled();
+    void musicBackgroundPlayRequested();
+    void musicCinemaDimRequested();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -87,6 +112,40 @@ private:
     QWidget *m_deckHostPage = nullptr;
     QVBoxLayout *m_deckHostSlot = nullptr;
     QWidget *m_dockedDeck = nullptr;
+
+    // Page 4: Dedicated Top-Screen Music Stage (Album Art Left | Tracklist Right | Player Controller Bottom)
+    QWidget *m_musicPage = nullptr;
+    QLabel *m_musicArtLabel = nullptr;
+    QLabel *m_musicAlbumTitleLabel = nullptr;
+    QLabel *m_musicAlbumMetaLabel = nullptr;
+    QPushButton *m_musicPlayAllBtn = nullptr;
+    QPushButton *m_musicShuffleBtn = nullptr;
+    QPushButton *m_musicBgPlayBtn = nullptr;
+    QPushButton *m_musicDimBtn = nullptr;
+    QLabel *m_musicTrackHeaderLabel = nullptr;
+    QListWidget *m_musicTrackList = nullptr;
+    QLabel *m_musicNowTitleLabel = nullptr;
+    QLabel *m_musicNowSubLabel = nullptr;
+    QLabel *m_musicStatePill = nullptr;
+    QLabel *m_musicElapsedLabel = nullptr;
+    QSlider *m_musicSeekSlider = nullptr;
+    QLabel *m_musicDurationLabel = nullptr;
+    QPushButton *m_musicPrevBtn = nullptr;
+    QPushButton *m_musicPlayPauseBtn = nullptr;
+    QPushButton *m_musicNextBtn = nullptr;
+    QPushButton *m_musicStopBtn = nullptr;
+    QPushButton *m_musicRepeatBtn = nullptr;
+    QPushButton *m_musicMuteBtn = nullptr;
+    QSlider *m_musicVolSlider = nullptr;
+    QLabel *m_musicVolLabel = nullptr;
+    MediaItem m_musicCollection;
+    QVector<MediaItem> m_musicTracks;
+    QString m_playingTrackId;
+    QString m_expectedMusicArtKey;
+    QString m_fallbackMusicArtKey;
+    bool m_gotMusicArt = false;
+    bool m_syncingMusicUi = false;
+
     int m_preMirrorIndex = 0;
     ThemeMode m_themeMode = ThemeMode::Amoled;
 
@@ -101,6 +160,7 @@ private:
     unsigned int m_inhibitCookie = 0;
 
     void setScreenInhibited(bool inhibit);
+    void refreshMusicTrackListRows();
     static QPixmap roundedPoster(const QPixmap &src, const QSize &targetSize, int radius);
 };
 
