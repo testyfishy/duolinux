@@ -410,7 +410,16 @@ void testLogarithmicRmsMeter() {
     std::vector<uint8_t> silence(1600, 0);
     assert(duokbd::VoiceDictator::computeRmsLevel(silence.data(), silence.size()) == 0.0f);
 
-    // Duo MEMS speech around RMS ~ 800 (~ -32.2 dBFS -> ~0.44 on [-48, -12] dBFS curve)
+    // Threshold check: <= -52 dBFS (amplitude ~82) -> 0.0f
+    std::vector<uint8_t> floor_sig(1600, 0);
+    for (size_t i = 0; i < 800; ++i) {
+        const int16_t s = (i % 2 == 0) ? 75 : -75;
+        floor_sig[i * 2] = static_cast<uint8_t>(s & 0xFF);
+        floor_sig[i * 2 + 1] = static_cast<uint8_t>((s >> 8) & 0xFF);
+    }
+    assert(duokbd::VoiceDictator::computeRmsLevel(floor_sig.data(), floor_sig.size()) == 0.0f);
+
+    // Speech around RMS ~ 800 (~ -32.2 dBFS -> ~0.49 on [-52, -12] dBFS curve)
     std::vector<uint8_t> soft(1600, 0);
     for (size_t i = 0; i < 800; ++i) {
         const int16_t s = (i % 2 == 0) ? 800 : -800;
@@ -418,12 +427,21 @@ void testLogarithmicRmsMeter() {
         soft[i * 2 + 1] = static_cast<uint8_t>((s >> 8) & 0xFF);
     }
     const float soft_lvl = duokbd::VoiceDictator::computeRmsLevel(soft.data(), soft.size());
-    assert(soft_lvl > 0.35f && soft_lvl < 0.55f);
+    assert(soft_lvl > 0.44f && soft_lvl < 0.56f);
 
-    // Full scale -> 1.0f
+    // Constant DMIC DC offset must measure 0.0f (AC-coupled VU meter)
+    std::vector<uint8_t> pure_dc(1600, 0);
+    for (size_t i = 0; i < 800; ++i) {
+        const int16_t s = -3000;
+        pure_dc[i * 2] = static_cast<uint8_t>(s & 0xFF);
+        pure_dc[i * 2 + 1] = static_cast<uint8_t>((s >> 8) & 0xFF);
+    }
+    assert(duokbd::VoiceDictator::computeRmsLevel(pure_dc.data(), pure_dc.size()) == 0.0f);
+
+    // >= -12 dBFS AC signal -> 1.0f
     std::vector<uint8_t> loud(1600, 0);
     for (size_t i = 0; i < 800; ++i) {
-        const int16_t s = 30000;
+        const int16_t s = (i % 2 == 0) ? 9000 : -9000;
         loud[i * 2] = static_cast<uint8_t>(s & 0xFF);
         loud[i * 2 + 1] = static_cast<uint8_t>((s >> 8) & 0xFF);
     }

@@ -308,20 +308,29 @@ float VoiceDictator::computeRmsLevel(const uint8_t *pcm, size_t len) {
     if (sample_count == 0 || !pcm)
         return 0.0f;
 
+    double sum = 0.0;
+    for (size_t i = 0; i < sample_count; ++i) {
+        const uint16_t u = static_cast<uint16_t>(pcm[i * 2]) |
+                           (static_cast<uint16_t>(pcm[i * 2 + 1]) << 8);
+        const int16_t s = static_cast<int16_t>(u);
+        sum += static_cast<double>(s) / 32768.0;
+    }
+    const double mean = sum / static_cast<double>(sample_count);
+
     double sum_sq = 0.0;
     for (size_t i = 0; i < sample_count; ++i) {
         const uint16_t u = static_cast<uint16_t>(pcm[i * 2]) |
                            (static_cast<uint16_t>(pcm[i * 2 + 1]) << 8);
         const int16_t s = static_cast<int16_t>(u);
-        const double norm = static_cast<double>(s) / 32768.0;
-        sum_sq += norm * norm;
+        const double ac = (static_cast<double>(s) / 32768.0) - mean;
+        sum_sq += ac * ac;
     }
     const double rms = std::sqrt(sum_sq / static_cast<double>(sample_count));
     if (rms <= 1e-6)
         return 0.0f;
-    // Map Duo MEMS speech levels (-48 to -12 dBFS) visibly across 0..100%.
+    // Map AC-coupled Duo MEMS speech levels (-52 to -12 dBFS) cleanly across 0..100%.
     const double dbfs = 20.0 * std::log10(rms);
-    const double scaled = (dbfs - (-48.0)) / (-12.0 - (-48.0));
+    const double scaled = (dbfs - (-52.0)) / (-12.0 - (-52.0));
     return static_cast<float>(std::clamp(scaled, 0.0, 1.0));
 }
 

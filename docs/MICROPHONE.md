@@ -1,7 +1,7 @@
 # Microphone
 
 **Status: works (verified across reboot on `7.2.11-nf`, zero `/dev/mem` workarounds).**
-Built-in DMIC2 capture runs natively through PipeWire (`hw:0,2` / `MultiMedia3` <- `TX_CODEC_DMA_TX_3` <- `TX_DEC0` <- `DMIC2`) at `48000 Hz`, `S16_LE` mono, with full 16-bit resolution and `+24 dB` digital gain (`TX_DEC0 Volume = 108`).
+Built-in DMIC2 capture runs natively through PipeWire (`hw:0,2` / `MultiMedia3` <- `TX_CODEC_DMA_TX_3` <- `TX_DEC0` <- `DMIC2`) at `48000 Hz`, `S16_LE` mono, with full 16-bit resolution and `+36 dB` digital gain (`TX_DEC0 Volume = 120`, calibrated up from `108` / `+24 dB`).
 
 ## Root causes & permanent fixes (Goal 3)
 
@@ -13,8 +13,8 @@ Three independent issues blocked clean DMIC capture on stock `7.2.11-nf`:
 2. **PipeWire `S24_LE` negotiation causing 8-bit (`0xXX00`) quantization:**
    - `sm8250_be_hw_params_fixup` constrains `TX_CODEC_DMA_TX_3` to `S16_LE`, whereas PipeWire defaulted `hw:0,2` (`MultiMedia3`) to `S24_LE`, packing 16-bit samples into bits `[31:16]` with bits `[15:0] = 0` (`uniq_b0 = 1`).
    - **Fix (`/etc/wireplumber/wireplumber.conf.d/52-duo-mic-s16.conf`):** Matches `~alsa_input.platform-sound.*` and sets `audio.format = "S16LE"`, forcing `pcm2c` `hw_params` to `S16_LE` (`48000 Hz`, mono, `uniq_b0 = 256`).
-3. **Conservative default decimator gain (`TX_DEC0 Volume = 84` / `0.00 dB`):**
-   - **Fix (`/usr/share/alsa/ucm2/Qualcomm/sm6125/HiFi-RetroidPocketDuoLite.conf`):** Updated `SectionDevice."Mic"` from `TX_DEC0 Volume 84` (`0 dB`) to **`108` (`+24.00 dB`)** (max `124` / `+40 dB`), avoiding transient clipping while providing strong speech/music sensitivity.
+3. **Conservative default decimator gain (`TX_DEC0 Volume = 84` -> `108` -> `120` / `+36.00 dB`):**
+   - **Fix ([`HiFi-RetroidPocketDuoLite.conf`](../out/device-config/usr-share-alsa-ucm2/HiFi-RetroidPocketDuoLite.conf)):** Initially raised `SectionDevice."Mic"` from `84` (`0 dB`) to `108` (`+24 dB`), where moderate speech-band playback sat at `-34.9 dBFS`. A live full-duplex acoustic sweep (`108` / `118` / `120` / `122`) selected **`120` (`+36.00 dB`, `+12 dB` boost)** — lifting capture by `+11.9 dB` to `-23.0 dBFS` RMS (peak `-11.3 dBFS`, `0` clips) while avoiding the `+10.4 dB` noise-floor jump measured at `122` (`-28.7 dBFS` ambient). UI meters (`duo-kbd` `VoiceDictator`) compute AC-coupled RMS mapped logarithmically across `-52 dBFS` (`0%`) to `-12 dBFS` (`100%`) to ignore the brief `0–1.5s` cold PDM DC settling transient.
 
 ## Verified post-reboot measurements (`7.2.11-nf`, zero `/dev/mem` writes)
 
@@ -32,8 +32,19 @@ See also the consolidated audio benchmark report in [benchmarks/AUDIO-AND-DMIC.m
 | `TX_DEC0` | Ambient `ac_rms` (`dBFS`) | 600 Hz Tone `ac_rms` (`dBFS`) | `uniq_b0` | Clips | `dc` | 600 Hz Spectral Purity |
 |---|---|---|---|---|---|---|
 | `100` (`+16 dB`) | `98.5` (`-50.4 dBFS`) | `430.3` (`-37.6 dBFS`) | `256` | `0` | `-0.9` | `92.4%` (ambient `0.3%`) |
-| **`108` (`+24 dB`)** *(chosen)* | `219.5` (`-43.5 dBFS`) | `1083.1` (`-29.6 dBFS`) | `256` | `0` | `-1.6` | `90.3%` (ambient `0.5%`) |
+| `108` (`+24 dB`) | `219.5` (`-43.5 dBFS`) | `1083.1` (`-29.6 dBFS`) | `256` | `0` | `-1.6` | `90.3%` (ambient `0.5%`) |
 | `114` (`+30 dB`) | `584.8` (`-35.0 dBFS`) | `2166.1` (`-23.6 dBFS`) | `256` | `0` | `-11.9` | `91.0%` (ambient `0.1%`) |
+
+### `TX_DEC0 Volume` full-duplex speech-band calibration (`pw-record` + simultaneous `pw-play`, 2026-11-29)
+
+| `TX_DEC0` | Ambient AC RMS (`peak`) | Full-Duplex `0.65` RMS (`peak`) | Full-Duplex `0.95` RMS (`peak`) | `uniq_b0` | Clips | Verdict |
+|---|---|---|---|---|---|---|
+| `108` (`+24 dB`) | `108.8` / `-49.6 dBFS` (`-39.2`) | `588.4` / `-34.9 dBFS` (`2,248` / `-23.3`) | `634.3` / `-34.3 dBFS` (`3,426` / `-19.6`) | `256` | `0` | Too quiet |
+| `118` (`+34 dB`) | `294.9` / `-40.9 dBFS` (`-30.2`) | `1,846.2` / `-25.0 dBFS` (`7,140` / `-13.2`) | `1,983.4` / `-24.4 dBFS` (`8,661` / `-11.6`) | `256` | `0` | Clean conservative option |
+| **`120` (`+36 dB`)** *(chosen)* | `361.6` / `-39.1 dBFS` (`-28.7`) | **`2,311.5` / `-23.0 dBFS`** (`8,908` / `-11.3`) | **`2,520.5` / `-22.3 dBFS`** (`10,974` / `-9.5`) | `256` | **`0`** | **Optimal speech sensitivity + headroom** |
+| `122` (`+38 dB`) | `1,210.2` / `-28.7 dBFS` (`-13.7`) | `2,964.0` / `-20.9 dBFS` (`11,468` / `-9.1`) | `3,221.2` / `-20.1 dBFS` (`13,576` / `-7.7`) | `256` | `0` | `+10.4 dB` ambient noise jump |
+
+**Post-reboot full-duplex verification (`TX_DEC0 Volume = 120`, `vol: 1.00`, `S16LE`):** `ac_rms = 2,230.7` (**`-23.3 dBFS`**), `peak = 10,750` (**`-9.7 dBFS`**), **`clips = 0`**, `uniq_b0 = 256`, `0` ALSA lockups or audio errors. Note that PDM DMIC2 shows a brief initial DC settling offset (`-2065` at `0–1s` -> `-103` by `2–3.5s`), so VU meters subtract per-chunk DC mean before mapping `-52..-12 dBFS` (`0..100%`).
 
 ### Live music capture check (9.81s `pw-record`, *Brand New Day* via Jellyfin on speakers)
 
