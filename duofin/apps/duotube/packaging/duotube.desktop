@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=DuoTube
-Comment=Dual-screen YouTube Music player (Piped / Invidious / yt-dlp) for Retroid Pocket Duo Lite
+Comment=Dual-screen YouTube Video & Music player (Piped / Invidious / yt-dlp) for Retroid Pocket Duo Lite
 Exec=/usr/local/bin/duotube
 Icon=duotube
 Terminal=false
-Categories=AudioVideo;Audio;Music;Player;
+Categories=AudioVideo;Video;Audio;Music;Player;
 StartupNotify=true

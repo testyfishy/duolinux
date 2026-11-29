@@ -17,7 +17,7 @@ All notable changes in **DuoLinux** for the **Retroid Pocket Duo Lite** (`Qualco
   - **DuoBooks** (`duobooks`) — Audiobookshelf player & library viewer with multi-track playback, bookmarks, offline cache, and sleep timer.
   - **DuoManga** (`duomanga`) — Kavita OPDS & REST manga/comic reader (continuous scroll, Fit Width/Height, LTR/RTL, zoom, offline cache).
   - **DuoRead** (`duoread`) — Calibre-Web OPDS & EPUB reader with single-stick scroll isolation, `L1`/`R1` + giant chapter buttons, bookmarks, offline EPUBs, and read-state sync.
-  - **DuoTube** (`duotube`) — YouTube Music split-screen player (`Piped`/`Invidious` auto-probe + local `yt-dlp` backend).
+  - **DuoTube** (`duotube`) — Dual-screen YouTube Video + YouTube Music player (`libmpv2` OpenGL stage playback, toggleable `Music Only` preference, `Piped`/`Invidious` auto-probe + local `yt-dlp`, SponsorBlock auto-skip, quality selector, chapters, and local subscriptions).
   - **DuoSpot** (`duospot`) — Spotify Connect controller & `libmpv2` preview player.
   - **DuoSetup** (`duosetup`) — Unified launcher & credential setup hub across **7** apps (`duofin`, `duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, and [`OpenMobileGuac`](https://github.com/testyfishy/OpenMobileGuac) `duoguac`), with live server probe/login verification (including Jellyfin Quick Connect), offline save, `0600` native config writers (`~/.config/DuoGuac/{profiles,credentials}.json`), top-screen OSK mirroring, and launcher `.desktop` visibility management.
 

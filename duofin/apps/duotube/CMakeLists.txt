@@ -4,6 +4,8 @@ add_library(duotube_core STATIC
     src/tube_config.cpp
     src/tube_client.h
     src/tube_client.cpp
+    src/tube_video_widget.h
+    src/tube_video_widget.cpp
     src/duotube_app.h
     src/duotube_app.cpp
 )
@@ -21,7 +23,10 @@ target_link_libraries(duotube_core PUBLIC
     Qt6::Gui
     Qt6::Widgets
     Qt6::Network
+    Qt6::OpenGL
+    Qt6::OpenGLWidgets
     Qt6::DBus
+    PkgConfig::MPV
 )
 
 add_executable(duotube

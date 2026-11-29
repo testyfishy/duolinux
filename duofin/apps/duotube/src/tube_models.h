@@ -20,18 +20,52 @@ inline QString backendModeKey(TubeBackendMode mode) {
     return (mode == TubeBackendMode::YtDlp) ? QStringLiteral("ytdlp") : QStringLiteral("piped");
 }
 
-struct TubeTrack {
-    QString id;       // Video ID or Piped /watch?v=... id
+struct TubeChapter {
     QString title;
-    QString artist;
+    double startSeconds = 0.0;
+};
+
+struct TubeSponsorSegment {
+    double startSec = 0.0;
+    double endSec = 0.0;
+    QString category;
+};
+
+struct TubeChannel {
+    QString id;
+    QString name;
+    QString url;
+    QString avatarUrl;
+};
+
+struct TubeTrack {
+    QString id;          // Video ID or Piped /watch?v=... id
+    QString title;
+    QString artist;      // Uploader / Channel name
+    QString channelId;   // Channel identifier for local subscriptions
+    QString channelUrl;
     QString album;
     QString artworkUrl;
-    QString streamUrl; // Direct audio stream URL when resolved
+    QString streamUrl;   // Direct audio stream URL when pre-supplied
+    QString videoUrl;    // Direct video URL when pre-supplied
+    QString audioUrl;    // Separate DASH audio URL if paired with video-only stream
     double durationSeconds = 0.0;
+    qint64 views = -1;
+    bool isShort = false;
+    QVector<TubeChapter> chapters;
 
     QString displayTitle() const {
         return title.trimmed().isEmpty() ? id : title.trimmed();
     }
+};
+
+struct ResolvedPlayback {
+    TubeTrack track;
+    QString primaryUrl;
+    QString separateAudioUrl;
+    bool isVideo = false;
+    QVector<TubeChapter> chapters;
+    QVector<TubeTrack> related;
 };
 
 struct TubePlaylist {
@@ -45,10 +79,16 @@ struct TubePlaylist {
 struct TubeConfig {
     QString serverUrl;
     QString backendMode = QStringLiteral("piped"); // piped | ytdlp
-    QString profileLabel = QStringLiteral("YouTube Music");
+    QString apiFlavor = QStringLiteral("piped");   // piped | invidious (auto-detected)
+    QString profileLabel = QStringLiteral("YouTube + Music");
     QString region = QStringLiteral("US");
     QString themeMode = QStringLiteral("amoled");
+    QString hwdecMode = QStringLiteral("auto-safe");
+    QString sponsorBlockServer = QStringLiteral("https://sponsor.ajay.app");
     int volume = 90;
+    int maxVideoHeight = 720; // 360 | 480 | 720 | 1080
+    bool musicOnlyMode = false; // false = Video + Music, true = Music Only audio player
+    bool sponsorBlockEnabled = true;
     bool mirrorOskToTop = true;
     bool shuffle = false;
     bool repeatOne = false;

@@ -4,10 +4,12 @@
 #include "duo_theme.h"
 #include "tube_models.h"
 
+#include <QSet>
 #include <QVector>
 #include <QWidget>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -25,6 +27,7 @@ class DuoOskWatcher;
 namespace duotube {
 
 class TubeClient;
+class TubeVideoWidget;
 
 class TubeStageWindow : public QWidget {
     Q_OBJECT
@@ -32,20 +35,28 @@ class TubeStageWindow : public QWidget {
 public:
     enum StageTab {
         TabHome = 0,
-        TabPlaylists = 1,
-        TabSearch = 2,
-        TabQueue = 3,
+        TabSubs = 1,
+        TabPlaylists = 2,
+        TabSearch = 3,
+        TabQueue = 4,
     };
 
     explicit TubeStageWindow(TubeClient *client, QWidget *parent = nullptr);
 
+    TubeVideoWidget *videoWidget() const { return m_videoWidget; }
+
     void applyTheme(duoshared::ThemeMode mode);
     void switchTab(int tabIdx);
+    void showVideoStage();
+    void showLibraryStage();
+    bool isShowingVideo() const;
+
     void moveCursor(int delta);
     void activateCursor();
 
     void setTracksForSource(const QString &sourceTag, const QVector<TubeTrack> &tracks);
     void setPlaylists(const QVector<TubePlaylist> &playlists);
+    void setSubscriptions(const QVector<TubeChannel> &subs);
     void setQueue(const QVector<TubeTrack> &queue, int currentIdx);
     void setStatusMessage(const QString &msg);
     void setHeaderUserText(const QString &text);
@@ -64,13 +75,10 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void trackPlayRequested(const duotube::TubeTrack &track, const QVector<duotube::TubeTrack> &contextList, int index);
-    void addToQueueRequested(const duotube::TubeTrack &track);
     void queueIndexRequested(int index);
     void playlistRequested(const QString &playlistId);
-    void refreshHomeRequested();
-    void refreshPlaylistsRequested();
-    void focusSearchRequested();
-    void setupRequested();
+    void channelVideosRequested(const QString &channelId);
+    void unsubscribeRequested(const QString &channelId);
     void themeToggleRequested();
     void quitRequested();
 
@@ -80,10 +88,13 @@ private:
     duoshared::DuoHeaderBar *m_header = nullptr;
     QStackedWidget *m_tabStack = nullptr;
     duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    TubeVideoWidget *m_videoWidget = nullptr;
     int m_preMirrorIdx = 0;
 
     // Lists
     QListWidget *m_homeList = nullptr;
+    QListWidget *m_subsList = nullptr;
+    QListWidget *m_subVideosList = nullptr;
     QListWidget *m_playlistsList = nullptr;
     QListWidget *m_playlistTracksList = nullptr;
     QListWidget *m_searchList = nullptr;
@@ -91,6 +102,8 @@ private:
     QLabel *m_bannerLabel = nullptr;
 
     QVector<TubeTrack> m_homeTracks;
+    QVector<TubeChannel> m_subs;
+    QVector<TubeTrack> m_subTracks;
     QVector<TubePlaylist> m_playlists;
     QVector<TubeTrack> m_playlistTracks;
     QVector<TubeTrack> m_searchTracks;
@@ -119,12 +132,13 @@ Q_SIGNALS:
 
 private Q_SLOTS:
     void onProbeClicked();
-    void onServerProbed(bool ok, const QString &resolvedUrl, const QString &message);
+    void onServerProbed(bool ok, const QString &resolvedUrl, const QString &detectedFlavor, const QString &message);
     void onEnterYtDlpClicked();
     void onCompleteStep1Clicked();
     void onTracksLoaded(const QString &sourceTag, bool ok, const QVector<duotube::TubeTrack> &tracks, const QString &error);
     void onPlaylistsLoaded(bool ok, const QVector<duotube::TubePlaylist> &playlists, const QString &error);
-    void onStreamResolved(const duotube::TubeTrack &track, bool ok, const QString &streamUrl, const QString &error);
+    void onPlaybackResolved(const duotube::ResolvedPlayback &playback, bool ok, const QString &error);
+    void onSponsorSegmentsLoaded(const QString &videoId, const QVector<duotube::TubeSponsorSegment> &segments);
     void onArtworkReady(const QString &cacheKey, const QPixmap &pixmap);
 
 private:
@@ -135,12 +149,16 @@ private:
     QStackedWidget *m_rootStack = nullptr;
     QStackedWidget *m_setupStepStack = nullptr;
     duoshared::DuoMpvAudio *m_audio = nullptr;
+    TubeVideoWidget *m_video = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     QLineEdit *m_activeInput = nullptr;
 
-    // Setup step 0 (Server ONLY) & step 1 (Prefs)
+    bool m_playingVideo = false;
+    double m_playbackSpeed = 1.0;
+
+    // Setup step 0 & step 1
     QLineEdit *m_serverEdit = nullptr;
     QPushButton *m_probeBtn = nullptr;
     QPushButton *m_ytdlpDirectBtn = nullptr;
@@ -150,7 +168,10 @@ private:
     QLabel *m_step1BackendLabel = nullptr;
     QLineEdit *m_profileEdit = nullptr;
     QLineEdit *m_regionEdit = nullptr;
+    QCheckBox *m_setupMusicOnlyCheck = nullptr;
+    QCheckBox *m_setupSponsorBlockCheck = nullptr;
     QCheckBox *m_mirrorOskCheck = nullptr;
+    QComboBox *m_setupQualityCombo = nullptr;
     QPushButton *m_finishSetupBtn = nullptr;
 
     // Player Page
@@ -160,10 +181,18 @@ private:
     QPushButton *m_setupOpenBtn = nullptr;
     QPushButton *m_themeBtn = nullptr;
 
+    QPushButton *m_musicOnlyBtn = nullptr;
+    QPushButton *m_stageToggleBtn = nullptr;
+    QComboBox *m_qualityCombo = nullptr;
+    QPushButton *m_sponsorBlockBtn = nullptr;
+    QPushButton *m_speedBtn = nullptr;
+
     QLabel *m_artLabel = nullptr;
     QLabel *m_titleLabel = nullptr;
     QLabel *m_artistLabel = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QPushButton *m_subscribeBtn = nullptr;
+    QComboBox *m_chapterCombo = nullptr;
 
     duoshared::TouchSlider *m_seekSlider = nullptr;
     QLabel *m_posLabel = nullptr;
@@ -183,6 +212,10 @@ private:
     QVector<TubeTrack> m_queue;
     int m_queueIdx = -1;
     QString m_expectedArtKey;
+    QVector<TubeChannel> m_subs;
+    QVector<TubeChapter> m_chapters;
+    QVector<TubeSponsorSegment> m_sponsorSegs;
+    QSet<int> m_skippedSegs;
 
     void buildUi();
     QWidget *createSetupPage();
@@ -190,9 +223,25 @@ private:
     void applyTheme(duoshared::ThemeMode mode);
     void loadInitialLibrary();
     void updateNowPlayingCard();
+    void updateSubscribeButton();
+    void updateModeUiState();
     void stepQueue(int delta);
     void syncOskUiState();
     void onGamepadButton(int button);
+
+    double activePosition() const;
+    double activeDuration() const;
+    bool activeIsPaused() const;
+    void seekActive(double seconds);
+    void toggleActivePause();
+    void setActiveVolume(int val);
+    void setActiveSpeed(double speed);
+    void onPlaybackPositionTick(bool fromVideo, double sec);
+    void onPlaybackDurationTick(bool fromVideo, double dur);
+    void onPlaybackPauseTick(bool fromVideo, bool paused);
+    void onPlaybackEndTick(bool fromVideo);
+    void onToggleMusicOnly(bool enabled);
+    void onToggleSubscribe();
 };
 
 } // namespace duotube

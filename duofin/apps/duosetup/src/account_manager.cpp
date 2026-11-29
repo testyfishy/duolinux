@@ -825,7 +825,7 @@ void SuiteAccountManager::probeTubePiped(const AppCredentialDraft &draft, const 
 
     auto *reply = m_nam->get(req);
     trackReply(reply);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, draft, cands, idx, cand, firstErr]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, draft, cands, idx, cand, reg, firstErr]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto err = reply->error();
         const QString errStr = reply->errorString();
@@ -842,6 +842,42 @@ void SuiteAccountManager::probeTubePiped(const AppCredentialDraft &draft, const 
                 return;
             }
             finishOp(draft.appId, true, QStringLiteral("Verified & saved Piped backend @ %1").arg(cand));
+            return;
+        }
+        // Fallback check for Invidious /api/v1/trending on same host
+        if (code > 0) {
+            QNetworkRequest invReq{QUrl(QStringLiteral("%1/api/v1/trending?region=%2")
+                                           .arg(cand, QString::fromUtf8(QUrl::toPercentEncoding(reg))))};
+            invReq.setTransferTimeout(kProbeTimeoutMs);
+            invReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+            invReq.setRawHeader("Accept", "application/json, */*");
+            auto *invReply = m_nam->get(invReq);
+            trackReply(invReply);
+            connect(invReply, &QNetworkReply::finished, this, [this, invReply, draft, cands, idx, cand, firstErr, code, errStr]() {
+                const int ic = invReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const auto ie = invReply->error();
+                const QByteArray ib = invReply->readAll();
+                invReply->deleteLater();
+                if (ie == QNetworkReply::NoError && ic >= 200 && ic < 300 && !ib.isEmpty()) {
+                    AppCredentialDraft saved = draft;
+                    saved.mode = QStringLiteral("piped");
+                    saved.serverUrl = cand;
+                    QString saveErr;
+                    if (!SetupStore::saveAccountDraft(saved, &saveErr)) {
+                        finishOp(draft.appId, false, saveErr);
+                        return;
+                    }
+                    finishOp(draft.appId, true, QStringLiteral("Verified & saved Invidious backend @ %1").arg(cand));
+                    return;
+                }
+                const QString reason = (code > 0) ? QStringLiteral("HTTP %1").arg(code) : errStr;
+                const QString primary = firstErr.isEmpty() ? QStringLiteral("%1 (%2)").arg(cand, reason) : firstErr;
+                if (idx + 1 < cands.size()) {
+                    probeTubePiped(draft, cands, idx + 1, primary);
+                    return;
+                }
+                finishOp(draft.appId, false, primary);
+            });
             return;
         }
         const QString reason = (code > 0) ? QStringLiteral("HTTP %1").arg(code) : errStr;

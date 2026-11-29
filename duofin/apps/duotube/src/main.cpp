@@ -25,7 +25,7 @@ int main(int argc, char *argv[]) {
     std::setlocale(LC_NUMERIC, "C");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Dual-screen YouTube Music player for Retroid Pocket Duo Lite"));
+    parser.setApplicationDescription(QStringLiteral("Dual-screen YouTube Video & Music player for Retroid Pocket Duo Lite"));
     parser.addHelpOption();
     parser.addVersionOption();
 

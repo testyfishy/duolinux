@@ -24,15 +24,19 @@ public:
     void fetchTrending();
     void fetchPlaylists();
     void fetchPlaylistTracks(const QString &playlistId);
+    void fetchChannelVideos(const QString &channelId);
     void searchTracks(const QString &query);
-    void resolveAudioStream(const TubeTrack &track);
+    void resolveStream(const TubeTrack &track, bool forceAudioOnly = false);
+    void resolveAudioStream(const TubeTrack &track) { resolveStream(track, true); }
+    void fetchSponsorSegments(const QString &videoId);
     void requestArtwork(const QString &cacheKey, const QString &url);
 
 Q_SIGNALS:
-    void serverProbed(bool ok, const QString &resolvedUrl, const QString &message);
+    void serverProbed(bool ok, const QString &resolvedUrl, const QString &detectedFlavor, const QString &message);
     void tracksLoaded(const QString &sourceTag, bool ok, const QVector<duotube::TubeTrack> &tracks, const QString &error);
     void playlistsLoaded(bool ok, const QVector<duotube::TubePlaylist> &playlists, const QString &error);
-    void streamResolved(const duotube::TubeTrack &track, bool ok, const QString &streamUrl, const QString &error);
+    void playbackResolved(const duotube::ResolvedPlayback &playback, bool ok, const QString &error);
+    void sponsorSegmentsLoaded(const QString &videoId, const QVector<duotube::TubeSponsorSegment> &segments);
     void artworkReady(const QString &cacheKey, const QPixmap &pixmap);
 
 private:
@@ -42,10 +46,13 @@ private:
 
     QNetworkRequest makeRequest(const QString &url) const;
     void probeCandidates(const QStringList &candidates, int index, const QString &firstError);
+    void probeInvidiousFallback(const QStringList &candidates, int index, const QString &candidate, const QString &firstError);
     QString resolveUrl(const QString &href) const;
     TubeTrack parseTrackObject(const QJsonObject &obj) const;
-    void searchViaYtDlp(const QString &query);
-    void resolveViaYtDlp(const TubeTrack &track);
+    void searchViaYtDlp(const QString &sourceTag, const QString &query);
+    void resolveViaYtDlp(const TubeTrack &track, bool audioOnly);
+    ResolvedPlayback parsePipedStreamResponse(const TubeTrack &track, const QJsonObject &obj, bool audioOnly) const;
+    ResolvedPlayback parseInvidiousStreamResponse(const TubeTrack &track, const QJsonObject &obj, bool audioOnly) const;
 };
 
 } // namespace duotube
