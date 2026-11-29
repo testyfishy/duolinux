@@ -25,6 +25,7 @@ Active=true
 blurEnabled=false
 contrastEnabled=false
 dimscreenEnabled=false
+duo-sync-minimizeEnabled=true
 fadingpopupsEnabled=false
 kwin4_effect_dimscreenEnabled=false
 overviewEnabled=false

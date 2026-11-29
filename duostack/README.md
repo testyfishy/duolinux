@@ -58,7 +58,7 @@ DUO_SSH_KEY=~/.ssh/duo_key ./scripts/install-duo.sh root@10.55.0.1
 `install-duo.sh` automatically:
 1. Installs runtime `libmpv2` if missing on the device.
 2. Installs `/usr/local/bin/duofin` and every built sub-app (`duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, `duosetup`) along with SVG icons and `.desktop` launcher entries.
-3. Merges all Stage/Deck rules from `packaging/kwin-rules.ini` and `apps/*/packaging/kwin-rules.ini` into `/home/duo/.config/kwinrulesrc` (preserving existing rules) and reloads KWin.
+3. Merges all Stage/Deck rules from `packaging/kwin-rules.ini` and `apps/*/packaging/kwin-rules.ini` into `/home/duo/.config/kwinrulesrc` (preserving existing rules), installs & enables the [`duo-sync-minimize`](packaging/kwin-scripts/duo-sync-minimize/contents/code/main.js) KWin 6 script (so minimizing or restoring either screen minimizes/restores both windows together across all Duo dual-screen apps), and reloads KWin.
 
 ---
 

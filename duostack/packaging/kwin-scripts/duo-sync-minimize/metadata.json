@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "DuoLinux"
+            }
+        ],
+        "Description": "Minimizes and restores both Stage (DSI-1) and Deck (DP-1) windows together for dual-screen Duo apps",
+        "Id": "duo-sync-minimize",
+        "License": "GPL-3.0-or-later",
+        "Name": "Duo Dual-Screen Synchronized Minimize"
+    },
+    "X-Plasma-API": "javascript"
+}

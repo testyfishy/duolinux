@@ -64,7 +64,15 @@ INSTALLED_APPS="${INSTALLED_APPS# }"
 scp "${SSH_OPTS[@]}" "$stage_kwin_rules" "$TARGET:/tmp/duofin-kwin-rules.ini"
 rm -f "$stage_kwin_rules"
 
-ssh "${SSH_OPTS[@]}" "$TARGET" "INSTALLED_APPS='$INSTALLED_APPS' bash -s" <<'EOF'
+KWIN_SYNC_DIR="$DUOFIN_DIR/packaging/kwin-scripts/duo-sync-minimize"
+HAS_SYNC_SCRIPT=0
+if [ -f "$KWIN_SYNC_DIR/metadata.json" ] && [ -f "$KWIN_SYNC_DIR/contents/code/main.js" ]; then
+    scp "${SSH_OPTS[@]}" "$KWIN_SYNC_DIR/metadata.json" "$TARGET:/tmp/duo-sync-minimize.metadata.json"
+    scp "${SSH_OPTS[@]}" "$KWIN_SYNC_DIR/contents/code/main.js" "$TARGET:/tmp/duo-sync-minimize.main.js"
+    HAS_SYNC_SCRIPT=1
+fi
+
+ssh "${SSH_OPTS[@]}" "$TARGET" "INSTALLED_APPS='$INSTALLED_APPS' HAS_SYNC_SCRIPT='$HAS_SYNC_SCRIPT' bash -s" <<'EOF'
 set -euo pipefail
 mkdir -p /usr/share/icons/hicolor/scalable/apps
 mkdir -p /usr/local/share/applications
@@ -151,8 +159,39 @@ PY
 chown duo:duo "$KWINRC"
 rm -f /tmp/duofin-kwin-rules.ini
 
+if [ "${HAS_SYNC_SCRIPT:-0}" = "1" ]; then
+    mkdir -p /usr/share/kwin/scripts/duo-sync-minimize/contents/code
+    install -m 0644 /tmp/duo-sync-minimize.metadata.json /usr/share/kwin/scripts/duo-sync-minimize/metadata.json
+    install -m 0644 /tmp/duo-sync-minimize.main.js /usr/share/kwin/scripts/duo-sync-minimize/contents/code/main.js
+    rm -f /tmp/duo-sync-minimize.metadata.json /tmp/duo-sync-minimize.main.js
+
+    python3 - /home/duo/.config/kwinrc <<'PY'
+import configparser, sys
+
+path = sys.argv[1]
+class RawCaseConfig(configparser.RawConfigParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("strict", False)
+        super().__init__(*args, **kwargs)
+    def optionxform(self, optionstr):
+        return optionstr
+
+cfg = RawCaseConfig(strict=False)
+cfg.read(path, encoding="utf-8")
+if not cfg.has_section("Plugins"):
+    cfg.add_section("Plugins")
+cfg.set("Plugins", "duo-sync-minimizeEnabled", "true")
+with open(path, "w", encoding="utf-8") as f:
+    cfg.write(f, space_around_delimiters=False)
+PY
+    chown duo:duo /home/duo/.config/kwinrc
+    chmod 0600 /home/duo/.config/kwinrc
+    # Reload cleanly if already running so updated main.js takes effect immediately
+    su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s duo-sync-minimize" >/dev/null 2>&1 || true
+fi
+
 if su - duo -s /bin/bash -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure || XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus qdbus6 org.kde.KWin /KWin reconfigure" >/dev/null 2>&1; then
-    echo "==> KWin rules reconfigured cleanly."
+    echo "==> KWin rules & scripts reconfigured cleanly."
 else
     echo "==> Warning: KWin session not active; rules will apply on next login."
 fi
