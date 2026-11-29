@@ -54,6 +54,35 @@ All decode benchmarks interleaved **3× paired trials** of CPU software decode (
 - **Remaining Debian `ffmpeg 7.1.5` `*_v4l2m2m` wrapper quirks (userspace only, zero kernel/SMMU faults):**
   1. Device node assignment is `/dev/video0` (`qcom-venus-encoder`) and `/dev/video1` (`qcom-venus-decoder`). `vdec_ctrls.c` already exposes `V4L2_CID_MIN_BUFFERS_FOR_CAPTURE` (`1..32`, `VB2_MAX_FRAME=32`); passing `-num_capture_buffers 24`/`32`/`64` can actually trigger FFmpeg DRC/EOS `driver decode error`s, whereas FFmpeg's default (`20`) decoded clean 60-frame `H264 720p/1080p`, `HEVC 720p`, and `VP8 720p`.
   2. On FW `4.44.10a`, 32-aligned height mismatch at `1280x720` (`720` vs `736`) emits `h264Dec_Continue(216): Downscale is not supported: Invalid frame dimensions for output2!`, and `-bf 2` / short `30`-frame streams expose FFmpeg `v4l2m2m` EOS/B-frame capture error flags.
-  3. Despite `0086` fixing kernel capture buffer sizes (`0` FW errors in `dmesg`), Debian `ffmpeg`'s `h264_v4l2m2m` encoder wrapper still segfaults in userspace (`rc=139`) at `>= 1280x720`, and raw Annex-B `.h265` fails to flush output frames in `hevc_v4l2m2m` (use MP4/MKV container).
-  4. `gstreamer1.0-plugins-good` provides `/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so` (`v4l2h264*`/`v4l2h265*`/`v4l2vp8*`/`v4l2vp9*`); Firefox ESR 153 (`about:config` / `user.js`) does not use stateful V4L2 M2M directly (`media.av1.enabled = false` avoids CPU-heavy AV1 software decode).
+  3. Despite `0086` fixing kernel capture buffer sizes (`0` FW errors in `dmesg`), Debian `ffmpeg`'s `h264_v4l2m2m` encoder wrapper still segfaults in userspace (`rc=139`) at `1280x720` and `1920x1080` even with explicit `-pix_fmt nv12` (`640x480` succeeds).
+  4. **Verified GStreamer `1.26.2` V4L2-M2M solution (`Priority 3 settled`, `0` new `dmesg` lines):** Installing `gstreamer1.0-tools` + `gstreamer1.0-plugins-bad` alongside `gstreamer1.0-plugins-good` enables full hardware decode & encode via `gst-launch-1.0` ([`duo-venus-gst-bench.sh`](../../toolkit/apps/duo-venus-gst-bench.sh)). Firefox ESR (`about:config` / `user.js`) keeps `media.av1.enabled = false` to avoid CPU-heavy AV1 software decode.
+
+---
+
+## 3. Priority 3 — GStreamer `1.26.2` V4L2-M2M Verification (`720p` / `1080p` Encode + Decode)
+
+Measured live on `7.2.11-nf` via [`toolkit/apps/duo-venus-gst-bench.sh`](../../toolkit/apps/duo-venus-gst-bench.sh) (`60`-frame `testsrc2` @ `30 fps`, **`0`** new `dmesg` lines across all decode & encode runs):
+
+### Hardware Decode (`gst-launch-1.0` -> `videoconvert ! video/x-raw,format=I420`) vs SW `ffmpeg`
+
+| Stream (`60` frames @ `30 fps`) | GStreamer Element Chain | Elapsed (`60f`) | Output Bytes | `PSNR` vs SW | `SSIM` (`All`) |
+|---|---|---|---|---|---|
+| `720p` H.264 (`-bf 0` & `-bf 2`) | `qtdemux ! h264parse ! v4l2h264dec` | `0.839 s` / `0.870 s` | `82,944,000` | **`inf`** (bit-exact) | **`1.000000`** |
+| `1080p` H.264 (`-bf 0`) | `qtdemux ! h264parse ! v4l2h264dec` | `1.512 s` | `186,624,000` | **`inf`** (bit-exact) | **`1.000000`** |
+| `720p` HEVC (raw `.h265` / `.mp4`) | `h265parse ! v4l2h265dec` | `0.861 s` / `0.820 s` | `82,944,000` (`.h265`) | **`inf`** (`.h265`, `.mp4` `rc=0`) | **`1.000000`** |
+| `720p` VP8 (`.webm`) | `matroskademux ! v4l2vp8dec` | `0.802 s` | `82,944,000` | **`inf`** (bit-exact) | **`1.000000`** |
+| `720p` VP9 (`.webm`) | `matroskademux ! vp9parse ! v4l2vp9dec` | `0.851 s` | `82,944,000` | **`inf`** (bit-exact) | **`1.000000`** |
+
+> [!NOTE]
+> Stripping V4L2's `32`-aligned height stride padding (`736` / `1088` -> `720` / `1080`) requires routing `v4l2h264dec` through `videoconvert ! video/x-raw,format=I420` when dumping raw YUV frames cleanly (`NV12` `filesink` writes padded `84,787,200` / `188,006,400` bytes).
+
+### Hardware Encode (`gst-launch-1.0` `v4l2*enc`) vs Debian `ffmpeg` `h264_v4l2m2m`
+
+| Workload (`60` frames @ `30 fps`, NV12 `bt601`) | GStreamer Encoder | GStreamer Elapsed | Encoded Size | `PSNR` vs Source | `SSIM` (`All`) | Debian `ffmpeg 7.1.5` (`-pix_fmt nv12`) |
+|---|---|---|---|---|---|---|
+| `640x480` H.264 (`2 Mbps`) | `v4l2h264enc` | `0.733 s` | `603,440 B` | **`51.32 dB`** | **`0.998819`** | `rc=0` (`0.942 s`) |
+| **`1280x720` H.264 (`4 Mbps`)** | `v4l2h264enc` | **`1.114 s`** | `1,437,601 B` | **`46.97 dB`** | **`0.997371`** | Segfaults (`rc=139`) |
+| **`1920x1080` H.264 (`8 Mbps`)** | `v4l2h264enc` | **`1.411 s`** | `3,006,658 B` | **`47.95 dB`** | **`0.997810`** | Segfaults (`rc=139`) |
+| **`1280x720` HEVC (`3 Mbps`)** | `v4l2h265enc` | **`1.140 s`** | `1,377,535 B` | **`46.04 dB`** | **`0.996329`** | Unsupported (`rc=234`) |
+| `1280x720` VP8 (default VBR) | `v4l2vp8enc` | `1.128 s` | `1,441,916 B` | `29.53 dB` | `0.971956` | Decode-only in Debian build |
 - **Coldplug & system health:** `venus_core`/`venus_dec`/`venus_enc`/`videocc_qcs615`/`qnoc_sm6125` load automatically at boot without blacklists, with **`0` failed systemd units** and **`0` SMMU/Venus faults** in `dmesg`.
