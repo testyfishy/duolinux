@@ -27,6 +27,9 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QScroller>
+#include <QScrollerProperties>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyleFactory>
@@ -393,6 +396,34 @@ public:
         pumpEvents(80);
         check("Compact List view restores compact mode",
               deck.m_cfg.libraryViewMode == QLatin1String("compact"));
+
+        // Verify touch-scroll stability: autoScroll & overshoot disabled, and active scrollbar drag never collapses headers
+        {
+            auto *homeScroller = QScroller::scroller(deck.m_homeList->viewport());
+            auto *libScroller = QScroller::scroller(deck.m_libList->viewport());
+            const auto homeOvershoot = homeScroller->scrollerProperties()
+                                           .scrollMetric(QScrollerProperties::VerticalOvershootPolicy)
+                                           .value<QScrollerProperties::OvershootPolicy>();
+            const auto libOvershoot = libScroller->scrollerProperties()
+                                          .scrollMetric(QScrollerProperties::VerticalOvershootPolicy)
+                                          .value<QScrollerProperties::OvershootPolicy>();
+            check("Touch lists disable autoScroll/drag and overshoot to prevent mid-scroll catching",
+                  !deck.m_homeList->hasAutoScroll() &&
+                  !deck.m_libList->hasAutoScroll() &&
+                  !deck.m_homeList->dragEnabled() &&
+                  !deck.m_libList->dragEnabled() &&
+                  homeOvershoot == QScrollerProperties::OvershootAlwaysOff &&
+                  libOvershoot == QScrollerProperties::OvershootAlwaysOff);
+
+            // Simulate active scrollbar drag: header must NEVER shift mid-drag
+            auto *lsb = deck.m_libList->verticalScrollBar();
+            lsb->setSliderDown(true);
+            deck.evaluateBrowseHeaderCollapse(deck.m_libList);
+            const bool stayedExpandedDuringDrag = !deck.m_headersCollapsed;
+            lsb->setSliderDown(false);
+            check("Active scrollbar/touch drag never triggers mid-gesture header layout collapse",
+                  stayedExpandedDuringDrag);
+        }
 
         deck.setHeadersCollapsed(true);
         pumpEvents(80);

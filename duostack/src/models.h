@@ -152,6 +152,7 @@ struct MediaItem {
 struct PlaybackSession {
     MediaItem item;
     QString streamUrl;
+    QString authHeader;
     QString playSessionId;
     QString mediaSourceId;
     bool isDirectPlay = true;

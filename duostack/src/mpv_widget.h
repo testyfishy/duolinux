@@ -39,6 +39,7 @@ public:
     void setSubScale(double scale);
     void setAspectMode(const QString &mode);
     void setHwdec(const QString &mode);
+    void setHttpAuthHeader(const QString &headerValue);
 
     double position() const { return m_position; }
     double duration() const { return m_duration; }

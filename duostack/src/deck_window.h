@@ -4,6 +4,7 @@
 #include "screen_router.h"
 #include "theme.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QPair>
 #include <QSlider>
@@ -203,6 +204,8 @@ private:
     QPushButton *m_stickyViewBtn = nullptr;
     bool m_headersCollapsed = false;
     bool m_updatingCollapse = false;
+    QTimer *m_headerCollapseTimer = nullptr;
+    QElapsedTimer m_collapseCooldown;
 
     // Home section selector + list
     QWidget *m_homeHeaderWidget = nullptr;
@@ -295,6 +298,7 @@ private:
     PlaybackSession m_activeSession;
     QVector<MediaItem> m_episodeQueue;
     bool m_hasActiveSession = false;
+    bool m_closing = false;
     bool m_syncingControls = false;
     bool m_muted = false;
     int m_preMuteVol = 100;
@@ -329,6 +333,8 @@ private:
     void runLibrarySearch();
     void clearLibrarySearch(bool refetch = true);
     void setHeadersCollapsed(bool collapsed);
+    void wireScrollHeaderCollapse(QListWidget *list, int tabIndex);
+    void evaluateBrowseHeaderCollapse(QListWidget *list);
     void updateStickyBar();
     static bool isMusicView(const LibraryView &v);
     static bool isPlaylistsView(const LibraryView &v);

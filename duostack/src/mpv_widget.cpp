@@ -82,6 +82,7 @@ MpvWidget::MpvWidget(QWidget *parent) : QOpenGLWidget(parent) {
     mpv_set_option_string(m_mpv, "cache", "yes");
     mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
     mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
+    mpv_set_option_string(m_mpv, "network-timeout", "15");
     mpv_set_option_string(m_mpv, "ytdl", "no");
 
     if (mpv_initialize(m_mpv) < 0) {
@@ -391,6 +392,29 @@ void MpvWidget::setHwdec(const QString &mode) {
         return;
     const QByteArray hw = mode.toUtf8();
     mpv_set_property_string(m_mpv, "hwdec", hw.constData());
+}
+
+void MpvWidget::setHttpAuthHeader(const QString &headerValue) {
+    if (!m_mpv)
+        return;
+    if (headerValue.trimmed().isEmpty()) {
+        mpv_set_property_string(m_mpv, "http-header-fields", "");
+        return;
+    }
+    // Pass as a 1-element MPV_FORMAT_NODE_ARRAY so commas inside MediaBrowser auth values
+    // are NEVER split by mpv's string-list parser!
+    const QByteArray line = QStringLiteral("Authorization: %1").arg(headerValue.trimmed()).toUtf8();
+    mpv_node elem{};
+    elem.format = MPV_FORMAT_STRING;
+    elem.u.string = const_cast<char *>(line.constData());
+    mpv_node_list list{};
+    list.num = 1;
+    list.values = &elem;
+    list.keys = nullptr;
+    mpv_node arr{};
+    arr.format = MPV_FORMAT_NODE_ARRAY;
+    arr.u.list = &list;
+    mpv_set_property(m_mpv, "http-header-fields", MPV_FORMAT_NODE, &arr);
 }
 
 void MpvWidget::onMpvEvents() {

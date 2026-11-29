@@ -381,14 +381,16 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path.startswith("/Videos/") and path.endswith("/stream"):
-            if "api_key" not in query or query["api_key"][0] not in st.valid_tokens:
+            tok = (query.get("api_key") or query.get("ApiKey") or [""])[0]
+            if tok not in st.valid_tokens and not self._has_valid_auth(query):
                 self._send_text(401, "Missing api_key")
                 return
             self._serve_file_range(st.assets["mkv"], "video/x-matroska")
             return
 
         if path.startswith("/Videos/") and path.endswith("/transcode.mp4"):
-            if "api_key" not in query or query["api_key"][0] not in st.valid_tokens:
+            tok = (query.get("api_key") or query.get("ApiKey") or [""])[0]
+            if tok not in st.valid_tokens and not self._has_valid_auth(query):
                 self._send_text(401, "Missing api_key")
                 return
             with st.lock:

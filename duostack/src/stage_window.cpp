@@ -397,6 +397,7 @@ void StageWindow::startPlayback(const PlaybackSession &session,
     if (!session.item.id.isEmpty())
         m_currentItem = session.item;
     m_stack->setCurrentIndex(2);
+    m_mpv->setHttpAuthHeader(session.isLocalTest ? QString() : session.authHeader);
     m_mpv->setHwdec(hwdecMode);
     m_mpv->setVolume(volume);
     m_mpv->setSubScale(subScale);

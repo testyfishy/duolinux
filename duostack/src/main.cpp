@@ -8,7 +8,10 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDir>
 #include <QGuiApplication>
+#include <QLockFile>
+#include <QStandardPaths>
 #include <QStyleFactory>
 #include <QTimer>
 
@@ -42,6 +45,19 @@ int main(int argc, char *argv[]) {
     parser.addOption(singleScreenOpt);
     parser.process(app);
 
+    const QString testTarget = parser.value(testVideoOpt);
+
+    // Prevent stacked duplicate DuoFin instances so Start/Select Window Close always closes the whole app.
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtimeDir.isEmpty())
+        runtimeDir = QDir::tempPath();
+    QLockFile instanceLock(runtimeDir + QStringLiteral("/duofin.lock"));
+    instanceLock.setStaleLockTime(0);
+    if (testTarget.isEmpty() && !instanceLock.tryLock(50)) {
+        qWarning("duofin: another instance is already running");
+        return 0;
+    }
+
     const duofin::AppConfig cfg = duofin::ConfigStore::load();
 
     duofin::JellyfinClient client;
@@ -53,13 +69,23 @@ int main(int argc, char *argv[]) {
     duofin::ScreenRouter router;
 
     QObject::connect(&router, &duofin::ScreenRouter::screensChanged, &deck, &duofin::DeckWindow::onScreensChanged);
-    QObject::connect(&stage, &duofin::StageWindow::windowClosing, &app, &QApplication::quit);
-    QObject::connect(&deck, &duofin::DeckWindow::windowClosing, &app, &QApplication::quit);
+    bool shuttingDown = false;
+    auto quitBoth = [&]() {
+        if (shuttingDown)
+            return;
+        shuttingDown = true;
+        stage.hide();
+        deck.hide();
+        deck.close();
+        stage.close();
+        QApplication::quit();
+    };
+    QObject::connect(&stage, &duofin::StageWindow::windowClosing, &app, quitBoth);
+    QObject::connect(&deck, &duofin::DeckWindow::windowClosing, &app, quitBoth);
 
     router.attach(&stage, &deck, parser.isSet(singleScreenOpt));
     router.applyPlacement();
 
-    const QString testTarget = parser.value(testVideoOpt);
     if (!testTarget.isEmpty()) {
         QTimer::singleShot(100, &deck, [&deck, testTarget]() { deck.startLocalTestPlayback(testTarget); });
     } else if (cfg.hasSession()) {

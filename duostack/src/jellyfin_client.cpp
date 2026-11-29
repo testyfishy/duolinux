@@ -63,6 +63,12 @@ QJsonObject buildDeviceProfile(int maxBitrateMbps) {
         dp.insert(QStringLiteral("AudioCodec"), QStringLiteral("aac,mp3,opus,flac,vorbis,ac3,eac3,dts,dca,truehd,pcm,mp2,alac"));
         directProfiles.append(dp);
     }
+    {
+        QJsonObject dpAudio;
+        dpAudio.insert(QStringLiteral("Container"), QStringLiteral("mp3,flac,ogg,opus,m4a,aac,wav,alac,wma,webm"));
+        dpAudio.insert(QStringLiteral("Type"), QStringLiteral("Audio"));
+        directProfiles.append(dpAudio);
+    }
 
     QJsonObject hlsTranscode;
     hlsTranscode.insert(QStringLiteral("Container"), QStringLiteral("ts"));
@@ -630,19 +636,26 @@ void JellyfinClient::requestPlayback(const MediaItem &item,
                                           ? ms.value(QStringLiteral("SupportsDirectPlay")).toBool(false)
                                           : true;
         const QString transUrl = ms.value(QStringLiteral("TranscodingUrl")).toString();
+        const bool isAudioItem = (item.type == QLatin1String("Audio"));
+        sess.authHeader = authHeaderValue(true);
 
-        if (serverDirectPlay) {
+        if (isAudioItem && (serverDirectPlay || transUrl.isEmpty())) {
             sess.isDirectPlay = true;
-            sess.streamUrl = QStringLiteral("%1/Videos/%2/stream?Static=true&MediaSourceId=%3&api_key=%4")
+            sess.streamUrl = QStringLiteral("%1/Audio/%2/stream?Static=true&MediaSourceId=%3&ApiKey=%4&api_key=%4")
+                                 .arg(m_config.serverUrl, item.id, sess.mediaSourceId, m_config.accessToken);
+        } else if (serverDirectPlay) {
+            sess.isDirectPlay = true;
+            sess.streamUrl = QStringLiteral("%1/Videos/%2/stream?Static=true&MediaSourceId=%3&ApiKey=%4&api_key=%4")
                                  .arg(m_config.serverUrl, item.id, sess.mediaSourceId, m_config.accessToken);
         } else if (!transUrl.isEmpty()) {
             sess.isDirectPlay = false;
             QString full = transUrl.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
                                ? transUrl
                                : (m_config.serverUrl + (transUrl.startsWith(QLatin1Char('/')) ? QString() : QStringLiteral("/")) + transUrl);
-            if (!full.contains(QLatin1String("api_key="), Qt::CaseInsensitive)) {
+            if (!full.contains(QLatin1String("api_key="), Qt::CaseInsensitive) &&
+                !full.contains(QLatin1String("apikey="), Qt::CaseInsensitive)) {
                 full += (full.contains(QLatin1Char('?')) ? QLatin1Char('&') : QLatin1Char('?'));
-                full += QStringLiteral("api_key=%1").arg(m_config.accessToken);
+                full += QStringLiteral("ApiKey=%1").arg(m_config.accessToken);
             }
             if (audioStreamIndex >= 0 && !full.contains(QLatin1String("AudioStreamIndex="), Qt::CaseInsensitive))
                 full += QStringLiteral("&AudioStreamIndex=%1").arg(audioStreamIndex);
@@ -651,11 +664,12 @@ void JellyfinClient::requestPlayback(const MediaItem &item,
             sess.isDirectPlay = false;
             const int bps = (maxBitrateMbps > 0 ? maxBitrateMbps : 10) * 1000000;
             sess.streamUrl = QStringLiteral(
-                "%1/Videos/%2/master.m3u8?MediaSourceId=%3&VideoCodec=h264&AudioCodec=aac"
-                "&MaxWidth=1920&MaxHeight=1080&MaxStreamingBitrate=%4&TranscodingMaxAudioChannels=2"
-                "&PlaySessionId=%5&api_key=%6%7")
+                "%1/Videos/%2/master.m3u8?DeviceId=%3&MediaSourceId=%4&VideoCodec=h264&AudioCodec=aac"
+                "&MaxWidth=1920&MaxHeight=1080&MaxStreamingBitrate=%5&TranscodingMaxAudioChannels=2"
+                "&PlaySessionId=%6&ApiKey=%7&api_key=%7%8")
                                  .arg(m_config.serverUrl,
                                       item.id,
+                                      m_config.deviceId,
                                       sess.mediaSourceId,
                                       QString::number(bps),
                                       sess.playSessionId,

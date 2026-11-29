@@ -35,6 +35,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScroller>
+#include <QScrollerProperties>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSizePolicy>
@@ -87,16 +88,41 @@ int requestWidthForMode(const QString &mode) {
     return (mode == QLatin1String("cards")) ? 240 : 160;
 }
 
+void configureTouchScroller(QWidget *viewport) {
+    if (!viewport)
+        return;
+    QScroller::grabGesture(viewport, QScroller::LeftMouseButtonGesture);
+    QScroller *scroller = QScroller::scroller(viewport);
+    QScrollerProperties sp = scroller->scrollerProperties();
+    sp.setScrollMetric(QScrollerProperties::DragStartDistance, 0.002);
+    sp.setScrollMetric(QScrollerProperties::MousePressEventDelay, 0.15);
+    sp.setScrollMetric(QScrollerProperties::AxisLockThreshold, 0.85);
+    sp.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy, QScrollerProperties::OvershootAlwaysOff);
+    sp.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy, QScrollerProperties::OvershootAlwaysOff);
+    sp.setScrollMetric(QScrollerProperties::OvershootDragDistanceFactor, 0.0);
+    sp.setScrollMetric(QScrollerProperties::OvershootScrollDistanceFactor, 0.0);
+    sp.setScrollMetric(QScrollerProperties::DecelerationFactor, 0.22);
+    sp.setScrollMetric(QScrollerProperties::MaximumVelocity, 0.85);
+    sp.setScrollMetric(QScrollerProperties::FrameRate, QScrollerProperties::Fps60);
+    scroller->setScrollerProperties(sp);
+}
+
 void enableTouchScroll(QAbstractItemView *view) {
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    view->setAutoScroll(false);
+    view->setDragEnabled(false);
     view->setTextElideMode(Qt::ElideRight);
-    QScroller::grabGesture(view->viewport(), QScroller::LeftMouseButtonGesture);
+    if (auto *vsb = view->verticalScrollBar())
+        vsb->setSingleStep(28);
+    configureTouchScroller(view->viewport());
 }
 
 void enableTouchScroll(QScrollArea *area) {
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    QScroller::grabGesture(area->viewport(), QScroller::LeftMouseButtonGesture);
+    if (auto *vsb = area->verticalScrollBar())
+        vsb->setSingleStep(28);
+    configureTouchScroller(area->viewport());
 }
 
 void enableTouchCombo(QComboBox *cb) {
@@ -104,7 +130,9 @@ void enableTouchCombo(QComboBox *cb) {
         return;
     cb->view()->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     cb->view()->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    QScroller::grabGesture(cb->view()->viewport(), QScroller::LeftMouseButtonGesture);
+    cb->view()->setAutoScroll(false);
+    cb->view()->setDragEnabled(false);
+    configureTouchScroller(cb->view()->viewport());
 }
 
 QPixmap roundedThumbPixmap(const QPixmap &src, const QSize &targetSize, int radius) {
@@ -785,6 +813,18 @@ QWidget *DeckWindow::createBrowsePage() {
     m_stickyBar->hide();
     lay->addWidget(m_stickyBar);
 
+    m_headerCollapseTimer = new QTimer(this);
+    m_headerCollapseTimer->setSingleShot(true);
+    connect(m_headerCollapseTimer, &QTimer::timeout, this, [this]() {
+        if (!m_browseStack)
+            return;
+        const int idx = m_browseStack->currentIndex();
+        if (idx == 0)
+            evaluateBrowseHeaderCollapse(m_homeList);
+        else if (idx == 1)
+            evaluateBrowseHeaderCollapse(m_libList);
+    });
+
     m_browseStack = new QStackedWidget(page);
     lay->addWidget(m_browseStack, 1);
 
@@ -827,14 +867,7 @@ QWidget *DeckWindow::createBrowsePage() {
     m_homeList = new QListWidget(homePage);
     enableTouchScroll(m_homeList);
     applyViewModeToList(m_homeList);
-    connect(m_homeList->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
-        if (m_updatingCollapse || m_browseStack->currentIndex() != 0)
-            return;
-        if (!m_headersCollapsed && val > 36)
-            setHeadersCollapsed(true);
-        else if (m_headersCollapsed && val <= 4)
-            setHeadersCollapsed(false);
-    });
+    wireScrollHeaderCollapse(m_homeList, 0);
     connect(m_homeList, &QListWidget::currentRowChanged, this, [this](int row) {
         const auto &vec = (m_homeSection == 0) ? m_resumeItems : (m_homeSection == 1 ? m_nextUpItems : m_latestItems);
         if (row >= 0 && row < vec.size())
@@ -991,16 +1024,7 @@ QWidget *DeckWindow::createBrowsePage() {
     m_libList = new QListWidget(libPage);
     enableTouchScroll(m_libList);
     applyViewModeToList(m_libList);
-    connect(m_libList->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
-        if (m_updatingCollapse || m_browseStack->currentIndex() != 1)
-            return;
-        if (m_libSearchBar && m_libSearchBar->isVisible())
-            return;
-        if (!m_headersCollapsed && val > 36)
-            setHeadersCollapsed(true);
-        else if (m_headersCollapsed && val <= 4)
-            setHeadersCollapsed(false);
-    });
+    wireScrollHeaderCollapse(m_libList, 1);
     connect(m_libList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_libItems.size())
             updateActionBar(m_libItems[row]);
@@ -2045,7 +2069,60 @@ void DeckWindow::cycleLibraryViewMode() {
         setLibraryViewMode(QStringLiteral("compact"), true);
 }
 
+void DeckWindow::wireScrollHeaderCollapse(QListWidget *list, int tabIndex) {
+    if (!list)
+        return;
+    auto *sb = list->verticalScrollBar();
+    auto *scroller = QScroller::scroller(list->viewport());
+    connect(scroller, &QScroller::stateChanged, this, [this, list, tabIndex](QScroller::State st) {
+        if (m_updatingCollapse || !m_browseStack || m_browseStack->currentIndex() != tabIndex)
+            return;
+        if (st == QScroller::Inactive)
+            evaluateBrowseHeaderCollapse(list);
+    });
+    connect(sb, &QScrollBar::sliderReleased, this, [this, list, tabIndex]() {
+        if (m_updatingCollapse || !m_browseStack || m_browseStack->currentIndex() != tabIndex)
+            return;
+        evaluateBrowseHeaderCollapse(list);
+    });
+    connect(sb, &QScrollBar::valueChanged, this, [this, sb, scroller, tabIndex](int) {
+        if (m_updatingCollapse || !m_browseStack || m_browseStack->currentIndex() != tabIndex)
+            return;
+        // Never mutate header layout while finger is dragging/coasting or holding the scrollbar thumb.
+        if ((scroller && scroller->state() != QScroller::Inactive) || sb->isSliderDown())
+            return;
+        if (m_headerCollapseTimer)
+            m_headerCollapseTimer->start(180);
+    });
+}
+
+void DeckWindow::evaluateBrowseHeaderCollapse(QListWidget *list) {
+    if (!list || m_updatingCollapse || !m_browseStack)
+        return;
+    const int bIdx = m_browseStack->currentIndex();
+    if ((bIdx == 0 && list != m_homeList) || (bIdx == 1 && list != m_libList) || (bIdx != 0 && bIdx != 1))
+        return;
+    if (bIdx == 1 && m_libSearchBar && m_libSearchBar->isVisible())
+        return;
+    auto *sb = list->verticalScrollBar();
+    auto *scroller = QScroller::scroller(list->viewport());
+    if (!sb || sb->isSliderDown() || (scroller && scroller->state() != QScroller::Inactive))
+        return;
+    if (m_collapseCooldown.isValid() && m_collapseCooldown.elapsed() < 400)
+        return;
+
+    const int val = sb->value();
+    const int maxVal = sb->maximum();
+    if (!m_headersCollapsed && val >= 56 && maxVal >= 180) {
+        setHeadersCollapsed(true);
+    } else if (m_headersCollapsed && val == 0) {
+        setHeadersCollapsed(false);
+    }
+}
+
 void DeckWindow::setHeadersCollapsed(bool collapsed) {
+    if (m_headerCollapseTimer)
+        m_headerCollapseTimer->stop();
     const int bIdx = m_browseStack ? m_browseStack->currentIndex() : 0;
     const bool allowCollapse = (bIdx == 0 || bIdx == 1) &&
                                !(m_oskWatcher && m_oskWatcher->isKeyboardOpen()) &&
@@ -2064,6 +2141,7 @@ void DeckWindow::setHeadersCollapsed(bool collapsed) {
     if (m_stickyBar)
         m_stickyBar->setVisible(next);
     updateStickyBar();
+    m_collapseCooldown.restart();
     m_updatingCollapse = false;
 }
 
@@ -2569,7 +2647,7 @@ void DeckWindow::shutdownPlayback() {
     m_rootStack->setCurrentIndex(1);
     if (!m_cfg.hasSession())
         m_rootStack->setCurrentIndex(0);
-    else if (!wasLocalTest && m_client)
+    else if (!wasLocalTest && !m_closing && m_client)
         m_client->fetchHomeData();
 }
 
@@ -2861,6 +2939,7 @@ void DeckWindow::keyPressEvent(QKeyEvent *event) {
 }
 
 void DeckWindow::closeEvent(QCloseEvent *event) {
+    m_closing = true;
     if (m_deckDockedOnStage && m_stage && m_rootLay) {
         m_stage->undockInteractiveDeck(m_rootStack, m_rootLay);
         m_deckDockedOnStage = false;
