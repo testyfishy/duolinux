@@ -1,0 +1,21 @@
+From: DuoLinux Builder <builder@duolinux.local>
+Subject: [PATCH 4/4] arm64: dts: qcom: sm6125-duo-lite: set VA DMIC rate (7.3.5 rebase)
+
+Forward-port the VA macro qcom,dmic-sample-rate = <2400000> property from
+DuoLinux 7.2.11 patch 0091 onto Linux 7.3.5-nf so va_macro probes cleanly
+without logging a missing DT property warning.
+---
+ arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts | 1 +
+ 1 file changed, 1 insertion(+)
+diff --git a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+index 750ddac..66a77f4 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
++++ b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+@@ -999,6 +999,7 @@ wcd937x_tx: codec@0,3 {
+ 	vamacro: codec@a4a0000 {
+ 		compatible = "qcom,sm6125-lpass-va-macro", "qcom,sm8250-lpass-va-macro";
+ 		reg = <0x0 0x0a4a0000 0x0 0x1000>;
++		qcom,dmic-sample-rate = <2400000>;
+ 
+ 		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+ 		clock-names = "mclk";

@@ -313,7 +313,7 @@ size_t rewriteProfile(const fs::path &path,
             continue;
         }
 
-        if (target.IsNull() && b->isTrigger)
+        if (target.IsNull() && b->isTrigger && !withPassthrough)
             continue;
 
         YAML::Node targets(YAML::NodeType::Sequence);
@@ -331,18 +331,20 @@ size_t rewriteProfile(const fs::path &path,
         newMapping.push_back(entry);
     }
 
-    // Right stick scrolling handled by patched InputPlumber.
-    YAML::Node scrollEntry;
-    scrollEntry["name"] = "Duo right stick scroll";
-    scrollEntry["source_event"]["gamepad"]["axis"]["name"] = "RightStick";
-    YAML::Node wheelTarget;
-    wheelTarget["mouse"]["wheel"]["direction"] = "vertical";
-    wheelTarget["mouse"]["wheel"]["speed"] = 1200.0;
-    wheelTarget["mouse"]["wheel"]["deadzone"] = 0.15;
-    YAML::Node scrollTargets(YAML::NodeType::Sequence);
-    scrollTargets.push_back(wheelTarget);
-    scrollEntry["target_events"] = scrollTargets;
-    newMapping.push_back(scrollEntry);
+    // Right stick scrolling belongs in mouse profiles only (never in gamepad.yaml).
+    if (!withPassthrough) {
+        YAML::Node scrollEntry;
+        scrollEntry["name"] = "Duo right stick scroll";
+        scrollEntry["source_event"]["gamepad"]["axis"]["name"] = "RightStick";
+        YAML::Node wheelTarget;
+        wheelTarget["mouse"]["wheel"]["direction"] = "vertical";
+        wheelTarget["mouse"]["wheel"]["speed"] = 1200.0;
+        wheelTarget["mouse"]["wheel"]["deadzone"] = 0.15;
+        YAML::Node scrollTargets(YAML::NodeType::Sequence);
+        scrollTargets.push_back(wheelTarget);
+        scrollEntry["target_events"] = scrollTargets;
+        newMapping.push_back(scrollEntry);
+    }
 
     doc["mapping"] = newMapping;
     const size_t cnt = newMapping.size();

@@ -1,0 +1,21 @@
+From: DuoLinux Maintainer <[OWNER-EMAIL-REQUIRED]>
+Subject: [PATCH] wifi: ath10k: skip hwmon registration on WCN3990
+
+Target lists: `ath10k@lists.infradead.org`, `linux-wireless@vger.kernel.org`
+Upstream readiness: Standalone bugfix (mirrors upstream commit `53884577fbcef`
+quiet-mode quirk already in `drivers/net/wireless/ath/ath10k/thermal.c`).
+
+WCN3990 SNOC firmware (`WLAN.HL.3.0.2-00960-QCAHLSWMTPLZ-1`) populates
+`ar->wmi.ops->gen_pdev_get_temperature`, causing `ath10k_thermal_register()`
+to expose `/sys/class/hwmon/hwmon*/temp1_input` (`ath10k_hwmon`), yet
+firmware never responds with `WMI_TLV_PDEV_TEMPERATURE_EVENTID`. Every user
+or daemon polling `hwmon*/temp*_input` blocks for ~5.2 s per read until
+`wait_for_completion_timeout()` returns `-ETIMEDOUT` and emits
+`failed to synchronize thermal read`.
+
+Skipping `devm_hwmon_device_register_with_groups()` when
+`QCA_REV_WCN3990(ar)` eliminates the 5.2 s userspace hang and `dmesg` spam
+while preserving `ath10k_thermal` cooling-device registration.
+
+Add your real `From:` / `Signed-off-by:` via `git commit -s` before sending
+(`[OWNER-SOB-REQUIRED]`).

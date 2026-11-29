@@ -10,15 +10,21 @@ Highlights & fixes from our hardware verification:
   1. `0032` (`bq256xx` software JEITA): 78/79 patches applied via `git am -3`;
      in `0032`, JEITA work initialization must precede `usb_register_notifier()`
      and `devm_add_action_or_reset()`.
-  2. Additional SM6125 / Duo Lite fixes validated on hardware (`0080`-`0093`):
+  2. Additional SM6125 / Duo Lite fixes validated on hardware (`0080`-`0094`):
      - `0089`: `aw88166_stop()` checks `OTHS|OCDS|BSTOCS|UVLS` (0x480a) after
        Q6AFE MI2S teardown gates clocks, preventing `pa stop check fail:0x0330`.
      - `0084`+`0085`+`0086`+`0090`+`0093`: provider-first `qnoc-sm6125` +
        `videocc-qcs615` + Venus AR50 + encoder `bufreq.size` fix + CPU BWMONv4
-       and SDHC1/2 ICC scaling (`0` underruns, 4.66+ GB/s DDR bandwidth).
+       and SDHC1/2 ICC scaling (`0` underruns, `4.64 GB/s` DRAM BW, `280 MB/s` eMMC).
+     - `0094`: `ath10k` skips `ath10k_hwmon` registration on `QCA_REV_WCN3990(ar)`,
+       eliminating the 5.2 s `-ETIMEDOUT` `hwmon*/temp*_input` stall.
   3. InputPlumber v0.85.0: rebased `0003-needs-poll.patch` cleanly atop `0001`
      and `0002` with duplicate hunk removed (`out/inputplumber-fork/`).
-  4. `7.3.5-nf` rebase status: non-audio subsystems boot cleanly, while
-     `MultiMedia1` stalls at hw_ptr = 480-960; bisect patches for
-     `q6asm_dai_pointer()` and 100 ms LPASS macro autosuspend are staged in
-     `kernel/patches/7.3.5-candidates/`.
+  4. `7.3.5-nf` audio bisect resolved & verified (`kernel/patches/7.3.5/`):
+     isolated `q6asm_dai_pointer()`'s `(hw_ptr % runtime->periods) *
+     period_size` change as the culprit breaking 2-period streams (`480/960`
+     `-EIO`); reverting to `7.2.11`'s `ptr * period_size - 1` plus `aw88166`
+     stop fault mask, `q6asm` POPP params, and `vamacro qcom,dmic-sample-rate`
+     fixed `aplay` (`4.092 -> 2.910 s` at `480/1920`, `rc=0` at `480/960`),
+     `pw-play`, and DMIC2 `pw-record` with zero `dmesg` audio errors (`0002`
+     macro autosuspend increase proved unnecessary).

@@ -22,3 +22,14 @@ Triage for ALSA / ASoC (`alsa-devel`, `linux-arm-msm`):
    - `0003` (`0081`): maps sibling va-macro MMIO inside lpass-tx-macro for
      SM6125 DMIC2/3 clocking. Upstream reviewers will prefer a proper clock
      consumer / DAPM link rather than cross-node devm_ioremap().
+
+4. LINUX 7.3.5 `q6asm-dai` BISECT FINDING (verified in `kernel/patches/7.3.5/`):
+   - On 7.3.5, `q6asm_dai_pointer()`'s change to `(hw_ptr % runtime->periods)
+     * runtime->period_size` broke 2-period streams (`--period-size=480
+     --buffer-size=960` failed with `-EIO` underrun). Restoring `7.2.11`'s
+     `ptr * runtime->period_size - 1` formula (`0001` in `kernel/patches/7.3.5/`)
+     immediately fixed low-latency playback (`rc=0`); changing `lpass-*-macro`
+     autosuspend (`100 ms -> 3000 ms`) was unnecessary. Combined with `0001`
+     (`aw88166` stop fault mask), `0002` (`q6asm` POPP params), and Duo Lite's
+     `qcom,dmic-sample-rate = <2400000>;` DT entry, 7.3.5 audio passed `aplay`,
+     `pw-play`, and DMIC2 `pw-record` with zero `dmesg` audio errors.

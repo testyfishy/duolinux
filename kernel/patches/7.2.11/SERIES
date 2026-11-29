@@ -196,3 +196,5 @@
                DuoLinux Builder <builder@duolinux.local>
 0093  duolinux  interconnect: qcom: sm6125: enable BWMONv4, SDHC ICC, and dynamic BIMC floor
                DuoLinux Builder <builder@duolinux.local>
+0094  duolinux  wifi: ath10k: skip hwmon registration on WCN3990
+               DuoLinux Builder <builder@duolinux.local>

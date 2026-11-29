@@ -86,3 +86,44 @@ Measured live on `7.2.11-nf` via [`toolkit/apps/duo-venus-gst-bench.sh`](../../t
 | **`1280x720` HEVC (`3 Mbps`)** | `v4l2h265enc` | **`1.140 s`** | `1,377,535 B` | **`46.04 dB`** | **`0.996329`** | Unsupported (`rc=234`) |
 | `1280x720` VP8 (default VBR) | `v4l2vp8enc` | `1.128 s` | `1,441,916 B` | `29.53 dB` | `0.971956` | Decode-only in Debian build |
 - **Coldplug & system health:** `venus_core`/`venus_dec`/`venus_enc`/`videocc_qcs615`/`qnoc_sm6125` load automatically at boot without blacklists, with **`0` failed systemd units** and **`0` SMMU/Venus faults** in `dmesg`.
+
+---
+
+## 4. Priority 1 — Dynamic BWMONv4 (`1b8e200.pmu`) & SDHC ICC Verification (`0093`)
+
+Live hardware measurements on `7.2.11-nf #11` with [`0093`](../../kernel/patches/7.2.11/0093-interconnect-qcom-sm6125-enable-BWMONv4-SDHC-ICC-and-dynamic-BIMC.patch) (`qcom-bwmon` bound on `1b8e200.pmu`, `GICv3 453` = `GIC_SPI 421`, `10` OPPs `opp:1..opp:10` spanning `800,000–7,216,000 kBps`, and `sm6125_bimc.min_active_rate` lowered from `1804800` -> `547200` kHz):
+
+| Subsystem / State | Measured Metric | Idle Baseline (`0093`) | Active Load (`0093`) | Reference `0087` Fixed `1804.8 MHz` Floor |
+|---|---|---|---|---|
+| **CPU BWMON (`apps_proc` / `ebi`)** | `interconnect_summary` peak (`kBps`) | `800,000` (`avg = 0` on `apps_proc`) | **`7,216,000`** (`+18` BWMON IRQs on ramp, `+26` on downscale) | Always fixed at `1804.8 MHz` |
+| **`64 MiB` `ctypes.memmove` (`5×` trials)** | Sustained DRAM bandwidth (`MB/s`) | — | **`4,637.5 MB/s`** median (`[4654.0, 4638.6, 4619.9, 4635.3, 4637.5]`) | `4,933.9 MB/s` median (`0091`) |
+| **eMMC (`SDHC1`, `/dev/mmcblk1p89`)** | `dd if=... bs=4M count=64 iflag=direct` | `xm_sdc1 = 0 / 0`, `qhs_sdc1 = 0 / 0` | **`280.0 MB/s`** median; `xm_sdc1` / `slv_snoc_bimc` = `400,000 / 400,000`, `qhs_sdc1` = `0 / 300,000` | Unwired (`0 / 0`) |
+| **microSD (`SDHC2`, `/dev/mmcblk0p2`)** | `dd if=... bs=4M count=32 iflag=direct` | `xm_sdc2 = 0 / 0`, `qhs_sdc2 = 0 / 0` | **`43.9 MB/s`** median; `xm_sdc2` = `50,000 / 400,000`, `qhs_sdc2` = `0 / 150,000` | Unwired (`0 / 0`) |
+| **Idle battery draw (USB connected @ 80% cap)** | `/sys/class/power_supply/battery` | `4.440 V`, `0.0 mA` (`0.0 mW`) | Zero bus-starvation faults (`0` DPU underruns) | — |
+
+---
+
+## 5. Milestone 3 — FFmpeg `h264_v4l2m2m` Crash Diagnosis & Paired Venus A/B (`7.2.11-nf #11`)
+
+### Userspace `ffmpeg 7.1.5` `h264_v4l2m2m` Crash Root Cause (`gdb`)
+
+Running Debian `ffmpeg 7.1.5-0+deb13u1` under `gdb` at `1280x720` (`testsrc2`, `nv12`, `-frames:v 60`) confirmed:
+- The encoder successfully opens `/dev/video0` and encodes `30+` frames (`speed=1.86x`) before crashing during **EOF drain** inside worker thread `enc0:0:h264_v4l` (`SIGSEGV` at `avcodec_receive_packet()` -> `libavcodec.so.61` -> `libc.so.6`).
+- Kernel `dmesg` delta across the crash is **`0` lines** — proving the kernel Venus `AR50` driver (`0085`/`0086`) is fault-free and the crash is strictly a Debian FFmpeg `v4l2_m2m_enc` userspace bug. GStreamer `1.26.2` (`v4l2h264enc` / `v4l2h264dec`) is the verified production path.
+
+### Paired `3×` GStreamer Venus Encode vs CPU `libx264` (`veryfast`, `60` frames, `0` new `dmesg` lines)
+
+| Workload | Encoder | Median Wall Time | Median FPS | Median CPU Time (`user + sys`) | Avg CPU% | Peak SoC Temp | `PSNR` vs Source | `SSIM` (`All`) |
+|---|---|---|---|---|---|---|---|---|
+| `720p30` (`4 Mbps`) | CPU SW (`libx264 veryfast`) | `2.161 s` | `27.76 fps` | `7.222 s` | `334.1%` | `57.7 °C` | `46.34 dB` | `0.997376` |
+| **`720p30` (`4 Mbps`)** | **HW Venus (`v4l2h264enc`)** | **`0.920 s`** | **`65.25 fps` (`2.35×`)** | **`0.913 s` (`-87.4%`, `7.9×` less)** | **`99.2%`** | **`51.7 °C` (`-6.0 °C`)** | **`46.97 dB`** | `0.997371` |
+| `1080p30` (`8 Mbps`) | CPU SW (`libx264 veryfast`) | `3.721 s` | `16.13 fps` | `13.687 s` | `367.9%` | `59.3 °C` | `46.83 dB` | `0.997527` |
+| **`1080p30` (`8 Mbps`)** | **HW Venus (`v4l2h264enc`)** | **`1.203 s`** | **`49.88 fps` (`3.09×`)** | **`1.237 s` (`-91.0%`, `11.1×` less)** | **`102.8%`** | **`52.2 °C` (`-7.1 °C`)** | **`47.95 dB`** | **`0.997810`** |
+
+### Paired `3×` `1080p30` (`150` frames, `8 Mbps` H.264 High, `-bf 0`) Decode A/B (`0` new `dmesg` lines)
+
+| Decoder Path | Median Wall Time | Median FPS | Median CPU Time (`user + sys`) | Avg CPU% | Peak SoC Temp | Notes |
+|---|---|---|---|---|---|---|
+| CPU SW (`ffmpeg -i ... -f null -`) | `1.806 s` | `83.08 fps` | `6.029 s` | `333.9%` | `60.3 °C` | Multi-core software decode under `0093` BWMON |
+| **HW Venus zero-copy NV12 (`v4l2h264dec ! fakesink`)** | **`3.038 s`** | **`49.37 fps`** | **`3.093 s` (`-48.7%` CPU)** | **`101.8%`** | **`52.5 °C` (`-7.8 °C`)** | Sustainably >`30 fps` realtime at half the CPU and `-7.8 °C` cooler |
+| HW Venus + CPU CSC (`v4l2h264dec ! videoconvert ! I420`) | `10.041 s` | `14.94 fps` | — | — | — | Avoid CPU `videoconvert` NV12→I420 conversion in live playback pipelines (`gstreamer1.0-libav` is not installed on the device) |

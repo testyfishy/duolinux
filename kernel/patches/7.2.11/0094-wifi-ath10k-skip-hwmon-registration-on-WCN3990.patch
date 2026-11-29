@@ -1,0 +1,40 @@
+From 1c6e550a47d95dbfbe74cf705729fa032ba362b9 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Sun, 29 Nov 2026 01:28:02 -0700
+Subject: [PATCH] wifi: ath10k: skip hwmon registration on WCN3990
+
+WCN3990 SNOC firmware assigns gen_pdev_get_temperature ops, so
+ath10k_thermal_register() exposes ath10k_hwmon/temp1_input, yet
+firmware never sends WMI_TLV_PDEV_TEMPERATURE_EVENTID back to the host.
+Every read of temp1_input stalls ~5.2 s in wait_for_completion_timeout()
+before returning -ETIMEDOUT and logging "failed to synchronize
+thermal read".
+
+Skip registering ath10k_hwmon on QCA_REV_WCN3990(ar) alongside the
+existing WCN3990 quiet-mode quirk in thermal.c, while keeping the
+thermal_cooling_device registration intact.
+---
+ drivers/net/wireless/ath/ath10k/thermal.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath10k/thermal.c b/drivers/net/wireless/ath/ath10k/thermal.c
+index 5987df325..590b65a03 100644
+--- a/drivers/net/wireless/ath/ath10k/thermal.c
++++ b/drivers/net/wireless/ath/ath10k/thermal.c
+@@ -196,6 +196,13 @@ int ath10k_thermal_register(struct ath10k *ar)
+ 	if (!(ar->wmi.ops->gen_pdev_get_temperature))
+ 		return 0;
+ 
++	/* WCN3990 firmware advertises temperature ops but never replies
++	 * to WMI_TLV_PDEV_TEMPERATURE_EVENTID, causing a 5s -ETIMEDOUT
++	 * stall on every hwmon read.
++	 */
++	if (QCA_REV_WCN3990(ar))
++		return 0;
++
+ 	/* Avoid linking error on devm_hwmon_device_register_with_groups, I
+ 	 * guess linux/hwmon.h is missing proper stubs.
+ 	 */
+-- 
+2.53.0
+

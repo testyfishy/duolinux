@@ -1,0 +1,157 @@
+From: DuoLinux Builder <builder@duolinux.local>
+Subject: [PATCH 4/4] ASoC: qcom: qdsp6: q6asm: add POPP VOL_CTRL gain params (7.3.5 rebase)
+
+Forward-port DuoLinux 7.2.11 patch 0080 onto Linux 7.3.5 q6asm.c.
+---
+ sound/soc/qcom/qdsp6/q6asm.c | 115 ++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 114 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+index 111111111..222222222 100644
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -29,6 +29,55 @@
+ #define ASM_DATA_CMD_EOS			0x00010BDB
+ #define ASM_DATA_EVENT_RENDERED_EOS		0x00010C1C
+ #define ASM_NULL_POPP_TOPOLOGY			0x00010C68
++#define ASM_STREAM_POSTPROC_TOPO_ID_DEFAULT	0x00010BE4
++#define ASM_STREAM_CMD_SET_PP_PARAMS_V2		0x00010DA1
++#define AUDPROC_MODULE_ID_VOL_CTRL		0x00010BFE
++#define AUDPROC_PARAM_ID_VOL_CTRL_MASTER_GAIN	0x00010BFF
++#define AUDPROC_PARAM_ID_VOL_CTRL_MULTICHANNEL_GAIN	0x00010713
++
++static unsigned int popp_topo = ASM_NULL_POPP_TOPOLOGY;
++module_param(popp_topo, uint, 0644);
++MODULE_PARM_DESC(popp_topo, "ASM POPP topology ID (default 0x00010C68)");
++
++static unsigned short vol_gain = 0x2000;
++module_param(vol_gain, ushort, 0644);
++MODULE_PARM_DESC(vol_gain, "VOL_CTRL master gain Q13 (0x2000=0dB, 0=skip)");
++
++static unsigned short ch_gain = 0x2000;
++module_param(ch_gain, ushort, 0644);
++MODULE_PARM_DESC(ch_gain, "VOL_CTRL multichannel gain Q13->Q28 (0x2000=0dB, 0=skip)");
++
++struct asm_vol_ctrl_cmd {
++	u32 data_payload_addr_lsw;
++	u32 data_payload_addr_msw;
++	u32 mem_map_handle;
++	u32 data_payload_size;
++	u32 module_id;
++	u32 param_id;
++	u16 param_size;
++	u16 reserved;
++	u16 master_gain;
++	u16 padding;
++} __packed;
++
++struct asm_mc_ch_gain {
++	u8 ch_type;
++	u8 pad[3];
++	u32 gain;
++} __packed;
++
++struct asm_mc_gain_cmd {
++	u32 data_payload_addr_lsw;
++	u32 data_payload_addr_msw;
++	u32 mem_map_handle;
++	u32 data_payload_size;
++	u32 module_id;
++	u32 param_id;
++	u16 param_size;
++	u16 reserved;
++	u32 num_channels;
++	struct asm_mc_ch_gain ch[8];
++} __packed;
+ #define ASM_STREAM_CMD_FLUSH_READBUFS		0x00010C09
+ #define ASM_STREAM_CMD_SET_ENCDEC_PARAM		0x00010C10
+ #define ASM_STREAM_POSTPROC_TOPO_ID_NONE	0x00010C68
+@@ -921,6 +970,63 @@ static int q6asm_ac_send_cmd_sync(struct audio_client *ac, struct apr_pkt *pkt)
+  *
+  * Return: Will be an negative value on error or zero on success
+  */
++static int q6asm_set_vol_ctrl(struct audio_client *ac, uint32_t stream_id,
++			      u16 gain)
++{
++	struct asm_vol_ctrl_cmd *vol;
++	struct apr_pkt *pkt;
++	int rc, pkt_size = APR_HDR_SIZE + sizeof(*vol);
++
++	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++
++	pkt = p;
++	vol = p + APR_HDR_SIZE;
++	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, true, stream_id);
++	pkt->hdr.opcode = ASM_STREAM_CMD_SET_PP_PARAMS_V2;
++	vol->data_payload_size = 16;
++	vol->module_id = AUDPROC_MODULE_ID_VOL_CTRL;
++	vol->param_id = AUDPROC_PARAM_ID_VOL_CTRL_MASTER_GAIN;
++	vol->param_size = 4;
++	vol->master_gain = gain;
++
++	rc = q6asm_ac_send_cmd_sync(ac, pkt);
++	dev_info(ac->dev, "q6asm: popp=0x%x vol_gain=0x%x rc=%d\n",
++		 popp_topo, gain, rc);
++	return rc;
++}
++
++static int q6asm_set_mc_gain(struct audio_client *ac, uint32_t stream_id,
++			     u16 gain)
++{
++	struct asm_mc_gain_cmd *mc;
++	struct apr_pkt *pkt;
++	int rc, pkt_size = APR_HDR_SIZE + sizeof(*mc);
++
++	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++
++	pkt = p;
++	mc = p + APR_HDR_SIZE;
++	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, true, stream_id);
++	pkt->hdr.opcode = ASM_STREAM_CMD_SET_PP_PARAMS_V2;
++	mc->data_payload_size = 80;
++	mc->module_id = AUDPROC_MODULE_ID_VOL_CTRL;
++	mc->param_id = AUDPROC_PARAM_ID_VOL_CTRL_MULTICHANNEL_GAIN;
++	mc->param_size = 68;
++	mc->num_channels = 2;
++	mc->ch[0].ch_type = 1;
++	mc->ch[0].gain = (u32)gain << 15;
++	mc->ch[1].ch_type = 2;
++	mc->ch[1].gain = (u32)gain << 15;
++
++	rc = q6asm_ac_send_cmd_sync(ac, pkt);
++	dev_info(ac->dev, "q6asm: ch_gain=0x%x rc=%d\n", gain, rc);
++	return rc;
++}
++
+ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
+ 		     uint32_t format, u32 codec_profile,
+ 		     uint16_t bits_per_sample, bool is_gapless)
+@@ -946,7 +1052,7 @@ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
+ 	/* source endpoint : matrix */
+ 	open->sink_endpointype = ASM_END_POINT_DEVICE_MATRIX;
+ 	open->bits_per_sample = bits_per_sample;
+-	open->postprocopo_id = ASM_NULL_POPP_TOPOLOGY;
++	open->postprocopo_id = popp_topo;
+ 
+ 	switch (format) {
+ 	case SND_AUDIOCODEC_MP3:
+@@ -992,6 +1098,13 @@ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
+ 	if (rc < 0)
+ 		goto err;
+ 
++	dev_info(ac->dev, "q6asm: open_write popp=0x%x vol_gain=0x%x ch_gain=0x%x\n",
++		 popp_topo, vol_gain, ch_gain);
++	if (popp_topo != ASM_NULL_POPP_TOPOLOGY && vol_gain != 0)
++		q6asm_set_vol_ctrl(ac, stream_id, vol_gain);
++	if (popp_topo != ASM_NULL_POPP_TOPOLOGY && ch_gain != 0 && ch_gain != 0x2000)
++		q6asm_set_mc_gain(ac, stream_id, ch_gain);
++
+ 	ac->io_mode |= ASM_TUN_WRITE_IO_MODE;
+ 
+ err:
+-- 
+2.53.0

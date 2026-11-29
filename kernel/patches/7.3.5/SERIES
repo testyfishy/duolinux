@@ -1,0 +1,4 @@
+0001-ASoC-qcom-qdsp6-q6asm-dai-restore-7.2.11-pointer-form.patch
+0002-ASoC-codecs-aw88166-check-fault-bits-on-stop-7.3.5.patch
+0003-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params-7.3.5.patch
+0004-arm64-dts-qcom-sm6125-duo-lite-set-VA-DMIC-rate-7.3.5.patch

@@ -46,3 +46,30 @@ When interactively booted into `.735nf`, run [`toolkit/kernel/trace-7.3.5-audio.
 - If **ftrace shows `event_handler` stops firing after `token=0` while `rx/tx/va_macro` enters `suspended`**: apply `0002` (3000 ms macro autosuspend) and test.
 - If **`event_handler` fires repeatedly OR `q6asm_dai_ack` stalls right after `hw_ptr == 480`/`960`**: apply `0001` (revert `q6asm_dai_pointer()`) first.
 - Once PCM flows cleanly through `aplay -D hw:0,0`, stack `0003` + `0004` (plus [`0081`](../../kernel/patches/7.2.11/0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch) rebased onto `pm_clk` and Duo Lite DT fixes).
+
+---
+
+## 4. Live Hardware Bisect & A/B Verification (`7.3.5-nf`)
+
+Tested live on `10.55.0.1` (`7.3.5-nf`) with known-good `KERNEL.7211nf.good` + DTB preserved and restored afterward.
+
+### Step-by-Step Bisect & Root-Cause Results
+
+1. **Isolated `0001` (`q6asm-dai.c` pointer formula revert) (`B1`):**
+   - **Baseline (`A` — unpatched `7.3.5-nf`):** `aplay -D hw:0,0 --period-size=480 --buffer-size=1920` completed in `4.092 s` (2s WAV) with `aw88166 pa stop check fail:0x0330` teardown retries; **`--period-size=480 --buffer-size=960` (`periods=2`) failed (`rc=1`, `underrun / pcm_write: write error: Input/output error`)**. `dmesg` also logged `q6asm: unknown parameter 'popp_topo'/'vol_gain'/'ch_gain' ignored` and `va_macro a4a0000.codec: qcom,dmic-sample-rate dt entry missing`.
+   - **Isolated Fix (`B1` — `0001` `q6asm-dai.ko` only):** Rebuilding `q6asm-dai.ko` with `0001` immediately resolved the 2-period low-latency failure: `--period-size=480 --buffer-size=960` exited **`0`** (`4.33 s`, including unpatched `aw88166` teardown waits). `0002` (`lpass-*-macro` `3000 ms` autosuspend) was not needed once `0001` restored pointer progress.
+2. **Complete `7.3.5-nf` Audio Patch Stack (`B2` — [`kernel/patches/7.3.5/`](../../kernel/patches/7.3.5/)):**
+   - Stacked verified patches `0001` (`q6asm_dai_pointer`), `0002` (`aw88166` stop fault mask `AW88166_BIT_SYSINT_STOP_CHECK`), `0003` (`q6asm` POPP `VOL_CTRL` gain params), and `0004` (`vamacro` `qcom,dmic-sample-rate = <2400000>;` DT entry) into a clean kernel + DTB + modules rebuild (`0` out-of-tree taints).
+
+| Check (`2.00 s` `48 kHz` Stereo WAV / `3 s` DMIC2) | Baseline `A` (Unpatched `7.3.5-nf`) | Fixed `B2` (`kernel/patches/7.3.5/`) | Delta |
+|---|---|---|---|
+| `aplay -D hw:0,0 --period-size=480 --buffer-size=960` | **`rc=1` (`EIO` underrun, `2.218 s`)** | **`rc=0` (`2.885 s`)** | **Unstuck (`rc=1 -> 0`)** |
+| `aplay -D hw:0,0 --period-size=480 --buffer-size=1920` | `rc=0` (`4.092 s`) | **`rc=0` (`2.910 s`)** | **`-1.182 s` (`-28.9%`)** |
+| `aplay -D hw:0,0` (default periods) & `pw-play` | `aplay rc=0`, `pw-play rc=0` (`3.244 s`) | `aplay rc=0` (`3.441 s`), `pw-play rc=0` (`3.178 s`) | Clean |
+| `pw-record` DMIC2 capture | `183,296` frames, `rms=1721.4` | `182,272` frames (`3.80 s`), `rms=1726.3`, `nonzero=11.5%` | Clean |
+| `dmesg`: `aw88166 pa stop check fail` | Spammed on every stream stop | **`0`** | **Eliminated** |
+| `dmesg`: `q6asm: unknown parameter` | `3` ignored (`popp_topo`/`vol_gain`/`ch_gain`) | **`0`** (`popp=0x10be4 vol_gain=0xffff ch_gain=0x4500 rc=0`) | **Restored** |
+| `dmesg`: `va_macro: qcom,dmic-sample-rate dt entry missing` | Present on boot | **`0`** | **Eliminated** |
+| `dmesg`: out-of-tree taint lines | `0` (`1` during `B1` `.ko` swap) | **`0`** | Clean |
+
+> Both `KERNEL.735nf` + `.dtb.735nf` (`B2`) and the active daily-driver `7.2.11-nf` (`KERNEL.7211nf.good` + DTB) are preserved on `mmcblk1p88`, and `10.55.0.1` was restored to `7.2.11-nf`.

@@ -27,25 +27,25 @@ for o in d.get("outputs", []):
 '
 }
 
-LH=$(logical_height)
-case "$LH" in ''|*[!0-9]*) LH=549 ;; esac
-
-# 70% of the panel by default (the owner wants a large, thumb-friendly keyboard;
-# this device has no hardware keyboard at all). A saved preference is honoured
-# only when it actually fits; if it does not (a stale height from a different
-# scale), fall back to the fraction rather than pinning it to full height.
-H=$((LH * 70 / 100))
-if [ -f "$CONF" ]; then
-    want=$(cat "$CONF" 2>/dev/null)
-    case "$want" in
-        ''|*[!0-9]*) : ;;
-        *) [ "$want" -le "$((LH - 24))" ] && H=$want ;;
-    esac
-fi
-[ "$H" -lt 120 ] && H=120
-[ "$H" -gt "$((LH - 24))" ] && H=$((LH - 24))
-
 start_hidden() {
+    LH=$(logical_height)
+    case "$LH" in ''|*[!0-9]*) LH=549 ;; esac
+
+    # 70% of the panel by default (the owner wants a large, thumb-friendly keyboard;
+    # this device has no hardware keyboard at all). A saved preference is honoured
+    # only when it actually fits; if it does not (a stale height from a different
+    # scale), fall back to the fraction rather than pinning it to full height.
+    H=$((LH * 70 / 100))
+    if [ -f "$CONF" ]; then
+        want=$(cat "$CONF" 2>/dev/null)
+        case "$want" in
+            ''|*[!0-9]*) : ;;
+            *) [ "$want" -le "$((LH - 24))" ] && H=$want ;;
+        esac
+    fi
+    [ "$H" -lt 120 ] && H=120
+    [ "$H" -gt "$((LH - 24))" ] && H=$((LH - 24))
+
     wvkbd-mobintl \
         --output "$BOTTOM" \
         -H "$H" -L "$H" -R 10 \
