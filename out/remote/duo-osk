@@ -1,17 +1,16 @@
 #!/bin/sh
-# On-screen keyboard, bound to the BOTTOM panel by output name.
+# On-screen keyboard, bound to the BOTTOM panel by output name (DP-1).
 #
-# This uses a patched wvkbd (v0.15 + --output) so the layer surface is created
-# on DP-1 explicitly. It no longer relies on which output happens to be focused,
-# so the keyboard can never appear on the top screen.
+# Uses duo-kbd (native C++20 Wayland layer-shell + Cairo + uinput + EV_FF LRA
+# haptics) instead of wvkbd-mobintl, keeping KEYBOARD_INTERACTIVITY_NONE and
+# preserving the /run/user/$UID/duo-osk.on state contract for Plasma & DuoStack.
 BOTTOM=DP-1
+BIN=/usr/local/bin/duo-kbd
 STATE=/run/user/$(id -u)/duo-osk.on
-
 CONF="$HOME/.config/duo/kbd-height"
 
-# The keyboard height must follow the bottom panel's LOGICAL height, because the
-# output scale changes with the layout (DP-1 is 1280x960 at scale 1.75 today,
-# i.e. 549 logical px). A hardcoded height then overflows onto the top panel.
+# The keyboard height follows the bottom panel's LOGICAL height so a scale
+# change never overflows onto DSI-1.
 logical_height() {
     kscreen-doctor -j 2>/dev/null | python3 -c '
 import json, sys
@@ -29,12 +28,10 @@ for o in d.get("outputs", []):
 
 start_hidden() {
     LH=$(logical_height)
-    case "$LH" in ''|*[!0-9]*) LH=549 ;; esac
+    case "$LH" in ''|*[!0-9]*) LH=600 ;; esac
 
-    # 70% of the panel by default (the owner wants a large, thumb-friendly keyboard;
-    # this device has no hardware keyboard at all). A saved preference is honoured
-    # only when it actually fits; if it does not (a stale height from a different
-    # scale), fall back to the fraction rather than pinning it to full height.
+    # 70% of the panel by default (thumb-friendly mobile keyboard).
+    # A saved preference is honoured only when it fits cleanly inside the panel.
     H=$((LH * 70 / 100))
     if [ -f "$CONF" ]; then
         want=$(cat "$CONF" 2>/dev/null)
@@ -46,51 +43,49 @@ start_hidden() {
     [ "$H" -lt 120 ] && H=120
     [ "$H" -gt "$((LH - 24))" ] && H=$((LH - 24))
 
-    wvkbd-mobintl \
+    "$BIN" \
         --output "$BOTTOM" \
-        -H "$H" -L "$H" -R 10 \
-        --fn "DejaVu Sans 22" \
-        --alpha 255 \
-        --bg 141417 \
-        --fg 2c2c2e \
-        --fg-sp 3a3a3c \
-        --press 0a84ff \
-        --press-sp 0a84ff \
-        --text ffffff \
-        --text-sp 9a9aa0 \
-        --landscape-layers full,landscape,special,landscapespecial \
+        -H "$H" \
         --hidden \
         >/dev/null 2>&1 &
-    sleep 1
+
+    i=0
+    while [ "$i" -lt 20 ]; do
+        pgrep -x duo-kbd >/dev/null 2>&1 && break
+        i=$((i + 1))
+        sleep 0.05
+    done
 }
 
 case "${1:-toggle}" in
     --init)
-        pgrep -x wvkbd-mobintl >/dev/null 2>&1 || start_hidden
+        pkill -x wvkbd-mobintl 2>/dev/null || true
+        pgrep -x duo-kbd >/dev/null 2>&1 || start_hidden
         rm -f "$STATE"
         ;;
     restart)
-        pkill -x wvkbd-mobintl 2>/dev/null
-        sleep 1
+        pkill -x duo-kbd 2>/dev/null || true
+        pkill -x wvkbd-mobintl 2>/dev/null || true
+        sleep 0.15
         rm -f "$STATE"
         start_hidden
         ;;
     show)
-        pgrep -x wvkbd-mobintl >/dev/null 2>&1 || start_hidden
-        pkill -USR2 -x wvkbd-mobintl
+        pgrep -x duo-kbd >/dev/null 2>&1 || start_hidden
+        pkill -USR2 -x duo-kbd
         touch "$STATE"
         ;;
     hide)
-        pkill -USR1 -x wvkbd-mobintl
+        pkill -USR1 -x duo-kbd 2>/dev/null || true
         rm -f "$STATE"
         ;;
     *)
         if [ -f "$STATE" ]; then
-            pkill -USR1 -x wvkbd-mobintl
+            pkill -USR1 -x duo-kbd 2>/dev/null || true
             rm -f "$STATE"
         else
-            pgrep -x wvkbd-mobintl >/dev/null 2>&1 || start_hidden
-            pkill -USR2 -x wvkbd-mobintl
+            pgrep -x duo-kbd >/dev/null 2>&1 || start_hidden
+            pkill -USR2 -x duo-kbd
             touch "$STATE"
         fi
         ;;
