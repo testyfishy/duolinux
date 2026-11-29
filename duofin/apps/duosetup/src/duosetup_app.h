@@ -9,16 +9,23 @@
 #include <QWidget>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QStackedWidget;
 
 namespace duoshared {
 class DuoGamepad;
 class DuoHeaderBar;
+class DuoKeyboardMirrorWidget;
+class DuoOskWatcher;
 } // namespace duoshared
 
 namespace duosetup {
+
+class SuiteAccountManager;
 
 class SetupStageWindow : public QWidget {
     Q_OBJECT
@@ -27,12 +34,26 @@ public:
     explicit SetupStageWindow(QWidget *parent = nullptr);
 
     void applyTheme(duoshared::ThemeMode mode);
-    void updateOverview(const QMap<QString, bool> &enabledMap, const QString &statusText);
+    void updateOverview(const QMap<QString, bool> &enabledMap,
+                        const QVector<AppAccountSummary> &summaries,
+                        const QString &statusText,
+                        const QString &highlightAppId = {});
+    void showKeyboardMirror(const QString &contextTitle,
+                            const QString &fieldLabel,
+                            const QString &valueText,
+                            bool isPassword,
+                            const QString &statusText,
+                            const QString &errorText = {},
+                            const QStringList &contextLines = {});
+    void hideKeyboardMirror();
 
 private:
+    QStackedWidget *m_stack = nullptr;
     QLabel *m_summaryLabel = nullptr;
     QLabel *m_statusLabel = nullptr;
     QListWidget *m_overviewList = nullptr;
+    duoshared::DuoKeyboardMirrorWidget *m_kbdMirror = nullptr;
+    QString m_lastStatus;
 
     void buildUi();
 };
@@ -53,25 +74,88 @@ private Q_SLOTS:
     void onApplyClicked();
     void onEnableAllClicked();
     void onMinimalClicked();
+    void onAppComboChanged(int index);
+    void onModeComboChanged(int index);
+    void onTestAndSaveClicked();
+    void onSaveOfflineClicked();
+    void onClearCredsClicked();
+    void onQuickConnectClicked();
 
 private:
     SetupStageWindow *m_stage = nullptr;
     duoshared::DuoHeaderBar *m_header = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
+    duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
+    SuiteAccountManager *m_accounts = nullptr;
 
     QString m_themeMode = QStringLiteral("amoled");
     QVector<SuiteAppEntry> m_catalog;
     QMap<QString, bool> m_enabled;
+    QVector<AppAccountSummary> m_summaries;
+
+    QStackedWidget *m_tabStack = nullptr;
+
+    // Tab 0: Apps / Status checklist
     QMap<QString, QCheckBox *> m_checks;
+    QMap<QString, QLabel *> m_credBadges;
+    QMap<QString, QPushButton *> m_cfgBtns;
     QMap<QString, QPushButton *> m_launchBtns;
     QPushButton *m_enableAllBtn = nullptr;
     QPushButton *m_minimalBtn = nullptr;
     QPushButton *m_applyBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
 
+    // Tab 1: Unified Credential Setup
+    QWidget *m_cfgSelectorBar = nullptr;
+    QPushButton *m_prevAppBtn = nullptr;
+    QComboBox *m_appCombo = nullptr;
+    QPushButton *m_nextAppBtn = nullptr;
+    QPushButton *m_oskToggleBtn = nullptr;
+
+    QWidget *m_modeRow = nullptr;
+    QComboBox *m_modeCombo = nullptr;
+    QWidget *m_regionRow = nullptr;
+    QLineEdit *m_regionEdit = nullptr;
+
+    QWidget *m_profileRow = nullptr;
+    QLineEdit *m_profileEdit = nullptr;
+
+    QWidget *m_serverRow = nullptr;
+    QLabel *m_serverLabel = nullptr;
+    QLineEdit *m_serverEdit = nullptr;
+
+    QWidget *m_userRow = nullptr;
+    QLabel *m_userLabel = nullptr;
+    QLineEdit *m_userEdit = nullptr;
+
+    QWidget *m_secretRow = nullptr;
+    QLabel *m_secretLabel = nullptr;
+    QLineEdit *m_secretEdit = nullptr;
+    QPushButton *m_showSecretBtn = nullptr;
+
+    QWidget *m_qcRow = nullptr;
+    QPushButton *m_qcBtn = nullptr;
+    QLabel *m_qcCodeLabel = nullptr;
+
+    QLabel *m_cfgStatusLabel = nullptr;
+    QLabel *m_cfgErrorLabel = nullptr;
+    QPushButton *m_clearCredBtn = nullptr;
+    QPushButton *m_saveOfflineBtn = nullptr;
+    QPushButton *m_testSaveBtn = nullptr;
+
+    QString m_currentAppId;
+    QString m_editingExtraId;
+    bool m_loadingForm = false;
+
     void buildUi();
     void applyTheme(duoshared::ThemeMode mode);
-    void syncUiFromMap();
+    void refreshSummaries();
+    void syncChecklistUi();
+    void selectAppForConfig(const QString &appId, bool switchToTab);
+    void updateFormVisibility();
+    AppCredentialDraft collectFormDraft() const;
+    void setBusyState(bool busy);
+    void syncOskUiState();
 };
 
 } // namespace duosetup

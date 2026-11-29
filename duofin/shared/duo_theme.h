@@ -27,6 +27,7 @@ enum class AppId {
     DuoRead,
     DuoTube,
     DuoSpot,
+    DuoGuac,
     DuoSetup,
 };
 

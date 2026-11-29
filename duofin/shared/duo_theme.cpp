@@ -161,6 +161,10 @@ AppBrand appBrand(AppId id) {
         return {AppId::DuoSpot, QStringLiteral("duospot"), QStringLiteral("DuoSpot"),
                 QStringLiteral("#22C55E"), QStringLiteral("#15803D"), QStringLiteral("#166534"),
                 QColor(34, 197, 94), QColor(21, 128, 61), QStringLiteral("music")};
+    case AppId::DuoGuac:
+        return {AppId::DuoGuac, QStringLiteral("duoguac"), QStringLiteral("DuoGuac"),
+                QStringLiteral("#14B8A6"), QStringLiteral("#0F766E"), QStringLiteral("#115E59"),
+                QColor(20, 184, 166), QColor(15, 118, 110), QStringLiteral("remote")};
     case AppId::DuoSetup:
         return {AppId::DuoSetup, QStringLiteral("duosetup"), QStringLiteral("Duo Suite Setup"),
                 QStringLiteral("#38BDF8"), QStringLiteral("#0284C7"), QStringLiteral("#0369A1"),

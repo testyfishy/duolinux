@@ -47,7 +47,7 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 - **DuoRead (`duoread`, `457K`):** Calibre-Web OPDS & EPUB ebook reader (top-screen reading view with single selectable analog-stick scroll, `L1`/`R1` & giant touch Prev/Next chapter buttons, bookmarks, offline EPUBs, read-state sync).
 - **DuoTube (`duotube`, `328K`):** YouTube Music split-screen player supporting Piped/Invidious servers and local `yt-dlp`.
 - **DuoSpot (`duospot`, `328K`):** Spotify Connect & `libmpv2` preview player (playlists, albums, search, queue, device control).
-- **DuoSetup (`duosetup`, `263K`):** First-time 6-app onboarding checklist (all enabled by default; toggles launcher `.desktop` visibility).
+- **DuoSetup (`duosetup`, `456K`):** Unified setup & onboarding hub for all **7** apps (`DuoFin`, `DuoBooks`, `DuoManga`, `DuoRead`, `DuoTube`, `DuoSpot`, plus [`OpenMobileGuac`](https://github.com/testyfishy/OpenMobileGuac) **`DuoGuac`**) — toggles launcher `.desktop` visibility (all enabled by default) and tests/saves `0600` credentials directly into each app's native config store so every client launches ready to use.
 
 Copy [`duofin/`](duofin/) on its own and run `./scripts/cross-build.sh` + `./scripts/install-duo.sh` — see [`duofin/README.md`](duofin/README.md) for architecture, build flags, and verification details.
 

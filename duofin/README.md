@@ -16,7 +16,7 @@ All seven applications share the common [`duo_shared`](shared/) UI core, standar
 | **DuoRead** | `duoread` | `457K` | Calibre-Web OPDS & EPUB ebook reader | Stage: paginated/scrollable EPUB text view with single-stick scroll isolation & bookmark view; Deck: OPDS catalog, extra-large Prev/Next chapter buttons (`L1`/`R1` + touch), stick selector (`Left` / `Right`), bookmarks, offline EPUB sync |
 | **DuoTube** | `duotube` | `328K` | YouTube Music client (`Piped` / `Invidious` + local `yt-dlp`) | Stage: library, playlists, search results & queue; Deck: `DuoMpvAudio` transport, track seekbar, queue/track controls, Cinema Dim |
 | **DuoSpot** | `duospot` | `328K` | Spotify client (`Spotify Connect` + `libmpv2` preview) | Stage: playlists, albums, search results & queue; Deck: Spotify Connect device picker & `/me/player/*` controls + preview audio playback |
-| **DuoSetup** | `duosetup` | `263K` | First-time onboarding checklist | Stage: 6-app suite summary & live status; Deck: toggle apps (all enabled by default) to write `enabled.json` and manage `.desktop` `Hidden=true/false` visibility |
+| **DuoSetup** | `duosetup` | `456K` | Unified 7-app setup, launcher & credentials (`DuoFin`..`DuoGuac`) | Stage: 7-app live status dashboard & OSK mirror; Deck: launcher visibility toggle (`enabled.json`/`.desktop`), live HTTP/HTTPS probe & auth (`0600` native configs across all 7 apps including [`OpenMobileGuac`](https://github.com/testyfishy/OpenMobileGuac) `DuoGuac`), and Jellyfin Quick Connect |
 
 ---
 

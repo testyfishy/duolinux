@@ -1,6 +1,8 @@
 add_library(duosetup_core STATIC
     src/setup_store.h
     src/setup_store.cpp
+    src/account_manager.h
+    src/account_manager.cpp
     src/duosetup_app.h
     src/duosetup_app.cpp
 )
@@ -17,6 +19,7 @@ target_link_libraries(duosetup_core PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     Qt6::DBus
 )
 

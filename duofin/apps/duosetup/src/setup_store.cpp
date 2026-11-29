@@ -1,14 +1,125 @@
 #include "setup_store.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
+#include <QUuid>
 
 namespace duosetup {
+
+namespace {
+
+QString configBaseDir() {
+    QString base = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    if (base.isEmpty())
+        base = QDir::homePath() + QStringLiteral("/.config");
+    return base;
+}
+
+QJsonObject readJsonObjectFile(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    return doc.isObject() ? doc.object() : QJsonObject{};
+}
+
+QJsonArray readJsonArrayFile(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    return doc.isArray() ? doc.array() : QJsonArray{};
+}
+
+bool writeJsonDocAtomic(const QString &path, const QJsonDocument &doc, bool ownerOnly = true, QString *errOut = nullptr) {
+    const QFileInfo info(path);
+    if (!info.dir().mkpath(QStringLiteral("."))) {
+        if (errOut) *errOut = QStringLiteral("Failed to create config directory for %1").arg(path);
+        return false;
+    }
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) {
+        if (errOut) *errOut = QStringLiteral("Failed to open %1 for writing").arg(path);
+        return false;
+    }
+    const QByteArray payload = doc.toJson(QJsonDocument::Indented);
+    if (out.write(payload) != payload.size() || !out.commit()) {
+        if (errOut) *errOut = QStringLiteral("Failed atomic commit on %1").arg(path);
+        return false;
+    }
+    if (ownerOnly)
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
+}
+
+QString stripTrailingSlashes(QString s) {
+    s = s.trimmed();
+    while (s.endsWith(QLatin1Char('/')))
+        s.chop(1);
+    return s;
+}
+
+QString normalizeGuacUrlForStore(const QString &raw) {
+    QString s = raw.trimmed();
+    if (s.isEmpty())
+        return {};
+    if (!s.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) &&
+        !s.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+        s.prepend(QStringLiteral("http://"));
+    }
+    const QUrl parsed(s);
+    if (parsed.isValid() && !parsed.host().isEmpty()) {
+        QUrl clean;
+        clean.setScheme(parsed.scheme().toLower());
+        clean.setHost(parsed.host().toLower());
+        const int port = parsed.port(-1);
+        const int defPort = (clean.scheme() == QLatin1String("https")) ? 443 : 80;
+        if (port > 0 && port != defPort)
+            clean.setPort(port);
+        QString path = parsed.path();
+        if (path.isEmpty() || !path.startsWith(QLatin1Char('/')))
+            path.prepend(QLatin1Char('/'));
+        if (!path.endsWith(QLatin1Char('/')))
+            path.append(QLatin1Char('/'));
+        clean.setPath(path);
+        return clean.toString();
+    }
+    if (!s.endsWith(QLatin1Char('/')))
+        s.append(QLatin1Char('/'));
+    return s;
+}
+
+bool urlsEquivalentIgnoreSlash(const QString &a, const QString &b) {
+    return stripTrailingSlashes(a).compare(stripTrailingSlashes(b), Qt::CaseInsensitive) == 0;
+}
+
+QJsonObject selectPrimaryGuacProfile(const QJsonArray &profiles) {
+    QJsonObject best;
+    qint64 bestTs = -1;
+    for (const QJsonValue &v : profiles) {
+        if (!v.isObject())
+            continue;
+        const QJsonObject o = v.toObject();
+        const qint64 ts = o.value(QStringLiteral("createdAtMs")).toInteger(0);
+        if (best.isEmpty() || ts >= bestTs) {
+            best = o;
+            bestTs = ts;
+        }
+    }
+    return best;
+}
+
+} // namespace
 
 QVector<SuiteAppEntry> SetupStore::catalog() {
     return {
@@ -36,19 +147,53 @@ QVector<SuiteAppEntry> SetupStore::catalog() {
          QStringLiteral("Spotify Client"),
          QStringLiteral("Playlists, albums, Spotify Connect control, and libmpv2 preview playback."),
          QStringLiteral("/usr/local/bin/duospot"), QStringLiteral("AudioVideo;Audio;Music;Player;"), true},
+        {QStringLiteral("duoguac"), duoshared::AppId::DuoGuac, QStringLiteral("DuoGuac"),
+         QStringLiteral("Apache Guacamole"),
+         QStringLiteral("Dual-screen remote desktop client (RDP/VNC/SSH) from OpenMobileGuac."),
+         QStringLiteral("/usr/local/bin/duoguac"), QStringLiteral("Network;RemoteAccess;Qt;"), true},
     };
 }
 
 QString SetupStore::configPath() {
-    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/duosetup/enabled.json");
+    return configBaseDir() + QStringLiteral("/duosetup/enabled.json");
 }
 
 QString SetupStore::applicationsDir() {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/applications");
+    QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (data.isEmpty())
+        data = QDir::homePath() + QStringLiteral("/.local/share");
+    return data + QStringLiteral("/applications");
 }
 
 QString SetupStore::desktopFilePath(const QString &appId) {
     return applicationsDir() + QLatin1Char('/') + appId + QStringLiteral(".desktop");
+}
+
+QString SetupStore::appConfigPath(const QString &appId) {
+    const QString base = configBaseDir();
+    if (appId == QLatin1String("duofin"))
+        return base + QStringLiteral("/duofin/config.json");
+    if (appId == QLatin1String("duobooks"))
+        return base + QStringLiteral("/duobooks/config.json");
+    if (appId == QLatin1String("duomanga"))
+        return base + QStringLiteral("/duomanga/config.json");
+    if (appId == QLatin1String("duoread"))
+        return base + QStringLiteral("/duoread/config.json");
+    if (appId == QLatin1String("duotube"))
+        return base + QStringLiteral("/duotube/config.json");
+    if (appId == QLatin1String("duospot"))
+        return base + QStringLiteral("/duospot/config.json");
+    if (appId == QLatin1String("duoguac"))
+        return duoGuacProfilesPath();
+    return {};
+}
+
+QString SetupStore::duoGuacProfilesPath() {
+    return configBaseDir() + QStringLiteral("/DuoGuac/profiles.json");
+}
+
+QString SetupStore::duoGuacCredentialsPath() {
+    return configBaseDir() + QStringLiteral("/DuoGuac/credentials.json");
 }
 
 QMap<QString, bool> SetupStore::loadEnabledMap() {
@@ -56,11 +201,7 @@ QMap<QString, bool> SetupStore::loadEnabledMap() {
     for (const auto &item : catalog())
         result.insert(item.id, item.enabledByDefault);
 
-    QFile f(configPath());
-    if (!f.open(QIODevice::ReadOnly))
-        return result;
-
-    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    const QJsonObject root = readJsonObjectFile(configPath());
     const QJsonObject apps = root.value(QStringLiteral("apps")).toObject();
     for (auto it = apps.begin(); it != apps.end(); ++it) {
         if (result.contains(it.key()))
@@ -70,14 +211,11 @@ QMap<QString, bool> SetupStore::loadEnabledMap() {
 }
 
 QString SetupStore::loadThemeMode() {
-    QFile f(configPath());
-    if (!f.open(QIODevice::ReadOnly))
-        return QStringLiteral("amoled");
-    return QJsonDocument::fromJson(f.readAll()).object().value(QStringLiteral("themeMode")).toString(QStringLiteral("amoled"));
+    const QJsonObject root = readJsonObjectFile(configPath());
+    return root.value(QStringLiteral("themeMode")).toString(QStringLiteral("amoled"));
 }
 
 bool SetupStore::saveEnabledMap(const QMap<QString, bool> &enabled, const QString &themeMode) {
-    QDir().mkpath(QFileInfo(configPath()).absolutePath());
     QJsonObject appsObj;
     for (const auto &item : catalog())
         appsObj.insert(item.id, enabled.value(item.id, item.enabledByDefault));
@@ -85,11 +223,7 @@ bool SetupStore::saveEnabledMap(const QMap<QString, bool> &enabled, const QStrin
     QJsonObject root;
     root.insert(QStringLiteral("themeMode"), themeMode);
     root.insert(QStringLiteral("apps"), appsObj);
-
-    QFile f(configPath());
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-    return f.write(QJsonDocument(root).toJson(QJsonDocument::Indented)) >= 0;
+    return writeJsonDocAtomic(configPath(), QJsonDocument(root), false);
 }
 
 bool SetupStore::applyDesktopVisibility(const QMap<QString, bool> &enabled, QString *errorOut) {
@@ -145,13 +279,13 @@ bool SetupStore::applyDesktopVisibility(const QMap<QString, bool> &enabled, QStr
         filtered.append(QStringLiteral("Hidden=%1").arg(isOn ? QStringLiteral("false") : QStringLiteral("true")));
         filtered.append(QStringLiteral("X-DuoSetup-Managed=true"));
 
-        QFile out(target);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QSaveFile out(target);
+        if (!out.open(QIODevice::WriteOnly)) {
             if (errorOut) *errorOut = QStringLiteral("Failed to write %1").arg(target);
             return false;
         }
         const QByteArray payload = (filtered.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
-        if (out.write(payload) != payload.size()) {
+        if (out.write(payload) != payload.size() || !out.commit()) {
             if (errorOut) *errorOut = QStringLiteral("Short write on %1").arg(target);
             return false;
         }
@@ -165,6 +299,444 @@ void SetupStore::refreshSycocaIfAllowed() {
     const QString bin = QStandardPaths::findExecutable(QStringLiteral("kbuildsycoca6"));
     if (!bin.isEmpty())
         QProcess::startDetached(bin, {QStringLiteral("--noincremental")});
+}
+
+AppAccountSummary SetupStore::loadAppSummary(const SuiteAppEntry &entry) {
+    AppAccountSummary s;
+    s.appId = entry.id;
+    s.installed = QFileInfo::exists(entry.execPath);
+
+    if (entry.id == QLatin1String("duofin")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(entry.id));
+        s.serverUrl = o.value(QStringLiteral("serverUrl")).toString().trimmed();
+        s.username = o.value(QStringLiteral("userName")).toString().trimmed();
+        const QString tok = o.value(QStringLiteral("accessToken")).toString().trimmed();
+        const QString uid = o.value(QStringLiteral("userId")).toString().trimmed();
+        s.configured = (!s.serverUrl.isEmpty() && !tok.isEmpty() && !uid.isEmpty());
+        if (s.configured)
+            s.statusSummary = QStringLiteral("Ready · %1 @ %2").arg(s.username.isEmpty() ? QStringLiteral("Signed in") : s.username, s.serverUrl);
+        else if (!s.serverUrl.isEmpty())
+            s.statusSummary = QStringLiteral("Server saved (%1) · sign-in pending").arg(s.serverUrl);
+        else
+            s.statusSummary = QStringLiteral("Not configured");
+    } else if (entry.id == QLatin1String("duobooks")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(entry.id));
+        s.serverUrl = o.value(QStringLiteral("serverUrl")).toString().trimmed();
+        s.username = o.value(QStringLiteral("username")).toString().trimmed();
+        const QString tok = o.value(QStringLiteral("token")).toString().trimmed();
+        s.configured = (!s.serverUrl.isEmpty() && !tok.isEmpty());
+        if (s.configured)
+            s.statusSummary = QStringLiteral("Ready · %1 @ %2").arg(s.username.isEmpty() ? QStringLiteral("Signed in") : s.username, s.serverUrl);
+        else if (!s.serverUrl.isEmpty())
+            s.statusSummary = QStringLiteral("Server saved (%1) · sign-in pending").arg(s.serverUrl);
+        else
+            s.statusSummary = QStringLiteral("Not configured");
+    } else if (entry.id == QLatin1String("duomanga")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(entry.id));
+        s.mode = o.value(QStringLiteral("authMode")).toString(QStringLiteral("rest"));
+        if (s.mode.compare(QLatin1String("opds"), Qt::CaseInsensitive) == 0) {
+            s.mode = QStringLiteral("opds");
+            s.serverUrl = o.value(QStringLiteral("opdsUrl")).toString().trimmed();
+            s.configured = !s.serverUrl.isEmpty();
+            s.statusSummary = s.configured
+                                  ? QStringLiteral("Ready · OPDS @ %1").arg(s.serverUrl)
+                                  : QStringLiteral("Not configured");
+        } else {
+            s.mode = QStringLiteral("rest");
+            s.serverUrl = o.value(QStringLiteral("serverUrl")).toString().trimmed();
+            s.username = o.value(QStringLiteral("username")).toString().trimmed();
+            const QString tok = o.value(QStringLiteral("token")).toString().trimmed();
+            s.configured = (!s.serverUrl.isEmpty() && !tok.isEmpty());
+            if (s.configured)
+                s.statusSummary = QStringLiteral("Ready · %1 @ %2").arg(s.username.isEmpty() ? QStringLiteral("Signed in") : s.username, s.serverUrl);
+            else if (!s.serverUrl.isEmpty())
+                s.statusSummary = QStringLiteral("Server saved (%1) · sign-in pending").arg(s.serverUrl);
+            else
+                s.statusSummary = QStringLiteral("Not configured");
+        }
+    } else if (entry.id == QLatin1String("duoread")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(entry.id));
+        s.serverUrl = o.value(QStringLiteral("serverUrl")).toString().trimmed();
+        s.username = o.value(QStringLiteral("username")).toString().trimmed();
+        s.configured = !s.serverUrl.isEmpty();
+        if (s.configured)
+            s.statusSummary = QStringLiteral("Ready · %1 @ %2").arg(s.username.isEmpty() ? QStringLiteral("Guest") : s.username, s.serverUrl);
+        else
+            s.statusSummary = QStringLiteral("Not configured");
+    } else if (entry.id == QLatin1String("duotube")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(entry.id));
+        const QString rawMode = o.value(QStringLiteral("backendMode")).toString(QStringLiteral("piped"));
+        s.mode = (rawMode.compare(QLatin1String("ytdlp"), Qt::CaseInsensitive) == 0)
+                     ? QStringLiteral("ytdlp")
+                     : QStringLiteral("piped");
+        s.serverUrl = o.value(QStringLiteral("serverUrl")).toString().trimmed();
+        s.region = o.value(QStringLiteral("region")).toString(QStringLiteral("US")).trimmed();
+        if (s.region.isEmpty())
+            s.region = QStringLiteral("US");
+        if (s.mode == QLatin1String("ytdlp")) {
+            const bool hasYtdlp = !QStandardPaths::findExecutable(QStringLiteral("yt-dlp")).isEmpty();
+            s.configured = hasYtdlp && !o.isEmpty();
+            s.statusSummary = s.configured
+                                  ? QStringLiteral("Ready · Local yt-dlp (%1)").arg(s.region)
+                                  : (hasYtdlp ? QStringLiteral("Local yt-dlp available · save to enable")
+                                              : QStringLiteral("yt-dlp binary missing on PATH"));
+        } else {
+            s.configured = !s.serverUrl.isEmpty();
+            s.statusSummary = s.configured
+                                  ? QStringLiteral("Ready · Piped %1 (%2)").arg(s.serverUrl, s.region)
+                                  : QStringLiteral("Not configured");
+        }
+    } else if (entry.id == QLatin1String("duospot")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(entry.id));
+        s.serverUrl = o.value(QStringLiteral("apiBaseUrl")).toString(QStringLiteral("https://api.spotify.com/v1")).trimmed();
+        s.username = o.value(QStringLiteral("userDisplayName")).toString().trimmed();
+        const QString tok = o.value(QStringLiteral("accessToken")).toString().trimmed();
+        s.configured = (!s.serverUrl.isEmpty() && !tok.isEmpty());
+        if (s.configured)
+            s.statusSummary = QStringLiteral("Ready · %1").arg(s.username.isEmpty() ? QStringLiteral("Bearer token saved") : s.username);
+        else
+            s.statusSummary = QStringLiteral("Not configured");
+    } else if (entry.id == QLatin1String("duoguac")) {
+        const QJsonArray profiles = readJsonArrayFile(duoGuacProfilesPath());
+        const QJsonObject p = selectPrimaryGuacProfile(profiles);
+        s.profileName = p.value(QStringLiteral("name")).toString().trimmed();
+        s.serverUrl = p.value(QStringLiteral("baseUrl")).toString().trimmed();
+        s.username = p.value(QStringLiteral("username")).toString().trimmed();
+        const QString pid = p.value(QStringLiteral("id")).toString();
+        const QJsonObject creds = readJsonObjectFile(duoGuacCredentialsPath());
+        const bool hasCred = !pid.isEmpty() && creds.contains(pid) &&
+                             !creds.value(pid).toObject().value(QStringLiteral("password")).toString().isEmpty();
+        s.configured = !s.serverUrl.isEmpty();
+        if (s.configured) {
+            const QString tag = s.profileName.isEmpty() ? QStringLiteral("Guacamole") : s.profileName;
+            const QString authTag = hasCred ? QStringLiteral("credentials saved") : QStringLiteral("prompt on connect");
+            s.statusSummary = QStringLiteral("Ready · %1 (%2 · %3)").arg(tag, s.username.isEmpty() ? s.serverUrl : s.username, authTag);
+        } else {
+            s.statusSummary = QStringLiteral("Not configured");
+        }
+    }
+    return s;
+}
+
+QVector<AppAccountSummary> SetupStore::loadAllSummaries() {
+    QVector<AppAccountSummary> out;
+    const auto list = catalog();
+    out.reserve(list.size());
+    for (const auto &e : list)
+        out.append(loadAppSummary(e));
+    return out;
+}
+
+AppCredentialDraft SetupStore::loadDraft(const QString &appId) {
+    AppCredentialDraft d;
+    d.appId = appId;
+
+    if (appId == QLatin1String("duofin")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
+        d.serverUrl = o.value(QStringLiteral("serverUrl")).toString();
+        d.username = o.value(QStringLiteral("userName")).toString();
+        d.userId = o.value(QStringLiteral("userId")).toString();
+        d.token = o.value(QStringLiteral("accessToken")).toString();
+    } else if (appId == QLatin1String("duobooks")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
+        d.serverUrl = o.value(QStringLiteral("serverUrl")).toString();
+        d.username = o.value(QStringLiteral("username")).toString();
+        d.userId = o.value(QStringLiteral("userId")).toString();
+        d.token = o.value(QStringLiteral("token")).toString();
+    } else if (appId == QLatin1String("duomanga")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
+        d.mode = o.value(QStringLiteral("authMode")).toString(QStringLiteral("rest"));
+        d.serverUrl = (d.mode == QLatin1String("opds"))
+                          ? o.value(QStringLiteral("opdsUrl")).toString()
+                          : o.value(QStringLiteral("serverUrl")).toString();
+        d.username = o.value(QStringLiteral("username")).toString();
+        d.token = o.value(QStringLiteral("token")).toString();
+        d.apiKey = o.value(QStringLiteral("apiKey")).toString();
+    } else if (appId == QLatin1String("duoread")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
+        d.serverUrl = o.value(QStringLiteral("serverUrl")).toString();
+        d.username = o.value(QStringLiteral("username")).toString();
+        d.secret = o.value(QStringLiteral("password")).toString();
+    } else if (appId == QLatin1String("duotube")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
+        d.mode = o.value(QStringLiteral("backendMode")).toString(QStringLiteral("piped"));
+        d.serverUrl = o.value(QStringLiteral("serverUrl")).toString();
+        d.region = o.value(QStringLiteral("region")).toString(QStringLiteral("US"));
+        d.profileName = o.value(QStringLiteral("profileLabel")).toString(QStringLiteral("YouTube Music"));
+    } else if (appId == QLatin1String("duospot")) {
+        const QJsonObject o = readJsonObjectFile(appConfigPath(appId));
+        d.serverUrl = o.value(QStringLiteral("apiBaseUrl")).toString(QStringLiteral("https://api.spotify.com/v1"));
+        d.username = o.value(QStringLiteral("userDisplayName")).toString();
+        d.secret = o.value(QStringLiteral("accessToken")).toString();
+        d.token = d.secret;
+    } else if (appId == QLatin1String("duoguac")) {
+        const QJsonArray profiles = readJsonArrayFile(duoGuacProfilesPath());
+        const QJsonObject p = selectPrimaryGuacProfile(profiles);
+        d.extraId = p.value(QStringLiteral("id")).toString();
+        d.profileName = p.value(QStringLiteral("name")).toString();
+        d.serverUrl = p.value(QStringLiteral("baseUrl")).toString();
+        d.username = p.value(QStringLiteral("username")).toString();
+        if (!d.extraId.isEmpty()) {
+            const QJsonObject creds = readJsonObjectFile(duoGuacCredentialsPath());
+            if (creds.contains(d.extraId)) {
+                const QJsonObject entry = creds.value(d.extraId).toObject();
+                d.secret = entry.value(QStringLiteral("password")).toString();
+                if (d.username.isEmpty())
+                    d.username = entry.value(QStringLiteral("username")).toString();
+            }
+        }
+        if (d.profileName.isEmpty())
+            d.profileName = QStringLiteral("Home Guacamole");
+    }
+    return d;
+}
+
+bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *errorOut) {
+    const QString &appId = draft.appId;
+
+    if (appId == QLatin1String("duofin")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        const QString server = stripTrailingSlashes(draft.serverUrl);
+        if (!server.isEmpty())
+            obj.insert(QStringLiteral("serverUrl"), server);
+        else
+            obj.insert(QStringLiteral("serverUrl"), QString());
+        if (!draft.token.isEmpty())
+            obj.insert(QStringLiteral("accessToken"), draft.token.trimmed());
+        if (!draft.userId.isEmpty())
+            obj.insert(QStringLiteral("userId"), draft.userId.trimmed());
+        if (!draft.username.trimmed().isEmpty())
+            obj.insert(QStringLiteral("userName"), draft.username.trimmed());
+        if (obj.value(QStringLiteral("deviceId")).toString().trimmed().isEmpty())
+            obj.insert(QStringLiteral("deviceId"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+        if (!obj.contains(QStringLiteral("themeMode")))
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+        if (!obj.contains(QStringLiteral("mirrorTopOnKeyboard")))
+            obj.insert(QStringLiteral("mirrorTopOnKeyboard"), true);
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+
+    if (appId == QLatin1String("duobooks")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("serverUrl"), stripTrailingSlashes(draft.serverUrl));
+        if (!draft.token.isEmpty())
+            obj.insert(QStringLiteral("token"), draft.token.trimmed());
+        if (!draft.userId.isEmpty())
+            obj.insert(QStringLiteral("userId"), draft.userId.trimmed());
+        if (!draft.username.trimmed().isEmpty())
+            obj.insert(QStringLiteral("username"), draft.username.trimmed());
+        if (!obj.contains(QStringLiteral("themeMode")))
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+
+    if (appId == QLatin1String("duomanga")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        const QString mode = (draft.mode.compare(QLatin1String("opds"), Qt::CaseInsensitive) == 0)
+                                 ? QStringLiteral("opds")
+                                 : QStringLiteral("rest");
+        obj.insert(QStringLiteral("authMode"), mode);
+        if (mode == QLatin1String("opds")) {
+            obj.insert(QStringLiteral("opdsUrl"), stripTrailingSlashes(draft.serverUrl));
+        } else {
+            obj.insert(QStringLiteral("serverUrl"), stripTrailingSlashes(draft.serverUrl));
+            if (!draft.username.trimmed().isEmpty())
+                obj.insert(QStringLiteral("username"), draft.username.trimmed());
+            if (!draft.token.isEmpty())
+                obj.insert(QStringLiteral("token"), draft.token.trimmed());
+            if (!draft.apiKey.isEmpty())
+                obj.insert(QStringLiteral("apiKey"), draft.apiKey.trimmed());
+        }
+        if (!obj.contains(QStringLiteral("themeMode")))
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+
+    if (appId == QLatin1String("duoread")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("serverUrl"), stripTrailingSlashes(draft.serverUrl));
+        obj.insert(QStringLiteral("username"), draft.username.trimmed());
+        obj.insert(QStringLiteral("password"), draft.secret);
+        if (!obj.contains(QStringLiteral("themeMode")))
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+
+    if (appId == QLatin1String("duotube")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        const QString mode = (draft.mode.compare(QLatin1String("ytdlp"), Qt::CaseInsensitive) == 0)
+                                 ? QStringLiteral("ytdlp")
+                                 : QStringLiteral("piped");
+        obj.insert(QStringLiteral("backendMode"), mode);
+        if (mode == QLatin1String("piped"))
+            obj.insert(QStringLiteral("serverUrl"), stripTrailingSlashes(draft.serverUrl));
+        const QString region = draft.region.trimmed().isEmpty() ? QStringLiteral("US") : draft.region.trimmed().toUpper();
+        obj.insert(QStringLiteral("region"), region);
+        obj.insert(QStringLiteral("profileLabel"),
+                   draft.profileName.trimmed().isEmpty() ? QStringLiteral("YouTube Music") : draft.profileName.trimmed());
+        if (!obj.contains(QStringLiteral("themeMode")))
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+
+    if (appId == QLatin1String("duospot")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        QString apiBase = stripTrailingSlashes(draft.serverUrl);
+        if (apiBase.isEmpty())
+            apiBase = QStringLiteral("https://api.spotify.com/v1");
+        obj.insert(QStringLiteral("apiBaseUrl"), apiBase);
+        const QString tok = !draft.token.trimmed().isEmpty() ? draft.token.trimmed() : draft.secret.trimmed();
+        obj.insert(QStringLiteral("accessToken"), tok);
+        if (!draft.username.trimmed().isEmpty())
+            obj.insert(QStringLiteral("userDisplayName"), draft.username.trimmed());
+        if (!obj.contains(QStringLiteral("themeMode")))
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+
+    if (appId == QLatin1String("duoguac")) {
+        const QString baseUrl = normalizeGuacUrlForStore(draft.serverUrl);
+        if (baseUrl.isEmpty()) {
+            if (errorOut) *errorOut = QStringLiteral("Guacamole server URL is required");
+            return false;
+        }
+        const QString profPath = duoGuacProfilesPath();
+        const QString credPath = duoGuacCredentialsPath();
+
+        QJsonArray profiles = readJsonArrayFile(profPath);
+        QJsonObject creds = readJsonObjectFile(credPath);
+
+        int matchIdx = -1;
+        for (int i = 0; i < profiles.size(); ++i) {
+            if (!profiles[i].isObject())
+                continue;
+            const QJsonObject p = profiles[i].toObject();
+            if (urlsEquivalentIgnoreSlash(p.value(QStringLiteral("baseUrl")).toString(), baseUrl)) {
+                matchIdx = i;
+                break;
+            }
+        }
+
+        QString profileId;
+        if (matchIdx >= 0) {
+            const QJsonObject existing = profiles[matchIdx].toObject();
+            profileId = existing.value(QStringLiteral("id")).toString();
+        }
+        if (profileId.isEmpty())
+            profileId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+        QJsonObject newEntry;
+        newEntry.insert(QStringLiteral("id"), profileId);
+        newEntry.insert(QStringLiteral("name"),
+                        draft.profileName.trimmed().isEmpty() ? QStringLiteral("Home Guacamole") : draft.profileName.trimmed());
+        newEntry.insert(QStringLiteral("baseUrl"), baseUrl);
+        newEntry.insert(QStringLiteral("username"), draft.username.trimmed());
+        const bool hasSecret = !draft.secret.isEmpty();
+        newEntry.insert(QStringLiteral("rememberPassword"), hasSecret);
+        newEntry.insert(QStringLiteral("createdAtMs"), QDateTime::currentMSecsSinceEpoch());
+
+        if (matchIdx >= 0)
+            profiles[matchIdx] = newEntry;
+        else
+            profiles.append(newEntry);
+
+        if (hasSecret) {
+            QJsonObject c;
+            c.insert(QStringLiteral("username"), draft.username.trimmed());
+            c.insert(QStringLiteral("password"), draft.secret);
+            creds.insert(profileId, c);
+        } else {
+            creds.remove(profileId);
+        }
+
+        if (!writeJsonDocAtomic(profPath, QJsonDocument(profiles), true, errorOut))
+            return false;
+        return writeJsonDocAtomic(credPath, QJsonDocument(creds), true, errorOut);
+    }
+
+    if (errorOut) *errorOut = QStringLiteral("Unknown app id: %1").arg(appId);
+    return false;
+}
+
+bool SetupStore::clearAppCredentials(const QString &appId, QString *errorOut) {
+    if (appId == QLatin1String("duofin")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("serverUrl"), QString());
+        obj.insert(QStringLiteral("accessToken"), QString());
+        obj.insert(QStringLiteral("userId"), QString());
+        obj.insert(QStringLiteral("userName"), QString());
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+    if (appId == QLatin1String("duobooks")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("serverUrl"), QString());
+        obj.insert(QStringLiteral("token"), QString());
+        obj.insert(QStringLiteral("userId"), QString());
+        obj.insert(QStringLiteral("username"), QString());
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+    if (appId == QLatin1String("duomanga")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("serverUrl"), QString());
+        obj.insert(QStringLiteral("opdsUrl"), QString());
+        obj.insert(QStringLiteral("username"), QString());
+        obj.insert(QStringLiteral("token"), QString());
+        obj.insert(QStringLiteral("apiKey"), QString());
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+    if (appId == QLatin1String("duoread")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("serverUrl"), QString());
+        obj.insert(QStringLiteral("username"), QString());
+        obj.insert(QStringLiteral("password"), QString());
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+    if (appId == QLatin1String("duotube")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("serverUrl"), QString());
+        obj.insert(QStringLiteral("backendMode"), QStringLiteral("piped"));
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+    if (appId == QLatin1String("duospot")) {
+        const QString path = appConfigPath(appId);
+        QJsonObject obj = readJsonObjectFile(path);
+        obj.insert(QStringLiteral("accessToken"), QString());
+        obj.insert(QStringLiteral("userDisplayName"), QString());
+        return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
+    }
+    if (appId == QLatin1String("duoguac")) {
+        const QString profPath = duoGuacProfilesPath();
+        const QString credPath = duoGuacCredentialsPath();
+        QJsonArray profiles = readJsonArrayFile(profPath);
+        QJsonObject creds = readJsonObjectFile(credPath);
+        const QJsonObject target = selectPrimaryGuacProfile(profiles);
+        const QString pid = target.value(QStringLiteral("id")).toString();
+        if (!pid.isEmpty()) {
+            QJsonArray kept;
+            for (const QJsonValue &v : profiles) {
+                if (v.isObject() && v.toObject().value(QStringLiteral("id")).toString() != pid)
+                    kept.append(v);
+            }
+            profiles = kept;
+            creds.remove(pid);
+        }
+        if (!writeJsonDocAtomic(profPath, QJsonDocument(profiles), true, errorOut))
+            return false;
+        return writeJsonDocAtomic(credPath, QJsonDocument(creds), true, errorOut);
+    }
+    if (errorOut) *errorOut = QStringLiteral("Unknown app id: %1").arg(appId);
+    return false;
 }
 
 } // namespace duosetup

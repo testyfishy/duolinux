@@ -19,6 +19,32 @@ struct SuiteAppEntry {
     bool enabledByDefault = true;
 };
 
+struct AppAccountSummary {
+    QString appId;
+    bool configured = false;
+    bool installed = false;
+    QString mode;
+    QString serverUrl;
+    QString profileName;
+    QString username;
+    QString region;
+    QString statusSummary;
+};
+
+struct AppCredentialDraft {
+    QString appId;
+    QString mode;        // duomanga: rest|opds, duotube: piped|ytdlp
+    QString profileName; // duoguac / duotube label
+    QString serverUrl;
+    QString username;
+    QString secret;      // password for basic/form login apps, or OAuth Bearer token for duospot
+    QString region = QStringLiteral("US");
+    QString userId;      // resolved user ID (duofin / duobooks)
+    QString token;       // resolved session/JWT token (duofin / duobooks / duomanga / duospot)
+    QString apiKey;      // optional Kavita apiKey
+    QString extraId;     // optional profile UUID (duoguac)
+};
+
 class SetupStore {
 public:
     static QVector<SuiteAppEntry> catalog();
@@ -26,12 +52,24 @@ public:
     static QString applicationsDir();
     static QString desktopFilePath(const QString &appId);
 
+    // Native app config paths (XDG-compliant, exact schema parity with each app)
+    static QString appConfigPath(const QString &appId);
+    static QString duoGuacProfilesPath();
+    static QString duoGuacCredentialsPath();
+
     static QMap<QString, bool> loadEnabledMap();
     static bool saveEnabledMap(const QMap<QString, bool> &enabled, const QString &themeMode = QStringLiteral("amoled"));
     static QString loadThemeMode();
 
     static bool applyDesktopVisibility(const QMap<QString, bool> &enabled, QString *errorOut = nullptr);
     static void refreshSycocaIfAllowed();
+
+    static AppAccountSummary loadAppSummary(const SuiteAppEntry &entry);
+    static QVector<AppAccountSummary> loadAllSummaries();
+    static AppCredentialDraft loadDraft(const QString &appId);
+
+    static bool saveAccountDraft(const AppCredentialDraft &draft, QString *errorOut = nullptr);
+    static bool clearAppCredentials(const QString &appId, QString *errorOut = nullptr);
 };
 
 } // namespace duosetup

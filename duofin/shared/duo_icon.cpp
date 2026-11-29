@@ -82,6 +82,18 @@ QPixmap renderDualScreenAppIconPixmap(int size,
         p.drawRect(QRectF(56, 33, 3.0, 20));
         p.drawRect(QRectF(74, 30, 3.0, 20));
         p.drawRect(QRectF(56, 31, 21, 5));
+    } else if (glyphKind == QLatin1String("remote")) {
+        // Remote desktop monitor + >_ prompt
+        p.setPen(QPen(QColor(255, 255, 255, 235), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(QColor(10, 20, 30, 115));
+        p.drawRoundedRect(QRectF(42, 30, 44, 30), 4.5, 4.5);
+        QPainterPath chevron;
+        chevron.moveTo(50, 39);
+        chevron.lineTo(57, 45);
+        chevron.lineTo(50, 51);
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(chevron);
+        p.drawLine(QPointF(62, 51), QPointF(75, 51));
     } else {
         QPainterPath tri;
         tri.moveTo(56, 34);
