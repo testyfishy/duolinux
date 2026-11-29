@@ -9,8 +9,11 @@
 #include <linux/input-event-codes.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 #include <xkbcommon/xkbcommon.h>
 
 namespace duokbd {
@@ -197,6 +200,201 @@ void SystemKeyEmitter::emitKey(uint16_t evdev_code, bool need_shift, uint8_t ext
 
 void SystemKeyEmitter::emitCombo(const KeyCombo &combo) {
     emitKey(combo.evdev_code, combo.need_shift, combo.mods);
+}
+
+namespace {
+
+std::string normalizePunctuationUtf8(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char b0 = static_cast<unsigned char>(s[i]);
+        if (b0 == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0xA0) {
+            out.push_back(' ');
+            i += 2;
+            continue;
+        }
+        if (b0 == 0xE2 && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x80) {
+            const unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+            if (b2 == 0x98 || b2 == 0x99) {
+                out.push_back('\'');
+                i += 3;
+                continue;
+            }
+            if (b2 == 0x9C || b2 == 0x9D) {
+                out.push_back('"');
+                i += 3;
+                continue;
+            }
+            if (b2 == 0x93 || b2 == 0x94) {
+                out.push_back('-');
+                i += 3;
+                continue;
+            }
+            if (b2 == 0xA6) {
+                out.append("...");
+                i += 3;
+                continue;
+            }
+        }
+        out.push_back(s[i]);
+        ++i;
+    }
+    return out;
+}
+
+bool mapAsciiToEvdev(unsigned char ch, uint16_t &code, bool &shift) {
+    shift = false;
+    if (ch >= 'a' && ch <= 'z') {
+        static constexpr uint16_t kAlpha[26] = {
+            KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I,
+            KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R,
+            KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
+        };
+        code = kAlpha[ch - 'a'];
+        return true;
+    }
+    if (ch >= 'A' && ch <= 'Z') {
+        static constexpr uint16_t kAlpha[26] = {
+            KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I,
+            KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R,
+            KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
+        };
+        code = kAlpha[ch - 'A'];
+        shift = true;
+        return true;
+    }
+    if (ch >= '1' && ch <= '9') {
+        code = static_cast<uint16_t>(KEY_1 + (ch - '1'));
+        return true;
+    }
+    switch (ch) {
+    case '0': code = KEY_0; return true;
+    case ' ': code = KEY_SPACE; return true;
+    case '\n': code = KEY_ENTER; return true;
+    case '\t': code = KEY_TAB; return true;
+    case '-': code = KEY_MINUS; return true;
+    case '_': code = KEY_MINUS; shift = true; return true;
+    case '=': code = KEY_EQUAL; return true;
+    case '+': code = KEY_EQUAL; shift = true; return true;
+    case '[': code = KEY_LEFTBRACE; return true;
+    case '{': code = KEY_LEFTBRACE; shift = true; return true;
+    case ']': code = KEY_RIGHTBRACE; return true;
+    case '}': code = KEY_RIGHTBRACE; shift = true; return true;
+    case ';': code = KEY_SEMICOLON; return true;
+    case ':': code = KEY_SEMICOLON; shift = true; return true;
+    case '\'': code = KEY_APOSTROPHE; return true;
+    case '"': code = KEY_APOSTROPHE; shift = true; return true;
+    case '`': code = KEY_GRAVE; return true;
+    case '~': code = KEY_GRAVE; shift = true; return true;
+    case '\\': code = KEY_BACKSLASH; return true;
+    case '|': code = KEY_BACKSLASH; shift = true; return true;
+    case ',': code = KEY_COMMA; return true;
+    case '<': code = KEY_COMMA; shift = true; return true;
+    case '.': code = KEY_DOT; return true;
+    case '>': code = KEY_DOT; shift = true; return true;
+    case '/': code = KEY_SLASH; return true;
+    case '?': code = KEY_SLASH; shift = true; return true;
+    case '!': code = KEY_1; shift = true; return true;
+    case '@': code = KEY_2; shift = true; return true;
+    case '#': code = KEY_3; shift = true; return true;
+    case '$': code = KEY_4; shift = true; return true;
+    case '%': code = KEY_5; shift = true; return true;
+    case '^': code = KEY_6; shift = true; return true;
+    case '&': code = KEY_7; shift = true; return true;
+    case '*': code = KEY_8; shift = true; return true;
+    case '(': code = KEY_9; shift = true; return true;
+    case ')': code = KEY_0; shift = true; return true;
+    default: return false;
+    }
+}
+
+bool copyViaWlCopy(const std::string &text) {
+    if (access("/usr/bin/wl-copy", X_OK) != 0 && access("/usr/local/bin/wl-copy", X_OK) != 0)
+        return false;
+    int pfd[2]{-1, -1};
+    if (pipe2(pfd, O_CLOEXEC) != 0)
+        return false;
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, nullptr);
+        dup2(pfd[0], STDIN_FILENO);
+        close(pfd[0]);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        const char *argv[] = {"wl-copy", nullptr};
+        execvp("wl-copy", const_cast<char *const *>(argv));
+        _exit(127);
+    }
+    close(pfd[0]);
+    size_t off = 0;
+    while (off < text.size()) {
+        const ssize_t n = write(pfd[1], text.data() + off, text.size() - off);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        off += static_cast<size_t>(n);
+    }
+    close(pfd[1]);
+    int st = 0;
+    for (int i = 0; i < 30; ++i) {
+        const pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid)
+            return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        if (r < 0)
+            return false;
+        usleep(10 * 1000);
+    }
+    // wl-copy forks into background to serve clipboard; parent may exit immediately or stay.
+    return true;
+}
+
+} // namespace
+
+void SystemKeyEmitter::emitText(const std::string &utf8_text) {
+    if (utf8_text.empty() || !hasBackend())
+        return;
+
+    const std::string norm = normalizePunctuationUtf8(utf8_text);
+    bool has_non_ascii = false;
+    for (unsigned char ch : norm) {
+        if (ch >= 0x80) {
+            has_non_ascii = true;
+            break;
+        }
+    }
+
+    if (has_non_ascii && copyViaWlCopy(norm)) {
+        usleep(40 * 1000);
+        emitCombo(KeyCombo{MOD_CTRL, false, KEY_V});
+        return;
+    }
+
+    for (unsigned char ch : norm) {
+        if (ch == '\r' || ch >= 0x80)
+            continue;
+        uint16_t code = 0;
+        bool shift = false;
+        if (mapAsciiToEvdev(ch, code, shift)) {
+            emitKey(code, shift, MOD_NONE);
+            usleep(1500);
+        }
+    }
 }
 
 void SystemKeyEmitter::shutdown() {

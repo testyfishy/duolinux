@@ -32,6 +32,7 @@ enum class KeyRole : uint8_t {
     FnToggle,      // Toggle Function layer on/off
     VibToggle,     // Toggle LRA hardware haptic feedback
     Combo,         // Multi-key desktop shortcut (e.g. Ctrl+Alt+Del)
+    VoiceMic,      // Offline whisper.cpp voice dictation toggle
 };
 
 struct KeyAction {
@@ -79,6 +80,15 @@ struct KeyRect {
 struct LayoutMetrics {
     float surface_w = 0.0f;
     float surface_h = 0.0f;
+    float banner_h = 0.0f;
+    float banner_stop_x = 0.0f;
+    float banner_stop_y = 0.0f;
+    float banner_stop_w = 0.0f;
+    float banner_stop_h = 0.0f;
+    float banner_cancel_x = 0.0f;
+    float banner_cancel_y = 0.0f;
+    float banner_cancel_w = 0.0f;
+    float banner_cancel_h = 0.0f;
     float top_strip_bottom = 0.0f;
     std::vector<KeyRect> keys;
 };
@@ -89,8 +99,9 @@ const std::vector<KeyDef> &topUtilityKeys();
 // Returns rows (always 4 rows) of the requested layer.
 const std::vector<std::vector<KeyDef>> &layerRows(LayerId layer);
 
-// Computes pixel-crisp key rectangles for a logical surface size (W x H).
-LayoutMetrics computeLayout(LayerId layer, float width, float height);
+// Computes pixel-crisp key rectangles for a logical surface size (W x H),
+// reserving optional top_inset px above the top utility strip for voice UI.
+LayoutMetrics computeLayout(LayerId layer, float width, float height, float top_inset = 0.0f);
 
 // Nearest-gap-friendly hit test within logical bounds. Returns index into
 // metrics.keys or -1 if outside keyboard area.

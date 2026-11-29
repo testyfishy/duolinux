@@ -3,6 +3,7 @@
 #include "input_emitter.h"
 #include "layout.h"
 #include "renderer.h"
+#include "voice.h"
 
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
@@ -188,6 +189,7 @@ struct AppState {
     bool debug = false;
 
     uint32_t requested_height = 420;
+    uint32_t target_height = 420;
     uint32_t logical_w = 800;
     uint32_t logical_h = 420;
     double preferred_scale = 1.0;
@@ -203,6 +205,7 @@ struct AppState {
     duokbd::EvdevHaptics haptics;
     duokbd::KeyboardEngine *engine = nullptr;
     duokbd::KeyboardRenderer renderer;
+    duokbd::VoiceDictator voice;
 };
 
 double effectiveScale(const AppState &app) {
@@ -216,7 +219,13 @@ double effectiveScale(const AppState &app) {
 void updateTimerFd(AppState &app) {
     if (app.timer_fd < 0 || !app.engine)
         return;
-    const uint64_t next_ms = app.engine->nextDeadlineMs();
+    const uint64_t t_eng = app.engine->nextDeadlineMs();
+    const uint64_t t_voice = app.voice.nextDeadlineMs();
+    uint64_t next_ms = 0;
+    if (t_eng > 0 && t_voice > 0)
+        next_ms = std::min(t_eng, t_voice);
+    else
+        next_ms = (t_eng > 0) ? t_eng : t_voice;
     struct itimerspec its{};
     if (next_ms > 0) {
         its.it_value.tv_sec = static_cast<time_t>(next_ms / 1000ULL);
@@ -252,9 +261,10 @@ void renderAndCommit(AppState &app) {
                 static_cast<int>(px_w), static_cast<int>(px_h), static_cast<int>(px_w * 4));
             cairo_t *cr = cairo_create(cs);
             cairo_scale(cr, scale, scale);
+            const duokbd::VoiceUiSnapshot vsnap = app.voice.snapshot(monotonicNowMs());
             app.renderer.renderMain(cr, static_cast<float>(app.logical_w),
                                     static_cast<float>(app.logical_h), *app.engine,
-                                    !use_popup);
+                                    !use_popup, &vsnap);
             cairo_destroy(cr);
             cairo_surface_destroy(cs);
 
@@ -383,8 +393,12 @@ void hideKeyboard(AppState &app) {
     if (app.hidden && !app.layer_surface)
         return;
 
-    if (app.engine)
+    app.voice.cancel(monotonicNowMs());
+    if (app.engine) {
+        app.engine->setVoiceBannerHeight(0.0f);
         app.engine->resetForHide();
+    }
+    app.target_height = std::min<uint32_t>(app.requested_height, 580u);
     app.pointer_pressed = false;
     updateTimerFd(app);
 
@@ -502,13 +516,14 @@ void showKeyboard(AppState &app) {
     };
     zwlr_layer_surface_v1_add_listener(app.layer_surface, &kLayerListener, &app);
 
+    app.target_height = std::min<uint32_t>(app.requested_height, 580u);
     const uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
                             ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
                             ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
-    zwlr_layer_surface_v1_set_size(app.layer_surface, 0, app.requested_height);
+    zwlr_layer_surface_v1_set_size(app.layer_surface, 0, app.target_height);
     zwlr_layer_surface_v1_set_anchor(app.layer_surface, anchor);
     zwlr_layer_surface_v1_set_exclusive_zone(app.layer_surface,
-                                             static_cast<int32_t>(app.requested_height));
+                                             static_cast<int32_t>(app.target_height));
     zwlr_layer_surface_v1_set_keyboard_interactivity(
         app.layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
 
@@ -521,6 +536,77 @@ void triggerRedraw(AppState &app) {
     app.dirty_popup = true;
     updateTimerFd(app);
     renderAndCommit(app);
+}
+
+void syncVoiceLayout(AppState &app, bool force_redraw) {
+    if (!app.engine)
+        return;
+    const uint64_t now = monotonicNowMs();
+    const bool show_banner = app.voice.isBannerVisible(now);
+    constexpr uint32_t kBannerPx = 56u;
+    const uint32_t want_h = std::min<uint32_t>(app.requested_height + (show_banner ? kBannerPx : 0u), 580u);
+    app.engine->setVoiceBannerHeight(show_banner ? static_cast<float>(kBannerPx) : 0.0f);
+
+    if (want_h != app.target_height) {
+        app.target_height = want_h;
+        if (!app.hidden && app.layer_surface && app.main_surf.surf) {
+            zwlr_layer_surface_v1_set_size(app.layer_surface, 0, want_h);
+            zwlr_layer_surface_v1_set_exclusive_zone(app.layer_surface, static_cast<int32_t>(want_h));
+            wl_surface_commit(app.main_surf.surf);
+            wl_display_flush(app.display);
+        }
+    }
+    if (force_redraw && !app.hidden)
+        triggerRedraw(app);
+    else
+        updateTimerFd(app);
+}
+
+bool handleBannerPress(AppState &app, float x, float y, uint64_t now_ms) {
+    if (!app.engine)
+        return false;
+    const auto &m = app.engine->layout();
+    if (m.banner_h <= 0.0f || y >= m.banner_h)
+        return false;
+
+    const auto vs = app.voice.snapshot(now_ms);
+    auto inRectPad = [&](float rx, float ry, float rw, float rh) {
+        constexpr float pad = 6.0f;
+        return x >= (rx - pad) && x <= (rx + rw + pad) &&
+               y >= (ry - pad) && y <= (ry + rh + pad);
+    };
+
+    if ((vs.banner_kind == duokbd::VoiceBannerKind::Recording ||
+         vs.banner_kind == duokbd::VoiceBannerKind::Transcribing) &&
+        inRectPad(m.banner_cancel_x, m.banner_cancel_y, m.banner_cancel_w, m.banner_cancel_h)) {
+        app.haptics.playLight();
+        app.voice.cancel(now_ms);
+        return true;
+    }
+
+    if (vs.banner_kind == duokbd::VoiceBannerKind::Recording &&
+        inRectPad(m.banner_stop_x, m.banner_stop_y, m.banner_stop_w, m.banner_stop_h)) {
+        app.haptics.playLight();
+        app.voice.stopAndTranscribe(now_ms);
+        return true;
+    }
+
+    return true;
+}
+
+std::string readStringPrefFile(const std::string &path) {
+    FILE *f = std::fopen(path.c_str(), "r");
+    if (!f)
+        return {};
+    char buf[512]{};
+    std::string res;
+    if (std::fgets(buf, sizeof(buf), f)) {
+        res = buf;
+        while (!res.empty() && (res.back() == '\n' || res.back() == '\r' || res.back() == ' '))
+            res.pop_back();
+    }
+    std::fclose(f);
+    return res;
 }
 
 bool readBoolPrefFile(const std::string &path, bool default_val) {
@@ -566,12 +652,28 @@ void loadUserPrefs(AppState &app) {
         readIntPrefFile(base + "kbd-longpress-ms", duokbd::KeyboardEngine::kLongPressMs));
     app.engine->setPreviewEnabled(readBoolPrefFile(base + "kbd-preview", true));
     app.engine->setSpaceSlideEnabled(readBoolPrefFile(base + "kbd-space-slide", true));
+
+    duokbd::VoiceConfig vc = app.voice.config();
+    vc.model_override = readStringPrefFile(base + "kbd-voice-model");
+    if (vc.model_override == "auto")
+        vc.model_override.clear();
+    vc.max_record_sec = static_cast<int>(
+        readIntPrefFile(base + "kbd-voice-max-sec", duokbd::VoiceDictator::kDefaultMaxRecordSec));
+    vc.live_draft_enabled = readBoolPrefFile(base + "kbd-voice-live-draft", true);
+    vc.base_polish_enabled = readBoolPrefFile(base + "kbd-voice-base-polish", false);
+    vc.trailing_space = readBoolPrefFile(base + "kbd-voice-trailing-space", true);
+    app.voice.setConfig(vc);
+
     if (app.debug) {
-        std::fprintf(stderr, "duo-kbd: prefs reloaded (haptics=%d, lp=%llu ms, preview=%d, slide=%d)\n",
+        std::fprintf(stderr,
+                     "duo-kbd: prefs reloaded (haptics=%d, lp=%llu ms, preview=%d, slide=%d, voice_max=%ds, draft=%d, polish=%d)\n",
                      app.haptics.isEnabled() ? 1 : 0,
                      static_cast<unsigned long long>(app.engine->longPressMs()),
                      app.engine->previewEnabled() ? 1 : 0,
-                     app.engine->spaceSlideEnabled() ? 1 : 0);
+                     app.engine->spaceSlideEnabled() ? 1 : 0,
+                     app.voice.config().max_record_sec,
+                     app.voice.config().live_draft_enabled ? 1 : 0,
+                     app.voice.config().base_polish_enabled ? 1 : 0);
     }
 }
 
@@ -582,9 +684,12 @@ const wl_touch_listener kTouchListener = {
         auto *a = static_cast<AppState *>(d);
         if (!a->main_configured || surf != a->main_surf.surf)
             return;
-        if (a->engine->onTouchDown(id, static_cast<float>(wl_fixed_to_double(fx)),
-                                   static_cast<float>(wl_fixed_to_double(fy)),
-                                   monotonicNowMs())) {
+        const float tx = static_cast<float>(wl_fixed_to_double(fx));
+        const float ty = static_cast<float>(wl_fixed_to_double(fy));
+        const uint64_t now = monotonicNowMs();
+        if (handleBannerPress(*a, tx, ty, now))
+            return;
+        if (a->engine->onTouchDown(id, tx, ty, now)) {
             triggerRedraw(*a);
         }
     },
@@ -641,9 +746,11 @@ const wl_pointer_listener kPointerListener = {
         if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
             a->pointer_pressed = true;
             if (a->pointer_x >= 0.0 && a->pointer_y >= 0.0) {
-                if (a->engine->onTouchDown(-1, static_cast<float>(a->pointer_x),
-                                           static_cast<float>(a->pointer_y),
-                                           monotonicNowMs())) {
+                const float px = static_cast<float>(a->pointer_x);
+                const float py = static_cast<float>(a->pointer_y);
+                const uint64_t now = monotonicNowMs();
+                if (!handleBannerPress(*a, px, py, now) &&
+                    a->engine->onTouchDown(-1, px, py, now)) {
                     triggerRedraw(*a);
                 }
             }
@@ -720,6 +827,7 @@ int main(int argc, char **argv) {
     sigaddset(&mask, SIGUSR1);
     sigaddset(&mask, SIGUSR2);
     sigaddset(&mask, SIGHUP);
+    sigaddset(&mask, SIGCHLD);
     sigaddset(&mask, SIGRTMIN);
     sigaddset(&mask, SIGTERM);
     sigaddset(&mask, SIGINT);
@@ -838,21 +946,25 @@ int main(int argc, char **argv) {
 
     duokbd::KeyboardEngine eng(app.emitter, app.haptics);
     app.engine = &eng;
+    app.target_height = std::min<uint32_t>(app.requested_height, 580u);
     loadUserPrefs(app);
-    eng.setSurfaceSize(static_cast<float>(app.logical_w), static_cast<float>(app.requested_height));
+    eng.setSurfaceSize(static_cast<float>(app.logical_w), static_cast<float>(app.target_height));
+
+    app.voice.setOnUiChanged([&app]() {
+        syncVoiceLayout(app, true);
+    });
+    app.voice.setOnTranscriptReady([&app](const std::string &, const std::string &payload) {
+        app.emitter.emitText(payload);
+        app.haptics.playLight();
+    });
+    eng.setVoiceToggleCallback([&app]() {
+        app.voice.toggleRecording(monotonicNowMs());
+    });
 
     app.timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
 
     if (!app.hidden)
         showKeyboard(app);
-
-    struct pollfd pfds[3]{};
-    pfds[0].fd = wl_display_get_fd(app.display);
-    pfds[0].events = POLLIN;
-    pfds[1].fd = sig_fd;
-    pfds[1].events = POLLIN;
-    pfds[2].fd = app.timer_fd;
-    pfds[2].events = POLLIN;
 
     while (app.running) {
         while (wl_display_prepare_read(app.display) != 0) {
@@ -860,7 +972,14 @@ int main(int argc, char **argv) {
         }
         wl_display_flush(app.display);
 
-        const int prc = poll(pfds, 3, -1);
+        std::vector<struct pollfd> pfds;
+        pfds.reserve(6);
+        pfds.push_back(pollfd{wl_display_get_fd(app.display), POLLIN, 0});
+        pfds.push_back(pollfd{sig_fd, POLLIN, 0});
+        pfds.push_back(pollfd{app.timer_fd, POLLIN, 0});
+        app.voice.collectPollFds(pfds);
+
+        const int prc = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), -1);
         if (prc < 0) {
             wl_display_cancel_read(app.display);
             if (errno == EINTR)
@@ -890,6 +1009,8 @@ int main(int argc, char **argv) {
                     loadUserPrefs(app);
                     if (!app.hidden)
                         triggerRedraw(app);
+                } else if (si.ssi_signo == SIGCHLD) {
+                    app.voice.onSigChild(monotonicNowMs());
                 } else if (si.ssi_signo == static_cast<uint32_t>(SIGRTMIN)) {
                     if (app.hidden)
                         showKeyboard(app);
@@ -904,13 +1025,21 @@ int main(int argc, char **argv) {
         if (pfds[2].revents & POLLIN) {
             uint64_t exp = 0;
             while (read(app.timer_fd, &exp, sizeof(exp)) == sizeof(exp)) {}
-            if (!app.hidden && app.engine->onTick(monotonicNowMs()))
-                triggerRedraw(app);
+            const uint64_t now = monotonicNowMs();
+            const bool eng_dirty = !app.hidden && app.engine->onTick(now);
+            const bool voice_dirty = app.voice.onTick(now);
+            if (eng_dirty || voice_dirty)
+                syncVoiceLayout(app, true);
             else
                 updateTimerFd(app);
         }
+
+        if (pfds.size() > 3) {
+            app.voice.handlePollEvents(&pfds[3], pfds.size() - 3, monotonicNowMs());
+        }
     }
 
+    app.voice.cancel(monotonicNowMs());
     hideKeyboard(app);
     app.haptics.shutdown();
     app.emitter.shutdown();

@@ -3,6 +3,7 @@
 #include "layout.h"
 
 #include <cstdint>
+#include <string>
 
 struct zwp_virtual_keyboard_v1;
 
@@ -19,6 +20,9 @@ public:
 
     // Emit a full chord combo (mods + optional shift + key).
     virtual void emitCombo(const KeyCombo &combo) = 0;
+
+    // Emit UTF-8 text into the currently focused client without stealing focus.
+    virtual void emitText(const std::string &utf8_text) { (void)utf8_text; }
 };
 
 // Emits key events atomically via Linux /dev/uinput ("duo-on-screen keyboard"),
@@ -43,6 +47,7 @@ public:
 
     void emitKey(uint16_t evdev_code, bool need_shift, uint8_t extra_mods) override;
     void emitCombo(const KeyCombo &combo) override;
+    void emitText(const std::string &utf8_text) override;
 
     void shutdown();
 

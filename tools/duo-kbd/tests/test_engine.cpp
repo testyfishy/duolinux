@@ -4,9 +4,14 @@
 #include "input_emitter.h"
 #include "layout.h"
 #include "renderer.h"
+#include "voice.h"
 
 #include <cairo/cairo.h>
 #include <linux/input-event-codes.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #include <cassert>
 #include <cmath>
@@ -76,7 +81,7 @@ void testAllLayoutsAndBounds() {
         const auto layer = static_cast<duokbd::LayerId>(li);
         const auto m = duokbd::computeLayout(layer, 800.0f, 420.0f);
         assert(!m.keys.empty());
-        // Must have 12 top utility keys + 4 main rows
+        // Must have 13 top utility keys (incl. Mic) + 4 main rows
         int compact_cnt = 0;
         for (const auto &k : m.keys) {
             assert(k.x >= 0.0f && k.y >= 0.0f);
@@ -85,7 +90,7 @@ void testAllLayoutsAndBounds() {
             if (k.compact)
                 ++compact_cnt;
         }
-        assert(compact_cnt == 12);
+        assert(compact_cnt == 13);
 
         // No overlapping key rectangles
         for (size_t i = 0; i < m.keys.size(); ++i) {
@@ -367,6 +372,215 @@ void testCustomPrefs() {
     assert(sink.events.size() == 1 && sink.events[0].code == KEY_SPACE);
 }
 
+uint64_t monoNowMsTest() {
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
+           static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
+
+void testWavHeader() {
+    // 5 bytes should block-align down to 4 bytes
+    const uint8_t odd[5] = {1, 2, 3, 4, 5};
+    const auto wav_odd = duokbd::VoiceDictator::buildWavFromPcm16(odd, sizeof(odd));
+    assert(wav_odd.size() == 48);
+    assert(std::memcmp(wav_odd.data(), "RIFF", 4) == 0);
+    assert(std::memcmp(wav_odd.data() + 8, "WAVE", 4) == 0);
+    assert(std::memcmp(wav_odd.data() + 12, "fmt ", 4) == 0);
+    assert(std::memcmp(wav_odd.data() + 36, "data", 4) == 0);
+
+    const uint32_t data_sz = static_cast<uint32_t>(wav_odd[40]) |
+                             (static_cast<uint32_t>(wav_odd[41]) << 8) |
+                             (static_cast<uint32_t>(wav_odd[42]) << 16) |
+                             (static_cast<uint32_t>(wav_odd[43]) << 24);
+    assert(data_sz == 4);
+
+    // 1 second of 16 kHz mono PCM16 = 32000 bytes
+    std::vector<uint8_t> one_sec(32000, 0x11);
+    const auto wav1 = duokbd::VoiceDictator::buildWavFromPcm16(one_sec.data(), one_sec.size());
+    assert(wav1.size() == 44 + 32000);
+    const uint32_t sr = static_cast<uint32_t>(wav1[24]) |
+                        (static_cast<uint32_t>(wav1[25]) << 8) |
+                        (static_cast<uint32_t>(wav1[26]) << 16) |
+                        (static_cast<uint32_t>(wav1[27]) << 24);
+    assert(sr == 16000);
+}
+
+void testLogarithmicRmsMeter() {
+    std::vector<uint8_t> silence(1600, 0);
+    assert(duokbd::VoiceDictator::computeRmsLevel(silence.data(), silence.size()) == 0.0f);
+
+    // Duo MEMS speech around RMS ~ 800 (~ -32.2 dBFS -> ~0.44 on [-48, -12] dBFS curve)
+    std::vector<uint8_t> soft(1600, 0);
+    for (size_t i = 0; i < 800; ++i) {
+        const int16_t s = (i % 2 == 0) ? 800 : -800;
+        soft[i * 2] = static_cast<uint8_t>(s & 0xFF);
+        soft[i * 2 + 1] = static_cast<uint8_t>((s >> 8) & 0xFF);
+    }
+    const float soft_lvl = duokbd::VoiceDictator::computeRmsLevel(soft.data(), soft.size());
+    assert(soft_lvl > 0.35f && soft_lvl < 0.55f);
+
+    // Full scale -> 1.0f
+    std::vector<uint8_t> loud(1600, 0);
+    for (size_t i = 0; i < 800; ++i) {
+        const int16_t s = 30000;
+        loud[i * 2] = static_cast<uint8_t>(s & 0xFF);
+        loud[i * 2 + 1] = static_cast<uint8_t>((s >> 8) & 0xFF);
+    }
+    assert(duokbd::VoiceDictator::computeRmsLevel(loud.data(), loud.size()) == 1.0f);
+}
+
+void testAudioContextFormula() {
+    assert(duokbd::VoiceDictator::computeAudioContext(0.5) == 384);
+    assert(duokbd::VoiceDictator::computeAudioContext(5.0) == 384);
+    assert(duokbd::VoiceDictator::computeAudioContext(10.0) == 576);
+    assert(duokbd::VoiceDictator::computeAudioContext(15.0) == 832);
+    assert(duokbd::VoiceDictator::computeAudioContext(30.0) == 1500);
+}
+
+void testSanitizeTranscript() {
+    const std::string raw =
+        "[00:00:00.000 --> 00:00:02.400]  Hello   [BLANK_AUDIO] world!\n"
+        "(clears throat)   [INAUDIBLE]  How are you? (applause)  ";
+    assert(duokbd::VoiceDictator::sanitizeTranscript(raw) == "Hello world! How are you?");
+    assert(duokbd::VoiceDictator::sanitizeTranscript(
+               "[SILENCE] (music) [00:00:00.000 --> 00:00:01.000] [NOISE]") == "");
+}
+
+void testVoiceMicKeyAndBannerLayout() {
+    RecordingSink sink;
+    RecordingHaptics hap;
+    duokbd::KeyboardEngine eng(sink, hap);
+    eng.setSurfaceSize(800.0f, 420.0f);
+
+    int toggle_calls = 0;
+    eng.setVoiceToggleCallback([&]() { ++toggle_calls; });
+
+    const auto &mic = findKey(eng.layout(), "Mic");
+    assert(mic.def->role == duokbd::KeyRole::VoiceMic);
+    assert(mic.y + mic.h <= eng.layout().top_strip_bottom + 0.1f);
+
+    eng.onTouchDown(0, mic.x + mic.w * 0.5f, mic.y + mic.h * 0.5f, 100);
+    eng.onTouchUp(0, 120);
+    assert(toggle_calls == 1);
+    assert(hap.light_count == 1);
+    assert(sink.events.empty());
+
+    eng.setSurfaceSize(800.0f, 476.0f);
+    eng.setVoiceBannerHeight(56.0f);
+    const auto &m = eng.layout();
+    assert(m.banner_h == 56.0f);
+    assert(m.banner_stop_w > 0.0f && m.banner_cancel_w > 0.0f);
+    for (const auto &k : m.keys)
+        assert(k.y >= 56.0f);
+}
+
+void testVoiceTwoPassMockProcesses() {
+    const int pid = static_cast<int>(getpid());
+    const std::string rec_sh = "/tmp/test_duo_rec_" + std::to_string(pid) + ".sh";
+    const std::string wh_sh = "/tmp/test_duo_wh_" + std::to_string(pid) + ".sh";
+    const std::string mod_f = "/tmp/test_duo_mod_" + std::to_string(pid) + ".bin";
+
+    {
+        FILE *f = std::fopen(rec_sh.c_str(), "w");
+        assert(f != nullptr);
+        std::fprintf(f, "#!/bin/sh\ndd if=/dev/zero bs=3200 count=16 2>/dev/null\nsleep 2\n");
+        std::fclose(f);
+        chmod(rec_sh.c_str(), 0755);
+    }
+    {
+        FILE *f = std::fopen(wh_sh.c_str(), "w");
+        assert(f != nullptr);
+        std::fprintf(
+            f,
+            "#!/bin/sh\n"
+            "THREADS=0; WAV=\"\"\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  case \"$1\" in\n"
+            "    -t) THREADS=\"$2\"; shift 2 ;;\n"
+            "    -f) WAV=\"$2\"; shift 2 ;;\n"
+            "    *) shift ;;\n"
+            "  esac\n"
+            "done\n"
+            "test -f \"$WAV\"\n"
+            "if [ \"$THREADS\" = \"2\" ]; then\n"
+            "  echo \"[00:00:00.000 --> 00:00:01.000] mock draft\"\n"
+            "else\n"
+            "  echo \"[00:00:00.000 --> 00:00:01.600] Hello from mock duo. [BLANK_AUDIO]\"\n"
+            "fi\n");
+        std::fclose(f);
+        chmod(wh_sh.c_str(), 0755);
+    }
+    {
+        FILE *f = std::fopen(mod_f.c_str(), "wb");
+        assert(f != nullptr);
+        std::fclose(f);
+    }
+
+    duokbd::VoiceDictator vd;
+    duokbd::VoiceConfig vc;
+    vc.draft_interval_ms = 120;
+    vc.draft_min_audio_bytes = 32000;
+    vc.live_draft_enabled = true;
+    vc.trailing_space = true;
+    vd.setConfig(vc);
+    vd.setRecorderOverride(rec_sh, {});
+    vd.setWhisperBinaryOverride(wh_sh);
+    vd.setModelPathOverride(mod_f);
+
+    std::string final_clean;
+    std::string final_payload;
+    bool got_draft = false;
+    vd.setOnUiChanged([&]() {
+        const auto s = vd.snapshot(monoNowMsTest());
+        if (s.draft_text == "mock draft")
+            got_draft = true;
+    });
+    vd.setOnTranscriptReady([&](const std::string &clean, const std::string &payload) {
+        final_clean = clean;
+        final_payload = payload;
+    });
+
+    const uint64_t t0 = monoNowMsTest();
+    vd.startRecording(t0);
+    assert(vd.state() == duokbd::VoiceState::Recording);
+
+    const uint64_t deadline = t0 + 5000;
+    bool triggered_stop = false;
+    while (monoNowMsTest() < deadline) {
+        const uint64_t now = monoNowMsTest();
+        std::vector<struct pollfd> pfds;
+        vd.collectPollFds(pfds);
+        if (!pfds.empty()) {
+            poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 30);
+            vd.handlePollEvents(pfds.data(), pfds.size(), monoNowMsTest());
+        } else {
+            usleep(20 * 1000);
+        }
+        vd.onSigChild(monoNowMsTest());
+        vd.onTick(monoNowMsTest());
+        (void)now;
+
+        if (!triggered_stop && got_draft) {
+            triggered_stop = true;
+            vd.stopAndTranscribe(monoNowMsTest());
+            assert(vd.state() == duokbd::VoiceState::Transcribing);
+        }
+        if (triggered_stop && vd.state() == duokbd::VoiceState::Idle)
+            break;
+    }
+
+    assert(got_draft);
+    assert(triggered_stop);
+    assert(final_clean == "Hello from mock duo.");
+    assert(final_payload == "Hello from mock duo. ");
+    assert(vd.snapshot(monoNowMsTest()).banner_kind == duokbd::VoiceBannerKind::Sent);
+
+    unlink(rec_sh.c_str());
+    unlink(wh_sh.c_str());
+    unlink(mod_f.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -379,6 +593,12 @@ int main() {
     testLayersCombosAndVib();
     testOffscreenRenderSmoke();
     testCustomPrefs();
-    std::printf("ALL 9 duo-kbd-tests PASSED\n");
+    testWavHeader();
+    testLogarithmicRmsMeter();
+    testAudioContextFormula();
+    testSanitizeTranscript();
+    testVoiceMicKeyAndBannerLayout();
+    testVoiceTwoPassMockProcesses();
+    std::printf("ALL 15 duo-kbd-tests PASSED\n");
     return 0;
 }

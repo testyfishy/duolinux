@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "voice.h"
 
 #include <cairo/cairo.h>
 #include <string>
@@ -22,10 +23,11 @@ public:
     ~KeyboardRenderer() = default;
 
     // Renders background, elevation shadows, keycaps, modifier states,
-    // top-right hint glyphs, and (optionally) inline preview bubbles onto `cr`
-    // in logical `(0..w, 0..h)` coordinates.
+    // top-right hint glyphs, optional voice transcript strip, and (optionally)
+    // inline preview bubbles onto `cr` in logical `(0..w, 0..h)` coordinates.
     void renderMain(cairo_t *cr, float width, float height,
-                    const KeyboardEngine &engine, bool draw_inline_bubbles) const;
+                    const KeyboardEngine &engine, bool draw_inline_bubbles,
+                    const VoiceUiSnapshot *voice = nullptr) const;
 
     // Renders floating key preview bubbles into the popup overlay surface
     // positioned `headroom` px above the keyboard top edge `(y_popup = key_y + headroom)`.

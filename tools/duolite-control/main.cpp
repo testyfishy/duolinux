@@ -38,6 +38,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStyle>
 #include <QTableWidget>
 #include <QTimer>
@@ -1195,6 +1196,72 @@ private:
         return {};
     }
 
+    QString findWhisperBinaryPath() const {
+        const QString home = QDir::homePath();
+        for (const QString &cand : {
+                 home + QStringLiteral("/.local/bin/whisper-cli"),
+                 QStringLiteral("/home/duo/.local/bin/whisper-cli"),
+                 QStringLiteral("/usr/local/bin/whisper-cli"),
+                 QStringLiteral("/usr/bin/whisper-cli"),
+                 home + QStringLiteral("/.local/bin/whisper-cpp"),
+             }) {
+            const QFileInfo fi(cand);
+            if (fi.exists() && fi.isExecutable())
+                return fi.absoluteFilePath();
+        }
+        return QStandardPaths::findExecutable(QStringLiteral("whisper-cli"));
+    }
+
+    QString findVoiceRecorderPath() const {
+        const QString pw = QStandardPaths::findExecutable(QStringLiteral("pw-record"));
+        if (!pw.isEmpty())
+            return pw;
+        return QStandardPaths::findExecutable(QStringLiteral("arecord"));
+    }
+
+    static int voiceFastRank(const QString &fn) {
+        const QString l = fn.toLower();
+        if (l.contains(QLatin1String("tiny.en-q8"))) return 0;
+        if (l.contains(QLatin1String("tiny.en-q5"))) return 1;
+        if (l.contains(QLatin1String("tiny.en"))) return 2;
+        if (l.contains(QLatin1String("base.en-q8"))) return 3;
+        if (l.contains(QLatin1String("base.en-q5"))) return 4;
+        if (l.contains(QLatin1String("base.en"))) return 5;
+        if (l.contains(QLatin1String("tiny"))) return 6;
+        if (l.contains(QLatin1String("base"))) return 7;
+        return 10;
+    }
+
+    QStringList discoverVoiceModels() const {
+        const QString home = QDir::homePath();
+        const QStringList dirs = {
+            home + QStringLiteral("/.local/share/DuoGuac/models"),
+            QStringLiteral("/home/duo/.local/share/DuoGuac/models"),
+            QStringLiteral("/usr/local/share/DuoGuac/models"),
+            QStringLiteral("/usr/share/whisper.cpp"),
+            home + QStringLiteral("/.cache/whisper"),
+        };
+        QStringList out;
+        for (const QString &dPath : dirs) {
+            const QDir dir(dPath);
+            if (!dir.exists())
+                continue;
+            for (const QString &ent : dir.entryList({QStringLiteral("ggml-*.bin")}, QDir::Files | QDir::Readable)) {
+                const QString full = dir.absoluteFilePath(ent);
+                if (!out.contains(full))
+                    out.append(full);
+            }
+        }
+        std::sort(out.begin(), out.end(), [](const QString &a, const QString &b) {
+            const QString fa = QFileInfo(a).fileName();
+            const QString fb = QFileInfo(b).fileName();
+            const int ra = voiceFastRank(fa);
+            const int rb = voiceFastRank(fb);
+            return (ra != rb) ? (ra < rb) : (fa < fb);
+        });
+        return out;
+    }
+
     void reloadDuoKbdPrefs() {
         QProcess::startDetached(QStringLiteral("pkill"),
                                 {QStringLiteral("-HUP"), QStringLiteral("-x"), QStringLiteral("duo-kbd")});
@@ -1285,6 +1352,32 @@ private:
         const bool prevOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-preview"), true);
         const bool slideOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-space-slide"), true);
 
+        const QString voiceModelPref = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-voice-model"), QStringLiteral("auto"));
+        const QString voiceCapSec = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-voice-max-sec"), QStringLiteral("15"));
+        const bool voiceDraftOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-live-draft"), true);
+        const bool voicePolishOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-base-polish"), false);
+        const bool voiceSpaceOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-trailing-space"), true);
+
+        const QString whisperBin = findWhisperBinaryPath();
+        const QString recBin = findVoiceRecorderPath();
+        const QStringList voiceModels = discoverVoiceModels();
+
+        QString pass1Name = QStringLiteral("none");
+        if (voiceModelPref != QStringLiteral("auto") && QFileInfo::exists(voiceModelPref))
+            pass1Name = QFileInfo(voiceModelPref).fileName();
+        else if (!voiceModels.isEmpty())
+            pass1Name = QFileInfo(voiceModels.first()).fileName();
+
+        QString pass2Name = pass1Name;
+        if (voicePolishOn) {
+            for (const QString &mp : voiceModels) {
+                if (QFileInfo(mp).fileName().contains(QLatin1String("base"), Qt::CaseInsensitive)) {
+                    pass2Name = QFileInfo(mp).fileName();
+                    break;
+                }
+            }
+        }
+
         m_kbdStatusLbl->setText(
             QStringLiteral("Process: %1  |  Overlay state: %2\n"
                            "Input device: %3\n"
@@ -1299,13 +1392,43 @@ private:
                      prevOn ? QStringLiteral("on") : QStringLiteral("off"),
                      slideOn ? QStringLiteral("on") : QStringLiteral("off")));
 
+        if (m_voiceStatusLbl) {
+            m_voiceStatusLbl->setText(
+                QStringLiteral("Engine: %1  |  Recorder: %2\n"
+                               "Models discovered: %3  |  Pass 1: %4  ->  Pass 2: %5")
+                    .arg(whisperBin.isEmpty() ? QStringLiteral("whisper-cli missing") : whisperBin,
+                         recBin.isEmpty() ? QStringLiteral("none") : QFileInfo(recBin).fileName(),
+                         QString::number(voiceModels.size()),
+                         pass1Name, pass2Name));
+        }
+
         setActiveGroup(m_kbdHeightBtns, curH);
         setActiveGroup(m_kbdLpBtns, curLp);
+        setActiveGroup(m_voiceCapBtns, voiceCapSec);
 
         m_suppressToggles = true;
         if (m_kbdVibCheck) m_kbdVibCheck->setChecked(hapOn);
         if (m_kbdPreviewCheck) m_kbdPreviewCheck->setChecked(prevOn);
         if (m_kbdSlideCheck) m_kbdSlideCheck->setChecked(slideOn);
+
+        if (m_voiceModelCombo) {
+            m_voiceModelCombo->clear();
+            m_voiceModelCombo->addItem(QStringLiteral("Auto (Fastest — ggml-tiny.en-q8_0.bin)"),
+                                       QStringLiteral("auto"));
+            int selIdx = 0;
+            for (const QString &mp : voiceModels) {
+                const QFileInfo fi(mp);
+                const double mb = static_cast<double>(fi.size()) / (1024.0 * 1024.0);
+                m_voiceModelCombo->addItem(
+                    QStringLiteral("%1 (%2 MB)").arg(fi.fileName()).arg(mb, 0, 'f', 1), mp);
+                if (mp == voiceModelPref)
+                    selIdx = m_voiceModelCombo->count() - 1;
+            }
+            m_voiceModelCombo->setCurrentIndex(selIdx);
+        }
+        if (m_voiceDraftCheck) m_voiceDraftCheck->setChecked(voiceDraftOn);
+        if (m_voicePolishCheck) m_voicePolishCheck->setChecked(voicePolishOn);
+        if (m_voiceSpaceCheck) m_voiceSpaceCheck->setChecked(voiceSpaceOn);
         m_suppressToggles = false;
     }
 
@@ -1438,6 +1561,87 @@ private:
             setStatus(QStringLiteral("Spacebar cursor sliding ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
         box->addWidget(m_kbdSlideCheck);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Voice Dictation (Offline whisper.cpp)")));
+        box->addWidget(makeDescLabel(QStringLiteral("Two-pass pure C++ dictation reusing /home/duo/.local/bin/whisper-cli and shared DuoGuac models on PipeWire.")));
+
+        m_voiceStatusLbl = new QLabel();
+        m_voiceStatusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_voiceStatusLbl->setProperty("duoMono", true);
+        box->addWidget(m_voiceStatusLbl);
+
+        auto *vmRow = new QHBoxLayout();
+        vmRow->addWidget(new QLabel(QStringLiteral("Whisper model:")));
+        m_voiceModelCombo = new QComboBox();
+        connect(m_voiceModelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            if (m_suppressToggles || idx < 0)
+                return;
+            const QString val = m_voiceModelCombo->itemData(idx).toString();
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-model"), val + QStringLiteral("\n"));
+            reloadDuoKbdPrefs();
+            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Voice dictation model updated."));
+        });
+        vmRow->addWidget(m_voiceModelCombo, 1);
+        box->addLayout(vmRow);
+
+        auto *capRow = new QHBoxLayout();
+        capRow->addWidget(new QLabel(QStringLiteral("Max clip duration:")));
+        for (const auto &[sec, lbl] : QVector<QPair<QString, QString>>{
+                 {QStringLiteral("10"), QStringLiteral("10s")},
+                 {QStringLiteral("15"), QStringLiteral("15s (Default)")},
+                 {QStringLiteral("20"), QStringLiteral("20s")},
+                 {QStringLiteral("30"), QStringLiteral("30s")},
+             }) {
+            auto *b = new QPushButton(lbl);
+            connect(b, &QPushButton::clicked, this, [this, sec]() {
+                writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-max-sec"), sec + QStringLiteral("\n"));
+                setActiveGroup(m_voiceCapBtns, sec);
+                reloadDuoKbdPrefs();
+                QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+                setStatus(QStringLiteral("Voice max clip duration set to ") + sec + QStringLiteral("s."));
+            });
+            capRow->addWidget(b);
+            m_voiceCapBtns.insert(sec, b);
+        }
+        capRow->addStretch(1);
+        box->addLayout(capRow);
+
+        m_voiceDraftCheck = new QCheckBox(QStringLiteral("Show live draft transcript while speaking (Pass 1, 2 threads @ nice +12)"));
+        connect(m_voiceDraftCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-live-draft"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            reloadDuoKbdPrefs();
+            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Live voice draft ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_voiceDraftCheck);
+
+        m_voicePolishCheck = new QCheckBox(QStringLiteral("Upgrade Pass 2 to ggml-base.en-q8_0.bin for prose punctuation polish"));
+        connect(m_voicePolishCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-base-polish"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            reloadDuoKbdPrefs();
+            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Base-model Pass 2 polish ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_voicePolishCheck);
+
+        m_voiceSpaceCheck = new QCheckBox(QStringLiteral("Append trailing space after dictated text"));
+        connect(m_voiceSpaceCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-trailing-space"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            reloadDuoKbdPrefs();
+            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Voice trailing space ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_voiceSpaceCheck);
 
         box->addStretch(1);
         refreshKeyboardInfo();
@@ -1762,6 +1966,12 @@ private:
     QCheckBox *m_kbdVibCheck = nullptr;
     QCheckBox *m_kbdPreviewCheck = nullptr;
     QCheckBox *m_kbdSlideCheck = nullptr;
+    QLabel *m_voiceStatusLbl = nullptr;
+    QComboBox *m_voiceModelCombo = nullptr;
+    QMap<QString, QPushButton *> m_voiceCapBtns;
+    QCheckBox *m_voiceDraftCheck = nullptr;
+    QCheckBox *m_voicePolishCheck = nullptr;
+    QCheckBox *m_voiceSpaceCheck = nullptr;
 
     // Page 3
     bool m_suppressChg = false;

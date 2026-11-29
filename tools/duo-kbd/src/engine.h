@@ -5,6 +5,7 @@
 #include "layout.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -52,6 +53,9 @@ public:
     KeyboardEngine(IKeySink &sink, IHaptics &haptics);
 
     void setSurfaceSize(float w, float h);
+    void setVoiceBannerHeight(float h);
+    float voiceBannerHeight() const { return voice_banner_h_; }
+    void setVoiceToggleCallback(std::function<void()> cb) { voice_toggle_cb_ = std::move(cb); }
     void setLayer(LayerId layer);
     LayerId layer() const { return layer_; }
     const LayoutMetrics &layout() const { return metrics_; }
@@ -104,6 +108,8 @@ private:
     IHaptics &haptics_;
     float width_ = 800.0f;
     float height_ = 384.0f;
+    float voice_banner_h_ = 0.0f;
+    std::function<void()> voice_toggle_cb_;
     LayerId layer_ = LayerId::Letters;
     LayerId prev_non_fn_layer_ = LayerId::Letters;
     LayoutMetrics metrics_;

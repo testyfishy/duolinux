@@ -21,7 +21,7 @@ ModState cycleStickyMod(ModState st) {
 
 KeyboardEngine::KeyboardEngine(IKeySink &sink, IHaptics &haptics)
     : sink_(sink), haptics_(haptics) {
-    metrics_ = computeLayout(layer_, width_, height_);
+    metrics_ = computeLayout(layer_, width_, height_, voice_banner_h_);
 }
 
 void KeyboardEngine::setSurfaceSize(float w, float h) {
@@ -29,7 +29,15 @@ void KeyboardEngine::setSurfaceSize(float w, float h) {
         return;
     width_ = w;
     height_ = h;
-    metrics_ = computeLayout(layer_, width_, height_);
+    metrics_ = computeLayout(layer_, width_, height_, voice_banner_h_);
+}
+
+void KeyboardEngine::setVoiceBannerHeight(float h) {
+    const float clamped = (h > 0.0f) ? h : 0.0f;
+    if (std::abs(voice_banner_h_ - clamped) < 0.1f)
+        return;
+    voice_banner_h_ = clamped;
+    metrics_ = computeLayout(layer_, width_, height_, voice_banner_h_);
 }
 
 void KeyboardEngine::setLayer(LayerId layer) {
@@ -38,7 +46,7 @@ void KeyboardEngine::setLayer(LayerId layer) {
     if (layer == LayerId::Function && layer_ != LayerId::Function)
         prev_non_fn_layer_ = layer_;
     layer_ = layer;
-    metrics_ = computeLayout(layer_, width_, height_);
+    metrics_ = computeLayout(layer_, width_, height_, voice_banner_h_);
 }
 
 int KeyboardEngine::modIndex(ModMask bit) const {
@@ -215,6 +223,17 @@ bool KeyboardEngine::onTouchDown(int32_t touch_id, float x, float y, uint64_t no
         markHeldModifiersUsed();
         clearOneShotMods(true);
         slot.committed = true;
+        break;
+
+    case KeyRole::VoiceMic:
+        haptics_.playLight();
+        slot.key_index = -1;
+        slot.committed = true;
+        if (voice_toggle_cb_) {
+            touches_.emplace(touch_id, slot);
+            voice_toggle_cb_();
+            return true;
+        }
         break;
 
     case KeyRole::Char:

@@ -125,6 +125,15 @@ KeyDef makeVibToggle() {
     return k;
 }
 
+KeyDef makeVoiceMic() {
+    KeyDef k;
+    k.label = "Mic";
+    k.weight = 1.15f;
+    k.role = KeyRole::VoiceMic;
+    k.compact = true;
+    return k;
+}
+
 } // namespace
 
 const std::vector<KeyDef> &topUtilityKeys() {
@@ -141,6 +150,7 @@ const std::vector<KeyDef> &topUtilityKeys() {
         makeUtility("\xE2\x86\x92", KEY_RIGHT, 0.95f, true, true, false), // →
         makeFnToggle(),
         makeVibToggle(),
+        makeVoiceMic(),
     };
     return strip;
 }
@@ -339,7 +349,7 @@ const std::vector<std::vector<KeyDef>> &layerRows(LayerId layer) {
     return letters;
 }
 
-LayoutMetrics computeLayout(LayerId layer, float width, float height) {
+LayoutMetrics computeLayout(LayerId layer, float width, float height, float top_inset) {
     LayoutMetrics m;
     m.surface_w = width;
     m.surface_h = height;
@@ -353,7 +363,24 @@ LayoutMetrics computeLayout(LayerId layer, float width, float height) {
     const float gap_y = std::clamp(height * 0.018f, 4.0f, 7.0f);
 
     const float inner_w = width - 2.0f * pad_x;
-    const float total_h = height - pad_top - pad_bot;
+    const float clamped_inset = (top_inset > 10.0f) ? std::min(top_inset, height * 0.35f) : 0.0f;
+    m.banner_h = clamped_inset;
+    if (clamped_inset > 0.0f) {
+        const float card_x = pad_x;
+        const float card_y = pad_top;
+        const float card_w = inner_w;
+        m.banner_cancel_w = 26.0f;
+        m.banner_cancel_h = 20.0f;
+        m.banner_cancel_x = card_x + card_w - 6.0f - m.banner_cancel_w;
+        m.banner_cancel_y = card_y + 4.0f;
+        m.banner_stop_w = 56.0f;
+        m.banner_stop_h = 20.0f;
+        m.banner_stop_x = m.banner_cancel_x - 5.0f - m.banner_stop_w;
+        m.banner_stop_y = card_y + 4.0f;
+    }
+
+    const float y_start = (clamped_inset > 0.0f) ? (clamped_inset + 2.0f) : pad_top;
+    const float total_h = std::max(80.0f, height - y_start - pad_bot);
 
     // 1 compact top strip (weight 0.62) + 4 main rows (weight 1.0 each)
     const float strip_weight = 0.62f;
@@ -393,7 +420,7 @@ LayoutMetrics computeLayout(LayerId layer, float width, float height) {
         }
     };
 
-    float y = pad_top;
+    float y = y_start;
     layoutRow(topUtilityKeys(), 0, y, strip_h, true);
     m.top_strip_bottom = y + strip_h + gap_y * 0.5f;
     y += strip_h + gap_y;

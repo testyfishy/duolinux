@@ -18,7 +18,7 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 |---|---|
 | SoC / GPU | Qualcomm SM6125 (`4× A53 @ 1.80 GHz` + `4× A73 @ 2.02 GHz`), Adreno 610 (`320–950 MHz`, `FD610` / Turnip) |
 | Top / Bottom panels | `DSI-1` `1080x1920@60` (`59.8121 Hz`) + `DP-1` `1280x960@60` (`84848 kHz` / `59.8123 Hz`, HW cursor `plane-2`) |
-| Input | Built-in gamepad (`InputPlumber v0.85.0` fork), two touch panels, [`duo-kbd`](tools/duo-kbd/) Gboard-style Wayland OSK + `EV_FF` LRA haptics (`/usr/local/bin/duo-osk`) |
+| Input | Built-in gamepad (`InputPlumber v0.85.0` fork), two touch panels, [`duo-kbd`](tools/duo-kbd/) Gboard-style Wayland OSK + `EV_FF` LRA haptics + offline `whisper.cpp` voice dictation (`/usr/local/bin/duo-osk`) |
 | Storage & Boot | `69 GiB` eMMC ext4 (`LINUXROOT`), openABL `KERNEL` + DTB on `mmcblk1p88`, `2.7 GiB` zram, rescue microSD |
 | Stack | Kernel `7.2.11-nf` (`0001`–`0094`), `/opt/mesa-a610` (`Mesa 25.0.7`), Venus `AR50` (`/dev/video0` enc, `/dev/video1` dec) |
 
@@ -67,7 +67,7 @@ Copy [`duostack/`](duostack/) on its own and run `./scripts/cross-build.sh` + `.
 | [`toolkit/`](toolkit/) | Cross-builders ([`build-nf-7.2.11.sh`](toolkit/kernel/build-nf-7.2.11.sh), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)), release image packager ([`build-v0.1-image.sh`](toolkit/release/build-v0.1-image.sh)), audio/ACF helpers, USB/Tailscale checks, and [`duo-health-check.sh`](toolkit/duo-health-check.sh) regression gate |
 | [`out/device-config/`](out/device-config/) | Live device config snapshot (udev rules, `uclamp` slice configs, `q6asm-duo.conf`, PipeWire, WirePlumber, InputPlumber, hardened KWin/KDE display layout, Firefox perf tuning, systemd units) |
 | [`out/remote/`](out/remote/) | Deployed Plasma/daemon helpers (`duo-fan`, `duo-pad-node`, `duo-backkey`, `duo-wifi-band`, `duo-tailscale`, settings UIs) |
-| [`tools/duo-kbd/`](tools/duo-kbd/), [`tools/duolite-control/`](tools/duolite-control/), [`out/inputplumber-fork/`](out/inputplumber-fork/) | Original C++20/Cairo/Wayland [`duo-kbd`](tools/duo-kbd/) Gboard-style OSK (multi-touch, long-press, spacebar cursor slide, `aw86927-haptics` `EV_FF`, live `SIGHUP` prefs), **DuoLite Control** (`Keyboard` tab & hardware UI), and InputPlumber `v0.85.0` patches |
+| [`tools/duo-kbd/`](tools/duo-kbd/), [`tools/duolite-control/`](tools/duolite-control/), [`out/inputplumber-fork/`](out/inputplumber-fork/) | Original C++20/Cairo/Wayland [`duo-kbd`](tools/duo-kbd/) Gboard-style OSK (multi-touch, long-press, spacebar cursor slide, `aw86927-haptics` `EV_FF`, offline two-pass `whisper.cpp` voice dictation + live draft strip, `SIGHUP` prefs), **DuoLite Control** (`Keyboard` & voice settings UI), and InputPlumber `v0.85.0` patches |
 | [`configs/`](configs/), [`overlay/`](overlay/), [`out/overlay/`](out/overlay/) | Rootfs package list, kernel fragment, USB gadget & initramfs/diagnostic overlays |
 | `duo`, `duo.ps1`, `Makefile`, `tests/` | Top-level image/boot tooling & builder unit tests |
 
