@@ -23,7 +23,7 @@ Independent hardware benchmarks, paired A/B comparisons, and qualitative validat
 ## Status, Hardware & Architecture
 
 - [**Port Status & Open Roadmap**](STATE.md) — Current `7.2.11-nf` subsystem ledger, Goal 8b `7.3.5-nf` audio stall diff, and open items
-- [**Completed Milestones (`Priorities 1–8`)**](MILESTONES.md) — Archived verification ledger & patch citations across Priorities 1–8
+- [**Engineering Milestones (Upcoming & Archived)**](MILESTONES.md) — Future target roadmap (ROCKNIX `7.3.x`/`7.4` kernel rebase) and archived Priorities 1–8 verification ledger
 - [**Help Wanted**](HELP-WANTED.md) — Remaining upstream/kernel work (`pa stop check fail:0x0330`, AW88166 upstreaming, `7.3.5-nf` audio)
 - [**Hardware Map**](HARDWARE.md) — Pinout, I2C/SPI buses, panels, regulators, soundwire, and storage layout
 - [**CPU, GPU, Interconnect & Video**](CPU-GPU.md) — `cpufreq-hw`, Freedreno `FD610`, `/opt/mesa-a610`, `qnoc-sm6125`, and Venus `AR50`

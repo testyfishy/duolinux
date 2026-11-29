@@ -1,12 +1,20 @@
-# Completed Engineering Milestones (`Priorities 1–8`)
+# Engineering Milestones (Upcoming & Archived)
 
-This ledger archives the completed bring-up, kernel, video, audio, wireless, input, and desktop polish milestones that were previously tracked on the main repository `README.md`. All eight priorities are verified on live Retroid Pocket Duo Lite (`SM6125`) hardware.
+This document tracks **upcoming / ongoing future milestones** alongside the archived completed bring-up ledger (`Priorities 1–8`) that was moved off the main `README.md`.
 
 See [**`docs/STATE.md`**](STATE.md) for the live subsystem status ledger, [**`docs/benchmarks/README.md`**](benchmarks/README.md) for paired A/B hardware benchmarks, and [**`CHANGELOG.md`**](../CHANGELOG.md) for chronological release notes.
 
 ---
 
-## Priorities 1–8 Verification Ledger
+## Upcoming / Ongoing Target Milestones (Not Started Yet)
+
+| Target | Status | Scope & Rationale | Prerequisites & Verification Gate |
+|---|---|---|---|
+| **ROCKNIX-Based Kernel Upgrade (`7.3.x` / `7.4`)** | 🗓️ **Planned — Future Target (Deferred)** | Plan as the next focused kernel milestone once ready — or wait briefly if upstream ROCKNIX `SM6115` is about to cut a newer `7.3.x` bump / `7.4` rebase so we only rebase once. Daily-driver **`7.2.11-nf #12`** remains rock-solid (`PASS=23 WARN=0 FAIL=0`, `0` audio/DPU/hwmon errors), while the `7.3.5-nf` audio bisect (`0001`–`0004` under [`kernel/patches/7.3.5/`](../kernel/patches/7.3.5/)) is already solved and preserved on `mmcblk1p88` (`.735nf`). | 1. Pull latest ROCKNIX `SM6115` kernel & DT series (two-cell `sm6125.dtsi`).<br>2. Audit & forward-port remaining DuoLinux patches from `7.2.11` (`0081`–`0088`, `0090`, `0092`, `0093`, `0094`), keeping `KERNEL.7211nf.good` + microSD rescue untouched for instant rollback.<br>3. Pass full hardware regression gate: `toolkit/duo-health-check.sh` (`PASS=23 WARN=0 FAIL=0`), `59.812 Hz` dual-screen vblank sync + `DP-1` backlight isolation + `0` DPU underruns, `BWMONv4` DDR scaling + `0 mA` idle at 80% charge cap, Venus `v4l2h264dec`/`v4l2h264enc` + DuoFin `1080p` playback, DMIC2 (`TX_DEC0 = 120`), `ath10k` `25 ms` `hwmon` read, and lid suspend/resume. |
+
+---
+
+## Archived Completed Ledger (`Priorities 1–8`)
 
 | Priority | Area | Status & Verified A/B Summary | Where Tracked |
 |---|---|---|---|

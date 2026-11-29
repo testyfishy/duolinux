@@ -170,7 +170,7 @@ See [**v0.1.0 Release Notes**](docs/releases/v0.1.0.md), [**`docs/BUILD.md`**](d
 ### Deeper Engineering Docs
 - [**Documentation Index (`docs/README.md`)**](docs/README.md) — Subsystem guides for displays, audio, DMIC, Wi-Fi, Tailscale, suspend, Plasma 6, and streaming
 - [**Full Subsystem State (`docs/STATE.md`)**](docs/STATE.md) — Verified live status ledger & remaining upstream items
-- [**Completed Milestones (`docs/MILESTONES.md`)**](docs/MILESTONES.md) — Archived Priorities 1–8 verification ledger & patch citations
+- [**Engineering Milestones (`docs/MILESTONES.md`)**](docs/MILESTONES.md) — Future target milestones (including planned ROCKNIX `7.3.x`/`7.4` kernel upgrade) & archived Priorities 1–8 ledger
 - [**Hardware Benchmarks (`docs/benchmarks/README.md`)**](docs/benchmarks/README.md) — Paired A/B reports across Goals 1–12
 - [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Full chronological record of all releases and `[Unreleased]` updates
 
