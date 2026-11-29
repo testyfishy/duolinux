@@ -187,7 +187,7 @@ void ScreenRouter::routeViaKWinDbus() {
         "    if (w.caption.indexOf(\"DuoFin Stage\") !== -1) {\n"
         "        workspace.sendClientToScreen(w, topScr);\n"
         "        w.fullScreen = true;\n"
-        "        w.keepAbove = false;\n"
+        "        w.keepAbove = true;\n"
         "    } else if (w.caption.indexOf(\"DuoFin Deck\") !== -1) {\n"
         "        w.fullScreen = false;\n"
         "        w.keepAbove = false;\n"

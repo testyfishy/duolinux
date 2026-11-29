@@ -247,6 +247,30 @@ class ServerState:
                 "MediaSources": [{"Id": "src-ep2", "MediaStreams": base_streams}],
                 "Chapters": CHAPTERS_JSON,
             },
+            "art-1": {
+                "Id": "art-1",
+                "Name": "Ado",
+                "Type": "MusicArtist",
+                "ParentId": "view-music",
+                "ProductionYear": 2002,
+                "IsFolder": True,
+                "Overview": "Ado (born October 24, 2002) is a Japanese singer whose showcase biography must wrap across the full right-hand width without collapsing or clipping.",
+                "Genres": ["J-pop", "alternative rock", "pop", "indie rock", "edm"],
+                "ImageTags": {"Primary": "p-art1"},
+                "BackdropImageTags": ["bd-art1"],
+                "UserData": {"PlaybackPositionTicks": 0, "Played": False},
+            },
+            "pl-1": {
+                "Id": "pl-1",
+                "Name": "Late Night Synth",
+                "Type": "Playlist",
+                "ParentId": "view-playlists",
+                "ChildCount": 5,
+                "IsFolder": True,
+                "Overview": "Music playlist nested under the Music library sub-tab.",
+                "ImageTags": {"Primary": "p-pl1"},
+                "UserData": {"PlaybackPositionTicks": 0, "Played": False},
+            },
         }
 
 
@@ -416,6 +440,8 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
                 "Items": [
                     {"Id": "view-movies", "Name": "Movies", "CollectionType": "movies"},
                     {"Id": "view-tv", "Name": "TV Shows", "CollectionType": "tvshows"},
+                    {"Id": "view-music", "Name": "Music", "CollectionType": "music"},
+                    {"Id": "view-playlists", "Name": "Playlists", "CollectionType": "playlists"},
                 ]
             })
             return
@@ -444,10 +470,12 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             if search:
                 with st.lock:
                     st.audit["search_terms"].append(search)
+                    st.audit["last_search_parent_id"] = parent_id
                 low = search.lower()
                 matched = [
                     it for it in st.items.values()
-                    if low in it["Name"].lower() or low in it.get("SeriesName", "").lower()
+                    if (low in it["Name"].lower() or low in it.get("SeriesName", "").lower())
+                    and (not parent_id or it.get("ParentId") == parent_id)
                 ]
                 self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched})
                 return

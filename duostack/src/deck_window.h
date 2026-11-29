@@ -187,37 +187,58 @@ private:
     QStackedWidget *m_browseStack = nullptr;
     QPushButton *m_navHomeBtn = nullptr;
     QPushButton *m_navLibBtn = nullptr;
-    QPushButton *m_navSearchBtn = nullptr;
     QPushButton *m_navSettingsBtn = nullptr;
     QLabel *m_userPillLabel = nullptr;
 
+    // Consolidated sticky mini-bar shown while scrolled down
+    QWidget *m_stickyBar = nullptr;
+    QPushButton *m_stickyTopBtn = nullptr;
+    QPushButton *m_stickyBackBtn = nullptr;
+    QLabel *m_stickyTitleLabel = nullptr;
+    QPushButton *m_stickySearchBtn = nullptr;
+    QPushButton *m_stickyViewBtn = nullptr;
+    bool m_headersCollapsed = false;
+    bool m_updatingCollapse = false;
+
     // Home section selector + list
+    QWidget *m_homeHeaderWidget = nullptr;
     QPushButton *m_homeResumeBtn = nullptr;
     QPushButton *m_homeNextBtn = nullptr;
     QPushButton *m_homeLatestBtn = nullptr;
+    QPushButton *m_homeViewModeBtn = nullptr;
     QListWidget *m_homeList = nullptr;
     int m_homeSection = 0; // 0=Resume, 1=NextUp, 2=Latest
     QVector<MediaItem> m_resumeItems;
     QVector<MediaItem> m_nextUpItems;
     QVector<MediaItem> m_latestItems;
 
-    // Libraries
+    // Libraries (with Music sub-tabs + per-library inline search)
+    QWidget *m_libHeaderWidget = nullptr;
     QWidget *m_libBarWidget = nullptr;
     QVector<QPushButton *> m_libViewButtons;
+    QWidget *m_musicSubBar = nullptr;
+    QPushButton *m_musicLibraryBtn = nullptr;
+    QPushButton *m_musicAlbumsBtn = nullptr;
+    QPushButton *m_musicPlaylistsBtn = nullptr;
+    int m_musicSubSection = 0; // 0=Library, 1=Albums, 2=Playlists
     QPushButton *m_libBackBtn = nullptr;
     QLabel *m_libBreadcrumbLabel = nullptr;
+    QPushButton *m_libSearchToggleBtn = nullptr;
+    QPushButton *m_libViewModeBtn = nullptr;
+    QWidget *m_libSearchBar = nullptr;
+    QLineEdit *m_libSearchEdit = nullptr;
+    QPushButton *m_libSearchOskBtn = nullptr;
+    QPushButton *m_libSearchClearBtn = nullptr;
     QListWidget *m_libList = nullptr;
     QVector<LibraryView> m_views;
+    QVector<LibraryView> m_visibleViews;
+    LibraryView m_playlistsView;
+    LibraryView m_activeLibrary;
     QVector<BrowseLevel> m_browsePath;
     QVector<MediaItem> m_libItems;
+    QString m_activeLibSearchTerm;
 
-    // Search
-    QLineEdit *m_searchEdit = nullptr;
-    QPushButton *m_searchOskBtn = nullptr;
-    QListWidget *m_searchList = nullptr;
-    QVector<MediaItem> m_searchItems;
-
-    // Action bar shared across Home/Lib/Search
+    // Action bar shared across Home/Libraries
     QWidget *m_actionBar = nullptr;
     QLabel *m_selectedSummaryLabel = nullptr;
     QPushButton *m_openItemBtn = nullptr;
@@ -227,6 +248,7 @@ private:
 
     // Settings
     QComboBox *m_settingsThemeCombo = nullptr;
+    QComboBox *m_settingsViewModeCombo = nullptr;
     QComboBox *m_settingsOskMirrorCombo = nullptr;
     QComboBox *m_settingsHwdecCombo = nullptr;
     QComboBox *m_settingsBitrateCombo = nullptr;
@@ -296,6 +318,17 @@ private:
 
     void applyTheme();
     void setThemeMode(ThemeMode mode, bool persist = true);
+    void setLibraryViewMode(const QString &modeKey, bool persist = true);
+    void cycleLibraryViewMode();
+    void applyViewModeToList(QListWidget *list);
+    void selectLibraryView(const LibraryView &v);
+    void switchMusicSubSection(int idx);
+    void runLibrarySearch();
+    void clearLibrarySearch(bool refetch = true);
+    void setHeadersCollapsed(bool collapsed);
+    void updateStickyBar();
+    static bool isMusicView(const LibraryView &v);
+    static bool isPlaylistsView(const LibraryView &v);
     void updateActionBar(const MediaItem &item);
     void populateItemList(QListWidget *list, const QVector<MediaItem> &items);
     void switchHomeSection(int idx);

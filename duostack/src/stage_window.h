@@ -81,6 +81,7 @@ private:
     QLabel *m_welcomeStatus = nullptr;
 
     ShowcaseWidget *m_showcasePage = nullptr;
+    QWidget *m_infoWrap = nullptr;
     QLabel *m_posterLabel = nullptr;
     QLabel *m_titleLabel = nullptr;
     QLabel *m_subtitleLabel = nullptr;
@@ -96,7 +97,11 @@ private:
 
     MediaItem m_currentItem;
     QString m_expectedPosterKey;
+    QString m_fallbackPosterKey;
     QString m_expectedBackdropKey;
+    QString m_fallbackBackdropKey;
+    bool m_gotPoster = false;
+    bool m_gotBackdrop = false;
     bool m_inhibited = false;
     unsigned int m_inhibitCookie = 0;
 

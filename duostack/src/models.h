@@ -14,6 +14,7 @@ struct AppConfig {
     QString deviceId;
     QString hwdecMode = QStringLiteral("no");
     QString themeMode = QStringLiteral("amoled");
+    QString libraryViewMode = QStringLiteral("compact"); // cards | compact | list
     int maxBitrateMbps = 0; // 0 = Direct Play / Original
     double subtitleScale = 1.0;
     int defaultVolume = 100;
@@ -84,6 +85,9 @@ struct MediaItem {
     QString primaryImageTag;
     QString backdropImageTag;
     QString seriesPrimaryImageTag;
+    QString parentBackdropItemId;
+    QString albumId;
+    QString albumPrimaryImageTag;
     QVector<ChapterInfo> chapters;
 
     double runtimeSeconds() const {
@@ -94,10 +98,16 @@ struct MediaItem {
         return static_cast<double>(playbackPositionTicks) / 10000000.0;
     }
 
+    bool isSquareArtworkType() const {
+        return type == QLatin1String("MusicAlbum") || type == QLatin1String("MusicArtist") ||
+               type == QLatin1String("Audio") || type == QLatin1String("Playlist");
+    }
+
     bool canBrowseChildren() const {
         return isFolder || type == QLatin1String("Series") || type == QLatin1String("Season") ||
                type == QLatin1String("BoxSet") || type == QLatin1String("CollectionFolder") ||
-               type == QLatin1String("Folder");
+               type == QLatin1String("Folder") || type == QLatin1String("MusicArtist") ||
+               type == QLatin1String("MusicAlbum") || type == QLatin1String("Playlist");
     }
 
     QString displayTitle() const {
@@ -114,9 +124,27 @@ struct MediaItem {
     }
 
     QString posterTargetId() const {
+        // For Episodes, Jellyfin's item Primary is a 16:9 episode still frame that crops poorly
+        // in portrait poster slots and can spoil scenes; prefer the Series cover poster instead.
+        if (type == QLatin1String("Episode") && !seriesId.isEmpty())
+            return seriesId;
+        if (type == QLatin1String("Audio") && primaryImageTag.isEmpty() && !albumId.isEmpty())
+            return albumId;
         if (!primaryImageTag.isEmpty())
             return id;
         if (!seriesId.isEmpty() && !seriesPrimaryImageTag.isEmpty())
+            return seriesId;
+        if (!albumId.isEmpty())
+            return albumId;
+        return id;
+    }
+
+    QString backdropTargetId() const {
+        if (!backdropImageTag.isEmpty())
+            return id;
+        if (!parentBackdropItemId.isEmpty())
+            return parentBackdropItemId;
+        if (!seriesId.isEmpty())
             return seriesId;
         return id;
     }

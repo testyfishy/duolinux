@@ -17,6 +17,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHideEvent>
@@ -27,10 +28,12 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QScroller>
 #include <QShowEvent>
 #include <QSignalBlocker>
@@ -51,21 +54,48 @@ namespace duofin {
 
 namespace {
 
-constexpr int kThumbWidth = 54;
-constexpr int kThumbHeight = 78;
+constexpr int kListThumbW = 46;
+constexpr int kListThumbH = 66;
+constexpr int kCompactThumbW = 32;
+constexpr int kCompactThumbH = 44;
+constexpr int kCardThumbW = 148;
+constexpr int kCardThumbH = 178;
+
+QString normalizeViewMode(const QString &mode) {
+    if (mode == QLatin1String("cards") || mode == QLatin1String("list") || mode == QLatin1String("compact"))
+        return mode;
+    return QStringLiteral("compact");
+}
+
+QString viewModeButtonText(const QString &mode) {
+    if (mode == QLatin1String("cards"))
+        return QStringLiteral("⊞ Cards");
+    if (mode == QLatin1String("list"))
+        return QStringLiteral("▤ List");
+    return QStringLiteral("☰ Compact");
+}
+
+QSize thumbSizeForMode(const QString &mode) {
+    if (mode == QLatin1String("cards"))
+        return QSize(kCardThumbW, kCardThumbH);
+    if (mode == QLatin1String("list"))
+        return QSize(kListThumbW, kListThumbH);
+    return QSize(kCompactThumbW, kCompactThumbH);
+}
+
+int requestWidthForMode(const QString &mode) {
+    return (mode == QLatin1String("cards")) ? 240 : 160;
+}
 
 void enableTouchScroll(QAbstractItemView *view) {
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    view->setTextElideMode(Qt::ElideRight);
     QScroller::grabGesture(view->viewport(), QScroller::LeftMouseButtonGesture);
 }
 
 void enableTouchScroll(QScrollArea *area) {
-    QScroller::grabGesture(area->viewport(), QScroller::LeftMouseButtonGesture);
-}
-
-void enableHorizontalTouchScroll(QScrollArea *area) {
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     QScroller::grabGesture(area->viewport(), QScroller::LeftMouseButtonGesture);
 }
 
@@ -73,20 +103,64 @@ void enableTouchCombo(QComboBox *cb) {
     if (!cb || !cb->view())
         return;
     cb->view()->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    cb->view()->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     QScroller::grabGesture(cb->view()->viewport(), QScroller::LeftMouseButtonGesture);
 }
 
-QIcon placeholderThumbIcon() {
-    static QIcon icon;
-    if (icon.isNull()) {
-        QPixmap px(kThumbWidth, kThumbHeight);
-        px.fill(QColor(16, 20, 29));
-        QPainter p(&px);
-        p.setPen(QColor(42, 54, 74));
-        p.drawRect(0, 0, kThumbWidth - 1, kThumbHeight - 1);
-        icon = QIcon(px);
+QPixmap roundedThumbPixmap(const QPixmap &src, const QSize &targetSize, int radius) {
+    if (src.isNull())
+        return {};
+    const QPixmap scaled = src.scaled(targetSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    QPixmap dst(targetSize);
+    dst.fill(Qt::transparent);
+    QPainter p(&dst);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPainterPath path;
+    path.addRoundedRect(QRectF(0, 0, targetSize.width(), targetSize.height()), radius, radius);
+    p.setClipPath(path);
+    const int sx = (scaled.width() - targetSize.width()) / 2;
+    const int sy = (scaled.height() - targetSize.height()) / 2;
+    p.drawPixmap(-sx, -sy, scaled);
+    return dst;
+}
+
+QIcon placeholderThumbIcon(const QSize &sz) {
+    QPixmap px(sz);
+    px.fill(QColor(16, 20, 29));
+    QPainter p(&px);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(QColor(42, 54, 74));
+    p.drawRoundedRect(QRectF(0.5, 0.5, sz.width() - 1.0, sz.height() - 1.0), 6.0, 6.0);
+    return QIcon(px);
+}
+
+QString formatCompactLabel(const MediaItem &item) {
+    QString title = item.displayTitle();
+    QStringList badges;
+    if (item.runtimeTicks > 0)
+        badges.append(QStringLiteral("%1m").arg(std::max(1, static_cast<int>(item.runtimeSeconds() / 60.0))));
+    if (item.playbackPositionTicks > 0)
+        badges.append(QStringLiteral("▶ %1").arg(formatDuration(item.resumeSeconds())));
+    else if (item.played)
+        badges.append(QStringLiteral("✓"));
+    else if (item.childCount > 0 && item.canBrowseChildren())
+        badges.append(QStringLiteral("%1").arg(item.childCount));
+    if (badges.isEmpty())
+        return title;
+    return title + QStringLiteral("  ·  ") + badges.join(QStringLiteral(" · "));
+}
+
+QString formatCardLabel(const MediaItem &item) {
+    if (item.type == QLatin1String("Episode") && item.episodeNumber > 0) {
+        const QString se = QStringLiteral("S%1E%2")
+                               .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
+                               .arg(item.episodeNumber, 2, 10, QLatin1Char('0'));
+        return item.seriesName.isEmpty() ? QStringLiteral("%1 · %2").arg(se, item.name)
+                                         : QStringLiteral("%1\n%2 · %3").arg(item.seriesName, se, item.name);
     }
-    return icon;
+    if (item.productionYear > 0 && item.type == QLatin1String("Movie"))
+        return QStringLiteral("%1 (%2)").arg(item.name).arg(item.productionYear);
+    return item.name;
 }
 
 QString formatListSubtitle(const MediaItem &item) {
@@ -312,12 +386,12 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
         if (m_oskWatcher && m_oskWatcher->isKeyboardOpen())
             syncOskUiState();
     });
-    for (QLineEdit *le : {m_serverEdit, m_userEdit, m_passEdit, m_searchEdit, m_settingsTestFileEdit}) {
+    for (QLineEdit *le : {m_serverEdit, m_userEdit, m_passEdit, m_libSearchEdit, m_settingsTestFileEdit}) {
         if (le)
             connect(le, &QLineEdit::textChanged, this, [this]() { syncOskUiState(); });
     }
     if (!duoshared::DuoOskWatcher::isOskScriptAvailable()) {
-        for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn, m_settingsTestOskBtn}) {
+        for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_libSearchOskBtn, m_settingsTestOskBtn}) {
             if (b)
                 b->hide();
         }
@@ -605,10 +679,10 @@ QWidget *DeckWindow::createBrowsePage() {
     auto *page = new QWidget(this);
     page->setObjectName(QStringLiteral("PageContainer"));
     auto *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(12, 10, 12, 10);
-    lay->setSpacing(8);
+    lay->setContentsMargins(10, 6, 10, 6);
+    lay->setSpacing(6);
 
-    // Top Navigation Bar (hidden while bottom OSK is active so inputs stay visible)
+    // Top Navigation Bar (Home | Libraries | Settings; collapses automatically while scrolled down)
     m_browseNavWidget = new QWidget(page);
     auto *navRow = new QHBoxLayout(m_browseNavWidget);
     navRow->setContentsMargins(0, 0, 0, 0);
@@ -616,34 +690,83 @@ QWidget *DeckWindow::createBrowsePage() {
 
     m_navHomeBtn = new QPushButton(QStringLiteral("Home"), m_browseNavWidget);
     m_navLibBtn = new QPushButton(QStringLiteral("Libraries"), m_browseNavWidget);
-    m_navSearchBtn = new QPushButton(QStringLiteral("Search"), m_browseNavWidget);
     m_navSettingsBtn = new QPushButton(QStringLiteral("Settings"), m_browseNavWidget);
-    for (QPushButton *b : {m_navHomeBtn, m_navLibBtn, m_navSearchBtn, m_navSettingsBtn}) {
+    for (QPushButton *b : {m_navHomeBtn, m_navLibBtn, m_navSettingsBtn}) {
         b->setCheckable(true);
-        b->setMinimumHeight(48);
+        b->setMinimumHeight(40);
     }
 
     connect(m_navHomeBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(0); });
     connect(m_navLibBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(1); });
-    connect(m_navSearchBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(2); });
-    connect(m_navSettingsBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(3); });
+    connect(m_navSettingsBtn, &QPushButton::clicked, this, [this]() { switchBrowseTab(2); });
 
     m_userPillLabel = new QLabel(QStringLiteral("Ready"), m_browseNavWidget);
     m_userPillLabel->setObjectName(QStringLiteral("UserPill"));
-    m_userPillLabel->setMaximumWidth(180);
+    m_userPillLabel->setMaximumWidth(160);
 
     auto *quitBtn = new QPushButton(QStringLiteral("Quit"), m_browseNavWidget);
-    quitBtn->setMinimumSize(82, 48);
+    quitBtn->setMinimumSize(76, 40);
     connect(quitBtn, &QPushButton::clicked, this, [this]() { close(); });
 
     navRow->addWidget(m_navHomeBtn);
     navRow->addWidget(m_navLibBtn);
-    navRow->addWidget(m_navSearchBtn);
     navRow->addWidget(m_navSettingsBtn);
     navRow->addStretch(1);
     navRow->addWidget(m_userPillLabel);
     navRow->addWidget(quitBtn);
     lay->addWidget(m_browseNavWidget);
+
+    // Consolidated Sticky Mini-Bar (shown automatically when scrolling down to maximize viewport)
+    auto *stickyFrame = new QFrame(page);
+    stickyFrame->setObjectName(QStringLiteral("StickyMiniBar"));
+    m_stickyBar = stickyFrame;
+    auto *stickyLay = new QHBoxLayout(m_stickyBar);
+    stickyLay->setContentsMargins(8, 3, 8, 3);
+    stickyLay->setSpacing(6);
+
+    m_stickyTopBtn = new QPushButton(QStringLiteral("↑ Menu"), m_stickyBar);
+    m_stickyTopBtn->setObjectName(QStringLiteral("CompactPill"));
+    connect(m_stickyTopBtn, &QPushButton::clicked, this, [this]() {
+        if (m_browseStack->currentIndex() == 0 && m_homeList)
+            m_homeList->verticalScrollBar()->setValue(0);
+        else if (m_browseStack->currentIndex() == 1 && m_libList)
+            m_libList->verticalScrollBar()->setValue(0);
+        setHeadersCollapsed(false);
+    });
+
+    m_stickyBackBtn = new QPushButton(QStringLiteral("← Back"), m_stickyBar);
+    m_stickyBackBtn->setObjectName(QStringLiteral("CompactPill"));
+    connect(m_stickyBackBtn, &QPushButton::clicked, this, [this]() {
+        if (m_libBackBtn && m_libBackBtn->isEnabled())
+            m_libBackBtn->click();
+    });
+
+    m_stickyTitleLabel = new QLabel(QStringLiteral("Home"), m_stickyBar);
+    m_stickyTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
+    m_stickyTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
+    m_stickySearchBtn = new QPushButton(QStringLiteral("🔍"), m_stickyBar);
+    m_stickySearchBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_stickySearchBtn->setMinimumWidth(42);
+    connect(m_stickySearchBtn, &QPushButton::clicked, this, [this]() {
+        setHeadersCollapsed(false);
+        if (m_libSearchToggleBtn && !m_libSearchToggleBtn->isChecked())
+            m_libSearchToggleBtn->click();
+        else if (m_libSearchEdit)
+            m_libSearchEdit->setFocus();
+    });
+
+    m_stickyViewBtn = new QPushButton(viewModeButtonText(normalizeViewMode(m_cfg.libraryViewMode)), m_stickyBar);
+    m_stickyViewBtn->setObjectName(QStringLiteral("CompactPill"));
+    connect(m_stickyViewBtn, &QPushButton::clicked, this, &DeckWindow::cycleLibraryViewMode);
+
+    stickyLay->addWidget(m_stickyTopBtn);
+    stickyLay->addWidget(m_stickyBackBtn);
+    stickyLay->addWidget(m_stickyTitleLabel, 1);
+    stickyLay->addWidget(m_stickySearchBtn);
+    stickyLay->addWidget(m_stickyViewBtn);
+    m_stickyBar->hide();
+    lay->addWidget(m_stickyBar);
 
     m_browseStack = new QStackedWidget(page);
     lay->addWidget(m_browseStack, 1);
@@ -653,34 +776,48 @@ QWidget *DeckWindow::createBrowsePage() {
     homePage->setObjectName(QStringLiteral("PageContainer"));
     auto *homeLay = new QVBoxLayout(homePage);
     homeLay->setContentsMargins(0, 0, 0, 0);
-    homeLay->setSpacing(8);
+    homeLay->setSpacing(6);
 
-    auto *hFilterRow = new QHBoxLayout();
-    hFilterRow->setSpacing(8);
-    m_homeResumeBtn = new QPushButton(QStringLiteral("Continue Watching"), homePage);
-    m_homeNextBtn = new QPushButton(QStringLiteral("Next Up"), homePage);
-    m_homeLatestBtn = new QPushButton(QStringLiteral("Recently Added"), homePage);
-    auto *refreshBtn = new QPushButton(QStringLiteral("Refresh"), homePage);
-    refreshBtn->setMinimumSize(102, 46);
+    m_homeHeaderWidget = new QWidget(homePage);
+    auto *hFilterRow = new QHBoxLayout(m_homeHeaderWidget);
+    hFilterRow->setContentsMargins(0, 0, 0, 0);
+    hFilterRow->setSpacing(6);
+    m_homeResumeBtn = new QPushButton(QStringLiteral("Continue Watching"), m_homeHeaderWidget);
+    m_homeNextBtn = new QPushButton(QStringLiteral("Next Up"), m_homeHeaderWidget);
+    m_homeLatestBtn = new QPushButton(QStringLiteral("Recently Added"), m_homeHeaderWidget);
+    m_homeViewModeBtn = new QPushButton(viewModeButtonText(normalizeViewMode(m_cfg.libraryViewMode)), m_homeHeaderWidget);
+    m_homeViewModeBtn->setObjectName(QStringLiteral("CompactPill"));
+    auto *refreshBtn = new QPushButton(QStringLiteral("↻"), m_homeHeaderWidget);
+    refreshBtn->setObjectName(QStringLiteral("CompactPill"));
+    refreshBtn->setMinimumWidth(42);
     for (QPushButton *b : {m_homeResumeBtn, m_homeNextBtn, m_homeLatestBtn}) {
         b->setCheckable(true);
-        b->setMinimumHeight(46);
+        b->setObjectName(QStringLiteral("CompactPill"));
     }
     connect(m_homeResumeBtn, &QPushButton::clicked, this, [this]() { switchHomeSection(0); });
     connect(m_homeNextBtn, &QPushButton::clicked, this, [this]() { switchHomeSection(1); });
     connect(m_homeLatestBtn, &QPushButton::clicked, this, [this]() { switchHomeSection(2); });
+    connect(m_homeViewModeBtn, &QPushButton::clicked, this, &DeckWindow::cycleLibraryViewMode);
     connect(refreshBtn, &QPushButton::clicked, this, [this]() { m_client->fetchHomeData(); });
     hFilterRow->addWidget(m_homeResumeBtn);
     hFilterRow->addWidget(m_homeNextBtn);
     hFilterRow->addWidget(m_homeLatestBtn);
     hFilterRow->addStretch(1);
+    hFilterRow->addWidget(m_homeViewModeBtn);
     hFilterRow->addWidget(refreshBtn);
-    homeLay->addLayout(hFilterRow);
+    homeLay->addWidget(m_homeHeaderWidget);
 
     m_homeList = new QListWidget(homePage);
-    m_homeList->setIconSize(QSize(kThumbWidth, kThumbHeight));
-    m_homeList->setSpacing(4);
     enableTouchScroll(m_homeList);
+    applyViewModeToList(m_homeList);
+    connect(m_homeList->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
+        if (m_updatingCollapse || m_browseStack->currentIndex() != 0)
+            return;
+        if (!m_headersCollapsed && val > 36)
+            setHeadersCollapsed(true);
+        else if (m_headersCollapsed && val <= 4)
+            setHeadersCollapsed(false);
+    });
     connect(m_homeList, &QListWidget::currentRowChanged, this, [this](int row) {
         const auto &vec = (m_homeSection == 0) ? m_resumeItems : (m_homeSection == 1 ? m_nextUpItems : m_latestItems);
         if (row >= 0 && row < vec.size())
@@ -699,51 +836,154 @@ QWidget *DeckWindow::createBrowsePage() {
     homeLay->addWidget(m_homeList, 1);
     m_browseStack->addWidget(homePage);
 
-    // Subpage 1: Libraries
+    // Subpage 1: Libraries (zero horizontal scroll, Music sub-tabs, per-library inline search)
     auto *libPage = new QWidget(page);
     libPage->setObjectName(QStringLiteral("PageContainer"));
     auto *libLay = new QVBoxLayout(libPage);
     libLay->setContentsMargins(0, 0, 0, 0);
-    libLay->setSpacing(6);
+    libLay->setSpacing(5);
 
-    auto *libScroll = new QScrollArea(libPage);
-    libScroll->setFixedHeight(54);
-    libScroll->setFrameShape(QFrame::NoFrame);
-    libScroll->setWidgetResizable(true);
-    enableHorizontalTouchScroll(libScroll);
+    m_libHeaderWidget = new QWidget(libPage);
+    auto *libHdrLay = new QVBoxLayout(m_libHeaderWidget);
+    libHdrLay->setContentsMargins(0, 0, 0, 0);
+    libHdrLay->setSpacing(5);
 
-    m_libBarWidget = new QWidget(libScroll);
+    // Non-scrolling wrapping grid for library pills (zero horizontal scroll ever)
+    m_libBarWidget = new QWidget(m_libHeaderWidget);
     m_libBarWidget->setObjectName(QStringLiteral("PageContainer"));
-    auto *libPillsLay = new QHBoxLayout(m_libBarWidget);
-    libPillsLay->setContentsMargins(0, 2, 0, 2);
-    libPillsLay->setSpacing(8);
-    libScroll->setWidget(m_libBarWidget);
-    libLay->addWidget(libScroll);
+    auto *libPillsGrid = new QGridLayout(m_libBarWidget);
+    libPillsGrid->setContentsMargins(0, 0, 0, 0);
+    libPillsGrid->setHorizontalSpacing(6);
+    libPillsGrid->setVerticalSpacing(5);
+    libHdrLay->addWidget(m_libBarWidget);
 
+    // Music sub-function bar (Artists/Folders | Albums | Playlists) — visible only inside Music library
+    m_musicSubBar = new QWidget(m_libHeaderWidget);
+    auto *musicSubLay = new QHBoxLayout(m_musicSubBar);
+    musicSubLay->setContentsMargins(0, 0, 0, 0);
+    musicSubLay->setSpacing(6);
+    m_musicLibraryBtn = new QPushButton(QStringLiteral("Artists && Library"), m_musicSubBar);
+    m_musicAlbumsBtn = new QPushButton(QStringLiteral("Albums"), m_musicSubBar);
+    m_musicPlaylistsBtn = new QPushButton(QStringLiteral("Playlists"), m_musicSubBar);
+    for (QPushButton *b : {m_musicLibraryBtn, m_musicAlbumsBtn, m_musicPlaylistsBtn}) {
+        b->setCheckable(true);
+        b->setObjectName(QStringLiteral("SubTabPill"));
+    }
+    connect(m_musicLibraryBtn, &QPushButton::clicked, this, [this]() { switchMusicSubSection(0); });
+    connect(m_musicAlbumsBtn, &QPushButton::clicked, this, [this]() { switchMusicSubSection(1); });
+    connect(m_musicPlaylistsBtn, &QPushButton::clicked, this, [this]() { switchMusicSubSection(2); });
+    musicSubLay->addWidget(m_musicLibraryBtn);
+    musicSubLay->addWidget(m_musicAlbumsBtn);
+    musicSubLay->addWidget(m_musicPlaylistsBtn);
+    musicSubLay->addStretch(1);
+    m_musicSubBar->hide();
+    libHdrLay->addWidget(m_musicSubBar);
+
+    // Breadcrumb + Per-Library Search Toggle + View Mode Toggle
     auto *crumbRow = new QHBoxLayout();
-    crumbRow->setSpacing(10);
-    m_libBackBtn = new QPushButton(QStringLiteral("← Back"), libPage);
-    m_libBackBtn->setMinimumSize(108, 46);
+    crumbRow->setSpacing(6);
+    m_libBackBtn = new QPushButton(QStringLiteral("← Back"), m_libHeaderWidget);
+    m_libBackBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_libBackBtn->setMinimumWidth(84);
     m_libBackBtn->setEnabled(false);
     connect(m_libBackBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_activeLibSearchTerm.isEmpty()) {
+            clearLibrarySearch(true);
+            return;
+        }
         if (m_browsePath.size() > 1) {
             m_browsePath.removeLast();
             const auto &top = m_browsePath.last();
-            m_libBreadcrumbLabel->setText(top.title);
+            QStringList crumbs;
+            for (const auto &lvl : std::as_const(m_browsePath))
+                crumbs.append(lvl.title);
+            m_libBreadcrumbLabel->setText(crumbs.join(QStringLiteral(" > ")));
             m_libBackBtn->setEnabled(m_browsePath.size() > 1);
+            updateStickyBar();
             m_client->fetchItems(QStringLiteral("lib"), top.parentId, top.includeTypes);
         }
     });
-    m_libBreadcrumbLabel = new QLabel(QStringLiteral("Select a library"), libPage);
+
+    m_libBreadcrumbLabel = new QLabel(QStringLiteral("Select a library"), m_libHeaderWidget);
     m_libBreadcrumbLabel->setObjectName(QStringLiteral("SectionHeading"));
+    m_libBreadcrumbLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
+    m_libSearchToggleBtn = new QPushButton(QStringLiteral("🔍 Search"), m_libHeaderWidget);
+    m_libSearchToggleBtn->setCheckable(true);
+    m_libSearchToggleBtn->setObjectName(QStringLiteral("CompactPill"));
+    connect(m_libSearchToggleBtn, &QPushButton::clicked, this, [this](bool checked) {
+        if (m_libSearchBar)
+            m_libSearchBar->setVisible(checked);
+        if (checked) {
+            setHeadersCollapsed(false);
+            if (m_libSearchEdit) {
+                m_libSearchEdit->setFocus();
+                m_activeInput = m_libSearchEdit;
+            }
+        } else {
+            duoshared::DuoOskWatcher::hideOsk();
+            if (!m_activeLibSearchTerm.isEmpty())
+                clearLibrarySearch(true);
+        }
+        syncOskUiState();
+    });
+
+    m_libViewModeBtn = new QPushButton(viewModeButtonText(normalizeViewMode(m_cfg.libraryViewMode)), m_libHeaderWidget);
+    m_libViewModeBtn->setObjectName(QStringLiteral("CompactPill"));
+    connect(m_libViewModeBtn, &QPushButton::clicked, this, &DeckWindow::cycleLibraryViewMode);
+
     crumbRow->addWidget(m_libBackBtn);
     crumbRow->addWidget(m_libBreadcrumbLabel, 1);
-    libLay->addLayout(crumbRow);
+    crumbRow->addWidget(m_libSearchToggleBtn);
+    crumbRow->addWidget(m_libViewModeBtn);
+    libHdrLay->addLayout(crumbRow);
+
+    // Inline Per-Library Search Bar (scoped strictly to the active library's ParentId)
+    m_libSearchBar = new QWidget(m_libHeaderWidget);
+    auto *sRow = new QHBoxLayout(m_libSearchBar);
+    sRow->setContentsMargins(0, 0, 0, 0);
+    sRow->setSpacing(6);
+    m_libSearchEdit = new QLineEdit(m_libSearchBar);
+    m_libSearchEdit->setPlaceholderText(QStringLiteral("Search inside library..."));
+    auto *goBtn = new QPushButton(QStringLiteral("Search"), m_libSearchBar);
+    goBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    goBtn->setMinimumWidth(88);
+    m_libSearchOskBtn = new QPushButton(QStringLiteral("⌨"), m_libSearchBar);
+    m_libSearchOskBtn->setMinimumSize(50, 38);
+    connect(m_libSearchOskBtn, &QPushButton::clicked, this, [this]() {
+        m_libSearchEdit->setFocus();
+        m_activeInput = m_libSearchEdit;
+        duoshared::DuoOskWatcher::toggleOsk();
+    });
+    m_libSearchClearBtn = new QPushButton(QStringLiteral("✕"), m_libSearchBar);
+    m_libSearchClearBtn->setMinimumSize(44, 38);
+    connect(m_libSearchClearBtn, &QPushButton::clicked, this, [this]() {
+        clearLibrarySearch(true);
+    });
+    connect(goBtn, &QPushButton::clicked, this, &DeckWindow::runLibrarySearch);
+    connect(m_libSearchEdit, &QLineEdit::returnPressed, this, &DeckWindow::runLibrarySearch);
+    sRow->addWidget(m_libSearchEdit, 1);
+    sRow->addWidget(goBtn);
+    sRow->addWidget(m_libSearchOskBtn);
+    sRow->addWidget(m_libSearchClearBtn);
+    m_libSearchBar->hide();
+    libHdrLay->addWidget(m_libSearchBar);
+
+    libLay->addWidget(m_libHeaderWidget);
 
     m_libList = new QListWidget(libPage);
-    m_libList->setIconSize(QSize(kThumbWidth, kThumbHeight));
-    m_libList->setSpacing(4);
     enableTouchScroll(m_libList);
+    applyViewModeToList(m_libList);
+    connect(m_libList->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
+        if (m_updatingCollapse || m_browseStack->currentIndex() != 1)
+            return;
+        if (m_libSearchBar && m_libSearchBar->isVisible())
+            return;
+        if (!m_headersCollapsed && val > 36)
+            setHeadersCollapsed(true);
+        else if (m_headersCollapsed && val <= 4)
+            setHeadersCollapsed(false);
+    });
     connect(m_libList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_libItems.size())
             updateActionBar(m_libItems[row]);
@@ -760,62 +1000,7 @@ QWidget *DeckWindow::createBrowsePage() {
     libLay->addWidget(m_libList, 1);
     m_browseStack->addWidget(libPage);
 
-    // Subpage 2: Search
-    auto *searchPage = new QWidget(page);
-    searchPage->setObjectName(QStringLiteral("PageContainer"));
-    auto *searchLay = new QVBoxLayout(searchPage);
-    searchLay->setContentsMargins(0, 0, 0, 0);
-    searchLay->setSpacing(8);
-
-    auto *sRow = new QHBoxLayout();
-    sRow->setSpacing(10);
-    m_searchEdit = new QLineEdit(searchPage);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Search movies, series, episodes..."));
-    auto *goBtn = new QPushButton(QStringLiteral("Search"), searchPage);
-    goBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    goBtn->setMinimumSize(116, 48);
-    auto runSearch = [this]() {
-        const QString term = m_searchEdit->text().trimmed();
-        if (!term.isEmpty()) {
-            duoshared::DuoOskWatcher::hideOsk();
-            m_client->fetchItems(QStringLiteral("search"), {}, {}, term, 0, 80);
-        }
-    };
-    m_searchOskBtn = new QPushButton(QStringLiteral("⌨"), searchPage);
-    m_searchOskBtn->setMinimumSize(54, 48);
-    connect(m_searchOskBtn, &QPushButton::clicked, this, [this]() {
-        m_searchEdit->setFocus();
-        m_activeInput = m_searchEdit;
-        duoshared::DuoOskWatcher::toggleOsk();
-    });
-    connect(goBtn, &QPushButton::clicked, this, runSearch);
-    connect(m_searchEdit, &QLineEdit::returnPressed, this, runSearch);
-    sRow->addWidget(m_searchEdit, 1);
-    sRow->addWidget(goBtn);
-    sRow->addWidget(m_searchOskBtn);
-    searchLay->addLayout(sRow);
-
-    m_searchList = new QListWidget(searchPage);
-    m_searchList->setIconSize(QSize(kThumbWidth, kThumbHeight));
-    m_searchList->setSpacing(4);
-    enableTouchScroll(m_searchList);
-    connect(m_searchList, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row >= 0 && row < m_searchItems.size())
-            updateActionBar(m_searchItems[row]);
-    });
-    connect(m_searchList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
-        const int row = m_searchList->currentRow();
-        if (row >= 0 && row < m_searchItems.size()) {
-            if (m_searchItems[row].canBrowseChildren())
-                openBrowseItem(m_searchItems[row]);
-            else
-                playBrowseItem(m_searchItems[row]);
-        }
-    });
-    searchLay->addWidget(m_searchList, 1);
-    m_browseStack->addWidget(searchPage);
-
-    // Subpage 3: Settings
+    // Subpage 2: Settings
     auto *settingsScroll = new QScrollArea(page);
     settingsScroll->setFrameShape(QFrame::NoFrame);
     settingsScroll->setWidgetResizable(true);
@@ -834,6 +1019,19 @@ QWidget *DeckWindow::createBrowsePage() {
         if (m_syncingControls)
             return;
         setThemeMode(parseThemeMode(m_settingsThemeCombo->currentData().toString()), true);
+    });
+
+    m_settingsViewModeCombo = new QComboBox(settingsInner);
+    m_settingsViewModeCombo->addItem(QStringLiteral("Compact List (More Items Per Screen)"), QStringLiteral("compact"));
+    m_settingsViewModeCombo->addItem(QStringLiteral("Card Grid (Poster Cards)"), QStringLiteral("cards"));
+    m_settingsViewModeCombo->addItem(QStringLiteral("Detailed List (Large Thumbnails)"), QStringLiteral("list"));
+    enableTouchCombo(m_settingsViewModeCombo);
+    if (const int vIdx = m_settingsViewModeCombo->findData(normalizeViewMode(m_cfg.libraryViewMode)); vIdx >= 0)
+        m_settingsViewModeCombo->setCurrentIndex(vIdx);
+    connect(m_settingsViewModeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        if (m_syncingControls)
+            return;
+        setLibraryViewMode(m_settingsViewModeCombo->currentData().toString(), true);
     });
 
     m_settingsOskMirrorCombo = new QComboBox(settingsInner);
@@ -963,9 +1161,13 @@ QWidget *DeckWindow::createBrowsePage() {
         saveConfig();
 
         m_views.clear();
+        m_visibleViews.clear();
+        m_playlistsView = LibraryView{};
+        m_activeLibrary = LibraryView{};
         m_browsePath.clear();
+        m_activeLibSearchTerm.clear();
         m_libViewButtons.clear();
-        if (auto *libLay = qobject_cast<QHBoxLayout *>(m_libBarWidget->layout())) {
+        if (auto *libLay = m_libBarWidget->layout()) {
             while (libLay->count() > 0) {
                 auto *it = libLay->takeAt(0);
                 if (it->widget())
@@ -973,18 +1175,24 @@ QWidget *DeckWindow::createBrowsePage() {
                 delete it;
             }
         }
+        if (m_musicSubBar)
+            m_musicSubBar->hide();
+        if (m_libSearchEdit)
+            m_libSearchEdit->clear();
+        if (m_libSearchToggleBtn)
+            m_libSearchToggleBtn->setChecked(false);
+        if (m_libSearchBar)
+            m_libSearchBar->hide();
 
         m_resumeItems.clear();
         m_nextUpItems.clear();
         m_latestItems.clear();
         m_libItems.clear();
-        m_searchItems.clear();
         m_episodeQueue.clear();
         m_thumbTargets.clear();
 
         m_homeList->clear();
         m_libList->clear();
-        m_searchList->clear();
         m_chaptersList->clear();
         m_queueList->clear();
 
@@ -996,6 +1204,7 @@ QWidget *DeckWindow::createBrowsePage() {
         m_playItemBtn->setEnabled(false);
         m_libBreadcrumbLabel->setText(QStringLiteral("Select a library"));
         m_libBackBtn->setEnabled(false);
+        setHeadersCollapsed(false);
 
         m_userPillLabel->setText(QStringLiteral("Ready"));
         m_settingsAccountLabel->setText(QStringLiteral("Not signed in"));
@@ -1014,6 +1223,7 @@ QWidget *DeckWindow::createBrowsePage() {
     acctCol->addLayout(acctBtns);
 
     form->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
+    form->addRow(QStringLiteral("Library View Mode"), m_settingsViewModeCombo);
     form->addRow(QStringLiteral("On-Screen Keyboard"), m_settingsOskMirrorCombo);
     form->addRow(QStringLiteral("Hardware Decode"), m_settingsHwdecCombo);
     form->addRow(QStringLiteral("Max Streaming Quality"), m_settingsBitrateCombo);
@@ -1026,20 +1236,20 @@ QWidget *DeckWindow::createBrowsePage() {
     settingsScroll->setWidget(settingsInner);
     m_browseStack->addWidget(settingsScroll);
 
-    // Shared Bottom Action Bar
+    // Shared Bottom Action Bar (compact height so browse lists get maximum rows)
     auto *actionFrame = new QFrame(page);
     actionFrame->setObjectName(QStringLiteral("ActionBar"));
     m_actionBar = actionFrame;
     auto *actLay = new QHBoxLayout(m_actionBar);
-    actLay->setContentsMargins(12, 8, 12, 8);
-    actLay->setSpacing(10);
+    actLay->setContentsMargins(10, 5, 10, 5);
+    actLay->setSpacing(8);
 
     m_selectedSummaryLabel = new QLabel(QStringLiteral("Select an item to preview on top screen"), m_actionBar);
     m_selectedSummaryLabel->setObjectName(QStringLiteral("ActionSummary"));
     m_selectedSummaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     m_openItemBtn = new QPushButton(QStringLiteral("Open"), m_actionBar);
-    m_openItemBtn->setMinimumSize(104, 50);
+    m_openItemBtn->setMinimumSize(98, 40);
     m_openItemBtn->hide();
     connect(m_openItemBtn, &QPushButton::clicked, this, [this]() {
         if (!m_hasSelectedItem)
@@ -1052,7 +1262,7 @@ QWidget *DeckWindow::createBrowsePage() {
 
     m_playItemBtn = new QPushButton(QStringLiteral("▶ Play"), m_actionBar);
     m_playItemBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_playItemBtn->setMinimumSize(168, 52);
+    m_playItemBtn->setMinimumSize(150, 42);
     m_playItemBtn->setEnabled(false);
     connect(m_playItemBtn, &QPushButton::clicked, this, [this]() {
         if (m_hasSelectedItem) {
@@ -1733,6 +1943,255 @@ void DeckWindow::onAuthenticated(bool ok,
     m_client->fetchHomeData();
 }
 
+bool DeckWindow::isMusicView(const LibraryView &v) {
+    return v.collectionType.compare(QLatin1String("music"), Qt::CaseInsensitive) == 0 ||
+           v.name.contains(QLatin1String("music"), Qt::CaseInsensitive);
+}
+
+bool DeckWindow::isPlaylistsView(const LibraryView &v) {
+    return v.collectionType.compare(QLatin1String("playlists"), Qt::CaseInsensitive) == 0 ||
+           v.name.compare(QLatin1String("Playlists"), Qt::CaseInsensitive) == 0;
+}
+
+void DeckWindow::applyViewModeToList(QListWidget *list) {
+    if (!list)
+        return;
+    const QString mode = normalizeViewMode(m_cfg.libraryViewMode);
+    list->setProperty("viewDensity", mode);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->setResizeMode(QListView::Adjust);
+    list->setMovement(QListView::Static);
+
+    if (mode == QLatin1String("cards")) {
+        list->setViewMode(QListView::IconMode);
+        list->setFlow(QListView::LeftToRight);
+        list->setWrapping(true);
+        list->setWordWrap(true);
+        list->setUniformItemSizes(true);
+        list->setSpacing(6);
+        list->setIconSize(QSize(kCardThumbW, kCardThumbH));
+        list->setGridSize(QSize(176, 232));
+        list->setTextElideMode(Qt::ElideRight);
+    } else if (mode == QLatin1String("list")) {
+        list->setViewMode(QListView::ListMode);
+        list->setFlow(QListView::TopToBottom);
+        list->setWrapping(false);
+        list->setWordWrap(false);
+        list->setUniformItemSizes(true);
+        list->setSpacing(3);
+        list->setIconSize(QSize(kListThumbW, kListThumbH));
+        list->setGridSize(QSize());
+        list->setTextElideMode(Qt::ElideRight);
+    } else {
+        list->setViewMode(QListView::ListMode);
+        list->setFlow(QListView::TopToBottom);
+        list->setWrapping(false);
+        list->setWordWrap(false);
+        list->setUniformItemSizes(true);
+        list->setSpacing(2);
+        list->setIconSize(QSize(kCompactThumbW, kCompactThumbH));
+        list->setGridSize(QSize());
+        list->setTextElideMode(Qt::ElideRight);
+    }
+
+    list->style()->unpolish(list);
+    list->style()->polish(list);
+    list->updateGeometry();
+}
+
+void DeckWindow::setLibraryViewMode(const QString &modeKey, bool persist) {
+    const QString norm = normalizeViewMode(modeKey);
+    m_cfg.libraryViewMode = norm;
+    const QString btnTxt = viewModeButtonText(norm);
+    for (QPushButton *b : {m_homeViewModeBtn, m_libViewModeBtn, m_stickyViewBtn}) {
+        if (b)
+            b->setText(btnTxt);
+    }
+    if (m_settingsViewModeCombo) {
+        const QSignalBlocker blocker(m_settingsViewModeCombo);
+        if (const int idx = m_settingsViewModeCombo->findData(norm); idx >= 0)
+            m_settingsViewModeCombo->setCurrentIndex(idx);
+    }
+    applyViewModeToList(m_homeList);
+    applyViewModeToList(m_libList);
+    const auto &homeVec = (m_homeSection == 0) ? m_resumeItems : (m_homeSection == 1 ? m_nextUpItems : m_latestItems);
+    if (!homeVec.isEmpty())
+        populateItemList(m_homeList, homeVec);
+    if (!m_libItems.isEmpty())
+        populateItemList(m_libList, m_libItems);
+    if (persist)
+        saveConfig();
+}
+
+void DeckWindow::cycleLibraryViewMode() {
+    const QString cur = normalizeViewMode(m_cfg.libraryViewMode);
+    if (cur == QLatin1String("compact"))
+        setLibraryViewMode(QStringLiteral("cards"), true);
+    else if (cur == QLatin1String("cards"))
+        setLibraryViewMode(QStringLiteral("list"), true);
+    else
+        setLibraryViewMode(QStringLiteral("compact"), true);
+}
+
+void DeckWindow::setHeadersCollapsed(bool collapsed) {
+    const int bIdx = m_browseStack ? m_browseStack->currentIndex() : 0;
+    const bool allowCollapse = (bIdx == 0 || bIdx == 1) &&
+                               !(m_oskWatcher && m_oskWatcher->isKeyboardOpen()) &&
+                               !(bIdx == 1 && m_libSearchBar && m_libSearchBar->isVisible());
+    const bool next = collapsed && allowCollapse;
+    if (next == m_headersCollapsed && m_stickyBar && m_stickyBar->isVisible() == next)
+        return;
+    m_updatingCollapse = true;
+    m_headersCollapsed = next;
+    if (m_browseNavWidget)
+        m_browseNavWidget->setVisible(!next);
+    if (m_homeHeaderWidget)
+        m_homeHeaderWidget->setVisible(!next);
+    if (m_libHeaderWidget)
+        m_libHeaderWidget->setVisible(!next);
+    if (m_stickyBar)
+        m_stickyBar->setVisible(next);
+    updateStickyBar();
+    m_updatingCollapse = false;
+}
+
+void DeckWindow::updateStickyBar() {
+    if (!m_stickyBar || !m_browseStack)
+        return;
+    const int bIdx = m_browseStack->currentIndex();
+    if (bIdx == 0) {
+        const QString sec = (m_homeSection == 0)
+                                ? QStringLiteral("Home · Continue Watching")
+                                : (m_homeSection == 1 ? QStringLiteral("Home · Next Up")
+                                                      : QStringLiteral("Home · Recently Added"));
+        m_stickyTitleLabel->setText(sec);
+        m_stickyBackBtn->hide();
+        m_stickySearchBtn->hide();
+    } else if (bIdx == 1) {
+        m_stickyTitleLabel->setText(m_libBreadcrumbLabel ? m_libBreadcrumbLabel->text() : QStringLiteral("Libraries"));
+        const bool canBack = m_libBackBtn && m_libBackBtn->isEnabled();
+        m_stickyBackBtn->setVisible(canBack);
+        m_stickySearchBtn->show();
+    }
+    if (m_stickyViewBtn)
+        m_stickyViewBtn->setText(viewModeButtonText(normalizeViewMode(m_cfg.libraryViewMode)));
+}
+
+void DeckWindow::selectLibraryView(const LibraryView &v) {
+    m_activeLibrary = v;
+    m_activeLibSearchTerm.clear();
+    m_musicSubSection = 0;
+    if (m_libSearchEdit) {
+        m_libSearchEdit->clear();
+        m_libSearchEdit->setPlaceholderText(QStringLiteral("Search inside %1...").arg(v.name));
+    }
+    if (m_libSearchToggleBtn)
+        m_libSearchToggleBtn->setChecked(false);
+    if (m_libSearchBar)
+        m_libSearchBar->hide();
+    setHeadersCollapsed(false);
+
+    const bool music = isMusicView(v);
+    if (m_musicSubBar)
+        m_musicSubBar->setVisible(music);
+    if (music) {
+        m_musicLibraryBtn->setChecked(true);
+        m_musicAlbumsBtn->setChecked(false);
+        m_musicPlaylistsBtn->setChecked(false);
+    }
+
+    m_browsePath = {{v.name, v.id, QString()}};
+    m_libBreadcrumbLabel->setText(v.name);
+    m_libBackBtn->setEnabled(false);
+    updateStickyBar();
+    m_client->fetchItems(QStringLiteral("lib"), v.id);
+}
+
+void DeckWindow::switchMusicSubSection(int idx) {
+    if (!isMusicView(m_activeLibrary))
+        return;
+    m_musicSubSection = idx;
+    m_musicLibraryBtn->setChecked(idx == 0);
+    m_musicAlbumsBtn->setChecked(idx == 1);
+    m_musicPlaylistsBtn->setChecked(idx == 2);
+    m_activeLibSearchTerm.clear();
+    if (m_libSearchEdit)
+        m_libSearchEdit->clear();
+    setHeadersCollapsed(false);
+
+    if (idx == 0) {
+        m_browsePath = {{m_activeLibrary.name, m_activeLibrary.id, QString()}};
+        m_libBreadcrumbLabel->setText(m_activeLibrary.name);
+        m_libBackBtn->setEnabled(false);
+        m_client->fetchItems(QStringLiteral("lib"), m_activeLibrary.id);
+    } else if (idx == 1) {
+        const QString title = QStringLiteral("%1 > Albums").arg(m_activeLibrary.name);
+        m_browsePath = {{title, m_activeLibrary.id, QStringLiteral("MusicAlbum")}};
+        m_libBreadcrumbLabel->setText(title);
+        m_libBackBtn->setEnabled(false);
+        m_client->fetchItems(QStringLiteral("lib"), m_activeLibrary.id, QStringLiteral("MusicAlbum"));
+    } else {
+        const QString title = QStringLiteral("%1 > Playlists").arg(m_activeLibrary.name);
+        if (!m_playlistsView.id.isEmpty()) {
+            m_browsePath = {{title, m_playlistsView.id, QString()}};
+            m_libBreadcrumbLabel->setText(title);
+            m_libBackBtn->setEnabled(false);
+            m_client->fetchItems(QStringLiteral("lib"), m_playlistsView.id);
+        } else {
+            m_browsePath = {{title, QString(), QStringLiteral("Playlist")}};
+            m_libBreadcrumbLabel->setText(title);
+            m_libBackBtn->setEnabled(false);
+            m_client->fetchItems(QStringLiteral("lib"), QString(), QStringLiteral("Playlist"));
+        }
+    }
+    updateStickyBar();
+}
+
+void DeckWindow::runLibrarySearch() {
+    if (!m_libSearchEdit)
+        return;
+    const QString term = m_libSearchEdit->text().trimmed();
+    if (term.isEmpty()) {
+        clearLibrarySearch(true);
+        return;
+    }
+    duoshared::DuoOskWatcher::hideOsk();
+    m_activeLibSearchTerm = term;
+    const QString scopeId = m_activeLibrary.id.isEmpty()
+                                ? (m_browsePath.isEmpty() ? QString() : m_browsePath.first().parentId)
+                                : m_activeLibrary.id;
+    const QString scopeName = m_activeLibrary.name.isEmpty() ? QStringLiteral("Library") : m_activeLibrary.name;
+    const QString types = isMusicView(m_activeLibrary)
+                              ? QStringLiteral("MusicArtist,MusicAlbum,Audio,Playlist")
+                              : QString();
+    m_libBreadcrumbLabel->setText(QStringLiteral("%1 · Search: \"%2\"").arg(scopeName, term));
+    m_libBackBtn->setEnabled(true);
+    updateStickyBar();
+    m_client->fetchItems(QStringLiteral("lib"), scopeId, types, term, 0, 100);
+}
+
+void DeckWindow::clearLibrarySearch(bool refetch) {
+    const bool hadSearch = !m_activeLibSearchTerm.isEmpty();
+    m_activeLibSearchTerm.clear();
+    if (m_libSearchEdit)
+        m_libSearchEdit->clear();
+    duoshared::DuoOskWatcher::hideOsk();
+    if (!m_browsePath.isEmpty()) {
+        QStringList crumbs;
+        for (const auto &lvl : std::as_const(m_browsePath))
+            crumbs.append(lvl.title);
+        m_libBreadcrumbLabel->setText(crumbs.join(QStringLiteral(" > ")));
+        m_libBackBtn->setEnabled(m_browsePath.size() > 1);
+        updateStickyBar();
+        if (refetch && hadSearch) {
+            const auto &top = m_browsePath.last();
+            m_client->fetchItems(QStringLiteral("lib"), top.parentId, top.includeTypes);
+        }
+    }
+    syncOskUiState();
+}
+
 void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const QString &error) {
     if (!ok) {
         if (error.contains(QLatin1String("401")) || error.contains(QLatin1String("Unauthorized"), Qt::CaseInsensitive)) {
@@ -1754,43 +2213,53 @@ void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const
         return;
     }
     m_views = views;
+    m_visibleViews.clear();
+    m_playlistsView = LibraryView{};
     m_libViewButtons.clear();
 
-    const QString activeRootId = m_browsePath.isEmpty() ? QString() : m_browsePath.first().parentId;
+    // Nest Playlists under Music rather than cluttering the top-level library bar
+    for (const auto &v : m_views) {
+        if (isPlaylistsView(v)) {
+            m_playlistsView = v;
+        } else {
+            m_visibleViews.append(v);
+        }
+    }
+    if (m_visibleViews.isEmpty())
+        m_visibleViews = m_views;
 
-    auto *lay = qobject_cast<QHBoxLayout *>(m_libBarWidget->layout());
-    while (lay && lay->count() > 0) {
-        auto *item = lay->takeAt(0);
+    const QString activeRootId = !m_activeLibrary.id.isEmpty()
+                                     ? m_activeLibrary.id
+                                     : (m_browsePath.isEmpty() ? QString() : m_browsePath.first().parentId);
+
+    auto *grid = qobject_cast<QGridLayout *>(m_libBarWidget->layout());
+    while (grid && grid->count() > 0) {
+        auto *item = grid->takeAt(0);
         if (item->widget())
             item->widget()->deleteLater();
         delete item;
     }
 
-    for (int i = 0; i < m_views.size(); ++i) {
-        const auto &v = m_views[i];
+    const int cols = (m_visibleViews.size() <= 5) ? std::max(1, static_cast<int>(m_visibleViews.size())) : 4;
+    for (int i = 0; i < m_visibleViews.size(); ++i) {
+        const auto &v = m_visibleViews[i];
         auto *btn = new QPushButton(v.name, m_libBarWidget);
         btn->setCheckable(true);
-        btn->setMinimumHeight(46);
+        btn->setObjectName(QStringLiteral("CompactPill"));
         const bool isCurrentRoot = !activeRootId.isEmpty() ? (v.id == activeRootId) : (i == 0);
         btn->setChecked(isCurrentRoot);
         connect(btn, &QPushButton::clicked, this, [this, btn, v]() {
             for (QPushButton *other : std::as_const(m_libViewButtons))
                 other->setChecked(other == btn);
-            m_browsePath = {{v.name, v.id, QString()}};
-            m_libBreadcrumbLabel->setText(v.name);
-            m_libBackBtn->setEnabled(false);
-            m_client->fetchItems(QStringLiteral("lib"), v.id);
+            selectLibraryView(v);
         });
         m_libViewButtons.append(btn);
-        lay->addWidget(btn);
+        if (grid)
+            grid->addWidget(btn, i / cols, i % cols);
     }
-    lay->addStretch(1);
 
-    if (!m_views.isEmpty() && m_browsePath.isEmpty()) {
-        const auto &first = m_views.first();
-        m_browsePath = {{first.name, first.id, QString()}};
-        m_libBreadcrumbLabel->setText(first.name);
-        m_client->fetchItems(QStringLiteral("lib"), first.id);
+    if (!m_visibleViews.isEmpty() && m_browsePath.isEmpty()) {
+        selectLibraryView(m_visibleViews.first());
     }
 }
 
@@ -1838,9 +2307,6 @@ void DeckWindow::onItemsLoaded(const QString &contextKey,
     if (contextKey == QLatin1String("lib")) {
         m_libItems = items;
         populateItemList(m_libList, m_libItems);
-    } else if (contextKey == QLatin1String("search")) {
-        m_searchItems = items;
-        populateItemList(m_searchList, m_searchItems);
         syncOskUiState();
     } else if (contextKey == QLatin1String("queue")) {
         m_episodeQueue = items;
@@ -1884,21 +2350,35 @@ void DeckWindow::populateItemList(QListWidget *list, const QVector<MediaItem> &i
             ++it;
     }
 
+    applyViewModeToList(list);
     list->clear();
-    const QIcon fallback = placeholderThumbIcon();
+    const QString mode = normalizeViewMode(m_cfg.libraryViewMode);
+    const QSize thumbSz = thumbSizeForMode(mode);
+    const int reqW = requestWidthForMode(mode);
+    const QIcon fallback = placeholderThumbIcon(thumbSz);
 
     for (int row = 0; row < items.size(); ++row) {
         const auto &item = items[row];
-        const QString line1 = item.displayTitle();
-        const QString line2 = formatListSubtitle(item);
-        auto *rowItem = new QListWidgetItem(fallback, line2.isEmpty() ? line1 : (line1 + QLatin1Char('\n') + line2));
+        QString label;
+        if (mode == QLatin1String("cards")) {
+            label = formatCardLabel(item);
+        } else if (mode == QLatin1String("compact")) {
+            label = formatCompactLabel(item);
+        } else {
+            const QString line1 = item.displayTitle();
+            const QString line2 = formatListSubtitle(item);
+            label = line2.isEmpty() ? line1 : (line1 + QLatin1Char('\n') + line2);
+        }
+        auto *rowItem = new QListWidgetItem(fallback, label);
+        if (mode == QLatin1String("cards"))
+            rowItem->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
         list->addItem(rowItem);
 
         const QString posterId = item.posterTargetId();
         if (!posterId.isEmpty()) {
-            const QString key = QStringLiteral("%1_Primary_160").arg(posterId);
+            const QString key = QStringLiteral("%1_Primary_%2").arg(posterId).arg(reqW);
             m_thumbTargets[key].append(ThumbTarget{list, row});
-            m_client->requestImage(posterId, QStringLiteral("Primary"), 160);
+            m_client->requestImage(posterId, QStringLiteral("Primary"), reqW);
         }
     }
 }
@@ -1907,10 +2387,10 @@ void DeckWindow::onImageReady(const QString &cacheKey, const QPixmap &pixmap) {
     const auto it = m_thumbTargets.constFind(cacheKey);
     if (it == m_thumbTargets.constEnd() || pixmap.isNull())
         return;
-    const QPixmap scaled = pixmap.scaled(QSize(kThumbWidth, kThumbHeight),
-                                         Qt::KeepAspectRatioByExpanding,
-                                         Qt::SmoothTransformation);
-    const QIcon icon(scaled);
+    const QString mode = normalizeViewMode(m_cfg.libraryViewMode);
+    const QSize thumbSz = thumbSizeForMode(mode);
+    const int radius = (mode == QLatin1String("cards")) ? 8 : 5;
+    const QIcon icon(roundedThumbPixmap(pixmap, thumbSz, radius));
     for (const auto &target : it.value()) {
         if (target.list && target.row >= 0 && target.row < target.list->count()) {
             if (auto *rowItem = target.list->item(target.row))
@@ -1924,18 +2404,22 @@ void DeckWindow::switchHomeSection(int idx) {
     m_homeResumeBtn->setChecked(idx == 0);
     m_homeNextBtn->setChecked(idx == 1);
     m_homeLatestBtn->setChecked(idx == 2);
+    setHeadersCollapsed(false);
     const auto &vec = (idx == 0) ? m_resumeItems : (idx == 1 ? m_nextUpItems : m_latestItems);
     populateItemList(m_homeList, vec);
+    updateStickyBar();
 }
 
 void DeckWindow::switchBrowseTab(int idx) {
-    m_browseStack->setCurrentIndex(idx);
-    m_navHomeBtn->setChecked(idx == 0);
-    m_navLibBtn->setChecked(idx == 1);
-    m_navSearchBtn->setChecked(idx == 2);
-    m_navSettingsBtn->setChecked(idx == 3);
+    const int clamped = std::clamp(idx, 0, 2);
+    setHeadersCollapsed(false);
+    m_browseStack->setCurrentIndex(clamped);
+    m_navHomeBtn->setChecked(clamped == 0);
+    m_navLibBtn->setChecked(clamped == 1);
+    m_navSettingsBtn->setChecked(clamped == 2);
     const bool oskOpen = m_oskWatcher && m_oskWatcher->isKeyboardOpen();
-    m_actionBar->setVisible(idx < 3 && !oskOpen);
+    m_actionBar->setVisible(clamped < 2 && !oskOpen);
+    updateStickyBar();
     syncOskUiState();
 }
 
@@ -1969,12 +2453,20 @@ void DeckWindow::openBrowseItem(const MediaItem &item) {
         return;
 
     switchBrowseTab(1);
+    m_activeLibSearchTerm.clear();
+    if (m_libSearchEdit)
+        m_libSearchEdit->clear();
+    if (m_libSearchToggleBtn)
+        m_libSearchToggleBtn->setChecked(false);
+    if (m_libSearchBar)
+        m_libSearchBar->hide();
     m_browsePath.append(BrowseLevel{item.name, item.id, QString()});
     QStringList crumbs;
     for (const auto &lvl : std::as_const(m_browsePath))
         crumbs.append(lvl.title);
     m_libBreadcrumbLabel->setText(crumbs.join(QStringLiteral(" > ")));
     m_libBackBtn->setEnabled(m_browsePath.size() > 1);
+    updateStickyBar();
     m_client->fetchItems(QStringLiteral("lib"), item.id);
 }
 
@@ -2271,23 +2763,28 @@ void DeckWindow::syncOskUiState() {
             s1->setStretch(1, open ? 0 : 1);
     }
     const int bIdxCur = m_browseStack ? m_browseStack->currentIndex() : 0;
+    const bool libSearchActive = (bIdxCur == 1 && m_libSearchBar && m_libSearchBar->isVisible());
     const bool browseWantsOsk = (m_rootStack->currentIndex() == 1) &&
-                                (bIdxCur == 2 ||
-                                 (bIdxCur == 3 && m_settingsTestFileEdit && m_settingsTestFileEdit->hasFocus()));
+                                (libSearchActive ||
+                                 (bIdxCur == 2 && m_settingsTestFileEdit && m_settingsTestFileEdit->hasFocus()));
     const bool compactBrowse = open && browseWantsOsk;
     if (m_browseNavWidget)
-        m_browseNavWidget->setVisible(!compactBrowse);
+        m_browseNavWidget->setVisible(!compactBrowse && !m_headersCollapsed);
+    if (m_libBarWidget && bIdxCur == 1)
+        m_libBarWidget->setVisible(!compactBrowse);
+    if (m_musicSubBar && bIdxCur == 1)
+        m_musicSubBar->setVisible(!compactBrowse && isMusicView(m_activeLibrary));
     if (m_actionBar && m_browseStack)
-        m_actionBar->setVisible(!compactBrowse && m_browseStack->currentIndex() < 3);
+        m_actionBar->setVisible(!compactBrowse && m_browseStack->currentIndex() < 2);
 
     const QString kbdBtnText = open ? QStringLiteral("Hide ⌨") : QStringLiteral("⌨");
-    for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_searchOskBtn, m_settingsTestOskBtn}) {
+    for (QPushButton *b : {m_step0OskBtn, m_step1OskBtn, m_libSearchOskBtn, m_settingsTestOskBtn}) {
         if (b) {
             b->setText(kbdBtnText);
             if (open)
                 b->setMinimumWidth(92);
             else
-                b->setMinimumWidth(56);
+                b->setMinimumWidth(50);
         }
     }
 
@@ -2344,19 +2841,20 @@ void DeckWindow::syncOskUiState() {
         }
     } else if (m_rootStack->currentIndex() == 1) {
         const int bIdx = m_browseStack ? m_browseStack->currentIndex() : 0;
-        if (bIdx == 3) {
+        if (bIdx == 2) {
             contextTitle = QStringLiteral("DuoFin · Local Stream URL");
             fieldLabel = QStringLiteral("Video File Path or URL");
             valueText = m_settingsTestFileEdit ? m_settingsTestFileEdit->text() : QString();
             statusText = QStringLiteral("Tap Play in Settings to test stream on DSI-1.");
         } else {
-            contextTitle = QStringLiteral("DuoFin · Search Catalog");
-            fieldLabel = QStringLiteral("Search Movies, Series & Episodes");
-            valueText = m_searchEdit ? m_searchEdit->text() : QString();
-            statusText = QStringLiteral("%1 matching result(s)").arg(m_searchItems.size());
-            const int showN = std::min<int>(5, m_searchItems.size());
+            const QString scopeName = m_activeLibrary.name.isEmpty() ? QStringLiteral("Library") : m_activeLibrary.name;
+            contextTitle = QStringLiteral("DuoFin · Search in %1").arg(scopeName);
+            fieldLabel = QStringLiteral("Search inside %1").arg(scopeName);
+            valueText = m_libSearchEdit ? m_libSearchEdit->text() : QString();
+            statusText = QStringLiteral("%1 matching result(s)").arg(m_libItems.size());
+            const int showN = std::min<int>(5, m_libItems.size());
             for (int i = 0; i < showN; ++i)
-                contextLines << QStringLiteral("• %1").arg(m_searchItems[i].displayTitle());
+                contextLines << QStringLiteral("• %1").arg(m_libItems[i].displayTitle());
         }
     }
 

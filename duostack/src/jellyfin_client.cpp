@@ -483,11 +483,18 @@ void JellyfinClient::fetchItems(const QString &contextKey,
     if (!searchTerm.isEmpty()) {
         q.addQueryItem(QStringLiteral("SearchTerm"), searchTerm);
         q.addQueryItem(QStringLiteral("Recursive"), QStringLiteral("true"));
-        q.addQueryItem(QStringLiteral("IncludeItemTypes"),
-                       includeItemTypes.isEmpty() ? QStringLiteral("Movie,Series,Episode")
-                                                  : includeItemTypes);
+        if (!includeItemTypes.isEmpty()) {
+            q.addQueryItem(QStringLiteral("IncludeItemTypes"), includeItemTypes);
+        } else if (parentId.isEmpty()) {
+            q.addQueryItem(QStringLiteral("IncludeItemTypes"), QStringLiteral("Movie,Series,Episode"));
+        }
     } else if (!includeItemTypes.isEmpty()) {
         q.addQueryItem(QStringLiteral("IncludeItemTypes"), includeItemTypes);
+        if (includeItemTypes == QLatin1String("Playlist") ||
+            includeItemTypes == QLatin1String("MusicAlbum") ||
+            includeItemTypes == QLatin1String("MusicArtist")) {
+            q.addQueryItem(QStringLiteral("Recursive"), QStringLiteral("true"));
+        }
     }
 
     if (searchTerm.isEmpty()) {
@@ -823,6 +830,9 @@ MediaItem JellyfinClient::parseItem(const QJsonObject &obj) {
     item.communityRating = obj.value(QStringLiteral("CommunityRating")).toDouble(0.0);
     item.overview = obj.value(QStringLiteral("Overview")).toString();
     item.seriesPrimaryImageTag = obj.value(QStringLiteral("SeriesPrimaryImageTag")).toString();
+    item.parentBackdropItemId = obj.value(QStringLiteral("ParentBackdropItemId")).toString();
+    item.albumId = obj.value(QStringLiteral("AlbumId")).toString();
+    item.albumPrimaryImageTag = obj.value(QStringLiteral("AlbumPrimaryImageTag")).toString();
 
     const auto userData = obj.value(QStringLiteral("UserData")).toObject();
     item.playbackPositionTicks =

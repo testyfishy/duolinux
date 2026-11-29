@@ -105,60 +105,80 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     // Page 1: Media Showcase Stage
     m_showcasePage = new ShowcaseWidget(this);
     auto *sLay = new QHBoxLayout(m_showcasePage);
-    sLay->setContentsMargins(52, 48, 52, 48);
-    sLay->setSpacing(40);
+    sLay->setContentsMargins(52, 36, 52, 36);
+    sLay->setSpacing(44);
 
     m_posterLabel = new QLabel(m_showcasePage);
     m_posterLabel->setObjectName(QStringLiteral("PosterFrame"));
-    m_posterLabel->setFixedSize(230, 345);
+    m_posterLabel->setFixedSize(260, 390);
     m_posterLabel->setAlignment(Qt::AlignCenter);
+    m_posterLabel->setWordWrap(true);
     sLay->addWidget(m_posterLabel, 0, Qt::AlignVCenter);
 
-    auto *infoCol = new QVBoxLayout();
-    infoCol->setSpacing(12);
-    infoCol->setAlignment(Qt::AlignVCenter);
+    // Wrap the right-side text column in an Expanding QWidget with explicit top/bottom stretches.
+    // Avoid QVBoxLayout::setAlignment(AlignVCenter) directly inside QHBoxLayout, which collapses
+    // horizontal expansion on short titles and crushes wrapped text into a narrow column.
+    m_infoWrap = new QWidget(m_showcasePage);
+    m_infoWrap->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_infoWrap->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto *infoCol = new QVBoxLayout(m_infoWrap);
+    infoCol->setContentsMargins(0, 0, 0, 0);
+    infoCol->setSpacing(10);
 
-    m_subtitleLabel = new QLabel(m_showcasePage);
+    m_subtitleLabel = new QLabel(m_infoWrap);
     m_subtitleLabel->setObjectName(QStringLiteral("ShowcaseSubtitle"));
     m_subtitleLabel->setWordWrap(true);
+    m_subtitleLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_subtitleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    m_titleLabel = new QLabel(m_showcasePage);
+    m_titleLabel = new QLabel(m_infoWrap);
     m_titleLabel->setObjectName(QStringLiteral("ShowcaseTitle"));
     m_titleLabel->setWordWrap(true);
+    m_titleLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_titleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    m_metaLabel = new QLabel(m_showcasePage);
+    m_metaLabel = new QLabel(m_infoWrap);
     m_metaLabel->setObjectName(QStringLiteral("ShowcaseMeta"));
     m_metaLabel->setWordWrap(true);
+    m_metaLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_metaLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    m_genresLabel = new QLabel(m_showcasePage);
+    m_genresLabel = new QLabel(m_infoWrap);
     m_genresLabel->setObjectName(QStringLiteral("ShowcaseGenres"));
     m_genresLabel->setWordWrap(true);
+    m_genresLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_genresLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    m_overviewLabel = new QLabel(m_showcasePage);
+    m_overviewLabel = new QLabel(m_infoWrap);
     m_overviewLabel->setObjectName(QStringLiteral("ShowcaseOverview"));
     m_overviewLabel->setWordWrap(true);
-    m_overviewLabel->setMaximumHeight(220);
+    m_overviewLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_overviewLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_overviewLabel->setMaximumHeight(360);
 
     auto *progRow = new QHBoxLayout();
     progRow->setSpacing(12);
-    m_resumeBar = new QProgressBar(m_showcasePage);
+    m_resumeBar = new QProgressBar(m_infoWrap);
     m_resumeBar->setObjectName(QStringLiteral("ShowcaseResumeBar"));
     m_resumeBar->setRange(0, 1000);
     m_resumeBar->setTextVisible(false);
     m_resumeBar->setFixedHeight(8);
-    m_resumeBar->setMaximumWidth(420);
-    m_resumeText = new QLabel(m_showcasePage);
+    m_resumeBar->setMaximumWidth(460);
+    m_resumeText = new QLabel(m_infoWrap);
     m_resumeText->setObjectName(QStringLiteral("ShowcaseResumeText"));
     progRow->addWidget(m_resumeBar, 1);
     progRow->addWidget(m_resumeText);
+    progRow->addStretch(1);
 
+    infoCol->addStretch(1);
     infoCol->addWidget(m_subtitleLabel);
     infoCol->addWidget(m_titleLabel);
     infoCol->addWidget(m_metaLabel);
     infoCol->addWidget(m_genresLabel);
     infoCol->addWidget(m_overviewLabel);
     infoCol->addLayout(progRow);
-    sLay->addLayout(infoCol, 1);
+    infoCol->addStretch(1);
+    sLay->addWidget(m_infoWrap, 1);
     m_stack->addWidget(m_showcasePage);
 
     // Page 2: Edge-to-Edge libmpv Playback Stage
@@ -266,20 +286,37 @@ void StageWindow::showShowcaseItem(const MediaItem &item) {
         m_resumeText->hide();
     }
 
+    if (item.isSquareArtworkType())
+        m_posterLabel->setFixedSize(300, 300);
+    else
+        m_posterLabel->setFixedSize(260, 390);
+
     m_posterLabel->setPixmap(QPixmap());
     m_posterLabel->setText(item.name);
     m_showcasePage->clearBackdrop();
+    m_expectedPosterKey.clear();
+    m_fallbackPosterKey.clear();
+    m_expectedBackdropKey.clear();
+    m_fallbackBackdropKey.clear();
+    m_gotPoster = false;
+    m_gotBackdrop = false;
 
     if (m_client && !item.id.isEmpty()) {
         const QString posterId = item.posterTargetId();
         m_expectedPosterKey = QStringLiteral("%1_Primary_360").arg(posterId);
         m_client->requestImage(posterId, QStringLiteral("Primary"), 360);
+        if (posterId != item.id && !item.primaryImageTag.isEmpty()) {
+            m_fallbackPosterKey = QStringLiteral("%1_Primary_360").arg(item.id);
+            m_client->requestImage(item.id, QStringLiteral("Primary"), 360);
+        }
 
-        const QString backdropId = !item.backdropImageTag.isEmpty()
-                                       ? item.id
-                                       : (!item.seriesId.isEmpty() ? item.seriesId : item.id);
+        const QString backdropId = item.backdropTargetId();
         m_expectedBackdropKey = QStringLiteral("%1_Backdrop_1280").arg(backdropId);
         m_client->requestImage(backdropId, QStringLiteral("Backdrop"), 1280);
+        if (backdropId != item.id && item.type == QLatin1String("Episode") && !item.primaryImageTag.isEmpty()) {
+            m_fallbackBackdropKey = QStringLiteral("%1_Primary_1280").arg(item.id);
+            m_client->requestImage(item.id, QStringLiteral("Primary"), 1280);
+        }
     }
 }
 
@@ -337,9 +374,16 @@ void StageWindow::stopPlayback() {
 
 void StageWindow::onImageReady(const QString &cacheKey, const QPixmap &pixmap) {
     if (cacheKey == m_expectedPosterKey) {
+        m_gotPoster = true;
+        m_posterLabel->setText(QString());
+        m_posterLabel->setPixmap(roundedPoster(pixmap, m_posterLabel->size(), 12));
+    } else if (!m_gotPoster && !m_fallbackPosterKey.isEmpty() && cacheKey == m_fallbackPosterKey) {
         m_posterLabel->setText(QString());
         m_posterLabel->setPixmap(roundedPoster(pixmap, m_posterLabel->size(), 12));
     } else if (cacheKey == m_expectedBackdropKey) {
+        m_gotBackdrop = true;
+        m_showcasePage->setBackdrop(pixmap);
+    } else if (!m_gotBackdrop && !m_fallbackBackdropKey.isEmpty() && cacheKey == m_fallbackBackdropKey) {
         m_showcasePage->setBackdrop(pixmap);
     }
 }

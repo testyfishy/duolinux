@@ -174,24 +174,28 @@ QString deckStyleSheet(ThemeMode mode) {
              p.dangerText, p.mutedText);
 
     qss += QStringLiteral(
-        "QListWidget { background-color: %1; border: 1px solid %2; border-radius: 10px; padding: 6px; outline: none; }\n"
-        "QListWidget::item { padding: 8px 12px; min-height: 44px; border-radius: 8px; margin: 2px 0; font-size: 15px; }\n"
+        "QListWidget { background-color: %1; border: 1px solid %2; border-radius: 10px; padding: 4px; outline: none; }\n"
+        "QListWidget::item { padding: 6px 10px; min-height: 44px; border-radius: 8px; margin: 1px 0; font-size: 14px; }\n"
+        "QListWidget[viewDensity=\"compact\"]::item { padding: 3px 8px; min-height: 44px; border-radius: 7px; margin: 1px 0; font-size: 14px; }\n"
+        "QListWidget[viewDensity=\"list\"]::item { padding: 6px 10px; min-height: 64px; border-radius: 8px; margin: 2px 0; font-size: 15px; }\n"
+        "QListWidget[viewDensity=\"cards\"]::item { padding: 6px 4px; border-radius: 10px; margin: 2px; font-size: 13px; }\n"
         "QListWidget::item:hover { background-color: %3; }\n"
         "QListWidget::item:selected { background-color: %4; color: %5; border: 1px solid %6; }\n"
+        "QPushButton#CompactPill { min-height: 32px; padding: 3px 10px; border-radius: 8px; font-size: 13px; font-weight: 700; }\n"
+        "QPushButton#SubTabPill { min-height: 32px; padding: 3px 12px; border-radius: 8px; font-size: 13px; font-weight: 700; }\n"
+        "QFrame#StickyMiniBar { background-color: %10; border: 1px solid %2; border-radius: 9px; }\n"
         "QSlider { min-height: 40px; background: transparent; }\n"
         "QSlider::groove:horizontal { height: 14px; background: %7; border-radius: 7px; }\n"
         "QSlider::sub-page:horizontal { background: %6; border-radius: 7px; }\n"
         "QSlider::handle:horizontal { background: %8; border: 2px solid %6; width: 30px; height: 30px; margin: -8px 0; border-radius: 15px; }\n"
         "QTabWidget::pane { border: 1px solid %2; border-radius: 10px; background-color: %9; }\n"
-        "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 222px; min-height: 28px; padding: 6px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 15px; font-weight: 700; }\n"
+        "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 170px; min-height: 28px; padding: 6px 10px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 14px; font-weight: 700; }\n"
         "QTabBar::tab:selected { background-color: %12; color: %6; border-bottom: 2px solid %6; }\n"
         "QScrollArea { background-color: %9; border: none; }\n"
         "QScrollBar:vertical { background: %9; width: 10px; margin: 2px; border-radius: 5px; }\n"
         "QScrollBar::handle:vertical { background: %13; min-height: 36px; border-radius: 5px; }\n"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
-        "QScrollBar:horizontal { background: %9; height: 8px; margin: 2px; border-radius: 4px; }\n"
-        "QScrollBar::handle:horizontal { background: %13; min-width: 36px; border-radius: 4px; }\n"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }\n")
+        "QScrollBar:horizontal { height: 0px; width: 0px; }\n")
         .arg(p.listBg, p.borderSoft, p.listItemHover, p.checkedBg, p.text, p.accent,
              p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg, p.scrollHandle);
 

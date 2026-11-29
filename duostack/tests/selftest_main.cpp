@@ -251,7 +251,7 @@ public:
               !(perms & QFileDevice::ReadOther));
 
         // 5. Sign Out resets to Login Step 0 -> Re-connect -> Password Sign In
-        deck.switchBrowseTab(3);
+        deck.switchBrowseTab(2);
         pumpEvents(150);
         check("Sign Out clears session & resets to Login Step 0",
               clickButtonContaining(&deck, QStringLiteral("Sign Out")) &&
@@ -269,25 +269,32 @@ public:
         waitUntil([&]() { return deck.m_loginStepStack->currentIndex() == 1; });
         deck.m_userEdit->setText(QStringLiteral("tester"));
         deck.m_passEdit->setText(QStringLiteral("secret123"));
-        check("Username/password Sign In loads Home & Views",
+        check("Username/password Sign In loads Home & Views (Playlists nested under Music)",
               clickButtonContaining(&deck, QStringLiteral("Sign In")) &&
               waitUntil([&]() {
                   return deck.m_rootStack->currentIndex() == 1 &&
-                         deck.m_views.size() == 2 &&
+                         deck.m_views.size() == 4 &&
+                         deck.m_visibleViews.size() == 3 &&
+                         deck.m_playlistsView.id == QLatin1String("view-playlists") &&
                          deck.m_resumeItems.size() >= 1 &&
                          deck.m_nextUpItems.size() >= 1 &&
                          deck.m_latestItems.size() >= 2;
               }));
 
-        // 5. Home sections, Stage showcase artwork, & Action bar Restart/Resume
+        // 5b. Zero horizontal scrollbars & Episode Series Poster + wide Showcase text layout
         deck.switchBrowseTab(0);
         deck.m_homeList->setCurrentRow(0);
-        check("Home Resume item updates Stage Showcase with Poster & Backdrop",
+        check("Home Resume episode uses Series Poster (ser-1) & full-width Showcase text column",
               waitUntil([&]() {
                   return stage.m_stack->currentIndex() == 1 &&
                          stage.m_posterLabel->pixmap().width() > 0 &&
-                         stage.m_showcasePage && !stage.m_showcasePage->m_backdrop.isNull();
+                         stage.m_showcasePage && !stage.m_showcasePage->m_backdrop.isNull() &&
+                         stage.m_expectedPosterKey == QLatin1String("ser-1_Primary_360") &&
+                         stage.m_infoWrap && stage.m_infoWrap->width() >= 480;
               }));
+        check("Bottom screen lists disable horizontal scrollbars completely",
+              deck.m_homeList->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff &&
+              deck.m_libList->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff);
         check("Resume item shows both Restart and Resume action buttons",
               deck.m_openItemBtn->isVisible() &&
               deck.m_openItemBtn->text().contains(QStringLiteral("Restart")) &&
@@ -309,8 +316,8 @@ public:
 
         // 6. Libraries drill-down (TV Shows -> Series -> Season 1 -> Episodes) + Back
         deck.switchBrowseTab(1);
-        check("Libraries TV Shows button switches view",
-              deck.m_libViewButtons.size() >= 2 &&
+        check("Libraries TV Shows button switches view (Playlists not in top-level pills)",
+              deck.m_libViewButtons.size() == 3 &&
               [&]() { deck.m_libViewButtons[1]->click(); return true; }() &&
               waitUntil([&]() {
                   return deck.m_libItems.size() >= 1 &&
@@ -338,18 +345,74 @@ public:
                          deck.m_libItems[0].id == QLatin1String("sea-1");
               }));
 
-        // 7. Search
-        deck.switchBrowseTab(2);
-        deck.m_searchEdit->setText(QStringLiteral("Horizon"));
-        check("Search returns matching movie item",
-              clickButtonContaining(deck.m_browseStack->widget(2), QStringLiteral("Search")) &&
+        // 6b. Music library sub-tabs (Artists -> Playlists) & square artist Showcase layout
+        deck.m_libViewButtons[2]->click(); // Music
+        check("Music library reveals Artists/Albums/Playlists sub-bar & loads Ado without text collapse",
               waitUntil([&]() {
-                  return deck.m_searchItems.size() == 1 &&
-                         deck.m_searchItems[0].id == QLatin1String("mov-1");
+                  return deck.m_musicSubBar->isVisible() &&
+                         deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("art-1");
+              }));
+        deck.m_libList->setCurrentRow(0);
+        pumpEvents(200);
+        check("Short-title MusicArtist (Ado) keeps full-width Showcase text & 300x300 square cover",
+              stage.m_posterLabel->width() == 300 && stage.m_posterLabel->height() == 300 &&
+              stage.m_infoWrap && stage.m_infoWrap->width() >= 480);
+
+        deck.m_musicPlaylistsBtn->click();
+        check("Music Playlists sub-tab loads Playlists cleanly",
+              waitUntil([&]() {
+                  return deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("pl-1");
               }));
 
-        // 8. Settings theme switch + Clear Image Cache
-        deck.switchBrowseTab(3);
+        // 6c. View modes (Compact -> Cards -> List -> Compact) & Scroll-consolidated sticky header
+        deck.m_libViewButtons[0]->click(); // Movies
+        waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+        deck.cycleLibraryViewMode();
+        pumpEvents(120);
+        check("Card Grid view switches m_libList to IconMode with zero horizontal scroll",
+              deck.m_cfg.libraryViewMode == QLatin1String("cards") &&
+              deck.m_libList->viewMode() == QListView::IconMode &&
+              deck.m_libList->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff);
+        deck.cycleLibraryViewMode();
+        pumpEvents(80);
+        check("Detailed List view switches m_libList back to ListMode",
+              deck.m_cfg.libraryViewMode == QLatin1String("list") &&
+              deck.m_libList->viewMode() == QListView::ListMode);
+        deck.cycleLibraryViewMode();
+        pumpEvents(80);
+        check("Compact List view restores compact mode",
+              deck.m_cfg.libraryViewMode == QLatin1String("compact"));
+
+        deck.setHeadersCollapsed(true);
+        pumpEvents(80);
+        check("Scroll-collapse hides top nav & library headers into compact sticky bar",
+              deck.m_stickyBar->isVisible() &&
+              !deck.m_browseNavWidget->isVisible() &&
+              !deck.m_libHeaderWidget->isVisible());
+        deck.m_stickyTopBtn->click();
+        pumpEvents(80);
+        check("Tapping sticky ↑ Menu restores full headers cleanly",
+              !deck.m_stickyBar->isVisible() &&
+              deck.m_browseNavWidget->isVisible() &&
+              deck.m_libHeaderWidget->isVisible());
+
+        // 7. Per-Library Scoped Search (inside Movies ONLY)
+        deck.m_libSearchToggleBtn->click();
+        pumpEvents(80);
+        deck.m_libSearchEdit->setText(QStringLiteral("Horizon"));
+        deck.runLibrarySearch();
+        check("Per-library search returns matching movie scoped to Movies ParentId",
+              waitUntil([&]() {
+                  return deck.m_libItems.size() == 1 &&
+                         deck.m_libItems[0].id == QLatin1String("mov-1");
+              }));
+        deck.m_libSearchClearBtn->click();
+        deck.m_libSearchToggleBtn->click();
+
+        // 8. Settings theme switch, OSK mirror toggle + Clear Image Cache
+        deck.switchBrowseTab(2);
         const int midnightIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("midnight"));
         const int amoledIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("amoled"));
         deck.m_settingsThemeCombo->setCurrentIndex(midnightIdx);
@@ -362,7 +425,8 @@ public:
               parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
 
         // Verify Top-Screen OSK Mirror setting toggle disables/restores Stage mirror cleanly
-        deck.switchBrowseTab(2); // Search tab has active text input -> browseWantsOsk=true
+        deck.switchBrowseTab(1);
+        deck.m_libSearchToggleBtn->click(); // Inline library search active -> browseWantsOsk=true
         deck.m_settingsOskMirrorCombo->setCurrentIndex(1); // false
         deck.m_oskWatcher->setSimulatedOpen(true);
         pumpEvents(120);
@@ -373,7 +437,8 @@ public:
         check("Enabling Top-Screen Keyboard Mirror activates Stage mirror cleanly",
               deck.m_cfg.mirrorTopOnKeyboard && stage.m_stack->currentIndex() == 3);
         deck.m_oskWatcher->setSimulatedOpen(std::nullopt);
-        deck.switchBrowseTab(3);
+        deck.m_libSearchToggleBtn->click();
+        deck.switchBrowseTab(2);
         pumpEvents(100);
 
         clickButtonContaining(&deck, QStringLiteral("Clear Image Cache"));
@@ -571,6 +636,7 @@ public:
               audit.value(QStringLiteral("transcode_stream_hits")).toInt() >= 1 &&
               audit.value(QStringLiteral("ext_sub_hits")).toInt() >= 1 &&
               audit.value(QStringLiteral("ext_sub_401_missing_key")).toInt() == 0 &&
+              audit.value(QStringLiteral("last_search_parent_id")).toString() == QLatin1String("view-movies") &&
               audit.value(QStringLiteral("stream_range_206")).toInt() >= 1 &&
               audit.value(QStringLiteral("auth_failures")).toInt() == 0);
 
