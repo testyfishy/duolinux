@@ -304,7 +304,7 @@ PlasmoidItem {
             onTriggered: checked => KCMUtils.KCMLauncher.openInfoCenter("kcm_energyinfo")
         },
         PlasmaCore.Action {
-            text: i18n("Show Battery Percentage on Icon When Not Fully Charged")
+            text: i18n("Show Battery Percentage on Panel")
             icon.name: "format-number-percent"
             visible: batteryControl.hasBatteries
             checkable: true
