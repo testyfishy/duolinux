@@ -278,3 +278,10 @@ Plasma's scripting API only appends widgets, so a panel's order is produced by
 removing all widgets and re-adding them in sequence. `toolkit/apps` has the
 scripts: `add-second-taskbar.sh` (idempotent), `split-taskbars.sh`,
 `add-kickoff-top.sh` and `taskbar-final.sh` (height).
+
+## Verified Plasma 6.3.6 Session State
+
+- **Displays (`kscreen-doctor -o`):** `DSI-1` enabled at `0,0 1200x675` (`Scale: 1.6`), `DP-1` enabled at `0,675 800x600` (`Scale: 1.6`).
+- **KRunner & `baloosearchmodule`:** Disabled `[Plugins] baloosearchEnabled=false` in `~/.config/krunnerrc` and `[Module-baloosearchmodule] autoload=false` in `~/.config/kded6rc` with `kded6` `unloadModule baloosearchmodule`; confirmed it remains unloaded across `org.kde.krunner` `Introspect` calls.
+- **Captures & OSK:** `org.kde.KWin.ScreenShot2` is live (`spectacle -b -n` headless capture ~`2.80–2.96 s`, `rc=0`); `/usr/local/bin/duo-osk show/hide` completes cleanly (`0.57 s` / `0.39 s`) with `0` `plasma-kwin_wayland` errors and `0` failed system or user systemd units.
+- See [`HARDWARE-AND-PLASMA-POLISH.md`](benchmarks/HARDWARE-AND-PLASMA-POLISH.md) for latency and service benchmarks.
