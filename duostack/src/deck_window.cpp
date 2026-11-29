@@ -1366,6 +1366,70 @@ QWidget *DeckWindow::createBrowsePage() {
         saveConfig();
     });
 
+    const QVector<QPair<QString, QString>> kLangChoices = {
+        {QStringLiteral("eng"), QStringLiteral("English")},
+        {QStringLiteral("jpn"), QStringLiteral("Japanese")},
+        {QStringLiteral("spa"), QStringLiteral("Spanish")},
+        {QStringLiteral("fra"), QStringLiteral("French")},
+        {QStringLiteral("deu"), QStringLiteral("German")},
+        {QStringLiteral("kor"), QStringLiteral("Korean")},
+        {QStringLiteral("zho"), QStringLiteral("Chinese")},
+        {QStringLiteral("ita"), QStringLiteral("Italian")},
+        {QStringLiteral("por"), QStringLiteral("Portuguese")},
+        {QStringLiteral("rus"), QStringLiteral("Russian")},
+        {QStringLiteral("hin"), QStringLiteral("Hindi")},
+        {QStringLiteral("ara"), QStringLiteral("Arabic")},
+    };
+
+    m_settingsPrefAudioCombo = new QComboBox(settingsInner);
+    m_settingsPrefAudioCombo->addItem(QStringLiteral("Server / File Default"), QString());
+    for (const auto &lp : kLangChoices)
+        m_settingsPrefAudioCombo->addItem(lp.second, lp.first);
+    enableTouchCombo(m_settingsPrefAudioCombo);
+    if (const int idx = m_settingsPrefAudioCombo->findData(m_cfg.preferredAudioLang); idx >= 0)
+        m_settingsPrefAudioCombo->setCurrentIndex(idx);
+    connect(m_settingsPrefAudioCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.preferredAudioLang = m_settingsPrefAudioCombo->currentData().toString();
+        saveConfig();
+    });
+
+    m_settingsSecAudioCombo = new QComboBox(settingsInner);
+    m_settingsSecAudioCombo->addItem(QStringLiteral("None (Fallback to File Default)"), QString());
+    for (const auto &lp : kLangChoices)
+        m_settingsSecAudioCombo->addItem(lp.second, lp.first);
+    enableTouchCombo(m_settingsSecAudioCombo);
+    if (const int idx = m_settingsSecAudioCombo->findData(m_cfg.secondaryAudioLang); idx >= 0)
+        m_settingsSecAudioCombo->setCurrentIndex(idx);
+    connect(m_settingsSecAudioCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.secondaryAudioLang = m_settingsSecAudioCombo->currentData().toString();
+        saveConfig();
+    });
+
+    m_settingsPrefSubCombo = new QComboBox(settingsInner);
+    m_settingsPrefSubCombo->addItem(QStringLiteral("None (Off)"), QStringLiteral("none"));
+    for (const auto &lp : kLangChoices)
+        m_settingsPrefSubCombo->addItem(lp.second, lp.first);
+    enableTouchCombo(m_settingsPrefSubCombo);
+    if (const int idx = m_settingsPrefSubCombo->findData(m_cfg.preferredSubtitleLang); idx >= 0)
+        m_settingsPrefSubCombo->setCurrentIndex(idx);
+    connect(m_settingsPrefSubCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.preferredSubtitleLang = m_settingsPrefSubCombo->currentData().toString();
+        saveConfig();
+    });
+
+    m_settingsSubModeCombo = new QComboBox(settingsInner);
+    m_settingsSubModeCombo->addItem(QStringLiteral("Smart — Off for Primary Audio, On Otherwise (Default)"), QStringLiteral("smart"));
+    m_settingsSubModeCombo->addItem(QStringLiteral("Always On (Preferred Subtitle Language)"), QStringLiteral("always"));
+    m_settingsSubModeCombo->addItem(QStringLiteral("Always Off"), QStringLiteral("off"));
+    m_settingsSubModeCombo->addItem(QStringLiteral("Server / File Default"), QStringLiteral("default"));
+    enableTouchCombo(m_settingsSubModeCombo);
+    if (const int idx = m_settingsSubModeCombo->findData(m_cfg.subtitleMode); idx >= 0)
+        m_settingsSubModeCombo->setCurrentIndex(idx);
+    connect(m_settingsSubModeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_cfg.subtitleMode = m_settingsSubModeCombo->currentData().toString();
+        saveConfig();
+    });
+
     m_settingsSubScaleCombo = new QComboBox(settingsInner);
     for (double sc : {0.7, 0.85, 1.0, 1.2, 1.4, 1.6}) {
         m_settingsSubScaleCombo->addItem(QStringLiteral("%1x").arg(sc, 0, 'f', 2), sc);
@@ -1523,6 +1587,10 @@ QWidget *DeckWindow::createBrowsePage() {
     form->addRow(QStringLiteral("Cinema Dim Unlock"), m_settingsDimUnlockCombo);
     form->addRow(QStringLiteral("Cinema Dim Info"), m_settingsDimDetailsCombo);
     form->addRow(QStringLiteral("On Stop Behavior"), m_settingsStopReturnCombo);
+    form->addRow(QStringLiteral("Preferred Audio"), m_settingsPrefAudioCombo);
+    form->addRow(QStringLiteral("Secondary Audio"), m_settingsSecAudioCombo);
+    form->addRow(QStringLiteral("Preferred Subtitles"), m_settingsPrefSubCombo);
+    form->addRow(QStringLiteral("Subtitle Auto-Select"), m_settingsSubModeCombo);
     form->addRow(QStringLiteral("Subtitle Scale"), m_settingsSubScaleCombo);
     form->addRow(QStringLiteral("Default Volume"), volRow);
     form->addRow(QStringLiteral("Display Routing"), m_settingsScreenLabel);
@@ -1768,6 +1836,7 @@ QWidget *DeckWindow::createPlaybackPage() {
     connect(m_audioCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (m_syncingControls || idx < 0)
             return;
+        m_userChangedAudio = true;
         const int id = m_audioCombo->currentData().toInt();
         if (!m_activeSession.isDirectPlay && m_hasActiveSession && !m_activeSession.isLocalTest &&
             m_activeSession.audioTracks.size() > 1 && id >= 0) {
@@ -1783,6 +1852,7 @@ QWidget *DeckWindow::createPlaybackPage() {
     connect(m_subCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (m_syncingControls || idx < 0)
             return;
+        m_userChangedSub = true;
         m_stage->mpvWidget()->setSubtitleTrack(m_subCombo->currentData().toInt());
     });
 
@@ -2119,6 +2189,11 @@ void DeckWindow::startLocalTestPlayback(const QString &pathOrUrl) {
     sess.isLocalTest = true;
 
     m_hasActiveSession = true;
+    m_userChangedAudio = false;
+    m_userChangedSub = false;
+    m_autoAudioApplied = false;
+    m_autoSubApplied = false;
+    m_autoRetriedTranscodeAudio = false;
     m_activeSession = sess;
     m_episodeQueue.clear();
     m_queueList->clear();
@@ -3214,6 +3289,8 @@ void DeckWindow::playBrowseItem(const MediaItem &item, int overrideBitrateMbps, 
             }
         }
     }
+    if (audioStreamIndex < 0)
+        m_autoRetriedTranscodeAudio = false;
     const int bitrate = (overrideBitrateMbps >= 0) ? overrideBitrateMbps : m_cfg.maxBitrateMbps;
     m_playTitleLabel->setText(item.displayTitle());
     m_lastStatsText = QStringLiteral("Requesting stream from Jellyfin...");
@@ -3241,8 +3318,31 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
     }
 
     const bool isAudio = (session.item.type == QLatin1String("Audio"));
+    if (!isAudio && !session.isDirectPlay && !session.isLocalTest &&
+        session.audioTracks.size() > 1 && session.audioStreamIndex < 0 && !m_autoRetriedTranscodeAudio) {
+        int serverDefaultIdx = -1;
+        for (const auto &a : session.audioTracks) {
+            if (a.isDefault) {
+                serverDefaultIdx = a.index;
+                break;
+            }
+        }
+        if (serverDefaultIdx < 0)
+            serverDefaultIdx = session.audioTracks.first().index;
+        const auto dec = choosePreferredTracks(session.audioTracks, session.subtitleTracks, serverDefaultIdx, m_cfg, true);
+        if (dec.audioId >= 0 && dec.audioId != serverDefaultIdx) {
+            m_autoRetriedTranscodeAudio = true;
+            m_client->requestPlayback(session.item, session.maxBitrateMbps, session.startPositionSec, dec.audioId);
+            return;
+        }
+    }
+
     m_hasActiveSession = true;
     m_isMusicPlayback = isAudio;
+    m_userChangedAudio = false;
+    m_userChangedSub = false;
+    m_autoAudioApplied = false;
+    m_autoSubApplied = false;
     m_activeSession = session;
 
     if (isAudio) {
@@ -3488,10 +3588,233 @@ void DeckWindow::onMpvSpeedChanged(double speed) {
         pair.second->setChecked(std::abs(pair.first - speed) < 0.05);
 }
 
+bool DeckWindow::trackMatchesLanguage(const StreamTrack &track, const QString &iso639_2) {
+    const QString target = iso639_2.trimmed().toLower();
+    if (target.isEmpty() || target == QLatin1String("none"))
+        return false;
+
+    static const QHash<QString, QStringList> kAliases = {
+        {QStringLiteral("eng"), {QStringLiteral("eng"), QStringLiteral("en"), QStringLiteral("english")}},
+        {QStringLiteral("jpn"), {QStringLiteral("jpn"), QStringLiteral("ja"), QStringLiteral("jp"), QStringLiteral("japanese")}},
+        {QStringLiteral("spa"), {QStringLiteral("spa"), QStringLiteral("es"), QStringLiteral("spanish"), QStringLiteral("castilian"), QStringLiteral("latino")}},
+        {QStringLiteral("fra"), {QStringLiteral("fra"), QStringLiteral("fre"), QStringLiteral("fr"), QStringLiteral("french")}},
+        {QStringLiteral("deu"), {QStringLiteral("deu"), QStringLiteral("ger"), QStringLiteral("de"), QStringLiteral("german")}},
+        {QStringLiteral("kor"), {QStringLiteral("kor"), QStringLiteral("ko"), QStringLiteral("korean")}},
+        {QStringLiteral("zho"), {QStringLiteral("zho"), QStringLiteral("chi"), QStringLiteral("zh"), QStringLiteral("chinese"), QStringLiteral("mandarin"), QStringLiteral("cantonese")}},
+        {QStringLiteral("ita"), {QStringLiteral("ita"), QStringLiteral("it"), QStringLiteral("italian")}},
+        {QStringLiteral("por"), {QStringLiteral("por"), QStringLiteral("pt"), QStringLiteral("portuguese")}},
+        {QStringLiteral("rus"), {QStringLiteral("rus"), QStringLiteral("ru"), QStringLiteral("russian")}},
+        {QStringLiteral("hin"), {QStringLiteral("hin"), QStringLiteral("hi"), QStringLiteral("hindi")}},
+        {QStringLiteral("ara"), {QStringLiteral("ara"), QStringLiteral("ar"), QStringLiteral("arabic")}},
+    };
+
+    const QStringList aliases = kAliases.value(target, QStringList{target});
+
+    QString lang = track.language.trimmed().toLower();
+    if (const int sep = lang.indexOf(QLatin1Char('-')); sep > 0)
+        lang = lang.left(sep);
+    if (const int sep = lang.indexOf(QLatin1Char('_')); sep > 0)
+        lang = lang.left(sep);
+
+    if (!lang.isEmpty() && lang != QLatin1String("und")) {
+        for (const QString &al : aliases) {
+            if (lang == al)
+                return true;
+        }
+        return false;
+    }
+
+    // Fallback when container/stream left language empty or "und": match full language word in title
+    const QString title = track.title.toLower();
+    if (title.isEmpty())
+        return false;
+    for (const QString &al : aliases) {
+        if (al.size() >= 4 && title.contains(al))
+            return true;
+    }
+    return false;
+}
+
+DeckWindow::TrackSelectionDecision DeckWindow::choosePreferredTracks(const QVector<StreamTrack> &audioTracks,
+                                                                     const QVector<StreamTrack> &subtitleTracks,
+                                                                     int currentAid,
+                                                                     const AppConfig &cfg,
+                                                                     bool useServerIndex) {
+    TrackSelectionDecision res;
+
+    auto audioKey = [useServerIndex](const StreamTrack &t) {
+        return useServerIndex ? t.index : t.id;
+    };
+
+    auto pickBestAudio = [&](const QString &langCode) -> const StreamTrack * {
+        if (langCode.isEmpty())
+            return nullptr;
+        const StreamTrack *best = nullptr;
+        int bestScore = -1000;
+        for (const auto &a : audioTracks) {
+            if (!trackMatchesLanguage(a, langCode))
+                continue;
+            const QString tl = a.title.toLower();
+            int score = 0;
+            if (!tl.contains(QLatin1String("commentary")) &&
+                !tl.contains(QLatin1String("description")) &&
+                !tl.contains(QLatin1String("descriptive"))) {
+                score += 10;
+            }
+            if (a.isDefault)
+                score += 2;
+            if (score > bestScore) {
+                bestScore = score;
+                best = &a;
+            }
+        }
+        return best;
+    };
+
+    auto pickBestSub = [&](const QString &langCode) -> const StreamTrack * {
+        if (langCode.isEmpty() || langCode == QLatin1String("none"))
+            return nullptr;
+        const StreamTrack *best = nullptr;
+        int bestScore = -1000;
+        for (const auto &s : subtitleTracks) {
+            if (!trackMatchesLanguage(s, langCode))
+                continue;
+            const QString tl = s.title.toLower();
+            int score = 0;
+            const bool looksForcedOrSigns =
+                s.isForced ||
+                tl.contains(QLatin1String("forced")) ||
+                tl.contains(QLatin1String("signs")) ||
+                tl.contains(QLatin1String("songs"));
+            if (!looksForcedOrSigns)
+                score += 10;
+            if (!tl.contains(QLatin1String("sdh")) &&
+                !tl.contains(QLatin1String("hearing impaired"))) {
+                score += 2;
+            }
+            if (s.isDefault)
+                score += 1;
+            if (score > bestScore) {
+                bestScore = score;
+                best = &s;
+            }
+        }
+        return best;
+    };
+
+    // 1. Choose preferred audio (primary -> secondary -> keep current/default)
+    const StreamTrack *chosenAudio = nullptr;
+    if (!cfg.preferredAudioLang.isEmpty()) {
+        if (const StreamTrack *prim = pickBestAudio(cfg.preferredAudioLang)) {
+            chosenAudio = prim;
+            res.audioId = audioKey(*prim);
+            res.audioMatchedPrimary = true;
+        }
+    }
+    if (!chosenAudio && !cfg.secondaryAudioLang.isEmpty()) {
+        if (const StreamTrack *sec = pickBestAudio(cfg.secondaryAudioLang)) {
+            chosenAudio = sec;
+            res.audioId = audioKey(*sec);
+            res.audioMatchedPrimary = false;
+        }
+    }
+    if (!chosenAudio) {
+        for (const auto &a : audioTracks) {
+            if (audioKey(a) == currentAid) {
+                chosenAudio = &a;
+                break;
+            }
+        }
+        if (!chosenAudio) {
+            for (const auto &a : audioTracks) {
+                if (a.isDefault) {
+                    chosenAudio = &a;
+                    break;
+                }
+            }
+        }
+        if (!chosenAudio && !audioTracks.isEmpty())
+            chosenAudio = &audioTracks.first();
+        if (chosenAudio && !cfg.preferredAudioLang.isEmpty())
+            res.audioMatchedPrimary = trackMatchesLanguage(*chosenAudio, cfg.preferredAudioLang);
+    }
+
+    // 2. Choose subtitles according to subtitleMode & preferredSubtitleLang
+    const QString mode = cfg.subtitleMode.trimmed().toLower();
+    if (mode == QLatin1String("default")) {
+        res.subtitleId = -1;
+    } else if (mode == QLatin1String("off") ||
+               cfg.preferredSubtitleLang.isEmpty() ||
+               cfg.preferredSubtitleLang == QLatin1String("none")) {
+        res.subtitleId = 0;
+    } else if (mode == QLatin1String("always")) {
+        if (const StreamTrack *sub = pickBestSub(cfg.preferredSubtitleLang))
+            res.subtitleId = sub->id;
+    } else {
+        // "smart" (default): Off when primary preferred audio plays; Preferred Subtitles otherwise
+        if (!cfg.preferredAudioLang.isEmpty() && res.audioMatchedPrimary) {
+            res.subtitleId = 0;
+        } else {
+            if (const StreamTrack *sub = pickBestSub(cfg.preferredSubtitleLang))
+                res.subtitleId = sub->id;
+        }
+    }
+
+    return res;
+}
+
+void DeckWindow::applyPreferredTracks(const QVector<StreamTrack> &mpvAudio,
+                                      const QVector<StreamTrack> &mpvSubs,
+                                      int activeAid,
+                                      int activeSid) {
+    if (!m_hasActiveSession || m_isMusicPlayback || !m_stage || !m_stage->mpvWidget())
+        return;
+
+    const bool transcodeAudioList = (!m_activeSession.isDirectPlay && !m_activeSession.audioTracks.isEmpty());
+    const QVector<StreamTrack> &evalAudio = transcodeAudioList ? m_activeSession.audioTracks : mpvAudio;
+    int evalAid = activeAid;
+    if (transcodeAudioList) {
+        evalAid = m_activeSession.audioStreamIndex;
+        if (evalAid < 0) {
+            for (const auto &a : m_activeSession.audioTracks) {
+                if (a.isDefault) {
+                    evalAid = a.index;
+                    break;
+                }
+            }
+            if (evalAid < 0)
+                evalAid = m_activeSession.audioTracks.first().index;
+        }
+    }
+
+    const auto dec = choosePreferredTracks(evalAudio, mpvSubs, evalAid, m_cfg, transcodeAudioList);
+
+    if (!transcodeAudioList && !m_userChangedAudio && !m_autoAudioApplied && !mpvAudio.isEmpty()) {
+        m_autoAudioApplied = true;
+        if (dec.audioId > 0 && dec.audioId != activeAid) {
+            m_stage->mpvWidget()->setAudioTrack(dec.audioId);
+        }
+    }
+
+    if (!m_userChangedSub && (!evalAudio.isEmpty() || !mpvSubs.isEmpty())) {
+        if (dec.subtitleId == 0) {
+            m_autoSubApplied = true;
+            if (activeSid != 0)
+                m_stage->mpvWidget()->setSubtitleTrack(0);
+        } else if (dec.subtitleId > 0 && !m_autoSubApplied) {
+            m_autoSubApplied = true;
+            if (activeSid != dec.subtitleId)
+                m_stage->mpvWidget()->setSubtitleTrack(dec.subtitleId);
+        }
+    }
+}
+
 void DeckWindow::onMpvTracksChanged(const QVector<StreamTrack> &audio,
                                     const QVector<StreamTrack> &subs,
                                     int activeAid,
                                     int activeSid) {
+    applyPreferredTracks(audio, subs, activeAid, activeSid);
+
     m_syncingControls = true;
     m_audioCombo->clear();
     if (!m_activeSession.isDirectPlay && m_activeSession.audioTracks.size() > 1) {

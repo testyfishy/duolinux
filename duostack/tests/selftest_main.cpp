@@ -525,6 +525,73 @@ public:
         check("Settings Appearance switches back to AMOLED Black",
               parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
 
+        // 8b. Preferred Audio & Subtitle Language defaults, persistence & Smart selection rules
+        check("Language settings default to Primary=eng, Secondary=jpn, Sub=eng, Mode=smart",
+              deck.m_settingsPrefAudioCombo && deck.m_settingsSecAudioCombo &&
+              deck.m_settingsPrefSubCombo && deck.m_settingsSubModeCombo &&
+              deck.m_cfg.preferredAudioLang == QLatin1String("eng") &&
+              deck.m_cfg.secondaryAudioLang == QLatin1String("jpn") &&
+              deck.m_cfg.preferredSubtitleLang == QLatin1String("eng") &&
+              deck.m_cfg.subtitleMode == QLatin1String("smart"));
+
+        {
+            const int jpnAudioIdx = deck.m_settingsPrefAudioCombo->findData(QStringLiteral("jpn"));
+            const int alwaysSubIdx = deck.m_settingsSubModeCombo->findData(QStringLiteral("always"));
+            deck.m_settingsPrefAudioCombo->setCurrentIndex(jpnAudioIdx);
+            deck.m_settingsSubModeCombo->setCurrentIndex(alwaysSubIdx);
+            pumpEvents(60);
+            const AppConfig reloaded = ConfigStore::load();
+            check("Preferred audio/subtitle settings persist cleanly in config.json",
+                  reloaded.preferredAudioLang == QLatin1String("jpn") &&
+                  reloaded.subtitleMode == QLatin1String("always"));
+            // Restore defaults
+            deck.m_settingsPrefAudioCombo->setCurrentIndex(deck.m_settingsPrefAudioCombo->findData(QStringLiteral("eng")));
+            deck.m_settingsSubModeCombo->setCurrentIndex(deck.m_settingsSubModeCombo->findData(QStringLiteral("smart")));
+            pumpEvents(60);
+
+            // Unit-test smart selection rules across English+Japanese, Japanese-only, and foreign tracks
+            AppConfig smartCfg;
+            auto makeTrack = [](int id, const char *type, const char *title, const char *lang,
+                                bool isDef, bool isForced = false) {
+                StreamTrack t;
+                t.id = id;
+                t.index = id;
+                t.type = QString::fromUtf8(type);
+                t.title = QString::fromUtf8(title);
+                t.language = QString::fromUtf8(lang);
+                t.isDefault = isDef;
+                t.isForced = isForced;
+                return t;
+            };
+            const StreamTrack aEng = makeTrack(1, "Audio", "English 5.1", "eng", false);
+            const StreamTrack aJpn = makeTrack(2, "Audio", "Japanese Stereo", "ja", true);
+            const StreamTrack aSpa = makeTrack(3, "Audio", "Spanish", "spa", true);
+            const StreamTrack aKor = makeTrack(4, "Audio", "Korean", "kor", true);
+            const StreamTrack sSigns = makeTrack(10, "Subtitle", "English Signs & Songs", "eng", true, true);
+            const StreamTrack sEngFull = makeTrack(11, "Subtitle", "English Full", "en", false, false);
+
+            const auto dDual = DeckWindow::choosePreferredTracks({aJpn, aEng}, {sSigns, sEngFull}, 2, smartCfg);
+            check("Smart rule: English available -> selects English audio & turns subtitles OFF",
+                  dDual.audioId == 1 && dDual.audioMatchedPrimary && dDual.subtitleId == 0);
+
+            const auto dJpnFallback = DeckWindow::choosePreferredTracks({aSpa, aJpn}, {sSigns, sEngFull}, 3, smartCfg);
+            check("Smart rule: English unavailable -> falls back to Japanese audio & selects English Full subs",
+                  dJpnFallback.audioId == 2 && !dJpnFallback.audioMatchedPrimary && dJpnFallback.subtitleId == 11);
+
+            const auto dForeign = DeckWindow::choosePreferredTracks({aKor}, {sEngFull}, 4, smartCfg);
+            check("Smart rule: Other foreign audio -> enables preferred English subtitles",
+                  dForeign.audioId == -1 && !dForeign.audioMatchedPrimary && dForeign.subtitleId == 11);
+
+            AppConfig alwaysCfg = smartCfg;
+            alwaysCfg.subtitleMode = QStringLiteral("always");
+            const auto dAlways = DeckWindow::choosePreferredTracks({aEng}, {sEngFull}, 1, alwaysCfg);
+            AppConfig offCfg = smartCfg;
+            offCfg.subtitleMode = QStringLiteral("off");
+            const auto dOff = DeckWindow::choosePreferredTracks({aJpn}, {sEngFull}, 2, offCfg);
+            check("Subtitle mode overrides (Always On / Always Off) respected",
+                  dAlways.subtitleId == 11 && dOff.subtitleId == 0);
+        }
+
         // Verify interactive Deck docking on top screen during Library Search (always on, no toggle)
         deck.switchBrowseTab(1);
         deck.m_libSearchToggleBtn->click();
@@ -570,6 +637,11 @@ public:
               }, 15000));
         check("Resume start time honored near 5s",
               waitUntil([&]() { return mpv->position() >= 4.2; }, 6000));
+        check("Live Direct Play with English audio auto-selects English & keeps subtitles OFF",
+              waitUntil([&]() {
+                  return deck.m_audioCombo->currentText().contains(QStringLiteral("English"), Qt::CaseInsensitive) &&
+                         deck.m_subCombo->currentData().toInt() == 0;
+              }, 5000));
 
         // 10. Transport: Pause/Resume, +10s/-10s, TouchSlider tap-seek, TouchSlider volume + Mute
         deck.m_playPauseBtn->click();

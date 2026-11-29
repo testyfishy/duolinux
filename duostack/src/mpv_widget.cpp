@@ -446,7 +446,7 @@ void MpvWidget::onMpvEvents() {
                 const char *cmd[] = {
                     "sub-add",
                     subBytes.constData(),
-                    "auto",
+                    "cached",
                     titleBytes.isEmpty() ? nullptr : titleBytes.constData(),
                     (titleBytes.isEmpty() || langBytes.isEmpty()) ? nullptr : langBytes.constData(),
                     nullptr
@@ -585,6 +585,7 @@ void MpvWidget::parseTrackListNode(const mpv_node *node) {
         tr.language = nodeMapString(m, "lang");
         tr.codec = nodeMapString(m, "codec");
         tr.isDefault = nodeMapBool(m, "default", false);
+        tr.isForced = nodeMapBool(m, "forced", false);
         tr.isSelected = nodeMapBool(m, "selected", false);
         tr.isExternal = nodeMapBool(m, "external", false);
 

@@ -57,6 +57,17 @@ AppConfig ConfigStore::load() {
             cfg.cinemaDimHoldToUnlock = obj.value(QStringLiteral("cinemaDimHoldToUnlock")).toBool(true);
             cfg.cinemaDimShowDetails = obj.value(QStringLiteral("cinemaDimShowDetails")).toBool(true);
             cfg.stopReturnsToLastSpot = obj.value(QStringLiteral("stopReturnsToLastSpot")).toBool(true);
+            if (obj.contains(QStringLiteral("preferredAudioLang")))
+                cfg.preferredAudioLang = obj.value(QStringLiteral("preferredAudioLang")).toString().trimmed().toLower();
+            if (obj.contains(QStringLiteral("secondaryAudioLang")))
+                cfg.secondaryAudioLang = obj.value(QStringLiteral("secondaryAudioLang")).toString().trimmed().toLower();
+            if (obj.contains(QStringLiteral("preferredSubtitleLang")))
+                cfg.preferredSubtitleLang = obj.value(QStringLiteral("preferredSubtitleLang")).toString().trimmed().toLower();
+            const QString sm = obj.value(QStringLiteral("subtitleMode")).toString().trimmed().toLower();
+            if (sm == QLatin1String("smart") || sm == QLatin1String("always") ||
+                sm == QLatin1String("off") || sm == QLatin1String("default")) {
+                cfg.subtitleMode = sm;
+            }
             cfg.maxBitrateMbps = std::clamp(obj.value(QStringLiteral("maxBitrateMbps")).toInt(10), 0, 200);
             cfg.subtitleScale = std::clamp(obj.value(QStringLiteral("subtitleScale")).toDouble(1.0), 0.4, 3.0);
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
@@ -89,6 +100,10 @@ bool ConfigStore::save(const AppConfig &cfg) {
     obj.insert(QStringLiteral("cinemaDimHoldToUnlock"), cfg.cinemaDimHoldToUnlock);
     obj.insert(QStringLiteral("cinemaDimShowDetails"), cfg.cinemaDimShowDetails);
     obj.insert(QStringLiteral("stopReturnsToLastSpot"), cfg.stopReturnsToLastSpot);
+    obj.insert(QStringLiteral("preferredAudioLang"), cfg.preferredAudioLang);
+    obj.insert(QStringLiteral("secondaryAudioLang"), cfg.secondaryAudioLang);
+    obj.insert(QStringLiteral("preferredSubtitleLang"), cfg.preferredSubtitleLang);
+    obj.insert(QStringLiteral("subtitleMode"), cfg.subtitleMode);
     obj.insert(QStringLiteral("maxBitrateMbps"), cfg.maxBitrateMbps);
     obj.insert(QStringLiteral("subtitleScale"), cfg.subtitleScale);
     obj.insert(QStringLiteral("defaultVolume"), cfg.defaultVolume);

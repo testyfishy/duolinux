@@ -21,6 +21,10 @@ struct AppConfig {
     bool cinemaDimHoldToUnlock = true;
     bool cinemaDimShowDetails = true;
     bool stopReturnsToLastSpot = true;
+    QString preferredAudioLang = QStringLiteral("eng");    // ISO 639-2 ("eng", "jpn", "" = server default)
+    QString secondaryAudioLang = QStringLiteral("jpn");    // Fallback audio when primary unavailable
+    QString preferredSubtitleLang = QStringLiteral("eng"); // Preferred subtitle language ("eng", "jpn", ...)
+    QString subtitleMode = QStringLiteral("smart");        // smart | always | off | default
     int maxBitrateMbps = 10; // 10 = 1080p Full HD cap (0 = Direct Play Original)
     double subtitleScale = 1.0;
     int defaultVolume = 100;
@@ -57,6 +61,7 @@ struct StreamTrack {
     QString language;
     QString codec;
     bool isDefault = false;
+    bool isForced = false;
     bool isSelected = false;
     bool isExternal = false;
     QString deliveryUrl;

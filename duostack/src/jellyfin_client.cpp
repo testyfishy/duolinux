@@ -695,6 +695,7 @@ void JellyfinClient::requestPlayback(const MediaItem &item,
             tr.language = st.value(QStringLiteral("Language")).toString();
             tr.codec = st.value(QStringLiteral("Codec")).toString();
             tr.isDefault = st.value(QStringLiteral("IsDefault")).toBool(false);
+            tr.isForced = st.value(QStringLiteral("IsForced")).toBool(false);
             const bool apiIsExternal = st.value(QStringLiteral("IsExternal")).toBool(false);
             const QString deliveryMethod = st.value(QStringLiteral("DeliveryMethod")).toString();
             // When DirectPlaying an MKV/MP4 container, embedded subs are read natively by libmpv;

@@ -289,6 +289,10 @@ private:
     QComboBox *m_settingsDimUnlockCombo = nullptr;
     QComboBox *m_settingsDimDetailsCombo = nullptr;
     QComboBox *m_settingsStopReturnCombo = nullptr;
+    QComboBox *m_settingsPrefAudioCombo = nullptr;
+    QComboBox *m_settingsSecAudioCombo = nullptr;
+    QComboBox *m_settingsPrefSubCombo = nullptr;
+    QComboBox *m_settingsSubModeCombo = nullptr;
     QComboBox *m_settingsSubScaleCombo = nullptr;
     QSlider *m_settingsVolSlider = nullptr;
     QLabel *m_settingsVolLabel = nullptr;
@@ -337,6 +341,11 @@ private:
     bool m_pendingAutoPlayMusic = false;
     bool m_pendingMusicShuffle = false;
     bool m_hasActiveSession = false;
+    bool m_userChangedAudio = false;
+    bool m_userChangedSub = false;
+    bool m_autoAudioApplied = false;
+    bool m_autoSubApplied = false;
+    bool m_autoRetriedTranscodeAudio = false;
     bool m_closing = false;
     bool m_bottomBacklightDimmed = false;
     int m_savedBottomBacklight = 255;
@@ -408,6 +417,21 @@ private:
     void updateDeviceTelemetry();
     void syncOskUiState();
     void stopQuickConnect();
+    struct TrackSelectionDecision {
+        int audioId = -1;
+        int subtitleId = -1;
+        bool audioMatchedPrimary = false;
+    };
+    static bool trackMatchesLanguage(const StreamTrack &track, const QString &iso639_2);
+    static TrackSelectionDecision choosePreferredTracks(const QVector<StreamTrack> &audioTracks,
+                                                        const QVector<StreamTrack> &subtitleTracks,
+                                                        int currentAid,
+                                                        const AppConfig &cfg,
+                                                        bool useServerIndex = false);
+    void applyPreferredTracks(const QVector<StreamTrack> &mpvAudio,
+                              const QVector<StreamTrack> &mpvSubs,
+                              int activeAid,
+                              int activeSid);
     void saveConfig();
     bool handlePlaybackKey(QKeyEvent *event);
     QString buildStatsText(const QString &codec, const QString &hwdec, int w, int h) const;
