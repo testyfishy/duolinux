@@ -31,6 +31,22 @@ QString codecToSubExt(const QString &codec) {
     return low.isEmpty() ? QStringLiteral("srt") : low;
 }
 
+QVector<ChapterInfo> parseChapters(const QJsonArray &arr) {
+    QVector<ChapterInfo> out;
+    out.reserve(arr.size());
+    for (int i = 0; i < arr.size(); ++i) {
+        const auto obj = arr[i].toObject();
+        ChapterInfo ch;
+        ch.name = obj.value(QStringLiteral("Name")).toString();
+        if (ch.name.isEmpty())
+            ch.name = QStringLiteral("Chapter %1").arg(i + 1);
+        ch.startSeconds = obj.value(QStringLiteral("StartPositionTicks")).toDouble(0.0) /
+                          static_cast<double>(kTicksPerSecond);
+        out.append(ch);
+    }
+    return out;
+}
+
 QJsonObject buildDeviceProfile(int maxBitrateMbps) {
     QJsonArray directProfiles;
     for (const char *cont : {"mp4", "m4v", "mkv", "webm", "mov"}) {
@@ -114,15 +130,19 @@ QString JellyfinClient::authHeaderValue(bool includeToken) const {
     return header;
 }
 
-QNetworkRequest JellyfinClient::makeRequest(const QString &urlStr, bool includeToken) const {
+QNetworkRequest JellyfinClient::makeRequest(const QString &urlStr,
+                                            bool includeToken,
+                                            bool sendJsonBody,
+                                            bool isImage) const {
     QNetworkRequest req{QUrl(urlStr)};
     req.setTransferTimeout(15000);
     req.setRawHeader("Authorization", authHeaderValue(includeToken).toUtf8());
     req.setRawHeader("X-Emby-Authorization", authHeaderValue(includeToken).toUtf8());
     if (includeToken && !m_config.accessToken.isEmpty())
         req.setRawHeader("X-Emby-Token", m_config.accessToken.toUtf8());
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setRawHeader("Accept", "application/json");
+    if (sendJsonBody)
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setRawHeader("Accept", isImage ? "image/*, */*" : "application/json");
     return req;
 }
 
@@ -226,7 +246,7 @@ void JellyfinClient::authenticateWithQuickConnect(const QString &serverUrl, cons
     const QString baseUrl = normalizeUrl(serverUrl);
     QJsonObject payload;
     payload.insert(QStringLiteral("Secret"), secret);
-    auto *reply = m_nam->post(makeRequest(baseUrl + QStringLiteral("/Users/AuthenticateWithQuickConnect"), false),
+    auto *reply = m_nam->post(makeRequest(baseUrl + QStringLiteral("/Users/AuthenticateWithQuickConnect"), false, true),
                               QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, baseUrl]() {
         const QByteArray body = reply->readAll();
@@ -262,7 +282,7 @@ void JellyfinClient::authenticateByName(const QString &serverUrl,
     QJsonObject payload;
     payload.insert(QStringLiteral("Username"), username);
     payload.insert(QStringLiteral("Pw"), password);
-    auto *reply = m_nam->post(makeRequest(baseUrl + QStringLiteral("/Users/AuthenticateByName"), false),
+    auto *reply = m_nam->post(makeRequest(baseUrl + QStringLiteral("/Users/AuthenticateByName"), false, true),
                               QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, baseUrl]() {
         const QByteArray body = reply->readAll();
@@ -374,7 +394,7 @@ void JellyfinClient::fetchHomeData() {
     {
         const QString url = QStringLiteral(
             "%1/Users/%2/Items/Latest?Limit=20"
-            "&Fields=Overview,Genres,MediaSources"
+            "&Fields=Overview,Genres,MediaSources,Chapters"
             "&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop")
                                 .arg(m_config.serverUrl, m_config.userId);
         auto *reply = m_nam->get(makeRequest(url));
@@ -410,7 +430,7 @@ void JellyfinClient::fetchItems(const QString &contextKey,
     q.addQueryItem(QStringLiteral("Limit"), QString::number(limit));
     q.addQueryItem(QStringLiteral("Fields"),
                    QStringLiteral("Overview,Genres,MediaSources,Chapters,ChildCount,UserData"));
-    q.addQueryItem(QStringLiteral("ImageTypeLimit"), QStringLiteral("1"));
+    q.addQueryItem(QStringLiteral("ImageTypeLimit"), QString::number(1));
     q.addQueryItem(QStringLiteral("EnableImageTypes"), QStringLiteral("Primary,Backdrop"));
 
     if (!parentId.isEmpty())
@@ -494,7 +514,7 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
         body.insert(QStringLiteral("MaxStreamingBitrate"), maxBitrateMbps * 1000000);
     body.insert(QStringLiteral("DeviceProfile"), buildDeviceProfile(maxBitrateMbps));
 
-    auto *reply = m_nam->post(makeRequest(url), QJsonDocument(body).toJson(QJsonDocument::Compact));
+    auto *reply = m_nam->post(makeRequest(url, true, true), QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, item, maxBitrateMbps, startSec]() {
         const QByteArray raw = reply->readAll();
         const bool okNet = (reply->error() == QNetworkReply::NoError);
@@ -569,7 +589,7 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
             tr.isExternal = st.value(QStringLiteral("IsExternal")).toBool(false) ||
                             st.value(QStringLiteral("DeliveryMethod")).toString() == QLatin1String("External");
             if (tr.isExternal && stType == QLatin1String("Subtitle")) {
-                QString deliv = st.value(QStringLiteral("DeliveryUrl")).toString();
+                const QString deliv = st.value(QStringLiteral("DeliveryUrl")).toString();
                 if (deliv.isEmpty()) {
                     tr.deliveryUrl = QStringLiteral("%1/Videos/%2/%3/Subtitles/%4/0/Stream.%5?api_key=%6")
                                          .arg(m_config.serverUrl,
@@ -578,10 +598,17 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
                                               QString::number(tr.index),
                                               codecToSubExt(tr.codec),
                                               m_config.accessToken);
-                } else if (deliv.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
-                    tr.deliveryUrl = deliv;
                 } else {
-                    tr.deliveryUrl = m_config.serverUrl + (deliv.startsWith(QLatin1Char('/')) ? QString() : QStringLiteral("/")) + deliv;
+                    tr.deliveryUrl = deliv.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
+                                         ? deliv
+                                         : (m_config.serverUrl +
+                                            (deliv.startsWith(QLatin1Char('/')) ? QString() : QStringLiteral("/")) +
+                                            deliv);
+                    if (!tr.deliveryUrl.contains(QLatin1String("api_key="), Qt::CaseInsensitive) &&
+                        !m_config.accessToken.isEmpty()) {
+                        tr.deliveryUrl += (tr.deliveryUrl.contains(QLatin1Char('?')) ? QLatin1Char('&') : QLatin1Char('?'));
+                        tr.deliveryUrl += QStringLiteral("api_key=%1").arg(m_config.accessToken);
+                    }
                 }
             }
             if (stType == QLatin1String("Audio"))
@@ -590,12 +617,10 @@ void JellyfinClient::requestPlayback(const MediaItem &item, int maxBitrateMbps, 
                 sess.subtitleTracks.append(tr);
         }
 
-        // Chapters from PlaybackInfo or fallback item
-        const auto chArr = obj.value(QStringLiteral("Chapters")).toArray();
-        Q_UNUSED(chArr);
+        sess.chapters = parseChapters(obj.value(QStringLiteral("Chapters")).toArray());
+        if (sess.chapters.isEmpty() && !item.chapters.isEmpty())
+            sess.chapters = item.chapters;
 
-        // Fetch full item details on the fly? Chapters come on item object itself in /Items/{id}.
-        // Include any chapters passed via item, or let DeckWindow also receive itemDetails if needed.
         Q_EMIT playbackReady(true, sess, {});
     });
 }
@@ -613,7 +638,7 @@ void JellyfinClient::reportPlaybackStart(const PlaybackSession &session) {
     obj.insert(QStringLiteral("PlayMethod"),
                session.isDirectPlay ? QStringLiteral("DirectPlay") : QStringLiteral("Transcode"));
 
-    auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Playing")),
+    auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Playing"), true, true),
                               QJsonDocument(obj).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }
@@ -631,7 +656,7 @@ void JellyfinClient::reportPlaybackProgress(const PlaybackSession &session, doub
     obj.insert(QStringLiteral("PlayMethod"),
                session.isDirectPlay ? QStringLiteral("DirectPlay") : QStringLiteral("Transcode"));
 
-    auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Playing/Progress")),
+    auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Playing/Progress"), true, true),
                               QJsonDocument(obj).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }
@@ -646,7 +671,7 @@ void JellyfinClient::reportPlaybackStopped(const PlaybackSession &session, doubl
     obj.insert(QStringLiteral("PlaySessionId"), session.playSessionId);
     obj.insert(QStringLiteral("PositionTicks"), static_cast<qint64>(std::max(0.0, positionSec) * kTicksPerSecond));
 
-    auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Playing/Stopped")),
+    auto *reply = m_nam->post(makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Playing/Stopped"), true, true),
                               QJsonDocument(obj).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }
@@ -685,7 +710,7 @@ void JellyfinClient::requestImage(const QString &itemId, const QString &kind, in
                              .arg(itemId)
                              .arg(maxWidth);
 
-    auto *reply = m_nam->get(makeRequest(m_config.serverUrl + path));
+    auto *reply = m_nam->get(makeRequest(m_config.serverUrl + path, true, false, true));
     connect(reply, &QNetworkReply::finished, this, [this, reply, key, diskPath, dirPath]() {
         m_inFlightImages.remove(key);
         const QByteArray bytes = reply->readAll();
@@ -778,6 +803,8 @@ MediaItem JellyfinClient::parseItem(const QJsonObject &obj) {
         else if (!vSummary.isEmpty())
             item.mediaSummary = vSummary;
     }
+
+    item.chapters = parseChapters(obj.value(QStringLiteral("Chapters")).toArray());
     return item;
 }
 

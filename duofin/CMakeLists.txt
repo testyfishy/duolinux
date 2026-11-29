@@ -19,8 +19,7 @@ find_package(Qt6 REQUIRED COMPONENTS
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 
-add_executable(duofin
-    src/main.cpp
+add_library(duofin_core STATIC
     src/models.h
     src/config.h
     src/config.cpp
@@ -38,13 +37,14 @@ add_executable(duofin
     src/deck_window.cpp
 )
 
-target_compile_options(duofin PRIVATE -O2 -Wall -Wextra -Wpedantic)
-target_compile_definitions(duofin PRIVATE
+target_include_directories(duofin_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(duofin_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_definitions(duofin_core PUBLIC
     DUOFIN_VERSION="${PROJECT_VERSION}"
     QT_NO_KEYWORDS
 )
 
-target_link_libraries(duofin PRIVATE
+target_link_libraries(duofin_core PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -54,5 +54,17 @@ target_link_libraries(duofin PRIVATE
     Qt6::DBus
     PkgConfig::MPV
 )
+
+add_executable(duofin
+    src/main.cpp
+)
+target_compile_options(duofin PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_link_libraries(duofin PRIVATE duofin_core)
+
+add_executable(duofin-selftest
+    tests/selftest_main.cpp
+)
+target_compile_options(duofin-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_link_libraries(duofin-selftest PRIVATE duofin_core)
 
 install(TARGETS duofin RUNTIME DESTINATION bin)

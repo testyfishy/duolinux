@@ -79,7 +79,10 @@ private:
     QCache<QString, QPixmap> m_imageCache;
     QSet<QString> m_inFlightImages;
 
-    QNetworkRequest makeRequest(const QString &urlStr, bool includeToken = true) const;
+    QNetworkRequest makeRequest(const QString &urlStr,
+                                bool includeToken = true,
+                                bool sendJsonBody = false,
+                                bool isImage = false) const;
     QString authHeaderValue(bool includeToken) const;
 
     static MediaItem parseItem(const QJsonObject &obj);

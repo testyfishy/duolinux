@@ -18,6 +18,7 @@ class MpvWidget;
 
 class ShowcaseWidget : public QWidget {
     Q_OBJECT
+    friend class DuoFinSelfTest;
 public:
     explicit ShowcaseWidget(QWidget *parent = nullptr);
 
@@ -35,6 +36,7 @@ private:
 
 class StageWindow : public QWidget {
     Q_OBJECT
+    friend class DuoFinSelfTest;
 public:
     explicit StageWindow(JellyfinClient *client, QWidget *parent = nullptr);
     ~StageWindow() override;

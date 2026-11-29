@@ -197,6 +197,17 @@ void MpvWidget::loadMedia(const QString &url, double startSeconds, const QString
     m_position = startSeconds;
     m_duration = 0.0;
     m_paused = false;
+    m_audioTracks.clear();
+    m_subtitleTracks.clear();
+    m_chapters.clear();
+    m_aid = 0;
+    m_sid = 0;
+    m_videoCodec.clear();
+    m_hwdecCurrent.clear();
+    m_videoWidth = 0;
+    m_videoHeight = 0;
+    Q_EMIT tracksChanged(m_audioTracks, m_subtitleTracks, m_aid, m_sid);
+    Q_EMIT chaptersChanged(m_chapters);
 
     if (startSeconds > 1.0) {
         const QByteArray startOpt = QByteArray::number(startSeconds, 'f', 2);
@@ -214,6 +225,15 @@ void MpvWidget::stop() {
     if (!m_mpv)
         return;
     m_pendingExternalSubs.clear();
+    m_audioTracks.clear();
+    m_subtitleTracks.clear();
+    m_chapters.clear();
+    m_aid = 0;
+    m_sid = 0;
+    m_videoCodec.clear();
+    m_hwdecCurrent.clear();
+    m_videoWidth = 0;
+    m_videoHeight = 0;
     const char *cmd[] = {"stop", nullptr};
     mpv_command_async(m_mpv, 0, cmd);
 }
@@ -303,7 +323,7 @@ void MpvWidget::setAspectMode(const QString &mode) {
     if (!m_mpv)
         return;
     if (mode == QLatin1String("fill")) {
-        mpv_set_property_string(m_mpv, "video-aspect-override", "-1");
+        mpv_set_property_string(m_mpv, "video-aspect-override", "no");
         double ps = 1.0;
         mpv_set_property_async(m_mpv, 0, "panscan", MPV_FORMAT_DOUBLE, &ps);
     } else if (mode == QLatin1String("16:9") || mode == QLatin1String("4:3")) {
@@ -312,7 +332,7 @@ void MpvWidget::setAspectMode(const QString &mode) {
         double ps = 0.0;
         mpv_set_property_async(m_mpv, 0, "panscan", MPV_FORMAT_DOUBLE, &ps);
     } else {
-        mpv_set_property_string(m_mpv, "video-aspect-override", "-1");
+        mpv_set_property_string(m_mpv, "video-aspect-override", "no");
         double ps = 0.0;
         mpv_set_property_async(m_mpv, 0, "panscan", MPV_FORMAT_DOUBLE, &ps);
     }

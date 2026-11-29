@@ -83,6 +83,7 @@ struct MediaItem {
     QString primaryImageTag;
     QString backdropImageTag;
     QString seriesPrimaryImageTag;
+    QVector<ChapterInfo> chapters;
 
     double runtimeSeconds() const {
         return static_cast<double>(runtimeTicks) / 10000000.0;

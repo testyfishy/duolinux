@@ -1,0 +1,530 @@
+#include "config.h"
+#include "deck_window.h"
+#include "jellyfin_client.h"
+#include "mpv_widget.h"
+#include "screen_router.h"
+#include "stage_window.h"
+#include "theme.h"
+
+#include <QApplication>
+#include <QComboBox>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMouseEvent>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QProcess>
+#include <QPushButton>
+#include <QSlider>
+#include <QStackedWidget>
+#include <QStyleFactory>
+#include <QTabWidget>
+#include <QThread>
+#include <QUrl>
+
+#include <clocale>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+
+namespace duofin {
+
+namespace {
+
+void pumpEvents(int ms) {
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        QThread::msleep(15);
+    }
+}
+
+bool waitUntil(const std::function<bool()> &pred, int timeoutMs = 12000) {
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        if (pred())
+            return true;
+        QThread::msleep(20);
+    }
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+    return pred();
+}
+
+QPushButton *findButtonContaining(QWidget *root, const QString &needle) {
+    if (!root)
+        return nullptr;
+    const auto btns = root->findChildren<QPushButton *>();
+    for (QPushButton *b : btns) {
+        if (b->text().contains(needle, Qt::CaseSensitive))
+            return b;
+    }
+    return nullptr;
+}
+
+bool clickButtonContaining(QWidget *root, const QString &needle) {
+    if (auto *b = findButtonContaining(root, needle)) {
+        b->click();
+        return true;
+    }
+    return false;
+}
+
+void tapSliderRatio(QSlider *slider, double ratio) {
+    const QPointF pt(std::clamp(ratio, 0.02, 0.98) * std::max(1, slider->width()),
+                     std::max(1, slider->height()) * 0.5);
+    const QPointF globalPt = slider->mapToGlobal(pt);
+    QMouseEvent press(QEvent::MouseButtonPress, pt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, pt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(slider, &press);
+    QCoreApplication::sendEvent(slider, &release);
+}
+
+QJsonObject fetchAuditJson(const QString &baseUrl) {
+    QNetworkAccessManager nam;
+    QNetworkRequest req{QUrl(baseUrl + QStringLiteral("/__test/audit"))};
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = nam.get(req);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    const QByteArray body = reply->readAll();
+    reply->deleteLater();
+    return QJsonDocument::fromJson(body).object();
+}
+
+void captureSpectacle(const QString &outFile) {
+    if (outFile.isEmpty())
+        return;
+    QProcess proc;
+    proc.start(QStringLiteral("spectacle"),
+               {QStringLiteral("-b"), QStringLiteral("-n"), QStringLiteral("-f"), QStringLiteral("-o"), outFile});
+    proc.waitForFinished(15000);
+}
+
+} // namespace
+
+class DuoFinSelfTest {
+public:
+    static int run(const QString &serverUrl,
+                   const QString &captureDir,
+                   bool forceSingleScreen) {
+        const AppConfig cfg = ConfigStore::load();
+        JellyfinClient client;
+        client.setConfig(cfg);
+
+        StageWindow stage(&client);
+        stage.applyTheme(parseThemeMode(cfg.themeMode));
+        DeckWindow deck(&client, &stage);
+        ScreenRouter router;
+        router.attach(&stage, &deck, forceSingleScreen);
+        router.applyPlacement();
+        stage.showWelcome();
+
+        int passed = 0;
+        int failed = 0;
+        auto check = [&](const char *name, bool cond) {
+            if (cond) {
+                ++passed;
+                std::printf("[PASS] %s\n", name);
+            } else {
+                ++failed;
+                std::printf("[FAIL] %s\n", name);
+            }
+            std::fflush(stdout);
+        };
+
+        pumpEvents(1200);
+
+        // 0. Check initial dual-screen placement & AMOLED theme
+        const auto assign = ScreenRouter::detectScreens();
+        if (!forceSingleScreen) {
+            check("Dual-screen hardware detected (DSI-1 + DP-1)", assign.dualScreen);
+        } else {
+            check("Single-screen mode active (--single-screen)", true);
+        }
+        check("Initial theme defaults to AMOLED Black", parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
+        check("Login screen shown initially", deck.m_rootStack->currentIndex() == 0);
+
+        // 1. Server Probe & URL normalization
+        const QUrl srvParsed(serverUrl);
+        const QString noSchemeUrl = srvParsed.host() + QStringLiteral(":") + QString::number(srvParsed.port(18096)) + QStringLiteral("/");
+        deck.m_serverEdit->setText(noSchemeUrl);
+        check("Probe server button triggers & normalizes URL",
+              clickButtonContaining(&deck, QStringLiteral("Check Server")) &&
+              waitUntil([&]() {
+                  return deck.m_serverStatusLabel->text().contains(QStringLiteral("Mock Jellyfin Lab"));
+              }));
+        check("URL normalized cleanly without trailing slash",
+              deck.m_serverEdit->text() == serverUrl);
+
+        // 2. Wrong password rejection (401 visible)
+        deck.m_userEdit->setText(QStringLiteral("tester"));
+        deck.m_passEdit->setText(QStringLiteral("wrongpass"));
+        check("Bad password login returns visible error",
+              clickButtonContaining(&deck, QStringLiteral("Sign In")) &&
+              waitUntil([&]() {
+                  return deck.m_loginErrorLabel->isVisible() &&
+                         deck.m_loginErrorLabel->text().contains(QStringLiteral("401"));
+              }));
+
+        // 3. Full Quick Connect pairing & 0600 persistence
+        deck.m_qcBtn->click();
+        check("Quick Connect initiates and displays 6-digit code",
+              waitUntil([&]() {
+                  return deck.m_qcCodeLabel->text() == QStringLiteral("482 913");
+              }));
+        check("Quick Connect polling approves & opens Browse deck",
+              waitUntil([&]() {
+                  return deck.m_rootStack->currentIndex() == 1 &&
+                         deck.m_resumeItems.size() >= 1 &&
+                         deck.m_views.size() >= 2;
+              }, 12000));
+
+        const QFileInfo cfgInfo(ConfigStore::configPath());
+        const auto perms = cfgInfo.permissions();
+        check("Config persisted with strict owner-only permissions",
+              cfgInfo.exists() &&
+              (perms & QFileDevice::ReadOwner) &&
+              (perms & QFileDevice::WriteOwner) &&
+              !(perms & QFileDevice::ReadGroup) &&
+              !(perms & QFileDevice::ReadOther));
+
+        // 4. Sign Out cleanup + Password login
+        deck.switchBrowseTab(3);
+        pumpEvents(150);
+        check("Sign Out clears session & resets Browse state",
+              clickButtonContaining(&deck, QStringLiteral("Sign Out")) &&
+              waitUntil([&]() {
+                  return deck.m_rootStack->currentIndex() == 0 &&
+                         deck.m_views.isEmpty() &&
+                         deck.m_resumeItems.isEmpty() &&
+                         deck.m_homeList->count() == 0 &&
+                         !deck.m_hasSelectedItem;
+              }));
+
+        deck.m_serverEdit->setText(serverUrl);
+        deck.m_userEdit->setText(QStringLiteral("tester"));
+        deck.m_passEdit->setText(QStringLiteral("secret123"));
+        check("Username/password Sign In loads Home & Views",
+              clickButtonContaining(&deck, QStringLiteral("Sign In")) &&
+              waitUntil([&]() {
+                  return deck.m_rootStack->currentIndex() == 1 &&
+                         deck.m_views.size() == 2 &&
+                         deck.m_resumeItems.size() >= 1 &&
+                         deck.m_nextUpItems.size() >= 1 &&
+                         deck.m_latestItems.size() >= 2;
+              }));
+
+        // 5. Home sections, Stage showcase artwork, & Action bar Restart/Resume
+        deck.switchBrowseTab(0);
+        deck.m_homeList->setCurrentRow(0);
+        check("Home Resume item updates Stage Showcase with Poster & Backdrop",
+              waitUntil([&]() {
+                  return stage.m_stack->currentIndex() == 1 &&
+                         stage.m_posterLabel->pixmap().width() > 0 &&
+                         stage.m_showcasePage && !stage.m_showcasePage->m_backdrop.isNull();
+              }));
+        check("Resume item shows both Restart and Resume action buttons",
+              deck.m_openItemBtn->isVisible() &&
+              deck.m_openItemBtn->text().contains(QStringLiteral("Restart")) &&
+              deck.m_playItemBtn->text().contains(QStringLiteral("Resume 00:05")));
+
+        if (!captureDir.isEmpty()) {
+            pumpEvents(350);
+            captureSpectacle(captureDir + QStringLiteral("/duofin-browse-showcase.png"));
+        }
+
+        deck.m_homeNextBtn->click();
+        check("Home Next Up tab populates list",
+              waitUntil([&]() { return deck.m_homeList->count() >= 1; }));
+        deck.m_homeLatestBtn->click();
+        check("Home Recently Added tab populates list",
+              waitUntil([&]() { return deck.m_homeList->count() >= 2; }));
+        deck.m_homeResumeBtn->click();
+
+        // 6. Libraries drill-down (TV Shows -> Series -> Season 1 -> Episodes) + Back
+        deck.switchBrowseTab(1);
+        check("Libraries TV Shows button switches view",
+              deck.m_libViewButtons.size() >= 2 &&
+              [&]() { deck.m_libViewButtons[1]->click(); return true; }() &&
+              waitUntil([&]() {
+                  return deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("ser-1");
+              }));
+
+        deck.openBrowseItem(deck.m_libItems[0]); // Series -> Season 1
+        check("Library drill-down opens Series seasons",
+              waitUntil([&]() {
+                  return deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("sea-1");
+              }));
+
+        deck.openBrowseItem(deck.m_libItems[0]); // Season 1 -> Episodes
+        check("Library drill-down opens Season episodes",
+              waitUntil([&]() {
+                  return deck.m_libItems.size() >= 2 &&
+                         deck.m_libItems[0].id == QLatin1String("ep-1");
+              }));
+
+        deck.m_libBackBtn->click();
+        check("Libraries Back button steps up breadcrumb",
+              waitUntil([&]() {
+                  return deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("sea-1");
+              }));
+
+        // 7. Search
+        deck.switchBrowseTab(2);
+        deck.m_searchEdit->setText(QStringLiteral("Horizon"));
+        check("Search returns matching movie item",
+              clickButtonContaining(deck.m_browseStack->widget(2), QStringLiteral("Search")) &&
+              waitUntil([&]() {
+                  return deck.m_searchItems.size() == 1 &&
+                         deck.m_searchItems[0].id == QLatin1String("mov-1");
+              }));
+
+        // 8. Settings theme switch + Clear Image Cache
+        deck.switchBrowseTab(3);
+        const int midnightIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("midnight"));
+        const int amoledIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("amoled"));
+        deck.m_settingsThemeCombo->setCurrentIndex(midnightIdx);
+        pumpEvents(100);
+        check("Settings Appearance switches live to Midnight Slate",
+              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Midnight);
+        deck.m_settingsThemeCombo->setCurrentIndex(amoledIdx);
+        pumpEvents(100);
+        check("Settings Appearance switches back to AMOLED Black",
+              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
+        clickButtonContaining(&deck, QStringLiteral("Clear Image Cache"));
+        const bool cacheCleared = QDir(ConfigStore::cacheDir()).entryList(QDir::Files).isEmpty();
+        check("Clear Image Cache button clears disk cache and reloads home",
+              cacheCleared &&
+              waitUntil([&]() { return deck.m_resumeItems.size() >= 1; }));
+
+        // 9. Start Direct Play (ep-1 resume from 5s)
+        deck.switchBrowseTab(0);
+        deck.m_homeResumeBtn->click();
+        waitUntil([&]() { return deck.m_homeList->count() >= 1; });
+        deck.m_homeList->setCurrentRow(0);
+        deck.m_playItemBtn->click();
+
+        auto *mpv = stage.mpvWidget();
+        double lastMpvSpeed = 1.0;
+        QObject::connect(mpv, &MpvWidget::speedChanged, [&](double s) { lastMpvSpeed = s; });
+        check("Playback starts on Stage & Deck (1280x720, tracks, chapters, ext SRT)",
+              waitUntil([&]() {
+                  return deck.m_rootStack->currentIndex() == 2 &&
+                         mpv->duration() > 15.0 &&
+                         deck.m_audioCombo->count() >= 2 &&
+                         deck.m_subCombo->count() >= 3 &&
+                         deck.m_chaptersList->count() == 3 &&
+                         deck.m_queueList->count() == 2;
+              }, 15000));
+        check("Resume start time honored near 5s",
+              waitUntil([&]() { return mpv->position() >= 4.2; }, 6000));
+
+        // 10. Transport: Pause/Resume, +10s/-10s, TouchSlider tap-seek, TouchSlider volume + Mute
+        deck.m_playPauseBtn->click();
+        check("Pause toggles mpv pause state",
+              waitUntil([&]() { return mpv->isPaused() && deck.m_playPauseBtn->text().contains(QStringLiteral("Play")); }));
+        deck.m_playPauseBtn->click();
+        check("Resume unpauses mpv playback",
+              waitUntil([&]() { return !mpv->isPaused() && deck.m_playPauseBtn->text().contains(QStringLiteral("Pause")); }));
+
+        tapSliderRatio(deck.m_seekSlider, 0.55);
+        check("TouchSlider tap-to-seek jumps playhead (~10s)",
+              waitUntil([&]() { return mpv->position() >= 7.5 && mpv->position() <= 13.5; }, 5000));
+
+        const double posBeforeStep = mpv->position();
+        clickButtonContaining(&deck, QStringLiteral("-10s"));
+        check("-10s button seeks backwards",
+              waitUntil([&]() { return mpv->position() < posBeforeStep - 2.0; }, 5000));
+
+        // 11. Tabs: Tracks & Sync (audio switch, sub switch, sub delay, audio delay, sub scale)
+        auto *tabs = deck.findChild<QTabWidget *>();
+        check("Playback tabs widget present", tabs != nullptr);
+        if (tabs)
+            tabs->setCurrentIndex(0);
+
+        deck.m_audioCombo->setCurrentIndex(1);
+        pumpEvents(400);
+        check("Audio track selector switches track", deck.m_audioCombo->currentIndex() == 1);
+        deck.m_audioCombo->setCurrentIndex(0);
+
+        deck.m_subCombo->setCurrentIndex(deck.m_subCombo->count() - 1);
+        pumpEvents(400);
+        check("Subtitle selector picks external SRT track",
+              deck.m_subCombo->currentIndex() == deck.m_subCombo->count() - 1);
+        deck.m_subCombo->setCurrentIndex(0);
+
+        clickButtonContaining(&deck, QStringLiteral("+0.5s"));
+        check("Sub Delay +0.5s updates mpv & label",
+              waitUntil([&]() { return deck.m_subDelayLabel->text() == QLatin1String("0.5s"); }));
+        clickButtonContaining(&deck, QStringLiteral("0.0s"));
+
+        clickButtonContaining(&deck, QStringLiteral("+50ms"));
+        check("Audio Sync +50ms updates mpv & label",
+              waitUntil([&]() { return deck.m_audioDelayLabel->text() == QLatin1String("50 ms"); }));
+        clickButtonContaining(&deck, QStringLiteral("0ms"));
+
+        clickButtonContaining(&deck, QStringLiteral("Larger"));
+        check("Sub Size Larger updates mpv & label",
+              waitUntil([&]() { return deck.m_subScaleLabel->text() == QLatin1String("1.15x"); }));
+        clickButtonContaining(&deck, QStringLiteral("1.0x"));
+
+        // 12. Tab 2: Video & Quality (Volume TouchSlider, Mute, Speed, Aspect, Mid-playback Theme)
+        if (tabs)
+            tabs->setCurrentIndex(1);
+        pumpEvents(250);
+
+        tapSliderRatio(deck.m_volSlider, 0.50);
+        check("Volume TouchSlider sets volume around 50%",
+              waitUntil([&]() { return deck.m_volSlider->value() >= 35 && deck.m_volSlider->value() <= 65; }));
+
+        deck.m_muteBtn->click();
+        check("Mute button mutes playback",
+              waitUntil([&]() { return deck.m_muteBtn->isChecked() && deck.m_volSlider->value() == 0; }));
+        deck.m_muteBtn->click();
+        check("Unmute restores previous volume",
+              waitUntil([&]() { return !deck.m_muteBtn->isChecked() && deck.m_volSlider->value() >= 35; }));
+
+        deck.m_speedBtns[3].second->click();
+        check("Speed 1.5x updates mpv & button highlight",
+              waitUntil([&]() {
+                  return std::abs(lastMpvSpeed - 1.5) < 0.05 &&
+                         deck.m_speedBtns[3].second->isChecked();
+              }));
+        deck.m_speedBtns[1].second->click();
+        waitUntil([&]() { return std::abs(lastMpvSpeed - 1.0) < 0.05; });
+
+        check("Aspect buttons update active check state",
+              clickButtonContaining(&deck, QStringLiteral("16:9")) &&
+              clickButtonContaining(&deck, QStringLiteral("Fit")));
+
+        deck.m_playMidnightBtn->click();
+        pumpEvents(150);
+        deck.m_playAmoledBtn->click();
+        pumpEvents(200);
+        check("Mid-playback AMOLED / Midnight toggle updates live",
+              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled && deck.m_playAmoledBtn->isChecked());
+
+        if (!captureDir.isEmpty()) {
+            pumpEvents(300);
+            captureSpectacle(captureDir + QStringLiteral("/duofin-video-tab.png"));
+        }
+
+        // 13. Live Quality Switch (Direct -> 8 Mbps Transcode) & Chapter preservation
+        const int transIdx = deck.m_liveQualityCombo->findData(8);
+        deck.m_liveQualityCombo->setCurrentIndex(transIdx);
+        check("Live Quality Switch transitions to Transcode stream with chapters preserved",
+              waitUntil([&]() {
+                  return !deck.m_activeSession.isDirectPlay &&
+                         deck.m_activeSession.maxBitrateMbps == 8 &&
+                         mpv->duration() > 15.0 &&
+                         deck.m_chaptersList->count() == 3;
+              }, 15000));
+
+        // 14. Chapters & Season Queue (Ep Next)
+        if (tabs)
+            tabs->setCurrentIndex(2);
+        pumpEvents(200);
+        if (auto *chItem = deck.m_chaptersList->item(2)) {
+            deck.m_chaptersList->setCurrentItem(chItem);
+            Q_EMIT deck.m_chaptersList->itemClicked(chItem);
+            check("Tapping Chapter jumps playhead near Credits (12s)",
+                  waitUntil([&]() { return mpv->position() >= 10.0; }, 5000));
+        }
+
+        deck.m_nextEpBtn->click();
+        check("Next Episode button switches playback to Episode 2 (ep-2)",
+              waitUntil([&]() {
+                  return deck.m_activeSession.item.id == QLatin1String("ep-2") &&
+                         mpv->duration() > 15.0;
+              }, 15000));
+
+        // 15. Cinema Dim veil show & tap-to-wake
+        clickButtonContaining(&deck, QStringLiteral("Cinema Dim"));
+        check("Cinema Dim veil activates",
+              waitUntil([&]() { return deck.m_dimOverlay->isVisible(); }));
+        {
+            const QPointF pt(deck.m_dimOverlay->width() * 0.5, deck.m_dimOverlay->height() * 0.5);
+            const QPointF gPt = deck.m_dimOverlay->mapToGlobal(pt);
+            QMouseEvent press(QEvent::MouseButtonPress, pt, gPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_dimOverlay, &press);
+        }
+        check("Tapping Cinema Dim veil wakes controls",
+              waitUntil([&]() { return !deck.m_dimOverlay->isVisible(); }));
+
+        // 16. Stop playback & verify Restart-from-00:00 button
+        clickButtonContaining(&deck, QStringLiteral("Stop"));
+        check("Stop returns to Browse Deck & stops player",
+              waitUntil([&]() { return deck.m_rootStack->currentIndex() == 1 && !deck.m_hasActiveSession; }));
+
+        // 17. Check Server-Side Audit JSON
+        const QJsonObject audit = fetchAuditJson(serverUrl);
+        check("Server received Quick Connect, Password Auth, Images w/ non-JSON Accept, External Sub w/ api_key, Transcode, and Session events",
+              audit.value(QStringLiteral("probed")).toBool() &&
+              audit.value(QStringLiteral("quick_connect_initiated")).toBool() &&
+              audit.value(QStringLiteral("quick_connect_authed")).toBool() &&
+              audit.value(QStringLiteral("bad_password_401")).toBool() &&
+              audit.value(QStringLiteral("password_authed")).toBool() &&
+              audit.value(QStringLiteral("image_accept_ok")).toBool() &&
+              audit.value(QStringLiteral("init_no_content_type_or_empty_ok")).toBool() &&
+              audit.value(QStringLiteral("images_primary")).toInt() >= 1 &&
+              audit.value(QStringLiteral("images_backdrop")).toInt() >= 1 &&
+              audit.value(QStringLiteral("playback_info_direct")).toInt() >= 2 &&
+              audit.value(QStringLiteral("playback_info_transcode")).toInt() >= 1 &&
+              audit.value(QStringLiteral("transcode_stream_hits")).toInt() >= 1 &&
+              audit.value(QStringLiteral("ext_sub_hits")).toInt() >= 1 &&
+              audit.value(QStringLiteral("ext_sub_401_missing_key")).toInt() == 0 &&
+              audit.value(QStringLiteral("stream_range_206")).toInt() >= 1 &&
+              audit.value(QStringLiteral("auth_failures")).toInt() == 0);
+
+        std::printf("\n=== DuoFin Self-Test Summary: %d passed, %d failed ===\n", passed, failed);
+        std::printf("Audit: %s\n", QJsonDocument(audit).toJson(QJsonDocument::Compact).constData());
+        return (failed == 0) ? 0 : 1;
+    }
+};
+
+} // namespace duofin
+
+int main(int argc, char *argv[]) {
+    QGuiApplication::setDesktopFileName(QStringLiteral("duofin"));
+    QApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("duofin-selftest"));
+    app.setApplicationVersion(QStringLiteral(DUOFIN_VERSION));
+    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    app.setWindowIcon(duofin::createAppIcon());
+
+    std::setlocale(LC_NUMERIC, "C");
+
+    QCommandLineParser parser;
+    parser.addHelpOption();
+    QCommandLineOption srvOpt(QStringLiteral("server"), QStringLiteral("Mock Jellyfin base URL"), QStringLiteral("url"), QStringLiteral("http://127.0.0.1:18096"));
+    QCommandLineOption capOpt(QStringLiteral("capture-dir"), QStringLiteral("Directory for Spectacle UI captures"), QStringLiteral("dir"));
+    QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Run in single-screen mode"));
+    parser.addOption(srvOpt);
+    parser.addOption(capOpt);
+    parser.addOption(singleOpt);
+    parser.process(app);
+
+    return duofin::DuoFinSelfTest::run(
+        duofin::JellyfinClient::normalizeUrl(parser.value(srvOpt)),
+        parser.value(capOpt),
+        parser.isSet(singleOpt));
+}

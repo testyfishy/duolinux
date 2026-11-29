@@ -68,6 +68,7 @@ private:
 
 class DeckWindow : public QWidget {
     Q_OBJECT
+    friend class DuoFinSelfTest;
 public:
     explicit DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *parent = nullptr);
 

@@ -733,9 +733,50 @@ QWidget *DeckWindow::createBrowsePage() {
         m_client->fetchHomeData();
     });
     connect(logoutBtn, &QPushButton::clicked, this, [this]() {
+        stopQuickConnect();
         m_cfg.accessToken.clear();
         m_cfg.userId.clear();
         saveConfig();
+
+        m_views.clear();
+        m_browsePath.clear();
+        m_libViewButtons.clear();
+        if (auto *libLay = qobject_cast<QHBoxLayout *>(m_libBarWidget->layout())) {
+            while (libLay->count() > 0) {
+                auto *it = libLay->takeAt(0);
+                if (it->widget())
+                    it->widget()->deleteLater();
+                delete it;
+            }
+        }
+
+        m_resumeItems.clear();
+        m_nextUpItems.clear();
+        m_latestItems.clear();
+        m_libItems.clear();
+        m_searchItems.clear();
+        m_episodeQueue.clear();
+        m_thumbTargets.clear();
+
+        m_homeList->clear();
+        m_libList->clear();
+        m_searchList->clear();
+        m_chaptersList->clear();
+        m_queueList->clear();
+
+        m_hasSelectedItem = false;
+        m_selectedItem = MediaItem{};
+        m_selectedSummaryLabel->setText(QStringLiteral("Select an item to preview on top screen"));
+        m_openItemBtn->hide();
+        m_playItemBtn->setText(QStringLiteral("▶ Play"));
+        m_playItemBtn->setEnabled(false);
+        m_libBreadcrumbLabel->setText(QStringLiteral("Select a library"));
+        m_libBackBtn->setEnabled(false);
+
+        m_userPillLabel->setText(QStringLiteral("Ready"));
+        m_settingsAccountLabel->setText(QStringLiteral("Not signed in"));
+
+        switchBrowseTab(0);
         m_rootStack->setCurrentIndex(0);
         m_stage->showWelcome(QStringLiteral("Signed out — sign in on the bottom screen"));
     });
@@ -772,8 +813,12 @@ QWidget *DeckWindow::createBrowsePage() {
     m_openItemBtn->setMinimumSize(104, 50);
     m_openItemBtn->hide();
     connect(m_openItemBtn, &QPushButton::clicked, this, [this]() {
-        if (m_hasSelectedItem)
+        if (!m_hasSelectedItem)
+            return;
+        if (m_selectedItem.canBrowseChildren())
             openBrowseItem(m_selectedItem);
+        else
+            playBrowseItem(m_selectedItem, -1, 0.0);
     });
 
     m_playItemBtn = new QPushButton(QStringLiteral("▶ Play"), m_actionBar);
@@ -1374,6 +1419,7 @@ void DeckWindow::onAuthenticated(bool ok,
 
 void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const QString &error) {
     if (!ok) {
+        m_selectedSummaryLabel->setText(QStringLiteral("Library load failed: %1").arg(error));
         m_stage->showWelcome(QStringLiteral("Failed to load libraries: %1").arg(error));
         return;
     }
@@ -1570,12 +1616,14 @@ void DeckWindow::updateActionBar(const MediaItem &item) {
         m_openItemBtn->hide();
         m_playItemBtn->setText(QStringLiteral("Open %1").arg(item.type));
         m_playItemBtn->setEnabled(true);
+    } else if (item.playbackPositionTicks > 0) {
+        m_openItemBtn->setText(QStringLiteral("↺ Restart"));
+        m_openItemBtn->show();
+        m_playItemBtn->setText(QStringLiteral("▶ Resume %1").arg(formatDuration(item.resumeSeconds())));
+        m_playItemBtn->setEnabled(true);
     } else {
         m_openItemBtn->hide();
-        if (item.playbackPositionTicks > 0)
-            m_playItemBtn->setText(QStringLiteral("▶ Resume %1").arg(formatDuration(item.resumeSeconds())));
-        else
-            m_playItemBtn->setText(QStringLiteral("▶ Play"));
+        m_playItemBtn->setText(QStringLiteral("▶ Play"));
         m_playItemBtn->setEnabled(true);
     }
 }
@@ -1604,7 +1652,12 @@ void DeckWindow::playBrowseItem(const MediaItem &item, int overrideBitrateMbps, 
 
 void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const QString &error) {
     if (!ok) {
-        m_stage->showWelcome(QStringLiteral("Playback error: %1").arg(error));
+        const QString msg = QStringLiteral("Playback error: %1").arg(error);
+        if (m_rootStack->currentIndex() == 2)
+            m_playStatsLabel->setText(msg);
+        else
+            m_selectedSummaryLabel->setText(msg);
+        m_stage->showWelcome(msg);
         return;
     }
 
@@ -1614,7 +1667,7 @@ void DeckWindow::onPlaybackReady(bool ok, const PlaybackSession &session, const 
 
     m_hasActiveSession = true;
     m_activeSession = session;
-    m_chaptersList->clear();
+    onMpvChaptersChanged(session.chapters);
 
     m_syncingControls = true;
     m_playTitleLabel->setText(session.item.displayTitle());
@@ -1756,6 +1809,8 @@ void DeckWindow::onMpvTracksChanged(const QVector<StreamTrack> &audio,
 }
 
 void DeckWindow::onMpvChaptersChanged(const QVector<ChapterInfo> &chapters) {
+    if (chapters.isEmpty() && m_hasActiveSession && !m_activeSession.chapters.isEmpty())
+        return;
     m_chaptersList->clear();
     for (const auto &ch : chapters) {
         auto *it = new QListWidgetItem(
