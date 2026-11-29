@@ -192,9 +192,12 @@ QString deckStyleSheet(ThemeMode mode) {
         "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 170px; min-height: 28px; padding: 6px 10px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 14px; font-weight: 700; }\n"
         "QTabBar::tab:selected { background-color: %12; color: %6; border-bottom: 2px solid %6; }\n"
         "QScrollArea { background-color: %9; border: none; }\n"
-        "QScrollBar:vertical { background: %9; width: 16px; margin: 2px; border-radius: 7px; }\n"
-        "QScrollBar::handle:vertical { background: %13; min-height: 44px; border-radius: 7px; }\n"
+        "QScrollBar:vertical { background: %9; width: 28px; margin: 3px; border-radius: 11px; }\n"
+        "QScrollBar::handle:vertical { background: %13; min-height: 64px; border-radius: 9px; border: 2px solid %9; }\n"
+        "QScrollBar::handle:vertical:hover { background: %8; }\n"
+        "QScrollBar::handle:vertical:pressed { background: %6; }\n"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }\n"
         "QScrollBar:horizontal { height: 0px; width: 0px; }\n")
         .arg(p.listBg, p.borderSoft, p.listItemHover, p.checkedBg, p.text, p.accent,
              p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg, p.scrollHandle);

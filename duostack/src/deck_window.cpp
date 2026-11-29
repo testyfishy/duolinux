@@ -10,6 +10,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QEasingCurve>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
@@ -32,6 +33,7 @@
 #include <QPainterPath>
 #include <QProcess>
 #include <QProgressBar>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QResizeEvent>
@@ -128,21 +130,83 @@ void configureTouchScroller(QWidget *viewport) {
     scroller->setScrollerProperties(sp);
 }
 
+class TouchScrollBarFilter final : public QObject {
+public:
+    explicit TouchScrollBarFilter(QScrollBar *bar) : QObject(bar), m_bar(bar) {}
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched != m_bar || !m_bar || m_bar->maximum() <= m_bar->minimum())
+            return QObject::eventFilter(watched, event);
+
+        auto valueFromY = [this](double y) -> int {
+            const int h = std::max(1, m_bar->height());
+            const int pad = 18;
+            const double span = std::max(1.0, static_cast<double>(h - pad * 2));
+            const double ratio = std::clamp((y - pad) / span, 0.0, 1.0);
+            return m_bar->minimum() +
+                   static_cast<int>(std::lround(ratio * (m_bar->maximum() - m_bar->minimum())));
+        };
+
+        switch (event->type()) {
+        case QEvent::MouseButtonPress: {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton) {
+                m_scrubbing = true;
+                m_bar->setSliderDown(true);
+                m_bar->setValue(valueFromY(me->position().y()));
+                return true;
+            }
+            break;
+        }
+        case QEvent::MouseMove: {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (m_scrubbing && (me->buttons() & Qt::LeftButton)) {
+                m_bar->setValue(valueFromY(me->position().y()));
+                return true;
+            }
+            break;
+        }
+        case QEvent::MouseButtonRelease: {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (m_scrubbing && me->button() == Qt::LeftButton) {
+                m_bar->setValue(valueFromY(me->position().y()));
+                m_scrubbing = false;
+                m_bar->setSliderDown(false);
+                return true;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QScrollBar *m_bar = nullptr;
+    bool m_scrubbing = false;
+};
+
 void enableTouchScroll(QAbstractItemView *view) {
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     view->setAutoScroll(false);
     view->setDragEnabled(false);
     view->setTextElideMode(Qt::ElideRight);
-    if (auto *vsb = view->verticalScrollBar())
+    if (auto *vsb = view->verticalScrollBar()) {
         vsb->setSingleStep(28);
+        vsb->installEventFilter(new TouchScrollBarFilter(vsb));
+    }
     configureTouchScroller(view->viewport());
 }
 
 void enableTouchScroll(QScrollArea *area) {
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    if (auto *vsb = area->verticalScrollBar())
+    if (auto *vsb = area->verticalScrollBar()) {
         vsb->setSingleStep(28);
+        vsb->installEventFilter(new TouchScrollBarFilter(vsb));
+    }
     configureTouchScroller(area->viewport());
 }
 
@@ -286,6 +350,103 @@ void TouchSlider::mouseReleaseEvent(QMouseEvent *event) {
         return;
     }
     QSlider::mouseReleaseEvent(event);
+}
+
+AlphabetScrollOverlay::AlphabetScrollOverlay(QWidget *parent) : QWidget(parent) {
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setFixedSize(88, 92);
+    hide();
+
+    m_hideTimer = new QTimer(this);
+    m_hideTimer->setSingleShot(true);
+    m_hideTimer->setInterval(750);
+
+    m_fadeAnim = new QPropertyAnimation(this, "overlayOpacity", this);
+    m_fadeAnim->setDuration(200);
+    m_fadeAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_fadeAnim, &QPropertyAnimation::finished, this, [this]() {
+        if (m_opacity <= 0.01)
+            hide();
+    });
+    connect(m_hideTimer, &QTimer::timeout, this, [this]() {
+        m_fadeAnim->stop();
+        m_fadeAnim->setStartValue(m_opacity);
+        m_fadeAnim->setEndValue(0.0);
+        m_fadeAnim->start();
+    });
+}
+
+void AlphabetScrollOverlay::setOverlayOpacity(qreal opacity) {
+    m_opacity = std::clamp(opacity, 0.0, 1.0);
+    update();
+}
+
+void AlphabetScrollOverlay::showLetter(const QString &letter, const QString &posText, double scrollRatio) {
+    if (letter.isEmpty() || !parentWidget())
+        return;
+    m_letter = letter;
+    m_posText = posText;
+
+    const QWidget *pw = parentWidget();
+    const int marginX = 14;
+    const int marginY = 10;
+    const int x = std::max(marginX, pw->width() - width() - marginX);
+    const int usableH = std::max(0, pw->height() - height() - marginY * 2);
+    const int y = marginY + static_cast<int>(std::lround(std::clamp(scrollRatio, 0.0, 1.0) * usableH));
+    move(x, y);
+
+    m_fadeAnim->stop();
+    m_opacity = 1.0;
+    if (!isVisible())
+        show();
+    raise();
+    update();
+    m_hideTimer->start();
+}
+
+void AlphabetScrollOverlay::hideImmediate() {
+    if (m_hideTimer)
+        m_hideTimer->stop();
+    if (m_fadeAnim)
+        m_fadeAnim->stop();
+    m_opacity = 0.0;
+    hide();
+}
+
+void AlphabetScrollOverlay::paintEvent(QPaintEvent *) {
+    if (m_opacity <= 0.01 || m_letter.isEmpty())
+        return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setOpacity(m_opacity);
+
+    const QRectF card(2.0, 2.0, width() - 4.0, height() - 4.0);
+    QPainterPath path;
+    path.addRoundedRect(card, 18.0, 18.0);
+
+    // Subtle frosted AMOLED card with cyan accent ring
+    p.fillPath(path, QColor(10, 14, 24, 232));
+    p.setPen(QPen(QColor(56, 189, 248, 220), 2.0));
+    p.drawPath(path);
+
+    // Prominent uppercase letter
+    QFont lf = font();
+    lf.setPixelSize(40);
+    lf.setBold(true);
+    p.setFont(lf);
+    p.setPen(QColor(248, 250, 252));
+    p.drawText(QRectF(4.0, 8.0, width() - 8.0, 54.0), Qt::AlignCenter, m_letter);
+
+    // Subtle collection index readout underneath
+    if (!m_posText.isEmpty()) {
+        QFont pf = font();
+        pf.setPixelSize(11);
+        pf.setBold(true);
+        p.setFont(pf);
+        p.setPen(QColor(148, 163, 184));
+        p.drawText(QRectF(4.0, 62.0, width() - 8.0, 22.0), Qt::AlignCenter, m_posText);
+    }
 }
 
 CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
@@ -1098,23 +1259,39 @@ QWidget *DeckWindow::createBrowsePage() {
     libHdrLay->setContentsMargins(0, 0, 0, 0);
     libHdrLay->setSpacing(5);
 
+    // Group library pills + animated Music sub-bar in a zero-spacing box so collapsing
+    // m_musicSubBar animates smoothly all the way to 0 px with zero final-frame gap snap.
+    auto *libPillsWrap = new QWidget(m_libHeaderWidget);
+    auto *libPillsWrapLay = new QVBoxLayout(libPillsWrap);
+    libPillsWrapLay->setContentsMargins(0, 0, 0, 0);
+    libPillsWrapLay->setSpacing(0);
+
     // Non-scrolling wrapping grid for library pills (zero horizontal scroll ever)
-    m_libBarWidget = new QWidget(m_libHeaderWidget);
+    m_libBarWidget = new QWidget(libPillsWrap);
     m_libBarWidget->setObjectName(QStringLiteral("PageContainer"));
     auto *libPillsGrid = new QGridLayout(m_libBarWidget);
     libPillsGrid->setContentsMargins(0, 0, 0, 0);
     libPillsGrid->setHorizontalSpacing(6);
     libPillsGrid->setVerticalSpacing(5);
-    libHdrLay->addWidget(m_libBarWidget);
+    libPillsWrapLay->addWidget(m_libBarWidget);
 
-    // Music sub-function bar (Artists/Folders | Albums | Playlists) — visible only inside Music library
-    m_musicSubBar = new QWidget(m_libHeaderWidget);
-    auto *musicSubLay = new QHBoxLayout(m_musicSubBar);
-    musicSubLay->setContentsMargins(0, 0, 0, 0);
+    // Music sub-function bar (Artists/Folders | Albums | Playlists) — smoothly animates open/closed
+    m_musicSubBar = new QWidget(libPillsWrap);
+    m_musicSubBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_musicSubBar->setMinimumHeight(0);
+    m_musicSubBar->setMaximumHeight(0);
+    auto *musicSubOuter = new QVBoxLayout(m_musicSubBar);
+    musicSubOuter->setContentsMargins(0, 0, 0, 0);
+    musicSubOuter->setSpacing(0);
+    musicSubOuter->setSizeConstraint(QLayout::SetNoConstraint);
+    auto *musicSubInner = new QWidget(m_musicSubBar);
+    musicSubInner->setFixedHeight(45);
+    auto *musicSubLay = new QHBoxLayout(musicSubInner);
+    musicSubLay->setContentsMargins(0, 5, 0, 0);
     musicSubLay->setSpacing(6);
-    m_musicLibraryBtn = new QPushButton(QStringLiteral("Artists && Library"), m_musicSubBar);
-    m_musicAlbumsBtn = new QPushButton(QStringLiteral("Albums"), m_musicSubBar);
-    m_musicPlaylistsBtn = new QPushButton(QStringLiteral("Playlists"), m_musicSubBar);
+    m_musicLibraryBtn = new QPushButton(QStringLiteral("Artists && Library"), musicSubInner);
+    m_musicAlbumsBtn = new QPushButton(QStringLiteral("Albums"), musicSubInner);
+    m_musicPlaylistsBtn = new QPushButton(QStringLiteral("Playlists"), musicSubInner);
     for (QPushButton *b : {m_musicLibraryBtn, m_musicAlbumsBtn, m_musicPlaylistsBtn}) {
         b->setCheckable(true);
         b->setObjectName(QStringLiteral("SubTabPill"));
@@ -1126,8 +1303,19 @@ QWidget *DeckWindow::createBrowsePage() {
     musicSubLay->addWidget(m_musicAlbumsBtn);
     musicSubLay->addWidget(m_musicPlaylistsBtn);
     musicSubLay->addStretch(1);
+    musicSubOuter->addWidget(musicSubInner, 0, Qt::AlignTop);
     m_musicSubBar->hide();
-    libHdrLay->addWidget(m_musicSubBar);
+    libPillsWrapLay->addWidget(m_musicSubBar);
+
+    m_musicSubAnim = new QPropertyAnimation(m_musicSubBar, "maximumHeight", this);
+    m_musicSubAnim->setDuration(180);
+    m_musicSubAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_musicSubAnim, &QPropertyAnimation::finished, this, [this]() {
+        if (!m_musicSubExpanded && m_musicSubBar)
+            m_musicSubBar->hide();
+    });
+
+    libHdrLay->addWidget(libPillsWrap);
 
     // Breadcrumb + Per-Library Search Toggle + View Mode Toggle
     auto *crumbRow = new QHBoxLayout();
@@ -1225,6 +1413,12 @@ QWidget *DeckWindow::createBrowsePage() {
     enableTouchScroll(m_libList);
     applyViewModeToList(m_libList);
     wireScrollHeaderCollapse(m_libList, 1);
+    m_alphaOverlay = new AlphabetScrollOverlay(m_libList->viewport());
+    if (QScrollBar *libVsb = m_libList->verticalScrollBar()) {
+        connect(libVsb, &QScrollBar::valueChanged, this, [this]() {
+            updateLibraryAlphabetBadge();
+        });
+    }
     connect(m_libList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_libItems.size())
             updateActionBar(m_libItems[row]);
@@ -1531,8 +1725,9 @@ QWidget *DeckWindow::createBrowsePage() {
                 delete it;
             }
         }
-        if (m_musicSubBar)
-            m_musicSubBar->hide();
+        setMusicSubBarExpanded(false, false);
+        if (m_alphaOverlay)
+            m_alphaOverlay->hideImmediate();
         if (m_libSearchEdit)
             m_libSearchEdit->clear();
         if (m_libSearchToggleBtn)
@@ -2567,9 +2762,95 @@ void DeckWindow::updateStickyBar() {
         m_stickyViewBtn->setText(viewModeButtonText(normalizeViewMode(m_cfg.libraryViewMode)));
 }
 
+void DeckWindow::setMusicSubBarExpanded(bool expanded, bool animate) {
+    if (!m_musicSubBar)
+        return;
+    const int targetH = expanded ? 45 : 0;
+    const bool alreadyThere = (m_musicSubExpanded == expanded) &&
+                              (expanded ? (m_musicSubBar->isVisible() && m_musicSubBar->maximumHeight() == targetH)
+                                        : !m_musicSubBar->isVisible());
+    m_musicSubExpanded = expanded;
+    if (alreadyThere)
+        return;
+
+    if (m_musicSubAnim)
+        m_musicSubAnim->stop();
+
+    if (!animate || !m_musicSubAnim) {
+        m_musicSubBar->setMaximumHeight(targetH);
+        m_musicSubBar->setVisible(expanded);
+        return;
+    }
+
+    const int curH = m_musicSubBar->isVisible() ? m_musicSubBar->maximumHeight() : 0;
+    if (expanded)
+        m_musicSubBar->show();
+    if (curH == targetH) {
+        if (!expanded)
+            m_musicSubBar->hide();
+        return;
+    }
+    m_musicSubAnim->setStartValue(curH);
+    m_musicSubAnim->setEndValue(targetH);
+    m_musicSubAnim->start();
+}
+
+QString DeckWindow::sortLetterForTitle(const QString &title) {
+    QString s = title.trimmed();
+    if (s.isEmpty())
+        return QStringLiteral("#");
+    // Match Jellyfin SortName order by ignoring leading English articles
+    static const QStringList kArticles = {QStringLiteral("the "), QStringLiteral("an "), QStringLiteral("a ")};
+    const QString lower = s.toLower();
+    for (const QString &art : kArticles) {
+        if (lower.startsWith(art) && s.size() > art.size()) {
+            s = s.mid(art.size()).trimmed();
+            break;
+        }
+    }
+    for (const QChar &ch : s) {
+        if (ch.isLetter())
+            return QString(ch.toUpper());
+        if (ch.isDigit())
+            return QStringLiteral("#");
+    }
+    return QStringLiteral("#");
+}
+
+void DeckWindow::updateLibraryAlphabetBadge() {
+    if (!m_alphaOverlay || !m_libList)
+        return;
+    QScrollBar *sb = m_libList->verticalScrollBar();
+    if (!sb || sb->maximum() <= 0 || m_libItems.size() < 8) {
+        m_alphaOverlay->hideImmediate();
+        return;
+    }
+    // Avoid flashing the badge on initial library load at scroll position 0
+    if (sb->value() == 0 && !sb->isSliderDown() && !m_alphaOverlay->isVisible())
+        return;
+    // Determine the top-most visible item in the viewport
+    int row = -1;
+    if (QListWidgetItem *topIt = m_libList->itemAt(QPoint(18, 18))) {
+        row = m_libList->row(topIt);
+    } else {
+        const double ratio = static_cast<double>(sb->value()) / static_cast<double>(sb->maximum());
+        row = std::clamp(static_cast<int>(std::lround(ratio * (m_libItems.size() - 1))),
+                         0, static_cast<int>(m_libItems.size() - 1));
+    }
+    if (row < 0 || row >= m_libItems.size())
+        return;
+
+    const double ratio = static_cast<double>(sb->value()) / static_cast<double>(sb->maximum());
+    const QString letter = sortLetterForTitle(m_libItems[row].name);
+    const QString posText = QStringLiteral("%1 / %2").arg(row + 1).arg(m_libItems.size());
+    m_alphaOverlay->showLetter(letter, posText, ratio);
+}
+
 void DeckWindow::selectLibraryView(const LibraryView &v) {
     m_activeLibrary = v;
     m_activeLibSearchTerm.clear();
+    if (m_alphaOverlay)
+        m_alphaOverlay->hideImmediate();
     if (m_libSearchEdit) {
         m_libSearchEdit->clear();
         m_libSearchEdit->setPlaceholderText(QStringLiteral("Search inside %1...").arg(v.name));
@@ -2581,8 +2862,7 @@ void DeckWindow::selectLibraryView(const LibraryView &v) {
     setHeadersCollapsed(false);
 
     const bool music = isMusicView(v);
-    if (m_musicSubBar)
-        m_musicSubBar->setVisible(music);
+    setMusicSubBarExpanded(music, true);
     if (music) {
         // Restore the user's remembered Music sorting/sub-tab (Artists & Library / Albums / Playlists)
         m_musicSubSection = musicSubTabIndex(m_cfg.musicSubTab);

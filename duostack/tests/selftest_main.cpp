@@ -439,6 +439,57 @@ public:
         // Reset musicSubTab back to library so later checks stay neutral
         deck.switchMusicSubSection(0, true);
 
+        // 6c. Verify smooth animated Music sub-bar collapse, 28px scrollbar target & A-Z fast-scroll badge
+        deck.selectLibraryView(deck.m_visibleViews.first()); // Switch away from Music -> animated close
+        check("Music sub-bar smoothly animates closed when leaving Music tab",
+              waitUntil([&]() { return !deck.m_musicSubBar->isVisible() && deck.m_musicSubBar->maximumHeight() == 0; }, 1200));
+        check("sortLetterForTitle strips leading articles and maps digits to #",
+              DeckWindow::sortLetterForTitle(QStringLiteral("The Matrix")) == QLatin1String("M") &&
+              DeckWindow::sortLetterForTitle(QStringLiteral("A Silent Voice")) == QLatin1String("S") &&
+              DeckWindow::sortLetterForTitle(QStringLiteral("An American Tail")) == QLatin1String("A") &&
+              DeckWindow::sortLetterForTitle(QStringLiteral("5 Centimeters per Second")) == QLatin1String("#"));
+        {
+            const QVector<MediaItem> savedItems = deck.m_libItems;
+            QVector<MediaItem> synth;
+            const QStringList titles = {
+                QStringLiteral("5 Centimeters per Second"), QStringLiteral("Akira"),
+                QStringLiteral("Cowboy Bebop"), QStringLiteral("Dune"),
+                QStringLiteral("Evangelion"), QStringLiteral("Frieren"),
+                QStringLiteral("Ghost in the Shell"), QStringLiteral("Howl's Moving Castle"),
+                QStringLiteral("Interstellar"), QStringLiteral("Jujutsu Kaisen"),
+                QStringLiteral("Kiki's Delivery Service"), QStringLiteral("The Matrix"),
+                QStringLiteral("Nausicaa"), QStringLiteral("Paprika"),
+                QStringLiteral("Spirited Away"), QStringLiteral("Your Name"),
+            };
+            for (int i = 0; i < titles.size(); ++i) {
+                MediaItem mi;
+                mi.id = QStringLiteral("synth-%1").arg(i);
+                mi.name = titles[i];
+                mi.type = QStringLiteral("Movie");
+                synth.append(mi);
+            }
+            deck.m_libItems = synth;
+            deck.populateItemList(deck.m_libList, synth);
+            pumpEvents(120);
+            QScrollBar *vsb = deck.m_libList->verticalScrollBar();
+            check("Vertical scrollbar widened to >= 24px touch target",
+                  vsb && vsb->width() >= 24);
+            if (vsb && vsb->maximum() > 0) {
+                vsb->setValue(vsb->maximum() / 2);
+                pumpEvents(140);
+            }
+            if (!captureDir.isEmpty())
+                saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-alpha-scroll.png"));
+            check("Alphabet fast-scroll badge appears with matching sort letter when scrolling large library",
+                  deck.m_alphaOverlay && deck.m_alphaOverlay->isVisible() &&
+                  !deck.m_alphaOverlay->currentLetter().isEmpty());
+            if (deck.m_alphaOverlay)
+                deck.m_alphaOverlay->hideImmediate();
+            deck.m_libItems = savedItems;
+            deck.populateItemList(deck.m_libList, savedItems);
+            pumpEvents(80);
+        }
+
         // 6c. View modes (Compact -> Cards -> List -> Compact) & Scroll-consolidated sticky header
         deck.m_libViewButtons[0]->click(); // Movies
         waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });

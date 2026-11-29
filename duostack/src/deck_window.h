@@ -17,6 +17,7 @@ class QComboBox;
 class QListWidget;
 class QListWidgetItem;
 class QProgressBar;
+class QPropertyAnimation;
 class QPushButton;
 class QStackedWidget;
 class QTimer;
@@ -50,6 +51,29 @@ protected:
 
 private:
     int valueFromPos(const QPointF &pos) const;
+};
+
+class AlphabetScrollOverlay : public QWidget {
+    Q_OBJECT
+    Q_PROPERTY(qreal overlayOpacity READ overlayOpacity WRITE setOverlayOpacity)
+    friend class DuoFinSelfTest;
+public:
+    explicit AlphabetScrollOverlay(QWidget *parent = nullptr);
+    void showLetter(const QString &letter, const QString &posText, double scrollRatio);
+    void hideImmediate();
+    qreal overlayOpacity() const { return m_opacity; }
+    void setOverlayOpacity(qreal opacity);
+    QString currentLetter() const { return m_letter; }
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QString m_letter;
+    QString m_posText;
+    qreal m_opacity = 0.0;
+    QTimer *m_hideTimer = nullptr;
+    QPropertyAnimation *m_fadeAnim = nullptr;
 };
 
 class CinemaDimOverlay : public QWidget {
@@ -250,6 +274,8 @@ private:
     QWidget *m_libBarWidget = nullptr;
     QVector<QPushButton *> m_libViewButtons;
     QWidget *m_musicSubBar = nullptr;
+    QPropertyAnimation *m_musicSubAnim = nullptr;
+    bool m_musicSubExpanded = false;
     QPushButton *m_musicLibraryBtn = nullptr;
     QPushButton *m_musicAlbumsBtn = nullptr;
     QPushButton *m_musicPlaylistsBtn = nullptr;
@@ -263,6 +289,7 @@ private:
     QPushButton *m_libSearchOskBtn = nullptr;
     QPushButton *m_libSearchClearBtn = nullptr;
     QListWidget *m_libList = nullptr;
+    AlphabetScrollOverlay *m_alphaOverlay = nullptr;
     QVector<LibraryView> m_views;
     QVector<LibraryView> m_visibleViews;
     LibraryView m_playlistsView;
@@ -384,7 +411,10 @@ private:
     void cycleLibraryViewMode();
     void applyViewModeToList(QListWidget *list);
     void selectLibraryView(const LibraryView &v);
+    void setMusicSubBarExpanded(bool expanded, bool animate = true);
     void switchMusicSubSection(int idx, bool persist = true);
+    void updateLibraryAlphabetBadge();
+    static QString sortLetterForTitle(const QString &title);
     void openMusicCollectionOnStage(const MediaItem &collection, bool autoPlay = false, bool shuffle = false);
     void playMusicTrackFromQueue(const QVector<MediaItem> &queue, int index);
     void playMusicOffset(int delta);
