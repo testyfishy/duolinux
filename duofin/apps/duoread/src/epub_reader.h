@@ -1,0 +1,36 @@
+#pragma once
+
+#include "calibre_models.h"
+
+#include <QString>
+#include <QVector>
+
+namespace duoread {
+
+struct EpubChapter {
+    int index = 0;
+    QString href;
+    QString title;
+    QString htmlBody;
+};
+
+struct EpubDocument {
+    bool valid = false;
+    QString error;
+    QString filePath;
+    QString title;
+    QString author;
+    QVector<EpubChapter> chapters;
+};
+
+class EpubReader {
+public:
+    static EpubDocument loadFromFile(const QString &filePath);
+    static QString renderChapterHtml(const EpubChapter &chapter,
+                                     const EpubDocument &doc,
+                                     ReaderTheme theme,
+                                     int fontSizePx,
+                                     int lineHeightPct);
+};
+
+} // namespace duoread

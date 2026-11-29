@@ -19,8 +19,22 @@ docker run --rm \
         cmake -S /src -B /src/build-arm64 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain-aarch64-debian.cmake \
             -DCMAKE_BUILD_TYPE=Release
-        cmake --build /src/build-arm64 -j"$(nproc)" --target duofin duofin-selftest duobooks duobooks-selftest duomanga duomanga-selftest
-        aarch64-linux-gnu-strip -s /src/build-arm64/duofin /src/build-arm64/apps/duobooks/duobooks /src/build-arm64/apps/duomanga/duomanga
-        file /src/build-arm64/duofin /src/build-arm64/duofin-selftest /src/build-arm64/apps/duobooks/duobooks /src/build-arm64/apps/duobooks/duobooks-selftest /src/build-arm64/apps/duomanga/duomanga /src/build-arm64/apps/duomanga/duomanga-selftest
-        ls -lh /src/build-arm64/duofin /src/build-arm64/duofin-selftest /src/build-arm64/apps/duobooks/duobooks /src/build-arm64/apps/duobooks/duobooks-selftest /src/build-arm64/apps/duomanga/duomanga /src/build-arm64/apps/duomanga/duomanga-selftest
+        cmake --build /src/build-arm64 -j"$(nproc)" --target \
+            duofin duofin-selftest \
+            duobooks duobooks-selftest \
+            duomanga duomanga-selftest \
+            duoread duoread-selftest
+        aarch64-linux-gnu-strip -s \
+            /src/build-arm64/duofin \
+            /src/build-arm64/apps/duobooks/duobooks \
+            /src/build-arm64/apps/duomanga/duomanga \
+            /src/build-arm64/apps/duoread/duoread
+        file /src/build-arm64/duofin /src/build-arm64/duofin-selftest \
+             /src/build-arm64/apps/duobooks/duobooks /src/build-arm64/apps/duobooks/duobooks-selftest \
+             /src/build-arm64/apps/duomanga/duomanga /src/build-arm64/apps/duomanga/duomanga-selftest \
+             /src/build-arm64/apps/duoread/duoread /src/build-arm64/apps/duoread/duoread-selftest
+        ls -lh /src/build-arm64/duofin /src/build-arm64/duofin-selftest \
+               /src/build-arm64/apps/duobooks/duobooks /src/build-arm64/apps/duobooks/duobooks-selftest \
+               /src/build-arm64/apps/duomanga/duomanga /src/build-arm64/apps/duomanga/duomanga-selftest \
+               /src/build-arm64/apps/duoread/duoread /src/build-arm64/apps/duoread/duoread-selftest
     '

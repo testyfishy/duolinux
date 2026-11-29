@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DuoRead
+Comment=Dual-screen Calibre-Web & EPUB ebook reader for Retroid Pocket Duo Lite
+Exec=/usr/local/bin/duoread
+Icon=duoread
+Terminal=false
+Categories=Office;Viewer;Literature;Network;
+StartupNotify=true
