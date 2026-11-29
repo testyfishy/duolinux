@@ -2,6 +2,25 @@
 
 All notable changes in **DuoLinux** for the **Retroid Pocket Duo Lite** (`Qualcomm SM6125`) are documented in this file.
 
+## [Unreleased]
+
+### Priorities 1–8 Verification, Benchmarks & Upstream Prep
+- **Priority 1–2 (Interconnect & `7.3.5-nf` Audio Diff):** Closed BWMONv4/SDHC ICC verification on `7.2.11-nf #11`; added full `7.3.5-nf` vs `7.2.11-nf` Q6DSP audio DMA stall audit, 4 isolated bisect patches, and live APR tracing helper.
+- **Priority 3–4 (Venus GStreamer & Upstream Series):** Verified GStreamer `1.26.2` `v4l2h264dec`/`v4l2h264enc` matrix and documented Debian `ffmpeg` quirks; organized 20 `checkpatch.pl`-clean (`0` errors, `0` warnings) upstream patch bundles across SM6125, ASoC/AW88166, and Mesa Adreno 610.
+- **Priority 5–6 (Controller, Tailscale & 90s Soak):** Restored `InputPlumber` `L2`/`R2` trigger passthrough and verified `5×` profile switches + 15s soak (`1.60%` of 1 core); verified Tailscale `1.104.7` TUN (`Online=True`, `Health=[]`), 5 GHz Wi-Fi (`5745 MHz`), and a 93.51s continuous `1080p30` Venus decode soak with `0` new `dmesg` errors.
+- **Priority 7–8 (Peripherals & Plasma 6 Polish):** Verified `aw86927-haptics` `EV_FF` force-feedback pulse, RTC, thermals, PD `5V/3A`, `wcd937x` jack detect, and `ath10k_hwmon` firmware `-ETIMEDOUT`; permanently disabled `baloosearchmodule` across `krunnerrc`/`kded6rc` and verified Plasma 6 KWin screenshot/OSK/kglobalaccel responsiveness with `0` failed units.
+
+### Duo Suite (`duofin/`)
+- Extracted shared C++20/Qt6 UI core into `duo_shared` (standardized **AMOLED Black** / **Midnight Slate** theme language, `TouchSlider`, `CinemaDimOverlay`, `DuoGamepad`, `DuoMpvAudio`, KWin Wayland placement rules).
+- Upgraded **DuoFin** (`duofin`) with automatic HTTP/HTTPS URL scheme probing (`host:port` without scheme -> candidate fallback), 2-step server-first onboarding, and live **top-screen OSK mirroring** (`DSI-1`) when typing on the bottom virtual keyboard (`DP-1`).
+- Added six companion dual-screen C++20/Qt6 applications under `duofin/apps/`:
+  - **DuoBooks** (`duobooks`) — Audiobookshelf player & library viewer with multi-track playback, bookmarks, offline cache, and sleep timer.
+  - **DuoManga** (`duomanga`) — Kavita OPDS & REST manga/comic reader (continuous scroll, Fit Width/Height, LTR/RTL, zoom, offline cache).
+  - **DuoRead** (`duoread`) — Calibre-Web OPDS & EPUB reader with single-stick scroll isolation, `L1`/`R1` + giant chapter buttons, bookmarks, offline EPUBs, and read-state sync.
+  - **DuoTube** (`duotube`) — YouTube Music split-screen player (`Piped`/`Invidious` auto-probe + local `yt-dlp` backend).
+  - **DuoSpot** (`duospot`) — Spotify Connect controller & `libmpv2` preview player.
+  - **DuoSetup** (`duosetup`) — First-time 6-app onboarding checklist managing `enabled.json` and launcher `.desktop` visibility.
+
 ## [0.1.0] - 2026-11-28
 
 First public flashable release of **DuoLinux** (Debian 13 `trixie` `aarch64` + KDE Plasma 6.3 Wayland) for the Retroid Pocket Duo Lite.

@@ -37,13 +37,19 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 
 ---
 
-## DuoFin (Dual-Screen Jellyfin Client)
+## Duo Suite (Dual-Screen C++20 / Qt 6 Applications)
 
-[`duofin/`](duofin/) is a self-contained **C++20 / Qt 6 + `libmpv2`** sub-project built specifically for the Duo Lite's dual-display layout and cross-compiled on an x86_64 laptop via a reproducible Debian 13 `arm64` Docker toolchain:
+[`duofin/`](duofin/) is a self-contained **C++20 / Qt 6 + `libmpv2`** sub-project built specifically for the Duo Lite's dual-display layout (`DSI-1` `1200×675` top *Stage* + `DP-1` `800×600` bottom *Deck*) and cross-compiled via a reproducible Debian 13 `arm64` Docker toolchain (`GPLv3`). All 7 apps share the common [`duo_shared`](duofin/shared/) UI language (true `#000000` **AMOLED Black** & **Midnight Slate** themes, auto HTTP/HTTPS URL probing, 2-step login flow, live top-screen OSK mirroring onto `DSI-1` when typing on the bottom keyboard, `DuoGamepad`, `TouchSlider`, `CinemaDimOverlay`, and KWin Wayland placement rules):
 
-- **Top Screen (`DSI-1` `1200×675` fullscreen) — *Stage*:** Ambient welcome, synchronized backdrop + poster + metadata showcase while browsing, and edge-to-edge `libmpv2` OpenGL playback with screen-blanking inhibition.
-- **Bottom Screen (`DP-1` `800×600` maximized below the bottom bar) — *Deck*:** Quick Connect (6-digit code) & password auth, library navigation, search, playback seek/transport controls, live audio/subtitle track & delay tuning, quality switching, chapters/episode queue, and a tap-to-wake **Cinema Dim** veil.
-- **Standalone extractable folder:** Copy [`duofin/`](duofin/) on its own and run `./scripts/cross-build.sh` + `./scripts/install-duo.sh` (`GPLv3`, `392 KiB` stripped `aarch64` ELF). See [`duofin/README.md`](duofin/README.md) for architecture, build steps, and CLI flags (`--test-video`, `--single-screen`).
+- **DuoFin (`duofin`, `586K`):** Dual-screen Jellyfin video client (top Stage artwork/playback + bottom Deck Quick Connect, library browse, transport, audio/sub tracks & sync, quality switch, chapters).
+- **DuoBooks (`duobooks`, `521K`):** Audiobookshelf client (top-screen library/chapters + bottom companion player, bookmarks, offline downloads, sleep timer).
+- **DuoManga (`duomanga`, `457K`):** Kavita OPDS & REST manga/comic reader (continuous vertical scroll, Fit Width/Height, LTR/RTL modes, zoom, offline chapter cache).
+- **DuoRead (`duoread`, `457K`):** Calibre-Web OPDS & EPUB ebook reader (top-screen reading view with single selectable analog-stick scroll, `L1`/`R1` & giant touch Prev/Next chapter buttons, bookmarks, offline EPUBs, read-state sync).
+- **DuoTube (`duotube`, `328K`):** YouTube Music split-screen player supporting Piped/Invidious servers and local `yt-dlp`.
+- **DuoSpot (`duospot`, `328K`):** Spotify Connect & `libmpv2` preview player (playlists, albums, search, queue, device control).
+- **DuoSetup (`duosetup`, `263K`):** First-time 6-app onboarding checklist (all enabled by default; toggles launcher `.desktop` visibility).
+
+Copy [`duofin/`](duofin/) on its own and run `./scripts/cross-build.sh` + `./scripts/install-duo.sh` — see [`duofin/README.md`](duofin/README.md) for architecture, build flags, and verification details.
 
 ---
 
@@ -51,9 +57,9 @@ The active kernel is **`7.2.11-nf`**: ROCKNIX's 79-patch SM6115 series rebased o
 
 | Path | What it is |
 |---|---|
-| [`duofin/`](duofin/) | Standalone C++20/Qt6/`libmpv2` dual-screen Jellyfin client + Debian 13 `arm64` cross-builder ([`duofin/README.md`](duofin/README.md)) |
+| [`duofin/`](duofin/) | Standalone C++20/Qt6/`libmpv2` 7-app **Duo Suite** (`duofin`, `duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, `duosetup`) + Debian 13 `arm64` cross-builder ([`duofin/README.md`](duofin/README.md)) |
 | [`docs/README.md`](docs/README.md) | Documentation index, [`docs/STATE.md`](docs/STATE.md) full subsystem ledger, and [`docs/archive/`](docs/archive/) |
-| [`docs/benchmarks/`](docs/benchmarks/README.md) | Quantitative benchmarks & verification reports (`AUDIO-AND-DMIC`, `WIFI-5GHZ`, `DISPLAY-SYNC-AND-DPU`, `MESA-A610`, `INTERCONNECT-AND-VENUS`, `SYSTEM-RESPONSIVENESS`) |
+| [`docs/benchmarks/`](docs/benchmarks/README.md) | Quantitative benchmarks & verification reports (`AUDIO-AND-DMIC`, `WIFI-5GHZ`, `DISPLAY-SYNC-AND-DPU`, `MESA-A610`, `INTERCONNECT-AND-VENUS`, `SYSTEM-RESPONSIVENESS`, `CONTROLLER-AND-STREAMING-SOAK`, `HARDWARE-AND-PLASMA-POLISH`) |
 | [`kernel/patches/7.2.11/`](kernel/patches/7.2.11/) | Full patch `SERIES` for `7.2.11-nf` (`0001`–`0079` + `0080`–`0093`) |
 | [`patches/mesa/`](patches/mesa/0001-freedreno-a610-registers-25.0.7.patch) | Adreno 610 register + 8bpp UBWC patch for `Mesa 25.0.7` |
 | [`toolkit/`](toolkit/) | Cross-builders ([`build-nf-7.2.11.sh`](toolkit/kernel/build-nf-7.2.11.sh), [`build-mesa-a610.sh`](toolkit/cross/build-mesa-a610.sh)), release image packager ([`build-v0.1-image.sh`](toolkit/release/build-v0.1-image.sh)), audio/ACF helpers, USB/Tailscale checks |

@@ -1,41 +1,48 @@
-# DuoFin
+# Duo Suite (`duofin/`)
 
-**DuoFin** is a standalone native **C++20 / Qt 6 + `libmpv2`** Jellyfin client engineered specifically for the **Retroid Pocket Duo Lite** dual-screen handheld (and any Linux/Wayland desktop via single-screen fallback).
+`duofin/` is a standalone, **GPLv3** **C++20 / Qt 6 + `libmpv2`** application suite engineered specifically for the **Retroid Pocket Duo Lite** dual-screen handheld (`DSI-1` `1200×675` fullscreen *Stage* on top + `DP-1` `800×600` maximized *Deck* on bottom), with automatic single-screen windowed fallback (`--single-screen`) for desktop testing.
 
-Open a single app (`duofin`) and it automatically splits across both displays:
-
-- **Top Screen (`DSI-1` `1200×675` fullscreen) — *DuoFin Stage*:** Pure visual canvas showing an ambient welcome screen, full-bleed backdrop + poster + synopsis preview synced to bottom-screen navigation, and edge-to-edge `libmpv2` OpenGL video playback with automatic D-Bus screen-blanking inhibition.
-- **Bottom Screen (`DP-1` `800×600` maximized below the bottom bar) — *DuoFin Deck*:** Tactile touch + gamepad navigation (`Home` Continue Watching / Next Up / Recently Added, `Libraries` drill-down, `Search`, `Settings`), playback timeline & transport controls, live audio/subtitle track & sync adjustments, live quality/bitrate switching, chapter & season episode queue, and a tap-to-wake **Cinema Dim** blackout veil.
-
-> This directory (`duofin/`) is completely self-contained and licensed under **GPLv3** — you can copy just this folder to build or fork DuoFin independently of the rest of DuoLinux.
+All seven applications share the common [`duo_shared`](shared/) UI core, standardized typography/spacing, true `#000000` **AMOLED Black** + **Midnight Slate** themes, automatic HTTP/HTTPS URL probing (accepting bare `host:port` without schemes or failing back cleanly), 2-step server-first onboarding, live **top-screen OSK mirroring** onto `DSI-1` when the bottom-screen virtual keyboard (`duo-osk`) opens, hardware gamepad support (`DuoGamepad`), and merged KWin Wayland placement rules.
 
 ---
 
-## Architecture & Highlights
+## Applications (Stripped `aarch64` Binaries on Debian 13 `trixie`)
 
-| Component | Implementation | Purpose |
-|---|---|---|
-| Dual-screen auto-routing | [`src/screen_router.cpp`](src/screen_router.cpp) + [`packaging/kwin-rules.ini`](packaging/kwin-rules.ini) | Targets `DSI*` (Stage) & `DP*` (Deck) via Qt Wayland + built-in `org.kde.KWin /Scripting` D-Bus placement (`keepAbove` fullscreen on Stage, maximized below panel on Deck), with automatic single-screen windowed fallback |
-| Media playback engine | [`src/mpv_widget.cpp`](src/mpv_widget.cpp) | `QOpenGLWidget` + `libmpv2` OpenGL render API (`ao=pipewire,pulse,alsa`, `64 MiB` cache, external subtitles, aspect/zoom, playback speed, delay sync, live `hwdec` selection) |
-| Jellyfin REST & cache | [`src/jellyfin_client.cpp`](src/jellyfin_client.cpp) | Native `QtNetwork` async client supporting server probe, **6-digit Quick Connect**, password login, `PlaybackInfo` Direct Play + HLS transcoding fallback, `/Sessions/Playing*` progress sync, and 64 MiB RAM + disk poster/backdrop cache |
-| UI & Config | [`src/stage_window.cpp`](src/stage_window.cpp), [`src/deck_window.cpp`](src/deck_window.cpp), [`src/theme.cpp`](src/theme.cpp), [`src/config.cpp`](src/config.cpp) | Touch-ergonomic Qt Widgets (`TouchSlider`, scrollable popups, `>=46px` controls) with live **AMOLED Black** (`#000000`) & **Midnight Slate** themes and custom dual-screen SVG/Qt icon (`assets/duofin.svg`); persists settings/session (`0600`) under `~/.config/duofin/config.json` and thumbnails under `~/.cache/duofin/images/` |
-
-**Verified footprint on Duo Lite (Debian 13 `trixie`, `7.2.11-nf`):**
-- Stripped binary size: **`392 KiB`** (`ELF 64-bit LSB pie executable, ARM aarch64`, max `GLIBC_2.34`)
-- Measured RSS: **`~119 MiB`** (`122,128 KiB`) on login/idle, **`~256 MiB`** (`262,412 KiB`) during 720p H.264 playback over PipeWire/Q6ASM
+| App | Binary (`/usr/local/bin/`) | Stripped Size | Backend / Purpose | Top (`DSI-1`) & Bottom (`DP-1`) Split |
+|---|---|---|---|---|
+| **DuoFin** | `duofin` | `586K` | Jellyfin video & TV streaming | Stage: artwork showcase & edge-to-edge `libmpv2` OpenGL video; Deck: Quick Connect / auth, browse, transport, audio/sub tracks & delay, quality switch, chapters, Cinema Dim |
+| **DuoBooks** | `duobooks` | `521K` | Audiobookshelf client | Stage: library & chapters browser + cover view; Deck: multi-track `DuoMpvAudio` player, seek/chapter jumps, bookmarks, offline downloads, sleep timer |
+| **DuoManga** | `duomanga` | `457K` | Kavita OPDS & REST manga/comic reader | Stage: fullscreen reader (continuous scroll, Fit Width/Height, LTR/RTL, zoom, analog scroll); Deck: library search, page slider, offline cache, settings |
+| **DuoRead** | `duoread` | `457K` | Calibre-Web OPDS & EPUB ebook reader | Stage: paginated/scrollable EPUB text view with single-stick scroll isolation & bookmark view; Deck: OPDS catalog, extra-large Prev/Next chapter buttons (`L1`/`R1` + touch), stick selector (`Left` / `Right`), bookmarks, offline EPUB sync |
+| **DuoTube** | `duotube` | `328K` | YouTube Music client (`Piped` / `Invidious` + local `yt-dlp`) | Stage: library, playlists, search results & queue; Deck: `DuoMpvAudio` transport, track seekbar, queue/track controls, Cinema Dim |
+| **DuoSpot** | `duospot` | `328K` | Spotify client (`Spotify Connect` + `libmpv2` preview) | Stage: playlists, albums, search results & queue; Deck: Spotify Connect device picker & `/me/player/*` controls + preview audio playback |
+| **DuoSetup** | `duosetup` | `263K` | First-time onboarding checklist | Stage: 6-app suite summary & live status; Deck: toggle apps (all enabled by default) to write `enabled.json` and manage `.desktop` `Hidden=true/false` visibility |
 
 ---
 
-## Cross-Building on an x86_64 Laptop (Recommended)
+## Shared Core (`shared/`)
 
-Because compiling Qt 6 / C++20 projects directly on the SM6125 handheld is slow, `duofin/` ships a reproducible `debian:trixie` multi-arch (`amd64 → arm64`) Docker toolchain that matches Debian 13 (`Qt 6.8.2`, `libmpv2 0.40.0`, `glibc 2.41`) byte-for-byte with zero QEMU CPU emulation:
+| Module | Purpose |
+|---|---|
+| `duo_theme.h` / `duo_theme.cpp` | Standardized AMOLED Black (`#000000`) & Midnight Slate stylesheets, per-app brand accents (`AppId`), `TouchSlider`, `CinemaDimOverlay` |
+| `duo_screen_router.h` / `.cpp` | `DSI*` Stage + `DP*` Deck output placement via Qt Wayland & `org.kde.KWin /Scripting` D-Bus helpers with single-screen fallback |
+| `duo_osk.h` / `.cpp` | Watches `$XDG_RUNTIME_DIR/duo-osk.on` (`duo-osk` state), renders `DuoKeyboardMirrorWidget` on `DSI-1`, compacts bottom controls, and builds `buildServerUrlCandidates()` HTTP/HTTPS probe URLs |
+| `duo_gamepad.h` / `.cpp` | Reads handheld evdev gamepad input (`L1`/`L2`/`R1`/`R2`, D-pad, triggers, analog sticks with selectable stick isolation) |
+| `duo_mpv_audio.h` / `.cpp` | Lightweight `libmpv2` audio engine (`ao=pipewire,pulse,alsa`, speed, seek, volume, mute, chapters/duration events) |
+| `duo_ui.h` / `.cpp` & `duo_icon.h` | Shared `DuoHeaderBar`, `DuoStepHeader`, touch helpers, and bundled SVG/Qt launcher icons |
+
+---
+
+## Cross-Building on an x86_64 Host (Recommended)
+
+`duofin/` ships a reproducible `debian:trixie` (`amd64 → arm64`) Docker toolchain ([`Dockerfile.cross`](Dockerfile.cross) + [`cmake/toolchain-aarch64-debian.cmake`](cmake/toolchain-aarch64-debian.cmake)) that cross-compiles all 7 release binaries and all 7 `*-selftest` harnesses with zero QEMU CPU emulation:
 
 ```bash
 cd duofin
 ./scripts/cross-build.sh
 ```
 
-The stripped `aarch64` binary is written to `duofin/build-arm64/duofin` (ignored by git).
+Stripped `aarch64` binaries are written to `duofin/build-arm64/` (ignored by git).
 
 ### Deploying to the Duo Lite
 
@@ -47,8 +54,8 @@ DUO_SSH_KEY=~/.ssh/duo_key ./scripts/install-duo.sh root@10.55.0.1
 
 `install-duo.sh` automatically:
 1. Installs runtime `libmpv2` if missing on the device.
-2. Installs `/usr/local/bin/duofin` and `~/.local/share/applications/duofin.desktop`.
-3. Merges `[duofin-stage]` and `[duofin-deck]` from [`packaging/kwin-rules.ini`](packaging/kwin-rules.ini) into `/home/duo/.config/kwinrulesrc` (preserving existing rules) and reloads KWin via `busctl`/`qdbus6`.
+2. Installs `/usr/local/bin/duofin` and every built sub-app (`duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, `duosetup`) along with SVG icons and `.desktop` launcher entries.
+3. Merges all Stage/Deck rules from `packaging/kwin-rules.ini` and `apps/*/packaging/kwin-rules.ini` into `/home/duo/.config/kwinrulesrc` (preserving existing rules) and reloads KWin.
 
 ---
 
@@ -57,7 +64,7 @@ DUO_SSH_KEY=~/.ssh/duo_key ./scripts/install-duo.sh root@10.55.0.1
 ```bash
 sudo apt install --no-install-recommends \
   build-essential cmake ninja-build pkg-config \
-  qt6-base-dev libqt6opengl6-dev libgl-dev libgles-dev libmpv-dev
+  qt6-base-dev libqt6opengl6-dev libgl-dev libgles-dev libmpv-dev zlib1g-dev
 
 cd duofin
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -67,10 +74,11 @@ cmake --build build -j"$(nproc)"
 
 ---
 
-## Launching & CLI Flags
+## Live End-to-End Hardware Verification
 
-- Launch **DuoFin** from the Plasma application menu (`AudioVideo`), or run `duofin` from a terminal.
-- On first launch, enter your Jellyfin server URL on the bottom screen (`Check Server`) and tap **Start Quick Connect** to pair in seconds with a 6-digit code (or sign in with username & password).
-- Optional flags:
-  - `duofin --test-video /path/to/video.mp4` — play a local file or stream URL directly across Stage (`DSI-1`) and Deck (`DP-1`) without signing into a server.
-  - `duofin --single-screen` — force single-screen windowed mode for desktop testing.
+All 7 applications ship standalone Wayland self-test executables (`*-selftest` + local Python mock servers) that exercise dual-screen KWin placement, auto HTTP/HTTPS probing, OSK mirroring, touch controls, gamepad stick/shoulder inputs, offline caching, `libmpv2` A/V playback, and XDG launcher config persistence directly on the Duo Lite:
+
+- `duofin-selftest`: **53/53** checks passed
+- `duobooks-selftest`: **29/29** checks passed
+- `duomanga-selftest`: **28/28** checks passed
+- `duoread-selftest`, `duotube-selftest`, `duospot-selftest`, `duosetup-selftest`: all passed cleanly on live Wayland (`DSI-1` + `DP-1`).
