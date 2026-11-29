@@ -53,7 +53,7 @@
                 "allowSdrSoftwareBrightness": true,
                 "autoRotation": "InTabletMode",
                 "brightness": 0.8,
-                "colorPowerTradeoff": "PreferEfficiency",
+                "colorPowerTradeoff": "PreferAccuracy",
                 "colorProfileSource": "sRGB",
                 "connectorName": "DP-1",
                 "edidHash": "ea8c031df3d2dce43707b7ecd8e3df04",

@@ -99,8 +99,7 @@ if [ ! -x /newroot/sbin/init ] && [ ! -x /newroot/usr/lib/systemd/systemd ] && [
   sleep 99999
 fi
 
-L "OK - pausing 15s so the screen can be photographed"
-sleep 15
+L "OK - rootfs verified"
 
 # Apply the modification overlay from the boot partition, so future changes are
 # a small FAT write instead of rewriting the whole root filesystem.
@@ -110,6 +109,9 @@ if [ -d "$OV" ]; then
   cp -a "$OV/." /newroot/ 2>/dev/null
   chmod 755 /newroot/usr/local/bin/duo-* 2>/dev/null
   chmod 644 /newroot/etc/systemd/system/duo-*.service 2>/dev/null
+  chmod 644 /newroot/usr/lib/systemd/system/qrtr-ns.service /newroot/usr/lib/systemd/system/rmtfs.service /newroot/usr/lib/systemd/system/tqftpserv.service 2>/dev/null
+  chmod 644 /newroot/etc/systemd/system/rmtfs.service.d/10-order.conf /newroot/etc/systemd/system/tqftpserv.service.d/10-order.conf 2>/dev/null
+  chmod 644 /newroot/etc/NetworkManager/conf.d/99-usb0.conf 2>/dev/null
   chmod 755 /newroot/usr/local/bin/duo-usb-gadget /newroot/usr/local/bin/duo-diag 2>/dev/null
   mkdir -p /newroot/home/duo/.ssh
   chown 1000:1000 /newroot/home/duo 2>/dev/null
