@@ -5,8 +5,12 @@
 
 #include <QAbstractItemView>
 #include <QCloseEvent>
+#include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QDBusVariant>
+#include <QEvent>
+#include <QFile>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -25,6 +29,7 @@
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyleOptionSlider>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -283,7 +288,37 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
 
     // Page 2: Edge-to-Edge libmpv Playback Stage
     m_mpv = new MpvWidget(this);
+    m_mpv->installEventFilter(this);
     m_stack->addWidget(m_mpv);
+
+    // Translucent HUD overlay shown during left-volume / right-brightness vertical swipes on DSI-1 video
+    m_gestureHud = new QWidget(m_mpv);
+    m_gestureHud->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_gestureHud->setStyleSheet(QStringLiteral(
+        "QWidget { background-color: rgba(8, 10, 16, 224); border: 1px solid #38BDF8; border-radius: 14px; }"
+        "QLabel { background: transparent; border: none; color: #F1F5F9; font-size: 17px; font-weight: 700; }"
+        "QProgressBar { background-color: #161B26; border: none; border-radius: 5px; }"
+        "QProgressBar::chunk { background-color: #38BDF8; border-radius: 5px; }"));
+    auto *hudLay = new QVBoxLayout(m_gestureHud);
+    hudLay->setContentsMargins(18, 14, 18, 14);
+    hudLay->setSpacing(10);
+    m_gestureTitleLabel = new QLabel(QStringLiteral("Volume 100%"), m_gestureHud);
+    m_gestureTitleLabel->setAlignment(Qt::AlignCenter);
+    m_gestureBar = new QProgressBar(m_gestureHud);
+    m_gestureBar->setRange(0, 100);
+    m_gestureBar->setTextVisible(false);
+    m_gestureBar->setFixedSize(210, 10);
+    hudLay->addWidget(m_gestureTitleLabel);
+    hudLay->addWidget(m_gestureBar, 0, Qt::AlignCenter);
+    m_gestureHud->setFixedSize(260, 82);
+    m_gestureHud->hide();
+
+    m_gestureHideTimer = new QTimer(this);
+    m_gestureHideTimer->setSingleShot(true);
+    connect(m_gestureHideTimer, &QTimer::timeout, this, [this]() {
+        if (m_gestureHud)
+            m_gestureHud->hide();
+    });
 
     // Page 3: Interactive Full-Deck Host while Bottom-Screen OSK is Open
     m_deckHostPage = new QWidget(this);
@@ -938,6 +973,8 @@ void StageWindow::startPlayback(const PlaybackSession &session,
 void StageWindow::stopPlayback() {
     m_mpv->stop();
     setScreenInhibited(false);
+    if (m_stack && m_stack->currentIndex() == 2)
+        m_stack->setCurrentIndex(0);
     if (!m_currentItem.id.isEmpty() && m_currentItem.id != QLatin1String("local-test"))
         showShowcaseItem(m_currentItem);
     else
@@ -1012,6 +1049,179 @@ void StageWindow::setScreenInhibited(bool inhibit) {
         m_inhibitCookie = 0;
         m_inhibited = false;
     }
+}
+
+bool StageWindow::ensureTopDisplayBrightnessBus() {
+    if (!m_topDisplayDbusPath.isEmpty())
+        return true;
+
+    QDBusInterface rootProps(QStringLiteral("org.kde.Solid.PowerManagement"),
+                             QStringLiteral("/org/kde/ScreenBrightness"),
+                             QStringLiteral("org.freedesktop.DBus.Properties"),
+                             QDBusConnection::sessionBus());
+    if (!rootProps.isValid())
+        return false;
+
+    QDBusReply<QDBusVariant> namesReply =
+        rootProps.call(QStringLiteral("Get"),
+                       QStringLiteral("org.kde.ScreenBrightness"),
+                       QStringLiteral("DisplaysDBusNames"));
+    if (!namesReply.isValid())
+        return false;
+
+    const QStringList names = namesReply.value().variant().toStringList();
+    for (const QString &name : names) {
+        const QString path = QStringLiteral("/org/kde/ScreenBrightness/%1").arg(name);
+        QDBusInterface dispProps(QStringLiteral("org.kde.Solid.PowerManagement"),
+                                 path,
+                                 QStringLiteral("org.freedesktop.DBus.Properties"),
+                                 QDBusConnection::sessionBus());
+        if (!dispProps.isValid())
+            continue;
+        QDBusReply<QDBusVariant> internalRep =
+            dispProps.call(QStringLiteral("Get"),
+                           QStringLiteral("org.kde.ScreenBrightness.Display"),
+                           QStringLiteral("IsInternal"));
+        QDBusReply<QDBusVariant> labelRep =
+            dispProps.call(QStringLiteral("Get"),
+                           QStringLiteral("org.kde.ScreenBrightness.Display"),
+                           QStringLiteral("Label"));
+        const bool isInternal = internalRep.isValid() && internalRep.value().variant().toBool();
+        const QString label = labelRep.isValid() ? labelRep.value().variant().toString() : QString();
+        // Strictly target ONLY the built-in top panel (DSI-1), never DP-1 ("Bottom Screen")!
+        if (isInternal && label != QLatin1String("Bottom Screen")) {
+            QDBusReply<QDBusVariant> maxRep =
+                dispProps.call(QStringLiteral("Get"),
+                               QStringLiteral("org.kde.ScreenBrightness.Display"),
+                               QStringLiteral("MaxBrightness"));
+            const int maxB = maxRep.isValid() ? maxRep.value().variant().toInt() : 10000;
+            m_topDisplayDbusPath = path;
+            m_topDisplayMaxBright = (maxB > 0) ? maxB : 10000;
+            return true;
+        }
+    }
+    return false;
+}
+
+int StageWindow::readTopScreenBrightnessPct() {
+    if (ensureTopDisplayBrightnessBus()) {
+        QDBusInterface dispProps(QStringLiteral("org.kde.Solid.PowerManagement"),
+                                 m_topDisplayDbusPath,
+                                 QStringLiteral("org.freedesktop.DBus.Properties"),
+                                 QDBusConnection::sessionBus());
+        QDBusReply<QDBusVariant> curRep =
+            dispProps.call(QStringLiteral("Get"),
+                           QStringLiteral("org.kde.ScreenBrightness.Display"),
+                           QStringLiteral("Brightness"));
+        if (curRep.isValid() && m_topDisplayMaxBright > 0) {
+            const int cur = curRep.value().variant().toInt();
+            return std::clamp(static_cast<int>(std::lround(cur * 100.0 / m_topDisplayMaxBright)), 0, 100);
+        }
+    }
+    QFile curF(QStringLiteral("/sys/class/backlight/backlight/brightness"));
+    QFile maxF(QStringLiteral("/sys/class/backlight/backlight/max_brightness"));
+    if (curF.open(QIODevice::ReadOnly) && maxF.open(QIODevice::ReadOnly)) {
+        const int cur = QString::fromUtf8(curF.readAll()).trimmed().toInt();
+        const int maxB = QString::fromUtf8(maxF.readAll()).trimmed().toInt();
+        if (maxB > 0)
+            return std::clamp(static_cast<int>(std::lround(cur * 100.0 / maxB)), 0, 100);
+    }
+    return 70;
+}
+
+void StageWindow::setTopScreenBrightnessPct(int pct) {
+    const int clamped = std::clamp(pct, 5, 100);
+    if (clamped == m_lastAppliedBrightPct)
+        return;
+    m_lastAppliedBrightPct = clamped;
+    if (!ensureTopDisplayBrightnessBus())
+        return;
+    const int target = std::clamp(static_cast<int>(std::lround(clamped * m_topDisplayMaxBright / 100.0)),
+                                  std::max(1, m_topDisplayMaxBright / 20),
+                                  m_topDisplayMaxBright);
+    QDBusInterface disp(QStringLiteral("org.kde.Solid.PowerManagement"),
+                        m_topDisplayDbusPath,
+                        QStringLiteral("org.kde.ScreenBrightness.Display"),
+                        QDBusConnection::sessionBus());
+    if (disp.isValid()) {
+        // flags = 1u (SuppressIndicator) so Plasma's center OSD does not fight our sleek side HUD
+        disp.asyncCall(QStringLiteral("SetBrightness"), static_cast<int>(target), static_cast<uint>(1u));
+    }
+}
+
+void StageWindow::showGestureHud(const QString &title, int pct, bool leftSide) {
+    if (!m_gestureHud || !m_mpv)
+        return;
+    m_gestureTitleLabel->setText(title);
+    m_gestureBar->setValue(std::clamp(pct, 0, 100));
+    const int w = std::max(1, m_mpv->width());
+    const int h = std::max(1, m_mpv->height());
+    const int x = leftSide ? std::max(28, w / 4 - m_gestureHud->width() / 2)
+                           : std::min(w - m_gestureHud->width() - 28, (3 * w) / 4 - m_gestureHud->width() / 2);
+    const int y = std::max(24, (h - m_gestureHud->height()) / 2);
+    m_gestureHud->move(x, y);
+    m_gestureHud->show();
+    m_gestureHud->raise();
+    if (m_gestureHideTimer)
+        m_gestureHideTimer->start(1100);
+}
+
+bool StageWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_mpv && m_stack && m_stack->currentIndex() == 2) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton) {
+                m_gestureTracking = true;
+                m_gestureMode = GestureMode::None;
+                m_gestureStartPos = me->position();
+                m_lastAppliedBrightPct = -1;
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseMove && m_gestureTracking) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            const qreal dx = me->position().x() - m_gestureStartPos.x();
+            const qreal dy = m_gestureStartPos.y() - me->position().y(); // positive = swipe UP
+            if (m_gestureMode == GestureMode::None) {
+                if (std::abs(dy) >= 14.0 && std::abs(dy) > std::abs(dx) * 1.25) {
+                    const qreal ratioX = m_mpv->width() > 0 ? (m_gestureStartPos.x() / m_mpv->width()) : 0.5;
+                    if (ratioX < 0.45) {
+                        m_gestureMode = GestureMode::Volume;
+                        m_gestureStartVol = m_mpv->volume();
+                    } else if (ratioX > 0.55) {
+                        m_gestureMode = GestureMode::Brightness;
+                        m_gestureStartBrightPct = readTopScreenBrightnessPct();
+                    }
+                }
+            }
+
+            if (m_gestureMode == GestureMode::Volume) {
+                const qreal span = std::max<qreal>(160.0, m_mpv->height() * 0.55);
+                const int nextVol = std::clamp(
+                    m_gestureStartVol + static_cast<int>(std::lround((dy / span) * 100.0)),
+                    0, 100);
+                m_mpv->setVolume(nextVol);
+                Q_EMIT musicVolumeRequested(nextVol);
+                const QString lbl = (nextVol == 0)
+                                        ? QStringLiteral("🔇 Muted · 0%")
+                                        : QStringLiteral("🔊 Volume · %1%").arg(nextVol);
+                showGestureHud(lbl, nextVol, true);
+                return true;
+            } else if (m_gestureMode == GestureMode::Brightness) {
+                const qreal span = std::max<qreal>(160.0, m_mpv->height() * 0.55);
+                const int nextPct = std::clamp(
+                    m_gestureStartBrightPct + static_cast<int>(std::lround((dy / span) * 100.0)),
+                    5, 100);
+                setTopScreenBrightnessPct(nextPct);
+                showGestureHud(QStringLiteral("☀ Top Brightness · %1%").arg(nextPct), nextPct, false);
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease && m_gestureTracking) {
+            m_gestureTracking = false;
+            m_gestureMode = GestureMode::None;
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void StageWindow::closeEvent(QCloseEvent *event) {

@@ -20,6 +20,7 @@ struct AppConfig {
     bool cinemaDimHardwareBacklight = true;
     bool cinemaDimHoldToUnlock = true;
     bool cinemaDimShowDetails = true;
+    bool stopReturnsToLastSpot = true;
     int maxBitrateMbps = 10; // 10 = 1080p Full HD cap (0 = Direct Play Original)
     double subtitleScale = 1.0;
     int defaultVolume = 100;

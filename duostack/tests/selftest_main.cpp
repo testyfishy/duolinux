@@ -733,10 +733,117 @@ public:
         check("Holding Cinema Dim veil for 2s wakes controls & restores backlight",
               waitUntil([&]() { return !deck.m_dimOverlay->isVisible() && !deck.m_bottomBacklightDimmed; }, 3500));
 
-        // 16. Stop playback & verify Restart-from-00:00 button
+        // 15b. Browse library while Video keeps playing on DSI-1 + "Back to Active Player" banner
+        deck.m_backToLibraryBtn->click();
+        pumpEvents(150);
+        check("Tapping ← Library switches bottom screen to Browse while video keeps playing on top screen",
+              deck.m_rootStack->currentIndex() == 1 &&
+              deck.m_hasActiveSession &&
+              !deck.m_isMusicPlayback &&
+              stage.m_stack->currentIndex() == 2 &&
+              deck.m_activePlayerBanner->isVisible() &&
+              deck.m_returnToPlayerBtn->text().contains(QStringLiteral("Back to Active Player")));
+        deck.switchBrowseTab(1);
+        pumpEvents(150);
+        check("Browsing libraries while video plays does NOT interrupt top-screen video playback",
+              stage.m_stack->currentIndex() == 2 &&
+              deck.m_hasActiveSession &&
+              deck.m_activePlayerBanner->isVisible());
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-browse-playing.png"));
+        deck.m_returnToPlayerBtn->click();
+        pumpEvents(120);
+        check("Tapping Back to Active Player returns bottom screen to Playback Control Deck immediately",
+              deck.m_rootStack->currentIndex() == 2 &&
+              !deck.m_activePlayerBanner->isVisible() &&
+              deck.m_hasActiveSession);
+
+        // 15c. Top-screen Video Swipe Gestures: Left = Volume (down to 0% Mute & back up), Right = Top Screen Brightness ONLY
+        {
+            const int origVol = mpv->volume();
+            const int origTopBright = stage.readTopScreenBrightnessPct();
+            QFile botF(QStringLiteral("/sys/class/backlight/serial0-0/brightness"));
+            int origBotBright = -1;
+            if (botF.open(QIODevice::ReadOnly))
+                origBotBright = QString::fromUtf8(botF.readAll()).trimmed().toInt();
+
+            // Left-side swipe DOWN -> Mute (0%)
+            const QPointF lStart(mpv->width() * 0.20, mpv->height() * 0.20);
+            const QPointF lEnd(mpv->width() * 0.20, mpv->height() * 0.90);
+            QMouseEvent lp(QEvent::MouseButtonPress, lStart, mpv->mapToGlobal(lStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent lm(QEvent::MouseMove, lEnd, mpv->mapToGlobal(lEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent lr(QEvent::MouseButtonRelease, lEnd, mpv->mapToGlobal(lEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(mpv, &lp);
+            QCoreApplication::sendEvent(mpv, &lm);
+            QCoreApplication::sendEvent(mpv, &lr);
+            check("Top-screen left swipe down drives volume to 0% (Muted) with HUD",
+                  waitUntil([&]() {
+                      return mpv->volume() == 0 &&
+                             stage.m_gestureHud->isVisible() &&
+                             stage.m_gestureTitleLabel->text().contains(QStringLiteral("Muted"));
+                  }));
+
+            // Left-side swipe UP -> Restore volume
+            QMouseEvent lup(QEvent::MouseButtonPress, lEnd, mpv->mapToGlobal(lEnd), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent lum(QEvent::MouseMove, lStart, mpv->mapToGlobal(lStart), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent lur(QEvent::MouseButtonRelease, lStart, mpv->mapToGlobal(lStart), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(mpv, &lup);
+            QCoreApplication::sendEvent(mpv, &lum);
+            QCoreApplication::sendEvent(mpv, &lur);
+            check("Top-screen left swipe up increases volume from Mute cleanly",
+                  waitUntil([&]() { return mpv->volume() >= 70; }));
+            mpv->setVolume(origVol > 0 ? origVol : 100);
+
+            // Right-side swipe DOWN -> Top Screen Brightness ONLY (never touches DP-1 bottom backlight!)
+            const QPointF rStart(mpv->width() * 0.80, mpv->height() * 0.30);
+            const QPointF rEnd(mpv->width() * 0.80, mpv->height() * 0.60);
+            QMouseEvent rp(QEvent::MouseButtonPress, rStart, mpv->mapToGlobal(rStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent rm(QEvent::MouseMove, rEnd, mpv->mapToGlobal(rEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent rr(QEvent::MouseButtonRelease, rEnd, mpv->mapToGlobal(rEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(mpv, &rp);
+            QCoreApplication::sendEvent(mpv, &rm);
+            QCoreApplication::sendEvent(mpv, &rr);
+            pumpEvents(250);
+            int afterBotBright = origBotBright;
+            QFile botF2(QStringLiteral("/sys/class/backlight/serial0-0/brightness"));
+            if (botF2.open(QIODevice::ReadOnly))
+                afterBotBright = QString::fromUtf8(botF2.readAll()).trimmed().toInt();
+            check("Top-screen right swipe adjusts Top Brightness ONLY (bottom screen untouched)",
+                  stage.m_gestureHud->isVisible() &&
+                  stage.m_gestureTitleLabel->text().contains(QStringLiteral("Top Brightness")) &&
+                  afterBotBright == origBotBright);
+            // Restore original top-screen brightness cleanly
+            stage.setTopScreenBrightnessPct(origTopBright);
+            pumpEvents(150);
+        }
+
+        // 16. Stop playback & verify top screen exits video frame cleanly and returns to remembered spot
+        deck.m_prePlayBrowseTab = 1; // simulate having launched playback from Libraries
         clickButtonContaining(&deck, QStringLiteral("Stop"));
-        check("Stop returns to Browse Deck & stops player",
-              waitUntil([&]() { return deck.m_rootStack->currentIndex() == 1 && !deck.m_hasActiveSession; }));
+        check("Stop exits video frame on top screen, returns to remembered Libraries spot & stops player",
+              waitUntil([&]() {
+                  return deck.m_rootStack->currentIndex() == 1 &&
+                         !deck.m_hasActiveSession &&
+                         stage.m_stack->currentIndex() != 2 &&
+                         deck.m_browseStack->currentIndex() == 1;
+              }));
+        // Verify selecting another item after Stop updates top-screen Showcase (never stuck on video frame!)
+        deck.m_libViewButtons[0]->click(); // Movies
+        waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+        deck.m_libList->setCurrentRow(0);
+        pumpEvents(120);
+        check("Selecting another item after Stop updates top-screen Showcase cleanly (not stuck on stopped video frame)",
+              stage.m_stack->currentIndex() == 1 &&
+              stage.m_titleLabel->text().contains(QStringLiteral("Horizon")));
+
+        // Verify toggleable On Stop -> Return to Home Screen setting works
+        deck.m_cfg.stopReturnsToLastSpot = false;
+        deck.m_prePlayBrowseTab = 1;
+        deck.shutdownPlayback();
+        pumpEvents(80);
+        check("On Stop = Return to Home Screen switches to Home tab when toggled",
+              deck.m_browseStack->currentIndex() == 0);
+        deck.m_cfg.stopReturnsToLastSpot = true;
 
         // 17. Check Server-Side Audit JSON
         const QJsonObject audit = fetchAuditJson(serverUrl);

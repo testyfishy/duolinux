@@ -56,6 +56,7 @@ AppConfig ConfigStore::load() {
             cfg.cinemaDimHardwareBacklight = obj.value(QStringLiteral("cinemaDimHardwareBacklight")).toBool(true);
             cfg.cinemaDimHoldToUnlock = obj.value(QStringLiteral("cinemaDimHoldToUnlock")).toBool(true);
             cfg.cinemaDimShowDetails = obj.value(QStringLiteral("cinemaDimShowDetails")).toBool(true);
+            cfg.stopReturnsToLastSpot = obj.value(QStringLiteral("stopReturnsToLastSpot")).toBool(true);
             cfg.maxBitrateMbps = std::clamp(obj.value(QStringLiteral("maxBitrateMbps")).toInt(10), 0, 200);
             cfg.subtitleScale = std::clamp(obj.value(QStringLiteral("subtitleScale")).toDouble(1.0), 0.4, 3.0);
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
@@ -87,6 +88,7 @@ bool ConfigStore::save(const AppConfig &cfg) {
     obj.insert(QStringLiteral("cinemaDimHardwareBacklight"), cfg.cinemaDimHardwareBacklight);
     obj.insert(QStringLiteral("cinemaDimHoldToUnlock"), cfg.cinemaDimHoldToUnlock);
     obj.insert(QStringLiteral("cinemaDimShowDetails"), cfg.cinemaDimShowDetails);
+    obj.insert(QStringLiteral("stopReturnsToLastSpot"), cfg.stopReturnsToLastSpot);
     obj.insert(QStringLiteral("maxBitrateMbps"), cfg.maxBitrateMbps);
     obj.insert(QStringLiteral("subtitleScale"), cfg.subtitleScale);
     obj.insert(QStringLiteral("defaultVolume"), cfg.defaultVolume);

@@ -213,8 +213,13 @@ private:
     QPushButton *m_navHomeBtn = nullptr;
     QPushButton *m_navLibBtn = nullptr;
     QPushButton *m_navSettingsBtn = nullptr;
-    QPushButton *m_navNowPlayingMusicBtn = nullptr;
     QLabel *m_userPillLabel = nullptr;
+
+    // Prominent "Go back to Active Player" banner shown in Browse whenever media is playing
+    QWidget *m_activePlayerBanner = nullptr;
+    QPushButton *m_returnToPlayerBtn = nullptr;
+    QPushButton *m_bannerPauseBtn = nullptr;
+    QPushButton *m_bannerStopBtn = nullptr;
 
     // Consolidated sticky mini-bar shown while scrolled down
     QWidget *m_stickyBar = nullptr;
@@ -283,6 +288,7 @@ private:
     QComboBox *m_settingsDimBacklightCombo = nullptr;
     QComboBox *m_settingsDimUnlockCombo = nullptr;
     QComboBox *m_settingsDimDetailsCombo = nullptr;
+    QComboBox *m_settingsStopReturnCombo = nullptr;
     QComboBox *m_settingsSubScaleCombo = nullptr;
     QSlider *m_settingsVolSlider = nullptr;
     QLabel *m_settingsVolLabel = nullptr;
@@ -292,6 +298,7 @@ private:
     QLabel *m_settingsAccountLabel = nullptr;
 
     // Page 2: Playback Deck
+    QPushButton *m_backToLibraryBtn = nullptr;
     QLabel *m_playTitleLabel = nullptr;
     QLabel *m_playStatsLabel = nullptr;
     QString m_lastStatsText;
@@ -333,6 +340,11 @@ private:
     bool m_closing = false;
     bool m_bottomBacklightDimmed = false;
     int m_savedBottomBacklight = 255;
+    int m_prePlayBrowseTab = 0;
+    int m_prePlayHomeRow = -1;
+    int m_prePlayHomeScroll = 0;
+    int m_prePlayLibRow = -1;
+    int m_prePlayLibScroll = 0;
     bool m_syncingControls = false;
     bool m_muted = false;
     int m_preMuteVol = 100;
@@ -374,6 +386,7 @@ private:
     void activateCinemaDim();
     void deactivateCinemaDim();
     void updateCinemaDimDetails();
+    void updateActivePlayerBanner();
     void restoreBottomBacklight();
     static QString audioKeepAwakePidPath();
     void runLibrarySearch();

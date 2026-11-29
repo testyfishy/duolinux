@@ -78,7 +78,7 @@ cmake --build build -j"$(nproc)"
 
 All 7 applications ship standalone Wayland self-test executables (`*-selftest` + local Python mock servers) that exercise dual-screen KWin `rule=3` placement, auto HTTP/HTTPS probing, OSK mirroring, touch controls, gamepad stick/shoulder inputs, offline caching, `libmpv2` A/V playback, OAuth2 PKCE + token refresh, Calibre-Web CSRF `/login` + read-state toggle, and `0600` XDG launcher config persistence directly on the Duo Lite (`DSI-1` `1200×675` + `DP-1` `800×600`):
 
-- `duofin-selftest`: **76/76** checks passed (`0` failed)
+- `duofin-selftest`: **84/84** checks passed (`0` failed)
 - `duobooks-selftest`: **31/31** checks passed (`0` failed)
 - `duomanga-selftest`: **31/31** checks passed (`0` failed)
 - `duoread-selftest`: **passed** (`opds_hits=6`, `downloads=1`, `web_logins=1`, `toggleread=1`)

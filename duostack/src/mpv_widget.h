@@ -45,6 +45,7 @@ public:
     double position() const { return m_position; }
     double duration() const { return m_duration; }
     bool isPaused() const { return m_paused; }
+    int volume() const { return m_volume; }
 
 Q_SIGNALS:
     void positionChanged(double seconds);

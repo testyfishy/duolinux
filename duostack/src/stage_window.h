@@ -13,6 +13,7 @@ class QProgressBar;
 class QPushButton;
 class QSlider;
 class QStackedWidget;
+class QTimer;
 class QVBoxLayout;
 
 namespace duofin {
@@ -85,6 +86,7 @@ Q_SIGNALS:
     void musicCinemaDimRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
 private Q_SLOTS:
@@ -148,6 +150,26 @@ private:
 
     int m_preMirrorIndex = 0;
     ThemeMode m_themeMode = ThemeMode::Amoled;
+
+    // Top-screen video swipe gestures (Left = Volume 0..100/Mute, Right = Top Screen Brightness ONLY)
+    enum class GestureMode { None, Volume, Brightness };
+    QWidget *m_gestureHud = nullptr;
+    QLabel *m_gestureTitleLabel = nullptr;
+    QProgressBar *m_gestureBar = nullptr;
+    QTimer *m_gestureHideTimer = nullptr;
+    bool m_gestureTracking = false;
+    GestureMode m_gestureMode = GestureMode::None;
+    QPointF m_gestureStartPos;
+    int m_gestureStartVol = 100;
+    int m_gestureStartBrightPct = 70;
+    int m_lastAppliedBrightPct = -1;
+    QString m_topDisplayDbusPath;
+    int m_topDisplayMaxBright = 10000;
+
+    bool ensureTopDisplayBrightnessBus();
+    int readTopScreenBrightnessPct();
+    void setTopScreenBrightnessPct(int pct);
+    void showGestureHud(const QString &title, int pct, bool leftSide);
 
     MediaItem m_currentItem;
     QString m_expectedPosterKey;
