@@ -372,18 +372,41 @@ bool EpubExporter::exportLnNovel(const LnNovel &novel,
 
     QString opf = QStringLiteral(
                       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                      "<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\">\n"
-                      "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
-                      "    <dc:identifier id=\"bookid\">%1</dc:identifier>\n"
+                      "<package xmlns=\"http://www.idpf.org/2007/opf\" xmlns:opf=\"http://www.idpf.org/2007/opf\" "
+                      "unique-identifier=\"bookid\" version=\"3.0\">\n"
+                      "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n"
+                      "    <dc:identifier id=\"bookid\" opf:scheme=\"URI\">%1</dc:identifier>\n"
                       "    <dc:title>%2</dc:title>\n"
-                      "    <dc:creator>%3</dc:creator>\n"
+                      "    <dc:creator opf:role=\"aut\" opf:file-as=\"%3\">%3</dc:creator>\n"
                       "    <dc:language>en</dc:language>\n"
-                      "    <meta property=\"dcterms:modified\">%4</meta>\n")
+                      "    <dc:date>%4</dc:date>\n"
+                      "    <meta property=\"dcterms:modified\">%4</meta>\n"
+                      "    <meta name=\"calibre:timestamp\" content=\"%4\"/>\n"
+                      "    <meta name=\"calibre:title_sort\" content=\"%2\"/>\n")
                       .arg(bookUid, titleEsc, authorEsc, isoNow);
     if (!descEsc.isEmpty())
         opf += QStringLiteral("    <dc:description>%1</dc:description>\n").arg(descEsc);
-    if (!novel.pluginName.isEmpty())
+    if (!novel.pluginName.isEmpty()) {
+        opf += QStringLiteral("    <dc:publisher>%1</dc:publisher>\n").arg(xmlEscape(novel.pluginName));
         opf += QStringLiteral("    <dc:source>%1</dc:source>\n").arg(xmlEscape(novel.pluginName));
+    }
+    // Emit rich Calibre tags (<dc:subject>) for genres, status, source & favorite!
+    QStringList subjects;
+    subjects.append(QStringLiteral("Light Novel"));
+    if (!novel.status.trimmed().isEmpty() && novel.status != QLatin1String("Unknown"))
+        subjects.append(novel.status.trimmed());
+    if (novel.favorite)
+        subjects.append(QStringLiteral("Favorite"));
+    static const QRegularExpression genreSplitRe(QStringLiteral("[,;|/]+"));
+    for (const QString &g : novel.genres.split(genreSplitRe, Qt::SkipEmptyParts)) {
+        const QString t = g.trimmed();
+        if (!t.isEmpty() && !subjects.contains(t, Qt::CaseInsensitive))
+            subjects.append(t);
+    }
+    for (const QString &subj : subjects)
+        opf += QStringLiteral("    <dc:subject>%1</dc:subject>\n").arg(xmlEscape(subj));
+    if (novel.favorite)
+        opf += QStringLiteral("    <meta name=\"calibre:rating\" content=\"10\"/>\n");
     if (!coverFile.isEmpty())
         opf += QStringLiteral("    <meta name=\"cover\" content=\"cover-img\"/>\n");
     opf += QStringLiteral(

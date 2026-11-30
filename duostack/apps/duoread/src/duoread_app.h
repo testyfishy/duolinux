@@ -235,6 +235,12 @@ private Q_SLOTS:
     void onBookDownloadFinished(const duoread::CalibreBook &book, bool openAfterDownload, bool ok, const QString &error);
     void onCoverReady(const QString &cacheKey, const QPixmap &pixmap);
     void onReadStatusSynced(const QString &bookKey, bool isRead, bool ok, const QString &message);
+    void onEpubUploadFinished(const QString &itemKey,
+                              const QString &targetLibraryId,
+                              const QString &targetLibraryName,
+                              const QString &uploadedBookId,
+                              bool ok,
+                              const QString &message);
     void onStagePositionChanged(const QString &bookKey, int chapterIdx, double scrollRatio);
     void onStageChapterContentRequested(const QString &bookKey, int chapterIdx, bool isPrefetch);
 
@@ -476,6 +482,8 @@ private:
     QCheckBox *m_mirrorOskCheck = nullptr;
     QCheckBox *m_autoSyncCheck = nullptr;
     QCheckBox *m_autoExportEpubCheck = nullptr;
+    QCheckBox *m_autoUploadCalibreCheck = nullptr;
+    QComboBox *m_uploadCalibreCombo = nullptr;
     QCheckBox *m_settingsSslCheck = nullptr;
     QLabel *m_settingsStatusLabel = nullptr;
     QLabel *m_backupStatusLabel = nullptr;
@@ -577,6 +585,10 @@ private:
     void markLnNovelAllRead(const QString &novelKey, bool read);
     void startBatchDownloadNovel(const LnNovel &novel);
     bool exportLnNovelToLocalEpub(const LnNovel &novel, QString *outPath = nullptr, QString *errOut = nullptr);
+    QVector<LibraryProfile> calibreLibraries() const;
+    void refreshUploadCalibreCombo();
+    void uploadLnNovelToCalibre(const LnNovel &novel, const QString &targetLibraryId);
+    void uploadLocalEpubToCalibre(const CalibreBook &book, const QString &targetLibraryId);
     void deleteCachedChaptersForNovel(const QString &novelKey);
     void exportLocalBackup();
     void importLocalBackup();

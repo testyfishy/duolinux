@@ -5,7 +5,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHttpMultiPart>
+#include <QHttpPart>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
@@ -569,6 +574,209 @@ void CalibreClient::performWebToggleRead(const CalibreBook &book, bool markRead,
                                 ok ? QStringLiteral("Synced to Calibre-Web")
                                    : QStringLiteral("Saved locally (server sync failed: %1)")
                                          .arg(redirected ? QStringLiteral("session expired") : errStr));
+    });
+}
+
+void CalibreClient::uploadEpubToLibrary(const LibraryProfile &targetLibrary,
+                                        const QString &epubPath,
+                                        const QString &itemKey,
+                                        bool markReadAfterUpload) {
+    const QString base = normalizeUrl(targetLibrary.serverUrl);
+    const QString libId = targetLibrary.id;
+    const QString libName = targetLibrary.name.isEmpty() ? base : targetLibrary.name;
+    if (base.isEmpty()) {
+        Q_EMIT epubUploadFinished(itemKey, libId, libName, {}, false, QStringLiteral("Target Calibre library has no server URL"));
+        return;
+    }
+
+    QFile f(epubPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        Q_EMIT epubUploadFinished(itemKey, libId, libName, {}, false, QStringLiteral("Could not open local EPUB: ") + epubPath);
+        return;
+    }
+    const QByteArray epubBytes = f.readAll();
+    f.close();
+    if (epubBytes.size() < 4 || epubBytes[0] != 'P' || epubBytes[1] != 'K') {
+        Q_EMIT epubUploadFinished(itemKey, libId, libName, {}, false, QStringLiteral("File is not a valid EPUB/ZIP archive"));
+        return;
+    }
+    const QString fileName = QFileInfo(epubPath).fileName();
+    const bool allowSsl = targetLibrary.allowSelfSignedSsl || m_cfg.allowSelfSignedSsl;
+
+    auto *uploadNam = new QNetworkAccessManager(this);
+    uploadNam->setCookieJar(new QNetworkCookieJar(uploadNam));
+    connect(uploadNam, &QNetworkAccessManager::sslErrors, this, [allowSsl](QNetworkReply *reply, const QList<QSslError> &) {
+        if (allowSsl)
+            reply->ignoreSslErrors();
+    });
+
+    auto finish = [this, uploadNam, itemKey, libId, libName](const QString &bookId, bool ok, const QString &msg) {
+        uploadNam->deleteLater();
+        Q_EMIT epubUploadFinished(itemKey, libId, libName, bookId, ok, msg);
+    };
+
+    auto performUploadPost = [this, uploadNam, base, epubBytes, fileName, libName, markReadAfterUpload, finish](const QString &csrf) {
+        auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        if (!csrf.isEmpty()) {
+            QHttpPart csrfPart;
+            csrfPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"csrf_token\"")));
+            csrfPart.setBody(csrf.toUtf8());
+            multiPart->append(csrfPart);
+        }
+
+        QString safeName = fileName;
+        safeName.replace(QLatin1Char('"'), QLatin1Char('_'));
+        QHttpPart filePart;
+        filePart.setHeader(QNetworkRequest::ContentTypeHeader, QVariant(QStringLiteral("application/epub+zip")));
+        filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QVariant(QStringLiteral("form-data; name=\"btn-upload\"; filename=\"%1\"").arg(safeName)));
+        filePart.setBody(epubBytes);
+        multiPart->append(filePart);
+
+        QNetworkRequest req(QUrl{base + QStringLiteral("/upload")});
+        req.setTransferTimeout(60000);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setRawHeader("Accept", "application/json, text/html, */*");
+        req.setRawHeader("X-Requested-With", "XMLHttpRequest");
+        req.setRawHeader("Referer", (base + QLatin1Char('/')).toUtf8());
+        if (!csrf.isEmpty())
+            req.setRawHeader("X-CSRFToken", csrf.toUtf8());
+
+        QNetworkReply *reply = uploadNam->post(req, multiPart);
+        multiPart->setParent(reply);
+        connect(reply, &QNetworkReply::finished, this, [this, uploadNam, reply, base, csrf, libName, markReadAfterUpload, finish]() {
+            const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const auto err = reply->error();
+            const QString errStr = reply->errorString();
+            const QByteArray body = reply->readAll();
+            const QUrl finalUrl = reply->url();
+            reply->deleteLater();
+
+            const bool redirected = isLoginRedirect(finalUrl, body);
+            if (err != QNetworkReply::NoError || code >= 400 || redirected) {
+                QString reason;
+                if (redirected)
+                    reason = QStringLiteral("Calibre-Web login required or upload permission disabled");
+                else if (code == 403 || code == 404)
+                    reason = QStringLiteral("Upload rejected (HTTP %1 — enable uploads in Calibre-Web Admin & user permissions)").arg(code);
+                else
+                    reason = errStr.isEmpty() ? QStringLiteral("Upload failed (HTTP %1)").arg(code) : errStr;
+                finish({}, false, reason);
+                return;
+            }
+
+            // Parse Calibre-Web JSON response: {"location": "/book/123"} or {"location": "/edit/123"}
+            QString uploadedBookId;
+            const QJsonDocument jdoc = QJsonDocument::fromJson(body);
+            if (jdoc.isObject()) {
+                const QJsonObject obj = jdoc.object();
+                if (obj.contains(QStringLiteral("error")) && !obj.value(QStringLiteral("error")).toString().isEmpty()) {
+                    finish({}, false, obj.value(QStringLiteral("error")).toString());
+                    return;
+                }
+                const QString loc = obj.value(QStringLiteral("location")).toString();
+                static const QRegularExpression idRe(QStringLiteral("/(?:book|edit|edit_book)/(\\d+)"));
+                const auto m = idRe.match(loc);
+                if (m.hasMatch())
+                    uploadedBookId = m.captured(1);
+                else if (obj.contains(QStringLiteral("book_id")))
+                    uploadedBookId = QString::number(obj.value(QStringLiteral("book_id")).toInt());
+            } else {
+                static const QRegularExpression urlIdRe(QStringLiteral("/(?:book|edit|edit_book)/(\\d+)"));
+                const auto m = urlIdRe.match(finalUrl.toString());
+                if (m.hasMatch())
+                    uploadedBookId = m.captured(1);
+            }
+
+            // If user already finished reading this novel, sync read status onto the new Calibre book too!
+            if (markReadAfterUpload && !uploadedBookId.isEmpty()) {
+                QNetworkRequest readReq(QUrl{QStringLiteral("%1/ajax/toggleread/%2").arg(base, uploadedBookId)});
+                readReq.setTransferTimeout(10000);
+                readReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+                readReq.setRawHeader("Accept", "application/json, */*");
+                readReq.setRawHeader("X-Requested-With", "XMLHttpRequest");
+                readReq.setRawHeader("Referer", (base + QLatin1Char('/')).toUtf8());
+                if (!csrf.isEmpty())
+                    readReq.setRawHeader("X-CSRFToken", csrf.toUtf8());
+                readReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+
+                QUrlQuery rq;
+                rq.addQueryItem(QStringLiteral("read"), QStringLiteral("true"));
+                if (!csrf.isEmpty())
+                    rq.addQueryItem(QStringLiteral("csrf_token"), csrf);
+
+                QNetworkReply *rRep = uploadNam->post(readReq, rq.toString(QUrl::FullyEncoded).toUtf8());
+                connect(rRep, &QNetworkReply::finished, this, [rRep, uploadedBookId, libName, finish]() {
+                    const bool readOk = (rRep->error() == QNetworkReply::NoError &&
+                                         rRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() < 400);
+                    rRep->deleteLater();
+                    finish(uploadedBookId, true,
+                           readOk ? QStringLiteral("Uploaded EPUB to %1 (#%2, marked Read)").arg(libName, uploadedBookId)
+                                  : QStringLiteral("Uploaded EPUB to %1 (#%2)").arg(libName, uploadedBookId));
+                });
+                return;
+            }
+
+            finish(uploadedBookId, true,
+                   uploadedBookId.isEmpty()
+                       ? QStringLiteral("Uploaded EPUB to %1").arg(libName)
+                       : QStringLiteral("Uploaded EPUB to %1 (#%2)").arg(libName, uploadedBookId));
+        });
+    };
+
+    const QString user = targetLibrary.username.trimmed();
+    const QString pass = targetLibrary.password;
+    const QString entryUrl = user.isEmpty() ? (base + QLatin1Char('/')) : (base + QStringLiteral("/login"));
+    QNetworkRequest getReq(QUrl{entryUrl});
+    getReq.setTransferTimeout(10000);
+    getReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    getReq.setRawHeader("Accept", "text/html, */*");
+
+    QNetworkReply *getReply = uploadNam->get(getReq);
+    connect(getReply, &QNetworkReply::finished, this, [this, uploadNam, getReply, base, user, pass, entryUrl, performUploadPost, finish]() {
+        const QByteArray html = getReply->readAll();
+        const int code = getReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString errStr = getReply->errorString();
+        getReply->deleteLater();
+        if (code < 200 || code >= 400) {
+            finish({}, false, QStringLiteral("Could not reach Calibre-Web (%1)").arg(errStr.isEmpty() ? QString::number(code) : errStr));
+            return;
+        }
+        const QString csrf = extractCsrfToken(html);
+        if (user.isEmpty()) {
+            performUploadPost(csrf);
+            return;
+        }
+
+        QUrlQuery form;
+        if (!csrf.isEmpty())
+            form.addQueryItem(QStringLiteral("csrf_token"), csrf);
+        form.addQueryItem(QStringLiteral("username"), user);
+        form.addQueryItem(QStringLiteral("password"), pass);
+        form.addQueryItem(QStringLiteral("next"), QStringLiteral("/"));
+
+        QNetworkRequest postReq(QUrl{entryUrl});
+        postReq.setTransferTimeout(10000);
+        postReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        postReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+        postReq.setRawHeader("Referer", entryUrl.toUtf8());
+        if (!csrf.isEmpty())
+            postReq.setRawHeader("X-CSRFToken", csrf.toUtf8());
+
+        QNetworkReply *loginReply = uploadNam->post(postReq, form.toString(QUrl::FullyEncoded).toUtf8());
+        connect(loginReply, &QNetworkReply::finished, this, [loginReply, csrf, performUploadPost, finish]() {
+            const int pCode = loginReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray pBody = loginReply->readAll();
+            const QUrl finalUrl = loginReply->url();
+            const bool netOk = (loginReply->error() == QNetworkReply::NoError && pCode >= 200 && pCode < 400);
+            loginReply->deleteLater();
+            if (!netOk || isLoginRedirect(finalUrl, pBody)) {
+                finish({}, false, QStringLiteral("Calibre-Web login failed (check account credentials)"));
+                return;
+            }
+            const QString nextCsrf = extractCsrfToken(pBody);
+            performUploadPost(nextCsrf.isEmpty() ? csrf : nextCsrf);
+        });
     });
 }
 

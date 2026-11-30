@@ -489,6 +489,18 @@ public:
                             .arg(exportedDoc.error).arg(exportedDoc.chapters.size()));
         }
 
+        // One-way upload the exported Completed EPUB (with rich metadata + read state) to Calibre-Web!
+        deck.markLnNovelAllRead(savedKey, true);
+        pumpEvents(80);
+        const QString targetCalId = deck.m_cfg.libraries.first().id;
+        deck.uploadLnNovelToCalibre(deck.m_lnSavedNovels.first(), targetCalId);
+        if (!waitUntil([&]() {
+                return !deck.m_lnSavedNovels.isEmpty() &&
+                       deck.m_lnSavedNovels.first().uploadedCalibreBookId == QLatin1String("9001");
+            }, 8000)) {
+            return fail(QStringLiteral("One-way Calibre EPUB upload did not complete or record book ID"));
+        }
+
         if (!shotDir.isEmpty()) {
             deck.switchTab(ReadDeckWindow::TabLibrary);
             deck.switchLnLibrarySubPage(0);
@@ -515,7 +527,7 @@ public:
             }, 4000)) {
             return fail(QStringLiteral("Downloaded offline novel failed to open after plugin was uninstalled!"));
         }
-        std::printf("PASS: HtmlParser2.isVoidElement, Favorite/MarkRead, Batch Download All, Auto-EPUB 3 export & post-uninstall offline survival verified!\n");
+        std::printf("PASS: HtmlParser2.isVoidElement, Favorite/MarkRead, Batch Download All, Auto-EPUB 3 export, one-way Calibre /upload + read sync & post-uninstall offline survival verified!\n");
 
         // Verify Stick=Off, D-Pad=Off, Speed (1-10) & Stick Acceleration (0-100%) sliders in 2-col Settings
         deck.openSettingsCategory(ReadDeckWindow::SettingsControls);

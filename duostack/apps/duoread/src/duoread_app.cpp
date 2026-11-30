@@ -102,6 +102,8 @@ QString formatLnNovelLine(const LnNovel &n, bool showPlugin = true) {
     }
     if (!n.exportedEpubPath.isEmpty() && QFileInfo::exists(n.exportedEpubPath))
         meta.append(QStringLiteral("[EPUB]"));
+    if (!n.uploadedCalibreBookId.isEmpty() || n.uploadedAtEpochMs > 0)
+        meta.append(QStringLiteral("[Calibre ✓]"));
     if (n.lastChapter > 0)
         meta.append(QStringLiteral("Resume Ch %1").arg(n.lastChapter + 1));
     if (n.inLibrary && !n.favorite)
@@ -1231,6 +1233,7 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
         connect(m_client, &CalibreClient::bookDownloadFinished, this, &ReadDeckWindow::onBookDownloadFinished);
         connect(m_client, &CalibreClient::coverReady, this, &ReadDeckWindow::onCoverReady);
         connect(m_client, &CalibreClient::readStatusSynced, this, &ReadDeckWindow::onReadStatusSynced);
+        connect(m_client, &CalibreClient::epubUploadFinished, this, &ReadDeckWindow::onEpubUploadFinished);
     }
     if (m_stage) {
         m_stage->setContinuousScrollEnabled(m_cfg.continuousScroll);
@@ -1257,6 +1260,7 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
     }
 
     rebuildLibrarySwitcherBar();
+    refreshUploadCalibreCombo();
     updateSettingsLabels();
 }
 
@@ -2879,6 +2883,31 @@ QWidget *ReadDeckWindow::createSettingsTab() {
             CalibreConfigStore::saveConfig(m_cfg);
         });
 
+        m_autoUploadCalibreCheck = new QCheckBox(
+            QStringLiteral("Auto-upload exported completed EPUBs to target Calibre library (one-way)"), card);
+        m_autoUploadCalibreCheck->setChecked(m_cfg.autoUploadCompletedEpub);
+        connect(m_autoUploadCalibreCheck, &QCheckBox::toggled, this, [this](bool on) {
+            m_cfg.autoUploadCompletedEpub = on;
+            CalibreConfigStore::saveConfig(m_cfg);
+        });
+
+        auto *uploadTargetRow = new QHBoxLayout();
+        uploadTargetRow->setSpacing(8);
+        auto *uploadTargetLbl = new QLabel(QStringLiteral("Calibre Upload Target"), card);
+        uploadTargetLbl->setObjectName(QStringLiteral("SecondaryText"));
+        m_uploadCalibreCombo = new QComboBox(card);
+        m_uploadCalibreCombo->setMinimumHeight(40);
+        constrainComboBox(m_uploadCalibreCombo, 10);
+        connect(m_uploadCalibreCombo, &QComboBox::currentIndexChanged, this, [this]() {
+            const QString id = m_uploadCalibreCombo->currentData().toString();
+            if (m_cfg.uploadCalibreLibraryId != id) {
+                m_cfg.uploadCalibreLibraryId = id;
+                CalibreConfigStore::saveConfig(m_cfg);
+            }
+        });
+        uploadTargetRow->addWidget(uploadTargetLbl);
+        uploadTargetRow->addWidget(m_uploadCalibreCombo, 1);
+
         m_settingsSslCheck = new QCheckBox(QStringLiteral("Allow self-signed HTTPS certificates"), card);
         m_settingsSslCheck->setChecked(m_cfg.allowSelfSignedSsl);
         connect(m_settingsSslCheck, &QCheckBox::toggled, this, [this](bool on) {
@@ -2895,6 +2924,8 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         cLay->addWidget(m_mirrorOskCheck);
         cLay->addWidget(m_autoSyncCheck);
         cLay->addWidget(m_autoExportEpubCheck);
+        cLay->addWidget(m_autoUploadCalibreCheck);
+        cLay->addLayout(uploadTargetRow);
         cLay->addWidget(m_settingsSslCheck);
 
         // Local Backup & Restore (upstream LNReader Backup/Restore!)
@@ -3480,6 +3511,7 @@ void ReadDeckWindow::refreshLibraryManagerList() {
         m_setActiveLibBtn->setEnabled(m_libManagerList->count() > 0);
     if (m_deleteLibBtn)
         m_deleteLibBtn->setEnabled(m_libManagerList->count() > 0);
+    refreshUploadCalibreCombo();
 }
 
 void ReadDeckWindow::activateCurrentLibraryView() {
@@ -3609,6 +3641,8 @@ void ReadDeckWindow::updateLnSavedPreviewCard(int row) {
     }
     if (!n.exportedEpubPath.isEmpty() && QFileInfo::exists(n.exportedEpubPath))
         meta.append(QStringLiteral("EPUB Saved"));
+    if (!n.uploadedCalibreBookId.isEmpty() || n.uploadedAtEpochMs > 0)
+        meta.append(QStringLiteral("Calibre ✓"));
     m_lnSavedPreviewMeta->setText(meta.join(QStringLiteral("  ·  ")));
     m_lnSavedPreviewSummary->setText(n.summary.isEmpty()
                                          ? QStringLiteral("Long-press any book on the top screen for Favorite, Mark Read, Download All, Export EPUB, or Remove.")
@@ -4674,6 +4708,132 @@ bool ReadDeckWindow::exportLnNovelToLocalEpub(const LnNovel &novel, QString *out
     return true;
 }
 
+QVector<LibraryProfile> ReadDeckWindow::calibreLibraries() const {
+    QVector<LibraryProfile> out;
+    for (const auto &lib : m_cfg.libraries) {
+        if (lib.type == LibraryType::CalibreOpds && !lib.serverUrl.trimmed().isEmpty())
+            out.append(lib);
+    }
+    return out;
+}
+
+void ReadDeckWindow::refreshUploadCalibreCombo() {
+    if (!m_uploadCalibreCombo)
+        return;
+    const auto libs = calibreLibraries();
+    QSignalBlocker block(m_uploadCalibreCombo);
+    m_uploadCalibreCombo->clear();
+    if (libs.isEmpty()) {
+        m_uploadCalibreCombo->addItem(QStringLiteral("(No Calibre-Web library configured)"), QString());
+        m_uploadCalibreCombo->setEnabled(false);
+        return;
+    }
+    m_uploadCalibreCombo->setEnabled(true);
+    int selIdx = 0;
+    for (int i = 0; i < libs.size(); ++i) {
+        const auto &l = libs.at(i);
+        m_uploadCalibreCombo->addItem(QStringLiteral("%1 (%2)").arg(l.name, l.serverUrl), l.id);
+        if (!m_cfg.uploadCalibreLibraryId.isEmpty() && l.id == m_cfg.uploadCalibreLibraryId)
+            selIdx = i;
+    }
+    m_uploadCalibreCombo->setCurrentIndex(selIdx);
+    if (m_cfg.uploadCalibreLibraryId.isEmpty() && !libs.isEmpty())
+        m_cfg.uploadCalibreLibraryId = libs.first().id;
+}
+
+void ReadDeckWindow::uploadLnNovelToCalibre(const LnNovel &novel, const QString &targetLibraryId) {
+    if (!m_client)
+        return;
+    const auto calLibs = calibreLibraries();
+    const LibraryProfile *target = nullptr;
+    for (const auto &l : calLibs) {
+        if (l.id == targetLibraryId) {
+            target = &l;
+            break;
+        }
+    }
+    if (!target && !calLibs.isEmpty())
+        target = &calLibs.first();
+    if (!target) {
+        if (m_lnSavedStatusLabel)
+            m_lnSavedStatusLabel->setText(QStringLiteral("No Calibre-Web library configured. Add one in Settings → Libraries."));
+        return;
+    }
+
+    // Ensure a fresh local EPUB with full metadata exists before pushing!
+    QString epubPath = novel.exportedEpubPath;
+    if (epubPath.isEmpty() || !QFileInfo::exists(epubPath)) {
+        QString err;
+        if (!exportLnNovelToLocalEpub(novel, &epubPath, &err))
+            return;
+    }
+    const bool markRead = (!novel.chapters.isEmpty() && novel.unreadCount() == 0);
+    setLoading(true);
+    if (m_lnSavedStatusLabel)
+        m_lnSavedStatusLabel->setText(QStringLiteral("⬆ Uploading \"%1\" EPUB to %2…").arg(novel.displayTitle(), target->name));
+    if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == novel.uniqueKey())
+        m_lnDetailMetaLabel->setText(QStringLiteral("⬆ Uploading EPUB to %1…").arg(target->name));
+    m_client->uploadEpubToLibrary(*target, epubPath, novel.uniqueKey(), markRead);
+}
+
+void ReadDeckWindow::uploadLocalEpubToCalibre(const CalibreBook &book, const QString &targetLibraryId) {
+    if (!m_client || book.offlineEpubPath.isEmpty() || !QFileInfo::exists(book.offlineEpubPath))
+        return;
+    const auto calLibs = calibreLibraries();
+    const LibraryProfile *target = nullptr;
+    for (const auto &l : calLibs) {
+        if (l.id == targetLibraryId) {
+            target = &l;
+            break;
+        }
+    }
+    if (!target && !calLibs.isEmpty())
+        target = &calLibs.first();
+    if (!target)
+        return;
+    setLoading(true);
+    if (m_localPreviewMeta)
+        m_localPreviewMeta->setText(QStringLiteral("⬆ Uploading \"%1\" to %2…").arg(book.displayTitle(), target->name));
+    m_client->uploadEpubToLibrary(*target, book.offlineEpubPath, book.uniqueKey(), book.isRead);
+}
+
+void ReadDeckWindow::onEpubUploadFinished(const QString &itemKey,
+                                          const QString &targetLibraryId,
+                                          const QString &targetLibraryName,
+                                          const QString &uploadedBookId,
+                                          bool ok,
+                                          const QString &message) {
+    Q_UNUSED(targetLibraryName);
+    setLoading(false);
+    if (ok) {
+        const QString libId = currentLnLibraryId();
+        if (!libId.isEmpty()) {
+            QVector<LnNovel> saved = CalibreConfigStore::loadLnNovels(libId);
+            for (auto &n : saved) {
+                if (n.uniqueKey() == itemKey) {
+                    n.uploadedCalibreLibraryId = targetLibraryId;
+                    n.uploadedCalibreBookId = uploadedBookId;
+                    n.uploadedAtEpochMs = QDateTime::currentMSecsSinceEpoch();
+                    CalibreConfigStore::saveLnNovel(n);
+                    if (m_lnActiveNovel.uniqueKey() == itemKey) {
+                        m_lnActiveNovel = n;
+                        populateLnNovelDetailUi();
+                    }
+                    refreshLnSavedNovels();
+                    break;
+                }
+            }
+        }
+    }
+    const QString status = ok ? (QStringLiteral("✓ ") + message) : (QStringLiteral("Calibre upload failed: ") + message);
+    if (m_lnSavedStatusLabel)
+        m_lnSavedStatusLabel->setText(status);
+    if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == itemKey)
+        m_lnDetailMetaLabel->setText(status);
+    if (m_localPreviewMeta && m_libraryModeStack && m_libraryModeStack->currentIndex() == 2)
+        m_localPreviewMeta->setText(status);
+}
+
 void ReadDeckWindow::deleteCachedChaptersForNovel(const QString &novelKey) {
     if (novelKey.isEmpty())
         return;
@@ -4761,10 +4921,13 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
         QString epubPath;
         QString epubErr;
         if (exportLnNovelToLocalEpub(completedTarget, &epubPath, &epubErr)) {
+            completedTarget.exportedEpubPath = epubPath;
             const QString msg = QStringLiteral("✓ Archived %1/%2 chapters permanently + auto-exported EPUB: %3")
                                     .arg(okCount).arg(totalCount).arg(QFileInfo(epubPath).fileName());
             if (m_lnSavedStatusLabel) m_lnSavedStatusLabel->setText(msg);
             if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == novelKey) m_lnDetailMetaLabel->setText(msg);
+            if (m_cfg.autoUploadCompletedEpub && !calibreLibraries().isEmpty())
+                uploadLnNovelToCalibre(completedTarget, m_cfg.uploadCalibreLibraryId);
             return;
         }
     }
@@ -5087,6 +5250,31 @@ void ReadDeckWindow::showLnNovelContextMenu(const LnNovel &novel, const QPoint &
             ? QStringLiteral("📦  Update Local EPUB Backup")
             : QStringLiteral("📦  Export Local EPUB"));
     actExport->setEnabled(dlCh > 0);
+
+    // One-way push EPUB (with full metadata + cover + read state) to any configured Calibre library!
+    const auto calLibs = calibreLibraries();
+    QHash<QAction *, QString> uploadActions;
+    if (calLibs.isEmpty()) {
+        QAction *noCal = menu->addAction(QStringLiteral("⬆  Upload to Calibre (add Calibre library in Settings)"));
+        noCal->setEnabled(false);
+    } else if (calLibs.size() == 1) {
+        const auto &cl = calLibs.first();
+        const QString lbl = (!novel.uploadedCalibreBookId.isEmpty() && novel.uploadedCalibreLibraryId == cl.id)
+                                ? QStringLiteral("⬆  Re-upload EPUB to %1").arg(cl.name)
+                                : QStringLiteral("⬆  Upload EPUB to %1").arg(cl.name);
+        QAction *upAct = menu->addAction(lbl);
+        upAct->setEnabled(dlCh > 0);
+        uploadActions.insert(upAct, cl.id);
+    } else {
+        QMenu *sub = menu->addMenu(QStringLiteral("⬆  Upload EPUB to Calibre…"));
+        sub->setStyleSheet(menu->styleSheet());
+        sub->setEnabled(dlCh > 0);
+        for (const auto &cl : calLibs) {
+            QAction *upAct = sub->addAction(QStringLiteral("📚  %1").arg(cl.name));
+            uploadActions.insert(upAct, cl.id);
+        }
+    }
+
     menu->addSeparator();
     QAction *actDeleteCache = menu->addAction(QStringLiteral("🗑  Delete Cached Chapters (%1)").arg(dlCh));
     actDeleteCache->setEnabled(dlCh > 0);
@@ -5116,6 +5304,8 @@ void ReadDeckWindow::showLnNovelContextMenu(const LnNovel &novel, const QPoint &
         }
     } else if (chosen == actExport) {
         exportLnNovelToLocalEpub(novel);
+    } else if (uploadActions.contains(chosen)) {
+        uploadLnNovelToCalibre(novel, uploadActions.value(chosen));
     } else if (chosen == actDeleteCache) {
         deleteCachedChaptersForNovel(nKey);
     } else if (chosen == actRemove) {
@@ -5167,6 +5357,19 @@ void ReadDeckWindow::showLocalEpubContextMenu(int row, const QPoint &globalPos, 
     QAction *actOpen = menu->addAction(QStringLiteral("▶  Open EPUB"));
     QAction *actMarkRead = menu->addAction(
         b.isRead ? QStringLiteral("○  Mark as Unread") : QStringLiteral("✓  Mark as Read"));
+    const auto calLibs = calibreLibraries();
+    QHash<QAction *, QString> uploadActions;
+    if (calLibs.size() == 1) {
+        QAction *upAct = menu->addAction(QStringLiteral("⬆  Upload EPUB to %1").arg(calLibs.first().name));
+        uploadActions.insert(upAct, calLibs.first().id);
+    } else if (calLibs.size() > 1) {
+        QMenu *sub = menu->addMenu(QStringLiteral("⬆  Upload EPUB to Calibre…"));
+        sub->setStyleSheet(menu->styleSheet());
+        for (const auto &cl : calLibs) {
+            QAction *upAct = sub->addAction(QStringLiteral("📚  %1").arg(cl.name));
+            uploadActions.insert(upAct, cl.id);
+        }
+    }
     menu->addSeparator();
     QAction *actDelete = menu->addAction(QStringLiteral("🗑  Delete Local EPUB File"));
 
@@ -5180,6 +5383,8 @@ void ReadDeckWindow::showLocalEpubContextMenu(int row, const QPoint &globalPos, 
     } else if (chosen == actMarkRead) {
         CalibreConfigStore::saveReadingProgress(b.uniqueKey(), b.lastChapter, b.lastScrollRatio, !b.isRead);
         refreshLocalEpubsList();
+    } else if (uploadActions.contains(chosen)) {
+        uploadLocalEpubToCalibre(b, uploadActions.value(chosen));
     } else if (chosen == actDelete) {
         if (!b.offlineEpubPath.isEmpty())
             QFile::remove(b.offlineEpubPath);

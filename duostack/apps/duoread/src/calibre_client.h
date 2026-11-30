@@ -28,6 +28,10 @@ public:
     void searchOpds(const QString &query);
     void downloadBook(const CalibreBook &book, bool openAfterDownload);
     void toggleReadStatus(const CalibreBook &book, bool markRead);
+    void uploadEpubToLibrary(const LibraryProfile &targetLibrary,
+                             const QString &epubPath,
+                             const QString &itemKey,
+                             bool markReadAfterUpload = false);
     void requestCover(const QString &cacheKey, const QString &url);
 
     QVector<CalibreBook> offlineBooks() const;
@@ -40,6 +44,12 @@ Q_SIGNALS:
     void coverReady(const QString &cacheKey, const QPixmap &pixmap);
     void bookDownloadFinished(const duoread::CalibreBook &book, bool openAfterDownload, bool ok, const QString &error);
     void readStatusSynced(const QString &bookKey, bool isRead, bool ok, const QString &message);
+    void epubUploadFinished(const QString &itemKey,
+                            const QString &targetLibraryId,
+                            const QString &targetLibraryName,
+                            const QString &uploadedBookId,
+                            bool ok,
+                            const QString &message);
 
 private:
     QNetworkAccessManager *m_nam = nullptr;

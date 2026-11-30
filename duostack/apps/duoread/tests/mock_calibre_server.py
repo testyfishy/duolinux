@@ -466,7 +466,8 @@ exports.default = new MockLnPlugin();
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         n = int(self.headers.get("Content-Length", "0") or 0)
-        body = self.rfile.read(n).decode("utf-8", errors="replace")
+        raw_body = self.rfile.read(n)
+        body = raw_body.decode("utf-8", errors="replace")
         if parsed.path == "/login":
             form = urllib.parse.parse_qs(body)
             cookie = self.headers.get("Cookie", "")
@@ -500,6 +501,40 @@ exports.default = new MockLnPlugin();
             with STATE_LOCK:
                 STATE["toggleread"].append({"bookId": bid, "body": body})
             self._send(200, "application/json", b'{"ok":true}')
+            return
+
+        if parsed.path == "/upload":
+            cookie = self.headers.get("Cookie", "")
+            csrf_hdr = self.headers.get("X-CSRFToken", "")
+            if STATE["session_cookie"] not in cookie or csrf_hdr != STATE["csrf_token"]:
+                self._send(400, "text/html", b"<form>CSRF or session required</form>")
+                return
+            # Extract btn-upload EPUB payload from multipart body
+            pk_idx = raw_body.find(b"PK\x03\x04")
+            if pk_idx < 0 or b'name="btn-upload"' not in raw_body:
+                self._send(400, "application/json", b'{"error":"Missing btn-upload EPUB payload"}')
+                return
+            # Trim trailing multipart boundary after ZIP EOCD
+            eocd_idx = raw_body.rfind(b"PK\x05\x06")
+            if eocd_idx < 0:
+                self._send(400, "application/json", b'{"error":"Invalid ZIP archive"}')
+                return
+            epub_bytes = raw_body[pk_idx:eocd_idx + 22]
+            opf_xml = ""
+            try:
+                with zipfile.ZipFile(io.BytesIO(epub_bytes), "r") as zf:
+                    opf_xml = zf.read("OEBPS/content.opf").decode("utf-8", errors="replace")
+            except Exception as ex:
+                self._send(400, "application/json", json.dumps({"error": str(ex)}).encode())
+                return
+            if "<dc:title>" not in opf_xml or "<dc:subject>Light Novel</dc:subject>" not in opf_xml or "<dc:subject>Completed</dc:subject>" not in opf_xml:
+                self._send(400, "application/json", b'{"error":"Uploaded EPUB missing rich Calibre OPF metadata"}')
+                return
+            with STATE_LOCK:
+                uploads = STATE.setdefault("uploads", [])
+                new_id = str(9001 + len(uploads))
+                uploads.append({"bookId": new_id, "size": len(epub_bytes), "hasRating": "calibre:rating" in opf_xml})
+            self._send(200, "application/json", json.dumps({"location": f"/book/{new_id}"}).encode())
             return
         self._send(404, "text/plain", b"not found")
 

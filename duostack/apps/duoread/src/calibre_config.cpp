@@ -175,6 +175,8 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.mirrorOskToTop = obj.value(QStringLiteral("mirrorOskToTop")).toBool(true);
     cfg.autoSyncReadState = obj.value(QStringLiteral("autoSyncReadState")).toBool(true);
     cfg.autoExportCompletedEpub = obj.value(QStringLiteral("autoExportCompletedEpub")).toBool(true);
+    cfg.autoUploadCompletedEpub = obj.value(QStringLiteral("autoUploadCompletedEpub")).toBool(false);
+    cfg.uploadCalibreLibraryId = obj.value(QStringLiteral("uploadCalibreLibraryId")).toString();
     cfg.lastBookKey = obj.value(QStringLiteral("lastBookKey")).toString();
     cfg.activeLibraryId = obj.value(QStringLiteral("activeLibraryId")).toString();
 
@@ -252,6 +254,8 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("mirrorOskToTop"), cfg.mirrorOskToTop);
     obj.insert(QStringLiteral("autoSyncReadState"), cfg.autoSyncReadState);
     obj.insert(QStringLiteral("autoExportCompletedEpub"), cfg.autoExportCompletedEpub);
+    obj.insert(QStringLiteral("autoUploadCompletedEpub"), cfg.autoUploadCompletedEpub);
+    obj.insert(QStringLiteral("uploadCalibreLibraryId"), cfg.uploadCalibreLibraryId);
     obj.insert(QStringLiteral("lastBookKey"), cfg.lastBookKey);
     obj.insert(QStringLiteral("activeLibraryId"), cfg.activeLibraryId);
 
@@ -512,6 +516,9 @@ QVector<LnNovel> CalibreConfigStore::loadLnNovels(const QString &libraryId) {
         n.lastReadEpochMs = static_cast<qint64>(o.value(QStringLiteral("lastReadEpochMs")).toDouble(0));
         n.downloadedAtEpochMs = static_cast<qint64>(o.value(QStringLiteral("downloadedAtEpochMs")).toDouble(0));
         n.exportedEpubPath = o.value(QStringLiteral("exportedEpubPath")).toString();
+        n.uploadedCalibreLibraryId = o.value(QStringLiteral("uploadedCalibreLibraryId")).toString();
+        n.uploadedCalibreBookId = o.value(QStringLiteral("uploadedCalibreBookId")).toString();
+        n.uploadedAtEpochMs = static_cast<qint64>(o.value(QStringLiteral("uploadedAtEpochMs")).toDouble(0));
         const QString nKey = n.uniqueKey();
         for (const QJsonValue &cv : o.value(QStringLiteral("chapters")).toArray()) {
             const QJsonObject co = cv.toObject();
@@ -569,6 +576,9 @@ bool CalibreConfigStore::saveLnNovel(const LnNovel &novel) {
         o.insert(QStringLiteral("lastReadEpochMs"), static_cast<double>(n.lastReadEpochMs));
         o.insert(QStringLiteral("downloadedAtEpochMs"), static_cast<double>(n.downloadedAtEpochMs));
         o.insert(QStringLiteral("exportedEpubPath"), n.exportedEpubPath);
+        o.insert(QStringLiteral("uploadedCalibreLibraryId"), n.uploadedCalibreLibraryId);
+        o.insert(QStringLiteral("uploadedCalibreBookId"), n.uploadedCalibreBookId);
+        o.insert(QStringLiteral("uploadedAtEpochMs"), static_cast<double>(n.uploadedAtEpochMs));
         QJsonArray chs;
         for (const auto &ch : n.chapters) {
             QJsonObject co;
@@ -613,6 +623,9 @@ bool CalibreConfigStore::removeLnNovel(const QString &libraryId, const QString &
         o.insert(QStringLiteral("lastReadEpochMs"), static_cast<double>(n.lastReadEpochMs));
         o.insert(QStringLiteral("downloadedAtEpochMs"), static_cast<double>(n.downloadedAtEpochMs));
         o.insert(QStringLiteral("exportedEpubPath"), n.exportedEpubPath);
+        o.insert(QStringLiteral("uploadedCalibreLibraryId"), n.uploadedCalibreLibraryId);
+        o.insert(QStringLiteral("uploadedCalibreBookId"), n.uploadedCalibreBookId);
+        o.insert(QStringLiteral("uploadedAtEpochMs"), static_cast<double>(n.uploadedAtEpochMs));
         QJsonArray chs;
         for (const auto &ch : n.chapters) {
             QJsonObject co;

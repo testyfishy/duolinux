@@ -241,6 +241,9 @@ struct LnNovel {
     qint64 lastReadEpochMs = 0;
     qint64 downloadedAtEpochMs = 0;
     QString exportedEpubPath;
+    QString uploadedCalibreLibraryId;
+    QString uploadedCalibreBookId;
+    qint64 uploadedAtEpochMs = 0;
 
     QString uniqueKey() const {
         const QByteArray digest = QCryptographicHash::hash(
@@ -350,6 +353,8 @@ struct CalibreConfig {
     bool mirrorOskToTop = true;
     bool autoSyncReadState = true;
     bool autoExportCompletedEpub = true;
+    bool autoUploadCompletedEpub = false;
+    QString uploadCalibreLibraryId;
     QString lastBookKey;
 
     QVector<LibraryProfile> libraries;
