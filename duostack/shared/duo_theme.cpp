@@ -194,6 +194,10 @@ AppBrand appBrand(AppId id) {
         return {AppId::DuoSetup, QStringLiteral("duosetup"), QStringLiteral("Duo Suite Setup"),
                 QStringLiteral("#38BDF8"), QStringLiteral("#0284C7"), QStringLiteral("#0369A1"),
                 QColor(56, 189, 248), QColor(2, 132, 199), QStringLiteral("video")};
+    case AppId::DuoRetroid:
+        return {AppId::DuoRetroid, QStringLiteral("duoretroid"), QStringLiteral("DuoRetroid"),
+                QStringLiteral("#22D3EE"), QStringLiteral("#0E7490"), QStringLiteral("#0891B2"),
+                QColor(34, 211, 238), QColor(14, 116, 144), QStringLiteral("gamepad")};
     }
     return appBrand(AppId::DuoFin);
 }

@@ -43,6 +43,7 @@ enum class AppId {
     DuoSpot,
     DuoGuac,
     DuoSetup,
+    DuoRetroid,
 };
 
 struct AppBrand {

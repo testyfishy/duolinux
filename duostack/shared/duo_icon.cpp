@@ -94,6 +94,18 @@ QPixmap renderDualScreenAppIconPixmap(int size,
         p.setBrush(Qt::NoBrush);
         p.drawPath(chevron);
         p.drawLine(QPointF(62, 51), QPointF(75, 51));
+    } else if (glyphKind == QLatin1String("gamepad")) {
+        // Handheld controller D-pad + ABXY buttons
+        p.setBrush(QColor(255, 255, 255, 240));
+        p.setPen(Qt::NoPen);
+        // D-pad cross on left
+        p.drawRoundedRect(QRectF(42, 42, 18, 6), 2.0, 2.0);
+        p.drawRoundedRect(QRectF(48, 36, 6, 18), 2.0, 2.0);
+        // 4 face buttons on right
+        p.drawEllipse(QPointF(76, 39), 3.3, 3.3);
+        p.drawEllipse(QPointF(76, 51), 3.3, 3.3);
+        p.drawEllipse(QPointF(70, 45), 3.3, 3.3);
+        p.drawEllipse(QPointF(82, 45), 3.3, 3.3);
     } else {
         QPainterPath tri;
         tri.moveTo(56, 34);

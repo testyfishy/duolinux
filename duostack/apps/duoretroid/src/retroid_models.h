@@ -1,0 +1,265 @@
+#pragma once
+
+#include <QColor>
+#include <QHash>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace duoretroid {
+
+enum class FrontendThemePreset {
+    CocoonDual,     // Default: blurred hero + metadata + save strip on DSI-1, 4x3 cartridge grid on DP-1
+    IisuNostalgia,  // 3DS/Wii U glossy framed tiles on DP-1, console diorama on DSI-1, optional SFX
+    EsdeCompact,    // High-density alphabetical list on DP-1 + split box-art/synopsis on DSI-1
+};
+
+inline FrontendThemePreset parseFrontendTheme(const QString &v) {
+    const QString s = v.trimmed().toLower();
+    if (s == QLatin1String("iisu") || s == QLatin1String("iisu_nostalgia"))
+        return FrontendThemePreset::IisuNostalgia;
+    if (s == QLatin1String("esde") || s == QLatin1String("esde_compact"))
+        return FrontendThemePreset::EsdeCompact;
+    return FrontendThemePreset::CocoonDual;
+}
+
+inline QString frontendThemeKey(FrontendThemePreset p) {
+    switch (p) {
+    case FrontendThemePreset::IisuNostalgia: return QStringLiteral("iisu");
+    case FrontendThemePreset::EsdeCompact:   return QStringLiteral("esde");
+    default:                                 return QStringLiteral("cocoon");
+    }
+}
+
+inline QString frontendThemeLabel(FrontendThemePreset p) {
+    switch (p) {
+    case FrontendThemePreset::IisuNostalgia: return QStringLiteral("iiSU Nostalgia");
+    case FrontendThemePreset::EsdeCompact:   return QStringLiteral("ES-DE Compact");
+    default:                                 return QStringLiteral("Cocoon Dual");
+    }
+}
+
+enum class ShaderPreset {
+    SharpBilinear,  // Crisp GL_NEAREST / sharp pixels filling height preserving aspect
+    IntegerPixel,   // Exact integer multiple scaling for ultra-crisp 8/16-bit pixels
+    LcdGrid,        // Subtle retro handheld subpixel LCD grid (GB/GBC/GBA/NDS)
+    CrtScanlines,   // Subtle warm CRT scanlines (NES/SNES/Genesis/PS1/Arcade)
+};
+
+inline ShaderPreset parseShaderPreset(const QString &v) {
+    const QString s = v.trimmed().toLower();
+    if (s == QLatin1String("integer")) return ShaderPreset::IntegerPixel;
+    if (s == QLatin1String("lcd"))     return ShaderPreset::LcdGrid;
+    if (s == QLatin1String("crt"))     return ShaderPreset::CrtScanlines;
+    return ShaderPreset::SharpBilinear;
+}
+
+inline QString shaderPresetKey(ShaderPreset s) {
+    switch (s) {
+    case ShaderPreset::IntegerPixel: return QStringLiteral("integer");
+    case ShaderPreset::LcdGrid:      return QStringLiteral("lcd");
+    case ShaderPreset::CrtScanlines: return QStringLiteral("crt");
+    default:                         return QStringLiteral("sharp");
+    }
+}
+
+inline QString shaderPresetLabel(ShaderPreset s) {
+    switch (s) {
+    case ShaderPreset::IntegerPixel: return QStringLiteral("Integer");
+    case ShaderPreset::LcdGrid:      return QStringLiteral("LCD Grid");
+    case ShaderPreset::CrtScanlines: return QStringLiteral("CRT");
+    default:                         return QStringLiteral("Sharp");
+    }
+}
+
+struct BiosRequirement {
+    QString systemId;
+    QString fileName;
+    QString expectedMd5; // lowercase hex, optional if empty
+    bool required = false;
+    QString description;
+};
+
+struct BiosStatus {
+    BiosRequirement req;
+    bool found = false;
+    bool md5Match = false;
+    QString actualMd5;
+    QString resolvedPath;
+};
+
+struct SystemSpec {
+    QString id;                   // nes, snes, gb, gbc, gba, nds, n64, psx, megadrive, psp, dc, arcade, gc, 3ds
+    QString shortName;            // SNES, GBA, NDS, PS1...
+    QString fullName;             // Super Nintendo Entertainment System
+    QString thumbnailRepoName;    // Exact thumbnails.libretro.com repo name
+    QString accentHex;            // Dynamic Cocoon/iiSU per-system accent glow
+    QString defaultShader;        // sharp | integer | lcd | crt
+    QStringList extensions;       // Lowercase without dot
+    QStringList preferredCores;   // Libretro core basenames (without _libretro.so) in priority order
+    QStringList standaloneBins;   // Optional standalone emulator executables (launched via duo-gamemode)
+    bool dualScreen = false;      // True for NDS / 3DS
+    bool preferStandalone = false;// True for GC / 3DS / heavy PSP when standalone exists
+};
+
+struct RomEntry {
+    QString id;          // Stable hash of canonical path
+    QString systemId;
+    QString title;       // Clean No-Intro display title
+    QString fileName;
+    QString filePath;
+    QString boxArtPath;
+    QString snapPath;
+    QString preferredCoreOverride; // Optional per-game core override
+    QString shaderOverride;        // Optional per-game shader override
+    bool favorite = false;
+    qint64 lastPlayedEpochMs = 0;
+    qint64 playTimeSeconds = 0;
+    qint64 fileSizeBytes = 0;
+};
+
+struct SaveSlotInfo {
+    int slot = 0;            // 0..5
+    bool exists = false;
+    QString statePath;
+    QString thumbPath;
+    qint64 modifiedEpochMs = 0;
+};
+
+struct CoreInfo {
+    QString coreName;       // e.g. mgba, nestopia, snes9x, melonds_ds
+    QString displayName;
+    QString systemIds;      // Display tag e.g. "GBA / GB / GBC"
+    QString installedPath;  // Empty if not installed locally
+    QString sourceKind;     // user-buildbot | system-apt | missing
+    QString buildbotZipName;// e.g. mgba_libretro.so.zip
+};
+
+struct RetroidConfig {
+    QString frontendTheme = QStringLiteral("cocoon");   // cocoon | iisu | esde
+    QString colorTheme = QStringLiteral("softdark");    // softdark | amoled | midnight
+    QString defaultShader = QStringLiteral("sharp");    // sharp | integer | lcd | crt
+    QStringList extraRomRoots;                          // Optional MicroSD / external ROM roots
+    bool autoDimBottomInGame = true;
+    int autoDimSeconds = 20;
+    bool useDuoGamemode = true;
+    bool uiHaptics = true;
+    bool menuSfx = false;
+    bool rewindEnabled = true;
+    int fastForwardRate = 3; // 2x / 3x / 4x
+    int audioVolume = 90;
+    // Optional RetroAchievements & ScreenScraper credentials
+    bool retroAchievementsEnabled = false;
+    QString raUsername;
+    QString raToken;
+    QString screenScraperUser;
+    QString screenScraperPass;
+    // Custom URLs (overridable for tests or mirrors)
+    QString thumbnailBaseUrl = QStringLiteral("https://thumbnails.libretro.com");
+    QString buildbotBaseUrl = QStringLiteral("https://buildbot.libretro.com/nightly/linux/armv8-neon-hf-abi/latest");
+    // Per-system preferred core overrides (systemId -> coreName or "standalone:<bin>")
+    QHash<QString, QString> systemCoreOverrides;
+};
+
+inline QVector<SystemSpec> defaultSystemSpecs() {
+    return {
+        {QStringLiteral("nes"), QStringLiteral("NES"), QStringLiteral("Nintendo Entertainment System"),
+         QStringLiteral("Nintendo - Nintendo Entertainment System"), QStringLiteral("#EF4444"), QStringLiteral("crt"),
+         {QStringLiteral("nes"), QStringLiteral("fds"), QStringLiteral("unf"), QStringLiteral("zip")},
+         {QStringLiteral("nestopia"), QStringLiteral("fceumm"), QStringLiteral("mesen")},
+         {QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("snes"), QStringLiteral("SNES"), QStringLiteral("Super Nintendo"),
+         QStringLiteral("Nintendo - Super Nintendo Entertainment System"), QStringLiteral("#8B5CF6"), QStringLiteral("crt"),
+         {QStringLiteral("sfc"), QStringLiteral("smc"), QStringLiteral("fig"), QStringLiteral("zip")},
+         {QStringLiteral("snes9x"), QStringLiteral("bsnes_mercury_balanced"), QStringLiteral("bsnes_mercury_performance"), QStringLiteral("snes9x2010")},
+         {QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("gb"), QStringLiteral("GB"), QStringLiteral("Game Boy"),
+         QStringLiteral("Nintendo - Game Boy"), QStringLiteral("#84CC16"), QStringLiteral("lcd"),
+         {QStringLiteral("gb"), QStringLiteral("zip")},
+         {QStringLiteral("gambatte"), QStringLiteral("sameboy"), QStringLiteral("mgba")},
+         {QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("gbc"), QStringLiteral("GBC"), QStringLiteral("Game Boy Color"),
+         QStringLiteral("Nintendo - Game Boy Color"), QStringLiteral("#22C55E"), QStringLiteral("lcd"),
+         {QStringLiteral("gbc"), QStringLiteral("zip")},
+         {QStringLiteral("gambatte"), QStringLiteral("sameboy"), QStringLiteral("mgba")},
+         {QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("gba"), QStringLiteral("GBA"), QStringLiteral("Game Boy Advance"),
+         QStringLiteral("Nintendo - Game Boy Advance"), QStringLiteral("#6366F1"), QStringLiteral("lcd"),
+         {QStringLiteral("gba"), QStringLiteral("zip")},
+         {QStringLiteral("mgba"), QStringLiteral("vba_next"), QStringLiteral("gpsp")},
+         {QStringLiteral("mgba-qt"), QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("nds"), QStringLiteral("NDS"), QStringLiteral("Nintendo DS (Dual Screen)"),
+         QStringLiteral("Nintendo - Nintendo DS"), QStringLiteral("#06B6D4"), QStringLiteral("lcd"),
+         {QStringLiteral("nds"), QStringLiteral("dsi"), QStringLiteral("zip")},
+         {QStringLiteral("melondsds"), QStringLiteral("melonds"), QStringLiteral("desmume")},
+         {QStringLiteral("melonds"), QStringLiteral("retroarch")}, true, false},
+
+        {QStringLiteral("n64"), QStringLiteral("N64"), QStringLiteral("Nintendo 64"),
+         QStringLiteral("Nintendo - Nintendo 64"), QStringLiteral("#10B981"), QStringLiteral("sharp"),
+         {QStringLiteral("z64"), QStringLiteral("n64"), QStringLiteral("v64"), QStringLiteral("zip")},
+         {QStringLiteral("mupen64plus_next"), QStringLiteral("parallel_n64")},
+         {QStringLiteral("mupen64plus"), QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("psx"), QStringLiteral("PS1"), QStringLiteral("Sony PlayStation"),
+         QStringLiteral("Sony - PlayStation"), QStringLiteral("#3B82F6"), QStringLiteral("crt"),
+         {QStringLiteral("chd"), QStringLiteral("cue"), QStringLiteral("bin"), QStringLiteral("pbp"), QStringLiteral("m3u"), QStringLiteral("iso")},
+         {QStringLiteral("swanstation"), QStringLiteral("pcsx_rearmed"), QStringLiteral("mednafen_psx")},
+         {QStringLiteral("duckstation-qt"), QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("megadrive"), QStringLiteral("Genesis"), QStringLiteral("Sega Genesis / Mega Drive"),
+         QStringLiteral("Sega - Mega Drive - Genesis"), QStringLiteral("#0EA5E9"), QStringLiteral("crt"),
+         {QStringLiteral("md"), QStringLiteral("gen"), QStringLiteral("smd"), QStringLiteral("bin"), QStringLiteral("zip")},
+         {QStringLiteral("genesis_plus_gx"), QStringLiteral("picodrive")},
+         {QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("psp"), QStringLiteral("PSP"), QStringLiteral("PlayStation Portable"),
+         QStringLiteral("Sony - PlayStation Portable"), QStringLiteral("#F43F5E"), QStringLiteral("sharp"),
+         {QStringLiteral("iso"), QStringLiteral("cso"), QStringLiteral("chd"), QStringLiteral("pbp")},
+         {QStringLiteral("ppsspp")},
+         {QStringLiteral("PPSSPPSDL"), QStringLiteral("ppsspp"), QStringLiteral("retroarch")}, false, true},
+
+        {QStringLiteral("dc"), QStringLiteral("Dreamcast"), QStringLiteral("Sega Dreamcast"),
+         QStringLiteral("Sega - Dreamcast"), QStringLiteral("#F97316"), QStringLiteral("sharp"),
+         {QStringLiteral("chd"), QStringLiteral("cdi"), QStringLiteral("gdi"), QStringLiteral("cue")},
+         {QStringLiteral("flycast")},
+         {QStringLiteral("flycast"), QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("arcade"), QStringLiteral("Arcade"), QStringLiteral("Arcade (FBNeo / MAME)"),
+         QStringLiteral("FBNeo - Arcade Games"), QStringLiteral("#F59E0B"), QStringLiteral("crt"),
+         {QStringLiteral("zip"), QStringLiteral("7z")},
+         {QStringLiteral("fbneo"), QStringLiteral("mame2003_plus")},
+         {QStringLiteral("retroarch")}, false, false},
+
+        {QStringLiteral("gc"), QStringLiteral("GameCube"), QStringLiteral("Nintendo GameCube"),
+         QStringLiteral("Nintendo - GameCube"), QStringLiteral("#A855F7"), QStringLiteral("sharp"),
+         {QStringLiteral("rvz"), QStringLiteral("iso"), QStringLiteral("gcm"), QStringLiteral("ciso"), QStringLiteral("gcz")},
+         {QStringLiteral("dolphin")},
+         {QStringLiteral("dolphin-emu-nogui"), QStringLiteral("dolphin-emu")}, false, true},
+
+        {QStringLiteral("3ds"), QStringLiteral("3DS"), QStringLiteral("Nintendo 3DS (Dual Screen)"),
+         QStringLiteral("Nintendo - Nintendo 3DS"), QStringLiteral("#EC4899"), QStringLiteral("sharp"),
+         {QStringLiteral("3ds"), QStringLiteral("cci"), QStringLiteral("cxi"), QStringLiteral("cia")},
+         {QStringLiteral("citra"), QStringLiteral("azahar")},
+         {QStringLiteral("azahar"), QStringLiteral("citra-qt"), QStringLiteral("citra")}, true, true},
+    };
+}
+
+inline QVector<BiosRequirement> defaultBiosRequirements() {
+    return {
+        {QStringLiteral("psx"), QStringLiteral("scph5501.bin"), QStringLiteral("490f666e1afb15b7362b406ed1cea246"), true, QStringLiteral("PS1 USA BIOS (recommended)")},
+        {QStringLiteral("psx"), QStringLiteral("scph5500.bin"), QStringLiteral("8dd7d5296a650fac7319bce665a6a53c"), false, QStringLiteral("PS1 JPN BIOS")},
+        {QStringLiteral("psx"), QStringLiteral("scph5502.bin"), QStringLiteral("32736f17079d0b2b7024407c39bd3050"), false, QStringLiteral("PS1 EUR BIOS")},
+        {QStringLiteral("nds"), QStringLiteral("bios7.bin"), QStringLiteral("df692a80a5b1bc90728bc3dfc76cd948"), false, QStringLiteral("NDS ARM7 BIOS (improves MelonDS compat)")},
+        {QStringLiteral("nds"), QStringLiteral("bios9.bin"), QStringLiteral("a392174eb3e572fed6447e956bde4b25"), false, QStringLiteral("NDS ARM9 BIOS")},
+        {QStringLiteral("nds"), QStringLiteral("firmware.bin"), QString{}, false, QStringLiteral("NDS Firmware image")},
+        {QStringLiteral("gba"), QStringLiteral("gba_bios.bin"), QStringLiteral("a860e8c0b6d573d191e4ec7db1b1e4f6"), false, QStringLiteral("GBA Official BIOS (optional for mGBA)")},
+        {QStringLiteral("dc"), QStringLiteral("dc_boot.bin"), QStringLiteral("e10c53c2f8b90bab96ead2d368858623"), false, QStringLiteral("Dreamcast Boot BIOS")},
+    };
+}
+
+} // namespace duoretroid

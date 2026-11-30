@@ -1,0 +1,234 @@
+#pragma once
+
+#include "duo_screen_router.h"
+#include "duo_theme.h"
+#include "libretro_host.h"
+#include "retro_gl_canvas.h"
+#include "retroid_library.h"
+
+#include <QElapsedTimer>
+#include <QPointer>
+#include <QProcess>
+#include <QVector>
+#include <QWidget>
+
+class QCheckBox;
+class QComboBox;
+class QFrame;
+class QGridLayout;
+class QHBoxLayout;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPushButton;
+class QStackedWidget;
+class QTimer;
+class QVBoxLayout;
+
+namespace duoshared {
+class DuoGamepad;
+class DuoHeaderBar;
+class DuoOskWatcher;
+class DuoScreenInhibitor;
+class DuoToastPill;
+class TouchSlider;
+} // namespace duoshared
+
+namespace duoretroid {
+
+class RetroidStageWindow : public QWidget {
+    Q_OBJECT
+    friend class DuoRetroidSelfTest;
+public:
+    explicit RetroidStageWindow(RetroidLibrary *lib, QWidget *parent = nullptr);
+
+    void applyAppearance(FrontendThemePreset preset, const QString &colorTheme, const QString &accentHex);
+    void showBrowseShowcase(const RomEntry *rom, const SystemSpec *sys, const QVector<SaveSlotInfo> &slots);
+    void showEmptyShowcase(const SystemSpec *sys, int totalRoms);
+    void showGameStage(bool dualScreen, bool swapped, ShaderPreset shader);
+    void showToast(const QString &text, int durationMs = 2200);
+
+    RetroGlCanvas *gameCanvas() const { return m_gameCanvas; }
+    bool isShowingGame() const;
+
+Q_SIGNALS:
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    RetroidLibrary *m_lib = nullptr;
+    QStackedWidget *m_rootStack = nullptr;
+
+    // Browse Showcase (Page 0)
+    QWidget *m_browsePage = nullptr;
+    QFrame *m_heroCard = nullptr;
+    QLabel *m_boxArtLabel = nullptr;
+    QLabel *m_sysBadgeLabel = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QLabel *m_metaLabel = nullptr;
+    QLabel *m_hintLabel = nullptr;
+    QFrame *m_slotsStrip = nullptr;
+    QVector<QLabel *> m_slotPreviews;
+    QLabel *m_themeTagLabel = nullptr;
+
+    // Gameplay Stage (Page 1)
+    RetroGlCanvas *m_gameCanvas = nullptr;
+    duoshared::DuoToastPill *m_toast = nullptr;
+
+    FrontendThemePreset m_preset = FrontendThemePreset::CocoonDual;
+    QString m_colorTheme = QStringLiteral("softdark");
+    QString m_accentHex = QStringLiteral("#22D3EE");
+    QPixmap m_heroBackdrop;
+
+    void buildUi();
+    QPixmap renderSystemPlaceholder(const SystemSpec *sys, const QString &title, const QSize &sz) const;
+};
+
+class RetroidDeckWindow : public QWidget {
+    Q_OBJECT
+    friend class DuoRetroidSelfTest;
+public:
+    enum DeckTab {
+        TabLibrary = 0,
+        TabCores = 1,
+        TabSettings = 2,
+        TabPlaying = 3,
+    };
+
+    explicit RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *stage, QWidget *parent = nullptr);
+    ~RetroidDeckWindow() override;
+
+    void launchRom(const RomEntry &rom, const QString &explicitCoreOverride = {});
+    void stopActiveGame();
+
+public Q_SLOTS:
+    void onScreensChanged(const duoshared::ScreenAssignment &assignment);
+
+Q_SIGNALS:
+    void quitRequested();
+    void windowClosing();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    RetroidLibrary *m_lib = nullptr;
+    RetroidStageWindow *m_stage = nullptr;
+    LibretroHost *m_host = nullptr;
+    RetroidConfig m_cfg;
+
+    duoshared::DuoGamepad *m_gamepad = nullptr;
+    duoshared::DuoScreenInhibitor *m_inhibitor = nullptr;
+    QPointer<QProcess> m_standaloneProc;
+
+    // Root Deck Stack: 0 = Main Tabs (Library/Cores/Settings/Pod), 1 = Full-Bleed DS Bottom Touch
+    QStackedWidget *m_rootStack = nullptr;
+    duoshared::DuoHeaderBar *m_header = nullptr;
+    QStackedWidget *m_tabStack = nullptr;
+
+    // Tab 0: Library Browse Deck
+    QHBoxLayout *m_sysChipLayout = nullptr;
+    QVector<QPushButton *> m_sysChipBtns;
+    QString m_activeSystemId = QStringLiteral("all");
+    bool m_favsOnly = false;
+    QLineEdit *m_searchEdit = nullptr;
+    QListWidget *m_gameList = nullptr;
+    QVector<RomEntry> m_visibleRoms;
+    QLabel *m_libStatusLabel = nullptr;
+    QPushButton *m_playBtn = nullptr;
+    QPushButton *m_favBtn = nullptr;
+
+    // Tab 1: Cores & BIOS
+    QStackedWidget *m_mgmtStack = nullptr;
+    QPushButton *m_coresTabBtn = nullptr;
+    QPushButton *m_biosTabBtn = nullptr;
+    QListWidget *m_coreList = nullptr;
+    QListWidget *m_biosList = nullptr;
+    QLabel *m_mgmtStatusLabel = nullptr;
+    QPushButton *m_downloadCoreBtn = nullptr;
+
+    // Tab 2: Settings
+    QComboBox *m_themePresetCombo = nullptr;
+    QComboBox *m_colorThemeCombo = nullptr;
+    QComboBox *m_shaderCombo = nullptr;
+    QCheckBox *m_autoDimCheck = nullptr;
+    QCheckBox *m_gamemodeCheck = nullptr;
+    QCheckBox *m_rewindCheck = nullptr;
+    QCheckBox *m_hapticsCheck = nullptr;
+    QLineEdit *m_extraRootEdit = nullptr;
+    QLineEdit *m_raUserEdit = nullptr;
+    QLabel *m_settingsStatusLabel = nullptr;
+
+    // Tab 3: In-Game Live Companion Pod (Single-Screen & Standalone)
+    QLabel *m_podTitleLabel = nullptr;
+    QLabel *m_podTelemetryLabel = nullptr;
+    QPushButton *m_podSaveModeBtn = nullptr;
+    QPushButton *m_podLoadModeBtn = nullptr;
+    bool m_podSaveMode = true;
+    QVector<QPushButton *> m_slotBtns;
+    QPushButton *m_podPauseBtn = nullptr;
+    QPushButton *m_podFfBtn = nullptr;
+    QPushButton *m_podRewindBtn = nullptr;
+    QPushButton *m_podShaderBtn = nullptr;
+    duoshared::TouchSlider *m_podBrightSlider = nullptr;
+    duoshared::TouchSlider *m_podVolSlider = nullptr;
+    int m_selectedSlot = 0;
+
+    // Mode 1: Full-Bleed Nintendo DS Bottom Screen + Slide-Over Quick Menu
+    QWidget *m_dsContainer = nullptr;
+    RetroGlCanvas *m_dsBottomCanvas = nullptr;
+    QFrame *m_dsQuickOverlay = nullptr;
+    bool m_dsSwapped = false;
+
+    // IPS LCD Backlight-Off Auto-Sleep Shield (0/255 backlight, first tap wakes without clicking!)
+    QWidget *m_sleepShield = nullptr;
+    QTimer *m_inGameIdleTimer = nullptr;
+    bool m_deckAsleep = false;
+    int m_savedBottomBacklight = 30;
+
+    // Telemetry & session timers
+    QTimer *m_telemetryTimer = nullptr;
+    QTimer *m_headerClockTimer = nullptr;
+    QElapsedTimer m_sessionTimer;
+    QString m_activeRomId;
+    ShaderPreset m_activeShader = ShaderPreset::SharpBilinear;
+    double m_lastFps = 0.0;
+    bool m_dualScreen = true;
+
+    void buildUi();
+    QWidget *createLibraryPane();
+    QWidget *createCoresBiosPane();
+    QWidget *createSettingsPane();
+    QWidget *createCompanionPodPane();
+    QWidget *createDsTouchPane();
+
+    void applyThemeAll();
+    void rebuildSystemChips();
+    void refreshGameGrid();
+    void refreshCoresAndBios();
+    void refreshCompanionSlots();
+    void selectSystem(const QString &systemId, bool favsOnly = false);
+    void cycleSystem(int delta);
+    void onSelectedRomChanged();
+
+    void launchEmbeddedCore(const QString &corePath, const RomEntry &rom, const SystemSpec &sys);
+    void launchStandaloneEmulator(const QString &emuBin, const RomEntry &rom, const SystemSpec &sys);
+
+    void setDeckSleep(bool asleep);
+    void resetInGameIdleTimer();
+    void toggleDsQuickOverlay();
+    void cycleActiveShader();
+    void handleHotkey(const QString &action);
+    void readTopScreenBrightness();
+    void writeTopScreenBrightness(int percent);
+    void updateTelemetryStrip();
+    void updateHeaderTelemetry();
+    void handleKeyInput(int qtKey, bool pressed);
+};
+
+} // namespace duoretroid

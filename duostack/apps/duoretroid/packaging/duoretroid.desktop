@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DuoRetroid
+GenericName=Dual-Screen Retro Gaming Console
+Comment=Cocoon/iiSU/ES-DE dual-screen retro frontend, ROM manager & native libretro host
+Exec=/usr/local/bin/duoretroid
+Icon=applications-games
+Terminal=false
+Categories=Game;Emulator;
+StartupWMClass=duoretroid

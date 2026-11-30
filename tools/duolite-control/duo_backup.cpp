@@ -228,6 +228,7 @@ struct BackupConfig {
     bool syncNovels = true;
     bool syncAudiobooks = true;
     bool syncManga = true;
+    bool syncGameSaves = true; // Lightweight ~/DuoLibrary/Games/{Saves,States} (ROMs excluded)
     bool syncMedia = false;
     QString schedule = QStringLiteral("manual"); // manual | daily | wifi_charging
     bool onlyOnWifi = true;
@@ -896,6 +897,8 @@ int cmdBackup(bool configsOnly, bool scheduled) {
             {cfg.syncNovels, QStringLiteral("Novels")},
             {cfg.syncAudiobooks, QStringLiteral("Audiobooks")},
             {cfg.syncManga, QStringLiteral("Manga")},
+            {cfg.syncGameSaves, QStringLiteral("Games/Saves")},
+            {cfg.syncGameSaves, QStringLiteral("Games/States")},
             {cfg.syncMedia, QStringLiteral("Media")},
         };
         for (const auto &f : folders) {
@@ -1000,6 +1003,8 @@ int cmdRestore(bool includeLibrary, bool localOnly) {
             {cfg.syncNovels, QStringLiteral("Novels")},
             {cfg.syncAudiobooks, QStringLiteral("Audiobooks")},
             {cfg.syncManga, QStringLiteral("Manga")},
+            {cfg.syncGameSaves, QStringLiteral("Games/Saves")},
+            {cfg.syncGameSaves, QStringLiteral("Games/States")},
             {cfg.syncMedia, QStringLiteral("Media")},
         };
         for (const auto &f : folders) {

@@ -208,6 +208,42 @@ QString DuoPaths::mediaDir() {
     return target;
 }
 
+QString DuoPaths::gamesDir() {
+    const QString target = libraryRoot() + QStringLiteral("/Games");
+    QDir().mkpath(target);
+    return target;
+}
+
+QString DuoPaths::gamesRomsDir() {
+    const QString target = gamesDir() + QStringLiteral("/ROMs");
+    QDir().mkpath(target);
+    return target;
+}
+
+QString DuoPaths::gamesBiosDir() {
+    const QString target = gamesDir() + QStringLiteral("/BIOS");
+    QDir().mkpath(target);
+    return target;
+}
+
+QString DuoPaths::gamesSavesDir() {
+    const QString target = gamesDir() + QStringLiteral("/Saves");
+    QDir().mkpath(target);
+    return target;
+}
+
+QString DuoPaths::gamesStatesDir() {
+    const QString target = gamesDir() + QStringLiteral("/States");
+    QDir().mkpath(target);
+    return target;
+}
+
+QString DuoPaths::gamesMediaDir() {
+    const QString target = gamesDir() + QStringLiteral("/Media");
+    QDir().mkpath(target);
+    return target;
+}
+
 QString DuoPaths::backupsDir() {
     const QString target = libraryRoot() + QStringLiteral("/Backups");
     QDir().mkpath(target);

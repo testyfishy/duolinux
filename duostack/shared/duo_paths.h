@@ -31,6 +31,12 @@ public:
     static QString mangaDir();        // ~/DuoLibrary/Manga
     static QString mangaPluginsDir(); // ~/DuoLibrary/Manga/Extensions
     static QString mediaDir();        // ~/DuoLibrary/Media
+    static QString gamesDir();        // ~/DuoLibrary/Games
+    static QString gamesRomsDir();    // ~/DuoLibrary/Games/ROMs
+    static QString gamesBiosDir();    // ~/DuoLibrary/Games/BIOS
+    static QString gamesSavesDir();   // ~/DuoLibrary/Games/Saves
+    static QString gamesStatesDir();  // ~/DuoLibrary/Games/States
+    static QString gamesMediaDir();   // ~/DuoLibrary/Games/Media
     static QString backupsDir();      // ~/DuoLibrary/Backups
 
     // Ephemeral caches (~/.cache/duostack/<app>)
