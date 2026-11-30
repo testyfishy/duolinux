@@ -1,5 +1,6 @@
 #include "config.h"
 #include "deck_window.h"
+#include "duo_theme.h"
 #include "jellyfin_client.h"
 #include "screen_router.h"
 #include "stage_window.h"
@@ -9,6 +10,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QLockFile>
 #include <QStandardPaths>
@@ -18,8 +20,12 @@
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    QElapsedTimer benchTimer;
+    benchTimer.start();
+    duoshared::ScopedFastQtPlatformTheme fastTheme;
     QGuiApplication::setDesktopFileName(QStringLiteral("duofin"));
     QApplication app(argc, argv);
+    fastTheme.restoreAfterQAppInit();
     app.setApplicationName(QStringLiteral("duofin"));
     app.setApplicationDisplayName(QStringLiteral("DuoFin"));
     app.setApplicationVersion(QStringLiteral(DUOFIN_VERSION));
@@ -41,10 +47,15 @@ int main(int argc, char *argv[]) {
     QCommandLineOption singleScreenOpt(
         QStringLiteral("single-screen"),
         QStringLiteral("Force single-screen windowed mode (for desktop testing)"));
+    QCommandLineOption benchStartupOpt(
+        QStringLiteral("bench-startup"),
+        QStringLiteral("Print first-paint startup latency & VmRSS and exit"));
     parser.addOption(testVideoOpt);
     parser.addOption(singleScreenOpt);
+    parser.addOption(benchStartupOpt);
     parser.process(app);
 
+    const bool benchStartup = parser.isSet(benchStartupOpt);
     const QString testTarget = parser.value(testVideoOpt);
 
     // Prevent stacked duplicate DuoFin instances so Start/Select Window Close always closes the whole app.
@@ -53,7 +64,7 @@ int main(int argc, char *argv[]) {
         runtimeDir = QDir::tempPath();
     QLockFile instanceLock(runtimeDir + QStringLiteral("/duofin.lock"));
     instanceLock.setStaleLockTime(0);
-    if (testTarget.isEmpty() && !instanceLock.tryLock(50)) {
+    if (!benchStartup && testTarget.isEmpty() && !instanceLock.tryLock(50)) {
         qWarning("duofin: another instance is already running");
         return 0;
     }
@@ -86,7 +97,9 @@ int main(int argc, char *argv[]) {
     router.attach(&stage, &deck, parser.isSet(singleScreenOpt));
     router.applyPlacement();
 
-    if (!testTarget.isEmpty()) {
+    if (benchStartup) {
+        duoshared::scheduleBenchStartupExit(app, benchTimer);
+    } else if (!testTarget.isEmpty()) {
         QTimer::singleShot(100, &deck, [&deck, testTarget]() { deck.startLocalTestPlayback(testTarget); });
     } else if (cfg.hasSession()) {
         QTimer::singleShot(100, &deck, &duofin::DeckWindow::autoConnectSavedSession);

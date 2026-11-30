@@ -7,14 +7,19 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QStyleFactory>
 
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    QElapsedTimer benchTimer;
+    benchTimer.start();
+    duoshared::ScopedFastQtPlatformTheme fastTheme;
     QGuiApplication::setDesktopFileName(QStringLiteral("duosetup"));
     QApplication app(argc, argv);
+    fastTheme.restoreAfterQAppInit();
     app.setApplicationName(QStringLiteral("duosetup"));
     app.setApplicationDisplayName(QStringLiteral("Duo Suite Setup"));
     app.setApplicationVersion(QStringLiteral(DUOSETUP_VERSION));
@@ -30,11 +35,16 @@ int main(int argc, char *argv[]) {
     QCommandLineOption singleOpt(
         QStringLiteral("single-screen"),
         QStringLiteral("Force single-screen windowed mode"));
+    QCommandLineOption benchStartupOpt(
+        QStringLiteral("bench-startup"),
+        QStringLiteral("Print first-paint startup latency & VmRSS and exit"));
     parser.addOption(singleOpt);
+    parser.addOption(benchStartupOpt);
     parser.process(app);
 
-    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duosetup"));
-    if (!instanceLock)
+    const bool benchStartup = parser.isSet(benchStartupOpt);
+    auto instanceLock = benchStartup ? nullptr : duoshared::acquireSingleInstanceLock(QStringLiteral("duosetup"));
+    if (!benchStartup && !instanceLock)
         return 0;
 
     duosetup::SetupStageWindow stageWin;
@@ -55,5 +65,7 @@ int main(int argc, char *argv[]) {
 
     router.attach(&stageWin, &deckWin, parser.isSet(singleOpt));
     router.applyPlacement();
+    if (benchStartup)
+        duoshared::scheduleBenchStartupExit(app, benchTimer);
     return app.exec();
 }

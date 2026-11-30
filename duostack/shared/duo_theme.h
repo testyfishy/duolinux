@@ -10,7 +10,9 @@
 #include <functional>
 
 class QAbstractItemView;
+class QApplication;
 class QComboBox;
+class QElapsedTimer;
 class QLabel;
 class QListWidget;
 class QMouseEvent;
@@ -245,5 +247,23 @@ void enableTouchScroll(QAbstractItemView *view);
 void enableTouchScroll(QScrollArea *area);
 void enableHorizontalTouchScroll(QScrollArea *area);
 void enableTouchCombo(QComboBox *cb);
+
+// Suppresses KDEPlasmaPlatformTheme6 (~128 libKF6 loads, ~600-925 ms & ~38 MB RSS)
+// during QApplication construction while restoring desktop env vars immediately after
+// so child tools (xdg-open, Firefox, kscreen-doctor) inherit the normal Plasma session.
+struct ScopedFastQtPlatformTheme {
+    QByteArray savedDesktop;
+    QByteArray savedKde;
+    bool hadDesktop = false;
+    bool hadKde = false;
+    bool restored = false;
+
+    ScopedFastQtPlatformTheme();
+    ~ScopedFastQtPlatformTheme();
+    void restoreAfterQAppInit();
+};
+
+QString readVmRssKb();
+void scheduleBenchStartupExit(QApplication &app, const QElapsedTimer &timer);
 
 } // namespace duoshared

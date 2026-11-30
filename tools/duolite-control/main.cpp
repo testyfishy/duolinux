@@ -2304,11 +2304,23 @@ int main(int argc, char *argv[]) {
             initialPage = QString::fromUtf8(argv[++i]);
     }
 
-    // Bypass unused KDEPlasmaPlatformTheme6 (~600-925 ms & ~39 MB RAM faster startup;
-    // DuoLite Control uses explicit Fusion style + custom AMOLED/Midnight QSS).
+    // Bypass unused KDEPlasmaPlatformTheme6 (~128 libKF6 loads, ~600-925 ms & ~38 MB RAM
+    // faster startup; DuoLite Control uses explicit Fusion style + custom AMOLED/Midnight QSS).
+    // Qt6 checks XDG_CURRENT_DESKTOP/KDE_FULL_SESSION during QApplication ctor, so temporarily
+    // unset them and restore right after so child tools inherit the normal Plasma environment.
+    const bool hadDesktop = qEnvironmentVariableIsSet("XDG_CURRENT_DESKTOP");
+    const bool hadKde = qEnvironmentVariableIsSet("KDE_FULL_SESSION");
+    const QByteArray savedDesktop = hadDesktop ? qgetenv("XDG_CURRENT_DESKTOP") : QByteArray{};
+    const QByteArray savedKde = hadKde ? qgetenv("KDE_FULL_SESSION") : QByteArray{};
     qputenv("QT_QPA_PLATFORMTHEME", "generic");
+    qunsetenv("XDG_CURRENT_DESKTOP");
+    qunsetenv("KDE_FULL_SESSION");
     QGuiApplication::setDesktopFileName(QStringLiteral("duo-controller"));
     QApplication app(argc, argv);
+    if (hadDesktop)
+        qputenv("XDG_CURRENT_DESKTOP", savedDesktop);
+    if (hadKde)
+        qputenv("KDE_FULL_SESSION", savedKde);
     app.setApplicationName(QStringLiteral("duo-controller"));
     app.setApplicationDisplayName(QStringLiteral("DuoLite Control"));
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));

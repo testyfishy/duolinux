@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QStyleFactory>
 #include <QSurfaceFormat>
@@ -17,6 +18,10 @@
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    QElapsedTimer benchTimer;
+    benchTimer.start();
+    duoshared::ScopedFastQtPlatformTheme fastTheme;
+
     QSurfaceFormat fmt;
     fmt.setRenderableType(QSurfaceFormat::OpenGLES);
     fmt.setVersion(3, 0);
@@ -27,6 +32,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication::setDesktopFileName(QStringLiteral("duotube"));
     QApplication app(argc, argv);
+    fastTheme.restoreAfterQAppInit();
     app.setApplicationName(QStringLiteral("duotube"));
     app.setApplicationDisplayName(QStringLiteral("DuoTube"));
     app.setApplicationVersion(QStringLiteral(DUOTUBE_VERSION));
@@ -42,11 +48,16 @@ int main(int argc, char *argv[]) {
     QCommandLineOption singleOpt(
         QStringLiteral("single-screen"),
         QStringLiteral("Force single-screen windowed mode"));
+    QCommandLineOption benchStartupOpt(
+        QStringLiteral("bench-startup"),
+        QStringLiteral("Print first-paint startup latency & VmRSS and exit"));
     parser.addOption(singleOpt);
+    parser.addOption(benchStartupOpt);
     parser.process(app);
 
-    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duotube"));
-    if (!instanceLock)
+    const bool benchStartup = parser.isSet(benchStartupOpt);
+    auto instanceLock = benchStartup ? nullptr : duoshared::acquireSingleInstanceLock(QStringLiteral("duotube"));
+    if (!benchStartup && !instanceLock)
         return 0;
 
     const duotube::TubeConfig cfg = duotube::TubeConfigStore::loadConfig();
@@ -75,7 +86,9 @@ int main(int argc, char *argv[]) {
     router.attach(&stageWin, &deckWin, parser.isSet(singleOpt));
     router.applyPlacement();
 
-    if (cfg.hasSession()) {
+    if (benchStartup) {
+        duoshared::scheduleBenchStartupExit(app, benchTimer);
+    } else if (cfg.hasSession()) {
         QTimer::singleShot(100, &deckWin, &duotube::TubeDeckWindow::autoConnectSavedSession);
     }
 

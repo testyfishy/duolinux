@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QStyleFactory>
 #include <QTimer>
@@ -16,8 +17,12 @@
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    QElapsedTimer benchTimer;
+    benchTimer.start();
+    duoshared::ScopedFastQtPlatformTheme fastTheme;
     QGuiApplication::setDesktopFileName(QStringLiteral("duospot"));
     QApplication app(argc, argv);
+    fastTheme.restoreAfterQAppInit();
     app.setApplicationName(QStringLiteral("duospot"));
     app.setApplicationDisplayName(QStringLiteral("DuoSpot"));
     app.setApplicationVersion(QStringLiteral(DUOSPOT_VERSION));
@@ -33,11 +38,16 @@ int main(int argc, char *argv[]) {
     QCommandLineOption singleOpt(
         QStringLiteral("single-screen"),
         QStringLiteral("Force single-screen windowed mode"));
+    QCommandLineOption benchStartupOpt(
+        QStringLiteral("bench-startup"),
+        QStringLiteral("Print first-paint startup latency & VmRSS and exit"));
     parser.addOption(singleOpt);
+    parser.addOption(benchStartupOpt);
     parser.process(app);
 
-    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duospot"));
-    if (!instanceLock)
+    const bool benchStartup = parser.isSet(benchStartupOpt);
+    auto instanceLock = benchStartup ? nullptr : duoshared::acquireSingleInstanceLock(QStringLiteral("duospot"));
+    if (!benchStartup && !instanceLock)
         return 0;
 
     const duospot::SpotConfig cfg = duospot::SpotConfigStore::loadConfig();
@@ -66,7 +76,9 @@ int main(int argc, char *argv[]) {
     router.attach(&stageWin, &deckWin, parser.isSet(singleOpt));
     router.applyPlacement();
 
-    if (cfg.hasSession()) {
+    if (benchStartup) {
+        duoshared::scheduleBenchStartupExit(app, benchTimer);
+    } else if (cfg.hasSession()) {
         QTimer::singleShot(100, &deckWin, &duospot::SpotDeckWindow::autoConnectSavedSession);
     }
 

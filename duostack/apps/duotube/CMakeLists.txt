@@ -26,7 +26,6 @@ target_link_libraries(duotube_core PUBLIC
     Qt6::OpenGL
     Qt6::OpenGLWidgets
     Qt6::DBus
-    PkgConfig::MPV
 )
 
 add_executable(duotube

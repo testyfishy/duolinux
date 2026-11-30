@@ -3,10 +3,13 @@
 #include "duo_power.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
 #include <QEasingCurve>
+#include <QElapsedTimer>
 #include <QEvent>
+#include <QFile>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -35,6 +38,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace duoshared {
 
@@ -1389,6 +1393,57 @@ void enableTouchCombo(QComboBox *cb) {
     if (QScrollBar *vsb = cb->view()->verticalScrollBar())
         vsb->setSingleStep(28);
     configureTunedTouchScroller(cb->view()->viewport());
+}
+
+ScopedFastQtPlatformTheme::ScopedFastQtPlatformTheme() {
+    hadDesktop = qEnvironmentVariableIsSet("XDG_CURRENT_DESKTOP");
+    hadKde = qEnvironmentVariableIsSet("KDE_FULL_SESSION");
+    if (hadDesktop)
+        savedDesktop = qgetenv("XDG_CURRENT_DESKTOP");
+    if (hadKde)
+        savedKde = qgetenv("KDE_FULL_SESSION");
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
+    qunsetenv("XDG_CURRENT_DESKTOP");
+    qunsetenv("KDE_FULL_SESSION");
+}
+
+ScopedFastQtPlatformTheme::~ScopedFastQtPlatformTheme() {
+    restoreAfterQAppInit();
+}
+
+void ScopedFastQtPlatformTheme::restoreAfterQAppInit() {
+    if (restored)
+        return;
+    restored = true;
+    if (hadDesktop)
+        qputenv("XDG_CURRENT_DESKTOP", savedDesktop);
+    if (hadKde)
+        qputenv("KDE_FULL_SESSION", savedKde);
+}
+
+QString readVmRssKb() {
+    QFile f(QStringLiteral("/proc/self/status"));
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return QStringLiteral("unknown");
+    const QString text = QString::fromUtf8(f.readAll());
+    for (const QString &line : text.split(u'\n')) {
+        if (line.startsWith(QLatin1String("VmRSS:")))
+            return line.mid(6).trimmed();
+    }
+    return QStringLiteral("unknown");
+}
+
+void scheduleBenchStartupExit(QApplication &app, const QElapsedTimer &timer) {
+    const qint64 elapsedRef = timer.elapsed();
+    QTimer::singleShot(0, &app, [&app, startTimer = timer, elapsedRef]() {
+        Q_UNUSED(elapsedRef);
+        const qint64 ms = startTimer.elapsed();
+        const QString rss = readVmRssKb();
+        std::printf("BENCH_STARTUP_MS=%lld\nBENCH_VMRSS=%s\n",
+                    static_cast<long long>(ms), rss.toUtf8().constData());
+        std::fflush(stdout);
+        app.quit();
+    });
 }
 
 } // namespace duoshared

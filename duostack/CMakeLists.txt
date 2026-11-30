@@ -19,6 +19,9 @@ find_package(Qt6 REQUIRED COMPONENTS
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 
+# Strip unused DT_NEEDED shared libraries so apps launch without redundant dynamic-linker overhead.
+add_link_options(-Wl,--as-needed)
+
 add_subdirectory(shared)
 add_subdirectory(third_party/quickjs)
 
@@ -56,7 +59,6 @@ target_link_libraries(duofin_core PUBLIC
     Qt6::OpenGL
     Qt6::OpenGLWidgets
     Qt6::DBus
-    PkgConfig::MPV
 )
 
 add_executable(duofin

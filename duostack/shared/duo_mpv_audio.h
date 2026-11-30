@@ -8,13 +8,15 @@ struct mpv_handle;
 
 namespace duoshared {
 
+struct MpvApi;
+
 class DuoMpvAudio : public QObject {
     Q_OBJECT
 public:
     explicit DuoMpvAudio(QObject *parent = nullptr);
     ~DuoMpvAudio() override;
 
-    bool isAvailable() const { return m_mpv != nullptr; }
+    bool isAvailable() const { return m_initError.isEmpty(); }
     void loadTrack(const QString &urlOrPath,
                    double startSeconds = 0.0,
                    const QString &authBearerToken = {},
@@ -51,6 +53,7 @@ private Q_SLOTS:
     void onMpvEvents();
 
 private:
+    const MpvApi *m_api = nullptr;
     mpv_handle *m_mpv = nullptr;
     QString m_initError;
     double m_position = 0.0;
@@ -62,6 +65,7 @@ private:
     bool m_muted = false;
     double m_speed = 1.0;
 
+    bool ensureInitialized();
     static void onWakeup(void *ctx);
     void handlePropertyChange(const char *name, int format, void *data);
 };

@@ -10,6 +10,10 @@ struct mpv_handle;
 struct mpv_render_context;
 struct mpv_node;
 
+namespace duoshared {
+struct MpvApi;
+}
+
 namespace duofin {
 
 class MpvWidget : public QOpenGLWidget {
@@ -76,14 +80,23 @@ private Q_SLOTS:
     void onMpvFrameReady();
 
 private:
+    const duoshared::MpvApi *m_api = nullptr;
     mpv_handle *m_mpv = nullptr;
     mpv_render_context *m_mpvGl = nullptr;
 
     QString m_hwdecMode = QStringLiteral("no");
+    QString m_aspectMode = QStringLiteral("fit");
+    bool m_audioOnly = false;
+    QString m_httpAuthHeader;
     QVector<StreamTrack> m_pendingExternalSubs;
     quint64 m_loadGeneration = 0;
     bool m_eofEmittedForCurrent = false;
     double m_pendingStartSec = 0.0;
+
+    bool ensureMpvInitialized();
+    void ensureRenderContext();
+    void applyAspectModeLocked();
+    void applyHttpAuthHeaderLocked();
 
     double m_position = 0.0;
     double m_duration = 0.0;

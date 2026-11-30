@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QStyleFactory>
 #include <QTimer>
@@ -16,8 +17,12 @@
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    QElapsedTimer benchTimer;
+    benchTimer.start();
+    duoshared::ScopedFastQtPlatformTheme fastTheme;
     QGuiApplication::setDesktopFileName(QStringLiteral("duobooks"));
     QApplication app(argc, argv);
+    fastTheme.restoreAfterQAppInit();
     app.setApplicationName(QStringLiteral("duobooks"));
     app.setApplicationDisplayName(QStringLiteral("DuoBooks"));
     app.setApplicationVersion(QStringLiteral(DUOBOOKS_VERSION));
@@ -38,12 +43,17 @@ int main(int argc, char *argv[]) {
     QCommandLineOption singleScreenOpt(
         QStringLiteral("single-screen"),
         QStringLiteral("Force single-screen windowed mode (for desktop testing)"));
+    QCommandLineOption benchStartupOpt(
+        QStringLiteral("bench-startup"),
+        QStringLiteral("Print first-paint startup latency & VmRSS and exit"));
     parser.addOption(testAudioOpt);
     parser.addOption(singleScreenOpt);
+    parser.addOption(benchStartupOpt);
     parser.process(app);
 
-    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duobooks"));
-    if (!instanceLock)
+    const bool benchStartup = parser.isSet(benchStartupOpt);
+    auto instanceLock = benchStartup ? nullptr : duoshared::acquireSingleInstanceLock(QStringLiteral("duobooks"));
+    if (!benchStartup && !instanceLock)
         return 0;
 
     const duobooks::AbsConfig cfg = duobooks::AbsConfigStore::load();
@@ -80,7 +90,9 @@ int main(int argc, char *argv[]) {
     router.applyPlacement();
 
     const QString testTarget = parser.value(testAudioOpt);
-    if (!testTarget.isEmpty()) {
+    if (benchStartup) {
+        duoshared::scheduleBenchStartupExit(app, benchTimer);
+    } else if (!testTarget.isEmpty()) {
         QTimer::singleShot(100, &playerWin, [&playerWin, testTarget]() {
             playerWin.startLocalAudioTest(testTarget);
         });

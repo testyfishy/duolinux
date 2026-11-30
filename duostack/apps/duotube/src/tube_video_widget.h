@@ -7,6 +7,10 @@
 struct mpv_handle;
 struct mpv_render_context;
 
+namespace duoshared {
+struct MpvApi;
+}
+
 namespace duotube {
 
 class TubeVideoWidget : public QOpenGLWidget {
@@ -53,8 +57,12 @@ private Q_SLOTS:
     void onMpvFrameReady();
 
 private:
+    const duoshared::MpvApi *m_api = nullptr;
     mpv_handle *m_mpv = nullptr;
     mpv_render_context *m_mpvGl = nullptr;
+
+    bool ensureMpvInitialized();
+    void ensureRenderContext();
 
     QString m_hwdecMode = QStringLiteral("no");
     QString m_pendingAudioUrl;

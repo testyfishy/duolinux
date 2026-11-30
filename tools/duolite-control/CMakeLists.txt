@@ -9,4 +9,5 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets DBus)
 
 add_executable(duo-controller main.cpp)
 target_compile_options(duo-controller PRIVATE -O2 -Wall -Wextra)
+target_link_options(duo-controller PRIVATE -Wl,--as-needed)
 target_link_libraries(duo-controller PRIVATE Qt6::Widgets Qt6::DBus)

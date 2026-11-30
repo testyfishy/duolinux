@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QStyleFactory>
 #include <QTimer>
@@ -15,8 +16,12 @@
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    QElapsedTimer benchTimer;
+    benchTimer.start();
+    duoshared::ScopedFastQtPlatformTheme fastTheme;
     QGuiApplication::setDesktopFileName(QStringLiteral("duomanga"));
     QApplication app(argc, argv);
+    fastTheme.restoreAfterQAppInit();
     app.setApplicationName(QStringLiteral("duomanga"));
     app.setApplicationDisplayName(QStringLiteral("DuoManga"));
     app.setApplicationVersion(QStringLiteral(DUOMANGA_VERSION));
@@ -33,11 +38,16 @@ int main(int argc, char *argv[]) {
     QCommandLineOption singleScreenOpt(
         QStringLiteral("single-screen"),
         QStringLiteral("Force single-screen windowed mode (for desktop testing)"));
+    QCommandLineOption benchStartupOpt(
+        QStringLiteral("bench-startup"),
+        QStringLiteral("Print first-paint startup latency & VmRSS and exit"));
     parser.addOption(singleScreenOpt);
+    parser.addOption(benchStartupOpt);
     parser.process(app);
 
-    auto instanceLock = duoshared::acquireSingleInstanceLock(QStringLiteral("duomanga"));
-    if (!instanceLock)
+    const bool benchStartup = parser.isSet(benchStartupOpt);
+    auto instanceLock = benchStartup ? nullptr : duoshared::acquireSingleInstanceLock(QStringLiteral("duomanga"));
+    if (!benchStartup && !instanceLock)
         return 0;
 
     const duomanga::KavitaConfig cfg = duomanga::KavitaConfigStore::load();
@@ -66,7 +76,9 @@ int main(int argc, char *argv[]) {
     router.attach(&stageWin, &deckWin, parser.isSet(singleScreenOpt));
     router.applyPlacement();
 
-    if (cfg.hasSession()) {
+    if (benchStartup) {
+        duoshared::scheduleBenchStartupExit(app, benchTimer);
+    } else if (cfg.hasSession()) {
         QTimer::singleShot(100, &deckWin, &duomanga::MangaDeckWindow::autoConnectSavedSession);
     }
 

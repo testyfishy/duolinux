@@ -1,10 +1,9 @@
 #include "tube_video_widget.h"
+#include "duo_mpv_dl.h"
 
 #include <QMetaObject>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
-#include <mpv/client.h>
-#include <mpv/render_gl.h>
 
 #include <algorithm>
 #include <cmath>
@@ -18,52 +17,102 @@ constexpr quint64 kAudioAddTagBase = 1000000ULL;
 }
 
 TubeVideoWidget::TubeVideoWidget(QWidget *parent) : QOpenGLWidget(parent) {
-    m_mpv = mpv_create();
-    if (!m_mpv)
-        return;
-
-    mpv_set_option_string(m_mpv, "terminal", "yes");
-    mpv_set_option_string(m_mpv, "msg-level", "all=warn");
-    mpv_set_option_string(m_mpv, "vo", "libmpv");
-    mpv_set_option_string(m_mpv, "gpu-api", "opengl");
-    mpv_set_option_string(m_mpv, "hwdec", "no");
-    mpv_set_option_string(m_mpv, "fbo-format", "rgba8");
-    mpv_set_option_string(m_mpv, "ao", "pipewire,pulse,alsa");
-    mpv_set_option_string(m_mpv, "keep-open", "no");
-    mpv_set_option_string(m_mpv, "cache", "yes");
-    mpv_set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
-    mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
-    mpv_set_option_string(m_mpv, "ytdl", "no");
-
-    if (mpv_initialize(m_mpv) < 0) {
-        mpv_terminate_destroy(m_mpv);
-        m_mpv = nullptr;
-        return;
-    }
-
-    mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, 0, "eof-reached", MPV_FORMAT_FLAG);
-    mpv_observe_property(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(m_mpv, 0, "video-params/w", MPV_FORMAT_INT64);
-    mpv_observe_property(m_mpv, 0, "video-params/h", MPV_FORMAT_INT64);
-
-    mpv_set_wakeup_callback(m_mpv, &TubeVideoWidget::onWakeup, this);
+    // Defer dlopen("libmpv.so.2") + mpv_initialize() until first loadMedia() so
+    // DuoTube launches instantly without loading FFmpeg/mpv before first paint.
 }
 
 TubeVideoWidget::~TubeVideoWidget() {
-    if (m_mpvGl) {
+    if (m_mpvGl && m_api) {
         makeCurrent();
-        mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-        mpv_render_context_free(m_mpvGl);
+        m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+        m_api->render_context_free(m_mpvGl);
         m_mpvGl = nullptr;
         doneCurrent();
     }
-    if (m_mpv) {
-        mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-        mpv_terminate_destroy(m_mpv);
+    if (m_mpv && m_api) {
+        m_api->set_wakeup_callback(m_mpv, nullptr, nullptr);
+        m_api->terminate_destroy(m_mpv);
         m_mpv = nullptr;
+    }
+}
+
+bool TubeVideoWidget::ensureMpvInitialized() {
+    if (m_mpv && m_api)
+        return true;
+
+    m_api = duoshared::mpvApi();
+    if (!m_api)
+        return false;
+
+    m_mpv = m_api->create();
+    if (!m_mpv)
+        return false;
+
+    m_api->set_option_string(m_mpv, "terminal", "yes");
+    m_api->set_option_string(m_mpv, "msg-level", "all=warn");
+    m_api->set_option_string(m_mpv, "vo", "libmpv");
+    m_api->set_option_string(m_mpv, "gpu-api", "opengl");
+    const QByteArray hw = m_hwdecMode.toUtf8();
+    m_api->set_option_string(m_mpv, "hwdec", hw.isEmpty() ? "no" : hw.constData());
+    m_api->set_option_string(m_mpv, "fbo-format", "rgba8");
+    m_api->set_option_string(m_mpv, "ao", "pipewire,pulse,alsa");
+    m_api->set_option_string(m_mpv, "keep-open", "no");
+    m_api->set_option_string(m_mpv, "cache", "yes");
+    m_api->set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
+    m_api->set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
+    m_api->set_option_string(m_mpv, "ytdl", "no");
+
+    if (m_api->initialize(m_mpv) < 0) {
+        m_api->terminate_destroy(m_mpv);
+        m_mpv = nullptr;
+        return false;
+    }
+
+    m_api->observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
+    m_api->observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
+    m_api->observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
+    m_api->observe_property(m_mpv, 0, "eof-reached", MPV_FORMAT_FLAG);
+    m_api->observe_property(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE);
+    m_api->observe_property(m_mpv, 0, "video-params/w", MPV_FORMAT_INT64);
+    m_api->observe_property(m_mpv, 0, "video-params/h", MPV_FORMAT_INT64);
+
+    double vol = static_cast<double>(m_volume);
+    m_api->set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &vol);
+    double spd = m_speed;
+    m_api->set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &spd);
+
+    m_api->set_wakeup_callback(m_mpv, &TubeVideoWidget::onWakeup, this);
+    return true;
+}
+
+void TubeVideoWidget::ensureRenderContext() {
+    if (m_mpvGl || !m_mpv || !m_api)
+        return;
+
+    mpv_opengl_init_params glInit{&TubeVideoWidget::getProcAddress, this};
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+
+    const int rc = m_api->render_context_create(&m_mpvGl, m_mpv, params);
+    if (rc < 0) {
+        Q_EMIT playbackError(QStringLiteral("libmpv OpenGL init failed: %1")
+                                   .arg(QString::fromUtf8(m_api->error_string(rc))));
+        return;
+    }
+    m_api->render_context_set_update_callback(m_mpvGl, &TubeVideoWidget::onRenderUpdate, this);
+    if (QOpenGLContext *ctx = context()) {
+        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this]() {
+            if (m_mpvGl && m_api) {
+                makeCurrent();
+                m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+                m_api->render_context_free(m_mpvGl);
+                m_mpvGl = nullptr;
+                doneCurrent();
+            }
+        });
     }
 }
 
@@ -86,35 +135,11 @@ void TubeVideoWidget::onRenderUpdate(void *ctx) {
 }
 
 void TubeVideoWidget::initializeGL() {
-    if (m_mpvGl || !m_mpv)
+    if (!m_mpv)
         return;
 
-    mpv_opengl_init_params glInit{&TubeVideoWidget::getProcAddress, this};
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
-        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
-        {MPV_RENDER_PARAM_INVALID, nullptr},
-    };
-
-    const int rc = mpv_render_context_create(&m_mpvGl, m_mpv, params);
-    if (rc < 0) {
-        Q_EMIT playbackError(QStringLiteral("libmpv OpenGL init failed: %1")
-                                   .arg(QString::fromUtf8(mpv_error_string(rc))));
-        return;
-    }
-    mpv_render_context_set_update_callback(m_mpvGl, &TubeVideoWidget::onRenderUpdate, this);
-    if (QOpenGLContext *ctx = context()) {
-        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this]() {
-            if (m_mpvGl) {
-                makeCurrent();
-                mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-                mpv_render_context_free(m_mpvGl);
-                m_mpvGl = nullptr;
-                doneCurrent();
-            }
-        });
-    }
-    if (m_hasPendingLoad && !m_pendingVideoUrl.isEmpty()) {
+    ensureRenderContext();
+    if (m_mpvGl && m_hasPendingLoad && !m_pendingVideoUrl.isEmpty()) {
         const QString v = m_pendingVideoUrl;
         const QString a = m_pendingAudioUrl;
         const double st = m_pendingStartSec;
@@ -126,7 +151,7 @@ void TubeVideoWidget::initializeGL() {
 }
 
 void TubeVideoWidget::paintGL() {
-    if (!m_mpvGl || m_stopped) {
+    if (!m_mpvGl || !m_api || m_stopped) {
         if (QOpenGLContext *ctx = QOpenGLContext::currentContext()) {
             if (QOpenGLFunctions *gl = ctx->functions()) {
                 gl->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -147,12 +172,12 @@ void TubeVideoWidget::paintGL() {
         {MPV_RENDER_PARAM_FLIP_Y, &flipY},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    mpv_render_context_render(m_mpvGl, params);
+    m_api->render_context_render(m_mpvGl, params);
 }
 
 void TubeVideoWidget::onMpvFrameReady() {
-    if (m_mpvGl && isVisible()) {
-        const uint64_t flags = mpv_render_context_update(m_mpvGl);
+    if (m_mpvGl && m_api && isVisible()) {
+        const uint64_t flags = m_api->render_context_update(m_mpvGl);
         if (flags & MPV_RENDER_UPDATE_FRAME)
             update();
     }
@@ -162,12 +187,12 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
                                 const QString &separateAudioUrl,
                                 double startSeconds,
                                 const QStringList &extraHeaders) {
-    if (!m_mpv) {
+    if (videoUrl.isEmpty())
+        return;
+    if (!ensureMpvInitialized()) {
         Q_EMIT playbackError(QStringLiteral("libmpv video backend unavailable"));
         return;
     }
-    if (videoUrl.isEmpty())
-        return;
 
     ++m_loadGen;
     m_stopped = false;
@@ -181,6 +206,11 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
     m_videoWidth = 0;
     m_videoHeight = 0;
 
+    if (!m_mpvGl && isValid()) {
+        makeCurrent();
+        ensureRenderContext();
+        doneCurrent();
+    }
     if (!m_mpvGl) {
         m_pendingVideoUrl = videoUrl;
         m_pendingStartSec = startSeconds;
@@ -206,7 +236,7 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
             headerUtf8.push_back(QStringLiteral("%1: %2").arg(k, v).toUtf8());
         }
     }
-    mpv_set_property_string(m_mpv, "user-agent", userAgent.isEmpty() ? "" : userAgent.toUtf8().constData());
+    m_api->set_property_string(m_mpv, "user-agent", userAgent.isEmpty() ? "" : userAgent.toUtf8().constData());
     for (const QByteArray &hb : headerUtf8) {
         mpv_node n{};
         n.format = MPV_FORMAT_STRING;
@@ -219,20 +249,20 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
     mpv_node arrNode{};
     arrNode.format = MPV_FORMAT_NODE_ARRAY;
     arrNode.u.list = &nl;
-    mpv_set_property(m_mpv, "http-header-fields", MPV_FORMAT_NODE, &arrNode);
+    m_api->set_property(m_mpv, "http-header-fields", MPV_FORMAT_NODE, &arrNode);
 
     if (startSeconds > 0.05) {
         const QByteArray startOpt = QByteArray::number(startSeconds, 'f', 2);
-        mpv_set_property_string(m_mpv, "start", startOpt.constData());
+        m_api->set_property_string(m_mpv, "start", startOpt.constData());
     } else {
-        mpv_set_property_string(m_mpv, "start", "none");
+        m_api->set_property_string(m_mpv, "start", "none");
     }
 
-    mpv_set_property_string(m_mpv, "pause", "no");
+    m_api->set_property_string(m_mpv, "pause", "no");
 
     const QByteArray utf8Url = videoUrl.toUtf8();
     const char *cmd[] = {"loadfile", utf8Url.constData(), "replace", nullptr};
-    mpv_command_async(m_mpv, m_loadGen, cmd);
+    m_api->command_async(m_mpv, m_loadGen, cmd);
 }
 
 void TubeVideoWidget::stop() {
@@ -249,68 +279,68 @@ void TubeVideoWidget::stop() {
     m_videoWidth = 0;
     m_videoHeight = 0;
     update();
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
     const char *cmd[] = {"stop", nullptr};
-    mpv_command_async(m_mpv, 0, cmd);
+    m_api->command_async(m_mpv, 0, cmd);
 }
 
 void TubeVideoWidget::setPaused(bool paused) {
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
     int flag = paused ? 1 : 0;
-    mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
+    m_api->set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
 }
 
 void TubeVideoWidget::togglePause() {
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
     const char *cmd[] = {"cycle", "pause", nullptr};
-    mpv_command_async(m_mpv, 0, cmd);
+    m_api->command_async(m_mpv, 0, cmd);
 }
 
 void TubeVideoWidget::seekAbsolute(double seconds) {
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
     const QByteArray pos = QByteArray::number(std::max(0.0, seconds), 'f', 2);
     const char *cmd[] = {"seek", pos.constData(), "absolute", "exact", nullptr};
-    mpv_command_async(m_mpv, 0, cmd);
+    m_api->command_async(m_mpv, 0, cmd);
 }
 
 void TubeVideoWidget::seekRelative(double deltaSeconds) {
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
     const QByteArray delta = QByteArray::number(deltaSeconds, 'f', 1);
     const char *cmd[] = {"seek", delta.constData(), "relative", nullptr};
-    mpv_command_async(m_mpv, 0, cmd);
+    m_api->command_async(m_mpv, 0, cmd);
 }
 
 void TubeVideoWidget::setVolume(int volumePercent) {
     m_volume = std::clamp(volumePercent, 0, 100);
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
     double val = static_cast<double>(m_volume);
-    mpv_set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &val);
+    m_api->set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &val);
 }
 
 void TubeVideoWidget::setSpeed(double speed) {
     m_speed = std::clamp(speed, 0.25, 4.0);
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
-    mpv_set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &m_speed);
+    m_api->set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &m_speed);
 }
 
 void TubeVideoWidget::setHwdec(const QString &mode) {
     m_hwdecMode = mode;
-    if (!m_mpv)
+    if (!m_mpv || !m_api)
         return;
     const QByteArray hw = mode.toUtf8();
-    mpv_set_property_string(m_mpv, "hwdec", hw.constData());
+    m_api->set_property_string(m_mpv, "hwdec", hw.constData());
 }
 
 void TubeVideoWidget::onMpvEvents() {
-    while (m_mpv) {
-        mpv_event *ev = mpv_wait_event(m_mpv, 0);
+    while (m_mpv && m_api) {
+        mpv_event *ev = m_api->wait_event(m_mpv, 0);
         if (!ev || ev->event_id == MPV_EVENT_NONE)
             break;
 
@@ -324,7 +354,7 @@ void TubeVideoWidget::onMpvEvents() {
             if (m_pendingAudioGen == m_loadGen && !m_pendingAudioUrl.isEmpty()) {
                 const QByteArray aBytes = m_pendingAudioUrl.toUtf8();
                 const char *cmd[] = {"audio-add", aBytes.constData(), "select", nullptr};
-                mpv_command_async(m_mpv, kAudioAddTagBase + m_loadGen, cmd);
+                m_api->command_async(m_mpv, kAudioAddTagBase + m_loadGen, cmd);
                 m_pendingAudioUrl.clear();
                 m_pendingAudioGen = 0;
             }
@@ -334,7 +364,7 @@ void TubeVideoWidget::onMpvEvents() {
             if (ev->error < 0 && ev->reply_userdata >= kAudioAddTagBase &&
                 (ev->reply_userdata - kAudioAddTagBase) == m_loadGen) {
                 Q_EMIT playbackError(QStringLiteral("Audio track error: %1")
-                                           .arg(QString::fromUtf8(mpv_error_string(ev->error))));
+                                           .arg(QString::fromUtf8(m_api->error_string(ev->error))));
             }
             break;
         }
@@ -342,7 +372,7 @@ void TubeVideoWidget::onMpvEvents() {
             auto *eef = static_cast<mpv_event_end_file *>(ev->data);
             if (eef && eef->reason == MPV_END_FILE_REASON_ERROR) {
                 Q_EMIT playbackError(QStringLiteral("Video playback failed: %1")
-                                           .arg(QString::fromUtf8(mpv_error_string(eef->error))));
+                                           .arg(QString::fromUtf8(m_api->error_string(eef->error))));
             } else if (eef && eef->reason == MPV_END_FILE_REASON_EOF) {
                 if (!m_eofEmittedForCurrent) {
                     m_eofEmittedForCurrent = true;
