@@ -4,6 +4,7 @@ Description=Keep the backlight above a readable floor
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/duo-brightness-guard
+AllowedCPUs=0-3
 Restart=always
 RestartSec=5
 

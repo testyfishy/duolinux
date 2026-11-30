@@ -5,6 +5,7 @@ After=multi-user.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/duo-lid
+AllowedCPUs=0-3
 Restart=always
 RestartSec=3
 

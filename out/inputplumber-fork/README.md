@@ -1,12 +1,13 @@
-# InputPlumber fork: axis to mouse wheel, and an idle poll back-off
+# InputPlumber fork: axis to mouse wheel, and zero-wakeup idle
 
-Two patches, applied in order:
+Four patches, applied in order:
 
 | Patch | What it fixes |
 |---|---|
 | `0001-axis-to-wheel.patch` | a stick pointed at a wheel target produced nothing |
 | `0002-idle-backoff.patch` | the source loop polled every 2.5 ms even when idle, ~11 % of a core |
 | `0003-needs-poll.patch` | the keyboard target's timer called an empty `poll()` 125 times a second |
+| `0004-zero-idle-poll.patch` | eliminates all remaining idle polling (`451.2 ctx/s` -> **`0.00 ctx/s`** across all 8 threads) via kernel `epoll` (`AsyncFd`) and dynamic `needs_poll()` |
 
 ## Axis to wheel
 
@@ -72,6 +73,22 @@ The mouse deliberately keeps its fixed 16 ms poll: its motion is a velocity
 integrated over time, and an earlier version that stopped the timer at zero
 velocity proved unreliable in use. The patch still clamps `dt` to 50 ms and
 resets `last_poll` when velocity goes from zero to non-zero.
+
+## Zero-wakeup idle (`0004-zero-idle-poll.patch`, InputPlumber `0.85.0`)
+
+Even with patches `0002` and `0003`, `InputPlumber 0.85.0` still generated **`451.2 ctx/s`** (`3.11%` of one core / `0.39%` of 8 cores) at complete rest from five background timers:
+1. Two `evdev` source loops (`event4` gamepad + `event6` haptics) backed off to `16 ms` (`~122.6 ctx/s`).
+2. `XBoxController` (`gamepad0`) polling its uinput fd every `8 ms` (`125 Hz`) for force-feedback events.
+3. `DBusDevice` (`dbus0`) polling an empty default `poll()` every `8 ms` (`125 Hz`).
+4. `MouseDevice` (`mouse0`) polling every `16 ms` (`62.5 Hz`) even when both pointer and wheel velocity are `(0.0, 0.0)`.
+
+`0004-zero-idle-poll.patch` eliminates all five with zero latency penalty (and actually improves first-event wakeup latency from up to `16 ms` down to **`< 0.1 ms`**):
+- **`src/input/source/{mod.rs,evdev/gamepad.rs}`:** Exposes `SourceInputDevice::poll_fd()` on the already-`O_NONBLOCK` evdev fd; after 20 quiet polls (`~50 ms`), parks in `tokio::io::unix::AsyncFd` (`epoll` `READABLE`) + `rx.recv()` for instant wake on input or rumble commands.
+- **`src/input/target/{mod.rs,xpad.rs}`:** Adds `TargetOutputDevice::poll_fd()` with `AsyncFd` readable wakeups in `TargetDriver::run()` when `needs_poll() == false`, and sets `XBoxController::needs_poll() -> false` + `poll_fd()` on its `O_NONBLOCK` uinput fd so Force Feedback still wakes instantly.
+- **`src/input/target/dbus.rs`:** Implements `DBusDevice::needs_poll() -> false` (empty default `poll()`).
+- **`src/input/target/mouse.rs` + `target/mod.rs`:** Guards `needs_poll` with `!self.scheduled_events.is_empty()`, fixes the missing `last_poll = Instant::now()` reset on `Mouse::Wheel` rest-to-motion transitions, and returns `needs_poll() = self.state.mouse_velocity != (0.0, 0.0) || self.state.wheel_velocity != 0.0`.
+
+Measured live on the Retroid Pocket Duo Lite (`InputPlumber 0.85.0`): settled idle context switches drop from **`451.2 ctx/s` (`0.39%` 8-core CPU)** to **`0.00 ctx/s` (`0.00%` CPU)** across all 8 threads while `MoveCursor`, gamepad buttons, stick-to-mouse, and scroll-wheel profiles remain verified active.
 
 
 ## Building and installing

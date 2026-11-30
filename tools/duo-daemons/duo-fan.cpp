@@ -120,9 +120,9 @@ ProfileCfg loadProfile() {
             cfg.curve.emplace_back(std::max(30, t), std::min(p, 255));
     } else {
         cfg.name = "quiet";
-        cfg.curve = {{50, 0}, {55, 26}, {65, 30}, {70, 40}, {76, 70}, {82, 100}, {85, 110}};
-        cfg.start = 55;
-        cfg.stop = 48;
+        cfg.curve = {{54, 0}, {60, 26}, {66, 36}, {72, 52}, {78, 76}, {82, 100}, {85, 120}};
+        cfg.start = 60;
+        cfg.stop = 54;
         cfg.minpwm = 26;
         cfg.minstop = 24;
         cfg.minstart = 70;

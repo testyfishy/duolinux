@@ -5,6 +5,7 @@ After=graphical-session.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/duo-backkey
+AllowedCPUs=0-3
 Restart=always
 RestartSec=3
 

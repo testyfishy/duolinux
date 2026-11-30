@@ -1,0 +1,341 @@
+--- a/src/input/source/mod.rs
++++ b/src/input/source/mod.rs
+@@ -5,8 +5,10 @@
+     str::FromStr,
+     sync::{Arc, Mutex, MutexGuard},
+     thread,
++    os::fd::{BorrowedFd, OwnedFd, RawFd},
+     time::{Duration, Instant},
+ };
++use tokio::io::{unix::AsyncFd, Interest};
+ 
+ use ::evdev::FFEffectData;
+ use led::LedDevice;
+@@ -119,6 +121,13 @@
+     /// Poll the given input device for input events
+     fn poll(&mut self) -> Result<Vec<NativeEvent>, InputError>;
+ 
++    /// Optional non-blocking fd that becomes readable when new input events arrive.
++    /// When provided, the driver parks in epoll via tokio AsyncFd while idle
++    /// instead of waking periodically on a sleep timer.
++    fn poll_fd(&self) -> Option<RawFd> {
++        None
++    }
++
+     /// Returns the possible input events this device is capable of emitting
+     fn get_capabilities(&self) -> Result<Vec<Capability>, InputError>;
+ 
+@@ -379,10 +388,16 @@
+         };
+ 
+         // Spawn a blocking task to run the source device.
++        let rt_handle = tokio::runtime::Handle::current();
+         let task =
+             tokio::task::spawn_blocking(move || -> Result<(), Box<dyn Error + Send + Sync>> {
+                 let mut rx = self.rx;
+                 let mut implementation = self.implementation.lock().unwrap();
++                let async_fd: Option<AsyncFd<OwnedFd>> = implementation.poll_fd().and_then(|raw| {
++                    let dup = unsafe { BorrowedFd::borrow_raw(raw) }.try_clone_to_owned().ok()?;
++                    let _guard = rt_handle.enter();
++                    AsyncFd::with_interest(dup, Interest::READABLE).ok()
++                });
+                 let mut event_filter = implementation
+                     .get_default_event_filter()
+                     .unwrap_or_default();
+@@ -470,23 +485,65 @@
+ 
+                     let poll_time = poll_time_start.elapsed();
+ 
+-                    // Back off while the device is quiet: after 20 empty polls
+-                    // the sleep doubles every 20 further polls, capped at 16 ms,
+-                    // so an active device stays at the configured rate. Any
+-                    // event resets it immediately.
+-                    let mut sleep_for = self.options.poll_rate;
+                     if poll_was_empty {
+                         empty_polls = empty_polls.saturating_add(1);
+-                        if empty_polls > 20 {
+-                            let shift = ((empty_polls - 20) / 20).min(3);
+-                            sleep_for = sleep_for
+-                                .saturating_mul(1u32 << shift)
+-                                .min(Duration::from_millis(16));
+-                        }
+                     } else {
+                         empty_polls = 0;
+                     }
+ 
++                    // Once quiet for >20 polls (~50 ms), park in kernel epoll on the
++                    // source fd + command channel for zero idle wakeups and instant
++                    // (<0.1 ms) wake on the next button, stick, or rumble command.
++                    if poll_was_empty && empty_polls > 20 {
++                        if let Some(ref afd) = async_fd {
++                            enum Wake {
++                                Readable,
++                                Cmd(Option<SourceCommand>),
++                            }
++                            let wake = rt_handle.block_on(async {
++                                tokio::select! {
++                                    res = afd.readable() => {
++                                        if let Ok(mut g) = res {
++                                            g.clear_ready();
++                                        }
++                                        Wake::Readable
++                                    }
++                                    cmd = rx.recv() => Wake::Cmd(cmd),
++                                }
++                            });
++                            match wake {
++                                Wake::Readable => {
++                                    empty_polls = 0;
++                                    continue;
++                                }
++                                Wake::Cmd(Some(cmd)) => {
++                                    if let Err(e) = SourceDriver::process_command(
++                                        cmd,
++                                        &mut implementation,
++                                        &mut event_filter,
++                                    ) {
++                                        log::debug!("Error processing command: {:?}", e);
++                                        break;
++                                    }
++                                    continue;
++                                }
++                                Wake::Cmd(None) => {
++                                    log::debug!("Receive channel disconnected");
++                                    break;
++                                }
++                            }
++                        }
++                    }
++
++                    // Back off while the device is quiet (fallback for sources without a poll_fd)
++                    let mut sleep_for = self.options.poll_rate;
++                    if poll_was_empty && empty_polls > 20 {
++                        let shift = ((empty_polls - 20) / 20).min(3);
++                        sleep_for = sleep_for
++                            .saturating_mul(1u32 << shift)
++                            .min(Duration::from_millis(16));
++                    }
++
+                     // Sleep up to the configured duration after polling timeout
+                     if let Some(remaining) = sleep_for.checked_sub(poll_time) {
+                         log::trace!("{:?}: Sleep time remaining: {remaining:?}", device_id);
+@@ -509,16 +566,12 @@
+ 
+     /// Read commands sent to this device from the channel until it is
+     /// empty.
+-    fn receive_commands(
+-        rx: &mut mpsc::Receiver<SourceCommand>,
++    fn process_command(
++        cmd: SourceCommand,
+         implementation: &mut MutexGuard<'_, T>,
+         event_filter: &mut HashSet<Capability>,
+     ) -> Result<(), Box<dyn Error>> {
+-        const MAX_COMMANDS: u8 = 64;
+-        let mut commands_processed = 0;
+-        loop {
+-            match rx.try_recv() {
+-                Ok(cmd) => match cmd {
++        match cmd {
+                     SourceCommand::UploadEffect(data, composite_dev) => {
+                         let res = match implementation.upload_effect(data) {
+                             Ok(id) => composite_dev.send(Ok(id)),
+@@ -565,7 +618,20 @@
+                             log::error!("Failed to get filtered events: {e}");
+                         };
+                     }
+-                },
++                }
++        Ok(())
++    }
++
++    fn receive_commands(
++        rx: &mut mpsc::Receiver<SourceCommand>,
++        implementation: &mut MutexGuard<'_, T>,
++        event_filter: &mut HashSet<Capability>,
++    ) -> Result<(), Box<dyn Error>> {
++        const MAX_COMMANDS: u8 = 64;
++        let mut commands_processed = 0;
++        loop {
++            match rx.try_recv() {
++                Ok(cmd) => Self::process_command(cmd, implementation, event_filter)?,
+                 Err(e) => match e {
+                     TryRecvError::Empty => return Ok(()),
+                     TryRecvError::Disconnected => {
+@@ -573,9 +639,7 @@
+                         return Err("Receive channel disconnected".into());
+                     }
+                 },
+-            };
+-
+-            // Only process MAX_COMMANDS messages at a time
++            }
+             commands_processed += 1;
+             if commands_processed >= MAX_COMMANDS {
+                 return Ok(());
+--- a/src/input/source/evdev/gamepad.rs
++++ b/src/input/source/evdev/gamepad.rs
+@@ -1,5 +1,5 @@
+ use std::fmt::Debug;
+-use std::os::fd::AsFd;
++use std::os::fd::{AsFd, AsRawFd, RawFd};
+ use std::{collections::HashMap, error::Error};
+ 
+ use evdev::{
+@@ -558,6 +558,10 @@
+     }
+ 
+     /// Returns the possible input events this device is capable of emitting
++    fn poll_fd(&self) -> Option<RawFd> {
++        Some(self.device.as_fd().as_raw_fd())
++    }
++
+     fn get_capabilities(&self) -> Result<Vec<Capability>, InputError> {
+         let mut capabilities = vec![];
+ 
+--- a/src/input/target/mod.rs
++++ b/src/input/target/mod.rs
+@@ -20,8 +20,10 @@
+     error::Error,
+     io,
+     sync::{Arc, Mutex, MutexGuard},
++    os::fd::{BorrowedFd, OwnedFd, RawFd},
+     time::Duration,
+ };
++use tokio::io::{unix::AsyncFd, Interest};
+ 
+ use debug::DebugDevice;
+ use horipad_steam::HoripadSteamDevice;
+@@ -423,6 +425,12 @@
+         true
+     }
+ 
++    /// Optional non-blocking fd that becomes readable when output events
++    /// (such as uinput force feedback) arrive while needs_poll() is false.
++    fn poll_fd(&self) -> Option<RawFd> {
++        None
++    }
++
+     /// Returns the possible output events this device is capable of emitting
+     #[allow(dead_code)]
+     fn get_output_capabilities(&self) -> Result<Vec<OutputCapability>, OutputError> {
+@@ -536,6 +544,13 @@
+                 // Do not fire a burst of ticks when polling resumes after an idle
+                 // period; a single delayed tick is enough to integrate the gap.
+                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++                let async_fd: Option<AsyncFd<OwnedFd>> = {
++                    let implementation = self.implementation.lock().unwrap();
++                    implementation.poll_fd().and_then(|raw| {
++                        let dup = unsafe { BorrowedFd::borrow_raw(raw) }.try_clone_to_owned().ok()?;
++                        AsyncFd::with_interest(dup, Interest::READABLE).ok()
++                    })
++                };
+                 let mut was_polling = false;
+                 loop {
+                     // Find any scheduled events that are ready to be sent
+@@ -609,7 +624,7 @@
+                     // or that have nothing to integrate (a mouse at rest) must not
+                     // be woken by a timer. Ask the implementation and either wait
+                     // for a tick or block on the command channel.
+-                    let needs_poll = {
++                    let needs_poll = !self.scheduled_events.is_empty() || {
+                         let implementation = self.implementation.lock().unwrap();
+                         implementation.needs_poll()
+                     };
+@@ -621,7 +636,25 @@
+                     if needs_poll {
+                         tokio::select! {
+                             _ = interval.tick() => (),
+-                            Some(cmd) = rx.recv() => {
++                            cmd = rx.recv() => {
++                                let Some(cmd) = cmd else { break; };
++                                let mut implementation = self.implementation.lock().unwrap();
++                                let result = Self::process_command(&self.type_id, &mut composite_device, &metrics_tx, &mut implementation, cmd);
++                                if let Err(e) = result {
++                                    log::debug!("Error processing received command: {e}");
++                                    break;
++                                }
++                            }
++                        }
++                    } else if let Some(ref afd) = async_fd {
++                        tokio::select! {
++                            res = afd.readable() => {
++                                if let Ok(mut g) = res {
++                                    g.clear_ready();
++                                }
++                            }
++                            cmd = rx.recv() => {
++                                let Some(cmd) = cmd else { break; };
+                                 let mut implementation = self.implementation.lock().unwrap();
+                                 let result = Self::process_command(&self.type_id, &mut composite_device, &metrics_tx, &mut implementation, cmd);
+                                 if let Err(e) = result {
+--- a/src/input/target/xpad.rs
++++ b/src/input/target/xpad.rs
+@@ -1,4 +1,4 @@
+-use std::{collections::HashMap, error::Error, os::fd::AsFd, time::Duration};
++use std::{collections::HashMap, error::Error, os::fd::{AsFd, AsRawFd, RawFd}, time::Duration};
+ 
+ use evdev::{
+     uinput::{VirtualDevice, VirtualDeviceBuilder},
+@@ -313,6 +313,14 @@
+ }
+ 
+ impl TargetOutputDevice for XBoxController {
++    fn needs_poll(&self) -> bool {
++        false
++    }
++
++    fn poll_fd(&self) -> Option<RawFd> {
++        Some(self.device.as_fd().as_raw_fd())
++    }
++
+     /// Process force feedback events from the device
+     fn poll(
+         &mut self,
+--- a/src/input/target/mouse.rs
++++ b/src/input/target/mouse.rs
+@@ -184,6 +184,8 @@
+         if event.is_translated()
+             && matches!(event.as_capability(), Capability::Mouse(Mouse::Wheel))
+         {
++            let was_at_rest = self.state.mouse_velocity == (0.0, 0.0)
++                && self.state.wheel_velocity == 0.0;
+             if let InputValue::Vector2 { x, y } = event.get_value() {
+                 if let Some(v) = y {
+                     self.state.wheel_velocity = v;
+@@ -191,6 +193,12 @@
+                     self.state.wheel_velocity = v;
+                 }
+             }
++            if was_at_rest
++                && (self.state.mouse_velocity != (0.0, 0.0)
++                    || self.state.wheel_velocity != 0.0)
++            {
++                self.last_poll = Instant::now();
++            }
+             return Ok(());
+         }
+ 
+@@ -226,6 +234,10 @@
+ }
+ 
+ impl TargetOutputDevice for MouseDevice {
++    fn needs_poll(&self) -> bool {
++        self.state.mouse_velocity != (0.0, 0.0) || self.state.wheel_velocity != 0.0
++    }
++
+ 
+     /// Move the mouse based on the given input event translation
+     fn poll(&mut self, _: &Option<CompositeDeviceClient>) -> Result<Vec<OutputEvent>, OutputError> {
+--- a/src/input/target/dbus.rs
++++ b/src/input/target/dbus.rs
+@@ -461,6 +461,10 @@
+ }
+ 
+ impl TargetOutputDevice for DBusDevice {
++    fn needs_poll(&self) -> bool {
++        false
++    }
++
+     fn on_output_capabilities_changed(
+         &mut self,
+         capabilities: HashSet<OutputCapability>,
