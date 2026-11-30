@@ -1,0 +1,10 @@
+[Unit]
+Description=DuoStack Config & Offline Library Cloud Backup (Nextcloud WebDAV)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/duo-backup backup --scheduled
+AllowedCPUs=0-3
+Nice=10
+IOSchedulingClass=idle

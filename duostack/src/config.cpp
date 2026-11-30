@@ -1,4 +1,5 @@
 #include "config.h"
+#include "duo_paths.h"
 
 #include <QDir>
 #include <QFile>
@@ -13,21 +14,16 @@
 namespace duofin {
 
 QString ConfigStore::configPath() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.config");
-    return base + QStringLiteral("/duofin/config.json");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("duofin")) + QStringLiteral("/config.json");
 }
 
 QString ConfigStore::cacheDir() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.cache");
-    return base + QStringLiteral("/duofin/images");
+    return duoshared::DuoPaths::appCacheDir(QStringLiteral("duofin")) + QStringLiteral("/images");
 }
 
 AppConfig ConfigStore::load() {
     AppConfig cfg;
+    cfg.themeMode = duoshared::DuoPaths::globalThemeMode(cfg.themeMode);
     QFile f(configPath());
     if (f.open(QIODevice::ReadOnly)) {
         const auto doc = QJsonDocument::fromJson(f.readAll());

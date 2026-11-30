@@ -23,6 +23,8 @@ add_library(duo_shared STATIC
     duo_stage_gestures.cpp
     duo_haptics.h
     duo_haptics.cpp
+    duo_paths.h
+    duo_paths.cpp
 )
 
 target_include_directories(duo_shared PUBLIC

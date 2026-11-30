@@ -1,0 +1,10 @@
+[Unit]
+Description=Scheduled DuoStack Cloud Backup Timer
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

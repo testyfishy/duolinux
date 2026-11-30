@@ -24,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QLockFile>
 #include <QMainWindow>
@@ -79,6 +80,55 @@ const QString kBottomBar = QStringLiteral("/usr/local/bin/duo-bottom-bar");
 
 QString duoUserConfigDir() {
     return QDir::homePath() + QStringLiteral("/.config/duo");
+}
+
+QString duoStackConfigRoot() {
+    const QString env = qEnvironmentVariable("XDG_CONFIG_HOME").trimmed();
+    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.config")) : env;
+    const QString root = base + QStringLiteral("/duostack");
+    QDir().mkpath(root);
+    return root;
+}
+
+QJsonObject readJsonObjFile(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(f.readAll()).object();
+}
+
+bool writeJsonObjFile(const QString &path, const QJsonObject &obj, bool secret = false) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray data = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    if (f.write(data) != data.size() || !f.commit())
+        return false;
+    if (secret)
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
+}
+
+QString duoLibraryRoot() {
+    const QString env = qEnvironmentVariable("DUO_LIBRARY_DIR").trimmed();
+    if (!env.isEmpty())
+        return env;
+    const QString custom = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"))
+                               .value(QStringLiteral("libraryRoot")).toString().trimmed();
+    return custom.isEmpty() ? (QDir::homePath() + QStringLiteral("/DuoLibrary")) : custom;
+}
+
+QString formatBytesHuman(qint64 bytes) {
+    if (bytes < 1024)
+        return QStringLiteral("%1 B").arg(bytes);
+    const double kb = static_cast<double>(bytes) / 1024.0;
+    if (kb < 1024.0)
+        return QStringLiteral("%1 KB").arg(kb, 0, 'f', 1);
+    const double mb = kb / 1024.0;
+    if (mb < 1024.0)
+        return QStringLiteral("%1 MB").arg(mb, 0, 'f', 1);
+    return QStringLiteral("%1 GB").arg(mb / 1024.0, 0, 'f', 2);
 }
 
 QString readTrimmed(const QString &path, const QString &fallback = {}) {
@@ -675,11 +725,13 @@ public:
         m_sidebar->setFixedWidth(164);
         tuneTouchView(m_sidebar);
         m_sidebar->addItems({
-            QStringLiteral("Buttons"),
+            QStringLiteral("Controls"),
             QStringLiteral("Bottom Bar"),
             QStringLiteral("Displays"),
             QStringLiteral("Keyboard"),
             QStringLiteral("Power & Cooling"),
+            QStringLiteral("DuoStack Apps"),
+            QStringLiteral("Backup & Sync"),
             QStringLiteral("System"),
         });
         split->addWidget(m_sidebar);
@@ -687,9 +739,9 @@ public:
         m_stack = new QStackedWidget();
         split->addWidget(m_stack, 1);
 
-        // Page 0 built synchronously (pure file I/O, <1 ms); pages 1..5 are placeholders until clicked.
+        // Page 0 built synchronously (pure file I/O, <1 ms); pages 1..7 are placeholders until clicked.
         m_stack->addWidget(buildButtonsPage());
-        for (int i = 1; i <= 5; ++i)
+        for (int i = 1; i <= 7; ++i)
             m_stack->addWidget(new QWidget());
 
         connect(m_sidebar, &QListWidget::currentRowChanged, this, &MainWindow::onTabChanged);
@@ -705,11 +757,14 @@ public:
     void selectPageByName(const QString &name) {
         const QString k = name.trimmed().toLower();
         int idx = 0;
-        if (k == QLatin1String("bar") || k == QLatin1String("bottom-bar")) idx = 1;
+        if (k == QLatin1String("controls") || k == QLatin1String("buttons")) idx = 0;
+        else if (k == QLatin1String("bar") || k == QLatin1String("bottom-bar")) idx = 1;
         else if (k == QLatin1String("displays") || k == QLatin1String("display")) idx = 2;
         else if (k == QLatin1String("keyboard") || k == QLatin1String("kbd") || k == QLatin1String("voice")) idx = 3;
         else if (k == QLatin1String("power") || k == QLatin1String("cooling")) idx = 4;
-        else if (k == QLatin1String("system") || k == QLatin1String("sys")) idx = 5;
+        else if (k == QLatin1String("apps") || k == QLatin1String("duostack") || k == QLatin1String("storage")) idx = 5;
+        else if (k == QLatin1String("backup") || k == QLatin1String("sync") || k == QLatin1String("cloud")) idx = 6;
+        else if (k == QLatin1String("system") || k == QLatin1String("sys")) idx = 7;
         if (m_sidebar)
             m_sidebar->setCurrentRow(idx);
     }
@@ -717,15 +772,18 @@ public:
 private slots:
     void onToggleTheme() {
         m_amoledMode = !m_amoledMode;
-        writeTextFile(duoUserConfigDir() + QStringLiteral("/theme"),
-                      m_amoledMode ? QStringLiteral("amoled\n") : QStringLiteral("midnight\n"));
+        const QString modeStr = m_amoledMode ? QStringLiteral("amoled") : QStringLiteral("midnight");
+        writeTextFile(duoUserConfigDir() + QStringLiteral("/theme"), modeStr + QLatin1Char('\n'));
+        QJsonObject g = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"));
+        g.insert(QStringLiteral("themeMode"), modeStr);
+        writeJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"), g);
         applyTheme();
         setStatus(m_amoledMode ? QStringLiteral("Theme set to AMOLED Black.")
                                : QStringLiteral("Theme set to Midnight Slate."));
     }
 
     void onTabChanged(int idx) {
-        if (idx < 0 || idx > 5)
+        if (idx < 0 || idx > 7)
             return;
         if (!m_builtTabs[idx]) {
             m_builtTabs[idx] = true;
@@ -740,6 +798,10 @@ private slots:
             else if (idx == 4)
                 newW = buildPowerPage();
             else if (idx == 5)
+                newW = buildDuoStackAppsPage();
+            else if (idx == 6)
+                newW = buildBackupSyncPage();
+            else if (idx == 7)
                 newW = buildSystemPage();
             if (newW) {
                 m_stack->insertWidget(idx, newW);
@@ -748,6 +810,10 @@ private slots:
             }
         }
         m_stack->setCurrentIndex(idx);
+        if (idx == 5)
+            refreshStorageOverview();
+        else if (idx == 6)
+            refreshBackupStatus();
     }
 
 private:
@@ -768,7 +834,7 @@ private:
             "QWidget { color: #DCE3EE; font-size: 14px; }\n"
             "QLabel { background-color: transparent; }\n"
             "QListWidget, QTableWidget { background-color: %2; border: 1px solid %5; border-radius: 10px; outline: none; }\n"
-            "QListWidget::item { padding: 10px 12px; min-height: 36px; border-radius: 8px; }\n"
+            "QListWidget::item { padding: 8px 10px; min-height: 32px; border-radius: 8px; }\n"
             "QListWidget::item:selected { background-color: #075985; color: #FFFFFF; border: 1px solid #38BDF8; }\n"
             "QTableWidget::item { padding: 8px 10px; }\n"
             "QTableWidget::item:selected { background-color: #075985; color: #FFFFFF; }\n"
@@ -777,7 +843,8 @@ private:
             "QPushButton:hover { background-color: %4; }\n"
             "QPushButton[duoActive=\"true\"] { background-color: #075985; color: #FFFFFF; border: 2px solid #38BDF8; font-weight: 700; }\n"
             "QPushButton[duoActive=\"true\"]:hover { background-color: #0369A1; }\n"
-            "QComboBox, QSpinBox { background-color: %2; border: 1px solid %5; border-radius: 10px; min-height: 42px; padding: 4px 10px; color: #DCE3EE; combobox-popup: 0; }\n"
+            "QComboBox, QSpinBox, QLineEdit { background-color: %2; border: 1px solid %5; border-radius: 10px; min-height: 40px; padding: 4px 10px; color: #DCE3EE; combobox-popup: 0; }\n"
+            "QLineEdit:focus { border: 1px solid #38BDF8; }\n"
             "QComboBox QAbstractItemView { background-color: %2; border: 1px solid #38BDF8; color: #DCE3EE; selection-background-color: #075985; }\n"
             "QComboBox QAbstractItemView::item { min-height: 44px; padding: 8px 12px; }\n"
             "QCheckBox, QRadioButton { spacing: 10px; min-height: 38px; }\n"
@@ -993,6 +1060,31 @@ private:
         box->addWidget(m_selectHoldCloseCheck);
         box->addWidget(m_animHoldCloseCheck);
         box->addWidget(m_animHoldBottomCheck);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Touch Gestures & Global Haptics")));
+        const bool rclickOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/touch-longpress-rclick"), true);
+        const bool uiHapOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/ui-haptics"), QStringLiteral("on"))
+                                 .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
+        m_touchRclickCheck = new QCheckBox(QStringLiteral("Touch long-press → Right-click context menu (500 ms hold + haptic tick)"));
+        m_touchRclickCheck->setChecked(rclickOn);
+        connect(m_touchRclickCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/touch-longpress-rclick"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            setStatus(QStringLiteral("Touch long-press right-click ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        m_uiHapticsCheck = new QCheckBox(QStringLiteral("DuoStack UI haptic ticks (fast-scroll, long-press && Cinema Dim)"));
+        m_uiHapticsCheck->setChecked(uiHapOn);
+        connect(m_uiHapticsCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/ui-haptics"),
+                          on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
+            setStatus(QStringLiteral("DuoStack UI haptic ticks ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_touchRclickCheck);
+        box->addWidget(m_uiHapticsCheck);
 
         m_btnTable = new QTableWidget(kButtons.size(), 2);
         m_btnTable->setHorizontalHeaderLabels({QStringLiteral("Button"), QStringLiteral("Action")});
@@ -1814,16 +1906,6 @@ private:
         vibRow->addWidget(testVibBtn);
         box->addLayout(vibRow);
 
-        m_uiHapticsCheck = new QCheckBox(QStringLiteral("DuoStack UI haptic ticks (A–Z scroll, SponsorBlock & Cinema Dim)"));
-        connect(m_uiHapticsCheck, &QCheckBox::toggled, this, [this](bool on) {
-            if (m_suppressToggles)
-                return;
-            writeTextFile(duoUserConfigDir() + QStringLiteral("/ui-haptics"),
-                          on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
-            setStatus(QStringLiteral("DuoStack UI haptic ticks ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
-        });
-        box->addWidget(m_uiHapticsCheck);
-
         box->addWidget(makeSectionLabel(QStringLiteral("Touch & Typing Behavior")));
         box->addWidget(makeDescLabel(QStringLiteral("Configure long-press alternate delay, floating preview bubbles, and Spacebar cursor sliding.")));
         auto *lpRow = new QHBoxLayout();
@@ -1870,15 +1952,16 @@ private:
         });
         box->addWidget(m_kbdSlideCheck);
 
-        m_touchRclickCheck = new QCheckBox(QStringLiteral("Touch long-press → Right-click context menu (500 ms hold + haptic tick)"));
-        connect(m_touchRclickCheck, &QCheckBox::toggled, this, [this](bool on) {
-            if (m_suppressToggles)
-                return;
-            writeTextFile(duoUserConfigDir() + QStringLiteral("/touch-longpress-rclick"),
-                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
-            setStatus(QStringLiteral("Touch long-press right-click ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        auto *clipClearBtn = new QPushButton(QStringLiteral("Clear Keyboard Clipboard History"));
+        connect(clipClearBtn, &QPushButton::clicked, this, [this]() {
+            QFile::remove(QDir::homePath() + QStringLiteral("/.cache/duo-kbd/clipboard.tsv"));
+            reloadDuoKbdPrefs();
+            setStatus(QStringLiteral("Cleared Duo Keyboard clipboard history."));
         });
-        box->addWidget(m_touchRclickCheck);
+        auto *clipRow = new QHBoxLayout();
+        clipRow->addWidget(clipClearBtn);
+        clipRow->addStretch(1);
+        box->addLayout(clipRow);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Voice Dictation (Real-Time Streaming Zipformer)")));
         box->addWidget(makeDescLabel(QStringLiteral("Offline word-by-word streaming directly into the focused cursor via sherpa-onnx (no top banner, unlimited duration).")));
@@ -2193,6 +2276,365 @@ private:
                  });
     }
 
+    // -----------------------------------------------------------------------
+    // Page 5: DuoStack Apps & Unified Storage (~/DuoLibrary + ~/.config/duostack)
+    // -----------------------------------------------------------------------
+    void refreshStorageOverview() {
+        if (!m_storageLbl)
+            return;
+        m_storageLbl->setText(QStringLiteral("Scanning ~/.config/duostack & ~/DuoLibrary…"));
+        runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("status"), QStringLiteral("--json")}, {},
+                 [this](int rc, const QString &out) {
+                     if (!m_storageLbl)
+                         return;
+                     if (rc != 0) {
+                         m_storageLbl->setText(QStringLiteral("duo-backup status unavailable: ") + out.trimmed());
+                         return;
+                     }
+                     const QJsonObject o = QJsonDocument::fromJson(out.trimmed().toUtf8()).object();
+                     const auto b = [&](const char *k) { return formatBytesHuman(static_cast<qint64>(o.value(QLatin1String(k)).toDouble(0))); };
+                     m_storageLbl->setText(
+                         QStringLiteral("Configs : %1 (%2)\n"
+                                        "Library : %3\n"
+                                        "  Books (EPUBs) : %4   |   Novels : %5\n"
+                                        "  Audiobooks    : %6   |   Manga  : %7\n"
+                                        "  Snapshots     : %8   |   Cache  : %9")
+                             .arg(o.value(QStringLiteral("configRoot")).toString(),
+                                  b("bytesConfigs"),
+                                  o.value(QStringLiteral("libraryRoot")).toString(),
+                                  b("bytesBooks"), b("bytesNovels"),
+                                  b("bytesAudiobooks"), b("bytesManga"),
+                                  b("bytesBackups"), b("bytesCache")));
+                 });
+    }
+
+    QWidget *buildDuoStackAppsPage() {
+        auto *content = new QWidget();
+        auto *box = new QVBoxLayout(content);
+        box->setContentsMargins(8, 8, 8, 8);
+        box->setSpacing(10);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("DuoStack Shared Defaults")));
+        box->addWidget(makeDescLabel(QStringLiteral("Shared settings saved in ~/.config/duostack/global.json and inherited by DuoFin, DuoBooks, DuoManga, DuoRead, DuoTube, and DuoSpot.")));
+
+        const QJsonObject g = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"));
+        m_globalOskDockCheck = new QCheckBox(QStringLiteral("Dock interactive bottom deck onto top screen while keyboard is open"));
+        m_globalOskDockCheck->setChecked(g.value(QStringLiteral("mirrorOskToTop")).toBool(true));
+        connect(m_globalOskDockCheck, &QCheckBox::toggled, this, [this](bool on) {
+            QJsonObject cur = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"));
+            cur.insert(QStringLiteral("mirrorOskToTop"), on);
+            writeJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"), cur);
+            setStatus(QStringLiteral("Global OSK top-screen docking ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_globalOskDockCheck);
+
+        auto *setupRow = new QHBoxLayout();
+        setupRow->setSpacing(8);
+        auto *launchSetupBtn = new QPushButton(QStringLiteral("Launch DuoSetup (Server Accounts)"));
+        connect(launchSetupBtn, &QPushButton::clicked, this, [this]() {
+            QProcess::startDetached(QStringLiteral("/usr/local/bin/duosetup"), {});
+            setStatus(QStringLiteral("Launched DuoSetup."));
+        });
+        auto *openLibBtn = new QPushButton(QStringLiteral("Open ~/DuoLibrary"));
+        connect(openLibBtn, &QPushButton::clicked, this, [this]() {
+            QDir().mkpath(duoLibraryRoot());
+            QProcess::startDetached(QStringLiteral("xdg-open"), {duoLibraryRoot()});
+            setStatus(QStringLiteral("Opened ") + duoLibraryRoot());
+        });
+        setupRow->addWidget(launchSetupBtn, 1);
+        setupRow->addWidget(openLibBtn, 1);
+        box->addLayout(setupRow);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Unified Storage & Offline Library")));
+        box->addWidget(makeDescLabel(QStringLiteral("All app configs live under ~/.config/duostack/ and all permanent offline downloads live under ~/DuoLibrary/ for easy browsing and cloud backup.")));
+
+        m_storageLbl = new QLabel(QStringLiteral("Scanning…"));
+        m_storageLbl->setWordWrap(true);
+        m_storageLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_storageLbl->setProperty("duoMono", true);
+        box->addWidget(m_storageLbl);
+
+        auto *actGrid = new QGridLayout();
+        actGrid->setSpacing(8);
+        auto *refBtn = new QPushButton(QStringLiteral("Refresh Sizes"));
+        connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshStorageOverview);
+        auto *migBtn = new QPushButton(QStringLiteral("Migrate Legacy Folders"));
+        connect(migBtn, &QPushButton::clicked, this, [this]() {
+            setStatus(QStringLiteral("Migrating legacy ~/.config & ~/.local/share Duo folders…"));
+            runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("migrate")}, {},
+                     [this](int rc, const QString &out) {
+                         setStatus(rc == 0 ? QStringLiteral("Migration complete: ") + out.trimmed()
+                                           : QStringLiteral("Migration error: ") + out.trimmed());
+                         refreshStorageOverview();
+                     });
+        });
+        auto *clearCacheBtn = new QPushButton(QStringLiteral("Clear Thumbnail Cache"));
+        connect(clearCacheBtn, &QPushButton::clicked, this, [this]() {
+            runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("clear-cache")}, {},
+                     [this](int rc, const QString &out) {
+                         setStatus(rc == 0 ? QStringLiteral("Cleared disposable caches (offline library untouched): ") + out.trimmed()
+                                           : QStringLiteral("Cache clear failed: ") + out.trimmed());
+                         refreshStorageOverview();
+                     });
+        });
+        auto *goBackupBtn = new QPushButton(QStringLiteral("Open Cloud Backup && Sync →"));
+        goBackupBtn->setProperty("duoActive", true);
+        connect(goBackupBtn, &QPushButton::clicked, this, [this]() { selectPageByName(QStringLiteral("backup")); });
+
+        actGrid->addWidget(refBtn, 0, 0);
+        actGrid->addWidget(migBtn, 0, 1);
+        actGrid->addWidget(clearCacheBtn, 1, 0);
+        actGrid->addWidget(goBackupBtn, 1, 1);
+        box->addLayout(actGrid);
+        box->addStretch(1);
+
+        refreshStorageOverview();
+        return wrapScroll(content);
+    }
+
+    // -----------------------------------------------------------------------
+    // Page 6: Cloud Backup & Sync (Nextcloud WebDAV Primary + Syncthing Optional)
+    // -----------------------------------------------------------------------
+    void saveBackupConfigFromUi() {
+        if (!m_ncUrlEdit)
+            return;
+        QJsonObject o = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/backup.json"));
+        o.insert(QStringLiteral("provider"), QStringLiteral("nextcloud"));
+        o.insert(QStringLiteral("nextcloudUrl"), m_ncUrlEdit->text().trimmed());
+        o.insert(QStringLiteral("nextcloudUser"), m_ncUserEdit->text().trimmed());
+        o.insert(QStringLiteral("nextcloudAppPassword"), m_ncPassEdit->text());
+        const QString folder = m_ncFolderEdit->text().trimmed();
+        o.insert(QStringLiteral("nextcloudRemoteFolder"), folder.isEmpty() ? QStringLiteral("DuoLinux") : folder);
+        o.insert(QStringLiteral("allowSelfSignedSsl"), m_ncSslCheck->isChecked());
+        o.insert(QStringLiteral("syncConfigs"), m_bkConfigsCheck->isChecked());
+        o.insert(QStringLiteral("syncBooks"), m_bkBooksCheck->isChecked());
+        o.insert(QStringLiteral("syncNovels"), m_bkNovelsCheck->isChecked());
+        o.insert(QStringLiteral("syncAudiobooks"), m_bkAudiobooksCheck->isChecked());
+        o.insert(QStringLiteral("syncManga"), m_bkMangaCheck->isChecked());
+        o.insert(QStringLiteral("schedule"), m_bkScheduleCombo->currentData().toString());
+        o.insert(QStringLiteral("onlyOnWifi"), m_bkWifiOnlyCheck->isChecked());
+        o.insert(QStringLiteral("onlyWhenCharging"), m_bkChargingOnlyCheck->isChecked());
+        writeJsonObjFile(duoStackConfigRoot() + QStringLiteral("/backup.json"), o, true);
+
+        const bool enableTimer = (m_bkScheduleCombo->currentData().toString() == QLatin1String("daily"));
+        runAsync(QStringLiteral("systemctl"),
+                 {QStringLiteral("--user"), enableTimer ? QStringLiteral("enable") : QStringLiteral("disable"),
+                  QStringLiteral("--now"), QStringLiteral("duo-backup.timer")},
+                 {}, nullptr);
+    }
+
+    void refreshBackupStatus() {
+        if (!m_bkStatusLbl)
+            return;
+        runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("status"), QStringLiteral("--json")}, {},
+                 [this](int rc, const QString &out) {
+                     if (!m_bkStatusLbl)
+                         return;
+                     if (rc != 0) {
+                         m_bkStatusLbl->setText(QStringLiteral("duo-backup not available: ") + out.trimmed());
+                         return;
+                     }
+                     const QJsonObject o = QJsonDocument::fromJson(out.trimmed().toUtf8()).object();
+                     const QString lastIso = o.value(QStringLiteral("lastIso")).toString();
+                     const QString lastMsg = o.value(QStringLiteral("lastMessage")).toString();
+                     const bool ncOk = o.value(QStringLiteral("nextcloudConfigured")).toBool(false);
+                     m_bkStatusLbl->setText(
+                         QStringLiteral("Nextcloud: %1\nLast run: %2\nStatus: %3")
+                             .arg(ncOk ? QStringLiteral("Configured (WebDAV)") : QStringLiteral("Not configured yet (local snapshots only)"),
+                                  lastIso.isEmpty() ? QStringLiteral("Never") : lastIso,
+                                  lastMsg.isEmpty() ? QStringLiteral("Ready") : lastMsg));
+
+                     if (m_syncthingStatusLbl) {
+                         const bool inst = o.value(QStringLiteral("syncthingInstalled")).toBool(false);
+                         const bool act = o.value(QStringLiteral("syncthingActive")).toBool(false);
+                         m_syncthingStatusLbl->setText(
+                             inst ? (act ? QStringLiteral("Syncthing: Running (pinned to A53 cpu0–3)  ·  Web UI: http://127.0.0.1:8384")
+                                         : QStringLiteral("Syncthing: Installed (stopped)  ·  Syncs ~/DuoLibrary & ~/.config/duostack"))
+                                  : QStringLiteral("Syncthing: Not installed (optional P2P alternative — install via apt install syncthing)"));
+                         if (m_syncthingToggleBtn) {
+                             m_syncthingToggleBtn->setEnabled(inst);
+                             m_syncthingToggleBtn->setText(act ? QStringLiteral("Stop Syncthing") : QStringLiteral("Start Syncthing"));
+                         }
+                         if (m_syncthingWebBtn)
+                             m_syncthingWebBtn->setEnabled(inst && act);
+                     }
+                 });
+    }
+
+    QWidget *buildBackupSyncPage() {
+        auto *content = new QWidget();
+        auto *box = new QVBoxLayout(content);
+        box->setContentsMargins(8, 8, 8, 8);
+        box->setSpacing(10);
+
+        const QJsonObject cfg = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/backup.json"));
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Nextcloud Cloud Backup (Native WebDAV)")));
+        box->addWidget(makeDescLabel(QStringLiteral("Back up all DuoStack configs, hardware settings, and ~/DuoLibrary offline books/novels directly to Nextcloud using a Nextcloud App Password (0% idle CPU).")));
+
+        auto *form = new QGridLayout();
+        form->setSpacing(8);
+        m_ncUrlEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudUrl")).toString());
+        m_ncUrlEdit->setPlaceholderText(QStringLiteral("https://nextcloud.example.com"));
+        m_ncUserEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudUser")).toString());
+        m_ncUserEdit->setPlaceholderText(QStringLiteral("Nextcloud username"));
+        m_ncPassEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudAppPassword")).toString());
+        m_ncPassEdit->setPlaceholderText(QStringLiteral("Nextcloud App Password (Settings → Security)"));
+        m_ncPassEdit->setEchoMode(QLineEdit::Password);
+        m_ncFolderEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudRemoteFolder")).toString(QStringLiteral("DuoLinux")));
+        m_ncFolderEdit->setPlaceholderText(QStringLiteral("DuoLinux"));
+
+        form->addWidget(new QLabel(QStringLiteral("Server URL")), 0, 0);
+        form->addWidget(m_ncUrlEdit, 0, 1);
+        form->addWidget(new QLabel(QStringLiteral("Username")), 1, 0);
+        form->addWidget(m_ncUserEdit, 1, 1);
+        form->addWidget(new QLabel(QStringLiteral("App Password")), 2, 0);
+        form->addWidget(m_ncPassEdit, 2, 1);
+        form->addWidget(new QLabel(QStringLiteral("Remote Folder")), 3, 0);
+        form->addWidget(m_ncFolderEdit, 3, 1);
+        box->addLayout(form);
+
+        m_ncSslCheck = new QCheckBox(QStringLiteral("Allow self-signed HTTPS certificates"));
+        m_ncSslCheck->setChecked(cfg.value(QStringLiteral("allowSelfSignedSsl")).toBool(false));
+        box->addWidget(m_ncSslCheck);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Backup Scope & Schedule")));
+        auto *scopeGrid = new QGridLayout();
+        scopeGrid->setSpacing(6);
+        m_bkConfigsCheck = new QCheckBox(QStringLiteral("Configs && System Settings"));
+        m_bkConfigsCheck->setChecked(cfg.value(QStringLiteral("syncConfigs")).toBool(true));
+        m_bkBooksCheck = new QCheckBox(QStringLiteral("Books (~/DuoLibrary/Books)"));
+        m_bkBooksCheck->setChecked(cfg.value(QStringLiteral("syncBooks")).toBool(true));
+        m_bkNovelsCheck = new QCheckBox(QStringLiteral("Novels (~/DuoLibrary/Novels)"));
+        m_bkNovelsCheck->setChecked(cfg.value(QStringLiteral("syncNovels")).toBool(true));
+        m_bkAudiobooksCheck = new QCheckBox(QStringLiteral("Audiobooks"));
+        m_bkAudiobooksCheck->setChecked(cfg.value(QStringLiteral("syncAudiobooks")).toBool(true));
+        m_bkMangaCheck = new QCheckBox(QStringLiteral("Manga"));
+        m_bkMangaCheck->setChecked(cfg.value(QStringLiteral("syncManga")).toBool(true));
+        scopeGrid->addWidget(m_bkConfigsCheck, 0, 0);
+        scopeGrid->addWidget(m_bkBooksCheck, 0, 1);
+        scopeGrid->addWidget(m_bkNovelsCheck, 1, 0);
+        scopeGrid->addWidget(m_bkAudiobooksCheck, 1, 1);
+        scopeGrid->addWidget(m_bkMangaCheck, 2, 0);
+        box->addLayout(scopeGrid);
+
+        auto *schedRow = new QHBoxLayout();
+        schedRow->setSpacing(8);
+        schedRow->addWidget(new QLabel(QStringLiteral("Auto-backup:")));
+        m_bkScheduleCombo = new QComboBox();
+        m_bkScheduleCombo->addItem(QStringLiteral("Manual only"), QStringLiteral("manual"));
+        m_bkScheduleCombo->addItem(QStringLiteral("Daily (background timer)"), QStringLiteral("daily"));
+        tuneTouchCombo(m_bkScheduleCombo);
+        const QString sched = cfg.value(QStringLiteral("schedule")).toString(QStringLiteral("manual"));
+        m_bkScheduleCombo->setCurrentIndex(sched == QLatin1String("daily") ? 1 : 0);
+        schedRow->addWidget(m_bkScheduleCombo, 1);
+        box->addLayout(schedRow);
+
+        auto *condRow = new QHBoxLayout();
+        m_bkWifiOnlyCheck = new QCheckBox(QStringLiteral("Wi-Fi only"));
+        m_bkWifiOnlyCheck->setChecked(cfg.value(QStringLiteral("onlyOnWifi")).toBool(true));
+        m_bkChargingOnlyCheck = new QCheckBox(QStringLiteral("Only when charging"));
+        m_bkChargingOnlyCheck->setChecked(cfg.value(QStringLiteral("onlyWhenCharging")).toBool(false));
+        condRow->addWidget(m_bkWifiOnlyCheck);
+        condRow->addWidget(m_bkChargingOnlyCheck);
+        condRow->addStretch(1);
+        box->addLayout(condRow);
+
+        auto *btnGrid = new QGridLayout();
+        btnGrid->setSpacing(8);
+        auto *saveTestBtn = new QPushButton(QStringLiteral("Save & Test Nextcloud"));
+        connect(saveTestBtn, &QPushButton::clicked, this, [this]() {
+            saveBackupConfigFromUi();
+            setStatus(QStringLiteral("Testing Nextcloud WebDAV connection…"));
+            runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("test-nextcloud")}, {},
+                     [this](int rc, const QString &out) {
+                         setStatus(out.trimmed().isEmpty() ? (rc == 0 ? QStringLiteral("Nextcloud connected!") : QStringLiteral("Connection failed."))
+                                                           : out.trimmed());
+                         refreshBackupStatus();
+                     });
+        });
+        auto *backupNowBtn = new QPushButton(QStringLiteral("⬆ Backup Now"));
+        backupNowBtn->setProperty("duoActive", true);
+        connect(backupNowBtn, &QPushButton::clicked, this, [this]() {
+            saveBackupConfigFromUi();
+            setStatus(QStringLiteral("Backing up configs & ~/DuoLibrary to Nextcloud…"));
+            runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("backup")}, {},
+                     [this](int rc, const QString &out) {
+                         const QString lastLine = out.trimmed().split(u'\n').last();
+                         setStatus(rc == 0 ? lastLine : QStringLiteral("Backup error: ") + lastLine);
+                         refreshBackupStatus();
+                     });
+        });
+        auto *restoreCfgBtn = new QPushButton(QStringLiteral("⬇ Restore Configs"));
+        connect(restoreCfgBtn, &QPushButton::clicked, this, [this]() {
+            saveBackupConfigFromUi();
+            setStatus(QStringLiteral("Restoring DuoStack configs…"));
+            runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("restore")}, {},
+                     [this](int rc, const QString &out) {
+                         const QString lastLine = out.trimmed().split(u'\n').last();
+                         setStatus(rc == 0 ? lastLine : QStringLiteral("Restore error: ") + lastLine);
+                         refreshBackupStatus();
+                     });
+        });
+        auto *restoreAllBtn = new QPushButton(QStringLiteral("⬇ Restore All (+ Library)"));
+        connect(restoreAllBtn, &QPushButton::clicked, this, [this]() {
+            saveBackupConfigFromUi();
+            setStatus(QStringLiteral("Restoring configs & ~/DuoLibrary from Nextcloud…"));
+            runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("restore"), QStringLiteral("--include-library")}, {},
+                     [this](int rc, const QString &out) {
+                         const QString lastLine = out.trimmed().split(u'\n').last();
+                         setStatus(rc == 0 ? lastLine : QStringLiteral("Restore error: ") + lastLine);
+                         refreshBackupStatus();
+                     });
+        });
+        btnGrid->addWidget(saveTestBtn, 0, 0);
+        btnGrid->addWidget(backupNowBtn, 0, 1);
+        btnGrid->addWidget(restoreCfgBtn, 1, 0);
+        btnGrid->addWidget(restoreAllBtn, 1, 1);
+        box->addLayout(btnGrid);
+
+        m_bkStatusLbl = new QLabel(QStringLiteral("Checking backup status…"));
+        m_bkStatusLbl->setWordWrap(true);
+        m_bkStatusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_bkStatusLbl->setProperty("duoMono", true);
+        box->addWidget(m_bkStatusLbl);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Syncthing Peer-to-Peer Sync (Optional Alternative)")));
+        m_syncthingStatusLbl = new QLabel(QStringLiteral("Checking Syncthing…"));
+        m_syncthingStatusLbl->setWordWrap(true);
+        m_syncthingStatusLbl->setProperty("duoMono", true);
+        box->addWidget(m_syncthingStatusLbl);
+
+        auto *stRow = new QHBoxLayout();
+        stRow->setSpacing(8);
+        m_syncthingToggleBtn = new QPushButton(QStringLiteral("Start Syncthing"));
+        connect(m_syncthingToggleBtn, &QPushButton::clicked, this, [this]() {
+            const bool stopping = m_syncthingToggleBtn->text().startsWith(QLatin1String("Stop"));
+            runAsync(QStringLiteral("systemctl"),
+                     {QStringLiteral("--user"), stopping ? QStringLiteral("stop") : QStringLiteral("start"),
+                      QStringLiteral("syncthing.service")},
+                     {},
+                     [this, stopping](int rc, const QString &out) {
+                         setStatus(rc == 0 ? (stopping ? QStringLiteral("Stopped Syncthing.") : QStringLiteral("Started Syncthing."))
+                                           : QStringLiteral("Syncthing error: ") + out.trimmed());
+                         refreshBackupStatus();
+                     });
+        });
+        m_syncthingWebBtn = new QPushButton(QStringLiteral("Open Syncthing Web UI"));
+        connect(m_syncthingWebBtn, &QPushButton::clicked, this, [this]() {
+            QProcess::startDetached(QStringLiteral("xdg-open"), {QStringLiteral("http://127.0.0.1:8384")});
+        });
+        stRow->addWidget(m_syncthingToggleBtn, 1);
+        stRow->addWidget(m_syncthingWebBtn, 1);
+        box->addLayout(stRow);
+
+        box->addWidget(makeDescLabel(QStringLiteral("Future providers: Google Drive & OneDrive support planned via optional rclone backend.")));
+        box->addStretch(1);
+
+        refreshBackupStatus();
+        return wrapScroll(content);
+    }
+
     QWidget *buildSystemPage() {
         auto *content = new QWidget();
         auto *box = new QVBoxLayout(content);
@@ -2221,7 +2663,7 @@ private:
     }
 
     bool m_amoledMode = true;
-    bool m_builtTabs[6] = {true, false, false, false, false, false};
+    bool m_builtTabs[8] = {true, false, false, false, false, false, false, false};
 
     QPushButton *m_themeBtn = nullptr;
     QListWidget *m_sidebar = nullptr;
@@ -2281,7 +2723,30 @@ private:
     QCheckBox *m_lidCheck = nullptr;
     QCheckBox *m_boostCheck = nullptr;
 
-    // Page 4
+    // Page 5 (DuoStack Apps & Storage)
+    QCheckBox *m_globalOskDockCheck = nullptr;
+    QLabel *m_storageLbl = nullptr;
+
+    // Page 6 (Cloud Backup & Sync)
+    QLineEdit *m_ncUrlEdit = nullptr;
+    QLineEdit *m_ncUserEdit = nullptr;
+    QLineEdit *m_ncPassEdit = nullptr;
+    QLineEdit *m_ncFolderEdit = nullptr;
+    QCheckBox *m_ncSslCheck = nullptr;
+    QCheckBox *m_bkConfigsCheck = nullptr;
+    QCheckBox *m_bkBooksCheck = nullptr;
+    QCheckBox *m_bkNovelsCheck = nullptr;
+    QCheckBox *m_bkAudiobooksCheck = nullptr;
+    QCheckBox *m_bkMangaCheck = nullptr;
+    QComboBox *m_bkScheduleCombo = nullptr;
+    QCheckBox *m_bkWifiOnlyCheck = nullptr;
+    QCheckBox *m_bkChargingOnlyCheck = nullptr;
+    QLabel *m_bkStatusLbl = nullptr;
+    QLabel *m_syncthingStatusLbl = nullptr;
+    QPushButton *m_syncthingToggleBtn = nullptr;
+    QPushButton *m_syncthingWebBtn = nullptr;
+
+    // Page 7 (System)
     QLabel *m_sysLbl = nullptr;
     QString m_cachedSinkDesc = QStringLiteral("querying…");
     QString m_cachedDisplaySummary = QStringLiteral("querying displays…");
@@ -2297,11 +2762,14 @@ int main(int argc, char *argv[]) {
     benchTimer.start();
     bool benchStartup = false;
     QString initialPage;
+    QString screenshotPath;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench-startup") == 0)
             benchStartup = true;
         else if (std::strcmp(argv[i], "--page") == 0 && i + 1 < argc)
             initialPage = QString::fromUtf8(argv[++i]);
+        else if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc)
+            screenshotPath = QString::fromUtf8(argv[++i]);
     }
 
     // Bypass unused KDEPlasmaPlatformTheme6 (~128 libKF6 loads, ~600-925 ms & ~38 MB RAM
@@ -2330,7 +2798,7 @@ int main(int argc, char *argv[]) {
         runtimeDir = QDir::tempPath();
     QLockFile instanceLock(runtimeDir + QStringLiteral("/duo-controller.lock"));
     instanceLock.setStaleLockTime(0);
-    if (!benchStartup && !instanceLock.tryLock(50))
+    if (!benchStartup && screenshotPath.isEmpty() && !instanceLock.tryLock(50))
         return 0;
 
     MainWindow win;
@@ -2338,7 +2806,12 @@ int main(int argc, char *argv[]) {
         win.selectPageByName(initialPage);
     win.show();
 
-    if (benchStartup) {
+    if (!screenshotPath.isEmpty()) {
+        QTimer::singleShot(450, &app, [&]() {
+            win.grab().save(screenshotPath);
+            app.quit();
+        });
+    } else if (benchStartup) {
         QTimer::singleShot(0, &app, [&]() {
             const qint64 ms = benchTimer.elapsed();
             const QString rss = readVmRssKb();

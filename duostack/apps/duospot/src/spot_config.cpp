@@ -1,4 +1,5 @@
 #include "spot_config.h"
+#include "duo_paths.h"
 
 #include <QDir>
 #include <QFile>
@@ -13,7 +14,7 @@
 namespace duospot {
 
 QString SpotConfigStore::configDir() {
-    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/duospot");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("duospot"));
 }
 
 QString SpotConfigStore::configPath() {
@@ -21,7 +22,7 @@ QString SpotConfigStore::configPath() {
 }
 
 QString SpotConfigStore::coverCacheDir() {
-    const QString d = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/duospot/covers");
+    const QString d = duoshared::DuoPaths::appCacheDir(QStringLiteral("duospot")) + QStringLiteral("/covers");
     QDir().mkpath(d);
     return d;
 }

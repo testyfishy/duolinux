@@ -1,4 +1,5 @@
 #include "tube_config.h"
+#include "duo_paths.h"
 
 #include <QDir>
 #include <QFile>
@@ -48,10 +49,7 @@ int clampMaxHeight(int h) {
 } // namespace
 
 QString TubeConfigStore::configDir() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.config");
-    return base + QStringLiteral("/duotube");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("duotube"));
 }
 
 QString TubeConfigStore::configPath() {
@@ -71,10 +69,7 @@ QString TubeConfigStore::playlistsPath() {
 }
 
 QString TubeConfigStore::coverCacheDir() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.cache");
-    const QString d = base + QStringLiteral("/duotube/covers");
+    const QString d = duoshared::DuoPaths::appCacheDir(QStringLiteral("duotube")) + QStringLiteral("/covers");
     QDir().mkpath(d);
     return d;
 }

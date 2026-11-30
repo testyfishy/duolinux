@@ -5,6 +5,7 @@
 #include "duo_haptics.h"
 #include "duo_icon.h"
 #include "duo_osk.h"
+#include "duo_paths.h"
 #include "duo_stage_gestures.h"
 #include "duo_ui.h"
 #include "epub_exporter.h"
@@ -3332,7 +3333,7 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
             m_newLibUserEdit->hide();
             m_newLibPassEdit->hide();
         } else {
-            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Folder path (default: ~/.local/share/duoread/books)"));
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Folder path (default: ~/DuoLibrary/Books)"));
             m_newLibUserEdit->hide();
             m_newLibPassEdit->hide();
         }
@@ -3673,7 +3674,7 @@ void ReadDeckWindow::updateLocalEpubPreviewCard(int row) {
         return;
     if (!valid) {
         m_localPreviewTitle->setText(QStringLiteral("No local EPUB files found"));
-        m_localPreviewMeta->setText(QStringLiteral("Copy .epub files into ~/.local/share/duoread/books and tap Rescan Folder."));
+        m_localPreviewMeta->setText(QStringLiteral("Copy .epub files into ~/DuoLibrary/Books and tap Rescan Folder."));
         return;
     }
     const auto &b = m_localEpubBooks.at(row);
@@ -4235,9 +4236,9 @@ void ReadDeckWindow::startReadingLnNovel(const LnNovel &novel, int chapterIdx, d
 }
 
 void ReadDeckWindow::exportLocalBackup() {
-    const QString outDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/duoread");
+    const QString outDir = duoshared::DuoPaths::backupsDir();
     QDir().mkpath(outDir);
-    const QString outPath = outDir + QStringLiteral("/backup.json");
+    const QString outPath = outDir + QStringLiteral("/duoread-backup.json");
 
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
@@ -4271,8 +4272,9 @@ void ReadDeckWindow::exportLocalBackup() {
 }
 
 void ReadDeckWindow::importLocalBackup() {
-    const QString inPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
-                           QStringLiteral("/duoread/backup.json");
+    QString inPath = duoshared::DuoPaths::backupsDir() + QStringLiteral("/duoread-backup.json");
+    if (!QFileInfo::exists(inPath))
+        inPath = duoshared::DuoPaths::xdgDataHome() + QStringLiteral("/duoread/backup.json");
     QFile f(inPath);
     if (!f.open(QIODevice::ReadOnly)) {
         if (m_backupStatusLabel)

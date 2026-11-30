@@ -1,4 +1,5 @@
 #include "kavita_config.h"
+#include "duo_paths.h"
 
 #include <QDir>
 #include <QFile>
@@ -51,24 +52,17 @@ bool writeJsonObj(const QString &path, const QJsonObject &obj, bool secret = fal
 } // namespace
 
 QString KavitaConfigStore::configPath() {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-                        + QStringLiteral("/duomanga");
-    QDir().mkpath(dir);
-    return dir + QStringLiteral("/config.json");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("duomanga")) + QStringLiteral("/config.json");
 }
 
 QString KavitaConfigStore::coverCacheDir() {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
-                        + QStringLiteral("/duomanga/covers");
+    const QString dir = duoshared::DuoPaths::appCacheDir(QStringLiteral("duomanga")) + QStringLiteral("/covers");
     QDir().mkpath(dir);
     return dir;
 }
 
 QString KavitaConfigStore::offlineRootDir() {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                        + QStringLiteral("/duomanga/offline");
-    QDir().mkpath(dir);
-    return dir;
+    return duoshared::DuoPaths::mangaDir();
 }
 
 QString KavitaConfigStore::chapterOfflineDir(const QString &offlineKey) {
@@ -88,10 +82,7 @@ QString KavitaConfigStore::offlinePagePath(const QString &offlineDir, int pageId
 }
 
 QString KavitaConfigStore::jsPluginsRootDir() {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                        + QStringLiteral("/duomanga/jsplugins");
-    QDir().mkpath(dir);
-    return dir;
+    return duoshared::DuoPaths::mangaPluginsDir();
 }
 
 QString KavitaConfigStore::jsLibraryDir(const QString &libraryId) {

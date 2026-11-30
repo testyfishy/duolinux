@@ -1,4 +1,5 @@
 #include "abs_config.h"
+#include "duo_paths.h"
 
 #include <QDir>
 #include <QFile>
@@ -32,24 +33,15 @@ QString sanitizeId(const QString &id) {
 } // namespace
 
 QString AbsConfigStore::configPath() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.config");
-    return base + QStringLiteral("/duobooks/config.json");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("duobooks")) + QStringLiteral("/config.json");
 }
 
 QString AbsConfigStore::cacheDir() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.cache");
-    return base + QStringLiteral("/duobooks/covers");
+    return duoshared::DuoPaths::appCacheDir(QStringLiteral("duobooks")) + QStringLiteral("/covers");
 }
 
 QString AbsConfigStore::offlineBaseDir() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.local/share");
-    return base + QStringLiteral("/duobooks/offline");
+    return duoshared::DuoPaths::audiobooksDir();
 }
 
 QString AbsConfigStore::bookOfflineDir(const QString &itemId) {
@@ -58,6 +50,8 @@ QString AbsConfigStore::bookOfflineDir(const QString &itemId) {
 
 AbsConfig AbsConfigStore::load() {
     AbsConfig cfg;
+    cfg.themeMode = duoshared::DuoPaths::globalThemeMode(cfg.themeMode);
+    cfg.mirrorTopOnKeyboard = duoshared::DuoPaths::globalMirrorOskToTop(cfg.mirrorTopOnKeyboard);
     QFile f(configPath());
     if (f.open(QIODevice::ReadOnly)) {
         const auto doc = QJsonDocument::fromJson(f.readAll());

@@ -1,4 +1,5 @@
 #include "calibre_config.h"
+#include "duo_paths.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -54,7 +55,7 @@ bool writeJsonFile(const QString &path, const QJsonObject &obj, bool secret = fa
 } // namespace
 
 QString CalibreConfigStore::configDir() {
-    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/duoread");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("duoread"));
 }
 
 QString CalibreConfigStore::configPath() {
@@ -66,15 +67,13 @@ QString CalibreConfigStore::statePath() {
 }
 
 QString CalibreConfigStore::coverCacheDir() {
-    const QString d = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/duoread/covers");
+    const QString d = duoshared::DuoPaths::appCacheDir(QStringLiteral("duoread")) + QStringLiteral("/covers");
     QDir().mkpath(d);
     return d;
 }
 
 QString CalibreConfigStore::offlineBooksDir() {
-    const QString d = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/duoread/books");
-    QDir().mkpath(d);
-    return d;
+    return duoshared::DuoPaths::booksDir();
 }
 
 QString CalibreConfigStore::offlineEpubPath(const QString &bookKey) {
@@ -82,9 +81,7 @@ QString CalibreConfigStore::offlineEpubPath(const QString &bookKey) {
 }
 
 QString CalibreConfigStore::lnReaderRootDir() {
-    const QString d = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/duoread/lnreader");
-    QDir().mkpath(d);
-    return d;
+    return duoshared::DuoPaths::novelsDir();
 }
 
 QString CalibreConfigStore::lnReaderLibraryDir(const QString &libraryId) {
@@ -114,10 +111,7 @@ QString CalibreConfigStore::lnReaderInstalledPluginsFile(const QString &libraryI
 }
 
 QString CalibreConfigStore::lnReaderNovelArchiveDir(const QString &novelKey) {
-    const QString d = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
-                      QStringLiteral("/duoread/lnreader/chapters/") + sanitizeKey(novelKey);
-    QDir().mkpath(d);
-    return d;
+    return lnReaderRootDir() + QStringLiteral("/chapters/") + sanitizeKey(novelKey);
 }
 
 QString CalibreConfigStore::lnReaderNovelCoverFile(const QString &novelKey) {
@@ -663,6 +657,7 @@ bool CalibreConfigStore::saveCachedChapterHtml(const QString &novelKey, const QS
     if (novelKey.isEmpty() || chapterPath.isEmpty())
         return false;
     const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
+    QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly))
         return false;
@@ -674,6 +669,8 @@ int CalibreConfigStore::removeCachedChaptersForNovel(const QString &novelKey) {
     if (novelKey.isEmpty())
         return 0;
     const QDir dir(lnReaderNovelArchiveDir(novelKey));
+    if (!dir.exists())
+        return 0;
     const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files);
     int removed = 0;
     for (const auto &fi : files) {
@@ -686,7 +683,9 @@ int CalibreConfigStore::removeCachedChaptersForNovel(const QString &novelKey) {
 bool CalibreConfigStore::saveNovelArchivedCover(const QString &novelKey, const QByteArray &bytes) {
     if (novelKey.isEmpty() || bytes.isEmpty())
         return false;
-    QSaveFile f(lnReaderNovelCoverFile(novelKey));
+    const QString p = lnReaderNovelCoverFile(novelKey);
+    QDir().mkpath(QFileInfo(p).absolutePath());
+    QSaveFile f(p);
     if (!f.open(QIODevice::WriteOnly))
         return false;
     return f.write(bytes) == bytes.size() && f.commit();

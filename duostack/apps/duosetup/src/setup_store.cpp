@@ -1,4 +1,5 @@
 #include "setup_store.h"
+#include "duo_paths.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -18,13 +19,6 @@
 namespace duosetup {
 
 namespace {
-
-QString configBaseDir() {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.config");
-    return base;
-}
 
 QJsonObject readJsonObjectFile(const QString &path) {
     QFile f(path);
@@ -156,7 +150,7 @@ QVector<SuiteAppEntry> SetupStore::catalog() {
 }
 
 QString SetupStore::configPath() {
-    return configBaseDir() + QStringLiteral("/duosetup/enabled.json");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("duosetup")) + QStringLiteral("/enabled.json");
 }
 
 QString SetupStore::applicationsDir() {
@@ -171,30 +165,25 @@ QString SetupStore::desktopFilePath(const QString &appId) {
 }
 
 QString SetupStore::appConfigPath(const QString &appId) {
-    const QString base = configBaseDir();
-    if (appId == QLatin1String("duofin"))
-        return base + QStringLiteral("/duofin/config.json");
-    if (appId == QLatin1String("duobooks"))
-        return base + QStringLiteral("/duobooks/config.json");
-    if (appId == QLatin1String("duomanga"))
-        return base + QStringLiteral("/duomanga/config.json");
-    if (appId == QLatin1String("duoread"))
-        return base + QStringLiteral("/duoread/config.json");
-    if (appId == QLatin1String("duotube"))
-        return base + QStringLiteral("/duotube/config.json");
-    if (appId == QLatin1String("duospot"))
-        return base + QStringLiteral("/duospot/config.json");
+    if (appId == QLatin1String("duofin") ||
+        appId == QLatin1String("duobooks") ||
+        appId == QLatin1String("duomanga") ||
+        appId == QLatin1String("duoread") ||
+        appId == QLatin1String("duotube") ||
+        appId == QLatin1String("duospot")) {
+        return duoshared::DuoPaths::appConfigDir(appId) + QStringLiteral("/config.json");
+    }
     if (appId == QLatin1String("duoguac"))
         return duoGuacProfilesPath();
     return {};
 }
 
 QString SetupStore::duoGuacProfilesPath() {
-    return configBaseDir() + QStringLiteral("/DuoGuac/profiles.json");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("DuoGuac")) + QStringLiteral("/profiles.json");
 }
 
 QString SetupStore::duoGuacCredentialsPath() {
-    return configBaseDir() + QStringLiteral("/DuoGuac/credentials.json");
+    return duoshared::DuoPaths::appConfigDir(QStringLiteral("DuoGuac")) + QStringLiteral("/credentials.json");
 }
 
 QMap<QString, bool> SetupStore::loadEnabledMap() {
