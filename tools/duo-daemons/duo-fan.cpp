@@ -33,9 +33,13 @@ constexpr double kZoneRescanSec = 60.0;
 const fs::path kProfileFile("/etc/duo/fan-profile");
 
 volatile std::sig_atomic_t gStop = 0;
+volatile std::sig_atomic_t gReload = 0;
 
-void handleSignal(int) {
-    gStop = 1;
+void handleSignal(int sig) {
+    if (sig == SIGHUP)
+        gReload = 1;
+    else
+        gStop = 1;
 }
 
 double monoNow() {
@@ -187,15 +191,30 @@ public:
         }
 
         if (running_) {
+            const int nowC = tempMc / 1000;
             int wanted = std::max(cfg_.minpwm, interpolate(avgC_, cfg_.curve));
             wanted = std::min(wanted, maxCurvePwm_);
-            if (wanted > target_ + kHysteresis || wanted < target_ - kHysteresis)
+
+            // Thermal-safety overdrive: keep quiet/balanced identical below 85C,
+            // but ramp decisively up to full 255 PWM above 85C so sustained 3D gaming
+            // never creeps toward 95C+ thermal runaway.
+            static const std::vector<std::pair<int, int>> kSafetyOverdrive = {
+                {85, 120}, {88, 175}, {91, 225}, {94, 255},
+            };
+            const int hotC = std::max(avgC_, nowC);
+            if (hotC >= 85) {
+                wanted = std::max(wanted, interpolate(hotC, kSafetyOverdrive));
+            }
+            wanted = std::clamp(wanted, cfg_.minpwm, 255);
+
+            if (wanted > target_ + kHysteresis || wanted < target_ - kHysteresis || hotC >= 88)
                 target_ = wanted;
 
+            const int stepUp = (hotC >= 86) ? std::max(cfg_.step_up, 16) : cfg_.step_up;
             if (now < kickUntil_)
                 applied_ = cfg_.minstart;
             else if (target_ > applied_)
-                applied_ = std::min(target_, applied_ + cfg_.step_up);
+                applied_ = std::min(target_, applied_ + stepUp);
             else if (target_ < applied_)
                 applied_ = std::max(target_, applied_ - cfg_.step_down);
             applied_ = std::max(applied_, cfg_.minstop);
@@ -210,6 +229,12 @@ public:
     int target() const { return target_; }
     bool running() const { return running_; }
     int maxPwm() const { return maxCurvePwm_; }
+    void setProfile(const ProfileCfg &cfg) {
+        cfg_ = cfg;
+        maxCurvePwm_ = 0;
+        for (const auto &[t, p] : cfg_.curve)
+            maxCurvePwm_ = std::max(maxCurvePwm_, p);
+    }
 
 private:
     ProfileCfg cfg_;
@@ -319,6 +344,17 @@ void claimFan() {
     }
 }
 
+std::optional<fs::path> findBigCpuCoolingDev() {
+    std::error_code ec;
+    for (const auto &ent : fs::directory_iterator("/sys/class/thermal", ec)) {
+        if (ent.path().filename().string().rfind("cooling_device", 0) != 0)
+            continue;
+        if (readTrimmed(ent.path() / "type") == "cpufreq-cpu4")
+            return ent.path();
+    }
+    return std::nullopt;
+}
+
 class Pwm {
 public:
     explicit Pwm(fs::path fan) : fan_(std::move(fan)) {}
@@ -379,16 +415,19 @@ int main() {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGHUP, &sa, nullptr);
 
     claimFan();
     ProfileCfg cfg = loadProfile();
     FanController ctrl(cfg);
-    std::printf("fan: profile %s start %dC stop %dC max %d\n",
+    std::printf("fan: profile %s start %dC stop %dC max %d (safety overdrive >=85C)\n",
                 cfg.name.c_str(), cfg.start, cfg.stop, ctrl.maxPwm());
     std::fflush(stdout);
 
     Zones zones;
     zones.scanIfNeeded(monoNow(), true);
+    auto bigCpuCdev = findBigCpuCoolingDev();
+    int safetyThrottleState = 0;
     std::optional<Pwm> pwm;
     double lastLog = 0.0;
     bool hasLogState = false;
@@ -396,6 +435,15 @@ int main() {
     int lastLogPwm = -1;
 
     while (!gStop) {
+        if (gReload) {
+            gReload = 0;
+            cfg = loadProfile();
+            ctrl.setProfile(cfg);
+            std::printf("fan: reloaded profile %s start %dC stop %dC max %d\n",
+                        cfg.name.c_str(), cfg.start, cfg.stop, ctrl.maxPwm());
+            std::fflush(stdout);
+        }
+
         double now = monoNow();
         if (!pwm || !pwm->exists()) {
             auto fanPath = findFan();
@@ -419,6 +467,26 @@ int main() {
             continue;
         }
 
+        // Fail-safe passive throttle for big cluster (since claimFan switched cpu-1-0..3 to user_space)
+        if (bigCpuCdev) {
+            int wantState = safetyThrottleState;
+            if (tempC >= 101)
+                wantState = 3;
+            else if (tempC >= 98)
+                wantState = 2;
+            else if (tempC >= 95)
+                wantState = 1;
+            else if (tempC <= 89)
+                wantState = 0;
+            if (wantState != safetyThrottleState) {
+                if (writeText(*bigCpuCdev / "cur_state", std::to_string(wantState))) {
+                    safetyThrottleState = wantState;
+                    std::printf("fan: big-core safety throttle state=%d at %dC\n", wantState, tempC);
+                    std::fflush(stdout);
+                }
+            }
+        }
+
         bool changed = !hasLogState || (ctrl.running() != lastLogState) || std::abs(applied - lastLogPwm) >= 4;
         if (changed || (now - lastLog) >= kHeartbeatSec) {
             std::printf("fan: avg %dC now %dC target %d pwm %d %s [%s]\n",
@@ -437,5 +505,7 @@ int main() {
         ::poll(nullptr, 0, delayMs);
     }
 
+    if (bigCpuCdev && safetyThrottleState != 0)
+        writeText(*bigCpuCdev / "cur_state", "0");
     return 0;
 }

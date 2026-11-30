@@ -1,0 +1,2 @@
+# Allow duo user to toggle scoped retro-gaming boost via duo-gamemode-ctl
+duo ALL=(root) NOPASSWD: /usr/local/sbin/duo-gamemode-ctl on, /usr/local/sbin/duo-gamemode-ctl off

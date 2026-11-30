@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# duo-gamemode: Zero-daemon retro gaming performance wrapper for Retroid Pocket Duo Lite (SM6125).
+#
+# Measured hardware benefits on SM6125:
+#   - Pinning emulators to BIG Cortex-A73 cores (4-7) avoids 3.2x NEON / 6.8x memory-BW drop on A53.
+#   - Unlocking Turnip Vulkan 1.3 (TU_DEBUG=noconform) prevents fallback to llvmpipe / GLES.
+#   - Keeping A73 + GPU responsive eliminates the ~10% GPU frame-submission drop from A73 300MHz/cpuidle stalls.
+#
+# Usage:
+#   duo-gamemode [--no-boost] <command> [args...]
+#   duo-gamemode --status
+set -euo pipefail
+
+BOOST=1
+if [ "${1:-}" = "--status" ]; then
+    echo "GPU gov=$(cat /sys/class/devfreq/5900000.gpu/governor) freq=$(( $(cat /sys/class/devfreq/5900000.gpu/cur_freq) / 1000000 ))MHz poll=$(cat /sys/class/devfreq/5900000.gpu/polling_interval)ms"
+    echo "A73 gov=$(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_governor) min=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq) / 1000 ))MHz cur=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq) / 1000 ))MHz"
+    echo "Fan profile=$(cat /etc/duo/fan-profile 2>/dev/null || echo unknown) TU_DEBUG=${TU_DEBUG:-unset}"
+    exit 0
+fi
+
+if [ "${1:-}" = "--no-boost" ]; then
+    BOOST=0
+    shift
+fi
+
+if [ $# -lt 1 ]; then
+    echo "Usage: duo-gamemode [--no-boost] <emulator-command> [args...]" >&2
+    exit 2
+fi
+
+export TU_DEBUG="${TU_DEBUG:-noconform}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+
+# Optional root/sudo clock & fan boost strictly scoped to the child process lifetime
+HELPER="/usr/local/sbin/duo-gamemode-ctl"
+BOOSTED=0
+cleanup() {
+    if [ "$BOOSTED" -eq 1 ]; then
+        if [ "$(id -u)" -eq 0 ]; then
+            "$HELPER" off >/dev/null 2>&1 || true
+        else
+            sudo -n "$HELPER" off >/dev/null 2>&1 || true
+        fi
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if [ "$BOOST" -eq 1 ] && [ -x "$HELPER" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        "$HELPER" on >/dev/null 2>&1 && BOOSTED=1 || true
+    elif sudo -n "$HELPER" on >/dev/null 2>&1; then
+        BOOSTED=1
+    fi
+fi
+
+# Pin emulator to the 4 BIG Cortex-A73 cores (CPUs 4-7); background OS daemons remain on LITTLE (0-3)
+taskset -c 4-7 "$@"
