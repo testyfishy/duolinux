@@ -206,7 +206,7 @@ RetroidConfig RetroidLibrary::loadConfig() {
     if (!tb.isEmpty())
         cfg.thumbnailBaseUrl = tb;
     const QString bb = o.value(QStringLiteral("buildbotBaseUrl")).toString().trimmed();
-    if (!bb.isEmpty())
+    if (!bb.isEmpty() && !bb.contains(QLatin1String("armv8-neon-hf-abi")))
         cfg.buildbotBaseUrl = bb;
     const QJsonObject ov = o.value(QStringLiteral("systemCoreOverrides")).toObject();
     for (auto it = ov.begin(); it != ov.end(); ++it)
@@ -525,13 +525,16 @@ QVector<BiosStatus> RetroidLibrary::verifyBiosFiles() const {
     for (const BiosRequirement &req : defaultBiosRequirements()) {
         BiosStatus st;
         st.req = req;
-        // Case-insensitive search in ~/DuoLibrary/Games/BIOS
-        const QString exact = dir + QLatin1Char('/') + req.fileName;
-        if (QFileInfo::exists(exact)) {
-            st.found = true;
-            st.resolvedPath = exact;
-        } else {
-            const QFileInfoList entries = QDir(dir).entryInfoList(QDir::Files | QDir::Readable);
+        // Case-insensitive search in ~/DuoLibrary/Games/BIOS and ~/DuoLibrary/Games/BIOS/<systemId>
+        const QStringList searchDirs = {dir, dir + QLatin1Char('/') + req.systemId};
+        for (const QString &sd : searchDirs) {
+            const QString exact = sd + QLatin1Char('/') + req.fileName;
+            if (QFileInfo::exists(exact)) {
+                st.found = true;
+                st.resolvedPath = exact;
+                break;
+            }
+            const QFileInfoList entries = QDir(sd).entryInfoList(QDir::Files | QDir::Readable);
             for (const QFileInfo &fi : entries) {
                 if (fi.fileName().compare(req.fileName, Qt::CaseInsensitive) == 0) {
                     st.found = true;
@@ -539,6 +542,8 @@ QVector<BiosStatus> RetroidLibrary::verifyBiosFiles() const {
                     break;
                 }
             }
+            if (st.found)
+                break;
         }
         if (st.found) {
             st.actualMd5 = computeFileMd5(st.resolvedPath);
@@ -557,10 +562,12 @@ QVector<CoreInfo> RetroidLibrary::listKnownCores() const {
         {"gambatte", "Gambatte", "GB / GBC"},
         {"nestopia", "Nestopia UE", "NES"},
         {"fceumm", "FCEUmm", "NES"},
-        {"snes9x", "Snes9x", "SNES"},
+        {"snes9x", "Snes9x (Recommended)", "SNES"},
+        {"bsnes_mercury_performance", "bsnes Mercury Performance", "SNES"},
         {"bsnes_mercury_balanced", "bsnes Mercury Balanced", "SNES"},
+        {"melonds", "melonDS (Dual Screen, Fast)", "NDS"},
         {"melondsds", "melonDS DS (Dual Screen)", "NDS"},
-        {"desmume", "DeSmuME (Dual Screen)", "NDS"},
+        {"desmume", "DeSmuME (Legacy, Slow)", "NDS"},
         {"genesis_plus_gx", "Genesis Plus GX", "Genesis / MD"},
         {"swanstation", "SwanStation", "PS1"},
         {"pcsx_rearmed", "PCSX ReARMed", "PS1"},

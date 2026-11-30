@@ -1,9 +1,9 @@
 #pragma once
 
 #include "libretro.h"
+#include "retro_gl_canvas.h"
 #include "retroid_models.h"
 
-#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -12,13 +12,28 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
 
 namespace duoretroid {
+
+struct HostFrameStats {
+    double fps = 0.0;
+    double avgRunMs = 0.0;
+    double p95RunMs = 0.0;
+    double p99RunMs = 0.0;
+    uint64_t frames = 0;
+    uint32_t audioUnderruns = 0;
+    bool pinnedA73 = false;
+    bool uclampApplied = false;
+    bool rewindThrottled = false;
+};
 
 class LibretroHost : public QObject {
     Q_OBJECT
@@ -34,11 +49,12 @@ public:
                   QString &errorOut);
     void unloadGame();
 
-    bool isRunning() const { return m_gameLoaded; }
-    bool isPaused() const { return m_paused; }
+    bool isRunning() const { return m_gameLoaded.load(std::memory_order_acquire); }
+    bool isPaused() const { return m_paused.load(std::memory_order_acquire); }
     bool isDualScreenGame() const { return m_dualScreen; }
-    bool isFastForward() const { return m_fastForward; }
-    bool isRewinding() const { return m_rewinding; }
+    bool isFastForward() const { return m_fastForward.load(std::memory_order_acquire); }
+    bool isRewinding() const { return m_rewinding.load(std::memory_order_acquire); }
+    bool requestedHwRender() const { return m_requestedHwRender; }
     const RomEntry &activeRom() const { return m_activeRom; }
     QString coreName() const { return m_coreName; }
     double targetFps() const { return m_targetFps; }
@@ -46,28 +62,29 @@ public:
     void setPaused(bool paused);
     void setFastForward(bool enabled, int multiplier = 3);
     void setRewinding(bool enabled);
-    void setRewindEnabled(bool enabled) { m_rewindEnabled = enabled; }
+    void setRewindEnabled(bool enabled) { m_rewindEnabled.store(enabled, std::memory_order_relaxed); }
     void setAudioVolume(int percent); // 0..100
-    void setMuteAudio(bool mute) { m_muteAudio = mute; }
+    void setMuteAudio(bool mute) { m_muteAudio.store(mute, std::memory_order_relaxed); }
     void resetGame();
 
-    // Save/Load states (0..5) + SRAM persistence
+    // Save/Load states (0..5) + SRAM persistence (synchronized safely with m_emuThread!)
     bool saveState(int slot, const QImage &thumbOverride = {});
     bool loadState(int slot);
     void flushSaveRam();
 
-    // Input setters (from keyboard / DuoGamepad / DS bottom touchscreen)
+    // Thread-safe input setters (from keyboard / DuoGamepad / DS bottom touchscreen)
     void setButtonState(int retroJoypadId, bool pressed);
     void setAnalogState(int index, int axis, int16_t value);
     void setPointerState(bool pressed, int16_t rx, int16_t ry);
     void clearAllInputs();
 
-    // Latest RGBA frame buffer snapshot (for direct thumbnail capture)
+    // Latest frame snapshot (for thumbnail capture) & telemetry
     QImage captureFrameImage(bool topHalfOnly = false) const;
-    quint64 frameCount() const { return m_frameCount; }
+    quint64 frameCount() const { return m_frameCount.load(std::memory_order_relaxed); }
+    HostFrameStats latestStats() const;
 
 Q_SIGNALS:
-    void frameReady(const uint8_t *rgba, int width, int height, float aspect, bool dualScreen);
+    void framePacketReady(std::shared_ptr<const duoretroid::FramePacket> packet);
     void statsUpdated(double fps, double frameMs);
     void coreMessage(const QString &msg);
     void stateSaved(int slot, const QString &thumbPath);
@@ -113,10 +130,13 @@ private:
     bool handleEnvironment(unsigned cmd, void *data);
     void handleVideo(const void *data, unsigned width, unsigned height, size_t pitch);
     void pushAudioFrames(const int16_t *stereoFrames, size_t frames);
-    void onFrameTick();
+    void emuThreadLoop();
+    bool runOnEmuThreadSync(std::function<bool()> fn);
     void loadSaveRam();
+    void flushSaveRamUnlocked();
     void startAudioThread(double sampleRate);
     void stopAudioThread();
+    bool extractRomFromZipIfNeeded(const QString &zipPath, const QString &validExts, QString &outTempPath);
 
     RomEntry m_activeRom;
     SystemSpec m_activeSys;
@@ -128,55 +148,76 @@ private:
     QString m_tempExtractedRom;
 
     bool m_coreInited = false;
-    bool m_gameLoaded = false;
-    bool m_paused = false;
+    std::atomic<bool> m_gameLoaded{false};
+    std::atomic<bool> m_paused{false};
     bool m_dualScreen = false;
-    bool m_fastForward = false;
-    int m_fastForwardRate = 3;
-    bool m_rewinding = false;
-    bool m_rewindEnabled = true;
+    bool m_requestedHwRender = false;
+    std::atomic<bool> m_fastForward{false};
+    std::atomic<int> m_fastForwardRate{3};
+    std::atomic<bool> m_rewinding{false};
+    std::atomic<bool> m_rewindEnabled{true};
+    bool m_rewindAutoThrottled = false;
+    int m_rewindStride = 15;
 
     enum retro_pixel_format m_pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
     double m_targetFps = 60.0;
     double m_sampleRate = 48000.0;
     float m_aspectRatio = 4.0f / 3.0f;
 
-    std::vector<uint8_t> m_rgbaBuf;
-    int m_frameW = 0;
-    int m_frameH = 0;
+    // Zero-copy latest packet + sequence counter
+    mutable std::mutex m_frameMtx;
+    std::shared_ptr<const FramePacket> m_latestPacket;
+    uint64_t m_frameSeq = 0;
 
-    // Input state
-    std::array<bool, 16> m_buttons{};
-    std::array<int16_t, 4> m_analogs{}; // Lx, Ly, Rx, Ry
-    bool m_pointerPressed = false;
-    int16_t m_pointerX = 0;
-    int16_t m_pointerY = 0;
+    // Atomic / lock-free input state (GUI thread writes, A73 emu thread reads!)
+    std::atomic<uint16_t> m_buttonMask{0};
+    std::array<std::atomic<int16_t>, 4> m_analogs{}; // Lx, Ly, Rx, Ry
+    std::atomic<bool> m_pointerPressed{false};
+    std::atomic<int16_t> m_pointerX{0};
+    std::atomic<int16_t> m_pointerY{0};
 
-    // Core options storage
+    // Core options storage (V0 + V1 + V2)
     QHash<QByteArray, QByteArray> m_coreVars;
 
-    // Frame pacing & stats
-    QTimer *m_tickTimer = nullptr;
+    // Dedicated A73 real-time emulation thread + command queue
+    std::thread m_emuThread;
+    std::atomic<bool> m_emuStop{false};
+    std::mutex m_cmdMtx;
+    std::condition_variable m_cmdCv;
+    std::function<bool()> m_pendingCmd;
+    bool m_pendingCmdResult = false;
+    bool m_pendingCmdDone = false;
+
     QTimer *m_sramTimer = nullptr;
-    QElapsedTimer m_frameClock;
-    QElapsedTimer m_fpsClock;
-    double m_accumMs = 0.0;
-    int m_fpsFrames = 0;
-    double m_lastFrameMs = 16.67;
-    quint64 m_frameCount = 0;
+    std::atomic<uint64_t> m_frameCount{0};
+
+    mutable std::mutex m_statsMtx;
+    HostFrameStats m_stats;
 
     // Rewind ring buffer (max 60 snapshots / 24 MB)
     std::deque<QByteArray> m_rewindRing;
     size_t m_rewindTotalBytes = 0;
 
-    // PipeWire-Pulse async audio ring
+    // Lock-free SPSC audio ring + Dynamic Rate Control (DRC) + Pulse/PipeWire thread
+    static constexpr size_t kAudioRingFrames = 8192; // ~170ms @ 48kHz, power-of-2
+    std::vector<int16_t> m_audioRing;
+    std::atomic<uint32_t> m_audioWritePos{0};
+    std::atomic<uint32_t> m_audioReadPos{0};
+    std::atomic<uint32_t> m_audioUnderruns{0};
+    double m_drcFrac = 0.0;
+    double m_drcRatio = 1.0;
+    int16_t m_drcPrevL = 0;
+    int16_t m_drcPrevR = 0;
+
     void *m_pulseDl = nullptr;
     std::thread m_audioThread;
     std::atomic<bool> m_audioStop{false};
     std::atomic<int> m_audioVolume{90};
     std::atomic<bool> m_muteAudio{false};
-    std::mutex m_audioMtx;
-    std::vector<int16_t> m_audioFifo;
+    std::mutex m_audioWakeMtx;
+    std::condition_variable m_audioWakeCv;
 };
 
 } // namespace duoretroid
+
+Q_DECLARE_METATYPE(std::shared_ptr<const duoretroid::FramePacket>)

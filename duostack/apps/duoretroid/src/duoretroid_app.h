@@ -23,6 +23,7 @@ class QListWidget;
 class QPushButton;
 class QStackedWidget;
 class QTimer;
+class QUdpSocket;
 class QVBoxLayout;
 
 namespace duoshared {
@@ -69,6 +70,7 @@ private:
     QLabel *m_sysBadgeLabel = nullptr;
     QLabel *m_titleLabel = nullptr;
     QLabel *m_metaLabel = nullptr;
+    QLabel *m_engineSpecLabel = nullptr;
     QLabel *m_hintLabel = nullptr;
     QFrame *m_slotsStrip = nullptr;
     QVector<QLabel *> m_slotPreviews;
@@ -103,6 +105,7 @@ public:
 
     void launchRom(const RomEntry &rom, const QString &explicitCoreOverride = {});
     void stopActiveGame();
+    HostFrameStats liveHostStats() const { return m_host ? m_host->latestStats() : HostFrameStats{}; }
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -125,6 +128,9 @@ private:
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoScreenInhibitor *m_inhibitor = nullptr;
     QPointer<QProcess> m_standaloneProc;
+    QUdpSocket *m_raUdp = nullptr;
+    bool m_retroArchIpcActive = false;
+    int m_raCurrentSlot = 0;
 
     // Root Deck Stack: 0 = Main Tabs (Library/Cores/Settings/Pod), 1 = Full-Bleed DS Bottom Touch
     QStackedWidget *m_rootStack = nullptr;
@@ -217,7 +223,10 @@ private:
     void onSelectedRomChanged();
 
     void launchEmbeddedCore(const QString &corePath, const RomEntry &rom, const SystemSpec &sys);
+    void launchRetroArchVulkan(const QString &corePath, const RomEntry &rom, const SystemSpec &sys);
     void launchStandaloneEmulator(const QString &emuBin, const RomEntry &rom, const SystemSpec &sys);
+    void sendRetroArchCmd(const QByteArray &cmd);
+    void selectRetroArchSlot(int slot);
 
     void setDeckSleep(bool asleep);
     void resetInGameIdleTimer();

@@ -100,6 +100,7 @@ struct SystemSpec {
     QStringList standaloneBins;   // Optional standalone emulator executables (launched via duo-gamemode)
     bool dualScreen = false;      // True for NDS / 3DS
     bool preferStandalone = false;// True for GC / 3DS / heavy PSP when standalone exists
+    bool prefersVulkanHw = false; // True for 3D HW-render cores routed to RetroArch Turnip Vulkan 1.3 + UDP Pod
 };
 
 struct RomEntry {
@@ -156,7 +157,7 @@ struct RetroidConfig {
     QString screenScraperPass;
     // Custom URLs (overridable for tests or mirrors)
     QString thumbnailBaseUrl = QStringLiteral("https://thumbnails.libretro.com");
-    QString buildbotBaseUrl = QStringLiteral("https://buildbot.libretro.com/nightly/linux/armv8-neon-hf-abi/latest");
+    QString buildbotBaseUrl = QStringLiteral("https://buildbot.libretro.com/nightly/linux/aarch64/latest");
     // Per-system preferred core overrides (systemId -> coreName or "standalone:<bin>")
     QHash<QString, QString> systemCoreOverrides;
 };
@@ -167,85 +168,85 @@ inline QVector<SystemSpec> defaultSystemSpecs() {
          QStringLiteral("Nintendo - Nintendo Entertainment System"), QStringLiteral("#EF4444"), QStringLiteral("crt"),
          {QStringLiteral("nes"), QStringLiteral("fds"), QStringLiteral("unf"), QStringLiteral("zip")},
          {QStringLiteral("nestopia"), QStringLiteral("fceumm"), QStringLiteral("mesen")},
-         {QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("snes"), QStringLiteral("SNES"), QStringLiteral("Super Nintendo"),
          QStringLiteral("Nintendo - Super Nintendo Entertainment System"), QStringLiteral("#8B5CF6"), QStringLiteral("crt"),
          {QStringLiteral("sfc"), QStringLiteral("smc"), QStringLiteral("fig"), QStringLiteral("zip")},
-         {QStringLiteral("snes9x"), QStringLiteral("bsnes_mercury_balanced"), QStringLiteral("bsnes_mercury_performance"), QStringLiteral("snes9x2010")},
-         {QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("snes9x"), QStringLiteral("bsnes_mercury_performance"), QStringLiteral("bsnes_mercury_balanced"), QStringLiteral("snes9x2010")},
+         {QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("gb"), QStringLiteral("GB"), QStringLiteral("Game Boy"),
          QStringLiteral("Nintendo - Game Boy"), QStringLiteral("#84CC16"), QStringLiteral("lcd"),
          {QStringLiteral("gb"), QStringLiteral("zip")},
-         {QStringLiteral("gambatte"), QStringLiteral("sameboy"), QStringLiteral("mgba")},
-         {QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("gambatte"), QStringLiteral("mgba")},
+         {QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("gbc"), QStringLiteral("GBC"), QStringLiteral("Game Boy Color"),
          QStringLiteral("Nintendo - Game Boy Color"), QStringLiteral("#22C55E"), QStringLiteral("lcd"),
          {QStringLiteral("gbc"), QStringLiteral("zip")},
-         {QStringLiteral("gambatte"), QStringLiteral("sameboy"), QStringLiteral("mgba")},
-         {QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("gambatte"), QStringLiteral("mgba")},
+         {QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("gba"), QStringLiteral("GBA"), QStringLiteral("Game Boy Advance"),
          QStringLiteral("Nintendo - Game Boy Advance"), QStringLiteral("#6366F1"), QStringLiteral("lcd"),
          {QStringLiteral("gba"), QStringLiteral("zip")},
-         {QStringLiteral("mgba"), QStringLiteral("vba_next"), QStringLiteral("gpsp")},
-         {QStringLiteral("mgba-qt"), QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("mgba"), QStringLiteral("gpsp")},
+         {QStringLiteral("mgba-qt"), QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("nds"), QStringLiteral("NDS"), QStringLiteral("Nintendo DS (Dual Screen)"),
          QStringLiteral("Nintendo - Nintendo DS"), QStringLiteral("#06B6D4"), QStringLiteral("lcd"),
          {QStringLiteral("nds"), QStringLiteral("dsi"), QStringLiteral("zip")},
-         {QStringLiteral("melondsds"), QStringLiteral("melonds"), QStringLiteral("desmume")},
-         {QStringLiteral("melonds"), QStringLiteral("retroarch")}, true, false},
+         {QStringLiteral("melonds"), QStringLiteral("melondsds"), QStringLiteral("desmume")},
+         {QStringLiteral("melonds"), QStringLiteral("retroarch")}, true, false, false},
 
         {QStringLiteral("n64"), QStringLiteral("N64"), QStringLiteral("Nintendo 64"),
          QStringLiteral("Nintendo - Nintendo 64"), QStringLiteral("#10B981"), QStringLiteral("sharp"),
          {QStringLiteral("z64"), QStringLiteral("n64"), QStringLiteral("v64"), QStringLiteral("zip")},
          {QStringLiteral("mupen64plus_next"), QStringLiteral("parallel_n64")},
-         {QStringLiteral("mupen64plus"), QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("mupen64plus"), QStringLiteral("retroarch")}, false, false, true},
 
         {QStringLiteral("psx"), QStringLiteral("PS1"), QStringLiteral("Sony PlayStation"),
          QStringLiteral("Sony - PlayStation"), QStringLiteral("#3B82F6"), QStringLiteral("crt"),
          {QStringLiteral("chd"), QStringLiteral("cue"), QStringLiteral("bin"), QStringLiteral("pbp"), QStringLiteral("m3u"), QStringLiteral("iso")},
-         {QStringLiteral("swanstation"), QStringLiteral("pcsx_rearmed"), QStringLiteral("mednafen_psx")},
-         {QStringLiteral("duckstation-qt"), QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("pcsx_rearmed"), QStringLiteral("swanstation"), QStringLiteral("mednafen_psx")},
+         {QStringLiteral("duckstation-qt"), QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("megadrive"), QStringLiteral("Genesis"), QStringLiteral("Sega Genesis / Mega Drive"),
          QStringLiteral("Sega - Mega Drive - Genesis"), QStringLiteral("#0EA5E9"), QStringLiteral("crt"),
          {QStringLiteral("md"), QStringLiteral("gen"), QStringLiteral("smd"), QStringLiteral("bin"), QStringLiteral("zip")},
          {QStringLiteral("genesis_plus_gx"), QStringLiteral("picodrive")},
-         {QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("psp"), QStringLiteral("PSP"), QStringLiteral("PlayStation Portable"),
          QStringLiteral("Sony - PlayStation Portable"), QStringLiteral("#F43F5E"), QStringLiteral("sharp"),
          {QStringLiteral("iso"), QStringLiteral("cso"), QStringLiteral("chd"), QStringLiteral("pbp")},
          {QStringLiteral("ppsspp")},
-         {QStringLiteral("PPSSPPSDL"), QStringLiteral("ppsspp"), QStringLiteral("retroarch")}, false, true},
+         {QStringLiteral("PPSSPPSDL"), QStringLiteral("ppsspp"), QStringLiteral("retroarch")}, false, true, true},
 
         {QStringLiteral("dc"), QStringLiteral("Dreamcast"), QStringLiteral("Sega Dreamcast"),
          QStringLiteral("Sega - Dreamcast"), QStringLiteral("#F97316"), QStringLiteral("sharp"),
          {QStringLiteral("chd"), QStringLiteral("cdi"), QStringLiteral("gdi"), QStringLiteral("cue")},
          {QStringLiteral("flycast")},
-         {QStringLiteral("flycast"), QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("flycast"), QStringLiteral("retroarch")}, false, false, true},
 
         {QStringLiteral("arcade"), QStringLiteral("Arcade"), QStringLiteral("Arcade (FBNeo / MAME)"),
          QStringLiteral("FBNeo - Arcade Games"), QStringLiteral("#F59E0B"), QStringLiteral("crt"),
          {QStringLiteral("zip"), QStringLiteral("7z")},
          {QStringLiteral("fbneo"), QStringLiteral("mame2003_plus")},
-         {QStringLiteral("retroarch")}, false, false},
+         {QStringLiteral("retroarch")}, false, false, false},
 
         {QStringLiteral("gc"), QStringLiteral("GameCube"), QStringLiteral("Nintendo GameCube"),
          QStringLiteral("Nintendo - GameCube"), QStringLiteral("#A855F7"), QStringLiteral("sharp"),
          {QStringLiteral("rvz"), QStringLiteral("iso"), QStringLiteral("gcm"), QStringLiteral("ciso"), QStringLiteral("gcz")},
          {QStringLiteral("dolphin")},
-         {QStringLiteral("dolphin-emu-nogui"), QStringLiteral("dolphin-emu")}, false, true},
+         {QStringLiteral("dolphin-emu-nogui"), QStringLiteral("dolphin-emu")}, false, true, true},
 
         {QStringLiteral("3ds"), QStringLiteral("3DS"), QStringLiteral("Nintendo 3DS (Dual Screen)"),
          QStringLiteral("Nintendo - Nintendo 3DS"), QStringLiteral("#EC4899"), QStringLiteral("sharp"),
          {QStringLiteral("3ds"), QStringLiteral("cci"), QStringLiteral("cxi"), QStringLiteral("cia")},
-         {QStringLiteral("citra"), QStringLiteral("azahar")},
-         {QStringLiteral("azahar"), QStringLiteral("citra-qt"), QStringLiteral("citra")}, true, true},
+         {QStringLiteral("citra")},
+         {QStringLiteral("azahar"), QStringLiteral("citra-qt"), QStringLiteral("citra")}, true, true, true},
     };
 }
 

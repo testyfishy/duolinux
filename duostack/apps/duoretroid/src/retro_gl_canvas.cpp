@@ -1,6 +1,7 @@
 #include "retro_gl_canvas.h"
 
 #include <QMouseEvent>
+#include <QSurfaceFormat>
 
 #include <algorithm>
 #include <cmath>
@@ -20,26 +21,50 @@ void main() {
 }
 )";
 
-// Single unified lightweight fragment shader supporting Sharp (0), Integer (1), LCD Grid (2), and CRT Scanlines (3).
+// Unified zero-overhead Adreno 610 GLES fragment shader:
+//   - Zero-cost BGR->RGB swizzle for native XRGB8888 cores (uSwizzleBGR == 1)
+//   - Mode 0 (SharpBilinear): true analytic sharp-bilinear (crisp pixels + zero shimmer on 16:9 non-integer scale!)
+//   - Mode 1 (IntegerPixel): exact nearest integer pixels
+//   - Mode 2 (LcdGrid): subtle retro handheld subpixel LCD grid (GB/GBC/GBA/NDS)
+//   - Mode 3 (CrtScanlines): subtle warm CRT scanlines (NES/SNES/Genesis/PS1/Arcade)
 const char *kFragSrc = R"(
 #ifdef GL_ES
-precision mediump float;
+precision highp float;
 #endif
 uniform sampler2D uTex;
 uniform vec2 uSrcSize;
+uniform vec2 uScale;
 uniform int uMode;
+uniform int uSwizzleBGR;
 varying vec2 vUV;
+
+vec3 sampleSrc(vec2 uv) {
+    vec4 s = texture2D(uTex, uv);
+    return (uSwizzleBGR != 0) ? s.bgr : s.rgb;
+}
+
 void main() {
-    vec3 col = texture2D(uTex, vUV).rgb;
+    vec2 uv = vUV;
+    if (uMode == 0) {
+        // True Sharp Bilinear: clamp interpolation strictly to the 1-output-pixel transition band between texels
+        vec2 texel = vUV * uSrcSize;
+        vec2 texelFloor = floor(texel);
+        vec2 f = texel - texelFloor;
+        vec2 sharpScale = max(vec2(1.0), floor(uScale));
+        vec2 regionRange = 0.5 - 0.5 / sharpScale;
+        vec2 centerDist = f - 0.5;
+        vec2 fMod = (centerDist - clamp(centerDist, -regionRange, regionRange)) * sharpScale + 0.5;
+        uv = (texelFloor + fMod) / uSrcSize;
+    }
+
+    vec3 col = sampleSrc(uv);
+
     if (uMode == 2) {
-        // Subtle retro handheld subpixel LCD grid
         vec2 cell = fract(vUV * uSrcSize);
         float gx = smoothstep(0.0, 0.09, cell.x) * smoothstep(1.0, 0.91, cell.x);
         float gy = smoothstep(0.0, 0.09, cell.y) * smoothstep(1.0, 0.91, cell.y);
-        float grid = mix(0.84, 1.0, gx * gy);
-        col *= grid;
+        col *= mix(0.84, 1.0, gx * gy);
     } else if (uMode == 3) {
-        // Subtle warm CRT scanlines
         float scan = 0.88 + 0.12 * sin(vUV.y * uSrcSize.y * 6.2831853);
         col *= scan;
     }
@@ -47,10 +72,31 @@ void main() {
 }
 )";
 
+QImage packetToQImage(const FramePacket &pkt) {
+    if (pkt.width <= 0 || pkt.height <= 0 || pkt.pixels.empty())
+        return {};
+    if (pkt.format == FramePixelFormat::Rgb565) {
+        QImage img(pkt.pixels.data(), pkt.width, pkt.height, pkt.width * 2, QImage::Format_RGB16);
+        return img.convertToFormat(QImage::Format_RGB888);
+    }
+    if (pkt.format == FramePixelFormat::Xrgb8888) {
+        QImage img(pkt.pixels.data(), pkt.width, pkt.height, pkt.width * 4, QImage::Format_RGB32);
+        return img.convertToFormat(QImage::Format_RGB888);
+    }
+    QImage img(pkt.pixels.data(), pkt.width, pkt.height, pkt.width * 4, QImage::Format_RGBA8888);
+    return img.copy();
+}
+
 } // namespace
 
 RetroGlCanvas::RetroGlCanvas(QWidget *parent)
     : QOpenGLWidget(parent) {
+    // Opaque surface hints KWin Wayland toward lower-overhead compositing / direct scanout
+    QSurfaceFormat fmt = format();
+    fmt.setAlphaBufferSize(0);
+    fmt.setSwapInterval(1);
+    setFormat(fmt);
+
     setAttribute(Qt::WA_OpaquePaintEvent, true);
     setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
     setFocusPolicy(Qt::StrongFocus);
@@ -86,42 +132,49 @@ void RetroGlCanvas::setBackgroundColor(const QColor &color) {
     update();
 }
 
-void RetroGlCanvas::presentFrame(const uint8_t *rgba, int width, int height, float displayAspect) {
-    if (!rgba || width <= 0 || height <= 0)
+void RetroGlCanvas::presentFrame(const std::shared_ptr<const FramePacket> &packet) {
+    if (!packet || packet->width <= 0 || packet->height <= 0 || packet->pixels.empty())
         return;
-    const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    if (m_frameRgba.size() != bytes)
-        m_frameRgba.resize(bytes);
-    std::memcpy(m_frameRgba.data(), rgba, bytes);
-    m_frameW = width;
-    m_frameH = height;
-    if (displayAspect > 0.1f && displayAspect < 6.0f)
-        m_displayAspect = displayAspect;
+    m_frame = packet;
     m_frameDirty = true;
-    m_hasFrame = true;
     update();
 }
 
+void RetroGlCanvas::presentFrame(const uint8_t *rgba, int width, int height, float displayAspect) {
+    if (!rgba || width <= 0 || height <= 0)
+        return;
+    auto pkt = std::make_shared<FramePacket>();
+    pkt->width = width;
+    pkt->height = height;
+    pkt->aspect = (displayAspect > 0.1f && displayAspect < 6.0f) ? displayAspect : (4.0f / 3.0f);
+    pkt->format = FramePixelFormat::Rgba8888;
+    pkt->sequence = m_uploadedSeq + 1;
+    const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    pkt->pixels.resize(bytes);
+    std::memcpy(pkt->pixels.data(), rgba, bytes);
+    presentFrame(pkt);
+}
+
 void RetroGlCanvas::clearFrame() {
-    m_hasFrame = false;
+    m_frame.reset();
     m_frameDirty = false;
-    m_frameW = 0;
-    m_frameH = 0;
-    m_frameRgba.clear();
+    m_uploadedSeq = 0;
     update();
 }
 
 QImage RetroGlCanvas::captureThumbnail(const QSize &targetSize) const {
-    if (!m_hasFrame || m_frameW <= 0 || m_frameH <= 0 || m_frameRgba.empty())
+    if (!m_frame)
         return {};
-    const QImage full(m_frameRgba.data(), m_frameW, m_frameH, m_frameW * 4, QImage::Format_RGBA8888);
+    const QImage full = packetToQImage(*m_frame);
+    if (full.isNull())
+        return {};
     QImage sliceImg;
     if (m_slice == CanvasSlice::TopHalf)
-        sliceImg = full.copy(0, 0, m_frameW, m_frameH / 2);
+        sliceImg = full.copy(0, 0, full.width(), full.height() / 2);
     else if (m_slice == CanvasSlice::BottomHalf)
-        sliceImg = full.copy(0, m_frameH / 2, m_frameW, m_frameH - m_frameH / 2);
+        sliceImg = full.copy(0, full.height() / 2, full.width(), full.height() - full.height() / 2);
     else
-        sliceImg = full.copy();
+        sliceImg = full;
     return sliceImg.scaled(targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
@@ -138,8 +191,8 @@ void RetroGlCanvas::initializeGL() {
     glBindTexture(GL_TEXTURE_2D, m_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -148,21 +201,23 @@ void RetroGlCanvas::resizeGL(int, int) {
 }
 
 QRectF RetroGlCanvas::computeTargetRect(int vpW, int vpH) const {
-    if (vpW <= 0 || vpH <= 0 || m_frameW <= 0 || m_frameH <= 0)
+    if (vpW <= 0 || vpH <= 0 || !m_frame || m_frame->width <= 0 || m_frame->height <= 0)
         return QRectF(0, 0, vpW, vpH);
 
-    const int effH = (m_slice == CanvasSlice::Full) ? m_frameH : std::max(1, m_frameH / 2);
+    const int fw = m_frame->width;
+    const int fh = m_frame->height;
+    const int effH = (m_slice == CanvasSlice::Full) ? fh : std::max(1, fh / 2);
     float aspect = (m_slice == CanvasSlice::Full)
-                       ? m_displayAspect
-                       : (static_cast<float>(m_frameW) / static_cast<float>(effH));
+                       ? m_frame->aspect
+                       : (static_cast<float>(fw) / static_cast<float>(effH));
     if (aspect <= 0.1f)
-        aspect = static_cast<float>(m_frameW) / static_cast<float>(effH);
+        aspect = static_cast<float>(fw) / static_cast<float>(effH);
 
     if (m_shader == ShaderPreset::IntegerPixel) {
-        const int sx = std::max(1, vpW / m_frameW);
+        const int sx = std::max(1, vpW / fw);
         const int sy = std::max(1, vpH / effH);
         const int scale = std::min(sx, sy);
-        const double rw = static_cast<double>(m_frameW * scale);
+        const double rw = static_cast<double>(fw * scale);
         const double rh = static_cast<double>(effH * scale);
         return QRectF((vpW - rw) * 0.5, (vpH - rh) * 0.5, rw, rh);
     }
@@ -179,6 +234,9 @@ QRectF RetroGlCanvas::computeTargetRect(int vpW, int vpH) const {
 }
 
 void RetroGlCanvas::paintGL() {
+    QElapsedTimer paintClk;
+    paintClk.start();
+
     const qreal dpr = devicePixelRatioF();
     const int vpW = std::max(1, static_cast<int>(std::lround(width() * dpr)));
     const int vpH = std::max(1, static_cast<int>(std::lround(height() * dpr)));
@@ -187,27 +245,34 @@ void RetroGlCanvas::paintGL() {
     glClearColor(m_bgColor.redF(), m_bgColor.greenF(), m_bgColor.blueF(), 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (!m_hasFrame || !m_prog || !m_prog->isLinked() || m_tex == 0)
+    const auto pkt = m_frame;
+    if (!pkt || !m_prog || !m_prog->isLinked() || m_tex == 0)
         return;
 
     glBindTexture(GL_TEXTURE_2D, m_tex);
-    if (m_frameDirty && !m_frameRgba.empty()) {
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        if (m_texW != m_frameW || m_texH != m_frameH) {
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_frameW, m_frameH, 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, m_frameRgba.data());
-            m_texW = m_frameW;
-            m_texH = m_frameH;
+    if (m_frameDirty && (pkt->sequence == 0 || pkt->sequence != m_uploadedSeq)) {
+        const bool is565 = (pkt->format == FramePixelFormat::Rgb565);
+        const GLint align = is565 ? 2 : 4;
+        const GLenum glFmt = is565 ? GL_RGB : GL_RGBA;
+        const GLenum glType = is565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
+        glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+
+        if (m_texW != pkt->width || m_texH != pkt->height || m_texFmt != pkt->format) {
+            glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(glFmt), pkt->width, pkt->height, 0,
+                         glFmt, glType, pkt->pixels.data());
+            m_texW = pkt->width;
+            m_texH = pkt->height;
+            m_texFmt = pkt->format;
         } else {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, m_frameW, m_frameH,
-                            GL_RGBA, GL_UNSIGNED_BYTE, m_frameRgba.data());
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pkt->width, pkt->height,
+                            glFmt, glType, pkt->pixels.data());
         }
+        m_uploadedSeq = pkt->sequence;
         m_frameDirty = false;
     }
 
-    const GLint filter = (m_shader == ShaderPreset::IntegerPixel || m_shader == ShaderPreset::SharpBilinear)
-                             ? GL_NEAREST
-                             : GL_LINEAR;
+    // Integer uses GL_NEAREST; SharpBilinear, LCD Grid & CRT use GL_LINEAR (SharpBilinear sharpens analytically!)
+    const GLint filter = (m_shader == ShaderPreset::IntegerPixel) ? GL_NEAREST : GL_LINEAR;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 
@@ -215,7 +280,6 @@ void RetroGlCanvas::paintGL() {
     m_lastDrawRect = QRectF(targetPx.x() / dpr, targetPx.y() / dpr,
                             targetPx.width() / dpr, targetPx.height() / dpr);
 
-    // Convert pixel rect to NDC [-1, 1]
     const float x0 = static_cast<float>((targetPx.left() / vpW) * 2.0 - 1.0);
     const float x1 = static_cast<float>((targetPx.right() / vpW) * 2.0 - 1.0);
     const float yTop = static_cast<float>(1.0 - (targetPx.top() / vpH) * 2.0);
@@ -238,10 +302,17 @@ void RetroGlCanvas::paintGL() {
         x1, yBot, 1.0f, vBot,
     };
 
+    const float effH = (m_slice == CanvasSlice::Full) ? static_cast<float>(pkt->height)
+                                                      : std::max(1.0f, static_cast<float>(pkt->height) * 0.5f);
+    const float scaleX = static_cast<float>(targetPx.width()) / std::max(1.0f, static_cast<float>(pkt->width));
+    const float scaleY = static_cast<float>(targetPx.height()) / effH;
+
     m_prog->bind();
     m_prog->setUniformValue("uTex", 0);
-    m_prog->setUniformValue("uSrcSize", QVector2D(static_cast<float>(m_frameW), static_cast<float>(m_frameH)));
+    m_prog->setUniformValue("uSrcSize", QVector2D(static_cast<float>(pkt->width), static_cast<float>(pkt->height)));
+    m_prog->setUniformValue("uScale", QVector2D(scaleX, scaleY));
     m_prog->setUniformValue("uMode", static_cast<int>(m_shader));
+    m_prog->setUniformValue("uSwizzleBGR", (pkt->format == FramePixelFormat::Xrgb8888) ? 1 : 0);
 
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
@@ -253,6 +324,7 @@ void RetroGlCanvas::paintGL() {
 
     m_prog->release();
     glBindTexture(GL_TEXTURE_2D, 0);
+    m_lastPaintMs = static_cast<double>(paintClk.nsecsElapsed()) * 1e-6;
 }
 
 void RetroGlCanvas::emitMappedPointer(const QPointF &localPos, bool pressed) {
@@ -271,7 +343,6 @@ void RetroGlCanvas::emitMappedPointer(const QPointF &localPos, bool pressed) {
 void RetroGlCanvas::mousePressEvent(QMouseEvent *event) {
     if (m_touchPointerEnabled) {
         const QPointF pt = event->position();
-        // Top-right 64x64 corner double-tap opens the DS Quick Menu overlay without interfering with gameplay
         if (pt.x() >= width() - 64 && pt.y() <= 64) {
             if (m_cornerTapTimer.isValid() && m_cornerTapTimer.elapsed() <= 420) {
                 m_cornerTapTimer.invalidate();

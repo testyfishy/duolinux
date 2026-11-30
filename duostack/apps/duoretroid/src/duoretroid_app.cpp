@@ -20,6 +20,7 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHostAddress>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,11 +31,13 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUdpSocket>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -162,6 +165,12 @@ void RetroidStageWindow::buildUi() {
     m_metaLabel->setStyleSheet(QStringLiteral(
         "color: #CBD5E1; font-size: 16px; line-height: 1.4; background: transparent; border: none;"));
 
+    m_engineSpecLabel = new QLabel(QStringLiteral("Engine: Native C++20 A73 Thread · Zero-Copy GLES 3.2 · DRC Audio"), m_heroCard);
+    m_engineSpecLabel->setWordWrap(true);
+    m_engineSpecLabel->setStyleSheet(QStringLiteral(
+        "color: #67E8F9; background: rgba(14,116,144,0.18); border: 1px solid rgba(34,211,238,0.35);"
+        "border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 700;"));
+
     // Save-State Thumbnail Filmstrip (shows live PNG screenshots of saved slots!)
     m_slotsStrip = new QFrame(m_heroCard);
     m_slotsStrip->setStyleSheet(QStringLiteral(
@@ -194,6 +203,7 @@ void RetroidStageWindow::buildUi() {
 
     infoCol->addWidget(m_titleLabel);
     infoCol->addWidget(m_metaLabel);
+    infoCol->addWidget(m_engineSpecLabel);
     infoCol->addStretch(1);
     infoCol->addWidget(m_slotsStrip);
     infoCol->addWidget(m_hintLabel);
@@ -347,16 +357,29 @@ void RetroidStageWindow::showBrowseShowcase(const RomEntry *rom,
     m_titleLabel->setText(rom->favorite ? (QStringLiteral("★ ") + rom->title) : rom->title);
 
     QString coreLabel = QStringLiteral("No core installed (open Cores & BIOS)");
+    QString engineLine = QStringLiteral("⚙ Missing Core — open Cores & BIOS tab to install ARM64 core");
+    const QString shaderLbl = shaderPresetLabel(parseShaderPreset(rom->shaderOverride.isEmpty() ? (sys ? sys->defaultShader : QStringLiteral("sharp")) : rom->shaderOverride));
     if (m_lib) {
         const QString corePath = m_lib->resolveCorePathForRom(*rom);
         const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom->systemId);
-        if (sys && sys->preferStandalone && !standalone.isEmpty())
-            coreLabel = QStringLiteral("Standalone: %1 (duo-gamemode)").arg(QFileInfo(standalone).fileName());
-        else if (!corePath.isEmpty())
-            coreLabel = QStringLiteral("Embedded libretro: %1").arg(QFileInfo(corePath).baseName());
-        else if (!standalone.isEmpty())
+        const bool hasRa = !QStandardPaths::findExecutable(QStringLiteral("retroarch")).isEmpty();
+        if (sys && sys->preferStandalone && !standalone.isEmpty() && !standalone.endsWith(QLatin1String("retroarch"))) {
             coreLabel = QStringLiteral("Standalone: %1").arg(QFileInfo(standalone).fileName());
+            engineLine = QStringLiteral("⚡ Standalone (%1) · duo-gamemode A73 · Turnip Vulkan 1.3").arg(QFileInfo(standalone).fileName());
+        } else if (sys && sys->prefersVulkanHw && !corePath.isEmpty() && hasRa) {
+            coreLabel = QStringLiteral("Turnip Vulkan 1.3 (%1)").arg(QFileInfo(corePath).baseName());
+            engineLine = QStringLiteral("⚡ Turnip Vulkan 1.3 (RetroArch IPC) · Live UDP Companion Pod · A73 Pinned");
+        } else if (!corePath.isEmpty()) {
+            coreLabel = QStringLiteral("Embedded C++: %1").arg(QFileInfo(corePath).baseName());
+            engineLine = QStringLiteral("⚡ Embedded C++ A73 Thread · Zero-Copy GLES · DRC Audio · Shader: %1%2")
+                             .arg(shaderLbl, (sys && sys->dualScreen) ? QStringLiteral(" · Dual-Screen Split") : QString{});
+        } else if (!standalone.isEmpty()) {
+            coreLabel = QStringLiteral("Standalone: %1").arg(QFileInfo(standalone).fileName());
+            engineLine = QStringLiteral("⚡ Standalone (%1) · duo-gamemode A73").arg(QFileInfo(standalone).fileName());
+        }
     }
+    if (m_engineSpecLabel)
+        m_engineSpecLabel->setText(engineLine);
 
     QStringList meta;
     meta.append(formatPlayTime(rom->playTimeSeconds));
@@ -448,6 +471,7 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
 
     m_gamepad = new duoshared::DuoGamepad(this);
     m_inhibitor = new duoshared::DuoScreenInhibitor(QStringLiteral("DuoRetroid"), this);
+    m_raUdp = new QUdpSocket(this);
 
     m_inGameIdleTimer = new QTimer(this);
     m_inGameIdleTimer->setSingleShot(true);
@@ -473,21 +497,24 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
     applyThemeAll();
     qApp->installEventFilter(this);
 
-    // Wire LibretroHost -> Top & Bottom OpenGL ES Canvases
-    connect(m_host, &LibretroHost::frameReady, this,
-            [this](const uint8_t *rgba, int w, int h, float aspect, bool dualScreen) {
+    // Wire A73 LibretroHost -> Top & Bottom Zero-Copy OpenGL ES Canvases (0 extra memcpy across screens!)
+    connect(m_host, &LibretroHost::framePacketReady, this,
+            [this](std::shared_ptr<const duoretroid::FramePacket> pkt) {
+                if (!pkt)
+                    return;
                 if (m_stage && m_stage->gameCanvas())
-                    m_stage->gameCanvas()->presentFrame(rgba, w, h, aspect);
-                if (dualScreen && m_dsBottomCanvas) {
+                    m_stage->gameCanvas()->presentFrame(pkt);
+                if (pkt->dualScreen && m_dsBottomCanvas) {
                     if (m_rootStack->currentIndex() != 1) {
                         m_dsBottomCanvas->setShaderPreset(m_activeShader);
                         m_dsBottomCanvas->setSlice(m_dsSwapped ? CanvasSlice::TopHalf : CanvasSlice::BottomHalf);
                         m_rootStack->setCurrentIndex(1);
                         if (m_stage) m_stage->showGameStage(true, m_dsSwapped, m_activeShader);
                     }
-                    m_dsBottomCanvas->presentFrame(rgba, w, h, aspect);
+                    m_dsBottomCanvas->presentFrame(pkt);
                 }
-            });
+            },
+            Qt::QueuedConnection);
     connect(m_host, &LibretroHost::statsUpdated, this, [this](double fps, double) {
         m_lastFps = fps;
     });
@@ -615,8 +642,8 @@ void RetroidDeckWindow::buildUi() {
     auto *mainPage = new QWidget(this);
     mainPage->setObjectName(QStringLiteral("PageContainer"));
     auto *mLay = new QVBoxLayout(mainPage);
-    mLay->setContentsMargins(10, 6, 10, 6);
-    mLay->setSpacing(6);
+    mLay->setContentsMargins(8, 4, 8, 6);
+    mLay->setSpacing(4);
 
     m_header = new duoshared::DuoHeaderBar(mainPage);
     m_header->addTab(TabLibrary, QStringLiteral("Library"));
@@ -712,6 +739,7 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
 
     // Row 3: Cartridge Grid / List (Adapts to Cocoon Dual / iiSU / ES-DE)
     m_gameList = new QListWidget(pane);
+    m_gameList->setMinimumHeight(140);
     m_gameList->setUniformItemSizes(true);
     m_gameList->setResizeMode(QListView::Adjust);
     m_gameList->setWordWrap(true);
@@ -734,7 +762,8 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     m_libStatusLabel = new QLabel(QStringLiteral("Ready"), pane);
     m_libStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_favBtn = new QPushButton(QStringLiteral("☆ Fav"), pane);
-    m_favBtn->setFixedHeight(38);
+    m_favBtn->setFixedHeight(34);
+    m_favBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 12px; }"));
     m_favBtn->setEnabled(false);
     connect(m_favBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_gameList->currentRow();
@@ -743,7 +772,8 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     });
     m_playBtn = new QPushButton(QStringLiteral("▶ Play"), pane);
     m_playBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_playBtn->setFixedHeight(38);
+    m_playBtn->setFixedHeight(34);
+    m_playBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 16px; }"));
     m_playBtn->setMinimumWidth(130);
     m_playBtn->setEnabled(false);
     connect(m_playBtn, &QPushButton::clicked, this, [this]() {
@@ -806,7 +836,8 @@ QWidget *RetroidDeckWindow::createCoresBiosPane() {
     m_mgmtStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_downloadCoreBtn = new QPushButton(QStringLiteral("⬇ Download / Update Core"), coresPage);
     m_downloadCoreBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_downloadCoreBtn->setFixedHeight(38);
+    m_downloadCoreBtn->setFixedHeight(34);
+    m_downloadCoreBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 14px; }"));
     connect(m_downloadCoreBtn, &QPushButton::clicked, this, [this]() {
         const auto cores = m_lib->listKnownCores();
         const int r = m_coreList->currentRow();
@@ -977,11 +1008,12 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     grid->addWidget(m_extraRootEdit, 4, 1, 1, 3);
 
     auto *btnRow = new QHBoxLayout();
-    btnRow->addWidget(m_settingsStatusLabel, 1);
-    btnRow->addWidget(savePathsBtn);
-    btnRow->addWidget(syncSavesBtn);
+    btnRow->setSpacing(8);
+    btnRow->addWidget(savePathsBtn, 1);
+    btnRow->addWidget(syncSavesBtn, 1);
     grid->addLayout(btnRow, 5, 0, 1, 4);
-    grid->setRowStretch(6, 1);
+    grid->addWidget(m_settingsStatusLabel, 6, 0, 1, 4);
+    grid->setRowStretch(7, 1);
 
     return pane;
 }
@@ -1061,6 +1093,14 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
         btn->setIconSize(QSize(104, 68));
         connect(btn, &QPushButton::clicked, this, [this, i]() {
             m_selectedSlot = i;
+            if (m_retroArchIpcActive) {
+                selectRetroArchSlot(i);
+                sendRetroArchCmd(m_podSaveMode ? QByteArrayLiteral("SAVE_STATE") : QByteArrayLiteral("LOAD_STATE"));
+                if (m_cfg.uiHaptics) duoshared::DuoHaptics::instance().playTick();
+                if (m_stage) m_stage->showToast(m_podSaveMode ? QStringLiteral("💾 Vulkan Saved Slot %1").arg(i + 1)
+                                                              : QStringLiteral("📂 Vulkan Loaded Slot %1").arg(i + 1));
+                return;
+            }
             if (!m_host->isRunning())
                 return;
             if (m_podSaveMode) {
@@ -1081,27 +1121,46 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     m_podPauseBtn = new QPushButton(QStringLiteral("⏸ Pause"), pane);
     m_podPauseBtn->setCheckable(true);
     connect(m_podPauseBtn, &QPushButton::toggled, this, [this](bool p) {
-        m_host->setPaused(p);
+        if (m_retroArchIpcActive)
+            sendRetroArchCmd(QByteArrayLiteral("PAUSE_TOGGLE"));
+        else
+            m_host->setPaused(p);
         m_podPauseBtn->setText(p ? QStringLiteral("▶ Resume") : QStringLiteral("⏸ Pause"));
     });
 
     m_podFfBtn = new QPushButton(QStringLiteral("⏩ FF %1×").arg(m_cfg.fastForwardRate), pane);
     m_podFfBtn->setCheckable(true);
     connect(m_podFfBtn, &QPushButton::toggled, this, [this](bool on) {
-        m_host->setFastForward(on, m_cfg.fastForwardRate);
+        if (m_retroArchIpcActive)
+            sendRetroArchCmd(QByteArrayLiteral("FAST_FORWARD"));
+        else
+            m_host->setFastForward(on, m_cfg.fastForwardRate);
         if (m_stage) m_stage->showToast(on ? QStringLiteral("⏩ Fast-Forward %1×").arg(m_cfg.fastForwardRate) : QStringLiteral("▶ Normal Speed"));
     });
 
     m_podRewindBtn = new QPushButton(QStringLiteral("⏪ Rewind"), pane);
-    connect(m_podRewindBtn, &QPushButton::pressed, this, [this]() { m_host->setRewinding(true); });
-    connect(m_podRewindBtn, &QPushButton::released, this, [this]() { m_host->setRewinding(false); });
+    connect(m_podRewindBtn, &QPushButton::pressed, this, [this]() {
+        if (m_retroArchIpcActive) sendRetroArchCmd(QByteArrayLiteral("REWIND"));
+        else m_host->setRewinding(true);
+    });
+    connect(m_podRewindBtn, &QPushButton::released, this, [this]() {
+        if (!m_retroArchIpcActive) m_host->setRewinding(false);
+    });
 
     m_podShaderBtn = new QPushButton(QStringLiteral("🎨 %1").arg(shaderPresetLabel(m_activeShader)), pane);
-    connect(m_podShaderBtn, &QPushButton::clicked, this, &RetroidDeckWindow::cycleActiveShader);
+    connect(m_podShaderBtn, &QPushButton::clicked, this, [this]() {
+        if (m_retroArchIpcActive)
+            sendRetroArchCmd(QByteArrayLiteral("SHADER_NEXT"));
+        else
+            cycleActiveShader();
+    });
 
     auto *resetBtn = new QPushButton(QStringLiteral("↻ Reset"), pane);
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
-        m_host->resetGame();
+        if (m_retroArchIpcActive)
+            sendRetroArchCmd(QByteArrayLiteral("RESET"));
+        else
+            m_host->resetGame();
         if (m_stage) m_stage->showToast(QStringLiteral("↻ Console Reset"));
     });
 
@@ -1325,16 +1384,16 @@ void RetroidDeckWindow::refreshGameGrid() {
         m_gameList->setViewMode(QListView::IconMode);
         m_gameList->setFlow(QListView::LeftToRight);
         m_gameList->setWrapping(true);
-        m_gameList->setIconSize(QSize(116, 86));
-        m_gameList->setGridSize(QSize(148, 128));
+        m_gameList->setIconSize(QSize(112, 76));
+        m_gameList->setGridSize(QSize(148, 134));
         m_gameList->setSpacing(6);
     } else {
-        // Cocoon Dual: tactile 4x2 cartridge tiles
+        // Cocoon Dual: tactile 4x2 cartridge tiles with clean 2-line title + [SYS] room
         m_gameList->setViewMode(QListView::IconMode);
         m_gameList->setFlow(QListView::LeftToRight);
         m_gameList->setWrapping(true);
-        m_gameList->setIconSize(QSize(136, 86));
-        m_gameList->setGridSize(QSize(182, 124));
+        m_gameList->setIconSize(QSize(132, 76));
+        m_gameList->setGridSize(QSize(182, 134));
         m_gameList->setSpacing(6);
     }
 
@@ -1458,12 +1517,20 @@ void RetroidDeckWindow::launchRom(const RomEntry &rom, const QString &explicitCo
 
     QString corePath = explicitCoreOverride.isEmpty() ? m_lib->resolveCorePathForRom(rom) : explicitCoreOverride;
     const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom.systemId);
+    const QString raBin = QStandardPaths::findExecutable(QStringLiteral("retroarch"));
 
-    // Hybrid execution decision: use embedded native C++ libretro host unless system prefers standalone & standalone exists
-    if (fallbackSys.preferStandalone && !standalone.isEmpty() && explicitCoreOverride.isEmpty()) {
+    // 1. Dedicated native standalones (Dolphin, PPSSPP, Azahar) when installed & preferred
+    if (fallbackSys.preferStandalone && !standalone.isEmpty() &&
+        !standalone.endsWith(QLatin1String("retroarch")) && explicitCoreOverride.isEmpty()) {
         launchStandaloneEmulator(standalone, rom, fallbackSys);
         return;
     }
+    // 2. 3D HW-Render libretro cores (N64, Dreamcast, PSP) -> RetroArch Turnip Vulkan 1.3 + Live UDP Companion Pod
+    if (fallbackSys.prefersVulkanHw && !corePath.isEmpty() && !raBin.isEmpty() && explicitCoreOverride.isEmpty()) {
+        launchRetroArchVulkan(corePath, rom, fallbackSys);
+        return;
+    }
+    // 3. Native C++20 Embedded A73 LibretroHost (2D, GBA, SNES, NES, Genesis, PS1, Native Dual-Screen NDS!)
     if (!corePath.isEmpty()) {
         launchEmbeddedCore(corePath, rom, fallbackSys);
         return;
@@ -1482,6 +1549,7 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     m_activeRomId = rom.id;
     m_activeShader = parseShaderPreset(rom.shaderOverride.isEmpty() ? sys.defaultShader : rom.shaderOverride);
     m_dsSwapped = false;
+    m_retroArchIpcActive = false;
 
     if (m_cfg.useDuoGamemode)
         toggleGamemodeHelper(true);
@@ -1491,8 +1559,14 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
 
     QString err;
     if (!m_host->loadGame(corePath, rom, sys, RetroidLibrary::biosDir(), RetroidLibrary::savesDir(), err)) {
+        // Automatic fallback: if core required 3D HW render (OpenGL/Vulkan), hand off to RetroArch Turnip Vulkan 1.3!
+        const bool needsHw = m_host->requestedHwRender();
         if (m_cfg.useDuoGamemode)
             toggleGamemodeHelper(false);
+        if (needsHw && !QStandardPaths::findExecutable(QStringLiteral("retroarch")).isEmpty()) {
+            launchRetroArchVulkan(corePath, rom, sys);
+            return;
+        }
         m_libStatusLabel->setText(err);
         if (m_stage) m_stage->showToast(err, 3200);
         return;
@@ -1531,8 +1605,114 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     }
 }
 
+void RetroidDeckWindow::sendRetroArchCmd(const QByteArray &cmd) {
+    if (m_raUdp && m_retroArchIpcActive && !cmd.isEmpty())
+        m_raUdp->writeDatagram(cmd, QHostAddress::LocalHost, 55355);
+}
+
+void RetroidDeckWindow::selectRetroArchSlot(int slot) {
+    const int target = std::clamp(slot, 0, 5);
+    while (m_raCurrentSlot < target) {
+        sendRetroArchCmd(QByteArrayLiteral("STATE_SLOT_PLUS"));
+        ++m_raCurrentSlot;
+    }
+    while (m_raCurrentSlot > target) {
+        sendRetroArchCmd(QByteArrayLiteral("STATE_SLOT_MINUS"));
+        --m_raCurrentSlot;
+    }
+}
+
+void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const RomEntry &rom, const SystemSpec &sys) {
+    const QString raBin = QStandardPaths::findExecutable(QStringLiteral("retroarch"));
+    if (raBin.isEmpty()) {
+        launchEmbeddedCore(corePath, rom, sys);
+        return;
+    }
+
+    // Generate clean Turnip Vulkan 1.3 + UDP Companion Pod config under ~/.config/duostack/duoretroid/
+    const QString raCfgPath = RetroidLibrary::configDir() + QStringLiteral("/retroarch_vulkan.cfg");
+    const QString saveDir = RetroidLibrary::savesDir() + QLatin1Char('/') + sys.id;
+    const QString stateDir = RetroidLibrary::statesDir() + QLatin1Char('/') + sys.id;
+    QDir().mkpath(RetroidLibrary::configDir());
+    QDir().mkpath(saveDir);
+    QDir().mkpath(stateDir);
+
+    QSaveFile cf(raCfgPath);
+    if (cf.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        const QString cfgText = QStringLiteral(
+            "video_driver = \"vulkan\"\n"
+            "audio_driver = \"pulse\"\n"
+            "menu_driver = \"ozone\"\n"
+            "video_fullscreen = \"true\"\n"
+            "video_vsync = \"true\"\n"
+            "network_cmd_enable = \"true\"\n"
+            "network_cmd_port = \"55355\"\n"
+            "savestate_auto_index = \"false\"\n"
+            "state_slot = \"0\"\n"
+            "rewind_enable = \"%1\"\n"
+            "system_directory = \"%2\"\n"
+            "savefile_directory = \"%3\"\n"
+            "savestate_directory = \"%4\"\n")
+            .arg(m_cfg.rewindEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+                 RetroidLibrary::biosDir(), saveDir, stateDir);
+        cf.write(cfgText.toUtf8());
+        cf.commit();
+    }
+
+    m_activeRomId = rom.id;
+    m_retroArchIpcActive = true;
+    m_raCurrentSlot = 0;
+    m_sessionTimer.start();
+    if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid Turnip Vulkan gameplay"));
+    m_telemetryTimer->start();
+
+    auto *proc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
+    env.insert(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
+    proc->setProcessEnvironment(env);
+    m_standaloneProc = proc;
+    connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
+        if (m_standaloneProc == proc)
+            m_standaloneProc = nullptr;
+        m_retroArchIpcActive = false;
+        proc->deleteLater();
+        stopActiveGame();
+    });
+
+    const QString gm = QStandardPaths::findExecutable(QStringLiteral("duo-gamemode"));
+    QString program = raBin;
+    QStringList args = {QStringLiteral("--config"), raCfgPath, QStringLiteral("-L"), corePath, rom.filePath};
+    if (m_cfg.useDuoGamemode && !gm.isEmpty()) {
+        args.prepend(program);
+        program = gm;
+    }
+
+    m_header->setTabVisible(TabPlaying, true);
+    m_header->setActiveTab(TabPlaying);
+    m_tabStack->setCurrentIndex(TabPlaying);
+    m_rootStack->setCurrentIndex(0);
+    m_podTitleLabel->setText(QStringLiteral("%1  ·  %2 (Turnip Vulkan 1.3)")
+                                 .arg(rom.title, QFileInfo(corePath).baseName()));
+    m_podShaderBtn->setText(QStringLiteral("🎨 Next Slang"));
+    {
+        QSignalBlocker b1(m_podPauseBtn);
+        m_podPauseBtn->setChecked(false);
+        m_podPauseBtn->setText(QStringLiteral("⏸ Pause"));
+        QSignalBlocker b2(m_podFfBtn);
+        m_podFfBtn->setChecked(false);
+    }
+    refreshCompanionSlots();
+    readTopScreenBrightness();
+    if (!sys.dualScreen)
+        resetInGameIdleTimer();
+
+    proc->start(program, args);
+}
+
 void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
+    m_retroArchIpcActive = false;
     m_sessionTimer.start();
     if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid gameplay active"));
     m_telemetryTimer->start();
@@ -1582,11 +1762,18 @@ void RetroidDeckWindow::stopActiveGame() {
     if (hadHost)
         m_host->unloadGame();
     if (hadStandalone) {
-        m_standaloneProc->terminate();
-        if (!m_standaloneProc->waitForFinished(1200))
-            m_standaloneProc->kill();
+        if (m_retroArchIpcActive) {
+            sendRetroArchCmd(QByteArrayLiteral("QUIT"));
+            m_standaloneProc->waitForFinished(800);
+        }
+        if (m_standaloneProc && m_standaloneProc->state() != QProcess::NotRunning) {
+            m_standaloneProc->terminate();
+            if (!m_standaloneProc->waitForFinished(1200))
+                m_standaloneProc->kill();
+        }
         m_standaloneProc = nullptr;
     }
+    m_retroArchIpcActive = false;
     if ((hadHost || hadStandalone) && m_cfg.useDuoGamemode)
         toggleGamemodeHelper(false);
 
@@ -1724,11 +1911,21 @@ void RetroidDeckWindow::updateTelemetryStrip() {
         return;
     const int tCpu = readThermalMilliC("/sys/class/thermal/thermal_zone3/temp") / 1000;
     const int gpuMhz = readGpuMhz();
-    m_podTelemetryLabel->setText(QStringLiteral("%1 fps · CPU %2°C · GPU %3 MHz · %4")
-                                     .arg(m_lastFps, 0, 'f', 1)
+    if (m_retroArchIpcActive) {
+        m_podTelemetryLabel->setText(QStringLiteral("Turnip Vulkan 1.3 · UDP Pod Live · CPU %1°C · GPU %2 MHz")
+                                         .arg(tCpu)
+                                         .arg(gpuMhz));
+        return;
+    }
+    const HostFrameStats st = m_host ? m_host->latestStats() : HostFrameStats{};
+    const double fps = (st.fps > 0.1) ? st.fps : m_lastFps;
+    m_podTelemetryLabel->setText(QStringLiteral("%1 fps (%2ms / p99 %3ms) · %4 · CPU %5°C · GPU %6 MHz")
+                                     .arg(fps, 0, 'f', 1)
+                                     .arg(st.avgRunMs, 0, 'f', 1)
+                                     .arg(st.p99RunMs, 0, 'f', 1)
+                                     .arg(st.pinnedA73 ? QStringLiteral("A73") : shaderPresetLabel(m_activeShader))
                                      .arg(tCpu)
-                                     .arg(gpuMhz)
-                                     .arg(shaderPresetLabel(m_activeShader)));
+                                     .arg(gpuMhz));
 }
 
 void RetroidDeckWindow::updateHeaderTelemetry() {

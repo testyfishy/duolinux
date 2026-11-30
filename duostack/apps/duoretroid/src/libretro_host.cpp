@@ -5,21 +5,31 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaType>
 #include <QSaveFile>
-#include <QTemporaryFile>
+#include <QStandardPaths>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+#include <zlib.h>
 
 namespace duoretroid {
 
 namespace {
 
-// Minimal PulseAudio Simple C ABI loaded via dlopen("libpulse-simple.so.0") so PipeWire-Pulse works seamlessly.
+// Minimal PulseAudio Simple C ABI loaded via dlopen("libpulse-simple.so.0") for PipeWire-Pulse.
 enum PaStreamDirection { PA_STREAM_PLAYBACK = 1 };
 enum PaSampleFormat { PA_SAMPLE_S16LE = 3 };
 struct PaSampleSpec {
@@ -40,8 +50,276 @@ using PaSimpleNewFn = void *(*)(const char *, const char *, int, const char *, c
 using PaSimpleWriteFn = int (*)(void *, const void *, size_t, int *);
 using PaSimpleFreeFn = void (*)(void *);
 
+// Linux kernel uclamp sched_attr layout (uapi/linux/sched/types.h)
+#ifndef SCHED_FLAG_KEEP_POLICY
+#define SCHED_FLAG_KEEP_POLICY 0x08
+#endif
+#ifndef SCHED_FLAG_KEEP_PARAMS
+#define SCHED_FLAG_KEEP_PARAMS 0x10
+#endif
+#ifndef SCHED_FLAG_UTIL_CLAMP_MIN
+#define SCHED_FLAG_UTIL_CLAMP_MIN 0x20
+#endif
+
+struct DuoSchedAttr {
+    uint32_t size;
+    uint32_t sched_policy;
+    uint64_t sched_flags;
+    int32_t sched_nice;
+    uint32_t sched_priority;
+    uint64_t sched_runtime;
+    uint64_t sched_deadline;
+    uint64_t sched_period;
+    uint32_t sched_util_min;
+    uint32_t sched_util_max;
+};
+
+bool pinCurrentThreadToA73() {
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu < 8)
+        return false;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c = 4; c < std::min<long>(ncpu, 8); ++c)
+        CPU_SET(c, &set);
+    return ::pthread_setaffinity_np(::pthread_self(), sizeof(set), &set) == 0;
+}
+
+bool applyUclampMin(uint32_t utilMin) {
+#ifdef SYS_sched_setattr
+    DuoSchedAttr attr{};
+    attr.size = sizeof(attr);
+    attr.sched_flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN;
+    attr.sched_util_min = utilMin; // 0..1024 (384 ~= 37.5% prevents A73 dipping to 300MHz between frames)
+    return ::syscall(SYS_sched_setattr, 0, &attr, 0u) == 0;
+#else
+    (void)utilMin;
+    return false;
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// POSIX Libretro VFS V1..V3 implementation (needed by melonDS DS, Snes9x, SwanStation)
+// ---------------------------------------------------------------------------
+struct VfsFile {
+    FILE *fp = nullptr;
+    std::string path;
+};
+
+struct VfsDir {
+    DIR *dir = nullptr;
+    std::string basePath;
+    bool includeHidden = false;
+    std::string curName;
+    bool curIsDir = false;
+};
+
+const char *vfsGetPath(retro_vfs_file_handle *h) {
+    return h ? reinterpret_cast<VfsFile *>(h)->path.c_str() : nullptr;
+}
+
+retro_vfs_file_handle *vfsOpen(const char *path, unsigned mode, unsigned) {
+    if (!path)
+        return nullptr;
+    const bool r = (mode & RETRO_VFS_FILE_ACCESS_READ) != 0;
+    const bool w = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
+    const bool upd = (mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING) != 0;
+    const char *fmode = "rb";
+    if (r && w)
+        fmode = upd ? "r+b" : "w+b";
+    else if (w)
+        fmode = upd ? "r+b" : "wb";
+    FILE *fp = std::fopen(path, fmode);
+    if (!fp && w && upd)
+        fp = std::fopen(path, r ? "w+b" : "wb");
+    if (!fp)
+        return nullptr;
+    auto *vf = new VfsFile{fp, path};
+    return reinterpret_cast<retro_vfs_file_handle *>(vf);
+}
+
+int vfsClose(retro_vfs_file_handle *h) {
+    if (!h)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    const int rc = vf->fp ? std::fclose(vf->fp) : 0;
+    delete vf;
+    return rc;
+}
+
+int64_t vfsSize(retro_vfs_file_handle *h) {
+    if (!h)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    if (!vf->fp)
+        return -1;
+    struct stat st{};
+    if (::fstat(::fileno(vf->fp), &st) == 0)
+        return static_cast<int64_t>(st.st_size);
+    return -1;
+}
+
+int64_t vfsTell(retro_vfs_file_handle *h) {
+    if (!h)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    return vf->fp ? static_cast<int64_t>(::ftello(vf->fp)) : -1;
+}
+
+int64_t vfsSeek(retro_vfs_file_handle *h, int64_t offset, int seekPos) {
+    if (!h)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    if (!vf->fp)
+        return -1;
+    int whence = SEEK_SET;
+    if (seekPos == RETRO_VFS_SEEK_POSITION_CURRENT) whence = SEEK_CUR;
+    else if (seekPos == RETRO_VFS_SEEK_POSITION_END) whence = SEEK_END;
+    if (::fseeko(vf->fp, static_cast<off_t>(offset), whence) != 0)
+        return -1;
+    return static_cast<int64_t>(::ftello(vf->fp));
+}
+
+int64_t vfsRead(retro_vfs_file_handle *h, void *s, uint64_t len) {
+    if (!h || !s)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    return vf->fp ? static_cast<int64_t>(std::fread(s, 1, static_cast<size_t>(len), vf->fp)) : -1;
+}
+
+int64_t vfsWrite(retro_vfs_file_handle *h, const void *s, uint64_t len) {
+    if (!h || !s)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    return vf->fp ? static_cast<int64_t>(std::fwrite(s, 1, static_cast<size_t>(len), vf->fp)) : -1;
+}
+
+int vfsFlush(retro_vfs_file_handle *h) {
+    if (!h)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    return vf->fp ? std::fflush(vf->fp) : -1;
+}
+
+int vfsRemove(const char *path) { return path ? std::remove(path) : -1; }
+int vfsRename(const char *oldPath, const char *newPath) { return (oldPath && newPath) ? std::rename(oldPath, newPath) : -1; }
+
+int64_t vfsTruncate(retro_vfs_file_handle *h, int64_t length) {
+    if (!h)
+        return -1;
+    auto *vf = reinterpret_cast<VfsFile *>(h);
+    if (!vf->fp)
+        return -1;
+    std::fflush(vf->fp);
+    return (::ftruncate(::fileno(vf->fp), static_cast<off_t>(length)) == 0) ? 0 : -1;
+}
+
+int vfsStat(const char *path, int32_t *size) {
+    if (!path)
+        return 0;
+    struct stat st{};
+    if (::stat(path, &st) != 0)
+        return 0;
+    if (size)
+        *size = static_cast<int32_t>(st.st_size);
+    int flags = RETRO_VFS_STAT_IS_VALID;
+    if (S_ISDIR(st.st_mode)) flags |= RETRO_VFS_STAT_IS_DIRECTORY;
+    if (S_ISCHR(st.st_mode)) flags |= RETRO_VFS_STAT_IS_CHARACTER_SPECIAL;
+    return flags;
+}
+
+int vfsMkdir(const char *dir) {
+    if (!dir)
+        return -1;
+    if (::mkdir(dir, 0755) == 0)
+        return 0;
+    struct stat st{};
+    if (::stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
+        return -2; // Already exists per Libretro VFS spec
+    return -1;
+}
+
+retro_vfs_dir_handle *vfsOpendir(const char *dir, bool includeHidden) {
+    if (!dir)
+        return nullptr;
+    DIR *d = ::opendir(dir);
+    if (!d)
+        return nullptr;
+    auto *vd = new VfsDir{d, dir, includeHidden, {}, false};
+    return reinterpret_cast<retro_vfs_dir_handle *>(vd);
+}
+
+bool vfsReaddir(retro_vfs_dir_handle *h) {
+    if (!h)
+        return false;
+    auto *vd = reinterpret_cast<VfsDir *>(h);
+    while (struct dirent *ent = ::readdir(vd->dir)) {
+        const char *name = ent->d_name;
+        if (std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0)
+            continue;
+        if (!vd->includeHidden && name[0] == '.')
+            continue;
+        vd->curName = name;
+        struct stat st{};
+        const std::string full = vd->basePath + "/" + name;
+        vd->curIsDir = (::stat(full.c_str(), &st) == 0 && S_ISDIR(st.st_mode));
+        return true;
+    }
+    return false;
+}
+
+const char *vfsDirentName(retro_vfs_dir_handle *h) {
+    return h ? reinterpret_cast<VfsDir *>(h)->curName.c_str() : nullptr;
+}
+
+bool vfsDirentIsDir(retro_vfs_dir_handle *h) {
+    return h ? reinterpret_cast<VfsDir *>(h)->curIsDir : false;
+}
+
+int vfsClosedir(retro_vfs_dir_handle *h) {
+    if (!h)
+        return -1;
+    auto *vd = reinterpret_cast<VfsDir *>(h);
+    if (vd->dir)
+        ::closedir(vd->dir);
+    delete vd;
+    return 0;
+}
+
+retro_vfs_interface kVfsInterface = {
+    &vfsGetPath, &vfsOpen, &vfsClose, &vfsSize, &vfsTell, &vfsSeek,
+    &vfsRead, &vfsWrite, &vfsFlush, &vfsRemove, &vfsRename,
+    &vfsTruncate, &vfsStat, &vfsMkdir, &vfsOpendir, &vfsReaddir,
+    &vfsDirentName, &vfsDirentIsDir, &vfsClosedir
+};
+
+// Minimal ZIP reader helpers for automatic .zip ROM extraction
+uint16_t rdLe16(const uchar *p) { return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8); }
+uint32_t rdLe32(const uchar *p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+bool inflateZipEntry(const uchar *src, size_t srcLen, size_t expectedOut, QByteArray &out) {
+    out.resize(static_cast<qsizetype>(expectedOut));
+    z_stream zs{};
+    zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(src));
+    zs.avail_in = static_cast<uInt>(srcLen);
+    zs.next_out = reinterpret_cast<Bytef *>(out.data());
+    zs.avail_out = static_cast<uInt>(expectedOut);
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK)
+        return false;
+    const int rc = inflate(&zs, Z_FINISH);
+    inflateEnd(&zs);
+    if (rc != Z_STREAM_END)
+        return false;
+    out.resize(static_cast<qsizetype>(zs.total_out));
+    return true;
+}
+
 constexpr size_t kMaxRewindSnapshots = 60;
 constexpr size_t kMaxRewindBytes = 24u * 1024u * 1024u;
+constexpr size_t kMaxAutoRewindStateBytes = 1536u * 1024u; // Skip auto-rewind on multi-MB DS/PS1 states
 
 } // namespace
 
@@ -49,11 +327,11 @@ LibretroHost *LibretroHost::s_active = nullptr;
 
 LibretroHost::LibretroHost(QObject *parent)
     : QObject(parent),
-      m_tickTimer(new QTimer(this)),
-      m_sramTimer(new QTimer(this)) {
-    m_tickTimer->setTimerType(Qt::PreciseTimer);
-    m_tickTimer->setInterval(4);
-    connect(m_tickTimer, &QTimer::timeout, this, &LibretroHost::onFrameTick);
+      m_sramTimer(new QTimer(this)),
+      m_audioRing(kAudioRingFrames * 2, 0) {
+    qRegisterMetaType<std::shared_ptr<const duoretroid::FramePacket>>();
+    for (auto &a : m_analogs)
+        a.store(0, std::memory_order_relaxed);
 
     m_sramTimer->setInterval(30000);
     connect(m_sramTimer, &QTimer::timeout, this, &LibretroHost::flushSaveRam);
@@ -92,24 +370,19 @@ int16_t LibretroHost::cbInputState(unsigned port, unsigned device, unsigned inde
         return 0;
     const unsigned baseDev = device & 0xffu;
     if (baseDev == RETRO_DEVICE_JOYPAD) {
-        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) {
-            int16_t mask = 0;
-            for (int i = 0; i < 16; ++i) {
-                if (s_active->m_buttons[i])
-                    mask |= static_cast<int16_t>(1 << i);
-            }
-            return mask;
-        }
-        return (id < 16 && s_active->m_buttons[id]) ? 1 : 0;
+        const uint16_t mask = s_active->m_buttonMask.load(std::memory_order_relaxed);
+        if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
+            return static_cast<int16_t>(mask);
+        return (id < 16 && ((mask >> id) & 1u)) ? 1 : 0;
     }
     if (baseDev == RETRO_DEVICE_ANALOG) {
         const int slot = (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT ? 2 : 0) + (id == RETRO_DEVICE_ID_ANALOG_Y ? 1 : 0);
-        return (slot >= 0 && slot < 4) ? s_active->m_analogs[slot] : 0;
+        return (slot >= 0 && slot < 4) ? s_active->m_analogs[slot].load(std::memory_order_relaxed) : 0;
     }
     if (baseDev == RETRO_DEVICE_POINTER) {
-        if (id == RETRO_DEVICE_ID_POINTER_X) return s_active->m_pointerX;
-        if (id == RETRO_DEVICE_ID_POINTER_Y) return s_active->m_pointerY;
-        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return s_active->m_pointerPressed ? 1 : 0;
+        if (id == RETRO_DEVICE_ID_POINTER_X) return s_active->m_pointerX.load(std::memory_order_relaxed);
+        if (id == RETRO_DEVICE_ID_POINTER_Y) return s_active->m_pointerY.load(std::memory_order_relaxed);
+        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return s_active->m_pointerPressed.load(std::memory_order_relaxed) ? 1 : 0;
     }
     return 0;
 }
@@ -174,18 +447,38 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void *data) {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
         if (data) static_cast<struct retro_log_callback *>(data)->log = &LibretroHost::cbLog;
         return true;
+    case RETRO_ENVIRONMENT_GET_VFS_INTERFACE: {
+        if (!data) return false;
+        auto *info = static_cast<struct retro_vfs_interface_info *>(data);
+        if (info->required_interface_version <= 3) {
+            info->iface = &kVfsInterface;
+            return true;
+        }
+        return false;
+    }
+    case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+        if (data) *static_cast<int *>(data) = 3; // Bit 0 = video, Bit 1 = audio
+        return true;
+    case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
+        if (data) *static_cast<bool *>(data) = m_fastForward.load(std::memory_order_relaxed);
+        return true;
     case RETRO_ENVIRONMENT_GET_LANGUAGE:
         if (data) *static_cast<unsigned *>(data) = 0; // English
         return true;
+    case RETRO_ENVIRONMENT_GET_USERNAME:
+        if (data) *static_cast<const char **>(data) = "DuoPlayer";
+        return true;
+    case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION:
+        if (data) *static_cast<unsigned *>(data) = 1;
+        return true;
     case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
-        if (data) *static_cast<unsigned *>(data) = 0;
+        if (data) *static_cast<unsigned *>(data) = 2;
         return true;
     case RETRO_ENVIRONMENT_SET_VARIABLES: {
         if (!data) return false;
         const auto *vars = static_cast<const struct retro_variable *>(data);
         while (vars && vars->key) {
-            if (vars->value) {
-                // Default value is the first option after "; " up to '|'
+            if (vars->value && !m_coreVars.contains(vars->key)) {
                 QByteArray val(vars->value);
                 const int semi = val.indexOf(';');
                 if (semi >= 0) {
@@ -193,10 +486,42 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void *data) {
                     const int pipe = val.indexOf('|');
                     if (pipe >= 0) val = val.left(pipe).trimmed();
                 }
-                if (!m_coreVars.contains(vars->key))
-                    m_coreVars.insert(QByteArray(vars->key), val);
+                m_coreVars.insert(QByteArray(vars->key), val);
             }
             ++vars;
+        }
+        return true;
+    }
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
+        const struct retro_core_option_definition *defs =
+            (cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL && data)
+                ? static_cast<const struct retro_core_options_intl *>(data)->us
+                : static_cast<const struct retro_core_option_definition *>(data);
+        while (defs && defs->key) {
+            if (!m_coreVars.contains(defs->key)) {
+                const char *dv = defs->default_value ? defs->default_value : defs->values[0].value;
+                if (dv)
+                    m_coreVars.insert(QByteArray(defs->key), QByteArray(dv));
+            }
+            ++defs;
+        }
+        return true;
+    }
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
+        const struct retro_core_options_v2 *v2 =
+            (cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL && data)
+                ? static_cast<const struct retro_core_options_v2_intl *>(data)->us
+                : static_cast<const struct retro_core_options_v2 *>(data);
+        const struct retro_core_option_v2_definition *defs = v2 ? v2->definitions : nullptr;
+        while (defs && defs->key) {
+            if (!m_coreVars.contains(defs->key)) {
+                const char *dv = defs->default_value ? defs->default_value : defs->values[0].value;
+                if (dv)
+                    m_coreVars.insert(QByteArray(defs->key), QByteArray(dv));
+            }
+            ++defs;
         }
         return true;
     }
@@ -215,6 +540,10 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void *data) {
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
         if (data) *static_cast<bool *>(data) = false;
         return true;
+    case RETRO_ENVIRONMENT_SET_HW_RENDER:
+        // Record that this core requested a 3D HW context (routed to RetroArch Turnip Vulkan 1.3!)
+        m_requestedHwRender = true;
+        return false;
     case RETRO_ENVIRONMENT_SET_GEOMETRY: {
         if (data) {
             const auto *g = static_cast<const struct retro_game_geometry *>(data);
@@ -241,11 +570,25 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void *data) {
         }
         return true;
     }
+    case RETRO_ENVIRONMENT_SET_MESSAGE_EXT: {
+        if (data) {
+            const auto *m = static_cast<const struct retro_message_ext *>(data);
+            if (m->msg)
+                Q_EMIT coreMessage(QString::fromUtf8(m->msg));
+        }
+        return true;
+    }
     case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
     case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
     case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:
     case RETRO_ENVIRONMENT_SET_ROTATION:
+    case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
+    case RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO:
+    case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
+    case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
         return true;
     default:
         return false;
@@ -256,92 +599,126 @@ void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height
     if (!data || width == 0 || height == 0)
         return; // Dupe frame
 
-    const size_t outBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    if (m_rgbaBuf.size() != outBytes)
-        m_rgbaBuf.resize(outBytes);
+    auto pkt = std::make_shared<FramePacket>();
+    pkt->width = static_cast<int>(width);
+    pkt->height = static_cast<int>(height);
+    pkt->aspect = m_aspectRatio;
+    pkt->dualScreen = m_dualScreen;
+    pkt->sequence = ++m_frameSeq;
 
     const uint8_t *src = static_cast<const uint8_t *>(data);
-    uint8_t *dst = m_rgbaBuf.data();
 
-    if (m_pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
-        for (unsigned y = 0; y < height; ++y) {
-            const uint32_t *row = reinterpret_cast<const uint32_t *>(src + y * pitch);
-            uint8_t *d = dst + static_cast<size_t>(y) * width * 4;
-            for (unsigned x = 0; x < width; ++x) {
-                const uint32_t px = row[x];
-                d[0] = static_cast<uint8_t>((px >> 16) & 0xffu);
-                d[1] = static_cast<uint8_t>((px >> 8) & 0xffu);
-                d[2] = static_cast<uint8_t>(px & 0xffu);
-                d[3] = 255;
-                d += 4;
-            }
+    // Zero CPU pixel-conversion fast path for RGB565 & XRGB8888 (99% of all libretro cores!)
+    if (m_pixelFormat == RETRO_PIXEL_FORMAT_RGB565) {
+        pkt->format = FramePixelFormat::Rgb565;
+        const size_t rowBytes = static_cast<size_t>(width) * 2;
+        pkt->pixels.resize(rowBytes * height);
+        if (pitch == rowBytes) {
+            std::memcpy(pkt->pixels.data(), src, rowBytes * height);
+        } else {
+            for (unsigned y = 0; y < height; ++y)
+                std::memcpy(pkt->pixels.data() + y * rowBytes, src + y * pitch, rowBytes);
         }
-    } else if (m_pixelFormat == RETRO_PIXEL_FORMAT_RGB565) {
-        for (unsigned y = 0; y < height; ++y) {
-            const uint16_t *row = reinterpret_cast<const uint16_t *>(src + y * pitch);
-            uint8_t *d = dst + static_cast<size_t>(y) * width * 4;
-            for (unsigned x = 0; x < width; ++x) {
-                const uint16_t px = row[x];
-                const uint8_t r5 = static_cast<uint8_t>((px >> 11) & 0x1fu);
-                const uint8_t g6 = static_cast<uint8_t>((px >> 5) & 0x3fu);
-                const uint8_t b5 = static_cast<uint8_t>(px & 0x1fu);
-                d[0] = static_cast<uint8_t>((r5 << 3) | (r5 >> 2));
-                d[1] = static_cast<uint8_t>((g6 << 2) | (g6 >> 4));
-                d[2] = static_cast<uint8_t>((b5 << 3) | (b5 >> 2));
-                d[3] = 255;
-                d += 4;
-            }
+    } else if (m_pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
+        pkt->format = FramePixelFormat::Xrgb8888;
+        const size_t rowBytes = static_cast<size_t>(width) * 4;
+        pkt->pixels.resize(rowBytes * height);
+        if (pitch == rowBytes) {
+            std::memcpy(pkt->pixels.data(), src, rowBytes * height);
+        } else {
+            for (unsigned y = 0; y < height; ++y)
+                std::memcpy(pkt->pixels.data() + y * rowBytes, src + y * pitch, rowBytes);
         }
     } else {
-        // 0RGB1555
+        // Legacy 0RGB1555 -> packed RGB565 (2 Bpp, fast bit-op)
+        pkt->format = FramePixelFormat::Rgb565;
+        pkt->pixels.resize(static_cast<size_t>(width) * height * 2);
+        auto *dst16 = reinterpret_cast<uint16_t *>(pkt->pixels.data());
         for (unsigned y = 0; y < height; ++y) {
-            const uint16_t *row = reinterpret_cast<const uint16_t *>(src + y * pitch);
-            uint8_t *d = dst + static_cast<size_t>(y) * width * 4;
+            const auto *row = reinterpret_cast<const uint16_t *>(src + y * pitch);
+            uint16_t *d = dst16 + static_cast<size_t>(y) * width;
             for (unsigned x = 0; x < width; ++x) {
                 const uint16_t px = row[x];
-                const uint8_t r5 = static_cast<uint8_t>((px >> 10) & 0x1fu);
-                const uint8_t g5 = static_cast<uint8_t>((px >> 5) & 0x1fu);
-                const uint8_t b5 = static_cast<uint8_t>(px & 0x1fu);
-                d[0] = static_cast<uint8_t>((r5 << 3) | (r5 >> 2));
-                d[1] = static_cast<uint8_t>((g5 << 3) | (g5 >> 2));
-                d[2] = static_cast<uint8_t>((b5 << 3) | (b5 >> 2));
-                d[3] = 255;
-                d += 4;
+                const uint16_t r5 = (px >> 10) & 0x1fu;
+                const uint16_t g5 = (px >> 5) & 0x1fu;
+                const uint16_t b5 = px & 0x1fu;
+                d[x] = static_cast<uint16_t>((r5 << 11) | (g5 << 6) | ((g5 >> 4) << 5) | b5);
             }
         }
     }
 
-    m_frameW = static_cast<int>(width);
-    m_frameH = static_cast<int>(height);
+    {
+        std::lock_guard<std::mutex> lk(m_frameMtx);
+        m_latestPacket = pkt;
+    }
 
-    Q_EMIT frameReady(m_rgbaBuf.data(), m_frameW, m_frameH, m_aspectRatio, m_dualScreen);
+    Q_EMIT framePacketReady(std::move(pkt));
 }
 
 void LibretroHost::pushAudioFrames(const int16_t *stereoFrames, size_t frames) {
-    if (m_muteAudio.load(std::memory_order_relaxed) || m_fastForward || m_rewinding)
+    if (m_muteAudio.load(std::memory_order_relaxed) ||
+        m_fastForward.load(std::memory_order_relaxed) ||
+        m_rewinding.load(std::memory_order_relaxed)) {
         return;
+    }
     const int vol = m_audioVolume.load(std::memory_order_relaxed);
-    if (vol <= 0 || !m_audioThread.joinable())
+    if (vol <= 0 || !m_audioThread.joinable() || frames == 0)
         return;
 
-    const size_t samples = frames * 2;
-    std::lock_guard<std::mutex> lk(m_audioMtx);
-    // Keep ring bounded (~120 ms max latency)
-    if (m_audioFifo.size() > 16384)
-        m_audioFifo.clear();
-    const size_t oldSize = m_audioFifo.size();
-    m_audioFifo.resize(oldSize + samples);
-    if (vol >= 100) {
-        std::memcpy(m_audioFifo.data() + oldSize, stereoFrames, samples * sizeof(int16_t));
-    } else {
-        for (size_t i = 0; i < samples; ++i)
-            m_audioFifo[oldSize + i] = static_cast<int16_t>((static_cast<int>(stereoFrames[i]) * vol) / 100);
+    uint32_t wr = m_audioWritePos.load(std::memory_order_relaxed);
+    const uint32_t rd = m_audioReadPos.load(std::memory_order_acquire);
+    const uint32_t mask = static_cast<uint32_t>(kAudioRingFrames - 1);
+    const uint32_t avail = (wr - rd) & mask;
+
+    // RetroArch-style Dynamic Rate Control (DRC): smoothly nudge resample ratio ±0.5% around 35% target fill
+    // Eliminates clicks/pops from 59.73Hz GBA / 59.83Hz NDS / 60.10Hz SNES clock drift vs 60.00Hz panel!
+    const double fill = static_cast<double>(avail) / static_cast<double>(kAudioRingFrames);
+    const double targetFill = 0.30;
+    const double err = targetFill - fill; // >0 = ring getting empty (stretch slightly), <0 = filling up (compress)
+    m_drcRatio = std::clamp(1.0 + err * 0.012, 0.995, 1.005);
+
+    const double step = 1.0 / m_drcRatio;
+    double pos = m_drcFrac;
+    const size_t total = frames;
+
+    auto writeSample = [&](int16_t l, int16_t r) {
+        const uint32_t nextWr = (wr + 1) & mask;
+        if (nextWr == rd)
+            return; // Ring full — smoothly drop rather than harsh clear!
+        if (vol < 100) {
+            l = static_cast<int16_t>((static_cast<int>(l) * vol) / 100);
+            r = static_cast<int16_t>((static_cast<int>(r) * vol) / 100);
+        }
+        m_audioRing[wr * 2] = l;
+        m_audioRing[wr * 2 + 1] = r;
+        wr = nextWr;
+    };
+
+    while (pos < static_cast<double>(total)) {
+        const int idx = static_cast<int>(std::floor(pos));
+        const double frac = pos - static_cast<double>(idx);
+        int16_t l0 = (idx < 0) ? m_drcPrevL : stereoFrames[static_cast<size_t>(idx) * 2];
+        int16_t r0 = (idx < 0) ? m_drcPrevR : stereoFrames[static_cast<size_t>(idx) * 2 + 1];
+        const size_t idx1 = std::min(total - 1, static_cast<size_t>(std::max(0, idx + 1)));
+        int16_t l1 = stereoFrames[idx1 * 2];
+        int16_t r1 = stereoFrames[idx1 * 2 + 1];
+        const auto ol = static_cast<int16_t>(l0 + frac * (l1 - l0));
+        const auto orr = static_cast<int16_t>(r0 + frac * (r1 - r0));
+        writeSample(ol, orr);
+        pos += step;
     }
+
+    m_drcFrac = pos - static_cast<double>(total);
+    m_drcPrevL = stereoFrames[(total - 1) * 2];
+    m_drcPrevR = stereoFrames[(total - 1) * 2 + 1];
+
+    m_audioWritePos.store(wr, std::memory_order_release);
+    m_audioWakeCv.notify_one();
 }
 
 void LibretroHost::startAudioThread(double sampleRate) {
     stopAudioThread();
-    if (m_muteAudio.load())
+    if (m_muteAudio.load(std::memory_order_relaxed))
         return;
 
     m_pulseDl = ::dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
@@ -360,10 +737,11 @@ void LibretroHost::startAudioThread(double sampleRate) {
     const uint32_t rate = static_cast<uint32_t>(std::clamp(sampleRate, 11025.0, 96000.0));
     PaSampleSpec ss{PA_SAMPLE_S16LE, rate, 2};
     PaBufferAttr ba{};
-    ba.maxlength = static_cast<uint32_t>(-1);
-    ba.tlength = rate * 4 / 20; // ~50ms target buffer
-    ba.prebuf = static_cast<uint32_t>(-1);
-    ba.minreq = static_cast<uint32_t>(-1);
+    const uint32_t targetBytes = (rate * 4u * 24u) / 1000u; // ~24 ms low-latency target buffer
+    ba.maxlength = targetBytes * 3u;
+    ba.tlength = targetBytes;
+    ba.prebuf = targetBytes / 2u;
+    ba.minreq = targetBytes / 3u;
     ba.fragsize = static_cast<uint32_t>(-1);
 
     int err = 0;
@@ -374,21 +752,42 @@ void LibretroHost::startAudioThread(double sampleRate) {
         return;
     }
 
-    m_audioStop.store(false);
+    m_audioWritePos.store(0, std::memory_order_relaxed);
+    m_audioReadPos.store(0, std::memory_order_relaxed);
+    m_audioUnderruns.store(0, std::memory_order_relaxed);
+    m_drcFrac = 0.0;
+    m_drcRatio = 1.0;
+    m_drcPrevL = 0;
+    m_drcPrevR = 0;
+
+    m_audioStop.store(false, std::memory_order_release);
     m_audioThread = std::thread([this, pa, paWrite, paFree]() {
         std::vector<int16_t> chunk;
-        while (!m_audioStop.load(std::memory_order_relaxed)) {
-            {
-                std::lock_guard<std::mutex> lk(m_audioMtx);
-                if (!m_audioFifo.empty())
-                    chunk.swap(m_audioFifo);
-            }
-            if (!chunk.empty()) {
+        chunk.reserve(2048);
+        const uint32_t mask = static_cast<uint32_t>(kAudioRingFrames - 1);
+
+        while (!m_audioStop.load(std::memory_order_acquire)) {
+            uint32_t rd = m_audioReadPos.load(std::memory_order_relaxed);
+            const uint32_t wr = m_audioWritePos.load(std::memory_order_acquire);
+            const uint32_t avail = (wr - rd) & mask;
+
+            if (avail > 0) {
+                const uint32_t take = std::min<uint32_t>(avail, 1024u);
+                chunk.resize(take * 2u);
+                for (uint32_t i = 0; i < take; ++i) {
+                    const uint32_t idx = (rd + i) & mask;
+                    chunk[i * 2u] = m_audioRing[idx * 2u];
+                    chunk[i * 2u + 1u] = m_audioRing[idx * 2u + 1u];
+                }
+                m_audioReadPos.store((rd + take) & mask, std::memory_order_release);
                 int werr = 0;
                 paWrite(pa, chunk.data(), chunk.size() * sizeof(int16_t), &werr);
-                chunk.clear();
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                std::unique_lock<std::mutex> lk(m_audioWakeMtx);
+                m_audioWakeCv.wait_for(lk, std::chrono::milliseconds(8), [this]() {
+                    return m_audioStop.load(std::memory_order_acquire) ||
+                           m_audioWritePos.load(std::memory_order_acquire) != m_audioReadPos.load(std::memory_order_relaxed);
+                });
             }
         }
         paFree(pa);
@@ -396,17 +795,97 @@ void LibretroHost::startAudioThread(double sampleRate) {
 }
 
 void LibretroHost::stopAudioThread() {
-    m_audioStop.store(true);
+    m_audioStop.store(true, std::memory_order_release);
+    m_audioWakeCv.notify_all();
     if (m_audioThread.joinable())
         m_audioThread.join();
-    {
-        std::lock_guard<std::mutex> lk(m_audioMtx);
-        m_audioFifo.clear();
-    }
+    m_audioWritePos.store(0, std::memory_order_relaxed);
+    m_audioReadPos.store(0, std::memory_order_relaxed);
     if (m_pulseDl) {
         ::dlclose(m_pulseDl);
         m_pulseDl = nullptr;
     }
+}
+
+bool LibretroHost::extractRomFromZipIfNeeded(const QString &zipPath, const QString &validExts, QString &outTempPath) {
+    if (!zipPath.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive))
+        return false;
+    QFile f(zipPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray bytes = f.readAll();
+    const uchar *buf = reinterpret_cast<const uchar *>(bytes.constData());
+    const size_t len = static_cast<size_t>(bytes.size());
+    if (len < 22)
+        return false;
+
+    size_t eocd = len - 22;
+    const size_t minSearch = (len > 65557) ? (len - 65557) : 0;
+    bool foundEocd = false;
+    while (true) {
+        if (buf[eocd] == 0x50 && buf[eocd + 1] == 0x4b && buf[eocd + 2] == 0x05 && buf[eocd + 3] == 0x06) {
+            foundEocd = true;
+            break;
+        }
+        if (eocd == minSearch)
+            break;
+        --eocd;
+    }
+    if (!foundEocd)
+        return false;
+
+    QStringList allowed;
+    for (const QString &e : validExts.split(QLatin1Char('|'), Qt::SkipEmptyParts))
+        allowed.append(e.trimmed().toLower());
+
+    const uint16_t entries = rdLe16(buf + eocd + 10);
+    size_t pos = rdLe32(buf + eocd + 16);
+    for (uint16_t i = 0; i < entries && pos + 46 <= len; ++i) {
+        if (buf[pos] != 0x50 || buf[pos + 1] != 0x4b || buf[pos + 2] != 0x01 || buf[pos + 3] != 0x02)
+            break;
+        const uint16_t method = rdLe16(buf + pos + 10);
+        const uint32_t compSize = rdLe32(buf + pos + 20);
+        const uint32_t uncompSize = rdLe32(buf + pos + 24);
+        const uint16_t nameLen = rdLe16(buf + pos + 28);
+        const uint16_t extraLen = rdLe16(buf + pos + 30);
+        const uint16_t commentLen = rdLe16(buf + pos + 32);
+        const uint32_t localOff = rdLe32(buf + pos + 42);
+        if (pos + 46 + nameLen > len)
+            break;
+        const QString entryName = QString::fromUtf8(reinterpret_cast<const char *>(buf + pos + 46), nameLen);
+        pos += 46 + nameLen + extraLen + commentLen;
+
+        if (entryName.endsWith(QLatin1Char('/')) || uncompSize == 0)
+            continue;
+        const QString ext = QFileInfo(entryName).suffix().toLower();
+        if (!allowed.isEmpty() && !allowed.contains(ext))
+            continue;
+        if (localOff + 30 > len)
+            continue;
+        const uint16_t lNameLen = rdLe16(buf + localOff + 26);
+        const uint16_t lExtraLen = rdLe16(buf + localOff + 28);
+        const size_t dataOff = localOff + 30 + lNameLen + lExtraLen;
+        if (dataOff + compSize > len)
+            continue;
+
+        QByteArray raw;
+        if (method == 0)
+            raw = QByteArray(reinterpret_cast<const char *>(buf + dataOff), static_cast<qsizetype>(compSize));
+        else if (method == 8) {
+            if (!inflateZipEntry(buf + dataOff, compSize, uncompSize, raw))
+                continue;
+        } else {
+            continue;
+        }
+
+        const QString tmpDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/duoretroid_zip");
+        QDir().mkpath(tmpDir);
+        outTempPath = tmpDir + QLatin1Char('/') + QFileInfo(entryName).fileName();
+        QSaveFile sf(outTempPath);
+        if (sf.open(QIODevice::WriteOnly) && sf.write(raw) == raw.size() && sf.commit())
+            return true;
+    }
+    return false;
 }
 
 bool LibretroHost::loadGame(const QString &corePath,
@@ -461,6 +940,7 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_activeRom = rom;
     m_activeSys = sys;
     m_dualScreen = sys.dualScreen;
+    m_requestedHwRender = false;
     m_biosDirUtf8 = biosDir.toUtf8();
     m_saveDirUtf8 = (saveDir + QLatin1Char('/') + rom.systemId).toUtf8();
     QDir().mkpath(QString::fromUtf8(m_saveDirUtf8));
@@ -468,10 +948,15 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_coreVars.clear();
     m_pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
 
-    // For DS cores, prefer vertical top/bottom layout so DuoRetroid splits 1:1 across DSI-1 & DP-1
+    // Optimal SM6125 defaults for DS cores (vertical top/bottom split, touch mode, JIT & threaded 3D!)
     if (sys.dualScreen) {
         m_coreVars.insert("melonds_screen_layout", "Top/Bottom");
+        m_coreVars.insert("melonds_screen_layout1", "top-bottom");
         m_coreVars.insert("melonds_touch_mode", "Touch");
+        m_coreVars.insert("melonds_jit_enable", "enabled");
+        m_coreVars.insert("melonds_threaded_renderer", "enabled");
+        m_coreVars.insert("melonds_boot_mode", "direct");
+        m_coreVars.insert("melonds_console_mode", "ds");
         m_coreVars.insert("desmume_screens_layout", "top/bottom");
         m_coreVars.insert("desmume_pointer_type", "touch");
     }
@@ -491,14 +976,24 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_retroInit();
     m_coreInited = true;
 
+    QString effectiveRomPath = rom.filePath;
+    if (!sinfo.block_extract && rom.filePath.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
+        QString extracted;
+        const QString validExts = sinfo.valid_extensions ? QString::fromUtf8(sinfo.valid_extensions) : QString{};
+        if (extractRomFromZipIfNeeded(rom.filePath, validExts, extracted)) {
+            m_tempExtractedRom = extracted;
+            effectiveRomPath = extracted;
+        }
+    }
+
     struct retro_game_info ginfo{};
-    const QByteArray romPathUtf8 = rom.filePath.toUtf8();
+    const QByteArray romPathUtf8 = effectiveRomPath.toUtf8();
     ginfo.path = romPathUtf8.constData();
     m_romDataBuf.clear();
     if (!sinfo.need_fullpath) {
-        QFile rf(rom.filePath);
+        QFile rf(effectiveRomPath);
         if (!rf.open(QIODevice::ReadOnly)) {
-            errorOut = QStringLiteral("Cannot open ROM file: %1").arg(rom.filePath);
+            errorOut = QStringLiteral("Cannot open ROM file: %1").arg(effectiveRomPath);
             unloadGame();
             return false;
         }
@@ -508,12 +1003,14 @@ bool LibretroHost::loadGame(const QString &corePath,
     }
 
     if (!m_retroLoadGame(&ginfo)) {
-        errorOut = QStringLiteral("Core %1 failed to load ROM %2").arg(m_coreName, rom.fileName);
+        errorOut = m_requestedHwRender
+                       ? QStringLiteral("Core %1 requires 3D Hardware Rendering (use Turnip Vulkan via RetroArch)").arg(m_coreName)
+                       : QStringLiteral("Core %1 failed to load ROM %2").arg(m_coreName, rom.fileName);
         unloadGame();
         return false;
     }
 
-    m_gameLoaded = true;
+    m_gameLoaded.store(true, std::memory_order_release);
     struct retro_system_av_info av{};
     m_retroGetSystemAvInfo(&av);
     m_targetFps = (av.timing.fps > 10.0 && av.timing.fps < 120.0) ? av.timing.fps : 60.0;
@@ -527,31 +1024,38 @@ bool LibretroHost::loadGame(const QString &corePath,
     loadSaveRam();
     m_rewindRing.clear();
     m_rewindTotalBytes = 0;
-    m_paused = false;
-    m_fastForward = false;
-    m_rewinding = false;
-    m_frameCount = 0;
-    m_accumMs = 0.0;
-    m_fpsFrames = 0;
+    m_rewindAutoThrottled = false;
+    m_rewindStride = 15;
+    m_paused.store(false, std::memory_order_release);
+    m_fastForward.store(false, std::memory_order_release);
+    m_rewinding.store(false, std::memory_order_release);
+    m_frameCount.store(0, std::memory_order_relaxed);
+    m_frameSeq = 0;
 
     startAudioThread(m_sampleRate);
-    m_frameClock.start();
-    m_fpsClock.start();
-    m_tickTimer->start();
+
+    // Launch dedicated Cortex-A73 pinned real-time emulation thread (decoupled from Qt GUI event loop!)
+    m_emuStop.store(false, std::memory_order_release);
+    m_emuThread = std::thread(&LibretroHost::emuThreadLoop, this);
     m_sramTimer->start();
     return true;
 }
 
 void LibretroHost::unloadGame() {
-    m_tickTimer->stop();
     m_sramTimer->stop();
+
+    if (m_emuThread.joinable()) {
+        m_emuStop.store(true, std::memory_order_release);
+        m_cmdCv.notify_all();
+        m_emuThread.join();
+    }
+
     stopAudioThread();
 
-    if (m_gameLoaded) {
-        flushSaveRam();
+    if (m_gameLoaded.exchange(false, std::memory_order_acq_rel)) {
+        flushSaveRamUnlocked();
         if (m_retroUnloadGame)
             m_retroUnloadGame();
-        m_gameLoaded = false;
     }
     if (m_coreInited) {
         if (m_retroDeinit)
@@ -565,6 +1069,10 @@ void LibretroHost::unloadGame() {
     if (s_active == this)
         s_active = nullptr;
 
+    {
+        std::lock_guard<std::mutex> lk(m_frameMtx);
+        m_latestPacket.reset();
+    }
     m_rewindRing.clear();
     m_rewindTotalBytes = 0;
     m_romDataBuf.clear();
@@ -576,21 +1084,29 @@ void LibretroHost::unloadGame() {
     Q_EMIT gameStopped();
 }
 
+bool LibretroHost::runOnEmuThreadSync(std::function<bool()> fn) {
+    if (!m_emuThread.joinable() || m_emuStop.load(std::memory_order_acquire))
+        return fn();
+    std::unique_lock<std::mutex> lk(m_cmdMtx);
+    m_pendingCmd = std::move(fn);
+    m_pendingCmdDone = false;
+    m_cmdCv.notify_one();
+    m_cmdCv.wait(lk, [this]() { return m_pendingCmdDone || m_emuStop.load(std::memory_order_acquire); });
+    return m_pendingCmdResult;
+}
+
 void LibretroHost::setPaused(bool paused) {
-    m_paused = paused;
-    if (!paused) {
-        m_frameClock.restart();
-        m_accumMs = 0.0;
-    }
+    m_paused.store(paused, std::memory_order_release);
+    m_cmdCv.notify_one();
 }
 
 void LibretroHost::setFastForward(bool enabled, int multiplier) {
-    m_fastForward = enabled;
-    m_fastForwardRate = std::clamp(multiplier, 2, 4);
+    m_fastForwardRate.store(std::clamp(multiplier, 2, 4), std::memory_order_relaxed);
+    m_fastForward.store(enabled, std::memory_order_release);
 }
 
 void LibretroHost::setRewinding(bool enabled) {
-    m_rewinding = enabled;
+    m_rewinding.store(enabled, std::memory_order_release);
 }
 
 void LibretroHost::setAudioVolume(int percent) {
@@ -598,12 +1114,16 @@ void LibretroHost::setAudioVolume(int percent) {
 }
 
 void LibretroHost::resetGame() {
-    if (m_gameLoaded && m_retroReset)
+    if (!isRunning() || !m_retroReset)
+        return;
+    runOnEmuThreadSync([this]() {
         m_retroReset();
+        return true;
+    });
 }
 
 void LibretroHost::loadSaveRam() {
-    if (!m_gameLoaded || !m_retroGetMemoryData || !m_retroGetMemorySize)
+    if (!isRunning() || !m_retroGetMemoryData || !m_retroGetMemorySize)
         return;
     const size_t sz = m_retroGetMemorySize(RETRO_MEMORY_SAVE_RAM);
     void *ptr = m_retroGetMemoryData(RETRO_MEMORY_SAVE_RAM);
@@ -617,8 +1137,8 @@ void LibretroHost::loadSaveRam() {
     }
 }
 
-void LibretroHost::flushSaveRam() {
-    if (!m_gameLoaded || !m_retroGetMemoryData || !m_retroGetMemorySize)
+void LibretroHost::flushSaveRamUnlocked() {
+    if (!m_retroGetMemoryData || !m_retroGetMemorySize)
         return;
     const size_t sz = m_retroGetMemorySize(RETRO_MEMORY_SAVE_RAM);
     const void *ptr = m_retroGetMemoryData(RETRO_MEMORY_SAVE_RAM);
@@ -631,14 +1151,31 @@ void LibretroHost::flushSaveRam() {
     }
 }
 
+void LibretroHost::flushSaveRam() {
+    if (!isRunning())
+        return;
+    runOnEmuThreadSync([this]() {
+        flushSaveRamUnlocked();
+        return true;
+    });
+}
+
 bool LibretroHost::saveState(int slot, const QImage &thumbOverride) {
-    if (!m_gameLoaded || !m_retroSerializeSize || !m_retroSerialize || slot < 0 || slot >= 6)
+    if (!isRunning() || !m_retroSerializeSize || !m_retroSerialize || slot < 0 || slot >= 6)
         return false;
-    const size_t sz = m_retroSerializeSize();
-    if (sz == 0)
-        return false;
-    QByteArray buf(static_cast<qsizetype>(sz), '\0');
-    if (!m_retroSerialize(buf.data(), sz))
+
+    QByteArray buf;
+    const bool ok = runOnEmuThreadSync([this, &buf]() {
+        const size_t sz = m_retroSerializeSize();
+        if (sz == 0)
+            return false;
+        buf.resize(static_cast<qsizetype>(sz));
+        if (!m_retroSerialize(buf.data(), sz))
+            return false;
+        flushSaveRamUnlocked();
+        return true;
+    });
+    if (!ok || buf.isEmpty())
         return false;
 
     const auto slots = RetroidLibrary::saveSlotsForRom(m_activeRom);
@@ -652,13 +1189,12 @@ bool LibretroHost::saveState(int slot, const QImage &thumbOverride) {
     if (!thumb.isNull())
         thumb.scaled(QSize(240, 160), Qt::KeepAspectRatio, Qt::SmoothTransformation).save(info.thumbPath, "PNG");
 
-    flushSaveRam();
     Q_EMIT stateSaved(slot, info.thumbPath);
     return true;
 }
 
 bool LibretroHost::loadState(int slot) {
-    if (!m_gameLoaded || !m_retroUnserialize || slot < 0 || slot >= 6)
+    if (!isRunning() || !m_retroUnserialize || slot < 0 || slot >= 6)
         return false;
     const auto slots = RetroidLibrary::saveSlotsForRom(m_activeRom);
     const SaveSlotInfo &info = slots.at(slot);
@@ -668,7 +1204,11 @@ bool LibretroHost::loadState(int slot) {
     const QByteArray buf = f.readAll();
     if (buf.isEmpty())
         return false;
-    if (!m_retroUnserialize(buf.constData(), static_cast<size_t>(buf.size())))
+
+    const bool ok = runOnEmuThreadSync([this, &buf]() {
+        return m_retroUnserialize(buf.constData(), static_cast<size_t>(buf.size()));
+    });
+    if (!ok)
         return false;
     Q_EMIT stateLoaded(slot);
     return true;
@@ -677,11 +1217,16 @@ bool LibretroHost::loadState(int slot) {
 void LibretroHost::setButtonState(int retroJoypadId, bool pressed) {
     if (retroJoypadId < 0 || retroJoypadId >= 16)
         return;
-    const bool prev = m_buttons[retroJoypadId];
-    m_buttons[retroJoypadId] = pressed;
+    const uint16_t bit = static_cast<uint16_t>(1u << retroJoypadId);
+    uint16_t prev = m_buttonMask.load(std::memory_order_relaxed);
+    uint16_t next = pressed ? static_cast<uint16_t>(prev | bit) : static_cast<uint16_t>(prev & ~bit);
+    while (!m_buttonMask.compare_exchange_weak(prev, next, std::memory_order_release, std::memory_order_relaxed))
+        next = pressed ? static_cast<uint16_t>(prev | bit) : static_cast<uint16_t>(prev & ~bit);
 
-    // RetroArch-standard Select + button chord hotkeys (only on newly pressed edge)
-    if (pressed && !prev && m_buttons[RETRO_DEVICE_ID_JOYPAD_SELECT]) {
+    const bool wasPressed = (prev & bit) != 0;
+    const bool selectHeld = (next & (1u << RETRO_DEVICE_ID_JOYPAD_SELECT)) != 0;
+
+    if (pressed && !wasPressed && selectHeld) {
         if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_START)
             Q_EMIT hotkeyTriggered(QStringLiteral("quick_menu"));
         else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R)
@@ -691,92 +1236,203 @@ void LibretroHost::setButtonState(int retroJoypadId, bool pressed) {
         else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R2)
             Q_EMIT hotkeyTriggered(QStringLiteral("ff"));
     }
-    if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L2 && m_buttons[RETRO_DEVICE_ID_JOYPAD_SELECT])
-        m_rewinding = pressed;
+    if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L2 && selectHeld)
+        m_rewinding.store(pressed, std::memory_order_release);
 }
 
 void LibretroHost::setAnalogState(int index, int axis, int16_t value) {
     const int slot = (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT ? 2 : 0) + (axis == RETRO_DEVICE_ID_ANALOG_Y ? 1 : 0);
     if (slot >= 0 && slot < 4)
-        m_analogs[slot] = value;
+        m_analogs[slot].store(value, std::memory_order_relaxed);
 }
 
 void LibretroHost::setPointerState(bool pressed, int16_t rx, int16_t ry) {
-    m_pointerPressed = pressed;
-    m_pointerX = rx;
-    m_pointerY = ry;
+    m_pointerX.store(rx, std::memory_order_relaxed);
+    m_pointerY.store(ry, std::memory_order_relaxed);
+    m_pointerPressed.store(pressed, std::memory_order_release);
 }
 
 void LibretroHost::clearAllInputs() {
-    m_buttons.fill(false);
-    m_analogs.fill(0);
-    m_pointerPressed = false;
-    m_pointerX = 0;
-    m_pointerY = 0;
+    m_buttonMask.store(0, std::memory_order_release);
+    for (auto &a : m_analogs)
+        a.store(0, std::memory_order_relaxed);
+    m_pointerPressed.store(false, std::memory_order_release);
+    m_pointerX.store(0, std::memory_order_relaxed);
+    m_pointerY.store(0, std::memory_order_relaxed);
 }
 
 QImage LibretroHost::captureFrameImage(bool topHalfOnly) const {
-    if (m_frameW <= 0 || m_frameH <= 0 || m_rgbaBuf.empty())
+    std::shared_ptr<const FramePacket> pkt;
+    {
+        std::lock_guard<std::mutex> lk(m_frameMtx);
+        pkt = m_latestPacket;
+    }
+    if (!pkt || pkt->width <= 0 || pkt->height <= 0 || pkt->pixels.empty())
         return {};
-    const QImage full(m_rgbaBuf.data(), m_frameW, m_frameH, m_frameW * 4, QImage::Format_RGBA8888);
-    if (topHalfOnly && m_frameH >= 4)
-        return full.copy(0, 0, m_frameW, m_frameH / 2);
-    return full.copy();
+    QImage full;
+    if (pkt->format == FramePixelFormat::Rgb565)
+        full = QImage(pkt->pixels.data(), pkt->width, pkt->height, pkt->width * 2, QImage::Format_RGB16).convertToFormat(QImage::Format_RGB888);
+    else if (pkt->format == FramePixelFormat::Xrgb8888)
+        full = QImage(pkt->pixels.data(), pkt->width, pkt->height, pkt->width * 4, QImage::Format_RGB32).convertToFormat(QImage::Format_RGB888);
+    else
+        full = QImage(pkt->pixels.data(), pkt->width, pkt->height, pkt->width * 4, QImage::Format_RGBA8888).copy();
+
+    if (topHalfOnly && full.height() >= 4)
+        return full.copy(0, 0, full.width(), full.height() / 2);
+    return full;
 }
 
-void LibretroHost::onFrameTick() {
-    if (!m_gameLoaded || m_paused || !m_retroRun)
-        return;
+HostFrameStats LibretroHost::latestStats() const {
+    std::lock_guard<std::mutex> lk(m_statsMtx);
+    return m_stats;
+}
 
-    const double stepMs = 1000.0 / std::max(15.0, m_targetFps);
-    const double dtMs = static_cast<double>(m_frameClock.nsecsElapsed()) * 1e-6;
-    m_frameClock.restart();
-    m_accumMs = std::min(m_accumMs + dtMs, stepMs * 4.0);
+void LibretroHost::emuThreadLoop() {
+    const bool pinned = pinCurrentThreadToA73();
+    const bool clamped = applyUclampMin(384);
 
-    const int maxSteps = m_fastForward ? m_fastForwardRate : 1;
-    int stepsRun = 0;
+    auto nowNs = []() -> int64_t {
+        struct timespec ts{};
+        ::clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+    };
 
-    while (m_accumMs >= stepMs * 0.85 && stepsRun < maxSteps) {
-        m_accumMs = std::max(0.0, m_accumMs - stepMs);
-        QElapsedTimer runClk;
-        runClk.start();
+    const double fpsTarget = std::clamp(m_targetFps, 15.0, 120.0);
+    const int64_t stepNs = static_cast<int64_t>(std::llround(1e9 / fpsTarget));
+    int64_t nextFrameNs = nowNs() + stepNs;
 
-        if (m_rewinding && m_retroUnserialize && !m_rewindRing.empty()) {
-            const QByteArray snap = m_rewindRing.back();
-            m_rewindRing.pop_back();
-            m_rewindTotalBytes -= static_cast<size_t>(snap.size());
-            m_retroUnserialize(snap.constData(), static_cast<size_t>(snap.size()));
-            m_retroRun();
-        } else {
-            m_retroRun();
-            if (m_rewindEnabled && (m_frameCount % 15 == 0) && m_retroSerializeSize && m_retroSerialize) {
-                const size_t sz = m_retroSerializeSize();
-                if (sz > 0 && sz <= 2u * 1024u * 1024u) {
-                    QByteArray snap(static_cast<qsizetype>(sz), '\0');
-                    if (m_retroSerialize(snap.data(), sz)) {
-                        while (!m_rewindRing.empty() &&
-                               (m_rewindRing.size() >= kMaxRewindSnapshots || m_rewindTotalBytes + sz > kMaxRewindBytes)) {
-                            m_rewindTotalBytes -= static_cast<size_t>(m_rewindRing.front().size());
-                            m_rewindRing.pop_front();
-                        }
-                        m_rewindRing.push_back(std::move(snap));
-                        m_rewindTotalBytes += sz;
-                    }
-                }
+    int64_t statStartNs = nowNs();
+    std::vector<double> runSamples;
+    runSamples.reserve(64);
+    int statFrames = 0;
+
+    while (!m_emuStop.load(std::memory_order_acquire)) {
+        // Service synchronous Save/Load/Reset/SRAM commands between frames (zero races!)
+        {
+            std::unique_lock<std::mutex> lk(m_cmdMtx);
+            if (m_pendingCmd) {
+                auto fn = std::move(m_pendingCmd);
+                m_pendingCmd = nullptr;
+                lk.unlock();
+                const bool res = fn();
+                lk.lock();
+                m_pendingCmdResult = res;
+                m_pendingCmdDone = true;
+                m_cmdCv.notify_all();
+                nextFrameNs = nowNs() + stepNs;
             }
         }
 
-        m_lastFrameMs = static_cast<double>(runClk.nsecsElapsed()) * 1e-6;
-        ++m_frameCount;
-        ++m_fpsFrames;
-        ++stepsRun;
-    }
+        if (m_paused.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lk(m_cmdMtx);
+            m_cmdCv.wait_for(lk, std::chrono::milliseconds(16), [this]() {
+                return m_emuStop.load(std::memory_order_acquire) ||
+                       !m_paused.load(std::memory_order_acquire) ||
+                       static_cast<bool>(m_pendingCmd);
+            });
+            nextFrameNs = nowNs() + stepNs;
+            statStartNs = nowNs();
+            statFrames = 0;
+            runSamples.clear();
+            continue;
+        }
 
-    if (m_fpsClock.elapsed() >= 500) {
-        const double fps = static_cast<double>(m_fpsFrames) * 1000.0 / static_cast<double>(m_fpsClock.elapsed());
-        m_fpsFrames = 0;
-        m_fpsClock.restart();
-        Q_EMIT statsUpdated(fps, m_lastFrameMs);
+        const bool ff = m_fastForward.load(std::memory_order_relaxed);
+        const int steps = ff ? m_fastForwardRate.load(std::memory_order_relaxed) : 1;
+
+        for (int s = 0; s < steps && !m_emuStop.load(std::memory_order_acquire); ++s) {
+            const int64_t r0 = nowNs();
+
+            if (m_rewinding.load(std::memory_order_relaxed) && m_retroUnserialize && !m_rewindRing.empty()) {
+                const QByteArray snap = m_rewindRing.back();
+                m_rewindRing.pop_back();
+                m_rewindTotalBytes -= static_cast<size_t>(snap.size());
+                m_retroUnserialize(snap.constData(), static_cast<size_t>(snap.size()));
+                m_retroRun();
+            } else {
+                m_retroRun();
+                const uint64_t fc = m_frameCount.load(std::memory_order_relaxed);
+                if (!ff && m_rewindEnabled.load(std::memory_order_relaxed) && !m_rewindAutoThrottled &&
+                    (fc % static_cast<uint64_t>(m_rewindStride) == 0) && m_retroSerializeSize && m_retroSerialize) {
+                    const size_t sz = m_retroSerializeSize();
+                    if (sz > kMaxAutoRewindStateBytes) {
+                        m_rewindAutoThrottled = true;
+                    } else if (sz > 0) {
+                        const int64_t s0 = nowNs();
+                        QByteArray snap(static_cast<qsizetype>(sz), '\0');
+                        const bool ok = m_retroSerialize(snap.data(), sz);
+                        const double serMs = static_cast<double>(nowNs() - s0) * 1e-6;
+                        if (serMs > 3.5) {
+                            // Auto-throttle rewind on cores with slow serialize (e.g. mGBA 10ms) to keep 60fps silky!
+                            m_rewindAutoThrottled = true;
+                        } else if (ok) {
+                            if (serMs > 1.2)
+                                m_rewindStride = 30;
+                            while (!m_rewindRing.empty() &&
+                                   (m_rewindRing.size() >= kMaxRewindSnapshots || m_rewindTotalBytes + sz > kMaxRewindBytes)) {
+                                m_rewindTotalBytes -= static_cast<size_t>(m_rewindRing.front().size());
+                                m_rewindRing.pop_front();
+                            }
+                            m_rewindRing.push_back(std::move(snap));
+                            m_rewindTotalBytes += sz;
+                        }
+                    }
+                }
+            }
+
+            const double runMs = static_cast<double>(nowNs() - r0) * 1e-6;
+            runSamples.push_back(runMs);
+            m_frameCount.fetch_add(1, std::memory_order_relaxed);
+            ++statFrames;
+        }
+
+        // Exact sub-millisecond hrtimer pacing (eliminates QTimer 4ms beat-frequency judder!)
+        if (!ff) {
+            const int64_t now = nowNs();
+            if (nextFrameNs > now) {
+                struct timespec ts{};
+                ts.tv_sec = static_cast<time_t>(nextFrameNs / 1000000000LL);
+                ts.tv_nsec = static_cast<long>(nextFrameNs % 1000000000LL);
+                ::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+                nextFrameNs += stepNs;
+            } else {
+                // If we fell behind by > 2 frames, resync cleanly to avoid burst catch-up
+                nextFrameNs = (now - nextFrameNs > stepNs * 2) ? (now + stepNs) : (nextFrameNs + stepNs);
+            }
+        } else {
+            nextFrameNs = nowNs() + stepNs;
+        }
+
+        // Publish telemetry every ~500 ms
+        const int64_t now = nowNs();
+        if (now - statStartNs >= 500000000LL && statFrames > 0) {
+            const double elapsedSec = static_cast<double>(now - statStartNs) * 1e-9;
+            const double fps = static_cast<double>(statFrames) / std::max(0.001, elapsedSec);
+            std::sort(runSamples.begin(), runSamples.end());
+            double sum = 0.0;
+            for (double v : runSamples) sum += v;
+            const double avgMs = sum / static_cast<double>(runSamples.size());
+            const double p95Ms = runSamples[static_cast<size_t>(runSamples.size() * 0.95)];
+            const double p99Ms = runSamples[static_cast<size_t>(runSamples.size() * 0.99)];
+
+            {
+                std::lock_guard<std::mutex> lk(m_statsMtx);
+                m_stats.fps = fps;
+                m_stats.avgRunMs = avgMs;
+                m_stats.p95RunMs = p95Ms;
+                m_stats.p99RunMs = p99Ms;
+                m_stats.frames = m_frameCount.load(std::memory_order_relaxed);
+                m_stats.audioUnderruns = m_audioUnderruns.load(std::memory_order_relaxed);
+                m_stats.pinnedA73 = pinned;
+                m_stats.uclampApplied = clamped;
+                m_stats.rewindThrottled = m_rewindAutoThrottled;
+            }
+
+            Q_EMIT statsUpdated(fps, avgMs);
+            statStartNs = now;
+            statFrames = 0;
+            runSamples.clear();
+        }
     }
 }
 

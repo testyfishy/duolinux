@@ -11,6 +11,7 @@
 #include <QRectF>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace duoretroid {
@@ -19,6 +20,23 @@ enum class CanvasSlice {
     Full,
     TopHalf,
     BottomHalf,
+};
+
+// Native pixel format preserved end-to-end from LibretroHost -> Adreno 610 GLES 3.2 (zero CPU swizzle!).
+enum class FramePixelFormat : uint8_t {
+    Rgb565 = 0,     // Uploaded natively via GL_RGB / GL_UNSIGNED_SHORT_5_6_5 (2 Bpp — 2x less bandwidth!)
+    Xrgb8888 = 1,   // Uploaded as GL_RGBA / GL_UNSIGNED_BYTE with zero-cost GPU fragment shader .bgr swizzle!
+    Rgba8888 = 2,   // Direct GL_RGBA / GL_UNSIGNED_BYTE (no swizzle)
+};
+
+struct FramePacket {
+    std::vector<uint8_t> pixels; // Tightly packed rows: width * bpp * height
+    int width = 0;
+    int height = 0;
+    float aspect = 4.0f / 3.0f;
+    FramePixelFormat format = FramePixelFormat::Rgba8888;
+    bool dualScreen = false;
+    uint64_t sequence = 0;
 };
 
 class RetroGlCanvas : public QOpenGLWidget, protected QOpenGLFunctions {
@@ -36,15 +54,18 @@ public:
     void setBackgroundColor(const QColor &color);
     void setEnableTouchPointer(bool enabled) { m_touchPointerEnabled = enabled; }
 
-    // Upload an RGBA8888 frame from LibretroHost (fast texture sub-upload on next paintGL)
+    // Zero-copy shared frame packet handoff (DSI-1 & DP-1 share one immutable packet with 0 memcpy!)
+    void presentFrame(const std::shared_ptr<const FramePacket> &packet);
+    // Legacy convenience wrapper (wraps RGBA8888 directly)
     void presentFrame(const uint8_t *rgba, int width, int height, float displayAspect);
     void clearFrame();
 
     // Capture current frame slice as a crisp scaled QImage (for Save-State Pod thumbnails)
     QImage captureThumbnail(const QSize &targetSize = QSize(240, 160)) const;
 
-    int frameWidth() const { return m_frameW; }
-    int frameHeight() const { return m_frameH; }
+    int frameWidth() const { return m_frame ? m_frame->width : 0; }
+    int frameHeight() const { return m_frame ? m_frame->height : 0; }
+    double lastPaintMs() const { return m_lastPaintMs; }
 
 Q_SIGNALS:
     // Mapped 1:1 to Libretro RETRO_DEVICE_POINTER coordinates (-32767..+32767)
@@ -65,13 +86,12 @@ private:
     GLuint m_tex = 0;
     int m_texW = 0;
     int m_texH = 0;
+    FramePixelFormat m_texFmt = FramePixelFormat::Rgba8888;
 
-    std::vector<uint8_t> m_frameRgba;
-    int m_frameW = 0;
-    int m_frameH = 0;
-    float m_displayAspect = 4.0f / 3.0f;
+    std::shared_ptr<const FramePacket> m_frame;
+    uint64_t m_uploadedSeq = 0;
     bool m_frameDirty = false;
-    bool m_hasFrame = false;
+    double m_lastPaintMs = 0.0;
 
     CanvasSlice m_slice = CanvasSlice::Full;
     ShaderPreset m_shader = ShaderPreset::SharpBilinear;

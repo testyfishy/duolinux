@@ -1,4 +1,5 @@
-/* Minimal ABI-exact Libretro C API header (RETRO_API_VERSION = 1) for DuoRetroid. */
+/* ABI-exact Libretro C API header (RETRO_API_VERSION = 1) for DuoRetroid.
+ * Includes Core Options V1/V2, VFS V1, Extended Messages, Fast-Forwarding, and HW Render defs. */
 #pragma once
 
 #include <stdbool.h>
@@ -67,6 +68,9 @@ enum retro_pixel_format {
 #define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY       9
 #define RETRO_ENVIRONMENT_SET_PIXEL_FORMAT          10
 #define RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS     11
+#define RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK     12
+#define RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE 13
+#define RETRO_ENVIRONMENT_SET_HW_RENDER             14
 #define RETRO_ENVIRONMENT_GET_VARIABLE              15
 #define RETRO_ENVIRONMENT_SET_VARIABLES             16
 #define RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE       17
@@ -79,20 +83,35 @@ enum retro_pixel_format {
 #define RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY 30
 #define RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY        31
 #define RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO        32
+#define RETRO_ENVIRONMENT_SET_PROC_ADDRESS_CALLBACK 33
+#define RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO        34
 #define RETRO_ENVIRONMENT_SET_CONTROLLER_INFO       35
+#define RETRO_ENVIRONMENT_SET_MEMORY_MAPS           (36 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #define RETRO_ENVIRONMENT_SET_GEOMETRY              37
+#define RETRO_ENVIRONMENT_GET_USERNAME              38
 #define RETRO_ENVIRONMENT_GET_LANGUAGE              39
+#define RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS  (42 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #define RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS  44
+#define RETRO_ENVIRONMENT_GET_VFS_INTERFACE         (45 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE    (47 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #define RETRO_ENVIRONMENT_GET_INPUT_BITMASKS        (51 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #define RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION  52
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS          53
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL     54
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY  55
+#define RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER   56
+#define RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION 57
+#define RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION 59
+#define RETRO_ENVIRONMENT_SET_MESSAGE_EXT           60
+#define RETRO_ENVIRONMENT_GET_FASTFORWARDING        64
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2       67
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL  68
+#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK 69
+#define RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT     (73 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #define RETRO_ENVIRONMENT_GET_MICROPHONE_INTERFACE  (75 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 
 #define RETRO_DEVICE_ID_JOYPAD_MASK 256
+#define RETRO_NUM_CORE_OPTION_VALUES_MAX 128
 
 enum retro_rumble_effect {
     RETRO_RUMBLE_STRONG = 0,
@@ -120,9 +139,64 @@ struct retro_message {
     unsigned frames;
 };
 
+struct retro_message_ext {
+    const char *msg;
+    unsigned duration;
+    unsigned priority;
+    enum retro_log_level level;
+    unsigned target;
+    unsigned type;
+    int8_t progress;
+};
+
 struct retro_variable {
     const char *key;
     const char *value;
+};
+
+struct retro_core_option_value {
+    const char *value;
+    const char *label;
+};
+
+struct retro_core_option_definition {
+    const char *key;
+    const char *desc;
+    const char *info;
+    struct retro_core_option_value values[RETRO_NUM_CORE_OPTION_VALUES_MAX];
+    const char *default_value;
+};
+
+struct retro_core_options_intl {
+    struct retro_core_option_definition *us;
+    struct retro_core_option_definition *local;
+};
+
+struct retro_core_option_v2_category {
+    const char *key;
+    const char *desc;
+    const char *info;
+};
+
+struct retro_core_option_v2_definition {
+    const char *key;
+    const char *desc;
+    const char *desc_categorized;
+    const char *info;
+    const char *info_categorized;
+    const char *category_key;
+    struct retro_core_option_value values[RETRO_NUM_CORE_OPTION_VALUES_MAX];
+    const char *default_value;
+};
+
+struct retro_core_options_v2 {
+    struct retro_core_option_v2_category *categories;
+    struct retro_core_option_v2_definition *definitions;
+};
+
+struct retro_core_options_v2_intl {
+    struct retro_core_options_v2 *us;
+    struct retro_core_options_v2 *local;
 };
 
 struct retro_system_info {
@@ -156,6 +230,50 @@ struct retro_game_info {
     const void *data;
     size_t size;
     const char *meta;
+};
+
+/* Minimal VFS V1 ABI (used by melonDS DS, Snes9x, SwanStation, etc.) */
+struct retro_vfs_file_handle;
+struct retro_vfs_dir_handle;
+#define RETRO_VFS_FILE_ACCESS_READ            (1 << 0)
+#define RETRO_VFS_FILE_ACCESS_WRITE           (1 << 1)
+#define RETRO_VFS_FILE_ACCESS_READ_WRITE      (RETRO_VFS_FILE_ACCESS_READ | RETRO_VFS_FILE_ACCESS_WRITE)
+#define RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING (1 << 2)
+#define RETRO_VFS_SEEK_POSITION_START         0
+#define RETRO_VFS_SEEK_POSITION_CURRENT       1
+#define RETRO_VFS_SEEK_POSITION_END           2
+#define RETRO_VFS_STAT_IS_VALID               (1 << 0)
+#define RETRO_VFS_STAT_IS_DIRECTORY           (1 << 1)
+#define RETRO_VFS_STAT_IS_CHARACTER_SPECIAL   (1 << 2)
+
+struct retro_vfs_interface {
+    /* V1 */
+    const char *(*get_path)(struct retro_vfs_file_handle *stream);
+    struct retro_vfs_file_handle *(*open)(const char *path, unsigned mode, unsigned hints);
+    int (*close)(struct retro_vfs_file_handle *stream);
+    int64_t (*size)(struct retro_vfs_file_handle *stream);
+    int64_t (*tell)(struct retro_vfs_file_handle *stream);
+    int64_t (*seek)(struct retro_vfs_file_handle *stream, int64_t offset, int seek_position);
+    int64_t (*read)(struct retro_vfs_file_handle *stream, void *s, uint64_t len);
+    int64_t (*write)(struct retro_vfs_file_handle *stream, const void *s, uint64_t len);
+    int (*flush)(struct retro_vfs_file_handle *stream);
+    int (*remove)(const char *path);
+    int (*rename)(const char *old_path, const char *new_path);
+    /* V2 */
+    int64_t (*truncate)(struct retro_vfs_file_handle *stream, int64_t length);
+    /* V3 */
+    int (*stat)(const char *path, int32_t *size);
+    int (*mkdir)(const char *dir);
+    struct retro_vfs_dir_handle *(*opendir)(const char *dir, bool include_hidden);
+    bool (*readdir)(struct retro_vfs_dir_handle *dirstream);
+    const char *(*dirent_get_name)(struct retro_vfs_dir_handle *dirstream);
+    bool (*dirent_is_dir)(struct retro_vfs_dir_handle *dirstream);
+    int (*closedir)(struct retro_vfs_dir_handle *dirstream);
+};
+
+struct retro_vfs_interface_info {
+    uint32_t required_interface_version;
+    struct retro_vfs_interface *iface;
 };
 
 typedef bool (*retro_environment_t)(unsigned cmd, void *data);

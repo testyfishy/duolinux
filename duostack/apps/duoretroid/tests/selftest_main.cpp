@@ -173,16 +173,21 @@ public:
         pumpEvents(150);
 
         // Verify Settings & Cores tab bounds
+        deck.m_header->setActiveTab(RetroidDeckWindow::TabSettings);
         deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabSettings);
         pumpEvents(150);
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoretroid_settings.png"));
+        deck.m_header->setActiveTab(RetroidDeckWindow::TabCores);
         deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabCores);
         deck.refreshCoresAndBios();
         pumpEvents(150);
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoretroid_cores.png"));
-        std::printf("PASS: Cocoon Dual / iiSU / ES-DE themes, BIOS MD5 check, and Cores/Settings verified\n");
+        const QPoint dlBr = deck.m_downloadCoreBtn->mapTo(&deck, QPoint(deck.m_downloadCoreBtn->width(), deck.m_downloadCoreBtn->height()));
+        if (dlBr.y() > deck.height())
+            return fail(QStringLiteral("Cores Download button clipped bottom (%1 > %2)").arg(dlBr.y()).arg(deck.height()));
+        std::printf("PASS: Cocoon Dual / iiSU / ES-DE themes, BIOS MD5 check, and Cores/Settings bounds verified\n");
 
         // 5. Verify Native C++ Embedded LibretroHost: Single-Screen GBA -> Save/Load State + Thumbnail + Companion Pod + IPS Sleep Shield!
         if (!mockCorePath.isEmpty() && QFileInfo::exists(mockCorePath)) {

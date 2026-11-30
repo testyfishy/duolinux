@@ -14,7 +14,11 @@ add_library(duoretroid_core STATIC
 )
 
 target_include_directories(duoretroid_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(duoretroid_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+    target_compile_options(duoretroid_core PRIVATE -O2 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -Wall -Wextra -Wpedantic)
+else()
+    target_compile_options(duoretroid_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+endif()
 target_compile_definitions(duoretroid_core PUBLIC
     DUORETROID_VERSION="${PROJECT_VERSION}"
     QT_NO_KEYWORDS
