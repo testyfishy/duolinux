@@ -54,7 +54,6 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
-#include <QTouchEvent>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -135,7 +134,8 @@ void configureTouchScroller(QWidget *viewport) {
 
 class TouchScrollBarFilter final : public QObject {
 public:
-    explicit TouchScrollBarFilter(QScrollBar *bar) : QObject(bar), m_bar(bar) {}
+    explicit TouchScrollBarFilter(QScrollBar *bar, QWidget *viewport = nullptr)
+        : QObject(bar), m_bar(bar), m_viewport(viewport) {}
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
@@ -152,6 +152,10 @@ protected:
         };
 
         auto beginScrub = [this, &valueFromY](double y) {
+            if (m_viewport) {
+                if (QScroller *sc = QScroller::scroller(m_viewport))
+                    sc->stop();
+            }
             const int val = valueFromY(y);
             m_scrubbing = true;
             m_bar->setSliderDown(true);
@@ -174,37 +178,10 @@ protected:
             Q_EMIT m_bar->sliderReleased();
         };
 
+        // Rely on Qt Wayland's synthesized mouse events (matching TouchSlider and
+        // QScroller::LeftMouseButtonGesture) instead of WA_AcceptTouchEvents, which
+        // interferes with sibling viewport touch scrolling on Qt6 Wayland.
         switch (event->type()) {
-        case QEvent::TouchBegin: {
-            auto *te = static_cast<QTouchEvent *>(event);
-            if (!te->points().isEmpty()) {
-                beginScrub(te->points().first().position().y());
-                te->accept();
-                return true;
-            }
-            break;
-        }
-        case QEvent::TouchUpdate: {
-            auto *te = static_cast<QTouchEvent *>(event);
-            if (m_scrubbing && !te->points().isEmpty()) {
-                moveScrub(te->points().first().position().y());
-                te->accept();
-                return true;
-            }
-            break;
-        }
-        case QEvent::TouchEnd:
-        case QEvent::TouchCancel: {
-            auto *te = static_cast<QTouchEvent *>(event);
-            if (m_scrubbing) {
-                const bool hasPt = !te->points().isEmpty();
-                endScrub(hasPt ? te->points().first().position().y() : 0.0,
-                         hasPt && event->type() == QEvent::TouchEnd);
-                te->accept();
-                return true;
-            }
-            break;
-        }
         case QEvent::MouseButtonPress: {
             auto *me = static_cast<QMouseEvent *>(event);
             if (me->button() == Qt::LeftButton) {
@@ -237,6 +214,7 @@ protected:
 
 private:
     QScrollBar *m_bar = nullptr;
+    QWidget *m_viewport = nullptr;
     bool m_scrubbing = false;
 };
 
@@ -247,9 +225,8 @@ void enableTouchScroll(QAbstractItemView *view) {
     view->setDragEnabled(false);
     view->setTextElideMode(Qt::ElideRight);
     if (auto *vsb = view->verticalScrollBar()) {
-        vsb->setAttribute(Qt::WA_AcceptTouchEvents, true);
         vsb->setSingleStep(28);
-        vsb->installEventFilter(new TouchScrollBarFilter(vsb));
+        vsb->installEventFilter(new TouchScrollBarFilter(vsb, view->viewport()));
     }
     configureTouchScroller(view->viewport());
 }
@@ -257,9 +234,8 @@ void enableTouchScroll(QAbstractItemView *view) {
 void enableTouchScroll(QScrollArea *area) {
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     if (auto *vsb = area->verticalScrollBar()) {
-        vsb->setAttribute(Qt::WA_AcceptTouchEvents, true);
         vsb->setSingleStep(28);
-        vsb->installEventFilter(new TouchScrollBarFilter(vsb));
+        vsb->installEventFilter(new TouchScrollBarFilter(vsb, area->viewport()));
     }
     configureTouchScroller(area->viewport());
 }
@@ -1585,7 +1561,6 @@ QWidget *DeckWindow::createBrowsePage() {
     m_alphaOverlay = new AlphabetScrollOverlay(m_libList);
     if (QScrollBar *libVsb = m_libList->verticalScrollBar()) {
         connect(libVsb, &QScrollBar::valueChanged, this, [this, libVsb]() {
-            updateLibraryAlphabetBadge();
             if (!m_libLoading && !m_libLoadingMore && m_libItems.size() < m_libTotalCount &&
                 libVsb->maximum() > 0 && libVsb->value() >= static_cast<int>(libVsb->maximum() * 0.85)) {
                 fetchNextLibraryPage();
@@ -3238,8 +3213,9 @@ void DeckWindow::updateLibraryAlphabetBadge() {
         m_alphaOverlay->hideImmediate();
         return;
     }
-    // Avoid flashing the badge on initial library load at scroll position 0
-    if (sb->value() == 0 && !sb->isSliderDown() && !m_alphaOverlay->isVisible())
+    // Only show the A-Z jump badge while actively scrubbing the side scrollbar
+    // (never during manual center-screen touch scrolling).
+    if (!sb->isSliderDown())
         return;
     // Determine the top-most visible item in the viewport
     int row = -1;

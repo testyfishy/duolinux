@@ -509,9 +509,19 @@ public:
             QScrollBar *vsb = deck.m_libList->verticalScrollBar();
             check("Vertical scrollbar widened to >= 24px touch target",
                   vsb && vsb->width() >= 24);
+            check("Vertical scrollbar avoids WA_AcceptTouchEvents to preserve Wayland QScroller touch",
+                  vsb && !vsb->testAttribute(Qt::WA_AcceptTouchEvents));
             check("Alphabet overlay parented to m_libList (immune to viewport scroll shift)",
                   deck.m_alphaOverlay && deck.m_alphaOverlay->parentWidget() == deck.m_libList);
             if (vsb && vsb->maximum() > 0) {
+                vsb->setValue(vsb->maximum() / 2);
+                pumpEvents(60);
+            }
+            check("Center-screen scrolling does not pop up A-Z badge",
+                  deck.m_alphaOverlay && !deck.m_alphaOverlay->isVisible());
+            if (vsb && vsb->maximum() > 0) {
+                vsb->setValue(0);
+                pumpEvents(40);
                 const QPointF pStart(vsb->width() * 0.5, vsb->height() * 0.25);
                 const QPointF pMid(vsb->width() * 0.5, vsb->height() * 0.55);
                 QMouseEvent pressEv(QEvent::MouseButtonPress, pStart, pStart, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);

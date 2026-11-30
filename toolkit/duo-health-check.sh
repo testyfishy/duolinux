@@ -114,9 +114,8 @@ else
 fi
 
 # 3. Touchscreen hardware & Plasma output bindings
-INPUT_DEVS=$(cat /proc/bus/input/devices 2>/dev/null || true)
-if printf '%s\n' "$INPUT_DEVS" | grep -q 'Name="Himax Touchscreen"' && \
-   printf '%s\n' "$INPUT_DEVS" | grep -q 'Name="generic ft5x06 (a0)"'; then
+if grep -qF 'Name="Himax Touchscreen"' /proc/bus/input/devices 2>/dev/null && \
+   grep -qF 'Name="generic ft5x06 (a0)"' /proc/bus/input/devices 2>/dev/null; then
     ok "Both touch controllers present (Himax + ft5x06)"
 else
     fail "Missing touchscreen controller in /proc/bus/input/devices"
@@ -206,7 +205,7 @@ else
     fail "InputPlumber ProfilePath empty ($PROF)"
 fi
 
-if printf '%s\n' "$INPUT_DEVS" | grep -q 'Name="aw86927-haptics"'; then
+if grep -qF 'Name="aw86927-haptics"' /proc/bus/input/devices 2>/dev/null; then
     ok "aw86927-haptics input device present"
 else
     fail "aw86927-haptics missing from /proc/bus/input/devices"

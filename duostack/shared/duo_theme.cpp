@@ -31,7 +31,6 @@
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QTimer>
-#include <QTouchEvent>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -690,7 +689,8 @@ void configureTunedTouchScroller(QWidget *viewport) {
 
 class SharedTouchScrollBarFilter final : public QObject {
 public:
-    explicit SharedTouchScrollBarFilter(QScrollBar *bar) : QObject(bar), m_bar(bar) {}
+    explicit SharedTouchScrollBarFilter(QScrollBar *bar, QWidget *viewport = nullptr)
+        : QObject(bar), m_bar(bar), m_viewport(viewport) {}
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
@@ -707,6 +707,10 @@ protected:
         };
 
         auto beginScrub = [this, &valueFromY](double y) {
+            if (m_viewport) {
+                if (QScroller *sc = QScroller::scroller(m_viewport))
+                    sc->stop();
+            }
             const int val = valueFromY(y);
             m_scrubbing = true;
             m_bar->setSliderDown(true);
@@ -729,37 +733,10 @@ protected:
             Q_EMIT m_bar->sliderReleased();
         };
 
+        // Rely on Qt Wayland's synthesized mouse events (matching TouchSlider and
+        // QScroller::LeftMouseButtonGesture) instead of WA_AcceptTouchEvents, which
+        // interferes with sibling viewport touch scrolling on Qt6 Wayland.
         switch (event->type()) {
-        case QEvent::TouchBegin: {
-            auto *te = static_cast<QTouchEvent *>(event);
-            if (!te->points().isEmpty()) {
-                beginScrub(te->points().first().position().y());
-                te->accept();
-                return true;
-            }
-            break;
-        }
-        case QEvent::TouchUpdate: {
-            auto *te = static_cast<QTouchEvent *>(event);
-            if (m_scrubbing && !te->points().isEmpty()) {
-                moveScrub(te->points().first().position().y());
-                te->accept();
-                return true;
-            }
-            break;
-        }
-        case QEvent::TouchEnd:
-        case QEvent::TouchCancel: {
-            auto *te = static_cast<QTouchEvent *>(event);
-            if (m_scrubbing) {
-                const bool hasPt = !te->points().isEmpty();
-                endScrub(hasPt ? te->points().first().position().y() : 0.0,
-                         hasPt && event->type() == QEvent::TouchEnd);
-                te->accept();
-                return true;
-            }
-            break;
-        }
         case QEvent::MouseButtonPress: {
             auto *me = static_cast<QMouseEvent *>(event);
             if (me->button() == Qt::LeftButton) {
@@ -792,6 +769,7 @@ protected:
 
 private:
     QScrollBar *m_bar = nullptr;
+    QWidget *m_viewport = nullptr;
     bool m_scrubbing = false;
 };
 
@@ -1334,7 +1312,9 @@ DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
                 overlay->hideImmediate();
                 return;
             }
-            if (sb->value() == 0 && !sb->isSliderDown() && !overlay->isVisible())
+            // Only show the A-Z jump badge while actively scrubbing the side scrollbar
+            // (never during manual center-screen touch scrolling).
+            if (!sb->isSliderDown())
                 return;
             int row = -1;
             if (QListWidgetItem *topIt = list->itemAt(QPoint(24, 24))) {
@@ -1355,7 +1335,6 @@ DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
                                 true,
                                 sb->isSliderDown());
         };
-        QObject::connect(sb, &QScrollBar::valueChanged, overlay, updateBadge);
         QObject::connect(sb, &QScrollBar::sliderPressed, overlay, updateBadge);
         QObject::connect(sb, &QScrollBar::sliderMoved, overlay, updateBadge);
         QObject::connect(sb, &QScrollBar::sliderReleased, overlay, [overlay]() {
@@ -1374,9 +1353,8 @@ void enableTouchScroll(QAbstractItemView *view) {
     view->setDragEnabled(false);
     view->setTextElideMode(Qt::ElideRight);
     if (QScrollBar *vsb = view->verticalScrollBar()) {
-        vsb->setAttribute(Qt::WA_AcceptTouchEvents, true);
         vsb->setSingleStep(28);
-        vsb->installEventFilter(new SharedTouchScrollBarFilter(vsb));
+        vsb->installEventFilter(new SharedTouchScrollBarFilter(vsb, view->viewport()));
     }
     configureTunedTouchScroller(view->viewport());
 }
@@ -1386,9 +1364,8 @@ void enableTouchScroll(QScrollArea *area) {
         return;
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     if (QScrollBar *vsb = area->verticalScrollBar()) {
-        vsb->setAttribute(Qt::WA_AcceptTouchEvents, true);
         vsb->setSingleStep(28);
-        vsb->installEventFilter(new SharedTouchScrollBarFilter(vsb));
+        vsb->installEventFilter(new SharedTouchScrollBarFilter(vsb, area->viewport()));
     }
     configureTunedTouchScroller(area->viewport());
 }
