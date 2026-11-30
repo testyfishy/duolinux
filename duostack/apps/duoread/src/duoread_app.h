@@ -117,10 +117,13 @@ public:
 
     void goToChapter(int chapterIdx, double scrollRatio = 0.0);
     void stepChapter(int delta);
+    void stepPage(int delta);
     void scrollVertical(int deltaPixels);
     double currentScrollRatio() const;
     int currentChapterIndex() const { return m_chapterIdx; }
     int chapterCount() const { return m_doc.chapters.size(); }
+    int currentPageIndex() const;
+    int pageCount() const;
     bool hasOpenDocument() const { return m_doc.valid && !m_doc.chapters.isEmpty(); }
     QString currentChapterTitle() const;
     QString chapterTitleAt(int chapterIdx) const;
@@ -132,6 +135,8 @@ public:
     void setReaderStyle(const ReaderStyleOptions &style);
     void setContinuousScrollEnabled(bool enabled);
     bool isContinuousScrollEnabled() const { return m_continuousScroll; }
+    void setPaginatedMode(bool enabled);
+    bool isPaginatedMode() const { return m_paginatedMode; }
     void showBrightnessFeedback(int percent);
 
     // Unified 60 fps GPU smooth scroll & teleprompter controls
@@ -234,6 +239,7 @@ private:
     QString m_readerTextAlign = QStringLiteral("left");
     int m_readerParagraphSpacing = 65;
     bool m_continuousScroll = true;
+    bool m_paginatedMode = false;
     bool m_suppressScrollTracking = false;
 
     ReaderStyleOptions currentReaderStyle() const;
@@ -424,7 +430,16 @@ private:
     duoshared::TouchSlider *m_readerLineSlider = nullptr;
     QLabel *m_readerLineLabel = nullptr;
 
-    // Reader Sub 1: Smooth Scroll & Teleprompter Auto-Read
+    // Reader Sub 1: Reading Mode (Continuous Scroll vs Page-by-Page) & Scroll Controls
+    QPushButton *m_viewModeScrollBtn = nullptr;
+    QPushButton *m_viewModePageBtn = nullptr;
+    QWidget *m_scrollControlsGroup = nullptr;
+    QWidget *m_pageControlsGroup = nullptr;
+    QPushButton *m_readerPrevPageBtn = nullptr;
+    QLabel *m_pageCounterLabel = nullptr;
+    QPushButton *m_readerNextPageBtn = nullptr;
+    QComboBox *m_readerPageDpadCombo = nullptr;
+    QLabel *m_readerScrollHintLabel = nullptr;
     QPushButton *m_autoScrollToggleBtn = nullptr;
     duoshared::TouchSlider *m_autoScrollSpeedSlider = nullptr;
     QLabel *m_autoScrollSpeedLabel = nullptr;
@@ -611,8 +626,10 @@ private:
     QLabel *m_tagsStatusLabel = nullptr;
 
     // Settings Pages 2, 3, 4: Reading, Controls, Backup & Sync
+    QComboBox *m_readingViewCombo = nullptr;
     QComboBox *m_stickCombo = nullptr;
     QComboBox *m_dpadModeCombo = nullptr;
+    QComboBox *m_pageDpadModeCombo = nullptr;
     QCheckBox *m_continuousScrollCheck = nullptr;
     duoshared::TouchSlider *m_scrollSpeedSlider = nullptr;
     QLabel *m_scrollSpeedLabel = nullptr;
@@ -788,6 +805,9 @@ private:
     void updateReaderDeckLabels();
     void applyReaderStyleToStage();
     void syncReaderControlsUi();
+    bool isPageModeActive() const;
+    void setReadingViewMode(ReadingViewMode mode);
+    void handlePageModeDpadPress(int dx, int dy);
     void setNovelHealth(const QString &novelKey, bool broken, const QString &reason);
     void scheduleDiscoverHealthProbes(const QVector<LnNovel> &novels);
     void updateSettingsLabels();

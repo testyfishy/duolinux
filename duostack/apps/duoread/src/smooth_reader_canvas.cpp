@@ -7,6 +7,8 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSurfaceFormat>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -16,6 +18,9 @@
 namespace duoread {
 
 namespace {
+
+constexpr double kPageTopPad = 24.0;
+constexpr double kPageBottomPad = 28.0;
 
 constexpr const char *kVertShaderSrc =
     "attribute vec2 aPos;\n"
@@ -166,9 +171,153 @@ void SmoothReaderCanvas::setScrollY(double y) {
 }
 
 void SmoothReaderCanvas::scrollByPixels(double deltaPx) {
-    if (std::fabs(deltaPx) < 0.01)
+    if (m_paginatedMode || std::fabs(deltaPx) < 0.01)
         return;
     setScrollY(m_scrollY + deltaPx);
+}
+
+void SmoothReaderCanvas::setPaginatedMode(bool enabled) {
+    if (m_paginatedMode == enabled)
+        return;
+    stopMotion();
+    m_paginatedMode = enabled;
+    if (m_paginatedMode) {
+        recomputePages();
+        // Keep user on the page containing their current scroll position
+        int bestPage = 0;
+        for (int i = 0; i < m_pages.size(); ++i) {
+            if (m_pages.at(i).first <= m_scrollY + 12.0)
+                bestPage = i;
+            else
+                break;
+        }
+        m_currentPage = std::clamp(bestPage, 0, std::max(0, static_cast<int>(m_pages.size()) - 1));
+        if (!m_pages.isEmpty())
+            m_scrollY = m_pages.at(m_currentPage).first;
+        Q_EMIT pageChanged(m_currentPage, pageCount());
+    }
+    update();
+}
+
+double SmoothReaderCanvas::pageRatio() const {
+    const int cnt = pageCount();
+    if (cnt <= 1)
+        return 0.0;
+    return std::clamp(static_cast<double>(m_currentPage) / static_cast<double>(cnt - 1), 0.0, 1.0);
+}
+
+bool SmoothReaderCanvas::goToPage(int pageIndex) {
+    if (!m_paginatedMode)
+        return false;
+    if (m_pages.isEmpty())
+        recomputePages();
+    const int clamped = std::clamp(pageIndex, 0, std::max(0, static_cast<int>(m_pages.size()) - 1));
+    const double targetY = m_pages.isEmpty() ? 0.0 : m_pages.at(clamped).first;
+    const bool changed = (clamped != m_currentPage) || (std::fabs(targetY - m_scrollY) >= 0.5);
+    m_currentPage = clamped;
+    m_scrollY = targetY;
+    update();
+    if (m_prewarmTimer)
+        m_prewarmTimer->start();
+    Q_EMIT pageChanged(m_currentPage, pageCount());
+    if (changed)
+        Q_EMIT scrolled(m_scrollY);
+    return true;
+}
+
+bool SmoothReaderCanvas::stepPage(int delta) {
+    if (!m_paginatedMode || delta == 0)
+        return false;
+    if (m_pages.isEmpty())
+        recomputePages();
+    const int target = m_currentPage + (delta > 0 ? 1 : -1);
+    if (target < 0 || target >= m_pages.size())
+        return false;
+    return goToPage(target);
+}
+
+void SmoothReaderCanvas::syncPageToRatio(double ratio) {
+    if (!m_paginatedMode)
+        return;
+    recomputePages();
+    const int cnt = pageCount();
+    const int idx = (cnt <= 1)
+                        ? 0
+                        : std::clamp(static_cast<int>(std::lround(std::clamp(ratio, 0.0, 1.0) * static_cast<double>(cnt - 1))),
+                                     0, cnt - 1);
+    m_currentPage = idx;
+    m_scrollY = m_pages.isEmpty() ? 0.0 : m_pages.at(idx).first;
+    update();
+    if (m_prewarmTimer)
+        m_prewarmTimer->start();
+    Q_EMIT pageChanged(m_currentPage, cnt);
+}
+
+void SmoothReaderCanvas::recomputePages() {
+    m_pages.clear();
+    const int viewH = std::max(140, height());
+    const double usableH = std::max(80.0, static_cast<double>(viewH) - kPageTopPad - kPageBottomPad);
+
+    QAbstractTextDocumentLayout *layout = m_doc ? m_doc->documentLayout() : nullptr;
+    if (!layout || m_docHeight <= 1.0) {
+        m_pages.append({0.0, std::max(1.0, usableH)});
+        m_currentPage = 0;
+        return;
+    }
+
+    double pageTop = 0.0;
+    double pageBot = 0.0;
+    bool hasContentOnPage = false;
+
+    for (QTextBlock b = m_doc->begin(); b.isValid(); b = b.next()) {
+        const QRectF br = layout->blockBoundingRect(b);
+        if (br.height() <= 0.1 && b.text().trimmed().isEmpty())
+            continue;
+
+        QTextLayout *tl = b.layout();
+        const int lineCount = tl ? tl->lineCount() : 0;
+        if (lineCount > 0) {
+            for (int k = 0; k < lineCount; ++k) {
+                const QTextLine line = tl->lineAt(k);
+                if (!line.isValid())
+                    continue;
+                const double lineTop = br.top() + line.y();
+                const double lineBot = lineTop + std::max(1.0, line.height());
+                if (hasContentOnPage && (lineBot - pageTop > usableH) && (lineTop > pageTop + 1.0)) {
+                    m_pages.append({pageTop, lineTop});
+                    pageTop = lineTop;
+                    pageBot = lineBot;
+                } else {
+                    if (!hasContentOnPage) {
+                        pageTop = std::min(pageTop, lineTop);
+                        hasContentOnPage = true;
+                    }
+                    pageBot = std::max(pageBot, lineBot);
+                }
+            }
+        } else if (br.height() > 0.5) {
+            // Non-text block (e.g., embedded image, horizontal rule, or table block)
+            const double bTop = br.top();
+            const double bBot = br.bottom();
+            if (hasContentOnPage && (bBot - pageTop > usableH) && (bTop > pageTop + 1.0)) {
+                m_pages.append({pageTop, bTop});
+                pageTop = bTop;
+                pageBot = bBot;
+            }
+            while (bBot - pageTop > usableH) {
+                m_pages.append({pageTop, pageTop + usableH});
+                pageTop += usableH;
+            }
+            hasContentOnPage = true;
+            pageBot = std::max(pageBot, bBot);
+        }
+    }
+
+    const double finalEnd = std::max(pageTop + 1.0, std::min(m_docHeight + 4.0, std::max(pageBot + 6.0, pageTop + usableH)));
+    if (m_pages.isEmpty() || finalEnd > pageTop + 1.0)
+        m_pages.append({pageTop, finalEnd});
+
+    m_currentPage = std::clamp(m_currentPage, 0, std::max(0, static_cast<int>(m_pages.size()) - 1));
 }
 
 void SmoothReaderCanvas::setScrollConfig(int speed1To10, int accel0To100) {
@@ -177,6 +326,10 @@ void SmoothReaderCanvas::setScrollConfig(int speed1To10, int accel0To100) {
 }
 
 void SmoothReaderCanvas::setDpadDirection(int dirY) {
+    if (m_paginatedMode) {
+        m_dpadDir = 0;
+        return;
+    }
     const int clamped = (dirY < 0) ? -1 : (dirY > 0 ? 1 : 0);
     if (clamped == m_dpadDir)
         return;
@@ -193,12 +346,18 @@ void SmoothReaderCanvas::setDpadDirection(int dirY) {
 }
 
 void SmoothReaderCanvas::setStickAxisY(double axisY) {
+    if (m_paginatedMode) {
+        m_stickAxisY = 0.0;
+        return;
+    }
     m_stickAxisY = std::clamp(axisY, -1.0, 1.0);
     if (std::fabs(m_stickAxisY) >= 0.16)
         ensureAnimationRunning();
 }
 
 void SmoothReaderCanvas::setAutoScrollEnabled(bool enabled) {
+    if (m_paginatedMode)
+        enabled = false;
     if (m_autoScrollEnabled == enabled)
         return;
     m_autoScrollEnabled = enabled;
@@ -300,6 +459,9 @@ void SmoothReaderCanvas::updateDocumentMetrics() {
         m_docHeight = layout->documentSize().height();
     else
         m_docHeight = 0.0;
+    m_lastLayoutHeight = height();
+    if (m_paginatedMode)
+        recomputePages();
 }
 
 bool SmoothReaderCanvas::hasActiveScrollDriver() const {
@@ -453,11 +615,16 @@ void SmoothReaderCanvas::initializeGL() {
 }
 
 void SmoothReaderCanvas::resizeGL(int w, int h) {
-    Q_UNUSED(h);
-    if (w > 0 && w != m_lastLayoutWidth) {
+    if ((w > 0 && w != m_lastLayoutWidth) || (m_paginatedMode && h > 0 && h != m_lastLayoutHeight)) {
+        const double prevRatio = m_paginatedMode ? pageRatio() : 0.0;
+        const bool widthChanged = (w > 0 && w != m_lastLayoutWidth);
         updateDocumentMetrics();
-        invalidateTiles();
-        m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
+        if (widthChanged)
+            invalidateTiles();
+        if (m_paginatedMode)
+            syncPageToRatio(prevRatio);
+        else
+            m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     }
 }
 
@@ -560,11 +727,36 @@ void SmoothReaderCanvas::paintGL() {
 
     // Snap strictly to exact physical IPS LCD pixel rows both stationary and scrolling so
     // GL_NEAREST texels map 1:1 onto physical panel rows with zero bilinear blur or shimmer!
-    const double renderYPhys = std::round(m_scrollY * dpr);
+    double effectiveRenderY = m_scrollY;
+    bool usePageScissor = false;
+    double clipTopLogical = 0.0;
+    double clipSpanLogical = static_cast<double>(viewH);
+    if (m_paginatedMode && !m_pages.isEmpty()) {
+        const int pIdx = std::clamp(m_currentPage, 0, static_cast<int>(m_pages.size()) - 1);
+        const double pTop = m_pages.at(pIdx).first;
+        const double pBot = m_pages.at(pIdx).second;
+        effectiveRenderY = pTop - kPageTopPad;
+        clipTopLogical = kPageTopPad;
+        clipSpanLogical = std::clamp(pBot - pTop, 1.0, std::max(1.0, static_cast<double>(viewH) - kPageTopPad));
+        usePageScissor = true;
+    }
+
+    const double renderYPhys = std::round(effectiveRenderY * dpr);
     const double renderY = renderYPhys / dpr;
 
-    const int firstTile = std::max(0, static_cast<int>(std::floor(renderY / static_cast<double>(kTileLogicalH))));
-    const int lastTile = std::max(firstTile, static_cast<int>(std::floor((renderY + viewH) / static_cast<double>(kTileLogicalH))));
+    const double visTopDoc = std::max(0.0, renderY + (usePageScissor ? clipTopLogical : 0.0));
+    const double visBotDoc = visTopDoc + clipSpanLogical;
+    const int firstTile = std::max(0, static_cast<int>(std::floor(visTopDoc / static_cast<double>(kTileLogicalH))));
+    const int lastTile = std::max(firstTile, static_cast<int>(std::floor(visBotDoc / static_cast<double>(kTileLogicalH))));
+
+    if (usePageScissor) {
+        const int scTopPhys = std::max(0, static_cast<int>(std::floor(clipTopLogical * dpr)));
+        const int scHPhys = std::clamp(static_cast<int>(std::ceil(clipSpanLogical * dpr)),
+                                       1, std::max(1, physViewH - scTopPhys));
+        const int scBottomPhys = std::max(0, physViewH - (scTopPhys + scHPhys));
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, scBottomPhys, physViewW, scHPhys);
+    }
 
     static constexpr GLfloat kQuadPos[8] = {
         0.0f, 0.0f,
@@ -603,6 +795,9 @@ void SmoothReaderCanvas::paintGL() {
         glBindTexture(GL_TEXTURE_2D, tile->texId);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
+
+    if (usePageScissor)
+        glDisable(GL_SCISSOR_TEST);
 
     // Lazily pre-warm at most 1 tile ahead ONLY on frames that didn't already rasterize a visible tile,
     // keeping every single frame strictly inside the 16.67 ms 60 Hz budget!
@@ -643,6 +838,7 @@ void SmoothReaderCanvas::mousePressEvent(QMouseEvent *event) {
         }
         m_touchDown = true;
         m_touchDragged = false;
+        m_touchStartPos = event->position();
         m_lastTouchPos = event->position();
         m_touchMoveClock.restart();
         m_touchReleaseVel = 0.0;
@@ -658,6 +854,14 @@ void SmoothReaderCanvas::mousePressEvent(QMouseEvent *event) {
 void SmoothReaderCanvas::mouseMoveEvent(QMouseEvent *event) {
     if (m_touchDown) {
         const QPointF cur = event->position();
+        if (m_paginatedMode) {
+            // Paginated mode disables vertical drag blur; horizontal swipe turns pages on release
+            if ((cur - m_touchStartPos).manhattanLength() > 12.0)
+                m_touchDragged = true;
+            m_lastTouchPos = cur;
+            event->accept();
+            return;
+        }
         const double dy = m_lastTouchPos.y() - cur.y();
         const double dtSec = std::clamp(static_cast<double>(m_touchMoveClock.nsecsElapsed()) / 1e9, 0.004, 0.10);
         m_touchMoveClock.restart();
@@ -677,6 +881,20 @@ void SmoothReaderCanvas::mouseMoveEvent(QMouseEvent *event) {
 void SmoothReaderCanvas::mouseReleaseEvent(QMouseEvent *event) {
     if (m_touchDown && event->button() == Qt::LeftButton) {
         m_touchDown = false;
+        if (m_paginatedMode) {
+            const QPointF cur = event->position();
+            const double dx = cur.x() - m_touchStartPos.x();
+            const double dy = cur.y() - m_touchStartPos.y();
+            if (std::fabs(dx) >= 42.0 && std::fabs(dx) > std::fabs(dy) * 1.2) {
+                Q_EMIT pageTurnRequested(dx < 0.0 ? +1 : -1);
+            } else if ((cur - m_touchStartPos).manhattanLength() <= 18.0) {
+                // Crisp Kindle-style tap zones: left 32% = Prev Page, right 68% = Next Page
+                Q_EMIT pageTurnRequested(cur.x() < static_cast<double>(width()) * 0.32 ? -1 : +1);
+            }
+            m_touchDragged = false;
+            event->accept();
+            return;
+        }
         if (m_touchDragged && std::fabs(m_touchReleaseVel) > 25.0) {
             m_velocity = m_touchReleaseVel;
             ensureAnimationRunning();
@@ -694,6 +912,10 @@ void SmoothReaderCanvas::handleWheelEvent(QWheelEvent *event) {
 }
 
 void SmoothReaderCanvas::wheelEvent(QWheelEvent *event) {
+    if (m_paginatedMode) {
+        event->accept();
+        return;
+    }
     // Smoothly absorb Right-Stick / mouse wheel events into the locked-60fps velocity engine!
     double dy = 0.0;
     if (!event->pixelDelta().isNull()) {

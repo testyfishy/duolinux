@@ -6,8 +6,10 @@
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLWidget>
+#include <QPair>
 #include <QPointF>
 #include <QTextDocument>
+#include <QVector>
 
 class QMouseEvent;
 class QResizeEvent;
@@ -49,6 +51,16 @@ public:
     void setScrollY(double y);
     void scrollByPixels(double deltaPx);
 
+    // Line-exact Page-by-Page Mode (zero 60 Hz scrolling blur, zero cut lines!)
+    void setPaginatedMode(bool enabled);
+    bool isPaginatedMode() const { return m_paginatedMode; }
+    int currentPageIndex() const { return m_currentPage; }
+    int pageCount() const { return std::max(1, static_cast<int>(m_pages.size())); }
+    double pageRatio() const;
+    bool goToPage(int pageIndex);
+    bool stepPage(int delta);
+    void syncPageToRatio(double ratio);
+
     // Unified smooth input controls (D-Pad, Analog Stick, Wheel, Auto-Scroll)
     void setScrollConfig(int speed1To10, int accel0To100);
     void setDpadDirection(int dirY); // -1 = up, 0 = released, +1 = down
@@ -68,6 +80,8 @@ public:
 Q_SIGNALS:
     void scrolled(double scrollY);
     void autoScrollStateChanged(bool running);
+    void pageChanged(int pageIndex, int totalPages);
+    void pageTurnRequested(int delta);
 
 protected:
     void initializeGL() override;
@@ -94,6 +108,13 @@ private:
     double m_docHeight = 0.0;
     double m_scrollY = 0.0;
     int m_lastLayoutWidth = 0;
+    int m_lastLayoutHeight = 0;
+
+    // Line-exact pagination state
+    bool m_paginatedMode = false;
+    QVector<QPair<double, double>> m_pages; // {topY, bottomY} in logical document coords
+    int m_currentPage = 0;
+    QPointF m_touchStartPos;
 
     // OpenGL ES 2.0/3.0 shader + tile cache
     bool m_glReady = false;
@@ -138,6 +159,7 @@ private:
     void invalidateTiles();
     void invalidateTilesFrom(int minTileIndex);
     void updateDocumentMetrics();
+    void recomputePages();
     void ensureAnimationRunning();
     bool hasActiveScrollDriver() const;
     void stepScrollPhysics();

@@ -960,6 +960,111 @@ public:
         }
         std::printf("PASS: HtmlParser2.isVoidElement, Favorite/MarkRead, Batch Download All, Auto-EPUB 3 export, one-way Calibre /upload + read sync & post-uninstall offline survival verified!\n");
 
+        // 13. Verify Zero-Blur Page-by-Page Mode, Line-Exact Pagination, Chapter Rollover & Per-Mode D-Pad Settings!
+        {
+            deck.switchTab(ReadDeckWindow::TabReader);
+            deck.m_readerSubScrollBtn->click();
+            pumpEvents(100);
+            deck.m_viewModePageBtn->click();
+            pumpEvents(150);
+            if (!stage.isPaginatedMode() ||
+                CalibreConfigStore::loadConfig().readingViewMode != QLatin1String("page") ||
+                stage.pageCount() < 2) {
+                return fail(QStringLiteral("Page-by-Page mode failed to activate, persist, or paginate chapter (pages=%1)")
+                                .arg(stage.pageCount()));
+            }
+            const int ch1Pages = stage.pageCount();
+            if (!shotDir.isEmpty()) {
+                deck.grab().save(shotDir + QStringLiteral("/duoread_reader_pagemode.png"));
+                stage.m_readerCanvas->grabFramebuffer().save(shotDir + QStringLiteral("/duoread_stage_pagemode.png"));
+            }
+
+            // Default Page Mode D-Pad is "lr_only": Up & Down MUST be disabled, Left & Right MUST turn pages!
+            auto sendArrowKey = [&](Qt::Key k) {
+                QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier);
+                QKeyEvent rel(QEvent::KeyRelease, k, Qt::NoModifier);
+                QCoreApplication::sendEvent(&deck, &press);
+                QCoreApplication::sendEvent(&deck, &rel);
+                pumpEvents(60);
+            };
+
+            const int pStart = stage.currentPageIndex();
+            const int chStart = stage.currentChapterIndex();
+            sendArrowKey(Qt::Key_Down);
+            sendArrowKey(Qt::Key_Up);
+            deck.onGamepadButton(static_cast<int>(duoshared::DuoGamepad::Button::DpadDown));
+            deck.onGamepadButton(static_cast<int>(duoshared::DuoGamepad::Button::DpadUp));
+            pumpEvents(60);
+            if (stage.currentPageIndex() != pStart || stage.currentChapterIndex() != chStart) {
+                return fail(QStringLiteral("D-Pad Up/Down moved page/chapter even though Page Mode D-Pad is lr_only (p=%1, ch=%2)")
+                                .arg(stage.currentPageIndex()).arg(stage.currentChapterIndex()));
+            }
+
+            // Right turns Next Page; Left turns Prev Page!
+            sendArrowKey(Qt::Key_Right);
+            if (stage.currentPageIndex() != pStart + 1)
+                return fail(QStringLiteral("D-Pad Right did not turn to next page (got %1, expected %2)")
+                                .arg(stage.currentPageIndex()).arg(pStart + 1));
+            sendArrowKey(Qt::Key_Left);
+            if (stage.currentPageIndex() != pStart)
+                return fail(QStringLiteral("D-Pad Left did not turn back to previous page (got %1)").arg(stage.currentPageIndex()));
+
+            // Step through remaining pages of Ch 1 -> verify seamless rollover to Ch 2 Page 1!
+            for (int step = 0; step < ch1Pages; ++step)
+                sendArrowKey(Qt::Key_Right);
+            pumpEvents(150);
+            if (stage.currentChapterIndex() != 1 || stage.currentPageIndex() != 0) {
+                return fail(QStringLiteral("Page-by-Page forward chapter rollover failed (ch=%1, page=%2)")
+                                .arg(stage.currentChapterIndex()).arg(stage.currentPageIndex()));
+            }
+
+            // Press Left on Ch 2 Page 1 -> verify seamless backward rollover to Ch 1 LAST page!
+            sendArrowKey(Qt::Key_Left);
+            pumpEvents(150);
+            if (stage.currentChapterIndex() != 0 || stage.currentPageIndex() != stage.pageCount() - 1) {
+                return fail(QStringLiteral("Page-by-Page backward chapter rollover failed (ch=%1, page=%2/%3)")
+                                .arg(stage.currentChapterIndex()).arg(stage.currentPageIndex()).arg(stage.pageCount()));
+            }
+
+            // Verify toggling Page Mode D-Pad in Settings -> Controls ("lr_ud_ch") persists & enables Up/Down chapters!
+            deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
+            pumpEvents(100);
+            const int lrUdIdx = deck.m_pageDpadModeCombo->findData(QStringLiteral("lr_ud_ch"));
+            if (lrUdIdx < 0)
+                return fail(QStringLiteral("Settings -> Controls missing lr_ud_ch Page Mode D-Pad option"));
+            deck.m_pageDpadModeCombo->setCurrentIndex(lrUdIdx);
+            pumpEvents(100);
+            if (CalibreConfigStore::loadConfig().pageDpadMode != QLatin1String("lr_ud_ch"))
+                return fail(QStringLiteral("pageDpadMode='lr_ud_ch' did not persist to config.json"));
+
+            deck.switchTab(ReadDeckWindow::TabReader);
+            pumpEvents(80);
+            sendArrowKey(Qt::Key_Down);
+            pumpEvents(150);
+            if (stage.currentChapterIndex() != 1)
+                return fail(QStringLiteral("D-Pad Down did not step to next chapter when Page D-Pad was switched to lr_ud_ch"));
+            sendArrowKey(Qt::Key_Up);
+            pumpEvents(150);
+            if (stage.currentChapterIndex() != 0)
+                return fail(QStringLiteral("D-Pad Up did not step to prev chapter when Page D-Pad was switched to lr_ud_ch"));
+
+            // Restore default lr_only + capture Settings -> Reading & Controls screenshots, then return to Scroll mode
+            deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
+            deck.m_pageDpadModeCombo->setCurrentIndex(0); // lr_only
+            pumpEvents(80);
+            if (!shotDir.isEmpty()) {
+                deck.openSettingsCategory(ReadDeckWindow::SettingsReading);
+                pumpEvents(100);
+                deck.grab().save(shotDir + QStringLiteral("/duoread_settings_reading.png"));
+                deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
+                pumpEvents(100);
+            }
+            deck.m_viewModeScrollBtn->click();
+            pumpEvents(100);
+            std::printf("PASS: Zero-Blur Page-by-Page Mode (%d pages in Ch 1), Left/Right page turn + Up/Down disabled (lr_only), chapter rollover & toggleable Settings verified!\n",
+                        ch1Pages);
+        }
+
         // Verify Stick=Off, D-Pad=Off, Speed (1-10) & Stick Acceleration (0-100%) sliders in 2-col Settings
         deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
         deck.m_scrollSpeedSlider->setValue(8);

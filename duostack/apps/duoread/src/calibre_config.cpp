@@ -184,6 +184,10 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.readerTheme = obj.value(QStringLiteral("readerTheme")).toString(cfg.readerTheme);
     cfg.scrollStick = obj.value(QStringLiteral("scrollStick")).toString(cfg.scrollStick);
     cfg.dpadScrollMode = obj.value(QStringLiteral("dpadScrollMode")).toString(cfg.dpadScrollMode);
+    cfg.readingViewMode = readingViewModeKey(parseReadingViewMode(
+        obj.value(QStringLiteral("readingViewMode")).toString(cfg.readingViewMode)));
+    cfg.pageDpadMode = pageDpadModeKey(parsePageDpadMode(
+        obj.value(QStringLiteral("pageDpadMode")).toString(cfg.pageDpadMode)));
     cfg.continuousScroll = obj.value(QStringLiteral("continuousScroll")).toBool(true);
     cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(cfg.scrollSpeed), 1, 10);
     cfg.stickAcceleration = std::clamp(obj.value(QStringLiteral("stickAcceleration")).toInt(cfg.stickAcceleration), 0, 100);
@@ -306,6 +310,8 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("readerTheme"), cfg.readerTheme);
     obj.insert(QStringLiteral("scrollStick"), cfg.scrollStick);
     obj.insert(QStringLiteral("dpadScrollMode"), cfg.dpadScrollMode);
+    obj.insert(QStringLiteral("readingViewMode"), cfg.readingViewMode);
+    obj.insert(QStringLiteral("pageDpadMode"), cfg.pageDpadMode);
     obj.insert(QStringLiteral("continuousScroll"), cfg.continuousScroll);
     obj.insert(QStringLiteral("scrollSpeed"), cfg.scrollSpeed);
     obj.insert(QStringLiteral("stickAcceleration"), cfg.stickAcceleration);

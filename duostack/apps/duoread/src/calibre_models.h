@@ -29,6 +29,19 @@ enum class DpadScrollMode {
     Off,
 };
 
+enum class ReadingViewMode {
+    Scroll,
+    Page,
+};
+
+enum class PageDpadMode {
+    LeftRightOnly,           // Left/Right = Prev/Next Page, Up/Down = Disabled (Default for Page-by-Page!)
+    LeftRightUpDownChapters, // Left/Right = Prev/Next Page, Up/Down = Prev/Next Chapter
+    UpDownOnly,              // Up/Down = Prev/Next Page, Left/Right = Disabled
+    UpDownLeftRightChapters, // Up/Down = Prev/Next Page, Left/Right = Prev/Next Chapter
+    Off,                     // D-Pad disabled in Page-by-Page mode
+};
+
 enum class LibraryType {
     CalibreOpds,
     LnReader,
@@ -106,6 +119,41 @@ inline QString dpadScrollModeKey(DpadScrollMode mode) {
     case DpadScrollMode::Off: return QStringLiteral("off");
     }
     return QStringLiteral("smooth");
+}
+
+inline ReadingViewMode parseReadingViewMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("page") || v == QLatin1String("paginated"))
+        return ReadingViewMode::Page;
+    return ReadingViewMode::Scroll;
+}
+
+inline QString readingViewModeKey(ReadingViewMode mode) {
+    return (mode == ReadingViewMode::Page) ? QStringLiteral("page") : QStringLiteral("scroll");
+}
+
+inline PageDpadMode parsePageDpadMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("lr_ud_ch"))
+        return PageDpadMode::LeftRightUpDownChapters;
+    if (v == QLatin1String("ud_only"))
+        return PageDpadMode::UpDownOnly;
+    if (v == QLatin1String("ud_lr_ch"))
+        return PageDpadMode::UpDownLeftRightChapters;
+    if (v == QLatin1String("off") || v == QLatin1String("none"))
+        return PageDpadMode::Off;
+    return PageDpadMode::LeftRightOnly;
+}
+
+inline QString pageDpadModeKey(PageDpadMode mode) {
+    switch (mode) {
+    case PageDpadMode::LeftRightOnly: return QStringLiteral("lr_only");
+    case PageDpadMode::LeftRightUpDownChapters: return QStringLiteral("lr_ud_ch");
+    case PageDpadMode::UpDownOnly: return QStringLiteral("ud_only");
+    case PageDpadMode::UpDownLeftRightChapters: return QStringLiteral("ud_lr_ch");
+    case PageDpadMode::Off: return QStringLiteral("off");
+    }
+    return QStringLiteral("lr_only");
 }
 
 inline LibraryType parseLibraryType(const QString &value) {
@@ -395,6 +443,8 @@ struct CalibreConfig {
     QString readerTheme = QStringLiteral("antighost"); // antighost | amoled | midnight | sepia | paper
     QString scrollStick = QStringLiteral("right");     // right | left | off
     QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
+    QString readingViewMode = QStringLiteral("scroll"); // scroll | page
+    QString pageDpadMode = QStringLiteral("lr_only");  // lr_only | lr_ud_ch | ud_only | ud_lr_ch | off
     bool continuousScroll = true;                      // pre-buffer prev/next chapters seamlessly
     int scrollSpeed = 5;                               // 1..10 (joystick & D-pad scroll amount)
     int stickAcceleration = 50;                        // 0..100% (0=linear, 100=high acceleration curve)
