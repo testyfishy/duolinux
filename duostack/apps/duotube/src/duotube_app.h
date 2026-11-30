@@ -179,6 +179,8 @@ protected:
 private Q_SLOTS:
     void onProbeClicked();
     void onServerProbed(bool ok, const QString &resolvedUrl, const QString &detectedFlavor, const QString &message);
+    void onUpstreamStatusReady(const duotube::TubeUpstreamStatus &status);
+    void onUpstreamUpdateFinished(bool ok, const QString &message, const QString &newVersion);
     void onEnterYtDlpClicked();
     void onCompleteStep1Clicked();
     void onTracksLoaded(const QString &sourceTag, bool ok, const QVector<duotube::TubeTrack> &tracks, const QString &error);
@@ -216,7 +218,9 @@ private:
     QLineEdit *m_serverEdit = nullptr;
     QPushButton *m_probeBtn = nullptr;
     QPushButton *m_ytdlpDirectBtn = nullptr;
+    QPushButton *m_updateUpstreamBtn = nullptr;
     QPushButton *m_step0OskBtn = nullptr;
+    QLabel *m_upstreamStatusLabel = nullptr;
     QLabel *m_setupStatusLabel = nullptr;
 
     QLabel *m_step1BackendLabel = nullptr;
@@ -225,6 +229,7 @@ private:
     QPushButton *m_step1OskBtn = nullptr;
     QCheckBox *m_setupMusicOnlyCheck = nullptr;
     QCheckBox *m_setupSponsorBlockCheck = nullptr;
+    QCheckBox *m_setupAutoFailoverCheck = nullptr;
     QCheckBox *m_mirrorOskCheck = nullptr;
     QComboBox *m_setupQualityCombo = nullptr;
     QPushButton *m_finishSetupBtn = nullptr;

@@ -357,6 +357,164 @@ public:
         }
         std::printf("PASS: Music Only position preservation, playlists, and Invidious h264+chapters verified\n");
 
+        // 5. Verify Invidious Companion auto-detection (/comp/companion/latest_version)
+        {
+            TubeClient compClient;
+            bool compOk = false;
+            QString compFlavor;
+            QObject::connect(&compClient, &TubeClient::serverProbed,
+                             [&](bool ok, const QString &, const QString &flavor, const QString &) {
+                                 compOk = ok;
+                                 compFlavor = flavor;
+                             });
+            compClient.probeServer(serverUrl + QStringLiteral("/comp"));
+            if (!waitUntil([&]() { return compOk && compFlavor == QLatin1String("companion"); }, 5000))
+                return fail(QStringLiteral("Invidious Companion auto-detection failed (flavor=%1)").arg(compFlavor));
+        }
+
+        // 6. Verify PipePipe-style Federated Multi-Instance Circuit Breaker Failover (/flaky -> primary)
+        {
+            TubeClient fedClient;
+            TubeConfig fc;
+            fc.backendMode = QStringLiteral("piped");
+            fc.apiFlavor = QStringLiteral("piped");
+            fc.serverUrl = serverUrl + QStringLiteral("/flaky");
+            fc.fallbackServers = {serverUrl};
+            fc.maxVideoHeight = 720;
+            fedClient.setConfig(fc);
+
+            ResolvedPlayback fedPb;
+            bool fedOk = false;
+            QObject::connect(&fedClient, &TubeClient::playbackResolved,
+                             [&](const ResolvedPlayback &pb, bool ok, const QString &) {
+                                 if (ok) {
+                                     fedPb = pb;
+                                     fedOk = true;
+                                 }
+                             });
+            TubeTrack tr;
+            tr.id = QStringLiteral("yt_01");
+            fedClient.resolveStream(tr, false);
+            if (!waitUntil([&]() { return fedOk; }, 6000))
+                return fail(QStringLiteral("Federated circuit-breaker failover did not resolve via fallback #2"));
+            if (!fedClient.isServerInCooldown(serverUrl + QStringLiteral("/flaky")) ||
+                !fedPb.providerTag.contains(QLatin1String("fallback #2"))) {
+                return fail(QStringLiteral("Circuit breaker cooldown or providerTag missing (cooldown=%1 tag=%2)")
+                                .arg(fedClient.isServerInCooldown(serverUrl + QStringLiteral("/flaky")) ? 1 : 0)
+                                .arg(fedPb.providerTag));
+            }
+        }
+
+        // 7. Verify FreeTube/NewPipe Atom/RSS Channel Feed Fast-Path (<200 ms, zero bot-check)
+        {
+            TubeClient rssClient;
+            TubeConfig rc;
+            rc.backendMode = QStringLiteral("auto");
+            rc.useRssChannelFastPath = true;
+            rc.rssFeedBaseUrl = serverUrl;
+            rssClient.setConfig(rc);
+
+            QVector<TubeTrack> rssTracks;
+            bool rssOk = false;
+            QObject::connect(&rssClient, &TubeClient::tracksLoaded,
+                             [&](const QString &tag, bool ok, const QVector<TubeTrack> &items, const QString &) {
+                                 if (tag == QLatin1String("channel") && ok) {
+                                     rssTracks = items;
+                                     rssOk = true;
+                                 }
+                             });
+            rssClient.fetchChannelVideos(QStringLiteral("UC_NEON_000001"));
+            if (!waitUntil([&]() { return rssOk && !rssTracks.isEmpty(); }, 5000))
+                return fail(QStringLiteral("YouTube Atom/RSS channel fast-path failed"));
+            if (rssTracks.first().id != QLatin1String("yt_01") ||
+                !rssTracks.first().title.contains(QLatin1String("RSS Fast-Path")) ||
+                rssTracks.first().views != 42000) {
+                return fail(QStringLiteral("RSS track parsed incorrectly: id=%1 title=%2 views=%3")
+                                .arg(rssTracks.first().id, rssTracks.first().title)
+                                .arg(rssTracks.first().views));
+            }
+        }
+
+        // 8. Verify Persistent Warm Upstream Worker + Atomic Hot Update + SmartTube Client Ladder + FreeTube Hybrid Failover
+        if (!TubeClient::locateBackendWorkerScript().isEmpty()) {
+            TubeClient upClient;
+            TubeConfig uc;
+            uc.backendMode = QStringLiteral("auto");
+            uc.apiFlavor = QStringLiteral("piped");
+            uc.serverUrl = serverUrl;
+            uc.maxVideoHeight = 720;
+            upClient.setConfig(uc);
+
+            TubeUpstreamStatus initialSt;
+            bool gotInitial = false;
+            QObject::connect(&upClient, &TubeClient::upstreamStatusReady,
+                             [&](const TubeUpstreamStatus &st) {
+                                 initialSt = st;
+                                 gotInitial = true;
+                             });
+            upClient.checkUpstreamStatus();
+            if (!waitUntil([&]() { return gotInitial; }, 8000))
+                return fail(QStringLiteral("Persistent upstream worker initial status RPC timed out"));
+
+            bool updDone = false;
+            bool updOk = false;
+            QString updVer;
+            QString updMsg;
+            QObject::connect(&upClient, &TubeClient::upstreamUpdateFinished,
+                             [&](bool ok, const QString &msg, const QString &ver) {
+                                 updDone = true;
+                                 updOk = ok;
+                                 updMsg = msg;
+                                 updVer = ver;
+                             });
+            gotInitial = false;
+            upClient.updateUpstreamBackend(serverUrl + QStringLiteral("/upstream/yt-dlp"));
+            if (!waitUntil([&]() { return updDone && gotInitial; }, 12000) || !updOk ||
+                updVer != QLatin1String("2099.01.01") || initialSt.ytdlpVersion != QLatin1String("2099.01.01") ||
+                initialSt.sourceKind != QLatin1String("upstream")) {
+                return fail(QStringLiteral("Atomic upstream yt-dlp hot-update failed: ok=%1 ver=%2 loaded=%3 src=%4 msg=%5")
+                                .arg(updOk ? 1 : 0)
+                                .arg(updVer, initialSt.ytdlpVersion, initialSt.sourceKind, updMsg));
+            }
+
+            // SmartTube player_client fallback ladder: default fails with 403 -> retries tv,mweb -> succeeds!
+            ResolvedPlayback ladderPb;
+            bool ladderOk = false;
+            QObject::connect(&upClient, &TubeClient::playbackResolved,
+                             [&](const ResolvedPlayback &pb, bool ok, const QString &) {
+                                 if (ok) {
+                                     ladderPb = pb;
+                                     ladderOk = true;
+                                 }
+                             });
+            TubeTrack t1;
+            t1.id = QStringLiteral("yt_01");
+            upClient.resolveStream(t1, false);
+            if (!waitUntil([&]() { return ladderOk; }, 8000) ||
+                !ladderPb.providerTag.contains(QLatin1String("tv,mweb")) ||
+                ladderPb.chapters.size() != 2) {
+                return fail(QStringLiteral("SmartTube client-ladder resolve failed: ok=%1 tag=%2 ch=%3")
+                                .arg(ladderOk ? 1 : 0)
+                                .arg(ladderPb.providerTag)
+                                .arg(ladderPb.chapters.size()));
+            }
+
+            // FreeTube Hybrid Auto Failover: local yt-dlp fails all clients -> seamlessly fails over to remote Piped!
+            ladderOk = false;
+            ladderPb = ResolvedPlayback{};
+            TubeTrack tFail;
+            tFail.id = QStringLiteral("vid_force_fail");
+            upClient.resolveStream(tFail, false);
+            if (!waitUntil([&]() { return ladderOk; }, 8000) ||
+                !ladderPb.providerTag.contains(QLatin1String("Piped"))) {
+                return fail(QStringLiteral("FreeTube Auto local->remote failover failed: ok=%1 tag=%2")
+                                .arg(ladderOk ? 1 : 0)
+                                .arg(ladderPb.providerTag));
+            }
+            std::printf("PASS: Companion probe, Federated 503 failover, RSS fast-path, Hot Upstream Update (2099.01.01), SmartTube ladder (%s), and Auto Hybrid failover verified\n",
+                        qPrintable(initialSt.summaryLine()));
+        }
+
         const QJsonObject audit = fetchAudit(serverUrl);
         const QJsonArray filters = audit.value(QStringLiteral("search_filters")).toArray();
         bool sawVideos = false, sawMusic = false;
@@ -368,6 +526,9 @@ public:
             audit.value(QStringLiteral("audio_hits")).toInt() < 1 ||
             audit.value(QStringLiteral("sponsorblock_hits")).toInt() < 1 ||
             audit.value(QStringLiteral("invidious_hits")).toInt() < 3 ||
+            audit.value(QStringLiteral("companion_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("rss_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("flaky_503_hits")).toInt() < 1 ||
             !audit.value(QStringLiteral("invidious_local_query")).toBool() ||
             audit.value(QStringLiteral("invidious_deprecated_type_music")).toBool() ||
             audit.value(QStringLiteral("playlists_root_404")).toInt() != 0 ||
@@ -378,11 +539,15 @@ public:
                             .arg(QString::fromUtf8(QJsonDocument(audit).toJson(QJsonDocument::Compact))));
         }
 
-        std::printf("PASS: DuoTube audit complete (video=%d, audio=%d, sb=%d, invidious=%d, av01=%d, dubbed=%d, yt-dlp=%s)\n",
+        std::printf("PASS: DuoTube audit complete (video=%d, audio=%d, sb=%d, invidious=%d, comp=%d, rss=%d, failover=%d, upd=%d, av01=%d, dubbed=%d, yt-dlp=%s)\n",
                     audit.value(QStringLiteral("video_hits")).toInt(),
                     audit.value(QStringLiteral("audio_hits")).toInt(),
                     audit.value(QStringLiteral("sponsorblock_hits")).toInt(),
                     audit.value(QStringLiteral("invidious_hits")).toInt(),
+                    audit.value(QStringLiteral("companion_hits")).toInt(),
+                    audit.value(QStringLiteral("rss_hits")).toInt(),
+                    audit.value(QStringLiteral("flaky_503_hits")).toInt(),
+                    audit.value(QStringLiteral("upstream_update_hits")).toInt(),
                     audit.value(QStringLiteral("av01_hits")).toInt(),
                     audit.value(QStringLiteral("audio_dubbed_hits")).toInt(),
                     TubeClient::isYtDlpAvailable() ? "yes" : "no");

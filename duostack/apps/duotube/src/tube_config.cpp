@@ -80,9 +80,20 @@ TubeConfig TubeConfigStore::loadConfig() {
     if (obj.isEmpty())
         return cfg;
     cfg.serverUrl = obj.value(QStringLiteral("serverUrl")).toString();
+    if (obj.contains(QStringLiteral("fallbackServers"))) {
+        cfg.fallbackServers.clear();
+        for (const QJsonValue &v : obj.value(QStringLiteral("fallbackServers")).toArray()) {
+            const QString s = v.toString().trimmed();
+            if (!s.isEmpty() && !cfg.fallbackServers.contains(s))
+                cfg.fallbackServers.append(s);
+        }
+    }
     cfg.backendMode = obj.value(QStringLiteral("backendMode")).toString(cfg.backendMode);
     const QString flav = obj.value(QStringLiteral("apiFlavor")).toString(cfg.apiFlavor).trimmed().toLower();
-    cfg.apiFlavor = (flav == QLatin1String("invidious")) ? QStringLiteral("invidious") : QStringLiteral("piped");
+    if (flav == QLatin1String("invidious") || flav == QLatin1String("companion"))
+        cfg.apiFlavor = flav;
+    else
+        cfg.apiFlavor = QStringLiteral("piped");
     cfg.profileLabel = obj.value(QStringLiteral("profileLabel")).toString(cfg.profileLabel);
     cfg.region = obj.value(QStringLiteral("region")).toString(cfg.region);
     cfg.themeMode = obj.value(QStringLiteral("themeMode")).toString(cfg.themeMode);
@@ -92,10 +103,30 @@ TubeConfig TubeConfigStore::loadConfig() {
     const QString sb = obj.value(QStringLiteral("sponsorBlockServer")).toString().trimmed();
     if (!sb.isEmpty())
         cfg.sponsorBlockServer = sb;
+    if (obj.contains(QStringLiteral("poTokenServer")))
+        cfg.poTokenServer = obj.value(QStringLiteral("poTokenServer")).toString().trimmed();
+    if (obj.contains(QStringLiteral("playerClients"))) {
+        QStringList clients;
+        for (const QJsonValue &v : obj.value(QStringLiteral("playerClients")).toArray()) {
+            const QString c = v.toString().trimmed();
+            if (!c.isEmpty())
+                clients.append(c);
+        }
+        if (!clients.isEmpty())
+            cfg.playerClients = clients;
+    }
+    if (obj.contains(QStringLiteral("rssFeedBaseUrl"))) {
+        const QString rss = obj.value(QStringLiteral("rssFeedBaseUrl")).toString().trimmed();
+        if (!rss.isEmpty())
+            cfg.rssFeedBaseUrl = rss;
+    }
+    cfg.cookiesFile = obj.value(QStringLiteral("cookiesFile")).toString().trimmed();
+    cfg.upstreamUpdateUrl = obj.value(QStringLiteral("upstreamUpdateUrl")).toString().trimmed();
     cfg.volume = std::clamp(obj.value(QStringLiteral("volume")).toInt(cfg.volume), 0, 100);
     cfg.maxVideoHeight = clampMaxHeight(obj.value(QStringLiteral("maxVideoHeight")).toInt(cfg.maxVideoHeight));
     cfg.musicOnlyMode = obj.value(QStringLiteral("musicOnlyMode")).toBool(cfg.musicOnlyMode);
     cfg.sponsorBlockEnabled = obj.value(QStringLiteral("sponsorBlockEnabled")).toBool(cfg.sponsorBlockEnabled);
+    cfg.useRssChannelFastPath = obj.value(QStringLiteral("useRssChannelFastPath")).toBool(cfg.useRssChannelFastPath);
     cfg.mirrorOskToTop = obj.value(QStringLiteral("mirrorOskToTop")).toBool(true);
     cfg.shuffle = obj.value(QStringLiteral("shuffle")).toBool(false);
     cfg.repeatOne = obj.value(QStringLiteral("repeatOne")).toBool(false);
@@ -105,6 +136,12 @@ TubeConfig TubeConfigStore::loadConfig() {
 bool TubeConfigStore::saveConfig(const TubeConfig &cfg) {
     QJsonObject obj;
     obj.insert(QStringLiteral("serverUrl"), cfg.serverUrl);
+    QJsonArray fbArr;
+    for (const QString &s : cfg.fallbackServers) {
+        if (!s.trimmed().isEmpty())
+            fbArr.append(s.trimmed());
+    }
+    obj.insert(QStringLiteral("fallbackServers"), fbArr);
     obj.insert(QStringLiteral("backendMode"), cfg.backendMode);
     obj.insert(QStringLiteral("apiFlavor"), cfg.apiFlavor);
     obj.insert(QStringLiteral("profileLabel"), cfg.profileLabel);
@@ -112,10 +149,23 @@ bool TubeConfigStore::saveConfig(const TubeConfig &cfg) {
     obj.insert(QStringLiteral("themeMode"), cfg.themeMode);
     obj.insert(QStringLiteral("hwdecMode"), cfg.hwdecMode);
     obj.insert(QStringLiteral("sponsorBlockServer"), cfg.sponsorBlockServer);
+    obj.insert(QStringLiteral("poTokenServer"), cfg.poTokenServer);
+    QJsonArray clientArr;
+    for (const QString &c : cfg.playerClients) {
+        if (!c.trimmed().isEmpty())
+            clientArr.append(c.trimmed());
+    }
+    obj.insert(QStringLiteral("playerClients"), clientArr);
+    obj.insert(QStringLiteral("rssFeedBaseUrl"), cfg.rssFeedBaseUrl);
+    if (!cfg.cookiesFile.isEmpty())
+        obj.insert(QStringLiteral("cookiesFile"), cfg.cookiesFile);
+    if (!cfg.upstreamUpdateUrl.isEmpty())
+        obj.insert(QStringLiteral("upstreamUpdateUrl"), cfg.upstreamUpdateUrl);
     obj.insert(QStringLiteral("volume"), cfg.volume);
     obj.insert(QStringLiteral("maxVideoHeight"), clampMaxHeight(cfg.maxVideoHeight));
     obj.insert(QStringLiteral("musicOnlyMode"), cfg.musicOnlyMode);
     obj.insert(QStringLiteral("sponsorBlockEnabled"), cfg.sponsorBlockEnabled);
+    obj.insert(QStringLiteral("useRssChannelFastPath"), cfg.useRssChannelFastPath);
     obj.insert(QStringLiteral("mirrorOskToTop"), cfg.mirrorOskToTop);
     obj.insert(QStringLiteral("shuffle"), cfg.shuffle);
     obj.insert(QStringLiteral("repeatOne"), cfg.repeatOne);

@@ -41,3 +41,4 @@ target_compile_options(duotube-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
 target_link_libraries(duotube-selftest PRIVATE duotube_core)
 
 install(TARGETS duotube RUNTIME DESTINATION bin)
+install(PROGRAMS backend/duotube-backend-worker.py DESTINATION lib/duotube)

@@ -15,6 +15,7 @@ import tempfile
 import threading
 import urllib.parse
 import wave
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -125,6 +126,10 @@ AUDIT: dict[str, object] = {
     "invidious_hits": 0,
     "invidious_local_query": False,
     "invidious_deprecated_type_music": False,
+    "companion_hits": 0,
+    "rss_hits": 0,
+    "flaky_503_hits": 0,
+    "upstream_update_hits": 0,
     "search": 0,
     "search_filters": [],
     "sponsorblock_hits": 0,
@@ -138,6 +143,52 @@ AUDIT: dict[str, object] = {
 LOCK = threading.Lock()
 WAV_BYTES = make_wav_bytes(10.0, 220.0)
 MP4_BYTES = b""
+
+
+def make_mock_upstream_ytdlp_zip(base_url: str) -> bytes:
+    """Build a valid synthetic upstream yt-dlp zipapp to verify hot updates & SmartTube client ladder."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("yt_dlp/version.py", '__version__ = "2099.01.01"\n')
+        zf.writestr(
+            "yt_dlp/__init__.py",
+            f'''from . import version
+
+class YoutubeDL:
+    def __init__(self, opts=None):
+        self.opts = opts or {{}}
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+    def extract_info(self, url, download=False):
+        if "vid_force_fail" in str(url):
+            raise RuntimeError("HTTP Error 403: Bot check triggered on local IP")
+        if str(url).startswith("ytsearch"):
+            return {{
+                "title": "Search",
+                "entries": [
+                    {{"id": "yt_01", "title": "Nightwave Synth", "channel": "Neon Horizon", "channel_id": "UC_NEON_000001", "duration": 10}},
+                ],
+            }}
+        yt_args = (self.opts.get("extractor_args") or {{}}).get("youtube") or {{}}
+        clients = yt_args.get("player_client") or []
+        if not clients:
+            raise RuntimeError("HTTP Error 403: SABR / default client blocked")
+        if "tv" in clients or "mweb" in clients:
+            return {{
+                "id": "yt_01",
+                "title": "Nightwave Synth",
+                "channel": "Neon Horizon",
+                "channel_id": "UC_NEON_000001",
+                "url": "{base_url}/video/yt_01.mp4",
+                "http_headers": {{"User-Agent": "DuoTube-MockUpstream"}},
+                "chapters": [{{"title": "Intro", "start_time": 0}}, {{"title": "Drop", "start_time": 4}}],
+            }}
+        raise RuntimeError("Client unavailable")
+''',
+        )
+    return buf.getvalue()
 
 
 class TubeHandler(http.server.BaseHTTPRequestHandler):
@@ -196,6 +247,55 @@ class TubeHandler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 snap = dict(AUDIT)
             self._send(200, "application/json", json.dumps(snap).encode())
+            return
+
+        # Flaky federated instance mount (/flaky/* always returns 503 to verify circuit breaker failover)
+        if path.startswith("/flaky/"):
+            with LOCK:
+                AUDIT["flaky_503_hits"] = int(AUDIT["flaky_503_hits"]) + 1
+            self._send(503, "application/json", json.dumps({"error": "Instance rate limited"}).encode())
+            return
+
+        # Invidious Companion version probe
+        if path == "/comp/companion/latest_version" or path == "/companion/latest_version":
+            with LOCK:
+                AUDIT["companion_hits"] = int(AUDIT["companion_hits"]) + 1
+            self._send(200, "application/json", json.dumps({"version": "0.14.0-mock"}).encode())
+            return
+
+        # Official YouTube Atom/RSS Channel Feed fast-path (/feeds/videos.xml?channel_id=UC...)
+        if path == "/feeds/videos.xml":
+            qs = urllib.parse.parse_qs(parsed.query)
+            cid = (qs.get("channel_id") or ["UC_NEON_000001"])[0]
+            with LOCK:
+                AUDIT["rss_hits"] = int(AUDIT["rss_hits"]) + 1
+            xml_body = f'''<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+  <yt:channelId>{cid}</yt:channelId>
+  <title>Neon Horizon</title>
+  <author><name>Neon Horizon</name></author>
+  <entry>
+    <yt:videoId>yt_01</yt:videoId>
+    <yt:channelId>{cid}</yt:channelId>
+    <title>Nightwave Synth (RSS Fast-Path)</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=yt_01"/>
+    <author><name>Neon Horizon</name></author>
+    <media:group>
+      <media:thumbnail url="/art/1.png"/>
+      <media:community><media:statistics views="42000"/></media:community>
+    </media:group>
+  </entry>
+</feed>'''
+            self._send(200, "application/atom+xml; charset=utf-8", xml_body.encode("utf-8"))
+            return
+
+        # Mock upstream yt-dlp zipapp download for atomic hot-update testing
+        if path == "/upstream/yt-dlp":
+            with LOCK:
+                AUDIT["upstream_update_hits"] = int(AUDIT["upstream_update_hits"]) + 1
+            host_hdr = self.headers.get("Host") or "127.0.0.1"
+            payload = make_mock_upstream_ytdlp_zip(f"http://{host_hdr}")
+            self._send(200, "application/octet-stream", payload)
             return
 
         # Invidious mount (/invidious/api/v1/*)

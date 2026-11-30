@@ -24,6 +24,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -798,6 +799,8 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
 
     if (m_client) {
         connect(m_client, &TubeClient::serverProbed, this, &TubeDeckWindow::onServerProbed);
+        connect(m_client, &TubeClient::upstreamStatusReady, this, &TubeDeckWindow::onUpstreamStatusReady);
+        connect(m_client, &TubeClient::upstreamUpdateFinished, this, &TubeDeckWindow::onUpstreamUpdateFinished);
         connect(m_client, &TubeClient::tracksLoaded, this, &TubeDeckWindow::onTracksLoaded);
         connect(m_client, &TubeClient::playlistsLoaded, this, &TubeDeckWindow::onPlaylistsLoaded);
         connect(m_client, &TubeClient::playlistImported, this, [this](const TubePlaylist &pl) {
@@ -1015,16 +1018,40 @@ QWidget *TubeDeckWindow::createSetupPage() {
     auto *s0Title = new QLabel(QStringLiteral("Step 1 of 2  ·  YouTube Source"), step0);
     s0Title->setObjectName(QStringLiteral("SectionHeading"));
     auto *s0Hint = new QLabel(
-        QStringLiteral("Enter a Piped or Invidious instance (HTTP/HTTPS + flavor auto-detected), or use local yt-dlp directly."),
+        QStringLiteral("Enter Piped / Invidious / Companion URL(s) (comma-separated for failover), or use upstream local yt-dlp."),
         step0);
     s0Hint->setObjectName(QStringLiteral("SecondaryText"));
     s0Hint->setWordWrap(true);
 
     m_serverEdit = new QLineEdit(step0);
-    m_serverEdit->setPlaceholderText(QStringLiteral("pipedapi.example.com or 192.168.1.50:8080"));
-    m_serverEdit->setText(m_cfg.serverUrl);
-    m_serverEdit->setMinimumHeight(48);
+    m_serverEdit->setPlaceholderText(QStringLiteral("pipedapi.example.com, fallback.example.com"));
+    QStringList allServers;
+    if (!m_cfg.serverUrl.trimmed().isEmpty())
+        allServers.append(m_cfg.serverUrl.trimmed());
+    for (const QString &fb : m_cfg.fallbackServers) {
+        if (!fb.trimmed().isEmpty() && !allServers.contains(fb.trimmed()))
+            allServers.append(fb.trimmed());
+    }
+    m_serverEdit->setText(allServers.join(QStringLiteral(", ")));
+    m_serverEdit->setMinimumHeight(46);
     connect(m_serverEdit, &QLineEdit::returnPressed, this, &TubeDeckWindow::onProbeClicked);
+
+    auto *upstreamRow = new QHBoxLayout();
+    upstreamRow->setSpacing(8);
+    m_upstreamStatusLabel = new QLabel(QStringLiteral("Upstream backend: checking..."), step0);
+    m_upstreamStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_updateUpstreamBtn = new QPushButton(QStringLiteral("↻ Update Upstream"), step0);
+    m_updateUpstreamBtn->setMinimumHeight(38);
+    m_updateUpstreamBtn->setEnabled(TubeClient::isYtDlpAvailable());
+    connect(m_updateUpstreamBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_client)
+            return;
+        m_updateUpstreamBtn->setEnabled(false);
+        m_setupStatusLabel->setText(QStringLiteral("Downloading latest upstream yt-dlp extractor..."));
+        m_client->updateUpstreamBackend();
+    });
+    upstreamRow->addWidget(m_upstreamStatusLabel, 1);
+    upstreamRow->addWidget(m_updateUpstreamBtn);
 
     m_setupStatusLabel = new QLabel(step0);
     m_setupStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
@@ -1033,7 +1060,7 @@ QWidget *TubeDeckWindow::createSetupPage() {
     auto *s0Btns = new QHBoxLayout();
     m_probeBtn = new QPushButton(QStringLiteral("Check Server →"), step0);
     m_probeBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_probeBtn->setMinimumHeight(48);
+    m_probeBtn->setMinimumHeight(46);
     connect(m_probeBtn, &QPushButton::clicked, this, &TubeDeckWindow::onProbeClicked);
 
     const bool hasYtDlp = TubeClient::isYtDlpAvailable();
@@ -1042,11 +1069,11 @@ QWidget *TubeDeckWindow::createSetupPage() {
                                            : QStringLiteral("yt-dlp Unavailable"),
                                        step0);
     m_ytdlpDirectBtn->setEnabled(hasYtDlp);
-    m_ytdlpDirectBtn->setMinimumHeight(48);
+    m_ytdlpDirectBtn->setMinimumHeight(46);
     connect(m_ytdlpDirectBtn, &QPushButton::clicked, this, &TubeDeckWindow::onEnterYtDlpClicked);
 
     m_step0OskBtn = new QPushButton(QStringLiteral("⌨"), step0);
-    m_step0OskBtn->setMinimumSize(54, 48);
+    m_step0OskBtn->setMinimumSize(54, 46);
     connect(m_step0OskBtn, &QPushButton::clicked, this, [this]() {
         m_activeInput = m_serverEdit;
         m_serverEdit->setFocus();
@@ -1060,6 +1087,7 @@ QWidget *TubeDeckWindow::createSetupPage() {
     s0Lay->addWidget(s0Title);
     s0Lay->addWidget(s0Hint);
     s0Lay->addWidget(m_serverEdit);
+    s0Lay->addLayout(upstreamRow);
     s0Lay->addWidget(m_setupStatusLabel);
     s0Lay->addStretch(1);
     s0Lay->addLayout(s0Btns);
@@ -1119,6 +1147,9 @@ QWidget *TubeDeckWindow::createSetupPage() {
     m_setupSponsorBlockCheck = new QCheckBox(QStringLiteral("Enable SponsorBlock auto-skip on videos"), step1);
     m_setupSponsorBlockCheck->setChecked(m_cfg.sponsorBlockEnabled);
 
+    m_setupAutoFailoverCheck = new QCheckBox(QStringLiteral("Hybrid Auto Failover (Local upstream yt-dlp + remote fallback)"), step1);
+    m_setupAutoFailoverCheck->setChecked(parseBackendMode(m_cfg.backendMode) == TubeBackendMode::Auto);
+
     m_mirrorOskCheck = new QCheckBox(QStringLiteral("Mirror bottom on-screen keyboard to top screen"), step1);
     m_mirrorOskCheck->setChecked(m_cfg.mirrorOskToTop);
     connect(m_mirrorOskCheck, &QCheckBox::toggled, this, [this](bool on) {
@@ -1136,6 +1167,7 @@ QWidget *TubeDeckWindow::createSetupPage() {
     s1Lay->addLayout(rowMeta);
     s1Lay->addWidget(m_setupMusicOnlyCheck);
     s1Lay->addWidget(m_setupSponsorBlockCheck);
+    s1Lay->addWidget(m_setupAutoFailoverCheck);
     s1Lay->addWidget(m_mirrorOskCheck);
     s1Lay->addStretch(1);
     s1Lay->addWidget(m_finishSetupBtn);
@@ -1194,9 +1226,13 @@ QWidget *TubeDeckWindow::createPlayerPage() {
         m_mirrorOskCheck->setChecked(m_cfg.mirrorOskToTop);
         m_setupMusicOnlyCheck->setChecked(m_cfg.musicOnlyMode);
         m_setupSponsorBlockCheck->setChecked(m_cfg.sponsorBlockEnabled);
+        if (m_setupAutoFailoverCheck)
+            m_setupAutoFailoverCheck->setChecked(parseBackendMode(m_cfg.backendMode) == TubeBackendMode::Auto);
         m_setupQualityCombo->setCurrentIndex(qualityIndexFromHeight(m_cfg.maxVideoHeight));
         m_rootStack->setCurrentIndex(0);
         m_setupStepStack->setCurrentIndex(0);
+        if (m_client)
+            m_client->checkUpstreamStatus();
     });
 
     m_themeBtn = new QPushButton(QStringLiteral("Theme"), page);
@@ -1737,7 +1773,7 @@ void TubeDeckWindow::autoConnectSavedSession() {
 }
 
 void TubeDeckWindow::onProbeClicked() {
-    m_setupStatusLabel->setText(QStringLiteral("Probing HTTP & HTTPS (Piped / Invidious)..."));
+    m_setupStatusLabel->setText(QStringLiteral("Probing HTTP & HTTPS (Piped / Invidious / Companion)..."));
     m_probeBtn->setEnabled(false);
     m_client->probeServer(m_serverEdit->text());
 }
@@ -1749,16 +1785,60 @@ void TubeDeckWindow::onServerProbed(bool ok, const QString &resolvedUrl, const Q
         syncOskUiState();
         return;
     }
+    // Preserve any additional comma-separated fallback servers entered alongside the primary server
+    QStringList fallbacks;
+    const QStringList rawEntries = m_serverEdit->text().split(QRegularExpression(QStringLiteral("[,;\\r\\n]+")), Qt::SkipEmptyParts);
+    for (int i = 1; i < rawEntries.size(); ++i) {
+        QString fb = rawEntries.at(i).trimmed();
+        if (!fb.isEmpty() && !fb.contains(QLatin1String("://")))
+            fb.prepend(QStringLiteral("https://"));
+        while (fb.endsWith(QLatin1Char('/')))
+            fb.chop(1);
+        if (!fb.isEmpty() && fb != resolvedUrl && !fallbacks.contains(fb))
+            fallbacks.append(fb);
+    }
+
     m_cfg.backendMode = QStringLiteral("piped");
     m_cfg.apiFlavor = detectedFlavor.isEmpty() ? QStringLiteral("piped") : detectedFlavor;
     m_cfg.serverUrl = resolvedUrl;
-    m_serverEdit->setText(resolvedUrl);
-    m_step1BackendLabel->setText(QStringLiteral("%1: %2")
-                                     .arg(m_cfg.apiFlavor == QLatin1String("invidious") ? QStringLiteral("Invidious")
-                                                                                        : QStringLiteral("Piped"),
-                                          resolvedUrl));
+    m_cfg.fallbackServers = fallbacks;
+    QStringList displayUrls = {resolvedUrl};
+    displayUrls.append(fallbacks);
+    m_serverEdit->setText(displayUrls.join(QStringLiteral(", ")));
+    if (m_setupAutoFailoverCheck)
+        m_setupAutoFailoverCheck->setChecked(false);
+
+    const QString flavorLabel = (m_cfg.apiFlavor == QLatin1String("invidious"))
+                                    ? QStringLiteral("Invidious")
+                                    : (m_cfg.apiFlavor == QLatin1String("companion")
+                                           ? QStringLiteral("Invidious Companion")
+                                           : QStringLiteral("Piped"));
+    m_step1BackendLabel->setText(fallbacks.isEmpty()
+                                     ? QStringLiteral("%1: %2").arg(flavorLabel, resolvedUrl)
+                                     : QStringLiteral("%1: %2 (+%3 fallback)")
+                                           .arg(flavorLabel, resolvedUrl)
+                                           .arg(fallbacks.size()));
     m_setupStepStack->setCurrentIndex(1);
     syncOskUiState();
+}
+
+void TubeDeckWindow::onUpstreamStatusReady(const TubeUpstreamStatus &status) {
+    if (m_upstreamStatusLabel)
+        m_upstreamStatusLabel->setText(QStringLiteral("Upstream: %1").arg(status.summaryLine()));
+    if (m_updateUpstreamBtn)
+        m_updateUpstreamBtn->setEnabled(status.available || TubeClient::isYtDlpAvailable());
+    if (m_ytdlpDirectBtn) {
+        m_ytdlpDirectBtn->setEnabled(status.available || TubeClient::isYtDlpAvailable());
+        if (status.available)
+            m_ytdlpDirectBtn->setText(QStringLiteral("Use Local yt-dlp"));
+    }
+}
+
+void TubeDeckWindow::onUpstreamUpdateFinished(bool ok, const QString &message, const QString &) {
+    if (m_updateUpstreamBtn)
+        m_updateUpstreamBtn->setEnabled(true);
+    if (m_setupStatusLabel)
+        m_setupStatusLabel->setText(ok ? QStringLiteral("✓ %1").arg(message) : QStringLiteral("Update failed: %1").arg(message));
 }
 
 void TubeDeckWindow::onEnterYtDlpClicked() {
@@ -1770,7 +1850,10 @@ void TubeDeckWindow::onEnterYtDlpClicked() {
         m_setupStatusLabel->clear();
     m_cfg.backendMode = QStringLiteral("ytdlp");
     m_cfg.serverUrl.clear();
-    m_step1BackendLabel->setText(QStringLiteral("Local yt-dlp Extractor (no server required)"));
+    m_cfg.fallbackServers.clear();
+    if (m_setupAutoFailoverCheck)
+        m_setupAutoFailoverCheck->setChecked(false);
+    m_step1BackendLabel->setText(QStringLiteral("Local Upstream yt-dlp + RSS Fast-Path"));
     m_setupStepStack->setCurrentIndex(1);
     syncOskUiState();
 }
@@ -1784,6 +1867,8 @@ void TubeDeckWindow::onCompleteStep1Clicked() {
                        : m_regionEdit->text().trimmed().toUpper();
     m_cfg.musicOnlyMode = m_setupMusicOnlyCheck->isChecked();
     m_cfg.sponsorBlockEnabled = m_setupSponsorBlockCheck->isChecked();
+    if (m_setupAutoFailoverCheck && m_setupAutoFailoverCheck->isChecked())
+        m_cfg.backendMode = QStringLiteral("auto");
     m_cfg.maxVideoHeight = heightFromQualityIndex(m_setupQualityCombo->currentIndex());
     m_cfg.mirrorOskToTop = m_mirrorOskCheck->isChecked();
 
@@ -1919,10 +2004,15 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
         m_chapterCombo->hide();
     }
 
-    const QString srcTag = (parseBackendMode(m_cfg.backendMode) == TubeBackendMode::YtDlp)
-                               ? QStringLiteral("yt-dlp")
-                               : (m_cfg.apiFlavor == QLatin1String("invidious") ? QStringLiteral("Invidious")
-                                                                                : QStringLiteral("Piped"));
+    const QString srcTag = !pb.providerTag.isEmpty()
+                               ? pb.providerTag
+                               : ((parseBackendMode(m_cfg.backendMode) == TubeBackendMode::YtDlp)
+                                      ? QStringLiteral("yt-dlp")
+                                      : (m_cfg.apiFlavor == QLatin1String("invidious")
+                                             ? QStringLiteral("Invidious")
+                                             : (m_cfg.apiFlavor == QLatin1String("companion")
+                                                    ? QStringLiteral("Invidious Companion")
+                                                    : QStringLiteral("Piped"))));
 
     const double startSec = m_pendingStartSeconds;
     const bool startPaused = m_pendingStartPaused;

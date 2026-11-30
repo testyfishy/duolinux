@@ -8,17 +8,50 @@ namespace duotube {
 enum class TubeBackendMode {
     Piped,
     YtDlp,
+    Auto,
 };
 
 inline TubeBackendMode parseBackendMode(const QString &value) {
-    if (value.trimmed().compare(QLatin1String("ytdlp"), Qt::CaseInsensitive) == 0)
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("ytdlp"))
         return TubeBackendMode::YtDlp;
+    if (v == QLatin1String("auto") || v == QLatin1String("hybrid"))
+        return TubeBackendMode::Auto;
     return TubeBackendMode::Piped;
 }
 
 inline QString backendModeKey(TubeBackendMode mode) {
-    return (mode == TubeBackendMode::YtDlp) ? QStringLiteral("ytdlp") : QStringLiteral("piped");
+    if (mode == TubeBackendMode::YtDlp)
+        return QStringLiteral("ytdlp");
+    if (mode == TubeBackendMode::Auto)
+        return QStringLiteral("auto");
+    return QStringLiteral("piped");
 }
+
+struct TubeUpstreamStatus {
+    bool available = false;
+    QString ytdlpVersion;
+    QString sourceKind;     // upstream | upstream-dir | system | cli
+    QString jsRuntime;      // deno | quickjs | node | ""
+    QString jsRuntimePath;
+    bool poTokenReachable = false;
+    QString workerPath;
+    QString error;
+
+    QString summaryLine() const {
+        if (!available)
+            return error.isEmpty() ? QStringLiteral("Local yt-dlp unavailable") : error;
+        QStringList parts;
+        parts.append(QStringLiteral("yt-dlp %1 (%2)").arg(
+            ytdlpVersion.isEmpty() ? QStringLiteral("ready") : ytdlpVersion,
+            sourceKind.isEmpty() ? QStringLiteral("system") : sourceKind));
+        if (!jsRuntime.isEmpty())
+            parts.append(QStringLiteral("EJS:%1").arg(jsRuntime));
+        if (poTokenReachable)
+            parts.append(QStringLiteral("POT:ready"));
+        return parts.join(QStringLiteral(" · "));
+    }
+};
 
 struct TubeChapter {
     QString title;
@@ -66,6 +99,7 @@ struct ResolvedPlayback {
     QString separateAudioUrl;
     QStringList httpHeaders;
     bool isVideo = false;
+    QString providerTag;
     QVector<TubeChapter> chapters;
     QVector<TubeTrack> related;
 };
@@ -80,25 +114,38 @@ struct TubePlaylist {
 
 struct TubeConfig {
     QString serverUrl;
-    QString backendMode = QStringLiteral("piped"); // piped | ytdlp
-    QString apiFlavor = QStringLiteral("piped");   // piped | invidious (auto-detected)
+    QStringList fallbackServers;                    // PipePipe-style federated failover instances
+    QString backendMode = QStringLiteral("piped");  // piped | ytdlp | auto
+    QString apiFlavor = QStringLiteral("piped");    // piped | invidious | companion (auto-detected)
     QString profileLabel = QStringLiteral("YouTube + Music");
     QString region = QStringLiteral("US");
     QString themeMode = QStringLiteral("amoled");
     QString hwdecMode = QStringLiteral("no");
     QString sponsorBlockServer = QStringLiteral("https://sponsor.ajay.app");
+    QString poTokenServer = QStringLiteral("http://127.0.0.1:4416"); // Optional bgutil-ytdlp-pot-provider
+    QStringList playerClients = {
+        QStringLiteral("default"),
+        QStringLiteral("tv,mweb"),
+        QStringLiteral("android_vr"),
+        QStringLiteral("web_safari"),
+    }; // SmartTube-style InnerTube fallback ladder
+    QString rssFeedBaseUrl = QStringLiteral("https://www.youtube.com");
+    QString cookiesFile;
+    QString upstreamUpdateUrl;
     int volume = 90;
     int maxVideoHeight = 720; // 360 | 480 | 720 | 1080
     bool musicOnlyMode = false; // false = Video + Music, true = Music Only audio player
     bool sponsorBlockEnabled = true;
+    bool useRssChannelFastPath = true;
     bool mirrorOskToTop = true;
     bool shuffle = false;
     bool repeatOne = false;
 
     bool hasSession() const {
-        if (parseBackendMode(backendMode) == TubeBackendMode::YtDlp)
+        const auto m = parseBackendMode(backendMode);
+        if (m == TubeBackendMode::YtDlp || m == TubeBackendMode::Auto)
             return true;
-        return !serverUrl.trimmed().isEmpty();
+        return !serverUrl.trimmed().isEmpty() || !fallbackServers.isEmpty();
     }
 };
 
