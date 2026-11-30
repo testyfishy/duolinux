@@ -3119,18 +3119,18 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
                 return;
             const auto n = m_lnSavedNovels.at(row);
             const QString key = n.uniqueKey();
-            if (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == key) {
+            const int qIdx = findDownloadJobIndex(key);
+            if (qIdx >= 0) {
+                const QString st = m_downloadQueue.at(qIdx).status;
+                if (st == QLatin1String("Paused")) {
+                    m_downloadQueue[qIdx].status = QStringLiteral("Queued");
+                    m_downloadQueue[qIdx].lastNote.clear();
+                    persistDownloadQueue();
+                    startEligibleDownloadJobs();
+                    return;
+                }
+                // Already Downloading, Queued, or Fetching -> jump straight to Queue view!
                 openDownloadsPane();
-                return;
-            }
-            if (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == key &&
-                m_downloadQueue.first().status == QLatin1String("Paused")) {
-                togglePauseResumeDownload();
-                return;
-            }
-            if (n.chapters.isEmpty()) {
-                // Fetch novel details first so we have the chapter list, then user can download
-                openLnNovelDetail(n, TabLibrary);
                 return;
             }
             startBatchDownloadNovel(n);
@@ -3423,11 +3423,25 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
             " background: rgba(16,185,129,0.14); color: #34D399; border-radius: 10px; padding: 4px 12px; }"
             "QPushButton:hover { background: rgba(16,185,129,0.24); }"));
         connect(m_lnDownloadChaptersBtn, &QPushButton::clicked, this, [this]() {
-            if (m_lnActiveNovel.chapters.isEmpty())
+            if (m_lnActiveNovel.path.isEmpty())
                 return;
-            if (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == m_lnActiveNovel.uniqueKey()) {
-                if (m_lnEngine)
-                    m_lnEngine->cancelDownloadAll();
+            const QString key = m_lnActiveNovel.uniqueKey();
+            const int qIdx = findDownloadJobIndex(key);
+            if (qIdx >= 0) {
+                const QString st = m_downloadQueue.at(qIdx).status;
+                if (st == QLatin1String("Downloading")) {
+                    if (m_lnEngine)
+                        m_lnEngine->cancelDownload(key);
+                    return;
+                }
+                if (st == QLatin1String("Paused")) {
+                    m_downloadQueue[qIdx].status = QStringLiteral("Queued");
+                    m_downloadQueue[qIdx].lastNote.clear();
+                    persistDownloadQueue();
+                    startEligibleDownloadJobs();
+                    return;
+                }
+                openDownloadsPane();
                 return;
             }
             startBatchDownloadNovel(m_lnActiveNovel);
@@ -3501,31 +3515,59 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         top->addWidget(m_dlClearDoneBtn);
         sl->addLayout(top);
 
+        // Parallel Speed / Anti-Block Mode selector (persisted to config.json!)
+        auto *speedRow = new QHBoxLayout();
+        speedRow->setSpacing(6);
+        auto *speedLbl = new QLabel(QStringLiteral("Mode"), sub);
+        speedLbl->setObjectName(QStringLiteral("SecondaryText"));
+        m_dlSpeedSafeBtn = new QPushButton(QStringLiteral("Safe (1×)"), sub);
+        m_dlSpeedSmartBtn = new QPushButton(QStringLiteral("⚡ Smart Parallel (2×)"), sub);
+        m_dlSpeedFastBtn = new QPushButton(QStringLiteral("Fast (3×)"), sub);
+        for (QPushButton *b : {m_dlSpeedSafeBtn, m_dlSpeedSmartBtn, m_dlSpeedFastBtn}) {
+            b->setCheckable(true);
+            b->setMinimumHeight(30);
+        }
+        connect(m_dlSpeedSafeBtn, &QPushButton::clicked, this, [this]() {
+            setDownloadConcurrencyMode(DownloadConcurrencyMode::Safe);
+        });
+        connect(m_dlSpeedSmartBtn, &QPushButton::clicked, this, [this]() {
+            setDownloadConcurrencyMode(DownloadConcurrencyMode::Smart);
+        });
+        connect(m_dlSpeedFastBtn, &QPushButton::clicked, this, [this]() {
+            setDownloadConcurrencyMode(DownloadConcurrencyMode::Fast);
+        });
+        speedRow->addWidget(speedLbl);
+        speedRow->addWidget(m_dlSpeedSafeBtn, 1);
+        speedRow->addWidget(m_dlSpeedSmartBtn, 2);
+        speedRow->addWidget(m_dlSpeedFastBtn, 1);
+        sl->addLayout(speedRow);
+
         // Active Download Card with real progress bar + Pause/Resume + Cancel + Smart Retry Status
         auto *activeCard = new QFrame(sub);
         activeCard->setObjectName(QStringLiteral("CardFrame"));
         auto *acLay = new QVBoxLayout(activeCard);
-        acLay->setContentsMargins(14, 10, 14, 10);
-        acLay->setSpacing(7);
+        acLay->setContentsMargins(14, 8, 14, 8);
+        acLay->setSpacing(5);
 
         auto *acTop = new QHBoxLayout();
         acTop->setSpacing(8);
         m_dlActiveTitleLabel = new QLabel(QStringLiteral("No active downloads"), activeCard);
         m_dlActiveTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
-        m_dlActiveTitleLabel->setStyleSheet(QStringLiteral("font-size: 17px; font-weight: 700;"));
+        m_dlActiveTitleLabel->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 700;"));
         constrainLabel(m_dlActiveTitleLabel);
 
         m_dlPauseResumeBtn = new QPushButton(QStringLiteral("⏸ Pause"), activeCard);
-        m_dlPauseResumeBtn->setMinimumHeight(36);
+        m_dlPauseResumeBtn->setMinimumHeight(34);
         m_dlPauseResumeBtn->setEnabled(false);
         connect(m_dlPauseResumeBtn, &QPushButton::clicked, this, &ReadDeckWindow::togglePauseResumeDownload);
 
         m_dlCancelActiveBtn = new QPushButton(QStringLiteral("⏹ Cancel"), activeCard);
         m_dlCancelActiveBtn->setObjectName(QStringLiteral("DangerButton"));
-        m_dlCancelActiveBtn->setMinimumHeight(36);
+        m_dlCancelActiveBtn->setMinimumHeight(34);
         m_dlCancelActiveBtn->setEnabled(false);
         connect(m_dlCancelActiveBtn, &QPushButton::clicked, this, [this]() {
-            if (m_lnEngine && !m_activeBatchDownloadKey.isEmpty()) {
+            if (m_lnEngine && hasActiveDownloads()) {
+                // Cancel all active downloads (or currently selected queued item if clicked in list)
                 m_lnEngine->cancelDownloadAll();
             } else if (!m_downloadQueue.isEmpty()) {
                 DownloadJob cancelled = m_downloadQueue.takeFirst();
@@ -5456,32 +5498,49 @@ void ReadDeckWindow::updateLnSavedPreviewCard(int row) {
     else
         m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(92, duoshared::AppId::DuoRead));
 
-    // Sync inline Download button & live progress bar for THIS selected novel
-    const bool downloadingThis = (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == key);
-    const bool pausedThis = (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == key &&
-                             m_downloadQueue.first().status == QLatin1String("Paused"));
+    // Sync inline Download button & live progress bar for THIS selected novel (supports parallel & queued jobs!)
+    const int qIdx = findDownloadJobIndex(key);
+    const bool inQueue = (qIdx >= 0);
+    const QString qStatus = inQueue ? m_downloadQueue.at(qIdx).status : QString();
+    const bool downloadingThis = (inQueue && qStatus == QLatin1String("Downloading"));
+    const bool pausedThis = (inQueue && qStatus == QLatin1String("Paused"));
+    const bool queuedThis = (inQueue && qStatus == QLatin1String("Queued"));
+    const bool fetchingThis = (inQueue && qStatus == QLatin1String("Fetching"));
     if (m_lnSavedPreviewDlBar) {
-        if ((downloadingThis || pausedThis) && !m_downloadQueue.isEmpty()) {
-            const auto &job = m_downloadQueue.first();
+        if (inQueue) {
+            const auto &job = m_downloadQueue.at(qIdx);
             m_lnSavedPreviewDlBar->setRange(0, std::max(1, job.totalCount));
             m_lnSavedPreviewDlBar->setValue(job.doneCount);
-            m_lnSavedPreviewDlBar->setFormat(
-                pausedThis ? QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount)
-                           : QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount));
+            if (downloadingThis) {
+                const QString wTag = job.throttled ? QStringLiteral("1× polite")
+                                                   : QStringLiteral("%1×").arg(std::max(1, job.activeWorkers));
+                m_lnSavedPreviewDlBar->setFormat(
+                    QStringLiteral("⬇ %1 / %2 ch (%p%) · %3").arg(job.doneCount).arg(job.totalCount).arg(wTag));
+            } else if (pausedThis) {
+                m_lnSavedPreviewDlBar->setFormat(QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+            } else if (fetchingThis) {
+                m_lnSavedPreviewDlBar->setFormat(QStringLiteral("⏳ Fetching chapter list…"));
+            } else {
+                m_lnSavedPreviewDlBar->setFormat(QStringLiteral("⏳ Queued (#%1 in queue)").arg(qIdx + 1));
+            }
             m_lnSavedPreviewDlBar->show();
         } else {
             m_lnSavedPreviewDlBar->hide();
         }
     }
     if (m_lnSavedDownloadBtn) {
-        if (downloadingThis && !m_downloadQueue.isEmpty()) {
-            const auto &job = m_downloadQueue.first();
+        if (downloadingThis) {
+            const auto &job = m_downloadQueue.at(qIdx);
             const int pct = (job.totalCount > 0) ? std::clamp((job.doneCount * 100) / job.totalCount, 0, 100) : 0;
-            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Downloading %1% (View)").arg(pct));
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Downloading %1% (View Queue)").arg(pct));
+        } else if (fetchingThis) {
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⏳  Fetching Chapters… (Queue)"));
+        } else if (queuedThis) {
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⏳  Queued (#%1) — View Queue").arg(qIdx + 1));
         } else if (pausedThis) {
             m_lnSavedDownloadBtn->setText(QStringLiteral("▶  Resume Download"));
         } else if (totalCh == 0) {
-            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Fetch & Download"));
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Queue && Download All"));
         } else if (dlCh >= totalCh) {
             m_lnSavedDownloadBtn->setText(QStringLiteral("✓  All %1 Ch Offline (Verify)").arg(totalCh));
         } else if (dlCh > 0) {
@@ -6115,13 +6174,22 @@ void ReadDeckWindow::populateLnNovelDetailUi() {
         if (m_client && !m_lnActiveNovel.cover.isEmpty())
             m_client->requestCover(key, m_lnActiveNovel.cover);
     }
-    const bool isDownloadingThis = (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == key);
+    const int qIdx = findDownloadJobIndex(key);
+    const bool inQueue = (qIdx >= 0);
+    const QString qStatus = inQueue ? m_downloadQueue.at(qIdx).status : QString();
+    const bool isDownloadingThis = (inQueue && qStatus == QLatin1String("Downloading"));
     if (m_lnDetailDlBar) {
-        if (isDownloadingThis && !m_downloadQueue.isEmpty()) {
-            const auto &job = m_downloadQueue.first();
+        if (inQueue) {
+            const auto &job = m_downloadQueue.at(qIdx);
             m_lnDetailDlBar->setRange(0, std::max(1, job.totalCount));
             m_lnDetailDlBar->setValue(job.doneCount);
-            m_lnDetailDlBar->setFormat(QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount));
+            if (isDownloadingThis) {
+                m_lnDetailDlBar->setFormat(QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount));
+            } else if (qStatus == QLatin1String("Paused")) {
+                m_lnDetailDlBar->setFormat(QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+            } else {
+                m_lnDetailDlBar->setFormat(QStringLiteral("⏳ Queued (#%1 in queue)").arg(qIdx + 1));
+            }
             m_lnDetailDlBar->show();
         } else {
             m_lnDetailDlBar->hide();
@@ -6130,6 +6198,10 @@ void ReadDeckWindow::populateLnNovelDetailUi() {
     if (m_lnDownloadChaptersBtn) {
         if (isDownloadingThis) {
             m_lnDownloadChaptersBtn->setText(QStringLiteral("⏹ Cancel Download"));
+        } else if (inQueue && qStatus == QLatin1String("Paused")) {
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("▶ Resume Download"));
+        } else if (inQueue) {
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("⏳ Queued (#%1) — Queue").arg(qIdx + 1));
         } else if (totalCh > 0 && dlCount >= totalCh) {
             m_lnDownloadChaptersBtn->setText(QStringLiteral("✓ All %1 Offline").arg(totalCh));
         } else if (dlCount > 0 && totalCh > dlCount) {
@@ -6620,6 +6692,20 @@ void ReadDeckWindow::onLnNovelDetailsLoaded(const QString &libraryId,
     if (libraryId != currentLnLibraryId())
         return;
     if (!ok) {
+        // Resolve any queued job that was waiting for chapter details to fail cleanly
+        for (int i = m_downloadQueue.size() - 1; i >= 0; --i) {
+            if (m_downloadQueue.at(i).status == QLatin1String("Fetching") &&
+                m_downloadQueue.at(i).pluginId == pluginId) {
+                DownloadJob failedJob = m_downloadQueue.takeAt(i);
+                failedJob.status = QStringLiteral("Failed");
+                failedJob.lastNote = QStringLiteral("Could not fetch chapter list: ") + error;
+                failedJob.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+                m_downloadHistory.append(failedJob);
+                persistDownloadQueue();
+                refreshDownloadsUi();
+                break;
+            }
+        }
         if (!m_lnActiveNovel.path.isEmpty() && m_lnActiveNovel.chapters.isEmpty())
             setNovelHealth(m_lnActiveNovel.uniqueKey(), true, error.isEmpty() ? QStringLiteral("Load failed") : error.left(32));
         // NEVER wipe or break locally saved offline archives if the remote source went dead!
@@ -6645,6 +6731,31 @@ void ReadDeckWindow::onLnNovelDetailsLoaded(const QString &libraryId,
     }
     if (novel.inLibrary)
         refreshLnSavedNovels();
+
+    // If this novel was queued for download before its chapter list was fetched, populate & start it now!
+    const int fetchIdx = findDownloadJobIndex(novel.uniqueKey());
+    if (fetchIdx >= 0 && m_downloadQueue.at(fetchIdx).status == QLatin1String("Fetching")) {
+        if (!novel.chapters.isEmpty()) {
+            DownloadJob &job = m_downloadQueue[fetchIdx];
+            job.chapters = novel.chapters;
+            job.totalCount = novel.chapters.size();
+            job.title = novel.displayTitle();
+            job.fetchingDetails = false;
+            job.status = QStringLiteral("Queued");
+            job.lastNote.clear();
+            job.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+            persistDownloadQueue();
+            startEligibleDownloadJobs();
+        } else {
+            DownloadJob failedJob = m_downloadQueue.takeAt(fetchIdx);
+            failedJob.status = QStringLiteral("Failed");
+            failedJob.lastNote = QStringLiteral("Source returned 0 chapters");
+            failedJob.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+            m_downloadHistory.append(failedJob);
+            persistDownloadQueue();
+            refreshDownloadsUi();
+        }
+    }
 }
 
 void ReadDeckWindow::onLnChapterContentLoaded(const QString &novelKey,
@@ -6788,117 +6899,266 @@ void ReadDeckWindow::markLnNovelAllRead(const QString &novelKey, bool read) {
     }
 }
 
+int ReadDeckWindow::findDownloadJobIndex(const QString &novelKey) const {
+    if (novelKey.isEmpty())
+        return -1;
+    for (int i = 0; i < m_downloadQueue.size(); ++i) {
+        if (m_downloadQueue.at(i).novelKey == novelKey)
+            return i;
+    }
+    return -1;
+}
+
+bool ReadDeckWindow::hasActiveDownloads() const {
+    for (const auto &j : m_downloadQueue) {
+        if (j.status == QLatin1String("Downloading"))
+            return true;
+    }
+    return false;
+}
+
+bool ReadDeckWindow::isNovelDownloading(const QString &novelKey) const {
+    const int idx = findDownloadJobIndex(novelKey);
+    return idx >= 0 && m_downloadQueue.at(idx).status == QLatin1String("Downloading");
+}
+
+void ReadDeckWindow::setDownloadConcurrencyMode(DownloadConcurrencyMode mode) {
+    const QString key = downloadConcurrencyKey(mode);
+    if (m_cfg.downloadConcurrency != key) {
+        m_cfg.downloadConcurrency = key;
+        CalibreConfigStore::saveConfig(m_cfg);
+    }
+    refreshDownloadsUi();
+    startEligibleDownloadJobs();
+}
+
 void ReadDeckWindow::persistDownloadQueue() {
     CalibreConfigStore::saveDownloadQueue(m_downloadQueue);
 }
 
 void ReadDeckWindow::startBatchDownloadNovel(const LnNovel &novel, const QVector<LnChapterItem> &subsetChapters) {
-    const QVector<LnChapterItem> targetCh = subsetChapters.isEmpty() ? novel.chapters : subsetChapters;
-    if (!m_lnEngine || targetCh.isEmpty())
+    if (!m_lnEngine || novel.path.isEmpty() || novel.pluginId.isEmpty())
         return;
+
     LnNovel target = novel;
+    if (target.libraryId.isEmpty())
+        target.libraryId = currentLnLibraryId();
+
+    // Hydrate chapters from saved library copy if the passed LnNovel object only had summary metadata
+    const QString nKey = target.uniqueKey();
+    if (target.chapters.isEmpty() && subsetChapters.isEmpty()) {
+        for (const auto &sv : m_lnAllSavedNovels) {
+            if (sv.uniqueKey() == nKey && !sv.chapters.isEmpty()) {
+                target = sv;
+                break;
+            }
+        }
+    }
+
     if (!target.inLibrary) {
         target.inLibrary = true;
         CalibreConfigStore::saveLnNovel(target);
-        if (m_lnActiveNovel.uniqueKey() == target.uniqueKey()) {
+        if (m_lnActiveNovel.uniqueKey() == nKey) {
             m_lnActiveNovel.inLibrary = true;
             if (m_lnToggleLibraryBtn)
                 m_lnToggleLibraryBtn->setText(QStringLiteral("★ In Library"));
         }
         refreshLnSavedNovels();
     }
-    const QString nKey = target.uniqueKey();
 
-    // Avoid duplicate queued entry for the exact same novel (unless subset)
-    for (int i = 0; i < m_downloadQueue.size(); ++i) {
-        if (m_downloadQueue.at(i).novelKey == nKey && subsetChapters.isEmpty()) {
-            if (m_downloadQueue.at(i).status == QLatin1String("Paused") && m_activeBatchDownloadKey.isEmpty()) {
-                // Resume the paused job cleanly!
-                if (i > 0)
-                    m_downloadQueue.move(i, 0);
-                startNextDownloadJob();
-                return;
-            }
-            if (m_lnSavedStatusLabel)
-                m_lnSavedStatusLabel->setText(QStringLiteral("\"%1\" is already in the download queue.").arg(target.displayTitle()));
-            refreshDownloadsUi();
+    // Avoid duplicate queued entry for the exact same novel (unless explicit chapter subset)
+    const int existingIdx = findDownloadJobIndex(nKey);
+    if (existingIdx >= 0 && subsetChapters.isEmpty()) {
+        if (m_downloadQueue.at(existingIdx).status == QLatin1String("Paused")) {
+            m_downloadQueue[existingIdx].status = QStringLiteral("Queued");
+            m_downloadQueue[existingIdx].lastNote.clear();
+            persistDownloadQueue();
+            startEligibleDownloadJobs();
             return;
         }
+        if (m_lnSavedStatusLabel) {
+            m_lnSavedStatusLabel->setText(
+                QStringLiteral("\"%1\" is already in the download queue (#%2 · %3).")
+                    .arg(target.displayTitle())
+                    .arg(existingIdx + 1)
+                    .arg(m_downloadQueue.at(existingIdx).status));
+        }
+        refreshDownloadsUi();
+        return;
     }
+
+    const QVector<LnChapterItem> targetCh = subsetChapters.isEmpty() ? target.chapters : subsetChapters;
 
     DownloadJob job;
     job.novelKey = nKey;
-    job.libraryId = target.libraryId.isEmpty() ? currentLnLibraryId() : target.libraryId;
+    job.libraryId = target.libraryId;
     job.pluginId = target.pluginId;
+    job.novelPath = target.path;
     job.title = subsetChapters.isEmpty()
                     ? target.displayTitle()
                     : QStringLiteral("%1 (%2 ch)").arg(target.displayTitle()).arg(targetCh.size());
     job.chapters = targetCh;
     job.totalCount = targetCh.size();
-    job.status = QStringLiteral("Queued");
     job.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
-    m_downloadQueue.append(job);
-    persistDownloadQueue();
 
-    if (m_activeBatchDownloadKey.isEmpty()) {
-        // If head job is paused, move newly requested job to front OR resume head
-        if (m_downloadQueue.size() > 1 && m_downloadQueue.first().status == QLatin1String("Paused"))
-            m_downloadQueue.move(m_downloadQueue.size() - 1, 0);
-        startNextDownloadJob();
-    } else {
-        const QString msg = QStringLiteral("Queued \"%1\" (%2 ch · #%3 in queue)")
-                                .arg(job.title).arg(job.totalCount).arg(m_downloadQueue.size());
+    if (targetCh.isEmpty()) {
+        // Chapters not yet fetched -> queue immediately AND fetch details on non-blocking interactive thread!
+        job.fetchingDetails = true;
+        job.status = QStringLiteral("Fetching");
+        job.lastNote = QStringLiteral("Fetching chapter list before queueing…");
+        m_downloadQueue.append(job);
+        persistDownloadQueue();
+        const QString msg = QStringLiteral("⏳ Queued \"%1\" — fetching chapter list (#%2 in queue)…")
+                                .arg(job.title).arg(m_downloadQueue.size());
         if (m_lnSavedStatusLabel) m_lnSavedStatusLabel->setText(msg);
         if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == nKey) m_lnDetailMetaLabel->setText(msg);
+        if (m_lnSavedList && m_lnSavedList->currentRow() >= 0)
+            updateLnSavedPreviewCard(m_lnSavedList->currentRow());
         refreshDownloadsUi();
+        m_lnEngine->fetchNovelDetails(job.libraryId, job.pluginId, target.path);
+        return;
     }
+
+    job.status = QStringLiteral("Queued");
+    m_downloadQueue.append(job);
+    persistDownloadQueue();
+    startEligibleDownloadJobs();
+
+    // Always surface unmistakable confirmation feedback on status bar + preview card!
+    const int idxNow = findDownloadJobIndex(nKey);
+    if (idxNow >= 0 && m_downloadQueue.at(idxNow).status == QLatin1String("Queued")) {
+        const QString note = m_downloadQueue.at(idxNow).lastNote;
+        const QString msg = note.isEmpty()
+                                ? QStringLiteral("⏳ Queued \"%1\" (%2 ch · #%3 in queue)").arg(job.title).arg(job.totalCount).arg(idxNow + 1)
+                                : QStringLiteral("⏳ Queued \"%1\" (#%2 · %3)").arg(job.title).arg(idxNow + 1).arg(note);
+        if (m_lnSavedStatusLabel) m_lnSavedStatusLabel->setText(msg);
+        if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == nKey) m_lnDetailMetaLabel->setText(msg);
+    }
+    if (m_lnSavedList && m_lnSavedList->currentRow() >= 0)
+        updateLnSavedPreviewCard(m_lnSavedList->currentRow());
+    if (m_lnActiveNovel.uniqueKey() == nKey)
+        populateLnNovelDetailUi();
+    refreshDownloadsUi();
+}
+
+void ReadDeckWindow::startEligibleDownloadJobs() {
+    if (!m_lnEngine)
+        return;
+
+    const DownloadConcurrencyMode mode = parseDownloadConcurrency(m_cfg.downloadConcurrency);
+    const int maxParallelNovels = (mode == DownloadConcurrencyMode::Safe)
+                                      ? 1
+                                      : (mode == DownloadConcurrencyMode::Fast ? 3 : 2);
+    const int maxWorkersPerNovel = (mode == DownloadConcurrencyMode::Safe)
+                                       ? 1
+                                       : (mode == DownloadConcurrencyMode::Fast ? 3 : 2);
+
+    QSet<QString> busyPlugins;
+    int activeNovels = 0;
+    for (const auto &j : m_downloadQueue) {
+        if (j.status == QLatin1String("Downloading")) {
+            ++activeNovels;
+            busyPlugins.insert(j.pluginId);
+        }
+    }
+
+    bool startedAny = false;
+    for (int i = 0; i < m_downloadQueue.size(); ++i) {
+        DownloadJob &job = m_downloadQueue[i];
+        if (job.status != QLatin1String("Queued") || job.chapters.isEmpty())
+            continue;
+
+        // Per-source anti-block fairness: never run 2 novels from the exact same site simultaneously!
+        if (busyPlugins.contains(job.pluginId)) {
+            job.lastNote = QStringLiteral("Queued behind active download on same source (anti-block)");
+            continue;
+        }
+        if (activeNovels >= maxParallelNovels || m_lnEngine->freeDownloadSlotCount() <= 0) {
+            job.lastNote = QStringLiteral("Waiting for a free download slot (#%1 in queue)").arg(i + 1);
+            continue;
+        }
+
+        // Count how many OTHER distinct-source queued jobs can also run right now so we share pool slots fairly
+        QSet<QString> futurePlugins = busyPlugins;
+        futurePlugins.insert(job.pluginId);
+        int otherDistinctQueued = 0;
+        for (int k = i + 1; k < m_downloadQueue.size(); ++k) {
+            const auto &oj = m_downloadQueue.at(k);
+            if (oj.status == QLatin1String("Queued") && !oj.chapters.isEmpty() && !futurePlugins.contains(oj.pluginId)) {
+                futurePlugins.insert(oj.pluginId);
+                ++otherDistinctQueued;
+            }
+        }
+        const int slotsToReserveForOthers = std::min(otherDistinctQueued, std::max(0, maxParallelNovels - activeNovels - 1));
+        const int availSlots = m_lnEngine->freeDownloadSlotCount();
+        const int workersToUse = std::clamp(availSlots - slotsToReserveForOthers, 1, maxWorkersPerNovel);
+
+        job.status = QStringLiteral("Downloading");
+        job.activeWorkers = workersToUse;
+        job.throttled = false;
+        job.lastNote.clear();
+        job.failedChapters.clear();
+        job.failedCount = 0;
+        job.retriesUsed = 0;
+        job.startedAtMs = QDateTime::currentMSecsSinceEpoch();
+        job.updatedAtMs = job.startedAtMs;
+
+        busyPlugins.insert(job.pluginId);
+        ++activeNovels;
+        startedAny = true;
+
+        m_activeBatchDownloadKey = job.novelKey;
+        m_activeBatchDownloadTitle = job.title;
+        setLoading(true);
+        if (m_lnCancelDownloadBtn)
+            m_lnCancelDownloadBtn->show();
+        if (m_lnDownloadChaptersBtn && m_lnActiveNovel.uniqueKey() == job.novelKey)
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("⏹ Cancel Download"));
+
+        const QString msg = QStringLiteral("⬇ Downloading \"%1\" (%2 ch · %3× parallel)…")
+                                .arg(job.title)
+                                .arg(job.totalCount)
+                                .arg(workersToUse);
+        if (m_lnSavedStatusLabel)
+            m_lnSavedStatusLabel->setText(msg);
+        if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == job.novelKey)
+            m_lnDetailMetaLabel->setText(msg);
+
+        m_lnEngine->downloadAllChapters(job.libraryId, job.pluginId, job.novelKey, job.chapters, workersToUse);
+    }
+
+    if (startedAny)
+        persistDownloadQueue();
+    refreshDownloadsUi();
 }
 
 void ReadDeckWindow::startNextDownloadJob() {
-    if (!m_lnEngine || !m_activeBatchDownloadKey.isEmpty() || m_downloadQueue.isEmpty()) {
-        refreshDownloadsUi();
-        return;
-    }
-    DownloadJob &job = m_downloadQueue.first();
-    job.status = QStringLiteral("Downloading");
-    job.lastNote.clear();
-    job.failedChapters.clear();
-    job.failedCount = 0;
-    job.retriesUsed = 0;
-    job.startedAtMs = QDateTime::currentMSecsSinceEpoch();
-    job.updatedAtMs = job.startedAtMs;
-    m_activeBatchDownloadKey = job.novelKey;
-    m_activeBatchDownloadTitle = job.title;
-    persistDownloadQueue();
-    setLoading(true);
-    if (m_lnCancelDownloadBtn)
-        m_lnCancelDownloadBtn->show();
-    if (m_lnDownloadChaptersBtn && m_lnActiveNovel.uniqueKey() == job.novelKey)
-        m_lnDownloadChaptersBtn->setText(QStringLiteral("⏹ Cancel Download"));
-    const QString msg = QStringLiteral("Downloading \"%1\" (0 / %2 chapters offline)…")
-                            .arg(job.title)
-                            .arg(job.totalCount);
-    if (m_lnSavedStatusLabel)
-        m_lnSavedStatusLabel->setText(msg);
-    if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == job.novelKey)
-        m_lnDetailMetaLabel->setText(msg);
-    refreshDownloadsUi();
-
-    m_lnEngine->downloadAllChapters(job.libraryId, job.pluginId, job.novelKey, job.chapters);
+    startEligibleDownloadJobs();
 }
 
 void ReadDeckWindow::togglePauseResumeDownload() {
     if (!m_lnEngine)
         return;
-    if (!m_activeBatchDownloadKey.isEmpty()) {
-        if (!m_downloadQueue.isEmpty())
-            m_downloadQueue.first().lastNote = QStringLiteral("Pausing after current request…");
+    if (hasActiveDownloads()) {
+        for (auto &j : m_downloadQueue) {
+            if (j.status == QLatin1String("Downloading"))
+                j.lastNote = QStringLiteral("Pausing after current request…");
+        }
         m_lnEngine->pauseDownloadAll();
         refreshDownloadsUi();
         return;
     }
-    if (!m_downloadQueue.isEmpty()) {
-        startNextDownloadJob();
+    bool resumedAny = false;
+    for (auto &j : m_downloadQueue) {
+        if (j.status == QLatin1String("Paused")) {
+            j.status = QStringLiteral("Queued");
+            j.lastNote.clear();
+            resumedAny = true;
+        }
+    }
+    if (resumedAny || !m_downloadQueue.isEmpty()) {
+        persistDownloadQueue();
+        startEligibleDownloadJobs();
     }
 }
 
@@ -6915,6 +7175,7 @@ void ReadDeckWindow::retryFailedDownloads() {
         job.novelKey = h.novelKey;
         job.libraryId = h.libraryId;
         job.pluginId = h.pluginId;
+        job.novelPath = h.novelPath;
         job.title = QStringLiteral("Retry: %1 (%2 ch)").arg(h.title).arg(retryCh.size());
         job.chapters = retryCh;
         job.totalCount = retryCh.size();
@@ -6926,10 +7187,7 @@ void ReadDeckWindow::retryFailedDownloads() {
     }
     if (requeued > 0) {
         persistDownloadQueue();
-        if (m_activeBatchDownloadKey.isEmpty())
-            startNextDownloadJob();
-        else
-            refreshDownloadsUi();
+        startEligibleDownloadJobs();
     }
 }
 
@@ -6986,12 +7244,12 @@ bool ReadDeckWindow::removeLnNovelWithOption(const LnNovel &novel, bool deleteOf
     if (key.isEmpty())
         return false;
 
-    // Cancel active or queued download for this novel first so nothing writes back after removal
-    if (m_activeBatchDownloadKey == key && m_lnEngine)
-        m_lnEngine->cancelDownloadAll();
+    // Cancel ONLY this novel's active or queued download (other novels keep downloading!)
+    if (isNovelDownloading(key) && m_lnEngine)
+        m_lnEngine->cancelDownload(key);
     bool queueChanged = false;
     for (int i = m_downloadQueue.size() - 1; i >= 0; --i) {
-        if (m_downloadQueue.at(i).novelKey == key && m_downloadQueue.at(i).novelKey != m_activeBatchDownloadKey) {
+        if (m_downloadQueue.at(i).novelKey == key && m_downloadQueue.at(i).status != QLatin1String("Downloading")) {
             m_downloadQueue.removeAt(i);
             queueChanged = true;
         }
@@ -7050,13 +7308,12 @@ bool ReadDeckWindow::confirmAndRemoveLnNovel(const LnNovel &novel, QWidget *dial
         "QPushButton { min-height: 40px; min-width: 110px; padding: 6px 14px; font-size: 14px; font-weight: 600; border-radius: 8px; }"));
 
     QPushButton *cancelBtn = box.addButton(QStringLiteral("Cancel"), QMessageBox::RejectRole);
-    QPushButton *keepBtn = nullptr;
     QPushButton *deleteBtn = nullptr;
     if (cached > 0 || hasEpub) {
-        keepBtn = box.addButton(QStringLiteral("Remove (Keep Downloads)"), QMessageBox::AcceptRole);
+        box.addButton(QStringLiteral("Remove (Keep Downloads)"), QMessageBox::AcceptRole);
         deleteBtn = box.addButton(QStringLiteral("Remove && Delete Downloads"), QMessageBox::DestructiveRole);
     } else {
-        keepBtn = box.addButton(QStringLiteral("Remove"), QMessageBox::DestructiveRole);
+        box.addButton(QStringLiteral("Remove"), QMessageBox::DestructiveRole);
     }
     box.setDefaultButton(cancelBtn);
     box.exec();
@@ -7068,9 +7325,27 @@ bool ReadDeckWindow::confirmAndRemoveLnNovel(const LnNovel &novel, QWidget *dial
 }
 
 void ReadDeckWindow::refreshDownloadsUi() {
-    const bool hasActive = !m_downloadQueue.isEmpty() && !m_activeBatchDownloadKey.isEmpty();
-    const bool hasPaused = !hasActive && !m_downloadQueue.isEmpty();
-    const int queuedCount = m_downloadQueue.size();
+    // Sync Parallel Speed mode toggle pills
+    const DownloadConcurrencyMode cMode = parseDownloadConcurrency(m_cfg.downloadConcurrency);
+    if (m_dlSpeedSafeBtn) m_dlSpeedSafeBtn->setChecked(cMode == DownloadConcurrencyMode::Safe);
+    if (m_dlSpeedSmartBtn) m_dlSpeedSmartBtn->setChecked(cMode == DownloadConcurrencyMode::Smart);
+    if (m_dlSpeedFastBtn) m_dlSpeedFastBtn->setChecked(cMode == DownloadConcurrencyMode::Fast);
+
+    QVector<int> activeIdx;
+    int waitingCount = 0;
+    int pausedCount = 0;
+    for (int i = 0; i < m_downloadQueue.size(); ++i) {
+        const QString st = m_downloadQueue.at(i).status;
+        if (st == QLatin1String("Downloading"))
+            activeIdx.append(i);
+        else if (st == QLatin1String("Paused"))
+            ++pausedCount;
+        else
+            ++waitingCount;
+    }
+    const bool hasActive = !activeIdx.isEmpty();
+    const bool hasPaused = !hasActive && pausedCount > 0;
+    const int totalInQueue = m_downloadQueue.size();
 
     bool hasRetryable = false;
     for (const auto &h : m_downloadHistory) {
@@ -7082,13 +7357,23 @@ void ReadDeckWindow::refreshDownloadsUi() {
 
     QString badgeLabel = QStringLiteral("⬇ Queue");
     if (hasActive) {
-        const auto &cur = m_downloadQueue.first();
-        const int pct = (cur.totalCount > 0) ? std::clamp((cur.doneCount * 100) / cur.totalCount, 0, 100) : 0;
-        badgeLabel = (queuedCount > 1)
-                         ? QStringLiteral("⬇ %1 (%2%)").arg(queuedCount).arg(pct)
-                         : QStringLiteral("⬇ %1%").arg(pct);
+        int sumDone = 0;
+        int sumTotal = 0;
+        for (int idx : activeIdx) {
+            sumDone += m_downloadQueue.at(idx).doneCount;
+            sumTotal += m_downloadQueue.at(idx).totalCount;
+        }
+        const int pct = (sumTotal > 0) ? std::clamp((sumDone * 100) / sumTotal, 0, 100) : 0;
+        if (activeIdx.size() > 1)
+            badgeLabel = QStringLiteral("⬇ %1 Active (%2%)").arg(activeIdx.size()).arg(pct);
+        else if (waitingCount > 0)
+            badgeLabel = QStringLiteral("⬇ %1% (+%2)").arg(pct).arg(waitingCount);
+        else
+            badgeLabel = QStringLiteral("⬇ %1%").arg(pct);
+    } else if (waitingCount > 0) {
+        badgeLabel = QStringLiteral("⏳ Queued (%1)").arg(waitingCount);
     } else if (hasPaused) {
-        badgeLabel = QStringLiteral("⏸ Paused (%1)").arg(queuedCount);
+        badgeLabel = QStringLiteral("⏸ Paused (%1)").arg(pausedCount);
     } else if (hasRetryable) {
         badgeLabel = QStringLiteral("⚠ Queue (Retry)");
     } else if (!m_downloadHistory.isEmpty()) {
@@ -7106,50 +7391,87 @@ void ReadDeckWindow::refreshDownloadsUi() {
         m_dlRetryFailedBtn->setEnabled(hasRetryable);
 
     if (m_dlActiveTitleLabel) {
-        if (hasActive || hasPaused) {
-            const auto &cur = m_downloadQueue.first();
-            const int pct = (cur.totalCount > 0) ? std::clamp((cur.doneCount * 100) / cur.totalCount, 0, 100) : 0;
-            m_dlActiveTitleLabel->setText(
-                hasActive ? QStringLiteral("⬇ Downloading: %1").arg(cur.title)
-                          : QStringLiteral("⏸ Paused: %1").arg(cur.title));
-            QString meta = QStringLiteral("Chapter %1 / %2 (%3%)").arg(cur.doneCount).arg(cur.totalCount).arg(pct);
-            if (hasActive && cur.startedAtMs > 0 && cur.doneCount > 0) {
-                const qint64 elapsedMs = std::max<qint64>(1000, QDateTime::currentMSecsSinceEpoch() - cur.startedAtMs);
-                const double chPerSec = static_cast<double>(cur.doneCount) / (static_cast<double>(elapsedMs) / 1000.0);
-                const int remaining = std::max(0, cur.totalCount - cur.doneCount);
-                if (chPerSec > 0.05 && remaining > 0) {
-                    const int etaSec = qRound(static_cast<double>(remaining) / chPerSec);
-                    meta += QStringLiteral("  ·  %1 ch/s  ·  ~%2s left")
-                                .arg(QString::number(chPerSec, 'f', 1))
-                                .arg(etaSec);
+        if (hasActive) {
+            if (activeIdx.size() == 1) {
+                const auto &cur = m_downloadQueue.at(activeIdx.first());
+                const int pct = (cur.totalCount > 0) ? std::clamp((cur.doneCount * 100) / cur.totalCount, 0, 100) : 0;
+                const QString wTag = cur.throttled
+                                         ? QStringLiteral("1× auto-throttled")
+                                         : QStringLiteral("%1× parallel").arg(std::max(1, cur.activeWorkers));
+                m_dlActiveTitleLabel->setText(QStringLiteral("⬇ Downloading: %1").arg(cur.title));
+                QString meta = QStringLiteral("Ch %1 / %2 (%3%)  ·  %4").arg(cur.doneCount).arg(cur.totalCount).arg(pct).arg(wTag);
+                if (cur.startedAtMs > 0 && cur.doneCount > 0) {
+                    const qint64 elapsedMs = std::max<qint64>(1000, QDateTime::currentMSecsSinceEpoch() - cur.startedAtMs);
+                    const double chPerSec = static_cast<double>(cur.doneCount) / (static_cast<double>(elapsedMs) / 1000.0);
+                    const int remaining = std::max(0, cur.totalCount - cur.doneCount);
+                    if (chPerSec > 0.05 && remaining > 0) {
+                        const int etaSec = qRound(static_cast<double>(remaining) / chPerSec);
+                        meta += QStringLiteral("  ·  %1 ch/s · ~%2s left")
+                                    .arg(QString::number(chPerSec, 'f', 1))
+                                    .arg(etaSec);
+                    }
+                }
+                if (cur.retriesUsed > 0) meta += QStringLiteral("  ·  %1 retries").arg(cur.retriesUsed);
+                if (cur.failedCount > 0) meta += QStringLiteral("  ·  %1 failed").arg(cur.failedCount);
+                if (waitingCount > 0) meta += QStringLiteral("  ·  +%1 queued").arg(waitingCount);
+                if (!cur.lastNote.isEmpty()) meta += QStringLiteral("\n") + cur.lastNote;
+                if (m_dlActiveMetaLabel) m_dlActiveMetaLabel->setText(meta);
+                if (m_dlActiveBar) {
+                    m_dlActiveBar->setRange(0, std::max(1, cur.totalCount));
+                    m_dlActiveBar->setValue(cur.doneCount);
+                    m_dlActiveBar->setFormat(QStringLiteral("%1 / %2 ch (%p%)").arg(cur.doneCount).arg(cur.totalCount));
+                }
+            } else {
+                int sumDone = 0, sumTotal = 0, sumFailed = 0, sumWorkers = 0;
+                for (int idx : activeIdx) {
+                    const auto &j = m_downloadQueue.at(idx);
+                    sumDone += j.doneCount;
+                    sumTotal += j.totalCount;
+                    sumFailed += j.failedCount;
+                    sumWorkers += std::max(1, j.activeWorkers);
+                }
+                m_dlActiveTitleLabel->setText(
+                    QStringLiteral("⚡ %1 Novels Downloading in Parallel (%2 workers)").arg(activeIdx.size()).arg(sumWorkers));
+                QString meta = QStringLiteral("Combined: %1 / %2 chapters").arg(sumDone).arg(sumTotal);
+                if (waitingCount > 0) meta += QStringLiteral("  ·  +%1 queued").arg(waitingCount);
+                if (sumFailed > 0) meta += QStringLiteral("  ·  %1 failed").arg(sumFailed);
+                if (m_dlActiveMetaLabel) m_dlActiveMetaLabel->setText(meta);
+                if (m_dlActiveBar) {
+                    m_dlActiveBar->setRange(0, std::max(1, sumTotal));
+                    m_dlActiveBar->setValue(sumDone);
+                    m_dlActiveBar->setFormat(QStringLiteral("%1 / %2 ch (%p%)").arg(sumDone).arg(sumTotal));
                 }
             }
-            if (cur.retriesUsed > 0)
-                meta += QStringLiteral("  ·  %1 retries").arg(cur.retriesUsed);
-            if (cur.failedCount > 0)
-                meta += QStringLiteral("  ·  %1 failed").arg(cur.failedCount);
-            if (queuedCount > 1)
-                meta += QStringLiteral("  ·  +%1 queued").arg(queuedCount - 1);
-            if (!cur.lastNote.isEmpty())
-                meta += QStringLiteral("\n") + cur.lastNote;
+            if (m_dlPauseResumeBtn) {
+                m_dlPauseResumeBtn->setEnabled(true);
+                m_dlPauseResumeBtn->setText(activeIdx.size() > 1 ? QStringLiteral("⏸ Pause All") : QStringLiteral("⏸ Pause"));
+            }
+            if (m_dlCancelActiveBtn) m_dlCancelActiveBtn->setEnabled(true);
+        } else if (hasPaused || waitingCount > 0) {
+            const auto &cur = m_downloadQueue.first();
+            m_dlActiveTitleLabel->setText(
+                cur.status == QLatin1String("Fetching")
+                    ? QStringLiteral("⏳ Fetching chapters: %1").arg(cur.title)
+                    : QStringLiteral("⏸ Paused: %1").arg(cur.title));
+            QString meta = QStringLiteral("%1 · %2 / %3 chapters").arg(cur.status).arg(cur.doneCount).arg(cur.totalCount);
+            if (totalInQueue > 1) meta += QStringLiteral("  ·  %1 total in queue").arg(totalInQueue);
+            if (!cur.lastNote.isEmpty()) meta += QStringLiteral("\n") + cur.lastNote;
             if (m_dlActiveMetaLabel) m_dlActiveMetaLabel->setText(meta);
             if (m_dlActiveBar) {
                 m_dlActiveBar->setRange(0, std::max(1, cur.totalCount));
                 m_dlActiveBar->setValue(cur.doneCount);
-                m_dlActiveBar->setFormat(
-                    hasActive ? QStringLiteral("%1 / %2 ch (%p%)").arg(cur.doneCount).arg(cur.totalCount)
-                              : QStringLiteral("Paused · %1 / %2 ch (%p%)").arg(cur.doneCount).arg(cur.totalCount));
+                m_dlActiveBar->setFormat(QStringLiteral("%1 · %2 / %3 ch").arg(cur.status).arg(cur.doneCount).arg(cur.totalCount));
             }
             if (m_dlPauseResumeBtn) {
-                m_dlPauseResumeBtn->setEnabled(true);
-                m_dlPauseResumeBtn->setText(hasActive ? QStringLiteral("⏸ Pause") : QStringLiteral("▶ Resume"));
+                m_dlPauseResumeBtn->setEnabled(hasPaused);
+                m_dlPauseResumeBtn->setText(QStringLiteral("▶ Resume"));
             }
             if (m_dlCancelActiveBtn) m_dlCancelActiveBtn->setEnabled(true);
         } else {
             m_dlActiveTitleLabel->setText(QStringLiteral("No active downloads"));
             if (m_dlActiveMetaLabel) {
                 m_dlActiveMetaLabel->setText(
-                    QStringLiteral("Auto-retries flaky chapters (3× backoff + cool-down pass) & auto-pauses if Wi-Fi drops."));
+                    QStringLiteral("Smart Parallel runs diff sources concurrently & 2× staggered chapters — auto-throttling to 1× on 429/503."));
             }
             if (m_dlActiveBar) {
                 m_dlActiveBar->setRange(0, 100);
@@ -7168,15 +7490,21 @@ void ReadDeckWindow::refreshDownloadsUi() {
         m_dlQueueList->clear();
         for (int i = 0; i < m_downloadQueue.size(); ++i) {
             const auto &j = m_downloadQueue.at(i);
-            const QString icon = (j.status == QLatin1String("Downloading"))
-                                     ? QStringLiteral("⬇")
-                                     : (j.status == QLatin1String("Paused") ? QStringLiteral("⏸") : QStringLiteral("⏳"));
-            QString sub = QStringLiteral("%1 · %2 / %3 chapters").arg(j.status).arg(j.doneCount).arg(j.totalCount);
+            const bool isDl = (j.status == QLatin1String("Downloading"));
+            const QString icon = isDl ? QStringLiteral("⬇")
+                                      : (j.status == QLatin1String("Paused") ? QStringLiteral("⏸") : QStringLiteral("⏳"));
+            QString sub = (j.status == QLatin1String("Fetching"))
+                              ? QStringLiteral("Fetching chapter list…")
+                              : QStringLiteral("%1 · %2 / %3 ch").arg(j.status).arg(j.doneCount).arg(j.totalCount);
+            if (isDl) {
+                sub += j.throttled ? QStringLiteral(" · 1× throttled")
+                                   : QStringLiteral(" · %1×").arg(std::max(1, j.activeWorkers));
+            }
             if (!j.lastNote.isEmpty())
                 sub += QStringLiteral(" · ") + elideClean(j.lastNote, 56);
             auto *it = new QListWidgetItem(QStringLiteral("%1  %2\n%3").arg(icon, j.title, sub), m_dlQueueList);
             it->setSizeHint(QSize(0, 72));
-            if (i == 0 && j.status == QLatin1String("Downloading"))
+            if (isDl)
                 it->setForeground(QColor(52, 211, 153));
         }
         for (int i = m_downloadHistory.size() - 1; i >= 0; --i) {
@@ -7196,7 +7524,7 @@ void ReadDeckWindow::refreshDownloadsUi() {
         }
         if (m_dlQueueList->count() == 0) {
             auto *empty = new QListWidgetItem(
-                QStringLiteral("Queue is empty\nTap Download All on any novel card (or inside Chapters) to save offline copies."),
+                QStringLiteral("Queue is empty\nTap Download All on any novel card — you can queue multiple novels anytime!"),
                 m_dlQueueList);
             empty->setSizeHint(QSize(0, 72));
         }
@@ -7205,33 +7533,59 @@ void ReadDeckWindow::refreshDownloadsUi() {
     if (m_dlClearDoneBtn)
         m_dlClearDoneBtn->setEnabled(!m_downloadHistory.isEmpty());
 
-    // Keep selected novel preview card & detail progress bars live!
+    // Keep selected novel preview card & detail progress bars live for ANY queued/active novel!
     if (m_lnSavedList && m_lnSavedList->currentRow() >= 0 && m_lnSavedList->currentRow() < m_lnSavedNovels.size()) {
         const auto &sel = m_lnSavedNovels.at(m_lnSavedList->currentRow());
-        const bool isSel = (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == sel.uniqueKey());
+        const int qIdx = findDownloadJobIndex(sel.uniqueKey());
         if (m_lnSavedPreviewDlBar) {
-            if (isSel && (hasActive || hasPaused)) {
-                const auto &job = m_downloadQueue.first();
+            if (qIdx >= 0) {
+                const auto &job = m_downloadQueue.at(qIdx);
                 m_lnSavedPreviewDlBar->setRange(0, std::max(1, job.totalCount));
                 m_lnSavedPreviewDlBar->setValue(job.doneCount);
-                m_lnSavedPreviewDlBar->setFormat(
-                    hasActive ? QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount)
-                              : QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+                if (job.status == QLatin1String("Downloading")) {
+                    m_lnSavedPreviewDlBar->setFormat(
+                        QStringLiteral("⬇ %1 / %2 ch (%p%) · %3")
+                            .arg(job.doneCount).arg(job.totalCount)
+                            .arg(job.throttled ? QStringLiteral("1× polite")
+                                               : QStringLiteral("%1×").arg(std::max(1, job.activeWorkers))));
+                } else if (job.status == QLatin1String("Paused")) {
+                    m_lnSavedPreviewDlBar->setFormat(QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+                } else if (job.status == QLatin1String("Fetching")) {
+                    m_lnSavedPreviewDlBar->setFormat(QStringLiteral("⏳ Fetching chapter list…"));
+                } else {
+                    m_lnSavedPreviewDlBar->setFormat(QStringLiteral("⏳ Queued (#%1 in queue)").arg(qIdx + 1));
+                }
                 m_lnSavedPreviewDlBar->show();
             } else {
                 m_lnSavedPreviewDlBar->hide();
             }
         }
+        if (m_lnSavedDownloadBtn && qIdx >= 0) {
+            const auto &job = m_downloadQueue.at(qIdx);
+            if (job.status == QLatin1String("Downloading")) {
+                const int pct = (job.totalCount > 0) ? std::clamp((job.doneCount * 100) / job.totalCount, 0, 100) : 0;
+                m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Downloading %1% (View Queue)").arg(pct));
+            } else if (job.status == QLatin1String("Fetching")) {
+                m_lnSavedDownloadBtn->setText(QStringLiteral("⏳  Fetching Chapters… (Queue)"));
+            } else if (job.status == QLatin1String("Queued")) {
+                m_lnSavedDownloadBtn->setText(QStringLiteral("⏳  Queued (#%1) — View Queue").arg(qIdx + 1));
+            } else if (job.status == QLatin1String("Paused")) {
+                m_lnSavedDownloadBtn->setText(QStringLiteral("▶  Resume Download"));
+            }
+        }
     }
     if (m_lnDetailDlBar && !m_lnActiveNovel.path.isEmpty()) {
-        const bool isDetail = (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == m_lnActiveNovel.uniqueKey());
-        if (isDetail && (hasActive || hasPaused)) {
-            const auto &job = m_downloadQueue.first();
+        const int qIdx = findDownloadJobIndex(m_lnActiveNovel.uniqueKey());
+        if (qIdx >= 0) {
+            const auto &job = m_downloadQueue.at(qIdx);
             m_lnDetailDlBar->setRange(0, std::max(1, job.totalCount));
             m_lnDetailDlBar->setValue(job.doneCount);
-            m_lnDetailDlBar->setFormat(
-                hasActive ? QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount)
-                          : QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+            if (job.status == QLatin1String("Downloading"))
+                m_lnDetailDlBar->setFormat(QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount));
+            else if (job.status == QLatin1String("Paused"))
+                m_lnDetailDlBar->setFormat(QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+            else
+                m_lnDetailDlBar->setFormat(QStringLiteral("⏳ Queued (#%1 in queue)").arg(qIdx + 1));
             m_lnDetailDlBar->show();
         } else {
             m_lnDetailDlBar->hide();
@@ -7452,19 +7806,24 @@ void ReadDeckWindow::onLnNovelDownloadProgress(const QString &novelKey,
                                                int skippedCached,
                                                int failedCount,
                                                int retriesUsed,
+                                               int activeWorkers,
+                                               bool throttled,
                                                const QString &statusNote) {
     Q_UNUSED(skippedCached);
-    if (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == novelKey) {
-        m_downloadQueue.first().doneCount = doneCount;
-        m_downloadQueue.first().totalCount = totalCount;
-        m_downloadQueue.first().failedCount = failedCount;
-        m_downloadQueue.first().retriesUsed = retriesUsed;
-        m_downloadQueue.first().lastNote = statusNote;
-        m_downloadQueue.first().updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+    QString title = QStringLiteral("novel");
+    const int idx = findDownloadJobIndex(novelKey);
+    if (idx >= 0) {
+        DownloadJob &j = m_downloadQueue[idx];
+        j.doneCount = doneCount;
+        j.totalCount = totalCount;
+        j.failedCount = failedCount;
+        j.retriesUsed = retriesUsed;
+        j.activeWorkers = activeWorkers;
+        j.throttled = throttled;
+        j.lastNote = statusNote;
+        j.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+        title = j.title;
     }
-    const QString title = (novelKey == m_activeBatchDownloadKey && !m_activeBatchDownloadTitle.isEmpty())
-                              ? m_activeBatchDownloadTitle
-                              : QStringLiteral("novel");
     QString msg = !statusNote.isEmpty()
                       ? QStringLiteral("%1 (%2/%3)").arg(statusNote).arg(doneCount).arg(totalCount)
                       : QStringLiteral("Downloading \"%1\": %2 / %3 chapters offline…").arg(title).arg(doneCount).arg(totalCount);
@@ -7485,26 +7844,30 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
                                                bool paused,
                                                const QString &pauseReason,
                                                const QVector<duoread::LnChapterItem> &failedChapters) {
-    const QString title = m_activeBatchDownloadTitle;
-    if (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == novelKey) {
+    QString title = m_activeBatchDownloadTitle;
+    const int idx = findDownloadJobIndex(novelKey);
+    if (idx >= 0) {
+        title = m_downloadQueue.at(idx).title;
         if (paused) {
-            // Keep paused job at head of queue (persisted to disk) so user can tap ▶ Resume anytime!
-            DownloadJob &cur = m_downloadQueue.first();
+            // Keep paused job in queue (persisted to disk) so user can tap ▶ Resume anytime!
+            DownloadJob &cur = m_downloadQueue[idx];
             cur.doneCount = okCount;
             cur.totalCount = totalCount;
             cur.failedCount = failedCount;
             cur.failedChapters = failedChapters;
+            cur.activeWorkers = 0;
             cur.status = QStringLiteral("Paused");
             cur.lastNote = pauseReason.isEmpty()
                                ? QStringLiteral("Paused — tap ▶ Resume when ready")
                                : pauseReason;
             cur.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
         } else {
-            DownloadJob doneJob = m_downloadQueue.takeFirst();
+            DownloadJob doneJob = m_downloadQueue.takeAt(idx);
             doneJob.doneCount = okCount;
             doneJob.totalCount = totalCount;
             doneJob.failedCount = failedCount;
             doneJob.failedChapters = failedChapters;
+            doneJob.activeWorkers = 0;
             doneJob.lastNote = pauseReason;
             doneJob.status = cancelled
                                  ? QStringLiteral("Cancelled")
@@ -7519,16 +7882,22 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
     }
     persistDownloadQueue();
 
-    if (m_activeBatchDownloadKey == novelKey) {
-        m_activeBatchDownloadKey.clear();
-        m_activeBatchDownloadTitle.clear();
+    // Sync legacy active-key mirror to any remaining active download (or clear if none)
+    m_activeBatchDownloadKey.clear();
+    m_activeBatchDownloadTitle.clear();
+    for (const auto &j : m_downloadQueue) {
+        if (j.status == QLatin1String("Downloading")) {
+            m_activeBatchDownloadKey = j.novelKey;
+            m_activeBatchDownloadTitle = j.title;
+            break;
+        }
     }
-    if (m_downloadQueue.isEmpty() || paused) {
+    if (!hasActiveDownloads()) {
         setLoading(false);
         if (m_lnCancelDownloadBtn)
             m_lnCancelDownloadBtn->hide();
     }
-    if (m_lnDownloadChaptersBtn)
+    if (m_lnDownloadChaptersBtn && m_lnActiveNovel.uniqueKey() == novelKey)
         m_lnDownloadChaptersBtn->setText(QStringLiteral("⬇ Download All"));
 
     const QString libId = currentLnLibraryId();
@@ -7566,7 +7935,8 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
             if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == novelKey) m_lnDetailMetaLabel->setText(msg);
             if (m_cfg.autoUploadCompletedEpub && !calibreLibraries().isEmpty())
                 uploadLnNovelToCalibre(completedTarget, m_cfg.uploadCalibreLibraryId);
-            startNextDownloadJob();
+            // Defer 1 tick so slotReleased() has freed the pool slot cleanly!
+            QTimer::singleShot(0, this, &ReadDeckWindow::startEligibleDownloadJobs);
             return;
         }
     }
@@ -7592,8 +7962,9 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
     if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == novelKey)
         m_lnDetailMetaLabel->setText(summary);
 
+    // Defer 1 tick so slotReleased() frees the worker slot before launching the next queued novel!
     if (!paused)
-        startNextDownloadJob();
+        QTimer::singleShot(0, this, &ReadDeckWindow::startEligibleDownloadJobs);
     else
         refreshDownloadsUi();
 }
@@ -7923,7 +8294,7 @@ void ReadDeckWindow::showLnNovelContextMenu(const LnNovel &novel, const QPoint &
     const int totalCh = novel.chapters.size();
     const int dlCh = novel.downloadedCount();
     const bool allRead = !novel.chapters.isEmpty() && novel.unreadCount() == 0;
-    const bool downloadingThis = (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == nKey);
+    const bool downloadingThis = isNovelDownloading(nKey);
 
     QAction *actRead = menu->addAction(
         (!novel.chapters.isEmpty() && novel.lastChapter > 0)
@@ -8013,7 +8384,7 @@ void ReadDeckWindow::showLnNovelContextMenu(const LnNovel &novel, const QPoint &
         markLnNovelAllRead(nKey, !allRead);
     } else if (chosen == actDownload) {
         if (downloadingThis) {
-            if (m_lnEngine) m_lnEngine->cancelDownloadAll();
+            if (m_lnEngine) m_lnEngine->cancelDownload(nKey);
         } else {
             startBatchDownloadNovel(novel);
         }

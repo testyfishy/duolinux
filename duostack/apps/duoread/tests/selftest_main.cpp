@@ -939,6 +939,103 @@ public:
             CalibreConfigStore::removeCachedChapterHtml(savedN.uniqueKey(), flakyCh.path);
             std::printf("PASS: Smart download resilience (503 Retry-After + Cloudflare stub rejection -> 3rd-attempt recovery, retries=%d), queue persistence & remove-download verification!\n",
                         flakyDone.retriesUsed);
+
+            // Verify Multi-Novel Queueing + Non-Blocking Interactive Thread + Cross-Source Parallelism + Same-Source Anti-Block!
+            LnPluginMeta jpMeta;
+            jpMeta.id = QStringLiteral("mock-novel-jp");
+            jpMeta.name = QStringLiteral("Mock Syosetsu Lab");
+            jpMeta.lang = QStringLiteral("Japanese");
+            jpMeta.version = QStringLiteral("1.0.0");
+            jpMeta.url = serverUrl + QStringLiteral("/lnreader/plugins/mock-novel-jp.js");
+            deck.m_lnEngine->installPlugin(lnLibId, jpMeta);
+            if (!waitUntil([&]() { return CalibreConfigStore::loadInstalledPlugins(lnLibId).size() >= 2; }, 6000))
+                return fail(QStringLiteral("Failed installing 2nd plugin mock-novel-jp for parallel download test"));
+
+            // Novel A (mock-novel-en, 4 slow chapters)
+            LnNovel novelA = savedN;
+            novelA.path = QStringLiteral("/novel/parallel-a");
+            novelA.name = QStringLiteral("Parallel Alpha");
+            novelA.chapters.clear();
+            for (int k = 1; k <= 4; ++k) {
+                LnChapterItem c;
+                c.name = QStringLiteral("Slow Ch %1").arg(k);
+                c.path = QStringLiteral("/chapter/slow-a-%1").arg(k);
+                novelA.chapters.append(c);
+            }
+
+            // Novel B (SAME source mock-novel-en, empty chapters -> must fetch chapters non-blocking & queue behind A!)
+            LnNovel novelB;
+            novelB.libraryId = lnLibId;
+            novelB.pluginId = QStringLiteral("mock-novel-en");
+            novelB.pluginName = QStringLiteral("Mock Novel Forge");
+            novelB.path = QStringLiteral("/novel/horizon-drifter");
+            novelB.name = QStringLiteral("Horizon Drifter");
+
+            // Novel C (DIFFERENT source mock-novel-jp, 3 slow chapters -> must run IN PARALLEL with Novel A!)
+            LnNovel novelC;
+            novelC.libraryId = lnLibId;
+            novelC.pluginId = QStringLiteral("mock-novel-jp");
+            novelC.pluginName = QStringLiteral("Mock Syosetsu Lab");
+            novelC.path = QStringLiteral("/novel/parallel-c");
+            novelC.name = QStringLiteral("Parallel Gamma");
+            for (int k = 1; k <= 3; ++k) {
+                LnChapterItem c;
+                c.name = QStringLiteral("JP Slow Ch %1").arg(k);
+                c.path = QStringLiteral("/chapter/slow-c-%1").arg(k);
+                novelC.chapters.append(c);
+            }
+
+            deck.setDownloadConcurrencyMode(DownloadConcurrencyMode::Smart);
+            const int histBeforeParallel = deck.m_downloadHistory.size();
+            deck.startBatchDownloadNovel(novelA);
+            deck.startBatchDownloadNovel(novelB);
+            deck.startBatchDownloadNovel(novelC);
+
+            bool sawParallelCrossSource = false;
+            bool sawSameSourceQueued = false;
+            bool capturedParallelShot = false;
+            if (!waitUntil([&]() {
+                    int activeCnt = 0;
+                    bool bQueued = false;
+                    for (const auto &j : deck.m_downloadQueue) {
+                        if (j.status == QLatin1String("Downloading"))
+                            ++activeCnt;
+                        if (j.novelKey == novelB.uniqueKey() &&
+                            (j.status == QLatin1String("Queued") || j.status == QLatin1String("Fetching"))) {
+                            bQueued = true;
+                        }
+                    }
+                    if (activeCnt >= 2)
+                        sawParallelCrossSource = true;
+                    if (bQueued && activeCnt >= 1)
+                        sawSameSourceQueued = true;
+                    if (!capturedParallelShot && sawParallelCrossSource && !shotDir.isEmpty()) {
+                        deck.openDownloadsPane();
+                        pumpEvents(40);
+                        deck.grab().save(shotDir + QStringLiteral("/duoread_ln_downloads_parallel.png"));
+                        capturedParallelShot = true;
+                    }
+                    return deck.m_downloadQueue.isEmpty() &&
+                           deck.m_downloadHistory.size() >= histBeforeParallel + 3;
+                }, 15000)) {
+                return fail(QStringLiteral("Multi-novel parallel/queued downloads did not all complete (remaining=%1, histDelta=%2)")
+                                .arg(deck.m_downloadQueue.size())
+                                .arg(deck.m_downloadHistory.size() - histBeforeParallel));
+            }
+            if (!sawParallelCrossSource)
+                return fail(QStringLiteral("Different-source novels (mock-novel-en + mock-novel-jp) did not download in parallel"));
+            if (!sawSameSourceQueued)
+                return fail(QStringLiteral("Same-source 2nd novel was not politely queued while 1st novel downloaded"));
+
+            // Clean up synthetic test novels & 2nd plugin so downstream checks stay untouched
+            deck.removeLnNovelWithOption(novelA, true);
+            deck.removeLnNovelWithOption(novelB, true);
+            deck.removeLnNovelWithOption(novelC, true);
+            deck.m_lnEngine->uninstallPlugin(lnLibId, QStringLiteral("mock-novel-jp"));
+            waitUntil([&]() { return CalibreConfigStore::loadInstalledPlugins(lnLibId).size() == 1; }, 4000);
+            deck.switchLnLibrarySubPage(0);
+            pumpEvents(80);
+            std::printf("PASS: Non-blocking multi-novel Queue (auto-fetch chapters), cross-source parallel downloads & same-source anti-block queueing verified!\n");
         }
 
         // Uninstall plugin completely -> verify downloaded chapters STILL read cleanly offline at 0ms!

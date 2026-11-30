@@ -336,7 +336,7 @@ private Q_SLOTS:
                                bool ok, const QString &html);
     void onLnNovelDownloadProgress(const QString &novelKey, int doneCount, int totalCount,
                                    int skippedCached, int failedCount, int retriesUsed,
-                                   const QString &statusNote);
+                                   int activeWorkers, bool throttled, const QString &statusNote);
     void onLnNovelDownloadFinished(const QString &novelKey, int okCount, int totalCount,
                                    int failedCount, bool cancelled, bool paused,
                                    const QString &pauseReason,
@@ -516,6 +516,9 @@ private:
 
     // LN Sub 2: Active Downloads Queue & History Manager (inside 800x520!)
     QPushButton *m_dlBackBtn = nullptr;
+    QPushButton *m_dlSpeedSafeBtn = nullptr;
+    QPushButton *m_dlSpeedSmartBtn = nullptr;
+    QPushButton *m_dlSpeedFastBtn = nullptr;
     QLabel *m_dlActiveTitleLabel = nullptr;
     QLabel *m_dlActiveMetaLabel = nullptr;
     QProgressBar *m_dlActiveBar = nullptr;
@@ -769,7 +772,12 @@ private:
     void startReadingLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
     void toggleLnNovelFavorite(const QString &novelKey);
     void markLnNovelAllRead(const QString &novelKey, bool read);
+    int findDownloadJobIndex(const QString &novelKey) const;
+    bool hasActiveDownloads() const;
+    bool isNovelDownloading(const QString &novelKey) const;
+    void setDownloadConcurrencyMode(DownloadConcurrencyMode mode);
     void startBatchDownloadNovel(const LnNovel &novel, const QVector<LnChapterItem> &subsetChapters = {});
+    void startEligibleDownloadJobs();
     void startNextDownloadJob();
     void togglePauseResumeDownload();
     void retryFailedDownloads();

@@ -42,6 +42,12 @@ enum class PageDpadMode {
     Off,                     // D-Pad disabled in Page-by-Page mode
 };
 
+enum class DownloadConcurrencyMode {
+    Safe,  // 1 novel, 1 chapter worker (gentlest)
+    Smart, // Up to 2 novels (diff sources) or 2 staggered chapter workers w/ auto-throttle to 1x on 429/503
+    Fast,  // Up to 3 parallel workers w/ auto-throttle to 1x on 429/503
+};
+
 enum class LibraryType {
     CalibreOpds,
     LnReader,
@@ -154,6 +160,24 @@ inline QString pageDpadModeKey(PageDpadMode mode) {
     case PageDpadMode::Off: return QStringLiteral("off");
     }
     return QStringLiteral("lr_only");
+}
+
+inline DownloadConcurrencyMode parseDownloadConcurrency(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("safe") || v == QLatin1String("1"))
+        return DownloadConcurrencyMode::Safe;
+    if (v == QLatin1String("fast") || v == QLatin1String("3"))
+        return DownloadConcurrencyMode::Fast;
+    return DownloadConcurrencyMode::Smart;
+}
+
+inline QString downloadConcurrencyKey(DownloadConcurrencyMode mode) {
+    switch (mode) {
+    case DownloadConcurrencyMode::Safe: return QStringLiteral("safe");
+    case DownloadConcurrencyMode::Fast: return QStringLiteral("fast");
+    case DownloadConcurrencyMode::Smart: return QStringLiteral("smart");
+    }
+    return QStringLiteral("smart");
 }
 
 inline LibraryType parseLibraryType(const QString &value) {
@@ -392,6 +416,7 @@ struct DownloadJob {
     QString novelKey;
     QString libraryId;
     QString pluginId;
+    QString novelPath; // used if chapters need to be fetched before downloading!
     QString title;
     QVector<LnChapterItem> chapters;
     QVector<LnChapterItem> failedChapters;
@@ -399,8 +424,11 @@ struct DownloadJob {
     int totalCount = 0;
     int failedCount = 0;
     int retriesUsed = 0;
-    QString status;   // "Queued", "Downloading", "Paused", "Completed", "Partial", "Cancelled", "Failed"
-    QString lastNote; // live retry / pause / reconnect reason
+    int activeWorkers = 0;
+    bool throttled = false;
+    bool fetchingDetails = false;
+    QString status;   // "Fetching", "Queued", "Downloading", "Paused", "Completed", "Partial", "Cancelled", "Failed"
+    QString lastNote; // live retry / pause / reconnect / throttle reason
     qint64 startedAtMs = 0;
     qint64 updatedAtMs = 0;
 };
@@ -445,6 +473,7 @@ struct CalibreConfig {
     QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
     QString readingViewMode = QStringLiteral("scroll"); // scroll | page
     QString pageDpadMode = QStringLiteral("lr_only");  // lr_only | lr_ud_ch | ud_only | ud_lr_ch | off
+    QString downloadConcurrency = QStringLiteral("smart"); // safe | smart | fast
     bool continuousScroll = true;                      // pre-buffer prev/next chapters seamlessly
     int scrollSpeed = 5;                               // 1..10 (joystick & D-pad scroll amount)
     int stickAcceleration = 50;                        // 0..100% (0=linear, 100=high acceleration curve)

@@ -15,6 +15,8 @@ extern "C" {
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QNetworkCookieJar>
 #include <QNetworkReply>
@@ -78,6 +80,35 @@ QString resolveRelativeUrl(const QString &baseUrl, const QString &raw) {
 }
 
 } // namespace
+
+// Shared thread-safe state for a coordinated novel batch download (1..3 polite workers
+// with instant anti-block auto-throttling to 1x on any HTTP 429/503 or Cloudflare stub!)
+struct BatchCoordinator {
+    QString libraryId;
+    QString pluginId;
+    QString novelKey;
+    QVector<LnChapterItem> chapters;
+    int total = 0;
+
+    std::atomic<int> nextIndex{0};
+    std::atomic<int> doneCount{0};
+    std::atomic<int> okCount{0};
+    std::atomic<int> skippedCached{0};
+    std::atomic<int> failedCount{0};
+    std::atomic<int> retriesUsed{0};
+    std::atomic<int> consecutiveOk{0};
+    std::atomic<int> consecutiveNetErrors{0};
+    std::atomic<int> adaptiveDelayMs{160};
+    std::atomic<bool> throttledToSingle{false};
+    std::atomic<bool> cancelFlag{false};
+    std::atomic<bool> pauseFlag{false};
+    std::atomic<int> remainingWorkers{0};
+
+    QMutex mutex;
+    QVector<LnChapterItem> failedItems;
+    QVector<int> transientFailIndices;
+    QString pauseReason;
+};
 
 // ---------------------------------------------------------------------------
 // Dedicated Worker Thread (owns QNetworkAccessManager + QuickJS-NG VM)
@@ -149,10 +180,8 @@ public:
         if (m_inBatchDownload) {
             abortWatch.setInterval(150);
             QObject::connect(&abortWatch, &QTimer::timeout, reply, [this, reply]() {
-                if (m_cancelBatch.load(std::memory_order_relaxed) ||
-                    m_pauseBatch.load(std::memory_order_relaxed)) {
+                if (isBatchStopped())
                     reply->abort();
-                }
             });
             abortWatch.start();
         }
@@ -744,19 +773,30 @@ public Q_SLOTS:
         Q_EMIT novelHealthProbeFinished(checked, brokenCount, false);
     }
 
+    bool isBatchCancelled() const {
+        return m_cancelBatch.load(std::memory_order_relaxed) ||
+               (m_activeCoord && m_activeCoord->cancelFlag.load(std::memory_order_relaxed));
+    }
+
+    bool isBatchPaused() const {
+        return m_pauseBatch.load(std::memory_order_relaxed) ||
+               (m_activeCoord && m_activeCoord->pauseFlag.load(std::memory_order_relaxed));
+    }
+
+    bool isBatchStopped() const {
+        return isBatchCancelled() || isBatchPaused();
+    }
+
     bool interruptibleBatchSleepMs(int totalMs) const {
         int remaining = totalMs;
         while (remaining > 0) {
-            if (m_cancelBatch.load(std::memory_order_relaxed) ||
-                m_pauseBatch.load(std::memory_order_relaxed)) {
+            if (isBatchStopped())
                 return false;
-            }
             const int slice = std::min(50, remaining);
             QThread::msleep(static_cast<unsigned long>(slice));
             remaining -= slice;
         }
-        return !m_cancelBatch.load(std::memory_order_relaxed) &&
-               !m_pauseBatch.load(std::memory_order_relaxed);
+        return !isBatchStopped();
     }
 
     static bool isValidChapterHtml(const QString &html, QString *reasonOut = nullptr) {
@@ -796,30 +836,35 @@ public Q_SLOTS:
         return true;
     }
 
-    void doDownloadAllChapters(const QString &libraryId,
-                               const QString &pluginId,
-                               const QString &novelKey,
-                               const QVector<duoread::LnChapterItem> &chapters) {
+    void runCoordinatedBatch(std::shared_ptr<BatchCoordinator> coord, int workerRank, int slotIdx) {
+        if (!coord) {
+            Q_EMIT slotReleased(slotIdx, {});
+            return;
+        }
         m_cancelBatch.store(false, std::memory_order_relaxed);
         m_pauseBatch.store(false, std::memory_order_relaxed);
+        m_activeCoord = coord;
         m_inBatchDownload = true;
 
-        const int total = chapters.size();
-        int done = 0;
-        int okCount = 0;
-        int skippedCached = 0;
-        int failed = 0;
-        int retriesUsed = 0;
-        int adaptiveDelayMs = 120;
-        int consecutiveOk = 0;
-        int consecutiveNetErrors = 0;
+        const QString libraryId = coord->libraryId;
+        const QString pluginId = coord->pluginId;
+        const QString novelKey = coord->novelKey;
+        const int total = coord->total;
         QString vmKey;
-        QVector<LnChapterItem> failedItems;
-        QVector<int> transientFailIndices;
 
-        auto finishBatch = [&](bool cancelled, bool paused, const QString &pauseReason) {
-            m_inBatchDownload = false;
-            Q_EMIT novelDownloadFinished(novelKey, okCount, total, failed, cancelled, paused, pauseReason, failedItems);
+        auto emitProg = [&](const QString &note) {
+            const int actW = std::max(1, coord->remainingWorkers.load(std::memory_order_relaxed));
+            const bool thr = coord->throttledToSingle.load(std::memory_order_relaxed);
+            Q_EMIT novelDownloadProgress(
+                novelKey,
+                coord->doneCount.load(std::memory_order_relaxed),
+                total,
+                coord->skippedCached.load(std::memory_order_relaxed),
+                coord->failedCount.load(std::memory_order_relaxed),
+                coord->retriesUsed.load(std::memory_order_relaxed),
+                actW,
+                thr,
+                note);
         };
 
         auto tryFetchSingleChapter = [&](int chIdx, const LnChapterItem &ch, int maxAttempts,
@@ -827,10 +872,8 @@ public Q_SLOTS:
             if (permanentOut) *permanentOut = false;
             if (networkDropOut) *networkDropOut = false;
             for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
-                if (m_cancelBatch.load(std::memory_order_relaxed) ||
-                    m_pauseBatch.load(std::memory_order_relaxed)) {
+                if (isBatchStopped())
                     return false;
-                }
                 m_lastHttpStatus = 0;
                 m_lastRetryAfterSec = 0;
                 m_lastNetError = QNetworkReply::NoError;
@@ -840,11 +883,8 @@ public Q_SLOTS:
                 args.append(ch.path);
                 QString err;
                 const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parseChapter"), args, &err);
-
-                if (m_cancelBatch.load(std::memory_order_relaxed) ||
-                    m_pauseBatch.load(std::memory_order_relaxed)) {
+                if (isBatchStopped())
                     return false;
-                }
 
                 QString reason;
                 bool ok = false;
@@ -867,18 +907,26 @@ public Q_SLOTS:
                 if (ok)
                     return true;
 
-                // Classify failure to decide retry strategy & adaptive pacing
+                // Classify failure to decide retry strategy & anti-block auto-throttling!
                 const int httpStatus = m_lastHttpStatus;
                 const bool isPermanent4xx = (httpStatus == 404 || httpStatus == 410);
-                const bool isRateLimit = (httpStatus == 429 || httpStatus == 503);
+                const bool isChallengeStub = (reason == QLatin1String("Error/challenge page"));
+                const bool isRateLimit = (httpStatus == 429 || httpStatus == 503 || isChallengeStub);
                 const bool isNetError = (httpStatus == 0 && m_lastNetError != QNetworkReply::NoError);
 
                 if (isRateLimit) {
-                    adaptiveDelayMs = std::min(2400, adaptiveDelayMs * 2 + 250);
-                    consecutiveOk = 0;
+                    const bool wasThrottled = coord->throttledToSingle.exchange(true, std::memory_order_relaxed);
+                    const int curD = coord->adaptiveDelayMs.load(std::memory_order_relaxed);
+                    coord->adaptiveDelayMs.store(std::min(2400, curD * 2 + 250), std::memory_order_relaxed);
+                    coord->consecutiveOk.store(0, std::memory_order_relaxed);
+                    if (!wasThrottled) {
+                        emitProg(QStringLiteral("⚡ Site busy (%1) — auto-throttled to 1× polite speed")
+                                     .arg(httpStatus > 0 ? QStringLiteral("HTTP %1").arg(httpStatus) : reason));
+                    }
                 } else if (httpStatus >= 500) {
-                    adaptiveDelayMs = std::min(1600, adaptiveDelayMs + 200);
-                    consecutiveOk = 0;
+                    const int curD = coord->adaptiveDelayMs.load(std::memory_order_relaxed);
+                    coord->adaptiveDelayMs.store(std::min(1600, curD + 200), std::memory_order_relaxed);
+                    coord->consecutiveOk.store(0, std::memory_order_relaxed);
                 }
 
                 if (errSummaryOut) {
@@ -898,7 +946,7 @@ public Q_SLOTS:
                     *networkDropOut = true;
 
                 if (attempt < maxAttempts) {
-                    ++retriesUsed;
+                    coord->retriesUsed.fetch_add(1, std::memory_order_relaxed);
                     int backoffMs = (attempt == 1) ? 700 : (attempt == 2 ? 1800 : 3800);
                     if (m_lastRetryAfterSec > 0)
                         backoffMs = m_lastRetryAfterSec * 1000;
@@ -911,7 +959,7 @@ public Q_SLOTS:
                                              .arg(attempt + 1)
                                              .arg(maxAttempts)
                                              .arg(errSummaryOut ? *errSummaryOut : QStringLiteral("retrying"));
-                    Q_EMIT novelDownloadProgress(novelKey, done, total, skippedCached, failed, retriesUsed, note);
+                    emitProg(note);
                     if (!interruptibleBatchSleepMs(backoffMs))
                         return false;
                 }
@@ -919,190 +967,208 @@ public Q_SLOTS:
             return false;
         };
 
-        for (int i = 0; i < total; ++i) {
-            if (m_cancelBatch.load(std::memory_order_relaxed)) {
-                finishBatch(true, false, {});
-                return;
+        // Politely stagger helper workers so requests never collide at the exact same millisecond
+        if (workerRank > 0) {
+            if (!interruptibleBatchSleepMs(workerRank * 220)) {
+                // Stopped during stagger
             }
-            if (m_pauseBatch.load(std::memory_order_relaxed)) {
-                finishBatch(false, true, QStringLiteral("Paused by user — tap ▶ Resume anytime"));
-                return;
-            }
+        }
 
-            const auto &ch = chapters.at(i);
+        while (!isBatchStopped()) {
+            // Instant anti-block guard: if rate-limited, helper workers exit so ONLY Worker 0 continues 1×!
+            if (workerRank > 0 && coord->throttledToSingle.load(std::memory_order_relaxed))
+                break;
+
+            const int i = coord->nextIndex.fetch_add(1, std::memory_order_relaxed);
+            if (i >= total)
+                break;
+
+            const auto &ch = coord->chapters.at(i);
             if (ch.path.isEmpty()) {
-                ++done;
+                coord->doneCount.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
             if (CalibreConfigStore::hasCachedChapterHtml(novelKey, ch.path)) {
-                ++done;
-                ++okCount;
-                ++skippedCached;
-                if (done == total || (done % 10) == 0)
-                    Q_EMIT novelDownloadProgress(novelKey, done, total, skippedCached, failed, retriesUsed, {});
+                const int d = coord->doneCount.fetch_add(1, std::memory_order_relaxed) + 1;
+                coord->okCount.fetch_add(1, std::memory_order_relaxed);
+                coord->skippedCached.fetch_add(1, std::memory_order_relaxed);
+                if (d == total || (d % 10) == 0)
+                    emitProg({});
                 continue;
             }
             if (vmKey.isEmpty()) {
                 QString loadErr;
                 vmKey = ensurePluginLoaded(libraryId, pluginId, &loadErr);
                 if (vmKey.isEmpty()) {
-                    failed += (total - i);
-                    for (int k = i; k < total; ++k)
-                        failedItems.append(chapters.at(k));
-                    finishBatch(false, false, loadErr);
-                    return;
+                    QMutexLocker lock(&coord->mutex);
+                    coord->failedItems.append(ch);
+                    coord->failedCount.fetch_add(1, std::memory_order_relaxed);
+                    coord->doneCount.fetch_add(1, std::memory_order_relaxed);
+                    if (coord->pauseReason.isEmpty())
+                        coord->pauseReason = loadErr;
+                    coord->cancelFlag.store(true, std::memory_order_relaxed);
+                    break;
                 }
             }
 
             bool permanent = false;
             bool netDrop = false;
             QString errSummary;
-            bool saved = tryFetchSingleChapter(i, ch, 3, &permanent, &netDrop, &errSummary);
-
-            if (m_cancelBatch.load(std::memory_order_relaxed)) {
-                finishBatch(true, false, {});
-                return;
-            }
-            if (m_pauseBatch.load(std::memory_order_relaxed)) {
-                finishBatch(false, true, QStringLiteral("Paused by user — tap ▶ Resume anytime"));
-                return;
-            }
+            const bool saved = tryFetchSingleChapter(i, ch, 3, &permanent, &netDrop, &errSummary);
+            if (isBatchStopped())
+                break;
 
             if (saved) {
-                ++done;
-                ++okCount;
-                consecutiveNetErrors = 0;
-                ++consecutiveOk;
-                if (consecutiveOk >= 5 && adaptiveDelayMs > 120) {
-                    adaptiveDelayMs = std::max(120, adaptiveDelayMs - 80);
-                    consecutiveOk = 0;
+                coord->doneCount.fetch_add(1, std::memory_order_relaxed);
+                coord->okCount.fetch_add(1, std::memory_order_relaxed);
+                coord->consecutiveNetErrors.store(0, std::memory_order_relaxed);
+                const int okStreak = coord->consecutiveOk.fetch_add(1, std::memory_order_relaxed) + 1;
+                const int curD = coord->adaptiveDelayMs.load(std::memory_order_relaxed);
+                if (okStreak >= 8 && curD > 160) {
+                    coord->adaptiveDelayMs.store(std::max(160, curD - 80), std::memory_order_relaxed);
+                    coord->consecutiveOk.store(0, std::memory_order_relaxed);
                 }
-                Q_EMIT novelDownloadProgress(novelKey, done, total, skippedCached, failed, retriesUsed, {});
+                emitProg({});
             } else {
-                if (netDrop)
-                    ++consecutiveNetErrors;
-                else
-                    consecutiveNetErrors = 0;
+                const int netStreak = netDrop
+                                          ? (coord->consecutiveNetErrors.fetch_add(1, std::memory_order_relaxed) + 1)
+                                          : 0;
+                if (!netDrop)
+                    coord->consecutiveNetErrors.store(0, std::memory_order_relaxed);
 
-                // Smart Network Outage Guard: if 3 chapters in a row hit total network drop,
-                // wait for connectivity recovery instead of failing hundreds of remaining chapters!
-                if (consecutiveNetErrors >= 3) {
+                // Smart Network Outage Guard: if 3 consecutive chapters drop, wait for connectivity recovery!
+                if (netStreak >= 3 && workerRank == 0) {
+                    coord->throttledToSingle.store(true, std::memory_order_relaxed);
                     bool recovered = false;
                     for (int wave = 1; wave <= 3; ++wave) {
                         const int waitSec = wave * 5;
                         for (int s = waitSec; s > 0; --s) {
-                            Q_EMIT novelDownloadProgress(
-                                novelKey, done, total, skippedCached, failed, retriesUsed,
-                                QStringLiteral("⚠ Network unstable — auto-reconnecting in %1s (wave %2/3)…").arg(s).arg(wave));
-                            if (!interruptibleBatchSleepMs(1000)) {
-                                if (m_cancelBatch.load(std::memory_order_relaxed)) {
-                                    finishBatch(true, false, {});
-                                } else {
-                                    finishBatch(false, true, QStringLiteral("Paused by user — tap ▶ Resume anytime"));
-                                }
-                                return;
-                            }
+                            emitProg(QStringLiteral("⚠ Network unstable — auto-reconnecting in %1s (wave %2/3)…").arg(s).arg(wave));
+                            if (!interruptibleBatchSleepMs(1000))
+                                break;
                         }
-                        ++retriesUsed;
-                        bool p2 = false;
-                        bool n2 = false;
+                        if (isBatchStopped())
+                            break;
+                        coord->retriesUsed.fetch_add(1, std::memory_order_relaxed);
+                        bool p2 = false, n2 = false;
                         QString e2;
                         if (tryFetchSingleChapter(i, ch, 1, &p2, &n2, &e2)) {
                             recovered = true;
                             break;
                         }
-                        if (m_cancelBatch.load(std::memory_order_relaxed)) {
-                            finishBatch(true, false, {});
-                            return;
-                        }
-                        if (m_pauseBatch.load(std::memory_order_relaxed)) {
-                            finishBatch(false, true, QStringLiteral("Paused by user — tap ▶ Resume anytime"));
-                            return;
-                        }
+                        if (isBatchStopped())
+                            break;
                     }
+                    if (isBatchStopped())
+                        break;
                     if (recovered) {
-                        ++done;
-                        ++okCount;
-                        consecutiveNetErrors = 0;
-                        Q_EMIT novelDownloadProgress(novelKey, done, total, skippedCached, failed, retriesUsed,
-                                                     QStringLiteral("✓ Connection restored — resuming downloads!"));
+                        coord->doneCount.fetch_add(1, std::memory_order_relaxed);
+                        coord->okCount.fetch_add(1, std::memory_order_relaxed);
+                        coord->consecutiveNetErrors.store(0, std::memory_order_relaxed);
+                        emitProg(QStringLiteral("✓ Connection restored — resuming downloads!"));
                     } else {
-                        // Auto-pause cleanly keeping all remaining chapters untouched!
-                        finishBatch(false, true,
-                                    QStringLiteral("Auto-paused: network unreachable (%1/%2 saved) — tap ▶ Resume when online")
-                                        .arg(okCount).arg(total));
-                        return;
-                    }
-                } else {
-                    ++done;
-                    ++failed;
-                    failedItems.append(ch);
-                    if (!permanent)
-                        transientFailIndices.append(i);
-                    Q_EMIT novelDownloadProgress(
-                        novelKey, done, total, skippedCached, failed, retriesUsed,
-                        QStringLiteral("Ch %1 skipped (%2) — continuing…").arg(i + 1).arg(errSummary));
-                }
-            }
-
-            if (i + 1 < total) {
-                if (!interruptibleBatchSleepMs(adaptiveDelayMs)) {
-                    if (m_cancelBatch.load(std::memory_order_relaxed))
-                        finishBatch(true, false, {});
-                    else
-                        finishBatch(false, true, QStringLiteral("Paused by user — tap ▶ Resume anytime"));
-                    return;
-                }
-            }
-        }
-
-        // Automatic End-of-Batch Cool-Down Sweep for any transiently failed chapters!
-        if (!transientFailIndices.isEmpty() && okCount > 0 &&
-            !m_cancelBatch.load(std::memory_order_relaxed) &&
-            !m_pauseBatch.load(std::memory_order_relaxed)) {
-            Q_EMIT novelDownloadProgress(
-                novelKey, done, total, skippedCached, failed, retriesUsed,
-                QStringLiteral("↻ Final recovery pass for %1 missed chapters…").arg(transientFailIndices.size()));
-            if (interruptibleBatchSleepMs(1200)) {
-                QSet<QString> recoveredPaths;
-                for (int chIdx : transientFailIndices) {
-                    if (m_cancelBatch.load(std::memory_order_relaxed) ||
-                        m_pauseBatch.load(std::memory_order_relaxed)) {
+                        {
+                            QMutexLocker lock(&coord->mutex);
+                            coord->pauseReason = QStringLiteral("Auto-paused: network unreachable (%1/%2 saved) — tap ▶ Resume when online")
+                                                     .arg(coord->okCount.load(std::memory_order_relaxed))
+                                                     .arg(total);
+                        }
+                        coord->pauseFlag.store(true, std::memory_order_relaxed);
                         break;
                     }
-                    const auto &ch = chapters.at(chIdx);
-                    ++retriesUsed;
-                    bool perm = false;
-                    bool nd = false;
-                    QString es;
-                    if (tryFetchSingleChapter(chIdx, ch, 2, &perm, &nd, &es)) {
-                        recoveredPaths.insert(ch.path);
-                        ++okCount;
-                        failed = std::max(0, failed - 1);
-                        Q_EMIT novelDownloadProgress(
-                            novelKey, done, total, skippedCached, failed, retriesUsed,
-                            QStringLiteral("✓ Recovered Ch %1 on final pass!").arg(chIdx + 1));
+                } else {
+                    coord->doneCount.fetch_add(1, std::memory_order_relaxed);
+                    coord->failedCount.fetch_add(1, std::memory_order_relaxed);
+                    {
+                        QMutexLocker lock(&coord->mutex);
+                        coord->failedItems.append(ch);
+                        if (!permanent)
+                            coord->transientFailIndices.append(i);
                     }
-                    interruptibleBatchSleepMs(std::max(250, adaptiveDelayMs));
+                    emitProg(QStringLiteral("Ch %1 skipped (%2) — continuing…").arg(i + 1).arg(errSummary));
                 }
-                if (!recoveredPaths.isEmpty()) {
-                    QVector<LnChapterItem> remainingFailed;
-                    for (const auto &fi : failedItems) {
-                        if (!recoveredPaths.contains(fi.path))
-                            remainingFailed.append(fi);
-                    }
-                    failedItems = remainingFailed;
-                }
+            }
+
+            if (coord->nextIndex.load(std::memory_order_relaxed) < total) {
+                const int delay = coord->adaptiveDelayMs.load(std::memory_order_relaxed);
+                if (!interruptibleBatchSleepMs(delay))
+                    break;
             }
         }
 
-        if (m_cancelBatch.load(std::memory_order_relaxed)) {
-            finishBatch(true, false, {});
-        } else if (m_pauseBatch.load(std::memory_order_relaxed)) {
-            finishBatch(false, true, QStringLiteral("Paused by user — tap ▶ Resume anytime"));
-        } else {
-            finishBatch(false, false, {});
+        // Only the VERY LAST exiting worker runs the 1× cool-down recovery pass and emits Finished!
+        const int stillActive = coord->remainingWorkers.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (stillActive == 0) {
+            QVector<int> retryIndices;
+            {
+                QMutexLocker lock(&coord->mutex);
+                retryIndices = coord->transientFailIndices;
+            }
+            if (!retryIndices.isEmpty() && coord->okCount.load(std::memory_order_relaxed) > 0 && !isBatchStopped()) {
+                if (vmKey.isEmpty()) {
+                    QString loadErr;
+                    vmKey = ensurePluginLoaded(libraryId, pluginId, &loadErr);
+                }
+                if (!vmKey.isEmpty()) {
+                    emitProg(QStringLiteral("↻ Final recovery pass for %1 missed chapters…").arg(retryIndices.size()));
+                    if (interruptibleBatchSleepMs(1200)) {
+                        QSet<QString> recoveredPaths;
+                        for (int chIdx : retryIndices) {
+                            if (isBatchStopped())
+                                break;
+                            const auto &ch = coord->chapters.at(chIdx);
+                            coord->retriesUsed.fetch_add(1, std::memory_order_relaxed);
+                            bool perm = false, nd = false;
+                            QString es;
+                            if (tryFetchSingleChapter(chIdx, ch, 2, &perm, &nd, &es)) {
+                                recoveredPaths.insert(ch.path);
+                                coord->okCount.fetch_add(1, std::memory_order_relaxed);
+                                const int prevF = coord->failedCount.load(std::memory_order_relaxed);
+                                if (prevF > 0)
+                                    coord->failedCount.store(prevF - 1, std::memory_order_relaxed);
+                                emitProg(QStringLiteral("✓ Recovered Ch %1 on final pass!").arg(chIdx + 1));
+                            }
+                            interruptibleBatchSleepMs(std::max(250, coord->adaptiveDelayMs.load(std::memory_order_relaxed)));
+                        }
+                        if (!recoveredPaths.isEmpty()) {
+                            QMutexLocker lock(&coord->mutex);
+                            QVector<LnChapterItem> rem;
+                            for (const auto &fi : coord->failedItems) {
+                                if (!recoveredPaths.contains(fi.path))
+                                    rem.append(fi);
+                            }
+                            coord->failedItems = rem;
+                        }
+                    }
+                }
+            }
+
+            const bool cancelled = coord->cancelFlag.load(std::memory_order_relaxed);
+            const bool paused = !cancelled && coord->pauseFlag.load(std::memory_order_relaxed);
+            QString finalReason;
+            QVector<LnChapterItem> finalFailed;
+            {
+                QMutexLocker lock(&coord->mutex);
+                finalReason = coord->pauseReason;
+                finalFailed = coord->failedItems;
+            }
+            if (paused && finalReason.isEmpty())
+                finalReason = QStringLiteral("Paused by user — tap ▶ Resume anytime");
+
+            Q_EMIT novelDownloadFinished(
+                novelKey,
+                coord->okCount.load(std::memory_order_relaxed),
+                total,
+                coord->failedCount.load(std::memory_order_relaxed),
+                cancelled,
+                paused,
+                finalReason,
+                finalFailed);
         }
+
+        m_activeCoord.reset();
+        m_inBatchDownload = false;
+        Q_EMIT slotReleased(slotIdx, novelKey);
     }
 
     void doFetchChapterContent(const QString &libraryId,
@@ -1215,6 +1281,8 @@ Q_SIGNALS:
                                int skippedCached,
                                int failedCount,
                                int retriesUsed,
+                               int activeWorkers,
+                               bool throttled,
                                const QString &statusNote);
     void novelDownloadFinished(const QString &novelKey,
                                int okCount,
@@ -1224,6 +1292,7 @@ Q_SIGNALS:
                                bool paused,
                                const QString &pauseReason,
                                const QVector<duoread::LnChapterItem> &failedChapters);
+    void slotReleased(int slotIndex, const QString &novelKey);
     void novelHealthProbed(const QString &novelKey,
                            bool broken,
                            const QString &reason);
@@ -1242,6 +1311,7 @@ private:
     QString m_activeStorageLibId;
     bool m_allowSelfSignedSsl = false;
     bool m_inBatchDownload = false;
+    std::shared_ptr<BatchCoordinator> m_activeCoord;
     int m_lastHttpStatus = 0;
     int m_lastRetryAfterSec = 0;
     QNetworkReply::NetworkError m_lastNetError = QNetworkReply::NoError;
@@ -1606,20 +1676,72 @@ LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
     connect(m_worker, &LnReaderWorker::novelHealthProbeProgress, this, &LnReaderEngine::novelHealthProbeProgress);
     connect(m_worker, &LnReaderWorker::novelHealthProbeFinished, this, &LnReaderEngine::novelHealthProbeFinished);
 
+    m_dlSlots.resize(kMaxDownloadSlots);
     m_thread.start();
 }
 
 LnReaderEngine::~LnReaderEngine() {
+    cancelDownloadAll();
     if (m_worker) {
         m_worker->requestCancelBatch();
         m_worker->requestCancelProbes();
+    }
+    for (auto &slot : m_dlSlots) {
+        if (slot.worker)
+            slot.worker->requestCancelBatch();
+    }
+    for (auto &slot : m_dlSlots) {
+        if (slot.thread) {
+            slot.thread->quit();
+            slot.thread->wait(3000);
+            delete slot.thread;
+            slot.thread = nullptr;
+            slot.worker = nullptr;
+        }
     }
     m_thread.quit();
     m_thread.wait(3000);
 }
 
+void LnReaderEngine::ensureDownloadSlot(int idx) {
+    if (idx < 0 || idx >= m_dlSlots.size())
+        return;
+    DownloadSlot &slot = m_dlSlots[idx];
+    if (slot.thread && slot.worker)
+        return;
+
+    slot.thread = new QThread();
+    slot.worker = new LnReaderWorker();
+    slot.worker->moveToThread(slot.thread);
+    connect(slot.thread, &QThread::finished, slot.worker, &QObject::deleteLater);
+    connect(slot.worker, &LnReaderWorker::chapterPrefetched, this, &LnReaderEngine::chapterPrefetched);
+    connect(slot.worker, &LnReaderWorker::novelDownloadProgress, this, &LnReaderEngine::novelDownloadProgress);
+    connect(slot.worker, &LnReaderWorker::novelDownloadFinished, this,
+            [this](const QString &novelKey, int okCount, int totalCount, int failedCount,
+                   bool cancelled, bool paused, const QString &pauseReason,
+                   const QVector<duoread::LnChapterItem> &failedChapters) {
+                m_activeBatches.remove(novelKey);
+                Q_EMIT novelDownloadFinished(novelKey, okCount, totalCount, failedCount,
+                                             cancelled, paused, pauseReason, failedChapters);
+            });
+    connect(slot.worker, &LnReaderWorker::slotReleased, this, [this](int slotIdx, const QString &) {
+        if (slotIdx >= 0 && slotIdx < m_dlSlots.size()) {
+            m_dlSlots[slotIdx].busy = false;
+            m_dlSlots[slotIdx].activeNovelKey.clear();
+        }
+    });
+    slot.thread->start();
+    if (m_allowSelfSignedSsl)
+        QMetaObject::invokeMethod(slot.worker, "setAllowSelfSignedSsl", Qt::QueuedConnection, Q_ARG(bool, true));
+}
+
 void LnReaderEngine::setAllowSelfSignedSsl(bool allow) {
+    m_allowSelfSignedSsl = allow;
     QMetaObject::invokeMethod(m_worker, "setAllowSelfSignedSsl", Qt::QueuedConnection, Q_ARG(bool, allow));
+    for (const auto &slot : m_dlSlots) {
+        if (slot.worker)
+            QMetaObject::invokeMethod(slot.worker, "setAllowSelfSignedSsl", Qt::QueuedConnection, Q_ARG(bool, allow));
+    }
 }
 
 void LnReaderEngine::fetchRepository(const QString &libraryId, const QString &repoUrl) {
@@ -1705,24 +1827,90 @@ void LnReaderEngine::prefetchChapter(const QString &libraryId,
                               Q_ARG(bool, true));
 }
 
+int LnReaderEngine::activeDownloadSlotCount() const {
+    int n = 0;
+    for (const auto &s : m_dlSlots) {
+        if (s.busy)
+            ++n;
+    }
+    return n;
+}
+
+int LnReaderEngine::freeDownloadSlotCount() const {
+    return std::max(0, static_cast<int>(m_dlSlots.size()) - activeDownloadSlotCount());
+}
+
 void LnReaderEngine::downloadAllChapters(const QString &libraryId,
                                          const QString &pluginId,
                                          const QString &novelKey,
-                                         const QVector<LnChapterItem> &chapters) {
-    QMetaObject::invokeMethod(m_worker, "doDownloadAllChapters", Qt::QueuedConnection,
-                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
-                              Q_ARG(QString, novelKey),
-                              Q_ARG(QVector<duoread::LnChapterItem>, chapters));
+                                         const QVector<LnChapterItem> &chapters,
+                                         int maxWorkers) {
+    if (chapters.isEmpty() || novelKey.isEmpty() || m_activeBatches.contains(novelKey))
+        return;
+
+    QVector<int> chosenSlots;
+    const int desired = std::clamp(maxWorkers, 1, std::min(kMaxDownloadSlots, static_cast<int>(chapters.size())));
+    for (int i = 0; i < m_dlSlots.size() && chosenSlots.size() < desired; ++i) {
+        if (!m_dlSlots.at(i).busy)
+            chosenSlots.append(i);
+    }
+    if (chosenSlots.isEmpty())
+        return;
+
+    auto coord = std::make_shared<BatchCoordinator>();
+    coord->libraryId = libraryId;
+    coord->pluginId = pluginId;
+    coord->novelKey = novelKey;
+    coord->chapters = chapters;
+    coord->total = chapters.size();
+    coord->remainingWorkers.store(chosenSlots.size(), std::memory_order_relaxed);
+    coord->adaptiveDelayMs.store(chosenSlots.size() > 1 ? 180 : 120, std::memory_order_relaxed);
+    m_activeBatches.insert(novelKey, coord);
+
+    for (int rank = 0; rank < chosenSlots.size(); ++rank) {
+        const int sIdx = chosenSlots.at(rank);
+        ensureDownloadSlot(sIdx);
+        DownloadSlot &slot = m_dlSlots[sIdx];
+        slot.busy = true;
+        slot.activeNovelKey = novelKey;
+        LnReaderWorker *w = slot.worker;
+        QMetaObject::invokeMethod(
+            w,
+            [w, coord, rank, sIdx]() { w->runCoordinatedBatch(coord, rank, sIdx); },
+            Qt::QueuedConnection);
+    }
+}
+
+void LnReaderEngine::pauseDownload(const QString &novelKey) {
+    if (novelKey.isEmpty()) {
+        for (auto it = m_activeBatches.begin(); it != m_activeBatches.end(); ++it) {
+            if (it.value())
+                it.value()->pauseFlag.store(true, std::memory_order_relaxed);
+        }
+        return;
+    }
+    if (auto coord = m_activeBatches.value(novelKey))
+        coord->pauseFlag.store(true, std::memory_order_relaxed);
+}
+
+void LnReaderEngine::cancelDownload(const QString &novelKey) {
+    if (novelKey.isEmpty()) {
+        for (auto it = m_activeBatches.begin(); it != m_activeBatches.end(); ++it) {
+            if (it.value())
+                it.value()->cancelFlag.store(true, std::memory_order_relaxed);
+        }
+        return;
+    }
+    if (auto coord = m_activeBatches.value(novelKey))
+        coord->cancelFlag.store(true, std::memory_order_relaxed);
 }
 
 void LnReaderEngine::pauseDownloadAll() {
-    if (m_worker)
-        m_worker->requestPauseBatch();
+    pauseDownload({});
 }
 
 void LnReaderEngine::cancelDownloadAll() {
-    if (m_worker)
-        m_worker->requestCancelBatch();
+    cancelDownload({});
 }
 
 void LnReaderEngine::probeDiscoverNovels(const QString &libraryId, const QVector<LnNovel> &novels) {

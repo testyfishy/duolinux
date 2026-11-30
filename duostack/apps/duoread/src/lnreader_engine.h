@@ -2,18 +2,23 @@
 
 #include "calibre_models.h"
 
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QThread>
 #include <QVector>
 
+#include <memory>
+
 namespace duoread {
 
 class LnReaderWorker;
+struct BatchCoordinator;
 
 // Native C++ / QuickJS-NG LNReader v3 plugin engine.
-// Runs all plugin JS execution and HTTP requests on a dedicated worker thread
-// so the 60fps dual-screen reader UI never stalls.
+// Runs interactive plugin JS execution & HTTP requests on a dedicated worker thread,
+// AND runs batch chapter downloads on a separate lazy 3-slot parallel worker pool
+// so background downloads NEVER block reading, browsing, or queueing additional novels.
 class LnReaderEngine : public QObject {
     Q_OBJECT
 public:
@@ -56,9 +61,15 @@ public:
     void downloadAllChapters(const QString &libraryId,
                              const QString &pluginId,
                              const QString &novelKey,
-                             const QVector<LnChapterItem> &chapters);
+                             const QVector<LnChapterItem> &chapters,
+                             int maxWorkers = 2);
+    void pauseDownload(const QString &novelKey = {});
+    void cancelDownload(const QString &novelKey = {});
     void pauseDownloadAll();
     void cancelDownloadAll();
+    int activeDownloadSlotCount() const;
+    int freeDownloadSlotCount() const;
+    int maxDownloadSlotCount() const { return kMaxDownloadSlots; }
     void probeDiscoverNovels(const QString &libraryId, const QVector<LnNovel> &novels);
     void cancelDiscoverProbes();
 
@@ -122,6 +133,8 @@ Q_SIGNALS:
                                int skippedCached,
                                int failedCount,
                                int retriesUsed,
+                               int activeWorkers,
+                               bool throttled,
                                const QString &statusNote);
     void novelDownloadFinished(const QString &novelKey,
                                int okCount,
@@ -142,8 +155,21 @@ Q_SIGNALS:
                                   bool cancelled);
 
 private:
+    static constexpr int kMaxDownloadSlots = 3;
+    struct DownloadSlot {
+        QThread *thread = nullptr;
+        LnReaderWorker *worker = nullptr;
+        bool busy = false;
+        QString activeNovelKey;
+    };
+
+    void ensureDownloadSlot(int idx);
+
     QThread m_thread;
     LnReaderWorker *m_worker = nullptr;
+    bool m_allowSelfSignedSsl = false;
+    QVector<DownloadSlot> m_dlSlots;
+    QHash<QString, std::shared_ptr<BatchCoordinator>> m_activeBatches;
 };
 
 } // namespace duoread

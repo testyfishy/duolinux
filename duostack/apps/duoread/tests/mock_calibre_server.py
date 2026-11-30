@@ -11,6 +11,7 @@ import json
 import socketserver
 import struct
 import threading
+import time
 import urllib.parse
 import zipfile
 import zlib
@@ -485,6 +486,8 @@ exports.default = new MockLnPlugin();
                                b'<html><body><div id="chapter-content">Just a moment... Checking your browser before accessing... Cloudflare Ray ID: 12345</div></body></html>')
                     return
                 # Attempt 3 -> real valid chapter content!
+            if ch_num.startswith("slow-"):
+                time.sleep(0.25)
             with STATE_LOCK:
                 STATE.setdefault("ln_chapter_hits", []).append(ch_num)
             paras = "".join(
