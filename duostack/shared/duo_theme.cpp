@@ -31,6 +31,7 @@
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QTimer>
+#include <QTouchEvent>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -705,13 +706,64 @@ protected:
                    static_cast<int>(std::lround(ratio * (m_bar->maximum() - m_bar->minimum())));
         };
 
+        auto beginScrub = [this, &valueFromY](double y) {
+            const int val = valueFromY(y);
+            m_scrubbing = true;
+            m_bar->setSliderDown(true);
+            Q_EMIT m_bar->sliderPressed();
+            m_bar->setValue(val);
+            Q_EMIT m_bar->sliderMoved(val);
+        };
+
+        auto moveScrub = [this, &valueFromY](double y) {
+            const int val = valueFromY(y);
+            m_bar->setValue(val);
+            Q_EMIT m_bar->sliderMoved(val);
+        };
+
+        auto endScrub = [this, &valueFromY](double y, bool updateVal) {
+            if (updateVal)
+                m_bar->setValue(valueFromY(y));
+            m_scrubbing = false;
+            m_bar->setSliderDown(false);
+            Q_EMIT m_bar->sliderReleased();
+        };
+
         switch (event->type()) {
+        case QEvent::TouchBegin: {
+            auto *te = static_cast<QTouchEvent *>(event);
+            if (!te->points().isEmpty()) {
+                beginScrub(te->points().first().position().y());
+                te->accept();
+                return true;
+            }
+            break;
+        }
+        case QEvent::TouchUpdate: {
+            auto *te = static_cast<QTouchEvent *>(event);
+            if (m_scrubbing && !te->points().isEmpty()) {
+                moveScrub(te->points().first().position().y());
+                te->accept();
+                return true;
+            }
+            break;
+        }
+        case QEvent::TouchEnd:
+        case QEvent::TouchCancel: {
+            auto *te = static_cast<QTouchEvent *>(event);
+            if (m_scrubbing) {
+                const bool hasPt = !te->points().isEmpty();
+                endScrub(hasPt ? te->points().first().position().y() : 0.0,
+                         hasPt && event->type() == QEvent::TouchEnd);
+                te->accept();
+                return true;
+            }
+            break;
+        }
         case QEvent::MouseButtonPress: {
             auto *me = static_cast<QMouseEvent *>(event);
             if (me->button() == Qt::LeftButton) {
-                m_scrubbing = true;
-                m_bar->setSliderDown(true);
-                m_bar->setValue(valueFromY(me->position().y()));
+                beginScrub(me->position().y());
                 return true;
             }
             break;
@@ -719,7 +771,7 @@ protected:
         case QEvent::MouseMove: {
             auto *me = static_cast<QMouseEvent *>(event);
             if (m_scrubbing && (me->buttons() & Qt::LeftButton)) {
-                m_bar->setValue(valueFromY(me->position().y()));
+                moveScrub(me->position().y());
                 return true;
             }
             break;
@@ -727,9 +779,7 @@ protected:
         case QEvent::MouseButtonRelease: {
             auto *me = static_cast<QMouseEvent *>(event);
             if (m_scrubbing && me->button() == Qt::LeftButton) {
-                m_bar->setValue(valueFromY(me->position().y()));
-                m_scrubbing = false;
-                m_bar->setSliderDown(false);
+                endScrub(me->position().y(), true);
                 return true;
             }
             break;
@@ -751,15 +801,15 @@ DuoAlphabetOverlay::DuoAlphabetOverlay(QWidget *parent, const QColor &accentColo
     : QWidget(parent), m_accent(accentColor) {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_TranslucentBackground, true);
-    setFixedSize(88, 92);
+    setFixedSize(96, 98);
     hide();
 
     m_hideTimer = new QTimer(this);
     m_hideTimer->setSingleShot(true);
-    m_hideTimer->setInterval(750);
+    m_hideTimer->setInterval(1000);
 
     m_fadeAnim = new QPropertyAnimation(this, "overlayOpacity", this);
-    m_fadeAnim->setDuration(200);
+    m_fadeAnim->setDuration(220);
     m_fadeAnim->setEasingCurve(QEasingCurve::OutCubic);
     connect(m_fadeAnim, &QPropertyAnimation::finished, this, [this]() {
         if (m_opacity <= 0.01)
@@ -786,7 +836,8 @@ void DuoAlphabetOverlay::setOverlayOpacity(qreal opacity) {
 void DuoAlphabetOverlay::showLetter(const QString &letter,
                                     const QString &posText,
                                     double scrollRatio,
-                                    bool hapticOnChange) {
+                                    bool hapticOnChange,
+                                    bool keepVisible) {
     if (letter.isEmpty() || !parentWidget())
         return;
     const bool changed = (letter != m_letter);
@@ -794,9 +845,14 @@ void DuoAlphabetOverlay::showLetter(const QString &letter,
     m_posText = posText;
 
     const QWidget *pw = parentWidget();
-    const int marginX = 14;
-    const int marginY = 10;
-    const int x = std::max(marginX, pw->width() - width() - marginX);
+    int sbW = 0;
+    if (auto *area = qobject_cast<const QAbstractScrollArea *>(pw)) {
+        if (const QScrollBar *vsb = area->verticalScrollBar(); vsb && vsb->isVisible())
+            sbW = vsb->width() + 6;
+    }
+    const int marginX = 36;
+    const int marginY = 12;
+    const int x = std::max(14, pw->width() - sbW - width() - marginX);
     const int usableH = std::max(0, pw->height() - height() - marginY * 2);
     const int y = marginY + static_cast<int>(std::lround(std::clamp(scrollRatio, 0.0, 1.0) * usableH));
     move(x, y);
@@ -809,7 +865,15 @@ void DuoAlphabetOverlay::showLetter(const QString &letter,
     update();
     if (changed && hapticOnChange)
         DuoHaptics::instance().playTick();
-    m_hideTimer->start();
+    if (keepVisible)
+        m_hideTimer->stop();
+    else
+        m_hideTimer->start();
+}
+
+void DuoAlphabetOverlay::scheduleHide() {
+    if (isVisible() && m_hideTimer)
+        m_hideTimer->start();
 }
 
 void DuoAlphabetOverlay::hideImmediate() {
@@ -833,26 +897,26 @@ void DuoAlphabetOverlay::paintEvent(QPaintEvent *) {
     QPainterPath path;
     path.addRoundedRect(card, 18.0, 18.0);
 
-    p.fillPath(path, QColor(10, 14, 24, 232));
+    p.fillPath(path, QColor(8, 12, 22, 240));
     QColor ring = m_accent;
-    ring.setAlpha(220);
-    p.setPen(QPen(ring, 2.0));
+    ring.setAlpha(240);
+    p.setPen(QPen(ring, 2.5));
     p.drawPath(path);
 
     QFont lf = font();
-    lf.setPixelSize(40);
+    lf.setPixelSize(42);
     lf.setBold(true);
     p.setFont(lf);
     p.setPen(QColor(248, 250, 252));
-    p.drawText(QRectF(4.0, 8.0, width() - 8.0, 54.0), Qt::AlignCenter, m_letter);
+    p.drawText(QRectF(4.0, 8.0, width() - 8.0, 58.0), Qt::AlignCenter, m_letter);
 
     if (!m_posText.isEmpty()) {
         QFont pf = font();
-        pf.setPixelSize(11);
+        pf.setPixelSize(12);
         pf.setBold(true);
         p.setFont(pf);
         p.setPen(QColor(148, 163, 184));
-        p.drawText(QRectF(4.0, 62.0, width() - 8.0, 22.0), Qt::AlignCenter, m_posText);
+        p.drawText(QRectF(4.0, 66.0, width() - 8.0, 22.0), Qt::AlignCenter, m_posText);
     }
 }
 
@@ -1255,24 +1319,25 @@ DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
                                              const QColor &accentColor,
                                              int minItems,
                                              std::function<bool()> enabledPred) {
-    if (!list || !list->viewport())
+    if (!list)
         return nullptr;
-    auto *overlay = new DuoAlphabetOverlay(list->viewport(), accentColor);
+    // Parent directly to list (NOT viewport()) so viewport()->scroll() never shifts or clips the badge
+    auto *overlay = new DuoAlphabetOverlay(list, accentColor);
     if (QScrollBar *sb = list->verticalScrollBar()) {
-        QObject::connect(sb, &QScrollBar::valueChanged, overlay, [list, sb, overlay, minItems, pred = std::move(enabledPred)]() {
+        auto updateBadge = [list, sb, overlay, minItems, pred = std::move(enabledPred)]() {
             if (pred && !pred()) {
                 overlay->hideImmediate();
                 return;
             }
             const int cnt = list->count();
-            if (sb->maximum() <= 0 || cnt < minItems) {
+            if (sb->maximum() <= 0 || cnt < std::min(minItems, 4)) {
                 overlay->hideImmediate();
                 return;
             }
             if (sb->value() == 0 && !sb->isSliderDown() && !overlay->isVisible())
                 return;
             int row = -1;
-            if (QListWidgetItem *topIt = list->itemAt(QPoint(18, 18))) {
+            if (QListWidgetItem *topIt = list->itemAt(QPoint(24, 24))) {
                 row = list->row(topIt);
             } else {
                 const double r = static_cast<double>(sb->value()) / static_cast<double>(sb->maximum());
@@ -1287,7 +1352,14 @@ DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
             overlay->showLetter(sortLetterForTitle(it->text()),
                                 QStringLiteral("%1 / %2").arg(row + 1).arg(cnt),
                                 ratio,
-                                true);
+                                true,
+                                sb->isSliderDown());
+        };
+        QObject::connect(sb, &QScrollBar::valueChanged, overlay, updateBadge);
+        QObject::connect(sb, &QScrollBar::sliderPressed, overlay, updateBadge);
+        QObject::connect(sb, &QScrollBar::sliderMoved, overlay, updateBadge);
+        QObject::connect(sb, &QScrollBar::sliderReleased, overlay, [overlay]() {
+            overlay->scheduleHide();
         });
     }
     return overlay;
@@ -1302,6 +1374,7 @@ void enableTouchScroll(QAbstractItemView *view) {
     view->setDragEnabled(false);
     view->setTextElideMode(Qt::ElideRight);
     if (QScrollBar *vsb = view->verticalScrollBar()) {
+        vsb->setAttribute(Qt::WA_AcceptTouchEvents, true);
         vsb->setSingleStep(28);
         vsb->installEventFilter(new SharedTouchScrollBarFilter(vsb));
     }
@@ -1313,6 +1386,7 @@ void enableTouchScroll(QScrollArea *area) {
         return;
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     if (QScrollBar *vsb = area->verticalScrollBar()) {
+        vsb->setAttribute(Qt::WA_AcceptTouchEvents, true);
         vsb->setSingleStep(28);
         vsb->installEventFilter(new SharedTouchScrollBarFilter(vsb));
     }

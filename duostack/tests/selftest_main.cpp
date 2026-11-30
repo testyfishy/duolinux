@@ -404,7 +404,7 @@ public:
                   return stage.isMusicStageVisible() &&
                          stage.m_musicTrackList &&
                          stage.m_musicTrackList->count() == 2 &&
-                         stage.m_musicArtLabel->width() == 256 &&
+                         stage.m_musicArtLabel->width() == 200 &&
                          stage.m_musicBgPlayBtn->isVisible();
               }));
         Q_EMIT stage.musicTrackSelected(0);
@@ -460,7 +460,7 @@ public:
                 QStringLiteral("Interstellar"), QStringLiteral("Jujutsu Kaisen"),
                 QStringLiteral("Kiki's Delivery Service"), QStringLiteral("The Matrix"),
                 QStringLiteral("Nausicaa"), QStringLiteral("Paprika"),
-                QStringLiteral("Spirited Away"), QStringLiteral("Your Name"),
+                QStringLiteral("Spirited Away — 千と千尋の神隠し"), QStringLiteral("Your Name — 君の名は。"),
             };
             for (int i = 0; i < titles.size(); ++i) {
                 MediaItem mi;
@@ -475,15 +475,30 @@ public:
             QScrollBar *vsb = deck.m_libList->verticalScrollBar();
             check("Vertical scrollbar widened to >= 24px touch target",
                   vsb && vsb->width() >= 24);
+            check("Alphabet overlay parented to m_libList (immune to viewport scroll shift)",
+                  deck.m_alphaOverlay && deck.m_alphaOverlay->parentWidget() == deck.m_libList);
             if (vsb && vsb->maximum() > 0) {
-                vsb->setValue(vsb->maximum() / 2);
-                pumpEvents(140);
+                const QPointF pStart(vsb->width() * 0.5, vsb->height() * 0.25);
+                const QPointF pMid(vsb->width() * 0.5, vsb->height() * 0.55);
+                QMouseEvent pressEv(QEvent::MouseButtonPress, pStart, pStart, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(vsb, &pressEv);
+                pumpEvents(60);
+                QMouseEvent moveEv(QEvent::MouseMove, pMid, pMid, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(vsb, &moveEv);
+                pumpEvents(100);
             }
             if (!captureDir.isEmpty())
                 saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin-alpha-scroll.png"));
-            check("Alphabet fast-scroll badge appears with matching sort letter when scrolling large library",
+            check("Alphabet fast-scroll badge stays visible inside list bounds while dragging scrollbar",
                   deck.m_alphaOverlay && deck.m_alphaOverlay->isVisible() &&
-                  !deck.m_alphaOverlay->currentLetter().isEmpty());
+                  !deck.m_alphaOverlay->currentLetter().isEmpty() &&
+                  deck.m_libList->rect().contains(deck.m_alphaOverlay->geometry()));
+            if (vsb && vsb->maximum() > 0) {
+                const QPointF pEnd(vsb->width() * 0.5, vsb->height() * 0.55);
+                QMouseEvent relEv(QEvent::MouseButtonRelease, pEnd, pEnd, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(vsb, &relEv);
+                pumpEvents(60);
+            }
             if (deck.m_alphaOverlay)
                 deck.m_alphaOverlay->hideImmediate();
             deck.m_libItems = savedItems;

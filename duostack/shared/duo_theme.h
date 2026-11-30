@@ -143,7 +143,12 @@ class DuoAlphabetOverlay : public QWidget {
 public:
     explicit DuoAlphabetOverlay(QWidget *parent = nullptr, const QColor &accentColor = QColor(56, 189, 248));
     void setAccentColor(const QColor &accentColor);
-    void showLetter(const QString &letter, const QString &posText, double scrollRatio, bool hapticOnChange = true);
+    void showLetter(const QString &letter,
+                    const QString &posText,
+                    double scrollRatio,
+                    bool hapticOnChange = true,
+                    bool keepVisible = false);
+    void scheduleHide();
     void hideImmediate();
     qreal overlayOpacity() const { return m_opacity; }
     void setOverlayOpacity(qreal opacity);

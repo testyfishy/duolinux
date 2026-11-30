@@ -596,69 +596,75 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_musicPage = new QWidget(this);
     m_musicPage->setObjectName(QStringLiteral("DeckRoot"));
     auto *musicRoot = new QVBoxLayout(m_musicPage);
-    musicRoot->setContentsMargins(22, 14, 22, 14);
-    musicRoot->setSpacing(12);
+    musicRoot->setContentsMargins(20, 12, 20, 12);
+    musicRoot->setSpacing(10);
 
     auto *musicUpper = new QHBoxLayout();
-    musicUpper->setSpacing(22);
+    musicUpper->setSpacing(18);
 
     // Left Column: Square Album Art + Metadata + Play All / Shuffle / Background Play
     auto *leftColWrap = new QWidget(m_musicPage);
-    leftColWrap->setFixedWidth(300);
+    leftColWrap->setFixedWidth(336);
     auto *leftCol = new QVBoxLayout(leftColWrap);
     leftCol->setContentsMargins(0, 0, 0, 0);
     leftCol->setSpacing(8);
 
     m_musicArtLabel = new QLabel(QStringLiteral("♪"), leftColWrap);
     m_musicArtLabel->setObjectName(QStringLiteral("PosterFrame"));
-    m_musicArtLabel->setFixedSize(256, 256);
+    m_musicArtLabel->setFixedSize(200, 200);
     m_musicArtLabel->setAlignment(Qt::AlignCenter);
     m_musicArtLabel->setWordWrap(true);
     m_musicArtLabel->setStyleSheet(QStringLiteral(
-        "background-color: #0B0B10; border: 1px solid #232332; border-radius: 14px; font-size: 28px; color: #7DD3FC;"));
+        "background-color: #0B0B10; border: 1px solid #232332; border-radius: 14px; font-size: 26px; color: #7DD3FC;"));
 
     m_musicAlbumTitleLabel = new QLabel(QStringLiteral("Select an Album"), leftColWrap);
-    m_musicAlbumTitleLabel->setObjectName(QStringLiteral("PageTitle"));
+    m_musicAlbumTitleLabel->setObjectName(QStringLiteral("MusicAlbumTitle"));
     m_musicAlbumTitleLabel->setWordWrap(true);
-    m_musicAlbumTitleLabel->setMaximumHeight(56);
+    m_musicAlbumTitleLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
 
     m_musicAlbumMetaLabel = new QLabel(QStringLiteral("Choose an album or playlist on the bottom screen"), leftColWrap);
-    m_musicAlbumMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_musicAlbumMetaLabel->setObjectName(QStringLiteral("MusicAlbumMeta"));
     m_musicAlbumMetaLabel->setWordWrap(true);
+    m_musicAlbumMetaLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
 
     auto *albumBtns = new QHBoxLayout();
     albumBtns->setSpacing(8);
     m_musicPlayAllBtn = new QPushButton(QStringLiteral(" Play All"), leftColWrap);
-    m_musicPlayAllBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 16, QColor(224, 242, 254)));
-    m_musicPlayAllBtn->setIconSize(QSize(16, 16));
-    m_musicPlayAllBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_musicPlayAllBtn->setMinimumHeight(40);
+    m_musicPlayAllBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 14, QColor(224, 242, 254)));
+    m_musicPlayAllBtn->setIconSize(QSize(14, 14));
+    m_musicPlayAllBtn->setObjectName(QStringLiteral("MusicPrimaryBtn"));
+    m_musicPlayAllBtn->setMinimumHeight(36);
     connect(m_musicPlayAllBtn, &QPushButton::clicked, this, [this]() {
         Q_EMIT musicPlayAllRequested(m_musicShuffleBtn && m_musicShuffleBtn->isChecked());
     });
 
     m_musicShuffleBtn = new QPushButton(QStringLiteral("🔀 Shuffle"), leftColWrap);
+    m_musicShuffleBtn->setObjectName(QStringLiteral("MusicActionBtn"));
     m_musicShuffleBtn->setCheckable(true);
-    m_musicShuffleBtn->setMinimumHeight(40);
+    m_musicShuffleBtn->setMinimumHeight(36);
     albumBtns->addWidget(m_musicPlayAllBtn, 1);
     albumBtns->addWidget(m_musicShuffleBtn);
 
     auto *modeBtns = new QHBoxLayout();
     modeBtns->setSpacing(8);
     m_musicBgPlayBtn = new QPushButton(QStringLiteral("🌙 Background Play"), leftColWrap);
-    m_musicBgPlayBtn->setMinimumHeight(40);
+    m_musicBgPlayBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicBgPlayBtn->setMinimumHeight(36);
     connect(m_musicBgPlayBtn, &QPushButton::clicked, this, &StageWindow::musicBackgroundPlayRequested);
 
     m_musicDimBtn = new QPushButton(QStringLiteral("☾ Dim"), leftColWrap);
-    m_musicDimBtn->setMinimumHeight(40);
+    m_musicDimBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicDimBtn->setMinimumHeight(36);
     connect(m_musicDimBtn, &QPushButton::clicked, this, &StageWindow::musicCinemaDimRequested);
 
     modeBtns->addWidget(m_musicBgPlayBtn, 1);
     modeBtns->addWidget(m_musicDimBtn);
 
     leftCol->addWidget(m_musicArtLabel, 0, Qt::AlignHCenter);
+    leftCol->addSpacing(2);
     leftCol->addWidget(m_musicAlbumTitleLabel);
     leftCol->addWidget(m_musicAlbumMetaLabel);
+    leftCol->addSpacing(2);
     leftCol->addLayout(albumBtns);
     leftCol->addLayout(modeBtns);
     leftCol->addStretch(1);
@@ -667,18 +673,22 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     // Right Column: Interactive Album/Playlist Tracklist
     auto *rightCol = new QVBoxLayout();
     rightCol->setContentsMargins(0, 0, 0, 0);
-    rightCol->setSpacing(8);
+    rightCol->setSpacing(6);
 
     auto *trackHdrRow = new QHBoxLayout();
+    trackHdrRow->setSpacing(8);
     m_musicTrackHeaderLabel = new QLabel(QStringLiteral("Tracklist"), m_musicPage);
     m_musicTrackHeaderLabel->setObjectName(QStringLiteral("SectionHeading"));
     auto *tapHint = new QLabel(QStringLiteral("Tap any song to play"), m_musicPage);
-    tapHint->setObjectName(QStringLiteral("SecondaryText"));
+    tapHint->setObjectName(QStringLiteral("MusicAlbumMeta"));
     trackHdrRow->addWidget(m_musicTrackHeaderLabel, 1);
     trackHdrRow->addWidget(tapHint);
 
     m_musicTrackList = new QListWidget(m_musicPage);
-    m_musicTrackList->setProperty("viewDensity", QStringLiteral("compact"));
+    m_musicTrackList->setObjectName(QStringLiteral("MusicTrackList"));
+    m_musicTrackList->setWordWrap(true);
+    m_musicTrackList->setUniformItemSizes(false);
+    m_musicTrackList->setSpacing(3);
     configureStageTouchList(m_musicTrackList);
     connect(m_musicTrackList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         const int row = m_musicTrackList->row(it);
@@ -695,26 +705,35 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     auto *musicBar = new QFrame(m_musicPage);
     musicBar->setObjectName(QStringLiteral("ActionBar"));
     auto *barLay = new QVBoxLayout(musicBar);
-    barLay->setContentsMargins(16, 10, 16, 10);
+    barLay->setContentsMargins(14, 8, 14, 8);
     barLay->setSpacing(6);
 
     auto *nowRow = new QHBoxLayout();
-    nowRow->setSpacing(10);
+    nowRow->setSpacing(12);
+    auto *nowTextCol = new QVBoxLayout();
+    nowTextCol->setContentsMargins(0, 0, 0, 0);
+    nowTextCol->setSpacing(2);
     m_musicNowTitleLabel = new QLabel(QStringLiteral("Not playing — tap a song above"), musicBar);
-    m_musicNowTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
+    m_musicNowTitleLabel->setObjectName(QStringLiteral("MusicNowTitle"));
+    m_musicNowTitleLabel->setWordWrap(true);
+    m_musicNowTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
     m_musicNowSubLabel = new QLabel(QString(), musicBar);
-    m_musicNowSubLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_musicNowSubLabel->setObjectName(QStringLiteral("MusicNowSub"));
+    m_musicNowSubLabel->setWordWrap(true);
+    m_musicNowSubLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
+    nowTextCol->addWidget(m_musicNowTitleLabel);
+    nowTextCol->addWidget(m_musicNowSubLabel);
     m_musicStatePill = new QLabel(QStringLiteral("Ready"), musicBar);
-    m_musicStatePill->setObjectName(QStringLiteral("UserPill"));
-    nowRow->addWidget(m_musicNowTitleLabel);
-    nowRow->addWidget(m_musicNowSubLabel, 1);
-    nowRow->addWidget(m_musicStatePill);
+    m_musicStatePill->setObjectName(QStringLiteral("MusicStatePill"));
+    nowRow->addLayout(nowTextCol, 1);
+    nowRow->addWidget(m_musicStatePill, 0, Qt::AlignVCenter);
     barLay->addLayout(nowRow);
 
     auto *seekRow = new QHBoxLayout();
     seekRow->setSpacing(10);
     m_musicElapsedLabel = new QLabel(QStringLiteral("00:00"), musicBar);
-    m_musicElapsedLabel->setFixedWidth(56);
+    m_musicElapsedLabel->setObjectName(QStringLiteral("MusicAlbumMeta"));
+    m_musicElapsedLabel->setFixedWidth(52);
     m_musicElapsedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_musicSeekSlider = new StageTouchSlider(Qt::Horizontal, musicBar);
     m_musicSeekSlider->setRange(0, 0);
@@ -725,7 +744,8 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
         Q_EMIT musicSeekRequested(static_cast<double>(m_musicSeekSlider->value()));
     });
     m_musicDurationLabel = new QLabel(QStringLiteral("00:00"), musicBar);
-    m_musicDurationLabel->setFixedWidth(56);
+    m_musicDurationLabel->setObjectName(QStringLiteral("MusicAlbumMeta"));
+    m_musicDurationLabel->setFixedWidth(52);
     seekRow->addWidget(m_musicElapsedLabel);
     seekRow->addWidget(m_musicSeekSlider, 1);
     seekRow->addWidget(m_musicDurationLabel);
@@ -734,45 +754,51 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     auto *ctrlRow = new QHBoxLayout();
     ctrlRow->setSpacing(8);
     m_musicPrevBtn = new QPushButton(QStringLiteral("⏮ Prev"), musicBar);
-    m_musicPrevBtn->setMinimumHeight(40);
+    m_musicPrevBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicPrevBtn->setMinimumHeight(36);
     connect(m_musicPrevBtn, &QPushButton::clicked, this, &StageWindow::musicPrevRequested);
 
     m_musicPlayPauseBtn = new QPushButton(QStringLiteral(" Play"), musicBar);
-    m_musicPlayPauseBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 18, QColor(224, 242, 254)));
-    m_musicPlayPauseBtn->setIconSize(QSize(18, 18));
-    m_musicPlayPauseBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_musicPlayPauseBtn->setMinimumSize(116, 40);
+    m_musicPlayPauseBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 16, QColor(224, 242, 254)));
+    m_musicPlayPauseBtn->setIconSize(QSize(16, 16));
+    m_musicPlayPauseBtn->setObjectName(QStringLiteral("MusicPrimaryBtn"));
+    m_musicPlayPauseBtn->setMinimumSize(102, 36);
     connect(m_musicPlayPauseBtn, &QPushButton::clicked, this, &StageWindow::musicPlayPauseRequested);
 
     m_musicNextBtn = new QPushButton(QStringLiteral("⏭ Next"), musicBar);
-    m_musicNextBtn->setMinimumHeight(40);
+    m_musicNextBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicNextBtn->setMinimumHeight(36);
     connect(m_musicNextBtn, &QPushButton::clicked, this, &StageWindow::musicNextRequested);
 
     m_musicStopBtn = new QPushButton(QStringLiteral(" Stop"), musicBar);
-    m_musicStopBtn->setIcon(duoshared::transportIcon(QStringLiteral("stop"), 15, QColor(220, 227, 238)));
-    m_musicStopBtn->setIconSize(QSize(15, 15));
-    m_musicStopBtn->setMinimumHeight(40);
+    m_musicStopBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicStopBtn->setIcon(duoshared::transportIcon(QStringLiteral("stop"), 14, QColor(220, 227, 238)));
+    m_musicStopBtn->setIconSize(QSize(14, 14));
+    m_musicStopBtn->setMinimumHeight(36);
     connect(m_musicStopBtn, &QPushButton::clicked, this, &StageWindow::musicStopRequested);
 
     m_musicRepeatBtn = new QPushButton(QStringLiteral("🔁 Repeat"), musicBar);
+    m_musicRepeatBtn->setObjectName(QStringLiteral("MusicActionBtn"));
     m_musicRepeatBtn->setCheckable(true);
-    m_musicRepeatBtn->setMinimumHeight(40);
+    m_musicRepeatBtn->setMinimumHeight(36);
 
     m_musicMuteBtn = new QPushButton(QStringLiteral("🔊"), musicBar);
-    m_musicMuteBtn->setMinimumSize(50, 40);
+    m_musicMuteBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicMuteBtn->setMinimumSize(46, 36);
     connect(m_musicMuteBtn, &QPushButton::clicked, this, &StageWindow::musicMuteToggled);
 
     m_musicVolSlider = new StageTouchSlider(Qt::Horizontal, musicBar);
     m_musicVolSlider->setRange(0, 100);
     m_musicVolSlider->setValue(100);
-    m_musicVolSlider->setFixedWidth(160);
+    m_musicVolSlider->setFixedWidth(156);
     connect(m_musicVolSlider, &QSlider::valueChanged, this, [this](int v) {
         m_musicVolLabel->setText(QStringLiteral("%1%").arg(v));
         if (!m_syncingMusicUi)
             Q_EMIT musicVolumeRequested(v);
     });
     m_musicVolLabel = new QLabel(QStringLiteral("100%"), musicBar);
-    m_musicVolLabel->setFixedWidth(48);
+    m_musicVolLabel->setObjectName(QStringLiteral("MusicAlbumMeta"));
+    m_musicVolLabel->setFixedWidth(44);
     m_musicVolLabel->setAlignment(Qt::AlignCenter);
 
     ctrlRow->addWidget(m_musicPrevBtn);

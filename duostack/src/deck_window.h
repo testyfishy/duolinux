@@ -59,7 +59,8 @@ class AlphabetScrollOverlay : public QWidget {
     friend class DuoFinSelfTest;
 public:
     explicit AlphabetScrollOverlay(QWidget *parent = nullptr);
-    void showLetter(const QString &letter, const QString &posText, double scrollRatio);
+    void showLetter(const QString &letter, const QString &posText, double scrollRatio, bool keepVisible = false);
+    void scheduleHide();
     void hideImmediate();
     qreal overlayOpacity() const { return m_opacity; }
     void setOverlayOpacity(qreal opacity);

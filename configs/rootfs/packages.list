@@ -61,6 +61,7 @@ xdg-utils
 fontconfig
 fonts-jetbrains-mono
 fonts-dejavu-core
+fonts-noto-cjk
 fonts-noto-color-emoji
 
 # hardware / power / storage
