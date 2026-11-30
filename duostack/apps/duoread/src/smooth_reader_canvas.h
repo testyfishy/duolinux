@@ -86,11 +86,11 @@ private:
         quint64 lastUsedFrame = 0;
     };
 
-    static constexpr int kTileLogicalH = 512;
+    static constexpr int kTileLogicalH = 500; // 500 * 1.6 = 800.000 exact physical px (zero tile seam!)
     static constexpr int kMaxCachedTiles = 12;
 
     QTextDocument *m_doc = nullptr;
-    QColor m_bgColor = QColor(22, 25, 32); // OLED Anti-Ghost default charcoal
+    QColor m_bgColor = QColor(24, 28, 36); // Low-ghost charcoal default tuned for fast IPS LCD GtG response
     double m_docHeight = 0.0;
     double m_scrollY = 0.0;
     int m_lastLayoutWidth = 0;
@@ -118,6 +118,8 @@ private:
     QElapsedTimer m_frameClock;
     bool m_animating = false;
     QTimer *m_fallbackTick = nullptr;
+    QTimer *m_prewarmTimer = nullptr;
+    double m_autoPhysAccum = 0.0;
 
     // Touch drag + inertial fling state
     bool m_touchDown = false;

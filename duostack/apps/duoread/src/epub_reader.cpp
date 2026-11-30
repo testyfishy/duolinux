@@ -697,7 +697,7 @@ QString EpubReader::readerStyleSheet(const ReaderStyleOptions &style) {
 
     switch (style.theme) {
     case ReaderTheme::AntiGhost:
-        // Keeps OLED subpixels lit above the black-smear off-threshold so 60fps scrolling has <1ms pixel response!
+        // Soft charcoal + off-white ink narrows the IPS LCD black-to-white twist delta for faster GtG pixel response and less dark-room glare
         bg = QStringLiteral("#181C24"); fg = QStringLiteral("#CBD5E1"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#8B98A9");
         break;
     case ReaderTheme::Amoled:

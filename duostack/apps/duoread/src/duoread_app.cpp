@@ -2083,11 +2083,11 @@ QWidget *ReadDeckWindow::createReaderTab() {
         g->addWidget(m_topBrightnessSlider, 0, 1);
         g->addWidget(m_topBrightnessLabel, 0, 2);
 
-        // Row 1: Kindle Page Theme Swatches (OLED Anti-Ghost first for zero AMOLED smear!)
+        // Row 1: Kindle Page Theme Swatches (Soft Dark first for fast IPS LCD GtG response & low eye strain!)
         auto *themeRow = new QHBoxLayout();
         themeRow->setSpacing(5);
-        m_themeAntiGhostBtn = new QPushButton(QStringLiteral("Anti-Ghost"), card);
-        m_themeAmoledBtn = new QPushButton(QStringLiteral("AMOLED"), card);
+        m_themeAntiGhostBtn = new QPushButton(QStringLiteral("Soft Dark"), card);
+        m_themeAmoledBtn = new QPushButton(QStringLiteral("Pure Black"), card);
         m_themeMidnightBtn = new QPushButton(QStringLiteral("Midnight"), card);
         m_themeSepiaBtn = new QPushButton(QStringLiteral("Sepia"), card);
         m_themePaperBtn = new QPushButton(QStringLiteral("Paper"), card);
@@ -3419,8 +3419,8 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         });
 
         m_readerThemeCombo = new QComboBox(card);
-        m_readerThemeCombo->addItem(QStringLiteral("OLED Anti-Ghost (60fps)"), QStringLiteral("antighost"));
-        m_readerThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
+        m_readerThemeCombo->addItem(QStringLiteral("Soft Dark (Low-Ghost LCD)"), QStringLiteral("antighost"));
+        m_readerThemeCombo->addItem(QStringLiteral("Pure Black"), QStringLiteral("amoled"));
         m_readerThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
         m_readerThemeCombo->addItem(QStringLiteral("Warm Sepia"), QStringLiteral("sepia"));
         m_readerThemeCombo->addItem(QStringLiteral("Crisp Paper"), QStringLiteral("paper"));

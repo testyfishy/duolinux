@@ -180,8 +180,10 @@ public:
                             .arg(deck.minimumSizeHint().height()));
         if (!deck.m_dimBtn->text().contains(QLatin1String("Dim Deck")))
             return fail(QStringLiteral("Reader Dim button not renamed to '🌙 Dim Deck'"));
-        if (!deck.m_themeAntiGhostBtn->isChecked())
-            return fail(QStringLiteral("OLED Anti-Ghost theme should be active by default"));
+        if (!deck.m_themeAntiGhostBtn->isChecked() ||
+            deck.m_themeAntiGhostBtn->text() != QLatin1String("Soft Dark") ||
+            deck.m_themeAmoledBtn->text() != QLatin1String("Pure Black"))
+            return fail(QStringLiteral("LCD-accurate Soft Dark default theme / Pure Black label mismatch"));
 
         // 5. Open first book -> downloads deflated EPUB -> verifies Reader tab appears, TOC title, entities, img base64 & table
         deck.m_booksList->setCurrentRow(0);

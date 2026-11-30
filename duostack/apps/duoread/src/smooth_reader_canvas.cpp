@@ -1,6 +1,7 @@
 #include "smooth_reader_canvas.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QFont>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMouseEvent>
@@ -51,8 +52,31 @@ SmoothReaderCanvas::SmoothReaderCanvas(QWidget *parent)
 
     m_doc = new QTextDocument(this);
     m_doc->setDocumentMargin(0.0);
+    // DSI-1 is a rotated (Rotation: 2) IPS LCD with vertical RGB subpixels — force pure grayscale AA
+    // so FreeType never introduces horizontal RGB color fringing on rotated text!
+    QFont baseFont = m_doc->defaultFont();
+    baseFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    m_doc->setDefaultFont(baseFont);
 
     connect(this, &QOpenGLWidget::frameSwapped, this, &SmoothReaderCanvas::onFrameSwapped);
+
+    // Pre-warm the next off-screen tile while idle so starting scroll hits warm GPU VRAM immediately
+    m_prewarmTimer = new QTimer(this);
+    m_prewarmTimer->setSingleShot(true);
+    m_prewarmTimer->setInterval(40);
+    connect(m_prewarmTimer, &QTimer::timeout, this, [this]() {
+        if (!m_glReady || !isVisible() || m_docHeight <= 0.0 || !context())
+            return;
+        const int viewH = std::max(1, height());
+        const int lastVis = std::max(0, static_cast<int>(std::floor((m_scrollY + viewH) / static_cast<double>(kTileLogicalH))));
+        const int maxTile = static_cast<int>(std::floor(m_docHeight / static_cast<double>(kTileLogicalH)));
+        const int nextTile = lastVis + 1;
+        if (nextTile <= maxTile && !m_tiles.contains(nextTile)) {
+            makeCurrent();
+            ensureTileTexture(nextTile);
+            doneCurrent();
+        }
+    });
 
     // Fallback timer ONLY for non-vsync platforms (e.g. offscreen QPA) or initial kick
     m_fallbackTick = new QTimer(this);
@@ -101,6 +125,8 @@ void SmoothReaderCanvas::setHtml(const QString &html) {
     invalidateTiles();
     m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     update();
+    if (m_prewarmTimer)
+        m_prewarmTimer->start();
 }
 
 QString SmoothReaderCanvas::toPlainText() const {
@@ -177,6 +203,7 @@ void SmoothReaderCanvas::setAutoScrollEnabled(bool enabled) {
         return;
     m_autoScrollEnabled = enabled;
     m_autoRampSec = 0.0;
+    m_autoPhysAccum = 0.0;
     if (m_autoScrollEnabled)
         ensureAnimationRunning();
     Q_EMIT autoScrollStateChanged(m_autoScrollEnabled);
@@ -340,13 +367,45 @@ void SmoothReaderCanvas::stepScrollPhysics() {
         m_dpadHoldSec = 0.0;
     }
 
-    // 3. Teleprompter Auto-Scroll (constant readable crawl speed, eases in gently!)
+    // 3. Teleprompter Auto-Scroll tuned for fixed 60.0 Hz IPS LCD (exact physical-pixel cadence!):
+    //    Speeds 1..10 map to exact divisors/multiples of 60 Hz physical pixels/sec:
+    //    15, 20, 30, 60, 120, 180, 240, 300, 420, 600 phys px/s -> zero 3:2 micro-judder!
+    bool useExactAutoCadence = false;
+    double exactAutoStepLogical = 0.0;
     if (!hasTarget && m_autoScrollEnabled) {
+        static constexpr double kAutoPhysPxPerSec[10] = {
+            15.0, 20.0, 30.0, 60.0, 120.0, 180.0, 240.0, 300.0, 420.0, 600.0
+        };
+        const qreal dpr = std::max(1.0, devicePixelRatioF());
+        const double physPerSec = kAutoPhysPxPerSec[std::clamp(m_autoScrollSpeed, 1, 10) - 1];
         m_autoRampSec = std::min(1.0, m_autoRampSec + dtSec);
-        const double autoPxPerSec = 20.0 + static_cast<double>(std::clamp(m_autoScrollSpeed, 1, 10) - 1) * 24.0;
-        const double t = std::clamp(m_autoRampSec / 0.30, 0.0, 1.0);
-        targetVel = autoPxPerSec * (0.25 + 0.75 * t);
-        hasTarget = true;
+        if (m_autoRampSec >= 0.22 && rawMs >= 10.0 && rawMs <= 24.0) {
+            // Exact uniform 60 Hz step (e.g. 1.0, 2.0, 3.0 phys px per vsync!) eliminates LCD judder
+            m_autoPhysAccum += physPerSec / 60.0;
+            const double wholePhys = std::floor(m_autoPhysAccum);
+            m_autoPhysAccum -= wholePhys;
+            exactAutoStepLogical = wholePhys / dpr;
+            m_velocity = physPerSec / dpr;
+            useExactAutoCadence = true;
+            hasTarget = true;
+        } else {
+            const double t = std::clamp(m_autoRampSec / 0.22, 0.0, 1.0);
+            targetVel = (physPerSec / dpr) * (0.25 + 0.75 * t);
+            hasTarget = true;
+        }
+    }
+
+    if (useExactAutoCadence) {
+        const double maxY = maxScrollY();
+        const double nextY = std::clamp(m_scrollY + exactAutoStepLogical, 0.0, maxY);
+        if (std::fabs(nextY - m_scrollY) >= 0.005) {
+            m_scrollY = nextY;
+            Q_EMIT scrolled(m_scrollY);
+        } else if (nextY >= maxY - 0.5 && maxY > 0.0) {
+            setAutoScrollEnabled(false);
+            m_velocity = 0.0;
+        }
+        return;
     }
 
     if (hasTarget) {
@@ -436,8 +495,10 @@ SmoothReaderCanvas::TileTex *SmoothReaderCanvas::ensureTileTexture(int tileIndex
     GLuint texId = 0;
     glGenTextures(1, &texId);
     glBindTexture(GL_TEXTURE_2D, texId);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // Exact 1:1 physical-pixel texel sampling (GL_NEAREST) prevents bilinear blur & stroke-weight
+    // shimmer on the rotated 60 Hz IPS LCD panel during vertical scrolling!
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -487,20 +548,20 @@ void SmoothReaderCanvas::paintGL() {
     const qreal dpr = std::max(1.0, devicePixelRatioF());
     const int viewW = std::max(1, width());
     const int viewH = std::max(1, height());
-    glViewport(0, 0,
-               std::max(1, static_cast<int>(std::lround(viewW * dpr))),
-               std::max(1, static_cast<int>(std::lround(viewH * dpr))));
+    const int physViewW = std::max(1, static_cast<int>(std::lround(viewW * dpr)));
+    const int physViewH = std::max(1, static_cast<int>(std::lround(viewH * dpr)));
+    const int physTileH = std::max(1, static_cast<int>(std::lround(kTileLogicalH * dpr)));
+    glViewport(0, 0, physViewW, physViewH);
     glClearColor(m_bgColor.redF(), m_bgColor.greenF(), m_bgColor.blueF(), 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     if (!m_glReady || m_docHeight <= 0.0)
         return;
 
-    // Snap very gently to physical pixel grid ONLY when stationary so crispness is razor-sharp,
-    // and use pure continuous floating-point sub-pixel scroll while moving for zero judder!
-    const double renderY = (std::fabs(m_velocity) < 1.0 && !m_touchDown)
-                               ? (std::round(m_scrollY * dpr) / dpr)
-                               : m_scrollY;
+    // Snap strictly to exact physical IPS LCD pixel rows both stationary and scrolling so
+    // GL_NEAREST texels map 1:1 onto physical panel rows with zero bilinear blur or shimmer!
+    const double renderYPhys = std::round(m_scrollY * dpr);
+    const double renderY = renderYPhys / dpr;
 
     const int firstTile = std::max(0, static_cast<int>(std::floor(renderY / static_cast<double>(kTileLogicalH))));
     const int lastTile = std::max(firstTile, static_cast<int>(std::floor((renderY + viewH) / static_cast<double>(kTileLogicalH))));
@@ -534,10 +595,10 @@ void SmoothReaderCanvas::paintGL() {
             rasterizedAny = true;
         if (!tile || tile->texId == 0)
             continue;
-        const double tileTopLogical = static_cast<double>(t * kTileLogicalH) - renderY;
-        // Convert logical Y [0..viewH] (top-down) to OpenGL NDC [+1..-1] (bottom-up)
-        const float ndcTop = 1.0f - static_cast<float>(2.0 * tileTopLogical / static_cast<double>(viewH));
-        const float ndcH = -static_cast<float>(2.0 * static_cast<double>(tile->logicalH) / static_cast<double>(viewH));
+        const double tileTopPhys = static_cast<double>(t * physTileH) - renderYPhys;
+        // Convert exact physical Y [0..physViewH] (top-down) to OpenGL NDC [+1..-1] (bottom-up)
+        const float ndcTop = 1.0f - static_cast<float>(2.0 * tileTopPhys / static_cast<double>(physViewH));
+        const float ndcH = -static_cast<float>(2.0 * static_cast<double>(physTileH) / static_cast<double>(physViewH));
         m_prog.setUniformValue(m_unifRect, QVector4D(-1.0f, ndcTop, 2.0f, ndcH));
         glBindTexture(GL_TEXTURE_2D, tile->texId);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
