@@ -7,6 +7,7 @@
 #include "kavita_config.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -35,6 +36,7 @@
 #include <QStackedWidget>
 #include <QStyleFactory>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 
 #include <clocale>
@@ -391,6 +393,165 @@ public:
               }));
         QObject::disconnect(connOpds);
 
+        // 16b. Multi-Library + Suwayomi / Tachiyomi (.apk extension repo via GraphQL)
+        deckWin.openLibraryManager(MangaLibraryType::Suwayomi);
+        deckWin.m_newLibNameEdit->setText(QStringLiteral("Tachiyomi"));
+        deckWin.m_newLibUrlEdit->setText(serverUrl);
+        deckWin.createNewLibraryProfile();
+        check("Tachiyomi / Suwayomi library created & activated in switcher bar",
+              deckWin.m_libBackendStack->currentIndex() == 1 &&
+              deckWin.m_activeExtType == MangaLibraryType::Suwayomi);
+
+        deckWin.switchExtSubTab(3); // Extensions & Repos
+        deckWin.m_extRepoEdit->setText(QStringLiteral("http://mock-repo.local/index.min.json"));
+        deckWin.triggerExtAddRepo();
+        check("Suwayomi repo saved & Tachiyomi extension catalog loaded",
+              waitUntil([&]() { return deckWin.m_extCatalog.size() == 1 && deckWin.m_extCatalogList->count() == 1; }));
+
+        if (QWidget *extRowW = deckWin.m_extCatalogList->itemWidget(deckWin.m_extCatalogList->item(0))) {
+            if (auto *instBtn = findButtonContaining(extRowW, QStringLiteral("Install")))
+                instBtn->click();
+        }
+        check("Tachiyomi extension installed via GraphQL & source discovered",
+              waitUntil([&]() {
+                  return !deckWin.m_extCatalog.isEmpty() && deckWin.m_extCatalog.first().installed &&
+                         deckWin.m_extSources.size() == 1 && deckWin.m_extBrowseList->count() == 1;
+              }));
+
+        deckWin.switchExtSubTab(1); // Browse
+        deckWin.m_extBrowseList->itemClicked(deckWin.m_extBrowseList->item(0));
+        check("Suwayomi manga details & ascending chapters loaded (Ch. 1 before Ch. 2)",
+              waitUntil([&]() {
+                  return deckWin.m_extChapters.size() == 2 &&
+                         deckWin.m_extChapters[0].suwayomiChapterId == 5011 &&
+                         deckWin.m_extChapters[1].suwayomiChapterId == 5012 &&
+                         deckWin.m_extReadBtn->isEnabled();
+              }));
+        deckWin.m_extSaveLibBtn->click();
+        check("Suwayomi manga added to library & synced",
+              waitUntil([&]() { return deckWin.m_selectedExtSeries.inLibrary && deckWin.m_extLibraryList->count() == 1; }));
+
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            pumpEvents(200);
+            saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-tachiyomi-deck.png"));
+        }
+
+        deckWin.m_extReadBtn->click();
+        check("Suwayomi Chapter 1 fetches pages & renders on top screen",
+              waitUntil([&]() {
+                  return stageWin.hasActiveChapter() &&
+                         stageWin.m_chapter.externalBackend == QLatin1String("suwayomi") &&
+                         stageWin.m_chapter.suwayomiChapterId == 5011 &&
+                         stageWin.m_loadedPages.contains(0);
+              }));
+        clickButtonContaining(&deckWin, QStringLiteral("Close"));
+        pumpEvents(150);
+
+        // 16c. Multi-Library + Embedded QuickJS-NG Mangayomi JS Engine (zero server)
+        deckWin.openLibraryManager(MangaLibraryType::MangayomiJs);
+        deckWin.m_newLibNameEdit->setText(QStringLiteral("Manga JS"));
+        deckWin.m_newLibUrlEdit->setText(serverUrl + QStringLiteral("/mangayomi/index.json"));
+        deckWin.createNewLibraryProfile();
+        check("Mangayomi JS library created & repo index.json loaded",
+              waitUntil([&]() {
+                  return deckWin.m_activeExtType == MangaLibraryType::MangayomiJs &&
+                         deckWin.m_extCatalog.size() == 1 &&
+                         deckWin.m_extCatalogList->count() == 1;
+              }));
+
+        deckWin.switchExtSubTab(3);
+        if (QWidget *jsRowW = deckWin.m_extCatalogList->itemWidget(deckWin.m_extCatalogList->item(0))) {
+            if (auto *instBtn = findButtonContaining(jsRowW, QStringLiteral("Install")))
+                instBtn->click();
+        }
+        check("Mangayomi JS plugin validated in QuickJS-NG & installed locally",
+              waitUntil([&]() {
+                  return !deckWin.m_extCatalog.isEmpty() && deckWin.m_extCatalog.first().installed &&
+                         deckWin.m_extSources.size() == 1;
+              }));
+
+        deckWin.switchExtSubTab(1);
+        deckWin.triggerExtBrowse(QStringLiteral("popular"));
+        check("Mangayomi JS getPopular() returns Clockwork Blade via QuickJS-NG",
+              waitUntil([&]() {
+                  return deckWin.m_extBrowseMangas.size() == 1 &&
+                         deckWin.m_extBrowseMangas.first().name == QLatin1String("Clockwork Blade");
+              }));
+
+        deckWin.switchExtSubTab(2); // Global Search
+        deckWin.m_extGlobalSearchEdit->setText(QStringLiteral("Clockwork"));
+        deckWin.m_extGlobalSearchEdit->returnPressed();
+        check("Mangayomi JS Global Search finds Clockwork Blade",
+              waitUntil([&]() { return deckWin.m_extGlobalList->count() == 1; }));
+
+        deckWin.m_extGlobalList->itemClicked(deckWin.m_extGlobalList->item(0));
+        check("Mangayomi JS getDetail() loads 2 chapters normalized ascending (Ch. 1 -> Ch. 2)",
+              waitUntil([&]() {
+                  return deckWin.m_extChapters.size() == 2 &&
+                         deckWin.m_extChapters[0].title.contains(QLatin1String("Chapter 1")) &&
+                         deckWin.m_extChapters[1].title.contains(QLatin1String("Chapter 2")) &&
+                         deckWin.m_extReadBtn->isEnabled();
+              }));
+
+        // Open Chapter 1 -> verify pages render + Chapter 2 auto pre-buffered + continuous edge auto-flow!
+        deckWin.m_extReadBtn->click();
+        check("Mangayomi JS Chapter 1 renders pages & pre-buffers Chapter 2",
+              waitUntil([&]() {
+                  return stageWin.hasActiveChapter() &&
+                         stageWin.m_chapter.externalBackend == QLatin1String("mangayomi_js") &&
+                         stageWin.m_loadedPages.contains(0) &&
+                         deckWin.m_extChapters[1].externalPageUrls.size() == 3;
+              }));
+
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            pumpEvents(250);
+            saveWidgetGrab(stageWin, captureDir + QStringLiteral("/duomanga-ext-stage.png"));
+        }
+
+        // Scroll to bottom of Chapter 1 & verify continuous auto-flow into Chapter 2
+        stageWin.goToPage(2, false);
+        stageWin.m_scrollArea->verticalScrollBar()->setValue(stageWin.m_scrollArea->verticalScrollBar()->maximum());
+        pumpEvents(720); // satisfy edge cooldown
+        stageWin.scrollVertical(60);
+        check("Continuous multi-chapter auto-flow seamlessly transitions Ch. 1 -> Ch. 2",
+              waitUntil([&]() {
+                  return stageWin.hasActiveChapter() &&
+                         stageWin.m_chapter.title.contains(QLatin1String("Chapter 2")) &&
+                         stageWin.currentPage() == 0;
+              }));
+
+        // 16d. Smooth D-Pad scrolling, Joystick Speed + Acceleration sliders, and 0% CPU idle sleep
+        deckWin.m_settingsSpeedSlider->setValue(8);
+        deckWin.m_settingsAccelSlider->setValue(75);
+        pumpEvents(100);
+        check("Speed (1-10) & Stick Acceleration (0-100%) sliders sync between Settings, Deck & Config",
+              deckWin.m_cfg.scrollSpeed == 8 && deckWin.m_cfg.stickAcceleration == 75 &&
+              deckWin.m_readerSpeedSlider->value() == 8 && deckWin.m_readerAccelSlider->value() == 75 &&
+              KavitaConfigStore::load().stickAcceleration == 75);
+
+        const int scrollBeforeSmooth = stageWin.m_scrollArea->verticalScrollBar()->value();
+        deckWin.m_dpadHeldY = 1;
+        deckWin.ensureScrollTimerRunning();
+        pumpEvents(220);
+        const int scrollAfterSmooth = stageWin.m_scrollArea->verticalScrollBar()->value();
+        deckWin.m_dpadHeldY = 0;
+        const bool timerSleptWhenIdle = waitUntil([&]() { return !deckWin.m_gamepadTimer->isActive(); }, 2000);
+        check("Smooth D-Pad scrolls smoothly & 60fps timer sleeps cleanly when idle (0% CPU)",
+              scrollAfterSmooth > scrollBeforeSmooth && timerSleptWhenIdle);
+
+        clickButtonContaining(&deckWin, QStringLiteral("Close"));
+        pumpEvents(150);
+
+        // Capture Settings pane showing Stick, D-Pad, Speed, Acceleration, Continuous Auto-Flow
+        deckWin.switchModeTab(2);
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            pumpEvents(200);
+            saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-settings-controls.png"));
+        }
+
         // 17. Sign Out cleanup
         deckWin.switchModeTab(2);
         clickButtonContaining(&deckWin, QStringLiteral("Sign Out"));
@@ -409,7 +570,7 @@ public:
             if (pv.toObject().value(QStringLiteral("chapterId")).toInt() == 101 && pg == 5)
                 sawPage5Completion = true;
         }
-        check("Server recorded ping, auth, covers, chapter-info, 1-based progress & OPDS",
+        check("Server recorded Kavita, OPDS, Suwayomi GraphQL & Mangayomi JS traffic cleanly",
               audit.value(QStringLiteral("pinged")).toBool() &&
               audit.value(QStringLiteral("bad_login_401")).toBool() &&
               audit.value(QStringLiteral("logged_in")).toBool() &&
@@ -420,6 +581,11 @@ public:
               audit.value(QStringLiteral("covers_fetched")).toInt() >= 1 &&
               audit.value(QStringLiteral("pages_fetched")).toInt() >= 5 &&
               audit.value(QStringLiteral("opds_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("suwayomi_graphql_calls")).toInt() >= 6 &&
+              audit.value(QStringLiteral("suwayomi_ext_installed")).toBool() &&
+              audit.value(QStringLiteral("mangayomi_repo_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("mangayomi_plugin_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("mangayomi_pages_fetched")).toInt() >= 3 &&
               allProgressOneBased &&
               sawPage5Completion &&
               audit.value(QStringLiteral("auth_failures")).toInt() == 0);

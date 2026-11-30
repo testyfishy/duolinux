@@ -2358,11 +2358,21 @@ QWidget *ReadDeckWindow::createSettingsTab() {
     });
 
     m_scrollSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
-    m_scrollSpeedSlider->setRange(1, 5);
+    m_scrollSpeedSlider->setRange(1, 10);
     m_scrollSpeedSlider->setValue(m_cfg.scrollSpeed);
     m_scrollSpeedLabel = new QLabel(card);
     connect(m_scrollSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
         m_cfg.scrollSpeed = val;
+        CalibreConfigStore::saveConfig(m_cfg);
+        updateSettingsLabels();
+    });
+
+    m_stickAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+    m_stickAccelSlider->setRange(0, 100);
+    m_stickAccelSlider->setValue(m_cfg.stickAcceleration);
+    m_stickAccelLabel = new QLabel(card);
+    connect(m_stickAccelSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_cfg.stickAcceleration = val;
         CalibreConfigStore::saveConfig(m_cfg);
         updateSettingsLabels();
     });
@@ -2453,6 +2463,9 @@ QWidget *ReadDeckWindow::createSettingsTab() {
     grid->addWidget(new QLabel(QStringLiteral("Scroll Speed"), card), r, 0);
     grid->addWidget(m_scrollSpeedSlider, r, 1);
     grid->addWidget(m_scrollSpeedLabel, r++, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Stick Acceleration"), card), r, 0);
+    grid->addWidget(m_stickAccelSlider, r, 1);
+    grid->addWidget(m_stickAccelLabel, r++, 2);
     grid->addWidget(new QLabel(QStringLiteral("Font Size"), card), r, 0);
     grid->addWidget(m_fontSizeSlider, r, 1);
     grid->addWidget(m_fontSizeLabel, r++, 2);
@@ -3452,7 +3465,9 @@ void ReadDeckWindow::updateReaderDeckLabels() {
 }
 
 void ReadDeckWindow::updateSettingsLabels() {
-    m_scrollSpeedLabel->setText(QStringLiteral("%1x").arg(m_cfg.scrollSpeed));
+    m_scrollSpeedLabel->setText(QStringLiteral("%1 / 10").arg(m_cfg.scrollSpeed));
+    if (m_stickAccelLabel)
+        m_stickAccelLabel->setText(QStringLiteral("%1%").arg(m_cfg.stickAcceleration));
     m_fontSizeLabel->setText(QStringLiteral("%1 px").arg(m_cfg.fontSizePx));
     if (m_lineHeightLabel)
         m_lineHeightLabel->setText(QStringLiteral("%1%").arg(m_cfg.lineHeightPct));
@@ -3616,7 +3631,11 @@ void ReadDeckWindow::onStickTick() {
         return;
     }
 
-    const double maxSpeedPxPerFrame = 3.0 + static_cast<double>(m_cfg.scrollSpeed) * 3.4;
+    const double maxSpeedPxPerFrame = 2.0 + static_cast<double>(std::clamp(m_cfg.scrollSpeed, 1, 10)) * 2.4;
+    const double accel = static_cast<double>(std::clamp(m_cfg.stickAcceleration, 0, 100)) / 100.0;
+    const double curveExp = 1.0 + 2.0 * accel; // 0%=linear(1.0), 50%=quadratic(2.0), 100%=cubic(3.0)
+    const double rampAlpha = 0.62 - 0.44 * accel;
+    const double coastDamp = 0.56 + 0.28 * accel;
     double targetVel = 0.0;
 
     // 1. Analog stick contribution (when enabled)
@@ -3626,8 +3645,7 @@ void ReadDeckWindow::onStickTick() {
         constexpr float kDeadzone = 0.16f;
         if (std::fabs(yAxis) >= kDeadzone) {
             const double norm = (yAxis > 0.0f ? (yAxis - kDeadzone) : (yAxis + kDeadzone)) / (1.0 - kDeadzone);
-            // Smooth quadratic curve for fine control near center & fast skim at full tilt
-            const double curved = (norm >= 0.0 ? 1.0 : -1.0) * (0.35 * std::fabs(norm) + 0.65 * norm * norm);
+            const double curved = (norm >= 0.0 ? 1.0 : -1.0) * std::pow(std::fabs(norm), curveExp);
             targetVel = curved * maxSpeedPxPerFrame;
         }
     }
@@ -3640,11 +3658,11 @@ void ReadDeckWindow::onStickTick() {
             targetVel = static_cast<double>(dir) * (maxSpeedPxPerFrame * 0.85);
     }
 
-    // Exponential ease-in when held, silky momentum deceleration when released
+    // Configurable acceleration ramp when held, silky momentum deceleration when released
     if (std::fabs(targetVel) > 0.05) {
-        m_scrollVelocity += (targetVel - m_scrollVelocity) * 0.28;
+        m_scrollVelocity += (targetVel - m_scrollVelocity) * rampAlpha;
     } else {
-        m_scrollVelocity *= 0.78;
+        m_scrollVelocity *= coastDamp;
         if (std::fabs(m_scrollVelocity) < 0.22) {
             m_scrollVelocity = 0.0;
             m_scrollFrac = 0.0;

@@ -6,15 +6,22 @@ add_library(duomanga_core STATIC
     src/kavita_config.cpp
     src/kavita_client.h
     src/kavita_client.cpp
+    src/suwayomi_client.h
+    src/suwayomi_client.cpp
+    src/mangayomi_shims.h
+    src/mangayomi_shims.cpp
+    src/mangayomi_engine.h
+    src/mangayomi_engine.cpp
     src/duomanga_app.h
     src/duomanga_app.cpp
 )
 
 target_include_directories(duomanga_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(duomanga_core PUBLIC DUOMANGA_VERSION="0.1.0")
+target_compile_definitions(duomanga_core PUBLIC DUOMANGA_VERSION="0.2.0")
 target_compile_options(duomanga_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
 target_link_libraries(duomanga_core PUBLIC
     duo_shared
+    quickjs_ng
     Qt6::Network
 )
 

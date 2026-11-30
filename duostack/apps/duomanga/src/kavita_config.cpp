@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileDevice>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -25,6 +26,26 @@ QString sanitizeKey(const QString &raw) {
             out.append(QLatin1Char('_'));
     }
     return out.isEmpty() ? QStringLiteral("chapter") : out;
+}
+
+QJsonObject readJsonObj(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(f.readAll()).object();
+}
+
+bool writeJsonObj(const QString &path, const QJsonObject &obj, bool secret = false) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray data = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    if (f.write(data) != data.size() || !f.commit())
+        return false;
+    if (secret)
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
 }
 
 } // namespace
@@ -66,13 +87,45 @@ QString KavitaConfigStore::offlinePagePath(const QString &offlineDir, int pageId
     return offlineDir + QStringLiteral("/page_") + padded + QStringLiteral(".img");
 }
 
+QString KavitaConfigStore::jsPluginsRootDir() {
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                        + QStringLiteral("/duomanga/jsplugins");
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QString KavitaConfigStore::jsLibraryDir(const QString &libraryId) {
+    const QString dir = jsPluginsRootDir() + QLatin1Char('/') + sanitizeKey(libraryId);
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QString KavitaConfigStore::jsPluginFile(const QString &libraryId, const QString &extId) {
+    const QString dir = jsLibraryDir(libraryId) + QStringLiteral("/plugins/") + sanitizeKey(extId);
+    QDir().mkpath(dir);
+    return dir + QStringLiteral("/index.js");
+}
+
+QString KavitaConfigStore::jsPluginPrefsFile(const QString &libraryId, const QString &extId) {
+    const QString dir = jsLibraryDir(libraryId) + QStringLiteral("/prefs");
+    QDir().mkpath(dir);
+    return dir + QLatin1Char('/') + sanitizeKey(extId) + QStringLiteral(".json");
+}
+
+QString KavitaConfigStore::jsInstalledPluginsFile(const QString &libraryId) {
+    return jsLibraryDir(libraryId) + QStringLiteral("/installed_plugins.json");
+}
+
+QString KavitaConfigStore::jsSavedMangaFile(const QString &libraryId) {
+    return jsLibraryDir(libraryId) + QStringLiteral("/saved_manga.json");
+}
+
 KavitaConfig KavitaConfigStore::load() {
     KavitaConfig cfg;
-    QFile f(configPath());
-    if (!f.open(QIODevice::ReadOnly))
+    const QJsonObject obj = readJsonObj(configPath());
+    if (obj.isEmpty())
         return cfg;
 
-    const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
     cfg.serverUrl = obj.value(QStringLiteral("serverUrl")).toString();
     cfg.authMode = obj.value(QStringLiteral("authMode")).toString(QStringLiteral("rest"));
     cfg.opdsUrl = obj.value(QStringLiteral("opdsUrl")).toString();
@@ -82,16 +135,60 @@ KavitaConfig KavitaConfigStore::load() {
     cfg.themeMode = obj.value(QStringLiteral("themeMode")).toString(QStringLiteral("amoled"));
     cfg.viewMode = obj.value(QStringLiteral("viewMode")).toString(QStringLiteral("continuous"));
     cfg.readingDirection = obj.value(QStringLiteral("readingDirection")).toString(QStringLiteral("rtl"));
-    cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(3), 1, 5);
+    cfg.scrollStick = obj.value(QStringLiteral("scrollStick")).toString(QStringLiteral("right"));
+    cfg.dpadScrollMode = obj.value(QStringLiteral("dpadScrollMode")).toString(QStringLiteral("smooth"));
+    cfg.continuousChapters = obj.value(QStringLiteral("continuousChapters")).toBool(true);
+    cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(5), 1, 10);
+    cfg.stickAcceleration = std::clamp(obj.value(QStringLiteral("stickAcceleration")).toInt(50), 0, 100);
     cfg.zoomPercent = std::clamp(obj.value(QStringLiteral("zoomPercent")).toInt(100), 100, 175);
     cfg.mirrorTopOnKeyboard = obj.value(QStringLiteral("mirrorTopOnKeyboard")).toBool(true);
+    cfg.activeLibraryId = obj.value(QStringLiteral("activeLibraryId")).toString();
+
+    for (const QJsonValue &lv : obj.value(QStringLiteral("libraries")).toArray()) {
+        const QJsonObject lo = lv.toObject();
+        MangaLibraryProfile p;
+        p.id = lo.value(QStringLiteral("id")).toString();
+        p.name = lo.value(QStringLiteral("name")).toString();
+        p.type = parseMangaLibraryType(lo.value(QStringLiteral("type")).toString());
+        p.serverUrl = lo.value(QStringLiteral("serverUrl")).toString();
+        p.authMode = lo.value(QStringLiteral("authMode")).toString(QStringLiteral("rest"));
+        p.opdsUrl = lo.value(QStringLiteral("opdsUrl")).toString();
+        p.username = lo.value(QStringLiteral("username")).toString();
+        p.password = lo.value(QStringLiteral("password")).toString();
+        p.token = lo.value(QStringLiteral("token")).toString();
+        p.apiKey = lo.value(QStringLiteral("apiKey")).toString();
+        for (const QJsonValue &rv : lo.value(QStringLiteral("repoUrls")).toArray()) {
+            const QString u = rv.toString().trimmed();
+            if (!u.isEmpty())
+                p.repoUrls.append(u);
+        }
+        if (!p.id.isEmpty() && !p.name.isEmpty())
+            cfg.libraries.append(p);
+    }
+
+    // Seamless auto-migration for existing single-server Kavita configs
+    if (cfg.libraries.isEmpty() && cfg.hasSession()) {
+        MangaLibraryProfile defKav;
+        defKav.id = QStringLiteral("kavita-default");
+        defKav.name = QStringLiteral("Kavita");
+        defKav.type = MangaLibraryType::Kavita;
+        defKav.serverUrl = cfg.serverUrl;
+        defKav.authMode = cfg.authMode;
+        defKav.opdsUrl = cfg.opdsUrl;
+        defKav.username = cfg.username;
+        defKav.token = cfg.token;
+        defKav.apiKey = cfg.apiKey;
+        cfg.libraries.append(defKav);
+        if (cfg.activeLibraryId.isEmpty())
+            cfg.activeLibraryId = defKav.id;
+    }
+
+    if (cfg.activeLibraryId.isEmpty() && !cfg.libraries.isEmpty())
+        cfg.activeLibraryId = cfg.libraries.first().id;
     return cfg;
 }
 
 bool KavitaConfigStore::save(const KavitaConfig &cfg) {
-    const QString path = configPath();
-    QDir().mkpath(QFileInfo(path).absolutePath());
-
     QJsonObject obj;
     obj.insert(QStringLiteral("serverUrl"), cfg.serverUrl);
     obj.insert(QStringLiteral("authMode"), cfg.authMode);
@@ -102,18 +199,42 @@ bool KavitaConfigStore::save(const KavitaConfig &cfg) {
     obj.insert(QStringLiteral("themeMode"), cfg.themeMode);
     obj.insert(QStringLiteral("viewMode"), cfg.viewMode);
     obj.insert(QStringLiteral("readingDirection"), cfg.readingDirection);
-    obj.insert(QStringLiteral("scrollSpeed"), std::clamp(cfg.scrollSpeed, 1, 5));
+    obj.insert(QStringLiteral("scrollStick"), cfg.scrollStick);
+    obj.insert(QStringLiteral("dpadScrollMode"), cfg.dpadScrollMode);
+    obj.insert(QStringLiteral("continuousChapters"), cfg.continuousChapters);
+    obj.insert(QStringLiteral("scrollSpeed"), std::clamp(cfg.scrollSpeed, 1, 10));
+    obj.insert(QStringLiteral("stickAcceleration"), std::clamp(cfg.stickAcceleration, 0, 100));
     obj.insert(QStringLiteral("zoomPercent"), std::clamp(cfg.zoomPercent, 100, 175));
     obj.insert(QStringLiteral("mirrorTopOnKeyboard"), cfg.mirrorTopOnKeyboard);
+    obj.insert(QStringLiteral("activeLibraryId"), cfg.activeLibraryId);
 
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly))
-        return false;
-    f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    if (!f.commit())
-        return false;
-    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    return true;
+    QJsonArray libsArr;
+    for (const auto &p : cfg.libraries) {
+        QJsonObject lo;
+        lo.insert(QStringLiteral("id"), p.id);
+        lo.insert(QStringLiteral("name"), p.name);
+        lo.insert(QStringLiteral("type"), mangaLibraryTypeKey(p.type));
+        if (p.type == MangaLibraryType::Kavita) {
+            lo.insert(QStringLiteral("serverUrl"), p.serverUrl);
+            lo.insert(QStringLiteral("authMode"), p.authMode);
+            lo.insert(QStringLiteral("opdsUrl"), p.opdsUrl);
+            lo.insert(QStringLiteral("username"), p.username);
+            lo.insert(QStringLiteral("token"), p.token);
+            lo.insert(QStringLiteral("apiKey"), p.apiKey);
+        } else if (p.type == MangaLibraryType::Suwayomi) {
+            lo.insert(QStringLiteral("serverUrl"), p.serverUrl);
+            lo.insert(QStringLiteral("username"), p.username);
+            lo.insert(QStringLiteral("password"), p.password);
+        } else if (p.type == MangaLibraryType::MangayomiJs) {
+            QJsonArray repos;
+            for (const QString &u : p.repoUrls)
+                repos.append(u);
+            lo.insert(QStringLiteral("repoUrls"), repos);
+        }
+        libsArr.append(lo);
+    }
+    obj.insert(QStringLiteral("libraries"), libsArr);
+    return writeJsonObj(configPath(), obj, true);
 }
 
 QVector<KavitaChapter> KavitaConfigStore::loadOfflineChapters() {
@@ -122,10 +243,9 @@ QVector<KavitaChapter> KavitaConfigStore::loadOfflineChapters() {
     const QStringList dirs = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
     for (const QString &d : dirs) {
         const QString chDir = root.filePath(d);
-        QFile mf(chDir + QStringLiteral("/meta.json"));
-        if (!mf.open(QIODevice::ReadOnly))
+        const QJsonObject obj = readJsonObj(chDir + QStringLiteral("/meta.json"));
+        if (obj.isEmpty())
             continue;
-        const QJsonObject obj = QJsonDocument::fromJson(mf.readAll()).object();
         KavitaChapter ch;
         ch.id = obj.value(QStringLiteral("id")).toInt();
         ch.volumeId = obj.value(QStringLiteral("volumeId")).toInt();
@@ -139,6 +259,7 @@ QVector<KavitaChapter> KavitaConfigStore::loadOfflineChapters() {
         ch.pagesRead = obj.value(QStringLiteral("pagesRead")).toInt();
         ch.format = obj.value(QStringLiteral("format")).toInt();
         ch.offlineKey = obj.value(QStringLiteral("offlineKey")).toString(d);
+        ch.externalBackend = obj.value(QStringLiteral("externalBackend")).toString();
         if (ch.pages <= 0)
             continue;
         ch.isDownloadedOffline = true;
@@ -166,13 +287,8 @@ bool KavitaConfigStore::saveOfflineChapter(const KavitaChapter &chapter) {
     obj.insert(QStringLiteral("pagesRead"), chapter.pagesRead);
     obj.insert(QStringLiteral("format"), chapter.format);
     obj.insert(QStringLiteral("offlineKey"), key);
-
-    const QString metaPath = dir + QStringLiteral("/meta.json");
-    QSaveFile mf(metaPath);
-    if (!mf.open(QIODevice::WriteOnly))
-        return false;
-    mf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    return mf.commit();
+    obj.insert(QStringLiteral("externalBackend"), chapter.externalBackend);
+    return writeJsonObj(dir + QStringLiteral("/meta.json"), obj);
 }
 
 bool KavitaConfigStore::removeOfflineChapter(const QString &offlineKey) {
@@ -180,6 +296,134 @@ bool KavitaConfigStore::removeOfflineChapter(const QString &offlineKey) {
         return false;
     QDir dir(chapterOfflineDir(offlineKey));
     return !dir.exists() || dir.removeRecursively();
+}
+
+// ---------------------------------------------------------------------------
+// Mangayomi JS Plugin Persistence
+// ---------------------------------------------------------------------------
+
+QVector<MangaExtensionMeta> KavitaConfigStore::loadInstalledJsPlugins(const QString &libraryId) {
+    QVector<MangaExtensionMeta> out;
+    const QJsonObject root = readJsonObj(jsInstalledPluginsFile(libraryId));
+    for (const QJsonValue &v : root.value(QStringLiteral("plugins")).toArray()) {
+        const QJsonObject o = v.toObject();
+        MangaExtensionMeta p;
+        p.id = o.value(QStringLiteral("id")).toString();
+        p.name = o.value(QStringLiteral("name")).toString();
+        p.lang = o.value(QStringLiteral("lang")).toString();
+        p.version = o.value(QStringLiteral("version")).toString();
+        p.iconUrl = o.value(QStringLiteral("iconUrl")).toString();
+        p.sourceUrl = o.value(QStringLiteral("sourceUrl")).toString();
+        p.baseUrl = o.value(QStringLiteral("baseUrl")).toString();
+        p.repoUrl = o.value(QStringLiteral("repoUrl")).toString();
+        p.isNsfw = o.value(QStringLiteral("isNsfw")).toBool(false);
+        p.isSuwayomi = false;
+        p.localPath = jsPluginFile(libraryId, p.id);
+        p.installed = !p.id.isEmpty() && QFileInfo::exists(p.localPath);
+        if (p.installed)
+            out.append(p);
+    }
+    return out;
+}
+
+bool KavitaConfigStore::saveInstalledJsPlugins(const QString &libraryId, const QVector<MangaExtensionMeta> &plugins) {
+    QJsonArray arr;
+    for (const auto &p : plugins) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), p.id);
+        o.insert(QStringLiteral("name"), p.name);
+        o.insert(QStringLiteral("lang"), p.lang);
+        o.insert(QStringLiteral("version"), p.version);
+        o.insert(QStringLiteral("iconUrl"), p.iconUrl);
+        o.insert(QStringLiteral("sourceUrl"), p.sourceUrl);
+        o.insert(QStringLiteral("baseUrl"), p.baseUrl);
+        o.insert(QStringLiteral("repoUrl"), p.repoUrl);
+        o.insert(QStringLiteral("isNsfw"), p.isNsfw);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("plugins"), arr);
+    return writeJsonObj(jsInstalledPluginsFile(libraryId), root);
+}
+
+QVector<KavitaSeries> KavitaConfigStore::loadSavedJsManga(const QString &libraryId) {
+    QVector<KavitaSeries> out;
+    const QJsonObject root = readJsonObj(jsSavedMangaFile(libraryId));
+    for (const QJsonValue &v : root.value(QStringLiteral("series")).toArray()) {
+        const QJsonObject o = v.toObject();
+        KavitaSeries s;
+        s.externalBackend = QStringLiteral("mangayomi_js");
+        s.externalLibraryId = libraryId;
+        s.externalSourceId = o.value(QStringLiteral("sourceId")).toString();
+        s.externalSourceName = o.value(QStringLiteral("sourceName")).toString();
+        s.externalUrl = o.value(QStringLiteral("url")).toString();
+        s.name = o.value(QStringLiteral("name")).toString();
+        s.coverUrl = o.value(QStringLiteral("coverUrl")).toString();
+        s.author = o.value(QStringLiteral("author")).toString();
+        s.summary = o.value(QStringLiteral("summary")).toString();
+        s.status = o.value(QStringLiteral("status")).toString();
+        s.genres = o.value(QStringLiteral("genres")).toString();
+        s.inLibrary = true;
+        if (!s.externalSourceId.isEmpty() && !s.externalUrl.isEmpty())
+            out.append(s);
+    }
+    return out;
+}
+
+bool KavitaConfigStore::saveJsManga(const QString &libraryId, const KavitaSeries &series) {
+    QVector<KavitaSeries> all = loadSavedJsManga(libraryId);
+    const QString key = series.externalUniqueKey();
+    bool replaced = false;
+    for (auto &it : all) {
+        if (it.externalUniqueKey() == key) {
+            it = series;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        all.append(series);
+
+    QJsonArray arr;
+    for (const auto &s : all) {
+        QJsonObject o;
+        o.insert(QStringLiteral("sourceId"), s.externalSourceId);
+        o.insert(QStringLiteral("sourceName"), s.externalSourceName);
+        o.insert(QStringLiteral("url"), s.externalUrl);
+        o.insert(QStringLiteral("name"), s.name);
+        o.insert(QStringLiteral("coverUrl"), s.coverUrl);
+        o.insert(QStringLiteral("author"), s.author);
+        o.insert(QStringLiteral("summary"), s.summary);
+        o.insert(QStringLiteral("status"), s.status);
+        o.insert(QStringLiteral("genres"), s.genres);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("series"), arr);
+    return writeJsonObj(jsSavedMangaFile(libraryId), root);
+}
+
+bool KavitaConfigStore::removeJsManga(const QString &libraryId, const QString &extKey) {
+    const QVector<KavitaSeries> all = loadSavedJsManga(libraryId);
+    QJsonArray arr;
+    for (const auto &s : all) {
+        if (s.externalUniqueKey() == extKey)
+            continue;
+        QJsonObject o;
+        o.insert(QStringLiteral("sourceId"), s.externalSourceId);
+        o.insert(QStringLiteral("sourceName"), s.externalSourceName);
+        o.insert(QStringLiteral("url"), s.externalUrl);
+        o.insert(QStringLiteral("name"), s.name);
+        o.insert(QStringLiteral("coverUrl"), s.coverUrl);
+        o.insert(QStringLiteral("author"), s.author);
+        o.insert(QStringLiteral("summary"), s.summary);
+        o.insert(QStringLiteral("status"), s.status);
+        o.insert(QStringLiteral("genres"), s.genres);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("series"), arr);
+    return writeJsonObj(jsSavedMangaFile(libraryId), root);
 }
 
 } // namespace duomanga

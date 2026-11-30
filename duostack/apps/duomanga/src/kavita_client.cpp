@@ -90,6 +90,11 @@ QString KavitaClient::seriesCoverUrl(int seriesId) const {
 }
 
 QString KavitaClient::readerPageUrl(const KavitaChapter &ch, int pageIndex) const {
+    if (ch.isExternal()) {
+        if (pageIndex >= 0 && pageIndex < ch.externalPageUrls.size())
+            return ch.externalPageUrls.at(pageIndex);
+        return {};
+    }
     if (!ch.opdsStreamTemplate.isEmpty()) {
         QString url = ch.opdsStreamTemplate;
         url.replace(QStringLiteral("{pageNumber}"), QString::number(pageIndex));
@@ -105,6 +110,19 @@ QString KavitaClient::readerPageUrl(const KavitaChapter &ch, int pageIndex) cons
     if (ch.format == 4) // MangaFormat.Pdf
         u += QStringLiteral("&extractPdf=true");
     return u;
+}
+
+QNetworkRequest KavitaClient::makePageRequest(const KavitaChapter &ch, int pageIndex) const {
+    const QString url = readerPageUrl(ch, pageIndex);
+    const bool useKavitaAuth = !ch.isExternal() && ch.opdsStreamTemplate.isEmpty();
+    QNetworkRequest req = makeRequest(url, useKavitaAuth, false);
+    if (ch.isExternal()) {
+        req.setRawHeader("User-Agent",
+                         "Mozilla/5.0 (Linux; Android 14; DuoManga) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36");
+        for (auto it = ch.pageHeaders.cbegin(); it != ch.pageHeaders.cend(); ++it)
+            req.setRawHeader(it.key().toUtf8(), it.value().toUtf8());
+    }
+    return req;
 }
 
 void KavitaClient::refreshOfflineIndex() {
@@ -625,7 +643,7 @@ void KavitaClient::saveChapterProgress(const KavitaChapter &ch, int pageNum) {
         KavitaConfigStore::saveOfflineChapter(updated);
         m_offlineByKey.insert(updated.uniqueKey(), updated);
     }
-    if (m_cfg.serverUrl.isEmpty() || m_cfg.token.isEmpty() || ch.id <= 0)
+    if (ch.isExternal() || m_cfg.serverUrl.isEmpty() || m_cfg.token.isEmpty() || ch.id <= 0)
         return;
 
     QJsonObject body;
@@ -649,7 +667,9 @@ void KavitaClient::syncPendingOfflineProgress() {
     }
 }
 
-void KavitaClient::requestCover(const QString &cacheKey, const QString &url) {
+void KavitaClient::requestCover(const QString &cacheKey,
+                                const QString &url,
+                                const QMap<QString, QString> &extraHeaders) {
     if (cacheKey.isEmpty() || url.isEmpty())
         return;
     const QString diskPath = safeCacheFile(cacheKey);
@@ -664,7 +684,12 @@ void KavitaClient::requestCover(const QString &cacheKey, const QString &url) {
         return;
     m_inflightCovers.insert(cacheKey);
 
-    QNetworkReply *reply = m_nam->get(makeRequest(url, true, false));
+    const bool isKavitaHost = !m_cfg.serverUrl.isEmpty() && url.startsWith(m_cfg.serverUrl, Qt::CaseInsensitive) &&
+                              extraHeaders.isEmpty();
+    QNetworkRequest req = makeRequest(url, isKavitaHost, false);
+    for (auto it = extraHeaders.cbegin(); it != extraHeaders.cend(); ++it)
+        req.setRawHeader(it.key().toUtf8(), it.value().toUtf8());
+    QNetworkReply *reply = m_nam->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, cacheKey, diskPath, reply]() {
         m_inflightCovers.remove(cacheKey);
         const QByteArray bytes = reply->readAll();
@@ -706,10 +731,14 @@ void KavitaClient::requestPageImage(const KavitaChapter &ch, int pageIndex) {
 
     if (m_inflightPages.contains(cacheId))
         return;
+    const QString url = readerPageUrl(ch, pageIndex);
+    if (url.isEmpty()) {
+        Q_EMIT pageReady(chKey, pageIndex, {}, false, QStringLiteral("Page URL not resolved yet"));
+        return;
+    }
     m_inflightPages.insert(cacheId);
 
-    const QString url = readerPageUrl(ch, pageIndex);
-    QNetworkReply *reply = m_nam->get(makeRequest(url, ch.opdsStreamTemplate.isEmpty(), false));
+    QNetworkReply *reply = m_nam->get(makePageRequest(ch, pageIndex));
     connect(reply, &QNetworkReply::finished, this, [this, chKey, cacheId, pageIndex, reply]() {
         m_inflightPages.remove(cacheId);
         const QByteArray bytes = reply->readAll();
@@ -774,7 +803,7 @@ void KavitaClient::downloadNextPage(const KavitaChapter &chapter, int pageIdx) {
         return;
     }
 
-    QNetworkReply *reply = m_nam->get(makeRequest(readerPageUrl(chapter, pageIdx), chapter.opdsStreamTemplate.isEmpty(), false));
+    QNetworkReply *reply = m_nam->get(makePageRequest(chapter, pageIdx));
     connect(reply, &QNetworkReply::finished, this, [this, chapter, key, pageIdx, reply]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray bytes = reply->readAll();

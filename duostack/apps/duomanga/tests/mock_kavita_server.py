@@ -116,11 +116,19 @@ class KavitaState:
         self.covers = {
             1: make_cover_png(168, 85, 247, 76, 29, 149),
             2: make_cover_png(16, 185, 129, 6, 95, 70),
+            501: make_cover_png(244, 63, 94, 136, 19, 55),
+            601: make_cover_png(245, 158, 11, 146, 64, 14),
         }
         self.pages: dict[tuple[int, int], bytes] = {}
-        for cid, cnt in ((101, 5), (102, 5), (201, 4)):
+        for cid, cnt in ((101, 5), (102, 5), (201, 4), (5011, 3), (5012, 3), (6011, 3), (6012, 3)):
             for p in range(cnt):
                 self.pages[(cid, p)] = make_comic_page_png(cid, p)
+
+        # Synthetic Suwayomi-Server state (Tachiyomi / Mihon .apk repo compatibility)
+        self.suwayomi_repos: list[str] = []
+        self.suwayomi_ext_installed = False
+        self.suwayomi_in_library = False
+        self.suwayomi_chapters_progress: dict[int, tuple[int, bool]] = {5011: (0, False), 5012: (0, False)}
 
         self.libraries = [
             {"id": 1, "name": "Manga", "type": 0},
@@ -214,6 +222,12 @@ class KavitaState:
             "progress_events": [],
             "opds_fetched": 0,
             "auth_failures": 0,
+            "suwayomi_graphql_calls": 0,
+            "suwayomi_ext_installed": False,
+            "suwayomi_progress_events": 0,
+            "mangayomi_repo_fetched": 0,
+            "mangayomi_plugin_fetched": 0,
+            "mangayomi_pages_fetched": 0,
         }
 
 
@@ -268,6 +282,156 @@ class MockKavitaHandler(http.server.BaseHTTPRequestHandler):
             with st.lock:
                 st.audit["pinged"] = True
             self._send_json(200, {"kavitaVersion": "0.8.4.0"})
+            return
+
+        # --- Synthetic Suwayomi-Server image assets (no Kavita Bearer required) ---
+        if path == "/api/v1/manga/501/thumbnail":
+            self._send_bytes(200, "image/png", st.covers[501])
+            return
+        if path.startswith("/api/v1/manga/501/chapter/"):
+            parts = path.strip("/").split("/")
+            # api/v1/manga/501/chapter/<cid>/page/<idx>
+            if len(parts) == 8 and parts[6] == "page":
+                cid = int(parts[5])
+                pg = int(parts[7])
+                png = st.pages.get((cid, pg))
+                if png is not None:
+                    self._send_bytes(200, "image/png", png)
+                    return
+
+        # --- Synthetic Mangayomi JS Repository & Synthetic HTML Manga Fixture ---
+        if path == "/mangayomi/index.json":
+            host = self.headers.get("Host", "127.0.0.1:18098")
+            with st.lock:
+                st.audit["mangayomi_repo_fetched"] += 1
+            repo = [
+                {
+                    "id": "mock-manga-js",
+                    "name": "Mock Manga JS",
+                    "lang": "en",
+                    "version": "1.0.0",
+                    "iconUrl": f"http://{host}/mangayomi/cover/601.png",
+                    "sourceCodeUrl": f"http://{host}/mangayomi/plugins/mock-manga.js",
+                    "baseUrl": f"http://{host}/mangayomi/site",
+                    "isNsfw": False,
+                    "itemType": 0,
+                }
+            ]
+            self._send_json(200, repo)
+            return
+
+        if path == "/mangayomi/plugins/mock-manga.js":
+            with st.lock:
+                st.audit["mangayomi_plugin_fetched"] += 1
+            js_plugin = r"""
+class DefaultExtension extends MProvider {
+  getHeaders(url) {
+    return { "Referer": this.source.baseUrl || url };
+  }
+  async getPopular(page) {
+    const res = await new Client().get(this.source.baseUrl + "/popular?page=" + page);
+    const doc = new Document(res.body);
+    const list = doc.select(".manga-card").map(el => ({
+      name: el.selectFirst(".title").text,
+      link: el.selectFirst("a").getHref,
+      imageUrl: el.selectFirst("img").getSrc
+    }));
+    return { list, hasNextPage: false };
+  }
+  async getLatestUpdates(page) {
+    return this.getPopular(page);
+  }
+  async search(query, page, filters) {
+    const pop = await this.getPopular(page);
+    const low = String(query || "").toLowerCase();
+    return {
+      list: pop.list.filter(m => m.name.toLowerCase().includes(low)),
+      hasNextPage: false
+    };
+  }
+  async getDetail(url) {
+    const prefs = new SharedPreferences();
+    prefs.set("lastViewed", url);
+    const res = await new Client().get(url);
+    const doc = new Document(res.body);
+    const chapters = doc.select(".ch-list a").map(a => ({
+      name: a.text,
+      url: a.getHref
+    }));
+    return {
+      name: doc.selectFirst("h1.manga-title").text,
+      author: doc.selectFirst(".author").text,
+      description: doc.selectFirst(".desc").text,
+      status: 0,
+      genre: ["Action", "Sci-Fi"],
+      imageUrl: doc.selectFirst("img.cover").getSrc,
+      chapters
+    };
+  }
+  async getPageList(url) {
+    const res = await new Client().get(url);
+    const doc = new Document(res.body);
+    return doc.select(".reader-pages img").map(img => img.getSrc);
+  }
+}
+"""
+            self._send_bytes(200, "application/javascript; charset=utf-8", js_plugin.encode("utf-8"))
+            return
+
+        if path == "/mangayomi/cover/601.png":
+            self._send_bytes(200, "image/png", st.covers[601])
+            return
+
+        if path.startswith("/mangayomi/page/"):
+            parts = path.strip("/").split("/")
+            # mangayomi/page/<cid>/<idx>.png
+            if len(parts) == 4:
+                cid = int(parts[2])
+                pg = int(parts[3].split(".")[0])
+                png = st.pages.get((cid, pg))
+                if png is not None:
+                    with st.lock:
+                        st.audit["mangayomi_pages_fetched"] += 1
+                    self._send_bytes(200, "image/png", png)
+                    return
+
+        if path == "/mangayomi/site/popular":
+            host = self.headers.get("Host", "127.0.0.1:18098")
+            html = (
+                "<html><body>"
+                "<div class='manga-card'>"
+                f"<a href='http://{host}/mangayomi/site/manga/clockwork'>"
+                f"<img src='http://{host}/mangayomi/cover/601.png'/>"
+                "<span class='title'>Clockwork Blade</span>"
+                "</a></div>"
+                "</body></html>"
+            )
+            self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
+            return
+
+        if path == "/mangayomi/site/manga/clockwork":
+            host = self.headers.get("Host", "127.0.0.1:18098")
+            # Intentionally newest-first (Ch. 2 then Ch. 1) so MangayomiEngine ascending sort is tested!
+            html = (
+                "<html><body>"
+                "<h1 class='manga-title'>Clockwork Blade</h1>"
+                "<div class='author'>K. Sato</div>"
+                "<div class='desc'>On-device QuickJS-NG Mangayomi test series.</div>"
+                f"<img class='cover' src='http://{host}/mangayomi/cover/601.png'/>"
+                "<div class='ch-list'>"
+                f"<a href='http://{host}/mangayomi/site/chapter/6012'>Chapter 2: Iron Horizon</a>"
+                f"<a href='http://{host}/mangayomi/site/chapter/6011'>Chapter 1: Gears Awake</a>"
+                "</div></body></html>"
+            )
+            self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
+            return
+
+        if path in ("/mangayomi/site/chapter/6011", "/mangayomi/site/chapter/6012"):
+            cid = 6011 if path.endswith("6011") else 6012
+            host = self.headers.get("Host", "127.0.0.1:18098")
+            imgs = "".join(f"<img src='http://{host}/mangayomi/page/{cid}/{p}.png'/>" for p in range(3))
+            html = f"<html><body><div class='reader-pages'>{imgs}</div></body></html>"
+            self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
             return
 
         if path.startswith("/api/opds/"):
@@ -388,6 +552,177 @@ class MockKavitaHandler(http.server.BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         raw = self._read_body()
         st: KavitaState = self.server.state
+
+        if path == "/api/graphql":
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+            q = payload.get("query", "")
+            v = payload.get("variables", {}) or {}
+            with st.lock:
+                st.audit["suwayomi_graphql_calls"] += 1
+
+            if "aboutServer" in q:
+                self._send_json(200, {"data": {"aboutServer": {"name": "Suwayomi-Server", "version": "v1.1.1"}}})
+                return
+            if "setSettings" in q:
+                repos = list(v.get("repos", []))
+                with st.lock:
+                    st.suwayomi_repos = repos
+                self._send_json(200, {"data": {"setSettings": {"settings": {"extensionRepos": repos}}}})
+                return
+            if "settings" in q and "extensionRepos" in q:
+                with st.lock:
+                    repos = list(st.suwayomi_repos)
+                self._send_json(200, {"data": {"settings": {"extensionRepos": repos}}})
+                return
+            if "fetchExtensions" in q:
+                with st.lock:
+                    has_repo = len(st.suwayomi_repos) > 0
+                    installed = st.suwayomi_ext_installed
+                exts = []
+                if has_repo or installed:
+                    exts.append({
+                        "pkgName": "eu.kanade.tachiyomi.extension.en.mocktachi",
+                        "name": "MockTachi Source",
+                        "lang": "en",
+                        "versionName": "1.4.2",
+                        "iconUrl": "/api/v1/manga/501/thumbnail",
+                        "isInstalled": installed,
+                        "hasUpdate": False,
+                        "isNsfw": False,
+                        "repo": st.suwayomi_repos[0] if has_repo else "",
+                    })
+                self._send_json(200, {"data": {"fetchExtensions": {"extensions": exts}}})
+                return
+            if "updateExtension" in q:
+                with st.lock:
+                    if v.get("install") or v.get("update"):
+                        st.suwayomi_ext_installed = True
+                        st.audit["suwayomi_ext_installed"] = True
+                    elif v.get("uninstall"):
+                        st.suwayomi_ext_installed = False
+                    installed = st.suwayomi_ext_installed
+                ext = {
+                    "pkgName": v.get("id", "eu.kanade.tachiyomi.extension.en.mocktachi"),
+                    "name": "MockTachi Source",
+                    "lang": "en",
+                    "versionName": "1.4.2",
+                    "iconUrl": "/api/v1/manga/501/thumbnail",
+                    "isInstalled": installed,
+                    "hasUpdate": False,
+                    "isNsfw": False,
+                    "repo": st.suwayomi_repos[0] if st.suwayomi_repos else "",
+                }
+                self._send_json(200, {"data": {"updateExtension": {"extension": ext}}})
+                return
+            if "sources" in q and "nodes" in q:
+                with st.lock:
+                    installed = st.suwayomi_ext_installed
+                nodes = []
+                if installed:
+                    nodes.append({
+                        "id": "9001",
+                        "name": "MockTachi",
+                        "displayName": "MockTachi (EN)",
+                        "lang": "en",
+                        "iconUrl": "/api/v1/manga/501/thumbnail",
+                        "supportsLatest": True,
+                    })
+                self._send_json(200, {"data": {"sources": {"nodes": nodes}}})
+                return
+            if "fetchSourceManga" in q:
+                with st.lock:
+                    in_lib = st.suwayomi_in_library
+                mangas = [{
+                    "id": 501,
+                    "title": "Tachi Ronin Chronicles",
+                    "thumbnailUrl": "/api/v1/manga/501/thumbnail",
+                    "inLibrary": in_lib,
+                    "sourceId": "9001",
+                }]
+                self._send_json(200, {"data": {"fetchSourceManga": {"hasNextPage": False, "mangas": mangas}}})
+                return
+            if "mangas(condition:" in q:
+                with st.lock:
+                    in_lib = st.suwayomi_in_library
+                nodes = []
+                if in_lib:
+                    nodes.append({
+                        "id": 501,
+                        "title": "Tachi Ronin Chronicles",
+                        "thumbnailUrl": "/api/v1/manga/501/thumbnail",
+                        "author": "A. Tachibana",
+                        "status": "ONGOING",
+                        "description": "Synthetic Tachiyomi/Suwayomi GraphQL manga fixture.",
+                        "genre": ["Adventure", "Mecha"],
+                        "unreadCount": 2,
+                        "sourceId": "9001",
+                        "inLibrary": True,
+                    })
+                self._send_json(200, {"data": {"mangas": {"nodes": nodes}}})
+                return
+            if "fetchManga(" in q:
+                with st.lock:
+                    in_lib = st.suwayomi_in_library
+                manga = {
+                    "id": 501,
+                    "title": "Tachi Ronin Chronicles",
+                    "thumbnailUrl": "/api/v1/manga/501/thumbnail",
+                    "author": "A. Tachibana",
+                    "status": "ONGOING",
+                    "description": "Synthetic Tachiyomi/Suwayomi GraphQL manga fixture.",
+                    "genre": ["Adventure", "Mecha"],
+                    "inLibrary": in_lib,
+                    "sourceId": "9001",
+                }
+                self._send_json(200, {"data": {"fetchManga": {"manga": manga}}})
+                return
+            if "fetchChapters(" in q:
+                with st.lock:
+                    p1 = st.suwayomi_chapters_progress[5011]
+                    p2 = st.suwayomi_chapters_progress[5012]
+                # Returned newest-first so ascending sourceOrder sort is verified!
+                chapters = [
+                    {
+                        "id": 5012,
+                        "name": "Chapter 2: Neon Fortress",
+                        "chapterNumber": 2.0,
+                        "pageCount": 3,
+                        "isRead": p2[1],
+                        "lastPageRead": p2[0],
+                        "sourceOrder": 2,
+                    },
+                    {
+                        "id": 5011,
+                        "name": "Chapter 1: Blade Protocol",
+                        "chapterNumber": 1.0,
+                        "pageCount": 3,
+                        "isRead": p1[1],
+                        "lastPageRead": p1[0],
+                        "sourceOrder": 1,
+                    },
+                ]
+                self._send_json(200, {"data": {"fetchChapters": {"chapters": chapters}}})
+                return
+            if "updateManga(" in q:
+                in_lib = bool(v.get("inLib", True))
+                with st.lock:
+                    st.suwayomi_in_library = in_lib
+                self._send_json(200, {"data": {"updateManga": {"manga": {"id": 501, "inLibrary": in_lib}}}})
+                return
+            if "fetchChapterPages(" in q:
+                cid = int(v.get("id", 5011))
+                pages = [f"/api/v1/manga/501/chapter/{cid}/page/{p}" for p in range(3)]
+                self._send_json(200, {"data": {"fetchChapterPages": {"pages": pages}}})
+                return
+            if "updateChapter(" in q:
+                cid = int(v.get("id", 5011))
+                with st.lock:
+                    st.suwayomi_chapters_progress[cid] = (int(v.get("page", 0)), bool(v.get("read", False)))
+                    st.audit["suwayomi_progress_events"] += 1
+                self._send_json(200, {"data": {"updateChapter": {"chapter": {"id": cid}}}})
+                return
+            self._send_json(200, {"data": {}})
+            return
 
         if path == "/api/Account/login":
             payload = json.loads(raw.decode("utf-8")) if raw else {}

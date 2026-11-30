@@ -411,9 +411,15 @@ public:
         if (!waitUntil([&]() { return !deck.m_stickTimer->isActive(); }, 1200))
             return fail(QStringLiteral("Smooth scroll timer did not sleep after release"));
 
-        // Verify Stick=Off and D-Pad=Off controls toggles in Settings
+        // Verify Stick=Off, D-Pad=Off, Speed (1-10) & Stick Acceleration (0-100%) sliders in Settings
         deck.switchTab(ReadDeckWindow::TabSettings);
+        deck.m_scrollSpeedSlider->setValue(8);
+        deck.m_stickAccelSlider->setValue(75);
         pumpEvents(120);
+        if (deck.m_cfg.scrollSpeed != 8 || deck.m_cfg.stickAcceleration != 75 ||
+            CalibreConfigStore::loadConfig().stickAcceleration != 75) {
+            return fail(QStringLiteral("DuoRead Scroll Speed / Stick Acceleration slider did not persist"));
+        }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoread_settings.png"));
         deck.m_stickCombo->setCurrentIndex(2); // Off

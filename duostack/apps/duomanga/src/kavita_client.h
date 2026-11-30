@@ -38,7 +38,7 @@ public:
     void saveChapterProgress(const KavitaChapter &ch, int pageNum); // 1-indexed pageNum (1..pages)
     void syncPendingOfflineProgress();
 
-    void requestCover(const QString &cacheKey, const QString &url);
+    void requestCover(const QString &cacheKey, const QString &url, const QMap<QString, QString> &extraHeaders = {});
     void requestPageImage(const KavitaChapter &ch, int pageIndex);
     void clearCaches();
 
@@ -71,6 +71,7 @@ private:
     QString m_activeOfflineDownloadKey;
 
     QNetworkRequest makeRequest(const QString &url, bool withAuth = true, bool jsonBody = false) const;
+    QNetworkRequest makePageRequest(const KavitaChapter &ch, int pageIndex) const;
     void pingCandidates(const QStringList &candidates, int index, bool opdsMode, const QString &firstError);
     void fetchOnDeckPage(int pageNumber, QVector<KavitaSeries> acc);
     void fetchLibrarySeriesPage(int libraryId, int pageNumber, QVector<KavitaSeries> acc);

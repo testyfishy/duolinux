@@ -319,7 +319,8 @@ struct CalibreConfig {
     QString scrollStick = QStringLiteral("right");     // right | left | off
     QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
     bool continuousScroll = true;                      // pre-buffer prev/next chapters seamlessly
-    int scrollSpeed = 3;                               // 1..5
+    int scrollSpeed = 5;                               // 1..10 (joystick & D-pad scroll amount)
+    int stickAcceleration = 50;                        // 0..100% (0=linear, 100=high acceleration curve)
     int fontSizePx = 22;                               // 16..36
     int lineHeightPct = 155;                           // 125..200
     bool allowSelfSignedSsl = false;

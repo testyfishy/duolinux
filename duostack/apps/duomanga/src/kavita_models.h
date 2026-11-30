@@ -1,7 +1,10 @@
 #pragma once
 
+#include <QCryptographicHash>
 #include <QHash>
+#include <QMap>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace duomanga {
@@ -15,6 +18,25 @@ enum class MangaViewMode {
 enum class ReadingDirection {
     Rtl,
     Ltr,
+};
+
+enum class ScrollStickMode {
+    Right,
+    Left,
+    Both,
+    Off,
+};
+
+enum class DpadScrollMode {
+    Smooth,
+    PageStep,
+    Off,
+};
+
+enum class MangaLibraryType {
+    Kavita,
+    Suwayomi,    // Tachiyomi / Mihon .apk extension server (GraphQL /api/graphql)
+    MangayomiJs, // On-device embedded QuickJS-NG JS manga extension repo (zero server)
 };
 
 inline MangaViewMode parseMangaViewMode(const QString &value) {
@@ -54,27 +76,117 @@ inline QString readingDirectionKey(ReadingDirection dir) {
     return (dir == ReadingDirection::Ltr) ? QStringLiteral("ltr") : QStringLiteral("rtl");
 }
 
-struct KavitaConfig {
+inline ScrollStickMode parseScrollStickMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("left"))
+        return ScrollStickMode::Left;
+    if (v == QLatin1String("both"))
+        return ScrollStickMode::Both;
+    if (v == QLatin1String("off") || v == QLatin1String("none"))
+        return ScrollStickMode::Off;
+    return ScrollStickMode::Right;
+}
+
+inline QString scrollStickModeKey(ScrollStickMode mode) {
+    switch (mode) {
+    case ScrollStickMode::Left: return QStringLiteral("left");
+    case ScrollStickMode::Both: return QStringLiteral("both");
+    case ScrollStickMode::Off: return QStringLiteral("off");
+    case ScrollStickMode::Right: return QStringLiteral("right");
+    }
+    return QStringLiteral("right");
+}
+
+inline DpadScrollMode parseDpadScrollMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("page") || v == QLatin1String("pagestep"))
+        return DpadScrollMode::PageStep;
+    if (v == QLatin1String("off") || v == QLatin1String("none"))
+        return DpadScrollMode::Off;
+    return DpadScrollMode::Smooth;
+}
+
+inline QString dpadScrollModeKey(DpadScrollMode mode) {
+    switch (mode) {
+    case DpadScrollMode::Smooth: return QStringLiteral("smooth");
+    case DpadScrollMode::PageStep: return QStringLiteral("page");
+    case DpadScrollMode::Off: return QStringLiteral("off");
+    }
+    return QStringLiteral("smooth");
+}
+
+inline MangaLibraryType parseMangaLibraryType(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("suwayomi") || v == QLatin1String("tachiyomi") || v == QLatin1String("mihon"))
+        return MangaLibraryType::Suwayomi;
+    if (v == QLatin1String("mangayomi") || v == QLatin1String("mangayomi_js") || v == QLatin1String("js"))
+        return MangaLibraryType::MangayomiJs;
+    return MangaLibraryType::Kavita;
+}
+
+inline QString mangaLibraryTypeKey(MangaLibraryType type) {
+    switch (type) {
+    case MangaLibraryType::Suwayomi: return QStringLiteral("suwayomi");
+    case MangaLibraryType::MangayomiJs: return QStringLiteral("mangayomi_js");
+    case MangaLibraryType::Kavita: return QStringLiteral("kavita");
+    }
+    return QStringLiteral("kavita");
+}
+
+inline QString mangaLibraryTypeLabel(MangaLibraryType type) {
+    switch (type) {
+    case MangaLibraryType::Suwayomi: return QStringLiteral("Tachiyomi / Suwayomi");
+    case MangaLibraryType::MangayomiJs: return QStringLiteral("Manga JS Plugins");
+    case MangaLibraryType::Kavita: return QStringLiteral("Kavita Server");
+    }
+    return QStringLiteral("Kavita Server");
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Library Profile & Extension Models (Kavita + Suwayomi + Mangayomi JS)
+// ---------------------------------------------------------------------------
+
+struct MangaLibraryProfile {
+    QString id;
+    QString name;
+    MangaLibraryType type = MangaLibraryType::Kavita;
+
+    // Kavita / Suwayomi server fields
     QString serverUrl;
-    QString authMode = QStringLiteral("rest"); // rest | opds
+    QString authMode = QStringLiteral("rest"); // Kavita: rest | opds
     QString opdsUrl;
     QString username;
+    QString password; // Optional Basic Auth for Suwayomi
     QString token;
     QString apiKey;
-    QString themeMode = QStringLiteral("amoled");
-    QString viewMode = QStringLiteral("continuous");
-    QString readingDirection = QStringLiteral("rtl");
-    int scrollSpeed = 3;   // 1..5
-    int zoomPercent = 100; // 100..175
 
-    bool mirrorTopOnKeyboard = true;
+    // Mangayomi JS plugin repo URLs (zero plugins bundled; user supplies index.json URLs)
+    QStringList repoUrls;
+};
 
-    bool hasSession() const {
-        if (authMode == QLatin1String("opds"))
-            return !opdsUrl.trimmed().isEmpty();
-        return !serverUrl.trimmed().isEmpty() && !token.trimmed().isEmpty() &&
-               !apiKey.trimmed().isEmpty();
-    }
+struct MangaExtensionMeta {
+    QString id;          // pkgName (Suwayomi) or extension id (Mangayomi JS)
+    QString name;
+    QString lang;
+    QString version;
+    QString iconUrl;
+    QString sourceUrl;   // Direct JS URL for Mangayomi JS
+    QString baseUrl;     // Site baseUrl for Mangayomi JS
+    QString repoUrl;
+    QString localPath;
+    bool installed = false;
+    bool hasUpdate = false;
+    bool isNsfw = false;
+    bool isSuwayomi = false;
+};
+
+struct MangaSourceMeta {
+    QString id;
+    QString name;
+    QString lang;
+    QString iconUrl;
+    bool supportsLatest = true;
+    bool isSuwayomi = false;
 };
 
 struct KavitaLibrary {
@@ -102,9 +214,30 @@ struct KavitaChapter {
     bool isDownloadedOffline = false;
     QString offlineDir;
 
+    // External Tachiyomi/Suwayomi or Mangayomi JS chapter bindings
+    QString externalBackend; // "" (Kavita) | "suwayomi" | "mangayomi_js"
+    QString externalLibraryId;
+    QString externalSourceId;
+    QString externalChapterUrl;
+    int suwayomiChapterId = 0;
+    QStringList externalPageUrls;
+    QMap<QString, QString> pageHeaders;
+
+    bool isExternal() const { return !externalBackend.isEmpty(); }
+
     QString uniqueKey() const {
         if (!offlineKey.isEmpty())
             return offlineKey;
+        if (externalBackend == QLatin1String("suwayomi") && suwayomiChapterId > 0)
+            return QStringLiteral("suw_%1").arg(suwayomiChapterId);
+        if (externalBackend == QLatin1String("mangayomi_js") && !externalChapterUrl.isEmpty()) {
+            const QByteArray dig = QCryptographicHash::hash(
+                                       (externalSourceId + QLatin1Char('|') + externalChapterUrl).toUtf8(),
+                                       QCryptographicHash::Sha1)
+                                       .toHex()
+                                       .left(16);
+            return QStringLiteral("mjs_%1").arg(QString::fromLatin1(dig));
+        }
         if (id > 0)
             return QStringLiteral("rest_%1").arg(id);
         return QStringLiteral("opds_%1").arg(QString::number(qHash(opdsStreamTemplate + title), 16));
@@ -152,8 +285,87 @@ struct KavitaSeries {
     bool isOpdsSubsection = false;
     QVector<KavitaChapter> inlineChapters;
 
+    // Optional external manga metadata (Suwayomi / Mangayomi JS)
+    QString externalBackend; // "" | "suwayomi" | "mangayomi_js"
+    QString externalLibraryId;
+    QString externalSourceId;
+    QString externalSourceName;
+    QString externalUrl;
+    QString author;
+    QString status;
+    QString genres;
+    int suwayomiMangaId = 0;
+    bool inLibrary = false;
+    int unreadCount = 0;
+
+    QString externalUniqueKey() const {
+        if (externalBackend == QLatin1String("suwayomi") && suwayomiMangaId > 0)
+            return QStringLiteral("suw_m_%1").arg(suwayomiMangaId);
+        const QByteArray dig = QCryptographicHash::hash(
+                                   (externalSourceId + QLatin1Char('|') + externalUrl).toUtf8(),
+                                   QCryptographicHash::Sha1)
+                                   .toHex()
+                                   .left(16);
+        return QStringLiteral("mjs_m_%1").arg(QString::fromLatin1(dig));
+    }
+
     QString displayTitle() const {
         return name.isEmpty() ? localizedName : name;
+    }
+};
+
+struct KavitaConfig {
+    QString serverUrl;
+    QString authMode = QStringLiteral("rest"); // rest | opds
+    QString opdsUrl;
+    QString username;
+    QString token;
+    QString apiKey;
+    QString themeMode = QStringLiteral("amoled");
+    QString viewMode = QStringLiteral("continuous");
+    QString readingDirection = QStringLiteral("rtl");
+    QString scrollStick = QStringLiteral("right");     // right | left | both | off
+    QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
+    bool continuousChapters = true;                    // auto-flow across chapter boundaries with pre-buffering
+    int scrollSpeed = 5;                               // 1..10
+    int stickAcceleration = 50;                        // 0..100%
+    int zoomPercent = 100;                             // 100..175
+    bool mirrorTopOnKeyboard = true;
+
+    QVector<MangaLibraryProfile> libraries;
+    QString activeLibraryId;
+
+    bool hasSession() const {
+        if (authMode == QLatin1String("opds"))
+            return !opdsUrl.trimmed().isEmpty();
+        return !serverUrl.trimmed().isEmpty() && !token.trimmed().isEmpty() &&
+               !apiKey.trimmed().isEmpty();
+    }
+
+    bool hasAnyLibrary() const {
+        return !libraries.isEmpty() || hasSession();
+    }
+
+    const MangaLibraryProfile *findLibrary(const QString &libId) const {
+        for (const auto &lib : libraries) {
+            if (lib.id == libId)
+                return &lib;
+        }
+        return nullptr;
+    }
+
+    MangaLibraryProfile *findLibraryMut(const QString &libId) {
+        for (auto &lib : libraries) {
+            if (lib.id == libId)
+                return &lib;
+        }
+        return nullptr;
+    }
+
+    const MangaLibraryProfile *activeLibrary() const {
+        if (const auto *p = findLibrary(activeLibraryId))
+            return p;
+        return libraries.isEmpty() ? nullptr : &libraries.first();
     }
 };
 

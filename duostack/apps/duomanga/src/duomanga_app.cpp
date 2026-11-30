@@ -6,6 +6,8 @@
 #include "duo_ui.h"
 #include "kavita_client.h"
 #include "kavita_config.h"
+#include "mangayomi_engine.h"
+#include "suwayomi_client.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -30,6 +32,7 @@
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QTimer>
+#include <QUuid>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -48,8 +51,14 @@ constexpr int kStageIdleCoverH = 290;
 
 QString formatSeriesRow(const KavitaSeries &s) {
     QStringList meta;
-    if (!s.libraryName.isEmpty())
+    if (!s.externalSourceName.isEmpty())
+        meta.append(s.externalSourceName);
+    else if (!s.libraryName.isEmpty())
         meta.append(s.libraryName);
+    if (!s.status.isEmpty())
+        meta.append(s.status);
+    if (s.unreadCount > 0)
+        meta.append(QStringLiteral("%1 unread").arg(s.unreadCount));
     if (s.pages > 0) {
         if (s.pagesRead > 0)
             meta.append(QStringLiteral("%1 / %2p").arg(s.pagesRead).arg(s.pages));
@@ -70,6 +79,12 @@ QString formatChapterRow(const KavitaChapter &ch) {
     return meta.isEmpty() ? ch.displayTitle() : (ch.displayTitle() + QLatin1Char('\n') + meta.join(QStringLiteral(" · ")));
 }
 
+QString seriesCoverCacheKey(const KavitaSeries &s) {
+    if (!s.externalBackend.isEmpty())
+        return QStringLiteral("ext_%1").arg(s.externalUniqueKey());
+    return QStringLiteral("series_%1").arg(s.id > 0 ? QString::number(s.id) : s.displayTitle());
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -86,11 +101,20 @@ MangaStageWindow::MangaStageWindow(KavitaClient *client, QWidget *parent)
     m_viewMode = parseMangaViewMode(cfg.viewMode);
     m_direction = parseReadingDirection(cfg.readingDirection);
     m_zoomPercent = std::clamp(cfg.zoomPercent, 100, 175);
+    m_continuousChapters = cfg.continuousChapters;
+    m_edgeFlowCooldown.start();
 
     m_progressSyncTimer = new QTimer(this);
     m_progressSyncTimer->setSingleShot(true);
     m_progressSyncTimer->setInterval(600);
     connect(m_progressSyncTimer, &QTimer::timeout, this, &MangaStageWindow::flushProgressSync);
+
+    m_bannerTimer = new QTimer(this);
+    m_bannerTimer->setSingleShot(true);
+    connect(m_bannerTimer, &QTimer::timeout, this, [this]() {
+        if (m_bannerPill)
+            m_bannerPill->hide();
+    });
 
     buildUi();
     applyTheme(duoshared::parseThemeMode(cfg.themeMode));
@@ -130,7 +154,7 @@ void MangaStageWindow::buildUi() {
 
     auto *txtCol = new QVBoxLayout();
     txtCol->setSpacing(10);
-    auto *brandLbl = new QLabel(QStringLiteral("DuoManga · Kavita Reader"), card);
+    auto *brandLbl = new QLabel(QStringLiteral("DuoManga · Kavita · Tachiyomi · Manga JS"), card);
     brandLbl->setObjectName(QStringLiteral("AccentText"));
 
     m_idleTitleLabel = new QLabel(QStringLiteral("Ready to Read"), card);
@@ -138,8 +162,8 @@ void MangaStageWindow::buildUi() {
     m_idleTitleLabel->setWordWrap(true);
 
     m_idleMetaLabel = new QLabel(
-        QStringLiteral("Browse your Kavita library or offline chapters on the bottom screen.\n"
-                       "Supports Continuous Scroll, Fit Width, Fit Height, RTL Manga & LTR Comics."),
+        QStringLiteral("Connect unlimited Kavita, Tachiyomi / Suwayomi, or on-device Manga JS plugin libraries.\n"
+                       "Supports Continuous Multi-Chapter Scroll, Smooth D-Pad & Adjustable Analog Stick Acceleration."),
         card);
     m_idleMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_idleMetaLabel->setWordWrap(true);
@@ -194,6 +218,17 @@ void MangaStageWindow::buildUi() {
         "font-weight: 700;"));
     m_hudPill->hide();
 
+    m_bannerPill = new QLabel(stagePage);
+    m_bannerPill->setStyleSheet(QStringLiteral(
+        "background-color: rgba(16, 10, 26, 232);"
+        "color: #F3E8FF;"
+        "border: 1px solid #C084FC;"
+        "border-radius: 12px;"
+        "padding: 8px 18px;"
+        "font-size: 14px;"
+        "font-weight: 700;"));
+    m_bannerPill->hide();
+
     // Page 2: Interactive Top-Screen OSK Dock Host
     m_oskDockHost = new duoshared::DuoOskDockHost(duoshared::AppId::DuoManga, this);
     m_stack->addWidget(m_oskDockHost);
@@ -219,7 +254,7 @@ void MangaStageWindow::applyTheme(duoshared::ThemeMode mode) {
         m_oskDockHost->applyTheme(mode);
 }
 
-void MangaStageWindow::showSeriesIdle(const KavitaSeries &series) {
+void MangaStageWindow::showSeriesIdle(const KavitaSeries &series, const QMap<QString, QString> &coverHeaders) {
     if (m_hasChapter)
         return;
     const QString title = series.displayTitle();
@@ -227,15 +262,21 @@ void MangaStageWindow::showSeriesIdle(const KavitaSeries &series) {
         m_expectedIdleCoverKey.clear();
         m_idleTitleLabel->setText(QStringLiteral("Ready to Read"));
         m_idleMetaLabel->setText(
-            QStringLiteral("Browse your Kavita library or offline chapters on the bottom screen.\n"
-                           "Supports Continuous Scroll, Fit Width, Fit Height, RTL Manga & LTR Comics."));
+            QStringLiteral("Connect unlimited Kavita, Tachiyomi / Suwayomi, or on-device Manga JS plugin libraries.\n"
+                           "Supports Continuous Multi-Chapter Scroll, Smooth D-Pad & Adjustable Analog Stick Acceleration."));
         m_idleCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(128, duoshared::AppId::DuoManga));
         return;
     }
     m_idleTitleLabel->setText(title);
     QStringList meta;
-    if (!series.libraryName.isEmpty())
+    if (!series.externalSourceName.isEmpty())
+        meta.append(series.externalSourceName);
+    else if (!series.libraryName.isEmpty())
         meta.append(series.libraryName);
+    if (!series.author.isEmpty())
+        meta.append(QStringLiteral("Author: ") + series.author);
+    if (!series.status.isEmpty())
+        meta.append(QStringLiteral("Status: ") + series.status);
     if (series.pages > 0)
         meta.append(QStringLiteral("%1 / %2 pages read").arg(series.pagesRead).arg(series.pages));
     if (!series.summary.isEmpty())
@@ -243,8 +284,8 @@ void MangaStageWindow::showSeriesIdle(const KavitaSeries &series) {
     m_idleMetaLabel->setText(meta.isEmpty() ? QStringLiteral("Tap a chapter on the bottom screen to read.") : meta.join(QStringLiteral("\n")));
 
     if (!series.coverUrl.isEmpty() && m_client) {
-        m_expectedIdleCoverKey = QStringLiteral("series_%1").arg(series.id > 0 ? QString::number(series.id) : title);
-        m_client->requestCover(m_expectedIdleCoverKey, series.coverUrl);
+        m_expectedIdleCoverKey = seriesCoverCacheKey(series);
+        m_client->requestCover(m_expectedIdleCoverKey, series.coverUrl, coverHeaders);
     }
 }
 
@@ -258,15 +299,22 @@ void MangaStageWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixm
 void MangaStageWindow::openChapter(const KavitaChapter &chapter, int startPage) {
     flushProgressSync();
     m_chapter = chapter;
+    if (m_chapter.isExternal() && m_chapter.pages <= 0 && !m_chapter.externalPageUrls.isEmpty())
+        m_chapter.pages = m_chapter.externalPageUrls.size();
     m_hasChapter = true;
     m_loadedPages.clear();
     m_progressDirty = false;
+    m_prefetchedNext = false;
+    m_prefetchedPrev = false;
+    m_edgeOverscrollPx = 0;
+    m_edgeFlowCooldown.restart();
 
     const int maxPage = std::max(0, m_chapter.pages - 1);
     const int resumeIdx = (m_chapter.pages > 0 && m_chapter.pagesRead >= m_chapter.pages)
                               ? 0
                               : std::clamp(m_chapter.pagesRead, 0, maxPage);
-    const int initial = (startPage >= 0) ? startPage : resumeIdx;
+    const bool startAtBottom = (startPage == -2);
+    const int initial = startAtBottom ? maxPage : ((startPage >= 0) ? startPage : resumeIdx);
     m_currentPage = std::clamp(initial, 0, maxPage);
 
     m_stack->setCurrentIndex(1);
@@ -285,17 +333,26 @@ void MangaStageWindow::openChapter(const KavitaChapter &chapter, int startPage) 
 
     if (m_viewMode == MangaViewMode::ContinuousScroll) {
         const int targetPage = m_currentPage;
-        scrollContinuousToPage(targetPage);
-        QTimer::singleShot(0, this, [this, targetPage]() {
-            if (m_hasChapter && m_viewMode == MangaViewMode::ContinuousScroll && m_currentPage == targetPage)
+        auto scrollInitial = [this, targetPage, startAtBottom]() {
+            if (!m_hasChapter || m_viewMode != MangaViewMode::ContinuousScroll)
+                return;
+            if (startAtBottom) {
+                m_ignoreScrollUpdate = true;
+                m_scrollArea->verticalScrollBar()->setValue(m_scrollArea->verticalScrollBar()->maximum());
+                m_ignoreScrollUpdate = false;
+            } else if (m_currentPage == targetPage) {
                 scrollContinuousToPage(targetPage);
-        });
+            }
+        };
+        scrollInitial();
+        QTimer::singleShot(0, this, scrollInitial);
     }
-    if (!m_chapter.isDownloadedOffline && m_chapter.id > 0 && m_client &&
+    if (!m_chapter.isExternal() && !m_chapter.isDownloadedOffline && m_chapter.id > 0 && m_client &&
         m_client->config().authMode != QLatin1String("opds")) {
         m_client->fetchChapterInfo(m_chapter.id);
     }
     requestWindowAround(m_currentPage);
+    checkPrefetchThresholds();
     updateHud();
     Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
 }
@@ -316,6 +373,8 @@ void MangaStageWindow::closeChapter() {
         delete it;
     }
     m_hudPill->hide();
+    if (m_bannerPill)
+        m_bannerPill->hide();
     m_stack->setCurrentIndex(0);
     Q_EMIT chapterStateChanged(m_chapter, m_currentPage, false);
 }
@@ -379,6 +438,37 @@ void MangaStageWindow::setZoomPercent(int zoomPercent) {
         });
     }
     updateHud();
+}
+
+void MangaStageWindow::setContinuousChapters(bool enabled) {
+    m_continuousChapters = enabled;
+    if (m_continuousChapters && m_hasChapter)
+        checkPrefetchThresholds();
+}
+
+void MangaStageWindow::showTransientBanner(const QString &text, int durationMs) {
+    if (!m_bannerPill || text.isEmpty())
+        return;
+    m_bannerPill->setText(text);
+    m_bannerPill->adjustSize();
+    m_bannerPill->move(std::max(16, (width() - m_bannerPill->width()) / 2), 18);
+    m_bannerPill->show();
+    m_bannerPill->raise();
+    if (m_bannerTimer)
+        m_bannerTimer->start(std::max(500, durationMs));
+}
+
+void MangaStageWindow::checkPrefetchThresholds() {
+    if (!m_hasChapter || !m_continuousChapters || m_chapter.pages <= 0)
+        return;
+    if (!m_prefetchedNext && m_currentPage >= std::max(0, m_chapter.pages - 3)) {
+        m_prefetchedNext = true;
+        Q_EMIT prefetchChapterRequested(1);
+    }
+    if (!m_prefetchedPrev && m_currentPage <= 1) {
+        m_prefetchedPrev = true;
+        Q_EMIT prefetchChapterRequested(-1);
+    }
 }
 
 void MangaStageWindow::rebuildCanvas() {
@@ -593,6 +683,7 @@ void MangaStageWindow::onScrollValueChanged() {
     if (bestIdx != m_currentPage) {
         m_currentPage = bestIdx;
         requestWindowAround(m_currentPage);
+        checkPrefetchThresholds();
         updateHud();
         scheduleProgressSync();
         Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
@@ -623,7 +714,32 @@ void MangaStageWindow::scrollVertical(int deltaPixels) {
     if (!m_hasChapter || deltaPixels == 0)
         return;
     auto *sb = m_scrollArea->verticalScrollBar();
-    sb->setValue(sb->value() + deltaPixels);
+    const int before = sb->value();
+    const int maxV = sb->maximum();
+    sb->setValue(before + deltaPixels);
+
+    if (m_continuousChapters && m_viewMode == MangaViewMode::ContinuousScroll && m_edgeFlowCooldown.elapsed() > 650) {
+        if (deltaPixels > 0 && maxV > 0 && before >= maxV - 4 &&
+            m_currentPage >= std::max(0, m_chapter.pages - 1)) {
+            m_edgeOverscrollPx += deltaPixels;
+            if (m_edgeOverscrollPx >= 48) {
+                m_edgeOverscrollPx = 0;
+                m_edgeFlowCooldown.restart();
+                Q_EMIT autoChapterFlowRequested(1);
+            }
+            return;
+        }
+        if (deltaPixels < 0 && before <= 4 && m_currentPage == 0) {
+            m_edgeOverscrollPx += deltaPixels;
+            if (m_edgeOverscrollPx <= -48) {
+                m_edgeOverscrollPx = 0;
+                m_edgeFlowCooldown.restart();
+                Q_EMIT autoChapterFlowRequested(-1);
+            }
+            return;
+        }
+        m_edgeOverscrollPx = 0;
+    }
 }
 
 void MangaStageWindow::scrollHorizontal(int deltaPixels) {
@@ -822,6 +938,8 @@ void MangaStageWindow::keyPressEvent(QKeyEvent *event) {
 MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWin, QWidget *parent)
     : QWidget(parent),
       m_client(client),
+      m_suwayomi(new SuwayomiClient(this)),
+      m_mangayomi(new MangayomiEngine(this)),
       m_stageWin(stageWin),
       m_gamepad(new duoshared::DuoGamepad(this)) {
     setObjectName(QStringLiteral("DuoRoot"));
@@ -833,11 +951,12 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
     buildUi();
     applyTheme(duoshared::parseThemeMode(m_cfg.themeMode));
     syncReaderControlState();
+    rebuildLibrarySwitcherBar();
 
+    // Demand-driven 60fps smooth scroll timer — sleeps at 0.00% CPU when idle!
     m_gamepadTimer = new QTimer(this);
     m_gamepadTimer->setInterval(16);
     connect(m_gamepadTimer, &QTimer::timeout, this, &MangaDeckWindow::onGamepadTick);
-    m_gamepadTimer->start();
 
     m_telemetryTimer = new QTimer(this);
     m_telemetryTimer->setInterval(15000);
@@ -860,9 +979,34 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
         connect(m_client, &KavitaClient::offlineDownloadFinished, this, &MangaDeckWindow::onOfflineDownloadFinished);
     }
 
+    // Suwayomi (Tachiyomi / Mihon .apk extensions)
+    connect(m_suwayomi, &SuwayomiClient::extensionReposLoaded, this, &MangaDeckWindow::onSuwayomiReposLoaded);
+    connect(m_suwayomi, &SuwayomiClient::extensionReposSaved, this, &MangaDeckWindow::onSuwayomiReposSaved);
+    connect(m_suwayomi, &SuwayomiClient::extensionsLoaded, this, &MangaDeckWindow::onSuwayomiExtensionsLoaded);
+    connect(m_suwayomi, &SuwayomiClient::extensionUpdated, this, &MangaDeckWindow::onSuwayomiExtensionUpdated);
+    connect(m_suwayomi, &SuwayomiClient::sourcesLoaded, this, &MangaDeckWindow::onSuwayomiSourcesLoaded);
+    connect(m_suwayomi, &SuwayomiClient::sourceMangaLoaded, this, &MangaDeckWindow::onSuwayomiSourceMangaLoaded);
+    connect(m_suwayomi, &SuwayomiClient::libraryMangasLoaded, this, &MangaDeckWindow::onSuwayomiLibraryLoaded);
+    connect(m_suwayomi, &SuwayomiClient::mangaDetailLoaded, this, &MangaDeckWindow::onSuwayomiMangaDetailLoaded);
+    connect(m_suwayomi, &SuwayomiClient::mangaLibraryToggled, this, &MangaDeckWindow::onSuwayomiLibraryToggled);
+    connect(m_suwayomi, &SuwayomiClient::chapterPagesLoaded, this, &MangaDeckWindow::onSuwayomiChapterPagesLoaded);
+
+    // Mangayomi JS (embedded on-device QuickJS-NG engine)
+    connect(m_mangayomi, &MangayomiEngine::repositoryLoaded, this, &MangaDeckWindow::onJsRepoLoaded);
+    connect(m_mangayomi, &MangayomiEngine::extensionInstalled, this, &MangaDeckWindow::onJsExtensionInstalled);
+    connect(m_mangayomi, &MangayomiEngine::extensionUninstalled, this, &MangaDeckWindow::onJsExtensionUninstalled);
+    connect(m_mangayomi, &MangayomiEngine::mangaListLoaded, this, &MangaDeckWindow::onJsMangaListLoaded);
+    connect(m_mangayomi, &MangayomiEngine::globalSearchChunk, this, &MangaDeckWindow::onJsGlobalSearchChunk);
+    connect(m_mangayomi, &MangayomiEngine::globalSearchFinished, this, &MangaDeckWindow::onJsGlobalSearchFinished);
+    connect(m_mangayomi, &MangayomiEngine::mangaDetailLoaded, this, &MangaDeckWindow::onJsMangaDetailLoaded);
+    connect(m_mangayomi, &MangayomiEngine::chapterPagesLoaded, this, &MangaDeckWindow::onJsChapterPagesLoaded);
+
     if (m_stageWin) {
+        m_stageWin->setContinuousChapters(m_cfg.continuousChapters);
         connect(m_stageWin, &MangaStageWindow::chapterStateChanged, this, &MangaDeckWindow::onStageChapterStateChanged);
         connect(m_stageWin, &MangaStageWindow::chapterStepRequested, this, &MangaDeckWindow::onStageChapterStepRequested);
+        connect(m_stageWin, &MangaStageWindow::autoChapterFlowRequested, this, &MangaDeckWindow::onStageAutoChapterFlowRequested);
+        connect(m_stageWin, &MangaStageWindow::prefetchChapterRequested, this, &MangaDeckWindow::onStagePrefetchChapterRequested);
         connect(m_stageWin, &MangaStageWindow::closeRequested, this, [this]() {
             if (m_stageWin)
                 m_stageWin->closeChapter();
@@ -875,7 +1019,9 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
     connect(m_oskWatcher, &duoshared::DuoOskWatcher::keyboardVisibilityChanged, this, [this](bool) {
         syncOskMirror();
     });
-    for (QLineEdit *ed : {m_serverEdit, m_userEdit, m_passEdit, m_searchEdit}) {
+    for (QLineEdit *ed : {m_serverEdit, m_userEdit, m_passEdit, m_searchEdit,
+                          m_extSourceSearchEdit, m_extGlobalSearchEdit, m_extRepoEdit,
+                          m_newLibNameEdit, m_newLibUrlEdit, m_newLibUserEdit, m_newLibPassEdit}) {
         if (ed)
             connect(ed, &QLineEdit::textChanged, this, [this]() { syncOskMirror(); });
     }
@@ -884,9 +1030,34 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
             syncOskMirror();
     });
 
+    connect(m_gamepad, &duoshared::DuoGamepad::axesUpdated, this,
+            [this](float, float, float, float, float, float) {
+                if (m_stageWin && m_stageWin->hasActiveChapter())
+                    ensureScrollTimerRunning();
+            });
+    connect(m_gamepad, &duoshared::DuoGamepad::dpadChanged, this, [this](int, int dy) {
+        if (!m_stageWin || !m_stageWin->hasActiveChapter()) {
+            m_dpadHeldY = 0;
+            return;
+        }
+        if (parseDpadScrollMode(m_cfg.dpadScrollMode) == DpadScrollMode::Smooth) {
+            m_dpadHeldY = dy;
+            if (m_dpadHeldY != 0)
+                ensureScrollTimerRunning();
+        } else {
+            m_dpadHeldY = 0;
+        }
+    });
+    connect(m_gamepad, &duoshared::DuoGamepad::buttonReleased, this, [this](duoshared::DuoGamepad::Button btn) {
+        using B = duoshared::DuoGamepad::Button;
+        if ((btn == B::DpadUp && m_dpadHeldY < 0) || (btn == B::DpadDown && m_dpadHeldY > 0))
+            m_dpadHeldY = 0;
+    });
+
     connect(m_gamepad, &duoshared::DuoGamepad::buttonPressed, this, [this](duoshared::DuoGamepad::Button btn) {
         using B = duoshared::DuoGamepad::Button;
         if (m_stageWin && m_stageWin->hasActiveChapter()) {
+            const DpadScrollMode dpadMode = parseDpadScrollMode(m_cfg.dpadScrollMode);
             switch (btn) {
             case B::L1: onStageChapterStepRequested(-1); break;
             case B::R1: onStageChapterStepRequested(1); break;
@@ -897,10 +1068,20 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
                 m_stageWin->panOrStepHorizontal(1, 120);
                 break;
             case B::DpadUp:
-                m_stageWin->panOrStepVertical(-1, 120);
+                if (dpadMode == DpadScrollMode::Smooth) {
+                    m_dpadHeldY = -1;
+                    ensureScrollTimerRunning();
+                } else if (dpadMode == DpadScrollMode::PageStep) {
+                    m_stageWin->panOrStepVertical(-1, 120);
+                }
                 break;
             case B::DpadDown:
-                m_stageWin->panOrStepVertical(1, 120);
+                if (dpadMode == DpadScrollMode::Smooth) {
+                    m_dpadHeldY = 1;
+                    ensureScrollTimerRunning();
+                } else if (dpadMode == DpadScrollMode::PageStep) {
+                    m_stageWin->panOrStepVertical(1, 120);
+                }
                 break;
             case B::East:
                 if (m_dimOverlay->isVisible())
@@ -925,36 +1106,59 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
             return;
         }
 
-        // Library / Login navigation via controller when no active chapter
+        // Library navigation via controller when no active chapter
         if (m_rootStack->currentIndex() != 1 || m_modeStack->currentIndex() != 0)
             return;
-        QListWidget *activeList = nullptr;
-        switch (m_libListStack->currentIndex()) {
-        case 0: activeList = m_onDeckList; break;
-        case 1: activeList = m_libSeriesList; break;
-        case 2: activeList = m_offlineList; break;
-        case 3: activeList = m_searchList; break;
-        default: break;
-        }
-        if (btn == B::L1) {
-            const int prev = std::max(0, m_libListStack->currentIndex() - 1);
-            if (prev == 2) refreshOfflineList();
-            switchLibSubTab(prev);
-        } else if (btn == B::R1) {
-            const int next = std::min(3, m_libListStack->currentIndex() + 1);
-            if (next == 2) refreshOfflineList();
-            switchLibSubTab(next);
-        } else if (btn == B::DpadUp && activeList && activeList->count() > 0) {
-            const int row = std::max(0, activeList->currentRow() - 1);
-            activeList->setCurrentRow(row);
-        } else if (btn == B::DpadDown && activeList && activeList->count() > 0) {
-            const int row = std::min(activeList->count() - 1, activeList->currentRow() + 1);
-            activeList->setCurrentRow(row);
-        } else if (btn == B::South) {
-            if (activeList && activeList->currentRow() >= 0)
-                activeList->itemClicked(activeList->currentItem());
-            else if (m_readSelectedBtn && m_readSelectedBtn->isEnabled())
-                m_readSelectedBtn->click();
+        if (m_libBackendStack && m_libBackendStack->currentIndex() == 0) {
+            QListWidget *activeList = nullptr;
+            switch (m_libListStack->currentIndex()) {
+            case 0: activeList = m_onDeckList; break;
+            case 1: activeList = m_libSeriesList; break;
+            case 2: activeList = m_offlineList; break;
+            case 3: activeList = m_searchList; break;
+            default: break;
+            }
+            if (btn == B::L1) {
+                const int prev = std::max(0, m_libListStack->currentIndex() - 1);
+                if (prev == 2) refreshOfflineList();
+                switchLibSubTab(prev);
+            } else if (btn == B::R1) {
+                const int next = std::min(3, m_libListStack->currentIndex() + 1);
+                if (next == 2) refreshOfflineList();
+                switchLibSubTab(next);
+            } else if (btn == B::DpadUp && activeList && activeList->count() > 0) {
+                activeList->setCurrentRow(std::max(0, activeList->currentRow() - 1));
+            } else if (btn == B::DpadDown && activeList && activeList->count() > 0) {
+                activeList->setCurrentRow(std::min(activeList->count() - 1, activeList->currentRow() + 1));
+            } else if (btn == B::South) {
+                if (activeList && activeList->currentRow() >= 0)
+                    activeList->itemClicked(activeList->currentItem());
+                else if (m_readSelectedBtn && m_readSelectedBtn->isEnabled())
+                    m_readSelectedBtn->click();
+            }
+        } else if (m_libBackendStack && m_libBackendStack->currentIndex() == 1) {
+            QListWidget *activeList = nullptr;
+            switch (m_extLeftStack->currentIndex()) {
+            case 0: activeList = m_extLibraryList; break;
+            case 1: activeList = m_extBrowseList; break;
+            case 2: activeList = m_extGlobalList; break;
+            case 3: activeList = m_extCatalogList; break;
+            default: break;
+            }
+            if (btn == B::L1) {
+                switchExtSubTab(std::max(0, m_extLeftStack->currentIndex() - 1));
+            } else if (btn == B::R1) {
+                switchExtSubTab(std::min(3, m_extLeftStack->currentIndex() + 1));
+            } else if (btn == B::DpadUp && activeList && activeList->count() > 0) {
+                activeList->setCurrentRow(std::max(0, activeList->currentRow() - 1));
+            } else if (btn == B::DpadDown && activeList && activeList->count() > 0) {
+                activeList->setCurrentRow(std::min(activeList->count() - 1, activeList->currentRow() + 1));
+            } else if (btn == B::South) {
+                if (activeList && activeList->currentRow() >= 0)
+                    activeList->itemClicked(activeList->currentItem());
+                else if (m_extReadBtn && m_extReadBtn->isEnabled())
+                    m_extReadBtn->click();
+            }
         }
     });
 }
@@ -1115,6 +1319,27 @@ QWidget *MangaDeckWindow::createLoginPage() {
     btnRow->addWidget(offBtn, 1);
     lay->addLayout(btnRow);
 
+    // Quick-start buttons for Tachiyomi / Suwayomi and on-device Mangayomi JS plugin libraries
+    auto *extRow = new QHBoxLayout();
+    extRow->setSpacing(10);
+    auto *addSuwayomiBtn = new QPushButton(QStringLiteral("⚡ Add Tachiyomi / Suwayomi"), page);
+    addSuwayomiBtn->setMinimumHeight(44);
+    connect(addSuwayomiBtn, &QPushButton::clicked, this, [this]() {
+        m_rootStack->setCurrentIndex(1);
+        switchModeTab(0);
+        openLibraryManager(MangaLibraryType::Suwayomi);
+    });
+    auto *addJsBtn = new QPushButton(QStringLiteral("📜 Add Manga JS Plugins"), page);
+    addJsBtn->setMinimumHeight(44);
+    connect(addJsBtn, &QPushButton::clicked, this, [this]() {
+        m_rootStack->setCurrentIndex(1);
+        switchModeTab(0);
+        openLibraryManager(MangaLibraryType::MangayomiJs);
+    });
+    extRow->addWidget(addSuwayomiBtn, 1);
+    extRow->addWidget(addJsBtn, 1);
+    lay->addLayout(extRow);
+
     m_loginErrorLabel = new QLabel(page);
     m_loginErrorLabel->setObjectName(QStringLiteral("ErrorText"));
     m_loginErrorLabel->setWordWrap(true);
@@ -1155,6 +1380,39 @@ QWidget *MangaDeckWindow::createMainPage() {
 }
 
 QWidget *MangaDeckWindow::createLibraryPane() {
+    auto *outer = new QWidget(this);
+    outer->setObjectName(QStringLiteral("PageContainer"));
+    auto *outerLay = new QVBoxLayout(outer);
+    outerLay->setContentsMargins(0, 0, 0, 0);
+    outerLay->setSpacing(6);
+
+    // Top horizontal Multi-Library Switcher Bar
+    auto *swScroll = new QScrollArea(outer);
+    swScroll->setObjectName(QStringLiteral("PageContainer"));
+    swScroll->setFixedHeight(44);
+    swScroll->setFrameShape(QFrame::NoFrame);
+    swScroll->setWidgetResizable(true);
+    swScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    duoshared::enableHorizontalTouchScroll(swScroll);
+
+    m_librarySwitcherBar = new QWidget(swScroll);
+    m_librarySwitcherBar->setObjectName(QStringLiteral("ScrollContent"));
+    m_librarySwitcherLay = new QHBoxLayout(m_librarySwitcherBar);
+    m_librarySwitcherLay->setContentsMargins(0, 0, 0, 0);
+    m_librarySwitcherLay->setSpacing(6);
+    swScroll->setWidget(m_librarySwitcherBar);
+    outerLay->addWidget(swScroll);
+
+    m_libBackendStack = new QStackedWidget(outer);
+    m_libBackendStack->addWidget(createKavitaBackendWidget());
+    m_libBackendStack->addWidget(createExternalBackendWidget());
+    m_libBackendStack->addWidget(createLibraryManagerWidget());
+    outerLay->addWidget(m_libBackendStack, 1);
+
+    return outer;
+}
+
+QWidget *MangaDeckWindow::createKavitaBackendWidget() {
     auto *pane = new QWidget(this);
     pane->setObjectName(QStringLiteral("PageContainer"));
     auto *split = new QHBoxLayout(pane);
@@ -1453,6 +1711,405 @@ QWidget *MangaDeckWindow::createLibraryPane() {
     return pane;
 }
 
+QWidget *MangaDeckWindow::createExternalBackendWidget() {
+    auto *pane = new QWidget(this);
+    pane->setObjectName(QStringLiteral("PageContainer"));
+    auto *split = new QHBoxLayout(pane);
+    split->setContentsMargins(0, 0, 0, 0);
+    split->setSpacing(10);
+
+    const QColor mangaAccent(duoshared::appBrand(duoshared::AppId::DuoManga).accentHex);
+
+    // Left column: 2x2 sub-tabs + stacked lists
+    auto *leftCol = new QVBoxLayout();
+    leftCol->setSpacing(6);
+
+    auto *subGrid = new QGridLayout();
+    subGrid->setSpacing(6);
+    m_extSubLibraryBtn = new QPushButton(QStringLiteral("Library"), pane);
+    m_extSubBrowseBtn = new QPushButton(QStringLiteral("Browse"), pane);
+    m_extSubGlobalBtn = new QPushButton(QStringLiteral("Global Search"), pane);
+    m_extSubExtBtn = new QPushButton(QStringLiteral("Extensions && Repos"), pane);
+    for (QPushButton *b : {m_extSubLibraryBtn, m_extSubBrowseBtn, m_extSubGlobalBtn, m_extSubExtBtn}) {
+        b->setCheckable(true);
+        b->setMinimumHeight(40);
+    }
+    connect(m_extSubLibraryBtn, &QPushButton::clicked, this, [this]() { switchExtSubTab(0); });
+    connect(m_extSubBrowseBtn, &QPushButton::clicked, this, [this]() { switchExtSubTab(1); });
+    connect(m_extSubGlobalBtn, &QPushButton::clicked, this, [this]() { switchExtSubTab(2); });
+    connect(m_extSubExtBtn, &QPushButton::clicked, this, [this]() { switchExtSubTab(3); });
+
+    subGrid->addWidget(m_extSubLibraryBtn, 0, 0);
+    subGrid->addWidget(m_extSubBrowseBtn, 0, 1);
+    subGrid->addWidget(m_extSubGlobalBtn, 1, 0);
+    subGrid->addWidget(m_extSubExtBtn, 1, 1);
+    leftCol->addLayout(subGrid);
+
+    m_extLeftStack = new QStackedWidget(pane);
+
+    // Sub 0: Saved Library
+    m_extLibraryList = new QListWidget(m_extLeftStack);
+    m_extLibraryList->setIconSize(QSize(kListCoverW, kListCoverH));
+    duoshared::enableTouchScroll(m_extLibraryList);
+    duoshared::attachAlphabetFastScroll(m_extLibraryList, mangaAccent);
+    connect(m_extLibraryList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        const int idx = m_extLibraryList->row(it);
+        if (idx >= 0 && idx < m_extLibraryMangas.size())
+            selectExternalSeries(m_extLibraryMangas[idx]);
+    });
+    m_extLeftStack->addWidget(m_extLibraryList);
+
+    // Sub 1: Source Browser
+    auto *brPage = new QWidget(m_extLeftStack);
+    auto *brLay = new QVBoxLayout(brPage);
+    brLay->setContentsMargins(0, 0, 0, 0);
+    brLay->setSpacing(6);
+
+    m_extSourceCombo = new QComboBox(brPage);
+    duoshared::enableTouchCombo(m_extSourceCombo);
+    connect(m_extSourceCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        if (!m_syncingUi && m_extSourceCombo->currentIndex() >= 0)
+            triggerExtBrowse(QStringLiteral("popular"));
+    });
+    brLay->addWidget(m_extSourceCombo);
+
+    auto *brModeRow = new QHBoxLayout();
+    brModeRow->setSpacing(6);
+    m_extPopularBtn = new QPushButton(QStringLiteral("Popular"), brPage);
+    m_extLatestBtn = new QPushButton(QStringLiteral("Latest"), brPage);
+    m_extPopularBtn->setCheckable(true);
+    m_extLatestBtn->setCheckable(true);
+    m_extPopularBtn->setChecked(true);
+    m_extPopularBtn->setMinimumHeight(34);
+    m_extLatestBtn->setMinimumHeight(34);
+    connect(m_extPopularBtn, &QPushButton::clicked, this, [this]() {
+        m_extPopularBtn->setChecked(true);
+        m_extLatestBtn->setChecked(false);
+        triggerExtBrowse(QStringLiteral("popular"));
+    });
+    connect(m_extLatestBtn, &QPushButton::clicked, this, [this]() {
+        m_extPopularBtn->setChecked(false);
+        m_extLatestBtn->setChecked(true);
+        triggerExtBrowse(QStringLiteral("latest"));
+    });
+    brModeRow->addWidget(m_extPopularBtn, 1);
+    brModeRow->addWidget(m_extLatestBtn, 1);
+    brLay->addLayout(brModeRow);
+
+    auto *srcSrchRow = new QHBoxLayout();
+    srcSrchRow->setSpacing(6);
+    m_extSourceSearchEdit = new QLineEdit(brPage);
+    m_extSourceSearchEdit->setPlaceholderText(QStringLiteral("Search selected source..."));
+    auto *srcGoBtn = new QPushButton(QStringLiteral("Go"), brPage);
+    srcGoBtn->setMinimumWidth(64);
+    auto doSrcSearch = [this]() {
+        duoshared::DuoOskWatcher::hideOsk();
+        m_extPopularBtn->setChecked(false);
+        m_extLatestBtn->setChecked(false);
+        triggerExtBrowse(QStringLiteral("search"));
+    };
+    connect(srcGoBtn, &QPushButton::clicked, this, doSrcSearch);
+    connect(m_extSourceSearchEdit, &QLineEdit::returnPressed, this, doSrcSearch);
+    srcSrchRow->addWidget(m_extSourceSearchEdit, 1);
+    srcSrchRow->addWidget(srcGoBtn);
+    brLay->addLayout(srcSrchRow);
+
+    m_extBrowseList = new QListWidget(brPage);
+    m_extBrowseList->setIconSize(QSize(kListCoverW, kListCoverH));
+    duoshared::enableTouchScroll(m_extBrowseList);
+    connect(m_extBrowseList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        const int idx = m_extBrowseList->row(it);
+        if (idx >= 0 && idx < m_extBrowseMangas.size())
+            selectExternalSeries(m_extBrowseMangas[idx]);
+    });
+    brLay->addWidget(m_extBrowseList, 1);
+    m_extLeftStack->addWidget(brPage);
+
+    // Sub 2: Global Search across all installed sources/extensions
+    auto *gsPage = new QWidget(m_extLeftStack);
+    auto *gsLay = new QVBoxLayout(gsPage);
+    gsLay->setContentsMargins(0, 0, 0, 0);
+    gsLay->setSpacing(6);
+
+    auto *gsBar = new QHBoxLayout();
+    gsBar->setSpacing(6);
+    m_extGlobalSearchEdit = new QLineEdit(gsPage);
+    m_extGlobalSearchEdit->setPlaceholderText(QStringLiteral("Search across all installed extensions..."));
+    auto *gsGoBtn = new QPushButton(QStringLiteral("Go"), gsPage);
+    gsGoBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    gsGoBtn->setMinimumWidth(68);
+    auto doGlobal = [this]() {
+        duoshared::DuoOskWatcher::hideOsk();
+        const QString q = m_extGlobalSearchEdit->text().trimmed();
+        if (q.isEmpty())
+            return;
+        m_extGlobalMangas.clear();
+        m_extGlobalList->clear();
+        setLoading(true);
+        if (m_activeExtType == MangaLibraryType::MangayomiJs) {
+            m_mangayomi->globalSearch(m_activeExtLibId, q);
+        } else {
+            if (m_extSources.isEmpty()) {
+                setLoading(false);
+                return;
+            }
+            for (const auto &src : std::as_const(m_extSources))
+                m_suwayomi->fetchSourceManga(src.id, QStringLiteral("SEARCH"), 1, q);
+        }
+    };
+    connect(gsGoBtn, &QPushButton::clicked, this, doGlobal);
+    connect(m_extGlobalSearchEdit, &QLineEdit::returnPressed, this, doGlobal);
+    gsBar->addWidget(m_extGlobalSearchEdit, 1);
+    gsBar->addWidget(gsGoBtn);
+    gsLay->addLayout(gsBar);
+
+    m_extGlobalList = new QListWidget(gsPage);
+    m_extGlobalList->setIconSize(QSize(kListCoverW, kListCoverH));
+    duoshared::enableTouchScroll(m_extGlobalList);
+    connect(m_extGlobalList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        const int idx = m_extGlobalList->row(it);
+        if (idx >= 0 && idx < m_extGlobalMangas.size())
+            selectExternalSeries(m_extGlobalMangas[idx]);
+    });
+    gsLay->addWidget(m_extGlobalList, 1);
+    m_extLeftStack->addWidget(gsPage);
+
+    // Sub 3: Extensions & Repos (Zero plugins bundled; user pastes index.min.json or index.json)
+    auto *extPage = new QWidget(m_extLeftStack);
+    auto *extLay = new QVBoxLayout(extPage);
+    extLay->setContentsMargins(0, 0, 0, 0);
+    extLay->setSpacing(6);
+
+    auto *repoRow = new QHBoxLayout();
+    repoRow->setSpacing(6);
+    m_extRepoEdit = new QLineEdit(extPage);
+    m_extRepoEdit->setPlaceholderText(QStringLiteral("Paste repo index.min.json or index.json URL..."));
+    auto *addRepoBtn = new QPushButton(QStringLiteral("Add Repo"), extPage);
+    addRepoBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    addRepoBtn->setMinimumWidth(96);
+    connect(addRepoBtn, &QPushButton::clicked, this, &MangaDeckWindow::triggerExtAddRepo);
+    connect(m_extRepoEdit, &QLineEdit::returnPressed, this, &MangaDeckWindow::triggerExtAddRepo);
+    repoRow->addWidget(m_extRepoEdit, 1);
+    repoRow->addWidget(addRepoBtn);
+    extLay->addLayout(repoRow);
+
+    m_extRepoStatusLabel = new QLabel(
+        QStringLiteral("No extensions loaded yet. Paste an upstream Tachiyomi or Mangayomi repo URL above."), extPage);
+    m_extRepoStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_extRepoStatusLabel->setWordWrap(true);
+    extLay->addWidget(m_extRepoStatusLabel);
+
+    m_extCatalogList = new QListWidget(extPage);
+    duoshared::enableTouchScroll(m_extCatalogList);
+    extLay->addWidget(m_extCatalogList, 1);
+    m_extLeftStack->addWidget(extPage);
+
+    leftCol->addWidget(m_extLeftStack, 1);
+    split->addLayout(leftCol, 5);
+
+    // Right column: Selected External Manga Showcase + Chapter List
+    auto *rightCard = new QFrame(pane);
+    rightCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *rightLay = new QVBoxLayout(rightCard);
+    rightLay->setContentsMargins(10, 10, 10, 10);
+    rightLay->setSpacing(8);
+
+    auto *headRow = new QHBoxLayout();
+    headRow->setSpacing(10);
+    m_extCoverLabel = new QLabel(rightCard);
+    m_extCoverLabel->setFixedSize(kDetailCoverW, kDetailCoverH);
+    m_extCoverLabel->setAlignment(Qt::AlignCenter);
+    m_extCoverLabel->setStyleSheet(QStringLiteral("background-color: #101018; border: 1px solid #232332; border-radius: 10px;"));
+    m_extCoverLabel->setText(QStringLiteral("Cover"));
+
+    auto *metaCol = new QVBoxLayout();
+    metaCol->setSpacing(4);
+    m_extTitleLabel = new QLabel(QStringLiteral("Select a Manga"), rightCard);
+    m_extTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
+    m_extTitleLabel->setWordWrap(true);
+    m_extMetaLabel = new QLabel(QStringLiteral("Add a repo under Extensions && Repos, then browse or search."), rightCard);
+    m_extMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_extMetaLabel->setWordWrap(true);
+
+    auto *actRow = new QHBoxLayout();
+    actRow->setSpacing(6);
+    m_extReadBtn = new QPushButton(QStringLiteral(" Read"), rightCard);
+    m_extReadBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_extReadBtn->setIcon(duoshared::transportIcon(QStringLiteral("play"), 16));
+    m_extReadBtn->setIconSize(QSize(16, 16));
+    m_extReadBtn->setEnabled(false);
+    connect(m_extReadBtn, &QPushButton::clicked, this, [this]() {
+        const int row = (m_selectedExtChapterRow >= 0) ? m_selectedExtChapterRow : 0;
+        openExternalChapterAtRow(row, -1);
+    });
+
+    m_extSaveLibBtn = new QPushButton(QStringLiteral("+ Library"), rightCard);
+    m_extSaveLibBtn->setEnabled(false);
+    connect(m_extSaveLibBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_hasSelectedExtSeries)
+            return;
+        const bool nextIn = !m_selectedExtSeries.inLibrary;
+        if (m_activeExtType == MangaLibraryType::Suwayomi) {
+            m_suwayomi->setMangaInLibrary(m_selectedExtSeries.suwayomiMangaId, nextIn);
+        } else {
+            m_selectedExtSeries.inLibrary = nextIn;
+            if (nextIn)
+                KavitaConfigStore::saveJsManga(m_activeExtLibId, m_selectedExtSeries);
+            else
+                KavitaConfigStore::removeJsManga(m_activeExtLibId, m_selectedExtSeries.externalUniqueKey());
+            m_extSaveLibBtn->setText(nextIn ? QStringLiteral("✓ In Library") : QStringLiteral("+ Library"));
+            refreshJsSavedLibrary();
+        }
+    });
+
+    m_extDownloadBtn = new QPushButton(QStringLiteral("⬇ Offline"), rightCard);
+    m_extDownloadBtn->setEnabled(false);
+    connect(m_extDownloadBtn, &QPushButton::clicked, this, [this]() {
+        const int row = (m_selectedExtChapterRow >= 0) ? m_selectedExtChapterRow : 0;
+        if (row < 0 || row >= m_extChapters.size())
+            return;
+        if (m_extChapters[row].externalPageUrls.isEmpty()) {
+            requestExternalChapterPages(row, QStringLiteral("download"), 0);
+        } else {
+            m_downloadingChapterKey = m_extChapters[row].uniqueKey();
+            m_extDownloadBtn->setEnabled(false);
+            m_extDownloadBtn->setText(QStringLiteral("Saving..."));
+            m_client->downloadChapterOffline(m_extChapters[row]);
+        }
+    });
+
+    actRow->addWidget(m_extReadBtn, 1);
+    actRow->addWidget(m_extSaveLibBtn, 1);
+    actRow->addWidget(m_extDownloadBtn, 1);
+
+    metaCol->addWidget(m_extTitleLabel);
+    metaCol->addWidget(m_extMetaLabel);
+    metaCol->addStretch(1);
+    metaCol->addLayout(actRow);
+    headRow->addWidget(m_extCoverLabel);
+    headRow->addLayout(metaCol, 1);
+    rightLay->addLayout(headRow);
+
+    auto *chHdr = new QLabel(QStringLiteral("Chapters (ascending for continuous auto-flow)"), rightCard);
+    chHdr->setObjectName(QStringLiteral("SectionHeading"));
+    rightLay->addWidget(chHdr);
+
+    m_extChaptersList = new QListWidget(rightCard);
+    duoshared::enableTouchScroll(m_extChaptersList);
+    connect(m_extChaptersList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0 && row < m_extChapters.size())
+            m_selectedExtChapterRow = row;
+    });
+    connect(m_extChaptersList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        const int row = m_extChaptersList->row(it);
+        if (row >= 0 && row < m_extChapters.size()) {
+            m_selectedExtChapterRow = row;
+            openExternalChapterAtRow(row, -1);
+        }
+    });
+    rightLay->addWidget(m_extChaptersList, 1);
+
+    split->addWidget(rightCard, 6);
+    switchExtSubTab(0);
+    return pane;
+}
+
+QWidget *MangaDeckWindow::createLibraryManagerWidget() {
+    auto *scroll = new QScrollArea(this);
+    scroll->setObjectName(QStringLiteral("PageContainer"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *page = new QWidget(scroll);
+    page->setObjectName(QStringLiteral("ScrollContent"));
+    auto *split = new QHBoxLayout(page);
+    split->setContentsMargins(2, 2, 2, 2);
+    split->setSpacing(10);
+
+    // Left: Configured Libraries
+    auto *leftCard = new QFrame(page);
+    leftCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *leftLay = new QVBoxLayout(leftCard);
+    leftLay->setContentsMargins(10, 10, 10, 10);
+    leftLay->setSpacing(8);
+    auto *listHdr = new QLabel(QStringLiteral("Your Manga Libraries"), leftCard);
+    listHdr->setObjectName(QStringLiteral("SectionHeading"));
+    m_libMgrList = new QListWidget(leftCard);
+    duoshared::enableTouchScroll(m_libMgrList);
+    leftLay->addWidget(listHdr);
+    leftLay->addWidget(m_libMgrList, 1);
+    split->addWidget(leftCard, 5);
+
+    // Right: Add New Library Form
+    auto *rightCard = new QFrame(page);
+    rightCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *rightLay = new QVBoxLayout(rightCard);
+    rightLay->setContentsMargins(12, 10, 12, 10);
+    rightLay->setSpacing(8);
+    auto *addHdr = new QLabel(QStringLiteral("Add New Library Profile"), rightCard);
+    addHdr->setObjectName(QStringLiteral("SectionHeading"));
+    rightLay->addWidget(addHdr);
+
+    m_newLibNameEdit = new QLineEdit(rightCard);
+    m_newLibNameEdit->setPlaceholderText(QStringLiteral("Library Name (e.g. Home Kavita, Tachiyomi, Manga JS)"));
+    rightLay->addWidget(m_newLibNameEdit);
+
+    m_newLibTypeCombo = new QComboBox(rightCard);
+    m_newLibTypeCombo->addItem(QStringLiteral("Tachiyomi / Suwayomi Server (.apk repos)"), QStringLiteral("suwayomi"));
+    m_newLibTypeCombo->addItem(QStringLiteral("Manga JS Plugins (On-Device QuickJS)"), QStringLiteral("mangayomi_js"));
+    m_newLibTypeCombo->addItem(QStringLiteral("Kavita Server (REST / OPDS)"), QStringLiteral("kavita"));
+    duoshared::enableTouchCombo(m_newLibTypeCombo);
+    rightLay->addWidget(m_newLibTypeCombo);
+
+    m_newLibUrlEdit = new QLineEdit(rightCard);
+    m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Server URL (e.g. http://127.0.0.1:4567) or Repo index.json"));
+    rightLay->addWidget(m_newLibUrlEdit);
+
+    m_newLibUserEdit = new QLineEdit(rightCard);
+    m_newLibUserEdit->setPlaceholderText(QStringLiteral("Username (optional for Suwayomi / required for Kavita)"));
+    rightLay->addWidget(m_newLibUserEdit);
+
+    m_newLibPassEdit = new QLineEdit(rightCard);
+    m_newLibPassEdit->setPlaceholderText(QStringLiteral("Password (optional)"));
+    m_newLibPassEdit->setEchoMode(QLineEdit::Password);
+    rightLay->addWidget(m_newLibPassEdit);
+
+    connect(m_newLibTypeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        const auto t = parseMangaLibraryType(m_newLibTypeCombo->currentData().toString());
+        if (t == MangaLibraryType::MangayomiJs) {
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Optional initial Mangayomi index.json repo URL"));
+            m_newLibUserEdit->hide();
+            m_newLibPassEdit->hide();
+        } else if (t == MangaLibraryType::Suwayomi) {
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Suwayomi-Server URL (e.g. http://your-host:4567)"));
+            m_newLibUserEdit->show();
+            m_newLibPassEdit->show();
+        } else {
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Kavita Server URL (e.g. http://your-host:5000)"));
+            m_newLibUserEdit->show();
+            m_newLibPassEdit->show();
+        }
+    });
+
+    auto *createBtn = new QPushButton(QStringLiteral("Create && Open Library"), rightCard);
+    createBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    createBtn->setMinimumHeight(46);
+    connect(createBtn, &QPushButton::clicked, this, &MangaDeckWindow::createNewLibraryProfile);
+    rightLay->addWidget(createBtn);
+
+    m_libMgrStatusLabel = new QLabel(
+        QStringLiteral("Zero third-party plugins are bundled. Paste your own Tachiyomi or Mangayomi repo URLs."), rightCard);
+    m_libMgrStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_libMgrStatusLabel->setWordWrap(true);
+    rightLay->addWidget(m_libMgrStatusLabel);
+    rightLay->addStretch(1);
+
+    split->addWidget(rightCard, 6);
+    scroll->setWidget(page);
+    return scroll;
+}
+
 QWidget *MangaDeckWindow::createReaderPane() {
     auto *scroll = new QScrollArea(this);
     scroll->setObjectName(QStringLiteral("PageContainer"));
@@ -1637,33 +2294,61 @@ QWidget *MangaDeckWindow::createReaderPane() {
     dirRow->addWidget(zoomInBtn, 1);
     lay->addLayout(dirRow);
 
-    // Joystick scroll speed + AMOLED/Midnight theme sync row
+    // Live Joystick/D-Pad Speed & Acceleration sliders + Theme row
+    auto *spdRow = new QHBoxLayout();
+    spdRow->setSpacing(8);
+    auto *spdLbl = new QLabel(QStringLiteral("Speed:"), pane);
+    spdLbl->setObjectName(QStringLiteral("SectionHeading"));
+    spdLbl->setMinimumWidth(64);
+    m_readerSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, pane);
+    m_readerSpeedSlider->setRange(1, 10);
+    m_readerSpeedSlider->setValue(std::clamp(m_cfg.scrollSpeed, 1, 10));
+    m_readerSpeedLabel = new QLabel(QString::number(m_cfg.scrollSpeed), pane);
+    m_readerSpeedLabel->setMinimumWidth(26);
+    m_readerSpeedLabel->setAlignment(Qt::AlignCenter);
+    connect(m_readerSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_syncingUi) return;
+        m_cfg.scrollSpeed = std::clamp(val, 1, 10);
+        saveConfig();
+        syncReaderControlState();
+    });
+
+    auto *accLbl = new QLabel(QStringLiteral("Accel:"), pane);
+    accLbl->setObjectName(QStringLiteral("SectionHeading"));
+    accLbl->setMinimumWidth(56);
+    m_readerAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, pane);
+    m_readerAccelSlider->setRange(0, 100);
+    m_readerAccelSlider->setValue(std::clamp(m_cfg.stickAcceleration, 0, 100));
+    m_readerAccelLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.stickAcceleration), pane);
+    m_readerAccelLabel->setMinimumWidth(44);
+    m_readerAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    connect(m_readerAccelSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_syncingUi) return;
+        m_cfg.stickAcceleration = std::clamp(val, 0, 100);
+        saveConfig();
+        syncReaderControlState();
+    });
+
+    spdRow->addWidget(spdLbl);
+    spdRow->addWidget(m_readerSpeedSlider, 1);
+    spdRow->addWidget(m_readerSpeedLabel);
+    spdRow->addWidget(accLbl);
+    spdRow->addWidget(m_readerAccelSlider, 1);
+    spdRow->addWidget(m_readerAccelLabel);
+    lay->addLayout(spdRow);
+
     auto *botRow = new QHBoxLayout();
     botRow->setSpacing(8);
-    auto *spdLbl = new QLabel(QStringLiteral("Stick:"), pane);
-    spdLbl->setObjectName(QStringLiteral("SectionHeading"));
-    spdLbl->setMinimumWidth(72);
-    botRow->addWidget(spdLbl);
-    const QVector<QPair<int, QString>> speeds{{2, QStringLiteral("Slow")}, {3, QStringLiteral("Normal")}, {5, QStringLiteral("Fast")}};
-    for (const auto &sp : speeds) {
-        auto *b = new QPushButton(sp.second, pane);
-        b->setCheckable(true);
-        const int v = sp.first;
-        connect(b, &QPushButton::clicked, this, [this, v]() {
-            m_cfg.scrollSpeed = v;
-            saveConfig();
-            syncReaderControlState();
-        });
-        m_speedBtns.append({v, b});
-        botRow->addWidget(b, 1);
-    }
-
+    auto *thmLbl = new QLabel(QStringLiteral("Theme:"), pane);
+    thmLbl->setObjectName(QStringLiteral("SectionHeading"));
+    thmLbl->setMinimumWidth(72);
     m_readerAmoledBtn = new QPushButton(QStringLiteral("AMOLED Black"), pane);
     m_readerMidnightBtn = new QPushButton(QStringLiteral("Midnight Slate"), pane);
     m_readerAmoledBtn->setCheckable(true);
     m_readerMidnightBtn->setCheckable(true);
     connect(m_readerAmoledBtn, &QPushButton::clicked, this, [this]() { setThemeMode(duoshared::ThemeMode::Amoled); });
     connect(m_readerMidnightBtn, &QPushButton::clicked, this, [this]() { setThemeMode(duoshared::ThemeMode::Midnight); });
+    botRow->addWidget(thmLbl);
     botRow->addWidget(m_readerAmoledBtn, 2);
     botRow->addWidget(m_readerMidnightBtn, 2);
     lay->addLayout(botRow);
@@ -1722,22 +2407,73 @@ QWidget *MangaDeckWindow::createSettingsPane() {
         syncReaderControlState();
     });
 
-    m_settingsSpeedCombo = new QComboBox(inner);
-    m_settingsSpeedCombo->addItem(QStringLiteral("Slow (2)"), 2);
-    m_settingsSpeedCombo->addItem(QStringLiteral("Normal (3)"), 3);
-    m_settingsSpeedCombo->addItem(QStringLiteral("Fast (5)"), 5);
-    duoshared::enableTouchCombo(m_settingsSpeedCombo);
-    connect(m_settingsSpeedCombo, &QComboBox::currentIndexChanged, this, [this]() {
+    m_settingsStickCombo = new QComboBox(inner);
+    m_settingsStickCombo->addItem(QStringLiteral("Right Stick (Default)"), QStringLiteral("right"));
+    m_settingsStickCombo->addItem(QStringLiteral("Left Stick"), QStringLiteral("left"));
+    m_settingsStickCombo->addItem(QStringLiteral("Both Sticks"), QStringLiteral("both"));
+    m_settingsStickCombo->addItem(QStringLiteral("Off"), QStringLiteral("off"));
+    duoshared::enableTouchCombo(m_settingsStickCombo);
+    connect(m_settingsStickCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingUi) return;
-        m_cfg.scrollSpeed = m_settingsSpeedCombo->currentData().toInt();
+        m_cfg.scrollStick = m_settingsStickCombo->currentData().toString();
         saveConfig();
         syncReaderControlState();
     });
 
+    m_settingsDpadCombo = new QComboBox(inner);
+    m_settingsDpadCombo->addItem(QStringLiteral("Smooth Scroll (Default)"), QStringLiteral("smooth"));
+    m_settingsDpadCombo->addItem(QStringLiteral("Page Step"), QStringLiteral("page"));
+    m_settingsDpadCombo->addItem(QStringLiteral("Off"), QStringLiteral("off"));
+    duoshared::enableTouchCombo(m_settingsDpadCombo);
+    connect(m_settingsDpadCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        if (m_syncingUi) return;
+        m_cfg.dpadScrollMode = m_settingsDpadCombo->currentData().toString();
+        saveConfig();
+        syncReaderControlState();
+    });
+
+    auto *speedWrap = new QWidget(inner);
+    auto *speedWrapLay = new QHBoxLayout(speedWrap);
+    speedWrapLay->setContentsMargins(0, 0, 0, 0);
+    speedWrapLay->setSpacing(8);
+    m_settingsSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, speedWrap);
+    m_settingsSpeedSlider->setRange(1, 10);
+    m_settingsSpeedSlider->setValue(std::clamp(m_cfg.scrollSpeed, 1, 10));
+    m_settingsSpeedLabel = new QLabel(QStringLiteral("%1 / 10").arg(m_cfg.scrollSpeed), speedWrap);
+    m_settingsSpeedLabel->setMinimumWidth(58);
+    m_settingsSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    connect(m_settingsSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_syncingUi) return;
+        m_cfg.scrollSpeed = std::clamp(val, 1, 10);
+        saveConfig();
+        syncReaderControlState();
+    });
+    speedWrapLay->addWidget(m_settingsSpeedSlider, 1);
+    speedWrapLay->addWidget(m_settingsSpeedLabel);
+
+    auto *accelWrap = new QWidget(inner);
+    auto *accelWrapLay = new QHBoxLayout(accelWrap);
+    accelWrapLay->setContentsMargins(0, 0, 0, 0);
+    accelWrapLay->setSpacing(8);
+    m_settingsAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, accelWrap);
+    m_settingsAccelSlider->setRange(0, 100);
+    m_settingsAccelSlider->setValue(std::clamp(m_cfg.stickAcceleration, 0, 100));
+    m_settingsAccelLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.stickAcceleration), accelWrap);
+    m_settingsAccelLabel->setMinimumWidth(58);
+    m_settingsAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    connect(m_settingsAccelSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_syncingUi) return;
+        m_cfg.stickAcceleration = std::clamp(val, 0, 100);
+        saveConfig();
+        syncReaderControlState();
+    });
+    accelWrapLay->addWidget(m_settingsAccelSlider, 1);
+    accelWrapLay->addWidget(m_settingsAccelLabel);
+
     auto addRow = [&](const QString &lbl, QWidget *w) {
         auto *r = new QHBoxLayout();
         auto *l = new QLabel(lbl, inner);
-        l->setMinimumWidth(170);
+        l->setMinimumWidth(185);
         r->addWidget(l);
         r->addWidget(w, 1);
         lay->addLayout(r);
@@ -1745,7 +2481,22 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     addRow(QStringLiteral("Theme"), m_settingsThemeCombo);
     addRow(QStringLiteral("Default Layout"), m_settingsViewCombo);
     addRow(QStringLiteral("Reading Order"), m_settingsDirCombo);
-    addRow(QStringLiteral("Joystick Scroll Speed"), m_settingsSpeedCombo);
+    addRow(QStringLiteral("Analog Stick Scroll"), m_settingsStickCombo);
+    addRow(QStringLiteral("D-Pad Up / Down"), m_settingsDpadCombo);
+    addRow(QStringLiteral("Scroll Speed"), speedWrap);
+    addRow(QStringLiteral("Stick Acceleration"), accelWrap);
+
+    m_continuousChaptersChk = new QCheckBox(
+        QStringLiteral("Continuous multi-chapter auto-flow (pre-buffer prev && next)"), inner);
+    m_continuousChaptersChk->setChecked(m_cfg.continuousChapters);
+    connect(m_continuousChaptersChk, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_syncingUi) return;
+        m_cfg.continuousChapters = on;
+        if (m_stageWin)
+            m_stageWin->setContinuousChapters(on);
+        saveConfig();
+    });
+    lay->addWidget(m_continuousChaptersChk);
 
     m_mirrorTopChk = new QCheckBox(QStringLiteral("Mirror text fields on top screen when keyboard opens"), inner);
     m_mirrorTopChk->setChecked(m_cfg.mirrorTopOnKeyboard);
@@ -1852,8 +2603,13 @@ void MangaDeckWindow::syncReaderControlState() {
     m_dirRtlBtn->setChecked(rd == ReadingDirection::Rtl);
     m_dirLtrBtn->setChecked(rd == ReadingDirection::Ltr);
     m_zoomLabel->setText(QStringLiteral("%1%").arg(m_cfg.zoomPercent));
-    for (const auto &pair : std::as_const(m_speedBtns))
-        pair.second->setChecked(pair.first == m_cfg.scrollSpeed);
+
+    const int spd = std::clamp(m_cfg.scrollSpeed, 1, 10);
+    const int acc = std::clamp(m_cfg.stickAcceleration, 0, 100);
+    if (m_readerSpeedSlider) m_readerSpeedSlider->setValue(spd);
+    if (m_readerSpeedLabel) m_readerSpeedLabel->setText(QString::number(spd));
+    if (m_readerAccelSlider) m_readerAccelSlider->setValue(acc);
+    if (m_readerAccelLabel) m_readerAccelLabel->setText(QStringLiteral("%1%").arg(acc));
 
     if (m_settingsViewCombo) {
         const int idx = m_settingsViewCombo->findData(m_cfg.viewMode);
@@ -1863,10 +2619,19 @@ void MangaDeckWindow::syncReaderControlState() {
         const int idx = m_settingsDirCombo->findData(m_cfg.readingDirection);
         if (idx >= 0) m_settingsDirCombo->setCurrentIndex(idx);
     }
-    if (m_settingsSpeedCombo) {
-        const int idx = m_settingsSpeedCombo->findData(m_cfg.scrollSpeed);
-        if (idx >= 0) m_settingsSpeedCombo->setCurrentIndex(idx);
+    if (m_settingsStickCombo) {
+        const int idx = m_settingsStickCombo->findData(m_cfg.scrollStick);
+        if (idx >= 0) m_settingsStickCombo->setCurrentIndex(idx);
     }
+    if (m_settingsDpadCombo) {
+        const int idx = m_settingsDpadCombo->findData(m_cfg.dpadScrollMode);
+        if (idx >= 0) m_settingsDpadCombo->setCurrentIndex(idx);
+    }
+    if (m_settingsSpeedSlider) m_settingsSpeedSlider->setValue(spd);
+    if (m_settingsSpeedLabel) m_settingsSpeedLabel->setText(QStringLiteral("%1 / 10").arg(spd));
+    if (m_settingsAccelSlider) m_settingsAccelSlider->setValue(acc);
+    if (m_settingsAccelLabel) m_settingsAccelLabel->setText(QStringLiteral("%1%").arg(acc));
+    if (m_continuousChaptersChk) m_continuousChaptersChk->setChecked(m_cfg.continuousChapters);
     if (m_mirrorTopChk)
         m_mirrorTopChk->setChecked(m_cfg.mirrorTopOnKeyboard);
     m_syncingUi = false;
@@ -1895,6 +2660,16 @@ void MangaDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assign
 }
 
 void MangaDeckWindow::autoConnectSavedSession() {
+    refreshOfflineList();
+    rebuildLibrarySwitcherBar();
+    if (const auto *active = m_cfg.activeLibrary()) {
+        if (active->type != MangaLibraryType::Kavita) {
+            m_rootStack->setCurrentIndex(1);
+            switchModeTab(0);
+            activateLibraryProfile(active->id);
+            return;
+        }
+    }
     if (!m_cfg.hasSession())
         return;
     if (m_cfg.authMode == QLatin1String("opds")) {
@@ -1902,16 +2677,18 @@ void MangaDeckWindow::autoConnectSavedSession() {
         m_settingsAcctLabel->setText(QStringLiteral("OPDS: %1").arg(m_cfg.opdsUrl));
         m_opdsHistory.clear();
         m_currentOpdsUrl.clear();
+        upsertKavitaLibraryProfile();
         navigateOpds(m_cfg.opdsUrl, false);
     } else {
         m_headerBar->setUserText(m_cfg.username.isEmpty() ? QStringLiteral("Connected") : m_cfg.username);
         m_settingsAcctLabel->setText(QStringLiteral("%1 @ %2").arg(m_cfg.username, m_cfg.serverUrl));
         m_rootStack->setCurrentIndex(1);
+        m_libBackendStack->setCurrentIndex(0);
+        upsertKavitaLibraryProfile();
         updateOpdsUiChrome();
         fetchOnlineHome();
         m_client->syncPendingOfflineProgress();
     }
-    refreshOfflineList();
 }
 
 void MangaDeckWindow::fetchOnlineHome() {
@@ -2048,6 +2825,7 @@ void MangaDeckWindow::onLogin() {
     if (m_authOpdsBtn->isChecked()) {
         m_cfg.authMode = QStringLiteral("opds");
         m_cfg.opdsUrl = url;
+        upsertKavitaLibraryProfile();
         saveConfig();
         m_headerBar->setUserText(QStringLiteral("OPDS Feed"));
         m_settingsAcctLabel->setText(QStringLiteral("OPDS: %1").arg(url));
@@ -2077,11 +2855,14 @@ void MangaDeckWindow::onAuthenticated(bool ok,
     m_cfg.username = username;
     m_cfg.token = token;
     m_cfg.apiKey = apiKey;
+    upsertKavitaLibraryProfile();
     saveConfig();
     m_passEdit->clear();
     m_headerBar->setUserText(username);
     m_settingsAcctLabel->setText(QStringLiteral("%1 @ %2").arg(username, m_cfg.serverUrl));
     m_rootStack->setCurrentIndex(1);
+    m_libBackendStack->setCurrentIndex(0);
+    rebuildLibrarySwitcherBar();
     updateOpdsUiChrome();
     fetchOnlineHome();
     m_client->syncPendingOfflineProgress();
@@ -2129,7 +2910,9 @@ void MangaDeckWindow::onLibrariesLoaded(bool ok, const QVector<KavitaLibrary> &l
     }
 }
 
-void MangaDeckWindow::populateSeriesList(QListWidget *list, const QVector<KavitaSeries> &series) {
+void MangaDeckWindow::populateSeriesList(QListWidget *list,
+                                         const QVector<KavitaSeries> &series,
+                                         const QMap<QString, QString> &coverHeaders) {
     for (auto it = m_coverTargets.begin(); it != m_coverTargets.end();) {
         auto &vec = it.value();
         vec.erase(std::remove_if(vec.begin(), vec.end(), [list](const CoverTarget &t) { return t.list == list; }), vec.end());
@@ -2145,9 +2928,9 @@ void MangaDeckWindow::populateSeriesList(QListWidget *list, const QVector<Kavita
         const auto &s = series[i];
         list->addItem(new QListWidgetItem(fallback, formatSeriesRow(s)));
         if (!s.coverUrl.isEmpty()) {
-            const QString key = QStringLiteral("series_%1").arg(s.id > 0 ? QString::number(s.id) : s.displayTitle());
+            const QString key = seriesCoverCacheKey(s);
             m_coverTargets[key].append(CoverTarget{list, i});
-            m_client->requestCover(key, s.coverUrl);
+            m_client->requestCover(key, s.coverUrl, coverHeaders);
         }
     }
 }
@@ -2257,6 +3040,11 @@ void MangaDeckWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixma
     if (cacheKey == m_expectedSeriesCoverKey) {
         m_seriesCoverLabel->setText(QString());
         m_seriesCoverLabel->setPixmap(duoshared::roundedCoverPixmap(
+            pixmap, QSize(kDetailCoverW, kDetailCoverH), 8));
+    }
+    if (cacheKey == m_expectedExtCoverKey && m_extCoverLabel) {
+        m_extCoverLabel->setText(QString());
+        m_extCoverLabel->setPixmap(duoshared::roundedCoverPixmap(
             pixmap, QSize(kDetailCoverW, kDetailCoverH), 8));
     }
     const auto it = m_coverTargets.constFind(cacheKey);
@@ -2439,6 +3227,7 @@ void MangaDeckWindow::onSeriesVolumesLoaded(int seriesId,
 void MangaDeckWindow::openChapterAtRow(int row, int startPage) {
     if (!m_stageWin || row < 0 || row >= m_seriesChapters.size())
         return;
+    m_readingExternal = false;
     m_selectedChapterRow = row;
     m_chaptersList->setCurrentRow(row);
     m_stageWin->openChapter(m_seriesChapters[row], startPage);
@@ -2496,19 +3285,48 @@ void MangaDeckWindow::onStageChapterStateChanged(const KavitaChapter &chapter, i
     }
 
     if (!active) {
+        m_dpadHeldY = 0;
+        m_scrollVelY = 0.0f;
+        m_scrollVelX = 0.0f;
+        m_scrollAccumY = 0.0f;
+        m_scrollAccumX = 0.0f;
+        if (m_gamepadTimer && m_gamepadTimer->isActive())
+            m_gamepadTimer->stop();
         m_readerTitleLabel->setText(QStringLiteral("No chapter open"));
         m_readerSubtitleLabel->setText(QStringLiteral("Open a chapter from Library to begin reading"));
         refreshOfflineList();
-        if (m_hasSelectedSeries && m_stageWin)
+        if (m_readingExternal && m_hasSelectedExtSeries && m_stageWin)
+            m_stageWin->showSeriesIdle(m_selectedExtSeries,
+                                       m_activeExtType == MangaLibraryType::Suwayomi ? m_suwayomi->authHeaders()
+                                                                                     : QMap<QString, QString>{});
+        else if (m_hasSelectedSeries && m_stageWin)
             m_stageWin->showSeriesIdle(m_selectedSeries);
         return;
     }
 
+    // Sync Suwayomi chapter reading progress back to server
+    if (chapter.externalBackend == QLatin1String("suwayomi") && chapter.suwayomiChapterId > 0) {
+        const bool isRead = (chapter.pages > 0 && currentPage + 1 >= chapter.pages);
+        m_suwayomi->saveChapterProgress(chapter.suwayomiChapterId, currentPage, isRead);
+    }
+    if (m_readingExternal && m_selectedExtChapterRow >= 0 && m_selectedExtChapterRow < m_extChapters.size() &&
+        m_extChapters[m_selectedExtChapterRow].uniqueKey() == chapter.uniqueKey()) {
+        m_extChapters[m_selectedExtChapterRow].pagesRead =
+            (chapter.pages > 0) ? std::min(chapter.pages, currentPage + 1) : (currentPage + 1);
+    }
+
+    const QString srcTag = chapter.isDownloadedOffline
+                               ? QStringLiteral("Offline")
+                               : (chapter.externalBackend == QLatin1String("suwayomi")
+                                      ? QStringLiteral("Tachiyomi")
+                                      : (chapter.externalBackend == QLatin1String("mangayomi_js")
+                                             ? QStringLiteral("Manga JS")
+                                             : QStringLiteral("Kavita")));
     m_readerTitleLabel->setText(QStringLiteral("%1 · %2")
                                     .arg(chapter.seriesTitle.isEmpty() ? QStringLiteral("Manga") : chapter.seriesTitle,
                                          chapter.displayTitle()));
     m_readerSubtitleLabel->setText(QStringLiteral("%1 · Page %2 of %3 · %4 (%5)")
-                                       .arg(chapter.isDownloadedOffline ? QStringLiteral("Offline") : QStringLiteral("Kavita"),
+                                       .arg(srcTag,
                                             QString::number(currentPage + 1),
                                             QString::number(std::max(1, chapter.pages)),
                                             mangaViewModeLabel(m_stageWin ? m_stageWin->viewMode() : MangaViewMode::ContinuousScroll),
@@ -2525,6 +3343,16 @@ void MangaDeckWindow::onStageChapterStateChanged(const KavitaChapter &chapter, i
 }
 
 void MangaDeckWindow::onStageChapterStepRequested(int delta) {
+    if (m_readingExternal) {
+        if (m_extChapters.isEmpty())
+            return;
+        const int target = m_selectedExtChapterRow + delta;
+        if (target < 0 || target >= m_extChapters.size())
+            return;
+        const int startPage = (delta > 0) ? 0 : -2;
+        openExternalChapterAtRow(target, startPage);
+        return;
+    }
     if (m_seriesChapters.isEmpty())
         return;
     const int target = m_selectedChapterRow + delta;
@@ -2534,9 +3362,64 @@ void MangaDeckWindow::onStageChapterStepRequested(int delta) {
     openChapterAtRow(target, startPage);
 }
 
+void MangaDeckWindow::onStageAutoChapterFlowRequested(int delta) {
+    if (!m_cfg.continuousChapters || !m_stageWin)
+        return;
+    if (m_readingExternal) {
+        const int target = m_selectedExtChapterRow + delta;
+        if (target < 0 || target >= m_extChapters.size())
+            return;
+        const QString title = m_extChapters[target].displayTitle();
+        m_stageWin->showTransientBanner(
+            (delta > 0 ? QStringLiteral("Continuing to ") : QStringLiteral("Returning to ")) + title);
+        openExternalChapterAtRow(target, delta > 0 ? 0 : -2);
+    } else {
+        const int target = m_selectedChapterRow + delta;
+        if (target < 0 || target >= m_seriesChapters.size())
+            return;
+        const QString title = m_seriesChapters[target].displayTitle();
+        m_stageWin->showTransientBanner(
+            (delta > 0 ? QStringLiteral("Continuing to ") : QStringLiteral("Returning to ")) + title);
+        openChapterAtRow(target, delta > 0 ? 0 : -2);
+    }
+}
+
+void MangaDeckWindow::onStagePrefetchChapterRequested(int delta) {
+    if (!m_cfg.continuousChapters || !m_client)
+        return;
+    if (m_readingExternal) {
+        const int target = m_selectedExtChapterRow + delta;
+        if (target < 0 || target >= m_extChapters.size())
+            return;
+        const auto &ch = m_extChapters[target];
+        if (ch.externalPageUrls.isEmpty()) {
+            requestExternalChapterPages(target, QStringLiteral("prefetch"), 0);
+        } else {
+            const int hi = std::min(static_cast<int>(ch.externalPageUrls.size()) - 1, 2);
+            for (int i = 0; i <= hi; ++i)
+                m_client->requestPageImage(ch, i);
+        }
+    } else {
+        const int target = m_selectedChapterRow + delta;
+        if (target < 0 || target >= m_seriesChapters.size())
+            return;
+        const auto &ch = m_seriesChapters[target];
+        if (ch.pages > 0) {
+            const int hi = std::min(ch.pages - 1, 2);
+            for (int i = 0; i <= hi; ++i)
+                m_client->requestPageImage(ch, i);
+        }
+    }
+}
+
 void MangaDeckWindow::onOfflineDownloadProgress(const QString &chapterKey, int donePages, int totalPages) {
-    if (chapterKey == m_downloadingChapterKey)
-        m_downloadSelectedBtn->setText(QStringLiteral("Saving %1/%2").arg(donePages).arg(totalPages));
+    if (chapterKey == m_downloadingChapterKey) {
+        const QString msg = QStringLiteral("Saving %1/%2").arg(donePages).arg(totalPages);
+        if (m_downloadSelectedBtn)
+            m_downloadSelectedBtn->setText(msg);
+        if (m_extDownloadBtn && m_libBackendStack && m_libBackendStack->currentIndex() == 1)
+            m_extDownloadBtn->setText(msg);
+    }
 }
 
 void MangaDeckWindow::onOfflineDownloadFinished(const QString &chapterKey, bool ok, const QString &error) {
@@ -2551,6 +3434,16 @@ void MangaDeckWindow::onOfflineDownloadFinished(const QString &chapterKey, bool 
         }
         updateChapterRowDisplay(i);
     }
+    for (int i = 0; i < m_extChapters.size(); ++i) {
+        if (m_extChapters[i].uniqueKey() == chapterKey && ok) {
+            m_extChapters[i].isDownloadedOffline = true;
+            m_extChapters[i].offlineDir = KavitaConfigStore::chapterOfflineDir(chapterKey);
+        }
+    }
+    if (m_extDownloadBtn) {
+        m_extDownloadBtn->setEnabled(!m_extChapters.isEmpty());
+        m_extDownloadBtn->setText(QStringLiteral("⬇ Offline"));
+    }
     m_downloadSelectedBtn->setEnabled(!m_seriesChapters.isEmpty());
     if (m_selectedChapterRow >= 0 && m_selectedChapterRow < m_seriesChapters.size()) {
         m_downloadSelectedBtn->setText(m_seriesChapters[m_selectedChapterRow].isDownloadedOffline
@@ -2561,40 +3454,121 @@ void MangaDeckWindow::onOfflineDownloadFinished(const QString &chapterKey, bool 
     if (!ok && !error.isEmpty()) {
         m_seriesMetaLabel->setText(QStringLiteral("Offline download failed: %1").arg(error));
         m_offlineStatusLabel->setText(QStringLiteral("Offline download failed: %1").arg(error));
+        if (m_extMetaLabel && m_libBackendStack && m_libBackendStack->currentIndex() == 1)
+            m_extMetaLabel->setText(QStringLiteral("Offline download failed: %1").arg(error));
     }
 }
 
+void MangaDeckWindow::ensureScrollTimerRunning() {
+    if (m_gamepadTimer && !m_gamepadTimer->isActive() && m_stageWin && m_stageWin->hasActiveChapter())
+        m_gamepadTimer->start();
+}
+
 void MangaDeckWindow::onGamepadTick() {
-    if (!m_stageWin || !m_stageWin->hasActiveChapter() || !m_gamepad || !m_gamepad->isConnected())
+    if (!m_stageWin || !m_stageWin->hasActiveChapter()) {
+        m_dpadHeldY = 0;
+        m_scrollVelY = 0.0f;
+        m_scrollVelX = 0.0f;
+        m_scrollAccumY = 0.0f;
+        m_scrollAccumX = 0.0f;
+        if (m_gamepadTimer && m_gamepadTimer->isActive())
+            m_gamepadTimer->stop();
         return;
-
-    const float ly = m_gamepad->leftY();
-    const float ry = m_gamepad->rightY();
-    const float yAxis = (std::abs(ly) >= std::abs(ry)) ? ly : ry;
-    if (std::abs(yAxis) > 0.18f &&
-        (m_stageWin->viewMode() != MangaViewMode::FitHeight || m_stageWin->zoomPercent() > 100)) {
-        const float mag = (std::abs(yAxis) - 0.18f) / 0.82f;
-        const float sign = (yAxis >= 0.0f) ? 1.0f : -1.0f;
-        const int px = static_cast<int>(std::lround(sign * (mag * mag) * (m_cfg.scrollSpeed * 10.0f)));
-        if (px != 0)
-            m_stageWin->scrollVertical(px);
     }
 
-    const float lx = m_gamepad->leftX();
-    const float rx = m_gamepad->rightX();
-    const float xAxis = (std::abs(lx) >= std::abs(rx)) ? lx : rx;
-    if (m_stageWin->canPanHorizontally()) {
-        if (std::abs(xAxis) > 0.18f) {
-            const float mag = (std::abs(xAxis) - 0.18f) / 0.82f;
-            const float sign = (xAxis >= 0.0f) ? 1.0f : -1.0f;
-            const int px = static_cast<int>(std::lround(sign * (mag * mag) * (m_cfg.scrollSpeed * 10.0f)));
-            if (px != 0)
-                m_stageWin->scrollHorizontal(px);
+    const int speed = std::clamp(m_cfg.scrollSpeed, 1, 10);
+    const float accelNorm = static_cast<float>(std::clamp(m_cfg.stickAcceleration, 0, 100)) / 100.0f;
+    const float curveExp = 1.0f + 2.0f * accelNorm;        // 0% -> linear (1.0), 50% -> quadratic (2.0), 100% -> cubic (3.0)
+    const float maxSpeed = 6.0f + speed * 4.5f;            // 10.5 .. 51.0 px/frame at 60fps
+    const float rampAlpha = 0.62f - 0.44f * accelNorm;     // snappy at 0%, smooth progressive ramp at 100%
+    const float coastDamp = 0.56f + 0.28f * accelNorm;     // quick stop at 0%, silky coast at 100%
+
+    float yAxis = 0.0f;
+    float xAxis = 0.0f;
+    const ScrollStickMode stickMode = parseScrollStickMode(m_cfg.scrollStick);
+    if (m_gamepad && m_gamepad->isConnected() && stickMode != ScrollStickMode::Off) {
+        if (stickMode == ScrollStickMode::Right) {
+            yAxis = m_gamepad->rightY();
+            xAxis = m_gamepad->rightX();
+        } else if (stickMode == ScrollStickMode::Left) {
+            yAxis = m_gamepad->leftY();
+            xAxis = m_gamepad->leftX();
+        } else {
+            const float ly = m_gamepad->leftY();
+            const float ry = m_gamepad->rightY();
+            yAxis = (std::abs(ly) >= std::abs(ry)) ? ly : ry;
+            const float lx = m_gamepad->leftX();
+            const float rx = m_gamepad->rightX();
+            xAxis = (std::abs(lx) >= std::abs(rx)) ? lx : rx;
         }
-    } else if (std::abs(xAxis) > 0.65f && m_horizRepeatClock.elapsed() > 320) {
-        m_horizRepeatClock.restart();
-        m_stageWin->stepHorizontal(xAxis > 0.0f ? 1 : -1);
     }
+
+    // Target vertical velocity: smooth D-Pad Up/Down OR Analog Stick
+    float targetVelY = 0.0f;
+    constexpr float kDeadzone = 0.16f;
+    if (parseDpadScrollMode(m_cfg.dpadScrollMode) == DpadScrollMode::Smooth && m_dpadHeldY != 0) {
+        targetVelY = static_cast<float>(m_dpadHeldY) * (5.5f + speed * 3.1f);
+    } else if (std::abs(yAxis) > kDeadzone) {
+        const float mag = std::clamp((std::abs(yAxis) - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
+        const float sign = (yAxis >= 0.0f) ? 1.0f : -1.0f;
+        targetVelY = sign * std::pow(mag, curveExp) * maxSpeed;
+    }
+
+    if (std::abs(targetVelY) > 0.01f)
+        m_scrollVelY += (targetVelY - m_scrollVelY) * rampAlpha;
+    else
+        m_scrollVelY *= coastDamp;
+
+    if (std::abs(m_scrollVelY) < 0.25f && std::abs(targetVelY) < 0.01f) {
+        m_scrollVelY = 0.0f;
+        m_scrollAccumY = 0.0f;
+    } else if (m_stageWin->viewMode() != MangaViewMode::FitHeight || m_stageWin->zoomPercent() > 100) {
+        m_scrollAccumY += m_scrollVelY;
+        const int dy = static_cast<int>(std::trunc(m_scrollAccumY));
+        if (dy != 0) {
+            m_scrollAccumY -= static_cast<float>(dy);
+            m_stageWin->scrollVertical(dy);
+        }
+    }
+
+    // Horizontal pan (when zoomed) or discrete RTL/LTR page turn
+    float targetVelX = 0.0f;
+    if (m_stageWin->canPanHorizontally()) {
+        if (std::abs(xAxis) > kDeadzone) {
+            const float mag = std::clamp((std::abs(xAxis) - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
+            const float sign = (xAxis >= 0.0f) ? 1.0f : -1.0f;
+            targetVelX = sign * std::pow(mag, curveExp) * maxSpeed;
+        }
+        if (std::abs(targetVelX) > 0.01f)
+            m_scrollVelX += (targetVelX - m_scrollVelX) * rampAlpha;
+        else
+            m_scrollVelX *= coastDamp;
+
+        if (std::abs(m_scrollVelX) < 0.25f && std::abs(targetVelX) < 0.01f) {
+            m_scrollVelX = 0.0f;
+            m_scrollAccumX = 0.0f;
+        } else {
+            m_scrollAccumX += m_scrollVelX;
+            const int dx = static_cast<int>(std::trunc(m_scrollAccumX));
+            if (dx != 0) {
+                m_scrollAccumX -= static_cast<float>(dx);
+                m_stageWin->scrollHorizontal(dx);
+            }
+        }
+    } else {
+        m_scrollVelX = 0.0f;
+        m_scrollAccumX = 0.0f;
+        if (std::abs(xAxis) > 0.65f && m_horizRepeatClock.elapsed() > 320) {
+            m_horizRepeatClock.restart();
+            m_stageWin->stepHorizontal(xAxis > 0.0f ? 1 : -1);
+        }
+    }
+
+    // Sleep timer when completely idle -> 0.00% CPU wakeups!
+    const bool anyInput = (m_dpadHeldY != 0) || (std::abs(yAxis) > kDeadzone) || (std::abs(xAxis) > kDeadzone);
+    const bool anyCoast = (std::abs(m_scrollVelY) > 0.25f) || (std::abs(m_scrollVelX) > 0.25f);
+    if (!anyInput && !anyCoast && m_gamepadTimer && m_gamepadTimer->isActive())
+        m_gamepadTimer->stop();
 }
 
 void MangaDeckWindow::syncOskMirror() {
@@ -2695,6 +3669,900 @@ void MangaDeckWindow::keyPressEvent(QKeyEvent *event) {
         }
     }
     QWidget::keyPressEvent(event);
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Library Profiles & Switcher Bar
+// ---------------------------------------------------------------------------
+
+void MangaDeckWindow::upsertKavitaLibraryProfile() {
+    for (auto &lib : m_cfg.libraries) {
+        if (lib.type == MangaLibraryType::Kavita &&
+            (lib.id == m_cfg.activeLibraryId ||
+             (!m_cfg.serverUrl.isEmpty() && lib.serverUrl == m_cfg.serverUrl) ||
+             (!m_cfg.opdsUrl.isEmpty() && lib.opdsUrl == m_cfg.opdsUrl))) {
+            lib.serverUrl = m_cfg.serverUrl;
+            lib.authMode = m_cfg.authMode;
+            lib.opdsUrl = m_cfg.opdsUrl;
+            lib.username = m_cfg.username;
+            lib.token = m_cfg.token;
+            lib.apiKey = m_cfg.apiKey;
+            m_cfg.activeLibraryId = lib.id;
+            return;
+        }
+    }
+    MangaLibraryProfile p;
+    p.id = QStringLiteral("kavita_default");
+    p.name = (m_cfg.authMode == QLatin1String("opds")) ? QStringLiteral("OPDS Catalog") : QStringLiteral("Kavita");
+    p.type = MangaLibraryType::Kavita;
+    p.serverUrl = m_cfg.serverUrl;
+    p.authMode = m_cfg.authMode;
+    p.opdsUrl = m_cfg.opdsUrl;
+    p.username = m_cfg.username;
+    p.token = m_cfg.token;
+    p.apiKey = m_cfg.apiKey;
+    m_cfg.libraries.prepend(p);
+    m_cfg.activeLibraryId = p.id;
+}
+
+void MangaDeckWindow::rebuildLibrarySwitcherBar() {
+    if (!m_librarySwitcherLay)
+        return;
+    while (m_librarySwitcherLay->count() > 0) {
+        auto *it = m_librarySwitcherLay->takeAt(0);
+        if (QWidget *w = it->widget()) {
+            w->hide();
+            w->setParent(nullptr);
+            w->deleteLater();
+        }
+        delete it;
+    }
+
+    for (const auto &lib : std::as_const(m_cfg.libraries)) {
+        const QString icon = (lib.type == MangaLibraryType::Suwayomi)
+                                 ? QStringLiteral("⚡ ")
+                                 : ((lib.type == MangaLibraryType::MangayomiJs) ? QStringLiteral("📜 ")
+                                                                                : QStringLiteral("📚 "));
+        QString safeName = lib.name;
+        safeName.replace(QLatin1Char('&'), QStringLiteral("&&"));
+        auto *btn = new QPushButton(icon + safeName, m_librarySwitcherBar);
+        btn->setCheckable(true);
+        btn->setMinimumHeight(36);
+        btn->setChecked(!m_showingLibraryManager && lib.id == m_cfg.activeLibraryId);
+        const QString id = lib.id;
+        connect(btn, &QPushButton::clicked, this, [this, id]() {
+            activateLibraryProfile(id);
+        });
+        m_librarySwitcherLay->addWidget(btn);
+    }
+
+    auto *mgrBtn = new QPushButton(QStringLiteral("+ Libraries"), m_librarySwitcherBar);
+    mgrBtn->setCheckable(true);
+    mgrBtn->setMinimumHeight(36);
+    mgrBtn->setChecked(m_showingLibraryManager);
+    connect(mgrBtn, &QPushButton::clicked, this, [this]() {
+        openLibraryManager(MangaLibraryType::Suwayomi);
+    });
+    m_librarySwitcherLay->addWidget(mgrBtn);
+    m_librarySwitcherLay->addStretch(1);
+}
+
+void MangaDeckWindow::rebuildLibraryManagerList() {
+    if (!m_libMgrList)
+        return;
+    m_libMgrList->clear();
+    for (int i = 0; i < m_cfg.libraries.size(); ++i) {
+        const auto &lib = m_cfg.libraries[i];
+        auto *it = new QListWidgetItem();
+        it->setSizeHint(QSize(0, 62));
+        m_libMgrList->addItem(it);
+
+        auto *rowW = new QWidget(m_libMgrList);
+        auto *rowLay = new QHBoxLayout(rowW);
+        rowLay->setContentsMargins(8, 4, 8, 4);
+        rowLay->setSpacing(6);
+
+        QString detail = mangaLibraryTypeLabel(lib.type);
+        if (!lib.serverUrl.isEmpty())
+            detail += QStringLiteral(" · ") + lib.serverUrl;
+        else if (!lib.repoUrls.isEmpty())
+            detail += QStringLiteral(" · %1 repo(s)").arg(lib.repoUrls.size());
+
+        auto *lbl = new QLabel(lib.name + QLatin1Char('\n') + detail, rowW);
+        lbl->setWordWrap(false);
+
+        auto *openBtn = new QPushButton(QStringLiteral("Open"), rowW);
+        openBtn->setMinimumWidth(68);
+        const QString id = lib.id;
+        connect(openBtn, &QPushButton::clicked, this, [this, id]() {
+            activateLibraryProfile(id);
+        });
+
+        auto *delBtn = new QPushButton(QStringLiteral("✕"), rowW);
+        delBtn->setObjectName(QStringLiteral("DangerButton"));
+        delBtn->setFixedSize(40, 38);
+        connect(delBtn, &QPushButton::clicked, this, [this, id]() {
+            for (int k = 0; k < m_cfg.libraries.size(); ++k) {
+                if (m_cfg.libraries[k].id == id) {
+                    m_cfg.libraries.removeAt(k);
+                    break;
+                }
+            }
+            if (m_cfg.activeLibraryId == id)
+                m_cfg.activeLibraryId = m_cfg.libraries.isEmpty() ? QString() : m_cfg.libraries.first().id;
+            saveConfig();
+            rebuildLibrarySwitcherBar();
+            rebuildLibraryManagerList();
+        });
+
+        rowLay->addWidget(lbl, 1);
+        rowLay->addWidget(openBtn);
+        rowLay->addWidget(delBtn);
+        m_libMgrList->setItemWidget(it, rowW);
+    }
+}
+
+void MangaDeckWindow::openLibraryManager(MangaLibraryType preselectType) {
+    m_showingLibraryManager = true;
+    rebuildLibrarySwitcherBar();
+    rebuildLibraryManagerList();
+    if (m_newLibTypeCombo) {
+        const int idx = m_newLibTypeCombo->findData(mangaLibraryTypeKey(preselectType));
+        if (idx >= 0)
+            m_newLibTypeCombo->setCurrentIndex(idx);
+    }
+    if (m_libBackendStack)
+        m_libBackendStack->setCurrentIndex(2);
+    switchModeTab(0);
+}
+
+void MangaDeckWindow::createNewLibraryProfile() {
+    duoshared::DuoOskWatcher::hideOsk();
+    const MangaLibraryType type = parseMangaLibraryType(
+        m_newLibTypeCombo ? m_newLibTypeCombo->currentData().toString() : QStringLiteral("suwayomi"));
+    QString name = m_newLibNameEdit ? m_newLibNameEdit->text().trimmed() : QString();
+    const QString url = m_newLibUrlEdit ? m_newLibUrlEdit->text().trimmed() : QString();
+    const QString user = m_newLibUserEdit ? m_newLibUserEdit->text().trimmed() : QString();
+    const QString pass = m_newLibPassEdit ? m_newLibPassEdit->text() : QString();
+
+    if (name.isEmpty())
+        name = mangaLibraryTypeLabel(type);
+
+    if (type == MangaLibraryType::Suwayomi && url.isEmpty()) {
+        if (m_libMgrStatusLabel)
+            m_libMgrStatusLabel->setText(QStringLiteral("Please enter your Suwayomi-Server URL (e.g. http://127.0.0.1:4567)."));
+        return;
+    }
+
+    if (type == MangaLibraryType::Kavita) {
+        m_cfg.serverUrl = KavitaClient::normalizeUrl(url);
+        m_cfg.username = user;
+        m_serverEdit->setText(m_cfg.serverUrl);
+        m_userEdit->setText(user);
+        m_passEdit->setText(pass);
+        m_rootStack->setCurrentIndex(0);
+        if (!url.isEmpty() && !user.isEmpty() && !pass.isEmpty())
+            onLogin();
+        return;
+    }
+
+    MangaLibraryProfile p;
+    p.id = QStringLiteral("lib_") + QUuid::createUuid().toString(QUuid::Id128).left(10);
+    p.name = name;
+    p.type = type;
+    if (type == MangaLibraryType::Suwayomi) {
+        p.serverUrl = SuwayomiClient::normalizeUrl(url);
+        p.username = user;
+        p.password = pass;
+    } else if (!url.isEmpty()) {
+        p.repoUrls.append(url);
+    }
+
+    m_cfg.libraries.append(p);
+    m_cfg.activeLibraryId = p.id;
+    saveConfig();
+
+    if (m_newLibNameEdit) m_newLibNameEdit->clear();
+    if (m_newLibUrlEdit) m_newLibUrlEdit->clear();
+    if (m_newLibUserEdit) m_newLibUserEdit->clear();
+    if (m_newLibPassEdit) m_newLibPassEdit->clear();
+    if (m_libMgrStatusLabel)
+        m_libMgrStatusLabel->setText(QStringLiteral("Created library '%1'.").arg(p.name));
+
+    activateLibraryProfile(p.id);
+}
+
+void MangaDeckWindow::activateLibraryProfile(const QString &libId) {
+    const MangaLibraryProfile *lib = m_cfg.findLibrary(libId);
+    if (!lib)
+        return;
+
+    m_showingLibraryManager = false;
+    m_cfg.activeLibraryId = lib->id;
+    saveConfig();
+    rebuildLibrarySwitcherBar();
+    switchModeTab(0);
+
+    if (lib->type == MangaLibraryType::Kavita) {
+        m_cfg.serverUrl = lib->serverUrl;
+        m_cfg.authMode = lib->authMode;
+        m_cfg.opdsUrl = lib->opdsUrl;
+        m_cfg.username = lib->username;
+        m_cfg.token = lib->token;
+        m_cfg.apiKey = lib->apiKey;
+        m_client->setConfig(m_cfg);
+        m_libBackendStack->setCurrentIndex(0);
+        m_headerBar->setUserText(lib->name);
+        m_settingsAcctLabel->setText(QStringLiteral("%1 (%2)").arg(lib->name, lib->serverUrl));
+        updateOpdsUiChrome();
+        fetchOnlineHome();
+        return;
+    }
+
+    // External backend (Suwayomi / Tachiyomi OR Mangayomi JS)
+    m_activeExtLibId = lib->id;
+    m_activeExtType = lib->type;
+    m_libBackendStack->setCurrentIndex(1);
+    m_headerBar->setUserText(lib->name);
+    m_settingsAcctLabel->setText(QStringLiteral("%1 · %2")
+                                     .arg(lib->name,
+                                          lib->type == MangaLibraryType::Suwayomi ? lib->serverUrl
+                                                                                  : QStringLiteral("On-Device QuickJS")));
+
+    m_extLibraryMangas.clear();
+    m_extBrowseMangas.clear();
+    m_extGlobalMangas.clear();
+    m_extCatalog.clear();
+    m_extSources.clear();
+    m_extChapters.clear();
+    m_hasSelectedExtSeries = false;
+    m_selectedExtChapterRow = -1;
+    m_extLibraryList->clear();
+    m_extBrowseList->clear();
+    m_extGlobalList->clear();
+    m_extCatalogList->clear();
+    m_extChaptersList->clear();
+    m_extSourceCombo->clear();
+    m_extTitleLabel->setText(QStringLiteral("Select a Manga"));
+    m_extCoverLabel->setPixmap(QPixmap());
+    m_extCoverLabel->setText(QStringLiteral("Cover"));
+    m_extReadBtn->setEnabled(false);
+    m_extSaveLibBtn->setEnabled(false);
+    m_extDownloadBtn->setEnabled(false);
+
+    if (lib->type == MangaLibraryType::Suwayomi) {
+        m_extRepoEdit->setPlaceholderText(QStringLiteral("Paste Tachiyomi / Mihon repo index.min.json URL..."));
+        m_extMetaLabel->setText(QStringLiteral("Connected to Suwayomi: %1").arg(lib->serverUrl));
+        m_suwayomi->setProfile(*lib);
+        setLoading(true);
+        m_suwayomi->fetchLibraryMangas();
+        m_suwayomi->fetchSources();
+        m_suwayomi->fetchExtensionRepos();
+        m_suwayomi->fetchExtensions();
+    } else {
+        m_extRepoEdit->setPlaceholderText(QStringLiteral("Paste Mangayomi JS repo index.json URL..."));
+        m_extMetaLabel->setText(QStringLiteral("On-Device QuickJS-NG engine · Zero server required."));
+        refreshJsSavedLibrary();
+        refreshJsInstalledSources();
+        if (!lib->repoUrls.isEmpty()) {
+            m_extRepoStatusLabel->setText(QStringLiteral("%1 repo(s) configured — syncing...").arg(lib->repoUrls.size()));
+            setLoading(true);
+            for (const QString &r : lib->repoUrls)
+                m_mangayomi->fetchRepository(lib->id, r);
+        } else {
+            m_extRepoStatusLabel->setText(
+                QStringLiteral("No JS repos added yet. Paste a Mangayomi index.json repo URL above."));
+        }
+    }
+}
+
+void MangaDeckWindow::switchExtSubTab(int idx) {
+    if (!m_extLeftStack)
+        return;
+    m_extLeftStack->setCurrentIndex(idx);
+    m_extSubLibraryBtn->setChecked(idx == 0);
+    m_extSubBrowseBtn->setChecked(idx == 1);
+    m_extSubGlobalBtn->setChecked(idx == 2);
+    m_extSubExtBtn->setChecked(idx == 3);
+}
+
+void MangaDeckWindow::triggerExtBrowse(const QString &mode) {
+    if (!m_extSourceCombo || m_extSourceCombo->currentIndex() < 0)
+        return;
+    const QString srcId = m_extSourceCombo->currentData().toString();
+    if (srcId.isEmpty())
+        return;
+    const QString q = m_extSourceSearchEdit ? m_extSourceSearchEdit->text().trimmed() : QString();
+    m_extBrowseMangas.clear();
+    m_extBrowseList->clear();
+    setLoading(true);
+    if (m_activeExtType == MangaLibraryType::Suwayomi)
+        m_suwayomi->fetchSourceManga(srcId, mode.toUpper(), 1, q);
+    else
+        m_mangayomi->fetchMangaList(m_activeExtLibId, srcId, mode.toLower(), 1, q);
+}
+
+void MangaDeckWindow::triggerExtAddRepo() {
+    duoshared::DuoOskWatcher::hideOsk();
+    const QString repoUrl = m_extRepoEdit ? m_extRepoEdit->text().trimmed() : QString();
+    if (repoUrl.isEmpty())
+        return;
+
+    if (m_activeExtType == MangaLibraryType::Suwayomi) {
+        QStringList next = m_suwayomiRepos;
+        if (!next.contains(repoUrl))
+            next.append(repoUrl);
+        m_extRepoStatusLabel->setText(QStringLiteral("Saving Tachiyomi repo to Suwayomi..."));
+        setLoading(true);
+        m_suwayomi->saveExtensionRepos(next);
+    } else {
+        if (auto *lib = m_cfg.findLibraryMut(m_activeExtLibId)) {
+            if (!lib->repoUrls.contains(repoUrl)) {
+                lib->repoUrls.append(repoUrl);
+                saveConfig();
+            }
+        }
+        m_extRepoStatusLabel->setText(QStringLiteral("Fetching Mangayomi JS repo..."));
+        setLoading(true);
+        m_mangayomi->fetchRepository(m_activeExtLibId, repoUrl);
+    }
+    m_extRepoEdit->clear();
+}
+
+void MangaDeckWindow::rebuildExtCatalogList() {
+    if (!m_extCatalogList)
+        return;
+    m_extCatalogList->clear();
+    for (int i = 0; i < m_extCatalog.size(); ++i) {
+        const auto &ext = m_extCatalog[i];
+        auto *it = new QListWidgetItem();
+        it->setSizeHint(QSize(0, 62));
+        m_extCatalogList->addItem(it);
+
+        auto *rowW = new QWidget(m_extCatalogList);
+        auto *rowLay = new QHBoxLayout(rowW);
+        rowLay->setContentsMargins(8, 4, 8, 4);
+        rowLay->setSpacing(6);
+
+        QString meta = ext.lang.toUpper();
+        if (!ext.version.isEmpty())
+            meta += QStringLiteral(" · v") + ext.version;
+        if (ext.installed)
+            meta += ext.hasUpdate ? QStringLiteral(" · Update available") : QStringLiteral(" · Installed");
+
+        auto *lbl = new QLabel(ext.name + QLatin1Char('\n') + meta, rowW);
+        lbl->setWordWrap(false);
+
+        auto *actBtn = new QPushButton(
+            ext.installed ? (ext.hasUpdate ? QStringLiteral("Update") : QStringLiteral("Uninstall"))
+                          : QStringLiteral("Install"),
+            rowW);
+        actBtn->setObjectName(ext.installed && !ext.hasUpdate ? QStringLiteral("DangerButton")
+                                                              : QStringLiteral("PrimaryButton"));
+        actBtn->setMinimumWidth(88);
+        connect(actBtn, &QPushButton::clicked, this, [this, i, actBtn]() {
+            if (i < 0 || i >= m_extCatalog.size())
+                return;
+            const auto extCopy = m_extCatalog[i];
+            actBtn->setEnabled(false);
+            setLoading(true);
+            if (m_activeExtType == MangaLibraryType::Suwayomi) {
+                if (extCopy.installed && extCopy.hasUpdate)
+                    m_suwayomi->updateExtension(extCopy.id, false, true, false);
+                else if (extCopy.installed)
+                    m_suwayomi->updateExtension(extCopy.id, false, false, true);
+                else
+                    m_suwayomi->updateExtension(extCopy.id, true, false, false);
+            } else {
+                if (extCopy.installed && !extCopy.hasUpdate)
+                    m_mangayomi->uninstallExtension(m_activeExtLibId, extCopy.id);
+                else
+                    m_mangayomi->installExtension(m_activeExtLibId, extCopy);
+            }
+        });
+
+        rowLay->addWidget(lbl, 1);
+        rowLay->addWidget(actBtn);
+        m_extCatalogList->setItemWidget(it, rowW);
+    }
+}
+
+void MangaDeckWindow::rebuildExtChaptersList() {
+    if (!m_extChaptersList)
+        return;
+    m_extChaptersList->clear();
+    for (const auto &ch : std::as_const(m_extChapters))
+        m_extChaptersList->addItem(formatChapterRow(ch));
+}
+
+void MangaDeckWindow::selectExternalSeries(const KavitaSeries &series) {
+    m_selectedExtSeries = series;
+    m_hasSelectedExtSeries = true;
+    m_selectedExtChapterRow = 0;
+
+    m_extTitleLabel->setText(series.displayTitle());
+    m_extMetaLabel->setText(QStringLiteral("Loading details & chapters..."));
+    m_extCoverLabel->setPixmap(QPixmap());
+    m_extCoverLabel->setText(QStringLiteral("..."));
+    const QMap<QString, QString> hdrs = (m_activeExtType == MangaLibraryType::Suwayomi) ? m_suwayomi->authHeaders()
+                                                                                         : QMap<QString, QString>{};
+    if (!series.coverUrl.isEmpty()) {
+        m_expectedExtCoverKey = seriesCoverCacheKey(series);
+        m_client->requestCover(m_expectedExtCoverKey, series.coverUrl, hdrs);
+    }
+    if (m_stageWin)
+        m_stageWin->showSeriesIdle(series, hdrs);
+
+    m_extChapters.clear();
+    m_extChaptersList->clear();
+    m_extReadBtn->setEnabled(false);
+    m_extSaveLibBtn->setEnabled(false);
+    m_extDownloadBtn->setEnabled(false);
+    setLoading(true);
+
+    if (m_activeExtType == MangaLibraryType::Suwayomi)
+        m_suwayomi->fetchMangaDetailAndChapters(series.suwayomiMangaId);
+    else
+        m_mangayomi->fetchMangaDetail(m_activeExtLibId, series.externalSourceId, series.externalUrl);
+}
+
+void MangaDeckWindow::openExternalChapterAtRow(int row, int startPage) {
+    if (!m_stageWin || row < 0 || row >= m_extChapters.size())
+        return;
+    m_readingExternal = true;
+    m_selectedExtChapterRow = row;
+    if (m_extChaptersList && row < m_extChaptersList->count())
+        m_extChaptersList->setCurrentRow(row);
+
+    const KavitaChapter &ch = m_extChapters[row];
+    if (!ch.externalPageUrls.isEmpty() || ch.isDownloadedOffline) {
+        m_stageWin->openChapter(ch, startPage);
+        switchModeTab(1);
+        return;
+    }
+    requestExternalChapterPages(row, QStringLiteral("open"), startPage);
+}
+
+void MangaDeckWindow::requestExternalChapterPages(int row, const QString &action, int startPage) {
+    if (row < 0 || row >= m_extChapters.size())
+        return;
+    const KavitaChapter &ch = m_extChapters[row];
+    if (action == QLatin1String("prefetch")) {
+        m_pendingExternalPrefetchRow = row;
+    } else {
+        m_pendingExternalOpenRow = row;
+        m_pendingExternalStartPage = startPage;
+        m_pendingExternalAction = action;
+        setLoading(true);
+    }
+    const QString tag = QStringLiteral("%1:%2").arg(action).arg(row);
+    if (ch.externalBackend == QLatin1String("suwayomi"))
+        m_suwayomi->fetchChapterPages(ch.suwayomiChapterId, tag);
+    else
+        m_mangayomi->fetchChapterPages(ch.externalLibraryId, ch.externalSourceId, ch.externalChapterUrl, tag);
+}
+
+void MangaDeckWindow::refreshJsInstalledSources() {
+    const QVector<MangaExtensionMeta> installed = KavitaConfigStore::loadInstalledJsPlugins(m_activeExtLibId);
+    m_extSources.clear();
+    m_syncingUi = true;
+    m_extSourceCombo->clear();
+    for (const auto &ext : installed) {
+        MangaSourceMeta s;
+        s.id = ext.id;
+        s.name = ext.name;
+        s.lang = ext.lang;
+        s.iconUrl = ext.iconUrl;
+        s.supportsLatest = true;
+        s.isSuwayomi = false;
+        m_extSources.append(s);
+        m_extSourceCombo->addItem(QStringLiteral("%1 (%2)").arg(s.name, s.lang.toUpper()), s.id);
+    }
+    m_syncingUi = false;
+}
+
+void MangaDeckWindow::refreshJsSavedLibrary() {
+    m_extLibraryMangas = KavitaConfigStore::loadSavedJsManga(m_activeExtLibId);
+    populateSeriesList(m_extLibraryList, m_extLibraryMangas);
+}
+
+// --- Suwayomi / Tachiyomi Slots ---
+
+void MangaDeckWindow::onSuwayomiReposLoaded(bool ok, const QStringList &repos, const QString &error) {
+    if (!ok) {
+        m_extRepoStatusLabel->setText(QStringLiteral("Suwayomi repo query failed: %1").arg(error));
+        return;
+    }
+    m_suwayomiRepos = repos;
+    m_extRepoStatusLabel->setText(repos.isEmpty()
+                                      ? QStringLiteral("No Tachiyomi repos configured on Suwayomi yet. Paste an index.min.json URL above.")
+                                      : QStringLiteral("%1 Tachiyomi repo(s) active on Suwayomi.").arg(repos.size()));
+}
+
+void MangaDeckWindow::onSuwayomiReposSaved(bool ok, const QStringList &repos, const QString &error) {
+    setLoading(false);
+    if (!ok) {
+        m_extRepoStatusLabel->setText(QStringLiteral("Failed to save repo: %1").arg(error));
+        return;
+    }
+    m_suwayomiRepos = repos;
+    m_extRepoStatusLabel->setText(QStringLiteral("Repo saved (%1 active) — fetching extensions...").arg(repos.size()));
+    setLoading(true);
+    m_suwayomi->fetchExtensions();
+}
+
+void MangaDeckWindow::onSuwayomiExtensionsLoaded(bool ok, const QVector<MangaExtensionMeta> &extensions, const QString &error) {
+    setLoading(false);
+    if (!ok) {
+        m_extRepoStatusLabel->setText(QStringLiteral("Extension fetch failed: %1").arg(error));
+        return;
+    }
+    m_extCatalog = extensions;
+    m_extRepoStatusLabel->setText(QStringLiteral("%1 Tachiyomi extension(s) available (%2 repo(s)).")
+                                      .arg(extensions.size())
+                                      .arg(m_suwayomiRepos.size()));
+    rebuildExtCatalogList();
+}
+
+void MangaDeckWindow::onSuwayomiExtensionUpdated(bool ok, const MangaExtensionMeta &ext, const QString &error) {
+    setLoading(false);
+    if (!ok) {
+        m_extRepoStatusLabel->setText(QStringLiteral("Extension action failed: %1").arg(error));
+        rebuildExtCatalogList();
+        return;
+    }
+    for (auto &it : m_extCatalog) {
+        if (it.id == ext.id) {
+            it = ext;
+            break;
+        }
+    }
+    m_extRepoStatusLabel->setText(
+        ext.installed ? QStringLiteral("Installed %1 (%2).").arg(ext.name, ext.version)
+                      : QStringLiteral("Uninstalled %1.").arg(ext.name));
+    rebuildExtCatalogList();
+    m_suwayomi->fetchSources();
+}
+
+void MangaDeckWindow::onSuwayomiSourcesLoaded(bool ok, const QVector<MangaSourceMeta> &sources, const QString &error) {
+    setLoading(false);
+    if (!ok) {
+        m_extMetaLabel->setText(QStringLiteral("Sources error: %1").arg(error));
+        return;
+    }
+    m_extSources = sources;
+    m_syncingUi = true;
+    m_extSourceCombo->clear();
+    for (const auto &s : sources) {
+        const QString label = (!s.lang.isEmpty() && !s.name.contains(QLatin1Char('(')))
+                                  ? QStringLiteral("%1 (%2)").arg(s.name, s.lang.toUpper())
+                                  : s.name;
+        m_extSourceCombo->addItem(label, s.id);
+    }
+    m_syncingUi = false;
+    if (!sources.isEmpty() && m_extBrowseMangas.isEmpty())
+        triggerExtBrowse(QStringLiteral("popular"));
+}
+
+void MangaDeckWindow::onSuwayomiSourceMangaLoaded(const QString &,
+                                                  const QString &mode,
+                                                  int,
+                                                  bool ok,
+                                                  const QVector<KavitaSeries> &mangas,
+                                                  bool,
+                                                  const QString &error) {
+    setLoading(false);
+    if (!ok) {
+        m_extMetaLabel->setText(QStringLiteral("Source browse failed: %1").arg(error));
+        return;
+    }
+    const auto hdrs = m_suwayomi->authHeaders();
+    if (mode == QLatin1String("SEARCH") && m_extLeftStack->currentIndex() == 2) {
+        for (const auto &m : mangas)
+            m_extGlobalMangas.append(m);
+        populateSeriesList(m_extGlobalList, m_extGlobalMangas, hdrs);
+    } else {
+        m_extBrowseMangas = mangas;
+        populateSeriesList(m_extBrowseList, m_extBrowseMangas, hdrs);
+    }
+}
+
+void MangaDeckWindow::onSuwayomiLibraryLoaded(bool ok, const QVector<KavitaSeries> &mangas, const QString &error) {
+    setLoading(false);
+    if (!ok) {
+        m_extMetaLabel->setText(QStringLiteral("Suwayomi library failed: %1").arg(error));
+        return;
+    }
+    m_extLibraryMangas = mangas;
+    populateSeriesList(m_extLibraryList, m_extLibraryMangas, m_suwayomi->authHeaders());
+}
+
+void MangaDeckWindow::onSuwayomiMangaDetailLoaded(int mangaId,
+                                                  bool ok,
+                                                  const KavitaSeries &series,
+                                                  const QVector<KavitaChapter> &chapters,
+                                                  const QString &error) {
+    setLoading(false);
+    if (!ok || !m_hasSelectedExtSeries || m_selectedExtSeries.suwayomiMangaId != mangaId) {
+        if (!ok && !error.isEmpty())
+            m_extMetaLabel->setText(error);
+        return;
+    }
+    m_selectedExtSeries = series;
+    m_extChapters = chapters;
+    m_client->refreshOfflineIndex();
+    rebuildExtChaptersList();
+
+    QStringList meta;
+    if (!series.author.isEmpty()) meta.append(series.author);
+    if (!series.status.isEmpty()) meta.append(series.status);
+    meta.append(QStringLiteral("%1 chapter(s)").arg(m_extChapters.size()));
+    m_extMetaLabel->setText(meta.join(QStringLiteral(" · ")));
+    m_extReadBtn->setEnabled(!m_extChapters.isEmpty());
+    m_extSaveLibBtn->setEnabled(true);
+    m_extSaveLibBtn->setText(series.inLibrary ? QStringLiteral("✓ In Library") : QStringLiteral("+ Library"));
+    m_extDownloadBtn->setEnabled(!m_extChapters.isEmpty());
+    if (!m_extChapters.isEmpty()) {
+        m_selectedExtChapterRow = 0;
+        m_extChaptersList->setCurrentRow(0);
+    }
+}
+
+void MangaDeckWindow::onSuwayomiLibraryToggled(int mangaId, bool ok, bool inLibrary, const QString &error) {
+    if (!ok) {
+        m_extMetaLabel->setText(QStringLiteral("Library toggle failed: %1").arg(error));
+        return;
+    }
+    if (m_hasSelectedExtSeries && m_selectedExtSeries.suwayomiMangaId == mangaId) {
+        m_selectedExtSeries.inLibrary = inLibrary;
+        m_extSaveLibBtn->setText(inLibrary ? QStringLiteral("✓ In Library") : QStringLiteral("+ Library"));
+    }
+    m_suwayomi->fetchLibraryMangas();
+}
+
+void MangaDeckWindow::onSuwayomiChapterPagesLoaded(int chapterId,
+                                                   const QString &requestTag,
+                                                   bool ok,
+                                                   const QStringList &pageUrls,
+                                                   const QString &error) {
+    const bool isPrefetch = requestTag.startsWith(QLatin1String("prefetch:"));
+    if (!isPrefetch)
+        setLoading(false);
+    if (!ok || pageUrls.isEmpty()) {
+        if (!isPrefetch && !error.isEmpty())
+            m_extMetaLabel->setText(QStringLiteral("Page fetch failed: %1").arg(error));
+        return;
+    }
+
+    int targetRow = -1;
+    for (int i = 0; i < m_extChapters.size(); ++i) {
+        if (m_extChapters[i].suwayomiChapterId == chapterId) {
+            m_extChapters[i].externalPageUrls = pageUrls;
+            m_extChapters[i].pages = pageUrls.size();
+            m_extChapters[i].pageHeaders = m_suwayomi->authHeaders();
+            targetRow = i;
+            break;
+        }
+    }
+    if (targetRow < 0)
+        return;
+
+    if (isPrefetch) {
+        const int hi = std::min(static_cast<int>(pageUrls.size()) - 1, 2);
+        for (int p = 0; p <= hi; ++p)
+            m_client->requestPageImage(m_extChapters[targetRow], p);
+        return;
+    }
+
+    if (m_pendingExternalAction == QLatin1String("download") && targetRow == m_pendingExternalOpenRow) {
+        m_pendingExternalAction.clear();
+        m_downloadingChapterKey = m_extChapters[targetRow].uniqueKey();
+        m_extDownloadBtn->setEnabled(false);
+        m_extDownloadBtn->setText(QStringLiteral("Saving..."));
+        m_client->downloadChapterOffline(m_extChapters[targetRow]);
+    } else if (targetRow == m_pendingExternalOpenRow) {
+        m_pendingExternalAction.clear();
+        m_readingExternal = true;
+        m_selectedExtChapterRow = targetRow;
+        m_stageWin->openChapter(m_extChapters[targetRow], m_pendingExternalStartPage);
+        switchModeTab(1);
+    }
+}
+
+// --- Mangayomi JS Slots ---
+
+void MangaDeckWindow::onJsRepoLoaded(const QString &libraryId,
+                                     const QString &repoUrl,
+                                     bool ok,
+                                     const QVector<MangaExtensionMeta> &extensions,
+                                     const QString &error) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    setLoading(false);
+    if (!ok) {
+        m_extRepoStatusLabel->setText(QStringLiteral("Repo load failed (%1): %2").arg(repoUrl, error));
+        return;
+    }
+    // Merge into catalog by id
+    for (const auto &e : extensions) {
+        bool found = false;
+        for (auto &cur : m_extCatalog) {
+            if (cur.id == e.id) {
+                cur = e;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            m_extCatalog.append(e);
+    }
+    m_extRepoStatusLabel->setText(QStringLiteral("%1 Mangayomi JS extension(s) available.").arg(m_extCatalog.size()));
+    rebuildExtCatalogList();
+}
+
+void MangaDeckWindow::onJsExtensionInstalled(const QString &libraryId,
+                                             bool ok,
+                                             const MangaExtensionMeta &ext,
+                                             const QString &error) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    setLoading(false);
+    if (!ok) {
+        m_extRepoStatusLabel->setText(QStringLiteral("Install failed: %1").arg(error));
+        rebuildExtCatalogList();
+        return;
+    }
+    for (auto &cur : m_extCatalog) {
+        if (cur.id == ext.id) {
+            cur = ext;
+            break;
+        }
+    }
+    m_extRepoStatusLabel->setText(QStringLiteral("Installed %1 (QuickJS verified).").arg(ext.name));
+    rebuildExtCatalogList();
+    refreshJsInstalledSources();
+}
+
+void MangaDeckWindow::onJsExtensionUninstalled(const QString &libraryId, const QString &extId) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    setLoading(false);
+    for (auto &cur : m_extCatalog) {
+        if (cur.id == extId) {
+            cur.installed = false;
+            cur.hasUpdate = false;
+            break;
+        }
+    }
+    m_extRepoStatusLabel->setText(QStringLiteral("Uninstalled extension '%1'.").arg(extId));
+    rebuildExtCatalogList();
+    refreshJsInstalledSources();
+}
+
+void MangaDeckWindow::onJsMangaListLoaded(const QString &libraryId,
+                                          const QString &,
+                                          const QString &,
+                                          int,
+                                          bool ok,
+                                          const QVector<KavitaSeries> &mangas,
+                                          bool,
+                                          const QString &error) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    setLoading(false);
+    if (!ok) {
+        m_extMetaLabel->setText(QStringLiteral("Extension error: %1").arg(error));
+        return;
+    }
+    m_extBrowseMangas = mangas;
+    populateSeriesList(m_extBrowseList, m_extBrowseMangas);
+}
+
+void MangaDeckWindow::onJsGlobalSearchChunk(const QString &libraryId,
+                                            const QString &,
+                                            const QString &,
+                                            const QVector<KavitaSeries> &mangas) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    for (const auto &m : mangas)
+        m_extGlobalMangas.append(m);
+    populateSeriesList(m_extGlobalList, m_extGlobalMangas);
+}
+
+void MangaDeckWindow::onJsGlobalSearchFinished(const QString &libraryId, int totalMatches) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    setLoading(false);
+    m_extMetaLabel->setText(QStringLiteral("Global search finished: %1 match(es).").arg(totalMatches));
+}
+
+void MangaDeckWindow::onJsMangaDetailLoaded(const QString &libraryId,
+                                            const QString &extId,
+                                            bool ok,
+                                            const KavitaSeries &series,
+                                            const QVector<KavitaChapter> &chapters,
+                                            const QString &error) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    setLoading(false);
+    if (!ok) {
+        m_extMetaLabel->setText(QStringLiteral("Detail fetch failed: %1").arg(error));
+        return;
+    }
+    if (!m_hasSelectedExtSeries || m_selectedExtSeries.externalSourceId != extId)
+        return;
+
+    m_selectedExtSeries = series;
+    m_extChapters = chapters;
+    rebuildExtChaptersList();
+
+    QStringList meta;
+    if (!series.author.isEmpty()) meta.append(series.author);
+    if (!series.status.isEmpty()) meta.append(series.status);
+    meta.append(QStringLiteral("%1 chapter(s)").arg(m_extChapters.size()));
+    m_extMetaLabel->setText(meta.join(QStringLiteral(" · ")));
+    m_extReadBtn->setEnabled(!m_extChapters.isEmpty());
+    m_extSaveLibBtn->setEnabled(true);
+    m_extSaveLibBtn->setText(series.inLibrary ? QStringLiteral("✓ In Library") : QStringLiteral("+ Library"));
+    m_extDownloadBtn->setEnabled(!m_extChapters.isEmpty());
+    if (!m_extChapters.isEmpty()) {
+        m_selectedExtChapterRow = 0;
+        m_extChaptersList->setCurrentRow(0);
+    }
+}
+
+void MangaDeckWindow::onJsChapterPagesLoaded(const QString &libraryId,
+                                             const QString &,
+                                             const QString &chapterUrl,
+                                             const QString &requestTag,
+                                             bool ok,
+                                             const QStringList &pageUrls,
+                                             const QMap<QString, QString> &headers,
+                                             const QString &error) {
+    if (libraryId != m_activeExtLibId)
+        return;
+    const bool isPrefetch = requestTag.startsWith(QLatin1String("prefetch:"));
+    if (!isPrefetch)
+        setLoading(false);
+    if (!ok || pageUrls.isEmpty()) {
+        if (!isPrefetch && !error.isEmpty())
+            m_extMetaLabel->setText(QStringLiteral("Page list error: %1").arg(error));
+        return;
+    }
+
+    int targetRow = -1;
+    for (int i = 0; i < m_extChapters.size(); ++i) {
+        if (m_extChapters[i].externalChapterUrl == chapterUrl) {
+            m_extChapters[i].externalPageUrls = pageUrls;
+            m_extChapters[i].pages = pageUrls.size();
+            m_extChapters[i].pageHeaders = headers;
+            targetRow = i;
+            break;
+        }
+    }
+    if (targetRow < 0)
+        return;
+
+    if (isPrefetch) {
+        const int hi = std::min(static_cast<int>(pageUrls.size()) - 1, 2);
+        for (int p = 0; p <= hi; ++p)
+            m_client->requestPageImage(m_extChapters[targetRow], p);
+        return;
+    }
+
+    if (m_pendingExternalAction == QLatin1String("download") && targetRow == m_pendingExternalOpenRow) {
+        m_pendingExternalAction.clear();
+        m_downloadingChapterKey = m_extChapters[targetRow].uniqueKey();
+        m_extDownloadBtn->setEnabled(false);
+        m_extDownloadBtn->setText(QStringLiteral("Saving..."));
+        m_client->downloadChapterOffline(m_extChapters[targetRow]);
+    } else if (targetRow == m_pendingExternalOpenRow) {
+        m_pendingExternalAction.clear();
+        m_readingExternal = true;
+        m_selectedExtChapterRow = targetRow;
+        m_stageWin->openChapter(m_extChapters[targetRow], m_pendingExternalStartPage);
+        switchModeTab(1);
+    }
 }
 
 } // namespace duomanga

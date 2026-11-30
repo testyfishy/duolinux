@@ -360,6 +360,8 @@ private:
     QCheckBox *m_continuousScrollCheck = nullptr;
     duoshared::TouchSlider *m_scrollSpeedSlider = nullptr;
     QLabel *m_scrollSpeedLabel = nullptr;
+    duoshared::TouchSlider *m_stickAccelSlider = nullptr;
+    QLabel *m_stickAccelLabel = nullptr;
     duoshared::TouchSlider *m_fontSizeSlider = nullptr;
     QLabel *m_fontSizeLabel = nullptr;
     duoshared::TouchSlider *m_lineHeightSlider = nullptr;

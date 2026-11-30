@@ -134,7 +134,8 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.scrollStick = obj.value(QStringLiteral("scrollStick")).toString(cfg.scrollStick);
     cfg.dpadScrollMode = obj.value(QStringLiteral("dpadScrollMode")).toString(cfg.dpadScrollMode);
     cfg.continuousScroll = obj.value(QStringLiteral("continuousScroll")).toBool(true);
-    cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(cfg.scrollSpeed), 1, 5);
+    cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(cfg.scrollSpeed), 1, 10);
+    cfg.stickAcceleration = std::clamp(obj.value(QStringLiteral("stickAcceleration")).toInt(cfg.stickAcceleration), 0, 100);
     cfg.fontSizePx = std::clamp(obj.value(QStringLiteral("fontSizePx")).toInt(cfg.fontSizePx), 16, 36);
     cfg.lineHeightPct = std::clamp(obj.value(QStringLiteral("lineHeightPct")).toInt(cfg.lineHeightPct), 125, 200);
     cfg.allowSelfSignedSsl = obj.value(QStringLiteral("allowSelfSignedSsl")).toBool(false);
@@ -210,6 +211,7 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("dpadScrollMode"), cfg.dpadScrollMode);
     obj.insert(QStringLiteral("continuousScroll"), cfg.continuousScroll);
     obj.insert(QStringLiteral("scrollSpeed"), cfg.scrollSpeed);
+    obj.insert(QStringLiteral("stickAcceleration"), cfg.stickAcceleration);
     obj.insert(QStringLiteral("fontSizePx"), cfg.fontSizePx);
     obj.insert(QStringLiteral("lineHeightPct"), cfg.lineHeightPct);
     obj.insert(QStringLiteral("allowSelfSignedSsl"), cfg.allowSelfSignedSsl);
