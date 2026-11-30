@@ -16,8 +16,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SYSROOT=/srv/duo-arm64-sysroot
-WORK="$HOME/duo-build/inputplumber"
-VERSION=0.82.0
+WORK="$HOME/duo-build/inputplumber-0.85"
+VERSION=0.85.0
 TARGET=aarch64-unknown-linux-gnu
 
 if [ ! -f "$SYSROOT/usr/lib/aarch64-linux-gnu/libdbus-1.so" ]; then
@@ -49,14 +49,14 @@ export PKG_CONFIG_ALLOW_CROSS=1
 export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
 export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig"
 export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$SYSROOT -I$SYSROOT/usr/include -I$SYSROOT/usr/include/aarch64-linux-gnu"
-export RUSTFLAGS="-C link-arg=-L$SYSROOT/usr/lib/aarch64-linux-gnu -C link-arg=-Wl,-rpath-link,$SYSROOT/usr/lib/aarch64-linux-gnu"
+export RUSTFLAGS="-C link-arg=--sysroot=$SYSROOT -C link-arg=-L$SYSROOT/usr/lib/aarch64-linux-gnu -C link-arg=-Wl,-rpath-link,$SYSROOT/usr/lib/aarch64-linux-gnu"
 # crates that compile C (hidapi) need the arm64 headers, not the host's.
 # cc-rs reads the underscore form of the target in the variable name.
 export CFLAGS_aarch64_unknown_linux_gnu="-I$SYSROOT/usr/include -I$SYSROOT/usr/include/aarch64-linux-gnu"
 export CXXFLAGS_aarch64_unknown_linux_gnu="$CFLAGS_aarch64_unknown_linux_gnu"
 export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 
-cargo build --release --locked --target "$TARGET"
+cargo build --release --locked --target "$TARGET" --bin inputplumber
 
 BIN="target/$TARGET/release/inputplumber"
 file "$BIN"

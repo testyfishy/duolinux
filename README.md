@@ -24,7 +24,7 @@
 - **True Dual-Screen UX:** Vblank-synced `DSI-1` top *Stage* (`59.8121 Hz`) + `DP-1` bottom *Deck* (`59.8123 Hz`, HW cursor `plane-2`), icon-free top desktop, rearrangeable **9-app bottom touch grid**, and automatic KWin Wayland window routing.
 - **Native C++20 Stack — Zero Python Bloat:** 7 dual-screen **DuoStack** Qt 6 / `libmpv2` media & reader apps, custom Gboard-style Wayland OSK with **offline `whisper.cpp` voice dictation & LRA haptics**, pure **AMOLED Black `DuoLite Control`**, and `14.2 MiB` total system daemon RSS.
 - **Full Hardware Enablement:** Adreno 610 (`Mesa 25.0.7` OpenGL 4.6 / Vulkan 1.4), Venus `AR50` 1080p HW video decode/encode, 5 GHz VHT Wi-Fi + Tailscale TUN, calibrated Q6DSP speakers & built-in DMIC, dynamic DDR bandwidth scaling, and 80% hardware charge-limit passthrough.
-- **Measured, Not Guessed:** **`PASS=23 WARN=0 FAIL=0`** on [`duo-health-check.sh`](toolkit/duo-health-check.sh), **`0`** failed systemd units, **`0`** DPU errors/underruns, and **`1.50%`** quiet 8-core idle CPU.
+- **Measured, Not Guessed:** **`PASS=23 WARN=0 FAIL=0`** on [`duo-health-check.sh`](toolkit/duo-health-check.sh), **`0`** failed systemd units, **`0`** DPU errors/underruns, **`0.00 ctx/s`** idle `InputPlumber`, and **`0 RPM`** silent idle fan.
 
 ---
 
@@ -95,7 +95,7 @@ Every core daemon (`duo-fan`, `duo-lid`, `duo-backkey`, `duo-hold-overlay`, `duo
 
 <div align="center">
   <img src="docs/assets/showcase-system-polish.png" alt="DuoLite Control AMOLED Black hub alongside live Wayland hold countdown overlays for 2s Close and 3s Bottom Screen Off" width="100%" />
-  <p><em><strong>DuoLite Control</strong> (AMOLED Black, <code>220 ms</code> startup) paired with the focus-free Wayland <strong><code>duo-hold-overlay</code></strong> countdown ring for <code>2s Close</code> and <code>3s Bottom Screen Off</code>.</em></p>
+  <p><em><strong>DuoLite Control</strong> (AMOLED Black, <code>219 ms</code> startup) paired with the focus-free Wayland <strong><code>duo-hold-overlay</code></strong> countdown ring for <code>2s Close</code> and <code>3s Bottom Screen Off</code>.</em></p>
 </div>
 
 ---
@@ -107,7 +107,8 @@ Every subsystem on `7.2.11-nf` (`0001`–`0094`) is backed by paired A/B hardwar
 | Metric | Measured Result on Duo Lite | Reference |
 |---|---|---|
 | **Kernel + Initrd Boot** | **`2.975 s`** (`-14.982 s` / `6.04×` faster; `36.898 s` to `graphical.target`) | [`FINAL-QUALITY-AUDIT.md`](docs/benchmarks/FINAL-QUALITY-AUDIT.md) |
-| **System Health Gate** | **`PASS=23 WARN=0 FAIL=0`** · `0` failed units · `0` DPU errors/underruns · `1.50%` idle CPU | [`duo-health-check.sh`](toolkit/duo-health-check.sh) |
+| **System Health Gate** | **`PASS=23 WARN=0 FAIL=0`** · `0` failed units · `0` DPU errors/underruns · `cpu0–7` `300 MHz` / GPU `320 MHz` idle | [`duo-health-check.sh`](toolkit/duo-health-check.sh) |
+| **Idle Wakeups & Thermals** | `InputPlumber 0.85.0` **`451.2 → 0.00 ctx/s`** (**`-100%`**, `0.00%` CPU); `pwmfan` **`4,516 → 0 RPM`** / **`162.8 → 0.0` IRQs/s** (`60 °C/54 °C` quiet curve); `IRQ 11` **`-66.5%+`**; all daemons A53 `0-3` (`cpu4–7` `99.3–100%` `cpu-sleep-1-0`) | [`IDLE-EFFICIENCY-AND-THERMALS.md`](docs/benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md) |
 | **DRAM & Storage I/O** | **`4,637.5 MB/s`** `64 MiB` `memmove` (`qcom-bwmon` dynamic DDR) · **`280.0 MB/s`** eMMC · **`43.9 MB/s`** microSD | [`INTERCONNECT-AND-VENUS.md`](docs/benchmarks/INTERCONNECT-AND-VENUS.md) |
 | **Venus `AR50` HW Video** | `60 s` `1080p30` `8 Mbps` HTTP soak at `1.00×` realtime, **`11.3%`** 8-core CPU (**`-94.2%`** proc CPU vs SW, `50.6 °C`); HW encode up to **`3.09×`** faster (`-91.0%` CPU) | [`CONTROLLER-AND-STREAMING-SOAK.md`](docs/benchmarks/CONTROLLER-AND-STREAMING-SOAK.md) |
 | **5 GHz Wi-Fi & `hwmon`** | **`81.73 Mbps`** median DL (`5.49×` vs 2.4 GHz), **`3.96 ms`** median LAN RTT; `0094` WCN3990 fix cuts all-`hwmon` read **`204×`** (`5,235.82 → 25.62 ms`) | [`WIFI-5GHZ.md`](docs/benchmarks/WIFI-5GHZ.md) · [`HARDWARE-AND-PLASMA-POLISH.md`](docs/benchmarks/HARDWARE-AND-PLASMA-POLISH.md) |

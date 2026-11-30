@@ -2,7 +2,24 @@
 
 Measurements taken on the device (SM6125, Debian 13, Plasma 6.3.6, 5.3 GiB RAM).
 
-## Where the memory actually is
+## Current Measured Baseline (Goals 11–13, 2026-11-29)
+
+Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, and A53 core isolation superseded the early Python baseline below (full paired A/B reports in [CPP-DAEMONS-AND-EFFICIENCY.md](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md), [FINAL-QUALITY-AUDIT.md](benchmarks/FINAL-QUALITY-AUDIT.md), and [IDLE-EFFICIENCY-AND-THERMALS.md](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md)):
+
+| Metric | Early Python Baseline | Current Measured (`7.2.11-nf #12`) | Delta |
+|---|---:|---:|---|
+| **Always-on Duo daemons RSS** | `59.6 MiB` (Python 3) | **`14.2 MiB`** (C++20, `0` idle Python procs) | **`-76.2%`** (`-45.4 MiB`) |
+| **`InputPlumber 0.85.0` settled idle** | `~4.4%` 1-core / `451.2 ctx/s` | **`0.00%` CPU / `0.00 ctx/s`** (all 8 threads) | **`-100%`** (`0004-zero-idle-poll.patch`) |
+| **`pwmfan` (`duo-fan` `quiet`) at idle** | `4,516 RPM` / `162.8` GPIO IRQs/s | **`0 RPM` (`pwm1=0`) / `0.0` IRQs/s** (`60 °C / 54 °C`) | **Silent idle**; ramps to `7,852 RPM` at `70–74 °C` load |
+| **`IRQ 11` (`arch_timer`) quiet idle** | `452.9 /s` | **`151.7 /s`** *(before final `dbus0` `-125/s` cut)* | **`-66.5%+`** |
+| **Background daemon CPU placement** | Mixed `0-7` | **All pinned to A53 `0-3`** (`cpu4`–`cpu7` `99.3–100%` `cpu-sleep-1-0`) | Zero big-core housekeeping wakeups |
+| **Kernel + initrd boot / Health Gate** | `17.957 s` | **`2.975 s`** (`6.04×`) · **`PASS=23 WARN=0 FAIL=0`** | `0` DPU errors, `0` failed units |
+
+---
+
+## Historical Early Baseline (Pre-C++20 Rewrite)
+
+### Where the memory actually is
 
 Unique memory (PSS), so shared pages are not double counted:
 

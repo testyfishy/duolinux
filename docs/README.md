@@ -10,13 +10,18 @@ Structured index of engineering docs, benchmarks, bring-up records, and kernel n
 
 Independent hardware benchmarks, paired A/B comparisons, and qualitative validation reports covering every resolved goal:
 
-- [**Master Benchmark Index**](benchmarks/README.md) — Summary table across Goals 1–8 with citations to patches, scripts, and configs
+- [**Master Benchmark Index**](benchmarks/README.md) — Summary table across Goals 1–13 with citations to patches, scripts, and configs
 - [**Audio & Built-in DMIC (Goals 1 & 3)**](benchmarks/AUDIO-AND-DMIC.md) — `q6asm` POPP gain (`0x4500`), `aw883xx_acf.bin` (`0x8001`), PipeWire HPF/EQ, and VA DMIC multi-frequency THD/clip sweeps
 - [**5 GHz Wi-Fi (Goal 2)**](benchmarks/WIFI-5GHZ.md) — Paired multi-run throughput (`81.73` vs `14.90 Mbps`) & RTT (`3.96` vs `5.88 ms`) on `WCN3990` / `ath10k_snoc`
 - [**Dual-Display Refresh Sync & DPU 5.4 Cursor Plane (Goals 4 & 8a)**](benchmarks/DISPLAY-SYNC-AND-DPU.md) — Hardware `DRM_IOCTL_WAIT_VBLANK` cadence analysis, `84848 kHz` `DP-1` alignment, SmartDMA (`_SDMA`), and `plane-2` cursor scanout
 - [**Mesa `25.0.7` Adreno 610 Backport (Goal 5)**](benchmarks/MESA-A610.md) — Paired interleaved `vkcube` & `es2gears_wayland` A/B results (`/opt/mesa-a610` vs stock) and GPU devfreq health
 - [**SM6125 Interconnect (`qnoc`) & Venus `AR50` Video (Goals 6 & 7)**](benchmarks/INTERCONNECT-AND-VENUS.md) — Idle vs active `qnoc-sm6125` / `videocc-qcs615` clock/BW telemetry, SW vs `h264_v4l2m2m` decode speed/CPU, and `PSNR`/`SSIM` fidelity
 - [**System Responsiveness & Stall Elimination (Goal 9)**](benchmarks/SYSTEM-RESPONSIVENESS.md) — Active `BIMC`/NoC floor (`0087`, `10.6×` DRAM bandwidth), `uclamp` A73 placement, GPU/MMC tuning, and stall fixes
+- [**Hardware & Plasma 6 Polish (Goal 10)**](benchmarks/HARDWARE-AND-PLASMA-POLISH.md) — `qcom_hwrng` (`4.9 MB/s`), `krunner` `42.4×` speedup, `rtkit`, `power-profiles-daemon`, and `0094` WCN3990 `204×` `hwmon` fix
+- [**C++20 Stack Rewrite & System Efficiency (Goal 11)**](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md) — `-76.2%` daemon RSS (`14.2 MiB`), zero idle Python processes, `DuoLite Control` Qt6 startup, and PipeWire `1024` quantum
+- [**Controller Profiles & 1080p Streaming Soak**](benchmarks/CONTROLLER-AND-STREAMING-SOAK.md) — `duo-controller-apply` trigger/scroll verification and `60 s` `1080p30` `8 Mbps` Venus HW vs SW soak (`-94.2%` CPU)
+- [**Final-Pass Quality Audit & Boot Optimization (Goal 12)**](benchmarks/FINAL-QUALITY-AUDIT.md) — `2.975 s` kernel+initrd boot (`6.04×`), `0` DPU `LM_1` errors, `0` systemd perm warnings, and full hardware checklist
+- [**Idle Efficiency, Zero-Poll InputPlumber & Silent Fan Curve (Goal 13)**](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md) — `InputPlumber 0.85.0` `451.2 → 0.00 ctx/s`, `pwmfan` `0 RPM` idle (`60 °C / 54 °C`), and full Cortex-A53 daemon pinning
 
 ---
 
@@ -40,7 +45,7 @@ Independent hardware benchmarks, paired A/B comparisons, and qualitative validat
 - [**Wireless Setup & 5 GHz Band Tuning**](WIRELESS.md) — ADB/Wi-Fi deploy, WCN3990 roaming analysis, and `duo-wifi-band`
 - [**Tailscale (TUN Mode)**](TAILSCALE.md) — Netfilter requirements, `duo-clock-restore.service`, and MagicDNS
 - [**Suspend & Lid Sleep**](SUSPEND.md) — PowerDevil vs `duo-lid`, `s2idle`/deep sleep verification
-- [**Plasma 6 Desktop & Input**](PLASMA.md) — User systemd desktop session, `wvkbd` uinput fork, dual-screen layout
+- [**Plasma 6 Desktop & Input**](PLASMA.md) — User systemd desktop session, native C++20 `duo-kbd` Wayland OSK + offline `whisper.cpp` voice dictation, dual-screen layout
 - [**Daily Use & InputPlumber**](DAILY.md) — Controller mapping, mouse mode, fan profiles, OSK workflows
 - [**Game Streaming (Moonlight / Sunshine)**](GAMING.md) — Streaming setup and notes
 

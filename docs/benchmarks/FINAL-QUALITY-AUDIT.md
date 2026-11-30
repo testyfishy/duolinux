@@ -31,6 +31,9 @@ All "After (B)" measurements were collected following a clean cold reboot (`syst
 
 ## 2. Quiet-Idle CPU, Wakeup & IRQ Efficiency Profile
 
+> [!NOTE]
+> **Follow-up ([Goal 13 — IDLE-EFFICIENCY-AND-THERMALS.md](IDLE-EFFICIENCY-AND-THERMALS.md)):** The two largest idle wakeup sources identified in this audit — `inputplumber` (`415.8–451.2 ctx/s`) and `IRQ 141` (`pwmfan` `141.5–162.8 IRQs/s`) — were subsequently eliminated to **`0.00 ctx/s`** (`0.00%` CPU across all 8 threads via [`0004-zero-idle-poll.patch`](../../out/inputplumber-fork/0004-zero-idle-poll.patch)) and **`0.0 IRQs/s` (`0 RPM`)** via the `60 °C / 54 °C` `duo-fan` quiet curve, with all remaining `duo-*` daemons pinned to Cortex-A53 (`AllowedCPUs=0-3`) and `duo-health-check.sh` at **`PASS=23 WARN=0 FAIL=0`**.
+
 Measured across clean idle windows (no active foreground workload, `kwin_wayland` + `plasmashell` pinned to A73 `4-7`, background daemons pinned to A53 `0-3`):
 
 | Process / IRQ | Idle CPU (% of 1 core) | Context Switches / Rate | Notes |
