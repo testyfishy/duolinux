@@ -8,6 +8,8 @@ add_library(duoread_core STATIC
     src/calibre_client.cpp
     src/epub_reader.h
     src/epub_reader.cpp
+    src/epub_exporter.h
+    src/epub_exporter.cpp
     src/lnreader_shims.h
     src/lnreader_shims.cpp
     src/lnreader_engine.h

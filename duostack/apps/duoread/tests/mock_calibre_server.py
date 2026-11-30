@@ -309,6 +309,7 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
                 STATE["ln_plugin_downloads"] = STATE.get("ln_plugin_downloads", 0) + 1
             js = f"""
 const {{ load }} = require('cheerio');
+const {{ Parser }} = require('htmlparser2');
 const {{ fetchApi }} = require('@libs/fetch');
 const {{ NovelStatus }} = require('@libs/novelStatus');
 const {{ storage }} = require('@libs/storage');
@@ -376,7 +377,7 @@ class MockLnPlugin {{
       author: $('.novel-author').text().trim(),
       summary: $('.novel-summary').text().trim(),
       genres: $('.novel-genres').text().trim(),
-      status: NovelStatus.Ongoing,
+      status: NovelStatus.Completed,
       cover: $('img.novel-cover').attr('src'),
       chapters
     }};
@@ -384,6 +385,16 @@ class MockLnPlugin {{
   async parseChapter(chapterPath) {{
     const res = await fetchApi(this.site + chapterPath);
     const html = await res.text();
+    // Exercise htmlparser2 Parser.isVoidElement() just like real htmlparser2-based LNReader v3 plugins!
+    let voidOk = false;
+    const p = new Parser({{
+      onclosetag(tag) {{
+        if (p.isVoidElement('br') && !p.isVoidElement('p')) voidOk = true;
+      }}
+    }});
+    p.write(html);
+    p.end();
+    if (!voidOk) throw new Error('HtmlParser2.isVoidElement check failed');
     const $ = load(html);
     $('#chapter-content .ad-banner').remove();
     return $('#chapter-content').html() || '';

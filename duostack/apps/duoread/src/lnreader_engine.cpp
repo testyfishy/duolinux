@@ -20,9 +20,11 @@ extern "C" {
 #include <QNetworkRequest>
 #include <QSaveFile>
 #include <QSslConfiguration>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 
+#include <atomic>
 #include <algorithm>
 #include <cstring>
 
@@ -498,20 +500,45 @@ public Q_SLOTS:
             }
         }
 
-        // Merge saved library state (inLibrary, read flags, lastChapter, downloaded flags)
+        // Merge saved library state (inLibrary, favorite, read flags, lastChapter,
+        // exported EPUB path, and permanently downloaded chapters that must NEVER vanish!)
         const QString key = n.uniqueKey();
         const QVector<LnNovel> savedList = CalibreConfigStore::loadLnNovels(libraryId);
         for (const auto &sv : savedList) {
             if (sv.uniqueKey() == key) {
                 n.inLibrary = sv.inLibrary;
+                n.favorite = sv.favorite;
                 n.lastChapter = sv.lastChapter;
                 n.lastScrollRatio = sv.lastScrollRatio;
                 n.lastReadEpochMs = sv.lastReadEpochMs;
-                QHash<QString, bool> readMap;
-                for (const auto &sc : sv.chapters)
-                    readMap.insert(sc.path, sc.read);
-                for (auto &ch : n.chapters)
-                    ch.read = readMap.value(ch.path, false);
+                n.downloadedAtEpochMs = sv.downloadedAtEpochMs;
+                n.exportedEpubPath = sv.exportedEpubPath;
+                if (n.name.trimmed().isEmpty()) n.name = sv.name;
+                if (n.author.trimmed().isEmpty()) n.author = sv.author;
+                if (n.summary.trimmed().isEmpty()) n.summary = sv.summary;
+                if (n.status.trimmed().isEmpty()) n.status = sv.status;
+                if (n.cover.trimmed().isEmpty()) n.cover = sv.cover;
+                if (n.chapters.isEmpty() && !sv.chapters.isEmpty()) {
+                    // Remote returned empty chapter list (site glitch/takedown) -> preserve archive!
+                    n.chapters = sv.chapters;
+                } else {
+                    QHash<QString, bool> readMap;
+                    QSet<QString> newPaths;
+                    for (const auto &ch : n.chapters)
+                        newPaths.insert(ch.path);
+                    for (const auto &sc : sv.chapters)
+                        readMap.insert(sc.path, sc.read);
+                    for (auto &ch : n.chapters)
+                        ch.read = readMap.value(ch.path, false);
+                    // Preserve any previously downloaded chapter even if the remote site deleted it!
+                    for (const auto &sc : sv.chapters) {
+                        if (!newPaths.contains(sc.path) && CalibreConfigStore::hasCachedChapterHtml(key, sc.path)) {
+                            LnChapterItem preserved = sc;
+                            preserved.downloaded = true;
+                            n.chapters.append(preserved);
+                        }
+                    }
+                }
                 break;
             }
         }
@@ -522,6 +549,76 @@ public Q_SLOTS:
             CalibreConfigStore::saveLnNovel(n);
 
         Q_EMIT novelDetailsLoaded(libraryId, pluginId, true, n, {});
+    }
+
+    void requestCancelBatch() {
+        m_cancelBatch.store(true, std::memory_order_relaxed);
+    }
+
+    void doDownloadAllChapters(const QString &libraryId,
+                               const QString &pluginId,
+                               const QString &novelKey,
+                               const QVector<duoread::LnChapterItem> &chapters) {
+        m_cancelBatch.store(false, std::memory_order_relaxed);
+        const int total = chapters.size();
+        int done = 0;
+        int okCount = 0;
+        int skippedCached = 0;
+        int failed = 0;
+        QString vmKey;
+
+        for (int i = 0; i < total; ++i) {
+            if (m_cancelBatch.load(std::memory_order_relaxed)) {
+                Q_EMIT novelDownloadFinished(novelKey, okCount, total, failed, true);
+                return;
+            }
+            const auto &ch = chapters.at(i);
+            if (ch.path.isEmpty()) {
+                ++done;
+                continue;
+            }
+            if (CalibreConfigStore::hasCachedChapterHtml(novelKey, ch.path)) {
+                ++done;
+                ++okCount;
+                ++skippedCached;
+                if (done == total || (done % 10) == 0)
+                    Q_EMIT novelDownloadProgress(novelKey, done, total, skippedCached, failed);
+                continue;
+            }
+            if (vmKey.isEmpty()) {
+                QString loadErr;
+                vmKey = ensurePluginLoaded(libraryId, pluginId, &loadErr);
+                if (vmKey.isEmpty()) {
+                    failed += (total - i);
+                    Q_EMIT novelDownloadFinished(novelKey, okCount, total, failed, false);
+                    return;
+                }
+            }
+            QJsonArray args;
+            args.append(ch.path);
+            QString err;
+            const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parseChapter"), args, &err);
+            bool saved = false;
+            if (err.isEmpty()) {
+                const QJsonDocument doc = QJsonDocument::fromJson(
+                    QByteArrayLiteral("{\"v\":") + resJson.toUtf8() + QByteArrayLiteral("}"));
+                const QString html = doc.object().value(QStringLiteral("v")).toString();
+                if (!html.trimmed().isEmpty() && CalibreConfigStore::saveCachedChapterHtml(novelKey, ch.path, html)) {
+                    saved = true;
+                    Q_EMIT chapterPrefetched(novelKey, i, ch.path, true, html);
+                }
+            }
+            ++done;
+            if (saved)
+                ++okCount;
+            else
+                ++failed;
+            Q_EMIT novelDownloadProgress(novelKey, done, total, skippedCached, failed);
+            if (i + 1 < total && !m_cancelBatch.load(std::memory_order_relaxed))
+                QThread::msleep(120);
+        }
+
+        Q_EMIT novelDownloadFinished(novelKey, okCount, total, failed, false);
     }
 
     void doFetchChapterContent(const QString &libraryId,
@@ -628,6 +725,16 @@ Q_SIGNALS:
                            const QString &chapterPath,
                            bool ok,
                            const QString &html);
+    void novelDownloadProgress(const QString &novelKey,
+                               int doneCount,
+                               int totalCount,
+                               int skippedCached,
+                               int failedCount);
+    void novelDownloadFinished(const QString &novelKey,
+                               int okCount,
+                               int totalCount,
+                               int failedCount,
+                               bool cancelled);
 
 private:
     QNetworkAccessManager *m_nam = nullptr;
@@ -636,6 +743,7 @@ private:
     QSet<QString> m_loadedPlugins;
     QString m_activeStorageLibId;
     bool m_allowSelfSignedSsl = false;
+    std::atomic<bool> m_cancelBatch{false};
 
     void ensureNetwork() {
         if (!m_nam) {
@@ -952,6 +1060,8 @@ LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
     qRegisterMetaType<QVector<duoread::LnPluginMeta>>("QVector<duoread::LnPluginMeta>");
     qRegisterMetaType<duoread::LnNovel>("duoread::LnNovel");
     qRegisterMetaType<QVector<duoread::LnNovel>>("QVector<duoread::LnNovel>");
+    qRegisterMetaType<duoread::LnChapterItem>("duoread::LnChapterItem");
+    qRegisterMetaType<QVector<duoread::LnChapterItem>>("QVector<duoread::LnChapterItem>");
 
     m_worker = new LnReaderWorker();
     m_worker->moveToThread(&m_thread);
@@ -968,11 +1078,15 @@ LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
     connect(m_worker, &LnReaderWorker::novelDetailsLoaded, this, &LnReaderEngine::novelDetailsLoaded);
     connect(m_worker, &LnReaderWorker::chapterContentLoaded, this, &LnReaderEngine::chapterContentLoaded);
     connect(m_worker, &LnReaderWorker::chapterPrefetched, this, &LnReaderEngine::chapterPrefetched);
+    connect(m_worker, &LnReaderWorker::novelDownloadProgress, this, &LnReaderEngine::novelDownloadProgress);
+    connect(m_worker, &LnReaderWorker::novelDownloadFinished, this, &LnReaderEngine::novelDownloadFinished);
 
     m_thread.start();
 }
 
 LnReaderEngine::~LnReaderEngine() {
+    if (m_worker)
+        m_worker->requestCancelBatch();
     m_thread.quit();
     m_thread.wait(3000);
 }
@@ -1056,6 +1170,21 @@ void LnReaderEngine::prefetchChapter(const QString &libraryId,
                               Q_ARG(QString, novelKey), Q_ARG(QString, chapterPath),
                               Q_ARG(int, chapterIndex), Q_ARG(QString, QStringLiteral("prefetch")),
                               Q_ARG(bool, true));
+}
+
+void LnReaderEngine::downloadAllChapters(const QString &libraryId,
+                                         const QString &pluginId,
+                                         const QString &novelKey,
+                                         const QVector<LnChapterItem> &chapters) {
+    QMetaObject::invokeMethod(m_worker, "doDownloadAllChapters", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
+                              Q_ARG(QString, novelKey),
+                              Q_ARG(QVector<duoread::LnChapterItem>, chapters));
+}
+
+void LnReaderEngine::cancelDownloadAll() {
+    if (m_worker)
+        m_worker->requestCancelBatch();
 }
 
 } // namespace duoread

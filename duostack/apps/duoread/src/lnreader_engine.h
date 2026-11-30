@@ -53,6 +53,11 @@ public:
                          const QString &novelKey,
                          const QString &chapterPath,
                          int chapterIndex);
+    void downloadAllChapters(const QString &libraryId,
+                             const QString &pluginId,
+                             const QString &novelKey,
+                             const QVector<LnChapterItem> &chapters);
+    void cancelDownloadAll();
 
 Q_SIGNALS:
     void repositoryLoaded(const QString &libraryId,
@@ -108,6 +113,16 @@ Q_SIGNALS:
                            const QString &chapterPath,
                            bool ok,
                            const QString &html);
+    void novelDownloadProgress(const QString &novelKey,
+                               int doneCount,
+                               int totalCount,
+                               int skippedCached,
+                               int failedCount);
+    void novelDownloadFinished(const QString &novelKey,
+                               int okCount,
+                               int totalCount,
+                               int failedCount,
+                               bool cancelled);
 
 private:
     QThread m_thread;

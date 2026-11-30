@@ -89,6 +89,8 @@ public:
     void openDocument(const CalibreBook &book, const EpubDocument &doc, int chapterIdx, double scrollRatio);
     void openLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
     void provideChapterHtml(const QString &bookKey, int chapterIdx, const QString &html, bool isPrefetch);
+    void showChapterError(const QString &bookKey, int chapterIdx, const QString &errorMessage);
+    void retryCurrentChapter();
     void closeDocument();
 
     void goToChapter(int chapterIdx, double scrollRatio = 0.0);
@@ -120,6 +122,10 @@ Q_SIGNALS:
     void chapterContentRequested(const QString &bookKey, int chapterIdx, bool isPrefetch);
     void browserRowSelected(int row);
     void browserRowActivated(int row);
+    void browserRowContextMenuRequested(int row, const QPoint &globalPos);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     CalibreClient *m_client = nullptr;
@@ -154,6 +160,12 @@ private:
     QVector<QString> m_browserCoverKeys;
     StageScrollIndexMode m_browserScrollIndexMode = StageScrollIndexMode::Alpha;
     bool m_suppressBrowserRowSignal = false;
+    QTimer *m_browserLongPressTimer = nullptr;
+    QPoint m_browserPressPos;
+    QPoint m_browserPressGlobalPos;
+    int m_browserPressRow = -1;
+    bool m_browserLongPressTriggered = false;
+    qint64 m_lastContextMenuMs = 0;
 
     CalibreBook m_book;
     EpubDocument m_doc;
@@ -246,6 +258,10 @@ private Q_SLOTS:
                                   const QString &requestTag, bool ok, const QString &html, const QString &error);
     void onLnChapterPrefetched(const QString &novelKey, int chapterIndex, const QString &chapterPath,
                                bool ok, const QString &html);
+    void onLnNovelDownloadProgress(const QString &novelKey, int doneCount, int totalCount,
+                                   int skippedCached, int failedCount);
+    void onLnNovelDownloadFinished(const QString &novelKey, int okCount, int totalCount,
+                                   int failedCount, bool cancelled);
 
 private:
     enum MainTab {
@@ -305,6 +321,7 @@ private:
     QPushButton *m_addBookmarkBtn = nullptr;
     QPushButton *m_removeBookmarkBtn = nullptr;
     QPushButton *m_markReadBtn = nullptr;
+    QPushButton *m_retryChapterBtn = nullptr;
     QPushButton *m_offlineBtn = nullptr;
     QPushButton *m_fontDecBtn = nullptr;
     QPushButton *m_fontIncBtn = nullptr;
@@ -340,6 +357,7 @@ private:
 
     // LN Sub 0: My Novels Control Deck (no duplicate list in dual-screen!)
     QPushButton *m_lnFilterAllBtn = nullptr;
+    QPushButton *m_lnFilterFavBtn = nullptr;
     QPushButton *m_lnFilterUnreadBtn = nullptr;
     QPushButton *m_lnFilterCachedBtn = nullptr;
     QPushButton *m_lnFilterHistoryBtn = nullptr;
@@ -351,6 +369,7 @@ private:
     QLabel *m_lnSavedPreviewSummary = nullptr;
     QListWidget *m_lnSavedList = nullptr;
     QLabel *m_lnSavedStatusLabel = nullptr;
+    QPushButton *m_lnCancelDownloadBtn = nullptr;
     QPushButton *m_lnRefreshAllBtn = nullptr;
     QPushButton *m_lnRemoveSavedBtn = nullptr;
     QPushButton *m_lnOpenChaptersBtn = nullptr;
@@ -456,6 +475,7 @@ private:
     QComboBox *m_appThemeCombo = nullptr;
     QCheckBox *m_mirrorOskCheck = nullptr;
     QCheckBox *m_autoSyncCheck = nullptr;
+    QCheckBox *m_autoExportEpubCheck = nullptr;
     QCheckBox *m_settingsSslCheck = nullptr;
     QLabel *m_settingsStatusLabel = nullptr;
     QLabel *m_backupStatusLabel = nullptr;
@@ -491,6 +511,8 @@ private:
     bool m_discoverLatest = false;
     QString m_discoverQuery;
     bool m_lnSortAlpha = true;
+    QString m_activeBatchDownloadKey;
+    QString m_activeBatchDownloadTitle;
     QVector<CalibreBook> m_localEpubBooks;
 
     // Smooth 60fps Scroll State (Stick + D-Pad + Keys, timer sleeps when idle!)
@@ -551,6 +573,11 @@ private:
     void populateLnNovelDetailUi();
     void rebuildVisibleChaptersList();
     void startReadingLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
+    void toggleLnNovelFavorite(const QString &novelKey);
+    void markLnNovelAllRead(const QString &novelKey, bool read);
+    void startBatchDownloadNovel(const LnNovel &novel);
+    bool exportLnNovelToLocalEpub(const LnNovel &novel, QString *outPath = nullptr, QString *errOut = nullptr);
+    void deleteCachedChaptersForNovel(const QString &novelKey);
     void exportLocalBackup();
     void importLocalBackup();
 
@@ -558,6 +585,10 @@ private:
     void syncStageLibraryBrowser();
     void onStageBrowserRowSelected(int row);
     void onStageBrowserRowActivated(int row);
+    void onStageBrowserContextMenu(int row, const QPoint &globalPos);
+    void showLnNovelContextMenu(const LnNovel &novel, const QPoint &globalPos, QWidget *menuParent);
+    void showCalibreBookContextMenu(int row, const QPoint &globalPos, QWidget *menuParent);
+    void showLocalEpubContextMenu(int row, const QPoint &globalPos, QWidget *menuParent);
 
     void populateBooksList(const QVector<CalibreBook> &books);
     void navigateOpds(const QString &pathOrUrl, bool pushHistory);

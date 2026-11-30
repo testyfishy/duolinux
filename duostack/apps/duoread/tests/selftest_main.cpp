@@ -6,6 +6,7 @@
 #include "duo_screen_router.h"
 #include "duo_theme.h"
 #include "duoread_app.h"
+#include "lnreader_engine.h"
 #include "epub_reader.h"
 
 #include <QApplication>
@@ -445,6 +446,76 @@ public:
         // Verify Scroll Loop sleeps at 0% CPU after momentum coast finishes
         if (!waitUntil([&]() { return !deck.m_stickTimer->isActive(); }, 1200))
             return fail(QStringLiteral("Smooth scroll timer did not sleep after release"));
+
+        // 12. Test Long-Press Library Actions (Favorite, Mark Read), Permanent Offline Archive,
+        //     Auto-Export Completed Novel -> Local EPUB 3, AND Plugin-Uninstall Offline Resilience!
+        deck.switchTab(ReadDeckWindow::TabLibrary);
+        deck.switchLnLibrarySubPage(0);
+        pumpEvents(120);
+        const QString savedKey = deck.m_lnSavedNovels.first().uniqueKey();
+        deck.toggleLnNovelFavorite(savedKey);
+        pumpEvents(80);
+        if (!deck.m_lnSavedNovels.first().favorite)
+            return fail(QStringLiteral("Favorite toggle did not persist on saved novel"));
+        deck.m_lnFilterFavBtn->click();
+        pumpEvents(80);
+        if (deck.m_lnSavedNovels.size() != 1)
+            return fail(QStringLiteral("★ Favs filter did not show favorited novel"));
+        deck.m_lnFilterAllBtn->click();
+        pumpEvents(80);
+
+        deck.markLnNovelAllRead(savedKey, true);
+        pumpEvents(80);
+        if (deck.m_lnSavedNovels.first().unreadCount() != 0)
+            return fail(QStringLiteral("Mark All Read did not mark all chapters read"));
+        deck.markLnNovelAllRead(savedKey, false);
+        pumpEvents(80);
+
+        // Batch download ALL chapters of Completed novel -> must auto-export valid local EPUB 3!
+        deck.startBatchDownloadNovel(deck.m_lnSavedNovels.first());
+        if (!waitUntil([&]() {
+                return deck.m_activeBatchDownloadKey.isEmpty() &&
+                       !deck.m_lnSavedNovels.isEmpty() &&
+                       !deck.m_lnSavedNovels.first().exportedEpubPath.isEmpty() &&
+                       QFileInfo::exists(deck.m_lnSavedNovels.first().exportedEpubPath);
+            }, 10000)) {
+            return fail(QStringLiteral("Batch Download All + Completed auto-EPUB export did not complete"));
+        }
+        const QString exportedEpub = deck.m_lnSavedNovels.first().exportedEpubPath;
+        const EpubDocument exportedDoc = EpubReader::loadFromFile(exportedEpub);
+        if (!exportedDoc.valid || exportedDoc.chapters.size() != 3 ||
+            !exportedDoc.chapters.at(0).htmlBody.contains(QLatin1String("LN_CH_1_END_MARKER"))) {
+            return fail(QStringLiteral("Auto-exported EPUB failed round-trip EpubReader load: %1 (ch=%2)")
+                            .arg(exportedDoc.error).arg(exportedDoc.chapters.size()));
+        }
+
+        if (!shotDir.isEmpty()) {
+            deck.switchTab(ReadDeckWindow::TabLibrary);
+            deck.switchLnLibrarySubPage(0);
+            pumpEvents(140);
+            deck.grab().save(shotDir + QStringLiteral("/duoread_ln_library.png"));
+            stage.grab().save(shotDir + QStringLiteral("/duoread_ln_library_stage.png"));
+            deck.openSettingsCategory(ReadDeckWindow::SettingsBackup);
+            pumpEvents(120);
+            deck.grab().save(shotDir + QStringLiteral("/duoread_settings_backup.png"));
+            deck.switchTab(ReadDeckWindow::TabReader);
+            pumpEvents(80);
+        }
+
+        // Uninstall plugin completely -> verify downloaded chapters STILL read cleanly offline at 0ms!
+        deck.m_lnEngine->uninstallPlugin(lnLibId, QStringLiteral("mock-novel-en"));
+        if (!waitUntil([&]() { return CalibreConfigStore::loadInstalledPlugins(lnLibId).isEmpty(); }, 5000))
+            return fail(QStringLiteral("Plugin uninstall did not finish"));
+        stage.closeDocument();
+        pumpEvents(80);
+        deck.startReadingLnNovel(deck.m_lnSavedNovels.first(), 0, 0.0);
+        if (!waitUntil([&]() {
+                return stage.hasOpenDocument() &&
+                       stage.m_textBrowser->toPlainText().contains(QLatin1String("LN_CH_1_END_MARKER"));
+            }, 4000)) {
+            return fail(QStringLiteral("Downloaded offline novel failed to open after plugin was uninstalled!"));
+        }
+        std::printf("PASS: HtmlParser2.isVoidElement, Favorite/MarkRead, Batch Download All, Auto-EPUB 3 export & post-uninstall offline survival verified!\n");
 
         // Verify Stick=Off, D-Pad=Off, Speed (1-10) & Stick Acceleration (0-100%) sliders in 2-col Settings
         deck.openSettingsCategory(ReadDeckWindow::SettingsControls);

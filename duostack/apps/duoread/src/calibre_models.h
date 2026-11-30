@@ -235,9 +235,12 @@ struct LnNovel {
     QVector<LnChapterItem> chapters;
     int totalPages = 0;
     bool inLibrary = false;
+    bool favorite = false;
     int lastChapter = 0;
     double lastScrollRatio = 0.0;
     qint64 lastReadEpochMs = 0;
+    qint64 downloadedAtEpochMs = 0;
+    QString exportedEpubPath;
 
     QString uniqueKey() const {
         const QByteArray digest = QCryptographicHash::hash(
@@ -259,6 +262,26 @@ struct LnNovel {
                 ++n;
         }
         return n;
+    }
+
+    int downloadedCount() const {
+        int n = 0;
+        for (const auto &ch : chapters) {
+            if (ch.downloaded)
+                ++n;
+        }
+        return n;
+    }
+
+    bool isCompletedStatus() const {
+        const QString s = status.trimmed().toLower();
+        return s.contains(QLatin1String("complet")) ||
+               s.contains(QLatin1String("finish")) ||
+               s == QLatin1String("ended");
+    }
+
+    bool isFullyDownloaded() const {
+        return !chapters.isEmpty() && downloadedCount() == chapters.size();
     }
 
     CalibreBook toReaderBook() const {
@@ -326,6 +349,7 @@ struct CalibreConfig {
     bool allowSelfSignedSsl = false;
     bool mirrorOskToTop = true;
     bool autoSyncReadState = true;
+    bool autoExportCompletedEpub = true;
     QString lastBookKey;
 
     QVector<LibraryProfile> libraries;

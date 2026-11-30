@@ -270,7 +270,18 @@ const char kLnReaderShimsJs[] = R"DUOJS(
     constructor(handler) {
       this._h = handler || {};
       this._buf = '';
+      this._paused = false;
     }
+    isVoidElement(tagName) {
+      return VOID_TAGS.has(String(tagName || '').toLowerCase());
+    }
+    reset() {
+      this._buf = '';
+      this._paused = false;
+    }
+    pause() { this._paused = true; }
+    resume() { this._paused = false; }
+    parseComplete(chunk) { this.reset(); this.end(chunk); }
     write(chunk) {
       if (chunk) this._buf += String(chunk);
     }

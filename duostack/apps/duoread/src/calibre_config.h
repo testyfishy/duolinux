@@ -23,7 +23,10 @@ public:
     static QString lnReaderPluginStorageFile(const QString &libraryId, const QString &pluginId);
     static QString lnReaderLibraryNovelsFile(const QString &libraryId);
     static QString lnReaderInstalledPluginsFile(const QString &libraryId);
+    static QString lnReaderNovelArchiveDir(const QString &novelKey);
+    static QString lnReaderNovelCoverFile(const QString &novelKey);
     static QString lnReaderChapterCacheFile(const QString &novelKey, const QString &chapterPath);
+    static QString suggestedExportEpubPath(const LnNovel &novel);
 
     static CalibreConfig loadConfig();
     static bool saveConfig(const CalibreConfig &cfg);
@@ -48,6 +51,9 @@ public:
     static bool hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
     static QString loadCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
     static bool saveCachedChapterHtml(const QString &novelKey, const QString &chapterPath, const QString &html);
+    static int removeCachedChaptersForNovel(const QString &novelKey);
+    static bool saveNovelArchivedCover(const QString &novelKey, const QByteArray &bytes);
+    static QByteArray loadNovelArchivedCover(const QString &novelKey);
 };
 
 } // namespace duoread
