@@ -408,10 +408,19 @@ exports.default = new MockLnPlugin();
         if path == "/lnreader/site/popular" or path == "/lnreader/site/search":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0].strip().lower()
-            cards = [
-                ("Starlight Chronicles — 星明かりの記録", "/novel/starlight-chronicles", f"{base_url}/opds/cover/101.png"),
-                ("Clockwork Alchemist", "/novel/clockwork-alchemist", f"{base_url}/opds/cover/102.png"),
-            ]
+            page = int((qs.get("page") or ["1"])[0])
+            if page == 1 or q:
+                cards = [
+                    ("Starlight Chronicles — 星明かりの記録", "/novel/starlight-chronicles", f"{base_url}/opds/cover/101.png"),
+                    ("Clockwork Alchemist", "/novel/clockwork-alchemist", f"{base_url}/opds/cover/102.png"),
+                ]
+            elif page == 2:
+                cards = [
+                    ("Horizon Drifter", "/novel/horizon-drifter", f"{base_url}/opds/cover/101.png"),
+                    ("Crimson Echoes", "/novel/crimson-echoes", f"{base_url}/opds/cover/102.png"),
+                ]
+            else:
+                cards = []
             items_html = []
             for title, href, cover in cards:
                 if q and q not in title.lower():
@@ -426,11 +435,25 @@ exports.default = new MockLnPlugin();
         if path.startswith("/lnreader/site/novel/"):
             with STATE_LOCK:
                 STATE["ln_novel_hits"] = STATE.get("ln_novel_hits", 0) + 1
+            if "clockwork-alchemist" in path:
+                html = (
+                    f'<html><body>'
+                    f'<img class="novel-cover" src="{base_url}/opds/cover/102.png"/>'
+                    f'<h1 class="novel-title">Clockwork Alchemist</h1>'
+                    f'<div class="novel-author">Broken Source Author</div>'
+                    f'<div class="novel-genres">Mystery</div>'
+                    f'<div class="novel-summary">A novel whose chapters return HTTP 404 to test DuoRead readability probing.</div>'
+                    f'<ul class="chapter-list">'
+                    f'<li><a href="/chapter/404">Chapter 1: Missing Page</a></li>'
+                    f'</ul></body></html>'
+                ).encode("utf-8")
+                self._send(200, "text/html; charset=utf-8", html)
+                return
             html = (
                 f'<html><body>'
                 f'<img class="novel-cover" src="{base_url}/opds/cover/101.png"/>'
                 f'<h1 class="novel-title">Starlight Chronicles — 星明かりの記録</h1>'
-                f'<div class="novel-author">Hoshino Ren</div>'
+                f'<div class="novel-author">Hoshino Ren\n        ,     星野蓮</div>'
                 f'<div class="novel-genres">Fantasy, Adventure, Slice of Life</div>'
                 f'<div class="novel-summary">An atmospheric light novel validating DuoRead QuickJS LNReader plugins and seamless multi-chapter continuous scrolling.</div>'
                 f'<ul class="chapter-list">'
@@ -444,6 +467,9 @@ exports.default = new MockLnPlugin();
 
         if path.startswith("/lnreader/site/chapter/"):
             ch_num = path.rsplit("/", 1)[-1]
+            if ch_num == "404":
+                self._send(404, "text/html; charset=utf-8", b"<html><body><h1>404 Page Not Found</h1></body></html>")
+                return
             with STATE_LOCK:
                 STATE.setdefault("ln_chapter_hits", []).append(ch_num)
             paras = "".join(
@@ -451,7 +477,8 @@ exports.default = new MockLnPlugin();
                 for i in range(1, 16)
             )
             html = (
-                f'<html><body><div id="chapter-content">'
+                f'<html><body><div id="chapter-content" style="font-family: Arial, sans-serif; font-size: 14px; color: #000000; background-color: #ffffff;">'
+                f'<div align="center"></div>'
                 f'<h2>Chapter {ch_num} Heading</h2>'
                 f'<div class="ad-banner">STRIPPED_AD_MARKER</div>'
                 f'{paras}'

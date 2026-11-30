@@ -98,7 +98,8 @@ QString safeCoverPath(const QString &key) {
 
 CalibreClient::CalibreClient(QObject *parent)
     : QObject(parent),
-      m_nam(new QNetworkAccessManager(this)) {
+      m_nam(new QNetworkAccessManager(this)),
+      m_cfg(CalibreConfigStore::loadConfig()) {
     connect(m_nam, &QNetworkAccessManager::sslErrors, this,
             [this](QNetworkReply *reply, const QList<QSslError> &) {
                 if (m_cfg.allowSelfSignedSsl)

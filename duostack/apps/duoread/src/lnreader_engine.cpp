@@ -19,6 +19,7 @@ extern "C" {
 #include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSslConfiguration>
 #include <QThread>
@@ -459,24 +460,24 @@ public Q_SLOTS:
         LnNovel n;
         n.libraryId = libraryId;
         n.pluginId = pluginId;
-        n.pluginName = pluginDisplayName(libraryId, pluginId);
+        n.pluginName = CalibreConfigStore::cleanScrapedText(pluginDisplayName(libraryId, pluginId));
         n.path = o.value(QStringLiteral("path")).toString(novelPath);
-        n.name = o.value(QStringLiteral("name")).toString();
+        n.name = CalibreConfigStore::cleanScrapedText(o.value(QStringLiteral("name")).toString());
         n.cover = o.value(QStringLiteral("cover")).toString();
-        n.summary = o.value(QStringLiteral("summary")).toString();
-        n.author = o.value(QStringLiteral("author")).toString();
-        n.artist = o.value(QStringLiteral("artist")).toString();
-        n.status = o.value(QStringLiteral("status")).toString();
-        n.genres = o.value(QStringLiteral("genres")).toString();
+        n.summary = CalibreConfigStore::cleanScrapedText(o.value(QStringLiteral("summary")).toString());
+        n.author = CalibreConfigStore::cleanScrapedText(o.value(QStringLiteral("author")).toString());
+        n.artist = CalibreConfigStore::cleanScrapedText(o.value(QStringLiteral("artist")).toString());
+        n.status = CalibreConfigStore::cleanScrapedText(o.value(QStringLiteral("status")).toString());
+        n.genres = CalibreConfigStore::cleanScrapedText(o.value(QStringLiteral("genres")).toString());
         n.totalPages = o.value(QStringLiteral("totalPages")).toInt(0);
 
         auto appendChaptersFromArray = [&](const QJsonArray &chArr) {
             for (const QJsonValue &cv : chArr) {
                 const QJsonObject co = cv.toObject();
                 LnChapterItem ch;
-                ch.name = co.value(QStringLiteral("name")).toString();
+                ch.name = CalibreConfigStore::cleanScrapedText(co.value(QStringLiteral("name")).toString());
                 ch.path = co.value(QStringLiteral("path")).toString();
-                ch.releaseTime = co.value(QStringLiteral("releaseTime")).toString();
+                ch.releaseTime = CalibreConfigStore::cleanScrapedText(co.value(QStringLiteral("releaseTime")).toString());
                 ch.chapterNumber = co.value(QStringLiteral("chapterNumber")).toDouble(0.0);
                 ch.page = co.value(QStringLiteral("page")).toString();
                 if (!ch.path.isEmpty())
@@ -568,89 +569,140 @@ public Q_SLOTS:
     void doProbeNovelsHealth(const QString &libraryId, const QVector<duoread::LnNovel> &novels) {
         m_cancelProbes.store(false, std::memory_order_relaxed);
         ensureNetwork();
-        QHash<QString, QString> siteByPlugin;
-        for (const auto &p : CalibreConfigStore::loadInstalledPlugins(libraryId))
-            siteByPlugin.insert(p.id, p.site.trimmed());
 
-        const int limit = std::min(static_cast<int>(novels.size()), 24);
-        for (int i = 0; i < limit; ++i) {
-            if (m_cancelProbes.load(std::memory_order_relaxed))
+        const int total = static_cast<int>(novels.size());
+        int checked = 0;
+        int brokenCount = 0;
+
+        auto stripToPlainText = [](const QString &html) -> QString {
+            QString t = html;
+            static const QRegularExpression scriptStyleRe(QStringLiteral("(?is)<(script|style)\\b[^>]*>.*?</\\1>"));
+            t.remove(scriptStyleRe);
+            static const QRegularExpression tagRe(QStringLiteral("(?is)<[^>]+>"));
+            t.replace(tagRe, QStringLiteral(" "));
+            t.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
+            return t.simplified();
+        };
+
+        auto classifyError = [](const QString &err) -> QString {
+            if (err.contains(QLatin1String("404"))) return QStringLiteral("HTTP 404");
+            if (err.contains(QLatin1String("403"))) return QStringLiteral("HTTP 403 Blocked");
+            if (err.contains(QLatin1String("410"))) return QStringLiteral("HTTP 410 Removed");
+            if (err.contains(QLatin1String("401"))) return QStringLiteral("HTTP 401 Restricted");
+            if (err.contains(QLatin1String("500")) || err.contains(QLatin1String("502")) ||
+                err.contains(QLatin1String("503")) || err.contains(QLatin1String("504"))) {
+                return QStringLiteral("Server 5xx");
+            }
+            if (err.contains(QLatin1String("timeout"), Qt::CaseInsensitive))
+                return QStringLiteral("Timed out");
+            return err.isEmpty() ? QStringLiteral("Unreachable") : err.left(28);
+        };
+
+        for (int i = 0; i < total; ++i) {
+            if (m_cancelProbes.load(std::memory_order_relaxed)) {
+                Q_EMIT novelHealthProbeFinished(checked, brokenCount, true);
                 return;
+            }
             const auto &n = novels.at(i);
             const QString key = n.uniqueKey();
-            QString targetUrl = n.path.trimmed();
-            if (!targetUrl.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) &&
-                !targetUrl.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
-                QString site = siteByPlugin.value(n.pluginId);
-                if (site.isEmpty())
-                    continue;
-                if (!site.endsWith(QLatin1Char('/')))
-                    site += QLatin1Char('/');
-                while (targetUrl.startsWith(QLatin1Char('/')))
-                    targetUrl.remove(0, 1);
-                targetUrl = site + targetUrl;
-            }
-            const QUrl url(targetUrl);
-            if (!url.isValid() || url.host().isEmpty())
-                continue;
-
-            auto runCheck = [&](bool useHead) -> QPair<int, QNetworkReply::NetworkError> {
-                QNetworkRequest req(url);
-                req.setTransferTimeout(5000);
-                req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-                req.setRawHeader("User-Agent", kDefaultUserAgent);
-                if (!useHead)
-                    req.setRawHeader("Range", "bytes=0-4095");
-                if (m_allowSelfSignedSsl) {
-                    QSslConfiguration ssl = req.sslConfiguration();
-                    ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
-                    req.setSslConfiguration(ssl);
-                }
-                QNetworkReply *reply = useHead ? m_nam->head(req) : m_nam->get(req);
-                QEventLoop loop;
-                connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-                loop.exec();
-                const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                const auto err = reply->error();
-                reply->deleteLater();
-                return {code, err};
-            };
-
-            auto res = runCheck(true);
-            if (m_cancelProbes.load(std::memory_order_relaxed))
-                return;
-            if (res.first == 405 || res.first == 501)
-                res = runCheck(false);
-            if (m_cancelProbes.load(std::memory_order_relaxed))
-                return;
-
-            const int code = res.first;
             bool broken = false;
             QString reason;
-            if (code == 404) {
-                broken = true;
-                reason = QStringLiteral("HTTP 404");
-            } else if (code == 410) {
-                broken = true;
-                reason = QStringLiteral("HTTP 410 Removed");
-            } else if (code == 403) {
-                broken = true;
-                reason = QStringLiteral("HTTP 403 Blocked");
-            } else if (code == 401) {
-                broken = true;
-                reason = QStringLiteral("HTTP 401 Restricted");
-            } else if (code >= 500) {
-                broken = true;
-                reason = QStringLiteral("HTTP %1").arg(code);
-            } else if (code == 0 && res.second != QNetworkReply::NoError) {
-                broken = true;
-                reason = QStringLiteral("Unreachable");
+
+            // Fast path: if chapters are already cached locally on disk, it is definitely readable!
+            const int cachedLocal = CalibreConfigStore::countCachedChaptersForNovel(key);
+            if (cachedLocal > 0) {
+                broken = false;
+                reason = QStringLiteral("%1 ch offline").arg(cachedLocal);
+            } else {
+                QString err;
+                const QString vmKey = ensurePluginLoaded(libraryId, n.pluginId, &err);
+                if (vmKey.isEmpty()) {
+                    broken = true;
+                    reason = QStringLiteral("Plugin missing");
+                } else {
+                    QJsonArray nArgs;
+                    nArgs.append(n.path);
+                    const QString novelJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parseNovel"), nArgs, &err);
+                    if (m_cancelProbes.load(std::memory_order_relaxed)) {
+                        Q_EMIT novelHealthProbeFinished(checked, brokenCount, true);
+                        return;
+                    }
+                    if (!err.isEmpty()) {
+                        broken = true;
+                        reason = classifyError(err);
+                    } else {
+                        const QJsonObject o = QJsonDocument::fromJson(novelJson.toUtf8()).object();
+                        QJsonArray chArr = o.value(QStringLiteral("chapters")).toArray();
+                        if (chArr.isEmpty() && o.value(QStringLiteral("totalPages")).toInt(0) > 0) {
+                            QJsonArray pArgs;
+                            pArgs.append(n.path);
+                            pArgs.append(QStringLiteral("1"));
+                            QString pgErr;
+                            const QString pgJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parsePage"), pArgs, &pgErr);
+                            if (pgErr.isEmpty())
+                                chArr = QJsonDocument::fromJson(pgJson.toUtf8()).object().value(QStringLiteral("chapters")).toArray();
+                        }
+                        if (chArr.isEmpty()) {
+                            broken = true;
+                            reason = QStringLiteral("No chapters");
+                        } else {
+                            // Verify the first chapter actually loads readable text!
+                            QString firstChPath;
+                            for (const QJsonValue &cv : chArr) {
+                                const QString p = cv.toObject().value(QStringLiteral("path")).toString().trimmed();
+                                if (!p.isEmpty()) {
+                                    firstChPath = p;
+                                    break;
+                                }
+                            }
+                            if (firstChPath.isEmpty()) {
+                                broken = true;
+                                reason = QStringLiteral("No chapter URL");
+                            } else {
+                                QJsonArray cArgs;
+                                cArgs.append(firstChPath);
+                                QString chErr;
+                                const QString chJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parseChapter"), cArgs, &chErr);
+                                if (m_cancelProbes.load(std::memory_order_relaxed)) {
+                                    Q_EMIT novelHealthProbeFinished(checked, brokenCount, true);
+                                    return;
+                                }
+                                if (!chErr.isEmpty()) {
+                                    broken = true;
+                                    reason = QStringLiteral("Ch 1: ") + classifyError(chErr);
+                                } else {
+                                    const QJsonDocument chDoc = QJsonDocument::fromJson(
+                                        QByteArrayLiteral("{\"v\":") + chJson.toUtf8() + QByteArrayLiteral("}"));
+                                    const QString html = chDoc.object().value(QStringLiteral("v")).toString();
+                                    const QString plain = stripToPlainText(html);
+                                    const QString low = plain.toLower();
+                                    if (plain.size() < 24 ||
+                                        (plain.size() < 160 && (low.contains(QLatin1String("404")) ||
+                                                                low.contains(QLatin1String("page not found")) ||
+                                                                low.contains(QLatin1String("access denied"))))) {
+                                        broken = true;
+                                        reason = QStringLiteral("Empty / 404 chapter");
+                                    } else {
+                                        broken = false;
+                                        reason = QStringLiteral("%1 ch readable").arg(chArr.size());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            if (code > 0 || broken)
-                Q_EMIT novelHealthProbed(key, broken, reason);
-            if (i + 1 < limit && !m_cancelProbes.load(std::memory_order_relaxed))
-                QThread::msleep(75);
+
+            ++checked;
+            if (broken)
+                ++brokenCount;
+            Q_EMIT novelHealthProbed(key, broken, reason);
+            Q_EMIT novelHealthProbeProgress(checked, total, brokenCount);
+            if (i + 1 < total && !m_cancelProbes.load(std::memory_order_relaxed))
+                QThread::msleep(65);
         }
+
+        Q_EMIT novelHealthProbeFinished(checked, brokenCount, false);
     }
 
     void doDownloadAllChapters(const QString &libraryId,
@@ -836,6 +888,12 @@ Q_SIGNALS:
     void novelHealthProbed(const QString &novelKey,
                            bool broken,
                            const QString &reason);
+    void novelHealthProbeProgress(int doneCount,
+                                  int totalCount,
+                                  int brokenCount);
+    void novelHealthProbeFinished(int checkedCount,
+                                  int brokenCount,
+                                  bool cancelled);
 
 private:
     QNetworkAccessManager *m_nam = nullptr;
@@ -1138,8 +1196,8 @@ private:
             LnNovel n;
             n.libraryId = libraryId;
             n.pluginId = pluginId;
-            n.pluginName = pName;
-            n.name = o.value(QStringLiteral("name")).toString().trimmed();
+            n.pluginName = CalibreConfigStore::cleanScrapedText(pName);
+            n.name = CalibreConfigStore::cleanScrapedText(o.value(QStringLiteral("name")).toString());
             n.path = o.value(QStringLiteral("path")).toString().trimmed();
             if (n.path.isEmpty())
                 n.path = o.value(QStringLiteral("url")).toString().trimmed();
@@ -1200,6 +1258,8 @@ LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
     connect(m_worker, &LnReaderWorker::novelDownloadProgress, this, &LnReaderEngine::novelDownloadProgress);
     connect(m_worker, &LnReaderWorker::novelDownloadFinished, this, &LnReaderEngine::novelDownloadFinished);
     connect(m_worker, &LnReaderWorker::novelHealthProbed, this, &LnReaderEngine::novelHealthProbed);
+    connect(m_worker, &LnReaderWorker::novelHealthProbeProgress, this, &LnReaderEngine::novelHealthProbeProgress);
+    connect(m_worker, &LnReaderWorker::novelHealthProbeFinished, this, &LnReaderEngine::novelHealthProbeFinished);
 
     m_thread.start();
 }

@@ -52,7 +52,10 @@ public:
     static bool hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
     static QString loadCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
     static bool saveCachedChapterHtml(const QString &novelKey, const QString &chapterPath, const QString &html);
+    static bool removeCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
+    static int countCachedChaptersForNovel(const QString &novelKey);
     static int removeCachedChaptersForNovel(const QString &novelKey);
+    static QString cleanScrapedText(const QString &raw);
     static bool saveNovelArchivedCover(const QString &novelKey, const QByteArray &bytes);
     static QByteArray loadNovelArchivedCover(const QString &novelKey);
     static QHash<QString, NovelHealthRecord> loadNovelHealthMap();

@@ -689,6 +689,89 @@ QString fontFamilyCss(const QString &familyKey) {
 
 } // namespace
 
+QString EpubReader::sanitizeWebChapterHtml(const QString &rawHtml) {
+    if (rawHtml.trimmed().isEmpty())
+        return {};
+    QString s = rawHtml;
+    s.remove(QChar(0x200B));
+    s.remove(QChar(0xFEFF));
+    s.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    s.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    // Strip dangerous or noisy web-scraped blocks (ads, scripts, stylesheets, forms)
+    static const QRegularExpression junkBlocksRe(
+        QStringLiteral("(?is)<(script|style|iframe|noscript|form|button|ins|nav|header|footer)\\b[^>]*>.*?</\\1>"));
+    s.remove(junkBlocksRe);
+
+    // Strip hostile inline CSS overrides (font-family, font-size, line-height, color, background, margin, padding, width)
+    // so web novels like AllNovelFull (<div style="font-family: Arial; font-size: 18px; ...">) NEVER override DuoRead's Kindle settings!
+    static const QRegularExpression styleAttrRe(QStringLiteral("(?is)\\bstyle\\s*=\\s*([\"'])(.*?)\\1"));
+    static const QRegularExpression hostileCssPropRe(
+        QStringLiteral("(?i)^\\s*(font-family|font-size|line-height|color|background|background-color|margin|margin-left|margin-right|padding|padding-left|padding-right|width|max-width|letter-spacing|word-spacing)\\s*:"));
+    {
+        QString out;
+        out.reserve(s.size());
+        int last = 0;
+        auto it = styleAttrRe.globalMatch(s);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            out.append(s.mid(last, m.capturedStart() - last));
+            const QStringList decls = m.captured(2).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+            QStringList kept;
+            for (const QString &d : decls) {
+                const QString tr = d.trimmed();
+                if (!tr.isEmpty() && !hostileCssPropRe.match(tr).hasMatch())
+                    kept.append(tr);
+            }
+            if (!kept.isEmpty())
+                out.append(QStringLiteral("style=\"%1\"").arg(kept.join(QStringLiteral("; "))));
+            last = m.capturedEnd();
+        }
+        out.append(s.mid(last));
+        s = std::move(out);
+    }
+
+    // Strip legacy <font color="..." face="..." size="..."> attributes
+    static const QRegularExpression fontTagRe(QStringLiteral("(?is)</?font\\b[^>]*>"));
+    s.remove(fontTagRe);
+
+    // Fix common double-encoded HTML entities from scraped light novel sites
+    s.replace(QStringLiteral("&amp;nbsp;"), QStringLiteral(" "));
+    s.replace(QStringLiteral("&amp;quot;"), QStringLiteral("&quot;"));
+    s.replace(QStringLiteral("&amp;#39;"), QStringLiteral("&#39;"));
+    s.replace(QStringLiteral("&amp;ldquo;"), QStringLiteral("&#8220;"));
+    s.replace(QStringLiteral("&amp;rdquo;"), QStringLiteral("&#8221;"));
+    s.replace(QStringLiteral("&amp;lsquo;"), QStringLiteral("&#8216;"));
+    s.replace(QStringLiteral("&amp;rsquo;"), QStringLiteral("&#8217;"));
+    s.replace(QStringLiteral("&amp;mdash;"), QStringLiteral("&#8212;"));
+    s.replace(QStringLiteral("&amp;hellip;"), QStringLiteral("&#8230;"));
+
+    // Collapse empty placeholder divs/paragraphs & excessive <br> walls
+    static const QRegularExpression emptyDivRe(QStringLiteral("(?is)<div\\b[^>]*>\\s*</div>"));
+    s.remove(emptyDivRe);
+    static const QRegularExpression emptyPRe(QStringLiteral("(?is)<p\\b[^>]*>(?:\\s|&nbsp;|&#160;|<br\\s*/?>)*</p>"));
+    s.remove(emptyPRe);
+    static const QRegularExpression multiBrRe(QStringLiteral("(?is)(?:<br\\s*/?>\\s*){3,}"));
+    s.replace(multiBrRe, QStringLiteral("<br><br>"));
+
+    // If the scraped chapter is plain text without block HTML tags, wrap paragraphs cleanly
+    static const QRegularExpression blockTagRe(QStringLiteral("(?i)<(p|div|br|h[1-6]|blockquote|ul|ol|li|table)\\b"));
+    if (!blockTagRe.match(s).hasMatch()) {
+        const QStringList lines = s.split(QLatin1Char('\n'));
+        QString wrapped;
+        wrapped.reserve(s.size() + 64);
+        for (const QString &ln : lines) {
+            const QString tr = ln.trimmed();
+            if (!tr.isEmpty())
+                wrapped += QStringLiteral("<p>") + tr + QStringLiteral("</p>");
+        }
+        if (!wrapped.isEmpty())
+            s = std::move(wrapped);
+    }
+
+    return s.trimmed();
+}
+
 QString EpubReader::readerStyleSheet(const ReaderStyleOptions &style) {
     QString bg = QStringLiteral("#000000");
     QString fg = QStringLiteral("#E2E8F0");
@@ -793,9 +876,10 @@ QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
                          " border-bottom:1px solid %2; padding-bottom:8px; margin-top:8px; margin-bottom:18px;")
               .arg(metaFs)
               .arg(muted);
-    const QString body = chapter.htmlBody.trimmed().isEmpty()
+    const QString cleanedBody = sanitizeWebChapterHtml(chapter.htmlBody);
+    const QString body = cleanedBody.isEmpty()
                              ? QStringLiteral("<p><em>Loading chapter…</em></p>")
-                             : chapter.htmlBody;
+                             : cleanedBody;
     return QStringLiteral(
                "<div style=\"margin:0 %10px;\">"
                "<div style=\"%1\">%2 &mdash; %3 (%4 / %5)</div>"

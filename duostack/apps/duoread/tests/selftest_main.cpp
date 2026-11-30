@@ -115,16 +115,40 @@ public:
         router.applyPlacement();
         pumpEvents(350);
 
-        // 1. Step 0 must NOT expose username/password until server check succeeds,
-        //    and auto HTTP/HTTPS probe must resolve host:port without scheme.
-        if (deck.m_loginStepStack->currentIndex() != 0)
-            return fail(QStringLiteral("Expected login step 0 initially"));
+        // 1. Fresh launch MUST skip the Calibre server login gate, land straight on Library,
+        //    hide the Reader tab until a book is opened, and display the active library name in the top bar!
+        deck.autoConnectSavedSession();
+        pumpEvents(150);
+        if (deck.m_rootStack->currentIndex() != 1)
+            return fail(QStringLiteral("DuoRead should skip Calibre login screen on startup and open directly to Library"));
+        if (deck.m_headerBar->tabButton(ReadDeckWindow::TabReader)->isVisible())
+            return fail(QStringLiteral("Reader tab must be hidden on startup when nothing is being read"));
+        const QString libTabText = deck.m_headerBar->tabButton(ReadDeckWindow::TabLibrary)->text();
+        if (!libTabText.contains(QLatin1String("Light Novels")))
+            return fail(QStringLiteral("Top bar Library tab must display active library name (got '%1')").arg(libTabText));
 
+        // Verify HTML sanitizer strips hostile web-novel inline CSS + scraped text cleaner fixes multiline authors!
+        {
+            const QString dirtyHtml = QStringLiteral(
+                "<div style=\"font-family: Arial; font-size: 14px; color: #000000; background-color: #fff;\"><div align=\"center\"></div><p>Hello &amp;quot;world&amp;quot;</p></div>");
+            const QString cleanHtml = EpubReader::sanitizeWebChapterHtml(dirtyHtml);
+            if (cleanHtml.contains(QLatin1String("Arial")) || cleanHtml.contains(QLatin1String("#000000")) ||
+                cleanHtml.contains(QLatin1String("font-size")) || !cleanHtml.contains(QLatin1String("&quot;world&quot;"))) {
+                return fail(QStringLiteral("sanitizeWebChapterHtml did not strip hostile inline styles or double-encoded entities: %1").arg(cleanHtml));
+            }
+            const QString cleanAuthor = CalibreConfigStore::cleanScrapedText(QStringLiteral("Cocooned Cow\n        ,     蚕茧里的牛"));
+            if (cleanAuthor != QStringLiteral("Cocooned Cow, 蚕茧里的牛"))
+                return fail(QStringLiteral("cleanScrapedText did not normalize dirty multiline author: '%1'").arg(cleanAuthor));
+        }
+
+        // 2. Verify bottom OSK opening mirrors focused input onto top DSI-1 stage,
+        //    and Calibre-Web OPDS setup works directly inside Settings -> Libraries!
+        deck.openSettingsCategory(ReadDeckWindow::SettingsLibraries);
+        pumpEvents(120);
         const QString bareHostPort = QUrl(serverUrl).host() + QLatin1Char(':') + QString::number(QUrl(serverUrl).port());
-        deck.m_serverEdit->setFocus();
-        deck.m_serverEdit->setText(bareHostPort);
+        deck.m_newLibUrlEdit->setFocus();
+        deck.m_newLibUrlEdit->setText(bareHostPort);
 
-        // 2. Verify bottom OSK opening mirrors focused input onto top DSI-1 stage
         deck.m_oskWatcher->setSimulatedOpen(true);
         pumpEvents(120);
         if (stage.m_stack->currentIndex() != 2)
@@ -134,16 +158,24 @@ public:
         if (stage.m_stack->currentIndex() == 2)
             return fail(QStringLiteral("Top stage did not exit keyboard mirror when OSK closed"));
 
-        deck.m_probeBtn->click();
-        if (!waitUntil([&]() { return deck.m_loginStepStack->currentIndex() == 1; }, 6000))
-            return fail(QStringLiteral("Auto HTTP/HTTPS server probe failed for bare host:port"));
-
-        // 3. Step 1 Basic Auth Sign In & OPDS Navigation Feed -> Sub-Catalog Drill-Down
-        deck.m_userEdit->setText(QStringLiteral("reader"));
-        deck.m_passEdit->setText(QStringLiteral("secret123"));
-        deck.m_signInBtn->click();
+        // Test Server probe directly inside Settings -> Libraries, then create Calibre-Web library
+        deck.m_testLibServerBtn->click();
+        if (!waitUntil([&]() {
+                return deck.m_libManagerStatusLabel->text().contains(QLatin1String("Server reachable"));
+            }, 6000)) {
+            return fail(QStringLiteral("Settings -> Libraries Calibre Test Server probe failed: %1")
+                            .arg(deck.m_libManagerStatusLabel->text()));
+        }
+        deck.m_newLibNameEdit->setText(QStringLiteral("Calibre-Web"));
+        deck.m_newLibUserEdit->setText(QStringLiteral("reader"));
+        deck.m_newLibPassEdit->setText(QStringLiteral("secret123"));
+        deck.m_addLibConfirmBtn->click();
+        deck.switchTab(ReadDeckWindow::TabLibrary);
         if (!waitUntil([&]() { return deck.m_rootStack->currentIndex() == 1 && !deck.m_books.isEmpty(); }, 8000))
-            return fail(QStringLiteral("OPDS navigation feed failed to load after sign-in"));
+            return fail(QStringLiteral("OPDS navigation feed failed to load after adding Calibre library in Settings"));
+        const QString calLibId = deck.m_cfg.activeLibraryId;
+        if (!deck.m_headerBar->tabButton(ReadDeckWindow::TabLibrary)->text().contains(QLatin1String("Calibre-Web")))
+            return fail(QStringLiteral("Top bar Library tab did not update to active Calibre-Web library name"));
         if (!deck.m_books.first().isSubsection)
             return fail(QStringLiteral("Expected real Calibre-Web /opds navigation feed with subsection entries"));
 
@@ -506,24 +538,37 @@ public:
                                 .arg(discBtnBot.y()).arg(deck.height()));
         }
 
-        // Verify Broken / 404 Novel Red X Corner Badge on Discover Cards & Persistence!
+        // Verify Discover Infinite Scroll (auto-loads & appends Page 2 without clearing Page 1!)
         {
-            const QString brokenKey = deck.m_discoverNovels.at(1).uniqueKey();
-            deck.setNovelHealth(brokenKey, true, QStringLiteral("HTTP 404"));
-            pumpEvents(100);
-            const auto healthMap = CalibreConfigStore::loadNovelHealthMap();
-            if (!healthMap.value(brokenKey).broken ||
-                healthMap.value(brokenKey).reason != QLatin1String("HTTP 404")) {
-                return fail(QStringLiteral("Broken novel health status did not persist to novel_health.json"));
+            const int beforeCount = deck.m_discoverNovels.size();
+            deck.maybeLoadMoreDiscover();
+            if (!waitUntil([&]() { return !deck.m_discoverLoadingMore && deck.m_discoverNovels.size() >= beforeCount + 2; }, 8000)) {
+                return fail(QStringLiteral("Discover infinite scroll did not append page 2 novels (count=%1)")
+                                .arg(deck.m_discoverNovels.size()));
             }
+            if (stage.m_browserEntries.size() != deck.m_discoverNovels.size())
+                return fail(QStringLiteral("Stage browser entries did not append alongside Discover infinite scroll"));
+        }
+
+        // Verify Discover "🔍 Check Readable" button probes real chapters (parseNovel + parseChapter)
+        // and automatically marks the 404 novel with red X while confirming readable novels!
+        {
+            const QString okKey = deck.m_discoverNovels.at(0).uniqueKey();
+            const QString brokenKey = deck.m_discoverNovels.at(1).uniqueKey();
+            deck.m_discoverCheckReadableBtn->click();
+            if (!waitUntil([&]() { return !deck.m_discoverProbing; }, 10000))
+                return fail(QStringLiteral("Discover Check Readable button did not finish probing"));
+            const auto healthMap = CalibreConfigStore::loadNovelHealthMap();
+            if (healthMap.value(okKey).broken)
+                return fail(QStringLiteral("Readable novel was falsely marked broken by Check Readable"));
+            if (!healthMap.value(brokenKey).broken)
+                return fail(QStringLiteral("Broken 404-chapter novel was NOT auto-marked broken by Check Readable"));
             if (stage.m_browserEntries.size() < 2 || !stage.m_browserEntries.at(1).broken)
-                return fail(QStringLiteral("Stage browser entry did not receive broken Red X badge state"));
+                return fail(QStringLiteral("Stage browser entry did not receive broken Red X badge from Check Readable"));
             stage.m_viewCardsBtn->click();
             pumpEvents(120);
             if (!shotDir.isEmpty())
                 stage.grab().save(shotDir + QStringLiteral("/duoread_discover_broken_cards.png"));
-            // Clear broken mark back cleanly
-            deck.setNovelHealth(brokenKey, false, {});
             stage.m_viewListBtn->click();
             pumpEvents(80);
         }
@@ -735,7 +780,8 @@ public:
         deck.markLnNovelAllRead(savedKey, false);
         pumpEvents(80);
 
-        // Batch download ALL chapters of Completed novel -> must auto-export valid local EPUB 3!
+        // Batch download ALL chapters of Completed novel -> verify Downloads Queue, auto-EPUB 3 export,
+        // per-chapter ☑ offline checkboxes, AND emerald ✓ Offline badge on Cards view!
         deck.startBatchDownloadNovel(deck.m_lnSavedNovels.first());
         if (!waitUntil([&]() {
                 return deck.m_activeBatchDownloadKey.isEmpty() &&
@@ -745,6 +791,28 @@ public:
             }, 10000)) {
             return fail(QStringLiteral("Batch Download All + Completed auto-EPUB export did not complete"));
         }
+        if (deck.m_downloadHistory.isEmpty() || deck.m_downloadHistory.last().status != QLatin1String("Completed"))
+            return fail(QStringLiteral("Download queue history did not record Completed job"));
+        if (deck.m_lnSavedNovels.first().author != QStringLiteral("Hoshino Ren, 星野蓮"))
+            return fail(QStringLiteral("Dirty multiline author was not cleaned: '%1'").arg(deck.m_lnSavedNovels.first().author));
+
+        // Verify Active Downloads pane opens to sub-page 2, fits cleanly inside 800x520 DP-1 & chapter ☑ indicators appear!
+        deck.openDownloadsPane();
+        pumpEvents(120);
+        if (deck.m_lnSubStack->currentIndex() != 2)
+            return fail(QStringLiteral("openDownloadsPane did not switch to Active Downloads sub-page 2"));
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_ln_downloads_deck.png"));
+        deck.openLnNovelDetail(deck.m_lnSavedNovels.first(), ReadDeckWindow::TabLibrary);
+        if (!waitUntil([&]() { return deck.m_lnActiveNovel.chapters.size() == 3; }, 6000))
+            return fail(QStringLiteral("Reloading downloaded novel details failed"));
+        pumpEvents(120);
+        if (stage.m_browserEntries.isEmpty() || !stage.m_browserEntries.first().title.startsWith(QStringLiteral("☑")))
+            return fail(QStringLiteral("Downloaded chapter missing ☑ offline checkbox on stage (got '%1')")
+                            .arg(stage.m_browserEntries.isEmpty() ? QString() : stage.m_browserEntries.first().title));
+        if (!shotDir.isEmpty())
+            stage.grab().save(shotDir + QStringLiteral("/duoread_ln_detail_stage.png"));
+
         const QString exportedEpub = deck.m_lnSavedNovels.first().exportedEpubPath;
         const EpubDocument exportedDoc = EpubReader::loadFromFile(exportedEpub);
         if (!exportedDoc.valid || exportedDoc.chapters.size() != 3 ||
@@ -756,8 +824,7 @@ public:
         // One-way upload the exported Completed EPUB (with rich metadata + read state) to Calibre-Web!
         deck.markLnNovelAllRead(savedKey, true);
         pumpEvents(80);
-        const QString targetCalId = deck.m_cfg.libraries.first().id;
-        deck.uploadLnNovelToCalibre(deck.m_lnSavedNovels.first(), targetCalId);
+        deck.uploadLnNovelToCalibre(deck.m_lnSavedNovels.first(), calLibId);
         if (!waitUntil([&]() {
                 return !deck.m_lnSavedNovels.isEmpty() &&
                        deck.m_lnSavedNovels.first().uploadedCalibreBookId == QLatin1String("9001");
@@ -768,6 +835,10 @@ public:
         if (!shotDir.isEmpty()) {
             deck.switchTab(ReadDeckWindow::TabLibrary);
             deck.switchLnLibrarySubPage(0);
+            stage.m_viewCardsBtn->click();
+            pumpEvents(140);
+            stage.grab().save(shotDir + QStringLiteral("/duoread_library_cards_offline.png"));
+            stage.m_viewListBtn->click();
             pumpEvents(140);
             deck.grab().save(shotDir + QStringLiteral("/duoread_ln_library.png"));
             stage.grab().save(shotDir + QStringLiteral("/duoread_ln_library_stage.png"));
@@ -782,10 +853,9 @@ public:
         deck.m_lnEngine->uninstallPlugin(lnLibId, QStringLiteral("mock-novel-en"));
         if (!waitUntil([&]() { return CalibreConfigStore::loadInstalledPlugins(lnLibId).isEmpty(); }, 5000))
             return fail(QStringLiteral("Plugin uninstall did not finish"));
-        // Verify closing document hides the Reader tab again cleanly!
-        stage.closeDocument();
-        deck.updateReaderTabVisibility();
-        pumpEvents(80);
+        // Verify clicking Close Book button hides the Reader tab cleanly!
+        deck.m_closeBookBtn->click();
+        pumpEvents(100);
         if (deck.m_headerBar->tabButton(ReadDeckWindow::TabReader)->isVisible())
             return fail(QStringLiteral("Reader tab remained visible after closing open document"));
 
@@ -826,7 +896,7 @@ public:
             return fail(QStringLiteral("Analog stick scrolled even though set to Off"));
 
         // Switch back to Calibre-Web library cleanly via switcher
-        deck.selectLibraryProfile(deck.m_cfg.libraries.first().id);
+        deck.selectLibraryProfile(calLibId);
         if (!waitUntil([&]() { return deck.m_libraryModeStack->currentIndex() == 0; }, 4000))
             return fail(QStringLiteral("Switching back to Calibre-Web library failed"));
         Q_UNUSED(lnLibId);

@@ -128,6 +128,12 @@ Q_SIGNALS:
     void novelHealthProbed(const QString &novelKey,
                            bool broken,
                            const QString &reason);
+    void novelHealthProbeProgress(int doneCount,
+                                  int totalCount,
+                                  int brokenCount);
+    void novelHealthProbeFinished(int checkedCount,
+                                  int brokenCount,
+                                  bool cancelled);
 
 private:
     QThread m_thread;
