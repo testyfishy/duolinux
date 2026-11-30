@@ -702,6 +702,18 @@ public:
         applyTheme();
     }
 
+    void selectPageByName(const QString &name) {
+        const QString k = name.trimmed().toLower();
+        int idx = 0;
+        if (k == QLatin1String("bar") || k == QLatin1String("bottom-bar")) idx = 1;
+        else if (k == QLatin1String("displays") || k == QLatin1String("display")) idx = 2;
+        else if (k == QLatin1String("keyboard") || k == QLatin1String("kbd") || k == QLatin1String("voice")) idx = 3;
+        else if (k == QLatin1String("power") || k == QLatin1String("cooling")) idx = 4;
+        else if (k == QLatin1String("system") || k == QLatin1String("sys")) idx = 5;
+        if (m_sidebar)
+            m_sidebar->setCurrentRow(idx);
+    }
+
 private slots:
     void onToggleTheme() {
         m_amoledMode = !m_amoledMode;
@@ -1629,6 +1641,7 @@ private:
         const bool hapOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-haptics"), true);
         const bool prevOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-preview"), true);
         const bool slideOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-space-slide"), true);
+        const bool rclickOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/touch-longpress-rclick"), true);
 
         const QString voiceModelPref = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-voice-model-dir"), QStringLiteral("auto"));
         const bool voicePrewarmOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-prewarm"), true);
@@ -1683,6 +1696,7 @@ private:
         }
         if (m_kbdPreviewCheck) m_kbdPreviewCheck->setChecked(prevOn);
         if (m_kbdSlideCheck) m_kbdSlideCheck->setChecked(slideOn);
+        if (m_touchRclickCheck) m_touchRclickCheck->setChecked(rclickOn);
 
         if (m_voiceModelCombo) {
             m_voiceModelCombo->clear();
@@ -1855,6 +1869,16 @@ private:
             setStatus(QStringLiteral("Spacebar cursor sliding ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
         box->addWidget(m_kbdSlideCheck);
+
+        m_touchRclickCheck = new QCheckBox(QStringLiteral("Touch long-press → Right-click context menu (500 ms hold + haptic tick)"));
+        connect(m_touchRclickCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_suppressToggles)
+                return;
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/touch-longpress-rclick"),
+                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
+            setStatus(QStringLiteral("Touch long-press right-click ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+        });
+        box->addWidget(m_touchRclickCheck);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Voice Dictation (Real-Time Streaming Zipformer)")));
         box->addWidget(makeDescLabel(QStringLiteral("Offline word-by-word streaming directly into the focused cursor via sherpa-onnx (no top banner, unlimited duration).")));
@@ -2239,6 +2263,7 @@ private:
     QCheckBox *m_uiHapticsCheck = nullptr;
     QCheckBox *m_kbdPreviewCheck = nullptr;
     QCheckBox *m_kbdSlideCheck = nullptr;
+    QCheckBox *m_touchRclickCheck = nullptr;
     QLabel *m_voiceStatusLbl = nullptr;
     QComboBox *m_voiceModelCombo = nullptr;
     QCheckBox *m_voicePrewarmCheck = nullptr;
@@ -2271,11 +2296,17 @@ int main(int argc, char *argv[]) {
     QElapsedTimer benchTimer;
     benchTimer.start();
     bool benchStartup = false;
+    QString initialPage;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench-startup") == 0)
             benchStartup = true;
+        else if (std::strcmp(argv[i], "--page") == 0 && i + 1 < argc)
+            initialPage = QString::fromUtf8(argv[++i]);
     }
 
+    // Bypass unused KDEPlasmaPlatformTheme6 (~600-925 ms & ~39 MB RAM faster startup;
+    // DuoLite Control uses explicit Fusion style + custom AMOLED/Midnight QSS).
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
     QGuiApplication::setDesktopFileName(QStringLiteral("duo-controller"));
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("duo-controller"));
@@ -2291,6 +2322,8 @@ int main(int argc, char *argv[]) {
         return 0;
 
     MainWindow win;
+    if (!initialPage.isEmpty())
+        win.selectPageByName(initialPage);
     win.show();
 
     if (benchStartup) {

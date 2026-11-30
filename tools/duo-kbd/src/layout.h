@@ -32,7 +32,10 @@ enum class KeyRole : uint8_t {
     FnToggle,      // Toggle Function layer on/off
     VibToggle,     // Toggle LRA hardware haptic feedback
     Combo,         // Multi-key desktop shortcut (e.g. Ctrl+Alt+Del)
-    VoiceMic,      // Offline whisper.cpp voice dictation toggle
+    VoiceMic,      // Offline streaming Zipformer voice dictation toggle
+    Settings,      // Top-left gear: opens DuoLite Control Keyboard settings
+    ClipboardToggle, // Opens/closes in-keyboard Gboard clipboard history drawer
+    ClipboardPill, // Center Gboard clipboard suggestion pill (tap to paste)
 };
 
 struct KeyAction {

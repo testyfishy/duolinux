@@ -236,6 +236,39 @@ bool KeyboardEngine::onTouchDown(int32_t touch_id, float x, float y, uint64_t no
         }
         break;
 
+    case KeyRole::Settings:
+        haptics_.playLight();
+        slot.key_index = -1;
+        slot.committed = true;
+        if (settings_cb_) {
+            touches_.emplace(touch_id, slot);
+            settings_cb_();
+            return true;
+        }
+        break;
+
+    case KeyRole::ClipboardToggle:
+        haptics_.playLight();
+        slot.key_index = -1;
+        slot.committed = true;
+        if (clipboard_toggle_cb_) {
+            touches_.emplace(touch_id, slot);
+            clipboard_toggle_cb_();
+            return true;
+        }
+        break;
+
+    case KeyRole::ClipboardPill:
+        haptics_.playLight();
+        slot.key_index = -1;
+        slot.committed = true;
+        if (clipboard_pill_cb_) {
+            touches_.emplace(touch_id, slot);
+            clipboard_pill_cb_();
+            return true;
+        }
+        break;
+
     case KeyRole::Char:
     case KeyRole::Space:
     case KeyRole::Enter:

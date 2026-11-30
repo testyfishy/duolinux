@@ -1,3 +1,4 @@
+#include "clipboard.h"
 #include "engine.h"
 #include "haptics.h"
 #include "input_emitter.h"
@@ -31,6 +32,7 @@
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <vector>
@@ -215,6 +217,7 @@ struct AppState {
     duokbd::KeyboardEngine *engine = nullptr;
     duokbd::KeyboardRenderer renderer;
     duokbd::VoiceDictator voice;
+    duokbd::ClipboardManager clipboard;
 };
 
 double effectiveScale(const AppState &app) {
@@ -285,9 +288,10 @@ void renderAndCommit(AppState &app, bool bypass_frame_pace) {
             cairo_t *cr = cairo_create(cs);
             cairo_scale(cr, scale, scale);
             const duokbd::VoiceUiSnapshot vsnap = app.voice.snapshot(monotonicNowMs());
+            const duokbd::ClipboardSnapshot csnap = app.clipboard.snapshot();
             app.renderer.renderMain(cr, static_cast<float>(app.logical_w),
                                     static_cast<float>(app.logical_h), *app.engine,
-                                    !use_popup, &vsnap);
+                                    !use_popup, &vsnap, &csnap);
             cairo_destroy(cr);
             cairo_surface_destroy(cs);
 
@@ -647,6 +651,83 @@ void loadUserPrefs(AppState &app) {
     }
 }
 
+void launchKeyboardSettings() {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        if (::fork() == 0) {
+            sigset_t empty;
+            sigemptyset(&empty);
+            sigprocmask(SIG_SETMASK, &empty, nullptr);
+            ::setsid();
+            ::execl("/usr/local/bin/duo-controller", "duo-controller",
+                    "--page", "keyboard", static_cast<char *>(nullptr));
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (pid > 0)
+        ::waitpid(pid, nullptr, 0);
+}
+
+bool handleClipboardDrawerTap(AppState &app, float tx, float ty) {
+    if (!app.engine || !app.engine->clipboardOpen())
+        return false;
+    const auto &m = app.engine->layout();
+    if (ty <= m.top_strip_bottom)
+        return false;
+    const duokbd::ClipboardSnapshot snap = app.clipboard.snapshot();
+    const auto hit = duokbd::KeyboardRenderer::hitTestClipboardDrawer(
+        static_cast<float>(app.logical_w), static_cast<float>(app.logical_h),
+        m.top_strip_bottom, snap, tx, ty);
+    switch (hit.action) {
+    case duokbd::ClipAction::None:
+        return true; // Consume taps inside drawer area
+    case duokbd::ClipAction::CloseDrawer:
+        app.haptics.playLight();
+        app.engine->setClipboardOpen(false);
+        return true;
+    case duokbd::ClipAction::ClearAll:
+        app.haptics.playMedium();
+        app.clipboard.clearUnpinned();
+        return true;
+    case duokbd::ClipAction::PrevPage:
+        app.haptics.playLight();
+        app.clipboard.setPage(snap.page - 1);
+        return true;
+    case duokbd::ClipAction::NextPage:
+        app.haptics.playLight();
+        app.clipboard.setPage(snap.page + 1);
+        return true;
+    case duokbd::ClipAction::TogglePin:
+        app.haptics.playLight();
+        app.clipboard.togglePin(hit.item_index);
+        return true;
+    case duokbd::ClipAction::DeleteItem:
+        app.haptics.playMedium();
+        app.clipboard.removeItem(hit.item_index);
+        return true;
+    case duokbd::ClipAction::PasteItem:
+        if (hit.item_index < snap.items.size()) {
+            const std::string text = snap.items[hit.item_index].text;
+            app.haptics.playLight();
+            if (text != app.clipboard.latestText())
+                app.clipboard.copyToSystemClipboard(text);
+            app.emitter.emitCombo(duokbd::KeyCombo{duokbd::MOD_CTRL, false, 47 /* KEY_V */});
+            app.engine->setClipboardOpen(false);
+        }
+        return true;
+    case duokbd::ClipAction::TypeItem:
+        if (hit.item_index < snap.items.size()) {
+            const std::string text = snap.items[hit.item_index].text;
+            app.haptics.playLight();
+            app.emitter.emitText(text);
+            app.engine->setClipboardOpen(false);
+        }
+        return true;
+    }
+    return true;
+}
+
 // Wayland seat listeners
 const wl_touch_listener kTouchListener = {
     [](void *d, wl_touch *, uint32_t, uint32_t, wl_surface *surf,
@@ -656,6 +737,10 @@ const wl_touch_listener kTouchListener = {
             return;
         const float tx = static_cast<float>(wl_fixed_to_double(fx));
         const float ty = static_cast<float>(wl_fixed_to_double(fy));
+        if (handleClipboardDrawerTap(*a, tx, ty)) {
+            triggerRedraw(*a);
+            return;
+        }
         if (a->engine->onTouchDown(id, tx, ty, monotonicNowMs())) {
             triggerRedraw(*a);
         }
@@ -715,6 +800,10 @@ const wl_pointer_listener kPointerListener = {
             if (a->pointer_x >= 0.0 && a->pointer_y >= 0.0) {
                 const float px = static_cast<float>(a->pointer_x);
                 const float py = static_cast<float>(a->pointer_y);
+                if (handleClipboardDrawerTap(*a, px, py)) {
+                    triggerRedraw(*a);
+                    return;
+                }
                 if (a->engine->onTouchDown(-1, px, py, monotonicNowMs())) {
                     triggerRedraw(*a);
                 }
@@ -927,6 +1016,31 @@ int main(int argc, char **argv) {
     eng.setVoiceToggleCallback([&app]() {
         app.voice.toggleRecording(monotonicNowMs());
     });
+    eng.setSettingsCallback([&app]() {
+        app.engine->setClipboardOpen(false);
+        hideKeyboard(app);
+        launchKeyboardSettings();
+    });
+    eng.setClipboardToggleCallback([&app]() {
+        app.engine->setClipboardOpen(!app.engine->clipboardOpen());
+    });
+    eng.setClipboardPillCallback([&app]() {
+        if (app.engine->clipboardOpen()) {
+            app.engine->setClipboardOpen(false);
+            return;
+        }
+        const std::string latest = app.clipboard.latestText();
+        if (!latest.empty() && app.clipboard.hasSuggestion()) {
+            app.emitter.emitCombo(duokbd::KeyCombo{duokbd::MOD_CTRL, false, 47 /* KEY_V */});
+        } else {
+            app.engine->setClipboardOpen(true);
+        }
+    });
+    app.clipboard.setOnChanged([&app]() {
+        if (!app.hidden)
+            triggerRedraw(app);
+    });
+    app.clipboard.start();
     // Pre-warm streaming Zipformer in low-priority background thread so Mic tap starts in 0ms!
     app.voice.prewarmAsync();
 
@@ -942,11 +1056,14 @@ int main(int argc, char **argv) {
         wl_display_flush(app.display);
 
         std::vector<struct pollfd> pfds;
-        pfds.reserve(6);
+        pfds.reserve(8);
         pfds.push_back(pollfd{wl_display_get_fd(app.display), POLLIN, 0});
         pfds.push_back(pollfd{sig_fd, POLLIN, 0});
         pfds.push_back(pollfd{app.timer_fd, POLLIN, 0});
+        const size_t voice_fd_idx = pfds.size();
         app.voice.collectPollFds(pfds);
+        const size_t clip_fd_idx = pfds.size();
+        app.clipboard.collectPollFds(pfds);
 
         const int prc = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), -1);
         if (prc < 0) {
@@ -1003,11 +1120,15 @@ int main(int argc, char **argv) {
                 updateTimerFd(app);
         }
 
-        if (pfds.size() > 3) {
-            app.voice.handlePollEvents(&pfds[3], pfds.size() - 3, monotonicNowMs());
+        if (clip_fd_idx > voice_fd_idx) {
+            app.voice.handlePollEvents(&pfds[voice_fd_idx], clip_fd_idx - voice_fd_idx, monotonicNowMs());
+        }
+        if (pfds.size() > clip_fd_idx) {
+            app.clipboard.handlePollEvents(&pfds[clip_fd_idx], pfds.size() - clip_fd_idx);
         }
     }
 
+    app.clipboard.stop();
     app.voice.cancel(monotonicNowMs());
     hideKeyboard(app);
     app.haptics.shutdown();

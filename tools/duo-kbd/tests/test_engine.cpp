@@ -81,7 +81,7 @@ void testAllLayoutsAndBounds() {
         const auto layer = static_cast<duokbd::LayerId>(li);
         const auto m = duokbd::computeLayout(layer, 800.0f, 420.0f);
         assert(!m.keys.empty());
-        // Must have 13 top utility keys (incl. Mic) + 4 main rows
+        // Must have 6 top Gboard utility keys (Cfg, Clip, Clipboard pill, Ctrl, Fn, Mic) + 4 main rows
         int compact_cnt = 0;
         for (const auto &k : m.keys) {
             assert(k.x >= 0.0f && k.y >= 0.0f);
@@ -90,7 +90,7 @@ void testAllLayoutsAndBounds() {
             if (k.compact)
                 ++compact_cnt;
         }
-        assert(compact_cnt == 13);
+        assert(compact_cnt == 6);
 
         // No overlapping key rectangles
         for (size_t i = 0; i < m.keys.size(); ++i) {
@@ -310,14 +310,68 @@ void testLayersCombosAndVib() {
     assert(sink.events[1].code == KEY_C && sink.events[1].mods == duokbd::MOD_CTRL);
     assert(sink.events[2].code == KEY_D && sink.events[2].mods == duokbd::MOD_WIN);
 
-    // Fn toggle restores previous layer
-    tapKey(eng, "Fn", 0, 150, 160);
-    assert(eng.layer() == duokbd::LayerId::Letters);
-
-    // Vib toggle
+    // Vib toggle lives on Fn layer now
     assert(eng.hapticsEnabled());
     tapKey(eng, "Vib", 0, 170, 180);
     assert(!eng.hapticsEnabled());
+
+    // Fn toggle restores previous layer
+    tapKey(eng, "Fn", 0, 190, 200);
+    assert(eng.layer() == duokbd::LayerId::Letters);
+}
+
+void testGboardTopBarAndClipboardDrawer() {
+    RecordingSink sink;
+    RecordingHaptics hap;
+    duokbd::KeyboardEngine eng(sink, hap);
+    eng.setSurfaceSize(800.0f, 420.0f);
+
+    int cfg_calls = 0, clip_toggle_calls = 0, clip_pill_calls = 0;
+    eng.setSettingsCallback([&]() { ++cfg_calls; });
+    eng.setClipboardToggleCallback([&]() {
+        ++clip_toggle_calls;
+        eng.setClipboardOpen(!eng.clipboardOpen());
+    });
+    eng.setClipboardPillCallback([&]() { ++clip_pill_calls; });
+
+    tapKey(eng, "Cfg", 0, 10, 20);
+    assert(cfg_calls == 1);
+    tapKey(eng, "Clip", 0, 30, 40);
+    assert(clip_toggle_calls == 1 && eng.clipboardOpen());
+    tapKey(eng, "Clipboard", 0, 50, 60);
+    assert(clip_pill_calls == 1);
+
+    // Pure ClipboardManager dedup, pin, clear, and preview tests
+    duokbd::ClipboardManager cm;
+    assert(cm.addText("First clip\nsecond line", 100, true));
+    assert(cm.addText("Second clip", 200, true));
+    assert(cm.addText("First clip\nsecond line", 300, true)); // dedup moves to top
+    auto snap = cm.snapshot();
+    assert(snap.items.size() == 2);
+    assert(snap.items[0].text == "First clip\nsecond line");
+    assert(snap.has_banner_suggestion);
+
+    cm.togglePin(1); // Pin "Second clip" -> moves to index 0
+    snap = cm.snapshot();
+    assert(snap.items[0].pinned && snap.items[0].text == "Second clip");
+
+    cm.clearUnpinned();
+    snap = cm.snapshot();
+    assert(snap.items.size() == 1 && snap.items[0].pinned);
+
+    // Drawer render & hit-test smoke check
+    duokbd::KeyboardRenderer rend;
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 420);
+    cairo_t *cr = cairo_create(s);
+    rend.renderMain(cr, 800.0f, 420.0f, eng, false, nullptr, &snap);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+
+    const float top_bot = eng.layout().top_strip_bottom;
+    const auto hit_close = duokbd::KeyboardRenderer::hitTestClipboardDrawer(800.0f, 420.0f, top_bot, snap, 40.0f, 395.0f);
+    assert(hit_close.action == duokbd::ClipAction::CloseDrawer);
+    const auto hit_card = duokbd::KeyboardRenderer::hitTestClipboardDrawer(800.0f, 420.0f, top_bot, snap, 80.0f, top_bot + 30.0f);
+    assert(hit_card.action == duokbd::ClipAction::PasteItem && hit_card.item_index == 0);
 }
 
 void testOffscreenRenderSmoke() {
@@ -638,6 +692,7 @@ int main() {
     testAutoRepeat();
     testSpacebarSliding();
     testLayersCombosAndVib();
+    testGboardTopBarAndClipboardDrawer();
     testOffscreenRenderSmoke();
     testCustomPrefs();
     testStreamingWordCommitter();

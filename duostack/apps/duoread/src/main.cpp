@@ -15,6 +15,9 @@
 #include <clocale>
 
 int main(int argc, char *argv[]) {
+    // Bypass unused KDEPlasmaPlatformTheme6 (~600-925 ms & ~39 MB RAM faster launch;
+    // DuoRead uses explicit Fusion style + custom AMOLED/Midnight QSS).
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
     QGuiApplication::setDesktopFileName(QStringLiteral("duoread"));
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("duoread"));

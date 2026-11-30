@@ -1,0 +1,13 @@
+[Unit]
+Description=DuoLinux Touch Long-Press Right-Click Daemon (zero-CPU epoll)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/duo-touch-rclick
+Restart=on-failure
+RestartSec=2
+AllowedCPUs=0-3
+
+[Install]
+WantedBy=graphical-session.target

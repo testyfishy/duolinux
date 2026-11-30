@@ -58,6 +58,7 @@ add_library(duo-kbd-core STATIC
     src/engine.cpp
     src/renderer.cpp
     src/voice.cpp
+    src/clipboard.cpp
 )
 target_include_directories(duo-kbd-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(duo-kbd-core PRIVATE -O2 -Wall -Wextra -Werror=return-type)

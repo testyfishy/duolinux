@@ -27,6 +27,9 @@ add_executable(duo-backkey duo-backkey.cpp)
 target_compile_options(duo-backkey PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(duo-backkey PRIVATE PkgConfig::SYSTEMD pthread)
 
+add_executable(duo-touch-rclick duo-touch-rclick.cpp)
+target_compile_options(duo-touch-rclick PRIVATE -O2 -Wall -Wextra)
+
 add_executable(duo-bottom-bar duo-bottom-bar.cpp)
 target_compile_options(duo-bottom-bar PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(duo-bottom-bar PRIVATE PkgConfig::SYSTEMD)

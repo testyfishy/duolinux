@@ -56,6 +56,11 @@ public:
     void setVoiceBannerHeight(float h);
     float voiceBannerHeight() const { return voice_banner_h_; }
     void setVoiceToggleCallback(std::function<void()> cb) { voice_toggle_cb_ = std::move(cb); }
+    void setSettingsCallback(std::function<void()> cb) { settings_cb_ = std::move(cb); }
+    void setClipboardToggleCallback(std::function<void()> cb) { clipboard_toggle_cb_ = std::move(cb); }
+    void setClipboardPillCallback(std::function<void()> cb) { clipboard_pill_cb_ = std::move(cb); }
+    void setClipboardOpen(bool open) { clipboard_open_ = open; }
+    bool clipboardOpen() const { return clipboard_open_; }
     void setLayer(LayerId layer);
     LayerId layer() const { return layer_; }
     const LayoutMetrics &layout() const { return metrics_; }
@@ -109,7 +114,11 @@ private:
     float width_ = 800.0f;
     float height_ = 384.0f;
     float voice_banner_h_ = 0.0f;
+    bool clipboard_open_ = false;
     std::function<void()> voice_toggle_cb_;
+    std::function<void()> settings_cb_;
+    std::function<void()> clipboard_toggle_cb_;
+    std::function<void()> clipboard_pill_cb_;
     LayerId layer_ = LayerId::Letters;
     LayerId prev_non_fn_layer_ = LayerId::Letters;
     LayoutMetrics metrics_;

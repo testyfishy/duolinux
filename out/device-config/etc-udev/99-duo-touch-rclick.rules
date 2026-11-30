@@ -1,0 +1,3 @@
+# Map duo-touch-rclick virtual absolute pointer devices to their exact physical outputs
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="duo-rclick-top", ENV{WL_OUTPUT}="DSI-1"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="duo-rclick-bot", ENV{WL_OUTPUT}="DP-1"

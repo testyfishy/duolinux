@@ -134,22 +134,43 @@ KeyDef makeVoiceMic() {
     return k;
 }
 
+KeyDef makeSettingsKey() {
+    KeyDef k;
+    k.label = "Cfg";
+    k.weight = 0.95f;
+    k.role = KeyRole::Settings;
+    k.compact = true;
+    return k;
+}
+
+KeyDef makeClipboardToggle() {
+    KeyDef k;
+    k.label = "Clip";
+    k.weight = 1.0f;
+    k.role = KeyRole::ClipboardToggle;
+    k.compact = true;
+    return k;
+}
+
+KeyDef makeClipboardPill() {
+    KeyDef k;
+    k.label = "Clipboard";
+    k.weight = 6.85f;
+    k.role = KeyRole::ClipboardPill;
+    k.compact = true;
+    return k;
+}
+
 } // namespace
 
 const std::vector<KeyDef> &topUtilityKeys() {
+    // Gboard-style top bar: Settings (top-left) · Clipboard drawer · Live Clipboard Paste Pill · Ctrl · Fn · Mic
     static const std::vector<KeyDef> strip = {
-        makeUtility("Esc",  KEY_ESC,     1.0f, true, false, false),
-        makeUtility("Tab",  KEY_TAB,     1.0f, true, false, false),
-        makeMod("Ctrl",     MOD_CTRL,    1.05f, true),
-        makeMod("Alt",      MOD_ALT,     0.95f, true),
-        makeMod("Win",      MOD_WIN,     0.95f, true),
-        makeUtility("Del",  KEY_DELETE,  1.0f, true, true,  false),
-        makeUtility("\xE2\x86\x90", KEY_LEFT,  0.95f, true, true, false), // ←
-        makeUtility("\xE2\x86\x93", KEY_DOWN,  0.95f, true, true, false), // ↓
-        makeUtility("\xE2\x86\x91", KEY_UP,    0.95f, true, true, false), // ↑
-        makeUtility("\xE2\x86\x92", KEY_RIGHT, 0.95f, true, true, false), // →
+        makeSettingsKey(),
+        makeClipboardToggle(),
+        makeClipboardPill(),
+        makeMod("Ctrl", MOD_CTRL, 1.05f, true),
         makeFnToggle(),
-        makeVibToggle(),
         makeVoiceMic(),
     };
     return strip;
@@ -298,6 +319,18 @@ const std::vector<std::vector<KeyDef>> &layerRows(LayerId layer) {
 
     static const std::vector<std::vector<KeyDef>> functionLayer = {
         {
+            makeUtility("Esc",  KEY_ESC,     1.0f, false, false, false),
+            makeUtility("Tab",  KEY_TAB,     1.0f, false, false, false),
+            makeMod("Alt",      MOD_ALT,     1.0f, false),
+            makeMod("Win",      MOD_WIN,     1.0f, false),
+            makeUtility("Del",  KEY_DELETE,  1.0f, false, true,  false),
+            makeUtility("Home", KEY_HOME,    1.0f, false, false, false),
+            makeUtility("End",  KEY_END,     1.0f, false, false, false),
+            makeUtility("PgUp", KEY_PAGEUP,  1.0f, false, false, false),
+            makeUtility("PgDn", KEY_PAGEDOWN,1.0f, false, false, false),
+            []() { auto k = makeVibToggle(); k.compact = false; return k; }(),
+        },
+        {
             makeUtility("F1",  KEY_F1),
             makeUtility("F2",  KEY_F2),
             makeUtility("F3",  KEY_F3),
@@ -310,32 +343,25 @@ const std::vector<std::vector<KeyDef>> &layerRows(LayerId layer) {
             makeUtility("F10", KEY_F10),
         },
         {
-            makeUtility("F11",   KEY_F11,      1.25f),
-            makeUtility("F12",   KEY_F12,      1.25f),
-            makeUtility("Home",  KEY_HOME,     1.25f),
-            makeUtility("End",   KEY_END,      1.25f),
-            makeUtility("PgUp",  KEY_PAGEUP,   1.25f),
-            makeUtility("PgDn",  KEY_PAGEDOWN, 1.25f),
-            makeUtility("Ins",   KEY_INSERT,   1.25f),
-            makeUtility("PrtSc", KEY_SYSRQ,    1.25f),
+            makeCombo("Ctrl+Alt+Del",  MOD_CTRL | MOD_ALT, false, KEY_DELETE, 1.55f),
+            makeCombo("Alt+Tab",       MOD_ALT,            false, KEY_TAB,    1.25f),
+            makeCombo("Win+D",         MOD_WIN,            false, KEY_D,      1.05f),
+            makeCombo("Copy",          MOD_CTRL,           false, KEY_C,      1.05f),
+            makeCombo("Paste",         MOD_CTRL,           false, KEY_V,      1.05f),
+            makeCombo("Undo",          MOD_CTRL,           false, KEY_Z,      1.05f),
+            makeUtility("F11",         KEY_F11,            0.85f),
+            makeUtility("F12",         KEY_F12,            0.85f),
+            makeUtility("\xE2\x8C\xAB", KEY_BACKSPACE,     1.3f, false, true, false),
         },
         {
-            makeCombo("Ctrl+Alt+Del",  MOD_CTRL | MOD_ALT,   false, KEY_DELETE, 1.5f),
-            makeCombo("Alt+Tab",       MOD_ALT,              false, KEY_TAB,    1.3f),
-            makeCombo("Ctrl+Shift+Esc", MOD_CTRL,            true,  KEY_ESC,    1.6f),
-            makeCombo("Win+D",         MOD_WIN,              false, KEY_D,      1.15f),
-            makeCombo("Copy",          MOD_CTRL,             false, KEY_C,      1.1f),
-            makeCombo("Paste",         MOD_CTRL,             false, KEY_V,      1.1f),
-            makeCombo("Undo",          MOD_CTRL,             false, KEY_Z,      1.05f),
-            makeUtility("\xE2\x8C\xAB", KEY_BACKSPACE, 1.2f, false, true, false),
-        },
-        {
-            makeLayerSwitch("ABC", LayerId::Letters, 1.5f),
-            makeLayerSwitch("?123", LayerId::Symbols, 1.5f),
-            makeSpace(3.5f),
-            makeUtility("\xE2\x86\x90", KEY_LEFT,  1.0f, false, true, false),
-            makeUtility("\xE2\x86\x92", KEY_RIGHT, 1.0f, false, true, false),
-            makeEnter(1.5f),
+            makeLayerSwitch("ABC", LayerId::Letters, 1.4f),
+            makeLayerSwitch("?123", LayerId::Symbols, 1.3f),
+            makeSpace(2.6f),
+            makeUtility("\xE2\x86\x90", KEY_LEFT,  0.9f, false, true, false), // ←
+            makeUtility("\xE2\x86\x93", KEY_DOWN,  0.9f, false, true, false), // ↓
+            makeUtility("\xE2\x86\x91", KEY_UP,    0.9f, false, true, false), // ↑
+            makeUtility("\xE2\x86\x92", KEY_RIGHT, 0.9f, false, true, false), // →
+            makeEnter(1.1f),
         },
     };
 

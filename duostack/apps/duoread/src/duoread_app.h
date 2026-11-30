@@ -51,6 +51,13 @@ struct LoadedChapterSpan {
     QTextCursor endAnchor;
 };
 
+struct StageListEntry {
+    QString title;
+    QString subtitle;
+    QString coverKey;
+    QString coverUrl;
+};
+
 class ReadStageWindow : public QWidget {
     Q_OBJECT
     friend class DuoReadSelfTest;
@@ -60,6 +67,14 @@ public:
     void applyAppTheme(duoshared::ThemeMode mode);
     void showBookIdle(const CalibreBook &book);
     void showLnNovelIdle(const LnNovel &novel);
+    void showLibraryBrowser(const QString &kicker,
+                            const QString &title,
+                            const QVector<StageListEntry> &entries,
+                            int selectedRow,
+                            bool enableAlphaIndex = true,
+                            bool showCovers = true);
+    void setBrowserSelectedRow(int row);
+    void updateBrowserItemText(int row, const QString &text);
 
     void openDocument(const CalibreBook &book, const EpubDocument &doc, int chapterIdx, double scrollRatio);
     void openLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
@@ -93,6 +108,8 @@ public Q_SLOTS:
 Q_SIGNALS:
     void readingPositionChanged(const QString &bookKey, int chapterIdx, double scrollRatio);
     void chapterContentRequested(const QString &bookKey, int chapterIdx, bool isPrefetch);
+    void browserRowSelected(int row);
+    void browserRowActivated(int row);
 
 private:
     CalibreClient *m_client = nullptr;
@@ -117,6 +134,15 @@ private:
 
     // Page 2: Interactive Top-Screen OSK Dock Host
     duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
+
+    // Page 3: Full-Height Dual-Screen Library & Sources Gallery (DSI-1 1200x675)
+    QLabel *m_browserKickerLabel = nullptr;
+    QLabel *m_browserTitleLabel = nullptr;
+    QLabel *m_browserHintLabel = nullptr;
+    QListWidget *m_browserList = nullptr;
+    QVector<QString> m_browserCoverKeys;
+    bool m_browserAlphaEnabled = true;
+    bool m_suppressBrowserRowSignal = false;
 
     CalibreBook m_book;
     EpubDocument m_doc;
@@ -316,13 +342,21 @@ private:
     QPushButton *m_lnGlobalOpenBtn = nullptr;
 
     // LN Sub 3: Plugins & Repositories (zero plugins bundled)
+    QFrame *m_lnReposCard = nullptr;
+    QPushButton *m_lnToggleReposBtn = nullptr;
     QLineEdit *m_lnRepoUrlEdit = nullptr;
     QPushButton *m_lnAddRepoBtn = nullptr;
     QComboBox *m_lnRepoCombo = nullptr;
     QPushButton *m_lnRefreshRepoBtn = nullptr;
     QPushButton *m_lnRemoveRepoBtn = nullptr;
     QLineEdit *m_lnPluginFilterEdit = nullptr;
+    QComboBox *m_lnLangCombo = nullptr;
+    QPushButton *m_lnSortBtn = nullptr;
     QListWidget *m_lnPluginsList = nullptr;
+    QFrame *m_lnPluginDetailCard = nullptr;
+    QLabel *m_lnPluginDetailTitle = nullptr;
+    QLabel *m_lnPluginDetailMeta = nullptr;
+    QPushButton *m_lnBrowseThisPluginBtn = nullptr;
     QLabel *m_lnPluginStatusLabel = nullptr;
     QPushButton *m_lnInstallPluginBtn = nullptr;
     QPushButton *m_lnUninstallPluginBtn = nullptr;
@@ -395,6 +429,7 @@ private:
     int m_lnPrevSubPage = 0;
     int m_lnBrowsePage = 1;
     bool m_lnBrowseLatest = false;
+    bool m_lnSortAlpha = true;
     QString m_lnBrowseSearchQuery;
     QVector<CalibreBook> m_localEpubBooks;
 
@@ -434,11 +469,20 @@ private:
     void refreshLnSavedNovels();
     void refreshLnInstalledPluginsUi();
     void refreshLnRepoCombo();
+    void rebuildLnLangCombo();
     void applyLnPluginFilter();
+    void updateSelectedLnPluginCard(int row);
+    void activateLnPluginRow(int row);
     void loadLnBrowsePage(int pageNo);
     void openLnNovelDetail(const LnNovel &novel);
     void populateLnNovelDetailUi();
     void startReadingLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
+
+    // Dual-screen DSI-1 Library Browser sync
+    void syncStageLibraryBrowser();
+    void onStageBrowserRowSelected(int row);
+    void onStageBrowserRowActivated(int row);
+    void updateDualScreenListVisibility();
 
     void populateBooksList(const QVector<CalibreBook> &books);
     void navigateOpds(const QString &pathOrUrl, bool pushHistory);
