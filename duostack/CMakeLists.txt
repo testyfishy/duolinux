@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(duofin VERSION 0.1.0 LANGUAGES CXX)
+project(duofin VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 
 add_subdirectory(shared)
+add_subdirectory(third_party/quickjs)
 
 add_library(duofin_core STATIC
     src/models.h

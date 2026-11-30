@@ -8,6 +8,10 @@ add_library(duoread_core STATIC
     src/calibre_client.cpp
     src/epub_reader.h
     src/epub_reader.cpp
+    src/lnreader_shims.h
+    src/lnreader_shims.cpp
+    src/lnreader_engine.h
+    src/lnreader_engine.cpp
     src/duoread_app.h
     src/duoread_app.cpp
 )
@@ -21,6 +25,7 @@ target_compile_definitions(duoread_core PUBLIC
 
 target_link_libraries(duoread_core PUBLIC
     duo_shared
+    quickjs_ng
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets

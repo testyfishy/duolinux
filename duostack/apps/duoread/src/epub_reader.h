@@ -26,6 +26,14 @@ struct EpubDocument {
 class EpubReader {
 public:
     static EpubDocument loadFromFile(const QString &filePath);
+    static QString readerBackgroundHex(ReaderTheme theme);
+    static QString readerStyleSheet(ReaderTheme theme, int fontSizePx, int lineHeightPct);
+    static QString renderChapterFragment(const EpubChapter &chapter,
+                                         const EpubDocument &doc,
+                                         ReaderTheme theme,
+                                         int fontSizePx,
+                                         int lineHeightPct,
+                                         bool withTopDivider);
     static QString renderChapterHtml(const EpubChapter &chapter,
                                      const EpubDocument &doc,
                                      ReaderTheme theme,

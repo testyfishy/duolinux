@@ -665,11 +665,17 @@ EpubDocument EpubReader::loadFromFile(const QString &filePath) {
     return doc;
 }
 
-QString EpubReader::renderChapterHtml(const EpubChapter &chapter,
-                                      const EpubDocument &doc,
-                                      ReaderTheme theme,
-                                      int fontSizePx,
-                                      int lineHeightPct) {
+QString EpubReader::readerBackgroundHex(ReaderTheme theme) {
+    switch (theme) {
+    case ReaderTheme::Sepia: return QStringLiteral("#F4ECD8");
+    case ReaderTheme::Paper: return QStringLiteral("#FAF9F6");
+    case ReaderTheme::Midnight: return QStringLiteral("#0D1117");
+    case ReaderTheme::Amoled: return QStringLiteral("#000000");
+    }
+    return QStringLiteral("#000000");
+}
+
+QString EpubReader::readerStyleSheet(ReaderTheme theme, int fontSizePx, int lineHeightPct) {
     QString bg = QStringLiteral("#000000");
     QString fg = QStringLiteral("#E2E8F0");
     QString accent = QStringLiteral("#10B981");
@@ -693,30 +699,87 @@ QString EpubReader::renderChapterHtml(const EpubChapter &chapter,
     const int fs = std::clamp(fontSizePx, 16, 36);
     const int lh = std::clamp(lineHeightPct, 125, 200);
     return QStringLiteral(
-               "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
-               "body { background-color:%1; color:%2; font-family:'Noto Serif','DejaVu Serif',Georgia,serif;"
-               " font-size:%3px; line-height:%4%; margin:28px 56px 40px 56px; }"
-               "h1,h2,h3,h4 { font-family:'Noto Sans','DejaVu Sans',sans-serif; color:%5; margin-top:0.8em; margin-bottom:0.5em; }"
+               "body { background-color:%1; color:%2; font-family:'Noto Serif','Noto Serif CJK JP','DejaVu Serif',Georgia,serif;"
+               " font-size:%3px; line-height:%4%; margin:24px 0 36px 0; }"
+               "h1,h2,h3,h4 { font-family:'Noto Sans','Noto Sans CJK JP','DejaVu Sans',sans-serif; color:%5; margin-top:0.8em; margin-bottom:0.5em; }"
                "p, div, li { margin:0.65em 0; text-align:left; line-height:%4%; }"
                "blockquote { border-left:3px solid %5; margin-left:14px; padding-left:14px; color:%6; line-height:%4%; }"
                "img { max-width:100%; height:auto; display:block; margin:12px auto; }"
                "table { border-collapse:collapse; margin:12px 0; }"
                "th, td { border:1px solid %6; padding:6px 10px; }"
-               ".duo-meta { font-family:sans-serif; font-size:%7px; color:%6; border-bottom:1px solid %6; "
-               "padding-bottom:8px; margin-bottom:18px; }"
-               "</style></head><body>"
-               "<div class=\"duo-meta\">%8 &mdash; %9 (%10 / %11)</div>"
-               "%12"
-               "</body></html>")
+               ".duo-meta { font-family:'Noto Sans','Noto Sans CJK JP',sans-serif; font-size:%7px; color:%6; border-bottom:1px solid %6;"
+               " padding-bottom:8px; margin-top:8px; margin-bottom:18px; }"
+               ".duo-ch-sep { font-family:'Noto Sans','Noto Sans CJK JP',sans-serif; font-size:%7px; font-weight:bold; color:%5;"
+               " border-top:2px solid %5; border-bottom:1px solid %6; padding:14px 0 10px 0; margin-top:44px; margin-bottom:20px; }")
         .arg(bg, fg)
         .arg(fs)
         .arg(lh)
         .arg(accent, muted)
-        .arg(std::max(13, fs - 6))
-        .arg(doc.title.toHtmlEscaped(), chapter.title.toHtmlEscaped())
+        .arg(std::max(13, fs - 6));
+}
+
+QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
+                                          const EpubDocument &doc,
+                                          ReaderTheme theme,
+                                          int fontSizePx,
+                                          int lineHeightPct,
+                                          bool withTopDivider) {
+    QString fg = QStringLiteral("#E2E8F0");
+    QString accent = QStringLiteral("#10B981");
+    QString muted = QStringLiteral("#64748B");
+    switch (theme) {
+    case ReaderTheme::Amoled:
+        fg = QStringLiteral("#E2E8F0"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#64748B");
+        break;
+    case ReaderTheme::Midnight:
+        fg = QStringLiteral("#F1F5F9"); accent = QStringLiteral("#34D399"); muted = QStringLiteral("#94A3B8");
+        break;
+    case ReaderTheme::Sepia:
+        fg = QStringLiteral("#3B2F21"); accent = QStringLiteral("#047857"); muted = QStringLiteral("#786552");
+        break;
+    case ReaderTheme::Paper:
+        fg = QStringLiteral("#18181B"); accent = QStringLiteral("#047857"); muted = QStringLiteral("#52525B");
+        break;
+    }
+    const int fs = std::clamp(fontSizePx, 16, 36);
+    const int lh = std::clamp(lineHeightPct, 125, 200);
+    const int metaFs = std::max(13, fs - 6);
+    const QString dividerStyle = withTopDivider
+        ? QStringLiteral("font-family:'Noto Sans','Noto Sans CJK JP',sans-serif; font-size:%1px; font-weight:bold; color:%2;"
+                         " border-top:2px solid %2; border-bottom:1px solid %3; padding:14px 0 10px 0; margin-top:40px; margin-bottom:18px;")
+              .arg(metaFs)
+              .arg(accent, muted)
+        : QStringLiteral("font-family:'Noto Sans','Noto Sans CJK JP',sans-serif; font-size:%1px; color:%2;"
+                         " border-bottom:1px solid %2; padding-bottom:8px; margin-top:8px; margin-bottom:18px;")
+              .arg(metaFs)
+              .arg(muted);
+    const QString body = chapter.htmlBody.trimmed().isEmpty()
+                             ? QStringLiteral("<p><em>Loading chapter…</em></p>")
+                             : chapter.htmlBody;
+    return QStringLiteral(
+               "<div style=\"margin:0 56px;\">"
+               "<div style=\"%1\">%2 &mdash; %3 (%4 / %5)</div>"
+               "<div style=\"font-family:'Noto Serif','Noto Serif CJK JP','DejaVu Serif',Georgia,serif;"
+               " font-size:%6px; line-height:%7%; color:%8;\">%9</div>"
+               "</div>")
+        .arg(dividerStyle,
+             doc.title.toHtmlEscaped(),
+             chapter.title.toHtmlEscaped())
         .arg(chapter.index + 1)
-        .arg(doc.chapters.size())
-        .arg(chapter.htmlBody);
+        .arg(std::max(1, static_cast<int>(doc.chapters.size())))
+        .arg(fs)
+        .arg(lh)
+        .arg(fg, body);
+}
+
+QString EpubReader::renderChapterHtml(const EpubChapter &chapter,
+                                      const EpubDocument &doc,
+                                      ReaderTheme theme,
+                                      int fontSizePx,
+                                      int lineHeightPct) {
+    return QStringLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>%1</style></head><body>%2</body></html>")
+        .arg(readerStyleSheet(theme, fontSizePx, lineHeightPct),
+             renderChapterFragment(chapter, doc, theme, fontSizePx, lineHeightPct, false));
 }
 
 } // namespace duoread

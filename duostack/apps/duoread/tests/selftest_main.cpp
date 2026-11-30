@@ -314,12 +314,138 @@ public:
         if (!deck.m_books.isEmpty() || QFileInfo::exists(downloadedEpubPath))
             return fail(QStringLiteral("Delete Offline did not remove downloaded EPUB"));
 
+        // 9. Multi-Library Profile System: Add a 2nd arbitrarily named LNReader library alongside Calibre-Web!
+        LibraryProfile lnLib;
+        lnLib.name = QStringLiteral("My Light Novels");
+        lnLib.type = LibraryType::LnReader;
+        const QString lnLibId = deck.addLibraryProfile(lnLib, true);
+        pumpEvents(120);
+        if (deck.m_cfg.libraries.size() < 2 || deck.m_libraryModeStack->currentIndex() != 1)
+            return fail(QStringLiteral("Multi-library LNReader profile did not activate"));
+        std::printf("PASS: Multi-library switcher active (%d libraries: Calibre-Web + My Light Novels)\n",
+                    static_cast<int>(deck.m_cfg.libraries.size()));
+
+        // 10. LNReader v3 QuickJS Engine: Add repo URL -> sync plugins.min.json -> install plugin -> browse -> search -> detail -> save
+        deck.switchLnSubPage(3); // Plugins & Repos
+        deck.m_lnRepoUrlEdit->setText(serverUrl + QStringLiteral("/lnreader/plugins.min.json"));
+        deck.m_lnAddRepoBtn->click();
+        if (!waitUntil([&]() { return deck.m_lnFilteredRepoPlugins.size() == 2; }, 8000))
+            return fail(QStringLiteral("LNReader plugins.min.json repository sync failed"));
+
+        // Install Mock Novel Forge (verified inside QuickJS-NG!)
+        deck.m_lnPluginsList->setCurrentRow(0);
+        deck.m_lnInstallPluginBtn->click();
+        if (!waitUntil([&]() { return !deck.m_lnInstalledPlugins.isEmpty(); }, 8000))
+            return fail(QStringLiteral("LNReader QuickJS plugin install/validation failed"));
+        std::printf("PASS: LNReader plugins.min.json synced & QuickJS plugin installed (%s)\n",
+                    qPrintable(deck.m_lnInstalledPlugins.first().name));
+
+        // Browse Popular novels via QuickJS + Cheerio shim
+        deck.switchLnSubPage(1);
+        if (!waitUntil([&]() { return deck.m_lnBrowseNovels.size() >= 2; }, 8000))
+            return fail(QStringLiteral("LNReader popularNovels() failed in QuickJS"));
+
+        // Global Search across installed plugins
+        deck.switchLnSubPage(2);
+        deck.m_lnGlobalEdit->setText(QStringLiteral("Starlight"));
+        deck.m_lnGlobalGoBtn->click();
+        if (!waitUntil([&]() { return !deck.m_lnGlobalNovels.isEmpty(); }, 8000))
+            return fail(QStringLiteral("LNReader global search returned no matches"));
+
+        // Open Novel Detail (parseNovel) & save to My Novels library
+        deck.m_lnGlobalList->setCurrentRow(0);
+        deck.m_lnGlobalOpenBtn->click();
+        if (!waitUntil([&]() { return deck.m_lnActiveNovel.chapters.size() == 3; }, 8000))
+            return fail(QStringLiteral("LNReader parseNovel() did not return 3 chapters"));
+        deck.m_lnToggleLibraryBtn->click();
+        pumpEvents(120);
+        if (!deck.m_lnActiveNovel.inLibrary || deck.m_lnSavedNovels.size() != 1)
+            return fail(QStringLiteral("Saving LNReader novel to My Novels failed"));
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_ln_library.png"));
+
+        // 11. Continuous Multi-Chapter Seamless Scroll + Pre-Buffering + D-Pad Smooth Scroll!
+        deck.m_lnChaptersList->setCurrentRow(0);
+        deck.m_lnReadChapterBtn->click();
+        if (!waitUntil([&]() {
+                const auto loaded = stage.loadedChapterIndices();
+                return stage.hasOpenDocument() &&
+                       stage.currentChapterIndex() == 0 &&
+                       loaded.contains(0) && loaded.contains(1) &&
+                       stage.m_textBrowser->toPlainText().contains(QLatin1String("LN_CH_1_END_MARKER")) &&
+                       stage.m_textBrowser->toPlainText().contains(QLatin1String("LN_CH_2_END_MARKER"));
+            }, 10000)) {
+            return fail(QStringLiteral("LNReader Chapter 1 + pre-buffered Chapter 2 failed to load continuously"));
+        }
+        if (stage.m_textBrowser->toPlainText().contains(QLatin1String("STRIPPED_AD_MARKER")))
+            return fail(QStringLiteral("Cheerio .remove() failed to strip .ad-banner from chapter HTML"));
+
+        // Hold D-Pad Down in Smooth Scroll mode and scroll straight across the divider from Ch 1 into Ch 2!
+        deck.m_dpadModeCombo->setCurrentIndex(0); // Smooth
+        deck.m_scrollSpeedSlider->setValue(5);
+        pumpEvents(50);
+        deck.handleDpadState(0, 1); // Hold D-Pad Down
+        const bool crossedToCh2 = waitUntil([&]() {
+            return stage.currentChapterIndex() == 1 && stage.loadedChapterIndices().contains(2);
+        }, 8000);
+        deck.handleDpadState(0, 0); // Release D-Pad Down
+        pumpEvents(200);
+        if (!crossedToCh2)
+            return fail(QStringLiteral("D-Pad smooth scroll did not cross seamlessly from Ch 1 into Ch 2 & pre-buffer Ch 3 (cur=%1)")
+                            .arg(stage.currentChapterIndex()));
+
+        if (!shotDir.isEmpty())
+            stage.grab().save(shotDir + QStringLiteral("/duoread_ln_stage.png"));
+
+        // Scroll straight back UP with D-Pad Up across divider into Chapter 1!
+        deck.handleDpadState(0, -1); // Hold D-Pad Up
+        const bool crossedBackToCh1 = waitUntil([&]() {
+            return stage.currentChapterIndex() == 0;
+        }, 8000);
+        deck.handleDpadState(0, 0);
+        pumpEvents(250);
+        if (!crossedBackToCh1)
+            return fail(QStringLiteral("D-Pad smooth scroll UP did not cross seamlessly back from Ch 2 into Ch 1"));
+
+        // Verify Scroll Loop sleeps at 0% CPU after momentum coast finishes
+        if (!waitUntil([&]() { return !deck.m_stickTimer->isActive(); }, 1200))
+            return fail(QStringLiteral("Smooth scroll timer did not sleep after release"));
+
+        // Verify Stick=Off and D-Pad=Off controls toggles in Settings
+        deck.switchTab(ReadDeckWindow::TabSettings);
+        pumpEvents(120);
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_settings.png"));
+        deck.m_stickCombo->setCurrentIndex(2); // Off
+        deck.m_dpadModeCombo->setCurrentIndex(2); // Off
+        pumpEvents(80);
+        deck.switchTab(ReadDeckWindow::TabReader);
+        const int vLocked = stage.m_textBrowser->verticalScrollBar()->value();
+        deck.handleStickSample(0.0f, 0.95f, 0.0f, 0.95f);
+        if (stage.m_textBrowser->verticalScrollBar()->value() != vLocked)
+            return fail(QStringLiteral("Analog stick scrolled even though set to Off"));
+
+        // Switch back to Calibre-Web library cleanly via switcher
+        deck.selectLibraryProfile(deck.m_cfg.libraries.first().id);
+        if (!waitUntil([&]() { return deck.m_libraryModeStack->currentIndex() == 0; }, 4000))
+            return fail(QStringLiteral("Switching back to Calibre-Web library failed"));
+        Q_UNUSED(lnLibId);
+
+        std::printf("PASS: LNReader QuickJS engine, continuous Ch1->Ch2->Ch1 smooth D-Pad scroll, pre-buffering & controls toggles verified!\n");
+
         const QJsonObject audit = fetchAudit(serverUrl);
-        std::printf("PASS: DuoRead audit complete (opds_hits=%d, downloads=%d, web_logins=%d, toggleread=%d)\n",
+        if (audit.value(QStringLiteral("ln_repo_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("ln_plugin_downloads")).toInt() < 1 ||
+            audit.value(QStringLiteral("ln_novel_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("ln_chapter_hits")).toArray().size() < 3) {
+            return fail(QStringLiteral("LNReader server audit incomplete"));
+        }
+        std::printf("PASS: DuoRead audit complete (opds_hits=%d, downloads=%d, web_logins=%d, toggleread=%d, ln_chapters=%d)\n",
                     audit.value(QStringLiteral("opds_hits")).toInt(),
                     static_cast<int>(audit.value(QStringLiteral("downloads")).toArray().size()),
                     audit.value(QStringLiteral("web_logins")).toInt(),
-                    static_cast<int>(audit.value(QStringLiteral("toggleread")).toArray().size()));
+                    static_cast<int>(audit.value(QStringLiteral("toggleread")).toArray().size()),
+                    static_cast<int>(audit.value(QStringLiteral("ln_chapter_hits")).toArray().size()));
         return 0;
     }
 };

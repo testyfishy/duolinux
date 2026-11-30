@@ -1,0 +1,1010 @@
+#include "lnreader_engine.h"
+#include "calibre_config.h"
+#include "lnreader_shims.h"
+
+extern "C" {
+#include "quickjs.h"
+}
+
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMetaObject>
+#include <QNetworkAccessManager>
+#include <QNetworkCookieJar>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QSaveFile>
+#include <QSslConfiguration>
+#include <QTimer>
+#include <QUrl>
+
+#include <algorithm>
+#include <cstring>
+
+namespace duoread {
+
+namespace {
+
+constexpr const char *kDefaultUserAgent =
+    "Mozilla/5.0 (Linux; Android 14; DuoRead) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+
+QString jsToQString(JSContext *ctx, JSValueConst val) {
+    size_t len = 0;
+    const char *cstr = JS_ToCStringLen(ctx, &len, val);
+    if (!cstr)
+        return {};
+    QString out = QString::fromUtf8(cstr, static_cast<qsizetype>(len));
+    JS_FreeCString(ctx, cstr);
+    return out;
+}
+
+QString formatJsException(JSContext *ctx) {
+    JSValue exc = JS_GetException(ctx);
+    QString msg = jsToQString(ctx, exc);
+    if (JS_IsError(exc)) {
+        JSValue stack = JS_GetPropertyStr(ctx, exc, "stack");
+        if (!JS_IsUndefined(stack) && !JS_IsNull(stack)) {
+            const QString st = jsToQString(ctx, stack);
+            if (!st.isEmpty() && !msg.contains(st))
+                msg += QStringLiteral(" — ") + st.section(QLatin1Char('\n'), 0, 1).trimmed();
+        }
+        JS_FreeValue(ctx, stack);
+    }
+    JS_FreeValue(ctx, exc);
+    return msg.isEmpty() ? QStringLiteral("JavaScript execution error") : msg;
+}
+
+QString resolveRelativeUrl(const QString &baseUrl, const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    if (trimmed.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) ||
+        trimmed.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+        return trimmed;
+    }
+    const QUrl base(baseUrl);
+    if (!base.isValid())
+        return trimmed;
+    return base.resolved(QUrl(trimmed)).toString();
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Dedicated Worker Thread (owns QNetworkAccessManager + QuickJS-NG VM)
+// ---------------------------------------------------------------------------
+
+class LnReaderWorker : public QObject {
+    Q_OBJECT
+public:
+    explicit LnReaderWorker(QObject *parent = nullptr) : QObject(parent) {}
+    ~LnReaderWorker() override {
+        teardownVm();
+    }
+
+    QString activeLibraryId() const { return m_activeStorageLibId; }
+
+    QString performSyncHttpFetch(const QString &urlStr,
+                                 const QString &method,
+                                 const QString &headersJson,
+                                 const QString &bodyStr) {
+        ensureNetwork();
+        QUrl url(urlStr);
+        QNetworkRequest req(url);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setTransferTimeout(20000);
+        req.setRawHeader("User-Agent", kDefaultUserAgent);
+
+        if (m_allowSelfSignedSsl) {
+            QSslConfiguration ssl = QSslConfiguration::defaultConfiguration();
+            ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
+            req.setSslConfiguration(ssl);
+        }
+
+        const QJsonObject hdrs = QJsonDocument::fromJson(headersJson.toUtf8()).object();
+        for (auto it = hdrs.begin(); it != hdrs.end(); ++it) {
+            req.setRawHeader(it.key().toUtf8(), it.value().toString().toUtf8());
+        }
+
+        QNetworkReply *reply = nullptr;
+        const QByteArray payload = bodyStr.toUtf8();
+        const QString m = method.toUpper();
+        if (m == QLatin1String("POST")) {
+            reply = m_nam->post(req, payload);
+        } else if (m == QLatin1String("PUT")) {
+            reply = m_nam->put(req, payload);
+        } else if (m == QLatin1String("DELETE")) {
+            reply = m_nam->deleteResource(req);
+        } else if (m == QLatin1String("HEAD")) {
+            reply = m_nam->head(req);
+        } else {
+            reply = m_nam->get(req);
+        }
+
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        timeout.setInterval(22000);
+        QObject::connect(&timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        timeout.start();
+        loop.exec();
+        timeout.stop();
+
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString statusText = reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString();
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError) && (status >= 200 && status < 300);
+
+        QJsonObject respHeaders;
+        for (const auto &pair : reply->rawHeaderPairs())
+            respHeaders.insert(QString::fromLatin1(pair.first).toLower(), QString::fromLatin1(pair.second));
+
+        QJsonObject out;
+        out.insert(QStringLiteral("ok"), okNet);
+        out.insert(QStringLiteral("status"), status);
+        out.insert(QStringLiteral("statusText"), statusText.isEmpty() ? reply->errorString() : statusText);
+        out.insert(QStringLiteral("url"), reply->url().toString());
+        out.insert(QStringLiteral("headers"), respHeaders);
+        out.insert(QStringLiteral("body"), QString::fromUtf8(body));
+        reply->deleteLater();
+        return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+    }
+
+    QString storageGet(const QString &pluginId, const QString &key) {
+        const QJsonObject obj = loadPluginStorageObj(m_activeStorageLibId, pluginId);
+        if (!obj.contains(key))
+            return {};
+        return obj.value(key).toString();
+    }
+
+    void storageSet(const QString &pluginId, const QString &key, const QString &val) {
+        QJsonObject obj = loadPluginStorageObj(m_activeStorageLibId, pluginId);
+        obj.insert(key, val);
+        savePluginStorageObj(m_activeStorageLibId, pluginId, obj);
+    }
+
+    void storageDel(const QString &pluginId, const QString &key) {
+        QJsonObject obj = loadPluginStorageObj(m_activeStorageLibId, pluginId);
+        obj.remove(key);
+        savePluginStorageObj(m_activeStorageLibId, pluginId, obj);
+    }
+
+    void storageClear(const QString &pluginId) {
+        savePluginStorageObj(m_activeStorageLibId, pluginId, {});
+    }
+
+    QString storageKeys(const QString &pluginId) {
+        const QJsonObject obj = loadPluginStorageObj(m_activeStorageLibId, pluginId);
+        QJsonArray arr;
+        for (const QString &k : obj.keys())
+            arr.append(k);
+        return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    }
+
+public Q_SLOTS:
+    void setAllowSelfSignedSsl(bool allow) { m_allowSelfSignedSsl = allow; }
+
+    void doFetchRepository(const QString &libraryId, const QString &repoUrl) {
+        const QString rawJson = performSyncHttpFetch(repoUrl, QStringLiteral("GET"), QStringLiteral("{}"), {});
+        const QJsonObject http = QJsonDocument::fromJson(rawJson.toUtf8()).object();
+        if (!http.value(QStringLiteral("ok")).toBool()) {
+            Q_EMIT repositoryLoaded(libraryId, repoUrl, false, {},
+                                    QStringLiteral("HTTP %1: %2")
+                                        .arg(http.value(QStringLiteral("status")).toInt())
+                                        .arg(http.value(QStringLiteral("statusText")).toString()));
+            return;
+        }
+        const QByteArray body = http.value(QStringLiteral("body")).toString().toUtf8();
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        QJsonArray arr;
+        if (doc.isArray()) {
+            arr = doc.array();
+        } else if (doc.isObject() && doc.object().value(QStringLiteral("plugins")).isArray()) {
+            arr = doc.object().value(QStringLiteral("plugins")).toArray();
+        } else {
+            Q_EMIT repositoryLoaded(libraryId, repoUrl, false, {},
+                                    QStringLiteral("Invalid plugins.min.json format (expected JSON array)"));
+            return;
+        }
+
+        const QVector<LnPluginMeta> installed = CalibreConfigStore::loadInstalledPlugins(libraryId);
+        QHash<QString, QString> installedVer;
+        for (const auto &ip : installed)
+            installedVer.insert(ip.id, ip.version);
+
+        QVector<LnPluginMeta> out;
+        out.reserve(arr.size());
+        for (const QJsonValue &v : arr) {
+            const QJsonObject o = v.toObject();
+            LnPluginMeta p;
+            p.id = o.value(QStringLiteral("id")).toString().trimmed();
+            p.name = o.value(QStringLiteral("name")).toString().trimmed();
+            p.site = o.value(QStringLiteral("site")).toString().trimmed();
+            p.lang = o.value(QStringLiteral("lang")).toString().trimmed();
+            p.version = o.value(QStringLiteral("version")).toString().trimmed();
+            p.url = resolveRelativeUrl(repoUrl, o.value(QStringLiteral("url")).toString());
+            p.iconUrl = resolveRelativeUrl(repoUrl, o.value(QStringLiteral("iconUrl")).toString());
+            p.customJs = o.value(QStringLiteral("customJS")).toString();
+            p.customCss = o.value(QStringLiteral("customCSS")).toString();
+            p.repoUrl = repoUrl;
+            if (p.id.isEmpty() || p.url.isEmpty())
+                continue;
+            if (p.name.isEmpty())
+                p.name = p.id;
+            if (installedVer.contains(p.id)) {
+                p.installed = true;
+                p.hasUpdate = (!p.version.isEmpty() && installedVer.value(p.id) != p.version);
+                p.localPath = CalibreConfigStore::lnReaderPluginFile(libraryId, p.id);
+            }
+            out.append(p);
+        }
+        std::sort(out.begin(), out.end(), [](const LnPluginMeta &a, const LnPluginMeta &b) {
+            return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+        });
+        Q_EMIT repositoryLoaded(libraryId, repoUrl, true, out, {});
+    }
+
+    void doInstallPlugin(const QString &libraryId, const LnPluginMeta &meta) {
+        if (meta.id.isEmpty() || meta.url.isEmpty()) {
+            Q_EMIT pluginInstalled(libraryId, false, meta, QStringLiteral("Invalid plugin metadata"));
+            return;
+        }
+        const QString rawJson = performSyncHttpFetch(meta.url, QStringLiteral("GET"), QStringLiteral("{}"), {});
+        const QJsonObject http = QJsonDocument::fromJson(rawJson.toUtf8()).object();
+        if (!http.value(QStringLiteral("ok")).toBool()) {
+            Q_EMIT pluginInstalled(libraryId, false, meta,
+                                   QStringLiteral("Failed to download plugin JS (HTTP %1)")
+                                       .arg(http.value(QStringLiteral("status")).toInt()));
+            return;
+        }
+        const QString jsCode = http.value(QStringLiteral("body")).toString();
+        if (jsCode.trimmed().isEmpty()) {
+            Q_EMIT pluginInstalled(libraryId, false, meta, QStringLiteral("Downloaded plugin JS is empty"));
+            return;
+        }
+
+        // Validate inside QuickJS before saving so broken plugins never poison the library
+        QString loadErr;
+        if (!loadPluginCodeIntoVm(libraryId, meta.id, jsCode, &loadErr)) {
+            Q_EMIT pluginInstalled(libraryId, false, meta, QStringLiteral("Plugin load failed: ") + loadErr);
+            return;
+        }
+
+        const QString destPath = CalibreConfigStore::lnReaderPluginFile(libraryId, meta.id);
+        QSaveFile f(destPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            Q_EMIT pluginInstalled(libraryId, false, meta, QStringLiteral("Could not write plugin file"));
+            return;
+        }
+        const QByteArray bytes = jsCode.toUtf8();
+        if (f.write(bytes) != bytes.size() || !f.commit()) {
+            Q_EMIT pluginInstalled(libraryId, false, meta, QStringLiteral("Could not commit plugin file"));
+            return;
+        }
+
+        LnPluginMeta saved = meta;
+        saved.installed = true;
+        saved.hasUpdate = false;
+        saved.localPath = destPath;
+
+        QVector<LnPluginMeta> all = CalibreConfigStore::loadInstalledPlugins(libraryId);
+        bool updated = false;
+        for (auto &it : all) {
+            if (it.id == saved.id) {
+                it = saved;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated)
+            all.append(saved);
+        CalibreConfigStore::saveInstalledPlugins(libraryId, all);
+        Q_EMIT pluginInstalled(libraryId, true, saved, {});
+    }
+
+    void doUninstallPlugin(const QString &libraryId, const QString &pluginId) {
+        const QString key = libraryId + QLatin1Char(':') + pluginId;
+        if (m_loadedPlugins.contains(key)) {
+            unloadPluginFromVm(key);
+            m_loadedPlugins.remove(key);
+        }
+        QFile::remove(CalibreConfigStore::lnReaderPluginFile(libraryId, pluginId));
+        QVector<LnPluginMeta> all = CalibreConfigStore::loadInstalledPlugins(libraryId);
+        QVector<LnPluginMeta> next;
+        for (const auto &it : all) {
+            if (it.id != pluginId)
+                next.append(it);
+        }
+        CalibreConfigStore::saveInstalledPlugins(libraryId, next);
+        Q_EMIT pluginUninstalled(libraryId, pluginId);
+    }
+
+    void doFetchPopularNovels(const QString &libraryId,
+                              const QString &pluginId,
+                              int pageNo,
+                              bool showLatest) {
+        QString err;
+        const QString vmKey = ensurePluginLoaded(libraryId, pluginId, &err);
+        if (vmKey.isEmpty()) {
+            Q_EMIT novelsListed(libraryId, pluginId,
+                                showLatest ? QStringLiteral("latest") : QStringLiteral("popular"),
+                                pageNo, false, {}, err);
+            return;
+        }
+        QJsonObject opts;
+        opts.insert(QStringLiteral("showLatestNovels"), showLatest);
+        QJsonArray args;
+        args.append(std::max(1, pageNo));
+        args.append(opts);
+
+        const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("popularNovels"), args, &err);
+        if (!err.isEmpty()) {
+            Q_EMIT novelsListed(libraryId, pluginId,
+                                showLatest ? QStringLiteral("latest") : QStringLiteral("popular"),
+                                pageNo, false, {}, err);
+            return;
+        }
+        const QVector<LnNovel> novels = parseNovelListJson(libraryId, pluginId, resJson);
+        Q_EMIT novelsListed(libraryId, pluginId,
+                            showLatest ? QStringLiteral("latest") : QStringLiteral("popular"),
+                            pageNo, true, novels, {});
+    }
+
+    void doSearchNovels(const QString &libraryId,
+                        const QString &pluginId,
+                        const QString &query,
+                        int pageNo) {
+        QString err;
+        const QString vmKey = ensurePluginLoaded(libraryId, pluginId, &err);
+        if (vmKey.isEmpty()) {
+            Q_EMIT novelsListed(libraryId, pluginId, QStringLiteral("search"), pageNo, false, {}, err);
+            return;
+        }
+        QJsonArray args;
+        args.append(query);
+        args.append(std::max(1, pageNo));
+        const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("searchNovels"), args, &err);
+        if (!err.isEmpty()) {
+            Q_EMIT novelsListed(libraryId, pluginId, QStringLiteral("search"), pageNo, false, {}, err);
+            return;
+        }
+        const QVector<LnNovel> novels = parseNovelListJson(libraryId, pluginId, resJson);
+        Q_EMIT novelsListed(libraryId, pluginId, QStringLiteral("search"), pageNo, true, novels, {});
+    }
+
+    void doGlobalSearch(const QString &libraryId, const QString &query) {
+        const QVector<LnPluginMeta> installed = CalibreConfigStore::loadInstalledPlugins(libraryId);
+        int total = 0;
+        for (const auto &p : installed) {
+            QString err;
+            const QString vmKey = ensurePluginLoaded(libraryId, p.id, &err);
+            if (vmKey.isEmpty())
+                continue;
+            QJsonArray args;
+            args.append(query);
+            args.append(1);
+            const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("searchNovels"), args, &err);
+            if (!err.isEmpty())
+                continue;
+            const QVector<LnNovel> matches = parseNovelListJson(libraryId, p.id, resJson);
+            if (!matches.isEmpty()) {
+                total += matches.size();
+                Q_EMIT globalSearchChunk(libraryId, p.id, p.name, matches);
+            }
+        }
+        Q_EMIT globalSearchFinished(libraryId, total);
+    }
+
+    void doFetchNovelDetails(const QString &libraryId,
+                             const QString &pluginId,
+                             const QString &novelPath) {
+        QString err;
+        const QString vmKey = ensurePluginLoaded(libraryId, pluginId, &err);
+        if (vmKey.isEmpty()) {
+            Q_EMIT novelDetailsLoaded(libraryId, pluginId, false, {}, err);
+            return;
+        }
+        QJsonArray args;
+        args.append(novelPath);
+        const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parseNovel"), args, &err);
+        if (!err.isEmpty()) {
+            Q_EMIT novelDetailsLoaded(libraryId, pluginId, false, {}, err);
+            return;
+        }
+
+        const QJsonObject o = QJsonDocument::fromJson(resJson.toUtf8()).object();
+        LnNovel n;
+        n.libraryId = libraryId;
+        n.pluginId = pluginId;
+        n.pluginName = pluginDisplayName(libraryId, pluginId);
+        n.path = o.value(QStringLiteral("path")).toString(novelPath);
+        n.name = o.value(QStringLiteral("name")).toString();
+        n.cover = o.value(QStringLiteral("cover")).toString();
+        n.summary = o.value(QStringLiteral("summary")).toString();
+        n.author = o.value(QStringLiteral("author")).toString();
+        n.artist = o.value(QStringLiteral("artist")).toString();
+        n.status = o.value(QStringLiteral("status")).toString();
+        n.genres = o.value(QStringLiteral("genres")).toString();
+        n.totalPages = o.value(QStringLiteral("totalPages")).toInt(0);
+
+        auto appendChaptersFromArray = [&](const QJsonArray &chArr) {
+            for (const QJsonValue &cv : chArr) {
+                const QJsonObject co = cv.toObject();
+                LnChapterItem ch;
+                ch.name = co.value(QStringLiteral("name")).toString();
+                ch.path = co.value(QStringLiteral("path")).toString();
+                ch.releaseTime = co.value(QStringLiteral("releaseTime")).toString();
+                ch.chapterNumber = co.value(QStringLiteral("chapterNumber")).toDouble(0.0);
+                ch.page = co.value(QStringLiteral("page")).toString();
+                if (!ch.path.isEmpty())
+                    n.chapters.append(ch);
+            }
+        };
+        appendChaptersFromArray(o.value(QStringLiteral("chapters")).toArray());
+
+        // Support PagePlugin (totalPages > 1 with parsePage)
+        if (n.chapters.isEmpty() && n.totalPages > 0) {
+            const int maxPages = std::min(n.totalPages, 25);
+            for (int pg = 1; pg <= maxPages; ++pg) {
+                QJsonArray pArgs;
+                pArgs.append(n.path);
+                pArgs.append(QString::number(pg));
+                QString pgErr;
+                const QString pgJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parsePage"), pArgs, &pgErr);
+                if (!pgErr.isEmpty())
+                    break;
+                const QJsonObject pObj = QJsonDocument::fromJson(pgJson.toUtf8()).object();
+                appendChaptersFromArray(pObj.value(QStringLiteral("chapters")).toArray());
+            }
+        }
+
+        // Merge saved library state (inLibrary, read flags, lastChapter, downloaded flags)
+        const QString key = n.uniqueKey();
+        const QVector<LnNovel> savedList = CalibreConfigStore::loadLnNovels(libraryId);
+        for (const auto &sv : savedList) {
+            if (sv.uniqueKey() == key) {
+                n.inLibrary = sv.inLibrary;
+                n.lastChapter = sv.lastChapter;
+                n.lastScrollRatio = sv.lastScrollRatio;
+                n.lastReadEpochMs = sv.lastReadEpochMs;
+                QHash<QString, bool> readMap;
+                for (const auto &sc : sv.chapters)
+                    readMap.insert(sc.path, sc.read);
+                for (auto &ch : n.chapters)
+                    ch.read = readMap.value(ch.path, false);
+                break;
+            }
+        }
+        for (auto &ch : n.chapters)
+            ch.downloaded = CalibreConfigStore::hasCachedChapterHtml(key, ch.path);
+
+        if (n.inLibrary)
+            CalibreConfigStore::saveLnNovel(n);
+
+        Q_EMIT novelDetailsLoaded(libraryId, pluginId, true, n, {});
+    }
+
+    void doFetchChapterContent(const QString &libraryId,
+                               const QString &pluginId,
+                               const QString &novelKey,
+                               const QString &chapterPath,
+                               int chapterIndex,
+                               const QString &requestTag,
+                               bool isPrefetch) {
+        // Instant 0ms offline cache hit!
+        if (CalibreConfigStore::hasCachedChapterHtml(novelKey, chapterPath)) {
+            const QString cached = CalibreConfigStore::loadCachedChapterHtml(novelKey, chapterPath);
+            if (!cached.isEmpty()) {
+                if (isPrefetch)
+                    Q_EMIT chapterPrefetched(novelKey, chapterIndex, chapterPath, true, cached);
+                else
+                    Q_EMIT chapterContentLoaded(novelKey, chapterIndex, chapterPath, requestTag, true, cached, {});
+                return;
+            }
+        }
+
+        QString err;
+        const QString vmKey = ensurePluginLoaded(libraryId, pluginId, &err);
+        if (vmKey.isEmpty()) {
+            if (isPrefetch)
+                Q_EMIT chapterPrefetched(novelKey, chapterIndex, chapterPath, false, {});
+            else
+                Q_EMIT chapterContentLoaded(novelKey, chapterIndex, chapterPath, requestTag, false, {}, err);
+            return;
+        }
+
+        QJsonArray args;
+        args.append(chapterPath);
+        const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("parseChapter"), args, &err);
+        if (!err.isEmpty()) {
+            if (isPrefetch)
+                Q_EMIT chapterPrefetched(novelKey, chapterIndex, chapterPath, false, {});
+            else
+                Q_EMIT chapterContentLoaded(novelKey, chapterIndex, chapterPath, requestTag, false, {}, err);
+            return;
+        }
+
+        const QJsonDocument doc = QJsonDocument::fromJson(QByteArrayLiteral("{\"v\":") + resJson.toUtf8() + QByteArrayLiteral("}"));
+        const QString html = doc.object().value(QStringLiteral("v")).toString();
+        if (!html.isEmpty())
+            CalibreConfigStore::saveCachedChapterHtml(novelKey, chapterPath, html);
+
+        if (isPrefetch)
+            Q_EMIT chapterPrefetched(novelKey, chapterIndex, chapterPath, !html.isEmpty(), html);
+        else
+            Q_EMIT chapterContentLoaded(novelKey, chapterIndex, chapterPath, requestTag, !html.isEmpty(), html,
+                                        html.isEmpty() ? QStringLiteral("Plugin returned empty chapter HTML") : QString());
+    }
+
+Q_SIGNALS:
+    void repositoryLoaded(const QString &libraryId,
+                          const QString &repoUrl,
+                          bool ok,
+                          const QVector<duoread::LnPluginMeta> &plugins,
+                          const QString &error);
+    void pluginInstalled(const QString &libraryId,
+                         bool ok,
+                         const duoread::LnPluginMeta &plugin,
+                         const QString &error);
+    void pluginUninstalled(const QString &libraryId, const QString &pluginId);
+    void novelsListed(const QString &libraryId,
+                      const QString &pluginId,
+                      const QString &mode,
+                      int pageNo,
+                      bool ok,
+                      const QVector<duoread::LnNovel> &novels,
+                      const QString &error);
+    void globalSearchChunk(const QString &libraryId,
+                           const QString &pluginId,
+                           const QString &pluginName,
+                           const QVector<duoread::LnNovel> &novels);
+    void globalSearchFinished(const QString &libraryId, int totalMatches);
+    void novelDetailsLoaded(const QString &libraryId,
+                            const QString &pluginId,
+                            bool ok,
+                            const duoread::LnNovel &novel,
+                            const QString &error);
+    void chapterContentLoaded(const QString &novelKey,
+                              int chapterIndex,
+                              const QString &chapterPath,
+                              const QString &requestTag,
+                              bool ok,
+                              const QString &html,
+                              const QString &error);
+    void chapterPrefetched(const QString &novelKey,
+                           int chapterIndex,
+                           const QString &chapterPath,
+                           bool ok,
+                           const QString &html);
+
+private:
+    QNetworkAccessManager *m_nam = nullptr;
+    JSRuntime *m_rt = nullptr;
+    JSContext *m_ctx = nullptr;
+    QSet<QString> m_loadedPlugins;
+    QString m_activeStorageLibId;
+    bool m_allowSelfSignedSsl = false;
+
+    void ensureNetwork() {
+        if (!m_nam) {
+            m_nam = new QNetworkAccessManager(this);
+            m_nam->setCookieJar(new QNetworkCookieJar(m_nam));
+        }
+    }
+
+    static JSValue jsHttpFetch(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+        auto *self = static_cast<LnReaderWorker *>(JS_GetContextOpaque(ctx));
+        if (!self || argc < 1)
+            return JS_NewString(ctx, "{\"ok\":false,\"status\":0,\"body\":\"\"}");
+        const QString url = jsToQString(ctx, argv[0]);
+        const QString method = (argc >= 2) ? jsToQString(ctx, argv[1]) : QStringLiteral("GET");
+        const QString headersJson = (argc >= 3) ? jsToQString(ctx, argv[2]) : QStringLiteral("{}");
+        const QString bodyStr = (argc >= 4) ? jsToQString(ctx, argv[3]) : QString();
+        const QString res = self->performSyncHttpFetch(url, method, headersJson, bodyStr);
+        const QByteArray utf8 = res.toUtf8();
+        return JS_NewStringLen(ctx, utf8.constData(), static_cast<size_t>(utf8.size()));
+    }
+
+    static JSValue jsStorageGet(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+        auto *self = static_cast<LnReaderWorker *>(JS_GetContextOpaque(ctx));
+        if (!self || argc < 2)
+            return JS_NULL;
+        const QString val = self->storageGet(jsToQString(ctx, argv[0]), jsToQString(ctx, argv[1]));
+        if (val.isEmpty())
+            return JS_NULL;
+        const QByteArray u = val.toUtf8();
+        return JS_NewStringLen(ctx, u.constData(), static_cast<size_t>(u.size()));
+    }
+
+    static JSValue jsStorageSet(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+        auto *self = static_cast<LnReaderWorker *>(JS_GetContextOpaque(ctx));
+        if (self && argc >= 3)
+            self->storageSet(jsToQString(ctx, argv[0]), jsToQString(ctx, argv[1]), jsToQString(ctx, argv[2]));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue jsStorageDel(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+        auto *self = static_cast<LnReaderWorker *>(JS_GetContextOpaque(ctx));
+        if (self && argc >= 2)
+            self->storageDel(jsToQString(ctx, argv[0]), jsToQString(ctx, argv[1]));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue jsStorageClear(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+        auto *self = static_cast<LnReaderWorker *>(JS_GetContextOpaque(ctx));
+        if (self && argc >= 1)
+            self->storageClear(jsToQString(ctx, argv[0]));
+        return JS_UNDEFINED;
+    }
+
+    static JSValue jsStorageKeys(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+        auto *self = static_cast<LnReaderWorker *>(JS_GetContextOpaque(ctx));
+        if (!self || argc < 1)
+            return JS_NewString(ctx, "[]");
+        const QByteArray u = self->storageKeys(jsToQString(ctx, argv[0])).toUtf8();
+        return JS_NewStringLen(ctx, u.constData(), static_cast<size_t>(u.size()));
+    }
+
+    bool ensureVm(QString *errOut) {
+        if (m_ctx)
+            return true;
+        m_rt = JS_NewRuntime();
+        if (!m_rt) {
+            if (errOut) *errOut = QStringLiteral("Failed to initialize QuickJS runtime");
+            return false;
+        }
+        JS_SetMemoryLimit(m_rt, 64 * 1024 * 1024); // 64 MiB safe sandbox ceiling
+        JS_SetMaxStackSize(m_rt, 2 * 1024 * 1024);
+        m_ctx = JS_NewContext(m_rt);
+        if (!m_ctx) {
+            teardownVm();
+            if (errOut) *errOut = QStringLiteral("Failed to create QuickJS context");
+            return false;
+        }
+        JS_SetContextOpaque(m_ctx, this);
+
+        JSValue global = JS_GetGlobalObject(m_ctx);
+        JS_SetPropertyStr(m_ctx, global, "__duoHttpFetch",
+                          JS_NewCFunction(m_ctx, &LnReaderWorker::jsHttpFetch, "__duoHttpFetch", 4));
+        JS_SetPropertyStr(m_ctx, global, "__duoStorageGet",
+                          JS_NewCFunction(m_ctx, &LnReaderWorker::jsStorageGet, "__duoStorageGet", 2));
+        JS_SetPropertyStr(m_ctx, global, "__duoStorageSet",
+                          JS_NewCFunction(m_ctx, &LnReaderWorker::jsStorageSet, "__duoStorageSet", 3));
+        JS_SetPropertyStr(m_ctx, global, "__duoStorageDel",
+                          JS_NewCFunction(m_ctx, &LnReaderWorker::jsStorageDel, "__duoStorageDel", 2));
+        JS_SetPropertyStr(m_ctx, global, "__duoStorageClear",
+                          JS_NewCFunction(m_ctx, &LnReaderWorker::jsStorageClear, "__duoStorageClear", 1));
+        JS_SetPropertyStr(m_ctx, global, "__duoStorageKeys",
+                          JS_NewCFunction(m_ctx, &LnReaderWorker::jsStorageKeys, "__duoStorageKeys", 1));
+        JS_FreeValue(m_ctx, global);
+
+        const char *shims = lnReaderRuntimeShimsJs();
+        JSValue r = JS_Eval(m_ctx, shims, std::strlen(shims), "<lnreader-shims>", JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(r)) {
+            if (errOut) *errOut = QStringLiteral("Shims init failed: ") + formatJsException(m_ctx);
+            JS_FreeValue(m_ctx, r);
+            teardownVm();
+            return false;
+        }
+        JS_FreeValue(m_ctx, r);
+        return true;
+    }
+
+    void teardownVm() {
+        m_loadedPlugins.clear();
+        if (m_ctx) {
+            JS_FreeContext(m_ctx);
+            m_ctx = nullptr;
+        }
+        if (m_rt) {
+            JS_FreeRuntime(m_rt);
+            m_rt = nullptr;
+        }
+    }
+
+    void pumpJobs() {
+        JSContext *jobCtx = nullptr;
+        int guard = 0;
+        while (guard++ < 10000) {
+            const int rc = JS_ExecutePendingJob(m_rt, &jobCtx);
+            if (rc <= 0)
+                break;
+        }
+    }
+
+    bool loadPluginCodeIntoVm(const QString &libraryId,
+                              const QString &pluginId,
+                              const QString &rawCode,
+                              QString *errOut) {
+        if (!ensureVm(errOut))
+            return false;
+        m_activeStorageLibId = libraryId;
+        const QString vmKey = libraryId + QLatin1Char(':') + pluginId;
+
+        JSValue global = JS_GetGlobalObject(m_ctx);
+        JSValue loadFn = JS_GetPropertyStr(m_ctx, global, "__duoLoadPlugin");
+        const QByteArray idUtf8 = vmKey.toUtf8();
+        const QByteArray codeUtf8 = rawCode.toUtf8();
+        JSValue args[2] = {
+            JS_NewStringLen(m_ctx, idUtf8.constData(), static_cast<size_t>(idUtf8.size())),
+            JS_NewStringLen(m_ctx, codeUtf8.constData(), static_cast<size_t>(codeUtf8.size()))
+        };
+        JSValue res = JS_Call(m_ctx, loadFn, global, 2, args);
+        JS_FreeValue(m_ctx, args[0]);
+        JS_FreeValue(m_ctx, args[1]);
+        JS_FreeValue(m_ctx, loadFn);
+        JS_FreeValue(m_ctx, global);
+
+        if (JS_IsException(res)) {
+            if (errOut) *errOut = formatJsException(m_ctx);
+            JS_FreeValue(m_ctx, res);
+            return false;
+        }
+        JS_FreeValue(m_ctx, res);
+        m_loadedPlugins.insert(vmKey);
+        return true;
+    }
+
+    void unloadPluginFromVm(const QString &vmKey) {
+        if (!m_ctx)
+            return;
+        JSValue global = JS_GetGlobalObject(m_ctx);
+        JSValue fn = JS_GetPropertyStr(m_ctx, global, "__duoUnloadPlugin");
+        const QByteArray k = vmKey.toUtf8();
+        JSValue arg = JS_NewStringLen(m_ctx, k.constData(), static_cast<size_t>(k.size()));
+        JSValue r = JS_Call(m_ctx, fn, global, 1, &arg);
+        JS_FreeValue(m_ctx, arg);
+        JS_FreeValue(m_ctx, r);
+        JS_FreeValue(m_ctx, fn);
+        JS_FreeValue(m_ctx, global);
+    }
+
+    QString ensurePluginLoaded(const QString &libraryId, const QString &pluginId, QString *errOut) {
+        const QString vmKey = libraryId + QLatin1Char(':') + pluginId;
+        if (m_loadedPlugins.contains(vmKey) && m_ctx)
+            return vmKey;
+        const QString path = CalibreConfigStore::lnReaderPluginFile(libraryId, pluginId);
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (errOut) *errOut = QStringLiteral("Plugin '%1' is not installed").arg(pluginId);
+            return {};
+        }
+        const QString code = QString::fromUtf8(f.readAll());
+        if (!loadPluginCodeIntoVm(libraryId, pluginId, code, errOut))
+            return {};
+        return vmKey;
+    }
+
+    QString invokePluginMethod(const QString &libraryId,
+                               const QString &vmKey,
+                               const QString &method,
+                               const QJsonArray &argsArr,
+                               QString *errOut) {
+        if (!ensureVm(errOut))
+            return {};
+        m_activeStorageLibId = libraryId;
+
+        JSValue global = JS_GetGlobalObject(m_ctx);
+        JSValue fn = JS_GetPropertyStr(m_ctx, global, "__duoInvokePlugin");
+        const QByteArray kUtf8 = vmKey.toUtf8();
+        const QByteArray mUtf8 = method.toUtf8();
+        const QByteArray aUtf8 = QJsonDocument(argsArr).toJson(QJsonDocument::Compact);
+
+        JSValue args[3] = {
+            JS_NewStringLen(m_ctx, kUtf8.constData(), static_cast<size_t>(kUtf8.size())),
+            JS_NewStringLen(m_ctx, mUtf8.constData(), static_cast<size_t>(mUtf8.size())),
+            JS_NewStringLen(m_ctx, aUtf8.constData(), static_cast<size_t>(aUtf8.size()))
+        };
+        JSValue promise = JS_Call(m_ctx, fn, global, 3, args);
+        JS_FreeValue(m_ctx, args[0]);
+        JS_FreeValue(m_ctx, args[1]);
+        JS_FreeValue(m_ctx, args[2]);
+        JS_FreeValue(m_ctx, fn);
+        JS_FreeValue(m_ctx, global);
+
+        if (JS_IsException(promise)) {
+            if (errOut) *errOut = formatJsException(m_ctx);
+            JS_FreeValue(m_ctx, promise);
+            return {};
+        }
+
+        pumpJobs();
+
+        const JSPromiseStateEnum state = JS_PromiseState(m_ctx, promise);
+        QString out;
+        if (state == JS_PROMISE_FULFILLED) {
+            JSValue val = JS_PromiseResult(m_ctx, promise);
+            out = jsToQString(m_ctx, val);
+            JS_FreeValue(m_ctx, val);
+        } else if (state == JS_PROMISE_REJECTED) {
+            JSValue rej = JS_PromiseResult(m_ctx, promise);
+            if (errOut) *errOut = jsToQString(m_ctx, rej);
+            JS_FreeValue(m_ctx, rej);
+        } else if (state == JS_PROMISE_PENDING) {
+            if (errOut) *errOut = QStringLiteral("Plugin promise did not settle for ") + method;
+        } else {
+            out = jsToQString(m_ctx, promise);
+        }
+        JS_FreeValue(m_ctx, promise);
+        return out;
+    }
+
+    QString pluginDisplayName(const QString &libraryId, const QString &pluginId) const {
+        for (const auto &p : CalibreConfigStore::loadInstalledPlugins(libraryId)) {
+            if (p.id == pluginId)
+                return p.name;
+        }
+        return pluginId;
+    }
+
+    QVector<LnNovel> parseNovelListJson(const QString &libraryId,
+                                        const QString &pluginId,
+                                        const QString &jsonStr) const {
+        QVector<LnNovel> out;
+        const QJsonDocument doc = QJsonDocument::fromJson(jsonStr.toUtf8());
+        QJsonArray arr;
+        if (doc.isArray())
+            arr = doc.array();
+        else if (doc.isObject() && doc.object().value(QStringLiteral("novels")).isArray())
+            arr = doc.object().value(QStringLiteral("novels")).toArray();
+
+        const QString pName = pluginDisplayName(libraryId, pluginId);
+        const QVector<LnNovel> saved = CalibreConfigStore::loadLnNovels(libraryId);
+        QSet<QString> savedKeys;
+        for (const auto &s : saved)
+            savedKeys.insert(s.uniqueKey());
+
+        for (const QJsonValue &v : arr) {
+            const QJsonObject o = v.toObject();
+            LnNovel n;
+            n.libraryId = libraryId;
+            n.pluginId = pluginId;
+            n.pluginName = pName;
+            n.name = o.value(QStringLiteral("name")).toString().trimmed();
+            n.path = o.value(QStringLiteral("path")).toString().trimmed();
+            if (n.path.isEmpty())
+                n.path = o.value(QStringLiteral("url")).toString().trimmed();
+            n.cover = o.value(QStringLiteral("cover")).toString().trimmed();
+            if (n.path.isEmpty())
+                continue;
+            n.inLibrary = savedKeys.contains(n.uniqueKey());
+            out.append(n);
+        }
+        return out;
+    }
+
+    QJsonObject loadPluginStorageObj(const QString &libraryId, const QString &pluginId) const {
+        QFile f(CalibreConfigStore::lnReaderPluginStorageFile(libraryId, pluginId));
+        if (!f.open(QIODevice::ReadOnly))
+            return {};
+        return QJsonDocument::fromJson(f.readAll()).object();
+    }
+
+    void savePluginStorageObj(const QString &libraryId, const QString &pluginId, const QJsonObject &obj) const {
+        const QString p = CalibreConfigStore::lnReaderPluginStorageFile(libraryId, pluginId);
+        QSaveFile f(p);
+        if (f.open(QIODevice::WriteOnly)) {
+            const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+            if (f.write(bytes) == bytes.size())
+                f.commit();
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Public UI-Thread Facade
+// ---------------------------------------------------------------------------
+
+LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
+    qRegisterMetaType<duoread::LnPluginMeta>("duoread::LnPluginMeta");
+    qRegisterMetaType<QVector<duoread::LnPluginMeta>>("QVector<duoread::LnPluginMeta>");
+    qRegisterMetaType<duoread::LnNovel>("duoread::LnNovel");
+    qRegisterMetaType<QVector<duoread::LnNovel>>("QVector<duoread::LnNovel>");
+
+    m_worker = new LnReaderWorker();
+    m_worker->moveToThread(&m_thread);
+    connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+
+    connect(m_worker, &LnReaderWorker::repositoryLoaded, this, &LnReaderEngine::repositoryLoaded);
+    connect(m_worker, &LnReaderWorker::pluginInstalled, this, &LnReaderEngine::pluginInstalled);
+    connect(m_worker, &LnReaderWorker::pluginUninstalled, this, &LnReaderEngine::pluginUninstalled);
+    connect(m_worker, &LnReaderWorker::novelsListed, this, &LnReaderEngine::novelsListed);
+    connect(m_worker, &LnReaderWorker::globalSearchChunk, this, &LnReaderEngine::globalSearchChunk);
+    connect(m_worker, &LnReaderWorker::globalSearchFinished, this, &LnReaderEngine::globalSearchFinished);
+    connect(m_worker, &LnReaderWorker::novelDetailsLoaded, this, &LnReaderEngine::novelDetailsLoaded);
+    connect(m_worker, &LnReaderWorker::chapterContentLoaded, this, &LnReaderEngine::chapterContentLoaded);
+    connect(m_worker, &LnReaderWorker::chapterPrefetched, this, &LnReaderEngine::chapterPrefetched);
+
+    m_thread.start();
+}
+
+LnReaderEngine::~LnReaderEngine() {
+    m_thread.quit();
+    m_thread.wait(3000);
+}
+
+void LnReaderEngine::setAllowSelfSignedSsl(bool allow) {
+    QMetaObject::invokeMethod(m_worker, "setAllowSelfSignedSsl", Qt::QueuedConnection, Q_ARG(bool, allow));
+}
+
+void LnReaderEngine::fetchRepository(const QString &libraryId, const QString &repoUrl) {
+    QMetaObject::invokeMethod(m_worker, "doFetchRepository", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, repoUrl));
+}
+
+void LnReaderEngine::installPlugin(const QString &libraryId, const LnPluginMeta &meta) {
+    QMetaObject::invokeMethod(m_worker, "doInstallPlugin", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(duoread::LnPluginMeta, meta));
+}
+
+void LnReaderEngine::uninstallPlugin(const QString &libraryId, const QString &pluginId) {
+    QMetaObject::invokeMethod(m_worker, "doUninstallPlugin", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId));
+}
+
+void LnReaderEngine::fetchPopularNovels(const QString &libraryId,
+                                        const QString &pluginId,
+                                        int pageNo,
+                                        bool showLatest) {
+    QMetaObject::invokeMethod(m_worker, "doFetchPopularNovels", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
+                              Q_ARG(int, pageNo), Q_ARG(bool, showLatest));
+}
+
+void LnReaderEngine::searchNovels(const QString &libraryId,
+                                  const QString &pluginId,
+                                  const QString &query,
+                                  int pageNo) {
+    QMetaObject::invokeMethod(m_worker, "doSearchNovels", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
+                              Q_ARG(QString, query), Q_ARG(int, pageNo));
+}
+
+void LnReaderEngine::globalSearch(const QString &libraryId, const QString &query) {
+    QMetaObject::invokeMethod(m_worker, "doGlobalSearch", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, query));
+}
+
+void LnReaderEngine::fetchNovelDetails(const QString &libraryId,
+                                       const QString &pluginId,
+                                       const QString &novelPath) {
+    QMetaObject::invokeMethod(m_worker, "doFetchNovelDetails", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
+                              Q_ARG(QString, novelPath));
+}
+
+void LnReaderEngine::fetchChapterContent(const QString &libraryId,
+                                         const QString &pluginId,
+                                         const QString &novelKey,
+                                         const QString &chapterPath,
+                                         int chapterIndex,
+                                         const QString &requestTag) {
+    QMetaObject::invokeMethod(m_worker, "doFetchChapterContent", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
+                              Q_ARG(QString, novelKey), Q_ARG(QString, chapterPath),
+                              Q_ARG(int, chapterIndex), Q_ARG(QString, requestTag),
+                              Q_ARG(bool, false));
+}
+
+void LnReaderEngine::prefetchChapter(const QString &libraryId,
+                                     const QString &pluginId,
+                                     const QString &novelKey,
+                                     const QString &chapterPath,
+                                     int chapterIndex) {
+    QMetaObject::invokeMethod(m_worker, "doFetchChapterContent", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
+                              Q_ARG(QString, novelKey), Q_ARG(QString, chapterPath),
+                              Q_ARG(int, chapterIndex), Q_ARG(QString, QStringLiteral("prefetch")),
+                              Q_ARG(bool, true));
+}
+
+} // namespace duoread
+
+#include "lnreader_engine.moc"

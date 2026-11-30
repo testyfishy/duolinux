@@ -1,5 +1,6 @@
 #include "calibre_config.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileDevice>
@@ -9,6 +10,8 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
+
+#include <algorithm>
 
 namespace duoread {
 
@@ -23,7 +26,7 @@ QString sanitizeKey(const QString &key) {
         else
             out.append(QLatin1Char('_'));
     }
-    return out.isEmpty() ? QStringLiteral("book") : out;
+    return out.isEmpty() ? QStringLiteral("item") : out;
 }
 
 QJsonObject readJsonFile(const QString &path) {
@@ -78,6 +81,46 @@ QString CalibreConfigStore::offlineEpubPath(const QString &bookKey) {
     return offlineBooksDir() + QLatin1Char('/') + sanitizeKey(bookKey) + QStringLiteral(".epub");
 }
 
+QString CalibreConfigStore::lnReaderRootDir() {
+    const QString d = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/duoread/lnreader");
+    QDir().mkpath(d);
+    return d;
+}
+
+QString CalibreConfigStore::lnReaderLibraryDir(const QString &libraryId) {
+    const QString d = lnReaderRootDir() + QLatin1Char('/') + sanitizeKey(libraryId);
+    QDir().mkpath(d);
+    return d;
+}
+
+QString CalibreConfigStore::lnReaderPluginFile(const QString &libraryId, const QString &pluginId) {
+    const QString d = lnReaderLibraryDir(libraryId) + QStringLiteral("/plugins/") + sanitizeKey(pluginId);
+    QDir().mkpath(d);
+    return d + QStringLiteral("/index.js");
+}
+
+QString CalibreConfigStore::lnReaderPluginStorageFile(const QString &libraryId, const QString &pluginId) {
+    const QString d = lnReaderLibraryDir(libraryId) + QStringLiteral("/storage");
+    QDir().mkpath(d);
+    return d + QLatin1Char('/') + sanitizeKey(pluginId) + QStringLiteral(".json");
+}
+
+QString CalibreConfigStore::lnReaderLibraryNovelsFile(const QString &libraryId) {
+    return lnReaderLibraryDir(libraryId) + QStringLiteral("/novels.json");
+}
+
+QString CalibreConfigStore::lnReaderInstalledPluginsFile(const QString &libraryId) {
+    return lnReaderLibraryDir(libraryId) + QStringLiteral("/installed_plugins.json");
+}
+
+QString CalibreConfigStore::lnReaderChapterCacheFile(const QString &novelKey, const QString &chapterPath) {
+    const QString d = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
+                      QStringLiteral("/duoread/lnreader/chapters/") + sanitizeKey(novelKey);
+    QDir().mkpath(d);
+    const QByteArray digest = QCryptographicHash::hash(chapterPath.toUtf8(), QCryptographicHash::Sha1).toHex().left(20);
+    return d + QLatin1Char('/') + QString::fromLatin1(digest) + QStringLiteral(".html");
+}
+
 CalibreConfig CalibreConfigStore::loadConfig() {
     CalibreConfig cfg;
     const QJsonObject obj = readJsonFile(configPath());
@@ -89,6 +132,8 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.themeMode = obj.value(QStringLiteral("themeMode")).toString(cfg.themeMode);
     cfg.readerTheme = obj.value(QStringLiteral("readerTheme")).toString(cfg.readerTheme);
     cfg.scrollStick = obj.value(QStringLiteral("scrollStick")).toString(cfg.scrollStick);
+    cfg.dpadScrollMode = obj.value(QStringLiteral("dpadScrollMode")).toString(cfg.dpadScrollMode);
+    cfg.continuousScroll = obj.value(QStringLiteral("continuousScroll")).toBool(true);
     cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(cfg.scrollSpeed), 1, 5);
     cfg.fontSizePx = std::clamp(obj.value(QStringLiteral("fontSizePx")).toInt(cfg.fontSizePx), 16, 36);
     cfg.lineHeightPct = std::clamp(obj.value(QStringLiteral("lineHeightPct")).toInt(cfg.lineHeightPct), 125, 200);
@@ -96,6 +141,61 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.mirrorOskToTop = obj.value(QStringLiteral("mirrorOskToTop")).toBool(true);
     cfg.autoSyncReadState = obj.value(QStringLiteral("autoSyncReadState")).toBool(true);
     cfg.lastBookKey = obj.value(QStringLiteral("lastBookKey")).toString();
+    cfg.activeLibraryId = obj.value(QStringLiteral("activeLibraryId")).toString();
+
+    const QJsonArray libsArr = obj.value(QStringLiteral("libraries")).toArray();
+    for (const QJsonValue &lv : libsArr) {
+        const QJsonObject lo = lv.toObject();
+        LibraryProfile p;
+        p.id = lo.value(QStringLiteral("id")).toString();
+        p.name = lo.value(QStringLiteral("name")).toString();
+        p.type = parseLibraryType(lo.value(QStringLiteral("type")).toString());
+        p.serverUrl = lo.value(QStringLiteral("serverUrl")).toString();
+        p.username = lo.value(QStringLiteral("username")).toString();
+        p.password = lo.value(QStringLiteral("password")).toString();
+        p.allowSelfSignedSsl = lo.value(QStringLiteral("allowSelfSignedSsl")).toBool(false);
+        for (const QJsonValue &rv : lo.value(QStringLiteral("repoUrls")).toArray()) {
+            const QString u = rv.toString().trimmed();
+            if (!u.isEmpty())
+                p.repoUrls.append(u);
+        }
+        p.preferredLang = lo.value(QStringLiteral("preferredLang")).toString();
+        p.localDir = lo.value(QStringLiteral("localDir")).toString();
+        if (!p.id.isEmpty() && !p.name.isEmpty())
+            cfg.libraries.append(p);
+    }
+
+    // Seamless upgrade for legacy single-server Calibre-Web configs (and DuoSetup)
+    if (cfg.libraries.isEmpty() && !cfg.serverUrl.trimmed().isEmpty()) {
+        LibraryProfile defCal;
+        defCal.id = QStringLiteral("calibre-default");
+        defCal.name = QStringLiteral("Calibre-Web");
+        defCal.type = LibraryType::CalibreOpds;
+        defCal.serverUrl = cfg.serverUrl;
+        defCal.username = cfg.username;
+        defCal.password = cfg.password;
+        defCal.allowSelfSignedSsl = cfg.allowSelfSignedSsl;
+        cfg.libraries.append(defCal);
+        if (cfg.activeLibraryId.isEmpty())
+            cfg.activeLibraryId = defCal.id;
+    }
+
+    if (cfg.activeLibraryId.isEmpty() && !cfg.libraries.isEmpty())
+        cfg.activeLibraryId = cfg.libraries.first().id;
+
+    // Keep top-level legacy serverUrl synced with active (or first) Calibre library
+    if (cfg.serverUrl.trimmed().isEmpty()) {
+        for (const auto &lib : cfg.libraries) {
+            if (lib.type == LibraryType::CalibreOpds && !lib.serverUrl.trimmed().isEmpty()) {
+                cfg.serverUrl = lib.serverUrl;
+                cfg.username = lib.username;
+                cfg.password = lib.password;
+                cfg.allowSelfSignedSsl = lib.allowSelfSignedSsl;
+                break;
+            }
+        }
+    }
+
     return cfg;
 }
 
@@ -107,6 +207,8 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("themeMode"), cfg.themeMode);
     obj.insert(QStringLiteral("readerTheme"), cfg.readerTheme);
     obj.insert(QStringLiteral("scrollStick"), cfg.scrollStick);
+    obj.insert(QStringLiteral("dpadScrollMode"), cfg.dpadScrollMode);
+    obj.insert(QStringLiteral("continuousScroll"), cfg.continuousScroll);
     obj.insert(QStringLiteral("scrollSpeed"), cfg.scrollSpeed);
     obj.insert(QStringLiteral("fontSizePx"), cfg.fontSizePx);
     obj.insert(QStringLiteral("lineHeightPct"), cfg.lineHeightPct);
@@ -114,6 +216,31 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("mirrorOskToTop"), cfg.mirrorOskToTop);
     obj.insert(QStringLiteral("autoSyncReadState"), cfg.autoSyncReadState);
     obj.insert(QStringLiteral("lastBookKey"), cfg.lastBookKey);
+    obj.insert(QStringLiteral("activeLibraryId"), cfg.activeLibraryId);
+
+    QJsonArray libsArr;
+    for (const auto &p : cfg.libraries) {
+        QJsonObject lo;
+        lo.insert(QStringLiteral("id"), p.id);
+        lo.insert(QStringLiteral("name"), p.name);
+        lo.insert(QStringLiteral("type"), libraryTypeKey(p.type));
+        if (p.type == LibraryType::CalibreOpds) {
+            lo.insert(QStringLiteral("serverUrl"), p.serverUrl);
+            lo.insert(QStringLiteral("username"), p.username);
+            lo.insert(QStringLiteral("password"), p.password);
+            lo.insert(QStringLiteral("allowSelfSignedSsl"), p.allowSelfSignedSsl);
+        } else if (p.type == LibraryType::LnReader) {
+            QJsonArray repos;
+            for (const QString &u : p.repoUrls)
+                repos.append(u);
+            lo.insert(QStringLiteral("repoUrls"), repos);
+            lo.insert(QStringLiteral("preferredLang"), p.preferredLang);
+        } else if (p.type == LibraryType::LocalEpubs) {
+            lo.insert(QStringLiteral("localDir"), p.localDir);
+        }
+        libsArr.append(lo);
+    }
+    obj.insert(QStringLiteral("libraries"), libsArr);
     return writeJsonFile(configPath(), obj, true);
 }
 
@@ -272,6 +399,216 @@ bool CalibreConfigStore::loadReadingProgress(const QString &bookKey, int *chapte
     if (isReadOut)
         *isReadOut = item.value(QStringLiteral("isRead")).toBool(false);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// LNReader Persistence Helpers
+// ---------------------------------------------------------------------------
+
+QVector<LnPluginMeta> CalibreConfigStore::loadInstalledPlugins(const QString &libraryId) {
+    QVector<LnPluginMeta> out;
+    const QJsonObject root = readJsonFile(lnReaderInstalledPluginsFile(libraryId));
+    for (const QJsonValue &v : root.value(QStringLiteral("plugins")).toArray()) {
+        const QJsonObject o = v.toObject();
+        LnPluginMeta p;
+        p.id = o.value(QStringLiteral("id")).toString();
+        p.name = o.value(QStringLiteral("name")).toString();
+        p.site = o.value(QStringLiteral("site")).toString();
+        p.lang = o.value(QStringLiteral("lang")).toString();
+        p.version = o.value(QStringLiteral("version")).toString();
+        p.url = o.value(QStringLiteral("url")).toString();
+        p.iconUrl = o.value(QStringLiteral("iconUrl")).toString();
+        p.customJs = o.value(QStringLiteral("customJs")).toString();
+        p.customCss = o.value(QStringLiteral("customCss")).toString();
+        p.repoUrl = o.value(QStringLiteral("repoUrl")).toString();
+        p.localPath = lnReaderPluginFile(libraryId, p.id);
+        p.installed = !p.id.isEmpty() && QFileInfo::exists(p.localPath);
+        if (p.installed)
+            out.append(p);
+    }
+    return out;
+}
+
+bool CalibreConfigStore::saveInstalledPlugins(const QString &libraryId, const QVector<LnPluginMeta> &plugins) {
+    QJsonArray arr;
+    for (const auto &p : plugins) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), p.id);
+        o.insert(QStringLiteral("name"), p.name);
+        o.insert(QStringLiteral("site"), p.site);
+        o.insert(QStringLiteral("lang"), p.lang);
+        o.insert(QStringLiteral("version"), p.version);
+        o.insert(QStringLiteral("url"), p.url);
+        o.insert(QStringLiteral("iconUrl"), p.iconUrl);
+        o.insert(QStringLiteral("customJs"), p.customJs);
+        o.insert(QStringLiteral("customCss"), p.customCss);
+        o.insert(QStringLiteral("repoUrl"), p.repoUrl);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("plugins"), arr);
+    return writeJsonFile(lnReaderInstalledPluginsFile(libraryId), root);
+}
+
+QVector<LnNovel> CalibreConfigStore::loadLnNovels(const QString &libraryId) {
+    QVector<LnNovel> out;
+    const QJsonObject root = readJsonFile(lnReaderLibraryNovelsFile(libraryId));
+    for (const QJsonValue &v : root.value(QStringLiteral("novels")).toArray()) {
+        const QJsonObject o = v.toObject();
+        LnNovel n;
+        n.libraryId = libraryId;
+        n.pluginId = o.value(QStringLiteral("pluginId")).toString();
+        n.pluginName = o.value(QStringLiteral("pluginName")).toString();
+        n.path = o.value(QStringLiteral("path")).toString();
+        n.name = o.value(QStringLiteral("name")).toString();
+        n.cover = o.value(QStringLiteral("cover")).toString();
+        n.summary = o.value(QStringLiteral("summary")).toString();
+        n.author = o.value(QStringLiteral("author")).toString();
+        n.artist = o.value(QStringLiteral("artist")).toString();
+        n.status = o.value(QStringLiteral("status")).toString();
+        n.genres = o.value(QStringLiteral("genres")).toString();
+        n.totalPages = o.value(QStringLiteral("totalPages")).toInt(0);
+        n.inLibrary = o.value(QStringLiteral("inLibrary")).toBool(true);
+        n.lastChapter = o.value(QStringLiteral("lastChapter")).toInt(0);
+        n.lastScrollRatio = o.value(QStringLiteral("lastScrollRatio")).toDouble(0.0);
+        n.lastReadEpochMs = static_cast<qint64>(o.value(QStringLiteral("lastReadEpochMs")).toDouble(0));
+        const QString nKey = n.uniqueKey();
+        for (const QJsonValue &cv : o.value(QStringLiteral("chapters")).toArray()) {
+            const QJsonObject co = cv.toObject();
+            LnChapterItem ch;
+            ch.name = co.value(QStringLiteral("name")).toString();
+            ch.path = co.value(QStringLiteral("path")).toString();
+            ch.releaseTime = co.value(QStringLiteral("releaseTime")).toString();
+            ch.chapterNumber = co.value(QStringLiteral("chapterNumber")).toDouble(0.0);
+            ch.page = co.value(QStringLiteral("page")).toString();
+            ch.read = co.value(QStringLiteral("read")).toBool(false);
+            ch.downloaded = hasCachedChapterHtml(nKey, ch.path);
+            if (!ch.path.isEmpty())
+                n.chapters.append(ch);
+        }
+        if (!n.pluginId.isEmpty() && !n.path.isEmpty())
+            out.append(n);
+    }
+    return out;
+}
+
+bool CalibreConfigStore::saveLnNovel(const LnNovel &novel) {
+    if (novel.libraryId.isEmpty() || novel.pluginId.isEmpty() || novel.path.isEmpty())
+        return false;
+    QVector<LnNovel> all = loadLnNovels(novel.libraryId);
+    const QString key = novel.uniqueKey();
+    bool replaced = false;
+    for (auto &it : all) {
+        if (it.uniqueKey() == key) {
+            it = novel;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        all.append(novel);
+
+    QJsonArray arr;
+    for (const auto &n : all) {
+        QJsonObject o;
+        o.insert(QStringLiteral("pluginId"), n.pluginId);
+        o.insert(QStringLiteral("pluginName"), n.pluginName);
+        o.insert(QStringLiteral("path"), n.path);
+        o.insert(QStringLiteral("name"), n.name);
+        o.insert(QStringLiteral("cover"), n.cover);
+        o.insert(QStringLiteral("summary"), n.summary);
+        o.insert(QStringLiteral("author"), n.author);
+        o.insert(QStringLiteral("artist"), n.artist);
+        o.insert(QStringLiteral("status"), n.status);
+        o.insert(QStringLiteral("genres"), n.genres);
+        o.insert(QStringLiteral("totalPages"), n.totalPages);
+        o.insert(QStringLiteral("inLibrary"), n.inLibrary);
+        o.insert(QStringLiteral("lastChapter"), n.lastChapter);
+        o.insert(QStringLiteral("lastScrollRatio"), n.lastScrollRatio);
+        o.insert(QStringLiteral("lastReadEpochMs"), static_cast<double>(n.lastReadEpochMs));
+        QJsonArray chs;
+        for (const auto &ch : n.chapters) {
+            QJsonObject co;
+            co.insert(QStringLiteral("name"), ch.name);
+            co.insert(QStringLiteral("path"), ch.path);
+            co.insert(QStringLiteral("releaseTime"), ch.releaseTime);
+            co.insert(QStringLiteral("chapterNumber"), ch.chapterNumber);
+            co.insert(QStringLiteral("page"), ch.page);
+            co.insert(QStringLiteral("read"), ch.read);
+            chs.append(co);
+        }
+        o.insert(QStringLiteral("chapters"), chs);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("novels"), arr);
+    return writeJsonFile(lnReaderLibraryNovelsFile(novel.libraryId), root);
+}
+
+bool CalibreConfigStore::removeLnNovel(const QString &libraryId, const QString &novelKey) {
+    QVector<LnNovel> all = loadLnNovels(libraryId);
+    QJsonArray arr;
+    for (const auto &n : all) {
+        if (n.uniqueKey() == novelKey)
+            continue;
+        QJsonObject o;
+        o.insert(QStringLiteral("pluginId"), n.pluginId);
+        o.insert(QStringLiteral("pluginName"), n.pluginName);
+        o.insert(QStringLiteral("path"), n.path);
+        o.insert(QStringLiteral("name"), n.name);
+        o.insert(QStringLiteral("cover"), n.cover);
+        o.insert(QStringLiteral("summary"), n.summary);
+        o.insert(QStringLiteral("author"), n.author);
+        o.insert(QStringLiteral("artist"), n.artist);
+        o.insert(QStringLiteral("status"), n.status);
+        o.insert(QStringLiteral("genres"), n.genres);
+        o.insert(QStringLiteral("totalPages"), n.totalPages);
+        o.insert(QStringLiteral("inLibrary"), n.inLibrary);
+        o.insert(QStringLiteral("lastChapter"), n.lastChapter);
+        o.insert(QStringLiteral("lastScrollRatio"), n.lastScrollRatio);
+        o.insert(QStringLiteral("lastReadEpochMs"), static_cast<double>(n.lastReadEpochMs));
+        QJsonArray chs;
+        for (const auto &ch : n.chapters) {
+            QJsonObject co;
+            co.insert(QStringLiteral("name"), ch.name);
+            co.insert(QStringLiteral("path"), ch.path);
+            co.insert(QStringLiteral("releaseTime"), ch.releaseTime);
+            co.insert(QStringLiteral("chapterNumber"), ch.chapterNumber);
+            co.insert(QStringLiteral("page"), ch.page);
+            co.insert(QStringLiteral("read"), ch.read);
+            chs.append(co);
+        }
+        o.insert(QStringLiteral("chapters"), chs);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("novels"), arr);
+    return writeJsonFile(lnReaderLibraryNovelsFile(libraryId), root);
+}
+
+bool CalibreConfigStore::hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath) {
+    if (novelKey.isEmpty() || chapterPath.isEmpty())
+        return false;
+    const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
+    return QFileInfo::exists(path) && QFileInfo(path).size() > 0;
+}
+
+QString CalibreConfigStore::loadCachedChapterHtml(const QString &novelKey, const QString &chapterPath) {
+    QFile f(lnReaderChapterCacheFile(novelKey, chapterPath));
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(f.readAll());
+}
+
+bool CalibreConfigStore::saveCachedChapterHtml(const QString &novelKey, const QString &chapterPath, const QString &html) {
+    if (novelKey.isEmpty() || chapterPath.isEmpty())
+        return false;
+    const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray bytes = html.toUtf8();
+    return f.write(bytes) == bytes.size() && f.commit();
 }
 
 } // namespace duoread

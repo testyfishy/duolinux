@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QFileInfo>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace duoread {
@@ -17,6 +18,19 @@ enum class ReaderTheme {
 enum class ScrollStick {
     Right,
     Left,
+    Off,
+};
+
+enum class DpadScrollMode {
+    Smooth,
+    PageStep,
+    Off,
+};
+
+enum class LibraryType {
+    CalibreOpds,
+    LnReader,
+    LocalEpubs,
 };
 
 inline ReaderTheme parseReaderTheme(const QString &value) {
@@ -51,13 +65,66 @@ inline QString readerThemeLabel(ReaderTheme theme) {
 }
 
 inline ScrollStick parseScrollStick(const QString &value) {
-    if (value.trimmed().compare(QLatin1String("left"), Qt::CaseInsensitive) == 0)
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("left"))
         return ScrollStick::Left;
+    if (v == QLatin1String("off") || v == QLatin1String("none"))
+        return ScrollStick::Off;
     return ScrollStick::Right;
 }
 
 inline QString scrollStickKey(ScrollStick stick) {
-    return (stick == ScrollStick::Left) ? QStringLiteral("left") : QStringLiteral("right");
+    switch (stick) {
+    case ScrollStick::Left: return QStringLiteral("left");
+    case ScrollStick::Off: return QStringLiteral("off");
+    case ScrollStick::Right: return QStringLiteral("right");
+    }
+    return QStringLiteral("right");
+}
+
+inline DpadScrollMode parseDpadScrollMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("page") || v == QLatin1String("pagestep"))
+        return DpadScrollMode::PageStep;
+    if (v == QLatin1String("off") || v == QLatin1String("none"))
+        return DpadScrollMode::Off;
+    return DpadScrollMode::Smooth;
+}
+
+inline QString dpadScrollModeKey(DpadScrollMode mode) {
+    switch (mode) {
+    case DpadScrollMode::Smooth: return QStringLiteral("smooth");
+    case DpadScrollMode::PageStep: return QStringLiteral("page");
+    case DpadScrollMode::Off: return QStringLiteral("off");
+    }
+    return QStringLiteral("smooth");
+}
+
+inline LibraryType parseLibraryType(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("lnreader") || v == QLatin1String("ln"))
+        return LibraryType::LnReader;
+    if (v == QLatin1String("local") || v == QLatin1String("local_epubs"))
+        return LibraryType::LocalEpubs;
+    return LibraryType::CalibreOpds;
+}
+
+inline QString libraryTypeKey(LibraryType type) {
+    switch (type) {
+    case LibraryType::CalibreOpds: return QStringLiteral("calibre");
+    case LibraryType::LnReader: return QStringLiteral("lnreader");
+    case LibraryType::LocalEpubs: return QStringLiteral("local");
+    }
+    return QStringLiteral("calibre");
+}
+
+inline QString libraryTypeLabel(LibraryType type) {
+    switch (type) {
+    case LibraryType::CalibreOpds: return QStringLiteral("Calibre-Web OPDS");
+    case LibraryType::LnReader: return QStringLiteral("LNReader Plugins");
+    case LibraryType::LocalEpubs: return QStringLiteral("Local EPUBs");
+    }
+    return QStringLiteral("Calibre-Web OPDS");
 }
 
 struct ReadBookmark {
@@ -87,7 +154,22 @@ struct CalibreBook {
     int lastChapter = 0;
     double lastScrollRatio = 0.0;
 
+    // Optional LNReader source bindings (when a web novel is opened on the unified Reader Stage)
+    bool isLnNovel = false;
+    QString libraryId;
+    QString pluginId;
+    QString pluginName;
+    QString novelPath;
+
     QString uniqueKey() const {
+        if (isLnNovel && !pluginId.isEmpty() && !novelPath.isEmpty()) {
+            const QByteArray digest = QCryptographicHash::hash(
+                                          (pluginId + QLatin1Char('|') + novelPath).toUtf8(),
+                                          QCryptographicHash::Sha1)
+                                          .toHex()
+                                          .left(16);
+            return QStringLiteral("ln_") + pluginId + QLatin1Char('_') + QString::fromLatin1(digest);
+        }
         if (!calibreId.isEmpty())
             return QStringLiteral("cal_") + calibreId;
         if (!id.isEmpty())
@@ -108,23 +190,180 @@ struct CalibreBook {
     }
 };
 
+// ---------------------------------------------------------------------------
+// LNReader v3 Plugin & Novel Models
+// ---------------------------------------------------------------------------
+
+struct LnPluginMeta {
+    QString id;
+    QString name;
+    QString site;
+    QString lang;
+    QString version;
+    QString url;     // Direct or resolved URL to compiled JS plugin
+    QString iconUrl;
+    QString customJs;
+    QString customCss;
+    QString repoUrl;
+    QString localPath;
+    bool installed = false;
+    bool hasUpdate = false;
+};
+
+struct LnChapterItem {
+    QString name;
+    QString path;
+    QString releaseTime;
+    double chapterNumber = 0.0;
+    QString page;
+    bool downloaded = false;
+    bool read = false;
+};
+
+struct LnNovel {
+    QString libraryId;
+    QString pluginId;
+    QString pluginName;
+    QString path;
+    QString name;
+    QString cover;
+    QString summary;
+    QString author;
+    QString artist;
+    QString status;
+    QString genres;
+    QVector<LnChapterItem> chapters;
+    int totalPages = 0;
+    bool inLibrary = false;
+    int lastChapter = 0;
+    double lastScrollRatio = 0.0;
+    qint64 lastReadEpochMs = 0;
+
+    QString uniqueKey() const {
+        const QByteArray digest = QCryptographicHash::hash(
+                                      (pluginId + QLatin1Char('|') + path).toUtf8(),
+                                      QCryptographicHash::Sha1)
+                                      .toHex()
+                                      .left(16);
+        return QStringLiteral("ln_") + pluginId + QLatin1Char('_') + QString::fromLatin1(digest);
+    }
+
+    QString displayTitle() const {
+        return name.trimmed().isEmpty() ? QStringLiteral("Untitled Novel") : name.trimmed();
+    }
+
+    int unreadCount() const {
+        int n = 0;
+        for (const auto &ch : chapters) {
+            if (!ch.read)
+                ++n;
+        }
+        return n;
+    }
+
+    CalibreBook toReaderBook() const {
+        CalibreBook b;
+        b.isLnNovel = true;
+        b.libraryId = libraryId;
+        b.pluginId = pluginId;
+        b.pluginName = pluginName;
+        b.novelPath = path;
+        b.id = uniqueKey();
+        b.title = displayTitle();
+        b.author = author.isEmpty() ? pluginName : author;
+        b.summary = summary;
+        b.coverUrl = cover;
+        b.lastChapter = lastChapter;
+        b.lastScrollRatio = lastScrollRatio;
+        b.isRead = !chapters.isEmpty() && unreadCount() == 0;
+        return b;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Multi-Library Profile Configuration
+// ---------------------------------------------------------------------------
+
+struct LibraryProfile {
+    QString id;
+    QString name;
+    LibraryType type = LibraryType::CalibreOpds;
+
+    // Calibre-Web OPDS config
+    QString serverUrl;
+    QString username;
+    QString password;
+    bool allowSelfSignedSsl = false;
+
+    // LNReader plugin library config (zero plugins bundled; user supplies repo URLs)
+    QStringList repoUrls;
+    QString preferredLang;
+
+    // Local EPUB library config
+    QString localDir;
+
+    bool isConfigured() const {
+        if (type == LibraryType::CalibreOpds)
+            return !serverUrl.trimmed().isEmpty();
+        return true; // LNReader and LocalEpubs libraries are valid immediately
+    }
+};
+
 struct CalibreConfig {
+    // Legacy top-level Calibre fields kept in sync with the active/first Calibre library
     QString serverUrl;
     QString username;
     QString password;
     QString themeMode = QStringLiteral("amoled");
     QString readerTheme = QStringLiteral("amoled");
-    QString scrollStick = QStringLiteral("right"); // right | left (other disabled)
-    int scrollSpeed = 3;                           // 1..5
-    int fontSizePx = 22;                           // 16..34
-    int lineHeightPct = 155;                       // 125..200
+    QString scrollStick = QStringLiteral("right");     // right | left | off
+    QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
+    bool continuousScroll = true;                      // pre-buffer prev/next chapters seamlessly
+    int scrollSpeed = 3;                               // 1..5
+    int fontSizePx = 22;                               // 16..36
+    int lineHeightPct = 155;                           // 125..200
     bool allowSelfSignedSsl = false;
     bool mirrorOskToTop = true;
     bool autoSyncReadState = true;
     QString lastBookKey;
 
+    QVector<LibraryProfile> libraries;
+    QString activeLibraryId;
+
     bool hasSession() const {
-        return !serverUrl.trimmed().isEmpty();
+        if (!serverUrl.trimmed().isEmpty())
+            return true;
+        for (const auto &lib : libraries) {
+            if (lib.type == LibraryType::CalibreOpds && !lib.serverUrl.trimmed().isEmpty())
+                return true;
+        }
+        return false;
+    }
+
+    bool hasAnyLibrary() const {
+        return !libraries.isEmpty() || !serverUrl.trimmed().isEmpty();
+    }
+
+    const LibraryProfile *findLibrary(const QString &libId) const {
+        for (const auto &lib : libraries) {
+            if (lib.id == libId)
+                return &lib;
+        }
+        return nullptr;
+    }
+
+    LibraryProfile *findLibraryMut(const QString &libId) {
+        for (auto &lib : libraries) {
+            if (lib.id == libId)
+                return &lib;
+        }
+        return nullptr;
+    }
+
+    const LibraryProfile *activeLibrary() const {
+        if (const auto *p = findLibrary(activeLibraryId))
+            return p;
+        return libraries.isEmpty() ? nullptr : &libraries.first();
     }
 };
 

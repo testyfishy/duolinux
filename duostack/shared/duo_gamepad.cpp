@@ -61,6 +61,7 @@ void DuoGamepad::closeDevice() {
         m_l2Active = m_r2Active = false;
         m_dpadX = m_dpadY = 0;
         Q_EMIT axesUpdated(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        Q_EMIT dpadChanged(0, 0);
         Q_EMIT connectionChanged(false);
     }
 }
@@ -187,26 +188,38 @@ void DuoGamepad::onReadyRead() {
                 break;
             case ABS_HAT0X: {
                 const int dir = (ev.value < -16000) ? -1 : (ev.value > 16000 ? 1 : 0);
-                if (!isInit && dir != m_dpadX) {
-                    if (dir < 0) Q_EMIT buttonPressed(Button::DpadLeft);
-                    else if (dir > 0) Q_EMIT buttonPressed(Button::DpadRight);
+                if (dir != m_dpadX) {
+                    const int prev = m_dpadX;
+                    m_dpadX = dir;
+                    if (!isInit) {
+                        if (dir < 0) Q_EMIT buttonPressed(Button::DpadLeft);
+                        else if (dir > 0) Q_EMIT buttonPressed(Button::DpadRight);
+                        else if (prev < 0) Q_EMIT buttonReleased(Button::DpadLeft);
+                        else if (prev > 0) Q_EMIT buttonReleased(Button::DpadRight);
+                        Q_EMIT dpadChanged(m_dpadX, m_dpadY);
+                    }
                 }
-                m_dpadX = dir;
                 break;
             }
             case ABS_HAT0Y: {
                 const int dir = (ev.value < -16000) ? -1 : (ev.value > 16000 ? 1 : 0);
-                if (!isInit && dir != m_dpadY) {
-                    if (dir < 0) Q_EMIT buttonPressed(Button::DpadUp);
-                    else if (dir > 0) Q_EMIT buttonPressed(Button::DpadDown);
+                if (dir != m_dpadY) {
+                    const int prev = m_dpadY;
+                    m_dpadY = dir;
+                    if (!isInit) {
+                        if (dir < 0) Q_EMIT buttonPressed(Button::DpadUp);
+                        else if (dir > 0) Q_EMIT buttonPressed(Button::DpadDown);
+                        else if (prev < 0) Q_EMIT buttonReleased(Button::DpadUp);
+                        else if (prev > 0) Q_EMIT buttonReleased(Button::DpadDown);
+                        Q_EMIT dpadChanged(m_dpadX, m_dpadY);
+                    }
                 }
-                m_dpadY = dir;
                 break;
             }
             default:
                 break;
             }
-        } else if (type == JS_EVENT_BUTTON && !isInit && ev.value == 1) {
+        } else if (type == JS_EVENT_BUTTON && !isInit) {
             int code = -1;
             if (m_hasBtnMap && ev.number < m_btnMap.size()) {
                 code = m_btnMap[ev.number];
@@ -219,21 +232,45 @@ void DuoGamepad::onReadyRead() {
                     code = kFallbackBtns[ev.number];
             }
 
+            const bool pressed = (ev.value != 0);
+            auto emitBtn = [this, pressed](Button b) {
+                if (pressed)
+                    Q_EMIT buttonPressed(b);
+                else
+                    Q_EMIT buttonReleased(b);
+            };
+
             switch (code) {
-            case BTN_SOUTH: Q_EMIT buttonPressed(Button::South); break;
-            case BTN_EAST: Q_EMIT buttonPressed(Button::East); break;
-            case BTN_WEST: Q_EMIT buttonPressed(Button::West); break;
-            case BTN_NORTH: Q_EMIT buttonPressed(Button::North); break;
-            case BTN_TL: Q_EMIT buttonPressed(Button::L1); break;
-            case BTN_TR: Q_EMIT buttonPressed(Button::R1); break;
-            case BTN_TL2: Q_EMIT buttonPressed(Button::L2); break;
-            case BTN_TR2: Q_EMIT buttonPressed(Button::R2); break;
-            case BTN_SELECT: Q_EMIT buttonPressed(Button::Select); break;
-            case BTN_START: Q_EMIT buttonPressed(Button::Start); break;
-            case BTN_DPAD_UP: Q_EMIT buttonPressed(Button::DpadUp); break;
-            case BTN_DPAD_DOWN: Q_EMIT buttonPressed(Button::DpadDown); break;
-            case BTN_DPAD_LEFT: Q_EMIT buttonPressed(Button::DpadLeft); break;
-            case BTN_DPAD_RIGHT: Q_EMIT buttonPressed(Button::DpadRight); break;
+            case BTN_SOUTH: emitBtn(Button::South); break;
+            case BTN_EAST: emitBtn(Button::East); break;
+            case BTN_WEST: emitBtn(Button::West); break;
+            case BTN_NORTH: emitBtn(Button::North); break;
+            case BTN_TL: emitBtn(Button::L1); break;
+            case BTN_TR: emitBtn(Button::R1); break;
+            case BTN_TL2: emitBtn(Button::L2); break;
+            case BTN_TR2: emitBtn(Button::R2); break;
+            case BTN_SELECT: emitBtn(Button::Select); break;
+            case BTN_START: emitBtn(Button::Start); break;
+            case BTN_DPAD_UP:
+                emitBtn(Button::DpadUp);
+                m_dpadY = pressed ? -1 : (m_dpadY < 0 ? 0 : m_dpadY);
+                Q_EMIT dpadChanged(m_dpadX, m_dpadY);
+                break;
+            case BTN_DPAD_DOWN:
+                emitBtn(Button::DpadDown);
+                m_dpadY = pressed ? 1 : (m_dpadY > 0 ? 0 : m_dpadY);
+                Q_EMIT dpadChanged(m_dpadX, m_dpadY);
+                break;
+            case BTN_DPAD_LEFT:
+                emitBtn(Button::DpadLeft);
+                m_dpadX = pressed ? -1 : (m_dpadX < 0 ? 0 : m_dpadX);
+                Q_EMIT dpadChanged(m_dpadX, m_dpadY);
+                break;
+            case BTN_DPAD_RIGHT:
+                emitBtn(Button::DpadRight);
+                m_dpadX = pressed ? 1 : (m_dpadX > 0 ? 0 : m_dpadX);
+                Q_EMIT dpadChanged(m_dpadX, m_dpadY);
+                break;
             default: break;
             }
         }

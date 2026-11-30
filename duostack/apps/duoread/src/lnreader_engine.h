@@ -1,0 +1,102 @@
+#pragma once
+
+#include "calibre_models.h"
+
+#include <QObject>
+#include <QString>
+#include <QThread>
+#include <QVector>
+
+namespace duoread {
+
+class LnReaderWorker;
+
+// Native C++ / QuickJS-NG LNReader v3 plugin engine.
+// Runs all plugin JS execution and HTTP requests on a dedicated worker thread
+// so the 60fps dual-screen reader UI never stalls.
+class LnReaderEngine : public QObject {
+    Q_OBJECT
+public:
+    explicit LnReaderEngine(QObject *parent = nullptr);
+    ~LnReaderEngine() override;
+
+    void setAllowSelfSignedSsl(bool allow);
+
+    void fetchRepository(const QString &libraryId, const QString &repoUrl);
+    void installPlugin(const QString &libraryId, const LnPluginMeta &meta);
+    void uninstallPlugin(const QString &libraryId, const QString &pluginId);
+
+    void fetchPopularNovels(const QString &libraryId,
+                            const QString &pluginId,
+                            int pageNo,
+                            bool showLatest);
+    void searchNovels(const QString &libraryId,
+                      const QString &pluginId,
+                      const QString &query,
+                      int pageNo);
+    void globalSearch(const QString &libraryId, const QString &query);
+
+    void fetchNovelDetails(const QString &libraryId,
+                           const QString &pluginId,
+                           const QString &novelPath);
+    void fetchChapterContent(const QString &libraryId,
+                             const QString &pluginId,
+                             const QString &novelKey,
+                             const QString &chapterPath,
+                             int chapterIndex,
+                             const QString &requestTag);
+    void prefetchChapter(const QString &libraryId,
+                         const QString &pluginId,
+                         const QString &novelKey,
+                         const QString &chapterPath,
+                         int chapterIndex);
+
+Q_SIGNALS:
+    void repositoryLoaded(const QString &libraryId,
+                          const QString &repoUrl,
+                          bool ok,
+                          const QVector<duoread::LnPluginMeta> &plugins,
+                          const QString &error);
+    void pluginInstalled(const QString &libraryId,
+                         bool ok,
+                         const duoread::LnPluginMeta &plugin,
+                         const QString &error);
+    void pluginUninstalled(const QString &libraryId, const QString &pluginId);
+
+    void novelsListed(const QString &libraryId,
+                      const QString &pluginId,
+                      const QString &mode,
+                      int pageNo,
+                      bool ok,
+                      const QVector<duoread::LnNovel> &novels,
+                      const QString &error);
+    void globalSearchChunk(const QString &libraryId,
+                           const QString &pluginId,
+                           const QString &pluginName,
+                           const QVector<duoread::LnNovel> &novels);
+    void globalSearchFinished(const QString &libraryId, int totalMatches);
+
+    void novelDetailsLoaded(const QString &libraryId,
+                            const QString &pluginId,
+                            bool ok,
+                            const duoread::LnNovel &novel,
+                            const QString &error);
+    void chapterContentLoaded(const QString &novelKey,
+                              int chapterIndex,
+                              const QString &chapterPath,
+                              const QString &requestTag,
+                              bool ok,
+                              const QString &html,
+                              const QString &error);
+    void chapterPrefetched(const QString &novelKey,
+                           int chapterIndex,
+                           const QString &chapterPath,
+                           bool ok,
+                           const QString &html);
+
+private:
+    QThread m_thread;
+    LnReaderWorker *m_worker = nullptr;
+};
+
+} // namespace duoread

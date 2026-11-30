@@ -37,10 +37,14 @@ public:
     float leftY() const { return m_ly; }
     float rightX() const { return m_rx; }
     float rightY() const { return m_ry; }
+    int dpadX() const { return m_dpadX; }
+    int dpadY() const { return m_dpadY; }
 
 Q_SIGNALS:
     void axesUpdated(float lx, float ly, float rx, float ry, float l2, float r2);
+    void dpadChanged(int dx, int dy);
     void buttonPressed(duoshared::DuoGamepad::Button btn);
+    void buttonReleased(duoshared::DuoGamepad::Button btn);
     void connectionChanged(bool connected);
 
 private Q_SLOTS:

@@ -16,6 +16,15 @@ public:
     static QString offlineBooksDir();
     static QString offlineEpubPath(const QString &bookKey);
 
+    // LNReader per-library storage & cache paths
+    static QString lnReaderRootDir();
+    static QString lnReaderLibraryDir(const QString &libraryId);
+    static QString lnReaderPluginFile(const QString &libraryId, const QString &pluginId);
+    static QString lnReaderPluginStorageFile(const QString &libraryId, const QString &pluginId);
+    static QString lnReaderLibraryNovelsFile(const QString &libraryId);
+    static QString lnReaderInstalledPluginsFile(const QString &libraryId);
+    static QString lnReaderChapterCacheFile(const QString &novelKey, const QString &chapterPath);
+
     static CalibreConfig loadConfig();
     static bool saveConfig(const CalibreConfig &cfg);
 
@@ -29,6 +38,16 @@ public:
 
     static void saveReadingProgress(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead);
     static bool loadReadingProgress(const QString &bookKey, int *chapterOut, double *scrollOut, bool *isReadOut);
+
+    // LNReader persistence helpers
+    static QVector<LnPluginMeta> loadInstalledPlugins(const QString &libraryId);
+    static bool saveInstalledPlugins(const QString &libraryId, const QVector<LnPluginMeta> &plugins);
+    static QVector<LnNovel> loadLnNovels(const QString &libraryId);
+    static bool saveLnNovel(const LnNovel &novel);
+    static bool removeLnNovel(const QString &libraryId, const QString &novelKey);
+    static bool hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
+    static QString loadCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
+    static bool saveCachedChapterHtml(const QString &novelKey, const QString &chapterPath, const QString &html);
 };
 
 } // namespace duoread

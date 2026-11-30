@@ -274,6 +274,175 @@ class CalibreHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, "application/epub+zip", epub)
             return
 
+        # --- Synthetic LNReader v3 Plugin Repository & Mock Novel Site (test-only) ---
+        base_url = f"http://{self.headers.get('Host', f'127.0.0.1:{self.server.server_address[1]}')}"
+        if path == "/lnreader/plugins.min.json":
+            with STATE_LOCK:
+                STATE["ln_repo_hits"] = STATE.get("ln_repo_hits", 0) + 1
+            manifest = [
+                {
+                    "id": "mock-novel-en",
+                    "name": "Mock Novel Forge",
+                    "site": f"{base_url}/lnreader/site",
+                    "lang": "English",
+                    "version": "1.0.0",
+                    "url": "plugins/mock-novel-en.js",
+                    "iconUrl": "/opds/cover/101.png",
+                },
+                {
+                    "id": "mock-novel-jp",
+                    "name": "Mock Syosetsu Lab",
+                    "site": f"{base_url}/lnreader/site",
+                    "lang": "Japanese",
+                    "version": "1.0.0",
+                    "url": "plugins/mock-novel-jp.js",
+                    "iconUrl": "/opds/cover/102.png",
+                },
+            ]
+            self._send(200, "application/json; charset=utf-8", json.dumps(manifest).encode())
+            return
+
+        if path in ("/lnreader/plugins/mock-novel-en.js", "/lnreader/plugins/mock-novel-jp.js"):
+            pid = "mock-novel-en" if path.endswith("-en.js") else "mock-novel-jp"
+            pname = "Mock Novel Forge" if pid == "mock-novel-en" else "Mock Syosetsu Lab"
+            with STATE_LOCK:
+                STATE["ln_plugin_downloads"] = STATE.get("ln_plugin_downloads", 0) + 1
+            js = f"""
+const {{ load }} = require('cheerio');
+const {{ fetchApi }} = require('@libs/fetch');
+const {{ NovelStatus }} = require('@libs/novelStatus');
+const {{ storage }} = require('@libs/storage');
+const dayjs = require('dayjs');
+
+class MockLnPlugin {{
+  constructor() {{
+    this.id = '{pid}';
+    this.name = '{pname}';
+    this.site = '{base_url}/lnreader/site';
+    this.version = '1.0.0';
+  }}
+  async popularNovels(pageNo, options) {{
+    storage.set('lastPage', pageNo);
+    const res = await fetchApi(this.site + '/popular?page=' + pageNo);
+    const html = await res.text();
+    const $ = load(html);
+    const out = [];
+    $('.novel-card').each((_, el) => {{
+      out.push({{
+        name: $(el).find('a.title').text().trim(),
+        path: $(el).find('a.title').attr('href'),
+        cover: $(el).find('img').attr('src')
+      }});
+    }});
+    return out;
+  }}
+  async searchNovels(searchTerm, pageNo) {{
+    const res = await fetchApi(this.site + '/search?q=' + encodeURIComponent(searchTerm));
+    const html = await res.text();
+    const $ = load(html);
+    const out = [];
+    $('.novel-card').each((_, el) => {{
+      out.push({{
+        name: $(el).find('a.title').text().trim(),
+        path: $(el).find('a.title').attr('href'),
+        cover: $(el).find('img').attr('src')
+      }});
+    }});
+    return out;
+  }}
+  async parseNovel(novelPath) {{
+    const res = await fetchApi(this.site + novelPath);
+    const html = await res.text();
+    const $ = load(html);
+    const chapters = [];
+    $('.chapter-list li a').each((idx, el) => {{
+      chapters.push({{
+        name: $(el).text().trim(),
+        path: $(el).attr('href'),
+        chapterNumber: idx + 1,
+        releaseTime: dayjs('2026-11-29').format('YYYY-MM-DD')
+      }});
+    }});
+    return {{
+      path: novelPath,
+      name: $('h1.novel-title').text().trim(),
+      author: $('.novel-author').text().trim(),
+      summary: $('.novel-summary').text().trim(),
+      genres: $('.novel-genres').text().trim(),
+      status: NovelStatus.Ongoing,
+      cover: $('img.novel-cover').attr('src'),
+      chapters
+    }};
+  }}
+  async parseChapter(chapterPath) {{
+    const res = await fetchApi(this.site + chapterPath);
+    const html = await res.text();
+    const $ = load(html);
+    $('#chapter-content .ad-banner').remove();
+    return $('#chapter-content').html() || '';
+  }}
+}}
+exports.default = new MockLnPlugin();
+""".encode("utf-8")
+            self._send(200, "application/javascript; charset=utf-8", js)
+            return
+
+        if path == "/lnreader/site/popular" or path == "/lnreader/site/search":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip().lower()
+            cards = [
+                ("Starlight Chronicles — 星明かりの記録", "/novel/starlight-chronicles", f"{base_url}/opds/cover/101.png"),
+                ("Clockwork Alchemist", "/novel/clockwork-alchemist", f"{base_url}/opds/cover/102.png"),
+            ]
+            items_html = []
+            for title, href, cover in cards:
+                if q and q not in title.lower():
+                    continue
+                items_html.append(
+                    f'<div class="novel-card"><img src="{cover}"/><a class="title" href="{href}">{title}</a></div>'
+                )
+            html = ("<html><body>" + "".join(items_html) + "</body></html>").encode("utf-8")
+            self._send(200, "text/html; charset=utf-8", html)
+            return
+
+        if path.startswith("/lnreader/site/novel/"):
+            with STATE_LOCK:
+                STATE["ln_novel_hits"] = STATE.get("ln_novel_hits", 0) + 1
+            html = (
+                f'<html><body>'
+                f'<img class="novel-cover" src="{base_url}/opds/cover/101.png"/>'
+                f'<h1 class="novel-title">Starlight Chronicles — 星明かりの記録</h1>'
+                f'<div class="novel-author">Hoshino Ren</div>'
+                f'<div class="novel-genres">Fantasy, Adventure, Slice of Life</div>'
+                f'<div class="novel-summary">An atmospheric light novel validating DuoRead QuickJS LNReader plugins and seamless multi-chapter continuous scrolling.</div>'
+                f'<ul class="chapter-list">'
+                f'<li><a href="/chapter/1">Chapter 1: Departure Beneath Twin Screens</a></li>'
+                f'<li><a href="/chapter/2">Chapter 2: Seamless Horizon Crossing</a></li>'
+                f'<li><a href="/chapter/3">Chapter 3: The Pre-Buffered Tomorrow</a></li>'
+                f'</ul></body></html>'
+            ).encode("utf-8")
+            self._send(200, "text/html; charset=utf-8", html)
+            return
+
+        if path.startswith("/lnreader/site/chapter/"):
+            ch_num = path.rsplit("/", 1)[-1]
+            with STATE_LOCK:
+                STATE.setdefault("ln_chapter_hits", []).append(ch_num)
+            paras = "".join(
+                f"<p>Chapter {ch_num} paragraph {i}: 星明かりの夜 — Smooth scrolling glides seamlessly across chapters on DuoRead without stopping at chapter walls.</p>"
+                for i in range(1, 16)
+            )
+            html = (
+                f'<html><body><div id="chapter-content">'
+                f'<h2>Chapter {ch_num} Heading</h2>'
+                f'<div class="ad-banner">STRIPPED_AD_MARKER</div>'
+                f'{paras}'
+                f'<p>LN_CH_{ch_num}_END_MARKER</p>'
+                f'</div></body></html>'
+            ).encode("utf-8")
+            self._send(200, "text/html; charset=utf-8", html)
+            return
+
         self._send(404, "text/plain", b"not found")
 
     def do_POST(self):
