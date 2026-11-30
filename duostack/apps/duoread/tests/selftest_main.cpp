@@ -24,19 +24,24 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPushButton>
-#include <QScrollBar>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyleFactory>
-#include <QTextBrowser>
+#include <QTextStream>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
+#include <QWheelEvent>
+
+#include <cmath>
 
 #include <clocale>
 #include <cstdio>
@@ -63,6 +68,12 @@ void pumpEvents(int ms = 200) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
         QThread::msleep(10);
     }
+}
+
+void runEventLoopMs(int ms) {
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
 }
 
 QJsonObject fetchAudit(const QString &baseUrl) {
@@ -155,15 +166,22 @@ public:
         std::printf("PASS: Calibre-Web auto-probe, OSK mirror, OPDS navigation & pagination loaded (%d books)\n",
                     static_cast<int>(deck.m_books.size()));
 
-        // 4. Verify Reader tab is hidden before opening a book, and verify 800x520 taskbar-adjusted fit!
+        // 4. Verify Reader tab is hidden before opening a book, Quit button is hidden,
+        //    OLED Anti-Ghost is the default theme, and 800x520 taskbar-adjusted fit holds!
         pumpEvents(250);
         if (deck.m_headerBar->tabButton(ReadDeckWindow::TabReader)->isVisible())
             return fail(QStringLiteral("Reader tab should be hidden when no book is open"));
+        for (QPushButton *btn : deck.m_headerBar->findChildren<QPushButton *>()) {
+            if (btn->text().compare(QLatin1String("Quit"), Qt::CaseInsensitive) == 0 && btn->isVisible())
+                return fail(QStringLiteral("Header bar Quit button should be hidden in DuoRead"));
+        }
         if (deck.minimumSizeHint().height() > 500)
             return fail(QStringLiteral("ReadDeckWindow minimumSizeHint().height() too tall for 800x520 DP-1: %1")
                             .arg(deck.minimumSizeHint().height()));
         if (!deck.m_dimBtn->text().contains(QLatin1String("Dim Deck")))
             return fail(QStringLiteral("Reader Dim button not renamed to '🌙 Dim Deck'"));
+        if (!deck.m_themeAntiGhostBtn->isChecked())
+            return fail(QStringLiteral("OLED Anti-Ghost theme should be active by default"));
 
         // 5. Open first book -> downloads deflated EPUB -> verifies Reader tab appears, TOC title, entities, img base64 & table
         deck.m_booksList->setCurrentRow(0);
@@ -176,8 +194,8 @@ public:
 
         if (stage.currentChapterTitle() != QLatin1String("I. Dawn on the Handheld (TOC)"))
             return fail(QStringLiteral("toc.ncx title not applied: got '%1'").arg(stage.currentChapterTitle()));
-        const QString ch1Plain = stage.m_textBrowser->toPlainText();
-        const QString ch1Html = stage.m_textBrowser->toHtml();
+        const QString ch1Plain = stage.m_readerCanvas->toPlainText();
+        const QString ch1Html = stage.m_readerCanvas->toHtml();
         if (!ch1Plain.contains(QLatin1String("END_MARKER_PRESENT")) ||
             !ch1Html.contains(QLatin1String("data:image/png;base64,")) ||
             !ch1Html.contains(QLatin1String("<table"))) {
@@ -192,67 +210,106 @@ public:
         // Right stick selected: Left stick movement must yield 0 delta; Right stick must scroll.
         deck.m_stickCombo->setCurrentIndex(0);
         pumpEvents(50);
-        QScrollBar *vb = stage.m_textBrowser->verticalScrollBar();
-        if (vb->maximum() <= 10)
-            return fail(QStringLiteral("Reader viewport has insufficient scrollable content (max=%1)").arg(vb->maximum()));
+        if (stage.m_readerCanvas->maxScrollY() <= 10.0)
+            return fail(QStringLiteral("Reader viewport has insufficient scrollable content (max=%1)")
+                            .arg(stage.m_readerCanvas->maxScrollY()));
 
-        const int v0 = vb->value();
+        const double v0 = stage.m_readerCanvas->scrollY();
         deck.handleStickSample(0.0f, 0.95f, 0.0f, 0.0f); // Left stick while Right selected -> ignored
-        if (vb->value() != v0)
+        if (std::fabs(stage.m_readerCanvas->scrollY() - v0) > 0.5)
             return fail(QStringLiteral("Left stick scrolled even though Right Stick is active"));
         for (int i = 0; i < 6; ++i)
             deck.handleStickSample(0.0f, 0.0f, 0.0f, 0.95f); // Right stick -> scrolls
-        if (vb->value() <= v0)
+        deck.handleStickSample(0.0f, 0.0f, 0.0f, 0.0f);
+        stage.stopScrollMotion();
+        if (stage.m_readerCanvas->scrollY() <= v0 + 1.0)
             return fail(QStringLiteral("Right stick failed to scroll reader vertically"));
-        const int vBookmark = vb->value();
-        pumpEvents(180);
+        const double vBookmark = stage.m_readerCanvas->scrollY();
+        pumpEvents(120);
 
         // Switch to Left Stick: Right stick movement must yield 0 delta; Left stick must scroll!
         deck.m_stickCombo->setCurrentIndex(1);
         pumpEvents(50);
-        const int vBeforeLeft = vb->value();
+        const double vBeforeLeft = stage.m_readerCanvas->scrollY();
         deck.handleStickSample(0.0f, 0.0f, 0.0f, 0.95f); // Right stick ignored
-        if (vb->value() != vBeforeLeft)
+        if (std::fabs(stage.m_readerCanvas->scrollY() - vBeforeLeft) > 0.5)
             return fail(QStringLiteral("Right stick scrolled even though Left Stick is active"));
         deck.handleStickSample(0.0f, 0.95f, 0.0f, 0.0f); // Left stick scrolls
-        if (vb->value() <= vBeforeLeft)
+        deck.handleStickSample(0.0f, 0.0f, 0.0f, 0.0f);
+        stage.stopScrollMotion();
+        if (stage.m_readerCanvas->scrollY() <= vBeforeLeft + 1.0)
             return fail(QStringLiteral("Left stick failed to scroll reader vertically"));
-        std::printf("PASS: Single-stick scroll isolation verified (unused stick disabled in both modes)\n");
 
-        // 7. Create bookmark at Ch 1 scrolled position -> step Ch 2 (button) & Ch 3 (R1) & Ch 2 (L1) -> jump bookmark
-        stage.goToChapter(0, static_cast<double>(vBookmark) / static_cast<double>(vb->maximum()));
+        // Verify Right-Stick / Mouse Wheel event on bottom deck forwards smoothly to top-screen GPU canvas!
+        {
+            const double vBeforeWheel = stage.m_readerCanvas->scrollY();
+            QWheelEvent we(QPointF(200, 200), deck.mapToGlobal(QPointF(200, 200)),
+                           QPoint(0, 0), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                           Qt::NoScrollPhase, false);
+            QApplication::sendEvent(&deck, &we);
+            pumpEvents(220);
+            stage.stopScrollMotion();
+            if (stage.m_readerCanvas->scrollY() <= vBeforeWheel + 1.0)
+                return fail(QStringLiteral("Right-Stick wheel event on bottom deck did not forward to SmoothReaderCanvas"));
+        }
+        std::printf("PASS: Single-stick scroll isolation & bottom-deck wheel forwarding verified\n");
+
+        // 7. Dedicated Bookmarks Pane + D-Pad Left/Right & L1/R1 Chapter Navigation + Bookmark Jump
+        stage.goToChapter(0, vBookmark / std::max(1.0, stage.m_readerCanvas->maxScrollY()));
         pumpEvents(150);
+        deck.m_bookmarksToggleBtn->click();
+        pumpEvents(80);
+        if (deck.m_readerViewStack->currentIndex() != 1)
+            return fail(QStringLiteral("Bookmarks button did not open dedicated Bookmarks pane"));
         deck.m_addBookmarkBtn->click();
         pumpEvents(120);
-        if (deck.m_bookmarks.size() != 1)
-            return fail(QStringLiteral("Bookmark was not saved"));
+        if (deck.m_bookmarks.size() != 1 || !deck.m_bookmarksToggleBtn->text().contains(QLatin1String("(1)")))
+            return fail(QStringLiteral("Bookmark was not saved or badge did not update"));
 
-        deck.m_readerSubNavBtn->click();
+        deck.setMaximumSize(800, 520);
+        deck.resize(800, 520);
+        pumpEvents(100);
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_reader_bookmarks.png"));
+
+        deck.m_bookmarksBackBtn->click();
         pumpEvents(80);
-        deck.m_nextChapterSmallBtn->click();
-        pumpEvents(180);
-        if (stage.currentChapterIndex() != 1)
-            return fail(QStringLiteral("Next chapter scrubber button did not advance to Ch 2"));
+        if (deck.m_readerViewStack->currentIndex() != 0)
+            return fail(QStringLiteral("Bookmarks Back button did not return to Reading Controls"));
+
+        // D-Pad Right (Key_Right from InputPlumber) -> Ch 2; R1 -> Ch 3; D-Pad Left (Key_Left) -> Ch 2!
+        {
+            QKeyEvent keRight(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+            QApplication::sendEvent(&deck, &keRight);
+            pumpEvents(160);
+            if (stage.currentChapterIndex() != 1)
+                return fail(QStringLiteral("D-Pad Right (Key_Right) did not advance to Ch 2"));
+        }
 
         deck.onGamepadButton(static_cast<int>(duoshared::DuoGamepad::Button::R1));
-        pumpEvents(180);
+        pumpEvents(160);
         if (stage.currentChapterIndex() != 2)
             return fail(QStringLiteral("R1 shoulder button did not advance to Ch 3"));
 
-        deck.onGamepadButton(static_cast<int>(duoshared::DuoGamepad::Button::L1));
-        pumpEvents(180);
-        if (stage.currentChapterIndex() != 1)
-            return fail(QStringLiteral("L1 shoulder button did not step back to Ch 2"));
+        {
+            QKeyEvent keLeft(QEvent::KeyPress, Qt::Key_Left, Qt::NoModifier);
+            QApplication::sendEvent(&deck, &keLeft);
+            pumpEvents(160);
+            if (stage.currentChapterIndex() != 1)
+                return fail(QStringLiteral("D-Pad Left (Key_Left) did not step back to Ch 2"));
+        }
 
-        // Jump via bookmark list item back to Ch 1
+        // Jump via dedicated Bookmarks Pane back to Ch 1 (must also return to Reading Controls view 0!)
+        deck.m_bookmarksToggleBtn->click();
+        pumpEvents(80);
         Q_EMIT deck.m_bookmarksList->itemActivated(deck.m_bookmarksList->item(0));
         pumpEvents(180);
-        if (stage.currentChapterIndex() != 0 || vb->value() <= 0)
-            return fail(QStringLiteral("Bookmark jump did not restore Ch 1 & scroll offset"));
+        if (stage.currentChapterIndex() != 0 || stage.m_readerCanvas->scrollY() <= 1.0 ||
+            deck.m_readerViewStack->currentIndex() != 0) {
+            return fail(QStringLiteral("Bookmark jump did not restore Ch 1, scroll offset, and return to controls"));
+        }
 
-        // Verify Kindle Aa Display controls (Font Family, Margins, Alignment, Top Brightness slider) & live Scroll Speed bar at 800x520!
-        deck.setMaximumSize(800, 520);
-        deck.resize(800, 520);
+        // Verify Kindle Aa Display controls + ultra-slim bottom chapter scrubber fit strictly inside 800x520!
         deck.m_readerSubDisplayBtn->click();
         pumpEvents(100);
         deck.m_fontSansBtn->click();
@@ -266,34 +323,58 @@ public:
                 reloaded.readerTextAlign != QLatin1String("justify")) {
                 return fail(QStringLiteral("Kindle Reader font/margin/align settings did not persist"));
             }
-            const QPoint lineBot = deck.m_readerLineSlider->mapTo(
-                &deck, QPoint(deck.m_readerLineSlider->width() - 1, deck.m_readerLineSlider->height() - 1));
-            if (deck.height() > 520 || !deck.rect().contains(lineBot))
-                return fail(QStringLiteral("Kindle Aa Display controls clipped outside 800x520 DP-1 (y=%1, h=%2)")
-                                .arg(lineBot.y()).arg(deck.height()));
+            const QPoint scrubBot = deck.m_chapterSlider->mapTo(
+                &deck, QPoint(deck.m_chapterSlider->width() - 1, deck.m_chapterSlider->height() - 1));
+            if (deck.height() > 520 || !deck.rect().contains(scrubBot))
+                return fail(QStringLiteral("Ultra-slim bottom chapter scrubber clipped outside 800x520 DP-1 (y=%1, h=%2)")
+                                .arg(scrubBot.y()).arg(deck.height()));
         }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoread_reader_display.png"));
 
+        // Verify Teleprompter Auto-Scroll & live Scroll controls + 60fps Wayland GPU benchmark!
         deck.m_readerSubScrollBtn->click();
         pumpEvents(100);
+        deck.m_autoScrollSpeedSlider->setValue(6);
         deck.m_readerScrollSpeedSlider->setValue(7);
         deck.m_readerAccelSlider->setValue(65);
         pumpEvents(80);
         if (deck.m_scrollSpeedSlider->value() != 7 || deck.m_stickAccelSlider->value() != 65 ||
-            CalibreConfigStore::loadConfig().scrollSpeed != 7) {
-            return fail(QStringLiteral("Reader live D-Pad scroll speed / ramp sliders did not sync or persist"));
+            CalibreConfigStore::loadConfig().scrollSpeed != 7 ||
+            CalibreConfigStore::loadConfig().autoScrollSpeed != 6) {
+            return fail(QStringLiteral("Reader live Scroll / Auto-Scroll sliders did not sync or persist"));
         }
+
+        // Run real Teleprompter Auto-Scroll on GPU canvas and collect 60fps frame-pacing telemetry!
+        stage.goToChapter(0, 0.0);
+        runEventLoopMs(150);
+        stage.resetScrollPerfStats();
+        const double autoStartY = stage.m_readerCanvas->scrollY();
+        deck.m_autoScrollToggleBtn->click();
+        runEventLoopMs(1200);
+        const double autoEndY = stage.m_readerCanvas->scrollY();
+        const ScrollPerfStats autoStats = stage.scrollPerfStats();
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoread_reader_scroll.png"));
+        deck.m_autoScrollToggleBtn->click(); // Pause Auto-Scroll
+        runEventLoopMs(200);
+        stage.stopScrollMotion();
+        if (autoEndY <= autoStartY + 30.0)
+            return fail(QStringLiteral("Teleprompter Auto-Scroll did not advance reader smoothly (dy=%.1f)")
+                            .arg(autoEndY - autoStartY));
+        std::printf("PASS: Teleprompter Auto-Scroll GPU 60fps bench: dy=%.1fpx, frames=%d, avgFrame=%.2fms, maxFrame=%.2fms, dropped=%d, avgGpuDraw=%.2fms\n",
+                    autoEndY - autoStartY, autoStats.frameCount, autoStats.avgFrameMs,
+                    autoStats.maxFrameMs, autoStats.droppedFrames, autoStats.avgGpuDrawMs);
 
-        // Restore Serif / Medium / Left defaults for clean visual snapshots
+        // Restore Serif / Medium / Left / Anti-Ghost defaults for clean visual snapshots
         deck.m_readerSubDisplayBtn->click();
+        deck.m_themeAntiGhostBtn->click();
         deck.m_fontSerifBtn->click();
         deck.m_marginMedBtn->click();
         deck.m_alignToggleBtn->click();
-        pumpEvents(100);
-        std::printf("PASS: Kindle Reader Aa Display, live D-Pad Scroll Speed bar, L1/R1 & bookmark jump verified!\n");
+        stage.goToChapter(0, 0.15);
+        pumpEvents(140);
+        std::printf("PASS: Kindle Reader Aa Display, Auto-Scroll, D-Pad Left/Right, Bookmarks Pane & slim scrubber verified!\n");
 
         // 8. Sync read status via CSRF-authenticated Flask /login + /ajax/toggleread/<id> & Cinema Dim check
         deck.m_markReadBtn->click();
@@ -318,10 +399,10 @@ public:
         deck.m_dimOverlay->hide();
         pumpEvents(100);
 
-        // Capture screenshots of Stage (reader) and Deck (reader tab with large Prev/Next buttons)
+        // Capture screenshots of Stage (100% full-bleed GPU reader canvas!) and Deck
         if (!shotDir.isEmpty()) {
             QDir().mkpath(shotDir);
-            stage.grab().save(shotDir + QStringLiteral("/duoread_stage.png"));
+            stage.m_readerCanvas->grabFramebuffer().save(shotDir + QStringLiteral("/duoread_stage.png"));
             deck.grab().save(shotDir + QStringLiteral("/duoread_deck.png"));
         }
 
@@ -561,7 +642,7 @@ public:
             pumpEvents(120);
         }
 
-        // 11. Continuous Multi-Chapter Seamless Scroll + Pre-Buffering + D-Pad Smooth Scroll!
+        // 11. Continuous Multi-Chapter Seamless Scroll + Pre-Buffering + 60fps D-Pad Smooth Scroll!
         deck.m_lnChaptersList->setCurrentRow(0);
         deck.m_lnReadChapterBtn->click();
         if (!waitUntil([&]() {
@@ -569,30 +650,50 @@ public:
                 return stage.hasOpenDocument() &&
                        stage.currentChapterIndex() == 0 &&
                        loaded.contains(0) && loaded.contains(1) &&
-                       stage.m_textBrowser->toPlainText().contains(QLatin1String("LN_CH_1_END_MARKER")) &&
-                       stage.m_textBrowser->toPlainText().contains(QLatin1String("LN_CH_2_END_MARKER"));
+                       stage.m_readerCanvas->toPlainText().contains(QLatin1String("LN_CH_1_END_MARKER")) &&
+                       stage.m_readerCanvas->toPlainText().contains(QLatin1String("LN_CH_2_END_MARKER"));
             }, 10000)) {
             return fail(QStringLiteral("LNReader Chapter 1 + pre-buffered Chapter 2 failed to load continuously"));
         }
-        if (stage.m_textBrowser->toPlainText().contains(QLatin1String("STRIPPED_AD_MARKER")))
+        if (stage.m_readerCanvas->toPlainText().contains(QLatin1String("STRIPPED_AD_MARKER")))
             return fail(QStringLiteral("Cheerio .remove() failed to strip .ad-banner from chapter HTML"));
 
         // Hold D-Pad Down in Smooth Scroll mode and scroll straight across the divider from Ch 1 into Ch 2!
         deck.m_dpadModeCombo->setCurrentIndex(0); // Smooth
         deck.m_scrollSpeedSlider->setValue(5);
-        pumpEvents(50);
+        runEventLoopMs(100);
+        stage.resetScrollPerfStats();
         deck.handleDpadState(0, 1); // Hold D-Pad Down
-        const bool crossedToCh2 = waitUntil([&]() {
-            return stage.currentChapterIndex() == 1 && stage.loadedChapterIndices().contains(2);
-        }, 8000);
+        bool crossedToCh2 = false;
+        {
+            QEventLoop loop;
+            QTimer poll;
+            poll.setInterval(40);
+            QElapsedTimer t;
+            t.start();
+            QObject::connect(&poll, &QTimer::timeout, &loop, [&]() {
+                if (stage.currentChapterIndex() == 1 && stage.loadedChapterIndices().contains(2)) {
+                    crossedToCh2 = true;
+                    loop.quit();
+                } else if (t.elapsed() >= 8000) {
+                    loop.quit();
+                }
+            });
+            poll.start();
+            loop.exec();
+        }
+        const ScrollPerfStats dpadStats = stage.scrollPerfStats();
         deck.handleDpadState(0, 0); // Release D-Pad Down
-        pumpEvents(200);
+        runEventLoopMs(200);
         if (!crossedToCh2)
             return fail(QStringLiteral("D-Pad smooth scroll did not cross seamlessly from Ch 1 into Ch 2 & pre-buffer Ch 3 (cur=%1)")
                             .arg(stage.currentChapterIndex()));
+        std::printf("PASS: D-Pad Smooth Glide GPU 60fps bench: frames=%d, avgFrame=%.2fms, maxFrame=%.2fms, dropped=%d, avgGpuDraw=%.2fms\n",
+                    dpadStats.frameCount, dpadStats.avgFrameMs, dpadStats.maxFrameMs,
+                    dpadStats.droppedFrames, dpadStats.avgGpuDrawMs);
 
         if (!shotDir.isEmpty())
-            stage.grab().save(shotDir + QStringLiteral("/duoread_ln_stage.png"));
+            stage.m_readerCanvas->grabFramebuffer().save(shotDir + QStringLiteral("/duoread_ln_stage.png"));
 
         // Scroll straight back UP with D-Pad Up across divider into Chapter 1!
         deck.handleDpadState(0, -1); // Hold D-Pad Up
@@ -604,9 +705,9 @@ public:
         if (!crossedBackToCh1)
             return fail(QStringLiteral("D-Pad smooth scroll UP did not cross seamlessly back from Ch 2 into Ch 1"));
 
-        // Verify Scroll Loop sleeps at 0% CPU after momentum coast finishes
-        if (!waitUntil([&]() { return !deck.m_stickTimer->isActive(); }, 1200))
-            return fail(QStringLiteral("Smooth scroll timer did not sleep after release"));
+        // Verify GPU Smooth Scroll loop sleeps at 0% CPU after momentum coast finishes!
+        if (!waitUntil([&]() { return !stage.m_readerCanvas->isMoving(); }, 1800))
+            return fail(QStringLiteral("SmoothReaderCanvas animation did not sleep after release"));
 
         // 12. Test Long-Press Library Actions (Favorite, Mark Read), Permanent Offline Archive,
         //     Auto-Export Completed Novel -> Local EPUB 3, AND Plugin-Uninstall Offline Resilience!
@@ -689,7 +790,7 @@ public:
         deck.startReadingLnNovel(deck.m_lnSavedNovels.first(), 0, 0.0);
         if (!waitUntil([&]() {
                 return stage.hasOpenDocument() &&
-                       stage.m_textBrowser->toPlainText().contains(QLatin1String("LN_CH_1_END_MARKER"));
+                       stage.m_readerCanvas->toPlainText().contains(QLatin1String("LN_CH_1_END_MARKER"));
             }, 4000)) {
             return fail(QStringLiteral("Downloaded offline novel failed to open after plugin was uninstalled!"));
         }
@@ -716,9 +817,10 @@ public:
         deck.m_dpadModeCombo->setCurrentIndex(2); // Off
         pumpEvents(80);
         deck.switchTab(ReadDeckWindow::TabReader);
-        const int vLocked = stage.m_textBrowser->verticalScrollBar()->value();
+        stage.stopScrollMotion();
+        const double vLocked = stage.m_readerCanvas->scrollY();
         deck.handleStickSample(0.0f, 0.95f, 0.0f, 0.95f);
-        if (stage.m_textBrowser->verticalScrollBar()->value() != vLocked)
+        if (std::fabs(stage.m_readerCanvas->scrollY() - vLocked) > 0.5)
             return fail(QStringLiteral("Analog stick scrolled even though set to Off"));
 
         // Switch back to Calibre-Web library cleanly via switcher

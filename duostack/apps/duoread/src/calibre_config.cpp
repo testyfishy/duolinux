@@ -167,6 +167,7 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.continuousScroll = obj.value(QStringLiteral("continuousScroll")).toBool(true);
     cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(cfg.scrollSpeed), 1, 10);
     cfg.stickAcceleration = std::clamp(obj.value(QStringLiteral("stickAcceleration")).toInt(cfg.stickAcceleration), 0, 100);
+    cfg.autoScrollSpeed = std::clamp(obj.value(QStringLiteral("autoScrollSpeed")).toInt(cfg.autoScrollSpeed), 1, 10);
     cfg.fontSizePx = std::clamp(obj.value(QStringLiteral("fontSizePx")).toInt(cfg.fontSizePx), 16, 36);
     cfg.lineHeightPct = std::clamp(obj.value(QStringLiteral("lineHeightPct")).toInt(cfg.lineHeightPct), 125, 200);
     cfg.readerFontFamily = obj.value(QStringLiteral("readerFontFamily")).toString(cfg.readerFontFamily).trimmed().toLower();
@@ -269,6 +270,7 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("continuousScroll"), cfg.continuousScroll);
     obj.insert(QStringLiteral("scrollSpeed"), cfg.scrollSpeed);
     obj.insert(QStringLiteral("stickAcceleration"), cfg.stickAcceleration);
+    obj.insert(QStringLiteral("autoScrollSpeed"), cfg.autoScrollSpeed);
     obj.insert(QStringLiteral("fontSizePx"), cfg.fontSizePx);
     obj.insert(QStringLiteral("lineHeightPct"), cfg.lineHeightPct);
     obj.insert(QStringLiteral("readerFontFamily"), cfg.readerFontFamily);

@@ -14,6 +14,8 @@ add_library(duoread_core STATIC
     src/lnreader_shims.cpp
     src/lnreader_engine.h
     src/lnreader_engine.cpp
+    src/smooth_reader_canvas.h
+    src/smooth_reader_canvas.cpp
     src/duoread_app.h
     src/duoread_app.cpp
 )
@@ -31,6 +33,8 @@ target_link_libraries(duoread_core PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::OpenGL
+    Qt6::OpenGLWidgets
     Qt6::Network
     Qt6::DBus
     ZLIB::ZLIB

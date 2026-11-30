@@ -157,6 +157,10 @@ void DuoHeaderBar::setThemeButtonVisible(bool visible) {
     m_themeBtn->setVisible(visible);
 }
 
+void DuoHeaderBar::setQuitButtonVisible(bool visible) {
+    m_quitBtn->setVisible(visible);
+}
+
 void DuoHeaderBar::setThemeMode(ThemeMode mode) {
     m_themeMode = mode;
     m_themeBtn->setText(themeModeDisplayName(mode));

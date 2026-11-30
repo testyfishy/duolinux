@@ -1,0 +1,657 @@
+#include "smooth_reader_canvas.h"
+
+#include <QAbstractTextDocumentLayout>
+#include <QGuiApplication>
+#include <QImage>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QSurfaceFormat>
+#include <QTimer>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+
+namespace duoread {
+
+namespace {
+
+constexpr const char *kVertShaderSrc =
+    "attribute vec2 aPos;\n"
+    "attribute vec2 aUv;\n"
+    "uniform vec4 uRect;\n"
+    "varying vec2 vUv;\n"
+    "void main() {\n"
+    "    vec2 p = uRect.xy + aPos * uRect.zw;\n"
+    "    gl_Position = vec4(p, 0.0, 1.0);\n"
+    "    vUv = aUv;\n"
+    "}\n";
+
+constexpr const char *kFragShaderSrc =
+    "#ifdef GL_ES\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D uTex;\n"
+    "varying vec2 vUv;\n"
+    "void main() {\n"
+    "    gl_FragColor = texture2D(uTex, vUv);\n"
+    "}\n";
+
+} // namespace
+
+SmoothReaderCanvas::SmoothReaderCanvas(QWidget *parent)
+    : QOpenGLWidget(parent) {
+    QSurfaceFormat fmt = format();
+    fmt.setSwapInterval(1); // Lock strictly to DSI-1 60.00 Hz Wayland vsync!
+    setFormat(fmt);
+
+    setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+    setFocusPolicy(Qt::ClickFocus);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+
+    m_doc = new QTextDocument(this);
+    m_doc->setDocumentMargin(0.0);
+
+    connect(this, &QOpenGLWidget::frameSwapped, this, &SmoothReaderCanvas::onFrameSwapped);
+
+    // Fallback timer ONLY for non-vsync platforms (e.g. offscreen QPA) or initial kick
+    m_fallbackTick = new QTimer(this);
+    m_fallbackTick->setTimerType(Qt::PreciseTimer);
+    m_fallbackTick->setInterval(16);
+    connect(m_fallbackTick, &QTimer::timeout, this, [this]() {
+        if (!hasActiveScrollDriver() && std::fabs(m_velocity) < 4.0) {
+            m_velocity = 0.0;
+            m_animating = false;
+            m_fallbackTick->stop();
+            return;
+        }
+        // On real Wayland EGL, paintGL()+frameSwapped() drives the locked 60 Hz loop;
+        // only use fallback ticking if no GL swap occurred for >= 48 ms (offscreen QPA / hidden).
+        if (!m_glReady || !isVisible() || (m_frameClock.isValid() && m_frameClock.elapsed() >= 48)) {
+            stepScrollPhysics();
+            update();
+        }
+    });
+}
+
+SmoothReaderCanvas::~SmoothReaderCanvas() {
+    if (m_glReady && context()) {
+        makeCurrent();
+        invalidateTiles();
+        doneCurrent();
+    }
+}
+
+void SmoothReaderCanvas::setBackgroundColor(const QColor &color) {
+    if (m_bgColor == color)
+        return;
+    m_bgColor = color;
+    invalidateTiles();
+    update();
+}
+
+void SmoothReaderCanvas::setDefaultStyleSheet(const QString &css) {
+    m_doc->setDefaultStyleSheet(css);
+}
+
+void SmoothReaderCanvas::setHtml(const QString &html) {
+    m_doc->setHtml(html);
+    m_lastLayoutWidth = 0;
+    updateDocumentMetrics();
+    invalidateTiles();
+    m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
+    update();
+}
+
+QString SmoothReaderCanvas::toPlainText() const {
+    return m_doc ? m_doc->toPlainText() : QString();
+}
+
+QString SmoothReaderCanvas::toHtml() const {
+    return m_doc ? m_doc->toHtml() : QString();
+}
+
+void SmoothReaderCanvas::notifyDocumentChanged() {
+    updateDocumentMetrics();
+    invalidateTiles();
+    m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
+    update();
+}
+
+void SmoothReaderCanvas::notifyDocumentAppended(double previousDocHeight) {
+    updateDocumentMetrics();
+    const int dirtyFrom = std::max(0, static_cast<int>(std::floor(std::max(0.0, previousDocHeight) / static_cast<double>(kTileLogicalH))));
+    invalidateTilesFrom(dirtyFrom);
+    m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
+    update();
+}
+
+double SmoothReaderCanvas::maxScrollY() const {
+    return std::max(0.0, m_docHeight - static_cast<double>(std::max(1, height())));
+}
+
+void SmoothReaderCanvas::setScrollY(double y) {
+    const double clamped = std::clamp(y, 0.0, maxScrollY());
+    if (std::fabs(clamped - m_scrollY) < 0.01)
+        return;
+    m_scrollY = clamped;
+    update();
+    Q_EMIT scrolled(m_scrollY);
+}
+
+void SmoothReaderCanvas::scrollByPixels(double deltaPx) {
+    if (std::fabs(deltaPx) < 0.01)
+        return;
+    setScrollY(m_scrollY + deltaPx);
+}
+
+void SmoothReaderCanvas::setScrollConfig(int speed1To10, int accel0To100) {
+    m_scrollSpeed = std::clamp(speed1To10, 1, 10);
+    m_accelPct = std::clamp(accel0To100, 0, 100);
+}
+
+void SmoothReaderCanvas::setDpadDirection(int dirY) {
+    const int clamped = (dirY < 0) ? -1 : (dirY > 0 ? 1 : 0);
+    if (clamped == m_dpadDir)
+        return;
+    if (clamped != 0) {
+        if ((clamped > 0 && m_dpadDir <= 0) || (clamped < 0 && m_dpadDir >= 0))
+            m_dpadHoldSec = 0.0;
+        // Reversing with D-Pad Up while auto-scrolling pauses auto-scroll intuitively
+        if (clamped < 0 && m_autoScrollEnabled)
+            setAutoScrollEnabled(false);
+    }
+    m_dpadDir = clamped;
+    if (m_dpadDir != 0)
+        ensureAnimationRunning();
+}
+
+void SmoothReaderCanvas::setStickAxisY(double axisY) {
+    m_stickAxisY = std::clamp(axisY, -1.0, 1.0);
+    if (std::fabs(m_stickAxisY) >= 0.16)
+        ensureAnimationRunning();
+}
+
+void SmoothReaderCanvas::setAutoScrollEnabled(bool enabled) {
+    if (m_autoScrollEnabled == enabled)
+        return;
+    m_autoScrollEnabled = enabled;
+    m_autoRampSec = 0.0;
+    if (m_autoScrollEnabled)
+        ensureAnimationRunning();
+    Q_EMIT autoScrollStateChanged(m_autoScrollEnabled);
+}
+
+void SmoothReaderCanvas::setAutoScrollSpeed(int speed1To10) {
+    m_autoScrollSpeed = std::clamp(speed1To10, 1, 10);
+}
+
+void SmoothReaderCanvas::stopMotion() {
+    m_dpadDir = 0;
+    m_stickAxisY = 0.0;
+    m_dpadHoldSec = 0.0;
+    m_velocity = 0.0;
+    m_touchDown = false;
+    m_touchDragged = false;
+    if (m_autoScrollEnabled) {
+        m_autoScrollEnabled = false;
+        Q_EMIT autoScrollStateChanged(false);
+    }
+    m_animating = false;
+    if (m_fallbackTick)
+        m_fallbackTick->stop();
+}
+
+bool SmoothReaderCanvas::isMoving() const {
+    return m_animating || hasActiveScrollDriver() || std::fabs(m_velocity) >= 4.0;
+}
+
+void SmoothReaderCanvas::resetPerfStats() {
+    m_perfFrames = 0;
+    m_perfTotalMs = 0.0;
+    m_perfMaxMs = 0.0;
+    m_perfDropped = 0;
+    m_perfTotalDrawMs = 0.0;
+}
+
+ScrollPerfStats SmoothReaderCanvas::perfStats() const {
+    ScrollPerfStats s;
+    s.frameCount = m_perfFrames;
+    s.avgFrameMs = (m_perfFrames > 0) ? (m_perfTotalMs / static_cast<double>(m_perfFrames)) : 0.0;
+    s.maxFrameMs = m_perfMaxMs;
+    s.droppedFrames = m_perfDropped;
+    s.avgGpuDrawMs = (m_perfFrames > 0) ? (m_perfTotalDrawMs / static_cast<double>(m_perfFrames)) : 0.0;
+    return s;
+}
+
+void SmoothReaderCanvas::invalidateTiles() {
+    if (m_glReady && context() && QOpenGLContext::currentContext() == context()) {
+        for (auto it = m_tiles.begin(); it != m_tiles.end(); ++it) {
+            if (it.value().texId != 0)
+                glDeleteTextures(1, &it.value().texId);
+        }
+    } else if (m_glReady && context()) {
+        makeCurrent();
+        for (auto it = m_tiles.begin(); it != m_tiles.end(); ++it) {
+            if (it.value().texId != 0)
+                glDeleteTextures(1, &it.value().texId);
+        }
+        doneCurrent();
+    }
+    m_tiles.clear();
+}
+
+void SmoothReaderCanvas::invalidateTilesFrom(int minTileIndex) {
+    QVector<int> toRemove;
+    for (auto it = m_tiles.cbegin(); it != m_tiles.cend(); ++it) {
+        if (it.key() >= minTileIndex)
+            toRemove.append(it.key());
+    }
+    if (toRemove.isEmpty())
+        return;
+    const bool alreadyCurrent = (m_glReady && context() && QOpenGLContext::currentContext() == context());
+    const bool canMakeCurrent = (!alreadyCurrent && m_glReady && context());
+    if (canMakeCurrent)
+        makeCurrent();
+    for (int k : toRemove) {
+        const GLuint tid = m_tiles.value(k).texId;
+        if (tid != 0 && (alreadyCurrent || canMakeCurrent))
+            glDeleteTextures(1, &tid);
+        m_tiles.remove(k);
+    }
+    if (canMakeCurrent)
+        doneCurrent();
+}
+
+void SmoothReaderCanvas::updateDocumentMetrics() {
+    const int w = std::max(320, width());
+    if (m_lastLayoutWidth != w) {
+        m_lastLayoutWidth = w;
+        m_doc->setTextWidth(static_cast<qreal>(w));
+    }
+    if (auto *layout = m_doc->documentLayout())
+        m_docHeight = layout->documentSize().height();
+    else
+        m_docHeight = 0.0;
+}
+
+bool SmoothReaderCanvas::hasActiveScrollDriver() const {
+    return m_touchDown || m_dpadDir != 0 || std::fabs(m_stickAxisY) >= 0.16 || m_autoScrollEnabled;
+}
+
+void SmoothReaderCanvas::ensureAnimationRunning() {
+    if (!m_animating) {
+        m_animating = true;
+        m_frameClock.restart();
+        update();
+    }
+    if (m_fallbackTick && !m_fallbackTick->isActive())
+        m_fallbackTick->start();
+}
+
+void SmoothReaderCanvas::stepScrollPhysics() {
+    if (!m_animating && !hasActiveScrollDriver() && std::fabs(m_velocity) < 4.0)
+        return;
+
+    const qint64 ns = m_frameClock.isValid() ? m_frameClock.nsecsElapsed() : 16666667LL;
+    m_frameClock.restart();
+    const double rawMs = static_cast<double>(ns) / 1e6;
+    const double dtSec = std::clamp(rawMs / 1000.0, 0.002, 0.050);
+
+    // Track real frame pacing while scrolling is in motion
+    if (rawMs > 1.0 && rawMs < 150.0 && (hasActiveScrollDriver() || std::fabs(m_velocity) > 10.0)) {
+        ++m_perfFrames;
+        m_perfTotalMs += rawMs;
+        if (rawMs > m_perfMaxMs)
+            m_perfMaxMs = rawMs;
+        if (rawMs > 24.0)
+            ++m_perfDropped;
+    }
+
+    if (m_touchDown) {
+        // Direct 1:1 finger tracking; velocity is computed from move deltas
+        return;
+    }
+
+    const double maxPxPerSec = 140.0 + static_cast<double>(std::clamp(m_scrollSpeed, 1, 10) - 1) * 82.0;
+    const double accel = static_cast<double>(std::clamp(m_accelPct, 0, 100)) / 100.0;
+    const double curveExp = 1.0 + 2.0 * accel;
+    double targetVel = 0.0;
+    bool hasTarget = false;
+
+    // 1. Analog stick (when enabled via DuoGamepad)
+    constexpr double kDeadzone = 0.16;
+    if (std::fabs(m_stickAxisY) >= kDeadzone) {
+        const double norm = (m_stickAxisY > 0.0 ? (m_stickAxisY - kDeadzone) : (m_stickAxisY + kDeadzone)) / (1.0 - kDeadzone);
+        const double curved = (norm >= 0.0 ? 1.0 : -1.0) * std::pow(std::fabs(norm), curveExp);
+        targetVel = curved * maxPxPerSec;
+        hasTarget = true;
+    }
+
+    // 2. D-Pad Up / Down -> silky analog-like smoothstep acceleration curve!
+    if (m_dpadDir != 0) {
+        m_dpadHoldSec = std::min(2.0, m_dpadHoldSec + dtSec);
+        const double rampSec = 0.14 + 0.68 * accel;
+        const double t = std::clamp(m_dpadHoldSec / rampSec, 0.0, 1.0);
+        const double smoothEase = 0.22 + 0.78 * (t * t * (3.0 - 2.0 * t));
+        targetVel = static_cast<double>(m_dpadDir) * maxPxPerSec * smoothEase;
+        hasTarget = true;
+    } else {
+        m_dpadHoldSec = 0.0;
+    }
+
+    // 3. Teleprompter Auto-Scroll (constant readable crawl speed, eases in gently!)
+    if (!hasTarget && m_autoScrollEnabled) {
+        m_autoRampSec = std::min(1.0, m_autoRampSec + dtSec);
+        const double autoPxPerSec = 20.0 + static_cast<double>(std::clamp(m_autoScrollSpeed, 1, 10) - 1) * 24.0;
+        const double t = std::clamp(m_autoRampSec / 0.30, 0.0, 1.0);
+        targetVel = autoPxPerSec * (0.25 + 0.75 * t);
+        hasTarget = true;
+    }
+
+    if (hasTarget) {
+        const double followRate = 22.0 - 11.0 * accel;
+        const double alpha = 1.0 - std::exp(-dtSec * followRate);
+        m_velocity += (targetVel - m_velocity) * alpha;
+    } else {
+        // Silky exponential deceleration for both D-Pad release, Right-Stick wheel, and Touch Fling!
+        const double dampRate = 9.5 - 4.0 * accel;
+        m_velocity *= std::exp(-dtSec * dampRate);
+        if (std::fabs(m_velocity) < 4.0) {
+            m_velocity = 0.0;
+            m_animating = false;
+            if (m_fallbackTick)
+                m_fallbackTick->stop();
+            return;
+        }
+    }
+
+    const double maxY = maxScrollY();
+    const double nextY = std::clamp(m_scrollY + m_velocity * dtSec, 0.0, maxY);
+    if (std::fabs(nextY - m_scrollY) >= 0.005) {
+        m_scrollY = nextY;
+        Q_EMIT scrolled(m_scrollY);
+    } else if (m_autoScrollEnabled && nextY >= maxY - 0.5 && maxY > 0.0) {
+        // Auto-scroll gently pauses when reaching the very end of the loaded book
+        setAutoScrollEnabled(false);
+        m_velocity = 0.0;
+    }
+}
+
+void SmoothReaderCanvas::initializeGL() {
+    initializeOpenGLFunctions();
+    m_prog.removeAllShaders();
+    m_prog.addShaderFromSourceCode(QOpenGLShader::Vertex, kVertShaderSrc);
+    m_prog.addShaderFromSourceCode(QOpenGLShader::Fragment, kFragShaderSrc);
+    m_prog.link();
+    m_attrPos = m_prog.attributeLocation("aPos");
+    m_attrUv = m_prog.attributeLocation("aUv");
+    m_unifRect = m_prog.uniformLocation("uRect");
+    m_unifTex = m_prog.uniformLocation("uTex");
+    m_glReady = m_prog.isLinked();
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+}
+
+void SmoothReaderCanvas::resizeGL(int w, int h) {
+    Q_UNUSED(h);
+    if (w > 0 && w != m_lastLayoutWidth) {
+        updateDocumentMetrics();
+        invalidateTiles();
+        m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
+    }
+}
+
+SmoothReaderCanvas::TileTex *SmoothReaderCanvas::ensureTileTexture(int tileIndex, bool *wasCreated) {
+    if (wasCreated)
+        *wasCreated = false;
+    if (!m_glReady || tileIndex < 0)
+        return nullptr;
+    auto it = m_tiles.find(tileIndex);
+    if (it != m_tiles.end()) {
+        it.value().lastUsedFrame = m_frameSeq;
+        return &it.value();
+    }
+
+    const int logicalW = std::max(1, width());
+    const double topY = static_cast<double>(tileIndex * kTileLogicalH);
+    if (topY > m_docHeight + 1.0 && tileIndex > 0)
+        return nullptr;
+
+    const qreal dpr = std::max(1.0, devicePixelRatioF());
+    const int physW = std::max(1, static_cast<int>(std::lround(logicalW * dpr)));
+    const int physH = std::max(1, static_cast<int>(std::lround(kTileLogicalH * dpr)));
+
+    QImage img(physW, physH, QImage::Format_RGBA8888);
+    img.setDevicePixelRatio(dpr);
+    img.fill(m_bgColor);
+    {
+        QPainter p(&img);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.translate(0.0, -topY);
+        m_doc->drawContents(&p, QRectF(0.0, topY, logicalW, kTileLogicalH));
+    }
+
+    GLuint texId = 0;
+    glGenTextures(1, &texId);
+    glBindTexture(GL_TEXTURE_2D, texId);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, physW, physH, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.constBits());
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    TileTex entry;
+    entry.texId = texId;
+    entry.tileIndex = tileIndex;
+    entry.logicalH = kTileLogicalH;
+    entry.lastUsedFrame = m_frameSeq;
+    m_tiles.insert(tileIndex, entry);
+    evictOldTiles();
+    if (wasCreated)
+        *wasCreated = true;
+    return &m_tiles[tileIndex];
+}
+
+void SmoothReaderCanvas::evictOldTiles() {
+    while (m_tiles.size() > kMaxCachedTiles) {
+        int oldestKey = -1;
+        quint64 oldestFrame = UINT64_MAX;
+        for (auto it = m_tiles.cbegin(); it != m_tiles.cend(); ++it) {
+            if (it.value().lastUsedFrame < oldestFrame) {
+                oldestFrame = it.value().lastUsedFrame;
+                oldestKey = it.key();
+            }
+        }
+        if (oldestKey < 0)
+            break;
+        const GLuint tid = m_tiles.value(oldestKey).texId;
+        if (tid != 0)
+            glDeleteTextures(1, &tid);
+        m_tiles.remove(oldestKey);
+    }
+}
+
+void SmoothReaderCanvas::paintGL() {
+    // Advance physics synchronized with Wayland's exact 60.00 Hz frame swap!
+    if (m_animating)
+        stepScrollPhysics();
+
+    QElapsedTimer drawTimer;
+    drawTimer.start();
+
+    ++m_frameSeq;
+    const qreal dpr = std::max(1.0, devicePixelRatioF());
+    const int viewW = std::max(1, width());
+    const int viewH = std::max(1, height());
+    glViewport(0, 0,
+               std::max(1, static_cast<int>(std::lround(viewW * dpr))),
+               std::max(1, static_cast<int>(std::lround(viewH * dpr))));
+    glClearColor(m_bgColor.redF(), m_bgColor.greenF(), m_bgColor.blueF(), 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    if (!m_glReady || m_docHeight <= 0.0)
+        return;
+
+    // Snap very gently to physical pixel grid ONLY when stationary so crispness is razor-sharp,
+    // and use pure continuous floating-point sub-pixel scroll while moving for zero judder!
+    const double renderY = (std::fabs(m_velocity) < 1.0 && !m_touchDown)
+                               ? (std::round(m_scrollY * dpr) / dpr)
+                               : m_scrollY;
+
+    const int firstTile = std::max(0, static_cast<int>(std::floor(renderY / static_cast<double>(kTileLogicalH))));
+    const int lastTile = std::max(firstTile, static_cast<int>(std::floor((renderY + viewH) / static_cast<double>(kTileLogicalH))));
+
+    static constexpr GLfloat kQuadPos[8] = {
+        0.0f, 0.0f,
+        1.0f, 0.0f,
+        0.0f, 1.0f,
+        1.0f, 1.0f,
+    };
+    static constexpr GLfloat kQuadUv[8] = {
+        0.0f, 0.0f,
+        1.0f, 0.0f,
+        0.0f, 1.0f,
+        1.0f, 1.0f,
+    };
+
+    m_prog.bind();
+    m_prog.enableAttributeArray(m_attrPos);
+    m_prog.enableAttributeArray(m_attrUv);
+    m_prog.setAttributeArray(m_attrPos, GL_FLOAT, kQuadPos, 2);
+    m_prog.setAttributeArray(m_attrUv, GL_FLOAT, kQuadUv, 2);
+    m_prog.setUniformValue(m_unifTex, 0);
+    glActiveTexture(GL_TEXTURE0);
+
+    bool rasterizedAny = false;
+    for (int t = firstTile; t <= lastTile; ++t) {
+        bool created = false;
+        TileTex *tile = ensureTileTexture(t, &created);
+        if (created)
+            rasterizedAny = true;
+        if (!tile || tile->texId == 0)
+            continue;
+        const double tileTopLogical = static_cast<double>(t * kTileLogicalH) - renderY;
+        // Convert logical Y [0..viewH] (top-down) to OpenGL NDC [+1..-1] (bottom-up)
+        const float ndcTop = 1.0f - static_cast<float>(2.0 * tileTopLogical / static_cast<double>(viewH));
+        const float ndcH = -static_cast<float>(2.0 * static_cast<double>(tile->logicalH) / static_cast<double>(viewH));
+        m_prog.setUniformValue(m_unifRect, QVector4D(-1.0f, ndcTop, 2.0f, ndcH));
+        glBindTexture(GL_TEXTURE_2D, tile->texId);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    // Lazily pre-warm at most 1 tile ahead ONLY on frames that didn't already rasterize a visible tile,
+    // keeping every single frame strictly inside the 16.67 ms 60 Hz budget!
+    if (!rasterizedAny) {
+        const int maxTile = static_cast<int>(std::floor(m_docHeight / static_cast<double>(kTileLogicalH)));
+        if (m_velocity > 15.0 && lastTile + 1 <= maxTile && !m_tiles.contains(lastTile + 1))
+            ensureTileTexture(lastTile + 1);
+        else if (m_velocity < -15.0 && firstTile - 1 >= 0 && !m_tiles.contains(firstTile - 1))
+            ensureTileTexture(firstTile - 1);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    m_prog.disableAttributeArray(m_attrPos);
+    m_prog.disableAttributeArray(m_attrUv);
+    m_prog.release();
+
+    if (m_animating && m_perfFrames > 0)
+        m_perfTotalDrawMs += static_cast<double>(drawTimer.nsecsElapsed()) / 1e6;
+}
+
+void SmoothReaderCanvas::onFrameSwapped() {
+    if (m_animating && (hasActiveScrollDriver() || std::fabs(m_velocity) >= 4.0)) {
+        update();
+    } else if (m_animating && !hasActiveScrollDriver()) {
+        m_velocity = 0.0;
+        m_animating = false;
+        if (m_fallbackTick)
+            m_fallbackTick->stop();
+    }
+}
+
+void SmoothReaderCanvas::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        // Right 78px strip is reserved for DuoStageGestureFilter brightness swipe
+        if (event->position().x() >= width() - 78) {
+            QOpenGLWidget::mousePressEvent(event);
+            return;
+        }
+        m_touchDown = true;
+        m_touchDragged = false;
+        m_lastTouchPos = event->position();
+        m_touchMoveClock.restart();
+        m_touchReleaseVel = 0.0;
+        m_velocity = 0.0;
+        if (m_autoScrollEnabled)
+            setAutoScrollEnabled(false);
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::mousePressEvent(event);
+}
+
+void SmoothReaderCanvas::mouseMoveEvent(QMouseEvent *event) {
+    if (m_touchDown) {
+        const QPointF cur = event->position();
+        const double dy = m_lastTouchPos.y() - cur.y();
+        const double dtSec = std::clamp(static_cast<double>(m_touchMoveClock.nsecsElapsed()) / 1e9, 0.004, 0.10);
+        m_touchMoveClock.restart();
+        m_lastTouchPos = cur;
+        if (std::fabs(dy) >= 0.5) {
+            m_touchDragged = true;
+            const double instVel = std::clamp(dy / dtSec, -2200.0, 2200.0);
+            m_touchReleaseVel = m_touchReleaseVel * 0.45 + instVel * 0.55;
+            setScrollY(m_scrollY + dy);
+        }
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::mouseMoveEvent(event);
+}
+
+void SmoothReaderCanvas::mouseReleaseEvent(QMouseEvent *event) {
+    if (m_touchDown && event->button() == Qt::LeftButton) {
+        m_touchDown = false;
+        if (m_touchDragged && std::fabs(m_touchReleaseVel) > 25.0) {
+            m_velocity = m_touchReleaseVel;
+            ensureAnimationRunning();
+        }
+        m_touchDragged = false;
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::mouseReleaseEvent(event);
+}
+
+void SmoothReaderCanvas::handleWheelEvent(QWheelEvent *event) {
+    if (event)
+        wheelEvent(event);
+}
+
+void SmoothReaderCanvas::wheelEvent(QWheelEvent *event) {
+    // Smoothly absorb Right-Stick / mouse wheel events into the locked-60fps velocity engine!
+    double dy = 0.0;
+    if (!event->pixelDelta().isNull()) {
+        dy = -static_cast<double>(event->pixelDelta().y());
+    } else if (!event->angleDelta().isNull()) {
+        dy = -(static_cast<double>(event->angleDelta().y()) / 120.0) * (24.0 + m_scrollSpeed * 6.0);
+    }
+    if (std::fabs(dy) > 0.1) {
+        if (m_autoScrollEnabled && dy < 0.0)
+            setAutoScrollEnabled(false);
+        // Feed smooth velocity impulse matching our D-Pad / joystick speed curve
+        const double maxPxPerSec = 140.0 + static_cast<double>(std::clamp(m_scrollSpeed, 1, 10) - 1) * 82.0;
+        const double impulseVel = std::clamp(dy * 9.5, -maxPxPerSec, maxPxPerSec);
+        m_velocity = m_velocity * 0.35 + impulseVel * 0.65;
+        ensureAnimationRunning();
+        event->accept();
+        return;
+    }
+    QOpenGLWidget::wheelEvent(event);
+}
+
+} // namespace duoread

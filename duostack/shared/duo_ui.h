@@ -40,6 +40,7 @@ public:
 
     void setUserText(const QString &text);
     void setThemeButtonVisible(bool visible);
+    void setQuitButtonVisible(bool visible);
     void setThemeMode(ThemeMode mode);
 
 Q_SIGNALS:

@@ -4,6 +4,7 @@
 #include "duo_screen_router.h"
 #include "duo_theme.h"
 #include "epub_reader.h"
+#include "smooth_reader_canvas.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -30,9 +31,9 @@ class QPushButton;
 class QResizeEvent;
 class QScrollArea;
 class QStackedWidget;
-class QTextBrowser;
 class QTimer;
 class QVBoxLayout;
+class QWheelEvent;
 
 namespace duoshared {
 class DuoAlphabetOverlay;
@@ -130,6 +131,18 @@ public:
     bool isContinuousScrollEnabled() const { return m_continuousScroll; }
     void showBrightnessFeedback(int percent);
 
+    // Unified 60 fps GPU smooth scroll & teleprompter controls
+    void setScrollConfig(int speed, int accel);
+    void setDpadScrollDirection(int dirY);
+    void setStickScrollAxisY(double axisY);
+    void setAutoScrollEnabled(bool enabled);
+    bool isAutoScrollEnabled() const;
+    void setAutoScrollSpeed(int speed);
+    void forwardWheelEvent(QWheelEvent *event);
+    void stopScrollMotion();
+    ScrollPerfStats scrollPerfStats() const;
+    void resetScrollPerfStats();
+
     void dockInteractiveDeck(QWidget *deckContent);
     void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
     bool isDeckDocked() const;
@@ -139,6 +152,8 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void readingPositionChanged(const QString &bookKey, int chapterIdx, double scrollRatio);
+    void scrollProgressUpdated(int chapterIdx, double scrollRatio);
+    void autoScrollChanged(bool running);
     void chapterContentRequested(const QString &bookKey, int chapterIdx, bool isPrefetch);
     void browserRowSelected(int row);
     void browserRowActivated(int row);
@@ -163,10 +178,10 @@ private:
     QLabel *m_idleSummaryLabel = nullptr;
     QString m_expectedCoverKey;
 
-    // Page 1: Continuous / Single-Chapter Ebook & Light Novel Reader Canvas
-    QTextBrowser *m_textBrowser = nullptr;
-    QLabel *m_hudPill = nullptr;
+    // Page 1: Full-Bleed Pure-Text 60fps GPU Reader Canvas (zero HUD chrome on top screen!)
+    SmoothReaderCanvas *m_readerCanvas = nullptr;
     QTimer *m_scrollEmitTimer = nullptr;
+    QTimer *m_saveProgressTimer = nullptr;
     duoshared::DuoStageGestureFilter *m_brightnessGesture = nullptr;
     duoshared::DuoScrubOverlay *m_scrubOverlay = nullptr;
 
@@ -207,7 +222,7 @@ private:
     EpubDocument m_doc;
     int m_chapterIdx = 0;
     double m_pendingScrollRatio = 0.0;
-    ReaderTheme m_readerTheme = ReaderTheme::Amoled;
+    ReaderTheme m_readerTheme = ReaderTheme::AntiGhost;
     int m_fontSizePx = 22;
     int m_lineHeightPct = 155;
     QString m_readerFontFamily = QStringLiteral("serif");
@@ -216,7 +231,6 @@ private:
     int m_readerParagraphSpacing = 65;
     bool m_continuousScroll = true;
     bool m_suppressScrollTracking = false;
-    QString m_lastHudText;
 
     ReaderStyleOptions currentReaderStyle() const;
 
@@ -227,7 +241,6 @@ private:
     void buildUi();
     void renderCurrentChapter();
     void applyPendingScroll();
-    void updateHudPill();
 
     // Continuous scroll engine helpers
     void onCanvasScrolled();
@@ -367,21 +380,22 @@ private:
     QPushButton *m_step1OskBtn = nullptr;
     QLabel *m_loginErrorLabel = nullptr;
 
-    // Tab 0: Kindle-Inspired Reader Deck (Aa Display | Scroll | Chapters & Bookmarks)
+    // Tab 0: Focused Kindle Reader Deck (Reading Controls + Dedicated Bookmarks Pane)
+    QStackedWidget *m_readerViewStack = nullptr; // 0 = Reading Controls, 1 = Bookmarks Pane
     QLabel *m_readerBookTitle = nullptr;
     QLabel *m_readerChapterMeta = nullptr;
-    QPushButton *m_addBookmarkBtn = nullptr;
+    QPushButton *m_bookmarksToggleBtn = nullptr;
     QPushButton *m_markReadBtn = nullptr;
     QPushButton *m_retryChapterBtn = nullptr;
     QPushButton *m_dimBtn = nullptr;
     QPushButton *m_readerSubDisplayBtn = nullptr;
     QPushButton *m_readerSubScrollBtn = nullptr;
-    QPushButton *m_readerSubNavBtn = nullptr;
-    QStackedWidget *m_readerSubStack = nullptr;
+    QStackedWidget *m_readerSubStack = nullptr; // 0 = Aa Display, 1 = Scroll & Auto-Read
 
     // Reader Sub 0: Aa Display (Top Screen Brightness + Kindle Typography)
     duoshared::TouchSlider *m_topBrightnessSlider = nullptr;
     QLabel *m_topBrightnessLabel = nullptr;
+    QPushButton *m_themeAntiGhostBtn = nullptr;
     QPushButton *m_themeAmoledBtn = nullptr;
     QPushButton *m_themeMidnightBtn = nullptr;
     QPushButton *m_themeSepiaBtn = nullptr;
@@ -400,23 +414,23 @@ private:
     duoshared::TouchSlider *m_readerLineSlider = nullptr;
     QLabel *m_readerLineLabel = nullptr;
 
-    // Reader Sub 1: Live Smooth D-Pad & Stick Scroll Controls
+    // Reader Sub 1: Smooth Scroll & Teleprompter Auto-Read
+    QPushButton *m_autoScrollToggleBtn = nullptr;
+    duoshared::TouchSlider *m_autoScrollSpeedSlider = nullptr;
+    QLabel *m_autoScrollSpeedLabel = nullptr;
     duoshared::TouchSlider *m_readerScrollSpeedSlider = nullptr;
     QLabel *m_readerScrollSpeedLabel = nullptr;
     duoshared::TouchSlider *m_readerAccelSlider = nullptr;
     QLabel *m_readerAccelLabel = nullptr;
-    QPushButton *m_readerDpadSmoothBtn = nullptr;
-    QPushButton *m_readerDpadPageBtn = nullptr;
-    QPushButton *m_readerDpadOffBtn = nullptr;
-    QPushButton *m_readerStickRightBtn = nullptr;
-    QPushButton *m_readerStickLeftBtn = nullptr;
-    QPushButton *m_readerStickOffBtn = nullptr;
-    QCheckBox *m_readerContinuousCheck = nullptr;
 
-    // Reader Sub 2: Chapter Scrubber & Bookmarks
-    QPushButton *m_prevChapterSmallBtn = nullptr;
-    QPushButton *m_nextChapterSmallBtn = nullptr;
+    // Ultra-slim Chapter Progress Scrubber anchored at the bottom edge of Reader Deck
     duoshared::TouchSlider *m_chapterSlider = nullptr;
+    QLabel *m_chapterScrubLabel = nullptr;
+
+    // Dedicated Per-Book Bookmarks Pane (m_readerViewStack page 1)
+    QPushButton *m_bookmarksBackBtn = nullptr;
+    QLabel *m_bookmarksTitleLabel = nullptr;
+    QPushButton *m_addBookmarkBtn = nullptr;
     QPushButton *m_removeBookmarkBtn = nullptr;
     QListWidget *m_bookmarksList = nullptr;
 
@@ -625,7 +639,7 @@ private:
     QVector<CalibreBook> m_localEpubBooks;
     QHash<QString, NovelHealthRecord> m_novelHealth;
 
-    // Smooth 60fps Delta-Time Scroll State (Stick + D-Pad + Keys, timer sleeps at 0% CPU when idle!)
+    // Unified Gamepad & Key Scroll Input State (forwarded to SmoothReaderCanvas 60 Hz vsync engine!)
     float m_lx = 0.0f;
     float m_ly = 0.0f;
     float m_rx = 0.0f;
@@ -633,11 +647,6 @@ private:
     int m_dpadX = 0;
     int m_dpadY = 0;
     int m_keyScrollY = 0;
-    double m_dpadHoldSec = 0.0;
-    double m_scrollVelocity = 0.0; // pixels / second
-    double m_scrollFrac = 0.0;
-    QElapsedTimer m_scrollClock;
-    QTimer *m_stickTimer = nullptr;
 
     void buildUi();
     QWidget *createLoginPage();
@@ -727,9 +736,8 @@ private:
     void syncLocalBookEntry(const CalibreBook &book);
     void setLoading(bool loading);
     void syncOskUiState();
-    void ensureScrollLoopRunning();
+    void syncSmoothScrollInputsToStage();
     void onGamepadButton(int btn);
-    void onStickTick();
 };
 
 } // namespace duoread

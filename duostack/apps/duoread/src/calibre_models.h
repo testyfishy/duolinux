@@ -10,6 +10,7 @@
 namespace duoread {
 
 enum class ReaderTheme {
+    AntiGhost,
     Amoled,
     Midnight,
     Sepia,
@@ -36,33 +37,39 @@ enum class LibraryType {
 
 inline ReaderTheme parseReaderTheme(const QString &value) {
     const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("antighost") || v == QLatin1String("dark"))
+        return ReaderTheme::AntiGhost;
     if (v == QLatin1String("midnight"))
         return ReaderTheme::Midnight;
     if (v == QLatin1String("sepia"))
         return ReaderTheme::Sepia;
     if (v == QLatin1String("paper"))
         return ReaderTheme::Paper;
-    return ReaderTheme::Amoled;
+    if (v == QLatin1String("amoled"))
+        return ReaderTheme::Amoled;
+    return ReaderTheme::AntiGhost;
 }
 
 inline QString readerThemeKey(ReaderTheme theme) {
     switch (theme) {
+    case ReaderTheme::AntiGhost: return QStringLiteral("antighost");
     case ReaderTheme::Amoled: return QStringLiteral("amoled");
     case ReaderTheme::Midnight: return QStringLiteral("midnight");
     case ReaderTheme::Sepia: return QStringLiteral("sepia");
     case ReaderTheme::Paper: return QStringLiteral("paper");
     }
-    return QStringLiteral("amoled");
+    return QStringLiteral("antighost");
 }
 
 inline QString readerThemeLabel(ReaderTheme theme) {
     switch (theme) {
+    case ReaderTheme::AntiGhost: return QStringLiteral("OLED Anti-Ghost");
     case ReaderTheme::Amoled: return QStringLiteral("AMOLED Black");
     case ReaderTheme::Midnight: return QStringLiteral("Midnight Slate");
     case ReaderTheme::Sepia: return QStringLiteral("Warm Sepia");
     case ReaderTheme::Paper: return QStringLiteral("Crisp Paper");
     }
-    return QStringLiteral("AMOLED Black");
+    return QStringLiteral("OLED Anti-Ghost");
 }
 
 inline ScrollStick parseScrollStick(const QString &value) {
@@ -368,12 +375,13 @@ struct CalibreConfig {
     QString username;
     QString password;
     QString themeMode = QStringLiteral("amoled");
-    QString readerTheme = QStringLiteral("amoled");
+    QString readerTheme = QStringLiteral("antighost"); // antighost | amoled | midnight | sepia | paper
     QString scrollStick = QStringLiteral("right");     // right | left | off
     QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
     bool continuousScroll = true;                      // pre-buffer prev/next chapters seamlessly
     int scrollSpeed = 5;                               // 1..10 (joystick & D-pad scroll amount)
     int stickAcceleration = 50;                        // 0..100% (0=linear, 100=high acceleration curve)
+    int autoScrollSpeed = 3;                           // 1..10 (teleprompter continuous reading crawl)
     int fontSizePx = 22;                               // 16..36
     int lineHeightPct = 155;                           // 125..200
     QString readerFontFamily = QStringLiteral("serif"); // serif | sans | mono
