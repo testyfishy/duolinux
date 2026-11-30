@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
@@ -64,6 +65,8 @@ target_link_libraries(duo-kbd-core PUBLIC
     PkgConfig::CAIRO
     PkgConfig::PANGOCAIRO
     PkgConfig::PANGO
+    Threads::Threads
+    ${CMAKE_DL_LIBS}
     m
 )
 

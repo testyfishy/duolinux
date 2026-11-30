@@ -131,38 +131,6 @@ void drawPreviewBubble(cairo_t *cr, PangoLayout *layout,
                    bubble_w, bubble_h, 28.0, true, false, kColWhiteText, false);
 }
 
-void drawTextElidedLeft(cairo_t *cr, PangoLayout *layout, const char *text,
-                        double x, double y, double w, double h,
-                        double font_px, bool bold, bool italic,
-                        const ColorRGBA &col, PangoEllipsizeMode ellipsize) {
-    if (!text || !*text || w <= 4.0)
-        return;
-    PangoFontDescription *desc = pango_font_description_new();
-    pango_font_description_set_family(desc, "Noto Sans");
-    pango_font_description_set_weight(desc, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_MEDIUM);
-    if (italic)
-        pango_font_description_set_style(desc, PANGO_STYLE_ITALIC);
-    pango_font_description_set_absolute_size(desc, font_px * PANGO_SCALE);
-    pango_layout_set_font_description(layout, desc);
-    pango_layout_set_width(layout, static_cast<int>(w * PANGO_SCALE));
-    pango_layout_set_ellipsize(layout, ellipsize);
-    pango_layout_set_single_paragraph_mode(layout, TRUE);
-    pango_layout_set_text(layout, text, -1);
-
-    int pw = 0, ph = 0;
-    pango_layout_get_pixel_size(layout, &pw, &ph);
-    const double ty = y + std::max(0.0, (h - static_cast<double>(ph)) * 0.5);
-
-    setSource(cr, col);
-    cairo_move_to(cr, x, ty);
-    pango_cairo_show_layout(cr, layout);
-
-    pango_layout_set_width(layout, -1);
-    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
-    pango_layout_set_single_paragraph_mode(layout, FALSE);
-    pango_font_description_free(desc);
-}
-
 void drawMicVectorIcon(cairo_t *cr, double cx, double cy, double h,
                        const VoiceUiSnapshot *voice, const ColorRGBA &col) {
     cairo_save(cr);
@@ -177,7 +145,7 @@ void drawMicVectorIcon(cairo_t *cr, double cx, double cy, double h,
         return;
     }
 
-    if (voice && voice->state == VoiceState::Transcribing) {
+    if (voice && voice->state == VoiceState::Loading) {
         const double r = s * 0.11;
         const double gap = s * 0.28;
         for (int i = -1; i <= 1; ++i) {
@@ -212,138 +180,6 @@ void drawMicVectorIcon(cairo_t *cr, double cx, double cy, double h,
     cairo_restore(cr);
 }
 
-void drawVoiceBanner(cairo_t *cr, PangoLayout *layout, const LayoutMetrics &m,
-                     float width, const VoiceUiSnapshot &v) {
-    const double pad_x = std::clamp(static_cast<double>(width) * 0.008, 4.0, 10.0);
-    const double pad_top = 4.0;
-    const double card_x = pad_x;
-    const double card_y = pad_top;
-    const double card_w = static_cast<double>(width) - 2.0 * pad_x;
-    const double card_h = std::max(30.0, static_cast<double>(m.banner_h) - pad_top - 4.0);
-
-    ColorRGBA bg = hexColor(0x142033);
-    ColorRGBA border = hexColor(0x3d79c7);
-    ColorRGBA status_col = hexColor(0x9ad2ff);
-    ColorRGBA text_col = hexColor(0x9ad2ff);
-
-    switch (v.banner_kind) {
-    case VoiceBannerKind::Recording:
-        bg = hexColor(0x142033);
-        border = hexColor(0x3d79c7);
-        status_col = v.pulse_phase ? hexColor(0xff7b72) : hexColor(0x8ec5ff);
-        text_col = hexColor(0x9ad2ff);
-        break;
-    case VoiceBannerKind::Transcribing:
-        bg = hexColor(0x211c12);
-        border = hexColor(0x9c7426);
-        status_col = hexColor(0xfbbf24);
-        text_col = hexColor(0xf6ce7a);
-        break;
-    case VoiceBannerKind::Sent:
-        bg = hexColor(0x12241b);
-        border = hexColor(0x2e7a52);
-        status_col = hexColor(0x7ee2a8);
-        text_col = hexColor(0x8af0b6);
-        break;
-    case VoiceBannerKind::Error:
-        bg = hexColor(0x2a1418);
-        border = hexColor(0xb8404c);
-        status_col = hexColor(0xff9aa2);
-        text_col = hexColor(0xfecaca);
-        break;
-    case VoiceBannerKind::None:
-        return;
-    }
-
-    addRoundedRect(cr, card_x, card_y, card_w, card_h, 8.0);
-    setSource(cr, bg);
-    cairo_fill_preserve(cr);
-    setSource(cr, border);
-    cairo_set_line_width(cr, 1.2);
-    cairo_stroke(cr);
-
-    double status_right = card_x + card_w - 8.0;
-    if (v.banner_kind == VoiceBannerKind::Recording ||
-        v.banner_kind == VoiceBannerKind::Transcribing) {
-        addRoundedRect(cr, m.banner_cancel_x, m.banner_cancel_y, m.banner_cancel_w, m.banner_cancel_h, 5.0);
-        setSource(cr, hexColor(0x262930));
-        cairo_fill_preserve(cr);
-        setSource(cr, hexColor(0x6b7280));
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-        drawTextFitted(cr, layout, "\xE2\x9C\x95", m.banner_cancel_x, m.banner_cancel_y,
-                       m.banner_cancel_w, m.banner_cancel_h, 11.0, true, false, kColUtilText, false);
-        status_right = m.banner_cancel_x - 8.0;
-    }
-
-    if (v.banner_kind == VoiceBannerKind::Recording) {
-        addRoundedRect(cr, m.banner_stop_x, m.banner_stop_y, m.banner_stop_w, m.banner_stop_h, 5.0);
-        setSource(cr, hexColor(0xd93025));
-        cairo_fill_preserve(cr);
-        setSource(cr, hexColor(0xfca5a5));
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-        drawTextFitted(cr, layout, "\xE2\x8F\xB9 Stop", m.banner_stop_x, m.banner_stop_y,
-                       m.banner_stop_w, m.banner_stop_h, 11.0, true, false, kColWhiteText, false);
-
-        const double meter_w = std::min(130.0, std::max(48.0, card_w * 0.18));
-        const double meter_h = 7.0;
-        const double meter_x = m.banner_stop_x - 10.0 - meter_w;
-        const double meter_y = m.banner_stop_y + (m.banner_stop_h - meter_h) * 0.5;
-        addRoundedRect(cr, meter_x, meter_y, meter_w, meter_h, 3.5);
-        setSource(cr, hexColor(0x0f172a));
-        cairo_fill(cr);
-
-        const float clamped_vu = std::clamp(v.vu_level, 0.0f, 1.0f);
-        if (clamped_vu > 0.01f) {
-            const double fill_w = std::max(4.0, meter_w * static_cast<double>(clamped_vu));
-            addRoundedRect(cr, meter_x, meter_y, fill_w, meter_h, 3.5);
-            setSource(cr, clamped_vu > 0.7f ? hexColor(0x34d399) : hexColor(0x38bdf8));
-            cairo_fill(cr);
-        }
-        status_right = meter_x - 8.0;
-    }
-
-    std::string status_line;
-    if (v.banner_kind == VoiceBannerKind::Recording) {
-        status_line = std::string("\xE2\x97\x8F ") + v.status_text;
-    } else if (v.banner_kind == VoiceBannerKind::Transcribing) {
-        status_line = std::string("\xE2\x9C\xA8 ") + v.status_text;
-    } else if (v.banner_kind == VoiceBannerKind::Sent) {
-        status_line = std::string("\xE2\x9C\x93 ") + v.status_text;
-    } else {
-        status_line = std::string("! ") + v.error_text;
-    }
-    drawTextElidedLeft(cr, layout, status_line.c_str(),
-                       card_x + 8.0, card_y + 3.0,
-                       std::max(40.0, status_right - (card_x + 8.0)), 20.0,
-                       11.5, true, false, status_col, PANGO_ELLIPSIZE_END);
-
-    std::string body_line;
-    bool body_italic = false;
-    PangoEllipsizeMode ellip = PANGO_ELLIPSIZE_END;
-    if (v.banner_kind == VoiceBannerKind::Recording) {
-        body_italic = true;
-        ellip = PANGO_ELLIPSIZE_START;
-        body_line = v.draft_text.empty()
-                        ? "\xE2\x97\x8F Live: listening... rolling draft updates as you speak"
-                        : ("\xE2\x97\x8F Live: \"" + v.draft_text + "\"");
-    } else if (v.banner_kind == VoiceBannerKind::Transcribing) {
-        ellip = PANGO_ELLIPSIZE_START;
-        body_line = v.draft_text.empty()
-                        ? "\xE2\x9C\xA8 Processing full-context transcription..."
-                        : ("\xE2\x9C\xA8 Polishing: \"" + v.draft_text + "\"");
-    } else if (v.banner_kind == VoiceBannerKind::Sent) {
-        body_line = "\"" + v.final_text + "\"";
-    } else {
-        body_line = "Tap Mic button to dictate again";
-    }
-    drawTextElidedLeft(cr, layout, body_line.c_str(),
-                       card_x + 8.0, card_y + 23.0,
-                       card_w - 16.0, std::max(16.0, card_h - 25.0),
-                       12.0, false, body_italic, text_col, ellip);
-}
-
 } // namespace
 
 void KeyboardRenderer::renderMain(cairo_t *cr, float width, float height,
@@ -364,8 +200,6 @@ void KeyboardRenderer::renderMain(cairo_t *cr, float width, float height,
     pango_layout_set_auto_dir(layout, FALSE);
 
     const LayoutMetrics &m = engine.layout();
-    if (m.banner_h > 0.0f && voice && voice->banner_kind != VoiceBannerKind::None)
-        drawVoiceBanner(cr, layout, m, width, *voice);
 
     for (const auto &kr : m.keys) {
         const KeyDef &def = *kr.def;
@@ -440,15 +274,20 @@ void KeyboardRenderer::renderMain(cairo_t *cr, float width, float height,
 
         case KeyRole::VoiceMic:
             if (voice && voice->state == VoiceState::Recording) {
-                fill = voice->pulse_phase ? hexColor(0xef4444) : hexColor(0xd93025);
+                fill = hexColor(0xd93025);
                 border = hexColor(0xfca5a5);
                 draw_border = true;
                 text_col = kColWhiteText;
-            } else if (voice && voice->state == VoiceState::Transcribing) {
+            } else if (voice && voice->state == VoiceState::Loading) {
                 fill = hexColor(0xb45309);
                 border = hexColor(0xfbbf24);
                 draw_border = true;
                 text_col = kColWhiteText;
+            } else if (voice && voice->error_flash) {
+                fill = hexColor(0x4a161c);
+                border = hexColor(0xef4444);
+                draw_border = true;
+                text_col = hexColor(0xfca5a5);
             } else if (!voice || voice->ready) {
                 fill = pressed ? kColLockedFill : kColOneShotFill;
                 border = kColOneShotBorder;
@@ -490,8 +329,26 @@ void KeyboardRenderer::renderMain(cairo_t *cr, float width, float height,
         }
 
         if (def.role == KeyRole::VoiceMic) {
-            drawMicVectorIcon(cr, kr.x + kr.w * 0.5, kr.y + y_off + kr.h * 0.5,
-                              kr.h, voice, text_col);
+            const bool is_rec = (voice && voice->state == VoiceState::Recording);
+            const double icon_cy = kr.y + y_off + kr.h * (is_rec ? 0.44 : 0.5);
+            drawMicVectorIcon(cr, kr.x + kr.w * 0.5, icon_cy, kr.h, voice, text_col);
+            if (is_rec) {
+                // Sleek 3px live audio level bar inside the bottom of the Mic keycap (0px layout jump)
+                const double track_x = kr.x + 6.0;
+                const double track_w = std::max(8.0, static_cast<double>(kr.w) - 12.0);
+                const double track_h = 3.0;
+                const double track_y = kr.y + y_off + kr.h - 6.0;
+                addRoundedRect(cr, track_x, track_y, track_w, track_h, 1.5);
+                setSource(cr, hexColor(0x450a0a, 0.75));
+                cairo_fill(cr);
+                const float vu = std::clamp(voice->vu_level, 0.0f, 1.0f);
+                if (vu > 0.02f) {
+                    const double fill_w = std::max(3.0, track_w * static_cast<double>(vu));
+                    addRoundedRect(cr, track_x, track_y, fill_w, track_h, 1.5);
+                    setSource(cr, vu > 0.65f ? hexColor(0x34d399) : hexColor(0x7dd3fc));
+                    cairo_fill(cr);
+                }
+            }
             continue;
         }
 
@@ -644,14 +501,13 @@ bool KeyboardRenderer::dumpLayerPngs(const std::string &dir, float width, float 
 
     auto writeVoiceSurf = [&](const char *fname, const VoiceUiSnapshot &snap) {
         KeyboardEngine sample_eng(sink, hap);
-        sample_eng.setSurfaceSize(width, height + 56.0f);
-        sample_eng.setVoiceBannerHeight(56.0f);
+        sample_eng.setSurfaceSize(width, height);
         sample_eng.setLayer(LayerId::Letters);
         const int iw = static_cast<int>(std::ceil(width));
-        const int ih = static_cast<int>(std::ceil(height + 56.0f));
+        const int ih = static_cast<int>(std::ceil(height));
         cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
         cairo_t *cr = cairo_create(s);
-        rend.renderMain(cr, width, height + 56.0f, sample_eng, true, &snap);
+        rend.renderMain(cr, width, height, sample_eng, true, &snap);
         const std::string path = dir + "/" + fname;
         const cairo_status_t st = cairo_surface_write_to_png(s, path.c_str());
         cairo_destroy(cr);
@@ -661,23 +517,9 @@ bool KeyboardRenderer::dumpLayerPngs(const std::string &dir, float width, float 
 
     VoiceUiSnapshot rec_snap;
     rec_snap.state = VoiceState::Recording;
-    rec_snap.banner_kind = VoiceBannerKind::Recording;
-    rec_snap.elapsed_sec = 4;
-    rec_snap.max_sec = 15;
-    rec_snap.vu_level = 0.62f;
-    rec_snap.status_text = "Listening 4s / 15s";
-    rec_snap.draft_text = "Testing live offline dictation on the Duo";
-    rec_snap.pulse_phase = true;
+    rec_snap.vu_level = 0.68f;
     rec_snap.ready = true;
     ok &= writeVoiceSurf("layer0_voice_recording.png", rec_snap);
-
-    VoiceUiSnapshot sent_snap;
-    sent_snap.state = VoiceState::Idle;
-    sent_snap.banner_kind = VoiceBannerKind::Sent;
-    sent_snap.status_text = "Sent (1.4s \xE2\x80\xA2 4.3\xC3\x97 RT)";
-    sent_snap.final_text = "Testing live offline dictation on the Duo Lite.";
-    sent_snap.ready = true;
-    ok &= writeVoiceSurf("layer0_voice_sent.png", sent_snap);
 
     return ok;
 }

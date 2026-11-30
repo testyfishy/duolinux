@@ -1452,20 +1452,19 @@ private:
         return {};
     }
 
-    QString findWhisperBinaryPath() const {
+    QString findSherpaLibraryPath() const {
         const QString home = QDir::homePath();
         for (const QString &cand : {
-                 home + QStringLiteral("/.local/bin/whisper-cli"),
-                 QStringLiteral("/home/duo/.local/bin/whisper-cli"),
-                 QStringLiteral("/usr/local/bin/whisper-cli"),
-                 QStringLiteral("/usr/bin/whisper-cli"),
-                 home + QStringLiteral("/.local/bin/whisper-cpp"),
+                 QStringLiteral("/usr/local/lib/sherpa-onnx/libsherpa-onnx-c-api.so"),
+                 QStringLiteral("/usr/local/lib/libsherpa-onnx-c-api.so"),
+                 QStringLiteral("/usr/lib/aarch64-linux-gnu/libsherpa-onnx-c-api.so"),
+                 home + QStringLiteral("/.local/lib/sherpa-onnx/libsherpa-onnx-c-api.so"),
+                 home + QStringLiteral("/.local/lib/libsherpa-onnx-c-api.so"),
              }) {
-            const QFileInfo fi(cand);
-            if (fi.exists() && fi.isExecutable())
-                return fi.absoluteFilePath();
+            if (QFileInfo::exists(cand))
+                return cand;
         }
-        return QStandardPaths::findExecutable(QStringLiteral("whisper-cli"));
+        return {};
     }
 
     QString findVoiceRecorderPath() const {
@@ -1475,44 +1474,67 @@ private:
         return QStandardPaths::findExecutable(QStringLiteral("arecord"));
     }
 
-    static int voiceFastRank(const QString &fn) {
-        const QString l = fn.toLower();
-        if (l.contains(QLatin1String("tiny.en-q8"))) return 0;
-        if (l.contains(QLatin1String("tiny.en-q5"))) return 1;
-        if (l.contains(QLatin1String("tiny.en"))) return 2;
-        if (l.contains(QLatin1String("base.en-q8"))) return 3;
-        if (l.contains(QLatin1String("base.en-q5"))) return 4;
-        if (l.contains(QLatin1String("base.en"))) return 5;
-        if (l.contains(QLatin1String("tiny"))) return 6;
-        if (l.contains(QLatin1String("base"))) return 7;
-        return 10;
+    static bool isValidStreamingModelDir(const QString &dirPath, qint64 *outBytes = nullptr) {
+        const QDir dir(dirPath);
+        if (!dir.exists())
+            return false;
+        bool hasEnc = false, hasDec = false, hasJoi = false, hasTok = false;
+        qint64 totalBytes = 0;
+        for (const QFileInfo &fi : dir.entryInfoList(QDir::Files | QDir::Readable)) {
+            const QString name = fi.fileName();
+            if (name == QLatin1String("tokens.txt")) {
+                hasTok = true;
+                totalBytes += fi.size();
+            } else if (name.startsWith(QLatin1String("encoder")) && name.endsWith(QLatin1String(".onnx"))) {
+                hasEnc = true;
+                totalBytes += fi.size();
+            } else if (name.startsWith(QLatin1String("decoder")) && name.endsWith(QLatin1String(".onnx"))) {
+                hasDec = true;
+                totalBytes += fi.size();
+            } else if (name.startsWith(QLatin1String("joiner")) && name.endsWith(QLatin1String(".onnx"))) {
+                hasJoi = true;
+                totalBytes += fi.size();
+            }
+        }
+        if (outBytes)
+            *outBytes = totalBytes;
+        return hasEnc && hasDec && hasJoi && hasTok;
     }
 
-    QStringList discoverVoiceModels() const {
+    static int streamingModelRank(const QString &dirName) {
+        if (dirName == QLatin1String("streaming-zipformer-en"))
+            return 0;
+        if (dirName.contains(QLatin1String("kroko"), Qt::CaseInsensitive))
+            return 1;
+        if (dirName.contains(QLatin1String("20m"), Qt::CaseInsensitive))
+            return 2;
+        return 5;
+    }
+
+    QStringList discoverStreamingVoiceModels() const {
         const QString home = QDir::homePath();
-        const QStringList dirs = {
-            home + QStringLiteral("/.local/share/DuoGuac/models"),
-            QStringLiteral("/home/duo/.local/share/DuoGuac/models"),
-            QStringLiteral("/usr/local/share/DuoGuac/models"),
-            QStringLiteral("/usr/share/whisper.cpp"),
-            home + QStringLiteral("/.cache/whisper"),
+        const QStringList roots = {
+            home + QStringLiteral("/.local/share/duo-kbd/models"),
+            QStringLiteral("/home/duo/.local/share/duo-kbd/models"),
+            QStringLiteral("/usr/local/share/duo-kbd/models"),
+            QStringLiteral("/usr/share/duo-kbd/models"),
         };
         QStringList out;
-        for (const QString &dPath : dirs) {
-            const QDir dir(dPath);
-            if (!dir.exists())
+        for (const QString &rPath : roots) {
+            const QDir root(rPath);
+            if (!root.exists())
                 continue;
-            for (const QString &ent : dir.entryList({QStringLiteral("ggml-*.bin")}, QDir::Files | QDir::Readable)) {
-                const QString full = dir.absoluteFilePath(ent);
-                if (!out.contains(full))
+            for (const QString &sub : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const QString full = QFileInfo(root.absoluteFilePath(sub)).canonicalFilePath();
+                if (!full.isEmpty() && !out.contains(full) && isValidStreamingModelDir(full))
                     out.append(full);
             }
         }
         std::sort(out.begin(), out.end(), [](const QString &a, const QString &b) {
             const QString fa = QFileInfo(a).fileName();
             const QString fb = QFileInfo(b).fileName();
-            const int ra = voiceFastRank(fa);
-            const int rb = voiceFastRank(fb);
+            const int ra = streamingModelRank(fa);
+            const int rb = streamingModelRank(fb);
             return (ra != rb) ? (ra < rb) : (fa < fb);
         });
         return out;
@@ -1608,31 +1630,19 @@ private:
         const bool prevOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-preview"), true);
         const bool slideOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-space-slide"), true);
 
-        const QString voiceModelPref = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-voice-model"), QStringLiteral("auto"));
-        const QString voiceCapSec = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-voice-max-sec"), QStringLiteral("15"));
-        const bool voiceDraftOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-live-draft"), true);
-        const bool voicePolishOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-base-polish"), false);
-        const bool voiceSpaceOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-trailing-space"), true);
+        const QString voiceModelPref = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-voice-model-dir"), QStringLiteral("auto"));
+        const bool voicePrewarmOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-prewarm"), true);
+        const bool voiceSpaceOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-trailing-space"), false);
 
-        const QString whisperBin = findWhisperBinaryPath();
+        const QString sherpaLib = findSherpaLibraryPath();
         const QString recBin = findVoiceRecorderPath();
-        const QStringList voiceModels = discoverVoiceModels();
+        const QStringList voiceModels = discoverStreamingVoiceModels();
 
-        QString pass1Name = QStringLiteral("none");
-        if (voiceModelPref != QStringLiteral("auto") && QFileInfo::exists(voiceModelPref))
-            pass1Name = QFileInfo(voiceModelPref).fileName();
+        QString activeModelName = QStringLiteral("none");
+        if (voiceModelPref != QStringLiteral("auto") && isValidStreamingModelDir(voiceModelPref))
+            activeModelName = QFileInfo(voiceModelPref).fileName();
         else if (!voiceModels.isEmpty())
-            pass1Name = QFileInfo(voiceModels.first()).fileName();
-
-        QString pass2Name = pass1Name;
-        if (voicePolishOn) {
-            for (const QString &mp : voiceModels) {
-                if (QFileInfo(mp).fileName().contains(QLatin1String("base"), Qt::CaseInsensitive)) {
-                    pass2Name = QFileInfo(mp).fileName();
-                    break;
-                }
-            }
-        }
+            activeModelName = QFileInfo(voiceModels.first()).fileName();
 
         m_kbdStatusLbl->setText(
             QStringLiteral("Process: %1  |  Overlay state: %2\n"
@@ -1651,16 +1661,18 @@ private:
         if (m_voiceStatusLbl) {
             m_voiceStatusLbl->setText(
                 QStringLiteral("Engine: %1  |  Recorder: %2\n"
-                               "Models discovered: %3  |  Pass 1: %4  ->  Pass 2: %5")
-                    .arg(whisperBin.isEmpty() ? QStringLiteral("whisper-cli missing") : whisperBin,
+                               "Active model: %3 (%4 installed)  |  RAM Pre-warm: %5\n"
+                               "Mode: Direct-to-cursor real-time streaming (unlimited duration)")
+                    .arg(sherpaLib.isEmpty() ? QStringLiteral("sherpa-onnx missing") : QStringLiteral("sherpa-onnx (Zipformer)"),
                          recBin.isEmpty() ? QStringLiteral("none") : QFileInfo(recBin).fileName(),
+                         activeModelName,
                          QString::number(voiceModels.size()),
-                         pass1Name, pass2Name));
+                         voicePrewarmOn ? QStringLiteral("ON (0 ms start, 0% idle CPU)")
+                                        : QStringLiteral("OFF (cold load on Mic tap)")));
         }
 
         setActiveGroup(m_kbdHeightBtns, curH);
         setActiveGroup(m_kbdLpBtns, curLp);
-        setActiveGroup(m_voiceCapBtns, voiceCapSec);
 
         m_suppressToggles = true;
         if (m_kbdVibCheck) m_kbdVibCheck->setChecked(hapOn);
@@ -1674,21 +1686,29 @@ private:
 
         if (m_voiceModelCombo) {
             m_voiceModelCombo->clear();
-            m_voiceModelCombo->addItem(QStringLiteral("Auto (Fastest — ggml-tiny.en-q8_0.bin)"),
+            m_voiceModelCombo->addItem(QStringLiteral("Auto (Kroko-2025 — Punctuated, High Accuracy)"),
                                        QStringLiteral("auto"));
             int selIdx = 0;
             for (const QString &mp : voiceModels) {
-                const QFileInfo fi(mp);
-                const double mb = static_cast<double>(fi.size()) / (1024.0 * 1024.0);
-                m_voiceModelCombo->addItem(
-                    QStringLiteral("%1 (%2 MB)").arg(fi.fileName()).arg(mb, 0, 'f', 1), mp);
-                if (mp == voiceModelPref)
+                qint64 bytes = 0;
+                isValidStreamingModelDir(mp, &bytes);
+                const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
+                const QString dirName = QFileInfo(mp).fileName();
+                QString label;
+                if (dirName == QLatin1String("streaming-zipformer-en")) {
+                    label = QStringLiteral("Kroko-2025 Punctuated (%1 MB)").arg(mb, 0, 'f', 1);
+                } else if (dirName.contains(QLatin1String("20m"), Qt::CaseInsensitive)) {
+                    label = QStringLiteral("Zipformer 20M Mobile — Fast Cold Load (%1 MB)").arg(mb, 0, 'f', 1);
+                } else {
+                    label = QStringLiteral("%1 (%2 MB)").arg(dirName).arg(mb, 0, 'f', 1);
+                }
+                m_voiceModelCombo->addItem(label, mp);
+                if (mp == voiceModelPref || QFileInfo(voiceModelPref).canonicalFilePath() == mp)
                     selIdx = m_voiceModelCombo->count() - 1;
             }
             m_voiceModelCombo->setCurrentIndex(selIdx);
         }
-        if (m_voiceDraftCheck) m_voiceDraftCheck->setChecked(voiceDraftOn);
-        if (m_voicePolishCheck) m_voicePolishCheck->setChecked(voicePolishOn);
+        if (m_voicePrewarmCheck) m_voicePrewarmCheck->setChecked(voicePrewarmOn);
         if (m_voiceSpaceCheck) m_voiceSpaceCheck->setChecked(voiceSpaceOn);
         m_suppressToggles = false;
     }
@@ -1836,8 +1856,8 @@ private:
         });
         box->addWidget(m_kbdSlideCheck);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Voice Dictation (Offline whisper.cpp)")));
-        box->addWidget(makeDescLabel(QStringLiteral("Two-pass pure C++ dictation reusing /home/duo/.local/bin/whisper-cli and shared DuoGuac models on PipeWire.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Voice Dictation (Real-Time Streaming Zipformer)")));
+        box->addWidget(makeDescLabel(QStringLiteral("Offline word-by-word streaming directly into the focused cursor via sherpa-onnx (no top banner, unlimited duration).")));
 
         m_voiceStatusLbl = new QLabel();
         m_voiceStatusLbl->setWordWrap(true);
@@ -1846,70 +1866,35 @@ private:
         box->addWidget(m_voiceStatusLbl);
 
         auto *vmRow = new QHBoxLayout();
-        vmRow->addWidget(new QLabel(QStringLiteral("Whisper model:")));
+        vmRow->addWidget(new QLabel(QStringLiteral("Streaming model:")));
         m_voiceModelCombo = new QComboBox();
         tuneTouchCombo(m_voiceModelCombo);
         connect(m_voiceModelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
             if (m_suppressToggles || idx < 0)
                 return;
             const QString val = m_voiceModelCombo->itemData(idx).toString();
-            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-model"), val + QStringLiteral("\n"));
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-model-dir"), val + QStringLiteral("\n"));
             reloadDuoKbdPrefs();
-            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
-            setStatus(QStringLiteral("Voice dictation model updated."));
+            QTimer::singleShot(120, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(QStringLiteral("Streaming voice model updated (reloaded via SIGHUP)."));
         });
         vmRow->addWidget(m_voiceModelCombo, 1);
         box->addLayout(vmRow);
 
-        box->addWidget(new QLabel(QStringLiteral("Max clip duration:")));
-        auto *capGrid = new QGridLayout();
-        capGrid->setSpacing(8);
-        int capIdx = 0;
-        for (const auto &[sec, lbl] : QVector<QPair<QString, QString>>{
-                 {QStringLiteral("10"), QStringLiteral("10s")},
-                 {QStringLiteral("15"), QStringLiteral("15s (Default)")},
-                 {QStringLiteral("20"), QStringLiteral("20s")},
-                 {QStringLiteral("30"), QStringLiteral("30s")},
-             }) {
-            auto *b = new QPushButton(lbl);
-            connect(b, &QPushButton::clicked, this, [this, sec]() {
-                writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-max-sec"), sec + QStringLiteral("\n"));
-                setActiveGroup(m_voiceCapBtns, sec);
-                reloadDuoKbdPrefs();
-                QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
-                setStatus(QStringLiteral("Voice max clip duration set to ") + sec + QStringLiteral("s."));
-            });
-            capGrid->addWidget(b, capIdx / 2, capIdx % 2);
-            ++capIdx;
-            m_voiceCapBtns.insert(sec, b);
-        }
-        box->addLayout(capGrid);
-
-        m_voiceDraftCheck = new QCheckBox(QStringLiteral("Show live draft while speaking (Pass 1)"));
-        connect(m_voiceDraftCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_voicePrewarmCheck = new QCheckBox(QStringLiteral("Keep model pre-warmed in RAM (0 ms Mic start, ~74 MB RAM, 0% idle CPU)"));
+        connect(m_voicePrewarmCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
-            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-live-draft"),
+            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-prewarm"),
                           on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
             reloadDuoKbdPrefs();
-            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
-            setStatus(QStringLiteral("Live voice draft ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+            QTimer::singleShot(120, this, &MainWindow::refreshKeyboardInfo);
+            setStatus(on ? QStringLiteral("Voice RAM pre-warm enabled — model loading in background.")
+                         : QStringLiteral("Voice RAM pre-warm disabled — model unloaded to free RAM."));
         });
-        box->addWidget(m_voiceDraftCheck);
+        box->addWidget(m_voicePrewarmCheck);
 
-        m_voicePolishCheck = new QCheckBox(QStringLiteral("Polish Pass 2 with ggml-base.en-q8_0"));
-        connect(m_voicePolishCheck, &QCheckBox::toggled, this, [this](bool on) {
-            if (m_suppressToggles)
-                return;
-            writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-base-polish"),
-                          on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
-            reloadDuoKbdPrefs();
-            QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
-            setStatus(QStringLiteral("Base-model Pass 2 polish ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
-        });
-        box->addWidget(m_voicePolishCheck);
-
-        m_voiceSpaceCheck = new QCheckBox(QStringLiteral("Append trailing space after dictated text"));
+        m_voiceSpaceCheck = new QCheckBox(QStringLiteral("Append trailing space when stopping dictation"));
         connect(m_voiceSpaceCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -2256,9 +2241,7 @@ private:
     QCheckBox *m_kbdSlideCheck = nullptr;
     QLabel *m_voiceStatusLbl = nullptr;
     QComboBox *m_voiceModelCombo = nullptr;
-    QMap<QString, QPushButton *> m_voiceCapBtns;
-    QCheckBox *m_voiceDraftCheck = nullptr;
-    QCheckBox *m_voicePolishCheck = nullptr;
+    QCheckBox *m_voicePrewarmCheck = nullptr;
     QCheckBox *m_voiceSpaceCheck = nullptr;
 
     // Page 3

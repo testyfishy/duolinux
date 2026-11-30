@@ -1,180 +1,172 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct pollfd;
+struct SherpaOnnxOnlineRecognizer;
 
 namespace duokbd {
 
 enum class VoiceState : uint8_t {
     Idle = 0,
-    Recording = 1,
-    Transcribing = 2,
-};
-
-enum class VoiceBannerKind : uint8_t {
-    None = 0,
-    Recording = 1,
-    Transcribing = 2,
-    Sent = 3,
-    Error = 4,
+    Loading = 1,   // Pre-warm still completing after user tapped Mic
+    Recording = 2, // Active real-time word-by-word streaming directly to cursor
 };
 
 struct VoiceConfig {
-    std::string model_override; // "" or "auto" = auto-select fastest
-    int max_record_sec = 15;
-    bool live_draft_enabled = true;
-    bool base_polish_enabled = false;
-    bool trailing_space = true;
+    std::string model_dir_override; // "" = auto-discover streaming-zipformer-en
+    std::string lib_path_override;  // "" = auto-discover libsherpa-onnx-c-api.so
+    bool trailing_space = false;
+    bool prewarm_on_start = true;
     int threads = 4;
-    int draft_interval_ms = 1500;
-    size_t draft_min_audio_bytes = 38400; // 1.2s @ 16 kHz mono s16
+    float endpoint_silence_sec = 0.85f; // Natural pause flush duration
 };
 
 struct VoiceUiSnapshot {
     VoiceState state = VoiceState::Idle;
-    VoiceBannerKind banner_kind = VoiceBannerKind::None;
-    int elapsed_sec = 0;
-    int max_sec = 15;
     float vu_level = 0.0f;
-    std::string draft_text;
-    std::string final_text;
-    std::string status_text;
-    std::string error_text;
-    int64_t last_transcribe_ms = 0;
-    double last_rt_factor = 0.0;
-    bool pulse_phase = false;
     bool ready = false;
+    bool loaded = false;
+    bool warming = false;
+    bool error_flash = false;
+    std::string error_text;
+};
+
+// Pure C++ append-only streaming word committer (unit-testable, zero backspaces).
+// Tracks words emitted so far in the current utterance and returns only newly
+// stabilized complete words (words followed by a subsequent word, or flushed on
+// endpoint/stop) so browser address bars (Firefox AwesomeBar) and terminals are
+// never scrambled by mid-sentence backspaces.
+class StreamingWordCommitter {
+public:
+    void reset();
+
+    // Feed latest cumulative streaming hypothesis for the current utterance.
+    // Returns newly completed words ready to type directly at the cursor (may be empty).
+    std::string update(const std::string &hypothesis, bool flush_final, bool trailing_space);
+
+    // Split a hypothesis into whitespace-delimited words.
+    static std::vector<std::string> splitWords(const std::string &text);
+
+private:
+    size_t committed_words_ = 0;
+    bool emitted_any_in_session_ = false;
+};
+
+struct SherpaModelFiles {
+    std::string dir;
+    std::string encoder;
+    std::string decoder;
+    std::string joiner;
+    std::string tokens;
+
+    bool valid() const {
+        return !encoder.empty() && !decoder.empty() && !joiner.empty() && !tokens.empty();
+    }
 };
 
 class VoiceDictator {
 public:
-    static constexpr int kDefaultMaxRecordSec = 15;
-    static constexpr int kMinMaxRecordSec = 5;
-    static constexpr int kMaxMaxRecordSec = 30;
     static constexpr uint32_t kSampleRate = 16000;
     static constexpr uint16_t kChannels = 1;
     static constexpr uint32_t kBytesPerSecond = kSampleRate * kChannels * 2;
-    static constexpr size_t kMinPcmBytes = kBytesPerSecond / 10;          // 100 ms
-    static constexpr size_t kDraftMaxWindowBytes = kBytesPerSecond * 10; // rolling 10s
-    static constexpr size_t kDraftMinNewBytes = kBytesPerSecond / 2;     // 0.5s new audio
-    static constexpr uint64_t kBannerLingerMs = 3000;
+    static constexpr uint64_t kErrorFlashMs = 1800;
 
-    VoiceDictator() = default;
+    VoiceDictator();
     ~VoiceDictator();
 
     VoiceDictator(const VoiceDictator &) = delete;
     VoiceDictator &operator=(const VoiceDictator &) = delete;
 
     void setConfig(const VoiceConfig &cfg);
-    const VoiceConfig &config() const { return cfg_; }
+    VoiceConfig config() const;
 
-    // Test overrides (empty clears override back to system discovery).
-    void setWhisperBinaryOverride(const std::string &path) { whisper_bin_override_ = path; }
-    void setModelPathOverride(const std::string &path) { model_override_test_ = path; }
+    // Pre-load the streaming Zipformer model asynchronously on a low-priority
+    // background thread so tapping Mic starts streaming in 0 ms.
+    void prewarmAsync();
+
+    // Test overrides.
     void setRecorderOverride(const std::string &program, const std::vector<std::string> &args);
 
     void setOnUiChanged(std::function<void()> cb) { on_ui_changed_ = std::move(cb); }
-    void setOnTranscriptReady(
-        std::function<void(const std::string &cleaned, const std::string &payload)> cb) {
-        on_transcript_ready_ = std::move(cb);
+    void setOnTextChunk(std::function<void(const std::string &text)> cb) {
+        on_text_chunk_ = std::move(cb);
     }
 
-    VoiceState state() const { return state_; }
+    VoiceState state() const { return state_.load(); }
     bool isReady() const;
-    bool isBannerVisible(uint64_t now_ms) const;
-    std::string resolvedWhisperBinary() const;
-    std::string resolvedDraftModelPath() const;
-    std::string resolvedFinalModelPath() const;
-    std::string resolvedRecorderBinary() const;
+    bool isModelLoaded() const { return model_loaded_.load(); }
     VoiceUiSnapshot snapshot(uint64_t now_ms) const;
 
     void toggleRecording(uint64_t now_ms);
     void startRecording(uint64_t now_ms);
-    void stopAndTranscribe(uint64_t now_ms);
+    void stopRecording(uint64_t now_ms);
     void cancel(uint64_t now_ms);
 
-    // POSIX poll / signalfd integration.
+    // POSIX poll integration via eventfd.
     void collectPollFds(std::vector<struct pollfd> &out_pfds) const;
     void handlePollEvents(const struct pollfd *pfds, size_t count, uint64_t now_ms);
-    void onSigChild(uint64_t now_ms);
     bool onTick(uint64_t now_ms);
     uint64_t nextDeadlineMs() const;
 
-    // Pure C++ utilities (exposed for unit tests).
-    static std::vector<uint8_t> buildWavFromPcm16(
-        const uint8_t *pcm,
-        size_t len,
-        uint32_t sample_rate = kSampleRate,
-        uint16_t channels = kChannels);
+    // Pure C++ utilities (exposed for unit tests & diagnostics).
     static float computeRmsLevel(const uint8_t *pcm, size_t len);
-    static int computeAudioContext(double duration_sec) noexcept;
-    static std::string sanitizeTranscript(const std::string &raw);
-    static std::string findWhisperBinary();
-    static std::vector<std::string> findAvailableModels();
+    static std::string findSherpaLibrary();
+    static SherpaModelFiles findStreamingModel(const std::string &override_dir = {});
     static std::string findRecorderBinary();
 
 private:
-    void cancelDraft();
-    void stopRecorderProcess();
-    void drainFdNonBlocking(int fd, std::vector<uint8_t> &buf, size_t max_bytes, bool *eof_out);
-    void drainStringFdNonBlocking(int fd, std::string &out, bool *eof_out);
-    void maybeLaunchDraftPass(uint64_t now_ms);
-    void processDraftExit(int status);
-    void processFinalExit(int status, uint64_t now_ms);
-    void finishDraftPass();
-    void finishFinalPass(uint64_t now_ms);
-    void setErrorBanner(const std::string &msg, uint64_t now_ms);
-    void notifyUi();
+    struct SherpaApi;
 
+    bool ensureRecognizerLoadedLocked(const VoiceConfig &cfg, std::string *err_out);
+    void releaseRecognizerLocked();
+    void unloadRecognizer();
+    void workerLoop();
+    void enqueueText(const std::string &text);
+    void signalEventFd();
+    void setError(const std::string &msg, uint64_t now_ms);
+
+    mutable std::mutex cfg_mu_;
     VoiceConfig cfg_{};
-    std::string whisper_bin_override_;
-    std::string model_override_test_;
     std::string recorder_prog_override_;
     std::vector<std::string> recorder_args_override_;
 
     std::function<void()> on_ui_changed_;
-    std::function<void(const std::string &, const std::string &)> on_transcript_ready_;
+    std::function<void(const std::string &)> on_text_chunk_;
 
-    VoiceState state_ = VoiceState::Idle;
-    VoiceBannerKind banner_kind_ = VoiceBannerKind::None;
-    uint64_t banner_expire_ms_ = 0;
+    int event_fd_ = -1;
 
-    int rec_pid_ = -1;
-    int rec_fd_ = -1;
-    uint64_t rec_start_ms_ = 0;
-    uint64_t next_progress_ms_ = 0;
-    uint64_t next_draft_ms_ = 0;
-    bool pulse_phase_ = false;
-    float vu_level_ = 0.0f;
-    std::vector<uint8_t> pcm_buf_;
-    size_t last_draft_bytes_ = 0;
+    std::atomic<VoiceState> state_{VoiceState::Idle};
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> warming_{false};
+    std::atomic<bool> model_loaded_{false};
+    std::atomic<float> vu_level_{0.0f};
+    std::atomic<uint64_t> error_until_ms_{0};
 
-    int draft_pid_ = -1;
-    int draft_fd_ = -1;
-    std::string draft_wav_path_;
-    std::string draft_stdout_;
-    std::string draft_text_;
-    uint64_t draft_deadline_ms_ = 0;
+    mutable std::mutex queue_mu_;
+    std::deque<std::string> pending_chunks_;
+    std::string last_error_;
+    bool ui_dirty_from_worker_ = false;
 
-    int final_pid_ = -1;
-    int final_fd_ = -1;
-    std::string final_wav_path_;
-    std::string final_stdout_;
-    uint64_t final_start_ms_ = 0;
-    uint64_t final_deadline_ms_ = 0;
-    double pending_audio_dur_sec_ = 0.0;
+    // Recognizer lifecycle (protected by rec_mu_ so prewarm thread & worker share safely).
+    std::mutex rec_mu_;
+    void *dl_handle_ = nullptr;
+    SherpaApi *api_ = nullptr;
+    const SherpaOnnxOnlineRecognizer *recognizer_ = nullptr;
+    std::string loaded_model_dir_;
+    int loaded_threads_ = 0;
 
-    std::string final_text_;
-    std::string status_text_;
-    std::string error_text_;
-    int64_t last_transcribe_ms_ = 0;
-    double last_rt_factor_ = 0.0;
-    uint64_t wav_seq_ = 0;
+    std::thread prewarm_thread_;
+    std::thread worker_thread_;
+    std::atomic<int> active_rec_pid_{-1};
 };
 
 } // namespace duokbd

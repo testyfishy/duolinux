@@ -379,31 +379,37 @@ uint64_t monoNowMsTest() {
            static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
 }
 
-void testWavHeader() {
-    // 5 bytes should block-align down to 4 bytes
-    const uint8_t odd[5] = {1, 2, 3, 4, 5};
-    const auto wav_odd = duokbd::VoiceDictator::buildWavFromPcm16(odd, sizeof(odd));
-    assert(wav_odd.size() == 48);
-    assert(std::memcmp(wav_odd.data(), "RIFF", 4) == 0);
-    assert(std::memcmp(wav_odd.data() + 8, "WAVE", 4) == 0);
-    assert(std::memcmp(wav_odd.data() + 12, "fmt ", 4) == 0);
-    assert(std::memcmp(wav_odd.data() + 36, "data", 4) == 0);
+void testStreamingWordCommitter() {
+    duokbd::StreamingWordCommitter c;
 
-    const uint32_t data_sz = static_cast<uint32_t>(wav_odd[40]) |
-                             (static_cast<uint32_t>(wav_odd[41]) << 8) |
-                             (static_cast<uint32_t>(wav_odd[42]) << 16) |
-                             (static_cast<uint32_t>(wav_odd[43]) << 24);
-    assert(data_sz == 4);
+    // 1. Single partial word is held until a second word arrives (zero backspaces!)
+    assert(c.update("Hel", false, false) == "");
+    assert(c.update("Hello", false, false) == "");
+    assert(c.update("Hello wo", false, false) == "Hello");
+    assert(c.update("Hello world", false, false) == "");
+    assert(c.update("Hello world how", false, false) == " world");
+    // Endpoint flush commits remaining word(s) with exact single spacing
+    assert(c.update("Hello world how are you.", true, false) == " how are you.");
 
-    // 1 second of 16 kHz mono PCM16 = 32000 bytes
-    std::vector<uint8_t> one_sec(32000, 0x11);
-    const auto wav1 = duokbd::VoiceDictator::buildWavFromPcm16(one_sec.data(), one_sec.size());
-    assert(wav1.size() == 44 + 32000);
-    const uint32_t sr = static_cast<uint32_t>(wav1[24]) |
-                        (static_cast<uint32_t>(wav1[25]) << 8) |
-                        (static_cast<uint32_t>(wav1[26]) << 16) |
-                        (static_cast<uint32_t>(wav1[27]) << 24);
-    assert(sr == 16000);
+    // 2. Reset for second utterance in the same dictation session -> space-separated!
+    c.reset();
+    assert(c.update("Great", false, false) == "");
+    assert(c.update("Great thanks!", true, false) == " Great thanks!");
+
+    // 3. Final stop with trailing_space=true pads exactly one space even if already flushed
+    c.reset();
+    assert(c.update("", true, true) == " ");
+    // Calling again after session pad emits nothing
+    assert(c.update("", true, true) == "");
+
+    // 4. Fresh session with nothing spoken emits nothing even with trailing_space=true
+    duokbd::StreamingWordCommitter empty_c;
+    assert(empty_c.update("   ", true, true) == "");
+
+    // 5. Single-word session with trailing_space=true
+    duokbd::StreamingWordCommitter one_c;
+    assert(one_c.update("Firefox", false, false) == "");
+    assert(one_c.update("Firefox", true, true) == "Firefox ");
 }
 
 void testLogarithmicRmsMeter() {
@@ -448,24 +454,7 @@ void testLogarithmicRmsMeter() {
     assert(duokbd::VoiceDictator::computeRmsLevel(loud.data(), loud.size()) == 1.0f);
 }
 
-void testAudioContextFormula() {
-    assert(duokbd::VoiceDictator::computeAudioContext(0.5) == 384);
-    assert(duokbd::VoiceDictator::computeAudioContext(5.0) == 384);
-    assert(duokbd::VoiceDictator::computeAudioContext(10.0) == 576);
-    assert(duokbd::VoiceDictator::computeAudioContext(15.0) == 832);
-    assert(duokbd::VoiceDictator::computeAudioContext(30.0) == 1500);
-}
-
-void testSanitizeTranscript() {
-    const std::string raw =
-        "[00:00:00.000 --> 00:00:02.400]  Hello   [BLANK_AUDIO] world!\n"
-        "(clears throat)   [INAUDIBLE]  How are you? (applause)  ";
-    assert(duokbd::VoiceDictator::sanitizeTranscript(raw) == "Hello world! How are you?");
-    assert(duokbd::VoiceDictator::sanitizeTranscript(
-               "[SILENCE] (music) [00:00:00.000 --> 00:00:01.000] [NOISE]") == "");
-}
-
-void testVoiceMicKeyAndBannerLayout() {
+void testVoiceMicKeyNoBannerJump() {
     RecordingSink sink;
     RecordingHaptics hap;
     duokbd::KeyboardEngine eng(sink, hap);
@@ -477,6 +466,7 @@ void testVoiceMicKeyAndBannerLayout() {
     const auto &mic = findKey(eng.layout(), "Mic");
     assert(mic.def->role == duokbd::KeyRole::VoiceMic);
     assert(mic.y + mic.h <= eng.layout().top_strip_bottom + 0.1f);
+    assert(eng.layout().banner_h == 0.0f);
 
     eng.onTouchDown(0, mic.x + mic.w * 0.5f, mic.y + mic.h * 0.5f, 100);
     eng.onTouchUp(0, 120);
@@ -484,119 +474,158 @@ void testVoiceMicKeyAndBannerLayout() {
     assert(hap.light_count == 1);
     assert(sink.events.empty());
 
-    eng.setSurfaceSize(800.0f, 476.0f);
-    eng.setVoiceBannerHeight(56.0f);
-    const auto &m = eng.layout();
-    assert(m.banner_h == 56.0f);
-    assert(m.banner_stop_w > 0.0f && m.banner_cancel_w > 0.0f);
-    for (const auto &k : m.keys)
-        assert(k.y >= 56.0f);
+    // Render with active VoiceUiSnapshot (Recording + Loading + ErrorFlash) at locked 800x420
+    duokbd::KeyboardRenderer rend;
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 420);
+    cairo_t *cr = cairo_create(s);
+    duokbd::VoiceUiSnapshot vs;
+    vs.ready = true;
+    vs.state = duokbd::VoiceState::Recording;
+    vs.vu_level = 0.65f;
+    rend.renderMain(cr, 800.0f, 420.0f, eng, false, &vs);
+    vs.state = duokbd::VoiceState::Loading;
+    rend.renderMain(cr, 800.0f, 420.0f, eng, false, &vs);
+    vs.state = duokbd::VoiceState::Idle;
+    vs.error_flash = true;
+    rend.renderMain(cr, 800.0f, 420.0f, eng, false, &vs);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
 }
 
-void testVoiceTwoPassMockProcesses() {
+void testVoiceModelDiscoveryAndErrorFlash() {
     const int pid = static_cast<int>(getpid());
-    const std::string rec_sh = "/tmp/test_duo_rec_" + std::to_string(pid) + ".sh";
-    const std::string wh_sh = "/tmp/test_duo_wh_" + std::to_string(pid) + ".sh";
-    const std::string mod_f = "/tmp/test_duo_mod_" + std::to_string(pid) + ".bin";
+    const std::string mdir = "/tmp/test_duo_zipformer_" + std::to_string(pid);
+    mkdir(mdir.c_str(), 0755);
 
+    auto touchFile = [](const std::string &p) {
+        FILE *f = std::fopen(p.c_str(), "wb");
+        assert(f != nullptr);
+        std::fclose(f);
+    };
+    touchFile(mdir + "/encoder-epoch-99.int8.onnx");
+    touchFile(mdir + "/encoder-epoch-99.onnx");
+    touchFile(mdir + "/decoder-epoch-99.onnx");
+    touchFile(mdir + "/joiner-epoch-99.int8.onnx");
+    touchFile(mdir + "/tokens.txt");
+
+    // Must prefer int8 encoder/joiner and fp32 decoder
+    const auto found = duokbd::VoiceDictator::findStreamingModel(mdir);
+    assert(found.valid());
+    assert(found.encoder.find(".int8.onnx") != std::string::npos);
+    assert(found.decoder.find("decoder-epoch-99.onnx") != std::string::npos);
+    assert(found.joiner.find(".int8.onnx") != std::string::npos);
+    assert(found.tokens == mdir + "/tokens.txt");
+
+    // Clean up temp model dir
+    unlink((mdir + "/encoder-epoch-99.int8.onnx").c_str());
+    unlink((mdir + "/encoder-epoch-99.onnx").c_str());
+    unlink((mdir + "/decoder-epoch-99.onnx").c_str());
+    unlink((mdir + "/joiner-epoch-99.int8.onnx").c_str());
+    unlink((mdir + "/tokens.txt").c_str());
+    rmdir(mdir.c_str());
+
+    // Unavailable library must flash error briefly and auto-clear on onTick()
+    duokbd::VoiceDictator vd;
+    duokbd::VoiceConfig vc;
+    vc.lib_path_override = "/nonexistent/libsherpa-onnx-c-api.so";
+    vc.model_dir_override = "/nonexistent/model";
+    vc.prewarm_on_start = false;
+    vd.setConfig(vc);
+    assert(!vd.isReady());
+    const uint64_t t0 = monoNowMsTest();
+    vd.startRecording(t0);
+    assert(vd.state() == duokbd::VoiceState::Idle);
+    assert(vd.snapshot(t0).error_flash);
+    assert(vd.onTick(t0 + duokbd::VoiceDictator::kErrorFlashMs + 1));
+    assert(!vd.snapshot(t0 + duokbd::VoiceDictator::kErrorFlashMs + 1).error_flash);
+}
+
+void testLiveVoiceStreamingOptional() {
+    const char *pcm_path = std::getenv("DUO_LIVE_VOICE_PCM");
+    if (!pcm_path || !*pcm_path)
+        return;
+
+    // Feed real 16kHz mono s16 PCM at ~2x realtime in 100ms (3200B) slices to verify
+    // true incremental word-by-word streaming + prewarm unload lifecycle!
+    const int pid = static_cast<int>(getpid());
+    const std::string rec_sh = "/tmp/test_duo_live_rec_" + std::to_string(pid) + ".sh";
     {
         FILE *f = std::fopen(rec_sh.c_str(), "w");
         assert(f != nullptr);
-        std::fprintf(f, "#!/bin/sh\ndd if=/dev/zero bs=3200 count=16 2>/dev/null\nsleep 2\n");
+        std::fprintf(f,
+                     "#!/bin/sh\n"
+                     "python3 -c '\n"
+                     "import sys, time\n"
+                     "data = open(sys.argv[1], \"rb\").read()\n"
+                     "for i in range(0, len(data), 3200):\n"
+                     "    sys.stdout.buffer.write(data[i:i+3200])\n"
+                     "    sys.stdout.buffer.flush()\n"
+                     "    time.sleep(0.05)\n"
+                     "' \"%s\"\n",
+                     pcm_path);
         std::fclose(f);
         chmod(rec_sh.c_str(), 0755);
-    }
-    {
-        FILE *f = std::fopen(wh_sh.c_str(), "w");
-        assert(f != nullptr);
-        std::fprintf(
-            f,
-            "#!/bin/sh\n"
-            "THREADS=0; WAV=\"\"\n"
-            "while [ $# -gt 0 ]; do\n"
-            "  case \"$1\" in\n"
-            "    -t) THREADS=\"$2\"; shift 2 ;;\n"
-            "    -f) WAV=\"$2\"; shift 2 ;;\n"
-            "    *) shift ;;\n"
-            "  esac\n"
-            "done\n"
-            "test -f \"$WAV\"\n"
-            "if [ \"$THREADS\" = \"2\" ]; then\n"
-            "  echo \"[00:00:00.000 --> 00:00:01.000] mock draft\"\n"
-            "else\n"
-            "  echo \"[00:00:00.000 --> 00:00:01.600] Hello from mock duo. [BLANK_AUDIO]\"\n"
-            "fi\n");
-        std::fclose(f);
-        chmod(wh_sh.c_str(), 0755);
-    }
-    {
-        FILE *f = std::fopen(mod_f.c_str(), "wb");
-        assert(f != nullptr);
-        std::fclose(f);
     }
 
     duokbd::VoiceDictator vd;
     duokbd::VoiceConfig vc;
-    vc.draft_interval_ms = 120;
-    vc.draft_min_audio_bytes = 32000;
-    vc.live_draft_enabled = true;
-    vc.trailing_space = true;
+    vc.prewarm_on_start = true;
+    vc.trailing_space = false;
+    vc.threads = 4;
     vd.setConfig(vc);
     vd.setRecorderOverride(rec_sh, {});
-    vd.setWhisperBinaryOverride(wh_sh);
-    vd.setModelPathOverride(mod_f);
+    assert(vd.isReady());
 
-    std::string final_clean;
-    std::string final_payload;
-    bool got_draft = false;
-    vd.setOnUiChanged([&]() {
-        const auto s = vd.snapshot(monoNowMsTest());
-        if (s.draft_text == "mock draft")
-            got_draft = true;
-    });
-    vd.setOnTranscriptReady([&](const std::string &clean, const std::string &payload) {
-        final_clean = clean;
-        final_payload = payload;
+    // 1. Pre-warm asynchronously in background and wait until loaded in RAM
+    vd.prewarmAsync();
+    const uint64_t warm_deadline = monoNowMsTest() + 30000;
+    while (!vd.isModelLoaded() && monoNowMsTest() < warm_deadline)
+        usleep(50 * 1000);
+    assert(vd.isModelLoaded());
+
+    std::vector<std::string> chunks;
+    std::string full_text;
+    vd.setOnTextChunk([&](const std::string &chunk) {
+        chunks.push_back(chunk);
+        full_text += chunk;
     });
 
+    // 2. Start recording -> must jump straight to Recording in 0 ms!
     const uint64_t t0 = monoNowMsTest();
     vd.startRecording(t0);
     assert(vd.state() == duokbd::VoiceState::Recording);
 
-    const uint64_t deadline = t0 + 5000;
-    bool triggered_stop = false;
+    const uint64_t deadline = t0 + 15000;
     while (monoNowMsTest() < deadline) {
-        const uint64_t now = monoNowMsTest();
         std::vector<struct pollfd> pfds;
         vd.collectPollFds(pfds);
         if (!pfds.empty()) {
-            poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 30);
+            poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 50);
             vd.handlePollEvents(pfds.data(), pfds.size(), monoNowMsTest());
         } else {
             usleep(20 * 1000);
         }
-        vd.onSigChild(monoNowMsTest());
         vd.onTick(monoNowMsTest());
-        (void)now;
-
-        if (!triggered_stop && got_draft) {
-            triggered_stop = true;
-            vd.stopAndTranscribe(monoNowMsTest());
-            assert(vd.state() == duokbd::VoiceState::Transcribing);
-        }
-        if (triggered_stop && vd.state() == duokbd::VoiceState::Idle)
+        if (vd.state() == duokbd::VoiceState::Idle)
             break;
     }
 
-    assert(got_draft);
-    assert(triggered_stop);
-    assert(final_clean == "Hello from mock duo.");
-    assert(final_payload == "Hello from mock duo. ");
-    assert(vd.snapshot(monoNowMsTest()).banner_kind == duokbd::VoiceBannerKind::Sent);
+    assert(vd.state() == duokbd::VoiceState::Idle);
+    assert(vd.isModelLoaded());
+    std::printf("LIVE STREAMING RESULT (%zu chunks, err='%s'): \"%s\"\n",
+                chunks.size(), vd.snapshot(monoNowMsTest()).error_text.c_str(), full_text.c_str());
+    for (size_t i = 0; i < chunks.size(); ++i)
+        std::printf("  chunk[%zu] = \"%s\"\n", i, chunks[i].c_str());
+    assert(chunks.size() >= 3); // Proves true incremental word-by-word streaming!
+    assert(full_text.find("country") != std::string::npos);
+
+    // 3. Test dynamic prewarm OFF -> immediate RAM unload!
+    vc.prewarm_on_start = false;
+    vd.setConfig(vc);
+    assert(!vd.isModelLoaded());
+    std::printf("DYNAMIC PREWARM UNLOAD OK\n");
 
     unlink(rec_sh.c_str());
-    unlink(wh_sh.c_str());
-    unlink(mod_f.c_str());
 }
 
 } // namespace
@@ -611,12 +640,11 @@ int main() {
     testLayersCombosAndVib();
     testOffscreenRenderSmoke();
     testCustomPrefs();
-    testWavHeader();
+    testStreamingWordCommitter();
     testLogarithmicRmsMeter();
-    testAudioContextFormula();
-    testSanitizeTranscript();
-    testVoiceMicKeyAndBannerLayout();
-    testVoiceTwoPassMockProcesses();
-    std::printf("ALL 15 duo-kbd-tests PASSED\n");
+    testVoiceMicKeyNoBannerJump();
+    testVoiceModelDiscoveryAndErrorFlash();
+    testLiveVoiceStreamingOptional();
+    std::printf("ALL 13 duo-kbd-tests PASSED\n");
     return 0;
 }

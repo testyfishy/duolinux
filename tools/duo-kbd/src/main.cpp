@@ -72,10 +72,13 @@ struct BufferSlot {
 };
 
 struct SurfaceState {
+    static constexpr int kSlotCount = 3;
     wl_surface *surf = nullptr;
     wp_viewport *viewport = nullptr;
     wp_fractional_scale_v1 *frac_scale = nullptr;
-    BufferSlot slots[2]{};
+    wl_callback *frame_cb = nullptr;
+    bool frame_pending = false;
+    BufferSlot slots[kSlotCount]{};
 };
 
 void destroyBufferSlot(BufferSlot &s) {
@@ -94,8 +97,13 @@ void destroyBufferSlot(BufferSlot &s) {
 }
 
 void destroySurfaceSlots(SurfaceState &st) {
-    destroyBufferSlot(st.slots[0]);
-    destroyBufferSlot(st.slots[1]);
+    if (st.frame_cb) {
+        wl_callback_destroy(st.frame_cb);
+        st.frame_cb = nullptr;
+    }
+    st.frame_pending = false;
+    for (int i = 0; i < SurfaceState::kSlotCount; ++i)
+        destroyBufferSlot(st.slots[i]);
 }
 
 const wl_buffer_listener kBufferListener = {
@@ -110,14 +118,15 @@ BufferSlot *acquireBuffer(wl_shm *shm, SurfaceState &st, uint32_t px_w, uint32_t
         return nullptr;
 
     BufferSlot *chosen = nullptr;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < SurfaceState::kSlotCount; ++i) {
         if (!st.slots[i].busy) {
             chosen = &st.slots[i];
             break;
         }
     }
+    // NEVER overwrite a busy SHM buffer that KWin is actively compositing (zero flicker!).
     if (!chosen)
-        chosen = &st.slots[0];
+        return nullptr;
 
     const uint32_t stride = px_w * 4;
     const size_t size = static_cast<size_t>(stride) * px_h;
@@ -236,14 +245,28 @@ void updateTimerFd(AppState &app) {
     }
 }
 
-void renderAndCommit(AppState &app) {
+void renderAndCommit(AppState &app, bool bypass_frame_pace = false);
+
+const wl_callback_listener kMainFrameListener = {
+    [](void *data, wl_callback *cb, uint32_t) {
+        auto *a = static_cast<AppState *>(data);
+        if (a->main_surf.frame_cb == cb)
+            a->main_surf.frame_cb = nullptr;
+        wl_callback_destroy(cb);
+        a->main_surf.frame_pending = false;
+        if (a->dirty_main || a->dirty_popup)
+            renderAndCommit(*a, false);
+    },
+};
+
+void renderAndCommit(AppState &app, bool bypass_frame_pace) {
     if (app.hidden || !app.main_configured || !app.main_surf.surf || !app.engine)
         return;
 
     const double scale = effectiveScale(app);
     const bool use_popup = (app.popup_surf.surf && app.popup_configured);
 
-    if (app.dirty_main) {
+    if (app.dirty_main && (bypass_frame_pace || !app.main_surf.frame_pending)) {
         const uint32_t px_w = static_cast<uint32_t>(std::ceil(app.logical_w * scale));
         const uint32_t px_h = static_cast<uint32_t>(std::ceil(app.logical_h * scale));
         BufferSlot *slot = acquireBuffer(app.shm, app.main_surf, px_w, px_h);
@@ -272,9 +295,16 @@ void renderAndCommit(AppState &app) {
             wl_surface_attach(app.main_surf.surf, slot->buf, 0, 0);
             wl_surface_damage_buffer(app.main_surf.surf, 0, 0,
                                      static_cast<int32_t>(px_w), static_cast<int32_t>(px_h));
+            if (app.main_surf.frame_cb) {
+                wl_callback_destroy(app.main_surf.frame_cb);
+                app.main_surf.frame_cb = nullptr;
+            }
+            app.main_surf.frame_cb = wl_surface_frame(app.main_surf.surf);
+            wl_callback_add_listener(app.main_surf.frame_cb, &kMainFrameListener, &app);
+            app.main_surf.frame_pending = true;
             wl_surface_commit(app.main_surf.surf);
+            app.dirty_main = false;
         }
-        app.dirty_main = false;
     }
 
     if (app.dirty_popup && use_popup) {
@@ -507,7 +537,7 @@ void showKeyboard(AppState &app) {
                 createPopup(*a, a->logical_w, a->logical_h);
             a->main_configured = true;
             a->dirty_main = true;
-            renderAndCommit(*a);
+            renderAndCommit(*a, true);
         },
         [](void *d, zwlr_layer_surface_v1 *) {
             auto *a = static_cast<AppState *>(d);
@@ -535,63 +565,7 @@ void triggerRedraw(AppState &app) {
     app.dirty_main = true;
     app.dirty_popup = true;
     updateTimerFd(app);
-    renderAndCommit(app);
-}
-
-void syncVoiceLayout(AppState &app, bool force_redraw) {
-    if (!app.engine)
-        return;
-    const uint64_t now = monotonicNowMs();
-    const bool show_banner = app.voice.isBannerVisible(now);
-    constexpr uint32_t kBannerPx = 56u;
-    const uint32_t want_h = std::min<uint32_t>(app.requested_height + (show_banner ? kBannerPx : 0u), 580u);
-    app.engine->setVoiceBannerHeight(show_banner ? static_cast<float>(kBannerPx) : 0.0f);
-
-    if (want_h != app.target_height) {
-        app.target_height = want_h;
-        if (!app.hidden && app.layer_surface && app.main_surf.surf) {
-            zwlr_layer_surface_v1_set_size(app.layer_surface, 0, want_h);
-            zwlr_layer_surface_v1_set_exclusive_zone(app.layer_surface, static_cast<int32_t>(want_h));
-            wl_surface_commit(app.main_surf.surf);
-            wl_display_flush(app.display);
-        }
-    }
-    if (force_redraw && !app.hidden)
-        triggerRedraw(app);
-    else
-        updateTimerFd(app);
-}
-
-bool handleBannerPress(AppState &app, float x, float y, uint64_t now_ms) {
-    if (!app.engine)
-        return false;
-    const auto &m = app.engine->layout();
-    if (m.banner_h <= 0.0f || y >= m.banner_h)
-        return false;
-
-    const auto vs = app.voice.snapshot(now_ms);
-    auto inRectPad = [&](float rx, float ry, float rw, float rh) {
-        constexpr float pad = 6.0f;
-        return x >= (rx - pad) && x <= (rx + rw + pad) &&
-               y >= (ry - pad) && y <= (ry + rh + pad);
-    };
-
-    if ((vs.banner_kind == duokbd::VoiceBannerKind::Recording ||
-         vs.banner_kind == duokbd::VoiceBannerKind::Transcribing) &&
-        inRectPad(m.banner_cancel_x, m.banner_cancel_y, m.banner_cancel_w, m.banner_cancel_h)) {
-        app.haptics.playLight();
-        app.voice.cancel(now_ms);
-        return true;
-    }
-
-    if (vs.banner_kind == duokbd::VoiceBannerKind::Recording &&
-        inRectPad(m.banner_stop_x, m.banner_stop_y, m.banner_stop_w, m.banner_stop_h)) {
-        app.haptics.playLight();
-        app.voice.stopAndTranscribe(now_ms);
-        return true;
-    }
-
-    return true;
+    renderAndCommit(app, false);
 }
 
 std::string readStringPrefFile(const std::string &path) {
@@ -654,26 +628,22 @@ void loadUserPrefs(AppState &app) {
     app.engine->setSpaceSlideEnabled(readBoolPrefFile(base + "kbd-space-slide", true));
 
     duokbd::VoiceConfig vc = app.voice.config();
-    vc.model_override = readStringPrefFile(base + "kbd-voice-model");
-    if (vc.model_override == "auto")
-        vc.model_override.clear();
-    vc.max_record_sec = static_cast<int>(
-        readIntPrefFile(base + "kbd-voice-max-sec", duokbd::VoiceDictator::kDefaultMaxRecordSec));
-    vc.live_draft_enabled = readBoolPrefFile(base + "kbd-voice-live-draft", true);
-    vc.base_polish_enabled = readBoolPrefFile(base + "kbd-voice-base-polish", false);
-    vc.trailing_space = readBoolPrefFile(base + "kbd-voice-trailing-space", true);
+    vc.model_dir_override = readStringPrefFile(base + "kbd-voice-model-dir");
+    if (vc.model_dir_override == "auto")
+        vc.model_dir_override.clear();
+    vc.trailing_space = readBoolPrefFile(base + "kbd-voice-trailing-space", false);
+    vc.prewarm_on_start = readBoolPrefFile(base + "kbd-voice-prewarm", true);
     app.voice.setConfig(vc);
 
     if (app.debug) {
         std::fprintf(stderr,
-                     "duo-kbd: prefs reloaded (haptics=%d, lp=%llu ms, preview=%d, slide=%d, voice_max=%ds, draft=%d, polish=%d)\n",
+                     "duo-kbd: prefs reloaded (haptics=%d, lp=%llu ms, preview=%d, slide=%d, voice_ready=%d, trail_sp=%d)\n",
                      app.haptics.isEnabled() ? 1 : 0,
                      static_cast<unsigned long long>(app.engine->longPressMs()),
                      app.engine->previewEnabled() ? 1 : 0,
                      app.engine->spaceSlideEnabled() ? 1 : 0,
-                     app.voice.config().max_record_sec,
-                     app.voice.config().live_draft_enabled ? 1 : 0,
-                     app.voice.config().base_polish_enabled ? 1 : 0);
+                     app.voice.isReady() ? 1 : 0,
+                     app.voice.config().trailing_space ? 1 : 0);
     }
 }
 
@@ -686,10 +656,7 @@ const wl_touch_listener kTouchListener = {
             return;
         const float tx = static_cast<float>(wl_fixed_to_double(fx));
         const float ty = static_cast<float>(wl_fixed_to_double(fy));
-        const uint64_t now = monotonicNowMs();
-        if (handleBannerPress(*a, tx, ty, now))
-            return;
-        if (a->engine->onTouchDown(id, tx, ty, now)) {
+        if (a->engine->onTouchDown(id, tx, ty, monotonicNowMs())) {
             triggerRedraw(*a);
         }
     },
@@ -748,9 +715,7 @@ const wl_pointer_listener kPointerListener = {
             if (a->pointer_x >= 0.0 && a->pointer_y >= 0.0) {
                 const float px = static_cast<float>(a->pointer_x);
                 const float py = static_cast<float>(a->pointer_y);
-                const uint64_t now = monotonicNowMs();
-                if (!handleBannerPress(*a, px, py, now) &&
-                    a->engine->onTouchDown(-1, px, py, now)) {
+                if (a->engine->onTouchDown(-1, px, py, monotonicNowMs())) {
                     triggerRedraw(*a);
                 }
             }
@@ -951,15 +916,19 @@ int main(int argc, char **argv) {
     eng.setSurfaceSize(static_cast<float>(app.logical_w), static_cast<float>(app.target_height));
 
     app.voice.setOnUiChanged([&app]() {
-        syncVoiceLayout(app, true);
+        if (!app.hidden)
+            triggerRedraw(app);
+        else
+            updateTimerFd(app);
     });
-    app.voice.setOnTranscriptReady([&app](const std::string &, const std::string &payload) {
-        app.emitter.emitText(payload);
-        app.haptics.playLight();
+    app.voice.setOnTextChunk([&app](const std::string &chunk) {
+        app.emitter.emitText(chunk);
     });
     eng.setVoiceToggleCallback([&app]() {
         app.voice.toggleRecording(monotonicNowMs());
     });
+    // Pre-warm streaming Zipformer in low-priority background thread so Mic tap starts in 0ms!
+    app.voice.prewarmAsync();
 
     app.timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
 
@@ -1010,7 +979,7 @@ int main(int argc, char **argv) {
                     if (!app.hidden)
                         triggerRedraw(app);
                 } else if (si.ssi_signo == SIGCHLD) {
-                    app.voice.onSigChild(monotonicNowMs());
+                    // Worker thread reaps its own recorder child via waitpid(rec_pid).
                 } else if (si.ssi_signo == static_cast<uint32_t>(SIGRTMIN)) {
                     if (app.hidden)
                         showKeyboard(app);
@@ -1028,8 +997,8 @@ int main(int argc, char **argv) {
             const uint64_t now = monotonicNowMs();
             const bool eng_dirty = !app.hidden && app.engine->onTick(now);
             const bool voice_dirty = app.voice.onTick(now);
-            if (eng_dirty || voice_dirty)
-                syncVoiceLayout(app, true);
+            if ((eng_dirty || voice_dirty) && !app.hidden)
+                triggerRedraw(app);
             else
                 updateTimerFd(app);
         }
