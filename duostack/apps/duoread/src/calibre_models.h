@@ -340,6 +340,23 @@ struct LnNovel {
     }
 };
 
+struct DownloadJob {
+    QString novelKey;
+    QString libraryId;
+    QString pluginId;
+    QString title;
+    QVector<LnChapterItem> chapters;
+    QVector<LnChapterItem> failedChapters;
+    int doneCount = 0;
+    int totalCount = 0;
+    int failedCount = 0;
+    int retriesUsed = 0;
+    QString status;   // "Queued", "Downloading", "Paused", "Completed", "Partial", "Cancelled", "Failed"
+    QString lastNote; // live retry / pause / reconnect reason
+    qint64 startedAtMs = 0;
+    qint64 updatedAtMs = 0;
+};
+
 // ---------------------------------------------------------------------------
 // Multi-Library Profile Configuration
 // ---------------------------------------------------------------------------

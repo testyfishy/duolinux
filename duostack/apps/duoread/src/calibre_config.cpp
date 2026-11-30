@@ -71,6 +71,10 @@ QString CalibreConfigStore::novelHealthPath() {
     return configDir() + QStringLiteral("/novel_health.json");
 }
 
+QString CalibreConfigStore::downloadQueuePath() {
+    return configDir() + QStringLiteral("/download_queue.json");
+}
+
 QString CalibreConfigStore::coverCacheDir() {
     const QString d = duoshared::DuoPaths::appCacheDir(QStringLiteral("duoread")) + QStringLiteral("/covers");
     QDir().mkpath(d);
@@ -791,6 +795,30 @@ int CalibreConfigStore::countCachedChaptersForNovel(const QString &novelKey) {
     return count;
 }
 
+qint64 CalibreConfigStore::cachedBytesForNovel(const QString &novelKey) {
+    if (novelKey.isEmpty())
+        return 0;
+    const QDir dir(lnReaderNovelArchiveDir(novelKey));
+    if (!dir.exists())
+        return 0;
+    qint64 total = 0;
+    for (const QFileInfo &fi : dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files)) {
+        if (fi.size() > 0)
+            total += fi.size();
+    }
+    return total;
+}
+
+QString CalibreConfigStore::formatByteSize(qint64 bytes) {
+    if (bytes <= 0)
+        return QStringLiteral("0 B");
+    if (bytes < 1024)
+        return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < 1024 * 1024)
+        return QStringLiteral("%1 KB").arg(QString::number(static_cast<double>(bytes) / 1024.0, 'f', bytes < 10240 ? 1 : 0));
+    return QStringLiteral("%1 MB").arg(QString::number(static_cast<double>(bytes) / (1024.0 * 1024.0), 'f', 1));
+}
+
 int CalibreConfigStore::removeCachedChaptersForNovel(const QString &novelKey) {
     if (novelKey.isEmpty())
         return 0;
@@ -804,6 +832,89 @@ int CalibreConfigStore::removeCachedChaptersForNovel(const QString &novelKey) {
             ++removed;
     }
     return removed;
+}
+
+QVector<DownloadJob> CalibreConfigStore::loadDownloadQueue() {
+    QVector<DownloadJob> out;
+    const QJsonObject root = readJsonFile(downloadQueuePath());
+    for (const QJsonValue &v : root.value(QStringLiteral("jobs")).toArray()) {
+        const QJsonObject o = v.toObject();
+        DownloadJob j;
+        j.novelKey = o.value(QStringLiteral("novelKey")).toString();
+        j.libraryId = o.value(QStringLiteral("libraryId")).toString();
+        j.pluginId = o.value(QStringLiteral("pluginId")).toString();
+        j.title = o.value(QStringLiteral("title")).toString();
+        j.doneCount = o.value(QStringLiteral("doneCount")).toInt(0);
+        j.totalCount = o.value(QStringLiteral("totalCount")).toInt(0);
+        j.failedCount = o.value(QStringLiteral("failedCount")).toInt(0);
+        j.retriesUsed = o.value(QStringLiteral("retriesUsed")).toInt(0);
+        j.status = o.value(QStringLiteral("status")).toString(QStringLiteral("Paused"));
+        j.lastNote = o.value(QStringLiteral("lastNote")).toString();
+        j.updatedAtMs = static_cast<qint64>(o.value(QStringLiteral("updatedAtMs")).toDouble(0));
+        auto readChArr = [](const QJsonArray &arr) -> QVector<LnChapterItem> {
+            QVector<LnChapterItem> chs;
+            chs.reserve(arr.size());
+            for (const QJsonValue &cv : arr) {
+                const QJsonObject co = cv.toObject();
+                LnChapterItem ch;
+                ch.name = co.value(QStringLiteral("name")).toString();
+                ch.path = co.value(QStringLiteral("path")).toString();
+                ch.releaseTime = co.value(QStringLiteral("releaseTime")).toString();
+                ch.chapterNumber = co.value(QStringLiteral("chapterNumber")).toDouble(0.0);
+                ch.page = co.value(QStringLiteral("page")).toString();
+                if (!ch.path.isEmpty())
+                    chs.append(ch);
+            }
+            return chs;
+        };
+        j.chapters = readChArr(o.value(QStringLiteral("chapters")).toArray());
+        j.failedChapters = readChArr(o.value(QStringLiteral("failedChapters")).toArray());
+        if (j.totalCount <= 0)
+            j.totalCount = j.chapters.size();
+        if (!j.novelKey.isEmpty() && !j.pluginId.isEmpty() && !j.chapters.isEmpty())
+            out.append(j);
+    }
+    return out;
+}
+
+bool CalibreConfigStore::saveDownloadQueue(const QVector<DownloadJob> &queue) {
+    QJsonArray arr;
+    auto writeChArr = [](const QVector<LnChapterItem> &chs) -> QJsonArray {
+        QJsonArray ca;
+        for (const auto &ch : chs) {
+            QJsonObject co;
+            co.insert(QStringLiteral("name"), ch.name);
+            co.insert(QStringLiteral("path"), ch.path);
+            if (!ch.releaseTime.isEmpty()) co.insert(QStringLiteral("releaseTime"), ch.releaseTime);
+            if (ch.chapterNumber != 0.0) co.insert(QStringLiteral("chapterNumber"), ch.chapterNumber);
+            if (!ch.page.isEmpty()) co.insert(QStringLiteral("page"), ch.page);
+            ca.append(co);
+        }
+        return ca;
+    };
+    for (const auto &j : queue) {
+        if (j.novelKey.isEmpty() || j.chapters.isEmpty())
+            continue;
+        QJsonObject o;
+        o.insert(QStringLiteral("novelKey"), j.novelKey);
+        o.insert(QStringLiteral("libraryId"), j.libraryId);
+        o.insert(QStringLiteral("pluginId"), j.pluginId);
+        o.insert(QStringLiteral("title"), j.title);
+        o.insert(QStringLiteral("doneCount"), j.doneCount);
+        o.insert(QStringLiteral("totalCount"), j.totalCount);
+        o.insert(QStringLiteral("failedCount"), j.failedCount);
+        o.insert(QStringLiteral("retriesUsed"), j.retriesUsed);
+        o.insert(QStringLiteral("status"), j.status);
+        o.insert(QStringLiteral("lastNote"), j.lastNote);
+        o.insert(QStringLiteral("updatedAtMs"), static_cast<double>(j.updatedAtMs));
+        o.insert(QStringLiteral("chapters"), writeChArr(j.chapters));
+        if (!j.failedChapters.isEmpty())
+            o.insert(QStringLiteral("failedChapters"), writeChArr(j.failedChapters));
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("jobs"), arr);
+    return writeJsonFile(downloadQueuePath(), root);
 }
 
 bool CalibreConfigStore::saveNovelArchivedCover(const QString &novelKey, const QByteArray &bytes) {

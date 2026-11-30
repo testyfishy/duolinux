@@ -57,6 +57,7 @@ public:
                              const QString &pluginId,
                              const QString &novelKey,
                              const QVector<LnChapterItem> &chapters);
+    void pauseDownloadAll();
     void cancelDownloadAll();
     void probeDiscoverNovels(const QString &libraryId, const QVector<LnNovel> &novels);
     void cancelDiscoverProbes();
@@ -119,12 +120,17 @@ Q_SIGNALS:
                                int doneCount,
                                int totalCount,
                                int skippedCached,
-                               int failedCount);
+                               int failedCount,
+                               int retriesUsed,
+                               const QString &statusNote);
     void novelDownloadFinished(const QString &novelKey,
                                int okCount,
                                int totalCount,
                                int failedCount,
-                               bool cancelled);
+                               bool cancelled,
+                               bool paused,
+                               const QString &pauseReason,
+                               const QVector<duoread::LnChapterItem> &failedChapters);
     void novelHealthProbed(const QString &novelKey,
                            bool broken,
                            const QString &reason);

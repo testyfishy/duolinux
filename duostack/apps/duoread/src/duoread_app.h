@@ -68,19 +68,6 @@ struct StageListEntry {
     int totalChapters = 0;
 };
 
-struct DownloadJob {
-    QString novelKey;
-    QString libraryId;
-    QString pluginId;
-    QString title;
-    QVector<LnChapterItem> chapters;
-    int doneCount = 0;
-    int totalCount = 0;
-    int failedCount = 0;
-    QString status; // "Queued", "Downloading", "Completed", "Cancelled", "Failed"
-    qint64 updatedAtMs = 0;
-};
-
 enum class StageScrollIndexMode {
     Off = 0,
     Alpha = 1,
@@ -342,9 +329,12 @@ private Q_SLOTS:
     void onLnChapterPrefetched(const QString &novelKey, int chapterIndex, const QString &chapterPath,
                                bool ok, const QString &html);
     void onLnNovelDownloadProgress(const QString &novelKey, int doneCount, int totalCount,
-                                   int skippedCached, int failedCount);
+                                   int skippedCached, int failedCount, int retriesUsed,
+                                   const QString &statusNote);
     void onLnNovelDownloadFinished(const QString &novelKey, int okCount, int totalCount,
-                                   int failedCount, bool cancelled);
+                                   int failedCount, bool cancelled, bool paused,
+                                   const QString &pauseReason,
+                                   const QVector<duoread::LnChapterItem> &failedChapters);
     void onLnNovelHealthProbed(const QString &novelKey, bool broken, const QString &reason);
     void onLnNovelHealthProbeProgress(int doneCount, int totalCount, int brokenCount);
     void onLnNovelHealthProbeFinished(int checkedCount, int brokenCount, bool cancelled);
@@ -494,9 +484,12 @@ private:
     QPushButton *m_lnSavedSortBtn = nullptr;
     QFrame *m_lnSavedPreviewCard = nullptr;
     QLabel *m_lnSavedPreviewCover = nullptr;
+    QLabel *m_lnSavedPreviewOfflinePill = nullptr;
     QLabel *m_lnSavedPreviewTitle = nullptr;
     QLabel *m_lnSavedPreviewMeta = nullptr;
     QLabel *m_lnSavedPreviewSummary = nullptr;
+    QProgressBar *m_lnSavedPreviewDlBar = nullptr;
+    QPushButton *m_lnSavedDownloadBtn = nullptr;
     QListWidget *m_lnSavedList = nullptr;
     QLabel *m_lnSavedStatusLabel = nullptr;
     QPushButton *m_lnCancelDownloadBtn = nullptr;
@@ -511,6 +504,8 @@ private:
     QLabel *m_dlActiveTitleLabel = nullptr;
     QLabel *m_dlActiveMetaLabel = nullptr;
     QProgressBar *m_dlActiveBar = nullptr;
+    QPushButton *m_dlPauseResumeBtn = nullptr;
+    QPushButton *m_dlRetryFailedBtn = nullptr;
     QPushButton *m_dlCancelActiveBtn = nullptr;
     QPushButton *m_dlClearDoneBtn = nullptr;
     QListWidget *m_dlQueueList = nullptr;
@@ -523,6 +518,7 @@ private:
     QLabel *m_lnDetailCoverLabel = nullptr;
     QLabel *m_lnDetailMetaLabel = nullptr;
     QLabel *m_lnDetailSummaryLabel = nullptr;
+    QProgressBar *m_lnDetailDlBar = nullptr;
     QPushButton *m_lnChFilterAllBtn = nullptr;
     QPushButton *m_lnChFilterUnreadBtn = nullptr;
     QPushButton *m_lnChFilterCachedBtn = nullptr;
@@ -758,8 +754,14 @@ private:
     void markLnNovelAllRead(const QString &novelKey, bool read);
     void startBatchDownloadNovel(const LnNovel &novel, const QVector<LnChapterItem> &subsetChapters = {});
     void startNextDownloadJob();
+    void togglePauseResumeDownload();
+    void retryFailedDownloads();
+    void persistDownloadQueue();
     void refreshDownloadsUi();
     void openDownloadsPane();
+    QString describeNovelRemovalDownloads(const LnNovel &novel, int *cachedChaptersOut = nullptr, qint64 *cachedBytesOut = nullptr, bool *hasEpubOut = nullptr) const;
+    bool removeLnNovelWithOption(const LnNovel &novel, bool deleteOfflineFiles);
+    bool confirmAndRemoveLnNovel(const LnNovel &novel, QWidget *dialogParent = nullptr);
     void showLnChapterContextMenu(int visRow, const QPoint &globalPos, QWidget *menuParent);
     bool exportLnNovelToLocalEpub(const LnNovel &novel, QString *outPath = nullptr, QString *errOut = nullptr);
     QVector<LibraryProfile> calibreLibraries() const;

@@ -470,6 +470,21 @@ exports.default = new MockLnPlugin();
             if ch_num == "404":
                 self._send(404, "text/html; charset=utf-8", b"<html><body><h1>404 Page Not Found</h1></body></html>")
                 return
+            if ch_num == "flaky-1":
+                with STATE_LOCK:
+                    cnt = STATE.get("flaky_hits", 0) + 1
+                    STATE["flaky_hits"] = cnt
+                if cnt == 1:
+                    self._send(503, "text/html; charset=utf-8",
+                               b"<html><body>503 Service Temporarily Unavailable</body></html>",
+                               extra_headers=[("Retry-After", "1")])
+                    return
+                if cnt == 2:
+                    # Cloudflare challenge stub with HTTP 200 -> must be rejected by isValidChapterHtml!
+                    self._send(200, "text/html; charset=utf-8",
+                               b'<html><body><div id="chapter-content">Just a moment... Checking your browser before accessing... Cloudflare Ray ID: 12345</div></body></html>')
+                    return
+                # Attempt 3 -> real valid chapter content!
             with STATE_LOCK:
                 STATE.setdefault("ln_chapter_hits", []).append(ch_num)
             paras = "".join(

@@ -715,6 +715,13 @@ public:
             stage.grab().save(shotDir + QStringLiteral("/duoread_ln_detail_stage.png"));
             deck.switchLnLibrarySubPage(0);
             pumpEvents(120);
+            // Verify enlarged Library showcase card + inline Download All & Remove buttons fit 100% inside 800x520 DP-1!
+            const QPoint dlBtnBR = deck.m_lnSavedDownloadBtn->mapTo(&deck, QPoint(deck.m_lnSavedDownloadBtn->width() - 1, deck.m_lnSavedDownloadBtn->height() - 1));
+            const QPoint rmBtnBR = deck.m_lnRemoveSavedBtn->mapTo(&deck, QPoint(deck.m_lnRemoveSavedBtn->width() - 1, deck.m_lnRemoveSavedBtn->height() - 1));
+            if (!deck.rect().contains(dlBtnBR) || !deck.rect().contains(rmBtnBR)) {
+                return fail(QStringLiteral("Library showcase card buttons clipped outside DP-1 bounds (dl.y=%1, rm.y=%2, h=%3)")
+                                .arg(dlBtnBR.y()).arg(rmBtnBR.y()).arg(deck.height()));
+            }
             deck.grab().save(shotDir + QStringLiteral("/duoread_ln_library.png"));
             deck.switchLnLibrarySubPage(1);
             pumpEvents(120);
@@ -878,6 +885,60 @@ public:
             deck.grab().save(shotDir + QStringLiteral("/duoread_settings_backup.png"));
             deck.switchTab(ReadDeckWindow::TabReader);
             pumpEvents(80);
+        }
+
+        // Verify Smart Resilient Download Engine against flaky chapter (HTTP 503 Retry-After -> Cloudflare stub -> valid HTML)
+        // plus download_queue.json persistence AND Remove Confirmation offline-download verification!
+        {
+            LnNovel savedN = deck.m_lnSavedNovels.first();
+            int verifiedCh = 0;
+            qint64 verifiedBytes = 0;
+            bool verifiedEpub = false;
+            const QString rmInfo = deck.describeNovelRemovalDownloads(savedN, &verifiedCh, &verifiedBytes, &verifiedEpub);
+            if (verifiedCh != 3 || verifiedBytes <= 0 || !verifiedEpub || !rmInfo.contains(QLatin1String("3 downloaded chapters"))) {
+                return fail(QStringLiteral("Remove confirmation download verifier mismatch: ch=%1 bytes=%2 epub=%3 info='%4'")
+                                .arg(verifiedCh).arg(verifiedBytes).arg(verifiedEpub).arg(rmInfo));
+            }
+
+            // Test queue persistence round-trip
+            DownloadJob persistJob;
+            persistJob.novelKey = savedN.uniqueKey();
+            persistJob.libraryId = savedN.libraryId;
+            persistJob.pluginId = savedN.pluginId;
+            persistJob.title = savedN.displayTitle();
+            persistJob.chapters = savedN.chapters;
+            persistJob.totalCount = savedN.chapters.size();
+            persistJob.status = QStringLiteral("Paused");
+            if (!CalibreConfigStore::saveDownloadQueue({persistJob}) ||
+                CalibreConfigStore::loadDownloadQueue().size() != 1) {
+                return fail(QStringLiteral("download_queue.json persistence round-trip failed"));
+            }
+            CalibreConfigStore::saveDownloadQueue({});
+
+            // Test automatic retry past HTTP 503 (Retry-After: 1) + Cloudflare challenge stub rejection!
+            LnChapterItem flakyCh;
+            flakyCh.name = QStringLiteral("Chapter Flaky Resilience Test");
+            flakyCh.path = QStringLiteral("/chapter/flaky-1");
+            const int prevHistSize = deck.m_downloadHistory.size();
+            deck.startBatchDownloadNovel(savedN, {flakyCh});
+            if (!waitUntil([&]() {
+                    return deck.m_activeBatchDownloadKey.isEmpty() &&
+                           deck.m_downloadHistory.size() > prevHistSize;
+                }, 12000)) {
+                return fail(QStringLiteral("Flaky chapter auto-retry download did not finish in time"));
+            }
+            const DownloadJob flakyDone = deck.m_downloadHistory.last();
+            const QString flakyCached = CalibreConfigStore::loadCachedChapterHtml(savedN.uniqueKey(), flakyCh.path);
+            if (flakyDone.status != QLatin1String("Completed") ||
+                flakyDone.retriesUsed < 2 ||
+                !flakyCached.contains(QLatin1String("LN_CH_flaky-1_END_MARKER"))) {
+                return fail(QStringLiteral("Flaky download resilience check failed: status=%1 retries=%2 cachedLen=%3")
+                                .arg(flakyDone.status).arg(flakyDone.retriesUsed).arg(flakyCached.size()));
+            }
+            // Clean up synthetic flaky chapter file so 3-chapter checks below remain exact
+            CalibreConfigStore::removeCachedChapterHtml(savedN.uniqueKey(), flakyCh.path);
+            std::printf("PASS: Smart download resilience (503 Retry-After + Cloudflare stub rejection -> 3rd-attempt recovery, retries=%d), queue persistence & remove-download verification!\n",
+                        flakyDone.retriesUsed);
         }
 
         // Uninstall plugin completely -> verify downloaded chapters STILL read cleanly offline at 0ms!

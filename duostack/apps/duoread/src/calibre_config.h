@@ -13,6 +13,7 @@ public:
     static QString configPath();
     static QString statePath();
     static QString novelHealthPath();
+    static QString downloadQueuePath();
     static QString coverCacheDir();
     static QString offlineBooksDir();
     static QString offlineEpubPath(const QString &bookKey);
@@ -54,7 +55,11 @@ public:
     static bool saveCachedChapterHtml(const QString &novelKey, const QString &chapterPath, const QString &html);
     static bool removeCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
     static int countCachedChaptersForNovel(const QString &novelKey);
+    static qint64 cachedBytesForNovel(const QString &novelKey);
+    static QString formatByteSize(qint64 bytes);
     static int removeCachedChaptersForNovel(const QString &novelKey);
+    static QVector<DownloadJob> loadDownloadQueue();
+    static bool saveDownloadQueue(const QVector<DownloadJob> &queue);
     static QString cleanScrapedText(const QString &raw);
     static bool saveNovelArchivedCover(const QString &novelKey, const QByteArray &bytes);
     static QByteArray loadNovelArchivedCover(const QString &novelKey);

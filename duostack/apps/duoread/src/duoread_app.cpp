@@ -31,6 +31,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProgressBar>
@@ -1786,6 +1787,16 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
         connect(m_lnEngine, &LnReaderEngine::novelHealthProbeFinished, this, &ReadDeckWindow::onLnNovelHealthProbeFinished);
     }
 
+    // Restore any unfinished/paused downloads from a previous session so nothing is lost on restart!
+    m_downloadQueue = CalibreConfigStore::loadDownloadQueue();
+    for (auto &j : m_downloadQueue) {
+        if (j.status == QLatin1String("Downloading") || j.status == QLatin1String("Queued") || j.status.isEmpty()) {
+            j.status = QStringLiteral("Paused");
+            if (j.lastNote.isEmpty())
+                j.lastNote = QStringLiteral("Restored from last session — tap ▶ Resume");
+        }
+    }
+
     rebuildLibrarySwitcherBar();
     updateLibraryHeaderLabel();
     refreshUploadCalibreCombo();
@@ -2656,22 +2667,25 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
     m_calibrePreviewCard = new QFrame(pane);
     m_calibrePreviewCard->setObjectName(QStringLiteral("CardFrame"));
     auto *cpLay = new QHBoxLayout(m_calibrePreviewCard);
-    cpLay->setContentsMargins(10, 8, 10, 8);
-    cpLay->setSpacing(10);
+    cpLay->setContentsMargins(14, 12, 14, 12);
+    cpLay->setSpacing(14);
     m_calibrePreviewCover = new QLabel(m_calibrePreviewCard);
-    m_calibrePreviewCover->setFixedSize(70, 102);
+    m_calibrePreviewCover->setFixedSize(118, 172);
     m_calibrePreviewCover->setAlignment(Qt::AlignCenter);
-    m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(60, duoshared::AppId::DuoRead));
+    m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(92, duoshared::AppId::DuoRead));
     auto *cpText = new QVBoxLayout();
-    cpText->setSpacing(4);
+    cpText->setSpacing(6);
     m_calibrePreviewTitle = new QLabel(QStringLiteral("Select a book on the top screen"), m_calibrePreviewCard);
     m_calibrePreviewTitle->setObjectName(QStringLiteral("SectionHeading"));
-    constrainLabel(m_calibrePreviewTitle);
+    m_calibrePreviewTitle->setStyleSheet(QStringLiteral("font-size: 20px; font-weight: 700;"));
+    constrainBodyLabel(m_calibrePreviewTitle);
     m_calibrePreviewMeta = new QLabel(QStringLiteral("Tap a book on the top screen to preview, or double-tap to open."), m_calibrePreviewCard);
     m_calibrePreviewMeta->setObjectName(QStringLiteral("AccentText"));
-    constrainLabel(m_calibrePreviewMeta);
+    m_calibrePreviewMeta->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 600;"));
+    constrainBodyLabel(m_calibrePreviewMeta);
     m_bookSummaryLabel = new QLabel(QStringLiteral("Pick a book to preview or read."), m_calibrePreviewCard);
     m_bookSummaryLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_bookSummaryLabel->setStyleSheet(QStringLiteral("font-size: 15px;"));
     constrainBodyLabel(m_bookSummaryLabel);
     cpText->addWidget(m_calibrePreviewTitle);
     cpText->addWidget(m_calibrePreviewMeta);
@@ -2875,36 +2889,104 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         filterRow->addWidget(m_lnSavedSortBtn);
         sl->addLayout(filterRow);
 
-        // Row 2: Spacious Selected Novel Preview Card (fills DP-1 cleanly while DSI-1 shows full gallery!)
+        // Row 2: Spacious Selected Novel Showcase Card (fills DP-1 cleanly with large readable text & direct Download controls!)
         m_lnSavedPreviewCard = new QFrame(sub);
         m_lnSavedPreviewCard->setObjectName(QStringLiteral("CardFrame"));
         auto *pcLay = new QHBoxLayout(m_lnSavedPreviewCard);
-        pcLay->setContentsMargins(10, 8, 10, 8);
-        pcLay->setSpacing(10);
+        pcLay->setContentsMargins(14, 10, 14, 10);
+        pcLay->setSpacing(14);
 
+        auto *covCol = new QVBoxLayout();
+        covCol->setSpacing(6);
         m_lnSavedPreviewCover = new QLabel(m_lnSavedPreviewCard);
-        m_lnSavedPreviewCover->setFixedSize(70, 102);
+        m_lnSavedPreviewCover->setFixedSize(118, 172);
         m_lnSavedPreviewCover->setAlignment(Qt::AlignCenter);
-        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(60, duoshared::AppId::DuoRead));
+        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(92, duoshared::AppId::DuoRead));
+
+        m_lnSavedPreviewOfflinePill = new QLabel(QStringLiteral("Offline: —"), m_lnSavedPreviewCard);
+        m_lnSavedPreviewOfflinePill->setAlignment(Qt::AlignCenter);
+        m_lnSavedPreviewOfflinePill->setFixedWidth(118);
+        m_lnSavedPreviewOfflinePill->setWordWrap(true);
+        m_lnSavedPreviewOfflinePill->setStyleSheet(QStringLiteral(
+            "QLabel { font-size: 12px; font-weight: 700; padding: 4px 6px; border-radius: 7px;"
+            " background: rgba(16,185,129,0.12); color: #34D399; border: 1px solid rgba(16,185,129,0.35); }"));
+        covCol->addWidget(m_lnSavedPreviewCover, 0, Qt::AlignHCenter);
+        covCol->addWidget(m_lnSavedPreviewOfflinePill, 0, Qt::AlignHCenter);
+        covCol->addStretch(1);
 
         auto *pcText = new QVBoxLayout();
-        pcText->setSpacing(4);
+        pcText->setSpacing(5);
         m_lnSavedPreviewTitle = new QLabel(QStringLiteral("No saved novels yet"), m_lnSavedPreviewCard);
         m_lnSavedPreviewTitle->setObjectName(QStringLiteral("SectionHeading"));
-        constrainLabel(m_lnSavedPreviewTitle);
+        m_lnSavedPreviewTitle->setStyleSheet(QStringLiteral("font-size: 20px; font-weight: 700;"));
+        constrainBodyLabel(m_lnSavedPreviewTitle);
         m_lnSavedPreviewMeta = new QLabel(QStringLiteral("Open Discover to browse sources or search for novels."), m_lnSavedPreviewCard);
         m_lnSavedPreviewMeta->setObjectName(QStringLiteral("AccentText"));
-        constrainLabel(m_lnSavedPreviewMeta);
+        m_lnSavedPreviewMeta->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 600;"));
+        constrainBodyLabel(m_lnSavedPreviewMeta);
         m_lnSavedPreviewSummary = new QLabel(
-            QStringLiteral("Tap a saved novel on the top screen to inspect its progress & tags, or long-press for actions."),
+            QStringLiteral("Tap a saved novel on the top screen to inspect its synopsis & offline chapters, or long-press for actions."),
             m_lnSavedPreviewCard);
         m_lnSavedPreviewSummary->setObjectName(QStringLiteral("SecondaryText"));
+        m_lnSavedPreviewSummary->setStyleSheet(QStringLiteral("font-size: 15px;"));
         constrainBodyLabel(m_lnSavedPreviewSummary);
+
+        m_lnSavedPreviewDlBar = new QProgressBar(m_lnSavedPreviewCard);
+        m_lnSavedPreviewDlBar->setRange(0, 100);
+        m_lnSavedPreviewDlBar->setValue(0);
+        m_lnSavedPreviewDlBar->setFixedHeight(18);
+        m_lnSavedPreviewDlBar->setTextVisible(true);
+        m_lnSavedPreviewDlBar->hide();
+
+        // Prominent in-card Download & Queue strip right where your eyes rest on the bottom screen!
+        auto *cardDlRow = new QHBoxLayout();
+        cardDlRow->setSpacing(8);
+        m_lnSavedDownloadBtn = new QPushButton(QStringLiteral("⬇  Download All Chapters"), m_lnSavedPreviewCard);
+        m_lnSavedDownloadBtn->setMinimumHeight(40);
+        m_lnSavedDownloadBtn->setEnabled(false);
+        m_lnSavedDownloadBtn->setStyleSheet(QStringLiteral(
+            "QPushButton { font-size: 14px; font-weight: 700; border: 1.5px solid #10B981;"
+            " background: rgba(16,185,129,0.14); color: #34D399; border-radius: 10px; padding: 4px 12px; }"
+            "QPushButton:hover { background: rgba(16,185,129,0.24); }"
+            "QPushButton:disabled { opacity: 0.45; border-color: rgba(148,163,184,0.25); color: #64748B; background: transparent; }"));
+        connect(m_lnSavedDownloadBtn, &QPushButton::clicked, this, [this]() {
+            const int row = m_lnSavedList->currentRow();
+            if (row < 0 || row >= m_lnSavedNovels.size())
+                return;
+            const auto n = m_lnSavedNovels.at(row);
+            const QString key = n.uniqueKey();
+            if (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == key) {
+                openDownloadsPane();
+                return;
+            }
+            if (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == key &&
+                m_downloadQueue.first().status == QLatin1String("Paused")) {
+                togglePauseResumeDownload();
+                return;
+            }
+            if (n.chapters.isEmpty()) {
+                // Fetch novel details first so we have the chapter list, then user can download
+                openLnNovelDetail(n, TabLibrary);
+                return;
+            }
+            startBatchDownloadNovel(n);
+        });
+
+        m_lnDownloadsBtn = new QPushButton(QStringLiteral("⬇  Downloads Queue"), m_lnSavedPreviewCard);
+        m_lnDownloadsBtn->setMinimumHeight(40);
+        m_lnDownloadsBtn->setStyleSheet(QStringLiteral("QPushButton { font-size: 14px; font-weight: 600; padding: 4px 12px; }"));
+        connect(m_lnDownloadsBtn, &QPushButton::clicked, this, &ReadDeckWindow::openDownloadsPane);
+
+        cardDlRow->addWidget(m_lnSavedDownloadBtn, 2);
+        cardDlRow->addWidget(m_lnDownloadsBtn, 1);
+
         pcText->addWidget(m_lnSavedPreviewTitle);
         pcText->addWidget(m_lnSavedPreviewMeta);
         pcText->addWidget(m_lnSavedPreviewSummary, 1);
+        pcText->addWidget(m_lnSavedPreviewDlBar);
+        pcText->addLayout(cardDlRow);
 
-        pcLay->addWidget(m_lnSavedPreviewCover, 0, Qt::AlignTop);
+        pcLay->addLayout(covCol);
         pcLay->addLayout(pcText, 1);
         sl->addWidget(m_lnSavedPreviewCard, 1);
 
@@ -2966,11 +3048,7 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
                 m_lnEngine->fetchNovelDetails(n.libraryId, n.pluginId, n.path);
         });
 
-        m_lnDownloadsBtn = new QPushButton(QStringLiteral("⬇ Downloads"), sub);
-        m_lnDownloadsBtn->setMinimumHeight(42);
-        connect(m_lnDownloadsBtn, &QPushButton::clicked, this, &ReadDeckWindow::openDownloadsPane);
-
-        m_lnRemoveSavedBtn = new QPushButton(QStringLiteral("Remove"), sub);
+        m_lnRemoveSavedBtn = new QPushButton(QStringLiteral("✕ Remove"), sub);
         m_lnRemoveSavedBtn->setObjectName(QStringLiteral("DangerButton"));
         m_lnRemoveSavedBtn->setMinimumHeight(42);
         m_lnRemoveSavedBtn->setEnabled(false);
@@ -2978,9 +3056,7 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
             const int row = m_lnSavedList->currentRow();
             if (row < 0 || row >= m_lnSavedNovels.size())
                 return;
-            const auto n = m_lnSavedNovels.at(row);
-            CalibreConfigStore::removeLnNovel(n.libraryId, n.uniqueKey());
-            refreshLnSavedNovels();
+            confirmAndRemoveLnNovel(m_lnSavedNovels.at(row), this);
         });
 
         m_lnOpenChaptersBtn = new QPushButton(QStringLiteral("Chapters"), sub);
@@ -3008,7 +3084,6 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
 
         foot->addWidget(m_lnRefreshAllBtn);
-        foot->addWidget(m_lnDownloadsBtn);
         foot->addWidget(m_lnRemoveSavedBtn);
         foot->addWidget(m_lnOpenChaptersBtn, 1);
         foot->addWidget(m_lnOpenSavedBtn, 2);
@@ -3035,49 +3110,63 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
         m_lnDetailTitleLabel = new QLabel(QStringLiteral("Novel"), sub);
         m_lnDetailTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
+        m_lnDetailTitleLabel->setStyleSheet(QStringLiteral("font-size: 18px; font-weight: 700;"));
         constrainLabel(m_lnDetailTitleLabel);
         m_lnToggleLibraryBtn = new QPushButton(QStringLiteral("+ Library"), sub);
         m_lnToggleLibraryBtn->setMinimumHeight(36);
         connect(m_lnToggleLibraryBtn, &QPushButton::clicked, this, [this]() {
             if (m_lnActiveNovel.path.isEmpty())
                 return;
-            m_lnActiveNovel.inLibrary = !m_lnActiveNovel.inLibrary;
-            if (m_lnActiveNovel.inLibrary)
+            if (m_lnActiveNovel.inLibrary) {
+                if (confirmAndRemoveLnNovel(m_lnActiveNovel, this)) {
+                    m_lnActiveNovel.inLibrary = false;
+                    populateLnNovelDetailUi();
+                }
+            } else {
+                m_lnActiveNovel.inLibrary = true;
                 CalibreConfigStore::saveLnNovel(m_lnActiveNovel);
-            else
-                CalibreConfigStore::removeLnNovel(m_lnActiveNovel.libraryId, m_lnActiveNovel.uniqueKey());
-            refreshLnSavedNovels();
-            populateLnNovelDetailUi();
+                refreshLnSavedNovels();
+                populateLnNovelDetailUi();
+            }
         });
         top->addWidget(m_lnDetailBackBtn);
         top->addWidget(m_lnDetailTitleLabel, 1);
         top->addWidget(m_lnToggleLibraryBtn);
         sl->addLayout(top);
 
-        // Row 2: Rich Novel Info Card (cover + metadata + synopsis — DSI-1 displays all 808 chapters!)
+        // Row 2: Rich Novel Info Card (large cover + large readable metadata & synopsis — DSI-1 displays chapters!)
         m_lnDetailCard = new QFrame(sub);
         m_lnDetailCard->setObjectName(QStringLiteral("CardFrame"));
         auto *dcLay = new QHBoxLayout(m_lnDetailCard);
-        dcLay->setContentsMargins(10, 8, 10, 8);
-        dcLay->setSpacing(10);
+        dcLay->setContentsMargins(14, 10, 14, 10);
+        dcLay->setSpacing(14);
 
         m_lnDetailCoverLabel = new QLabel(m_lnDetailCard);
-        m_lnDetailCoverLabel->setFixedSize(64, 94);
+        m_lnDetailCoverLabel->setFixedSize(96, 140);
         m_lnDetailCoverLabel->setAlignment(Qt::AlignCenter);
-        m_lnDetailCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(54, duoshared::AppId::DuoRead));
+        m_lnDetailCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
 
         auto *dcText = new QVBoxLayout();
-        dcText->setSpacing(4);
+        dcText->setSpacing(5);
         m_lnDetailMetaLabel = new QLabel(m_lnDetailCard);
         m_lnDetailMetaLabel->setObjectName(QStringLiteral("AccentText"));
-        constrainLabel(m_lnDetailMetaLabel);
+        m_lnDetailMetaLabel->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 600;"));
+        constrainBodyLabel(m_lnDetailMetaLabel);
         m_lnDetailSummaryLabel = new QLabel(
             QStringLiteral("Select a chapter on the top screen (drag the side bar for fuzzy chapter jump), or double-tap to read."),
             m_lnDetailCard);
         m_lnDetailSummaryLabel->setObjectName(QStringLiteral("SecondaryText"));
+        m_lnDetailSummaryLabel->setStyleSheet(QStringLiteral("font-size: 15px;"));
         constrainBodyLabel(m_lnDetailSummaryLabel);
+        m_lnDetailDlBar = new QProgressBar(m_lnDetailCard);
+        m_lnDetailDlBar->setRange(0, 100);
+        m_lnDetailDlBar->setValue(0);
+        m_lnDetailDlBar->setFixedHeight(18);
+        m_lnDetailDlBar->setTextVisible(true);
+        m_lnDetailDlBar->hide();
         dcText->addWidget(m_lnDetailMetaLabel);
         dcText->addWidget(m_lnDetailSummaryLabel, 1);
+        dcText->addWidget(m_lnDetailDlBar);
 
         dcLay->addWidget(m_lnDetailCoverLabel, 0, Qt::AlignTop);
         dcLay->addLayout(dcText, 1);
@@ -3160,11 +3249,15 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
         sl->addWidget(m_lnChaptersList, 1);
 
-        // Row 4: Spacious Bottom Action Row (always 100% visible inside DP-1 800x520!)
+        // Row 4: Spacious Bottom Action Row (prominent Download All + Read Chapter always 100% visible inside DP-1!)
         auto *foot = new QHBoxLayout();
         foot->setSpacing(6);
-        m_lnDownloadChaptersBtn = new QPushButton(QStringLiteral("⬇ Download All"), sub);
-        m_lnDownloadChaptersBtn->setMinimumHeight(42);
+        m_lnDownloadChaptersBtn = new QPushButton(QStringLiteral("⬇  Download All"), sub);
+        m_lnDownloadChaptersBtn->setMinimumHeight(44);
+        m_lnDownloadChaptersBtn->setStyleSheet(QStringLiteral(
+            "QPushButton { font-size: 14px; font-weight: 700; border: 1.5px solid #10B981;"
+            " background: rgba(16,185,129,0.14); color: #34D399; border-radius: 10px; padding: 4px 12px; }"
+            "QPushButton:hover { background: rgba(16,185,129,0.24); }"));
         connect(m_lnDownloadChaptersBtn, &QPushButton::clicked, this, [this]() {
             if (m_lnActiveNovel.chapters.isEmpty())
                 return;
@@ -3177,11 +3270,11 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
 
         m_lnDetailDownloadsBtn = new QPushButton(QStringLiteral("⬇ Queue"), sub);
-        m_lnDetailDownloadsBtn->setMinimumHeight(42);
+        m_lnDetailDownloadsBtn->setMinimumHeight(44);
         connect(m_lnDetailDownloadsBtn, &QPushButton::clicked, this, &ReadDeckWindow::openDownloadsPane);
 
         m_lnRefreshNovelBtn = new QPushButton(QStringLiteral("↻"), sub);
-        m_lnRefreshNovelBtn->setMinimumSize(44, 42);
+        m_lnRefreshNovelBtn->setMinimumSize(44, 44);
         connect(m_lnRefreshNovelBtn, &QPushButton::clicked, this, [this]() {
             if (m_lnActiveNovel.path.isEmpty())
                 return;
@@ -3191,7 +3284,7 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
 
         m_lnReadChapterBtn = new QPushButton(QStringLiteral("▶ Read Chapter"), sub);
         m_lnReadChapterBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnReadChapterBtn->setMinimumHeight(42);
+        m_lnReadChapterBtn->setMinimumHeight(44);
         connect(m_lnReadChapterBtn, &QPushButton::clicked, this, [this]() {
             if (m_lnActiveNovel.chapters.isEmpty())
                 return;
@@ -3203,15 +3296,15 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
                                 (chIdx == m_lnActiveNovel.lastChapter) ? m_lnActiveNovel.lastScrollRatio : 0.0);
         });
 
-        foot->addWidget(m_lnDownloadChaptersBtn);
-        foot->addWidget(m_lnDetailDownloadsBtn);
+        foot->addWidget(m_lnDownloadChaptersBtn, 2);
+        foot->addWidget(m_lnDetailDownloadsBtn, 1);
         foot->addWidget(m_lnRefreshNovelBtn);
         foot->addWidget(m_lnReadChapterBtn, 2);
         sl->addLayout(foot);
         m_lnSubStack->addWidget(sub);
     }
 
-    // --- Sub 2: Active Downloads Queue & Offline Archive Manager ---
+    // --- Sub 2: Active Downloads Queue & Smart Offline Recovery Manager ---
     {
         auto *sub = new QWidget(m_lnSubStack);
         auto *sl = new QVBoxLayout(sub);
@@ -3227,7 +3320,12 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
         auto *dlTitle = new QLabel(QStringLiteral("⬇ Active Downloads & Offline Queue"), sub);
         dlTitle->setObjectName(QStringLiteral("SectionHeading"));
-        m_dlClearDoneBtn = new QPushButton(QStringLiteral("Clear Finished"), sub);
+        dlTitle->setStyleSheet(QStringLiteral("font-size: 17px; font-weight: 700;"));
+        m_dlRetryFailedBtn = new QPushButton(QStringLiteral("↻ Retry Failed"), sub);
+        m_dlRetryFailedBtn->setMinimumHeight(36);
+        m_dlRetryFailedBtn->setEnabled(false);
+        connect(m_dlRetryFailedBtn, &QPushButton::clicked, this, &ReadDeckWindow::retryFailedDownloads);
+        m_dlClearDoneBtn = new QPushButton(QStringLiteral("Clear History"), sub);
         m_dlClearDoneBtn->setMinimumHeight(36);
         connect(m_dlClearDoneBtn, &QPushButton::clicked, this, [this]() {
             m_downloadHistory.clear();
@@ -3235,41 +3333,60 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
         top->addWidget(m_dlBackBtn);
         top->addWidget(dlTitle, 1);
+        top->addWidget(m_dlRetryFailedBtn);
         top->addWidget(m_dlClearDoneBtn);
         sl->addLayout(top);
 
-        // Active Download Card with real progress bar + Cancel
+        // Active Download Card with real progress bar + Pause/Resume + Cancel + Smart Retry Status
         auto *activeCard = new QFrame(sub);
         activeCard->setObjectName(QStringLiteral("CardFrame"));
         auto *acLay = new QVBoxLayout(activeCard);
-        acLay->setContentsMargins(12, 8, 12, 8);
-        acLay->setSpacing(6);
+        acLay->setContentsMargins(14, 10, 14, 10);
+        acLay->setSpacing(7);
 
         auto *acTop = new QHBoxLayout();
+        acTop->setSpacing(8);
         m_dlActiveTitleLabel = new QLabel(QStringLiteral("No active downloads"), activeCard);
         m_dlActiveTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
+        m_dlActiveTitleLabel->setStyleSheet(QStringLiteral("font-size: 17px; font-weight: 700;"));
         constrainLabel(m_dlActiveTitleLabel);
+
+        m_dlPauseResumeBtn = new QPushButton(QStringLiteral("⏸ Pause"), activeCard);
+        m_dlPauseResumeBtn->setMinimumHeight(36);
+        m_dlPauseResumeBtn->setEnabled(false);
+        connect(m_dlPauseResumeBtn, &QPushButton::clicked, this, &ReadDeckWindow::togglePauseResumeDownload);
+
         m_dlCancelActiveBtn = new QPushButton(QStringLiteral("⏹ Cancel"), activeCard);
         m_dlCancelActiveBtn->setObjectName(QStringLiteral("DangerButton"));
-        m_dlCancelActiveBtn->setMinimumHeight(34);
+        m_dlCancelActiveBtn->setMinimumHeight(36);
         m_dlCancelActiveBtn->setEnabled(false);
         connect(m_dlCancelActiveBtn, &QPushButton::clicked, this, [this]() {
-            if (m_lnEngine && !m_activeBatchDownloadKey.isEmpty())
+            if (m_lnEngine && !m_activeBatchDownloadKey.isEmpty()) {
                 m_lnEngine->cancelDownloadAll();
+            } else if (!m_downloadQueue.isEmpty()) {
+                DownloadJob cancelled = m_downloadQueue.takeFirst();
+                cancelled.status = QStringLiteral("Cancelled");
+                cancelled.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+                m_downloadHistory.append(cancelled);
+                persistDownloadQueue();
+                refreshDownloadsUi();
+            }
         });
         acTop->addWidget(m_dlActiveTitleLabel, 1);
+        acTop->addWidget(m_dlPauseResumeBtn);
         acTop->addWidget(m_dlCancelActiveBtn);
 
         m_dlActiveMetaLabel = new QLabel(
-            QStringLiteral("Tap Download All inside any novel (or long-press a novel/chapter) to save offline copies."), activeCard);
+            QStringLiteral("Auto-retries flaky chapters (3× backoff + cool-down pass) & auto-pauses if Wi-Fi drops."), activeCard);
         m_dlActiveMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
-        constrainLabel(m_dlActiveMetaLabel);
+        m_dlActiveMetaLabel->setStyleSheet(QStringLiteral("font-size: 14px;"));
+        constrainBodyLabel(m_dlActiveMetaLabel);
 
         m_dlActiveBar = new QProgressBar(activeCard);
         m_dlActiveBar->setRange(0, 100);
         m_dlActiveBar->setValue(0);
         m_dlActiveBar->setTextVisible(true);
-        m_dlActiveBar->setFixedHeight(22);
+        m_dlActiveBar->setFixedHeight(24);
 
         acLay->addLayout(acTop);
         acLay->addWidget(m_dlActiveMetaLabel);
@@ -3280,7 +3397,8 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         constrainListWidget(m_dlQueueList);
         sl->addWidget(m_dlQueueList, 1);
 
-        m_dlSummaryLabel = new QLabel(QStringLiteral("Offline chapters are stored permanently in ~/DuoLibrary/Novels/chapters/"), sub);
+        m_dlSummaryLabel = new QLabel(
+            QStringLiteral("Offline chapters save atomically to ~/DuoLibrary/Novels/chapters/ and resume seamlessly after restarts."), sub);
         m_dlSummaryLabel->setObjectName(QStringLiteral("SecondaryText"));
         constrainLabel(m_dlSummaryLabel);
         sl->addWidget(m_dlSummaryLabel);
@@ -3301,13 +3419,15 @@ QWidget *ReadDeckWindow::createLocalEpubsPane(QWidget *parent) {
     m_localPreviewCard = new QFrame(pane);
     m_localPreviewCard->setObjectName(QStringLiteral("CardFrame"));
     auto *lpLay = new QVBoxLayout(m_localPreviewCard);
-    lpLay->setContentsMargins(14, 14, 14, 14);
-    lpLay->setSpacing(8);
+    lpLay->setContentsMargins(16, 14, 16, 14);
+    lpLay->setSpacing(10);
     m_localPreviewTitle = new QLabel(QStringLiteral("Local EPUB Library"), m_localPreviewCard);
     m_localPreviewTitle->setObjectName(QStringLiteral("SectionHeading"));
-    constrainLabel(m_localPreviewTitle);
+    m_localPreviewTitle->setStyleSheet(QStringLiteral("font-size: 20px; font-weight: 700;"));
+    constrainBodyLabel(m_localPreviewTitle);
     m_localPreviewMeta = new QLabel(QStringLiteral("Select an EPUB on the top screen, or double-tap to read."), m_localPreviewCard);
     m_localPreviewMeta->setObjectName(QStringLiteral("SecondaryText"));
+    m_localPreviewMeta->setStyleSheet(QStringLiteral("font-size: 15px;"));
     constrainBodyLabel(m_localPreviewMeta);
     lpLay->addWidget(m_localPreviewTitle);
     lpLay->addWidget(m_localPreviewMeta, 1);
@@ -5026,26 +5146,26 @@ void ReadDeckWindow::updateCalibrePreviewCard(int row) {
         m_calibrePreviewTitle->setText(QStringLiteral("No books shown"));
         m_calibrePreviewMeta->setText(QStringLiteral("Browse Catalog, New, Offline Copies, or search above."));
         m_bookSummaryLabel->setText(QString());
-        m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+        m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(92, duoshared::AppId::DuoRead));
         return;
     }
     const auto &b = m_books.at(row);
-    m_calibrePreviewTitle->setText(b.displayTitle());
+    m_calibrePreviewTitle->setText(elideClean(b.displayTitle(), 76));
     QStringList meta;
     if (!b.author.isEmpty()) meta.append(b.author);
     if (b.isSubsection) meta.append(QStringLiteral("Shelf"));
-    if (b.isDownloadedOffline) meta.append(QStringLiteral("Offline Ready"));
+    if (b.isDownloadedOffline) meta.append(QStringLiteral("✓ Offline Ready"));
     if (b.isRead) meta.append(QStringLiteral("✓ Read"));
     else if (b.lastChapter > 0) meta.append(QStringLiteral("Ch %1").arg(b.lastChapter + 1));
     m_calibrePreviewMeta->setText(meta.isEmpty() ? QStringLiteral("Calibre-Web OPDS") : meta.join(QStringLiteral("  ·  ")));
     m_bookSummaryLabel->setText(b.summary.isEmpty()
                                     ? QStringLiteral("Tap Open Book below (or double-tap on top screen) to start reading.")
-                                    : elideClean(b.summary, 240));
+                                    : elideClean(b.summary, 320));
     const QString key = b.uniqueKey();
     if (m_coverPixmaps.contains(key))
-        m_calibrePreviewCover->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(70, 102), 6));
+        m_calibrePreviewCover->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(118, 172), 8));
     else
-        m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(60, duoshared::AppId::DuoRead));
+        m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(92, duoshared::AppId::DuoRead));
 }
 
 void ReadDeckWindow::updateLnSavedPreviewCard(int row) {
@@ -5053,6 +5173,7 @@ void ReadDeckWindow::updateLnSavedPreviewCard(int row) {
     if (m_lnOpenSavedBtn) m_lnOpenSavedBtn->setEnabled(valid);
     if (m_lnOpenChaptersBtn) m_lnOpenChaptersBtn->setEnabled(valid);
     if (m_lnRemoveSavedBtn) m_lnRemoveSavedBtn->setEnabled(valid);
+    if (m_lnSavedDownloadBtn) m_lnSavedDownloadBtn->setEnabled(valid);
     if (!m_lnSavedPreviewTitle)
         return;
     if (!valid) {
@@ -5063,38 +5184,67 @@ void ReadDeckWindow::updateLnSavedPreviewCard(int row) {
                                           ? QStringLiteral("Open Discover to browse sources or search novels.")
                                           : QStringLiteral("Try switching filter to All above."));
         m_lnSavedPreviewSummary->setText(QStringLiteral("Double-tap any novel on the top screen to open its chapter list."));
-        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(92, duoshared::AppId::DuoRead));
+        if (m_lnSavedPreviewOfflinePill) {
+            m_lnSavedPreviewOfflinePill->setText(QStringLiteral("Offline: —"));
+            m_lnSavedPreviewOfflinePill->setStyleSheet(QStringLiteral(
+                "QLabel { font-size: 12px; font-weight: 700; padding: 4px 6px; border-radius: 7px;"
+                " background: rgba(148,163,184,0.10); color: #94A3B8; border: 1px solid rgba(148,163,184,0.22); }"));
+        }
+        if (m_lnSavedPreviewDlBar) m_lnSavedPreviewDlBar->hide();
+        if (m_lnSavedDownloadBtn) m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Download All Chapters"));
         if (m_lnOpenSavedBtn) m_lnOpenSavedBtn->setText(QStringLiteral("▶ Continue"));
         return;
     }
     const auto &n = m_lnSavedNovels.at(row);
-    m_lnSavedPreviewTitle->setText((n.favorite ? QStringLiteral("★ ") : QString()) + n.displayTitle());
+    const QString key = n.uniqueKey();
+    const int totalCh = n.chapters.size();
+    const int dlCh = totalCh > 0 ? n.downloadedCount() : CalibreConfigStore::countCachedChaptersForNovel(key);
+    const qint64 dlBytes = dlCh > 0 ? CalibreConfigStore::cachedBytesForNovel(key) : 0;
+    const bool hasEpub = !n.exportedEpubPath.isEmpty() && QFileInfo::exists(n.exportedEpubPath);
+
+    m_lnSavedPreviewTitle->setText(elideClean((n.favorite ? QStringLiteral("★ ") : QString()) + n.displayTitle(), 76));
     QStringList meta;
     if (!n.pluginName.isEmpty()) meta.append(n.pluginName);
     if (!n.author.isEmpty()) meta.append(n.author);
     if (!n.status.isEmpty() && n.status != QLatin1String("Unknown")) meta.append(n.status);
-    if (!n.chapters.isEmpty()) {
-        meta.append(QStringLiteral("%1 ch (%2 unread)").arg(n.chapters.size()).arg(n.unreadCount()));
-        const int dl = n.downloadedCount();
-        if (dl > 0) {
-            meta.append(dl == n.chapters.size()
-                            ? QStringLiteral("Offline ✓")
-                            : QStringLiteral("%1/%2 offline").arg(dl).arg(n.chapters.size()));
-        }
-    }
-    if (!n.exportedEpubPath.isEmpty() && QFileInfo::exists(n.exportedEpubPath))
-        meta.append(QStringLiteral("EPUB Saved"));
+    if (totalCh > 0)
+        meta.append(QStringLiteral("%1 ch (%2 unread)").arg(totalCh).arg(n.unreadCount()));
+    if (hasEpub)
+        meta.append(QStringLiteral("EPUB ✓"));
     if (!n.uploadedCalibreBookId.isEmpty() || n.uploadedAtEpochMs > 0)
         meta.append(QStringLiteral("Calibre ✓"));
     m_lnSavedPreviewMeta->setText(meta.join(QStringLiteral("  ·  ")));
+
+    if (m_lnSavedPreviewOfflinePill) {
+        if (totalCh > 0 && dlCh >= totalCh) {
+            m_lnSavedPreviewOfflinePill->setText(
+                QStringLiteral("✓ %1/%2 Offline\n%3").arg(dlCh).arg(totalCh).arg(CalibreConfigStore::formatByteSize(dlBytes)));
+            m_lnSavedPreviewOfflinePill->setStyleSheet(QStringLiteral(
+                "QLabel { font-size: 12px; font-weight: 700; padding: 4px 6px; border-radius: 7px;"
+                " background: rgba(16,185,129,0.16); color: #34D399; border: 1px solid rgba(16,185,129,0.45); }"));
+        } else if (dlCh > 0) {
+            m_lnSavedPreviewOfflinePill->setText(
+                QStringLiteral("⬇ %1/%2 Offline\n%3").arg(dlCh).arg(std::max(totalCh, dlCh)).arg(CalibreConfigStore::formatByteSize(dlBytes)));
+            m_lnSavedPreviewOfflinePill->setStyleSheet(QStringLiteral(
+                "QLabel { font-size: 12px; font-weight: 700; padding: 4px 6px; border-radius: 7px;"
+                " background: rgba(16,185,129,0.12); color: #6EE7B7; border: 1px solid rgba(16,185,129,0.32); }"));
+        } else {
+            m_lnSavedPreviewOfflinePill->setText(QStringLiteral("Online Only\n0 offline"));
+            m_lnSavedPreviewOfflinePill->setStyleSheet(QStringLiteral(
+                "QLabel { font-size: 12px; font-weight: 600; padding: 4px 6px; border-radius: 7px;"
+                " background: rgba(148,163,184,0.10); color: #94A3B8; border: 1px solid rgba(148,163,184,0.25); }"));
+        }
+    }
+
     const QString tagDetails = formatNovelTagsDetailed(n);
     QString summaryText = n.summary.isEmpty()
-                              ? QStringLiteral("Long-press on top screen for Tags, Favorite, Mark Read, Download All, Export EPUB, or Remove.")
-                              : elideClean(n.summary, 220);
+                              ? QStringLiteral("Tap Download All below to save chapters offline, or open Chapters to pick specific chapters.")
+                              : elideClean(n.summary, 290);
     if (!tagDetails.isEmpty())
         summaryText = QStringLiteral("🏷 %1\n%2").arg(tagDetails, summaryText);
     m_lnSavedPreviewSummary->setText(summaryText);
-    const QString key = n.uniqueKey();
+
     if (!m_coverPixmaps.contains(key)) {
         const QByteArray archived = CalibreConfigStore::loadNovelArchivedCover(key);
         QPixmap px;
@@ -5102,9 +5252,44 @@ void ReadDeckWindow::updateLnSavedPreviewCard(int row) {
             m_coverPixmaps.insert(key, px);
     }
     if (m_coverPixmaps.contains(key))
-        m_lnSavedPreviewCover->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(70, 102), 6));
+        m_lnSavedPreviewCover->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(118, 172), 8));
     else
-        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(60, duoshared::AppId::DuoRead));
+        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(92, duoshared::AppId::DuoRead));
+
+    // Sync inline Download button & live progress bar for THIS selected novel
+    const bool downloadingThis = (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == key);
+    const bool pausedThis = (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == key &&
+                             m_downloadQueue.first().status == QLatin1String("Paused"));
+    if (m_lnSavedPreviewDlBar) {
+        if ((downloadingThis || pausedThis) && !m_downloadQueue.isEmpty()) {
+            const auto &job = m_downloadQueue.first();
+            m_lnSavedPreviewDlBar->setRange(0, std::max(1, job.totalCount));
+            m_lnSavedPreviewDlBar->setValue(job.doneCount);
+            m_lnSavedPreviewDlBar->setFormat(
+                pausedThis ? QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount)
+                           : QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount));
+            m_lnSavedPreviewDlBar->show();
+        } else {
+            m_lnSavedPreviewDlBar->hide();
+        }
+    }
+    if (m_lnSavedDownloadBtn) {
+        if (downloadingThis && !m_downloadQueue.isEmpty()) {
+            const auto &job = m_downloadQueue.first();
+            const int pct = (job.totalCount > 0) ? std::clamp((job.doneCount * 100) / job.totalCount, 0, 100) : 0;
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Downloading %1% (View)").arg(pct));
+        } else if (pausedThis) {
+            m_lnSavedDownloadBtn->setText(QStringLiteral("▶  Resume Download"));
+        } else if (totalCh == 0) {
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Fetch & Download"));
+        } else if (dlCh >= totalCh) {
+            m_lnSavedDownloadBtn->setText(QStringLiteral("✓  All %1 Ch Offline (Verify)").arg(totalCh));
+        } else if (dlCh > 0) {
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Download Remaining (%1)").arg(totalCh - dlCh));
+        } else {
+            m_lnSavedDownloadBtn->setText(QStringLiteral("⬇  Download All (%1 ch)").arg(totalCh));
+        }
+    }
     if (m_lnOpenSavedBtn) {
         if (!n.chapters.isEmpty() && n.lastChapter > 0)
             m_lnOpenSavedBtn->setText(QStringLiteral("▶ Resume Ch %1").arg(n.lastChapter + 1));
@@ -5694,24 +5879,28 @@ void ReadDeckWindow::openLnNovelDetail(const LnNovel &novel, int returnTab) {
 
 void ReadDeckWindow::populateLnNovelDetailUi() {
     m_lnDetailTitleLabel->setText(m_lnActiveNovel.displayTitle());
+    const QString key = m_lnActiveNovel.uniqueKey();
+    const int totalCh = m_lnActiveNovel.chapters.size();
+    const int dlCount = m_lnActiveNovel.downloadedCount();
+    const qint64 dlBytes = dlCount > 0 ? CalibreConfigStore::cachedBytesForNovel(key) : 0;
+
     QStringList meta;
     if (!m_lnActiveNovel.pluginName.isEmpty()) meta.append(m_lnActiveNovel.pluginName);
     if (!m_lnActiveNovel.author.isEmpty()) meta.append(m_lnActiveNovel.author);
     if (!m_lnActiveNovel.status.isEmpty() && m_lnActiveNovel.status != QLatin1String("Unknown"))
         meta.append(m_lnActiveNovel.status);
-    meta.append(QStringLiteral("%1 ch (%2 unread)").arg(m_lnActiveNovel.chapters.size()).arg(m_lnActiveNovel.unreadCount()));
-    const int dlCount = m_lnActiveNovel.downloadedCount();
+    meta.append(QStringLiteral("%1 ch (%2 unread)").arg(totalCh).arg(m_lnActiveNovel.unreadCount()));
     if (dlCount > 0) {
-        meta.append(dlCount >= m_lnActiveNovel.chapters.size()
-                        ? QStringLiteral("✓ Offline")
-                        : QStringLiteral("☑ %1/%2 offline").arg(dlCount).arg(m_lnActiveNovel.chapters.size()));
+        meta.append(dlCount >= totalCh
+                        ? QStringLiteral("✓ Offline (%1)").arg(CalibreConfigStore::formatByteSize(dlBytes))
+                        : QStringLiteral("☑ %1/%2 offline (%3)").arg(dlCount).arg(totalCh).arg(CalibreConfigStore::formatByteSize(dlBytes)));
     }
     m_lnDetailMetaLabel->setText(meta.join(QStringLiteral("  ·  ")));
 
-    QString body = elideClean(m_lnActiveNovel.summary, 240);
+    QString body = elideClean(m_lnActiveNovel.summary, 320);
     if (!m_lnActiveNovel.genres.trimmed().isEmpty()) {
         body = QStringLiteral("Genres: %1\n%2")
-                   .arg(elideClean(m_lnActiveNovel.genres, 90),
+                   .arg(elideClean(m_lnActiveNovel.genres, 96),
                         body.isEmpty() ? QStringLiteral("Drag the top screen's side bar to jump chapters.") : body);
     } else if (body.isEmpty()) {
         body = QStringLiteral("Tap a chapter on the top screen, or long-press a chapter for offline download options.");
@@ -5719,19 +5908,37 @@ void ReadDeckWindow::populateLnNovelDetailUi() {
     m_lnDetailSummaryLabel->setText(body);
     m_lnToggleLibraryBtn->setText(m_lnActiveNovel.inLibrary ? QStringLiteral("★ In Library") : QStringLiteral("+ Library"));
 
-    const QString key = m_lnActiveNovel.uniqueKey();
     if (m_coverPixmaps.contains(key)) {
-        m_lnDetailCoverLabel->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(64, 94), 6));
+        m_lnDetailCoverLabel->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(96, 140), 7));
     } else {
-        m_lnDetailCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(54, duoshared::AppId::DuoRead));
+        m_lnDetailCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
         if (m_client && !m_lnActiveNovel.cover.isEmpty())
             m_client->requestCover(key, m_lnActiveNovel.cover);
     }
+    const bool isDownloadingThis = (!m_activeBatchDownloadKey.isEmpty() && m_activeBatchDownloadKey == key);
+    if (m_lnDetailDlBar) {
+        if (isDownloadingThis && !m_downloadQueue.isEmpty()) {
+            const auto &job = m_downloadQueue.first();
+            m_lnDetailDlBar->setRange(0, std::max(1, job.totalCount));
+            m_lnDetailDlBar->setValue(job.doneCount);
+            m_lnDetailDlBar->setFormat(QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount));
+            m_lnDetailDlBar->show();
+        } else {
+            m_lnDetailDlBar->hide();
+        }
+    }
     if (m_lnDownloadChaptersBtn) {
-        const bool isDownloadingThis = (!m_activeBatchDownloadKey.isEmpty() &&
-                                        m_activeBatchDownloadKey == m_lnActiveNovel.uniqueKey());
-        m_lnDownloadChaptersBtn->setText(
-            isDownloadingThis ? QStringLiteral("⏹ Cancel Download") : QStringLiteral("⬇ Download All"));
+        if (isDownloadingThis) {
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("⏹ Cancel Download"));
+        } else if (totalCh > 0 && dlCount >= totalCh) {
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("✓ All %1 Offline").arg(totalCh));
+        } else if (dlCount > 0 && totalCh > dlCount) {
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("⬇ Download Remaining (%1)").arg(totalCh - dlCount));
+        } else if (totalCh > 0) {
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("⬇ Download All (%1)").arg(totalCh));
+        } else {
+            m_lnDownloadChaptersBtn->setText(QStringLiteral("⬇ Download All"));
+        }
     }
     rebuildVisibleChaptersList();
 }
@@ -6380,6 +6587,10 @@ void ReadDeckWindow::markLnNovelAllRead(const QString &novelKey, bool read) {
     }
 }
 
+void ReadDeckWindow::persistDownloadQueue() {
+    CalibreConfigStore::saveDownloadQueue(m_downloadQueue);
+}
+
 void ReadDeckWindow::startBatchDownloadNovel(const LnNovel &novel, const QVector<LnChapterItem> &subsetChapters) {
     const QVector<LnChapterItem> targetCh = subsetChapters.isEmpty() ? novel.chapters : subsetChapters;
     if (!m_lnEngine || targetCh.isEmpty())
@@ -6398,8 +6609,15 @@ void ReadDeckWindow::startBatchDownloadNovel(const LnNovel &novel, const QVector
     const QString nKey = target.uniqueKey();
 
     // Avoid duplicate queued entry for the exact same novel (unless subset)
-    for (const auto &j : m_downloadQueue) {
-        if (j.novelKey == nKey && subsetChapters.isEmpty()) {
+    for (int i = 0; i < m_downloadQueue.size(); ++i) {
+        if (m_downloadQueue.at(i).novelKey == nKey && subsetChapters.isEmpty()) {
+            if (m_downloadQueue.at(i).status == QLatin1String("Paused") && m_activeBatchDownloadKey.isEmpty()) {
+                // Resume the paused job cleanly!
+                if (i > 0)
+                    m_downloadQueue.move(i, 0);
+                startNextDownloadJob();
+                return;
+            }
             if (m_lnSavedStatusLabel)
                 m_lnSavedStatusLabel->setText(QStringLiteral("\"%1\" is already in the download queue.").arg(target.displayTitle()));
             refreshDownloadsUi();
@@ -6419,8 +6637,12 @@ void ReadDeckWindow::startBatchDownloadNovel(const LnNovel &novel, const QVector
     job.status = QStringLiteral("Queued");
     job.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
     m_downloadQueue.append(job);
+    persistDownloadQueue();
 
     if (m_activeBatchDownloadKey.isEmpty()) {
+        // If head job is paused, move newly requested job to front OR resume head
+        if (m_downloadQueue.size() > 1 && m_downloadQueue.first().status == QLatin1String("Paused"))
+            m_downloadQueue.move(m_downloadQueue.size() - 1, 0);
         startNextDownloadJob();
     } else {
         const QString msg = QStringLiteral("Queued \"%1\" (%2 ch · #%3 in queue)")
@@ -6438,9 +6660,15 @@ void ReadDeckWindow::startNextDownloadJob() {
     }
     DownloadJob &job = m_downloadQueue.first();
     job.status = QStringLiteral("Downloading");
-    job.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+    job.lastNote.clear();
+    job.failedChapters.clear();
+    job.failedCount = 0;
+    job.retriesUsed = 0;
+    job.startedAtMs = QDateTime::currentMSecsSinceEpoch();
+    job.updatedAtMs = job.startedAtMs;
     m_activeBatchDownloadKey = job.novelKey;
     m_activeBatchDownloadTitle = job.title;
+    persistDownloadQueue();
     setLoading(true);
     if (m_lnCancelDownloadBtn)
         m_lnCancelDownloadBtn->show();
@@ -6456,6 +6684,52 @@ void ReadDeckWindow::startNextDownloadJob() {
     refreshDownloadsUi();
 
     m_lnEngine->downloadAllChapters(job.libraryId, job.pluginId, job.novelKey, job.chapters);
+}
+
+void ReadDeckWindow::togglePauseResumeDownload() {
+    if (!m_lnEngine)
+        return;
+    if (!m_activeBatchDownloadKey.isEmpty()) {
+        if (!m_downloadQueue.isEmpty())
+            m_downloadQueue.first().lastNote = QStringLiteral("Pausing after current request…");
+        m_lnEngine->pauseDownloadAll();
+        refreshDownloadsUi();
+        return;
+    }
+    if (!m_downloadQueue.isEmpty()) {
+        startNextDownloadJob();
+    }
+}
+
+void ReadDeckWindow::retryFailedDownloads() {
+    int requeued = 0;
+    for (int i = m_downloadHistory.size() - 1; i >= 0; --i) {
+        const auto &h = m_downloadHistory.at(i);
+        if (h.failedChapters.isEmpty() && h.status != QLatin1String("Failed") && h.status != QLatin1String("Partial"))
+            continue;
+        QVector<LnChapterItem> retryCh = h.failedChapters.isEmpty() ? h.chapters : h.failedChapters;
+        if (retryCh.isEmpty())
+            continue;
+        DownloadJob job;
+        job.novelKey = h.novelKey;
+        job.libraryId = h.libraryId;
+        job.pluginId = h.pluginId;
+        job.title = QStringLiteral("Retry: %1 (%2 ch)").arg(h.title).arg(retryCh.size());
+        job.chapters = retryCh;
+        job.totalCount = retryCh.size();
+        job.status = QStringLiteral("Queued");
+        job.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+        m_downloadQueue.append(job);
+        m_downloadHistory.removeAt(i);
+        ++requeued;
+    }
+    if (requeued > 0) {
+        persistDownloadQueue();
+        if (m_activeBatchDownloadKey.isEmpty())
+            startNextDownloadJob();
+        else
+            refreshDownloadsUi();
+    }
 }
 
 void ReadDeckWindow::openDownloadsPane() {
@@ -6474,55 +6748,216 @@ void ReadDeckWindow::openDownloadsPane() {
     switchLnLibrarySubPage(2);
 }
 
+QString ReadDeckWindow::describeNovelRemovalDownloads(const LnNovel &novel,
+                                                      int *cachedChaptersOut,
+                                                      qint64 *cachedBytesOut,
+                                                      bool *hasEpubOut) const {
+    const QString key = novel.uniqueKey();
+    const int cached = CalibreConfigStore::countCachedChaptersForNovel(key);
+    const qint64 bytes = cached > 0 ? CalibreConfigStore::cachedBytesForNovel(key) : 0;
+    const bool hasEpub = !novel.exportedEpubPath.isEmpty() && QFileInfo::exists(novel.exportedEpubPath);
+    if (cachedChaptersOut) *cachedChaptersOut = cached;
+    if (cachedBytesOut) *cachedBytesOut = bytes;
+    if (hasEpubOut) *hasEpubOut = hasEpub;
+
+    QStringList lines;
+    if (cached > 0) {
+        lines.append(QStringLiteral("• %1 downloaded chapters stored offline (%2)")
+                         .arg(cached)
+                         .arg(CalibreConfigStore::formatByteSize(bytes)));
+    } else {
+        lines.append(QStringLiteral("• 0 downloaded chapters on disk"));
+    }
+    if (hasEpub) {
+        lines.append(QStringLiteral("• Exported EPUB: %1").arg(QFileInfo(novel.exportedEpubPath).fileName()));
+    }
+    for (const auto &j : m_downloadQueue) {
+        if (j.novelKey == key) {
+            lines.append(QStringLiteral("• Currently in download queue (%1) — will be cancelled").arg(j.status));
+            break;
+        }
+    }
+    return QStringLiteral("Offline downloads verified:\n") + lines.join(QLatin1Char('\n'));
+}
+
+bool ReadDeckWindow::removeLnNovelWithOption(const LnNovel &novel, bool deleteOfflineFiles) {
+    const QString key = novel.uniqueKey();
+    if (key.isEmpty())
+        return false;
+
+    // Cancel active or queued download for this novel first so nothing writes back after removal
+    if (m_activeBatchDownloadKey == key && m_lnEngine)
+        m_lnEngine->cancelDownloadAll();
+    bool queueChanged = false;
+    for (int i = m_downloadQueue.size() - 1; i >= 0; --i) {
+        if (m_downloadQueue.at(i).novelKey == key && m_downloadQueue.at(i).novelKey != m_activeBatchDownloadKey) {
+            m_downloadQueue.removeAt(i);
+            queueChanged = true;
+        }
+    }
+    if (queueChanged)
+        persistDownloadQueue();
+
+    int removedChapters = 0;
+    if (deleteOfflineFiles) {
+        removedChapters = CalibreConfigStore::removeCachedChaptersForNovel(key);
+        if (!novel.exportedEpubPath.isEmpty() && QFileInfo::exists(novel.exportedEpubPath))
+            QFile::remove(novel.exportedEpubPath);
+    }
+
+    const QString libId = novel.libraryId.isEmpty() ? currentLnLibraryId() : novel.libraryId;
+    CalibreConfigStore::removeLnNovel(libId, key);
+
+    for (int i = 0; i < m_discoverNovels.size(); ++i) {
+        if (m_discoverNovels.at(i).uniqueKey() == key) {
+            m_discoverNovels[i].inLibrary = false;
+            m_discoverNovels[i].favorite = false;
+            m_discoverNovels[i].tags.clear();
+            m_discoverNovels[i].tagTimestamps.clear();
+            const QString line = formatLnNovelLine(m_discoverNovels[i], m_discoverSourceId.isEmpty());
+            if (i < m_discoverList->count()) m_discoverList->item(i)->setText(line);
+            if (m_stage && m_lastDualScreen && m_tabStack && m_tabStack->currentIndex() == TabDiscover)
+                m_stage->updateBrowserItemText(i, line);
+        }
+    }
+
+    refreshLnSavedNovels();
+    refreshDownloadsUi();
+    if (m_lnSavedStatusLabel) {
+        m_lnSavedStatusLabel->setText(
+            deleteOfflineFiles
+                ? QStringLiteral("Removed \"%1\" & deleted %2 offline chapters.").arg(novel.displayTitle()).arg(removedChapters)
+                : QStringLiteral("Removed \"%1\" from Library (offline chapters kept on disk).").arg(novel.displayTitle()));
+    }
+    return true;
+}
+
+bool ReadDeckWindow::confirmAndRemoveLnNovel(const LnNovel &novel, QWidget *dialogParent) {
+    int cached = 0;
+    qint64 bytes = 0;
+    bool hasEpub = false;
+    const QString details = describeNovelRemovalDownloads(novel, &cached, &bytes, &hasEpub);
+
+    QMessageBox box(dialogParent ? dialogParent : this);
+    box.setWindowTitle(QStringLiteral("Remove from Library?"));
+    box.setIcon(QMessageBox::Warning);
+    box.setText(QStringLiteral("Remove \"%1\" from your library?").arg(novel.displayTitle()));
+    box.setInformativeText(details);
+    box.setStyleSheet(QStringLiteral(
+        "QMessageBox { background: #0F172A; color: #F1F5F9; }"
+        "QLabel { color: #E2E8F0; font-size: 15px; }"
+        "QPushButton { min-height: 40px; min-width: 110px; padding: 6px 14px; font-size: 14px; font-weight: 600; border-radius: 8px; }"));
+
+    QPushButton *cancelBtn = box.addButton(QStringLiteral("Cancel"), QMessageBox::RejectRole);
+    QPushButton *keepBtn = nullptr;
+    QPushButton *deleteBtn = nullptr;
+    if (cached > 0 || hasEpub) {
+        keepBtn = box.addButton(QStringLiteral("Remove (Keep Downloads)"), QMessageBox::AcceptRole);
+        deleteBtn = box.addButton(QStringLiteral("Remove && Delete Downloads"), QMessageBox::DestructiveRole);
+    } else {
+        keepBtn = box.addButton(QStringLiteral("Remove"), QMessageBox::DestructiveRole);
+    }
+    box.setDefaultButton(cancelBtn);
+    box.exec();
+
+    QAbstractButton *clicked = box.clickedButton();
+    if (!clicked || clicked == cancelBtn)
+        return false;
+    return removeLnNovelWithOption(novel, clicked == deleteBtn);
+}
+
 void ReadDeckWindow::refreshDownloadsUi() {
     const bool hasActive = !m_downloadQueue.isEmpty() && !m_activeBatchDownloadKey.isEmpty();
+    const bool hasPaused = !hasActive && !m_downloadQueue.isEmpty();
     const int queuedCount = m_downloadQueue.size();
 
-    QString badgeLabel = QStringLiteral("⬇ Downloads");
+    bool hasRetryable = false;
+    for (const auto &h : m_downloadHistory) {
+        if (!h.failedChapters.isEmpty() || h.status == QLatin1String("Failed") || h.status == QLatin1String("Partial")) {
+            hasRetryable = true;
+            break;
+        }
+    }
+
+    QString badgeLabel = QStringLiteral("⬇ Queue");
     if (hasActive) {
         const auto &cur = m_downloadQueue.first();
         const int pct = (cur.totalCount > 0) ? std::clamp((cur.doneCount * 100) / cur.totalCount, 0, 100) : 0;
         badgeLabel = (queuedCount > 1)
                          ? QStringLiteral("⬇ %1 (%2%)").arg(queuedCount).arg(pct)
                          : QStringLiteral("⬇ %1%").arg(pct);
+    } else if (hasPaused) {
+        badgeLabel = QStringLiteral("⏸ Paused (%1)").arg(queuedCount);
+    } else if (hasRetryable) {
+        badgeLabel = QStringLiteral("⚠ Queue (Retry)");
     } else if (!m_downloadHistory.isEmpty()) {
-        badgeLabel = QStringLiteral("⬇ Downloads (%1)").arg(m_downloadHistory.size());
+        badgeLabel = QStringLiteral("⬇ Queue (%1)").arg(m_downloadHistory.size());
     }
     if (m_lnDownloadsBtn) {
         m_lnDownloadsBtn->setText(badgeLabel);
         m_lnDownloadsBtn->setProperty("activeDownload", hasActive);
     }
     if (m_lnDetailDownloadsBtn) {
-        m_lnDetailDownloadsBtn->setText(hasActive ? badgeLabel : QStringLiteral("⬇ Queue"));
+        m_lnDetailDownloadsBtn->setText(badgeLabel);
     }
 
+    if (m_dlRetryFailedBtn)
+        m_dlRetryFailedBtn->setEnabled(hasRetryable);
+
     if (m_dlActiveTitleLabel) {
-        if (hasActive) {
+        if (hasActive || hasPaused) {
             const auto &cur = m_downloadQueue.first();
             const int pct = (cur.totalCount > 0) ? std::clamp((cur.doneCount * 100) / cur.totalCount, 0, 100) : 0;
-            m_dlActiveTitleLabel->setText(QStringLiteral("⬇ Downloading: %1").arg(cur.title));
+            m_dlActiveTitleLabel->setText(
+                hasActive ? QStringLiteral("⬇ Downloading: %1").arg(cur.title)
+                          : QStringLiteral("⏸ Paused: %1").arg(cur.title));
             QString meta = QStringLiteral("Chapter %1 / %2 (%3%)").arg(cur.doneCount).arg(cur.totalCount).arg(pct);
+            if (hasActive && cur.startedAtMs > 0 && cur.doneCount > 0) {
+                const qint64 elapsedMs = std::max<qint64>(1000, QDateTime::currentMSecsSinceEpoch() - cur.startedAtMs);
+                const double chPerSec = static_cast<double>(cur.doneCount) / (static_cast<double>(elapsedMs) / 1000.0);
+                const int remaining = std::max(0, cur.totalCount - cur.doneCount);
+                if (chPerSec > 0.05 && remaining > 0) {
+                    const int etaSec = qRound(static_cast<double>(remaining) / chPerSec);
+                    meta += QStringLiteral("  ·  %1 ch/s  ·  ~%2s left")
+                                .arg(QString::number(chPerSec, 'f', 1))
+                                .arg(etaSec);
+                }
+            }
+            if (cur.retriesUsed > 0)
+                meta += QStringLiteral("  ·  %1 retries").arg(cur.retriesUsed);
             if (cur.failedCount > 0)
                 meta += QStringLiteral("  ·  %1 failed").arg(cur.failedCount);
             if (queuedCount > 1)
                 meta += QStringLiteral("  ·  +%1 queued").arg(queuedCount - 1);
+            if (!cur.lastNote.isEmpty())
+                meta += QStringLiteral("\n") + cur.lastNote;
             if (m_dlActiveMetaLabel) m_dlActiveMetaLabel->setText(meta);
             if (m_dlActiveBar) {
                 m_dlActiveBar->setRange(0, std::max(1, cur.totalCount));
                 m_dlActiveBar->setValue(cur.doneCount);
-                m_dlActiveBar->setFormat(QStringLiteral("%1 / %2 ch (%p%)").arg(cur.doneCount).arg(cur.totalCount));
+                m_dlActiveBar->setFormat(
+                    hasActive ? QStringLiteral("%1 / %2 ch (%p%)").arg(cur.doneCount).arg(cur.totalCount)
+                              : QStringLiteral("Paused · %1 / %2 ch (%p%)").arg(cur.doneCount).arg(cur.totalCount));
+            }
+            if (m_dlPauseResumeBtn) {
+                m_dlPauseResumeBtn->setEnabled(true);
+                m_dlPauseResumeBtn->setText(hasActive ? QStringLiteral("⏸ Pause") : QStringLiteral("▶ Resume"));
             }
             if (m_dlCancelActiveBtn) m_dlCancelActiveBtn->setEnabled(true);
         } else {
             m_dlActiveTitleLabel->setText(QStringLiteral("No active downloads"));
             if (m_dlActiveMetaLabel) {
                 m_dlActiveMetaLabel->setText(
-                    QStringLiteral("All offline chapters are saved permanently and marked with ☑ in chapter lists and ✓ Offline on cards."));
+                    QStringLiteral("Auto-retries flaky chapters (3× backoff + cool-down pass) & auto-pauses if Wi-Fi drops."));
             }
             if (m_dlActiveBar) {
                 m_dlActiveBar->setRange(0, 100);
                 m_dlActiveBar->setValue(0);
                 m_dlActiveBar->setFormat(QStringLiteral("Idle"));
+            }
+            if (m_dlPauseResumeBtn) {
+                m_dlPauseResumeBtn->setEnabled(false);
+                m_dlPauseResumeBtn->setText(QStringLiteral("⏸ Pause"));
             }
             if (m_dlCancelActiveBtn) m_dlCancelActiveBtn->setEnabled(false);
         }
@@ -6532,22 +6967,27 @@ void ReadDeckWindow::refreshDownloadsUi() {
         m_dlQueueList->clear();
         for (int i = 0; i < m_downloadQueue.size(); ++i) {
             const auto &j = m_downloadQueue.at(i);
-            const QString line = QStringLiteral("%1  %2\n%3 · %4 / %5 chapters")
-                                     .arg(i == 0 ? QStringLiteral("⬇") : QStringLiteral("⏳"),
-                                          j.title, j.status)
-                                     .arg(j.doneCount).arg(j.totalCount);
-            auto *it = new QListWidgetItem(line, m_dlQueueList);
+            const QString icon = (j.status == QLatin1String("Downloading"))
+                                     ? QStringLiteral("⬇")
+                                     : (j.status == QLatin1String("Paused") ? QStringLiteral("⏸") : QStringLiteral("⏳"));
+            QString sub = QStringLiteral("%1 · %2 / %3 chapters").arg(j.status).arg(j.doneCount).arg(j.totalCount);
+            if (!j.lastNote.isEmpty())
+                sub += QStringLiteral(" · ") + elideClean(j.lastNote, 56);
+            auto *it = new QListWidgetItem(QStringLiteral("%1  %2\n%3").arg(icon, j.title, sub), m_dlQueueList);
             it->setSizeHint(QSize(0, 72));
-            if (i == 0)
+            if (i == 0 && j.status == QLatin1String("Downloading"))
                 it->setForeground(QColor(52, 211, 153));
         }
         for (int i = m_downloadHistory.size() - 1; i >= 0; --i) {
             const auto &j = m_downloadHistory.at(i);
-            const QString icon = (j.status == QLatin1String("Completed")) ? QStringLiteral("✓") : QStringLiteral("✕");
+            const QString icon = (j.status == QLatin1String("Completed"))
+                                     ? QStringLiteral("✓")
+                                     : (j.status == QLatin1String("Partial") ? QStringLiteral("⚠") : QStringLiteral("✕"));
             const QString ts = j.updatedAtMs > 0
                                    ? QDateTime::fromMSecsSinceEpoch(j.updatedAtMs).toString(QStringLiteral("HH:mm"))
                                    : QString();
             QString sub = QStringLiteral("%1 · %2 / %3 ch").arg(j.status).arg(j.doneCount).arg(j.totalCount);
+            if (j.retriesUsed > 0) sub += QStringLiteral(" · %1 retries").arg(j.retriesUsed);
             if (j.failedCount > 0) sub += QStringLiteral(" · %1 failed").arg(j.failedCount);
             if (!ts.isEmpty()) sub += QStringLiteral(" · ") + ts;
             auto *it = new QListWidgetItem(QStringLiteral("%1  %2\n%3").arg(icon, j.title, sub), m_dlQueueList);
@@ -6555,7 +6995,7 @@ void ReadDeckWindow::refreshDownloadsUi() {
         }
         if (m_dlQueueList->count() == 0) {
             auto *empty = new QListWidgetItem(
-                QStringLiteral("Queue is empty\nTap Download All in any novel (or long-press a chapter) to download offline."),
+                QStringLiteral("Queue is empty\nTap Download All on any novel card (or inside Chapters) to save offline copies."),
                 m_dlQueueList);
             empty->setSizeHint(QSize(0, 72));
         }
@@ -6563,6 +7003,40 @@ void ReadDeckWindow::refreshDownloadsUi() {
 
     if (m_dlClearDoneBtn)
         m_dlClearDoneBtn->setEnabled(!m_downloadHistory.isEmpty());
+
+    // Keep selected novel preview card & detail progress bars live!
+    if (m_lnSavedList && m_lnSavedList->currentRow() >= 0 && m_lnSavedList->currentRow() < m_lnSavedNovels.size()) {
+        const auto &sel = m_lnSavedNovels.at(m_lnSavedList->currentRow());
+        const bool isSel = (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == sel.uniqueKey());
+        if (m_lnSavedPreviewDlBar) {
+            if (isSel && (hasActive || hasPaused)) {
+                const auto &job = m_downloadQueue.first();
+                m_lnSavedPreviewDlBar->setRange(0, std::max(1, job.totalCount));
+                m_lnSavedPreviewDlBar->setValue(job.doneCount);
+                m_lnSavedPreviewDlBar->setFormat(
+                    hasActive ? QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount)
+                              : QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+                m_lnSavedPreviewDlBar->show();
+            } else {
+                m_lnSavedPreviewDlBar->hide();
+            }
+        }
+    }
+    if (m_lnDetailDlBar && !m_lnActiveNovel.path.isEmpty()) {
+        const bool isDetail = (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == m_lnActiveNovel.uniqueKey());
+        if (isDetail && (hasActive || hasPaused)) {
+            const auto &job = m_downloadQueue.first();
+            m_lnDetailDlBar->setRange(0, std::max(1, job.totalCount));
+            m_lnDetailDlBar->setValue(job.doneCount);
+            m_lnDetailDlBar->setFormat(
+                hasActive ? QStringLiteral("⬇ %1 / %2 ch (%p%)").arg(job.doneCount).arg(job.totalCount)
+                          : QStringLiteral("⏸ Paused: %1 / %2 ch").arg(job.doneCount).arg(job.totalCount));
+            m_lnDetailDlBar->show();
+        } else {
+            m_lnDetailDlBar->hide();
+        }
+    }
+
     if (m_lnSubStack && m_lnSubStack->currentIndex() == 2 && m_lastDualScreen)
         syncStageLibraryBrowser();
 }
@@ -6775,20 +7249,25 @@ void ReadDeckWindow::onLnNovelDownloadProgress(const QString &novelKey,
                                                int doneCount,
                                                int totalCount,
                                                int skippedCached,
-                                               int failedCount) {
+                                               int failedCount,
+                                               int retriesUsed,
+                                               const QString &statusNote) {
     Q_UNUSED(skippedCached);
     if (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == novelKey) {
         m_downloadQueue.first().doneCount = doneCount;
         m_downloadQueue.first().totalCount = totalCount;
         m_downloadQueue.first().failedCount = failedCount;
+        m_downloadQueue.first().retriesUsed = retriesUsed;
+        m_downloadQueue.first().lastNote = statusNote;
         m_downloadQueue.first().updatedAtMs = QDateTime::currentMSecsSinceEpoch();
     }
     const QString title = (novelKey == m_activeBatchDownloadKey && !m_activeBatchDownloadTitle.isEmpty())
                               ? m_activeBatchDownloadTitle
                               : QStringLiteral("novel");
-    QString msg = QStringLiteral("Downloading \"%1\": %2 / %3 chapters offline…")
-                      .arg(title).arg(doneCount).arg(totalCount);
-    if (failedCount > 0)
+    QString msg = !statusNote.isEmpty()
+                      ? QStringLiteral("%1 (%2/%3)").arg(statusNote).arg(doneCount).arg(totalCount)
+                      : QStringLiteral("Downloading \"%1\": %2 / %3 chapters offline…").arg(title).arg(doneCount).arg(totalCount);
+    if (failedCount > 0 && statusNote.isEmpty())
         msg += QStringLiteral(" (%1 failed)").arg(failedCount);
     if (m_lnSavedStatusLabel)
         m_lnSavedStatusLabel->setText(msg);
@@ -6801,26 +7280,49 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
                                                int okCount,
                                                int totalCount,
                                                int failedCount,
-                                               bool cancelled) {
+                                               bool cancelled,
+                                               bool paused,
+                                               const QString &pauseReason,
+                                               const QVector<duoread::LnChapterItem> &failedChapters) {
     const QString title = m_activeBatchDownloadTitle;
     if (!m_downloadQueue.isEmpty() && m_downloadQueue.first().novelKey == novelKey) {
-        DownloadJob doneJob = m_downloadQueue.takeFirst();
-        doneJob.doneCount = okCount;
-        doneJob.totalCount = totalCount;
-        doneJob.failedCount = failedCount;
-        doneJob.status = cancelled ? QStringLiteral("Cancelled")
-                                   : (okCount == 0 && failedCount > 0 ? QStringLiteral("Failed")
-                                                                      : QStringLiteral("Completed"));
-        doneJob.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
-        m_downloadHistory.append(doneJob);
-        if (m_downloadHistory.size() > 30)
-            m_downloadHistory.removeFirst();
+        if (paused) {
+            // Keep paused job at head of queue (persisted to disk) so user can tap ▶ Resume anytime!
+            DownloadJob &cur = m_downloadQueue.first();
+            cur.doneCount = okCount;
+            cur.totalCount = totalCount;
+            cur.failedCount = failedCount;
+            cur.failedChapters = failedChapters;
+            cur.status = QStringLiteral("Paused");
+            cur.lastNote = pauseReason.isEmpty()
+                               ? QStringLiteral("Paused — tap ▶ Resume when ready")
+                               : pauseReason;
+            cur.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+        } else {
+            DownloadJob doneJob = m_downloadQueue.takeFirst();
+            doneJob.doneCount = okCount;
+            doneJob.totalCount = totalCount;
+            doneJob.failedCount = failedCount;
+            doneJob.failedChapters = failedChapters;
+            doneJob.lastNote = pauseReason;
+            doneJob.status = cancelled
+                                 ? QStringLiteral("Cancelled")
+                                 : (okCount == 0 && failedCount > 0
+                                        ? QStringLiteral("Failed")
+                                        : (failedCount > 0 ? QStringLiteral("Partial") : QStringLiteral("Completed")));
+            doneJob.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+            m_downloadHistory.append(doneJob);
+            if (m_downloadHistory.size() > 30)
+                m_downloadHistory.removeFirst();
+        }
     }
+    persistDownloadQueue();
+
     if (m_activeBatchDownloadKey == novelKey) {
         m_activeBatchDownloadKey.clear();
         m_activeBatchDownloadTitle.clear();
     }
-    if (m_downloadQueue.isEmpty()) {
+    if (m_downloadQueue.isEmpty() || paused) {
         setLoading(false);
         if (m_lnCancelDownloadBtn)
             m_lnCancelDownloadBtn->hide();
@@ -6851,7 +7353,7 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
     refreshLnSavedNovels();
 
     // Auto-export standalone local EPUB backup when a Completed novel is 100% downloaded!
-    if (!cancelled && foundTarget && m_cfg.autoExportCompletedEpub &&
+    if (!cancelled && !paused && foundTarget && m_cfg.autoExportCompletedEpub &&
         completedTarget.isCompletedStatus() && completedTarget.isFullyDownloaded()) {
         QString epubPath;
         QString epubErr;
@@ -6869,11 +7371,15 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
     }
 
     QString summary;
-    if (cancelled) {
+    if (paused) {
+        summary = !pauseReason.isEmpty()
+                      ? (QStringLiteral("⏸ ") + pauseReason)
+                      : QStringLiteral("⏸ Paused (%1 / %2 chapters saved offline — tap ▶ Resume).").arg(okCount).arg(totalCount);
+    } else if (cancelled) {
         summary = QStringLiteral("Download cancelled (%1 / %2 chapters saved permanently offline).")
                       .arg(okCount).arg(totalCount);
     } else if (failedCount > 0) {
-        summary = QStringLiteral("Saved %1 / %2 chapters permanently offline (%3 failed).")
+        summary = QStringLiteral("⚠ Saved %1 / %2 chapters offline (%3 failed — open Queue to Retry Failed).")
                       .arg(okCount).arg(totalCount).arg(failedCount);
     } else {
         summary = QStringLiteral("✓ Saved %1 chapters of \"%2\" permanently offline!")
@@ -6885,7 +7391,10 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
     if (m_lnDetailMetaLabel && m_lnActiveNovel.uniqueKey() == novelKey)
         m_lnDetailMetaLabel->setText(summary);
 
-    startNextDownloadJob();
+    if (!paused)
+        startNextDownloadJob();
+    else
+        refreshDownloadsUi();
 }
 
 // ---------------------------------------------------------------------------
@@ -7316,8 +7825,7 @@ void ReadDeckWindow::showLnNovelContextMenu(const LnNovel &novel, const QPoint &
     } else if (chosen == actDeleteCache) {
         deleteCachedChaptersForNovel(nKey);
     } else if (chosen == actRemove) {
-        CalibreConfigStore::removeLnNovel(novel.libraryId, nKey);
-        refreshLnSavedNovels();
+        confirmAndRemoveLnNovel(novel, this);
     }
 }
 
@@ -7418,23 +7926,11 @@ void ReadDeckWindow::showDiscoverNovelContextMenu(const LnNovel &novel, const QP
         startDiscoverReadabilityCheck({cur}, true);
     } else if (chosen == actSaveLib) {
         if (cur.inLibrary) {
-            CalibreConfigStore::removeLnNovel(cur.libraryId, nKey);
-            for (int i = 0; i < m_discoverNovels.size(); ++i) {
-                if (m_discoverNovels.at(i).uniqueKey() == nKey) {
-                    m_discoverNovels[i].inLibrary = false;
-                    m_discoverNovels[i].favorite = false;
-                    m_discoverNovels[i].tags.clear();
-                    m_discoverNovels[i].tagTimestamps.clear();
-                    const QString line = formatLnNovelLine(m_discoverNovels[i], m_discoverSourceId.isEmpty());
-                    if (i < m_discoverList->count()) m_discoverList->item(i)->setText(line);
-                    if (m_stage && m_lastDualScreen) m_stage->updateBrowserItemText(i, line);
-                }
+            if (confirmAndRemoveLnNovel(cur, this)) {
+                if (m_discoverList) updateDiscoverPreviewCard(m_discoverList->currentRow());
+                if (m_discoverStatusLabel)
+                    m_discoverStatusLabel->setText(QStringLiteral("Removed \"%1\" from Library.").arg(cur.displayTitle()));
             }
-            m_lnAllSavedNovels = CalibreConfigStore::loadLnNovels(cur.libraryId);
-            refreshTagsUi();
-            if (m_discoverList) updateDiscoverPreviewCard(m_discoverList->currentRow());
-            if (m_discoverStatusLabel)
-                m_discoverStatusLabel->setText(QStringLiteral("Removed \"%1\" from Library.").arg(cur.displayTitle()));
         } else {
             cur.inLibrary = true;
             CalibreConfigStore::saveLnNovel(cur);
