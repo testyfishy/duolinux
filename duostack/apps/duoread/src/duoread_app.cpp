@@ -3715,6 +3715,18 @@ QWidget *ReadDeckWindow::createSettingsTab() {
             }
         });
 
+        auto *readSaveStatus = new QLabel(QStringLiteral("Changes save automatically — tap Save Settings anytime to confirm."), card);
+        readSaveStatus->setObjectName(QStringLiteral("SecondaryText"));
+        constrainLabel(readSaveStatus);
+        auto *readSaveBtn = new QPushButton(QStringLiteral("💾 Save Settings"), card);
+        readSaveBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        readSaveBtn->setMinimumHeight(38);
+        connect(readSaveBtn, &QPushButton::clicked, this, [this, readSaveStatus]() {
+            const bool ok = CalibreConfigStore::saveConfig(m_cfg);
+            readSaveStatus->setText(ok ? QStringLiteral("✓ Reading settings saved to config.json")
+                                       : QStringLiteral("✗ Failed to write config.json"));
+        });
+
         int r = 0;
         grid->addWidget(new QLabel(QStringLiteral("Font Size"), card), r, 0);
         grid->addWidget(m_fontSizeSlider, r, 1);
@@ -3728,6 +3740,8 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         grid->addWidget(m_appThemeCombo, r++, 1, 1, 2);
         grid->addWidget(m_continuousScrollCheck, r++, 0, 1, 3);
         grid->addWidget(m_offlineBtn, r++, 0, 1, 3);
+        grid->addWidget(readSaveBtn, r++, 0, 1, 3);
+        grid->addWidget(readSaveStatus, r++, 0, 1, 3);
         lay->addWidget(card);
         lay->addStretch(1);
         scroll->setWidget(page);
@@ -3814,6 +3828,18 @@ QWidget *ReadDeckWindow::createSettingsTab() {
             syncReaderControlsUi();
         });
 
+        auto *ctrlSaveStatus = new QLabel(QStringLiteral("Changes save automatically — tap Save Controls anytime to confirm."), card);
+        ctrlSaveStatus->setObjectName(QStringLiteral("SecondaryText"));
+        constrainLabel(ctrlSaveStatus);
+        auto *ctrlSaveBtn = new QPushButton(QStringLiteral("💾 Save Controls"), card);
+        ctrlSaveBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        ctrlSaveBtn->setMinimumHeight(40);
+        connect(ctrlSaveBtn, &QPushButton::clicked, this, [this, ctrlSaveStatus]() {
+            const bool ok = CalibreConfigStore::saveConfig(m_cfg);
+            ctrlSaveStatus->setText(ok ? QStringLiteral("✓ Control settings saved to config.json")
+                                       : QStringLiteral("✗ Failed to write config.json"));
+        });
+
         int r = 0;
         grid->addWidget(new QLabel(QStringLiteral("Analog Stick"), card), r, 0);
         grid->addWidget(m_stickCombo, r++, 1, 1, 2);
@@ -3825,6 +3851,8 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         grid->addWidget(new QLabel(QStringLiteral("Stick Accel"), card), r, 0);
         grid->addWidget(m_stickAccelSlider, r, 1);
         grid->addWidget(m_stickAccelLabel, r++, 2);
+        grid->addWidget(ctrlSaveBtn, r++, 0, 1, 3);
+        grid->addWidget(ctrlSaveStatus, r++, 0, 1, 3);
         lay->addWidget(card);
         lay->addStretch(1);
         scroll->setWidget(page);
@@ -3940,12 +3968,26 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         constrainLabel(m_settingsStatusLabel);
         cLay->addWidget(m_settingsStatusLabel);
 
+        auto *bakActionRow = new QHBoxLayout();
+        bakActionRow->setSpacing(8);
+        auto *saveAllBtn = new QPushButton(QStringLiteral("💾 Save Settings"), card);
+        saveAllBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        saveAllBtn->setMinimumHeight(42);
+        connect(saveAllBtn, &QPushButton::clicked, this, [this]() {
+            const bool ok = CalibreConfigStore::saveConfig(m_cfg);
+            if (m_backupStatusLabel) {
+                m_backupStatusLabel->setText(ok ? QStringLiteral("✓ All settings saved to config.json")
+                                                : QStringLiteral("✗ Failed to write config.json"));
+            }
+        });
         auto *manageLibsBtn = new QPushButton(QStringLiteral("Manage Calibre && Libraries →"), card);
         manageLibsBtn->setMinimumHeight(42);
         connect(manageLibsBtn, &QPushButton::clicked, this, [this]() {
             openSettingsCategory(SettingsLibraries);
         });
-        cLay->addWidget(manageLibsBtn);
+        bakActionRow->addWidget(saveAllBtn, 1);
+        bakActionRow->addWidget(manageLibsBtn, 1);
+        cLay->addLayout(bakActionRow);
 
         lay->addWidget(card);
         lay->addStretch(1);
@@ -4231,26 +4273,31 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
 
     auto *pane = new QWidget(scroll);
     pane->setObjectName(QStringLiteral("ScrollContent"));
+    pane->setStyleSheet(QStringLiteral(
+        "QPushButton { min-height: 32px; padding: 3px 10px; font-size: 13px; }"
+        "QLineEdit, QComboBox { min-height: 30px; max-height: 34px; padding: 2px 8px; font-size: 13px; }"));
     auto *lay = new QVBoxLayout(pane);
-    lay->setContentsMargins(4, 4, 4, 4);
-    lay->setSpacing(8);
+    lay->setContentsMargins(4, 2, 4, 4);
+    lay->setSpacing(5);
 
-    auto *hdr = new QLabel(QStringLiteral("Your Libraries (select to switch or delete)"), pane);
+    auto *hdr = new QLabel(QStringLiteral("Your Libraries (tap a library to edit below, or + New Library)"), pane);
     hdr->setObjectName(QStringLiteral("SectionHeading"));
     constrainLabel(hdr);
     lay->addWidget(hdr);
 
     m_libManagerList = new QListWidget(pane);
-    m_libManagerList->setMinimumHeight(110);
-    m_libManagerList->setMaximumHeight(150);
+    m_libManagerList->setMinimumHeight(74);
+    m_libManagerList->setMaximumHeight(88);
     constrainListWidget(m_libManagerList);
+    connect(m_libManagerList, &QListWidget::currentRowChanged, this, [this](int row) {
+        populateLibraryEditForm(row);
+    });
     lay->addWidget(m_libManagerList);
 
     auto *actRow = new QHBoxLayout();
-    actRow->setSpacing(8);
+    actRow->setSpacing(6);
     m_setActiveLibBtn = new QPushButton(QStringLiteral("Open Selected"), pane);
-    m_setActiveLibBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_setActiveLibBtn->setMinimumHeight(44);
+    m_setActiveLibBtn->setMinimumHeight(34);
     connect(m_setActiveLibBtn, &QPushButton::clicked, this, [this]() {
         const int row = m_libManagerList->currentRow();
         if (row >= 0 && row < m_cfg.libraries.size()) {
@@ -4259,9 +4306,13 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
         }
     });
 
-    m_deleteLibBtn = new QPushButton(QStringLiteral("Delete Library"), pane);
+    m_newLibModeBtn = new QPushButton(QStringLiteral("+ New Library"), pane);
+    m_newLibModeBtn->setMinimumHeight(34);
+    connect(m_newLibModeBtn, &QPushButton::clicked, this, &ReadDeckWindow::enterNewLibraryMode);
+
+    m_deleteLibBtn = new QPushButton(QStringLiteral("Delete"), pane);
     m_deleteLibBtn->setObjectName(QStringLiteral("DangerButton"));
-    m_deleteLibBtn->setMinimumHeight(44);
+    m_deleteLibBtn->setMinimumHeight(34);
     connect(m_deleteLibBtn, &QPushButton::clicked, this, [this]() {
         const int row = m_libManagerList->currentRow();
         if (row >= 0 && row < m_cfg.libraries.size()) {
@@ -4272,10 +4323,11 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
         }
     });
     actRow->addWidget(m_setActiveLibBtn, 2);
+    actRow->addWidget(m_newLibModeBtn, 2);
     actRow->addWidget(m_deleteLibBtn, 1);
     lay->addLayout(actRow);
 
-    m_libManagerStatusLabel = new QLabel(QStringLiteral("Add Calibre-Web, LNReader, or Local EPUB libraries below."), pane);
+    m_libManagerStatusLabel = new QLabel(QStringLiteral("Edit the selected library below and tap Save Changes, or tap + New Library."), pane);
     m_libManagerStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     constrainLabel(m_libManagerStatusLabel);
     lay->addWidget(m_libManagerStatusLabel);
@@ -4283,31 +4335,37 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
     auto *formCard = new QFrame(pane);
     formCard->setObjectName(QStringLiteral("CardFrame"));
     auto *grid = new QGridLayout(formCard);
-    grid->setContentsMargins(12, 10, 12, 10);
-    grid->setSpacing(8);
+    grid->setContentsMargins(10, 6, 10, 8);
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(5);
+
+    m_libFormHeadingLabel = new QLabel(QStringLiteral("Edit Selected Library"), formCard);
+    m_libFormHeadingLabel->setObjectName(QStringLiteral("AccentText"));
+    constrainLabel(m_libFormHeadingLabel);
 
     m_newLibNameEdit = new QLineEdit(formCard);
-    m_newLibNameEdit->setPlaceholderText(QStringLiteral("Library Name (e.g. Home Calibre, Light Novels)"));
-    m_newLibNameEdit->setMinimumHeight(40);
+    m_newLibNameEdit->setPlaceholderText(QStringLiteral("Library Name (e.g. LNs, Home Calibre, Local EPUBs)"));
+    m_newLibNameEdit->setFixedHeight(32);
 
     m_newLibTypeCombo = new QComboBox(formCard);
     m_newLibTypeCombo->addItem(QStringLiteral("Calibre-Web OPDS Server"), QStringLiteral("calibre"));
     m_newLibTypeCombo->addItem(QStringLiteral("LNReader Plugins (plugins.min.json)"), QStringLiteral("lnreader"));
     m_newLibTypeCombo->addItem(QStringLiteral("Local EPUB Folder"), QStringLiteral("local"));
+    m_newLibTypeCombo->setFixedHeight(32);
     constrainComboBox(m_newLibTypeCombo, 10);
 
     m_newLibUrlEdit = new QLineEdit(formCard);
     m_newLibUrlEdit->setPlaceholderText(QStringLiteral("http://calibre.local:8083"));
-    m_newLibUrlEdit->setMinimumHeight(40);
+    m_newLibUrlEdit->setFixedHeight(32);
 
     m_newLibUserEdit = new QLineEdit(formCard);
     m_newLibUserEdit->setPlaceholderText(QStringLiteral("Calibre Username (optional)"));
-    m_newLibUserEdit->setMinimumHeight(40);
+    m_newLibUserEdit->setFixedHeight(32);
 
     m_newLibPassEdit = new QLineEdit(formCard);
     m_newLibPassEdit->setPlaceholderText(QStringLiteral("Calibre Password (optional)"));
     m_newLibPassEdit->setEchoMode(QLineEdit::Password);
-    m_newLibPassEdit->setMinimumHeight(40);
+    m_newLibPassEdit->setFixedHeight(32);
 
     connect(m_newLibTypeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         const auto t = parseLibraryType(m_newLibTypeCombo->currentData().toString());
@@ -4317,7 +4375,7 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
             m_newLibPassEdit->show();
             if (m_testLibServerBtn) m_testLibServerBtn->show();
         } else if (t == LibraryType::LnReader) {
-            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Optional plugins.min.json URL (or add later)"));
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Optional plugins.min.json URL (managed in Sources & Repos)"));
             m_newLibUserEdit->hide();
             m_newLibPassEdit->hide();
             if (m_testLibServerBtn) m_testLibServerBtn->hide();
@@ -4330,7 +4388,7 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
     });
 
     m_testLibServerBtn = new QPushButton(QStringLiteral("Test Server"), formCard);
-    m_testLibServerBtn->setMinimumHeight(44);
+    m_testLibServerBtn->setMinimumHeight(40);
     connect(m_testLibServerBtn, &QPushButton::clicked, this, [this]() {
         const QString url = m_newLibUrlEdit->text().trimmed();
         if (url.isEmpty()) {
@@ -4343,10 +4401,55 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
             m_client->probeServer(url);
     });
 
+    m_saveLibChangesBtn = new QPushButton(QStringLiteral("💾 Save Changes"), formCard);
+    m_saveLibChangesBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_saveLibChangesBtn->setMinimumHeight(40);
+    connect(m_saveLibChangesBtn, &QPushButton::clicked, this, [this]() {
+        if (m_editingLibraryId.isEmpty())
+            return;
+        LibraryProfile *lib = m_cfg.findLibraryMut(m_editingLibraryId);
+        if (!lib)
+            return;
+        duoshared::DuoOskWatcher::hideOsk();
+        const QString name = m_newLibNameEdit->text().trimmed();
+        const auto type = parseLibraryType(m_newLibTypeCombo->currentData().toString());
+        const QString urlOrDir = m_newLibUrlEdit->text().trimmed();
+        if (type == LibraryType::CalibreOpds && urlOrDir.isEmpty()) {
+            m_libManagerStatusLabel->setText(QStringLiteral("Please enter a Calibre-Web URL before saving."));
+            return;
+        }
+        lib->name = name.isEmpty() ? libraryTypeLabel(type) : name;
+        lib->type = type;
+        if (type == LibraryType::CalibreOpds) {
+            lib->serverUrl = urlOrDir;
+            lib->username = m_newLibUserEdit->text().trimmed();
+            lib->password = m_newLibPassEdit->text();
+            lib->allowSelfSignedSsl = m_cfg.allowSelfSignedSsl;
+        } else if (type == LibraryType::LnReader) {
+            if (!urlOrDir.isEmpty() && !lib->repoUrls.contains(urlOrDir))
+                lib->repoUrls.prepend(urlOrDir);
+        } else {
+            lib->localDir = urlOrDir;
+        }
+        const QString savedName = lib->name;
+        const bool isActive = (lib->id == m_cfg.activeLibraryId);
+        const bool savedOk = CalibreConfigStore::saveConfig(m_cfg);
+        rebuildLibrarySwitcherBar();
+        updateLibraryHeaderLabel();
+        refreshLibraryManagerList();
+        if (isActive)
+            activateCurrentLibraryView();
+        m_libManagerStatusLabel->setText(
+            savedOk ? QStringLiteral("✓ Saved changes to \"%1\" (persisted to config.json).").arg(savedName)
+                    : QStringLiteral("✗ Failed to save config.json"));
+    });
+
     m_addLibConfirmBtn = new QPushButton(QStringLiteral("+ Create Library"), formCard);
     m_addLibConfirmBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_addLibConfirmBtn->setMinimumHeight(44);
+    m_addLibConfirmBtn->setMinimumHeight(40);
+    m_addLibConfirmBtn->hide();
     connect(m_addLibConfirmBtn, &QPushButton::clicked, this, [this]() {
+        duoshared::DuoOskWatcher::hideOsk();
         const QString name = m_newLibNameEdit->text().trimmed();
         const auto type = parseLibraryType(m_newLibTypeCombo->currentData().toString());
         LibraryProfile p;
@@ -4369,29 +4472,27 @@ QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
         } else {
             p.localDir = urlOrDir;
         }
-        m_newLibNameEdit->clear();
-        m_newLibUrlEdit->clear();
-        m_newLibUserEdit->clear();
-        m_newLibPassEdit->clear();
         addLibraryProfile(p, true);
         refreshLibraryManagerList();
-        m_libManagerStatusLabel->setText(QStringLiteral("Created & activated library \"%1\".").arg(p.name));
+        m_libManagerStatusLabel->setText(QStringLiteral("✓ Created & saved library \"%1\".").arg(p.name));
     });
 
     auto *createBtns = new QHBoxLayout();
     createBtns->setSpacing(8);
     createBtns->addWidget(m_testLibServerBtn, 1);
+    createBtns->addWidget(m_saveLibChangesBtn, 2);
     createBtns->addWidget(m_addLibConfirmBtn, 2);
 
-    grid->addWidget(new QLabel(QStringLiteral("Name"), formCard), 0, 0);
-    grid->addWidget(m_newLibNameEdit, 0, 1);
-    grid->addWidget(new QLabel(QStringLiteral("Type"), formCard), 1, 0);
-    grid->addWidget(m_newLibTypeCombo, 1, 1);
-    grid->addWidget(new QLabel(QStringLiteral("URL / Path"), formCard), 2, 0);
-    grid->addWidget(m_newLibUrlEdit, 2, 1);
-    grid->addWidget(m_newLibUserEdit, 3, 0, 1, 2);
-    grid->addWidget(m_newLibPassEdit, 4, 0, 1, 2);
-    grid->addLayout(createBtns, 5, 0, 1, 2);
+    grid->addWidget(m_libFormHeadingLabel, 0, 0, 1, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Name"), formCard), 1, 0);
+    grid->addWidget(m_newLibNameEdit, 1, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Type"), formCard), 2, 0);
+    grid->addWidget(m_newLibTypeCombo, 2, 1);
+    grid->addWidget(new QLabel(QStringLiteral("URL / Path"), formCard), 3, 0);
+    grid->addWidget(m_newLibUrlEdit, 3, 1);
+    grid->addWidget(m_newLibUserEdit, 4, 0, 1, 2);
+    grid->addWidget(m_newLibPassEdit, 5, 0, 1, 2);
+    grid->addLayout(createBtns, 6, 0, 1, 2);
     lay->addWidget(formCard);
     lay->addStretch(1);
 
@@ -4735,33 +4836,110 @@ void ReadDeckWindow::rebuildLibrarySwitcherBar() {
 void ReadDeckWindow::refreshLibraryManagerList() {
     if (!m_libManagerList)
         return;
-    m_libManagerList->clear();
-    int activeRow = 0;
-    for (int i = 0; i < m_cfg.libraries.size(); ++i) {
-        const auto &lib = m_cfg.libraries.at(i);
-        const bool isActive = (lib.id == m_cfg.activeLibraryId);
-        if (isActive)
-            activeRow = i;
-        QString desc = libraryTypeLabel(lib.type);
-        if (lib.type == LibraryType::CalibreOpds)
-            desc += QStringLiteral(" · ") + lib.serverUrl;
-        else if (lib.type == LibraryType::LnReader)
-            desc += QStringLiteral(" · %1 repos · %2 plugins")
-                        .arg(lib.repoUrls.size())
-                        .arg(CalibreConfigStore::loadInstalledPlugins(lib.id).size());
-        else
-            desc += QStringLiteral(" · ") + (lib.localDir.isEmpty() ? CalibreConfigStore::offlineBooksDir() : lib.localDir);
-        const QString activeTag = isActive ? QStringLiteral(" [Active]") : QString();
-        auto *it = new QListWidgetItem(QStringLiteral("%1%2  ·  %3").arg(lib.name, activeTag, desc), m_libManagerList);
-        it->setSizeHint(QSize(0, 48));
+    {
+        QSignalBlocker blk(m_libManagerList);
+        m_libManagerList->clear();
+        int activeRow = 0;
+        for (int i = 0; i < m_cfg.libraries.size(); ++i) {
+            const auto &lib = m_cfg.libraries.at(i);
+            const bool isActive = (lib.id == m_cfg.activeLibraryId);
+            if (isActive)
+                activeRow = i;
+            QString desc = libraryTypeLabel(lib.type);
+            if (lib.type == LibraryType::CalibreOpds)
+                desc += QStringLiteral(" · ") + lib.serverUrl;
+            else if (lib.type == LibraryType::LnReader)
+                desc += QStringLiteral(" · %1 repos · %2 plugins")
+                            .arg(lib.repoUrls.size())
+                            .arg(CalibreConfigStore::loadInstalledPlugins(lib.id).size());
+            else
+                desc += QStringLiteral(" · ") + (lib.localDir.isEmpty() ? CalibreConfigStore::offlineBooksDir() : lib.localDir);
+            const QString activeTag = isActive ? QStringLiteral(" [Active]") : QString();
+            auto *it = new QListWidgetItem(QStringLiteral("%1%2  ·  %3").arg(lib.name, activeTag, desc), m_libManagerList);
+            it->setSizeHint(QSize(0, 44));
+        }
+        if (m_libManagerList->count() > 0)
+            m_libManagerList->setCurrentRow(activeRow);
     }
     if (m_libManagerList->count() > 0)
-        m_libManagerList->setCurrentRow(activeRow);
+        populateLibraryEditForm(m_libManagerList->currentRow());
+    else
+        enterNewLibraryMode();
     if (m_setActiveLibBtn)
         m_setActiveLibBtn->setEnabled(m_libManagerList->count() > 0);
     if (m_deleteLibBtn)
         m_deleteLibBtn->setEnabled(m_libManagerList->count() > 0);
     refreshUploadCalibreCombo();
+}
+
+void ReadDeckWindow::populateLibraryEditForm(int row) {
+    if (row < 0 || row >= m_cfg.libraries.size()) {
+        enterNewLibraryMode();
+        return;
+    }
+    const auto &lib = m_cfg.libraries.at(row);
+    m_editingLibraryId = lib.id;
+    if (m_libFormHeadingLabel)
+        m_libFormHeadingLabel->setText(QStringLiteral("Edit Selected Library: %1").arg(lib.name));
+    if (m_newLibNameEdit)
+        m_newLibNameEdit->setText(lib.name);
+    if (m_newLibTypeCombo) {
+        const QString key = libraryTypeKey(lib.type);
+        const int idx = m_newLibTypeCombo->findData(key);
+        if (idx >= 0)
+            m_newLibTypeCombo->setCurrentIndex(idx);
+    }
+    const bool isCal = (lib.type == LibraryType::CalibreOpds);
+    if (m_newLibUrlEdit) {
+        if (isCal)
+            m_newLibUrlEdit->setText(lib.serverUrl);
+        else if (lib.type == LibraryType::LnReader)
+            m_newLibUrlEdit->setText(lib.repoUrls.isEmpty() ? QString() : lib.repoUrls.first());
+        else
+            m_newLibUrlEdit->setText(lib.localDir.isEmpty() ? CalibreConfigStore::offlineBooksDir() : lib.localDir);
+    }
+    if (m_newLibUserEdit) {
+        m_newLibUserEdit->setText(isCal ? lib.username : QString());
+        m_newLibUserEdit->setVisible(isCal);
+    }
+    if (m_newLibPassEdit) {
+        m_newLibPassEdit->setText(isCal ? lib.password : QString());
+        m_newLibPassEdit->setVisible(isCal);
+    }
+    if (m_testLibServerBtn)
+        m_testLibServerBtn->setVisible(isCal);
+    if (m_saveLibChangesBtn)
+        m_saveLibChangesBtn->show();
+    if (m_addLibConfirmBtn)
+        m_addLibConfirmBtn->hide();
+}
+
+void ReadDeckWindow::enterNewLibraryMode() {
+    m_editingLibraryId.clear();
+    if (m_libFormHeadingLabel)
+        m_libFormHeadingLabel->setText(QStringLiteral("Create New Library"));
+    if (m_newLibNameEdit)
+        m_newLibNameEdit->clear();
+    if (m_newLibTypeCombo)
+        m_newLibTypeCombo->setCurrentIndex(0); // Calibre-Web OPDS Server (or switch to LNReader / Local)
+    if (m_newLibUrlEdit)
+        m_newLibUrlEdit->clear();
+    if (m_newLibUserEdit) {
+        m_newLibUserEdit->clear();
+        m_newLibUserEdit->show();
+    }
+    if (m_newLibPassEdit) {
+        m_newLibPassEdit->clear();
+        m_newLibPassEdit->show();
+    }
+    if (m_testLibServerBtn)
+        m_testLibServerBtn->show();
+    if (m_saveLibChangesBtn)
+        m_saveLibChangesBtn->hide();
+    if (m_addLibConfirmBtn)
+        m_addLibConfirmBtn->show();
+    if (m_libManagerStatusLabel)
+        m_libManagerStatusLabel->setText(QStringLiteral("Fill in details below and tap + Create Library."));
 }
 
 void ReadDeckWindow::activateCurrentLibraryView() {
@@ -4803,12 +4981,14 @@ void ReadDeckWindow::updateLibraryHeaderLabel() {
         return;
     if (QPushButton *libBtn = m_headerBar->tabButton(TabLibrary)) {
         const LibraryProfile *lib = m_cfg.activeLibrary();
+        QString label = QStringLiteral("Library");
         if (lib && !lib->name.trimmed().isEmpty()) {
             const QString shortName = elideClean(lib->name, 16);
-            libBtn->setText(QStringLiteral("Library · %1").arg(shortName));
-        } else {
-            libBtn->setText(QStringLiteral("Library"));
+            label = QStringLiteral("Library · %1").arg(shortName);
         }
+        libBtn->setText(label);
+        libBtn->setMinimumWidth(libBtn->fontMetrics().horizontalAdvance(label) + 32);
+        libBtn->updateGeometry();
     }
 }
 

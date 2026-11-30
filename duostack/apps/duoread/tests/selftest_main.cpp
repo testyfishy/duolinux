@@ -141,10 +141,32 @@ public:
                 return fail(QStringLiteral("cleanScrapedText did not normalize dirty multiline author: '%1'").arg(cleanAuthor));
         }
 
-        // 2. Verify bottom OSK opening mirrors focused input onto top DSI-1 stage,
-        //    and Calibre-Web OPDS setup works directly inside Settings -> Libraries!
+        // 2. Verify Settings -> Libraries populates selected library's REAL type (LNReader, NOT Calibre!),
+        //    renaming Light Novels -> "LNs" + clicking Save Changes persists to config.json & top bar,
+        //    and + New Library adds a Calibre-Web OPDS library cleanly!
         deck.openSettingsCategory(ReadDeckWindow::SettingsLibraries);
         pumpEvents(120);
+        if (deck.m_newLibNameEdit->text() != QLatin1String("Light Novels") ||
+            deck.m_newLibTypeCombo->currentData().toString() != QLatin1String("lnreader") ||
+            !deck.m_saveLibChangesBtn->isVisible()) {
+            return fail(QStringLiteral("Selecting Light Novels in Settings -> Libraries did not populate LNReader edit form (name='%1', type='%2')")
+                            .arg(deck.m_newLibNameEdit->text(), deck.m_newLibTypeCombo->currentData().toString()));
+        }
+        deck.m_newLibNameEdit->setText(QStringLiteral("LNs"));
+        deck.m_saveLibChangesBtn->click();
+        pumpEvents(120);
+        {
+            const CalibreConfig reloaded = CalibreConfigStore::loadConfig();
+            const LibraryProfile *savedLn = reloaded.findLibrary(QStringLiteral("lnreader-default"));
+            if (!savedLn || savedLn->name != QLatin1String("LNs"))
+                return fail(QStringLiteral("Renamed library 'LNs' did not persist to config.json"));
+            if (!deck.m_headerBar->tabButton(ReadDeckWindow::TabLibrary)->text().contains(QLatin1String("LNs")))
+                return fail(QStringLiteral("Top bar Library tab did not update to 'Library · LNs' after Save Changes"));
+        }
+
+        // Switch into + New Library mode to add Calibre-Web OPDS server
+        deck.m_newLibModeBtn->click();
+        pumpEvents(80);
         const QString bareHostPort = QUrl(serverUrl).host() + QLatin1Char(':') + QString::number(QUrl(serverUrl).port());
         deck.m_newLibUrlEdit->setFocus();
         deck.m_newLibUrlEdit->setText(bareHostPort);

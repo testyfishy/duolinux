@@ -589,18 +589,22 @@ private:
     QPushButton *m_lnInstallPluginBtn = nullptr;
     QPushButton *m_lnUninstallPluginBtn = nullptr;
 
-    // Settings Page 1: Multi-Library Manager
+    // Settings Page 1: Multi-Library Manager (Edit selected OR create new!)
     QListWidget *m_libManagerList = nullptr;
     QPushButton *m_setActiveLibBtn = nullptr;
+    QPushButton *m_newLibModeBtn = nullptr;
     QPushButton *m_deleteLibBtn = nullptr;
     QLabel *m_libManagerStatusLabel = nullptr;
+    QLabel *m_libFormHeadingLabel = nullptr;
     QLineEdit *m_newLibNameEdit = nullptr;
     QComboBox *m_newLibTypeCombo = nullptr;
     QLineEdit *m_newLibUrlEdit = nullptr;
     QLineEdit *m_newLibUserEdit = nullptr;
     QLineEdit *m_newLibPassEdit = nullptr;
     QPushButton *m_testLibServerBtn = nullptr;
+    QPushButton *m_saveLibChangesBtn = nullptr;
     QPushButton *m_addLibConfirmBtn = nullptr;
+    QString m_editingLibraryId;
 
     // Settings Page 2: Custom Tags Manager
     QLineEdit *m_newTagEdit = nullptr;
@@ -717,6 +721,8 @@ private:
     QString buildDiscoverStageTitle() const;
     void rebuildLibrarySwitcherBar();
     void refreshLibraryManagerList();
+    void populateLibraryEditForm(int row);
+    void enterNewLibraryMode();
     void activateCurrentLibraryView();
     void refreshLocalEpubsList();
 
