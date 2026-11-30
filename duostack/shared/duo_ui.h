@@ -35,6 +35,7 @@ public:
 
     QPushButton *addTab(int id, const QString &label);
     void setActiveTab(int id);
+    void setTabVisible(int id, bool visible);
     QPushButton *tabButton(int id) const;
 
     void setUserText(const QString &text);

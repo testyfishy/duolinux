@@ -57,6 +57,7 @@ private:
 
     QPointer<QWidget> m_topWindow;
     QPointer<QWidget> m_bottomWindow;
+    QPointer<QScreen> m_watchedBottomScreen;
     bool m_forceSingleScreen = false;
     bool m_reapplyScheduled = false;
 

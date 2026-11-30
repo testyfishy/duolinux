@@ -6,6 +6,7 @@ extern "C" {
 #include "quickjs.h"
 }
 
+#include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -513,6 +514,11 @@ public Q_SLOTS:
                 n.lastReadEpochMs = sv.lastReadEpochMs;
                 n.downloadedAtEpochMs = sv.downloadedAtEpochMs;
                 n.exportedEpubPath = sv.exportedEpubPath;
+                n.uploadedCalibreLibraryId = sv.uploadedCalibreLibraryId;
+                n.uploadedCalibreBookId = sv.uploadedCalibreBookId;
+                n.uploadedAtEpochMs = sv.uploadedAtEpochMs;
+                n.tags = sv.tags;
+                n.tagTimestamps = sv.tagTimestamps;
                 if (n.name.trimmed().isEmpty()) n.name = sv.name;
                 if (n.author.trimmed().isEmpty()) n.author = sv.author;
                 if (n.summary.trimmed().isEmpty()) n.summary = sv.summary;
@@ -989,12 +995,24 @@ private:
         return out;
     }
 
+    mutable QString m_cachedPluginsLibId;
+    mutable qint64 m_cachedPluginsMtime = -1;
+    mutable QHash<QString, QString> m_cachedPluginNames;
+    mutable QString m_cachedSavedLibId;
+    mutable qint64 m_cachedSavedMtime = -1;
+    mutable QSet<QString> m_cachedSavedKeys;
+
     QString pluginDisplayName(const QString &libraryId, const QString &pluginId) const {
-        for (const auto &p : CalibreConfigStore::loadInstalledPlugins(libraryId)) {
-            if (p.id == pluginId)
-                return p.name;
+        const QString pFile = CalibreConfigStore::lnReaderInstalledPluginsFile(libraryId);
+        const qint64 mtime = QFileInfo(pFile).lastModified().toMSecsSinceEpoch();
+        if (m_cachedPluginsLibId != libraryId || m_cachedPluginsMtime != mtime) {
+            m_cachedPluginsLibId = libraryId;
+            m_cachedPluginsMtime = mtime;
+            m_cachedPluginNames.clear();
+            for (const auto &p : CalibreConfigStore::loadInstalledPlugins(libraryId))
+                m_cachedPluginNames.insert(p.id, p.name);
         }
-        return pluginId;
+        return m_cachedPluginNames.value(pluginId, pluginId);
     }
 
     QVector<LnNovel> parseNovelListJson(const QString &libraryId,
@@ -1009,10 +1027,15 @@ private:
             arr = doc.object().value(QStringLiteral("novels")).toArray();
 
         const QString pName = pluginDisplayName(libraryId, pluginId);
-        const QVector<LnNovel> saved = CalibreConfigStore::loadLnNovels(libraryId);
-        QSet<QString> savedKeys;
-        for (const auto &s : saved)
-            savedKeys.insert(s.uniqueKey());
+        const QString nFile = CalibreConfigStore::lnReaderLibraryNovelsFile(libraryId);
+        const qint64 nMtime = QFileInfo(nFile).lastModified().toMSecsSinceEpoch();
+        if (m_cachedSavedLibId != libraryId || m_cachedSavedMtime != nMtime) {
+            m_cachedSavedLibId = libraryId;
+            m_cachedSavedMtime = nMtime;
+            m_cachedSavedKeys.clear();
+            for (const auto &s : CalibreConfigStore::loadLnNovels(libraryId))
+                m_cachedSavedKeys.insert(s.uniqueKey());
+        }
 
         for (const QJsonValue &v : arr) {
             const QJsonObject o = v.toObject();
@@ -1027,7 +1050,7 @@ private:
             n.cover = o.value(QStringLiteral("cover")).toString().trimmed();
             if (n.path.isEmpty())
                 continue;
-            n.inLibrary = savedKeys.contains(n.uniqueKey());
+            n.inLibrary = m_cachedSavedKeys.contains(n.uniqueKey());
             out.append(n);
         }
         return out;

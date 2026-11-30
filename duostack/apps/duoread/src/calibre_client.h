@@ -4,7 +4,9 @@
 
 #include <QHash>
 #include <QObject>
+#include <QPair>
 #include <QPixmap>
+#include <QQueue>
 #include <QSet>
 
 class QNetworkAccessManager;
@@ -33,6 +35,7 @@ public:
                              const QString &itemKey,
                              bool markReadAfterUpload = false);
     void requestCover(const QString &cacheKey, const QString &url);
+    void clearPendingCoverQueue();
 
     QVector<CalibreBook> offlineBooks() const;
     void refreshOfflineIndex();
@@ -55,10 +58,14 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
     CalibreConfig m_cfg;
     QSet<QString> m_inflightCovers;
+    QQueue<QPair<QString, QString>> m_coverQueue;
+    QSet<QString> m_queuedCovers;
     QHash<QString, CalibreBook> m_offlineByKey;
     bool m_webSessionAuthed = false;
     QString m_webSessionBaseUrl;
     QString m_lastCsrfToken;
+
+    void pumpCoverQueue();
 
     QNetworkRequest makeRequest(const QString &url, bool withAuth = true) const;
     QNetworkRequest makeRequestWithCreds(const QString &url, const QString &user, const QString &pass) const;

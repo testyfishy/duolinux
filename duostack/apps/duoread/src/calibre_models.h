@@ -2,6 +2,7 @@
 
 #include <QCryptographicHash>
 #include <QFileInfo>
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -244,6 +245,16 @@ struct LnNovel {
     QString uploadedCalibreLibraryId;
     QString uploadedCalibreBookId;
     qint64 uploadedAtEpochMs = 0;
+    QStringList tags;
+    QHash<QString, qint64> tagTimestamps; // tag -> epoch ms when applied
+
+    bool hasTag(const QString &tag) const {
+        for (const QString &t : tags) {
+            if (t.compare(tag, Qt::CaseInsensitive) == 0)
+                return true;
+        }
+        return false;
+    }
 
     QString uniqueKey() const {
         const QByteArray digest = QCryptographicHash::hash(
@@ -356,6 +367,19 @@ struct CalibreConfig {
     bool autoUploadCompletedEpub = false;
     QString uploadCalibreLibraryId;
     QString lastBookKey;
+    QString libraryViewMode = QStringLiteral("list"); // cards | list | compact
+    QStringList customTags = defaultCustomTags();
+
+    static QStringList defaultCustomTags() {
+        return {
+            QStringLiteral("Favorite"),
+            QStringLiteral("Plan to Read"),
+            QStringLiteral("Reading"),
+            QStringLiteral("Completed"),
+            QStringLiteral("Previously Read"),
+            QStringLiteral("Dropped"),
+        };
+    }
 
     QVector<LibraryProfile> libraries;
     QString activeLibraryId;

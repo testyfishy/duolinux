@@ -403,6 +403,11 @@ bool EpubExporter::exportLnNovel(const LnNovel &novel,
         if (!t.isEmpty() && !subjects.contains(t, Qt::CaseInsensitive))
             subjects.append(t);
     }
+    for (const QString &tag : novel.tags) {
+        const QString t = tag.trimmed();
+        if (!t.isEmpty() && !subjects.contains(t, Qt::CaseInsensitive))
+            subjects.append(t);
+    }
     for (const QString &subj : subjects)
         opf += QStringLiteral("    <dc:subject>%1</dc:subject>\n").arg(xmlEscape(subj));
     if (novel.favorite)

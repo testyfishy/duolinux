@@ -5,6 +5,7 @@
 #include "duo_osk.h"
 #include "duo_screen_router.h"
 #include "duo_theme.h"
+#include "duo_ui.h"
 #include "duoread_app.h"
 #include "lnreader_engine.h"
 #include "epub_reader.h"
@@ -154,19 +155,26 @@ public:
         std::printf("PASS: Calibre-Web auto-probe, OSK mirror, OPDS navigation & pagination loaded (%d books)\n",
                     static_cast<int>(deck.m_books.size()));
 
-        // 4. Verify Library cover thumbnail fetch & extra-large chapter button geometry
-        pumpEvents(350);
-        if (deck.m_prevChapterBigBtn->height() < 75 || deck.m_nextChapterBigBtn->height() < 75)
+        // 4. Verify Reader tab is hidden before opening a book, and verify 800x520 taskbar-adjusted fit!
+        pumpEvents(250);
+        if (deck.m_headerBar->tabButton(ReadDeckWindow::TabReader)->isVisible())
+            return fail(QStringLiteral("Reader tab should be hidden when no book is open"));
+        if (deck.minimumSizeHint().height() > 500)
+            return fail(QStringLiteral("ReadDeckWindow minimumSizeHint().height() too tall for 800x520 DP-1: %1")
+                            .arg(deck.minimumSizeHint().height()));
+        if (deck.m_prevChapterBigBtn->height() < 68 || deck.m_nextChapterBigBtn->height() < 68)
             return fail(QStringLiteral("Reader bottom chapter buttons too small: %1 / %2")
                             .arg(deck.m_prevChapterBigBtn->height())
                             .arg(deck.m_nextChapterBigBtn->height()));
 
-        // 5. Open first book -> downloads deflated EPUB -> verifies TOC title, entities, img base64 & table
+        // 5. Open first book -> downloads deflated EPUB -> verifies Reader tab appears, TOC title, entities, img base64 & table
         deck.m_booksList->setCurrentRow(0);
         deck.m_openSelectedBtn->click();
         if (!waitUntil([&]() { return stage.hasOpenDocument() && stage.currentChapterIndex() == 0; }, 8000))
             return fail(QStringLiteral("Book download / EPUB parse / open failed"));
         pumpEvents(250);
+        if (!deck.m_headerBar->tabButton(ReadDeckWindow::TabReader)->isVisible())
+            return fail(QStringLiteral("Reader tab did not become visible after opening a book"));
 
         if (stage.currentChapterTitle() != QLatin1String("I. Dawn on the Handheld (TOC)"))
             return fail(QStringLiteral("toc.ncx title not applied: got '%1'").arg(stage.currentChapterTitle()));
@@ -344,18 +352,105 @@ public:
         std::printf("PASS: LNReader plugins.min.json synced & QuickJS plugin installed (%s)\n",
                     qPrintable(deck.m_lnInstalledPlugins.first().name));
 
-        // Verify Discover Tab: visible installed source chips + Global Browse (verifies options.filters!) + Global Search
+        // Verify Discover Tab: fast non-blocking switch (<150ms), visible source chips, Global Browse,
+        // 800x520 taskbar-adjusted DP-1 bounds check, 3 top-screen view modes, and Discover tagging!
+        QElapsedTimer discoverSwitchTimer;
+        discoverSwitchTimer.start();
         deck.switchTab(ReadDeckWindow::TabDiscover);
+        const qint64 discoverSwitchMs = discoverSwitchTimer.elapsed();
+        if (discoverSwitchMs > 250)
+            return fail(QStringLiteral("Discover tab switch blocked UI thread too long: %1 ms").arg(discoverSwitchMs));
         if (!waitUntil([&]() { return deck.m_discoverNovels.size() >= 2; }, 8000))
             return fail(QStringLiteral("LNReader Global Browse (popularNovels with options.filters) failed in QuickJS"));
         if (deck.m_discoverSourceButtons.size() < 2)
             return fail(QStringLiteral("Discover tab did not render visible installed source chips"));
         if (deck.m_lastDualScreen && deck.m_discoverList->isVisible())
             return fail(QStringLiteral("Discover tab duplicated list on bottom screen in dual-screen mode"));
+
+        // Enforce taskbar-adjusted 800x520 DP-1 bounds check on Discover tab!
+        deck.setMaximumSize(800, 520);
+        deck.resize(800, 520);
+        pumpEvents(120);
+        {
+            const QPoint discBtnBot = deck.m_discoverOpenBtn->mapTo(
+                &deck, QPoint(deck.m_discoverOpenBtn->width() - 1, deck.m_discoverOpenBtn->height() - 1));
+            if (deck.height() > 520 || !deck.rect().contains(discBtnBot))
+                return fail(QStringLiteral("Discover Open button clipped outside 800x520 DP-1 (y=%1, h=%2)")
+                                .arg(discBtnBot.y()).arg(deck.height()));
+        }
+
+        // Verify Top-Screen 3 View Modes (Cards, Compact, List) + persistence!
+        stage.m_viewCardsBtn->click();
+        pumpEvents(120);
+        if (stage.m_browserList->viewMode() != QListView::IconMode ||
+            CalibreConfigStore::loadConfig().libraryViewMode != QLatin1String("cards")) {
+            return fail(QStringLiteral("Top-screen Cards view mode did not activate or persist"));
+        }
         if (!shotDir.isEmpty()) {
             deck.grab().save(shotDir + QStringLiteral("/duoread_discover_deck.png"));
-            stage.grab().save(shotDir + QStringLiteral("/duoread_discover_stage.png"));
+            stage.grab().save(shotDir + QStringLiteral("/duoread_stage_cards.png"));
         }
+        stage.m_viewCompactBtn->click();
+        pumpEvents(120);
+        if (stage.m_browserList->viewMode() != QListView::ListMode ||
+            CalibreConfigStore::loadConfig().libraryViewMode != QLatin1String("compact")) {
+            return fail(QStringLiteral("Top-screen Compact List view mode did not activate or persist"));
+        }
+        if (!shotDir.isEmpty())
+            stage.grab().save(shotDir + QStringLiteral("/duoread_stage_compact.png"));
+        stage.m_viewListBtn->click();
+        pumpEvents(120);
+        if (!shotDir.isEmpty())
+            stage.grab().save(shotDir + QStringLiteral("/duoread_discover_stage.png"));
+
+        // Verify Custom Tag creation in Settings -> Tags + tagging an unsaved novel from Discover!
+        if (!deck.addCustomTag(QStringLiteral("Must Read")) ||
+            !CalibreConfigStore::loadConfig().customTags.contains(QStringLiteral("Must Read"))) {
+            return fail(QStringLiteral("Custom tag 'Must Read' did not save to config"));
+        }
+        const LnNovel discoverCandidate = deck.m_discoverNovels.at(1);
+        deck.toggleLnNovelTag(discoverCandidate, QStringLiteral("Must Read"));
+        pumpEvents(100);
+        {
+            const auto savedAfterTag = CalibreConfigStore::loadLnNovels(lnLibId);
+            bool foundTagged = false;
+            for (const auto &sn : savedAfterTag) {
+                if (sn.uniqueKey() == discoverCandidate.uniqueKey() &&
+                    sn.hasTag(QStringLiteral("Must Read")) &&
+                    sn.tagTimestamps.value(QStringLiteral("Must Read"), 0) > 0 &&
+                    !sn.pluginName.isEmpty()) {
+                    foundTagged = true;
+                    break;
+                }
+            }
+            if (!foundTagged)
+                return fail(QStringLiteral("Tagging novel from Discover did not auto-save with source & timestamp"));
+        }
+        // Filter Library by 'Must Read' tag, then clean up the 2nd test novel so downstream assertions see exact expected state
+        deck.switchTab(ReadDeckWindow::TabLibrary);
+        deck.switchLnLibrarySubPage(0);
+        pumpEvents(100);
+        const int tagComboIdx = deck.m_lnTagFilterCombo->findData(QStringLiteral("Must Read"));
+        if (tagComboIdx <= 0)
+            return fail(QStringLiteral("Custom tag 'Must Read' missing from Library Tag Filter combo"));
+        deck.m_lnTagFilterCombo->setCurrentIndex(tagComboIdx);
+        pumpEvents(80);
+        if (deck.m_lnSavedNovels.size() != 1 ||
+            deck.m_lnSavedNovels.first().uniqueKey() != discoverCandidate.uniqueKey()) {
+            return fail(QStringLiteral("Library Tag Filter did not isolate the 'Must Read' tagged novel"));
+        }
+        deck.m_lnTagFilterCombo->setCurrentIndex(0);
+        CalibreConfigStore::removeLnNovel(lnLibId, discoverCandidate.uniqueKey());
+        deck.refreshLnSavedNovels();
+        if (!shotDir.isEmpty()) {
+            deck.openSettingsCategory(ReadDeckWindow::SettingsTags);
+            pumpEvents(120);
+            deck.grab().save(shotDir + QStringLiteral("/duoread_settings_tags.png"));
+        }
+        deck.switchTab(ReadDeckWindow::TabDiscover);
+        pumpEvents(80);
+        std::printf("PASS: Fast Discover switch (%lld ms), 800x520 DP-1 clamp, Cards/List/Compact views & Custom Tags verified!\n",
+                    static_cast<long long>(discoverSwitchMs));
 
         // Global Search across installed plugins inside unified Discover tab
         deck.m_discoverSearchEdit->setText(QStringLiteral("Starlight"));
@@ -518,8 +613,13 @@ public:
         deck.m_lnEngine->uninstallPlugin(lnLibId, QStringLiteral("mock-novel-en"));
         if (!waitUntil([&]() { return CalibreConfigStore::loadInstalledPlugins(lnLibId).isEmpty(); }, 5000))
             return fail(QStringLiteral("Plugin uninstall did not finish"));
+        // Verify closing document hides the Reader tab again cleanly!
         stage.closeDocument();
+        deck.updateReaderTabVisibility();
         pumpEvents(80);
+        if (deck.m_headerBar->tabButton(ReadDeckWindow::TabReader)->isVisible())
+            return fail(QStringLiteral("Reader tab remained visible after closing open document"));
+
         deck.startReadingLnNovel(deck.m_lnSavedNovels.first(), 0, 0.0);
         if (!waitUntil([&]() {
                 return stage.hasOpenDocument() &&

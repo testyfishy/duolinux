@@ -206,9 +206,21 @@ void DuoScreenRouter::applyPlacement() {
         else
             m_topWindow->showMaximized();
 
+        if (assign.bottomScreen && m_watchedBottomScreen != assign.bottomScreen) {
+            if (m_watchedBottomScreen)
+                disconnect(m_watchedBottomScreen, &QScreen::availableGeometryChanged, this, nullptr);
+            m_watchedBottomScreen = assign.bottomScreen;
+            connect(assign.bottomScreen, &QScreen::availableGeometryChanged, this, [this](const QRect &) {
+                scheduleReapply();
+            });
+        }
+
         if (auto *wh = m_bottomWindow->windowHandle())
             wh->setScreen(assign.bottomScreen);
-        m_bottomWindow->setGeometry(assign.bottomScreen->availableGeometry());
+        const QRect avail = assign.bottomScreen->availableGeometry();
+        if (avail.isValid() && avail.width() >= 320 && avail.height() >= 240)
+            m_bottomWindow->setMaximumSize(avail.size());
+        m_bottomWindow->setGeometry(avail);
         m_bottomWindow->showMaximized();
         m_bottomWindow->raise();
         m_bottomWindow->activateWindow();
@@ -216,11 +228,12 @@ void DuoScreenRouter::applyPlacement() {
         QTimer::singleShot(200, this, &DuoScreenRouter::routeViaKWinDbus);
         QTimer::singleShot(750, this, &DuoScreenRouter::routeViaKWinDbus);
     } else {
+        m_bottomWindow->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
         m_topWindow->showNormal();
         m_topWindow->resize(960, 540);
         m_topWindow->show();
         m_bottomWindow->showNormal();
-        m_bottomWindow->resize(800, 540);
+        m_bottomWindow->resize(800, 520);
         m_bottomWindow->show();
         m_bottomWindow->raise();
         m_bottomWindow->activateWindow();

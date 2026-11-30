@@ -23,6 +23,7 @@ class QLabel;
 class QLayout;
 class QLineEdit;
 class QListWidget;
+class QListWidgetItem;
 class QProgressBar;
 class QPushButton;
 class QResizeEvent;
@@ -67,6 +68,12 @@ enum class StageScrollIndexMode {
     FuzzyChapter = 2,
 };
 
+enum class BrowserViewMode {
+    List = 0,
+    Compact = 1,
+    Cards = 2,
+};
+
 class ReadStageWindow : public QWidget {
     Q_OBJECT
     friend class DuoReadSelfTest;
@@ -81,7 +88,14 @@ public:
                             const QVector<StageListEntry> &entries,
                             int selectedRow,
                             StageScrollIndexMode scrollIndexMode = StageScrollIndexMode::Alpha,
-                            bool showCovers = true);
+                            bool showCovers = true,
+                            bool checkArchivedCovers = true);
+    void appendLibraryBrowserEntries(const QString &title,
+                                     const QVector<StageListEntry> &entries,
+                                     bool checkArchivedCovers = false);
+    void setBrowserTitle(const QString &title);
+    void setBrowserViewMode(const QString &mode);
+    QString browserViewMode() const;
     void showActiveReaderIfOpen();
     void setBrowserSelectedRow(int row);
     void updateBrowserItemText(int row, const QString &text);
@@ -123,6 +137,7 @@ Q_SIGNALS:
     void browserRowSelected(int row);
     void browserRowActivated(int row);
     void browserRowContextMenuRequested(int row, const QPoint &globalPos);
+    void browserViewModeChanged(const QString &mode);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -155,10 +170,19 @@ private:
     QLabel *m_browserKickerLabel = nullptr;
     QLabel *m_browserTitleLabel = nullptr;
     QLabel *m_browserHintLabel = nullptr;
+    QWidget *m_browserViewToggleWrap = nullptr;
+    QPushButton *m_viewCardsBtn = nullptr;
+    QPushButton *m_viewListBtn = nullptr;
+    QPushButton *m_viewCompactBtn = nullptr;
     QListWidget *m_browserList = nullptr;
     duoshared::DuoAlphabetOverlay *m_browserOverlay = nullptr;
+    QVector<StageListEntry> m_browserEntries;
     QVector<QString> m_browserCoverKeys;
+    QHash<QString, QVector<int>> m_browserCoverRows;
+    QHash<QString, QPixmap> m_stageCoverCache;
     StageScrollIndexMode m_browserScrollIndexMode = StageScrollIndexMode::Alpha;
+    BrowserViewMode m_browserViewMode = BrowserViewMode::List;
+    bool m_browserShowCovers = true;
     bool m_suppressBrowserRowSignal = false;
     QTimer *m_browserLongPressTimer = nullptr;
     QPoint m_browserPressPos;
@@ -166,6 +190,11 @@ private:
     int m_browserPressRow = -1;
     bool m_browserLongPressTriggered = false;
     qint64 m_lastContextMenuMs = 0;
+
+    QSize activeBrowserCoverSize() const;
+    void applyBrowserViewModeUi();
+    void rebuildBrowserItemsFromEntries(int selectedRow, bool checkArchivedCovers);
+    QListWidgetItem *createBrowserListItem(const StageListEntry &e, bool checkArchivedCovers);
 
     CalibreBook m_book;
     EpubDocument m_doc;
@@ -208,10 +237,13 @@ public:
     void handleDpadState(int dx, int dy);
     void openLocalEpubPath(const QString &path, const QString &title = {}, bool standalone = true);
 
-    // Programmatic library helpers (also used by selftest)
+    // Programmatic library & tag helpers (also used by selftest)
     QString addLibraryProfile(const LibraryProfile &profile, bool activate = true);
     bool removeLibraryProfile(const QString &libraryId);
     void selectLibraryProfile(const QString &libraryId);
+    bool addCustomTag(const QString &tagName);
+    bool removeCustomTag(const QString &tagName);
+    void toggleLnNovelTag(const LnNovel &novel, const QString &tagName);
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -280,9 +312,10 @@ private:
     enum SettingsCategory {
         SettingsSources = 0,
         SettingsLibraries = 1,
-        SettingsReading = 2,
-        SettingsControls = 3,
-        SettingsBackup = 4,
+        SettingsTags = 2,
+        SettingsReading = 3,
+        SettingsControls = 4,
+        SettingsBackup = 5,
     };
 
     CalibreClient *m_client = nullptr;
@@ -367,6 +400,7 @@ private:
     QPushButton *m_lnFilterUnreadBtn = nullptr;
     QPushButton *m_lnFilterCachedBtn = nullptr;
     QPushButton *m_lnFilterHistoryBtn = nullptr;
+    QComboBox *m_lnTagFilterCombo = nullptr;
     QPushButton *m_lnSavedSortBtn = nullptr;
     QFrame *m_lnSavedPreviewCard = nullptr;
     QLabel *m_lnSavedPreviewCover = nullptr;
@@ -465,6 +499,14 @@ private:
     QLineEdit *m_newLibPassEdit = nullptr;
     QPushButton *m_addLibConfirmBtn = nullptr;
 
+    // Settings Page 2: Custom Tags Manager
+    QLineEdit *m_newTagEdit = nullptr;
+    QPushButton *m_addTagBtn = nullptr;
+    QListWidget *m_tagsManagerList = nullptr;
+    QPushButton *m_deleteTagBtn = nullptr;
+    QPushButton *m_resetTagsBtn = nullptr;
+    QLabel *m_tagsStatusLabel = nullptr;
+
     // Settings Pages 2, 3, 4: Reading, Controls, Backup & Sync
     QComboBox *m_stickCombo = nullptr;
     QComboBox *m_dpadModeCombo = nullptr;
@@ -502,9 +544,12 @@ private:
     // LNReader & Discover UI State
     QVector<LnNovel> m_lnAllSavedNovels;
     QVector<LnNovel> m_lnSavedNovels;      // filtered & sorted view of saved novels
-    int m_lnSavedFilterMode = 0;           // 0=All, 1=Unread, 2=Cached, 3=History
+    int m_lnSavedFilterMode = 0;           // 0=All, 1=Unread, 2=Cached, 3=History, 4=Favs
+    QString m_lnSavedTagFilter;            // empty = All Tags
     bool m_lnSavedSortRecent = false;      // false=A-Z, true=Recent
     QVector<LnNovel> m_discoverNovels;
+    QString m_discoverLoadedLibId;
+    QStringList m_discoverRenderedPluginIds;
     QVector<LnPluginMeta> m_lnInstalledPlugins;
     QVector<LnPluginMeta> m_lnRepoPlugins;
     QVector<LnPluginMeta> m_lnFilteredRepoPlugins;
@@ -547,10 +592,16 @@ private:
     QWidget *createSettingsTab();
     QWidget *createSourcesSettingsPage(QWidget *parent);
     QWidget *createLibrariesSettingsPage(QWidget *parent);
+    QWidget *createTagsSettingsPage(QWidget *parent);
 
     void applyTheme(duoshared::ThemeMode mode);
     void switchTab(int tabIdx);
+    void updateReaderTabVisibility();
     void openSettingsCategory(int catIdx);
+    void refreshTagsUi();
+    void ensureDiscoverSourcesLoaded();
+    void showDiscoverNovelContextMenu(const LnNovel &novel, const QPoint &globalPos, QWidget *menuParent);
+    QString buildDiscoverStageTitle() const;
     void rebuildLibrarySwitcherBar();
     void refreshLibraryManagerList();
     void activateCurrentLibraryView();

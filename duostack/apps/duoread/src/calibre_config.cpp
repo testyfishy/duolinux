@@ -172,6 +172,21 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.autoUploadCompletedEpub = obj.value(QStringLiteral("autoUploadCompletedEpub")).toBool(false);
     cfg.uploadCalibreLibraryId = obj.value(QStringLiteral("uploadCalibreLibraryId")).toString();
     cfg.lastBookKey = obj.value(QStringLiteral("lastBookKey")).toString();
+    cfg.libraryViewMode = obj.value(QStringLiteral("libraryViewMode")).toString(cfg.libraryViewMode).trimmed().toLower();
+    if (cfg.libraryViewMode != QLatin1String("cards") &&
+        cfg.libraryViewMode != QLatin1String("compact") &&
+        cfg.libraryViewMode != QLatin1String("list")) {
+        cfg.libraryViewMode = QStringLiteral("list");
+    }
+    if (obj.contains(QStringLiteral("customTags")) && obj.value(QStringLiteral("customTags")).isArray()) {
+        QStringList loadedTags;
+        for (const QJsonValue &tv : obj.value(QStringLiteral("customTags")).toArray()) {
+            const QString t = tv.toString().trimmed();
+            if (!t.isEmpty() && !loadedTags.contains(t, Qt::CaseInsensitive))
+                loadedTags.append(t);
+        }
+        cfg.customTags = loadedTags.isEmpty() ? CalibreConfig::defaultCustomTags() : loadedTags;
+    }
     cfg.activeLibraryId = obj.value(QStringLiteral("activeLibraryId")).toString();
 
     const QJsonArray libsArr = obj.value(QStringLiteral("libraries")).toArray();
@@ -251,6 +266,16 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("autoUploadCompletedEpub"), cfg.autoUploadCompletedEpub);
     obj.insert(QStringLiteral("uploadCalibreLibraryId"), cfg.uploadCalibreLibraryId);
     obj.insert(QStringLiteral("lastBookKey"), cfg.lastBookKey);
+    obj.insert(QStringLiteral("libraryViewMode"), cfg.libraryViewMode);
+    {
+        QJsonArray tagsArr;
+        for (const QString &t : cfg.customTags) {
+            const QString trimmed = t.trimmed();
+            if (!trimmed.isEmpty())
+                tagsArr.append(trimmed);
+        }
+        obj.insert(QStringLiteral("customTags"), tagsArr);
+    }
     obj.insert(QStringLiteral("activeLibraryId"), cfg.activeLibraryId);
 
     QJsonArray libsArr;
@@ -513,6 +538,19 @@ QVector<LnNovel> CalibreConfigStore::loadLnNovels(const QString &libraryId) {
         n.uploadedCalibreLibraryId = o.value(QStringLiteral("uploadedCalibreLibraryId")).toString();
         n.uploadedCalibreBookId = o.value(QStringLiteral("uploadedCalibreBookId")).toString();
         n.uploadedAtEpochMs = static_cast<qint64>(o.value(QStringLiteral("uploadedAtEpochMs")).toDouble(0));
+        for (const QJsonValue &tv : o.value(QStringLiteral("tags")).toArray()) {
+            const QString t = tv.toString().trimmed();
+            if (!t.isEmpty() && !n.hasTag(t))
+                n.tags.append(t);
+        }
+        const QJsonObject tsObj = o.value(QStringLiteral("tagTimestamps")).toObject();
+        for (auto it = tsObj.begin(); it != tsObj.end(); ++it) {
+            const qint64 ms = static_cast<qint64>(it.value().toDouble(0));
+            if (ms > 0)
+                n.tagTimestamps.insert(it.key(), ms);
+        }
+        if (n.favorite && !n.hasTag(QStringLiteral("Favorite")))
+            n.tags.prepend(QStringLiteral("Favorite"));
         const QString nKey = n.uniqueKey();
         for (const QJsonValue &cv : o.value(QStringLiteral("chapters")).toArray()) {
             const QJsonObject co = cv.toObject();
@@ -533,6 +571,60 @@ QVector<LnNovel> CalibreConfigStore::loadLnNovels(const QString &libraryId) {
     return out;
 }
 
+namespace {
+
+QJsonObject serializeLnNovelObj(const LnNovel &n) {
+    QJsonObject o;
+    o.insert(QStringLiteral("pluginId"), n.pluginId);
+    o.insert(QStringLiteral("pluginName"), n.pluginName);
+    o.insert(QStringLiteral("path"), n.path);
+    o.insert(QStringLiteral("name"), n.name);
+    o.insert(QStringLiteral("cover"), n.cover);
+    o.insert(QStringLiteral("summary"), n.summary);
+    o.insert(QStringLiteral("author"), n.author);
+    o.insert(QStringLiteral("artist"), n.artist);
+    o.insert(QStringLiteral("status"), n.status);
+    o.insert(QStringLiteral("genres"), n.genres);
+    o.insert(QStringLiteral("totalPages"), n.totalPages);
+    o.insert(QStringLiteral("inLibrary"), n.inLibrary);
+    o.insert(QStringLiteral("favorite"), n.favorite);
+    o.insert(QStringLiteral("lastChapter"), n.lastChapter);
+    o.insert(QStringLiteral("lastScrollRatio"), n.lastScrollRatio);
+    o.insert(QStringLiteral("lastReadEpochMs"), static_cast<double>(n.lastReadEpochMs));
+    o.insert(QStringLiteral("downloadedAtEpochMs"), static_cast<double>(n.downloadedAtEpochMs));
+    o.insert(QStringLiteral("exportedEpubPath"), n.exportedEpubPath);
+    o.insert(QStringLiteral("uploadedCalibreLibraryId"), n.uploadedCalibreLibraryId);
+    o.insert(QStringLiteral("uploadedCalibreBookId"), n.uploadedCalibreBookId);
+    o.insert(QStringLiteral("uploadedAtEpochMs"), static_cast<double>(n.uploadedAtEpochMs));
+    QJsonArray tagsArr;
+    for (const QString &t : n.tags) {
+        if (!t.trimmed().isEmpty())
+            tagsArr.append(t.trimmed());
+    }
+    o.insert(QStringLiteral("tags"), tagsArr);
+    QJsonObject tsObj;
+    for (auto it = n.tagTimestamps.cbegin(); it != n.tagTimestamps.cend(); ++it) {
+        if (it.value() > 0)
+            tsObj.insert(it.key(), static_cast<double>(it.value()));
+    }
+    o.insert(QStringLiteral("tagTimestamps"), tsObj);
+    QJsonArray chs;
+    for (const auto &ch : n.chapters) {
+        QJsonObject co;
+        co.insert(QStringLiteral("name"), ch.name);
+        co.insert(QStringLiteral("path"), ch.path);
+        co.insert(QStringLiteral("releaseTime"), ch.releaseTime);
+        co.insert(QStringLiteral("chapterNumber"), ch.chapterNumber);
+        co.insert(QStringLiteral("page"), ch.page);
+        co.insert(QStringLiteral("read"), ch.read);
+        chs.append(co);
+    }
+    o.insert(QStringLiteral("chapters"), chs);
+    return o;
+}
+
+} // namespace
+
 bool CalibreConfigStore::saveLnNovel(const LnNovel &novel) {
     if (novel.libraryId.isEmpty() || novel.pluginId.isEmpty() || novel.path.isEmpty())
         return false;
@@ -550,43 +642,8 @@ bool CalibreConfigStore::saveLnNovel(const LnNovel &novel) {
         all.append(novel);
 
     QJsonArray arr;
-    for (const auto &n : all) {
-        QJsonObject o;
-        o.insert(QStringLiteral("pluginId"), n.pluginId);
-        o.insert(QStringLiteral("pluginName"), n.pluginName);
-        o.insert(QStringLiteral("path"), n.path);
-        o.insert(QStringLiteral("name"), n.name);
-        o.insert(QStringLiteral("cover"), n.cover);
-        o.insert(QStringLiteral("summary"), n.summary);
-        o.insert(QStringLiteral("author"), n.author);
-        o.insert(QStringLiteral("artist"), n.artist);
-        o.insert(QStringLiteral("status"), n.status);
-        o.insert(QStringLiteral("genres"), n.genres);
-        o.insert(QStringLiteral("totalPages"), n.totalPages);
-        o.insert(QStringLiteral("inLibrary"), n.inLibrary);
-        o.insert(QStringLiteral("favorite"), n.favorite);
-        o.insert(QStringLiteral("lastChapter"), n.lastChapter);
-        o.insert(QStringLiteral("lastScrollRatio"), n.lastScrollRatio);
-        o.insert(QStringLiteral("lastReadEpochMs"), static_cast<double>(n.lastReadEpochMs));
-        o.insert(QStringLiteral("downloadedAtEpochMs"), static_cast<double>(n.downloadedAtEpochMs));
-        o.insert(QStringLiteral("exportedEpubPath"), n.exportedEpubPath);
-        o.insert(QStringLiteral("uploadedCalibreLibraryId"), n.uploadedCalibreLibraryId);
-        o.insert(QStringLiteral("uploadedCalibreBookId"), n.uploadedCalibreBookId);
-        o.insert(QStringLiteral("uploadedAtEpochMs"), static_cast<double>(n.uploadedAtEpochMs));
-        QJsonArray chs;
-        for (const auto &ch : n.chapters) {
-            QJsonObject co;
-            co.insert(QStringLiteral("name"), ch.name);
-            co.insert(QStringLiteral("path"), ch.path);
-            co.insert(QStringLiteral("releaseTime"), ch.releaseTime);
-            co.insert(QStringLiteral("chapterNumber"), ch.chapterNumber);
-            co.insert(QStringLiteral("page"), ch.page);
-            co.insert(QStringLiteral("read"), ch.read);
-            chs.append(co);
-        }
-        o.insert(QStringLiteral("chapters"), chs);
-        arr.append(o);
-    }
+    for (const auto &n : all)
+        arr.append(serializeLnNovelObj(n));
     QJsonObject root;
     root.insert(QStringLiteral("novels"), arr);
     return writeJsonFile(lnReaderLibraryNovelsFile(novel.libraryId), root);
@@ -598,41 +655,7 @@ bool CalibreConfigStore::removeLnNovel(const QString &libraryId, const QString &
     for (const auto &n : all) {
         if (n.uniqueKey() == novelKey)
             continue;
-        QJsonObject o;
-        o.insert(QStringLiteral("pluginId"), n.pluginId);
-        o.insert(QStringLiteral("pluginName"), n.pluginName);
-        o.insert(QStringLiteral("path"), n.path);
-        o.insert(QStringLiteral("name"), n.name);
-        o.insert(QStringLiteral("cover"), n.cover);
-        o.insert(QStringLiteral("summary"), n.summary);
-        o.insert(QStringLiteral("author"), n.author);
-        o.insert(QStringLiteral("artist"), n.artist);
-        o.insert(QStringLiteral("status"), n.status);
-        o.insert(QStringLiteral("genres"), n.genres);
-        o.insert(QStringLiteral("totalPages"), n.totalPages);
-        o.insert(QStringLiteral("inLibrary"), n.inLibrary);
-        o.insert(QStringLiteral("favorite"), n.favorite);
-        o.insert(QStringLiteral("lastChapter"), n.lastChapter);
-        o.insert(QStringLiteral("lastScrollRatio"), n.lastScrollRatio);
-        o.insert(QStringLiteral("lastReadEpochMs"), static_cast<double>(n.lastReadEpochMs));
-        o.insert(QStringLiteral("downloadedAtEpochMs"), static_cast<double>(n.downloadedAtEpochMs));
-        o.insert(QStringLiteral("exportedEpubPath"), n.exportedEpubPath);
-        o.insert(QStringLiteral("uploadedCalibreLibraryId"), n.uploadedCalibreLibraryId);
-        o.insert(QStringLiteral("uploadedCalibreBookId"), n.uploadedCalibreBookId);
-        o.insert(QStringLiteral("uploadedAtEpochMs"), static_cast<double>(n.uploadedAtEpochMs));
-        QJsonArray chs;
-        for (const auto &ch : n.chapters) {
-            QJsonObject co;
-            co.insert(QStringLiteral("name"), ch.name);
-            co.insert(QStringLiteral("path"), ch.path);
-            co.insert(QStringLiteral("releaseTime"), ch.releaseTime);
-            co.insert(QStringLiteral("chapterNumber"), ch.chapterNumber);
-            co.insert(QStringLiteral("page"), ch.page);
-            co.insert(QStringLiteral("read"), ch.read);
-            chs.append(co);
-        }
-        o.insert(QStringLiteral("chapters"), chs);
-        arr.append(o);
+        arr.append(serializeLnNovelObj(n));
     }
     QJsonObject root;
     root.insert(QStringLiteral("novels"), arr);

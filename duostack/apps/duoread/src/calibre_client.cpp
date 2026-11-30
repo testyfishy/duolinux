@@ -16,6 +16,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSslError>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QXmlStreamReader>
@@ -780,37 +781,69 @@ void CalibreClient::uploadEpubToLibrary(const LibraryProfile &targetLibrary,
     });
 }
 
+void CalibreClient::clearPendingCoverQueue() {
+    m_coverQueue.clear();
+    m_queuedCovers.clear();
+}
+
 void CalibreClient::requestCover(const QString &cacheKey, const QString &url) {
     if (cacheKey.isEmpty())
         return;
+    if (m_inflightCovers.contains(cacheKey) || m_queuedCovers.contains(cacheKey))
+        return;
     const QString path = safeCoverPath(cacheKey);
     if (QFileInfo::exists(path)) {
-        QPixmap px;
-        if (px.load(path)) {
-            Q_EMIT coverReady(cacheKey, px);
-            return;
-        }
-    }
-    if (url.isEmpty() || m_inflightCovers.contains(cacheKey))
+        m_queuedCovers.insert(cacheKey);
+        QTimer::singleShot(0, this, [this, cacheKey, path]() {
+            m_queuedCovers.remove(cacheKey);
+            QPixmap px;
+            if (px.load(path))
+                Q_EMIT coverReady(cacheKey, px);
+        });
         return;
-    m_inflightCovers.insert(cacheKey);
+    }
+    if (url.isEmpty())
+        return;
+    m_queuedCovers.insert(cacheKey);
+    m_coverQueue.enqueue(qMakePair(cacheKey, url));
+    pumpCoverQueue();
+}
 
-    QNetworkReply *reply = m_nam->get(makeRequest(url, true));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, cacheKey, path]() {
-        m_inflightCovers.remove(cacheKey);
-        const QByteArray data = reply->readAll();
-        const auto err = reply->error();
-        reply->deleteLater();
-        if (err != QNetworkReply::NoError || data.isEmpty())
-            return;
-        QPixmap px;
-        if (px.loadFromData(data)) {
-            QFile f(path);
-            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                f.write(data);
-            Q_EMIT coverReady(cacheKey, px);
+void CalibreClient::pumpCoverQueue() {
+    constexpr int kMaxConcurrentCovers = 4;
+    while (m_inflightCovers.size() < kMaxConcurrentCovers && !m_coverQueue.isEmpty()) {
+        const auto item = m_coverQueue.dequeue();
+        const QString cacheKey = item.first;
+        const QString url = item.second;
+        m_queuedCovers.remove(cacheKey);
+        if (m_inflightCovers.contains(cacheKey))
+            continue;
+        const QString path = safeCoverPath(cacheKey);
+        if (QFileInfo::exists(path)) {
+            QPixmap px;
+            if (px.load(path))
+                Q_EMIT coverReady(cacheKey, px);
+            continue;
         }
-    });
+        m_inflightCovers.insert(cacheKey);
+        QNetworkReply *reply = m_nam->get(makeRequest(url, true));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, cacheKey, path]() {
+            m_inflightCovers.remove(cacheKey);
+            const QByteArray data = reply->readAll();
+            const auto err = reply->error();
+            reply->deleteLater();
+            if (err == QNetworkReply::NoError && !data.isEmpty()) {
+                QPixmap px;
+                if (px.loadFromData(data)) {
+                    QFile f(path);
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                        f.write(data);
+                    Q_EMIT coverReady(cacheKey, px);
+                }
+            }
+            pumpCoverQueue();
+        });
+    }
 }
 
 } // namespace duoread

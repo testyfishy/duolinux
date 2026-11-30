@@ -71,6 +71,10 @@ QPixmap roundedCoverPixmap(const QPixmap &src, const QSize &size, int radius) {
 }
 
 QIcon placeholderCoverIcon(const QSize &size, int radius) {
+    static QHash<QString, QIcon> s_cache;
+    const QString key = QStringLiteral("%1x%2:%3").arg(size.width()).arg(size.height()).arg(radius);
+    if (s_cache.contains(key))
+        return s_cache.value(key);
     QPixmap px(size);
     px.fill(Qt::transparent);
     QPainter p(&px);
@@ -78,7 +82,9 @@ QIcon placeholderCoverIcon(const QSize &size, int radius) {
     p.setBrush(QColor(20, 24, 34));
     p.setPen(QPen(QColor(54, 65, 86), 1.0));
     p.drawRoundedRect(QRectF(0.5, 0.5, size.width() - 1.0, size.height() - 1.0), radius, radius);
-    return QIcon(px);
+    const QIcon icon(px);
+    s_cache.insert(key, icon);
+    return icon;
 }
 
 DuoHeaderBar::DuoHeaderBar(QWidget *parent) : QWidget(parent) {
@@ -127,6 +133,11 @@ QPushButton *DuoHeaderBar::addTab(int id, const QString &label) {
 void DuoHeaderBar::setActiveTab(int id) {
     for (auto it = m_tabs.cbegin(); it != m_tabs.cend(); ++it)
         it.value()->setChecked(it.key() == id);
+}
+
+void DuoHeaderBar::setTabVisible(int id, bool visible) {
+    if (QPushButton *btn = m_tabs.value(id, nullptr))
+        btn->setVisible(visible);
 }
 
 QPushButton *DuoHeaderBar::tabButton(int id) const {
