@@ -425,7 +425,7 @@ void JellyfinClient::fetchHomeData() {
     {
         const QString url = QStringLiteral(
             "%1/Users/%2/Items/Resume?Limit=20&Recursive=true&MediaTypes=Video"
-            "&Fields=Overview,Genres,MediaSources,Chapters,ParentId,SeriesId"
+            "&Fields=Overview,Genres,MediaSources,Chapters,ParentId,SeriesId,UserData,People,Taglines,Trickplay"
             "&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop")
                                 .arg(m_config.serverUrl, m_config.userId);
         auto *reply = m_nam->get(makeRequest(url));
@@ -448,7 +448,7 @@ void JellyfinClient::fetchHomeData() {
     {
         const QString url = QStringLiteral(
             "%1/Shows/NextUp?UserId=%2&Limit=20"
-            "&Fields=Overview,Genres,MediaSources,Chapters"
+            "&Fields=Overview,Genres,MediaSources,Chapters,UserData,People,Taglines,Trickplay"
             "&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop")
                                 .arg(m_config.serverUrl, m_config.userId);
         auto *reply = m_nam->get(makeRequest(url));
@@ -472,7 +472,7 @@ void JellyfinClient::fetchHomeData() {
         const QString url = QStringLiteral(
             "%1/Users/%2/Items/Latest?Limit=20"
             "&IncludeItemTypes=Movie,Episode,Series"
-            "&Fields=Overview,Genres,MediaSources,Chapters"
+            "&Fields=Overview,Genres,MediaSources,Chapters,UserData,People,Taglines,Trickplay"
             "&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop")
                                 .arg(m_config.serverUrl, m_config.userId);
         auto *reply = m_nam->get(makeRequest(url));
@@ -510,7 +510,7 @@ void JellyfinClient::fetchItems(const QString &contextKey,
     q.addQueryItem(QStringLiteral("StartIndex"), QString::number(startIndex));
     q.addQueryItem(QStringLiteral("Limit"), QString::number(limit));
     q.addQueryItem(QStringLiteral("Fields"),
-                   QStringLiteral("Overview,Genres,MediaSources,Chapters,ChildCount,UserData"));
+                   QStringLiteral("Overview,Genres,MediaSources,Chapters,ChildCount,UserData,People,Taglines,Trickplay"));
     q.addQueryItem(QStringLiteral("ImageTypeLimit"), QString::number(1));
     q.addQueryItem(QStringLiteral("EnableImageTypes"), QStringLiteral("Primary,Backdrop"));
 
@@ -612,6 +612,204 @@ void JellyfinClient::fetchMediaSegments(const QString &itemId) {
             }
         }
         Q_EMIT mediaSegmentsLoaded(itemId, out);
+    });
+}
+
+void JellyfinClient::fetchLyrics(const QString &itemId) {
+    if (!m_config.hasSession() || itemId.isEmpty())
+        return;
+
+    const QString url = QStringLiteral("%1/Audio/%2/Lyrics").arg(m_config.serverUrl, itemId);
+    auto *reply = m_nam->get(makeRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId]() {
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
+        QVector<LyricLine> out;
+        if (okNet) {
+            const auto arr = QJsonDocument::fromJson(body).object().value(QStringLiteral("Lyrics")).toArray();
+            out.reserve(arr.size());
+            for (const auto &v : arr) {
+                const auto o = v.toObject();
+                LyricLine ln;
+                ln.text = o.value(QStringLiteral("Text")).toString().trimmed();
+                if (o.contains(QStringLiteral("Start")) && !o.value(QStringLiteral("Start")).isNull()) {
+                    const qint64 ticks = o.value(QStringLiteral("Start")).toVariant().toLongLong();
+                    ln.startSeconds = static_cast<double>(ticks) / kTicksPerSecond;
+                }
+                if (!ln.text.isEmpty())
+                    out.append(ln);
+            }
+        }
+        Q_EMIT lyricsLoaded(itemId, out);
+    });
+}
+
+void JellyfinClient::fetchInstantMix(const QString &itemId, int limit) {
+    if (!m_config.hasSession() || itemId.isEmpty())
+        return;
+
+    const QString url = QStringLiteral(
+        "%1/Items/%2/InstantMix?UserId=%3&Limit=%4"
+        "&Fields=Overview,Genres,MediaSources,UserData&ImageTypeLimit=1&EnableImageTypes=Primary")
+                            .arg(m_config.serverUrl, itemId, m_config.userId)
+                            .arg(std::clamp(limit, 10, 200));
+    auto *reply = m_nam->get(makeRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId]() {
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        const QString err = okNet ? QString() : replyError(reply, body);
+        reply->deleteLater();
+        if (!okNet) {
+            Q_EMIT instantMixLoaded(itemId, false, {}, err);
+            return;
+        }
+        const auto arr = QJsonDocument::fromJson(body).object().value(QStringLiteral("Items")).toArray();
+        Q_EMIT instantMixLoaded(itemId, true, parseItemArray(arr), {});
+    });
+}
+
+void JellyfinClient::fetchSimilar(const QString &itemId, int limit) {
+    if (!m_config.hasSession() || itemId.isEmpty())
+        return;
+
+    const QString url = QStringLiteral(
+        "%1/Items/%2/Similar?UserId=%3&Limit=%4"
+        "&Fields=Overview,Genres,MediaSources,Chapters,ChildCount,UserData,People,Taglines,Trickplay"
+        "&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop")
+                            .arg(m_config.serverUrl, itemId, m_config.userId)
+                            .arg(std::clamp(limit, 6, 60));
+    auto *reply = m_nam->get(makeRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId]() {
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        const QString err = okNet ? QString() : replyError(reply, body);
+        reply->deleteLater();
+        if (!okNet) {
+            Q_EMIT similarItemsLoaded(itemId, false, {}, err);
+            return;
+        }
+        const auto arr = QJsonDocument::fromJson(body).object().value(QStringLiteral("Items")).toArray();
+        Q_EMIT similarItemsLoaded(itemId, true, parseItemArray(arr), {});
+    });
+}
+
+void JellyfinClient::setItemPlayed(const QString &itemId, bool played) {
+    if (!m_config.hasSession() || itemId.isEmpty())
+        return;
+
+    const QString url = QStringLiteral("%1/Users/%2/PlayedItems/%3")
+                            .arg(m_config.serverUrl, m_config.userId, itemId);
+    QNetworkReply *reply = played
+                               ? m_nam->post(makeRequest(url, true, false), QByteArray{})
+                               : m_nam->deleteResource(makeRequest(url, true, false));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId, played]() {
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        const QString err = okNet ? QString() : replyError(reply, body);
+        reply->deleteLater();
+        bool resPlayed = played;
+        bool resFav = false;
+        bool hasFav = false;
+        if (okNet) {
+            const auto obj = QJsonDocument::fromJson(body).object();
+            if (obj.contains(QStringLiteral("Played")))
+                resPlayed = obj.value(QStringLiteral("Played")).toBool(played);
+            if (obj.contains(QStringLiteral("IsFavorite"))) {
+                resFav = obj.value(QStringLiteral("IsFavorite")).toBool(false);
+                hasFav = true;
+            }
+        }
+        Q_EMIT itemUserDataUpdated(itemId, okNet, resPlayed, resFav, true, hasFav, err);
+    });
+}
+
+void JellyfinClient::setItemFavorite(const QString &itemId, bool favorite) {
+    if (!m_config.hasSession() || itemId.isEmpty())
+        return;
+
+    const QString url = QStringLiteral("%1/Users/%2/FavoriteItems/%3")
+                            .arg(m_config.serverUrl, m_config.userId, itemId);
+    QNetworkReply *reply = favorite
+                               ? m_nam->post(makeRequest(url, true, false), QByteArray{})
+                               : m_nam->deleteResource(makeRequest(url, true, false));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, itemId, favorite]() {
+        const QByteArray body = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        const QString err = okNet ? QString() : replyError(reply, body);
+        reply->deleteLater();
+        bool resPlayed = false;
+        bool hasPlayed = false;
+        bool resFav = favorite;
+        if (okNet) {
+            const auto obj = QJsonDocument::fromJson(body).object();
+            if (obj.contains(QStringLiteral("IsFavorite")))
+                resFav = obj.value(QStringLiteral("IsFavorite")).toBool(favorite);
+            if (obj.contains(QStringLiteral("Played"))) {
+                resPlayed = obj.value(QStringLiteral("Played")).toBool(false);
+                hasPlayed = true;
+            }
+        }
+        Q_EMIT itemUserDataUpdated(itemId, okNet, resPlayed, resFav, hasPlayed, true, err);
+    });
+}
+
+void JellyfinClient::reportCapabilities() {
+    if (!m_config.hasSession())
+        return;
+
+    QJsonObject caps;
+    caps.insert(QStringLiteral("PlayableMediaTypes"),
+                QJsonArray{QStringLiteral("Audio"), QStringLiteral("Video")});
+    caps.insert(QStringLiteral("SupportedCommands"), QJsonArray{});
+    caps.insert(QStringLiteral("SupportsMediaControl"), false);
+    caps.insert(QStringLiteral("SupportsPersistentIdentifier"), true);
+    caps.insert(QStringLiteral("DeviceProfile"), buildDeviceProfile(m_config.maxBitrateMbps));
+
+    auto *reply = m_nam->post(
+        makeRequest(m_config.serverUrl + QStringLiteral("/Sessions/Capabilities/Full"), true, true),
+        QJsonDocument(caps).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+}
+
+void JellyfinClient::requestTrickplayTile(const QString &itemId,
+                                          const QString &mediaSourceId,
+                                          int width,
+                                          int tileIndex) {
+    if (!m_config.hasSession() || itemId.isEmpty() || width <= 0 || tileIndex < 0)
+        return;
+
+    const QString key = QStringLiteral("tp_%1_%2_%3").arg(itemId).arg(width).arg(tileIndex);
+    if (QPixmap *cached = m_imageCache.object(key)) {
+        Q_EMIT trickplayTileReady(key, *cached);
+        return;
+    }
+    if (m_inFlightImages.contains(key))
+        return;
+    m_inFlightImages.insert(key);
+
+    QString path = QStringLiteral("/Videos/%1/Trickplay/%2/%3.jpg?api_key=%4")
+                       .arg(itemId)
+                       .arg(width)
+                       .arg(tileIndex)
+                       .arg(m_config.accessToken);
+    if (!mediaSourceId.isEmpty())
+        path += QStringLiteral("&MediaSourceId=%1").arg(mediaSourceId);
+
+    auto *reply = m_nam->get(makeRequest(m_config.serverUrl + path, true, false, true));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key]() {
+        m_inFlightImages.remove(key);
+        const QByteArray bytes = reply->readAll();
+        const bool okNet = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
+        if (!okNet || bytes.isEmpty())
+            return;
+        QPixmap px;
+        if (!px.loadFromData(bytes) || px.isNull())
+            return;
+        const int cost = std::max(1, px.width() * px.height() * 4);
+        m_imageCache.insert(key, new QPixmap(px), cost);
+        Q_EMIT trickplayTileReady(key, px);
     });
 }
 
@@ -770,6 +968,9 @@ void JellyfinClient::requestPlayback(const MediaItem &item,
         sess.chapters = parseChapters(obj.value(QStringLiteral("Chapters")).toArray());
         if (sess.chapters.isEmpty() && !item.chapters.isEmpty())
             sess.chapters = item.chapters;
+        sess.trickplay = item.trickplay;
+        if (sess.trickplay.isValid() && sess.trickplay.mediaSourceId.isEmpty())
+            sess.trickplay.mediaSourceId = sess.mediaSourceId;
 
         Q_EMIT playbackReady(true, sess, {});
     });
@@ -831,6 +1032,15 @@ void JellyfinClient::reportPlaybackStopped(const PlaybackSession &session, doubl
         reply->deleteLater();
         Q_EMIT playbackStoppedReported(itemId);
     });
+
+    // Immediately terminate active server ffmpeg transcoding when stopping a transcoded stream
+    if (!session.isDirectPlay && !session.playSessionId.isEmpty()) {
+        const QString devId = m_config.deviceId.isEmpty() ? QStringLiteral("duofin-device") : m_config.deviceId;
+        const QString encUrl = QStringLiteral("%1/Videos/ActiveEncodings?DeviceId=%2&PlaySessionId=%3")
+                                   .arg(m_config.serverUrl, devId, session.playSessionId);
+        auto *delReply = m_nam->deleteResource(makeRequest(encUrl, true, false));
+        connect(delReply, &QNetworkReply::finished, delReply, &QObject::deleteLater);
+    }
 }
 
 void JellyfinClient::requestImage(const QString &itemId, const QString &kind, int maxWidth) {
@@ -933,6 +1143,59 @@ MediaItem JellyfinClient::parseItem(const QJsonObject &obj) {
     item.playbackPositionTicks =
         static_cast<qint64>(userData.value(QStringLiteral("PlaybackPositionTicks")).toDouble(0.0));
     item.played = userData.value(QStringLiteral("Played")).toBool(false);
+    item.isFavorite = userData.value(QStringLiteral("IsFavorite")).toBool(false);
+
+    const auto taglines = obj.value(QStringLiteral("Taglines")).toArray();
+    if (!taglines.isEmpty())
+        item.tagline = taglines.first().toString().trimmed();
+
+    const auto people = obj.value(QStringLiteral("People")).toArray();
+    QString director;
+    QStringList actors;
+    for (const auto &pv : people) {
+        const auto po = pv.toObject();
+        const QString pName = po.value(QStringLiteral("Name")).toString().trimmed();
+        const QString pType = po.value(QStringLiteral("Type")).toString();
+        if (pName.isEmpty())
+            continue;
+        if (pType == QLatin1String("Director") && director.isEmpty())
+            director = pName;
+        else if (pType == QLatin1String("Actor") && actors.size() < 4)
+            actors.append(pName);
+    }
+    if (!director.isEmpty())
+        item.topPeople.append(QStringLiteral("Dir. %1").arg(director));
+    for (const auto &a : actors)
+        item.topPeople.append(a);
+
+    // Jellyfin 10.9+ native Trickplay sprite metadata: { "<mediaSourceId>": { "320": { ... } } }
+    const auto tpRoot = obj.value(QStringLiteral("Trickplay")).toObject();
+    if (!tpRoot.isEmpty()) {
+        const QString msKey = tpRoot.keys().first();
+        const auto resMap = tpRoot.value(msKey).toObject();
+        TrickplayInfo best;
+        for (auto it = resMap.constBegin(); it != resMap.constEnd(); ++it) {
+            const auto t = it.value().toObject();
+            TrickplayInfo cand;
+            cand.width = t.value(QStringLiteral("Width")).toInt(it.key().toInt());
+            cand.height = t.value(QStringLiteral("Height")).toInt();
+            cand.tileWidth = t.value(QStringLiteral("TileWidth")).toInt();
+            cand.tileHeight = t.value(QStringLiteral("TileHeight")).toInt();
+            cand.thumbnailCount = t.value(QStringLiteral("ThumbnailCount")).toInt();
+            cand.intervalMs = t.value(QStringLiteral("Interval")).toInt();
+            cand.mediaSourceId = msKey;
+            if (!cand.isValid())
+                continue;
+            // Prefer largest resolution <= 320px wide (crisp + fast), else smallest available
+            if (!best.isValid() ||
+                (cand.width <= 320 && (best.width > 320 || cand.width > best.width)) ||
+                (best.width > 320 && cand.width < best.width)) {
+                best = cand;
+            }
+        }
+        if (best.isValid())
+            item.trickplay = best;
+    }
 
     const auto genres = obj.value(QStringLiteral("Genres")).toArray();
     for (const auto &g : genres)

@@ -3,6 +3,7 @@
 #include "models.h"
 #include "theme.h"
 
+#include <QHash>
 #include <QPixmap>
 #include <QString>
 #include <QWidget>
@@ -53,6 +54,8 @@ public:
     void showShowcaseItem(const MediaItem &item);
     void showMusicAlbum(const MediaItem &collection, const QVector<MediaItem> &tracks, bool loading = false);
     void setMusicTracks(const QString &collectionId, const QVector<MediaItem> &tracks);
+    void setMusicLyrics(const QString &trackId, const QVector<LyricLine> &lines);
+    void updateMusicCollectionFavorite(bool isFavorite);
     void startMusicPlayback(const PlaybackSession &session, int volume);
     void updateMusicNowPlaying(const MediaItem &track, const QString &statusText);
     void updateMusicProgress(double posSec, double durSec);
@@ -92,6 +95,8 @@ Q_SIGNALS:
     void musicMuteToggled();
     void musicBackgroundPlayRequested();
     void musicCinemaDimRequested();
+    void musicInstantMixRequested();
+    void musicFavoriteToggled(bool favorite);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -100,6 +105,7 @@ protected:
 
 private Q_SLOTS:
     void onImageReady(const QString &cacheKey, const QPixmap &pixmap);
+    void onTrickplayTileReady(const QString &cacheKey, const QPixmap &tile);
 
 private:
     JellyfinClient *m_client = nullptr;
@@ -131,10 +137,18 @@ private:
     QLabel *m_musicAlbumMetaLabel = nullptr;
     QPushButton *m_musicPlayAllBtn = nullptr;
     QPushButton *m_musicShuffleBtn = nullptr;
+    QPushButton *m_musicMixBtn = nullptr;
     QPushButton *m_musicBgPlayBtn = nullptr;
+    QPushButton *m_musicFavBtn = nullptr;
     QPushButton *m_musicDimBtn = nullptr;
     QLabel *m_musicTrackHeaderLabel = nullptr;
+    QPushButton *m_musicLyricsBtn = nullptr;
+    QStackedWidget *m_musicRightStack = nullptr;
     QListWidget *m_musicTrackList = nullptr;
+    QListWidget *m_musicLyricsList = nullptr;
+    QVector<LyricLine> m_musicLyrics;
+    QString m_lyricsTrackId;
+    int m_activeLyricRow = -1;
     QLabel *m_musicNowTitleLabel = nullptr;
     QLabel *m_musicNowSubLabel = nullptr;
     QLabel *m_musicStatePill = nullptr;
@@ -179,8 +193,15 @@ private:
     void showGestureHud(const QString &iconText, const QString &labelText, int pct, bool leftSide, bool muted = false);
     void repositionVideoOverlays();
 
-    // Top-screen video playback HUD overlays (Scrub preview, Skip Intro/Credits, Next Up countdown)
+    // Top-screen video playback HUD overlays (Scrub preview + Trickplay, Skip Intro/Credits, Next Up countdown)
     QWidget *m_scrubHud = nullptr;
+    TrickplayInfo m_activeTrickplay;
+    QString m_activePlaybackItemId;
+    QHash<QString, QPixmap> m_trickplayTiles;
+    double m_lastScrubTargetSec = 0.0;
+    double m_lastScrubCurSec = 0.0;
+    double m_lastScrubDurSec = 0.0;
+    QPixmap extractTrickplayFrame(double targetSec);
     QPushButton *m_skipSegmentBtn = nullptr;
     QWidget *m_nextUpCard = nullptr;
     QLabel *m_nextUpCountdownLabel = nullptr;

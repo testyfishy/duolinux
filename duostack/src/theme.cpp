@@ -190,6 +190,8 @@ QString deckStyleSheet(ThemeMode mode) {
         "QListWidget[viewDensity=\"list\"]::item { padding: 7px 10px; min-height: 60px; border-radius: 8px; margin: 2px 0; font-size: 13px; }\n"
         "QListWidget[viewDensity=\"cards\"]::item { padding: 6px 6px; border-radius: 10px; margin: 2px; font-size: 12px; }\n"
         "QListWidget#MusicTrackList::item { padding: 6px 10px; min-height: 38px; border-radius: 8px; margin: 2px 0; font-size: 13px; }\n"
+        "QListWidget#MusicLyricsList::item { padding: 7px 14px; min-height: 34px; border-radius: 8px; margin: 2px 0; font-size: 15px; color: %11; }\n"
+        "QListWidget#MusicLyricsList::item:selected { background-color: %4; color: %6; font-weight: 800; border: 1px solid %6; }\n"
         "QListWidget::item:hover { background-color: %3; }\n"
         "QListWidget::item:selected { background-color: %4; color: %5; border: 1px solid %6; }\n"
         "QListWidget#SettingsCategoryList { background-color: %10; border: 1px solid %2; border-radius: 12px; padding: 6px; outline: none; }\n"

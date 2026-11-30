@@ -174,6 +174,22 @@ private Q_SLOTS:
     void onPlaybackReady(bool ok, const duofin::PlaybackSession &session, const QString &error);
     void onPlaybackStoppedReported(const QString &itemId);
     void onMediaSegmentsLoaded(const QString &itemId, const QVector<duofin::MediaSegment> &segments);
+    void onLyricsLoaded(const QString &itemId, const QVector<duofin::LyricLine> &lines);
+    void onInstantMixLoaded(const QString &itemId,
+                            bool ok,
+                            const QVector<duofin::MediaItem> &items,
+                            const QString &error);
+    void onSimilarItemsLoaded(const QString &itemId,
+                              bool ok,
+                              const QVector<duofin::MediaItem> &items,
+                              const QString &error);
+    void onItemUserDataUpdated(const QString &itemId,
+                               bool ok,
+                               bool played,
+                               bool isFavorite,
+                               bool hasPlayed,
+                               bool hasFavorite,
+                               const QString &error);
     void onImageReady(const QString &cacheKey, const QPixmap &pixmap);
 
     void onMpvPositionChanged(double seconds);
@@ -291,8 +307,12 @@ private:
     QPushButton *m_libViewModeBtn = nullptr;
     QProgressBar *m_libLoadingBar = nullptr;
     bool m_libLoading = false;
+    bool m_libLoadingMore = false;
+    int m_libTotalCount = 0;
     bool m_libUnwatchedOnly = false;
+    int m_libFilterMode = 0; // 0=All, 1=Unwatched, 2=Favorites
     int m_libSortMode = 0; // 0=A-Z, 1=Newest, 2=Year
+    bool m_capabilitiesReported = false;
     QWidget *m_libSearchBar = nullptr;
     QLineEdit *m_libSearchEdit = nullptr;
     QPushButton *m_libSearchOskBtn = nullptr;
@@ -310,10 +330,15 @@ private:
     // Action bar shared across Home/Libraries
     QWidget *m_actionBar = nullptr;
     QLabel *m_selectedSummaryLabel = nullptr;
+    QPushButton *m_favItemBtn = nullptr;
+    QPushButton *m_playedItemBtn = nullptr;
+    QPushButton *m_similarItemBtn = nullptr;
     QPushButton *m_openItemBtn = nullptr;
     QPushButton *m_playItemBtn = nullptr;
     MediaItem m_selectedItem;
     bool m_hasSelectedItem = false;
+    QString m_pendingSimilarTitle;
+    QString m_pendingMixTitle;
 
     // Settings (2-column category sidebar + detail stack)
     QListWidget *m_settingsCatList = nullptr;
@@ -441,6 +466,9 @@ private:
     void playMusicTrackFromQueue(const QVector<MediaItem> &queue, int index);
     void playMusicOffset(int delta);
     void stopMusicPlayback();
+    void fetchNextLibraryPage();
+    void appendItemList(QListWidget *list, const QVector<MediaItem> &items, int startRow);
+    void syncItemUserDataLocally(const QString &itemId, bool played, bool isFavorite, bool hasPlayed, bool hasFavorite);
     void promptBackgroundMusicPlay();
     void activateBackgroundMusicPlay();
     void syncAudioKeepAwakeFlag();

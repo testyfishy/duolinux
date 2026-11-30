@@ -191,16 +191,21 @@ public:
         setFixedSize(376, 82);
     }
 
-    void setPreview(double targetSec, double curSec, double durSec) {
+    void setPreview(double targetSec, double curSec, double durSec, const QPixmap &thumb = QPixmap()) {
         m_targetSec = std::max(0.0, targetSec);
         m_curSec = std::max(0.0, curSec);
         m_durSec = std::max(0.0, durSec);
+        m_thumb = thumb;
+        const int wantH = m_thumb.isNull() ? 82 : 228;
+        if (height() != wantH)
+            setFixedSize(376, wantH);
         const double delta = m_targetSec - m_curSec;
         const QString sign = (delta >= 0.0) ? QStringLiteral("+") : QStringLiteral("-");
         m_mainText = formatDuration(m_targetSec);
         m_deltaText = QStringLiteral("(%1%2)").arg(sign, formatDuration(std::abs(delta)));
         m_durText = (m_durSec > 0.0) ? QStringLiteral("/ %1").arg(formatDuration(m_durSec)) : QString();
         setProperty("scrubText", QStringLiteral("%1 %2 %3").arg(m_mainText, m_deltaText, m_durText).trimmed());
+        setProperty("hasTrickplayThumb", !m_thumb.isNull());
         update();
     }
 
@@ -208,13 +213,29 @@ protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
         const QRectF pill = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
-        p.setBrush(QColor(8, 12, 22, 224));
-        p.setPen(QPen(QColor(56, 189, 248, 195), 1.8));
+        p.setBrush(QColor(8, 12, 22, 232));
+        p.setPen(QPen(QColor(56, 189, 248, 205), 1.8));
         p.drawRoundedRect(pill, 18.0, 18.0);
 
-        // Timestamp + delta + duration on top row
+        qreal textTop = 12.0;
+        if (!m_thumb.isNull()) {
+            const QRectF imgRect((width() - 240.0) / 2.0, 12.0, 240.0, 135.0);
+            QPainterPath clip;
+            clip.addRoundedRect(imgRect, 10.0, 10.0);
+            p.save();
+            p.setClipPath(clip);
+            p.drawPixmap(imgRect.toRect(), m_thumb);
+            p.restore();
+            p.setPen(QPen(QColor(56, 189, 248, 120), 1.2));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(imgRect, 10.0, 10.0);
+            textTop = 156.0;
+        }
+
+        // Timestamp + delta + duration row
         QFont mainFont = font();
         mainFont.setPixelSize(26);
         mainFont.setWeight(QFont::Bold);
@@ -234,21 +255,21 @@ protected:
 
         p.setFont(mainFont);
         p.setPen(QColor(248, 250, 252));
-        p.drawText(QRectF(x, 12.0, wMain + 4, 34.0), Qt::AlignLeft | Qt::AlignVCenter, m_mainText);
+        p.drawText(QRectF(x, textTop, wMain + 4, 34.0), Qt::AlignLeft | Qt::AlignVCenter, m_mainText);
         x += wMain + gap;
 
         p.setFont(subFont);
         p.setPen((m_targetSec >= m_curSec) ? QColor(56, 189, 248) : QColor(251, 191, 36));
-        p.drawText(QRectF(x, 16.0, wDelta + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_deltaText);
+        p.drawText(QRectF(x, textTop + 4.0, wDelta + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_deltaText);
         x += wDelta + gap;
 
         if (!m_durText.isEmpty()) {
             p.setPen(QColor(148, 163, 184));
-            p.drawText(QRectF(x, 16.0, wDur + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_durText);
+            p.drawText(QRectF(x, textTop + 4.0, wDur + 4, 28.0), Qt::AlignLeft | Qt::AlignVCenter, m_durText);
         }
 
         // Sleek horizontal seek progress bar at bottom of pill
-        const QRectF track(22.0, 58.0, width() - 44.0, 7.0);
+        const QRectF track(22.0, textTop + 46.0, width() - 44.0, 7.0);
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(255, 255, 255, 36));
         p.drawRoundedRect(track, 3.5, 3.5);
@@ -269,6 +290,7 @@ private:
     double m_targetSec = 0.0;
     double m_curSec = 0.0;
     double m_durSec = 0.0;
+    QPixmap m_thumb;
     QString m_mainText;
     QString m_deltaText;
     QString m_durText;
@@ -642,8 +664,16 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_musicShuffleBtn->setObjectName(QStringLiteral("MusicActionBtn"));
     m_musicShuffleBtn->setCheckable(true);
     m_musicShuffleBtn->setMinimumHeight(36);
+
+    m_musicMixBtn = new QPushButton(QStringLiteral("✨ Mix"), leftColWrap);
+    m_musicMixBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicMixBtn->setToolTip(QStringLiteral("Start Jellyfin Instant Mix radio"));
+    m_musicMixBtn->setMinimumHeight(36);
+    connect(m_musicMixBtn, &QPushButton::clicked, this, &StageWindow::musicInstantMixRequested);
+
     albumBtns->addWidget(m_musicPlayAllBtn, 1);
     albumBtns->addWidget(m_musicShuffleBtn);
+    albumBtns->addWidget(m_musicMixBtn);
 
     auto *modeBtns = new QHBoxLayout();
     modeBtns->setSpacing(8);
@@ -652,12 +682,23 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_musicBgPlayBtn->setMinimumHeight(36);
     connect(m_musicBgPlayBtn, &QPushButton::clicked, this, &StageWindow::musicBackgroundPlayRequested);
 
+    m_musicFavBtn = new QPushButton(QStringLiteral("♡"), leftColWrap);
+    m_musicFavBtn->setObjectName(QStringLiteral("MusicActionBtn"));
+    m_musicFavBtn->setCheckable(true);
+    m_musicFavBtn->setMinimumSize(44, 36);
+    m_musicFavBtn->setToolTip(QStringLiteral("Toggle Favorite"));
+    connect(m_musicFavBtn, &QPushButton::clicked, this, [this](bool checked) {
+        m_musicFavBtn->setText(checked ? QStringLiteral("♥") : QStringLiteral("♡"));
+        Q_EMIT musicFavoriteToggled(checked);
+    });
+
     m_musicDimBtn = new QPushButton(QStringLiteral("☾ Dim"), leftColWrap);
     m_musicDimBtn->setObjectName(QStringLiteral("MusicActionBtn"));
     m_musicDimBtn->setMinimumHeight(36);
     connect(m_musicDimBtn, &QPushButton::clicked, this, &StageWindow::musicCinemaDimRequested);
 
     modeBtns->addWidget(m_musicBgPlayBtn, 1);
+    modeBtns->addWidget(m_musicFavBtn);
     modeBtns->addWidget(m_musicDimBtn);
 
     leftCol->addWidget(m_musicArtLabel, 0, Qt::AlignHCenter);
@@ -670,7 +711,7 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     leftCol->addStretch(1);
     musicUpper->addWidget(leftColWrap, 0);
 
-    // Right Column: Interactive Album/Playlist Tracklist
+    // Right Column: Interactive Album/Playlist Tracklist + Synced Lyrics Toggle
     auto *rightCol = new QVBoxLayout();
     rightCol->setContentsMargins(0, 0, 0, 0);
     rightCol->setSpacing(6);
@@ -679,12 +720,24 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     trackHdrRow->setSpacing(8);
     m_musicTrackHeaderLabel = new QLabel(QStringLiteral("Tracklist"), m_musicPage);
     m_musicTrackHeaderLabel->setObjectName(QStringLiteral("SectionHeading"));
+    m_musicLyricsBtn = new QPushButton(QStringLiteral("♪ Lyrics"), m_musicPage);
+    m_musicLyricsBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_musicLyricsBtn->setCheckable(true);
+    m_musicLyricsBtn->setEnabled(false);
+    m_musicLyricsBtn->setToolTip(QStringLiteral("Toggle synced song lyrics"));
+    connect(m_musicLyricsBtn, &QPushButton::clicked, this, [this](bool checked) {
+        if (m_musicRightStack)
+            m_musicRightStack->setCurrentIndex((checked && !m_musicLyrics.isEmpty()) ? 1 : 0);
+    });
     auto *tapHint = new QLabel(QStringLiteral("Tap any song to play"), m_musicPage);
     tapHint->setObjectName(QStringLiteral("MusicAlbumMeta"));
     trackHdrRow->addWidget(m_musicTrackHeaderLabel, 1);
+    trackHdrRow->addWidget(m_musicLyricsBtn);
     trackHdrRow->addWidget(tapHint);
 
-    m_musicTrackList = new QListWidget(m_musicPage);
+    m_musicRightStack = new QStackedWidget(m_musicPage);
+
+    m_musicTrackList = new QListWidget(m_musicRightStack);
     m_musicTrackList->setObjectName(QStringLiteral("MusicTrackList"));
     m_musicTrackList->setWordWrap(true);
     m_musicTrackList->setUniformItemSizes(false);
@@ -696,8 +749,23 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
             Q_EMIT musicTrackSelected(row);
     });
 
+    m_musicLyricsList = new QListWidget(m_musicRightStack);
+    m_musicLyricsList->setObjectName(QStringLiteral("MusicLyricsList"));
+    m_musicLyricsList->setWordWrap(true);
+    m_musicLyricsList->setUniformItemSizes(false);
+    m_musicLyricsList->setSpacing(4);
+    configureStageTouchList(m_musicLyricsList);
+    connect(m_musicLyricsList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        const int row = m_musicLyricsList->row(it);
+        if (row >= 0 && row < m_musicLyrics.size() && m_musicLyrics[row].startSeconds >= 0.0)
+            Q_EMIT musicSeekRequested(m_musicLyrics[row].startSeconds);
+    });
+
+    m_musicRightStack->addWidget(m_musicTrackList);
+    m_musicRightStack->addWidget(m_musicLyricsList);
+
     rightCol->addLayout(trackHdrRow);
-    rightCol->addWidget(m_musicTrackList, 1);
+    rightCol->addWidget(m_musicRightStack, 1);
     musicUpper->addLayout(rightCol, 1);
     musicRoot->addLayout(musicUpper, 1);
 
@@ -820,6 +888,7 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
 
     if (m_client) {
         connect(m_client, &JellyfinClient::imageReady, this, &StageWindow::onImageReady);
+        connect(m_client, &JellyfinClient::trickplayTileReady, this, &StageWindow::onTrickplayTileReady);
     }
 }
 
@@ -880,6 +949,10 @@ void StageWindow::showShowcaseItem(const MediaItem &item) {
         meta.append(item.officialRating);
     if (item.communityRating > 0.0)
         meta.append(QStringLiteral("★ %1").arg(item.communityRating, 0, 'f', 1));
+    if (item.isFavorite)
+        meta.append(QStringLiteral("♥ Favorite"));
+    if (item.played)
+        meta.append(QStringLiteral("✓ Watched"));
     if (!item.mediaSummary.isEmpty())
         meta.append(item.mediaSummary);
     m_metaLabel->setText(meta.join(QStringLiteral("   ·   ")));
@@ -892,7 +965,15 @@ void StageWindow::showShowcaseItem(const MediaItem &item) {
         m_genresLabel->hide();
     }
 
-    m_overviewLabel->setText(item.overview.isEmpty() ? QStringLiteral("No synopsis provided.") : item.overview);
+    QStringList ovParts;
+    if (!item.tagline.isEmpty())
+        ovParts.append(QStringLiteral("“%1”").arg(item.tagline));
+    if (!item.overview.isEmpty())
+        ovParts.append(item.overview);
+    if (!item.topPeople.isEmpty())
+        ovParts.append(QStringLiteral("Cast: %1").arg(item.topPeople.join(QStringLiteral(", "))));
+    m_overviewLabel->setText(ovParts.isEmpty() ? QStringLiteral("No synopsis provided.")
+                                               : ovParts.join(QStringLiteral("\n\n")));
 
     if (item.playbackPositionTicks > 0 && item.runtimeTicks > 0) {
         const int pct = std::clamp(static_cast<int>(
@@ -1011,6 +1092,7 @@ void StageWindow::showMusicAlbum(const MediaItem &collection, const QVector<Medi
 
     m_musicCollection = collection;
     m_musicTracks = tracks;
+    updateMusicCollectionFavorite(collection.isFavorite);
     m_preMirrorIndex = 4;
     if (m_stack->currentIndex() != 3)
         m_stack->setCurrentIndex(4);
@@ -1192,6 +1274,58 @@ void StageWindow::updateMusicProgress(double posSec, double durSec) {
         m_musicSeekSlider->setValue(std::clamp(static_cast<int>(posSec), 0, dur));
         m_musicElapsedLabel->setText(formatDuration(posSec));
     }
+
+    // Auto-highlight & scroll active synced lyric line
+    if (!m_musicLyrics.isEmpty() && m_musicLyricsList && m_musicLyricsList->count() == m_musicLyrics.size()) {
+        int active = -1;
+        for (int i = 0; i < m_musicLyrics.size(); ++i) {
+            if (m_musicLyrics[i].startSeconds >= 0.0 && m_musicLyrics[i].startSeconds <= posSec + 0.15)
+                active = i;
+        }
+        if (active >= 0 && active != m_activeLyricRow) {
+            m_activeLyricRow = active;
+            const QSignalBlocker blocker(m_musicLyricsList);
+            m_musicLyricsList->setCurrentRow(active);
+            if (QListWidgetItem *it = m_musicLyricsList->item(active))
+                m_musicLyricsList->scrollToItem(it, QAbstractItemView::PositionAtCenter);
+        }
+    }
+}
+
+void StageWindow::setMusicLyrics(const QString &trackId, const QVector<LyricLine> &lines) {
+    if (!m_playingTrackId.isEmpty() && trackId != m_playingTrackId)
+        return;
+    m_lyricsTrackId = trackId;
+    m_musicLyrics = lines;
+    m_activeLyricRow = -1;
+    if (m_musicLyricsList) {
+        m_musicLyricsList->clear();
+        for (const auto &ln : lines) {
+            auto *it = new QListWidgetItem(ln.text);
+            it->setTextAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
+            m_musicLyricsList->addItem(it);
+        }
+    }
+    const bool hasLyrics = !lines.isEmpty();
+    if (m_musicLyricsBtn) {
+        m_musicLyricsBtn->setEnabled(hasLyrics);
+        m_musicLyricsBtn->setText(hasLyrics ? QStringLiteral("♪ Lyrics (%1)").arg(lines.size())
+                                            : QStringLiteral("♪ Lyrics"));
+        if (!hasLyrics) {
+            m_musicLyricsBtn->setChecked(false);
+            if (m_musicRightStack)
+                m_musicRightStack->setCurrentIndex(0);
+        }
+    }
+}
+
+void StageWindow::updateMusicCollectionFavorite(bool isFavorite) {
+    m_musicCollection.isFavorite = isFavorite;
+    if (m_musicFavBtn) {
+        const QSignalBlocker blocker(m_musicFavBtn);
+        m_musicFavBtn->setChecked(isFavorite);
+        m_musicFavBtn->setText(isFavorite ? QStringLiteral("♥") : QStringLiteral("♡"));
+    }
 }
 
 void StageWindow::updateMusicPaused(bool paused) {
@@ -1232,6 +1366,11 @@ void StageWindow::startPlayback(const PlaybackSession &session,
                                 double subScale) {
     if (!session.item.id.isEmpty())
         m_currentItem = session.item;
+    m_activePlaybackItemId = session.item.id;
+    m_activeTrickplay = session.trickplay;
+    if (!m_activeTrickplay.isValid())
+        m_activeTrickplay = session.item.trickplay;
+    m_trickplayTiles.clear();
     hideScrubPreview();
     setSkipSegment(QString());
     hideNextUpCountdown();
@@ -1292,11 +1431,61 @@ void StageWindow::repositionVideoOverlays() {
     }
 }
 
+QPixmap StageWindow::extractTrickplayFrame(double targetSec) {
+    if (!m_activeTrickplay.isValid() || m_activePlaybackItemId.isEmpty())
+        return {};
+    const int idx = std::clamp(
+        static_cast<int>(std::floor(std::max(0.0, targetSec) * 1000.0 / m_activeTrickplay.intervalMs)),
+        0, std::max(0, m_activeTrickplay.thumbnailCount - 1));
+    const int perTile = std::max(1, m_activeTrickplay.tileWidth * m_activeTrickplay.tileHeight);
+    const int tileIdx = idx / perTile;
+    const int local = idx % perTile;
+    const int col = local % m_activeTrickplay.tileWidth;
+    const int row = local / m_activeTrickplay.tileWidth;
+    const QString key = QStringLiteral("tp_%1_%2_%3")
+                            .arg(m_activePlaybackItemId)
+                            .arg(m_activeTrickplay.width)
+                            .arg(tileIdx);
+    const auto it = m_trickplayTiles.constFind(key);
+    if (it == m_trickplayTiles.constEnd() || it->isNull()) {
+        if (m_client) {
+            m_client->requestTrickplayTile(m_activePlaybackItemId,
+                                           m_activeTrickplay.mediaSourceId,
+                                           m_activeTrickplay.width,
+                                           tileIdx);
+        }
+        return {};
+    }
+    const int x = col * m_activeTrickplay.width;
+    const int y = row * m_activeTrickplay.height;
+    if (x + m_activeTrickplay.width > it->width() || y + m_activeTrickplay.height > it->height())
+        return {};
+    return it->copy(x, y, m_activeTrickplay.width, m_activeTrickplay.height);
+}
+
+void StageWindow::onTrickplayTileReady(const QString &cacheKey, const QPixmap &tile) {
+    if (tile.isNull() || m_activePlaybackItemId.isEmpty())
+        return;
+    const QString expectedPrefix = QStringLiteral("tp_%1_").arg(m_activePlaybackItemId);
+    if (!cacheKey.startsWith(expectedPrefix))
+        return;
+    m_trickplayTiles.insert(cacheKey, tile);
+    if (m_scrubHud && m_scrubHud->isVisible()) {
+        auto *hud = static_cast<ScrubPreviewOverlay *>(m_scrubHud);
+        hud->setPreview(m_lastScrubTargetSec, m_lastScrubCurSec, m_lastScrubDurSec,
+                        extractTrickplayFrame(m_lastScrubTargetSec));
+        repositionVideoOverlays();
+    }
+}
+
 void StageWindow::showScrubPreview(double targetSec, double curSec, double durSec) {
     auto *hud = static_cast<ScrubPreviewOverlay *>(m_scrubHud);
     if (!hud || !m_stack || m_stack->currentIndex() != 2)
         return;
-    hud->setPreview(targetSec, curSec, durSec);
+    m_lastScrubTargetSec = targetSec;
+    m_lastScrubCurSec = curSec;
+    m_lastScrubDurSec = durSec;
+    hud->setPreview(targetSec, curSec, durSec, extractTrickplayFrame(targetSec));
     hud->show();
     repositionVideoOverlays();
 }

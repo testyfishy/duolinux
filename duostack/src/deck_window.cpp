@@ -304,6 +304,8 @@ QIcon placeholderThumbIcon(const QSize &sz) {
 QString formatCompactLabel(const MediaItem &item) {
     QString title = item.displayTitle();
     QStringList badges;
+    if (item.isFavorite)
+        badges.append(QStringLiteral("♥"));
     if (item.runtimeTicks > 0)
         badges.append(QStringLiteral("%1m").arg(std::max(1, static_cast<int>(item.runtimeSeconds() / 60.0))));
     if (item.playbackPositionTicks > 0)
@@ -332,6 +334,8 @@ QString formatCardLabel(const MediaItem &item) {
 
 QString formatListSubtitle(const MediaItem &item) {
     QStringList parts;
+    if (item.isFavorite)
+        parts.append(QStringLiteral("♥"));
     if (item.type == QLatin1String("Episode") && !item.seriesName.isEmpty()) {
         parts.append(item.seriesName);
         parts.append(QStringLiteral("S%1E%2")
@@ -835,6 +839,10 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
         connect(m_client, &JellyfinClient::playbackReady, this, &DeckWindow::onPlaybackReady);
         connect(m_client, &JellyfinClient::playbackStoppedReported, this, &DeckWindow::onPlaybackStoppedReported);
         connect(m_client, &JellyfinClient::mediaSegmentsLoaded, this, &DeckWindow::onMediaSegmentsLoaded);
+        connect(m_client, &JellyfinClient::lyricsLoaded, this, &DeckWindow::onLyricsLoaded);
+        connect(m_client, &JellyfinClient::instantMixLoaded, this, &DeckWindow::onInstantMixLoaded);
+        connect(m_client, &JellyfinClient::similarItemsLoaded, this, &DeckWindow::onSimilarItemsLoaded);
+        connect(m_client, &JellyfinClient::itemUserDataUpdated, this, &DeckWindow::onItemUserDataUpdated);
         connect(m_client, &JellyfinClient::imageReady, this, &DeckWindow::onImageReady);
     }
 
@@ -906,6 +914,24 @@ DeckWindow::DeckWindow(JellyfinClient *client, StageWindow *stage, QWidget *pare
         });
         connect(m_stage, &StageWindow::musicBackgroundPlayRequested, this, &DeckWindow::promptBackgroundMusicPlay);
         connect(m_stage, &StageWindow::musicCinemaDimRequested, this, &DeckWindow::activateCinemaDim);
+        connect(m_stage, &StageWindow::musicInstantMixRequested, this, [this]() {
+            QString seedId = m_viewedMusicCollection.id;
+            QString seedName = m_viewedMusicCollection.name;
+            if (m_isMusicPlayback && m_musicQueueIndex >= 0 && m_musicQueueIndex < m_musicQueue.size()) {
+                seedId = m_musicQueue[m_musicQueueIndex].id;
+                seedName = m_musicQueue[m_musicQueueIndex].name;
+            }
+            if (m_client && !seedId.isEmpty()) {
+                m_pendingMixTitle = seedName;
+                m_client->fetchInstantMix(seedId, 50);
+            }
+        });
+        connect(m_stage, &StageWindow::musicFavoriteToggled, this, [this](bool fav) {
+            if (m_client && !m_viewedMusicCollection.id.isEmpty()) {
+                syncItemUserDataLocally(m_viewedMusicCollection.id, false, fav, false, true);
+                m_client->setItemFavorite(m_viewedMusicCollection.id, fav);
+            }
+        });
         connect(m_stage, &StageWindow::skipSegmentRequested, this, &DeckWindow::skipActiveSegment);
         connect(m_stage, &StageWindow::nextUpPlayNowRequested, this, [this]() {
             if (m_nextUpTargetItem.id.isEmpty())
@@ -1456,9 +1482,10 @@ QWidget *DeckWindow::createBrowsePage() {
     m_libFilterBtn = new QPushButton(QStringLiteral("All"), m_libHeaderWidget);
     m_libFilterBtn->setCheckable(true);
     m_libFilterBtn->setObjectName(QStringLiteral("CompactPill"));
-    m_libFilterBtn->setToolTip(QStringLiteral("Toggle All / Unwatched filter"));
-    connect(m_libFilterBtn, &QPushButton::clicked, this, [this](bool checked) {
-        m_libUnwatchedOnly = checked;
+    m_libFilterBtn->setToolTip(QStringLiteral("Cycle filter: All, Unwatched, Favorites"));
+    connect(m_libFilterBtn, &QPushButton::clicked, this, [this]() {
+        m_libFilterMode = (m_libFilterMode + 1) % 3;
+        m_libUnwatchedOnly = (m_libFilterMode == 1);
         updateLibraryFilterButtons();
         fetchCurrentLibraryLevel();
     });
@@ -1557,8 +1584,12 @@ QWidget *DeckWindow::createBrowsePage() {
     // translates or clips the badge while actively dragging the scrollbar.
     m_alphaOverlay = new AlphabetScrollOverlay(m_libList);
     if (QScrollBar *libVsb = m_libList->verticalScrollBar()) {
-        connect(libVsb, &QScrollBar::valueChanged, this, [this]() {
+        connect(libVsb, &QScrollBar::valueChanged, this, [this, libVsb]() {
             updateLibraryAlphabetBadge();
+            if (!m_libLoading && !m_libLoadingMore && m_libItems.size() < m_libTotalCount &&
+                libVsb->maximum() > 0 && libVsb->value() >= static_cast<int>(libVsb->maximum() * 0.85)) {
+                fetchNextLibraryPage();
+            }
         });
         connect(libVsb, &QScrollBar::sliderPressed, this, [this]() {
             updateLibraryAlphabetBadge();
@@ -2084,8 +2115,50 @@ QWidget *DeckWindow::createBrowsePage() {
     m_selectedSummaryLabel->setWordWrap(true);
     m_selectedSummaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
+    m_favItemBtn = new QPushButton(QStringLiteral("♡"), m_actionBar);
+    m_favItemBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_favItemBtn->setCheckable(true);
+    m_favItemBtn->setMinimumSize(42, 40);
+    m_favItemBtn->setToolTip(QStringLiteral("Toggle Favorite"));
+    m_favItemBtn->hide();
+    connect(m_favItemBtn, &QPushButton::clicked, this, [this](bool checked) {
+        if (!m_hasSelectedItem || !m_client || m_selectedItem.id.isEmpty())
+            return;
+        m_favItemBtn->setText(checked ? QStringLiteral("♥") : QStringLiteral("♡"));
+        syncItemUserDataLocally(m_selectedItem.id, false, checked, false, true);
+        m_client->setItemFavorite(m_selectedItem.id, checked);
+    });
+
+    m_playedItemBtn = new QPushButton(QStringLiteral("○"), m_actionBar);
+    m_playedItemBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_playedItemBtn->setCheckable(true);
+    m_playedItemBtn->setMinimumSize(42, 40);
+    m_playedItemBtn->setToolTip(QStringLiteral("Mark Watched / Unwatched"));
+    m_playedItemBtn->hide();
+    connect(m_playedItemBtn, &QPushButton::clicked, this, [this](bool checked) {
+        if (!m_hasSelectedItem || !m_client || m_selectedItem.id.isEmpty())
+            return;
+        m_playedItemBtn->setText(checked ? QStringLiteral("✓") : QStringLiteral("○"));
+        syncItemUserDataLocally(m_selectedItem.id, checked, false, true, false);
+        m_client->setItemPlayed(m_selectedItem.id, checked);
+    });
+
+    m_similarItemBtn = new QPushButton(QStringLiteral("Similar"), m_actionBar);
+    m_similarItemBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_similarItemBtn->setMinimumSize(74, 40);
+    m_similarItemBtn->setToolTip(QStringLiteral("Show More Like This"));
+    m_similarItemBtn->hide();
+    connect(m_similarItemBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_hasSelectedItem || !m_client || m_selectedItem.id.isEmpty())
+            return;
+        m_pendingSimilarTitle = m_selectedItem.name;
+        switchBrowseTab(1);
+        setLibraryLoading(true, QStringLiteral("Similar to %1").arg(m_selectedItem.name));
+        m_client->fetchSimilar(m_selectedItem.id, 24);
+    });
+
     m_openItemBtn = new QPushButton(QStringLiteral("Open"), m_actionBar);
-    m_openItemBtn->setMinimumSize(98, 40);
+    m_openItemBtn->setMinimumSize(94, 40);
     m_openItemBtn->hide();
     connect(m_openItemBtn, &QPushButton::clicked, this, [this]() {
         if (!m_hasSelectedItem)
@@ -2098,7 +2171,7 @@ QWidget *DeckWindow::createBrowsePage() {
 
     m_playItemBtn = new QPushButton(QStringLiteral("▶ Play"), m_actionBar);
     m_playItemBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_playItemBtn->setMinimumSize(150, 42);
+    m_playItemBtn->setMinimumSize(134, 42);
     m_playItemBtn->setEnabled(false);
     connect(m_playItemBtn, &QPushButton::clicked, this, [this]() {
         if (!m_hasSelectedItem)
@@ -2114,6 +2187,9 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     actLay->addWidget(m_selectedSummaryLabel, 1);
+    actLay->addWidget(m_favItemBtn);
+    actLay->addWidget(m_playedItemBtn);
+    actLay->addWidget(m_similarItemBtn);
     actLay->addWidget(m_openItemBtn);
     actLay->addWidget(m_playItemBtn);
     lay->addWidget(m_actionBar);
@@ -2694,6 +2770,10 @@ void DeckWindow::autoConnectSavedSession() {
     m_rootStack->setCurrentIndex(1);
     m_stage->showWelcome(QStringLiteral("Loading libraries from %1...").arg(m_cfg.serverUrl));
     m_client->fetchHomeData();
+    if (!m_capabilitiesReported) {
+        m_capabilitiesReported = true;
+        m_client->reportCapabilities();
+    }
 }
 
 void DeckWindow::startLocalTestPlayback(const QString &pathOrUrl) {
@@ -2896,6 +2976,8 @@ void DeckWindow::onAuthenticated(bool ok,
     duoshared::DuoOskWatcher::hideOsk();
     m_stage->showWelcome(QStringLiteral("Loading libraries..."));
     syncOskUiState();
+    m_capabilitiesReported = true;
+    m_client->reportCapabilities();
     m_client->fetchHomeData();
 }
 
@@ -3179,8 +3261,13 @@ void DeckWindow::updateLibraryAlphabetBadge() {
 
 void DeckWindow::updateLibraryFilterButtons() {
     if (m_libFilterBtn) {
-        m_libFilterBtn->setChecked(m_libUnwatchedOnly);
-        m_libFilterBtn->setText(m_libUnwatchedOnly ? QStringLiteral("Unwatched") : QStringLiteral("All"));
+        m_libFilterBtn->setChecked(m_libFilterMode != 0);
+        if (m_libFilterMode == 1)
+            m_libFilterBtn->setText(QStringLiteral("Unwatched"));
+        else if (m_libFilterMode == 2)
+            m_libFilterBtn->setText(QStringLiteral("♥ Favorites"));
+        else
+            m_libFilterBtn->setText(QStringLiteral("All"));
     }
     if (m_libSortBtn) {
         if (m_libSortMode == 1)
@@ -3203,7 +3290,13 @@ void DeckWindow::setLibraryLoading(bool loading, const QString &label) {
 void DeckWindow::fetchCurrentLibraryLevel() {
     if (!m_client)
         return;
-    const QString filters = m_libUnwatchedOnly ? QStringLiteral("IsUnplayed") : QString();
+    m_libTotalCount = 0;
+    m_libLoadingMore = false;
+    QString filters;
+    if (m_libFilterMode == 1)
+        filters = QStringLiteral("IsUnplayed");
+    else if (m_libFilterMode == 2)
+        filters = QStringLiteral("IsFavorite");
     QString sortBy = QStringLiteral("SortName");
     QString sortOrder = QStringLiteral("Ascending");
     if (m_libSortMode == 1) {
@@ -3230,6 +3323,11 @@ void DeckWindow::fetchCurrentLibraryLevel() {
     if (m_browsePath.isEmpty())
         return;
     const auto &top = m_browsePath.last();
+    if (top.includeTypes == QLatin1String("__similar__")) {
+        setLibraryLoading(true, top.title);
+        m_client->fetchSimilar(top.parentId, 24);
+        return;
+    }
     // Preserve natural season/episode order when browsing inside a Series/Season
     const bool insideDrilldown = (m_browsePath.size() > 1);
     setLibraryLoading(true, top.title);
@@ -3238,6 +3336,42 @@ void DeckWindow::fetchCurrentLibraryLevel() {
                          top.includeTypes,
                          QString(),
                          0,
+                         250,
+                         insideDrilldown ? QStringLiteral("SortName") : sortBy,
+                         insideDrilldown ? QStringLiteral("Ascending") : sortOrder,
+                         insideDrilldown ? QString() : filters);
+}
+
+void DeckWindow::fetchNextLibraryPage() {
+    if (!m_client || m_libLoading || m_libLoadingMore || m_libItems.size() >= m_libTotalCount)
+        return;
+    if (!m_activeLibSearchTerm.isEmpty() || m_browsePath.isEmpty())
+        return;
+    const auto &top = m_browsePath.last();
+    if (top.includeTypes == QLatin1String("__similar__"))
+        return;
+
+    QString filters;
+    if (m_libFilterMode == 1)
+        filters = QStringLiteral("IsUnplayed");
+    else if (m_libFilterMode == 2)
+        filters = QStringLiteral("IsFavorite");
+    QString sortBy = QStringLiteral("SortName");
+    QString sortOrder = QStringLiteral("Ascending");
+    if (m_libSortMode == 1) {
+        sortBy = QStringLiteral("DateCreated");
+        sortOrder = QStringLiteral("Descending");
+    } else if (m_libSortMode == 2) {
+        sortBy = QStringLiteral("ProductionYear,SortName");
+        sortOrder = QStringLiteral("Descending");
+    }
+    const bool insideDrilldown = (m_browsePath.size() > 1);
+    m_libLoadingMore = true;
+    m_client->fetchItems(QStringLiteral("lib-more"),
+                         top.parentId,
+                         top.includeTypes,
+                         QString(),
+                         m_libItems.size(),
                          250,
                          insideDrilldown ? QStringLiteral("SortName") : sortBy,
                          insideDrilldown ? QStringLiteral("Ascending") : sortOrder,
@@ -3333,8 +3467,12 @@ void DeckWindow::playMusicTrackFromQueue(const QVector<MediaItem> &queue, int in
     m_musicQueue = queue;
     m_musicQueueIndex = index;
     const MediaItem &track = m_musicQueue[index];
-    if (m_stage)
+    if (m_stage) {
+        m_stage->setMusicLyrics(track.id, {});
         m_stage->updateMusicNowPlaying(track, QStringLiteral("Connecting..."));
+    }
+    if (m_client && !track.id.isEmpty())
+        m_client->fetchLyrics(track.id);
     playBrowseItem(track, -1, 0.0);
 }
 
@@ -3736,8 +3874,25 @@ void DeckWindow::onItemsLoaded(const QString &contextKey,
     if (!ok)
         return;
 
+    if (contextKey == QLatin1String("lib-more")) {
+        m_libLoadingMore = false;
+        if (!ok || items.isEmpty())
+            return;
+        const int startRow = m_libItems.size();
+        QVector<MediaItem> page = items;
+        applyLocalResumeOverlay(page);
+        for (const auto &it : page)
+            m_libItems.append(it);
+        if (totalCount > m_libTotalCount)
+            m_libTotalCount = totalCount;
+        appendItemList(m_libList, page, startRow);
+        return;
+    }
+
     if (contextKey == QLatin1String("lib")) {
         m_libItems = items;
+        m_libTotalCount = std::max(totalCount, static_cast<int>(items.size()));
+        m_libLoadingMore = false;
         applyLocalResumeOverlay(m_libItems);
         populateItemList(m_libList, m_libItems);
         syncOskUiState();
@@ -3839,6 +3994,41 @@ void DeckWindow::populateItemList(QListWidget *list, const QVector<MediaItem> &i
     }
 }
 
+void DeckWindow::appendItemList(QListWidget *list, const QVector<MediaItem> &items, int startRow) {
+    if (!list || items.isEmpty())
+        return;
+    const QString mode = normalizeViewMode(m_cfg.libraryViewMode);
+    const QSize thumbSz = thumbSizeForMode(mode);
+    const int reqW = requestWidthForMode(mode);
+    const QIcon fallback = placeholderThumbIcon(thumbSz);
+
+    for (int i = 0; i < items.size(); ++i) {
+        const auto &item = items[i];
+        const int row = startRow + i;
+        QString label;
+        if (mode == QLatin1String("cards")) {
+            label = formatCardLabel(item);
+        } else if (mode == QLatin1String("compact")) {
+            label = formatCompactLabel(item);
+        } else {
+            const QString line1 = item.displayTitle();
+            const QString line2 = formatListSubtitle(item);
+            label = line2.isEmpty() ? line1 : (line1 + QLatin1Char('\n') + line2);
+        }
+        auto *rowItem = new QListWidgetItem(fallback, label);
+        if (mode == QLatin1String("cards"))
+            rowItem->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
+        list->addItem(rowItem);
+
+        const QString posterId = item.posterTargetId();
+        if (!posterId.isEmpty() && m_client) {
+            const QString key = QStringLiteral("%1_Primary_%2").arg(posterId).arg(reqW);
+            m_thumbTargets[key].append(ThumbTarget{list, row});
+            m_client->requestImage(posterId, QStringLiteral("Primary"), reqW);
+        }
+    }
+}
+
 void DeckWindow::onImageReady(const QString &cacheKey, const QPixmap &pixmap) {
     const auto it = m_thumbTargets.constFind(cacheKey);
     if (it == m_thumbTargets.constEnd() || pixmap.isNull())
@@ -3884,6 +4074,29 @@ void DeckWindow::updateActionBar(const MediaItem &item) {
     m_selectedItem = item;
     m_hasSelectedItem = true;
     m_selectedSummaryLabel->setText(item.displayTitle());
+
+    const bool canRate = !item.id.isEmpty() && item.id != QLatin1String("local-test");
+    if (m_favItemBtn) {
+        const QSignalBlocker blocker(m_favItemBtn);
+        m_favItemBtn->setVisible(canRate);
+        m_favItemBtn->setChecked(item.isFavorite);
+        m_favItemBtn->setText(item.isFavorite ? QStringLiteral("♥") : QStringLiteral("♡"));
+    }
+    if (m_playedItemBtn) {
+        const bool showPlayed = canRate && item.type != QLatin1String("MusicArtist") &&
+                                item.type != QLatin1String("Playlist");
+        const QSignalBlocker blocker(m_playedItemBtn);
+        m_playedItemBtn->setVisible(showPlayed);
+        m_playedItemBtn->setChecked(item.played);
+        m_playedItemBtn->setText(item.played ? QStringLiteral("✓") : QStringLiteral("○"));
+    }
+    if (m_similarItemBtn) {
+        const bool showSim = canRate && (item.type == QLatin1String("Movie") ||
+                                         item.type == QLatin1String("Series") ||
+                                         item.type == QLatin1String("MusicAlbum") ||
+                                         item.type == QLatin1String("MusicArtist"));
+        m_similarItemBtn->setVisible(showSim);
+    }
 
     if (item.type == QLatin1String("MusicAlbum") || item.type == QLatin1String("Playlist")) {
         openMusicCollectionOnStage(item, false, false);
@@ -4230,6 +4443,162 @@ void DeckWindow::onMediaSegmentsLoaded(const QString &itemId, const QVector<Medi
     m_activeSegmentIndex = -1;
     if (m_stage && m_stage->mpvWidget())
         updateActiveSkipSegment(m_stage->mpvWidget()->position());
+}
+
+void DeckWindow::onLyricsLoaded(const QString &itemId, const QVector<LyricLine> &lines) {
+    if (!m_stage || itemId.isEmpty())
+        return;
+    const bool matchesActive = (m_isMusicPlayback && m_hasActiveSession && m_activeSession.item.id == itemId);
+    const bool matchesPending = (m_musicQueueIndex >= 0 && m_musicQueueIndex < m_musicQueue.size() &&
+                                 m_musicQueue[m_musicQueueIndex].id == itemId);
+    if (matchesActive || matchesPending)
+        m_stage->setMusicLyrics(itemId, lines);
+}
+
+void DeckWindow::onInstantMixLoaded(const QString &seedItemId,
+                                    bool ok,
+                                    const QVector<MediaItem> &tracks,
+                                    const QString &error) {
+    Q_UNUSED(error);
+    if (!ok || tracks.isEmpty())
+        return;
+    MediaItem mixCollection;
+    mixCollection.id = QStringLiteral("mix-%1").arg(seedItemId);
+    mixCollection.type = QStringLiteral("Playlist");
+    const QString titleBase = !m_pendingMixTitle.isEmpty()
+                                  ? m_pendingMixTitle
+                                  : (!tracks.first().albumArtist.isEmpty() ? tracks.first().albumArtist : tracks.first().name);
+    mixCollection.name = QStringLiteral("Instant Mix · %1").arg(titleBase);
+    mixCollection.albumArtist = QStringLiteral("Jellyfin Radio · %1 tracks").arg(tracks.size());
+    mixCollection.primaryImageTag = tracks.first().primaryImageTag;
+    mixCollection.albumId = tracks.first().albumId;
+    mixCollection.albumPrimaryImageTag = tracks.first().albumPrimaryImageTag;
+    mixCollection.childCount = tracks.size();
+
+    m_viewedMusicCollection = mixCollection;
+    m_viewedMusicTracks = tracks;
+    if (m_stage)
+        m_stage->showMusicAlbum(mixCollection, tracks, false);
+    playMusicTrackFromQueue(tracks, 0);
+}
+
+void DeckWindow::onSimilarItemsLoaded(const QString &seedItemId,
+                                      bool ok,
+                                      const QVector<MediaItem> &items,
+                                      const QString &error) {
+    Q_UNUSED(error);
+    setLibraryLoading(false);
+    if (!ok)
+        return;
+    const QString title = m_pendingSimilarTitle.isEmpty()
+                              ? QStringLiteral("More Like This")
+                              : QStringLiteral("Similar to %1").arg(m_pendingSimilarTitle);
+    const BrowseLevel level{title, seedItemId, QStringLiteral("__similar__")};
+    if (m_browsePath.isEmpty() ||
+        m_browsePath.last().includeTypes != QLatin1String("__similar__") ||
+        m_browsePath.last().parentId != seedItemId) {
+        m_browsePath.append(level);
+    }
+    m_libBreadcrumbLabel->setText(title);
+    m_libBackBtn->setEnabled(m_browsePath.size() > 1);
+    updateStickyBar();
+
+    m_libItems = items;
+    m_libTotalCount = items.size();
+    m_libLoadingMore = false;
+    populateItemList(m_libList, m_libItems);
+    if (!m_libItems.isEmpty())
+        m_libList->setCurrentRow(0);
+}
+
+void DeckWindow::syncItemUserDataLocally(const QString &itemId,
+                                         bool played,
+                                         bool isFavorite,
+                                         bool updatePlayed,
+                                         bool updateFavorite) {
+    if (itemId.isEmpty())
+        return;
+
+    auto applyToItem = [&](MediaItem &it) -> bool {
+        if (it.id != itemId)
+            return false;
+        if (updatePlayed) {
+            it.played = played;
+            if (played) {
+                it.playbackPositionTicks = 0;
+                m_localResumeTicks.remove(itemId);
+            }
+        }
+        if (updateFavorite)
+            it.isFavorite = isFavorite;
+        return true;
+    };
+
+    auto syncVecAndList = [&](QVector<MediaItem> &vec, QListWidget *list) {
+        const QString mode = normalizeViewMode(m_cfg.libraryViewMode);
+        for (int row = 0; row < vec.size(); ++row) {
+            if (!applyToItem(vec[row]))
+                continue;
+            if (!list || row >= list->count())
+                continue;
+            if (QListWidgetItem *rowItem = list->item(row)) {
+                QString label;
+                if (mode == QLatin1String("cards")) {
+                    label = formatCardLabel(vec[row]);
+                } else if (mode == QLatin1String("compact")) {
+                    label = formatCompactLabel(vec[row]);
+                } else {
+                    const QString line1 = vec[row].displayTitle();
+                    const QString line2 = formatListSubtitle(vec[row]);
+                    label = line2.isEmpty() ? line1 : (line1 + QLatin1Char('\n') + line2);
+                }
+                rowItem->setText(label);
+            }
+        }
+    };
+
+    syncVecAndList(m_resumeItems, (m_homeSection == 0) ? m_homeList : nullptr);
+    syncVecAndList(m_nextUpItems, (m_homeSection == 1) ? m_homeList : nullptr);
+    syncVecAndList(m_latestItems, (m_homeSection == 2) ? m_homeList : nullptr);
+    syncVecAndList(m_libItems, m_libList);
+    for (MediaItem &it : m_episodeQueue)
+        applyToItem(it);
+    for (MediaItem &it : m_viewedMusicTracks)
+        applyToItem(it);
+    for (MediaItem &it : m_musicQueue)
+        applyToItem(it);
+
+    if (applyToItem(m_viewedMusicCollection) && updateFavorite && m_stage)
+        m_stage->updateMusicCollectionFavorite(m_viewedMusicCollection.isFavorite);
+
+    if (m_hasSelectedItem && applyToItem(m_selectedItem)) {
+        if (m_favItemBtn) {
+            m_favItemBtn->setChecked(m_selectedItem.isFavorite);
+            m_favItemBtn->setText(m_selectedItem.isFavorite ? QStringLiteral("♥") : QStringLiteral("♡"));
+        }
+        if (m_playedItemBtn) {
+            m_playedItemBtn->setChecked(m_selectedItem.played);
+            m_playedItemBtn->setText(m_selectedItem.played ? QStringLiteral("✓") : QStringLiteral("○"));
+        }
+        if (m_stage && !m_hasActiveSession &&
+            m_selectedItem.type != QLatin1String("MusicAlbum") &&
+            m_selectedItem.type != QLatin1String("Playlist")) {
+            m_stage->showShowcaseItem(m_selectedItem);
+        }
+    }
+}
+
+void DeckWindow::onItemUserDataUpdated(const QString &itemId,
+                                       bool ok,
+                                       bool played,
+                                       bool isFavorite,
+                                       bool hasPlayed,
+                                       bool hasFavorite,
+                                       const QString &error) {
+    Q_UNUSED(error);
+    if (!ok)
+        return;
+    syncItemUserDataLocally(itemId, played, isFavorite, hasPlayed, hasFavorite);
 }
 
 void DeckWindow::rebuildFallbackSegmentsFromChapters(const QVector<ChapterInfo> &chapters) {

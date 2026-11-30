@@ -80,6 +80,26 @@ struct MediaSegment {
     double endSeconds = 0.0;
 };
 
+struct LyricLine {
+    QString text;
+    double startSeconds = -1.0; // < 0 means unsynced lyric line
+};
+
+struct TrickplayInfo {
+    int width = 0;
+    int height = 0;
+    int tileWidth = 0;
+    int tileHeight = 0;
+    int thumbnailCount = 0;
+    int intervalMs = 0;
+    QString mediaSourceId;
+
+    bool isValid() const {
+        return width > 0 && height > 0 && tileWidth > 0 && tileHeight > 0 &&
+               thumbnailCount > 0 && intervalMs > 0;
+    }
+};
+
 struct MediaItem {
     QString id;
     QString name;
@@ -94,11 +114,14 @@ struct MediaItem {
     qint64 runtimeTicks = 0;
     qint64 playbackPositionTicks = 0;
     bool played = false;
+    bool isFavorite = false;
     bool isFolder = false;
     QString officialRating;
     double communityRating = 0.0;
+    QString tagline;
     QString overview;
     QStringList genres;
+    QStringList topPeople;
     QString mediaSummary;
     QString primaryImageTag;
     QString backdropImageTag;
@@ -109,6 +132,7 @@ struct MediaItem {
     QString albumArtist;
     QString albumPrimaryImageTag;
     QVector<ChapterInfo> chapters;
+    TrickplayInfo trickplay;
 
     double runtimeSeconds() const {
         return static_cast<double>(runtimeTicks) / 10000000.0;
@@ -184,6 +208,7 @@ struct PlaybackSession {
     QVector<StreamTrack> audioTracks;
     QVector<StreamTrack> subtitleTracks;
     QVector<ChapterInfo> chapters;
+    TrickplayInfo trickplay;
 };
 
 inline QString formatDuration(double seconds) {

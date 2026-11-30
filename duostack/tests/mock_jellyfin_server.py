@@ -50,9 +50,25 @@ def ensure_test_assets(media_dir: Path) -> dict[str, Path]:
     meta_path = media_dir / "chapters.ffmeta"
     poster_path = media_dir / "poster.png"
     backdrop_path = media_dir / "backdrop.png"
+    trickplay_path = media_dir / "trickplay_0.jpg"
 
     poster_path.write_bytes(make_png(360, 540, (14, 165, 233), (99, 102, 241)))
     backdrop_path.write_bytes(make_png(1280, 720, (12, 32, 66), (76, 29, 149)))
+    if not trickplay_path.exists() or trickplay_path.stat().st_size < 1_000:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:duration=1",
+                "-frames:v", "1",
+                "-q:v", "4",
+                str(trickplay_path),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
 
     srt_emb.write_text(
         "1\n00:00:00,000 --> 00:00:18,000\nEmbedded Subtitle Track Active\n",
@@ -101,6 +117,7 @@ def ensure_test_assets(media_dir: Path) -> dict[str, Path]:
         "ext_srt": srt_ext,
         "poster": poster_path,
         "backdrop": backdrop_path,
+        "trickplay": trickplay_path,
     }
 
 
@@ -142,6 +159,17 @@ class ServerState:
             "sessions_progress": [],
             "sessions_stopped": [],
             "media_segments_fetched": 0,
+            "capabilities_reported": 0,
+            "played_posts": 0,
+            "played_deletes": 0,
+            "favorite_posts": 0,
+            "favorite_deletes": 0,
+            "lyrics_fetched": 0,
+            "instant_mix_fetched": 0,
+            "similar_fetched": 0,
+            "trickplay_fetched": 0,
+            "active_encodings_deleted": 0,
+            "paginated_start_index": 0,
             "last_sort_by": "",
             "last_filters": "",
             "init_no_content_type_or_empty_ok": True,
@@ -166,11 +194,29 @@ class ServerState:
                 "IsFolder": False,
                 "OfficialRating": "PG-13",
                 "CommunityRating": 8.4,
+                "Taglines": ["Beyond every horizon lies a second screen."],
+                "People": [
+                    {"Name": "Denis Villeneuve", "Type": "Director"},
+                    {"Name": "Aoi Yuki", "Type": "Actor"},
+                    {"Name": "Kenjiro Tsuda", "Type": "Actor"},
+                ],
+                "Trickplay": {
+                    "src-mov1": {
+                        "320": {
+                            "Width": 320,
+                            "Height": 180,
+                            "TileWidth": 2,
+                            "TileHeight": 2,
+                            "ThumbnailCount": 4,
+                            "Interval": 5000,
+                        }
+                    }
+                },
                 "Overview": "A test feature film built for validating dual-screen Stage artwork and direct playback.",
                 "Genres": ["Sci-Fi", "Adventure"],
                 "ImageTags": {"Primary": "p-mov1"},
                 "BackdropImageTags": ["bd-mov1"],
-                "UserData": {"PlaybackPositionTicks": 0, "Played": False},
+                "UserData": {"PlaybackPositionTicks": 0, "Played": False, "IsFavorite": False},
                 "MediaSources": [{"Id": "src-mov1", "MediaStreams": base_streams}],
                 "Chapters": CHAPTERS_JSON,
             },
@@ -225,7 +271,19 @@ class ServerState:
                 "ImageTags": {"Primary": "p-ep1"},
                 "BackdropImageTags": ["bd-ep1"],
                 "SeriesPrimaryImageTag": "p-ser1",
-                "UserData": {"PlaybackPositionTicks": 5 * TICKS_PER_SEC, "Played": False},
+                "UserData": {"PlaybackPositionTicks": 5 * TICKS_PER_SEC, "Played": False, "IsFavorite": False},
+                "Trickplay": {
+                    "src-ep1": {
+                        "320": {
+                            "Width": 320,
+                            "Height": 180,
+                            "TileWidth": 2,
+                            "TileHeight": 2,
+                            "ThumbnailCount": 4,
+                            "Interval": 5000,
+                        }
+                    }
+                },
                 "MediaSources": [{"Id": "src-ep1", "MediaStreams": base_streams}],
                 "Chapters": CHAPTERS_JSON,
             },
@@ -468,7 +526,46 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
+        if path.startswith("/Videos/") and "/Trickplay/" in path and path.endswith(".jpg"):
+            if not self._require_auth(query):
+                return
+            with st.lock:
+                st.audit["trickplay_fetched"] += 1
+            data = st.assets["trickplay"].read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         if not self._require_auth(query):
+            return
+
+        if path.startswith("/Audio/") and path.endswith("/Lyrics"):
+            with st.lock:
+                st.audit["lyrics_fetched"] += 1
+            self._send_json(200, {
+                "Metadata": {"Title": "Readymade", "Artist": "Ado"},
+                "Lyrics": [
+                    {"Start": 0, "Text": "大人になればなるほど (Otona ni nareba naru hodo)"},
+                    {"Start": 4 * TICKS_PER_SEC, "Text": "レディメイドの笑顔で — Readymade smile"},
+                    {"Start": 9 * TICKS_PER_SEC, "Text": "夜空に響くメロディ — Melody across the night sky"},
+                    {"Start": 14 * TICKS_PER_SEC, "Text": "デュアルスクリーンで歌おう"},
+                ],
+            })
+            return
+
+        if path.startswith("/Items/") and path.endswith("/InstantMix"):
+            with st.lock:
+                st.audit["instant_mix_fetched"] += 1
+            self._send_json(200, {"Items": [st.items["trk-2"], st.items["trk-1"]]})
+            return
+
+        if path.startswith("/Items/") and path.endswith("/Similar"):
+            with st.lock:
+                st.audit["similar_fetched"] += 1
+            self._send_json(200, {"Items": [st.items["ser-1"], st.items["ep-1"]]})
             return
 
         if path.startswith("/Items/") and "/Images/" in path:
@@ -527,11 +624,15 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             inc_types = {t.strip() for t in inc_types_raw.split(",") if t.strip()}
             sort_by = (query.get("SortBy") or [""])[0]
             filters = (query.get("Filters") or [""])[0]
+            start_index = int((query.get("StartIndex") or ["0"])[0] or "0")
+            limit = int((query.get("Limit") or ["250"])[0] or "250")
             with st.lock:
                 if sort_by:
                     st.audit["last_sort_by"] = sort_by
                 if filters:
                     st.audit["last_filters"] = filters
+                if start_index > 0:
+                    st.audit["paginated_start_index"] = start_index
             if search:
                 with st.lock:
                     st.audit["search_terms"].append(search)
@@ -544,13 +645,17 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
                 ]
                 self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched})
                 return
+            if start_index > 0:
+                self._send_json(200, {"TotalRecordCount": start_index + 1, "Items": [st.items["ep-2"]]})
+                return
             matched = [
                 it for it in st.items.values()
                 if (not parent_id or it.get("ParentId") == parent_id)
                 and (not inc_types or it.get("Type") in inc_types)
                 and ("IsUnplayed" not in filters or not it.get("UserData", {}).get("Played", False))
+                and ("IsFavorite" not in filters or bool(it.get("UserData", {}).get("IsFavorite", False)))
             ]
-            self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched})
+            self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched[:limit]})
             return
 
         if path.startswith("/MediaSegments/"):
@@ -612,6 +717,34 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if not self._require_auth(query):
+            return
+
+        if path == "/Sessions/Capabilities/Full":
+            with st.lock:
+                st.audit["capabilities_reported"] += 1
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if path.startswith("/Users/u-1/PlayedItems/"):
+            item_id = path.rsplit("/", 1)[-1]
+            with st.lock:
+                st.audit["played_posts"] += 1
+                ud = st.items.get(item_id, {}).setdefault("UserData", {})
+                ud["Played"] = True
+                ud["PlaybackPositionTicks"] = 0
+                resp = dict(ud)
+            self._send_json(200, resp)
+            return
+
+        if path.startswith("/Users/u-1/FavoriteItems/"):
+            item_id = path.rsplit("/", 1)[-1]
+            with st.lock:
+                st.audit["favorite_posts"] += 1
+                ud = st.items.get(item_id, {}).setdefault("UserData", {})
+                ud["IsFavorite"] = True
+                resp = dict(ud)
+            self._send_json(200, resp)
             return
 
         if path.startswith("/Items/") and path.endswith("/PlaybackInfo"):
@@ -697,6 +830,44 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             return
 
         self._send_text(404, f"Unhandled POST: {path}")
+
+    def do_DELETE(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        st = self.server.state
+
+        if not self._require_auth(query):
+            return
+
+        if path.startswith("/Users/u-1/PlayedItems/"):
+            item_id = path.rsplit("/", 1)[-1]
+            with st.lock:
+                st.audit["played_deletes"] += 1
+                ud = st.items.get(item_id, {}).setdefault("UserData", {})
+                ud["Played"] = False
+                resp = dict(ud)
+            self._send_json(200, resp)
+            return
+
+        if path.startswith("/Users/u-1/FavoriteItems/"):
+            item_id = path.rsplit("/", 1)[-1]
+            with st.lock:
+                st.audit["favorite_deletes"] += 1
+                ud = st.items.get(item_id, {}).setdefault("UserData", {})
+                ud["IsFavorite"] = False
+                resp = dict(ud)
+            self._send_json(200, resp)
+            return
+
+        if path == "/Videos/ActiveEncodings":
+            with st.lock:
+                st.audit["active_encodings_deleted"] += 1
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        self._send_text(404, f"Unhandled DELETE: {path}")
 
 
 class MockJellyfinHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):

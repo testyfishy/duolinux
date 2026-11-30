@@ -42,6 +42,13 @@ public:
                     const QString &filters = {});
     void fetchItemDetails(const QString &contextKey, const QString &itemId);
     void fetchMediaSegments(const QString &itemId);
+    void fetchLyrics(const QString &itemId);
+    void fetchInstantMix(const QString &itemId, int limit = 50);
+    void fetchSimilar(const QString &itemId, int limit = 24);
+    void setItemPlayed(const QString &itemId, bool played);
+    void setItemFavorite(const QString &itemId, bool favorite);
+    void reportCapabilities();
+    void requestTrickplayTile(const QString &itemId, const QString &mediaSourceId, int width, int tileIndex);
     void requestPlayback(const MediaItem &item,
                          int maxBitrateMbps,
                          double overrideStartSec = -1.0,
@@ -80,6 +87,23 @@ Q_SIGNALS:
     void playbackReady(bool ok, const duofin::PlaybackSession &session, const QString &error);
     void playbackStoppedReported(const QString &itemId);
     void mediaSegmentsLoaded(const QString &itemId, const QVector<duofin::MediaSegment> &segments);
+    void lyricsLoaded(const QString &itemId, const QVector<duofin::LyricLine> &lines);
+    void instantMixLoaded(const QString &itemId,
+                          bool ok,
+                          const QVector<duofin::MediaItem> &items,
+                          const QString &error);
+    void similarItemsLoaded(const QString &itemId,
+                            bool ok,
+                            const QVector<duofin::MediaItem> &items,
+                            const QString &error);
+    void itemUserDataUpdated(const QString &itemId,
+                             bool ok,
+                             bool played,
+                             bool isFavorite,
+                             bool hasPlayed,
+                             bool hasFavorite,
+                             const QString &error);
+    void trickplayTileReady(const QString &cacheKey, const QPixmap &tile);
     void imageReady(const QString &cacheKey, const QPixmap &pixmap);
 
 private:

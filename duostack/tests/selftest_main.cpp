@@ -423,6 +423,30 @@ public:
             saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-music-stage.png"));
         }
 
+        // Verify Synced Song Lyrics (GET /Audio/{id}/Lyrics), Music Favorite heart, and Instant Mix radio
+        check("Synced song lyrics load automatically from Jellyfin and enable ♪ Lyrics toggle",
+              waitUntil([&]() {
+                  return stage.m_musicLyricsBtn && stage.m_musicLyricsBtn->isEnabled() &&
+                         stage.m_musicLyricsList && stage.m_musicLyricsList->count() == 4;
+              }, 5000));
+        stage.m_musicLyricsBtn->click();
+        pumpEvents(150);
+        check("Tapping ♪ Lyrics displays synced Japanese/English lyrics on top-screen Music Stage",
+              stage.m_musicRightStack && stage.m_musicRightStack->currentIndex() == 1 &&
+              stage.m_musicLyricsList->isVisible());
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-music-lyrics.png"));
+        stage.m_musicLyricsBtn->click();
+        pumpEvents(80);
+        check("Tapping ♪ Lyrics again returns to Music Stage tracklist cleanly",
+              stage.m_musicRightStack && stage.m_musicRightStack->currentIndex() == 0);
+
+        stage.m_musicFavBtn->click();
+        check("Music Stage heart button toggles favorite on Jellyfin server",
+              waitUntil([&]() { return stage.m_musicFavBtn->isChecked() && stage.m_musicFavBtn->text() == QStringLiteral("♥"); }));
+        stage.m_musicFavBtn->click();
+        waitUntil([&]() { return !stage.m_musicFavBtn->isChecked(); });
+
         // Verify Music Cinema Dim shows Album Artist, Album, Song Name, and Playback details
         deck.activateCinemaDim();
         pumpEvents(150);
@@ -433,6 +457,16 @@ public:
               deck.m_dimOverlay->m_mediaSecondaryLabel->text().contains(QStringLiteral("Kyogen")) &&
               deck.m_dimOverlay->m_mediaTertiaryLabel->text().contains(QStringLiteral("Track 1 of 2")));
         deck.deactivateCinemaDim();
+
+        // Verify Instant Mix radio (GET /Items/{id}/InstantMix) launches mix queue
+        stage.m_musicMixBtn->click();
+        check("Music Stage ✨ Mix launches Instant Mix radio queue from Jellyfin",
+              waitUntil([&]() {
+                  return deck.m_isMusicPlayback &&
+                         deck.m_viewedMusicCollection.name.contains(QStringLiteral("Instant Mix")) &&
+                         deck.m_activeSession.item.id == QLatin1String("trk-2");
+              }, 8000));
+
         deck.stopMusicPlayback();
         pumpEvents(150);
         check("Stopping music cleans up lid-closed keepawake PID file",
@@ -506,17 +540,60 @@ public:
             pumpEvents(80);
         }
 
-        // 6c. View modes (Compact -> Cards -> List -> Compact), Sort/Filter chips & Scroll-consolidated sticky header
+        // 6c. View modes (Compact -> Cards -> List -> Compact), Tagline/Cast, Mark Played, Favorites, Similar, Pagination, Sort/Filter & sticky header
         deck.m_libViewButtons[0]->click(); // Movies
-        waitUntil([&]() { return deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+        waitUntil([&]() { return !deck.m_libLoading && deck.m_libItems.size() >= 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+        deck.m_libList->setCurrentRow(0);
+        waitUntil([&]() { return deck.m_hasSelectedItem && deck.m_selectedItem.id == QLatin1String("mov-1"); });
+        pumpEvents(120);
+        check("Showcase renders rich Jellyfin Tagline and People (Director/Cast)",
+              stage.m_overviewLabel->text().contains(QStringLiteral("Beyond every horizon")) &&
+              stage.m_overviewLabel->text().contains(QStringLiteral("Denis Villeneuve")) &&
+              stage.m_overviewLabel->text().contains(QStringLiteral("Aoi Yuki")));
 
-        // Test Unwatched filter + Sort cycling (A-Z -> Newest -> Year -> A-Z)
-        deck.m_libFilterBtn->click();
-        check("Library Unwatched filter toggles pill and passes IsUnplayed to server",
+        // Verify Action Bar Mark Played/Unplayed & Favorite toggles
+        deck.m_playedItemBtn->click();
+        check("Action Bar Mark Watched updates ✓ pill and syncs PlayedItems POST",
               waitUntil([&]() {
-                  return deck.m_libUnwatchedOnly &&
+                  return deck.m_playedItemBtn->isChecked() &&
+                         deck.m_playedItemBtn->text() == QStringLiteral("✓") &&
+                         deck.m_libItems[0].played;
+              }));
+        deck.m_playedItemBtn->click();
+        check("Action Bar Mark Unwatched reverts to ○ pill and syncs PlayedItems DELETE",
+              waitUntil([&]() {
+                  return !deck.m_playedItemBtn->isChecked() &&
+                         deck.m_playedItemBtn->text() == QStringLiteral("○") &&
+                         !deck.m_libItems[0].played;
+              }));
+        deck.m_favItemBtn->click();
+        check("Action Bar Favorite toggles ♥ pill, list badge & top-screen Showcase heart",
+              waitUntil([&]() {
+                  return deck.m_favItemBtn->isChecked() &&
+                         deck.m_favItemBtn->text() == QStringLiteral("♥") &&
+                         deck.m_libItems[0].isFavorite &&
+                         deck.m_libList->item(0)->text().contains(QStringLiteral("♥"));
+              }));
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(stage, captureDir + QStringLiteral("/duofin-showcase-rich.png"));
+
+        // Test 3-state Filter (All -> Unwatched -> ♥ Favorites -> All) + Sort cycling (A-Z -> Newest -> Year -> A-Z)
+        deck.m_libFilterBtn->click();
+        check("Library filter state 1 toggles Unwatched and passes IsUnplayed to server",
+              waitUntil([&]() {
+                  return deck.m_libFilterMode == 1 &&
+                         deck.m_libUnwatchedOnly &&
                          deck.m_libFilterBtn->text() == QLatin1String("Unwatched") &&
                          !deck.m_libLoading;
+              }));
+        deck.m_libFilterBtn->click();
+        check("Library filter state 2 toggles ♥ Favorites and returns favorited mov-1",
+              waitUntil([&]() {
+                  return deck.m_libFilterMode == 2 &&
+                         deck.m_libFilterBtn->text() == QStringLiteral("♥ Favorites") &&
+                         !deck.m_libLoading &&
+                         deck.m_libItems.size() == 1 &&
+                         deck.m_libItems[0].id == QLatin1String("mov-1");
               }));
         deck.m_libSortBtn->click();
         check("Library Sort cycles A-Z -> Newest and suppresses A-Z alphabet badge",
@@ -528,8 +605,45 @@ public:
         deck.m_libSortBtn->click();
         waitUntil([&]() { return deck.m_libSortMode == 2 && !deck.m_libLoading; });
         deck.m_libSortBtn->click(); // back to A-Z
-        deck.m_libFilterBtn->click(); // back to All
-        waitUntil([&]() { return deck.m_libSortMode == 0 && !deck.m_libUnwatchedOnly && !deck.m_libLoading; });
+        deck.m_libFilterBtn->click(); // back to All (state 2 -> 0)
+        waitUntil([&]() { return deck.m_libSortMode == 0 && deck.m_libFilterMode == 0 && !deck.m_libUnwatchedOnly && !deck.m_libLoading; });
+        // Restore mov-1 favorite back to false cleanly
+        deck.m_libList->setCurrentRow(0);
+        pumpEvents(60);
+        if (deck.m_favItemBtn->isChecked()) {
+            deck.m_favItemBtn->click();
+            waitUntil([&]() { return !deck.m_libItems[0].isFavorite; });
+        }
+
+        // Test "More Like This" (Similar Items) drill-down + Back button
+        deck.m_similarItemBtn->click();
+        check("Action Bar Similar button loads More Like This onto browse stack",
+              waitUntil([&]() {
+                  return !deck.m_libLoading &&
+                         deck.m_libBreadcrumbLabel->text().contains(QStringLiteral("Similar to Orbital Horizon")) &&
+                         deck.m_libItems.size() >= 2 &&
+                         deck.m_libBackBtn->isEnabled();
+              }));
+        deck.m_libBackBtn->click();
+        check("Back from Similar items restores Movies library cleanly",
+              waitUntil([&]() {
+                  return !deck.m_libLoading &&
+                         deck.m_libItems.size() >= 1 &&
+                         deck.m_libItems[0].id == QLatin1String("mov-1");
+              }));
+
+        // Test Auto-Pagination (> 250 items) appending page 2 via StartIndex without wiping page 1
+        deck.m_libTotalCount = 300;
+        deck.fetchNextLibraryPage();
+        check("Library auto-pagination appends next page cleanly via StartIndex",
+              waitUntil([&]() {
+                  return !deck.m_libLoadingMore &&
+                         deck.m_libItems.size() == 2 &&
+                         deck.m_libItems[0].id == QLatin1String("mov-1") &&
+                         deck.m_libItems[1].id == QLatin1String("ep-2");
+              }));
+        deck.m_libViewButtons[0]->click(); // Reload clean Movies list
+        waitUntil([&]() { return !deck.m_libLoading && deck.m_libItems.size() == 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
         deck.cycleLibraryViewMode();
         pumpEvents(120);
         check("Card Grid view switches m_libList to IconMode with zero horizontal scroll",
@@ -786,13 +900,16 @@ public:
         check("Resume unpauses mpv playback",
               waitUntil([&]() { return !mpv->isPaused() && deck.m_playPauseBtn->text().contains(QStringLiteral("Pause")); }));
 
-        // Verify Top-Screen Scrub Preview HUD appears during seekbar drag and hides on release
+        // Verify Top-Screen Scrub Preview HUD appears with live Trickplay JPEG frame during seekbar drag and hides on release
         {
             const QPointF pPress(deck.m_seekSlider->width() * 0.55, deck.m_seekSlider->height() * 0.5);
             QMouseEvent sp(QEvent::MouseButtonPress, pPress, deck.m_seekSlider->mapToGlobal(pPress),
                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
             QCoreApplication::sendEvent(deck.m_seekSlider, &sp);
-            pumpEvents(80);
+            const bool trickplayLoaded = waitUntil([&]() {
+                return stage.m_scrubHud && stage.m_scrubHud->isVisible() &&
+                       stage.m_scrubHud->property("hasTrickplayThumb").toBool();
+            }, 3000);
             const bool scrubShown = stage.m_scrubHud && stage.m_scrubHud->isVisible() &&
                                     !stage.m_scrubHud->property("scrubText").toString().isEmpty();
             if (!captureDir.isEmpty())
@@ -801,8 +918,8 @@ public:
                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
             QCoreApplication::sendEvent(deck.m_seekSlider, &sr);
             pumpEvents(80);
-            check("Dragging seekbar shows live Top-Screen Scrub Preview HUD and hides cleanly on release",
-                  scrubShown && stage.m_scrubHud && !stage.m_scrubHud->isVisible());
+            check("Dragging seekbar shows live Top-Screen Scrub Preview HUD with Trickplay thumbnail and hides cleanly on release",
+                  scrubShown && trickplayLoaded && stage.m_scrubHud && !stage.m_scrubHud->isVisible());
         }
         check("TouchSlider tap-to-seek jumps playhead (~10s)",
               waitUntil([&]() { return mpv->position() >= 7.5 && mpv->position() <= 13.5; }, 5000));
@@ -1177,7 +1294,18 @@ public:
               audit.value(QStringLiteral("device_profile_1080p_cap")).toBool() &&
               audit.value(QStringLiteral("stream_range_206")).toInt() >= 1 &&
               audit.value(QStringLiteral("media_segments_fetched")).toInt() >= 1 &&
-              audit.value(QStringLiteral("last_filters")).toString() == QLatin1String("IsUnplayed") &&
+              audit.value(QStringLiteral("capabilities_reported")).toInt() >= 1 &&
+              audit.value(QStringLiteral("played_posts")).toInt() >= 1 &&
+              audit.value(QStringLiteral("played_deletes")).toInt() >= 1 &&
+              audit.value(QStringLiteral("favorite_posts")).toInt() >= 2 &&
+              audit.value(QStringLiteral("favorite_deletes")).toInt() >= 2 &&
+              audit.value(QStringLiteral("lyrics_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("instant_mix_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("similar_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("trickplay_fetched")).toInt() >= 1 &&
+              audit.value(QStringLiteral("active_encodings_deleted")).toInt() >= 1 &&
+              audit.value(QStringLiteral("paginated_start_index")).toInt() >= 1 &&
+              audit.value(QStringLiteral("last_filters")).toString() == QLatin1String("IsFavorite") &&
               audit.value(QStringLiteral("auth_failures")).toInt() == 0);
 
         std::printf("\n=== DuoFin Self-Test Summary: %d passed, %d failed ===\n", passed, failed);
