@@ -66,6 +66,10 @@ QString CalibreConfigStore::statePath() {
     return configDir() + QStringLiteral("/reading_state.json");
 }
 
+QString CalibreConfigStore::novelHealthPath() {
+    return configDir() + QStringLiteral("/novel_health.json");
+}
+
 QString CalibreConfigStore::coverCacheDir() {
     const QString d = duoshared::DuoPaths::appCacheDir(QStringLiteral("duoread")) + QStringLiteral("/covers");
     QDir().mkpath(d);
@@ -165,6 +169,14 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.stickAcceleration = std::clamp(obj.value(QStringLiteral("stickAcceleration")).toInt(cfg.stickAcceleration), 0, 100);
     cfg.fontSizePx = std::clamp(obj.value(QStringLiteral("fontSizePx")).toInt(cfg.fontSizePx), 16, 36);
     cfg.lineHeightPct = std::clamp(obj.value(QStringLiteral("lineHeightPct")).toInt(cfg.lineHeightPct), 125, 200);
+    cfg.readerFontFamily = obj.value(QStringLiteral("readerFontFamily")).toString(cfg.readerFontFamily).trimmed().toLower();
+    if (cfg.readerFontFamily != QLatin1String("sans") && cfg.readerFontFamily != QLatin1String("mono"))
+        cfg.readerFontFamily = QStringLiteral("serif");
+    cfg.readerMarginPx = std::clamp(obj.value(QStringLiteral("readerMarginPx")).toInt(cfg.readerMarginPx), 16, 120);
+    cfg.readerTextAlign = obj.value(QStringLiteral("readerTextAlign")).toString(cfg.readerTextAlign).trimmed().toLower();
+    if (cfg.readerTextAlign != QLatin1String("justify"))
+        cfg.readerTextAlign = QStringLiteral("left");
+    cfg.readerParagraphSpacing = std::clamp(obj.value(QStringLiteral("readerParagraphSpacing")).toInt(cfg.readerParagraphSpacing), 30, 130);
     cfg.allowSelfSignedSsl = obj.value(QStringLiteral("allowSelfSignedSsl")).toBool(false);
     cfg.mirrorOskToTop = obj.value(QStringLiteral("mirrorOskToTop")).toBool(true);
     cfg.autoSyncReadState = obj.value(QStringLiteral("autoSyncReadState")).toBool(true);
@@ -259,6 +271,10 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("stickAcceleration"), cfg.stickAcceleration);
     obj.insert(QStringLiteral("fontSizePx"), cfg.fontSizePx);
     obj.insert(QStringLiteral("lineHeightPct"), cfg.lineHeightPct);
+    obj.insert(QStringLiteral("readerFontFamily"), cfg.readerFontFamily);
+    obj.insert(QStringLiteral("readerMarginPx"), cfg.readerMarginPx);
+    obj.insert(QStringLiteral("readerTextAlign"), cfg.readerTextAlign);
+    obj.insert(QStringLiteral("readerParagraphSpacing"), cfg.readerParagraphSpacing);
     obj.insert(QStringLiteral("allowSelfSignedSsl"), cfg.allowSelfSignedSsl);
     obj.insert(QStringLiteral("mirrorOskToTop"), cfg.mirrorOskToTop);
     obj.insert(QStringLiteral("autoSyncReadState"), cfg.autoSyncReadState);
@@ -719,6 +735,36 @@ QByteArray CalibreConfigStore::loadNovelArchivedCover(const QString &novelKey) {
         return {};
     QFile f(lnReaderNovelCoverFile(novelKey));
     return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+}
+
+QHash<QString, NovelHealthRecord> CalibreConfigStore::loadNovelHealthMap() {
+    QHash<QString, NovelHealthRecord> out;
+    const QJsonObject root = readJsonFile(novelHealthPath());
+    const QJsonObject items = root.value(QStringLiteral("novels")).toObject();
+    for (auto it = items.begin(); it != items.end(); ++it) {
+        const QJsonObject o = it.value().toObject();
+        NovelHealthRecord rec;
+        rec.broken = o.value(QStringLiteral("broken")).toBool(false);
+        rec.reason = o.value(QStringLiteral("reason")).toString();
+        rec.checkedAtEpochMs = static_cast<qint64>(o.value(QStringLiteral("checkedAtEpochMs")).toDouble(0));
+        out.insert(it.key(), rec);
+    }
+    return out;
+}
+
+bool CalibreConfigStore::saveNovelHealthMap(const QHash<QString, NovelHealthRecord> &map) {
+    QJsonObject items;
+    for (auto it = map.cbegin(); it != map.cend(); ++it) {
+        QJsonObject o;
+        o.insert(QStringLiteral("broken"), it.value().broken);
+        if (!it.value().reason.isEmpty())
+            o.insert(QStringLiteral("reason"), it.value().reason);
+        o.insert(QStringLiteral("checkedAtEpochMs"), static_cast<double>(it.value().checkedAtEpochMs));
+        items.insert(it.key(), o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("novels"), items);
+    return writeJsonFile(novelHealthPath(), root);
 }
 
 } // namespace duoread

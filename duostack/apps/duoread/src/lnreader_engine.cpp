@@ -561,6 +561,98 @@ public Q_SLOTS:
         m_cancelBatch.store(true, std::memory_order_relaxed);
     }
 
+    void requestCancelProbes() {
+        m_cancelProbes.store(true, std::memory_order_relaxed);
+    }
+
+    void doProbeNovelsHealth(const QString &libraryId, const QVector<duoread::LnNovel> &novels) {
+        m_cancelProbes.store(false, std::memory_order_relaxed);
+        ensureNetwork();
+        QHash<QString, QString> siteByPlugin;
+        for (const auto &p : CalibreConfigStore::loadInstalledPlugins(libraryId))
+            siteByPlugin.insert(p.id, p.site.trimmed());
+
+        const int limit = std::min(static_cast<int>(novels.size()), 24);
+        for (int i = 0; i < limit; ++i) {
+            if (m_cancelProbes.load(std::memory_order_relaxed))
+                return;
+            const auto &n = novels.at(i);
+            const QString key = n.uniqueKey();
+            QString targetUrl = n.path.trimmed();
+            if (!targetUrl.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) &&
+                !targetUrl.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+                QString site = siteByPlugin.value(n.pluginId);
+                if (site.isEmpty())
+                    continue;
+                if (!site.endsWith(QLatin1Char('/')))
+                    site += QLatin1Char('/');
+                while (targetUrl.startsWith(QLatin1Char('/')))
+                    targetUrl.remove(0, 1);
+                targetUrl = site + targetUrl;
+            }
+            const QUrl url(targetUrl);
+            if (!url.isValid() || url.host().isEmpty())
+                continue;
+
+            auto runCheck = [&](bool useHead) -> QPair<int, QNetworkReply::NetworkError> {
+                QNetworkRequest req(url);
+                req.setTransferTimeout(5000);
+                req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+                req.setRawHeader("User-Agent", kDefaultUserAgent);
+                if (!useHead)
+                    req.setRawHeader("Range", "bytes=0-4095");
+                if (m_allowSelfSignedSsl) {
+                    QSslConfiguration ssl = req.sslConfiguration();
+                    ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
+                    req.setSslConfiguration(ssl);
+                }
+                QNetworkReply *reply = useHead ? m_nam->head(req) : m_nam->get(req);
+                QEventLoop loop;
+                connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+                loop.exec();
+                const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const auto err = reply->error();
+                reply->deleteLater();
+                return {code, err};
+            };
+
+            auto res = runCheck(true);
+            if (m_cancelProbes.load(std::memory_order_relaxed))
+                return;
+            if (res.first == 405 || res.first == 501)
+                res = runCheck(false);
+            if (m_cancelProbes.load(std::memory_order_relaxed))
+                return;
+
+            const int code = res.first;
+            bool broken = false;
+            QString reason;
+            if (code == 404) {
+                broken = true;
+                reason = QStringLiteral("HTTP 404");
+            } else if (code == 410) {
+                broken = true;
+                reason = QStringLiteral("HTTP 410 Removed");
+            } else if (code == 403) {
+                broken = true;
+                reason = QStringLiteral("HTTP 403 Blocked");
+            } else if (code == 401) {
+                broken = true;
+                reason = QStringLiteral("HTTP 401 Restricted");
+            } else if (code >= 500) {
+                broken = true;
+                reason = QStringLiteral("HTTP %1").arg(code);
+            } else if (code == 0 && res.second != QNetworkReply::NoError) {
+                broken = true;
+                reason = QStringLiteral("Unreachable");
+            }
+            if (code > 0 || broken)
+                Q_EMIT novelHealthProbed(key, broken, reason);
+            if (i + 1 < limit && !m_cancelProbes.load(std::memory_order_relaxed))
+                QThread::msleep(75);
+        }
+    }
+
     void doDownloadAllChapters(const QString &libraryId,
                                const QString &pluginId,
                                const QString &novelKey,
@@ -741,6 +833,9 @@ Q_SIGNALS:
                                int totalCount,
                                int failedCount,
                                bool cancelled);
+    void novelHealthProbed(const QString &novelKey,
+                           bool broken,
+                           const QString &reason);
 
 private:
     QNetworkAccessManager *m_nam = nullptr;
@@ -750,6 +845,7 @@ private:
     QString m_activeStorageLibId;
     bool m_allowSelfSignedSsl = false;
     std::atomic<bool> m_cancelBatch{false};
+    std::atomic<bool> m_cancelProbes{false};
 
     void ensureNetwork() {
         if (!m_nam) {
@@ -1103,13 +1199,16 @@ LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
     connect(m_worker, &LnReaderWorker::chapterPrefetched, this, &LnReaderEngine::chapterPrefetched);
     connect(m_worker, &LnReaderWorker::novelDownloadProgress, this, &LnReaderEngine::novelDownloadProgress);
     connect(m_worker, &LnReaderWorker::novelDownloadFinished, this, &LnReaderEngine::novelDownloadFinished);
+    connect(m_worker, &LnReaderWorker::novelHealthProbed, this, &LnReaderEngine::novelHealthProbed);
 
     m_thread.start();
 }
 
 LnReaderEngine::~LnReaderEngine() {
-    if (m_worker)
+    if (m_worker) {
         m_worker->requestCancelBatch();
+        m_worker->requestCancelProbes();
+    }
     m_thread.quit();
     m_thread.wait(3000);
 }
@@ -1137,12 +1236,14 @@ void LnReaderEngine::fetchPopularNovels(const QString &libraryId,
                                         const QString &pluginId,
                                         int pageNo,
                                         bool showLatest) {
+    if (m_worker) m_worker->requestCancelProbes();
     QMetaObject::invokeMethod(m_worker, "doFetchPopularNovels", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
                               Q_ARG(int, pageNo), Q_ARG(bool, showLatest));
 }
 
 void LnReaderEngine::globalBrowse(const QString &libraryId, int pageNo, bool showLatest) {
+    if (m_worker) m_worker->requestCancelProbes();
     QMetaObject::invokeMethod(m_worker, "doGlobalBrowse", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(int, pageNo),
                               Q_ARG(bool, showLatest));
@@ -1152,12 +1253,14 @@ void LnReaderEngine::searchNovels(const QString &libraryId,
                                   const QString &pluginId,
                                   const QString &query,
                                   int pageNo) {
+    if (m_worker) m_worker->requestCancelProbes();
     QMetaObject::invokeMethod(m_worker, "doSearchNovels", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
                               Q_ARG(QString, query), Q_ARG(int, pageNo));
 }
 
 void LnReaderEngine::globalSearch(const QString &libraryId, const QString &query) {
+    if (m_worker) m_worker->requestCancelProbes();
     QMetaObject::invokeMethod(m_worker, "doGlobalSearch", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, query));
 }
@@ -1165,6 +1268,7 @@ void LnReaderEngine::globalSearch(const QString &libraryId, const QString &query
 void LnReaderEngine::fetchNovelDetails(const QString &libraryId,
                                        const QString &pluginId,
                                        const QString &novelPath) {
+    if (m_worker) m_worker->requestCancelProbes();
     QMetaObject::invokeMethod(m_worker, "doFetchNovelDetails", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
                               Q_ARG(QString, novelPath));
@@ -1176,6 +1280,7 @@ void LnReaderEngine::fetchChapterContent(const QString &libraryId,
                                          const QString &chapterPath,
                                          int chapterIndex,
                                          const QString &requestTag) {
+    if (m_worker) m_worker->requestCancelProbes();
     QMetaObject::invokeMethod(m_worker, "doFetchChapterContent", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
                               Q_ARG(QString, novelKey), Q_ARG(QString, chapterPath),
@@ -1208,6 +1313,21 @@ void LnReaderEngine::downloadAllChapters(const QString &libraryId,
 void LnReaderEngine::cancelDownloadAll() {
     if (m_worker)
         m_worker->requestCancelBatch();
+}
+
+void LnReaderEngine::probeDiscoverNovels(const QString &libraryId, const QVector<LnNovel> &novels) {
+    if (novels.isEmpty())
+        return;
+    if (m_worker)
+        m_worker->requestCancelProbes();
+    QMetaObject::invokeMethod(m_worker, "doProbeNovelsHealth", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId),
+                              Q_ARG(QVector<duoread::LnNovel>, novels));
+}
+
+void LnReaderEngine::cancelDiscoverProbes() {
+    if (m_worker)
+        m_worker->requestCancelProbes();
 }
 
 } // namespace duoread

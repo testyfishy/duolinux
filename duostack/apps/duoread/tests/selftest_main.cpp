@@ -162,10 +162,8 @@ public:
         if (deck.minimumSizeHint().height() > 500)
             return fail(QStringLiteral("ReadDeckWindow minimumSizeHint().height() too tall for 800x520 DP-1: %1")
                             .arg(deck.minimumSizeHint().height()));
-        if (deck.m_prevChapterBigBtn->height() < 68 || deck.m_nextChapterBigBtn->height() < 68)
-            return fail(QStringLiteral("Reader bottom chapter buttons too small: %1 / %2")
-                            .arg(deck.m_prevChapterBigBtn->height())
-                            .arg(deck.m_nextChapterBigBtn->height()));
+        if (!deck.m_dimBtn->text().contains(QLatin1String("Dim Deck")))
+            return fail(QStringLiteral("Reader Dim button not renamed to '🌙 Dim Deck'"));
 
         // 5. Open first book -> downloads deflated EPUB -> verifies Reader tab appears, TOC title, entities, img base64 & table
         deck.m_booksList->setCurrentRow(0);
@@ -229,10 +227,12 @@ public:
         if (deck.m_bookmarks.size() != 1)
             return fail(QStringLiteral("Bookmark was not saved"));
 
-        deck.m_nextChapterBigBtn->click();
+        deck.m_readerSubNavBtn->click();
+        pumpEvents(80);
+        deck.m_nextChapterSmallBtn->click();
         pumpEvents(180);
         if (stage.currentChapterIndex() != 1)
-            return fail(QStringLiteral("Next chapter giant button did not advance to Ch 2"));
+            return fail(QStringLiteral("Next chapter scrubber button did not advance to Ch 2"));
 
         deck.onGamepadButton(static_cast<int>(duoshared::DuoGamepad::Button::R1));
         pumpEvents(180);
@@ -249,7 +249,51 @@ public:
         pumpEvents(180);
         if (stage.currentChapterIndex() != 0 || vb->value() <= 0)
             return fail(QStringLiteral("Bookmark jump did not restore Ch 1 & scroll offset"));
-        std::printf("PASS: Chapter nav (giant buttons + L1/R1) and bookmark jump verified\n");
+
+        // Verify Kindle Aa Display controls (Font Family, Margins, Alignment, Top Brightness slider) & live Scroll Speed bar at 800x520!
+        deck.setMaximumSize(800, 520);
+        deck.resize(800, 520);
+        deck.m_readerSubDisplayBtn->click();
+        pumpEvents(100);
+        deck.m_fontSansBtn->click();
+        deck.m_marginWideBtn->click();
+        deck.m_alignToggleBtn->click();
+        pumpEvents(120);
+        {
+            const auto reloaded = CalibreConfigStore::loadConfig();
+            if (reloaded.readerFontFamily != QLatin1String("sans") ||
+                reloaded.readerMarginPx != 96 ||
+                reloaded.readerTextAlign != QLatin1String("justify")) {
+                return fail(QStringLiteral("Kindle Reader font/margin/align settings did not persist"));
+            }
+            const QPoint lineBot = deck.m_readerLineSlider->mapTo(
+                &deck, QPoint(deck.m_readerLineSlider->width() - 1, deck.m_readerLineSlider->height() - 1));
+            if (deck.height() > 520 || !deck.rect().contains(lineBot))
+                return fail(QStringLiteral("Kindle Aa Display controls clipped outside 800x520 DP-1 (y=%1, h=%2)")
+                                .arg(lineBot.y()).arg(deck.height()));
+        }
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_reader_display.png"));
+
+        deck.m_readerSubScrollBtn->click();
+        pumpEvents(100);
+        deck.m_readerScrollSpeedSlider->setValue(7);
+        deck.m_readerAccelSlider->setValue(65);
+        pumpEvents(80);
+        if (deck.m_scrollSpeedSlider->value() != 7 || deck.m_stickAccelSlider->value() != 65 ||
+            CalibreConfigStore::loadConfig().scrollSpeed != 7) {
+            return fail(QStringLiteral("Reader live D-Pad scroll speed / ramp sliders did not sync or persist"));
+        }
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_reader_scroll.png"));
+
+        // Restore Serif / Medium / Left defaults for clean visual snapshots
+        deck.m_readerSubDisplayBtn->click();
+        deck.m_fontSerifBtn->click();
+        deck.m_marginMedBtn->click();
+        deck.m_alignToggleBtn->click();
+        pumpEvents(100);
+        std::printf("PASS: Kindle Reader Aa Display, live D-Pad Scroll Speed bar, L1/R1 & bookmark jump verified!\n");
 
         // 8. Sync read status via CSRF-authenticated Flask /login + /ajax/toggleread/<id> & Cinema Dim check
         deck.m_markReadBtn->click();
@@ -377,6 +421,28 @@ public:
             if (deck.height() > 520 || !deck.rect().contains(discBtnBot))
                 return fail(QStringLiteral("Discover Open button clipped outside 800x520 DP-1 (y=%1, h=%2)")
                                 .arg(discBtnBot.y()).arg(deck.height()));
+        }
+
+        // Verify Broken / 404 Novel Red X Corner Badge on Discover Cards & Persistence!
+        {
+            const QString brokenKey = deck.m_discoverNovels.at(1).uniqueKey();
+            deck.setNovelHealth(brokenKey, true, QStringLiteral("HTTP 404"));
+            pumpEvents(100);
+            const auto healthMap = CalibreConfigStore::loadNovelHealthMap();
+            if (!healthMap.value(brokenKey).broken ||
+                healthMap.value(brokenKey).reason != QLatin1String("HTTP 404")) {
+                return fail(QStringLiteral("Broken novel health status did not persist to novel_health.json"));
+            }
+            if (stage.m_browserEntries.size() < 2 || !stage.m_browserEntries.at(1).broken)
+                return fail(QStringLiteral("Stage browser entry did not receive broken Red X badge state"));
+            stage.m_viewCardsBtn->click();
+            pumpEvents(120);
+            if (!shotDir.isEmpty())
+                stage.grab().save(shotDir + QStringLiteral("/duoread_discover_broken_cards.png"));
+            // Clear broken mark back cleanly
+            deck.setNovelHealth(brokenKey, false, {});
+            stage.m_viewListBtn->click();
+            pumpEvents(80);
         }
 
         // Verify Top-Screen 3 View Modes (Cards, Compact, List) + persistence!

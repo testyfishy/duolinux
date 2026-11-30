@@ -128,6 +128,22 @@ inline QString libraryTypeLabel(LibraryType type) {
     return QStringLiteral("Calibre-Web OPDS");
 }
 
+struct NovelHealthRecord {
+    bool broken = false;
+    QString reason;
+    qint64 checkedAtEpochMs = 0;
+};
+
+struct ReaderStyleOptions {
+    ReaderTheme theme = ReaderTheme::Amoled;
+    int fontSizePx = 22;
+    int lineHeightPct = 155;
+    QString fontFamily = QStringLiteral("serif"); // serif | sans | mono
+    int marginPx = 56;                            // 24 | 56 | 96
+    QString textAlign = QStringLiteral("left");   // left | justify
+    int paragraphSpacing = 65;                    // 40..110 (hundredths of em)
+};
+
 struct ReadBookmark {
     QString id;
     QString bookKey;
@@ -360,6 +376,10 @@ struct CalibreConfig {
     int stickAcceleration = 50;                        // 0..100% (0=linear, 100=high acceleration curve)
     int fontSizePx = 22;                               // 16..36
     int lineHeightPct = 155;                           // 125..200
+    QString readerFontFamily = QStringLiteral("serif"); // serif | sans | mono
+    int readerMarginPx = 56;                           // 24 (narrow) | 56 (medium) | 96 (wide)
+    QString readerTextAlign = QStringLiteral("left");  // left | justify
+    int readerParagraphSpacing = 65;                   // 40..110 (hundredths of em)
     bool allowSelfSignedSsl = false;
     bool mirrorOskToTop = true;
     bool autoSyncReadState = true;

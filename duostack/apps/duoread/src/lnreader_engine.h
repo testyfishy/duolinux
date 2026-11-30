@@ -58,6 +58,8 @@ public:
                              const QString &novelKey,
                              const QVector<LnChapterItem> &chapters);
     void cancelDownloadAll();
+    void probeDiscoverNovels(const QString &libraryId, const QVector<LnNovel> &novels);
+    void cancelDiscoverProbes();
 
 Q_SIGNALS:
     void repositoryLoaded(const QString &libraryId,
@@ -123,6 +125,9 @@ Q_SIGNALS:
                                int totalCount,
                                int failedCount,
                                bool cancelled);
+    void novelHealthProbed(const QString &novelKey,
+                           bool broken,
+                           const QString &reason);
 
 private:
     QThread m_thread;

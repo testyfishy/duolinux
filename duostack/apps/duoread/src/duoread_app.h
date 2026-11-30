@@ -5,6 +5,7 @@
 #include "duo_theme.h"
 #include "epub_reader.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QPixmap>
 #include <QSet>
@@ -60,6 +61,8 @@ struct StageListEntry {
     QString subtitle;
     QString coverKey;
     QString coverUrl;
+    bool broken = false;
+    QString brokenReason;
 };
 
 enum class StageScrollIndexMode {
@@ -99,6 +102,7 @@ public:
     void showActiveReaderIfOpen();
     void setBrowserSelectedRow(int row);
     void updateBrowserItemText(int row, const QString &text);
+    void updateBrowserItemBroken(int row, bool broken, const QString &reason);
 
     void openDocument(const CalibreBook &book, const EpubDocument &doc, int chapterIdx, double scrollRatio);
     void openLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
@@ -121,8 +125,10 @@ public:
     void hideChapterScrub();
 
     void setReaderAppearance(ReaderTheme theme, int fontSizePx, int lineHeightPct);
+    void setReaderStyle(const ReaderStyleOptions &style);
     void setContinuousScrollEnabled(bool enabled);
     bool isContinuousScrollEnabled() const { return m_continuousScroll; }
+    void showBrightnessFeedback(int percent);
 
     void dockInteractiveDeck(QWidget *deckContent);
     void undockInteractiveDeck(QLayout *originalParentLayout, QWidget *originalParent);
@@ -138,6 +144,7 @@ Q_SIGNALS:
     void browserRowActivated(int row);
     void browserRowContextMenuRequested(int row, const QPoint &globalPos);
     void browserViewModeChanged(const QString &mode);
+    void topBrightnessChanged(int percent);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -203,8 +210,15 @@ private:
     ReaderTheme m_readerTheme = ReaderTheme::Amoled;
     int m_fontSizePx = 22;
     int m_lineHeightPct = 155;
+    QString m_readerFontFamily = QStringLiteral("serif");
+    int m_readerMarginPx = 56;
+    QString m_readerTextAlign = QStringLiteral("left");
+    int m_readerParagraphSpacing = 65;
     bool m_continuousScroll = true;
     bool m_suppressScrollTracking = false;
+    QString m_lastHudText;
+
+    ReaderStyleOptions currentReaderStyle() const;
 
     // Continuous multi-chapter sliding window state
     QVector<LoadedChapterSpan> m_loadedSpans;
@@ -253,6 +267,7 @@ Q_SIGNALS:
     void quitRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
@@ -300,6 +315,7 @@ private Q_SLOTS:
                                    int skippedCached, int failedCount);
     void onLnNovelDownloadFinished(const QString &novelKey, int okCount, int totalCount,
                                    int failedCount, bool cancelled);
+    void onLnNovelHealthProbed(const QString &novelKey, bool broken, const QString &reason);
 
 private:
     enum MainTab {
@@ -351,21 +367,61 @@ private:
     QPushButton *m_step1OskBtn = nullptr;
     QLabel *m_loginErrorLabel = nullptr;
 
-    // Tab 0: Reader Deck
+    // Tab 0: Kindle-Inspired Reader Deck (Aa Display | Scroll | Chapters & Bookmarks)
     QLabel *m_readerBookTitle = nullptr;
     QLabel *m_readerChapterMeta = nullptr;
-    QPushButton *m_prevChapterBigBtn = nullptr;
-    QPushButton *m_nextChapterBigBtn = nullptr;
-    duoshared::TouchSlider *m_chapterSlider = nullptr;
     QPushButton *m_addBookmarkBtn = nullptr;
-    QPushButton *m_removeBookmarkBtn = nullptr;
     QPushButton *m_markReadBtn = nullptr;
     QPushButton *m_retryChapterBtn = nullptr;
-    QPushButton *m_offlineBtn = nullptr;
+    QPushButton *m_dimBtn = nullptr;
+    QPushButton *m_readerSubDisplayBtn = nullptr;
+    QPushButton *m_readerSubScrollBtn = nullptr;
+    QPushButton *m_readerSubNavBtn = nullptr;
+    QStackedWidget *m_readerSubStack = nullptr;
+
+    // Reader Sub 0: Aa Display (Top Screen Brightness + Kindle Typography)
+    duoshared::TouchSlider *m_topBrightnessSlider = nullptr;
+    QLabel *m_topBrightnessLabel = nullptr;
+    QPushButton *m_themeAmoledBtn = nullptr;
+    QPushButton *m_themeMidnightBtn = nullptr;
+    QPushButton *m_themeSepiaBtn = nullptr;
+    QPushButton *m_themePaperBtn = nullptr;
+    QPushButton *m_fontSerifBtn = nullptr;
+    QPushButton *m_fontSansBtn = nullptr;
+    QPushButton *m_fontMonoBtn = nullptr;
+    QPushButton *m_marginNarrowBtn = nullptr;
+    QPushButton *m_marginMedBtn = nullptr;
+    QPushButton *m_marginWideBtn = nullptr;
+    QPushButton *m_alignToggleBtn = nullptr;
     QPushButton *m_fontDecBtn = nullptr;
     QPushButton *m_fontIncBtn = nullptr;
-    QPushButton *m_dimBtn = nullptr;
+    duoshared::TouchSlider *m_readerFontSlider = nullptr;
+    QLabel *m_readerFontLabel = nullptr;
+    duoshared::TouchSlider *m_readerLineSlider = nullptr;
+    QLabel *m_readerLineLabel = nullptr;
+
+    // Reader Sub 1: Live Smooth D-Pad & Stick Scroll Controls
+    duoshared::TouchSlider *m_readerScrollSpeedSlider = nullptr;
+    QLabel *m_readerScrollSpeedLabel = nullptr;
+    duoshared::TouchSlider *m_readerAccelSlider = nullptr;
+    QLabel *m_readerAccelLabel = nullptr;
+    QPushButton *m_readerDpadSmoothBtn = nullptr;
+    QPushButton *m_readerDpadPageBtn = nullptr;
+    QPushButton *m_readerDpadOffBtn = nullptr;
+    QPushButton *m_readerStickRightBtn = nullptr;
+    QPushButton *m_readerStickLeftBtn = nullptr;
+    QPushButton *m_readerStickOffBtn = nullptr;
+    QCheckBox *m_readerContinuousCheck = nullptr;
+
+    // Reader Sub 2: Chapter Scrubber & Bookmarks
+    QPushButton *m_prevChapterSmallBtn = nullptr;
+    QPushButton *m_nextChapterSmallBtn = nullptr;
+    duoshared::TouchSlider *m_chapterSlider = nullptr;
+    QPushButton *m_removeBookmarkBtn = nullptr;
     QListWidget *m_bookmarksList = nullptr;
+
+    // Offline cache action moved cleanly into Settings -> Reading
+    QPushButton *m_offlineBtn = nullptr;
 
     // Tab 1: Library Deck (Compact switcher hidden when <=1 library + Stacked Modes: 0=Calibre, 1=LNReader, 2=Local EPUBs)
     QWidget *m_libraryBarWrap = nullptr;
@@ -567,8 +623,9 @@ private:
     QString m_activeBatchDownloadKey;
     QString m_activeBatchDownloadTitle;
     QVector<CalibreBook> m_localEpubBooks;
+    QHash<QString, NovelHealthRecord> m_novelHealth;
 
-    // Smooth 60fps Scroll State (Stick + D-Pad + Keys, timer sleeps when idle!)
+    // Smooth 60fps Delta-Time Scroll State (Stick + D-Pad + Keys, timer sleeps at 0% CPU when idle!)
     float m_lx = 0.0f;
     float m_ly = 0.0f;
     float m_rx = 0.0f;
@@ -576,8 +633,10 @@ private:
     int m_dpadX = 0;
     int m_dpadY = 0;
     int m_keyScrollY = 0;
-    double m_scrollVelocity = 0.0;
+    double m_dpadHoldSec = 0.0;
+    double m_scrollVelocity = 0.0; // pixels / second
     double m_scrollFrac = 0.0;
+    QElapsedTimer m_scrollClock;
     QTimer *m_stickTimer = nullptr;
 
     void buildUi();
@@ -658,6 +717,10 @@ private:
     void openBookInReader(const CalibreBook &book);
     void refreshBookmarksList();
     void updateReaderDeckLabels();
+    void applyReaderStyleToStage();
+    void syncReaderControlsUi();
+    void setNovelHealth(const QString &novelKey, bool broken, const QString &reason);
+    void scheduleDiscoverHealthProbes(const QVector<LnNovel> &novels);
     void updateSettingsLabels();
     void updateDimDetails();
     void updateOpenSelectedButtonLabel();

@@ -12,6 +12,7 @@ public:
     static QString configDir();
     static QString configPath();
     static QString statePath();
+    static QString novelHealthPath();
     static QString coverCacheDir();
     static QString offlineBooksDir();
     static QString offlineEpubPath(const QString &bookKey);
@@ -54,6 +55,8 @@ public:
     static int removeCachedChaptersForNovel(const QString &novelKey);
     static bool saveNovelArchivedCover(const QString &novelKey, const QByteArray &bytes);
     static QByteArray loadNovelArchivedCover(const QString &novelKey);
+    static QHash<QString, NovelHealthRecord> loadNovelHealthMap();
+    static bool saveNovelHealthMap(const QHash<QString, NovelHealthRecord> &map);
 };
 
 } // namespace duoread

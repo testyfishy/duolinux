@@ -675,13 +675,26 @@ QString EpubReader::readerBackgroundHex(ReaderTheme theme) {
     return QStringLiteral("#000000");
 }
 
-QString EpubReader::readerStyleSheet(ReaderTheme theme, int fontSizePx, int lineHeightPct) {
+namespace {
+
+QString fontFamilyCss(const QString &familyKey) {
+    const QString k = familyKey.trimmed().toLower();
+    if (k == QLatin1String("sans"))
+        return QStringLiteral("'Noto Sans','Noto Sans CJK JP','DejaVu Sans',sans-serif");
+    if (k == QLatin1String("mono"))
+        return QStringLiteral("'DejaVu Sans Mono','Noto Sans Mono',monospace");
+    return QStringLiteral("'Noto Serif','Noto Serif CJK JP','DejaVu Serif',Georgia,serif");
+}
+
+} // namespace
+
+QString EpubReader::readerStyleSheet(const ReaderStyleOptions &style) {
     QString bg = QStringLiteral("#000000");
     QString fg = QStringLiteral("#E2E8F0");
     QString accent = QStringLiteral("#10B981");
     QString muted = QStringLiteral("#64748B");
 
-    switch (theme) {
+    switch (style.theme) {
     case ReaderTheme::Amoled:
         bg = QStringLiteral("#000000"); fg = QStringLiteral("#E2E8F0"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#64748B");
         break;
@@ -696,13 +709,19 @@ QString EpubReader::readerStyleSheet(ReaderTheme theme, int fontSizePx, int line
         break;
     }
 
-    const int fs = std::clamp(fontSizePx, 16, 36);
-    const int lh = std::clamp(lineHeightPct, 125, 200);
+    const int fs = std::clamp(style.fontSizePx, 16, 36);
+    const int lh = std::clamp(style.lineHeightPct, 125, 200);
+    const QString ff = fontFamilyCss(style.fontFamily);
+    const QString align = (style.textAlign.trimmed().toLower() == QLatin1String("justify"))
+                              ? QStringLiteral("justify")
+                              : QStringLiteral("left");
+    const double pEm = static_cast<double>(std::clamp(style.paragraphSpacing, 30, 130)) / 100.0;
+
     return QStringLiteral(
-               "body { background-color:%1; color:%2; font-family:'Noto Serif','Noto Serif CJK JP','DejaVu Serif',Georgia,serif;"
+               "body { background-color:%1; color:%2; font-family:%8;"
                " font-size:%3px; line-height:%4%; margin:24px 0 36px 0; }"
                "h1,h2,h3,h4 { font-family:'Noto Sans','Noto Sans CJK JP','DejaVu Sans',sans-serif; color:%5; margin-top:0.8em; margin-bottom:0.5em; }"
-               "p, div, li { margin:0.65em 0; text-align:left; line-height:%4%; }"
+               "p, div, li { margin:%10em 0; text-align:%9; line-height:%4%; }"
                "blockquote { border-left:3px solid %5; margin-left:14px; padding-left:14px; color:%6; line-height:%4%; }"
                "img { max-width:100%; height:auto; display:block; margin:12px auto; }"
                "table { border-collapse:collapse; margin:12px 0; }"
@@ -715,19 +734,27 @@ QString EpubReader::readerStyleSheet(ReaderTheme theme, int fontSizePx, int line
         .arg(fs)
         .arg(lh)
         .arg(accent, muted)
-        .arg(std::max(13, fs - 6));
+        .arg(std::max(13, fs - 6))
+        .arg(ff, align)
+        .arg(pEm, 0, 'f', 2);
+}
+
+QString EpubReader::readerStyleSheet(ReaderTheme theme, int fontSizePx, int lineHeightPct) {
+    ReaderStyleOptions opt;
+    opt.theme = theme;
+    opt.fontSizePx = fontSizePx;
+    opt.lineHeightPct = lineHeightPct;
+    return readerStyleSheet(opt);
 }
 
 QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
                                           const EpubDocument &doc,
-                                          ReaderTheme theme,
-                                          int fontSizePx,
-                                          int lineHeightPct,
+                                          const ReaderStyleOptions &style,
                                           bool withTopDivider) {
     QString fg = QStringLiteral("#E2E8F0");
     QString accent = QStringLiteral("#10B981");
     QString muted = QStringLiteral("#64748B");
-    switch (theme) {
+    switch (style.theme) {
     case ReaderTheme::Amoled:
         fg = QStringLiteral("#E2E8F0"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#64748B");
         break;
@@ -741,8 +768,13 @@ QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
         fg = QStringLiteral("#18181B"); accent = QStringLiteral("#047857"); muted = QStringLiteral("#52525B");
         break;
     }
-    const int fs = std::clamp(fontSizePx, 16, 36);
-    const int lh = std::clamp(lineHeightPct, 125, 200);
+    const int fs = std::clamp(style.fontSizePx, 16, 36);
+    const int lh = std::clamp(style.lineHeightPct, 125, 200);
+    const int margin = std::clamp(style.marginPx, 16, 120);
+    const QString ff = fontFamilyCss(style.fontFamily);
+    const QString align = (style.textAlign.trimmed().toLower() == QLatin1String("justify"))
+                              ? QStringLiteral("justify")
+                              : QStringLiteral("left");
     const int metaFs = std::max(13, fs - 6);
     const QString dividerStyle = withTopDivider
         ? QStringLiteral("font-family:'Noto Sans','Noto Sans CJK JP',sans-serif; font-size:%1px; font-weight:bold; color:%2;"
@@ -757,9 +789,9 @@ QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
                              ? QStringLiteral("<p><em>Loading chapter…</em></p>")
                              : chapter.htmlBody;
     return QStringLiteral(
-               "<div style=\"margin:0 56px;\">"
+               "<div style=\"margin:0 %10px;\">"
                "<div style=\"%1\">%2 &mdash; %3 (%4 / %5)</div>"
-               "<div style=\"font-family:'Noto Serif','Noto Serif CJK JP','DejaVu Serif',Georgia,serif;"
+               "<div style=\"font-family:%11; text-align:%12;"
                " font-size:%6px; line-height:%7%; color:%8;\">%9</div>"
                "</div>")
         .arg(dividerStyle,
@@ -769,7 +801,30 @@ QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
         .arg(std::max(1, static_cast<int>(doc.chapters.size())))
         .arg(fs)
         .arg(lh)
-        .arg(fg, body);
+        .arg(fg, body)
+        .arg(margin)
+        .arg(ff, align);
+}
+
+QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
+                                          const EpubDocument &doc,
+                                          ReaderTheme theme,
+                                          int fontSizePx,
+                                          int lineHeightPct,
+                                          bool withTopDivider) {
+    ReaderStyleOptions opt;
+    opt.theme = theme;
+    opt.fontSizePx = fontSizePx;
+    opt.lineHeightPct = lineHeightPct;
+    return renderChapterFragment(chapter, doc, opt, withTopDivider);
+}
+
+QString EpubReader::renderChapterHtml(const EpubChapter &chapter,
+                                      const EpubDocument &doc,
+                                      const ReaderStyleOptions &style) {
+    return QStringLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>%1</style></head><body>%2</body></html>")
+        .arg(readerStyleSheet(style),
+             renderChapterFragment(chapter, doc, style, false));
 }
 
 QString EpubReader::renderChapterHtml(const EpubChapter &chapter,
@@ -777,9 +832,11 @@ QString EpubReader::renderChapterHtml(const EpubChapter &chapter,
                                       ReaderTheme theme,
                                       int fontSizePx,
                                       int lineHeightPct) {
-    return QStringLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>%1</style></head><body>%2</body></html>")
-        .arg(readerStyleSheet(theme, fontSizePx, lineHeightPct),
-             renderChapterFragment(chapter, doc, theme, fontSizePx, lineHeightPct, false));
+    ReaderStyleOptions opt;
+    opt.theme = theme;
+    opt.fontSizePx = fontSizePx;
+    opt.lineHeightPct = lineHeightPct;
+    return renderChapterHtml(chapter, doc, opt);
 }
 
 } // namespace duoread
