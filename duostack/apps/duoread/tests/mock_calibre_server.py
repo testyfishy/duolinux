@@ -320,8 +320,15 @@ class MockLnPlugin {{
     this.name = '{pname}';
     this.site = '{base_url}/lnreader/site';
     this.version = '1.0.0';
+    this.filters = {{
+      sort: {{ type: 'Picker', value: 'popular' }},
+      genres: {{ type: 'CheckboxGroup', value: [] }}
+    }};
   }}
   async popularNovels(pageNo, options) {{
+    if (!options || !options.filters || !options.filters.sort || options.filters.sort.value !== 'popular' || !Array.isArray(options.filters.genres.value)) {{
+      throw new Error('Missing or invalid options.filters in popularNovels');
+    }}
     storage.set('lastPage', pageNo);
     const res = await fetchApi(this.site + '/popular?page=' + pageNo);
     const html = await res.text();

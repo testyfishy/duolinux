@@ -16,6 +16,7 @@ class QCheckBox;
 class QCloseEvent;
 class QComboBox;
 class QFrame;
+class QGridLayout;
 class QHBoxLayout;
 class QKeyEvent;
 class QLabel;
@@ -25,12 +26,14 @@ class QListWidget;
 class QProgressBar;
 class QPushButton;
 class QResizeEvent;
+class QScrollArea;
 class QStackedWidget;
 class QTextBrowser;
 class QTimer;
 class QVBoxLayout;
 
 namespace duoshared {
+class DuoAlphabetOverlay;
 class DuoGamepad;
 class DuoHeaderBar;
 class DuoOskDeckPlaceholder;
@@ -58,6 +61,12 @@ struct StageListEntry {
     QString coverUrl;
 };
 
+enum class StageScrollIndexMode {
+    Off = 0,
+    Alpha = 1,
+    FuzzyChapter = 2,
+};
+
 class ReadStageWindow : public QWidget {
     Q_OBJECT
     friend class DuoReadSelfTest;
@@ -71,8 +80,9 @@ public:
                             const QString &title,
                             const QVector<StageListEntry> &entries,
                             int selectedRow,
-                            bool enableAlphaIndex = true,
+                            StageScrollIndexMode scrollIndexMode = StageScrollIndexMode::Alpha,
                             bool showCovers = true);
+    void showActiveReaderIfOpen();
     void setBrowserSelectedRow(int row);
     void updateBrowserItemText(int row, const QString &text);
 
@@ -135,13 +145,14 @@ private:
     // Page 2: Interactive Top-Screen OSK Dock Host
     duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
 
-    // Page 3: Full-Height Dual-Screen Library & Sources Gallery (DSI-1 1200x675)
+    // Page 3: Full-Height Dual-Screen Library, Discover, Chapters & Sources Stage (DSI-1 1200x675)
     QLabel *m_browserKickerLabel = nullptr;
     QLabel *m_browserTitleLabel = nullptr;
     QLabel *m_browserHintLabel = nullptr;
     QListWidget *m_browserList = nullptr;
+    duoshared::DuoAlphabetOverlay *m_browserOverlay = nullptr;
     QVector<QString> m_browserCoverKeys;
-    bool m_browserAlphaEnabled = true;
+    StageScrollIndexMode m_browserScrollIndexMode = StageScrollIndexMode::Alpha;
     bool m_suppressBrowserRowSignal = false;
 
     CalibreBook m_book;
@@ -222,6 +233,10 @@ private Q_SLOTS:
     void onLnPluginUninstalled(const QString &libraryId, const QString &pluginId);
     void onLnNovelsListed(const QString &libraryId, const QString &pluginId, const QString &mode, int pageNo,
                           bool ok, const QVector<duoread::LnNovel> &novels, const QString &error);
+    void onLnGlobalBrowseChunk(const QString &libraryId, const QString &pluginId, const QString &pluginName,
+                               int pageNo, bool showLatest, const QVector<duoread::LnNovel> &novels);
+    void onLnGlobalBrowseFinished(const QString &libraryId, int pageNo, bool showLatest,
+                                  int totalNovels, int okSources, int failedSources);
     void onLnGlobalSearchChunk(const QString &libraryId, const QString &pluginId, const QString &pluginName,
                                const QVector<duoread::LnNovel> &novels);
     void onLnGlobalSearchFinished(const QString &libraryId, int totalMatches);
@@ -236,7 +251,16 @@ private:
     enum MainTab {
         TabReader = 0,
         TabLibrary = 1,
-        TabSettings = 2,
+        TabDiscover = 2,
+        TabSettings = 3,
+    };
+
+    enum SettingsCategory {
+        SettingsSources = 0,
+        SettingsLibraries = 1,
+        SettingsReading = 2,
+        SettingsControls = 3,
+        SettingsBackup = 4,
     };
 
     CalibreClient *m_client = nullptr;
@@ -272,7 +296,7 @@ private:
     QPushButton *m_step1OskBtn = nullptr;
     QLabel *m_loginErrorLabel = nullptr;
 
-    // Reader Tab
+    // Tab 0: Reader Deck
     QLabel *m_readerBookTitle = nullptr;
     QLabel *m_readerChapterMeta = nullptr;
     QPushButton *m_prevChapterBigBtn = nullptr;
@@ -287,11 +311,10 @@ private:
     QPushButton *m_dimBtn = nullptr;
     QListWidget *m_bookmarksList = nullptr;
 
-    // Multi-Library Switcher & Stacked Modes (0=Calibre OPDS, 1=LNReader, 2=Local EPUBs, 3=Library Manager)
+    // Tab 1: Library Deck (Compact switcher hidden when <=1 library + Stacked Modes: 0=Calibre, 1=LNReader, 2=Local EPUBs)
     QWidget *m_libraryBarWrap = nullptr;
     QHBoxLayout *m_libraryBarLay = nullptr;
     QVector<QPushButton *> m_libraryTabButtons;
-    QPushButton *m_manageLibrariesBtn = nullptr;
     QStackedWidget *m_libraryModeStack = nullptr;
 
     // Library Mode 0: Calibre-Web OPDS
@@ -304,44 +327,88 @@ private:
     QPushButton *m_opdsBackBtn = nullptr;
     QPushButton *m_nextPageBtn = nullptr;
     QListWidget *m_booksList = nullptr;
+    QFrame *m_calibrePreviewCard = nullptr;
+    QLabel *m_calibrePreviewCover = nullptr;
+    QLabel *m_calibrePreviewTitle = nullptr;
+    QLabel *m_calibrePreviewMeta = nullptr;
     QLabel *m_bookSummaryLabel = nullptr;
     QPushButton *m_openSelectedBtn = nullptr;
     QPushButton *m_downloadSelectedBtn = nullptr;
 
-    // Library Mode 1: LNReader Plugin Library (Sub-tabs: 0=My Novels, 1=Browse Sources, 2=Global Search, 3=Plugins & Repos, 4=Novel Detail)
-    QPushButton *m_lnMyNovelsBtn = nullptr;
-    QPushButton *m_lnBrowseBtn = nullptr;
-    QPushButton *m_lnGlobalSearchBtn = nullptr;
-    QPushButton *m_lnPluginsBtn = nullptr;
+    // Library Mode 1: LNReader Library (Sub 0 = My Novels Control Deck, Sub 1 = Novel Detail & Chapters Control Deck)
     QStackedWidget *m_lnSubStack = nullptr;
 
-    // LN Sub 0: My Novels
+    // LN Sub 0: My Novels Control Deck (no duplicate list in dual-screen!)
+    QPushButton *m_lnFilterAllBtn = nullptr;
+    QPushButton *m_lnFilterUnreadBtn = nullptr;
+    QPushButton *m_lnFilterCachedBtn = nullptr;
+    QPushButton *m_lnFilterHistoryBtn = nullptr;
+    QPushButton *m_lnSavedSortBtn = nullptr;
+    QFrame *m_lnSavedPreviewCard = nullptr;
+    QLabel *m_lnSavedPreviewCover = nullptr;
+    QLabel *m_lnSavedPreviewTitle = nullptr;
+    QLabel *m_lnSavedPreviewMeta = nullptr;
+    QLabel *m_lnSavedPreviewSummary = nullptr;
     QListWidget *m_lnSavedList = nullptr;
     QLabel *m_lnSavedStatusLabel = nullptr;
     QPushButton *m_lnRefreshAllBtn = nullptr;
-    QPushButton *m_lnOpenSavedBtn = nullptr;
     QPushButton *m_lnRemoveSavedBtn = nullptr;
+    QPushButton *m_lnOpenChaptersBtn = nullptr;
+    QPushButton *m_lnOpenSavedBtn = nullptr;
 
-    // LN Sub 1: Browse Sources
-    QComboBox *m_lnPluginSelector = nullptr;
-    QPushButton *m_lnPopularBtn = nullptr;
-    QPushButton *m_lnLatestBtn = nullptr;
-    QLineEdit *m_lnSourceSearchEdit = nullptr;
-    QPushButton *m_lnSourceSearchBtn = nullptr;
-    QListWidget *m_lnBrowseList = nullptr;
-    QLabel *m_lnBrowseStatusLabel = nullptr;
-    QPushButton *m_lnBrowsePrevBtn = nullptr;
-    QPushButton *m_lnBrowseNextBtn = nullptr;
-    QPushButton *m_lnBrowseOpenBtn = nullptr;
+    // LN Sub 1: Novel Detail & Chapters Control Deck (no duplicate chapter list in dual-screen!)
+    QPushButton *m_lnDetailBackBtn = nullptr;
+    QLabel *m_lnDetailTitleLabel = nullptr;
+    QFrame *m_lnDetailCard = nullptr;
+    QLabel *m_lnDetailCoverLabel = nullptr;
+    QLabel *m_lnDetailMetaLabel = nullptr;
+    QLabel *m_lnDetailSummaryLabel = nullptr;
+    QPushButton *m_lnChFilterAllBtn = nullptr;
+    QPushButton *m_lnChFilterUnreadBtn = nullptr;
+    QPushButton *m_lnChFilterCachedBtn = nullptr;
+    QPushButton *m_lnChSortBtn = nullptr;
+    QPushButton *m_lnJumpUnreadBtn = nullptr;
+    QPushButton *m_lnToggleLibraryBtn = nullptr;
+    QPushButton *m_lnDownloadChaptersBtn = nullptr;
+    QPushButton *m_lnRefreshNovelBtn = nullptr;
+    QListWidget *m_lnChaptersList = nullptr;
+    QPushButton *m_lnReadChapterBtn = nullptr;
 
-    // LN Sub 2: Global Search
-    QLineEdit *m_lnGlobalEdit = nullptr;
-    QPushButton *m_lnGlobalGoBtn = nullptr;
-    QListWidget *m_lnGlobalList = nullptr;
-    QLabel *m_lnGlobalStatusLabel = nullptr;
-    QPushButton *m_lnGlobalOpenBtn = nullptr;
+    // Library Mode 2: Local EPUBs
+    QFrame *m_localPreviewCard = nullptr;
+    QLabel *m_localPreviewTitle = nullptr;
+    QLabel *m_localPreviewMeta = nullptr;
+    QListWidget *m_localEpubsList = nullptr;
+    QPushButton *m_localRefreshBtn = nullptr;
+    QPushButton *m_localOpenBtn = nullptr;
 
-    // LN Sub 3: Plugins & Repositories (zero plugins bundled)
+    // Tab 2: Discover (Consolidated Global Browse + Global Search + Visible Source Grid!)
+    QLineEdit *m_discoverSearchEdit = nullptr;
+    QPushButton *m_discoverSearchBtn = nullptr;
+    QPushButton *m_discoverClearBtn = nullptr;
+    QPushButton *m_discoverPopularBtn = nullptr;
+    QPushButton *m_discoverLatestBtn = nullptr;
+    QPushButton *m_discoverPrevBtn = nullptr;
+    QLabel *m_discoverPageLabel = nullptr;
+    QPushButton *m_discoverNextBtn = nullptr;
+    QPushButton *m_discoverManageSourcesBtn = nullptr;
+    QScrollArea *m_discoverSourcesScroll = nullptr;
+    QWidget *m_discoverSourcesWrap = nullptr;
+    QGridLayout *m_discoverSourcesGrid = nullptr;
+    QVector<QPushButton *> m_discoverSourceButtons;
+    QFrame *m_discoverPreviewCard = nullptr;
+    QLabel *m_discoverPreviewCover = nullptr;
+    QLabel *m_discoverPreviewTitle = nullptr;
+    QLabel *m_discoverPreviewMeta = nullptr;
+    QLabel *m_discoverStatusLabel = nullptr;
+    QListWidget *m_discoverList = nullptr;
+    QPushButton *m_discoverOpenBtn = nullptr;
+
+    // Tab 3: 2-Column Settings Hub (0=Sources & Repos, 1=Libraries, 2=Reading, 3=Controls, 4=Backup & Sync)
+    QListWidget *m_settingsNavList = nullptr;
+    QStackedWidget *m_settingsPagesStack = nullptr;
+
+    // Settings Page 0: Sources & Repos (moved cleanly out of front deck!)
     QFrame *m_lnReposCard = nullptr;
     QPushButton *m_lnToggleReposBtn = nullptr;
     QLineEdit *m_lnRepoUrlEdit = nullptr;
@@ -361,34 +428,19 @@ private:
     QPushButton *m_lnInstallPluginBtn = nullptr;
     QPushButton *m_lnUninstallPluginBtn = nullptr;
 
-    // LN Sub 4: Novel Detail & Chapters
-    QPushButton *m_lnDetailBackBtn = nullptr;
-    QLabel *m_lnDetailTitleLabel = nullptr;
-    QLabel *m_lnDetailMetaLabel = nullptr;
-    QPushButton *m_lnToggleLibraryBtn = nullptr;
-    QPushButton *m_lnDownloadChaptersBtn = nullptr;
-    QPushButton *m_lnRefreshNovelBtn = nullptr;
-    QListWidget *m_lnChaptersList = nullptr;
-    QPushButton *m_lnReadChapterBtn = nullptr;
-
-    // Library Mode 2: Local EPUBs
-    QListWidget *m_localEpubsList = nullptr;
-    QPushButton *m_localRefreshBtn = nullptr;
-    QPushButton *m_localOpenBtn = nullptr;
-
-    // Library Mode 3: Multi-Library Profile Manager
+    // Settings Page 1: Multi-Library Manager
     QListWidget *m_libManagerList = nullptr;
+    QPushButton *m_setActiveLibBtn = nullptr;
+    QPushButton *m_deleteLibBtn = nullptr;
+    QLabel *m_libManagerStatusLabel = nullptr;
     QLineEdit *m_newLibNameEdit = nullptr;
     QComboBox *m_newLibTypeCombo = nullptr;
     QLineEdit *m_newLibUrlEdit = nullptr;
     QLineEdit *m_newLibUserEdit = nullptr;
     QLineEdit *m_newLibPassEdit = nullptr;
     QPushButton *m_addLibConfirmBtn = nullptr;
-    QPushButton *m_deleteLibBtn = nullptr;
-    QPushButton *m_libManagerBackBtn = nullptr;
-    QLabel *m_libManagerStatusLabel = nullptr;
 
-    // Settings Tab
+    // Settings Pages 2, 3, 4: Reading, Controls, Backup & Sync
     QComboBox *m_stickCombo = nullptr;
     QComboBox *m_dpadModeCombo = nullptr;
     QCheckBox *m_continuousScrollCheck = nullptr;
@@ -406,6 +458,7 @@ private:
     QCheckBox *m_autoSyncCheck = nullptr;
     QCheckBox *m_settingsSslCheck = nullptr;
     QLabel *m_settingsStatusLabel = nullptr;
+    QLabel *m_backupStatusLabel = nullptr;
 
     // State
     QVector<CalibreBook> m_books;
@@ -416,21 +469,28 @@ private:
     QString m_currentOpdsPath;
     QStringList m_opdsHistory;
     QString m_nextOpdsUrl;
+    QHash<QString, QPixmap> m_coverPixmaps;
 
-    // LNReader UI State
-    QVector<LnNovel> m_lnSavedNovels;
-    QVector<LnNovel> m_lnBrowseNovels;
-    QVector<LnNovel> m_lnGlobalNovels;
+    // LNReader & Discover UI State
+    QVector<LnNovel> m_lnAllSavedNovels;
+    QVector<LnNovel> m_lnSavedNovels;      // filtered & sorted view of saved novels
+    int m_lnSavedFilterMode = 0;           // 0=All, 1=Unread, 2=Cached, 3=History
+    bool m_lnSavedSortRecent = false;      // false=A-Z, true=Recent
+    QVector<LnNovel> m_discoverNovels;
     QVector<LnPluginMeta> m_lnInstalledPlugins;
     QVector<LnPluginMeta> m_lnRepoPlugins;
     QVector<LnPluginMeta> m_lnFilteredRepoPlugins;
     LnNovel m_lnActiveNovel;
+    QVector<int> m_lnVisibleChapterIndices; // maps displayed chapter row -> m_lnActiveNovel.chapters index
+    int m_lnChFilterMode = 0;               // 0=All, 1=Unread, 2=Cached
+    bool m_lnChSortDesc = false;            // false=Oldest first, true=Newest first
     LnNovel m_lnReadingNovel;
-    int m_lnPrevSubPage = 0;
-    int m_lnBrowsePage = 1;
-    bool m_lnBrowseLatest = false;
+    int m_lnDetailReturnTab = TabLibrary;
+    QString m_discoverSourceId;             // empty = All Sources (Global Browse / Global Search)
+    int m_discoverPage = 1;
+    bool m_discoverLatest = false;
+    QString m_discoverQuery;
     bool m_lnSortAlpha = true;
-    QString m_lnBrowseSearchQuery;
     QVector<CalibreBook> m_localEpubBooks;
 
     // Smooth 60fps Scroll State (Stick + D-Pad + Keys, timer sleeps when idle!)
@@ -450,39 +510,54 @@ private:
     QWidget *createMainPage();
     QWidget *createReaderTab();
     QWidget *createLibraryTab();
+    QWidget *createDiscoverTab();
     QWidget *createCalibreLibraryPane(QWidget *parent);
     QWidget *createLnReaderLibraryPane(QWidget *parent);
     QWidget *createLocalEpubsPane(QWidget *parent);
-    QWidget *createLibraryManagerPane(QWidget *parent);
     QWidget *createSettingsTab();
+    QWidget *createSourcesSettingsPage(QWidget *parent);
+    QWidget *createLibrariesSettingsPage(QWidget *parent);
 
     void applyTheme(duoshared::ThemeMode mode);
     void switchTab(int tabIdx);
+    void openSettingsCategory(int catIdx);
     void rebuildLibrarySwitcherBar();
     void refreshLibraryManagerList();
     void activateCurrentLibraryView();
     void refreshLocalEpubsList();
 
-    // LNReader UI helpers
+    // Preview card updaters (bottom screen focused workbench!)
+    void updateCalibrePreviewCard(int row);
+    void updateLnSavedPreviewCard(int row);
+    void updateLocalEpubPreviewCard(int row);
+    void updateDiscoverPreviewCard(int row);
+    void updateLnDetailChapterActionButton();
+
+    // LNReader & Discover UI helpers
     QString currentLnLibraryId() const;
-    void switchLnSubPage(int idx);
+    void switchLnLibrarySubPage(int idx);
     void refreshLnSavedNovels();
+    void applyLnSavedFilterAndSort();
     void refreshLnInstalledPluginsUi();
+    void rebuildDiscoverSourceChips();
+    void selectDiscoverSource(const QString &pluginId, bool reload = true);
+    void loadDiscoverFeed(int pageNo);
     void refreshLnRepoCombo();
     void rebuildLnLangCombo();
     void applyLnPluginFilter();
     void updateSelectedLnPluginCard(int row);
     void activateLnPluginRow(int row);
-    void loadLnBrowsePage(int pageNo);
-    void openLnNovelDetail(const LnNovel &novel);
+    void openLnNovelDetail(const LnNovel &novel, int returnTab);
     void populateLnNovelDetailUi();
+    void rebuildVisibleChaptersList();
     void startReadingLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
+    void exportLocalBackup();
+    void importLocalBackup();
 
-    // Dual-screen DSI-1 Library Browser sync
+    void updateDualScreenListVisibility();
     void syncStageLibraryBrowser();
     void onStageBrowserRowSelected(int row);
     void onStageBrowserRowActivated(int row);
-    void updateDualScreenListVisibility();
 
     void populateBooksList(const QVector<CalibreBook> &books);
     void navigateOpds(const QString &pathOrUrl, bool pushHistory);
@@ -496,8 +571,8 @@ private:
     void setLoading(bool loading);
     void syncOskUiState();
     void ensureScrollLoopRunning();
+    void onGamepadButton(int btn);
     void onStickTick();
-    void onGamepadButton(int button);
 };
 
 } // namespace duoread

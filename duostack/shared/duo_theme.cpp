@@ -26,6 +26,7 @@
 #include <QProgressBar>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScroller>
@@ -826,6 +827,12 @@ void DuoAlphabetOverlay::showLetter(const QString &letter,
     m_letter = letter;
     m_posText = posText;
 
+    const int targetW = (m_letter.size() <= 2)
+                            ? 96
+                            : std::clamp(static_cast<int>(m_letter.size()) * 16 + 44, 132, 200);
+    if (width() != targetW || height() != 98)
+        setFixedSize(targetW, 98);
+
     const QWidget *pw = parentWidget();
     int sbW = 0;
     if (auto *area = qobject_cast<const QAbstractScrollArea *>(pw)) {
@@ -886,11 +893,12 @@ void DuoAlphabetOverlay::paintEvent(QPaintEvent *) {
     p.drawPath(path);
 
     QFont lf = font();
-    lf.setPixelSize(42);
+    const int nChars = m_letter.size();
+    lf.setPixelSize(nChars <= 2 ? 42 : (nChars <= 6 ? 28 : (nChars <= 9 ? 23 : 19)));
     lf.setBold(true);
     p.setFont(lf);
     p.setPen(QColor(248, 250, 252));
-    p.drawText(QRectF(4.0, 8.0, width() - 8.0, 58.0), Qt::AlignCenter, m_letter);
+    p.drawText(QRectF(8.0, 8.0, width() - 16.0, 58.0), Qt::AlignCenter, m_letter);
 
     if (!m_posText.isEmpty()) {
         QFont pf = font();
@@ -898,7 +906,7 @@ void DuoAlphabetOverlay::paintEvent(QPaintEvent *) {
         pf.setBold(true);
         p.setFont(pf);
         p.setPen(QColor(148, 163, 184));
-        p.drawText(QRectF(4.0, 66.0, width() - 8.0, 22.0), Qt::AlignCenter, m_posText);
+        p.drawText(QRectF(8.0, 66.0, width() - 16.0, 22.0), Qt::AlignCenter, m_posText);
     }
 }
 
@@ -1297,16 +1305,79 @@ QString sortLetterForTitle(const QString &title) {
     return QStringLiteral("#");
 }
 
-DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
-                                             const QColor &accentColor,
-                                             int minItems,
-                                             std::function<bool()> enabledPred) {
+QString fuzzyChapterJumpLabel(const QString &title, int rowIndex) {
+    const QString line = title.section(QLatin1Char('\n'), 0, 0).trimmed();
+    if (line.isEmpty())
+        return QStringLiteral("#%1").arg(rowIndex + 1);
+
+    // 1. Book/Volume + Chapter/Part/Episode (e.g. "Book 12 - Chapter 4", "Vol. 3 Ch 18")
+    static const QRegularExpression reBookCh(
+        QStringLiteral(R"(\b(book|bk|vol|volume)\s*\.?\s*(\d+)\b.*?\b(?:chapter|chap|ch|episode|ep|part|pt)\s*\.?\s*#?\s*(\d+(?:\.\d+)?))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = reBookCh.match(line); m.hasMatch()) {
+        const QString kind = m.captured(1).toLower();
+        const QString prefix = kind.startsWith(QLatin1Char('v')) ? QStringLiteral("V") : QStringLiteral("B");
+        return QStringLiteral("%1%2 · C%3").arg(prefix, m.captured(2), m.captured(3));
+    }
+
+    // 2. Standalone Chapter / Episode / Act / Part number (e.g. "Chapter 420: Title", "Ch. 12.5")
+    static const QRegularExpression reCh(
+        QStringLiteral(R"(\b(chapter|chap|ch|episode|ep|act|part|pt)\s*\.?\s*#?\s*(\d+(?:\.\d+)?))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = reCh.match(line); m.hasMatch()) {
+        const QString kind = m.captured(1).toLower();
+        const QString tag = (kind == QLatin1String("part") || kind == QLatin1String("pt"))
+                                ? QStringLiteral("Pt")
+                                : (kind == QLatin1String("act") ? QStringLiteral("Act") : QStringLiteral("Ch"));
+        return QStringLiteral("%1 %2").arg(tag, m.captured(2));
+    }
+
+    // 3. CJK chapter markers (e.g. "第123章", "第45話")
+    static const QRegularExpression reCjk(QStringLiteral(R"(第\s*(\d+)\s*[章話回節])"));
+    if (const auto m = reCjk.match(line); m.hasMatch())
+        return QStringLiteral("Ch %1").arg(m.captured(1));
+
+    // 4. Special named sections (Prologue, Epilogue, Interlude, Extra, Side Story, Bonus)
+    static const QRegularExpression reExtra(
+        QStringLiteral(R"(\b(extra|side\s*story|bonus|omake|special)\s*#?\s*(\d+(?:\.\d+)?)?)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = reExtra.match(line); m.hasMatch()) {
+        const QString num = m.captured(2);
+        return num.isEmpty() ? QStringLiteral("Extra") : QStringLiteral("Ext %1").arg(num);
+    }
+    const QString lower = line.toLower();
+    if (lower.contains(QLatin1String("prologue")))
+        return QStringLiteral("Prol");
+    if (lower.contains(QLatin1String("epilogue")))
+        return QStringLiteral("Epil");
+    if (lower.contains(QLatin1String("interlude")))
+        return QStringLiteral("Intr");
+    if (lower.contains(QLatin1String("afterword")))
+        return QStringLiteral("Aftw");
+
+    // 5. Leading number (e.g. "104 - Awakening", "042: Title", "#42")
+    static const QRegularExpression reLead(QStringLiteral(R"(^\s*#?0*(\d+(?:\.\d+)?)\b)"));
+    if (const auto m = reLead.match(line); m.hasMatch())
+        return QStringLiteral("Ch %1").arg(m.captured(1));
+
+    // 6. Fallback: 1-based list index
+    return QStringLiteral("#%1").arg(rowIndex + 1);
+}
+
+DuoAlphabetOverlay *attachAlphabetFastScroll(
+    QListWidget *list,
+    const QColor &accentColor,
+    int minItems,
+    std::function<bool()> enabledPred,
+    std::function<QString(const QString &, int, int)> labelFormatter) {
     if (!list)
         return nullptr;
     // Parent directly to list (NOT viewport()) so viewport()->scroll() never shifts or clips the badge
     auto *overlay = new DuoAlphabetOverlay(list, accentColor);
     if (QScrollBar *sb = list->verticalScrollBar()) {
-        auto updateBadge = [list, sb, overlay, minItems, pred = std::move(enabledPred)]() {
+        auto updateBadge = [list, sb, overlay, minItems,
+                            pred = std::move(enabledPred),
+                            fmt = std::move(labelFormatter)]() {
             if (pred && !pred()) {
                 overlay->hideImmediate();
                 return;
@@ -1316,7 +1387,7 @@ DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
                 overlay->hideImmediate();
                 return;
             }
-            // Only show the A-Z jump badge while actively scrubbing the side scrollbar
+            // Only show the jump badge while actively scrubbing the side scrollbar
             // (never during manual center-screen touch scrolling).
             if (!sb->isSliderDown())
                 return;
@@ -1333,8 +1404,13 @@ DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
             if (!it)
                 return;
             const double ratio = static_cast<double>(sb->value()) / static_cast<double>(sb->maximum());
-            overlay->showLetter(sortLetterForTitle(it->text()),
-                                QStringLiteral("%1 / %2").arg(row + 1).arg(cnt),
+            const QString badge = fmt ? fmt(it->text(), row, cnt) : sortLetterForTitle(it->text());
+            const int pct = std::clamp(static_cast<int>(std::lround(ratio * 100.0)), 0, 100);
+            const QString posText = (badge.size() > 2)
+                                        ? QStringLiteral("%1 / %2 · %3%").arg(row + 1).arg(cnt).arg(pct)
+                                        : QStringLiteral("%1 / %2").arg(row + 1).arg(cnt);
+            overlay->showLetter(badge,
+                                posText,
                                 ratio,
                                 true,
                                 sb->isSliderDown());

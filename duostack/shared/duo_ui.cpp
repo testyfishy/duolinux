@@ -94,7 +94,7 @@ DuoHeaderBar::DuoHeaderBar(QWidget *parent) : QWidget(parent) {
 
     m_userPill = new QLabel(QStringLiteral("Offline"), this);
     m_userPill->setObjectName(QStringLiteral("UserPill"));
-    m_userPill->setMaximumWidth(210);
+    m_userPill->setMaximumWidth(270);
 
     m_themeBtn = new QPushButton(themeModeDisplayName(m_themeMode), this);
     m_themeBtn->setMinimumHeight(48);

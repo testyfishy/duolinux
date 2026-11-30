@@ -30,6 +30,9 @@ public:
                             const QString &pluginId,
                             int pageNo,
                             bool showLatest);
+    void globalBrowse(const QString &libraryId,
+                      int pageNo,
+                      bool showLatest);
     void searchNovels(const QString &libraryId,
                       const QString &pluginId,
                       const QString &query,
@@ -70,6 +73,18 @@ Q_SIGNALS:
                       bool ok,
                       const QVector<duoread::LnNovel> &novels,
                       const QString &error);
+    void globalBrowseChunk(const QString &libraryId,
+                           const QString &pluginId,
+                           const QString &pluginName,
+                           int pageNo,
+                           bool showLatest,
+                           const QVector<duoread::LnNovel> &novels);
+    void globalBrowseFinished(const QString &libraryId,
+                              int pageNo,
+                              bool showLatest,
+                              int totalNovels,
+                              int okSources,
+                              int failedSources);
     void globalSearchChunk(const QString &libraryId,
                            const QString &pluginId,
                            const QString &pluginName,

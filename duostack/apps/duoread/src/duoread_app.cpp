@@ -15,10 +15,13 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -26,12 +29,14 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScroller>
 #include <QScrollerProperties>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QTextBlock>
 #include <QTextBrowser>
 #include <QTextDocument>
@@ -297,11 +302,16 @@ void ReadStageWindow::buildUi() {
     m_browserList = new QListWidget(browserPage);
     m_browserList->setIconSize(QSize(50, 72));
     constrainListWidget(m_browserList);
-    duoshared::attachAlphabetFastScroll(
+    m_browserOverlay = duoshared::attachAlphabetFastScroll(
         m_browserList,
         QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex),
         8,
-        [this]() { return m_browserAlphaEnabled; });
+        [this]() { return m_browserScrollIndexMode != StageScrollIndexMode::Off; },
+        [this](const QString &text, int row, int) {
+            if (m_browserScrollIndexMode == StageScrollIndexMode::FuzzyChapter)
+                return duoshared::fuzzyChapterJumpLabel(text, row);
+            return duoshared::sortLetterForTitle(text);
+        });
     connect(m_browserList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (!m_suppressBrowserRowSignal && row >= 0)
             Q_EMIT browserRowSelected(row);
@@ -411,13 +421,21 @@ void ReadStageWindow::showLibraryBrowser(const QString &kicker,
                                          const QString &title,
                                          const QVector<StageListEntry> &entries,
                                          int selectedRow,
-                                         bool enableAlphaIndex,
+                                         StageScrollIndexMode scrollIndexMode,
                                          bool showCovers) {
     if (!m_browserList)
         return;
-    m_browserAlphaEnabled = enableAlphaIndex;
+    m_browserScrollIndexMode = scrollIndexMode;
+    if (m_browserOverlay)
+        m_browserOverlay->hideImmediate();
     m_browserKickerLabel->setText(kicker.toUpper());
     m_browserTitleLabel->setText(title);
+    if (m_browserHintLabel) {
+        if (scrollIndexMode == StageScrollIndexMode::FuzzyChapter)
+            m_browserHintLabel->setText(QStringLiteral("Drag side bar to jump chapters  ·  Double-tap to read"));
+        else
+            m_browserHintLabel->setText(QStringLiteral("Tap to select  ·  Double-tap to open / install"));
+    }
 
     m_suppressBrowserRowSignal = true;
     m_browserList->clear();
@@ -435,7 +453,7 @@ void ReadStageWindow::showLibraryBrowser(const QString &kicker,
             it->setSizeHint(QSize(0, 82));
         } else {
             it = new QListWidgetItem(fullText, m_browserList);
-            it->setSizeHint(QSize(0, 62));
+            it->setSizeHint(QSize(0, 56));
         }
         m_browserCoverKeys.append(e.coverKey);
         if (showCovers && m_client && !e.coverKey.isEmpty() && !e.coverUrl.isEmpty())
@@ -447,8 +465,22 @@ void ReadStageWindow::showLibraryBrowser(const QString &kicker,
     m_suppressBrowserRowSignal = false;
 
     m_preMirrorPage = 3;
-    if (!hasOpenDocument() && m_stack->currentIndex() != 2)
+    if (m_stack->currentIndex() != 2)
         m_stack->setCurrentIndex(3);
+}
+
+void ReadStageWindow::showActiveReaderIfOpen() {
+    if (!m_stack)
+        return;
+    if (hasOpenDocument()) {
+        m_preMirrorPage = 1;
+        if (m_stack->currentIndex() != 2)
+            m_stack->setCurrentIndex(1);
+    } else {
+        m_preMirrorPage = 0;
+        if (m_stack->currentIndex() != 2)
+            m_stack->setCurrentIndex(0);
+    }
 }
 
 void ReadStageWindow::setBrowserSelectedRow(int row) {
@@ -973,7 +1005,7 @@ void ReadStageWindow::undockInteractiveDeck(QLayout *originalParentLayout, QWidg
     if (m_oskDockHost->isDocked())
         m_oskDockHost->undockWidget(originalParentLayout, originalParent);
     if (m_stack->currentIndex() == 2)
-        m_stack->setCurrentIndex(hasOpenDocument() ? 1 : m_preMirrorPage);
+        m_stack->setCurrentIndex(m_preMirrorPage);
 }
 
 bool ReadStageWindow::isDeckDocked() const {
@@ -1010,7 +1042,7 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
             syncOskUiState();
     });
     for (QLineEdit *le : {m_serverEdit, m_userEdit, m_passEdit, m_searchEdit,
-                          m_lnSourceSearchEdit, m_lnGlobalEdit, m_lnRepoUrlEdit,
+                          m_discoverSearchEdit, m_lnRepoUrlEdit,
                           m_lnPluginFilterEdit, m_newLibNameEdit, m_newLibUrlEdit,
                           m_newLibUserEdit, m_newLibPassEdit}) {
         if (le)
@@ -1049,8 +1081,7 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
     connect(m_telemetryTimer, &QTimer::timeout, this, [this]() {
         if (m_headerBar) {
             m_headerBar->setUserText(duoshared::readDeviceTelemetry(
-                {m_cfg.username.isEmpty() ? QStringLiteral("DuoRead") : m_cfg.username,
-                 m_lastDualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
+                {m_lastDualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
         }
         if (m_dimOverlay && m_dimOverlay->isVisible())
             updateDimDetails();
@@ -1077,6 +1108,8 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
         connect(m_lnEngine, &LnReaderEngine::pluginInstalled, this, &ReadDeckWindow::onLnPluginInstalled);
         connect(m_lnEngine, &LnReaderEngine::pluginUninstalled, this, &ReadDeckWindow::onLnPluginUninstalled);
         connect(m_lnEngine, &LnReaderEngine::novelsListed, this, &ReadDeckWindow::onLnNovelsListed);
+        connect(m_lnEngine, &LnReaderEngine::globalBrowseChunk, this, &ReadDeckWindow::onLnGlobalBrowseChunk);
+        connect(m_lnEngine, &LnReaderEngine::globalBrowseFinished, this, &ReadDeckWindow::onLnGlobalBrowseFinished);
         connect(m_lnEngine, &LnReaderEngine::globalSearchChunk, this, &ReadDeckWindow::onLnGlobalSearchChunk);
         connect(m_lnEngine, &LnReaderEngine::globalSearchFinished, this, &ReadDeckWindow::onLnGlobalSearchFinished);
         connect(m_lnEngine, &LnReaderEngine::novelDetailsLoaded, this, &ReadDeckWindow::onLnNovelDetailsLoaded);
@@ -1185,7 +1218,7 @@ QWidget *ReadDeckWindow::createLoginPage() {
         addLibraryProfile(p, true);
         m_rootStack->setCurrentIndex(1);
         switchTab(TabLibrary);
-        switchLnSubPage(3); // Open Plugins & Repos tab ready for user repo URL
+        openSettingsCategory(SettingsSources); // Open Sources & Repos ready for user repo URL
     });
 
     auto *offlineEnterBtn = new QPushButton(QStringLiteral("Offline Library"), step0);
@@ -1294,6 +1327,7 @@ QWidget *ReadDeckWindow::createMainPage() {
     m_headerBar = new duoshared::DuoHeaderBar(page);
     m_headerBar->addTab(TabReader, QStringLiteral("Reader"));
     m_headerBar->addTab(TabLibrary, QStringLiteral("Library"));
+    m_headerBar->addTab(TabDiscover, QStringLiteral("Discover"));
     m_headerBar->addTab(TabSettings, QStringLiteral("Settings"));
     m_headerBar->setActiveTab(TabLibrary);
 
@@ -1314,6 +1348,7 @@ QWidget *ReadDeckWindow::createMainPage() {
     m_tabStack = new QStackedWidget(page);
     m_tabStack->addWidget(createReaderTab());
     m_tabStack->addWidget(createLibraryTab());
+    m_tabStack->addWidget(createDiscoverTab());
     m_tabStack->addWidget(createSettingsTab());
     lay->addWidget(m_tabStack, 1);
     m_tabStack->setCurrentIndex(TabLibrary);
@@ -1558,19 +1593,19 @@ QWidget *ReadDeckWindow::createLibraryTab() {
     lay->setContentsMargins(4, 2, 4, 4);
     lay->setSpacing(6);
 
-    // Multi-Library Switcher Strip (arbitrary user-named libraries + Manage button)
+    // Compact Multi-Library Switcher (automatically hidden when <= 1 library exists so zero height is wasted!)
     m_libraryBarWrap = new QWidget(tab);
     m_libraryBarLay = new QHBoxLayout(m_libraryBarWrap);
     m_libraryBarLay->setContentsMargins(0, 0, 0, 0);
     m_libraryBarLay->setSpacing(6);
     lay->addWidget(m_libraryBarWrap);
 
-    // Stacked Library Mode Views: 0=Calibre OPDS, 1=LNReader, 2=Local EPUBs, 3=Library Manager
+    // Stacked Library Mode Views: 0=Calibre OPDS, 1=LNReader, 2=Local EPUBs
+    // (Library Profile Management & Sources/Repos now live cleanly inside Settings!)
     m_libraryModeStack = new QStackedWidget(tab);
     m_libraryModeStack->addWidget(createCalibreLibraryPane(m_libraryModeStack));
     m_libraryModeStack->addWidget(createLnReaderLibraryPane(m_libraryModeStack));
     m_libraryModeStack->addWidget(createLocalEpubsPane(m_libraryModeStack));
-    m_libraryModeStack->addWidget(createLibraryManagerPane(m_libraryModeStack));
     lay->addWidget(m_libraryModeStack, 1);
 
     return tab;
@@ -1580,7 +1615,7 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
     auto *pane = new QWidget(parent);
     auto *lay = new QVBoxLayout(pane);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(6);
+    lay->setSpacing(8);
 
     // Row 1: Catalog sub-tabs
     auto *catRow = new QHBoxLayout();
@@ -1662,6 +1697,35 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
     searchRow->addWidget(m_searchBtn);
     lay->addLayout(searchRow);
 
+    // Spacious Selected Book Card (shown on DP-1 in dual-screen mode while DSI-1 hosts the full catalog!)
+    m_calibrePreviewCard = new QFrame(pane);
+    m_calibrePreviewCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *cpLay = new QHBoxLayout(m_calibrePreviewCard);
+    cpLay->setContentsMargins(14, 12, 14, 12);
+    cpLay->setSpacing(14);
+    m_calibrePreviewCover = new QLabel(m_calibrePreviewCard);
+    m_calibrePreviewCover->setFixedSize(88, 128);
+    m_calibrePreviewCover->setAlignment(Qt::AlignCenter);
+    m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+    auto *cpText = new QVBoxLayout();
+    cpText->setSpacing(6);
+    m_calibrePreviewTitle = new QLabel(QStringLiteral("Select a book on the top screen"), m_calibrePreviewCard);
+    m_calibrePreviewTitle->setObjectName(QStringLiteral("SectionHeading"));
+    constrainLabel(m_calibrePreviewTitle);
+    m_calibrePreviewMeta = new QLabel(QStringLiteral("Tap a book on the top screen to preview, or double-tap to open."), m_calibrePreviewCard);
+    m_calibrePreviewMeta->setObjectName(QStringLiteral("AccentText"));
+    constrainLabel(m_calibrePreviewMeta);
+    m_bookSummaryLabel = new QLabel(QStringLiteral("Pick a book to preview or read."), m_calibrePreviewCard);
+    m_bookSummaryLabel->setObjectName(QStringLiteral("SecondaryText"));
+    constrainLabel(m_bookSummaryLabel);
+    cpText->addWidget(m_calibrePreviewTitle);
+    cpText->addWidget(m_calibrePreviewMeta);
+    cpText->addWidget(m_bookSummaryLabel, 1);
+    cpLay->addWidget(m_calibrePreviewCover, 0, Qt::AlignTop);
+    cpLay->addLayout(cpText, 1);
+    lay->addWidget(m_calibrePreviewCard, 1);
+
+    // Local list (hidden in dual-screen mode because DSI-1 renders the full-height catalog!)
     m_booksList = new QListWidget(pane);
     m_booksList->setIconSize(QSize(kListCoverW, kListCoverH));
     constrainListWidget(m_booksList);
@@ -1671,17 +1735,15 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
         8,
         [this]() { return m_activeCatalogMode != QLatin1String("new"); });
     connect(m_booksList, &QListWidget::currentRowChanged, this, [this](int row) {
+        updateCalibrePreviewCard(row);
         if (row >= 0 && row < m_books.size()) {
             m_selectedBook = m_books.at(row);
-            if (m_stage && !m_stage->hasOpenDocument()) {
+            if (m_stage) {
                 if (m_lastDualScreen)
                     m_stage->setBrowserSelectedRow(row);
-                else if (!m_selectedBook.isSubsection)
+                else if (!m_stage->hasOpenDocument() && !m_selectedBook.isSubsection)
                     m_stage->showBookIdle(m_selectedBook);
             }
-            m_bookSummaryLabel->setText(m_selectedBook.summary.isEmpty()
-                                            ? m_selectedBook.displayTitle()
-                                            : m_selectedBook.summary.left(180));
             m_openSelectedBtn->setEnabled(true);
             updateOpenSelectedButtonLabel();
             m_downloadSelectedBtn->setEnabled(!m_selectedBook.isSubsection &&
@@ -1699,8 +1761,9 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
     lay->addWidget(m_booksList, 1);
 
     auto *footRow = new QHBoxLayout();
+    footRow->setSpacing(8);
     m_opdsBackBtn = new QPushButton(QStringLiteral("← Back"), pane);
-    m_opdsBackBtn->setMinimumHeight(46);
+    m_opdsBackBtn->setMinimumHeight(48);
     m_opdsBackBtn->hide();
     connect(m_opdsBackBtn, &QPushButton::clicked, this, [this]() {
         if (m_opdsHistory.isEmpty())
@@ -1710,19 +1773,15 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
     });
 
     m_nextPageBtn = new QPushButton(QStringLiteral("Next →"), pane);
-    m_nextPageBtn->setMinimumHeight(46);
+    m_nextPageBtn->setMinimumHeight(48);
     m_nextPageBtn->hide();
     connect(m_nextPageBtn, &QPushButton::clicked, this, [this]() {
         if (!m_nextOpdsUrl.isEmpty())
             navigateOpds(m_nextOpdsUrl, true);
     });
 
-    m_bookSummaryLabel = new QLabel(QStringLiteral("Pick a book to preview or read."), pane);
-    m_bookSummaryLabel->setObjectName(QStringLiteral("SecondaryText"));
-    constrainLabel(m_bookSummaryLabel);
-
     m_downloadSelectedBtn = new QPushButton(QStringLiteral("Save Offline"), pane);
-    m_downloadSelectedBtn->setMinimumHeight(46);
+    m_downloadSelectedBtn->setMinimumHeight(48);
     m_downloadSelectedBtn->setEnabled(false);
     connect(m_downloadSelectedBtn, &QPushButton::clicked, this, [this]() {
         if (m_selectedBook.isSubsection)
@@ -1747,6 +1806,8 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
                 }
                 m_downloadSelectedBtn->setText(QStringLiteral("Save Offline"));
                 m_downloadSelectedBtn->setEnabled(!m_selectedBook.downloadUrl.isEmpty());
+                updateCalibrePreviewCard(m_booksList->currentRow());
+                syncStageLibraryBrowser();
             }
         } else if (!m_selectedBook.downloadUrl.isEmpty()) {
             m_client->downloadBook(m_selectedBook, false);
@@ -1755,7 +1816,7 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
 
     m_openSelectedBtn = new QPushButton(QStringLiteral("Open Book"), pane);
     m_openSelectedBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_openSelectedBtn->setMinimumHeight(46);
+    m_openSelectedBtn->setMinimumHeight(48);
     m_openSelectedBtn->setEnabled(false);
     connect(m_openSelectedBtn, &QPushButton::clicked, this, [this]() {
         if (m_selectedBook.isSubsection && !m_selectedBook.subsectionUrl.isEmpty()) {
@@ -1770,9 +1831,8 @@ QWidget *ReadDeckWindow::createCalibreLibraryPane(QWidget *parent) {
 
     footRow->addWidget(m_opdsBackBtn);
     footRow->addWidget(m_nextPageBtn);
-    footRow->addWidget(m_bookSummaryLabel, 1);
-    footRow->addWidget(m_downloadSelectedBtn);
-    footRow->addWidget(m_openSelectedBtn);
+    footRow->addWidget(m_downloadSelectedBtn, 1);
+    footRow->addWidget(m_openSelectedBtn, 2);
     lay->addLayout(footRow);
 
     return pane;
@@ -1784,74 +1844,131 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(6);
 
-    // LNReader Sub-Navigation Pills
-    auto *navRow = new QHBoxLayout();
-    navRow->setSpacing(6);
-    m_lnMyNovelsBtn = new QPushButton(QStringLiteral("My Novels"), pane);
-    m_lnBrowseBtn = new QPushButton(QStringLiteral("Browse Sources"), pane);
-    m_lnGlobalSearchBtn = new QPushButton(QStringLiteral("Global Search"), pane);
-    m_lnPluginsBtn = new QPushButton(QStringLiteral("Plugins && Repos"), pane);
-    for (QPushButton *b : {m_lnMyNovelsBtn, m_lnBrowseBtn, m_lnGlobalSearchBtn, m_lnPluginsBtn}) {
-        b->setCheckable(true);
-        b->setMinimumHeight(38);
-        navRow->addWidget(b, 1);
-    }
-    lay->addLayout(navRow);
-
-    connect(m_lnMyNovelsBtn, &QPushButton::clicked, this, [this]() { switchLnSubPage(0); });
-    connect(m_lnBrowseBtn, &QPushButton::clicked, this, [this]() { switchLnSubPage(1); });
-    connect(m_lnGlobalSearchBtn, &QPushButton::clicked, this, [this]() { switchLnSubPage(2); });
-    connect(m_lnPluginsBtn, &QPushButton::clicked, this, [this]() { switchLnSubPage(3); });
-
+    // 2 focused library views: 0 = My Novels Control Deck, 1 = Novel Detail & Chapters Control Deck
+    // (Browse/Global Search live in the dedicated Discover tab; Sources & Repos live in Settings!)
     m_lnSubStack = new QStackedWidget(pane);
     lay->addWidget(m_lnSubStack, 1);
 
-    // --- Sub 0: My Novels (Saved Light Novel Library) ---
+    // --- Sub 0: My Novels Control Deck (zero duplicate list on DP-1 in dual-screen!) ---
     {
         auto *sub = new QWidget(m_lnSubStack);
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 0, 0, 0);
-        sl->setSpacing(6);
+        sl->setSpacing(8);
 
+        // Row 1: Filter & Sort chips (My Library / Unread / Cached / History + Sort)
+        auto *filterRow = new QHBoxLayout();
+        filterRow->setSpacing(6);
+        m_lnFilterAllBtn = new QPushButton(QStringLiteral("All"), sub);
+        m_lnFilterUnreadBtn = new QPushButton(QStringLiteral("Unread"), sub);
+        m_lnFilterCachedBtn = new QPushButton(QStringLiteral("Cached"), sub);
+        m_lnFilterHistoryBtn = new QPushButton(QStringLiteral("History"), sub);
+        for (QPushButton *b : {m_lnFilterAllBtn, m_lnFilterUnreadBtn, m_lnFilterCachedBtn, m_lnFilterHistoryBtn}) {
+            b->setCheckable(true);
+            b->setMinimumHeight(38);
+            filterRow->addWidget(b, 1);
+        }
+        m_lnFilterAllBtn->setChecked(true);
+
+        auto setSavedFilter = [this](int mode) {
+            m_lnSavedFilterMode = mode;
+            m_lnFilterAllBtn->setChecked(mode == 0);
+            m_lnFilterUnreadBtn->setChecked(mode == 1);
+            m_lnFilterCachedBtn->setChecked(mode == 2);
+            m_lnFilterHistoryBtn->setChecked(mode == 3);
+            applyLnSavedFilterAndSort();
+        };
+        connect(m_lnFilterAllBtn, &QPushButton::clicked, this, [setSavedFilter]() { setSavedFilter(0); });
+        connect(m_lnFilterUnreadBtn, &QPushButton::clicked, this, [setSavedFilter]() { setSavedFilter(1); });
+        connect(m_lnFilterCachedBtn, &QPushButton::clicked, this, [setSavedFilter]() { setSavedFilter(2); });
+        connect(m_lnFilterHistoryBtn, &QPushButton::clicked, this, [setSavedFilter]() { setSavedFilter(3); });
+
+        m_lnSavedSortBtn = new QPushButton(QStringLiteral("Sort: A–Z"), sub);
+        m_lnSavedSortBtn->setMinimumHeight(38);
+        m_lnSavedSortBtn->setMaximumWidth(122);
+        connect(m_lnSavedSortBtn, &QPushButton::clicked, this, [this]() {
+            m_lnSavedSortRecent = !m_lnSavedSortRecent;
+            m_lnSavedSortBtn->setText(m_lnSavedSortRecent ? QStringLiteral("Sort: Recent") : QStringLiteral("Sort: A–Z"));
+            applyLnSavedFilterAndSort();
+        });
+        filterRow->addWidget(m_lnSavedSortBtn);
+        sl->addLayout(filterRow);
+
+        // Row 2: Spacious Selected Novel Preview Card (fills DP-1 cleanly while DSI-1 shows full gallery!)
+        m_lnSavedPreviewCard = new QFrame(sub);
+        m_lnSavedPreviewCard->setObjectName(QStringLiteral("CardFrame"));
+        auto *pcLay = new QHBoxLayout(m_lnSavedPreviewCard);
+        pcLay->setContentsMargins(14, 12, 14, 12);
+        pcLay->setSpacing(14);
+
+        m_lnSavedPreviewCover = new QLabel(m_lnSavedPreviewCard);
+        m_lnSavedPreviewCover->setFixedSize(88, 128);
+        m_lnSavedPreviewCover->setAlignment(Qt::AlignCenter);
+        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+
+        auto *pcText = new QVBoxLayout();
+        pcText->setSpacing(6);
+        m_lnSavedPreviewTitle = new QLabel(QStringLiteral("No saved novels yet"), m_lnSavedPreviewCard);
+        m_lnSavedPreviewTitle->setObjectName(QStringLiteral("SectionHeading"));
+        constrainLabel(m_lnSavedPreviewTitle);
+        m_lnSavedPreviewMeta = new QLabel(QStringLiteral("Open Discover to browse sources or search for novels."), m_lnSavedPreviewCard);
+        m_lnSavedPreviewMeta->setObjectName(QStringLiteral("AccentText"));
+        constrainLabel(m_lnSavedPreviewMeta);
+        m_lnSavedPreviewSummary = new QLabel(
+            QStringLiteral("Tap a saved novel on the top screen to inspect its progress & synopsis, or double-tap to open."),
+            m_lnSavedPreviewCard);
+        m_lnSavedPreviewSummary->setObjectName(QStringLiteral("SecondaryText"));
+        constrainLabel(m_lnSavedPreviewSummary);
+        pcText->addWidget(m_lnSavedPreviewTitle);
+        pcText->addWidget(m_lnSavedPreviewMeta);
+        pcText->addWidget(m_lnSavedPreviewSummary, 1);
+
+        pcLay->addWidget(m_lnSavedPreviewCover, 0, Qt::AlignTop);
+        pcLay->addLayout(pcText, 1);
+        sl->addWidget(m_lnSavedPreviewCard, 1);
+
+        // Local list (hidden in dual-screen mode; shown in single-screen fallback!)
         m_lnSavedList = new QListWidget(sub);
         m_lnSavedList->setIconSize(QSize(kListCoverW, kListCoverH));
         constrainListWidget(m_lnSavedList);
         duoshared::attachAlphabetFastScroll(
             m_lnSavedList, QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex), 8);
         connect(m_lnSavedList, &QListWidget::currentRowChanged, this, [this](int row) {
-            const bool valid = (row >= 0 && row < m_lnSavedNovels.size());
-            m_lnOpenSavedBtn->setEnabled(valid);
-            m_lnRemoveSavedBtn->setEnabled(valid);
-            if (valid && m_stage && !m_stage->hasOpenDocument()) {
+            updateLnSavedPreviewCard(row);
+            if (row >= 0 && row < m_lnSavedNovels.size() && m_stage) {
                 if (m_lastDualScreen)
                     m_stage->setBrowserSelectedRow(row);
-                else
+                else if (!m_stage->hasOpenDocument())
                     m_stage->showLnNovelIdle(m_lnSavedNovels.at(row));
             }
         });
         connect(m_lnSavedList, &QListWidget::itemDoubleClicked, this, [this]() {
-            m_lnOpenSavedBtn->click();
+            if (m_lnOpenChaptersBtn && m_lnOpenChaptersBtn->isEnabled())
+                m_lnOpenChaptersBtn->click();
         });
         sl->addWidget(m_lnSavedList, 1);
 
-        auto *foot = new QHBoxLayout();
-        m_lnSavedStatusLabel = new QLabel(QStringLiteral("No saved novels yet. Add a plugin repo under Plugins & Repos."), sub);
+        m_lnSavedStatusLabel = new QLabel(QStringLiteral("No saved novels yet. Open Discover to browse or search."), sub);
         m_lnSavedStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
         constrainLabel(m_lnSavedStatusLabel);
+        sl->addWidget(m_lnSavedStatusLabel);
 
+        auto *foot = new QHBoxLayout();
+        foot->setSpacing(8);
         m_lnRefreshAllBtn = new QPushButton(QStringLiteral("↻ Updates"), sub);
-        m_lnRefreshAllBtn->setMinimumHeight(44);
+        m_lnRefreshAllBtn->setMinimumHeight(46);
         connect(m_lnRefreshAllBtn, &QPushButton::clicked, this, [this]() {
-            if (m_lnSavedNovels.isEmpty())
+            if (m_lnAllSavedNovels.isEmpty())
                 return;
             setLoading(true);
-            m_lnSavedStatusLabel->setText(QStringLiteral("Checking %1 saved novels for new chapters…").arg(m_lnSavedNovels.size()));
-            for (const auto &n : m_lnSavedNovels)
+            m_lnSavedStatusLabel->setText(QStringLiteral("Checking %1 saved novels for new chapters…").arg(m_lnAllSavedNovels.size()));
+            for (const auto &n : m_lnAllSavedNovels)
                 m_lnEngine->fetchNovelDetails(n.libraryId, n.pluginId, n.path);
         });
 
         m_lnRemoveSavedBtn = new QPushButton(QStringLiteral("Remove"), sub);
-        m_lnRemoveSavedBtn->setMinimumHeight(44);
+        m_lnRemoveSavedBtn->setObjectName(QStringLiteral("DangerButton"));
+        m_lnRemoveSavedBtn->setMinimumHeight(46);
         m_lnRemoveSavedBtn->setEnabled(false);
         connect(m_lnRemoveSavedBtn, &QPushButton::clicked, this, [this]() {
             const int row = m_lnSavedList->currentRow();
@@ -1862,458 +1979,58 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
             refreshLnSavedNovels();
         });
 
-        m_lnOpenSavedBtn = new QPushButton(QStringLiteral("Open Novel"), sub);
+        m_lnOpenChaptersBtn = new QPushButton(QStringLiteral("Chapters"), sub);
+        m_lnOpenChaptersBtn->setMinimumHeight(46);
+        m_lnOpenChaptersBtn->setEnabled(false);
+        connect(m_lnOpenChaptersBtn, &QPushButton::clicked, this, [this]() {
+            const int row = m_lnSavedList->currentRow();
+            if (row >= 0 && row < m_lnSavedNovels.size())
+                openLnNovelDetail(m_lnSavedNovels.at(row), TabLibrary);
+        });
+
+        m_lnOpenSavedBtn = new QPushButton(QStringLiteral("▶ Continue"), sub);
         m_lnOpenSavedBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnOpenSavedBtn->setMinimumHeight(44);
+        m_lnOpenSavedBtn->setMinimumHeight(46);
         m_lnOpenSavedBtn->setEnabled(false);
         connect(m_lnOpenSavedBtn, &QPushButton::clicked, this, [this]() {
             const int row = m_lnSavedList->currentRow();
-            if (row >= 0 && row < m_lnSavedNovels.size())
-                openLnNovelDetail(m_lnSavedNovels.at(row));
+            if (row < 0 || row >= m_lnSavedNovels.size())
+                return;
+            const auto n = m_lnSavedNovels.at(row);
+            if (!n.chapters.isEmpty())
+                startReadingLnNovel(n, n.lastChapter, n.lastScrollRatio);
+            else
+                openLnNovelDetail(n, TabLibrary);
         });
 
-        foot->addWidget(m_lnSavedStatusLabel, 1);
         foot->addWidget(m_lnRefreshAllBtn);
         foot->addWidget(m_lnRemoveSavedBtn);
-        foot->addWidget(m_lnOpenSavedBtn);
+        foot->addWidget(m_lnOpenChaptersBtn, 1);
+        foot->addWidget(m_lnOpenSavedBtn, 2);
         sl->addLayout(foot);
         m_lnSubStack->addWidget(sub);
     }
 
-    // --- Sub 1: Browse Sources (Installed Plugin -> Popular / Latest / Search) ---
+    // --- Sub 1: Novel Detail & Chapters Control Deck (zero duplicate chapter list on DP-1!) ---
     {
         auto *sub = new QWidget(m_lnSubStack);
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 0, 0, 0);
-        sl->setSpacing(6);
+        sl->setSpacing(8);
 
-        auto *topRow = new QHBoxLayout();
-        topRow->setSpacing(6);
-        m_lnPluginSelector = new QComboBox(sub);
-        m_lnPluginSelector->setMinimumHeight(40);
-        constrainComboBox(m_lnPluginSelector, 10);
-        connect(m_lnPluginSelector, &QComboBox::currentIndexChanged, this, [this]() {
-            m_lnBrowseSearchQuery.clear();
-            m_lnSourceSearchEdit->clear();
-            loadLnBrowsePage(1);
-        });
-
-        m_lnPopularBtn = new QPushButton(QStringLiteral("Popular"), sub);
-        m_lnPopularBtn->setCheckable(true);
-        m_lnPopularBtn->setChecked(true);
-        m_lnPopularBtn->setMinimumHeight(40);
-        connect(m_lnPopularBtn, &QPushButton::clicked, this, [this]() {
-            m_lnBrowseLatest = false;
-            m_lnBrowseSearchQuery.clear();
-            m_lnPopularBtn->setChecked(true);
-            m_lnLatestBtn->setChecked(false);
-            loadLnBrowsePage(1);
-        });
-
-        m_lnLatestBtn = new QPushButton(QStringLiteral("Latest"), sub);
-        m_lnLatestBtn->setCheckable(true);
-        m_lnLatestBtn->setMinimumHeight(40);
-        connect(m_lnLatestBtn, &QPushButton::clicked, this, [this]() {
-            m_lnBrowseLatest = true;
-            m_lnBrowseSearchQuery.clear();
-            m_lnPopularBtn->setChecked(false);
-            m_lnLatestBtn->setChecked(true);
-            loadLnBrowsePage(1);
-        });
-
-        topRow->addWidget(m_lnPluginSelector, 1);
-        topRow->addWidget(m_lnPopularBtn);
-        topRow->addWidget(m_lnLatestBtn);
-        sl->addLayout(topRow);
-
-        auto *srchRow = new QHBoxLayout();
-        srchRow->setSpacing(6);
-        m_lnSourceSearchEdit = new QLineEdit(sub);
-        m_lnSourceSearchEdit->setPlaceholderText(QStringLiteral("Search selected plugin source..."));
-        m_lnSourceSearchEdit->setMinimumHeight(40);
-        auto runPluginSearch = [this]() {
-            m_lnBrowseSearchQuery = m_lnSourceSearchEdit->text().trimmed();
-            duoshared::DuoOskWatcher::hideOsk();
-            loadLnBrowsePage(1);
-        };
-        connect(m_lnSourceSearchEdit, &QLineEdit::returnPressed, this, runPluginSearch);
-        m_lnSourceSearchBtn = new QPushButton(QStringLiteral("Search"), sub);
-        m_lnSourceSearchBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnSourceSearchBtn->setMinimumHeight(40);
-        connect(m_lnSourceSearchBtn, &QPushButton::clicked, this, runPluginSearch);
-        srchRow->addWidget(m_lnSourceSearchEdit, 1);
-        srchRow->addWidget(m_lnSourceSearchBtn);
-        sl->addLayout(srchRow);
-
-        m_lnBrowseList = new QListWidget(sub);
-        m_lnBrowseList->setIconSize(QSize(kListCoverW, kListCoverH));
-        constrainListWidget(m_lnBrowseList);
-        connect(m_lnBrowseList, &QListWidget::currentRowChanged, this, [this](int row) {
-            const bool valid = (row >= 0 && row < m_lnBrowseNovels.size());
-            m_lnBrowseOpenBtn->setEnabled(valid);
-            if (valid && m_stage && !m_stage->hasOpenDocument()) {
-                if (m_lastDualScreen)
-                    m_stage->setBrowserSelectedRow(row);
-                else
-                    m_stage->showLnNovelIdle(m_lnBrowseNovels.at(row));
-            }
-        });
-        connect(m_lnBrowseList, &QListWidget::itemDoubleClicked, this, [this]() {
-            m_lnBrowseOpenBtn->click();
-        });
-        sl->addWidget(m_lnBrowseList, 1);
-
-        auto *foot = new QHBoxLayout();
-        m_lnBrowsePrevBtn = new QPushButton(QStringLiteral("← Prev"), sub);
-        m_lnBrowsePrevBtn->setMinimumHeight(44);
-        m_lnBrowsePrevBtn->setEnabled(false);
-        connect(m_lnBrowsePrevBtn, &QPushButton::clicked, this, [this]() {
-            if (m_lnBrowsePage > 1)
-                loadLnBrowsePage(m_lnBrowsePage - 1);
-        });
-        m_lnBrowseNextBtn = new QPushButton(QStringLiteral("Next →"), sub);
-        m_lnBrowseNextBtn->setMinimumHeight(44);
-        connect(m_lnBrowseNextBtn, &QPushButton::clicked, this, [this]() {
-            loadLnBrowsePage(m_lnBrowsePage + 1);
-        });
-        m_lnBrowseStatusLabel = new QLabel(QStringLiteral("Install a plugin in Plugins & Repos to browse sources."), sub);
-        m_lnBrowseStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
-        constrainLabel(m_lnBrowseStatusLabel);
-        m_lnBrowseOpenBtn = new QPushButton(QStringLiteral("Open Novel"), sub);
-        m_lnBrowseOpenBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnBrowseOpenBtn->setMinimumHeight(44);
-        m_lnBrowseOpenBtn->setEnabled(false);
-        connect(m_lnBrowseOpenBtn, &QPushButton::clicked, this, [this]() {
-            const int row = m_lnBrowseList->currentRow();
-            if (row >= 0 && row < m_lnBrowseNovels.size())
-                openLnNovelDetail(m_lnBrowseNovels.at(row));
-        });
-        foot->addWidget(m_lnBrowsePrevBtn);
-        foot->addWidget(m_lnBrowseNextBtn);
-        foot->addWidget(m_lnBrowseStatusLabel, 1);
-        foot->addWidget(m_lnBrowseOpenBtn);
-        sl->addLayout(foot);
-        m_lnSubStack->addWidget(sub);
-    }
-
-    // --- Sub 2: Global Search Across All Installed Plugins ---
-    {
-        auto *sub = new QWidget(m_lnSubStack);
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 0, 0, 0);
-        sl->setSpacing(6);
-
+        // Row 1: Back + Title + Save/In Library toggle
         auto *top = new QHBoxLayout();
-        m_lnGlobalEdit = new QLineEdit(sub);
-        m_lnGlobalEdit->setPlaceholderText(QStringLiteral("Search across ALL installed plugins in this library..."));
-        m_lnGlobalEdit->setMinimumHeight(42);
-        auto runGlobal = [this]() {
-            const QString q = m_lnGlobalEdit->text().trimmed();
-            const QString libId = currentLnLibraryId();
-            if (q.isEmpty() || libId.isEmpty())
-                return;
-            duoshared::DuoOskWatcher::hideOsk();
-            m_lnGlobalNovels.clear();
-            m_lnGlobalList->clear();
-            m_lnGlobalOpenBtn->setEnabled(false);
-            m_lnGlobalStatusLabel->setText(QStringLiteral("Searching all installed plugins for \"%1\"…").arg(q));
-            setLoading(true);
-            m_lnEngine->globalSearch(libId, q);
-        };
-        connect(m_lnGlobalEdit, &QLineEdit::returnPressed, this, runGlobal);
-        m_lnGlobalGoBtn = new QPushButton(QStringLiteral("Search All"), sub);
-        m_lnGlobalGoBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnGlobalGoBtn->setMinimumHeight(42);
-        connect(m_lnGlobalGoBtn, &QPushButton::clicked, this, runGlobal);
-        top->addWidget(m_lnGlobalEdit, 1);
-        top->addWidget(m_lnGlobalGoBtn);
-        sl->addLayout(top);
-
-        m_lnGlobalList = new QListWidget(sub);
-        m_lnGlobalList->setIconSize(QSize(kListCoverW, kListCoverH));
-        constrainListWidget(m_lnGlobalList);
-        connect(m_lnGlobalList, &QListWidget::currentRowChanged, this, [this](int row) {
-            const bool valid = (row >= 0 && row < m_lnGlobalNovels.size());
-            m_lnGlobalOpenBtn->setEnabled(valid);
-            if (valid && m_stage && !m_stage->hasOpenDocument()) {
-                if (m_lastDualScreen)
-                    m_stage->setBrowserSelectedRow(row);
-                else
-                    m_stage->showLnNovelIdle(m_lnGlobalNovels.at(row));
-            }
-        });
-        connect(m_lnGlobalList, &QListWidget::itemDoubleClicked, this, [this]() {
-            m_lnGlobalOpenBtn->click();
-        });
-        sl->addWidget(m_lnGlobalList, 1);
-
-        auto *foot = new QHBoxLayout();
-        m_lnGlobalStatusLabel = new QLabel(QStringLiteral("Enter a title to search across every installed plugin."), sub);
-        m_lnGlobalStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
-        constrainLabel(m_lnGlobalStatusLabel);
-        m_lnGlobalOpenBtn = new QPushButton(QStringLiteral("Open Novel"), sub);
-        m_lnGlobalOpenBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnGlobalOpenBtn->setMinimumHeight(44);
-        m_lnGlobalOpenBtn->setEnabled(false);
-        connect(m_lnGlobalOpenBtn, &QPushButton::clicked, this, [this]() {
-            const int row = m_lnGlobalList->currentRow();
-            if (row >= 0 && row < m_lnGlobalNovels.size())
-                openLnNovelDetail(m_lnGlobalNovels.at(row));
-        });
-        foot->addWidget(m_lnGlobalStatusLabel, 1);
-        foot->addWidget(m_lnGlobalOpenBtn);
-        sl->addLayout(foot);
-        m_lnSubStack->addWidget(sub);
-    }
-
-    // --- Sub 3: Plugins & Repositories (zero-overflow touch controls + full DSI-1 gallery) ---
-    {
-        auto *sub = new QWidget(m_lnSubStack);
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 0, 0, 0);
-        sl->setSpacing(6);
-
-        // Row 1: Compact Filter + Language Filter + Alphabetical Sort + Collapsible Repos Toggle
-        auto *filterRow = new QHBoxLayout();
-        filterRow->setSpacing(6);
-
-        m_lnPluginFilterEdit = new QLineEdit(sub);
-        m_lnPluginFilterEdit->setPlaceholderText(QStringLiteral("Filter sources..."));
-        m_lnPluginFilterEdit->setMinimumHeight(40);
-        m_lnPluginFilterEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        connect(m_lnPluginFilterEdit, &QLineEdit::textChanged, this, [this]() { applyLnPluginFilter(); });
-
-        m_lnLangCombo = new QComboBox(sub);
-        m_lnLangCombo->setMinimumHeight(40);
-        m_lnLangCombo->setMaximumWidth(148);
-        constrainComboBox(m_lnLangCombo, 6);
-        m_lnLangCombo->addItem(QStringLiteral("All Langs"), QString());
-        connect(m_lnLangCombo, &QComboBox::currentIndexChanged, this, [this]() { applyLnPluginFilter(); });
-
-        m_lnSortBtn = new QPushButton(QStringLiteral("Sort: A–Z"), sub);
-        m_lnSortBtn->setMinimumHeight(40);
-        m_lnSortBtn->setMaximumWidth(116);
-        connect(m_lnSortBtn, &QPushButton::clicked, this, [this]() {
-            m_lnSortAlpha = !m_lnSortAlpha;
-            m_lnSortBtn->setText(m_lnSortAlpha ? QStringLiteral("Sort: A–Z") : QStringLiteral("Installed ↑"));
-            applyLnPluginFilter();
-        });
-
-        m_lnToggleReposBtn = new QPushButton(QStringLiteral("Repos ▾"), sub);
-        m_lnToggleReposBtn->setCheckable(true);
-        m_lnToggleReposBtn->setMinimumHeight(40);
-        m_lnToggleReposBtn->setMaximumWidth(108);
-        connect(m_lnToggleReposBtn, &QPushButton::toggled, this, [this](bool on) {
-            if (m_lnReposCard)
-                m_lnReposCard->setVisible(on);
-        });
-
-        filterRow->addWidget(m_lnPluginFilterEdit, 1);
-        filterRow->addWidget(m_lnLangCombo);
-        filterRow->addWidget(m_lnSortBtn);
-        filterRow->addWidget(m_lnToggleReposBtn);
-        sl->addLayout(filterRow);
-
-        // Collapsible Repository URL Card (hidden once repos exist so screen stays spacious!)
-        m_lnReposCard = new QFrame(sub);
-        m_lnReposCard->setObjectName(QStringLiteral("CardFrame"));
-        auto *rLay = new QVBoxLayout(m_lnReposCard);
-        rLay->setContentsMargins(10, 8, 10, 8);
-        rLay->setSpacing(6);
-
-        auto *addRepoRow = new QHBoxLayout();
-        addRepoRow->setSpacing(6);
-        m_lnRepoUrlEdit = new QLineEdit(m_lnReposCard);
-        m_lnRepoUrlEdit->setPlaceholderText(QStringLiteral("Paste LNReader plugins.min.json repository URL..."));
-        m_lnRepoUrlEdit->setMinimumHeight(38);
-        auto addRepoAction = [this]() {
-            const QString url = m_lnRepoUrlEdit->text().trimmed();
-            const QString libId = currentLnLibraryId();
-            if (url.isEmpty() || libId.isEmpty())
-                return;
-            duoshared::DuoOskWatcher::hideOsk();
-            if (auto *lib = m_cfg.findLibraryMut(libId)) {
-                if (!lib->repoUrls.contains(url)) {
-                    lib->repoUrls.append(url);
-                    CalibreConfigStore::saveConfig(m_cfg);
-                }
-            }
-            m_lnRepoUrlEdit->clear();
-            refreshLnRepoCombo();
-            m_lnPluginStatusLabel->setText(QStringLiteral("Syncing plugin repository…"));
-            setLoading(true);
-            m_lnEngine->fetchRepository(libId, url);
-        };
-        connect(m_lnRepoUrlEdit, &QLineEdit::returnPressed, this, addRepoAction);
-
-        m_lnAddRepoBtn = new QPushButton(QStringLiteral("+ Add"), m_lnReposCard);
-        m_lnAddRepoBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnAddRepoBtn->setMinimumHeight(38);
-        connect(m_lnAddRepoBtn, &QPushButton::clicked, this, addRepoAction);
-        addRepoRow->addWidget(m_lnRepoUrlEdit, 1);
-        addRepoRow->addWidget(m_lnAddRepoBtn);
-        rLay->addLayout(addRepoRow);
-
-        auto *repoCtrlRow = new QHBoxLayout();
-        repoCtrlRow->setSpacing(6);
-        m_lnRepoCombo = new QComboBox(m_lnReposCard);
-        m_lnRepoCombo->setMinimumHeight(38);
-        constrainComboBox(m_lnRepoCombo, 10);
-
-        m_lnRefreshRepoBtn = new QPushButton(QStringLiteral("↻ Sync"), m_lnReposCard);
-        m_lnRefreshRepoBtn->setMinimumHeight(38);
-        connect(m_lnRefreshRepoBtn, &QPushButton::clicked, this, [this]() {
-            const QString libId = currentLnLibraryId();
-            const QString url = m_lnRepoCombo->currentData().toString().trimmed();
-            const QString effUrl = url.isEmpty() ? m_lnRepoCombo->currentText().trimmed() : url;
-            if (libId.isEmpty() || effUrl.isEmpty())
-                return;
-            m_lnPluginStatusLabel->setText(QStringLiteral("Refreshing plugins.min.json…"));
-            setLoading(true);
-            m_lnEngine->fetchRepository(libId, effUrl);
-        });
-
-        m_lnRemoveRepoBtn = new QPushButton(QStringLiteral("Remove"), m_lnReposCard);
-        m_lnRemoveRepoBtn->setObjectName(QStringLiteral("DangerButton"));
-        m_lnRemoveRepoBtn->setMinimumHeight(38);
-        connect(m_lnRemoveRepoBtn, &QPushButton::clicked, this, [this]() {
-            const QString libId = currentLnLibraryId();
-            const QString url = m_lnRepoCombo->currentData().toString().trimmed();
-            const QString effUrl = url.isEmpty() ? m_lnRepoCombo->currentText().trimmed() : url;
-            if (auto *lib = m_cfg.findLibraryMut(libId)) {
-                lib->repoUrls.removeAll(effUrl);
-                CalibreConfigStore::saveConfig(m_cfg);
-                refreshLnRepoCombo();
-            }
-        });
-
-        repoCtrlRow->addWidget(m_lnRepoCombo, 1);
-        repoCtrlRow->addWidget(m_lnRefreshRepoBtn);
-        repoCtrlRow->addWidget(m_lnRemoveRepoBtn);
-        rLay->addLayout(repoCtrlRow);
-        sl->addWidget(m_lnReposCard);
-
-        // Selected Source Touch Action Card (prominent on DP-1 while DSI-1 shows full-screen list!)
-        m_lnPluginDetailCard = new QFrame(sub);
-        m_lnPluginDetailCard->setObjectName(QStringLiteral("CardFrame"));
-        auto *dLay = new QVBoxLayout(m_lnPluginDetailCard);
-        dLay->setContentsMargins(14, 12, 14, 12);
-        dLay->setSpacing(8);
-
-        m_lnPluginDetailTitle = new QLabel(QStringLiteral("Select a source on the top screen"), m_lnPluginDetailCard);
-        m_lnPluginDetailTitle->setObjectName(QStringLiteral("SectionHeading"));
-        constrainLabel(m_lnPluginDetailTitle);
-
-        m_lnPluginDetailMeta = new QLabel(
-            QStringLiteral("Tap a source on the top screen to inspect it, or double-tap any source to install / browse immediately."),
-            m_lnPluginDetailCard);
-        m_lnPluginDetailMeta->setObjectName(QStringLiteral("SecondaryText"));
-        constrainLabel(m_lnPluginDetailMeta);
-
-        auto *actRow = new QHBoxLayout();
-        actRow->setSpacing(8);
-
-        m_lnInstallPluginBtn = new QPushButton(QStringLiteral("Install Source"), m_lnPluginDetailCard);
-        m_lnInstallPluginBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnInstallPluginBtn->setMinimumHeight(50);
-        m_lnInstallPluginBtn->setEnabled(false);
-        connect(m_lnInstallPluginBtn, &QPushButton::clicked, this, [this]() {
-            const int row = m_lnPluginsList->currentRow();
-            const QString libId = currentLnLibraryId();
-            if (row < 0 || row >= m_lnFilteredRepoPlugins.size() || libId.isEmpty())
-                return;
-            const auto meta = m_lnFilteredRepoPlugins.at(row);
-            m_lnPluginStatusLabel->setText(QStringLiteral("Downloading & verifying %1 in QuickJS…").arg(meta.name));
-            setLoading(true);
-            m_lnEngine->installPlugin(libId, meta);
-        });
-
-        m_lnBrowseThisPluginBtn = new QPushButton(QStringLiteral("Browse Source →"), m_lnPluginDetailCard);
-        m_lnBrowseThisPluginBtn->setMinimumHeight(50);
-        m_lnBrowseThisPluginBtn->setEnabled(false);
-        connect(m_lnBrowseThisPluginBtn, &QPushButton::clicked, this, [this]() {
-            const int row = m_lnPluginsList->currentRow();
-            if (row < 0 || row >= m_lnFilteredRepoPlugins.size())
-                return;
-            const auto &p = m_lnFilteredRepoPlugins.at(row);
-            if (!p.installed)
-                return;
-            switchLnSubPage(1);
-            const int selIdx = m_lnPluginSelector->findData(p.id);
-            if (selIdx >= 0)
-                m_lnPluginSelector->setCurrentIndex(selIdx);
-        });
-
-        m_lnUninstallPluginBtn = new QPushButton(QStringLiteral("Uninstall"), m_lnPluginDetailCard);
-        m_lnUninstallPluginBtn->setObjectName(QStringLiteral("DangerButton"));
-        m_lnUninstallPluginBtn->setMinimumHeight(50);
-        m_lnUninstallPluginBtn->setEnabled(false);
-        connect(m_lnUninstallPluginBtn, &QPushButton::clicked, this, [this]() {
-            const int row = m_lnPluginsList->currentRow();
-            const QString libId = currentLnLibraryId();
-            if (row < 0 || row >= m_lnFilteredRepoPlugins.size() || libId.isEmpty())
-                return;
-            m_lnEngine->uninstallPlugin(libId, m_lnFilteredRepoPlugins.at(row).id);
-        });
-
-        actRow->addWidget(m_lnInstallPluginBtn, 2);
-        actRow->addWidget(m_lnBrowseThisPluginBtn, 2);
-        actRow->addWidget(m_lnUninstallPluginBtn, 1);
-
-        dLay->addWidget(m_lnPluginDetailTitle);
-        dLay->addWidget(m_lnPluginDetailMeta);
-        dLay->addLayout(actRow);
-        sl->addWidget(m_lnPluginDetailCard);
-
-        // Local list (hidden in dual-screen mode since DSI-1 shows full-screen gallery; shown in single-screen!)
-        m_lnPluginsList = new QListWidget(sub);
-        constrainListWidget(m_lnPluginsList);
-        duoshared::attachAlphabetFastScroll(
-            m_lnPluginsList, QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex), 8);
-        connect(m_lnPluginsList, &QListWidget::currentRowChanged, this, [this](int row) {
-            updateSelectedLnPluginCard(row);
-            if (m_lastDualScreen && m_stage && !m_stage->hasOpenDocument() && row >= 0)
-                m_stage->setBrowserSelectedRow(row);
-        });
-        connect(m_lnPluginsList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
-            if (item)
-                activateLnPluginRow(m_lnPluginsList->row(item));
-        });
-        sl->addWidget(m_lnPluginsList, 1);
-
-        m_lnPluginStatusLabel = new QLabel(
-            QStringLiteral("No plugins are pre-installed. Tap Repos above to add a plugins.min.json URL."), sub);
-        m_lnPluginStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
-        constrainLabel(m_lnPluginStatusLabel);
-        sl->addWidget(m_lnPluginStatusLabel);
-        m_lnSubStack->addWidget(sub);
-    }
-
-    // --- Sub 4: Novel Detail & Chapter List ---
-    {
-        auto *sub = new QWidget(m_lnSubStack);
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 0, 0, 0);
-        sl->setSpacing(6);
-
-        auto *top = new QHBoxLayout();
+        top->setSpacing(8);
         m_lnDetailBackBtn = new QPushButton(QStringLiteral("← Back"), sub);
         m_lnDetailBackBtn->setMinimumHeight(40);
         connect(m_lnDetailBackBtn, &QPushButton::clicked, this, [this]() {
-            switchLnSubPage(m_lnPrevSubPage);
+            switchLnLibrarySubPage(0);
+            if (m_lnDetailReturnTab == TabDiscover)
+                switchTab(TabDiscover);
         });
         m_lnDetailTitleLabel = new QLabel(QStringLiteral("Novel"), sub);
         m_lnDetailTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
         constrainLabel(m_lnDetailTitleLabel);
-        top->addWidget(m_lnDetailBackBtn);
-        top->addWidget(m_lnDetailTitleLabel, 1);
-        sl->addLayout(top);
-
-        auto *metaRow = new QHBoxLayout();
-        m_lnDetailMetaLabel = new QLabel(sub);
-        m_lnDetailMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
-        constrainLabel(m_lnDetailMetaLabel);
-
         m_lnToggleLibraryBtn = new QPushButton(QStringLiteral("+ Library"), sub);
         m_lnToggleLibraryBtn->setMinimumHeight(40);
         connect(m_lnToggleLibraryBtn, &QPushButton::clicked, this, [this]() {
@@ -2327,9 +2044,115 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
             refreshLnSavedNovels();
             populateLnNovelDetailUi();
         });
+        top->addWidget(m_lnDetailBackBtn);
+        top->addWidget(m_lnDetailTitleLabel, 1);
+        top->addWidget(m_lnToggleLibraryBtn);
+        sl->addLayout(top);
 
-        m_lnDownloadChaptersBtn = new QPushButton(QStringLiteral("Download Unread"), sub);
-        m_lnDownloadChaptersBtn->setMinimumHeight(40);
+        // Row 2: Rich Novel Info Card (cover + metadata + synopsis — DSI-1 displays all 808 chapters!)
+        m_lnDetailCard = new QFrame(sub);
+        m_lnDetailCard->setObjectName(QStringLiteral("CardFrame"));
+        auto *dcLay = new QHBoxLayout(m_lnDetailCard);
+        dcLay->setContentsMargins(12, 10, 12, 10);
+        dcLay->setSpacing(12);
+
+        m_lnDetailCoverLabel = new QLabel(m_lnDetailCard);
+        m_lnDetailCoverLabel->setFixedSize(80, 116);
+        m_lnDetailCoverLabel->setAlignment(Qt::AlignCenter);
+        m_lnDetailCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(68, duoshared::AppId::DuoRead));
+
+        auto *dcText = new QVBoxLayout();
+        dcText->setSpacing(4);
+        m_lnDetailMetaLabel = new QLabel(m_lnDetailCard);
+        m_lnDetailMetaLabel->setObjectName(QStringLiteral("AccentText"));
+        constrainLabel(m_lnDetailMetaLabel);
+        m_lnDetailSummaryLabel = new QLabel(
+            QStringLiteral("Select a chapter on the top screen (drag the side bar for fuzzy chapter jump), or double-tap to read."),
+            m_lnDetailCard);
+        m_lnDetailSummaryLabel->setObjectName(QStringLiteral("SecondaryText"));
+        constrainLabel(m_lnDetailSummaryLabel);
+        dcText->addWidget(m_lnDetailMetaLabel);
+        dcText->addWidget(m_lnDetailSummaryLabel, 1);
+
+        dcLay->addWidget(m_lnDetailCoverLabel, 0, Qt::AlignTop);
+        dcLay->addLayout(dcText, 1);
+        sl->addWidget(m_lnDetailCard, 1);
+
+        // Row 3: Chapter List Filter, Sort & Jump to Unread
+        auto *chCtrlRow = new QHBoxLayout();
+        chCtrlRow->setSpacing(6);
+        m_lnChFilterAllBtn = new QPushButton(QStringLiteral("All"), sub);
+        m_lnChFilterUnreadBtn = new QPushButton(QStringLiteral("Unread"), sub);
+        m_lnChFilterCachedBtn = new QPushButton(QStringLiteral("Cached"), sub);
+        for (QPushButton *b : {m_lnChFilterAllBtn, m_lnChFilterUnreadBtn, m_lnChFilterCachedBtn}) {
+            b->setCheckable(true);
+            b->setMinimumHeight(38);
+            chCtrlRow->addWidget(b, 1);
+        }
+        m_lnChFilterAllBtn->setChecked(true);
+        auto setChFilter = [this](int mode) {
+            m_lnChFilterMode = mode;
+            m_lnChFilterAllBtn->setChecked(mode == 0);
+            m_lnChFilterUnreadBtn->setChecked(mode == 1);
+            m_lnChFilterCachedBtn->setChecked(mode == 2);
+            rebuildVisibleChaptersList();
+        };
+        connect(m_lnChFilterAllBtn, &QPushButton::clicked, this, [setChFilter]() { setChFilter(0); });
+        connect(m_lnChFilterUnreadBtn, &QPushButton::clicked, this, [setChFilter]() { setChFilter(1); });
+        connect(m_lnChFilterCachedBtn, &QPushButton::clicked, this, [setChFilter]() { setChFilter(2); });
+
+        m_lnChSortBtn = new QPushButton(QStringLiteral("Oldest ↑"), sub);
+        m_lnChSortBtn->setMinimumHeight(38);
+        connect(m_lnChSortBtn, &QPushButton::clicked, this, [this]() {
+            m_lnChSortDesc = !m_lnChSortDesc;
+            m_lnChSortBtn->setText(m_lnChSortDesc ? QStringLiteral("Newest ↓") : QStringLiteral("Oldest ↑"));
+            rebuildVisibleChaptersList();
+        });
+
+        m_lnJumpUnreadBtn = new QPushButton(QStringLiteral("Jump Unread"), sub);
+        m_lnJumpUnreadBtn->setMinimumHeight(38);
+        connect(m_lnJumpUnreadBtn, &QPushButton::clicked, this, [this]() {
+            for (int r = 0; r < m_lnVisibleChapterIndices.size(); ++r) {
+                const int chIdx = m_lnVisibleChapterIndices.at(r);
+                if (chIdx >= 0 && chIdx < m_lnActiveNovel.chapters.size() && !m_lnActiveNovel.chapters.at(chIdx).read) {
+                    m_lnChaptersList->setCurrentRow(r);
+                    if (m_lastDualScreen && m_stage)
+                        m_stage->setBrowserSelectedRow(r);
+                    break;
+                }
+            }
+        });
+
+        chCtrlRow->addWidget(m_lnChSortBtn);
+        chCtrlRow->addWidget(m_lnJumpUnreadBtn);
+        sl->addLayout(chCtrlRow);
+
+        // Local chapter list (hidden in dual-screen mode so DP-1 NEVER clips action buttons!)
+        m_lnChaptersList = new QListWidget(sub);
+        constrainListWidget(m_lnChaptersList);
+        duoshared::attachAlphabetFastScroll(
+            m_lnChaptersList,
+            QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex),
+            8,
+            []() { return true; },
+            [](const QString &text, int row, int) {
+                return duoshared::fuzzyChapterJumpLabel(text, row);
+            });
+        connect(m_lnChaptersList, &QListWidget::currentRowChanged, this, [this](int row) {
+            updateLnDetailChapterActionButton();
+            if (m_lastDualScreen && m_stage && row >= 0)
+                m_stage->setBrowserSelectedRow(row);
+        });
+        connect(m_lnChaptersList, &QListWidget::itemDoubleClicked, this, [this]() {
+            m_lnReadChapterBtn->click();
+        });
+        sl->addWidget(m_lnChaptersList, 1);
+
+        // Row 4: Spacious Bottom Action Row (always 100% visible inside DP-1 800x600!)
+        auto *foot = new QHBoxLayout();
+        foot->setSpacing(8);
+        m_lnDownloadChaptersBtn = new QPushButton(QStringLiteral("⬇ Download Unread"), sub);
+        m_lnDownloadChaptersBtn->setMinimumHeight(48);
         connect(m_lnDownloadChaptersBtn, &QPushButton::clicked, this, [this]() {
             if (m_lnActiveNovel.chapters.isEmpty())
                 return;
@@ -2346,7 +2169,7 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
 
         m_lnRefreshNovelBtn = new QPushButton(QStringLiteral("↻"), sub);
-        m_lnRefreshNovelBtn->setMinimumSize(42, 40);
+        m_lnRefreshNovelBtn->setMinimumSize(48, 48);
         connect(m_lnRefreshNovelBtn, &QPushButton::clicked, this, [this]() {
             if (m_lnActiveNovel.path.isEmpty())
                 return;
@@ -2354,39 +2177,28 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
             m_lnEngine->fetchNovelDetails(m_lnActiveNovel.libraryId, m_lnActiveNovel.pluginId, m_lnActiveNovel.path);
         });
 
-        metaRow->addWidget(m_lnDetailMetaLabel, 1);
-        metaRow->addWidget(m_lnToggleLibraryBtn);
-        metaRow->addWidget(m_lnDownloadChaptersBtn);
-        metaRow->addWidget(m_lnRefreshNovelBtn);
-        sl->addLayout(metaRow);
-
-        m_lnChaptersList = new QListWidget(sub);
-        constrainListWidget(m_lnChaptersList);
-        connect(m_lnChaptersList, &QListWidget::currentRowChanged, this, [this](int row) {
-            if (m_lastDualScreen && m_stage && !m_stage->hasOpenDocument() && row >= 0)
-                m_stage->setBrowserSelectedRow(row);
-        });
-        connect(m_lnChaptersList, &QListWidget::itemDoubleClicked, this, [this]() {
-            m_lnReadChapterBtn->click();
-        });
-        sl->addWidget(m_lnChaptersList, 1);
-
-        auto *foot = new QHBoxLayout();
-        m_lnReadChapterBtn = new QPushButton(QStringLiteral("Read Selected Chapter"), sub);
+        m_lnReadChapterBtn = new QPushButton(QStringLiteral("▶ Read Chapter"), sub);
         m_lnReadChapterBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        m_lnReadChapterBtn->setMinimumHeight(46);
+        m_lnReadChapterBtn->setMinimumHeight(48);
         connect(m_lnReadChapterBtn, &QPushButton::clicked, this, [this]() {
             if (m_lnActiveNovel.chapters.isEmpty())
                 return;
-            const int row = std::max(0, m_lnChaptersList->currentRow());
-            startReadingLnNovel(m_lnActiveNovel, row, (row == m_lnActiveNovel.lastChapter) ? m_lnActiveNovel.lastScrollRatio : 0.0);
+            const int visRow = m_lnChaptersList->currentRow();
+            const int chIdx = (visRow >= 0 && visRow < m_lnVisibleChapterIndices.size())
+                                  ? m_lnVisibleChapterIndices.at(visRow)
+                                  : std::clamp(m_lnActiveNovel.lastChapter, 0, static_cast<int>(m_lnActiveNovel.chapters.size()) - 1);
+            startReadingLnNovel(m_lnActiveNovel, chIdx,
+                                (chIdx == m_lnActiveNovel.lastChapter) ? m_lnActiveNovel.lastScrollRatio : 0.0);
         });
-        foot->addWidget(m_lnReadChapterBtn, 1);
+
+        foot->addWidget(m_lnDownloadChaptersBtn);
+        foot->addWidget(m_lnRefreshNovelBtn);
+        foot->addWidget(m_lnReadChapterBtn, 2);
         sl->addLayout(foot);
         m_lnSubStack->addWidget(sub);
     }
 
-    switchLnSubPage(0);
+    switchLnLibrarySubPage(0);
     return pane;
 }
 
@@ -2394,12 +2206,28 @@ QWidget *ReadDeckWindow::createLocalEpubsPane(QWidget *parent) {
     auto *pane = new QWidget(parent);
     auto *lay = new QVBoxLayout(pane);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(6);
+    lay->setSpacing(8);
+
+    m_localPreviewCard = new QFrame(pane);
+    m_localPreviewCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *lpLay = new QVBoxLayout(m_localPreviewCard);
+    lpLay->setContentsMargins(14, 14, 14, 14);
+    lpLay->setSpacing(8);
+    m_localPreviewTitle = new QLabel(QStringLiteral("Local EPUB Library"), m_localPreviewCard);
+    m_localPreviewTitle->setObjectName(QStringLiteral("SectionHeading"));
+    constrainLabel(m_localPreviewTitle);
+    m_localPreviewMeta = new QLabel(QStringLiteral("Select an EPUB on the top screen, or double-tap to read."), m_localPreviewCard);
+    m_localPreviewMeta->setObjectName(QStringLiteral("SecondaryText"));
+    constrainLabel(m_localPreviewMeta);
+    lpLay->addWidget(m_localPreviewTitle);
+    lpLay->addWidget(m_localPreviewMeta, 1);
+    lay->addWidget(m_localPreviewCard, 1);
 
     m_localEpubsList = new QListWidget(pane);
     constrainListWidget(m_localEpubsList);
     connect(m_localEpubsList, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (m_lastDualScreen && m_stage && !m_stage->hasOpenDocument() && row >= 0)
+        updateLocalEpubPreviewCard(row);
+        if (m_lastDualScreen && m_stage && row >= 0)
             m_stage->setBrowserSelectedRow(row);
     });
     connect(m_localEpubsList, &QListWidget::itemDoubleClicked, this, [this]() {
@@ -2408,12 +2236,13 @@ QWidget *ReadDeckWindow::createLocalEpubsPane(QWidget *parent) {
     lay->addWidget(m_localEpubsList, 1);
 
     auto *foot = new QHBoxLayout();
+    foot->setSpacing(8);
     m_localRefreshBtn = new QPushButton(QStringLiteral("↻ Rescan Folder"), pane);
-    m_localRefreshBtn->setMinimumHeight(46);
+    m_localRefreshBtn->setMinimumHeight(48);
     connect(m_localRefreshBtn, &QPushButton::clicked, this, [this]() { refreshLocalEpubsList(); });
     m_localOpenBtn = new QPushButton(QStringLiteral("Open EPUB"), pane);
     m_localOpenBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_localOpenBtn->setMinimumHeight(46);
+    m_localOpenBtn->setMinimumHeight(48);
     connect(m_localOpenBtn, &QPushButton::clicked, this, [this]() {
         const int row = m_localEpubsList->currentRow();
         if (row >= 0 && row < m_localEpubBooks.size())
@@ -2425,7 +2254,766 @@ QWidget *ReadDeckWindow::createLocalEpubsPane(QWidget *parent) {
     return pane;
 }
 
-QWidget *ReadDeckWindow::createLibraryManagerPane(QWidget *parent) {
+QWidget *ReadDeckWindow::createDiscoverTab() {
+    auto *tab = new QWidget(this);
+    auto *lay = new QVBoxLayout(tab);
+    lay->setContentsMargins(4, 2, 4, 4);
+    lay->setSpacing(8);
+
+    // Row 1: Unified Search Bar (works for Global Search OR selected single source!)
+    auto *srchRow = new QHBoxLayout();
+    srchRow->setSpacing(6);
+    m_discoverSearchEdit = new QLineEdit(tab);
+    m_discoverSearchEdit->setPlaceholderText(QStringLiteral("Search across All Sources (or selected source below)..."));
+    m_discoverSearchEdit->setMinimumHeight(40);
+    auto runDiscoverSearch = [this]() {
+        m_discoverQuery = m_discoverSearchEdit->text().trimmed();
+        duoshared::DuoOskWatcher::hideOsk();
+        loadDiscoverFeed(1);
+    };
+    connect(m_discoverSearchEdit, &QLineEdit::returnPressed, this, runDiscoverSearch);
+
+    m_discoverSearchBtn = new QPushButton(QStringLiteral("Search"), tab);
+    m_discoverSearchBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_discoverSearchBtn->setMinimumHeight(40);
+    connect(m_discoverSearchBtn, &QPushButton::clicked, this, runDiscoverSearch);
+
+    m_discoverClearBtn = new QPushButton(QStringLiteral("×"), tab);
+    m_discoverClearBtn->setMinimumSize(42, 40);
+    connect(m_discoverClearBtn, &QPushButton::clicked, this, [this]() {
+        m_discoverSearchEdit->clear();
+        if (!m_discoverQuery.isEmpty()) {
+            m_discoverQuery.clear();
+            loadDiscoverFeed(1);
+        }
+    });
+
+    srchRow->addWidget(m_discoverSearchEdit, 1);
+    srchRow->addWidget(m_discoverSearchBtn);
+    srchRow->addWidget(m_discoverClearBtn);
+    lay->addLayout(srchRow);
+
+    // Row 2: Popular / Latest + Page Navigation + Manage Sources shortcut
+    auto *modeRow = new QHBoxLayout();
+    modeRow->setSpacing(6);
+    m_discoverPopularBtn = new QPushButton(QStringLiteral("Popular"), tab);
+    m_discoverPopularBtn->setCheckable(true);
+    m_discoverPopularBtn->setChecked(true);
+    m_discoverPopularBtn->setMinimumHeight(38);
+    connect(m_discoverPopularBtn, &QPushButton::clicked, this, [this]() {
+        m_discoverLatest = false;
+        m_discoverQuery.clear();
+        m_discoverSearchEdit->clear();
+        m_discoverPopularBtn->setChecked(true);
+        m_discoverLatestBtn->setChecked(false);
+        loadDiscoverFeed(1);
+    });
+
+    m_discoverLatestBtn = new QPushButton(QStringLiteral("Latest"), tab);
+    m_discoverLatestBtn->setCheckable(true);
+    m_discoverLatestBtn->setMinimumHeight(38);
+    connect(m_discoverLatestBtn, &QPushButton::clicked, this, [this]() {
+        m_discoverLatest = true;
+        m_discoverQuery.clear();
+        m_discoverSearchEdit->clear();
+        m_discoverPopularBtn->setChecked(false);
+        m_discoverLatestBtn->setChecked(true);
+        loadDiscoverFeed(1);
+    });
+
+    m_discoverPrevBtn = new QPushButton(QStringLiteral("←"), tab);
+    m_discoverPrevBtn->setMinimumSize(44, 38);
+    m_discoverPrevBtn->setEnabled(false);
+    connect(m_discoverPrevBtn, &QPushButton::clicked, this, [this]() {
+        if (m_discoverPage > 1)
+            loadDiscoverFeed(m_discoverPage - 1);
+    });
+
+    m_discoverPageLabel = new QLabel(QStringLiteral("Page 1"), tab);
+    m_discoverPageLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_discoverPageLabel->setAlignment(Qt::AlignCenter);
+    m_discoverPageLabel->setMinimumWidth(58);
+
+    m_discoverNextBtn = new QPushButton(QStringLiteral("→"), tab);
+    m_discoverNextBtn->setMinimumSize(44, 38);
+    connect(m_discoverNextBtn, &QPushButton::clicked, this, [this]() {
+        loadDiscoverFeed(m_discoverPage + 1);
+    });
+
+    m_discoverManageSourcesBtn = new QPushButton(QStringLiteral("⚙ Sources"), tab);
+    m_discoverManageSourcesBtn->setMinimumHeight(38);
+    connect(m_discoverManageSourcesBtn, &QPushButton::clicked, this, [this]() {
+        openSettingsCategory(SettingsSources);
+    });
+
+    modeRow->addWidget(m_discoverPopularBtn, 1);
+    modeRow->addWidget(m_discoverLatestBtn, 1);
+    modeRow->addWidget(m_discoverPrevBtn);
+    modeRow->addWidget(m_discoverPageLabel);
+    modeRow->addWidget(m_discoverNextBtn);
+    modeRow->addWidget(m_discoverManageSourcesBtn);
+    lay->addLayout(modeRow);
+
+    // Row 3: Visible Installed Sources Grid right on DP-1 (NO hidden dropdown!)
+    auto *srcCard = new QFrame(tab);
+    srcCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *scOuter = new QVBoxLayout(srcCard);
+    scOuter->setContentsMargins(10, 8, 10, 8);
+    scOuter->setSpacing(4);
+    auto *scHdr = new QLabel(QStringLiteral("Installed Sources (tap All Sources for Global Browse, or pick one)"), srcCard);
+    scHdr->setObjectName(QStringLiteral("SecondaryText"));
+    constrainLabel(scHdr);
+    scOuter->addWidget(scHdr);
+
+    m_discoverSourcesScroll = new QScrollArea(srcCard);
+    m_discoverSourcesScroll->setFrameShape(QFrame::NoFrame);
+    m_discoverSourcesScroll->setWidgetResizable(true);
+    m_discoverSourcesScroll->setMinimumHeight(96);
+    duoshared::enableTouchScroll(m_discoverSourcesScroll);
+    m_discoverSourcesWrap = new QWidget(m_discoverSourcesScroll);
+    m_discoverSourcesWrap->setObjectName(QStringLiteral("ScrollContent"));
+    m_discoverSourcesGrid = new QGridLayout(m_discoverSourcesWrap);
+    m_discoverSourcesGrid->setContentsMargins(2, 2, 2, 2);
+    m_discoverSourcesGrid->setSpacing(6);
+    m_discoverSourcesGrid->setAlignment(Qt::AlignTop);
+    m_discoverSourcesScroll->setWidget(m_discoverSourcesWrap);
+    scOuter->addWidget(m_discoverSourcesScroll, 1);
+    lay->addWidget(srcCard, 1);
+
+    // Local results list (hidden in dual-screen mode since DSI-1 shows full-height results!)
+    m_discoverList = new QListWidget(tab);
+    m_discoverList->setIconSize(QSize(kListCoverW, kListCoverH));
+    constrainListWidget(m_discoverList);
+    connect(m_discoverList, &QListWidget::currentRowChanged, this, [this](int row) {
+        updateDiscoverPreviewCard(row);
+        if (row >= 0 && row < m_discoverNovels.size() && m_stage) {
+            if (m_lastDualScreen)
+                m_stage->setBrowserSelectedRow(row);
+            else if (!m_stage->hasOpenDocument())
+                m_stage->showLnNovelIdle(m_discoverNovels.at(row));
+        }
+    });
+    connect(m_discoverList, &QListWidget::itemDoubleClicked, this, [this]() {
+        if (m_discoverOpenBtn && m_discoverOpenBtn->isEnabled())
+            m_discoverOpenBtn->click();
+    });
+    lay->addWidget(m_discoverList, 1);
+
+    // Row 4: Compact Selected Novel Preview & Action Bar
+    m_discoverPreviewCard = new QFrame(tab);
+    m_discoverPreviewCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *dpLay = new QHBoxLayout(m_discoverPreviewCard);
+    dpLay->setContentsMargins(12, 8, 12, 8);
+    dpLay->setSpacing(10);
+
+    m_discoverPreviewCover = new QLabel(m_discoverPreviewCard);
+    m_discoverPreviewCover->setFixedSize(56, 82);
+    m_discoverPreviewCover->setAlignment(Qt::AlignCenter);
+    m_discoverPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(48, duoshared::AppId::DuoRead));
+
+    auto *dpText = new QVBoxLayout();
+    dpText->setSpacing(3);
+    m_discoverPreviewTitle = new QLabel(QStringLiteral("Select a novel on the top screen"), m_discoverPreviewCard);
+    m_discoverPreviewTitle->setObjectName(QStringLiteral("SectionHeading"));
+    constrainLabel(m_discoverPreviewTitle);
+    m_discoverPreviewMeta = new QLabel(QStringLiteral("Tap a result on the top screen, or double-tap to view chapters."), m_discoverPreviewCard);
+    m_discoverPreviewMeta->setObjectName(QStringLiteral("AccentText"));
+    constrainLabel(m_discoverPreviewMeta);
+    m_discoverStatusLabel = new QLabel(QStringLiteral("Ready to browse installed sources."), m_discoverPreviewCard);
+    m_discoverStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    constrainLabel(m_discoverStatusLabel);
+    dpText->addWidget(m_discoverPreviewTitle);
+    dpText->addWidget(m_discoverPreviewMeta);
+    dpText->addWidget(m_discoverStatusLabel);
+
+    m_discoverOpenBtn = new QPushButton(QStringLiteral("Open Novel"), m_discoverPreviewCard);
+    m_discoverOpenBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_discoverOpenBtn->setMinimumSize(132, 50);
+    m_discoverOpenBtn->setEnabled(false);
+    connect(m_discoverOpenBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_discoverList->currentRow();
+        if (row >= 0 && row < m_discoverNovels.size())
+            openLnNovelDetail(m_discoverNovels.at(row), TabDiscover);
+    });
+
+    dpLay->addWidget(m_discoverPreviewCover, 0, Qt::AlignVCenter);
+    dpLay->addLayout(dpText, 1);
+    dpLay->addWidget(m_discoverOpenBtn, 0, Qt::AlignVCenter);
+    lay->addWidget(m_discoverPreviewCard);
+
+    return tab;
+}
+
+QWidget *ReadDeckWindow::createSettingsTab() {
+    auto *tab = new QWidget(this);
+    auto *rootLay = new QHBoxLayout(tab);
+    rootLay->setContentsMargins(4, 2, 4, 4);
+    rootLay->setSpacing(8);
+
+    // Left Category Sidebar (2-column handheld Settings pattern matching DuoFin!)
+    m_settingsNavList = new QListWidget(tab);
+    m_settingsNavList->setObjectName(QStringLiteral("SettingsCategoryList"));
+    m_settingsNavList->setFixedWidth(178);
+    m_settingsNavList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_settingsNavList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    for (const QString &lbl : {
+             QStringLiteral("Sources & Repos"),
+             QStringLiteral("Libraries"),
+             QStringLiteral("Reading"),
+             QStringLiteral("Controls"),
+             QStringLiteral("Backup & Sync"),
+         }) {
+        auto *it = new QListWidgetItem(lbl, m_settingsNavList);
+        it->setSizeHint(QSize(0, 52));
+    }
+    rootLay->addWidget(m_settingsNavList);
+
+    m_settingsPagesStack = new QStackedWidget(tab);
+    rootLay->addWidget(m_settingsPagesStack, 1);
+
+    // Page 0: Sources & Repos
+    m_settingsPagesStack->addWidget(createSourcesSettingsPage(m_settingsPagesStack));
+    // Page 1: Libraries Manager
+    m_settingsPagesStack->addWidget(createLibrariesSettingsPage(m_settingsPagesStack));
+
+    // Page 2: Reading & Typography
+    {
+        auto *scroll = new QScrollArea(m_settingsPagesStack);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        duoshared::enableTouchScroll(scroll);
+        auto *page = new QWidget(scroll);
+        page->setObjectName(QStringLiteral("ScrollContent"));
+        auto *lay = new QVBoxLayout(page);
+        lay->setContentsMargins(4, 4, 4, 4);
+        lay->setSpacing(10);
+
+        auto *card = new QFrame(page);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *grid = new QGridLayout(card);
+        grid->setContentsMargins(14, 12, 14, 12);
+        grid->setSpacing(10);
+
+        m_fontSizeSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_fontSizeSlider->setRange(16, 36);
+        m_fontSizeSlider->setValue(m_cfg.fontSizePx);
+        m_fontSizeLabel = new QLabel(card);
+        connect(m_fontSizeSlider, &QSlider::valueChanged, this, [this](int val) {
+            m_cfg.fontSizePx = val;
+            CalibreConfigStore::saveConfig(m_cfg);
+            if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
+            updateSettingsLabels();
+        });
+
+        m_lineHeightSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_lineHeightSlider->setRange(125, 200);
+        m_lineHeightSlider->setValue(m_cfg.lineHeightPct);
+        m_lineHeightLabel = new QLabel(card);
+        connect(m_lineHeightSlider, &QSlider::valueChanged, this, [this](int val) {
+            m_cfg.lineHeightPct = val;
+            CalibreConfigStore::saveConfig(m_cfg);
+            if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
+            updateSettingsLabels();
+        });
+
+        m_readerThemeCombo = new QComboBox(card);
+        m_readerThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
+        m_readerThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
+        m_readerThemeCombo->addItem(QStringLiteral("Warm Sepia"), QStringLiteral("sepia"));
+        m_readerThemeCombo->addItem(QStringLiteral("Crisp Paper"), QStringLiteral("paper"));
+        constrainComboBox(m_readerThemeCombo, 10);
+        {
+            const int idx = m_readerThemeCombo->findData(m_cfg.readerTheme);
+            if (idx >= 0) m_readerThemeCombo->setCurrentIndex(idx);
+        }
+        connect(m_readerThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+            m_cfg.readerTheme = m_readerThemeCombo->currentData().toString();
+            CalibreConfigStore::saveConfig(m_cfg);
+            if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
+        });
+
+        m_appThemeCombo = new QComboBox(card);
+        m_appThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
+        m_appThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
+        constrainComboBox(m_appThemeCombo, 10);
+        m_appThemeCombo->setCurrentIndex(duoshared::parseThemeMode(m_cfg.themeMode) == duoshared::ThemeMode::Midnight ? 1 : 0);
+        connect(m_appThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+            m_cfg.themeMode = m_appThemeCombo->currentData().toString();
+            CalibreConfigStore::saveConfig(m_cfg);
+            applyTheme(duoshared::parseThemeMode(m_cfg.themeMode));
+        });
+
+        m_continuousScrollCheck = new QCheckBox(
+            QStringLiteral("Continuous multi-chapter scroll (pre-buffer prev && next chapters)"), card);
+        m_continuousScrollCheck->setChecked(m_cfg.continuousScroll);
+        connect(m_continuousScrollCheck, &QCheckBox::toggled, this, [this](bool on) {
+            m_cfg.continuousScroll = on;
+            CalibreConfigStore::saveConfig(m_cfg);
+            if (m_stage) m_stage->setContinuousScrollEnabled(on);
+            updateSettingsLabels();
+        });
+
+        int r = 0;
+        grid->addWidget(new QLabel(QStringLiteral("Font Size"), card), r, 0);
+        grid->addWidget(m_fontSizeSlider, r, 1);
+        grid->addWidget(m_fontSizeLabel, r++, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Line Height"), card), r, 0);
+        grid->addWidget(m_lineHeightSlider, r, 1);
+        grid->addWidget(m_lineHeightLabel, r++, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Reader Theme"), card), r, 0);
+        grid->addWidget(m_readerThemeCombo, r++, 1, 1, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Deck UI Theme"), card), r, 0);
+        grid->addWidget(m_appThemeCombo, r++, 1, 1, 2);
+        grid->addWidget(m_continuousScrollCheck, r++, 0, 1, 3);
+        lay->addWidget(card);
+        lay->addStretch(1);
+        scroll->setWidget(page);
+        m_settingsPagesStack->addWidget(scroll);
+    }
+
+    // Page 3: Controls & Smooth Scroll
+    {
+        auto *scroll = new QScrollArea(m_settingsPagesStack);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        duoshared::enableTouchScroll(scroll);
+        auto *page = new QWidget(scroll);
+        page->setObjectName(QStringLiteral("ScrollContent"));
+        auto *lay = new QVBoxLayout(page);
+        lay->setContentsMargins(4, 4, 4, 4);
+        lay->setSpacing(10);
+
+        auto *card = new QFrame(page);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *grid = new QGridLayout(card);
+        grid->setContentsMargins(14, 12, 14, 12);
+        grid->setSpacing(10);
+
+        m_stickCombo = new QComboBox(card);
+        m_stickCombo->addItem(QStringLiteral("Right Stick scrolls"), QStringLiteral("right"));
+        m_stickCombo->addItem(QStringLiteral("Left Stick scrolls"), QStringLiteral("left"));
+        m_stickCombo->addItem(QStringLiteral("Off (Joystick disabled)"), QStringLiteral("off"));
+        constrainComboBox(m_stickCombo, 10);
+        {
+            const int idx = m_stickCombo->findData(scrollStickKey(parseScrollStick(m_cfg.scrollStick)));
+            if (idx >= 0) m_stickCombo->setCurrentIndex(idx);
+        }
+        connect(m_stickCombo, &QComboBox::currentIndexChanged, this, [this]() {
+            m_cfg.scrollStick = m_stickCombo->currentData().toString();
+            CalibreConfigStore::saveConfig(m_cfg);
+            updateSettingsLabels();
+        });
+
+        m_dpadModeCombo = new QComboBox(card);
+        m_dpadModeCombo->addItem(QStringLiteral("Smooth Scroll (Hold Up/Down)"), QStringLiteral("smooth"));
+        m_dpadModeCombo->addItem(QStringLiteral("Page Step (Jump on Tap)"), QStringLiteral("page"));
+        m_dpadModeCombo->addItem(QStringLiteral("Off (D-Pad disabled)"), QStringLiteral("off"));
+        constrainComboBox(m_dpadModeCombo, 10);
+        {
+            const int idx = m_dpadModeCombo->findData(dpadScrollModeKey(parseDpadScrollMode(m_cfg.dpadScrollMode)));
+            if (idx >= 0) m_dpadModeCombo->setCurrentIndex(idx);
+        }
+        connect(m_dpadModeCombo, &QComboBox::currentIndexChanged, this, [this]() {
+            m_cfg.dpadScrollMode = m_dpadModeCombo->currentData().toString();
+            CalibreConfigStore::saveConfig(m_cfg);
+            updateSettingsLabels();
+        });
+
+        m_scrollSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_scrollSpeedSlider->setRange(1, 10);
+        m_scrollSpeedSlider->setValue(m_cfg.scrollSpeed);
+        m_scrollSpeedLabel = new QLabel(card);
+        connect(m_scrollSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
+            m_cfg.scrollSpeed = val;
+            CalibreConfigStore::saveConfig(m_cfg);
+            updateSettingsLabels();
+        });
+
+        m_stickAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_stickAccelSlider->setRange(0, 100);
+        m_stickAccelSlider->setValue(m_cfg.stickAcceleration);
+        m_stickAccelLabel = new QLabel(card);
+        connect(m_stickAccelSlider, &QSlider::valueChanged, this, [this](int val) {
+            m_cfg.stickAcceleration = val;
+            CalibreConfigStore::saveConfig(m_cfg);
+            updateSettingsLabels();
+        });
+
+        int r = 0;
+        grid->addWidget(new QLabel(QStringLiteral("Analog Stick"), card), r, 0);
+        grid->addWidget(m_stickCombo, r++, 1, 1, 2);
+        grid->addWidget(new QLabel(QStringLiteral("D-Pad Up / Down"), card), r, 0);
+        grid->addWidget(m_dpadModeCombo, r++, 1, 1, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Scroll Speed"), card), r, 0);
+        grid->addWidget(m_scrollSpeedSlider, r, 1);
+        grid->addWidget(m_scrollSpeedLabel, r++, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Stick Accel"), card), r, 0);
+        grid->addWidget(m_stickAccelSlider, r, 1);
+        grid->addWidget(m_stickAccelLabel, r++, 2);
+        lay->addWidget(card);
+        lay->addStretch(1);
+        scroll->setWidget(page);
+        m_settingsPagesStack->addWidget(scroll);
+    }
+
+    // Page 4: Backup, Sync & Account
+    {
+        auto *scroll = new QScrollArea(m_settingsPagesStack);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        duoshared::enableTouchScroll(scroll);
+        auto *page = new QWidget(scroll);
+        page->setObjectName(QStringLiteral("ScrollContent"));
+        auto *lay = new QVBoxLayout(page);
+        lay->setContentsMargins(4, 4, 4, 4);
+        lay->setSpacing(10);
+
+        auto *card = new QFrame(page);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *cLay = new QVBoxLayout(card);
+        cLay->setContentsMargins(14, 12, 14, 12);
+        cLay->setSpacing(10);
+
+        m_mirrorOskCheck = new QCheckBox(QStringLiteral("Dock interactive deck on top screen while keyboard is open"), card);
+        m_mirrorOskCheck->setChecked(m_cfg.mirrorOskToTop);
+        connect(m_mirrorOskCheck, &QCheckBox::toggled, this, [this](bool on) {
+            m_cfg.mirrorOskToTop = on;
+            CalibreConfigStore::saveConfig(m_cfg);
+            syncOskUiState();
+        });
+
+        m_autoSyncCheck = new QCheckBox(QStringLiteral("Sync Calibre read status && progress automatically"), card);
+        m_autoSyncCheck->setChecked(m_cfg.autoSyncReadState);
+        connect(m_autoSyncCheck, &QCheckBox::toggled, this, [this](bool on) {
+            m_cfg.autoSyncReadState = on;
+            CalibreConfigStore::saveConfig(m_cfg);
+        });
+
+        m_settingsSslCheck = new QCheckBox(QStringLiteral("Allow self-signed HTTPS certificates"), card);
+        m_settingsSslCheck->setChecked(m_cfg.allowSelfSignedSsl);
+        connect(m_settingsSslCheck, &QCheckBox::toggled, this, [this](bool on) {
+            m_cfg.allowSelfSignedSsl = on;
+            if (m_selfSignedCheck && m_selfSignedCheck->isChecked() != on) {
+                QSignalBlocker b(m_selfSignedCheck);
+                m_selfSignedCheck->setChecked(on);
+            }
+            CalibreConfigStore::saveConfig(m_cfg);
+            if (m_client) m_client->setConfig(m_cfg);
+            if (m_lnEngine) m_lnEngine->setAllowSelfSignedSsl(on);
+        });
+
+        cLay->addWidget(m_mirrorOskCheck);
+        cLay->addWidget(m_autoSyncCheck);
+        cLay->addWidget(m_settingsSslCheck);
+
+        // Local Backup & Restore (upstream LNReader Backup/Restore!)
+        auto *bakRow = new QHBoxLayout();
+        bakRow->setSpacing(8);
+        auto *exportBtn = new QPushButton(QStringLiteral("Export Backup JSON"), card);
+        exportBtn->setMinimumHeight(44);
+        connect(exportBtn, &QPushButton::clicked, this, [this]() { exportLocalBackup(); });
+        auto *importBtn = new QPushButton(QStringLiteral("Restore Backup"), card);
+        importBtn->setMinimumHeight(44);
+        connect(importBtn, &QPushButton::clicked, this, [this]() { importLocalBackup(); });
+        bakRow->addWidget(exportBtn, 1);
+        bakRow->addWidget(importBtn, 1);
+        cLay->addLayout(bakRow);
+
+        m_backupStatusLabel = new QLabel(QStringLiteral("Backups save libraries, saved novels, progress & bookmarks locally."), card);
+        m_backupStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+        constrainLabel(m_backupStatusLabel);
+        cLay->addWidget(m_backupStatusLabel);
+
+        m_settingsStatusLabel = new QLabel(card);
+        m_settingsStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+        constrainLabel(m_settingsStatusLabel);
+        cLay->addWidget(m_settingsStatusLabel);
+
+        auto *signOutBtn = new QPushButton(QStringLiteral("Switch Calibre Server / Account"), card);
+        signOutBtn->setMinimumHeight(44);
+        connect(signOutBtn, &QPushButton::clicked, this, [this]() {
+            if (m_dimOverlay && m_dimOverlay->isVisible())
+                m_dimOverlay->hide();
+            if (m_stage)
+                m_stage->closeDocument();
+            m_rootStack->setCurrentIndex(0);
+            m_loginStepStack->setCurrentIndex(0);
+        });
+        cLay->addWidget(signOutBtn);
+
+        lay->addWidget(card);
+        lay->addStretch(1);
+        scroll->setWidget(page);
+        m_settingsPagesStack->addWidget(scroll);
+    }
+
+    connect(m_settingsNavList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row < 0 || row >= m_settingsPagesStack->count())
+            return;
+        m_settingsPagesStack->setCurrentIndex(row);
+        if (row == SettingsSources) {
+            refreshLnRepoCombo();
+            const QString libId = currentLnLibraryId();
+            const LibraryProfile *lib = m_cfg.findLibrary(libId);
+            if (m_lnRepoPlugins.isEmpty() && lib && !lib->repoUrls.isEmpty() && m_lnEngine) {
+                m_lnPluginStatusLabel->setText(QStringLiteral("Syncing plugin repository…"));
+                setLoading(true);
+                m_lnEngine->fetchRepository(libId, lib->repoUrls.first());
+            } else {
+                applyLnPluginFilter();
+            }
+            syncStageLibraryBrowser();
+        } else if (row == SettingsLibraries) {
+            refreshLibraryManagerList();
+        }
+    });
+    m_settingsNavList->setCurrentRow(SettingsSources);
+
+    return tab;
+}
+
+QWidget *ReadDeckWindow::createSourcesSettingsPage(QWidget *parent) {
+    auto *sub = new QWidget(parent);
+    auto *sl = new QVBoxLayout(sub);
+    sl->setContentsMargins(0, 0, 0, 0);
+    sl->setSpacing(8);
+
+    // Row 1: Filter + Persistent Language Filter + Alphabetical Sort + Collapsible Repos Toggle
+    auto *filterRow = new QHBoxLayout();
+    filterRow->setSpacing(6);
+
+    m_lnPluginFilterEdit = new QLineEdit(sub);
+    m_lnPluginFilterEdit->setPlaceholderText(QStringLiteral("Filter sources..."));
+    m_lnPluginFilterEdit->setMinimumHeight(40);
+    m_lnPluginFilterEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    connect(m_lnPluginFilterEdit, &QLineEdit::textChanged, this, [this]() { applyLnPluginFilter(); });
+
+    m_lnLangCombo = new QComboBox(sub);
+    m_lnLangCombo->setMinimumHeight(40);
+    m_lnLangCombo->setMinimumWidth(116);
+    m_lnLangCombo->setMaximumWidth(142);
+    m_lnLangCombo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_lnLangCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_lnLangCombo->setMinimumContentsLength(6);
+    m_lnLangCombo->addItem(QStringLiteral("All Langs"), QString());
+    connect(m_lnLangCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        const QString libId = currentLnLibraryId();
+        if (auto *lib = m_cfg.findLibraryMut(libId)) {
+            const QString lang = m_lnLangCombo->currentData().toString().trimmed();
+            if (lib->preferredLang != lang) {
+                lib->preferredLang = lang;
+                CalibreConfigStore::saveConfig(m_cfg);
+            }
+        }
+        applyLnPluginFilter();
+    });
+
+    m_lnSortBtn = new QPushButton(QStringLiteral("A–Z"), sub);
+    m_lnSortBtn->setMinimumHeight(40);
+    m_lnSortBtn->setMaximumWidth(96);
+    connect(m_lnSortBtn, &QPushButton::clicked, this, [this]() {
+        m_lnSortAlpha = !m_lnSortAlpha;
+        m_lnSortBtn->setText(m_lnSortAlpha ? QStringLiteral("A–Z") : QStringLiteral("Installed ↑"));
+        applyLnPluginFilter();
+    });
+
+    m_lnToggleReposBtn = new QPushButton(QStringLiteral("Repos ▾"), sub);
+    m_lnToggleReposBtn->setCheckable(true);
+    m_lnToggleReposBtn->setMinimumHeight(40);
+    m_lnToggleReposBtn->setMaximumWidth(96);
+    connect(m_lnToggleReposBtn, &QPushButton::toggled, this, [this](bool on) {
+        if (m_lnReposCard)
+            m_lnReposCard->setVisible(on);
+    });
+
+    filterRow->addWidget(m_lnPluginFilterEdit, 1);
+    filterRow->addWidget(m_lnLangCombo);
+    filterRow->addWidget(m_lnSortBtn);
+    filterRow->addWidget(m_lnToggleReposBtn);
+    sl->addLayout(filterRow);
+
+    // Collapsible Repository URL Card
+    m_lnReposCard = new QFrame(sub);
+    m_lnReposCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *rLay = new QVBoxLayout(m_lnReposCard);
+    rLay->setContentsMargins(10, 8, 10, 8);
+    rLay->setSpacing(6);
+
+    auto *addRepoRow = new QHBoxLayout();
+    addRepoRow->setSpacing(6);
+    m_lnRepoUrlEdit = new QLineEdit(m_lnReposCard);
+    m_lnRepoUrlEdit->setPlaceholderText(QStringLiteral("Paste LNReader plugins.min.json URL..."));
+    m_lnRepoUrlEdit->setMinimumHeight(38);
+    auto addRepoAction = [this]() {
+        const QString url = m_lnRepoUrlEdit->text().trimmed();
+        QString libId = currentLnLibraryId();
+        if (url.isEmpty())
+            return;
+        if (libId.isEmpty()) {
+            LibraryProfile ln;
+            ln.name = QStringLiteral("Light Novels");
+            ln.type = LibraryType::LnReader;
+            libId = addLibraryProfile(ln, false);
+        }
+        duoshared::DuoOskWatcher::hideOsk();
+        if (auto *lib = m_cfg.findLibraryMut(libId)) {
+            if (!lib->repoUrls.contains(url)) {
+                lib->repoUrls.append(url);
+                CalibreConfigStore::saveConfig(m_cfg);
+            }
+        }
+        m_lnRepoUrlEdit->clear();
+        refreshLnRepoCombo();
+        m_lnPluginStatusLabel->setText(QStringLiteral("Syncing plugin repository…"));
+        setLoading(true);
+        m_lnEngine->fetchRepository(libId, url);
+    };
+    connect(m_lnRepoUrlEdit, &QLineEdit::returnPressed, this, addRepoAction);
+
+    m_lnAddRepoBtn = new QPushButton(QStringLiteral("+ Add"), m_lnReposCard);
+    m_lnAddRepoBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_lnAddRepoBtn->setMinimumHeight(38);
+    connect(m_lnAddRepoBtn, &QPushButton::clicked, this, addRepoAction);
+    addRepoRow->addWidget(m_lnRepoUrlEdit, 1);
+    addRepoRow->addWidget(m_lnAddRepoBtn);
+    rLay->addLayout(addRepoRow);
+
+    auto *repoCtrlRow = new QHBoxLayout();
+    repoCtrlRow->setSpacing(6);
+    m_lnRepoCombo = new QComboBox(m_lnReposCard);
+    m_lnRepoCombo->setMinimumHeight(38);
+    constrainComboBox(m_lnRepoCombo, 8);
+
+    m_lnRefreshRepoBtn = new QPushButton(QStringLiteral("↻ Sync"), m_lnReposCard);
+    m_lnRefreshRepoBtn->setMinimumHeight(38);
+    connect(m_lnRefreshRepoBtn, &QPushButton::clicked, this, [this]() {
+        const QString libId = currentLnLibraryId();
+        const QString url = m_lnRepoCombo->currentData().toString().trimmed();
+        const QString effUrl = url.isEmpty() ? m_lnRepoCombo->currentText().trimmed() : url;
+        if (libId.isEmpty() || effUrl.isEmpty())
+            return;
+        m_lnPluginStatusLabel->setText(QStringLiteral("Refreshing plugins.min.json…"));
+        setLoading(true);
+        m_lnEngine->fetchRepository(libId, effUrl);
+    });
+
+    m_lnRemoveRepoBtn = new QPushButton(QStringLiteral("Remove"), m_lnReposCard);
+    m_lnRemoveRepoBtn->setObjectName(QStringLiteral("DangerButton"));
+    m_lnRemoveRepoBtn->setMinimumHeight(38);
+    connect(m_lnRemoveRepoBtn, &QPushButton::clicked, this, [this]() {
+        const QString libId = currentLnLibraryId();
+        const QString url = m_lnRepoCombo->currentData().toString().trimmed();
+        const QString effUrl = url.isEmpty() ? m_lnRepoCombo->currentText().trimmed() : url;
+        if (auto *lib = m_cfg.findLibraryMut(libId)) {
+            lib->repoUrls.removeAll(effUrl);
+            CalibreConfigStore::saveConfig(m_cfg);
+            refreshLnRepoCombo();
+        }
+    });
+
+    repoCtrlRow->addWidget(m_lnRepoCombo, 1);
+    repoCtrlRow->addWidget(m_lnRefreshRepoBtn);
+    repoCtrlRow->addWidget(m_lnRemoveRepoBtn);
+    rLay->addLayout(repoCtrlRow);
+    sl->addWidget(m_lnReposCard);
+
+    // Selected Source Touch Action Card
+    m_lnPluginDetailCard = new QFrame(sub);
+    m_lnPluginDetailCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *dLay = new QVBoxLayout(m_lnPluginDetailCard);
+    dLay->setContentsMargins(14, 12, 14, 12);
+    dLay->setSpacing(8);
+
+    m_lnPluginDetailTitle = new QLabel(QStringLiteral("Select a source on the top screen"), m_lnPluginDetailCard);
+    m_lnPluginDetailTitle->setObjectName(QStringLiteral("SectionHeading"));
+    constrainLabel(m_lnPluginDetailTitle);
+
+    m_lnPluginDetailMeta = new QLabel(
+        QStringLiteral("Tap a source on the top screen to inspect it, or double-tap any source to install / browse."),
+        m_lnPluginDetailCard);
+    m_lnPluginDetailMeta->setObjectName(QStringLiteral("SecondaryText"));
+    constrainLabel(m_lnPluginDetailMeta);
+
+    auto *actRow = new QHBoxLayout();
+    actRow->setSpacing(8);
+
+    m_lnInstallPluginBtn = new QPushButton(QStringLiteral("Install Source"), m_lnPluginDetailCard);
+    m_lnInstallPluginBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_lnInstallPluginBtn->setMinimumHeight(48);
+    m_lnInstallPluginBtn->setEnabled(false);
+    connect(m_lnInstallPluginBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_lnPluginsList->currentRow();
+        const QString libId = currentLnLibraryId();
+        if (row < 0 || row >= m_lnFilteredRepoPlugins.size() || libId.isEmpty())
+            return;
+        const auto meta = m_lnFilteredRepoPlugins.at(row);
+        m_lnPluginStatusLabel->setText(QStringLiteral("Downloading & verifying %1 in QuickJS…").arg(meta.name));
+        setLoading(true);
+        m_lnEngine->installPlugin(libId, meta);
+    });
+
+    m_lnBrowseThisPluginBtn = new QPushButton(QStringLiteral("Browse →"), m_lnPluginDetailCard);
+    m_lnBrowseThisPluginBtn->setMinimumHeight(48);
+    m_lnBrowseThisPluginBtn->setEnabled(false);
+    connect(m_lnBrowseThisPluginBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_lnPluginsList->currentRow();
+        if (row < 0 || row >= m_lnFilteredRepoPlugins.size())
+            return;
+        const auto &p = m_lnFilteredRepoPlugins.at(row);
+        if (!p.installed)
+            return;
+        switchTab(TabDiscover);
+        selectDiscoverSource(p.id, true);
+    });
+
+    m_lnUninstallPluginBtn = new QPushButton(QStringLiteral("Uninstall"), m_lnPluginDetailCard);
+    m_lnUninstallPluginBtn->setObjectName(QStringLiteral("DangerButton"));
+    m_lnUninstallPluginBtn->setMinimumHeight(48);
+    m_lnUninstallPluginBtn->setEnabled(false);
+    connect(m_lnUninstallPluginBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_lnPluginsList->currentRow();
+        const QString libId = currentLnLibraryId();
+        if (row < 0 || row >= m_lnFilteredRepoPlugins.size() || libId.isEmpty())
+            return;
+        m_lnEngine->uninstallPlugin(libId, m_lnFilteredRepoPlugins.at(row).id);
+    });
+
+    actRow->addWidget(m_lnInstallPluginBtn, 2);
+    actRow->addWidget(m_lnBrowseThisPluginBtn, 2);
+    actRow->addWidget(m_lnUninstallPluginBtn, 1);
+
+    dLay->addWidget(m_lnPluginDetailTitle);
+    dLay->addWidget(m_lnPluginDetailMeta);
+    dLay->addLayout(actRow);
+    sl->addWidget(m_lnPluginDetailCard);
+
+    // Local list (hidden in dual-screen mode since DSI-1 shows full-screen catalog!)
+    m_lnPluginsList = new QListWidget(sub);
+    constrainListWidget(m_lnPluginsList);
+    duoshared::attachAlphabetFastScroll(
+        m_lnPluginsList, QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex), 8);
+    connect(m_lnPluginsList, &QListWidget::currentRowChanged, this, [this](int row) {
+        updateSelectedLnPluginCard(row);
+        if (m_lastDualScreen && m_stage && row >= 0)
+            m_stage->setBrowserSelectedRow(row);
+    });
+    connect(m_lnPluginsList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (item)
+            activateLnPluginRow(m_lnPluginsList->row(item));
+    });
+    sl->addWidget(m_lnPluginsList, 1);
+
+    m_lnPluginStatusLabel = new QLabel(
+        QStringLiteral("No plugins are pre-installed. Tap Repos above to add a plugins.min.json URL."), sub);
+    m_lnPluginStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    constrainLabel(m_lnPluginStatusLabel);
+    sl->addWidget(m_lnPluginStatusLabel);
+    sl->addStretch(0);
+
+    return sub;
+}
+
+QWidget *ReadDeckWindow::createLibrariesSettingsPage(QWidget *parent) {
     auto *scroll = new QScrollArea(parent);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
@@ -2437,38 +3025,50 @@ QWidget *ReadDeckWindow::createLibraryManagerPane(QWidget *parent) {
     lay->setContentsMargins(4, 4, 4, 4);
     lay->setSpacing(8);
 
-    auto *hdrRow = new QHBoxLayout();
-    m_libManagerBackBtn = new QPushButton(QStringLiteral("← Back to Library"), pane);
-    m_libManagerBackBtn->setMinimumHeight(42);
-    connect(m_libManagerBackBtn, &QPushButton::clicked, this, [this]() { activateCurrentLibraryView(); });
-    auto *hdr = new QLabel(QStringLiteral("Manage Libraries (Unlimited Profiles)"), pane);
+    auto *hdr = new QLabel(QStringLiteral("Your Libraries (select to switch or delete)"), pane);
     hdr->setObjectName(QStringLiteral("SectionHeading"));
-    hdrRow->addWidget(m_libManagerBackBtn);
-    hdrRow->addWidget(hdr, 1);
-    lay->addLayout(hdrRow);
+    constrainLabel(hdr);
+    lay->addWidget(hdr);
 
     m_libManagerList = new QListWidget(pane);
-    m_libManagerList->setMaximumHeight(130);
-    duoshared::enableTouchScroll(m_libManagerList);
+    m_libManagerList->setMinimumHeight(110);
+    m_libManagerList->setMaximumHeight(150);
+    constrainListWidget(m_libManagerList);
     lay->addWidget(m_libManagerList);
 
-    auto *delRow = new QHBoxLayout();
-    m_libManagerStatusLabel = new QLabel(QStringLiteral("Create as many Calibre-Web, LNReader, or Local EPUB libraries as you want."), pane);
-    m_libManagerStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
-    m_libManagerStatusLabel->setWordWrap(true);
-    m_deleteLibBtn = new QPushButton(QStringLiteral("Delete Selected"), pane);
+    auto *actRow = new QHBoxLayout();
+    actRow->setSpacing(8);
+    m_setActiveLibBtn = new QPushButton(QStringLiteral("Open Selected"), pane);
+    m_setActiveLibBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_setActiveLibBtn->setMinimumHeight(44);
+    connect(m_setActiveLibBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_libManagerList->currentRow();
+        if (row >= 0 && row < m_cfg.libraries.size()) {
+            selectLibraryProfile(m_cfg.libraries.at(row).id);
+            switchTab(TabLibrary);
+        }
+    });
+
+    m_deleteLibBtn = new QPushButton(QStringLiteral("Delete Library"), pane);
     m_deleteLibBtn->setObjectName(QStringLiteral("DangerButton"));
-    m_deleteLibBtn->setMinimumHeight(40);
+    m_deleteLibBtn->setMinimumHeight(44);
     connect(m_deleteLibBtn, &QPushButton::clicked, this, [this]() {
         const int row = m_libManagerList->currentRow();
         if (row >= 0 && row < m_cfg.libraries.size()) {
+            const QString removedName = m_cfg.libraries.at(row).name;
             removeLibraryProfile(m_cfg.libraries.at(row).id);
             refreshLibraryManagerList();
+            m_libManagerStatusLabel->setText(QStringLiteral("Deleted library \"%1\".").arg(removedName));
         }
     });
-    delRow->addWidget(m_libManagerStatusLabel, 1);
-    delRow->addWidget(m_deleteLibBtn);
-    lay->addLayout(delRow);
+    actRow->addWidget(m_setActiveLibBtn, 2);
+    actRow->addWidget(m_deleteLibBtn, 1);
+    lay->addLayout(actRow);
+
+    m_libManagerStatusLabel = new QLabel(QStringLiteral("Add Calibre-Web, LNReader, or Local EPUB libraries below."), pane);
+    m_libManagerStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    constrainLabel(m_libManagerStatusLabel);
+    lay->addWidget(m_libManagerStatusLabel);
 
     auto *formCard = new QFrame(pane);
     formCard->setObjectName(QStringLiteral("CardFrame"));
@@ -2481,25 +3081,23 @@ QWidget *ReadDeckWindow::createLibraryManagerPane(QWidget *parent) {
     m_newLibNameEdit->setMinimumHeight(40);
 
     m_newLibTypeCombo = new QComboBox(formCard);
-    m_newLibTypeCombo->addItem(QStringLiteral("LNReader Plugins (plugins.min.json)"), QStringLiteral("lnreader"));
     m_newLibTypeCombo->addItem(QStringLiteral("Calibre-Web OPDS Server"), QStringLiteral("calibre"));
+    m_newLibTypeCombo->addItem(QStringLiteral("LNReader Plugins (plugins.min.json)"), QStringLiteral("lnreader"));
     m_newLibTypeCombo->addItem(QStringLiteral("Local EPUB Folder"), QStringLiteral("local"));
     constrainComboBox(m_newLibTypeCombo, 10);
 
     m_newLibUrlEdit = new QLineEdit(formCard);
-    m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Optional plugins.min.json URL (or add later)"));
+    m_newLibUrlEdit->setPlaceholderText(QStringLiteral("http://calibre.local:8083"));
     m_newLibUrlEdit->setMinimumHeight(40);
 
     m_newLibUserEdit = new QLineEdit(formCard);
     m_newLibUserEdit->setPlaceholderText(QStringLiteral("Calibre Username (optional)"));
     m_newLibUserEdit->setMinimumHeight(40);
-    m_newLibUserEdit->hide();
 
     m_newLibPassEdit = new QLineEdit(formCard);
     m_newLibPassEdit->setPlaceholderText(QStringLiteral("Calibre Password (optional)"));
     m_newLibPassEdit->setEchoMode(QLineEdit::Password);
     m_newLibPassEdit->setMinimumHeight(40);
-    m_newLibPassEdit->hide();
 
     connect(m_newLibTypeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         const auto t = parseLibraryType(m_newLibTypeCombo->currentData().toString());
@@ -2550,7 +3148,7 @@ QWidget *ReadDeckWindow::createLibraryManagerPane(QWidget *parent) {
         m_newLibPassEdit->clear();
         addLibraryProfile(p, true);
         refreshLibraryManagerList();
-        activateCurrentLibraryView();
+        m_libManagerStatusLabel->setText(QStringLiteral("Created & activated library \"%1\".").arg(p.name));
     });
 
     grid->addWidget(new QLabel(QStringLiteral("Name"), formCard), 0, 0);
@@ -2566,220 +3164,6 @@ QWidget *ReadDeckWindow::createLibraryManagerPane(QWidget *parent) {
     lay->addStretch(1);
 
     scroll->setWidget(pane);
-    return scroll;
-}
-
-QWidget *ReadDeckWindow::createSettingsTab() {
-    auto *scroll = new QScrollArea(this);
-    scroll->setObjectName(QStringLiteral("PageContainer"));
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
-    duoshared::enableTouchScroll(scroll);
-
-    auto *tab = new QWidget(scroll);
-    tab->setObjectName(QStringLiteral("ScrollContent"));
-    auto *lay = new QVBoxLayout(tab);
-    lay->setContentsMargins(10, 8, 10, 8);
-    lay->setSpacing(10);
-
-    auto *card = new QFrame(tab);
-    card->setObjectName(QStringLiteral("CardFrame"));
-    auto *grid = new QGridLayout(card);
-    grid->setContentsMargins(16, 14, 16, 14);
-    grid->setSpacing(10);
-
-    m_stickCombo = new QComboBox(card);
-    m_stickCombo->addItem(QStringLiteral("Right Stick scrolls (Left Stick disabled)"), QStringLiteral("right"));
-    m_stickCombo->addItem(QStringLiteral("Left Stick scrolls (Right Stick disabled)"), QStringLiteral("left"));
-    m_stickCombo->addItem(QStringLiteral("Off (Joystick scroll disabled)"), QStringLiteral("off"));
-    duoshared::enableTouchCombo(m_stickCombo);
-    {
-        const int idx = m_stickCombo->findData(scrollStickKey(parseScrollStick(m_cfg.scrollStick)));
-        if (idx >= 0) m_stickCombo->setCurrentIndex(idx);
-    }
-    connect(m_stickCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        m_cfg.scrollStick = m_stickCombo->currentData().toString();
-        CalibreConfigStore::saveConfig(m_cfg);
-        updateSettingsLabels();
-    });
-
-    m_dpadModeCombo = new QComboBox(card);
-    m_dpadModeCombo->addItem(QStringLiteral("Smooth Scroll (Hold Up/Down — Default)"), QStringLiteral("smooth"));
-    m_dpadModeCombo->addItem(QStringLiteral("Page Step (Jump on Tap)"), QStringLiteral("page"));
-    m_dpadModeCombo->addItem(QStringLiteral("Off (D-Pad Up/Down disabled)"), QStringLiteral("off"));
-    duoshared::enableTouchCombo(m_dpadModeCombo);
-    {
-        const int idx = m_dpadModeCombo->findData(dpadScrollModeKey(parseDpadScrollMode(m_cfg.dpadScrollMode)));
-        if (idx >= 0) m_dpadModeCombo->setCurrentIndex(idx);
-    }
-    connect(m_dpadModeCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        m_cfg.dpadScrollMode = m_dpadModeCombo->currentData().toString();
-        CalibreConfigStore::saveConfig(m_cfg);
-        updateSettingsLabels();
-    });
-
-    m_continuousScrollCheck = new QCheckBox(
-        QStringLiteral("Continuous multi-chapter scroll (pre-buffer prev && next chapters seamlessly)"), card);
-    m_continuousScrollCheck->setChecked(m_cfg.continuousScroll);
-    connect(m_continuousScrollCheck, &QCheckBox::toggled, this, [this](bool on) {
-        m_cfg.continuousScroll = on;
-        CalibreConfigStore::saveConfig(m_cfg);
-        if (m_stage) m_stage->setContinuousScrollEnabled(on);
-        updateSettingsLabels();
-    });
-
-    m_scrollSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
-    m_scrollSpeedSlider->setRange(1, 10);
-    m_scrollSpeedSlider->setValue(m_cfg.scrollSpeed);
-    m_scrollSpeedLabel = new QLabel(card);
-    connect(m_scrollSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_cfg.scrollSpeed = val;
-        CalibreConfigStore::saveConfig(m_cfg);
-        updateSettingsLabels();
-    });
-
-    m_stickAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
-    m_stickAccelSlider->setRange(0, 100);
-    m_stickAccelSlider->setValue(m_cfg.stickAcceleration);
-    m_stickAccelLabel = new QLabel(card);
-    connect(m_stickAccelSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_cfg.stickAcceleration = val;
-        CalibreConfigStore::saveConfig(m_cfg);
-        updateSettingsLabels();
-    });
-
-    m_fontSizeSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
-    m_fontSizeSlider->setRange(16, 36);
-    m_fontSizeSlider->setValue(m_cfg.fontSizePx);
-    m_fontSizeLabel = new QLabel(card);
-    connect(m_fontSizeSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_cfg.fontSizePx = val;
-        CalibreConfigStore::saveConfig(m_cfg);
-        if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
-        updateSettingsLabels();
-    });
-
-    m_lineHeightSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
-    m_lineHeightSlider->setRange(125, 200);
-    m_lineHeightSlider->setValue(m_cfg.lineHeightPct);
-    m_lineHeightLabel = new QLabel(card);
-    connect(m_lineHeightSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_cfg.lineHeightPct = val;
-        CalibreConfigStore::saveConfig(m_cfg);
-        if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
-        updateSettingsLabels();
-    });
-
-    m_readerThemeCombo = new QComboBox(card);
-    m_readerThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
-    m_readerThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
-    m_readerThemeCombo->addItem(QStringLiteral("Warm Sepia"), QStringLiteral("sepia"));
-    m_readerThemeCombo->addItem(QStringLiteral("Crisp Paper"), QStringLiteral("paper"));
-    duoshared::enableTouchCombo(m_readerThemeCombo);
-    {
-        const int idx = m_readerThemeCombo->findData(m_cfg.readerTheme);
-        if (idx >= 0) m_readerThemeCombo->setCurrentIndex(idx);
-    }
-    connect(m_readerThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        m_cfg.readerTheme = m_readerThemeCombo->currentData().toString();
-        CalibreConfigStore::saveConfig(m_cfg);
-        if (m_stage) m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
-    });
-
-    m_appThemeCombo = new QComboBox(card);
-    m_appThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
-    m_appThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
-    duoshared::enableTouchCombo(m_appThemeCombo);
-    m_appThemeCombo->setCurrentIndex(duoshared::parseThemeMode(m_cfg.themeMode) == duoshared::ThemeMode::Midnight ? 1 : 0);
-    connect(m_appThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        m_cfg.themeMode = m_appThemeCombo->currentData().toString();
-        CalibreConfigStore::saveConfig(m_cfg);
-        applyTheme(duoshared::parseThemeMode(m_cfg.themeMode));
-    });
-
-    m_mirrorOskCheck = new QCheckBox(QStringLiteral("Mirror bottom on-screen keyboard to top display"), card);
-    m_mirrorOskCheck->setChecked(m_cfg.mirrorOskToTop);
-    connect(m_mirrorOskCheck, &QCheckBox::toggled, this, [this](bool on) {
-        m_cfg.mirrorOskToTop = on;
-        CalibreConfigStore::saveConfig(m_cfg);
-        syncOskUiState();
-    });
-
-    m_autoSyncCheck = new QCheckBox(QStringLiteral("Sync read status & progress automatically"), card);
-    m_autoSyncCheck->setChecked(m_cfg.autoSyncReadState);
-    connect(m_autoSyncCheck, &QCheckBox::toggled, this, [this](bool on) {
-        m_cfg.autoSyncReadState = on;
-        CalibreConfigStore::saveConfig(m_cfg);
-    });
-
-    m_settingsSslCheck = new QCheckBox(QStringLiteral("Allow self-signed HTTPS certificates"), card);
-    m_settingsSslCheck->setChecked(m_cfg.allowSelfSignedSsl);
-    connect(m_settingsSslCheck, &QCheckBox::toggled, this, [this](bool on) {
-        m_cfg.allowSelfSignedSsl = on;
-        if (m_selfSignedCheck && m_selfSignedCheck->isChecked() != on) {
-            QSignalBlocker b(m_selfSignedCheck);
-            m_selfSignedCheck->setChecked(on);
-        }
-        CalibreConfigStore::saveConfig(m_cfg);
-        if (m_client) m_client->setConfig(m_cfg);
-        if (m_lnEngine) m_lnEngine->setAllowSelfSignedSsl(on);
-    });
-
-    int r = 0;
-    grid->addWidget(new QLabel(QStringLiteral("Analog Stick Scroll"), card), r, 0);
-    grid->addWidget(m_stickCombo, r++, 1, 1, 2);
-    grid->addWidget(new QLabel(QStringLiteral("D-Pad Up / Down"), card), r, 0);
-    grid->addWidget(m_dpadModeCombo, r++, 1, 1, 2);
-    grid->addWidget(m_continuousScrollCheck, r++, 0, 1, 3);
-    grid->addWidget(new QLabel(QStringLiteral("Scroll Speed"), card), r, 0);
-    grid->addWidget(m_scrollSpeedSlider, r, 1);
-    grid->addWidget(m_scrollSpeedLabel, r++, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Stick Acceleration"), card), r, 0);
-    grid->addWidget(m_stickAccelSlider, r, 1);
-    grid->addWidget(m_stickAccelLabel, r++, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Font Size"), card), r, 0);
-    grid->addWidget(m_fontSizeSlider, r, 1);
-    grid->addWidget(m_fontSizeLabel, r++, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Line Height"), card), r, 0);
-    grid->addWidget(m_lineHeightSlider, r, 1);
-    grid->addWidget(m_lineHeightLabel, r++, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Reader Theme"), card), r, 0);
-    grid->addWidget(m_readerThemeCombo, r++, 1, 1, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Deck UI Theme"), card), r, 0);
-    grid->addWidget(m_appThemeCombo, r++, 1, 1, 2);
-    grid->addWidget(m_mirrorOskCheck, r++, 0, 1, 3);
-    grid->addWidget(m_autoSyncCheck, r++, 0, 1, 3);
-    grid->addWidget(m_settingsSslCheck, r++, 0, 1, 3);
-    lay->addWidget(card);
-
-    auto *footRow = new QHBoxLayout();
-    m_settingsStatusLabel = new QLabel(tab);
-    m_settingsStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
-    m_settingsStatusLabel->setWordWrap(true);
-    auto *mgrBtn = new QPushButton(QStringLiteral("Manage Libraries"), tab);
-    mgrBtn->setMinimumHeight(46);
-    connect(mgrBtn, &QPushButton::clicked, this, [this]() {
-        switchTab(TabLibrary);
-        refreshLibraryManagerList();
-        m_libraryModeStack->setCurrentIndex(3);
-    });
-    auto *signOutBtn = new QPushButton(QStringLiteral("Switch Server / Account"), tab);
-    signOutBtn->setMinimumHeight(46);
-    connect(signOutBtn, &QPushButton::clicked, this, [this]() {
-        if (m_dimOverlay && m_dimOverlay->isVisible())
-            m_dimOverlay->hide();
-        if (m_stage)
-            m_stage->closeDocument();
-        m_rootStack->setCurrentIndex(0);
-        m_loginStepStack->setCurrentIndex(0);
-    });
-    footRow->addWidget(m_settingsStatusLabel, 1);
-    footRow->addWidget(mgrBtn);
-    footRow->addWidget(signOutBtn);
-    lay->addLayout(footRow);
-    lay->addStretch(1);
-
-    scroll->setWidget(tab);
     return scroll;
 }
 
@@ -2804,6 +3188,7 @@ QString ReadDeckWindow::addLibraryProfile(const LibraryProfile &profile, bool ac
     }
     CalibreConfigStore::saveConfig(m_cfg);
     rebuildLibrarySwitcherBar();
+    refreshLibraryManagerList();
     updateSettingsLabels();
     if (activate)
         activateCurrentLibraryView();
@@ -2818,7 +3203,9 @@ bool ReadDeckWindow::removeLibraryProfile(const QString &libraryId) {
                 m_cfg.activeLibraryId = m_cfg.libraries.isEmpty() ? QString() : m_cfg.libraries.first().id;
             CalibreConfigStore::saveConfig(m_cfg);
             rebuildLibrarySwitcherBar();
+            refreshLibraryManagerList();
             updateSettingsLabels();
+            activateCurrentLibraryView();
             return true;
         }
     }
@@ -2831,11 +3218,12 @@ void ReadDeckWindow::selectLibraryProfile(const QString &libraryId) {
     m_cfg.activeLibraryId = libraryId;
     CalibreConfigStore::saveConfig(m_cfg);
     rebuildLibrarySwitcherBar();
+    refreshLibraryManagerList();
     activateCurrentLibraryView();
 }
 
 void ReadDeckWindow::rebuildLibrarySwitcherBar() {
-    if (!m_libraryBarLay)
+    if (!m_libraryBarLay || !m_libraryBarWrap)
         return;
     while (QLayoutItem *item = m_libraryBarLay->takeAt(0)) {
         if (QWidget *w = item->widget()) {
@@ -2847,13 +3235,19 @@ void ReadDeckWindow::rebuildLibrarySwitcherBar() {
     }
     m_libraryTabButtons.clear();
 
+    // Hide redundant switcher strip when user only has 1 library (saves 44px vertical space!)
+    if (m_cfg.libraries.size() <= 1) {
+        m_libraryBarWrap->hide();
+        return;
+    }
+
     for (const auto &lib : m_cfg.libraries) {
         const QString badge = (lib.type == LibraryType::LnReader)
                                   ? QStringLiteral("📖 ")
                                   : ((lib.type == LibraryType::LocalEpubs) ? QStringLiteral("📁 ") : QStringLiteral("📚 "));
         auto *btn = new QPushButton(badge + lib.name, m_libraryBarWrap);
         btn->setCheckable(true);
-        btn->setMinimumHeight(38);
+        btn->setMinimumHeight(36);
         btn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         btn->setChecked(lib.id == m_cfg.activeLibraryId);
         const QString libId = lib.id;
@@ -2863,21 +3257,19 @@ void ReadDeckWindow::rebuildLibrarySwitcherBar() {
         m_libraryBarLay->addWidget(btn, 1);
         m_libraryTabButtons.append(btn);
     }
-
-    m_manageLibrariesBtn = new QPushButton(QStringLiteral("+ Libraries"), m_libraryBarWrap);
-    m_manageLibrariesBtn->setMinimumHeight(38);
-    connect(m_manageLibrariesBtn, &QPushButton::clicked, this, [this]() {
-        refreshLibraryManagerList();
-        m_libraryModeStack->setCurrentIndex(3);
-    });
-    m_libraryBarLay->addWidget(m_manageLibrariesBtn);
+    m_libraryBarWrap->show();
 }
 
 void ReadDeckWindow::refreshLibraryManagerList() {
     if (!m_libManagerList)
         return;
     m_libManagerList->clear();
-    for (const auto &lib : m_cfg.libraries) {
+    int activeRow = 0;
+    for (int i = 0; i < m_cfg.libraries.size(); ++i) {
+        const auto &lib = m_cfg.libraries.at(i);
+        const bool isActive = (lib.id == m_cfg.activeLibraryId);
+        if (isActive)
+            activeRow = i;
         QString desc = libraryTypeLabel(lib.type);
         if (lib.type == LibraryType::CalibreOpds)
             desc += QStringLiteral(" · ") + lib.serverUrl;
@@ -2887,8 +3279,16 @@ void ReadDeckWindow::refreshLibraryManagerList() {
                         .arg(CalibreConfigStore::loadInstalledPlugins(lib.id).size());
         else
             desc += QStringLiteral(" · ") + (lib.localDir.isEmpty() ? CalibreConfigStore::offlineBooksDir() : lib.localDir);
-        m_libManagerList->addItem(QStringLiteral("%1 (%2)").arg(lib.name, desc));
+        const QString activeTag = isActive ? QStringLiteral(" [Active]") : QString();
+        auto *it = new QListWidgetItem(QStringLiteral("%1%2  ·  %3").arg(lib.name, activeTag, desc), m_libManagerList);
+        it->setSizeHint(QSize(0, 48));
     }
+    if (m_libManagerList->count() > 0)
+        m_libManagerList->setCurrentRow(activeRow);
+    if (m_setActiveLibBtn)
+        m_setActiveLibBtn->setEnabled(m_libManagerList->count() > 0);
+    if (m_deleteLibBtn)
+        m_deleteLibBtn->setEnabled(m_libManagerList->count() > 0);
 }
 
 void ReadDeckWindow::activateCurrentLibraryView() {
@@ -2914,15 +3314,16 @@ void ReadDeckWindow::activateCurrentLibraryView() {
         refreshLnRepoCombo();
         refreshLnInstalledPluginsUi();
         refreshLnSavedNovels();
-        if (m_lnInstalledPlugins.isEmpty() && m_lnSavedNovels.isEmpty())
-            switchLnSubPage(3); // Guide user straight to Plugins & Repos when empty
-        else
-            switchLnSubPage(0);
+        switchLnLibrarySubPage(0);
+        if (m_lnInstalledPlugins.isEmpty() && m_lnAllSavedNovels.isEmpty())
+            openSettingsCategory(SettingsSources);
     } else {
         m_libraryModeStack->setCurrentIndex(2);
         refreshLocalEpubsList();
     }
+    updateDualScreenListVisibility();
     updateSettingsLabels();
+    syncStageLibraryBrowser();
 }
 
 void ReadDeckWindow::refreshLocalEpubsList() {
@@ -2943,11 +3344,149 @@ void ReadDeckWindow::refreshLocalEpubsList() {
     }
     if (!m_localEpubBooks.isEmpty())
         m_localEpubsList->setCurrentRow(0);
+    else
+        updateLocalEpubPreviewCard(-1);
     syncStageLibraryBrowser();
 }
 
 // ---------------------------------------------------------------------------
-// LNReader Library UI & Engine Wiring
+// Bottom-Deck Preview Card Updaters
+// ---------------------------------------------------------------------------
+
+void ReadDeckWindow::updateCalibrePreviewCard(int row) {
+    if (!m_calibrePreviewTitle)
+        return;
+    if (row < 0 || row >= m_books.size()) {
+        m_calibrePreviewTitle->setText(QStringLiteral("No books shown"));
+        m_calibrePreviewMeta->setText(QStringLiteral("Browse Catalog, New, Offline Copies, or search above."));
+        m_bookSummaryLabel->setText(QString());
+        m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+        return;
+    }
+    const auto &b = m_books.at(row);
+    m_calibrePreviewTitle->setText(b.displayTitle());
+    QStringList meta;
+    if (!b.author.isEmpty()) meta.append(b.author);
+    if (b.isSubsection) meta.append(QStringLiteral("Shelf"));
+    if (b.isDownloadedOffline) meta.append(QStringLiteral("Offline Ready"));
+    if (b.isRead) meta.append(QStringLiteral("✓ Read"));
+    else if (b.lastChapter > 0) meta.append(QStringLiteral("Ch %1").arg(b.lastChapter + 1));
+    m_calibrePreviewMeta->setText(meta.isEmpty() ? QStringLiteral("Calibre-Web OPDS") : meta.join(QStringLiteral("  ·  ")));
+    m_bookSummaryLabel->setText(b.summary.isEmpty()
+                                    ? QStringLiteral("Tap Open Book below (or double-tap on top screen) to start reading.")
+                                    : b.summary.left(260));
+    const QString key = b.uniqueKey();
+    if (m_coverPixmaps.contains(key))
+        m_calibrePreviewCover->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(88, 128), 8));
+    else
+        m_calibrePreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+}
+
+void ReadDeckWindow::updateLnSavedPreviewCard(int row) {
+    const bool valid = (row >= 0 && row < m_lnSavedNovels.size());
+    if (m_lnOpenSavedBtn) m_lnOpenSavedBtn->setEnabled(valid);
+    if (m_lnOpenChaptersBtn) m_lnOpenChaptersBtn->setEnabled(valid);
+    if (m_lnRemoveSavedBtn) m_lnRemoveSavedBtn->setEnabled(valid);
+    if (!m_lnSavedPreviewTitle)
+        return;
+    if (!valid) {
+        m_lnSavedPreviewTitle->setText(m_lnAllSavedNovels.isEmpty()
+                                           ? QStringLiteral("No saved novels yet")
+                                           : QStringLiteral("No novels match this filter"));
+        m_lnSavedPreviewMeta->setText(m_lnAllSavedNovels.isEmpty()
+                                          ? QStringLiteral("Open Discover to browse sources or search novels.")
+                                          : QStringLiteral("Try switching filter to All above."));
+        m_lnSavedPreviewSummary->setText(QStringLiteral("Double-tap any novel on the top screen to open its chapter list."));
+        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+        if (m_lnOpenSavedBtn) m_lnOpenSavedBtn->setText(QStringLiteral("▶ Continue"));
+        return;
+    }
+    const auto &n = m_lnSavedNovels.at(row);
+    m_lnSavedPreviewTitle->setText(n.displayTitle());
+    QStringList meta;
+    if (!n.pluginName.isEmpty()) meta.append(n.pluginName);
+    if (!n.author.isEmpty()) meta.append(n.author);
+    if (!n.status.isEmpty() && n.status != QLatin1String("Unknown")) meta.append(n.status);
+    if (!n.chapters.isEmpty())
+        meta.append(QStringLiteral("%1 ch (%2 unread)").arg(n.chapters.size()).arg(n.unreadCount()));
+    m_lnSavedPreviewMeta->setText(meta.join(QStringLiteral("  ·  ")));
+    m_lnSavedPreviewSummary->setText(n.summary.isEmpty()
+                                         ? QStringLiteral("Tap Chapters to browse all chapters, or Continue to resume reading.")
+                                         : n.summary.left(260));
+    const QString key = n.uniqueKey();
+    if (m_coverPixmaps.contains(key))
+        m_lnSavedPreviewCover->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(88, 128), 8));
+    else
+        m_lnSavedPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(76, duoshared::AppId::DuoRead));
+    if (m_lnOpenSavedBtn) {
+        if (!n.chapters.isEmpty() && n.lastChapter > 0)
+            m_lnOpenSavedBtn->setText(QStringLiteral("▶ Resume Ch %1").arg(n.lastChapter + 1));
+        else
+            m_lnOpenSavedBtn->setText(QStringLiteral("▶ Read Ch 1"));
+    }
+}
+
+void ReadDeckWindow::updateLocalEpubPreviewCard(int row) {
+    const bool valid = (row >= 0 && row < m_localEpubBooks.size());
+    if (m_localOpenBtn) m_localOpenBtn->setEnabled(valid);
+    if (!m_localPreviewTitle)
+        return;
+    if (!valid) {
+        m_localPreviewTitle->setText(QStringLiteral("No local EPUB files found"));
+        m_localPreviewMeta->setText(QStringLiteral("Copy .epub files into ~/.local/share/duoread/books and tap Rescan Folder."));
+        return;
+    }
+    const auto &b = m_localEpubBooks.at(row);
+    m_localPreviewTitle->setText(b.displayTitle());
+    m_localPreviewMeta->setText(QStringLiteral("%1\n%2")
+                                    .arg(b.lastChapter > 0 ? QStringLiteral("Resume Chapter %1").arg(b.lastChapter + 1)
+                                                           : QStringLiteral("Ready to read offline"),
+                                         b.offlineEpubPath));
+}
+
+void ReadDeckWindow::updateDiscoverPreviewCard(int row) {
+    const bool valid = (row >= 0 && row < m_discoverNovels.size());
+    if (m_discoverOpenBtn) m_discoverOpenBtn->setEnabled(valid);
+    if (!m_discoverPreviewTitle)
+        return;
+    if (!valid) {
+        m_discoverPreviewTitle->setText(QStringLiteral("Select a novel on the top screen"));
+        m_discoverPreviewMeta->setText(QStringLiteral("Tap any source above for Popular/Latest, or type a search query."));
+        m_discoverPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(48, duoshared::AppId::DuoRead));
+        return;
+    }
+    const auto &n = m_discoverNovels.at(row);
+    m_discoverPreviewTitle->setText(n.displayTitle());
+    QStringList meta;
+    if (!n.pluginName.isEmpty()) meta.append(n.pluginName);
+    if (n.inLibrary) meta.append(QStringLiteral("★ In Library"));
+    m_discoverPreviewMeta->setText(meta.isEmpty() ? n.path : meta.join(QStringLiteral("  ·  ")));
+    const QString key = n.uniqueKey();
+    if (m_coverPixmaps.contains(key))
+        m_discoverPreviewCover->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(56, 82), 6));
+    else
+        m_discoverPreviewCover->setPixmap(duoshared::renderDualScreenAppIconPixmap(48, duoshared::AppId::DuoRead));
+}
+
+void ReadDeckWindow::updateLnDetailChapterActionButton() {
+    if (!m_lnReadChapterBtn)
+        return;
+    if (m_lnActiveNovel.chapters.isEmpty()) {
+        m_lnReadChapterBtn->setEnabled(false);
+        m_lnReadChapterBtn->setText(QStringLiteral("▶ Read Chapter"));
+        return;
+    }
+    m_lnReadChapterBtn->setEnabled(true);
+    const int visRow = m_lnChaptersList ? m_lnChaptersList->currentRow() : -1;
+    const int chIdx = (visRow >= 0 && visRow < m_lnVisibleChapterIndices.size())
+                          ? m_lnVisibleChapterIndices.at(visRow)
+                          : std::clamp(m_lnActiveNovel.lastChapter, 0, static_cast<int>(m_lnActiveNovel.chapters.size()) - 1);
+    const QString label = duoshared::fuzzyChapterJumpLabel(m_lnActiveNovel.chapters.at(chIdx).name, chIdx);
+    m_lnReadChapterBtn->setText(QStringLiteral("▶ Read %1").arg(label));
+}
+
+// ---------------------------------------------------------------------------
+// LNReader Library, Discover & Engine Wiring
 // ---------------------------------------------------------------------------
 
 QString ReadDeckWindow::currentLnLibraryId() const {
@@ -2961,57 +3500,79 @@ QString ReadDeckWindow::currentLnLibraryId() const {
     return {};
 }
 
-void ReadDeckWindow::switchLnSubPage(int idx) {
+void ReadDeckWindow::openSettingsCategory(int catIdx) {
+    switchTab(TabSettings);
+    if (m_settingsNavList && catIdx >= 0 && catIdx < m_settingsNavList->count())
+        m_settingsNavList->setCurrentRow(catIdx);
+}
+
+void ReadDeckWindow::switchLnLibrarySubPage(int idx) {
     if (!m_lnSubStack)
         return;
-    if (idx >= 0 && idx <= 3)
-        m_lnPrevSubPage = idx;
-    m_lnSubStack->setCurrentIndex(std::clamp(idx, 0, 4));
-    m_lnMyNovelsBtn->setChecked(idx == 0);
-    m_lnBrowseBtn->setChecked(idx == 1);
-    m_lnGlobalSearchBtn->setChecked(idx == 2);
-    m_lnPluginsBtn->setChecked(idx == 3);
-    if (idx == 0) {
+    m_lnSubStack->setCurrentIndex(std::clamp(idx, 0, 1));
+    if (idx == 0)
         refreshLnSavedNovels();
-    } else if (idx == 1) {
-        refreshLnInstalledPluginsUi();
-        if (m_lnBrowseNovels.isEmpty() && !m_lnInstalledPlugins.isEmpty())
-            loadLnBrowsePage(1);
-    } else if (idx == 3) {
-        refreshLnRepoCombo();
-        // Auto-sync configured repo on first visit if plugin catalog isn't loaded yet!
-        const QString libId = currentLnLibraryId();
-        const LibraryProfile *lib = m_cfg.findLibrary(libId);
-        if (m_lnRepoPlugins.isEmpty() && lib && !lib->repoUrls.isEmpty() && m_lnEngine) {
-            m_lnPluginStatusLabel->setText(QStringLiteral("Syncing plugin repository…"));
-            setLoading(true);
-            m_lnEngine->fetchRepository(libId, lib->repoUrls.first());
-        } else {
-            applyLnPluginFilter();
-        }
-    }
     updateDualScreenListVisibility();
     syncStageLibraryBrowser();
 }
 
 void ReadDeckWindow::refreshLnSavedNovels() {
     const QString libId = currentLnLibraryId();
-    m_lnSavedNovels = libId.isEmpty() ? QVector<LnNovel>{} : CalibreConfigStore::loadLnNovels(libId);
+    m_lnAllSavedNovels = libId.isEmpty() ? QVector<LnNovel>{} : CalibreConfigStore::loadLnNovels(libId);
+    applyLnSavedFilterAndSort();
+}
+
+void ReadDeckWindow::applyLnSavedFilterAndSort() {
+    m_lnSavedNovels.clear();
     m_lnSavedList->clear();
-    for (const auto &n : m_lnSavedNovels) {
-        auto *item = new QListWidgetItem(duoshared::placeholderCoverIcon(kListCoverW, 6),
-                                         formatLnNovelLine(n, true), m_lnSavedList);
-        item->setSizeHint(QSize(0, 74));
-        if (m_client && !n.cover.isEmpty())
-            m_client->requestCover(n.uniqueKey(), n.cover);
+
+    for (const auto &n : m_lnAllSavedNovels) {
+        if (m_lnSavedFilterMode == 1 && n.unreadCount() <= 0)
+            continue;
+        if (m_lnSavedFilterMode == 2) {
+            bool hasCached = false;
+            for (const auto &ch : n.chapters) {
+                if (ch.downloaded) { hasCached = true; break; }
+            }
+            if (!hasCached)
+                continue;
+        }
+        if (m_lnSavedFilterMode == 3 && n.lastReadEpochMs <= 0)
+            continue;
+        m_lnSavedNovels.append(n);
     }
+
+    std::sort(m_lnSavedNovels.begin(), m_lnSavedNovels.end(),
+              [this](const LnNovel &a, const LnNovel &b) {
+                  if (m_lnSavedSortRecent || m_lnSavedFilterMode == 3) {
+                      if (a.lastReadEpochMs != b.lastReadEpochMs)
+                          return a.lastReadEpochMs > b.lastReadEpochMs;
+                  }
+                  return a.displayTitle().compare(b.displayTitle(), Qt::CaseInsensitive) < 0;
+              });
+
+    for (const auto &n : m_lnSavedNovels) {
+        const QString key = n.uniqueKey();
+        const QIcon ic = m_coverPixmaps.contains(key)
+                             ? QIcon(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(kListCoverW, kListCoverH), 6))
+                             : duoshared::placeholderCoverIcon(kListCoverW, 6);
+        auto *item = new QListWidgetItem(ic, formatLnNovelLine(n, true), m_lnSavedList);
+        item->setSizeHint(QSize(0, 74));
+        if (m_client && !n.cover.isEmpty() && !m_coverPixmaps.contains(key))
+            m_client->requestCover(key, n.cover);
+    }
+
     if (!m_lnSavedNovels.isEmpty()) {
         m_lnSavedList->setCurrentRow(0);
-        m_lnSavedStatusLabel->setText(QStringLiteral("%1 saved novels in library").arg(m_lnSavedNovels.size()));
+        updateLnSavedPreviewCard(0);
+        m_lnSavedStatusLabel->setText(QStringLiteral("%1 of %2 saved novels shown")
+                                          .arg(m_lnSavedNovels.size())
+                                          .arg(m_lnAllSavedNovels.size()));
     } else {
-        m_lnOpenSavedBtn->setEnabled(false);
-        m_lnRemoveSavedBtn->setEnabled(false);
-        m_lnSavedStatusLabel->setText(QStringLiteral("No saved novels yet. Browse installed plugins or add a repo under Plugins & Repos."));
+        updateLnSavedPreviewCard(-1);
+        m_lnSavedStatusLabel->setText(m_lnAllSavedNovels.isEmpty()
+                                          ? QStringLiteral("No saved novels yet. Open Discover to browse or search.")
+                                          : QStringLiteral("No novels match this filter (%1 total in library).").arg(m_lnAllSavedNovels.size()));
     }
     syncStageLibraryBrowser();
 }
@@ -3020,21 +3581,117 @@ void ReadDeckWindow::refreshLnInstalledPluginsUi() {
     const QString libId = currentLnLibraryId();
     m_lnInstalledPlugins = libId.isEmpty() ? QVector<LnPluginMeta>{} : CalibreConfigStore::loadInstalledPlugins(libId);
 
-    if (m_lnPluginSelector) {
-        const QString prevId = m_lnPluginSelector->currentData().toString();
-        QSignalBlocker block(m_lnPluginSelector);
-        m_lnPluginSelector->clear();
-        for (const auto &p : m_lnInstalledPlugins)
-            m_lnPluginSelector->addItem(QStringLiteral("%1 (%2)").arg(p.name, p.lang.isEmpty() ? QStringLiteral("Multi") : p.lang), p.id);
-        const int idx = m_lnPluginSelector->findData(prevId);
-        if (idx >= 0)
-            m_lnPluginSelector->setCurrentIndex(idx);
+    // If selected Discover source was uninstalled, revert cleanly to Global ("")
+    if (!m_discoverSourceId.isEmpty()) {
+        bool stillPresent = false;
+        for (const auto &p : m_lnInstalledPlugins) {
+            if (p.id == m_discoverSourceId) { stillPresent = true; break; }
+        }
+        if (!stillPresent)
+            m_discoverSourceId.clear();
     }
+    rebuildDiscoverSourceChips();
 
     if (m_lnRepoPlugins.isEmpty() && !m_lnInstalledPlugins.isEmpty())
         m_lnRepoPlugins = m_lnInstalledPlugins;
     rebuildLnLangCombo();
     applyLnPluginFilter();
+}
+
+void ReadDeckWindow::rebuildDiscoverSourceChips() {
+    if (!m_discoverSourcesGrid || !m_discoverSourcesWrap)
+        return;
+    while (QLayoutItem *it = m_discoverSourcesGrid->takeAt(0)) {
+        if (QWidget *w = it->widget()) {
+            w->hide();
+            w->setParent(nullptr);
+            w->deleteLater();
+        }
+        delete it;
+    }
+    m_discoverSourceButtons.clear();
+
+    if (m_lnInstalledPlugins.isEmpty()) {
+        auto *emptyBtn = new QPushButton(QStringLiteral("+ Install Sources in Settings → Sources & Repos"), m_discoverSourcesWrap);
+        emptyBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        emptyBtn->setMinimumHeight(46);
+        connect(emptyBtn, &QPushButton::clicked, this, [this]() { openSettingsCategory(SettingsSources); });
+        m_discoverSourcesGrid->addWidget(emptyBtn, 0, 0, 1, 3);
+        m_discoverSourceButtons.append(emptyBtn);
+        return;
+    }
+
+    constexpr int kCols = 3;
+    int idx = 0;
+    auto addChip = [&](const QString &label, const QString &pluginId) {
+        auto *btn = new QPushButton(label, m_discoverSourcesWrap);
+        btn->setCheckable(true);
+        btn->setMinimumHeight(42);
+        btn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        btn->setChecked(m_discoverSourceId == pluginId);
+        connect(btn, &QPushButton::clicked, this, [this, pluginId]() {
+            selectDiscoverSource(pluginId, true);
+        });
+        m_discoverSourcesGrid->addWidget(btn, idx / kCols, idx % kCols);
+        m_discoverSourceButtons.append(btn);
+        ++idx;
+    };
+
+    addChip(QStringLiteral("🌐 All Sources (%1)").arg(m_lnInstalledPlugins.size()), QString());
+    for (const auto &p : m_lnInstalledPlugins) {
+        const QString langTag = p.lang.isEmpty() ? QString() : (QStringLiteral(" · ") + p.lang.left(2).toUpper());
+        addChip(p.name + langTag, p.id);
+    }
+}
+
+void ReadDeckWindow::selectDiscoverSource(const QString &pluginId, bool reload) {
+    m_discoverSourceId = pluginId;
+    rebuildDiscoverSourceChips();
+    if (reload)
+        loadDiscoverFeed(1);
+}
+
+void ReadDeckWindow::loadDiscoverFeed(int pageNo) {
+    const QString libId = currentLnLibraryId();
+    if (libId.isEmpty() || m_lnInstalledPlugins.isEmpty()) {
+        m_discoverStatusLabel->setText(QStringLiteral("No sources installed yet. Tap ⚙ Sources above to add a repo & install."));
+        return;
+    }
+    m_discoverPage = std::max(1, pageNo);
+    if (m_discoverPrevBtn) m_discoverPrevBtn->setEnabled(m_discoverPage > 1);
+    if (m_discoverPageLabel) m_discoverPageLabel->setText(QStringLiteral("Page %1").arg(m_discoverPage));
+
+    m_discoverNovels.clear();
+    m_discoverList->clear();
+    updateDiscoverPreviewCard(-1);
+    setLoading(true);
+
+    if (m_discoverSourceId.isEmpty()) {
+        // Consolidated Global Mode across ALL installed sources!
+        if (!m_discoverQuery.isEmpty()) {
+            m_discoverStatusLabel->setText(QStringLiteral("Global Search \"%1\" across %2 sources…")
+                                               .arg(m_discoverQuery)
+                                               .arg(m_lnInstalledPlugins.size()));
+            m_lnEngine->globalSearch(libId, m_discoverQuery);
+        } else {
+            m_discoverStatusLabel->setText(QStringLiteral("Global Browse (%1 · Page %2) across %3 sources…")
+                                               .arg(m_discoverLatest ? QStringLiteral("Latest") : QStringLiteral("Popular"))
+                                               .arg(m_discoverPage)
+                                               .arg(m_lnInstalledPlugins.size()));
+            m_lnEngine->globalBrowse(libId, m_discoverPage, m_discoverLatest);
+        }
+    } else {
+        if (!m_discoverQuery.isEmpty()) {
+            m_discoverStatusLabel->setText(QStringLiteral("Searching \"%1\" (page %2)…").arg(m_discoverQuery).arg(m_discoverPage));
+            m_lnEngine->searchNovels(libId, m_discoverSourceId, m_discoverQuery, m_discoverPage);
+        } else {
+            m_discoverStatusLabel->setText(QStringLiteral("Loading %1 page %2…")
+                                               .arg(m_discoverLatest ? QStringLiteral("latest") : QStringLiteral("popular"))
+                                               .arg(m_discoverPage));
+            m_lnEngine->fetchPopularNovels(libId, m_discoverSourceId, m_discoverPage, m_discoverLatest);
+        }
+    }
+    syncStageLibraryBrowser();
 }
 
 void ReadDeckWindow::refreshLnRepoCombo() {
@@ -3052,8 +3709,8 @@ void ReadDeckWindow::refreshLnRepoCombo() {
         }
     }
     if (m_lnToggleReposBtn) {
-        m_lnToggleReposBtn->setText(repoCount > 0 ? QStringLiteral("Repos (%1) ▾").arg(repoCount)
-                                                  : QStringLiteral("+ Repo ▾"));
+        m_lnToggleReposBtn->setText(repoCount > 0 ? QStringLiteral("Repos (%1)").arg(repoCount)
+                                                  : QStringLiteral("+ Repo"));
         const bool expand = (repoCount == 0);
         if (m_lnReposCard && expand && !m_lnReposCard->isVisible()) {
             m_lnToggleReposBtn->setChecked(true);
@@ -3068,7 +3725,12 @@ void ReadDeckWindow::refreshLnRepoCombo() {
 void ReadDeckWindow::rebuildLnLangCombo() {
     if (!m_lnLangCombo)
         return;
-    const QString prevLang = m_lnLangCombo->currentData().toString();
+    const QString libId = currentLnLibraryId();
+    const LibraryProfile *lib = m_cfg.findLibrary(libId);
+    QString desiredLang = m_lnLangCombo->currentData().toString().trimmed();
+    if (desiredLang.isEmpty() && lib && !lib->preferredLang.isEmpty())
+        desiredLang = lib->preferredLang.trimmed();
+
     QSet<QString> langSet;
     for (const auto &p : m_lnRepoPlugins) {
         const QString l = p.lang.trimmed();
@@ -3087,7 +3749,7 @@ void ReadDeckWindow::rebuildLnLangCombo() {
     m_lnLangCombo->addItem(QStringLiteral("All Langs"), QString());
     for (const QString &l : langs)
         m_lnLangCombo->addItem(l, l);
-    const int idx = m_lnLangCombo->findData(prevLang);
+    const int idx = m_lnLangCombo->findData(desiredLang);
     m_lnLangCombo->setCurrentIndex(idx >= 0 ? idx : 0);
 }
 
@@ -3135,11 +3797,9 @@ void ReadDeckWindow::activateLnPluginRow(int row) {
     m_lnPluginsList->setCurrentRow(row);
     const auto &p = m_lnFilteredRepoPlugins.at(row);
     if (p.installed && !p.hasUpdate) {
-        // Double-tapping an installed source opens Browse Sources directly on that plugin!
         if (m_lnBrowseThisPluginBtn)
             m_lnBrowseThisPluginBtn->click();
     } else {
-        // Double-tapping an uninstalled (or outdated) source installs/updates it immediately!
         if (m_lnInstallPluginBtn)
             m_lnInstallPluginBtn->click();
     }
@@ -3177,7 +3837,6 @@ void ReadDeckWindow::applyLnPluginFilter() {
         m_lnFilteredRepoPlugins.append(p);
     }
 
-    // Alphabetical A-Z sort (default) or Installed-first + A-Z
     std::sort(m_lnFilteredRepoPlugins.begin(), m_lnFilteredRepoPlugins.end(),
               [this](const LnPluginMeta &a, const LnPluginMeta &b) {
                   if (!m_lnSortAlpha && a.installed != b.installed)
@@ -3204,38 +3863,22 @@ void ReadDeckWindow::applyLnPluginFilter() {
     syncStageLibraryBrowser();
 }
 
-void ReadDeckWindow::loadLnBrowsePage(int pageNo) {
-    const QString libId = currentLnLibraryId();
-    const QString pluginId = m_lnPluginSelector ? m_lnPluginSelector->currentData().toString() : QString();
-    if (libId.isEmpty() || pluginId.isEmpty()) {
-        m_lnBrowseStatusLabel->setText(QStringLiteral("No plugin installed yet. Add a repository under Plugins & Repos."));
-        return;
-    }
-    m_lnBrowsePage = std::max(1, pageNo);
-    m_lnBrowsePrevBtn->setEnabled(m_lnBrowsePage > 1);
-    m_lnBrowseNovels.clear();
-    m_lnBrowseList->clear();
-    m_lnBrowseOpenBtn->setEnabled(false);
-    setLoading(true);
-    if (!m_lnBrowseSearchQuery.isEmpty()) {
-        m_lnBrowseStatusLabel->setText(QStringLiteral("Searching \"%1\" (page %2)…").arg(m_lnBrowseSearchQuery).arg(m_lnBrowsePage));
-        m_lnEngine->searchNovels(libId, pluginId, m_lnBrowseSearchQuery, m_lnBrowsePage);
-    } else {
-        m_lnBrowseStatusLabel->setText(QStringLiteral("Loading %1 page %2…")
-                                           .arg(m_lnBrowseLatest ? QStringLiteral("latest") : QStringLiteral("popular"))
-                                           .arg(m_lnBrowsePage));
-        m_lnEngine->fetchPopularNovels(libId, pluginId, m_lnBrowsePage, m_lnBrowseLatest);
-    }
-}
-
-void ReadDeckWindow::openLnNovelDetail(const LnNovel &novel) {
+void ReadDeckWindow::openLnNovelDetail(const LnNovel &novel, int returnTab) {
     m_lnActiveNovel = novel;
-    if (m_lnSubStack->currentIndex() != 4)
-        m_lnPrevSubPage = m_lnSubStack->currentIndex();
-    m_lnSubStack->setCurrentIndex(4);
+    m_lnDetailReturnTab = returnTab;
+    if (m_tabStack->currentIndex() != TabLibrary) {
+        m_tabStack->setCurrentIndex(TabLibrary);
+        m_headerBar->setActiveTab(TabLibrary);
+    }
+    if (m_libraryModeStack->currentIndex() != 1)
+        m_libraryModeStack->setCurrentIndex(1);
+    m_lnSubStack->setCurrentIndex(1);
+    m_lnChFilterMode = 0;
+    if (m_lnChFilterAllBtn) m_lnChFilterAllBtn->setChecked(true);
+    if (m_lnChFilterUnreadBtn) m_lnChFilterUnreadBtn->setChecked(false);
+    if (m_lnChFilterCachedBtn) m_lnChFilterCachedBtn->setChecked(false);
     populateLnNovelDetailUi();
-    if (m_stage && !m_stage->hasOpenDocument())
-        m_stage->showLnNovelIdle(novel);
+    updateDualScreenListVisibility();
     setLoading(true);
     m_lnEngine->fetchNovelDetails(novel.libraryId, novel.pluginId, novel.path);
 }
@@ -3245,15 +3888,47 @@ void ReadDeckWindow::populateLnNovelDetailUi() {
     QStringList meta;
     if (!m_lnActiveNovel.pluginName.isEmpty()) meta.append(m_lnActiveNovel.pluginName);
     if (!m_lnActiveNovel.author.isEmpty()) meta.append(m_lnActiveNovel.author);
-    if (!m_lnActiveNovel.status.isEmpty()) meta.append(m_lnActiveNovel.status);
-    meta.append(QStringLiteral("%1 chapters").arg(m_lnActiveNovel.chapters.size()));
-    m_lnDetailMetaLabel->setText(meta.join(QStringLiteral(" · ")));
+    if (!m_lnActiveNovel.status.isEmpty() && m_lnActiveNovel.status != QLatin1String("Unknown"))
+        meta.append(m_lnActiveNovel.status);
+    meta.append(QStringLiteral("%1 ch (%2 unread)").arg(m_lnActiveNovel.chapters.size()).arg(m_lnActiveNovel.unreadCount()));
+    m_lnDetailMetaLabel->setText(meta.join(QStringLiteral("  ·  ")));
+
+    QString body = m_lnActiveNovel.summary.trimmed();
+    if (!m_lnActiveNovel.genres.trimmed().isEmpty()) {
+        body = QStringLiteral("Genres: %1\n%2")
+                   .arg(m_lnActiveNovel.genres.trimmed(),
+                        body.isEmpty() ? QStringLiteral("Drag the top screen's side bar to jump chapters.") : body);
+    } else if (body.isEmpty()) {
+        body = QStringLiteral("Tap a chapter on the top screen, or drag the right side bar to fuzzy-jump chapters.");
+    }
+    m_lnDetailSummaryLabel->setText(body.left(320));
     m_lnToggleLibraryBtn->setText(m_lnActiveNovel.inLibrary ? QStringLiteral("★ In Library") : QStringLiteral("+ Library"));
 
+    const QString key = m_lnActiveNovel.uniqueKey();
+    if (m_coverPixmaps.contains(key)) {
+        m_lnDetailCoverLabel->setPixmap(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(80, 116), 8));
+    } else {
+        m_lnDetailCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(68, duoshared::AppId::DuoRead));
+        if (m_client && !m_lnActiveNovel.cover.isEmpty())
+            m_client->requestCover(key, m_lnActiveNovel.cover);
+    }
+    rebuildVisibleChaptersList();
+}
+
+void ReadDeckWindow::rebuildVisibleChaptersList() {
+    m_lnVisibleChapterIndices.clear();
     m_lnChaptersList->clear();
-    for (int i = 0; i < m_lnActiveNovel.chapters.size(); ++i) {
-        const auto &ch = m_lnActiveNovel.chapters.at(i);
-        QString label = ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(i + 1) : ch.name;
+
+    const int total = m_lnActiveNovel.chapters.size();
+    for (int k = 0; k < total; ++k) {
+        const int idx = m_lnChSortDesc ? (total - 1 - k) : k;
+        const auto &ch = m_lnActiveNovel.chapters.at(idx);
+        if (m_lnChFilterMode == 1 && ch.read)
+            continue;
+        if (m_lnChFilterMode == 2 && !ch.downloaded)
+            continue;
+        m_lnVisibleChapterIndices.append(idx);
+        QString label = ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(idx + 1) : ch.name;
         QStringList tags;
         if (ch.read) tags.append(QStringLiteral("✓ Read"));
         if (ch.downloaded) tags.append(QStringLiteral("[Cached]"));
@@ -3263,13 +3938,18 @@ void ReadDeckWindow::populateLnNovelDetailUi() {
         auto *it = new QListWidgetItem(label, m_lnChaptersList);
         it->setSizeHint(QSize(0, 48));
     }
-    if (!m_lnActiveNovel.chapters.isEmpty()) {
-        const int row = std::clamp(m_lnActiveNovel.lastChapter, 0, static_cast<int>(m_lnActiveNovel.chapters.size()) - 1);
-        m_lnChaptersList->setCurrentRow(row);
-        m_lnReadChapterBtn->setEnabled(true);
-    } else {
-        m_lnReadChapterBtn->setEnabled(false);
+
+    if (!m_lnVisibleChapterIndices.isEmpty()) {
+        int selVisRow = 0;
+        for (int r = 0; r < m_lnVisibleChapterIndices.size(); ++r) {
+            if (m_lnVisibleChapterIndices.at(r) == m_lnActiveNovel.lastChapter) {
+                selVisRow = r;
+                break;
+            }
+        }
+        m_lnChaptersList->setCurrentRow(selVisRow);
     }
+    updateLnDetailChapterActionButton();
     syncStageLibraryBrowser();
 }
 
@@ -3293,6 +3973,8 @@ void ReadDeckWindow::startReadingLnNovel(const LnNovel &novel, int chapterIdx, d
 
     m_cfg.lastBookKey = m_currentBook.uniqueKey();
     CalibreConfigStore::saveConfig(m_cfg);
+    if (m_lnReadingNovel.inLibrary)
+        CalibreConfigStore::saveLnNovel(m_lnReadingNovel);
 
     if (m_stage) {
         m_stage->setReaderAppearance(parseReaderTheme(m_cfg.readerTheme), m_cfg.fontSizePx, m_cfg.lineHeightPct);
@@ -3302,6 +3984,77 @@ void ReadDeckWindow::startReadingLnNovel(const LnNovel &novel, int chapterIdx, d
     switchTab(TabReader);
     refreshBookmarksList();
     updateReaderDeckLabels();
+}
+
+void ReadDeckWindow::exportLocalBackup() {
+    const QString outDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/duoread");
+    QDir().mkpath(outDir);
+    const QString outPath = outDir + QStringLiteral("/backup.json");
+
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("exportedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+
+    auto loadRaw = [](const QString &p) -> QJsonObject {
+        QFile f(p);
+        return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject{};
+    };
+    root.insert(QStringLiteral("config"), loadRaw(CalibreConfigStore::configPath()));
+    root.insert(QStringLiteral("readingState"), loadRaw(CalibreConfigStore::statePath()));
+
+    QJsonObject lnNovelsByLib;
+    for (const auto &lib : m_cfg.libraries) {
+        if (lib.type == LibraryType::LnReader)
+            lnNovelsByLib.insert(lib.id, loadRaw(CalibreConfigStore::lnReaderLibraryNovelsFile(lib.id)));
+    }
+    root.insert(QStringLiteral("lnNovels"), lnNovelsByLib);
+
+    QSaveFile f(outPath);
+    if (f.open(QIODevice::WriteOnly)) {
+        const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        if (f.write(bytes) == bytes.size() && f.commit()) {
+            if (m_backupStatusLabel)
+                m_backupStatusLabel->setText(QStringLiteral("Backup saved to %1").arg(outPath));
+            return;
+        }
+    }
+    if (m_backupStatusLabel)
+        m_backupStatusLabel->setText(QStringLiteral("Backup export failed."));
+}
+
+void ReadDeckWindow::importLocalBackup() {
+    const QString inPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
+                           QStringLiteral("/duoread/backup.json");
+    QFile f(inPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (m_backupStatusLabel)
+            m_backupStatusLabel->setText(QStringLiteral("No backup found at %1").arg(inPath));
+        return;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    auto writeRaw = [](const QString &p, const QJsonObject &obj) {
+        if (obj.isEmpty())
+            return;
+        QDir().mkpath(QFileInfo(p).absolutePath());
+        QSaveFile sf(p);
+        if (sf.open(QIODevice::WriteOnly)) {
+            const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+            if (sf.write(bytes) == bytes.size())
+                sf.commit();
+        }
+    };
+    writeRaw(CalibreConfigStore::configPath(), root.value(QStringLiteral("config")).toObject());
+    writeRaw(CalibreConfigStore::statePath(), root.value(QStringLiteral("readingState")).toObject());
+    const QJsonObject lnMap = root.value(QStringLiteral("lnNovels")).toObject();
+    for (auto it = lnMap.begin(); it != lnMap.end(); ++it)
+        writeRaw(CalibreConfigStore::lnReaderLibraryNovelsFile(it.key()), it.value().toObject());
+
+    m_cfg = CalibreConfigStore::loadConfig();
+    rebuildLibrarySwitcherBar();
+    refreshLibraryManagerList();
+    refreshLnSavedNovels();
+    if (m_backupStatusLabel)
+        m_backupStatusLabel->setText(QStringLiteral("Restored backup from %1").arg(inPath));
 }
 
 // --- LNReader Engine Signal Handlers ---
@@ -3355,26 +4108,87 @@ void ReadDeckWindow::onLnNovelsListed(const QString &libraryId,
                                       bool ok,
                                       const QVector<LnNovel> &novels,
                                       const QString &error) {
-    Q_UNUSED(pluginId);
     setLoading(false);
     if (libraryId != currentLnLibraryId())
         return;
+    if (!m_discoverSourceId.isEmpty() && pluginId != m_discoverSourceId)
+        return;
     if (!ok) {
-        m_lnBrowseStatusLabel->setText(QStringLiteral("Source error: ") + error);
+        m_discoverStatusLabel->setText(QStringLiteral("Source error: ") + error);
         return;
     }
-    m_lnBrowseNovels = novels;
-    m_lnBrowseList->clear();
-    for (const auto &n : m_lnBrowseNovels) {
-        auto *item = new QListWidgetItem(duoshared::placeholderCoverIcon(kListCoverW, 6),
-                                         formatLnNovelLine(n, false), m_lnBrowseList);
+    m_discoverNovels = novels;
+    m_discoverList->clear();
+    for (const auto &n : m_discoverNovels) {
+        const QString key = n.uniqueKey();
+        const QIcon ic = m_coverPixmaps.contains(key)
+                             ? QIcon(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(kListCoverW, kListCoverH), 6))
+                             : duoshared::placeholderCoverIcon(kListCoverW, 6);
+        auto *item = new QListWidgetItem(ic, formatLnNovelLine(n, false), m_discoverList);
         item->setSizeHint(QSize(0, 74));
-        if (m_client && !n.cover.isEmpty())
-            m_client->requestCover(n.uniqueKey(), n.cover);
+        if (m_client && !n.cover.isEmpty() && !m_coverPixmaps.contains(key))
+            m_client->requestCover(key, n.cover);
     }
-    if (!m_lnBrowseNovels.isEmpty())
-        m_lnBrowseList->setCurrentRow(0);
-    m_lnBrowseStatusLabel->setText(QStringLiteral("%1 · Page %2 (%3 novels)").arg(mode).arg(pageNo).arg(novels.size()));
+    if (!m_discoverNovels.isEmpty()) {
+        m_discoverList->setCurrentRow(0);
+        updateDiscoverPreviewCard(0);
+    } else {
+        updateDiscoverPreviewCard(-1);
+    }
+    m_discoverStatusLabel->setText(QStringLiteral("%1 · Page %2 (%3 novels)").arg(mode).arg(pageNo).arg(novels.size()));
+    syncStageLibraryBrowser();
+}
+
+void ReadDeckWindow::onLnGlobalBrowseChunk(const QString &libraryId,
+                                           const QString &pluginId,
+                                           const QString &pluginName,
+                                           int pageNo,
+                                           bool showLatest,
+                                           const QVector<LnNovel> &novels) {
+    Q_UNUSED(pluginId);
+    Q_UNUSED(pluginName);
+    if (libraryId != currentLnLibraryId() || !m_discoverSourceId.isEmpty() || !m_discoverQuery.isEmpty())
+        return;
+    if (pageNo != m_discoverPage || showLatest != m_discoverLatest)
+        return;
+    for (const auto &n : novels) {
+        m_discoverNovels.append(n);
+        const QString key = n.uniqueKey();
+        const QIcon ic = m_coverPixmaps.contains(key)
+                             ? QIcon(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(kListCoverW, kListCoverH), 6))
+                             : duoshared::placeholderCoverIcon(kListCoverW, 6);
+        auto *item = new QListWidgetItem(ic, formatLnNovelLine(n, true), m_discoverList);
+        item->setSizeHint(QSize(0, 74));
+        if (m_client && !n.cover.isEmpty() && !m_coverPixmaps.contains(key))
+            m_client->requestCover(key, n.cover);
+    }
+    if (m_discoverList->currentRow() < 0 && !m_discoverNovels.isEmpty()) {
+        m_discoverList->setCurrentRow(0);
+        updateDiscoverPreviewCard(0);
+    }
+    syncStageLibraryBrowser();
+}
+
+void ReadDeckWindow::onLnGlobalBrowseFinished(const QString &libraryId,
+                                              int pageNo,
+                                              bool showLatest,
+                                              int totalNovels,
+                                              int okSources,
+                                              int failedSources) {
+    setLoading(false);
+    if (libraryId != currentLnLibraryId() || !m_discoverSourceId.isEmpty() || !m_discoverQuery.isEmpty())
+        return;
+    const QString mode = showLatest ? QStringLiteral("Latest") : QStringLiteral("Popular");
+    if (failedSources > 0) {
+        m_discoverStatusLabel->setText(
+            QStringLiteral("Global %1 · Page %2 · %3 novels (%4/%5 sources ok)")
+                .arg(mode).arg(pageNo).arg(totalNovels).arg(okSources).arg(okSources + failedSources));
+    } else {
+        m_discoverStatusLabel->setText(
+            QStringLiteral("Global %1 · Page %2 · %3 novels from %4 %5")
+                .arg(mode).arg(pageNo).arg(totalNovels).arg(okSources)
+                .arg(okSources == 1 ? QStringLiteral("source") : QStringLiteral("sources")));
+    }
     syncStageLibraryBrowser();
 }
 
@@ -3384,26 +4198,32 @@ void ReadDeckWindow::onLnGlobalSearchChunk(const QString &libraryId,
                                            const QVector<LnNovel> &novels) {
     Q_UNUSED(pluginId);
     Q_UNUSED(pluginName);
-    if (libraryId != currentLnLibraryId())
+    if (libraryId != currentLnLibraryId() || !m_discoverSourceId.isEmpty() || m_discoverQuery.isEmpty())
         return;
     for (const auto &n : novels) {
-        m_lnGlobalNovels.append(n);
-        auto *item = new QListWidgetItem(duoshared::placeholderCoverIcon(kListCoverW, 6),
-                                         formatLnNovelLine(n, true), m_lnGlobalList);
+        m_discoverNovels.append(n);
+        const QString key = n.uniqueKey();
+        const QIcon ic = m_coverPixmaps.contains(key)
+                             ? QIcon(duoshared::roundedCoverPixmap(m_coverPixmaps.value(key), QSize(kListCoverW, kListCoverH), 6))
+                             : duoshared::placeholderCoverIcon(kListCoverW, 6);
+        auto *item = new QListWidgetItem(ic, formatLnNovelLine(n, true), m_discoverList);
         item->setSizeHint(QSize(0, 74));
-        if (m_client && !n.cover.isEmpty())
-            m_client->requestCover(n.uniqueKey(), n.cover);
+        if (m_client && !n.cover.isEmpty() && !m_coverPixmaps.contains(key))
+            m_client->requestCover(key, n.cover);
     }
-    if (m_lnGlobalList->currentRow() < 0 && !m_lnGlobalNovels.isEmpty())
-        m_lnGlobalList->setCurrentRow(0);
+    if (m_discoverList->currentRow() < 0 && !m_discoverNovels.isEmpty()) {
+        m_discoverList->setCurrentRow(0);
+        updateDiscoverPreviewCard(0);
+    }
     syncStageLibraryBrowser();
 }
 
 void ReadDeckWindow::onLnGlobalSearchFinished(const QString &libraryId, int totalMatches) {
     setLoading(false);
-    if (libraryId != currentLnLibraryId())
+    if (libraryId != currentLnLibraryId() || !m_discoverSourceId.isEmpty() || m_discoverQuery.isEmpty())
         return;
-    m_lnGlobalStatusLabel->setText(QStringLiteral("Found %1 matches across installed plugins.").arg(totalMatches));
+    m_discoverStatusLabel->setText(QStringLiteral("Found %1 matches across installed sources.").arg(totalMatches));
+    syncStageLibraryBrowser();
 }
 
 void ReadDeckWindow::onLnNovelDetailsLoaded(const QString &libraryId,
@@ -3422,8 +4242,6 @@ void ReadDeckWindow::onLnNovelDetailsLoaded(const QString &libraryId,
     if (m_lnActiveNovel.uniqueKey() == novel.uniqueKey()) {
         m_lnActiveNovel = novel;
         populateLnNovelDetailUi();
-        if (m_stage && !m_stage->hasOpenDocument())
-            m_stage->showLnNovelIdle(novel);
     }
     if (novel.inLibrary)
         refreshLnSavedNovels();
@@ -3462,11 +4280,19 @@ void ReadDeckWindow::onLnChapterPrefetched(const QString &novelKey,
         m_lnReadingNovel.chapters[chapterIndex].downloaded = true;
     if (m_lnActiveNovel.uniqueKey() == novelKey && chapterIndex >= 0 && chapterIndex < m_lnActiveNovel.chapters.size()) {
         m_lnActiveNovel.chapters[chapterIndex].downloaded = true;
-        if (chapterIndex < m_lnChaptersList->count()) {
-            const auto &ch = m_lnActiveNovel.chapters.at(chapterIndex);
-            QString lbl = ch.name;
-            if (!lbl.contains(QLatin1String("[Cached]")))
-                m_lnChaptersList->item(chapterIndex)->setText(lbl + QStringLiteral("  ·  [Cached]"));
+        for (int r = 0; r < m_lnVisibleChapterIndices.size(); ++r) {
+            if (m_lnVisibleChapterIndices.at(r) == chapterIndex && r < m_lnChaptersList->count()) {
+                QString lbl = m_lnChaptersList->item(r)->text();
+                if (!lbl.contains(QLatin1String("[Cached]"))) {
+                    lbl += QStringLiteral("  ·  [Cached]");
+                    m_lnChaptersList->item(r)->setText(lbl);
+                    if (m_stage && m_lastDualScreen && m_tabStack->currentIndex() == TabLibrary &&
+                        m_libraryModeStack->currentIndex() == 1 && m_lnSubStack->currentIndex() == 1) {
+                        m_stage->updateBrowserItemText(r, lbl);
+                    }
+                }
+                break;
+            }
         }
     }
     if (m_stage)
@@ -3489,7 +4315,7 @@ void ReadDeckWindow::onStageChapterContentRequested(const QString &bookKey, int 
 }
 
 // ---------------------------------------------------------------------------
-// Theme, Calibre-Web OPDS, EPUB & Reader Deck Controls
+// Theme, Dual-Screen Stage Sync, Calibre-Web OPDS, EPUB & Reader Deck Controls
 // ---------------------------------------------------------------------------
 
 void ReadDeckWindow::applyTheme(duoshared::ThemeMode mode) {
@@ -3499,201 +4325,246 @@ void ReadDeckWindow::applyTheme(duoshared::ThemeMode mode) {
 }
 
 void ReadDeckWindow::updateDualScreenListVisibility() {
-    // In dual-screen mode, DSI-1 displays the giant full-height Plugins & Sources gallery,
-    // so hiding the cramped bottom duplicate list gives DP-1 spacious touch controls & action cards!
-    if (m_lnPluginsList)
-        m_lnPluginsList->setVisible(!m_lastDualScreen);
+    // Option 2 Dual-Screen Architecture:
+    // Top screen (DSI-1) ALWAYS displays the full-height content lists/chapters/sources,
+    // so hiding EVERY duplicate list on DP-1 gives a spacious, zero-overflow control workbench!
+    const bool showLocalLists = !m_lastDualScreen;
+    for (QListWidget *lw : {m_booksList, m_lnSavedList, m_lnChaptersList, m_localEpubsList, m_discoverList, m_lnPluginsList}) {
+        if (lw)
+            lw->setVisible(showLocalLists);
+    }
+    if (m_calibrePreviewCard) m_calibrePreviewCard->setVisible(m_lastDualScreen);
+    if (m_lnSavedPreviewCard) m_lnSavedPreviewCard->setVisible(m_lastDualScreen);
+    if (m_localPreviewCard) m_localPreviewCard->setVisible(m_lastDualScreen);
+    if (m_lnDetailCard) m_lnDetailCard->setVisible(m_lastDualScreen);
 }
 
 void ReadDeckWindow::syncStageLibraryBrowser() {
-    if (!m_stage || !m_lastDualScreen || m_stage->hasOpenDocument())
+    if (!m_stage || !m_lastDualScreen)
         return;
-    if (!m_rootStack || m_rootStack->currentIndex() != 1)
+    if (!m_rootStack || m_rootStack->currentIndex() != 1 || !m_tabStack)
         return;
-    if (!m_tabStack || m_tabStack->currentIndex() != TabLibrary)
+
+    const int tab = m_tabStack->currentIndex();
+    if (tab == TabReader) {
+        m_stage->showActiveReaderIfOpen();
         return;
+    }
 
     const LibraryProfile *lib = m_cfg.activeLibrary();
     const QString libName = lib ? lib->name : QStringLiteral("Library");
-    const int mode = m_libraryModeStack ? m_libraryModeStack->currentIndex() : 0;
 
     QVector<StageListEntry> entries;
     QString kicker = libName;
     QString title;
     int selRow = -1;
-    bool alpha = true;
+    StageScrollIndexMode idxMode = StageScrollIndexMode::Alpha;
     bool covers = true;
 
-    if (mode == 0) {
-        // Calibre-Web OPDS
-        kicker = QStringLiteral("CALIBRE-WEB  ·  %1").arg(libName);
-        title = QStringLiteral("Catalog (%1 items)").arg(m_books.size());
-        alpha = (m_activeCatalogMode != QLatin1String("new"));
-        selRow = m_booksList ? m_booksList->currentRow() : 0;
-        entries.reserve(m_books.size());
-        for (const auto &b : m_books) {
-            const QString line = formatBookListLine(b);
+    if (tab == TabDiscover) {
+        QString srcName = QStringLiteral("All Sources");
+        if (!m_discoverSourceId.isEmpty()) {
+            for (const auto &p : m_lnInstalledPlugins) {
+                if (p.id == m_discoverSourceId) { srcName = p.name; break; }
+            }
+        }
+        kicker = QStringLiteral("DISCOVER  ·  %1").arg(srcName);
+        if (!m_discoverQuery.isEmpty()) {
+            title = QStringLiteral("Search \"%1\" (%2 results)").arg(m_discoverQuery).arg(m_discoverNovels.size());
+        } else {
+            title = QStringLiteral("%1 · Page %2 (%3 novels)")
+                        .arg(m_discoverLatest ? QStringLiteral("Latest") : QStringLiteral("Popular"))
+                        .arg(m_discoverPage)
+                        .arg(m_discoverNovels.size());
+        }
+        idxMode = StageScrollIndexMode::Off;
+        selRow = m_discoverList ? m_discoverList->currentRow() : 0;
+        entries.reserve(m_discoverNovels.size());
+        const bool showSrcTag = m_discoverSourceId.isEmpty();
+        for (const auto &n : m_discoverNovels) {
+            const QString line = formatLnNovelLine(n, showSrcTag);
             const int nl = line.indexOf(QLatin1Char('\n'));
             entries.append(StageListEntry{
                 nl >= 0 ? line.left(nl) : line,
                 nl >= 0 ? line.mid(nl + 1) : QString(),
-                b.uniqueKey(),
-                b.coverUrl,
-            });
+                n.uniqueKey(), n.cover});
         }
-    } else if (mode == 1) {
-        const int sub = m_lnSubStack ? m_lnSubStack->currentIndex() : 0;
-        kicker = QStringLiteral("LNREADER  ·  %1").arg(libName);
-        if (sub == 0) {
-            title = QStringLiteral("My Novels (%1)").arg(m_lnSavedNovels.size());
-            selRow = m_lnSavedList ? m_lnSavedList->currentRow() : 0;
-            for (const auto &n : m_lnSavedNovels) {
-                const QString line = formatLnNovelLine(n, true);
-                const int nl = line.indexOf(QLatin1Char('\n'));
-                entries.append(StageListEntry{
-                    nl >= 0 ? line.left(nl) : line,
-                    nl >= 0 ? line.mid(nl + 1) : QString(),
-                    n.uniqueKey(), n.cover});
-            }
-        } else if (sub == 1) {
-            const QString srcName = m_lnPluginSelector ? m_lnPluginSelector->currentText() : QStringLiteral("Source");
-            title = QStringLiteral("%1 · Page %2 (%3)").arg(srcName).arg(m_lnBrowsePage).arg(m_lnBrowseNovels.size());
-            alpha = false;
-            selRow = m_lnBrowseList ? m_lnBrowseList->currentRow() : 0;
-            for (const auto &n : m_lnBrowseNovels) {
-                const QString line = formatLnNovelLine(n, false);
-                const int nl = line.indexOf(QLatin1Char('\n'));
-                entries.append(StageListEntry{
-                    nl >= 0 ? line.left(nl) : line,
-                    nl >= 0 ? line.mid(nl + 1) : QString(),
-                    n.uniqueKey(), n.cover});
-            }
-        } else if (sub == 2) {
-            title = QStringLiteral("Global Search (%1 results)").arg(m_lnGlobalNovels.size());
-            alpha = false;
-            selRow = m_lnGlobalList ? m_lnGlobalList->currentRow() : 0;
-            for (const auto &n : m_lnGlobalNovels) {
-                const QString line = formatLnNovelLine(n, true);
-                const int nl = line.indexOf(QLatin1Char('\n'));
-                entries.append(StageListEntry{
-                    nl >= 0 ? line.left(nl) : line,
-                    nl >= 0 ? line.mid(nl + 1) : QString(),
-                    n.uniqueKey(), n.cover});
-            }
-        } else if (sub == 3) {
-            title = QStringLiteral("Sources & Plugins (%1 shown · %2 installed)")
-                        .arg(m_lnFilteredRepoPlugins.size())
-                        .arg(m_lnInstalledPlugins.size());
-            alpha = m_lnSortAlpha;
-            covers = false;
-            selRow = m_lnPluginsList ? m_lnPluginsList->currentRow() : 0;
-            entries.reserve(m_lnFilteredRepoPlugins.size());
-            for (const auto &p : m_lnFilteredRepoPlugins) {
-                const QString line = formatLnPluginLine(p);
-                const int nl = line.indexOf(QLatin1Char('\n'));
-                entries.append(StageListEntry{
-                    nl >= 0 ? line.left(nl) : line,
-                    nl >= 0 ? line.mid(nl + 1) : QString(),
-                    QString(), QString()});
-            }
-        } else if (sub == 4) {
-            title = QStringLiteral("%1 (%2 chapters)").arg(m_lnActiveNovel.displayTitle()).arg(m_lnActiveNovel.chapters.size());
-            alpha = false;
-            covers = false;
-            selRow = m_lnChaptersList ? m_lnChaptersList->currentRow() : 0;
-            for (int i = 0; i < m_lnActiveNovel.chapters.size(); ++i) {
-                const auto &ch = m_lnActiveNovel.chapters.at(i);
-                QStringList tags;
-                if (ch.read) tags.append(QStringLiteral("✓ Read"));
-                if (ch.downloaded) tags.append(QStringLiteral("[Cached]"));
-                if (!ch.releaseTime.isEmpty()) tags.append(ch.releaseTime);
-                entries.append(StageListEntry{
-                    ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(i + 1) : ch.name,
-                    tags.join(QStringLiteral(" · ")),
-                    QString(), QString()});
-            }
-        }
-    } else if (mode == 2) {
-        kicker = QStringLiteral("LOCAL EPUBS  ·  %1").arg(libName);
-        title = QStringLiteral("Local EPUBs (%1)").arg(m_localEpubBooks.size());
+    } else if (tab == TabSettings) {
+        if (!m_settingsPagesStack || m_settingsPagesStack->currentIndex() != SettingsSources)
+            return;
+        kicker = QStringLiteral("SOURCES & PLUGINS");
+        title = QStringLiteral("%1 shown  ·  %2 installed")
+                    .arg(m_lnFilteredRepoPlugins.size())
+                    .arg(m_lnInstalledPlugins.size());
+        idxMode = m_lnSortAlpha ? StageScrollIndexMode::Alpha : StageScrollIndexMode::Off;
         covers = false;
-        selRow = m_localEpubsList ? m_localEpubsList->currentRow() : 0;
-        for (const auto &b : m_localEpubBooks) {
-            const QString line = formatBookListLine(b);
+        selRow = m_lnPluginsList ? m_lnPluginsList->currentRow() : 0;
+        entries.reserve(m_lnFilteredRepoPlugins.size());
+        for (const auto &p : m_lnFilteredRepoPlugins) {
+            const QString line = formatLnPluginLine(p);
             const int nl = line.indexOf(QLatin1Char('\n'));
             entries.append(StageListEntry{
                 nl >= 0 ? line.left(nl) : line,
                 nl >= 0 ? line.mid(nl + 1) : QString(),
                 QString(), QString()});
         }
-    } else {
-        return; // Library Manager keeps current top preview
+    } else if (tab == TabLibrary) {
+        const int mode = m_libraryModeStack ? m_libraryModeStack->currentIndex() : 0;
+        if (mode == 0) {
+            kicker = QStringLiteral("CALIBRE-WEB  ·  %1").arg(libName);
+            title = QStringLiteral("Catalog (%1 items)").arg(m_books.size());
+            idxMode = (m_activeCatalogMode != QLatin1String("new")) ? StageScrollIndexMode::Alpha : StageScrollIndexMode::Off;
+            selRow = m_booksList ? m_booksList->currentRow() : 0;
+            entries.reserve(m_books.size());
+            for (const auto &b : m_books) {
+                const QString line = formatBookListLine(b);
+                const int nl = line.indexOf(QLatin1Char('\n'));
+                entries.append(StageListEntry{
+                    nl >= 0 ? line.left(nl) : line,
+                    nl >= 0 ? line.mid(nl + 1) : QString(),
+                    b.uniqueKey(), b.coverUrl});
+            }
+        } else if (mode == 1) {
+            const int sub = m_lnSubStack ? m_lnSubStack->currentIndex() : 0;
+            kicker = QStringLiteral("LIBRARY  ·  %1").arg(libName);
+            if (sub == 0) {
+                title = QStringLiteral("My Novels (%1)").arg(m_lnSavedNovels.size());
+                idxMode = (!m_lnSavedSortRecent && m_lnSavedFilterMode != 3)
+                              ? StageScrollIndexMode::Alpha
+                              : StageScrollIndexMode::Off;
+                selRow = m_lnSavedList ? m_lnSavedList->currentRow() : 0;
+                entries.reserve(m_lnSavedNovels.size());
+                for (const auto &n : m_lnSavedNovels) {
+                    const QString line = formatLnNovelLine(n, true);
+                    const int nl = line.indexOf(QLatin1Char('\n'));
+                    entries.append(StageListEntry{
+                        nl >= 0 ? line.left(nl) : line,
+                        nl >= 0 ? line.mid(nl + 1) : QString(),
+                        n.uniqueKey(), n.cover});
+                }
+            } else {
+                title = QStringLiteral("%1 (%2 chapters)")
+                            .arg(m_lnActiveNovel.displayTitle())
+                            .arg(m_lnVisibleChapterIndices.size());
+                idxMode = StageScrollIndexMode::FuzzyChapter;
+                covers = false;
+                selRow = m_lnChaptersList ? m_lnChaptersList->currentRow() : 0;
+                entries.reserve(m_lnVisibleChapterIndices.size());
+                for (int r = 0; r < m_lnVisibleChapterIndices.size(); ++r) {
+                    const int chIdx = m_lnVisibleChapterIndices.at(r);
+                    const auto &ch = m_lnActiveNovel.chapters.at(chIdx);
+                    QStringList tags;
+                    if (ch.read) tags.append(QStringLiteral("✓ Read"));
+                    if (ch.downloaded) tags.append(QStringLiteral("[Cached]"));
+                    if (!ch.releaseTime.isEmpty()) tags.append(ch.releaseTime);
+                    entries.append(StageListEntry{
+                        ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(chIdx + 1) : ch.name,
+                        tags.join(QStringLiteral(" · ")),
+                        QString(), QString()});
+                }
+            }
+        } else {
+            kicker = QStringLiteral("LOCAL EPUBS  ·  %1").arg(libName);
+            title = QStringLiteral("Local EPUBs (%1)").arg(m_localEpubBooks.size());
+            covers = false;
+            selRow = m_localEpubsList ? m_localEpubsList->currentRow() : 0;
+            entries.reserve(m_localEpubBooks.size());
+            for (const auto &b : m_localEpubBooks) {
+                const QString line = formatBookListLine(b);
+                const int nl = line.indexOf(QLatin1Char('\n'));
+                entries.append(StageListEntry{
+                    nl >= 0 ? line.left(nl) : line,
+                    nl >= 0 ? line.mid(nl + 1) : QString(),
+                    QString(), QString()});
+            }
+        }
     }
 
-    m_stage->showLibraryBrowser(kicker, title, entries, selRow, alpha, covers);
+    m_stage->showLibraryBrowser(kicker, title, entries, selRow, idxMode, covers);
 }
 
 void ReadDeckWindow::onStageBrowserRowSelected(int row) {
-    if (row < 0 || !m_libraryModeStack)
+    if (row < 0 || !m_tabStack)
         return;
-    const int mode = m_libraryModeStack->currentIndex();
-    if (mode == 0 && m_booksList && row < m_booksList->count()) {
-        m_booksList->setCurrentRow(row);
-    } else if (mode == 1 && m_lnSubStack) {
-        const int sub = m_lnSubStack->currentIndex();
-        if (sub == 0 && m_lnSavedList && row < m_lnSavedList->count())
-            m_lnSavedList->setCurrentRow(row);
-        else if (sub == 1 && m_lnBrowseList && row < m_lnBrowseList->count())
-            m_lnBrowseList->setCurrentRow(row);
-        else if (sub == 2 && m_lnGlobalList && row < m_lnGlobalList->count())
-            m_lnGlobalList->setCurrentRow(row);
-        else if (sub == 3 && m_lnPluginsList && row < m_lnPluginsList->count())
+    const int tab = m_tabStack->currentIndex();
+    if (tab == TabDiscover) {
+        if (m_discoverList && row < m_discoverList->count())
+            m_discoverList->setCurrentRow(row);
+    } else if (tab == TabSettings) {
+        if (m_settingsPagesStack && m_settingsPagesStack->currentIndex() == SettingsSources &&
+            m_lnPluginsList && row < m_lnPluginsList->count()) {
             m_lnPluginsList->setCurrentRow(row);
-        else if (sub == 4 && m_lnChaptersList && row < m_lnChaptersList->count())
-            m_lnChaptersList->setCurrentRow(row);
-    } else if (mode == 2 && m_localEpubsList && row < m_localEpubsList->count()) {
-        m_localEpubsList->setCurrentRow(row);
+        }
+    } else if (tab == TabLibrary && m_libraryModeStack) {
+        const int mode = m_libraryModeStack->currentIndex();
+        if (mode == 0 && m_booksList && row < m_booksList->count()) {
+            m_booksList->setCurrentRow(row);
+        } else if (mode == 1 && m_lnSubStack) {
+            const int sub = m_lnSubStack->currentIndex();
+            if (sub == 0 && m_lnSavedList && row < m_lnSavedList->count())
+                m_lnSavedList->setCurrentRow(row);
+            else if (sub == 1 && m_lnChaptersList && row < m_lnChaptersList->count())
+                m_lnChaptersList->setCurrentRow(row);
+        } else if (mode == 2 && m_localEpubsList && row < m_localEpubsList->count()) {
+            m_localEpubsList->setCurrentRow(row);
+        }
     }
 }
 
 void ReadDeckWindow::onStageBrowserRowActivated(int row) {
     onStageBrowserRowSelected(row);
-    if (!m_libraryModeStack)
+    if (!m_tabStack)
         return;
-    const int mode = m_libraryModeStack->currentIndex();
-    if (mode == 0 && m_openSelectedBtn && m_openSelectedBtn->isEnabled()) {
-        m_openSelectedBtn->click();
-    } else if (mode == 1 && m_lnSubStack) {
-        const int sub = m_lnSubStack->currentIndex();
-        if (sub == 0 && m_lnOpenSavedBtn && m_lnOpenSavedBtn->isEnabled())
-            m_lnOpenSavedBtn->click();
-        else if (sub == 1 && m_lnBrowseOpenBtn && m_lnBrowseOpenBtn->isEnabled())
-            m_lnBrowseOpenBtn->click();
-        else if (sub == 2 && m_lnGlobalOpenBtn && m_lnGlobalOpenBtn->isEnabled())
-            m_lnGlobalOpenBtn->click();
-        else if (sub == 3)
+    const int tab = m_tabStack->currentIndex();
+    if (tab == TabDiscover) {
+        if (m_discoverOpenBtn && m_discoverOpenBtn->isEnabled())
+            m_discoverOpenBtn->click();
+    } else if (tab == TabSettings) {
+        if (m_settingsPagesStack && m_settingsPagesStack->currentIndex() == SettingsSources)
             activateLnPluginRow(row);
-        else if (sub == 4 && m_lnReadChapterBtn && m_lnReadChapterBtn->isEnabled())
-            m_lnReadChapterBtn->click();
-    } else if (mode == 2 && m_localOpenBtn && m_localOpenBtn->isEnabled()) {
-        m_localOpenBtn->click();
+    } else if (tab == TabLibrary && m_libraryModeStack) {
+        const int mode = m_libraryModeStack->currentIndex();
+        if (mode == 0 && m_openSelectedBtn && m_openSelectedBtn->isEnabled()) {
+            m_openSelectedBtn->click();
+        } else if (mode == 1 && m_lnSubStack) {
+            const int sub = m_lnSubStack->currentIndex();
+            if (sub == 0 && m_lnOpenChaptersBtn && m_lnOpenChaptersBtn->isEnabled())
+                m_lnOpenChaptersBtn->click();
+            else if (sub == 1 && m_lnReadChapterBtn && m_lnReadChapterBtn->isEnabled())
+                m_lnReadChapterBtn->click();
+        } else if (mode == 2 && m_localOpenBtn && m_localOpenBtn->isEnabled()) {
+            m_localOpenBtn->click();
+        }
     }
 }
 
 void ReadDeckWindow::switchTab(int tabIdx) {
     m_tabStack->setCurrentIndex(tabIdx);
     m_headerBar->setActiveTab(tabIdx);
-    if (tabIdx == TabLibrary) {
-        updateDualScreenListVisibility();
+    updateDualScreenListVisibility();
+    if (tabIdx == TabReader) {
+        if (m_stage)
+            m_stage->showActiveReaderIfOpen();
+    } else if (tabIdx == TabDiscover) {
+        refreshLnInstalledPluginsUi();
+        if (m_discoverNovels.isEmpty() && !m_lnInstalledPlugins.isEmpty())
+            loadDiscoverFeed(1);
+        else
+            syncStageLibraryBrowser();
+    } else if (tabIdx == TabLibrary) {
         syncStageLibraryBrowser();
+    } else if (tabIdx == TabSettings) {
+        if (m_settingsPagesStack && m_settingsPagesStack->currentIndex() == SettingsSources)
+            syncStageLibraryBrowser();
+        else if (m_settingsPagesStack && m_settingsPagesStack->currentIndex() == SettingsLibraries)
+            refreshLibraryManagerList();
     }
 }
 
 void ReadDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {
     m_lastDualScreen = assignment.dualScreen;
     m_headerBar->setUserText(duoshared::readDeviceTelemetry(
-        {m_cfg.username.isEmpty() ? QStringLiteral("DuoRead") : m_cfg.username,
-         assignment.dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
+        {assignment.dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
     updateDualScreenListVisibility();
     syncStageLibraryBrowser();
 }
@@ -3884,6 +4755,10 @@ void ReadDeckWindow::populateBooksList(const QVector<CalibreBook> &books) {
 void ReadDeckWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixmap) {
     if (pixmap.isNull())
         return;
+    if (m_coverPixmaps.size() >= 120)
+        m_coverPixmaps.clear();
+    m_coverPixmaps.insert(cacheKey, pixmap);
+
     const QIcon icon(duoshared::roundedCoverPixmap(pixmap, QSize(kListCoverW, kListCoverH), 6));
     for (int i = 0; i < m_books.size() && i < m_booksList->count(); ++i) {
         if (m_books.at(i).uniqueKey() == cacheKey)
@@ -3893,13 +4768,26 @@ void ReadDeckWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixmap
         if (m_lnSavedNovels.at(i).uniqueKey() == cacheKey)
             m_lnSavedList->item(i)->setIcon(icon);
     }
-    for (int i = 0; i < m_lnBrowseNovels.size() && i < m_lnBrowseList->count(); ++i) {
-        if (m_lnBrowseNovels.at(i).uniqueKey() == cacheKey)
-            m_lnBrowseList->item(i)->setIcon(icon);
+    for (int i = 0; i < m_discoverNovels.size() && i < m_discoverList->count(); ++i) {
+        if (m_discoverNovels.at(i).uniqueKey() == cacheKey)
+            m_discoverList->item(i)->setIcon(icon);
     }
-    for (int i = 0; i < m_lnGlobalNovels.size() && i < m_lnGlobalList->count(); ++i) {
-        if (m_lnGlobalNovels.at(i).uniqueKey() == cacheKey)
-            m_lnGlobalList->item(i)->setIcon(icon);
+
+    // Refresh any currently visible bottom-deck preview card showing this cover
+    if (m_booksList && m_booksList->currentRow() >= 0 && m_booksList->currentRow() < m_books.size() &&
+        m_books.at(m_booksList->currentRow()).uniqueKey() == cacheKey) {
+        updateCalibrePreviewCard(m_booksList->currentRow());
+    }
+    if (m_lnSavedList && m_lnSavedList->currentRow() >= 0 && m_lnSavedList->currentRow() < m_lnSavedNovels.size() &&
+        m_lnSavedNovels.at(m_lnSavedList->currentRow()).uniqueKey() == cacheKey) {
+        updateLnSavedPreviewCard(m_lnSavedList->currentRow());
+    }
+    if (m_discoverList && m_discoverList->currentRow() >= 0 && m_discoverList->currentRow() < m_discoverNovels.size() &&
+        m_discoverNovels.at(m_discoverList->currentRow()).uniqueKey() == cacheKey) {
+        updateDiscoverPreviewCard(m_discoverList->currentRow());
+    }
+    if (m_lnDetailCoverLabel && m_lnActiveNovel.uniqueKey() == cacheKey) {
+        m_lnDetailCoverLabel->setPixmap(duoshared::roundedCoverPixmap(pixmap, QSize(80, 116), 8));
     }
 }
 
@@ -4287,6 +5175,16 @@ void ReadDeckWindow::onGamepadButton(int button) {
     if (m_rootStack->currentIndex() != 1)
         return;
 
+    if (m_tabStack->currentIndex() == TabDiscover) {
+        if (b == B::DpadUp && m_discoverList && m_discoverList->count() > 0)
+            m_discoverList->setCurrentRow(std::max(0, m_discoverList->currentRow() - 1));
+        else if (b == B::DpadDown && m_discoverList && m_discoverList->count() > 0)
+            m_discoverList->setCurrentRow(std::min(m_discoverList->count() - 1, m_discoverList->currentRow() + 1));
+        else if (b == B::South && m_discoverOpenBtn && m_discoverOpenBtn->isEnabled())
+            m_discoverOpenBtn->click();
+        return;
+    }
+
     if (m_tabStack->currentIndex() == TabLibrary) {
         const int mode = m_libraryModeStack->currentIndex();
         if (mode == 0) {
@@ -4298,6 +5196,24 @@ void ReadDeckWindow::onGamepadButton(int button) {
                 m_openSelectedBtn->click();
             } else if (b == B::East && m_opdsBackBtn && m_opdsBackBtn->isVisible()) {
                 m_opdsBackBtn->click();
+            }
+        } else if (mode == 1 && m_lnSubStack) {
+            if (m_lnSubStack->currentIndex() == 0) {
+                if (b == B::DpadUp && m_lnSavedList && m_lnSavedList->count() > 0)
+                    m_lnSavedList->setCurrentRow(std::max(0, m_lnSavedList->currentRow() - 1));
+                else if (b == B::DpadDown && m_lnSavedList && m_lnSavedList->count() > 0)
+                    m_lnSavedList->setCurrentRow(std::min(m_lnSavedList->count() - 1, m_lnSavedList->currentRow() + 1));
+                else if (b == B::South && m_lnOpenChaptersBtn && m_lnOpenChaptersBtn->isEnabled())
+                    m_lnOpenChaptersBtn->click();
+            } else {
+                if (b == B::DpadUp && m_lnChaptersList && m_lnChaptersList->count() > 0)
+                    m_lnChaptersList->setCurrentRow(std::max(0, m_lnChaptersList->currentRow() - 1));
+                else if (b == B::DpadDown && m_lnChaptersList && m_lnChaptersList->count() > 0)
+                    m_lnChaptersList->setCurrentRow(std::min(m_lnChaptersList->count() - 1, m_lnChaptersList->currentRow() + 1));
+                else if (b == B::South && m_lnReadChapterBtn && m_lnReadChapterBtn->isEnabled())
+                    m_lnReadChapterBtn->click();
+                else if (b == B::East && m_lnDetailBackBtn)
+                    m_lnDetailBackBtn->click();
             }
         }
         return;

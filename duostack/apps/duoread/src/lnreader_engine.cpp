@@ -357,6 +357,39 @@ public Q_SLOTS:
                             pageNo, true, novels, {});
     }
 
+    void doGlobalBrowse(const QString &libraryId, int pageNo, bool showLatest) {
+        const QVector<LnPluginMeta> installed = CalibreConfigStore::loadInstalledPlugins(libraryId);
+        const int effPage = std::max(1, pageNo);
+        int total = 0;
+        int okSources = 0;
+        int failedSources = 0;
+        for (const auto &p : installed) {
+            QString err;
+            const QString vmKey = ensurePluginLoaded(libraryId, p.id, &err);
+            if (vmKey.isEmpty()) {
+                ++failedSources;
+                continue;
+            }
+            QJsonObject opts;
+            opts.insert(QStringLiteral("showLatestNovels"), showLatest);
+            QJsonArray args;
+            args.append(effPage);
+            args.append(opts);
+            const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("popularNovels"), args, &err);
+            if (!err.isEmpty()) {
+                ++failedSources;
+                continue;
+            }
+            const QVector<LnNovel> novels = parseNovelListJson(libraryId, p.id, resJson);
+            ++okSources;
+            if (!novels.isEmpty()) {
+                total += novels.size();
+                Q_EMIT globalBrowseChunk(libraryId, p.id, p.name, effPage, showLatest, novels);
+            }
+        }
+        Q_EMIT globalBrowseFinished(libraryId, effPage, showLatest, total, okSources, failedSources);
+    }
+
     void doSearchNovels(const QString &libraryId,
                         const QString &pluginId,
                         const QString &query,
@@ -561,6 +594,18 @@ Q_SIGNALS:
                       bool ok,
                       const QVector<duoread::LnNovel> &novels,
                       const QString &error);
+    void globalBrowseChunk(const QString &libraryId,
+                           const QString &pluginId,
+                           const QString &pluginName,
+                           int pageNo,
+                           bool showLatest,
+                           const QVector<duoread::LnNovel> &novels);
+    void globalBrowseFinished(const QString &libraryId,
+                              int pageNo,
+                              bool showLatest,
+                              int totalNovels,
+                              int okSources,
+                              int failedSources);
     void globalSearchChunk(const QString &libraryId,
                            const QString &pluginId,
                            const QString &pluginName,
@@ -916,6 +961,8 @@ LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
     connect(m_worker, &LnReaderWorker::pluginInstalled, this, &LnReaderEngine::pluginInstalled);
     connect(m_worker, &LnReaderWorker::pluginUninstalled, this, &LnReaderEngine::pluginUninstalled);
     connect(m_worker, &LnReaderWorker::novelsListed, this, &LnReaderEngine::novelsListed);
+    connect(m_worker, &LnReaderWorker::globalBrowseChunk, this, &LnReaderEngine::globalBrowseChunk);
+    connect(m_worker, &LnReaderWorker::globalBrowseFinished, this, &LnReaderEngine::globalBrowseFinished);
     connect(m_worker, &LnReaderWorker::globalSearchChunk, this, &LnReaderEngine::globalSearchChunk);
     connect(m_worker, &LnReaderWorker::globalSearchFinished, this, &LnReaderEngine::globalSearchFinished);
     connect(m_worker, &LnReaderWorker::novelDetailsLoaded, this, &LnReaderEngine::novelDetailsLoaded);
@@ -956,6 +1003,12 @@ void LnReaderEngine::fetchPopularNovels(const QString &libraryId,
     QMetaObject::invokeMethod(m_worker, "doFetchPopularNovels", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, pluginId),
                               Q_ARG(int, pageNo), Q_ARG(bool, showLatest));
+}
+
+void LnReaderEngine::globalBrowse(const QString &libraryId, int pageNo, bool showLatest) {
+    QMetaObject::invokeMethod(m_worker, "doGlobalBrowse", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(int, pageNo),
+                              Q_ARG(bool, showLatest));
 }
 
 void LnReaderEngine::searchNovels(const QString &libraryId,

@@ -238,10 +238,13 @@ private:
 QIcon transportIcon(const QString &kind, int sizePx = 20, const QColor &color = QColor(241, 245, 249));
 QProgressBar *createLoadingBar(QWidget *parent);
 QString sortLetterForTitle(const QString &title);
-DuoAlphabetOverlay *attachAlphabetFastScroll(QListWidget *list,
-                                             const QColor &accentColor = QColor(56, 189, 248),
-                                             int minItems = 8,
-                                             std::function<bool()> enabledPred = {});
+QString fuzzyChapterJumpLabel(const QString &title, int rowIndex);
+DuoAlphabetOverlay *attachAlphabetFastScroll(
+    QListWidget *list,
+    const QColor &accentColor = QColor(56, 189, 248),
+    int minItems = 8,
+    std::function<bool()> enabledPred = {},
+    std::function<QString(const QString &, int, int)> labelFormatter = {});
 QString formatDuration(double seconds);
 void enableTouchScroll(QAbstractItemView *view);
 void enableTouchScroll(QScrollArea *area);

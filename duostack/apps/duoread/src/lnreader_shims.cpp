@@ -1303,6 +1303,30 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       throw new Error('Plugin ' + pluginId + ' missing method ' + method);
     }
     const args = argsJson ? JSON.parse(argsJson) : [];
+    if (method === 'popularNovels') {
+      const opts = (args.length >= 2 && args[1] && typeof args[1] === 'object') ? args[1] : {};
+      const mergedFilters = {};
+      if (plugin.filters && typeof plugin.filters === 'object') {
+        for (const [k, def] of Object.entries(plugin.filters)) {
+          if (def && typeof def === 'object') {
+            let val = def.value;
+            if (Array.isArray(val)) val = val.slice();
+            else if (val && typeof val === 'object') val = JSON.parse(JSON.stringify(val));
+            mergedFilters[k] = { type: def.type, value: val };
+          }
+        }
+      }
+      if (opts.filters && typeof opts.filters === 'object') {
+        for (const [k, v] of Object.entries(opts.filters)) {
+          mergedFilters[k] = v;
+        }
+      }
+      args[0] = Math.max(1, Number(args[0]) || 1);
+      args[1] = {
+        showLatestNovels: !!opts.showLatestNovels,
+        filters: mergedFilters
+      };
+    }
     const result = await plugin[method].apply(plugin, args);
     return JSON.stringify(result === undefined ? null : result);
   };

@@ -325,8 +325,9 @@ public:
         std::printf("PASS: Multi-library switcher active (%d libraries: Calibre-Web + My Light Novels)\n",
                     static_cast<int>(deck.m_cfg.libraries.size()));
 
-        // 10. LNReader v3 QuickJS Engine: Add repo URL -> sync plugins.min.json -> install plugin -> browse -> search -> detail -> save
-        deck.switchLnSubPage(3); // Plugins & Repos
+        // 10. LNReader v3 QuickJS Engine: Settings -> Sources & Repos -> sync plugins.min.json -> install -> Discover Global Browse & Global Search -> Detail -> Save
+        deck.openSettingsCategory(ReadDeckWindow::SettingsSources);
+        pumpEvents(120);
         deck.m_lnRepoUrlEdit->setText(serverUrl + QStringLiteral("/lnreader/plugins.min.json"));
         deck.m_lnAddRepoBtn->click();
         if (!waitUntil([&]() { return deck.m_lnFilteredRepoPlugins.size() == 2; }, 8000))
@@ -337,32 +338,66 @@ public:
         deck.m_lnInstallPluginBtn->click();
         if (!waitUntil([&]() { return !deck.m_lnInstalledPlugins.isEmpty(); }, 8000))
             return fail(QStringLiteral("LNReader QuickJS plugin install/validation failed"));
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_settings_sources.png"));
         std::printf("PASS: LNReader plugins.min.json synced & QuickJS plugin installed (%s)\n",
                     qPrintable(deck.m_lnInstalledPlugins.first().name));
 
-        // Browse Popular novels via QuickJS + Cheerio shim
-        deck.switchLnSubPage(1);
-        if (!waitUntil([&]() { return deck.m_lnBrowseNovels.size() >= 2; }, 8000))
-            return fail(QStringLiteral("LNReader popularNovels() failed in QuickJS"));
+        // Verify Discover Tab: visible installed source chips + Global Browse (verifies options.filters!) + Global Search
+        deck.switchTab(ReadDeckWindow::TabDiscover);
+        if (!waitUntil([&]() { return deck.m_discoverNovels.size() >= 2; }, 8000))
+            return fail(QStringLiteral("LNReader Global Browse (popularNovels with options.filters) failed in QuickJS"));
+        if (deck.m_discoverSourceButtons.size() < 2)
+            return fail(QStringLiteral("Discover tab did not render visible installed source chips"));
+        if (deck.m_lastDualScreen && deck.m_discoverList->isVisible())
+            return fail(QStringLiteral("Discover tab duplicated list on bottom screen in dual-screen mode"));
+        if (!shotDir.isEmpty()) {
+            deck.grab().save(shotDir + QStringLiteral("/duoread_discover_deck.png"));
+            stage.grab().save(shotDir + QStringLiteral("/duoread_discover_stage.png"));
+        }
 
-        // Global Search across installed plugins
-        deck.switchLnSubPage(2);
-        deck.m_lnGlobalEdit->setText(QStringLiteral("Starlight"));
-        deck.m_lnGlobalGoBtn->click();
-        if (!waitUntil([&]() { return !deck.m_lnGlobalNovels.isEmpty(); }, 8000))
+        // Global Search across installed plugins inside unified Discover tab
+        deck.m_discoverSearchEdit->setText(QStringLiteral("Starlight"));
+        deck.m_discoverSearchBtn->click();
+        if (!waitUntil([&]() { return !deck.m_discoverNovels.isEmpty(); }, 8000))
             return fail(QStringLiteral("LNReader global search returned no matches"));
 
         // Open Novel Detail (parseNovel) & save to My Novels library
-        deck.m_lnGlobalList->setCurrentRow(0);
-        deck.m_lnGlobalOpenBtn->click();
+        deck.m_discoverList->setCurrentRow(0);
+        deck.m_discoverOpenBtn->click();
         if (!waitUntil([&]() { return deck.m_lnActiveNovel.chapters.size() == 3; }, 8000))
             return fail(QStringLiteral("LNReader parseNovel() did not return 3 chapters"));
         deck.m_lnToggleLibraryBtn->click();
         pumpEvents(120);
         if (!deck.m_lnActiveNovel.inLibrary || deck.m_lnSavedNovels.size() != 1)
             return fail(QStringLiteral("Saving LNReader novel to My Novels failed"));
-        if (!shotDir.isEmpty())
+        // Verify zero duplicate chapter list & zero bottom clipping on DP-1!
+        if (deck.m_lastDualScreen && deck.m_lnChaptersList->isVisible())
+            return fail(QStringLiteral("Novel Detail duplicated chapter list on bottom screen in dual-screen mode"));
+        const QPoint readBtnBotRight = deck.m_lnReadChapterBtn->mapTo(&deck, QPoint(deck.m_lnReadChapterBtn->width() - 1, deck.m_lnReadChapterBtn->height() - 1));
+        if (!deck.rect().contains(readBtnBotRight))
+            return fail(QStringLiteral("Read Chapter button clipped outside DP-1 bounds (y=%1 > h=%2)")
+                            .arg(readBtnBotRight.y()).arg(deck.height()));
+
+        // Verify Fuzzy Chapter Jump Parser across diverse novel naming conventions!
+        if (duoshared::fuzzyChapterJumpLabel(QStringLiteral("Book 12 - Chapter 4 – Dawn"), 0) != QStringLiteral("B12 · C4") ||
+            duoshared::fuzzyChapterJumpLabel(QStringLiteral("Vol. 3 Chapter 18: Gate"), 0) != QStringLiteral("V3 · C18") ||
+            duoshared::fuzzyChapterJumpLabel(QStringLiteral("Chapter 420: Ascension"), 0) != QStringLiteral("Ch 420") ||
+            duoshared::fuzzyChapterJumpLabel(QStringLiteral("Prologue: Beginning"), 0) != QStringLiteral("Prol") ||
+            duoshared::fuzzyChapterJumpLabel(QStringLiteral("Untitled Intermission"), 14) != QStringLiteral("#15")) {
+            return fail(QStringLiteral("Fuzzy chapter jump label parser returned unexpected marker"));
+        }
+        std::printf("PASS: Discover Global Browse (options.filters), zero-clip Novel Detail & fuzzy chapter jump verified!\n");
+
+        if (!shotDir.isEmpty()) {
+            deck.grab().save(shotDir + QStringLiteral("/duoread_ln_detail_deck.png"));
+            stage.grab().save(shotDir + QStringLiteral("/duoread_ln_detail_stage.png"));
+            deck.switchLnLibrarySubPage(0);
+            pumpEvents(120);
             deck.grab().save(shotDir + QStringLiteral("/duoread_ln_library.png"));
+            deck.switchLnLibrarySubPage(1);
+            pumpEvents(120);
+        }
 
         // 11. Continuous Multi-Chapter Seamless Scroll + Pre-Buffering + D-Pad Smooth Scroll!
         deck.m_lnChaptersList->setCurrentRow(0);
@@ -411,8 +446,8 @@ public:
         if (!waitUntil([&]() { return !deck.m_stickTimer->isActive(); }, 1200))
             return fail(QStringLiteral("Smooth scroll timer did not sleep after release"));
 
-        // Verify Stick=Off, D-Pad=Off, Speed (1-10) & Stick Acceleration (0-100%) sliders in Settings
-        deck.switchTab(ReadDeckWindow::TabSettings);
+        // Verify Stick=Off, D-Pad=Off, Speed (1-10) & Stick Acceleration (0-100%) sliders in 2-col Settings
+        deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
         deck.m_scrollSpeedSlider->setValue(8);
         deck.m_stickAccelSlider->setValue(75);
         pumpEvents(120);
@@ -420,8 +455,14 @@ public:
             CalibreConfigStore::loadConfig().stickAcceleration != 75) {
             return fail(QStringLiteral("DuoRead Scroll Speed / Stick Acceleration slider did not persist"));
         }
-        if (!shotDir.isEmpty())
-            deck.grab().save(shotDir + QStringLiteral("/duoread_settings.png"));
+        if (!shotDir.isEmpty()) {
+            deck.grab().save(shotDir + QStringLiteral("/duoread_settings_controls.png"));
+            deck.openSettingsCategory(ReadDeckWindow::SettingsLibraries);
+            pumpEvents(120);
+            deck.grab().save(shotDir + QStringLiteral("/duoread_settings_libraries.png"));
+            deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
+            pumpEvents(80);
+        }
         deck.m_stickCombo->setCurrentIndex(2); // Off
         deck.m_dpadModeCombo->setCurrentIndex(2); // Off
         pumpEvents(80);
