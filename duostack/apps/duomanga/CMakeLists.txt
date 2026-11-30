@@ -12,6 +12,8 @@ add_library(duomanga_core STATIC
     src/mangayomi_shims.cpp
     src/mangayomi_engine.h
     src/mangayomi_engine.cpp
+    src/smooth_manga_canvas.h
+    src/smooth_manga_canvas.cpp
     src/duomanga_app.h
     src/duomanga_app.cpp
 )
@@ -23,6 +25,8 @@ target_link_libraries(duomanga_core PUBLIC
     duo_shared
     quickjs_ng
     Qt6::Network
+    Qt6::OpenGL
+    Qt6::OpenGLWidgets
 )
 
 add_executable(duomanga

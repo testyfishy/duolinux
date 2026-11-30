@@ -38,8 +38,10 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QWheelEvent>
 
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 
@@ -64,6 +66,12 @@ void pumpEvents(int ms = 250) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
         QThread::msleep(10);
     }
+}
+
+void runEventLoopMs(int ms) {
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
 }
 
 QPushButton *findButtonContaining(QWidget *root, const QString &needle) {
@@ -224,26 +232,90 @@ public:
             saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-deck-library.png"));
         }
 
-        // 5. Open Chapter 1 (resume at Page 2 / index 1) in Continuous Scroll
+        // 5. Verify Reader tab & Quit button are hidden when idle, then open Chapter 1 (resume at Page 2 / index 1)
+        check("Reader tab hidden before opening a chapter",
+              !deckWin.m_headerBar->tabButton(1)->isVisible());
+        {
+            bool quitVisible = false;
+            for (QPushButton *b : deckWin.m_headerBar->findChildren<QPushButton *>()) {
+                if (b->text().compare(QLatin1String("Quit"), Qt::CaseInsensitive) == 0 && b->isVisible())
+                    quitVisible = true;
+            }
+            check("Header bar Quit button hidden in DuoManga", !quitVisible);
+        }
+
         deckWin.m_readSelectedBtn->click();
-        check("Chapter 1 opens fullscreen reader on top screen at saved page 2 (non-zero scroll)",
+        check("Chapter 1 opens fullscreen GPU reader on top screen at saved page 2 (non-zero scroll)",
               waitUntil([&]() {
                   return stageWin.hasActiveChapter() &&
                          stageWin.m_stack->currentIndex() == 1 &&
+                         deckWin.m_headerBar->tabButton(1)->isVisible() &&
                          stageWin.currentPage() == 1 &&
-                         stageWin.m_scrollArea->verticalScrollBar()->value() > 0 &&
+                         stageWin.m_mangaCanvas->scrollY() > 0.5 &&
                          stageWin.m_loadedPages.contains(1);
               }));
-        pumpEvents(400);
+        runEventLoopMs(300);
 
-        // Capture direct widget renders (DSI-1 stage + DP-1 reader deck) without external window interference
+        // Enforce 800x520 DP-1 zero-clipping bounds check on focused Reader deck (both Display & Scroll tabs!)
+        deckWin.setMaximumSize(800, 520);
+        deckWin.resize(800, 520);
+        pumpEvents(120);
+        {
+            const QPoint scrubBot = deckWin.m_pageSlider->mapTo(
+                &deckWin, QPoint(deckWin.m_pageSlider->width() - 1, deckWin.m_pageSlider->height() - 1));
+            check("Ultra-slim bottom page scrubber fits strictly inside 800x520 DP-1",
+                  deckWin.height() <= 520 && deckWin.rect().contains(scrubBot));
+        }
+
+        // Capture direct GPU framebuffer (DSI-1 pure-art stage) + DP-1 focused Reader Display deck
         if (!captureDir.isEmpty()) {
             QDir().mkpath(captureDir);
-            saveWidgetGrab(stageWin, captureDir + QStringLiteral("/duomanga-stage.png"));
+            stageWin.m_mangaCanvas->grabFramebuffer().save(captureDir + QStringLiteral("/duomanga-stage.png"), "PNG");
             saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-deck-reader.png"));
         }
 
-        // 6. Scroll vertically (joystick-equivalent scroll) updates page in Continuous Scroll
+        // Verify cross-screen Right-Stick wheel forwarding from DP-1 deck -> DSI-1 SmoothMangaCanvas!
+        {
+            const double sy0 = stageWin.m_mangaCanvas->scrollY();
+            QWheelEvent we(QPointF(200, 200), deckWin.mapToGlobal(QPointF(200, 200)),
+                           QPoint(0, 0), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                           Qt::NoScrollPhase, false);
+            QApplication::sendEvent(&deckWin, &we);
+            runEventLoopMs(220);
+            stageWin.stopScrollMotion();
+            check("Right-Stick wheel on bottom deck forwards smoothly to GPU SmoothMangaCanvas",
+                  stageWin.m_mangaCanvas->scrollY() > sy0 + 1.0);
+        }
+
+        // 5b. Teleprompter Auto-Scroll 60fps Wayland IPS LCD GPU Benchmark!
+        deckWin.m_readerSubScrollBtn->click();
+        pumpEvents(80);
+        deckWin.m_autoScrollSpeedSlider->setValue(6);
+        pumpEvents(60);
+        stageWin.goToPage(0, false);
+        runEventLoopMs(150);
+        stageWin.resetScrollPerfStats();
+        const double autoY0 = stageWin.m_mangaCanvas->scrollY();
+        deckWin.m_autoScrollToggleBtn->click();
+        runEventLoopMs(1100);
+        const double autoY1 = stageWin.m_mangaCanvas->scrollY();
+        const MangaScrollPerfStats autoStats = stageWin.scrollPerfStats();
+        if (!captureDir.isEmpty())
+            saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-deck-scroll.png"));
+        deckWin.m_autoScrollToggleBtn->click();
+        runEventLoopMs(180);
+        stageWin.stopScrollMotion();
+        std::printf("  [BENCH] DuoManga Teleprompter Auto-Scroll GPU: dy=%.1fpx, frames=%d, avgFrame=%.2fms, maxFrame=%.2fms, dropped=%d, avgGpuDraw=%.2fms\n",
+                    autoY1 - autoY0, autoStats.frameCount, autoStats.avgFrameMs,
+                    autoStats.maxFrameMs, autoStats.droppedFrames, autoStats.avgGpuDrawMs);
+        check("Teleprompter Auto-Scroll advances GPU manga canvas smoothly & persists speed",
+              autoY1 > autoY0 + 30.0 && KavitaConfigStore::load().autoScrollSpeed == 6);
+        deckWin.m_readerSubDisplayBtn->click();
+        pumpEvents(80);
+
+        // 6. Scroll vertically updates page in Continuous Scroll
+        stageWin.goToPage(1, false);
+        pumpEvents(80);
         stageWin.scrollVertical(1200);
         pumpEvents(200);
         stageWin.scrollVertical(1200);
@@ -254,12 +326,12 @@ public:
         deckWin.m_viewWidthBtn->click();
         pumpEvents(200);
         check("Fit Width view mode activates cleanly",
-              stageWin.viewMode() == MangaViewMode::FitWidth && stageWin.m_pageLabels.size() == 1);
+              stageWin.viewMode() == MangaViewMode::FitWidth && stageWin.m_mangaCanvas->renderedSlotCount() == 1);
 
         deckWin.m_viewHeightBtn->click();
         pumpEvents(200);
         check("Fit Height view mode activates cleanly",
-              stageWin.viewMode() == MangaViewMode::FitHeight && stageWin.m_pageLabels.size() == 1);
+              stageWin.viewMode() == MangaViewMode::FitHeight && stageWin.m_mangaCanvas->renderedSlotCount() == 1);
 
         // 8. RTL vs LTR horizontal page turning
         stageWin.goToPage(2, false);
@@ -280,37 +352,41 @@ public:
         check("TouchSlider scrubs to page 2 and syncs to Kavita",
               stageWin.currentPage() <= 2);
 
-        // 10. Zoom + bumps zoom to 125% and preserves non-zero scroll + FitHeight pan
+        // 10. Instant GPU Zoom + bumps zoom to 125% and preserves non-zero scroll
         stageWin.goToPage(2, true);
         pumpEvents(150);
         clickButtonContaining(&deckWin, QStringLiteral("Zoom +"));
         pumpEvents(150);
-        check("Zoom + scales reader to 125% and preserves scroll position",
+        check("GPU Zoom + scales reader to 125% and preserves scroll position",
               stageWin.zoomPercent() == 125 && deckWin.m_zoomLabel->text() == QLatin1String("125%") &&
-              stageWin.m_scrollArea->verticalScrollBar()->value() > 0);
+              stageWin.m_mangaCanvas->scrollY() > 0.5);
         stageWin.goToPage(4, true);
         pumpEvents(200);
 
-        // 11. Next Chapter / Previous Chapter
-        deckWin.m_nextChBtn->click();
+        // 11. Next Chapter / Previous Chapter (via L1/R1 chapter stepping)
+        deckWin.onStageChapterStepRequested(1);
         check("Next Chapter switches to Chapter 2 (Rain on Rooftops)",
               waitUntil([&]() { return stageWin.m_chapter.id == 102 && stageWin.currentPage() == 0; }));
-        deckWin.m_prevChBtn->click();
+        deckWin.onStageChapterStepRequested(-1);
         check("Previous Chapter returns to Chapter 1",
               waitUntil([&]() { return stageWin.m_chapter.id == 101; }));
 
-        // 12. AMOLED / Midnight synchronized theme switch
-        deckWin.m_readerMidnightBtn->click();
-        pumpEvents(120);
+        // 12. IPS LCD Canvas BG (Soft Dark / Pure Black / Paper) & Settings Theme switch
+        deckWin.m_canvasBlackBtn->click();
+        pumpEvents(80);
+        const bool blackBgOk = (KavitaConfigStore::load().canvasTheme == QLatin1String("black"));
+        deckWin.m_canvasSoftDarkBtn->click();
+        pumpEvents(80);
+        deckWin.setThemeMode(duoshared::ThemeMode::Midnight, true);
         const bool midnightOk = (duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Midnight);
-        deckWin.m_readerAmoledBtn->click();
-        pumpEvents(120);
-        check("AMOLED / Midnight toggle synchronizes cleanly",
+        deckWin.setThemeMode(duoshared::ThemeMode::Amoled, true);
+        check("IPS LCD Canvas BG (Soft Dark / Pure Black) & Deck theme persist cleanly",
+              blackBgOk && KavitaConfigStore::load().canvasTheme == QLatin1String("softdark") &&
               midnightOk && duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
 
-        // 13. Cinema Dim
-        clickButtonContaining(&deckWin, QStringLiteral("Cinema Dim"));
-        check("Cinema Dim activates on bottom deck with solid black surface",
+        // 13. Dim Deck overlay
+        deckWin.m_dimBtn->click();
+        check("Dim Deck activates on bottom deck with solid black surface",
               waitUntil([&]() {
                   if (!deckWin.m_dimOverlay->isVisible())
                       return false;
@@ -326,16 +402,21 @@ public:
         QCoreApplication::sendEvent(deckWin.m_dimOverlay, &press);
         QCoreApplication::sendEvent(deckWin.m_dimOverlay, &release);
         pumpEvents(120);
-        check("Cinema Dim ignores accidental quick tap in 2s hold mode", deckWin.m_dimOverlay->isVisible());
+        check("Dim Deck ignores accidental quick tap in 2s hold mode", deckWin.m_dimOverlay->isVisible());
         QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QCoreApplication::sendEvent(deckWin.m_dimOverlay, &esc);
-        check("Cinema Dim wakes cleanly",
+        check("Dim Deck wakes cleanly",
               waitUntil([&]() { return !deckWin.m_dimOverlay->isVisible(); }));
 
-        // 14. Close reader
-        clickButtonContaining(&deckWin, QStringLiteral("Close"));
-        check("Close Reader returns stage to Idle showcase and deck to Library",
-              waitUntil([&]() { return !stageWin.hasActiveChapter() && deckWin.m_modeStack->currentIndex() == 0; }));
+        // 14. Closing chapter returns stage to Idle showcase, hides Reader tab, and returns deck to Library
+        stageWin.closeChapter();
+        deckWin.switchModeTab(0);
+        check("Close Reader returns stage to Idle showcase, hides Reader tab & returns deck to Library",
+              waitUntil([&]() {
+                  return !stageWin.hasActiveChapter() &&
+                         !deckWin.m_headerBar->tabButton(1)->isVisible() &&
+                         deckWin.m_modeStack->currentIndex() == 0;
+              }));
 
         // 15. Offline download + per-row Chapter 2 download without opening + offline read & stepping
         deckWin.m_selectedChapterRow = 0;
@@ -367,7 +448,8 @@ public:
         pumpEvents(150);
         check("Offline chapter stepping switches between offline chapters",
               stageWin.hasActiveChapter() && stageWin.m_chapter.id != offlineStartId);
-        clickButtonContaining(&deckWin, QStringLiteral("Close"));
+        stageWin.closeChapter();
+        deckWin.switchModeTab(0);
 
         // 16. OPDS-PSE catalog parse test + PDF extractPdf URL check
         KavitaChapter pdfCh;
@@ -445,7 +527,8 @@ public:
                          stageWin.m_chapter.suwayomiChapterId == 5011 &&
                          stageWin.m_loadedPages.contains(0);
               }));
-        clickButtonContaining(&deckWin, QStringLiteral("Close"));
+        stageWin.closeChapter();
+        deckWin.switchModeTab(0);
         pumpEvents(150);
 
         // 16c. Multi-Library + Embedded QuickJS-NG Mangayomi JS Engine (zero server)
@@ -506,13 +589,13 @@ public:
 
         if (!captureDir.isEmpty()) {
             QDir().mkpath(captureDir);
-            pumpEvents(250);
-            saveWidgetGrab(stageWin, captureDir + QStringLiteral("/duomanga-ext-stage.png"));
+            runEventLoopMs(250);
+            stageWin.m_mangaCanvas->grabFramebuffer().save(captureDir + QStringLiteral("/duomanga-ext-stage.png"), "PNG");
         }
 
         // Scroll to bottom of Chapter 1 & verify continuous auto-flow into Chapter 2
         stageWin.goToPage(2, false);
-        stageWin.m_scrollArea->verticalScrollBar()->setValue(stageWin.m_scrollArea->verticalScrollBar()->maximum());
+        stageWin.m_mangaCanvas->scrollToBottom();
         pumpEvents(720); // satisfy edge cooldown
         stageWin.scrollVertical(60);
         check("Continuous multi-chapter auto-flow seamlessly transitions Ch. 1 -> Ch. 2",
@@ -522,7 +605,7 @@ public:
                          stageWin.currentPage() == 0;
               }));
 
-        // 16d. Smooth D-Pad scrolling, Joystick Speed + Acceleration sliders, and 0% CPU idle sleep
+        // 16d. Smooth D-Pad GPU 60fps Benchmark, Speed + Ramp sliders, and 0% CPU idle sleep
         deckWin.m_settingsSpeedSlider->setValue(8);
         deckWin.m_settingsAccelSlider->setValue(75);
         pumpEvents(100);
@@ -531,17 +614,24 @@ public:
               deckWin.m_readerSpeedSlider->value() == 8 && deckWin.m_readerAccelSlider->value() == 75 &&
               KavitaConfigStore::load().stickAcceleration == 75);
 
-        const int scrollBeforeSmooth = stageWin.m_scrollArea->verticalScrollBar()->value();
+        stageWin.resetScrollPerfStats();
+        const double scrollBeforeSmooth = stageWin.m_mangaCanvas->scrollY();
         deckWin.m_dpadHeldY = 1;
-        deckWin.ensureScrollTimerRunning();
-        pumpEvents(220);
-        const int scrollAfterSmooth = stageWin.m_scrollArea->verticalScrollBar()->value();
+        deckWin.syncSmoothScrollInputsToStage();
+        runEventLoopMs(600);
+        const double scrollAfterSmooth = stageWin.m_mangaCanvas->scrollY();
+        const MangaScrollPerfStats dpadStats = stageWin.scrollPerfStats();
         deckWin.m_dpadHeldY = 0;
-        const bool timerSleptWhenIdle = waitUntil([&]() { return !deckWin.m_gamepadTimer->isActive(); }, 2000);
-        check("Smooth D-Pad scrolls smoothly & 60fps timer sleeps cleanly when idle (0% CPU)",
-              scrollAfterSmooth > scrollBeforeSmooth && timerSleptWhenIdle);
+        deckWin.syncSmoothScrollInputsToStage();
+        const bool timerSleptWhenIdle = waitUntil([&]() { return !stageWin.m_mangaCanvas->isMoving(); }, 2000);
+        std::printf("  [BENCH] DuoManga D-Pad Smooth Glide GPU: dy=%.1fpx, frames=%d, avgFrame=%.2fms, maxFrame=%.2fms, dropped=%d, avgGpuDraw=%.2fms\n",
+                    scrollAfterSmooth - scrollBeforeSmooth, dpadStats.frameCount, dpadStats.avgFrameMs,
+                    dpadStats.maxFrameMs, dpadStats.droppedFrames, dpadStats.avgGpuDrawMs);
+        check("Smooth D-Pad scrolls smoothly on GPU & sleeps cleanly when idle (0% CPU)",
+              scrollAfterSmooth > scrollBeforeSmooth + 10.0 && timerSleptWhenIdle);
 
-        clickButtonContaining(&deckWin, QStringLiteral("Close"));
+        stageWin.closeChapter();
+        deckWin.switchModeTab(0);
         pumpEvents(150);
 
         // Capture Settings pane showing Stick, D-Pad, Speed, Acceleration, Continuous Auto-Flow

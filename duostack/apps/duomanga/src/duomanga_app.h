@@ -3,6 +3,7 @@
 #include "duo_screen_router.h"
 #include "duo_theme.h"
 #include "kavita_models.h"
+#include "smooth_manga_canvas.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -29,6 +30,7 @@ class QSlider;
 class QStackedWidget;
 class QTimer;
 class QVBoxLayout;
+class QWheelEvent;
 
 namespace duoshared {
 class DuoGamepad;
@@ -61,6 +63,20 @@ public:
     void setReadingDirection(ReadingDirection dir);
     void setZoomPercent(int zoomPercent);
     void setContinuousChapters(bool enabled);
+    void setCanvasTheme(const QString &canvasTheme);
+    void showBrightnessFeedback(int percent);
+
+    // Unified 60 fps IPS LCD GPU smooth scroll & teleprompter controls
+    void setScrollConfig(int speed, int accel);
+    void setDpadScrollDirection(int dirY);
+    void setStickScrollAxes(double axisX, double axisY);
+    void setAutoScrollEnabled(bool enabled);
+    bool isAutoScrollEnabled() const;
+    void setAutoScrollSpeed(int speed);
+    void forwardWheelEvent(QWheelEvent *event);
+    void stopScrollMotion();
+    MangaScrollPerfStats scrollPerfStats() const;
+    void resetScrollPerfStats();
 
     void goToPage(int pageIndex, bool syncRemote = true);
     void stepPage(int logicalDelta);      // +1 = next reading page, -1 = previous
@@ -97,11 +113,12 @@ Q_SIGNALS:
     void chapterStepRequested(int delta);
     void autoChapterFlowRequested(int delta);
     void prefetchChapterRequested(int delta);
+    void topBrightnessChanged(int percent);
+    void autoScrollChanged(bool running);
     void closeRequested();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
-    void mousePressEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
@@ -119,15 +136,13 @@ private:
     QLabel *m_idleMetaLabel = nullptr;
     QString m_expectedIdleCoverKey;
 
-    // Reader stage
-    QScrollArea *m_scrollArea = nullptr;
-    QWidget *m_canvasHost = nullptr;
-    QVBoxLayout *m_canvasLayout = nullptr;
-    QVector<QLabel *> m_pageLabels;
+    // Full-Bleed Pure-Art 60fps GPU Manga Canvas Stage (zero permanent HUD clutter!)
+    SmoothMangaCanvas *m_mangaCanvas = nullptr;
     QHash<int, QPixmap> m_loadedPages;
-    QLabel *m_hudPill = nullptr;
     QLabel *m_bannerPill = nullptr;
     QTimer *m_bannerTimer = nullptr;
+    QTimer *m_pageNotifyTimer = nullptr;
+    bool m_pageNotifyDirty = false;
 
     KavitaChapter m_chapter;
     bool m_hasChapter = false;
@@ -135,6 +150,7 @@ private:
     MangaViewMode m_viewMode = MangaViewMode::ContinuousScroll;
     ReadingDirection m_direction = ReadingDirection::Rtl;
     int m_zoomPercent = 100;
+    QString m_canvasTheme = QStringLiteral("softdark");
     bool m_continuousChapters = true;
     bool m_ignoreScrollUpdate = false;
     QTimer *m_progressSyncTimer = nullptr;
@@ -143,16 +159,13 @@ private:
     // Continuous multi-chapter edge auto-flow & pre-buffer guards
     bool m_prefetchedNext = false;
     bool m_prefetchedPrev = false;
-    int m_edgeOverscrollPx = 0;
     QElapsedTimer m_edgeFlowCooldown;
 
     void buildUi();
     void rebuildCanvas();
-    void renderLoadedPageSlot(int pageIndex);
     void requestWindowAround(int centerPage);
-    void updateHud();
-    void onScrollValueChanged();
-    void scrollContinuousToPage(int pageIndex);
+    void onCanvasScrolled();
+    void onCanvasOverscrollEdge(int deltaDir);
     void scheduleProgressSync();
     void flushProgressSync();
     void checkPrefetchThresholds();
@@ -180,8 +193,10 @@ Q_SIGNALS:
     void quitRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
 private Q_SLOTS:
@@ -199,7 +214,6 @@ private Q_SLOTS:
     void onCoverReady(const QString &cacheKey, const QPixmap &pixmap);
     void onOfflineDownloadProgress(const QString &chapterKey, int donePages, int totalPages);
     void onOfflineDownloadFinished(const QString &chapterKey, bool ok, const QString &error);
-    void onGamepadTick();
 
     // Suwayomi / Tachiyomi slots
     void onSuwayomiReposLoaded(bool ok, const QStringList &repos, const QString &error);
@@ -336,29 +350,39 @@ private:
     QLineEdit *m_newLibPassEdit = nullptr;
     QLabel *m_libMgrStatusLabel = nullptr;
 
-    // Mode 1: Reader Deck
+    // Mode 1: Focused 800x520 Zero-Overflow Reader Deck (Display & Layout | Scroll & Auto-Read + Slim Bottom Scrubber)
     QLabel *m_readerTitleLabel = nullptr;
     QLabel *m_readerSubtitleLabel = nullptr;
-    QLabel *m_deviceStatusLabel = nullptr;
-    QLabel *m_pageLeftLabel = nullptr;
-    QLabel *m_pageRightLabel = nullptr;
-    QSlider *m_pageSlider = nullptr;
-    QPushButton *m_prevChBtn = nullptr;
-    QPushButton *m_prevPageBtn = nullptr;
-    QPushButton *m_nextPageBtn = nullptr;
-    QPushButton *m_nextChBtn = nullptr;
+    QPushButton *m_dimBtn = nullptr;
+    QPushButton *m_readerSubDisplayBtn = nullptr;
+    QPushButton *m_readerSubScrollBtn = nullptr;
+    QStackedWidget *m_readerSubStack = nullptr;
+
+    // Reader Sub 0: Display & Layout
+    duoshared::TouchSlider *m_topBrightnessSlider = nullptr;
+    QLabel *m_topBrightnessLabel = nullptr;
     QPushButton *m_viewContBtn = nullptr;
     QPushButton *m_viewWidthBtn = nullptr;
     QPushButton *m_viewHeightBtn = nullptr;
     QPushButton *m_dirRtlBtn = nullptr;
     QPushButton *m_dirLtrBtn = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QPushButton *m_canvasSoftDarkBtn = nullptr;
+    QPushButton *m_canvasBlackBtn = nullptr;
+    QPushButton *m_canvasPaperBtn = nullptr;
+
+    // Reader Sub 1: 60fps Smooth Scroll & Teleprompter Auto-Read
+    QPushButton *m_autoScrollToggleBtn = nullptr;
+    QSlider *m_autoScrollSpeedSlider = nullptr;
+    QLabel *m_autoScrollSpeedLabel = nullptr;
     QSlider *m_readerSpeedSlider = nullptr;
     QLabel *m_readerSpeedLabel = nullptr;
     QSlider *m_readerAccelSlider = nullptr;
     QLabel *m_readerAccelLabel = nullptr;
-    QLabel *m_zoomLabel = nullptr;
-    QPushButton *m_readerAmoledBtn = nullptr;
-    QPushButton *m_readerMidnightBtn = nullptr;
+
+    // Ultra-Slim Bottom Page Progress Scrubber (18px)
+    QSlider *m_pageSlider = nullptr;
+    QLabel *m_pageScrubLabel = nullptr;
 
     // Mode 2: Settings
     QComboBox *m_settingsThemeCombo = nullptr;
@@ -418,15 +442,11 @@ private:
     };
     QHash<QString, QVector<CoverTarget>> m_coverTargets;
 
-    // Smooth 60fps Joystick + D-Pad scrolling engine (sleeps at 0% CPU when idle)
-    QTimer *m_gamepadTimer = nullptr;
+    // Unified Gamepad & Key Scroll Input State (forwarded to SmoothMangaCanvas 60 Hz vsync engine!)
     QTimer *m_telemetryTimer = nullptr;
     QElapsedTimer m_horizRepeatClock;
     int m_dpadHeldY = 0;
-    float m_scrollVelY = 0.0f;
-    float m_scrollVelX = 0.0f;
-    float m_scrollAccumY = 0.0f;
-    float m_scrollAccumX = 0.0f;
+    int m_keyScrollY = 0;
     bool m_syncingUi = false;
 
     void buildUi();
@@ -477,7 +497,8 @@ private:
     void refreshJsSavedLibrary();
     void triggerExtBrowse(const QString &mode);
     void triggerExtAddRepo();
-    void ensureScrollTimerRunning();
+    void updateReaderTabVisibility();
+    void syncSmoothScrollInputsToStage();
 };
 
 } // namespace duomanga

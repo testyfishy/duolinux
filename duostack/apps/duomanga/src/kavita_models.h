@@ -322,12 +322,14 @@ struct KavitaConfig {
     QString token;
     QString apiKey;
     QString themeMode = QStringLiteral("amoled");
+    QString canvasTheme = QStringLiteral("softdark");  // softdark (low-ghost IPS LCD) | black | paper
     QString viewMode = QStringLiteral("continuous");
     QString readingDirection = QStringLiteral("rtl");
     QString scrollStick = QStringLiteral("right");     // right | left | both | off
     QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
     bool continuousChapters = true;                    // auto-flow across chapter boundaries with pre-buffering
     int scrollSpeed = 5;                               // 1..10
+    int autoScrollSpeed = 3;                           // 1..10 (exact 60 Hz physical-pixel cadence)
     int stickAcceleration = 50;                        // 0..100%
     int zoomPercent = 100;                             // 100..175
     bool mirrorTopOnKeyboard = true;

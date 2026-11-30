@@ -34,6 +34,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -85,6 +86,16 @@ QString seriesCoverCacheKey(const KavitaSeries &s) {
     return QStringLiteral("series_%1").arg(s.id > 0 ? QString::number(s.id) : s.displayTitle());
 }
 
+QColor canvasBackgroundColor(const QString &canvasTheme) {
+    const QString k = canvasTheme.trimmed().toLower();
+    if (k == QLatin1String("black") || k == QLatin1String("amoled"))
+        return QColor(0, 0, 0);
+    if (k == QLatin1String("paper") || k == QLatin1String("white"))
+        return QColor(250, 249, 246);
+    // Low-ghost IPS LCD default charcoal (#181C24)
+    return QColor(24, 28, 36);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -101,12 +112,24 @@ MangaStageWindow::MangaStageWindow(KavitaClient *client, QWidget *parent)
     m_viewMode = parseMangaViewMode(cfg.viewMode);
     m_direction = parseReadingDirection(cfg.readingDirection);
     m_zoomPercent = std::clamp(cfg.zoomPercent, 100, 175);
+    m_canvasTheme = cfg.canvasTheme.trimmed().isEmpty() ? QStringLiteral("softdark") : cfg.canvasTheme;
     m_continuousChapters = cfg.continuousChapters;
     m_edgeFlowCooldown.start();
 
+    // Debounce DP-1 page-label repaints & remote/flash progress writes so scrolling stays locked at 60 Hz!
+    m_pageNotifyTimer = new QTimer(this);
+    m_pageNotifyTimer->setSingleShot(true);
+    m_pageNotifyTimer->setInterval(300);
+    connect(m_pageNotifyTimer, &QTimer::timeout, this, [this]() {
+        if (m_pageNotifyDirty && m_hasChapter) {
+            m_pageNotifyDirty = false;
+            Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
+        }
+    });
+
     m_progressSyncTimer = new QTimer(this);
     m_progressSyncTimer->setSingleShot(true);
-    m_progressSyncTimer->setInterval(600);
+    m_progressSyncTimer->setInterval(1200);
     connect(m_progressSyncTimer, &QTimer::timeout, this, &MangaStageWindow::flushProgressSync);
 
     m_bannerTimer = new QTimer(this);
@@ -179,44 +202,32 @@ void MangaStageWindow::buildUi() {
     idleOuter->addWidget(card);
     m_stack->addWidget(idlePage);
 
-    // Page 1: Manga Canvas Stage
+    // Page 1: Full-Bleed Pure-Art 60fps GPU Manga Canvas Stage (zero permanent HUD clutter!)
     auto *stagePage = new QWidget(this);
     stagePage->setObjectName(QStringLiteral("DuoRoot"));
     auto *stageLay = new QVBoxLayout(stagePage);
     stageLay->setContentsMargins(0, 0, 0, 0);
     stageLay->setSpacing(0);
 
-    m_scrollArea = new QScrollArea(stagePage);
-    m_scrollArea->setFrameShape(QFrame::NoFrame);
-    m_scrollArea->setWidgetResizable(true);
-    m_scrollArea->setAlignment(Qt::AlignCenter);
-    duoshared::enableTouchScroll(m_scrollArea);
-
-    m_canvasHost = new QWidget(m_scrollArea);
-    m_canvasHost->setObjectName(QStringLiteral("DuoRoot"));
-    m_canvasLayout = new QVBoxLayout(m_canvasHost);
-    m_canvasLayout->setContentsMargins(0, 0, 0, 0);
-    m_canvasLayout->setSpacing(8);
-    m_canvasLayout->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
-    m_scrollArea->setWidget(m_canvasHost);
-
-    connect(m_scrollArea->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() {
-        onScrollValueChanged();
+    m_mangaCanvas = new SmoothMangaCanvas(stagePage);
+    m_mangaCanvas->setObjectName(QStringLiteral("DuoMangaCanvas"));
+    m_mangaCanvas->setCanvasBackground(canvasBackgroundColor(m_canvasTheme));
+    connect(m_mangaCanvas, &SmoothMangaCanvas::scrolled, this, [this](double, double) {
+        onCanvasScrolled();
     });
+    connect(m_mangaCanvas, &SmoothMangaCanvas::overscrollEdge, this, &MangaStageWindow::onCanvasOverscrollEdge);
+    connect(m_mangaCanvas, &SmoothMangaCanvas::singlePageTapRequested, this, [this](int visualDelta) {
+        stepHorizontal(visualDelta);
+    });
+    connect(m_mangaCanvas, &SmoothMangaCanvas::canvasTapped, this, [this]() {
+        if (m_hasChapter && !m_loadedPages.contains(m_currentPage) && m_client)
+            requestWindowAround(m_currentPage);
+    });
+    connect(m_mangaCanvas, &SmoothMangaCanvas::autoScrollStateChanged,
+            this, &MangaStageWindow::autoScrollChanged);
 
-    stageLay->addWidget(m_scrollArea, 1);
+    stageLay->addWidget(m_mangaCanvas, 1);
     m_stack->addWidget(stagePage);
-
-    m_hudPill = new QLabel(stagePage);
-    m_hudPill->setStyleSheet(QStringLiteral(
-        "background-color: rgba(8, 8, 12, 210);"
-        "color: #DCE3EE;"
-        "border: 1px solid #A855F7;"
-        "border-radius: 10px;"
-        "padding: 6px 12px;"
-        "font-size: 13px;"
-        "font-weight: 700;"));
-    m_hudPill->hide();
 
     m_bannerPill = new QLabel(stagePage);
     m_bannerPill->setStyleSheet(QStringLiteral(
@@ -236,11 +247,13 @@ void MangaStageWindow::buildUi() {
     // Narrow right-edge vertical swipe on DSI-1 for top-screen-only brightness without interfering with continuous scroll
     const QColor mangaAccent(duoshared::appBrand(duoshared::AppId::DuoManga).accentHex);
     m_brightnessGesture = new duoshared::DuoStageGestureFilter(
-        this, m_scrollArea->viewport(), duoshared::DuoStageGestureFilter::Mode::RightEdgeOnly, this);
+        this, m_mangaCanvas, duoshared::DuoStageGestureFilter::Mode::RightEdgeOnly, this);
     m_brightnessGesture->setAccentColor(mangaAccent);
     m_brightnessGesture->setEnabledCallback([this]() {
         return m_stack && m_stack->currentIndex() == 1 && m_hasChapter;
     });
+    connect(m_brightnessGesture, &duoshared::DuoStageGestureFilter::brightnessChanged,
+            this, &MangaStageWindow::topBrightnessChanged);
 
     m_scrubOverlay = new duoshared::DuoScrubOverlay(this);
     m_scrubOverlay->setAccentColor(mangaAccent);
@@ -298,15 +311,17 @@ void MangaStageWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixm
 
 void MangaStageWindow::openChapter(const KavitaChapter &chapter, int startPage) {
     flushProgressSync();
+    if (m_mangaCanvas)
+        m_mangaCanvas->clearAllPages();
     m_chapter = chapter;
     if (m_chapter.isExternal() && m_chapter.pages <= 0 && !m_chapter.externalPageUrls.isEmpty())
         m_chapter.pages = m_chapter.externalPageUrls.size();
     m_hasChapter = true;
     m_loadedPages.clear();
     m_progressDirty = false;
+    m_pageNotifyDirty = false;
     m_prefetchedNext = false;
     m_prefetchedPrev = false;
-    m_edgeOverscrollPx = 0;
     m_edgeFlowCooldown.restart();
 
     const int maxPage = std::max(0, m_chapter.pages - 1);
@@ -318,31 +333,28 @@ void MangaStageWindow::openChapter(const KavitaChapter &chapter, int startPage) 
     m_currentPage = std::clamp(initial, 0, maxPage);
 
     m_stack->setCurrentIndex(1);
-    m_hudPill->show();
     rebuildCanvas();
 
     if (m_chapter.format == 3) {
-        if (!m_pageLabels.isEmpty()) {
-            m_pageLabels[0]->setText(
-                QStringLiteral("This item is an EPUB book (MangaFormat.Epub).\nOpen EPUB books in DuoRead."));
+        if (m_mangaCanvas) {
+            m_mangaCanvas->setPageMessage(
+                0, QStringLiteral("This item is an EPUB book (MangaFormat.Epub).\nOpen EPUB books in DuoRead."));
         }
-        updateHud();
         Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
         return;
     }
 
-    if (m_viewMode == MangaViewMode::ContinuousScroll) {
+    if (m_viewMode == MangaViewMode::ContinuousScroll && m_mangaCanvas) {
         const int targetPage = m_currentPage;
         auto scrollInitial = [this, targetPage, startAtBottom]() {
-            if (!m_hasChapter || m_viewMode != MangaViewMode::ContinuousScroll)
+            if (!m_hasChapter || !m_mangaCanvas || m_viewMode != MangaViewMode::ContinuousScroll)
                 return;
-            if (startAtBottom) {
-                m_ignoreScrollUpdate = true;
-                m_scrollArea->verticalScrollBar()->setValue(m_scrollArea->verticalScrollBar()->maximum());
-                m_ignoreScrollUpdate = false;
-            } else if (m_currentPage == targetPage) {
-                scrollContinuousToPage(targetPage);
-            }
+            m_ignoreScrollUpdate = true;
+            if (startAtBottom)
+                m_mangaCanvas->scrollToBottom();
+            else if (m_currentPage == targetPage)
+                m_mangaCanvas->scrollToPage(targetPage);
+            m_ignoreScrollUpdate = false;
         };
         scrollInitial();
         QTimer::singleShot(0, this, scrollInitial);
@@ -353,7 +365,6 @@ void MangaStageWindow::openChapter(const KavitaChapter &chapter, int startPage) 
     }
     requestWindowAround(m_currentPage);
     checkPrefetchThresholds();
-    updateHud();
     Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
 }
 
@@ -361,18 +372,15 @@ void MangaStageWindow::closeChapter() {
     if (!m_hasChapter)
         return;
     hidePageScrub();
+    if (m_pageNotifyTimer)
+        m_pageNotifyTimer->stop();
+    m_pageNotifyDirty = false;
     m_progressDirty = true;
     flushProgressSync();
     m_hasChapter = false;
     m_loadedPages.clear();
-    m_pageLabels.clear();
-    while (m_canvasLayout->count() > 0) {
-        auto *it = m_canvasLayout->takeAt(0);
-        if (it->widget())
-            it->widget()->deleteLater();
-        delete it;
-    }
-    m_hudPill->hide();
+    if (m_mangaCanvas)
+        m_mangaCanvas->clearAllPages();
     if (m_bannerPill)
         m_bannerPill->hide();
     m_stack->setCurrentIndex(0);
@@ -403,22 +411,27 @@ void MangaStageWindow::setViewMode(MangaViewMode mode) {
     if (!m_hasChapter)
         return;
     rebuildCanvas();
-    if (m_viewMode == MangaViewMode::ContinuousScroll) {
+    if (m_viewMode == MangaViewMode::ContinuousScroll && m_mangaCanvas) {
         const int targetPage = m_currentPage;
-        scrollContinuousToPage(targetPage);
+        m_ignoreScrollUpdate = true;
+        m_mangaCanvas->scrollToPage(targetPage);
+        m_ignoreScrollUpdate = false;
         QTimer::singleShot(0, this, [this, targetPage]() {
-            if (m_hasChapter && m_viewMode == MangaViewMode::ContinuousScroll && m_currentPage == targetPage)
-                scrollContinuousToPage(targetPage);
+            if (m_hasChapter && m_mangaCanvas && m_viewMode == MangaViewMode::ContinuousScroll && m_currentPage == targetPage) {
+                m_ignoreScrollUpdate = true;
+                m_mangaCanvas->scrollToPage(targetPage);
+                m_ignoreScrollUpdate = false;
+            }
         });
     }
     requestWindowAround(m_currentPage);
-    updateHud();
+    Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
 }
 
 void MangaStageWindow::setReadingDirection(ReadingDirection dir) {
     m_direction = dir;
     if (m_hasChapter)
-        updateHud();
+        Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
 }
 
 void MangaStageWindow::setZoomPercent(int zoomPercent) {
@@ -426,24 +439,77 @@ void MangaStageWindow::setZoomPercent(int zoomPercent) {
     if (m_zoomPercent == clamped)
         return;
     m_zoomPercent = clamped;
-    if (!m_hasChapter)
+    if (!m_hasChapter || !m_mangaCanvas)
         return;
-    rebuildCanvas();
-    if (m_viewMode == MangaViewMode::ContinuousScroll) {
-        const int targetPage = m_currentPage;
-        scrollContinuousToPage(targetPage);
-        QTimer::singleShot(0, this, [this, targetPage]() {
-            if (m_hasChapter && m_viewMode == MangaViewMode::ContinuousScroll && m_currentPage == targetPage)
-                scrollContinuousToPage(targetPage);
-        });
-    }
-    updateHud();
+    // Instant 60fps GPU scaling — zero CPU QPixmap::scaledToWidth stall!
+    m_ignoreScrollUpdate = true;
+    m_mangaCanvas->setChapterLayout(std::max(1, m_chapter.pages), m_viewMode, m_zoomPercent, m_currentPage);
+    m_ignoreScrollUpdate = false;
 }
 
 void MangaStageWindow::setContinuousChapters(bool enabled) {
     m_continuousChapters = enabled;
     if (m_continuousChapters && m_hasChapter)
         checkPrefetchThresholds();
+}
+
+void MangaStageWindow::setCanvasTheme(const QString &canvasTheme) {
+    m_canvasTheme = canvasTheme.trimmed().isEmpty() ? QStringLiteral("softdark") : canvasTheme;
+    if (m_mangaCanvas)
+        m_mangaCanvas->setCanvasBackground(canvasBackgroundColor(m_canvasTheme));
+}
+
+void MangaStageWindow::showBrightnessFeedback(int percent) {
+    if (m_brightnessGesture)
+        m_brightnessGesture->showBrightnessHud(percent);
+}
+
+void MangaStageWindow::setScrollConfig(int speed, int accel) {
+    if (m_mangaCanvas)
+        m_mangaCanvas->setScrollConfig(speed, accel);
+}
+
+void MangaStageWindow::setDpadScrollDirection(int dirY) {
+    if (m_mangaCanvas)
+        m_mangaCanvas->setDpadDirection(dirY);
+}
+
+void MangaStageWindow::setStickScrollAxes(double axisX, double axisY) {
+    if (m_mangaCanvas)
+        m_mangaCanvas->setStickAxes(axisX, axisY);
+}
+
+void MangaStageWindow::setAutoScrollEnabled(bool enabled) {
+    if (m_mangaCanvas)
+        m_mangaCanvas->setAutoScrollEnabled(enabled);
+}
+
+bool MangaStageWindow::isAutoScrollEnabled() const {
+    return m_mangaCanvas && m_mangaCanvas->isAutoScrollEnabled();
+}
+
+void MangaStageWindow::setAutoScrollSpeed(int speed) {
+    if (m_mangaCanvas)
+        m_mangaCanvas->setAutoScrollSpeed(speed);
+}
+
+void MangaStageWindow::forwardWheelEvent(QWheelEvent *event) {
+    if (m_mangaCanvas && event)
+        m_mangaCanvas->handleWheelEvent(event);
+}
+
+void MangaStageWindow::stopScrollMotion() {
+    if (m_mangaCanvas)
+        m_mangaCanvas->stopMotion();
+}
+
+MangaScrollPerfStats MangaStageWindow::scrollPerfStats() const {
+    return m_mangaCanvas ? m_mangaCanvas->perfStats() : MangaScrollPerfStats{};
+}
+
+void MangaStageWindow::resetScrollPerfStats() {
+    if (m_mangaCanvas)
+        m_mangaCanvas->resetPerfStats();
 }
 
 void MangaStageWindow::showTransientBanner(const QString &text, int durationMs) {
@@ -472,95 +538,11 @@ void MangaStageWindow::checkPrefetchThresholds() {
 }
 
 void MangaStageWindow::rebuildCanvas() {
+    if (!m_mangaCanvas)
+        return;
     m_ignoreScrollUpdate = true;
-    m_pageLabels.clear();
-    while (m_canvasLayout->count() > 0) {
-        auto *it = m_canvasLayout->takeAt(0);
-        if (it->widget())
-            it->widget()->deleteLater();
-        delete it;
-    }
-
-    const int vpW = std::max(640, m_scrollArea->viewport()->width());
-    const int vpH = std::max(360, m_scrollArea->viewport()->height());
-
-    if (m_viewMode == MangaViewMode::ContinuousScroll) {
-        m_canvasLayout->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
-        const int count = std::max(1, m_chapter.pages);
-        const int slotW = std::max(320, static_cast<int>(std::lround((vpW - 24) * (m_zoomPercent / 100.0))));
-        for (int i = 0; i < count; ++i) {
-            auto *lbl = new QLabel(m_canvasHost);
-            lbl->setAlignment(Qt::AlignCenter);
-            lbl->setStyleSheet(QStringLiteral("background-color: #050508; color: #8B95A7; font-size: 16px;"));
-            lbl->setText(QStringLiteral("Loading page %1 / %2...").arg(i + 1).arg(count));
-            lbl->setFixedSize(slotW, std::max(540, static_cast<int>(vpH * 0.92)));
-            m_canvasLayout->addWidget(lbl, 0, Qt::AlignHCenter);
-            m_pageLabels.append(lbl);
-            if (m_loadedPages.contains(i))
-                renderLoadedPageSlot(i);
-        }
-    } else {
-        m_canvasLayout->setAlignment(Qt::AlignCenter);
-        auto *lbl = new QLabel(m_canvasHost);
-        lbl->setAlignment(Qt::AlignCenter);
-        lbl->setStyleSheet(QStringLiteral("background-color: #000000; color: #8B95A7; font-size: 18px;"));
-        lbl->setText(QStringLiteral("Loading page %1 / %2...")
-                         .arg(m_currentPage + 1)
-                         .arg(std::max(1, m_chapter.pages)));
-        lbl->setMinimumSize(vpW - 16, vpH - 16);
-        m_canvasLayout->addWidget(lbl, 0, Qt::AlignCenter);
-        m_pageLabels.append(lbl);
-        if (m_loadedPages.contains(m_currentPage))
-            renderLoadedPageSlot(0);
-    }
-
-    if (m_canvasLayout)
-        m_canvasLayout->activate();
-    m_canvasHost->adjustSize();
+    m_mangaCanvas->setChapterLayout(std::max(1, m_chapter.pages), m_viewMode, m_zoomPercent, m_currentPage);
     m_ignoreScrollUpdate = false;
-}
-
-void MangaStageWindow::renderLoadedPageSlot(int slotOrPage) {
-    if (!m_hasChapter)
-        return;
-
-    const int pageIndex = (m_viewMode == MangaViewMode::ContinuousScroll) ? slotOrPage : m_currentPage;
-    const int labelIdx = (m_viewMode == MangaViewMode::ContinuousScroll) ? slotOrPage : 0;
-    if (labelIdx < 0 || labelIdx >= m_pageLabels.size() || !m_loadedPages.contains(pageIndex))
-        return;
-
-    const QPixmap &src = m_loadedPages[pageIndex];
-    if (src.isNull())
-        return;
-
-    QLabel *lbl = m_pageLabels[labelIdx];
-    const int vpW = std::max(640, m_scrollArea->viewport()->width());
-    const int vpH = std::max(360, m_scrollArea->viewport()->height());
-    const double scale = m_zoomPercent / 100.0;
-
-    QPixmap scaled;
-    if (m_viewMode == MangaViewMode::FitHeight) {
-        const int targetH = std::max(240, static_cast<int>(std::lround(vpH * scale)));
-        scaled = src.scaledToHeight(targetH, Qt::SmoothTransformation);
-    } else {
-        const int targetW = std::max(320, static_cast<int>(std::lround((vpW - 16) * scale)));
-        scaled = src.scaledToWidth(targetW, Qt::SmoothTransformation);
-    }
-
-    const int oldH = lbl->height();
-    lbl->setText(QString());
-    lbl->setFixedSize(scaled.size());
-    lbl->setPixmap(scaled);
-    m_canvasHost->adjustSize();
-
-    if (m_viewMode == MangaViewMode::ContinuousScroll && pageIndex < m_currentPage && !m_ignoreScrollUpdate) {
-        const int diff = scaled.height() - oldH;
-        if (diff != 0) {
-            m_ignoreScrollUpdate = true;
-            m_scrollArea->verticalScrollBar()->setValue(m_scrollArea->verticalScrollBar()->value() + diff);
-            m_ignoreScrollUpdate = false;
-        }
-    }
 }
 
 void MangaStageWindow::requestWindowAround(int centerPage) {
@@ -580,18 +562,13 @@ void MangaStageWindow::onPageReady(const QString &chapterKey,
                                    const QPixmap &pixmap,
                                    bool ok,
                                    const QString &error) {
-    if (!m_hasChapter || chapterKey != m_chapter.uniqueKey())
+    if (!m_hasChapter || chapterKey != m_chapter.uniqueKey() || !m_mangaCanvas)
         return;
     if (!ok || pixmap.isNull()) {
         const QString msg = QStringLiteral("Page %1 failed: %2\n(Tap stage or re-open to retry)")
                                 .arg(pageIndex + 1)
                                 .arg(error.isEmpty() ? QStringLiteral("Load error") : error);
-        if (m_viewMode == MangaViewMode::ContinuousScroll) {
-            if (pageIndex >= 0 && pageIndex < m_pageLabels.size())
-                m_pageLabels[pageIndex]->setText(msg);
-        } else if (pageIndex == m_currentPage && !m_pageLabels.isEmpty()) {
-            m_pageLabels[0]->setText(msg);
-        }
+        m_mangaCanvas->setPageMessage(pageIndex, msg);
         return;
     }
 
@@ -602,10 +579,7 @@ void MangaStageWindow::onPageReady(const QString &chapterKey,
         else
             ++it;
     }
-    if (m_viewMode == MangaViewMode::ContinuousScroll)
-        renderLoadedPageSlot(pageIndex);
-    else if (pageIndex == m_currentPage)
-        renderLoadedPageSlot(0);
+    m_mangaCanvas->setPageImage(pageIndex, pixmap);
 }
 
 void MangaStageWindow::scheduleProgressSync() {
@@ -624,30 +598,20 @@ void MangaStageWindow::flushProgressSync() {
 }
 
 void MangaStageWindow::goToPage(int pageIndex, bool syncRemote) {
-    if (!m_hasChapter || m_chapter.pages <= 0)
+    if (!m_hasChapter || m_chapter.pages <= 0 || !m_mangaCanvas)
         return;
     const int target = std::clamp(pageIndex, 0, m_chapter.pages - 1);
     const bool changed = (target != m_currentPage);
     m_currentPage = target;
 
-    if (m_viewMode == MangaViewMode::ContinuousScroll) {
-        scrollContinuousToPage(m_currentPage);
-    } else if (!m_pageLabels.isEmpty()) {
-        m_scrollArea->verticalScrollBar()->setValue(0);
-        if (m_loadedPages.contains(m_currentPage)) {
-            renderLoadedPageSlot(0);
-        } else {
-            m_pageLabels[0]->setFixedSize(
-                std::max(320, m_scrollArea->viewport()->width() - 16),
-                std::max(240, m_scrollArea->viewport()->height() - 16));
-            m_pageLabels[0]->setText(QStringLiteral("Loading page %1 / %2...")
-                                         .arg(m_currentPage + 1)
-                                         .arg(m_chapter.pages));
-        }
-    }
+    m_ignoreScrollUpdate = true;
+    if (m_viewMode == MangaViewMode::ContinuousScroll)
+        m_mangaCanvas->scrollToPage(m_currentPage);
+    else
+        m_mangaCanvas->setCurrentSinglePage(m_currentPage);
+    m_ignoreScrollUpdate = false;
 
     requestWindowAround(m_currentPage);
-    updateHud();
     if (syncRemote && m_client) {
         m_progressDirty = true;
         flushProgressSync();
@@ -656,37 +620,35 @@ void MangaStageWindow::goToPage(int pageIndex, bool syncRemote) {
         Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
 }
 
-void MangaStageWindow::scrollContinuousToPage(int pageIndex) {
-    if (m_viewMode != MangaViewMode::ContinuousScroll || pageIndex < 0 || pageIndex >= m_pageLabels.size())
-        return;
-    if (m_canvasLayout)
-        m_canvasLayout->activate();
-    m_ignoreScrollUpdate = true;
-    const int y = m_pageLabels[pageIndex]->y();
-    m_scrollArea->verticalScrollBar()->setValue(y);
-    m_ignoreScrollUpdate = false;
-}
-
-void MangaStageWindow::onScrollValueChanged() {
-    if (m_ignoreScrollUpdate || !m_hasChapter || m_viewMode != MangaViewMode::ContinuousScroll || m_pageLabels.isEmpty())
+void MangaStageWindow::onCanvasScrolled() {
+    if (m_ignoreScrollUpdate || !m_hasChapter || !m_mangaCanvas ||
+        m_viewMode != MangaViewMode::ContinuousScroll)
         return;
 
-    const int midY = m_scrollArea->verticalScrollBar()->value() + (m_scrollArea->viewport()->height() / 2);
-    int bestIdx = m_currentPage;
-    for (int i = 0; i < m_pageLabels.size(); ++i) {
-        const QLabel *lbl = m_pageLabels[i];
-        if (midY >= lbl->y() && midY <= lbl->y() + lbl->height() + 8) {
-            bestIdx = i;
-            break;
-        }
-    }
-    if (bestIdx != m_currentPage) {
+    const int bestIdx = m_mangaCanvas->pageIndexAtViewportCenter();
+    if (bestIdx != m_currentPage && bestIdx >= 0 && bestIdx < std::max(1, m_chapter.pages)) {
         m_currentPage = bestIdx;
         requestWindowAround(m_currentPage);
         checkPrefetchThresholds();
-        updateHud();
         scheduleProgressSync();
-        Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
+        m_pageNotifyDirty = true;
+    }
+    // Debounce DP-1 header/slider repaint until scroll pauses so DP-1 never stalls DSI-1 60 Hz vsync!
+    if (m_pageNotifyDirty && m_pageNotifyTimer)
+        m_pageNotifyTimer->start();
+}
+
+void MangaStageWindow::onCanvasOverscrollEdge(int deltaDir) {
+    if (!m_hasChapter || !m_continuousChapters || m_viewMode != MangaViewMode::ContinuousScroll)
+        return;
+    if (m_edgeFlowCooldown.elapsed() <= 650)
+        return;
+    if (deltaDir > 0 && m_currentPage >= std::max(0, m_chapter.pages - 1)) {
+        m_edgeFlowCooldown.restart();
+        Q_EMIT autoChapterFlowRequested(+1);
+    } else if (deltaDir < 0 && m_currentPage == 0) {
+        m_edgeFlowCooldown.restart();
+        Q_EMIT autoChapterFlowRequested(-1);
     }
 }
 
@@ -711,63 +673,37 @@ void MangaStageWindow::stepHorizontal(int visualDelta) {
 }
 
 void MangaStageWindow::scrollVertical(int deltaPixels) {
-    if (!m_hasChapter || deltaPixels == 0)
+    if (!m_hasChapter || !m_mangaCanvas || deltaPixels == 0)
         return;
-    auto *sb = m_scrollArea->verticalScrollBar();
-    const int before = sb->value();
-    const int maxV = sb->maximum();
-    sb->setValue(before + deltaPixels);
-
-    if (m_continuousChapters && m_viewMode == MangaViewMode::ContinuousScroll && m_edgeFlowCooldown.elapsed() > 650) {
-        if (deltaPixels > 0 && maxV > 0 && before >= maxV - 4 &&
-            m_currentPage >= std::max(0, m_chapter.pages - 1)) {
-            m_edgeOverscrollPx += deltaPixels;
-            if (m_edgeOverscrollPx >= 48) {
-                m_edgeOverscrollPx = 0;
-                m_edgeFlowCooldown.restart();
-                Q_EMIT autoChapterFlowRequested(1);
-            }
-            return;
-        }
-        if (deltaPixels < 0 && before <= 4 && m_currentPage == 0) {
-            m_edgeOverscrollPx += deltaPixels;
-            if (m_edgeOverscrollPx <= -48) {
-                m_edgeOverscrollPx = 0;
-                m_edgeFlowCooldown.restart();
-                Q_EMIT autoChapterFlowRequested(-1);
-            }
-            return;
-        }
-        m_edgeOverscrollPx = 0;
-    }
+    m_mangaCanvas->scrollByPixels(0.0, static_cast<double>(deltaPixels));
 }
 
 void MangaStageWindow::scrollHorizontal(int deltaPixels) {
-    if (!m_hasChapter || deltaPixels == 0)
+    if (!m_hasChapter || !m_mangaCanvas || deltaPixels == 0)
         return;
-    auto *sb = m_scrollArea->horizontalScrollBar();
-    sb->setValue(sb->value() + deltaPixels);
+    m_mangaCanvas->scrollByPixels(static_cast<double>(deltaPixels), 0.0);
 }
 
 bool MangaStageWindow::canPanVertically() const {
-    return m_hasChapter && m_scrollArea && m_scrollArea->verticalScrollBar()->maximum() > 4;
+    return m_hasChapter && m_mangaCanvas && m_mangaCanvas->maxScrollY() > 4.0;
 }
 
 bool MangaStageWindow::canPanHorizontally() const {
-    return m_hasChapter && m_scrollArea && m_scrollArea->horizontalScrollBar()->maximum() > 4;
+    return m_hasChapter && m_mangaCanvas && m_mangaCanvas->maxScrollX() > 4.0;
 }
 
 bool MangaStageWindow::panOrStepHorizontal(int visualDelta, int pixels) {
-    if (!m_hasChapter)
+    if (!m_hasChapter || !m_mangaCanvas)
         return false;
     if (canPanHorizontally()) {
-        auto *sb = m_scrollArea->horizontalScrollBar();
-        if (visualDelta < 0 && sb->value() > 2) {
-            sb->setValue(sb->value() - pixels);
+        const double sx = m_mangaCanvas->scrollX();
+        const double mx = m_mangaCanvas->maxScrollX();
+        if (visualDelta < 0 && sx > 2.0) {
+            m_mangaCanvas->scrollByPixels(-static_cast<double>(pixels), 0.0);
             return true;
         }
-        if (visualDelta > 0 && sb->value() < sb->maximum() - 2) {
-            sb->setValue(sb->value() + pixels);
+        if (visualDelta > 0 && sx < mx - 2.0) {
+            m_mangaCanvas->scrollByPixels(static_cast<double>(pixels), 0.0);
             return true;
         }
     }
@@ -802,13 +738,12 @@ void MangaStageWindow::applyChapterInfo(int chapterId, int pages, int format) {
         return;
     m_currentPage = std::clamp(m_currentPage, 0, std::max(0, m_chapter.pages - 1));
     rebuildCanvas();
-    if (m_chapter.format == 3 && !m_pageLabels.isEmpty()) {
-        m_pageLabels[0]->setText(
-            QStringLiteral("This item is an EPUB book (MangaFormat.Epub).\nOpen EPUB books in DuoRead."));
+    if (m_chapter.format == 3 && m_mangaCanvas) {
+        m_mangaCanvas->setPageMessage(
+            0, QStringLiteral("This item is an EPUB book (MangaFormat.Epub).\nOpen EPUB books in DuoRead."));
     } else {
         requestWindowAround(m_currentPage);
     }
-    updateHud();
     Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
 }
 
@@ -843,75 +778,13 @@ void MangaStageWindow::closeEvent(QCloseEvent *event) {
     QWidget::closeEvent(event);
 }
 
-void MangaStageWindow::updateHud() {
-    if (!m_hasChapter) {
-        m_hudPill->hide();
-        return;
-    }
-    m_hudPill->setText(QStringLiteral("%1 / %2 · %3 · %4")
-                           .arg(m_currentPage + 1)
-                           .arg(std::max(1, m_chapter.pages))
-                           .arg(mangaViewModeLabel(m_viewMode),
-                                m_direction == ReadingDirection::Rtl ? QStringLiteral("RTL") : QStringLiteral("LTR")));
-    m_hudPill->adjustSize();
-    m_hudPill->move(std::max(12, width() - m_hudPill->width() - 16),
-                    std::max(12, height() - m_hudPill->height() - 14));
-    m_hudPill->raise();
-}
-
 void MangaStageWindow::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
-    if (m_hasChapter) {
-        if (m_viewMode == MangaViewMode::ContinuousScroll) {
-            for (int i = 0; i < m_pageLabels.size(); ++i)
-                renderLoadedPageSlot(i);
-        } else {
-            renderLoadedPageSlot(0);
-        }
-        updateHud();
-    }
-}
-
-void MangaStageWindow::mousePressEvent(QMouseEvent *event) {
-    if (m_hasChapter && event->button() == Qt::LeftButton) {
-        if (!m_loadedPages.contains(m_currentPage) && m_client)
-            requestWindowAround(m_currentPage);
-        if (m_viewMode != MangaViewMode::ContinuousScroll) {
-            const double xRatio = event->position().x() / std::max(1, width());
-            if (xRatio < 0.35) {
-                stepHorizontal(-1);
-                event->accept();
-                return;
-            }
-            if (xRatio > 0.65) {
-                stepHorizontal(1);
-                event->accept();
-                return;
-            }
-        }
-    }
-    QWidget::mousePressEvent(event);
 }
 
 void MangaStageWindow::keyPressEvent(QKeyEvent *event) {
     if (m_hasChapter) {
         switch (event->key()) {
-        case Qt::Key_Left:
-            panOrStepHorizontal(-1, 120);
-            event->accept();
-            return;
-        case Qt::Key_Right:
-            panOrStepHorizontal(1, 120);
-            event->accept();
-            return;
-        case Qt::Key_Up:
-            panOrStepVertical(-1, 120);
-            event->accept();
-            return;
-        case Qt::Key_Down:
-            panOrStepVertical(1, 120);
-            event->accept();
-            return;
         case Qt::Key_PageUp:
             Q_EMIT chapterStepRequested(-1);
             event->accept();
@@ -952,11 +825,8 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
     applyTheme(duoshared::parseThemeMode(m_cfg.themeMode));
     syncReaderControlState();
     rebuildLibrarySwitcherBar();
-
-    // Demand-driven 60fps smooth scroll timer — sleeps at 0.00% CPU when idle!
-    m_gamepadTimer = new QTimer(this);
-    m_gamepadTimer->setInterval(16);
-    connect(m_gamepadTimer, &QTimer::timeout, this, &MangaDeckWindow::onGamepadTick);
+    updateReaderTabVisibility();
+    qApp->installEventFilter(this);
 
     m_telemetryTimer = new QTimer(this);
     m_telemetryTimer->setInterval(15000);
@@ -1003,10 +873,29 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
 
     if (m_stageWin) {
         m_stageWin->setContinuousChapters(m_cfg.continuousChapters);
+        m_stageWin->setCanvasTheme(m_cfg.canvasTheme);
+        m_stageWin->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
+        m_stageWin->setAutoScrollSpeed(m_cfg.autoScrollSpeed);
         connect(m_stageWin, &MangaStageWindow::chapterStateChanged, this, &MangaDeckWindow::onStageChapterStateChanged);
         connect(m_stageWin, &MangaStageWindow::chapterStepRequested, this, &MangaDeckWindow::onStageChapterStepRequested);
         connect(m_stageWin, &MangaStageWindow::autoChapterFlowRequested, this, &MangaDeckWindow::onStageAutoChapterFlowRequested);
         connect(m_stageWin, &MangaStageWindow::prefetchChapterRequested, this, &MangaDeckWindow::onStagePrefetchChapterRequested);
+        connect(m_stageWin, &MangaStageWindow::topBrightnessChanged, this, [this](int pct) {
+            if (m_topBrightnessSlider) {
+                QSignalBlocker b(m_topBrightnessSlider);
+                m_topBrightnessSlider->setValue(std::clamp(pct, 5, 100));
+            }
+            if (m_topBrightnessLabel)
+                m_topBrightnessLabel->setText(QStringLiteral("%1%").arg(std::clamp(pct, 5, 100)));
+        });
+        connect(m_stageWin, &MangaStageWindow::autoScrollChanged, this, [this](bool running) {
+            if (m_autoScrollToggleBtn) {
+                QSignalBlocker b(m_autoScrollToggleBtn);
+                m_autoScrollToggleBtn->setChecked(running);
+                m_autoScrollToggleBtn->setText(running ? QStringLiteral("⏸  Pause Auto-Scroll")
+                                                       : QStringLiteral("▶  Start Auto-Scroll"));
+            }
+        });
         connect(m_stageWin, &MangaStageWindow::closeRequested, this, [this]() {
             if (m_stageWin)
                 m_stageWin->closeChapter();
@@ -1032,26 +921,23 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
 
     connect(m_gamepad, &duoshared::DuoGamepad::axesUpdated, this,
             [this](float, float, float, float, float, float) {
-                if (m_stageWin && m_stageWin->hasActiveChapter())
-                    ensureScrollTimerRunning();
+                syncSmoothScrollInputsToStage();
             });
     connect(m_gamepad, &duoshared::DuoGamepad::dpadChanged, this, [this](int, int dy) {
         if (!m_stageWin || !m_stageWin->hasActiveChapter()) {
             m_dpadHeldY = 0;
+            syncSmoothScrollInputsToStage();
             return;
         }
-        if (parseDpadScrollMode(m_cfg.dpadScrollMode) == DpadScrollMode::Smooth) {
-            m_dpadHeldY = dy;
-            if (m_dpadHeldY != 0)
-                ensureScrollTimerRunning();
-        } else {
-            m_dpadHeldY = 0;
-        }
+        m_dpadHeldY = (parseDpadScrollMode(m_cfg.dpadScrollMode) == DpadScrollMode::Smooth) ? dy : 0;
+        syncSmoothScrollInputsToStage();
     });
     connect(m_gamepad, &duoshared::DuoGamepad::buttonReleased, this, [this](duoshared::DuoGamepad::Button btn) {
         using B = duoshared::DuoGamepad::Button;
-        if ((btn == B::DpadUp && m_dpadHeldY < 0) || (btn == B::DpadDown && m_dpadHeldY > 0))
+        if ((btn == B::DpadUp && m_dpadHeldY < 0) || (btn == B::DpadDown && m_dpadHeldY > 0)) {
             m_dpadHeldY = 0;
+            syncSmoothScrollInputsToStage();
+        }
     });
 
     connect(m_gamepad, &duoshared::DuoGamepad::buttonPressed, this, [this](duoshared::DuoGamepad::Button btn) {
@@ -1070,17 +956,17 @@ MangaDeckWindow::MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWi
             case B::DpadUp:
                 if (dpadMode == DpadScrollMode::Smooth) {
                     m_dpadHeldY = -1;
-                    ensureScrollTimerRunning();
+                    syncSmoothScrollInputsToStage();
                 } else if (dpadMode == DpadScrollMode::PageStep) {
-                    m_stageWin->panOrStepVertical(-1, 120);
+                    m_stageWin->panOrStepVertical(-1, 160);
                 }
                 break;
             case B::DpadDown:
                 if (dpadMode == DpadScrollMode::Smooth) {
                     m_dpadHeldY = 1;
-                    ensureScrollTimerRunning();
+                    syncSmoothScrollInputsToStage();
                 } else if (dpadMode == DpadScrollMode::PageStep) {
-                    m_stageWin->panOrStepVertical(1, 120);
+                    m_stageWin->panOrStepVertical(1, 160);
                 }
                 break;
             case B::East:
@@ -1362,8 +1248,15 @@ QWidget *MangaDeckWindow::createMainPage() {
     m_headerBar->addTab(0, QStringLiteral("Library"));
     m_headerBar->addTab(1, QStringLiteral("Reader"));
     m_headerBar->addTab(2, QStringLiteral("Settings"));
+    m_headerBar->setTabVisible(1, false);
+    m_headerBar->setQuitButtonVisible(false);
     m_headerBar->setActiveTab(0);
     connect(m_headerBar, &duoshared::DuoHeaderBar::tabSelected, this, &MangaDeckWindow::switchModeTab);
+    connect(m_headerBar, &duoshared::DuoHeaderBar::themeToggleClicked, this, [this]() {
+        const auto cur = duoshared::parseThemeMode(m_cfg.themeMode);
+        const auto next = (cur == duoshared::ThemeMode::Amoled) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
+        setThemeMode(next, true);
+    });
     connect(m_headerBar, &duoshared::DuoHeaderBar::quitClicked, this, &MangaDeckWindow::quitRequested);
     lay->addWidget(m_headerBar);
 
@@ -2111,36 +2004,33 @@ QWidget *MangaDeckWindow::createLibraryManagerWidget() {
 }
 
 QWidget *MangaDeckWindow::createReaderPane() {
-    auto *scroll = new QScrollArea(this);
-    scroll->setObjectName(QStringLiteral("PageContainer"));
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
-    duoshared::enableTouchScroll(scroll);
-
-    auto *pane = new QWidget(scroll);
-    pane->setObjectName(QStringLiteral("ScrollContent"));
+    auto *pane = new QWidget(this);
+    pane->setObjectName(QStringLiteral("PageContainer"));
+    pane->setStyleSheet(QStringLiteral(
+        "QPushButton { min-height: 24px; padding: 3px 8px; font-size: 13px; border-radius: 8px; }"
+        "QPushButton#PrimaryButton { min-height: 28px; padding: 4px 10px; font-size: 14px; }"
+        "QSlider { min-height: 28px; max-height: 30px; background: transparent; }"
+        "QSlider::handle:horizontal { width: 24px; height: 24px; margin: -6px 0; border-radius: 12px; }"));
     auto *lay = new QVBoxLayout(pane);
     lay->setContentsMargins(2, 2, 2, 2);
-    lay->setSpacing(8);
+    lay->setSpacing(5);
 
-    // Header bar inside Reader pane
-    auto *hdrRow = new QHBoxLayout();
-    hdrRow->setSpacing(8);
-    auto *titleCol = new QVBoxLayout();
-    titleCol->setSpacing(1);
-    m_readerTitleLabel = new QLabel(QStringLiteral("No chapter open"), pane);
-    m_readerTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
-    m_readerSubtitleLabel = new QLabel(QStringLiteral("Open a chapter from Library to begin reading"), pane);
-    m_readerSubtitleLabel->setObjectName(QStringLiteral("PlayStats"));
-    titleCol->addWidget(m_readerTitleLabel);
-    titleCol->addWidget(m_readerSubtitleLabel);
+    // Compact Chapter Header Card (no redundant Close or duplicate DeviceStatus!)
+    auto *infoCard = new QFrame(pane);
+    infoCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *iLay = new QVBoxLayout(infoCard);
+    iLay->setContentsMargins(10, 5, 10, 5);
+    iLay->setSpacing(2);
 
-    m_deviceStatusLabel = new QLabel(duoshared::readDeviceTelemetry(), pane);
-    m_deviceStatusLabel->setObjectName(QStringLiteral("DeviceStatus"));
+    auto *titleRow = new QHBoxLayout();
+    titleRow->setSpacing(6);
+    m_readerTitleLabel = new QLabel(QStringLiteral("No chapter open"), infoCard);
+    m_readerTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
+    m_readerTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
-    auto *dimBtn = new QPushButton(QStringLiteral("Cinema Dim"), pane);
-    dimBtn->setMinimumWidth(116);
-    connect(dimBtn, &QPushButton::clicked, this, [this]() {
+    m_dimBtn = new QPushButton(QStringLiteral("🌙 Dim Deck"), infoCard);
+    m_dimBtn->setMinimumHeight(30);
+    connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
         if (!m_stageWin)
             return;
         updateDimDetails();
@@ -2149,36 +2039,275 @@ QWidget *MangaDeckWindow::createReaderPane() {
         m_dimOverlay->raise();
     });
 
-    auto *closeBtn = new QPushButton(QStringLiteral("Close"), pane);
-    closeBtn->setObjectName(QStringLiteral("DangerButton"));
-    closeBtn->setMinimumWidth(92);
-    connect(closeBtn, &QPushButton::clicked, this, [this]() {
-        if (m_dimOverlay && m_dimOverlay->isVisible())
-            m_dimOverlay->hide();
-        if (m_stageWin)
-            m_stageWin->closeChapter();
-        switchModeTab(0);
-    });
+    titleRow->addWidget(m_readerTitleLabel, 1);
+    titleRow->addWidget(m_dimBtn);
 
-    hdrRow->addLayout(titleCol, 1);
-    hdrRow->addWidget(m_deviceStatusLabel);
-    hdrRow->addWidget(dimBtn);
-    hdrRow->addWidget(closeBtn);
-    lay->addLayout(hdrRow);
+    m_readerSubtitleLabel = new QLabel(QStringLiteral("Open a chapter from Library to begin reading"), infoCard);
+    m_readerSubtitleLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_readerSubtitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
-    // Page scrub slider
-    auto *scrubRow = new QHBoxLayout();
-    scrubRow->setSpacing(8);
-    m_pageLeftLabel = new QLabel(QStringLiteral("P. 1"), pane);
-    m_pageLeftLabel->setMinimumWidth(52);
+    iLay->addLayout(titleRow);
+    iLay->addWidget(m_readerSubtitleLabel);
+    lay->addWidget(infoCard);
+
+    // Focused 2-Tab Live Reading Switcher (Display & Layout | Scroll & Auto-Read)
+    auto *subTabRow = new QHBoxLayout();
+    subTabRow->setSpacing(6);
+    m_readerSubDisplayBtn = new QPushButton(QStringLiteral("🎨  Display && Layout"), pane);
+    m_readerSubScrollBtn = new QPushButton(QStringLiteral("↕  Scroll && Auto-Read"), pane);
+    for (QPushButton *b : {m_readerSubDisplayBtn, m_readerSubScrollBtn}) {
+        b->setCheckable(true);
+        b->setMinimumHeight(30);
+        subTabRow->addWidget(b, 1);
+    }
+    m_readerSubDisplayBtn->setChecked(true);
+    lay->addLayout(subTabRow);
+
+    m_readerSubStack = new QStackedWidget(pane);
+    lay->addWidget(m_readerSubStack, 1);
+
+    auto switchReaderSub = [this](int idx) {
+        if (!m_readerSubStack)
+            return;
+        m_readerSubStack->setCurrentIndex(idx);
+        m_readerSubDisplayBtn->setChecked(idx == 0);
+        m_readerSubScrollBtn->setChecked(idx == 1);
+    };
+    connect(m_readerSubDisplayBtn, &QPushButton::clicked, this, [switchReaderSub]() { switchReaderSub(0); });
+    connect(m_readerSubScrollBtn, &QPushButton::clicked, this, [switchReaderSub]() { switchReaderSub(1); });
+
+    // --- Sub 0: Display & Layout (Top-Screen Brightness, Layout, Order & Zoom, IPS LCD Canvas BG) ---
+    {
+        auto *card = new QFrame(m_readerSubStack);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *g = new QGridLayout(card);
+        g->setContentsMargins(10, 6, 10, 6);
+        g->setHorizontalSpacing(8);
+        g->setVerticalSpacing(6);
+
+        // Row 0: Top Screen (DSI-1) Brightness Slider
+        const int initBright = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
+        m_topBrightnessSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_topBrightnessSlider->setRange(5, 100);
+        m_topBrightnessSlider->setValue(initBright);
+        m_topBrightnessSlider->setFixedHeight(30);
+        m_topBrightnessLabel = new QLabel(QStringLiteral("%1%").arg(initBright), card);
+        m_topBrightnessLabel->setMinimumWidth(48);
+        m_topBrightnessLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        connect(m_topBrightnessSlider, &QSlider::valueChanged, this, [this](int pct) {
+            if (m_topBrightnessLabel)
+                m_topBrightnessLabel->setText(QStringLiteral("%1%").arg(pct));
+            duoshared::DuoStageGestureFilter::writeTopScreenBrightnessPercent(pct);
+            if (m_stageWin)
+                m_stageWin->showBrightnessFeedback(pct);
+        });
+        g->addWidget(new QLabel(QStringLiteral("☀ Top Screen"), card), 0, 0);
+        g->addWidget(m_topBrightnessSlider, 0, 1);
+        g->addWidget(m_topBrightnessLabel, 0, 2);
+
+        // Row 1: Layout Mode (Continuous | Fit Width | Fit Height)
+        auto *modeRow = new QHBoxLayout();
+        modeRow->setSpacing(6);
+        m_viewContBtn = new QPushButton(QStringLiteral("Continuous Scroll"), card);
+        m_viewWidthBtn = new QPushButton(QStringLiteral("Fit Width"), card);
+        m_viewHeightBtn = new QPushButton(QStringLiteral("Fit Height"), card);
+        for (QPushButton *b : {m_viewContBtn, m_viewWidthBtn, m_viewHeightBtn}) {
+            b->setCheckable(true);
+            b->setMinimumHeight(30);
+            modeRow->addWidget(b, 1);
+        }
+        auto setMode = [this](MangaViewMode vm) {
+            m_cfg.viewMode = mangaViewModeKey(vm);
+            if (m_stageWin)
+                m_stageWin->setViewMode(vm);
+            saveConfig();
+            syncReaderControlState();
+        };
+        connect(m_viewContBtn, &QPushButton::clicked, this, [setMode]() { setMode(MangaViewMode::ContinuousScroll); });
+        connect(m_viewWidthBtn, &QPushButton::clicked, this, [setMode]() { setMode(MangaViewMode::FitWidth); });
+        connect(m_viewHeightBtn, &QPushButton::clicked, this, [setMode]() { setMode(MangaViewMode::FitHeight); });
+        g->addWidget(new QLabel(QStringLiteral("Layout"), card), 1, 0);
+        g->addLayout(modeRow, 1, 1, 1, 2);
+
+        // Row 2: Reading Order + Instant 60fps GPU Zoom
+        auto *dirRow = new QHBoxLayout();
+        dirRow->setSpacing(5);
+        m_dirRtlBtn = new QPushButton(QStringLiteral("RTL (Manga)"), card);
+        m_dirLtrBtn = new QPushButton(QStringLiteral("LTR (Comic)"), card);
+        m_dirRtlBtn->setCheckable(true);
+        m_dirLtrBtn->setCheckable(true);
+        m_dirRtlBtn->setMinimumHeight(30);
+        m_dirLtrBtn->setMinimumHeight(30);
+        auto setDir = [this](ReadingDirection rd) {
+            m_cfg.readingDirection = readingDirectionKey(rd);
+            if (m_stageWin)
+                m_stageWin->setReadingDirection(rd);
+            saveConfig();
+            syncReaderControlState();
+        };
+        connect(m_dirRtlBtn, &QPushButton::clicked, this, [setDir]() { setDir(ReadingDirection::Rtl); });
+        connect(m_dirLtrBtn, &QPushButton::clicked, this, [setDir]() { setDir(ReadingDirection::Ltr); });
+
+        auto *zoomOutBtn = new QPushButton(QStringLiteral("Zoom -"), card);
+        zoomOutBtn->setMinimumHeight(30);
+        m_zoomLabel = new QLabel(QStringLiteral("100%"), card);
+        m_zoomLabel->setMinimumWidth(48);
+        m_zoomLabel->setAlignment(Qt::AlignCenter);
+        auto *zoomInBtn = new QPushButton(QStringLiteral("Zoom +"), card);
+        zoomInBtn->setMinimumHeight(30);
+        auto bumpZoom = [this](int delta) {
+            m_cfg.zoomPercent = std::clamp(m_cfg.zoomPercent + delta, 100, 175);
+            if (m_stageWin)
+                m_stageWin->setZoomPercent(m_cfg.zoomPercent);
+            saveConfig();
+            syncReaderControlState();
+        };
+        connect(zoomOutBtn, &QPushButton::clicked, this, [bumpZoom]() { bumpZoom(-25); });
+        connect(zoomInBtn, &QPushButton::clicked, this, [bumpZoom]() { bumpZoom(25); });
+
+        dirRow->addWidget(m_dirRtlBtn, 2);
+        dirRow->addWidget(m_dirLtrBtn, 2);
+        dirRow->addWidget(zoomOutBtn, 1);
+        dirRow->addWidget(m_zoomLabel);
+        dirRow->addWidget(zoomInBtn, 1);
+        g->addWidget(new QLabel(QStringLiteral("Order & Zoom"), card), 2, 0);
+        g->addLayout(dirRow, 2, 1, 1, 2);
+
+        // Row 3: IPS LCD Canvas Background (Soft Dark | Pure Black | Paper)
+        auto *bgRow = new QHBoxLayout();
+        bgRow->setSpacing(6);
+        m_canvasSoftDarkBtn = new QPushButton(QStringLiteral("Soft Dark"), card);
+        m_canvasBlackBtn = new QPushButton(QStringLiteral("Pure Black"), card);
+        m_canvasPaperBtn = new QPushButton(QStringLiteral("Paper"), card);
+        for (QPushButton *b : {m_canvasSoftDarkBtn, m_canvasBlackBtn, m_canvasPaperBtn}) {
+            b->setCheckable(true);
+            b->setMinimumHeight(30);
+            bgRow->addWidget(b, 1);
+        }
+        auto setCanvasBg = [this](const QString &key) {
+            m_cfg.canvasTheme = key;
+            if (m_stageWin)
+                m_stageWin->setCanvasTheme(key);
+            saveConfig();
+            syncReaderControlState();
+        };
+        connect(m_canvasSoftDarkBtn, &QPushButton::clicked, this, [setCanvasBg]() { setCanvasBg(QStringLiteral("softdark")); });
+        connect(m_canvasBlackBtn, &QPushButton::clicked, this, [setCanvasBg]() { setCanvasBg(QStringLiteral("black")); });
+        connect(m_canvasPaperBtn, &QPushButton::clicked, this, [setCanvasBg]() { setCanvasBg(QStringLiteral("paper")); });
+        g->addWidget(new QLabel(QStringLiteral("Canvas BG"), card), 3, 0);
+        g->addLayout(bgRow, 3, 1, 1, 2);
+
+        m_readerSubStack->addWidget(card);
+    }
+
+    // --- Sub 1: 60fps Smooth Scroll & Teleprompter Auto-Read (Webtoon / Manhwa hands-free!) ---
+    {
+        auto *card = new QFrame(m_readerSubStack);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *g = new QGridLayout(card);
+        g->setContentsMargins(10, 6, 10, 6);
+        g->setHorizontalSpacing(8);
+        g->setVerticalSpacing(6);
+
+        m_autoScrollToggleBtn = new QPushButton(QStringLiteral("▶  Start Auto-Scroll"), card);
+        m_autoScrollToggleBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        m_autoScrollToggleBtn->setCheckable(true);
+        m_autoScrollToggleBtn->setMinimumHeight(34);
+        connect(m_autoScrollToggleBtn, &QPushButton::clicked, this, [this](bool on) {
+            if (m_stageWin && m_stageWin->hasActiveChapter()) {
+                m_stageWin->setAutoScrollSpeed(m_cfg.autoScrollSpeed);
+                m_stageWin->setAutoScrollEnabled(on);
+            } else {
+                m_autoScrollToggleBtn->setChecked(false);
+            }
+        });
+
+        m_autoScrollSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_autoScrollSpeedSlider->setRange(1, 10);
+        m_autoScrollSpeedSlider->setValue(std::clamp(m_cfg.autoScrollSpeed, 1, 10));
+        m_autoScrollSpeedSlider->setFixedHeight(30);
+        m_autoScrollSpeedLabel = new QLabel(QStringLiteral("%1 / 10").arg(m_cfg.autoScrollSpeed), card);
+        m_autoScrollSpeedLabel->setMinimumWidth(58);
+        m_autoScrollSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        connect(m_autoScrollSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
+            if (m_syncingUi) return;
+            m_cfg.autoScrollSpeed = std::clamp(val, 1, 10);
+            if (m_stageWin) m_stageWin->setAutoScrollSpeed(m_cfg.autoScrollSpeed);
+            saveConfig();
+            syncReaderControlState();
+        });
+
+        m_readerSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_readerSpeedSlider->setRange(1, 10);
+        m_readerSpeedSlider->setValue(std::clamp(m_cfg.scrollSpeed, 1, 10));
+        m_readerSpeedSlider->setFixedHeight(30);
+        m_readerSpeedLabel = new QLabel(QStringLiteral("%1 / 10").arg(m_cfg.scrollSpeed), card);
+        m_readerSpeedLabel->setMinimumWidth(58);
+        m_readerSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        connect(m_readerSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
+            if (m_syncingUi) return;
+            m_cfg.scrollSpeed = std::clamp(val, 1, 10);
+            if (m_stageWin) m_stageWin->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
+            saveConfig();
+            syncReaderControlState();
+        });
+
+        m_readerAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_readerAccelSlider->setRange(0, 100);
+        m_readerAccelSlider->setValue(std::clamp(m_cfg.stickAcceleration, 0, 100));
+        m_readerAccelSlider->setFixedHeight(30);
+        m_readerAccelLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.stickAcceleration), card);
+        m_readerAccelLabel->setMinimumWidth(58);
+        m_readerAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        connect(m_readerAccelSlider, &QSlider::valueChanged, this, [this](int val) {
+            if (m_syncingUi) return;
+            m_cfg.stickAcceleration = std::clamp(val, 0, 100);
+            if (m_stageWin) m_stageWin->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
+            saveConfig();
+            syncReaderControlState();
+        });
+
+        auto *hintLbl = new QLabel(
+            QStringLiteral("D-Pad ↑/↓: Smooth Glide  ·  D-Pad ←/→: Pan / Page  ·  L1/R1: Prev / Next Ch  ·  Right Stick: Smooth Scroll"),
+            card);
+        hintLbl->setObjectName(QStringLiteral("SecondaryText"));
+        hintLbl->setWordWrap(true);
+        hintLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
+        g->addWidget(m_autoScrollToggleBtn, 0, 0, 1, 3);
+        g->addWidget(new QLabel(QStringLiteral("Auto-Scroll Speed"), card), 1, 0);
+        g->addWidget(m_autoScrollSpeedSlider, 1, 1);
+        g->addWidget(m_autoScrollSpeedLabel, 1, 2);
+        g->addWidget(new QLabel(QStringLiteral("D-Pad Scroll Speed"), card), 2, 0);
+        g->addWidget(m_readerSpeedSlider, 2, 1);
+        g->addWidget(m_readerSpeedLabel, 2, 2);
+        g->addWidget(new QLabel(QStringLiteral("Smooth Ramp"), card), 3, 0);
+        g->addWidget(m_readerAccelSlider, 3, 1);
+        g->addWidget(m_readerAccelLabel, 3, 2);
+        g->addWidget(hintLbl, 4, 0, 1, 3);
+
+        m_readerSubStack->addWidget(card);
+    }
+
+    // Ultra-Slim Page Progress Scrubber anchored at the very bottom edge (18px)
+    auto *slimRow = new QHBoxLayout();
+    slimRow->setContentsMargins(6, 0, 6, 0);
+    slimRow->setSpacing(8);
     m_pageSlider = new duoshared::TouchSlider(Qt::Horizontal, pane);
     m_pageSlider->setRange(0, 0);
+    m_pageSlider->setFixedHeight(18);
+    m_pageSlider->setStyleSheet(QStringLiteral(
+        "QSlider { min-height: 18px; max-height: 18px; background: transparent; }"
+        "QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: rgba(148,163,184,0.28); }"
+        "QSlider::sub-page:horizontal { height: 4px; border-radius: 2px; background: #A855F7; }"
+        "QSlider::handle:horizontal { width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; background: #C084FC; border: 1px solid #4C1D95; }"));
     connect(m_pageSlider, &QSlider::sliderPressed, this, [this]() {
         if (m_stageWin && m_stageWin->hasActiveChapter())
             m_stageWin->showPageScrub(m_pageSlider->value(), m_stageWin->totalPages(), m_readerTitleLabel->text());
     });
     connect(m_pageSlider, &QSlider::sliderMoved, this, [this](int val) {
-        m_pageLeftLabel->setText(QStringLiteral("P. %1").arg(val + 1));
+        if (m_pageScrubLabel && m_stageWin)
+            m_pageScrubLabel->setText(QStringLiteral("P. %1/%2").arg(val + 1).arg(std::max(1, m_stageWin->totalPages())));
         if (m_stageWin && m_stageWin->hasActiveChapter())
             m_stageWin->showPageScrub(val, m_stageWin->totalPages(), m_readerTitleLabel->text());
     });
@@ -2189,173 +2318,16 @@ QWidget *MangaDeckWindow::createReaderPane() {
                 m_stageWin->goToPage(m_pageSlider->value(), true);
         }
     });
-    m_pageRightLabel = new QLabel(QStringLiteral("/ 1"), pane);
-    m_pageRightLabel->setMinimumWidth(52);
-    m_pageRightLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    scrubRow->addWidget(m_pageLeftLabel);
-    scrubRow->addWidget(m_pageSlider, 1);
-    scrubRow->addWidget(m_pageRightLabel);
-    lay->addLayout(scrubRow);
+    m_pageScrubLabel = new QLabel(QStringLiteral("P. 0/0"), pane);
+    m_pageScrubLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_pageScrubLabel->setMinimumWidth(68);
+    m_pageScrubLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-    // Page & Chapter transport buttons
-    auto *transRow = new QHBoxLayout();
-    transRow->setSpacing(8);
-    m_prevChBtn = new QPushButton(QStringLiteral("⏮ Ch"), pane);
-    m_prevPageBtn = new QPushButton(QStringLiteral("◀ Prev Page"), pane);
-    m_nextPageBtn = new QPushButton(QStringLiteral("Next Page ▶"), pane);
-    m_nextChBtn = new QPushButton(QStringLiteral("Ch ⏭"), pane);
-    m_prevChBtn->setObjectName(QStringLiteral("TransportButton"));
-    m_nextChBtn->setObjectName(QStringLiteral("TransportButton"));
-    m_prevPageBtn->setObjectName(QStringLiteral("TransportPlayButton"));
-    m_nextPageBtn->setObjectName(QStringLiteral("TransportPlayButton"));
+    slimRow->addWidget(m_pageSlider, 1);
+    slimRow->addWidget(m_pageScrubLabel);
+    lay->addLayout(slimRow);
 
-    connect(m_prevChBtn, &QPushButton::clicked, this, [this]() { onStageChapterStepRequested(-1); });
-    connect(m_nextChBtn, &QPushButton::clicked, this, [this]() { onStageChapterStepRequested(1); });
-    connect(m_prevPageBtn, &QPushButton::clicked, this, [this]() {
-        if (m_stageWin) m_stageWin->stepPage(-1);
-    });
-    connect(m_nextPageBtn, &QPushButton::clicked, this, [this]() {
-        if (m_stageWin) m_stageWin->stepPage(1);
-    });
-
-    transRow->addWidget(m_prevChBtn, 1);
-    transRow->addWidget(m_prevPageBtn, 2);
-    transRow->addWidget(m_nextPageBtn, 2);
-    transRow->addWidget(m_nextChBtn, 1);
-    lay->addLayout(transRow);
-
-    // View Mode selector card (Continuous Scroll vs Fit Width vs Fit Height)
-    auto *modeRow = new QHBoxLayout();
-    modeRow->setSpacing(8);
-    auto *modeLbl = new QLabel(QStringLiteral("Layout:"), pane);
-    modeLbl->setObjectName(QStringLiteral("SectionHeading"));
-    modeLbl->setMinimumWidth(72);
-    m_viewContBtn = new QPushButton(QStringLiteral("Continuous Scroll"), pane);
-    m_viewWidthBtn = new QPushButton(QStringLiteral("Fit Width"), pane);
-    m_viewHeightBtn = new QPushButton(QStringLiteral("Fit Height"), pane);
-    for (QPushButton *b : {m_viewContBtn, m_viewWidthBtn, m_viewHeightBtn})
-        b->setCheckable(true);
-    auto setMode = [this](MangaViewMode vm) {
-        m_cfg.viewMode = mangaViewModeKey(vm);
-        if (m_stageWin)
-            m_stageWin->setViewMode(vm);
-        saveConfig();
-        syncReaderControlState();
-    };
-    connect(m_viewContBtn, &QPushButton::clicked, this, [setMode]() { setMode(MangaViewMode::ContinuousScroll); });
-    connect(m_viewWidthBtn, &QPushButton::clicked, this, [setMode]() { setMode(MangaViewMode::FitWidth); });
-    connect(m_viewHeightBtn, &QPushButton::clicked, this, [setMode]() { setMode(MangaViewMode::FitHeight); });
-    modeRow->addWidget(modeLbl);
-    modeRow->addWidget(m_viewContBtn, 2);
-    modeRow->addWidget(m_viewWidthBtn, 1);
-    modeRow->addWidget(m_viewHeightBtn, 1);
-    lay->addLayout(modeRow);
-
-    // Direction + Zoom row
-    auto *dirRow = new QHBoxLayout();
-    dirRow->setSpacing(8);
-    auto *dirLbl = new QLabel(QStringLiteral("Order:"), pane);
-    dirLbl->setObjectName(QStringLiteral("SectionHeading"));
-    dirLbl->setMinimumWidth(72);
-    m_dirRtlBtn = new QPushButton(QStringLiteral("RTL (Manga)"), pane);
-    m_dirLtrBtn = new QPushButton(QStringLiteral("LTR (Comic)"), pane);
-    m_dirRtlBtn->setCheckable(true);
-    m_dirLtrBtn->setCheckable(true);
-    auto setDir = [this](ReadingDirection rd) {
-        m_cfg.readingDirection = readingDirectionKey(rd);
-        if (m_stageWin)
-            m_stageWin->setReadingDirection(rd);
-        saveConfig();
-        syncReaderControlState();
-    };
-    connect(m_dirRtlBtn, &QPushButton::clicked, this, [setDir]() { setDir(ReadingDirection::Rtl); });
-    connect(m_dirLtrBtn, &QPushButton::clicked, this, [setDir]() { setDir(ReadingDirection::Ltr); });
-
-    auto *zoomOutBtn = new QPushButton(QStringLiteral("Zoom -"), pane);
-    m_zoomLabel = new QLabel(QStringLiteral("100%"), pane);
-    m_zoomLabel->setMinimumWidth(54);
-    m_zoomLabel->setAlignment(Qt::AlignCenter);
-    auto *zoomInBtn = new QPushButton(QStringLiteral("Zoom +"), pane);
-    auto bumpZoom = [this](int delta) {
-        m_cfg.zoomPercent = std::clamp(m_cfg.zoomPercent + delta, 100, 175);
-        if (m_stageWin)
-            m_stageWin->setZoomPercent(m_cfg.zoomPercent);
-        saveConfig();
-        syncReaderControlState();
-    };
-    connect(zoomOutBtn, &QPushButton::clicked, this, [bumpZoom]() { bumpZoom(-25); });
-    connect(zoomInBtn, &QPushButton::clicked, this, [bumpZoom]() { bumpZoom(25); });
-
-    dirRow->addWidget(dirLbl);
-    dirRow->addWidget(m_dirRtlBtn, 2);
-    dirRow->addWidget(m_dirLtrBtn, 2);
-    dirRow->addWidget(zoomOutBtn, 1);
-    dirRow->addWidget(m_zoomLabel);
-    dirRow->addWidget(zoomInBtn, 1);
-    lay->addLayout(dirRow);
-
-    // Live Joystick/D-Pad Speed & Acceleration sliders + Theme row
-    auto *spdRow = new QHBoxLayout();
-    spdRow->setSpacing(8);
-    auto *spdLbl = new QLabel(QStringLiteral("Speed:"), pane);
-    spdLbl->setObjectName(QStringLiteral("SectionHeading"));
-    spdLbl->setMinimumWidth(64);
-    m_readerSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, pane);
-    m_readerSpeedSlider->setRange(1, 10);
-    m_readerSpeedSlider->setValue(std::clamp(m_cfg.scrollSpeed, 1, 10));
-    m_readerSpeedLabel = new QLabel(QString::number(m_cfg.scrollSpeed), pane);
-    m_readerSpeedLabel->setMinimumWidth(26);
-    m_readerSpeedLabel->setAlignment(Qt::AlignCenter);
-    connect(m_readerSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
-        if (m_syncingUi) return;
-        m_cfg.scrollSpeed = std::clamp(val, 1, 10);
-        saveConfig();
-        syncReaderControlState();
-    });
-
-    auto *accLbl = new QLabel(QStringLiteral("Accel:"), pane);
-    accLbl->setObjectName(QStringLiteral("SectionHeading"));
-    accLbl->setMinimumWidth(56);
-    m_readerAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, pane);
-    m_readerAccelSlider->setRange(0, 100);
-    m_readerAccelSlider->setValue(std::clamp(m_cfg.stickAcceleration, 0, 100));
-    m_readerAccelLabel = new QLabel(QStringLiteral("%1%").arg(m_cfg.stickAcceleration), pane);
-    m_readerAccelLabel->setMinimumWidth(44);
-    m_readerAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    connect(m_readerAccelSlider, &QSlider::valueChanged, this, [this](int val) {
-        if (m_syncingUi) return;
-        m_cfg.stickAcceleration = std::clamp(val, 0, 100);
-        saveConfig();
-        syncReaderControlState();
-    });
-
-    spdRow->addWidget(spdLbl);
-    spdRow->addWidget(m_readerSpeedSlider, 1);
-    spdRow->addWidget(m_readerSpeedLabel);
-    spdRow->addWidget(accLbl);
-    spdRow->addWidget(m_readerAccelSlider, 1);
-    spdRow->addWidget(m_readerAccelLabel);
-    lay->addLayout(spdRow);
-
-    auto *botRow = new QHBoxLayout();
-    botRow->setSpacing(8);
-    auto *thmLbl = new QLabel(QStringLiteral("Theme:"), pane);
-    thmLbl->setObjectName(QStringLiteral("SectionHeading"));
-    thmLbl->setMinimumWidth(72);
-    m_readerAmoledBtn = new QPushButton(QStringLiteral("AMOLED Black"), pane);
-    m_readerMidnightBtn = new QPushButton(QStringLiteral("Midnight Slate"), pane);
-    m_readerAmoledBtn->setCheckable(true);
-    m_readerMidnightBtn->setCheckable(true);
-    connect(m_readerAmoledBtn, &QPushButton::clicked, this, [this]() { setThemeMode(duoshared::ThemeMode::Amoled); });
-    connect(m_readerMidnightBtn, &QPushButton::clicked, this, [this]() { setThemeMode(duoshared::ThemeMode::Midnight); });
-    botRow->addWidget(thmLbl);
-    botRow->addWidget(m_readerAmoledBtn, 2);
-    botRow->addWidget(m_readerMidnightBtn, 2);
-    lay->addLayout(botRow);
-    lay->addStretch(1);
-
-    scroll->setWidget(pane);
-    return scroll;
+    return pane;
 }
 
 QWidget *MangaDeckWindow::createSettingsPane() {
@@ -2372,7 +2344,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     lay->setSpacing(10);
 
     m_settingsThemeCombo = new QComboBox(inner);
-    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black (True #000)"), QStringLiteral("amoled"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Pure Black (#000)"), QStringLiteral("amoled"));
     m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate (Dark Blue-Grey)"), QStringLiteral("midnight"));
     duoshared::enableTouchCombo(m_settingsThemeCombo);
     connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
@@ -2445,6 +2417,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     connect(m_settingsSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
         if (m_syncingUi) return;
         m_cfg.scrollSpeed = std::clamp(val, 1, 10);
+        if (m_stageWin) m_stageWin->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
         saveConfig();
         syncReaderControlState();
     });
@@ -2464,6 +2437,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     connect(m_settingsAccelSlider, &QSlider::valueChanged, this, [this](int val) {
         if (m_syncingUi) return;
         m_cfg.stickAcceleration = std::clamp(val, 0, 100);
+        if (m_stageWin) m_stageWin->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
         saveConfig();
         syncReaderControlState();
     });
@@ -2574,10 +2548,6 @@ void MangaDeckWindow::applyTheme(duoshared::ThemeMode mode) {
         m_loginThemeBtn->setText(duoshared::themeModeDisplayName(mode));
     if (m_headerBar)
         m_headerBar->setThemeMode(mode);
-    if (m_readerAmoledBtn && m_readerMidnightBtn) {
-        m_readerAmoledBtn->setChecked(mode == duoshared::ThemeMode::Amoled);
-        m_readerMidnightBtn->setChecked(mode == duoshared::ThemeMode::Midnight);
-    }
     if (m_settingsThemeCombo) {
         const int idx = m_settingsThemeCombo->findData(m_cfg.themeMode);
         if (idx >= 0) m_settingsThemeCombo->setCurrentIndex(idx);
@@ -2604,12 +2574,31 @@ void MangaDeckWindow::syncReaderControlState() {
     m_dirLtrBtn->setChecked(rd == ReadingDirection::Ltr);
     m_zoomLabel->setText(QStringLiteral("%1%").arg(m_cfg.zoomPercent));
 
+    const QString ct = m_cfg.canvasTheme.trimmed().toLower();
+    if (m_canvasSoftDarkBtn) m_canvasSoftDarkBtn->setChecked(ct != QLatin1String("black") && ct != QLatin1String("paper"));
+    if (m_canvasBlackBtn) m_canvasBlackBtn->setChecked(ct == QLatin1String("black"));
+    if (m_canvasPaperBtn) m_canvasPaperBtn->setChecked(ct == QLatin1String("paper"));
+
     const int spd = std::clamp(m_cfg.scrollSpeed, 1, 10);
+    const int autoSpd = std::clamp(m_cfg.autoScrollSpeed, 1, 10);
     const int acc = std::clamp(m_cfg.stickAcceleration, 0, 100);
+    if (m_autoScrollToggleBtn) {
+        const bool running = (m_stageWin && m_stageWin->isAutoScrollEnabled());
+        m_autoScrollToggleBtn->setChecked(running);
+        m_autoScrollToggleBtn->setText(running ? QStringLiteral("⏸  Pause Auto-Scroll")
+                                               : QStringLiteral("▶  Start Auto-Scroll"));
+    }
+    if (m_autoScrollSpeedSlider) m_autoScrollSpeedSlider->setValue(autoSpd);
+    if (m_autoScrollSpeedLabel) m_autoScrollSpeedLabel->setText(QStringLiteral("%1 / 10").arg(autoSpd));
     if (m_readerSpeedSlider) m_readerSpeedSlider->setValue(spd);
-    if (m_readerSpeedLabel) m_readerSpeedLabel->setText(QString::number(spd));
+    if (m_readerSpeedLabel) m_readerSpeedLabel->setText(QStringLiteral("%1 / 10").arg(spd));
     if (m_readerAccelSlider) m_readerAccelSlider->setValue(acc);
     if (m_readerAccelLabel) m_readerAccelLabel->setText(QStringLiteral("%1%").arg(acc));
+
+    if (m_stageWin) {
+        m_stageWin->setScrollConfig(spd, acc);
+        m_stageWin->setAutoScrollSpeed(autoSpd);
+    }
 
     if (m_settingsViewCombo) {
         const int idx = m_settingsViewCombo->findData(m_cfg.viewMode);
@@ -2637,7 +2626,28 @@ void MangaDeckWindow::syncReaderControlState() {
     m_syncingUi = false;
 }
 
+void MangaDeckWindow::updateReaderTabVisibility() {
+    const bool hasCh = (m_stageWin && m_stageWin->hasActiveChapter());
+    if (m_headerBar)
+        m_headerBar->setTabVisible(1, hasCh);
+}
+
 void MangaDeckWindow::switchModeTab(int idx) {
+    if (idx == 1 && (!m_stageWin || !m_stageWin->hasActiveChapter()))
+        idx = 0;
+    if (idx != 1) {
+        m_keyScrollY = 0;
+        m_dpadHeldY = 0;
+        if (m_stageWin)
+            m_stageWin->stopScrollMotion();
+    } else if (m_topBrightnessSlider) {
+        const int pct = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
+        QSignalBlocker b(m_topBrightnessSlider);
+        m_topBrightnessSlider->setValue(pct);
+        if (m_topBrightnessLabel)
+            m_topBrightnessLabel->setText(QStringLiteral("%1%").arg(pct));
+    }
+    updateReaderTabVisibility();
     m_headerBar->setActiveTab(idx);
     m_modeStack->setCurrentIndex(idx);
 }
@@ -3286,14 +3296,14 @@ void MangaDeckWindow::onStageChapterStateChanged(const KavitaChapter &chapter, i
 
     if (!active) {
         m_dpadHeldY = 0;
-        m_scrollVelY = 0.0f;
-        m_scrollVelX = 0.0f;
-        m_scrollAccumY = 0.0f;
-        m_scrollAccumX = 0.0f;
-        if (m_gamepadTimer && m_gamepadTimer->isActive())
-            m_gamepadTimer->stop();
+        m_keyScrollY = 0;
+        if (m_stageWin)
+            m_stageWin->stopScrollMotion();
+        updateReaderTabVisibility();
         m_readerTitleLabel->setText(QStringLiteral("No chapter open"));
         m_readerSubtitleLabel->setText(QStringLiteral("Open a chapter from Library to begin reading"));
+        if (m_pageScrubLabel)
+            m_pageScrubLabel->setText(QStringLiteral("P. 0/0"));
         refreshOfflineList();
         if (m_readingExternal && m_hasSelectedExtSeries && m_stageWin)
             m_stageWin->showSeriesIdle(m_selectedExtSeries,
@@ -3303,6 +3313,8 @@ void MangaDeckWindow::onStageChapterStateChanged(const KavitaChapter &chapter, i
             m_stageWin->showSeriesIdle(m_selectedSeries);
         return;
     }
+
+    updateReaderTabVisibility();
 
     // Sync Suwayomi chapter reading progress back to server
     if (chapter.externalBackend == QLatin1String("suwayomi") && chapter.suwayomiChapterId > 0) {
@@ -3337,8 +3349,8 @@ void MangaDeckWindow::onStageChapterStateChanged(const KavitaChapter &chapter, i
         m_pageSlider->setRange(0, std::max(0, chapter.pages - 1));
         m_pageSlider->setValue(currentPage);
     }
-    m_pageLeftLabel->setText(QStringLiteral("P. %1").arg(currentPage + 1));
-    m_pageRightLabel->setText(QStringLiteral("/ %1").arg(std::max(1, chapter.pages)));
+    if (m_pageScrubLabel)
+        m_pageScrubLabel->setText(QStringLiteral("P. %1/%2").arg(currentPage + 1).arg(std::max(1, chapter.pages)));
     updateTelemetry();
 }
 
@@ -3459,32 +3471,27 @@ void MangaDeckWindow::onOfflineDownloadFinished(const QString &chapterKey, bool 
     }
 }
 
-void MangaDeckWindow::ensureScrollTimerRunning() {
-    if (m_gamepadTimer && !m_gamepadTimer->isActive() && m_stageWin && m_stageWin->hasActiveChapter())
-        m_gamepadTimer->start();
-}
-
-void MangaDeckWindow::onGamepadTick() {
-    if (!m_stageWin || !m_stageWin->hasActiveChapter()) {
-        m_dpadHeldY = 0;
-        m_scrollVelY = 0.0f;
-        m_scrollVelX = 0.0f;
-        m_scrollAccumY = 0.0f;
-        m_scrollAccumX = 0.0f;
-        if (m_gamepadTimer && m_gamepadTimer->isActive())
-            m_gamepadTimer->stop();
+void MangaDeckWindow::syncSmoothScrollInputsToStage() {
+    if (!m_stageWin)
+        return;
+    const bool readingActive = (m_stageWin->hasActiveChapter() &&
+                                m_rootStack && m_rootStack->currentIndex() == 1 &&
+                                m_modeStack && m_modeStack->currentIndex() == 1);
+    if (!readingActive) {
+        m_stageWin->setDpadScrollDirection(0);
+        m_stageWin->setStickScrollAxes(0.0, 0.0);
         return;
     }
 
-    const int speed = std::clamp(m_cfg.scrollSpeed, 1, 10);
-    const float accelNorm = static_cast<float>(std::clamp(m_cfg.stickAcceleration, 0, 100)) / 100.0f;
-    const float curveExp = 1.0f + 2.0f * accelNorm;        // 0% -> linear (1.0), 50% -> quadratic (2.0), 100% -> cubic (3.0)
-    const float maxSpeed = 6.0f + speed * 4.5f;            // 10.5 .. 51.0 px/frame at 60fps
-    const float rampAlpha = 0.62f - 0.44f * accelNorm;     // snappy at 0%, smooth progressive ramp at 100%
-    const float coastDamp = 0.56f + 0.28f * accelNorm;     // quick stop at 0%, silky coast at 100%
+    const DpadScrollMode dpadMode = parseDpadScrollMode(m_cfg.dpadScrollMode);
+    const int dpadDir = (dpadMode == DpadScrollMode::Smooth)
+                            ? ((m_dpadHeldY != 0) ? m_dpadHeldY : m_keyScrollY)
+                            : 0;
+    const bool allowVert = (m_stageWin->viewMode() != MangaViewMode::FitHeight || m_stageWin->zoomPercent() > 100);
+    m_stageWin->setDpadScrollDirection(allowVert ? dpadDir : 0);
 
-    float yAxis = 0.0f;
-    float xAxis = 0.0f;
+    double xAxis = 0.0;
+    double yAxis = 0.0;
     const ScrollStickMode stickMode = parseScrollStickMode(m_cfg.scrollStick);
     if (m_gamepad && m_gamepad->isConnected() && stickMode != ScrollStickMode::Off) {
         if (stickMode == ScrollStickMode::Right) {
@@ -3502,73 +3509,13 @@ void MangaDeckWindow::onGamepadTick() {
             xAxis = (std::abs(lx) >= std::abs(rx)) ? lx : rx;
         }
     }
-
-    // Target vertical velocity: smooth D-Pad Up/Down OR Analog Stick
-    float targetVelY = 0.0f;
-    constexpr float kDeadzone = 0.16f;
-    if (parseDpadScrollMode(m_cfg.dpadScrollMode) == DpadScrollMode::Smooth && m_dpadHeldY != 0) {
-        targetVelY = static_cast<float>(m_dpadHeldY) * (5.5f + speed * 3.1f);
-    } else if (std::abs(yAxis) > kDeadzone) {
-        const float mag = std::clamp((std::abs(yAxis) - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
-        const float sign = (yAxis >= 0.0f) ? 1.0f : -1.0f;
-        targetVelY = sign * std::pow(mag, curveExp) * maxSpeed;
+    if (!m_stageWin->canPanHorizontally() && std::fabs(xAxis) > 0.65 && m_horizRepeatClock.elapsed() > 320) {
+        m_horizRepeatClock.restart();
+        m_stageWin->stepHorizontal(xAxis > 0.0 ? 1 : -1);
+        xAxis = 0.0;
     }
-
-    if (std::abs(targetVelY) > 0.01f)
-        m_scrollVelY += (targetVelY - m_scrollVelY) * rampAlpha;
-    else
-        m_scrollVelY *= coastDamp;
-
-    if (std::abs(m_scrollVelY) < 0.25f && std::abs(targetVelY) < 0.01f) {
-        m_scrollVelY = 0.0f;
-        m_scrollAccumY = 0.0f;
-    } else if (m_stageWin->viewMode() != MangaViewMode::FitHeight || m_stageWin->zoomPercent() > 100) {
-        m_scrollAccumY += m_scrollVelY;
-        const int dy = static_cast<int>(std::trunc(m_scrollAccumY));
-        if (dy != 0) {
-            m_scrollAccumY -= static_cast<float>(dy);
-            m_stageWin->scrollVertical(dy);
-        }
-    }
-
-    // Horizontal pan (when zoomed) or discrete RTL/LTR page turn
-    float targetVelX = 0.0f;
-    if (m_stageWin->canPanHorizontally()) {
-        if (std::abs(xAxis) > kDeadzone) {
-            const float mag = std::clamp((std::abs(xAxis) - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
-            const float sign = (xAxis >= 0.0f) ? 1.0f : -1.0f;
-            targetVelX = sign * std::pow(mag, curveExp) * maxSpeed;
-        }
-        if (std::abs(targetVelX) > 0.01f)
-            m_scrollVelX += (targetVelX - m_scrollVelX) * rampAlpha;
-        else
-            m_scrollVelX *= coastDamp;
-
-        if (std::abs(m_scrollVelX) < 0.25f && std::abs(targetVelX) < 0.01f) {
-            m_scrollVelX = 0.0f;
-            m_scrollAccumX = 0.0f;
-        } else {
-            m_scrollAccumX += m_scrollVelX;
-            const int dx = static_cast<int>(std::trunc(m_scrollAccumX));
-            if (dx != 0) {
-                m_scrollAccumX -= static_cast<float>(dx);
-                m_stageWin->scrollHorizontal(dx);
-            }
-        }
-    } else {
-        m_scrollVelX = 0.0f;
-        m_scrollAccumX = 0.0f;
-        if (std::abs(xAxis) > 0.65f && m_horizRepeatClock.elapsed() > 320) {
-            m_horizRepeatClock.restart();
-            m_stageWin->stepHorizontal(xAxis > 0.0f ? 1 : -1);
-        }
-    }
-
-    // Sleep timer when completely idle -> 0.00% CPU wakeups!
-    const bool anyInput = (m_dpadHeldY != 0) || (std::abs(yAxis) > kDeadzone) || (std::abs(xAxis) > kDeadzone);
-    const bool anyCoast = (std::abs(m_scrollVelY) > 0.25f) || (std::abs(m_scrollVelX) > 0.25f);
-    if (!anyInput && !anyCoast && m_gamepadTimer && m_gamepadTimer->isActive())
-        m_gamepadTimer->stop();
+    m_stageWin->setStickScrollAxes(m_stageWin->canPanHorizontally() ? xAxis : 0.0,
+                                   allowVert ? yAxis : 0.0);
 }
 
 void MangaDeckWindow::syncOskMirror() {
@@ -3607,9 +3554,86 @@ void MangaDeckWindow::updateDimDetails() {
 }
 
 void MangaDeckWindow::updateTelemetry() {
-    m_deviceStatusLabel->setText(duoshared::readDeviceTelemetry());
     if (m_dimOverlay && m_dimOverlay->isVisible() && m_stageWin)
         updateDimDetails();
+}
+
+bool MangaDeckWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::ApplicationDeactivate || event->type() == QEvent::WindowDeactivate) {
+        if (watched == this || watched == m_stageWin || watched == qApp) {
+            m_keyScrollY = 0;
+            syncSmoothScrollInputsToStage();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    const bool readingActive = (m_rootStack && m_rootStack->currentIndex() == 1 &&
+                                m_modeStack && m_modeStack->currentIndex() == 1 &&
+                                m_stageWin && m_stageWin->hasActiveChapter());
+
+    // Forward Right-Stick / mouse-wheel events arriving on DP-1 straight to top-screen SmoothMangaCanvas!
+    if (readingActive && event->type() == QEvent::Wheel) {
+        if (auto *w = qobject_cast<QWidget *>(watched)) {
+            if (w == this || isAncestorOf(w)) {
+                m_stageWin->forwardWheelEvent(static_cast<QWheelEvent *>(event));
+                event->accept();
+                return true;
+            }
+        }
+    }
+
+    if (readingActive && (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
+        if (qobject_cast<QLineEdit *>(QApplication::focusWidget()))
+            return QWidget::eventFilter(watched, event);
+
+        auto *ke = static_cast<QKeyEvent *>(event);
+        const int key = ke->key();
+
+        // D-Pad Left / Right -> horizontal pan when zoomed, or RTL/LTR page step!
+        if (key == Qt::Key_Left || key == Qt::Key_Right) {
+            if (event->type() == QEvent::KeyPress && !ke->isAutoRepeat())
+                m_stageWin->panOrStepHorizontal(key == Qt::Key_Left ? -1 : +1, 140);
+            ke->accept();
+            return true;
+        }
+
+        // D-Pad Up / Down -> silky 60fps GPU smooth glide (swallowing key-repeat ticks!)
+        if (key == Qt::Key_Up || key == Qt::Key_Down) {
+            const auto dpadMode = parseDpadScrollMode(m_cfg.dpadScrollMode);
+            if (dpadMode == DpadScrollMode::Off)
+                return QWidget::eventFilter(watched, event);
+
+            if (event->type() == QEvent::KeyPress) {
+                if (dpadMode == DpadScrollMode::Smooth &&
+                    (m_stageWin->viewMode() != MangaViewMode::FitHeight || m_stageWin->zoomPercent() > 100)) {
+                    if (!ke->isAutoRepeat()) {
+                        m_keyScrollY = (key == Qt::Key_Up) ? -1 : 1;
+                        syncSmoothScrollInputsToStage();
+                    }
+                    ke->accept();
+                    return true;
+                } else {
+                    if (!ke->isAutoRepeat())
+                        m_stageWin->panOrStepVertical(key == Qt::Key_Up ? -1 : +1, 160);
+                    ke->accept();
+                    return true;
+                }
+            } else { // KeyRelease
+                if (!ke->isAutoRepeat()) {
+                    if ((key == Qt::Key_Up && m_keyScrollY < 0) ||
+                        (key == Qt::Key_Down && m_keyScrollY > 0)) {
+                        m_keyScrollY = 0;
+                        syncSmoothScrollInputsToStage();
+                    }
+                }
+                if (dpadMode == DpadScrollMode::Smooth) {
+                    ke->accept();
+                    return true;
+                }
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void MangaDeckWindow::closeEvent(QCloseEvent *event) {
@@ -3631,22 +3655,6 @@ void MangaDeckWindow::resizeEvent(QResizeEvent *event) {
 void MangaDeckWindow::keyPressEvent(QKeyEvent *event) {
     if (m_stageWin && m_stageWin->hasActiveChapter()) {
         switch (event->key()) {
-        case Qt::Key_Left:
-            m_stageWin->panOrStepHorizontal(-1, 120);
-            event->accept();
-            return;
-        case Qt::Key_Right:
-            m_stageWin->panOrStepHorizontal(1, 120);
-            event->accept();
-            return;
-        case Qt::Key_Up:
-            m_stageWin->panOrStepVertical(-1, 120);
-            event->accept();
-            return;
-        case Qt::Key_Down:
-            m_stageWin->panOrStepVertical(1, 120);
-            event->accept();
-            return;
         case Qt::Key_PageUp:
             onStageChapterStepRequested(-1);
             event->accept();
@@ -3669,6 +3677,17 @@ void MangaDeckWindow::keyPressEvent(QKeyEvent *event) {
         }
     }
     QWidget::keyPressEvent(event);
+}
+
+void MangaDeckWindow::keyReleaseEvent(QKeyEvent *event) {
+    if (!event->isAutoRepeat()) {
+        if ((event->key() == Qt::Key_Up && m_keyScrollY < 0) ||
+            (event->key() == Qt::Key_Down && m_keyScrollY > 0)) {
+            m_keyScrollY = 0;
+            syncSmoothScrollInputsToStage();
+        }
+    }
+    QWidget::keyReleaseEvent(event);
 }
 
 // ---------------------------------------------------------------------------
