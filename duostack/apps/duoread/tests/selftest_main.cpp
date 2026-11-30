@@ -501,11 +501,20 @@ public:
         if (!waitUntil([&]() { return deck.m_lnFilteredRepoPlugins.size() == 2; }, 8000))
             return fail(QStringLiteral("LNReader plugins.min.json repository sync failed"));
 
-        // Install Mock Novel Forge (verified inside QuickJS-NG!)
+        // Before installing: Uninstall and Browse buttons MUST be hidden on uninstalled sources!
         deck.m_lnPluginsList->setCurrentRow(0);
+        pumpEvents(80);
+        if (deck.m_lnUninstallPluginBtn->isVisible() || deck.m_lnBrowseThisPluginBtn->isVisible())
+            return fail(QStringLiteral("Uninstall/Browse buttons should be hidden for an uninstalled source"));
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duoread_settings_sources_uninstalled.png"));
+
+        // Install Mock Novel Forge (verified inside QuickJS-NG!)
         deck.m_lnInstallPluginBtn->click();
         if (!waitUntil([&]() { return !deck.m_lnInstalledPlugins.isEmpty(); }, 8000))
             return fail(QStringLiteral("LNReader QuickJS plugin install/validation failed"));
+        if (!deck.m_lnUninstallPluginBtn->isVisible() || !deck.m_lnBrowseThisPluginBtn->isVisible())
+            return fail(QStringLiteral("Uninstall/Browse buttons did not appear after installing source"));
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoread_settings_sources.png"));
         std::printf("PASS: LNReader plugins.min.json synced & QuickJS plugin installed (%s)\n",

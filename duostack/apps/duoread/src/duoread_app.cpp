@@ -4163,6 +4163,7 @@ QWidget *ReadDeckWindow::createSourcesSettingsPage(QWidget *parent) {
     m_lnBrowseThisPluginBtn = new QPushButton(QStringLiteral("Browse →"), m_lnPluginDetailCard);
     m_lnBrowseThisPluginBtn->setMinimumHeight(40);
     m_lnBrowseThisPluginBtn->setEnabled(false);
+    m_lnBrowseThisPluginBtn->hide();
     connect(m_lnBrowseThisPluginBtn, &QPushButton::clicked, this, [this]() {
         const int row = m_lnPluginsList->currentRow();
         if (row < 0 || row >= m_lnFilteredRepoPlugins.size())
@@ -4178,6 +4179,7 @@ QWidget *ReadDeckWindow::createSourcesSettingsPage(QWidget *parent) {
     m_lnUninstallPluginBtn->setObjectName(QStringLiteral("DangerButton"));
     m_lnUninstallPluginBtn->setMinimumHeight(40);
     m_lnUninstallPluginBtn->setEnabled(false);
+    m_lnUninstallPluginBtn->hide();
     connect(m_lnUninstallPluginBtn, &QPushButton::clicked, this, [this]() {
         const int row = m_lnPluginsList->currentRow();
         const QString libId = currentLnLibraryId();
@@ -5377,12 +5379,17 @@ void ReadDeckWindow::rebuildLnLangCombo() {
 
 void ReadDeckWindow::updateSelectedLnPluginCard(int row) {
     const bool valid = (row >= 0 && row < m_lnFilteredRepoPlugins.size());
+    const bool installed = valid && m_lnFilteredRepoPlugins.at(row).installed;
     if (m_lnInstallPluginBtn)
         m_lnInstallPluginBtn->setEnabled(valid);
-    if (m_lnUninstallPluginBtn)
-        m_lnUninstallPluginBtn->setEnabled(valid && m_lnFilteredRepoPlugins.at(row).installed);
-    if (m_lnBrowseThisPluginBtn)
-        m_lnBrowseThisPluginBtn->setEnabled(valid && m_lnFilteredRepoPlugins.at(row).installed);
+    if (m_lnUninstallPluginBtn) {
+        m_lnUninstallPluginBtn->setVisible(installed);
+        m_lnUninstallPluginBtn->setEnabled(installed);
+    }
+    if (m_lnBrowseThisPluginBtn) {
+        m_lnBrowseThisPluginBtn->setVisible(installed);
+        m_lnBrowseThisPluginBtn->setEnabled(installed);
+    }
 
     if (!valid) {
         if (m_lnPluginDetailTitle)
