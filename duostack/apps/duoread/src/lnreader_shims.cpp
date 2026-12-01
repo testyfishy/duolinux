@@ -415,6 +415,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
 
   function nodeText(node) {
     if (!node) return '';
+    if (node._native) return node._text || '';
     if (node.type === 'text') return node.data || '';
     if (!node.children || !node.children.length) return '';
     let s = '';
@@ -424,6 +425,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
 
   function renderNode(node) {
     if (!node) return '';
+    if (node._native) return node._outerHtml || '';
     if (node.type === 'text') return escapeHtmlText(node.data || '');
     if (node.type === 'root') return node.children.map(renderNode).join('');
     let out = '<' + node.name;
@@ -439,7 +441,9 @@ const char kLnReaderShimsJs[] = R"DUOJS(
   }
 
   function renderInnerHtml(node) {
-    if (!node || !node.children) return '';
+    if (!node) return '';
+    if (node._native) return node._html || '';
+    if (!node.children) return '';
     return node.children.map(renderNode).join('');
   }
 
@@ -737,14 +741,43 @@ const char kLnReaderShimsJs[] = R"DUOJS(
     return out;
   }
 
-  // --- Cheerio Implementation ---
+  // --- Cheerio Implementation (Hybrid Native C++ __duoDomQuery + Full JS DOM Fallback) ---
+  function wrapNativeMatch(m) {
+    return {
+      _native: true,
+      type: 'tag',
+      name: String(m.tag || '').toLowerCase(),
+      attribs: m.attrs || Object.create(null),
+      _text: String(m.text || ''),
+      _html: String(m.html || ''),
+      _outerHtml: String(m.outerHtml || ''),
+      children: [],
+      parent: null
+    };
+  }
+
   function cheerioLoad(html) {
-    const root = buildDomTree(html || '');
+    const rawHtml = String(html || '');
+    let root = null;
+    let mutated = false;
+
+    const ensureRoot = () => {
+      if (!root) root = buildDomTree(rawHtml);
+      return root;
+    };
+
+    const canUseNativeSel = (sel) => {
+      if (mutated || typeof global.__duoDomQuery !== 'function' || !sel) return false;
+      if (/:(?:eq|gt|lt|has)\s*\(/i.test(sel)) return false;
+      if (/:(?:first|last)(?![a-zA-Z0-9_-])/i.test(sel)) return false;
+      return true;
+    };
 
     class Cheerio {
-      constructor(nodes) {
+      constructor(nodes, rootSel) {
         const list = Array.isArray(nodes) ? nodes.filter(Boolean) : (nodes ? [nodes] : []);
         this.length = list.length;
+        this._sel = rootSel || null;
         for (let i = 0; i < list.length; i++) this[i] = list[i];
       }
       _nodes() {
@@ -752,16 +785,52 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         for (let i = 0; i < this.length; i++) a.push(this[i]);
         return a;
       }
+      _materialize(markMutated) {
+        if (markMutated) mutated = true;
+        const cur = this._nodes();
+        if (!cur.some(n => n && n._native)) return cur;
+        let fresh = [];
+        if (this._sel) {
+          fresh = queryDescendants([ensureRoot()], this._sel);
+        } else {
+          for (const n of cur) {
+            if (n && n._native) {
+              const frag = buildDomTree(n._outerHtml || '');
+              for (const ch of frag.children) {
+                if (ch.type === 'tag') { fresh.push(ch); break; }
+              }
+            } else if (n) {
+              fresh.push(n);
+            }
+          }
+        }
+        for (let i = 0; i < this.length; i++) delete this[i];
+        this.length = fresh.length;
+        for (let i = 0; i < fresh.length; i++) this[i] = fresh[i];
+        return fresh;
+      }
       [Symbol.iterator]() { return this._nodes()[Symbol.iterator](); }
       toArray() { return this._nodes(); }
       get(idx) {
         if (idx === undefined) return this._nodes();
         return idx < 0 ? this[this.length + idx] : this[idx];
       }
-      find(sel) { return new Cheerio(queryDescendants(this._nodes(), sel)); }
+      find(sel) {
+        if (canUseNativeSel(sel) && this.length > 0 && this[0] && this[0]._native) {
+          const out = [];
+          for (const n of this._nodes()) {
+            const sub = global.__duoDomQuery(n._html || '', sel);
+            if (Array.isArray(sub)) {
+              for (const m of sub) out.push(wrapNativeMatch(m));
+            }
+          }
+          return new Cheerio(out, this._sel ? (this._sel + ' ' + sel) : null);
+        }
+        return new Cheerio(queryDescendants(this._materialize(false), sel));
+      }
       children(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           for (const ch of (n.children || [])) {
             if (ch.type === 'tag' && (!sel || matchSelector(ch, sel))) out.push(ch);
           }
@@ -770,14 +839,14 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       contents() {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           for (const ch of (n.children || [])) out.push(ch);
         }
         return new Cheerio(out);
       }
       parent(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           if (n.parent && n.parent.type === 'tag' && (!sel || matchSelector(n.parent, sel)) && !out.includes(n.parent))
             out.push(n.parent);
         }
@@ -785,7 +854,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       parents(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           let p = n.parent;
           while (p && p.type === 'tag') {
             if ((!sel || matchSelector(p, sel)) && !out.includes(p)) out.push(p);
@@ -796,7 +865,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       closest(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           let cur = n;
           while (cur && cur.type === 'tag') {
             if (matchSelector(cur, sel)) { if (!out.includes(cur)) out.push(cur); break; }
@@ -807,7 +876,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       next(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           const sibs = elementSiblings(n);
           const idx = sibs.indexOf(n);
           if (idx >= 0 && idx + 1 < sibs.length) {
@@ -819,7 +888,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       nextAll(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           const sibs = elementSiblings(n);
           const idx = sibs.indexOf(n);
           for (let k = idx + 1; k < sibs.length; k++) {
@@ -830,7 +899,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       prev(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           const sibs = elementSiblings(n);
           const idx = sibs.indexOf(n);
           if (idx > 0) {
@@ -842,7 +911,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       prevAll(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           const sibs = elementSiblings(n);
           const idx = sibs.indexOf(n);
           for (let k = idx - 1; k >= 0; k--) {
@@ -853,7 +922,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       siblings(sel) {
         const out = [];
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(false)) {
           for (const s of elementSiblings(n)) {
             if (s !== n && (!sel || matchSelector(s, sel)) && !out.includes(s)) out.push(s);
           }
@@ -885,35 +954,39 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         return new Cheerio(out);
       }
       filter(pred) {
+        const list = typeof pred === 'function' ? this._nodes() : this._materialize(false);
         const out = [];
-        for (let i = 0; i < this.length; i++) {
-          const n = this[i];
+        for (let i = 0; i < list.length; i++) {
+          const n = list[i];
           const ok = typeof pred === 'function' ? !!pred.call(n, i, n) : matchSelector(n, pred);
           if (ok) out.push(n);
         }
         return new Cheerio(out);
       }
       not(pred) {
+        const list = typeof pred === 'function' ? this._nodes() : this._materialize(false);
         const out = [];
-        for (let i = 0; i < this.length; i++) {
-          const n = this[i];
+        for (let i = 0; i < list.length; i++) {
+          const n = list[i];
           const ok = typeof pred === 'function' ? !!pred.call(n, i, n) : matchSelector(n, pred);
           if (!ok) out.push(n);
         }
         return new Cheerio(out);
       }
       is(sel) {
-        for (let i = 0; i < this.length; i++) {
-          if (typeof sel === 'function' ? !!sel.call(this[i], i, this[i]) : matchSelector(this[i], sel)) return true;
+        const list = typeof sel === 'function' ? this._nodes() : this._materialize(false);
+        for (let i = 0; i < list.length; i++) {
+          if (typeof sel === 'function' ? !!sel.call(list[i], i, list[i]) : matchSelector(list[i], sel)) return true;
         }
         return false;
       }
       has(sel) {
-        return this.filter(function(_, el) { return queryDescendants([el], sel).length > 0; });
+        const list = this._materialize(false);
+        return new Cheerio(list.filter(el => queryDescendants([el], sel).length > 0));
       }
       text(val) {
         if (val !== undefined) {
-          for (const n of this._nodes()) {
+          for (const n of this._materialize(true)) {
             n.children = [{ type: 'text', data: String(val), parent: n }];
           }
           return this;
@@ -925,7 +998,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       html(val) {
         if (val !== undefined) {
           const frag = buildDomTree(String(val));
-          for (const n of this._nodes()) {
+          for (const n of this._materialize(true)) {
             n.children = frag.children.map(c => cloneNode(c, n));
           }
           return this;
@@ -937,7 +1010,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         if (name === undefined) return this.length ? Object.assign({}, this[0].attribs || {}) : undefined;
         const lk = String(name).toLowerCase();
         if (val !== undefined) {
-          for (const n of this._nodes()) {
+          for (const n of this._materialize(true)) {
             if (n.attribs) n.attribs[lk] = String(val);
           }
           return this;
@@ -947,7 +1020,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       removeAttr(name) {
         const lk = String(name).toLowerCase();
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(true)) {
           if (n.attribs) delete n.attribs[lk];
         }
         return this;
@@ -978,7 +1051,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         return false;
       }
       addClass(cls) {
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(true)) {
           if (!n.attribs) continue;
           const set = new Set((n.attribs['class'] || '').split(/\s+/).filter(Boolean));
           for (const c of String(cls).split(/\s+/).filter(Boolean)) set.add(c);
@@ -987,7 +1060,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         return this;
       }
       removeClass(cls) {
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(true)) {
           if (!n.attribs) continue;
           if (!cls) { n.attribs['class'] = ''; continue; }
           const rm = new Set(String(cls).split(/\s+/).filter(Boolean));
@@ -996,7 +1069,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         return this;
       }
       remove() {
-        for (const n of this._nodes()) {
+        for (const n of this._materialize(true)) {
           if (n.parent && n.parent.children) {
             const idx = n.parent.children.indexOf(n);
             if (idx >= 0) n.parent.children.splice(idx, 1);
@@ -1006,20 +1079,20 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         return this;
       }
       empty() {
-        for (const n of this._nodes()) n.children = [];
+        for (const n of this._materialize(true)) n.children = [];
         return this;
       }
       append(content) {
-        const frag = typeof content === 'string' ? buildDomTree(content).children : (content instanceof Cheerio ? content._nodes() : [content]);
-        for (const n of this._nodes()) {
+        const frag = typeof content === 'string' ? buildDomTree(content).children : (content instanceof Cheerio ? content._materialize(false) : [content]);
+        for (const n of this._materialize(true)) {
           if (!n.children) n.children = [];
           for (const c of frag) n.children.push(cloneNode(c, n));
         }
         return this;
       }
       prepend(content) {
-        const frag = typeof content === 'string' ? buildDomTree(content).children : (content instanceof Cheerio ? content._nodes() : [content]);
-        for (const n of this._nodes()) {
+        const frag = typeof content === 'string' ? buildDomTree(content).children : (content instanceof Cheerio ? content._materialize(false) : [content]);
+        for (const n of this._materialize(true)) {
           if (!n.children) n.children = [];
           const clones = frag.map(c => cloneNode(c, n));
           n.children.unshift(...clones);
@@ -1027,8 +1100,8 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         return this;
       }
       replaceWith(content) {
-        const frag = typeof content === 'string' ? buildDomTree(content).children : (content instanceof Cheerio ? content._nodes() : [content]);
-        for (const n of this._nodes()) {
+        const frag = typeof content === 'string' ? buildDomTree(content).children : (content instanceof Cheerio ? content._materialize(false) : [content]);
+        for (const n of this._materialize(true)) {
           if (!n.parent || !n.parent.children) continue;
           const idx = n.parent.children.indexOf(n);
           if (idx >= 0) {
@@ -1038,7 +1111,7 @@ const char kLnReaderShimsJs[] = R"DUOJS(
         }
         return this;
       }
-      clone() { return new Cheerio(this._nodes().map(n => cloneNode(n, null))); }
+      clone() { return new Cheerio(this._materialize(false).map(n => cloneNode(n, null))); }
     }
 
     function $(selector, context) {
@@ -1050,28 +1123,45 @@ const char kLnReaderShimsJs[] = R"DUOJS(
       }
       const s = String(selector).trim();
       if (s.startsWith('<')) return new Cheerio(buildDomTree(s).children);
-      let roots = [root];
+      if (!context && canUseNativeSel(s)) {
+        const hits = global.__duoDomQuery(rawHtml, s);
+        if (Array.isArray(hits))
+          return new Cheerio(hits.map(wrapNativeMatch), s);
+      }
+      const r = ensureRoot();
+      let roots = [r];
       if (context) {
-        if (context instanceof Cheerio) roots = context._nodes();
-        else if (typeof context === 'string') roots = queryDescendants([root], context);
+        if (context instanceof Cheerio) roots = context._materialize(false);
+        else if (typeof context === 'string') roots = queryDescendants([r], context);
         else if (typeof context === 'object') roots = [context];
       }
-      return new Cheerio(queryDescendants(roots, s));
+      return new Cheerio(queryDescendants(roots, s), context ? null : s);
     }
-    $.root = function() { return new Cheerio([root]); };
+    $.root = function() { return new Cheerio([ensureRoot()]); };
     $.html = function(el) {
-      if (el === undefined) return renderInnerHtml(root);
+      if (el === undefined) return mutated ? renderInnerHtml(ensureRoot()) : rawHtml;
       if (el instanceof Cheerio) return el._nodes().map(renderNode).join('');
       if (typeof el === 'string') return $(el)._nodes().map(renderNode).join('');
       return renderNode(el);
     };
     $.text = function(el) {
-      if (el === undefined) return nodeText(root);
+      if (el === undefined) return nodeText(ensureRoot());
       if (el instanceof Cheerio) return el.text();
       return nodeText(el);
     };
     return $;
   }
+
+  // Pure-JS DOM benchmark entry point for A/B comparison against Native C++ __duoDomQuery
+  global.__duoDomBenchJsOnly = function(html, selector) {
+    const r = buildDomTree(String(html || ''));
+    return queryDescendants([r], String(selector || '')).map(n => ({
+      tag: n.name,
+      text: nodeText(n),
+      html: renderInnerHtml(n),
+      attrs: n.attribs
+    }));
+  };
 
   // --- Lightweight dayjs shim ---
   function createDayjs(input) {

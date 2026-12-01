@@ -19,6 +19,16 @@ void setBottomBacklight(int value);
 // so `duo-lid` keeps low-power audio alive when the lid closes without clobbering other apps.
 void syncAudioKeepAwakePid(bool active);
 
+// Keeps Wi-Fi chapter/novel/manga downloads alive with the clamshell lid closed via `duo-lid`
+// without clobbering active audio keepawake in the same process or another running DuoStack app.
+// Tracks `$XDG_RUNTIME_DIR/duo-download-keepawake.pid` and coordinates ownership of
+// `$XDG_RUNTIME_DIR/duo-audio-keepawake.pid`.
+void syncDownloadKeepAwakePid(bool active);
+
+// In-process keepawake state inspection helpers.
+bool isAudioKeepAwakeActive();
+bool isDownloadKeepAwakeActive();
+
 // Prompts (optional) and minimizes both Stage & Deck windows for low-power background audio play.
 // Returns true if background play was entered.
 bool enterBackgroundAudioPlay(const QString &appName,

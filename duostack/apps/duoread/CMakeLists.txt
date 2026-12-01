@@ -10,6 +10,8 @@ add_library(duoread_core STATIC
     src/epub_reader.cpp
     src/epub_exporter.h
     src/epub_exporter.cpp
+    src/entity_memory.h
+    src/entity_memory.cpp
     src/lnreader_shims.h
     src/lnreader_shims.cpp
     src/lnreader_engine.h

@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
+find_package(ZLIB REQUIRED)
+
 add_library(duo_shared STATIC
     duo_theme.h
     duo_theme.cpp
@@ -25,11 +27,23 @@ add_library(duo_shared STATIC
     duo_haptics.cpp
     duo_paths.h
     duo_paths.cpp
+    duo_dark_trackpad.h
+    duo_dark_trackpad.cpp
+    duo_sqlite_store.h
+    duo_sqlite_store.cpp
+    duo_chapter_pack.h
+    duo_chapter_pack.cpp
+    duo_native_dom.h
+    duo_native_dom.cpp
+    duo_native_dom_qjs.cpp
 )
 
 target_include_directories(duo_shared PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     ${MPV_INCLUDE_DIRS}
+)
+target_include_directories(duo_shared SYSTEM PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/quickjs"
 )
 target_compile_options(duo_shared PRIVATE -O2 -Wall -Wextra -Wpedantic)
 target_compile_definitions(duo_shared PUBLIC QT_NO_KEYWORDS)
@@ -39,5 +53,6 @@ target_link_libraries(duo_shared PUBLIC
     Qt6::Gui
     Qt6::Widgets
     Qt6::DBus
+    ZLIB::ZLIB
     ${CMAKE_DL_LIBS}
 )

@@ -1,14 +1,20 @@
 #include "calibre_config.h"
+#include "duo_chapter_pack.h"
 #include "duo_paths.h"
+#include "entity_memory.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileDevice>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -51,6 +57,50 @@ bool writeJsonFile(const QString &path, const QJsonObject &obj, bool secret = fa
     if (secret)
         QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     return true;
+}
+
+QMutex &chapterPackMutex() {
+    static QMutex m;
+    return m;
+}
+
+struct CachedPackIndex {
+    qint64 size = -1;
+    qint64 mtimeMs = -1;
+    QSet<QString> keys;
+};
+
+QHash<QString, CachedPackIndex> &packIndexCacheMap() {
+    static QHash<QString, CachedPackIndex> s_map;
+    return s_map;
+}
+
+QSet<QString> packEntryKeySetLocked(const QString &packPath) {
+    auto &cache = packIndexCacheMap();
+    const QFileInfo fi(packPath);
+    if (!fi.exists() || fi.size() <= 0) {
+        cache.remove(packPath);
+        return {};
+    }
+    const qint64 sz = fi.size();
+    const qint64 mt = fi.lastModified().toMSecsSinceEpoch();
+    auto it = cache.find(packPath);
+    if (it != cache.end() && it.value().size == sz && it.value().mtimeMs == mt)
+        return it.value().keys;
+
+    QSet<QString> keys;
+    const QStringList list = duoshared::DuoChapterPack::listZstdPackEntries(packPath);
+    keys.reserve(list.size());
+    for (const QString &k : list)
+        keys.insert(k);
+    if (cache.size() > 64)
+        cache.clear();
+    cache.insert(packPath, CachedPackIndex{sz, mt, keys});
+    return keys;
+}
+
+void invalidatePackIndexCacheLocked(const QString &packPath) {
+    packIndexCacheMap().remove(packPath);
 }
 
 } // namespace
@@ -127,10 +177,24 @@ QString CalibreConfigStore::lnReaderNovelCoverFile(const QString &novelKey) {
     return lnReaderNovelArchiveDir(novelKey) + QStringLiteral("/cover.bin");
 }
 
+QString CalibreConfigStore::lnReaderNovelPackFile(const QString &novelKey) {
+    return lnReaderNovelArchiveDir(novelKey) + QStringLiteral("/chapters.duopack");
+}
+
+QString CalibreConfigStore::lnReaderChapterEntryKey(const QString &chapterPath) {
+    const QByteArray digest = QCryptographicHash::hash(chapterPath.toUtf8(), QCryptographicHash::Sha1).toHex().left(20);
+    return QString::fromLatin1(digest);
+}
+
 QString CalibreConfigStore::lnReaderChapterCacheFile(const QString &novelKey, const QString &chapterPath) {
     const QString d = lnReaderNovelArchiveDir(novelKey);
-    const QByteArray digest = QCryptographicHash::hash(chapterPath.toUtf8(), QCryptographicHash::Sha1).toHex().left(20);
-    return d + QLatin1Char('/') + QString::fromLatin1(digest) + QStringLiteral(".html");
+    return d + QLatin1Char('/') + lnReaderChapterEntryKey(chapterPath) + QStringLiteral(".html");
+}
+
+QString CalibreConfigStore::ftsDatabasePath() {
+    const QString d = configDir();
+    QDir().mkpath(d);
+    return d + QStringLiteral("/chapters_fts.sqlite3");
 }
 
 QString CalibreConfigStore::suggestedExportEpubPath(const LnNovel &novel) {
@@ -498,6 +562,33 @@ bool CalibreConfigStore::removeBookmark(const QString &bookmarkId) {
     return writeJsonFile(statePath(), root);
 }
 
+int CalibreConfigStore::migrateBookBookmarks(const QString &oldBookKey,
+                                             const QString &newBookKey,
+                                             const QHash<int, int> &chapterIndexMap) {
+    if (oldBookKey.isEmpty() || newBookKey.isEmpty() || oldBookKey == newBookKey)
+        return 0;
+    QJsonObject root = readJsonFile(statePath());
+    const QJsonArray existing = root.value(QStringLiteral("bookmarks")).toArray();
+    QJsonArray next;
+    int migrated = 0;
+    for (const QJsonValue &v : existing) {
+        QJsonObject o = v.toObject();
+        if (o.value(QStringLiteral("bookKey")).toString() == oldBookKey) {
+            o.insert(QStringLiteral("bookKey"), newBookKey);
+            const int oldIdx = o.value(QStringLiteral("chapterIndex")).toInt(0);
+            if (chapterIndexMap.contains(oldIdx))
+                o.insert(QStringLiteral("chapterIndex"), chapterIndexMap.value(oldIdx));
+            ++migrated;
+        }
+        next.append(o);
+    }
+    if (migrated > 0) {
+        root.insert(QStringLiteral("bookmarks"), next);
+        writeJsonFile(statePath(), root);
+    }
+    return migrated;
+}
+
 void CalibreConfigStore::saveReadingProgress(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead) {
     if (bookKey.isEmpty())
         return;
@@ -631,14 +722,21 @@ QVector<LnNovel> CalibreConfigStore::loadLnNovels(const QString &libraryId) {
         if (n.favorite && !n.hasTag(QStringLiteral("Favorite")))
             n.tags.prepend(QStringLiteral("Favorite"));
         const QString nKey = n.uniqueKey();
-        // Fast single directory read instead of N stat() calls per novel!
-        QSet<QString> cachedFiles;
+        // Fast single directory/pack index read (auto-migrating any legacy loose .html files to Zstd .duopack!)
+        QSet<QString> cachedEntryKeys;
         {
             const QDir chDir(lnReaderNovelArchiveDir(nKey));
             if (chDir.exists()) {
+                const QFileInfoList looseHtml = chDir.entryInfoList({QStringLiteral("*.html")}, QDir::Files);
+                if (!looseHtml.isEmpty())
+                    migrateLegacyLooseChaptersToPack(nKey);
+                {
+                    QMutexLocker lk(&chapterPackMutex());
+                    cachedEntryKeys = packEntryKeySetLocked(lnReaderNovelPackFile(nKey));
+                }
                 for (const QFileInfo &fi : chDir.entryInfoList({QStringLiteral("*.html")}, QDir::Files)) {
                     if (fi.size() > 0)
-                        cachedFiles.insert(fi.fileName());
+                        cachedEntryKeys.insert(fi.completeBaseName());
                 }
             }
         }
@@ -651,9 +749,8 @@ QVector<LnNovel> CalibreConfigStore::loadLnNovels(const QString &libraryId) {
             ch.chapterNumber = co.value(QStringLiteral("chapterNumber")).toDouble(0.0);
             ch.page = co.value(QStringLiteral("page")).toString();
             ch.read = co.value(QStringLiteral("read")).toBool(false);
-            if (!cachedFiles.isEmpty() && !ch.path.isEmpty()) {
-                const QByteArray digest = QCryptographicHash::hash(ch.path.toUtf8(), QCryptographicHash::Sha1).toHex().left(20);
-                ch.downloaded = cachedFiles.contains(QString::fromLatin1(digest) + QStringLiteral(".html"));
+            if (!cachedEntryKeys.isEmpty() && !ch.path.isEmpty()) {
+                ch.downloaded = cachedEntryKeys.contains(lnReaderChapterEntryKey(ch.path));
             } else {
                 ch.downloaded = false;
             }
@@ -760,60 +857,195 @@ bool CalibreConfigStore::removeLnNovel(const QString &libraryId, const QString &
 bool CalibreConfigStore::hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath) {
     if (novelKey.isEmpty() || chapterPath.isEmpty())
         return false;
+    const QString entryKey = lnReaderChapterEntryKey(chapterPath);
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        if (packEntryKeySetLocked(lnReaderNovelPackFile(novelKey)).contains(entryKey))
+            return true;
+    }
     const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
     return QFileInfo::exists(path) && QFileInfo(path).size() > 0;
 }
 
 QString CalibreConfigStore::loadCachedChapterHtml(const QString &novelKey, const QString &chapterPath) {
+    if (novelKey.isEmpty() || chapterPath.isEmpty())
+        return {};
+    const QString entryKey = lnReaderChapterEntryKey(chapterPath);
+    const QString packPath = lnReaderNovelPackFile(novelKey);
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        if (QFileInfo::exists(packPath)) {
+            bool found = false;
+            const QByteArray blob = duoshared::DuoChapterPack::readZstdPackEntry(packPath, entryKey, &found);
+            if (found && !blob.isEmpty())
+                return QString::fromUtf8(blob);
+        }
+    }
+    // Transparent read fallback to legacy loose .html file
     QFile f(lnReaderChapterCacheFile(novelKey, chapterPath));
     if (!f.open(QIODevice::ReadOnly))
         return {};
     return QString::fromUtf8(f.readAll());
 }
 
-bool CalibreConfigStore::saveCachedChapterHtml(const QString &novelKey, const QString &chapterPath, const QString &html) {
+bool CalibreConfigStore::saveCachedChapterHtml(const QString &novelKey,
+                                               const QString &chapterPath,
+                                               const QString &html,
+                                               const QString &chapterTitle) {
     if (novelKey.isEmpty() || chapterPath.isEmpty())
         return false;
-    const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly))
-        return false;
+    const QString archiveDir = lnReaderNovelArchiveDir(novelKey);
+    QDir().mkpath(archiveDir);
+    const QString packPath = lnReaderNovelPackFile(novelKey);
+    const QString entryKey = lnReaderChapterEntryKey(chapterPath);
     const QByteArray bytes = html.toUtf8();
-    return f.write(bytes) == bytes.size() && f.commit();
+
+    bool saved = false;
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        QVector<duoshared::PackEntry> updates;
+        updates.append(duoshared::PackEntry{entryKey, bytes});
+        saved = duoshared::DuoChapterPack::upsertZstdPackEntries(packPath, updates, 3);
+        invalidatePackIndexCacheLocked(packPath);
+    }
+    if (saved) {
+        // Remove any legacy loose .html copy so flash footprint shrinks immediately
+        const QString legacyPath = lnReaderChapterCacheFile(novelKey, chapterPath);
+        if (QFile::exists(legacyPath))
+            QFile::remove(legacyPath);
+    } else {
+        // Fallback if pack write fails for any reason
+        const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
+        QSaveFile f(path);
+        if (!f.open(QIODevice::WriteOnly))
+            return false;
+        saved = (f.write(bytes) == bytes.size() && f.commit());
+    }
+    if (saved)
+        indexChapterForSearch(novelKey, chapterPath, chapterTitle, html);
+    return saved;
 }
 
 bool CalibreConfigStore::removeCachedChapterHtml(const QString &novelKey, const QString &chapterPath) {
     if (novelKey.isEmpty() || chapterPath.isEmpty())
         return false;
-    const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
-    return QFile::exists(path) && QFile::remove(path);
+    bool removedAny = false;
+    const QString entryKey = lnReaderChapterEntryKey(chapterPath);
+    const QString packPath = lnReaderNovelPackFile(novelKey);
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        if (QFileInfo::exists(packPath)) {
+            duoshared::DuoZstdPackReader reader;
+            if (reader.open(packPath) && reader.contains(entryKey)) {
+                QVector<duoshared::PackEntry> remaining;
+                const QStringList keys = reader.entryKeys();
+                remaining.reserve(std::max(0, static_cast<int>(keys.size()) - 1));
+                for (const QString &k : keys) {
+                    if (k == entryKey)
+                        continue;
+                    bool ok = false;
+                    const QByteArray data = reader.readEntry(k, &ok);
+                    if (ok)
+                        remaining.append(duoshared::PackEntry{k, data});
+                }
+                reader.close();
+                if (remaining.isEmpty()) {
+                    removedAny = QFile::remove(packPath) || removedAny;
+                } else {
+                    removedAny = duoshared::DuoChapterPack::writeZstdPack(packPath, remaining, 3) || removedAny;
+                }
+                invalidatePackIndexCacheLocked(packPath);
+            }
+        }
+    }
+    const QString legacyPath = lnReaderChapterCacheFile(novelKey, chapterPath);
+    if (QFile::exists(legacyPath) && QFile::remove(legacyPath))
+        removedAny = true;
+
+    auto &fts = chapterFtsStore();
+    if (fts.isOpen())
+        fts.removeChapter(novelKey, chapterPath);
+    return removedAny;
+}
+
+int CalibreConfigStore::migrateLegacyLooseChaptersToPack(const QString &novelKey) {
+    if (novelKey.isEmpty())
+        return 0;
+    const QDir dir(lnReaderNovelArchiveDir(novelKey));
+    if (!dir.exists())
+        return 0;
+    const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files);
+    if (files.isEmpty())
+        return 0;
+
+    QVector<duoshared::PackEntry> entries;
+    entries.reserve(files.size());
+    QStringList migratedPaths;
+    migratedPaths.reserve(files.size());
+    for (const QFileInfo &fi : files) {
+        if (fi.size() <= 0)
+            continue;
+        QFile f(fi.absoluteFilePath());
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray blob = f.readAll();
+        if (blob.isEmpty())
+            continue;
+        entries.append(duoshared::PackEntry{fi.completeBaseName(), blob});
+        migratedPaths.append(fi.absoluteFilePath());
+    }
+    if (entries.isEmpty())
+        return 0;
+
+    const QString packPath = lnReaderNovelPackFile(novelKey);
+    bool ok = false;
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        ok = duoshared::DuoChapterPack::upsertZstdPackEntries(packPath, entries, 3);
+        invalidatePackIndexCacheLocked(packPath);
+    }
+    if (!ok)
+        return 0;
+
+    int removed = 0;
+    for (const QString &p : migratedPaths) {
+        if (QFile::remove(p))
+            ++removed;
+    }
+    return removed;
 }
 
 int CalibreConfigStore::countCachedChaptersForNovel(const QString &novelKey) {
     if (novelKey.isEmpty())
         return 0;
-    const QDir dir(lnReaderNovelArchiveDir(novelKey));
-    if (!dir.exists())
-        return 0;
-    int count = 0;
-    for (const QFileInfo &fi : dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files)) {
-        if (fi.size() > 0)
-            ++count;
+    QSet<QString> keys;
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        keys = packEntryKeySetLocked(lnReaderNovelPackFile(novelKey));
     }
-    return count;
+    const QDir dir(lnReaderNovelArchiveDir(novelKey));
+    if (dir.exists()) {
+        for (const QFileInfo &fi : dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files)) {
+            if (fi.size() > 0)
+                keys.insert(fi.completeBaseName());
+        }
+    }
+    return keys.size();
 }
 
 qint64 CalibreConfigStore::cachedBytesForNovel(const QString &novelKey) {
     if (novelKey.isEmpty())
         return 0;
-    const QDir dir(lnReaderNovelArchiveDir(novelKey));
-    if (!dir.exists())
-        return 0;
     qint64 total = 0;
-    for (const QFileInfo &fi : dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files)) {
-        if (fi.size() > 0)
-            total += fi.size();
+    const QFileInfo packFi(lnReaderNovelPackFile(novelKey));
+    if (packFi.exists() && packFi.size() > 0)
+        total += packFi.size();
+    const QDir dir(lnReaderNovelArchiveDir(novelKey));
+    if (dir.exists()) {
+        for (const QFileInfo &fi : dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files)) {
+            if (fi.size() > 0)
+                total += fi.size();
+        }
     }
     return total;
 }
@@ -831,16 +1063,113 @@ QString CalibreConfigStore::formatByteSize(qint64 bytes) {
 int CalibreConfigStore::removeCachedChaptersForNovel(const QString &novelKey) {
     if (novelKey.isEmpty())
         return 0;
-    const QDir dir(lnReaderNovelArchiveDir(novelKey));
-    if (!dir.exists())
-        return 0;
-    const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files);
     int removed = 0;
-    for (const auto &fi : files) {
-        if (QFile::remove(fi.absoluteFilePath()))
-            ++removed;
+    const QString packPath = lnReaderNovelPackFile(novelKey);
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        if (QFileInfo::exists(packPath)) {
+            removed += packEntryKeySetLocked(packPath).size();
+            QFile::remove(packPath);
+            invalidatePackIndexCacheLocked(packPath);
+        }
     }
+    const QDir dir(lnReaderNovelArchiveDir(novelKey));
+    if (dir.exists()) {
+        const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files);
+        for (const auto &fi : files) {
+            if (QFile::remove(fi.absoluteFilePath()))
+                ++removed;
+        }
+    }
+    removeBookFromSearchIndex(novelKey);
     return removed;
+}
+
+duoshared::DuoSqliteStore &CalibreConfigStore::chapterFtsStore() {
+    static QMutex s_initMutex;
+    static duoshared::DuoSqliteStore s_store;
+    QMutexLocker lk(&s_initMutex);
+    const QString desiredPath = ftsDatabasePath();
+    if (!s_store.isOpen() || s_store.dbPath() != desiredPath) {
+        if (s_store.isOpen())
+            s_store.close();
+        if (duoshared::DuoSqliteStore::isAvailable())
+            s_store.open(desiredPath);
+    }
+    return s_store;
+}
+
+bool CalibreConfigStore::indexChapterForSearch(const QString &bookKey,
+                                               const QString &chapterKey,
+                                               const QString &chapterTitle,
+                                               const QString &html) {
+    if (bookKey.isEmpty() || chapterKey.isEmpty() || html.isEmpty())
+        return false;
+    auto &store = chapterFtsStore();
+    if (!store.isOpen())
+        return false;
+    const QString plain = EntityMemoryEngine::htmlToPlainText(html);
+    if (plain.isEmpty())
+        return false;
+    return store.indexChapterText(bookKey, chapterKey, chapterTitle, plain);
+}
+
+int CalibreConfigStore::ensureNovelIndexedForSearch(const LnNovel &novel) {
+    const QString bookKey = novel.uniqueKey();
+    if (bookKey.isEmpty() || novel.chapters.isEmpty())
+        return 0;
+    migrateLegacyLooseChaptersToPack(bookKey);
+    auto &store = chapterFtsStore();
+    if (!store.isOpen())
+        return 0;
+
+    // Collect chapters that are cached on disk but not yet indexed in SQLite FTS5
+    QVector<int> missingIndices;
+    for (int i = 0; i < novel.chapters.size(); ++i) {
+        const auto &ch = novel.chapters.at(i);
+        if (ch.path.isEmpty())
+            continue;
+        if (!hasCachedChapterHtml(bookKey, ch.path))
+            continue;
+        if (!store.hasChapter(bookKey, ch.path))
+            missingIndices.append(i);
+    }
+    if (missingIndices.isEmpty())
+        return 0;
+
+    int indexed = 0;
+    store.beginTransaction();
+    for (int idx : missingIndices) {
+        const auto &ch = novel.chapters.at(idx);
+        const QString html = loadCachedChapterHtml(bookKey, ch.path);
+        if (html.isEmpty())
+            continue;
+        const QString title = ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(idx + 1) : ch.name;
+        const QString plain = EntityMemoryEngine::htmlToPlainText(html);
+        if (!plain.isEmpty() && store.indexChapterText(bookKey, ch.path, title, plain))
+            ++indexed;
+    }
+    store.commit();
+    return indexed;
+}
+
+QVector<duoshared::FtsSearchHit> CalibreConfigStore::searchInsideBook(const QString &bookKey,
+                                                                      const QString &query,
+                                                                      int limit) {
+    if (bookKey.isEmpty() || query.trimmed().isEmpty())
+        return {};
+    auto &store = chapterFtsStore();
+    if (!store.isOpen())
+        return {};
+    return store.searchBook(bookKey, query, limit);
+}
+
+void CalibreConfigStore::removeBookFromSearchIndex(const QString &bookKey) {
+    if (bookKey.isEmpty())
+        return;
+    auto &store = chapterFtsStore();
+    if (store.isOpen())
+        store.removeBook(bookKey);
 }
 
 QVector<DownloadJob> CalibreConfigStore::loadDownloadQueue() {

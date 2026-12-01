@@ -2,7 +2,9 @@
 
 #include <QCryptographicHash>
 #include <QHash>
+#include <QImage>
 #include <QMap>
+#include <QRectF>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -13,6 +15,18 @@ enum class MangaViewMode {
     ContinuousScroll,
     FitWidth,
     FitHeight,
+    PanelFlow,
+};
+
+struct DecodedMangaPage {
+    QImage image;                           // Off-thread decoded Format_Grayscale8 (GL_R8) or Format_RGBA8888
+    QRectF cropNorm{0.0, 0.0, 1.0, 1.0};    // Zero-alloc off-thread margin auto-crop rect
+    bool isGrayscale = false;
+    int origWidth = 0;
+    int origHeight = 0;
+    double decodeMs = 0.0;
+
+    bool isValid() const { return !image.isNull() && image.width() > 0 && image.height() > 0; }
 };
 
 enum class ReadingDirection {
@@ -63,6 +77,8 @@ inline MangaViewMode parseMangaViewMode(const QString &value) {
         return MangaViewMode::FitWidth;
     if (v == QLatin1String("fit_height") || v == QLatin1String("fitheight"))
         return MangaViewMode::FitHeight;
+    if (v == QLatin1String("panel_flow") || v == QLatin1String("panelflow") || v == QLatin1String("panel"))
+        return MangaViewMode::PanelFlow;
     return MangaViewMode::ContinuousScroll;
 }
 
@@ -71,6 +87,7 @@ inline QString mangaViewModeKey(MangaViewMode mode) {
     case MangaViewMode::ContinuousScroll: return QStringLiteral("continuous");
     case MangaViewMode::FitWidth: return QStringLiteral("fit_width");
     case MangaViewMode::FitHeight: return QStringLiteral("fit_height");
+    case MangaViewMode::PanelFlow: return QStringLiteral("panel_flow");
     }
     return QStringLiteral("continuous");
 }
@@ -80,6 +97,7 @@ inline QString mangaViewModeLabel(MangaViewMode mode) {
     case MangaViewMode::ContinuousScroll: return QStringLiteral("Continuous");
     case MangaViewMode::FitWidth: return QStringLiteral("Fit Width");
     case MangaViewMode::FitHeight: return QStringLiteral("Fit Height");
+    case MangaViewMode::PanelFlow: return QStringLiteral("Panel Flow");
     }
     return QStringLiteral("Continuous");
 }
@@ -290,6 +308,7 @@ struct KavitaChapter {
     QString offlineKey;
     bool isDownloadedOffline = false;
     QString offlineDir;
+    QString offlineCbzPath; // Standard single-file .cbz archive path (transparent fallback to loose PNGs)
 
     // External Tachiyomi/Suwayomi or Mangayomi JS chapter bindings
     QString externalBackend; // "" (Kavita) | "suwayomi" | "mangayomi_js"
@@ -421,6 +440,7 @@ struct KavitaConfig {
     QString downloadConcurrency = QStringLiteral("smart"); // safe | smart | fast
     QString warmthPreset = QStringLiteral("neutral");  // neutral | warm | night
     bool autoCropMargins = true;                       // GPU zero-copy white/black margin auto-crop
+    bool antiMoireFilter = true;                       // Adreno 610 mipmap + 4-tap rotated-grid halftone anti-moiré
     bool crispInkBoost = false;                        // GPU contrast boost for faded scans
     bool smartSpreadSplit = true;                      // Auto-split wide 2-page spreads in single-page modes
     bool grayscaleFastPath = true;                     // Single-channel GL_R8 texture fast path for B&W manga

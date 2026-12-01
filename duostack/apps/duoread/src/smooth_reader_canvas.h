@@ -2,14 +2,23 @@
 
 #include <QColor>
 #include <QElapsedTimer>
+#include <QFont>
 #include <QHash>
+#include <QImage>
+#include <QMutex>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLWidget>
 #include <QPair>
 #include <QPointF>
+#include <QSet>
 #include <QTextDocument>
+#include <QThread>
 #include <QVector>
+#include <QWaitCondition>
+
+#include <atomic>
+#include <memory>
 
 class QMouseEvent;
 class QResizeEvent;
@@ -24,6 +33,9 @@ struct ScrollPerfStats {
     double maxFrameMs = 0.0;
     int droppedFrames = 0; // frames with dt > 24 ms while actively scrolling
     double avgGpuDrawMs = 0.0;
+    int preRasterHits = 0;
+    int syncRasterFallbacks = 0;
+    double maxTileMs = 0.0;
 };
 
 // GPU-accelerated, Wayland-vsync-locked (60.00 Hz) tiled text canvas for DuoRead.
@@ -73,9 +85,16 @@ public:
     void stopMotion();
     bool isMoving() const;
 
-    // Frame-pacing telemetry for on-device 60 fps verification
+    // Frame-pacing telemetry & off-thread background tile pre-rasterizer controls
     void resetPerfStats();
     ScrollPerfStats perfStats() const;
+    void setOffThreadPreRasterEnabled(bool enabled);
+    bool isOffThreadPreRasterEnabled() const { return m_offThreadPreRaster; }
+    int preRasterHitCount() const { return m_preRasterHits; }
+    int syncRasterFallbackCount() const { return m_syncRasterFallbacks; }
+    bool hasReadyTileImage(int tileIndex) const;
+    void triggerPreRasterNow();
+    void waitForPendingPreRaster(int timeoutMs = 2500);
 
 Q_SIGNALS:
     void scrolled(double scrollY);
@@ -155,9 +174,45 @@ private:
     double m_perfMaxMs = 0.0;
     int m_perfDropped = 0;
     double m_perfTotalDrawMs = 0.0;
+    double m_perfMaxTileMs = 0.0;
+    int m_preRasterHits = 0;
+    int m_syncRasterFallbacks = 0;
 
+    // Off-thread snapshot-safe background tile pre-rasterizer (zero main-thread drawContents stutter!)
+    struct DocSnapshot {
+        quint64 generation = 0;
+        QString html;
+        QString defaultCss;
+        QFont defaultFont;
+        QColor bgColor;
+        int logicalW = 320;
+        qreal dpr = 1.0;
+        double docHeight = 0.0;
+    };
+    class TileRasterWorker;
+
+    bool m_offThreadPreRaster = true;
+    QString m_defaultCss;
+    QString m_htmlSnapshot;
+    bool m_htmlSnapshotDirty = true;
+    std::atomic<quint64> m_docGeneration{1};
+    std::shared_ptr<const DocSnapshot> m_activeSnapshot;
+    QThread *m_rasterThread = nullptr;
+    TileRasterWorker *m_rasterWorker = nullptr;
+    mutable QMutex m_readyMutex;
+    QWaitCondition m_rasterIdleCond;
+    int m_inFlightTasks = 0;
+    QHash<int, QImage> m_readyTileImages;
+    QSet<int> m_pendingTiles;
+
+    void ensureRasterThread();
     void invalidateTiles();
     void invalidateTilesFrom(int minTileIndex);
+    void bumpDocGeneration(bool htmlDirty);
+    std::shared_ptr<const DocSnapshot> ensureDocSnapshot();
+    void scheduleOffThreadPreRaster(int firstVisTile, int lastVisTile);
+    void enqueueTilePreRaster(int tileIndex, const std::shared_ptr<const DocSnapshot> &snap);
+    TileTex *uploadTileImageToGpu(int tileIndex, const QImage &img);
     void updateDocumentMetrics();
     void recomputePages();
     void ensureAnimationRunning();

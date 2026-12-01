@@ -516,17 +516,49 @@ const char kMangayomiShimsJs[] = R"DUOMJS(
     return out;
   }
 
-  // --- Mangayomi Element & Document API (Jsoup-compatible) ---
+  // --- Mangayomi Element & Document API (Jsoup-compatible, Native C++ DOM accelerated with JS fallback) ---
+  const JS_ONLY_PSEUDO_RE = /:(?:eq|gt|lt|has)\(|:(?:first|last)(?![a-zA-Z0-9_-])/i;
+  function canUseNativeDom(css) {
+    return typeof global.__duoDomQuery === 'function' && !!css && !JS_ONLY_PSEUDO_RE.test(String(css));
+  }
+
   class Element {
-    constructor(node) {
-      this._node = node;
+    constructor(node, nativeMatch, nativeHtml) {
+      this._node = node || null;
+      this._nativeMatch = nativeMatch || null;
+      this._nativeHtml = (nativeHtml !== undefined) ? nativeHtml : (nativeMatch ? (nativeMatch.html || '') : null);
     }
-    get text() { return nodeText(this._node).trim(); }
-    get innerHtml() { return renderInnerHtml(this._node); }
-    get outerHtml() { return renderNode(this._node); }
-    get className() { return (this._node && this._node.attribs && this._node.attribs['class']) || ''; }
-    get id() { return (this._node && this._node.attribs && this._node.attribs['id']) || ''; }
-    get tagName() { return (this._node && this._node.name) || ''; }
+    _ensureJsNode() {
+      if (this._node) return this._node;
+      if (this._nativeMatch) {
+        const tree = buildDomTree(this._nativeMatch.outerHtml || '');
+        this._node = (tree.children && tree.children.length) ? tree.children[0] : tree;
+      } else if (this._nativeHtml !== null) {
+        this._node = buildDomTree(this._nativeHtml);
+      }
+      return this._node;
+    }
+    get text() {
+      if (this._nativeMatch) return String(this._nativeMatch.text || '').trim();
+      return nodeText(this._ensureJsNode()).trim();
+    }
+    get innerHtml() {
+      if (this._nativeMatch) return String(this._nativeMatch.html || '');
+      if (this._nativeHtml !== null && !this._node) return String(this._nativeHtml);
+      return renderInnerHtml(this._ensureJsNode());
+    }
+    get outerHtml() {
+      if (this._nativeMatch) return String(this._nativeMatch.outerHtml || '');
+      if (this._nativeHtml !== null && !this._node) return String(this._nativeHtml);
+      return renderNode(this._ensureJsNode());
+    }
+    get className() { return this.attr('class'); }
+    get id() { return this.attr('id'); }
+    get tagName() {
+      if (this._nativeMatch) return String(this._nativeMatch.tag || '');
+      const n = this._ensureJsNode();
+      return (n && n.name) || '';
+    }
     get getHref() { return this.attr('href'); }
     get getSrc() { return this.attr('src') || this.attr('data-src') || this.attr('data-lazy-src') || this.attr('data-original') || ''; }
     get getImg() {
@@ -535,35 +567,62 @@ const char kMangayomiShimsJs[] = R"DUOMJS(
       return img ? img.getSrc : '';
     }
     get children() {
-      if (!this._node || !this._node.children) return [];
-      return this._node.children.filter(c => c.type === 'tag').map(c => new Element(c));
+      const n = this._ensureJsNode();
+      if (!n || !n.children) return [];
+      return n.children.filter(c => c.type === 'tag').map(c => new Element(c));
     }
     get parent() {
-      return (this._node && this._node.parent && this._node.parent.type === 'tag') ? new Element(this._node.parent) : null;
+      const n = this._ensureJsNode();
+      return (n && n.parent && n.parent.type === 'tag') ? new Element(n.parent) : null;
     }
     get nextElementSibling() {
-      const sibs = elementSiblings(this._node);
-      const idx = sibs.indexOf(this._node);
+      const n = this._ensureJsNode();
+      const sibs = elementSiblings(n);
+      const idx = sibs.indexOf(n);
       return (idx >= 0 && idx + 1 < sibs.length) ? new Element(sibs[idx + 1]) : null;
     }
     get previousElementSibling() {
-      const sibs = elementSiblings(this._node);
-      const idx = sibs.indexOf(this._node);
+      const n = this._ensureJsNode();
+      const sibs = elementSiblings(n);
+      const idx = sibs.indexOf(n);
       return (idx > 0) ? new Element(sibs[idx - 1]) : null;
     }
     attr(name) {
-      if (!this._node || !this._node.attribs) return '';
-      const v = this._node.attribs[String(name).toLowerCase()];
+      const key = String(name).toLowerCase();
+      if (this._nativeMatch && this._nativeMatch.attrs) {
+        const v = this._nativeMatch.attrs[key];
+        return v === undefined ? '' : String(v);
+      }
+      const n = this._ensureJsNode();
+      if (!n || !n.attribs) return '';
+      const v = n.attribs[key];
       return v === undefined ? '' : String(v);
     }
     hasAttr(name) {
-      return !!(this._node && this._node.attribs && Object.prototype.hasOwnProperty.call(this._node.attribs, String(name).toLowerCase()));
+      const key = String(name).toLowerCase();
+      if (this._nativeMatch && this._nativeMatch.attrs) {
+        return Object.prototype.hasOwnProperty.call(this._nativeMatch.attrs, key);
+      }
+      const n = this._ensureJsNode();
+      return !!(n && n.attribs && Object.prototype.hasOwnProperty.call(n.attribs, key));
     }
     select(css) {
-      return queryDescendants([this._node], css).map(n => new Element(n));
+      if (canUseNativeDom(css) && this._nativeHtml !== null) {
+        const res = global.__duoDomQuery(this._nativeHtml, String(css));
+        if (Array.isArray(res)) {
+          return res.map(m => new Element(null, m, m.html || ''));
+        }
+      }
+      return queryDescendants([this._ensureJsNode()], css).map(n => new Element(n));
     }
     selectFirst(css) {
-      const found = queryDescendants([this._node], css);
+      if (canUseNativeDom(css) && this._nativeHtml !== null) {
+        const res = global.__duoDomQuery(this._nativeHtml, String(css));
+        if (Array.isArray(res)) {
+          return res.length ? new Element(null, res[0], res[0].html || '') : null;
+        }
+      }
+      const found = queryDescendants([this._ensureJsNode()], css);
       return found.length ? new Element(found[0]) : null;
     }
     getElementsByTagName(tag) { return this.select(String(tag)); }
@@ -573,11 +632,25 @@ const char kMangayomiShimsJs[] = R"DUOMJS(
 
   class Document extends Element {
     constructor(html) {
-      super(buildDomTree(html || ''));
+      const raw = String(html || '');
+      if (typeof global.__duoDomQuery === 'function') {
+        super(null, null, raw);
+      } else {
+        super(buildDomTree(raw), null, null);
+      }
     }
   }
   global.Element = Element;
   global.Document = Document;
+  global.__duoDomEngine = (typeof global.__duoDomQuery === 'function') ? 'native-cpp' : 'js-fallback';
+  global.__duoJsDomQueryFallback = function(html, css) {
+    const root = buildDomTree(html || '');
+    return queryDescendants([root], css).map(n => ({
+      tag: n.name || '',
+      text: nodeText(n).trim(),
+      attrs: n.attribs || {}
+    }));
+  };
 
   // --- Cheerio compatibility (optional for JS plugins that use cheerio) ---
   function cheerioLoad(html) {

@@ -300,6 +300,26 @@ class MockKavitaHandler(http.server.BaseHTTPRequestHandler):
                     return
 
         # --- Synthetic Mangayomi JS Repository & Synthetic HTML Manga Fixture ---
+        if path == "/mangayomi/index_mirror.json":
+            host = self.headers.get("Host", "127.0.0.1:18098")
+            with st.lock:
+                st.audit["mangayomi_repo_fetched"] += 1
+            repo = [
+                {
+                    "id": "mock-manga-mirror",
+                    "name": "Mock Manga Mirror",
+                    "lang": "en",
+                    "version": "1.1.0",
+                    "iconUrl": f"http://{host}/mangayomi/cover/601.png",
+                    "sourceCodeUrl": f"http://{host}/mangayomi/plugins/mock-manga.js",
+                    "baseUrl": f"http://{host}/mangayomi/site",
+                    "isNsfw": False,
+                    "itemType": 0,
+                }
+            ]
+            self._send_json(200, repo)
+            return
+
         if path == "/mangayomi/index.json":
             host = self.headers.get("Host", "127.0.0.1:18098")
             with st.lock:

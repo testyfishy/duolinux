@@ -1,6 +1,9 @@
 #include "kavita_client.h"
+#include "duo_chapter_pack.h"
 #include "duo_osk.h"
+#include "duo_power.h"
 #include "kavita_config.h"
+#include "smooth_manga_canvas.h"
 
 #include <QBuffer>
 #include <QDir>
@@ -54,6 +57,10 @@ KavitaClient::KavitaClient(QObject *parent)
       m_nam(new QNetworkAccessManager(this)),
       m_pageCache(48) {
     refreshOfflineIndex();
+}
+
+KavitaClient::~KavitaClient() {
+    duoshared::syncDownloadKeepAwakePid(false);
 }
 
 void KavitaClient::setConfig(const KavitaConfig &cfg) {
@@ -144,6 +151,7 @@ void KavitaClient::annotateOfflineChapter(KavitaChapter &ch) const {
     if (it != m_offlineByKey.constEnd()) {
         ch.isDownloadedOffline = true;
         ch.offlineDir = it.value().offlineDir;
+        ch.offlineCbzPath = it.value().offlineCbzPath;
         if (it.value().pagesRead > ch.pagesRead)
             ch.pagesRead = it.value().pagesRead;
     }
@@ -774,48 +782,113 @@ void KavitaClient::requestPageImage(const KavitaChapter &ch, int pageIndex) {
     const QString chKey = ch.uniqueKey();
     const QString cacheId = QStringLiteral("%1_%2").arg(chKey).arg(pageIndex);
 
-    if (const QPixmap *cached = m_pageCache.object(cacheId)) {
-        Q_EMIT pageReady(chKey, pageIndex, *cached, true, {});
+    if (const DecodedMangaPage *cached = m_pageCache.object(cacheId)) {
+        Q_EMIT pageDecodedReady(chKey, pageIndex, *cached, true, {});
         return;
-    }
-
-    if (ch.isDownloadedOffline && !ch.offlineDir.isEmpty()) {
-        const QString diskPath = KavitaConfigStore::offlinePagePath(ch.offlineDir, pageIndex);
-        QPixmap pm;
-        if (QFileInfo::exists(diskPath) && pm.load(diskPath) && !pm.isNull()) {
-            m_pageCache.insert(cacheId, new QPixmap(pm));
-            Q_EMIT pageReady(chKey, pageIndex, pm, true, {});
-            return;
-        }
     }
 
     if (m_inflightPages.contains(cacheId))
         return;
+
+    const bool allowGray = m_cfg.grayscaleFastPath;
+    const bool allowCrop = m_cfg.autoCropMargins;
+
+    // Offline chapter load: completely off-thread (prefers single-file .cbz archive, seamless fallback to legacy loose PNGs!)
+    if (ch.isDownloadedOffline) {
+        const QString cbzPath = !ch.offlineCbzPath.isEmpty()
+                                    ? ch.offlineCbzPath
+                                    : KavitaConfigStore::chapterCbzPath(chKey);
+        if (!cbzPath.isEmpty() && QFileInfo::exists(cbzPath)) {
+            m_inflightPages.insert(cacheId);
+            QPointer<KavitaClient> self(this);
+            QThreadPool::globalInstance()->start([self, chKey, cacheId, pageIndex, cbzPath, allowGray, allowCrop]() {
+                QString readErr;
+                const QByteArray blob = duoshared::DuoChapterPack::readCbzPage(cbzPath, pageIndex, &readErr);
+                const DecodedMangaPage decoded =
+                    blob.isEmpty() ? DecodedMangaPage{}
+                                   : SmoothMangaCanvas::decodePageBytesOffThread(blob, allowGray, allowCrop);
+                if (!self)
+                    return;
+                QMetaObject::invokeMethod(self, [self, chKey, cacheId, pageIndex, decoded, readErr]() {
+                    if (!self)
+                        return;
+                    self->m_inflightPages.remove(cacheId);
+                    if (decoded.isValid()) {
+                        self->m_pageCache.insert(cacheId, new DecodedMangaPage(decoded));
+                        Q_EMIT self->pageDecodedReady(chKey, pageIndex, decoded, true, {});
+                    } else {
+                        Q_EMIT self->pageDecodedReady(chKey, pageIndex, {}, false,
+                                                      readErr.isEmpty() ? QStringLiteral("Failed to decode CBZ page") : readErr);
+                    }
+                }, Qt::QueuedConnection);
+            });
+            return;
+        }
+
+        const QString diskPath = ch.offlineDir.isEmpty()
+                                     ? QString()
+                                     : KavitaConfigStore::offlinePagePath(ch.offlineDir, pageIndex);
+        if (!diskPath.isEmpty() && QFileInfo::exists(diskPath)) {
+            m_inflightPages.insert(cacheId);
+            QPointer<KavitaClient> self(this);
+            QThreadPool::globalInstance()->start([self, chKey, cacheId, pageIndex, diskPath, allowGray, allowCrop]() {
+                const DecodedMangaPage decoded =
+                    SmoothMangaCanvas::decodePageFileOffThread(diskPath, allowGray, allowCrop);
+                if (!self)
+                    return;
+                QMetaObject::invokeMethod(self, [self, chKey, cacheId, pageIndex, decoded]() {
+                    if (!self)
+                        return;
+                    self->m_inflightPages.remove(cacheId);
+                    if (decoded.isValid()) {
+                        self->m_pageCache.insert(cacheId, new DecodedMangaPage(decoded));
+                        Q_EMIT self->pageDecodedReady(chKey, pageIndex, decoded, true, {});
+                    } else {
+                        Q_EMIT self->pageDecodedReady(chKey, pageIndex, {}, false, QStringLiteral("Failed to decode offline page"));
+                    }
+                }, Qt::QueuedConnection);
+            });
+            return;
+        }
+    }
+
     const QString url = readerPageUrl(ch, pageIndex);
     if (url.isEmpty()) {
-        Q_EMIT pageReady(chKey, pageIndex, {}, false, QStringLiteral("Page URL not resolved yet"));
+        Q_EMIT pageDecodedReady(chKey, pageIndex, {}, false, QStringLiteral("Page URL not resolved yet"));
         return;
     }
     m_inflightPages.insert(cacheId);
 
     QNetworkReply *reply = m_nam->get(makePageRequest(ch, pageIndex));
-    connect(reply, &QNetworkReply::finished, this, [this, chKey, cacheId, pageIndex, reply]() {
-        m_inflightPages.remove(cacheId);
+    connect(reply, &QNetworkReply::finished, this, [this, chKey, cacheId, pageIndex, allowGray, allowCrop, reply]() {
         const QByteArray bytes = reply->readAll();
         const bool bad = (reply->error() != QNetworkReply::NoError);
         const QString errStr = reply->errorString();
         reply->deleteLater();
         if (bad || bytes.isEmpty()) {
-            Q_EMIT pageReady(chKey, pageIndex, {}, false, errStr.isEmpty() ? QStringLiteral("Empty image") : errStr);
+            m_inflightPages.remove(cacheId);
+            Q_EMIT pageDecodedReady(chKey, pageIndex, {}, false, errStr.isEmpty() ? QStringLiteral("Empty image") : errStr);
             return;
         }
-        QPixmap pm;
-        if (!pm.loadFromData(bytes) || pm.isNull()) {
-            Q_EMIT pageReady(chKey, pageIndex, {}, false, QStringLiteral("Failed to decode image"));
-            return;
-        }
-        m_pageCache.insert(cacheId, new QPixmap(pm));
-        Q_EMIT pageReady(chKey, pageIndex, pm, true, {});
+        // Off-thread JPEG/PNG/WebP decode + NEON GL_R8 extraction + zero-alloc crop on QThreadPool!
+        QPointer<KavitaClient> self(this);
+        QThreadPool::globalInstance()->start([self, chKey, cacheId, pageIndex, bytes, allowGray, allowCrop]() {
+            const DecodedMangaPage decoded =
+                SmoothMangaCanvas::decodePageBytesOffThread(bytes, allowGray, allowCrop);
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, chKey, cacheId, pageIndex, decoded]() {
+                if (!self)
+                    return;
+                self->m_inflightPages.remove(cacheId);
+                if (!decoded.isValid()) {
+                    Q_EMIT self->pageDecodedReady(chKey, pageIndex, {}, false, QStringLiteral("Failed to decode image"));
+                    return;
+                }
+                self->m_pageCache.insert(cacheId, new DecodedMangaPage(decoded));
+                Q_EMIT self->pageDecodedReady(chKey, pageIndex, decoded, true, {});
+            }, Qt::QueuedConnection);
+        });
     });
 }
 
@@ -884,6 +957,10 @@ void KavitaClient::downloadChapterOffline(const KavitaChapter &chapter) {
     pumpDownloadQueue();
 }
 
+void KavitaClient::syncKeepAwakeState() const {
+    duoshared::syncDownloadKeepAwakePid(m_activeJobIdx >= 0 && !m_dlPaused);
+}
+
 void KavitaClient::pauseDownloads() {
     m_dlPaused = true;
     const auto replies = m_activeDlReplies.values();
@@ -899,6 +976,7 @@ void KavitaClient::pauseDownloads() {
         }
     }
     m_activeJobIdx = -1;
+    syncKeepAwakeState();
     Q_EMIT downloadQueueChanged();
 }
 
@@ -927,6 +1005,7 @@ void KavitaClient::cancelDownload(const QString &chapterKey) {
             m_dlQueue[i].activeWorkers = 0;
             QDir(m_dlQueue[i].chapter.offlineDir).removeRecursively();
             m_activeJobIdx = -1;
+            syncKeepAwakeState();
             Q_EMIT offlineDownloadFinished(chapterKey, false, QStringLiteral("Cancelled"));
             Q_EMIT downloadQueueChanged();
             pumpDownloadQueue();
@@ -956,6 +1035,7 @@ void KavitaClient::cancelAllDownloads() {
         }
     }
     m_activeJobIdx = -1;
+    syncKeepAwakeState();
     Q_EMIT downloadQueueChanged();
 }
 
@@ -988,14 +1068,17 @@ void KavitaClient::pumpDownloadQueue() {
             break;
         }
     }
-    if (nextIdx < 0)
+    if (nextIdx < 0) {
+        syncKeepAwakeState();
         return;
+    }
 
     m_activeJobIdx = nextIdx;
     auto &job = m_dlQueue[m_activeJobIdx];
     job.status = QStringLiteral("Downloading");
     job.error.clear();
     job.throttled = false;
+    syncKeepAwakeState();
 
     QDir().mkpath(job.chapter.offlineDir);
     m_donePagesSet.clear();
@@ -1151,17 +1234,66 @@ void KavitaClient::finishActiveDownloadJob(bool ok, const QString &err) {
     const QString key = job.chapterKey;
     job.activeWorkers = 0;
 
-    if (ok && KavitaConfigStore::saveOfflineChapter(job.chapter)) {
+    bool packedOk = false;
+    QString packErr = err;
+    if (ok) {
+        // Pack downloaded pages into a standard single-file .cbz archive via DuoChapterPack!
+        QStringList pageNames;
+        QVector<QByteArray> pageBlobs;
+        pageNames.reserve(job.totalPages);
+        pageBlobs.reserve(job.totalPages);
+        bool allRead = true;
+        for (int p = 0; p < job.totalPages; ++p) {
+            const QString srcPath = KavitaConfigStore::offlinePagePath(job.chapter.offlineDir, p);
+            QFile pf(srcPath);
+            if (!pf.open(QIODevice::ReadOnly)) {
+                allRead = false;
+                break;
+            }
+            const QByteArray blob = pf.readAll();
+            pf.close();
+            if (blob.isEmpty()) {
+                allRead = false;
+                break;
+            }
+            QString ext = QStringLiteral(".img");
+            if (blob.startsWith("\x89PNG"))
+                ext = QStringLiteral(".png");
+            else if (blob.startsWith("\xFF\xD8\xFF"))
+                ext = QStringLiteral(".jpg");
+            else if (blob.size() >= 12 && blob.startsWith("RIFF") && blob.mid(8, 4) == "WEBP")
+                ext = QStringLiteral(".webp");
+            pageNames.append(QStringLiteral("page_%1%2").arg(p, 4, 10, QLatin1Char('0')).arg(ext));
+            pageBlobs.append(blob);
+        }
+
+        const QString cbzPath = KavitaConfigStore::chapterCbzPath(key);
+        if (allRead && duoshared::DuoChapterPack::writeCbz(cbzPath, pageNames, pageBlobs, &packErr)) {
+            const QString tempDir = job.chapter.offlineDir;
+            job.chapter.offlineCbzPath = cbzPath;
+            job.chapter.offlineDir.clear();
+            packedOk = KavitaConfigStore::saveOfflineChapter(job.chapter);
+            if (packedOk && !tempDir.isEmpty())
+                QDir(tempDir).removeRecursively();
+        } else if (allRead) {
+            // Safe fallback to loose folder if CBZ write somehow failed
+            packedOk = KavitaConfigStore::saveOfflineChapter(job.chapter);
+        }
+    }
+
+    if (ok && packedOk) {
         job.status = QStringLiteral("Done");
         job.donePages = job.totalPages;
         job.error.clear();
         m_activeJobIdx = -1;
+        syncKeepAwakeState();
         refreshOfflineIndex();
         Q_EMIT offlineDownloadFinished(key, true, {});
     } else {
         job.status = QStringLiteral("Failed");
-        job.error = err.isEmpty() ? QStringLiteral("Download failed") : err;
+        job.error = packErr.isEmpty() ? QStringLiteral("Download failed") : packErr;
         m_activeJobIdx = -1;
+        syncKeepAwakeState();
         refreshOfflineIndex();
         Q_EMIT offlineDownloadFinished(key, false, job.error);
     }

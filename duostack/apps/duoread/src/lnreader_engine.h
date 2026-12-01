@@ -73,6 +73,15 @@ public:
     void probeDiscoverNovels(const QString &libraryId, const QVector<LnNovel> &novels);
     void cancelDiscoverProbes();
 
+    // Cross-Source Migration helpers (1-tap search across other installed plugins + fuzzy chapter matching)
+    void searchMigrationCandidates(const QString &libraryId,
+                                   const QString &excludePluginId,
+                                   const QString &titleQuery);
+    static double extractChapterNumber(const QString &chapterTitle, double explicitNumber = 0.0);
+    static int fuzzyMatchChapterIndex(const QVector<LnChapterItem> &targetChapters,
+                                      const LnChapterItem &sourceChapter,
+                                      int fallbackIndex);
+
 Q_SIGNALS:
     void repositoryLoaded(const QString &libraryId,
                           const QString &repoUrl,
@@ -153,6 +162,9 @@ Q_SIGNALS:
     void novelHealthProbeFinished(int checkedCount,
                                   int brokenCount,
                                   bool cancelled);
+    void migrationCandidatesLoaded(const QString &libraryId,
+                                   const QString &titleQuery,
+                                   const QVector<duoread::LnNovel> &candidates);
 
 private:
     static constexpr int kMaxDownloadSlots = 3;

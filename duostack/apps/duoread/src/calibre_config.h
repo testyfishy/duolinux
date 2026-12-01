@@ -1,6 +1,7 @@
 #pragma once
 
 #include "calibre_models.h"
+#include "duo_sqlite_store.h"
 
 #include <QString>
 #include <QVector>
@@ -27,7 +28,10 @@ public:
     static QString lnReaderInstalledPluginsFile(const QString &libraryId);
     static QString lnReaderNovelArchiveDir(const QString &novelKey);
     static QString lnReaderNovelCoverFile(const QString &novelKey);
+    static QString lnReaderNovelPackFile(const QString &novelKey);
     static QString lnReaderChapterCacheFile(const QString &novelKey, const QString &chapterPath);
+    static QString lnReaderChapterEntryKey(const QString &chapterPath);
+    static QString ftsDatabasePath();
     static QString suggestedExportEpubPath(const LnNovel &novel);
 
     static CalibreConfig loadConfig();
@@ -40,6 +44,9 @@ public:
     static QVector<ReadBookmark> loadBookmarks(const QString &bookKey = {});
     static bool addBookmark(const ReadBookmark &bm);
     static bool removeBookmark(const QString &bookmarkId);
+    static int migrateBookBookmarks(const QString &oldBookKey,
+                                    const QString &newBookKey,
+                                    const QHash<int, int> &chapterIndexMap = {});
 
     static void saveReadingProgress(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead);
     static bool loadReadingProgress(const QString &bookKey, int *chapterOut, double *scrollOut, bool *isReadOut);
@@ -52,12 +59,28 @@ public:
     static bool removeLnNovel(const QString &libraryId, const QString &novelKey);
     static bool hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
     static QString loadCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
-    static bool saveCachedChapterHtml(const QString &novelKey, const QString &chapterPath, const QString &html);
+    static bool saveCachedChapterHtml(const QString &novelKey,
+                                      const QString &chapterPath,
+                                      const QString &html,
+                                      const QString &chapterTitle = {});
     static bool removeCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
+    static int migrateLegacyLooseChaptersToPack(const QString &novelKey);
     static int countCachedChaptersForNovel(const QString &novelKey);
     static qint64 cachedBytesForNovel(const QString &novelKey);
     static QString formatByteSize(qint64 bytes);
     static int removeCachedChaptersForNovel(const QString &novelKey);
+
+    // SQLite WAL + FTS5 full-text chapter search index
+    static duoshared::DuoSqliteStore &chapterFtsStore();
+    static bool indexChapterForSearch(const QString &bookKey,
+                                      const QString &chapterKey,
+                                      const QString &chapterTitle,
+                                      const QString &html);
+    static int ensureNovelIndexedForSearch(const LnNovel &novel);
+    static QVector<duoshared::FtsSearchHit> searchInsideBook(const QString &bookKey,
+                                                             const QString &query,
+                                                             int limit = 40);
+    static void removeBookFromSearchIndex(const QString &bookKey);
     static QVector<DownloadJob> loadDownloadQueue();
     static bool saveDownloadQueue(const QVector<DownloadJob> &queue);
     static QString cleanScrapedText(const QString &raw);

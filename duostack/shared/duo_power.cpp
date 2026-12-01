@@ -13,6 +13,9 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <mutex>
 #include <unistd.h>
 
 namespace duoshared {
@@ -22,11 +25,57 @@ namespace {
 constexpr const char *kBottomBacklightSysfs = "/sys/class/backlight/serial0-0/brightness";
 constexpr const char *kBottomBacklightBin = "/usr/local/bin/duo-bottom-backlight";
 
-QString keepAwakePidPath() {
+std::mutex g_keepAwakeMutex;
+bool g_audioKeepAwakeActive = false;
+bool g_downloadKeepAwakeActive = false;
+
+QString runtimeDirPath() {
     QString xdg = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (xdg.isEmpty())
         xdg = QStringLiteral("/run/user/%1").arg(static_cast<qulonglong>(::getuid()));
-    return xdg + QStringLiteral("/duo-audio-keepawake.pid");
+    return xdg;
+}
+
+QString keepAwakePidPath() {
+    return runtimeDirPath() + QStringLiteral("/duo-audio-keepawake.pid");
+}
+
+QString downloadKeepAwakePidPath() {
+    return runtimeDirPath() + QStringLiteral("/duo-download-keepawake.pid");
+}
+
+bool isPidAlive(qint64 pid) {
+    if (pid <= 1)
+        return false;
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+}
+
+qint64 readPidFile(const QString &path) {
+    QFile f(path);
+    if (!f.exists() || !f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return -1;
+    bool ok = false;
+    const qint64 pid = QString::fromUtf8(f.readAll()).trimmed().toLongLong(&ok);
+    return ok ? pid : -1;
+}
+
+void writePidFile(const QString &path, qint64 pid) {
+    QSaveFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        f.write(QByteArray::number(pid));
+        f.write("\n");
+        f.commit();
+    }
+}
+
+void removePidFileIfOwned(const QString &path, qint64 myPid) {
+    QFile f(path);
+    if (!f.exists())
+        return;
+    const qint64 ownerPid = readPidFile(path);
+    if (ownerPid > 1 && ownerPid != myPid && isPidAlive(ownerPid))
+        return;
+    QFile::remove(path);
 }
 
 } // namespace
@@ -53,30 +102,80 @@ void setBottomBacklight(int value) {
 }
 
 void syncAudioKeepAwakePid(bool active) {
-    const QString path = keepAwakePidPath();
+    std::lock_guard<std::mutex> lock(g_keepAwakeMutex);
+    g_audioKeepAwakeActive = active;
+
+    const QString audioPath = keepAwakePidPath();
+    const QString dlPath = downloadKeepAwakePidPath();
     const qint64 myPid = QCoreApplication::applicationPid();
 
     if (active) {
-        QSaveFile f(path);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            f.write(QByteArray::number(myPid));
-            f.write("\n");
-            f.commit();
-        }
+        writePidFile(audioPath, myPid);
         return;
     }
 
-    QFile f(path);
-    if (!f.exists())
+    // If this same process is still actively downloading, keep duo-lid awake.
+    if (g_downloadKeepAwakeActive) {
+        const qint64 curOwner = readPidFile(audioPath);
+        if (!isPidAlive(curOwner))
+            writePidFile(audioPath, myPid);
         return;
-    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        bool ok = false;
-        const qint64 ownerPid = QString::fromUtf8(f.readAll()).trimmed().toLongLong(&ok);
-        f.close();
-        if (ok && ownerPid != myPid)
-            return; // Owned by another active audio app; don't remove it.
     }
-    QFile::remove(path);
+
+    const qint64 ownerPid = readPidFile(audioPath);
+    if (ownerPid > 1 && ownerPid != myPid && isPidAlive(ownerPid))
+        return; // Owned by another active app; don't remove it.
+
+    // If another live DuoStack app has an active download keepawake, hand off to it
+    // instead of removing the file that duo-lid watches.
+    const qint64 dlOwner = readPidFile(dlPath);
+    if (dlOwner > 1 && dlOwner != myPid && isPidAlive(dlOwner)) {
+        writePidFile(audioPath, dlOwner);
+        return;
+    }
+
+    QFile::remove(audioPath);
+}
+
+void syncDownloadKeepAwakePid(bool active) {
+    std::lock_guard<std::mutex> lock(g_keepAwakeMutex);
+    g_downloadKeepAwakeActive = active;
+
+    const QString audioPath = keepAwakePidPath();
+    const QString dlPath = downloadKeepAwakePidPath();
+    const qint64 myPid = QCoreApplication::applicationPid();
+
+    if (active) {
+        writePidFile(dlPath, myPid);
+        const qint64 audioOwner = readPidFile(audioPath);
+        // Only claim duo-audio-keepawake.pid if nobody else (alive) currently owns it,
+        // so we never clobber an active audio app's ownership.
+        if (audioOwner <= 1 || audioOwner == myPid || !isPidAlive(audioOwner))
+            writePidFile(audioPath, myPid);
+        return;
+    }
+
+    removePidFileIfOwned(dlPath, myPid);
+
+    // If this same process still has active audio keepawake, preserve duo-audio-keepawake.pid.
+    if (g_audioKeepAwakeActive)
+        return;
+
+    const qint64 audioOwner = readPidFile(audioPath);
+    if (audioOwner > 1 && audioOwner != myPid && isPidAlive(audioOwner))
+        return; // Owned by another live audio or downloader app.
+
+    QFile::remove(audioPath);
+}
+
+bool isAudioKeepAwakeActive() {
+    std::lock_guard<std::mutex> lock(g_keepAwakeMutex);
+    return g_audioKeepAwakeActive;
+}
+
+bool isDownloadKeepAwakeActive() {
+    std::lock_guard<std::mutex> lock(g_keepAwakeMutex);
+    return g_downloadKeepAwakeActive;
 }
 
 bool enterBackgroundAudioPlay(const QString &appName,

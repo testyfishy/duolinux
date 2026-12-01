@@ -14,6 +14,8 @@ add_library(duomanga_core STATIC
     src/mangayomi_engine.cpp
     src/smooth_manga_canvas.h
     src/smooth_manga_canvas.cpp
+    src/manga_loupe_widget.h
+    src/manga_loupe_widget.cpp
     src/duomanga_app.h
     src/duomanga_app.cpp
 )

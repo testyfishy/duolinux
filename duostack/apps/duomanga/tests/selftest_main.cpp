@@ -1,10 +1,16 @@
+#include "duo_chapter_pack.h"
+#include "duo_dark_trackpad.h"
 #include "duo_icon.h"
+#include "duo_native_dom.h"
+#include "duo_power.h"
 #include "duo_screen_router.h"
+#include "duo_sqlite_store.h"
 #include "duo_theme.h"
 #include "duo_ui.h"
 #include "duomanga_app.h"
 #include "kavita_client.h"
 #include "kavita_config.h"
+#include "manga_loupe_widget.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -15,6 +21,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
@@ -384,12 +391,18 @@ public:
               blackBgOk && KavitaConfigStore::load().canvasTheme == QLatin1String("softdark") &&
               midnightOk && duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
 
-        // 12b. DuoManga v2 GPU Visual Enhancers (Auto-Crop, Warmth, Crisp Ink, Spread Split) & Page-Mode L/R D-Pad
+        // 12b. DuoManga v2/v3 GPU Visual Enhancers (Auto-Crop, Anti-Moiré, Warmth, Crisp Ink, Spread Split) & Page-Mode L/R D-Pad
         deckWin.m_autoCropBtn->click();
         pumpEvents(60);
         const bool cropToggledOff = !KavitaConfigStore::load().autoCropMargins;
         deckWin.m_autoCropBtn->click();
         pumpEvents(60);
+        deckWin.m_antiMoireBtn->click();
+        pumpEvents(60);
+        const bool moireToggledOff = !KavitaConfigStore::load().antiMoireFilter;
+        deckWin.m_antiMoireBtn->click();
+        pumpEvents(60);
+        const bool moireRestoredOn = KavitaConfigStore::load().antiMoireFilter;
         deckWin.m_warmthBtn->click(); // Off -> Warm
         pumpEvents(60);
         const bool warmthWarm = (KavitaConfigStore::load().warmthPreset == QLatin1String("warm"));
@@ -400,8 +413,74 @@ public:
         const bool crispOn = KavitaConfigStore::load().crispInkBoost;
         deckWin.m_crispInkBtn->click();
         pumpEvents(60);
-        check("GPU Visual Enhancers (Auto-Crop, Night Warmth, Crisp Ink) toggle & persist cleanly",
-              cropToggledOff && KavitaConfigStore::load().autoCropMargins && warmthWarm && crispOn);
+        check("GPU Visual Enhancers (Auto-Crop, Anti-Moiré, Night Warmth, Crisp Ink) toggle & persist cleanly",
+              cropToggledOff && KavitaConfigStore::load().autoCropMargins &&
+              moireToggledOff && moireRestoredOn && warmthWarm && crispOn);
+
+        // Verify Off-Thread Decode + GLES 3.0 PBO / Mipmap upload telemetry
+        {
+            const auto st = stageWin.scrollPerfStats();
+            const bool pboOk = !stageWin.m_mangaCanvas->supportsGles3Pbo() || st.pboUploads >= 1;
+            const bool mipOk = !stageWin.m_mangaCanvas->supportsGles3Pbo() || st.mipmapPages >= 1;
+            check("Off-thread page decode + GLES 3.0 PBO async upload & Anti-Moiré mipmaps active",
+                  pboOk && mipOk && st.uploadedPages >= 1);
+        }
+
+        // 12c. Pure-C++ Connected-Component Guided Panel Flow (4th Layout Mode) + Live DP-1 Panel Loupe (3rd Reader Sub-Tab)
+        deckWin.m_dirLtrBtn->click();
+        deckWin.m_viewPanelBtn->click();
+        stageWin.goToPage(2, false);
+        runEventLoopMs(200);
+        {
+            const QImage pgImg = stageWin.currentPageImage();
+            // Warm CPU frequency governor & measure pure detectMangaPanels latency
+            (void)SmoothMangaCanvas::detectMangaPanels(pgImg, ReadingDirection::Ltr);
+            QElapsedTimer pfT;
+            pfT.start();
+            const QVector<QRectF> detected =
+                SmoothMangaCanvas::detectMangaPanels(pgImg, ReadingDirection::Ltr);
+            const double pfMs = static_cast<double>(pfT.nsecsElapsed()) * 1e-6;
+            const int startPanel = stageWin.currentPanelIndex();
+            const int startPg = stageWin.currentPage();
+            QKeyEvent rightKey(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+            QApplication::sendEvent(&deckWin, &rightKey);
+            runEventLoopMs(260);
+            const int nextPanel = stageWin.currentPanelIndex();
+            const bool stayedSamePage = (stageWin.currentPage() == startPg);
+            std::printf("  [BENCH] Pure-C++ Panel Flow: %d panels detected in %.2fms (panel %d -> %d)\n",
+                        static_cast<int>(detected.size()), pfMs, startPanel, nextPanel);
+            check("Pure-C++ Guided Panel Flow detects panels (<10ms) & smoothly GPU-steps panels on D-Pad",
+                  stageWin.viewMode() == MangaViewMode::PanelFlow &&
+                  detected.size() >= 2 && pfMs < 10.0 &&
+                  nextPanel == startPanel + 1 && stayedSamePage);
+
+            if (!captureDir.isEmpty()) {
+                QDir().mkpath(captureDir);
+                stageWin.m_mangaCanvas->grabFramebuffer().save(
+                    captureDir + QStringLiteral("/duomanga-panel-flow-stage.png"), "PNG");
+            }
+        }
+
+        // Open 3rd Reader sub-tab (🔍 Loupe) on DP-1 and verify strict 800x520 bounds + live focus tap!
+        deckWin.m_readerSubLoupeBtn->click();
+        pumpEvents(150);
+        {
+            const QPoint loupeBot = deckWin.m_loupeWidget->mapTo(
+                &deckWin, QPoint(deckWin.m_loupeWidget->width() - 1, deckWin.m_loupeWidget->height() - 1));
+            const QPoint scrubBot = deckWin.m_pageSlider->mapTo(
+                &deckWin, QPoint(deckWin.m_pageSlider->width() - 1, deckWin.m_pageSlider->height() - 1));
+            deckWin.m_loupeWidget->setFocusNormalized(QPointF(0.5, 0.72));
+            pumpEvents(80);
+            if (!captureDir.isEmpty()) {
+                QDir().mkpath(captureDir);
+                saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-deck-loupe.png"));
+            }
+            check("Live DP-1 Panel Loupe renders minimap + 2.5x loupe strictly inside 800x520 DP-1",
+                  deckWin.m_loupeWidget->hasPage() && deckWin.m_loupeWidget->panelCount() >= 2 &&
+                  deckWin.rect().contains(loupeBot) && deckWin.rect().contains(scrubBot));
+        }
+        deckWin.m_readerSubDisplayBtn->click();
+        pumpEvents(80);
 
         // Verify Page-Mode D-Pad (lr_only default): in FitHeight unzoomed, Up/Down ignored while Left/Right turns pages
         deckWin.m_viewHeightBtn->click();
@@ -425,29 +504,80 @@ public:
         deckWin.m_dirRtlBtn->click();
         pumpEvents(80);
 
-        // 13. True DP-1 IPS Backlight-Off Sleep Shield + First-Tap Wake Swallow
+        // 13. Dark Trackpad First (DuoDarkTrackpad): 0/255 solid black, Vertical Drag scroll, Horizontal Swipe turn, Double-Tap wake!
+        stageWin.goToPage(1, false);
+        pumpEvents(100);
         deckWin.m_dimBtn->click();
-        check("Sleep Deck activates solid black IPS backlight-off shield on bottom deck",
+        check("Dark Trackpad activates solid black 0/255 IPS backlight-off overlay on DP-1",
               waitUntil([&]() {
-                  if (!deckWin.m_sleepShield || !deckWin.m_sleepShield->isVisible() || !deckWin.m_deckAsleep)
+                  if (!deckWin.m_darkTrackpad || !deckWin.m_darkTrackpad->isVisible() ||
+                      !deckWin.m_darkTrackpad->isActive() || !deckWin.m_deckAsleep)
                       return false;
-                  const QImage img = deckWin.m_sleepShield->grab(QRect(0, 0, 8, 8)).toImage();
+                  const QImage img = deckWin.m_darkTrackpad->grab(QRect(0, 0, 8, 8)).toImage();
                   const QColor c = img.pixelColor(4, 4);
                   return c.alpha() == 255 && c.red() <= 5 && c.green() <= 5 && c.blue() <= 5;
               }));
         {
+            // Vertical drag on Dark Trackpad scrolls SmoothMangaCanvas
+            const double yBeforeDrag = stageWin.m_mangaCanvas->scrollY();
+            const QPointF d0(deckWin.m_darkTrackpad->width() * 0.5, deckWin.m_darkTrackpad->height() * 0.70);
+            const QPointF d1(deckWin.m_darkTrackpad->width() * 0.5, deckWin.m_darkTrackpad->height() * 0.30);
+            QMouseEvent mp(QEvent::MouseButtonPress, d0, deckWin.m_darkTrackpad->mapToGlobal(d0),
+                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent mm(QEvent::MouseMove, d1, deckWin.m_darkTrackpad->mapToGlobal(d1),
+                           Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent mr(QEvent::MouseButtonRelease, d1, deckWin.m_darkTrackpad->mapToGlobal(d1),
+                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &mp);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &mm);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &mr);
+            pumpEvents(80);
+            const bool dragScrolled = (stageWin.m_mangaCanvas->scrollY() > yBeforeDrag + 20.0);
+
+            // Horizontal swipe on Dark Trackpad turns page in FitHeight mode
+            deckWin.m_viewHeightBtn->click();
+            deckWin.m_dirLtrBtn->click();
+            stageWin.goToPage(1, false);
+            pumpEvents(60);
+            const int pgBeforeSwipe = stageWin.currentPage();
+            const QPointF s0(deckWin.m_darkTrackpad->width() * 0.75, deckWin.m_darkTrackpad->height() * 0.5);
+            const QPointF s1(deckWin.m_darkTrackpad->width() * 0.25, deckWin.m_darkTrackpad->height() * 0.5);
+            QMouseEvent sp(QEvent::MouseButtonPress, s0, deckWin.m_darkTrackpad->mapToGlobal(s0),
+                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent sm(QEvent::MouseMove, s1, deckWin.m_darkTrackpad->mapToGlobal(s1),
+                           Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent sr(QEvent::MouseButtonRelease, s1, deckWin.m_darkTrackpad->mapToGlobal(s1),
+                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &sp);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &sm);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &sr);
+            pumpEvents(80);
+            const bool swipeTurned = (stageWin.currentPage() == pgBeforeSwipe + 1);
+
+            // Double-Tap wakes DP-1 UI cleanly with zero accidental page jump!
             const int pageBeforeWake = stageWin.currentPage();
-            const QPointF pt(deckWin.m_sleepShield->width() * 0.5, deckWin.m_sleepShield->height() * 0.5);
-            QMouseEvent press(QEvent::MouseButtonPress, pt, deckWin.m_sleepShield->mapToGlobal(pt),
-                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-            QMouseEvent release(QEvent::MouseButtonRelease, pt, deckWin.m_sleepShield->mapToGlobal(pt),
-                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(deckWin.m_sleepShield, &press);
-            QApplication::sendEvent(deckWin.m_sleepShield, &release);
+            const QPointF wt(deckWin.m_darkTrackpad->width() * 0.5, deckWin.m_darkTrackpad->height() * 0.5);
+            QMouseEvent p1(QEvent::MouseButtonPress, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
+                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent r1(QEvent::MouseButtonRelease, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
+                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QMouseEvent p2(QEvent::MouseButtonDblClick, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
+                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent r2(QEvent::MouseButtonRelease, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
+                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &p1);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &r1);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &p2);
+            QApplication::sendEvent(deckWin.m_darkTrackpad, &r2);
             pumpEvents(120);
-            check("First tap on Sleep Shield wakes deck cleanly and swallows event (zero accidental page jump)",
-                  !deckWin.m_deckAsleep && !deckWin.m_sleepShield->isVisible() && stageWin.currentPage() == pageBeforeWake);
+            check("Dark Trackpad vertical drag scrolls, horizontal swipe turns page & double-tap wakes DP-1 cleanly",
+                  dragScrolled && swipeTurned && !deckWin.m_deckAsleep &&
+                  !deckWin.m_darkTrackpad->isActive() && !deckWin.m_darkTrackpad->isVisible() &&
+                  stageWin.currentPage() == pageBeforeWake);
         }
+        deckWin.m_viewContBtn->click();
+        deckWin.m_dirRtlBtn->click();
+        pumpEvents(60);
 
         // 14. Closing chapter returns stage to Idle showcase, hides Reader tab, and returns deck to Library
         stageWin.closeChapter();
@@ -496,7 +626,8 @@ public:
                    deckWin.m_seriesChapters[0].isDownloadedOffline &&
                    deckWin.m_seriesChapters[1].isDownloadedOffline &&
                    client.pendingDownloadCount() == 0 &&
-                   QFileInfo::exists(KavitaConfigStore::offlinePagePath(deckWin.m_seriesChapters.first().offlineDir, 4));
+                   !deckWin.m_seriesChapters.first().offlineCbzPath.isEmpty() &&
+                   QFileInfo::exists(deckWin.m_seriesChapters.first().offlineCbzPath);
         }, 12000);
         const qint64 dlSmart2xMs = dlTimerB.elapsed();
         std::printf("  [AB4-DOWNLOAD] Safe 1x (2 chapters / 10 pages): %lldms | Smart Parallel 2x: %lldms (speedup=%.2fx)\n",
@@ -505,6 +636,45 @@ public:
                     static_cast<double>(std::max<qint64>(1, dlSafe1xMs)) / static_cast<double>(std::max<qint64>(1, dlSmart2xMs)));
         check("Multi-chapter Download All queues & completes Ch 1 + Ch 2 in Safe 1x & Smart Parallel 2x with ☑ badges",
               dlAOk && dlBOk && !stageWin.hasActiveChapter() && deckWin.m_offlineList->count() >= 2);
+
+        // Verify .cbz single-file archive integrity + SQLite WAL index + transparent legacy loose-PNG fallback!
+        {
+            const QString cbzPath = deckWin.m_seriesChapters.first().offlineCbzPath;
+            const int cbzPages = duoshared::DuoChapterPack::cbzPageCount(cbzPath);
+            const QByteArray p0 = duoshared::DuoChapterPack::readCbzPage(cbzPath, 0);
+            const bool dbExists = !duoshared::DuoSqliteStore::isAvailable() ||
+                                  QFileInfo::exists(KavitaConfigStore::offlineDbPath());
+            check("Downloaded chapters packed into standard .cbz archives & tracked in SQLite WAL index",
+                  cbzPages == 5 && !p0.isEmpty() && dbExists && !duoshared::isDownloadKeepAwakeActive());
+
+            // Seamless legacy loose-PNG chapter folder migration/readability check
+            const QString legKey = QStringLiteral("legacy_folder_test_99");
+            const QString legDir = KavitaConfigStore::chapterOfflineDir(legKey);
+            QDir().mkpath(legDir);
+            QImage legImg(200, 300, QImage::Format_RGB32);
+            legImg.fill(Qt::white);
+            legImg.save(legDir + QStringLiteral("/page_0000.png"), "PNG");
+            QJsonObject legMeta;
+            legMeta.insert(QStringLiteral("id"), 9999);
+            legMeta.insert(QStringLiteral("seriesTitle"), QStringLiteral("Legacy Test Manga"));
+            legMeta.insert(QStringLiteral("title"), QStringLiteral("Legacy Ch. 1"));
+            legMeta.insert(QStringLiteral("pages"), 1);
+            legMeta.insert(QStringLiteral("offlineKey"), legKey);
+            QFile mf(legDir + QStringLiteral("/meta.json"));
+            if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                mf.write(QJsonDocument(legMeta).toJson(QJsonDocument::Compact));
+                mf.close();
+            }
+            const QVector<KavitaChapter> allOff = KavitaConfigStore::loadOfflineChapters();
+            bool foundLegacy = false;
+            for (const auto &och : allOff) {
+                if (och.uniqueKey() == legKey && och.isDownloadedOffline && !och.offlineDir.isEmpty())
+                    foundLegacy = true;
+            }
+            KavitaConfigStore::removeOfflineChapter(legKey);
+            check("Legacy loose-PNG chapter folders transparently discovered & indexed alongside .cbz packs",
+                  foundLegacy);
+        }
 
         // Verify per-series offline storage verification helper (used by Remove Confirmation dialog)
         const auto offStats = KavitaConfigStore::offlineStorageForSeries(QStringLiteral("Cyber Ronin"));
@@ -710,6 +880,53 @@ public:
         stageWin.closeChapter();
         deckWin.switchModeTab(0);
         pumpEvents(150);
+
+        // 16d2. Native C++ DOM Engine + 1-Tap Cross-Source Migration (mock-manga-js -> mock-manga-mirror)
+        {
+            const auto domHits = duoshared::nativeDomQuery(
+                "<div class=\"manga-card\"><a href=\"/m/1\"><span class=\"title\">Clockwork Blade</span></a></div>",
+                ".manga-card .title");
+            check("Native C++20 HTML5 DOM engine queries manga catalog selectors accurately",
+                  domHits.size() == 1 && domHits[0].text == "Clockwork Blade");
+
+            // Add second JS mirror extension repo & install mock-manga-mirror
+            deckWin.switchExtSubTab(3);
+            deckWin.m_extRepoEdit->setText(serverUrl + QStringLiteral("/mangayomi/index_mirror.json"));
+            deckWin.triggerExtAddRepo();
+            const bool mirrorLoaded = waitUntil([&]() { return deckWin.m_extCatalog.size() >= 2; });
+            if (mirrorLoaded) {
+                for (int r = 0; r < deckWin.m_extCatalog.size(); ++r) {
+                    if (deckWin.m_extCatalog[r].id == QLatin1String("mock-manga-mirror")) {
+                        if (QWidget *rowW = deckWin.m_extCatalogList->itemWidget(deckWin.m_extCatalogList->item(r))) {
+                            if (auto *instBtn = findButtonContaining(rowW, QStringLiteral("Install")))
+                                instBtn->click();
+                        }
+                        break;
+                    }
+                }
+            }
+            const bool mirrorInstalled = waitUntil([&]() { return deckWin.m_extSources.size() >= 2; });
+
+            // Save Clockwork Blade to library on mock-manga-js, record Ch. 2 page 2 progress, and 1-tap migrate!
+            if (deckWin.m_hasSelectedExtSeries && !deckWin.m_selectedExtSeries.inLibrary)
+                deckWin.m_extSaveLibBtn->click();
+            if (deckWin.m_extChapters.size() >= 2) {
+                deckWin.m_extChapters[1].pagesRead = 2;
+                deckWin.m_selectedExtChapterRow = 1;
+            }
+            deckWin.m_migrateSuppressDialog = true;
+            deckWin.m_extMigrateBtn->click();
+            const bool migratedOk = waitUntil([&]() {
+                return deckWin.m_selectedExtSeries.externalSourceId == QLatin1String("mock-manga-mirror") &&
+                       deckWin.m_selectedExtSeries.inLibrary &&
+                       deckWin.m_extChapters.size() >= 2 &&
+                       deckWin.m_extChapters[1].pagesRead == 2 &&
+                       deckWin.m_selectedExtChapterRow == 1;
+            }, 8000);
+            deckWin.m_migrateSuppressDialog = false;
+            check("1-Tap Cross-Source Migration searches alternate extensions, matches Ch. 2 & transfers progress",
+                  mirrorLoaded && mirrorInstalled && migratedOk);
+        }
 
         // 16e. Active Library Top-Bar Label, Library Manager Edit-in-Place & Explicit Save Settings
         const QString jsLibId = deckWin.m_activeExtLibId;

@@ -1,5 +1,7 @@
 #include "kavita_config.h"
+#include "duo_chapter_pack.h"
 #include "duo_paths.h"
+#include "duo_sqlite_store.h"
 
 #include <QDir>
 #include <QFile>
@@ -9,13 +11,69 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <mutex>
 
 namespace duomanga {
 
 namespace {
+
+duoshared::DuoSqliteStore &offlineIndexStore() {
+    static duoshared::DuoSqliteStore s_store;
+    static std::mutex s_openMu;
+    std::lock_guard<std::mutex> lk(s_openMu);
+    const QString path = KavitaConfigStore::offlineDbPath();
+    if (!s_store.isOpen() || s_store.dbPath() != path) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        s_store.open(path);
+    }
+    return s_store;
+}
+
+QJsonObject chapterToJson(const KavitaChapter &chapter, const QString &key) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("id"), chapter.id);
+    obj.insert(QStringLiteral("volumeId"), chapter.volumeId);
+    obj.insert(QStringLiteral("seriesId"), chapter.seriesId);
+    obj.insert(QStringLiteral("libraryId"), chapter.libraryId);
+    obj.insert(QStringLiteral("seriesTitle"), chapter.seriesTitle);
+    obj.insert(QStringLiteral("volumeName"), chapter.volumeName);
+    obj.insert(QStringLiteral("number"), chapter.number);
+    obj.insert(QStringLiteral("title"), chapter.title);
+    obj.insert(QStringLiteral("pages"), chapter.pages);
+    obj.insert(QStringLiteral("pagesRead"), chapter.pagesRead);
+    obj.insert(QStringLiteral("format"), chapter.format);
+    obj.insert(QStringLiteral("offlineKey"), key);
+    obj.insert(QStringLiteral("externalBackend"), chapter.externalBackend);
+    if (!chapter.offlineCbzPath.isEmpty())
+        obj.insert(QStringLiteral("offlineCbzPath"), chapter.offlineCbzPath);
+    if (!chapter.offlineDir.isEmpty())
+        obj.insert(QStringLiteral("offlineDir"), chapter.offlineDir);
+    return obj;
+}
+
+KavitaChapter chapterFromJson(const QJsonObject &obj, const QString &fallbackKey) {
+    KavitaChapter ch;
+    ch.id = obj.value(QStringLiteral("id")).toInt();
+    ch.volumeId = obj.value(QStringLiteral("volumeId")).toInt();
+    ch.seriesId = obj.value(QStringLiteral("seriesId")).toInt();
+    ch.libraryId = obj.value(QStringLiteral("libraryId")).toInt();
+    ch.seriesTitle = obj.value(QStringLiteral("seriesTitle")).toString();
+    ch.volumeName = obj.value(QStringLiteral("volumeName")).toString();
+    ch.number = obj.value(QStringLiteral("number")).toString();
+    ch.title = obj.value(QStringLiteral("title")).toString();
+    ch.pages = obj.value(QStringLiteral("pages")).toInt();
+    ch.pagesRead = obj.value(QStringLiteral("pagesRead")).toInt();
+    ch.format = obj.value(QStringLiteral("format")).toInt();
+    ch.offlineKey = obj.value(QStringLiteral("offlineKey")).toString(fallbackKey);
+    ch.externalBackend = obj.value(QStringLiteral("externalBackend")).toString();
+    ch.offlineCbzPath = obj.value(QStringLiteral("offlineCbzPath")).toString();
+    ch.offlineDir = obj.value(QStringLiteral("offlineDir")).toString();
+    return ch;
+}
 
 QString sanitizeKey(const QString &raw) {
     QString out;
@@ -65,8 +123,16 @@ QString KavitaConfigStore::offlineRootDir() {
     return duoshared::DuoPaths::mangaDir();
 }
 
+QString KavitaConfigStore::offlineDbPath() {
+    return offlineRootDir() + QStringLiteral("/duomanga_offline.db");
+}
+
 QString KavitaConfigStore::chapterOfflineDir(const QString &offlineKey) {
     return offlineRootDir() + QLatin1Char('/') + sanitizeKey(offlineKey);
+}
+
+QString KavitaConfigStore::chapterCbzPath(const QString &offlineKey) {
+    return offlineRootDir() + QLatin1Char('/') + sanitizeKey(offlineKey) + QStringLiteral(".cbz");
 }
 
 QString KavitaConfigStore::offlinePagePath(const QString &offlineDir, int pageIdx) {
@@ -133,6 +199,7 @@ KavitaConfig KavitaConfigStore::load() {
     cfg.downloadConcurrency = obj.value(QStringLiteral("downloadConcurrency")).toString(QStringLiteral("smart"));
     cfg.warmthPreset = obj.value(QStringLiteral("warmthPreset")).toString(QStringLiteral("neutral"));
     cfg.autoCropMargins = obj.value(QStringLiteral("autoCropMargins")).toBool(true);
+    cfg.antiMoireFilter = obj.value(QStringLiteral("antiMoireFilter")).toBool(true);
     cfg.crispInkBoost = obj.value(QStringLiteral("crispInkBoost")).toBool(false);
     cfg.smartSpreadSplit = obj.value(QStringLiteral("smartSpreadSplit")).toBool(true);
     cfg.grayscaleFastPath = obj.value(QStringLiteral("grayscaleFastPath")).toBool(true);
@@ -207,6 +274,7 @@ bool KavitaConfigStore::save(const KavitaConfig &cfg) {
     obj.insert(QStringLiteral("downloadConcurrency"), cfg.downloadConcurrency);
     obj.insert(QStringLiteral("warmthPreset"), cfg.warmthPreset);
     obj.insert(QStringLiteral("autoCropMargins"), cfg.autoCropMargins);
+    obj.insert(QStringLiteral("antiMoireFilter"), cfg.antiMoireFilter);
     obj.insert(QStringLiteral("crispInkBoost"), cfg.crispInkBoost);
     obj.insert(QStringLiteral("smartSpreadSplit"), cfg.smartSpreadSplit);
     obj.insert(QStringLiteral("grayscaleFastPath"), cfg.grayscaleFastPath);
@@ -250,6 +318,39 @@ bool KavitaConfigStore::save(const KavitaConfig &cfg) {
 
 QVector<KavitaChapter> KavitaConfigStore::loadOfflineChapters() {
     QVector<KavitaChapter> out;
+    QSet<QString> seenKeys;
+
+    // 1. Primary fast WAL index in DuoSqliteStore (tracks both .cbz archives & legacy folders)
+    auto &store = offlineIndexStore();
+    if (store.isOpen()) {
+        const QMap<QString, QString> rows = store.listValuesByPrefix(QStringLiteral("ch:"));
+        for (auto it = rows.cbegin(); it != rows.cend(); ++it) {
+            const QJsonObject obj = QJsonDocument::fromJson(it.value().toUtf8()).object();
+            if (obj.isEmpty())
+                continue;
+            const QString key = it.key().mid(3);
+            KavitaChapter ch = chapterFromJson(obj, key);
+            if (ch.pages <= 0)
+                continue;
+
+            // Verify backing storage still exists (.cbz archive preferred, fallback to legacy loose folder)
+            const QString expectedCbz = ch.offlineCbzPath.isEmpty() ? chapterCbzPath(ch.offlineKey) : ch.offlineCbzPath;
+            const QString expectedDir = ch.offlineDir.isEmpty() ? chapterOfflineDir(ch.offlineKey) : ch.offlineDir;
+            const bool hasCbz = QFileInfo::exists(expectedCbz);
+            const bool hasDir = QFileInfo::exists(expectedDir + QStringLiteral("/meta.json")) ||
+                                QFileInfo::exists(offlinePagePath(expectedDir, 0));
+            if (!hasCbz && !hasDir)
+                continue;
+
+            ch.offlineCbzPath = hasCbz ? expectedCbz : QString();
+            ch.offlineDir = hasDir ? expectedDir : QString();
+            ch.isDownloadedOffline = true;
+            seenKeys.insert(ch.uniqueKey());
+            out.append(ch);
+        }
+    }
+
+    // 2. Seamless migration scan for legacy loose-PNG chapter folders not yet in SQLite WAL
     QDir root(offlineRootDir());
     const QStringList dirs = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
     for (const QString &d : dirs) {
@@ -257,56 +358,73 @@ QVector<KavitaChapter> KavitaConfigStore::loadOfflineChapters() {
         const QJsonObject obj = readJsonObj(chDir + QStringLiteral("/meta.json"));
         if (obj.isEmpty())
             continue;
-        KavitaChapter ch;
-        ch.id = obj.value(QStringLiteral("id")).toInt();
-        ch.volumeId = obj.value(QStringLiteral("volumeId")).toInt();
-        ch.seriesId = obj.value(QStringLiteral("seriesId")).toInt();
-        ch.libraryId = obj.value(QStringLiteral("libraryId")).toInt();
-        ch.seriesTitle = obj.value(QStringLiteral("seriesTitle")).toString();
-        ch.volumeName = obj.value(QStringLiteral("volumeName")).toString();
-        ch.number = obj.value(QStringLiteral("number")).toString();
-        ch.title = obj.value(QStringLiteral("title")).toString();
-        ch.pages = obj.value(QStringLiteral("pages")).toInt();
-        ch.pagesRead = obj.value(QStringLiteral("pagesRead")).toInt();
-        ch.format = obj.value(QStringLiteral("format")).toInt();
-        ch.offlineKey = obj.value(QStringLiteral("offlineKey")).toString(d);
-        ch.externalBackend = obj.value(QStringLiteral("externalBackend")).toString();
+        KavitaChapter ch = chapterFromJson(obj, d);
         if (ch.pages <= 0)
             continue;
-        ch.isDownloadedOffline = true;
+        const QString key = ch.uniqueKey();
+        if (seenKeys.contains(key))
+            continue;
+
+        const QString cbz = chapterCbzPath(key);
+        ch.offlineCbzPath = QFileInfo::exists(cbz) ? cbz : QString();
         ch.offlineDir = chDir;
+        ch.isDownloadedOffline = true;
+        seenKeys.insert(key);
         out.append(ch);
+
+        // Auto-register legacy folder into SQLite WAL index for instant future lookups
+        if (store.isOpen()) {
+            const QByteArray payload = QJsonDocument(chapterToJson(ch, key)).toJson(QJsonDocument::Compact);
+            store.setValue(QStringLiteral("ch:") + key, QString::fromUtf8(payload));
+        }
     }
     return out;
 }
 
 bool KavitaConfigStore::saveOfflineChapter(const KavitaChapter &chapter) {
     const QString key = chapter.uniqueKey();
-    const QString dir = chapterOfflineDir(key);
-    QDir().mkpath(dir);
+    KavitaChapter normalized = chapter;
+    normalized.offlineKey = key;
+    normalized.isDownloadedOffline = true;
 
-    QJsonObject obj;
-    obj.insert(QStringLiteral("id"), chapter.id);
-    obj.insert(QStringLiteral("volumeId"), chapter.volumeId);
-    obj.insert(QStringLiteral("seriesId"), chapter.seriesId);
-    obj.insert(QStringLiteral("libraryId"), chapter.libraryId);
-    obj.insert(QStringLiteral("seriesTitle"), chapter.seriesTitle);
-    obj.insert(QStringLiteral("volumeName"), chapter.volumeName);
-    obj.insert(QStringLiteral("number"), chapter.number);
-    obj.insert(QStringLiteral("title"), chapter.title);
-    obj.insert(QStringLiteral("pages"), chapter.pages);
-    obj.insert(QStringLiteral("pagesRead"), chapter.pagesRead);
-    obj.insert(QStringLiteral("format"), chapter.format);
-    obj.insert(QStringLiteral("offlineKey"), key);
-    obj.insert(QStringLiteral("externalBackend"), chapter.externalBackend);
-    return writeJsonObj(dir + QStringLiteral("/meta.json"), obj);
+    const QString cbz = normalized.offlineCbzPath.isEmpty() ? chapterCbzPath(key) : normalized.offlineCbzPath;
+    const bool hasCbz = QFileInfo::exists(cbz);
+    if (hasCbz)
+        normalized.offlineCbzPath = cbz;
+
+    const QJsonObject obj = chapterToJson(normalized, key);
+    bool sqliteOk = false;
+    auto &store = offlineIndexStore();
+    if (store.isOpen()) {
+        const QByteArray compact = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+        sqliteOk = store.setValue(QStringLiteral("ch:") + key, QString::fromUtf8(compact));
+    }
+
+    // Keep meta.json updated for legacy folder chapters (or as fallback if sqlite unavailable)
+    if (!hasCbz || !sqliteOk) {
+        const QString dir = normalized.offlineDir.isEmpty() ? chapterOfflineDir(key) : normalized.offlineDir;
+        QDir().mkpath(dir);
+        return writeJsonObj(dir + QStringLiteral("/meta.json"), obj) || sqliteOk;
+    }
+    return sqliteOk;
 }
 
 bool KavitaConfigStore::removeOfflineChapter(const QString &offlineKey) {
     if (offlineKey.isEmpty())
         return false;
+    auto &store = offlineIndexStore();
+    if (store.isOpen())
+        store.removeValue(QStringLiteral("ch:") + offlineKey);
+
+    bool ok = true;
+    const QString cbz = chapterCbzPath(offlineKey);
+    if (QFileInfo::exists(cbz))
+        ok = QFile::remove(cbz) && ok;
+
     QDir dir(chapterOfflineDir(offlineKey));
-    return !dir.exists() || dir.removeRecursively();
+    if (dir.exists())
+        ok = dir.removeRecursively() && ok;
+    return ok;
 }
 
 QPair<int, qint64> KavitaConfigStore::offlineStorageForSeries(const QString &seriesTitle) {
@@ -319,10 +437,14 @@ QPair<int, qint64> KavitaConfigStore::offlineStorageForSeries(const QString &ser
         if (ch.seriesTitle.compare(seriesTitle, Qt::CaseInsensitive) != 0)
             continue;
         ++count;
-        QDir d(ch.offlineDir);
-        const QFileInfoList files = d.entryInfoList(QDir::Files | QDir::Readable);
-        for (const QFileInfo &fi : files)
-            totalBytes += fi.size();
+        if (!ch.offlineCbzPath.isEmpty() && QFileInfo::exists(ch.offlineCbzPath))
+            totalBytes += QFileInfo(ch.offlineCbzPath).size();
+        if (!ch.offlineDir.isEmpty()) {
+            QDir d(ch.offlineDir);
+            const QFileInfoList files = d.entryInfoList(QDir::Files | QDir::Readable);
+            for (const QFileInfo &fi : files)
+                totalBytes += fi.size();
+        }
     }
     return {count, totalBytes};
 }

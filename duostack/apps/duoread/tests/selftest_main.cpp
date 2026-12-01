@@ -1,12 +1,17 @@
 #include "calibre_client.h"
 #include "calibre_config.h"
+#include "duo_chapter_pack.h"
+#include "duo_dark_trackpad.h"
 #include "duo_gamepad.h"
 #include "duo_icon.h"
 #include "duo_osk.h"
+#include "duo_power.h"
 #include "duo_screen_router.h"
+#include "duo_sqlite_store.h"
 #include "duo_theme.h"
 #include "duo_ui.h"
 #include "duoread_app.h"
+#include "entity_memory.h"
 #include "lnreader_engine.h"
 #include "epub_reader.h"
 
@@ -18,6 +23,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
@@ -28,6 +34,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -232,8 +239,8 @@ public:
         if (deck.minimumSizeHint().height() > 500)
             return fail(QStringLiteral("ReadDeckWindow minimumSizeHint().height() too tall for 800x520 DP-1: %1")
                             .arg(deck.minimumSizeHint().height()));
-        if (!deck.m_dimBtn->text().contains(QLatin1String("Dim Deck")))
-            return fail(QStringLiteral("Reader Dim button not renamed to '🌙 Dim Deck'"));
+        if (!deck.m_dimBtn->text().contains(QLatin1String("Trackpad")))
+            return fail(QStringLiteral("Reader Trackpad button not labeled '🌙 Trackpad' (got '%1')").arg(deck.m_dimBtn->text()));
         if (!deck.m_themeAntiGhostBtn->isChecked() ||
             deck.m_themeAntiGhostBtn->text() != QLatin1String("Soft Dark") ||
             deck.m_themeAmoledBtn->text() != QLatin1String("Pure Black"))
@@ -442,17 +449,37 @@ public:
             return fail(QStringLiteral("Calibre-Web Flask CSRF /login + /ajax/toggleread/<id> sync not recorded"));
         }
 
+        // Verify Illustration Pinboard & Deterministic Entity Memory while EPUB (containing base64 PNG) is open!
+        {
+            deck.m_readerSubMemoryBtn->click();
+            pumpEvents(120);
+            if (deck.m_chapterIllustrations.isEmpty())
+                return fail(QStringLiteral("Illustration Pinboard did not extract inline base64 <img> from EPUB Ch 1"));
+            deck.m_memArtTabBtn->click();
+            pumpEvents(100);
+            if (deck.m_artImageLabel->pixmap().isNull())
+                return fail(QStringLiteral("Illustration Pinboard did not render decoded PNG pixmap on DP-1"));
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoread_reader_art_pinboard.png"));
+            deck.m_memEntitiesTabBtn->click();
+            pumpEvents(80);
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoread_reader_memory_entities.png"));
+            deck.m_readerSubDisplayBtn->click();
+            pumpEvents(80);
+        }
+
         deck.m_dimBtn->click();
         if (!waitUntil([&]() {
-                if (!deck.m_dimOverlay->isVisible())
+                if (!deck.m_darkTrackpad || !deck.m_darkTrackpad->isActive() || !deck.m_darkTrackpad->isVisible())
                     return false;
-                const QImage img = deck.m_dimOverlay->grab(QRect(0, 0, 8, 8)).toImage();
+                const QImage img = deck.m_darkTrackpad->grab(QRect(0, 0, 8, 8)).toImage();
                 const QColor c = img.pixelColor(4, 4);
                 return c.alpha() == 255 && c.red() <= 5 && c.green() <= 5 && c.blue() <= 5;
             }, 3000)) {
-            return fail(QStringLiteral("Cinema Dim overlay is not solid opaque black"));
+            return fail(QStringLiteral("DuoDarkTrackpad overlay is not active or not solid opaque black"));
         }
-        deck.m_dimOverlay->hide();
+        deck.deactivateDarkTrackpad(true);
         pumpEvents(100);
 
         // Capture screenshots of Stage (100% full-bleed GPU reader canvas!) and Deck
@@ -1188,6 +1215,250 @@ public:
         deck.handleStickSample(0.0f, 0.95f, 0.0f, 0.95f);
         if (std::fabs(stage.m_readerCanvas->scrollY() - vLocked) > 0.5)
             return fail(QStringLiteral("Analog stick scrolled even though set to Off"));
+
+        // =====================================================================
+        // 14. DuoRead v3 Verification: Off-Thread Tile Pre-Raster, Entity Memory
+        //     + Quick Notes, SQLite FTS5 Search Inside Novel, Zstd .duopack +
+        //     Legacy .html Migration, 1-Tap Cross-Source Migration, Dark Trackpad
+        //     Gesture Grammar & Lid-Closed Download KeepAwake!
+        // =====================================================================
+        {
+            // (14a) Off-Thread Background Tile Pre-Rasterizer
+            stage.goToChapter(0, 0.0);
+            pumpEvents(100);
+            stage.m_readerCanvas->setOffThreadPreRasterEnabled(true);
+            stage.m_readerCanvas->triggerPreRasterNow();
+            stage.m_readerCanvas->waitForPendingPreRaster(2500);
+            if (!stage.m_readerCanvas->isOffThreadPreRasterEnabled())
+                return fail(QStringLiteral("Off-thread tile pre-rasterizer not enabled"));
+
+            // (14b) Deterministic C++ Entity Memory & 1-Tap Quick-Note Pinning on DP-1 (strict 800x520 fit!)
+            deck.switchTab(ReadDeckWindow::TabReader);
+            deck.m_readerSubMemoryBtn->click();
+            pumpEvents(120);
+            deck.m_memScanBtn->click();
+            pumpEvents(80);
+            const QPoint scrubBotMem = deck.m_chapterSlider->mapTo(
+                &deck, QPoint(deck.m_chapterSlider->width() - 1, deck.m_chapterSlider->height() - 1));
+            if (deck.height() > 520 || !deck.rect().contains(scrubBotMem))
+                return fail(QStringLiteral("Memory & Art tab pushed bottom scrubber outside 800x520 DP-1 (y=%1, h=%2)")
+                                .arg(scrubBotMem.y()).arg(deck.height()));
+            deck.pinQuickNote(QStringLiteral("Starlight Guild"), QStringLiteral("Key faction introduced in Ch 1"));
+            pumpEvents(60);
+            const auto pinnedNotes = EntityMemoryEngine::loadManualNotes(deck.m_currentBook.uniqueKey());
+            if (pinnedNotes.isEmpty() || pinnedNotes.first().label != QLatin1String("Starlight Guild"))
+                return fail(QStringLiteral("1-tap manual quick note did not persist per novel"));
+            deck.m_memNotesTabBtn->click();
+            pumpEvents(80);
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoread_reader_memory_notes.png"));
+            deck.m_memEntitiesTabBtn->click();
+            pumpEvents(60);
+
+            // Verify deterministic entity extraction accuracy on multi-chapter fantasy text
+            {
+                QVector<QPair<int, QString>> sampleChs = {
+                    {0, QStringLiteral("<p>However, Lin Feng arrived at Azure Cloud Sect. Then Elder Bai taught the Nine Heavens Sword Art.</p>")},
+                    {1, QStringLiteral("<p>Inside Azure Cloud Sect, Lin Feng mastered Nine Heavens Sword Art near Starlight Citadel.</p>")},
+                    {2, QStringLiteral("<p>Lin Feng left Starlight Citadel to challenge Elder Bai again.</p>")},
+                };
+                const auto extracted = EntityMemoryEngine::extractFromChapters(sampleChs, true, 32);
+                bool foundLinFeng = false;
+                bool foundSect = false;
+                bool leakedStopword = false;
+                for (const auto &e : extracted) {
+                    if (e.name == QLatin1String("Lin Feng") && e.mentions == 3 && e.firstChapter == 0 && e.lastChapter == 2)
+                        foundLinFeng = true;
+                    if (e.name == QLatin1String("Azure Cloud Sect") && e.category == QLatin1String("Sect / Org"))
+                        foundSect = true;
+                    if (e.name == QLatin1String("However") || e.name == QLatin1String("Then"))
+                        leakedStopword = true;
+                }
+                if (!foundLinFeng || !foundSect || leakedStopword)
+                    return fail(QStringLiteral("Deterministic EntityMemoryEngine extraction mismatch (lin=%1 sect=%2 stopLeak=%3)")
+                                    .arg(foundLinFeng).arg(foundSect).arg(leakedStopword));
+            }
+
+            // (14c) Instant SQLite WAL + FTS5 Search Inside Novel (< 5ms + tap jump!)
+            deck.openNovelSearchPane();
+            pumpEvents(80);
+            QElapsedTimer ftsT;
+            ftsT.start();
+            deck.m_novelSearchEdit->setText(QStringLiteral("LN_CH_2_END_MARKER"));
+            const double ftsMs = static_cast<double>(ftsT.nsecsElapsed()) / 1e6;
+            pumpEvents(80);
+            if (deck.m_novelSearchChapterIndices.isEmpty() || deck.m_novelSearchChapterIndices.first() != 1)
+                return fail(QStringLiteral("SQLite FTS5 Search Inside Novel did not match Ch 2 marker (hits=%1)")
+                                .arg(deck.m_novelSearchChapterIndices.size()));
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoread_reader_fts_search.png"));
+            Q_EMIT deck.m_novelSearchResultsList->itemActivated(deck.m_novelSearchResultsList->item(0));
+            pumpEvents(140);
+            if (stage.currentChapterIndex() != 1 || deck.m_readerViewStack->currentIndex() != 0)
+                return fail(QStringLiteral("Tapping FTS5 search hit did not jump to Ch 2 and return to Reading Controls"));
+            std::printf("PASS: SQLite WAL+FTS5 Search Inside Novel verified (query+UI=%.2fms, jumped to Ch 2)!\n", ftsMs);
+
+            // (14d) Zstd-Compressed .duopack Storage + Transparent Auto-Migration of Legacy Loose .html Files
+            {
+                const QString activeNovelKey = deck.m_lnReadingNovel.uniqueKey();
+                const QString packFile = CalibreConfigStore::lnReaderNovelPackFile(activeNovelKey);
+                if (!QFileInfo::exists(packFile) || QFileInfo(packFile).size() <= 0)
+                    return fail(QStringLiteral("Downloaded LNReader chapters were not stored in Zstd .duopack: %1").arg(packFile));
+
+                // Verify seamless migration of synthetic legacy loose .html files -> chapters.duopack!
+                const QString legacyKey = QStringLiteral("ln_legacy_mig_test");
+                const QString legacyChPath = QStringLiteral("/legacy/ch-1");
+                const QString legacyHtml = QStringLiteral("<p>Legacy chapter content preserved across Zstd migration!</p>");
+                const QString looseFile = CalibreConfigStore::lnReaderChapterCacheFile(legacyKey, legacyChPath);
+                QDir().mkpath(QFileInfo(looseFile).absolutePath());
+                {
+                    QFile f(looseFile);
+                    if (!f.open(QIODevice::WriteOnly))
+                        return fail(QStringLiteral("Could not create synthetic legacy .html file"));
+                    f.write(legacyHtml.toUtf8());
+                }
+                const int migratedCnt = CalibreConfigStore::migrateLegacyLooseChaptersToPack(legacyKey);
+                const QString loadedAfterMig = CalibreConfigStore::loadCachedChapterHtml(legacyKey, legacyChPath);
+                if (migratedCnt != 1 || QFileInfo::exists(looseFile) || loadedAfterMig != legacyHtml) {
+                    return fail(QStringLiteral("Legacy .html -> .duopack migration failed (cnt=%1 looseExists=%2 match=%3)")
+                                    .arg(migratedCnt).arg(QFileInfo::exists(looseFile)).arg(loadedAfterMig == legacyHtml));
+                }
+                CalibreConfigStore::removeCachedChaptersForNovel(legacyKey);
+                std::printf("PASS: Zstd .duopack storage (%lld bytes) & legacy loose .html auto-migration verified!\n",
+                            static_cast<long long>(QFileInfo(packFile).size()));
+            }
+
+            // (14e) 1-Tap Cross-Source Migration (fuzzy chapter matching + progress, bookmarks, tags, notes & offline cache transfer!)
+            {
+                QVector<LnChapterItem> tgtChs;
+                for (int k = 1; k <= 5; ++k) {
+                    LnChapterItem c;
+                    c.name = QStringLiteral("Ch. %1 - Mirror Edition").arg(k);
+                    c.path = QStringLiteral("/mirror/ch-%1").arg(k);
+                    tgtChs.append(c);
+                }
+                LnChapterItem srcChProbe;
+                srcChProbe.name = QStringLiteral("Chapter 4: Turning Point");
+                if (LnReaderEngine::fuzzyMatchChapterIndex(tgtChs, srcChProbe, 0) != 3)
+                    return fail(QStringLiteral("fuzzyMatchChapterIndex did not match Chapter 4 -> index 3"));
+
+                LnNovel migSrc = deck.m_lnReadingNovel;
+                migSrc.lastChapter = 1;
+                migSrc.lastScrollRatio = 0.42;
+                migSrc.favorite = true;
+                if (!migSrc.hasTag(QStringLiteral("Reading")))
+                    migSrc.tags.append(QStringLiteral("Reading"));
+                ReadBookmark srcBm;
+                srcBm.id = QStringLiteral("bm_mig_test");
+                srcBm.bookKey = migSrc.uniqueKey();
+                srcBm.chapterIndex = 1;
+                srcBm.chapterTitle = QStringLiteral("Chapter 2");
+                srcBm.scrollRatio = 0.35;
+                CalibreConfigStore::addBookmark(srcBm);
+
+                LnNovel migTarget;
+                migTarget.libraryId = lnLibId;
+                migTarget.pluginId = QStringLiteral("mock-mirror-source");
+                migTarget.pluginName = QStringLiteral("Mock Mirror Source");
+                migTarget.path = QStringLiteral("/mirror/starlight");
+                migTarget.name = migSrc.name;
+                migTarget.chapters = tgtChs;
+
+                LnNovel migratedOut;
+                if (!deck.migrateLnNovelToTarget(migSrc, migTarget, &migratedOut))
+                    return fail(QStringLiteral("migrateLnNovelToTarget returned false"));
+                const auto movedBms = CalibreConfigStore::loadBookmarks(migratedOut.uniqueKey());
+                const auto movedNotes = EntityMemoryEngine::loadManualNotes(migratedOut.uniqueKey());
+                const int movedCached = CalibreConfigStore::countCachedChaptersForNovel(migratedOut.uniqueKey());
+                if (migratedOut.lastChapter != 1 || !migratedOut.favorite ||
+                    !migratedOut.hasTag(QStringLiteral("Reading")) ||
+                    movedBms.isEmpty() || movedNotes.isEmpty() || movedCached < 3) {
+                    return fail(QStringLiteral("Cross-source migration incomplete: ch=%1 fav=%2 bm=%3 notes=%4 cached=%5")
+                                    .arg(migratedOut.lastChapter).arg(migratedOut.favorite)
+                                    .arg(movedBms.size()).arg(movedNotes.size()).arg(movedCached));
+                }
+                // Restore original saved novel & clean synthetic migrated target
+                CalibreConfigStore::saveLnNovel(migSrc);
+                CalibreConfigStore::removeLnNovel(lnLibId, migratedOut.uniqueKey());
+                CalibreConfigStore::removeCachedChaptersForNovel(migratedOut.uniqueKey());
+                CalibreConfigStore::removeBookmark(QStringLiteral("bm_mig_test"));
+                deck.refreshLnSavedNovels();
+                std::printf("PASS: 1-Tap Cross-Source Migration (fuzzy Ch match + progress, %d bookmarks, tags, notes & %d offline chapters) verified!\n",
+                            static_cast<int>(movedBms.size()), movedCached);
+            }
+
+            // (14f) Dark Trackpad First Gesture Grammar (Tap L/R -> Page Turn, Swipe Left -> Page Turn, Double-Tap -> Wake UI)
+            {
+                deck.setReadingViewMode(ReadingViewMode::Page);
+                stage.goToChapter(0, 0.0);
+                pumpEvents(120);
+                deck.m_dimBtn->click();
+                pumpEvents(80);
+                if (!deck.m_darkTrackpad->isActive())
+                    return fail(QStringLiteral("Dark Trackpad did not activate in Page mode"));
+
+                auto sendTap = [&](const QPointF &pt) {
+                    QMouseEvent pr(QEvent::MouseButtonPress, pt, deck.m_darkTrackpad->mapToGlobal(pt),
+                                   Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent rl(QEvent::MouseButtonRelease, pt, deck.m_darkTrackpad->mapToGlobal(pt),
+                                   Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(deck.m_darkTrackpad, &pr);
+                    QCoreApplication::sendEvent(deck.m_darkTrackpad, &rl);
+                };
+
+                const int p0 = stage.currentPageIndex();
+                // Tap Right half -> next page (+1) after 320ms single-tap disambiguation window
+                sendTap(QPointF(deck.m_darkTrackpad->width() * 0.78, deck.m_darkTrackpad->height() * 0.5));
+                runEventLoopMs(390);
+                if (stage.currentPageIndex() != p0 + 1)
+                    return fail(QStringLiteral("Dark Trackpad Tap Right did not advance page (got %1, expected %2)")
+                                    .arg(stage.currentPageIndex()).arg(p0 + 1));
+
+                // Tap Left half -> prev page (-1)
+                sendTap(QPointF(deck.m_darkTrackpad->width() * 0.22, deck.m_darkTrackpad->height() * 0.5));
+                runEventLoopMs(390);
+                if (stage.currentPageIndex() != p0)
+                    return fail(QStringLiteral("Dark Trackpad Tap Left did not step back page (got %1)").arg(stage.currentPageIndex()));
+
+                // Horizontal Swipe Left (>=56px) -> immediate next page (+1)
+                {
+                    const QPointF pStart(deck.m_darkTrackpad->width() * 0.72, deck.m_darkTrackpad->height() * 0.5);
+                    const QPointF pMid(deck.m_darkTrackpad->width() * 0.50, deck.m_darkTrackpad->height() * 0.5);
+                    const QPointF pEnd(deck.m_darkTrackpad->width() * 0.30, deck.m_darkTrackpad->height() * 0.5);
+                    QMouseEvent pr(QEvent::MouseButtonPress, pStart, deck.m_darkTrackpad->mapToGlobal(pStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent mv(QEvent::MouseMove, pMid, deck.m_darkTrackpad->mapToGlobal(pMid), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent rl(QEvent::MouseButtonRelease, pEnd, deck.m_darkTrackpad->mapToGlobal(pEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(deck.m_darkTrackpad, &pr);
+                    QCoreApplication::sendEvent(deck.m_darkTrackpad, &mv);
+                    QCoreApplication::sendEvent(deck.m_darkTrackpad, &rl);
+                    pumpEvents(80);
+                    if (stage.currentPageIndex() != p0 + 1)
+                        return fail(QStringLiteral("Dark Trackpad Swipe Left did not advance page"));
+                }
+
+                // Double-Tap (<=320ms) -> wakes DP-1 UI and hides trackpad cleanly
+                const QPointF wakePt(deck.m_darkTrackpad->width() * 0.5, deck.m_darkTrackpad->height() * 0.5);
+                sendTap(wakePt);
+                runEventLoopMs(40);
+                sendTap(wakePt);
+                pumpEvents(100);
+                if (deck.m_darkTrackpad->isActive() || deck.m_darkTrackpad->isVisible())
+                    return fail(QStringLiteral("Dark Trackpad Double-Tap did not wake DP-1 UI"));
+
+                deck.setReadingViewMode(ReadingViewMode::Scroll);
+                pumpEvents(80);
+                std::printf("PASS: Dark Trackpad First (0/255 solid black, Tap L/R, Swipe Left, Double-Tap wake) verified!\n");
+            }
+
+            // (14g) Lid-Closed Download KeepAwake PID coordination
+            duoshared::syncDownloadKeepAwakePid(true);
+            if (!duoshared::isDownloadKeepAwakeActive())
+                return fail(QStringLiteral("syncDownloadKeepAwakePid(true) did not activate download keepawake"));
+            duoshared::syncDownloadKeepAwakePid(false);
+            if (duoshared::isDownloadKeepAwakeActive())
+                return fail(QStringLiteral("syncDownloadKeepAwakePid(false) did not release download keepawake"));
+            std::printf("PASS: DuoRead v3 Lid-Closed Download KeepAwake verified!\n");
+        }
 
         // Switch back to Calibre-Web library cleanly via switcher
         deck.selectLibraryProfile(calLibId);

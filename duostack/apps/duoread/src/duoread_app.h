@@ -3,6 +3,7 @@
 #include "calibre_models.h"
 #include "duo_screen_router.h"
 #include "duo_theme.h"
+#include "entity_memory.h"
 #include "epub_reader.h"
 #include "smooth_reader_canvas.h"
 
@@ -37,6 +38,8 @@ class QWheelEvent;
 
 namespace duoshared {
 class DuoAlphabetOverlay;
+class DuoDarkTrackpadOverlay;
+using DuoDarkTrackpad = DuoDarkTrackpadOverlay;
 class DuoGamepad;
 class DuoHeaderBar;
 class DuoOskDeckPlaceholder;
@@ -127,6 +130,8 @@ public:
     bool hasOpenDocument() const { return m_doc.valid && !m_doc.chapters.isEmpty(); }
     QString currentChapterTitle() const;
     QString chapterTitleAt(int chapterIdx) const;
+    QString currentChapterHtml() const;
+    QVector<QPair<int, QString>> allAvailableChaptersHtml() const;
     QVector<int> loadedChapterIndices() const;
     void showChapterScrub(int chapterIdx);
     void hideChapterScrub();
@@ -344,6 +349,9 @@ private Q_SLOTS:
     void onLnNovelHealthProbed(const QString &novelKey, bool broken, const QString &reason);
     void onLnNovelHealthProbeProgress(int doneCount, int totalCount, int brokenCount);
     void onLnNovelHealthProbeFinished(int checkedCount, int brokenCount, bool cancelled);
+    void onLnMigrationCandidatesLoaded(const QString &libraryId,
+                                       const QString &titleQuery,
+                                       const QVector<duoread::LnNovel> &candidates);
 
 private:
     enum MainTab {
@@ -375,6 +383,8 @@ private:
     duoshared::DuoHeaderBar *m_headerBar = nullptr;
     QProgressBar *m_loadingBar = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
+    duoshared::DuoDarkTrackpad *m_darkTrackpad = nullptr;
+    QTimer *m_readerIdleTimer = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     QTimer *m_telemetryTimer = nullptr;
@@ -395,18 +405,41 @@ private:
     QPushButton *m_step1OskBtn = nullptr;
     QLabel *m_loginErrorLabel = nullptr;
 
-    // Tab 0: Focused Kindle Reader Deck (Reading Controls + Dedicated Bookmarks Pane)
-    QStackedWidget *m_readerViewStack = nullptr; // 0 = Reading Controls, 1 = Bookmarks Pane
+    // Tab 0: Focused Kindle Reader Deck (0 = Reading Controls, 1 = Bookmarks Pane, 2 = Instant FTS5 Search Pane)
+    QStackedWidget *m_readerViewStack = nullptr;
     QLabel *m_readerBookTitle = nullptr;
     QLabel *m_readerChapterMeta = nullptr;
+    QPushButton *m_readerSearchBtn = nullptr;
     QPushButton *m_bookmarksToggleBtn = nullptr;
     QPushButton *m_markReadBtn = nullptr;
     QPushButton *m_retryChapterBtn = nullptr;
+    QPushButton *m_migrateChapterBtn = nullptr;
     QPushButton *m_dimBtn = nullptr;
     QPushButton *m_closeBookBtn = nullptr;
     QPushButton *m_readerSubDisplayBtn = nullptr;
     QPushButton *m_readerSubScrollBtn = nullptr;
-    QStackedWidget *m_readerSubStack = nullptr; // 0 = Aa Display, 1 = Scroll & Auto-Read
+    QPushButton *m_readerSubMemoryBtn = nullptr;
+    QStackedWidget *m_readerSubStack = nullptr; // 0 = Aa Display, 1 = Scroll & Page Mode, 2 = Memory & Art
+
+    // Reader Sub 2: Deterministic C++ Entity Memory, Quick Notes & Illustration Pinboard on DP-1
+    QPushButton *m_memEntitiesTabBtn = nullptr;
+    QPushButton *m_memArtTabBtn = nullptr;
+    QPushButton *m_memNotesTabBtn = nullptr;
+    QPushButton *m_memScanBtn = nullptr;
+    QStackedWidget *m_memInnerStack = nullptr; // 0 = Entities, 1 = Art Pinboard, 2 = Pinned Notes
+    QLineEdit *m_memFilterEdit = nullptr;
+    QPushButton *m_memPinEntityBtn = nullptr;
+    QPushButton *m_memJumpEntityBtn = nullptr;
+    QListWidget *m_memEntitiesList = nullptr;
+    QPushButton *m_artPrevBtn = nullptr;
+    QLabel *m_artMetaLabel = nullptr;
+    QPushButton *m_artNextBtn = nullptr;
+    QScrollArea *m_artScrollArea = nullptr;
+    QLabel *m_artImageLabel = nullptr;
+    QLineEdit *m_quickNoteEdit = nullptr;
+    QPushButton *m_addQuickNoteBtn = nullptr;
+    QPushButton *m_delQuickNoteBtn = nullptr;
+    QListWidget *m_quickNotesList = nullptr;
 
     // Reader Sub 0: Aa Display (Top Screen Brightness + Kindle Typography)
     duoshared::TouchSlider *m_topBrightnessSlider = nullptr;
@@ -458,6 +491,14 @@ private:
     QPushButton *m_addBookmarkBtn = nullptr;
     QPushButton *m_removeBookmarkBtn = nullptr;
     QListWidget *m_bookmarksList = nullptr;
+
+    // Dedicated Instant FTS5 "Search Inside Novel" Pane (m_readerViewStack page 2)
+    QPushButton *m_novelSearchBackBtn = nullptr;
+    QLineEdit *m_novelSearchEdit = nullptr;
+    QPushButton *m_novelSearchGoBtn = nullptr;
+    QLabel *m_novelSearchStatsLabel = nullptr;
+    QListWidget *m_novelSearchResultsList = nullptr;
+    QVector<int> m_novelSearchChapterIndices;
 
     // Offline cache action moved cleanly into Settings -> Reading
     QPushButton *m_offlineBtn = nullptr;
@@ -542,6 +583,7 @@ private:
     QPushButton *m_lnChFilterCachedBtn = nullptr;
     QPushButton *m_lnChSortBtn = nullptr;
     QPushButton *m_lnJumpUnreadBtn = nullptr;
+    QPushButton *m_lnMigrateBtn = nullptr;
     QPushButton *m_lnToggleLibraryBtn = nullptr;
     QPushButton *m_lnDownloadChaptersBtn = nullptr;
     QPushButton *m_lnRefreshNovelBtn = nullptr;
@@ -703,6 +745,23 @@ private:
     QVector<CalibreBook> m_localEpubBooks;
     QHash<QString, NovelHealthRecord> m_novelHealth;
 
+    // Entity Memory, Quick Notes & Illustration Pinboard State
+    QVector<EntityRecord> m_entities;
+    QVector<EntityRecord> m_filteredEntities;
+    QVector<ManualQuickNote> m_manualNotes;
+    QVector<ChapterIllustration> m_chapterIllustrations;
+    int m_currentArtIndex = 0;
+    QString m_activeArtRemoteKey;
+    QString m_lastEntitiesBookKey;
+
+    // 1-Tap Cross-Source Migration State
+    bool m_migrationInProgress = false;
+    bool m_migrationAutoPrompt = true;
+    bool m_awaitingMigrationDetails = false;
+    LnNovel m_migrationSourceNovel;
+    LnNovel m_migrationTargetCandidate;
+    QVector<LnNovel> m_lastMigrationCandidates;
+
     // Unified Gamepad & Key Scroll Input State (forwarded to SmoothReaderCanvas 60 Hz vsync engine!)
     float m_lx = 0.0f;
     float m_ly = 0.0f;
@@ -810,6 +869,21 @@ private:
     void navigateOpds(const QString &pathOrUrl, bool pushHistory);
     void openBookInReader(const CalibreBook &book);
     void refreshBookmarksList();
+    void scanEntitiesForCurrentBook(bool force = false);
+    void populateEntitiesListUi();
+    void refreshManualNotesUi();
+    void pinQuickNote(const QString &label, const QString &noteText);
+    void refreshChapterIllustrations();
+    void renderCurrentIllustration();
+    void startSourceMigration(const LnNovel &novel, bool autoPromptDialog = true);
+    bool migrateLnNovelToTarget(const LnNovel &sourceNovel, const LnNovel &targetDetails, LnNovel *migratedOut = nullptr);
+    void activateDarkTrackpad();
+    void deactivateDarkTrackpad(bool restoreBacklight = true);
+    void resetReaderIdleTimer();
+    void openNovelSearchPane();
+    void ensureCurrentBookIndexedForFts();
+    void runNovelFtsSearch(const QString &query);
+    void syncDownloadPowerKeepAwake();
     void updateReaderDeckLabels();
     void applyReaderStyleToStage();
     void syncReaderControlsUi();

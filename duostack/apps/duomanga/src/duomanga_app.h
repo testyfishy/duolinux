@@ -33,6 +33,8 @@ class QVBoxLayout;
 class QWheelEvent;
 
 namespace duoshared {
+class DuoDarkTrackpadOverlay;
+using DuoDarkTrackpad = DuoDarkTrackpadOverlay;
 class DuoGamepad;
 class DuoHeaderBar;
 class DuoOskDeckPlaceholder;
@@ -47,6 +49,7 @@ namespace duomanga {
 class KavitaClient;
 class SuwayomiClient;
 class MangayomiEngine;
+class MangaLoupeWidget;
 
 class MangaStageWindow : public QWidget {
     Q_OBJECT
@@ -65,12 +68,18 @@ public:
     void setContinuousChapters(bool enabled);
     void setCanvasTheme(const QString &canvasTheme);
     void setAutoCropMargins(bool enabled);
+    void setAntiMoireFilter(bool enabled);
     void setWarmthPreset(MangaWarmthPreset preset);
     void setCrispInkBoost(bool enabled);
     void setSmartSpreadSplit(bool enabled);
     void setGrayscaleFastPath(bool enabled);
     void showBrightnessFeedback(int percent);
     SmoothMangaCanvas *mangaCanvas() const { return m_mangaCanvas; }
+    void focusNormalizedPoint(const QPointF &normPt, int panelIdx = -1);
+    QImage currentPageImage() const;
+    QVector<QRectF> currentPagePanels() const;
+    int currentPanelIndex() const;
+    int currentPagePanelCount() const;
 
     // Unified 60 fps IPS LCD GPU smooth scroll & teleprompter controls
     void setScrollConfig(int speed, int accel);
@@ -84,8 +93,8 @@ public:
     MangaScrollPerfStats scrollPerfStats() const;
     void resetScrollPerfStats();
 
-    void goToPage(int pageIndex, bool syncRemote = true);
-    void stepPage(int logicalDelta);      // +1 = next reading page, -1 = previous
+    void goToPage(int pageIndex, bool syncRemote = true, bool startAtLastPanel = false);
+    void stepPage(int logicalDelta);      // +1 = next reading page/panel, -1 = previous
     void stepHorizontal(int visualDelta); // +1 = visual right, -1 = visual left (handles RTL/LTR)
     void scrollVertical(int deltaPixels);
     void scrollHorizontal(int deltaPixels);
@@ -112,10 +121,13 @@ public:
 
 public Q_SLOTS:
     void onPageReady(const QString &chapterKey, int pageIndex, const QPixmap &pixmap, bool ok, const QString &error);
+    void onPageDecodedReady(const QString &chapterKey, int pageIndex, const duomanga::DecodedMangaPage &decoded, bool ok, const QString &error);
     void onCoverReady(const QString &cacheKey, const QPixmap &pixmap);
 
 Q_SIGNALS:
     void chapterStateChanged(const duomanga::KavitaChapter &chapter, int currentPage, bool active);
+    void pageContentUpdated(int pageIndex);
+    void panelStateChanged(int pageIndex, int panelIndex, int panelCount);
     void chapterStepRequested(int delta);
     void autoChapterFlowRequested(int delta);
     void prefetchChapterRequested(int delta);
@@ -144,7 +156,7 @@ private:
 
     // Full-Bleed Pure-Art 60fps GPU Manga Canvas Stage (zero permanent HUD clutter!)
     SmoothMangaCanvas *m_mangaCanvas = nullptr;
-    QHash<int, QPixmap> m_loadedPages;
+    QHash<int, QImage> m_loadedPages;
     QLabel *m_bannerPill = nullptr;
     QTimer *m_bannerTimer = nullptr;
     QTimer *m_pageNotifyTimer = nullptr;
@@ -352,6 +364,7 @@ private:
     QLabel *m_extMetaLabel = nullptr;
     QPushButton *m_extReadBtn = nullptr;
     QPushButton *m_extSaveLibBtn = nullptr;
+    QPushButton *m_extMigrateBtn = nullptr;
     QPushButton *m_extDownloadBtn = nullptr;
     QPushButton *m_extDownloadAllBtn = nullptr;
     QListWidget *m_extChaptersList = nullptr;
@@ -369,13 +382,14 @@ private:
     QLabel *m_libMgrStatusLabel = nullptr;
     QString m_editingLibId;
 
-    // Mode 1: Focused 800x520 Zero-Overflow Reader Deck (Display & Layout | Scroll & Auto-Read + Slim Bottom Scrubber)
+    // Mode 1: Focused 800x520 Zero-Overflow Reader Deck (Display & Layout | Scroll & Auto-Read | Live GPU Loupe)
     QLabel *m_readerTitleLabel = nullptr;
     QLabel *m_readerSubtitleLabel = nullptr;
     QPushButton *m_closeChapterBtn = nullptr;
     QPushButton *m_dimBtn = nullptr;
     QPushButton *m_readerSubDisplayBtn = nullptr;
     QPushButton *m_readerSubScrollBtn = nullptr;
+    QPushButton *m_readerSubLoupeBtn = nullptr;
     QStackedWidget *m_readerSubStack = nullptr;
 
     // Reader Sub 0: Display & Layout + Zero-Cost GPU Visual Enhancers
@@ -384,6 +398,7 @@ private:
     QPushButton *m_viewContBtn = nullptr;
     QPushButton *m_viewWidthBtn = nullptr;
     QPushButton *m_viewHeightBtn = nullptr;
+    QPushButton *m_viewPanelBtn = nullptr;
     QPushButton *m_dirRtlBtn = nullptr;
     QPushButton *m_dirLtrBtn = nullptr;
     QLabel *m_zoomLabel = nullptr;
@@ -391,6 +406,7 @@ private:
     QPushButton *m_canvasBlackBtn = nullptr;
     QPushButton *m_canvasPaperBtn = nullptr;
     QPushButton *m_autoCropBtn = nullptr;
+    QPushButton *m_antiMoireBtn = nullptr;
     QPushButton *m_warmthBtn = nullptr;
     QPushButton *m_crispInkBtn = nullptr;
     QPushButton *m_spreadSplitBtn = nullptr;
@@ -406,15 +422,18 @@ private:
     QSlider *m_readerAccelSlider = nullptr;
     QLabel *m_readerAccelLabel = nullptr;
 
+    // Reader Sub 2: Live DP-1 Page Minimap + 2.5x Speech-Bubble Loupe
+    MangaLoupeWidget *m_loupeWidget = nullptr;
+
     // Ultra-Slim Bottom Page Progress Scrubber (18px)
     QSlider *m_pageSlider = nullptr;
     QLabel *m_pageScrubLabel = nullptr;
 
-    // True IPS LCD Backlight-Off Auto-Sleep Shield (0/255 LED off + first-tap wake swallow!)
-    QWidget *m_sleepShield = nullptr;
+    // Dark Trackpad First overlay (0/255 IPS backlight off, Tap/Swipe L/R turns page/panel + haptic,
+    // Vertical drag scrolls, Double-Tap wakes DP-1 UI!)
+    duoshared::DuoDarkTrackpad *m_darkTrackpad = nullptr;
     QTimer *m_readerIdleTimer = nullptr;
     bool m_deckAsleep = false;
-    int m_savedBottomBacklight = 30;
 
     // Mode 2: Settings
     QComboBox *m_settingsThemeCombo = nullptr;
@@ -431,6 +450,7 @@ private:
     QCheckBox *m_continuousChaptersChk = nullptr;
     QCheckBox *m_autoSleepChk = nullptr;
     QCheckBox *m_grayscaleChk = nullptr;
+    QCheckBox *m_antiMoireChk = nullptr;
     QCheckBox *m_mirrorTopChk = nullptr;
     QLabel *m_settingsScreenLabel = nullptr;
     QLabel *m_settingsAcctLabel = nullptr;
@@ -485,6 +505,17 @@ private:
     bool m_probingReadable = false;
     QString m_probingActiveKey;
     QVector<int> m_pendingExtDownloadRows;
+
+    // 1-Tap Cross-Source Migration state
+    bool m_migrateSearching = false;
+    bool m_migrateAwaitingDetail = false;
+    bool m_migrateSuppressDialog = false; // allows deterministic headless selftest migration
+    int m_migratePendingSuwayomi = 0;
+    KavitaSeries m_migrateSourceSeries;
+    double m_migrateTargetChapterNum = -1.0;
+    int m_migrateTargetPageRead = 0;
+    QVector<KavitaSeries> m_migrateCandidates;
+    KavitaSeries m_migrateChosenTarget;
 
     struct CoverTarget {
         QListWidget *list = nullptr;
@@ -557,6 +588,11 @@ private:
     void updateActiveLibraryHeaderLabel();
     void updateReaderTabVisibility();
     void syncSmoothScrollInputsToStage();
+    void syncLoupeWidget();
+    void triggerCrossSourceMigration();
+    void presentMigrationCandidatesDialog();
+    void applyMigrationToTarget(const KavitaSeries &target);
+    void finalizeMigrationWithChapters(const KavitaSeries &series, QVector<KavitaChapter> chapters);
 };
 
 } // namespace duomanga

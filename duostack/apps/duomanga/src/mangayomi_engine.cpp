@@ -1,4 +1,5 @@
 #include "mangayomi_engine.h"
+#include "duo_native_dom.h"
 #include "kavita_config.h"
 #include "mangayomi_shims.h"
 
@@ -673,6 +674,9 @@ private:
         JS_SetPropertyStr(m_ctx, global, "__duoPrefsDel",
                           JS_NewCFunction(m_ctx, &MangayomiWorker::jsPrefsDel, "__duoPrefsDel", 2));
         JS_FreeValue(m_ctx, global);
+
+        // Register native C++20 HTML5 DOM + CSS selector engine into QuickJS-NG (automatic JS fallback if unavailable)
+        duoshared::registerNativeDomToQuickJs(m_ctx);
 
         const char *shims = mangayomiRuntimeShimsJs();
         JSValue r = JS_Eval(m_ctx, shims, std::strlen(shims), "<mangayomi-shims>", JS_EVAL_TYPE_GLOBAL);

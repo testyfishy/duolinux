@@ -1,23 +1,42 @@
 #include "smooth_manga_canvas.h"
 
+#include <QBuffer>
 #include <QFont>
+#include <QImageReader>
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QPainter>
 #include <QSurfaceFormat>
 #include <QTimer>
+#include <QVector2D>
 #include <QVector3D>
 #include <QVector4D>
 #include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <vector>
 
 #ifndef GL_R8
 #define GL_R8 0x8229
 #endif
 #ifndef GL_RED
 #define GL_RED 0x1903
+#endif
+#ifndef GL_PIXEL_UNPACK_BUFFER
+#define GL_PIXEL_UNPACK_BUFFER 0x88EC
+#endif
+#ifndef GL_STREAM_DRAW
+#define GL_STREAM_DRAW 0x88E0
+#endif
+#ifndef GL_MAP_WRITE_BIT
+#define GL_MAP_WRITE_BIT 0x0002
+#endif
+#ifndef GL_MAP_INVALIDATE_BUFFER_BIT
+#define GL_MAP_INVALIDATE_BUFFER_BIT 0x0008
 #endif
 
 namespace duomanga {
@@ -36,8 +55,10 @@ constexpr const char *kVertShaderSrc =
     "    vUv = uUvRect.xy + aUv * uUvRect.zw;\n"
     "}\n";
 
-// Zero-CPU-cost Adreno 610 manga fragment shader:
+// Adreno 610 manga fragment shader:
 //   - uIsGray != 0: unpacks 1-byte GL_R8 grayscale texture directly to RGB (4x less VRAM & BW!)
+//   - uAntiMoire != 0: 4-tap Rotated-Grid Super-Sampling (RGSS) + trilinear mipmap eliminates
+//     halftone screentone shimmer when downscaling high-res scans onto 1200x675
 //   - uContrast != 1.0: crisp ink contrast expansion around mid-gray (sharpens faded scans!)
 //   - uTintRgb: calibrated warm night color-temperature matrix (6500K / 4500K / 3200K)
 constexpr const char *kFragShaderSrc =
@@ -48,10 +69,25 @@ constexpr const char *kFragShaderSrc =
     "uniform int uIsGray;\n"
     "uniform vec3 uTintRgb;\n"
     "uniform float uContrast;\n"
+    "uniform int uAntiMoire;\n"
+    "uniform vec2 uMoireStep;\n"
     "varying vec2 vUv;\n"
+    "vec3 sampleManga(vec2 uv) {\n"
+    "    vec4 s = texture2D(uTex, uv);\n"
+    "    return (uIsGray != 0) ? vec3(s.r, s.r, s.r) : s.rgb;\n"
+    "}\n"
     "void main() {\n"
-    "    vec4 s = texture2D(uTex, vUv);\n"
-    "    vec3 col = (uIsGray != 0) ? vec3(s.r, s.r, s.r) : s.rgb;\n"
+    "    vec3 col;\n"
+    "    if (uAntiMoire != 0) {\n"
+    "        vec2 o1 = vec2( 0.375, -0.125) * uMoireStep;\n"
+    "        vec2 o2 = vec2(-0.125, -0.375) * uMoireStep;\n"
+    "        vec2 o3 = vec2(-0.375,  0.125) * uMoireStep;\n"
+    "        vec2 o4 = vec2( 0.125,  0.375) * uMoireStep;\n"
+    "        col = 0.25 * (sampleManga(vUv + o1) + sampleManga(vUv + o2) +\n"
+    "                      sampleManga(vUv + o3) + sampleManga(vUv + o4));\n"
+    "    } else {\n"
+    "        col = sampleManga(vUv);\n"
+    "    }\n"
     "    if (uContrast > 1.001) {\n"
     "        col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);\n"
     "    }\n"
@@ -67,9 +103,104 @@ QVector3D tintForWarmth(MangaWarmthPreset p) {
     }
 }
 
+struct RawPanelBox {
+    int minX = 0;
+    int minY = 0;
+    int maxX = 0;
+    int maxY = 0;
+    int width() const { return maxX - minX + 1; }
+    int height() const { return maxY - minY + 1; }
+    int area() const { return width() * height(); }
+};
+
+void splitBoxByGutters(const std::vector<uint8_t> &mask, int gw, int gh,
+                       const RawPanelBox &box, int depth, std::vector<RawPanelBox> &out) {
+    if (depth >= 3 || (box.width() < gw * 0.22 && box.height() < gh * 0.22)) {
+        out.push_back(box);
+        return;
+    }
+
+    // Check horizontal gutter lines inside box (prefer splitting tall multi-row merges first)
+    if (box.height() > gh * 0.36) {
+        const int yStart = box.minY + std::max(4, box.height() / 7);
+        const int yEnd = box.maxY - std::max(4, box.height() / 7);
+        int bestRunY = -1;
+        int bestRunLen = 0;
+        int curRunStart = -1;
+        int curRunLen = 0;
+        const int maxAllowedInk = std::max(1, box.width() / 24);
+        for (int y = yStart; y <= yEnd; ++y) {
+            int ink = 0;
+            const uint8_t *row = mask.data() + y * gw;
+            for (int x = box.minX; x <= box.maxX; ++x)
+                ink += row[x];
+            if (ink <= maxAllowedInk) {
+                if (curRunStart < 0) curRunStart = y;
+                ++curRunLen;
+                if (curRunLen > bestRunLen) {
+                    bestRunLen = curRunLen;
+                    bestRunY = curRunStart + curRunLen / 2;
+                }
+            } else {
+                curRunStart = -1;
+                curRunLen = 0;
+            }
+        }
+        if (bestRunLen >= 2 && bestRunY > box.minY + 4 && bestRunY < box.maxY - 4) {
+            RawPanelBox top = box;
+            top.maxY = bestRunY - 1;
+            RawPanelBox bot = box;
+            bot.minY = bestRunY + 1;
+            splitBoxByGutters(mask, gw, gh, top, depth + 1, out);
+            splitBoxByGutters(mask, gw, gh, bot, depth + 1, out);
+            return;
+        }
+    }
+
+    // Check vertical gutter lines inside box
+    if (box.width() > gw * 0.42) {
+        const int xStart = box.minX + std::max(4, box.width() / 7);
+        const int xEnd = box.maxX - std::max(4, box.width() / 7);
+        int bestRunX = -1;
+        int bestRunLen = 0;
+        int curRunStart = -1;
+        int curRunLen = 0;
+        const int maxAllowedInk = std::max(1, box.height() / 24);
+        for (int x = xStart; x <= xEnd; ++x) {
+            int ink = 0;
+            for (int y = box.minY; y <= box.maxY; ++y)
+                ink += mask[y * gw + x];
+            if (ink <= maxAllowedInk) {
+                if (curRunStart < 0) curRunStart = x;
+                ++curRunLen;
+                if (curRunLen > bestRunLen) {
+                    bestRunLen = curRunLen;
+                    bestRunX = curRunStart + curRunLen / 2;
+                }
+            } else {
+                curRunStart = -1;
+                curRunLen = 0;
+            }
+        }
+        if (bestRunLen >= 2 && bestRunX > box.minX + 4 && bestRunX < box.maxX - 4) {
+            RawPanelBox left = box;
+            left.maxX = bestRunX - 1;
+            RawPanelBox right = box;
+            right.minX = bestRunX + 1;
+            splitBoxByGutters(mask, gw, gh, left, depth + 1, out);
+            splitBoxByGutters(mask, gw, gh, right, depth + 1, out);
+            return;
+        }
+    }
+
+    out.push_back(box);
+}
+
+} // namespace
+
 // Fast ARM64 NEON-vectorizable single-channel extractor for already-grayscale manga pages (R == G == B).
 // On little-endian ARM64, green is at byte offset +1 for RGB32/ARGB32/RGBA8888/RGBX8888 AND RGB888/BGR888!
-QImage extractGrayscaleFast(const QImage &src) {
+QImage SmoothMangaCanvas::extractGrayscaleFast(const QImage &src) {
     if (src.isNull())
         return {};
     const auto fmt = src.format();
@@ -107,7 +238,74 @@ QImage extractGrayscaleFast(const QImage &src) {
     return src.convertToFormat(QImage::Format_Grayscale8);
 }
 
-} // namespace
+DecodedMangaPage SmoothMangaCanvas::decodePageBytesOffThread(const QByteArray &bytes,
+                                                             bool allowGrayscaleFastPath,
+                                                             bool computeAutoCrop) {
+    DecodedMangaPage res;
+    if (bytes.isEmpty())
+        return res;
+    QElapsedTimer clk;
+    clk.start();
+
+    QBuffer buf;
+    buf.setData(bytes);
+    buf.open(QIODevice::ReadOnly);
+    QImageReader reader(&buf);
+    reader.setAutoTransform(true);
+    const QImage raw = reader.read();
+    if (raw.isNull())
+        return res;
+
+    res.origWidth = raw.width();
+    res.origHeight = raw.height();
+    res.isGrayscale = isImageGrayscaleFast(raw);
+    if (res.isGrayscale && allowGrayscaleFastPath) {
+        res.image = extractGrayscaleFast(raw);
+    } else {
+        res.image = (raw.format() == QImage::Format_RGBA8888)
+                        ? raw
+                        : raw.convertToFormat(QImage::Format_RGBA8888);
+    }
+    if (res.image.isNull())
+        return {};
+    res.cropNorm = computeAutoCrop ? detectContentCropNormalized(res.image)
+                                   : QRectF(0.0, 0.0, 1.0, 1.0);
+    res.decodeMs = static_cast<double>(clk.nsecsElapsed()) * 1e-6;
+    return res;
+}
+
+DecodedMangaPage SmoothMangaCanvas::decodePageFileOffThread(const QString &filePath,
+                                                            bool allowGrayscaleFastPath,
+                                                            bool computeAutoCrop) {
+    DecodedMangaPage res;
+    if (filePath.isEmpty())
+        return res;
+    QElapsedTimer clk;
+    clk.start();
+
+    QImageReader reader(filePath);
+    reader.setAutoTransform(true);
+    const QImage raw = reader.read();
+    if (raw.isNull())
+        return res;
+
+    res.origWidth = raw.width();
+    res.origHeight = raw.height();
+    res.isGrayscale = isImageGrayscaleFast(raw);
+    if (res.isGrayscale && allowGrayscaleFastPath) {
+        res.image = extractGrayscaleFast(raw);
+    } else {
+        res.image = (raw.format() == QImage::Format_RGBA8888)
+                        ? raw
+                        : raw.convertToFormat(QImage::Format_RGBA8888);
+    }
+    if (res.image.isNull())
+        return {};
+    res.cropNorm = computeAutoCrop ? detectContentCropNormalized(res.image)
+                                   : QRectF(0.0, 0.0, 1.0, 1.0);
+    res.decodeMs = static_cast<double>(clk.nsecsElapsed()) * 1e-6;
+    return res;
+}
 
 bool SmoothMangaCanvas::isImageGrayscaleFast(const QImage &img) {
     if (img.isNull() || img.width() <= 0 || img.height() <= 0)
@@ -252,6 +450,260 @@ QRectF SmoothMangaCanvas::detectContentCropNormalized(const QImage &img) {
     return QRectF(nx, ny, nw, nh);
 }
 
+QVector<QRectF> SmoothMangaCanvas::detectMangaPanels(const QImage &img, ReadingDirection dir) {
+    if (img.isNull() || img.width() < 48 || img.height() < 48)
+        return {QRectF(0.0, 0.0, 1.0, 1.0)};
+
+    const int srcW = img.width();
+    const int srcH = img.height();
+    const auto fmt = img.format();
+    int bpp = 0;
+    int gOff = 0;
+    if (fmt == QImage::Format_Grayscale8) {
+        bpp = 1;
+        gOff = 0;
+    } else if (fmt == QImage::Format_RGB888 || fmt == QImage::Format_BGR888) {
+        bpp = 3;
+        gOff = 1;
+    } else if (fmt == QImage::Format_RGB32 || fmt == QImage::Format_ARGB32 ||
+               fmt == QImage::Format_ARGB32_Premultiplied || fmt == QImage::Format_RGBA8888 ||
+               fmt == QImage::Format_RGBA8888_Premultiplied || fmt == QImage::Format_RGBX8888) {
+        bpp = 4;
+        gOff = 1;
+    }
+    const QImage fallbackGray = (bpp == 0) ? img.convertToFormat(QImage::Format_Grayscale8) : QImage();
+    const QImage &src = (bpp == 0) ? fallbackGray : img;
+    if (bpp == 0) {
+        if (src.isNull())
+            return {QRectF(0.0, 0.0, 1.0, 1.0)};
+        bpp = 1;
+        gOff = 0;
+    }
+
+    // 1. Fast direct-scanline downsample to ~180x270 (<0.2 ms on Cortex-A73/A53)
+    constexpr int gw = 180;
+    const int gh = std::clamp(static_cast<int>(std::lround(static_cast<double>(gw) * srcH / std::max(1, srcW))), 100, 270);
+    std::vector<uint8_t> lum(static_cast<size_t>(gw * gh));
+    for (int y = 0; y < gh; ++y) {
+        const int sy = std::min(srcH - 1, (y * srcH) / gh);
+        const uchar *line = src.constScanLine(sy) + gOff;
+        uint8_t *dst = lum.data() + y * gw;
+        for (int x = 0; x < gw; ++x) {
+            const int sx = std::min(srcW - 1, (x * srcW) / gw);
+            dst[x] = line[sx * bpp];
+        }
+    }
+
+    // 2. Estimate gutter luminance from inset perimeter (2% inset avoids thin border artifacts)
+    std::vector<uint8_t> borderSamples;
+    borderSamples.reserve(static_cast<size_t>((gw + gh) * 2));
+    const int insX = std::max(1, gw / 45);
+    const int insY = std::max(1, gh / 45);
+    for (int x = 0; x < gw; ++x) {
+        borderSamples.push_back(lum[static_cast<size_t>(insY * gw + x)]);
+        borderSamples.push_back(lum[static_cast<size_t>((gh - 1 - insY) * gw + x)]);
+    }
+    for (int y = 0; y < gh; ++y) {
+        borderSamples.push_back(lum[static_cast<size_t>(y * gw + insX)]);
+        borderSamples.push_back(lum[static_cast<size_t>(y * gw + (gw - 1 - insX))]);
+    }
+    std::nth_element(borderSamples.begin(),
+                     borderSamples.begin() + static_cast<ptrdiff_t>(borderSamples.size() / 2),
+                     borderSamples.end());
+    const int gutterLum = static_cast<int>(borderSamples[borderSamples.size() / 2]);
+
+    // 3. Binary content mask + full-span gutter projection strengthening
+    std::vector<uint8_t> mask(static_cast<size_t>(gw * gh), 0);
+    constexpr int kGutterTol = 12;
+    for (int i = 0; i < gw * gh; ++i) {
+        if (std::abs(static_cast<int>(lum[static_cast<size_t>(i)]) - gutterLum) > kGutterTol)
+            mask[static_cast<size_t>(i)] = 1;
+    }
+
+    // Clear near-empty full-span rows/cols (>=96% gutter) to break 1px noise bridges
+    const int rowMaxInk = std::max(1, gw / 25);
+    for (int y = 0; y < gh; ++y) {
+        int ink = 0;
+        uint8_t *row = mask.data() + y * gw;
+        for (int x = 0; x < gw; ++x)
+            ink += row[x];
+        if (ink <= rowMaxInk)
+            std::memset(row, 0, static_cast<size_t>(gw));
+    }
+    const int colMaxInk = std::max(1, gh / 25);
+    for (int x = 0; x < gw; ++x) {
+        int ink = 0;
+        for (int y = 0; y < gh; ++y)
+            ink += mask[static_cast<size_t>(y * gw + x)];
+        if (ink <= colMaxInk) {
+            for (int y = 0; y < gh; ++y)
+                mask[static_cast<size_t>(y * gw + x)] = 0;
+        }
+    }
+
+    // 4. Connected-component bounding boxes (division-free 4-connected flat-queue BFS)
+    std::vector<uint8_t> visited(static_cast<size_t>(gw * gh), 0);
+    std::vector<uint32_t> queue;
+    queue.reserve(static_cast<size_t>(gw * gh));
+    std::vector<RawPanelBox> rawBoxes;
+
+    const int minW = std::max(10, static_cast<int>(gw * 0.09));
+    const int minH = std::max(10, static_cast<int>(gh * 0.06));
+    const int minArea = std::max(120, static_cast<int>(gw * gh * 0.015));
+
+    const uint8_t *maskData = mask.data();
+    uint8_t *visData = visited.data();
+    for (int y = 0; y < gh; ++y) {
+        const int rowOff = y * gw;
+        for (int x = 0; x < gw; ++x) {
+            const int startIdx = rowOff + x;
+            if (!maskData[startIdx] || visData[startIdx])
+                continue;
+            visData[startIdx] = 1;
+            queue.clear();
+            queue.push_back((static_cast<uint32_t>(y) << 16) | static_cast<uint32_t>(x));
+            int minX = x, maxX = x, minY = y, maxY = y;
+            size_t head = 0;
+            while (head < queue.size()) {
+                const uint32_t packed = queue[head++];
+                const int cx = static_cast<int>(packed & 0xFFFFu);
+                const int cy = static_cast<int>(packed >> 16);
+                const int idx = cy * gw + cx;
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+
+                if (cx > 0) {
+                    const int n = idx - 1;
+                    if (maskData[n] && !visData[n]) {
+                        visData[n] = 1;
+                        queue.push_back((static_cast<uint32_t>(cy) << 16) | static_cast<uint32_t>(cx - 1));
+                    }
+                }
+                if (cx + 1 < gw) {
+                    const int n = idx + 1;
+                    if (maskData[n] && !visData[n]) {
+                        visData[n] = 1;
+                        queue.push_back((static_cast<uint32_t>(cy) << 16) | static_cast<uint32_t>(cx + 1));
+                    }
+                }
+                if (cy > 0) {
+                    const int n = idx - gw;
+                    if (maskData[n] && !visData[n]) {
+                        visData[n] = 1;
+                        queue.push_back((static_cast<uint32_t>(cy - 1) << 16) | static_cast<uint32_t>(cx));
+                    }
+                }
+                if (cy + 1 < gh) {
+                    const int n = idx + gw;
+                    if (maskData[n] && !visData[n]) {
+                        visData[n] = 1;
+                        queue.push_back((static_cast<uint32_t>(cy + 1) << 16) | static_cast<uint32_t>(cx));
+                    }
+                }
+            }
+            RawPanelBox b{minX, minY, maxX, maxY};
+            if (b.width() >= minW && b.height() >= minH && b.area() >= minArea)
+                rawBoxes.push_back(b);
+        }
+    }
+
+    // 5. Split any accidentally bridged giant boxes along clean interior gutters
+    std::vector<RawPanelBox> splitBoxes;
+    splitBoxes.reserve(rawBoxes.size() + 4);
+    for (const auto &b : rawBoxes)
+        splitBoxByGutters(mask, gw, gh, b, 0, splitBoxes);
+
+    // 6. Absorb sub-components nested inside larger framed panels (>62% overlap)
+    std::sort(splitBoxes.begin(), splitBoxes.end(),
+              [](const RawPanelBox &a, const RawPanelBox &b) { return a.area() > b.area(); });
+    std::vector<RawPanelBox> merged;
+    for (const auto &b : splitBoxes) {
+        if (b.width() < minW || b.height() < minH || b.area() < minArea)
+            continue;
+        bool absorbed = false;
+        for (auto &keep : merged) {
+            const int ix0 = std::max(keep.minX, b.minX);
+            const int iy0 = std::max(keep.minY, b.minY);
+            const int ix1 = std::min(keep.maxX, b.maxX);
+            const int iy1 = std::min(keep.maxY, b.maxY);
+            if (ix1 >= ix0 && iy1 >= iy0) {
+                const int inter = (ix1 - ix0 + 1) * (iy1 - iy0 + 1);
+                if (inter >= static_cast<int>(b.area() * 0.62)) {
+                    keep.minX = std::min(keep.minX, b.minX);
+                    keep.minY = std::min(keep.minY, b.minY);
+                    keep.maxX = std::max(keep.maxX, b.maxX);
+                    keep.maxY = std::max(keep.maxY, b.maxY);
+                    absorbed = true;
+                    break;
+                }
+            }
+        }
+        if (!absorbed)
+            merged.push_back(b);
+    }
+
+    if (merged.empty())
+        return {detectContentCropNormalized(img)};
+
+    // 7. Sort in authentic manga/comic reading order (row-banded top-to-bottom, RTL or LTR within band)
+    std::sort(merged.begin(), merged.end(),
+              [](const RawPanelBox &a, const RawPanelBox &b) { return a.minY < b.minY; });
+
+    struct RowBand {
+        int topY = 0;
+        int botY = 0;
+        std::vector<RawPanelBox> items;
+    };
+    std::vector<RowBand> bands;
+    for (const auto &b : merged) {
+        bool placed = false;
+        for (auto &band : bands) {
+            const int ovTop = std::max(band.topY, b.minY);
+            const int ovBot = std::min(band.botY, b.maxY);
+            const int ovH = std::max(0, ovBot - ovTop + 1);
+            const int minBandH = std::min(band.botY - band.topY + 1, b.height());
+            if (ovH >= static_cast<int>(minBandH * 0.35)) {
+                band.items.push_back(b);
+                band.topY = std::min(band.topY, b.minY);
+                band.botY = std::max(band.botY, b.maxY);
+                placed = true;
+                break;
+            }
+        }
+        if (!placed)
+            bands.push_back(RowBand{b.minY, b.maxY, {b}});
+    }
+
+    std::sort(bands.begin(), bands.end(),
+              [](const RowBand &a, const RowBand &b) { return a.topY < b.topY; });
+
+    QVector<QRectF> panels;
+    panels.reserve(static_cast<int>(merged.size()));
+    const double padX = 0.015;
+    const double padY = 0.012;
+    for (auto &band : bands) {
+        std::sort(band.items.begin(), band.items.end(), [dir](const RawPanelBox &a, const RawPanelBox &b) {
+            const double ca = 0.5 * (a.minX + a.maxX);
+            const double cb = 0.5 * (b.minX + b.maxX);
+            return (dir == ReadingDirection::Rtl) ? (ca > cb) : (ca < cb);
+        });
+        for (const auto &b : band.items) {
+            const double x0 = std::max(0.0, static_cast<double>(b.minX) / gw - padX);
+            const double y0 = std::max(0.0, static_cast<double>(b.minY) / gh - padY);
+            const double x1 = std::min(1.0, static_cast<double>(b.maxX + 1) / gw + padX);
+            const double y1 = std::min(1.0, static_cast<double>(b.maxY + 1) / gh + padY);
+            if (x1 - x0 > 0.05 && y1 - y0 > 0.04)
+                panels.append(QRectF(x0, y0, x1 - x0, y1 - y0));
+        }
+    }
+
+    if (panels.isEmpty())
+        panels.append(detectContentCropNormalized(img));
+    return panels;
+}
+
 SmoothMangaCanvas::SmoothMangaCanvas(QWidget *parent)
     : QOpenGLWidget(parent) {
     QSurfaceFormat fmt = format();
@@ -287,6 +739,11 @@ SmoothMangaCanvas::~SmoothMangaCanvas() {
     if (m_glReady && context()) {
         makeCurrent();
         clearAllGpuTextures();
+        if (m_supportsGles3 && m_pboRing[0] != 0) {
+            glDeleteBuffers(kPboRingSize, m_pboRing);
+            for (int i = 0; i < kPboRingSize; ++i)
+                m_pboRing[i] = 0;
+        }
         doneCurrent();
     }
 }
@@ -309,6 +766,9 @@ void SmoothMangaCanvas::setReadingDirection(ReadingDirection dir) {
     if (m_direction == dir)
         return;
     m_direction = dir;
+    m_pagePanels.clear();
+    if (m_viewMode == MangaViewMode::PanelFlow)
+        syncPanelTargetForCurrentPage(false);
     update();
 }
 
@@ -324,6 +784,42 @@ void SmoothMangaCanvas::setAutoCropMargins(bool enabled) {
     }
     recomputeLayout(m_viewMode == MangaViewMode::ContinuousScroll, pageIndexAtViewportCenter());
     update();
+}
+
+void SmoothMangaCanvas::setAntiMoireFilter(bool enabled) {
+    if (m_antiMoireFilter == enabled)
+        return;
+    m_antiMoireFilter = enabled;
+    if (m_glReady && context() && m_supportsGles3) {
+        const bool alreadyCur = (QOpenGLContext::currentContext() == context());
+        if (!alreadyCur)
+            makeCurrent();
+        for (auto it = m_gpuPages.begin(); it != m_gpuPages.end(); ++it) {
+            if (it.value().isMessage)
+                continue;
+            for (const auto &sl : it.value().slices) {
+                if (sl.texId == 0)
+                    continue;
+                glBindTexture(GL_TEXTURE_2D, sl.texId);
+                if (enabled && !it.value().hasMipmaps)
+                    glGenerateMipmap(GL_TEXTURE_2D);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                (enabled && (it.value().hasMipmaps || m_supportsGles3))
+                                    ? GL_LINEAR_MIPMAP_LINEAR
+                                    : GL_LINEAR);
+            }
+            if (enabled)
+                it.value().hasMipmaps = true;
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (!alreadyCur)
+            doneCurrent();
+    }
+    update();
+}
+
+void SmoothMangaCanvas::setPboUploadEnabled(bool enabled) {
+    m_pboUploadEnabled = enabled;
 }
 
 void SmoothMangaCanvas::setWarmthPreset(MangaWarmthPreset preset) {
@@ -358,7 +854,7 @@ void SmoothMangaCanvas::setGrayscaleFastPath(bool enabled) {
 }
 
 bool SmoothMangaCanvas::isPageSpread(int pageIndex) const {
-    if (!m_smartSpreadSplit || m_viewMode == MangaViewMode::ContinuousScroll)
+    if (!m_smartSpreadSplit || m_viewMode == MangaViewMode::ContinuousScroll || m_viewMode == MangaViewMode::PanelFlow)
         return false;
     const auto it = m_pageImages.constFind(pageIndex);
     if (it == m_pageImages.cend() || it.value().width() <= 0 || it.value().height() <= 0)
@@ -394,7 +890,114 @@ bool SmoothMangaCanvas::stepSpreadHalf(int logicalDelta) {
     return false;
 }
 
+QVector<QRectF> SmoothMangaCanvas::panelsForPage(int pageIndex) {
+    auto cached = m_pagePanels.constFind(pageIndex);
+    if (cached != m_pagePanels.cend())
+        return cached.value();
+    const auto imgIt = m_pageImages.constFind(pageIndex);
+    if (imgIt == m_pageImages.cend() || imgIt.value().isNull())
+        return {QRectF(0.0, 0.0, 1.0, 1.0)};
+    const QVector<QRectF> panels = detectMangaPanels(imgIt.value(), m_direction);
+    m_pagePanels.insert(pageIndex, panels);
+    return panels;
+}
+
+int SmoothMangaCanvas::currentPagePanelCount() {
+    return panelsForPage(m_singlePageIdx).size();
+}
+
+void SmoothMangaCanvas::syncPanelTargetForCurrentPage(bool animate) {
+    const QVector<QRectF> panels = panelsForPage(m_singlePageIdx);
+    const int count = std::max(1, static_cast<int>(panels.size()));
+    if (m_pendingStartAtLastPanel) {
+        m_currentPanelIdx = count - 1;
+        m_pendingStartAtLastPanel = false;
+    } else {
+        m_currentPanelIdx = std::clamp(m_currentPanelIdx, 0, count - 1);
+    }
+    const QRectF target = panels.isEmpty() ? QRectF(0.0, 0.0, 1.0, 1.0) : panels.at(m_currentPanelIdx);
+    if (animate && m_panelCurrUv.width() > 0.01 && m_panelCurrUv.height() > 0.01) {
+        m_panelStartUv = m_panelCurrUv;
+        m_panelTargetUv = target;
+        m_panelAnimSec = 0.0;
+        m_panelAnimating = true;
+        ensureAnimationRunning();
+    } else {
+        m_panelCurrUv = target;
+        m_panelStartUv = target;
+        m_panelTargetUv = target;
+        m_panelAnimating = false;
+        m_panelAnimSec = 0.0;
+        recomputeLayout(false, -1);
+        update();
+    }
+    Q_EMIT panelStateChanged(m_singlePageIdx, m_currentPanelIdx, count);
+}
+
+void SmoothMangaCanvas::setCurrentPanel(int panelIdx, bool animate) {
+    const QVector<QRectF> panels = panelsForPage(m_singlePageIdx);
+    const int count = std::max(1, static_cast<int>(panels.size()));
+    m_currentPanelIdx = std::clamp(panelIdx, 0, count - 1);
+    m_pendingStartAtLastPanel = false;
+    syncPanelTargetForCurrentPage(animate);
+}
+
+bool SmoothMangaCanvas::stepPanel(int logicalDelta) {
+    if (m_viewMode != MangaViewMode::PanelFlow)
+        return false;
+    const QVector<QRectF> panels = panelsForPage(m_singlePageIdx);
+    if (panels.size() <= 1)
+        return false;
+    const int next = m_currentPanelIdx + ((logicalDelta >= 0) ? 1 : -1);
+    if (next < 0 || next >= panels.size())
+        return false;
+    setCurrentPanel(next, true);
+    return true;
+}
+
+void SmoothMangaCanvas::focusNormalizedPoint(const QPointF &normPt, int panelIdx) {
+    const double nx = std::clamp(normPt.x(), 0.0, 1.0);
+    const double ny = std::clamp(normPt.y(), 0.0, 1.0);
+    if (m_viewMode == MangaViewMode::PanelFlow) {
+        if (panelIdx >= 0) {
+            setCurrentPanel(panelIdx, true);
+            return;
+        }
+        const QVector<QRectF> panels = panelsForPage(m_singlePageIdx);
+        for (int i = 0; i < panels.size(); ++i) {
+            if (panels[i].contains(QPointF(nx, ny))) {
+                setCurrentPanel(i, true);
+                return;
+            }
+        }
+        // Center a smooth 50% zoom box around tapped point if outside detected panel
+        const double bw = 0.55;
+        const double bh = 0.45;
+        const double rx = std::clamp(nx - bw * 0.5, 0.0, 1.0 - bw);
+        const double ry = std::clamp(ny - bh * 0.5, 0.0, 1.0 - bh);
+        m_panelStartUv = m_panelCurrUv;
+        m_panelTargetUv = QRectF(rx, ry, bw, bh);
+        m_panelAnimSec = 0.0;
+        m_panelAnimating = true;
+        ensureAnimationRunning();
+        return;
+    }
+
+    const int pageIdx = (m_viewMode == MangaViewMode::ContinuousScroll) ? pageIndexAtViewportCenter() : m_singlePageIdx;
+    const int slotIdx = (m_viewMode == MangaViewMode::ContinuousScroll) ? pageIdx : 0;
+    if (slotIdx >= 0 && slotIdx < m_slots.size()) {
+        const auto &slot = m_slots[slotIdx];
+        const double targetX = nx * slot.width - static_cast<double>(width()) * 0.5;
+        const double targetY = slot.topY + ny * slot.height - static_cast<double>(height()) * 0.5;
+        setScrollPos(targetX, targetY, true);
+    }
+}
+
 QRectF SmoothMangaCanvas::effectiveUvRectForPage(int pageIndex) const {
+    if (m_viewMode == MangaViewMode::PanelFlow && pageIndex == m_singlePageIdx) {
+        if (m_panelCurrUv.width() > 0.01 && m_panelCurrUv.height() > 0.01)
+            return m_panelCurrUv;
+    }
     QRectF r = m_autoCropMargins ? m_pageCropNorm.value(pageIndex, QRectF(0.0, 0.0, 1.0, 1.0))
                                  : QRectF(0.0, 0.0, 1.0, 1.0);
     if (m_viewMode != MangaViewMode::ContinuousScroll && isPageSpread(pageIndex)) {
@@ -418,9 +1021,16 @@ void SmoothMangaCanvas::setChapterLayout(int pageCount, MangaViewMode mode, int 
     m_viewMode = mode;
     m_zoomPercent = newZoom;
     m_singlePageIdx = newSingle;
-    if (modeChanged)
+    if (modeChanged) {
         m_spreadHalf = 0;
+        m_currentPanelIdx = 0;
+        m_pendingStartAtLastPanel = false;
+        m_panelAnimating = false;
+    }
 
+    if (m_viewMode == MangaViewMode::PanelFlow) {
+        syncPanelTargetForCurrentPage(false);
+    }
     if (modeChanged || zoomChanged || countChanged) {
         recomputeLayout(zoomChanged && !modeChanged && m_viewMode == MangaViewMode::ContinuousScroll, newSingle);
     }
@@ -437,16 +1047,36 @@ void SmoothMangaCanvas::setPageImageRaw(int pageIndex, const QImage &image) {
     if (pageIndex < 0 || image.isNull())
         return;
 
-    const bool isGray = isImageGrayscaleFast(image);
-    const QImage stored = (isGray && m_grayscaleFastPath)
-                              ? extractGrayscaleFast(image)
-                              : ((image.format() == QImage::Format_RGBA8888)
-                                     ? image
-                                     : image.convertToFormat(QImage::Format_RGBA8888));
+    DecodedMangaPage decoded;
+    decoded.origWidth = image.width();
+    decoded.origHeight = image.height();
+    decoded.isGrayscale = isImageGrayscaleFast(image);
+    decoded.image = (decoded.isGrayscale && m_grayscaleFastPath)
+                        ? extractGrayscaleFast(image)
+                        : ((image.format() == QImage::Format_RGBA8888)
+                               ? image
+                               : image.convertToFormat(QImage::Format_RGBA8888));
+    if (decoded.image.isNull())
+        return;
+    decoded.cropNorm = m_autoCropMargins ? detectContentCropNormalized(decoded.image)
+                                         : QRectF(0.0, 0.0, 1.0, 1.0);
+    setPageDecoded(pageIndex, decoded);
+}
+
+void SmoothMangaCanvas::setPageDecoded(int pageIndex, const DecodedMangaPage &decoded) {
+    if (pageIndex < 0 || !decoded.isValid())
+        return;
+
+    const bool isGray = decoded.isGrayscale;
+    QImage stored = decoded.image;
+    if (isGray && m_grayscaleFastPath && stored.format() != QImage::Format_Grayscale8)
+        stored = extractGrayscaleFast(stored);
+    else if ((!isGray || !m_grayscaleFastPath) && stored.format() != QImage::Format_RGBA8888)
+        stored = stored.convertToFormat(QImage::Format_RGBA8888);
     if (stored.isNull())
         return;
 
-    const QRectF crop = m_autoCropMargins ? detectContentCropNormalized(stored) : QRectF(0.0, 0.0, 1.0, 1.0);
+    const QRectF crop = m_autoCropMargins ? decoded.cropNorm : QRectF(0.0, 0.0, 1.0, 1.0);
     const double areaGainPct = (crop.width() * crop.height() > 0.05)
                                    ? ((1.0 / (crop.width() * crop.height())) - 1.0) * 100.0
                                    : 0.0;
@@ -459,6 +1089,7 @@ void SmoothMangaCanvas::setPageImageRaw(int pageIndex, const QImage &image) {
     m_pageMessages.remove(pageIndex);
     m_pageImages.insert(pageIndex, stored);
     m_pageCropNorm.insert(pageIndex, crop);
+    m_pagePanels.remove(pageIndex);
     m_pageIsGray.insert(pageIndex, isGray);
     deleteGpuPage(pageIndex);
 
@@ -467,11 +1098,16 @@ void SmoothMangaCanvas::setPageImageRaw(int pageIndex, const QImage &image) {
             const int k = it.key();
             it = m_pageImages.erase(it);
             m_pageCropNorm.remove(k);
+            m_pagePanels.remove(k);
             m_pageIsGray.remove(k);
             deleteGpuPage(k);
         } else {
             ++it;
         }
+    }
+
+    if (m_viewMode == MangaViewMode::PanelFlow && pageIndex == m_singlePageIdx) {
+        syncPanelTargetForCurrentPage(false);
     }
 
     recomputeLayout(false, -1);
@@ -493,11 +1129,18 @@ void SmoothMangaCanvas::setPageMessage(int pageIndex, const QString &message) {
     update();
 }
 
-void SmoothMangaCanvas::setCurrentSinglePage(int pageIndex) {
+void SmoothMangaCanvas::setCurrentSinglePage(int pageIndex, bool startAtLastPanel) {
     const int clamped = std::clamp(pageIndex, 0, std::max(0, m_pageCount - 1));
     m_singlePageIdx = clamped;
     m_spreadHalf = 0;
-    if (m_viewMode != MangaViewMode::ContinuousScroll) {
+    m_currentPanelIdx = 0;
+    m_pendingStartAtLastPanel = startAtLastPanel;
+    if (m_viewMode == MangaViewMode::PanelFlow) {
+        syncPanelTargetForCurrentPage(false);
+        m_scrollX = 0.0;
+        m_scrollY = 0.0;
+        update();
+    } else if (m_viewMode != MangaViewMode::ContinuousScroll) {
         recomputeLayout(false, -1);
         m_scrollX = 0.0;
         m_scrollY = 0.0;
@@ -509,12 +1152,19 @@ void SmoothMangaCanvas::clearAllPages() {
     stopMotion();
     m_pageImages.clear();
     m_pageCropNorm.clear();
+    m_pagePanels.clear();
     m_pageIsGray.clear();
     m_pageMessages.clear();
     m_slots.clear();
     m_pageCount = 0;
     m_singlePageIdx = 0;
     m_spreadHalf = 0;
+    m_currentPanelIdx = 0;
+    m_pendingStartAtLastPanel = false;
+    m_panelCurrUv = QRectF(0.0, 0.0, 1.0, 1.0);
+    m_panelStartUv = m_panelCurrUv;
+    m_panelTargetUv = m_panelCurrUv;
+    m_panelAnimating = false;
     m_totalWidth = 0.0;
     m_totalHeight = 0.0;
     m_scrollX = 0.0;
@@ -681,6 +1331,8 @@ void SmoothMangaCanvas::resetPerfStats() {
     m_perfTotalUploadMs = 0.0;
     m_perfUploadedPages = 0;
     m_perfGrayscalePages = 0;
+    m_perfPboUploads = 0;
+    m_perfMipmapPages = 0;
     m_perfCropGainSum = 0.0;
     m_perfCropCount = 0;
 }
@@ -695,6 +1347,8 @@ MangaScrollPerfStats SmoothMangaCanvas::perfStats() const {
     s.totalUploadMs = m_perfTotalUploadMs;
     s.uploadedPages = m_perfUploadedPages;
     s.grayscalePages = m_perfGrayscalePages;
+    s.pboUploads = m_perfPboUploads;
+    s.mipmapPages = m_perfMipmapPages;
     for (auto it = m_gpuPages.cbegin(); it != m_gpuPages.cend(); ++it)
         s.totalVramBytes += it.value().vramBytes;
     s.avgCropGainPct = (m_perfCropCount > 0) ? (m_perfCropGainSum / static_cast<double>(m_perfCropCount)) : 0.0;
@@ -727,6 +1381,12 @@ void SmoothMangaCanvas::recomputeLayout(bool preserveFocusPage, int anchorPage) 
         const double srcH = (it != m_pageImages.cend() && it.value().height() > 0)
                                 ? (static_cast<double>(it.value().height()) * uv.height())
                                 : 1140.0;
+        if (m_viewMode == MangaViewMode::PanelFlow) {
+            const double maxW = std::max(320.0, (vpW - 16.0) * zoom);
+            const double maxH = std::max(240.0, (vpH - 12.0) * zoom);
+            const double scale = std::min(maxW / std::max(1.0, srcW), maxH / std::max(1.0, srcH));
+            return QSizeF(srcW * scale, srcH * scale);
+        }
         if (m_viewMode == MangaViewMode::FitHeight) {
             const double targetH = std::max(240.0, vpH * zoom);
             const double targetW = targetH * (srcW / std::max(1.0, srcH));
@@ -862,14 +1522,18 @@ void SmoothMangaCanvas::uploadImageToEntry(const QImage &img, bool isGray, PageG
     entry.lastUsedFrame = m_frameSeq;
 
     const bool useR8 = (!isMessage && isGray && m_grayscaleFastPath && m_supportsR8);
+    const bool useMipmaps = (!isMessage && m_antiMoireFilter && m_supportsGles3);
+    const bool usePbo = (m_supportsGles3 && m_pboUploadEnabled && m_pboRing[0] != 0);
     entry.isGrayscale = useR8;
+    entry.hasMipmaps = useMipmaps;
 
     const QImage ready = useR8
-                             ? ((img.format() == QImage::Format_Grayscale8) ? img : img.convertToFormat(QImage::Format_Grayscale8))
+                             ? ((img.format() == QImage::Format_Grayscale8) ? img : extractGrayscaleFast(img))
                              : ((img.format() == QImage::Format_RGBA8888) ? img : img.convertToFormat(QImage::Format_RGBA8888));
 
     const int w = ready.width();
     const int totalH = ready.height();
+    bool anyPboUsed = false;
     for (int y = 0; y < totalH; y += kMaxSlicePx) {
         const int sliceH = std::min(kMaxSlicePx, totalH - y);
         const QImage sub = (y == 0 && sliceH == totalH)
@@ -878,34 +1542,66 @@ void SmoothMangaCanvas::uploadImageToEntry(const QImage &img, bool isGray, PageG
         GLuint texId = 0;
         glGenTextures(1, &texId);
         glBindTexture(GL_TEXTURE_2D, texId);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                        useMipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        quint64 sliceVram = 0;
-        if (useR8) {
-            // Single-channel 1-Bpp GL_R8 upload: 4x smaller in VRAM & 4x less LPDDR4X memory bandwidth!
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            // QImage scanlines are 32-bit aligned; pack tight if bytesPerLine != width
-            if (sub.bytesPerLine() == sub.width()) {
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, sub.width(), sub.height(), 0,
-                             GL_RED, GL_UNSIGNED_BYTE, sub.constBits());
+
+        const int bpp = useR8 ? 1 : 4;
+        const GLint internalFmt = useR8 ? GL_R8 : GL_RGBA;
+        const GLenum pixelFmt = useR8 ? GL_RED : GL_RGBA;
+        const qsizetype tightRowBytes = static_cast<qsizetype>(sub.width()) * bpp;
+        const qsizetype byteCount = tightRowBytes * sub.height();
+        glPixelStorei(GL_UNPACK_ALIGNMENT, useR8 ? 1 : 4);
+
+        bool uploadedViaPbo = false;
+        if (usePbo && byteCount > 0) {
+            const GLuint pbo = m_pboRing[m_pboCursor];
+            m_pboCursor = (m_pboCursor + 1) % kPboRingSize;
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+            // Orphan previous buffer storage so Adreno 610 DMA runs asynchronously with zero CPU stall
+            glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_DRAW);
+            void *mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(byteCount),
+                                            GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+            if (mapped) {
+                auto *dst = static_cast<uchar *>(mapped);
+                if (sub.bytesPerLine() == tightRowBytes) {
+                    std::memcpy(dst, sub.constBits(), static_cast<size_t>(byteCount));
+                } else {
+                    for (int row = 0; row < sub.height(); ++row)
+                        std::memcpy(dst + row * tightRowBytes, sub.constScanLine(row), static_cast<size_t>(tightRowBytes));
+                }
+                glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+                glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, sub.width(), sub.height(), 0,
+                             pixelFmt, GL_UNSIGNED_BYTE, nullptr);
+                uploadedViaPbo = true;
+                anyPboUsed = true;
+            }
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        }
+
+        if (!uploadedViaPbo) {
+            if (sub.bytesPerLine() == tightRowBytes) {
+                glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, sub.width(), sub.height(), 0,
+                             pixelFmt, GL_UNSIGNED_BYTE, sub.constBits());
             } else {
                 QByteArray tight;
-                tight.resize(sub.width() * sub.height());
+                tight.resize(byteCount);
                 for (int row = 0; row < sub.height(); ++row)
-                    std::memcpy(tight.data() + row * sub.width(), sub.constScanLine(row), static_cast<size_t>(sub.width()));
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, sub.width(), sub.height(), 0,
-                             GL_RED, GL_UNSIGNED_BYTE, tight.constData());
+                    std::memcpy(tight.data() + row * tightRowBytes, sub.constScanLine(row), static_cast<size_t>(tightRowBytes));
+                glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, sub.width(), sub.height(), 0,
+                             pixelFmt, GL_UNSIGNED_BYTE, tight.constData());
             }
-            sliceVram = static_cast<quint64>(sub.width()) * static_cast<quint64>(sub.height());
-        } else {
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sub.width(), sub.height(), 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, sub.constBits());
-            sliceVram = static_cast<quint64>(sub.width()) * static_cast<quint64>(sub.height()) * 4ULL;
         }
+
+        if (useMipmaps)
+            glGenerateMipmap(GL_TEXTURE_2D);
+
         glBindTexture(GL_TEXTURE_2D, 0);
+        quint64 sliceVram = static_cast<quint64>(byteCount);
+        if (useMipmaps)
+            sliceVram += sliceVram / 3ULL; // Mipmap pyramid adds ~33% VRAM
         entry.vramBytes += sliceVram;
         entry.slices.append(TextureSlice{texId, y, sliceH, sub.width(), sliceVram});
     }
@@ -915,6 +1611,10 @@ void SmoothMangaCanvas::uploadImageToEntry(const QImage &img, bool isGray, PageG
         ++m_perfUploadedPages;
         if (useR8)
             ++m_perfGrayscalePages;
+        if (anyPboUsed)
+            ++m_perfPboUploads;
+        if (useMipmaps)
+            ++m_perfMipmapPages;
     }
 }
 
@@ -950,7 +1650,7 @@ SmoothMangaCanvas::PageGpuEntry *SmoothMangaCanvas::ensurePageTexture(int pageIn
 bool SmoothMangaCanvas::hasActiveScrollDriver() const {
     return m_touchDown || m_dpadDirY != 0 ||
            std::fabs(m_stickX) >= 0.16 || std::fabs(m_stickY) >= 0.16 ||
-           m_autoScrollEnabled;
+           m_autoScrollEnabled || m_panelAnimating;
 }
 
 void SmoothMangaCanvas::ensureAnimationRunning() {
@@ -979,6 +1679,27 @@ void SmoothMangaCanvas::stepScrollPhysics() {
             m_perfMaxMs = rawMs;
         if (rawMs > 24.0)
             ++m_perfDropped;
+    }
+
+    if (m_panelAnimating) {
+        m_panelAnimSec += dtSec;
+        const double t = std::clamp(m_panelAnimSec / kPanelAnimDurationSec, 0.0, 1.0);
+        // Smooth cubic ease-out GPU camera glide between manga panels
+        const double ease = 1.0 - std::pow(1.0 - t, 3.0);
+        const auto lerp = [ease](double a, double b) { return a + (b - a) * ease; };
+        m_panelCurrUv = QRectF(
+            lerp(m_panelStartUv.x(), m_panelTargetUv.x()),
+            lerp(m_panelStartUv.y(), m_panelTargetUv.y()),
+            lerp(m_panelStartUv.width(), m_panelTargetUv.width()),
+            lerp(m_panelStartUv.height(), m_panelTargetUv.height()));
+        recomputeLayout(false, -1);
+        if (t >= 1.0) {
+            m_panelCurrUv = m_panelTargetUv;
+            m_panelAnimating = false;
+            m_panelAnimSec = 0.0;
+            recomputeLayout(false, -1);
+        }
+        return;
     }
 
     if (m_touchDown)
@@ -1084,8 +1805,14 @@ void SmoothMangaCanvas::stepScrollPhysics() {
 void SmoothMangaCanvas::initializeGL() {
     initializeOpenGLFunctions();
     const auto fmt = context() ? context()->format() : QSurfaceFormat{};
-    // OpenGL ES 3.0+ (Adreno 610 Freedreno is GLES 3.2!) or desktop GL 3.0+ supports GL_R8 natively
-    m_supportsR8 = (fmt.majorVersion() >= 3);
+    // OpenGL ES 3.0+ (Adreno 610 Freedreno is GLES 3.2!) or desktop GL 3.0+ supports GL_R8, PBOs & NPOT mipmaps natively
+    m_supportsGles3 = (fmt.majorVersion() >= 3);
+    m_supportsR8 = m_supportsGles3;
+
+    if (m_supportsGles3 && m_pboRing[0] == 0) {
+        glGenBuffers(kPboRingSize, m_pboRing);
+        m_pboCursor = 0;
+    }
 
     m_prog.removeAllShaders();
     m_prog.addShaderFromSourceCode(QOpenGLShader::Vertex, kVertShaderSrc);
@@ -1099,6 +1826,8 @@ void SmoothMangaCanvas::initializeGL() {
     m_unifIsGray = m_prog.uniformLocation("uIsGray");
     m_unifTint = m_prog.uniformLocation("uTintRgb");
     m_unifContrast = m_prog.uniformLocation("uContrast");
+    m_unifAntiMoire = m_prog.uniformLocation("uAntiMoire");
+    m_unifMoireStep = m_prog.uniformLocation("uMoireStep");
     m_glReady = m_prog.isLinked();
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
@@ -1219,6 +1948,18 @@ void SmoothMangaCanvas::paintGL() {
             const float ndcW = static_cast<float>(2.0 * pagePhysW / static_cast<double>(physViewW));
             const float ndcTop = 1.0f - static_cast<float>(2.0 * slTopPhys / static_cast<double>(physViewH));
             const float ndcH = -static_cast<float>(2.0 * slHPhys / static_cast<double>(physViewH));
+
+            // Activate 4-tap rotated-grid anti-moiré when downscaling manga scans (>1.08x)
+            const double downscaleX = (static_cast<double>(uvXW) * sl.srcW) / std::max(1.0, pagePhysW);
+            const double downscaleY = (static_cast<double>(uvYH) * sl.srcH) / std::max(1.0, slHPhys);
+            const bool applyMoire = (m_antiMoireFilter && !entry->isMessage &&
+                                     (downscaleX > 1.08 || downscaleY > 1.08));
+            m_prog.setUniformValue(m_unifAntiMoire, applyMoire ? 1 : 0);
+            if (applyMoire) {
+                m_prog.setUniformValue(m_unifMoireStep,
+                                       QVector2D(static_cast<float>(static_cast<double>(uvXW) / std::max(1.0, pagePhysW)),
+                                                 static_cast<float>(static_cast<double>(uvYH) / std::max(1.0, slHPhys))));
+            }
 
             m_prog.setUniformValue(m_unifRect, QVector4D(ndcLeft, ndcTop, ndcW, ndcH));
             m_prog.setUniformValue(m_unifUvRect, QVector4D(uvX0, uvY0, uvXW, uvYH));

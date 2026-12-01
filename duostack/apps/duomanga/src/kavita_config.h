@@ -12,7 +12,9 @@ public:
     static QString configPath();
     static QString coverCacheDir();
     static QString offlineRootDir();
+    static QString offlineDbPath();
     static QString chapterOfflineDir(const QString &offlineKey);
+    static QString chapterCbzPath(const QString &offlineKey);
     static QString offlinePagePath(const QString &offlineDir, int pageIdx);
 
     // Mangayomi JS plugin per-library storage paths

@@ -4,7 +4,9 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QImage>
+#include <QMetaObject>
 #include <QMouseEvent>
+#include <QMutexLocker>
 #include <QPainter>
 #include <QSurfaceFormat>
 #include <QTextBlock>
@@ -45,6 +47,23 @@ constexpr const char *kFragShaderSrc =
 
 } // namespace
 
+// Persistent background worker living on a single dedicated QThread so Qt6's
+// thread-local QFontCache / FreeType FT_Face handles NEVER get torn down while
+// a cached QTextDocument is alive!
+class SmoothReaderCanvas::TileRasterWorker : public QObject {
+public:
+    explicit TileRasterWorker() = default;
+    ~TileRasterWorker() override { doc.reset(); }
+
+    void resetDoc() {
+        doc.reset();
+        generation = 0;
+    }
+
+    quint64 generation = 0;
+    std::unique_ptr<QTextDocument> doc;
+};
+
 SmoothReaderCanvas::SmoothReaderCanvas(QWidget *parent)
     : QOpenGLWidget(parent) {
     QSurfaceFormat fmt = format();
@@ -65,21 +84,50 @@ SmoothReaderCanvas::SmoothReaderCanvas(QWidget *parent)
 
     connect(this, &QOpenGLWidget::frameSwapped, this, &SmoothReaderCanvas::onFrameSwapped);
 
-    // Pre-warm the next off-screen tile while idle so starting scroll hits warm GPU VRAM immediately
+    // Pre-warm the next & previous off-screen 500px tiles off-thread while idle
     m_prewarmTimer = new QTimer(this);
     m_prewarmTimer->setSingleShot(true);
-    m_prewarmTimer->setInterval(40);
+    m_prewarmTimer->setInterval(30);
     connect(m_prewarmTimer, &QTimer::timeout, this, [this]() {
-        if (!m_glReady || !isVisible() || m_docHeight <= 0.0 || !context())
+        if (m_docHeight <= 0.0)
             return;
         const int viewH = std::max(1, height());
-        const int lastVis = std::max(0, static_cast<int>(std::floor((m_scrollY + viewH) / static_cast<double>(kTileLogicalH))));
-        const int maxTile = static_cast<int>(std::floor(m_docHeight / static_cast<double>(kTileLogicalH)));
-        const int nextTile = lastVis + 1;
-        if (nextTile <= maxTile && !m_tiles.contains(nextTile)) {
-            makeCurrent();
-            ensureTileTexture(nextTile);
-            doneCurrent();
+        const int firstVis = std::max(0, static_cast<int>(std::floor(m_scrollY / static_cast<double>(kTileLogicalH))));
+        const int lastVis = std::max(firstVis, static_cast<int>(std::floor((m_scrollY + viewH) / static_cast<double>(kTileLogicalH))));
+        if (m_offThreadPreRaster) {
+            scheduleOffThreadPreRaster(firstVis, lastVis);
+            // If an adjacent tile QImage is already rasterized off-thread, upload it lazily while idle!
+            if (m_glReady && isVisible() && context()) {
+                const int candidates[2] = {lastVis + 1, firstVis - 1};
+                for (int t : candidates) {
+                    if (t < 0 || m_tiles.contains(t))
+                        continue;
+                    QImage ready;
+                    {
+                        QMutexLocker lk(&m_readyMutex);
+                        auto it = m_readyTileImages.find(t);
+                        if (it != m_readyTileImages.end()) {
+                            ready = it.value();
+                            m_readyTileImages.erase(it);
+                        }
+                    }
+                    if (!ready.isNull()) {
+                        makeCurrent();
+                        ++m_preRasterHits;
+                        uploadTileImageToGpu(t, ready);
+                        doneCurrent();
+                        break;
+                    }
+                }
+            }
+        } else if (m_glReady && isVisible() && context()) {
+            const int maxTile = static_cast<int>(std::floor(m_docHeight / static_cast<double>(kTileLogicalH)));
+            const int nextTile = lastVis + 1;
+            if (nextTile <= maxTile && !m_tiles.contains(nextTile)) {
+                makeCurrent();
+                ensureTileTexture(nextTile);
+                doneCurrent();
+            }
         }
     });
 
@@ -104,6 +152,19 @@ SmoothReaderCanvas::SmoothReaderCanvas(QWidget *parent)
 }
 
 SmoothReaderCanvas::~SmoothReaderCanvas() {
+    m_docGeneration.fetch_add(1, std::memory_order_release);
+    if (m_rasterThread) {
+        waitForPendingPreRaster(2500);
+        if (m_rasterWorker && m_rasterThread->isRunning()) {
+            TileRasterWorker *w = m_rasterWorker;
+            QMetaObject::invokeMethod(w, [w]() { w->resetDoc(); }, Qt::BlockingQueuedConnection);
+        }
+        m_rasterThread->quit();
+        m_rasterThread->wait(2500);
+        delete m_rasterThread;
+        m_rasterThread = nullptr;
+        m_rasterWorker = nullptr;
+    }
     if (m_glReady && context()) {
         makeCurrent();
         invalidateTiles();
@@ -115,21 +176,33 @@ void SmoothReaderCanvas::setBackgroundColor(const QColor &color) {
     if (m_bgColor == color)
         return;
     m_bgColor = color;
+    bumpDocGeneration(false);
     invalidateTiles();
     update();
 }
 
 void SmoothReaderCanvas::setDefaultStyleSheet(const QString &css) {
+    m_defaultCss = css;
     m_doc->setDefaultStyleSheet(css);
+    bumpDocGeneration(false);
 }
 
 void SmoothReaderCanvas::setHtml(const QString &html) {
     m_doc->setHtml(html);
+    m_htmlSnapshot = html;
+    m_htmlSnapshotDirty = false;
     m_lastLayoutWidth = 0;
     updateDocumentMetrics();
+    bumpDocGeneration(false);
     invalidateTiles();
     m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     update();
+    if (m_offThreadPreRaster) {
+        const int viewH = std::max(1, height());
+        const int firstVis = std::max(0, static_cast<int>(std::floor(m_scrollY / static_cast<double>(kTileLogicalH))));
+        const int lastVis = std::max(firstVis, static_cast<int>(std::floor((m_scrollY + viewH) / static_cast<double>(kTileLogicalH))));
+        scheduleOffThreadPreRaster(firstVis, lastVis);
+    }
     if (m_prewarmTimer)
         m_prewarmTimer->start();
 }
@@ -144,6 +217,7 @@ QString SmoothReaderCanvas::toHtml() const {
 
 void SmoothReaderCanvas::notifyDocumentChanged() {
     updateDocumentMetrics();
+    bumpDocGeneration(true);
     invalidateTiles();
     m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     update();
@@ -152,6 +226,19 @@ void SmoothReaderCanvas::notifyDocumentChanged() {
 void SmoothReaderCanvas::notifyDocumentAppended(double previousDocHeight) {
     updateDocumentMetrics();
     const int dirtyFrom = std::max(0, static_cast<int>(std::floor(std::max(0.0, previousDocHeight) / static_cast<double>(kTileLogicalH))));
+    m_docGeneration.fetch_add(1, std::memory_order_release);
+    m_htmlSnapshotDirty = true;
+    m_activeSnapshot.reset();
+    {
+        QMutexLocker lk(&m_readyMutex);
+        for (auto it = m_readyTileImages.begin(); it != m_readyTileImages.end(); ) {
+            if (it.key() >= dirtyFrom)
+                it = m_readyTileImages.erase(it);
+            else
+                ++it;
+        }
+        m_pendingTiles.clear();
+    }
     invalidateTilesFrom(dirtyFrom);
     m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     update();
@@ -398,6 +485,9 @@ void SmoothReaderCanvas::resetPerfStats() {
     m_perfMaxMs = 0.0;
     m_perfDropped = 0;
     m_perfTotalDrawMs = 0.0;
+    m_perfMaxTileMs = 0.0;
+    m_preRasterHits = 0;
+    m_syncRasterFallbacks = 0;
 }
 
 ScrollPerfStats SmoothReaderCanvas::perfStats() const {
@@ -407,7 +497,198 @@ ScrollPerfStats SmoothReaderCanvas::perfStats() const {
     s.maxFrameMs = m_perfMaxMs;
     s.droppedFrames = m_perfDropped;
     s.avgGpuDrawMs = (m_perfFrames > 0) ? (m_perfTotalDrawMs / static_cast<double>(m_perfFrames)) : 0.0;
+    s.preRasterHits = m_preRasterHits;
+    s.syncRasterFallbacks = m_syncRasterFallbacks;
+    s.maxTileMs = m_perfMaxTileMs;
     return s;
+}
+
+void SmoothReaderCanvas::setOffThreadPreRasterEnabled(bool enabled) {
+    if (m_offThreadPreRaster == enabled)
+        return;
+    m_offThreadPreRaster = enabled;
+    if (!enabled) {
+        m_docGeneration.fetch_add(1, std::memory_order_release);
+        QMutexLocker lk(&m_readyMutex);
+        m_readyTileImages.clear();
+        m_pendingTiles.clear();
+    }
+}
+
+bool SmoothReaderCanvas::hasReadyTileImage(int tileIndex) const {
+    QMutexLocker lk(&m_readyMutex);
+    return m_readyTileImages.contains(tileIndex);
+}
+
+void SmoothReaderCanvas::triggerPreRasterNow() {
+    if (!m_offThreadPreRaster || m_docHeight <= 0.0)
+        return;
+    const int viewH = std::max(1, height());
+    const int firstVis = std::max(0, static_cast<int>(std::floor(m_scrollY / static_cast<double>(kTileLogicalH))));
+    const int lastVis = std::max(firstVis, static_cast<int>(std::floor((m_scrollY + viewH) / static_cast<double>(kTileLogicalH))));
+    scheduleOffThreadPreRaster(firstVis, lastVis);
+}
+
+void SmoothReaderCanvas::waitForPendingPreRaster(int timeoutMs) {
+    QMutexLocker lk(&m_readyMutex);
+    if (m_inFlightTasks <= 0)
+        return;
+    QElapsedTimer t;
+    t.start();
+    const qint64 limitMs = std::max(10, timeoutMs);
+    while (m_inFlightTasks > 0) {
+        const qint64 rem = limitMs - t.elapsed();
+        if (rem <= 0)
+            break;
+        m_rasterIdleCond.wait(&m_readyMutex, static_cast<unsigned long>(rem));
+    }
+}
+
+void SmoothReaderCanvas::ensureRasterThread() {
+    if (m_rasterThread && m_rasterWorker)
+        return;
+    m_rasterThread = new QThread();
+    m_rasterThread->setObjectName(QStringLiteral("DuoTileRaster"));
+    auto *worker = new TileRasterWorker();
+    worker->moveToThread(m_rasterThread);
+    connect(m_rasterThread, &QThread::finished, worker, &QObject::deleteLater);
+    m_rasterWorker = worker;
+    m_rasterThread->start(QThread::LowPriority);
+}
+
+void SmoothReaderCanvas::bumpDocGeneration(bool htmlDirty) {
+    m_docGeneration.fetch_add(1, std::memory_order_release);
+    if (htmlDirty)
+        m_htmlSnapshotDirty = true;
+    m_activeSnapshot.reset();
+    QMutexLocker lk(&m_readyMutex);
+    m_readyTileImages.clear();
+    m_pendingTiles.clear();
+}
+
+std::shared_ptr<const SmoothReaderCanvas::DocSnapshot> SmoothReaderCanvas::ensureDocSnapshot() {
+    const quint64 gen = m_docGeneration.load(std::memory_order_acquire);
+    const int logicalW = std::max(320, width());
+    const qreal dpr = std::max(1.0, devicePixelRatioF());
+    if (m_activeSnapshot &&
+        m_activeSnapshot->generation == gen &&
+        m_activeSnapshot->logicalW == logicalW &&
+        std::fabs(m_activeSnapshot->dpr - dpr) < 0.001) {
+        return m_activeSnapshot;
+    }
+    if (m_htmlSnapshotDirty) {
+        m_htmlSnapshot = m_doc ? m_doc->toHtml() : QString();
+        m_htmlSnapshotDirty = false;
+    }
+    auto snap = std::make_shared<DocSnapshot>();
+    snap->generation = gen;
+    snap->html = m_htmlSnapshot;
+    snap->defaultCss = m_defaultCss;
+    snap->defaultFont = m_doc ? m_doc->defaultFont() : QFont();
+    snap->bgColor = m_bgColor;
+    snap->logicalW = logicalW;
+    snap->dpr = dpr;
+    snap->docHeight = m_docHeight;
+    m_activeSnapshot = snap;
+    return snap;
+}
+
+void SmoothReaderCanvas::enqueueTilePreRaster(int tileIndex, const std::shared_ptr<const DocSnapshot> &snap) {
+    if (!m_offThreadPreRaster || !snap || tileIndex < 0)
+        return;
+    const double topY = static_cast<double>(tileIndex * kTileLogicalH);
+    if (topY > snap->docHeight + 1.0 && tileIndex > 0)
+        return;
+    if (m_tiles.contains(tileIndex))
+        return;
+    ensureRasterThread();
+    {
+        QMutexLocker lk(&m_readyMutex);
+        if (m_readyTileImages.contains(tileIndex) || m_pendingTiles.contains(tileIndex))
+            return;
+        m_pendingTiles.insert(tileIndex);
+        ++m_inFlightTasks;
+    }
+
+    TileRasterWorker *worker = m_rasterWorker;
+    QMetaObject::invokeMethod(worker, [this, worker, tileIndex, snap]() {
+        struct TaskDoneGuard {
+            SmoothReaderCanvas *self;
+            int idx;
+            ~TaskDoneGuard() {
+                QMutexLocker lk(&self->m_readyMutex);
+                self->m_pendingTiles.remove(idx);
+                if (self->m_inFlightTasks > 0)
+                    --self->m_inFlightTasks;
+                if (self->m_inFlightTasks == 0)
+                    self->m_rasterIdleCond.wakeAll();
+            }
+        } doneGuard{this, tileIndex};
+
+        if (m_docGeneration.load(std::memory_order_acquire) != snap->generation)
+            return;
+
+        if (!worker->doc || worker->generation != snap->generation) {
+            auto doc = std::make_unique<QTextDocument>();
+            doc->setDocumentMargin(0.0);
+            doc->setDefaultFont(snap->defaultFont);
+            if (!snap->defaultCss.isEmpty())
+                doc->setDefaultStyleSheet(snap->defaultCss);
+            doc->setHtml(snap->html);
+            doc->setTextWidth(static_cast<qreal>(snap->logicalW));
+            worker->doc = std::move(doc);
+            worker->generation = snap->generation;
+        }
+        if (m_docGeneration.load(std::memory_order_acquire) != snap->generation)
+            return;
+
+        const int physW = std::max(1, static_cast<int>(std::lround(snap->logicalW * snap->dpr)));
+        const int physH = std::max(1, static_cast<int>(std::lround(kTileLogicalH * snap->dpr)));
+        const double topYLocal = static_cast<double>(tileIndex * kTileLogicalH);
+
+        QImage img(physW, physH, QImage::Format_RGBA8888);
+        img.setDevicePixelRatio(snap->dpr);
+        img.fill(snap->bgColor);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::TextAntialiasing, true);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.translate(0.0, -topYLocal);
+            worker->doc->drawContents(&p, QRectF(0.0, topYLocal, snap->logicalW, kTileLogicalH));
+        }
+
+        QMutexLocker lk(&m_readyMutex);
+        if (m_docGeneration.load(std::memory_order_acquire) == snap->generation) {
+            if (m_readyTileImages.size() >= kMaxCachedTiles) {
+                int farKey = -1;
+                int farDist = -1;
+                for (auto it = m_readyTileImages.cbegin(); it != m_readyTileImages.cend(); ++it) {
+                    const int d = std::abs(it.key() - tileIndex);
+                    if (d > farDist) {
+                        farDist = d;
+                        farKey = it.key();
+                    }
+                }
+                if (farKey >= 0)
+                    m_readyTileImages.remove(farKey);
+            }
+            m_readyTileImages.insert(tileIndex, img);
+        }
+    }, Qt::QueuedConnection);
+}
+
+void SmoothReaderCanvas::scheduleOffThreadPreRaster(int firstVisTile, int lastVisTile) {
+    if (!m_offThreadPreRaster || m_docHeight <= 0.0)
+        return;
+    const int maxTile = static_cast<int>(std::floor(m_docHeight / static_cast<double>(kTileLogicalH)));
+    const auto snap = ensureDocSnapshot();
+    // Always pre-render next tile (+1) and previous tile (-1), plus +2 lookahead!
+    if (lastVisTile + 1 <= maxTile)
+        enqueueTilePreRaster(lastVisTile + 1, snap);
+    if (firstVisTile - 1 >= 0)
+        enqueueTilePreRaster(firstVisTile - 1, snap);
+    if (lastVisTile + 2 <= maxTile)
+        enqueueTilePreRaster(lastVisTile + 2, snap);
 }
 
 void SmoothReaderCanvas::invalidateTiles() {
@@ -619,13 +900,41 @@ void SmoothReaderCanvas::resizeGL(int w, int h) {
         const double prevRatio = m_paginatedMode ? pageRatio() : 0.0;
         const bool widthChanged = (w > 0 && w != m_lastLayoutWidth);
         updateDocumentMetrics();
-        if (widthChanged)
+        if (widthChanged) {
+            bumpDocGeneration(false);
             invalidateTiles();
+        }
         if (m_paginatedMode)
             syncPageToRatio(prevRatio);
         else
             m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     }
+}
+
+SmoothReaderCanvas::TileTex *SmoothReaderCanvas::uploadTileImageToGpu(int tileIndex, const QImage &img) {
+    if (!m_glReady || img.isNull())
+        return nullptr;
+    GLuint texId = 0;
+    glGenTextures(1, &texId);
+    glBindTexture(GL_TEXTURE_2D, texId);
+    // Exact 1:1 physical-pixel texel sampling (GL_NEAREST) prevents bilinear blur & stroke-weight
+    // shimmer on the rotated 60 Hz IPS LCD panel during vertical scrolling!
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.width(), img.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, img.constBits());
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    TileTex entry;
+    entry.texId = texId;
+    entry.tileIndex = tileIndex;
+    entry.logicalH = kTileLogicalH;
+    entry.lastUsedFrame = m_frameSeq;
+    m_tiles.insert(tileIndex, entry);
+    evictOldTiles();
+    return &m_tiles[tileIndex];
 }
 
 SmoothReaderCanvas::TileTex *SmoothReaderCanvas::ensureTileTexture(int tileIndex, bool *wasCreated) {
@@ -644,44 +953,50 @@ SmoothReaderCanvas::TileTex *SmoothReaderCanvas::ensureTileTexture(int tileIndex
     if (topY > m_docHeight + 1.0 && tileIndex > 0)
         return nullptr;
 
+    QElapsedTimer tileTimer;
+    tileTimer.start();
+
     const qreal dpr = std::max(1.0, devicePixelRatioF());
     const int physW = std::max(1, static_cast<int>(std::lround(logicalW * dpr)));
     const int physH = std::max(1, static_cast<int>(std::lround(kTileLogicalH * dpr)));
 
-    QImage img(physW, physH, QImage::Format_RGBA8888);
-    img.setDevicePixelRatio(dpr);
-    img.fill(m_bgColor);
-    {
-        QPainter p(&img);
-        p.setRenderHint(QPainter::TextAntialiasing, true);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.translate(0.0, -topY);
-        m_doc->drawContents(&p, QRectF(0.0, topY, logicalW, kTileLogicalH));
+    // Fast path: check if the off-thread background worker already pre-rasterized this tile!
+    QImage img;
+    if (m_offThreadPreRaster) {
+        QMutexLocker lk(&m_readyMutex);
+        auto rit = m_readyTileImages.find(tileIndex);
+        if (rit != m_readyTileImages.end()) {
+            const QImage &cand = rit.value();
+            if (cand.width() == physW && cand.height() == physH)
+                img = cand;
+            m_readyTileImages.erase(rit);
+        }
     }
 
-    GLuint texId = 0;
-    glGenTextures(1, &texId);
-    glBindTexture(GL_TEXTURE_2D, texId);
-    // Exact 1:1 physical-pixel texel sampling (GL_NEAREST) prevents bilinear blur & stroke-weight
-    // shimmer on the rotated 60 Hz IPS LCD panel during vertical scrolling!
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, physW, physH, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.constBits());
-    glBindTexture(GL_TEXTURE_2D, 0);
+    if (!img.isNull()) {
+        ++m_preRasterHits;
+    } else {
+        // Synchronous fallback only on cold first frame or large random jump
+        ++m_syncRasterFallbacks;
+        img = QImage(physW, physH, QImage::Format_RGBA8888);
+        img.setDevicePixelRatio(dpr);
+        img.fill(m_bgColor);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::TextAntialiasing, true);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.translate(0.0, -topY);
+            m_doc->drawContents(&p, QRectF(0.0, topY, logicalW, kTileLogicalH));
+        }
+    }
 
-    TileTex entry;
-    entry.texId = texId;
-    entry.tileIndex = tileIndex;
-    entry.logicalH = kTileLogicalH;
-    entry.lastUsedFrame = m_frameSeq;
-    m_tiles.insert(tileIndex, entry);
-    evictOldTiles();
+    TileTex *entry = uploadTileImageToGpu(tileIndex, img);
+    const double tileMs = static_cast<double>(tileTimer.nsecsElapsed()) / 1e6;
+    if (tileMs > m_perfMaxTileMs)
+        m_perfMaxTileMs = tileMs;
     if (wasCreated)
-        *wasCreated = true;
-    return &m_tiles[tileIndex];
+        *wasCreated = (entry != nullptr);
+    return entry;
 }
 
 void SmoothReaderCanvas::evictOldTiles() {
@@ -799,9 +1114,11 @@ void SmoothReaderCanvas::paintGL() {
     if (usePageScissor)
         glDisable(GL_SCISSOR_TEST);
 
-    // Lazily pre-warm at most 1 tile ahead ONLY on frames that didn't already rasterize a visible tile,
-    // keeping every single frame strictly inside the 16.67 ms 60 Hz budget!
-    if (!rasterizedAny) {
+    // Off-thread pre-rasterization of adjacent 500px tiles (next +1, prev -1, lookahead +2) so
+    // scrolling & page turns upload ready QImages with ZERO main-thread drawContents() spikes!
+    if (m_offThreadPreRaster) {
+        scheduleOffThreadPreRaster(firstTile, lastTile);
+    } else if (!rasterizedAny) {
         const int maxTile = static_cast<int>(std::floor(m_docHeight / static_cast<double>(kTileLogicalH)));
         if (m_velocity > 15.0 && lastTile + 1 <= maxTile && !m_tiles.contains(lastTile + 1))
             ensureTileTexture(lastTile + 1);

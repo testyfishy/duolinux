@@ -1,5 +1,6 @@
 #include "lnreader_engine.h"
 #include "calibre_config.h"
+#include "duo_native_dom.h"
 #include "lnreader_shims.h"
 
 extern "C" {
@@ -30,6 +31,7 @@ extern "C" {
 
 #include <atomic>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace duoread {
@@ -503,6 +505,93 @@ public Q_SLOTS:
         Q_EMIT globalSearchFinished(libraryId, total);
     }
 
+    void doSearchMigrationCandidates(const QString &libraryId,
+                                     const QString &excludePluginId,
+                                     const QString &titleQuery) {
+        const QVector<LnPluginMeta> installed = CalibreConfigStore::loadInstalledPlugins(libraryId);
+        const QString cleanQuery = titleQuery.trimmed();
+        auto normalizeTitle = [](const QString &s) -> QString {
+            QString out;
+            out.reserve(s.size());
+            bool prevSp = true;
+            for (const QChar c : s.toLower()) {
+                if (c.isLetterOrNumber()) {
+                    out.append(c);
+                    prevSp = false;
+                } else if (!prevSp) {
+                    out.append(QLatin1Char(' '));
+                    prevSp = true;
+                }
+            }
+            return out.trimmed();
+        };
+        const QString normQuery = normalizeTitle(cleanQuery);
+        const QStringList queryWords = normQuery.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+
+        auto scoreCandidate = [&](const LnNovel &cand) -> double {
+            const QString normCand = normalizeTitle(cand.displayTitle());
+            if (normCand.isEmpty() || normQuery.isEmpty())
+                return 0.0;
+            if (normCand == normQuery)
+                return 100.0;
+            double score = 0.0;
+            if (normCand.contains(normQuery) || normQuery.contains(normCand))
+                score += 60.0;
+            const QStringList candWords = normCand.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (!queryWords.isEmpty() && !candWords.isEmpty()) {
+                int overlap = 0;
+                for (const QString &w : queryWords) {
+                    if (candWords.contains(w))
+                        ++overlap;
+                }
+                score += 40.0 * (static_cast<double>(overlap) / static_cast<double>(std::max(queryWords.size(), candWords.size())));
+            }
+            return score;
+        };
+
+        QVector<QPair<double, LnNovel>> scored;
+        for (const auto &p : installed) {
+            if (p.id == excludePluginId)
+                continue;
+            QString err;
+            const QString vmKey = ensurePluginLoaded(libraryId, p.id, &err);
+            if (vmKey.isEmpty())
+                continue;
+            QJsonArray args;
+            args.append(cleanQuery);
+            args.append(1);
+            const QString resJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("searchNovels"), args, &err);
+            if (!err.isEmpty())
+                continue;
+            QVector<LnNovel> matches = parseNovelListJson(libraryId, p.id, resJson);
+            // Fallback: if exact search returned empty, try first 2-3 significant words
+            if (matches.isEmpty() && queryWords.size() > 2) {
+                QJsonArray fallbackArgs;
+                fallbackArgs.append(queryWords.mid(0, 2).join(QLatin1Char(' ')));
+                fallbackArgs.append(1);
+                QString fbErr;
+                const QString fbJson = invokePluginMethod(libraryId, vmKey, QStringLiteral("searchNovels"), fallbackArgs, &fbErr);
+                if (fbErr.isEmpty())
+                    matches = parseNovelListJson(libraryId, p.id, fbJson);
+            }
+            for (const auto &m : matches)
+                scored.append({scoreCandidate(m), m});
+        }
+
+        std::sort(scored.begin(), scored.end(), [](const QPair<double, LnNovel> &a, const QPair<double, LnNovel> &b) {
+            if (std::fabs(a.first - b.first) > 0.01)
+                return a.first > b.first;
+            return a.second.displayTitle().compare(b.second.displayTitle(), Qt::CaseInsensitive) < 0;
+        });
+
+        QVector<LnNovel> candidates;
+        candidates.reserve(std::min<int>(scored.size(), 24));
+        for (int i = 0; i < scored.size() && i < 24; ++i)
+            candidates.append(scored.at(i).second);
+
+        Q_EMIT migrationCandidatesLoaded(libraryId, titleQuery, candidates);
+    }
+
     void doFetchNovelDetails(const QString &libraryId,
                              const QString &pluginId,
                              const QString &novelPath) {
@@ -893,7 +982,7 @@ public Q_SLOTS:
                         QByteArrayLiteral("{\"v\":") + resJson.toUtf8() + QByteArrayLiteral("}"));
                     const QString html = doc.object().value(QStringLiteral("v")).toString();
                     if (isValidChapterHtml(html, &reason)) {
-                        if (CalibreConfigStore::saveCachedChapterHtml(novelKey, ch.path, html)) {
+                        if (CalibreConfigStore::saveCachedChapterHtml(novelKey, ch.path, html, ch.name)) {
                             ok = true;
                             Q_EMIT chapterPrefetched(novelKey, chIdx, ch.path, true, html);
                         } else {
@@ -1302,6 +1391,9 @@ Q_SIGNALS:
     void novelHealthProbeFinished(int checkedCount,
                                   int brokenCount,
                                   bool cancelled);
+    void migrationCandidatesLoaded(const QString &libraryId,
+                                   const QString &titleQuery,
+                                   const QVector<duoread::LnNovel> &candidates);
 
 private:
     QNetworkAccessManager *m_nam = nullptr;
@@ -1412,6 +1504,9 @@ private:
         JS_SetPropertyStr(m_ctx, global, "__duoStorageKeys",
                           JS_NewCFunction(m_ctx, &LnReaderWorker::jsStorageKeys, "__duoStorageKeys", 1));
         JS_FreeValue(m_ctx, global);
+
+        // Register fast pure-C++ HTML tokenizer & CSS selector engine (__duoDomQuery)
+        duoshared::registerNativeDomToQuickJs(m_ctx);
 
         const char *shims = lnReaderRuntimeShimsJs();
         JSValue r = JS_Eval(m_ctx, shims, std::strlen(shims), "<lnreader-shims>", JS_EVAL_TYPE_GLOBAL);
@@ -1675,6 +1770,7 @@ LnReaderEngine::LnReaderEngine(QObject *parent) : QObject(parent) {
     connect(m_worker, &LnReaderWorker::novelHealthProbed, this, &LnReaderEngine::novelHealthProbed);
     connect(m_worker, &LnReaderWorker::novelHealthProbeProgress, this, &LnReaderEngine::novelHealthProbeProgress);
     connect(m_worker, &LnReaderWorker::novelHealthProbeFinished, this, &LnReaderEngine::novelHealthProbeFinished);
+    connect(m_worker, &LnReaderWorker::migrationCandidatesLoaded, this, &LnReaderEngine::migrationCandidatesLoaded);
 
     m_dlSlots.resize(kMaxDownloadSlots);
     m_thread.start();
@@ -1926,6 +2022,104 @@ void LnReaderEngine::probeDiscoverNovels(const QString &libraryId, const QVector
 void LnReaderEngine::cancelDiscoverProbes() {
     if (m_worker)
         m_worker->requestCancelProbes();
+}
+
+void LnReaderEngine::searchMigrationCandidates(const QString &libraryId,
+                                               const QString &excludePluginId,
+                                               const QString &titleQuery) {
+    if (m_worker)
+        m_worker->requestCancelProbes();
+    QMetaObject::invokeMethod(m_worker, "doSearchMigrationCandidates", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId),
+                              Q_ARG(QString, excludePluginId),
+                              Q_ARG(QString, titleQuery));
+}
+
+double LnReaderEngine::extractChapterNumber(const QString &chapterTitle, double explicitNumber) {
+    if (explicitNumber > 0.0)
+        return explicitNumber;
+    const QString s = chapterTitle.trimmed();
+    if (s.isEmpty())
+        return -1.0;
+
+    // Prefer explicit chapter markers: "Chapter 42.5", "Ch. 42", "Ch 42", "Ep. 12", "Episode 12", "#42"
+    static const QRegularExpression chMarkerRe(
+        QStringLiteral("(?:chapter|chap|ch\\.?|episode|ep\\.?|#)\\s*(\\d+(?:\\.\\d+)?)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m1 = chMarkerRe.match(s);
+    if (m1.hasMatch()) {
+        bool ok = false;
+        const double v = m1.captured(1).toDouble(&ok);
+        if (ok)
+            return v;
+    }
+
+    // Fallback: leading number like "42 - Dawn" or "042: Title"
+    static const QRegularExpression leadNumRe(QStringLiteral("^\\s*(\\d+(?:\\.\\d+)?)\\b"));
+    const QRegularExpressionMatch m2 = leadNumRe.match(s);
+    if (m2.hasMatch()) {
+        bool ok = false;
+        const double v = m2.captured(1).toDouble(&ok);
+        if (ok)
+            return v;
+    }
+
+    // Last numeric token in title (ignoring "Book 1" / "Vol 2" when another number exists)
+    static const QRegularExpression anyNumRe(QStringLiteral("(\\d+(?:\\.\\d+)?)"));
+    auto it = anyNumRe.globalMatch(s);
+    double lastNum = -1.0;
+    while (it.hasNext()) {
+        const auto m = it.next();
+        bool ok = false;
+        const double v = m.captured(1).toDouble(&ok);
+        if (ok)
+            lastNum = v;
+    }
+    return lastNum;
+}
+
+int LnReaderEngine::fuzzyMatchChapterIndex(const QVector<LnChapterItem> &targetChapters,
+                                           const LnChapterItem &sourceChapter,
+                                           int fallbackIndex) {
+    if (targetChapters.isEmpty())
+        return 0;
+
+    const double srcNum = extractChapterNumber(sourceChapter.name, sourceChapter.chapterNumber);
+    if (srcNum >= 0.0) {
+        int bestExact = -1;
+        int bestClose = -1;
+        double bestDelta = 1e9;
+        for (int i = 0; i < targetChapters.size(); ++i) {
+            const double tNum = extractChapterNumber(targetChapters.at(i).name, targetChapters.at(i).chapterNumber);
+            if (tNum < 0.0)
+                continue;
+            const double d = std::fabs(tNum - srcNum);
+            if (d < 0.001) {
+                bestExact = i;
+                break;
+            }
+            if (d < bestDelta) {
+                bestDelta = d;
+                bestClose = i;
+            }
+        }
+        if (bestExact >= 0)
+            return bestExact;
+        if (bestClose >= 0 && bestDelta <= 2.0)
+            return bestClose;
+    }
+
+    // Fallback: normalized title similarity
+    const QString srcName = sourceChapter.name.trimmed().toLower();
+    if (!srcName.isEmpty()) {
+        for (int i = 0; i < targetChapters.size(); ++i) {
+            const QString tName = targetChapters.at(i).name.trimmed().toLower();
+            if (!tName.isEmpty() && (tName == srcName || tName.contains(srcName) || srcName.contains(tName)))
+                return i;
+        }
+    }
+
+    return std::clamp(fallbackIndex, 0, static_cast<int>(targetChapters.size()) - 1);
 }
 
 } // namespace duoread

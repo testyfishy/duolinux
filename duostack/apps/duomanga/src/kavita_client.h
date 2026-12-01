@@ -18,6 +18,7 @@ class KavitaClient : public QObject {
     Q_OBJECT
 public:
     explicit KavitaClient(QObject *parent = nullptr);
+    ~KavitaClient() override;
 
     void setConfig(const KavitaConfig &cfg);
     const KavitaConfig &config() const { return m_cfg; }
@@ -73,6 +74,7 @@ Q_SIGNALS:
     void chapterProgressLoaded(int chapterId, int pageNum);
     void coverReady(const QString &cacheKey, const QPixmap &pixmap);
     void pageReady(const QString &chapterKey, int pageIndex, const QPixmap &pixmap, bool ok, const QString &error);
+    void pageDecodedReady(const QString &chapterKey, int pageIndex, const duomanga::DecodedMangaPage &page, bool ok, const QString &error);
     void offlineDownloadProgress(const QString &chapterKey, int donePages, int totalPages);
     void offlineDownloadFinished(const QString &chapterKey, bool ok, const QString &error);
     void downloadQueueChanged();
@@ -82,7 +84,7 @@ private:
     KavitaConfig m_cfg;
     QSet<QString> m_inflightCovers;
     QSet<QString> m_inflightPages;
-    QCache<QString, QPixmap> m_pageCache;
+    QCache<QString, DecodedMangaPage> m_pageCache;
     QHash<QString, KavitaChapter> m_offlineByKey;
 
     // Resilient multi-chapter parallel page download queue state
@@ -111,6 +113,7 @@ private:
     void dispatchNextDownloadPages();
     void startDownloadPageWorker(int jobIdx, int pageIdx);
     void finishActiveDownloadJob(bool ok, const QString &err);
+    void syncKeepAwakeState() const;
 };
 
 } // namespace duomanga

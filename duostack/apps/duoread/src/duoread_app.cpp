@@ -1,11 +1,13 @@
 #include "duoread_app.h"
 #include "calibre_client.h"
 #include "calibre_config.h"
+#include "duo_dark_trackpad.h"
 #include "duo_gamepad.h"
 #include "duo_haptics.h"
 #include "duo_icon.h"
 #include "duo_osk.h"
 #include "duo_paths.h"
+#include "duo_power.h"
 #include "duo_stage_gestures.h"
 #include "duo_ui.h"
 #include "epub_exporter.h"
@@ -18,6 +20,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1106,7 +1109,7 @@ void ReadStageWindow::showChapterError(const QString &bookKey, int chapterIdx, c
                                 "<p style='color:#E5E7EB; font-weight:600; margin-bottom:12px;'>%1</p>"
                                 "<p style='color:#9CA3AF; margin-bottom:20px;'>%2</p>"
                                 "<p style='color:#34D399; font-size:0.88em;'>"
-                                "Tap <b>Retry</b> on the bottom deck, or press D-Pad Left/Right for another chapter."
+                                "Tap <b>Retry</b> or <b>⇄ Migrate</b> on the bottom deck, or press D-Pad Left/Right for another chapter."
                                 "</p></div>")
                                 .arg(chTitle, errEsc);
     m_suppressScrollTracking = true;
@@ -1312,6 +1315,25 @@ QString ReadStageWindow::chapterTitleAt(int chapterIdx) const {
     if (!hasOpenDocument() || chapterIdx < 0 || chapterIdx >= m_doc.chapters.size())
         return {};
     return m_doc.chapters.at(chapterIdx).title;
+}
+
+QString ReadStageWindow::currentChapterHtml() const {
+    if (!hasOpenDocument() || m_chapterIdx < 0 || m_chapterIdx >= m_doc.chapters.size())
+        return {};
+    return m_doc.chapters.at(m_chapterIdx).htmlBody;
+}
+
+QVector<QPair<int, QString>> ReadStageWindow::allAvailableChaptersHtml() const {
+    QVector<QPair<int, QString>> out;
+    if (!hasOpenDocument())
+        return out;
+    out.reserve(m_doc.chapters.size());
+    for (int i = 0; i < m_doc.chapters.size(); ++i) {
+        const QString &body = m_doc.chapters.at(i).htmlBody;
+        if (!body.trimmed().isEmpty())
+            out.append({i, body});
+    }
+    return out;
 }
 
 QVector<int> ReadStageWindow::loadedChapterIndices() const {
@@ -1754,7 +1776,8 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
     for (QLineEdit *le : {m_serverEdit, m_userEdit, m_passEdit, m_searchEdit,
                           m_discoverSearchEdit, m_lnRepoUrlEdit,
                           m_lnPluginFilterEdit, m_newLibNameEdit, m_newLibUrlEdit,
-                          m_newLibUserEdit, m_newLibPassEdit, m_newTagEdit}) {
+                          m_newLibUserEdit, m_newLibPassEdit, m_newTagEdit,
+                          m_memFilterEdit, m_quickNoteEdit, m_novelSearchEdit}) {
         if (le)
             connect(le, &QLineEdit::textChanged, this, [this]() { syncOskUiState(); });
     }
@@ -1856,6 +1879,7 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
         connect(m_lnEngine, &LnReaderEngine::novelHealthProbed, this, &ReadDeckWindow::onLnNovelHealthProbed);
         connect(m_lnEngine, &LnReaderEngine::novelHealthProbeProgress, this, &ReadDeckWindow::onLnNovelHealthProbeProgress);
         connect(m_lnEngine, &LnReaderEngine::novelHealthProbeFinished, this, &ReadDeckWindow::onLnNovelHealthProbeFinished);
+        connect(m_lnEngine, &LnReaderEngine::migrationCandidatesLoaded, this, &ReadDeckWindow::onLnMigrationCandidatesLoaded);
     }
 
     // Restore any unfinished/paused downloads from a previous session so nothing is lost on restart!
@@ -1899,6 +1923,42 @@ void ReadDeckWindow::buildUi() {
     m_dimOverlay->setAccentColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex);
     m_dimOverlay->hide();
     connect(m_dimOverlay, &duoshared::CinemaDimOverlay::wakeRequested, m_dimOverlay, &QWidget::hide);
+
+    // Dark Trackpad First: DP-1 0/255 solid-black capacitive trackpad overlay with LRA haptics
+    m_darkTrackpad = new duoshared::DuoDarkTrackpad(this);
+    connect(m_darkTrackpad, &duoshared::DuoDarkTrackpad::pageStepRequested, this, [this](int visualDelta) {
+        if (!m_stage || !m_stage->hasOpenDocument() || visualDelta == 0)
+            return;
+        m_stage->stepPage(visualDelta);
+        updateReaderDeckLabels();
+    });
+    connect(m_darkTrackpad, &duoshared::DuoDarkTrackpad::smoothScrollDelta, this, [this](double dyPx) {
+        if (!m_stage || !m_stage->hasOpenDocument() || isPageModeActive())
+            return;
+        const int delta = static_cast<int>(std::lround(dyPx));
+        if (delta != 0)
+            m_stage->scrollVertical(delta);
+    });
+    connect(m_darkTrackpad, &duoshared::DuoDarkTrackpad::wakeUiRequested, this, [this]() {
+        resetReaderIdleTimer();
+    });
+
+    // Auto-enter Dark Trackpad (0/255 backlight off) after 15s idle while reading on DSI-1
+    m_readerIdleTimer = new QTimer(this);
+    m_readerIdleTimer->setSingleShot(true);
+    m_readerIdleTimer->setInterval(15000);
+    connect(m_readerIdleTimer, &QTimer::timeout, this, [this]() {
+        const bool readingActive = (m_rootStack && m_rootStack->currentIndex() == 1 &&
+                                    m_tabStack && m_tabStack->currentIndex() == TabReader &&
+                                    m_stage && m_stage->hasOpenDocument());
+        const bool oskOpen = (m_oskWatcher && m_oskWatcher->isKeyboardOpen());
+        const bool modalActive = (QApplication::activeModalWidget() != nullptr);
+        const bool typing = (qobject_cast<QLineEdit *>(QApplication::focusWidget()) != nullptr);
+        if (readingActive && !oskOpen && !modalActive && !typing &&
+            isVisible() && m_darkTrackpad && !m_darkTrackpad->isActive()) {
+            activateDarkTrackpad();
+        }
+    });
 }
 
 QWidget *ReadDeckWindow::createLoginPage() {
@@ -2152,6 +2212,13 @@ QWidget *ReadDeckWindow::createReaderTab() {
     m_readerBookTitle->setObjectName(QStringLiteral("SectionHeading"));
     constrainLabel(m_readerBookTitle);
 
+    m_readerSearchBtn = new QPushButton(QStringLiteral("🔍 Search"), infoCard);
+    m_readerSearchBtn->setMinimumHeight(30);
+    m_readerSearchBtn->setToolTip(QStringLiteral("Instant FTS5 full-text search across downloaded chapters"));
+    connect(m_readerSearchBtn, &QPushButton::clicked, this, [this]() {
+        openNovelSearchPane();
+    });
+
     m_bookmarksToggleBtn = new QPushButton(QStringLiteral("★ Bookmarks"), infoCard);
     m_bookmarksToggleBtn->setMinimumHeight(30);
     connect(m_bookmarksToggleBtn, &QPushButton::clicked, this, [this]() {
@@ -2187,23 +2254,34 @@ QWidget *ReadDeckWindow::createReaderTab() {
     m_retryChapterBtn->hide();
     connect(m_retryChapterBtn, &QPushButton::clicked, this, [this]() {
         m_retryChapterBtn->hide();
+        if (m_migrateChapterBtn)
+            m_migrateChapterBtn->hide();
         if (m_stage)
             m_stage->retryCurrentChapter();
     });
 
-    m_dimBtn = new QPushButton(QStringLiteral("🌙 Dim Deck"), infoCard);
+    m_migrateChapterBtn = new QPushButton(QStringLiteral("⇄ Migrate"), infoCard);
+    m_migrateChapterBtn->setMinimumHeight(30);
+    m_migrateChapterBtn->hide();
+    connect(m_migrateChapterBtn, &QPushButton::clicked, this, [this]() {
+        if (m_currentBook.isLnNovel && !m_lnReadingNovel.path.isEmpty())
+            startSourceMigration(m_lnReadingNovel, true);
+    });
+
+    m_dimBtn = new QPushButton(QStringLiteral("🌙 Trackpad"), infoCard);
     m_dimBtn->setMinimumHeight(30);
+    m_dimBtn->setToolTip(QStringLiteral("Dark Capacitive Trackpad (0/255 backlight off, Tap/Swipe turns pages, Double-Tap wakes UI)"));
     connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
-        updateDimDetails();
-        m_dimOverlay->setGeometry(rect());
-        m_dimOverlay->show();
-        m_dimOverlay->raise();
+        activateDarkTrackpad();
     });
 
     m_closeBookBtn = new QPushButton(QStringLiteral("✕"), infoCard);
     m_closeBookBtn->setToolTip(QStringLiteral("Close current book and hide Reader tab"));
     m_closeBookBtn->setMinimumSize(32, 30);
     connect(m_closeBookBtn, &QPushButton::clicked, this, [this]() {
+        deactivateDarkTrackpad(true);
+        if (m_readerIdleTimer)
+            m_readerIdleTimer->stop();
         if (m_stage)
             m_stage->closeDocument();
         updateReaderTabVisibility();
@@ -2211,9 +2289,11 @@ QWidget *ReadDeckWindow::createReaderTab() {
     });
 
     titleRow->addWidget(m_readerBookTitle, 1);
+    titleRow->addWidget(m_readerSearchBtn);
     titleRow->addWidget(m_bookmarksToggleBtn);
     titleRow->addWidget(m_markReadBtn);
     titleRow->addWidget(m_retryChapterBtn);
+    titleRow->addWidget(m_migrateChapterBtn);
     titleRow->addWidget(m_dimBtn);
     titleRow->addWidget(m_closeBookBtn);
 
@@ -2225,12 +2305,13 @@ QWidget *ReadDeckWindow::createReaderTab() {
     iLay->addWidget(m_readerChapterMeta);
     lay->addWidget(infoCard);
 
-    // Focused 2-Tab Live Reading Controls (Aa Display & Brightness | Mode, Page & Scroll)
+    // Focused 3-Tab Live Reading Controls (Aa Display | Page & Scroll | 🧠 Memory & Art)
     auto *subTabRow = new QHBoxLayout();
     subTabRow->setSpacing(6);
-    m_readerSubDisplayBtn = new QPushButton(QStringLiteral("Aa  Display && Brightness"), controlsView);
-    m_readerSubScrollBtn = new QPushButton(QStringLiteral("📄  Page Mode && Scroll"), controlsView);
-    for (QPushButton *b : {m_readerSubDisplayBtn, m_readerSubScrollBtn}) {
+    m_readerSubDisplayBtn = new QPushButton(QStringLiteral("Aa  Display"), controlsView);
+    m_readerSubScrollBtn = new QPushButton(QStringLiteral("📄  Page && Scroll"), controlsView);
+    m_readerSubMemoryBtn = new QPushButton(QStringLiteral("🧠  Memory && Art"), controlsView);
+    for (QPushButton *b : {m_readerSubDisplayBtn, m_readerSubScrollBtn, m_readerSubMemoryBtn}) {
         b->setCheckable(true);
         b->setMinimumHeight(30);
         subTabRow->addWidget(b, 1);
@@ -2247,9 +2328,16 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_readerSubStack->setCurrentIndex(idx);
         m_readerSubDisplayBtn->setChecked(idx == 0);
         m_readerSubScrollBtn->setChecked(idx == 1);
+        m_readerSubMemoryBtn->setChecked(idx == 2);
+        if (idx == 2) {
+            scanEntitiesForCurrentBook(false);
+            refreshManualNotesUi();
+            refreshChapterIllustrations();
+        }
     };
     connect(m_readerSubDisplayBtn, &QPushButton::clicked, this, [switchReaderSub]() { switchReaderSub(0); });
     connect(m_readerSubScrollBtn, &QPushButton::clicked, this, [switchReaderSub]() { switchReaderSub(1); });
+    connect(m_readerSubMemoryBtn, &QPushButton::clicked, this, [switchReaderSub]() { switchReaderSub(2); });
 
     // --- Reader Sub 0: Kindle Aa Display & Top-Screen Brightness ---
     {
@@ -2597,6 +2685,225 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_readerSubStack->addWidget(card);
     }
 
+    // --- Reader Sub 2: Deterministic C++ Entity Memory, Quick Notes & Illustration Pinboard ---
+    {
+        auto *card = new QFrame(m_readerSubStack);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *mLay = new QVBoxLayout(card);
+        mLay->setContentsMargins(8, 5, 8, 5);
+        mLay->setSpacing(5);
+
+        auto *innerTabRow = new QHBoxLayout();
+        innerTabRow->setSpacing(5);
+        m_memEntitiesTabBtn = new QPushButton(QStringLiteral("🧠 Entities"), card);
+        m_memArtTabBtn = new QPushButton(QStringLiteral("🖼 Art (0)"), card);
+        m_memNotesTabBtn = new QPushButton(QStringLiteral("📌 Notes (0)"), card);
+        for (QPushButton *b : {m_memEntitiesTabBtn, m_memArtTabBtn, m_memNotesTabBtn}) {
+            b->setCheckable(true);
+            b->setMinimumHeight(28);
+            innerTabRow->addWidget(b, 1);
+        }
+        m_memEntitiesTabBtn->setChecked(true);
+
+        m_memScanBtn = new QPushButton(QStringLiteral("↻ Scan"), card);
+        m_memScanBtn->setMinimumHeight(28);
+        connect(m_memScanBtn, &QPushButton::clicked, this, [this]() {
+            scanEntitiesForCurrentBook(true);
+            refreshChapterIllustrations();
+        });
+        innerTabRow->addWidget(m_memScanBtn);
+        mLay->addLayout(innerTabRow);
+
+        m_memInnerStack = new QStackedWidget(card);
+        mLay->addWidget(m_memInnerStack, 1);
+
+        auto switchMemInner = [this](int idx) {
+            if (!m_memInnerStack)
+                return;
+            m_memInnerStack->setCurrentIndex(idx);
+            m_memEntitiesTabBtn->setChecked(idx == 0);
+            m_memArtTabBtn->setChecked(idx == 1);
+            m_memNotesTabBtn->setChecked(idx == 2);
+            if (idx == 1)
+                renderCurrentIllustration();
+        };
+        connect(m_memEntitiesTabBtn, &QPushButton::clicked, this, [switchMemInner]() { switchMemInner(0); });
+        connect(m_memArtTabBtn, &QPushButton::clicked, this, [switchMemInner]() { switchMemInner(1); });
+        connect(m_memNotesTabBtn, &QPushButton::clicked, this, [switchMemInner]() { switchMemInner(2); });
+
+        // Inner Page 0: Extracted Entities (Names, Sects, Techniques, Places)
+        {
+            auto *ep = new QWidget(m_memInnerStack);
+            auto *el = new QVBoxLayout(ep);
+            el->setContentsMargins(0, 0, 0, 0);
+            el->setSpacing(4);
+
+            auto *actRow = new QHBoxLayout();
+            actRow->setSpacing(5);
+            m_memFilterEdit = new QLineEdit(ep);
+            m_memFilterEdit->setPlaceholderText(QStringLiteral("Filter characters, sects, skills, places..."));
+            m_memFilterEdit->setMinimumHeight(28);
+            connect(m_memFilterEdit, &QLineEdit::textChanged, this, [this]() {
+                populateEntitiesListUi();
+            });
+
+            m_memPinEntityBtn = new QPushButton(QStringLiteral("📌 Pin"), ep);
+            m_memPinEntityBtn->setMinimumHeight(28);
+            connect(m_memPinEntityBtn, &QPushButton::clicked, this, [this]() {
+                const int row = m_memEntitiesList ? m_memEntitiesList->currentRow() : -1;
+                if (row < 0 || row >= m_filteredEntities.size())
+                    return;
+                const EntityRecord &rec = m_filteredEntities.at(row);
+                const QString snip = rec.snippets.isEmpty()
+                                         ? QStringLiteral("%1 · seen Ch %2–%3").arg(rec.category).arg(rec.firstChapter + 1).arg(rec.lastChapter + 1)
+                                         : rec.snippets.first();
+                pinQuickNote(rec.name, snip);
+            });
+
+            m_memJumpEntityBtn = new QPushButton(QStringLiteral("→ 1st Ch"), ep);
+            m_memJumpEntityBtn->setMinimumHeight(28);
+            connect(m_memJumpEntityBtn, &QPushButton::clicked, this, [this]() {
+                const int row = m_memEntitiesList ? m_memEntitiesList->currentRow() : -1;
+                if (row >= 0 && row < m_filteredEntities.size() && m_stage && m_stage->hasOpenDocument()) {
+                    m_stage->goToChapter(m_filteredEntities.at(row).firstChapter, 0.0);
+                    updateReaderDeckLabels();
+                }
+            });
+
+            actRow->addWidget(m_memFilterEdit, 1);
+            actRow->addWidget(m_memPinEntityBtn);
+            actRow->addWidget(m_memJumpEntityBtn);
+            el->addLayout(actRow);
+
+            m_memEntitiesList = new QListWidget(ep);
+            m_memEntitiesList->setMinimumHeight(76);
+            constrainListWidget(m_memEntitiesList);
+            connect(m_memEntitiesList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *it) {
+                const int row = m_memEntitiesList->row(it);
+                if (row >= 0 && row < m_filteredEntities.size() && m_stage && m_stage->hasOpenDocument()) {
+                    m_stage->goToChapter(m_filteredEntities.at(row).firstChapter, 0.0);
+                    updateReaderDeckLabels();
+                }
+            });
+            el->addWidget(m_memEntitiesList, 1);
+            m_memInnerStack->addWidget(ep);
+        }
+
+        // Inner Page 1: Chapter Illustration Pinboard (Full-Width on DP-1 while reading on DSI-1!)
+        {
+            auto *ap = new QWidget(m_memInnerStack);
+            auto *al = new QVBoxLayout(ap);
+            al->setContentsMargins(0, 0, 0, 0);
+            al->setSpacing(4);
+
+            auto *artNav = new QHBoxLayout();
+            artNav->setSpacing(6);
+            m_artPrevBtn = new QPushButton(QStringLiteral("◀ Prev"), ap);
+            m_artPrevBtn->setMinimumHeight(28);
+            connect(m_artPrevBtn, &QPushButton::clicked, this, [this]() {
+                if (m_chapterIllustrations.isEmpty())
+                    return;
+                m_currentArtIndex = (m_currentArtIndex - 1 + m_chapterIllustrations.size()) % m_chapterIllustrations.size();
+                renderCurrentIllustration();
+            });
+
+            m_artMetaLabel = new QLabel(QStringLiteral("No illustrations in current chapter"), ap);
+            m_artMetaLabel->setAlignment(Qt::AlignCenter);
+            m_artMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
+            constrainLabel(m_artMetaLabel);
+
+            m_artNextBtn = new QPushButton(QStringLiteral("Next ▶"), ap);
+            m_artNextBtn->setMinimumHeight(28);
+            connect(m_artNextBtn, &QPushButton::clicked, this, [this]() {
+                if (m_chapterIllustrations.isEmpty())
+                    return;
+                m_currentArtIndex = (m_currentArtIndex + 1) % m_chapterIllustrations.size();
+                renderCurrentIllustration();
+            });
+
+            artNav->addWidget(m_artPrevBtn);
+            artNav->addWidget(m_artMetaLabel, 1);
+            artNav->addWidget(m_artNextBtn);
+            al->addLayout(artNav);
+
+            m_artScrollArea = new QScrollArea(ap);
+            m_artScrollArea->setFrameShape(QFrame::NoFrame);
+            m_artScrollArea->setWidgetResizable(true);
+            m_artScrollArea->setMinimumHeight(76);
+            duoshared::enableTouchScroll(m_artScrollArea);
+
+            m_artImageLabel = new QLabel(QStringLiteral("Chapter illustrations pin full-width here while you read on DSI-1."), m_artScrollArea);
+            m_artImageLabel->setAlignment(Qt::AlignCenter);
+            m_artImageLabel->setWordWrap(true);
+            m_artImageLabel->setObjectName(QStringLiteral("SecondaryText"));
+            m_artScrollArea->setWidget(m_artImageLabel);
+            al->addWidget(m_artScrollArea, 1);
+            m_memInnerStack->addWidget(ap);
+        }
+
+        // Inner Page 2: 1-Tap Manual Quick-Notes Pinned Per Novel
+        {
+            auto *np = new QWidget(m_memInnerStack);
+            auto *nl = new QVBoxLayout(np);
+            nl->setContentsMargins(0, 0, 0, 0);
+            nl->setSpacing(4);
+
+            auto *noteRow = new QHBoxLayout();
+            noteRow->setSpacing(5);
+            m_quickNoteEdit = new QLineEdit(np);
+            m_quickNoteEdit->setPlaceholderText(QStringLiteral("Quick note (character, realm, plot)..."));
+            m_quickNoteEdit->setMinimumHeight(28);
+
+            auto commitNote = [this]() {
+                const QString txt = m_quickNoteEdit ? m_quickNoteEdit->text().trimmed() : QString();
+                if (txt.isEmpty())
+                    return;
+                const int colon = txt.indexOf(QLatin1Char(':'));
+                const QString lbl = (colon > 0 && colon < 32) ? txt.left(colon).trimmed() : QStringLiteral("Note");
+                const QString body = (colon > 0 && colon < 32) ? txt.mid(colon + 1).trimmed() : txt;
+                pinQuickNote(lbl, body);
+                m_quickNoteEdit->clear();
+            };
+            connect(m_quickNoteEdit, &QLineEdit::returnPressed, this, commitNote);
+
+            m_addQuickNoteBtn = new QPushButton(QStringLiteral("📌 Pin"), np);
+            m_addQuickNoteBtn->setObjectName(QStringLiteral("PrimaryButton"));
+            m_addQuickNoteBtn->setMinimumHeight(28);
+            connect(m_addQuickNoteBtn, &QPushButton::clicked, this, commitNote);
+
+            m_delQuickNoteBtn = new QPushButton(QStringLiteral("Delete"), np);
+            m_delQuickNoteBtn->setObjectName(QStringLiteral("DangerButton"));
+            m_delQuickNoteBtn->setMinimumHeight(28);
+            connect(m_delQuickNoteBtn, &QPushButton::clicked, this, [this]() {
+                const int row = m_quickNotesList ? m_quickNotesList->currentRow() : -1;
+                if (row >= 0 && row < m_manualNotes.size()) {
+                    EntityMemoryEngine::removeManualNote(m_currentBook.uniqueKey(), m_manualNotes.at(row).id);
+                    refreshManualNotesUi();
+                }
+            });
+
+            noteRow->addWidget(m_quickNoteEdit, 1);
+            noteRow->addWidget(m_addQuickNoteBtn);
+            noteRow->addWidget(m_delQuickNoteBtn);
+            nl->addLayout(noteRow);
+
+            m_quickNotesList = new QListWidget(np);
+            m_quickNotesList->setMinimumHeight(76);
+            constrainListWidget(m_quickNotesList);
+            connect(m_quickNotesList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *it) {
+                const int row = m_quickNotesList->row(it);
+                if (row >= 0 && row < m_manualNotes.size() && m_stage && m_stage->hasOpenDocument()) {
+                    m_stage->goToChapter(m_manualNotes.at(row).chapterIndex, 0.0);
+                    updateReaderDeckLabels();
+                }
+            });
+            nl->addWidget(m_quickNotesList, 1);
+            m_memInnerStack->addWidget(np);
+        }
+
+        m_readerSubStack->addWidget(card);
+    }
+
     // Ultra-Slim Chapter Progress Scrubber anchored at the VERY bottom edge (no giant buttons!)
     auto *slimRow = new QHBoxLayout();
     slimRow->setContentsMargins(6, 0, 6, 0);
@@ -2712,6 +3019,74 @@ QWidget *ReadDeckWindow::createReaderTab() {
     bmLay->addWidget(m_bookmarksList, 1);
 
     m_readerViewStack->addWidget(bmPane);
+
+    // =========================================================================
+    // View 2: Instant SQLite FTS5 "Search Inside Novel" Pane
+    // =========================================================================
+    {
+        auto *srchPane = new QWidget(m_readerViewStack);
+        auto *sLay = new QVBoxLayout(srchPane);
+        sLay->setContentsMargins(0, 0, 0, 0);
+        sLay->setSpacing(6);
+
+        auto *sTop = new QHBoxLayout();
+        sTop->setSpacing(6);
+        m_novelSearchBackBtn = new QPushButton(QStringLiteral("← Back"), srchPane);
+        m_novelSearchBackBtn->setMinimumHeight(34);
+        connect(m_novelSearchBackBtn, &QPushButton::clicked, this, [this]() {
+            if (m_readerViewStack)
+                m_readerViewStack->setCurrentIndex(0);
+        });
+
+        m_novelSearchEdit = new QLineEdit(srchPane);
+        m_novelSearchEdit->setPlaceholderText(QStringLiteral("🔍 Search inside downloaded chapters (instant FTS5)..."));
+        m_novelSearchEdit->setMinimumHeight(34);
+        connect(m_novelSearchEdit, &QLineEdit::textChanged, this, [this](const QString &q) {
+            runNovelFtsSearch(q);
+        });
+        connect(m_novelSearchEdit, &QLineEdit::returnPressed, this, [this]() {
+            duoshared::DuoOskWatcher::hideOsk();
+            runNovelFtsSearch(m_novelSearchEdit->text());
+        });
+
+        m_novelSearchGoBtn = new QPushButton(QStringLiteral("Search"), srchPane);
+        m_novelSearchGoBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        m_novelSearchGoBtn->setMinimumHeight(34);
+        connect(m_novelSearchGoBtn, &QPushButton::clicked, this, [this]() {
+            duoshared::DuoOskWatcher::hideOsk();
+            runNovelFtsSearch(m_novelSearchEdit->text());
+        });
+
+        sTop->addWidget(m_novelSearchBackBtn);
+        sTop->addWidget(m_novelSearchEdit, 1);
+        sTop->addWidget(m_novelSearchGoBtn);
+        sLay->addLayout(sTop);
+
+        m_novelSearchStatsLabel = new QLabel(QStringLiteral("Type any word or phrase to search all cached chapters instantly."), srchPane);
+        m_novelSearchStatsLabel->setObjectName(QStringLiteral("SecondaryText"));
+        constrainLabel(m_novelSearchStatsLabel);
+        sLay->addWidget(m_novelSearchStatsLabel);
+
+        m_novelSearchResultsList = new QListWidget(srchPane);
+        m_novelSearchResultsList->setMinimumHeight(110);
+        constrainListWidget(m_novelSearchResultsList);
+        auto jumpToSearchHit = [this](QListWidgetItem *item) {
+            const int row = m_novelSearchResultsList->row(item);
+            if (row >= 0 && row < m_novelSearchChapterIndices.size() && m_stage && m_stage->hasOpenDocument()) {
+                const int chIdx = m_novelSearchChapterIndices.at(row);
+                m_stage->goToChapter(chIdx, 0.0);
+                updateReaderDeckLabels();
+                if (m_readerViewStack)
+                    m_readerViewStack->setCurrentIndex(0);
+            }
+        };
+        connect(m_novelSearchResultsList, &QListWidget::itemActivated, this, jumpToSearchHit);
+        connect(m_novelSearchResultsList, &QListWidget::itemClicked, this, jumpToSearchHit);
+        sLay->addWidget(m_novelSearchResultsList, 1);
+
+        m_readerViewStack->addWidget(srchPane);
+    }
+
     m_readerViewStack->setCurrentIndex(0);
 
     return tab;
@@ -3276,6 +3651,13 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         m_lnDetailTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
         m_lnDetailTitleLabel->setStyleSheet(QStringLiteral("font-size: 18px; font-weight: 700;"));
         constrainLabel(m_lnDetailTitleLabel);
+        m_lnMigrateBtn = new QPushButton(QStringLiteral("⇄ Migrate"), sub);
+        m_lnMigrateBtn->setMinimumHeight(36);
+        m_lnMigrateBtn->setToolTip(QStringLiteral("Search other installed plugins and transfer progress, bookmarks, tags & offline chapters"));
+        connect(m_lnMigrateBtn, &QPushButton::clicked, this, [this]() {
+            if (!m_lnActiveNovel.path.isEmpty())
+                startSourceMigration(m_lnActiveNovel, true);
+        });
         m_lnToggleLibraryBtn = new QPushButton(QStringLiteral("+ Library"), sub);
         m_lnToggleLibraryBtn->setMinimumHeight(36);
         connect(m_lnToggleLibraryBtn, &QPushButton::clicked, this, [this]() {
@@ -3295,6 +3677,7 @@ QWidget *ReadDeckWindow::createLnReaderLibraryPane(QWidget *parent) {
         });
         top->addWidget(m_lnDetailBackBtn);
         top->addWidget(m_lnDetailTitleLabel, 1);
+        top->addWidget(m_lnMigrateBtn);
         top->addWidget(m_lnToggleLibraryBtn);
         sl->addLayout(top);
 
@@ -6286,7 +6669,14 @@ void ReadDeckWindow::startReadingLnNovel(const LnNovel &novel, int chapterIdx, d
     }
     updateReaderTabVisibility();
     switchTab(TabReader);
+    if (m_retryChapterBtn)
+        m_retryChapterBtn->hide();
+    if (m_migrateChapterBtn)
+        m_migrateChapterBtn->hide();
     refreshBookmarksList();
+    refreshManualNotesUi();
+    refreshChapterIllustrations();
+    scanEntitiesForCurrentBook(false);
     updateReaderDeckLabels();
 }
 
@@ -6692,6 +7082,15 @@ void ReadDeckWindow::onLnNovelDetailsLoaded(const QString &libraryId,
     if (libraryId != currentLnLibraryId())
         return;
     if (!ok) {
+        if (m_awaitingMigrationDetails && pluginId == m_migrationTargetCandidate.pluginId) {
+            m_awaitingMigrationDetails = false;
+            m_migrationInProgress = false;
+            const QString msg = QStringLiteral("Migration failed: target source error (%1)").arg(error);
+            if (m_lnSavedStatusLabel) m_lnSavedStatusLabel->setText(msg);
+            if (m_lnDetailMetaLabel) m_lnDetailMetaLabel->setText(msg);
+            if (m_readerChapterMeta) m_readerChapterMeta->setText(msg);
+            return;
+        }
         // Resolve any queued job that was waiting for chapter details to fail cleanly
         for (int i = m_downloadQueue.size() - 1; i >= 0; --i) {
             if (m_downloadQueue.at(i).status == QLatin1String("Fetching") &&
@@ -6725,6 +7124,26 @@ void ReadDeckWindow::onLnNovelDetailsLoaded(const QString &libraryId,
         setNovelHealth(novel.uniqueKey(), true, QStringLiteral("No chapters"));
     else
         setNovelHealth(novel.uniqueKey(), false, {});
+
+    // Complete pending 1-Tap Cross-Source Migration once target novel details arrive!
+    if (m_awaitingMigrationDetails &&
+        novel.pluginId == m_migrationTargetCandidate.pluginId &&
+        novel.path == m_migrationTargetCandidate.path) {
+        m_awaitingMigrationDetails = false;
+        m_migrationInProgress = false;
+        LnNovel migrated;
+        if (migrateLnNovelToTarget(m_migrationSourceNovel, novel, &migrated)) {
+            if (m_lnActiveNovel.uniqueKey() == m_migrationSourceNovel.uniqueKey()) {
+                m_lnActiveNovel = migrated;
+                populateLnNovelDetailUi();
+            }
+            if (m_currentBook.isLnNovel && m_lnReadingNovel.uniqueKey() == m_migrationSourceNovel.uniqueKey()) {
+                startReadingLnNovel(migrated, migrated.lastChapter, migrated.lastScrollRatio);
+            }
+        }
+        return;
+    }
+
     if (m_lnActiveNovel.uniqueKey() == novel.uniqueKey()) {
         m_lnActiveNovel = novel;
         populateLnNovelDetailUi();
@@ -6770,9 +7189,12 @@ void ReadDeckWindow::onLnChapterContentLoaded(const QString &novelKey,
     setLoading(false);
     if (!ok) {
         setNovelHealth(novelKey, true, error.isEmpty() ? QStringLiteral("Chapter 404") : error.left(32));
-        m_readerChapterMeta->setText(QStringLiteral("Chapter %1 load failed: %2").arg(chapterIndex + 1).arg(error));
+        m_readerChapterMeta->setText(QStringLiteral("Chapter %1 load failed: %2 — tap ⇄ Migrate to switch source")
+                                         .arg(chapterIndex + 1).arg(error));
         if (m_retryChapterBtn)
             m_retryChapterBtn->show();
+        if (m_migrateChapterBtn && m_currentBook.isLnNovel)
+            m_migrateChapterBtn->show();
         if (m_stage)
             m_stage->showChapterError(novelKey, chapterIndex, error);
         return;
@@ -6780,10 +7202,13 @@ void ReadDeckWindow::onLnChapterContentLoaded(const QString &novelKey,
     setNovelHealth(novelKey, false, {});
     if (m_retryChapterBtn)
         m_retryChapterBtn->hide();
+    if (m_migrateChapterBtn)
+        m_migrateChapterBtn->hide();
     if (m_lnReadingNovel.uniqueKey() == novelKey && chapterIndex >= 0 && chapterIndex < m_lnReadingNovel.chapters.size())
         m_lnReadingNovel.chapters[chapterIndex].downloaded = true;
     if (m_stage)
         m_stage->provideChapterHtml(novelKey, chapterIndex, html, false);
+    refreshChapterIllustrations();
     updateReaderDeckLabels();
 }
 
@@ -7129,6 +7554,7 @@ void ReadDeckWindow::startEligibleDownloadJobs() {
 
     if (startedAny)
         persistDownloadQueue();
+    syncDownloadPowerKeepAwake();
     refreshDownloadsUi();
 }
 
@@ -7963,6 +8389,7 @@ void ReadDeckWindow::onLnNovelDownloadFinished(const QString &novelKey,
         m_lnDetailMetaLabel->setText(summary);
 
     // Defer 1 tick so slotReleased() frees the worker slot before launching the next queued novel!
+    syncDownloadPowerKeepAwake();
     if (!paused)
         QTimer::singleShot(0, this, &ReadDeckWindow::startEligibleDownloadJobs);
     else
@@ -8359,6 +8786,7 @@ void ReadDeckWindow::showLnNovelContextMenu(const LnNovel &novel, const QPoint &
     }
 
     menu->addSeparator();
+    QAction *actMigrate = menu->addAction(QStringLiteral("⇄  Migrate Source… (Keep Progress & Chapters)"));
     QAction *actCheckReadable = menu->addAction(QStringLiteral("🔍  Check Readability (Verify Chapters)"));
     QAction *actDeleteCache = menu->addAction(QStringLiteral("🗑  Delete Cached Chapters (%1)").arg(dlCh));
     actDeleteCache->setEnabled(dlCh > 0);
@@ -8392,6 +8820,8 @@ void ReadDeckWindow::showLnNovelContextMenu(const LnNovel &novel, const QPoint &
         exportLnNovelToLocalEpub(novel);
     } else if (uploadActions.contains(chosen)) {
         uploadLnNovelToCalibre(novel, uploadActions.value(chosen));
+    } else if (chosen == actMigrate) {
+        startSourceMigration(novel, true);
     } else if (chosen == actCheckReadable) {
         startDiscoverReadabilityCheck({novel}, true);
     } else if (chosen == actDeleteCache) {
@@ -8615,6 +9045,9 @@ void ReadDeckWindow::switchTab(int tabIdx) {
     if (tabIdx == TabReader && (!m_stage || !m_stage->hasOpenDocument()))
         tabIdx = TabLibrary;
     if (tabIdx != TabReader) {
+        deactivateDarkTrackpad(true);
+        if (m_readerIdleTimer)
+            m_readerIdleTimer->stop();
         m_keyScrollY = 0;
         if (m_stage)
             m_stage->stopScrollMotion();
@@ -8628,6 +9061,7 @@ void ReadDeckWindow::switchTab(int tabIdx) {
     if (tabIdx == TabReader) {
         if (m_stage)
             m_stage->showActiveReaderIfOpen();
+        resetReaderIdleTimer();
         if (m_topBrightnessSlider) {
             const int pct = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
             QSignalBlocker b(m_topBrightnessSlider);
@@ -8923,6 +9357,9 @@ void ReadDeckWindow::onCoverReady(const QString &cacheKey, const QPixmap &pixmap
     if (m_lnDetailCoverLabel && m_lnActiveNovel.uniqueKey() == cacheKey) {
         m_lnDetailCoverLabel->setPixmap(duoshared::roundedCoverPixmap(pixmap, QSize(64, 94), 6));
     }
+    if (!m_activeArtRemoteKey.isEmpty() && cacheKey == m_activeArtRemoteKey) {
+        renderCurrentIllustration();
+    }
 }
 
 void ReadDeckWindow::openBookInReader(const CalibreBook &book) {
@@ -8972,7 +9409,14 @@ void ReadDeckWindow::openLocalEpubPath(const QString &path, const QString &title
     }
     updateReaderTabVisibility();
     switchTab(TabReader);
+    if (m_retryChapterBtn)
+        m_retryChapterBtn->hide();
+    if (m_migrateChapterBtn)
+        m_migrateChapterBtn->hide();
     refreshBookmarksList();
+    refreshManualNotesUi();
+    refreshChapterIllustrations();
+    scanEntitiesForCurrentBook(false);
     updateReaderDeckLabels();
 }
 
@@ -9059,6 +9503,8 @@ void ReadDeckWindow::onStagePositionChanged(const QString &bookKey, int chapterI
         }
     }
     syncLocalBookEntry(m_currentBook);
+    if (chapterIdx != prevCh)
+        refreshChapterIllustrations();
     updateReaderDeckLabels();
 }
 
@@ -9085,6 +9531,520 @@ void ReadDeckWindow::refreshBookmarksList() {
             title.isEmpty() ? QStringLiteral("Bookmarks")
                             : QStringLiteral("Bookmarks — %1").arg(title));
     }
+}
+
+void ReadDeckWindow::scanEntitiesForCurrentBook(bool force) {
+    if (!m_stage || !m_stage->hasOpenDocument()) {
+        m_entities.clear();
+        m_filteredEntities.clear();
+        populateEntitiesListUi();
+        return;
+    }
+    const QString bKey = m_currentBook.uniqueKey();
+    if (!force && bKey == m_lastEntitiesBookKey && !m_entities.isEmpty())
+        return;
+
+    QVector<QPair<int, QString>> chapters = m_stage->allAvailableChaptersHtml();
+    if (chapters.isEmpty()) {
+        const QString cur = m_stage->currentChapterHtml();
+        if (!cur.isEmpty())
+            chapters.append({m_stage->currentChapterIndex(), cur});
+    }
+    m_entities = EntityMemoryEngine::extractFromChapters(chapters, true, 64);
+    m_lastEntitiesBookKey = bKey;
+    populateEntitiesListUi();
+}
+
+void ReadDeckWindow::populateEntitiesListUi() {
+    m_filteredEntities.clear();
+    const QString needle = m_memFilterEdit ? m_memFilterEdit->text().trimmed().toLower() : QString();
+    for (const auto &e : m_entities) {
+        if (needle.isEmpty() ||
+            e.name.toLower().contains(needle) ||
+            e.category.toLower().contains(needle)) {
+            m_filteredEntities.append(e);
+        }
+    }
+    if (m_memEntitiesTabBtn) {
+        m_memEntitiesTabBtn->setText(QStringLiteral("🧠 Entities (%1)").arg(m_entities.size()));
+    }
+    if (!m_memEntitiesList)
+        return;
+    m_memEntitiesList->clear();
+    if (m_filteredEntities.isEmpty()) {
+        m_memEntitiesList->addItem(QStringLiteral("No recurring names/terms yet — tap ↻ Scan after loading chapters."));
+        return;
+    }
+    for (const auto &e : m_filteredEntities) {
+        const QString chSpan = (e.firstChapter == e.lastChapter)
+                                   ? QStringLiteral("Ch %1").arg(e.firstChapter + 1)
+                                   : QStringLiteral("Ch %1–%2").arg(e.firstChapter + 1).arg(e.lastChapter + 1);
+        QString line = QStringLiteral("[%1] %2  ·  %3× (%4)")
+                           .arg(e.category, e.name)
+                           .arg(e.mentions)
+                           .arg(chSpan);
+        if (!e.snippets.isEmpty())
+            line += QLatin1Char('\n') + e.snippets.first();
+        m_memEntitiesList->addItem(line);
+    }
+    if (m_memEntitiesList->count() > 0)
+        m_memEntitiesList->setCurrentRow(0);
+}
+
+void ReadDeckWindow::refreshManualNotesUi() {
+    m_manualNotes = EntityMemoryEngine::loadManualNotes(m_currentBook.uniqueKey());
+    if (m_memNotesTabBtn)
+        m_memNotesTabBtn->setText(QStringLiteral("📌 Notes (%1)").arg(m_manualNotes.size()));
+    if (!m_quickNotesList)
+        return;
+    m_quickNotesList->clear();
+    for (const auto &n : m_manualNotes) {
+        m_quickNotesList->addItem(QStringLiteral("📌 %1 (Ch %2)\n%3")
+                                      .arg(n.label)
+                                      .arg(n.chapterIndex + 1)
+                                      .arg(n.note));
+    }
+    if (m_quickNotesList->count() > 0)
+        m_quickNotesList->setCurrentRow(0);
+}
+
+void ReadDeckWindow::pinQuickNote(const QString &label, const QString &noteText) {
+    if (!m_stage || !m_stage->hasOpenDocument())
+        return;
+    const QString bKey = m_currentBook.uniqueKey();
+    if (bKey.isEmpty())
+        return;
+    ManualQuickNote n;
+    n.id = QStringLiteral("note_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(m_manualNotes.size());
+    n.label = label.trimmed().isEmpty() ? QStringLiteral("Note") : label.trimmed();
+    n.note = noteText.trimmed();
+    n.chapterIndex = m_stage->currentChapterIndex();
+    n.createdEpochMs = QDateTime::currentMSecsSinceEpoch();
+    EntityMemoryEngine::addManualNote(bKey, n);
+    refreshManualNotesUi();
+}
+
+void ReadDeckWindow::refreshChapterIllustrations() {
+    m_chapterIllustrations.clear();
+    m_currentArtIndex = 0;
+    m_activeArtRemoteKey.clear();
+    if (m_stage && m_stage->hasOpenDocument()) {
+        m_chapterIllustrations = EntityMemoryEngine::extractIllustrations(
+            m_stage->currentChapterHtml(), m_stage->currentChapterIndex());
+    }
+    if (m_memArtTabBtn)
+        m_memArtTabBtn->setText(QStringLiteral("🖼 Art (%1)").arg(m_chapterIllustrations.size()));
+    renderCurrentIllustration();
+}
+
+void ReadDeckWindow::renderCurrentIllustration() {
+    if (!m_artImageLabel || !m_artMetaLabel)
+        return;
+    const int total = m_chapterIllustrations.size();
+    if (m_artPrevBtn) m_artPrevBtn->setEnabled(total > 1);
+    if (m_artNextBtn) m_artNextBtn->setEnabled(total > 1);
+    if (total <= 0) {
+        m_activeArtRemoteKey.clear();
+        m_artMetaLabel->setText(QStringLiteral("No illustrations in current chapter"));
+        m_artImageLabel->setPixmap(QPixmap());
+        m_artImageLabel->setText(QStringLiteral("Chapter illustrations pin full-width here while you read on DSI-1."));
+        return;
+    }
+    m_currentArtIndex = std::clamp(m_currentArtIndex, 0, total - 1);
+    const ChapterIllustration &ill = m_chapterIllustrations.at(m_currentArtIndex);
+    const QString altTag = ill.alt.isEmpty() ? QString() : (QStringLiteral(" · ") + ill.alt.left(36));
+    m_artMetaLabel->setText(QStringLiteral("Art %1 / %2  ·  Ch %3%4")
+                                .arg(m_currentArtIndex + 1)
+                                .arg(total)
+                                .arg(ill.chapterIndex + 1)
+                                .arg(altTag));
+
+    auto showScaledPixmap = [this](const QPixmap &px) {
+        if (px.isNull())
+            return;
+        const int targetW = (m_artScrollArea && m_artScrollArea->viewport()->width() > 80)
+                                ? (m_artScrollArea->viewport()->width() - 12)
+                                : 740;
+        const QPixmap scaled = px.scaledToWidth(std::max(120, targetW), Qt::SmoothTransformation);
+        m_artImageLabel->setText(QString());
+        m_artImageLabel->setPixmap(scaled);
+    };
+
+    if (ill.src.startsWith(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+        m_activeArtRemoteKey.clear();
+        const int comma = ill.src.indexOf(QLatin1Char(','));
+        if (comma > 0) {
+            const QByteArray raw = QByteArray::fromBase64(ill.src.mid(comma + 1).toLatin1());
+            QPixmap px;
+            if (px.loadFromData(raw) && !px.isNull()) {
+                showScaledPixmap(px);
+                return;
+            }
+        }
+        m_artImageLabel->setPixmap(QPixmap());
+        m_artImageLabel->setText(QStringLiteral("Could not decode inline illustration."));
+        return;
+    }
+
+    // Remote HTTP/HTTPS illustration via shared cover cache client
+    const QString artKey = QStringLiteral("art_") +
+                           QString::fromLatin1(QCryptographicHash::hash(ill.src.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+    m_activeArtRemoteKey = artKey;
+    if (m_coverPixmaps.contains(artKey)) {
+        showScaledPixmap(m_coverPixmaps.value(artKey));
+        return;
+    }
+    m_artImageLabel->setPixmap(QPixmap());
+    m_artImageLabel->setText(QStringLiteral("Loading illustration…"));
+    if (m_client)
+        m_client->requestCover(artKey, ill.src);
+}
+
+void ReadDeckWindow::startSourceMigration(const LnNovel &novel, bool autoPromptDialog) {
+    if (!m_lnEngine || novel.path.isEmpty() || novel.pluginId.isEmpty())
+        return;
+    LnNovel src = novel;
+    if (src.libraryId.isEmpty())
+        src.libraryId = currentLnLibraryId();
+    // Hydrate full chapters/tags/progress from saved library if available
+    const QString key = src.uniqueKey();
+    for (const auto &sv : m_lnAllSavedNovels) {
+        if (sv.uniqueKey() == key) {
+            if (src.chapters.isEmpty())
+                src.chapters = sv.chapters;
+            if (src.tags.isEmpty())
+                src.tags = sv.tags;
+            if (src.tagTimestamps.isEmpty())
+                src.tagTimestamps = sv.tagTimestamps;
+            src.favorite = src.favorite || sv.favorite;
+            if (src.lastChapter == 0 && sv.lastChapter > 0) {
+                src.lastChapter = sv.lastChapter;
+                src.lastScrollRatio = sv.lastScrollRatio;
+            }
+            break;
+        }
+    }
+    m_migrationSourceNovel = src;
+    m_migrationInProgress = true;
+    m_migrationAutoPrompt = autoPromptDialog;
+    m_awaitingMigrationDetails = false;
+    m_lastMigrationCandidates.clear();
+
+    const QString msg = QStringLiteral("⇄ Searching other installed sources for \"%1\"…").arg(src.displayTitle());
+    if (m_lnSavedStatusLabel) m_lnSavedStatusLabel->setText(msg);
+    if (m_lnDetailMetaLabel) m_lnDetailMetaLabel->setText(msg);
+    if (m_readerChapterMeta && m_currentBook.uniqueKey() == key)
+        m_readerChapterMeta->setText(msg);
+
+    setLoading(true);
+    m_lnEngine->searchMigrationCandidates(src.libraryId, src.pluginId, src.displayTitle());
+}
+
+void ReadDeckWindow::onLnMigrationCandidatesLoaded(const QString &libraryId,
+                                                   const QString &titleQuery,
+                                                   const QVector<LnNovel> &candidates) {
+    Q_UNUSED(libraryId);
+    Q_UNUSED(titleQuery);
+    setLoading(false);
+    m_lastMigrationCandidates = candidates;
+    if (!m_migrationInProgress)
+        return;
+
+    if (candidates.isEmpty()) {
+        m_migrationInProgress = false;
+        const QString msg = QStringLiteral("No matching source found for \"%1\" — install another plugin in Settings → Sources.")
+                                .arg(m_migrationSourceNovel.displayTitle());
+        if (m_lnSavedStatusLabel) m_lnSavedStatusLabel->setText(msg);
+        if (m_lnDetailMetaLabel) m_lnDetailMetaLabel->setText(msg);
+        if (m_readerChapterMeta) m_readerChapterMeta->setText(msg);
+        return;
+    }
+
+    if (!m_migrationAutoPrompt) {
+        m_migrationInProgress = false;
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Migrate Source — %1").arg(m_migrationSourceNovel.displayTitle()));
+    dlg.resize(std::min(740, std::max(540, width() - 40)), std::min(430, std::max(320, height() - 60)));
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(14, 12, 14, 12);
+    lay->setSpacing(8);
+
+    auto *hdr = new QLabel(
+        QStringLiteral("Select replacement source for \"%1\" (currently %2 · Ch %3).\n"
+                       "Reading progress, bookmarks, tags & matching downloaded chapters transfer automatically.")
+            .arg(m_migrationSourceNovel.displayTitle(),
+                 m_migrationSourceNovel.pluginName.isEmpty() ? m_migrationSourceNovel.pluginId : m_migrationSourceNovel.pluginName)
+            .arg(m_migrationSourceNovel.lastChapter + 1),
+        &dlg);
+    hdr->setWordWrap(true);
+    lay->addWidget(hdr);
+
+    auto *list = new QListWidget(&dlg);
+    constrainListWidget(list);
+    for (const auto &c : candidates) {
+        list->addItem(QStringLiteral("%1\nSource: %2  ·  %3")
+                          .arg(c.displayTitle(),
+                               c.pluginName.isEmpty() ? c.pluginId : c.pluginName,
+                               c.path));
+    }
+    list->setCurrentRow(0);
+    lay->addWidget(list, 1);
+
+    auto *btns = new QHBoxLayout();
+    auto *cancelBtn = new QPushButton(QStringLiteral("Cancel"), &dlg);
+    cancelBtn->setMinimumHeight(40);
+    auto *confirmBtn = new QPushButton(QStringLiteral("⇄  Migrate to Selected"), &dlg);
+    confirmBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    confirmBtn->setMinimumHeight(40);
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(confirmBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(list, &QListWidget::itemDoubleClicked, &dlg, &QDialog::accept);
+    btns->addWidget(cancelBtn);
+    btns->addWidget(confirmBtn, 1);
+    lay->addLayout(btns);
+
+    if (dlg.exec() != QDialog::Accepted) {
+        m_migrationInProgress = false;
+        return;
+    }
+
+    const int row = list->currentRow();
+    if (row < 0 || row >= candidates.size()) {
+        m_migrationInProgress = false;
+        return;
+    }
+    m_migrationTargetCandidate = candidates.at(row);
+    m_awaitingMigrationDetails = true;
+    setLoading(true);
+    m_lnEngine->fetchNovelDetails(m_migrationTargetCandidate.libraryId,
+                                  m_migrationTargetCandidate.pluginId,
+                                  m_migrationTargetCandidate.path);
+}
+
+bool ReadDeckWindow::migrateLnNovelToTarget(const LnNovel &sourceNovel,
+                                            const LnNovel &targetDetails,
+                                            LnNovel *migratedOut) {
+    if (sourceNovel.path.isEmpty() || targetDetails.path.isEmpty() || targetDetails.chapters.isEmpty())
+        return false;
+
+    const QString oldKey = sourceNovel.uniqueKey();
+    LnNovel dst = targetDetails;
+    if (dst.libraryId.isEmpty())
+        dst.libraryId = sourceNovel.libraryId.isEmpty() ? currentLnLibraryId() : sourceNovel.libraryId;
+    const QString newKey = dst.uniqueKey();
+
+    // Build fuzzy chapter index map (old chapter index -> new chapter index)
+    QHash<int, int> chMap;
+    int copiedChapters = 0;
+    for (int oldIdx = 0; oldIdx < sourceNovel.chapters.size(); ++oldIdx) {
+        const auto &srcCh = sourceNovel.chapters.at(oldIdx);
+        const int newIdx = LnReaderEngine::fuzzyMatchChapterIndex(dst.chapters, srcCh, oldIdx);
+        chMap.insert(oldIdx, newIdx);
+        if (newIdx >= 0 && newIdx < dst.chapters.size()) {
+            if (srcCh.read)
+                dst.chapters[newIdx].read = true;
+            if (CalibreConfigStore::hasCachedChapterHtml(oldKey, srcCh.path)) {
+                const QString html = CalibreConfigStore::loadCachedChapterHtml(oldKey, srcCh.path);
+                if (!html.isEmpty() &&
+                    CalibreConfigStore::saveCachedChapterHtml(newKey, dst.chapters.at(newIdx).path, html)) {
+                    dst.chapters[newIdx].downloaded = true;
+                    ++copiedChapters;
+                }
+            }
+        }
+    }
+
+    // Fuzzy-match current reading position
+    int newLastChapter = 0;
+    if (sourceNovel.lastChapter >= 0 && sourceNovel.lastChapter < sourceNovel.chapters.size()) {
+        newLastChapter = LnReaderEngine::fuzzyMatchChapterIndex(
+            dst.chapters, sourceNovel.chapters.at(sourceNovel.lastChapter), sourceNovel.lastChapter);
+    } else {
+        newLastChapter = std::clamp(sourceNovel.lastChapter, 0, static_cast<int>(dst.chapters.size()) - 1);
+    }
+
+    dst.inLibrary = true;
+    dst.favorite = sourceNovel.favorite;
+    dst.tags = sourceNovel.tags;
+    dst.tagTimestamps = sourceNovel.tagTimestamps;
+    dst.lastChapter = newLastChapter;
+    dst.lastScrollRatio = sourceNovel.lastScrollRatio;
+    dst.lastReadEpochMs = std::max(sourceNovel.lastReadEpochMs, QDateTime::currentMSecsSinceEpoch());
+    dst.downloadedAtEpochMs = (copiedChapters > 0) ? QDateTime::currentMSecsSinceEpoch() : sourceNovel.downloadedAtEpochMs;
+    if (dst.summary.isEmpty()) dst.summary = sourceNovel.summary;
+    if (dst.author.isEmpty()) dst.author = sourceNovel.author;
+
+    // Transfer bookmarks, manual entity notes & reading progress
+    const int movedBookmarks = CalibreConfigStore::migrateBookBookmarks(oldKey, newKey, chMap);
+    EntityMemoryEngine::migrateManualNotes(oldKey, newKey);
+    CalibreConfigStore::saveReadingProgress(newKey, dst.lastChapter, dst.lastScrollRatio, dst.unreadCount() == 0);
+
+    // Save new migrated novel & remove old broken entry (when keys differ)
+    CalibreConfigStore::saveLnNovel(dst);
+    if (oldKey != newKey) {
+        CalibreConfigStore::removeLnNovel(dst.libraryId, oldKey);
+    }
+
+    refreshLnSavedNovels();
+    setNovelHealth(newKey, false, QStringLiteral("Migrated ✓"));
+
+    const QString summary = QStringLiteral("✓ Migrated \"%1\" → %2 (Ch %3 → Ch %4 · %5 offline ch, %6 bookmarks, %7 tags)")
+                                .arg(dst.displayTitle(),
+                                     dst.pluginName.isEmpty() ? dst.pluginId : dst.pluginName)
+                                .arg(sourceNovel.lastChapter + 1)
+                                .arg(dst.lastChapter + 1)
+                                .arg(copiedChapters)
+                                .arg(movedBookmarks)
+                                .arg(dst.tags.size());
+    if (m_lnSavedStatusLabel) m_lnSavedStatusLabel->setText(summary);
+    if (m_lnDetailMetaLabel) m_lnDetailMetaLabel->setText(summary);
+    if (m_readerChapterMeta) m_readerChapterMeta->setText(summary);
+
+    if (migratedOut)
+        *migratedOut = dst;
+    return true;
+}
+
+void ReadDeckWindow::activateDarkTrackpad() {
+    if (!m_darkTrackpad)
+        return;
+    if (m_readerIdleTimer)
+        m_readerIdleTimer->stop();
+    if (m_dimOverlay && m_dimOverlay->isVisible())
+        m_dimOverlay->hide();
+    m_darkTrackpad->activate();
+}
+
+void ReadDeckWindow::deactivateDarkTrackpad(bool restoreBacklight) {
+    if (m_darkTrackpad && m_darkTrackpad->isActive())
+        m_darkTrackpad->deactivate(restoreBacklight);
+}
+
+void ReadDeckWindow::resetReaderIdleTimer() {
+    if (!m_readerIdleTimer)
+        return;
+    const bool readingActive = (m_rootStack && m_rootStack->currentIndex() == 1 &&
+                                m_tabStack && m_tabStack->currentIndex() == TabReader &&
+                                m_stage && m_stage->hasOpenDocument());
+    if (readingActive && (!m_darkTrackpad || !m_darkTrackpad->isActive()))
+        m_readerIdleTimer->start();
+    else
+        m_readerIdleTimer->stop();
+}
+
+void ReadDeckWindow::ensureCurrentBookIndexedForFts() {
+    if (!m_stage || !m_stage->hasOpenDocument())
+        return;
+    const QString bKey = m_currentBook.uniqueKey();
+    if (bKey.isEmpty())
+        return;
+
+    if (m_currentBook.isLnNovel && m_lnReadingNovel.uniqueKey() == bKey) {
+        CalibreConfigStore::ensureNovelIndexedForSearch(m_lnReadingNovel);
+        return;
+    }
+
+    // Also index open EPUB / local book chapters seamlessly into SQLite FTS5!
+    auto &store = CalibreConfigStore::chapterFtsStore();
+    if (!store.isOpen())
+        return;
+    const auto avail = m_stage->allAvailableChaptersHtml();
+    QVector<int> missing;
+    for (const auto &pair : avail) {
+        const QString chKey = QStringLiteral("ch_%1").arg(pair.first);
+        if (!store.hasChapter(bKey, chKey))
+            missing.append(pair.first);
+    }
+    if (missing.isEmpty())
+        return;
+
+    store.beginTransaction();
+    for (const auto &pair : avail) {
+        const QString chKey = QStringLiteral("ch_%1").arg(pair.first);
+        if (!store.hasChapter(bKey, chKey)) {
+            const QString plain = EntityMemoryEngine::htmlToPlainText(pair.second);
+            if (!plain.isEmpty())
+                store.indexChapterText(bKey, chKey, m_stage->chapterTitleAt(pair.first), plain);
+        }
+    }
+    store.commit();
+}
+
+void ReadDeckWindow::openNovelSearchPane() {
+    if (!m_stage || !m_stage->hasOpenDocument())
+        return;
+    ensureCurrentBookIndexedForFts();
+    if (m_readerViewStack)
+        m_readerViewStack->setCurrentIndex(2);
+    if (m_novelSearchEdit) {
+        m_novelSearchEdit->setFocus();
+        if (!m_novelSearchEdit->text().trimmed().isEmpty())
+            runNovelFtsSearch(m_novelSearchEdit->text());
+    }
+}
+
+void ReadDeckWindow::runNovelFtsSearch(const QString &query) {
+    if (!m_novelSearchResultsList || !m_novelSearchStatsLabel)
+        return;
+    m_novelSearchResultsList->clear();
+    m_novelSearchChapterIndices.clear();
+
+    const QString q = query.trimmed();
+    if (q.isEmpty() || !m_stage || !m_stage->hasOpenDocument()) {
+        m_novelSearchStatsLabel->setText(QStringLiteral("Type any word or phrase to search all cached chapters instantly."));
+        return;
+    }
+
+    ensureCurrentBookIndexedForFts();
+
+    QElapsedTimer t;
+    t.start();
+    const QString bKey = m_currentBook.uniqueKey();
+    const QVector<duoshared::FtsSearchHit> hits = CalibreConfigStore::searchInsideBook(bKey, q, 40);
+    const double ms = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+    // Map chapterKey -> 0-based chapter index in active document
+    QHash<QString, int> pathToIdx;
+    if (m_currentBook.isLnNovel && m_lnReadingNovel.uniqueKey() == bKey) {
+        for (int i = 0; i < m_lnReadingNovel.chapters.size(); ++i)
+            pathToIdx.insert(m_lnReadingNovel.chapters.at(i).path, i);
+    }
+
+    for (const auto &h : hits) {
+        int chIdx = -1;
+        if (pathToIdx.contains(h.chapterKey)) {
+            chIdx = pathToIdx.value(h.chapterKey);
+        } else if (h.chapterKey.startsWith(QLatin1String("ch_"))) {
+            bool ok = false;
+            const int parsed = h.chapterKey.mid(3).toInt(&ok);
+            if (ok && parsed >= 0 && parsed < m_stage->chapterCount())
+                chIdx = parsed;
+        }
+        if (chIdx < 0)
+            continue;
+        m_novelSearchChapterIndices.append(chIdx);
+        const QString title = h.chapterTitle.isEmpty()
+                                  ? m_stage->chapterTitleAt(chIdx)
+                                  : h.chapterTitle;
+        m_novelSearchResultsList->addItem(QStringLiteral("Ch %1 · %2\n%3")
+                                              .arg(chIdx + 1)
+                                              .arg(title, h.snippet));
+    }
+
+    const int indexedTotal = CalibreConfigStore::chapterFtsStore().chapterCount(bKey);
+    m_novelSearchStatsLabel->setText(
+        QStringLiteral("%1 matches across %2 indexed chapters  ·  %3 ms (SQLite FTS5)")
+            .arg(m_novelSearchChapterIndices.size())
+            .arg(indexedTotal)
+            .arg(QString::number(ms, 'f', 2)));
+}
+
+void ReadDeckWindow::syncDownloadPowerKeepAwake() {
+    const bool active = hasActiveDownloads();
+    duoshared::syncDownloadKeepAwakePid(active);
 }
 
 void ReadDeckWindow::applyReaderStyleToStage() {
@@ -9485,6 +10445,9 @@ void ReadDeckWindow::syncOskUiState() {
         return;
     const bool open = m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen();
     if (open) {
+        deactivateDarkTrackpad(true);
+        if (m_readerIdleTimer)
+            m_readerIdleTimer->stop();
         if (!m_stage->isDeckDocked()) {
             m_stage->dockInteractiveDeck(m_rootStack);
             if (m_oskPlaceholder)
@@ -9494,6 +10457,7 @@ void ReadDeckWindow::syncOskUiState() {
         if (m_oskPlaceholder)
             m_oskPlaceholder->hide();
         m_stage->undockInteractiveDeck(m_outerLayout, this);
+        resetReaderIdleTimer();
     }
 }
 
@@ -9506,6 +10470,18 @@ bool ReadDeckWindow::eventFilter(QObject *watched, QEvent *event) {
         return QWidget::eventFilter(watched, event);
     }
 
+    // Reset auto-trackpad idle timer on user touch/click/key interaction when DP-1 controls are awake
+    if (m_readerIdleTimer && m_readerIdleTimer->isActive() &&
+        (!m_darkTrackpad || !m_darkTrackpad->isActive())) {
+        const auto et = event->type();
+        if (et == QEvent::MouseButtonPress || et == QEvent::KeyPress || et == QEvent::Wheel) {
+            if (auto *w = qobject_cast<QWidget *>(watched)) {
+                if (w == this || isAncestorOf(w))
+                    m_readerIdleTimer->start();
+            }
+        }
+    }
+
     const bool readingActive = (m_rootStack && m_rootStack->currentIndex() == 1 &&
                                 m_tabStack && m_tabStack->currentIndex() == TabReader &&
                                 m_stage && m_stage->hasOpenDocument());
@@ -9514,9 +10490,16 @@ bool ReadDeckWindow::eventFilter(QObject *watched, QEvent *event) {
     // 60 fps SmoothReaderCanvas (only in Continuous Scroll mode — ignored in Page-by-Page mode!)
     if (readingActive && !isPageModeActive() && event->type() == QEvent::Wheel) {
         if (auto *w = qobject_cast<QWidget *>(watched)) {
-            const bool insideBookmarks = (m_readerViewStack && m_readerViewStack->currentIndex() == 1 &&
-                                          m_bookmarksList && (w == m_bookmarksList || m_bookmarksList->isAncestorOf(w)));
-            if (!insideBookmarks && (w == this || isAncestorOf(w))) {
+            const bool insideSubList =
+                (m_readerViewStack && m_readerViewStack->currentIndex() == 1 &&
+                 m_bookmarksList && (w == m_bookmarksList || m_bookmarksList->isAncestorOf(w))) ||
+                (m_readerViewStack && m_readerViewStack->currentIndex() == 2 &&
+                 m_novelSearchResultsList && (w == m_novelSearchResultsList || m_novelSearchResultsList->isAncestorOf(w))) ||
+                (m_readerSubStack && m_readerSubStack->currentIndex() == 2 &&
+                 ((m_memEntitiesList && (w == m_memEntitiesList || m_memEntitiesList->isAncestorOf(w))) ||
+                  (m_artScrollArea && (w == m_artScrollArea || m_artScrollArea->isAncestorOf(w))) ||
+                  (m_quickNotesList && (w == m_quickNotesList || m_quickNotesList->isAncestorOf(w)))));
+            if (!insideSubList && (w == this || isAncestorOf(w))) {
                 m_stage->forwardWheelEvent(static_cast<QWheelEvent *>(event));
                 event->accept();
                 return true;
@@ -9611,10 +10594,18 @@ void ReadDeckWindow::resizeEvent(QResizeEvent *event) {
 }
 
 void ReadDeckWindow::keyPressEvent(QKeyEvent *event) {
-    if (event->key() == Qt::Key_Escape && m_dimOverlay && m_dimOverlay->isVisible()) {
-        m_dimOverlay->hide();
-        event->accept();
-        return;
+    if (event->key() == Qt::Key_Escape) {
+        if (m_darkTrackpad && m_darkTrackpad->isActive()) {
+            deactivateDarkTrackpad(true);
+            resetReaderIdleTimer();
+            event->accept();
+            return;
+        }
+        if (m_dimOverlay && m_dimOverlay->isVisible()) {
+            m_dimOverlay->hide();
+            event->accept();
+            return;
+        }
     }
     QWidget::keyPressEvent(event);
 }
@@ -9631,10 +10622,15 @@ void ReadDeckWindow::keyReleaseEvent(QKeyEvent *event) {
 }
 
 void ReadDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_readerIdleTimer)
+        m_readerIdleTimer->stop();
     if (m_stage && m_stage->isDeckDocked())
         m_stage->undockInteractiveDeck(m_outerLayout, this);
+    if (m_darkTrackpad)
+        m_darkTrackpad->deactivate(true);
     if (m_dimOverlay)
         m_dimOverlay->restoreBacklightIfDimmed();
+    duoshared::syncDownloadKeepAwakePid(false);
     QWidget::closeEvent(event);
 }
 
