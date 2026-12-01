@@ -2,6 +2,7 @@
 
 #include "calibre_models.h"
 #include "duo_screen_router.h"
+#include "duo_sqlite_store.h"
 #include "duo_theme.h"
 #include "entity_memory.h"
 #include "epub_reader.h"
@@ -14,6 +15,8 @@
 #include <QTextCursor>
 #include <QVector>
 #include <QWidget>
+
+#include <memory>
 
 class QCheckBox;
 class QCloseEvent;
@@ -53,6 +56,7 @@ class DuoStageGestureFilter;
 namespace duoread {
 
 class CalibreClient;
+class FtsSearchWorker;
 class LnReaderEngine;
 
 struct LoadedChapterSpan {
@@ -70,6 +74,7 @@ struct StageListEntry {
     QString brokenReason;
     int offlineCount = 0;
     int totalChapters = 0;
+    bool inLibrary = false;
 };
 
 enum class StageScrollIndexMode {
@@ -111,6 +116,7 @@ public:
     void updateBrowserItemText(int row, const QString &text);
     void updateBrowserItemBroken(int row, bool broken, const QString &reason);
     void updateBrowserItemOffline(int row, int offlineCount, int totalChapters);
+    void updateBrowserItemInLibrary(int row, bool inLibrary);
 
     void openDocument(const CalibreBook &book, const EpubDocument &doc, int chapterIdx, double scrollRatio);
     void openLnNovel(const LnNovel &novel, int chapterIdx, double scrollRatio);
@@ -281,8 +287,10 @@ private:
 class ReadDeckWindow : public QWidget {
     Q_OBJECT
     friend class DuoReadSelfTest;
+    friend class FtsSearchWorker;
 public:
     explicit ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QWidget *parent = nullptr);
+    ~ReadDeckWindow() override;
 
     void handleStickSample(float lx, float ly, float rx, float ry);
     void handleDpadState(int dx, int dy);
@@ -557,6 +565,21 @@ private:
     QLabel *m_novelSearchStatsLabel = nullptr;
     QListWidget *m_novelSearchResultsList = nullptr;
     QVector<int> m_novelSearchChapterIndices;
+    QTimer *m_novelSearchDebounceTimer = nullptr;
+    QTimer *m_novelSearchBusyTimer = nullptr;
+    bool m_novelSearchPendingImmediate = false;
+    bool m_ftsSearchPending = false;
+    bool m_ftsIndexingInProgress = false;
+    QString m_ftsIndexingBookKey;
+    QString m_pendingFtsQuery;
+    QString m_verifiedEpubFtsKey;
+    int m_verifiedEpubFtsCount = 0;
+    QString m_verifiedLnFtsKey;
+    int m_verifiedLnFtsCount = 0;
+    QString m_ftsPathToIdxBookKey;
+    int m_ftsPathToIdxCount = 0;
+    QHash<QString, int> m_ftsPathToIdxCache;
+    std::unique_ptr<FtsSearchWorker> m_ftsWorker;
 
     // Offline cache action moved cleanly into Settings -> Reading
     QPushButton *m_offlineBtn = nullptr;
@@ -674,6 +697,7 @@ private:
     QFrame *m_discoverPreviewCard = nullptr;
     QLabel *m_discoverPreviewCover = nullptr;
     QLabel *m_discoverPreviewTitle = nullptr;
+    QLabel *m_discoverPreviewLibPill = nullptr;
     QLabel *m_discoverPreviewMeta = nullptr;
     QLabel *m_discoverStatusLabel = nullptr;
     QListWidget *m_discoverList = nullptr;
@@ -798,6 +822,9 @@ private:
     bool m_discoverProbing = false;
     QString m_singleProbeNovelKey;
     QString m_singleProbeNovelTitle;
+    QHash<QString, QPair<QString, QString>> m_probeKeyToIdentity;
+    int m_probeSkippedCount = 0;
+    int m_probeSkippedBrokenCount = 0;
     bool m_lnSortAlpha = true;
     QString m_activeBatchDownloadKey;
     QString m_activeBatchDownloadTitle;
@@ -948,7 +975,18 @@ private:
     void resetReaderIdleTimer();
     void openNovelSearchPane();
     void ensureCurrentBookIndexedForFts();
+    void ensureCurrentBookIndexedForFtsAsync();
+    void rebuildFtsPathToIdxCache(const QString &bookKey);
+    void onFtsIndexCompleted(quint64 gen, const QString &bookKey, int indexedNow);
+    void onFtsSearchCompleted(quint64 gen,
+                              const QString &bookKey,
+                              const QVector<duoshared::FtsSearchHit> &hits,
+                              int indexedTotal,
+                              double elapsedMs);
     void runNovelFtsSearch(const QString &query);
+    const LnNovel *findSavedLnNovel(const LnNovel &novel) const;
+    bool isNovelInSavedLibrary(const LnNovel &novel) const;
+    void syncDiscoverLibraryBadges();
     void syncDownloadPowerKeepAwake();
     void updateReaderDeckLabels();
     void applyTrackpadHandedness();
@@ -971,6 +1009,11 @@ private:
     void setReadingViewMode(ReadingViewMode mode);
     void handlePageModeDpadPress(int dx, int dy);
     void setNovelHealth(const QString &novelKey, bool broken, const QString &reason);
+    void setNovelHealth(const QString &pluginId,
+                        const QString &novelPath,
+                        const QString &legacyNovelKey,
+                        bool broken,
+                        const QString &reason);
     void scheduleDiscoverHealthProbes(const QVector<LnNovel> &novels);
     void updateSettingsLabels();
     void updateDimDetails();

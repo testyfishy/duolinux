@@ -50,6 +50,7 @@ public:
                                     const QHash<int, int> &chapterIndexMap = {});
 
     static void saveReadingProgress(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead);
+    static void saveReadingProgressAsync(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead);
     static bool loadReadingProgress(const QString &bookKey, int *chapterOut, double *scrollOut, bool *isReadOut);
 
     // LNReader persistence helpers
@@ -80,6 +81,7 @@ public:
                                       const QString &chapterKey,
                                       const QString &chapterTitle,
                                       const QString &html);
+    static bool isNovelSearchIndexUpToDateFast(const LnNovel &novel);
     static int ensureNovelIndexedForSearch(const LnNovel &novel);
     static QVector<duoshared::FtsSearchHit> searchInsideBook(const QString &bookKey,
                                                              const QString &query,
@@ -90,8 +92,16 @@ public:
     static QString cleanScrapedText(const QString &raw);
     static bool saveNovelArchivedCover(const QString &novelKey, const QByteArray &bytes);
     static QByteArray loadNovelArchivedCover(const QString &novelKey);
+    static QString readabilityKey(const QString &pluginId, const QString &novelPath);
+    static NovelHealthRecord lookupNovelHealth(const QHash<QString, NovelHealthRecord> &map,
+                                               const QString &pluginId,
+                                               const QString &novelPath,
+                                               const QString &legacyNovelKey = {});
+    static NovelHealthRecord lookupNovelHealth(const QHash<QString, NovelHealthRecord> &map,
+                                               const LnNovel &novel);
     static QHash<QString, NovelHealthRecord> loadNovelHealthMap();
     static bool saveNovelHealthMap(const QHash<QString, NovelHealthRecord> &map);
+    static void saveNovelHealthMapAsync(const QHash<QString, NovelHealthRecord> &map);
 };
 
 } // namespace duoread

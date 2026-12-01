@@ -207,10 +207,31 @@ inline QString libraryTypeLabel(LibraryType type) {
     return QStringLiteral("Calibre-Web OPDS");
 }
 
+inline QString normalizeNovelPath(const QString &raw) {
+    QString p = raw.trimmed();
+    while (p.startsWith(QLatin1Char('/')))
+        p.remove(0, 1);
+    while (p.endsWith(QLatin1Char('/')))
+        p.chop(1);
+    return p;
+}
+
+inline QString normalizedNovelIdentityKey(const QString &pluginId, const QString &path) {
+    const QString pid = pluginId.trimmed().toLower();
+    const QString normPath = normalizeNovelPath(path);
+    if (pid.isEmpty() || normPath.isEmpty())
+        return {};
+    return pid + QLatin1Char('|') + normPath;
+}
+
 struct NovelHealthRecord {
     bool broken = false;
     QString reason;
     qint64 checkedAtEpochMs = 0;
+
+    QString statusString() const {
+        return broken ? QStringLiteral("broken") : QStringLiteral("ok");
+    }
 };
 
 struct ReaderStyleOptions {

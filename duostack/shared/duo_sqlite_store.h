@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <QVector>
 
@@ -59,6 +60,7 @@ public:
     bool removeBook(const QString &bookKey);
     int chapterCount(const QString &bookKey) const;
     bool hasChapter(const QString &bookKey, const QString &chapterKey) const;
+    QSet<QString> indexedChapterKeys(const QString &bookKey) const;
 
 private:
     bool execLocked(const char *sql);

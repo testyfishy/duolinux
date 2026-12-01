@@ -879,27 +879,128 @@ public:
                 return fail(QStringLiteral("Stage browser entries did not append alongside Discover infinite scroll"));
         }
 
-        // Verify Discover "🔍 Check Readable" button probes real chapters (parseNovel + parseChapter)
-        // and automatically marks the 404 novel with red X while confirming readable novels!
+        // Verify Discover "🔍 Check Readable" button probes real chapters (parseNovel + parseChapter),
+        // persists canonical readability records, skips already-checked entries on repeat batch runs,
+        // allows manual single-novel re-probe override, AND verify distinct blue "✓ Library" badge
+        // alongside emerald "✓ Offline" and crimson "✕" across Cards, List & Compact views!
         {
-            const QString okKey = deck.m_discoverNovels.at(0).uniqueKey();
-            const QString brokenKey = deck.m_discoverNovels.at(1).uniqueKey();
+            const LnNovel okNovel = deck.m_discoverNovels.at(0);
+            const LnNovel brokenNovel = deck.m_discoverNovels.at(1);
+            const QString okCanonical = CalibreConfigStore::readabilityKey(okNovel.pluginId, okNovel.path);
+            const QString brokenCanonical = CalibreConfigStore::readabilityKey(brokenNovel.pluginId, brokenNovel.path);
             deck.m_discoverCheckReadableBtn->click();
             if (!waitUntil([&]() { return !deck.m_discoverProbing; }, 10000))
                 return fail(QStringLiteral("Discover Check Readable button did not finish probing"));
+
+            // Reload fresh from disk to prove persistence across restarts
             const auto healthMap = CalibreConfigStore::loadNovelHealthMap();
-            if (healthMap.value(okKey).broken)
-                return fail(QStringLiteral("Readable novel was falsely marked broken by Check Readable"));
-            if (!healthMap.value(brokenKey).broken)
-                return fail(QStringLiteral("Broken 404-chapter novel was NOT auto-marked broken by Check Readable"));
+            const auto okRec = CalibreConfigStore::lookupNovelHealth(healthMap, okNovel);
+            const auto brokenRec = CalibreConfigStore::lookupNovelHealth(healthMap, brokenNovel);
+            if (!healthMap.contains(okCanonical) || !healthMap.contains(brokenCanonical))
+                return fail(QStringLiteral("Persisted readability map missing canonical pluginId|normalizedPath keys"));
+            if (okRec.broken || okRec.checkedAtEpochMs <= 0 || okRec.statusString() != QLatin1String("ok"))
+                return fail(QStringLiteral("Readable novel was falsely marked broken or not persisted as ok"));
+            if (!brokenRec.broken || brokenRec.checkedAtEpochMs <= 0 || brokenRec.statusString() != QLatin1String("broken"))
+                return fail(QStringLiteral("Broken 404-chapter novel was NOT persisted as broken by Check Readable"));
             if (stage.m_browserEntries.size() < 2 || !stage.m_browserEntries.at(1).broken)
                 return fail(QStringLiteral("Stage browser entry did not receive broken Red X badge from Check Readable"));
-            stage.m_viewCardsBtn->click();
-            pumpEvents(120);
-            if (!shotDir.isEmpty())
-                stage.grab().save(shotDir + QStringLiteral("/duoread_discover_broken_cards.png"));
-            stage.m_viewListBtn->click();
-            pumpEvents(80);
+
+            // Verify legacy uniqueKey() lookup fallback works seamlessly
+            {
+                QHash<QString, NovelHealthRecord> legacyMap;
+                NovelHealthRecord legacyRec;
+                legacyRec.broken = true;
+                legacyRec.reason = QStringLiteral("Legacy 404");
+                legacyRec.checkedAtEpochMs = 123456789;
+                legacyMap.insert(brokenNovel.uniqueKey(), legacyRec);
+                const auto foundLegacy = CalibreConfigStore::lookupNovelHealth(legacyMap, brokenNovel);
+                if (!foundLegacy.broken || foundLegacy.reason != QLatin1String("Legacy 404"))
+                    return fail(QStringLiteral("lookupNovelHealth failed legacy uniqueKey() fallback"));
+            }
+
+            // Clicking batch Check Readable a second time must SKIP already-probed entries immediately!
+            deck.m_discoverCheckReadableBtn->click();
+            pumpEvents(40);
+            if (deck.m_discoverProbing ||
+                !deck.m_discoverStatusLabel->text().contains(QLatin1String("already checked"), Qt::CaseInsensitive)) {
+                return fail(QStringLiteral("Second batch Check Readable did not skip already-verified novels (probing=%1 status=%2)")
+                                .arg(deck.m_discoverProbing)
+                                .arg(deck.m_discoverStatusLabel->text()));
+            }
+
+            // Manual single-novel "Check if Readable" MUST force a fresh re-probe and overwrite stored timestamp!
+            const qint64 prevBrokenTs = brokenRec.checkedAtEpochMs;
+            QThread::msleep(15);
+            deck.startDiscoverReadabilityCheck({brokenNovel}, true);
+            if (!deck.m_discoverProbing)
+                return fail(QStringLiteral("Manual single-novel readability re-check did not start"));
+            if (!waitUntil([&]() { return !deck.m_discoverProbing; }, 10000))
+                return fail(QStringLiteral("Manual single-novel readability re-check did not finish"));
+            const auto reloadedAfterSingle = CalibreConfigStore::loadNovelHealthMap();
+            const auto updatedBroken = CalibreConfigStore::lookupNovelHealth(reloadedAfterSingle, brokenNovel);
+            if (!updatedBroken.broken || updatedBroken.checkedAtEpochMs <= prevBrokenTs)
+                return fail(QStringLiteral("Manual single-novel readability re-check did not overwrite persisted record"));
+            std::printf("PASS: Persistent readability verified (canonical keys, disk reload, batch skip, manual re-probe)!\n");
+
+            // Verify Discover distinct blue "✓ Library" badge alongside emerald "✓ Offline" & crimson "✕"
+            // AND dynamic refresh on Library add/remove across Cards, List & Compact views!
+            {
+                LnNovel libSample = okNovel;
+                libSample.libraryId = deck.currentLnLibraryId();
+                libSample.inLibrary = true;
+                LnChapterItem ch1;
+                ch1.name = QStringLiteral("Chapter 1");
+                ch1.path = QStringLiteral("/discover-badge-test/ch-1");
+                ch1.downloaded = true;
+                libSample.chapters = {ch1};
+                CalibreConfigStore::saveCachedChapterHtml(
+                    libSample.uniqueKey(), ch1.path, QStringLiteral("<p>Offline chapter for badge verification.</p>"), ch1.name);
+                CalibreConfigStore::saveLnNovel(libSample);
+                deck.refreshLnSavedNovels();
+                deck.m_discoverList->setCurrentRow(0);
+                pumpEvents(60);
+
+                if (!deck.m_discoverNovels.at(0).inLibrary ||
+                    !stage.m_browserEntries.at(0).inLibrary ||
+                    stage.m_browserEntries.at(0).offlineCount <= 0 ||
+                    !deck.m_discoverPreviewLibPill || !deck.m_discoverPreviewLibPill->isVisible()) {
+                    return fail(QStringLiteral("Discover blue '✓ Library' badge did not activate dynamically on Library add (inLib=%1 stageInLib=%2 off=%3 pill=%4)")
+                                    .arg(deck.m_discoverNovels.at(0).inLibrary)
+                                    .arg(stage.m_browserEntries.at(0).inLibrary)
+                                    .arg(stage.m_browserEntries.at(0).offlineCount)
+                                    .arg(deck.m_discoverPreviewLibPill ? deck.m_discoverPreviewLibPill->isVisible() : false));
+                }
+
+                // Capture Discover Cards, List & Compact views with blue "✓ Library", emerald "✓ Offline" & red "✕"!
+                stage.m_viewCardsBtn->click();
+                pumpEvents(120);
+                if (!shotDir.isEmpty()) {
+                    stage.grab().save(shotDir + QStringLiteral("/duoread_discover_broken_cards.png"));
+                    stage.grab().save(shotDir + QStringLiteral("/duoread_discover_badges_cards.png"));
+                    deck.grab().save(shotDir + QStringLiteral("/duoread_discover_badges_deck.png"));
+                }
+                stage.m_viewListBtn->click();
+                pumpEvents(100);
+                if (!shotDir.isEmpty())
+                    stage.grab().save(shotDir + QStringLiteral("/duoread_discover_badges_list.png"));
+                stage.m_viewCompactBtn->click();
+                pumpEvents(100);
+                if (!shotDir.isEmpty())
+                    stage.grab().save(shotDir + QStringLiteral("/duoread_discover_badges_compact.png"));
+
+                // Verify dynamic removal immediately clears the Discover "✓ Library" badge!
+                deck.removeLnNovelWithOption(libSample, true);
+                pumpEvents(60);
+                if (deck.m_discoverNovels.at(0).inLibrary ||
+                    stage.m_browserEntries.at(0).inLibrary ||
+                    (deck.m_discoverPreviewLibPill && deck.m_discoverPreviewLibPill->isVisible())) {
+                    return fail(QStringLiteral("Discover '✓ Library' badge did not clear dynamically on Library remove"));
+                }
+
+                stage.m_viewListBtn->click();
+                pumpEvents(80);
+                std::printf("PASS: Discover blue '✓ Library' badge (with emerald '✓ Offline' & red '✕') verified across Cards/List/Compact + dynamic add/remove!\n");
+            }
         }
 
         // Verify Top-Screen 3 View Modes (Cards, Compact, List) + persistence!
@@ -1577,14 +1678,19 @@ public:
                                     .arg(foundLinFeng).arg(foundSect).arg(leakedStopword));
             }
 
-            // (14c) Instant SQLite WAL + FTS5 Search Inside Novel (< 5ms + tap jump!)
+            // (14c) Instant Off-Thread SQLite WAL + FTS5 Search Inside Novel (< 50ms + tap jump!)
             deck.openNovelSearchPane();
             pumpEvents(80);
             QElapsedTimer ftsT;
             ftsT.start();
             deck.m_novelSearchEdit->setText(QStringLiteral("LN_CH_2_END_MARKER"));
+            if (!waitUntil([&]() {
+                    return !deck.m_ftsSearchPending && !deck.m_novelSearchChapterIndices.isEmpty();
+                }, 4000)) {
+                return fail(QStringLiteral("SQLite FTS5 Search Inside Novel timed out waiting for off-thread results (stats=%1)")
+                                .arg(deck.m_novelSearchStatsLabel ? deck.m_novelSearchStatsLabel->text() : QString()));
+            }
             const double ftsMs = static_cast<double>(ftsT.nsecsElapsed()) / 1e6;
-            pumpEvents(80);
             if (deck.m_novelSearchChapterIndices.isEmpty() || deck.m_novelSearchChapterIndices.first() != 1)
                 return fail(QStringLiteral("SQLite FTS5 Search Inside Novel did not match Ch 2 marker (hits=%1)")
                                 .arg(deck.m_novelSearchChapterIndices.size()));
@@ -2241,6 +2347,103 @@ public:
                 return fail(QStringLiteral("Windowed Entity Memory scan failed or too slow (count=%1, %2 ms)")
                                 .arg(deck.m_entities.size()).arg(QString::number(memMs, 'f', 2)));
             }
+
+            // (19b) 3,500-chapter indexed FTS5 Search latency regression test (< 50 ms rare & broad + instant jump!)
+            {
+                auto &ftsStore = CalibreConfigStore::chapterFtsStore();
+                ftsStore.beginTransaction();
+                for (int i = 0; i < kBigChapterCount; ++i) {
+                    const auto &ch = bigNovel.chapters.at(i);
+                    const QString body = (i == 2399)
+                                             ? QStringLiteral("Li Yao forged the cultivation sword at VultureCitadelUnique inside Chapter 2400.")
+                                             : QStringLiteral("Li Yao practiced cultivation sword techniques across Azure Cloud Sect in Chapter %1.").arg(i + 1);
+                    ftsStore.indexChapterText(nKey, ch.path, ch.name, body);
+                }
+                ftsStore.commit();
+
+                if (!CalibreConfigStore::isNovelSearchIndexUpToDateFast(bigNovel))
+                    return fail(QStringLiteral("3,500-chapter fast FTS5 up-to-date check returned false on fully indexed book"));
+
+                // Drain any pending timers from previous jump/index step & clear stale query from earlier test
+                if (deck.m_novelSearchEdit) {
+                    QSignalBlocker sb(deck.m_novelSearchEdit);
+                    deck.m_novelSearchEdit->clear();
+                }
+                pumpEvents(40);
+
+                QElapsedTimer openSearchT;
+                openSearchT.start();
+                deck.openNovelSearchPane();
+                const double openCallMs = static_cast<double>(openSearchT.nsecsElapsed()) / 1e6;
+                QCoreApplication::processEvents(QEventLoop::AllEvents);
+                const double openSearchMs = static_cast<double>(openSearchT.nsecsElapsed()) / 1e6;
+                if (openCallMs >= 60.0 || openSearchMs >= 150.0) {
+                    return fail(QStringLiteral("3,500-chapter Open Search UI too slow: call=%1 ms total=%2 ms")
+                                    .arg(QString::number(openCallMs, 'f', 2))
+                                    .arg(QString::number(openSearchMs, 'f', 2)));
+                }
+
+                // Verify direct SQLite FTS5 query speed (< 50 ms for BOTH rare and broad 3,500-chapter terms!)
+                QElapsedTimer sqlRareT;
+                sqlRareT.start();
+                const auto sqlRareHits = CalibreConfigStore::searchInsideBook(nKey, QStringLiteral("VultureCitadelUnique"), 40);
+                const double sqlRareMs = static_cast<double>(sqlRareT.nsecsElapsed()) / 1e6;
+                QElapsedTimer sqlBroadT;
+                sqlBroadT.start();
+                const auto sqlBroadHits = CalibreConfigStore::searchInsideBook(nKey, QStringLiteral("cultivation"), 40);
+                const double sqlBroadMs = static_cast<double>(sqlBroadT.nsecsElapsed()) / 1e6;
+                if (sqlRareHits.size() != 1 || sqlRareMs >= 50.0) {
+                    return fail(QStringLiteral("3,500-ch SQLite FTS5 rare query failed (hits=%1 ms=%2)")
+                                    .arg(sqlRareHits.size()).arg(QString::number(sqlRareMs, 'f', 2)));
+                }
+                if (sqlBroadHits.size() < 10 || sqlBroadMs >= 50.0) {
+                    return fail(QStringLiteral("3,500-ch SQLite FTS5 broad query failed (hits=%1 ms=%2)")
+                                    .arg(sqlBroadHits.size()).arg(QString::number(sqlBroadMs, 'f', 2)));
+                }
+
+                // Verify end-to-end off-thread UI Search (dispatch + worker + QListWidget update)
+                auto runTimedFts = [&](const QString &q, double *msOut) -> int {
+                    QElapsedTimer qt;
+                    qt.start();
+                    deck.runNovelFtsSearch(q);
+                    while (deck.m_ftsSearchPending && qt.elapsed() < 3000) {
+                        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 20);
+                    }
+                    if (msOut)
+                        *msOut = static_cast<double>(qt.nsecsElapsed()) / 1e6;
+                    return static_cast<int>(deck.m_novelSearchChapterIndices.size());
+                };
+
+                double rareMs = 0.0;
+                const int rareHits = runTimedFts(QStringLiteral("VultureCitadelUnique"), &rareMs);
+                if (rareHits != 1 || deck.m_novelSearchChapterIndices.first() != 2399 || rareMs >= 150.0) {
+                    return fail(QStringLiteral("3,500-ch UI FTS5 rare search failed (hits=%1 ms=%2)")
+                                    .arg(rareHits).arg(QString::number(rareMs, 'f', 2)));
+                }
+
+                double broadMs = 0.0;
+                const int broadHits = runTimedFts(QStringLiteral("cultivation"), &broadMs);
+                if (broadHits < 10 || broadMs >= 150.0) {
+                    return fail(QStringLiteral("3,500-ch UI FTS5 broad search failed (hits=%1 ms=%2)")
+                                    .arg(broadHits).arg(QString::number(broadMs, 'f', 2)));
+                }
+
+                // Jump to hit and verify async reading progress keeps jump fast
+                QElapsedTimer jumpHitT;
+                jumpHitT.start();
+                Q_EMIT deck.m_novelSearchResultsList->itemActivated(deck.m_novelSearchResultsList->item(0));
+                const double jumpCallMs = static_cast<double>(jumpHitT.nsecsElapsed()) / 1e6;
+                QCoreApplication::processEvents(QEventLoop::AllEvents);
+                const double jumpHitMs = static_cast<double>(jumpHitT.nsecsElapsed()) / 1e6;
+                if (jumpCallMs >= 80.0 || jumpHitMs >= 150.0) {
+                    return fail(QStringLiteral("3,500-ch FTS5 search hit jump too slow: call=%1 ms total=%2 ms")
+                                    .arg(QString::number(jumpCallMs, 'f', 2))
+                                    .arg(QString::number(jumpHitMs, 'f', 2)));
+                }
+                std::printf("PASS: 3,500-chapter FTS5 Search verified (open=%.2f ms [call=%.2f ms], sqlRare=%.2f ms, sqlBroad=%.2f ms, uiRare=%.2f ms, uiBroad=%.2f ms, jump=%.2f ms)!\n",
+                            openSearchMs, openCallMs, sqlRareMs, sqlBroadMs, rareMs, broadMs, jumpHitMs);
+            }
+
             std::printf("PASS: 3,500-chapter Zstd .duopack Fast-Open verified (Frame 1 = %.2f ms < 400 ms, jump Ch 1750 = %.2f ms, windowed Entity Memory = %.2f ms, %d entities)!\n",
                         openMs, jumpMs, memMs, static_cast<int>(deck.m_entities.size()));
         }
@@ -2398,6 +2601,158 @@ public:
         pumpEvents(50);
         return 0;
     }
+
+    static int runSearchBench(const QString &libraryId, const QString &shotDir = {}) {
+        // Snapshot user's reading_state.json before benchmark so we restore it verbatim on exit!
+        const QString stateFilePath = CalibreConfigStore::statePath();
+        const bool hadStateFile = QFileInfo::exists(stateFilePath);
+        QByteArray origStateBytes;
+        if (hadStateFile) {
+            QFile sf(stateFilePath);
+            if (sf.open(QIODevice::ReadOnly))
+                origStateBytes = sf.readAll();
+        }
+
+        CalibreClient client;
+        ReadStageWindow stage(&client);
+        stage.resize(1200, 675);
+        stage.show();
+        ReadDeckWindow deck(&client, &stage);
+        deck.resize(800, 520);
+        deck.show();
+        pumpEvents(100);
+
+        const QVector<LnNovel> novels = CalibreConfigStore::loadLnNovels(libraryId);
+        const LnNovel *target = nullptr;
+        for (const auto &n : novels) {
+            if (!target || n.chapters.size() > target->chapters.size())
+                target = &n;
+        }
+        if (!target) {
+            std::fprintf(stderr, "No novels found in library %s\n", qPrintable(libraryId));
+            return 1;
+        }
+
+        std::printf("=== SEARCH BENCH: %s (%d ch, key=%s) ===\n",
+                    qPrintable(target->displayTitle()),
+                    static_cast<int>(target->chapters.size()),
+                    qPrintable(target->uniqueKey()));
+
+        // Open read-only copy into stage+deck without mutating user's novels.json/config.json!
+        LnNovel benchNovel = *target;
+        benchNovel.inLibrary = false;
+        deck.m_lnReadingNovel = benchNovel;
+        deck.m_currentBook = benchNovel.toReaderBook();
+        stage.openLnNovel(benchNovel, 0, 0.0);
+        deck.updateReaderTabVisibility();
+        deck.switchTab(ReadDeckWindow::TabReader);
+        pumpEvents(120);
+
+        // (a) Open Search UI
+        pumpEvents(300); // let initial openLnNovel continuous buffer finish before timing Open Search UI
+        QElapsedTimer tOpen;
+        tOpen.start();
+        deck.openNovelSearchPane();
+        const double openCallMs = static_cast<double>(tOpen.nsecsElapsed()) / 1e6;
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        const double openUiMs = static_cast<double>(tOpen.nsecsElapsed()) / 1e6;
+        std::printf("  (a) Open Search UI:       %8.2f ms (main-thread call=%.2f ms)\n", openUiMs, openCallMs);
+
+        auto benchQuery = [&](const char *label, const QString &q, bool saveShot = false) {
+            QElapsedTimer tQ;
+            tQ.start();
+            deck.runNovelFtsSearch(q);
+            // Event-driven wait with zero artificial sleep jitter
+            while (deck.m_ftsSearchPending && tQ.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 20);
+            }
+            const double totalMs = static_cast<double>(tQ.nsecsElapsed()) / 1e6;
+            const QString stats = deck.m_novelSearchStatsLabel ? deck.m_novelSearchStatsLabel->text() : QString();
+            std::printf("  %-26s %8.2f ms | hits=%2d | stats=%s\n",
+                        label, totalMs, static_cast<int>(deck.m_novelSearchChapterIndices.size()), qPrintable(stats));
+            std::fflush(stdout);
+            if (saveShot && !shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                if (deck.m_novelSearchEdit) {
+                    QSignalBlocker sb(deck.m_novelSearchEdit);
+                    deck.m_novelSearchEdit->setText(q);
+                }
+                pumpEvents(40);
+                deck.grab().save(shotDir + QStringLiteral("/duoread_real_search_deck.png"));
+            }
+        };
+
+        // (b) Rare query
+        benchQuery("(b) Rare ('Vulture'):", QStringLiteral("Vulture"));
+        benchQuery("(b) Rare ('Starlight'):", QStringLiteral("Starlight"));
+
+        // (c) Broad/common-word queries
+        benchQuery("(c) Common ('cultivation'):", QStringLiteral("cultivation"));
+        benchQuery("(c) Common ('sword'):", QStringLiteral("sword"));
+        benchQuery("(c) Common ('Li'):", QStringLiteral("Li"));
+        benchQuery("(c) Multi  ('Li Yao'):", QStringLiteral("Li Yao"), true);
+
+        // (d) Tap hit -> chapter visible!
+        if (!deck.m_novelSearchChapterIndices.isEmpty() && deck.m_novelSearchResultsList->count() > 0) {
+            // Find Ch 247 if present (apples-to-apples with BEFORE baseline), else hit 0
+            int targetRow = 0;
+            for (int r = 0; r < deck.m_novelSearchChapterIndices.size(); ++r) {
+                if (deck.m_novelSearchChapterIndices.at(r) == 246) {
+                    targetRow = r;
+                    break;
+                }
+            }
+            const int expectedCh = deck.m_novelSearchChapterIndices.at(targetRow);
+            QElapsedTimer tJump;
+            tJump.start();
+            Q_EMIT deck.m_novelSearchResultsList->itemActivated(deck.m_novelSearchResultsList->item(targetRow));
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            if (stage.m_readerCanvas && stage.m_readerCanvas->document()) {
+                QImage frame(1200, 675, QImage::Format_RGBA8888);
+                frame.fill(Qt::black);
+                QPainter p(&frame);
+                stage.m_readerCanvas->document()->drawContents(&p, QRectF(0, 0, 1200, 675));
+            }
+            const double jumpMs = static_cast<double>(tJump.nsecsElapsed()) / 1e6;
+            std::printf("  (d) Tap hit -> Ch %4d:   %8.2f ms | actualCh=%d | chars=%d\n",
+                        expectedCh + 1, jumpMs, stage.currentChapterIndex() + 1,
+                        stage.m_readerCanvas ? static_cast<int>(stage.m_readerCanvas->toPlainText().size()) : 0);
+
+            if (expectedCh != 246 && benchNovel.chapters.size() > 246) {
+                pumpEvents(60);
+                QElapsedTimer t247;
+                t247.start();
+                stage.goToChapter(246, 0.0);
+                QCoreApplication::processEvents(QEventLoop::AllEvents);
+                if (stage.m_readerCanvas && stage.m_readerCanvas->document()) {
+                    QImage frame(1200, 675, QImage::Format_RGBA8888);
+                    frame.fill(Qt::black);
+                    QPainter p(&frame);
+                    stage.m_readerCanvas->document()->drawContents(&p, QRectF(0, 0, 1200, 675));
+                }
+                const double jump247Ms = static_cast<double>(t247.nsecsElapsed()) / 1e6;
+                std::printf("  (d) Direct Ch 247 jump:   %8.2f ms | actualCh=%d | chars=%d\n",
+                            jump247Ms, stage.currentChapterIndex() + 1,
+                            stage.m_readerCanvas ? static_cast<int>(stage.m_readerCanvas->toPlainText().size()) : 0);
+            }
+        }
+
+        std::fflush(stdout);
+        deck.hide();
+        stage.hide();
+        pumpEvents(50);
+        CalibreConfigStore::flushAsyncSaves();
+
+        // Restore user's exact reading_state.json so the benchmark leaves zero trace!
+        if (hadStateFile) {
+            QFile sf(stateFilePath);
+            if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                sf.write(origStateBytes);
+        } else {
+            QFile::remove(stateFilePath);
+        }
+        return 0;
+    }
 };
 
 } // namespace duoread
@@ -2417,14 +2772,19 @@ int main(int argc, char *argv[]) {
     QCommandLineOption shotDirOpt(QStringLiteral("shot-dir"), QStringLiteral("Save PNG screenshots to dir"), QStringLiteral("dir"));
     QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Force single-screen"));
     QCommandLineOption benchRealOpt(QStringLiteral("bench-real"), QStringLiteral("Benchmark real library open latency"), QStringLiteral("libraryId"));
+    QCommandLineOption benchSearchOpt(QStringLiteral("bench-search"), QStringLiteral("Benchmark real library Reader Search latency"), QStringLiteral("libraryId"));
     parser.addOption(serverOpt);
     parser.addOption(shotDirOpt);
     parser.addOption(singleOpt);
     parser.addOption(benchRealOpt);
+    parser.addOption(benchSearchOpt);
     parser.process(app);
 
     if (parser.isSet(benchRealOpt)) {
         return duoread::DuoReadSelfTest::runRealBench(parser.value(benchRealOpt));
+    }
+    if (parser.isSet(benchSearchOpt)) {
+        return duoread::DuoReadSelfTest::runSearchBench(parser.value(benchSearchOpt), parser.value(shotDirOpt));
     }
 
     const QString server = parser.value(serverOpt);

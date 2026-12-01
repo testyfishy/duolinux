@@ -185,12 +185,55 @@ QMutex &novelsFileMutex() {
     return m;
 }
 
+QMutex &stateFileMutex() {
+    static QMutex m;
+    return m;
+}
+
+QMutex &healthFileMutex() {
+    static QMutex m;
+    return m;
+}
+
+QMutex &ftsIndexCacheMutex() {
+    static QMutex m;
+    return m;
+}
+
+struct VerifiedFtsIndexSig {
+    QString dbPath;
+    qint64 packSize = -1;
+    qint64 packMtimeMs = -1;
+    qint64 dirMtimeMs = -1;
+    int chapterListCount = 0;
+};
+
+QHash<QString, VerifiedFtsIndexSig> &verifiedFtsIndexCache() {
+    static QHash<QString, VerifiedFtsIndexSig> s_cache;
+    return s_cache;
+}
+
+void invalidateVerifiedFtsIndexCache(const QString &bookKey) {
+    if (bookKey.isEmpty())
+        return;
+    QMutexLocker lk(&ftsIndexCacheMutex());
+    verifiedFtsIndexCache().remove(bookKey);
+}
+
+struct PendingProgressEntry {
+    int chapterIndex = 0;
+    double scrollRatio = 0.0;
+    bool isRead = false;
+};
+
 bool saveConfigDirectLocked(const CalibreConfig &cfg);
 bool saveLnNovelDirectLocked(const LnNovel &novel);
+void saveReadingProgressBatchDirectLocked(const QHash<QString, PendingProgressEntry> &batch);
+bool saveNovelHealthMapDirectLocked(const QHash<QString, NovelHealthRecord> &map);
 
-// Coalescing background writer for non-blocking config & novel metadata persistence.
-// Keeps UI open/scroll latency at 0 ms while maintaining strict linearizability with
-// synchronous loadConfig()/loadLnNovels()/saveLnNovel()/removeLnNovel() and clean exit flush.
+// Coalescing background writer for non-blocking config, novel metadata, progress & health persistence.
+// Keeps UI open/scroll/jump latency at 0 ms while maintaining strict linearizability with
+// synchronous loaders/savers and clean exit flush.
 class AsyncSaveWorker {
 public:
     static AsyncSaveWorker &instance() {
@@ -216,6 +259,23 @@ public:
         m_cv.notify_one();
     }
 
+    void enqueueProgress(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead) {
+        if (bookKey.isEmpty())
+            return;
+        std::unique_lock<std::mutex> lk(m_mu);
+        ensureStartedLocked();
+        m_pendingProgress.insert(bookKey, PendingProgressEntry{chapterIndex, scrollRatio, isRead});
+        m_cv.notify_one();
+    }
+
+    void enqueueHealth(const QHash<QString, NovelHealthRecord> &map) {
+        std::unique_lock<std::mutex> lk(m_mu);
+        ensureStartedLocked();
+        m_pendingHealth = map;
+        m_hasPendingHealth = true;
+        m_cv.notify_one();
+    }
+
     void cancelNovel(const QString &novelKey) {
         if (novelKey.isEmpty())
             return;
@@ -234,10 +294,21 @@ public:
         m_idleCv.wait(lk, [&]() { return m_pendingNovels.isEmpty() && !m_writingNovel; });
     }
 
+    void flushProgress() {
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_idleCv.wait(lk, [&]() { return m_pendingProgress.isEmpty() && !m_writingProgress; });
+    }
+
+    void flushHealth() {
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_idleCv.wait(lk, [&]() { return !m_hasPendingHealth && !m_writingHealth; });
+    }
+
     void flushAll() {
         std::unique_lock<std::mutex> lk(m_mu);
         m_idleCv.wait(lk, [&]() {
-            return !m_hasPendingConfig && m_pendingNovels.isEmpty() && !m_writing;
+            return !m_hasPendingConfig && m_pendingNovels.isEmpty() &&
+                   m_pendingProgress.isEmpty() && !m_hasPendingHealth && !m_writing;
         });
     }
 
@@ -268,11 +339,16 @@ private:
             bool doNovel = false;
             LnNovel novelCopy;
             QString novelKeyCopy;
+            bool doProgress = false;
+            QHash<QString, PendingProgressEntry> progressCopy;
+            bool doHealth = false;
+            QHash<QString, NovelHealthRecord> healthCopy;
 
             {
                 std::unique_lock<std::mutex> lk(m_mu);
                 m_cv.wait(lk, [&]() {
-                    return m_stopping || m_hasPendingConfig || !m_pendingNovels.isEmpty();
+                    return m_stopping || m_hasPendingConfig || !m_pendingNovels.isEmpty() ||
+                           !m_pendingProgress.isEmpty() || m_hasPendingHealth;
                 });
                 if (m_hasPendingConfig) {
                     cfgCopy = m_pendingConfig;
@@ -280,6 +356,18 @@ private:
                     m_writing = true;
                     m_writingConfig = true;
                     doConfig = true;
+                } else if (!m_pendingProgress.isEmpty()) {
+                    progressCopy = std::move(m_pendingProgress);
+                    m_pendingProgress.clear();
+                    m_writing = true;
+                    m_writingProgress = true;
+                    doProgress = true;
+                } else if (m_hasPendingHealth) {
+                    healthCopy = m_pendingHealth;
+                    m_hasPendingHealth = false;
+                    m_writing = true;
+                    m_writingHealth = true;
+                    doHealth = true;
                 } else if (!m_pendingNovels.isEmpty()) {
                     auto it = m_pendingNovels.begin();
                     novelKeyCopy = it.key();
@@ -297,6 +385,12 @@ private:
             if (doConfig) {
                 QMutexLocker flk(&configFileMutex());
                 saveConfigDirectLocked(cfgCopy);
+            } else if (doProgress) {
+                QMutexLocker flk(&stateFileMutex());
+                saveReadingProgressBatchDirectLocked(progressCopy);
+            } else if (doHealth) {
+                QMutexLocker flk(&healthFileMutex());
+                saveNovelHealthMapDirectLocked(healthCopy);
             } else if (doNovel) {
                 QMutexLocker flk(&novelsFileMutex());
                 saveLnNovelDirectLocked(novelCopy);
@@ -307,6 +401,8 @@ private:
                 m_writing = false;
                 m_writingConfig = false;
                 m_writingNovel = false;
+                m_writingProgress = false;
+                m_writingHealth = false;
                 m_writingNovelKey.clear();
                 m_idleCv.notify_all();
             }
@@ -322,10 +418,15 @@ private:
     bool m_writing = false;
     bool m_writingConfig = false;
     bool m_writingNovel = false;
+    bool m_writingProgress = false;
+    bool m_writingHealth = false;
     QString m_writingNovelKey;
     bool m_hasPendingConfig = false;
     CalibreConfig m_pendingConfig;
     QHash<QString, LnNovel> m_pendingNovels;
+    QHash<QString, PendingProgressEntry> m_pendingProgress;
+    bool m_hasPendingHealth = false;
+    QHash<QString, NovelHealthRecord> m_pendingHealth;
 };
 
 } // namespace
@@ -682,6 +783,8 @@ void CalibreConfigStore::saveConfigAsync(const CalibreConfig &cfg) {
 }
 
 QVector<CalibreBook> CalibreConfigStore::loadOfflineBooks() {
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     QVector<CalibreBook> out;
     const QJsonObject root = readJsonFile(statePath());
     const QJsonArray arr = root.value(QStringLiteral("offlineBooks")).toArray();
@@ -707,6 +810,8 @@ QVector<CalibreBook> CalibreConfigStore::loadOfflineBooks() {
 }
 
 bool CalibreConfigStore::saveOfflineBook(const CalibreBook &book) {
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     QJsonObject root = readJsonFile(statePath());
     const QJsonArray existing = root.value(QStringLiteral("offlineBooks")).toArray();
     QJsonArray next;
@@ -739,6 +844,8 @@ bool CalibreConfigStore::saveOfflineBook(const CalibreBook &book) {
 }
 
 bool CalibreConfigStore::removeOfflineBook(const QString &bookKey) {
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     QJsonObject root = readJsonFile(statePath());
     const QJsonArray existing = root.value(QStringLiteral("offlineBooks")).toArray();
     QJsonArray next;
@@ -762,6 +869,8 @@ bool CalibreConfigStore::removeOfflineBook(const QString &bookKey) {
 }
 
 QVector<ReadBookmark> CalibreConfigStore::loadBookmarks(const QString &bookKey) {
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     QVector<ReadBookmark> out;
     const QJsonObject root = readJsonFile(statePath());
     const QJsonArray arr = root.value(QStringLiteral("bookmarks")).toArray();
@@ -782,6 +891,8 @@ QVector<ReadBookmark> CalibreConfigStore::loadBookmarks(const QString &bookKey) 
 }
 
 bool CalibreConfigStore::addBookmark(const ReadBookmark &bm) {
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     QJsonObject root = readJsonFile(statePath());
     QJsonArray arr = root.value(QStringLiteral("bookmarks")).toArray();
     QJsonObject obj;
@@ -798,6 +909,8 @@ bool CalibreConfigStore::addBookmark(const ReadBookmark &bm) {
 }
 
 bool CalibreConfigStore::removeBookmark(const QString &bookmarkId) {
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     QJsonObject root = readJsonFile(statePath());
     const QJsonArray existing = root.value(QStringLiteral("bookmarks")).toArray();
     QJsonArray next;
@@ -814,6 +927,8 @@ int CalibreConfigStore::migrateBookBookmarks(const QString &oldBookKey,
                                              const QHash<int, int> &chapterIndexMap) {
     if (oldBookKey.isEmpty() || newBookKey.isEmpty() || oldBookKey == newBookKey)
         return 0;
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     QJsonObject root = readJsonFile(statePath());
     const QJsonArray existing = root.value(QStringLiteral("bookmarks")).toArray();
     QJsonArray next;
@@ -836,21 +951,45 @@ int CalibreConfigStore::migrateBookBookmarks(const QString &oldBookKey,
     return migrated;
 }
 
+namespace {
+
+void saveReadingProgressBatchDirectLocked(const QHash<QString, PendingProgressEntry> &batch) {
+    if (batch.isEmpty())
+        return;
+    QJsonObject root = readJsonFile(CalibreConfigStore::statePath());
+    QJsonObject progMap = root.value(QStringLiteral("progress")).toObject();
+    for (auto it = batch.cbegin(); it != batch.cend(); ++it) {
+        QJsonObject item;
+        item.insert(QStringLiteral("chapter"), it.value().chapterIndex);
+        item.insert(QStringLiteral("scrollRatio"), it.value().scrollRatio);
+        item.insert(QStringLiteral("isRead"), it.value().isRead);
+        progMap.insert(it.key(), item);
+    }
+    root.insert(QStringLiteral("progress"), progMap);
+    writeJsonFile(CalibreConfigStore::statePath(), root);
+}
+
+} // namespace
+
 void CalibreConfigStore::saveReadingProgress(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead) {
     if (bookKey.isEmpty())
         return;
-    QJsonObject root = readJsonFile(statePath());
-    QJsonObject progMap = root.value(QStringLiteral("progress")).toObject();
-    QJsonObject item;
-    item.insert(QStringLiteral("chapter"), chapterIndex);
-    item.insert(QStringLiteral("scrollRatio"), scrollRatio);
-    item.insert(QStringLiteral("isRead"), isRead);
-    progMap.insert(bookKey, item);
-    root.insert(QStringLiteral("progress"), progMap);
-    writeJsonFile(statePath(), root);
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
+    QHash<QString, PendingProgressEntry> single;
+    single.insert(bookKey, PendingProgressEntry{chapterIndex, scrollRatio, isRead});
+    saveReadingProgressBatchDirectLocked(single);
+}
+
+void CalibreConfigStore::saveReadingProgressAsync(const QString &bookKey, int chapterIndex, double scrollRatio, bool isRead) {
+    if (bookKey.isEmpty())
+        return;
+    AsyncSaveWorker::instance().enqueueProgress(bookKey, chapterIndex, scrollRatio, isRead);
 }
 
 bool CalibreConfigStore::loadReadingProgress(const QString &bookKey, int *chapterOut, double *scrollOut, bool *isReadOut) {
+    AsyncSaveWorker::instance().flushProgress();
+    QMutexLocker lk(&stateFileMutex());
     const QJsonObject root = readJsonFile(statePath());
     const QJsonObject progMap = root.value(QStringLiteral("progress")).toObject();
     if (!progMap.contains(bookKey))
@@ -1219,8 +1358,10 @@ bool CalibreConfigStore::saveCachedChapterHtml(const QString &novelKey,
             return false;
         saved = (f.write(bytes) == bytes.size() && f.commit());
     }
-    if (saved)
+    if (saved) {
+        invalidateVerifiedFtsIndexCache(novelKey);
         indexChapterForSearch(novelKey, chapterPath, chapterTitle, html);
+    }
     return saved;
 }
 
@@ -1261,6 +1402,7 @@ bool CalibreConfigStore::removeCachedChapterHtml(const QString &novelKey, const 
     if (QFile::exists(legacyPath) && QFile::remove(legacyPath))
         removedAny = true;
 
+    invalidateVerifiedFtsIndexCache(novelKey);
     auto &fts = chapterFtsStore();
     if (fts.isOpen())
         fts.removeChapter(novelKey, chapterPath);
@@ -1412,45 +1554,198 @@ bool CalibreConfigStore::indexChapterForSearch(const QString &bookKey,
     const QString plain = EntityMemoryEngine::htmlToPlainText(html);
     if (plain.isEmpty())
         return false;
+    invalidateVerifiedFtsIndexCache(bookKey);
     return store.indexChapterText(bookKey, chapterKey, chapterTitle, plain);
+}
+
+namespace {
+
+VerifiedFtsIndexSig currentNovelIndexSig(const QString &bookKey, int chapterListCount, const QString &dbPath) {
+    VerifiedFtsIndexSig sig;
+    sig.dbPath = dbPath;
+    sig.chapterListCount = chapterListCount;
+    const QFileInfo packFi(CalibreConfigStore::lnReaderNovelPackFile(bookKey));
+    if (packFi.exists()) {
+        sig.packSize = packFi.size();
+        sig.packMtimeMs = packFi.lastModified().toMSecsSinceEpoch();
+    }
+    const QFileInfo dirFi(CalibreConfigStore::lnReaderNovelArchiveDir(bookKey));
+    if (dirFi.exists())
+        sig.dirMtimeMs = dirFi.lastModified().toMSecsSinceEpoch();
+    return sig;
+}
+
+bool sigEquals(const VerifiedFtsIndexSig &a, const VerifiedFtsIndexSig &b) {
+    return a.dbPath == b.dbPath &&
+           a.packSize == b.packSize &&
+           a.packMtimeMs == b.packMtimeMs &&
+           a.dirMtimeMs == b.dirMtimeMs &&
+           a.chapterListCount == b.chapterListCount;
+}
+
+QString sigToKvString(const VerifiedFtsIndexSig &sig) {
+    return QStringLiteral("%1:%2:%3:%4")
+        .arg(sig.packSize)
+        .arg(sig.packMtimeMs)
+        .arg(sig.dirMtimeMs)
+        .arg(sig.chapterListCount);
+}
+
+QString ftsVerifiedKvKey(const QString &bookKey) {
+    return QStringLiteral("fts_verified_sig:") + bookKey;
+}
+
+} // namespace
+
+bool CalibreConfigStore::isNovelSearchIndexUpToDateFast(const LnNovel &novel) {
+    const QString bookKey = novel.uniqueKey();
+    if (bookKey.isEmpty() || novel.chapters.isEmpty())
+        return true;
+    auto &store = chapterFtsStore();
+    if (!store.isOpen())
+        return true;
+
+    const VerifiedFtsIndexSig sig = currentNovelIndexSig(bookKey, static_cast<int>(novel.chapters.size()), store.dbPath());
+    {
+        QMutexLocker lk(&ftsIndexCacheMutex());
+        const auto it = verifiedFtsIndexCache().constFind(bookKey);
+        if (it != verifiedFtsIndexCache().cend() && sigEquals(it.value(), sig))
+            return true;
+    }
+
+    // Persistent O(1) cold-start check via duo_kv inside chapters_fts.sqlite3 (~0.1 ms):
+    // Handles novels where a few chapters failed/had empty HTML so indexedCount < packKeys.size().
+    const QString kvSig = store.getValue(ftsVerifiedKvKey(bookKey));
+    if (!kvSig.isEmpty() && kvSig == sigToKvString(sig)) {
+        QMutexLocker lk(&ftsIndexCacheMutex());
+        verifiedFtsIndexCache().insert(bookKey, sig);
+        return true;
+    }
+
+    // Cold-start O(1) verification (no 3,500x SQLite queries!):
+    // If there are loose legacy .html files, background indexer should migrate + index them.
+    const QDir chDir(lnReaderNovelArchiveDir(bookKey));
+    if (chDir.exists() && !chDir.entryList({QStringLiteral("*.html")}, QDir::Files).isEmpty())
+        return false;
+
+    QSet<QString> packKeys;
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        packKeys = packEntryKeySetLocked(lnReaderNovelPackFile(bookKey));
+    }
+    if (packKeys.isEmpty()) {
+        QMutexLocker lk(&ftsIndexCacheMutex());
+        verifiedFtsIndexCache().insert(bookKey, sig);
+        return true;
+    }
+
+    const int indexedCount = store.chapterCount(bookKey);
+    if (indexedCount < packKeys.size())
+        return false;
+
+    // Spot-check first and last cached chapters in O(log N) to confirm key alignment,
+    // or verify exact set for small novels (<= 64 chapters).
+    if (novel.chapters.size() <= 64) {
+        const QSet<QString> indexedKeys = store.indexedChapterKeys(bookKey);
+        for (const auto &ch : novel.chapters) {
+            if (!ch.path.isEmpty() && packKeys.contains(lnReaderChapterEntryKey(ch.path)) &&
+                !indexedKeys.contains(ch.path)) {
+                return false;
+            }
+        }
+    } else {
+        QString firstCachedPath;
+        QString lastCachedPath;
+        for (const auto &ch : novel.chapters) {
+            if (!ch.path.isEmpty() && packKeys.contains(lnReaderChapterEntryKey(ch.path))) {
+                firstCachedPath = ch.path;
+                break;
+            }
+        }
+        for (int i = static_cast<int>(novel.chapters.size()) - 1; i >= 0; --i) {
+            const auto &ch = novel.chapters.at(i);
+            if (!ch.path.isEmpty() && packKeys.contains(lnReaderChapterEntryKey(ch.path))) {
+                lastCachedPath = ch.path;
+                break;
+            }
+        }
+        if ((!firstCachedPath.isEmpty() && !store.hasChapter(bookKey, firstCachedPath)) ||
+            (!lastCachedPath.isEmpty() && lastCachedPath != firstCachedPath && !store.hasChapter(bookKey, lastCachedPath))) {
+            return false;
+        }
+    }
+
+    {
+        QMutexLocker lk(&ftsIndexCacheMutex());
+        verifiedFtsIndexCache().insert(bookKey, sig);
+    }
+    return true;
 }
 
 int CalibreConfigStore::ensureNovelIndexedForSearch(const LnNovel &novel) {
     const QString bookKey = novel.uniqueKey();
     if (bookKey.isEmpty() || novel.chapters.isEmpty())
         return 0;
+    if (isNovelSearchIndexUpToDateFast(novel))
+        return 0;
+
     migrateLegacyLooseChaptersToPack(bookKey);
     auto &store = chapterFtsStore();
     if (!store.isOpen())
         return 0;
 
-    // Collect chapters that are cached on disk but not yet indexed in SQLite FTS5
-    QVector<int> missingIndices;
-    for (int i = 0; i < novel.chapters.size(); ++i) {
-        const auto &ch = novel.chapters.at(i);
-        if (ch.path.isEmpty())
-            continue;
-        if (!hasCachedChapterHtml(bookKey, ch.path))
-            continue;
-        if (!store.hasChapter(bookKey, ch.path))
-            missingIndices.append(i);
+    // Collect cached entry keys in ONE O(1) pack index read + ONE single SQLite query
+    // (replaces 3,500+ individual hasChapter() / stat() round-trips!).
+    QSet<QString> cachedEntryKeys;
+    {
+        QMutexLocker lk(&chapterPackMutex());
+        cachedEntryKeys = packEntryKeySetLocked(lnReaderNovelPackFile(bookKey));
     }
-    if (missingIndices.isEmpty())
-        return 0;
+    const QDir chDir(lnReaderNovelArchiveDir(bookKey));
+    if (chDir.exists()) {
+        for (const QFileInfo &fi : chDir.entryInfoList({QStringLiteral("*.html")}, QDir::Files)) {
+            if (fi.size() > 0)
+                cachedEntryKeys.insert(fi.completeBaseName());
+        }
+    }
+
+    QVector<int> missingIndices;
+    if (!cachedEntryKeys.isEmpty()) {
+        const QSet<QString> indexedKeys = store.indexedChapterKeys(bookKey);
+        missingIndices.reserve(std::max(0, static_cast<int>(cachedEntryKeys.size() - indexedKeys.size())));
+        for (int i = 0; i < novel.chapters.size(); ++i) {
+            const auto &ch = novel.chapters.at(i);
+            if (ch.path.isEmpty())
+                continue;
+            if (!cachedEntryKeys.contains(lnReaderChapterEntryKey(ch.path)))
+                continue;
+            if (!indexedKeys.contains(ch.path))
+                missingIndices.append(i);
+        }
+    }
 
     int indexed = 0;
-    store.beginTransaction();
-    for (int idx : missingIndices) {
-        const auto &ch = novel.chapters.at(idx);
-        const QString html = loadCachedChapterHtml(bookKey, ch.path);
-        if (html.isEmpty())
-            continue;
-        const QString title = ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(idx + 1) : ch.name;
-        const QString plain = EntityMemoryEngine::htmlToPlainText(html);
-        if (!plain.isEmpty() && store.indexChapterText(bookKey, ch.path, title, plain))
-            ++indexed;
+    if (!missingIndices.isEmpty()) {
+        store.beginTransaction();
+        for (int idx : missingIndices) {
+            const auto &ch = novel.chapters.at(idx);
+            const QString html = loadCachedChapterHtml(bookKey, ch.path);
+            if (html.isEmpty())
+                continue;
+            const QString title = ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(idx + 1) : ch.name;
+            const QString plain = EntityMemoryEngine::htmlToPlainText(html);
+            if (!plain.isEmpty() && store.indexChapterText(bookKey, ch.path, title, plain))
+                ++indexed;
+        }
+        store.commit();
     }
-    store.commit();
+
+    const VerifiedFtsIndexSig sig = currentNovelIndexSig(bookKey, static_cast<int>(novel.chapters.size()), store.dbPath());
+    store.setValue(ftsVerifiedKvKey(bookKey), sigToKvString(sig));
+    {
+        QMutexLocker lk(&ftsIndexCacheMutex());
+        verifiedFtsIndexCache().insert(bookKey, sig);
+    }
     return indexed;
 }
 
@@ -1468,9 +1763,12 @@ QVector<duoshared::FtsSearchHit> CalibreConfigStore::searchInsideBook(const QStr
 void CalibreConfigStore::removeBookFromSearchIndex(const QString &bookKey) {
     if (bookKey.isEmpty())
         return;
+    invalidateVerifiedFtsIndexCache(bookKey);
     auto &store = chapterFtsStore();
-    if (store.isOpen())
+    if (store.isOpen()) {
         store.removeBook(bookKey);
+        store.removeValue(ftsVerifiedKvKey(bookKey));
+    }
 }
 
 QVector<DownloadJob> CalibreConfigStore::loadDownloadQueue() {
@@ -1574,14 +1872,80 @@ QByteArray CalibreConfigStore::loadNovelArchivedCover(const QString &novelKey) {
     return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
 }
 
+QString CalibreConfigStore::readabilityKey(const QString &pluginId, const QString &novelPath) {
+    return normalizedNovelIdentityKey(pluginId, novelPath);
+}
+
+NovelHealthRecord CalibreConfigStore::lookupNovelHealth(const QHash<QString, NovelHealthRecord> &map,
+                                                        const QString &pluginId,
+                                                        const QString &novelPath,
+                                                        const QString &legacyNovelKey) {
+    const QString rk = readabilityKey(pluginId, novelPath);
+    if (!rk.isEmpty()) {
+        const auto it = map.constFind(rk);
+        if (it != map.cend())
+            return it.value();
+    }
+    if (!legacyNovelKey.isEmpty()) {
+        const auto it = map.constFind(legacyNovelKey);
+        if (it != map.cend())
+            return it.value();
+    }
+    if (!pluginId.isEmpty() && !novelPath.isEmpty()) {
+        LnNovel probe;
+        probe.pluginId = pluginId;
+        probe.path = novelPath;
+        const QString uk = probe.uniqueKey();
+        if (!uk.isEmpty() && uk != legacyNovelKey) {
+            const auto it = map.constFind(uk);
+            if (it != map.cend())
+                return it.value();
+        }
+    }
+    return {};
+}
+
+NovelHealthRecord CalibreConfigStore::lookupNovelHealth(const QHash<QString, NovelHealthRecord> &map,
+                                                        const LnNovel &novel) {
+    return lookupNovelHealth(map, novel.pluginId, novel.path, novel.uniqueKey());
+}
+
+namespace {
+
+bool saveNovelHealthMapDirectLocked(const QHash<QString, NovelHealthRecord> &map) {
+    QJsonObject items;
+    for (auto it = map.cbegin(); it != map.cend(); ++it) {
+        QJsonObject o;
+        o.insert(QStringLiteral("broken"), it.value().broken);
+        o.insert(QStringLiteral("status"), it.value().statusString());
+        if (!it.value().reason.isEmpty())
+            o.insert(QStringLiteral("reason"), it.value().reason);
+        o.insert(QStringLiteral("checkedAtEpochMs"), static_cast<double>(it.value().checkedAtEpochMs));
+        items.insert(it.key(), o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("novels"), items);
+    return writeJsonFile(CalibreConfigStore::novelHealthPath(), root);
+}
+
+} // namespace
+
 QHash<QString, NovelHealthRecord> CalibreConfigStore::loadNovelHealthMap() {
+    AsyncSaveWorker::instance().flushHealth();
+    QMutexLocker lk(&healthFileMutex());
     QHash<QString, NovelHealthRecord> out;
     const QJsonObject root = readJsonFile(novelHealthPath());
     const QJsonObject items = root.value(QStringLiteral("novels")).toObject();
     for (auto it = items.begin(); it != items.end(); ++it) {
         const QJsonObject o = it.value().toObject();
         NovelHealthRecord rec;
-        rec.broken = o.value(QStringLiteral("broken")).toBool(false);
+        const QString statusStr = o.value(QStringLiteral("status")).toString().trimmed().toLower();
+        if (statusStr == QLatin1String("broken"))
+            rec.broken = true;
+        else if (statusStr == QLatin1String("ok"))
+            rec.broken = false;
+        else
+            rec.broken = o.value(QStringLiteral("broken")).toBool(false);
         rec.reason = o.value(QStringLiteral("reason")).toString();
         rec.checkedAtEpochMs = static_cast<qint64>(o.value(QStringLiteral("checkedAtEpochMs")).toDouble(0));
         out.insert(it.key(), rec);
@@ -1590,18 +1954,13 @@ QHash<QString, NovelHealthRecord> CalibreConfigStore::loadNovelHealthMap() {
 }
 
 bool CalibreConfigStore::saveNovelHealthMap(const QHash<QString, NovelHealthRecord> &map) {
-    QJsonObject items;
-    for (auto it = map.cbegin(); it != map.cend(); ++it) {
-        QJsonObject o;
-        o.insert(QStringLiteral("broken"), it.value().broken);
-        if (!it.value().reason.isEmpty())
-            o.insert(QStringLiteral("reason"), it.value().reason);
-        o.insert(QStringLiteral("checkedAtEpochMs"), static_cast<double>(it.value().checkedAtEpochMs));
-        items.insert(it.key(), o);
-    }
-    QJsonObject root;
-    root.insert(QStringLiteral("novels"), items);
-    return writeJsonFile(novelHealthPath(), root);
+    AsyncSaveWorker::instance().flushHealth();
+    QMutexLocker lk(&healthFileMutex());
+    return saveNovelHealthMapDirectLocked(map);
+}
+
+void CalibreConfigStore::saveNovelHealthMapAsync(const QHash<QString, NovelHealthRecord> &map) {
+    AsyncSaveWorker::instance().enqueueHealth(map);
 }
 
 } // namespace duoread
