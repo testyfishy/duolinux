@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -16,6 +17,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -172,10 +174,40 @@ public:
         deck.m_themePresetCombo->setCurrentIndex(0); // Back to Cocoon Dual
         pumpEvents(150);
 
-        // Verify Settings & Cores tab bounds
+        // Verify Settings & Cores tab bounds + About DuoRetroid dialog
         deck.m_header->setActiveTab(RetroidDeckWindow::TabSettings);
         deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabSettings);
         pumpEvents(150);
+        if (!deck.m_aboutBtn || !deck.m_aboutBtn->isVisible())
+            return fail(QStringLiteral("Settings About DuoRetroid button missing or hidden"));
+        const QPoint aboutBr = deck.m_aboutBtn->mapTo(&deck, QPoint(deck.m_aboutBtn->width(), deck.m_aboutBtn->height()));
+        if (aboutBr.y() > deck.height() || aboutBr.x() > deck.width())
+            return fail(QStringLiteral("Settings About button clipped (%1,%2 > %3x%4)")
+                            .arg(aboutBr.x()).arg(aboutBr.y()).arg(deck.width()).arg(deck.height()));
+        {
+            auto aboutDlg = deck.createAboutDialog();
+            if (!aboutDlg || aboutDlg->width() > 800 || aboutDlg->height() > 520)
+                return fail(QStringLiteral("About DuoRetroid dialog failed bounds check"));
+            bool sawTech = false;
+            for (QLabel *l : aboutDlg->findChildren<QLabel *>()) {
+                if (l->text().contains(QLatin1String("Technical Details")))
+                    sawTech = true;
+            }
+            bool sawClose = false;
+            for (QPushButton *b : aboutDlg->findChildren<QPushButton *>()) {
+                if (b->text() == QLatin1String("Close") && b->minimumHeight() >= 44)
+                    sawClose = true;
+            }
+            if (!sawTech || !sawClose)
+                return fail(QStringLiteral("About DuoRetroid dialog missing Technical Details or 44px Close button"));
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                aboutDlg->show();
+                pumpEvents(120);
+                aboutDlg->grab().save(shotDir + QStringLiteral("/duoretroid_about.png"));
+                aboutDlg->hide();
+            }
+        }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoretroid_settings.png"));
         deck.m_header->setActiveTab(RetroidDeckWindow::TabCores);

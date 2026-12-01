@@ -385,6 +385,7 @@ private:
         SettingsReading = 3,
         SettingsControls = 4,
         SettingsBackup = 5,
+        SettingsAbout = 6,
     };
 
     CalibreClient *m_client = nullptr;
@@ -781,6 +782,8 @@ private:
     QCheckBox *m_settingsSslCheck = nullptr;
     QLabel *m_settingsStatusLabel = nullptr;
     QLabel *m_backupStatusLabel = nullptr;
+    QLabel *m_aboutScreenLabel = nullptr;
+    QString m_screenSummary;
 
     // State
     QVector<CalibreBook> m_books;
@@ -876,6 +879,7 @@ private:
     QWidget *createSourcesSettingsPage(QWidget *parent);
     QWidget *createLibrariesSettingsPage(QWidget *parent);
     QWidget *createTagsSettingsPage(QWidget *parent);
+    QWidget *createAboutSettingsPage(QWidget *parent);
 
     void applyTheme(duoshared::ThemeMode mode);
     void switchTab(int tabIdx);

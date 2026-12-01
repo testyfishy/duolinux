@@ -9,6 +9,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDialog>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -78,11 +79,9 @@ void SetupStageWindow::buildUi() {
 
     auto *titleCol = new QVBoxLayout();
     titleCol->setSpacing(3);
-    auto *titleLbl = new QLabel(QStringLiteral("Duo Suite  ·  Unified Setup"), dashPage);
+    auto *titleLbl = new QLabel(QStringLiteral("Duo Setup"), dashPage);
     titleLbl->setObjectName(QStringLiteral("PageTitle"));
-    auto *subLbl = new QLabel(
-        QStringLiteral("Enable or hide launcher apps and sign into all 7 self-hosted/media backends in one place."),
-        dashPage);
+    auto *subLbl = new QLabel(QStringLiteral("Apps and accounts"), dashPage);
     subLbl->setObjectName(QStringLiteral("SecondaryText"));
     subLbl->setWordWrap(true);
     titleCol->addWidget(titleLbl);
@@ -106,7 +105,7 @@ void SetupStageWindow::buildUi() {
     duoshared::enableTouchScroll(m_overviewList);
     lay->addWidget(m_overviewList, 1);
 
-    m_statusLabel = new QLabel(QStringLiteral("Select Configure on any app card below to sign in and test connectivity."), dashPage);
+    m_statusLabel = new QLabel(QStringLiteral("Select an app to configure"), dashPage);
     m_statusLabel->setObjectName(QStringLiteral("SecondaryText"));
     lay->addWidget(m_statusLabel);
 
@@ -399,7 +398,7 @@ void SetupDeckWindow::buildUi() {
             if (auto *lb = m_launchBtns.value(id, nullptr))
                 lb->setEnabled(checked && QFileInfo::exists(SetupStore::resolveExecPath(id, defExec)));
             if (m_stage)
-                m_stage->updateOverview(m_enabled, m_summaries, QStringLiteral("Unsaved launcher changes — tap Apply Launcher"));
+                m_stage->updateOverview(m_enabled, m_summaries, QStringLiteral("Unsaved changes"));
         });
         m_checks.insert(app.id, cb);
 
@@ -442,7 +441,7 @@ void SetupDeckWindow::buildUi() {
     appsScroll->setWidget(appsContent);
     p0Lay->addWidget(appsScroll, 1);
 
-    m_statusLabel = new QLabel(QStringLiteral("All 7 Duo Suite apps are selected by default."), page0);
+    m_statusLabel = new QLabel(QStringLiteral("Ready"), page0);
     m_statusLabel->setObjectName(QStringLiteral("SecondaryText"));
     p0Lay->addWidget(m_statusLabel);
 
@@ -529,7 +528,7 @@ void SetupDeckWindow::buildUi() {
     auto *modeLay = new QHBoxLayout(m_modeRow);
     modeLay->setContentsMargins(0, 0, 0, 0);
     modeLay->setSpacing(8);
-    auto *modeLbl = new QLabel(QStringLiteral("Backend Mode"), m_modeRow);
+    auto *modeLbl = new QLabel(QStringLiteral("Mode"), m_modeRow);
     modeLbl->setMinimumWidth(118);
     m_modeCombo = new QComboBox(m_modeRow);
     duoshared::enableTouchCombo(m_modeCombo);
@@ -570,7 +569,7 @@ void SetupDeckWindow::buildUi() {
     m_serverLabel = new QLabel(QStringLiteral("Server URL"), m_serverRow);
     m_serverLabel->setMinimumWidth(118);
     m_serverEdit = new QLineEdit(m_serverRow);
-    m_serverEdit->setPlaceholderText(QStringLiteral("host:port (auto HTTP/HTTPS)"));
+    m_serverEdit->setPlaceholderText(QStringLiteral("server:port"));
     connect(m_serverEdit, &QLineEdit::returnPressed, this, &SetupDeckWindow::onTestAndSaveClicked);
     srvLay->addWidget(m_serverLabel);
     srvLay->addWidget(m_serverEdit, 1);
@@ -629,7 +628,7 @@ void SetupDeckWindow::buildUi() {
     formScroll->setWidget(formCard);
     p1Lay->addWidget(formScroll, 1);
 
-    m_cfgStatusLabel = new QLabel(QStringLiteral("Ready to configure."), page1);
+    m_cfgStatusLabel = new QLabel(QStringLiteral("Ready"), page1);
     m_cfgStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_cfgStatusLabel->setWordWrap(true);
     p1Lay->addWidget(m_cfgStatusLabel);
@@ -656,9 +655,68 @@ void SetupDeckWindow::buildUi() {
     m_testSaveBtn->setMinimumHeight(44);
     connect(m_testSaveBtn, &QPushButton::clicked, this, &SetupDeckWindow::onTestAndSaveClicked);
 
+    auto *aboutBtn = new QPushButton(QStringLiteral("About"), page1);
+    aboutBtn->setMinimumHeight(44);
+    connect(aboutBtn, &QPushButton::clicked, this, [this]() {
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("About DuoSetup"));
+        dlg.setModal(true);
+        dlg.resize(680, 440);
+        dlg.setStyleSheet(duoshared::duoAppStyleSheet(
+            duoshared::parseThemeMode(m_themeMode), duoshared::AppId::DuoSetup));
+        auto *dLay = new QVBoxLayout(&dlg);
+        dLay->setContentsMargins(18, 16, 18, 14);
+        dLay->setSpacing(10);
+
+        auto *hdr = new QLabel(QStringLiteral("DuoSetup v%1").arg(QStringLiteral(DUOSETUP_VERSION)), &dlg);
+        hdr->setObjectName(QStringLiteral("PageTitle"));
+        auto *summary = new QLabel(
+            QStringLiteral("Unified launcher and account setup manager for the Duo Suite."), &dlg);
+        summary->setObjectName(QStringLiteral("SecondaryText"));
+        summary->setWordWrap(true);
+        dLay->addWidget(hdr);
+        dLay->addWidget(summary);
+
+        auto *sa = new QScrollArea(&dlg);
+        sa->setWidgetResizable(true);
+        sa->setFrameShape(QFrame::NoFrame);
+        duoshared::enableTouchScroll(sa);
+        auto *card = new QFrame(sa);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *cLay = new QVBoxLayout(card);
+        cLay->setContentsMargins(14, 12, 14, 12);
+        cLay->setSpacing(8);
+
+        auto *techHdr = new QLabel(QStringLiteral("Technical Details"), card);
+        techHdr->setObjectName(QStringLiteral("SectionHeading"));
+        auto *techBody = new QLabel(
+            QStringLiteral(
+                "• Runtime: Native Qt6 / C++20 (Zero-Electron)\n"
+                "• Launcher Integration: XDG .desktop NoDisplay visibility control & kbuildsycoca6 refresh\n"
+                "• Credential Storage: Atomic QSaveFile JSON with owner-only 0600 permissions\n"
+                "• Supported Backends: Jellyfin, Audiobookshelf, Kavita (REST/OPDS), Calibre-Web, Piped/Invidious/yt-dlp, Spotify, Apache Guacamole\n"
+                "• Display Routing: Wayland dual-screen (DSI-1 Overview + DP-1 Deck) with OSK docking"),
+            card);
+        techBody->setObjectName(QStringLiteral("SecondaryText"));
+        techBody->setWordWrap(true);
+        cLay->addWidget(techHdr);
+        cLay->addWidget(techBody);
+        cLay->addStretch(1);
+        sa->setWidget(card);
+        dLay->addWidget(sa, 1);
+
+        auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+        closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        closeBtn->setMinimumHeight(44);
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dLay->addWidget(closeBtn);
+        dlg.exec();
+    });
+
     cfgFoot->addWidget(m_clearCredBtn);
     cfgFoot->addWidget(m_saveOfflineBtn);
     cfgFoot->addWidget(m_testSaveBtn, 1);
+    cfgFoot->addWidget(aboutBtn);
     p1Lay->addLayout(cfgFoot);
 
     m_tabStack->addWidget(page1);
@@ -728,13 +786,13 @@ void SetupDeckWindow::selectAppForConfig(const QString &appId, bool switchToTab)
         QSignalBlocker bm(m_modeCombo);
         m_modeCombo->clear();
         if (appId == QLatin1String("duomanga")) {
-            m_modeCombo->addItem(QStringLiteral("REST API Login (Recommended)"), QStringLiteral("rest"));
-            m_modeCombo->addItem(QStringLiteral("OPDS Feed URL"), QStringLiteral("opds"));
+            m_modeCombo->addItem(QStringLiteral("Account Login (Recommended)"), QStringLiteral("rest"));
+            m_modeCombo->addItem(QStringLiteral("Feed URL"), QStringLiteral("opds"));
             const int mIdx = (d.mode.compare(QLatin1String("opds"), Qt::CaseInsensitive) == 0) ? 1 : 0;
             m_modeCombo->setCurrentIndex(mIdx);
         } else if (appId == QLatin1String("duotube")) {
-            m_modeCombo->addItem(QStringLiteral("Piped / Invidious Server"), QStringLiteral("piped"));
-            m_modeCombo->addItem(QStringLiteral("Local yt-dlp (No Server Required)"), QStringLiteral("ytdlp"));
+            m_modeCombo->addItem(QStringLiteral("Custom Server"), QStringLiteral("piped"));
+            m_modeCombo->addItem(QStringLiteral("Built-In Mode"), QStringLiteral("ytdlp"));
             const int mIdx = (d.mode.compare(QLatin1String("ytdlp"), Qt::CaseInsensitive) == 0) ? 1 : 0;
             m_modeCombo->setCurrentIndex(mIdx);
         }
@@ -793,25 +851,25 @@ void SetupDeckWindow::updateFormVisibility() {
     m_qcRow->setVisible(showQc);
 
     if (id == QLatin1String("duospot")) {
-        m_serverLabel->setText(QStringLiteral("API Base URL"));
+        m_serverLabel->setText(QStringLiteral("Server URL"));
         m_serverEdit->setPlaceholderText(QStringLiteral("https://api.spotify.com/v1"));
         if (m_serverEdit->text().trimmed().isEmpty())
             m_serverEdit->setText(QStringLiteral("https://api.spotify.com/v1"));
-        m_secretLabel->setText(QStringLiteral("Bearer Token"));
-        m_secretEdit->setPlaceholderText(QStringLiteral("Spotify OAuth access token"));
+        m_secretLabel->setText(QStringLiteral("Access Token"));
+        m_secretEdit->setPlaceholderText(QStringLiteral("Access token"));
     } else if (id == QLatin1String("duoguac")) {
         m_serverLabel->setText(QStringLiteral("Server URL"));
-        m_serverEdit->setPlaceholderText(QStringLiteral("guac.example.com or 10.x.x.x:8080/guacamole"));
+        m_serverEdit->setPlaceholderText(QStringLiteral("server/guacamole"));
         m_secretLabel->setText(QStringLiteral("Password"));
-        m_secretEdit->setPlaceholderText(QStringLiteral("Guacamole password"));
+        m_secretEdit->setPlaceholderText(QStringLiteral("Password"));
     } else if (id == QLatin1String("duomanga") && modeKey == QLatin1String("opds")) {
-        m_serverLabel->setText(QStringLiteral("OPDS Feed URL"));
-        m_serverEdit->setPlaceholderText(QStringLiteral("host:port/api/opds/<apiKey>"));
+        m_serverLabel->setText(QStringLiteral("Feed URL"));
+        m_serverEdit->setPlaceholderText(QStringLiteral("server/feed-url"));
     } else {
         m_serverLabel->setText(QStringLiteral("Server URL"));
-        m_serverEdit->setPlaceholderText(QStringLiteral("host:port (auto HTTP/HTTPS)"));
+        m_serverEdit->setPlaceholderText(QStringLiteral("server:port"));
         m_secretLabel->setText(QStringLiteral("Password"));
-        m_secretEdit->setPlaceholderText(QStringLiteral("Account password"));
+        m_secretEdit->setPlaceholderText(QStringLiteral("Password"));
     }
 
     const bool hasSaveOffline = showServer || showMode;
@@ -924,20 +982,20 @@ void SetupDeckWindow::onQuickConnectClicked() {
 void SetupDeckWindow::onEnableAllClicked() {
     for (const auto &app : m_catalog)
         m_enabled[app.id] = true;
-    m_statusLabel->setText(QStringLiteral("All 7 apps selected — tap Apply Launcher to update menu."));
+    m_statusLabel->setText(QStringLiteral("All apps selected"));
     syncChecklistUi();
 }
 
 void SetupDeckWindow::onMinimalClicked() {
     for (const auto &app : m_catalog)
         m_enabled[app.id] = (app.id == QLatin1String("duofin") || app.id == QLatin1String("duoread"));
-    m_statusLabel->setText(QStringLiteral("Minimal profile selected (DuoFin + DuoRead)."));
+    m_statusLabel->setText(QStringLiteral("Minimal profile selected"));
     syncChecklistUi();
 }
 
 void SetupDeckWindow::onApplyClicked() {
     if (!SetupStore::saveEnabledMap(m_enabled, m_themeMode)) {
-        m_statusLabel->setText(QStringLiteral("Error saving enabled.json"));
+        m_statusLabel->setText(QStringLiteral("Failed to save settings"));
         return;
     }
     QString err;
@@ -950,7 +1008,7 @@ void SetupDeckWindow::onApplyClicked() {
     for (auto it = m_enabled.constBegin(); it != m_enabled.constEnd(); ++it) {
         if (it.value()) ++count;
     }
-    const QString msg = QStringLiteral("Saved! %1 / %2 Duo apps enabled in app launcher.").arg(count).arg(m_catalog.size());
+    const QString msg = QStringLiteral("Saved · %1 / %2 apps enabled").arg(count).arg(m_catalog.size());
     m_statusLabel->setText(msg);
     syncChecklistUi();
 }

@@ -452,13 +452,12 @@ void DuoDarkTrackpadOverlay::paintEvent(QPaintEvent *event) {
 
     const QRect ringRect = wakeCircleRect();
     const QRectF ringF(ringRect);
-    const QPointF center = ringF.center();
 
     // Very subtle trackpad zone hints in the lower 75% (fades cleanly with overlay)
     const int hintAlpha = static_cast<int>(std::lround(52.0 * fade));
     if (hintAlpha > 4 && height() > ringRect.bottom() + 60) {
-        const int zoneTop = ringRect.bottom() + 34;
-        const int zoneBot = height() - 36;
+        const int zoneTop = ringRect.bottom() + 28;
+        const int zoneBot = height() - 24;
         const int midX = width() / 2;
 
         QPen divPen(QColor(m_accentColor.red(), m_accentColor.green(), m_accentColor.blue(),
@@ -473,18 +472,10 @@ void DuoDarkTrackpadOverlay::paintEvent(QPaintEvent *event) {
         p.setFont(hintFont);
         p.setPen(QColor(148, 163, 184, hintAlpha));
 
-        const QRect leftZone(20, zoneTop, std::max(40, midX - 40), std::max(30, zoneBot - zoneTop - 28));
-        const QRect rightZone(midX + 20, zoneTop, std::max(40, width() - midX - 40), std::max(30, zoneBot - zoneTop - 28));
+        const QRect leftZone(20, zoneTop, std::max(40, midX - 40), std::max(30, zoneBot - zoneTop));
+        const QRect rightZone(midX + 20, zoneTop, std::max(40, width() - midX - 40), std::max(30, zoneBot - zoneTop));
         p.drawText(leftZone, Qt::AlignCenter, QStringLiteral("‹  Prev"));
         p.drawText(rightZone, Qt::AlignCenter, QStringLiteral("Next  ›"));
-
-        QFont footFont = font();
-        footFont.setPixelSize(12);
-        p.setFont(footFont);
-        p.setPen(QColor(100, 116, 139, static_cast<int>(std::lround(60.0 * fade))));
-        p.drawText(QRect(20, height() - 32, std::max(40, width() - 40), 22),
-                   Qt::AlignCenter,
-                   QStringLiteral("Tap or Swipe L/R to turn  ·  Drag ↕ to scroll"));
     }
 
     // Top-Center Circular Hold-to-Wake Target (clear of left/right thumbs!)
@@ -523,26 +514,15 @@ void DuoDarkTrackpadOverlay::paintEvent(QPaintEvent *event) {
 
     // Center wake ring glyph & label
     QFont ringFont = font();
-    ringFont.setPixelSize(holding ? 14 : 12);
+    ringFont.setPixelSize(holding ? 14 : 13);
     ringFont.setWeight(QFont::Bold);
     p.setFont(ringFont);
     p.setPen(QColor(m_accentColor.red(), m_accentColor.green(), m_accentColor.blue(),
                     holding ? 250 : 175));
     const QString ringLabel = holding
                                   ? QStringLiteral("%1%").arg(static_cast<int>(std::lround(m_holdProgress * 100.0)))
-                                  : QStringLiteral("HOLD\nWAKE");
+                                  : QStringLiteral("Hold");
     p.drawText(ringRect, Qt::AlignCenter, ringLabel);
-
-    // Subtle caption directly under the circle
-    QFont capFont = font();
-    capFont.setPixelSize(11);
-    capFont.setWeight(QFont::Medium);
-    p.setFont(capFont);
-    p.setPen(QColor(m_accentColor.red(), m_accentColor.green(), m_accentColor.blue(),
-                    holding ? 210 : 115));
-    const QRect capRect(static_cast<int>(center.x()) - 96, ringRect.bottom() + 3, 192, 18);
-    p.drawText(capRect, Qt::AlignCenter,
-               holding ? QStringLiteral("Waking controls…") : QStringLiteral("Hold circle to wake"));
 }
 
 void DuoDarkTrackpadOverlay::handlePointerPress(const QPointF &pos) {
@@ -878,7 +858,7 @@ void DuoInlineTrackpadWidget::paintEvent(QPaintEvent *event) {
 
     // Subtle vertical center divider
     p.setPen(QPen(QColor(148, 163, 184, 34), 1.0, Qt::DashLine));
-    p.drawLine(QPointF(midX, bounds.top() + 18.0), QPointF(midX, bounds.bottom() - 36.0));
+    p.drawLine(QPointF(midX, bounds.top() + 18.0), QPointF(midX, bounds.bottom() - 18.0));
 
     // Directional hints: ‹ Prev  |  Next ›
     QFont mainFont = font();
@@ -886,10 +866,10 @@ void DuoInlineTrackpadWidget::paintEvent(QPaintEvent *event) {
     mainFont.setWeight(QFont::DemiBold);
     p.setFont(mainFont);
 
-    const QRectF leftRect(bounds.left() + 8.0, bounds.top() + 16.0,
-                          bounds.width() * 0.5 - 12.0, bounds.height() - 48.0);
-    const QRectF rightRect(midX + 4.0, bounds.top() + 16.0,
-                           bounds.width() * 0.5 - 12.0, bounds.height() - 48.0);
+    const QRectF leftRect(bounds.left() + 8.0, bounds.top() + 12.0,
+                          bounds.width() * 0.5 - 12.0, bounds.height() - 24.0);
+    const QRectF rightRect(midX + 4.0, bounds.top() + 12.0,
+                           bounds.width() * 0.5 - 12.0, bounds.height() - 24.0);
 
     const QColor idleText(148, 163, 184, 145);
     const QColor activeText(m_accentColor.red(), m_accentColor.green(), m_accentColor.blue(), 240);
@@ -899,16 +879,6 @@ void DuoInlineTrackpadWidget::paintEvent(QPaintEvent *event) {
 
     p.setPen((m_flashSide > 0) ? activeText : idleText);
     p.drawText(rightRect, Qt::AlignCenter, QStringLiteral("Next  ›"));
-
-    // Bottom drag hint
-    QFont subFont = font();
-    subFont.setPixelSize(12);
-    subFont.setWeight(QFont::Medium);
-    p.setFont(subFont);
-    p.setPen(QColor(100, 116, 139, 170));
-    const QRectF footRect(bounds.left() + 10.0, bounds.bottom() - 30.0,
-                          bounds.width() - 20.0, 22.0);
-    p.drawText(footRect, Qt::AlignCenter, QStringLiteral("↕ Drag to Scroll  ·  Tap / Swipe"));
     p.restore();
 
     // Crisp outer border (glows emerald while touched)

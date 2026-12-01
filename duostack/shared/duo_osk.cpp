@@ -210,7 +210,7 @@ DuoKeyboardMirrorWidget::DuoKeyboardMirrorWidget(AppId appId, QWidget *parent)
     m_contextTitleLabel = new QLabel(appBrand(m_appId).displayName, this);
     m_contextTitleLabel->setObjectName(QStringLiteral("PageTitle"));
 
-    m_kbdPillLabel = new QLabel(QStringLiteral("On-Screen Keyboard Mirror"), this);
+    m_kbdPillLabel = new QLabel(QStringLiteral("Keyboard"), this);
     m_kbdPillLabel->setObjectName(QStringLiteral("UserPill"));
 
     hdrRow->addWidget(m_iconLabel);
@@ -225,7 +225,7 @@ DuoKeyboardMirrorWidget::DuoKeyboardMirrorWidget(AppId appId, QWidget *parent)
     cardLay->setSpacing(14);
 
     auto *fieldRow = new QHBoxLayout();
-    m_fieldLabel = new QLabel(QStringLiteral("Active Input"), card);
+    m_fieldLabel = new QLabel(QStringLiteral("Input"), card);
     m_fieldLabel->setObjectName(QStringLiteral("AccentText"));
     m_lenLabel = new QLabel(QStringLiteral("0 chars"), card);
     m_lenLabel->setObjectName(QStringLiteral("SecondaryText"));
@@ -233,7 +233,7 @@ DuoKeyboardMirrorWidget::DuoKeyboardMirrorWidget(AppId appId, QWidget *parent)
     fieldRow->addWidget(m_lenLabel);
     cardLay->addLayout(fieldRow);
 
-    m_valueLabel = new QLabel(QStringLiteral("Ready for input..."), card);
+    m_valueLabel = new QLabel(QStringLiteral("Type…"), card);
     m_valueLabel->setWordWrap(true);
     m_valueLabel->setMinimumHeight(96);
     m_valueLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -284,7 +284,7 @@ void DuoKeyboardMirrorWidget::setMirrorState(const QString &contextTitle,
     m_lenLabel->setText(QStringLiteral("%1 chars").arg(valueText.size()));
 
     if (valueText.isEmpty()) {
-        m_valueLabel->setText(QStringLiteral("(empty — type on the bottom screen keyboard)"));
+        m_valueLabel->setText(QStringLiteral("Empty"));
     } else if (isPassword) {
         m_valueLabel->setText(QString(valueText.size(), QChar(0x2022)));
     } else {
@@ -322,8 +322,7 @@ DuoOskDockHost::DuoOskDockHost(AppId appId, QWidget *parent)
     barLay->setSpacing(10);
 
     m_bannerLabel = new QLabel(
-        QStringLiteral("⌨ %1 Docked — Type on bottom keyboard, tap any field or button below")
-            .arg(appBrand(m_appId).displayName),
+        QStringLiteral("⌨ %1").arg(appBrand(m_appId).displayName),
         bar);
     m_bannerLabel->setObjectName(QStringLiteral("AccentText"));
     m_bannerLabel->setWordWrap(false);
@@ -389,7 +388,7 @@ DuoOskDeckPlaceholder::DuoOskDeckPlaceholder(const QString &appName, QWidget *pa
 
     auto *topRow = new QHBoxLayout();
     auto *lbl = new QLabel(
-        QStringLiteral("⌨ %1 controls moved to top screen while typing").arg(appName), this);
+        QStringLiteral("⌨ %1").arg(appName), this);
     lbl->setStyleSheet(QStringLiteral("color: #64748B; font-size: 13px; background: transparent;"));
     m_hideBtn = new QPushButton(QStringLiteral("Hide ⌨"), this);
     m_hideBtn->setMinimumHeight(38);

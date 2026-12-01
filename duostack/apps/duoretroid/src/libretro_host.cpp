@@ -1031,8 +1031,8 @@ bool LibretroHost::loadGame(const QString &corePath,
 
     if (!m_retroLoadGame(&ginfo)) {
         errorOut = m_requestedHwRender
-                       ? QStringLiteral("Core %1 requires 3D Hardware Rendering (use Turnip Vulkan via RetroArch)").arg(m_coreName)
-                       : QStringLiteral("Core %1 failed to load ROM %2").arg(m_coreName, rom.fileName);
+                       ? QStringLiteral("Core %1 requires hardware rendering").arg(m_coreName)
+                       : QStringLiteral("Failed to load %1").arg(rom.fileName);
         unloadGame();
         return false;
     }

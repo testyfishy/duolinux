@@ -120,31 +120,31 @@ QVector<SuiteAppEntry> SetupStore::catalog() {
     return {
         {QStringLiteral("duofin"), duoshared::AppId::DuoFin, QStringLiteral("DuoFin"),
          QStringLiteral("Jellyfin Video"),
-         QStringLiteral("Dual-screen Jellyfin movie & TV streaming (Stage video + Deck controls)."),
+         QStringLiteral("Movies, shows, and music from Jellyfin."),
          QStringLiteral("/usr/local/bin/duofin"), QStringLiteral("AudioVideo;Video;Player;"), true},
         {QStringLiteral("duobooks"), duoshared::AppId::DuoBooks, QStringLiteral("DuoBooks"),
          QStringLiteral("Audiobookshelf"),
-         QStringLiteral("Audiobook library & chapters player with AirPods/PipeWire position sync."),
+         QStringLiteral("Audiobooks with chapters and progress sync."),
          QStringLiteral("/usr/local/bin/duobooks"), QStringLiteral("AudioVideo;Audio;"), true},
         {QStringLiteral("duomanga"), duoshared::AppId::DuoManga, QStringLiteral("DuoManga"),
          QStringLiteral("Kavita Manga"),
-         QStringLiteral("Kavita OPDS & REST manga/comic reader with continuous/fit modes & offline cache."),
+         QStringLiteral("Manga and comics with offline reading."),
          QStringLiteral("/usr/local/bin/duomanga"), QStringLiteral("Graphics;Viewer;Network;"), true},
         {QStringLiteral("duoread"), duoshared::AppId::DuoRead, QStringLiteral("DuoRead"),
-         QStringLiteral("Calibre-Web / EPUB"),
-         QStringLiteral("Single-stick EPUB reader with L1/R1/giant chapter nav, bookmarks, and read sync."),
+         QStringLiteral("E-Books"),
+         QStringLiteral("E-book reader with bookmarks and sync."),
          QStringLiteral("/usr/local/bin/duoread"), QStringLiteral("Office;Viewer;Literature;Network;"), true},
         {QStringLiteral("duotube"), duoshared::AppId::DuoTube, QStringLiteral("DuoTube"),
          QStringLiteral("YouTube + Music"),
-         QStringLiteral("Full YouTube video + Music client with Music-Only switch, SponsorBlock & local subs."),
+         QStringLiteral("YouTube video and music player."),
          QStringLiteral("/usr/local/bin/duotube"), QStringLiteral("AudioVideo;Video;Audio;Music;Player;"), true},
         {QStringLiteral("duospot"), duoshared::AppId::DuoSpot, QStringLiteral("DuoSpot"),
-         QStringLiteral("Spotify Client"),
-         QStringLiteral("Playlists, albums, Spotify Connect control, and libmpv2 preview playback."),
+         QStringLiteral("Spotify"),
+         QStringLiteral("Spotify playlists, albums, and playback."),
          QStringLiteral("/usr/local/bin/duospot"), QStringLiteral("AudioVideo;Audio;Music;Player;"), true},
         {QStringLiteral("duoguac"), duoshared::AppId::DuoGuac, QStringLiteral("DuoGuac"),
-         QStringLiteral("Apache Guacamole"),
-         QStringLiteral("Dual-screen remote desktop client (RDP/VNC/SSH) from OpenMobileGuac."),
+         QStringLiteral("Remote Desktop"),
+         QStringLiteral("Remote desktop client."),
          QStringLiteral("/usr/local/bin/duoguac"), QStringLiteral("Network;RemoteAccess;Qt;"), true},
     };
 }
@@ -427,9 +427,9 @@ AppAccountSummary SetupStore::loadAppSummary(const SuiteAppEntry &entry) {
             const bool hasYtdlp = !QStandardPaths::findExecutable(QStringLiteral("yt-dlp")).isEmpty();
             s.configured = hasYtdlp && !o.isEmpty();
             s.statusSummary = s.configured
-                                  ? QStringLiteral("Ready · Local yt-dlp (%1)").arg(s.region)
-                                  : (hasYtdlp ? QStringLiteral("Local yt-dlp available · save to enable")
-                                              : QStringLiteral("yt-dlp binary missing on PATH"));
+                                  ? QStringLiteral("Ready · Built-In Mode (%1)").arg(s.region)
+                                  : (hasYtdlp ? QStringLiteral("Built-in mode available")
+                                              : QStringLiteral("Built-in mode unavailable"));
         } else {
             s.configured = !s.serverUrl.isEmpty();
             const QString flavorTag = (s.apiFlavor == QLatin1String("invidious"))

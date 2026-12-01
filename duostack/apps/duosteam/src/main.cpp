@@ -44,7 +44,7 @@ int main(int argc, char *argv[]) {
         QStringLiteral("gamepad")));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("DuoSteam — Native C++20 Dual-Screen Windows/Steam Launcher & Companion Deck"));
+    parser.setApplicationDescription(QStringLiteral("DuoSteam — Dual-Screen PC & Steam Launcher"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Force single-screen mode"));

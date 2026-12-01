@@ -12,6 +12,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QEasingCurve>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -536,7 +537,7 @@ CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
         }
         const double rem = std::max(0.0, (2000.0 - static_cast<double>(ms)) / 1000.0);
         if (m_hintLabel)
-            m_hintLabel->setText(QStringLiteral("Keep holding to unlock... %1s").arg(rem, 0, 'f', 1));
+            m_hintLabel->setText(QStringLiteral("Holding… %1s").arg(rem, 0, 'f', 1));
         if (ms >= 2000) {
             cancelHold();
             duoshared::DuoHaptics::instance().playConfirm();
@@ -593,7 +594,7 @@ CinemaDimOverlay::CinemaDimOverlay(QWidget *parent) : QWidget(parent) {
         "QProgressBar::chunk { background-color: #38BDF8; border-radius: 3px; }"));
     m_unlockBar->hide();
 
-    m_hintLabel = new QLabel(QStringLiteral("Touch & hold 2s anywhere to unlock"), this);
+    m_hintLabel = new QLabel(QStringLiteral("Hold to wake"), this);
     m_hintLabel->setAlignment(Qt::AlignCenter);
     m_hintLabel->setStyleSheet(QStringLiteral("font-size: 13px; color: #263040; margin-top: 8px; background: transparent;"));
 
@@ -612,8 +613,8 @@ void CinemaDimOverlay::setHoldToUnlock(bool enabled) {
     m_holdToUnlock = enabled;
     cancelHold();
     if (m_hintLabel) {
-        m_hintLabel->setText(enabled ? QStringLiteral("Touch & hold 2s anywhere to unlock")
-                                     : QStringLiteral("Tap anywhere to wake controls"));
+        m_hintLabel->setText(enabled ? QStringLiteral("Hold to wake")
+                                     : QStringLiteral("Tap to wake"));
     }
 }
 
@@ -645,8 +646,8 @@ void CinemaDimOverlay::cancelHold() {
         m_unlockBar->hide();
     }
     if (m_hintLabel) {
-        m_hintLabel->setText(m_holdToUnlock ? QStringLiteral("Touch & hold 2s anywhere to unlock")
-                                            : QStringLiteral("Tap anywhere to wake controls"));
+        m_hintLabel->setText(m_holdToUnlock ? QStringLiteral("Hold to wake")
+                                            : QStringLiteral("Tap to wake"));
     }
 }
 
@@ -709,7 +710,7 @@ void CinemaDimOverlay::mousePressEvent(QMouseEvent *event) {
         m_unlockBar->show();
     }
     if (m_hintLabel)
-        m_hintLabel->setText(QStringLiteral("Keep holding to unlock... 2.0s"));
+        m_hintLabel->setText(QStringLiteral("Holding… 2.0s"));
     if (m_holdTimer)
         m_holdTimer->start();
 }
@@ -937,7 +938,7 @@ void DeckWindow::buildUi() {
     phLay->setContentsMargins(20, 14, 20, 14);
     phLay->setSpacing(10);
     auto *phTopRow = new QHBoxLayout();
-    auto *phLbl = new QLabel(QStringLiteral("⌨ Keyboard active — tap fields & buttons on the top screen"), m_oskPlaceholder);
+    auto *phLbl = new QLabel(QStringLiteral("⌨ DuoFin"), m_oskPlaceholder);
     phLbl->setObjectName(QStringLiteral("AccentText"));
     phLbl->setWordWrap(true);
     auto *phHideBtn = new QPushButton(QStringLiteral("Hide ⌨"), m_oskPlaceholder);
@@ -1015,14 +1016,14 @@ QWidget *DeckWindow::createLoginPage() {
     srvCardLay->setContentsMargins(16, 12, 16, 12);
     srvCardLay->setSpacing(8);
 
-    m_step0TitleLabel = new QLabel(QStringLiteral("Step 1 of 2 · Enter Your Jellyfin Server"), srvCard);
+    m_step0TitleLabel = new QLabel(QStringLiteral("Jellyfin Server"), srvCard);
     m_step0TitleLabel->setObjectName(QStringLiteral("SectionHeading"));
     srvCardLay->addWidget(m_step0TitleLabel);
 
     auto *srvRow = new QHBoxLayout();
     srvRow->setSpacing(8);
     m_serverEdit = new QLineEdit(srvCard);
-    m_serverEdit->setPlaceholderText(QStringLiteral("your-server:8096 or jellyfin.example.com"));
+    m_serverEdit->setPlaceholderText(QStringLiteral("server:8096"));
     m_serverEdit->setText(m_cfg.serverUrl);
     auto *probeBtn = new QPushButton(QStringLiteral("Connect →"), srvCard);
     probeBtn->setObjectName(QStringLiteral("PrimaryButton"));
@@ -1044,8 +1045,7 @@ QWidget *DeckWindow::createLoginPage() {
     srvRow->addWidget(m_step0OskBtn);
     srvCardLay->addLayout(srvRow);
 
-    m_serverStatusLabel = new QLabel(
-        QStringLiteral("Enter host and port (HTTP / HTTPS is detected automatically)."), srvCard);
+    m_serverStatusLabel = new QLabel(QStringLiteral("Enter server address"), srvCard);
     m_serverStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_serverStatusLabel->setWordWrap(true);
     srvCardLay->addWidget(m_serverStatusLabel);
@@ -1076,7 +1076,7 @@ QWidget *DeckWindow::createLoginPage() {
         stopQuickConnect();
         m_loginErrorLabel->hide();
         m_loginStepStack->setCurrentIndex(0);
-        m_stage->showWelcome(QStringLiteral("Enter your Jellyfin server on the bottom screen"));
+        m_stage->showWelcome(QStringLiteral("Enter server address"));
         syncOskUiState();
     });
 
@@ -1106,7 +1106,7 @@ QWidget *DeckWindow::createLoginPage() {
     cardsRow->setSpacing(12);
 
     // Quick Connect Card (hidden automatically when bottom OSK opens)
-    auto *qcBox = new QGroupBox(QStringLiteral("Quick Connect (No Typing Needed)"), step1);
+    auto *qcBox = new QGroupBox(QStringLiteral("Quick Connect"), step1);
     m_qcCard = qcBox;
     auto *qcLay = new QVBoxLayout(qcBox);
     qcLay->setSpacing(10);
@@ -1115,7 +1115,7 @@ QWidget *DeckWindow::createLoginPage() {
     m_qcCodeLabel->setObjectName(QStringLiteral("QuickConnectCode"));
     m_qcCodeLabel->setAlignment(Qt::AlignCenter);
 
-    m_qcStatusLabel = new QLabel(QStringLiteral("Tap below to generate a 6-digit login code"), qcBox);
+    m_qcStatusLabel = new QLabel(QStringLiteral("6-digit sign-in code"), qcBox);
     m_qcStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_qcStatusLabel->setAlignment(Qt::AlignCenter);
     m_qcStatusLabel->setWordWrap(true);
@@ -1141,7 +1141,7 @@ QWidget *DeckWindow::createLoginPage() {
     m_userEdit->setText(m_cfg.userName);
 
     m_passEdit = new QLineEdit(pwBox);
-    m_passEdit->setPlaceholderText(QStringLiteral("Password (leave blank if none)"));
+    m_passEdit->setPlaceholderText(QStringLiteral("Password"));
     m_passEdit->setEchoMode(QLineEdit::Password);
     connect(m_passEdit, &QLineEdit::returnPressed, this, &DeckWindow::onPasswordLogin);
 
@@ -1673,29 +1673,29 @@ QWidget *DeckWindow::createBrowsePage() {
 
     m_settingsCatStack->addWidget(makeCategoryPane(
         QStringLiteral("Display & UI"),
-        QStringLiteral("Theme palette, library density, and tactile haptic feedback"),
+        QStringLiteral("Theme, layout, and haptics"),
         &displayForm));
     m_settingsCatStack->addWidget(makeCategoryPane(
         QStringLiteral("Playback & Quality"),
-        QStringLiteral("Hardware decoder, bitrate cap, auto-play next episode, and volume"),
+        QStringLiteral("Video quality, auto-play, and volume"),
         &playbackForm));
     m_settingsCatStack->addWidget(makeCategoryPane(
         QStringLiteral("Audio & Subtitles"),
-        QStringLiteral("Smart language defaults — turn subtitles off for your primary language automatically"),
+        QStringLiteral("Language and subtitle defaults"),
         &audioForm));
     m_settingsCatStack->addWidget(makeCategoryPane(
         QStringLiteral("Cinema Dim & Power"),
-        QStringLiteral("Bottom screen OLED dimming, unlock gesture, and lid-closed audio playback"),
+        QStringLiteral("Screen dimming and power"),
         &dimForm));
     m_settingsCatStack->addWidget(makeCategoryPane(
         QStringLiteral("Account & Tools"),
-        QStringLiteral("Connected Jellyfin server, display routing, cache, and local test stream"),
+        QStringLiteral("Account, displays, and app info"),
         &acctForm));
 
     // --- Category 0: Display & UI ---
     m_settingsThemeCombo = new QComboBox(settingsPage);
-    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black (True #000 — Best for Night)"), QStringLiteral("amoled"));
-    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate (Soft Dark Blue-Grey)"), QStringLiteral("midnight"));
+    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
     enableTouchCombo(m_settingsThemeCombo);
     connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls)
@@ -1704,9 +1704,9 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsViewModeCombo = new QComboBox(settingsPage);
-    m_settingsViewModeCombo->addItem(QStringLiteral("Compact List (More Items Per Screen)"), QStringLiteral("compact"));
-    m_settingsViewModeCombo->addItem(QStringLiteral("Card Grid (Poster Cards)"), QStringLiteral("cards"));
-    m_settingsViewModeCombo->addItem(QStringLiteral("Detailed List (Large Thumbnails)"), QStringLiteral("list"));
+    m_settingsViewModeCombo->addItem(QStringLiteral("Compact List"), QStringLiteral("compact"));
+    m_settingsViewModeCombo->addItem(QStringLiteral("Card Grid"), QStringLiteral("cards"));
+    m_settingsViewModeCombo->addItem(QStringLiteral("Detailed List"), QStringLiteral("list"));
     enableTouchCombo(m_settingsViewModeCombo);
     if (const int vIdx = m_settingsViewModeCombo->findData(normalizeViewMode(m_cfg.libraryViewMode)); vIdx >= 0)
         m_settingsViewModeCombo->setCurrentIndex(vIdx);
@@ -1717,8 +1717,8 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsHapticsCombo = new QComboBox(settingsPage);
-    m_settingsHapticsCombo->addItem(QStringLiteral("On — Subtle LRA Detent Ticks (Default)"), true);
-    m_settingsHapticsCombo->addItem(QStringLiteral("Off — No Tactile Vibration"), false);
+    m_settingsHapticsCombo->addItem(QStringLiteral("On"), true);
+    m_settingsHapticsCombo->addItem(QStringLiteral("Off"), false);
     enableTouchCombo(m_settingsHapticsCombo);
     if (const int hIdx = m_settingsHapticsCombo->findData(m_cfg.hapticsEnabled); hIdx >= 0)
         m_settingsHapticsCombo->setCurrentIndex(hIdx);
@@ -1730,13 +1730,13 @@ QWidget *DeckWindow::createBrowsePage() {
 
     displayForm->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
     displayForm->addRow(QStringLiteral("Library View"), m_settingsViewModeCombo);
-    displayForm->addRow(QStringLiteral("Haptic Ticks"), m_settingsHapticsCombo);
+    displayForm->addRow(QStringLiteral("Haptics"), m_settingsHapticsCombo);
 
     // --- Category 1: Playback & Quality ---
     m_settingsHwdecCombo = new QComboBox(settingsPage);
-    m_settingsHwdecCombo->addItem(QStringLiteral("Auto Safe (Recommended)"), QStringLiteral("auto-safe"));
-    m_settingsHwdecCombo->addItem(QStringLiteral("Qualcomm Venus V4L2-M2M (Copy)"), QStringLiteral("v4l2m2m-copy"));
-    m_settingsHwdecCombo->addItem(QStringLiteral("Software CPU Decode"), QStringLiteral("no"));
+    m_settingsHwdecCombo->addItem(QStringLiteral("Auto (Recommended)"), QStringLiteral("auto-safe"));
+    m_settingsHwdecCombo->addItem(QStringLiteral("Hardware Video"), QStringLiteral("v4l2m2m-copy"));
+    m_settingsHwdecCombo->addItem(QStringLiteral("Software"), QStringLiteral("no"));
     enableTouchCombo(m_settingsHwdecCombo);
     if (const int idx = m_settingsHwdecCombo->findData(m_cfg.hwdecMode); idx >= 0)
         m_settingsHwdecCombo->setCurrentIndex(idx);
@@ -1746,12 +1746,12 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsBitrateCombo = new QComboBox(settingsPage);
-    m_settingsBitrateCombo->addItem(QStringLiteral("10 Mbps (1080p Full HD — Recommended)"), 10);
+    m_settingsBitrateCombo->addItem(QStringLiteral("10 Mbps (1080p)"), 10);
     m_settingsBitrateCombo->addItem(QStringLiteral("15 Mbps (1080p High)"), 15);
-    m_settingsBitrateCombo->addItem(QStringLiteral("8 Mbps (1080p Balanced)"), 8);
+    m_settingsBitrateCombo->addItem(QStringLiteral("8 Mbps (1080p)"), 8);
     m_settingsBitrateCombo->addItem(QStringLiteral("4 Mbps (720p)"), 4);
     m_settingsBitrateCombo->addItem(QStringLiteral("2 Mbps (Mobile)"), 2);
-    m_settingsBitrateCombo->addItem(QStringLiteral("Direct Play (Original Uncapped)"), 0);
+    m_settingsBitrateCombo->addItem(QStringLiteral("Original Quality"), 0);
     enableTouchCombo(m_settingsBitrateCombo);
     if (const int idx = m_settingsBitrateCombo->findData(m_cfg.maxBitrateMbps); idx >= 0)
         m_settingsBitrateCombo->setCurrentIndex(idx);
@@ -1763,9 +1763,9 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsAutoNextCombo = new QComboBox(settingsPage);
-    m_settingsAutoNextCombo->addItem(QStringLiteral("5s Countdown Overlay (Default)"), QStringLiteral("countdown"));
-    m_settingsAutoNextCombo->addItem(QStringLiteral("Play Next Immediately"), QStringLiteral("immediate"));
-    m_settingsAutoNextCombo->addItem(QStringLiteral("Off — Stop After Episode"), QStringLiteral("off"));
+    m_settingsAutoNextCombo->addItem(QStringLiteral("5s Countdown"), QStringLiteral("countdown"));
+    m_settingsAutoNextCombo->addItem(QStringLiteral("Play Immediately"), QStringLiteral("immediate"));
+    m_settingsAutoNextCombo->addItem(QStringLiteral("Off"), QStringLiteral("off"));
     enableTouchCombo(m_settingsAutoNextCombo);
     if (const int idx = m_settingsAutoNextCombo->findData(m_cfg.autoPlayNextMode); idx >= 0)
         m_settingsAutoNextCombo->setCurrentIndex(idx);
@@ -1775,8 +1775,8 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsStopReturnCombo = new QComboBox(settingsPage);
-    m_settingsStopReturnCombo->addItem(QStringLiteral("Return to Remembered Spot (Default)"), true);
-    m_settingsStopReturnCombo->addItem(QStringLiteral("Return to Home Screen"), false);
+    m_settingsStopReturnCombo->addItem(QStringLiteral("Return to Last Spot"), true);
+    m_settingsStopReturnCombo->addItem(QStringLiteral("Return to Home"), false);
     enableTouchCombo(m_settingsStopReturnCombo);
     if (const int idx = m_settingsStopReturnCombo->findData(m_cfg.stopReturnsToLastSpot); idx >= 0)
         m_settingsStopReturnCombo->setCurrentIndex(idx);
@@ -1801,7 +1801,7 @@ QWidget *DeckWindow::createBrowsePage() {
     volRow->addWidget(m_settingsVolSlider, 1);
     volRow->addWidget(m_settingsVolLabel);
 
-    playbackForm->addRow(QStringLiteral("HW Decode"), m_settingsHwdecCombo);
+    playbackForm->addRow(QStringLiteral("Video Decode"), m_settingsHwdecCombo);
     playbackForm->addRow(QStringLiteral("Max Bitrate"), m_settingsBitrateCombo);
     playbackForm->addRow(QStringLiteral("Next Episode"), m_settingsAutoNextCombo);
     playbackForm->addRow(QStringLiteral("On Stop"), m_settingsStopReturnCombo);
@@ -1824,7 +1824,7 @@ QWidget *DeckWindow::createBrowsePage() {
     };
 
     m_settingsPrefAudioCombo = new QComboBox(settingsPage);
-    m_settingsPrefAudioCombo->addItem(QStringLiteral("Server / File Default"), QString());
+    m_settingsPrefAudioCombo->addItem(QStringLiteral("Default"), QString());
     for (const auto &lp : kLangChoices)
         m_settingsPrefAudioCombo->addItem(lp.second, lp.first);
     enableTouchCombo(m_settingsPrefAudioCombo);
@@ -1836,7 +1836,7 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsSecAudioCombo = new QComboBox(settingsPage);
-    m_settingsSecAudioCombo->addItem(QStringLiteral("None (Fallback to File Default)"), QString());
+    m_settingsSecAudioCombo->addItem(QStringLiteral("None"), QString());
     for (const auto &lp : kLangChoices)
         m_settingsSecAudioCombo->addItem(lp.second, lp.first);
     enableTouchCombo(m_settingsSecAudioCombo);
@@ -1848,7 +1848,7 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsPrefSubCombo = new QComboBox(settingsPage);
-    m_settingsPrefSubCombo->addItem(QStringLiteral("None (Off)"), QStringLiteral("none"));
+    m_settingsPrefSubCombo->addItem(QStringLiteral("Off"), QStringLiteral("none"));
     for (const auto &lp : kLangChoices)
         m_settingsPrefSubCombo->addItem(lp.second, lp.first);
     enableTouchCombo(m_settingsPrefSubCombo);
@@ -1860,10 +1860,10 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsSubModeCombo = new QComboBox(settingsPage);
-    m_settingsSubModeCombo->addItem(QStringLiteral("Smart — Off for Primary Audio, On Otherwise"), QStringLiteral("smart"));
-    m_settingsSubModeCombo->addItem(QStringLiteral("Always On (Preferred Subtitle Language)"), QStringLiteral("always"));
+    m_settingsSubModeCombo->addItem(QStringLiteral("Smart"), QStringLiteral("smart"));
+    m_settingsSubModeCombo->addItem(QStringLiteral("Always On"), QStringLiteral("always"));
     m_settingsSubModeCombo->addItem(QStringLiteral("Always Off"), QStringLiteral("off"));
-    m_settingsSubModeCombo->addItem(QStringLiteral("Server / File Default"), QStringLiteral("default"));
+    m_settingsSubModeCombo->addItem(QStringLiteral("Default"), QStringLiteral("default"));
     enableTouchCombo(m_settingsSubModeCombo);
     if (const int idx = m_settingsSubModeCombo->findData(m_cfg.subtitleMode); idx >= 0)
         m_settingsSubModeCombo->setCurrentIndex(idx);
@@ -1895,8 +1895,8 @@ QWidget *DeckWindow::createBrowsePage() {
 
     // --- Category 3: Cinema Dim & Power ---
     m_settingsDimBacklightCombo = new QComboBox(settingsPage);
-    m_settingsDimBacklightCombo->addItem(QStringLiteral("Dim Bottom Backlight to Minimum (Default)"), true);
-    m_settingsDimBacklightCombo->addItem(QStringLiteral("AMOLED Black Overlay Only"), false);
+    m_settingsDimBacklightCombo->addItem(QStringLiteral("Dim Backlight"), true);
+    m_settingsDimBacklightCombo->addItem(QStringLiteral("Black Overlay"), false);
     enableTouchCombo(m_settingsDimBacklightCombo);
     if (const int idx = m_settingsDimBacklightCombo->findData(m_cfg.cinemaDimHardwareBacklight); idx >= 0)
         m_settingsDimBacklightCombo->setCurrentIndex(idx);
@@ -1906,8 +1906,8 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsDimUnlockCombo = new QComboBox(settingsPage);
-    m_settingsDimUnlockCombo->addItem(QStringLiteral("Hold 2 Seconds to Unlock (Default)"), true);
-    m_settingsDimUnlockCombo->addItem(QStringLiteral("Single Tap to Unlock"), false);
+    m_settingsDimUnlockCombo->addItem(QStringLiteral("Hold to Wake"), true);
+    m_settingsDimUnlockCombo->addItem(QStringLiteral("Tap to Wake"), false);
     enableTouchCombo(m_settingsDimUnlockCombo);
     if (const int idx = m_settingsDimUnlockCombo->findData(m_cfg.cinemaDimHoldToUnlock); idx >= 0)
         m_settingsDimUnlockCombo->setCurrentIndex(idx);
@@ -1919,8 +1919,8 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsDimDetailsCombo = new QComboBox(settingsPage);
-    m_settingsDimDetailsCombo->addItem(QStringLiteral("Show Track, Audio && Subtitle Info (Default)"), true);
-    m_settingsDimDetailsCombo->addItem(QStringLiteral("Minimal (Clock && Progress Only)"), false);
+    m_settingsDimDetailsCombo->addItem(QStringLiteral("Show Track Info"), true);
+    m_settingsDimDetailsCombo->addItem(QStringLiteral("Minimal"), false);
     enableTouchCombo(m_settingsDimDetailsCombo);
     if (const int idx = m_settingsDimDetailsCombo->findData(m_cfg.cinemaDimShowDetails); idx >= 0)
         m_settingsDimDetailsCombo->setCurrentIndex(idx);
@@ -1931,8 +1931,8 @@ QWidget *DeckWindow::createBrowsePage() {
     });
 
     m_settingsBgLidCombo = new QComboBox(settingsPage);
-    m_settingsBgLidCombo->addItem(QStringLiteral("Keep Playing (Screens Off, Low-Power)"), true);
-    m_settingsBgLidCombo->addItem(QStringLiteral("Suspend Normally on Lid Close"), false);
+    m_settingsBgLidCombo->addItem(QStringLiteral("Keep Playing"), true);
+    m_settingsBgLidCombo->addItem(QStringLiteral("Suspend on Lid Close"), false);
     enableTouchCombo(m_settingsBgLidCombo);
     if (const int idx = m_settingsBgLidCombo->findData(m_cfg.backgroundMusicLidClosed); idx >= 0)
         m_settingsBgLidCombo->setCurrentIndex(idx);
@@ -1948,7 +1948,11 @@ QWidget *DeckWindow::createBrowsePage() {
     dimForm->addRow(QStringLiteral("Lid-Closed Music"), m_settingsBgLidCombo);
 
     // --- Category 4: Account & Tools ---
-    m_settingsScreenLabel = new QLabel(ScreenRouter::detectScreens().summary, settingsPage);
+    const ScreenAssignment initialScreens = ScreenRouter::detectScreens();
+    m_settingsScreenLabel = new QLabel(
+        initialScreens.dualScreen ? QStringLiteral("Top Screen + Bottom Screen")
+                                  : QStringLiteral("Single Screen"),
+        settingsPage);
     m_settingsScreenLabel->setObjectName(QStringLiteral("AccentText"));
     m_settingsScreenLabel->setWordWrap(true);
 
@@ -2044,7 +2048,7 @@ QWidget *DeckWindow::createBrowsePage() {
 
         m_hasSelectedItem = false;
         m_selectedItem = MediaItem{};
-        m_selectedSummaryLabel->setText(QStringLiteral("Select an item to preview on top screen"));
+        m_selectedSummaryLabel->setText(QStringLiteral("No item selected"));
         m_openItemBtn->hide();
         m_playItemBtn->setText(QStringLiteral("▶ Play"));
         m_playItemBtn->setEnabled(false);
@@ -2059,8 +2063,8 @@ QWidget *DeckWindow::createBrowsePage() {
         m_rootStack->setCurrentIndex(0);
         if (m_loginStepStack)
             m_loginStepStack->setCurrentIndex(0);
-        m_serverStatusLabel->setText(QStringLiteral("Enter host and port (HTTP / HTTPS is detected automatically)."));
-        m_stage->showWelcome(QStringLiteral("Signed out — enter your server on the bottom screen"));
+        m_serverStatusLabel->setText(QStringLiteral("Enter server address"));
+        m_stage->showWelcome(QStringLiteral("Signed out"));
         syncOskUiState();
     });
     acctBtns->addWidget(clearCacheBtn);
@@ -2068,9 +2072,70 @@ QWidget *DeckWindow::createBrowsePage() {
     acctCol->addWidget(m_settingsAccountLabel);
     acctCol->addLayout(acctBtns);
 
+    auto *aboutBtn = new QPushButton(QStringLiteral("About DuoFin"), settingsPage);
+    aboutBtn->setMinimumHeight(44);
+    connect(aboutBtn, &QPushButton::clicked, this, [this]() {
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("About DuoFin"));
+        dlg.setModal(true);
+        dlg.resize(680, 440);
+        dlg.setStyleSheet(deckStyleSheet(parseThemeMode(m_cfg.themeMode)));
+        auto *dLay = new QVBoxLayout(&dlg);
+        dLay->setContentsMargins(18, 16, 18, 14);
+        dLay->setSpacing(10);
+
+        auto *hdr = new QLabel(QStringLiteral("DuoFin v%1").arg(QStringLiteral(DUOFIN_VERSION)), &dlg);
+        hdr->setObjectName(QStringLiteral("PageTitle"));
+        auto *summary = new QLabel(
+            QStringLiteral("Dual-screen media player for Jellyfin libraries and local video."), &dlg);
+        summary->setObjectName(QStringLiteral("SecondaryText"));
+        summary->setWordWrap(true);
+        dLay->addWidget(hdr);
+        dLay->addWidget(summary);
+
+        auto *sa = new QScrollArea(&dlg);
+        sa->setWidgetResizable(true);
+        sa->setFrameShape(QFrame::NoFrame);
+        enableTouchScroll(sa);
+        auto *card = new QFrame(sa);
+        card->setObjectName(QStringLiteral("SettingsCard"));
+        auto *cLay = new QVBoxLayout(card);
+        cLay->setContentsMargins(14, 12, 14, 12);
+        cLay->setSpacing(8);
+
+        auto *techHdr = new QLabel(QStringLiteral("Technical Details"), card);
+        techHdr->setObjectName(QStringLiteral("SectionHeading"));
+        const QString screenSummary = ScreenRouter::detectScreens().summary;
+        auto *techBody = new QLabel(
+            QStringLiteral(
+                "• Runtime: Native Qt6 / C++20 (Zero-Electron)\n"
+                "• Video Engine: libmpv OpenGL with Qualcomm Venus V4L2-M2M hardware decode\n"
+                "• Audio Output: PipeWire / PulseAudio / ALSA\n"
+                "• Server Protocol: Jellyfin REST API with Quick Connect, Trickplay, Media Segments & Lyrics\n"
+                "• Display Routing: Wayland / KWin dual-screen (%1)\n"
+                "• Haptics & Controls: LRA haptics (aw86927), bottom-screen OSK docking, Cinema Dim")
+                .arg(screenSummary),
+            card);
+        techBody->setObjectName(QStringLiteral("SecondaryText"));
+        techBody->setWordWrap(true);
+        cLay->addWidget(techHdr);
+        cLay->addWidget(techBody);
+        cLay->addStretch(1);
+        sa->setWidget(card);
+        dLay->addWidget(sa, 1);
+
+        auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+        closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        closeBtn->setMinimumHeight(44);
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dLay->addWidget(closeBtn);
+        dlg.exec();
+    });
+
     acctForm->addRow(QStringLiteral("Account"), acctCol);
     acctForm->addRow(QStringLiteral("Displays"), m_settingsScreenLabel);
     acctForm->addRow(QStringLiteral("Local Test"), testRow);
+    acctForm->addRow(QStringLiteral("About"), aboutBtn);
 
     m_settingsCatList->setCurrentRow(0);
     settingsSplit->addWidget(m_settingsCatList, 0);
@@ -2085,7 +2150,7 @@ QWidget *DeckWindow::createBrowsePage() {
     actLay->setContentsMargins(10, 5, 10, 5);
     actLay->setSpacing(8);
 
-    m_selectedSummaryLabel = new QLabel(QStringLiteral("Select an item to preview on top screen"), m_actionBar);
+    m_selectedSummaryLabel = new QLabel(QStringLiteral("No item selected"), m_actionBar);
     m_selectedSummaryLabel->setObjectName(QStringLiteral("ActionSummary"));
     m_selectedSummaryLabel->setWordWrap(true);
     m_selectedSummaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -2594,9 +2659,9 @@ QWidget *DeckWindow::createPlaybackPage() {
     }
 
     m_liveHwdecCombo = new QComboBox(vidTab);
-    m_liveHwdecCombo->addItem(QStringLiteral("Auto Safe"), QStringLiteral("auto-safe"));
-    m_liveHwdecCombo->addItem(QStringLiteral("Venus V4L2-M2M Copy"), QStringLiteral("v4l2m2m-copy"));
-    m_liveHwdecCombo->addItem(QStringLiteral("Software CPU"), QStringLiteral("no"));
+    m_liveHwdecCombo->addItem(QStringLiteral("Auto"), QStringLiteral("auto-safe"));
+    m_liveHwdecCombo->addItem(QStringLiteral("Hardware Video"), QStringLiteral("v4l2m2m-copy"));
+    m_liveHwdecCombo->addItem(QStringLiteral("Software"), QStringLiteral("no"));
     enableTouchCombo(m_liveHwdecCombo);
     connect(m_liveHwdecCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls)
@@ -2612,12 +2677,12 @@ QWidget *DeckWindow::createPlaybackPage() {
     });
 
     m_liveQualityCombo = new QComboBox(vidTab);
-    m_liveQualityCombo->addItem(QStringLiteral("10 Mbps (1080p Recommended)"), 10);
+    m_liveQualityCombo->addItem(QStringLiteral("10 Mbps (1080p)"), 10);
     m_liveQualityCombo->addItem(QStringLiteral("15 Mbps (1080p High)"), 15);
     m_liveQualityCombo->addItem(QStringLiteral("8 Mbps (1080p)"), 8);
     m_liveQualityCombo->addItem(QStringLiteral("4 Mbps (720p)"), 4);
     m_liveQualityCombo->addItem(QStringLiteral("2 Mbps (Mobile)"), 2);
-    m_liveQualityCombo->addItem(QStringLiteral("Direct Play (Original)"), 0);
+    m_liveQualityCombo->addItem(QStringLiteral("Original Quality"), 0);
     enableTouchCombo(m_liveQualityCombo);
     connect(m_liveQualityCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls || !m_hasActiveSession || m_activeSession.isLocalTest)
@@ -2645,7 +2710,7 @@ QWidget *DeckWindow::createPlaybackPage() {
     vForm->addRow(QStringLiteral("Volume"), volRow);
     vForm->addRow(QStringLiteral("Speed"), speedRow);
     vForm->addRow(QStringLiteral("Aspect"), aspectRow);
-    vForm->addRow(QStringLiteral("HW Decode"), m_liveHwdecCombo);
+    vForm->addRow(QStringLiteral("Video Decode"), m_liveHwdecCombo);
     vForm->addRow(QStringLiteral("Stream Bitrate"), m_liveQualityCombo);
     vForm->addRow(QStringLiteral("Theme"), themeRow);
     vidScroll->setWidget(vidTab);
@@ -2803,13 +2868,16 @@ void DeckWindow::startLocalTestPlayback(const QString &pathOrUrl) {
 }
 
 void DeckWindow::onScreensChanged(const ScreenAssignment &assignment) {
-    if (m_settingsScreenLabel)
-        m_settingsScreenLabel->setText(assignment.summary);
+    if (m_settingsScreenLabel) {
+        m_settingsScreenLabel->setText(assignment.dualScreen
+                                           ? QStringLiteral("Top Screen + Bottom Screen")
+                                           : QStringLiteral("Single Screen"));
+    }
 }
 
 void DeckWindow::onProbeServer() {
     m_loginErrorLabel->hide();
-    m_serverStatusLabel->setText(QStringLiteral("Detecting HTTP / HTTPS and checking Jellyfin..."));
+    m_serverStatusLabel->setText(QStringLiteral("Connecting…"));
     syncOskUiState();
     m_client->probeServer(m_serverEdit->text());
 }
@@ -2834,7 +2902,7 @@ void DeckWindow::onServerProbed(bool ok, const ServerInfo &info, const QString &
     }
     if (m_loginStepStack)
         m_loginStepStack->setCurrentIndex(1);
-    m_stage->showWelcome(QStringLiteral("Connected to %1 — sign in on the bottom screen").arg(info.serverName));
+    m_stage->showWelcome(QStringLiteral("Connected to %1").arg(info.serverName));
     duoshared::DuoOskWatcher::hideOsk();
     syncOskUiState();
 }
@@ -2870,7 +2938,7 @@ void DeckWindow::onQuickConnectStarted(bool ok, const QuickConnectState &state, 
     if (formatted.size() == 6)
         formatted.insert(3, QLatin1Char(' '));
     m_qcCodeLabel->setText(formatted);
-    m_qcStatusLabel->setText(QStringLiteral("In Jellyfin web/app -> Quick Connect, enter this code"));
+    m_qcStatusLabel->setText(QStringLiteral("Enter this code in Jellyfin"));
     m_qcBtn->setText(QStringLiteral("Cancel Quick Connect"));
     m_qcPollTimer->start();
     syncOskUiState();
@@ -2905,7 +2973,7 @@ void DeckWindow::stopQuickConnect() {
     m_qcSecret.clear();
     m_qcAuthenticating = false;
     m_qcCodeLabel->setText(QStringLiteral("--- ---"));
-    m_qcStatusLabel->setText(QStringLiteral("Tap below to generate a 6-digit login code"));
+    m_qcStatusLabel->setText(QStringLiteral("6-digit sign-in code"));
     m_qcBtn->setText(QStringLiteral("Start Quick Connect"));
 }
 
@@ -3732,7 +3800,7 @@ void DeckWindow::onViewsLoaded(bool ok, const QVector<LibraryView> &views, const
                 m_connectedServerPill->setText(m_cfg.serverUrl);
             m_loginErrorLabel->setText(QStringLiteral("Session expired — please sign in again (%1)").arg(error));
             m_loginErrorLabel->show();
-            m_stage->showWelcome(QStringLiteral("Session expired — sign in on the bottom screen"));
+            m_stage->showWelcome(QStringLiteral("Session expired"));
             return;
         }
         m_selectedSummaryLabel->setText(QStringLiteral("Library load failed: %1").arg(error));
@@ -5190,7 +5258,7 @@ QString DeckWindow::buildStatsText(const QString &codec, const QString &hwdec, i
         const QString shortCodec = codec.section(QLatin1Char('/'), 0, 0).trimmed();
         parts.append(shortCodec.toUpper());
     }
-    parts.append(hwdec.isEmpty() ? QStringLiteral("swdec") : QStringLiteral("hw:%1").arg(hwdec));
+    parts.append(hwdec.isEmpty() ? QStringLiteral("Software") : QStringLiteral("Hardware"));
     return parts.join(QStringLiteral(" · "));
 }
 

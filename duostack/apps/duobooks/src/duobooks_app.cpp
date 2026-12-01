@@ -14,6 +14,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -166,7 +167,7 @@ QWidget *LibraryWindow::createLoginPage() {
     topRow->setSpacing(12);
     auto *iconLbl = new QLabel(page);
     iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(48, duoshared::AppId::DuoBooks));
-    auto *title = new QLabel(QStringLiteral("DuoBooks — Audiobookshelf"), page);
+    auto *title = new QLabel(QStringLiteral("DuoBooks"), page);
     title->setObjectName(QStringLiteral("PageTitle"));
 
     m_loginThemeBtn = new QPushButton(duoshared::themeModeDisplayName(duoshared::parseThemeMode(m_cfg.themeMode)), page);
@@ -191,7 +192,7 @@ QWidget *LibraryWindow::createLoginPage() {
     auto *srvRow = new QHBoxLayout();
     srvRow->setSpacing(10);
     m_serverEdit = new QLineEdit(page);
-    m_serverEdit->setPlaceholderText(QStringLiteral("http://your-audiobookshelf-server:13378"));
+    m_serverEdit->setPlaceholderText(QStringLiteral("http://server:13378"));
     m_serverEdit->setText(m_cfg.serverUrl);
     auto *pingBtn = new QPushButton(QStringLiteral("Check Server"), page);
     pingBtn->setObjectName(QStringLiteral("PrimaryButton"));
@@ -211,11 +212,11 @@ QWidget *LibraryWindow::createLoginPage() {
     srvRow->addWidget(pingBtn);
     lay->addLayout(srvRow);
 
-    m_serverStatusLabel = new QLabel(QStringLiteral("Connect to your Audiobookshelf server, or browse downloaded audiobooks offline."), page);
+    m_serverStatusLabel = new QLabel(QString(), page);
     m_serverStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     lay->addWidget(m_serverStatusLabel);
 
-    auto *authBox = new QGroupBox(QStringLiteral("Audiobookshelf Account"), page);
+    auto *authBox = new QGroupBox(QStringLiteral("Account"), page);
     auto *authLay = new QVBoxLayout(authBox);
     authLay->setSpacing(10);
 
@@ -235,7 +236,7 @@ QWidget *LibraryWindow::createLoginPage() {
     signBtn->setMinimumHeight(52);
     connect(signBtn, &QPushButton::clicked, this, &LibraryWindow::onLogin);
 
-    auto *offlineBtn = new QPushButton(QStringLiteral("Browse Offline Downloads"), authBox);
+    auto *offlineBtn = new QPushButton(QStringLiteral("Offline Downloads"), authBox);
     offlineBtn->setMinimumHeight(52);
     connect(offlineBtn, &QPushButton::clicked, this, [this]() {
         refreshDownloadsList();
@@ -408,7 +409,7 @@ QWidget *LibraryWindow::createLibraryPage() {
     auto *offLay = new QVBoxLayout(offPage);
     offLay->setContentsMargins(0, 0, 0, 0);
     offLay->setSpacing(8);
-    m_offlineStatusLabel = new QLabel(QStringLiteral("Saved Offline Books"), offPage);
+    m_offlineStatusLabel = new QLabel(QStringLiteral("Downloads"), offPage);
     m_offlineStatusLabel->setObjectName(QStringLiteral("SectionHeading"));
     offLay->addWidget(m_offlineStatusLabel);
     m_offlineList = new QListWidget(offPage);
@@ -432,7 +433,7 @@ QWidget *LibraryWindow::createLibraryPage() {
     auto *srchRow = new QHBoxLayout();
     srchRow->setSpacing(8);
     m_searchEdit = new QLineEdit(srchPage);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Search audiobooks, authors, series..."));
+    m_searchEdit->setPlaceholderText(QStringLiteral("Search library..."));
     m_searchOskBtn = new QPushButton(QStringLiteral("⌨"), srchPage);
     m_searchOskBtn->setMinimumSize(54, 48);
     connect(m_searchOskBtn, &QPushButton::clicked, this, [this]() {
@@ -489,7 +490,7 @@ QWidget *LibraryWindow::createLibraryPage() {
     auto *playLay = new QVBoxLayout(playCard);
     playLay->setContentsMargins(18, 16, 18, 16);
     playLay->setSpacing(12);
-    auto *playHeading = new QLabel(QStringLiteral("Playback Defaults"), playCard);
+    auto *playHeading = new QLabel(QStringLiteral("Playback"), playCard);
     playHeading->setObjectName(QStringLiteral("SectionHeading"));
     playLay->addWidget(playHeading);
 
@@ -553,10 +554,10 @@ QWidget *LibraryWindow::createLibraryPage() {
     volRow->addWidget(m_settingsVolSlider, 1);
     volRow->addWidget(m_settingsVolLabel);
 
-    playForm->addRow(QStringLiteral("Default Speed"), m_settingsSpeedCombo);
-    playForm->addRow(QStringLiteral("Skip Back Step"), m_settingsSkipBackCombo);
-    playForm->addRow(QStringLiteral("Skip Forward Step"), m_settingsSkipFwdCombo);
-    playForm->addRow(QStringLiteral("Default Volume"), volRow);
+    playForm->addRow(QStringLiteral("Speed"), m_settingsSpeedCombo);
+    playForm->addRow(QStringLiteral("Skip Back"), m_settingsSkipBackCombo);
+    playForm->addRow(QStringLiteral("Skip Forward"), m_settingsSkipFwdCombo);
+    playForm->addRow(QStringLiteral("Volume"), volRow);
     playLay->addLayout(playForm);
     playLay->addStretch(1);
 
@@ -575,8 +576,8 @@ QWidget *LibraryWindow::createLibraryPage() {
     acctForm->setSpacing(12);
 
     m_settingsThemeCombo = new QComboBox(acctCard);
-    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black (True #000)"), QStringLiteral("amoled"));
-    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate (Dark Blue-Grey)"), QStringLiteral("midnight"));
+    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
     duoshared::enableTouchCombo(m_settingsThemeCombo);
     connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingUi)
@@ -584,19 +585,23 @@ QWidget *LibraryWindow::createLibraryPage() {
         Q_EMIT themeChangeRequested(duoshared::parseThemeMode(m_settingsThemeCombo->currentData().toString()));
     });
 
-    m_settingsScreenLabel = new QLabel(duoshared::DuoScreenRouter::detectScreens().summary, acctCard);
+    const auto detectedScreens = duoshared::DuoScreenRouter::detectScreens();
+    m_screenSummary = detectedScreens.summary;
+    m_settingsScreenLabel = new QLabel(
+        detectedScreens.dualScreen ? QStringLiteral("Dual Screen") : QStringLiteral("Single Screen"),
+        acctCard);
     m_settingsScreenLabel->setObjectName(QStringLiteral("AccentText"));
     m_settingsScreenLabel->setWordWrap(true);
 
     auto *acctCol = new QVBoxLayout();
     acctCol->setSpacing(10);
-    m_settingsAcctLabel = new QLabel(QStringLiteral("Offline / Not Signed In"), acctCard);
+    m_settingsAcctLabel = new QLabel(QStringLiteral("Not signed in"), acctCard);
     m_settingsAcctLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_settingsAcctLabel->setWordWrap(true);
     auto *acctBtns = new QHBoxLayout();
     acctBtns->setSpacing(10);
-    auto *clearCacheBtn = new QPushButton(QStringLiteral("Clear Cover Cache"), acctCard);
-    auto *logoutBtn = new QPushButton(QStringLiteral("Sign Out / Switch Server"), acctCard);
+    auto *clearCacheBtn = new QPushButton(QStringLiteral("Clear Cache"), acctCard);
+    auto *logoutBtn = new QPushButton(QStringLiteral("Sign Out"), acctCard);
     logoutBtn->setObjectName(QStringLiteral("DangerButton"));
     connect(clearCacheBtn, &QPushButton::clicked, this, [this]() {
         m_client->clearCoverCache();
@@ -652,10 +657,15 @@ QWidget *LibraryWindow::createLibraryPage() {
     acctCol->addLayout(acctBtns);
 
     acctForm->addRow(QStringLiteral("Appearance"), m_settingsThemeCombo);
-    acctForm->addRow(QStringLiteral("Display Routing"), m_settingsScreenLabel);
-    acctForm->addRow(QStringLiteral("Account && Cache"), acctCol);
+    acctForm->addRow(QStringLiteral("Display"), m_settingsScreenLabel);
+    acctForm->addRow(QStringLiteral("Account"), acctCol);
     acctCardLay->addLayout(acctForm);
     acctCardLay->addStretch(1);
+
+    m_aboutBtn = new QPushButton(QStringLiteral("About DuoBooks"), acctCard);
+    m_aboutBtn->setMinimumHeight(46);
+    connect(m_aboutBtn, &QPushButton::clicked, this, &LibraryWindow::showAboutDialog);
+    acctCardLay->addWidget(m_aboutBtn);
 
     setCols->addWidget(playCard, 1);
     setCols->addWidget(acctCard, 1);
@@ -753,7 +763,7 @@ QWidget *LibraryWindow::createLibraryPage() {
     actRow->addWidget(m_offlineBtn, 2);
     detLay->addLayout(actRow);
 
-    auto *chHdr = new QLabel(QStringLiteral("Chapters (tap to start here)"), m_detailPane);
+    auto *chHdr = new QLabel(QStringLiteral("Chapters"), m_detailPane);
     chHdr->setObjectName(QStringLiteral("SectionHeading"));
     detLay->addWidget(chHdr);
 
@@ -828,8 +838,93 @@ bool LibraryWindow::isDeckDocked() const {
 }
 
 void LibraryWindow::setScreenSummary(const QString &summary) {
-    if (m_settingsScreenLabel)
-        m_settingsScreenLabel->setText(summary);
+    m_screenSummary = summary;
+    if (m_settingsScreenLabel) {
+        const bool dual = summary.contains(QStringLiteral("Dual"), Qt::CaseInsensitive);
+        m_settingsScreenLabel->setText(dual ? QStringLiteral("Dual Screen") : QStringLiteral("Single Screen"));
+    }
+}
+
+void LibraryWindow::showAboutDialog() {
+    QDialog dlg(this);
+    dlg.setObjectName(QStringLiteral("DuoRoot"));
+    dlg.setWindowTitle(QStringLiteral("About DuoBooks"));
+    dlg.setModal(true);
+    dlg.setStyleSheet(duoshared::duoAppStyleSheet(
+        duoshared::parseThemeMode(m_cfg.themeMode), duoshared::AppId::DuoBooks));
+    dlg.resize(700, 440);
+
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(20, 18, 20, 16);
+    lay->setSpacing(12);
+
+    auto *hdrRow = new QHBoxLayout();
+    hdrRow->setSpacing(12);
+    auto *iconLbl = new QLabel(&dlg);
+    iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(44, duoshared::AppId::DuoBooks));
+    auto *titleCol = new QVBoxLayout();
+    titleCol->setSpacing(2);
+    auto *nameLbl = new QLabel(QStringLiteral("DuoBooks"), &dlg);
+    nameLbl->setObjectName(QStringLiteral("PageTitle"));
+    auto *verLbl = new QLabel(QStringLiteral("Version %1").arg(QStringLiteral(DUOBOOKS_VERSION)), &dlg);
+    verLbl->setObjectName(QStringLiteral("AccentText"));
+    titleCol->addWidget(nameLbl);
+    titleCol->addWidget(verLbl);
+    hdrRow->addWidget(iconLbl);
+    hdrRow->addLayout(titleCol, 1);
+    lay->addLayout(hdrRow);
+
+    auto *summaryLbl = new QLabel(QStringLiteral("Dual-screen audiobook player for Audiobookshelf."), &dlg);
+    summaryLbl->setObjectName(QStringLiteral("SecondaryText"));
+    summaryLbl->setWordWrap(true);
+    lay->addWidget(summaryLbl);
+
+    auto *scroll = new QScrollArea(&dlg);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *card = new QFrame(scroll);
+    card->setObjectName(QStringLiteral("CardFrame"));
+    auto *cardLay = new QVBoxLayout(card);
+    cardLay->setContentsMargins(16, 14, 16, 14);
+    cardLay->setSpacing(10);
+
+    auto *techHdr = new QLabel(QStringLiteral("Technical Details"), card);
+    techHdr->setObjectName(QStringLiteral("SectionHeading"));
+    cardLay->addWidget(techHdr);
+
+    auto *form = new QFormLayout();
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setSpacing(8);
+    auto addDetail = [&](const QString &k, const QString &v) {
+        auto *val = new QLabel(v, card);
+        val->setObjectName(QStringLiteral("SecondaryText"));
+        val->setWordWrap(true);
+        form->addRow(k, val);
+    };
+    addDetail(QStringLiteral("Architecture"), QStringLiteral("Native C++20 · Qt6 (Zero-Electron)"));
+    addDetail(QStringLiteral("Audio Engine"), QStringLiteral("libmpv direct audio playback · PipeWire / ALSA"));
+    addDetail(QStringLiteral("Library & Sync"), QStringLiteral("Audiobookshelf REST API · Local offline storage (0600 credentials)"));
+    addDetail(QStringLiteral("Display Routing"),
+              m_screenSummary.isEmpty() ? duoshared::DuoScreenRouter::detectScreens().summary : m_screenSummary);
+    addDetail(QStringLiteral("Input & Controls"), QStringLiteral("Touch gestures · Gamepad (/dev/input/js*) · Cinema Dim"));
+    cardLay->addLayout(form);
+    cardLay->addStretch(1);
+
+    scroll->setWidget(card);
+    lay->addWidget(scroll, 1);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch(1);
+    auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+    closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    closeBtn->setMinimumSize(116, 46);
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnRow->addWidget(closeBtn);
+    lay->addLayout(btnRow);
+
+    dlg.exec();
 }
 
 void LibraryWindow::switchLeftTab(int idx) {
@@ -846,7 +941,7 @@ void LibraryWindow::autoConnectSavedSession() {
     if (!m_cfg.hasSession())
         return;
 
-    m_serverStatusLabel->setText(QStringLiteral("Verifying saved Audiobookshelf session..."));
+    m_serverStatusLabel->setText(QStringLiteral("Signing in..."));
     m_client->authorize();
 }
 
@@ -885,7 +980,7 @@ void LibraryWindow::fetchOnlineHome() {
 
 void LibraryWindow::refreshDownloadsList() {
     m_offlineItems = AbsConfigStore::loadOfflineBooks();
-    m_offlineStatusLabel->setText(QStringLiteral("Offline Downloads (%1)").arg(m_offlineItems.size()));
+    m_offlineStatusLabel->setText(QStringLiteral("Downloads (%1)").arg(m_offlineItems.size()));
     populateBookList(m_offlineList, m_offlineItems);
 }
 
@@ -903,11 +998,11 @@ void LibraryWindow::onPingServer() {
 
 void LibraryWindow::onServerPinged(bool ok, const QString &normalizedUrl, const QString &message) {
     if (!ok) {
-        m_serverStatusLabel->setText(QStringLiteral("Reachability check failed: %1").arg(message));
+        m_serverStatusLabel->setText(QStringLiteral("Cannot reach server: %1").arg(message));
         return;
     }
     m_serverEdit->setText(normalizedUrl);
-    m_serverStatusLabel->setText(QStringLiteral("Ready: %1 (%2)").arg(normalizedUrl, message));
+    m_serverStatusLabel->setText(QStringLiteral("Ready: %1").arg(normalizedUrl));
 }
 
 void LibraryWindow::onLogin() {
@@ -916,7 +1011,7 @@ void LibraryWindow::onLogin() {
     const QString url = AbsClient::normalizeUrl(m_serverEdit->text());
     const QString user = m_userEdit->text().trimmed();
     if (url.isEmpty() || user.isEmpty()) {
-        m_loginErrorLabel->setText(QStringLiteral("Server URL and username are required."));
+        m_loginErrorLabel->setText(QStringLiteral("Enter server URL and username"));
         m_loginErrorLabel->show();
         return;
     }
@@ -935,7 +1030,7 @@ void LibraryWindow::onAuthenticated(bool ok,
             m_cfg.userId.clear();
             saveConfig();
             m_rootStack->setCurrentIndex(0);
-            m_loginErrorLabel->setText(QStringLiteral("Session expired — please sign in again (%1)").arg(error));
+            m_loginErrorLabel->setText(QStringLiteral("Session expired (%1)").arg(error));
             m_loginErrorLabel->show();
             return;
         }
@@ -1116,7 +1211,8 @@ void LibraryWindow::showBookDetail(const AbsBookItem &book, bool fetchExpanded) 
         meta.append(QStringLiteral("%1 files").arg(book.numAudioFiles));
     m_detailMetaLabel->setText(meta.join(QStringLiteral(" · ")));
 
-    m_detailDescLabel->setText(book.description.isEmpty() ? QStringLiteral("No description provided.") : book.description);
+    m_detailDescLabel->setText(book.description);
+    m_detailDescLabel->setVisible(!book.description.trimmed().isEmpty());
 
     const bool atEndOrFinished = book.isFinished ||
                                  (book.durationSec > 4.0 && book.currentTimeSec >= book.durationSec - 1.5);
@@ -1300,7 +1396,7 @@ PlayerWindow::PlayerWindow(AbsClient *client, LibraryWindow *libraryWin, QWidget
             if (m_sleepRemainingSec == 0) {
                 m_audio->setPaused(true);
                 setSleepTimerMode(0);
-                m_sleepStatusLabel->setText(QStringLiteral("Sleep timer paused playback"));
+                m_sleepStatusLabel->setText(QStringLiteral("Paused by timer"));
             }
         }
         updateTelemetry();
@@ -1423,7 +1519,7 @@ QWidget *PlayerWindow::createIdlePage() {
     lay->setSpacing(12);
 
     auto *topRow = new QHBoxLayout();
-    auto *title = new QLabel(QStringLiteral("DuoBooks Player"), page);
+    auto *title = new QLabel(QStringLiteral("DuoBooks"), page);
     title->setObjectName(QStringLiteral("PageTitle"));
 
     m_idleStatusPill = new QLabel(QStringLiteral("Ready"), page);
@@ -1449,11 +1545,11 @@ QWidget *PlayerWindow::createIdlePage() {
     cLay->setContentsMargins(18, 18, 18, 18);
     cLay->setSpacing(10);
 
-    m_idleTitleLabel = new QLabel(QStringLiteral("Select an audiobook on the top screen"), card);
+    m_idleTitleLabel = new QLabel(QStringLiteral("No Audiobook Selected"), card);
     m_idleTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
     m_idleTitleLabel->setWordWrap(true);
 
-    m_idleAuthorLabel = new QLabel(QStringLiteral("Sign in or browse offline downloads above, then tap Listen here or on the top display."), card);
+    m_idleAuthorLabel = new QLabel(QString(), card);
     m_idleAuthorLabel->setObjectName(QStringLiteral("AccentText"));
     m_idleAuthorLabel->setWordWrap(true);
 
@@ -1527,10 +1623,10 @@ QWidget *PlayerWindow::createPlayerPage() {
     hdrRow->setSpacing(10);
     auto *titleCol = new QVBoxLayout();
     titleCol->setSpacing(2);
-    m_playTitleLabel = new QLabel(QStringLiteral("Audiobook Title"), page);
+    m_playTitleLabel = new QLabel(QStringLiteral("Now Playing"), page);
     m_playTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
     m_playTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    m_playChapterLabel = new QLabel(QStringLiteral("Loading audio..."), page);
+    m_playChapterLabel = new QLabel(QStringLiteral("Loading..."), page);
     m_playChapterLabel->setObjectName(QStringLiteral("PlayStats"));
     m_playChapterLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     titleCol->addWidget(m_playTitleLabel);
@@ -1662,7 +1758,7 @@ QWidget *PlayerWindow::createPlayerPage() {
     auto *bmAddRow = new QHBoxLayout();
     bmAddRow->setSpacing(8);
     m_bmNoteEdit = new QLineEdit(bmTab);
-    m_bmNoteEdit->setPlaceholderText(QStringLiteral("Bookmark note (optional)"));
+    m_bmNoteEdit->setPlaceholderText(QStringLiteral("Bookmark note"));
     m_bmOskBtn = new QPushButton(QStringLiteral("⌨"), bmTab);
     m_bmOskBtn->setMinimumSize(50, 44);
     connect(m_bmOskBtn, &QPushButton::clicked, this, [this]() {
@@ -1671,7 +1767,7 @@ QWidget *PlayerWindow::createPlayerPage() {
     });
     if (!duoshared::DuoOskWatcher::isOskScriptAvailable())
         m_bmOskBtn->hide();
-    m_addBmBtn = new QPushButton(QStringLiteral("+ Bookmark Here"), bmTab);
+    m_addBmBtn = new QPushButton(QStringLiteral("+ Bookmark"), bmTab);
     m_addBmBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_addBmBtn->setMinimumWidth(164);
     m_delBmBtn = new QPushButton(QStringLiteral("Delete"), bmTab);
@@ -1815,7 +1911,7 @@ QWidget *PlayerWindow::createPlayerPage() {
         sleepRow->addWidget(sb, 1);
     }
 
-    m_sleepStatusLabel = new QLabel(QStringLiteral("Sleep timer off"), ctrlTab);
+    m_sleepStatusLabel = new QLabel(QStringLiteral("Off"), ctrlTab);
     m_sleepStatusLabel->setObjectName(QStringLiteral("AccentText"));
 
     auto *themeRow = new QHBoxLayout();
@@ -1835,7 +1931,7 @@ QWidget *PlayerWindow::createPlayerPage() {
 
     cForm->addRow(QStringLiteral("Volume"), volRow);
     cForm->addRow(QStringLiteral("Sleep Timer"), sleepRow);
-    cForm->addRow(QStringLiteral("Timer Status"), m_sleepStatusLabel);
+    cForm->addRow(QStringLiteral("Status"), m_sleepStatusLabel);
     cForm->addRow(QStringLiteral("Theme"), themeRow);
     ctrlScroll->setWidget(ctrlTab);
     tabs->addTab(ctrlScroll, QStringLiteral("Controls && Sleep"));
@@ -1871,7 +1967,7 @@ void PlayerWindow::onSelectedBookChanged(const AbsBookItem &book, bool hasSelect
     m_previewBook = book;
     m_hasPreviewBook = hasSelection;
     if (!hasSelection) {
-        m_idleTitleLabel->setText(QStringLiteral("Select an audiobook on the top screen"));
+        m_idleTitleLabel->setText(QStringLiteral("No Audiobook Selected"));
         m_idleAuthorLabel->clear();
         m_idleMetaLabel->clear();
         m_idleProgBar->setValue(0);
@@ -1962,7 +2058,7 @@ void PlayerWindow::startBookPlayback(const AbsBookItem &book, double overrideSta
     }
 
     if (!m_client->config().hasSession()) {
-        m_idleAuthorLabel->setText(QStringLiteral("Cannot stream while offline—download the book first."));
+        m_idleAuthorLabel->setText(QStringLiteral("Not downloaded"));
         return;
     }
 
@@ -2336,12 +2432,12 @@ void PlayerWindow::setSleepTimerMode(int modeMinutes) {
         m_sleepTimer->stop();
         m_sleepRemainingSec = 0;
         m_sleepAnchorChapter = -1;
-        m_sleepStatusLabel->setText(QStringLiteral("Sleep timer off"));
+        m_sleepStatusLabel->setText(QStringLiteral("Off"));
     } else if (modeMinutes == -1) {
         m_sleepTimer->stop();
         m_sleepRemainingSec = 0;
         m_sleepAnchorChapter = m_session.book.chapterIndexForTime(m_currentGlobalPos);
-        m_sleepStatusLabel->setText(QStringLiteral("Pause at end of current chapter"));
+        m_sleepStatusLabel->setText(QStringLiteral("End of chapter"));
     } else {
         m_sleepRemainingSec = modeMinutes * 60;
         m_sleepAnchorChapter = -1;

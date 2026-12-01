@@ -942,8 +942,10 @@ public:
               renamedLib && renamedLib->name == QLatin1String("My Manga") &&
               deckWin.m_headerBar->tabButton(0)->text().contains(QLatin1String("My Manga")));
 
-        // Capture Settings pane showing Stick, D-Pad, Page Mode D-Pad, Download Concurrency, Sleep, GL_R8, Save Settings
+        // Capture Settings pane & verify About DuoManga button
         deckWin.switchModeTab(2);
+        check("Settings includes About DuoManga button",
+              findButtonContaining(&deckWin, QStringLiteral("About DuoManga")) != nullptr);
         clickButtonContaining(&deckWin, QStringLiteral("Save Settings"));
         pumpEvents(80);
         check("Explicit Save Settings persists config & shows confirmation",
@@ -952,6 +954,12 @@ public:
             QDir().mkpath(captureDir);
             pumpEvents(200);
             saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-settings-controls.png"));
+            if (auto *sa = deckWin.m_modeStack ? qobject_cast<QScrollArea *>(deckWin.m_modeStack->widget(2)) : nullptr) {
+                if (sa->verticalScrollBar())
+                    sa->verticalScrollBar()->setValue(sa->verticalScrollBar()->maximum());
+                pumpEvents(120);
+                saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-settings-about.png"));
+            }
         }
 
         // 17. Sign Out cleanup

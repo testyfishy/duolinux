@@ -24,7 +24,10 @@
 #include <QVector>
 #include <QWidget>
 
+#include <memory>
+
 class QComboBox;
+class QDialog;
 class QFrame;
 class QHBoxLayout;
 class QLabel;
@@ -194,7 +197,6 @@ private:
     // Page 0: Hard QR Login Gate Stage Card
     QWidget *m_gatePage = nullptr;
     QStackedWidget *m_gateStageStack = nullptr;
-    QLabel *m_gatePromptLabel = nullptr;
     QLabel *m_gateStatusLabel = nullptr;
     QrMatrixWidget *m_stageQrWidget = nullptr;
     QLabel *m_stageQrCountdownLabel = nullptr;
@@ -211,14 +213,12 @@ private:
     QLabel *m_metaLabel = nullptr;
     QLabel *m_backendSpecLabel = nullptr;
     QLabel *m_notesLabel = nullptr;
-    QLabel *m_footerHintLabel = nullptr;
 
     // Page 2: Active Game Running Status Backdrop
     QWidget *m_runningPage = nullptr;
     QLabel *m_runTitleLabel = nullptr;
     QLabel *m_runBackendLabel = nullptr;
     QLabel *m_runTelemetryLabel = nullptr;
-    QLabel *m_runHintLabel = nullptr;
 
     // Page 3: Interactive OSK Dock Host (AppId::DuoSteam)
     duoshared::DuoOskDockHost *m_oskDock = nullptr;
@@ -317,6 +317,8 @@ private:
     void refreshSnapshotStatusForSelected();
     void triggerSaveSnapshotAsync(const SteamGameEntry &game, const QString &reason, bool showToastOnDone);
     void showLogsDialog();
+    std::unique_ptr<QDialog> createAboutDialog();
+    void showAboutDialog();
 
     // Downloads & Settings
     void refreshDownloadsList();
@@ -362,7 +364,6 @@ private:
     QStackedWidget *m_authStack = nullptr;
     QWidget *m_loginGatePage = nullptr;
     QStackedWidget *m_gateSubStack = nullptr;
-    QLabel *m_gateDescLabel = nullptr;
     QLabel *m_gateStatusLabel = nullptr;
     QPushButton *m_showQrBtn = nullptr;
     QPushButton *m_gateQuitBtn = nullptr;
@@ -423,7 +424,6 @@ private:
     QLabel *m_snapshotStatusLabel = nullptr;
     QPushButton *m_snapshotNowBtn = nullptr;
     QPushButton *m_restoreSnapBtn = nullptr;
-    QLabel *m_prefixInfoLabel = nullptr;
     QPushButton *m_saveTuningBtn = nullptr;
     QPushButton *m_saveLaunchBtn = nullptr;
     QPushButton *m_resetTuningBtn = nullptr;
@@ -457,6 +457,7 @@ private:
     DuoToggleCheckBox *m_autoSnapshotCheck = nullptr;
     DuoToggleCheckBox *m_prewarmCheck = nullptr;
     QPushButton *m_settingsOskBtn = nullptr;
+    QPushButton *m_aboutBtn = nullptr;
 
     // Tab 4: In-Game Telemetry & Tuning
     QLabel *m_telFpsVal = nullptr;
@@ -483,7 +484,6 @@ private:
     QPushButton *m_lClickBtn = nullptr;
     QPushButton *m_mClickBtn = nullptr;
     QPushButton *m_rClickBtn = nullptr;
-    QLabel *m_uinputStatusLabel = nullptr;
     QStackedWidget *m_macroPages = nullptr;
     QPushButton *m_macroPageToggleBtn = nullptr;
     QVector<QPushButton *> m_macroButtons;

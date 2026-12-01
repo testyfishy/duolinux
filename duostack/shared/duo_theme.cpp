@@ -228,7 +228,7 @@ QString duoAppStyleSheet(ThemeMode mode,
 
     QString qss = QStringLiteral(
         "QWidget { color: %1; font-size: 15px; }\n"
-        "QWidget#DuoRoot, QWidget#PageContainer, QWidget#ScrollContent, QStackedWidget { background-color: %2; }\n"
+        "QWidget#DuoRoot, QWidget#PageContainer, QWidget#ScrollContent, QStackedWidget, QDialog { background-color: %2; }\n"
         "QLabel { background-color: transparent; }\n"
         "QLabel#PageTitle { font-size: 22px; font-weight: 800; color: %1; }\n"
         "QLabel#PlayTitle { font-size: 18px; font-weight: 800; color: %1; }\n"
@@ -574,8 +574,8 @@ void CinemaDimOverlay::updateHintText() {
     if (!m_hintLabel)
         return;
     m_hintLabel->setText(m_holdToUnlock
-                             ? QStringLiteral("Touch and hold 2 seconds to unlock controls")
-                             : QStringLiteral("Tap anywhere to wake controls"));
+                             ? QStringLiteral("Hold to wake")
+                             : QStringLiteral("Tap to wake"));
 }
 
 void CinemaDimOverlay::cancelHold() {
@@ -1139,7 +1139,7 @@ DuoNextUpCard::DuoNextUpCard(QWidget *parent, const QColor &accentColor)
     lay->setContentsMargins(18, 14, 18, 14);
     lay->setSpacing(8);
 
-    m_countdownLabel = new QLabel(QStringLiteral("NEXT UP  ·  STARTING IN 5s"), this);
+    m_countdownLabel = new QLabel(QStringLiteral("NEXT UP · 5s"), this);
     m_titleLabel = new QLabel(QStringLiteral("Up Next"), this);
     m_titleLabel->setWordWrap(true);
     m_titleLabel->setStyleSheet(QStringLiteral(
@@ -1211,7 +1211,7 @@ void DuoNextUpCard::showCountdown(const QString &title, int secondsRemaining, in
     const int rem = std::max(0, secondsRemaining);
     const int tot = std::max(1, totalSeconds);
     if (m_countdownLabel)
-        m_countdownLabel->setText(QStringLiteral("NEXT UP  ·  STARTING IN %1s").arg(rem));
+        m_countdownLabel->setText(QStringLiteral("NEXT UP · %1s").arg(rem));
     if (m_titleLabel)
         m_titleLabel->setText(title.isEmpty() ? QStringLiteral("Up Next") : title);
     if (m_progressBar) {

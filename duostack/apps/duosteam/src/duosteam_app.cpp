@@ -213,7 +213,7 @@ QString topBacklightDeviceName() {
 
 QString formatCountdown(int remainingSec) {
     if (remainingSec < 0)
-        return QStringLiteral("Waiting for Steam...");
+        return QStringLiteral("Connecting...");
     const int mins = remainingSec / 60;
     const int secs = remainingSec % 60;
     return QStringLiteral("Expires in %1:%2")
@@ -486,10 +486,7 @@ QVariant SteamGameListModel::data(const QModelIndex &index, int role) const {
     case SummaryRole: {
         QStringList parts;
         parts << (g.installed ? QStringLiteral("INSTALLED") : QStringLiteral("CLOUD"));
-        if (g.binaryProfile.valid)
-            parts << peArchLabel(g.binaryProfile.arch);
-        else
-            parts << compatTierLabel(g.compatTier);
+        parts << compatTierLabel(g.compatTier);
         parts << formatPlaytime(g.playtimeMinutes);
         return parts.join(QStringLiteral(" · "));
     }
@@ -630,10 +627,7 @@ void SteamGameItemDelegate::paint(QPainter *painter,
     painter->setFont(subFont);
     painter->setPen(QColor(QStringLiteral("#94A3B8")));
     QStringList subParts;
-    if (g->binaryProfile.valid)
-        subParts << g->binaryProfile.summaryString();
-    else
-        subParts << compatTierLabel(g->compatTier);
+    subParts << compatTierLabel(g->compatTier);
     subParts << formatPlaytime(g->playtimeMinutes);
     if (g->installed && g->installSizeBytes > 0)
         subParts << formatSizeBytes(g->installSizeBytes);
@@ -679,7 +673,7 @@ void SteamStageWindow::buildUi() {
     gcLay->setContentsMargins(38, 30, 38, 30);
     gcLay->setSpacing(14);
 
-    auto *gateBrand = new QLabel(QStringLiteral("DUOSTEAM · STEAM QR SIGN-IN"), gateCard);
+    auto *gateBrand = new QLabel(QStringLiteral("DUOSTEAM"), gateCard);
     gateBrand->setAlignment(Qt::AlignCenter);
     gateBrand->setStyleSheet(QStringLiteral(
         "color: #66C0F4; background: rgba(27,79,114,0.48); border: 1px solid #66C0F4;"
@@ -696,37 +690,28 @@ void SteamStageWindow::buildUi() {
     stLay->setContentsMargins(16, 20, 16, 20);
     stLay->setSpacing(16);
 
-    auto *standbyTitle = new QLabel(QStringLiteral("Sign in with the Steam Mobile App"), standbyW);
+    auto *standbyTitle = new QLabel(QStringLiteral("Sign in to Steam"), standbyW);
     standbyTitle->setAlignment(Qt::AlignCenter);
     standbyTitle->setStyleSheet(QStringLiteral(
-        "color: #F8FAFC; font-size: 32px; font-weight: 800; background: transparent; border: none;"));
+        "color: #F8FAFC; font-size: 36px; font-weight: 800; background: transparent; border: none;"));
 
-    m_gatePromptLabel = new QLabel(
-        QStringLiteral("DuoSteam uses passwordless Steam QR authentication only — your Steam password is never requested or stored.\n\n"
-                       "Tap \"Show QR Code\" on the DP-1 bottom Deck to begin."),
-        standbyW);
-    m_gatePromptLabel->setAlignment(Qt::AlignCenter);
-    m_gatePromptLabel->setWordWrap(true);
-    m_gatePromptLabel->setStyleSheet(QStringLiteral(
-        "color: #CBD5E1; font-size: 17px; background: transparent; border: none;"));
-
-    m_gateStatusLabel = new QLabel(QStringLiteral("Library and controls remain locked until Steam QR sign-in completes."), standbyW);
+    m_gateStatusLabel = new QLabel(standbyW);
     m_gateStatusLabel->setAlignment(Qt::AlignCenter);
-    m_gateStatusLabel->setWordWrap(false);
+    m_gateStatusLabel->setWordWrap(true);
     m_gateStatusLabel->setMinimumHeight(40);
     m_gateStatusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_gateStatusLabel->setStyleSheet(QStringLiteral(
         "color: #7DD3FC; background: rgba(15,23,42,0.72); border: 1px solid #263248;"
         "border-radius: 12px; padding: 8px 20px; font-size: 14px; font-weight: 600;"));
+    m_gateStatusLabel->hide();
 
     stLay->addStretch(1);
     stLay->addWidget(standbyTitle);
-    stLay->addWidget(m_gatePromptLabel);
     stLay->addWidget(m_gateStatusLabel, 0, Qt::AlignHCenter);
     stLay->addStretch(1);
     m_gateStageStack->addWidget(standbyW);
 
-    // Gate Subpage 1: Large Live Scannable QR Code Card on DSI-1
+    // Gate Subpage 1: Large Live Scannable QR Code Card
     auto *liveQrW = new QWidget(m_gateStageStack);
     liveQrW->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
     auto *qrRow = new QHBoxLayout(liveQrW);
@@ -738,33 +723,24 @@ void SteamStageWindow::buildUi() {
     qrRow->addWidget(m_stageQrWidget, 0, Qt::AlignCenter);
 
     auto *qrInfo = new QVBoxLayout();
-    qrInfo->setSpacing(14);
-    auto *qrTitle = new QLabel(QStringLiteral("Scan QR Code to Sign In"), liveQrW);
+    qrInfo->setSpacing(16);
+    auto *qrTitle = new QLabel(QStringLiteral("Scan with Steam App"), liveQrW);
     qrTitle->setStyleSheet(QStringLiteral(
-        "color: #F8FAFC; font-size: 28px; font-weight: 800; background: transparent; border: none;"));
+        "color: #F8FAFC; font-size: 30px; font-weight: 800; background: transparent; border: none;"));
 
-    auto *qrSteps = new QLabel(
-        QStringLiteral("1. Open the Steam Mobile App on your phone\n"
-                       "2. Tap the Shield icon → Scan QR Code\n"
-                       "3. Point your camera at this screen & tap Approve"),
-        liveQrW);
-    qrSteps->setWordWrap(true);
-    qrSteps->setStyleSheet(QStringLiteral(
-        "color: #CBD5E1; font-size: 17px; line-height: 1.45; background: transparent; border: none;"));
-
-    m_stageQrCountdownLabel = new QLabel(QStringLiteral("Waiting for Steam..."), liveQrW);
+    m_stageQrCountdownLabel = new QLabel(QStringLiteral("Connecting..."), liveQrW);
     m_stageQrCountdownLabel->setStyleSheet(QStringLiteral(
         "color: #66C0F4; background: rgba(27,79,114,0.38); border: 1px solid #66C0F4;"
-        "border-radius: 10px; padding: 8px 16px; font-size: 15px; font-weight: 800;"));
+        "border-radius: 10px; padding: 8px 16px; font-size: 16px; font-weight: 800;"));
 
-    m_stageQrStatusLabel = new QLabel(QStringLiteral("Requesting Steam QR session..."), liveQrW);
+    m_stageQrStatusLabel = new QLabel(liveQrW);
     m_stageQrStatusLabel->setWordWrap(true);
     m_stageQrStatusLabel->setStyleSheet(QStringLiteral(
         "color: #94A3B8; font-size: 14px; font-weight: 600; background: transparent; border: none;"));
+    m_stageQrStatusLabel->hide();
 
     qrInfo->addStretch(1);
     qrInfo->addWidget(qrTitle);
-    qrInfo->addWidget(qrSteps);
     qrInfo->addWidget(m_stageQrCountdownLabel, 0, Qt::AlignLeft);
     qrInfo->addWidget(m_stageQrStatusLabel);
     qrInfo->addStretch(1);
@@ -787,15 +763,15 @@ void SteamStageWindow::buildUi() {
 
     auto *topRow = new QHBoxLayout();
     topRow->setSpacing(10);
-    auto *brandPill = new QLabel(QStringLiteral("DUOSTEAM · SM6125"), m_browsePage);
+    auto *brandPill = new QLabel(QStringLiteral("DUOSTEAM"), m_browsePage);
     brandPill->setStyleSheet(QStringLiteral(
         "background: rgba(27,79,114,0.65); color: #66C0F4; border: 1px solid #66C0F4;"
         "border-radius: 12px; padding: 6px 16px; font-size: 13px; font-weight: 800;"));
-    m_compatBadge = new QLabel(QStringLiteral("SM6125 Playable"), m_browsePage);
+    m_compatBadge = new QLabel(QStringLiteral("Playable"), m_browsePage);
     m_compatBadge->setStyleSheet(QStringLiteral(
         "background: rgba(34,197,94,0.18); color: #4ADE80; border: 1px solid #22C55E;"
         "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
-    m_installBadge = new QLabel(QStringLiteral("Cloud Library"), m_browsePage);
+    m_installBadge = new QLabel(QStringLiteral("Ready"), m_browsePage);
     m_installBadge->setStyleSheet(QStringLiteral(
         "background: rgba(15,23,42,0.72); color: #CBD5E1; border: 1px solid #334155;"
         "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
@@ -833,38 +809,35 @@ void SteamStageWindow::buildUi() {
     auto *infoCol = new QVBoxLayout();
     infoCol->setSpacing(14);
 
-    m_titleLabel = new QLabel(QStringLiteral("DuoSteam Library"), heroCard);
+    m_titleLabel = new QLabel(QStringLiteral("DuoSteam"), heroCard);
     m_titleLabel->setWordWrap(true);
     m_titleLabel->setStyleSheet(QStringLiteral(
         "color: #F8FAFC; font-size: 34px; font-weight: 800; background: transparent; border: none;"));
 
-    m_metaLabel = new QLabel(QStringLiteral("Browse your synced Steam library or add local Windows .exe games."), heroCard);
+    m_metaLabel = new QLabel(QStringLiteral("No games yet"), heroCard);
     m_metaLabel->setWordWrap(true);
     m_metaLabel->setStyleSheet(QStringLiteral(
         "color: #CBD5E1; font-size: 16px; background: transparent; border: none;"));
 
-    m_backendSpecLabel = new QLabel(QStringLiteral("Preset: FEX ARM64EC / Box64 · DXVK-Sarek · 540p · 30 FPS"), heroCard);
+    m_backendSpecLabel = new QLabel(heroCard);
     m_backendSpecLabel->setWordWrap(true);
     m_backendSpecLabel->setStyleSheet(QStringLiteral(
         "color: #7DD3FC; background: rgba(27,79,114,0.34); border: 1px solid rgba(102,192,244,0.42);"
         "border-radius: 12px; padding: 12px 16px; font-size: 15px; font-weight: 700;"));
+    m_backendSpecLabel->hide();
 
-    m_notesLabel = new QLabel(QStringLiteral("Native C++20 launcher · Headless DepotDownloader · uinput PC Trackpad"), heroCard);
+    m_notesLabel = new QLabel(heroCard);
     m_notesLabel->setWordWrap(true);
     m_notesLabel->setStyleSheet(QStringLiteral(
         "color: #94A3B8; background: rgba(15,23,42,0.58); border: 1px solid rgba(148,163,184,0.16);"
         "border-radius: 12px; padding: 12px 16px; font-size: 14px;"));
-
-    m_footerHintLabel = new QLabel(QStringLiteral("A / Tap: Launch or Install  ·  L1 / R1: Switch Deck Tab  ·  Y: Favorite"), heroCard);
-    m_footerHintLabel->setStyleSheet(QStringLiteral(
-        "color: #64748B; font-size: 13px; font-weight: 600; background: transparent; border: none;"));
+    m_notesLabel->hide();
 
     infoCol->addWidget(m_titleLabel);
     infoCol->addWidget(m_metaLabel);
     infoCol->addWidget(m_backendSpecLabel);
     infoCol->addWidget(m_notesLabel);
     infoCol->addStretch(1);
-    infoCol->addWidget(m_footerHintLabel);
     hLay->addLayout(infoCol, 1);
 
     bLay->addWidget(heroCard, 1);
@@ -887,7 +860,7 @@ void SteamStageWindow::buildUi() {
     rcLay->setContentsMargins(32, 28, 32, 28);
     rcLay->setSpacing(12);
 
-    m_runTitleLabel = new QLabel(QStringLiteral("Launching Windows Game..."), rCard);
+    m_runTitleLabel = new QLabel(QStringLiteral("Launching..."), rCard);
     m_runTitleLabel->setAlignment(Qt::AlignCenter);
     m_runTitleLabel->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 32px; font-weight: 800; border: none;"));
 
@@ -901,14 +874,9 @@ void SteamStageWindow::buildUi() {
         "color: #E2E8F0; background: #111927; border: 1px solid #263449; border-radius: 12px;"
         "padding: 12px 18px; font-size: 16px; font-weight: 700;"));
 
-    m_runHintLabel = new QLabel(QStringLiteral("DP-1 Deck: Live Telemetry · PC Trackpad & Hotkey Macros · Dark Trackpad 0/255"), rCard);
-    m_runHintLabel->setAlignment(Qt::AlignCenter);
-    m_runHintLabel->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 14px; border: none;"));
-
     rcLay->addWidget(m_runTitleLabel);
     rcLay->addWidget(m_runBackendLabel);
     rcLay->addWidget(m_runTelemetryLabel);
-    rcLay->addWidget(m_runHintLabel);
     rLay->addWidget(rCard);
     rLay->addStretch(1);
     m_rootStack->addWidget(m_runningPage);
@@ -946,16 +914,14 @@ void SteamStageWindow::showLoginGate(bool qrActive, const QString &statusText, i
     m_preOskPage = m_gatePage;
 
     m_gateStageStack->setCurrentIndex(qrActive ? 1 : 0);
-    if (!statusText.isEmpty()) {
-        if (qrActive)
-            m_stageQrStatusLabel->setText(statusText);
-        else
-            m_gateStatusLabel->setText(statusText);
-    }
     if (qrActive) {
+        m_stageQrStatusLabel->setText(statusText);
+        m_stageQrStatusLabel->setVisible(!statusText.trimmed().isEmpty());
         m_stageQrCountdownLabel->setText(formatCountdown(remainingSec));
     } else {
-        m_stageQrWidget->clearChallenge(QStringLiteral("Tap Show QR Code on DP-1"));
+        m_gateStatusLabel->setText(statusText);
+        m_gateStatusLabel->setVisible(!statusText.trimmed().isEmpty());
+        m_stageQrWidget->clearChallenge(QStringLiteral("Loading..."));
     }
     update();
 }
@@ -966,8 +932,8 @@ void SteamStageWindow::setQrChallenge(const QrAuthChallenge &challenge, const QS
     m_preOskPage = m_gatePage;
     m_gateStageStack->setCurrentIndex(1);
     m_stageQrWidget->setChallenge(challenge);
-    if (!statusText.isEmpty())
-        m_stageQrStatusLabel->setText(statusText);
+    m_stageQrStatusLabel->setText(statusText);
+    m_stageQrStatusLabel->setVisible(!statusText.trimmed().isEmpty());
     m_stageQrCountdownLabel->setText(formatCountdown(remainingSec));
     update();
 }
@@ -1002,8 +968,8 @@ QPixmap SteamStageWindow::renderCoverPlaceholder(const SteamGameEntry *game, con
     tagFont.setBold(true);
     p.setFont(tagFont);
     p.drawText(QRect(20, 24, sz.width() - 40, 28), Qt::AlignLeft | Qt::AlignVCenter,
-               game && game->appId > 0 ? QStringLiteral("STEAM · %1").arg(game->appId)
-                                       : QStringLiteral("WINDOWS EXE"));
+               game && game->appId > 0 ? QStringLiteral("STEAM")
+                                       : QStringLiteral("LOCAL"));
 
     p.setPen(QColor(248, 250, 252));
     QFont titleFont = font();
@@ -1019,7 +985,7 @@ QPixmap SteamStageWindow::renderCoverPlaceholder(const SteamGameEntry *game, con
     p.setFont(tagFont);
     p.drawText(QRect(20, sz.height() - 46, sz.width() - 40, 24),
                Qt::AlignCenter,
-               QStringLiteral("RETROID POCKET DUO LITE"));
+               QStringLiteral("DUOSTEAM"));
     return pm;
 }
 
@@ -1033,7 +999,7 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
     m_preOskPage = m_browsePage;
 
     const QString offlineTag = acc.offlineCachedSession ? QStringLiteral(" (Offline)") : QString();
-    m_accountBadge->setText(QStringLiteral("Steam: %1%2 · %3/%4 Installed")
+    m_accountBadge->setText(QStringLiteral("%1%2 · %3/%4 Installed")
                                 .arg(acc.displayName(), offlineTag)
                                 .arg(installedGames)
                                 .arg(totalGames));
@@ -1044,12 +1010,15 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
         m_compatBadge->setText(QStringLiteral("Ready"));
         m_installBadge->setText(QStringLiteral("%1 Games").arg(totalGames));
         m_peProfileBadge->hide();
-        m_titleLabel->setText(QStringLiteral("DuoSteam — Native PC & Steam Deck"));
-        m_metaLabel->setText(QStringLiteral("Sync your Steam library or tap + EXE to add local Windows titles."));
-        m_backendSpecLabel->setText(QStringLiteral("Zero-Electron Native C++20 · FEX ARM64EC / Box64 · DXVK-Sarek"));
-        m_notesLabel->setText(downloadSummary.isEmpty()
-                                  ? QStringLiteral("All games launch cleanly on DSI-1 while DP-1 turns into a live Telemetry + PC Trackpad deck.")
-                                  : downloadSummary);
+        m_titleLabel->setText(QStringLiteral("DuoSteam"));
+        m_metaLabel->setText(QStringLiteral("No games yet"));
+        m_backendSpecLabel->hide();
+        if (downloadSummary.isEmpty()) {
+            m_notesLabel->hide();
+        } else {
+            m_notesLabel->setText(downloadSummary);
+            m_notesLabel->show();
+        }
         m_coverLabel->setPixmap(renderCoverPlaceholder(nullptr, m_coverLabel->size()));
         update();
         return;
@@ -1065,8 +1034,10 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
         "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;").arg(tierHex));
 
     m_installBadge->setText(game->installed
-                                ? QStringLiteral("Installed · %1").arg(formatSizeBytes(game->installSizeBytes))
-                                : QStringLiteral("Not Installed · Depot Ready"));
+                                ? (game->installSizeBytes > 0
+                                       ? QStringLiteral("Installed · %1").arg(formatSizeBytes(game->installSizeBytes))
+                                       : QStringLiteral("Installed"))
+                                : QStringLiteral("Ready"));
     m_installBadge->setStyleSheet(game->installed
                                       ? QStringLiteral("background: rgba(34,197,94,0.18); color: #86EFAC; border: 1px solid #22C55E; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;")
                                       : QStringLiteral("background: rgba(102,192,244,0.16); color: #7DD3FC; border: 1px solid #38BDF8; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
@@ -1079,17 +1050,22 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
     }
 
     m_titleLabel->setText(game->title);
-    const QString idMeta = (game->appId > 0) ? QStringLiteral("AppID %1").arg(game->appId) : QStringLiteral("Local EXE");
-    m_metaLabel->setText(QStringLiteral("%1  ·  Playtime: %2  ·  %3")
-                             .arg(idMeta, formatPlaytime(game->playtimeMinutes),
-                                  game->installed ? QFileInfo(game->exePath).fileName() : QStringLiteral("Tap Install to download depot")));
-    m_backendSpecLabel->setText(QStringLiteral("Launch Profile: %1 · %2%3")
+    QStringList metaParts;
+    metaParts << formatPlaytime(game->playtimeMinutes);
+    if (game->installed && game->installSizeBytes > 0)
+        metaParts << formatSizeBytes(game->installSizeBytes);
+    m_metaLabel->setText(metaParts.join(QStringLiteral("  ·  ")));
+
+    m_backendSpecLabel->setText(QStringLiteral("%1 · %2")
                                     .arg(game->launchCfg.summaryString(),
-                                         steamModeLabel(game->launchCfg.steamMode),
-                                         game->launchCfg.shaderDynarecCache ? QStringLiteral(" · Cache ON") : QString()));
-    m_notesLabel->setText(downloadSummary.isEmpty()
-                              ? (game->compatNotes.isEmpty() ? QStringLiteral("Tuned for Snapdragon 665 (4×A73 + Adreno 610) dual-screen play.") : game->compatNotes)
-                              : downloadSummary);
+                                         steamModeLabel(game->launchCfg.steamMode)));
+    m_backendSpecLabel->show();
+    if (!downloadSummary.isEmpty()) {
+        m_notesLabel->setText(downloadSummary);
+        m_notesLabel->show();
+    } else {
+        m_notesLabel->hide();
+    }
 
     if (changedGame) {
         m_heroBackdrop = QPixmap();
@@ -1136,14 +1112,11 @@ void SteamStageWindow::showRunningOverlay(const SteamGameEntry &game, const Runt
                                    .arg(game.launchCfg.summaryString(), steamModeLabel(game.launchCfg.steamMode)));
     const QString fpsStr = tel.liveGameFpsAvailable
                                ? QStringLiteral("%1 FPS (%2 ms)").arg(tel.fps, 0, 'f', 1).arg(tel.frameTimeMs, 0, 'f', 1)
-                               : QStringLiteral("Active Session");
-    m_runTelemetryLabel->setText(QStringLiteral("%1  ·  A73 %2 MHz  ·  GPU %3 MHz  ·  %4°C  ·  RAM %5/%6 MB  ·  %7")
+                               : QStringLiteral("Active");
+    m_runTelemetryLabel->setText(QStringLiteral("%1  ·  CPU %2°C  ·  GPU %3 MHz  ·  %4")
                                      .arg(fpsStr)
-                                     .arg(tel.cpuA73Mhz)
-                                     .arg(tel.gpuMhz)
                                      .arg(tel.cpuTempC)
-                                     .arg(tel.ramUsedMb)
-                                     .arg(tel.ramTotalMb)
+                                     .arg(tel.gpuMhz)
                                      .arg(duoshared::formatDuration(static_cast<double>(elapsedSec))));
 }
 
@@ -1245,7 +1218,7 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
     connect(m_darkTrackpad, &duoshared::DuoDarkTrackpadOverlay::wakeUiRequested, this, [this]() {
         resetInGameIdleTimer();
         if (m_stage)
-            m_stage->showToast(QStringLiteral("DP-1 Deck Awake"), 1400);
+            m_stage->showToast(QStringLiteral("Screen Awake"), 1400);
     });
     connect(m_darkTrackpad, &duoshared::DuoDarkTrackpadOverlay::pageStepRequested, this, [this](int delta) {
         if (m_inputBridge && isGameRunning())
@@ -1319,21 +1292,22 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
             const int remSec = (m_qrExpiresAtEpochMs > 0)
                                    ? std::max(0, static_cast<int>((m_qrExpiresAtEpochMs - QDateTime::currentMSecsSinceEpoch()) / 1000LL))
                                    : 120;
-            const QString status = QStringLiteral("Scan with Steam Mobile App to sign in");
             m_gateSubStack->setCurrentIndex(1);
             m_deckQrWidget->setChallenge(ch);
-            m_deckQrStatusLabel->setText(status);
+            m_deckQrStatusLabel->clear();
+            m_deckQrStatusLabel->hide();
             m_deckQrCountdownLabel->setText(formatCountdown(remSec));
             if (m_stage)
-                m_stage->setQrChallenge(ch, status, remSec);
+                m_stage->setQrChallenge(ch, QString(), remSec);
             if (m_qrCountdownTimer && !m_qrCountdownTimer->isActive())
                 m_qrCountdownTimer->start();
         });
         connect(m_authDepot, &SteamAuthDepotManager::qrChallengeExpired, this, [this]() {
             if (m_qrCountdownTimer)
                 m_qrCountdownTimer->stop();
-            const QString msg = QStringLiteral("QR code expired — tap Refresh QR");
+            const QString msg = QStringLiteral("QR code expired");
             m_deckQrStatusLabel->setText(msg);
+            m_deckQrStatusLabel->show();
             m_deckQrCountdownLabel->setText(QStringLiteral("Expired"));
             if (m_stage)
                 m_stage->showLoginGate(true, msg, 0);
@@ -1347,8 +1321,11 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
                     m_stage->showToast(msg, 2200);
             } else {
                 m_gateStatusLabel->setText(msg);
-                if (m_deckQrStatusLabel)
+                m_gateStatusLabel->setVisible(!msg.trimmed().isEmpty());
+                if (m_deckQrStatusLabel) {
                     m_deckQrStatusLabel->setText(msg);
+                    m_deckQrStatusLabel->setVisible(!msg.trimmed().isEmpty());
+                }
                 if (m_stage && isLockedBehindLoginGate()) {
                     m_stage->showLoginGate(m_gateSubStack->currentIndex() == 1, msg,
                                            m_qrExpiresAtEpochMs > 0
@@ -1361,6 +1338,7 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
         connect(m_authDepot, &SteamAuthDepotManager::sessionExpired, this, [this](const QString &reason) {
             handleSignOutCleanup();
             m_gateStatusLabel->setText(reason);
+            m_gateStatusLabel->setVisible(!reason.trimmed().isEmpty());
             if (m_stage) {
                 m_stage->showLoginGate(false, reason);
                 m_stage->showToast(reason, 3000);
@@ -1580,42 +1558,35 @@ QWidget *SteamDeckWindow::createLoginGatePane() {
     initCard->setObjectName(QStringLiteral("CardFrame"));
     auto *iLay = new QVBoxLayout(initCard);
     iLay->setContentsMargins(28, 22, 28, 22);
-    iLay->setSpacing(14);
+    iLay->setSpacing(16);
     iLay->addStretch(1);
 
-    auto *titleLbl = new QLabel(QStringLiteral("Steam QR Sign-In"), initCard);
+    auto *titleLbl = new QLabel(QStringLiteral("Steam Sign-In"), initCard);
     titleLbl->setAlignment(Qt::AlignCenter);
-    titleLbl->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 26px; font-weight: 800;"));
-
-    m_gateDescLabel = new QLabel(
-        QStringLiteral("Sign in securely using the Steam Mobile App — DuoSteam never asks for your password."),
-        initCard);
-    m_gateDescLabel->setAlignment(Qt::AlignCenter);
-    m_gateDescLabel->setWordWrap(true);
-    m_gateDescLabel->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 15px;"));
+    titleLbl->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 28px; font-weight: 800;"));
 
     m_showQrBtn = new QPushButton(QStringLiteral("Show QR Code"), initCard);
     m_showQrBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_showQrBtn->setMinimumHeight(50);
-    m_showQrBtn->setMaximumHeight(52);
+    m_showQrBtn->setMinimumHeight(52);
+    m_showQrBtn->setMaximumHeight(54);
     m_showQrBtn->setMinimumWidth(260);
     m_showQrBtn->setStyleSheet(QStringLiteral("font-size: 17px; font-weight: 800; border-radius: 12px; padding: 8px 28px;"));
     connect(m_showQrBtn, &QPushButton::clicked, this, &SteamDeckWindow::startQrSignInFlow);
 
-    m_gateStatusLabel = new QLabel(QStringLiteral("Encrypted 0600 local session vault · Passwordless QR only"), initCard);
+    m_gateStatusLabel = new QLabel(initCard);
     m_gateStatusLabel->setAlignment(Qt::AlignCenter);
     m_gateStatusLabel->setWordWrap(true);
     m_gateStatusLabel->setStyleSheet(QStringLiteral("color: #7DD3FC; font-size: 12px; font-weight: 600;"));
+    m_gateStatusLabel->hide();
 
     iLay->addWidget(titleLbl);
-    iLay->addWidget(m_gateDescLabel);
     iLay->addSpacing(6);
     iLay->addWidget(m_showQrBtn, 0, Qt::AlignHCenter);
     iLay->addWidget(m_gateStatusLabel);
     iLay->addStretch(1);
     m_gateSubStack->addWidget(initCard);
 
-    // Subpage 1: Compact Crisp QR Preview + Status + Refresh/Cancel
+    // Subpage 1: Compact Crisp QR Preview + Countdown + Refresh/Cancel
     auto *qrCard = new QFrame(m_gateSubStack);
     qrCard->setObjectName(QStringLiteral("CardFrame"));
     auto *qLay = new QHBoxLayout(qrCard);
@@ -1627,22 +1598,23 @@ QWidget *SteamDeckWindow::createLoginGatePane() {
     qLay->addWidget(m_deckQrWidget, 0, Qt::AlignVCenter);
 
     auto *rightCol = new QVBoxLayout();
-    rightCol->setSpacing(10);
+    rightCol->setSpacing(12);
     auto *qrHeading = new QLabel(QStringLiteral("Scan with Steam App"), qrCard);
     qrHeading->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 20px; font-weight: 800;"));
 
-    m_deckQrStatusLabel = new QLabel(QStringLiteral("Requesting Steam QR session..."), qrCard);
+    m_deckQrStatusLabel = new QLabel(qrCard);
     m_deckQrStatusLabel->setWordWrap(true);
     m_deckQrStatusLabel->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 13px;"));
+    m_deckQrStatusLabel->hide();
 
-    m_deckQrCountdownLabel = new QLabel(QStringLiteral("Waiting for Steam..."), qrCard);
+    m_deckQrCountdownLabel = new QLabel(QStringLiteral("Connecting..."), qrCard);
     m_deckQrCountdownLabel->setStyleSheet(QStringLiteral(
         "color: #66C0F4; background: rgba(27,79,114,0.35); border: 1px solid #66C0F4;"
-        "border-radius: 8px; padding: 6px 12px; font-size: 13px; font-weight: 800;"));
+        "border-radius: 8px; padding: 6px 12px; font-size: 14px; font-weight: 800;"));
 
     auto *qrBtns = new QHBoxLayout();
     qrBtns->setSpacing(10);
-    m_refreshQrBtn = new QPushButton(QStringLiteral("↻ Refresh QR"), qrCard);
+    m_refreshQrBtn = new QPushButton(QStringLiteral("Refresh"), qrCard);
     m_refreshQrBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_refreshQrBtn->setMinimumHeight(44);
     m_refreshQrBtn->setMaximumHeight(46);
@@ -1788,11 +1760,12 @@ void SteamDeckWindow::startQrSignInFlow() {
         return;
     m_qrExpiresAtEpochMs = 0;
     m_gateSubStack->setCurrentIndex(1);
-    m_deckQrWidget->clearChallenge(QStringLiteral("Contacting Steam..."));
-    m_deckQrStatusLabel->setText(QStringLiteral("Requesting Steam QR session..."));
+    m_deckQrWidget->clearChallenge(QStringLiteral("Connecting..."));
+    m_deckQrStatusLabel->clear();
+    m_deckQrStatusLabel->hide();
     m_deckQrCountdownLabel->setText(QStringLiteral("Connecting..."));
     if (m_stage)
-        m_stage->showLoginGate(true, QStringLiteral("Requesting Steam QR session..."), -1);
+        m_stage->showLoginGate(true, QString(), -1);
     m_authDepot->beginQrAuth();
 }
 
@@ -1803,9 +1776,10 @@ void SteamDeckWindow::cancelQrSignInFlow() {
         m_authDepot->cancelQrAuth();
     m_qrExpiresAtEpochMs = 0;
     m_gateSubStack->setCurrentIndex(0);
-    m_gateStatusLabel->setText(QStringLiteral("QR sign-in cancelled — tap Show QR Code when ready."));
+    m_gateStatusLabel->clear();
+    m_gateStatusLabel->hide();
     if (m_stage)
-        m_stage->showLoginGate(false, m_gateStatusLabel->text());
+        m_stage->showLoginGate(false, QString());
 }
 
 void SteamDeckWindow::updateQrCountdown() {
@@ -1841,10 +1815,11 @@ void SteamDeckWindow::handleSignOutCleanup() {
         m_downloadList->clear();
 
     m_gateSubStack->setCurrentIndex(0);
-    m_gateStatusLabel->setText(QStringLiteral("Signed out — scan Steam QR code to sign back in."));
+    m_gateStatusLabel->clear();
+    m_gateStatusLabel->hide();
     m_authStack->setCurrentWidget(m_loginGatePage);
     if (m_stage)
-        m_stage->showLoginGate(false, m_gateStatusLabel->text());
+        m_stage->showLoginGate(false, QString());
 }
 
 // ---------------------------------------------------------------------------
@@ -1894,7 +1869,7 @@ QWidget *SteamDeckWindow::createLibraryPane() {
     connect(m_artViewportTimer, &QTimer::timeout, this, &SteamDeckWindow::requestVisibleRowArtwork);
 
     m_searchEdit = new QLineEdit(w);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Search Steam / EXE games..."));
+    m_searchEdit->setPlaceholderText(QStringLiteral("Search games..."));
     m_searchEdit->setMinimumHeight(36);
     m_searchEdit->setMaximumHeight(40);
     m_searchEdit->setClearButtonEnabled(true);
@@ -1903,15 +1878,15 @@ QWidget *SteamDeckWindow::createLibraryPane() {
             m_searchDebounceTimer->start();
     });
 
-    m_addExeBtn = new QPushButton(QStringLiteral("+ EXE"), w);
+    m_addExeBtn = new QPushButton(QStringLiteral("+ Local"), w);
     m_addExeBtn->setMinimumHeight(36);
     m_addExeBtn->setMaximumHeight(40);
     m_addExeBtn->setStyleSheet(QStringLiteral("padding: 4px 10px; font-size: 12px; font-weight: 700;"));
     connect(m_addExeBtn, &QPushButton::clicked, this, [this]() {
         const QString startDir = m_lib ? m_lib->config().activeInstallRoot() : QDir::homePath();
         const QString file = QFileDialog::getOpenFileName(
-            this, QStringLiteral("Select Windows Game Executable"), startDir,
-            QStringLiteral("Windows Executables (*.exe *.EXE);;All Files (*)"));
+            this, QStringLiteral("Select Game Executable"), startDir,
+            QStringLiteral("Executables (*.exe *.EXE);;All Files (*)"));
         if (!file.isEmpty() && m_lib) {
             const SteamGameEntry added = m_lib->addLocalExeGame(file);
             m_selectedGameId = added.id;
@@ -1975,7 +1950,7 @@ QWidget *SteamDeckWindow::createLibraryPane() {
             m_authDepot->enqueueDownload(g->appId, g->title);
             setActiveTab(TabDownloads);
             if (m_stage)
-                m_stage->showToast(QStringLiteral("Queued Depot Download: %1").arg(g->title), 2200);
+                m_stage->showToast(QStringLiteral("Queued: %1").arg(g->title), 2200);
         }
     });
 
@@ -2018,17 +1993,18 @@ QWidget *SteamDeckWindow::createTuningPane() {
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(6);
 
-    // Pinned Header Strip: Title + PE Auto-Profile pill + Verify + Logs
+    // Pinned Header Strip: Title + Profile pill + Verify + Logs
     auto *hdrRow = new QHBoxLayout();
     hdrRow->setSpacing(6);
-    m_tuningHeaderLabel = new QLabel(QStringLiteral("Per-Game Config"), w);
+    m_tuningHeaderLabel = new QLabel(QStringLiteral("Game Config"), w);
     m_tuningHeaderLabel->setStyleSheet(QStringLiteral(
         "color: #66C0F4; background: #0B1220; border: 1px solid #1E3A5F; border-radius: 9px;"
         "padding: 5px 10px; font-size: 12px; font-weight: 800;"));
-    m_tuningPePill = new QLabel(QStringLiteral("Auto-Profile"), w);
+    m_tuningPePill = new QLabel(w);
     m_tuningPePill->setStyleSheet(QStringLiteral(
         "color: #E9D5FF; background: rgba(168,85,247,0.18); border: 1px solid #A855F7; border-radius: 9px;"
         "padding: 5px 9px; font-size: 11px; font-weight: 700;"));
+    m_tuningPePill->hide();
 
     m_verifyGameBtn = new QPushButton(QStringLiteral("✓ Verify"), w);
     m_verifyGameBtn->setMinimumHeight(34);
@@ -2046,7 +2022,7 @@ QWidget *SteamDeckWindow::createTuningPane() {
             m_stage->showToast(QStringLiteral("Verifying %1...").arg(g->title), 2200);
     });
 
-    m_viewLogsBtn = new QPushButton(QStringLiteral("📋 Logs"), w);
+    m_viewLogsBtn = new QPushButton(QStringLiteral("Logs"), w);
     m_viewLogsBtn->setMinimumHeight(34);
     m_viewLogsBtn->setMaximumHeight(36);
     m_viewLogsBtn->setStyleSheet(QStringLiteral("padding: 3px 10px; font-size: 12px; font-weight: 700;"));
@@ -2094,11 +2070,11 @@ QWidget *SteamDeckWindow::createTuningPane() {
         return cb;
     };
 
-    // CPU Translator (with honest Win64 FEX ARM64EC lock badge!)
+    // Compatibility mode (with automatic 64-bit indicator)
     {
         auto *cpuBox = new QVBoxLayout();
         cpuBox->setSpacing(1);
-        auto *lbl = new QLabel(QStringLiteral("CPU TRANSLATOR"), gridCard);
+        auto *lbl = new QLabel(QStringLiteral("COMPATIBILITY"), gridCard);
         lbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
         m_cpuCombo = new QComboBox(gridCard);
         m_cpuCombo->addItems({cpuBackendLabel(CpuBackend::Box64Tuned),
@@ -2108,7 +2084,7 @@ QWidget *SteamDeckWindow::createTuningPane() {
         m_cpuCombo->setMaximumHeight(36);
         duoshared::enableTouchCombo(m_cpuCombo);
 
-        m_cpuLockedLabel = new QLabel(QStringLiteral("FEX ARM64EC (Hangover) · Win64 Auto"), gridCard);
+        m_cpuLockedLabel = new QLabel(QStringLiteral("Auto (64-bit)"), gridCard);
         m_cpuLockedLabel->setMinimumHeight(34);
         m_cpuLockedLabel->setMaximumHeight(36);
         m_cpuLockedLabel->setStyleSheet(QStringLiteral(
@@ -2122,12 +2098,12 @@ QWidget *SteamDeckWindow::createTuningPane() {
         grid->addLayout(cpuBox, 0, 0);
     }
 
-    m_gpuCombo = addComboField(0, 1, QStringLiteral("GRAPHICS BACKEND (ADRENO 610)"),
+    m_gpuCombo = addComboField(0, 1, QStringLiteral("GRAPHICS"),
                                {graphicsBackendLabel(GraphicsBackend::DxvkSarek),
                                 graphicsBackendLabel(GraphicsBackend::DxvkMainline),
                                 graphicsBackendLabel(GraphicsBackend::WineD3dGl),
                                 graphicsBackendLabel(GraphicsBackend::Native)});
-    m_resCombo = addComboField(1, 0, QStringLiteral("RENDER RESOLUTION"),
+    m_resCombo = addComboField(1, 0, QStringLiteral("RESOLUTION"),
                                {resolutionLabel(ResolutionPreset::Res540p),
                                 resolutionLabel(ResolutionPreset::Res576p),
                                 resolutionLabel(ResolutionPreset::Res675p),
@@ -2137,11 +2113,11 @@ QWidget *SteamDeckWindow::createTuningPane() {
                                 fpsCapLabel(FpsCap::Fps40),
                                 fpsCapLabel(FpsCap::Fps60),
                                 fpsCapLabel(FpsCap::FpsOff)});
-    m_steamModeCombo = addComboField(2, 0, QStringLiteral("STEAM RUNTIME MODE"),
+    m_steamModeCombo = addComboField(2, 0, QStringLiteral("STEAM MODE"),
                                      {steamModeLabel(SteamMode::LowRamShim),
                                       steamModeLabel(SteamMode::RealSteam),
                                       steamModeLabel(SteamMode::None)});
-    m_exeCombo = addComboField(2, 1, QStringLiteral("GAME EXECUTABLE (.EXE)"), {});
+    m_exeCombo = addComboField(2, 1, QStringLiteral("EXECUTABLE"), {});
     connect(m_exeCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
         if (!m_lib || m_selectedGameId.isEmpty() || idx < 0)
             return;
@@ -2164,10 +2140,10 @@ QWidget *SteamDeckWindow::createTuningPane() {
     tGrid->setHorizontalSpacing(10);
     tGrid->setVerticalSpacing(2);
 
-    m_a73PinCheck = new DuoToggleCheckBox(QStringLiteral("A73 Big-Core Pin (Cores 4–7)"), toggleCard);
-    m_shaderCacheCheck = new DuoToggleCheckBox(QStringLiteral("Per-Game Shader & Dynarec Cache"), toggleCard);
-    m_mangohudCheck = new DuoToggleCheckBox(QStringLiteral("MangoHud Live FPS Telemetry"), toggleCard);
-    m_steamlessCheck = new DuoToggleCheckBox(QStringLiteral("Auto-Unpack SteamStub (.bind)"), toggleCard);
+    m_a73PinCheck = new DuoToggleCheckBox(QStringLiteral("Performance Cores"), toggleCard);
+    m_shaderCacheCheck = new DuoToggleCheckBox(QStringLiteral("Shader Cache"), toggleCard);
+    m_mangohudCheck = new DuoToggleCheckBox(QStringLiteral("FPS Overlay"), toggleCard);
+    m_steamlessCheck = new DuoToggleCheckBox(QStringLiteral("DRM Compatibility"), toggleCard);
     m_a73PinCheck->setChecked(true);
     m_shaderCacheCheck->setChecked(true);
     m_mangohudCheck->setChecked(true);
@@ -2179,17 +2155,17 @@ QWidget *SteamDeckWindow::createTuningPane() {
     tGrid->addWidget(m_steamlessCheck, 1, 1);
     scLay->addWidget(toggleCard);
 
-    // Save Snapshots Card (P9B)
+    // Save Backups Card
     auto *snapCard = new QFrame(scrollContent);
     snapCard->setObjectName(QStringLiteral("CardFrame"));
     auto *snapLay = new QHBoxLayout(snapCard);
     snapLay->setContentsMargins(10, 5, 10, 5);
     snapLay->setSpacing(8);
 
-    m_snapshotStatusLabel = new QLabel(QStringLiteral("Save Snapshots: 0"), snapCard);
+    m_snapshotStatusLabel = new QLabel(QStringLiteral("Save Backups: 0"), snapCard);
     m_snapshotStatusLabel->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px; font-weight: 700;"));
 
-    m_snapshotNowBtn = new QPushButton(QStringLiteral("📸 Snapshot Now"), snapCard);
+    m_snapshotNowBtn = new QPushButton(QStringLiteral("Backup Now"), snapCard);
     m_snapshotNowBtn->setMinimumHeight(36);
     m_snapshotNowBtn->setMaximumHeight(38);
     connect(m_snapshotNowBtn, &QPushButton::clicked, this, [this]() {
@@ -2199,7 +2175,7 @@ QWidget *SteamDeckWindow::createTuningPane() {
             triggerSaveSnapshotAsync(*g, QStringLiteral("manual"), true);
     });
 
-    m_restoreSnapBtn = new QPushButton(QStringLiteral("↺ Restore Latest"), snapCard);
+    m_restoreSnapBtn = new QPushButton(QStringLiteral("Restore"), snapCard);
     m_restoreSnapBtn->setMinimumHeight(36);
     m_restoreSnapBtn->setMaximumHeight(38);
     connect(m_restoreSnapBtn, &QPushButton::clicked, this, [this]() {
@@ -2211,14 +2187,14 @@ QWidget *SteamDeckWindow::createTuningPane() {
         const auto snaps = SaveSnapshotter::listSnapshots(g->id);
         if (snaps.isEmpty()) {
             if (m_stage)
-                m_stage->showToast(QStringLiteral("No save snapshots found for %1").arg(g->title), 2200);
+                m_stage->showToast(QStringLiteral("No save backups found"), 2200);
             return;
         }
         const QString pfx = resolvePrefixDirForGame(*g, m_lib->config());
         QString err;
         const bool ok = SaveSnapshotter::restoreSnapshot(snaps.first(), pfx, &err);
         if (m_stage) {
-            m_stage->showToast(ok ? QStringLiteral("Restored snapshot %1").arg(snaps.first().snapshotId)
+            m_stage->showToast(ok ? QStringLiteral("Save backup restored")
                                   : QStringLiteral("Restore failed: %1").arg(err), 2600);
         }
     });
@@ -2238,10 +2214,10 @@ QWidget *SteamDeckWindow::createTuningPane() {
 
     auto *argsCol = new QVBoxLayout();
     argsCol->setSpacing(2);
-    auto *argsLbl = new QLabel(QStringLiteral("LAUNCH ARGUMENTS (QUOTED SAFE)"), advCard);
+    auto *argsLbl = new QLabel(QStringLiteral("LAUNCH ARGUMENTS"), advCard);
     argsLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
     m_launchArgsEdit = new QLineEdit(advCard);
-    m_launchArgsEdit->setPlaceholderText(QStringLiteral("e.g. -windowed -save \"My Saves\""));
+    m_launchArgsEdit->setPlaceholderText(QStringLiteral("-windowed"));
     m_launchArgsEdit->setMinimumHeight(36);
     m_launchArgsEdit->setMaximumHeight(38);
     argsCol->addWidget(argsLbl);
@@ -2250,10 +2226,10 @@ QWidget *SteamDeckWindow::createTuningPane() {
 
     auto *envCol = new QVBoxLayout();
     envCol->setSpacing(2);
-    auto *envLbl = new QLabel(QStringLiteral("CUSTOM ENV VARS (KEY=VAL; ...)"), advCard);
+    auto *envLbl = new QLabel(QStringLiteral("ENVIRONMENT"), advCard);
     envLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
     m_envVarsEdit = new QLineEdit(advCard);
-    m_envVarsEdit->setPlaceholderText(QStringLiteral("e.g. WINEDEBUG=-all; DXVK_HUD=fps"));
+    m_envVarsEdit->setPlaceholderText(QStringLiteral("KEY=VALUE"));
     m_envVarsEdit->setMinimumHeight(36);
     m_envVarsEdit->setMaximumHeight(38);
     envCol->addWidget(envLbl);
@@ -2261,17 +2237,13 @@ QWidget *SteamDeckWindow::createTuningPane() {
     advGrid->addLayout(envCol, 0, 1);
     scLay->addWidget(advCard);
 
-    m_prefixInfoLabel = new QLabel(QStringLiteral("Prefix: ~/DuoLibrary/Games/Steam/prefixes/"), scrollContent);
-    m_prefixInfoLabel->setStyleSheet(QStringLiteral("color: #64748B; font-size: 11px;"));
-    scLay->addWidget(m_prefixInfoLabel);
-
     scroll->setWidget(scrollContent);
     lay->addWidget(scroll, 1);
 
     // Pinned Bottom Save/Play Bar (always visible inside 800x520!)
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
-    m_saveTuningBtn = new QPushButton(QStringLiteral("💾 Save Profile"), w);
+    m_saveTuningBtn = new QPushButton(QStringLiteral("Save"), w);
     m_saveTuningBtn->setMinimumHeight(42);
     m_saveTuningBtn->setMaximumHeight(44);
     connect(m_saveTuningBtn, &QPushButton::clicked, this, [this]() { saveCurrentTuningFromUi(false); });
@@ -2282,7 +2254,7 @@ QWidget *SteamDeckWindow::createTuningPane() {
     m_saveLaunchBtn->setMaximumHeight(44);
     connect(m_saveLaunchBtn, &QPushButton::clicked, this, [this]() { saveCurrentTuningFromUi(true); });
 
-    m_resetTuningBtn = new QPushButton(QStringLiteral("↺ Auto Defaults"), w);
+    m_resetTuningBtn = new QPushButton(QStringLiteral("Reset"), w);
     m_resetTuningBtn->setMinimumHeight(42);
     m_resetTuningBtn->setMaximumHeight(44);
     connect(m_resetTuningBtn, &QPushButton::clicked, this, [this]() {
@@ -2317,14 +2289,15 @@ QWidget *SteamDeckWindow::createDownloadsPane() {
 
     auto *topRow = new QHBoxLayout();
     topRow->setSpacing(8);
-    m_keepAwakePill = new QLabel(QStringLiteral("Lid-Closed Wi-Fi KeepAwake: Standby"), w);
+    m_keepAwakePill = new QLabel(QStringLiteral("Keep-Awake: Standby"), w);
     m_keepAwakePill->setStyleSheet(QStringLiteral(
         "color: #94A3B8; background: #0B111C; border: 1px solid #263248; border-radius: 9px;"
         "padding: 5px 10px; font-size: 12px; font-weight: 700;"));
-    m_downloaderBinPill = new QLabel(QStringLiteral("DepotDownloader"), w);
+    m_downloaderBinPill = new QLabel(w);
     m_downloaderBinPill->setStyleSheet(QStringLiteral(
-        "color: #7DD3FC; background: #0B1626; border: 1px solid #1E3A5F; border-radius: 9px;"
+        "color: #FCD34D; background: rgba(245,158,11,0.16); border: 1px solid #F59E0B; border-radius: 9px;"
         "padding: 5px 10px; font-size: 12px; font-weight: 700;"));
+    m_downloaderBinPill->hide();
     topRow->addWidget(m_keepAwakePill, 1);
     topRow->addWidget(m_downloaderBinPill);
     lay->addLayout(topRow);
@@ -2414,7 +2387,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     lLay->setContentsMargins(10, 8, 10, 8);
     lLay->setSpacing(7);
 
-    auto *accHeading = new QLabel(QStringLiteral("STEAM QR SESSION"), leftCard);
+    auto *accHeading = new QLabel(QStringLiteral("ACCOUNT"), leftCard);
     accHeading->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
     lLay->addWidget(accHeading);
 
@@ -2423,7 +2396,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     m_sessionPersonaLabel->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 15px; font-weight: 800;"));
     lLay->addWidget(m_sessionPersonaLabel);
 
-    m_sessionStatusPill = new QLabel(QStringLiteral("● Online · QR Session Vault"), leftCard);
+    m_sessionStatusPill = new QLabel(QStringLiteral("● Online"), leftCard);
     m_sessionStatusPill->setStyleSheet(QStringLiteral(
         "color: #86EFAC; background: rgba(34,197,94,0.16); border: 1px solid #22C55E;"
         "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"));
@@ -2431,7 +2404,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
 
     auto *sessBtns = new QHBoxLayout();
     sessBtns->setSpacing(6);
-    m_syncLibBtn = new QPushButton(QStringLiteral("↻ Sync Library"), leftCard);
+    m_syncLibBtn = new QPushButton(QStringLiteral("Sync Library"), leftCard);
     m_syncLibBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_syncLibBtn->setMinimumHeight(38);
     m_syncLibBtn->setMaximumHeight(40);
@@ -2452,20 +2425,20 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     sessBtns->addWidget(m_signOutBtn, 2);
     lLay->addLayout(sessBtns);
 
-    m_scanFolderBtn = new QPushButton(QStringLiteral("🔍 Scan Installed Games"), leftCard);
+    m_scanFolderBtn = new QPushButton(QStringLiteral("Scan Games"), leftCard);
     m_scanFolderBtn->setMinimumHeight(38);
     m_scanFolderBtn->setMaximumHeight(40);
     connect(m_scanFolderBtn, &QPushButton::clicked, this, [this]() {
         if (m_lib) {
             m_lib->scanInstalledFoldersAsync();
             if (m_stage)
-                m_stage->showToast(QStringLiteral("Scanning internal & SD game folders..."), 1800);
+                m_stage->showToast(QStringLiteral("Scanning game folders..."), 1800);
         }
     });
     lLay->addWidget(m_scanFolderBtn);
 
-    // SD Card / Storage Selector
-    auto *sdTitle = new QLabel(QStringLiteral("STORAGE & SD CARD ROOT"), leftCard);
+    // Storage Selector
+    auto *sdTitle = new QLabel(QStringLiteral("STORAGE"), leftCard);
     sdTitle->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
     lLay->addWidget(sdTitle);
 
@@ -2483,7 +2456,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     });
     lLay->addWidget(m_sdRootCombo);
 
-    m_useSdCheck = new DuoToggleCheckBox(QStringLiteral("Install New Games to SD Card"), leftCard);
+    m_useSdCheck = new DuoToggleCheckBox(QStringLiteral("Install to SD Card"), leftCard);
     connect(m_useSdCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (!m_lib)
             return;
@@ -2494,14 +2467,14 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     });
     lLay->addWidget(m_useSdCheck);
 
-    m_storageFreeLabel = new QLabel(QStringLiteral("Free: --"), leftCard);
+    m_storageFreeLabel = new QLabel(QStringLiteral("-- free"), leftCard);
     m_storageFreeLabel->setStyleSheet(QStringLiteral("color: #64748B; font-size: 11px; font-weight: 600;"));
     lLay->addWidget(m_storageFreeLabel);
 
-    // Top Screen Brightness Slider (brightnessctl!)
+    // Top Screen Brightness Slider
     auto *brRow = new QHBoxLayout();
     brRow->setSpacing(6);
-    auto *brLbl = new QLabel(QStringLiteral("☀ Top"), leftCard);
+    auto *brLbl = new QLabel(QStringLiteral("☀ Brightness"), leftCard);
     brLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px; font-weight: 700;"));
     m_settingsBrightSlider = new duoshared::TouchSlider(Qt::Horizontal, leftCard);
     m_settingsBrightSlider->setRange(5, 100);
@@ -2526,7 +2499,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     lLay->addLayout(brRow);
     lLay->addStretch(1);
 
-    // Right Card: Hardware & Behavior Toggles (ALL DuoToggleCheckBox — White ✓ ON / Red ✕ OFF!)
+    // Right Card: Preferences & About (ALL DuoToggleCheckBox — White ✓ ON / Red ✕ OFF!)
     auto *rightCard = new QFrame(w);
     rightCard->setObjectName(QStringLiteral("CardFrame"));
     auto *rOuter = new QVBoxLayout(rightCard);
@@ -2534,7 +2507,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     rOuter->setSpacing(6);
 
     auto *rTopRow = new QHBoxLayout();
-    auto *cfgTitle = new QLabel(QStringLiteral("DECK & RUNTIME SETTINGS"), rightCard);
+    auto *cfgTitle = new QLabel(QStringLiteral("SETTINGS"), rightCard);
     cfgTitle->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
     m_themeToggleBtn = new QPushButton(QStringLiteral("Theme: AMOLED"), rightCard);
     m_themeToggleBtn->setMinimumHeight(34);
@@ -2566,7 +2539,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
 
     auto *sleepRow = new QHBoxLayout();
     sleepRow->setSpacing(6);
-    m_autoSleepCheck = new DuoToggleCheckBox(QStringLiteral("Auto-Sleep Dark Trackpad"), togglesBox);
+    m_autoSleepCheck = new DuoToggleCheckBox(QStringLiteral("Auto-Sleep Screen"), togglesBox);
     m_autoSleepSecCombo = new QComboBox(togglesBox);
     m_autoSleepSecCombo->addItem(QStringLiteral("10s"), 10);
     m_autoSleepSecCombo->addItem(QStringLiteral("20s"), 20);
@@ -2590,10 +2563,10 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     sleepRow->addWidget(m_autoSleepSecCombo);
     tLay->addLayout(sleepRow);
 
-    m_hapticsCheck = new DuoToggleCheckBox(QStringLiteral("LRA Haptics (aw86927)"), togglesBox);
-    m_gamemodeCheck = new DuoToggleCheckBox(QStringLiteral("Duo Gamemode A73 Boost"), togglesBox);
-    m_autoSnapshotCheck = new DuoToggleCheckBox(QStringLiteral("Auto-Snapshot Saves (Pre/Post)"), togglesBox);
-    m_prewarmCheck = new DuoToggleCheckBox(QStringLiteral("Pre-warm Wineserver (Fast Relaunch)"), togglesBox);
+    m_hapticsCheck = new DuoToggleCheckBox(QStringLiteral("Haptics"), togglesBox);
+    m_gamemodeCheck = new DuoToggleCheckBox(QStringLiteral("Performance Mode"), togglesBox);
+    m_autoSnapshotCheck = new DuoToggleCheckBox(QStringLiteral("Save Backups"), togglesBox);
+    m_prewarmCheck = new DuoToggleCheckBox(QStringLiteral("Fast Relaunch"), togglesBox);
 
     auto bindConfigCheck = [this](DuoToggleCheckBox *cb, auto setter) {
         connect(cb, &QCheckBox::toggled, this, [this, setter](bool checked) {
@@ -2619,13 +2592,23 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     scroll->setWidget(togglesBox);
     rOuter->addWidget(scroll, 1);
 
-    m_settingsOskBtn = new QPushButton(QStringLiteral("⌨ Toggle On-Screen Keyboard"), rightCard);
+    auto *rBottomRow = new QHBoxLayout();
+    rBottomRow->setSpacing(6);
+    m_settingsOskBtn = new QPushButton(QStringLiteral("⌨ Keyboard"), rightCard);
     m_settingsOskBtn->setMinimumHeight(38);
     m_settingsOskBtn->setMaximumHeight(40);
     connect(m_settingsOskBtn, &QPushButton::clicked, this, []() {
         duoshared::DuoOskWatcher::toggleOsk();
     });
-    rOuter->addWidget(m_settingsOskBtn);
+
+    m_aboutBtn = new QPushButton(QStringLiteral("About DuoSteam"), rightCard);
+    m_aboutBtn->setMinimumHeight(38);
+    m_aboutBtn->setMaximumHeight(40);
+    connect(m_aboutBtn, &QPushButton::clicked, this, &SteamDeckWindow::showAboutDialog);
+
+    rBottomRow->addWidget(m_settingsOskBtn, 1);
+    rBottomRow->addWidget(m_aboutBtn, 1);
+    rOuter->addLayout(rBottomRow);
 
     cols->addWidget(leftCard, 10);
     cols->addWidget(rightCard, 11);
@@ -2665,9 +2648,9 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
         tilesRow->addWidget(card, 1);
     };
 
-    makeTile(QStringLiteral("LIVE FPS / FRAME"), m_telFpsVal, m_telFpsSub, QStringLiteral("#4ADE80"));
-    makeTile(QStringLiteral("SM6125 CPU"), m_telCpuVal, m_telCpuSub, QStringLiteral("#66C0F4"));
-    makeTile(QStringLiteral("ADRENO 610 GPU"), m_telGpuVal, m_telGpuSub, QStringLiteral("#F59E0B"));
+    makeTile(QStringLiteral("FPS"), m_telFpsVal, m_telFpsSub, QStringLiteral("#4ADE80"));
+    makeTile(QStringLiteral("CPU"), m_telCpuVal, m_telCpuSub, QStringLiteral("#66C0F4"));
+    makeTile(QStringLiteral("GPU"), m_telGpuVal, m_telGpuSub, QStringLiteral("#F59E0B"));
 
     auto *ramCard = new QFrame(w);
     ramCard->setObjectName(QStringLiteral("CardFrame"));
@@ -2675,7 +2658,7 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     auto *ramLay = new QVBoxLayout(ramCard);
     ramLay->setContentsMargins(10, 6, 10, 6);
     ramLay->setSpacing(4);
-    auto *ramTitle = new QLabel(QStringLiteral("RAM + ZRAM"), ramCard);
+    auto *ramTitle = new QLabel(QStringLiteral("MEMORY"), ramCard);
     ramTitle->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 10px; font-weight: 800;"));
     m_telRamVal = new QLabel(QStringLiteral("-- / -- GB"), ramCard);
     m_telRamVal->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 14px; font-weight: 800;"));
@@ -2725,7 +2708,7 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     sLay->setSpacing(4);
 
     auto *brRow = new QHBoxLayout();
-    auto *brLbl = new QLabel(QStringLiteral("☀ Top Bright"), sliderCard);
+    auto *brLbl = new QLabel(QStringLiteral("☀ Brightness"), sliderCard);
     brLbl->setFixedWidth(96);
     brLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px; font-weight: 700;"));
     m_brightSlider = new duoshared::TouchSlider(Qt::Horizontal, sliderCard);
@@ -2774,11 +2757,11 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     // Row 4: Active Game Status Banner + Logs button
     auto *bannerRow = new QHBoxLayout();
     bannerRow->setSpacing(8);
-    m_activeGameBanner = new QLabel(QStringLiteral("No active game — launch from Library to monitor live session."), w);
+    m_activeGameBanner = new QLabel(QStringLiteral("No active game"), w);
     m_activeGameBanner->setStyleSheet(QStringLiteral(
         "color: #94A3B8; background: #0A101B; border: 1px solid #1E293B; border-radius: 9px;"
         "padding: 6px 12px; font-size: 12px; font-weight: 600;"));
-    m_telLogsBtn = new QPushButton(QStringLiteral("📋 Logs"), w);
+    m_telLogsBtn = new QPushButton(QStringLiteral("Logs"), w);
     m_telLogsBtn->setMinimumHeight(34);
     m_telLogsBtn->setMaximumHeight(36);
     connect(m_telLogsBtn, &QPushButton::clicked, this, &SteamDeckWindow::showLogsDialog);
@@ -2792,12 +2775,12 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     auto *actRow = new QHBoxLayout();
     actRow->setSpacing(8);
 
-    m_darkTrackpadBtn = new QPushButton(QStringLiteral("🌙 Dark Trackpad"), w);
+    m_darkTrackpadBtn = new QPushButton(QStringLiteral("🌙 Dim Screen"), w);
     m_darkTrackpadBtn->setMinimumHeight(44);
     m_darkTrackpadBtn->setMaximumHeight(46);
     connect(m_darkTrackpadBtn, &QPushButton::clicked, this, &SteamDeckWindow::activateDarkTrackpad);
 
-    m_jumpTrackpadBtn = new QPushButton(QStringLiteral("🖱 Trackpad && Macros"), w);
+    m_jumpTrackpadBtn = new QPushButton(QStringLiteral("Trackpad"), w);
     m_jumpTrackpadBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_jumpTrackpadBtn->setMinimumHeight(44);
     m_jumpTrackpadBtn->setMaximumHeight(46);
@@ -2805,7 +2788,7 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
         setActiveTab(TabInGameTrackpad);
     });
 
-    m_forceExitBtn = new QPushButton(QStringLiteral("■ Force-Exit Game"), w);
+    m_forceExitBtn = new QPushButton(QStringLiteral("Exit Game"), w);
     m_forceExitBtn->setObjectName(QStringLiteral("DangerButton"));
     m_forceExitBtn->setMinimumHeight(44);
     m_forceExitBtn->setMaximumHeight(46);
@@ -2867,11 +2850,7 @@ QWidget *SteamDeckWindow::createInGameTrackpadPane() {
     clickRow->addWidget(m_rClickBtn, 3);
     leftCol->addLayout(clickRow);
 
-    m_uinputStatusLabel = new QLabel(m_inputBridge ? m_inputBridge->backendStatusText() : QString(), w);
-    m_uinputStatusLabel->setStyleSheet(QStringLiteral("color: #64748B; font-size: 11px; font-weight: 600;"));
-    leftCol->addWidget(m_uinputStatusLabel);
-
-    // Right: Dual-Page 3x3 PC Hotkey & Nav Macro Pad (System/Game + Nav/Keys!)
+    // Right: Dual-Page 3x3 Hotkey & Nav Macro Pad
     auto *rightCard = new QFrame(w);
     rightCard->setObjectName(QStringLiteral("CardFrame"));
     auto *rightCol = new QVBoxLayout(rightCard);
@@ -2880,15 +2859,15 @@ QWidget *SteamDeckWindow::createInGameTrackpadPane() {
 
     auto *mhRow = new QHBoxLayout();
     mhRow->setSpacing(6);
-    auto *mTitle = new QLabel(QStringLiteral("MACRO PAD"), rightCard);
+    auto *mTitle = new QLabel(QStringLiteral("MACROS"), rightCard);
     mTitle->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px; font-weight: 800;"));
 
-    m_macroPageToggleBtn = new QPushButton(QStringLiteral("Nav / Keys ▸"), rightCard);
+    m_macroPageToggleBtn = new QPushButton(QStringLiteral("Keys ▸"), rightCard);
     m_macroPageToggleBtn->setMinimumHeight(34);
     m_macroPageToggleBtn->setMaximumHeight(36);
     m_macroPageToggleBtn->setStyleSheet(QStringLiteral("padding: 2px 10px; font-size: 11px; font-weight: 700;"));
 
-    m_trackpadDarkBtn = new QPushButton(QStringLiteral("🌙 Dark"), rightCard);
+    m_trackpadDarkBtn = new QPushButton(QStringLiteral("🌙 Dim"), rightCard);
     m_trackpadDarkBtn->setMinimumHeight(34);
     m_trackpadDarkBtn->setMaximumHeight(36);
     m_trackpadDarkBtn->setStyleSheet(QStringLiteral("padding: 2px 10px; font-size: 11px; font-weight: 700;"));
@@ -2909,22 +2888,22 @@ QWidget *SteamDeckWindow::createInGameTrackpadPane() {
         {"Esc", "esc", false},
         {"Tab", "tab", false},
         {"Enter", "enter", false},
-        {"F5 Save", "f5", false},
-        {"F9 Load", "f9", false},
+        {"F5", "f5", false},
+        {"F9", "f9", false},
         {"Space", "space", false},
         {"Shift+Tab", "shift+tab", false},
         {"Alt+F4", "alt+f4", false},
-        {"⌨ OSK", "osk", true},
+        {"⌨ Keys", "osk", true},
     };
     static const MacroSpec kPage2[9] = {
-        {"I (Inv)", "i", false},
-        {"↑ Up", "up", false},
-        {"M (Map)", "m", false},
-        {"← Left", "left", false},
-        {"E (Use)", "e", false},
-        {"→ Right", "right", false},
+        {"I", "i", false},
+        {"↑", "up", false},
+        {"M", "m", false},
+        {"←", "left", false},
+        {"E", "e", false},
+        {"→", "right", false},
         {"PgUp", "pgup", false},
-        {"↓ Down", "down", false},
+        {"↓", "down", false},
         {"PgDn", "pgdn", false},
     };
 
@@ -2948,10 +2927,12 @@ QWidget *SteamDeckWindow::createInGameTrackpadPane() {
                     duoshared::DuoHaptics::instance().playTick();
                 if (isOsk) {
                     duoshared::DuoOskWatcher::toggleOsk();
-                    m_macroFeedbackLabel->setText(QStringLiteral("Toggled On-Screen Keyboard"));
+                    m_macroFeedbackLabel->setText(QStringLiteral("Keyboard"));
+                    m_macroFeedbackLabel->show();
                 } else if (m_inputBridge) {
                     m_inputBridge->sendMacro(code);
-                    m_macroFeedbackLabel->setText(QStringLiteral("Sent macro: %1").arg(code.toUpper()));
+                    m_macroFeedbackLabel->setText(QStringLiteral("Sent: %1").arg(code.toUpper()));
+                    m_macroFeedbackLabel->show();
                 }
             });
             if (trackInPrimaryList)
@@ -2966,12 +2947,13 @@ QWidget *SteamDeckWindow::createInGameTrackpadPane() {
     connect(m_macroPageToggleBtn, &QPushButton::clicked, this, [this]() {
         const int next = (m_macroPages->currentIndex() + 1) % 2;
         m_macroPages->setCurrentIndex(next);
-        m_macroPageToggleBtn->setText(next == 0 ? QStringLiteral("Nav / Keys ▸") : QStringLiteral("◂ Game Macros"));
+        m_macroPageToggleBtn->setText(next == 0 ? QStringLiteral("Keys ▸") : QStringLiteral("◂ Macros"));
     });
     rightCol->addWidget(m_macroPages, 1);
 
-    m_macroFeedbackLabel = new QLabel(QStringLiteral("Tap any macro to send directly to DSI-1 game."), rightCard);
+    m_macroFeedbackLabel = new QLabel(rightCard);
     m_macroFeedbackLabel->setStyleSheet(QStringLiteral("color: #66C0F4; font-size: 11px; font-weight: 600;"));
+    m_macroFeedbackLabel->hide();
     rightCol->addWidget(m_macroFeedbackLabel);
 
     split->addLayout(leftCol, 11);
@@ -3039,8 +3021,6 @@ void SteamDeckWindow::setActiveTab(DeckTab tab) {
         refreshSettingsUi();
     else if (tab == TabInGameTelemetry)
         updateLiveTelemetry();
-    else if (tab == TabInGameTrackpad && m_uinputStatusLabel && m_inputBridge)
-        m_uinputStatusLabel->setText(m_inputBridge->backendStatusText());
 
     updateTelemetryTimerGating();
 }
@@ -3140,7 +3120,7 @@ void SteamDeckWindow::onSelectedGameChanged() {
             m_primaryActionBtn->setText(QStringLiteral("▶ Play"));
             m_primaryActionBtn->setEnabled(true);
         } else {
-            m_primaryActionBtn->setText(QStringLiteral("⬇ Install Depot"));
+            m_primaryActionBtn->setText(QStringLiteral("⬇ Install"));
             m_primaryActionBtn->setEnabled(g->appId > 0);
         }
     }
@@ -3177,7 +3157,7 @@ void SteamDeckWindow::refreshTuningFields() {
     const SteamGameEntry *g = m_selectedGameId.isEmpty() ? nullptr : m_lib->findById(m_selectedGameId);
     const GameLaunchConfig cfg = g ? g->launchCfg : m_lib->config().globalDefaultLaunch;
 
-    m_tuningHeaderLabel->setText(g ? g->title : QStringLiteral("Global Default SM6125 Profile"));
+    m_tuningHeaderLabel->setText(g ? g->title : QStringLiteral("Default Profile"));
 
     const PeArch arch = (g && g->binaryProfile.valid) ? g->binaryProfile.arch : cfg.detectedArch;
     if (g && g->binaryProfile.valid) {
@@ -3187,8 +3167,7 @@ void SteamDeckWindow::refreshTuningFields() {
         m_tuningPePill->setText(peArchLabel(arch));
         m_tuningPePill->show();
     } else {
-        m_tuningPePill->setText(QStringLiteral("No Binary Profile"));
-        m_tuningPePill->show();
+        m_tuningPePill->hide();
     }
 
     // Honest Win64 CPU labeling: Hangover 11.16 routes ALL Win64 PEs via FEX ARM64EC!
@@ -3253,8 +3232,6 @@ void SteamDeckWindow::refreshTuningFields() {
 
     m_verifyGameBtn->setEnabled(g && g->appId > 0 && g->installed);
     m_snapshotNowBtn->setEnabled(g && g->installed);
-    m_prefixInfoLabel->setText(QStringLiteral("Prefix: %1")
-                                   .arg(g ? resolvePrefixDirForGame(*g, m_lib->config()) : m_lib->config().prefixesRoot));
     refreshSnapshotStatusForSelected();
 }
 
@@ -3262,21 +3239,21 @@ void SteamDeckWindow::refreshSnapshotStatusForSelected() {
     if (!m_tabBuilt[TabTuning] || !m_snapshotStatusLabel)
         return;
     if (m_selectedGameId.isEmpty()) {
-        m_snapshotStatusLabel->setText(QStringLiteral("Save Snapshots: --"));
+        m_snapshotStatusLabel->setText(QStringLiteral("Save Backups: --"));
         if (m_restoreSnapBtn)
             m_restoreSnapBtn->setEnabled(false);
         return;
     }
     const auto snaps = SaveSnapshotter::listSnapshots(m_selectedGameId);
     if (snaps.isEmpty()) {
-        m_snapshotStatusLabel->setText(QStringLiteral("Save Snapshots: 0 saved"));
+        m_snapshotStatusLabel->setText(QStringLiteral("Save Backups: 0"));
         if (m_restoreSnapBtn)
             m_restoreSnapBtn->setEnabled(false);
     } else {
         const auto &latest = snaps.first();
-        m_snapshotStatusLabel->setText(QStringLiteral("Save Snapshots: %1 (latest %2 · %3)")
+        m_snapshotStatusLabel->setText(QStringLiteral("Save Backups: %1 (%2)")
                                            .arg(snaps.size())
-                                           .arg(latest.reason, formatSizeBytes(latest.sizeBytes)));
+                                           .arg(formatSizeBytes(latest.sizeBytes)));
         if (m_restoreSnapBtn)
             m_restoreSnapBtn->setEnabled(true);
     }
@@ -3289,25 +3266,25 @@ void SteamDeckWindow::triggerSaveSnapshotAsync(const SteamGameEntry &game, const
     const QString pfx = resolvePrefixDirForGame(game, cfg);
     if (!QDir(pfx).exists()) {
         if (showToastOnDone && m_stage)
-            m_stage->showToast(QStringLiteral("No Wine prefix yet to snapshot"), 2000);
+            m_stage->showToast(QStringLiteral("No save folder yet"), 2000);
         return;
     }
 
     QPointer<SteamDeckWindow> self(this);
     SaveSnapshotter::createSnapshotAsync(
         game.id, game.appId, pfx, reason, cfg.maxSnapshotsPerGame,
-        [self, showToastOnDone, reason](const SaveSnapshotMeta &meta, bool dedupSkipped, const QString &error) {
+        [self, showToastOnDone](const SaveSnapshotMeta &meta, bool dedupSkipped, const QString &error) {
             if (!self)
                 return;
             if (self->m_tabBuilt[TabTuning])
                 self->refreshSnapshotStatusForSelected();
             if (showToastOnDone && self->m_stage) {
                 if (!error.isEmpty())
-                    self->m_stage->showToast(QStringLiteral("Snapshot failed: %1").arg(error), 2600);
+                    self->m_stage->showToast(QStringLiteral("Backup failed: %1").arg(error), 2600);
                 else if (dedupSkipped)
-                    self->m_stage->showToast(QStringLiteral("Saves unchanged — snapshot up to date"), 2000);
+                    self->m_stage->showToast(QStringLiteral("Saves up to date"), 2000);
                 else
-                    self->m_stage->showToast(QStringLiteral("Saved %1 snapshot (%2)").arg(reason, formatSizeBytes(meta.sizeBytes)), 2200);
+                    self->m_stage->showToast(QStringLiteral("Save backup created (%1)").arg(formatSizeBytes(meta.sizeBytes)), 2200);
             }
         });
 }
@@ -3350,19 +3327,19 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
         globalCfg.globalDefaultLaunch = cfg;
         m_lib->setConfig(globalCfg);
         if (m_stage)
-            m_stage->showToast(QStringLiteral("Saved global SM6125 default profile"), 2000);
+            m_stage->showToast(QStringLiteral("Saved default profile"), 2000);
     }
 }
 
 void SteamDeckWindow::showLogsDialog() {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("DuoSteam Launch & Crash Diagnostics"));
+    dlg.setWindowTitle(QStringLiteral("Launch Logs"));
     dlg.resize(std::min(760, width() - 20), std::min(460, height() - 20));
     auto *lay = new QVBoxLayout(&dlg);
     lay->setContentsMargins(12, 10, 12, 10);
     lay->setSpacing(8);
 
-    auto *lbl = new QLabel(QStringLiteral("Live 64 KB Diagnostic Ring Buffer (stdout + stderr)"), &dlg);
+    auto *lbl = new QLabel(QStringLiteral("Recent Output"), &dlg);
     lbl->setStyleSheet(QStringLiteral("color: #66C0F4; font-size: 13px; font-weight: 800;"));
     lay->addWidget(lbl);
 
@@ -3373,15 +3350,98 @@ void SteamDeckWindow::showLogsDialog() {
         "QPlainTextEdit { background: #070B12; color: #CBD5E1; border: 1px solid #263248;"
         "border-radius: 8px; font-family: monospace; font-size: 11px; }"));
     const QString logs = recentLaunchLogs();
-    edit->setPlainText(logs.isEmpty() ? QStringLiteral("(No launch output captured yet.)") : logs);
+    edit->setPlainText(logs.isEmpty() ? QStringLiteral("No logs yet.") : logs);
     edit->moveCursor(QTextCursor::End);
     lay->addWidget(edit, 1);
 
     auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
-    closeBtn->setMinimumHeight(42);
+    closeBtn->setMinimumHeight(44);
     connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
     lay->addWidget(closeBtn);
     dlg.exec();
+}
+
+std::unique_ptr<QDialog> SteamDeckWindow::createAboutDialog() {
+    auto dlg = std::make_unique<QDialog>(this);
+    dlg->setWindowTitle(QStringLiteral("About DuoSteam"));
+    const int dlgW = std::min(680, std::max(460, width() - 40));
+    const int dlgH = std::min(440, std::max(340, height() - 36));
+    dlg->resize(dlgW, dlgH);
+
+    const duoshared::ThemeMode mode = duoshared::parseThemeMode(
+        m_lib ? m_lib->config().themeMode : QStringLiteral("amoled"));
+    dlg->setStyleSheet(duoshared::duoAppStyleSheet(mode, QString::fromLatin1(kAccentHex),
+                                                   QString::fromLatin1(kPrimaryBgHex),
+                                                   QString::fromLatin1(kPrimaryHoverHex)));
+
+    auto *lay = new QVBoxLayout(dlg.get());
+    lay->setContentsMargins(16, 14, 16, 14);
+    lay->setSpacing(10);
+
+    auto *scroll = new QScrollArea(dlg.get());
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *content = new QWidget(scroll);
+    content->setObjectName(QStringLiteral("ScrollContent"));
+    auto *cLay = new QVBoxLayout(content);
+    cLay->setContentsMargins(2, 2, 6, 2);
+    cLay->setSpacing(10);
+
+    auto *titleLbl = new QLabel(QStringLiteral("DuoSteam %1").arg(QStringLiteral(DUOSTEAM_VERSION)), content);
+    titleLbl->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 20px; font-weight: 800;"));
+    cLay->addWidget(titleLbl);
+
+    auto *summaryLbl = new QLabel(
+        QStringLiteral("Dual-screen PC and Steam game launcher with integrated companion controls."),
+        content);
+    summaryLbl->setWordWrap(true);
+    summaryLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 13px;"));
+    cLay->addWidget(summaryLbl);
+
+    auto *techCard = new QFrame(content);
+    techCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *tLay = new QVBoxLayout(techCard);
+    tLay->setContentsMargins(12, 10, 12, 10);
+    tLay->setSpacing(6);
+
+    auto *techHeading = new QLabel(QStringLiteral("Technical Details"), techCard);
+    techHeading->setStyleSheet(QStringLiteral("color: #66C0F4; font-size: 13px; font-weight: 800;"));
+    tLay->addWidget(techHeading);
+
+    auto *techBody = new QLabel(
+        QStringLiteral(
+            "• Native Qt6 / C++20 dual-screen architecture (zero Electron) for Wayland DSI-1 + DP-1\n"
+            "• Passwordless Steam QR authentication (IAuthenticationService) stored in a 0600 AES-256-GCM local session vault\n"
+            "• Indexed SQLite WAL library database and persistent headless DepotDownloader queue with lid-closed keep-awake\n"
+            "• Compatibility stack: Hangover / FEX ARM64EC (Win64), Box64 (Win32 / Linux x64), DXVK-Sarek, DXVK 2, and WineD3D (Turnip Vulkan / Freedreno GL)\n"
+            "• Static PE/ELF binary auto-profiler, hardlink Wine prefixes, pre-warmed wineserver, Goldberg (gbe_fork) Steam shim, and Steamless .bind support\n"
+            "• Content-addressed Zstd save snapshots with SHA-256 deduplication\n"
+            "• Kernel uinput virtual PC trackpad and non-blocking hotkey macros, MangoHud FPS telemetry, aw86927 LRA haptics, and duo-gamemode Cortex-A73 boost"),
+        techCard);
+    techBody->setWordWrap(true);
+    techBody->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px; line-height: 1.4;"));
+    tLay->addWidget(techBody);
+    cLay->addWidget(techCard);
+    cLay->addStretch(1);
+
+    scroll->setWidget(content);
+    lay->addWidget(scroll, 1);
+
+    auto *closeBtn = new QPushButton(QStringLiteral("Close"), dlg.get());
+    closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    closeBtn->setMinimumHeight(44);
+    connect(closeBtn, &QPushButton::clicked, dlg.get(), &QDialog::accept);
+    lay->addWidget(closeBtn);
+
+    return dlg;
+}
+
+void SteamDeckWindow::showAboutDialog() {
+    auto dlg = createAboutDialog();
+    dlg->exec();
 }
 
 // ---------------------------------------------------------------------------
@@ -3393,14 +3453,18 @@ void SteamDeckWindow::refreshDownloadsList() {
         return;
 
     const bool ka = m_authDepot->keepAwakeActive();
-    m_keepAwakePill->setText(ka ? QStringLiteral("🔒 Lid-Closed Wi-Fi KeepAwake: ACTIVE")
-                                : QStringLiteral("Lid-Closed Wi-Fi KeepAwake: Standby"));
+    m_keepAwakePill->setText(ka ? QStringLiteral("Keep-Awake: Active")
+                                : QStringLiteral("Keep-Awake: Standby"));
     m_keepAwakePill->setStyleSheet(ka ? QStringLiteral("color: #86EFAC; background: rgba(34,197,94,0.18); border: 1px solid #22C55E; border-radius: 9px; padding: 5px 10px; font-size: 12px; font-weight: 800;")
                                       : QStringLiteral("color: #94A3B8; background: #0B111C; border: 1px solid #263248; border-radius: 9px; padding: 5px 10px; font-size: 12px; font-weight: 700;"));
 
     const QString bin = m_authDepot->resolveDepotDownloaderBinary();
-    m_downloaderBinPill->setText(bin.isEmpty() ? QStringLiteral("Downloader: Not Installed")
-                                               : QStringLiteral("Engine: %1").arg(QFileInfo(bin).fileName()));
+    if (bin.isEmpty()) {
+        m_downloaderBinPill->setText(QStringLiteral("Downloader Missing"));
+        m_downloaderBinPill->show();
+    } else {
+        m_downloaderBinPill->hide();
+    }
 
     const QString prevId = m_downloadList->currentItem() ? m_downloadList->currentItem()->data(Qt::UserRole).toString() : QString();
     m_downloadList->clear();
@@ -3410,9 +3474,8 @@ void SteamDeckWindow::refreshDownloadsList() {
     int restoreRow = 0;
     for (int i = 0; i < q.size(); ++i) {
         const auto &job = q[i];
-        QString line = QStringLiteral("[%1] %2  (AppID %3) — %4%")
+        QString line = QStringLiteral("[%1] %2 — %3%")
                            .arg(job.status.toUpper(), job.title)
-                           .arg(job.appId)
                            .arg(job.progressPct, 0, 'f', 1);
         if (job.speedMBps > 0.05)
             line += QStringLiteral(" · %1 MB/s").arg(job.speedMBps, 0, 'f', 1);
@@ -3436,8 +3499,8 @@ void SteamDeckWindow::refreshDownloadsList() {
         m_downloadList->setCurrentRow(restoreRow);
     if (!hasActive) {
         m_activeDlProgress->setValue(0);
-        m_activeDlProgress->setFormat(q.isEmpty() ? QStringLiteral("Download queue empty")
-                                                  : QStringLiteral("Idle (%1 job(s) in list)").arg(q.size()));
+        m_activeDlProgress->setFormat(q.isEmpty() ? QStringLiteral("No downloads")
+                                                  : QStringLiteral("Idle (%1 queued)").arg(q.size()));
     }
 }
 
@@ -3448,17 +3511,15 @@ void SteamDeckWindow::refreshSettingsUi() {
     const SteamAccountState acc = m_lib->account();
     const DuoSteamConfig cfg = m_lib->config();
 
-    m_sessionPersonaLabel->setText(QStringLiteral("%1  (%2)")
-                                       .arg(acc.displayName(),
-                                            acc.steamId64.isEmpty() ? QStringLiteral("QR Auth") : acc.steamId64));
+    m_sessionPersonaLabel->setText(acc.displayName().isEmpty() ? QStringLiteral("Steam Account") : acc.displayName());
 
     if (acc.offlineCachedSession) {
-        m_sessionStatusPill->setText(QStringLiteral("● Offline · Cached Session Vault"));
+        m_sessionStatusPill->setText(QStringLiteral("● Offline"));
         m_sessionStatusPill->setStyleSheet(QStringLiteral(
             "color: #FCD34D; background: rgba(245,158,11,0.16); border: 1px solid #F59E0B;"
             "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"));
     } else {
-        m_sessionStatusPill->setText(QStringLiteral("● Online · Encrypted QR Session"));
+        m_sessionStatusPill->setText(QStringLiteral("● Online"));
         m_sessionStatusPill->setStyleSheet(QStringLiteral(
             "color: #86EFAC; background: rgba(34,197,94,0.16); border: 1px solid #22C55E;"
             "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"));
@@ -3471,7 +3532,7 @@ void SteamDeckWindow::refreshSettingsUi() {
     {
         const QSignalBlocker bSd(m_sdRootCombo);
         m_sdRootCombo->clear();
-        m_sdRootCombo->addItem(QStringLiteral("Internal eMMC (Default)"), QString());
+        m_sdRootCombo->addItem(QStringLiteral("Internal Storage"), QString());
         const QStringList sdRoots = SteamLibrary::detectMountedSdRoots();
         int selIdx = 0;
         for (const QString &root : sdRoots) {
@@ -3491,8 +3552,7 @@ void SteamDeckWindow::refreshSettingsUi() {
     }
 
     const qint64 activeFree = SteamAuthDepotManager::freeBytesForPath(cfg.activeInstallRoot());
-    m_storageFreeLabel->setText(QStringLiteral("Active Root: %1  ·  %2 free")
-                                    .arg(cfg.activeInstallRoot(), formatSizeBytes(activeFree)));
+    m_storageFreeLabel->setText(QStringLiteral("%1 free").arg(formatSizeBytes(activeFree)));
 
     {
         const QSignalBlocker b1(m_useSdCheck);
@@ -3902,23 +3962,21 @@ void SteamDeckWindow::updateLiveTelemetry() {
         m_telFpsSub->setText(QStringLiteral("Ready"));
     }
 
-    m_telCpuVal->setText(t.cpuTempC > 0 ? QStringLiteral("%1°C").arg(t.cpuTempC) : QStringLiteral("SM6125"));
-    m_telCpuSub->setText(QStringLiteral("A73 %1 · A53 %2 MHz").arg(t.cpuA73Mhz).arg(t.cpuA53Mhz));
+    m_telCpuVal->setText(t.cpuTempC > 0 ? QStringLiteral("%1°C").arg(t.cpuTempC) : QStringLiteral("--"));
+    m_telCpuSub->setText(QStringLiteral("%1 / %2 MHz").arg(t.cpuA73Mhz).arg(t.cpuA53Mhz));
 
     m_telGpuVal->setText(t.gpuMhz > 0
                              ? (t.gpuTempC > 0 ? QStringLiteral("%1 MHz · %2°C").arg(t.gpuMhz).arg(t.gpuTempC)
                                                : QStringLiteral("%1 MHz").arg(t.gpuMhz))
-                             : QStringLiteral("Adreno 610"));
-    m_telGpuSub->setText(isGameRunning() ? graphicsBackendKey(m_runningGame.launchCfg.graphicsBackend)
-                                         : QStringLiteral("Turnip / GL 4.6"));
+                             : QStringLiteral("--"));
+    m_telGpuSub->setText(isGameRunning() ? graphicsBackendLabel(m_runningGame.launchCfg.graphicsBackend)
+                                         : QStringLiteral("Ready"));
 
     const double ramUsedGb = static_cast<double>(t.ramUsedMb) / 1024.0;
     const double ramTotGb = std::max(0.1, static_cast<double>(t.ramTotalMb) / 1024.0);
-    const double zramGb = static_cast<double>(t.zramUsedMb) / 1024.0;
-    m_telRamVal->setText(QStringLiteral("%1/%2G · Z:%3G")
+    m_telRamVal->setText(QStringLiteral("%1 / %2 GB")
                              .arg(ramUsedGb, 0, 'f', 1)
-                             .arg(ramTotGb, 0, 'f', 1)
-                             .arg(zramGb, 0, 'f', 1));
+                             .arg(ramTotGb, 0, 'f', 1));
     const int pct = std::clamp(static_cast<int>((100.0 * ramUsedGb) / ramTotGb), 0, 100);
     m_telRamBar->setValue(pct);
 
@@ -3931,7 +3989,7 @@ void SteamDeckWindow::updateLiveTelemetry() {
         if (m_stage)
             m_stage->showRunningOverlay(m_runningGame, t, secs);
     } else {
-        m_activeGameBanner->setText(QStringLiteral("No active game — launch a title from Library."));
+        m_activeGameBanner->setText(QStringLiteral("No active game"));
     }
 }
 

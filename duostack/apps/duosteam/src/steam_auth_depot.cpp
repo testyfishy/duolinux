@@ -816,7 +816,7 @@ void SteamAuthDepotManager::restoreOrValidateSession() {
         wipeSessionVaultAndMemory();
         SteamAccountState empty;
         m_lib->setAccount(empty);
-        Q_EMIT sessionExpired(QStringLiteral("Steam session expired — scan QR to sign in again."));
+        Q_EMIT sessionExpired(QStringLiteral("Session expired. Sign in again."));
         Q_EMIT signedOut();
         return;
     }
@@ -876,7 +876,7 @@ void SteamAuthDepotManager::beginQrAuth() {
     body.addQueryItem(QStringLiteral("input_protobuf_encoded"), QString::fromLatin1(reqPb.toBase64()));
     const QByteArray postData = body.toString(QUrl::FullyEncoded).toUtf8();
 
-    Q_EMIT authStatusChanged(false, QStringLiteral("Requesting Steam QR session..."));
+    Q_EMIT authStatusChanged(false, QStringLiteral("Connecting..."));
 
     QNetworkReply *reply = m_nam->post(req, postData);
     QPointer<SteamAuthDepotManager> self(this);
@@ -891,7 +891,7 @@ void SteamAuthDepotManager::beginQrAuth() {
 
         if (netErr != QNetworkReply::NoError || raw.isEmpty()) {
             self->m_qrAuthActive = false;
-            Q_EMIT self->authStatusChanged(false, QStringLiteral("Steam QR request failed: %1").arg(errStr));
+            Q_EMIT self->authStatusChanged(false, QStringLiteral("Sign-in failed: %1").arg(errStr));
             return;
         }
 
@@ -933,7 +933,7 @@ void SteamAuthDepotManager::beginQrAuth() {
 
         if (ch.challengeUrl.isEmpty() || ch.clientId == 0) {
             self->m_qrAuthActive = false;
-            Q_EMIT self->authStatusChanged(false, QStringLiteral("Steam returned an invalid QR challenge."));
+            Q_EMIT self->authStatusChanged(false, QStringLiteral("Invalid QR response."));
             return;
         }
 
@@ -941,7 +941,7 @@ void SteamAuthDepotManager::beginQrAuth() {
         self->m_activeChallenge = ch;
         self->m_qrPollTimer->start(static_cast<int>(std::round(ch.pollIntervalSec * 1000.0)));
         Q_EMIT self->qrChallengeReady(ch);
-        Q_EMIT self->authStatusChanged(false, QStringLiteral("Scan QR code in Steam Mobile App"));
+        Q_EMIT self->authStatusChanged(false, QString());
     });
 }
 
@@ -968,7 +968,7 @@ void SteamAuthDepotManager::pollQrAuthStatus() {
         }
         cancelQrAuth();
         Q_EMIT qrChallengeExpired();
-        Q_EMIT authStatusChanged(false, QStringLiteral("QR code expired — tap Refresh QR to try again."));
+        Q_EMIT authStatusChanged(false, QStringLiteral("QR code expired"));
         return;
     }
 
@@ -1147,9 +1147,9 @@ void SteamAuthDepotManager::refreshAccessTokenAsync(bool isStartupValidation) {
             self->wipeSessionVaultAndMemory();
             SteamAccountState empty;
             self->m_lib->setAccount(empty);
-            Q_EMIT self->sessionExpired(QStringLiteral("Steam session revoked or expired — scan QR to sign in."));
+            Q_EMIT self->sessionExpired(QStringLiteral("Session expired. Sign in again."));
             Q_EMIT self->signedOut();
-            Q_EMIT self->authStatusChanged(false, QStringLiteral("Session expired — please sign in via QR."));
+            Q_EMIT self->authStatusChanged(false, QStringLiteral("Session expired"));
             return;
         }
 
@@ -1261,7 +1261,7 @@ void SteamAuthDepotManager::signOut() {
         m_lib->setAccount(empty);
     }
     Q_EMIT signedOut();
-    Q_EMIT authStatusChanged(false, QStringLiteral("Signed out of Steam."));
+    Q_EMIT authStatusChanged(false, QStringLiteral("Signed out"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1271,12 +1271,12 @@ void SteamAuthDepotManager::syncOwnedLibrary() {
     if (!m_lib || m_syncInFlight)
         return;
     if (!isSignedIn()) {
-        Q_EMIT librarySyncFinished(false, 0, QStringLiteral("Sign in with Steam QR to sync your library."));
+        Q_EMIT librarySyncFinished(false, 0, QStringLiteral("Sign in to sync library."));
         return;
     }
     const SteamAccountState acc = m_lib->account();
     if (acc.steamId64.trimmed().isEmpty()) {
-        Q_EMIT librarySyncFinished(false, 0, QStringLiteral("Missing SteamID64 in active QR session."));
+        Q_EMIT librarySyncFinished(false, 0, QStringLiteral("Session incomplete."));
         return;
     }
     m_syncInFlight = true;
@@ -1329,13 +1329,13 @@ void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt) {
         self->m_syncInFlight = false;
 
         if (netErr != QNetworkReply::NoError || (httpCode >= 400)) {
-            Q_EMIT self->librarySyncFinished(false, 0, QStringLiteral("Steam library sync failed: %1").arg(errStr));
+            Q_EMIT self->librarySyncFinished(false, 0, QStringLiteral("Sync failed: %1").arg(errStr));
             return;
         }
 
         const QJsonDocument doc = QJsonDocument::fromJson(payload);
         if (!doc.isObject()) {
-            Q_EMIT self->librarySyncFinished(false, 0, QStringLiteral("Steam API returned invalid JSON."));
+            Q_EMIT self->librarySyncFinished(false, 0, QStringLiteral("Invalid response."));
             return;
         }
 
@@ -1359,7 +1359,7 @@ void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt) {
             g.playtimeMinutes = o.value(QStringLiteral("playtime_forever")).toVariant().toLongLong();
             g.lastPlayedEpoch = o.value(QStringLiteral("rtime_last_played")).toVariant().toLongLong();
             g.compatTier = inferCompatTier(appId, name);
-            g.compatNotes = QStringLiteral("Steam AppID %1").arg(appId);
+            g.compatNotes.clear();
             g.boxArtUrl = QStringLiteral("%1/%2/library_600x900.jpg").arg(cdnBase).arg(appId);
             g.heroArtUrl = QStringLiteral("%1/%2/library_hero.jpg").arg(cdnBase).arg(appId);
             parsed.append(g);
@@ -1823,7 +1823,7 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
     if (bin.isEmpty() || !QFileInfo::exists(bin)) {
         m_queue[nextIdx].status = QStringLiteral("failed");
         m_queue[nextIdx].errorCode = QStringLiteral("binary_missing");
-        m_queue[nextIdx].errorMsg = QStringLiteral("DepotDownloader binary not found.");
+        m_queue[nextIdx].errorMsg = QStringLiteral("Downloader not available.");
         persistJob(m_queue[nextIdx]);
         const quint32 appId = m_queue[nextIdx].appId;
         const QString err = m_queue[nextIdx].errorMsg;
@@ -1840,7 +1840,7 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
         if (freeB >= 0 && freeB < kMinFreeBytes) {
             m_queue[nextIdx].status = QStringLiteral("failed");
             m_queue[nextIdx].errorCode = QStringLiteral("disk_full");
-            m_queue[nextIdx].errorMsg = QStringLiteral("Insufficient free storage (< 512 MB available).");
+            m_queue[nextIdx].errorMsg = QStringLiteral("Not enough free storage.");
             persistJob(m_queue[nextIdx]);
             const quint32 appId = m_queue[nextIdx].appId;
             const QString err = m_queue[nextIdx].errorMsg;
@@ -1951,7 +1951,7 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
                             const int backoffMs = (attempt == 1) ? 3000 : ((attempt == 2) ? 10000 : 30000);
                             self->m_queue[idx].status = QStringLiteral("queued");
                             self->m_queue[idx].speedMBps = 0.0;
-                            self->m_queue[idx].errorMsg = QStringLiteral("Transient failure — retrying (%1/3)...").arg(attempt);
+                            self->m_queue[idx].errorMsg = QStringLiteral("Retrying (%1/3)...").arg(attempt);
                             self->persistJob(self->m_queue[idx]);
                             Q_EMIT self->queueChanged();
                             QTimer::singleShot(backoffMs, self.data(), [self]() {
@@ -1965,7 +1965,7 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
                         self->m_queue[idx].speedMBps = 0.0;
                         self->m_queue[idx].etaSeconds = -1;
                         if (self->m_queue[idx].errorMsg.isEmpty())
-                            self->m_queue[idx].errorMsg = QStringLiteral("DepotDownloader exited with code %1").arg(exitCode);
+                            self->m_queue[idx].errorMsg = QStringLiteral("Download failed (code %1)").arg(exitCode);
                         self->m_queue[idx].updatedEpochMs = QDateTime::currentMSecsSinceEpoch();
                         self->persistJob(self->m_queue[idx]);
 
@@ -2037,17 +2037,17 @@ void SteamAuthDepotManager::parseDownloaderOutputLine(const QString &line) {
         line.contains(QLatin1String("InvalidPassword"), Qt::CaseInsensitive) ||
         line.contains(QLatin1String("Expired"), Qt::CaseInsensitive)) {
         m_queue[idx].errorCode = QStringLiteral("token_rejected");
-        m_queue[idx].errorMsg = QStringLiteral("Steam session token rejected — re-scan QR code in Account.");
+        m_queue[idx].errorMsg = QStringLiteral("Session expired. Sign in again.");
         Q_EMIT sessionExpired(m_queue[idx].errorMsg);
     } else if (line.contains(QLatin1String("No subscription"), Qt::CaseInsensitive) ||
                line.contains(QLatin1String("not owned"), Qt::CaseInsensitive) ||
                line.contains(QLatin1String("App does not have"), Qt::CaseInsensitive)) {
         m_queue[idx].errorCode = QStringLiteral("no_subscription");
-        m_queue[idx].errorMsg = QStringLiteral("This Steam account does not own a downloadable Windows depot for this game.");
+        m_queue[idx].errorMsg = QStringLiteral("Game unavailable for this account.");
     } else if (line.contains(QLatin1String("No space left"), Qt::CaseInsensitive) ||
                line.contains(QLatin1String("Disk full"), Qt::CaseInsensitive)) {
         m_queue[idx].errorCode = QStringLiteral("disk_full");
-        m_queue[idx].errorMsg = QStringLiteral("Storage full — free up space or switch install root to microSD.");
+        m_queue[idx].errorMsg = QStringLiteral("Storage full.");
     }
 
     static const QRegularExpression pctRe(QStringLiteral(R"((\d{1,3}(?:\.\d{1,2})?)\s*%)"));

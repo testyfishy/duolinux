@@ -455,6 +455,8 @@ private:
     QLabel *m_settingsScreenLabel = nullptr;
     QLabel *m_settingsAcctLabel = nullptr;
     QLabel *m_settingsSavedLabel = nullptr;
+    QPushButton *m_aboutBtn = nullptr;
+    QString m_screenSummary;
 
     // Kavita data state
     QVector<KavitaLibrary> m_libraries;
@@ -593,6 +595,7 @@ private:
     void presentMigrationCandidatesDialog();
     void applyMigrationToTarget(const KavitaSeries &target);
     void finalizeMigrationWithChapters(const KavitaSeries &series, QVector<KavitaChapter> chapters);
+    void showAboutDialog();
 };
 
 } // namespace duomanga

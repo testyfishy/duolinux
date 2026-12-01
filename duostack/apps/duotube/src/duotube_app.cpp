@@ -16,6 +16,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -142,7 +143,7 @@ void TubeStageWindow::buildUi() {
     connect(m_header, &duoshared::DuoHeaderBar::quitClicked, this, &TubeStageWindow::quitRequested);
     lay->addWidget(m_header);
 
-    m_bannerLabel = new QLabel(QStringLiteral("Select a video or track below, or search from the bottom player."), mainPage);
+    m_bannerLabel = new QLabel(QStringLiteral("Home"), mainPage);
     m_bannerLabel->setObjectName(QStringLiteral("SecondaryText"));
     lay->addWidget(m_bannerLabel);
 
@@ -864,7 +865,7 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
                 m_stage->setQueue({}, -1);
             }
             TubeConfigStore::saveQueue({}, 0);
-            m_titleLabel->setText(QStringLiteral("Ready to Play"));
+            m_titleLabel->setText(QStringLiteral("Ready"));
             m_artistLabel->setText(QStringLiteral("Queue cleared"));
         });
         connect(m_stage, &TubeStageWindow::saveQueueAsPlaylistRequested, this, [this](const QString &rawName) {
@@ -1015,16 +1016,16 @@ QWidget *TubeDeckWindow::createSetupPage() {
     s0Lay->setContentsMargins(20, 16, 20, 16);
     s0Lay->setSpacing(10);
 
-    auto *s0Title = new QLabel(QStringLiteral("Step 1 of 2  ·  YouTube Source"), step0);
+    auto *s0Title = new QLabel(QStringLiteral("YouTube Source"), step0);
     s0Title->setObjectName(QStringLiteral("SectionHeading"));
     auto *s0Hint = new QLabel(
-        QStringLiteral("Enter Piped / Invidious / Companion URL(s) (comma-separated for failover), or use upstream local yt-dlp."),
+        QStringLiteral("Enter server address or use built-in mode."),
         step0);
     s0Hint->setObjectName(QStringLiteral("SecondaryText"));
     s0Hint->setWordWrap(true);
 
     m_serverEdit = new QLineEdit(step0);
-    m_serverEdit->setPlaceholderText(QStringLiteral("pipedapi.example.com, fallback.example.com"));
+    m_serverEdit->setPlaceholderText(QStringLiteral("server.example.com"));
     QStringList allServers;
     if (!m_cfg.serverUrl.trimmed().isEmpty())
         allServers.append(m_cfg.serverUrl.trimmed());
@@ -1038,16 +1039,16 @@ QWidget *TubeDeckWindow::createSetupPage() {
 
     auto *upstreamRow = new QHBoxLayout();
     upstreamRow->setSpacing(8);
-    m_upstreamStatusLabel = new QLabel(QStringLiteral("Upstream backend: checking..."), step0);
+    m_upstreamStatusLabel = new QLabel(QStringLiteral("Built-in engine: checking…"), step0);
     m_upstreamStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
-    m_updateUpstreamBtn = new QPushButton(QStringLiteral("↻ Update Upstream"), step0);
+    m_updateUpstreamBtn = new QPushButton(QStringLiteral("↻ Update Engine"), step0);
     m_updateUpstreamBtn->setMinimumHeight(38);
     m_updateUpstreamBtn->setEnabled(TubeClient::isYtDlpAvailable());
     connect(m_updateUpstreamBtn, &QPushButton::clicked, this, [this]() {
         if (!m_client)
             return;
         m_updateUpstreamBtn->setEnabled(false);
-        m_setupStatusLabel->setText(QStringLiteral("Downloading latest upstream yt-dlp extractor..."));
+        m_setupStatusLabel->setText(QStringLiteral("Updating playback engine…"));
         m_client->updateUpstreamBackend();
     });
     upstreamRow->addWidget(m_upstreamStatusLabel, 1);
@@ -1058,15 +1059,15 @@ QWidget *TubeDeckWindow::createSetupPage() {
     m_setupStatusLabel->setWordWrap(true);
 
     auto *s0Btns = new QHBoxLayout();
-    m_probeBtn = new QPushButton(QStringLiteral("Check Server →"), step0);
+    m_probeBtn = new QPushButton(QStringLiteral("Continue →"), step0);
     m_probeBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_probeBtn->setMinimumHeight(46);
     connect(m_probeBtn, &QPushButton::clicked, this, &TubeDeckWindow::onProbeClicked);
 
     const bool hasYtDlp = TubeClient::isYtDlpAvailable();
     m_ytdlpDirectBtn = new QPushButton(hasYtDlp
-                                           ? QStringLiteral("Use Local yt-dlp")
-                                           : QStringLiteral("yt-dlp Unavailable"),
+                                           ? QStringLiteral("Built-In Mode")
+                                           : QStringLiteral("Built-In Unavailable"),
                                        step0);
     m_ytdlpDirectBtn->setEnabled(hasYtDlp);
     m_ytdlpDirectBtn->setMinimumHeight(46);
@@ -1141,16 +1142,16 @@ QWidget *TubeDeckWindow::createSetupPage() {
     rowMeta->addWidget(m_regionEdit);
     rowMeta->addWidget(m_setupQualityCombo);
 
-    m_setupMusicOnlyCheck = new QCheckBox(QStringLiteral("Music Only Mode (audio-only player instead of Stage video)"), step1);
+    m_setupMusicOnlyCheck = new QCheckBox(QStringLiteral("Audio-only mode"), step1);
     m_setupMusicOnlyCheck->setChecked(m_cfg.musicOnlyMode);
 
-    m_setupSponsorBlockCheck = new QCheckBox(QStringLiteral("Enable SponsorBlock auto-skip on videos"), step1);
+    m_setupSponsorBlockCheck = new QCheckBox(QStringLiteral("Auto-skip sponsor segments"), step1);
     m_setupSponsorBlockCheck->setChecked(m_cfg.sponsorBlockEnabled);
 
-    m_setupAutoFailoverCheck = new QCheckBox(QStringLiteral("Hybrid Auto Failover (Local upstream yt-dlp + remote fallback)"), step1);
+    m_setupAutoFailoverCheck = new QCheckBox(QStringLiteral("Automatic server failover"), step1);
     m_setupAutoFailoverCheck->setChecked(parseBackendMode(m_cfg.backendMode) == TubeBackendMode::Auto);
 
-    m_mirrorOskCheck = new QCheckBox(QStringLiteral("Mirror bottom on-screen keyboard to top screen"), step1);
+    m_mirrorOskCheck = new QCheckBox(QStringLiteral("Show controls on top while typing"), step1);
     m_mirrorOskCheck->setChecked(m_cfg.mirrorOskToTop);
     connect(m_mirrorOskCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.mirrorOskToTop = on;
@@ -1158,10 +1159,74 @@ QWidget *TubeDeckWindow::createSetupPage() {
         syncOskUiState();
     });
 
+    auto *s1BottomRow = new QHBoxLayout();
+    s1BottomRow->setSpacing(10);
+
     m_finishSetupBtn = new QPushButton(QStringLiteral("Open DuoTube"), step1);
     m_finishSetupBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_finishSetupBtn->setMinimumHeight(48);
     connect(m_finishSetupBtn, &QPushButton::clicked, this, &TubeDeckWindow::onCompleteStep1Clicked);
+
+    auto *aboutBtn = new QPushButton(QStringLiteral("About DuoTube"), step1);
+    aboutBtn->setMinimumHeight(48);
+    connect(aboutBtn, &QPushButton::clicked, this, [this]() {
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("About DuoTube"));
+        dlg.setModal(true);
+        dlg.resize(680, 440);
+        dlg.setStyleSheet(duoshared::duoAppStyleSheet(
+            duoshared::parseThemeMode(m_cfg.themeMode), duoshared::AppId::DuoTube));
+        auto *dLay = new QVBoxLayout(&dlg);
+        dLay->setContentsMargins(18, 16, 18, 14);
+        dLay->setSpacing(10);
+
+        auto *hdr = new QLabel(QStringLiteral("DuoTube v%1").arg(QStringLiteral(DUOTUBE_VERSION)), &dlg);
+        hdr->setObjectName(QStringLiteral("PageTitle"));
+        auto *summary = new QLabel(
+            QStringLiteral("Dual-screen YouTube video and music player with ad-free playback."), &dlg);
+        summary->setObjectName(QStringLiteral("SecondaryText"));
+        summary->setWordWrap(true);
+        dLay->addWidget(hdr);
+        dLay->addWidget(summary);
+
+        auto *sa = new QScrollArea(&dlg);
+        sa->setWidgetResizable(true);
+        sa->setFrameShape(QFrame::NoFrame);
+        duoshared::enableTouchScroll(sa);
+        auto *card = new QFrame(sa);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *cLay = new QVBoxLayout(card);
+        cLay->setContentsMargins(14, 12, 14, 12);
+        cLay->setSpacing(8);
+
+        auto *techHdr = new QLabel(QStringLiteral("Technical Details"), card);
+        techHdr->setObjectName(QStringLiteral("SectionHeading"));
+        auto *techBody = new QLabel(
+            QStringLiteral(
+                "• Runtime: Native Qt6 / C++20 (Zero-Electron)\n"
+                "• Video & Audio Engine: libmpv2 OpenGL with Venus V4L2-M2M hardware decode & PipeWire/ALSA\n"
+                "• Stream Resolution: Local upstream yt-dlp worker + Piped / Invidious / Companion failover & Atom/RSS fast-path\n"
+                "• Playback Features: SponsorBlock auto-skip, chapters, local subscriptions & playlists\n"
+                "• Display Routing: Wayland dual-screen (DSI-1 Stage + DP-1 Deck), Cinema Dim & lid-closed audio"),
+            card);
+        techBody->setObjectName(QStringLiteral("SecondaryText"));
+        techBody->setWordWrap(true);
+        cLay->addWidget(techHdr);
+        cLay->addWidget(techBody);
+        cLay->addStretch(1);
+        sa->setWidget(card);
+        dLay->addWidget(sa, 1);
+
+        auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+        closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        closeBtn->setMinimumHeight(44);
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dLay->addWidget(closeBtn);
+        dlg.exec();
+    });
+
+    s1BottomRow->addWidget(m_finishSetupBtn, 1);
+    s1BottomRow->addWidget(aboutBtn);
 
     s1Lay->addLayout(s1Top);
     s1Lay->addLayout(rowMeta);
@@ -1170,7 +1235,7 @@ QWidget *TubeDeckWindow::createSetupPage() {
     s1Lay->addWidget(m_setupAutoFailoverCheck);
     s1Lay->addWidget(m_mirrorOskCheck);
     s1Lay->addStretch(1);
-    s1Lay->addWidget(m_finishSetupBtn);
+    s1Lay->addLayout(s1BottomRow);
     step1Scroll->setWidget(step1);
     m_setupStepStack->addWidget(step1Scroll);
 
@@ -1212,7 +1277,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
         duoshared::DuoOskWatcher::toggleOsk();
     });
 
-    m_setupOpenBtn = new QPushButton(QStringLiteral("Source"), page);
+    m_setupOpenBtn = new QPushButton(QStringLiteral("Settings"), page);
     m_setupOpenBtn->setMinimumHeight(42);
     connect(m_setupOpenBtn, &QPushButton::clicked, this, [this]() {
         m_mediaLoaded = false;
@@ -1348,13 +1413,13 @@ QWidget *TubeDeckWindow::createPlayerPage() {
 
     auto *metaCol = new QVBoxLayout();
     metaCol->setSpacing(4);
-    m_titleLabel = new QLabel(QStringLiteral("Ready to Play"), playerCard);
+    m_titleLabel = new QLabel(QStringLiteral("Ready"), playerCard);
     m_titleLabel->setObjectName(QStringLiteral("PlayTitle"));
     m_titleLabel->setWordWrap(true);
 
     auto *chanRow = new QHBoxLayout();
     chanRow->setSpacing(8);
-    m_artistLabel = new QLabel(QStringLiteral("Pick a video or song on the top screen"), playerCard);
+    m_artistLabel = new QLabel(QStringLiteral("No video selected"), playerCard);
     m_artistLabel->setObjectName(QStringLiteral("AccentText"));
     m_subscribeBtn = new QPushButton(QStringLiteral("+ Subscribe"), playerCard);
     m_subscribeBtn->setMinimumHeight(40);
@@ -1365,7 +1430,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
 
     auto *statRow = new QHBoxLayout();
     statRow->setSpacing(8);
-    m_statusLabel = new QLabel(QStringLiteral("libmpv2 Video + Music idle"), playerCard);
+    m_statusLabel = new QLabel(QStringLiteral("Ready"), playerCard);
     m_statusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_chapterCombo = new QComboBox(playerCard);
     m_chapterCombo->setMinimumHeight(40);
@@ -1773,7 +1838,7 @@ void TubeDeckWindow::autoConnectSavedSession() {
 }
 
 void TubeDeckWindow::onProbeClicked() {
-    m_setupStatusLabel->setText(QStringLiteral("Probing HTTP & HTTPS (Piped / Invidious / Companion)..."));
+    m_setupStatusLabel->setText(QStringLiteral("Connecting…"));
     m_probeBtn->setEnabled(false);
     m_client->probeServer(m_serverEdit->text());
 }
@@ -1823,14 +1888,17 @@ void TubeDeckWindow::onServerProbed(bool ok, const QString &resolvedUrl, const Q
 }
 
 void TubeDeckWindow::onUpstreamStatusReady(const TubeUpstreamStatus &status) {
-    if (m_upstreamStatusLabel)
-        m_upstreamStatusLabel->setText(QStringLiteral("Upstream: %1").arg(status.summaryLine()));
+    if (m_upstreamStatusLabel) {
+        m_upstreamStatusLabel->setText(status.available
+                                           ? QStringLiteral("Built-in engine: Ready")
+                                           : QStringLiteral("Built-in engine: Unavailable"));
+    }
     if (m_updateUpstreamBtn)
         m_updateUpstreamBtn->setEnabled(status.available || TubeClient::isYtDlpAvailable());
     if (m_ytdlpDirectBtn) {
         m_ytdlpDirectBtn->setEnabled(status.available || TubeClient::isYtDlpAvailable());
         if (status.available)
-            m_ytdlpDirectBtn->setText(QStringLiteral("Use Local yt-dlp"));
+            m_ytdlpDirectBtn->setText(QStringLiteral("Built-In Mode"));
     }
 }
 
@@ -1853,7 +1921,7 @@ void TubeDeckWindow::onEnterYtDlpClicked() {
     m_cfg.fallbackServers.clear();
     if (m_setupAutoFailoverCheck)
         m_setupAutoFailoverCheck->setChecked(false);
-    m_step1BackendLabel->setText(QStringLiteral("Local Upstream yt-dlp + RSS Fast-Path"));
+    m_step1BackendLabel->setText(QStringLiteral("Built-In Mode"));
     m_setupStepStack->setCurrentIndex(1);
     syncOskUiState();
 }
@@ -1958,8 +2026,8 @@ void TubeDeckWindow::playTrack(const TubeTrack &track, double startSeconds, bool
     updateNowPlayingCard();
     if (m_loadingBar) m_loadingBar->show();
     m_statusLabel->setText(m_cfg.musicOnlyMode
-                               ? QStringLiteral("Resolving audio stream...")
-                               : QStringLiteral("Resolving video stream (%1p cap)...").arg(m_cfg.maxVideoHeight));
+                               ? QStringLiteral("Loading audio…")
+                               : QStringLiteral("Loading video (%1p)…").arg(m_cfg.maxVideoHeight));
     if (!track.artworkUrl.isEmpty())
         m_client->requestArtwork(track.id, track.artworkUrl);
     m_client->resolveStream(track, m_cfg.musicOnlyMode);
@@ -2004,16 +2072,6 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
         m_chapterCombo->hide();
     }
 
-    const QString srcTag = !pb.providerTag.isEmpty()
-                               ? pb.providerTag
-                               : ((parseBackendMode(m_cfg.backendMode) == TubeBackendMode::YtDlp)
-                                      ? QStringLiteral("yt-dlp")
-                                      : (m_cfg.apiFlavor == QLatin1String("invidious")
-                                             ? QStringLiteral("Invidious")
-                                             : (m_cfg.apiFlavor == QLatin1String("companion")
-                                                    ? QStringLiteral("Invidious Companion")
-                                                    : QStringLiteral("Piped"))));
-
     const double startSec = m_pendingStartSeconds;
     const bool startPaused = m_pendingStartPaused;
     m_pendingStartSeconds = 0.0;
@@ -2031,7 +2089,7 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
         m_video->loadMedia(pb.primaryUrl, pb.separateAudioUrl, startSec, pb.httpHeaders);
         if (startPaused)
             m_video->setPaused(true);
-        m_statusLabel->setText(QStringLiteral("Video Stage via %1").arg(srcTag));
+        m_statusLabel->setText(QStringLiteral("Playing Video"));
     } else {
         if (m_video) m_video->stop();
         m_playingVideo = false;
@@ -2043,7 +2101,7 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
         m_audio->loadTrack(pb.primaryUrl, startSec, {}, pb.httpHeaders);
         if (startPaused)
             m_audio->setPaused(true);
-        m_statusLabel->setText(QStringLiteral("Audio Only via %1").arg(srcTag));
+        m_statusLabel->setText(QStringLiteral("Playing Audio"));
     }
     setPlayPauseButtonState(startPaused);
     syncPowerFlags();

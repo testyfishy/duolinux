@@ -392,11 +392,11 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     brand->setObjectName(QStringLiteral("WelcomeBrand"));
     brand->setAlignment(Qt::AlignCenter);
 
-    auto *tag = new QLabel(QStringLiteral("Dual-Screen Cinema for Retroid Pocket Duo Lite"), m_welcomePage);
+    auto *tag = new QLabel(QStringLiteral("Dual-Screen Media"), m_welcomePage);
     tag->setObjectName(QStringLiteral("WelcomeTag"));
     tag->setAlignment(Qt::AlignCenter);
 
-    m_welcomeStatus = new QLabel(QStringLiteral("Sign in or start Quick Connect on the bottom screen"), m_welcomePage);
+    m_welcomeStatus = new QLabel(QStringLiteral("Sign in to continue"), m_welcomePage);
     m_welcomeStatus->setObjectName(QStringLiteral("WelcomeStatus"));
     m_welcomeStatus->setAlignment(Qt::AlignCenter);
 
@@ -538,7 +538,7 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     nuLay->setContentsMargins(18, 14, 18, 14);
     nuLay->setSpacing(8);
 
-    m_nextUpCountdownLabel = new QLabel(QStringLiteral("NEXT UP · STARTING IN 5s"), m_nextUpCard);
+    m_nextUpCountdownLabel = new QLabel(QStringLiteral("NEXT UP · 5s"), m_nextUpCard);
     m_nextUpCountdownLabel->setStyleSheet(QStringLiteral(
         "font-size: 13px; font-weight: 800; letter-spacing: 1px; color: #38BDF8; background: transparent;"));
     m_nextUpTitleLabel = new QLabel(QStringLiteral("Next Episode"), m_nextUpCard);
@@ -596,7 +596,7 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     banLay->setContentsMargins(12, 5, 12, 5);
     banLay->setSpacing(10);
     auto *banLbl = new QLabel(
-        QStringLiteral("⌨ Keyboard active on bottom screen — tap any input box or button directly here"),
+        QStringLiteral("⌨ DuoFin"),
         dockBanner);
     banLbl->setObjectName(QStringLiteral("AccentText"));
     auto *hideKbdBtn = new QPushButton(QStringLiteral("Hide ⌨"), dockBanner);
@@ -639,12 +639,12 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_musicArtLabel->setStyleSheet(QStringLiteral(
         "background-color: #0B0B10; border: 1px solid #232332; border-radius: 14px; font-size: 26px; color: #7DD3FC;"));
 
-    m_musicAlbumTitleLabel = new QLabel(QStringLiteral("Select an Album"), leftColWrap);
+    m_musicAlbumTitleLabel = new QLabel(QStringLiteral("Select Album"), leftColWrap);
     m_musicAlbumTitleLabel->setObjectName(QStringLiteral("MusicAlbumTitle"));
     m_musicAlbumTitleLabel->setWordWrap(true);
     m_musicAlbumTitleLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
 
-    m_musicAlbumMetaLabel = new QLabel(QStringLiteral("Choose an album or playlist on the bottom screen"), leftColWrap);
+    m_musicAlbumMetaLabel = new QLabel(QString(), leftColWrap);
     m_musicAlbumMetaLabel->setObjectName(QStringLiteral("MusicAlbumMeta"));
     m_musicAlbumMetaLabel->setWordWrap(true);
     m_musicAlbumMetaLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
@@ -729,11 +729,8 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
         if (m_musicRightStack)
             m_musicRightStack->setCurrentIndex((checked && !m_musicLyrics.isEmpty()) ? 1 : 0);
     });
-    auto *tapHint = new QLabel(QStringLiteral("Tap any song to play"), m_musicPage);
-    tapHint->setObjectName(QStringLiteral("MusicAlbumMeta"));
     trackHdrRow->addWidget(m_musicTrackHeaderLabel, 1);
     trackHdrRow->addWidget(m_musicLyricsBtn);
-    trackHdrRow->addWidget(tapHint);
 
     m_musicRightStack = new QStackedWidget(m_musicPage);
 
@@ -781,7 +778,7 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     auto *nowTextCol = new QVBoxLayout();
     nowTextCol->setContentsMargins(0, 0, 0, 0);
     nowTextCol->setSpacing(2);
-    m_musicNowTitleLabel = new QLabel(QStringLiteral("Not playing — tap a song above"), musicBar);
+    m_musicNowTitleLabel = new QLabel(QStringLiteral("Not Playing"), musicBar);
     m_musicNowTitleLabel->setObjectName(QStringLiteral("MusicNowTitle"));
     m_musicNowTitleLabel->setWordWrap(true);
     m_musicNowTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
@@ -1348,7 +1345,7 @@ void StageWindow::updateMusicVolume(int volume, bool muted) {
 
 void StageWindow::setMusicStopped() {
     m_playingTrackId.clear();
-    m_musicNowTitleLabel->setText(QStringLiteral("Not playing — tap a song above"));
+    m_musicNowTitleLabel->setText(QStringLiteral("Not Playing"));
     m_musicNowSubLabel->clear();
     m_musicStatePill->setText(QStringLiteral("Stopped"));
     m_musicPlayPauseBtn->setText(QStringLiteral(" Play"));
@@ -1515,7 +1512,7 @@ void StageWindow::showNextUpCountdown(const QString &title, int secondsRemaining
     const int rem = std::max(0, secondsRemaining);
     const int tot = std::max(1, totalSeconds);
     if (m_nextUpCountdownLabel)
-        m_nextUpCountdownLabel->setText(QStringLiteral("NEXT UP  ·  STARTING IN %1s").arg(rem));
+        m_nextUpCountdownLabel->setText(QStringLiteral("NEXT UP · %1s").arg(rem));
     if (m_nextUpTitleLabel)
         m_nextUpTitleLabel->setText(title.isEmpty() ? QStringLiteral("Next Episode") : title);
     if (m_nextUpProgressBar) {

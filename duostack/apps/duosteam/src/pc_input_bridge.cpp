@@ -156,8 +156,8 @@ void PcInputBridge::shutdownUinput() {
 
 QString PcInputBridge::backendStatusText() const {
     return isUinputActive()
-               ? QStringLiteral("Kernel uinput Active")
-               : QStringLiteral("Standby / Fallback Bridge");
+               ? QStringLiteral("Trackpad Ready")
+               : QStringLiteral("Trackpad Standby");
 }
 
 void PcInputBridge::recordEvent(const QString &kind, const QString &detail, bool usedUinput) {
@@ -619,26 +619,20 @@ void PcTrackpadWidget::paintEvent(QPaintEvent *) {
             p.drawPoint(x, y);
     }
 
-    p.setPen(QColor(148, 163, 184, 195));
+    p.setPen(QColor(148, 163, 184, 170));
     QFont f = font();
-    f.setPixelSize(13);
+    f.setPixelSize(12);
     f.setBold(true);
     p.setFont(f);
     p.drawText(pad.adjusted(12, 10, -12, -10), Qt::AlignTop | Qt::AlignLeft,
-               QStringLiteral("PC TRACKPAD"));
-    f.setPixelSize(11);
-    f.setBold(false);
-    p.setFont(f);
-    p.setPen(QColor(100, 116, 139));
-    p.drawText(pad.adjusted(12, 10, -12, -10), Qt::AlignBottom | Qt::AlignLeft,
-               QStringLiteral("1F Tap: L-Click · 2F Tap: R-Click · 2F Drag: Scroll"));
+               QStringLiteral("TRACKPAD"));
 
     p.setBrush(m_touchActive && m_inScrollStrip ? QColor(14, 34, 52) : QColor(12, 18, 28));
     p.setPen(QPen(m_touchActive && m_inScrollStrip ? QColor(102, 192, 244) : QColor(42, 56, 78), 1.5));
     p.drawRoundedRect(scroll, 12, 12);
 
     p.setPen(QColor(148, 163, 184));
-    p.drawText(scroll, Qt::AlignCenter, QStringLiteral("▲\nS\nC\nR\n▼"));
+    p.drawText(scroll, Qt::AlignCenter, QStringLiteral("▲\n\n▼"));
 }
 
 void PcTrackpadWidget::mousePressEvent(QMouseEvent *event) {

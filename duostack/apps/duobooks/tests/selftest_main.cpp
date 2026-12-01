@@ -383,9 +383,11 @@ public:
               }, 12000));
         clickButtonContaining(&playerWin, QStringLiteral("Stop"));
 
-        // 12. Sign Out cleanup check
+        // 12. Settings About button & Sign Out cleanup check
         libWin.switchLeftTab(4);
         pumpEvents(150);
+        check("Settings includes About DuoBooks button",
+              findButtonContaining(&libWin, QStringLiteral("About DuoBooks")) != nullptr);
         check("Sign Out resets Library state cleanly",
               clickButtonContaining(&libWin, QStringLiteral("Sign Out")) &&
               waitUntil([&]() {

@@ -17,6 +17,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -416,12 +417,41 @@ sleep 30
         std::printf("PASS [3/10]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + pre-baked art verified\n",
                     syncedCount);
 
-        // 5. Verify DuoToggleCheckBox state & rendered pixels (White ✓ ON / Red ✕ OFF)!
+        // 5. Verify DuoToggleCheckBox state & rendered pixels (White ✓ ON / Red ✕ OFF) + Settings About dialog!
         deck.setActiveTab(SteamDeckWindow::TabSettings);
         pumpEvents(180);
         if (!verifyWidgetInBounds(deck.m_signOutBtn, &deck, QStringLiteral("Settings SignOut"), clipErr) ||
-            !verifyWidgetInBounds(deck.m_settingsOskBtn, &deck, QStringLiteral("Settings OSK"), clipErr))
+            !verifyWidgetInBounds(deck.m_settingsOskBtn, &deck, QStringLiteral("Settings OSK"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_aboutBtn, &deck, QStringLiteral("Settings About"), clipErr))
             return fail(clipErr);
+
+        // Verify About DuoSteam button & dialog content + 44px Close button
+        if (!deck.m_aboutBtn || !deck.m_aboutBtn->isVisible())
+            return fail(QStringLiteral("Settings About DuoSteam button missing or hidden"));
+        {
+            auto aboutDlg = deck.createAboutDialog();
+            if (!aboutDlg || aboutDlg->width() > 800 || aboutDlg->height() > 520)
+                return fail(QStringLiteral("About DuoSteam dialog failed bounds check"));
+            bool sawTech = false;
+            for (QLabel *l : aboutDlg->findChildren<QLabel *>()) {
+                if (l->text().contains(QLatin1String("Technical Details")))
+                    sawTech = true;
+            }
+            bool sawClose = false;
+            for (QPushButton *b : aboutDlg->findChildren<QPushButton *>()) {
+                if (b->text() == QLatin1String("Close") && b->minimumHeight() >= 44)
+                    sawClose = true;
+            }
+            if (!sawTech || !sawClose)
+                return fail(QStringLiteral("About DuoSteam dialog missing Technical Details or 44px Close button"));
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                aboutDlg->show();
+                pumpEvents(120);
+                aboutDlg->grab().save(shotDir + QStringLiteral("/duosteam_about.png"));
+                aboutDlg->hide();
+            }
+        }
 
         // Ensure zero password fields exist even inside unlocked Settings!
         for (QLineEdit *le : deck.findChildren<QLineEdit *>()) {

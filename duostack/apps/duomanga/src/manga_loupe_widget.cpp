@@ -93,8 +93,7 @@ void MangaLoupeWidget::paintEvent(QPaintEvent *) {
 
     if (m_pageImage.isNull() || m_pageImage.width() <= 0 || m_pageImage.height() <= 0) {
         p.setPen(QColor(148, 163, 184));
-        p.drawText(full, Qt::AlignCenter,
-                   QStringLiteral("Page loading…\nDrag minimap to inspect speech bubbles at 2.5× zoom"));
+        p.drawText(full, Qt::AlignCenter, QStringLiteral("Loading page…"));
         m_minimapRect = QRectF();
         m_loupeRect = QRectF();
         return;
@@ -195,11 +194,11 @@ void MangaLoupeWidget::paintEvent(QPaintEvent *) {
     p.drawLine(QPointF(lc.x(), lc.y() - 10), QPointF(lc.x(), lc.y() + 10));
 
     // Compact badge pill
-    const QString badgeText = QStringLiteral("%1× Loupe · %2 panels · Drag minimap · Tap to focus")
+    const QString badgeText = QStringLiteral("%1× · %2 panels")
                                   .arg(m_loupeZoom, 0, 'f', 1)
                                   .arg(std::max(1, static_cast<int>(m_panels.size())));
     const QRectF badgeRect(m_loupeRect.left() + 8, m_loupeRect.top() + 8,
-                           std::min(m_loupeRect.width() - 16, 320.0), 22.0);
+                           std::min(m_loupeRect.width() - 16, 150.0), 22.0);
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(10, 12, 20, 210));
     p.drawRoundedRect(badgeRect, 6, 6);

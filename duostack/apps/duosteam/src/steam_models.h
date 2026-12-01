@@ -100,13 +100,13 @@ inline QString peArchKey(PeArch a) {
 
 inline QString peArchLabel(PeArch a) {
     switch (a) {
-    case PeArch::X86: return QStringLiteral("Win32 (x86)");
-    case PeArch::X64: return QStringLiteral("Win64 (x86_64)");
-    case PeArch::ARM64: return QStringLiteral("Win64 (ARM64)");
-    case PeArch::ARM64EC: return QStringLiteral("Win64 (ARM64EC)");
-    case PeArch::LinuxElfX64: return QStringLiteral("Linux ELF (x86_64)");
-    case PeArch::LinuxElfArm64: return QStringLiteral("Linux Native (ARM64)");
-    case PeArch::LinuxElfX86: return QStringLiteral("Linux ELF (x86)");
+    case PeArch::X86: return QStringLiteral("Win32");
+    case PeArch::X64: return QStringLiteral("Win64");
+    case PeArch::ARM64: return QStringLiteral("ARM64");
+    case PeArch::ARM64EC: return QStringLiteral("Win64");
+    case PeArch::LinuxElfX64: return QStringLiteral("Linux 64-bit");
+    case PeArch::LinuxElfArm64: return QStringLiteral("Linux ARM64");
+    case PeArch::LinuxElfX86: return QStringLiteral("Linux 32-bit");
     case PeArch::Unknown: break;
     }
     return QStringLiteral("Unknown");
@@ -176,20 +176,20 @@ inline QString cpuBackendKey(CpuBackend b) {
 
 inline QString cpuBackendLabel(CpuBackend b) {
     switch (b) {
-    case CpuBackend::Box64Tuned: return QStringLiteral("Box64 Tuned (Win32 / Linux x64)");
-    case CpuBackend::Box64Safe: return QStringLiteral("Box64 Safe (Win32 / Linux x64)");
-    case CpuBackend::FexEmu: return QStringLiteral("FEX ARM64EC (Hangover)");
+    case CpuBackend::Box64Tuned: return QStringLiteral("Fast");
+    case CpuBackend::Box64Safe: return QStringLiteral("Safe");
+    case CpuBackend::FexEmu: return QStringLiteral("FEX");
     }
-    return QStringLiteral("Box64 Tuned (Win32 / Linux x64)");
+    return QStringLiteral("Fast");
 }
 
 // Empirically on Hangover 11.16, all 64-bit Windows PE binaries run via HODLL64=libarm64ecfex.dll
-// (BOX64_* flags are ignored). Use this helper so Win64 titles transparently label FEX ARM64EC.
+// (BOX64_* flags are ignored). Use this helper so Win64 titles show automatic 64-bit compatibility.
 inline QString cpuBackendLabelForArch(CpuBackend b, PeArch arch) {
     if (arch == PeArch::X64 || arch == PeArch::ARM64EC)
-        return QStringLiteral("FEX ARM64EC (Hangover)");
+        return QStringLiteral("Auto (64-bit)");
     if (arch == PeArch::ARM64 || arch == PeArch::LinuxElfArm64)
-        return QStringLiteral("Native ARM64");
+        return QStringLiteral("Direct");
     return cpuBackendLabel(b);
 }
 
@@ -215,12 +215,12 @@ inline QString graphicsBackendKey(GraphicsBackend g) {
 
 inline QString graphicsBackendLabel(GraphicsBackend g) {
     switch (g) {
-    case GraphicsBackend::DxvkSarek: return QStringLiteral("DXVK-Sarek 1.14 (Turnip)");
-    case GraphicsBackend::DxvkMainline: return QStringLiteral("DXVK 2.7.1 ARM64EC");
-    case GraphicsBackend::WineD3dGl: return QStringLiteral("WineD3D (Freedreno GL)");
-    case GraphicsBackend::Native: return QStringLiteral("Native GL/VK");
+    case GraphicsBackend::DxvkSarek: return QStringLiteral("DXVK (Default)");
+    case GraphicsBackend::DxvkMainline: return QStringLiteral("DXVK (Modern)");
+    case GraphicsBackend::WineD3dGl: return QStringLiteral("OpenGL");
+    case GraphicsBackend::Native: return QStringLiteral("Vulkan / GL");
     }
-    return QStringLiteral("DXVK-Sarek 1.14 (Turnip)");
+    return QStringLiteral("DXVK (Default)");
 }
 
 inline GraphicsBackend parseGraphicsBackend(const QString &s) {
@@ -248,7 +248,7 @@ inline QString resolutionLabel(ResolutionPreset r) {
     switch (r) {
     case ResolutionPreset::Res540p: return QStringLiteral("540p (960×540)");
     case ResolutionPreset::Res576p: return QStringLiteral("576p (1024×576)");
-    case ResolutionPreset::Res675p: return QStringLiteral("675p (1200×675 Native)");
+    case ResolutionPreset::Res675p: return QStringLiteral("675p (1200×675)");
     case ResolutionPreset::Res720p: return QStringLiteral("720p (1280×720)");
     }
     return QStringLiteral("540p (960×540)");
@@ -313,11 +313,11 @@ inline QString steamModeKey(SteamMode m) {
 
 inline QString steamModeLabel(SteamMode m) {
     switch (m) {
-    case SteamMode::RealSteam: return QStringLiteral("Real Steam Fallback");
-    case SteamMode::None: return QStringLiteral("None (DRM-Free)");
+    case SteamMode::RealSteam: return QStringLiteral("Steam Client");
+    case SteamMode::None: return QStringLiteral("DRM-Free");
     case SteamMode::LowRamShim: break;
     }
-    return QStringLiteral("Low-RAM Steam Shim (gbe_fork)");
+    return QStringLiteral("Steam Shim");
 }
 
 inline SteamMode parseSteamMode(const QString &s) {
@@ -341,12 +341,12 @@ inline QString compatTierKey(CompatTier t) {
 
 inline QString compatTierLabel(CompatTier t) {
     switch (t) {
-    case CompatTier::Verified: return QStringLiteral("SM6125 Verified");
-    case CompatTier::Playable: return QStringLiteral("SM6125 Playable");
+    case CompatTier::Verified: return QStringLiteral("Verified");
+    case CompatTier::Playable: return QStringLiteral("Playable");
     case CompatTier::Experimental: return QStringLiteral("Experimental");
-    case CompatTier::LocalExe: return QStringLiteral("Local Windows EXE");
+    case CompatTier::LocalExe: return QStringLiteral("Local Game");
     }
-    return QStringLiteral("SM6125 Playable");
+    return QStringLiteral("Playable");
 }
 
 inline QString compatTierColorHex(CompatTier t) {
@@ -420,10 +420,6 @@ struct PeBinaryProfile {
             parts << detectedGraphicsApis.join(QLatin1Char('/'));
         if (engine != GameEngineKind::Unknown)
             parts << gameEngineLabel(engine);
-        if (isDotNet)
-            parts << QStringLiteral(".NET CLR");
-        if (hasSteamStubBind)
-            parts << QStringLiteral("SteamStub (.bind)");
         return parts.join(QStringLiteral(" · "));
     }
 
@@ -577,12 +573,10 @@ struct GameLaunchConfig {
     }
 
     QString summaryString() const {
-        return QStringLiteral("%1 · %2 · %3 · %4%5")
-            .arg(cpuBackendLabelForArch(cpuBackend, detectedArch),
-                 graphicsBackendLabel(graphicsBackend),
+        return QStringLiteral("%1 · %2 · %3")
+            .arg(graphicsBackendLabel(graphicsBackend),
                  resolutionKey(resolution),
-                 fpsCapLabel(fpsCap),
-                 pinA73BigCores ? QStringLiteral(" · A73") : QString());
+                 fpsCapLabel(fpsCap));
     }
 };
 

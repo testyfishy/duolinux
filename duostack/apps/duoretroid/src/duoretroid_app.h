@@ -12,8 +12,11 @@
 #include <QVector>
 #include <QWidget>
 
+#include <memory>
+
 class QCheckBox;
 class QComboBox;
+class QDialog;
 class QFrame;
 class QGridLayout;
 class QHBoxLayout;
@@ -71,7 +74,6 @@ private:
     QLabel *m_titleLabel = nullptr;
     QLabel *m_metaLabel = nullptr;
     QLabel *m_engineSpecLabel = nullptr;
-    QLabel *m_hintLabel = nullptr;
     QFrame *m_slotsStrip = nullptr;
     QVector<QLabel *> m_slotPreviews;
     QLabel *m_themeTagLabel = nullptr;
@@ -168,6 +170,7 @@ private:
     QCheckBox *m_hapticsCheck = nullptr;
     QLineEdit *m_extraRootEdit = nullptr;
     QLineEdit *m_raUserEdit = nullptr;
+    QPushButton *m_aboutBtn = nullptr;
     QLabel *m_settingsStatusLabel = nullptr;
 
     // Tab 3: In-Game Live Companion Pod (Single-Screen & Standalone)
@@ -204,7 +207,6 @@ private:
     QString m_activeRomId;
     ShaderPreset m_activeShader = ShaderPreset::SharpBilinear;
     double m_lastFps = 0.0;
-    bool m_dualScreen = true;
 
     void buildUi();
     QWidget *createLibraryPane();
@@ -212,6 +214,8 @@ private:
     QWidget *createSettingsPane();
     QWidget *createCompanionPodPane();
     QWidget *createDsTouchPane();
+    std::unique_ptr<QDialog> createAboutDialog();
+    void showAboutDialog();
 
     void applyThemeAll();
     void rebuildSystemChips();

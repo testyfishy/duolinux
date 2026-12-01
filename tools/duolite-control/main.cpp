@@ -177,29 +177,29 @@ struct ActionEntry {
 };
 
 const QVector<ActionEntry> kActions = {
-    {QStringLiteral("none"), QStringLiteral("Nothing (pass through to games only)")},
-    {QStringLiteral("esc"), QStringLiteral("Escape - go back")},
-    {QStringLiteral("enter"), QStringLiteral("Enter - confirm")},
-    {QStringLiteral("space"), QStringLiteral("Space - press the focused button")},
-    {QStringLiteral("tab"), QStringLiteral("Tab - next control")},
-    {QStringLiteral("menu"), QStringLiteral("Menu - open context menu")},
+    {QStringLiteral("none"), QStringLiteral("None")},
+    {QStringLiteral("esc"), QStringLiteral("Escape — Back")},
+    {QStringLiteral("enter"), QStringLiteral("Enter — Confirm")},
+    {QStringLiteral("space"), QStringLiteral("Space — Press")},
+    {QStringLiteral("tab"), QStringLiteral("Tab — Next")},
+    {QStringLiteral("menu"), QStringLiteral("Menu")},
     {QStringLiteral("up"), QStringLiteral("Arrow up")},
     {QStringLiteral("down"), QStringLiteral("Arrow down")},
     {QStringLiteral("left"), QStringLiteral("Arrow left")},
     {QStringLiteral("right"), QStringLiteral("Arrow right")},
-    {QStringLiteral("click"), QStringLiteral("Mouse left click (from the mouse profile)")},
-    {QStringLiteral("right_click"), QStringLiteral("Mouse right click (from the mouse profile)")},
-    {QStringLiteral("scroll_up"), QStringLiteral("Scroll up (mouse wheel)")},
-    {QStringLiteral("scroll_down"), QStringLiteral("Scroll down (mouse wheel)")},
-    {QStringLiteral("window_next"), QStringLiteral("Move window to the other screen (tap) / toggle bottom screen (hold 3s)")},
-    {QStringLiteral("window_prev"), QStringLiteral("Move window back (tap) / toggle bottom screen (hold 3s)")},
-    {QStringLiteral("window_close"), QStringLiteral("Minimize (tap) / close window (hold 2s)")},
+    {QStringLiteral("click"), QStringLiteral("Left click")},
+    {QStringLiteral("right_click"), QStringLiteral("Right click")},
+    {QStringLiteral("scroll_up"), QStringLiteral("Scroll up")},
+    {QStringLiteral("scroll_down"), QStringLiteral("Scroll down")},
+    {QStringLiteral("window_next"), QStringLiteral("Move window / toggle bottom screen")},
+    {QStringLiteral("window_prev"), QStringLiteral("Move window back / toggle bottom screen")},
+    {QStringLiteral("window_close"), QStringLiteral("Minimize / hold to close")},
 };
 
 const QVector<ActionEntry> kHomeActions = {
-    {QStringLiteral("launcher"), QStringLiteral("Open the application launcher (Super)")},
-    {QStringLiteral("keyboard"), QStringLiteral("Show or hide the on-screen keyboard")},
-    {QStringLiteral("none"), QStringLiteral("Nothing (leave it to applications)")},
+    {QStringLiteral("launcher"), QStringLiteral("Open app launcher")},
+    {QStringLiteral("keyboard"), QStringLiteral("Toggle keyboard")},
+    {QStringLiteral("none"), QStringLiteral("None")},
 };
 
 const QVector<ActionEntry> kButtons = {
@@ -271,8 +271,8 @@ QString lookupActionLabel(const QString &button, const QString &action) {
         const bool holdClose = readTrimmed(duoUserConfigDir() + QStringLiteral("/select-hold-close"), QStringLiteral("on"))
                                    .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
         return holdClose
-                   ? QStringLiteral("Minimize (tap) / close window (hold 2s)")
-                   : QStringLiteral("Close the focused window (single press)");
+                   ? QStringLiteral("Minimize / hold to close")
+                   : QStringLiteral("Close window");
     }
     const auto &list = (button == QStringLiteral("home")) ? kHomeActions : kActions;
     for (const auto &entry : list) {
@@ -730,7 +730,7 @@ public:
             QStringLiteral("Displays"),
             QStringLiteral("Keyboard"),
             QStringLiteral("Power & Cooling"),
-            QStringLiteral("DuoStack Apps"),
+            QStringLiteral("Apps & Storage"),
             QStringLiteral("Backup & Sync"),
             QStringLiteral("System"),
         });
@@ -971,7 +971,7 @@ private:
         ctrlRow->addStretch(1);
         box->addLayout(ctrlRow);
 
-        m_naturalCheck = new QCheckBox(QStringLiteral("Natural scrolling (stick up scrolls up)"));
+        m_naturalCheck = new QCheckBox(QStringLiteral("Natural scrolling"));
         m_naturalCheck->setChecked(readTrimmed(kScrollFile, QStringLiteral("natural")).compare(QStringLiteral("standard"), Qt::CaseInsensitive) != 0);
         connect(m_naturalCheck, &QCheckBox::toggled, this, [this](bool on) {
             const QString val = on ? QStringLiteral("natural") : QStringLiteral("standard");
@@ -981,18 +981,16 @@ private:
                      });
         });
         box->addWidget(m_naturalCheck);
-        box->addWidget(makeDescLabel(QStringLiteral("Desktop mouse mode maps the chosen stick to cursor movement and triggers/bumpers to clicks and scrolling.")));
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Mouse Pointer Speed")));
-        box->addWidget(makeDescLabel(QStringLiteral("Controls cursor movement speed when using the analog stick in desktop mouse mode.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Pointer Speed")));
         auto *speedGrid = new QGridLayout();
         speedGrid->setSpacing(8);
         int spIdx = 0;
         for (const auto &[spd, lbl] : QVector<QPair<QString, QString>>{
-                 {QStringLiteral("500"), QStringLiteral("Slow (500)")},
-                 {QStringLiteral("900"), QStringLiteral("Normal (900)")},
-                 {QStringLiteral("1400"), QStringLiteral("Fast (1400)")},
-                 {QStringLiteral("2000"), QStringLiteral("Very fast (2000)")},
+                 {QStringLiteral("500"), QStringLiteral("Slow")},
+                 {QStringLiteral("900"), QStringLiteral("Normal")},
+                 {QStringLiteral("1400"), QStringLiteral("Fast")},
+                 {QStringLiteral("2000"), QStringLiteral("Very Fast")},
              }) {
             auto *b = new QPushButton(lbl);
             connect(b, &QPushButton::clicked, this, [this, spd]() {
@@ -1000,9 +998,9 @@ private:
                          [this, spd](int rc, const QString &out) {
                              if (rc == 0) {
                                  setActiveGroup(m_mouseSpeedBtns, spd);
-                                 setStatus(QStringLiteral("Mouse pointer speed set to ") + spd + QStringLiteral(" pps."));
+                                 setStatus(QStringLiteral("Pointer speed updated."));
                              } else {
-                                 setStatus(QStringLiteral("Failed setting mouse speed: ") + out);
+                                 setStatus(QStringLiteral("Failed setting pointer speed: ") + out);
                              }
                          });
             });
@@ -1013,8 +1011,7 @@ private:
         box->addLayout(speedGrid);
         setActiveGroup(m_mouseSpeedBtns, readMouseSpeed());
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Hold Actions & Countdown Overlay")));
-        box->addWidget(makeDescLabel(QStringLiteral("Adds a subtle screen dim and countdown while holding Select (2s) or Start (3s) with zero extra delay.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Hold Actions")));
 
         const bool holdCloseOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/select-hold-close"), QStringLiteral("on"))
                                      .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
@@ -1023,12 +1020,12 @@ private:
         const bool animBottomOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/anim-hold-bottom"), QStringLiteral("on"))
                                       .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
 
-        m_selectHoldCloseCheck = new QCheckBox(QStringLiteral("Select button: tap to minimize, hold 2s to close"));
+        m_selectHoldCloseCheck = new QCheckBox(QStringLiteral("Hold Select to close window"));
         m_selectHoldCloseCheck->setChecked(holdCloseOn);
-        m_animHoldCloseCheck = new QCheckBox(QStringLiteral("Show 2s countdown overlay when holding to close"));
+        m_animHoldCloseCheck = new QCheckBox(QStringLiteral("Show close countdown"));
         m_animHoldCloseCheck->setChecked(animCloseOn);
         m_animHoldCloseCheck->setEnabled(holdCloseOn);
-        m_animHoldBottomCheck = new QCheckBox(QStringLiteral("Show 3s countdown overlay when holding to toggle bottom screen"));
+        m_animHoldBottomCheck = new QCheckBox(QStringLiteral("Show screen toggle countdown"));
         m_animHoldBottomCheck->setChecked(animBottomOn);
 
         connect(m_selectHoldCloseCheck, &QCheckBox::toggled, this, [this](bool on) {
@@ -1042,46 +1039,46 @@ private:
                         m_btnTable->item(r, 1)->setText(lookupActionLabel(bid, QStringLiteral("window_close")));
                 }
             }
-            setStatus(on ? QStringLiteral("Select: tap to minimize, hold 2s to close.")
-                         : QStringLiteral("Select: single press closes immediately."));
+            setStatus(on ? QStringLiteral("Hold Select to close enabled.")
+                         : QStringLiteral("Single press closes window."));
         });
         connect(m_animHoldCloseCheck, &QCheckBox::toggled, this, [this](bool on) {
             writeTextFile(duoUserConfigDir() + QStringLiteral("/anim-hold-close"),
                           on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
-            setStatus(on ? QStringLiteral("2s close countdown overlay enabled.")
-                         : QStringLiteral("2s close countdown overlay disabled."));
+            setStatus(on ? QStringLiteral("Close countdown enabled.")
+                         : QStringLiteral("Close countdown disabled."));
         });
         connect(m_animHoldBottomCheck, &QCheckBox::toggled, this, [this](bool on) {
             writeTextFile(duoUserConfigDir() + QStringLiteral("/anim-hold-bottom"),
                           on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
-            setStatus(on ? QStringLiteral("3s bottom screen countdown overlay enabled.")
-                         : QStringLiteral("3s bottom screen countdown overlay disabled."));
+            setStatus(on ? QStringLiteral("Screen toggle countdown enabled.")
+                         : QStringLiteral("Screen toggle countdown disabled."));
         });
         box->addWidget(m_selectHoldCloseCheck);
         box->addWidget(m_animHoldCloseCheck);
         box->addWidget(m_animHoldBottomCheck);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Touch Gestures & Global Haptics")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Touch & Haptics")));
         const bool rclickOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/touch-longpress-rclick"), true);
         const bool uiHapOn = readTrimmed(duoUserConfigDir() + QStringLiteral("/ui-haptics"), QStringLiteral("on"))
                                  .compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0;
-        m_touchRclickCheck = new QCheckBox(QStringLiteral("Touch long-press → Right-click context menu (500 ms hold + haptic tick)"));
+        m_touchRclickCheck = new QCheckBox(QStringLiteral("Long-press for right-click"));
         m_touchRclickCheck->setChecked(rclickOn);
         connect(m_touchRclickCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
             writeTextFile(duoUserConfigDir() + QStringLiteral("/touch-longpress-rclick"),
                           on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
-            setStatus(QStringLiteral("Touch long-press right-click ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+            setStatus(QStringLiteral("Long-press right-click ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
-        m_uiHapticsCheck = new QCheckBox(QStringLiteral("DuoStack UI haptic ticks (fast-scroll, long-press && Cinema Dim)"));
+        m_uiHapticsCheck = new QCheckBox(QStringLiteral("UI haptics"));
         m_uiHapticsCheck->setChecked(uiHapOn);
         connect(m_uiHapticsCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
             writeTextFile(duoUserConfigDir() + QStringLiteral("/ui-haptics"),
                           on ? QStringLiteral("on\n") : QStringLiteral("off\n"));
-            setStatus(QStringLiteral("DuoStack UI haptic ticks ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+            setStatus(QStringLiteral("UI haptics ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
         box->addWidget(m_touchRclickCheck);
         box->addWidget(m_uiHapticsCheck);
@@ -1281,8 +1278,7 @@ private:
         box->setContentsMargins(6, 6, 6, 6);
         box->setSpacing(10);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Standalone Bottom Screen Widget Bar")));
-        box->addWidget(makeDescLabel(QStringLiteral("Configures the touch-friendly standalone bottom panel widgets, spacing, and height without a compressed system tray.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Bottom Bar")));
 
         m_barList = new QListWidget();
         tuneTouchView(m_barList);
@@ -1310,7 +1306,7 @@ private:
 
         auto *optsRow1 = new QHBoxLayout();
         optsRow1->setSpacing(10);
-        optsRow1->addWidget(new QLabel(QStringLiteral("Bar height (px):")));
+        optsRow1->addWidget(new QLabel(QStringLiteral("Height:")));
         m_barHeight = new QSpinBox();
         m_barHeight->setRange(48, 88);
         m_barHeight->setSingleStep(2);
@@ -1324,9 +1320,9 @@ private:
         optsRow2->setSpacing(10);
         optsRow2->addWidget(new QLabel(QStringLiteral("Spacing:")));
         m_barSpacing = new QComboBox();
-        m_barSpacing->addItem(QStringLiteral("Evenly spaced (full width)"), QStringLiteral("even"));
-        m_barSpacing->addItem(QStringLiteral("Fixed gap (24 px)"), QStringLiteral("fixed"));
-        m_barSpacing->addItem(QStringLiteral("Compact (no gaps)"), QStringLiteral("compact"));
+        m_barSpacing->addItem(QStringLiteral("Evenly Spaced"), QStringLiteral("even"));
+        m_barSpacing->addItem(QStringLiteral("Fixed Gap"), QStringLiteral("fixed"));
+        m_barSpacing->addItem(QStringLiteral("Compact"), QStringLiteral("compact"));
         tuneTouchCombo(m_barSpacing);
         optsRow2->addWidget(m_barSpacing, 1);
         box->addLayout(optsRow2);
@@ -1425,8 +1421,7 @@ private:
         box->setContentsMargins(8, 8, 8, 8);
         box->setSpacing(12);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Independent Backlight & Dual Display Controls")));
-        box->addWidget(makeDescLabel(QStringLiteral("Adjust Top and Bottom screen brightness independently via native PowerDevil D-Bus, or drag Both Screens to synchronize them together.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Display Brightness")));
 
         auto *grid = new QGridLayout();
         grid->setHorizontalSpacing(12);
@@ -1501,11 +1496,11 @@ private:
                                            : QStringLiteral("Toggle failed: ") + out);
                      });
         });
-        auto *detBtn = new QPushButton(QStringLiteral("Re-detect Bottom Screen (DP-1)"));
+        auto *detBtn = new QPushButton(QStringLiteral("Re-detect Bottom Screen"));
         connect(detBtn, &QPushButton::clicked, this, [this]() {
             runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), QStringLiteral("/usr/local/bin/duo-bottom-detect")}, {},
                      [this](int rc, const QString &) {
-                         setStatus(rc == 0 ? QStringLiteral("Re-detected DP-1.") : QStringLiteral("DP-1 re-detect failed."));
+                         setStatus(rc == 0 ? QStringLiteral("Bottom screen detected.") : QStringLiteral("Bottom screen detection failed."));
                      });
         });
         auto *refBtn = new QPushButton(QStringLiteral("Refresh Sliders"));
@@ -1546,16 +1541,6 @@ private:
         return {};
     }
 
-    static QString findInputDeviceByName(const QString &needle) {
-        QDir sysIn(QStringLiteral("/sys/class/input"));
-        for (const QString &entry : sysIn.entryList({QStringLiteral("event*")}, QDir::Dirs)) {
-            const QString n = readTrimmed(sysIn.filePath(entry) + QStringLiteral("/device/name"));
-            if (n.contains(needle, Qt::CaseInsensitive))
-                return QStringLiteral("/dev/input/") + entry + QStringLiteral(" (") + n + QStringLiteral(")");
-        }
-        return {};
-    }
-
     QString findSherpaLibraryPath() const {
         const QString home = QDir::homePath();
         for (const QString &cand : {
@@ -1569,13 +1554,6 @@ private:
                 return cand;
         }
         return {};
-    }
-
-    QString findVoiceRecorderPath() const {
-        const QString pw = QStandardPaths::findExecutable(QStringLiteral("pw-record"));
-        if (!pw.isEmpty())
-            return pw;
-        return QStandardPaths::findExecutable(QStringLiteral("arecord"));
     }
 
     static bool isValidStreamingModelDir(const QString &dirPath, qint64 *outBytes = nullptr) {
@@ -1667,13 +1645,13 @@ private:
             }
         }
         if (devPath.isEmpty()) {
-            setStatus(QStringLiteral("No EV_FF haptics device found."));
+            setStatus(QStringLiteral("Haptics unavailable."));
             return;
         }
 
         const int fd = ::open(devPath.toLocal8Bit().constData(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) {
-            setStatus(QStringLiteral("Failed opening ") + devPath + QStringLiteral(" (check input group permission)."));
+            setStatus(QStringLiteral("Haptics permission error."));
             return;
         }
 
@@ -1682,7 +1660,7 @@ private:
         if (::ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0 || !testBit(evBits, EV_FF) ||
             ::ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ffBits)), ffBits) < 0 || !testBit(ffBits, FF_RUMBLE)) {
             ::close(fd);
-            setStatus(devPath + QStringLiteral(" does not support FF_RUMBLE."));
+            setStatus(QStringLiteral("Haptics not supported."));
             return;
         }
 
@@ -1700,7 +1678,7 @@ private:
         eff.replay.length = 26;
         if (::ioctl(fd, EVIOCSFF, &eff) < 0) {
             ::close(fd);
-            setStatus(QStringLiteral("Haptic effect upload failed on ") + devPath + QStringLiteral("."));
+            setStatus(QStringLiteral("Haptic test failed."));
             return;
         }
 
@@ -1715,7 +1693,7 @@ private:
             ::ioctl(fd, EVIOCRMFF, effId);
             ::close(fd);
         });
-        setStatus(QStringLiteral("Sent 26 ms test LRA haptic pulse on ") + devPath + QStringLiteral("."));
+        setStatus(QStringLiteral("Haptic test pulse sent."));
     }
 
     void refreshKeyboardInfo() {
@@ -1725,8 +1703,6 @@ private:
         const QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR",
                                                QStringLiteral("/run/user/%1").arg(static_cast<qulonglong>(::getuid())));
         const bool shown = QFileInfo::exists(xdg + QStringLiteral("/duo-osk.on"));
-        const QString uinputDev = findInputDeviceByName(QStringLiteral("duo-on-screen keyboard"));
-        const QString hapDev = findInputDeviceByName(QStringLiteral("aw86927"));
 
         const QString curH = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-height"), QStringLiteral("420"));
         const QString curLp = readTrimmed(duoUserConfigDir() + QStringLiteral("/kbd-longpress-ms"), QStringLiteral("320"));
@@ -1740,40 +1716,31 @@ private:
         const bool voiceSpaceOn = readBoolConfig(duoUserConfigDir() + QStringLiteral("/kbd-voice-trailing-space"), false);
 
         const QString sherpaLib = findSherpaLibraryPath();
-        const QString recBin = findVoiceRecorderPath();
         const QStringList voiceModels = discoverStreamingVoiceModels();
 
-        QString activeModelName = QStringLiteral("none");
+        QString activeModelName = QStringLiteral("None");
         if (voiceModelPref != QStringLiteral("auto") && isValidStreamingModelDir(voiceModelPref))
             activeModelName = QFileInfo(voiceModelPref).fileName();
         else if (!voiceModels.isEmpty())
             activeModelName = QFileInfo(voiceModels.first()).fileName();
 
         m_kbdStatusLbl->setText(
-            QStringLiteral("Process: %1  |  Overlay state: %2\n"
-                           "Input device: %3\n"
-                           "LRA haptics: %4\n"
-                           "Config: height=%5 px, long-press=%6 ms, vib=%7, preview=%8, space-slide=%9")
-                .arg(pid.isEmpty() ? QStringLiteral("not running") : (QStringLiteral("duo-kbd (PID ") + pid + QStringLiteral(")")),
-                     shown ? QStringLiteral("visible") : QStringLiteral("hidden"),
-                     uinputDev.isEmpty() ? QStringLiteral("not registered") : uinputDev,
-                     hapDev.isEmpty() ? QStringLiteral("not found") : hapDev,
-                     curH, curLp,
-                     hapOn ? QStringLiteral("on") : QStringLiteral("off"),
-                     prevOn ? QStringLiteral("on") : QStringLiteral("off"),
-                     slideOn ? QStringLiteral("on") : QStringLiteral("off")));
+            QStringLiteral("Status: %1  ·  Overlay: %2\n"
+                           "Height: %3 px  ·  Haptics: %4  ·  Key Preview: %5")
+                .arg(pid.isEmpty() ? QStringLiteral("Stopped") : QStringLiteral("Running"),
+                     shown ? QStringLiteral("Visible") : QStringLiteral("Hidden"),
+                     curH,
+                     hapOn ? QStringLiteral("On") : QStringLiteral("Off"),
+                     prevOn ? QStringLiteral("On") : QStringLiteral("Off")));
 
         if (m_voiceStatusLbl) {
             m_voiceStatusLbl->setText(
-                QStringLiteral("Engine: %1  |  Recorder: %2\n"
-                               "Active model: %3 (%4 installed)  |  RAM Pre-warm: %5\n"
-                               "Mode: Direct-to-cursor real-time streaming (unlimited duration)")
-                    .arg(sherpaLib.isEmpty() ? QStringLiteral("sherpa-onnx missing") : QStringLiteral("sherpa-onnx (Zipformer)"),
-                         recBin.isEmpty() ? QStringLiteral("none") : QFileInfo(recBin).fileName(),
-                         activeModelName,
+                QStringLiteral("Voice Engine: %1  ·  Models: %2\n"
+                               "Active: %3  ·  Instant Start: %4")
+                    .arg(sherpaLib.isEmpty() ? QStringLiteral("Unavailable") : QStringLiteral("Ready"),
                          QString::number(voiceModels.size()),
-                         voicePrewarmOn ? QStringLiteral("ON (0 ms start, 0% idle CPU)")
-                                        : QStringLiteral("OFF (cold load on Mic tap)")));
+                         activeModelName,
+                         voicePrewarmOn ? QStringLiteral("On") : QStringLiteral("Off")));
         }
 
         setActiveGroup(m_kbdHeightBtns, curH);
@@ -1792,7 +1759,7 @@ private:
 
         if (m_voiceModelCombo) {
             m_voiceModelCombo->clear();
-            m_voiceModelCombo->addItem(QStringLiteral("Auto (Kroko-2025 — Punctuated, High Accuracy)"),
+            m_voiceModelCombo->addItem(QStringLiteral("Auto (Recommended)"),
                                        QStringLiteral("auto"));
             int selIdx = 0;
             for (const QString &mp : voiceModels) {
@@ -1802,9 +1769,9 @@ private:
                 const QString dirName = QFileInfo(mp).fileName();
                 QString label;
                 if (dirName == QLatin1String("streaming-zipformer-en")) {
-                    label = QStringLiteral("Kroko-2025 Punctuated (%1 MB)").arg(mb, 0, 'f', 1);
+                    label = QStringLiteral("High Accuracy (%1 MB)").arg(mb, 0, 'f', 1);
                 } else if (dirName.contains(QLatin1String("20m"), Qt::CaseInsensitive)) {
-                    label = QStringLiteral("Zipformer 20M Mobile — Fast Cold Load (%1 MB)").arg(mb, 0, 'f', 1);
+                    label = QStringLiteral("Compact & Fast (%1 MB)").arg(mb, 0, 'f', 1);
                 } else {
                     label = QStringLiteral("%1 (%2 MB)").arg(dirName).arg(mb, 0, 'f', 1);
                 }
@@ -1825,8 +1792,7 @@ private:
         box->setContentsMargins(8, 8, 8, 8);
         box->setSpacing(10);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Duo Keyboard (duo-kbd on DP-1)")));
-        box->addWidget(makeDescLabel(QStringLiteral("Native Wayland layer-shell overlay keyboard with Gboard layers (ABC, ?123, =\\<, Fn), multi-touch rollover, floating key previews, and direct EV_FF haptics.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("On-Screen Keyboard")));
 
         m_kbdStatusLbl = new QLabel();
         m_kbdStatusLbl->setWordWrap(true);
@@ -1841,7 +1807,7 @@ private:
             runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("toggle")}, {},
                      [this](int, const QString &) {
                          QTimer::singleShot(150, this, &MainWindow::refreshKeyboardInfo);
-                         setStatus(QStringLiteral("Toggled Duo Keyboard visibility."));
+                         setStatus(QStringLiteral("Toggled keyboard."));
                      });
         });
         auto *rstBtn = new QPushButton(QStringLiteral("Restart Keyboard"));
@@ -1849,7 +1815,7 @@ private:
             runAsync(QStringLiteral("/usr/local/bin/duo-osk"), {QStringLiteral("restart")}, {},
                      [this](int, const QString &) {
                          QTimer::singleShot(250, this, &MainWindow::refreshKeyboardInfo);
-                         setStatus(QStringLiteral("Restarted Duo Keyboard."));
+                         setStatus(QStringLiteral("Restarted keyboard."));
                      });
         });
         auto *refBtn = new QPushButton(QStringLiteral("Refresh Status"));
@@ -1859,16 +1825,15 @@ private:
         actGrid->addWidget(refBtn, 1, 0, 1, 2);
         box->addLayout(actGrid);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Overlay Height (DP-1 Logical PX)")));
-        box->addWidget(makeDescLabel(QStringLiteral("Bottom panel logical resolution is 800×600 (scale 1.6). Changing height restarts duo-kbd in place.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Keyboard Height")));
         auto *hGrid = new QGridLayout();
         hGrid->setSpacing(8);
         int hIdx = 0;
         for (const auto &[px, lbl] : QVector<QPair<QString, QString>>{
-                 {QStringLiteral("340"), QStringLiteral("Compact (340)")},
-                 {QStringLiteral("420"), QStringLiteral("Standard (420)")},
-                 {QStringLiteral("490"), QStringLiteral("Tall (490)")},
-                 {QStringLiteral("560"), QStringLiteral("Full (560)")},
+                 {QStringLiteral("340"), QStringLiteral("Compact")},
+                 {QStringLiteral("420"), QStringLiteral("Standard")},
+                 {QStringLiteral("490"), QStringLiteral("Tall")},
+                 {QStringLiteral("560"), QStringLiteral("Full")},
              }) {
             auto *b = new QPushButton(lbl);
             connect(b, &QPushButton::clicked, this, [this, px]() {
@@ -1878,7 +1843,7 @@ private:
                          [this](int, const QString &) {
                              QTimer::singleShot(250, this, &MainWindow::refreshKeyboardInfo);
                          });
-                setStatus(QStringLiteral("Keyboard height set to ") + px + QStringLiteral(" px."));
+                setStatus(QStringLiteral("Keyboard height updated."));
             });
             hGrid->addWidget(b, hIdx / 2, hIdx % 2);
             ++hIdx;
@@ -1886,10 +1851,9 @@ private:
         }
         box->addLayout(hGrid);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Hardware LRA Haptics (aw86927 EV_FF)")));
-        box->addWidget(makeDescLabel(QStringLiteral("Direct 18 ms light tap and 26 ms long-press LRA rumble feedback, live-reloaded via SIGHUP.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Haptics")));
         auto *vibRow = new QHBoxLayout();
-        m_kbdVibCheck = new QCheckBox(QStringLiteral("Enable key press & long-press vibration"));
+        m_kbdVibCheck = new QCheckBox(QStringLiteral("Key press haptics"));
         connect(m_kbdVibCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -1899,15 +1863,14 @@ private:
             QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
             setStatus(QStringLiteral("Keyboard haptics ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
-        auto *testVibBtn = new QPushButton(QStringLiteral("Test Haptic Pulse"));
+        auto *testVibBtn = new QPushButton(QStringLiteral("Test Haptics"));
         connect(testVibBtn, &QPushButton::clicked, this, &MainWindow::triggerTestHapticPulse);
         vibRow->addWidget(m_kbdVibCheck);
         vibRow->addStretch(1);
         vibRow->addWidget(testVibBtn);
         box->addLayout(vibRow);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Touch & Typing Behavior")));
-        box->addWidget(makeDescLabel(QStringLiteral("Configure long-press alternate delay, floating preview bubbles, and Spacebar cursor sliding.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Typing")));
         auto *lpRow = new QHBoxLayout();
         for (const auto &[ms, lbl] : QVector<QPair<QString, QString>>{
                  {QStringLiteral("250"), QStringLiteral("Fast (250 ms)")},
@@ -1920,7 +1883,7 @@ private:
                 setActiveGroup(m_kbdLpBtns, ms);
                 reloadDuoKbdPrefs();
                 QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
-                setStatus(QStringLiteral("Long-press alternate delay set to ") + ms + QStringLiteral(" ms."));
+                setStatus(QStringLiteral("Long-press delay set to ") + ms + QStringLiteral(" ms."));
             });
             lpRow->addWidget(b);
             m_kbdLpBtns.insert(ms, b);
@@ -1928,7 +1891,7 @@ private:
         lpRow->addStretch(1);
         box->addLayout(lpRow);
 
-        m_kbdPreviewCheck = new QCheckBox(QStringLiteral("Show floating key preview bubble above pressed keys"));
+        m_kbdPreviewCheck = new QCheckBox(QStringLiteral("Show key preview"));
         connect(m_kbdPreviewCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -1936,11 +1899,11 @@ private:
                           on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
             reloadDuoKbdPrefs();
             QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
-            setStatus(QStringLiteral("Key preview bubble ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+            setStatus(QStringLiteral("Key preview ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
         box->addWidget(m_kbdPreviewCheck);
 
-        m_kbdSlideCheck = new QCheckBox(QStringLiteral("Spacebar horizontal cursor sliding (18 px / step)"));
+        m_kbdSlideCheck = new QCheckBox(QStringLiteral("Spacebar cursor control"));
         connect(m_kbdSlideCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -1948,23 +1911,22 @@ private:
                           on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
             reloadDuoKbdPrefs();
             QTimer::singleShot(80, this, &MainWindow::refreshKeyboardInfo);
-            setStatus(QStringLiteral("Spacebar cursor sliding ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+            setStatus(QStringLiteral("Spacebar cursor control ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
         box->addWidget(m_kbdSlideCheck);
 
-        auto *clipClearBtn = new QPushButton(QStringLiteral("Clear Keyboard Clipboard History"));
+        auto *clipClearBtn = new QPushButton(QStringLiteral("Clear Clipboard History"));
         connect(clipClearBtn, &QPushButton::clicked, this, [this]() {
             QFile::remove(QDir::homePath() + QStringLiteral("/.cache/duo-kbd/clipboard.tsv"));
             reloadDuoKbdPrefs();
-            setStatus(QStringLiteral("Cleared Duo Keyboard clipboard history."));
+            setStatus(QStringLiteral("Cleared clipboard history."));
         });
         auto *clipRow = new QHBoxLayout();
         clipRow->addWidget(clipClearBtn);
         clipRow->addStretch(1);
         box->addLayout(clipRow);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Voice Dictation (Real-Time Streaming Zipformer)")));
-        box->addWidget(makeDescLabel(QStringLiteral("Offline word-by-word streaming directly into the focused cursor via sherpa-onnx (no top banner, unlimited duration).")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Voice Dictation")));
 
         m_voiceStatusLbl = new QLabel();
         m_voiceStatusLbl->setWordWrap(true);
@@ -1973,7 +1935,7 @@ private:
         box->addWidget(m_voiceStatusLbl);
 
         auto *vmRow = new QHBoxLayout();
-        vmRow->addWidget(new QLabel(QStringLiteral("Streaming model:")));
+        vmRow->addWidget(new QLabel(QStringLiteral("Voice model:")));
         m_voiceModelCombo = new QComboBox();
         tuneTouchCombo(m_voiceModelCombo);
         connect(m_voiceModelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
@@ -1983,12 +1945,12 @@ private:
             writeTextFile(duoUserConfigDir() + QStringLiteral("/kbd-voice-model-dir"), val + QStringLiteral("\n"));
             reloadDuoKbdPrefs();
             QTimer::singleShot(120, this, &MainWindow::refreshKeyboardInfo);
-            setStatus(QStringLiteral("Streaming voice model updated (reloaded via SIGHUP)."));
+            setStatus(QStringLiteral("Voice model updated."));
         });
         vmRow->addWidget(m_voiceModelCombo, 1);
         box->addLayout(vmRow);
 
-        m_voicePrewarmCheck = new QCheckBox(QStringLiteral("Keep model pre-warmed in RAM (0 ms Mic start, ~74 MB RAM, 0% idle CPU)"));
+        m_voicePrewarmCheck = new QCheckBox(QStringLiteral("Keep voice engine ready in memory"));
         connect(m_voicePrewarmCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -1996,12 +1958,12 @@ private:
                           on ? QStringLiteral("1\n") : QStringLiteral("0\n"));
             reloadDuoKbdPrefs();
             QTimer::singleShot(120, this, &MainWindow::refreshKeyboardInfo);
-            setStatus(on ? QStringLiteral("Voice RAM pre-warm enabled — model loading in background.")
-                         : QStringLiteral("Voice RAM pre-warm disabled — model unloaded to free RAM."));
+            setStatus(on ? QStringLiteral("Instant voice start enabled.")
+                         : QStringLiteral("Instant voice start disabled."));
         });
         box->addWidget(m_voicePrewarmCheck);
 
-        m_voiceSpaceCheck = new QCheckBox(QStringLiteral("Append trailing space when stopping dictation"));
+        m_voiceSpaceCheck = new QCheckBox(QStringLiteral("Add space after dictation"));
         connect(m_voiceSpaceCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
@@ -2047,8 +2009,8 @@ private:
         }
 
         m_thermalLbl->setText(
-            QStringLiteral("Fan profile: %1 (%2 RPM)  |  Peak sensor: %3°C\n"
-                           "Battery: %4% (%5)  |  Charge limits: %6–%7%  |  Power profile: %8")
+            QStringLiteral("Fan: %1 (%2 RPM)  ·  Temp: %3°C\n"
+                           "Battery: %4% (%5)  ·  Charge Limit: %6–%7%  ·  Power: %8")
                 .arg(fanProf, rpm, QString::number(maxC, 'f', 1), cap, bstat, cStart, cEnd, ppCur));
 
         setActiveGroup(m_fanBtns, fanProf);
@@ -2081,22 +2043,21 @@ private:
         m_thermalLbl->setWordWrap(true);
         box->addWidget(m_thermalLbl);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Fan Profile")));
-        box->addWidget(makeDescLabel(QStringLiteral("Controls when the cooling fan spins up based on SoC temperature.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Fan")));
         auto *fanGrid = new QGridLayout();
         fanGrid->setSpacing(8);
         int fanIdx = 0;
         for (const auto &[prof, desc] : QVector<QPair<QString, QString>>{
-                 {QStringLiteral("quiet"), QStringLiteral("Quiet (Whisper <85°C)")},
-                 {QStringLiteral("balanced"), QStringLiteral("Balanced (Default)")},
-                 {QStringLiteral("performance"), QStringLiteral("Performance (Max Cool)")},
+                 {QStringLiteral("quiet"), QStringLiteral("Quiet")},
+                 {QStringLiteral("balanced"), QStringLiteral("Balanced")},
+                 {QStringLiteral("performance"), QStringLiteral("Performance")},
              }) {
             auto *b = new QPushButton(desc);
             connect(b, &QPushButton::clicked, this, [this, prof]() {
                 runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("fan-profile"), prof}, {},
                          [this, prof](int rc, const QString &out) {
                              refreshPowerInfo();
-                             setStatus(rc == 0 ? QStringLiteral("Fan profile set to ") + prof + QStringLiteral(".")
+                             setStatus(rc == 0 ? QStringLiteral("Fan set to ") + prof + QStringLiteral(".")
                                                : QStringLiteral("Failed: ") + out);
                          });
             });
@@ -2106,8 +2067,7 @@ private:
         }
         box->addLayout(fanGrid);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Battery Charge Limit")));
-        box->addWidget(makeDescLabel(QStringLiteral("Stops charging at the target percentage to reduce battery wear. On USB power the device runs in bypass mode without force-discharging.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Charge Limit")));
         auto *chgGrid = new QGridLayout();
         chgGrid->setSpacing(8);
         auto applyCharge = [this](int start, int end) {
@@ -2157,16 +2117,18 @@ private:
         sliderRow->addWidget(chgValLbl);
         box->addLayout(sliderRow);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("System Power Profile")));
-        box->addWidget(makeDescLabel(QStringLiteral("Switches KDE power-profiles-daemon CPU and platform power policy via native D-Bus.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Power Mode")));
         auto *ppRow = new QHBoxLayout();
-        for (const QString &pp : {QStringLiteral("balanced"), QStringLiteral("power-saver")}) {
-            auto *b = new QPushButton(pp);
-            connect(b, &QPushButton::clicked, this, [this, pp]() {
+        for (const auto &[pp, lbl] : QVector<QPair<QString, QString>>{
+                 {QStringLiteral("balanced"), QStringLiteral("Balanced")},
+                 {QStringLiteral("power-saver"), QStringLiteral("Power Saver")},
+             }) {
+            auto *b = new QPushButton(lbl);
+            connect(b, &QPushButton::clicked, this, [this, pp, lbl]() {
                 QString err;
                 const bool ok = dbusSetPowerProfile(pp, &err);
                 refreshPowerInfo();
-                setStatus(ok ? QStringLiteral("Power profile: ") + pp : QStringLiteral("Failed: ") + err);
+                setStatus(ok ? QStringLiteral("Power mode: ") + lbl : QStringLiteral("Failed: ") + err);
             });
             ppRow->addWidget(b);
             m_ppBtns.insert(pp, b);
@@ -2174,8 +2136,7 @@ private:
         ppRow->addStretch(1);
         box->addLayout(ppRow);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Lid-Close Suspend")));
-        box->addWidget(makeDescLabel(QStringLiteral("Automatically blanks both screens and suspends after the lid stays closed for 2 seconds. Turn off to keep audio or background tasks running with the lid shut.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Lid Action")));
         m_lidCheck = new QCheckBox(QStringLiteral("Suspend when lid closes"));
         connect(m_lidCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
@@ -2188,16 +2149,15 @@ private:
         });
         box->addWidget(m_lidCheck);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("CPU Input Boost")));
-        box->addWidget(makeDescLabel(QStringLiteral("Briefly boosts CPU clocks on touch, gamepad, or button input for snappier UI responsiveness. Turn off to prioritize battery life.")));
-        m_boostCheck = new QCheckBox(QStringLiteral("Enable CPU input boost"));
+        box->addWidget(makeSectionLabel(QStringLiteral("Touch Responsiveness")));
+        m_boostCheck = new QCheckBox(QStringLiteral("Boost responsiveness on touch"));
         connect(m_boostCheck, &QCheckBox::toggled, this, [this](bool on) {
             if (m_suppressToggles)
                 return;
             const QString mode = on ? QStringLiteral("on") : QStringLiteral("off");
             runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("input-boost"), mode}, {},
                      [this, mode](int rc, const QString &out) {
-                         setStatus(rc == 0 ? QStringLiteral("CPU input boost: ") + mode : QStringLiteral("Failed: ") + out);
+                         setStatus(rc == 0 ? QStringLiteral("Touch boost: ") + mode : QStringLiteral("Failed: ") + out);
                      });
         });
         box->addWidget(m_boostCheck);
@@ -2218,24 +2178,22 @@ private:
     // Page 4: System (lazy + async kscreen-doctor/wpctl + native QtDBus)
     // ------------------------------------------------------------------
     void updateSystemLabelText() {
-        QString kver = QStringLiteral("?");
-        struct utsname u{};
-        if (::uname(&u) == 0)
-            kver = QString::fromLocal8Bit(u.release);
-        const QString rng = readTrimmed(QStringLiteral("/sys/class/misc/hw_random/rng_current"), QStringLiteral("none"));
         const int failedN = dbusFailedUnitsCount();
         const QString lidSt = dbusServiceActiveState(QStringLiteral("duo-lid.service"));
         const QString boostSt = dbusServiceActiveState(QStringLiteral("duo-input-boost.service"));
+        const QString svcText = (failedN < 0)
+                                    ? QStringLiteral("Unknown")
+                                    : (failedN == 0 ? QStringLiteral("All healthy")
+                                                    : QStringLiteral("%1 issue(s)").arg(failedN));
 
         m_sysLbl->setText(
-            QStringLiteral("Kernel: %1\n"
-                           "HW RNG: %2\n"
-                           "Default Audio Sink: %3\n"
-                           "Lid Suspend: %4  |  CPU Input Boost: %5\n"
-                           "Failed systemd units: %6\n\n%7")
-                .arg(kver, rng, m_cachedSinkDesc, lidSt, boostSt)
-                .arg(failedN)
-                .arg(m_cachedDisplaySummary));
+            QStringLiteral("Audio: %1\n"
+                           "Lid Suspend: %2  ·  Touch Boost: %3\n"
+                           "System Services: %4")
+                .arg(m_cachedSinkDesc,
+                     lidSt == QLatin1String("active") ? QStringLiteral("On") : QStringLiteral("Off"),
+                     boostSt == QLatin1String("active") ? QStringLiteral("On") : QStringLiteral("Off"),
+                     svcText));
     }
 
     void refreshSystemInfo() {
@@ -2282,7 +2240,7 @@ private:
     void refreshStorageOverview() {
         if (!m_storageLbl)
             return;
-        m_storageLbl->setText(QStringLiteral("Scanning ~/.config/duostack & ~/DuoLibrary…"));
+        m_storageLbl->setText(QStringLiteral("Scanning storage…"));
         runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("status"), QStringLiteral("--json")}, {},
                  [this](int rc, const QString &out) {
                      if (!m_storageLbl)
@@ -2314,39 +2272,37 @@ private:
         box->setContentsMargins(8, 8, 8, 8);
         box->setSpacing(10);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("DuoStack Shared Defaults")));
-        box->addWidget(makeDescLabel(QStringLiteral("Shared settings saved in ~/.config/duostack/global.json and inherited by DuoFin, DuoBooks, DuoManga, DuoRead, DuoTube, and DuoSpot.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("App Defaults")));
 
         const QJsonObject g = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"));
-        m_globalOskDockCheck = new QCheckBox(QStringLiteral("Dock interactive bottom deck onto top screen while keyboard is open"));
+        m_globalOskDockCheck = new QCheckBox(QStringLiteral("Show controls on top while typing"));
         m_globalOskDockCheck->setChecked(g.value(QStringLiteral("mirrorOskToTop")).toBool(true));
         connect(m_globalOskDockCheck, &QCheckBox::toggled, this, [this](bool on) {
             QJsonObject cur = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"));
             cur.insert(QStringLiteral("mirrorOskToTop"), on);
             writeJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"), cur);
-            setStatus(QStringLiteral("Global OSK top-screen docking ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
+            setStatus(QStringLiteral("Top-screen typing mode ") + (on ? QStringLiteral("enabled.") : QStringLiteral("disabled.")));
         });
         box->addWidget(m_globalOskDockCheck);
 
         auto *setupRow = new QHBoxLayout();
         setupRow->setSpacing(8);
-        auto *launchSetupBtn = new QPushButton(QStringLiteral("Launch DuoSetup (Server Accounts)"));
+        auto *launchSetupBtn = new QPushButton(QStringLiteral("Open Duo Setup"));
         connect(launchSetupBtn, &QPushButton::clicked, this, [this]() {
             QProcess::startDetached(QStringLiteral("/usr/local/bin/duosetup"), {});
-            setStatus(QStringLiteral("Launched DuoSetup."));
+            setStatus(QStringLiteral("Launched Duo Setup."));
         });
-        auto *openLibBtn = new QPushButton(QStringLiteral("Open ~/DuoLibrary"));
+        auto *openLibBtn = new QPushButton(QStringLiteral("Open Library Folder"));
         connect(openLibBtn, &QPushButton::clicked, this, [this]() {
             QDir().mkpath(duoLibraryRoot());
             QProcess::startDetached(QStringLiteral("xdg-open"), {duoLibraryRoot()});
-            setStatus(QStringLiteral("Opened ") + duoLibraryRoot());
+            setStatus(QStringLiteral("Opened library folder."));
         });
         setupRow->addWidget(launchSetupBtn, 1);
         setupRow->addWidget(openLibBtn, 1);
         box->addLayout(setupRow);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Unified Storage & Offline Library")));
-        box->addWidget(makeDescLabel(QStringLiteral("All app configs live under ~/.config/duostack/ and all permanent offline downloads live under ~/DuoLibrary/ for easy browsing and cloud backup.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Storage")));
 
         m_storageLbl = new QLabel(QStringLiteral("Scanning…"));
         m_storageLbl->setWordWrap(true);
@@ -2360,7 +2316,7 @@ private:
         connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshStorageOverview);
         auto *migBtn = new QPushButton(QStringLiteral("Migrate Legacy Folders"));
         connect(migBtn, &QPushButton::clicked, this, [this]() {
-            setStatus(QStringLiteral("Migrating legacy ~/.config & ~/.local/share Duo folders…"));
+            setStatus(QStringLiteral("Migrating folders…"));
             runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("migrate")}, {},
                      [this](int rc, const QString &out) {
                          setStatus(rc == 0 ? QStringLiteral("Migration complete: ") + out.trimmed()
@@ -2440,7 +2396,7 @@ private:
                      const bool ncOk = o.value(QStringLiteral("nextcloudConfigured")).toBool(false);
                      m_bkStatusLbl->setText(
                          QStringLiteral("Nextcloud: %1\nLast run: %2\nStatus: %3")
-                             .arg(ncOk ? QStringLiteral("Configured (WebDAV)") : QStringLiteral("Not configured yet (local snapshots only)"),
+                             .arg(ncOk ? QStringLiteral("Configured") : QStringLiteral("Not configured"),
                                   lastIso.isEmpty() ? QStringLiteral("Never") : lastIso,
                                   lastMsg.isEmpty() ? QStringLiteral("Ready") : lastMsg));
 
@@ -2448,9 +2404,9 @@ private:
                          const bool inst = o.value(QStringLiteral("syncthingInstalled")).toBool(false);
                          const bool act = o.value(QStringLiteral("syncthingActive")).toBool(false);
                          m_syncthingStatusLbl->setText(
-                             inst ? (act ? QStringLiteral("Syncthing: Running (pinned to A53 cpu0–3)  ·  Web UI: http://127.0.0.1:8384")
-                                         : QStringLiteral("Syncthing: Installed (stopped)  ·  Syncs ~/DuoLibrary & ~/.config/duostack"))
-                                  : QStringLiteral("Syncthing: Not installed (optional P2P alternative — install via apt install syncthing)"));
+                             inst ? (act ? QStringLiteral("Syncthing: Running")
+                                         : QStringLiteral("Syncthing: Stopped"))
+                                  : QStringLiteral("Syncthing: Not installed"));
                          if (m_syncthingToggleBtn) {
                              m_syncthingToggleBtn->setEnabled(inst);
                              m_syncthingToggleBtn->setText(act ? QStringLiteral("Stop Syncthing") : QStringLiteral("Start Syncthing"));
@@ -2469,17 +2425,16 @@ private:
 
         const QJsonObject cfg = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/backup.json"));
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Nextcloud Cloud Backup (Native WebDAV)")));
-        box->addWidget(makeDescLabel(QStringLiteral("Back up all DuoStack configs, hardware settings, and ~/DuoLibrary offline books/novels directly to Nextcloud using a Nextcloud App Password (0% idle CPU).")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Nextcloud Backup")));
 
         auto *form = new QGridLayout();
         form->setSpacing(8);
         m_ncUrlEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudUrl")).toString());
         m_ncUrlEdit->setPlaceholderText(QStringLiteral("https://nextcloud.example.com"));
         m_ncUserEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudUser")).toString());
-        m_ncUserEdit->setPlaceholderText(QStringLiteral("Nextcloud username"));
+        m_ncUserEdit->setPlaceholderText(QStringLiteral("Username"));
         m_ncPassEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudAppPassword")).toString());
-        m_ncPassEdit->setPlaceholderText(QStringLiteral("Nextcloud App Password (Settings → Security)"));
+        m_ncPassEdit->setPlaceholderText(QStringLiteral("App password"));
         m_ncPassEdit->setEchoMode(QLineEdit::Password);
         m_ncFolderEdit = new QLineEdit(cfg.value(QStringLiteral("nextcloudRemoteFolder")).toString(QStringLiteral("DuoLinux")));
         m_ncFolderEdit->setPlaceholderText(QStringLiteral("DuoLinux"));
@@ -2494,18 +2449,18 @@ private:
         form->addWidget(m_ncFolderEdit, 3, 1);
         box->addLayout(form);
 
-        m_ncSslCheck = new QCheckBox(QStringLiteral("Allow self-signed HTTPS certificates"));
+        m_ncSslCheck = new QCheckBox(QStringLiteral("Allow self-signed certificates"));
         m_ncSslCheck->setChecked(cfg.value(QStringLiteral("allowSelfSignedSsl")).toBool(false));
         box->addWidget(m_ncSslCheck);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Backup Scope & Schedule")));
         auto *scopeGrid = new QGridLayout();
         scopeGrid->setSpacing(6);
-        m_bkConfigsCheck = new QCheckBox(QStringLiteral("Configs && System Settings"));
+        m_bkConfigsCheck = new QCheckBox(QStringLiteral("Settings"));
         m_bkConfigsCheck->setChecked(cfg.value(QStringLiteral("syncConfigs")).toBool(true));
-        m_bkBooksCheck = new QCheckBox(QStringLiteral("Books (~/DuoLibrary/Books)"));
+        m_bkBooksCheck = new QCheckBox(QStringLiteral("Books"));
         m_bkBooksCheck->setChecked(cfg.value(QStringLiteral("syncBooks")).toBool(true));
-        m_bkNovelsCheck = new QCheckBox(QStringLiteral("Novels (~/DuoLibrary/Novels)"));
+        m_bkNovelsCheck = new QCheckBox(QStringLiteral("Novels"));
         m_bkNovelsCheck->setChecked(cfg.value(QStringLiteral("syncNovels")).toBool(true));
         m_bkAudiobooksCheck = new QCheckBox(QStringLiteral("Audiobooks"));
         m_bkAudiobooksCheck->setChecked(cfg.value(QStringLiteral("syncAudiobooks")).toBool(true));
@@ -2522,8 +2477,8 @@ private:
         schedRow->setSpacing(8);
         schedRow->addWidget(new QLabel(QStringLiteral("Auto-backup:")));
         m_bkScheduleCombo = new QComboBox();
-        m_bkScheduleCombo->addItem(QStringLiteral("Manual only"), QStringLiteral("manual"));
-        m_bkScheduleCombo->addItem(QStringLiteral("Daily (background timer)"), QStringLiteral("daily"));
+        m_bkScheduleCombo->addItem(QStringLiteral("Manual"), QStringLiteral("manual"));
+        m_bkScheduleCombo->addItem(QStringLiteral("Daily"), QStringLiteral("daily"));
         tuneTouchCombo(m_bkScheduleCombo);
         const QString sched = cfg.value(QStringLiteral("schedule")).toString(QStringLiteral("manual"));
         m_bkScheduleCombo->setCurrentIndex(sched == QLatin1String("daily") ? 1 : 0);
@@ -2545,7 +2500,7 @@ private:
         auto *saveTestBtn = new QPushButton(QStringLiteral("Save & Test Nextcloud"));
         connect(saveTestBtn, &QPushButton::clicked, this, [this]() {
             saveBackupConfigFromUi();
-            setStatus(QStringLiteral("Testing Nextcloud WebDAV connection…"));
+            setStatus(QStringLiteral("Testing connection…"));
             runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("test-nextcloud")}, {},
                      [this](int rc, const QString &out) {
                          setStatus(out.trimmed().isEmpty() ? (rc == 0 ? QStringLiteral("Nextcloud connected!") : QStringLiteral("Connection failed."))
@@ -2557,7 +2512,7 @@ private:
         backupNowBtn->setProperty("duoActive", true);
         connect(backupNowBtn, &QPushButton::clicked, this, [this]() {
             saveBackupConfigFromUi();
-            setStatus(QStringLiteral("Backing up configs & ~/DuoLibrary to Nextcloud…"));
+            setStatus(QStringLiteral("Backing up…"));
             runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("backup")}, {},
                      [this](int rc, const QString &out) {
                          const QString lastLine = out.trimmed().split(u'\n').last();
@@ -2565,10 +2520,10 @@ private:
                          refreshBackupStatus();
                      });
         });
-        auto *restoreCfgBtn = new QPushButton(QStringLiteral("⬇ Restore Configs"));
+        auto *restoreCfgBtn = new QPushButton(QStringLiteral("⬇ Restore Settings"));
         connect(restoreCfgBtn, &QPushButton::clicked, this, [this]() {
             saveBackupConfigFromUi();
-            setStatus(QStringLiteral("Restoring DuoStack configs…"));
+            setStatus(QStringLiteral("Restoring settings…"));
             runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("restore")}, {},
                      [this](int rc, const QString &out) {
                          const QString lastLine = out.trimmed().split(u'\n').last();
@@ -2576,10 +2531,10 @@ private:
                          refreshBackupStatus();
                      });
         });
-        auto *restoreAllBtn = new QPushButton(QStringLiteral("⬇ Restore All (+ Library)"));
+        auto *restoreAllBtn = new QPushButton(QStringLiteral("⬇ Restore All"));
         connect(restoreAllBtn, &QPushButton::clicked, this, [this]() {
             saveBackupConfigFromUi();
-            setStatus(QStringLiteral("Restoring configs & ~/DuoLibrary from Nextcloud…"));
+            setStatus(QStringLiteral("Restoring all data…"));
             runAsync(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("restore"), QStringLiteral("--include-library")}, {},
                      [this](int rc, const QString &out) {
                          const QString lastLine = out.trimmed().split(u'\n').last();
@@ -2599,7 +2554,7 @@ private:
         m_bkStatusLbl->setProperty("duoMono", true);
         box->addWidget(m_bkStatusLbl);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Syncthing Peer-to-Peer Sync (Optional Alternative)")));
+        box->addWidget(makeSectionLabel(QStringLiteral("Syncthing")));
         m_syncthingStatusLbl = new QLabel(QStringLiteral("Checking Syncthing…"));
         m_syncthingStatusLbl->setWordWrap(true);
         m_syncthingStatusLbl->setProperty("duoMono", true);
@@ -2628,7 +2583,6 @@ private:
         stRow->addWidget(m_syncthingWebBtn, 1);
         box->addLayout(stRow);
 
-        box->addWidget(makeDescLabel(QStringLiteral("Future providers: Google Drive & OneDrive support planned via optional rclone backend.")));
         box->addStretch(1);
 
         refreshBackupStatus();
@@ -2641,8 +2595,7 @@ private:
         box->setContentsMargins(8, 8, 8, 8);
         box->setSpacing(10);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Hardware & OS Telemetry")));
-        box->addWidget(makeDescLabel(QStringLiteral("Live kernel, audio sink, service health, and display topology reported by KWin.")));
+        box->addWidget(makeSectionLabel(QStringLiteral("System Status")));
 
         m_sysLbl = new QLabel();
         m_sysLbl->setWordWrap(true);
@@ -2652,8 +2605,64 @@ private:
 
         auto *refBtn = new QPushButton(QStringLiteral("Refresh Status"));
         connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshSystemInfo);
+        auto *aboutBtn = new QPushButton(QStringLiteral("About DuoLite Control"));
+        connect(aboutBtn, &QPushButton::clicked, this, [this]() {
+            QDialog dlg(this);
+            dlg.setWindowTitle(QStringLiteral("About DuoLite Control"));
+            dlg.setModal(true);
+            dlg.resize(680, 440);
+            auto *dLay = new QVBoxLayout(&dlg);
+            dLay->setContentsMargins(18, 16, 18, 14);
+            dLay->setSpacing(10);
+
+            auto *hdr = new QLabel(QStringLiteral("DuoLite Control v1.0"), &dlg);
+            QFont hf = hdr->font();
+            hf.setBold(true);
+            hf.setPointSize(hf.pointSize() + 4);
+            hdr->setFont(hf);
+            dLay->addWidget(hdr);
+            dLay->addWidget(makeDescLabel(QStringLiteral("Hardware, display, input, and storage settings hub.")));
+
+            QString kver = QStringLiteral("?");
+            struct utsname u{};
+            if (::uname(&u) == 0)
+                kver = QString::fromLocal8Bit(u.release);
+            const QString rng = readTrimmed(QStringLiteral("/sys/class/misc/hw_random/rng_current"), QStringLiteral("none"));
+            const int failedN = dbusFailedUnitsCount();
+
+            auto *techWrap = new QWidget();
+            auto *cLay = new QVBoxLayout(techWrap);
+            cLay->setContentsMargins(10, 8, 10, 8);
+            cLay->setSpacing(8);
+            cLay->addWidget(makeSectionLabel(QStringLiteral("Technical Details")));
+            auto *techBody = new QLabel(
+                QStringLiteral(
+                    "• Runtime: Native Qt6 / C++20 (Zero-Electron)\n"
+                    "• Thermal & Power: sysfs PWM fan profiles, battery charge limits, UPower & PowerDevil D-Bus, duo-lid & duo-input-boost services\n"
+                    "• Input & Audio: InputPlumber mouse/gamepad profiles, duo-kbd Wayland layer-shell OSK, aw86927 EV_FF LRA haptics, PipeWire/ALSA (wpctl), offline sherpa-onnx Zipformer dictation\n"
+                    "• Storage & Sync: ~/.config/duostack, ~/DuoLibrary, Nextcloud WebDAV (duo-backup), Syncthing\n"
+                    "• Kernel: %1  |  HW RNG: %2  |  Failed systemd units: %3\n"
+                    "• Displays (KWin / Wayland DSI-1 + DP-1):\n%4")
+                    .arg(kver, rng)
+                    .arg(failedN)
+                    .arg(m_cachedDisplaySummary));
+            techBody->setWordWrap(true);
+            techBody->setProperty("duoMono", true);
+            cLay->addWidget(techBody);
+            cLay->addStretch(1);
+            dLay->addWidget(wrapScroll(techWrap), 1);
+
+            auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+            closeBtn->setProperty("duoActive", true);
+            closeBtn->setMinimumHeight(44);
+            connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+            dLay->addWidget(closeBtn);
+            dlg.exec();
+        });
         auto *refRow = new QHBoxLayout();
+        refRow->setSpacing(8);
         refRow->addWidget(refBtn);
+        refRow->addWidget(aboutBtn);
         refRow->addStretch(1);
         box->addLayout(refRow);
         box->addStretch(1);

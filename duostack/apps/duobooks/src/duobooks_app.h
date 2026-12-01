@@ -127,6 +127,8 @@ private:
     QLabel *m_settingsVolLabel = nullptr;
     QLabel *m_settingsScreenLabel = nullptr;
     QLabel *m_settingsAcctLabel = nullptr;
+    QPushButton *m_aboutBtn = nullptr;
+    QString m_screenSummary;
     QPushButton *m_serverOskBtn = nullptr;
     QPushButton *m_searchOskBtn = nullptr;
     duoshared::DuoOskDockHost *m_oskDockHost = nullptr;
@@ -179,6 +181,7 @@ private:
     void updateOfflineButtonState();
     void fetchOnlineHome();
     void saveConfig();
+    void showAboutDialog();
 
 public:
     void setScreenSummary(const QString &summary);

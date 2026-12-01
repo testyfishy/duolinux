@@ -1286,6 +1286,24 @@ public:
             pumpEvents(80);
         }
 
+        // Verify Settings About page exists and opens cleanly inside 800x520
+        {
+            deck.openSettingsCategory(ReadDeckWindow::SettingsAbout);
+            pumpEvents(60);
+            if (!deck.m_settingsNavList || deck.m_settingsNavList->count() <= ReadDeckWindow::SettingsAbout ||
+                deck.m_settingsNavList->item(ReadDeckWindow::SettingsAbout)->text() != QLatin1String("About") ||
+                !deck.m_settingsPagesStack || deck.m_settingsPagesStack->currentIndex() != ReadDeckWindow::SettingsAbout) {
+                return fail(QStringLiteral("Settings About category missing or failed to open"));
+            }
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                pumpEvents(80);
+                deck.grab().save(shotDir + QStringLiteral("/duoread_settings_about.png"));
+            }
+            deck.switchTab(ReadDeckWindow::TabReader);
+            pumpEvents(60);
+        }
+
         // Verify Smart Resilient Download Engine against flaky chapter (HTTP 503 Retry-After -> Cloudflare stub -> valid HTML)
         // plus download_queue.json persistence AND Remove Confirmation offline-download verification!
         {

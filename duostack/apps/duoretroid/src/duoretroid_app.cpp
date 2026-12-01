@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QDialog>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -128,7 +129,7 @@ void RetroidStageWindow::buildUi() {
     m_sysBadgeLabel->setStyleSheet(QStringLiteral(
         "background: rgba(34,211,238,0.18); color: #67E8F9; border: 1px solid #22D3EE;"
         "border-radius: 12px; padding: 6px 16px; font-size: 14px; font-weight: 800;"));
-    m_themeTagLabel = new QLabel(QStringLiteral("Cocoon Dual · 60Hz IPS"), m_browsePage);
+    m_themeTagLabel = new QLabel(QStringLiteral("Cocoon Dual"), m_browsePage);
     m_themeTagLabel->setStyleSheet(QStringLiteral(
         "color: #94A3B8; background: rgba(15,23,42,0.55); border: 1px solid #334155;"
         "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 600;"));
@@ -155,30 +156,31 @@ void RetroidStageWindow::buildUi() {
     auto *infoCol = new QVBoxLayout();
     infoCol->setSpacing(12);
 
-    m_titleLabel = new QLabel(QStringLiteral("DuoRetroid Library"), m_heroCard);
+    m_titleLabel = new QLabel(QStringLiteral("DuoRetroid"), m_heroCard);
     m_titleLabel->setWordWrap(true);
     m_titleLabel->setStyleSheet(QStringLiteral(
         "color: #F8FAFC; font-size: 32px; font-weight: 800; background: transparent; border: none;"));
 
-    m_metaLabel = new QLabel(QStringLiteral("Drop ROMs into ~/DuoLibrary/Games/ROMs/<system>/ and tap Scan."), m_heroCard);
+    m_metaLabel = new QLabel(QStringLiteral("No games found"), m_heroCard);
     m_metaLabel->setWordWrap(true);
     m_metaLabel->setStyleSheet(QStringLiteral(
         "color: #CBD5E1; font-size: 16px; line-height: 1.4; background: transparent; border: none;"));
 
-    m_engineSpecLabel = new QLabel(QStringLiteral("Engine: Native C++20 A73 Thread · Zero-Copy GLES 3.2 · DRC Audio"), m_heroCard);
+    m_engineSpecLabel = new QLabel(m_heroCard);
     m_engineSpecLabel->setWordWrap(true);
     m_engineSpecLabel->setStyleSheet(QStringLiteral(
         "color: #67E8F9; background: rgba(14,116,144,0.18); border: 1px solid rgba(34,211,238,0.35);"
         "border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 700;"));
+    m_engineSpecLabel->hide();
 
-    // Save-State Thumbnail Filmstrip (shows live PNG screenshots of saved slots!)
+    // Save-State Thumbnail Filmstrip
     m_slotsStrip = new QFrame(m_heroCard);
     m_slotsStrip->setStyleSheet(QStringLiteral(
         "QFrame { background: rgba(10,14,23,0.68); border: 1px solid rgba(148,163,184,0.16); border-radius: 12px; }"));
     auto *ssLay = new QVBoxLayout(m_slotsStrip);
     ssLay->setContentsMargins(12, 10, 12, 10);
     ssLay->setSpacing(8);
-    auto *ssTitle = new QLabel(QStringLiteral("SAVE STATES (LIVE THUMBNAILS)"), m_slotsStrip);
+    auto *ssTitle = new QLabel(QStringLiteral("SAVE STATES"), m_slotsStrip);
     ssTitle->setStyleSheet(QStringLiteral(
         "color: #94A3B8; font-size: 11px; font-weight: 800; letter-spacing: 1px; background: transparent; border: none;"));
     ssLay->addWidget(ssTitle);
@@ -197,16 +199,11 @@ void RetroidStageWindow::buildUi() {
     thumbsRow->addStretch(1);
     ssLay->addLayout(thumbsRow);
 
-    m_hintLabel = new QLabel(QStringLiteral("A / Tap: Launch  ·  L1 / R1: Switch System  ·  Y: Favorite  ·  Select+Start: In-Game Menu"), m_heroCard);
-    m_hintLabel->setStyleSheet(QStringLiteral(
-        "color: #94A3B8; font-size: 13px; font-weight: 600; background: transparent; border: none;"));
-
     infoCol->addWidget(m_titleLabel);
     infoCol->addWidget(m_metaLabel);
     infoCol->addWidget(m_engineSpecLabel);
     infoCol->addStretch(1);
     infoCol->addWidget(m_slotsStrip);
-    infoCol->addWidget(m_hintLabel);
     hLay->addLayout(infoCol, 1);
 
     bLay->addWidget(m_heroCard, 1);
@@ -314,7 +311,7 @@ void RetroidStageWindow::applyAppearance(FrontendThemePreset preset, const QStri
     m_accentHex = accentHex.isEmpty() ? QStringLiteral("#22D3EE") : accentHex;
     m_gameCanvas->setBackgroundColor(canvasBgForTheme(colorTheme));
 
-    m_themeTagLabel->setText(QStringLiteral("%1 · 60Hz IPS").arg(frontendThemeLabel(preset)));
+    m_themeTagLabel->setText(frontendThemeLabel(preset));
     const QColor acc(m_accentHex);
     m_sysBadgeLabel->setStyleSheet(QStringLiteral(
         "background: rgba(%1,%2,%3,0.20); color: %4; border: 1px solid %4;"
@@ -350,42 +347,33 @@ void RetroidStageWindow::showBrowseShowcase(const RomEntry *rom,
     const QString accent = sys ? sys->accentHex : QStringLiteral("#22D3EE");
     applyAppearance(m_preset, m_colorTheme, accent);
 
-    const QString sysText = sys
-                                ? QStringLiteral("%1%2").arg(sys->fullName, sys->dualScreen ? QStringLiteral(" · DUAL SCREEN") : QString{})
-                                : rom->systemId.toUpper();
+    const QString sysText = sys ? sys->fullName : rom->systemId.toUpper();
     m_sysBadgeLabel->setText(sysText);
     m_titleLabel->setText(rom->favorite ? (QStringLiteral("★ ") + rom->title) : rom->title);
 
-    QString coreLabel = QStringLiteral("No core installed (open Cores & BIOS)");
-    QString engineLine = QStringLiteral("⚙ Missing Core — open Cores & BIOS tab to install ARM64 core");
+    QString specLine;
     const QString shaderLbl = shaderPresetLabel(parseShaderPreset(rom->shaderOverride.isEmpty() ? (sys ? sys->defaultShader : QStringLiteral("sharp")) : rom->shaderOverride));
     if (m_lib) {
         const QString corePath = m_lib->resolveCorePathForRom(*rom);
         const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom->systemId);
-        const bool hasRa = !QStandardPaths::findExecutable(QStringLiteral("retroarch")).isEmpty();
-        if (sys && sys->preferStandalone && !standalone.isEmpty() && !standalone.endsWith(QLatin1String("retroarch"))) {
-            coreLabel = QStringLiteral("Standalone: %1").arg(QFileInfo(standalone).fileName());
-            engineLine = QStringLiteral("⚡ Standalone (%1) · duo-gamemode A73 · Turnip Vulkan 1.3").arg(QFileInfo(standalone).fileName());
-        } else if (sys && sys->prefersVulkanHw && !corePath.isEmpty() && hasRa) {
-            coreLabel = QStringLiteral("Turnip Vulkan 1.3 (%1)").arg(QFileInfo(corePath).baseName());
-            engineLine = QStringLiteral("⚡ Turnip Vulkan 1.3 (RetroArch IPC) · Live UDP Companion Pod · A73 Pinned");
-        } else if (!corePath.isEmpty()) {
-            coreLabel = QStringLiteral("Embedded C++: %1").arg(QFileInfo(corePath).baseName());
-            engineLine = QStringLiteral("⚡ Embedded C++ A73 Thread · Zero-Copy GLES · DRC Audio · Shader: %1%2")
-                             .arg(shaderLbl, (sys && sys->dualScreen) ? QStringLiteral(" · Dual-Screen Split") : QString{});
-        } else if (!standalone.isEmpty()) {
-            coreLabel = QStringLiteral("Standalone: %1").arg(QFileInfo(standalone).fileName());
-            engineLine = QStringLiteral("⚡ Standalone (%1) · duo-gamemode A73").arg(QFileInfo(standalone).fileName());
+        if (corePath.isEmpty() && standalone.isEmpty()) {
+            specLine = QStringLiteral("Core not installed");
+        } else {
+            QStringList parts;
+            if (sys && sys->dualScreen)
+                parts.append(QStringLiteral("Dual Screen"));
+            parts.append(QStringLiteral("Shader: %1").arg(shaderLbl));
+            specLine = parts.join(QStringLiteral(" · "));
         }
     }
-    if (m_engineSpecLabel)
-        m_engineSpecLabel->setText(engineLine);
+    if (m_engineSpecLabel) {
+        m_engineSpecLabel->setText(specLine);
+        m_engineSpecLabel->setVisible(!specLine.isEmpty());
+    }
 
     QStringList meta;
     meta.append(formatPlayTime(rom->playTimeSeconds));
     meta.append(formatBytes(rom->fileSizeBytes));
-    meta.append(coreLabel);
-    meta.append(QStringLiteral("File: %1").arg(rom->fileName));
     m_metaLabel->setText(meta.join(QStringLiteral("  ·  ")));
 
     QPixmap art = m_lib ? m_lib->loadScaledBoxArt(*rom, QSize(260, 336)) : QPixmap{};
@@ -425,14 +413,15 @@ void RetroidStageWindow::showEmptyShowcase(const SystemSpec *sys, int totalRoms)
     m_heroBackdrop = QPixmap{};
     const QString accent = sys ? sys->accentHex : QStringLiteral("#22D3EE");
     applyAppearance(m_preset, m_colorTheme, accent);
-    m_sysBadgeLabel->setText(sys ? sys->fullName : QStringLiteral("DUORETROID  ·  ALL SYSTEMS"));
-    m_titleLabel->setText(sys ? QStringLiteral("No %1 ROMs Found Yet").arg(sys->shortName)
-                              : QStringLiteral("Welcome to DuoRetroid"));
-    m_metaLabel->setText(QStringLiteral(
-        "Place ROMs inside ~/DuoLibrary/Games/ROMs/%1/ (or add a MicroSD path in Settings), "
-        "then tap ↻ Scan on the bottom deck. (%2 total ROMs indexed)")
-        .arg(sys ? sys->id : QStringLiteral("<system>")).arg(totalRoms));
-    m_boxArtLabel->setPixmap(renderSystemPlaceholder(sys, sys ? sys->fullName : QStringLiteral("Dual-Screen\nRetro Console"), QSize(256, 332)));
+    m_sysBadgeLabel->setText(sys ? sys->fullName : QStringLiteral("DUORETROID"));
+    m_titleLabel->setText(sys ? QStringLiteral("No %1 Games").arg(sys->shortName)
+                              : QStringLiteral("DuoRetroid"));
+    m_metaLabel->setText(totalRoms > 0
+                             ? QStringLiteral("%1 games in library").arg(totalRoms)
+                             : QStringLiteral("No games found"));
+    if (m_engineSpecLabel)
+        m_engineSpecLabel->hide();
+    m_boxArtLabel->setPixmap(renderSystemPlaceholder(sys, sys ? sys->fullName : QStringLiteral("DuoRetroid"), QSize(256, 332)));
     m_slotsStrip->hide();
     update();
 }
@@ -672,11 +661,11 @@ void RetroidDeckWindow::buildUi() {
     // Mode 1: Full-Bleed Nintendo DS Bottom Screen + Slide-Over Quick Menu
     m_rootStack->addWidget(createDsTouchPane());
 
-    // Solid-Black IPS Backlight-Off Wake Shield (covers entire DP-1 when auto-dimmed)
+    // Solid-Black Backlight-Off Wake Shield
     m_sleepShield = new QWidget(this);
     m_sleepShield->setStyleSheet(QStringLiteral("background-color: #000000;"));
     auto *shLay = new QVBoxLayout(m_sleepShield);
-    auto *shLbl = new QLabel(QStringLiteral("🌙 Bottom Display Off (IPS Battery Saver)\nTap anywhere to wake Companion Pod"), m_sleepShield);
+    auto *shLbl = new QLabel(QStringLiteral("Tap to wake"), m_sleepShield);
     shLbl->setAlignment(Qt::AlignCenter);
     shLbl->setStyleSheet(QStringLiteral("color: #334155; font-size: 14px; font-weight: 600; background: transparent;"));
     shLay->addWidget(shLbl);
@@ -709,7 +698,7 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     auto *searchRow = new QHBoxLayout();
     searchRow->setSpacing(6);
     m_searchEdit = new QLineEdit(pane);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Filter games by title or console..."));
+    m_searchEdit->setPlaceholderText(QStringLiteral("Search games..."));
     m_searchEdit->setFixedHeight(36);
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() { refreshGameGrid(); });
 
@@ -723,7 +712,7 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     scanBtn->setFixedHeight(36);
     connect(scanBtn, &QPushButton::clicked, this, [this]() {
         const int n = m_lib->rescanRoms();
-        m_libStatusLabel->setText(QStringLiteral("Scanned %1 ROMs in ~/DuoLibrary/Games/ROMs").arg(n));
+        m_libStatusLabel->setText(QStringLiteral("%1 games").arg(n));
     });
     auto *scrapeBtn = new QPushButton(QStringLiteral("🎨 Art"), pane);
     scrapeBtn->setFixedHeight(36);
@@ -797,12 +786,12 @@ QWidget *RetroidDeckWindow::createCoresBiosPane() {
 
     auto *subRow = new QHBoxLayout();
     subRow->setSpacing(6);
-    m_coresTabBtn = new QPushButton(QStringLiteral("🧩 Libretro Cores (ARM64 Buildbot)"), pane);
+    m_coresTabBtn = new QPushButton(QStringLiteral("Cores"), pane);
     m_coresTabBtn->setCheckable(true);
     m_coresTabBtn->setChecked(true);
     m_coresTabBtn->setFixedHeight(36);
 
-    m_biosTabBtn = new QPushButton(QStringLiteral("🧬 BIOS Health (MD5)"), pane);
+    m_biosTabBtn = new QPushButton(QStringLiteral("BIOS"), pane);
     m_biosTabBtn->setCheckable(true);
     m_biosTabBtn->setFixedHeight(36);
 
@@ -832,9 +821,9 @@ QWidget *RetroidDeckWindow::createCoresBiosPane() {
     cLay->addWidget(m_coreList, 1);
 
     auto *cBtnRow = new QHBoxLayout();
-    m_mgmtStatusLabel = new QLabel(QStringLiteral("Cores dir: ~/.local/share/duostack/duoretroid/cores"), coresPage);
+    m_mgmtStatusLabel = new QLabel(QStringLiteral("Select a core"), coresPage);
     m_mgmtStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
-    m_downloadCoreBtn = new QPushButton(QStringLiteral("⬇ Download / Update Core"), coresPage);
+    m_downloadCoreBtn = new QPushButton(QStringLiteral("Download Core"), coresPage);
     m_downloadCoreBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_downloadCoreBtn->setFixedHeight(34);
     m_downloadCoreBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 14px; }"));
@@ -858,9 +847,9 @@ QWidget *RetroidDeckWindow::createCoresBiosPane() {
     bLay->setSpacing(6);
     m_biosList = new QListWidget(biosPage);
     duoshared::enableTouchScroll(m_biosList);
-    auto *biosHint = new QLabel(QStringLiteral("Place BIOS files in ~/DuoLibrary/Games/BIOS/ — MD5 verified automatically."), biosPage);
+    auto *biosHint = new QLabel(QStringLiteral("BIOS Files"), biosPage);
     biosHint->setObjectName(QStringLiteral("SecondaryText"));
-    auto *recheckBtn = new QPushButton(QStringLiteral("↻ Verify BIOS MD5"), biosPage);
+    auto *recheckBtn = new QPushButton(QStringLiteral("Verify"), biosPage);
     recheckBtn->setFixedHeight(38);
     connect(recheckBtn, &QPushButton::clicked, this, &RetroidDeckWindow::refreshCoresAndBios);
     auto *bRow = new QHBoxLayout();
@@ -900,7 +889,7 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     });
 
     m_colorThemeCombo = new QComboBox(pane);
-    m_colorThemeCombo->addItems({QStringLiteral("Soft Dark (IPS)"), QStringLiteral("Pure Black (#000)"), QStringLiteral("Midnight Slate")});
+    m_colorThemeCombo->addItems({QStringLiteral("Soft Dark"), QStringLiteral("AMOLED"), QStringLiteral("Midnight")});
     m_colorThemeCombo->setCurrentIndex(m_cfg.colorTheme == QLatin1String("amoled") ? 1 : (m_cfg.colorTheme == QLatin1String("midnight") ? 2 : 0));
     duoshared::enableTouchCombo(m_colorThemeCombo);
     connect(m_colorThemeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
@@ -920,21 +909,21 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
         m_lib->setConfig(m_cfg);
     });
 
-    m_autoDimCheck = new QCheckBox(QStringLiteral("Auto-sleep DP-1 IPS backlight (20s)"), pane);
+    m_autoDimCheck = new QCheckBox(QStringLiteral("Auto-Sleep Screen"), pane);
     m_autoDimCheck->setChecked(m_cfg.autoDimBottomInGame);
     connect(m_autoDimCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.autoDimBottomInGame = on;
         m_lib->setConfig(m_cfg);
     });
 
-    m_gamemodeCheck = new QCheckBox(QStringLiteral("Enable duo-gamemode (A73 + Vulkan 1.3)"), pane);
+    m_gamemodeCheck = new QCheckBox(QStringLiteral("Performance Mode"), pane);
     m_gamemodeCheck->setChecked(m_cfg.useDuoGamemode);
     connect(m_gamemodeCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.useDuoGamemode = on;
         m_lib->setConfig(m_cfg);
     });
 
-    m_rewindCheck = new QCheckBox(QStringLiteral("Enable 15s Rewind Buffer"), pane);
+    m_rewindCheck = new QCheckBox(QStringLiteral("Rewind"), pane);
     m_rewindCheck->setChecked(m_cfg.rewindEnabled);
     connect(m_rewindCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.rewindEnabled = on;
@@ -942,7 +931,7 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
         m_lib->setConfig(m_cfg);
     });
 
-    m_hapticsCheck = new QCheckBox(QStringLiteral("Controller && Tile LRA Haptics"), pane);
+    m_hapticsCheck = new QCheckBox(QStringLiteral("Haptics"), pane);
     m_hapticsCheck->setChecked(m_cfg.uiHaptics);
     connect(m_hapticsCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.uiHaptics = on;
@@ -950,12 +939,12 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     });
 
     m_extraRootEdit = new QLineEdit(pane);
-    m_extraRootEdit->setPlaceholderText(QStringLiteral("Optional MicroSD ROM root (e.g. /run/media/duo/SD/ROMs)"));
+    m_extraRootEdit->setPlaceholderText(QStringLiteral("Extra ROM folder"));
     m_extraRootEdit->setText(m_cfg.extraRomRoots.join(QStringLiteral(", ")));
     m_extraRootEdit->setFixedHeight(36);
 
     m_raUserEdit = new QLineEdit(pane);
-    m_raUserEdit->setPlaceholderText(QStringLiteral("RetroAchievements username (optional)"));
+    m_raUserEdit->setPlaceholderText(QStringLiteral("RetroAchievements user"));
     m_raUserEdit->setText(m_cfg.raUsername);
     m_raUserEdit->setFixedHeight(36);
 
@@ -971,30 +960,37 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
         m_cfg.retroAchievementsEnabled = !m_cfg.raUsername.isEmpty();
         m_lib->setConfig(m_cfg);
         const int n = m_lib->rescanRoms();
-        m_settingsStatusLabel->setText(QStringLiteral("✓ Saved · Indexed %1 ROMs").arg(n));
+        m_settingsStatusLabel->setText(QStringLiteral("Saved · %1 games").arg(n));
+        m_settingsStatusLabel->show();
     });
 
-    auto *syncSavesBtn = new QPushButton(QStringLiteral("☁ Sync Saves (Nextcloud)"), pane);
+    auto *syncSavesBtn = new QPushButton(QStringLiteral("Backup Saves"), pane);
     syncSavesBtn->setObjectName(QStringLiteral("PrimaryButton"));
     syncSavesBtn->setFixedHeight(36);
     connect(syncSavesBtn, &QPushButton::clicked, this, [this]() {
         if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duo-backup"))) {
             QProcess::startDetached(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("backup")});
-            m_settingsStatusLabel->setText(QStringLiteral("☁ Started duo-backup (configs + Games/Saves & States)"));
+            m_settingsStatusLabel->setText(QStringLiteral("Backup started"));
         } else {
-            m_settingsStatusLabel->setText(QStringLiteral("duo-backup not installed (configure in DuoLite Control)"));
+            m_settingsStatusLabel->setText(QStringLiteral("Backup not configured"));
         }
+        m_settingsStatusLabel->show();
     });
 
-    m_settingsStatusLabel = new QLabel(QStringLiteral("Saves: ~/DuoLibrary/Games/{Saves,States} · Synced via duo-backup"), pane);
-    m_settingsStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_aboutBtn = new QPushButton(QStringLiteral("About DuoRetroid"), pane);
+    m_aboutBtn->setFixedHeight(36);
+    connect(m_aboutBtn, &QPushButton::clicked, this, &RetroidDeckWindow::showAboutDialog);
 
-    grid->addWidget(makeLbl(QStringLiteral("Theme Preset")), 0, 0);
+    m_settingsStatusLabel = new QLabel(pane);
+    m_settingsStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_settingsStatusLabel->hide();
+
+    grid->addWidget(makeLbl(QStringLiteral("Layout")), 0, 0);
     grid->addWidget(m_themePresetCombo, 0, 1);
-    grid->addWidget(makeLbl(QStringLiteral("Display Palette")), 0, 2);
+    grid->addWidget(makeLbl(QStringLiteral("Palette")), 0, 2);
     grid->addWidget(m_colorThemeCombo, 0, 3);
 
-    grid->addWidget(makeLbl(QStringLiteral("Default Shader")), 1, 0);
+    grid->addWidget(makeLbl(QStringLiteral("Shader")), 1, 0);
     grid->addWidget(m_shaderCombo, 1, 1);
     grid->addWidget(m_autoDimCheck, 1, 2, 1, 2);
 
@@ -1004,18 +1000,100 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     grid->addWidget(m_hapticsCheck, 3, 0, 1, 2);
     grid->addWidget(m_raUserEdit, 3, 2, 1, 2);
 
-    grid->addWidget(makeLbl(QStringLiteral("Extra ROMs")), 4, 0);
+    grid->addWidget(makeLbl(QStringLiteral("ROM Folder")), 4, 0);
     grid->addWidget(m_extraRootEdit, 4, 1, 1, 3);
 
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
     btnRow->addWidget(savePathsBtn, 1);
     btnRow->addWidget(syncSavesBtn, 1);
+    btnRow->addWidget(m_aboutBtn, 1);
     grid->addLayout(btnRow, 5, 0, 1, 4);
     grid->addWidget(m_settingsStatusLabel, 6, 0, 1, 4);
     grid->setRowStretch(7, 1);
 
     return pane;
+}
+
+std::unique_ptr<QDialog> RetroidDeckWindow::createAboutDialog() {
+    auto dlg = std::make_unique<QDialog>(this);
+    dlg->setWindowTitle(QStringLiteral("About DuoRetroid"));
+    const int dlgW = std::min(680, std::max(460, width() - 40));
+    const int dlgH = std::min(440, std::max(340, height() - 36));
+    dlg->resize(dlgW, dlgH);
+
+    const auto mode = (m_cfg.colorTheme == QLatin1String("midnight"))
+                          ? duoshared::ThemeMode::Midnight
+                          : duoshared::ThemeMode::Amoled;
+    dlg->setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoRetroid));
+
+    auto *lay = new QVBoxLayout(dlg.get());
+    lay->setContentsMargins(16, 14, 16, 14);
+    lay->setSpacing(10);
+
+    auto *scroll = new QScrollArea(dlg.get());
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *content = new QWidget(scroll);
+    content->setObjectName(QStringLiteral("ScrollContent"));
+    auto *cLay = new QVBoxLayout(content);
+    cLay->setContentsMargins(2, 2, 6, 2);
+    cLay->setSpacing(10);
+
+    auto *titleLbl = new QLabel(QStringLiteral("DuoRetroid %1").arg(QStringLiteral(DUORETROID_VERSION)), content);
+    titleLbl->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 20px; font-weight: 800;"));
+    cLay->addWidget(titleLbl);
+
+    auto *summaryLbl = new QLabel(
+        QStringLiteral("Dual-screen retro gaming frontend and emulator launcher."),
+        content);
+    summaryLbl->setWordWrap(true);
+    summaryLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 13px;"));
+    cLay->addWidget(summaryLbl);
+
+    auto *techCard = new QFrame(content);
+    techCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *tLay = new QVBoxLayout(techCard);
+    tLay->setContentsMargins(12, 10, 12, 10);
+    tLay->setSpacing(6);
+
+    auto *techHeading = new QLabel(QStringLiteral("Technical Details"), techCard);
+    techHeading->setStyleSheet(QStringLiteral("color: #22D3EE; font-size: 13px; font-weight: 800;"));
+    tLay->addWidget(techHeading);
+
+    auto *techBody = new QLabel(
+        QStringLiteral(
+            "• Native Qt6 / C++20 dual-screen frontend with embedded Cortex-A73 libretro emulation host\n"
+            "• Zero-copy OpenGL ES 3.2 rendering with Sharp, Integer, LCD Grid, and CRT shaders\n"
+            "• Native dual-screen split and touch stylus routing for Nintendo DS and 3DS (melonDS, melonDS DS, Azahar)\n"
+            "• Hardware-accelerated 3D routing via RetroArch (Turnip Vulkan 1.3) with live UDP companion controls, plus standalone PPSSPP, Dolphin, and Azahar launchers\n"
+            "• ARM64 Buildbot core installer, automatic MD5 BIOS verification, 15s rewind buffer, and save-state PNG thumbnails\n"
+            "• Bottom IPS backlight sleep (0/255), aw86927 LRA haptics, duo-gamemode boost, and Nextcloud duo-backup integration"),
+        techCard);
+    techBody->setWordWrap(true);
+    techBody->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px; line-height: 1.4;"));
+    tLay->addWidget(techBody);
+    cLay->addWidget(techCard);
+    cLay->addStretch(1);
+
+    scroll->setWidget(content);
+    lay->addWidget(scroll, 1);
+
+    auto *closeBtn = new QPushButton(QStringLiteral("Close"), dlg.get());
+    closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    closeBtn->setMinimumHeight(44);
+    connect(closeBtn, &QPushButton::clicked, dlg.get(), &QDialog::accept);
+    lay->addWidget(closeBtn);
+
+    return dlg;
+}
+
+void RetroidDeckWindow::showAboutDialog() {
+    auto dlg = createAboutDialog();
+    dlg->exec();
 }
 
 QWidget *RetroidDeckWindow::createCompanionPodPane() {
@@ -1036,18 +1114,18 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
 
     auto *titleCol = new QVBoxLayout();
     titleCol->setSpacing(1);
-    m_podTitleLabel = new QLabel(QStringLiteral("No Game Running"), hdrCard);
+    m_podTitleLabel = new QLabel(QStringLiteral("No Game"), hdrCard);
     m_podTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
-    m_podTelemetryLabel = new QLabel(QStringLiteral("60.0 fps · 48°C · GPU 320MHz"), hdrCard);
+    m_podTelemetryLabel = new QLabel(QStringLiteral("--"), hdrCard);
     m_podTelemetryLabel->setObjectName(QStringLiteral("PlayStats"));
     titleCol->addWidget(m_podTitleLabel);
     titleCol->addWidget(m_podTelemetryLabel);
 
-    auto *dimBtn = new QPushButton(QStringLiteral("🌙 Dim Deck"), hdrCard);
+    auto *dimBtn = new QPushButton(QStringLiteral("🌙 Dim"), hdrCard);
     dimBtn->setFixedHeight(36);
     connect(dimBtn, &QPushButton::clicked, this, [this]() { setDeckSleep(true); });
 
-    auto *exitBtn = new QPushButton(QStringLiteral("✕ Exit Game"), hdrCard);
+    auto *exitBtn = new QPushButton(QStringLiteral("Exit"), hdrCard);
     exitBtn->setObjectName(QStringLiteral("DangerButton"));
     exitBtn->setFixedHeight(36);
     connect(exitBtn, &QPushButton::clicked, this, &RetroidDeckWindow::stopActiveGame);
@@ -1060,13 +1138,13 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     // Save-State Mode Strip + 6-Slot Visual Save-State Grid (3x2)
     auto *modeRow = new QHBoxLayout();
     modeRow->setSpacing(6);
-    auto *slotsLbl = new QLabel(QStringLiteral("SAVE STATE SLOTS (1-TAP)"), pane);
+    auto *slotsLbl = new QLabel(QStringLiteral("SAVE STATES"), pane);
     slotsLbl->setObjectName(QStringLiteral("SectionHeading"));
-    m_podSaveModeBtn = new QPushButton(QStringLiteral("💾 Save Mode"), pane);
+    m_podSaveModeBtn = new QPushButton(QStringLiteral("Save"), pane);
     m_podSaveModeBtn->setCheckable(true);
     m_podSaveModeBtn->setChecked(true);
     m_podSaveModeBtn->setFixedHeight(32);
-    m_podLoadModeBtn = new QPushButton(QStringLiteral("📂 Load Mode"), pane);
+    m_podLoadModeBtn = new QPushButton(QStringLiteral("Load"), pane);
     m_podLoadModeBtn->setCheckable(true);
     m_podLoadModeBtn->setFixedHeight(32);
     connect(m_podSaveModeBtn, &QPushButton::clicked, this, [this]() {
@@ -1097,8 +1175,8 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
                 selectRetroArchSlot(i);
                 sendRetroArchCmd(m_podSaveMode ? QByteArrayLiteral("SAVE_STATE") : QByteArrayLiteral("LOAD_STATE"));
                 if (m_cfg.uiHaptics) duoshared::DuoHaptics::instance().playTick();
-                if (m_stage) m_stage->showToast(m_podSaveMode ? QStringLiteral("💾 Vulkan Saved Slot %1").arg(i + 1)
-                                                              : QStringLiteral("📂 Vulkan Loaded Slot %1").arg(i + 1));
+                if (m_stage) m_stage->showToast(m_podSaveMode ? QStringLiteral("Saved Slot %1").arg(i + 1)
+                                                              : QStringLiteral("Loaded Slot %1").arg(i + 1));
                 return;
             }
             if (!m_host->isRunning())
@@ -1220,7 +1298,7 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     oLay->setContentsMargins(18, 16, 18, 16);
     oLay->setSpacing(12);
 
-    auto *oTitle = new QLabel(QStringLiteral("DUAL-SCREEN QUICK MENU  ·  Select+Start or Corner Double-Tap"), m_dsQuickOverlay);
+    auto *oTitle = new QLabel(QStringLiteral("QUICK MENU"), m_dsQuickOverlay);
     oTitle->setObjectName(QStringLiteral("AccentText"));
     oTitle->setAlignment(Qt::AlignCenter);
     oTitle->setFixedHeight(28);
@@ -1229,7 +1307,7 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
 
     auto *r1 = new QHBoxLayout();
     for (int i = 0; i < 3; ++i) {
-        auto *sb = new QPushButton(QStringLiteral("💾 Save S%1").arg(i + 1), m_dsQuickOverlay);
+        auto *sb = new QPushButton(QStringLiteral("Save S%1").arg(i + 1), m_dsQuickOverlay);
         connect(sb, &QPushButton::clicked, this, [this, i]() {
             m_host->saveState(i);
             m_dsQuickOverlay->hide();
@@ -1241,7 +1319,7 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
 
     auto *r2 = new QHBoxLayout();
     for (int i = 0; i < 3; ++i) {
-        auto *lb = new QPushButton(QStringLiteral("📂 Load S%1").arg(i + 1), m_dsQuickOverlay);
+        auto *lb = new QPushButton(QStringLiteral("Load S%1").arg(i + 1), m_dsQuickOverlay);
         connect(lb, &QPushButton::clicked, this, [this, i]() {
             m_host->loadState(i);
             m_dsQuickOverlay->hide();
@@ -1252,16 +1330,16 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     oLay->addLayout(r2);
 
     auto *r3 = new QHBoxLayout();
-    auto *swapBtn = new QPushButton(QStringLiteral("⇅ Swap Top/Bottom"), m_dsQuickOverlay);
+    auto *swapBtn = new QPushButton(QStringLiteral("Swap Screens"), m_dsQuickOverlay);
     connect(swapBtn, &QPushButton::clicked, this, [this]() {
         m_dsSwapped = !m_dsSwapped;
         if (m_stage) m_stage->showGameStage(true, m_dsSwapped, m_activeShader);
         m_dsBottomCanvas->setSlice(m_dsSwapped ? CanvasSlice::TopHalf : CanvasSlice::BottomHalf);
-        if (m_stage) m_stage->showToast(m_dsSwapped ? QStringLiteral("⇅ Swapped DS Screens") : QStringLiteral("⇅ Normal DS Screens"));
+        if (m_stage) m_stage->showToast(QStringLiteral("Screens Swapped"));
         m_dsQuickOverlay->hide();
         m_host->setPaused(false);
     });
-    auto *shaderBtn = new QPushButton(QStringLiteral("🎨 Cycle Shader"), m_dsQuickOverlay);
+    auto *shaderBtn = new QPushButton(QStringLiteral("Shader"), m_dsQuickOverlay);
     connect(shaderBtn, &QPushButton::clicked, this, [this]() {
         cycleActiveShader();
         m_dsQuickOverlay->hide();
@@ -1427,7 +1505,7 @@ void RetroidDeckWindow::refreshGameGrid() {
         m_gameList->setCurrentRow(restoreRow);
         m_libStatusLabel->setText(QStringLiteral("%1 games").arg(m_visibleRoms.size()));
     } else {
-        m_libStatusLabel->setText(QStringLiteral("0 games in view — drop ROMs in ~/DuoLibrary/Games/ROMs"));
+        m_libStatusLabel->setText(QStringLiteral("0 games"));
     }
     onSelectedRomChanged();
 }
@@ -1459,8 +1537,8 @@ void RetroidDeckWindow::refreshCoresAndBios() {
         m_coreList->clear();
         for (const CoreInfo &ci : m_lib->listKnownCores()) {
             const QString badge = (ci.sourceKind == QLatin1String("missing"))
-                                      ? QStringLiteral("○ Missing")
-                                      : QStringLiteral("✓ %1").arg(ci.sourceKind);
+                                      ? QStringLiteral("Not Installed")
+                                      : QStringLiteral("✓ Installed");
             new QListWidgetItem(QStringLiteral("%1  [%2]  —  %3")
                                     .arg(ci.displayName, ci.systemIds, badge),
                                 m_coreList);
@@ -1474,11 +1552,11 @@ void RetroidDeckWindow::refreshCoresAndBios() {
         for (const BiosStatus &st : m_lib->verifyBiosFiles()) {
             QString mark;
             if (!st.found)
-                mark = st.req.required ? QStringLiteral("✗ MISSING (Required)") : QStringLiteral("○ Optional (Not present)");
+                mark = st.req.required ? QStringLiteral("✗ Missing") : QStringLiteral("○ Optional");
             else if (st.md5Match)
-                mark = QStringLiteral("✓ VALID MD5");
+                mark = QStringLiteral("✓ Valid");
             else
-                mark = QStringLiteral("⚠ MD5 MISMATCH");
+                mark = QStringLiteral("⚠ Mismatch");
             new QListWidgetItem(QStringLiteral("[%1] %2  —  %3  (%4)")
                                     .arg(st.req.systemId.toUpper(), st.req.fileName, mark, st.req.description),
                                 m_biosList);
@@ -1540,7 +1618,7 @@ void RetroidDeckWindow::launchRom(const RomEntry &rom, const QString &explicitCo
         return;
     }
 
-    const QString msg = QStringLiteral("No core or emulator installed for %1 — download one in Cores & BIOS").arg(fallbackSys.shortName);
+    const QString msg = QStringLiteral("No core installed for %1").arg(fallbackSys.shortName);
     m_libStatusLabel->setText(msg);
     if (m_stage) m_stage->showToast(msg, 3200);
 }
@@ -1579,7 +1657,7 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     m_header->setTabVisible(TabPlaying, true);
     m_header->setActiveTab(TabPlaying);
     m_tabStack->setCurrentIndex(TabPlaying);
-    m_podTitleLabel->setText(QStringLiteral("%1  ·  %2").arg(rom.title, m_host->coreName()));
+    m_podTitleLabel->setText(rom.title);
     m_podShaderBtn->setText(QStringLiteral("🎨 %1").arg(shaderPresetLabel(m_activeShader)));
     {
         QSignalBlocker b1(m_podPauseBtn);
@@ -1670,7 +1748,7 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
     m_retroArchIpcActive = true;
     m_raCurrentSlot = 0;
     m_sessionTimer.start();
-    if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid Turnip Vulkan gameplay"));
+    if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid gameplay active"));
     m_telemetryTimer->start();
 
     auto *proc = new QProcess(this);
@@ -1701,9 +1779,8 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
     m_header->setActiveTab(TabPlaying);
     m_tabStack->setCurrentIndex(TabPlaying);
     m_rootStack->setCurrentIndex(0);
-    m_podTitleLabel->setText(QStringLiteral("%1  ·  %2 (Turnip Vulkan 1.3)")
-                                 .arg(rom.title, QFileInfo(corePath).baseName()));
-    m_podShaderBtn->setText(QStringLiteral("🎨 Next Slang"));
+    m_podTitleLabel->setText(rom.title);
+    m_podShaderBtn->setText(QStringLiteral("🎨 Shader"));
     {
         QSignalBlocker b1(m_podPauseBtn);
         m_podPauseBtn->setChecked(false);
@@ -1753,7 +1830,7 @@ void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const Ro
     m_header->setActiveTab(TabPlaying);
     m_tabStack->setCurrentIndex(TabPlaying);
     m_rootStack->setCurrentIndex(0);
-    m_podTitleLabel->setText(QStringLiteral("%1  ·  %2 (Standalone)").arg(rom.title, QFileInfo(emuBin).fileName()));
+    m_podTitleLabel->setText(rom.title);
     if (!sys.dualScreen)
         resetInGameIdleTimer();
 
@@ -1921,18 +1998,15 @@ void RetroidDeckWindow::updateTelemetryStrip() {
     const int tCpu = readThermalMilliC("/sys/class/thermal/thermal_zone3/temp") / 1000;
     const int gpuMhz = readGpuMhz();
     if (m_retroArchIpcActive) {
-        m_podTelemetryLabel->setText(QStringLiteral("Turnip Vulkan 1.3 · UDP Pod Live · CPU %1°C · GPU %2 MHz")
+        m_podTelemetryLabel->setText(QStringLiteral("Active · CPU %1°C · GPU %2 MHz")
                                          .arg(tCpu)
                                          .arg(gpuMhz));
         return;
     }
     const HostFrameStats st = m_host ? m_host->latestStats() : HostFrameStats{};
     const double fps = (st.fps > 0.1) ? st.fps : m_lastFps;
-    m_podTelemetryLabel->setText(QStringLiteral("%1 fps (%2ms / p99 %3ms) · %4 · CPU %5°C · GPU %6 MHz")
+    m_podTelemetryLabel->setText(QStringLiteral("%1 fps · CPU %2°C · GPU %3 MHz")
                                      .arg(fps, 0, 'f', 1)
-                                     .arg(st.avgRunMs, 0, 'f', 1)
-                                     .arg(st.p99RunMs, 0, 'f', 1)
-                                     .arg(st.pinnedA73 ? QStringLiteral("A73") : shaderPresetLabel(m_activeShader))
                                      .arg(tCpu)
                                      .arg(gpuMhz));
 }
@@ -1940,11 +2014,11 @@ void RetroidDeckWindow::updateTelemetryStrip() {
 void RetroidDeckWindow::updateHeaderTelemetry() {
     if (!m_header)
         return;
-    m_header->setUserText(duoshared::readDeviceTelemetry({m_dualScreen ? QStringLiteral("Dual") : QStringLiteral("Single")}));
+    m_header->setUserText(duoshared::readDeviceTelemetry());
 }
 
 void RetroidDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {
-    m_dualScreen = assignment.dualScreen;
+    Q_UNUSED(assignment);
     updateHeaderTelemetry();
 }
 

@@ -1202,7 +1202,7 @@ bool SteamLibrary::markGameInstalled(quint32 appId,
         g.appId = appId;
         g.title = fallbackTitle.trimmed().isEmpty() ? QStringLiteral("Steam App %1").arg(appId) : fallbackTitle.trimmed();
         g.compatTier = CompatTier::Playable;
-        g.compatNotes = QStringLiteral("Steam AppID %1").arg(appId);
+        g.compatNotes.clear();
         g.boxArtUrl = QStringLiteral("%1/%2/library_600x900.jpg").arg(m_cfg.steamCdnBaseUrl).arg(appId);
         g.heroArtUrl = QStringLiteral("%1/%2/library_hero.jpg").arg(m_cfg.steamCdnBaseUrl).arg(appId);
         g.launchCfg = m_cfg.globalDefaultLaunch;
@@ -1378,17 +1378,15 @@ SteamGameEntry SteamLibrary::addLocalExeGame(const QString &exePath, const QStri
     g.installed = fi.exists();
     g.isLocalExe = true;
     g.compatTier = CompatTier::LocalExe;
-    g.compatNotes = QStringLiteral("DRM-Free / Local Windows executable");
+    g.compatNotes.clear();
     g.installSizeBytes = fi.exists() ? fi.size() : 0;
     g.launchCfg = m_cfg.globalDefaultLaunch;
     g.launchCfg.prefixDir = m_cfg.prefixesRoot + QLatin1Char('/') + g.id;
 
     if (fi.exists()) {
         g.binaryProfile = PeInspector::inspectFile(absPath);
-        if (g.binaryProfile.valid) {
+        if (g.binaryProfile.valid)
             PeInspector::applyRecommendations(g.launchCfg, g.binaryProfile);
-            g.compatNotes = g.binaryProfile.summaryString();
-        }
     }
 
     upsertGame(g, true);

@@ -134,7 +134,7 @@ QString deckStyleSheet(ThemeMode mode) {
 
     QString qss = QStringLiteral(
         "QWidget { color: %1; font-size: 15px; }\n"
-        "QWidget#DeckRoot, QWidget#PageContainer, QWidget#ScrollContent, QStackedWidget { background-color: %2; }\n"
+        "QWidget#DeckRoot, QWidget#PageContainer, QWidget#ScrollContent, QStackedWidget, QDialog { background-color: %2; }\n"
         "QLabel { background-color: transparent; }\n"
         "QLabel#PageTitle { font-size: 20px; font-weight: 800; color: %1; }\n"
         "QLabel#PlayTitle { font-size: 15px; font-weight: 800; color: %1; }\n"

@@ -20,6 +20,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -192,17 +193,14 @@ void MangaStageWindow::buildUi() {
 
     auto *txtCol = new QVBoxLayout();
     txtCol->setSpacing(10);
-    auto *brandLbl = new QLabel(QStringLiteral("DuoManga · Kavita · Tachiyomi · Manga JS"), card);
+    auto *brandLbl = new QLabel(QStringLiteral("DuoManga"), card);
     brandLbl->setObjectName(QStringLiteral("AccentText"));
 
     m_idleTitleLabel = new QLabel(QStringLiteral("Ready to Read"), card);
     m_idleTitleLabel->setObjectName(QStringLiteral("PageTitle"));
     m_idleTitleLabel->setWordWrap(true);
 
-    m_idleMetaLabel = new QLabel(
-        QStringLiteral("Connect unlimited Kavita, Tachiyomi / Suwayomi, or on-device Manga JS plugin libraries.\n"
-                       "Supports Continuous Multi-Chapter Scroll, Smooth D-Pad & Adjustable Analog Stick Acceleration."),
-        card);
+    m_idleMetaLabel = new QLabel(QString(), card);
     m_idleMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_idleMetaLabel->setWordWrap(true);
 
@@ -291,9 +289,7 @@ void MangaStageWindow::showSeriesIdle(const KavitaSeries &series, const QMap<QSt
     if (title.isEmpty()) {
         m_expectedIdleCoverKey.clear();
         m_idleTitleLabel->setText(QStringLiteral("Ready to Read"));
-        m_idleMetaLabel->setText(
-            QStringLiteral("Connect unlimited Kavita, Tachiyomi / Suwayomi, or on-device Manga JS plugin libraries.\n"
-                           "Supports Continuous Multi-Chapter Scroll, Smooth D-Pad & Adjustable Analog Stick Acceleration."));
+        m_idleMetaLabel->clear();
         m_idleCoverLabel->setPixmap(duoshared::renderDualScreenAppIconPixmap(128, duoshared::AppId::DuoManga));
         return;
     }
@@ -311,7 +307,7 @@ void MangaStageWindow::showSeriesIdle(const KavitaSeries &series, const QMap<QSt
         meta.append(QStringLiteral("%1 / %2 pages read").arg(series.pagesRead).arg(series.pages));
     if (!series.summary.isEmpty())
         meta.append(series.summary);
-    m_idleMetaLabel->setText(meta.isEmpty() ? QStringLiteral("Tap a chapter on the bottom screen to read.") : meta.join(QStringLiteral("\n")));
+    m_idleMetaLabel->setText(meta.join(QStringLiteral("\n")));
 
     if (!series.coverUrl.isEmpty() && m_client) {
         m_expectedIdleCoverKey = seriesCoverCacheKey(series);
@@ -355,7 +351,7 @@ void MangaStageWindow::openChapter(const KavitaChapter &chapter, int startPage) 
     if (m_chapter.format == 3) {
         if (m_mangaCanvas) {
             m_mangaCanvas->setPageMessage(
-                0, QStringLiteral("This item is an EPUB book (MangaFormat.Epub).\nOpen EPUB books in DuoRead."));
+                0, QStringLiteral("EPUB book — open in DuoRead"));
         }
         Q_EMIT chapterStateChanged(m_chapter, m_currentPage, true);
         return;
@@ -637,7 +633,7 @@ void MangaStageWindow::onPageReady(const QString &chapterKey,
     if (!m_hasChapter || chapterKey != m_chapter.uniqueKey() || !m_mangaCanvas)
         return;
     if (!ok || pixmap.isNull()) {
-        const QString msg = QStringLiteral("Page %1 failed: %2\n(Tap stage or re-open to retry)")
+        const QString msg = QStringLiteral("Page %1 failed: %2")
                                 .arg(pageIndex + 1)
                                 .arg(error.isEmpty() ? QStringLiteral("Load error") : error);
         m_mangaCanvas->setPageMessage(pageIndex, msg);
@@ -664,7 +660,7 @@ void MangaStageWindow::onPageDecodedReady(const QString &chapterKey,
     if (!m_hasChapter || chapterKey != m_chapter.uniqueKey() || !m_mangaCanvas)
         return;
     if (!ok || !decoded.isValid()) {
-        const QString msg = QStringLiteral("Page %1 failed: %2\n(Tap stage or re-open to retry)")
+        const QString msg = QStringLiteral("Page %1 failed: %2")
                                 .arg(pageIndex + 1)
                                 .arg(error.isEmpty() ? QStringLiteral("Load error") : error);
         m_mangaCanvas->setPageMessage(pageIndex, msg);
@@ -849,7 +845,7 @@ void MangaStageWindow::applyChapterInfo(int chapterId, int pages, int format) {
     rebuildCanvas();
     if (m_chapter.format == 3 && m_mangaCanvas) {
         m_mangaCanvas->setPageMessage(
-            0, QStringLiteral("This item is an EPUB book (MangaFormat.Epub).\nOpen EPUB books in DuoRead."));
+            0, QStringLiteral("EPUB book — open in DuoRead"));
     } else {
         requestWindowAround(m_currentPage);
     }
@@ -1266,7 +1262,7 @@ QWidget *MangaDeckWindow::createLoginPage() {
     topRow->setSpacing(10);
     auto *iconLbl = new QLabel(page);
     iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(44, duoshared::AppId::DuoManga));
-    auto *title = new QLabel(QStringLiteral("DuoManga — Kavita"), page);
+    auto *title = new QLabel(QStringLiteral("DuoManga"), page);
     title->setObjectName(QStringLiteral("PageTitle"));
 
     m_loginThemeBtn = new QPushButton(duoshared::themeModeDisplayName(duoshared::parseThemeMode(m_cfg.themeMode)), page);
@@ -1290,8 +1286,8 @@ QWidget *MangaDeckWindow::createLoginPage() {
 
     auto *modeRow = new QHBoxLayout();
     modeRow->setSpacing(8);
-    m_authRestBtn = new QPushButton(QStringLiteral("Kavita Server (REST)"), page);
-    m_authOpdsBtn = new QPushButton(QStringLiteral("OPDS / OPDS-PSE Feed"), page);
+    m_authRestBtn = new QPushButton(QStringLiteral("Kavita"), page);
+    m_authOpdsBtn = new QPushButton(QStringLiteral("OPDS Feed"), page);
     m_authRestBtn->setCheckable(true);
     m_authOpdsBtn->setCheckable(true);
     const bool isOpds = (m_cfg.authMode == QLatin1String("opds"));
@@ -1302,7 +1298,7 @@ QWidget *MangaDeckWindow::createLoginPage() {
         m_authRestBtn->setChecked(true);
         m_authOpdsBtn->setChecked(false);
         m_restCredWidget->setVisible(true);
-        m_serverEdit->setPlaceholderText(QStringLiteral("http://your-kavita-server:5000"));
+        m_serverEdit->setPlaceholderText(QStringLiteral("http://server:5000"));
         m_signInBtn->setText(QStringLiteral("Sign In"));
     });
     connect(m_authOpdsBtn, &QPushButton::clicked, this, [this]() {
@@ -1310,7 +1306,7 @@ QWidget *MangaDeckWindow::createLoginPage() {
         m_authRestBtn->setChecked(false);
         m_authOpdsBtn->setChecked(true);
         m_restCredWidget->setVisible(false);
-        m_serverEdit->setPlaceholderText(QStringLiteral("http://your-kavita-server:5000/api/opds/<api-key>"));
+        m_serverEdit->setPlaceholderText(QStringLiteral("http://server:5000/api/opds/..."));
         m_signInBtn->setText(QStringLiteral("Open OPDS Feed"));
     });
     modeRow->addWidget(m_authRestBtn, 1);
@@ -1320,7 +1316,7 @@ QWidget *MangaDeckWindow::createLoginPage() {
     auto *srvRow = new QHBoxLayout();
     srvRow->setSpacing(8);
     m_serverEdit = new QLineEdit(page);
-    m_serverEdit->setPlaceholderText(QStringLiteral("http://your-kavita-server:5000"));
+    m_serverEdit->setPlaceholderText(QStringLiteral("http://server:5000"));
     m_serverEdit->setText(isOpds ? m_cfg.opdsUrl : m_cfg.serverUrl);
     m_serverOskBtn = new QPushButton(QStringLiteral("⌨"), page);
     m_serverOskBtn->setFixedWidth(52);
@@ -1339,7 +1335,7 @@ QWidget *MangaDeckWindow::createLoginPage() {
     srvRow->addWidget(pingBtn);
     lay->addLayout(srvRow);
 
-    m_serverStatusLabel = new QLabel(QStringLiteral("Enter your Kavita URL or OPDS-PSE feed, or open offline chapters."), page);
+    m_serverStatusLabel = new QLabel(QString(), page);
     m_serverStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_serverStatusLabel->setWordWrap(true);
     lay->addWidget(m_serverStatusLabel);
@@ -1349,7 +1345,7 @@ QWidget *MangaDeckWindow::createLoginPage() {
     credLay->setContentsMargins(0, 0, 0, 0);
     credLay->setSpacing(8);
     m_userEdit = new QLineEdit(m_restCredWidget);
-    m_userEdit->setPlaceholderText(QStringLiteral("Kavita Username"));
+    m_userEdit->setPlaceholderText(QStringLiteral("Username"));
     m_userEdit->setText(m_cfg.username);
     m_passEdit = new QLineEdit(m_restCredWidget);
     m_passEdit->setPlaceholderText(QStringLiteral("Password"));
@@ -1381,17 +1377,16 @@ QWidget *MangaDeckWindow::createLoginPage() {
     btnRow->addWidget(offBtn, 1);
     lay->addLayout(btnRow);
 
-    // Quick-start buttons for Tachiyomi / Suwayomi and on-device Mangayomi JS plugin libraries
     auto *extRow = new QHBoxLayout();
     extRow->setSpacing(10);
-    auto *addSuwayomiBtn = new QPushButton(QStringLiteral("⚡ Add Tachiyomi / Suwayomi"), page);
+    auto *addSuwayomiBtn = new QPushButton(QStringLiteral("Add Suwayomi"), page);
     addSuwayomiBtn->setMinimumHeight(44);
     connect(addSuwayomiBtn, &QPushButton::clicked, this, [this]() {
         m_rootStack->setCurrentIndex(1);
         switchModeTab(0);
         openLibraryManager(MangaLibraryType::Suwayomi);
     });
-    auto *addJsBtn = new QPushButton(QStringLiteral("📜 Add Manga JS Plugins"), page);
+    auto *addJsBtn = new QPushButton(QStringLiteral("Add Extensions"), page);
     addJsBtn->setMinimumHeight(44);
     connect(addJsBtn, &QPushButton::clicked, this, [this]() {
         m_rootStack->setCurrentIndex(1);
@@ -1748,7 +1743,7 @@ QWidget *MangaDeckWindow::createKavitaBackendWidget() {
     m_seriesTitleLabel = new QLabel(QStringLiteral("Select a Series"), rightCard);
     m_seriesTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
     m_seriesTitleLabel->setWordWrap(true);
-    m_seriesMetaLabel = new QLabel(QStringLiteral("Tap a series on the left to load chapters."), rightCard);
+    m_seriesMetaLabel = new QLabel(QString(), rightCard);
     m_seriesMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_seriesMetaLabel->setWordWrap(true);
 
@@ -1817,7 +1812,7 @@ QWidget *MangaDeckWindow::createKavitaBackendWidget() {
     headRow->addLayout(metaCol, 1);
     rightLay->addLayout(headRow);
 
-    auto *chHdr = new QLabel(QStringLiteral("Chapters (☑ offline · tap to read · ⬇ queues)"), rightCard);
+    auto *chHdr = new QLabel(QStringLiteral("Chapters"), rightCard);
     chHdr->setObjectName(QStringLiteral("SectionHeading"));
     rightLay->addWidget(chHdr);
 
@@ -1946,7 +1941,7 @@ QWidget *MangaDeckWindow::createExternalBackendWidget() {
     auto *srcSrchRow = new QHBoxLayout();
     srcSrchRow->setSpacing(6);
     m_extSourceSearchEdit = new QLineEdit(brPage);
-    m_extSourceSearchEdit->setPlaceholderText(QStringLiteral("Search selected source..."));
+    m_extSourceSearchEdit->setPlaceholderText(QStringLiteral("Search source..."));
     auto *srcGoBtn = new QPushButton(QStringLiteral("Go"), brPage);
     srcGoBtn->setMinimumWidth(64);
     auto doSrcSearch = [this]() {
@@ -1989,7 +1984,7 @@ QWidget *MangaDeckWindow::createExternalBackendWidget() {
     auto *gsBar = new QHBoxLayout();
     gsBar->setSpacing(6);
     m_extGlobalSearchEdit = new QLineEdit(gsPage);
-    m_extGlobalSearchEdit->setPlaceholderText(QStringLiteral("Search across all installed extensions..."));
+    m_extGlobalSearchEdit->setPlaceholderText(QStringLiteral("Search all sources..."));
     auto *gsGoBtn = new QPushButton(QStringLiteral("Go"), gsPage);
     gsGoBtn->setObjectName(QStringLiteral("PrimaryButton"));
     gsGoBtn->setMinimumWidth(68);
@@ -2038,7 +2033,7 @@ QWidget *MangaDeckWindow::createExternalBackendWidget() {
     auto *repoRow = new QHBoxLayout();
     repoRow->setSpacing(6);
     m_extRepoEdit = new QLineEdit(extPage);
-    m_extRepoEdit->setPlaceholderText(QStringLiteral("Paste repo index.min.json or index.json URL..."));
+    m_extRepoEdit->setPlaceholderText(QStringLiteral("Repository URL..."));
     auto *addRepoBtn = new QPushButton(QStringLiteral("Add Repo"), extPage);
     addRepoBtn->setObjectName(QStringLiteral("PrimaryButton"));
     addRepoBtn->setMinimumWidth(96);
@@ -2048,8 +2043,7 @@ QWidget *MangaDeckWindow::createExternalBackendWidget() {
     repoRow->addWidget(addRepoBtn);
     extLay->addLayout(repoRow);
 
-    m_extRepoStatusLabel = new QLabel(
-        QStringLiteral("No extensions loaded yet. Paste an upstream Tachiyomi or Mangayomi repo URL above."), extPage);
+    m_extRepoStatusLabel = new QLabel(QStringLiteral("No extensions loaded"), extPage);
     m_extRepoStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_extRepoStatusLabel->setWordWrap(true);
     extLay->addWidget(m_extRepoStatusLabel);
@@ -2082,7 +2076,7 @@ QWidget *MangaDeckWindow::createExternalBackendWidget() {
     m_extTitleLabel = new QLabel(QStringLiteral("Select a Manga"), rightCard);
     m_extTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
     m_extTitleLabel->setWordWrap(true);
-    m_extMetaLabel = new QLabel(QStringLiteral("Add a repo under Extensions && Repos, then browse or search."), rightCard);
+    m_extMetaLabel = new QLabel(QString(), rightCard);
     m_extMetaLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_extMetaLabel->setWordWrap(true);
 
@@ -2195,7 +2189,7 @@ QWidget *MangaDeckWindow::createExternalBackendWidget() {
     headRow->addLayout(metaCol, 1);
     rightLay->addLayout(headRow);
 
-    auto *chHdr = new QLabel(QStringLiteral("Chapters (ascending for continuous auto-flow)"), rightCard);
+    auto *chHdr = new QLabel(QStringLiteral("Chapters"), rightCard);
     chHdr->setObjectName(QStringLiteral("SectionHeading"));
     rightLay->addWidget(chHdr);
 
@@ -2238,7 +2232,7 @@ QWidget *MangaDeckWindow::createLibraryManagerWidget() {
     auto *leftLay = new QVBoxLayout(leftCard);
     leftLay->setContentsMargins(10, 10, 10, 10);
     leftLay->setSpacing(8);
-    auto *listHdr = new QLabel(QStringLiteral("Your Manga Libraries (tap to edit)"), leftCard);
+    auto *listHdr = new QLabel(QStringLiteral("Libraries"), leftCard);
     listHdr->setObjectName(QStringLiteral("SectionHeading"));
     m_libMgrList = new QListWidget(leftCard);
     duoshared::enableTouchScroll(m_libMgrList);
@@ -2269,48 +2263,48 @@ QWidget *MangaDeckWindow::createLibraryManagerWidget() {
         if (m_newLibUserEdit) m_newLibUserEdit->clear();
         if (m_newLibPassEdit) m_newLibPassEdit->clear();
         if (m_libSaveBtn) m_libSaveBtn->setText(QStringLiteral("Create && Open Library"));
-        if (m_libMgrStatusLabel) m_libMgrStatusLabel->setText(QStringLiteral("Creating a new library profile."));
+        if (m_libMgrStatusLabel) m_libMgrStatusLabel->setText(QStringLiteral("New library"));
     });
     formHdrRow->addWidget(addHdr, 1);
     formHdrRow->addWidget(m_libNewBtn);
     rightLay->addLayout(formHdrRow);
 
     m_newLibNameEdit = new QLineEdit(rightCard);
-    m_newLibNameEdit->setPlaceholderText(QStringLiteral("Library Name (e.g. Home Kavita, Tachiyomi, Manga JS)"));
+    m_newLibNameEdit->setPlaceholderText(QStringLiteral("Library Name"));
     rightLay->addWidget(m_newLibNameEdit);
 
     m_newLibTypeCombo = new QComboBox(rightCard);
-    m_newLibTypeCombo->addItem(QStringLiteral("Tachiyomi / Suwayomi Server (.apk repos)"), QStringLiteral("suwayomi"));
-    m_newLibTypeCombo->addItem(QStringLiteral("Manga JS Plugins (On-Device QuickJS)"), QStringLiteral("mangayomi_js"));
-    m_newLibTypeCombo->addItem(QStringLiteral("Kavita Server (REST / OPDS)"), QStringLiteral("kavita"));
+    m_newLibTypeCombo->addItem(QStringLiteral("Suwayomi Server"), QStringLiteral("suwayomi"));
+    m_newLibTypeCombo->addItem(QStringLiteral("Local Extensions"), QStringLiteral("mangayomi_js"));
+    m_newLibTypeCombo->addItem(QStringLiteral("Kavita Server"), QStringLiteral("kavita"));
     duoshared::enableTouchCombo(m_newLibTypeCombo);
     rightLay->addWidget(m_newLibTypeCombo);
 
     m_newLibUrlEdit = new QLineEdit(rightCard);
-    m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Server URL (e.g. http://127.0.0.1:4567) or Repo index.json"));
+    m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Server or Repo URL"));
     rightLay->addWidget(m_newLibUrlEdit);
 
     m_newLibUserEdit = new QLineEdit(rightCard);
-    m_newLibUserEdit->setPlaceholderText(QStringLiteral("Username (optional for Suwayomi / required for Kavita)"));
+    m_newLibUserEdit->setPlaceholderText(QStringLiteral("Username"));
     rightLay->addWidget(m_newLibUserEdit);
 
     m_newLibPassEdit = new QLineEdit(rightCard);
-    m_newLibPassEdit->setPlaceholderText(QStringLiteral("Password (optional)"));
+    m_newLibPassEdit->setPlaceholderText(QStringLiteral("Password"));
     m_newLibPassEdit->setEchoMode(QLineEdit::Password);
     rightLay->addWidget(m_newLibPassEdit);
 
     connect(m_newLibTypeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         const auto t = parseMangaLibraryType(m_newLibTypeCombo->currentData().toString());
         if (t == MangaLibraryType::MangayomiJs) {
-            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Optional initial Mangayomi index.json repo URL"));
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Repository URL (optional)"));
             m_newLibUserEdit->hide();
             m_newLibPassEdit->hide();
         } else if (t == MangaLibraryType::Suwayomi) {
-            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Suwayomi-Server URL (e.g. http://your-host:4567)"));
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("http://server:4567"));
             m_newLibUserEdit->show();
             m_newLibPassEdit->show();
         } else {
-            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("Kavita Server URL (e.g. http://your-host:5000)"));
+            m_newLibUrlEdit->setPlaceholderText(QStringLiteral("http://server:5000"));
             m_newLibUserEdit->show();
             m_newLibPassEdit->show();
         }
@@ -2322,8 +2316,7 @@ QWidget *MangaDeckWindow::createLibraryManagerWidget() {
     connect(m_libSaveBtn, &QPushButton::clicked, this, &MangaDeckWindow::createNewLibraryProfile);
     rightLay->addWidget(m_libSaveBtn);
 
-    m_libMgrStatusLabel = new QLabel(
-        QStringLiteral("Zero third-party plugins are bundled. Paste your own Tachiyomi or Mangayomi repo URLs."), rightCard);
+    m_libMgrStatusLabel = new QLabel(QString(), rightCard);
     m_libMgrStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_libMgrStatusLabel->setWordWrap(true);
     rightLay->addWidget(m_libMgrStatusLabel);
@@ -2380,7 +2373,7 @@ QWidget *MangaDeckWindow::createReaderPane() {
     titleRow->addWidget(m_dimBtn);
     titleRow->addWidget(m_closeChapterBtn);
 
-    m_readerSubtitleLabel = new QLabel(QStringLiteral("Open a chapter from Library to begin reading"), infoCard);
+    m_readerSubtitleLabel = new QLabel(QString(), infoCard);
     m_readerSubtitleLabel->setObjectName(QStringLiteral("SecondaryText"));
     m_readerSubtitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
@@ -2673,13 +2666,6 @@ QWidget *MangaDeckWindow::createReaderPane() {
             syncReaderControlState();
         });
 
-        auto *hintLbl = new QLabel(
-            QStringLiteral("D-Pad ↑/↓: Smooth Glide  ·  D-Pad ←/→: Pan / Page  ·  L1/R1: Prev / Next Ch  ·  Right Stick: Smooth Scroll"),
-            card);
-        hintLbl->setObjectName(QStringLiteral("SecondaryText"));
-        hintLbl->setWordWrap(true);
-        hintLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-
         g->addWidget(m_autoScrollToggleBtn, 0, 0, 1, 3);
         g->addWidget(new QLabel(QStringLiteral("Auto-Scroll Speed"), card), 1, 0);
         g->addWidget(m_autoScrollSpeedSlider, 1, 1);
@@ -2690,7 +2676,6 @@ QWidget *MangaDeckWindow::createReaderPane() {
         g->addWidget(new QLabel(QStringLiteral("Smooth Ramp"), card), 3, 0);
         g->addWidget(m_readerAccelSlider, 3, 1);
         g->addWidget(m_readerAccelLabel, 3, 2);
-        g->addWidget(hintLbl, 4, 0, 1, 3);
 
         m_readerSubStack->addWidget(card);
     }
@@ -2784,8 +2769,8 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     lay->setSpacing(10);
 
     m_settingsThemeCombo = new QComboBox(inner);
-    m_settingsThemeCombo->addItem(QStringLiteral("Pure Black (#000)"), QStringLiteral("amoled"));
-    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate (Dark Blue-Grey)"), QStringLiteral("midnight"));
+    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
     duoshared::enableTouchCombo(m_settingsThemeCombo);
     connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingUi) return;
@@ -2796,7 +2781,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     m_settingsViewCombo->addItem(QStringLiteral("Continuous Scroll"), QStringLiteral("continuous"));
     m_settingsViewCombo->addItem(QStringLiteral("Fit Width"), QStringLiteral("fit_width"));
     m_settingsViewCombo->addItem(QStringLiteral("Fit Height"), QStringLiteral("fit_height"));
-    m_settingsViewCombo->addItem(QStringLiteral("Panel Flow (Guided)"), QStringLiteral("panel_flow"));
+    m_settingsViewCombo->addItem(QStringLiteral("Panel Flow"), QStringLiteral("panel_flow"));
     duoshared::enableTouchCombo(m_settingsViewCombo);
     connect(m_settingsViewCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingUi) return;
@@ -2821,7 +2806,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
 
     m_settingsStickCombo = new QComboBox(inner);
-    m_settingsStickCombo->addItem(QStringLiteral("Right Stick (Default)"), QStringLiteral("right"));
+    m_settingsStickCombo->addItem(QStringLiteral("Right Stick"), QStringLiteral("right"));
     m_settingsStickCombo->addItem(QStringLiteral("Left Stick"), QStringLiteral("left"));
     m_settingsStickCombo->addItem(QStringLiteral("Both Sticks"), QStringLiteral("both"));
     m_settingsStickCombo->addItem(QStringLiteral("Off"), QStringLiteral("off"));
@@ -2834,7 +2819,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
 
     m_settingsDpadCombo = new QComboBox(inner);
-    m_settingsDpadCombo->addItem(QStringLiteral("Smooth Scroll (Default)"), QStringLiteral("smooth"));
+    m_settingsDpadCombo->addItem(QStringLiteral("Smooth Scroll"), QStringLiteral("smooth"));
     m_settingsDpadCombo->addItem(QStringLiteral("Page Step"), QStringLiteral("page"));
     m_settingsDpadCombo->addItem(QStringLiteral("Off"), QStringLiteral("off"));
     duoshared::enableTouchCombo(m_settingsDpadCombo);
@@ -2846,7 +2831,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
 
     m_settingsPageDpadCombo = new QComboBox(inner);
-    m_settingsPageDpadCombo->addItem(QStringLiteral("L/R Page Only (Recommended)"), QStringLiteral("lr_only"));
+    m_settingsPageDpadCombo->addItem(QStringLiteral("L/R Page Only"), QStringLiteral("lr_only"));
     m_settingsPageDpadCombo->addItem(QStringLiteral("L/R Page + U/D Pan"), QStringLiteral("lr_ud_pan"));
     m_settingsPageDpadCombo->addItem(QStringLiteral("Off"), QStringLiteral("off"));
     duoshared::enableTouchCombo(m_settingsPageDpadCombo);
@@ -2858,9 +2843,9 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
 
     m_settingsDlModeCombo = new QComboBox(inner);
-    m_settingsDlModeCombo->addItem(QStringLiteral("Safe 1× (Sequential)"), QStringLiteral("safe"));
-    m_settingsDlModeCombo->addItem(QStringLiteral("⚡ Smart Parallel 2× (Auto-Throttle)"), QStringLiteral("smart"));
-    m_settingsDlModeCombo->addItem(QStringLiteral("Fast 3× (Auto-Throttle)"), QStringLiteral("fast"));
+    m_settingsDlModeCombo->addItem(QStringLiteral("Safe (1×)"), QStringLiteral("safe"));
+    m_settingsDlModeCombo->addItem(QStringLiteral("Smart (2×)"), QStringLiteral("smart"));
+    m_settingsDlModeCombo->addItem(QStringLiteral("Fast (3×)"), QStringLiteral("fast"));
     duoshared::enableTouchCombo(m_settingsDlModeCombo);
     connect(m_settingsDlModeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingUi) return;
@@ -2925,12 +2910,11 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     addRow(QStringLiteral("Analog Stick Scroll"), m_settingsStickCombo);
     addRow(QStringLiteral("Scroll Mode D-Pad"), m_settingsDpadCombo);
     addRow(QStringLiteral("Page Mode D-Pad"), m_settingsPageDpadCombo);
-    addRow(QStringLiteral("Download Concurrency"), m_settingsDlModeCombo);
+    addRow(QStringLiteral("Download Speed"), m_settingsDlModeCombo);
     addRow(QStringLiteral("Scroll Speed"), speedWrap);
     addRow(QStringLiteral("Stick Acceleration"), accelWrap);
 
-    m_continuousChaptersChk = new QCheckBox(
-        QStringLiteral("Continuous multi-chapter auto-flow (pre-buffer prev && next)"), inner);
+    m_continuousChaptersChk = new QCheckBox(QStringLiteral("Auto-advance chapters"), inner);
     m_continuousChaptersChk->setChecked(m_cfg.continuousChapters);
     connect(m_continuousChaptersChk, &QCheckBox::toggled, this, [this](bool on) {
         if (m_syncingUi) return;
@@ -2941,8 +2925,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
     lay->addWidget(m_continuousChaptersChk);
 
-    m_autoSleepChk = new QCheckBox(
-        QStringLiteral("Dark Trackpad auto-sleep (0/255 DP-1 backlight off after 12s idle)"), inner);
+    m_autoSleepChk = new QCheckBox(QStringLiteral("Auto-dim bottom screen"), inner);
     m_autoSleepChk->setChecked(m_cfg.autoSleepBottomDeck);
     connect(m_autoSleepChk, &QCheckBox::toggled, this, [this](bool on) {
         if (m_syncingUi) return;
@@ -2953,8 +2936,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
     lay->addWidget(m_autoSleepChk);
 
-    m_grayscaleChk = new QCheckBox(
-        QStringLiteral("Single-channel GL_R8 grayscale GPU fast path (4× less VRAM)"), inner);
+    m_grayscaleChk = new QCheckBox(QStringLiteral("Grayscale memory saver"), inner);
     m_grayscaleChk->setChecked(m_cfg.grayscaleFastPath);
     connect(m_grayscaleChk, &QCheckBox::toggled, this, [this](bool on) {
         if (m_syncingUi) return;
@@ -2965,8 +2947,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
     lay->addWidget(m_grayscaleChk);
 
-    m_antiMoireChk = new QCheckBox(
-        QStringLiteral("Adreno 610 halftone Anti-Moiré shader (trilinear mipmaps + 4-tap RGSS)"), inner);
+    m_antiMoireChk = new QCheckBox(QStringLiteral("Anti-Moiré filter"), inner);
     m_antiMoireChk->setChecked(m_cfg.antiMoireFilter);
     connect(m_antiMoireChk, &QCheckBox::toggled, this, [this](bool on) {
         if (m_syncingUi) return;
@@ -2978,7 +2959,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     });
     lay->addWidget(m_antiMoireChk);
 
-    m_mirrorTopChk = new QCheckBox(QStringLiteral("Mirror text fields on top screen when keyboard opens"), inner);
+    m_mirrorTopChk = new QCheckBox(QStringLiteral("Mirror typing to top screen"), inner);
     m_mirrorTopChk->setChecked(m_cfg.mirrorTopOnKeyboard);
     connect(m_mirrorTopChk, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.mirrorTopOnKeyboard = on;
@@ -2988,7 +2969,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     lay->addWidget(m_mirrorTopChk);
 
     auto *saveRow = new QHBoxLayout();
-    auto *saveSettingsBtn = new QPushButton(QStringLiteral("💾 Save Settings"), inner);
+    auto *saveSettingsBtn = new QPushButton(QStringLiteral("Save Settings"), inner);
     saveSettingsBtn->setObjectName(QStringLiteral("PrimaryButton"));
     saveSettingsBtn->setMinimumHeight(42);
     m_settingsSavedLabel = new QLabel(inner);
@@ -2996,9 +2977,9 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     connect(saveSettingsBtn, &QPushButton::clicked, this, [this]() {
         saveConfig();
         if (m_settingsSavedLabel)
-            m_settingsSavedLabel->setText(QStringLiteral("✓ Settings saved to disk"));
+            m_settingsSavedLabel->setText(QStringLiteral("Saved"));
     });
-    auto *manageLibsBtn = new QPushButton(QStringLiteral("📚 Manage Libraries / Servers"), inner);
+    auto *manageLibsBtn = new QPushButton(QStringLiteral("Manage Libraries"), inner);
     manageLibsBtn->setMinimumHeight(42);
     connect(manageLibsBtn, &QPushButton::clicked, this, [this]() {
         openLibraryManager(MangaLibraryType::Kavita);
@@ -3008,22 +2989,26 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     lay->addLayout(saveRow);
     lay->addWidget(m_settingsSavedLabel);
 
-    m_settingsScreenLabel = new QLabel(duoshared::DuoScreenRouter::detectScreens().summary, inner);
+    const auto detectedScreens = duoshared::DuoScreenRouter::detectScreens();
+    m_screenSummary = detectedScreens.summary;
+    m_settingsScreenLabel = new QLabel(
+        detectedScreens.dualScreen ? QStringLiteral("Display: Dual Screen") : QStringLiteral("Display: Single Screen"),
+        inner);
     m_settingsScreenLabel->setObjectName(QStringLiteral("AccentText"));
     m_settingsScreenLabel->setWordWrap(true);
     lay->addWidget(m_settingsScreenLabel);
 
-    m_settingsAcctLabel = new QLabel(QStringLiteral("Offline / Not Signed In"), inner);
+    m_settingsAcctLabel = new QLabel(QStringLiteral("Not signed in"), inner);
     m_settingsAcctLabel->setObjectName(QStringLiteral("SecondaryText"));
     lay->addWidget(m_settingsAcctLabel);
 
     auto *btns = new QHBoxLayout();
-    auto *clearBtn = new QPushButton(QStringLiteral("Clear Image Cache"), inner);
+    auto *clearBtn = new QPushButton(QStringLiteral("Clear Cache"), inner);
     connect(clearBtn, &QPushButton::clicked, this, [this]() {
         m_client->clearCaches();
         fetchOnlineHome();
     });
-    auto *logoutBtn = new QPushButton(QStringLiteral("Sign Out / Switch Server"), inner);
+    auto *logoutBtn = new QPushButton(QStringLiteral("Sign Out"), inner);
     logoutBtn->setObjectName(QStringLiteral("DangerButton"));
     connect(logoutBtn, &QPushButton::clicked, this, [this]() {
         if (m_stageWin) {
@@ -3049,7 +3034,7 @@ QWidget *MangaDeckWindow::createSettingsPane() {
         m_chaptersList->clear();
         m_hasSelectedSeries = false;
         m_seriesTitleLabel->setText(QStringLiteral("Select a Series"));
-        m_seriesMetaLabel->setText(QStringLiteral("Tap a series on the left to load chapters."));
+        m_seriesMetaLabel->clear();
         m_seriesCoverLabel->setPixmap(QPixmap());
         m_readSelectedBtn->setEnabled(false);
         m_downloadSelectedBtn->setEnabled(false);
@@ -3061,6 +3046,11 @@ QWidget *MangaDeckWindow::createSettingsPane() {
     btns->addWidget(clearBtn, 1);
     btns->addWidget(logoutBtn, 1);
     lay->addLayout(btns);
+
+    m_aboutBtn = new QPushButton(QStringLiteral("About DuoManga"), inner);
+    m_aboutBtn->setMinimumHeight(46);
+    connect(m_aboutBtn, &QPushButton::clicked, this, &MangaDeckWindow::showAboutDialog);
+    lay->addWidget(m_aboutBtn);
     lay->addStretch(1);
 
     scroll->setWidget(inner);
@@ -3229,8 +3219,102 @@ void MangaDeckWindow::switchLibSubTab(int idx) {
 }
 
 void MangaDeckWindow::setScreenSummary(const QString &summary) {
-    if (m_settingsScreenLabel)
-        m_settingsScreenLabel->setText(summary);
+    m_screenSummary = summary;
+    if (m_settingsScreenLabel) {
+        const bool dual = summary.contains(QStringLiteral("Dual"), Qt::CaseInsensitive);
+        m_settingsScreenLabel->setText(
+            dual ? QStringLiteral("Display: Dual Screen") : QStringLiteral("Display: Single Screen"));
+    }
+}
+
+void MangaDeckWindow::showAboutDialog() {
+    QDialog dlg(this);
+    dlg.setObjectName(QStringLiteral("DuoRoot"));
+    dlg.setWindowTitle(QStringLiteral("About DuoManga"));
+    dlg.setModal(true);
+    dlg.setStyleSheet(duoshared::duoAppStyleSheet(
+        duoshared::parseThemeMode(m_cfg.themeMode), duoshared::AppId::DuoManga));
+    dlg.resize(700, 440);
+
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(20, 18, 20, 16);
+    lay->setSpacing(12);
+
+    auto *hdrRow = new QHBoxLayout();
+    hdrRow->setSpacing(12);
+    auto *iconLbl = new QLabel(&dlg);
+    iconLbl->setPixmap(duoshared::renderDualScreenAppIconPixmap(44, duoshared::AppId::DuoManga));
+    auto *titleCol = new QVBoxLayout();
+    titleCol->setSpacing(2);
+    auto *nameLbl = new QLabel(QStringLiteral("DuoManga"), &dlg);
+    nameLbl->setObjectName(QStringLiteral("PageTitle"));
+    auto *verLbl = new QLabel(QStringLiteral("Version %1").arg(QStringLiteral(DUOMANGA_VERSION)), &dlg);
+    verLbl->setObjectName(QStringLiteral("AccentText"));
+    titleCol->addWidget(nameLbl);
+    titleCol->addWidget(verLbl);
+    hdrRow->addWidget(iconLbl);
+    hdrRow->addLayout(titleCol, 1);
+    lay->addLayout(hdrRow);
+
+    auto *summaryLbl = new QLabel(
+        QStringLiteral("Dual-screen manga and comic reader for Kavita, Suwayomi, and local extensions."), &dlg);
+    summaryLbl->setObjectName(QStringLiteral("SecondaryText"));
+    summaryLbl->setWordWrap(true);
+    lay->addWidget(summaryLbl);
+
+    auto *scroll = new QScrollArea(&dlg);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *card = new QFrame(scroll);
+    card->setObjectName(QStringLiteral("CardFrame"));
+    auto *cardLay = new QVBoxLayout(card);
+    cardLay->setContentsMargins(16, 14, 16, 14);
+    cardLay->setSpacing(10);
+
+    auto *techHdr = new QLabel(QStringLiteral("Technical Details"), card);
+    techHdr->setObjectName(QStringLiteral("SectionHeading"));
+    cardLay->addWidget(techHdr);
+
+    auto *form = new QFormLayout();
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setSpacing(8);
+    auto addDetail = [&](const QString &k, const QString &v) {
+        auto *val = new QLabel(v, card);
+        val->setObjectName(QStringLiteral("SecondaryText"));
+        val->setWordWrap(true);
+        form->addRow(k, val);
+    };
+    addDetail(QStringLiteral("Architecture"), QStringLiteral("Native C++20 · Qt6 (Zero-Electron)"));
+    addDetail(QStringLiteral("GPU Renderer"),
+              QStringLiteral("OpenGL ES 3.0 PBO async upload · GL_R8 grayscale fast path · Adreno 610 trilinear mipmaps + 4-tap RGSS Anti-Moiré"));
+    addDetail(QStringLiteral("Reading Engine"),
+              QStringLiteral("60 fps continuous scroll · Connected-component Panel Flow · 2.5× Loupe · Continuous chapter pre-buffer"));
+    addDetail(QStringLiteral("Extensions & Sources"),
+              QStringLiteral("Kavita REST/OPDS-PSE · Suwayomi GraphQL · On-device QuickJS-NG + Native C++20 HTML5 DOM"));
+    addDetail(QStringLiteral("Offline Storage"),
+              QStringLiteral("Standard .cbz chapter archives · SQLite WAL index · 0600 credentials"));
+    addDetail(QStringLiteral("Display Routing"),
+              m_screenSummary.isEmpty() ? duoshared::DuoScreenRouter::detectScreens().summary : m_screenSummary);
+    addDetail(QStringLiteral("Hardware"),
+              QStringLiteral("Dark Trackpad (0/255 DP-1 backlight control) · aw86927 LRA haptics · Gamepad (/dev/input/js*)"));
+    cardLay->addLayout(form);
+    cardLay->addStretch(1);
+
+    scroll->setWidget(card);
+    lay->addWidget(scroll, 1);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch(1);
+    auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+    closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    closeBtn->setMinimumSize(116, 46);
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnRow->addWidget(closeBtn);
+    lay->addLayout(btnRow);
+
+    dlg.exec();
 }
 
 void MangaDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assign) {
@@ -3878,7 +3962,7 @@ void MangaDeckWindow::onStageChapterStateChanged(const KavitaChapter &chapter, i
             m_loupeWidget->clearPage();
         updateReaderTabVisibility();
         m_readerTitleLabel->setText(QStringLiteral("No chapter open"));
-        m_readerSubtitleLabel->setText(QStringLiteral("Open a chapter from Library to begin reading"));
+        m_readerSubtitleLabel->clear();
         if (m_pageScrubLabel)
             m_pageScrubLabel->setText(QStringLiteral("P. 0/0"));
         refreshOfflineList();
@@ -4566,7 +4650,7 @@ void MangaDeckWindow::activateLibraryProfile(const QString &libId) {
     m_settingsAcctLabel->setText(QStringLiteral("%1 · %2")
                                      .arg(lib->name,
                                           lib->type == MangaLibraryType::Suwayomi ? lib->serverUrl
-                                                                                  : QStringLiteral("On-Device QuickJS")));
+                                                                                  : QStringLiteral("Local Extensions")));
 
     m_extLibraryMangas.clear();
     m_extBrowseMangas.clear();
@@ -4594,8 +4678,8 @@ void MangaDeckWindow::activateLibraryProfile(const QString &libId) {
         m_extDownloadAllBtn->setEnabled(false);
 
     if (lib->type == MangaLibraryType::Suwayomi) {
-        m_extRepoEdit->setPlaceholderText(QStringLiteral("Paste Tachiyomi / Mihon repo index.min.json URL..."));
-        m_extMetaLabel->setText(QStringLiteral("Connected to Suwayomi: %1").arg(lib->serverUrl));
+        m_extRepoEdit->setPlaceholderText(QStringLiteral("Repository URL..."));
+        m_extMetaLabel->setText(QStringLiteral("Connected: %1").arg(lib->serverUrl));
         m_suwayomi->setProfile(*lib);
         setLoading(true);
         m_suwayomi->fetchLibraryMangas();
@@ -4603,18 +4687,17 @@ void MangaDeckWindow::activateLibraryProfile(const QString &libId) {
         m_suwayomi->fetchExtensionRepos();
         m_suwayomi->fetchExtensions();
     } else {
-        m_extRepoEdit->setPlaceholderText(QStringLiteral("Paste Mangayomi JS repo index.json URL..."));
-        m_extMetaLabel->setText(QStringLiteral("On-Device QuickJS-NG engine · Zero server required."));
+        m_extRepoEdit->setPlaceholderText(QStringLiteral("Repository URL..."));
+        m_extMetaLabel->setText(QStringLiteral("Local Extensions"));
         refreshJsSavedLibrary();
         refreshJsInstalledSources();
         if (!lib->repoUrls.isEmpty()) {
-            m_extRepoStatusLabel->setText(QStringLiteral("%1 repo(s) configured — syncing...").arg(lib->repoUrls.size()));
+            m_extRepoStatusLabel->setText(QStringLiteral("%1 repo(s) syncing...").arg(lib->repoUrls.size()));
             setLoading(true);
             for (const QString &r : lib->repoUrls)
                 m_mangayomi->fetchRepository(lib->id, r);
         } else {
-            m_extRepoStatusLabel->setText(
-                QStringLiteral("No JS repos added yet. Paste a Mangayomi index.json repo URL above."));
+            m_extRepoStatusLabel->setText(QStringLiteral("No repositories added"));
         }
     }
 }
@@ -4861,8 +4944,8 @@ void MangaDeckWindow::onSuwayomiReposLoaded(bool ok, const QStringList &repos, c
     }
     m_suwayomiRepos = repos;
     m_extRepoStatusLabel->setText(repos.isEmpty()
-                                      ? QStringLiteral("No Tachiyomi repos configured on Suwayomi yet. Paste an index.min.json URL above.")
-                                      : QStringLiteral("%1 Tachiyomi repo(s) active on Suwayomi.").arg(repos.size()));
+                                      ? QStringLiteral("No repositories configured")
+                                      : QStringLiteral("%1 repo(s) active").arg(repos.size()));
 }
 
 void MangaDeckWindow::onSuwayomiReposSaved(bool ok, const QStringList &repos, const QString &error) {
@@ -5183,7 +5266,7 @@ void MangaDeckWindow::onJsRepoLoaded(const QString &libraryId,
         if (!found)
             m_extCatalog.append(e);
     }
-    m_extRepoStatusLabel->setText(QStringLiteral("%1 Mangayomi JS extension(s) available.").arg(m_extCatalog.size()));
+    m_extRepoStatusLabel->setText(QStringLiteral("%1 extension(s) available").arg(m_extCatalog.size()));
     rebuildExtCatalogList();
 }
 
@@ -5205,7 +5288,7 @@ void MangaDeckWindow::onJsExtensionInstalled(const QString &libraryId,
             break;
         }
     }
-    m_extRepoStatusLabel->setText(QStringLiteral("Installed %1 (QuickJS verified).").arg(ext.name));
+    m_extRepoStatusLabel->setText(QStringLiteral("Installed %1").arg(ext.name));
     rebuildExtCatalogList();
     refreshJsInstalledSources();
 }
@@ -5579,9 +5662,9 @@ void MangaDeckWindow::populateLibraryEditForm(const QString &libId) {
     if (m_newLibPassEdit)
         m_newLibPassEdit->clear();
     if (m_libSaveBtn)
-        m_libSaveBtn->setText(QStringLiteral("💾 Save Changes"));
+        m_libSaveBtn->setText(QStringLiteral("Save Changes"));
     if (m_libMgrStatusLabel)
-        m_libMgrStatusLabel->setText(QStringLiteral("Editing '%1' — tap 💾 Save Changes to persist.").arg(lib->name));
+        m_libMgrStatusLabel->setText(QStringLiteral("Editing %1").arg(lib->name));
 }
 
 bool MangaDeckWindow::confirmRemoveWithOfflineCheck(const QString &seriesTitle, bool &deleteOfflineOut) {
@@ -5603,10 +5686,10 @@ bool MangaDeckWindow::confirmRemoveWithOfflineCheck(const QString &seriesTitle, 
     lay->addWidget(titleLbl);
 
     const QString infoText = (dlCount > 0)
-                                 ? QStringLiteral("Offline verification: %1 downloaded chapter(s) found (%2 on disk).\nChoose whether to keep or delete offline copies.")
+                                 ? QStringLiteral("%1 downloaded chapter(s) (%2)")
                                        .arg(dlCount)
                                        .arg(formatByteSize(dlBytes))
-                                 : QStringLiteral("Offline verification: No offline downloaded chapters found for this series.");
+                                 : QStringLiteral("No local downloads");
     auto *infoLbl = new QLabel(infoText, &dlg);
     infoLbl->setObjectName(QStringLiteral("SecondaryText"));
     infoLbl->setWordWrap(true);

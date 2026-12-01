@@ -42,7 +42,7 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoRetroid));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("DuoRetroid — Dual-screen retro gaming frontend & libretro host"));
+    parser.setApplicationDescription(QStringLiteral("DuoRetroid — Dual-Screen Retro Gaming Frontend"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Force single-screen mode"));

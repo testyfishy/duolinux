@@ -13,6 +13,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -98,7 +99,7 @@ void SpotStageWindow::buildUi() {
     connect(m_header, &duoshared::DuoHeaderBar::quitClicked, this, &SpotStageWindow::quitRequested);
     lay->addWidget(m_header);
 
-    m_bannerLabel = new QLabel(QStringLiteral("Browse playlists/albums or search Spotify on the bottom player."), mainPage);
+    m_bannerLabel = new QLabel(QStringLiteral("Playlists"), mainPage);
     m_bannerLabel->setObjectName(QStringLiteral("SecondaryText"));
     lay->addWidget(m_bannerLabel);
 
@@ -566,7 +567,7 @@ SpotDeckWindow::SpotDeckWindow(SpotClient *client, SpotStageWindow *stage, QWidg
     if (m_client) {
         connect(m_client, &SpotClient::endpointProbed, this, &SpotDeckWindow::onEndpointProbed);
         connect(m_client, &SpotClient::oauthAuthorizeUrlReady, this, [this](const QString &) {
-            m_probeStatusLabel->setText(QStringLiteral("Waiting for Spotify browser login on 127.0.0.1 callback..."));
+            m_probeStatusLabel->setText(QStringLiteral("Waiting for browser sign-in…"));
             if (m_cancelOAuthBtn) m_cancelOAuthBtn->show();
             syncOskUiState();
         });
@@ -705,14 +706,14 @@ QWidget *SpotDeckWindow::createLoginPage() {
     s0Lay->setContentsMargins(20, 16, 20, 16);
     s0Lay->setSpacing(10);
 
-    auto *s0Title = new QLabel(QStringLiteral("Step 1 of 2  ·  Spotify API Endpoint"), step0);
+    auto *s0Title = new QLabel(QStringLiteral("Spotify Server"), step0);
     s0Title->setObjectName(QStringLiteral("SectionHeading"));
-    auto *s0Hint = new QLabel(QStringLiteral("Use api.spotify.com/v1 or a local Connect bridge (HTTP & HTTPS probed automatically)."), step0);
+    auto *s0Hint = new QLabel(QStringLiteral("Server address"), step0);
     s0Hint->setObjectName(QStringLiteral("SecondaryText"));
     s0Hint->setWordWrap(true);
 
     m_apiEdit = new QLineEdit(step0);
-    m_apiEdit->setPlaceholderText(QStringLiteral("https://api.spotify.com/v1 or host:port"));
+    m_apiEdit->setPlaceholderText(QStringLiteral("api.spotify.com/v1"));
     m_apiEdit->setText(m_cfg.apiBaseUrl);
     m_apiEdit->setMinimumHeight(46);
     connect(m_apiEdit, &QLineEdit::returnPressed, this, &SpotDeckWindow::onProbeClicked);
@@ -722,7 +723,7 @@ QWidget *SpotDeckWindow::createLoginPage() {
     m_probeStatusLabel->setWordWrap(true);
 
     auto *s0Btns = new QHBoxLayout();
-    m_probeBtn = new QPushButton(QStringLiteral("Check Endpoint →"), step0);
+    m_probeBtn = new QPushButton(QStringLiteral("Continue →"), step0);
     m_probeBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_probeBtn->setMinimumHeight(48);
     connect(m_probeBtn, &QPushButton::clicked, this, &SpotDeckWindow::onProbeClicked);
@@ -777,15 +778,15 @@ QWidget *SpotDeckWindow::createLoginPage() {
     s1Top->addWidget(backBtn);
     s1Top->addWidget(m_step1ApiLabel, 1);
 
-    // OAuth2 PKCE section
+    // Browser Sign-In section
     m_clientIdEdit = new QLineEdit(step1);
-    m_clientIdEdit->setPlaceholderText(QStringLiteral("Spotify App Client ID (OAuth2 PKCE)"));
+    m_clientIdEdit->setPlaceholderText(QStringLiteral("Client ID"));
     m_clientIdEdit->setText(m_cfg.clientId);
     m_clientIdEdit->setMinimumHeight(42);
     connect(m_clientIdEdit, &QLineEdit::returnPressed, this, &SpotDeckWindow::onStartOAuthPkceClicked);
 
     auto *oauthRow = new QHBoxLayout();
-    m_oauthBtn = new QPushButton(QStringLiteral("Sign In via Browser (PKCE)"), step1);
+    m_oauthBtn = new QPushButton(QStringLiteral("Sign In with Browser"), step1);
     m_oauthBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_oauthBtn->setMinimumHeight(44);
     connect(m_oauthBtn, &QPushButton::clicked, this, &SpotDeckWindow::onStartOAuthPkceClicked);
@@ -803,10 +804,10 @@ QWidget *SpotDeckWindow::createLoginPage() {
     oauthRow->addWidget(m_oauthBtn, 1);
     oauthRow->addWidget(m_cancelOAuthBtn);
 
-    // Direct OAuth Bearer Token fallback
+    // Direct Token fallback
     auto *tokRow = new QHBoxLayout();
     m_tokenEdit = new QLineEdit(step1);
-    m_tokenEdit->setPlaceholderText(QStringLiteral("Or paste Spotify OAuth Bearer Token"));
+    m_tokenEdit->setPlaceholderText(QStringLiteral("Access Token"));
     m_tokenEdit->setEchoMode(QLineEdit::Password);
     m_tokenEdit->setText(m_cfg.accessToken);
     m_tokenEdit->setMinimumHeight(42);
@@ -823,7 +824,7 @@ QWidget *SpotDeckWindow::createLoginPage() {
     tokRow->addWidget(m_tokenEdit, 1);
     tokRow->addWidget(m_showTokenBtn);
 
-    m_mirrorOskCheck = new QCheckBox(QStringLiteral("Mirror bottom on-screen keyboard to top screen"), step1);
+    m_mirrorOskCheck = new QCheckBox(QStringLiteral("Show controls on top while typing"), step1);
     m_mirrorOskCheck->setChecked(m_cfg.mirrorOskToTop);
     connect(m_mirrorOskCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.mirrorOskToTop = on;
@@ -832,10 +833,68 @@ QWidget *SpotDeckWindow::createLoginPage() {
     });
 
     auto *s1Btns = new QHBoxLayout();
-    m_signInBtn = new QPushButton(QStringLiteral("Connect Token"), step1);
+    m_signInBtn = new QPushButton(QStringLiteral("Sign In"), step1);
     m_signInBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_signInBtn->setMinimumHeight(46);
     connect(m_signInBtn, &QPushButton::clicked, this, &SpotDeckWindow::onVerifyTokenClicked);
+
+    auto *aboutBtn = new QPushButton(QStringLiteral("About DuoSpot"), step1);
+    aboutBtn->setMinimumHeight(46);
+    connect(aboutBtn, &QPushButton::clicked, this, [this]() {
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("About DuoSpot"));
+        dlg.setModal(true);
+        dlg.resize(680, 440);
+        dlg.setStyleSheet(duoshared::duoAppStyleSheet(
+            duoshared::parseThemeMode(m_cfg.themeMode), duoshared::AppId::DuoSpot));
+        auto *dLay = new QVBoxLayout(&dlg);
+        dLay->setContentsMargins(18, 16, 18, 14);
+        dLay->setSpacing(10);
+
+        auto *hdr = new QLabel(QStringLiteral("DuoSpot v%1").arg(QStringLiteral(DUOSPOT_VERSION)), &dlg);
+        hdr->setObjectName(QStringLiteral("PageTitle"));
+        auto *summary = new QLabel(
+            QStringLiteral("Dual-screen Spotify music browser and remote playback controller."), &dlg);
+        summary->setObjectName(QStringLiteral("SecondaryText"));
+        summary->setWordWrap(true);
+        dLay->addWidget(hdr);
+        dLay->addWidget(summary);
+
+        auto *sa = new QScrollArea(&dlg);
+        sa->setWidgetResizable(true);
+        sa->setFrameShape(QFrame::NoFrame);
+        duoshared::enableTouchScroll(sa);
+        auto *card = new QFrame(sa);
+        card->setObjectName(QStringLiteral("CardFrame"));
+        auto *cLay = new QVBoxLayout(card);
+        cLay->setContentsMargins(14, 12, 14, 12);
+        cLay->setSpacing(8);
+
+        auto *techHdr = new QLabel(QStringLiteral("Technical Details"), card);
+        techHdr->setObjectName(QStringLiteral("SectionHeading"));
+        auto *techBody = new QLabel(
+            QStringLiteral(
+                "• Runtime: Native Qt6 / C++20 (Zero-Electron)\n"
+                "• Audio Engine: libmpv2 preview playback over PipeWire / ALSA\n"
+                "• Remote Control: Spotify Connect Web API with OAuth2 PKCE (127.0.0.1 loopback) & librespot bridge support\n"
+                "• Display Routing: Wayland dual-screen (DSI-1 Library + DP-1 Player)\n"
+                "• Power & Input: Lid-closed background audio keep-awake, Cinema Dim, gamepad navigation"),
+            card);
+        techBody->setObjectName(QStringLiteral("SecondaryText"));
+        techBody->setWordWrap(true);
+        cLay->addWidget(techHdr);
+        cLay->addWidget(techBody);
+        cLay->addStretch(1);
+        sa->setWidget(card);
+        dLay->addWidget(sa, 1);
+
+        auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+        closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        closeBtn->setMinimumHeight(44);
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dLay->addWidget(closeBtn);
+        dlg.exec();
+    });
 
     m_step1OskBtn = new QPushButton(QStringLiteral("⌨"), step1);
     m_step1OskBtn->setMinimumSize(54, 46);
@@ -847,6 +906,7 @@ QWidget *SpotDeckWindow::createLoginPage() {
     });
 
     s1Btns->addWidget(m_signInBtn, 1);
+    s1Btns->addWidget(aboutBtn);
     s1Btns->addWidget(m_step1OskBtn);
 
     s1Lay->addLayout(s1Top);
@@ -948,19 +1008,19 @@ QWidget *SpotDeckWindow::createPlayerPage() {
 
     auto *metaCol = new QVBoxLayout();
     metaCol->setSpacing(6);
-    m_titleLabel = new QLabel(QStringLiteral("Ready to Play"), playerCard);
+    m_titleLabel = new QLabel(QStringLiteral("Ready"), playerCard);
     m_titleLabel->setObjectName(QStringLiteral("PageTitle"));
     m_titleLabel->setWordWrap(true);
-    m_artistLabel = new QLabel(QStringLiteral("Pick a playlist, album, or track on the top display"), playerCard);
+    m_artistLabel = new QLabel(QStringLiteral("No track selected"), playerCard);
     m_artistLabel->setObjectName(QStringLiteral("AccentText"));
-    m_statusLabel = new QLabel(QStringLiteral("Spotify Connect + libmpv2 ready"), playerCard);
+    m_statusLabel = new QLabel(QStringLiteral("Ready"), playerCard);
     m_statusLabel->setObjectName(QStringLiteral("SecondaryText"));
 
     auto *devRow = new QHBoxLayout();
     auto *devLbl = new QLabel(QStringLiteral("Output:"), playerCard);
     devLbl->setObjectName(QStringLiteral("SecondaryText"));
     m_deviceCombo = new QComboBox(playerCard);
-    m_deviceCombo->addItem(QStringLiteral("Local Preview / libmpv2"), QStringLiteral("__local__"));
+    m_deviceCombo->addItem(QStringLiteral("This Device"), QStringLiteral("__local__"));
     duoshared::enableTouchCombo(m_deviceCombo);
     connect(m_deviceCombo, &QComboBox::currentIndexChanged, this, [this]() {
         const QString devId = m_deviceCombo->currentData().toString();
@@ -975,7 +1035,7 @@ QWidget *SpotDeckWindow::createPlayerPage() {
                 m_client->transferPlayback(devId, m_playing);
                 QTimer::singleShot(450, m_client, &SpotClient::fetchPlayerState);
             }
-            m_statusLabel->setText(QStringLiteral("Transferred playback to Spotify Connect"));
+            m_statusLabel->setText(QStringLiteral("Playback transferred"));
         } else {
             m_usingConnectPlayback = false;
             if (m_mediaLoaded && m_playing && m_queueIdx >= 0 && m_queueIdx < m_queue.size())
@@ -1242,7 +1302,7 @@ void SpotDeckWindow::autoConnectSavedSession() {
 
 void SpotDeckWindow::onProbeClicked() {
     m_loginErrorLabel->hide();
-    m_probeStatusLabel->setText(QStringLiteral("Probing HTTP & HTTPS..."));
+    m_probeStatusLabel->setText(QStringLiteral("Connecting…"));
     m_probeBtn->setEnabled(false);
     m_client->probeEndpoint(m_apiEdit->text());
 }
@@ -1258,7 +1318,7 @@ void SpotDeckWindow::onEndpointProbed(bool ok, const QString &resolvedUrl, const
     }
     m_cfg.apiBaseUrl = resolvedUrl;
     m_apiEdit->setText(resolvedUrl);
-    m_step1ApiLabel->setText(QStringLiteral("API: %1").arg(resolvedUrl));
+    m_step1ApiLabel->setText(resolvedUrl);
     m_probeStatusLabel->setText(message);
     m_loginStepStack->setCurrentIndex(1);
     syncOskUiState();
@@ -1349,7 +1409,7 @@ void SpotDeckWindow::onDevicesLoaded(bool ok, const QVector<SpotDevice> &devices
     QSignalBlocker b(m_deviceCombo);
     QString prev = m_cfg.preferredDeviceId;
     m_deviceCombo->clear();
-    m_deviceCombo->addItem(QStringLiteral("Local Preview / libmpv2"), QStringLiteral("__local__"));
+    m_deviceCombo->addItem(QStringLiteral("This Device"), QStringLiteral("__local__"));
     QString activeId;
     for (const auto &d : m_devices) {
         m_deviceCombo->addItem(QStringLiteral("%1 (%2)").arg(d.name, d.type), d.id);
@@ -1415,7 +1475,7 @@ void SpotDeckWindow::onPlayerStateLoaded(bool ok, const SpotPlayerState &st, con
         }
     }
     if (!st.deviceName.isEmpty())
-        m_statusLabel->setText(QStringLiteral("Spotify Connect · %1").arg(st.deviceName));
+        m_statusLabel->setText(QStringLiteral("Playing on %1").arg(st.deviceName));
 }
 
 void SpotDeckWindow::onConnectResult(const QString &action, bool ok, const QString &error) {
@@ -1479,7 +1539,7 @@ void SpotDeckWindow::playTrack(const SpotTrack &track) {
     if (!useConnect && !track.previewUrl.isEmpty()) {
         m_usingConnectPlayback = false;
         m_audio->loadTrack(track.previewUrl, 0.0, sameOrigin ? m_cfg.accessToken : QString());
-        m_statusLabel->setText(QStringLiteral("Playing local preview via libmpv2"));
+        m_statusLabel->setText(QStringLiteral("Playing preview"));
     } else if (useConnect) {
         m_usingConnectPlayback = true;
         if (m_audio) m_audio->stop();
@@ -1490,14 +1550,14 @@ void SpotDeckWindow::playTrack(const SpotTrack &track) {
         QSignalBlocker sb(m_seekSlider);
         m_seekSlider->setRange(0, std::max(1, static_cast<int>(m_connectDurationSec)));
         m_seekSlider->setValue(0);
-        m_statusLabel->setText(QStringLiteral("Dispatched queue to Spotify Connect"));
+        m_statusLabel->setText(QStringLiteral("Playing on remote device"));
         QTimer::singleShot(500, m_client, &SpotClient::fetchPlayerState);
     } else {
         m_usingConnectPlayback = false;
         if (m_audio) m_audio->stop();
         m_playing = false;
         setPlayPauseButtonState(false);
-        m_statusLabel->setText(QStringLiteral("No preview URL; select a Spotify Connect device"));
+        m_statusLabel->setText(QStringLiteral("Select a playback device"));
     }
     syncAudioPowerFlag();
 }

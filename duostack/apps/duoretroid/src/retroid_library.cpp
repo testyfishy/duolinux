@@ -562,19 +562,19 @@ QVector<CoreInfo> RetroidLibrary::listKnownCores() const {
         {"gambatte", "Gambatte", "GB / GBC"},
         {"nestopia", "Nestopia UE", "NES"},
         {"fceumm", "FCEUmm", "NES"},
-        {"snes9x", "Snes9x (Recommended)", "SNES"},
-        {"bsnes_mercury_performance", "bsnes Mercury Performance", "SNES"},
-        {"bsnes_mercury_balanced", "bsnes Mercury Balanced", "SNES"},
-        {"melonds", "melonDS (Dual Screen, Fast)", "NDS"},
-        {"melondsds", "melonDS DS (Dual Screen)", "NDS"},
-        {"desmume", "DeSmuME (Legacy, Slow)", "NDS"},
+        {"snes9x", "Snes9x", "SNES"},
+        {"bsnes_mercury_performance", "bsnes Performance", "SNES"},
+        {"bsnes_mercury_balanced", "bsnes Balanced", "SNES"},
+        {"melonds", "melonDS", "NDS"},
+        {"melondsds", "melonDS DS", "NDS"},
+        {"desmume", "DeSmuME", "NDS"},
         {"genesis_plus_gx", "Genesis Plus GX", "Genesis / MD"},
         {"swanstation", "SwanStation", "PS1"},
         {"pcsx_rearmed", "PCSX ReARMed", "PS1"},
         {"mupen64plus_next", "Mupen64Plus-Next", "N64"},
         {"flycast", "Flycast", "Dreamcast"},
-        {"ppsspp", "PPSSPP (libretro)", "PSP"},
-        {"citra", "Citra (3DS OpenGL)", "3DS"},
+        {"ppsspp", "PPSSPP", "PSP"},
+        {"citra", "Citra", "3DS"},
         {"fbneo", "FinalBurn Neo", "Arcade"},
     };
 
@@ -779,7 +779,7 @@ void RetroidLibrary::downloadCoreFromBuildbot(const QString &coreName) {
                                 : (coreName + QStringLiteral("_libretro.so.zip"));
     const QString url = base + QLatin1Char('/') + zipName;
 
-    Q_EMIT coreDownloadProgress(coreName, QStringLiteral("Downloading %1...").arg(zipName));
+    Q_EMIT coreDownloadProgress(coreName, QStringLiteral("Downloading %1...").arg(coreName));
     QNetworkRequest req{QUrl(url)};
     req.setTransferTimeout(30000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -805,7 +805,7 @@ void RetroidLibrary::downloadCoreFromBuildbot(const QString &coreName) {
             Q_EMIT coreDownloadFinished(coreName, false, zipErr);
             return;
         }
-        Q_EMIT coreDownloadFinished(coreName, true, QStringLiteral("Installed %1").arg(QFileInfo(outSo).fileName()));
+        Q_EMIT coreDownloadFinished(coreName, true, QStringLiteral("Installed %1").arg(coreName));
     });
 }
 
@@ -883,11 +883,11 @@ void RetroidLibrary::scrapeMissingForSystem(const QString &systemId) {
             m_scrapeQueue.append(r.id);
     }
     if (m_scrapeQueue.isEmpty()) {
-        Q_EMIT scrapeProgress(QStringLiteral("All box art already cached"));
+        Q_EMIT scrapeProgress(QStringLiteral("Artwork up to date"));
         return;
     }
     m_scrapingBatch = true;
-    Q_EMIT scrapeProgress(QStringLiteral("Scraping box art (%1 remaining)...").arg(m_scrapeQueue.size()));
+    Q_EMIT scrapeProgress(QStringLiteral("Fetching art (%1 left)...").arg(m_scrapeQueue.size()));
     pumpScrapeQueue();
 }
 
@@ -902,13 +902,13 @@ void RetroidLibrary::pumpScrapeQueue() {
     while (!m_scrapeQueue.isEmpty() && m_inflightScrape.size() < 2) {
         const QString id = m_scrapeQueue.takeFirst();
         if (const RomEntry *r = findRomById(id)) {
-            Q_EMIT scrapeProgress(QStringLiteral("Scraping %1 (%2 left)...").arg(r->title).arg(m_scrapeQueue.size()));
+            Q_EMIT scrapeProgress(QStringLiteral("Fetching %1 (%2 left)...").arg(r->title).arg(m_scrapeQueue.size()));
             scrapeBoxArtForRom(*r);
         }
     }
     if (m_scrapeQueue.isEmpty() && m_inflightScrape.isEmpty()) {
         m_scrapingBatch = false;
-        Q_EMIT scrapeProgress(QStringLiteral("Box-art scrape complete"));
+        Q_EMIT scrapeProgress(QStringLiteral("Artwork updated"));
     }
 }
 
