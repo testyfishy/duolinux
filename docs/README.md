@@ -2,7 +2,7 @@
 
 Structured index of engineering docs, benchmarks, bring-up records, and kernel notes for **Retroid Pocket Duo Lite** (`SM6125`, `7.2.11-nf`).
 
-- [**v0.1.0 Installation Guide**](INSTALL.md) · [**v0.1.0 Release Notes**](releases/v0.1.0.md) · [**Changelog**](../CHANGELOG.md)
+- [**v0.1.0 Installation Guide**](INSTALL.md) · [**v0.1.0 Release Notes**](releases/v0.1.0.md) · [**DuoStack Architecture & App Guides**](../duostack/README.md) · [**Changelog**](../CHANGELOG.md)
 
 ---
 

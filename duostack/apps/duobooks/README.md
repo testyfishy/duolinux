@@ -1,47 +1,30 @@
-# DuoBooks
+# DuoBooks — Dual-Screen Audiobookshelf Client
 
-Lightweight C++20 / Qt6 dual-screen **Audiobookshelf** client built specifically for the **Retroid Pocket Duo Lite** (`DSI-1` `1200×675` top screen + `DP-1` `800×600` bottom screen) inside the `duofin` workspace using the shared `duo_shared` library.
+**DuoBooks** (`duobooks`, `715 KB` stripped `aarch64` binary) is a native C++20 / Qt 6 + `libmpv2` dual-screen **Audiobookshelf** client built for the **Retroid Pocket Duo Lite** (`DSI-1` top *Stage* + `DP-1` bottom *Deck*).
 
 ## Dual-Screen Layout
 
-- **Top Screen (`DSI-1` — `DuoBooks Library`, fullscreen):**
-  - Server ping/normalization and token login (`/ping`, `/login`, `/api/authorize`).
-  - Navigation tabs: **Continue**, **Libraries**, **Downloads** (offline), **Search**, and **Settings**.
-  - Book detail pane with cover art, progress bar, **Resume / Listen**, **Restart**, **Download Offline**, and tappable **Chapters** list.
-- **Bottom Screen (`DP-1` — `DuoBooks Player`, maximized below Plasma panel):**
-  - **Companion Idle View:** Mirrors selected book progress/cover with large touch Listen / Restart / Offline buttons.
-  - **Active Player View:** Multi-track continuous `libmpv` audio playback (`Track 0..N` seamless boundary seeks), large `TouchSlider` scrub & volume sliders, `-30s / -15s / Play-Pause / +15s / +30s`, Prev/Next chapter, **Chapters**, **Bookmarks & Speed** (`0.8x`–`2.0x` + server bookmark create/delete), and **Controls & Sleep** (`15m`–`60m` or `End of Chapter`, volume/mute, AMOLED Black vs Midnight Slate sync, **Cinema Dim**, **Stop**).
+- **Top Screen (`DSI-1` `1200×675` fullscreen — *Stage*):**
+  - Auto HTTP/HTTPS server probe and token login (`/ping`, `/login`, `/api/authorize`).
+  - Navigation tabs for **Continue**, **Libraries**, **Offline**, **Search**, and **2-card side-by-side Settings** (with uniform **About** card).
+  - `28 px` touch-scrub scrollbars, amber `A–Z` fast-scroll index badge with LRA haptic ticks, `All` / `Unfinished` / `Offline` quick filters, `4 px` loading bar, `EdgeStrips` volume/brightness swipe HUD, and interactive top-screen OSK docking.
+  - Book detail view with cover art, progress bar, **Resume / Listen**, **Restart**, **Download Offline**, and tappable **Chapters**.
+- **Bottom Screen (`DP-1` `800×600` maximized — *Player Deck*):**
+  - Multi-track continuous `DuoMpvAudio` (`libmpv2`) playback with optically centered 2× HiDPI vector transport icons, instant local Resume/Finished sync, widened `TouchSlider` scrub & volume bars, `-30s / -15s / Play-Pause / +15s / +30s`, Prev/Next chapter, playback speed (`0.8×`–`2.0×`), server bookmarks, sleep timer (`15m`–`60m` or `End of Chapter`), **`🌙 Bg`** lid-closed audio keep-awake (`duo-lid`), and **2s hold Cinema Dim**.
 
-## Controls
+## Controls & Storage
 
-- **Touch:** Large `>= 48px` buttons and widened `TouchSlider` hit zones designed for handheld use.
-- **Gamepad (`/dev/input/js*` via `DuoGamepad`):**
-  - `L1` / `R1`: Previous / Next chapter
-  - `South` button: Play / Pause
-  - `D-Pad Left` / `D-Pad Right`: Seek backward (`15s`) / forward (`30s`)
-- **Keyboard:** `Space` / `K` Play/Pause, `Left` / `Right` `±15s`, `M` Mute, `Esc` Wake Cinema Dim or Stop.
+- **Gamepad (`/dev/input/js*`):** `L1`/`R1` Prev/Next chapter, `South` Play/Pause, `D-Pad Left`/`Right` `-15s`/`+30s`.
+- **Keyboard:** `Space`/`K` Play/Pause, `Left`/`Right` `±15s`, `M` Mute, `Esc` wake Cinema Dim or Stop.
+- **Storage:** Config & token (`0600`) at `~/.config/duobooks/config.json`, covers at `~/.cache/duobooks/covers/`, offline books at `~/.local/share/duobooks/offline/<itemId>/`.
 
-## Storage Locations
-
-- Config & saved token (`0600`): `~/.config/duobooks/config.json`
-- Cover cache: `~/.cache/duobooks/covers/`
-- Offline audiobooks: `~/.local/share/duobooks/offline/<itemId>/`
-
-## Cross-Building & Installing (from Linux / WSL Host)
+## Build & Self-Test
 
 ```bash
-# Cross-compile duofin, duo_shared, duobooks, and self-test binaries (ARM64)
-bash duostack/scripts/cross-build.sh
+cd duostack
+./scripts/cross-build.sh
+DUO_SSH_KEY=~/.ssh/duo_key ./scripts/install-duo.sh root@10.55.0.1
 
-# Install binaries, desktop entry, SVG icon, and KWin placement rules to the Duo Lite
-DUO_SSH_KEY=~/.ssh/duo_key bash duostack/scripts/install-duo.sh root@10.55.0.1
-```
-
-## Self-Test Verification
-
-`duobooks-selftest` exercises the full UI and REST pipeline against `tests/mock_abs_server.py` (no external network required):
-
-```bash
-python3 duostack/apps/duobooks/tests/mock_abs_server.py --port 18097 --media-dir /tmp/abs-media &
-./duobooks-selftest --server http://127.0.0.1:18097
+# Live Wayland self-test (33/33 checks)
+./duobooks-selftest
 ```
