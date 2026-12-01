@@ -2022,7 +2022,7 @@ private:
     // Page 4: Power & Cooling (lazy + native QtDBus)
     // ------------------------------------------------------------------
     void refreshPowerInfo() {
-        const QString fanProf = readTrimmed(kFanFile, QStringLiteral("quiet"));
+        const QString fanProf = readTrimmed(kFanFile, QStringLiteral("balanced"));
         const QString cap = readTrimmed(kBatDir + QStringLiteral("/capacity"), QStringLiteral("?"));
         const QString bstat = readTrimmed(kBatDir + QStringLiteral("/status"), QStringLiteral("?"));
         const QString cStart = readTrimmed(kBatDir + QStringLiteral("/charge_control_start_threshold"), QStringLiteral("?"));
@@ -2087,9 +2087,9 @@ private:
         fanGrid->setSpacing(8);
         int fanIdx = 0;
         for (const auto &[prof, desc] : QVector<QPair<QString, QString>>{
-                 {QStringLiteral("quiet"), QStringLiteral("Quiet (<72°C)")},
-                 {QStringLiteral("balanced"), QStringLiteral("Balanced (>62°C)")},
-                 {QStringLiteral("performance"), QStringLiteral("Performance (>55°C)")},
+                 {QStringLiteral("quiet"), QStringLiteral("Quiet (Whisper <85°C)")},
+                 {QStringLiteral("balanced"), QStringLiteral("Balanced (Default)")},
+                 {QStringLiteral("performance"), QStringLiteral("Performance (Max Cool)")},
              }) {
             auto *b = new QPushButton(desc);
             connect(b, &QPushButton::clicked, this, [this, prof]() {

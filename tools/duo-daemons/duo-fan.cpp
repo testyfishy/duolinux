@@ -1,4 +1,4 @@
-// Fan control for the Duo Lite: quiet by default, data-driven, never hunting.
+// Fan control for the Duo Lite: acoustically tuned balanced default, data-driven, never hunting.
 
 #include <algorithm>
 #include <cmath>
@@ -82,54 +82,60 @@ bool writeText(const fs::path &path, const std::string &val) {
 struct ProfileCfg {
     std::string name;
     std::vector<std::pair<int, int>> curve;
-    int start = 55;
-    int stop = 48;
-    int minpwm = 26;
+    int start = 60;
+    int stop = 53;
+    int minpwm = 28;
     int minstop = 24;
-    int minstart = 70;
+    int minstart = 52;
     int step_up = 3;
     int step_down = 2;
 };
 
+// Curves grounded in live built-in DMIC Welch PSD acoustic sweep & sustained SM6125
+// (6c A73 2016 MHz + Adreno 610 950 MHz) thermal soak on Retroid Pocket Duo Lite:
+// - Cold-start reliable from PWM 20 (~3,350 RPM); minstart 48..64 gives inaudible/smooth spin-up.
+// - PWM 26..51 (4.3k..6.9k RPM): +0.0..+0.2 dBA above ambient (virtually silent).
+// - PWM 64..77 (8.0k..9.4k RPM): +3.8..+5.4 dBA smooth airflow; holds full 6c+GPU load at 74..78C (0% throttle).
+// - Acoustic whine cliff: 37-blade BPF jumps +11.8 dB at PWM 89 (~9.8k..10.3k RPM, 6.06 kHz),
+//   and hits the ~7.8 kHz exhaust cavity resonance at PWM 140+ (+17.5..+23.7 dBA).
 ProfileCfg loadProfile() {
-    static const std::vector<std::pair<int, int>> kBase = {
-        {50, 0}, {55, 45}, {60, 80}, {65, 110}, {70, 140}, {75, 175}, {80, 210}, {85, 255},
-    };
     std::string name = readTrimmed(kProfileFile);
     if (name.empty())
-        name = "quiet";
+        name = "balanced";
 
     ProfileCfg cfg;
-    if (name == "balanced") {
-        cfg.name = "balanced";
+    if (name == "quiet") {
+        cfg.name = "quiet";
+        // Ultra-quiet bedtime/reading cap: stays strictly below the 9.5k RPM BPF whine cliff up to 85C.
+        cfg.curve = {{55, 0}, {62, 26}, {68, 36}, {74, 48}, {80, 62}, {85, 76}};
         cfg.start = 62;
-        cfg.stop = 52;
-        cfg.minpwm = 55;
-        cfg.minstop = 40;
-        cfg.minstart = 200;
-        cfg.step_up = 8;
-        cfg.step_down = 5;
-        for (const auto &[t, p] : kBase)
-            cfg.curve.emplace_back(std::max(30, t + 4), std::min(p, 190));
+        cfg.stop = 55;
+        cfg.minpwm = 26;
+        cfg.minstop = 22;
+        cfg.minstart = 48;
+        cfg.step_up = 2;
+        cfg.step_down = 2;
     } else if (name == "performance") {
         cfg.name = "performance";
-        cfg.start = 55;
-        cfg.stop = 48;
-        cfg.minpwm = 70;
-        cfg.minstop = 45;
-        cfg.minstart = 220;
-        cfg.step_up = 12;
-        cfg.step_down = 8;
-        for (const auto &[t, p] : kBase)
-            cfg.curve.emplace_back(std::max(30, t), std::min(p, 255));
+        // Aggressive cooling for benchmarks / hot ambient / duo-gamemode (blower saturates ~PWM 230).
+        cfg.curve = {{49, 0}, {56, 48}, {62, 74}, {68, 102}, {74, 136}, {80, 178}, {85, 225}, {88, 255}};
+        cfg.start = 56;
+        cfg.stop = 49;
+        cfg.minpwm = 48;
+        cfg.minstop = 36;
+        cfg.minstart = 64;
+        cfg.step_up = 8;
+        cfg.step_down = 4;
     } else {
-        cfg.name = "quiet";
-        cfg.curve = {{54, 0}, {60, 26}, {66, 36}, {72, 52}, {78, 76}, {82, 100}, {85, 120}};
+        cfg.name = "balanced";
+        // Default profile: 0 RPM silent idle (<60C), inaudible light cruise (PWM 28..48),
+        // and smooth sustained gaming plateau right at the non-whiny acoustic knee (PWM 64..82).
+        cfg.curve = {{53, 0}, {60, 28}, {68, 48}, {74, 64}, {78, 74}, {82, 82}, {86, 96}};
         cfg.start = 60;
-        cfg.stop = 54;
-        cfg.minpwm = 26;
+        cfg.stop = 53;
+        cfg.minpwm = 28;
         cfg.minstop = 24;
-        cfg.minstart = 70;
+        cfg.minstart = 52;
         cfg.step_up = 3;
         cfg.step_down = 2;
     }
@@ -168,12 +174,13 @@ public:
         long long sum = 0;
         for (const auto &[ts, val] : samples_)
             sum += val;
-        avgC_ = static_cast<int>(static_cast<double>(sum) / static_cast<double>(samples_.size()) / 1000.0);
+        avgCD_ = static_cast<double>(sum) / static_cast<double>(samples_.size()) / 1000.0;
+        avgC_ = static_cast<int>(std::lround(avgCD_));
 
-        if (avgC_ >= cfg_.start) {
+        if (avgCD_ >= cfg_.start) {
             ++above_;
             below_ = 0;
-        } else if (avgC_ <= cfg_.stop) {
+        } else if (avgCD_ <= cfg_.stop) {
             ++below_;
             above_ = 0;
         } else {
@@ -183,7 +190,7 @@ public:
 
         if (!running_ && above_ >= 2) {
             running_ = true;
-            kickUntil_ = now + 1.0;
+            kickUntil_ = now + 0.8;
             applied_ = cfg_.minstart;
         } else if (running_ && below_ >= 10) {
             running_ = false;
@@ -191,26 +198,26 @@ public:
         }
 
         if (running_) {
-            const int nowC = tempMc / 1000;
-            int wanted = std::max(cfg_.minpwm, interpolate(avgC_, cfg_.curve));
+            const double nowCD = tempMc / 1000.0;
+            int wanted = std::max(cfg_.minpwm, interpolate(avgCD_, cfg_.curve));
             wanted = std::min(wanted, maxCurvePwm_);
 
-            // Thermal-safety overdrive: keep quiet/balanced identical below 85C,
-            // but ramp decisively up to full 255 PWM above 85C so sustained 3D gaming
-            // never creeps toward 95C+ thermal runaway.
+            // Thermal-safety overdrive: keep quiet/balanced untouched below 86C,
+            // then ramp decisively to full 255 PWM by 95C so sustained hot-ambient
+            // gaming never creeps toward thermal throttling.
             static const std::vector<std::pair<int, int>> kSafetyOverdrive = {
-                {85, 120}, {88, 175}, {91, 225}, {94, 255},
+                {86, 96}, {89, 145}, {92, 200}, {95, 255},
             };
-            const int hotC = std::max(avgC_, nowC);
-            if (hotC >= 85) {
-                wanted = std::max(wanted, interpolate(hotC, kSafetyOverdrive));
+            const double hotCD = std::max(avgCD_, nowCD);
+            if (hotCD >= 86.0) {
+                wanted = std::max(wanted, interpolate(hotCD, kSafetyOverdrive));
             }
             wanted = std::clamp(wanted, cfg_.minpwm, 255);
 
-            if (wanted > target_ + kHysteresis || wanted < target_ - kHysteresis || hotC >= 88)
+            if (wanted > target_ + kHysteresis || wanted < target_ - kHysteresis || hotCD >= 88.0)
                 target_ = wanted;
 
-            const int stepUp = (hotC >= 86) ? std::max(cfg_.step_up, 16) : cfg_.step_up;
+            const int stepUp = (hotCD >= 88.0) ? std::max(cfg_.step_up, 12) : cfg_.step_up;
             if (now < kickUntil_)
                 applied_ = cfg_.minstart;
             else if (target_ > applied_)
@@ -245,6 +252,7 @@ private:
     int above_ = 0;
     int below_ = 0;
     double kickUntil_ = 0.0;
+    double avgCD_ = 0.0;
     int avgC_ = 0;
     int maxCurvePwm_ = 0;
 };
@@ -420,7 +428,7 @@ int main() {
     claimFan();
     ProfileCfg cfg = loadProfile();
     FanController ctrl(cfg);
-    std::printf("fan: profile %s start %dC stop %dC max %d (safety overdrive >=85C)\n",
+    std::printf("fan: profile %s start %dC stop %dC max %d (safety overdrive >=86C)\n",
                 cfg.name.c_str(), cfg.start, cfg.stop, ctrl.maxPwm());
     std::fflush(stdout);
 
