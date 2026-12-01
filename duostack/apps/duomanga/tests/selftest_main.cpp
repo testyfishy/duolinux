@@ -554,23 +554,21 @@ public:
             pumpEvents(80);
             const bool swipeTurned = (stageWin.currentPage() == pgBeforeSwipe + 1);
 
-            // Double-Tap wakes DP-1 UI cleanly with zero accidental page jump!
+            // Top-center Hold-to-Wake circular ring wakes DP-1 UI cleanly with zero accidental page jump!
             const int pageBeforeWake = stageWin.currentPage();
-            const QPointF wt(deckWin.m_darkTrackpad->width() * 0.5, deckWin.m_darkTrackpad->height() * 0.5);
+            const int prevHoldMs = deckWin.m_darkTrackpad->holdWakeMs();
+            deckWin.m_darkTrackpad->setHoldWakeMs(200);
+            const QPointF wt = deckWin.m_darkTrackpad->wakeCircleCenter();
             QMouseEvent p1(QEvent::MouseButtonPress, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
             QMouseEvent r1(QEvent::MouseButtonRelease, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-            QMouseEvent p2(QEvent::MouseButtonDblClick, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
-                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-            QMouseEvent r2(QEvent::MouseButtonRelease, wt, deckWin.m_darkTrackpad->mapToGlobal(wt),
-                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(deckWin.m_darkTrackpad, &p1);
+            pumpEvents(280);
             QApplication::sendEvent(deckWin.m_darkTrackpad, &r1);
-            QApplication::sendEvent(deckWin.m_darkTrackpad, &p2);
-            QApplication::sendEvent(deckWin.m_darkTrackpad, &r2);
-            pumpEvents(120);
-            check("Dark Trackpad vertical drag scrolls, horizontal swipe turns page & double-tap wakes DP-1 cleanly",
+            pumpEvents(80);
+            deckWin.m_darkTrackpad->setHoldWakeMs(prevHoldMs);
+            check("Dark Trackpad vertical drag scrolls, horizontal swipe turns page & top-center hold ring wakes DP-1 cleanly",
                   dragScrolled && swipeTurned && !deckWin.m_deckAsleep &&
                   !deckWin.m_darkTrackpad->isActive() && !deckWin.m_darkTrackpad->isVisible() &&
                   stageWin.currentPage() == pageBeforeWake);

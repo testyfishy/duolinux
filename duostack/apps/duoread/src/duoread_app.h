@@ -40,6 +40,7 @@ namespace duoshared {
 class DuoAlphabetOverlay;
 class DuoDarkTrackpadOverlay;
 using DuoDarkTrackpad = DuoDarkTrackpadOverlay;
+class DuoInlineTrackpadWidget;
 class DuoGamepad;
 class DuoHeaderBar;
 class DuoOskDeckPlaceholder;
@@ -405,7 +406,23 @@ private:
     QPushButton *m_step1OskBtn = nullptr;
     QLabel *m_loginErrorLabel = nullptr;
 
-    // Tab 0: Focused Kindle Reader Deck (0 = Reading Controls, 1 = Bookmarks Pane, 2 = Instant FTS5 Search Pane)
+    // Tab 0: Ergonomic 2-Column Read Deck + Tucked-Away Subsections
+    // m_readerViewStack pages:
+    //   0 = Default 2-Col Read Deck (Metrics + Visible Thumb Trackpad + Bottom Subsection Bar)
+    //   1 = Dedicated Bookmarks Pane
+    //   2 = Instant FTS5 Search Inside Novel Pane
+    //   3 = Aa Display & Typography Subsection
+    //   4 = Scroll & Page Mode Subsection
+    //   5 = Memory, Art Pinboard & Notes Subsection
+    enum ReaderViewPage {
+        ReaderViewHome = 0,
+        ReaderViewBookmarks = 1,
+        ReaderViewSearch = 2,
+        ReaderViewDisplay = 3,
+        ReaderViewScroll = 4,
+        ReaderViewMemory = 5,
+    };
+
     QStackedWidget *m_readerViewStack = nullptr;
     QLabel *m_readerBookTitle = nullptr;
     QLabel *m_readerChapterMeta = nullptr;
@@ -419,7 +436,34 @@ private:
     QPushButton *m_readerSubDisplayBtn = nullptr;
     QPushButton *m_readerSubScrollBtn = nullptr;
     QPushButton *m_readerSubMemoryBtn = nullptr;
-    QStackedWidget *m_readerSubStack = nullptr; // 0 = Aa Display, 1 = Scroll & Page Mode, 2 = Memory & Art
+    QStackedWidget *m_readerSubStack = nullptr; // unused legacy alias (kept null-safe)
+
+    // Default 2-Column Read Deck (Metrics & Quick Nav + Always-Visible Thumb Trackpad)
+    QHBoxLayout *m_readDeckBodyLayout = nullptr;
+    QFrame *m_metricsCard = nullptr;
+    QFrame *m_trackpadCard = nullptr;
+    QLabel *m_metricsPosLabel = nullptr;
+    QProgressBar *m_metricsProgressBar = nullptr;
+    QLabel *m_metricsProgressSubLabel = nullptr;
+    QLabel *m_metricsReadTimeLabel = nullptr;
+    QLabel *m_metricsSessionLabel = nullptr;
+    QPushButton *m_prevChapterBtn = nullptr;
+    QPushButton *m_nextChapterBtn = nullptr;
+    QPushButton *m_trackpadSwapBtn = nullptr;
+    duoshared::DuoInlineTrackpadWidget *m_inlineTrackpad = nullptr;
+
+    // Back buttons for tucked-away subsections
+    QPushButton *m_displayBackBtn = nullptr;
+    QPushButton *m_scrollBackBtn = nullptr;
+    QPushButton *m_memoryBackBtn = nullptr;
+    QPushButton *m_displayModeScrollBtn = nullptr;
+    QPushButton *m_displayModePageBtn = nullptr;
+
+    // Live Reading Session Timer & Cached Chapter Word Count
+    QElapsedTimer m_readingSessionTimer;
+    QTimer *m_sessionTickTimer = nullptr;
+    QString m_cachedWordsKey;
+    int m_cachedChapterWords = 0;
 
     // Reader Sub 2: Deterministic C++ Entity Memory, Quick Notes & Illustration Pinboard on DP-1
     QPushButton *m_memEntitiesTabBtn = nullptr;
@@ -888,6 +932,10 @@ private:
     void runNovelFtsSearch(const QString &query);
     void syncDownloadPowerKeepAwake();
     void updateReaderDeckLabels();
+    void applyTrackpadHandedness();
+    void openReaderSubsection(int pageIdx);
+    void startOrResetReadingSession();
+    int currentChapterWordCount();
     void applyReaderStyleToStage();
     void syncReaderControlsUi();
     bool isPageModeActive() const;

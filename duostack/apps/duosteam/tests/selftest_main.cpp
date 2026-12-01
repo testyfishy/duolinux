@@ -412,31 +412,28 @@ sleep 30
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_trackpad.png"));
 
-        // Test DuoDarkTrackpadOverlay 0/255 sleep + double-tap wake
+        // Test DuoDarkTrackpadOverlay dim + top-center circular hold-to-wake ring
         bool sawWake = false;
         QObject::connect(deck.darkTrackpad(), &duoshared::DuoDarkTrackpadOverlay::wakeUiRequested,
                          [&]() { sawWake = true; });
+        const int prevHoldMs = deck.darkTrackpad()->holdWakeMs();
+        deck.darkTrackpad()->setHoldWakeMs(200);
         deck.activateDarkTrackpad();
         pumpEvents(100);
         if (!deck.darkTrackpad()->isActive() || !deck.darkTrackpad()->isVisible())
             return fail(QStringLiteral("DuoDarkTrackpadOverlay did not activate"));
-        // Send double-tap within <=320ms to wake cleanly
-        QMouseEvent tap1Press(QEvent::MouseButtonPress, QPointF(200, 200), QPointF(200, 200),
+        const QPointF wakePt = deck.darkTrackpad()->wakeCircleCenter();
+        QMouseEvent holdPress(QEvent::MouseButtonPress, wakePt, deck.darkTrackpad()->mapToGlobal(wakePt),
                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent tap1Rel(QEvent::MouseButtonRelease, QPointF(200, 200), QPointF(200, 200),
+        QMouseEvent holdRel(QEvent::MouseButtonRelease, wakePt, deck.darkTrackpad()->mapToGlobal(wakePt),
                             Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QMouseEvent tap2Press(QEvent::MouseButtonPress, QPointF(204, 202), QPointF(204, 202),
-                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent tap2Rel(QEvent::MouseButtonRelease, QPointF(204, 202), QPointF(204, 202),
-                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(deck.darkTrackpad(), &tap1Press);
-        QApplication::sendEvent(deck.darkTrackpad(), &tap1Rel);
-        QThread::msleep(60);
-        QApplication::sendEvent(deck.darkTrackpad(), &tap2Press);
-        QApplication::sendEvent(deck.darkTrackpad(), &tap2Rel);
-        pumpEvents(120);
+        QApplication::sendEvent(deck.darkTrackpad(), &holdPress);
+        pumpEvents(280);
+        QApplication::sendEvent(deck.darkTrackpad(), &holdRel);
+        pumpEvents(80);
+        deck.darkTrackpad()->setHoldWakeMs(prevHoldMs);
         if (deck.darkTrackpad()->isActive() || !sawWake)
-            return fail(QStringLiteral("DuoDarkTrackpadOverlay did not wake cleanly on double-tap"));
+            return fail(QStringLiteral("DuoDarkTrackpadOverlay did not wake cleanly on top-center hold ring"));
 
         // Graceful Force-Exit
         deck.forceExitGame();

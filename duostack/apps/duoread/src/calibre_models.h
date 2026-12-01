@@ -492,6 +492,7 @@ struct CalibreConfig {
     QString uploadCalibreLibraryId;
     QString lastBookKey;
     QString libraryViewMode = QStringLiteral("list"); // cards | list | compact
+    bool trackpadOnLeft = false;                      // false = Right side (default), true = Left side
     QStringList customTags = defaultCustomTags();
 
     static QStringList defaultCustomTags() {

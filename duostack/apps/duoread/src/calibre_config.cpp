@@ -281,6 +281,7 @@ CalibreConfig CalibreConfigStore::loadConfig() {
         cfg.libraryViewMode != QLatin1String("list")) {
         cfg.libraryViewMode = QStringLiteral("list");
     }
+    cfg.trackpadOnLeft = obj.value(QStringLiteral("trackpadOnLeft")).toBool(false);
     if (obj.contains(QStringLiteral("customTags")) && obj.value(QStringLiteral("customTags")).isArray()) {
         QStringList loadedTags;
         for (const QJsonValue &tv : obj.value(QStringLiteral("customTags")).toArray()) {
@@ -397,6 +398,7 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("uploadCalibreLibraryId"), cfg.uploadCalibreLibraryId);
     obj.insert(QStringLiteral("lastBookKey"), cfg.lastBookKey);
     obj.insert(QStringLiteral("libraryViewMode"), cfg.libraryViewMode);
+    obj.insert(QStringLiteral("trackpadOnLeft"), cfg.trackpadOnLeft);
     {
         QJsonArray tagsArr;
         for (const QString &t : cfg.customTags) {
