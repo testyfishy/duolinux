@@ -914,8 +914,8 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(100, &deckWin, [&deckWin, epubPath]() {
             deckWin.openLocalEpubPath(epubPath);
         });
-    } else if (cfg.hasSession()) {
-        QTimer::singleShot(100, &deckWin, &duoread::ReadDeckWindow::autoConnectSavedSession);
+    } else if (cfg.hasAnyLibrary()) {
+        QTimer::singleShot(0, &deckWin, &duoread::ReadDeckWindow::autoConnectSavedSession);
     }
 
     return app.exec();

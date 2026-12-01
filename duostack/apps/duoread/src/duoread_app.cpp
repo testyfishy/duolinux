@@ -1894,6 +1894,11 @@ ReadDeckWindow::ReadDeckWindow(CalibreClient *client, ReadStageWindow *stage, QW
 
     rebuildLibrarySwitcherBar();
     updateLibraryHeaderLabel();
+    if (m_libraryModeStack)
+        m_libraryModeStack->setCurrentIndex(expectedLibraryModeIndex());
+    if (m_lnSubStack)
+        m_lnSubStack->setCurrentIndex(0);
+    updateDualScreenListVisibility();
     refreshUploadCalibreCombo();
     refreshTagsUi();
     syncReaderControlsUi();
@@ -2238,8 +2243,10 @@ QWidget *ReadDeckWindow::createReaderTab() {
             const int ch = m_stage->currentChapterIndex();
             if (ch >= 0 && ch < m_lnReadingNovel.chapters.size())
                 m_lnReadingNovel.chapters[ch].read = m_currentBook.isRead;
-            if (m_lnReadingNovel.inLibrary)
+            if (m_lnReadingNovel.inLibrary) {
                 CalibreConfigStore::saveLnNovel(m_lnReadingNovel);
+                m_lnSavedNovelsDirty = true;
+            }
             CalibreConfigStore::saveReadingProgress(m_currentBook.uniqueKey(), ch, m_stage->currentScrollRatio(), m_currentBook.isRead);
         } else if (m_client) {
             m_client->toggleReadStatus(m_currentBook, m_currentBook.isRead);
@@ -5687,9 +5694,21 @@ void ReadDeckWindow::enterNewLibraryMode() {
         m_libManagerStatusLabel->setText(QStringLiteral("Fill in details below and tap + Create Library."));
 }
 
+int ReadDeckWindow::expectedLibraryModeIndex() const {
+    const LibraryProfile *lib = m_cfg.activeLibrary();
+    if (!lib)
+        return 0;
+    if (lib->type == LibraryType::LnReader)
+        return 1;
+    if (lib->type == LibraryType::LocalEpubs)
+        return 2;
+    return 0;
+}
+
 void ReadDeckWindow::activateCurrentLibraryView() {
     const LibraryProfile *lib = m_cfg.activeLibrary();
     if (!lib) {
+        m_activatedLibraryId.clear();
         m_libraryModeStack->setCurrentIndex(0);
         return;
     }
@@ -5709,12 +5728,15 @@ void ReadDeckWindow::activateCurrentLibraryView() {
         m_libraryModeStack->setCurrentIndex(1);
         refreshLnRepoCombo();
         refreshLnInstalledPluginsUi();
-        refreshLnSavedNovels();
-        switchLnLibrarySubPage(0);
+        if (m_lnSubStack)
+            switchLnLibrarySubPage(0);
+        else
+            refreshLnSavedNovels();
     } else {
         m_libraryModeStack->setCurrentIndex(2);
         refreshLocalEpubsList();
     }
+    m_activatedLibraryId = lib->id;
     updateLibraryHeaderLabel();
     updateDualScreenListVisibility();
     updateSettingsLabels();
@@ -6043,6 +6065,7 @@ void ReadDeckWindow::switchLnLibrarySubPage(int idx) {
 void ReadDeckWindow::refreshLnSavedNovels() {
     const QString libId = currentLnLibraryId();
     m_lnAllSavedNovels = libId.isEmpty() ? QVector<LnNovel>{} : CalibreConfigStore::loadLnNovels(libId);
+    m_lnSavedNovelsDirty = false;
     refreshTagsUi();
     applyLnSavedFilterAndSort();
 }
@@ -6658,8 +6681,10 @@ void ReadDeckWindow::startReadingLnNovel(const LnNovel &novel, int chapterIdx, d
 
     m_cfg.lastBookKey = m_currentBook.uniqueKey();
     CalibreConfigStore::saveConfig(m_cfg);
-    if (m_lnReadingNovel.inLibrary)
+    if (m_lnReadingNovel.inLibrary) {
         CalibreConfigStore::saveLnNovel(m_lnReadingNovel);
+        m_lnSavedNovelsDirty = true;
+    }
 
     if (m_stage) {
         applyReaderStyleToStage();
@@ -9082,9 +9107,19 @@ void ReadDeckWindow::switchTab(int tabIdx) {
             syncStageLibraryBrowser();
         }
     } else if (tabIdx == TabLibrary) {
-        if (m_libraryModeStack && m_libraryModeStack->currentIndex() == 1 &&
-            m_lnSubStack && m_lnSubStack->currentIndex() == 0) {
-            applyLnSavedFilterAndSort();
+        const LibraryProfile *lib = m_cfg.activeLibrary();
+        const int expectedMode = expectedLibraryModeIndex();
+        const bool modeMismatch = (!m_libraryModeStack || m_libraryModeStack->currentIndex() != expectedMode);
+        const bool notYetActivated = (lib && m_activatedLibraryId != lib->id);
+        if (modeMismatch || notYetActivated) {
+            activateCurrentLibraryView();
+        } else if (expectedMode == 1 && m_lnSubStack && m_lnSubStack->currentIndex() == 0) {
+            if (m_lnSavedNovelsDirty)
+                refreshLnSavedNovels();
+            else
+                applyLnSavedFilterAndSort();
+        } else if (expectedMode == 2) {
+            refreshLocalEpubsList();
         } else {
             syncStageLibraryBrowser();
         }
@@ -9163,6 +9198,10 @@ void ReadDeckWindow::navigateOpds(const QString &pathOrUrl, bool pushHistory) {
 
 void ReadDeckWindow::autoConnectSavedSession() {
     m_rootStack->setCurrentIndex(1);
+    if (m_tabStack)
+        m_tabStack->setCurrentIndex(TabLibrary);
+    if (m_headerBar)
+        m_headerBar->setActiveTab(TabLibrary);
     rebuildLibrarySwitcherBar();
     updateLibraryHeaderLabel();
     activateCurrentLibraryView();
@@ -9273,6 +9312,9 @@ void ReadDeckWindow::onFeedLoaded(const QString &feedTitle,
                                   const QString &nextPageUrl,
                                   const QString &error) {
     setLoading(false);
+    const LibraryProfile *activeLib = m_cfg.activeLibrary();
+    if (activeLib && activeLib->type != LibraryType::CalibreOpds)
+        return;
     if (!ok) {
         m_bookSummaryLabel->setText(QStringLiteral("OPDS error: %1").arg(error));
         m_nextPageBtn->hide();
@@ -9491,6 +9533,7 @@ void ReadDeckWindow::onStagePositionChanged(const QString &bookKey, int chapterI
                 }
             }
             CalibreConfigStore::saveLnNovel(m_lnReadingNovel);
+            m_lnSavedNovelsDirty = true;
         }
         CalibreConfigStore::saveReadingProgress(bookKey, chapterIdx, scrollRatio, m_currentBook.isRead);
     } else {

@@ -1481,6 +1481,147 @@ public:
                     audit.value(QStringLiteral("web_logins")).toInt(),
                     static_cast<int>(audit.value(QStringLiteral("toggleread")).toArray().size()),
                     static_cast<int>(audit.value(QStringLiteral("ln_chapter_hits")).toArray().size()));
+
+        // 15. Regression test: Fresh cold launch with ONLY an active LnReader library (NO Calibre session!)
+        //     must immediately render all saved Light Novels on BOTH DSI-1 (top) and DP-1 (bottom)
+        //     with zero Calibre connection attempts or OPDS errors, and stay on LNReader across tab switches!
+        {
+            CalibreConfig lnOnlyCfg;
+            lnOnlyCfg.serverUrl.clear();
+            lnOnlyCfg.username.clear();
+            lnOnlyCfg.password.clear();
+            lnOnlyCfg.libraryViewMode = QStringLiteral("cards");
+            LibraryProfile lnOnlyLib;
+            lnOnlyLib.id = QStringLiteral("cold-ln-only-test");
+            lnOnlyLib.name = QStringLiteral("LNs");
+            lnOnlyLib.type = LibraryType::LnReader;
+            lnOnlyCfg.libraries.append(lnOnlyLib);
+            lnOnlyCfg.activeLibraryId = lnOnlyLib.id;
+            if (!CalibreConfigStore::saveConfig(lnOnlyCfg))
+                return fail(QStringLiteral("Failed saving LnReader-only config for cold-launch regression test"));
+
+            auto makeSeedNovel = [&](const QString &path, const QString &title, const QString &author) {
+                LnNovel n;
+                n.libraryId = lnOnlyLib.id;
+                n.pluginId = QStringLiteral("seed-plugin");
+                n.pluginName = QStringLiteral("Seed Source");
+                n.path = path;
+                n.name = title;
+                n.author = author;
+                n.status = QStringLiteral("Ongoing");
+                n.inLibrary = true;
+                LnChapterItem ch;
+                ch.name = QStringLiteral("Chapter 1");
+                ch.path = path + QStringLiteral("/ch-1");
+                n.chapters.append(ch);
+                return n;
+            };
+            const LnNovel seed1 = makeSeedNovel(QStringLiteral("/novel/azure-cloud"), QStringLiteral("Azure Cloud Chronicles"), QStringLiteral("Author A"));
+            const LnNovel seed2 = makeSeedNovel(QStringLiteral("/novel/starlight-citadel"), QStringLiteral("Starlight Citadel"), QStringLiteral("Author B"));
+            if (!CalibreConfigStore::saveLnNovel(seed1) || !CalibreConfigStore::saveLnNovel(seed2))
+                return fail(QStringLiteral("Failed seeding novels for cold-launch regression test"));
+
+            const CalibreConfig coldCfg = CalibreConfigStore::loadConfig();
+            if (coldCfg.hasSession())
+                return fail(QStringLiteral("Cold-launch LN-only config unexpectedly reported hasSession() == true"));
+            if (!coldCfg.hasAnyLibrary())
+                return fail(QStringLiteral("Cold-launch LN-only config reported hasAnyLibrary() == false"));
+
+            CalibreClient coldClient;
+            coldClient.setConfig(coldCfg);
+            bool sawCalibreFeedCall = false;
+            QString calibreFeedErr;
+            QObject::connect(&coldClient, &CalibreClient::feedLoaded,
+                             [&](const QString &, bool ok, const QVector<CalibreBook> &, const QString &, const QString &err) {
+                                 sawCalibreFeedCall = true;
+                                 if (!ok)
+                                     calibreFeedErr = err;
+                             });
+
+            ReadStageWindow coldStage(&coldClient);
+            ReadDeckWindow coldDeck(&coldClient, &coldStage);
+            duoshared::DuoScreenRouter coldRouter(
+                QStringLiteral("duoread"),
+                QStringLiteral("DuoRead Reader"),
+                QStringLiteral("DuoRead Deck"),
+                true,
+                false);
+            QObject::connect(&coldRouter, &duoshared::DuoScreenRouter::screensChanged,
+                             &coldDeck, &ReadDeckWindow::onScreensChanged);
+            coldRouter.attach(&coldStage, &coldDeck, forceSingle);
+            coldRouter.applyPlacement();
+
+            // Mirror main.cpp's EXACT startup branch condition!
+            if (coldCfg.hasAnyLibrary()) {
+                QTimer::singleShot(0, &coldDeck, &ReadDeckWindow::autoConnectSavedSession);
+            }
+            pumpEvents(300);
+
+            if (sawCalibreFeedCall)
+                return fail(QStringLiteral("Cold launch with active LnReader library attempted Calibre OPDS fetch (err='%1')").arg(calibreFeedErr));
+            if (coldDeck.m_rootStack->currentIndex() != 1 ||
+                coldDeck.m_tabStack->currentIndex() != ReadDeckWindow::TabLibrary) {
+                return fail(QStringLiteral("Cold launch did not land directly on Library tab (root=%1, tab=%2)")
+                                .arg(coldDeck.m_rootStack->currentIndex())
+                                .arg(coldDeck.m_tabStack->currentIndex()));
+            }
+            if (coldDeck.m_libraryModeStack->currentIndex() != 1 ||
+                coldDeck.m_lnSubStack->currentIndex() != 0) {
+                return fail(QStringLiteral("Cold launch did not activate LnReader Library view (mode=%1, sub=%2)")
+                                .arg(coldDeck.m_libraryModeStack->currentIndex())
+                                .arg(coldDeck.m_lnSubStack->currentIndex()));
+            }
+            if (!coldDeck.m_headerBar->tabButton(ReadDeckWindow::TabLibrary)->text().contains(QLatin1String("LNs")))
+                return fail(QStringLiteral("Cold launch header missing active LN library name"));
+            if (coldDeck.m_lnSavedNovels.size() != 2 || coldDeck.m_lnSavedList->count() != 2) {
+                return fail(QStringLiteral("Cold launch did not load saved Light Novels immediately (saved=%1, list=%2)")
+                                .arg(coldDeck.m_lnSavedNovels.size())
+                                .arg(coldDeck.m_lnSavedList->count()));
+            }
+            if (!coldDeck.m_lnSavedPreviewTitle->text().contains(QLatin1String("Azure Cloud Chronicles"))) {
+                return fail(QStringLiteral("Cold launch DP-1 showcase did not display first Light Novel (got '%1')")
+                                .arg(coldDeck.m_lnSavedPreviewTitle->text()));
+            }
+            if (coldDeck.m_bookSummaryLabel->text().contains(QLatin1String("OPDS error"), Qt::CaseInsensitive) ||
+                coldDeck.m_bookSummaryLabel->text().contains(QLatin1String("Calibre-Web server"), Qt::CaseInsensitive)) {
+                return fail(QStringLiteral("Cold launch displayed Calibre error text: '%1'").arg(coldDeck.m_bookSummaryLabel->text()));
+            }
+            if (coldDeck.m_lastDualScreen) {
+                if (coldStage.m_stack->currentIndex() != 3 ||
+                    coldStage.m_browserKickerLabel->text().contains(QLatin1String("CALIBRE"), Qt::CaseInsensitive) ||
+                    !coldStage.m_browserKickerLabel->text().contains(QLatin1String("LNs"), Qt::CaseInsensitive) ||
+                    coldStage.m_browserEntries.size() != 2 ||
+                    coldStage.m_browserList->count() != 2 ||
+                    !coldStage.m_browserEntries.at(0).title.contains(QLatin1String("Azure Cloud Chronicles")) ||
+                    !coldStage.m_browserEntries.at(1).title.contains(QLatin1String("Starlight Citadel"))) {
+                    return fail(QStringLiteral("Cold launch DSI-1 top stage did not render LN novels (stack=%1, kicker='%2', entries=%3)")
+                                    .arg(coldStage.m_stack->currentIndex())
+                                    .arg(coldStage.m_browserKickerLabel->text())
+                                    .arg(coldStage.m_browserEntries.size()));
+                }
+            }
+
+            // Verify switching Library -> Discover -> Settings -> Library NEVER reverts to Calibre
+            // and self-heals even if m_libraryModeStack were knocked out of sync!
+            coldDeck.switchTab(ReadDeckWindow::TabDiscover);
+            pumpEvents(80);
+            coldDeck.switchTab(ReadDeckWindow::TabSettings);
+            pumpEvents(80);
+            coldDeck.m_libraryModeStack->setCurrentIndex(0); // simulate stale Calibre mode index
+            coldDeck.switchTab(ReadDeckWindow::TabLibrary);
+            pumpEvents(120);
+            if (sawCalibreFeedCall ||
+                coldDeck.m_libraryModeStack->currentIndex() != 1 ||
+                coldDeck.m_lnSavedNovels.size() != 2 ||
+                (coldDeck.m_lastDualScreen && (coldStage.m_browserEntries.size() != 2 ||
+                                               coldStage.m_browserKickerLabel->text().contains(QLatin1String("CALIBRE"), Qt::CaseInsensitive)))) {
+                return fail(QStringLiteral("Returning to Library tab reverted to Calibre or lost LN novels (mode=%1, saved=%2, calCall=%3)")
+                                .arg(coldDeck.m_libraryModeStack->currentIndex())
+                                .arg(coldDeck.m_lnSavedNovels.size())
+                                .arg(sawCalibreFeedCall ? 1 : 0));
+            }
+            std::printf("PASS: Cold launch with active LnReader library (no Calibre session) renders all novels immediately on BOTH screens with zero Calibre error!\n");
+        }
         return 0;
     }
 };

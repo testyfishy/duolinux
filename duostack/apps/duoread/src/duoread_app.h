@@ -744,6 +744,8 @@ private:
     QPushButton *m_lnDetailDownloadsBtn = nullptr;
     QVector<CalibreBook> m_localEpubBooks;
     QHash<QString, NovelHealthRecord> m_novelHealth;
+    QString m_activatedLibraryId;
+    bool m_lnSavedNovelsDirty = false;
 
     // Entity Memory, Quick Notes & Illustration Pinboard State
     QVector<EntityRecord> m_entities;
@@ -798,6 +800,7 @@ private:
     void refreshLibraryManagerList();
     void populateLibraryEditForm(int row);
     void enterNewLibraryMode();
+    int expectedLibraryModeIndex() const;
     void activateCurrentLibraryView();
     void refreshLocalEpubsList();
 

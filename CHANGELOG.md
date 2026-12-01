@@ -4,6 +4,8 @@ All notable changes in **DuoLinux** for the **Retroid Pocket Duo Lite** (`Qualco
 
 ## [Unreleased]
 
+- **DuoRead Cold-Launch Light Novel Library Fix (`duostack/apps/duoread/src/{main.cpp,duoread_app.h,duoread_app.cpp}`, `tests/selftest_main.cpp`):** Switched cold-launch activation from `cfg.hasSession()` (Calibre-only) to `cfg.hasAnyLibrary()`, synced `m_libraryModeStack` to the active library type in `ReadDeckWindow` constructor and `switchTab(TabLibrary)`, guarded `onFeedLoaded()` against non-Calibre libraries, and added a cold-launch `LnReader`-only regression test in `duoread-selftest` (21/21 pass + verified live on `10.55.0.1` with all 7 novels rendering immediately on `DSI-1` & `DP-1`).
+
 ### DuoRead v3 Library Migration CLI (`--migrate-library`), $O(N)$ FTS5 Bulk Indexing & Multi-Book `rowid` Range Search (`duostack/apps/duoread/src/main.cpp`, `duostack/shared/duo_sqlite_store.cpp`)
 - **Headless Library Standardization & Migration Mode (`duoread --migrate-library`, [`main.cpp`](duostack/apps/duoread/src/main.cpp)):** Runs via `QCoreApplication` (no Wayland/X11 display required) to safely migrate legacy loose `.html` chapters into Zstd `.duopack` containers (sanitizing HTML via `EpubReader::sanitizeWebChapterHtml()` and verifying `DuoZstdPackReader` count + CRC32 spot-reads BEFORE removing loose files), normalize scraped novel/chapter metadata, bulk-index all chapters into SQLite WAL + FTS5, and validate all exported/local `.epub` files through `EpubReader::loadFromFile()`.
 - **Real-Data SQLite FTS5 Scaling Fixes ([`duo_sqlite_store.cpp`](duostack/shared/duo_sqlite_store.cpp)):**
