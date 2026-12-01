@@ -7,54 +7,75 @@
 #include <QPointer>
 #include <QProcess>
 #include <QString>
+#include <QTimer>
 #include <QVector>
 
 class QNetworkAccessManager;
 
 namespace duosteam {
 
-// Native C++20 Steam WebAPI + Headless Depot Downloader & Active Queue Manager.
-// Zero Electron / zero 1.5 GB Steam client required; integrates duoshared::syncDownloadKeepAwakePid().
+// 100% QR-Only Steam IAuthenticationService client (P1A), 0600 AES-256-GCM session.vault (P1B),
+// zero-secret DepotDownloader v3.4.0 tmpfs account.config bridge (P1C), and dynamic-affinity
+// persistent SQLite download queue with statvfs preflight, byte-delta speed & verify (P4A/P4B).
 class SteamAuthDepotManager : public QObject {
     Q_OBJECT
 public:
     explicit SteamAuthDepotManager(SteamLibrary *lib, QObject *parent = nullptr);
     ~SteamAuthDepotManager() override;
 
-    // Auto-detects installed headless downloader (DepotDownloader / steamcmd / custom config override).
+    // Auto-detects installed headless downloader (DepotDownloader / custom config override).
     QString resolveDepotDownloaderBinary() const;
     bool isDepotDownloaderAvailable() const;
 
-    // Interactive Steam login with username + password (+ optional Steam Guard 2FA code) or QR auth.
-    void signInWithCredentials(const QString &username,
-                               const QString &password,
-                               const QString &guardCode = {},
-                               const QString &steamId64 = {},
-                               const QString &webApiKey = {});
-    void signInWithQr(const QString &usernameHint = {});
-    void submitSteamGuardCode(const QString &code);
+    // Configurable Steam Auth/WebAPI base URL (defaults to SteamLibrary config / https://api.steampowered.com;
+    // override in selftests to point at mock_steam_server.py).
+    void setAuthApiBaseUrl(const QString &baseUrl);
+    QString authApiBaseUrl() const;
+
+    // 100% QR-Only Steam Authentication Lifecycle (P1A + P1B)
+    void beginQrAuth();
+    void cancelQrAuth();
+    bool isQrAuthInProgress() const { return m_qrAuthActive; }
+    QrAuthChallenge activeQrChallenge() const { return m_activeChallenge; }
+
+    // Session state & Hard Login Gate query
+    bool isSignedIn() const;
+    bool isOfflineCachedSession() const;
+    void restoreOrValidateSession();
     void signOut();
 
-    // Syncs owned Steam library via Steam WebAPI (GetOwnedGames) or public Steam Community XML/JSON.
+    // Encodes text into a 2D QR module matrix via runtime dlopen("libqrencode.so.4").
+    static bool encodeQrMatrix(const QString &text, int &outWidth, QByteArray &outModules);
+
+    // Syncs owned Steam library via IPlayerService/GetOwnedGames/v1/?access_token=... (zero WebAPI key!)
     void syncOwnedLibrary();
 
-    // Multi-game Active Depot Downloads Queue.
+    // Multi-game Persistent Depot Downloads Queue (P4A + P4B)
     QString enqueueDownload(quint32 appId, const QString &title, const QString &customTargetDir = {});
+    QString verifyGame(quint32 appId, const QString &title = {}, const QString &customTargetDir = {});
     bool pauseDownload(const QString &jobId);
     bool resumeDownload(const QString &jobId);
     bool cancelDownload(const QString &jobId);
     void clearFinishedDownloads();
 
-    QVector<DepotDownloadItem> queue() const { return m_queue; }
+    // Dynamic core affinity hook: unpinned (0-7) when idle, A53 (0-3) while a game is running!
+    void setGameRunning(bool running);
+    bool isGameRunning() const { return m_gameRunning; }
+
+    // Vault & disk preflight helpers
+    static QString sessionVaultPath();
+    static qint64 freeBytesForPath(const QString &dirPath);
+
+    QVector<DownloadQueueItem> queue() const { return m_queue; }
     bool hasActiveDownload() const;
     bool keepAwakeActive() const { return m_keepAwakeActive; }
 
-    // Setters for password kept only in-memory (never persisted to SQLite plaintext).
-    void setSessionPassword(const QString &password) { m_sessionPassword = password; }
-
 Q_SIGNALS:
+    void qrChallengeReady(const QrAuthChallenge &challenge);
+    void qrChallengeExpired();
     void authStatusChanged(bool authenticated, const QString &statusMessage);
-    void steamGuardPrompted(const QString &promptText, bool isQrCode, const QString &qrPayload);
+    void signedOut();
+    void sessionExpired(const QString &reason);
     void librarySyncFinished(bool ok, int gameCount, const QString &message);
     void queueChanged();
     void downloadCompleted(quint32 appId, const QString &installDir, const QString &exePath);
@@ -62,30 +83,67 @@ Q_SIGNALS:
     void keepAwakeStateChanged(bool active);
 
 private:
+    // Native Steam IAuthenticationService RPC helpers
+    void pollQrAuthStatus();
+    void refreshAccessTokenAsync(bool isStartupValidation);
+    void fetchPlayerSummaryAsync();
+    void completeSignIn(const QString &accountName,
+                        const QString &refreshToken,
+                        const QString &accessToken);
+    void wipeSessionVaultAndMemory();
+
+    // Encrypted 0600 AES-256-GCM session.vault persistence (P1B)
+    bool saveSessionVault() const;
+    bool loadSessionVault(QString &outRefreshToken,
+                          QString &outAccessToken,
+                          SteamAccountState &outAccount) const;
+
+    // Zero-secret tmpfs IsolatedStorage account.config bridge for DepotDownloader v3.4.0 (P1C)
+    QString prepareTmpfsAccountConfigDir() const;
+    void cleanupTmpfsAccountConfigDir() const;
+    static QByteArray buildRawDeflateLoginTokensPayload(const QString &accountName,
+                                                        const QString &refreshToken);
+
+    // Download queue execution & telemetry (P4A + P4B)
+    void loadPersistedQueue();
+    void persistJob(const DownloadQueueItem &item);
     void startNextQueuedDownload();
-    void stopActiveDownloadProcess(const QString &newStatus);
+    void stopActiveDownloadProcessAsync(const QString &newStatus, bool cleanupPartialFiles);
+    void applyDynamicAffinityToActiveProcess();
+    void sampleActiveDownloadSpeed();
     void parseDownloaderOutputLine(const QString &line);
     void updateKeepAwakeState();
-    void fetchSteamCommunityLibraryXml(const QString &steamId64);
+    QStringList buildDownloaderArgs(const DownloadQueueItem &item) const;
+    void performLibrarySyncRequest(int retryAttempt);
     void finishLibrarySync(const QVector<SteamGameEntry> &parsedGames, const QString &sourceLabel);
-    QStringList buildDownloaderArgs(const DepotDownloadItem &item) const;
-    QStringList buildAuthProbeArgs(bool qrMode, const QString &username, const QString &password, const QString &guardCode) const;
-    bool isSteamCmdBinary(const QString &bin) const;
     int indexOfJob(const QString &jobId) const;
     int indexOfActiveJob() const;
 
     SteamLibrary *m_lib = nullptr;
     QNetworkAccessManager *m_nam = nullptr;
-    QPointer<QProcess> m_authProc;
     QPointer<QProcess> m_dlProc;
+    QTimer *m_qrPollTimer = nullptr;
+    QTimer *m_speedTimer = nullptr;
 
-    QString m_sessionPassword;
-    QString m_pendingGuardUsername;
+    QString m_authApiBaseOverride;
+    bool m_qrAuthActive = false;
+    bool m_qrPollInFlight = false;
+    int m_qrAutoRefreshCount = 0;
+    QrAuthChallenge m_activeChallenge;
+
+    // In-memory secrets ONLY (never stored in SQLite duosteam.db or passed on CLI)
+    QString m_refreshToken;
+    QString m_accessToken;
+    bool m_signedIn = false;
+    bool m_syncInFlight = false;
+    bool m_gameRunning = false;
+
     QString m_activeJobId;
-    QVector<DepotDownloadItem> m_queue;
+    QVector<DownloadQueueItem> m_queue;
     bool m_keepAwakeActive = false;
     qint64 m_lastSpeedSampleMs = 0;
     qint64 m_lastSampleBytes = 0;
+    bool m_speedProbeRunning = false;
 };
 
 } // namespace duosteam

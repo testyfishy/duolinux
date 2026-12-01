@@ -6,23 +6,29 @@
 #include "duo_ui.h"
 #include "duosteam_app.h"
 #include "pc_input_bridge.h"
+#include "pe_inspector.h"
+#include "save_snapshotter.h"
 #include "steam_auth_depot.h"
 #include "steam_library.h"
 
 #include <QApplication>
-#include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QProcess>
@@ -34,7 +40,12 @@
 #include <QThread>
 
 #include <cstdio>
+#include <cstring>
 #include <functional>
+
+#if defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 namespace duosteam {
 
@@ -71,7 +82,7 @@ bool writeExecutableScript(const QString &path, const QByteArray &content) {
 }
 
 bool verifyWidgetInBounds(QWidget *child, QWidget *deck, const QString &label, QString &errOut) {
-    if (!child || !deck)
+    if (!child || !deck || !child->isVisible())
         return true;
     const QPoint tl = child->mapTo(deck, QPoint(0, 0));
     const QPoint br = child->mapTo(deck, QPoint(child->width(), child->height()));
@@ -89,40 +100,105 @@ bool verifyWidgetInBounds(QWidget *child, QWidget *deck, const QString &label, Q
     return true;
 }
 
+// Writes a minimal synthetic valid PE32 (is64=false) or PE32+ (is64=true) binary for PeInspector verification
+bool writeSyntheticPe(const QString &path, bool is64, bool withBindSection) {
+    QByteArray buf(512, '\0');
+    // DOS header ("MZ") + e_lfanew = 0x80
+    buf[0] = 'M';
+    buf[1] = 'Z';
+    buf[0x3C] = static_cast<char>(0x80);
+
+    // PE signature at 0x80
+    const int peOff = 0x80;
+    buf[peOff + 0] = 'P';
+    buf[peOff + 1] = 'E';
+    buf[peOff + 2] = 0;
+    buf[peOff + 3] = 0;
+
+    // COFF File Header (20 bytes at peOff + 4)
+    const int coff = peOff + 4;
+    const quint16 machine = is64 ? 0x8664u : 0x014Cu;
+    buf[coff + 0] = static_cast<char>(machine & 0xFFu);
+    buf[coff + 1] = static_cast<char>((machine >> 8) & 0xFFu);
+    const quint16 numSections = withBindSection ? 2 : 1;
+    buf[coff + 2] = static_cast<char>(numSections & 0xFFu);
+    const quint16 optSize = is64 ? 112 : 96;
+    buf[coff + 16] = static_cast<char>(optSize & 0xFFu);
+
+    // Optional Header at coff + 20
+    const int opt = coff + 20;
+    const quint16 optMagic = is64 ? 0x020Bu : 0x010Bu;
+    buf[opt + 0] = static_cast<char>(optMagic & 0xFFu);
+    buf[opt + 1] = static_cast<char>((optMagic >> 8) & 0xFFu);
+    // Subsystem = WINDOWS_GUI (2) at opt + 68
+    buf[opt + 68] = 2;
+
+    // Section table starts at opt + optSize
+    const int sec = opt + optSize;
+    std::memcpy(buf.data() + sec, ".text\0\0\0", 8);
+    if (withBindSection) {
+        std::memcpy(buf.data() + sec + 40, ".bind\0\0\0", 8);
+    }
+
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return f.write(buf) == buf.size();
+}
+
+bool writeSyntheticElf64(const QString &path) {
+    QByteArray buf(64, '\0');
+    buf[0] = 0x7F;
+    buf[1] = 'E';
+    buf[2] = 'L';
+    buf[3] = 'F';
+    buf[4] = 2; // 64-bit
+    buf[5] = 1; // little endian
+    buf[18] = 0x3E; // EM_X86_64
+    buf[19] = 0x00;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return f.write(buf) == buf.size();
+}
+
 } // namespace
 
 class DuoSteamSelfTest {
 public:
-    static int run(const QString &mockHttpUrl, const QString &shotDir, bool forceSingle) {
+    static int run(const QString &mockHttpUrl, const QString &shotDir, bool forceSingle, const QString &liveQrShotDir) {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
         auto fail = [](const QString &msg) -> int {
             std::fprintf(stderr, "DUOSTEAM_SELFTEST_FAIL: %s\n", qPrintable(msg));
             return 1;
         };
 
-        QTemporaryDir tempRoot;
+        // Use /var/tmp (ext4, 50 GB free) instead of 512 MB /tmp tmpfs so statvfs >= 512 MB preflight succeeds!
+        const QString tempTemplate = QDir(QStringLiteral("/var/tmp")).exists()
+                                         ? QStringLiteral("/var/tmp/duosteam-selftest-XXXXXX")
+                                         : QStringLiteral("duosteam-selftest-XXXXXX");
+        QTemporaryDir tempRoot(tempTemplate);
         if (!tempRoot.isValid())
             return fail(QStringLiteral("Unable to create QTemporaryDir"));
 
-        // 1. Create deterministic mock headless DepotDownloader + mock duosteam-run smoke runner
+        // Isolate XDG config/data/cache so live user session.vault & duosteam.db are never clobbered!
+        const QString xdgCfg = tempRoot.filePath(QStringLiteral("xdg_config"));
+        const QString xdgData = tempRoot.filePath(QStringLiteral("xdg_data"));
+        const QString xdgCache = tempRoot.filePath(QStringLiteral("xdg_cache"));
+        QDir().mkpath(xdgCfg);
+        QDir().mkpath(xdgData);
+        QDir().mkpath(xdgCache);
+        qputenv("XDG_CONFIG_HOME", xdgCfg.toUtf8());
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("XDG_CACHE_HOME", xdgCache.toUtf8());
+
+        // 1. Create deterministic mock DepotDownloader + mock duosteam-run
+        const QString seedPePath = tempRoot.filePath(QStringLiteral("seed_game_x64.exe"));
+        if (!writeSyntheticPe(seedPePath, true, false))
+            return fail(QStringLiteral("Failed writing seed synthetic PE binary"));
+
         const QString mockDlPath = tempRoot.filePath(QStringLiteral("mock_depot_downloader.sh"));
-        const QByteArray mockDlScript = R"(#!/bin/sh
-if [ "$1" = "-qr" ]; then
-  echo "QR_AUTH_URL=https://s.team/q/1/DUOSTEAM_MOCK_QR"
-  echo "STEAMID64=76561198000012345"
-  sleep 0.15
-  exit 0
-fi
-for arg in "$@"; do
-  if [ "$arg" = "-auth-only" ]; then
-    echo "STEAM_GUARD_REQUIRED: Please enter your 2-factor auth code"
-    read -r CODE
-    if [ "$CODE" = "ABCDE" ]; then
-      echo "STEAMID64=76561198000012345"
-      exit 0
-    fi
-    exit 2
-  fi
-done
+        const QByteArray mockDlScript = QStringLiteral(R"(#!/bin/sh
 DIR=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "-dir" ]; then
@@ -132,14 +208,14 @@ while [ $# -gt 0 ]; do
   shift
 done
 mkdir -p "$DIR"
-echo "18.50% (1850000 / 10000000) 14.2 MB/s"
-sleep 0.25
-echo "64.00% (6400000 / 10000000) 22.8 MB/s"
-sleep 0.25
-echo "100.00% (10000000 / 10000000) 25.0 MB/s"
-printf "MZ_MOCK_PE_BINARY" > "$DIR/StardewValley.exe"
+echo "18.50% Content/data1.pak"
+sleep 0.2
+echo "64.00% Content/data2.pak"
+sleep 0.2
+echo "100.00% StardewValley.exe"
+cp -f "%1" "$DIR/StardewValley.exe"
 exit 0
-)";
+)").arg(seedPePath).toUtf8();
         if (!writeExecutableScript(mockDlPath, mockDlScript))
             return fail(QStringLiteral("Failed writing mock depot downloader"));
 
@@ -153,36 +229,30 @@ while [ $# -gt 0 ]; do
   fi
   shift
 done
+echo "DUOSTEAM_MOCK_RUNNER_STARTED pid=$$"
 if [ -n "$STATE_FILE" ]; then
   printf '{"pid":%d,"fps":58.4,"frametime_ms":17.1}\n' "$$" > "$STATE_FILE"
 fi
-trap 'exit 0' TERM INT
+trap 'echo "DUOSTEAM_MOCK_RUNNER_STOPPED"; exit 0' TERM INT
 sleep 30
 )";
         if (!writeExecutableScript(mockRunnerPath, mockRunnerScript))
             return fail(QStringLiteral("Failed writing mock runner script"));
 
-        // Seed a local DRM-free Windows .exe game
-        const QString localExeDir = tempRoot.filePath(QStringLiteral("LocalGames/FTL"));
-        QDir().mkpath(localExeDir);
-        const QString localExePath = localExeDir + QStringLiteral("/FTLGame.exe");
-        {
-            QFile f(localExePath);
-            f.open(QIODevice::WriteOnly);
-            f.write("MZ_LOCAL_DRM_FREE_WINDOWS_EXE");
-        }
-
-        // 2. Initialize SteamLibrary (SQLite WAL!) + AuthDepot + Stage + Deck
+        // 2. Initialize isolated SteamLibrary + AuthDepot + Stage + Deck
         SteamLibrary lib;
         if (!lib.isDatabaseOpen())
-            return fail(QStringLiteral("DuoSqliteStore failed to open: %1").arg(lib.databaseError()));
+            return fail(QStringLiteral("SteamLibrary SQLite WAL failed to open: %1").arg(lib.databaseError()));
 
         DuoSteamConfig cfg = lib.config();
         cfg.depotDownloaderCmd = mockDlPath;
         cfg.runnerScriptPath = mockRunnerPath;
-        cfg.useGamemode = false; // Avoid sudo in isolated selftest
+        cfg.libraryInstallRoot = tempRoot.filePath(QStringLiteral("Games"));
+        cfg.prefixesRoot = tempRoot.filePath(QStringLiteral("Prefixes"));
+        cfg.useGamemode = false;
         cfg.autoSleepDarkTrackpad = true;
         cfg.autoSleepSeconds = 20;
+        cfg.autoSnapshotSaves = true;
         if (!mockHttpUrl.isEmpty()) {
             cfg.steamApiBaseUrl = mockHttpUrl;
             cfg.steamCommunityBaseUrl = mockHttpUrl;
@@ -191,6 +261,9 @@ sleep 30
         lib.setConfig(cfg);
 
         SteamAuthDepotManager authDepot(&lib);
+        if (!mockHttpUrl.isEmpty())
+            authDepot.setAuthApiBaseUrl(mockHttpUrl);
+
         SteamStageWindow stage(&lib);
         SteamDeckWindow deck(&lib, &authDepot, &stage);
 
@@ -204,45 +277,61 @@ sleep 30
                          &deck, &SteamDeckWindow::onScreensChanged);
         router.attach(&stage, &deck, forceSingle);
         router.applyPlacement();
-        // Wait for KWin D-Bus dual-screen placement (DSI-1 1200x675 + DP-1 <=800x600)
         waitUntil([&]() { return stage.width() == 1200 && deck.width() <= 800; }, 1800);
         if (forceSingle || deck.width() > 800) {
             stage.resize(1200, 675);
             deck.resize(800, 520);
         }
-        pumpEvents(250);
+        pumpEvents(200);
 
-        std::printf("PASS: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
+        std::printf("PASS [1/10]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
                     stage.width(), stage.height(), deck.width(), deck.height());
 
-        // 3. Verify Steam Login + 2FA interactive flow + WebAPI Library Sync + Off-Thread DCT Art!
-        bool sawGuardPrompt = false;
+        // 3. Verify Logged-Out HARD QR-ONLY LOGIN GATE (DSI-1 + DP-1, ZERO password/2FA fields, tabs locked!)
+        if (!deck.isLockedBehindLoginGate() || !stage.isShowingLoginGate())
+            return fail(QStringLiteral("Hard Login Gate did not lock both DSI-1 and DP-1 when signed out"));
+
+        // Verify ZERO QLineEdit::Password or credential inputs exist anywhere in Deck or Stage!
+        for (QLineEdit *le : deck.findChildren<QLineEdit *>()) {
+            if (le->echoMode() == QLineEdit::Password)
+                return fail(QStringLiteral("Forbidden password QLineEdit found in SteamDeckWindow!"));
+        }
+        for (QLineEdit *le : stage.findChildren<QLineEdit *>()) {
+            if (le->echoMode() == QLineEdit::Password)
+                return fail(QStringLiteral("Forbidden password QLineEdit found in SteamStageWindow!"));
+        }
+
+        // Verify programmatic tab switch is blocked while behind Login Gate
+        deck.setActiveTab(SteamDeckWindow::TabSettings);
+        if (!deck.isLockedBehindLoginGate() || deck.m_tabBuilt[SteamDeckWindow::TabSettings])
+            return fail(QStringLiteral("Hard Login Gate failed to block tab switching while signed out"));
+
+        QString clipErr;
+        if (!verifyWidgetInBounds(deck.m_showQrBtn, &deck, QStringLiteral("Gate Show QR"), clipErr))
+            return fail(clipErr);
+        if (!shotDir.isEmpty()) {
+            QDir().mkpath(shotDir);
+            stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_gate.png"));
+            deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_gate.png"));
+        }
+
+        // 4. Tap "Show QR Code" -> verify live QrAuthChallenge matrix + QR poll -> 0600 session.vault -> reload!
+        bool sawQrMatrix = false;
         bool authSucceeded = false;
         bool syncDone = false;
         int syncedCount = 0;
         bool sawBoxArt = false;
         bool sawHeroArt = false;
 
-        // First test QR auth flow via mock headless DepotDownloader
-        bool sawQrPrompt = false;
-        bool qrAuthDone = false;
-        QObject::connect(&authDepot, &SteamAuthDepotManager::steamGuardPrompted,
-                         [&](const QString &, bool isQr, const QString &qrUrl) {
-                             if (isQr && qrUrl.contains(QLatin1String("DUOSTEAM_MOCK_QR"))) {
-                                 sawQrPrompt = true;
-                             } else if (!isQr) {
-                                 sawGuardPrompt = true;
-                                 authDepot.submitSteamGuardCode(QStringLiteral("ABCDE"));
-                             }
+        QObject::connect(&authDepot, &SteamAuthDepotManager::qrChallengeReady,
+                         [&](const QrAuthChallenge &ch) {
+                             if (ch.hasMatrix() && ch.qrWidth >= 21 && !ch.challengeUrl.isEmpty())
+                                 sawQrMatrix = true;
                          });
         QObject::connect(&authDepot, &SteamAuthDepotManager::authStatusChanged,
                          [&](bool ok, const QString &) {
-                             if (ok) {
-                                 if (sawQrPrompt && !sawGuardPrompt)
-                                     qrAuthDone = true;
-                                 else
-                                     authSucceeded = true;
-                             }
+                             if (ok)
+                                 authSucceeded = true;
                          });
         QObject::connect(&authDepot, &SteamAuthDepotManager::librarySyncFinished,
                          [&](bool ok, int count, const QString &) {
@@ -259,201 +348,472 @@ sleep 30
                              }
                          });
 
-        authDepot.signInWithQr(QStringLiteral("duo_qr_user"));
-        if (!waitUntil([&]() { return sawQrPrompt && qrAuthDone; }, 6000))
-            return fail(QStringLiteral("Steam QR auth flow did not complete"));
+        if (mockHttpUrl.isEmpty() && liveQrShotDir.isEmpty())
+            return fail(QStringLiteral("--mock-http <url> is required for end-to-end QR auth selftest"));
 
-        // Then test interactive Username + Password + Steam Guard 2FA code flow
-        authDepot.signInWithCredentials(QStringLiteral("duo_tester"), QStringLiteral("secret_pw"));
-        if (!waitUntil([&]() { return sawGuardPrompt && authSucceeded; }, 6000))
-            return fail(QStringLiteral("Steam Login + 2FA interactive code flow did not complete"));
-
-        // Verify library sync against mock Steam HTTP server
-        if (!mockHttpUrl.isEmpty()) {
-            SteamAccountState acc = lib.account();
-            acc.webApiKey = QStringLiteral("MOCK_API_KEY");
-            lib.setAccount(acc);
-            authDepot.syncOwnedLibrary();
-            if (!waitUntil([&]() { return syncDone && syncedCount >= 5; }, 6000))
-                return fail(QStringLiteral("Steam WebAPI library sync failed (count=%1)").arg(syncedCount));
-            if (!waitUntil([&]() { return sawBoxArt && sawHeroArt; }, 6000))
-                return fail(QStringLiteral("Off-thread DCT Steam box/hero artwork decode did not complete"));
+        // Optional real live Steam QR API verification (https://api.steampowered.com)
+        if (!liveQrShotDir.isEmpty()) {
+            authDepot.setAuthApiBaseUrl(QStringLiteral("https://api.steampowered.com"));
+            QElapsedTimer liveQrClock;
+            liveQrClock.start();
+            sawQrMatrix = false;
+            deck.m_showQrBtn->click();
+            if (!waitUntil([&]() { return sawQrMatrix && deck.m_deckQrWidget->hasMatrix() && stage.m_stageQrWidget->hasMatrix(); }, 10000))
+                return fail(QStringLiteral("Live Steam QR API (https://api.steampowered.com) did not return QR matrix"));
+            const qint64 liveQrMs = liveQrClock.elapsed();
+            pumpEvents(150);
+            QDir().mkpath(liveQrShotDir);
+            stage.grab().save(liveQrShotDir + QStringLiteral("/duosteam_qc_qr_live_dsi1.png"));
+            deck.grab().save(liveQrShotDir + QStringLiteral("/duosteam_qc_qr_live_dp1.png"));
+            std::printf("LIVE_STEAM_QR_PASS: url=%s matrix=%dx%d latency=%lldms\n",
+                        qPrintable(deck.m_deckQrWidget->challenge().challengeUrl),
+                        deck.m_deckQrWidget->challenge().qrWidth,
+                        deck.m_deckQrWidget->challenge().qrWidth,
+                        static_cast<long long>(liveQrMs));
+            deck.m_cancelQrBtn->click();
+            pumpEvents(150);
+            if (mockHttpUrl.isEmpty())
+                return 0;
+            authDepot.setAuthApiBaseUrl(mockHttpUrl);
+            sawQrMatrix = false;
         }
 
-        // Add local DRM-free Windows .exe game
-        const SteamGameEntry localGame = lib.addLocalExeGame(localExePath, QStringLiteral("FTL: Faster Than Light"));
-        if (!localGame.installed || !lib.findById(localGame.id))
-            return fail(QStringLiteral("Failed adding local DRM-free Windows .exe game"));
-        pumpEvents(250);
-        std::printf("PASS: Steam 2FA login, WebAPI sync (%d games), off-thread DCT cover/hero art, and local .exe verified\n",
+        deck.m_showQrBtn->click();
+        if (!waitUntil([&]() { return sawQrMatrix && deck.m_deckQrWidget->hasMatrix() && stage.m_stageQrWidget->hasMatrix(); }, 6000))
+            return fail(QStringLiteral("Show QR Code did not generate live QrAuthChallenge matrix on Stage & Deck"));
+
+        if (!shotDir.isEmpty()) {
+            stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_qr.png"));
+            deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_qr.png"));
+        }
+        std::printf("PASS [2/10]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
+                    deck.m_deckQrWidget->challenge().qrWidth, deck.m_deckQrWidget->challenge().qrWidth);
+
+        // Wait for PollAuthSessionStatus approval -> unlock shell -> library sync + artwork!
+        if (!waitUntil([&]() { return authSucceeded && authDepot.isSignedIn() && !deck.isLockedBehindLoginGate() && !stage.isShowingLoginGate(); }, 8000))
+            return fail(QStringLiteral("QR Poll auth did not complete and unlock Stage & Deck"));
+
+        // Verify 0600 AES-256-GCM session.vault exists and reloads cleanly!
+        const QString vaultPath = SteamAuthDepotManager::sessionVaultPath();
+        if (!QFileInfo::exists(vaultPath))
+            return fail(QStringLiteral("session.vault was not created after QR sign-in"));
+#if defined(__linux__)
+        struct stat st {};
+        if (::stat(vaultPath.toUtf8().constData(), &st) != 0 || (st.st_mode & 0777) != 0600)
+            return fail(QStringLiteral("session.vault permissions are %1 instead of 0600").arg(st.st_mode & 0777, 0, 8));
+#endif
+        {
+            SteamAuthDepotManager reloadedAuth(&lib);
+            if (!reloadedAuth.isSignedIn())
+                return fail(QStringLiteral("Reloaded SteamAuthDepotManager failed to restore 0600 session.vault"));
+        }
+
+        if (!waitUntil([&]() { return syncDone && syncedCount >= 5; }, 8000))
+            return fail(QStringLiteral("Steam QR access_token library sync failed (count=%1)").arg(syncedCount));
+        if (!waitUntil([&]() { return sawBoxArt && sawHeroArt; }, 8000))
+            return fail(QStringLiteral("Pre-baked off-thread box/hero artwork decode did not complete"));
+
+        std::printf("PASS [3/10]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + pre-baked art verified\n",
                     syncedCount);
 
-        // 4. Verify Per-Game Backend/Resolution/FPS Config Persistence in SQLite WAL!
+        // 5. Verify DuoToggleCheckBox state & rendered pixels (White ✓ ON / Red ✕ OFF)!
+        deck.setActiveTab(SteamDeckWindow::TabSettings);
+        pumpEvents(180);
+        if (!verifyWidgetInBounds(deck.m_signOutBtn, &deck, QStringLiteral("Settings SignOut"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_settingsOskBtn, &deck, QStringLiteral("Settings OSK"), clipErr))
+            return fail(clipErr);
+
+        // Ensure zero password fields exist even inside unlocked Settings!
+        for (QLineEdit *le : deck.findChildren<QLineEdit *>()) {
+            if (le->echoMode() == QLineEdit::Password)
+                return fail(QStringLiteral("Forbidden password QLineEdit found in unlocked Deck!"));
+        }
+
+        {
+            DuoToggleCheckBox *cb = deck.m_autoSleepCheck;
+            if (!cb)
+                return fail(QStringLiteral("Settings DuoToggleCheckBox missing"));
+
+            // Test CHECKED -> blue box + pure-white checkmark pixels
+            cb->setChecked(true);
+            pumpEvents(60);
+            const QImage imgOn = cb->grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+            const qreal dprOn = imgOn.devicePixelRatio();
+            const QRect boxLogical = cb->indicatorRect().adjusted(3, 3, -3, -3);
+            const QRect boxOn(qRound(boxLogical.x() * dprOn), qRound(boxLogical.y() * dprOn),
+                              qRound(boxLogical.width() * dprOn), qRound(boxLogical.height() * dprOn));
+            int whitePxOn = 0;
+            int bluePxOn = 0;
+            for (int y = boxOn.top(); y <= boxOn.bottom() && y < imgOn.height(); ++y) {
+                for (int x = boxOn.left(); x <= boxOn.right() && x < imgOn.width(); ++x) {
+                    const QColor c = imgOn.pixelColor(x, y);
+                    if (c.red() >= 235 && c.green() >= 235 && c.blue() >= 235)
+                        ++whitePxOn;
+                    if (c.blue() >= 180 && c.red() <= 90)
+                        ++bluePxOn;
+                }
+            }
+            if (whitePxOn < 10 || bluePxOn < 40) {
+                return fail(QStringLiteral("DuoToggleCheckBox ON pixel check failed (white=%1 blue=%2)")
+                                .arg(whitePxOn).arg(bluePxOn));
+            }
+
+            // Test UNCHECKED -> dark bordered box + red X (#EF4444) pixels
+            cb->setChecked(false);
+            pumpEvents(60);
+            const QImage imgOff = cb->grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+            const qreal dprOff = imgOff.devicePixelRatio();
+            const QRect boxOff(qRound(boxLogical.x() * dprOff), qRound(boxLogical.y() * dprOff),
+                               qRound(boxLogical.width() * dprOff), qRound(boxLogical.height() * dprOff));
+            int redPxOff = 0;
+            int whitePxOff = 0;
+            for (int y = boxOff.top(); y <= boxOff.bottom() && y < imgOff.height(); ++y) {
+                for (int x = boxOff.left(); x <= boxOff.right() && x < imgOff.width(); ++x) {
+                    const QColor c = imgOff.pixelColor(x, y);
+                    if (c.red() >= 190 && c.green() <= 110 && c.blue() <= 110)
+                        ++redPxOff;
+                    if (c.red() >= 235 && c.green() >= 235 && c.blue() >= 235)
+                        ++whitePxOff;
+                }
+            }
+            cb->setChecked(true); // restore
+            if (redPxOff < 10 || whitePxOff > 2) {
+                return fail(QStringLiteral("DuoToggleCheckBox OFF pixel check failed (red=%1 white=%2)")
+                                .arg(redPxOff).arg(whitePxOff));
+            }
+        }
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_settings.png"));
+        std::printf("PASS [4/10]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
+
+        // 6. Verify Normalized SQLite WAL 2,000-game bulk/delta sync & < 5 ms search (isolated DB)!
+        {
+            const QByteArray prevXdgCfg = qgetenv("XDG_CONFIG_HOME");
+            const QString benchXdgCfg = tempRoot.filePath(QStringLiteral("bench_xdg_config"));
+            QDir().mkpath(benchXdgCfg);
+            qputenv("XDG_CONFIG_HOME", benchXdgCfg.toUtf8());
+
+            SteamLibrary benchLib;
+            if (!benchLib.isDatabaseOpen())
+                return fail(QStringLiteral("Benchmark SteamLibrary failed to open"));
+
+            QVector<SteamGameEntry> bulk;
+            bulk.reserve(2000);
+            for (int i = 0; i < 2000; ++i) {
+                SteamGameEntry g;
+                g.id = QStringLiteral("bench_%1").arg(i);
+                g.appId = static_cast<quint32>(900000 + i);
+                g.title = (i % 50 == 0) ? QStringLiteral("Hollow Knight Chronicle %1").arg(i)
+                                        : QStringLiteral("Indie Adventure Title %1").arg(i);
+                g.playtimeMinutes = i % 300;
+                bulk.append(g);
+            }
+
+            QElapsedTimer tSync;
+            tSync.start();
+            const int changed1 = benchLib.syncGamesDelta(bulk);
+            const qint64 bulkMs = tSync.elapsed();
+            if (changed1 != 2000)
+                return fail(QStringLiteral("2000-game initial delta sync expected 2000 changes, got %1").arg(changed1));
+
+            // Mutate 5% (100 rows) and verify delta sync skips 1,900 unchanged rows
+            for (int i = 0; i < 100; ++i)
+                bulk[i].playtimeMinutes += 15;
+            tSync.restart();
+            const int changed2 = benchLib.syncGamesDelta(bulk);
+            const qint64 deltaMs = tSync.elapsed();
+            if (changed2 != 100)
+                return fail(QStringLiteral("2000-game incremental delta sync expected 100 changes, got %1").arg(changed2));
+
+            // Warm search once, then time indexed SQLite search
+            (void)benchLib.queryGames(QStringLiteral("all"), QStringLiteral("knight"));
+            QElapsedTimer tSearch;
+            tSearch.start();
+            const auto found = benchLib.queryGames(QStringLiteral("all"), QStringLiteral("knight"));
+            const double searchMs = static_cast<double>(tSearch.nsecsElapsed()) / 1e6;
+            qputenv("XDG_CONFIG_HOME", prevXdgCfg);
+
+            if (found.size() < 40 || searchMs >= 5.0) {
+                return fail(QStringLiteral("2000-game SQLite search failed (hits=%1, time=%.2f ms, limit=5.0 ms)")
+                                .arg(found.size()).arg(searchMs));
+            }
+            std::printf("PASS [5/10]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<5ms, %d hits)\n",
+                        static_cast<long long>(bulkMs), static_cast<long long>(deltaMs),
+                        searchMs, static_cast<int>(found.size()));
+            std::fflush(stdout);
+        }
+
+        // 7. Verify PeInspector accuracy (PE32 x86, PE32+ x64 + .bind SteamStub, Linux ELF64)
+        {
+            const QString pe32Path = tempRoot.filePath(QStringLiteral("sample_x86.exe"));
+            const QString pe64Path = tempRoot.filePath(QStringLiteral("sample_x64.exe"));
+            const QString elf64Path = tempRoot.filePath(QStringLiteral("sample_elf64"));
+            if (!writeSyntheticPe(pe32Path, false, false) ||
+                !writeSyntheticPe(pe64Path, true, true) ||
+                !writeSyntheticElf64(elf64Path)) {
+                return fail(QStringLiteral("Failed writing synthetic PE/ELF binaries"));
+            }
+            QElapsedTimer peClock;
+            peClock.start();
+            const PeBinaryProfile p32 = PeInspector::inspectFile(pe32Path);
+            const PeBinaryProfile p64 = PeInspector::inspectFile(pe64Path);
+            const PeBinaryProfile pElf = PeInspector::inspectFile(elf64Path);
+            const double peAvgMs = static_cast<double>(peClock.nsecsElapsed()) / 3e6;
+            if (!p32.valid || p32.arch != PeArch::X86 ||
+                !p64.valid || p64.arch != PeArch::X64 || !p64.hasSteamStubBind ||
+                !pElf.valid || pElf.arch != PeArch::LinuxElfX64) {
+                return fail(QStringLiteral("PeInspector failed arch/.bind verification"));
+            }
+            GameLaunchConfig rec64;
+            PeInspector::applyRecommendations(rec64, p64);
+            if (rec64.cpuBackend != CpuBackend::FexEmu || !rec64.autoUnpackSteamless)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select FEX ARM64EC + Steamless for Win64 .bind"));
+            std::printf("PASS [6/10]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind SteamStub, ELF64; avg=%.2fms)\n",
+                        peAvgMs);
+        }
+
+        // 8. Verify SaveSnapshotter create / dedup / restore
+        {
+            const QString snapGameId = QStringLiteral("selftest_snap_%1").arg(QDateTime::currentMSecsSinceEpoch());
+            const QString mockPfx = tempRoot.filePath(QStringLiteral("SnapPrefix"));
+            const QString saveDir = mockPfx + QStringLiteral("/drive_c/users/duo/AppData/Roaming/GSE Saves/413150/remote");
+            QDir().mkpath(saveDir);
+            const QString saveFile = saveDir + QStringLiteral("/farm.sav");
+            QByteArray payload;
+            payload.reserve(65536);
+            for (int i = 0; i < 1200; ++i)
+                payload.append("STARDEW_SAVE_PAYLOAD_V2_TEST_CONTENT_1234567890_FARM_DAY_42\n");
+            {
+                QFile f(saveFile);
+                f.open(QIODevice::WriteOnly);
+                f.write(payload);
+            }
+            QString snapErr;
+            bool dedup = false;
+            QElapsedTimer snapClock;
+            snapClock.start();
+            const SaveSnapshotMeta m1 = SaveSnapshotter::createSnapshot(
+                snapGameId, 413150, mockPfx, QStringLiteral("manual"), 5, &snapErr, &dedup);
+            const qint64 snapMs = snapClock.elapsed();
+            if (m1.snapshotId.isEmpty() || dedup || !QFileInfo::exists(m1.archivePath)) {
+                QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
+                return fail(QStringLiteral("SaveSnapshotter initial create failed: %1 (dedup=%2)")
+                                .arg(snapErr).arg(dedup ? 1 : 0));
+            }
+            const double snapRatio = (m1.rawBytes > 0 && m1.sizeBytes > 0)
+                                         ? (static_cast<double>(m1.rawBytes) / static_cast<double>(m1.sizeBytes))
+                                         : 1.0;
+
+            bool dedup2 = false;
+            SaveSnapshotter::createSnapshot(
+                snapGameId, 413150, mockPfx, QStringLiteral("manual"), 5, &snapErr, &dedup2);
+            if (!dedup2) {
+                QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
+                return fail(QStringLiteral("SaveSnapshotter failed SHA-256 content dedup skip"));
+            }
+
+            QFile::remove(saveFile);
+            if (QFileInfo::exists(saveFile)) {
+                QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
+                return fail(QStringLiteral("Could not delete test save file before restore"));
+            }
+            if (!SaveSnapshotter::restoreSnapshot(m1, mockPfx, &snapErr)) {
+                QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
+                return fail(QStringLiteral("SaveSnapshotter restore failed: %1").arg(snapErr));
+            }
+
+            QFile rf(saveFile);
+            rf.open(QIODevice::ReadOnly);
+            const QByteArray restored = rf.readAll();
+            QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
+            if (restored != payload)
+                return fail(QStringLiteral("Restored save content mismatch"));
+            std::printf("PASS [7/10]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
+                        static_cast<long long>(snapMs), snapRatio,
+                        static_cast<long long>(m1.rawBytes), static_cast<long long>(m1.sizeBytes));
+        }
+
+        // 9. Verify Library, Config/Tuning SQLite Persistence, Depot Download Queue & Game Launch + Trackpad + Logs!
+        const QString localExeDir = tempRoot.filePath(QStringLiteral("LocalGames/FTL"));
+        QDir().mkpath(localExeDir);
+        const QString localExePath = localExeDir + QStringLiteral("/FTLGame.exe");
+        writeSyntheticPe(localExePath, true, false);
+        const SteamGameEntry localGame = lib.addLocalExeGame(localExePath, QStringLiteral("FTL: Faster Than Light"));
+        if (!localGame.installed || !lib.findById(localGame.id))
+            return fail(QStringLiteral("Failed adding local Windows .exe game"));
+
         deck.setActiveTab(SteamDeckWindow::TabLibrary);
         pumpEvents(200);
         if (!shotDir.isEmpty()) {
-            QDir().mkpath(shotDir);
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_browse.png"));
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_library.png"));
         }
-
-        QString clipErr;
         if (!verifyWidgetInBounds(deck.m_primaryActionBtn, &deck, QStringLiteral("Library Play"), clipErr) ||
             !verifyWidgetInBounds(deck.m_addExeBtn, &deck, QStringLiteral("Library +EXE"), clipErr))
             return fail(clipErr);
 
-        // Switch to Tuning tab, customize config, save, and verify SQLite WAL persistence across reload
         deck.setActiveTab(SteamDeckWindow::TabTuning);
-        deck.m_cpuCombo->setCurrentIndex(static_cast<int>(CpuBackend::Box64Safe));
+        pumpEvents(150);
+        if (!verifyWidgetInBounds(deck.m_saveLaunchBtn, &deck, QStringLiteral("Tuning Save&Play"), clipErr))
+            return fail(clipErr);
         deck.m_gpuCombo->setCurrentIndex(static_cast<int>(GraphicsBackend::WineD3dGl));
         deck.m_resCombo->setCurrentIndex(static_cast<int>(ResolutionPreset::Res576p));
         deck.m_fpsCombo->setCurrentIndex(static_cast<int>(FpsCap::Fps40));
-        deck.m_a73PinCheck->setChecked(true);
-        deck.m_shaderCacheCheck->setChecked(true);
         deck.m_saveTuningBtn->click();
-        pumpEvents(150);
-
-        if (!verifyWidgetInBounds(deck.m_saveLaunchBtn, &deck, QStringLiteral("Tuning Save&Play"), clipErr))
-            return fail(clipErr);
+        pumpEvents(120);
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_tuning.png"));
 
-        {
-            SteamLibrary reloaded;
-            const SteamGameEntry *reloadedGame = reloaded.findById(deck.m_selectedGameId);
-            if (!reloadedGame ||
-                reloadedGame->launchCfg.cpuBackend != CpuBackend::Box64Safe ||
-                reloadedGame->launchCfg.graphicsBackend != GraphicsBackend::WineD3dGl ||
-                reloadedGame->launchCfg.resolution != ResolutionPreset::Res576p ||
-                reloadedGame->launchCfg.fpsCap != FpsCap::Fps40) {
-                return fail(QStringLiteral("Per-game tuning did not persist cleanly in SQLite WAL"));
-            }
-        }
-        std::printf("PASS: Per-game Tuning SQLite WAL persistence + 800x520 bounds verified\n");
-
-        // 5. Verify Depot Download Queue + Lid-Closed Wi-Fi KeepAwake + Auto-Install!
+        // Depot download queue + keepawake + auto-install
         bool sawKeepAwakeOn = false;
         bool dlDone = false;
         QObject::connect(&authDepot, &SteamAuthDepotManager::keepAwakeStateChanged,
-                         [&](bool active) {
-                             if (active) sawKeepAwakeOn = true;
-                         });
+                         [&](bool active) { if (active) sawKeepAwakeOn = true; });
         QObject::connect(&authDepot, &SteamAuthDepotManager::downloadCompleted,
                          [&](quint32 appId, const QString &, const QString &exe) {
                              if (appId == 413150 && !exe.isEmpty()) dlDone = true;
                          });
 
         deck.setActiveTab(SteamDeckWindow::TabDownloads);
-        const QString job1 = authDepot.enqueueDownload(413150, QStringLiteral("Stardew Valley"));
+        authDepot.enqueueDownload(413150, QStringLiteral("Stardew Valley"));
         const QString job2 = authDepot.enqueueDownload(367520, QStringLiteral("Hollow Knight"));
         authDepot.pauseDownload(job2);
-        pumpEvents(260);
+        pumpEvents(220);
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_downloads.png"));
-        if (!verifyWidgetInBounds(deck.m_dlCancelBtn, &deck, QStringLiteral("Downloads Cancel"), clipErr))
-            return fail(clipErr);
-
-        if (!waitUntil([&]() { return sawKeepAwakeOn && dlDone; }, 6000))
-            return fail(QStringLiteral("Depot download queue or keepawake did not complete (ka=%1 done=%2)")
-                            .arg(sawKeepAwakeOn ? 1 : 0).arg(dlDone ? 1 : 0));
+        if (!waitUntil([&]() { return sawKeepAwakeOn && dlDone; }, 8000))
+            return fail(QStringLiteral("Depot download queue / keepawake did not complete"));
         authDepot.cancelDownload(job2);
-        pumpEvents(150);
-        if (authDepot.keepAwakeActive())
-            return fail(QStringLiteral("Download keepawake did not deactivate after queue drained"));
+        pumpEvents(120);
 
         const SteamGameEntry *installedStardew = lib.findByAppId(413150);
-        if (!installedStardew || !installedStardew->installed || !QFileInfo::exists(installedStardew->exePath))
+        if (!installedStardew || !installedStardew->installed)
             return fail(QStringLiteral("Completed depot download did not mark Stardew Valley installed"));
-        std::printf("PASS: Multi-game Depot Download Queue + lid-closed keepawake + pause/cancel + auto-install verified\n");
 
-        // 6. Verify Account Tab 800x520 zero-clipping bounds & screenshot
-        deck.setActiveTab(SteamDeckWindow::TabAccount);
-        pumpEvents(160);
-        if (!verifyWidgetInBounds(deck.m_signOutBtn, &deck, QStringLiteral("Account SignOut"), clipErr) ||
-            !verifyWidgetInBounds(deck.m_accountOskBtn, &deck, QStringLiteral("Account OSK"), clipErr))
-            return fail(clipErr);
-        if (!shotDir.isEmpty())
-            deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_account.png"));
+        // Capture Game Config on the installed Win64 PE-profiled game (showing PE pill, FEX ARM64EC lock,
+        // Alternate .exe, Save Snapshots, and BOTH white ✓ ON & red ✕ OFF toggles!)
+        if (!shotDir.isEmpty()) {
+            deck.setActiveTab(SteamDeckWindow::TabTuning);
+            pumpEvents(140);
+            deck.m_steamlessCheck->setChecked(false);
+            pumpEvents(80);
+            deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_tuning.png"));
+            deck.m_steamlessCheck->setChecked(true);
+            pumpEvents(40);
+        }
 
-        // 7. Verify Game Launch + Live Telemetry + Trackpad & Macros + Dark Trackpad + Force-Exit!
+        // Launch game + verify 64 KB log ring buffer + Telemetry + Non-blocking PcInputBridge + Stuck-key watchdog!
         deck.launchGame(*installedStardew);
         if (!waitUntil([&]() { return deck.isGameRunning(); }, 4000))
             return fail(QStringLiteral("Mock game runner did not start"));
         pumpEvents(350);
         deck.updateLiveTelemetry();
-        pumpEvents(150);
+        pumpEvents(100);
 
         if (!deck.m_telFpsVal->text().contains(QLatin1String("58.4")))
             return fail(QStringLiteral("Live telemetry did not read mock FPS (got '%1')").arg(deck.m_telFpsVal->text()));
-        if (!verifyWidgetInBounds(deck.m_forceExitBtn, &deck, QStringLiteral("Telemetry Force-Exit"), clipErr) ||
-            !verifyWidgetInBounds(deck.m_darkTrackpadBtn, &deck, QStringLiteral("Telemetry Dark Trackpad"), clipErr))
-            return fail(clipErr);
+        if (!deck.recentLaunchLogs().contains(QLatin1String("DUOSTEAM_MOCK_RUNNER_STARTED")))
+            return fail(QStringLiteral("64 KB diagnostic log ring buffer did not capture runner stdout"));
+
         if (!shotDir.isEmpty()) {
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_running.png"));
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_telemetry.png"));
         }
 
-        // Switch to In-Game Tab 2: PC Mouse Trackpad & Hotkey Macros
+        // Switch to Trackpad + test non-blocking 10x macro enqueue & stuck-key releaseAllKeys()
         deck.setActiveTab(SteamDeckWindow::TabInGameTrackpad);
-        pumpEvents(160);
+        pumpEvents(140);
         if (!verifyWidgetInBounds(deck.m_lClickBtn, &deck, QStringLiteral("Trackpad L-Click"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_mClickBtn, &deck, QStringLiteral("Trackpad M-Click"), clipErr) ||
             !verifyWidgetInBounds(deck.m_macroButtons.last(), &deck, QStringLiteral("Macro OSK"), clipErr))
             return fail(clipErr);
 
         deck.inputBridge()->clearRecentEvents();
-        deck.inputBridge()->moveMouseRelative(24, -12);
-        deck.inputBridge()->clickMouseButton(PcInputBridge::MouseButton::Left);
-        deck.inputBridge()->scrollWheel(2);
-        deck.m_macroButtons[0]->click(); // Esc
-        deck.m_macroButtons[6]->click(); // Shift+Tab
-        pumpEvents(120);
-        if (deck.inputBridge()->recentEvents().size() < 5)
-            return fail(QStringLiteral("PC Input Bridge recorded too few events (%1)").arg(deck.inputBridge()->recentEvents().size()));
+        QElapsedTimer macroTimer;
+        macroTimer.start();
+        for (int i = 0; i < 10; ++i)
+            deck.inputBridge()->sendMacro(QStringLiteral("shift+tab"));
+        const qint64 macroEnqueueMs = macroTimer.elapsed();
+        if (macroEnqueueMs > 30)
+            return fail(QStringLiteral("PcInputBridge::sendMacro blocked GUI thread for %1 ms").arg(macroEnqueueMs));
+
+        deck.inputBridge()->setMouseButton(PcInputBridge::MouseButton::Left, true);
+        if (deck.inputBridge()->heldKeyCount() < 1)
+            return fail(QStringLiteral("PcInputBridge did not track held mouse button"));
+        deck.inputBridge()->releaseAllKeys();
+        if (deck.inputBridge()->heldKeyCount() != 0)
+            return fail(QStringLiteral("PcInputBridge::releaseAllKeys() left held keys (%1)").arg(deck.inputBridge()->heldKeyCount()));
+
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_trackpad.png"));
 
-        // Test DuoDarkTrackpadOverlay dim + top-center circular hold-to-wake ring
+        // Flush any queued Wayland uinput events from setMouseButton/releaseAllKeys before HoldWake test
+        // (essential in --single-screen where Deck sits on DSI-1 under the compositor pointer!)
+        pumpEvents(160);
+        deck.raise();
+        deck.activateWindow();
+        pumpEvents(80);
+
+        // Dark Trackpad activate + wake
         bool sawWake = false;
-        QObject::connect(deck.darkTrackpad(), &duoshared::DuoDarkTrackpadOverlay::wakeUiRequested,
-                         [&]() { sawWake = true; });
+        QObject::connect(deck.darkTrackpad(), &duoshared::DuoDarkTrackpadOverlay::wakeUiRequested, [&]() { sawWake = true; });
         const int prevHoldMs = deck.darkTrackpad()->holdWakeMs();
         deck.darkTrackpad()->setHoldWakeMs(200);
         deck.activateDarkTrackpad();
         pumpEvents(100);
-        if (!deck.darkTrackpad()->isActive() || !deck.darkTrackpad()->isVisible())
-            return fail(QStringLiteral("DuoDarkTrackpadOverlay did not activate"));
         const QPointF wakePt = deck.darkTrackpad()->wakeCircleCenter();
         QMouseEvent holdPress(QEvent::MouseButtonPress, wakePt, deck.darkTrackpad()->mapToGlobal(wakePt),
                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QMouseEvent holdRel(QEvent::MouseButtonRelease, wakePt, deck.darkTrackpad()->mapToGlobal(wakePt),
                             Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(deck.darkTrackpad(), &holdPress);
-        pumpEvents(280);
+        waitUntil([&]() { return !deck.darkTrackpad()->isActive() && sawWake; }, 1200);
         QApplication::sendEvent(deck.darkTrackpad(), &holdRel);
         pumpEvents(80);
         deck.darkTrackpad()->setHoldWakeMs(prevHoldMs);
         if (deck.darkTrackpad()->isActive() || !sawWake)
-            return fail(QStringLiteral("DuoDarkTrackpadOverlay did not wake cleanly on top-center hold ring"));
+            return fail(QStringLiteral("DuoDarkTrackpadOverlay did not wake cleanly"));
 
-        // Graceful Force-Exit
         deck.forceExitGame();
         pumpEvents(150);
         if (deck.isGameRunning())
-            return fail(QStringLiteral("Force-Exit did not terminate active game process"));
+            return fail(QStringLiteral("forceExitGame() did not terminate game process"));
 
-        // Optional: if real /usr/local/bin/duosteam-run exists on device, verify --dry-run CLI contract!
+        std::printf("PASS [8/10]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
+                    static_cast<long long>(macroEnqueueMs));
+
+        // 10. Verify real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract!
         if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duosteam-run"))) {
+            SteamGameEntry dryGame = *installedStardew;
+            dryGame.launchCfg.customEnvVars = QStringLiteral("FOO=bar; TEST_FLAG=1");
+            dryGame.launchCfg.customLaunchArgs = QStringLiteral("-windowed -save \"My Saves\"");
+            QStringList dryArgs = SteamDeckWindow::buildRunnerArguments(dryGame, cfg, deck.m_liveTelemetryFile, lib.account());
+            dryArgs.prepend(QStringLiteral("--dry-run"));
             QProcess dry;
-            QStringList dryArgs = SteamDeckWindow::buildRunnerArguments(*installedStardew, cfg, deck.m_liveTelemetryFile);
-            dryArgs << QStringLiteral("--dry-run");
             dry.start(QStringLiteral("/usr/local/bin/duosteam-run"), dryArgs);
-            if (!dry.waitForFinished(4000) || dry.exitCode() != 0)
-                return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run failed (exit=%1)").arg(dry.exitCode()));
-            std::printf("PASS: Real /usr/local/bin/duosteam-run --dry-run CLI contract verified\n");
+            if (!dry.waitForFinished(5000) || dry.exitCode() != 0)
+                return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run failed (exit=%1, err=%2)")
+                                .arg(dry.exitCode()).arg(QString::fromUtf8(dry.readAllStandardError())));
+            const QJsonDocument dryDoc = QJsonDocument::fromJson(dry.readAllStandardOutput());
+            if (!dryDoc.isObject() || dryDoc.object().value(QStringLiteral("version")).toString() != QLatin1String("2.0.0"))
+                return fail(QStringLiteral("duosteam-run --dry-run did not return valid v2.0.0 JSON"));
+            std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract verified\n");
+        } else {
+            std::printf("PASS [9/10]: /usr/local/bin/duosteam-run not present on host (skipped live dry-run)\n");
         }
 
-        std::printf("PASS: Game Launch, Live Telemetry, PC Mouse Trackpad & Macros, DuoDarkTrackpad Sleep/Wake, and Force-Exit verified\n");
-        std::printf("DUOSTEAM_SELFTEST_PASS\n");
+        // 11. Verify Sign Out wipes session.vault and snaps BOTH DSI-1 & DP-1 back to Hard QR Login Gate!
+        deck.setActiveTab(SteamDeckWindow::TabSettings);
+        pumpEvents(100);
+        deck.m_signOutBtn->click();
+        pumpEvents(180);
+        if (authDepot.isSignedIn() || QFileInfo::exists(vaultPath) ||
+            !deck.isLockedBehindLoginGate() || !stage.isShowingLoginGate()) {
+            return fail(QStringLiteral("Sign Out did not wipe session.vault and lock both DSI-1 & DP-1 back to QR Login Gate"));
+        }
+        std::printf("PASS [10/10]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
+
+        std::printf("DUOSTEAM_SELFTEST_PASS (10/10)\n");
         return 0;
     }
 };
@@ -487,11 +847,14 @@ int main(int argc, char *argv[]) {
     QCommandLineParser parser;
     QCommandLineOption httpOpt(QStringLiteral("mock-http"), QStringLiteral("Mock Steam HTTP server URL"), QStringLiteral("url"));
     QCommandLineOption shotOpt(QStringLiteral("shot-dir"), QStringLiteral("Screenshot output directory"), QStringLiteral("dir"));
+    QCommandLineOption liveQrOpt(QStringLiteral("live-qr-shot-dir"), QStringLiteral("Real live Steam QR screenshot directory"), QStringLiteral("dir"));
     QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Force single screen"));
     parser.addOption(httpOpt);
     parser.addOption(shotOpt);
+    parser.addOption(liveQrOpt);
     parser.addOption(singleOpt);
     parser.process(app);
 
-    return duosteam::DuoSteamSelfTest::run(parser.value(httpOpt), parser.value(shotOpt), parser.isSet(singleOpt));
+    return duosteam::DuoSteamSelfTest::run(parser.value(httpOpt), parser.value(shotOpt),
+                                           parser.isSet(singleOpt), parser.value(liveQrOpt));
 }

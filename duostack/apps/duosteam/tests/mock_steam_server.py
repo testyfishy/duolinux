@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Minimal local mock Steam WebAPI + Steam CDN artwork server for duosteam-selftest."""
+"""Local mock Steam IAuthenticationService (QR) + WebAPI + CDN server for duosteam-selftest."""
 
+import base64
 import http.server
 import json
 import struct
 import sys
+import threading
+import time
 import urllib.parse
 import zlib
 
@@ -22,7 +25,6 @@ def make_png(width: int, height: int, rgb_top: tuple[int, int, int], rgb_bot: tu
         g = int(rgb_top[1] * (1.0 - t) + rgb_bot[1] * t)
         b = int(rgb_top[2] * (1.0 - t) + rgb_bot[2] * t)
         row = bytearray([0])
-        # Subtle bright stripe accent in center for visual clarity in screenshots
         for x in range(width):
             boost = 28 if (abs(x - width // 2) < width // 8 and abs(y - height // 2) < height // 6) else 0
             row.extend((min(255, r + boost), min(255, g + boost), min(255, b + boost)))
@@ -32,6 +34,22 @@ def make_png(width: int, height: int, rgb_top: tuple[int, int, int], rgb_bot: tu
     idat = zlib.compress(b"".join(rows), level=6)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
+
+def make_mock_jwt(sub: str, ttl_sec: int) -> str:
+    def b64u(obj: dict) -> str:
+        raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    now = int(time.time())
+    hdr = b64u({"alg": "EdDSA", "typ": "JWT"})
+    pay = b64u({"iss": "steam", "sub": sub, "iat": now, "exp": now + ttl_sec})
+    sig = base64.urlsafe_b64encode(b"duosteam-mock-signature-bytes").decode("ascii").rstrip("=")
+    return f"{hdr}.{pay}.{sig}"
+
+
+MOCK_STEAMID64 = "76561198000012345"
+MOCK_ACCOUNT = "duo_qr_tester"
+MOCK_PERSONA = "DuoSteam Tester"
 
 MOCK_GAMES = [
     {"appid": 413150, "name": "Stardew Valley", "playtime_forever": 420, "rtime_last_played": 1732500000},
@@ -49,34 +67,96 @@ PALETTES = {
     "504230": ((214, 92, 140), (24, 20, 56)),
 }
 
+STATE_LOCK = threading.Lock()
+NEXT_CLIENT_ID = 900100000
+POLL_COUNT = 0
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def do_GET(self):
+    def _send_json(self, obj: dict, status: int = 200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-eresult", "1")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        global NEXT_CLIENT_ID, POLL_COUNT
+        content_len = int(self.headers.get("Content-Length", "0"))
+        if content_len > 0:
+            self.rfile.read(content_len)
+
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.startswith("/IPlayerService/GetOwnedGames/v1"):
-            body = json.dumps({"response": {"game_count": len(MOCK_GAMES), "games": MOCK_GAMES}}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+
+        if parsed.path.startswith("/IAuthenticationService/BeginAuthSessionViaQR/v1"):
+            with STATE_LOCK:
+                NEXT_CLIENT_ID += 1
+                cid = NEXT_CLIENT_ID
+                POLL_COUNT = 0
+            req_id = base64.b64encode(f"duosteam-req-{cid}".encode("utf-8")).decode("ascii")
+            self._send_json({
+                "response": {
+                    "client_id": str(cid),
+                    "challenge_url": f"https://s.team/q/1/DUOSTEAM_MOCK_{cid}",
+                    "request_id": req_id,
+                    "interval": 0.5,
+                }
+            })
             return
 
-        if "/games" in parsed.path and "xml=1" in parsed.query:
-            items = "".join(
-                f"<game><appID>{g['appid']}</appID><name><![CDATA[{g['name']}]]></name>"
-                f"<hoursOnRecord>{g['playtime_forever']/60.0:.1f}</hoursOnRecord></game>"
-                for g in MOCK_GAMES
-            )
-            body = f"<?xml version='1.0' encoding='UTF-8'?><gamesList><games>{items}</games></gamesList>".encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/xml")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        if parsed.path.startswith("/IAuthenticationService/PollAuthSessionStatus/v1"):
+            with STATE_LOCK:
+                POLL_COUNT += 1
+                count = POLL_COUNT
+            if count < 2:
+                # First poll: waiting for mobile app approval
+                self._send_json({"response": {}})
+            else:
+                # Second poll: approved! Issue valid JWT refresh + access tokens
+                self._send_json({
+                    "response": {
+                        "account_name": MOCK_ACCOUNT,
+                        "refresh_token": make_mock_jwt(MOCK_STEAMID64, 30 * 86400),
+                        "access_token": make_mock_jwt(MOCK_STEAMID64, 86400),
+                    }
+                })
+            return
+
+        if parsed.path.startswith("/IAuthenticationService/GenerateAccessTokenForApp/v1"):
+            self._send_json({
+                "response": {
+                    "access_token": make_mock_jwt(MOCK_STEAMID64, 86400),
+                }
+            })
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path.startswith("/IPlayerService/GetOwnedGames/v1"):
+            self._send_json({"response": {"game_count": len(MOCK_GAMES), "games": MOCK_GAMES}})
+            return
+
+        if parsed.path.startswith("/ISteamUser/GetPlayerSummaries/v2"):
+            self._send_json({
+                "response": {
+                    "players": [
+                        {
+                            "steamid": MOCK_STEAMID64,
+                            "personaname": MOCK_PERSONA,
+                            "avatarmedium": "",
+                        }
+                    ]
+                }
+            })
             return
 
         if parsed.path.startswith("/cdn/"):

@@ -6,24 +6,32 @@
 #include "duo_screen_router.h"
 #include "duo_theme.h"
 #include "pc_input_bridge.h"
+#include "pe_inspector.h"
+#include "save_snapshotter.h"
 #include "steam_auth_depot.h"
 #include "steam_library.h"
 #include "steam_models.h"
 
+#include <QAbstractListModel>
+#include <QByteArray>
+#include <QCheckBox>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QPixmap>
 #include <QPointer>
 #include <QProcess>
+#include <QStyledItemDelegate>
 #include <QVector>
 #include <QWidget>
 
-class QCheckBox;
 class QComboBox;
 class QFrame;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
+class QListView;
 class QListWidget;
+class QPaintEvent;
 class QProgressBar;
 class QPushButton;
 class QStackedWidget;
@@ -41,6 +49,106 @@ namespace duosteam {
 
 class DuoSteamSelfTest;
 
+// ---------------------------------------------------------------------------
+// Custom Vector Toggle CheckBox (P2A):
+//   Checked (ON)   -> Vibrant blue rounded box (#2563EB/#3B82F6) + bold white checkmark (✓)
+//   Unchecked (OFF)-> Bordered dark/light box + bold red X (✕, #EF4444)
+//   44 px minimum touch height, HiDPI-crisp QPainterPath rendering, zero QSS indicator bugs.
+// ---------------------------------------------------------------------------
+class DuoToggleCheckBox : public QCheckBox {
+    Q_OBJECT
+public:
+    explicit DuoToggleCheckBox(const QString &text, QWidget *parent = nullptr);
+
+    void setLightMode(bool light);
+    bool isLightMode() const { return m_lightMode; }
+    QRect indicatorRect() const;
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    bool hitButton(const QPoint &pos) const override;
+
+private:
+    bool m_lightMode = false;
+};
+
+// ---------------------------------------------------------------------------
+// Crisp Native Vector QR Matrix Widget (P1A):
+//   Renders QrAuthChallenge via integer module scaling + 4-module white quiet zone.
+// ---------------------------------------------------------------------------
+class QrMatrixWidget : public QWidget {
+    Q_OBJECT
+public:
+    explicit QrMatrixWidget(QWidget *parent = nullptr);
+
+    void setChallenge(const QrAuthChallenge &challenge);
+    void clearChallenge(const QString &placeholderText = {});
+    bool hasMatrix() const { return m_challenge.hasMatrix(); }
+    const QrAuthChallenge &challenge() const { return m_challenge; }
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QrAuthChallenge m_challenge;
+    QString m_placeholderText;
+};
+
+// ---------------------------------------------------------------------------
+// Virtual Library Model & Delegate (P3A + P3B):
+//   Backed by indexed SQLite queryGames(), zero GUI-thread scaling or blur.
+// ---------------------------------------------------------------------------
+class SteamGameListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Role {
+        GameIdRole = Qt::UserRole + 1,
+        AppIdRole,
+        InstalledRole,
+        FavoriteRole,
+        CompatTierRole,
+        PlaytimeRole,
+        SummaryRole,
+    };
+
+    explicit SteamGameListModel(SteamLibrary *lib, QObject *parent = nullptr);
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+
+    void setGames(QVector<SteamGameEntry> games);
+    void clear();
+    const SteamGameEntry *gameAt(int row) const;
+    int rowForGameId(const QString &gameId) const;
+    void notifyArtworkReady(const QString &gameId);
+
+private:
+    SteamLibrary *m_lib = nullptr;
+    QVector<SteamGameEntry> m_games;
+    QHash<QString, int> m_idToRow;
+};
+
+class SteamGameItemDelegate : public QStyledItemDelegate {
+    Q_OBJECT
+public:
+    explicit SteamGameItemDelegate(SteamLibrary *lib, QObject *parent = nullptr);
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+
+private:
+    SteamLibrary *m_lib = nullptr;
+};
+
+// ---------------------------------------------------------------------------
+// SteamStageWindow (DSI-1 Top Screen 1200x675):
+//   Page 0: Hard Login Gate / Live Large QR Stage Card (ZERO internal content when signed out!)
+//   Page 1: Browse Hero Showcase (pre-baked 96x54 blurred hero + 250x375 cover, PE auto-profile)
+//   Page 2: Active Game Running Telemetry Overlay
+//   Page 3: OSK Dock Host (AppId::DuoSteam, restores previous page on undock!)
+// ---------------------------------------------------------------------------
 class SteamStageWindow : public QWidget {
     Q_OBJECT
     friend class DuoSteamSelfTest;
@@ -48,6 +156,13 @@ public:
     explicit SteamStageWindow(SteamLibrary *lib, QWidget *parent = nullptr);
 
     void applyTheme(duoshared::ThemeMode mode);
+
+    // Hard Login Gate & QR presentation (DSI-1)
+    void showLoginGate(bool qrActive, const QString &statusText = {}, int remainingSec = -1);
+    void setQrChallenge(const QrAuthChallenge &challenge, const QString &statusText, int remainingSec);
+    bool isShowingLoginGate() const;
+
+    // Unlocked Browse & Running states
     void showBrowseShowcase(const SteamGameEntry *game, int totalGames, int installedGames,
                             const SteamAccountState &acc, const QString &downloadSummary);
     void showRunningOverlay(const SteamGameEntry &game, const RuntimeTelemetry &tel, qint64 elapsedSec);
@@ -70,16 +185,26 @@ protected:
 private:
     void buildUi();
     QPixmap renderCoverPlaceholder(const SteamGameEntry *game, const QSize &sz) const;
-    QPixmap makeBlurredHeroBackdrop(const QPixmap &src) const;
 
     SteamLibrary *m_lib = nullptr;
     duoshared::ThemeMode m_themeMode = duoshared::ThemeMode::Amoled;
     QStackedWidget *m_rootStack = nullptr;
+    QPointer<QWidget> m_preOskPage;
 
-    // Page 0: Browse Hero Showcase
+    // Page 0: Hard QR Login Gate Stage Card
+    QWidget *m_gatePage = nullptr;
+    QStackedWidget *m_gateStageStack = nullptr;
+    QLabel *m_gatePromptLabel = nullptr;
+    QLabel *m_gateStatusLabel = nullptr;
+    QrMatrixWidget *m_stageQrWidget = nullptr;
+    QLabel *m_stageQrCountdownLabel = nullptr;
+    QLabel *m_stageQrStatusLabel = nullptr;
+
+    // Page 1: Browse Hero Showcase
     QWidget *m_browsePage = nullptr;
     QLabel *m_compatBadge = nullptr;
     QLabel *m_installBadge = nullptr;
+    QLabel *m_peProfileBadge = nullptr;
     QLabel *m_accountBadge = nullptr;
     QLabel *m_coverLabel = nullptr;
     QLabel *m_titleLabel = nullptr;
@@ -88,21 +213,24 @@ private:
     QLabel *m_notesLabel = nullptr;
     QLabel *m_footerHintLabel = nullptr;
 
-    // Page 1: Active Game Launching / Running Status Backdrop
+    // Page 2: Active Game Running Status Backdrop
     QWidget *m_runningPage = nullptr;
     QLabel *m_runTitleLabel = nullptr;
     QLabel *m_runBackendLabel = nullptr;
     QLabel *m_runTelemetryLabel = nullptr;
     QLabel *m_runHintLabel = nullptr;
 
-    // Page 2: Interactive OSK Dock Host
+    // Page 3: Interactive OSK Dock Host (AppId::DuoSteam)
     duoshared::DuoOskDockHost *m_oskDock = nullptr;
     duoshared::DuoToastPill *m_toast = nullptr;
 
     QString m_currentGameId;
-    QPixmap m_blurredHero;
+    QPixmap m_heroBackdrop;
 };
 
+// ---------------------------------------------------------------------------
+// SteamDeckWindow (DP-1 Bottom Screen — strictly inside 800x520 zero-clipping!)
+// ---------------------------------------------------------------------------
 class SteamDeckWindow : public QWidget {
     Q_OBJECT
     friend class DuoSteamSelfTest;
@@ -111,7 +239,8 @@ public:
         TabLibrary = 0,
         TabTuning = 1,
         TabDownloads = 2,
-        TabAccount = 3,
+        TabSettings = 3,
+        TabAccount = 3, // Back-compat alias
         TabInGameTelemetry = 4,
         TabInGameTrackpad = 5,
     };
@@ -122,19 +251,22 @@ public:
                              QWidget *parent = nullptr);
     ~SteamDeckWindow() override;
 
-    // Builds the exact CLI invocation for /usr/local/bin/duosteam-run
+    // Builds the exact CLI invocation for /usr/local/bin/duosteam-run v2.0.0
     static QStringList buildRunnerArguments(const SteamGameEntry &game,
                                             const DuoSteamConfig &cfg,
-                                            const QString &telemetryFilePath);
+                                            const QString &telemetryFilePath,
+                                            const SteamAccountState &acc = {});
 
     void launchGame(const SteamGameEntry &game);
     void forceExitGame();
     bool isGameRunning() const;
+    bool isLockedBehindLoginGate() const;
     void setActiveTab(DeckTab tab);
 
-    // Exposes live bridge & dark trackpad for selftest verification
+    // Exposes live bridge, dark trackpad & diagnostic log buffer for selftests
     PcInputBridge *inputBridge() const { return m_inputBridge; }
     duoshared::DuoDarkTrackpadOverlay *darkTrackpad() const { return m_darkTrackpad; }
+    QString recentLaunchLogs() const;
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -150,34 +282,63 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    void buildUi();
+    void buildRootShell();
+    QWidget *createLoginGatePane();
+    void ensureMainShellBuilt();
+    void ensureTabBuilt(DeckTab tab);
     QWidget *createLibraryPane();
     QWidget *createTuningPane();
     QWidget *createDownloadsPane();
-    QWidget *createAccountPane();
+    QWidget *createSettingsPane();
     QWidget *createInGameTelemetryPane();
     QWidget *createInGameTrackpadPane();
 
+    // Auth Gate lifecycle
+    void syncAuthGateState(bool triggerPostLoginSync = false);
+    void startQrSignInFlow();
+    void cancelQrSignInFlow();
+    void updateQrCountdown();
+    void handleSignOutCleanup();
+
+    // Theme & Config
     void applyThemeAll();
+    void syncConfigBehaviorOnly();
     void updateHeaderMode();
+
+    // Library & Viewport Art
     void refreshLibraryList();
-    void refreshTuningFields();
-    void refreshDownloadsList();
-    void refreshAccountUi();
+    void requestVisibleRowArtwork();
     void onSelectedGameChanged();
+    void updateTelemetryTimerGating();
+
+    // Tuning, PE Auto-Profile & Save Snapshots
+    void refreshTuningFields();
     void saveCurrentTuningFromUi(bool launchAfter);
+    void refreshSnapshotStatusForSelected();
+    void triggerSaveSnapshotAsync(const SteamGameEntry &game, const QString &reason, bool showToastOnDone);
+    void showLogsDialog();
+
+    // Downloads & Settings
+    void refreshDownloadsList();
+    void refreshSettingsUi();
+
+    // Telemetry, Hardware Controls & OSK
     void updateLiveTelemetry();
     RuntimeTelemetry sampleSystemTelemetry() const;
     void applyDynamicFpsCap(FpsCap cap);
     void readTopScreenBrightness();
     void writeTopScreenBrightness(int percent);
-    void readSystemVolume();
+    void readSystemVolumeAsync();
     void writeSystemVolume(int percent);
     void resetInGameIdleTimer();
     void activateDarkTrackpad();
     void onOskVisibilityChanged(bool open);
     void updateHeaderClock();
     void toggleGamemodeHelper(bool on);
+    void releaseHeldInputsSafely();
+    void appendLogRing(const QByteArray &chunk);
+    void persistLastLogFile(const QString &gameId) const;
+    void prewarmPrefixIfEnabled(const SteamGameEntry &game);
 
     SteamLibrary *m_lib = nullptr;
     SteamAuthDepotManager *m_authDepot = nullptr;
@@ -188,42 +349,80 @@ private:
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     duoshared::DuoDarkTrackpadOverlay *m_darkTrackpad = nullptr;
 
-    // Root deck stack: 0 = Live Deck Content, 1 = OSK Placeholder while Deck docked on DSI-1
+    // Root deck stack: 0 = Live Deck Container, 1 = OSK Placeholder while Deck docked on DSI-1
     QStackedWidget *m_outerStack = nullptr;
     QVBoxLayout *m_deckContainerLayout = nullptr;
     QWidget *m_deckContainer = nullptr;
     QWidget *m_deckRoot = nullptr;
     duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
 
+    // Hard Login Gate Stack inside m_deckRoot:
+    //   Page 0: m_loginGatePage (100% QR-only gate, ZERO tabs/header)
+    //   Page 1: m_mainShellPage (DuoHeaderBar + lazy tab stack)
+    QStackedWidget *m_authStack = nullptr;
+    QWidget *m_loginGatePage = nullptr;
+    QStackedWidget *m_gateSubStack = nullptr;
+    QLabel *m_gateDescLabel = nullptr;
+    QLabel *m_gateStatusLabel = nullptr;
+    QPushButton *m_showQrBtn = nullptr;
+    QPushButton *m_gateQuitBtn = nullptr;
+    QrMatrixWidget *m_deckQrWidget = nullptr;
+    QLabel *m_deckQrStatusLabel = nullptr;
+    QLabel *m_deckQrCountdownLabel = nullptr;
+    QPushButton *m_refreshQrBtn = nullptr;
+    QPushButton *m_cancelQrBtn = nullptr;
+    QTimer *m_qrCountdownTimer = nullptr;
+    qint64 m_qrExpiresAtEpochMs = 0;
+
+    // Main Unlocked Shell (lazily built!)
+    QWidget *m_mainShellPage = nullptr;
     duoshared::DuoHeaderBar *m_header = nullptr;
     QStackedWidget *m_tabStack = nullptr;
+    bool m_mainShellBuilt = false;
+    bool m_tabBuilt[6] = {false, false, false, false, false, false};
+    QWidget *m_tabPlaceholders[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    bool m_initialScanTriggered = false;
 
-    // Tab 0: Library
+    // Tab 0: Virtual Library
     QPushButton *m_filterAllBtn = nullptr;
     QPushButton *m_filterInstalledBtn = nullptr;
     QPushButton *m_filterFavsBtn = nullptr;
     QPushButton *m_filterLocalBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    QTimer *m_searchDebounceTimer = nullptr;
+    QTimer *m_artViewportTimer = nullptr;
     QPushButton *m_addExeBtn = nullptr;
-    QListWidget *m_gameList = nullptr;
+    QListView *m_gameView = nullptr;
+    SteamGameListModel *m_gameModel = nullptr;
+    SteamGameItemDelegate *m_gameDelegate = nullptr;
     QPushButton *m_primaryActionBtn = nullptr;
     QPushButton *m_tuneJumpBtn = nullptr;
     QPushButton *m_favBtn = nullptr;
     QLabel *m_libraryStatusLabel = nullptr;
     QString m_activeFilter = QStringLiteral("all");
-    QVector<SteamGameEntry> m_visibleGames;
     QString m_selectedGameId;
 
-    // Tab 1: Per-Game Tuning
+    // Tab 1: Per-Game Tuning & Detail
     QLabel *m_tuningHeaderLabel = nullptr;
+    QLabel *m_tuningPePill = nullptr;
+    QPushButton *m_verifyGameBtn = nullptr;
+    QPushButton *m_viewLogsBtn = nullptr;
     QComboBox *m_cpuCombo = nullptr;
+    QLabel *m_cpuLockedLabel = nullptr;
     QComboBox *m_gpuCombo = nullptr;
     QComboBox *m_resCombo = nullptr;
     QComboBox *m_fpsCombo = nullptr;
     QComboBox *m_steamModeCombo = nullptr;
+    QComboBox *m_exeCombo = nullptr;
     QLineEdit *m_launchArgsEdit = nullptr;
-    QCheckBox *m_a73PinCheck = nullptr;
-    QCheckBox *m_shaderCacheCheck = nullptr;
+    QLineEdit *m_envVarsEdit = nullptr;
+    DuoToggleCheckBox *m_a73PinCheck = nullptr;
+    DuoToggleCheckBox *m_shaderCacheCheck = nullptr;
+    DuoToggleCheckBox *m_mangohudCheck = nullptr;
+    DuoToggleCheckBox *m_steamlessCheck = nullptr;
+    QLabel *m_snapshotStatusLabel = nullptr;
+    QPushButton *m_snapshotNowBtn = nullptr;
+    QPushButton *m_restoreSnapBtn = nullptr;
     QLabel *m_prefixInfoLabel = nullptr;
     QPushButton *m_saveTuningBtn = nullptr;
     QPushButton *m_saveLaunchBtn = nullptr;
@@ -239,24 +438,25 @@ private:
     QPushButton *m_dlCancelBtn = nullptr;
     QPushButton *m_dlClearBtn = nullptr;
 
-    // Tab 3: Steam Account & Settings
-    QLabel *m_authStatePill = nullptr;
-    QLineEdit *m_userEdit = nullptr;
-    QLineEdit *m_passEdit = nullptr;
-    QLineEdit *m_steamIdEdit = nullptr;
-    QLineEdit *m_apiKeyEdit = nullptr;
-    QLineEdit *m_guardCodeEdit = nullptr;
-    QPushButton *m_signInBtn = nullptr;
-    QPushButton *m_qrAuthBtn = nullptr;
-    QPushButton *m_submitGuardBtn = nullptr;
+    // Tab 3: Settings & Session (ZERO password / 2FA / WebAPI inputs!)
+    QLabel *m_sessionPersonaLabel = nullptr;
+    QLabel *m_sessionStatusPill = nullptr;
     QPushButton *m_syncLibBtn = nullptr;
-    QPushButton *m_signOutBtn = nullptr;
-    QLabel *m_authPromptLabel = nullptr;
-    QCheckBox *m_autoSleepCheck = nullptr;
-    QCheckBox *m_hapticsCheck = nullptr;
-    QCheckBox *m_gamemodeCheck = nullptr;
     QPushButton *m_scanFolderBtn = nullptr;
-    QPushButton *m_accountOskBtn = nullptr;
+    QPushButton *m_signOutBtn = nullptr;
+    QComboBox *m_sdRootCombo = nullptr;
+    QLabel *m_storageFreeLabel = nullptr;
+    DuoToggleCheckBox *m_useSdCheck = nullptr;
+    duoshared::TouchSlider *m_settingsBrightSlider = nullptr;
+    QLabel *m_settingsBrightVal = nullptr;
+    QPushButton *m_themeToggleBtn = nullptr;
+    DuoToggleCheckBox *m_autoSleepCheck = nullptr;
+    QComboBox *m_autoSleepSecCombo = nullptr;
+    DuoToggleCheckBox *m_hapticsCheck = nullptr;
+    DuoToggleCheckBox *m_gamemodeCheck = nullptr;
+    DuoToggleCheckBox *m_autoSnapshotCheck = nullptr;
+    DuoToggleCheckBox *m_prewarmCheck = nullptr;
+    QPushButton *m_settingsOskBtn = nullptr;
 
     // Tab 4: In-Game Telemetry & Tuning
     QLabel *m_telFpsVal = nullptr;
@@ -273,6 +473,7 @@ private:
     duoshared::TouchSlider *m_volSlider = nullptr;
     QLabel *m_volValLabel = nullptr;
     QLabel *m_activeGameBanner = nullptr;
+    QPushButton *m_telLogsBtn = nullptr;
     QPushButton *m_darkTrackpadBtn = nullptr;
     QPushButton *m_jumpTrackpadBtn = nullptr;
     QPushButton *m_forceExitBtn = nullptr;
@@ -280,20 +481,32 @@ private:
     // Tab 5: In-Game Trackpad & Hotkey Macros
     PcTrackpadWidget *m_trackpadWidget = nullptr;
     QPushButton *m_lClickBtn = nullptr;
+    QPushButton *m_mClickBtn = nullptr;
     QPushButton *m_rClickBtn = nullptr;
     QLabel *m_uinputStatusLabel = nullptr;
+    QStackedWidget *m_macroPages = nullptr;
+    QPushButton *m_macroPageToggleBtn = nullptr;
     QVector<QPushButton *> m_macroButtons;
     QLabel *m_macroFeedbackLabel = nullptr;
     QPushButton *m_trackpadDarkBtn = nullptr;
 
-    // Active game process & timers
+    // Active game process, PGID, 64 KB diagnostic ring buffer & timers
     QPointer<QProcess> m_gameProc;
+    QPointer<QProcess> m_volQueryProc;
+    qint64 m_runningGamePid = 0;
+    bool m_gamemodeActiveByUs = false;
+    bool m_forceExitRequested = false;
     SteamGameEntry m_runningGame;
+    QString m_runningPrefixDir;
+    QByteArray m_logRingBuffer;
     QString m_liveTelemetryFile;
     QElapsedTimer m_sessionTimer;
     QTimer *m_telemetryTimer = nullptr;
     QTimer *m_clockTimer = nullptr;
     QTimer *m_idleDarkTimer = nullptr;
+    double m_darkScrollAccum = 0.0;
+    int m_cachedBrightnessPct = 75;
+    int m_cachedVolumePct = 70;
     bool m_dualScreen = true;
 };
 

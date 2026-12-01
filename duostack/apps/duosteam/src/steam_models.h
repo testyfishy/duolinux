@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSize>
@@ -40,6 +41,7 @@ enum class FpsCap {
 enum class SteamMode {
     LowRamShim = 0,
     RealSteam = 1,
+    None = 2,
 };
 
 enum class CompatTier {
@@ -48,6 +50,120 @@ enum class CompatTier {
     Experimental = 2,
     LocalExe = 3,
 };
+
+enum class PeArch {
+    Unknown = 0,
+    X86 = 1,
+    X64 = 2,
+    ARM64 = 3,
+    ARM64EC = 4,
+    LinuxElfX64 = 5,
+    LinuxElfArm64 = 6,
+    LinuxElfX86 = 7,
+};
+
+enum GraphicsApiFlag : quint32 {
+    GfxNone = 0u,
+    GfxD3D8 = 1u << 0,
+    GfxD3D9 = 1u << 1,
+    GfxD3D10 = 1u << 2,
+    GfxD3D11 = 1u << 3,
+    GfxD3D12 = 1u << 4,
+    GfxVulkan = 1u << 5,
+    GfxOpenGL = 1u << 6,
+    GfxDirectDraw = 1u << 7,
+};
+
+enum class GameEngineKind {
+    Unknown = 0,
+    Unity = 1,
+    Unreal = 2,
+    Godot = 3,
+    RpgMaker = 4,
+    DotNetXna = 5,
+    Source = 6,
+};
+
+inline QString peArchKey(PeArch a) {
+    switch (a) {
+    case PeArch::X86: return QStringLiteral("x86");
+    case PeArch::X64: return QStringLiteral("x64");
+    case PeArch::ARM64: return QStringLiteral("arm64");
+    case PeArch::ARM64EC: return QStringLiteral("arm64ec");
+    case PeArch::LinuxElfX64: return QStringLiteral("elf-x64");
+    case PeArch::LinuxElfArm64: return QStringLiteral("elf-arm64");
+    case PeArch::LinuxElfX86: return QStringLiteral("elf-x86");
+    case PeArch::Unknown: break;
+    }
+    return QStringLiteral("unknown");
+}
+
+inline QString peArchLabel(PeArch a) {
+    switch (a) {
+    case PeArch::X86: return QStringLiteral("Win32 (x86)");
+    case PeArch::X64: return QStringLiteral("Win64 (x86_64)");
+    case PeArch::ARM64: return QStringLiteral("Win64 (ARM64)");
+    case PeArch::ARM64EC: return QStringLiteral("Win64 (ARM64EC)");
+    case PeArch::LinuxElfX64: return QStringLiteral("Linux ELF (x86_64)");
+    case PeArch::LinuxElfArm64: return QStringLiteral("Linux Native (ARM64)");
+    case PeArch::LinuxElfX86: return QStringLiteral("Linux ELF (x86)");
+    case PeArch::Unknown: break;
+    }
+    return QStringLiteral("Unknown");
+}
+
+inline PeArch parsePeArch(const QString &s) {
+    const QString low = s.trimmed().toLower();
+    if (low == QLatin1String("x86")) return PeArch::X86;
+    if (low == QLatin1String("x64") || low == QLatin1String("x86_64")) return PeArch::X64;
+    if (low == QLatin1String("arm64")) return PeArch::ARM64;
+    if (low == QLatin1String("arm64ec")) return PeArch::ARM64EC;
+    if (low == QLatin1String("elf-x64")) return PeArch::LinuxElfX64;
+    if (low == QLatin1String("elf-arm64")) return PeArch::LinuxElfArm64;
+    if (low == QLatin1String("elf-x86")) return PeArch::LinuxElfX86;
+    return PeArch::Unknown;
+}
+
+inline bool isWin64Arch(PeArch a) {
+    return a == PeArch::X64 || a == PeArch::ARM64EC || a == PeArch::ARM64;
+}
+
+inline QString gameEngineKey(GameEngineKind e) {
+    switch (e) {
+    case GameEngineKind::Unity: return QStringLiteral("unity");
+    case GameEngineKind::Unreal: return QStringLiteral("unreal");
+    case GameEngineKind::Godot: return QStringLiteral("godot");
+    case GameEngineKind::RpgMaker: return QStringLiteral("rpgmaker");
+    case GameEngineKind::DotNetXna: return QStringLiteral("dotnet");
+    case GameEngineKind::Source: return QStringLiteral("source");
+    case GameEngineKind::Unknown: break;
+    }
+    return QStringLiteral("unknown");
+}
+
+inline QString gameEngineLabel(GameEngineKind e) {
+    switch (e) {
+    case GameEngineKind::Unity: return QStringLiteral("Unity");
+    case GameEngineKind::Unreal: return QStringLiteral("Unreal Engine");
+    case GameEngineKind::Godot: return QStringLiteral("Godot");
+    case GameEngineKind::RpgMaker: return QStringLiteral("RPG Maker");
+    case GameEngineKind::DotNetXna: return QStringLiteral(".NET / XNA");
+    case GameEngineKind::Source: return QStringLiteral("Source Engine");
+    case GameEngineKind::Unknown: break;
+    }
+    return QStringLiteral("Custom");
+}
+
+inline GameEngineKind parseGameEngine(const QString &s) {
+    const QString low = s.trimmed().toLower();
+    if (low == QLatin1String("unity")) return GameEngineKind::Unity;
+    if (low == QLatin1String("unreal")) return GameEngineKind::Unreal;
+    if (low == QLatin1String("godot")) return GameEngineKind::Godot;
+    if (low == QLatin1String("rpgmaker")) return GameEngineKind::RpgMaker;
+    if (low == QLatin1String("dotnet")) return GameEngineKind::DotNetXna;
+    if (low == QLatin1String("source")) return GameEngineKind::Source;
+    return GameEngineKind::Unknown;
+}
 
 inline QString cpuBackendKey(CpuBackend b) {
     switch (b) {
@@ -60,18 +176,29 @@ inline QString cpuBackendKey(CpuBackend b) {
 
 inline QString cpuBackendLabel(CpuBackend b) {
     switch (b) {
-    case CpuBackend::Box64Tuned: return QStringLiteral("Box64 Tuned (SM6125)");
-    case CpuBackend::Box64Safe: return QStringLiteral("Box64 Safe");
-    case CpuBackend::FexEmu: return QStringLiteral("FEX-Emu (Hangover)");
+    case CpuBackend::Box64Tuned: return QStringLiteral("Box64 Tuned (Win32 / Linux x64)");
+    case CpuBackend::Box64Safe: return QStringLiteral("Box64 Safe (Win32 / Linux x64)");
+    case CpuBackend::FexEmu: return QStringLiteral("FEX ARM64EC (Hangover)");
     }
-    return QStringLiteral("Box64 Tuned (SM6125)");
+    return QStringLiteral("Box64 Tuned (Win32 / Linux x64)");
+}
+
+// Empirically on Hangover 11.16, all 64-bit Windows PE binaries run via HODLL64=libarm64ecfex.dll
+// (BOX64_* flags are ignored). Use this helper so Win64 titles transparently label FEX ARM64EC.
+inline QString cpuBackendLabelForArch(CpuBackend b, PeArch arch) {
+    if (arch == PeArch::X64 || arch == PeArch::ARM64EC)
+        return QStringLiteral("FEX ARM64EC (Hangover)");
+    if (arch == PeArch::ARM64 || arch == PeArch::LinuxElfArm64)
+        return QStringLiteral("Native ARM64");
+    return cpuBackendLabel(b);
 }
 
 inline CpuBackend parseCpuBackend(const QString &s) {
     const QString low = s.trimmed().toLower();
     if (low == QLatin1String("box64-safe") || low == QLatin1String("safe"))
         return CpuBackend::Box64Safe;
-    if (low == QLatin1String("fex") || low == QLatin1String("fex-emu") || low == QLatin1String("hangover-fex"))
+    if (low == QLatin1String("fex") || low == QLatin1String("fex-emu") ||
+        low == QLatin1String("hangover-fex") || low == QLatin1String("fex-arm64ec"))
         return CpuBackend::FexEmu;
     return CpuBackend::Box64Tuned;
 }
@@ -176,17 +303,29 @@ inline FpsCap parseFpsCap(int v) {
 }
 
 inline QString steamModeKey(SteamMode m) {
-    return (m == SteamMode::RealSteam) ? QStringLiteral("real") : QStringLiteral("shim");
+    switch (m) {
+    case SteamMode::RealSteam: return QStringLiteral("real");
+    case SteamMode::None: return QStringLiteral("none");
+    case SteamMode::LowRamShim: break;
+    }
+    return QStringLiteral("shim");
 }
 
 inline QString steamModeLabel(SteamMode m) {
-    return (m == SteamMode::RealSteam) ? QStringLiteral("Real Steam Fallback") : QStringLiteral("Low-RAM Steam Shim");
+    switch (m) {
+    case SteamMode::RealSteam: return QStringLiteral("Real Steam Fallback");
+    case SteamMode::None: return QStringLiteral("None (DRM-Free)");
+    case SteamMode::LowRamShim: break;
+    }
+    return QStringLiteral("Low-RAM Steam Shim (gbe_fork)");
 }
 
 inline SteamMode parseSteamMode(const QString &s) {
     const QString low = s.trimmed().toLower();
     if (low.contains(QLatin1String("real")))
         return SteamMode::RealSteam;
+    if (low == QLatin1String("none") || low == QLatin1String("drm-free"))
+        return SteamMode::None;
     return SteamMode::LowRamShim;
 }
 
@@ -228,6 +367,154 @@ inline CompatTier parseCompatTier(const QString &s) {
     return CompatTier::Playable;
 }
 
+// ---------------------------------------------------------------------------
+// Native QR Auth Challenge (Steam IAuthenticationService + libqrencode matrix)
+// ---------------------------------------------------------------------------
+struct QrAuthChallenge {
+    QString challengeUrl;
+    int qrWidth = 0;
+    QByteArray qrModules; // qrWidth * qrWidth bytes: 1 = dark module, 0 = light module
+    quint64 clientId = 0;
+    QByteArray requestId;
+    double pollIntervalSec = 5.0;
+    qint64 createdAtEpochMs = 0;
+    qint64 expiresAtEpochMs = 0;
+
+    bool hasMatrix() const {
+        return qrWidth > 0 && qrModules.size() >= qrWidth * qrWidth;
+    }
+
+    bool isDarkModule(int x, int y) const {
+        if (x < 0 || y < 0 || x >= qrWidth || y >= qrWidth)
+            return false;
+        const int idx = y * qrWidth + x;
+        return idx < qrModules.size() && qrModules.at(idx) != 0;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Static PE32 / PE32+ / ELF Binary Inspection Profile (P7A / P7B)
+// ---------------------------------------------------------------------------
+struct PeBinaryProfile {
+    QString filePath;
+    bool valid = false;
+    PeArch arch = PeArch::Unknown;
+    quint32 graphicsApiMask = GfxNone;
+    QStringList detectedGraphicsApis;
+    QStringList importedDlls;
+    bool isDotNet = false;
+    bool hasSteamApi = false;
+    bool hasSteamStubBind = false; // .bind PE section -> Steamless unpackable
+    bool isConsole = false;        // Subsystem == CUI (3) vs GUI (2)
+    GameEngineKind engine = GameEngineKind::Unknown;
+    CpuBackend recommendedCpu = CpuBackend::Box64Tuned;
+    GraphicsBackend recommendedGpu = GraphicsBackend::DxvkSarek;
+    SteamMode recommendedSteamMode = SteamMode::LowRamShim;
+    qint64 fileSizeBytes = 0;
+    int candidateScore = 0;
+
+    QString summaryString() const {
+        QStringList parts;
+        parts << peArchLabel(arch);
+        if (!detectedGraphicsApis.isEmpty())
+            parts << detectedGraphicsApis.join(QLatin1Char('/'));
+        if (engine != GameEngineKind::Unknown)
+            parts << gameEngineLabel(engine);
+        if (isDotNet)
+            parts << QStringLiteral(".NET CLR");
+        if (hasSteamStubBind)
+            parts << QStringLiteral("SteamStub (.bind)");
+        return parts.join(QStringLiteral(" · "));
+    }
+
+    QJsonObject toJson() const {
+        QJsonObject o;
+        o.insert(QStringLiteral("filePath"), filePath);
+        o.insert(QStringLiteral("valid"), valid);
+        o.insert(QStringLiteral("arch"), peArchKey(arch));
+        o.insert(QStringLiteral("graphicsApiMask"), static_cast<qint64>(graphicsApiMask));
+        o.insert(QStringLiteral("detectedGraphicsApis"), QJsonArray::fromStringList(detectedGraphicsApis));
+        o.insert(QStringLiteral("importedDlls"), QJsonArray::fromStringList(importedDlls));
+        o.insert(QStringLiteral("isDotNet"), isDotNet);
+        o.insert(QStringLiteral("hasSteamApi"), hasSteamApi);
+        o.insert(QStringLiteral("hasSteamStubBind"), hasSteamStubBind);
+        o.insert(QStringLiteral("isConsole"), isConsole);
+        o.insert(QStringLiteral("engine"), gameEngineKey(engine));
+        o.insert(QStringLiteral("recommendedCpu"), cpuBackendKey(recommendedCpu));
+        o.insert(QStringLiteral("recommendedGpu"), graphicsBackendKey(recommendedGpu));
+        o.insert(QStringLiteral("recommendedSteamMode"), steamModeKey(recommendedSteamMode));
+        o.insert(QStringLiteral("fileSizeBytes"), fileSizeBytes);
+        o.insert(QStringLiteral("candidateScore"), candidateScore);
+        return o;
+    }
+
+    static PeBinaryProfile fromJson(const QJsonObject &o) {
+        PeBinaryProfile p;
+        p.filePath = o.value(QStringLiteral("filePath")).toString();
+        p.valid = o.value(QStringLiteral("valid")).toBool(false);
+        p.arch = parsePeArch(o.value(QStringLiteral("arch")).toString());
+        p.graphicsApiMask = static_cast<quint32>(o.value(QStringLiteral("graphicsApiMask")).toVariant().toULongLong());
+        for (const QJsonValue &v : o.value(QStringLiteral("detectedGraphicsApis")).toArray())
+            p.detectedGraphicsApis.append(v.toString());
+        for (const QJsonValue &v : o.value(QStringLiteral("importedDlls")).toArray())
+            p.importedDlls.append(v.toString());
+        p.isDotNet = o.value(QStringLiteral("isDotNet")).toBool(false);
+        p.hasSteamApi = o.value(QStringLiteral("hasSteamApi")).toBool(false);
+        p.hasSteamStubBind = o.value(QStringLiteral("hasSteamStubBind")).toBool(false);
+        p.isConsole = o.value(QStringLiteral("isConsole")).toBool(false);
+        p.engine = parseGameEngine(o.value(QStringLiteral("engine")).toString());
+        p.recommendedCpu = parseCpuBackend(o.value(QStringLiteral("recommendedCpu")).toString());
+        p.recommendedGpu = parseGraphicsBackend(o.value(QStringLiteral("recommendedGpu")).toString());
+        p.recommendedSteamMode = parseSteamMode(o.value(QStringLiteral("recommendedSteamMode")).toString());
+        p.fileSizeBytes = o.value(QStringLiteral("fileSizeBytes")).toVariant().toLongLong();
+        p.candidateScore = o.value(QStringLiteral("candidateScore")).toInt(0);
+        return p;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Content-Addressed Zstd Save Snapshot Metadata (P9B)
+// ---------------------------------------------------------------------------
+struct SaveSnapshotMeta {
+    QString snapshotId;
+    QString gameId;
+    quint32 appId = 0;
+    QString archivePath;
+    qint64 createdEpochMs = 0;
+    qint64 sizeBytes = 0;
+    qint64 rawBytes = 0;
+    QString sha256;
+    QString reason; // "pre-launch", "post-exit", "manual"
+
+    QJsonObject toJson() const {
+        QJsonObject o;
+        o.insert(QStringLiteral("snapshotId"), snapshotId);
+        o.insert(QStringLiteral("gameId"), gameId);
+        o.insert(QStringLiteral("appId"), static_cast<qint64>(appId));
+        o.insert(QStringLiteral("archivePath"), archivePath);
+        o.insert(QStringLiteral("createdEpochMs"), createdEpochMs);
+        o.insert(QStringLiteral("sizeBytes"), sizeBytes);
+        o.insert(QStringLiteral("rawBytes"), rawBytes);
+        o.insert(QStringLiteral("sha256"), sha256);
+        o.insert(QStringLiteral("reason"), reason);
+        return o;
+    }
+
+    static SaveSnapshotMeta fromJson(const QJsonObject &o) {
+        SaveSnapshotMeta m;
+        m.snapshotId = o.value(QStringLiteral("snapshotId")).toString();
+        m.gameId = o.value(QStringLiteral("gameId")).toString();
+        m.appId = static_cast<quint32>(o.value(QStringLiteral("appId")).toVariant().toULongLong());
+        m.archivePath = o.value(QStringLiteral("archivePath")).toString();
+        m.createdEpochMs = o.value(QStringLiteral("createdEpochMs")).toVariant().toLongLong();
+        m.sizeBytes = o.value(QStringLiteral("sizeBytes")).toVariant().toLongLong();
+        m.rawBytes = o.value(QStringLiteral("rawBytes")).toVariant().toLongLong();
+        m.sha256 = o.value(QStringLiteral("sha256")).toString();
+        m.reason = o.value(QStringLiteral("reason")).toString();
+        return m;
+    }
+};
+
 struct GameLaunchConfig {
     CpuBackend cpuBackend = CpuBackend::Box64Tuned;
     GraphicsBackend graphicsBackend = GraphicsBackend::DxvkSarek;
@@ -236,9 +523,13 @@ struct GameLaunchConfig {
     SteamMode steamMode = SteamMode::LowRamShim;
     bool pinA73BigCores = true;
     bool shaderDynarecCache = true;
+    bool mangohudEnabled = true;
+    bool autoUnpackSteamless = true;
+    QString tuDebugFlags = QStringLiteral("noconform");
     QString customLaunchArgs;
     QString customEnvVars;
     QString prefixDir;
+    PeArch detectedArch = PeArch::Unknown;
 
     QJsonObject toJson() const {
         QJsonObject o;
@@ -249,9 +540,13 @@ struct GameLaunchConfig {
         o.insert(QStringLiteral("steamMode"), steamModeKey(steamMode));
         o.insert(QStringLiteral("pinA73BigCores"), pinA73BigCores);
         o.insert(QStringLiteral("shaderDynarecCache"), shaderDynarecCache);
+        o.insert(QStringLiteral("mangohudEnabled"), mangohudEnabled);
+        o.insert(QStringLiteral("autoUnpackSteamless"), autoUnpackSteamless);
+        o.insert(QStringLiteral("tuDebugFlags"), tuDebugFlags);
         o.insert(QStringLiteral("customLaunchArgs"), customLaunchArgs);
         o.insert(QStringLiteral("customEnvVars"), customEnvVars);
         o.insert(QStringLiteral("prefixDir"), prefixDir);
+        o.insert(QStringLiteral("detectedArch"), peArchKey(detectedArch));
         return o;
     }
 
@@ -269,15 +564,21 @@ struct GameLaunchConfig {
             c.steamMode = parseSteamMode(o.value(QStringLiteral("steamMode")).toString());
         c.pinA73BigCores = o.value(QStringLiteral("pinA73BigCores")).toBool(true);
         c.shaderDynarecCache = o.value(QStringLiteral("shaderDynarecCache")).toBool(true);
+        c.mangohudEnabled = o.value(QStringLiteral("mangohudEnabled")).toBool(true);
+        c.autoUnpackSteamless = o.value(QStringLiteral("autoUnpackSteamless")).toBool(true);
+        if (o.contains(QStringLiteral("tuDebugFlags")))
+            c.tuDebugFlags = o.value(QStringLiteral("tuDebugFlags")).toString(QStringLiteral("noconform"));
         c.customLaunchArgs = o.value(QStringLiteral("customLaunchArgs")).toString();
         c.customEnvVars = o.value(QStringLiteral("customEnvVars")).toString();
         c.prefixDir = o.value(QStringLiteral("prefixDir")).toString();
+        if (o.contains(QStringLiteral("detectedArch")))
+            c.detectedArch = parsePeArch(o.value(QStringLiteral("detectedArch")).toString());
         return c;
     }
 
     QString summaryString() const {
         return QStringLiteral("%1 · %2 · %3 · %4%5")
-            .arg(cpuBackendLabel(cpuBackend),
+            .arg(cpuBackendLabelForArch(cpuBackend, detectedArch),
                  graphicsBackendLabel(graphicsBackend),
                  resolutionKey(resolution),
                  fpsCapLabel(fpsCap),
@@ -291,6 +592,7 @@ struct SteamGameEntry {
     QString title;
     QString installDir;
     QString exePath;
+    QStringList candidateExes;
     bool installed = false;
     bool favorite = false;
     bool isLocalExe = false;
@@ -303,6 +605,7 @@ struct SteamGameEntry {
     QString heroArtUrl;
     QString boxArtPath;
     QString heroArtPath;
+    PeBinaryProfile binaryProfile;
     GameLaunchConfig launchCfg;
 
     QJsonObject toJson() const {
@@ -312,6 +615,7 @@ struct SteamGameEntry {
         o.insert(QStringLiteral("title"), title);
         o.insert(QStringLiteral("installDir"), installDir);
         o.insert(QStringLiteral("exePath"), exePath);
+        o.insert(QStringLiteral("candidateExes"), QJsonArray::fromStringList(candidateExes));
         o.insert(QStringLiteral("installed"), installed);
         o.insert(QStringLiteral("favorite"), favorite);
         o.insert(QStringLiteral("isLocalExe"), isLocalExe);
@@ -324,6 +628,8 @@ struct SteamGameEntry {
         o.insert(QStringLiteral("heroArtUrl"), heroArtUrl);
         o.insert(QStringLiteral("boxArtPath"), boxArtPath);
         o.insert(QStringLiteral("heroArtPath"), heroArtPath);
+        if (binaryProfile.valid)
+            o.insert(QStringLiteral("binaryProfile"), binaryProfile.toJson());
         o.insert(QStringLiteral("launchCfg"), launchCfg.toJson());
         return o;
     }
@@ -335,6 +641,8 @@ struct SteamGameEntry {
         g.title = o.value(QStringLiteral("title")).toString();
         g.installDir = o.value(QStringLiteral("installDir")).toString();
         g.exePath = o.value(QStringLiteral("exePath")).toString();
+        for (const QJsonValue &v : o.value(QStringLiteral("candidateExes")).toArray())
+            g.candidateExes.append(v.toString());
         g.installed = o.value(QStringLiteral("installed")).toBool(false);
         g.favorite = o.value(QStringLiteral("favorite")).toBool(false);
         g.isLocalExe = o.value(QStringLiteral("isLocalExe")).toBool(false);
@@ -347,57 +655,93 @@ struct SteamGameEntry {
         g.heroArtUrl = o.value(QStringLiteral("heroArtUrl")).toString();
         g.boxArtPath = o.value(QStringLiteral("boxArtPath")).toString();
         g.heroArtPath = o.value(QStringLiteral("heroArtPath")).toString();
+        if (o.contains(QStringLiteral("binaryProfile")))
+            g.binaryProfile = PeBinaryProfile::fromJson(o.value(QStringLiteral("binaryProfile")).toObject());
         g.launchCfg = GameLaunchConfig::fromJson(o.value(QStringLiteral("launchCfg")).toObject());
         return g;
     }
 };
 
+// ---------------------------------------------------------------------------
+// 100% QR-Only Steam Account Metadata (Zero password / 2FA / WebAPI key!)
+// Refresh & access tokens live ONLY in memory + 0600 AES-256-GCM session.vault.
+// ---------------------------------------------------------------------------
 struct SteamAccountState {
-    QString username;
+    QString accountName;
     QString steamId64;
     QString personaName;
-    QString webApiKey;
+    QString avatarUrl;
     bool authenticated = false;
-    QString authMethod;
+    bool offlineCachedSession = false;
     qint64 lastSyncEpoch = 0;
+    qint64 lastValidatedEpochMs = 0;
+    qint64 refreshTokenExpiresEpoch = 0;
+    qint64 accessTokenExpiresEpoch = 0;
+
+    QString displayName() const {
+        if (!personaName.trimmed().isEmpty())
+            return personaName.trimmed();
+        if (!accountName.trimmed().isEmpty())
+            return accountName.trimmed();
+        return steamId64;
+    }
 
     QJsonObject toJson() const {
         QJsonObject o;
-        o.insert(QStringLiteral("username"), username);
+        o.insert(QStringLiteral("accountName"), accountName);
         o.insert(QStringLiteral("steamId64"), steamId64);
         o.insert(QStringLiteral("personaName"), personaName);
-        o.insert(QStringLiteral("webApiKey"), webApiKey);
+        o.insert(QStringLiteral("avatarUrl"), avatarUrl);
         o.insert(QStringLiteral("authenticated"), authenticated);
-        o.insert(QStringLiteral("authMethod"), authMethod);
+        o.insert(QStringLiteral("offlineCachedSession"), offlineCachedSession);
         o.insert(QStringLiteral("lastSyncEpoch"), lastSyncEpoch);
+        o.insert(QStringLiteral("lastValidatedEpochMs"), lastValidatedEpochMs);
+        o.insert(QStringLiteral("refreshTokenExpiresEpoch"), refreshTokenExpiresEpoch);
+        o.insert(QStringLiteral("accessTokenExpiresEpoch"), accessTokenExpiresEpoch);
         return o;
     }
 
     static SteamAccountState fromJson(const QJsonObject &o) {
         SteamAccountState a;
-        a.username = o.value(QStringLiteral("username")).toString();
+        a.accountName = o.value(QStringLiteral("accountName")).toString();
+        if (a.accountName.isEmpty())
+            a.accountName = o.value(QStringLiteral("username")).toString();
         a.steamId64 = o.value(QStringLiteral("steamId64")).toString();
         a.personaName = o.value(QStringLiteral("personaName")).toString();
-        a.webApiKey = o.value(QStringLiteral("webApiKey")).toString();
+        a.avatarUrl = o.value(QStringLiteral("avatarUrl")).toString();
         a.authenticated = o.value(QStringLiteral("authenticated")).toBool(false);
-        a.authMethod = o.value(QStringLiteral("authMethod")).toString();
+        a.offlineCachedSession = o.value(QStringLiteral("offlineCachedSession")).toBool(false);
         a.lastSyncEpoch = o.value(QStringLiteral("lastSyncEpoch")).toVariant().toLongLong();
+        a.lastValidatedEpochMs = o.value(QStringLiteral("lastValidatedEpochMs")).toVariant().toLongLong();
+        a.refreshTokenExpiresEpoch = o.value(QStringLiteral("refreshTokenExpiresEpoch")).toVariant().toLongLong();
+        a.accessTokenExpiresEpoch = o.value(QStringLiteral("accessTokenExpiresEpoch")).toVariant().toLongLong();
         return a;
     }
 };
 
-struct DepotDownloadItem {
+// ---------------------------------------------------------------------------
+// Persistent Download Queue Item (SQLite steam_downloads table, P4A / P4B)
+// ---------------------------------------------------------------------------
+struct DownloadQueueItem {
     QString jobId;
     quint32 appId = 0;
     QString title;
     QString targetDir;
-    QString status = QStringLiteral("queued"); // queued, downloading, paused, completed, failed, cancelled
+    QString status = QStringLiteral("queued"); // queued, downloading, verifying, paused, completed, failed, cancelled
+    bool validateMode = false;
     double progressPct = 0.0;
     double speedMBps = 0.0;
+    qint64 etaSeconds = -1;
     qint64 downloadedBytes = 0;
     qint64 totalBytes = 0;
+    int retryCount = 0;
+    qint64 createdEpochMs = 0;
+    qint64 updatedEpochMs = 0;
     QString errorMsg;
+    QString errorCode; // "", "token_rejected", "no_subscription", "disk_full", "network", "binary_missing"
 };
+
+using DepotDownloadItem = DownloadQueueItem;
 
 struct DuoSteamConfig {
     QString themeMode = QStringLiteral("amoled");
@@ -407,12 +751,27 @@ struct DuoSteamConfig {
     QString steamCdnBaseUrl = QStringLiteral("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps");
     QString steamCommunityBaseUrl = QStringLiteral("https://steamcommunity.com");
     QString libraryInstallRoot;
+    QString sdLibraryRoot;
+    bool useSdForNewInstalls = false;
     QString prefixesRoot;
     bool autoSleepDarkTrackpad = true;
     int autoSleepSeconds = 20;
     bool hapticsEnabled = true;
     bool useGamemode = true;
+    bool autoSnapshotSaves = true;
+    int maxSnapshotsPerGame = 5;
+    bool prewarmWineserver = true;
     GameLaunchConfig globalDefaultLaunch;
+
+    bool darkTheme() const { return themeMode.compare(QLatin1String("midnight"), Qt::CaseInsensitive) != 0; }
+    void setDarkTheme(bool amoled) { themeMode = amoled ? QStringLiteral("amoled") : QStringLiteral("midnight"); }
+    bool autoSleepEnabled() const { return autoSleepDarkTrackpad; }
+
+    QString activeInstallRoot() const {
+        if (useSdForNewInstalls && !sdLibraryRoot.trimmed().isEmpty())
+            return sdLibraryRoot.trimmed();
+        return libraryInstallRoot;
+    }
 
     QJsonObject toJson() const {
         QJsonObject o;
@@ -423,11 +782,16 @@ struct DuoSteamConfig {
         o.insert(QStringLiteral("steamCdnBaseUrl"), steamCdnBaseUrl);
         o.insert(QStringLiteral("steamCommunityBaseUrl"), steamCommunityBaseUrl);
         o.insert(QStringLiteral("libraryInstallRoot"), libraryInstallRoot);
+        o.insert(QStringLiteral("sdLibraryRoot"), sdLibraryRoot);
+        o.insert(QStringLiteral("useSdForNewInstalls"), useSdForNewInstalls);
         o.insert(QStringLiteral("prefixesRoot"), prefixesRoot);
         o.insert(QStringLiteral("autoSleepDarkTrackpad"), autoSleepDarkTrackpad);
         o.insert(QStringLiteral("autoSleepSeconds"), autoSleepSeconds);
         o.insert(QStringLiteral("hapticsEnabled"), hapticsEnabled);
         o.insert(QStringLiteral("useGamemode"), useGamemode);
+        o.insert(QStringLiteral("autoSnapshotSaves"), autoSnapshotSaves);
+        o.insert(QStringLiteral("maxSnapshotsPerGame"), maxSnapshotsPerGame);
+        o.insert(QStringLiteral("prewarmWineserver"), prewarmWineserver);
         o.insert(QStringLiteral("globalDefaultLaunch"), globalDefaultLaunch.toJson());
         return o;
     }
@@ -446,11 +810,16 @@ struct DuoSteamConfig {
         if (o.contains(QStringLiteral("steamCommunityBaseUrl")))
             c.steamCommunityBaseUrl = o.value(QStringLiteral("steamCommunityBaseUrl")).toString(c.steamCommunityBaseUrl);
         c.libraryInstallRoot = o.value(QStringLiteral("libraryInstallRoot")).toString();
+        c.sdLibraryRoot = o.value(QStringLiteral("sdLibraryRoot")).toString();
+        c.useSdForNewInstalls = o.value(QStringLiteral("useSdForNewInstalls")).toBool(false);
         c.prefixesRoot = o.value(QStringLiteral("prefixesRoot")).toString();
         c.autoSleepDarkTrackpad = o.value(QStringLiteral("autoSleepDarkTrackpad")).toBool(true);
         c.autoSleepSeconds = o.value(QStringLiteral("autoSleepSeconds")).toInt(20);
         c.hapticsEnabled = o.value(QStringLiteral("hapticsEnabled")).toBool(true);
         c.useGamemode = o.value(QStringLiteral("useGamemode")).toBool(true);
+        c.autoSnapshotSaves = o.value(QStringLiteral("autoSnapshotSaves")).toBool(true);
+        c.maxSnapshotsPerGame = o.value(QStringLiteral("maxSnapshotsPerGame")).toInt(5);
+        c.prewarmWineserver = o.value(QStringLiteral("prewarmWineserver")).toBool(true);
         if (o.contains(QStringLiteral("globalDefaultLaunch")))
             c.globalDefaultLaunch = GameLaunchConfig::fromJson(o.value(QStringLiteral("globalDefaultLaunch")).toObject());
         return c;
@@ -470,6 +839,8 @@ struct RuntimeTelemetry {
     int zramUsedMb = 0;
     int zramTotalMb = 0;
     double zramRatio = 0.0;
+    int gameRssMb = 0;
+    double gameCpuPct = 0.0;
     bool liveGameFpsAvailable = false;
 };
 

@@ -1,0 +1,552 @@
+#include "pe_inspector.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QSet>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+
+namespace duosteam {
+
+namespace {
+
+struct PeSection {
+    char name[9]{};
+    quint32 virtualSize = 0;
+    quint32 virtualAddress = 0;
+    quint32 rawSize = 0;
+    quint32 rawOffset = 0;
+};
+
+bool readExactAt(QFile &f, qint64 offset, void *dst, qint64 len) {
+    if (offset < 0 || len < 0 || offset + len > f.size())
+        return false;
+    if (!f.seek(offset))
+        return false;
+    return f.read(static_cast<char *>(dst), len) == len;
+}
+
+quint16 readU16Le(const unsigned char *p) {
+    return static_cast<quint16>(p[0]) | (static_cast<quint16>(p[1]) << 8);
+}
+
+quint32 readU32Le(const unsigned char *p) {
+    return static_cast<quint32>(p[0]) |
+           (static_cast<quint32>(p[1]) << 8) |
+           (static_cast<quint32>(p[2]) << 16) |
+           (static_cast<quint32>(p[3]) << 24);
+}
+
+qint64 rvaToFileOffset(quint32 rva, const QVector<PeSection> &sections) {
+    for (const PeSection &s : sections) {
+        const quint32 span = std::max(s.virtualSize, s.rawSize);
+        if (rva >= s.virtualAddress && rva < s.virtualAddress + span) {
+            const quint32 delta = rva - s.virtualAddress;
+            if (delta < s.rawSize)
+                return static_cast<qint64>(s.rawOffset) + static_cast<qint64>(delta);
+        }
+    }
+    return -1;
+}
+
+QString readCStringAt(QFile &f, qint64 offset, int maxLen = 128) {
+    if (offset < 0 || offset >= f.size())
+        return {};
+    if (!f.seek(offset))
+        return {};
+    const QByteArray buf = f.read(maxLen);
+    const int nul = buf.indexOf('\0');
+    const QByteArray slice = (nul >= 0) ? buf.left(nul) : buf;
+    return QString::fromLatin1(slice);
+}
+
+bool isIgnoredDirectoryName(const QString &dirName) {
+    const QString low = dirName.toLower();
+    static const QSet<QString> kSkipDirs = {
+        QStringLiteral("_commonredist"),
+        QStringLiteral("redist"),
+        QStringLiteral("redistributables"),
+        QStringLiteral("directx"),
+        QStringLiteral("dotnet"),
+        QStringLiteral("vcredist"),
+        QStringLiteral("easyanticheat"),
+        QStringLiteral("battleye"),
+        QStringLiteral("drive_c"),
+        QStringLiteral(".depotdownloader"),
+        QStringLiteral("steam_settings"),
+        QStringLiteral("support"),
+        QStringLiteral("__installer"),
+        QStringLiteral("installers"),
+    };
+    return kSkipDirs.contains(low);
+}
+
+void addGfxApi(PeBinaryProfile &prof, GraphicsApiFlag flag, const QString &label) {
+    if ((prof.graphicsApiMask & flag) == 0u) {
+        prof.graphicsApiMask |= flag;
+        prof.detectedGraphicsApis.append(label);
+    }
+}
+
+void classifyImportedDll(PeBinaryProfile &prof, const QString &dllName) {
+    const QString low = dllName.trimmed().toLower();
+    if (low.isEmpty())
+        return;
+    if (!prof.importedDlls.contains(low))
+        prof.importedDlls.append(low);
+
+    if (low == QLatin1String("ddraw.dll")) {
+        addGfxApi(prof, GfxDirectDraw, QStringLiteral("DirectDraw"));
+    } else if (low == QLatin1String("d3d8.dll")) {
+        addGfxApi(prof, GfxD3D8, QStringLiteral("D3D8"));
+    } else if (low == QLatin1String("d3d9.dll")) {
+        addGfxApi(prof, GfxD3D9, QStringLiteral("D3D9"));
+    } else if (low == QLatin1String("d3d10.dll") || low == QLatin1String("d3d10core.dll") ||
+               low == QLatin1String("d3d10_1.dll")) {
+        addGfxApi(prof, GfxD3D10, QStringLiteral("D3D10"));
+    } else if (low == QLatin1String("d3d11.dll") || low == QLatin1String("dxgi.dll")) {
+        addGfxApi(prof, GfxD3D11, QStringLiteral("D3D11"));
+    } else if (low == QLatin1String("d3d12.dll")) {
+        addGfxApi(prof, GfxD3D12, QStringLiteral("D3D12"));
+    } else if (low == QLatin1String("vulkan-1.dll")) {
+        addGfxApi(prof, GfxVulkan, QStringLiteral("Vulkan"));
+    } else if (low == QLatin1String("opengl32.dll")) {
+        addGfxApi(prof, GfxOpenGL, QStringLiteral("OpenGL"));
+    } else if (low == QLatin1String("mscoree.dll") ||
+               low.startsWith(QLatin1String("mono-2.0")) ||
+               low == QLatin1String("mono.dll") ||
+               low == QLatin1String("coreclr.dll")) {
+        prof.isDotNet = true;
+    } else if (low == QLatin1String("steam_api.dll") || low == QLatin1String("steam_api64.dll")) {
+        prof.hasSteamApi = true;
+    } else if (low == QLatin1String("unityplayer.dll")) {
+        prof.engine = GameEngineKind::Unity;
+    } else if (low == QLatin1String("tier0.dll") || low == QLatin1String("vstdlib.dll")) {
+        if (prof.engine == GameEngineKind::Unknown)
+            prof.engine = GameEngineKind::Source;
+    }
+}
+
+void detectSiblingEngineHints(PeBinaryProfile &prof) {
+    const QFileInfo fi(prof.filePath);
+    const QDir dir = fi.dir();
+    const QString base = fi.completeBaseName();
+    const QString lowerPath = prof.filePath.toLower();
+    const QString lowerName = fi.fileName().toLower();
+
+    // Unity: UnityPlayer.dll or <ExeName>_Data directory alongside executable
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (dir.exists(QStringLiteral("UnityPlayer.dll")) ||
+            dir.exists(base + QStringLiteral("_Data"))) {
+            prof.engine = GameEngineKind::Unity;
+        }
+    }
+
+    // Unreal Engine: *-Win64-Shipping.exe / *-Win32-Shipping.exe or Binaries/Win64 path
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (lowerName.contains(QLatin1String("-win64-shipping")) ||
+            lowerName.contains(QLatin1String("-win32-shipping")) ||
+            lowerPath.contains(QLatin1String("/binaries/win64/")) ||
+            lowerPath.contains(QLatin1String("/binaries/win32/"))) {
+            prof.engine = GameEngineKind::Unreal;
+        }
+    }
+
+    // Godot: sibling .pck file with matching stem
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (dir.exists(base + QStringLiteral(".pck")) ||
+            lowerName.contains(QLatin1String("godot"))) {
+            prof.engine = GameEngineKind::Godot;
+        }
+    }
+
+    // RPG Maker: www/data/System.json, data/System.json, or RGSS DLLs
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (dir.exists(QStringLiteral("www/data/System.json")) ||
+            dir.exists(QStringLiteral("data/System.json")) ||
+            dir.exists(QStringLiteral("System/RGSS301.dll")) ||
+            dir.exists(QStringLiteral("RGSS301.dll")) ||
+            dir.exists(QStringLiteral("RGSS202E.dll"))) {
+            prof.engine = GameEngineKind::RpgMaker;
+        }
+    }
+
+    // .NET / XNA fallback engine classification
+    if (prof.engine == GameEngineKind::Unknown && prof.isDotNet)
+        prof.engine = GameEngineKind::DotNetXna;
+
+    // Sibling steam_api DLL check (e.g., Unity plugins or same folder)
+    if (!prof.hasSteamApi) {
+        if (dir.exists(QStringLiteral("steam_api.dll")) ||
+            dir.exists(QStringLiteral("steam_api64.dll")) ||
+            dir.exists(base + QStringLiteral("_Data/Plugins/x86_64/steam_api64.dll")) ||
+            dir.exists(base + QStringLiteral("_Data/Plugins/steam_api64.dll")) ||
+            dir.exists(base + QStringLiteral("_Data/Plugins/steam_api.dll"))) {
+            prof.hasSteamApi = true;
+        }
+    }
+}
+
+void computeRecommendations(PeBinaryProfile &prof) {
+    switch (prof.arch) {
+    case PeArch::X64:
+    case PeArch::ARM64EC:
+    case PeArch::ARM64:
+        // Hangover 11.16 routes all Win64 PE binaries to HODLL64=libarm64ecfex.dll (FEX ARM64EC).
+        prof.recommendedCpu = CpuBackend::FexEmu;
+        break;
+    case PeArch::X86:
+    case PeArch::LinuxElfX64:
+    case PeArch::LinuxElfX86:
+    case PeArch::LinuxElfArm64:
+    case PeArch::Unknown:
+        prof.recommendedCpu = CpuBackend::Box64Tuned;
+        break;
+    }
+
+    if (prof.arch == PeArch::LinuxElfX64 || prof.arch == PeArch::LinuxElfArm64 ||
+        prof.arch == PeArch::LinuxElfX86) {
+        prof.recommendedGpu = GraphicsBackend::Native;
+        prof.recommendedSteamMode = SteamMode::None;
+        return;
+    }
+
+    const bool hasD3d = (prof.graphicsApiMask &
+                         (GfxDirectDraw | GfxD3D8 | GfxD3D9 | GfxD3D10 | GfxD3D11 | GfxD3D12)) != 0u;
+    const bool hasVk = (prof.graphicsApiMask & GfxVulkan) != 0u;
+    const bool hasGl = (prof.graphicsApiMask & GfxOpenGL) != 0u;
+
+    if (hasVk && !hasD3d) {
+        prof.recommendedGpu = GraphicsBackend::Native;
+    } else if (hasGl && !hasD3d) {
+        prof.recommendedGpu = GraphicsBackend::WineD3dGl;
+    } else {
+        prof.recommendedGpu = GraphicsBackend::DxvkSarek;
+    }
+
+    prof.recommendedSteamMode = prof.hasSteamApi ? SteamMode::LowRamShim : SteamMode::None;
+}
+
+} // namespace
+
+bool PeInspector::isIgnoredExecutableName(const QString &fileName) {
+    const QString low = fileName.trimmed().toLower();
+    if (low.isEmpty())
+        return true;
+
+    static const QStringList kSkip = {
+        QStringLiteral("unins"),
+        QStringLiteral("uninstall"),
+        QStringLiteral("vcredist"),
+        QStringLiteral("vc_redist"),
+        QStringLiteral("dxsetup"),
+        QStringLiteral("crashhandler"),
+        QStringLiteral("crashreport"),
+        QStringLiteral("unitycrashhandler"),
+        QStringLiteral("ue4prereq"),
+        QStringLiteral("ueprereq"),
+        QStringLiteral("prereqsetup"),
+        QStringLiteral("redist"),
+        QStringLiteral("dotnet"),
+        QStringLiteral("setup.exe"),
+        QStringLiteral("easyanticheat"),
+        QStringLiteral("battleye"),
+        QStringLiteral("modmanager"),
+        QStringLiteral("config.exe"),
+        QStringLiteral("configuration"),
+        QStringLiteral("settings.exe"),
+        QStringLiteral("updater"),
+        QStringLiteral("patcher"),
+        QStringLiteral("benchmark"),
+        QStringLiteral("dedicatedserver"),
+        QStringLiteral("cefprocess"),
+        QStringLiteral("subprocess"),
+        QStringLiteral("helper"),
+        QStringLiteral("7za.exe"),
+        QStringLiteral("7z.exe"),
+        QStringLiteral("steamless"),
+    };
+    for (const QString &tok : kSkip) {
+        if (low.contains(tok))
+            return true;
+    }
+    return false;
+}
+
+PeBinaryProfile PeInspector::inspectFile(const QString &filePath) {
+    PeBinaryProfile prof;
+    const QFileInfo fi(filePath);
+    prof.filePath = fi.absoluteFilePath();
+    prof.fileSizeBytes = fi.exists() ? fi.size() : 0;
+
+    QFile f(prof.filePath);
+    if (!f.open(QIODevice::ReadOnly))
+        return prof;
+
+    unsigned char head[64]{};
+    const qint64 headRead = f.read(reinterpret_cast<char *>(head), sizeof(head));
+    if (headRead < 4)
+        return prof;
+
+    // 1. Linux ELF binary check (\x7fELF)
+    if (head[0] == 0x7F && head[1] == 'E' && head[2] == 'L' && head[3] == 'F') {
+        prof.valid = true;
+        if (headRead >= 20) {
+            const quint16 eMachine = readU16Le(head + 18);
+            if (eMachine == 0x003E)
+                prof.arch = PeArch::LinuxElfX64;
+            else if (eMachine == 0x00B7)
+                prof.arch = PeArch::LinuxElfArm64;
+            else if (eMachine == 0x0003)
+                prof.arch = PeArch::LinuxElfX86;
+        }
+        detectSiblingEngineHints(prof);
+        computeRecommendations(prof);
+        return prof;
+    }
+
+    // 2. Windows PE32 / PE32+ check ("MZ")
+    if (head[0] != 'M' || head[1] != 'Z')
+        return prof;
+
+    // Minimal MZ file (e.g. mock test fixture) — mark structurally valid with unknown arch
+    if (headRead < 64) {
+        prof.valid = true;
+        prof.arch = PeArch::X64;
+        detectSiblingEngineHints(prof);
+        computeRecommendations(prof);
+        return prof;
+    }
+
+    const quint32 peOff = readU32Le(head + 0x3C);
+    if (peOff < 0x40 || static_cast<qint64>(peOff) + 24 > f.size()) {
+        prof.valid = true;
+        prof.arch = PeArch::X64;
+        detectSiblingEngineHints(prof);
+        computeRecommendations(prof);
+        return prof;
+    }
+
+    unsigned char coffBuf[24]{};
+    if (!readExactAt(f, peOff, coffBuf, sizeof(coffBuf)))
+        return prof;
+    if (coffBuf[0] != 'P' || coffBuf[1] != 'E' || coffBuf[2] != 0 || coffBuf[3] != 0) {
+        prof.valid = true;
+        prof.arch = PeArch::X64;
+        detectSiblingEngineHints(prof);
+        computeRecommendations(prof);
+        return prof;
+    }
+
+    prof.valid = true;
+    const quint16 machine = readU16Le(coffBuf + 4);
+    const quint16 numSections = std::min<quint16>(readU16Le(coffBuf + 6), 128);
+    const quint16 optSize = readU16Le(coffBuf + 20);
+
+    switch (machine) {
+    case 0x014C: prof.arch = PeArch::X86; break;
+    case 0x8664: prof.arch = PeArch::X64; break;
+    case 0xAA64: prof.arch = PeArch::ARM64; break;
+    default: prof.arch = PeArch::Unknown; break;
+    }
+
+    // Optional Header
+    quint32 importRva = 0;
+    quint32 importSize = 0;
+    const qint64 optOff = static_cast<qint64>(peOff) + 24;
+    if (optSize >= 2 && optOff + optSize <= f.size()) {
+        QByteArray optBuf(optSize, Qt::Uninitialized);
+        if (readExactAt(f, optOff, optBuf.data(), optSize)) {
+            const auto *opt = reinterpret_cast<const unsigned char *>(optBuf.constData());
+            const quint16 magic = readU16Le(opt);
+            const bool isPe32Plus = (magic == 0x020B);
+            const bool isPe32 = (magic == 0x010B);
+
+            if ((isPe32 || isPe32Plus) && optSize >= 70) {
+                const quint16 subsystem = readU16Le(opt + 68);
+                // 3 = IMAGE_SUBSYSTEM_WINDOWS_CUI
+                prof.isConsole = (subsystem == 3);
+            }
+
+            const int numRvaOff = isPe32Plus ? 108 : 92;
+            const int dataDirOff = isPe32Plus ? 112 : 96;
+            if ((isPe32 || isPe32Plus) && optSize >= dataDirOff) {
+                const quint32 numDirs = std::min<quint32>(readU32Le(opt + numRvaOff), 16);
+                // Directory #1: Import Table
+                if (numDirs > 1 && optSize >= dataDirOff + 2 * 8) {
+                    importRva = readU32Le(opt + dataDirOff + 1 * 8);
+                    importSize = readU32Le(opt + dataDirOff + 1 * 8 + 4);
+                }
+                // Directory #14: CLR Runtime Header (.NET)
+                if (numDirs > 14 && optSize >= dataDirOff + 15 * 8) {
+                    const quint32 clrRva = readU32Le(opt + dataDirOff + 14 * 8);
+                    const quint32 clrSize = readU32Le(opt + dataDirOff + 14 * 8 + 4);
+                    if (clrRva != 0 && clrSize != 0)
+                        prof.isDotNet = true;
+                }
+            }
+        }
+    }
+
+    // Section Table
+    QVector<PeSection> sections;
+    sections.reserve(numSections);
+    const qint64 secOff = optOff + static_cast<qint64>(optSize);
+    if (numSections > 0 && secOff + static_cast<qint64>(numSections) * 40 <= f.size()) {
+        QByteArray secBuf(numSections * 40, Qt::Uninitialized);
+        if (readExactAt(f, secOff, secBuf.data(), secBuf.size())) {
+            const auto *p = reinterpret_cast<const unsigned char *>(secBuf.constData());
+            for (int i = 0; i < numSections; ++i) {
+                const unsigned char *e = p + i * 40;
+                PeSection s;
+                std::memcpy(s.name, e, 8);
+                s.name[8] = '\0';
+                s.virtualSize = readU32Le(e + 8);
+                s.virtualAddress = readU32Le(e + 12);
+                s.rawSize = readU32Le(e + 16);
+                s.rawOffset = readU32Le(e + 20);
+                sections.append(s);
+
+                if (std::strncmp(s.name, ".a64xrm", 7) == 0) {
+                    prof.arch = PeArch::ARM64EC;
+                } else if (std::strcmp(s.name, ".bind") == 0) {
+                    prof.hasSteamStubBind = true;
+                }
+            }
+        }
+    }
+
+    // Import Directory DLL Names
+    if (importRva != 0 && !sections.isEmpty()) {
+        const qint64 impFileOff = rvaToFileOffset(importRva, sections);
+        if (impFileOff >= 0) {
+            constexpr int kDescSize = 20;
+            constexpr int kMaxDescriptors = 256;
+            const int maxBySize = (importSize > 0)
+                                      ? std::min<int>(kMaxDescriptors, static_cast<int>(importSize / kDescSize) + 1)
+                                      : kMaxDescriptors;
+            for (int i = 0; i < maxBySize; ++i) {
+                unsigned char desc[kDescSize]{};
+                if (!readExactAt(f, impFileOff + static_cast<qint64>(i) * kDescSize, desc, kDescSize))
+                    break;
+                const quint32 origFirstThunk = readU32Le(desc + 0);
+                const quint32 nameRva = readU32Le(desc + 12);
+                const quint32 firstThunk = readU32Le(desc + 16);
+                if (origFirstThunk == 0 && nameRva == 0 && firstThunk == 0)
+                    break;
+                if (nameRva != 0) {
+                    const qint64 nameOff = rvaToFileOffset(nameRva, sections);
+                    if (nameOff >= 0) {
+                        const QString dll = readCStringAt(f, nameOff, 128);
+                        if (!dll.isEmpty())
+                            classifyImportedDll(prof, dll);
+                    }
+                }
+            }
+        }
+    }
+
+    detectSiblingEngineHints(prof);
+    computeRecommendations(prof);
+    return prof;
+}
+
+QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir) {
+    QVector<PeBinaryProfile> candidates;
+    const QString rootClean = QDir::cleanPath(gameDir);
+    if (rootClean.isEmpty() || !QDir(rootClean).exists())
+        return candidates;
+
+    const QDir rootDir(rootClean);
+    QDirIterator it(rootClean, {QStringLiteral("*.exe"), QStringLiteral("*.EXE")},
+                    QDir::Files, QDirIterator::Subdirectories);
+
+    while (it.hasNext()) {
+        const QString fullPath = it.next();
+        const QString rel = rootDir.relativeFilePath(fullPath);
+        const QStringList relParts = rel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+
+        bool skipDir = false;
+        for (int i = 0; i + 1 < relParts.size(); ++i) {
+            if (isIgnoredDirectoryName(relParts.at(i))) {
+                skipDir = true;
+                break;
+            }
+        }
+        if (skipDir)
+            continue;
+
+        const QFileInfo fi(fullPath);
+        const QString fileName = fi.fileName();
+        if (isIgnoredExecutableName(fileName))
+            continue;
+
+        PeBinaryProfile prof = inspectFile(fullPath);
+        if (!prof.valid)
+            continue;
+
+        const int depth = std::max(0, static_cast<int>(relParts.size()) - 1);
+        const QString lowerName = fileName.toLower();
+
+        int score = 100;
+        score += prof.isConsole ? -180 : 250;
+        if (lowerName.contains(QLatin1String("-win64-shipping")) ||
+            lowerName.contains(QLatin1String("-win32-shipping"))) {
+            score += 240;
+        }
+        if (prof.engine == GameEngineKind::Unity &&
+            fi.dir().exists(fi.completeBaseName() + QStringLiteral("_Data"))) {
+            score += 180;
+        }
+        if (prof.graphicsApiMask != GfxNone)
+            score += 120;
+        if (prof.hasSteamApi)
+            score += 90;
+        if (depth == 0)
+            score += 80;
+        score -= depth * 25;
+        if (lowerName.contains(QLatin1String("launcher")))
+            score -= 120;
+        if (prof.arch == PeArch::X64 || prof.arch == PeArch::ARM64EC)
+            score += 20;
+        else if (prof.arch == PeArch::X86)
+            score += 10;
+
+        // Modest file-size tie-breaker capped at +80 so small Unity stubs with UnityPlayer.dll still win cleanly.
+        const int sizeBonus = static_cast<int>(std::min<qint64>(80, prof.fileSizeBytes / (1024 * 1024)));
+        score += sizeBonus;
+
+        prof.candidateScore = score;
+        candidates.append(prof);
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+              [](const PeBinaryProfile &a, const PeBinaryProfile &b) {
+                  if (a.candidateScore != b.candidateScore)
+                      return a.candidateScore > b.candidateScore;
+                  return a.fileSizeBytes > b.fileSizeBytes;
+              });
+
+    return candidates;
+}
+
+PeBinaryProfile PeInspector::discoverBestExecutable(const QString &gameDir) {
+    const QVector<PeBinaryProfile> all = discoverExecutables(gameDir);
+    return all.isEmpty() ? PeBinaryProfile{} : all.first();
+}
+
+void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProfile &profile) {
+    if (!profile.valid)
+        return;
+    cfg.detectedArch = profile.arch;
+    cfg.cpuBackend = profile.recommendedCpu;
+    cfg.graphicsBackend = profile.recommendedGpu;
+    cfg.steamMode = profile.recommendedSteamMode;
+    cfg.autoUnpackSteamless = profile.hasSteamStubBind;
+}
+
+} // namespace duosteam

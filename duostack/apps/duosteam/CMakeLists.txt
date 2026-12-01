@@ -1,5 +1,9 @@
 add_library(duosteam_core STATIC
     src/steam_models.h
+    src/pe_inspector.h
+    src/pe_inspector.cpp
+    src/save_snapshotter.h
+    src/save_snapshotter.cpp
     src/steam_library.h
     src/steam_library.cpp
     src/steam_auth_depot.h
