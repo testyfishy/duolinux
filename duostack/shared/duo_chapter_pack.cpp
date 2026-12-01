@@ -900,6 +900,7 @@ bool DuoZstdPackReader::open(const QString &path, QString *errorOut) {
     const auto *p = reinterpret_cast<const unsigned char *>(idxBuf.constData());
     std::uint64_t pos = 0;
     m_entries.reserve(static_cast<qsizetype>(count));
+    m_keyToIndex.reserve(static_cast<qsizetype>(count));
 
     for (std::uint32_t i = 0; i < count; ++i) {
         if (pos + kPackIndexEntryFixedSize > indexBytesLen) {

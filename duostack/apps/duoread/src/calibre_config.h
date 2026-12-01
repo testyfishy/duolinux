@@ -36,6 +36,7 @@ public:
 
     static CalibreConfig loadConfig();
     static bool saveConfig(const CalibreConfig &cfg);
+    static void saveConfigAsync(const CalibreConfig &cfg);
 
     static QVector<CalibreBook> loadOfflineBooks();
     static bool saveOfflineBook(const CalibreBook &book);
@@ -56,6 +57,9 @@ public:
     static bool saveInstalledPlugins(const QString &libraryId, const QVector<LnPluginMeta> &plugins);
     static QVector<LnNovel> loadLnNovels(const QString &libraryId);
     static bool saveLnNovel(const LnNovel &novel);
+    static void saveLnNovelAsync(const LnNovel &novel);
+    static void cancelPendingLnNovelSave(const QString &novelKey);
+    static void flushAsyncSaves();
     static bool removeLnNovel(const QString &libraryId, const QString &novelKey);
     static bool hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath);
     static QString loadCachedChapterHtml(const QString &novelKey, const QString &chapterPath);

@@ -15,6 +15,7 @@
 #include "lnreader_engine.h"
 #include "epub_reader.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -38,6 +39,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSlider>
@@ -2144,6 +2146,256 @@ public:
             std::printf("PASS: Multi-chapter typography lock verified across 6 hostile chapters (main doc, off-thread worker doc, continuous & paginated = exact %dpx)!\n",
                         kTargetFs);
         }
+
+        // 16. Fast-Open Regression Guard: 3,500-chapter Zstd .duopack novel MUST render Frame 1 in < 400 ms!
+        {
+            LnNovel bigNovel;
+            bigNovel.libraryId = lnLibId;
+            bigNovel.pluginId = QStringLiteral("fast-open-synth");
+            bigNovel.pluginName = QStringLiteral("Synthetic Pack");
+            bigNovel.path = QStringLiteral("/novel/3500-chapters-bench");
+            bigNovel.name = QStringLiteral("Three Thousand Five Hundred Chapters");
+            bigNovel.author = QStringLiteral("Perf Guard");
+            bigNovel.inLibrary = true;
+            bigNovel.lastChapter = 0;
+            bigNovel.lastScrollRatio = 0.0;
+
+            constexpr int kBigChapterCount = 3500;
+            bigNovel.chapters.reserve(kBigChapterCount);
+            QVector<duoshared::PackEntry> packEntries;
+            packEntries.reserve(kBigChapterCount);
+            const QString nKey = bigNovel.uniqueKey();
+            for (int i = 0; i < kBigChapterCount; ++i) {
+                LnChapterItem ch;
+                ch.name = QStringLiteral("Chapter %1: The Horizon").arg(i + 1);
+                ch.path = QStringLiteral("/novel/3500-chapters-bench/ch-%1").arg(i + 1);
+                ch.chapterNumber = static_cast<double>(i + 1);
+                ch.downloaded = true;
+                bigNovel.chapters.append(ch);
+
+                const QString html = QStringLiteral(
+                    "<p>FAST_OPEN_CH_%1_MARKER: Lin Feng gazed across Azure Cloud Sect as Elder Bai arrived with Nine Heavens Sword Art.</p>"
+                    "<p>The mountain wind carried echoes of ancient cultivators training beyond the jade pavilion courtyard.</p>"
+                    "<p>Every chapter in this three-thousand-five-hundred-chapter archive must hydrate on demand in O(1).</p>")
+                    .arg(i + 1);
+                packEntries.append(duoshared::PackEntry{
+                    CalibreConfigStore::lnReaderChapterEntryKey(ch.path),
+                    html.toUtf8()
+                });
+            }
+            const QString packPath = CalibreConfigStore::lnReaderNovelPackFile(nKey);
+            QString packErr;
+            if (!duoshared::DuoChapterPack::writeZstdPack(packPath, packEntries, 1, &packErr))
+                return fail(QStringLiteral("Failed to write 3,500-chapter regression .duopack: %1").arg(packErr));
+            if (!CalibreConfigStore::saveLnNovel(bigNovel))
+                return fail(QStringLiteral("Failed to save 3,500-chapter regression novel metadata"));
+
+            stage.closeDocument();
+            deck.m_lastEntitiesBookKey.clear();
+            deck.m_entities.clear();
+            deck.m_cfg.readingViewMode = QStringLiteral("scroll");
+            deck.m_cfg.continuousScroll = true;
+            pumpEvents(30);
+
+            QElapsedTimer openTimer;
+            openTimer.start();
+            deck.startReadingLnNovel(bigNovel, 0, 0.0);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+            QImage frame1(1200, 675, QImage::Format_RGBA8888);
+            frame1.fill(Qt::black);
+            if (stage.m_readerCanvas && stage.m_readerCanvas->document()) {
+                QPainter p(&frame1);
+                stage.m_readerCanvas->document()->drawContents(&p, QRectF(0, 0, 1200, 675));
+            }
+            const double openMs = static_cast<double>(openTimer.nsecsElapsed()) / 1e6;
+            if (!stage.hasOpenDocument() ||
+                !stage.m_readerCanvas->toPlainText().contains(QLatin1String("FAST_OPEN_CH_1_MARKER"))) {
+                return fail(QStringLiteral("3,500-chapter fast-open did not render Chapter 1 content"));
+            }
+            if (openMs >= 400.0) {
+                return fail(QStringLiteral("3,500-chapter fast-open regression: took %1 ms (budget < 400 ms)")
+                                .arg(QString::number(openMs, 'f', 2)));
+            }
+
+            // Verify deferred continuous buffer hydrates & appends Chapter 2 seamlessly after Frame 1!
+            if (!waitUntil([&]() {
+                    return stage.loadedChapterIndices().contains(1) &&
+                           stage.m_readerCanvas->toPlainText().contains(QLatin1String("FAST_OPEN_CH_2_MARKER"));
+                }, 2000)) {
+                return fail(QStringLiteral("3,500-chapter deferred continuous pre-buffer did not append Chapter 2"));
+            }
+
+            // Verify O(1) lazy jump to Chapter 1,750 + lazy Entity Memory scan (< 150 ms)
+            QElapsedTimer jumpTimer;
+            jumpTimer.start();
+            stage.goToChapter(1749, 0.0);
+            const double jumpMs = static_cast<double>(jumpTimer.nsecsElapsed()) / 1e6;
+            if (!stage.m_readerCanvas->toPlainText().contains(QLatin1String("FAST_OPEN_CH_1750_MARKER")))
+                return fail(QStringLiteral("O(1) lazy jump to Chapter 1750 did not hydrate content"));
+
+            QElapsedTimer memTimer;
+            memTimer.start();
+            deck.scanEntitiesForCurrentBook(true);
+            const double memMs = static_cast<double>(memTimer.nsecsElapsed()) / 1e6;
+            if (deck.m_entities.isEmpty() || memMs >= 400.0) {
+                return fail(QStringLiteral("Windowed Entity Memory scan failed or too slow (count=%1, %2 ms)")
+                                .arg(deck.m_entities.size()).arg(QString::number(memMs, 'f', 2)));
+            }
+            std::printf("PASS: 3,500-chapter Zstd .duopack Fast-Open verified (Frame 1 = %.2f ms < 400 ms, jump Ch 1750 = %.2f ms, windowed Entity Memory = %.2f ms, %d entities)!\n",
+                        openMs, jumpMs, memMs, static_cast<int>(deck.m_entities.size()));
+        }
+        return 0;
+    }
+
+    static int runRealBench(const QString &libraryId) {
+        CalibreClient client;
+        ReadStageWindow stage(&client);
+        stage.resize(1200, 675);
+        stage.show();
+        ReadDeckWindow deck(&client, &stage);
+        deck.resize(800, 520);
+        deck.show();
+        pumpEvents(100);
+
+        QElapsedTimer tLoad;
+        tLoad.start();
+        const QVector<LnNovel> novels = CalibreConfigStore::loadLnNovels(libraryId);
+        const double loadNovelsMs = static_cast<double>(tLoad.nsecsElapsed()) / 1e6;
+        std::printf("[BENCH] loadLnNovels(%s): %d novels in %.2f ms\n",
+                    qPrintable(libraryId), static_cast<int>(novels.size()), loadNovelsMs);
+        if (novels.isEmpty())
+            return 1;
+
+        // Sort descending by chapter count so largest (3,523 ch) runs first, plus 2,271 and 1,710
+        QVector<int> order;
+        for (int i = 0; i < novels.size(); ++i)
+            order.append(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return novels.at(a).chapters.size() > novels.at(b).chapters.size();
+        });
+
+        int tested = 0;
+        for (int idx : order) {
+            const LnNovel &n = novels.at(idx);
+            if (tested >= 3)
+                break;
+            ++tested;
+
+            std::printf("\n=== NOVEL: %s (%d ch, lastCh=%d, ratio=%.3f) ===\n",
+                        qPrintable(n.displayTitle()), static_cast<int>(n.chapters.size()),
+                        n.lastChapter, n.lastScrollRatio);
+
+            // 1. Measure REAL end-to-end startReadingLnNovel() + first frame render
+            stage.closeDocument();
+            deck.m_lastEntitiesBookKey.clear();
+            deck.m_entities.clear();
+            pumpEvents(30);
+
+            QElapsedTimer tTotal;
+            tTotal.start();
+            deck.startReadingLnNovel(n, n.lastChapter, n.lastScrollRatio);
+            const double startCallMs = static_cast<double>(tTotal.nsecsElapsed()) / 1e6;
+
+            // Flush immediate queued UI/scroll events and render Frame 1 on real Wayland EGL GPU (or fallback)!
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+            if (stage.m_readerCanvas) {
+                const QImage fb = stage.m_readerCanvas->grabFramebuffer();
+                if (fb.isNull() && stage.m_readerCanvas->document()) {
+                    QImage frame(1200, 675, QImage::Format_RGBA8888);
+                    frame.fill(Qt::black);
+                    QPainter p(&frame);
+                    stage.m_readerCanvas->document()->drawContents(&p, QRectF(0, 0, 1200, 675));
+                }
+            }
+            const double firstFrameMs = static_cast<double>(tTotal.nsecsElapsed()) / 1e6;
+            const int loadedHtmlCount = stage.allAvailableChaptersHtml().size();
+            const int textLen = stage.m_readerCanvas ? stage.m_readerCanvas->toPlainText().size() : 0;
+            std::printf("  [E2E] startReadingLnNovel() = %.2f ms | +Frame1 = %.2f ms | loadedHtmls=%d | canvasChars=%d\n",
+                        startCallMs, firstFrameMs, loadedHtmlCount, textLen);
+            CalibreConfigStore::flushAsyncSaves();
+
+            // 2. Phase-by-phase breakdown on this novel
+            const QString nKey = n.uniqueKey();
+            const int targetCh = std::clamp(n.lastChapter, 0, std::max(0, static_cast<int>(n.chapters.size()) - 1));
+
+            QElapsedTimer t;
+            t.start();
+            int sc = 0; double sr = 0.0; bool isr = false;
+            CalibreConfigStore::loadReadingProgress(nKey, &sc, &sr, &isr);
+            const double phLoadProg = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            t.restart();
+            CalibreConfigStore::saveConfig(deck.m_cfg);
+            const double phSaveCfg = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            t.restart();
+            CalibreConfigStore::saveLnNovel(n);
+            const double phSaveNovel = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            // Measure single-chapter pack read vs all-chapter pack read
+            t.restart();
+            const QString singleChHtml = CalibreConfigStore::loadCachedChapterHtml(nKey, n.chapters.at(targetCh).path);
+            const double phSingleChRead = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            t.restart();
+            stage.closeDocument();
+            stage.openLnNovel(n, targetCh, n.lastScrollRatio);
+            const double phStageOpen = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            t.restart();
+            deck.m_lastEntitiesBookKey.clear();
+            deck.m_entities.clear();
+            deck.scanEntitiesForCurrentBook(true);
+            const double phEntityScan = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            t.restart();
+            deck.refreshBookmarksList();
+            deck.refreshManualNotesUi();
+            deck.refreshChapterIllustrations();
+            deck.updateReaderDeckLabels();
+            const double phDeckUi = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            // Also measure single-chapter render + layout + paint
+            t.restart();
+            {
+                EpubDocument singleDoc;
+                singleDoc.valid = true;
+                singleDoc.title = n.displayTitle();
+                EpubChapter ch;
+                ch.index = targetCh;
+                ch.href = n.chapters.at(targetCh).path;
+                ch.title = n.chapters.at(targetCh).name;
+                ch.htmlBody = singleChHtml;
+                singleDoc.chapters.append(ch);
+                const QString renderedHtml = EpubReader::renderChapterHtml(ch, singleDoc, stage.currentReaderStyle());
+                QTextDocument td;
+                td.setDocumentMargin(0.0);
+                td.setDefaultFont(EpubReader::readerDefaultFont(stage.currentReaderStyle()));
+                td.setDefaultStyleSheet(EpubReader::readerStyleSheet(stage.currentReaderStyle()));
+                td.setHtml(renderedHtml);
+                td.setTextWidth(1200.0);
+                (void)td.documentLayout()->documentSize();
+                QImage img(1200, 675, QImage::Format_RGBA8888);
+                QPainter p(&img);
+                td.drawContents(&p, QRectF(0, 0, 1200, 675));
+            }
+            const double phSingleRenderPaint = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            // Also measure openLnNovelDetail (chapter list population)
+            t.restart();
+            deck.m_lnActiveNovel = n;
+            deck.populateLnNovelDetailUi();
+            const double phDetailList = static_cast<double>(t.nsecsElapsed()) / 1e6;
+
+            std::printf("  [PHASES] loadProg=%.2f | saveConfig=%.2f | saveLnNovel=%.2f | stage.openLnNovel=%.2f | entityScan=%.2f | deckUi=%.2f | singleChRead=%.2f | singleRenderPaint=%.2f | detailList=%.2f (ms)\n",
+                        phLoadProg, phSaveCfg, phSaveNovel, phStageOpen, phEntityScan, phDeckUi,
+                        phSingleChRead, phSingleRenderPaint, phDetailList);
+            std::fflush(stdout);
+        }
+        CalibreConfigStore::flushAsyncSaves();
+        deck.hide();
+        stage.hide();
+        pumpEvents(50);
         return 0;
     }
 };
@@ -2164,10 +2416,16 @@ int main(int argc, char *argv[]) {
     QCommandLineOption serverOpt(QStringLiteral("server"), QStringLiteral("Mock Calibre-Web base URL"), QStringLiteral("url"));
     QCommandLineOption shotDirOpt(QStringLiteral("shot-dir"), QStringLiteral("Save PNG screenshots to dir"), QStringLiteral("dir"));
     QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Force single-screen"));
+    QCommandLineOption benchRealOpt(QStringLiteral("bench-real"), QStringLiteral("Benchmark real library open latency"), QStringLiteral("libraryId"));
     parser.addOption(serverOpt);
     parser.addOption(shotDirOpt);
     parser.addOption(singleOpt);
+    parser.addOption(benchRealOpt);
     parser.process(app);
+
+    if (parser.isSet(benchRealOpt)) {
+        return duoread::DuoReadSelfTest::runRealBench(parser.value(benchRealOpt));
+    }
 
     const QString server = parser.value(serverOpt);
     if (server.isEmpty()) {

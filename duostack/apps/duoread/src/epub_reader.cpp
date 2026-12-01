@@ -1010,7 +1010,9 @@ QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
                          " border-bottom:1px solid %2; padding-bottom:8px; margin-top:8px; margin-bottom:18px;")
               .arg(metaFs)
               .arg(muted);
-    const QString cleanedBody = sanitizeWebChapterHtml(chapter.htmlBody);
+    const QString cleanedBody = !chapter.sanitizedHtmlBody.isEmpty()
+                                    ? chapter.sanitizedHtmlBody
+                                    : sanitizeWebChapterHtml(chapter.htmlBody);
     const QString body = cleanedBody.isEmpty()
                              ? QStringLiteral("<p><em>Loading chapter…</em></p>")
                              : cleanedBody;

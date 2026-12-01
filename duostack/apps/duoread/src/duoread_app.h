@@ -134,6 +134,7 @@ public:
     QString currentChapterTitle() const;
     QString chapterTitleAt(int chapterIdx) const;
     QString currentChapterHtml() const;
+    QString chapterHtmlAt(int chapterIdx) const;
     QVector<QPair<int, QString>> allAvailableChaptersHtml() const;
     QVector<int> loadedChapterIndices() const;
     void showChapterScrub(int chapterIdx);
@@ -141,6 +142,7 @@ public:
 
     void setReaderAppearance(ReaderTheme theme, int fontSizePx, int lineHeightPct);
     void setReaderStyle(const ReaderStyleOptions &style);
+    void prepareReaderSettings(const ReaderStyleOptions &style, bool continuousScroll, bool paginatedMode);
     void setContinuousScrollEnabled(bool enabled);
     bool isContinuousScrollEnabled() const { return m_continuousScroll; }
     void setPaginatedMode(bool enabled);
@@ -199,6 +201,7 @@ private:
     SmoothReaderCanvas *m_readerCanvas = nullptr;
     QTimer *m_scrollEmitTimer = nullptr;
     QTimer *m_saveProgressTimer = nullptr;
+    QTimer *m_continuousBufferTimer = nullptr;
     duoshared::DuoStageGestureFilter *m_brightnessGesture = nullptr;
     duoshared::DuoScrubOverlay *m_scrubOverlay = nullptr;
 
@@ -259,6 +262,8 @@ private:
     void buildUi();
     void renderCurrentChapter();
     void applyPendingScroll();
+    bool hydrateChapterFromLocalCache(int chapterIdx);
+    void ensureChapterSanitized(int chapterIdx);
 
     // Continuous scroll engine helpers
     QString buildLoadedWindowHtml() const;
@@ -513,6 +518,9 @@ private:
     QLabel *m_readerLineLabel = nullptr;
     QTimer *m_typographyApplyTimer = nullptr;
     QTimer *m_configSaveTimer = nullptr;
+    QTimer *m_lnNovelSaveTimer = nullptr;
+    LnNovel m_pendingLnNovelSave;
+    bool m_hasPendingLnNovelSave = false;
 
     // Reader Sub 1: Reading Mode (Continuous Scroll vs Page-by-Page) & Scroll Controls
     QPushButton *m_viewModeScrollBtn = nullptr;
@@ -950,9 +958,12 @@ private:
     void openReaderTools(int toolTab = -1);
     void startOrResetReadingSession();
     int currentChapterWordCount();
+    ReaderStyleOptions buildCurrentReaderStyle() const;
     void applyReaderStyleToStage();
     void scheduleTypographyApply(bool immediate);
     void scheduleConfigSave(bool immediate);
+    void scheduleLnNovelSave(const LnNovel &novel, bool immediate = false);
+    void flushPendingLnNovelSave();
     void updateTypographyValueLabels();
     void updateScrollSliderValueLabels();
     void syncReaderControlsUi();

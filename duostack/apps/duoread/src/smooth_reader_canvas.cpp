@@ -210,12 +210,8 @@ void SmoothReaderCanvas::setHtml(const QString &html) {
     invalidateTiles();
     m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     update();
-    if (m_offThreadPreRaster) {
-        const int viewH = std::max(1, height());
-        const int firstVis = std::max(0, static_cast<int>(std::floor(m_scrollY / static_cast<double>(kTileLogicalH))));
-        const int lastVis = std::max(firstVis, static_cast<int>(std::floor((m_scrollY + viewH) / static_cast<double>(kTileLogicalH))));
-        scheduleOffThreadPreRaster(firstVis, lastVis);
-    }
+    // Defer off-thread pre-rasterization to m_prewarmTimer (30 ms) so the background thread
+    // never competes with Frame 1 on CPU/FreeType locks or pre-renders at a stale scrollY.
     if (m_prewarmTimer)
         m_prewarmTimer->start();
 }

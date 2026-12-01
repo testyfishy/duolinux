@@ -13,6 +13,7 @@ struct EpubChapter {
     QString href;
     QString title;
     QString htmlBody;
+    QString sanitizedHtmlBody;
 };
 
 struct EpubDocument {

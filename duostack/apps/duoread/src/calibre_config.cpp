@@ -20,6 +20,11 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <condition_variable>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <thread>
 
 namespace duoread {
 
@@ -44,14 +49,14 @@ QJsonObject readJsonFile(const QString &path) {
     return QJsonDocument::fromJson(f.readAll()).object();
 }
 
-bool writeJsonFile(const QString &path, const QJsonObject &obj, bool secret = false) {
+bool writeJsonFile(const QString &path, const QJsonObject &obj, bool secret = false, bool compact = false) {
     const QString dir = QFileInfo(path).absolutePath();
     if (!QDir().mkpath(dir))
         return false;
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly))
         return false;
-    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    const QByteArray payload = QJsonDocument(obj).toJson(compact ? QJsonDocument::Compact : QJsonDocument::Indented);
     if (f.write(payload) != payload.size() || !f.commit())
         return false;
     if (secret)
@@ -70,9 +75,72 @@ struct CachedPackIndex {
     QSet<QString> keys;
 };
 
+struct CachedPackReader {
+    qint64 size = -1;
+    qint64 mtimeMs = -1;
+    quint64 lastUseSeq = 0;
+    std::shared_ptr<duoshared::DuoZstdPackReader> reader;
+};
+
 QHash<QString, CachedPackIndex> &packIndexCacheMap() {
     static QHash<QString, CachedPackIndex> s_map;
     return s_map;
+}
+
+QHash<QString, CachedPackReader> &packReaderCacheMap() {
+    static QHash<QString, CachedPackReader> s_map;
+    return s_map;
+}
+
+quint64 &packReaderUseSeq() {
+    static quint64 s_seq = 0;
+    return s_seq;
+}
+
+std::shared_ptr<duoshared::DuoZstdPackReader> cachedPackReaderLocked(const QString &packPath) {
+    auto &rcache = packReaderCacheMap();
+    const QFileInfo fi(packPath);
+    if (!fi.exists() || fi.size() <= 0) {
+        rcache.remove(packPath);
+        return {};
+    }
+    const qint64 sz = fi.size();
+    const qint64 mt = fi.lastModified().toMSecsSinceEpoch();
+    auto it = rcache.find(packPath);
+    if (it != rcache.end() && it.value().size == sz && it.value().mtimeMs == mt &&
+        it.value().reader && it.value().reader->isOpen()) {
+        it.value().lastUseSeq = ++packReaderUseSeq();
+        return it.value().reader;
+    }
+
+    auto reader = std::make_shared<duoshared::DuoZstdPackReader>();
+    if (!reader->open(packPath)) {
+        rcache.remove(packPath);
+        return {};
+    }
+
+    // Keep up to 4 open mmap'd .duopack readers (O(1) chapter lookup across active novels)
+    constexpr int kMaxCachedReaders = 4;
+    if (rcache.size() >= kMaxCachedReaders && !rcache.contains(packPath)) {
+        QString oldestKey;
+        quint64 oldestSeq = std::numeric_limits<quint64>::max();
+        for (auto oit = rcache.cbegin(); oit != rcache.cend(); ++oit) {
+            if (oit.value().lastUseSeq < oldestSeq) {
+                oldestSeq = oit.value().lastUseSeq;
+                oldestKey = oit.key();
+            }
+        }
+        if (!oldestKey.isEmpty())
+            rcache.remove(oldestKey);
+    }
+
+    CachedPackReader entry;
+    entry.size = sz;
+    entry.mtimeMs = mt;
+    entry.lastUseSeq = ++packReaderUseSeq();
+    entry.reader = reader;
+    rcache.insert(packPath, entry);
+    return reader;
 }
 
 QSet<QString> packEntryKeySetLocked(const QString &packPath) {
@@ -80,6 +148,7 @@ QSet<QString> packEntryKeySetLocked(const QString &packPath) {
     const QFileInfo fi(packPath);
     if (!fi.exists() || fi.size() <= 0) {
         cache.remove(packPath);
+        packReaderCacheMap().remove(packPath);
         return {};
     }
     const qint64 sz = fi.size();
@@ -89,10 +158,12 @@ QSet<QString> packEntryKeySetLocked(const QString &packPath) {
         return it.value().keys;
 
     QSet<QString> keys;
-    const QStringList list = duoshared::DuoChapterPack::listZstdPackEntries(packPath);
-    keys.reserve(list.size());
-    for (const QString &k : list)
-        keys.insert(k);
+    if (const auto reader = cachedPackReaderLocked(packPath)) {
+        const QStringList list = reader->entryKeys();
+        keys.reserve(list.size());
+        for (const QString &k : list)
+            keys.insert(k);
+    }
     if (cache.size() > 64)
         cache.clear();
     cache.insert(packPath, CachedPackIndex{sz, mt, keys});
@@ -101,7 +172,161 @@ QSet<QString> packEntryKeySetLocked(const QString &packPath) {
 
 void invalidatePackIndexCacheLocked(const QString &packPath) {
     packIndexCacheMap().remove(packPath);
+    packReaderCacheMap().remove(packPath);
 }
+
+QMutex &configFileMutex() {
+    static QMutex m;
+    return m;
+}
+
+QMutex &novelsFileMutex() {
+    static QMutex m;
+    return m;
+}
+
+bool saveConfigDirectLocked(const CalibreConfig &cfg);
+bool saveLnNovelDirectLocked(const LnNovel &novel);
+
+// Coalescing background writer for non-blocking config & novel metadata persistence.
+// Keeps UI open/scroll latency at 0 ms while maintaining strict linearizability with
+// synchronous loadConfig()/loadLnNovels()/saveLnNovel()/removeLnNovel() and clean exit flush.
+class AsyncSaveWorker {
+public:
+    static AsyncSaveWorker &instance() {
+        static AsyncSaveWorker s_worker;
+        return s_worker;
+    }
+
+    void enqueueConfig(const CalibreConfig &cfg) {
+        std::unique_lock<std::mutex> lk(m_mu);
+        ensureStartedLocked();
+        m_pendingConfig = cfg;
+        m_hasPendingConfig = true;
+        m_cv.notify_one();
+    }
+
+    void enqueueNovel(const LnNovel &novel) {
+        const QString key = novel.uniqueKey();
+        if (key.isEmpty())
+            return;
+        std::unique_lock<std::mutex> lk(m_mu);
+        ensureStartedLocked();
+        m_pendingNovels.insert(key, novel);
+        m_cv.notify_one();
+    }
+
+    void cancelNovel(const QString &novelKey) {
+        if (novelKey.isEmpty())
+            return;
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_pendingNovels.remove(novelKey);
+        m_idleCv.wait(lk, [&]() { return !m_writing || m_writingNovelKey != novelKey; });
+    }
+
+    void flushConfig() {
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_idleCv.wait(lk, [&]() { return !m_hasPendingConfig && !m_writingConfig; });
+    }
+
+    void flushNovels() {
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_idleCv.wait(lk, [&]() { return m_pendingNovels.isEmpty() && !m_writingNovel; });
+    }
+
+    void flushAll() {
+        std::unique_lock<std::mutex> lk(m_mu);
+        m_idleCv.wait(lk, [&]() {
+            return !m_hasPendingConfig && m_pendingNovels.isEmpty() && !m_writing;
+        });
+    }
+
+    ~AsyncSaveWorker() {
+        {
+            std::unique_lock<std::mutex> lk(m_mu);
+            m_stopping = true;
+            m_cv.notify_one();
+        }
+        if (m_thread.joinable())
+            m_thread.join();
+    }
+
+private:
+    AsyncSaveWorker() = default;
+
+    void ensureStartedLocked() {
+        if (m_started)
+            return;
+        m_started = true;
+        m_thread = std::thread([this]() { runLoop(); });
+    }
+
+    void runLoop() {
+        for (;;) {
+            bool doConfig = false;
+            CalibreConfig cfgCopy;
+            bool doNovel = false;
+            LnNovel novelCopy;
+            QString novelKeyCopy;
+
+            {
+                std::unique_lock<std::mutex> lk(m_mu);
+                m_cv.wait(lk, [&]() {
+                    return m_stopping || m_hasPendingConfig || !m_pendingNovels.isEmpty();
+                });
+                if (m_hasPendingConfig) {
+                    cfgCopy = m_pendingConfig;
+                    m_hasPendingConfig = false;
+                    m_writing = true;
+                    m_writingConfig = true;
+                    doConfig = true;
+                } else if (!m_pendingNovels.isEmpty()) {
+                    auto it = m_pendingNovels.begin();
+                    novelKeyCopy = it.key();
+                    novelCopy = it.value();
+                    m_pendingNovels.erase(it);
+                    m_writing = true;
+                    m_writingNovel = true;
+                    m_writingNovelKey = novelKeyCopy;
+                    doNovel = true;
+                } else if (m_stopping) {
+                    return;
+                }
+            }
+
+            if (doConfig) {
+                QMutexLocker flk(&configFileMutex());
+                saveConfigDirectLocked(cfgCopy);
+            } else if (doNovel) {
+                QMutexLocker flk(&novelsFileMutex());
+                saveLnNovelDirectLocked(novelCopy);
+            }
+
+            {
+                std::unique_lock<std::mutex> lk(m_mu);
+                m_writing = false;
+                m_writingConfig = false;
+                m_writingNovel = false;
+                m_writingNovelKey.clear();
+                m_idleCv.notify_all();
+            }
+        }
+    }
+
+    std::mutex m_mu;
+    std::condition_variable m_cv;
+    std::condition_variable m_idleCv;
+    std::thread m_thread;
+    bool m_started = false;
+    bool m_stopping = false;
+    bool m_writing = false;
+    bool m_writingConfig = false;
+    bool m_writingNovel = false;
+    QString m_writingNovelKey;
+    bool m_hasPendingConfig = false;
+    CalibreConfig m_pendingConfig;
+    QHash<QString, LnNovel> m_pendingNovels;
+};
 
 } // namespace
 
@@ -222,6 +447,8 @@ QString CalibreConfigStore::suggestedExportEpubPath(const LnNovel &novel) {
 }
 
 CalibreConfig CalibreConfigStore::loadConfig() {
+    AsyncSaveWorker::instance().flushConfig();
+    QMutexLocker lk(&configFileMutex());
     CalibreConfig cfg;
     const QJsonObject obj = readJsonFile(configPath());
     if (obj.isEmpty()) {
@@ -370,7 +597,9 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     return cfg;
 }
 
-bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
+namespace {
+
+bool saveConfigDirectLocked(const CalibreConfig &cfg) {
     QJsonObject obj;
     obj.insert(QStringLiteral("serverUrl"), cfg.serverUrl);
     obj.insert(QStringLiteral("username"), cfg.username);
@@ -437,7 +666,19 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
         libsArr.append(lo);
     }
     obj.insert(QStringLiteral("libraries"), libsArr);
-    return writeJsonFile(configPath(), obj, true);
+    return writeJsonFile(CalibreConfigStore::configPath(), obj, true);
+}
+
+} // namespace
+
+bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
+    AsyncSaveWorker::instance().flushConfig();
+    QMutexLocker lk(&configFileMutex());
+    return saveConfigDirectLocked(cfg);
+}
+
+void CalibreConfigStore::saveConfigAsync(const CalibreConfig &cfg) {
+    AsyncSaveWorker::instance().enqueueConfig(cfg);
 }
 
 QVector<CalibreBook> CalibreConfigStore::loadOfflineBooks() {
@@ -687,6 +928,8 @@ QString CalibreConfigStore::cleanScrapedText(const QString &raw) {
 }
 
 QVector<LnNovel> CalibreConfigStore::loadLnNovels(const QString &libraryId) {
+    AsyncSaveWorker::instance().flushNovels();
+    QMutexLocker lk(&novelsFileMutex());
     QVector<LnNovel> out;
     const QJsonObject root = readJsonFile(lnReaderLibraryNovelsFile(libraryId));
     for (const QJsonValue &v : root.value(QStringLiteral("novels")).toArray()) {
@@ -821,53 +1064,101 @@ QJsonObject serializeLnNovelObj(const LnNovel &n) {
     return o;
 }
 
+bool saveLnNovelDirectLocked(const LnNovel &novel) {
+    if (novel.libraryId.isEmpty() || novel.pluginId.isEmpty() || novel.path.isEmpty())
+        return false;
+    // Patch ONLY the matching novel entry in the raw JSON array without calling loadLnNovels()
+    // (which would deserialize all other novels, scan chapter directories & SHA-1 hash 13,000+ chapters).
+    const QString filePath = CalibreConfigStore::lnReaderLibraryNovelsFile(novel.libraryId);
+    const QJsonObject existingRoot = readJsonFile(filePath);
+    const QJsonArray existingArr = existingRoot.value(QStringLiteral("novels")).toArray();
+
+    QJsonArray nextArr;
+    bool replaced = false;
+    for (const QJsonValue &v : existingArr) {
+        const QJsonObject o = v.toObject();
+        const QString pid = o.value(QStringLiteral("pluginId")).toString();
+        const QString pth = o.value(QStringLiteral("path")).toString();
+        if (pid.isEmpty() || pth.isEmpty())
+            continue;
+        if (pid == novel.pluginId && pth == novel.path) {
+            if (!replaced) {
+                nextArr.append(serializeLnNovelObj(novel));
+                replaced = true;
+            }
+        } else {
+            nextArr.append(v);
+        }
+    }
+    if (!replaced)
+        nextArr.append(serializeLnNovelObj(novel));
+
+    QJsonObject root;
+    root.insert(QStringLiteral("novels"), nextArr);
+    return writeJsonFile(filePath, root, false, true);
+}
+
 } // namespace
 
 bool CalibreConfigStore::saveLnNovel(const LnNovel &novel) {
     if (novel.libraryId.isEmpty() || novel.pluginId.isEmpty() || novel.path.isEmpty())
         return false;
-    QVector<LnNovel> all = loadLnNovels(novel.libraryId);
-    const QString key = novel.uniqueKey();
-    bool replaced = false;
-    for (auto &it : all) {
-        if (it.uniqueKey() == key) {
-            it = novel;
-            replaced = true;
-            break;
-        }
-    }
-    if (!replaced)
-        all.append(novel);
+    AsyncSaveWorker::instance().cancelNovel(novel.uniqueKey());
+    AsyncSaveWorker::instance().flushNovels();
+    QMutexLocker lk(&novelsFileMutex());
+    return saveLnNovelDirectLocked(novel);
+}
 
-    QJsonArray arr;
-    for (const auto &n : all)
-        arr.append(serializeLnNovelObj(n));
-    QJsonObject root;
-    root.insert(QStringLiteral("novels"), arr);
-    return writeJsonFile(lnReaderLibraryNovelsFile(novel.libraryId), root);
+void CalibreConfigStore::saveLnNovelAsync(const LnNovel &novel) {
+    if (novel.libraryId.isEmpty() || novel.pluginId.isEmpty() || novel.path.isEmpty())
+        return;
+    AsyncSaveWorker::instance().enqueueNovel(novel);
+}
+
+void CalibreConfigStore::cancelPendingLnNovelSave(const QString &novelKey) {
+    AsyncSaveWorker::instance().cancelNovel(novelKey);
+}
+
+void CalibreConfigStore::flushAsyncSaves() {
+    AsyncSaveWorker::instance().flushAll();
 }
 
 bool CalibreConfigStore::removeLnNovel(const QString &libraryId, const QString &novelKey) {
-    QVector<LnNovel> all = loadLnNovels(libraryId);
-    QJsonArray arr;
-    for (const auto &n : all) {
-        if (n.uniqueKey() == novelKey)
+    AsyncSaveWorker::instance().cancelNovel(novelKey);
+    AsyncSaveWorker::instance().flushNovels();
+    QMutexLocker lk(&novelsFileMutex());
+    const QString filePath = lnReaderLibraryNovelsFile(libraryId);
+    const QJsonObject existingRoot = readJsonFile(filePath);
+    const QJsonArray existingArr = existingRoot.value(QStringLiteral("novels")).toArray();
+
+    QJsonArray nextArr;
+    for (const QJsonValue &v : existingArr) {
+        const QJsonObject o = v.toObject();
+        LnNovel probe;
+        probe.pluginId = o.value(QStringLiteral("pluginId")).toString();
+        probe.path = o.value(QStringLiteral("path")).toString();
+        if (probe.pluginId.isEmpty() || probe.path.isEmpty())
             continue;
-        arr.append(serializeLnNovelObj(n));
+        if (probe.uniqueKey() == novelKey)
+            continue;
+        nextArr.append(v);
     }
     QJsonObject root;
-    root.insert(QStringLiteral("novels"), arr);
-    return writeJsonFile(lnReaderLibraryNovelsFile(libraryId), root);
+    root.insert(QStringLiteral("novels"), nextArr);
+    return writeJsonFile(filePath, root, false, true);
 }
 
 bool CalibreConfigStore::hasCachedChapterHtml(const QString &novelKey, const QString &chapterPath) {
     if (novelKey.isEmpty() || chapterPath.isEmpty())
         return false;
     const QString entryKey = lnReaderChapterEntryKey(chapterPath);
+    const QString packPath = lnReaderNovelPackFile(novelKey);
     {
         QMutexLocker lk(&chapterPackMutex());
-        if (packEntryKeySetLocked(lnReaderNovelPackFile(novelKey)).contains(entryKey))
-            return true;
+        if (const auto reader = cachedPackReaderLocked(packPath)) {
+            if (reader->contains(entryKey))
+                return true;
+        }
     }
     const QString path = lnReaderChapterCacheFile(novelKey, chapterPath);
     return QFileInfo::exists(path) && QFileInfo(path).size() > 0;
@@ -880,9 +1171,9 @@ QString CalibreConfigStore::loadCachedChapterHtml(const QString &novelKey, const
     const QString packPath = lnReaderNovelPackFile(novelKey);
     {
         QMutexLocker lk(&chapterPackMutex());
-        if (QFileInfo::exists(packPath)) {
+        if (const auto reader = cachedPackReaderLocked(packPath)) {
             bool found = false;
-            const QByteArray blob = duoshared::DuoChapterPack::readZstdPackEntry(packPath, entryKey, &found);
+            const QByteArray blob = reader->readEntry(entryKey, &found);
             if (found && !blob.isEmpty())
                 return QString::fromUtf8(blob);
         }
@@ -909,6 +1200,7 @@ bool CalibreConfigStore::saveCachedChapterHtml(const QString &novelKey,
     bool saved = false;
     {
         QMutexLocker lk(&chapterPackMutex());
+        invalidatePackIndexCacheLocked(packPath);
         QVector<duoshared::PackEntry> updates;
         updates.append(duoshared::PackEntry{entryKey, bytes});
         saved = duoshared::DuoChapterPack::upsertZstdPackEntries(packPath, updates, 3);
@@ -955,6 +1247,7 @@ bool CalibreConfigStore::removeCachedChapterHtml(const QString &novelKey, const 
                         remaining.append(duoshared::PackEntry{k, data});
                 }
                 reader.close();
+                invalidatePackIndexCacheLocked(packPath);
                 if (remaining.isEmpty()) {
                     removedAny = QFile::remove(packPath) || removedAny;
                 } else {
@@ -1007,6 +1300,7 @@ int CalibreConfigStore::migrateLegacyLooseChaptersToPack(const QString &novelKey
     bool ok = false;
     {
         QMutexLocker lk(&chapterPackMutex());
+        invalidatePackIndexCacheLocked(packPath);
         ok = duoshared::DuoChapterPack::upsertZstdPackEntries(packPath, entries, 3);
         invalidatePackIndexCacheLocked(packPath);
     }
@@ -1075,6 +1369,7 @@ int CalibreConfigStore::removeCachedChaptersForNovel(const QString &novelKey) {
         QMutexLocker lk(&chapterPackMutex());
         if (QFileInfo::exists(packPath)) {
             removed += packEntryKeySetLocked(packPath).size();
+            invalidatePackIndexCacheLocked(packPath);
             QFile::remove(packPath);
             invalidatePackIndexCacheLocked(packPath);
         }
