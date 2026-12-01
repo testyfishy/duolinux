@@ -8,6 +8,7 @@
 #include "duo_theme.h"
 #include "duoread_app.h"
 #include "entity_memory.h"
+#include "epub_reader.h"
 #include "lnreader_shims.h"
 #include "smooth_reader_canvas.h"
 
@@ -18,13 +19,19 @@ extern "C" {
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
 #include <QPainter>
+#include <QSet>
 #include <QStyleFactory>
 #include <QTemporaryDir>
 #include <QTextDocument>
@@ -364,9 +371,469 @@ int runBenchAB() {
     return 0;
 }
 
+struct PackMigrateStats {
+    qint64 beforeBytes = 0;
+    qint64 afterBytes = 0;
+    int looseFound = 0;
+    int looseRemoved = 0;
+    int emptyLoose = 0;
+    int totalPacked = 0;
+    int sanitizedCount = 0;
+    bool rewrotePack = false;
+    bool verified = false;
+    QString error;
+};
+
+PackMigrateStats migrateAndSanitizeArchiveDir(const QString &archiveDir) {
+    PackMigrateStats st;
+    const QDir dir(archiveDir);
+    if (!dir.exists()) {
+        st.verified = true;
+        return st;
+    }
+
+    const QString packPath = archiveDir + QStringLiteral("/chapters.duopack");
+    const QFileInfo packFi(packPath);
+    if (packFi.exists() && packFi.size() > 0)
+        st.beforeBytes += packFi.size();
+
+    const QFileInfoList looseFiles = dir.entryInfoList({QStringLiteral("*.html")}, QDir::Files, QDir::Name);
+    st.looseFound = static_cast<int>(looseFiles.size());
+    for (const QFileInfo &fi : looseFiles)
+        st.beforeBytes += fi.size();
+
+    QMap<QString, QByteArray> merged;
+    if (packFi.exists() && packFi.size() > 0) {
+        duoshared::DuoZstdPackReader reader;
+        QString err;
+        if (!reader.open(packPath, &err)) {
+            st.error = QStringLiteral("Failed to open existing pack: %1").arg(err);
+            return st;
+        }
+        const QStringList keys = reader.entryKeys();
+        for (const QString &k : keys) {
+            bool found = false;
+            const QByteArray blob = reader.readEntry(k, &found, &err);
+            if (!found) {
+                st.error = QStringLiteral("Corrupt existing pack entry %1: %2").arg(k, err);
+                return st;
+            }
+            merged.insert(k, blob);
+        }
+        reader.close();
+    }
+
+    QStringList loosePathsToRemove;
+    loosePathsToRemove.reserve(looseFiles.size());
+    for (const QFileInfo &fi : looseFiles) {
+        if (fi.size() <= 0) {
+            ++st.emptyLoose;
+            continue;
+        }
+        QFile f(fi.absoluteFilePath());
+        if (!f.open(QIODevice::ReadOnly)) {
+            st.error = QStringLiteral("Failed to read loose chapter %1").arg(fi.fileName());
+            return st;
+        }
+        const QByteArray blob = f.readAll();
+        if (blob.isEmpty()) {
+            ++st.emptyLoose;
+            continue;
+        }
+        merged.insert(fi.completeBaseName(), blob);
+        loosePathsToRemove.append(fi.absoluteFilePath());
+    }
+
+    if (merged.isEmpty()) {
+        st.afterBytes = packFi.exists() ? packFi.size() : 0;
+        st.verified = true;
+        return st;
+    }
+
+    for (auto it = merged.begin(); it != merged.end(); ++it) {
+        const QString rawHtml = QString::fromUtf8(it.value());
+        const QString cleanHtml = duoread::EpubReader::sanitizeWebChapterHtml(rawHtml);
+        if (!cleanHtml.isEmpty() && cleanHtml != rawHtml) {
+            it.value() = cleanHtml.toUtf8();
+            ++st.sanitizedCount;
+        }
+    }
+
+    const bool needWrite = !loosePathsToRemove.isEmpty() || st.sanitizedCount > 0 || !packFi.exists();
+    if (needWrite) {
+        QVector<duoshared::PackEntry> entries;
+        entries.reserve(merged.size());
+        for (auto it = merged.cbegin(); it != merged.cend(); ++it)
+            entries.append(duoshared::PackEntry{it.key(), it.value()});
+
+        QString err;
+        if (!duoshared::DuoChapterPack::writeZstdPack(packPath, entries, 3, &err)) {
+            st.error = QStringLiteral("writeZstdPack failed: %1").arg(err);
+            return st;
+        }
+        st.rewrotePack = true;
+    }
+
+    // Mandatory verification BEFORE deleting any legacy loose .html files!
+    {
+        duoshared::DuoZstdPackReader verifier;
+        QString err;
+        if (!verifier.open(packPath, &err)) {
+            st.error = QStringLiteral("Pack verification open failed: %1").arg(err);
+            return st;
+        }
+        const int count = verifier.entryCount();
+        if (count != static_cast<int>(merged.size())) {
+            st.error = QStringLiteral("Pack entry count mismatch: got %1 expected %2")
+                           .arg(count)
+                           .arg(static_cast<int>(merged.size()));
+            return st;
+        }
+        const QList<int> probeIndices = {0, count / 2, count - 1};
+        for (int idx : probeIndices) {
+            if (idx < 0 || idx >= count)
+                continue;
+            const QByteArray blob = verifier.readEntryAt(idx, &err);
+            if (blob.isEmpty()) {
+                st.error = QStringLiteral("Pack verification readEntryAt(%1) failed: %2").arg(idx).arg(err);
+                return st;
+            }
+        }
+        st.totalPacked = count;
+        verifier.close();
+    }
+
+    for (const QString &p : loosePathsToRemove) {
+        if (QFile::remove(p))
+            ++st.looseRemoved;
+    }
+
+    st.afterBytes = QFileInfo(packPath).size();
+    st.verified = true;
+    return st;
+}
+
+bool novelMetadataNeedsCleanup(const QJsonObject &rawObj) {
+    static const char *kNovelFields[] = {"pluginName", "name", "summary", "author", "artist", "status", "genres"};
+    for (const char *fld : kNovelFields) {
+        const QString v = rawObj.value(QLatin1String(fld)).toString();
+        if (v != duoread::CalibreConfigStore::cleanScrapedText(v))
+            return true;
+    }
+    const QString epub = rawObj.value(QStringLiteral("exportedEpubPath")).toString();
+    if (!epub.isEmpty() && !QFileInfo::exists(epub))
+        return true;
+    for (const QJsonValue &cv : rawObj.value(QStringLiteral("chapters")).toArray()) {
+        const QJsonObject co = cv.toObject();
+        const QString cname = co.value(QStringLiteral("name")).toString();
+        const QString crel = co.value(QStringLiteral("releaseTime")).toString();
+        if (cname != duoread::CalibreConfigStore::cleanScrapedText(cname) ||
+            crel != duoread::CalibreConfigStore::cleanScrapedText(crel)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int runMigrateLibrary() {
+    QElapsedTimer totalTimer;
+    totalTimer.start();
+
+    std::printf("=== DuoRead v3 Library Migration & Verification (--migrate-library) ===\n");
+    std::printf("[ENV] configDir=%s\n", qPrintable(duoread::CalibreConfigStore::configDir()));
+    std::printf("[ENV] novelsDir=%s\n", qPrintable(duoread::CalibreConfigStore::lnReaderRootDir()));
+    std::printf("[ENV] booksDir=%s\n", qPrintable(duoread::CalibreConfigStore::offlineBooksDir()));
+    std::printf("[ENV] ftsDb=%s\n", qPrintable(duoread::CalibreConfigStore::ftsDatabasePath()));
+    std::printf("[ENV] zstdAvail=%d sqliteAvail=%d\n",
+                duoshared::DuoChapterPack::isZstdAvailable() ? 1 : 0,
+                duoshared::DuoSqliteStore::isAvailable() ? 1 : 0);
+    std::fflush(stdout);
+
+    auto &fts = duoread::CalibreConfigStore::chapterFtsStore();
+    if (!fts.isOpen()) {
+        std::fprintf(stderr, "[ERROR] Failed to open SQLite FTS5 store: %s\n", qPrintable(fts.lastError()));
+        return 1;
+    }
+    std::printf("[ENV] sqliteOpen=1 fts5=%d\n", fts.hasFts5() ? 1 : 0);
+
+    const duoread::CalibreConfig cfg = duoread::CalibreConfigStore::loadConfig();
+
+    // Collect all LNReader library IDs from config + disk
+    QStringList lnLibraryIds;
+    for (const auto &lib : cfg.libraries) {
+        if (lib.type == duoread::LibraryType::LnReader && !lnLibraryIds.contains(lib.id))
+            lnLibraryIds.append(lib.id);
+    }
+    {
+        const QDir rootDir(duoread::CalibreConfigStore::lnReaderRootDir());
+        for (const QFileInfo &sub : rootDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            if (sub.fileName() == QLatin1String("chapters"))
+                continue;
+            if (QFileInfo::exists(sub.absoluteFilePath() + QStringLiteral("/novels.json")) &&
+                !lnLibraryIds.contains(sub.fileName())) {
+                lnLibraryIds.append(sub.fileName());
+            }
+        }
+    }
+
+    qint64 grandBeforeBytes = 0;
+    qint64 grandAfterBytes = 0;
+    int grandNovels = 0;
+    int grandPacked = 0;
+    int grandLooseRemoved = 0;
+    int grandSanitized = 0;
+    int grandFtsTotal = 0;
+    int grandFtsAdded = 0;
+    int grandMetaCleaned = 0;
+    int errors = 0;
+    QSet<QString> processedArchiveDirs;
+
+    for (const QString &libId : lnLibraryIds) {
+        const QString novelsFile = duoread::CalibreConfigStore::lnReaderLibraryNovelsFile(libId);
+        QFile nf(novelsFile);
+        if (!nf.open(QIODevice::ReadOnly))
+            continue;
+        const QJsonArray rawNovels = QJsonDocument::fromJson(nf.readAll()).object().value(QStringLiteral("novels")).toArray();
+        nf.close();
+
+        std::printf("\n--- Library: %s (%d novels) ---\n",
+                    qPrintable(libId), static_cast<int>(rawNovels.size()));
+
+        QHash<QString, PackMigrateStats> statsByKey;
+        QSet<QString> dirtyMetaKeys;
+
+        // Pass 1: Sanitize & pack chapters BEFORE loadLnNovels() auto-migrates raw HTML
+        for (const QJsonValue &nv : rawNovels) {
+            const QJsonObject no = nv.toObject();
+            duoread::LnNovel stub;
+            stub.pluginId = no.value(QStringLiteral("pluginId")).toString();
+            stub.path = no.value(QStringLiteral("path")).toString();
+            if (stub.pluginId.isEmpty() || stub.path.isEmpty())
+                continue;
+            const QString nKey = stub.uniqueKey();
+            const QString archiveDir = duoread::CalibreConfigStore::lnReaderNovelArchiveDir(nKey);
+            processedArchiveDirs.insert(QFileInfo(archiveDir).fileName());
+
+            const PackMigrateStats st = migrateAndSanitizeArchiveDir(archiveDir);
+            statsByKey.insert(nKey, st);
+            if (!st.verified) {
+                std::fprintf(stderr, "[ERROR] Archive migration failed for %s: %s\n",
+                             qPrintable(nKey), qPrintable(st.error));
+                ++errors;
+            }
+            if (novelMetadataNeedsCleanup(no))
+                dirtyMetaKeys.insert(nKey);
+        }
+
+        // Pass 2: Load cleaned LnNovel structs, fix any dirty metadata, and build SQLite WAL + FTS5 index
+        const QVector<duoread::LnNovel> novels = duoread::CalibreConfigStore::loadLnNovels(libId);
+        for (duoread::LnNovel n : novels) {
+            ++grandNovels;
+            const QString nKey = n.uniqueKey();
+            const PackMigrateStats st = statsByKey.value(nKey);
+            grandBeforeBytes += st.beforeBytes;
+            grandAfterBytes += st.afterBytes;
+            grandPacked += st.totalPacked;
+            grandLooseRemoved += st.looseRemoved;
+            grandSanitized += st.sanitizedCount;
+
+            if (dirtyMetaKeys.contains(nKey)) {
+                if (!n.exportedEpubPath.isEmpty() && !QFileInfo::exists(n.exportedEpubPath))
+                    n.exportedEpubPath.clear();
+                if (duoread::CalibreConfigStore::saveLnNovel(n))
+                    ++grandMetaCleaned;
+            }
+
+            // Bulk SQLite WAL + FTS5 indexing using a single open DuoZstdPackReader
+            int indexedNow = 0;
+            const QString packPath = duoread::CalibreConfigStore::lnReaderNovelPackFile(nKey);
+            duoshared::DuoZstdPackReader reader;
+            const bool readerOpen = QFileInfo::exists(packPath) && reader.open(packPath);
+            if (readerOpen && !n.chapters.isEmpty()) {
+                QVector<int> toIndex;
+                toIndex.reserve(n.chapters.size());
+                for (int i = 0; i < n.chapters.size(); ++i) {
+                    const auto &ch = n.chapters.at(i);
+                    if (ch.path.isEmpty())
+                        continue;
+                    const QString eKey = duoread::CalibreConfigStore::lnReaderChapterEntryKey(ch.path);
+                    if (!reader.contains(eKey))
+                        continue;
+                    if (st.sanitizedCount > 0 || !fts.hasChapter(nKey, ch.path))
+                        toIndex.append(i);
+                }
+                if (!toIndex.isEmpty()) {
+                    fts.beginTransaction();
+                    for (int idx : toIndex) {
+                        const auto &ch = n.chapters.at(idx);
+                        const QString eKey = duoread::CalibreConfigStore::lnReaderChapterEntryKey(ch.path);
+                        bool found = false;
+                        const QByteArray blob = reader.readEntry(eKey, &found);
+                        if (!found || blob.isEmpty())
+                            continue;
+                        const QString title = ch.name.isEmpty() ? QStringLiteral("Chapter %1").arg(idx + 1) : ch.name;
+                        const QString plain = duoread::EntityMemoryEngine::htmlToPlainText(QString::fromUtf8(blob));
+                        if (!plain.isEmpty() && fts.indexChapterText(nKey, ch.path, title, plain))
+                            ++indexedNow;
+                    }
+                    fts.commit();
+                }
+                reader.close();
+            }
+
+            const int ftsCount = fts.chapterCount(nKey);
+            grandFtsTotal += ftsCount;
+            grandFtsAdded += indexedNow;
+
+            const double ratio = (st.afterBytes > 0)
+                                     ? static_cast<double>(st.beforeBytes) / static_cast<double>(st.afterBytes)
+                                     : 0.0;
+            const char *epubState = n.exportedEpubPath.isEmpty()
+                                        ? "NONE"
+                                        : (QFileInfo::exists(n.exportedEpubPath) ? "OK" : "MISSING");
+
+            // Quick FTS5 live query latency check on first word of title
+            QString probeWord;
+            for (const QString &w : n.displayTitle().split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+                QString cleaned;
+                for (const QChar c : w) {
+                    if (c.isLetterOrNumber())
+                        cleaned.append(c);
+                }
+                if (cleaned.size() >= 4) {
+                    probeWord = cleaned;
+                    break;
+                }
+            }
+            if (probeWord.isEmpty())
+                probeWord = QStringLiteral("chapter");
+            QElapsedTimer qTimer;
+            qTimer.start();
+            const auto hits = fts.searchBook(nKey, probeWord, 10);
+            const double qMs = static_cast<double>(qTimer.nsecsElapsed()) / 1e6;
+
+            std::printf("[NOVEL] \"%s\" | key=%s | ch=%d/%d | packed=%d looseMigrated=%d sanitized=%d | bytes=%lld->%lld (%.2fx) | fts=%d (+%d) | ftsProbe('%s')=%d hits in %.3fms | epub=%s\n",
+                        qPrintable(n.displayTitle()),
+                        qPrintable(nKey),
+                        n.downloadedCount(),
+                        static_cast<int>(n.chapters.size()),
+                        st.totalPacked,
+                        st.looseRemoved,
+                        st.sanitizedCount,
+                        static_cast<long long>(st.beforeBytes),
+                        static_cast<long long>(st.afterBytes),
+                        ratio,
+                        ftsCount,
+                        indexedNow,
+                        qPrintable(probeWord),
+                        static_cast<int>(hits.size()),
+                        qMs,
+                        epubState);
+            std::fflush(stdout);
+        }
+    }
+
+    // Pass 3: Migrate any orphan chapter cache directories (e.g. removed novels with loose .html)
+    {
+        const QDir chaptersRoot(duoread::CalibreConfigStore::lnReaderRootDir() + QStringLiteral("/chapters"));
+        if (chaptersRoot.exists()) {
+            for (const QFileInfo &sub : chaptersRoot.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+                if (processedArchiveDirs.contains(sub.fileName()))
+                    continue;
+                const PackMigrateStats st = migrateAndSanitizeArchiveDir(sub.absoluteFilePath());
+                if (!st.verified) {
+                    std::fprintf(stderr, "[ERROR] Orphan archive migration failed for %s: %s\n",
+                                 qPrintable(sub.fileName()), qPrintable(st.error));
+                    ++errors;
+                }
+                if (st.beforeBytes > 0 || st.totalPacked > 0) {
+                    grandBeforeBytes += st.beforeBytes;
+                    grandAfterBytes += st.afterBytes;
+                    grandPacked += st.totalPacked;
+                    grandLooseRemoved += st.looseRemoved;
+                    grandSanitized += st.sanitizedCount;
+                    std::printf("[ORPHAN] dir=%s | packed=%d looseMigrated=%d sanitized=%d | bytes=%lld->%lld\n",
+                                qPrintable(sub.fileName()),
+                                st.totalPacked,
+                                st.looseRemoved,
+                                st.sanitizedCount,
+                                static_cast<long long>(st.beforeBytes),
+                                static_cast<long long>(st.afterBytes));
+                }
+            }
+        }
+    }
+
+    // Pass 4: Validate all exported / local EPUBs using DuoRead's own EpubReader
+    int epubsTotal = 0;
+    int epubsValid = 0;
+    {
+        const QDir booksDir(duoread::CalibreConfigStore::offlineBooksDir());
+        const QFileInfoList epubs = booksDir.entryInfoList({QStringLiteral("*.epub")}, QDir::Files, QDir::Name);
+        if (!epubs.isEmpty())
+            std::printf("\n--- Local / Exported EPUBs (%d files) ---\n", static_cast<int>(epubs.size()));
+        for (const QFileInfo &fi : epubs) {
+            ++epubsTotal;
+            QElapsedTimer epTimer;
+            epTimer.start();
+            const duoread::EpubDocument doc = duoread::EpubReader::loadFromFile(fi.absoluteFilePath());
+            const double epMs = static_cast<double>(epTimer.nsecsElapsed()) / 1e6;
+            if (doc.valid) {
+                ++epubsValid;
+                std::printf("[EPUB] \"%s\" | valid=1 | title=\"%s\" | chapters=%d | bytes=%lld | parse=%.1fms\n",
+                            qPrintable(fi.fileName()),
+                            qPrintable(doc.title),
+                            static_cast<int>(doc.chapters.size()),
+                            static_cast<long long>(fi.size()),
+                            epMs);
+            } else {
+                ++errors;
+                std::fprintf(stderr, "[EPUB] \"%s\" | valid=0 | error=%s\n",
+                             qPrintable(fi.fileName()), qPrintable(doc.error));
+            }
+            std::fflush(stdout);
+        }
+    }
+
+    fts.close();
+
+    const qint64 savedBytes = std::max<qint64>(0, grandBeforeBytes - grandAfterBytes);
+    const double grandRatio = (grandAfterBytes > 0)
+                                  ? static_cast<double>(grandBeforeBytes) / static_cast<double>(grandAfterBytes)
+                                  : 0.0;
+    std::printf("\n[MIGRATE SUMMARY] novels=%d packedChapters=%d looseMigrated=%d htmlSanitized=%d metaCleaned=%d | bytes=%lld->%lld (saved=%lld, %.2fx) | ftsTotal=%d (+%d) | epubs=%d/%d | errors=%d | elapsed=%.2fs\n",
+                grandNovels,
+                grandPacked,
+                grandLooseRemoved,
+                grandSanitized,
+                grandMetaCleaned,
+                static_cast<long long>(grandBeforeBytes),
+                static_cast<long long>(grandAfterBytes),
+                static_cast<long long>(savedBytes),
+                grandRatio,
+                grandFtsTotal,
+                grandFtsAdded,
+                epubsValid,
+                epubsTotal,
+                errors,
+                static_cast<double>(totalTimer.elapsed()) / 1000.0);
+    std::fflush(stdout);
+    return errors == 0 ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--migrate-library") == 0) {
+            QCoreApplication app(argc, argv);
+            app.setApplicationName(QStringLiteral("duoread"));
+            app.setApplicationVersion(QStringLiteral(DUOREAD_VERSION));
+            std::setlocale(LC_NUMERIC, "C");
+            return runMigrateLibrary();
+        }
+    }
+
     QElapsedTimer benchTimer;
     benchTimer.start();
     duoshared::ScopedFastQtPlatformTheme fastTheme;
@@ -399,10 +866,14 @@ int main(int argc, char *argv[]) {
     QCommandLineOption benchAbOpt(
         QStringLiteral("bench-ab"),
         QStringLiteral("Run DuoRead v3 hardware A/B benchmarks (DOM, FTS5+Zstd, Tile Pre-Raster, Entity Memory) and exit"));
+    QCommandLineOption migrateLibraryOpt(
+        QStringLiteral("migrate-library"),
+        QStringLiteral("Migrate legacy loose HTML chapters to Zstd .duopack, sanitize HTML, build SQLite FTS5 index, and verify EPUBs"));
     parser.addOption(singleScreenOpt);
     parser.addOption(openEpubOpt);
     parser.addOption(benchStartupOpt);
     parser.addOption(benchAbOpt);
+    parser.addOption(migrateLibraryOpt);
     parser.process(app);
 
     if (parser.isSet(benchAbOpt))
