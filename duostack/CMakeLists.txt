@@ -80,5 +80,6 @@ add_subdirectory(apps/duotube)
 add_subdirectory(apps/duospot)
 add_subdirectory(apps/duosetup)
 add_subdirectory(apps/duoretroid)
+add_subdirectory(apps/duosteam)
 
 install(TARGETS duofin RUNTIME DESTINATION bin)

@@ -1,0 +1,534 @@
+#!/usr/bin/env bash
+# /usr/local/bin/duosteam-run
+# Native ARM64 Windows/Steam game runtime launcher for Retroid Pocket Duo Lite (SM6125).
+# Manages Hangover 11.16 (ARM64EC FEX 2608 + WowBox64 v0.4.4) / Box64 v0.4.5,
+# DXVK-Sarek v1.14.1 / DXVK v2.7.1 ARM64EC / WineD3D Freedreno GL 4.6,
+# A73 big-core pinning + uclamp_min=640, persistent cache vault, sub-native virtual
+# desktop resolution, gbe_fork Steamworks shim, and clean wineserver lifecycle.
+set -euo pipefail
+
+VERSION="1.0.0"
+
+EXE=""
+APPID="0"
+WORKDIR=""
+PREFIX=""
+CPU_MODE="box64-tuned"
+GPU_MODE="dxvk-sarek"
+RES_MODE="540p"
+FPS_CAP="0"
+STEAM_MODE="shim"
+A73_PIN="1"
+CACHE_ENABLED="1"
+TU_DEBUG_OPT="noconform"
+STATE_FILE="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/duosteam-active.json"
+DRY_RUN="0"
+MANGOHUD_ENABLE="0"
+GAME_ARGS=()
+
+usage() {
+    cat <<'EOF'
+Usage: duosteam-run --exe <path> [options] [-- <game_args...>]
+
+Options:
+  --exe <path>         Path to game executable (.exe, x86_64 ELF, or native binary)
+  --appid <uint32>     Steam AppID (default: 0)
+  --workdir <dir>      Working directory (default: dirname of --exe)
+  --prefix <dir>       Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<appid|default>)
+  --cpu <mode>         box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
+  --gpu <mode>         dxvk-sarek | dxvk | wined3d-gl | native (default: dxvk-sarek)
+  --res <mode>         540p | 576p | 675p | 720p | native (default: 540p)
+  --fps <int>          0 | 30 | 40 | 60 (default: 0 = uncapped)
+  --steam-mode <mode>  shim | real | none (default: shim)
+  --a73-pin <0|1>      Pin to Cortex-A73 cores 4-7 + uclamp_min=640 + gamemode clocks (default: 1)
+  --cache <0|1>        Enable persistent Box64/FEX/DXVK/Mesa cache vault (default: 1)
+  --tu-debug <flags>   Turnip TU_DEBUG flags (default: noconform)
+  --state-file <path>  Live state JSON path (default: $XDG_RUNTIME_DIR/duosteam-active.json)
+  --mangohud <0|1>     Enable MangoHud frame logging (default: 0)
+  --dry-run            Print resolved launch plan as JSON and exit 0
+  --version            Print version and exit 0
+  -h, --help           Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --exe)        EXE="${2:-}"; shift 2 ;;
+        --appid)      APPID="${2:-0}"; shift 2 ;;
+        --workdir)    WORKDIR="${2:-}"; shift 2 ;;
+        --prefix)     PREFIX="${2:-}"; shift 2 ;;
+        --cpu)        CPU_MODE="${2:-box64-tuned}"; shift 2 ;;
+        --gpu)        GPU_MODE="${2:-dxvk-sarek}"; shift 2 ;;
+        --res)        RES_MODE="${2:-540p}"; shift 2 ;;
+        --fps)        FPS_CAP="${2:-0}"; shift 2 ;;
+        --steam-mode) STEAM_MODE="${2:-shim}"; shift 2 ;;
+        --a73-pin)    A73_PIN="${2:-1}"; shift 2 ;;
+        --cache)      CACHE_ENABLED="${2:-1}"; shift 2 ;;
+        --tu-debug)   TU_DEBUG_OPT="${2:-noconform}"; shift 2 ;;
+        --state-file) STATE_FILE="${2:-}"; shift 2 ;;
+        --mangohud)   MANGOHUD_ENABLE="${2:-0}"; shift 2 ;;
+        --dry-run)    DRY_RUN="1"; shift ;;
+        --version)    echo "duosteam-run $VERSION"; exit 0 ;;
+        -h|--help)    usage; exit 0 ;;
+        --)           shift; GAME_ARGS=("$@"); break ;;
+        *)            echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+if [ -z "$EXE" ]; then
+    echo "ERROR: --exe is required" >&2
+    exit 2
+fi
+
+case "$CPU_MODE" in
+    box64-tuned|box64-safe|hangover-fex|fex) ;;
+    *) echo "ERROR: Invalid --cpu '$CPU_MODE'" >&2; exit 2 ;;
+esac
+case "$GPU_MODE" in
+    dxvk-sarek|dxvk|wined3d-gl|native) ;;
+    *) echo "ERROR: Invalid --gpu '$GPU_MODE'" >&2; exit 2 ;;
+esac
+case "$RES_MODE" in
+    540p)   RES_WH="960x540" ;;
+    576p)   RES_WH="1024x576" ;;
+    675p)   RES_WH="1200x675" ;;
+    720p)   RES_WH="1280x720" ;;
+    native) RES_WH="" ;;
+    *) echo "ERROR: Invalid --res '$RES_MODE'" >&2; exit 2 ;;
+esac
+case "$STEAM_MODE" in
+    shim|real|none) ;;
+    *) echo "ERROR: Invalid --steam-mode '$STEAM_MODE'" >&2; exit 2 ;;
+esac
+
+HOME_DIR="${HOME:-/home/duo}"
+BASE_PREFIX="$HOME_DIR/.local/share/duosteam/base-prefix"
+if [ -z "$PREFIX" ]; then
+    if [ "$APPID" != "0" ] && [ -n "$APPID" ]; then
+        PREFIX="$HOME_DIR/.local/share/duosteam/prefixes/$APPID"
+    else
+        PREFIX="$BASE_PREFIX"
+    fi
+fi
+if [ -z "$WORKDIR" ]; then
+    WORKDIR="$(dirname "$EXE")"
+fi
+
+CACHE_ROOT="$HOME_DIR/.cache/duosteam"
+BOX64_CACHE="$CACHE_ROOT/box64"
+FEX_CACHE="$CACHE_ROOT/fex"
+DXVK_CACHE="$CACHE_ROOT/dxvk/${APPID:-0}"
+MESA_CACHE="$CACHE_ROOT/mesa"
+MANGOHUD_LOG=""
+if [ "$MANGOHUD_ENABLE" = "1" ]; then
+    MANGOHUD_LOG="$CACHE_ROOT/mangohud-${APPID:-0}.csv"
+fi
+
+# Detect target executable type: windows-pe | linux-x86_64 | linux-native
+BIN_KIND="windows-pe"
+if [ -f "$EXE" ]; then
+    MAGIC="$(od -An -tx1 -N4 "$EXE" 2>/dev/null | tr -d ' \n' || true)"
+    if [ "$MAGIC" = "7f454c46" ]; then
+        # ELF e_machine at offset 18 (2 bytes little endian): 3e00=x86_64, 0300=x86, b700=aarch64
+        EMACH="$(od -An -tx1 -j18 -N2 "$EXE" 2>/dev/null | tr -d ' \n' || true)"
+        if [ "$EMACH" = "3e00" ] || [ "$EMACH" = "0300" ]; then
+            BIN_KIND="linux-x86_64"
+        else
+            BIN_KIND="linux-native"
+        fi
+    elif [ "${MAGIC:0:4}" = "2321" ]; then
+        # Shebang script
+        BIN_KIND="linux-native"
+    fi
+else
+    case "$EXE" in
+        *.exe|*.EXE|*.bat|*.BAT|*.msi|*.MSI) BIN_KIND="windows-pe" ;;
+        *) BIN_KIND="windows-pe" ;;
+    esac
+fi
+
+# Build resolved environment associative array
+declare -A RENV
+RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
+RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
+RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
+RENV["MESA_SHADER_CACHE_MAX_SIZE"]="2G"
+RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
+RENV["WINEPREFIX"]="$PREFIX"
+RENV["WINEESYNC"]="1"
+RENV["WINEFSYNC"]="1"
+RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
+RENV["DXVK_CONFIG"]="dxvk.numCompilerThreads = 3"
+
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    RENV["XDG_RUNTIME_DIR"]="$XDG_RUNTIME_DIR"
+else
+    RENV["XDG_RUNTIME_DIR"]="/run/user/$(id -u)"
+fi
+RENV["WAYLAND_DISPLAY"]="${WAYLAND_DISPLAY:-wayland-0}"
+RENV["DISPLAY"]="${DISPLAY:-:0}"
+if [ -z "${XAUTHORITY:-}" ]; then
+    XAUTH_FOUND="$(ls "${RENV[XDG_RUNTIME_DIR]}"/xauth_* 2>/dev/null | head -1 || true)"
+    [ -n "$XAUTH_FOUND" ] && RENV["XAUTHORITY"]="$XAUTH_FOUND"
+else
+    RENV["XAUTHORITY"]="$XAUTHORITY"
+fi
+
+# Cache configuration
+if [ "$CACHE_ENABLED" = "1" ]; then
+    RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    RENV["DXVK_STATE_CACHE"]="1"
+    RENV["DXVK_STATE_CACHE_PATH"]="$DXVK_CACHE"
+    RENV["BOX64_DYNACACHE"]="1"
+    RENV["BOX64_DYNACACHE_FOLDER"]="$BOX64_CACHE"
+    RENV["BOX64_DYNACACHE_LIMIT"]="1024"
+    RENV["FEX_DISKCACHE"]="1"
+    RENV["FEX_APP_DATA_LOCATION"]="$FEX_CACHE"
+else
+    RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    RENV["DXVK_STATE_CACHE"]="0"
+    RENV["BOX64_DYNACACHE"]="0"
+    RENV["FEX_DISKCACHE"]="0"
+fi
+
+# CPU translation flags
+case "$CPU_MODE" in
+    box64-tuned)
+        RENV["HODLL"]="wowbox64.dll"
+        RENV["HODLL64"]="libarm64ecfex.dll"
+        RENV["BOX64_NOBANNER"]="1"
+        RENV["BOX64_DYNAREC_BIGBLOCK"]="3"
+        RENV["BOX64_DYNAREC_FASTNAN"]="1"
+        RENV["BOX64_DYNAREC_FASTROUND"]="1"
+        RENV["BOX64_DYNAREC_CALLRET"]="1"
+        RENV["BOX64_DYNAREC_STRONGMEM"]="0"
+        RENV["BOX64_DYNAREC_SAFEFLAGS"]="1"
+        ;;
+    box64-safe)
+        RENV["HODLL"]="wowbox64.dll"
+        RENV["HODLL64"]="libarm64ecfex.dll"
+        RENV["BOX64_NOBANNER"]="1"
+        RENV["BOX64_DYNAREC_BIGBLOCK"]="1"
+        RENV["BOX64_DYNAREC_FASTNAN"]="0"
+        RENV["BOX64_DYNAREC_FASTROUND"]="0"
+        RENV["BOX64_DYNAREC_CALLRET"]="0"
+        RENV["BOX64_DYNAREC_STRONGMEM"]="1"
+        RENV["BOX64_DYNAREC_SAFEFLAGS"]="2"
+        ;;
+    hangover-fex|fex)
+        RENV["HODLL"]="libwow64fex.dll"
+        RENV["HODLL64"]="libarm64ecfex.dll"
+        ;;
+esac
+
+# GPU backend configuration
+case "$GPU_MODE" in
+    dxvk-sarek)
+        RENV["WINEDLLOVERRIDES"]="d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml="
+        RENV["DXVK_SHADER_COMPILATION_METHOD"]="dyasync"
+        RENV["DXVK_ASYNC"]="1"
+        RENV["DXVK_FRAME_PACE"]="low-latency"
+        ;;
+    dxvk)
+        RENV["WINEDLLOVERRIDES"]="d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml="
+        ;;
+    wined3d-gl)
+        RENV["WINEDLLOVERRIDES"]="d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml="
+        RENV["WINE_D3D_CONFIG"]="renderer=gl"
+        ;;
+    native)
+        RENV["WINEDLLOVERRIDES"]="mscoree,mshtml="
+        ;;
+esac
+
+# FPS cap
+if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
+    RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
+    if [ "$MANGOHUD_ENABLE" = "1" ]; then
+        RENV["MANGOHUD_CONFIG"]="fps_limit=${FPS_CAP},no_display,output_folder=${CACHE_ROOT}"
+    fi
+fi
+
+# Build final command array
+CMD=()
+if [ "$A73_PIN" = "1" ]; then
+    CMD+=(taskset -c 4-7)
+    if command -v uclampset >/dev/null 2>&1; then
+        CMD+=(uclampset -m 640 --)
+    fi
+fi
+
+if [ "$MANGOHUD_ENABLE" = "1" ] && command -v mangohud >/dev/null 2>&1; then
+    CMD+=(mangohud)
+fi
+
+if [ "$BIN_KIND" = "linux-native" ]; then
+    CMD+=("$EXE" "${GAME_ARGS[@]}")
+elif [ "$BIN_KIND" = "linux-x86_64" ]; then
+    BOX64_BIN="$(command -v box64 2>/dev/null || echo /usr/local/bin/box64)"
+    CMD+=("$BOX64_BIN" "$EXE" "${GAME_ARGS[@]}")
+else
+    # Windows PE via Hangover 11.16 Wine
+    if [ "$STEAM_MODE" = "real" ] && [ "$APPID" != "0" ]; then
+        STEAM_EXE="$PREFIX/drive_c/Program Files (x86)/Steam/steam.exe"
+        if [ -n "$RES_WH" ]; then
+            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${GAME_ARGS[@]}")
+        else
+            CMD+=(/usr/bin/wine "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${GAME_ARGS[@]}")
+        fi
+    else
+        if [ -n "$RES_WH" ]; then
+            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$EXE" "${GAME_ARGS[@]}")
+        else
+            CMD+=(/usr/bin/wine "$EXE" "${GAME_ARGS[@]}")
+        fi
+    fi
+fi
+
+# Helper to emit JSON via python3
+emit_dry_run_json() {
+    python3 - "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
+        "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
+        "$BIN_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$EXE" -- "${CMD[@]}" <<'PY'
+import json, os, sys
+args = sys.argv[1:]
+sep = args.index("--")
+meta = args[:sep]
+cmd = args[sep+1:]
+(prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, fps, steam, a73, bkind, sfile, wdir, appid, exe) = meta
+env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
+out = {
+    "version": "1.0.0",
+    "exe": exe,
+    "workdir": wdir,
+    "appid": int(appid) if appid.isdigit() else 0,
+    "binKind": bkind,
+    "cpu": cpu,
+    "gpu": gpu,
+    "res": res,
+    "fps": int(fps) if fps.isdigit() else 0,
+    "steamMode": steam,
+    "a73Pin": a73 == "1",
+    "prefix": prefix,
+    "stateFile": sfile,
+    "cacheDirs": {
+        "box64": box64_c,
+        "fex": fex_c,
+        "dxvk": dxvk_c,
+        "mesa": mesa_c
+    },
+    "cmd": cmd,
+    "env": env_keys
+}
+print(json.dumps(out, indent=2, sort_keys=True))
+PY
+}
+
+# Clean safe RENV serializer (handles spaces/special chars properly)
+serialize_renv() {
+    local args=()
+    for k in "${!RENV[@]}"; do
+        args+=("$k" "${RENV[$k]}")
+    done
+    python3 - "${args[@]}" <<'PY'
+import json, sys
+it = iter(sys.argv[1:])
+print(json.dumps(dict(zip(it, it))))
+PY
+}
+
+if [ "$DRY_RUN" = "1" ]; then
+    export _DUOSTEAM_RENV_JSON="$(serialize_renv)"
+    emit_dry_run_json
+    exit 0
+fi
+
+# --- Live Execution Setup ---
+if [ "$CACHE_ENABLED" = "1" ]; then
+    mkdir -p "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE"
+fi
+
+# Provision per-game Wine prefix from base-prefix if needed
+provision_prefix() {
+    if [ "$BIN_KIND" != "windows-pe" ]; then
+        return 0
+    fi
+    if [ ! -d "$PREFIX/drive_c" ]; then
+        mkdir -p "$(dirname "$PREFIX")"
+        if [ -d "$BASE_PREFIX/drive_c" ] && [ "$PREFIX" != "$BASE_PREFIX" ]; then
+            cp --reflink=auto -a "$BASE_PREFIX" "$PREFIX"
+        else
+            mkdir -p "$PREFIX"
+            WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" /usr/bin/wineboot -u >/dev/null 2>&1 || true
+            WINEPREFIX="$PREFIX" /usr/bin/wineserver -w >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # Install / switch GPU DLLs into prefix system32 & syswow64 idempotently (lossless backup/restore)
+    local marker="$PREFIX/.duosteam-gpu-backend"
+    local cur_gpu=""
+    [ -f "$marker" ] && cur_gpu="$(cat "$marker" 2>/dev/null || true)"
+    if [ "$cur_gpu" != "$GPU_MODE" ]; then
+        local sys32="$PREFIX/drive_c/windows/system32"
+        local sys64="$PREFIX/drive_c/windows/syswow64"
+        local bak32="$PREFIX/.duosteam-builtin/system32"
+        local bak64="$PREFIX/.duosteam-builtin/syswow64"
+        mkdir -p "$sys32" "$sys64" "$bak32" "$bak64"
+        # Save original Wine builtin DLLs once before any DXVK overlay
+        for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+            if [ ! -f "$bak32/$f" ] && [ -f "$sys32/$f" ]; then
+                cp -a "$sys32/$f" "$bak32/$f" 2>/dev/null || true
+            fi
+            if [ ! -f "$bak64/$f" ] && [ -f "$sys64/$f" ]; then
+                cp -a "$sys64/$f" "$bak64/$f" 2>/dev/null || true
+            fi
+        done
+        case "$GPU_MODE" in
+            dxvk-sarek)
+                cp -f /opt/duosteam/dxvk-sarek/x64/{d3d8,d3d9,d3d10core,d3d11,dxgi}.dll "$sys32/" 2>/dev/null || true
+                cp -f /opt/duosteam/dxvk-sarek/x32/{d3d8,d3d9,d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
+                ;;
+            dxvk)
+                # Hybrid: Native ARM64EC DXVK 2.7.1 for D3D10/11/DXGI + DXVK-Sarek for D3D8/9 (Turnip A610 safe!)
+                cp -f /opt/duosteam/dxvk-sarek/x64/{d3d8,d3d9}.dll "$sys32/" 2>/dev/null || true
+                cp -f /opt/duosteam/dxvk-2.7.1/arm64ec/{d3d10core,d3d11,dxgi}.dll "$sys32/" 2>/dev/null || true
+                cp -f /opt/duosteam/dxvk-sarek/x32/{d3d8,d3d9}.dll "$sys64/" 2>/dev/null || true
+                cp -f /opt/duosteam/dxvk-2.7.1/x32/{d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
+                ;;
+            wined3d-gl|native)
+                # Restore original Wine builtin DLLs cleanly so WineD3D GL 4.6 always works after DXVK
+                for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+                    if [ -f "$bak32/$f" ]; then
+                        cp -f "$bak32/$f" "$sys32/$f" 2>/dev/null || true
+                    elif [ -f "/usr/lib/wine/aarch64-windows/$f" ]; then
+                        cp -f "/usr/lib/wine/aarch64-windows/$f" "$sys32/$f" 2>/dev/null || true
+                    fi
+                    if [ -f "$bak64/$f" ]; then
+                        cp -f "$bak64/$f" "$sys64/$f" 2>/dev/null || true
+                    elif [ -f "/usr/lib/wine/i386-windows/$f" ]; then
+                        cp -f "/usr/lib/wine/i386-windows/$f" "$sys64/$f" 2>/dev/null || true
+                    fi
+                done
+                ;;
+        esac
+        printf '%s\n' "$GPU_MODE" > "$marker"
+    fi
+}
+
+# Non-destructive gbe_fork Steamworks shim injection (with automatic backup)
+apply_steam_shim() {
+    if [ "$BIN_KIND" != "windows-pe" ] || [ "$STEAM_MODE" != "shim" ]; then
+        return 0
+    fi
+    if [ ! -d "$WORKDIR" ]; then
+        return 0
+    fi
+    local dll
+    while IFS= read -r -d '' dll; do
+        local orig="${dll}.duosteam.orig"
+        [ ! -f "$orig" ] && cp -a "$dll" "$orig"
+        cp -f /opt/duosteam/gbe_fork/x64/steam_api64.dll "$dll"
+    done < <(find "$WORKDIR" -maxdepth 3 -iname "steam_api64.dll" -print0 2>/dev/null)
+
+    while IFS= read -r -d '' dll; do
+        local orig="${dll}.duosteam.orig"
+        [ ! -f "$orig" ] && cp -a "$dll" "$orig"
+        cp -f /opt/duosteam/gbe_fork/x32/steam_api.dll "$dll"
+    done < <(find "$WORKDIR" -maxdepth 3 -iname "steam_api.dll" -print0 2>/dev/null)
+
+    if [ "$APPID" != "0" ] && [ -n "$APPID" ]; then
+        mkdir -p "$WORKDIR/steam_settings"
+        printf '%s\n' "$APPID" > "$WORKDIR/steam_settings/steam_appid.txt"
+        printf '%s\n' "$APPID" > "$WORKDIR/steam_appid.txt"
+        if [ ! -f "$WORKDIR/steam_settings/configs.user.ini" ]; then
+            cat > "$WORKDIR/steam_settings/configs.user.ini" <<EOF
+[user::general]
+account_name=DuoPlayer
+account_steamid=76561198000000001
+language=english
+EOF
+        fi
+    fi
+}
+
+provision_prefix
+apply_steam_shim
+
+# Engage SM6125 gaming clocks & fan profile atomically when A73_PIN=1
+GAMEMODE_HELPER="/usr/local/sbin/duo-gamemode-ctl"
+BOOSTED=0
+CHILD_PID=0
+
+cleanup() {
+    local rc=$?
+    if [ "$CHILD_PID" -gt 0 ] && kill -0 "$CHILD_PID" 2>/dev/null; then
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+        sleep 0.3
+        kill -KILL "$CHILD_PID" 2>/dev/null || true
+    fi
+    if [ "$BIN_KIND" = "windows-pe" ]; then
+        WINEPREFIX="$PREFIX" /usr/bin/wineserver -k >/dev/null 2>&1 || true
+    fi
+    if [ "$BOOSTED" -eq 1 ]; then
+        if [ "$(id -u)" -eq 0 ]; then
+            "$GAMEMODE_HELPER" off >/dev/null 2>&1 || true
+        else
+            sudo -n "$GAMEMODE_HELPER" off >/dev/null 2>&1 || true
+        fi
+    fi
+    [ -n "$STATE_FILE" ] && rm -f "$STATE_FILE" 2>/dev/null || true
+    exit "$rc"
+}
+trap cleanup EXIT INT TERM
+
+if [ "$A73_PIN" = "1" ] && [ -x "$GAMEMODE_HELPER" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        "$GAMEMODE_HELPER" on >/dev/null 2>&1 && BOOSTED=1 || true
+    elif sudo -n "$GAMEMODE_HELPER" on >/dev/null 2>&1; then
+        BOOSTED=1
+    fi
+fi
+
+# Export resolved environment
+for k in "${!RENV[@]}"; do
+    export "$k=${RENV[$k]}"
+done
+
+# Launch child process from WORKDIR
+[ -d "$WORKDIR" ] && cd "$WORKDIR"
+"${CMD[@]}" &
+CHILD_PID=$!
+
+# Write live telemetry/state JSON
+if [ -n "$STATE_FILE" ]; then
+    mkdir -p "$(dirname "$STATE_FILE")"
+    python3 - "$STATE_FILE" "$CHILD_PID" "$APPID" "$EXE" "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" "$PREFIX" "$MANGOHUD_LOG" <<'PY'
+import json, sys, time
+sfile, pid, appid, exe, cpu, gpu, res, fps, steam, a73, prefix, mlog = sys.argv[1:]
+data = {
+    "pid": int(pid),
+    "appid": int(appid) if appid.isdigit() else 0,
+    "exe": exe,
+    "cpu": cpu,
+    "gpu": gpu,
+    "res": res,
+    "fpsCap": int(fps) if fps.isdigit() else 0,
+    "steamMode": steam,
+    "a73Pin": a73 == "1",
+    "prefix": prefix,
+    "startedAt": int(time.time()),
+    "mangohudLog": mlog
+}
+tmp = sfile + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f)
+import os
+os.replace(tmp, sfile)
+PY
+fi
+
+wait "$CHILD_PID"
+RC=$?
+CHILD_PID=0
+exit "$RC"

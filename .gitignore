@@ -22,6 +22,10 @@ out/overlay/usr/local/bin/duo-rescue-shell
 out/device.json
 duo.json
 
+# Copyrighted BIOS dumps (never commit)
+BIOS/
+/BIOS/
+
 # ---------------------------------------------------------------------------
 # Build output: out/ is ignored except the source-like parts listed below
 # ---------------------------------------------------------------------------

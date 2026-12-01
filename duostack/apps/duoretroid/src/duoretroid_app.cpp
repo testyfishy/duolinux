@@ -1637,10 +1637,15 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
     QDir().mkpath(saveDir);
     QDir().mkpath(stateDir);
 
+    const QString videoDriver = QFileInfo(corePath).baseName().contains(QLatin1String("citra"), Qt::CaseInsensitive)
+                                    ? QStringLiteral("glcore")
+                                    : QStringLiteral("vulkan");
+    const QString raCoreOptDir = QDir::homePath() + QStringLiteral("/.config/retroarch/config");
+
     QSaveFile cf(raCfgPath);
     if (cf.open(QIODevice::WriteOnly | QIODevice::Text)) {
         const QString cfgText = QStringLiteral(
-            "video_driver = \"vulkan\"\n"
+            "video_driver = \"%1\"\n"
             "audio_driver = \"pulse\"\n"
             "menu_driver = \"ozone\"\n"
             "video_fullscreen = \"true\"\n"
@@ -1649,12 +1654,14 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
             "network_cmd_port = \"55355\"\n"
             "savestate_auto_index = \"false\"\n"
             "state_slot = \"0\"\n"
-            "rewind_enable = \"%1\"\n"
-            "system_directory = \"%2\"\n"
-            "savefile_directory = \"%3\"\n"
-            "savestate_directory = \"%4\"\n")
-            .arg(m_cfg.rewindEnabled ? QStringLiteral("true") : QStringLiteral("false"),
-                 RetroidLibrary::biosDir(), saveDir, stateDir);
+            "rewind_enable = \"%2\"\n"
+            "system_directory = \"%3\"\n"
+            "rgui_config_directory = \"%4\"\n"
+            "savefile_directory = \"%5\"\n"
+            "savestate_directory = \"%6\"\n")
+            .arg(videoDriver,
+                 m_cfg.rewindEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+                 RetroidLibrary::biosDir(), raCoreOptDir, saveDir, stateDir);
         cf.write(cfgText.toUtf8());
         cf.commit();
     }
@@ -1670,6 +1677,8 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
     env.insert(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
+    if (QFileInfo::exists(QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json")))
+        env.insert(QStringLiteral("VK_ICD_FILENAMES"), QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json"));
     proc->setProcessEnvironment(env);
     m_standaloneProc = proc;
     connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {

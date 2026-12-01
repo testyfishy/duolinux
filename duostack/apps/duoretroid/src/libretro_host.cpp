@@ -948,15 +948,42 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_coreVars.clear();
     m_pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
 
-    // Optimal SM6125 defaults for DS cores (vertical top/bottom split, touch mode, JIT & threaded 3D!)
+    // Optimal SM6125 defaults for priority retro cores
+    if (sys.id == QLatin1String("gb") || sys.id == QLatin1String("gbc")) {
+        m_coreVars.insert("gambatte_gb_bootloader", "enabled");
+        m_coreVars.insert("gambatte_gb_hwmode", "Auto");
+        m_coreVars.insert("gambatte_gb_colorization", "auto");
+        m_coreVars.insert("gambatte_gbc_color_correction", "GBC only");
+        m_coreVars.insert("gambatte_gbc_color_correction_mode", "accurate");
+        m_coreVars.insert("gambatte_mix_frames", "lcd_ghosting_fast");
+        m_coreVars.insert("gambatte_audio_resampler", "sinc");
+    } else if (sys.id == QLatin1String("gba")) {
+        m_coreVars.insert("mgba_use_bios", "ON");
+        m_coreVars.insert("mgba_skip_bios", "OFF");
+        m_coreVars.insert("mgba_idle_optimization", "Remove Known");
+        m_coreVars.insert("mgba_frameskip", "0");
+    }
+
+    // Optimal SM6125 defaults for DS/DSi cores (vertical top/bottom split, touch mode, JIT & threaded 3D!)
     if (sys.dualScreen) {
+        const bool isDsiRom = rom.fileName.endsWith(QLatin1String(".dsi"), Qt::CaseInsensitive);
+        const bool isMelonDsDs = QFileInfo(corePath).baseName().contains(QLatin1String("melondsds"), Qt::CaseInsensitive);
         m_coreVars.insert("melonds_screen_layout", "Top/Bottom");
         m_coreVars.insert("melonds_screen_layout1", "top-bottom");
-        m_coreVars.insert("melonds_touch_mode", "Touch");
+        m_coreVars.insert("melonds_touch_mode", isMelonDsDs ? "auto" : "Touch");
         m_coreVars.insert("melonds_jit_enable", "enabled");
+        m_coreVars.insert("melonds_jit_branch_optimisations", "enabled");
+        m_coreVars.insert("melonds_jit_literal_optimisations", "enabled");
+        m_coreVars.insert("melonds_jit_fast_memory", "enabled");
+        m_coreVars.insert("melonds_jit_block_size", "32");
         m_coreVars.insert("melonds_threaded_renderer", "enabled");
+        m_coreVars.insert("melonds_render_mode", "software");
+        m_coreVars.insert("melonds_sysfile_mode", "native");
+        m_coreVars.insert("melonds_firmware_nds_path", "firmware.bin");
         m_coreVars.insert("melonds_boot_mode", "direct");
-        m_coreVars.insert("melonds_console_mode", "ds");
+        m_coreVars.insert("melonds_boot_directly", "enabled");
+        m_coreVars.insert("melonds_console_mode", isDsiRom ? "dsi" : "ds");
+        m_coreVars.insert("melonds_audio_interpolation", isMelonDsDs ? "linear" : "Linear");
         m_coreVars.insert("desmume_screens_layout", "top/bottom");
         m_coreVars.insert("desmume_pointer_type", "touch");
     }

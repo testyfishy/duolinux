@@ -197,7 +197,7 @@ inline QVector<SystemSpec> defaultSystemSpecs() {
         {QStringLiteral("nds"), QStringLiteral("NDS"), QStringLiteral("Nintendo DS (Dual Screen)"),
          QStringLiteral("Nintendo - Nintendo DS"), QStringLiteral("#06B6D4"), QStringLiteral("lcd"),
          {QStringLiteral("nds"), QStringLiteral("dsi"), QStringLiteral("zip")},
-         {QStringLiteral("melonds"), QStringLiteral("melondsds"), QStringLiteral("desmume")},
+         {QStringLiteral("melondsds"), QStringLiteral("melonds"), QStringLiteral("desmume")},
          {QStringLiteral("melonds"), QStringLiteral("retroarch")}, true, false, false},
 
         {QStringLiteral("n64"), QStringLiteral("N64"), QStringLiteral("Nintendo 64"),
@@ -244,7 +244,7 @@ inline QVector<SystemSpec> defaultSystemSpecs() {
 
         {QStringLiteral("3ds"), QStringLiteral("3DS"), QStringLiteral("Nintendo 3DS (Dual Screen)"),
          QStringLiteral("Nintendo - Nintendo 3DS"), QStringLiteral("#EC4899"), QStringLiteral("sharp"),
-         {QStringLiteral("3ds"), QStringLiteral("cci"), QStringLiteral("cxi"), QStringLiteral("cia")},
+         {QStringLiteral("3ds"), QStringLiteral("cci"), QStringLiteral("cxi"), QStringLiteral("cia"), QStringLiteral("3dsx")},
          {QStringLiteral("citra")},
          {QStringLiteral("azahar"), QStringLiteral("citra-qt"), QStringLiteral("citra")}, true, true, true},
     };
@@ -252,14 +252,24 @@ inline QVector<SystemSpec> defaultSystemSpecs() {
 
 inline QVector<BiosRequirement> defaultBiosRequirements() {
     return {
+        {QStringLiteral("gb"), QStringLiteral("gb_bios.bin"), QStringLiteral("32fbbd84168d3482956eb3c5051637f5"), false, QStringLiteral("Game Boy (DMG) Boot ROM (Gambatte)")},
+        {QStringLiteral("gbc"), QStringLiteral("gbc_bios.bin"), QStringLiteral("dbfce9db9deaa2567f6a84fde55f9680"), false, QStringLiteral("Game Boy Color (CGB) Boot ROM (Gambatte)")},
+        {QStringLiteral("gba"), QStringLiteral("gba_bios.bin"), QStringLiteral("a860e8c0b6d573d191e4ec7db1b1e4f6"), false, QStringLiteral("GBA Official BIOS (mGBA)")},
+        {QStringLiteral("nds"), QStringLiteral("bios7.bin"), QStringLiteral("df692a80a5b1bc90728bc3dfc76cd948"), false, QStringLiteral("NDS ARM7 BIOS (melonDS / melonDS DS)")},
+        {QStringLiteral("nds"), QStringLiteral("bios9.bin"), QStringLiteral("a392174eb3e572fed6447e956bde4b25"), false, QStringLiteral("NDS ARM9 BIOS (melonDS / melonDS DS)")},
+        {QStringLiteral("nds"), QStringLiteral("firmware.bin"), QString{}, false, QStringLiteral("NDS Firmware image (256 KB)")},
+        {QStringLiteral("nds"), QStringLiteral("dsi_bios7.bin"), QString{}, false, QStringLiteral("DSi ARM7 BIOS (required for DSi mode)")},
+        {QStringLiteral("nds"), QStringLiteral("dsi_bios9.bin"), QString{}, false, QStringLiteral("DSi ARM9 BIOS (required for DSi mode)")},
+        {QStringLiteral("nds"), QStringLiteral("dsi_firmware.bin"), QString{}, false, QStringLiteral("DSi Firmware (required for DSi mode)")},
+        {QStringLiteral("nds"), QStringLiteral("dsi_nand.bin"), QString{}, false, QStringLiteral("DSi NAND image (required for DSi mode)")},
         {QStringLiteral("psx"), QStringLiteral("scph5501.bin"), QStringLiteral("490f666e1afb15b7362b406ed1cea246"), true, QStringLiteral("PS1 USA BIOS (recommended)")},
         {QStringLiteral("psx"), QStringLiteral("scph5500.bin"), QStringLiteral("8dd7d5296a650fac7319bce665a6a53c"), false, QStringLiteral("PS1 JPN BIOS")},
         {QStringLiteral("psx"), QStringLiteral("scph5502.bin"), QStringLiteral("32736f17079d0b2b7024407c39bd3050"), false, QStringLiteral("PS1 EUR BIOS")},
-        {QStringLiteral("nds"), QStringLiteral("bios7.bin"), QStringLiteral("df692a80a5b1bc90728bc3dfc76cd948"), false, QStringLiteral("NDS ARM7 BIOS (improves MelonDS compat)")},
-        {QStringLiteral("nds"), QStringLiteral("bios9.bin"), QStringLiteral("a392174eb3e572fed6447e956bde4b25"), false, QStringLiteral("NDS ARM9 BIOS")},
-        {QStringLiteral("nds"), QStringLiteral("firmware.bin"), QString{}, false, QStringLiteral("NDS Firmware image")},
-        {QStringLiteral("gba"), QStringLiteral("gba_bios.bin"), QStringLiteral("a860e8c0b6d573d191e4ec7db1b1e4f6"), false, QStringLiteral("GBA Official BIOS (optional for mGBA)")},
-        {QStringLiteral("dc"), QStringLiteral("dc_boot.bin"), QStringLiteral("e10c53c2f8b90bab96ead2d368858623"), false, QStringLiteral("Dreamcast Boot BIOS")},
+        {QStringLiteral("dc"), QStringLiteral("dc_boot.bin"), QStringLiteral("e10c53c2f8b90bab96ead2d368858623"), false, QStringLiteral("Dreamcast Boot BIOS (Flycast)")},
+        {QStringLiteral("dc"), QStringLiteral("dc_flash.bin"), QStringLiteral("0a93f7940c455905bea6e392dfde92a4"), false, QStringLiteral("Dreamcast Flash Memory (Flycast)")},
+        {QStringLiteral("megadrive"), QStringLiteral("bios_CD_U.bin"), QStringLiteral("2efd74e3232ff260e371b99f84024f7f"), false, QStringLiteral("Sega CD USA BIOS (Genesis Plus GX)")},
+        {QStringLiteral("megadrive"), QStringLiteral("bios_CD_E.bin"), QStringLiteral("e66fa1dc5820d254611fdcdba0662372"), false, QStringLiteral("Mega-CD EUR BIOS (Genesis Plus GX)")},
+        {QStringLiteral("megadrive"), QStringLiteral("bios_CD_J.bin"), QStringLiteral("278a9397d192149e84e820ac621a8edd"), false, QStringLiteral("Mega-CD JPN BIOS (Genesis Plus GX)")},
     };
 }
 

@@ -574,6 +574,7 @@ QVector<CoreInfo> RetroidLibrary::listKnownCores() const {
         {"mupen64plus_next", "Mupen64Plus-Next", "N64"},
         {"flycast", "Flycast", "Dreamcast"},
         {"ppsspp", "PPSSPP (libretro)", "PSP"},
+        {"citra", "Citra (3DS OpenGL)", "3DS"},
         {"fbneo", "FinalBurn Neo", "Arcade"},
     };
 

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DuoSteam
+GenericName=Dual-Screen PC & Steam Game Launcher
+Comment=Native C++20 dual-screen Windows/Steam launcher, headless depot downloader & PC trackpad companion deck
+Exec=/usr/local/bin/duosteam
+Icon=applications-games
+Terminal=false
+Categories=Game;
+StartupWMClass=duosteam
