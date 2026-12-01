@@ -29,6 +29,8 @@ public:
     static QVector<KavitaChapter> loadOfflineChapters();
     static bool saveOfflineChapter(const KavitaChapter &chapter);
     static bool removeOfflineChapter(const QString &offlineKey);
+    static QPair<int, qint64> offlineStorageForSeries(const QString &seriesTitle);
+    static int removeOfflineChaptersForSeries(const QString &seriesTitle);
 
     // Mangayomi JS plugin persistence
     static QVector<MangaExtensionMeta> loadInstalledJsPlugins(const QString &libraryId);

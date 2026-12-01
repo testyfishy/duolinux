@@ -129,6 +129,14 @@ KavitaConfig KavitaConfigStore::load() {
     cfg.readingDirection = obj.value(QStringLiteral("readingDirection")).toString(QStringLiteral("rtl"));
     cfg.scrollStick = obj.value(QStringLiteral("scrollStick")).toString(QStringLiteral("right"));
     cfg.dpadScrollMode = obj.value(QStringLiteral("dpadScrollMode")).toString(QStringLiteral("smooth"));
+    cfg.pageDpadMode = obj.value(QStringLiteral("pageDpadMode")).toString(QStringLiteral("lr_only"));
+    cfg.downloadConcurrency = obj.value(QStringLiteral("downloadConcurrency")).toString(QStringLiteral("smart"));
+    cfg.warmthPreset = obj.value(QStringLiteral("warmthPreset")).toString(QStringLiteral("neutral"));
+    cfg.autoCropMargins = obj.value(QStringLiteral("autoCropMargins")).toBool(true);
+    cfg.crispInkBoost = obj.value(QStringLiteral("crispInkBoost")).toBool(false);
+    cfg.smartSpreadSplit = obj.value(QStringLiteral("smartSpreadSplit")).toBool(true);
+    cfg.grayscaleFastPath = obj.value(QStringLiteral("grayscaleFastPath")).toBool(true);
+    cfg.autoSleepBottomDeck = obj.value(QStringLiteral("autoSleepBottomDeck")).toBool(true);
     cfg.continuousChapters = obj.value(QStringLiteral("continuousChapters")).toBool(true);
     cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(5), 1, 10);
     cfg.autoScrollSpeed = std::clamp(obj.value(QStringLiteral("autoScrollSpeed")).toInt(3), 1, 10);
@@ -195,6 +203,14 @@ bool KavitaConfigStore::save(const KavitaConfig &cfg) {
     obj.insert(QStringLiteral("readingDirection"), cfg.readingDirection);
     obj.insert(QStringLiteral("scrollStick"), cfg.scrollStick);
     obj.insert(QStringLiteral("dpadScrollMode"), cfg.dpadScrollMode);
+    obj.insert(QStringLiteral("pageDpadMode"), cfg.pageDpadMode);
+    obj.insert(QStringLiteral("downloadConcurrency"), cfg.downloadConcurrency);
+    obj.insert(QStringLiteral("warmthPreset"), cfg.warmthPreset);
+    obj.insert(QStringLiteral("autoCropMargins"), cfg.autoCropMargins);
+    obj.insert(QStringLiteral("crispInkBoost"), cfg.crispInkBoost);
+    obj.insert(QStringLiteral("smartSpreadSplit"), cfg.smartSpreadSplit);
+    obj.insert(QStringLiteral("grayscaleFastPath"), cfg.grayscaleFastPath);
+    obj.insert(QStringLiteral("autoSleepBottomDeck"), cfg.autoSleepBottomDeck);
     obj.insert(QStringLiteral("continuousChapters"), cfg.continuousChapters);
     obj.insert(QStringLiteral("scrollSpeed"), std::clamp(cfg.scrollSpeed, 1, 10));
     obj.insert(QStringLiteral("autoScrollSpeed"), std::clamp(cfg.autoScrollSpeed, 1, 10));
@@ -291,6 +307,38 @@ bool KavitaConfigStore::removeOfflineChapter(const QString &offlineKey) {
         return false;
     QDir dir(chapterOfflineDir(offlineKey));
     return !dir.exists() || dir.removeRecursively();
+}
+
+QPair<int, qint64> KavitaConfigStore::offlineStorageForSeries(const QString &seriesTitle) {
+    if (seriesTitle.trimmed().isEmpty())
+        return {0, 0};
+    int count = 0;
+    qint64 totalBytes = 0;
+    const QVector<KavitaChapter> all = loadOfflineChapters();
+    for (const auto &ch : all) {
+        if (ch.seriesTitle.compare(seriesTitle, Qt::CaseInsensitive) != 0)
+            continue;
+        ++count;
+        QDir d(ch.offlineDir);
+        const QFileInfoList files = d.entryInfoList(QDir::Files | QDir::Readable);
+        for (const QFileInfo &fi : files)
+            totalBytes += fi.size();
+    }
+    return {count, totalBytes};
+}
+
+int KavitaConfigStore::removeOfflineChaptersForSeries(const QString &seriesTitle) {
+    if (seriesTitle.trimmed().isEmpty())
+        return 0;
+    int removed = 0;
+    const QVector<KavitaChapter> all = loadOfflineChapters();
+    for (const auto &ch : all) {
+        if (ch.seriesTitle.compare(seriesTitle, Qt::CaseInsensitive) != 0)
+            continue;
+        if (removeOfflineChapter(ch.uniqueKey()))
+            ++removed;
+    }
+    return removed;
 }
 
 // ---------------------------------------------------------------------------

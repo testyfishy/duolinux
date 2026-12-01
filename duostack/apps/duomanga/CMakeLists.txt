@@ -19,8 +19,12 @@ add_library(duomanga_core STATIC
 )
 
 target_include_directories(duomanga_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(duomanga_core PUBLIC DUOMANGA_VERSION="0.2.0")
-target_compile_options(duomanga_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_definitions(duomanga_core PUBLIC DUOMANGA_VERSION="0.3.0")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+    target_compile_options(duomanga_core PRIVATE -O2 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -Wall -Wextra -Wpedantic)
+else()
+    target_compile_options(duomanga_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+endif()
 target_link_libraries(duomanga_core PUBLIC
     duo_shared
     quickjs_ng

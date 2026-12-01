@@ -384,29 +384,70 @@ public:
               blackBgOk && KavitaConfigStore::load().canvasTheme == QLatin1String("softdark") &&
               midnightOk && duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
 
-        // 13. Dim Deck overlay
+        // 12b. DuoManga v2 GPU Visual Enhancers (Auto-Crop, Warmth, Crisp Ink, Spread Split) & Page-Mode L/R D-Pad
+        deckWin.m_autoCropBtn->click();
+        pumpEvents(60);
+        const bool cropToggledOff = !KavitaConfigStore::load().autoCropMargins;
+        deckWin.m_autoCropBtn->click();
+        pumpEvents(60);
+        deckWin.m_warmthBtn->click(); // Off -> Warm
+        pumpEvents(60);
+        const bool warmthWarm = (KavitaConfigStore::load().warmthPreset == QLatin1String("warm"));
+        deckWin.m_warmthBtn->click(); // Warm -> Night
+        deckWin.m_warmthBtn->click(); // Night -> Off
+        deckWin.m_crispInkBtn->click();
+        pumpEvents(60);
+        const bool crispOn = KavitaConfigStore::load().crispInkBoost;
+        deckWin.m_crispInkBtn->click();
+        pumpEvents(60);
+        check("GPU Visual Enhancers (Auto-Crop, Night Warmth, Crisp Ink) toggle & persist cleanly",
+              cropToggledOff && KavitaConfigStore::load().autoCropMargins && warmthWarm && crispOn);
+
+        // Verify Page-Mode D-Pad (lr_only default): in FitHeight unzoomed, Up/Down ignored while Left/Right turns pages
+        deckWin.m_viewHeightBtn->click();
+        deckWin.m_dirLtrBtn->click();
+        stageWin.setZoomPercent(100);
+        stageWin.goToPage(2, false);
+        pumpEvents(100);
+        {
+            QKeyEvent downKey(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+            QApplication::sendEvent(&deckWin, &downKey);
+            pumpEvents(60);
+            const bool udIgnored = (stageWin.currentPage() == 2);
+            QKeyEvent rightKey(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+            QApplication::sendEvent(&deckWin, &rightKey);
+            pumpEvents(60);
+            const bool lrTurned = (stageWin.currentPage() == 3);
+            check("Page-Mode D-Pad (lr_only) disables Up/Down when unzoomed & turns pages with Left/Right",
+                  udIgnored && lrTurned);
+        }
+        deckWin.m_viewContBtn->click();
+        deckWin.m_dirRtlBtn->click();
+        pumpEvents(80);
+
+        // 13. True DP-1 IPS Backlight-Off Sleep Shield + First-Tap Wake Swallow
         deckWin.m_dimBtn->click();
-        check("Dim Deck activates on bottom deck with solid black surface",
+        check("Sleep Deck activates solid black IPS backlight-off shield on bottom deck",
               waitUntil([&]() {
-                  if (!deckWin.m_dimOverlay->isVisible())
+                  if (!deckWin.m_sleepShield || !deckWin.m_sleepShield->isVisible() || !deckWin.m_deckAsleep)
                       return false;
-                  const QImage img = deckWin.m_dimOverlay->grab(QRect(0, 0, 8, 8)).toImage();
+                  const QImage img = deckWin.m_sleepShield->grab(QRect(0, 0, 8, 8)).toImage();
                   const QColor c = img.pixelColor(4, 4);
                   return c.alpha() == 255 && c.red() <= 5 && c.green() <= 5 && c.blue() <= 5;
               }));
-        const QPointF pt(deckWin.m_dimOverlay->width() * 0.5, deckWin.m_dimOverlay->height() * 0.5);
-        QMouseEvent press(QEvent::MouseButtonPress, pt, deckWin.m_dimOverlay->mapToGlobal(pt),
-                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, pt, deckWin.m_dimOverlay->mapToGlobal(pt),
-                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QCoreApplication::sendEvent(deckWin.m_dimOverlay, &press);
-        QCoreApplication::sendEvent(deckWin.m_dimOverlay, &release);
-        pumpEvents(120);
-        check("Dim Deck ignores accidental quick tap in 2s hold mode", deckWin.m_dimOverlay->isVisible());
-        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-        QCoreApplication::sendEvent(deckWin.m_dimOverlay, &esc);
-        check("Dim Deck wakes cleanly",
-              waitUntil([&]() { return !deckWin.m_dimOverlay->isVisible(); }));
+        {
+            const int pageBeforeWake = stageWin.currentPage();
+            const QPointF pt(deckWin.m_sleepShield->width() * 0.5, deckWin.m_sleepShield->height() * 0.5);
+            QMouseEvent press(QEvent::MouseButtonPress, pt, deckWin.m_sleepShield->mapToGlobal(pt),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, pt, deckWin.m_sleepShield->mapToGlobal(pt),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(deckWin.m_sleepShield, &press);
+            QApplication::sendEvent(deckWin.m_sleepShield, &release);
+            pumpEvents(120);
+            check("First tap on Sleep Shield wakes deck cleanly and swallows event (zero accidental page jump)",
+                  !deckWin.m_deckAsleep && !deckWin.m_sleepShield->isVisible() && stageWin.currentPage() == pageBeforeWake);
+        }
 
         // 14. Closing chapter returns stage to Idle showcase, hides Reader tab, and returns deck to Library
         stageWin.closeChapter();
@@ -418,28 +459,64 @@ public:
                          deckWin.m_modeStack->currentIndex() == 0;
               }));
 
-        // 15. Offline download + per-row Chapter 2 download without opening + offline read & stepping
-        deckWin.m_selectedChapterRow = 0;
-        deckWin.m_downloadSelectedBtn->click();
-        check("Download Offline saves full chapter to local storage",
-              waitUntil([&]() {
-                  return deckWin.m_seriesChapters.first().isDownloadedOffline &&
-                         deckWin.m_offlineList->count() >= 1 &&
-                         QFileInfo::exists(KavitaConfigStore::offlinePagePath(deckWin.m_seriesChapters.first().offlineDir, 4));
-              }, 12000));
+        // 15. Multi-chapter parallel download queue (A/B Test 4: Safe 1x vs Smart Parallel 2x) + Offline read & stepping
+        // First clear any cached offline chapters and run A/B Test 4 on Ch 1 + Ch 2 (10 pages total)
+        KavitaConfigStore::removeOfflineChaptersForSeries(QStringLiteral("Cyber Ronin"));
+        client.refreshOfflineIndex();
+        for (auto &ch : deckWin.m_seriesChapters)
+            ch.isDownloadedOffline = false;
+        deckWin.rebuildChaptersListWidget();
 
-        QWidget *row2Widget = deckWin.m_chaptersList->itemWidget(deckWin.m_chaptersList->item(1));
-        QPushButton *row2Dl = row2Widget ? row2Widget->findChild<QPushButton *>(QStringLiteral("ChapterDlBtn")) : nullptr;
-        if (row2Dl)
-            row2Dl->click();
-        check("Per-row offline button downloads Chapter 2 without opening reader",
-              waitUntil([&]() {
-                  return !stageWin.hasActiveChapter() &&
-                         deckWin.m_seriesChapters.size() >= 2 &&
-                         deckWin.m_seriesChapters[1].isDownloadedOffline;
-              }, 12000));
+        // A: Safe 1x sequential queue for both chapters
+        deckWin.m_dlModeSafeBtn->click();
+        QElapsedTimer dlTimerA;
+        dlTimerA.start();
+        deckWin.m_downloadAllBtn->click();
+        const bool dlAOk = waitUntil([&]() {
+            return deckWin.m_seriesChapters.size() >= 2 &&
+                   deckWin.m_seriesChapters[0].isDownloadedOffline &&
+                   deckWin.m_seriesChapters[1].isDownloadedOffline &&
+                   client.pendingDownloadCount() == 0;
+        }, 12000);
+        const qint64 dlSafe1xMs = dlTimerA.elapsed();
+
+        // Remove offline copies & run B: Smart Parallel 2x queue for both chapters
+        KavitaConfigStore::removeOfflineChaptersForSeries(QStringLiteral("Cyber Ronin"));
+        client.refreshOfflineIndex();
+        for (auto &ch : deckWin.m_seriesChapters)
+            ch.isDownloadedOffline = false;
+        deckWin.rebuildChaptersListWidget();
+
+        deckWin.m_dlModeSmartBtn->click();
+        QElapsedTimer dlTimerB;
+        dlTimerB.start();
+        deckWin.m_downloadAllBtn->click();
+        const bool dlBOk = waitUntil([&]() {
+            return deckWin.m_seriesChapters.size() >= 2 &&
+                   deckWin.m_seriesChapters[0].isDownloadedOffline &&
+                   deckWin.m_seriesChapters[1].isDownloadedOffline &&
+                   client.pendingDownloadCount() == 0 &&
+                   QFileInfo::exists(KavitaConfigStore::offlinePagePath(deckWin.m_seriesChapters.first().offlineDir, 4));
+        }, 12000);
+        const qint64 dlSmart2xMs = dlTimerB.elapsed();
+        std::printf("  [AB4-DOWNLOAD] Safe 1x (2 chapters / 10 pages): %lldms | Smart Parallel 2x: %lldms (speedup=%.2fx)\n",
+                    static_cast<long long>(dlSafe1xMs),
+                    static_cast<long long>(dlSmart2xMs),
+                    static_cast<double>(std::max<qint64>(1, dlSafe1xMs)) / static_cast<double>(std::max<qint64>(1, dlSmart2xMs)));
+        check("Multi-chapter Download All queues & completes Ch 1 + Ch 2 in Safe 1x & Smart Parallel 2x with ☑ badges",
+              dlAOk && dlBOk && !stageWin.hasActiveChapter() && deckWin.m_offlineList->count() >= 2);
+
+        // Verify per-series offline storage verification helper (used by Remove Confirmation dialog)
+        const auto offStats = KavitaConfigStore::offlineStorageForSeries(QStringLiteral("Cyber Ronin"));
+        check("Offline storage verifier accurately counts chapters & bytes for Remove Confirmation",
+              offStats.first == 2 && offStats.second > 10000);
 
         deckWin.m_subDownloadsBtn->click();
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            pumpEvents(150);
+            saveWidgetGrab(deckWin, captureDir + QStringLiteral("/duomanga-deck-offline.png"));
+        }
         deckWin.m_offlineList->itemClicked(deckWin.m_offlineList->item(0));
         check("Downloaded offline chapter opens and renders from disk",
               waitUntil([&]() { return stageWin.hasActiveChapter() && stageWin.m_chapter.isDownloadedOffline && stageWin.m_loadedPages.contains(stageWin.currentPage()); }));
@@ -634,8 +711,28 @@ public:
         deckWin.switchModeTab(0);
         pumpEvents(150);
 
-        // Capture Settings pane showing Stick, D-Pad, Speed, Acceleration, Continuous Auto-Flow
+        // 16e. Active Library Top-Bar Label, Library Manager Edit-in-Place & Explicit Save Settings
+        const QString jsLibId = deckWin.m_activeExtLibId;
+        check("Top-bar Library tab names the active library (Library · Manga JS)",
+              deckWin.m_headerBar->tabButton(0)->text().contains(QLatin1String("Manga JS")));
+
+        deckWin.openLibraryManager(MangaLibraryType::MangayomiJs);
+        deckWin.populateLibraryEditForm(jsLibId);
+        deckWin.m_newLibNameEdit->setText(QStringLiteral("My Manga"));
+        deckWin.m_libSaveBtn->click();
+        pumpEvents(120);
+        const KavitaConfig reloadedLibCfg = KavitaConfigStore::load();
+        const auto *renamedLib = reloadedLibCfg.findLibrary(jsLibId);
+        check("Library Manager Edit-in-Place saves renamed library & updates top bar",
+              renamedLib && renamedLib->name == QLatin1String("My Manga") &&
+              deckWin.m_headerBar->tabButton(0)->text().contains(QLatin1String("My Manga")));
+
+        // Capture Settings pane showing Stick, D-Pad, Page Mode D-Pad, Download Concurrency, Sleep, GL_R8, Save Settings
         deckWin.switchModeTab(2);
+        clickButtonContaining(&deckWin, QStringLiteral("Save Settings"));
+        pumpEvents(80);
+        check("Explicit Save Settings persists config & shows confirmation",
+              deckWin.m_settingsSavedLabel && deckWin.m_settingsSavedLabel->text().contains(QLatin1String("saved"), Qt::CaseInsensitive));
         if (!captureDir.isEmpty()) {
             QDir().mkpath(captureDir);
             pumpEvents(200);

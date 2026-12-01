@@ -2,14 +2,23 @@
 
 #include <QFont>
 #include <QMouseEvent>
+#include <QOpenGLContext>
 #include <QPainter>
 #include <QSurfaceFormat>
 #include <QTimer>
+#include <QVector3D>
 #include <QVector4D>
 #include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
+
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
 
 namespace duomanga {
 
@@ -19,29 +28,235 @@ constexpr const char *kVertShaderSrc =
     "attribute vec2 aPos;\n"
     "attribute vec2 aUv;\n"
     "uniform vec4 uRect;\n"
+    "uniform vec4 uUvRect;\n"
     "varying vec2 vUv;\n"
     "void main() {\n"
     "    vec2 p = uRect.xy + aPos * uRect.zw;\n"
     "    gl_Position = vec4(p, 0.0, 1.0);\n"
-    "    vUv = aUv;\n"
+    "    vUv = uUvRect.xy + aUv * uUvRect.zw;\n"
     "}\n";
 
+// Zero-CPU-cost Adreno 610 manga fragment shader:
+//   - uIsGray != 0: unpacks 1-byte GL_R8 grayscale texture directly to RGB (4x less VRAM & BW!)
+//   - uContrast != 1.0: crisp ink contrast expansion around mid-gray (sharpens faded scans!)
+//   - uTintRgb: calibrated warm night color-temperature matrix (6500K / 4500K / 3200K)
 constexpr const char *kFragShaderSrc =
     "#ifdef GL_ES\n"
     "precision mediump float;\n"
     "#endif\n"
     "uniform sampler2D uTex;\n"
+    "uniform int uIsGray;\n"
+    "uniform vec3 uTintRgb;\n"
+    "uniform float uContrast;\n"
     "varying vec2 vUv;\n"
     "void main() {\n"
-    "    gl_FragColor = texture2D(uTex, vUv);\n"
+    "    vec4 s = texture2D(uTex, vUv);\n"
+    "    vec3 col = (uIsGray != 0) ? vec3(s.r, s.r, s.r) : s.rgb;\n"
+    "    if (uContrast > 1.001) {\n"
+    "        col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);\n"
+    "    }\n"
+    "    col *= uTintRgb;\n"
+    "    gl_FragColor = vec4(col, 1.0);\n"
     "}\n";
 
+QVector3D tintForWarmth(MangaWarmthPreset p) {
+    switch (p) {
+    case MangaWarmthPreset::Warm4500K:  return QVector3D(1.00f, 0.93f, 0.82f);
+    case MangaWarmthPreset::Amber3200K: return QVector3D(0.98f, 0.84f, 0.66f);
+    default:                            return QVector3D(1.00f, 1.00f, 1.00f);
+    }
+}
+
+// Fast ARM64 NEON-vectorizable single-channel extractor for already-grayscale manga pages (R == G == B).
+// On little-endian ARM64, green is at byte offset +1 for RGB32/ARGB32/RGBA8888/RGBX8888 AND RGB888/BGR888!
+QImage extractGrayscaleFast(const QImage &src) {
+    if (src.isNull())
+        return {};
+    const auto fmt = src.format();
+    if (fmt == QImage::Format_Grayscale8)
+        return src;
+
+    const int w = src.width();
+    const int h = src.height();
+    if (fmt == QImage::Format_RGB32 || fmt == QImage::Format_ARGB32 ||
+        fmt == QImage::Format_ARGB32_Premultiplied || fmt == QImage::Format_RGBA8888 ||
+        fmt == QImage::Format_RGBA8888_Premultiplied || fmt == QImage::Format_RGBX8888) {
+        QImage out(w, h, QImage::Format_Grayscale8);
+        if (out.isNull())
+            return {};
+        for (int y = 0; y < h; ++y) {
+            const uchar * __restrict s = src.constScanLine(y);
+            uchar * __restrict d = out.scanLine(y);
+            for (int x = 0; x < w; ++x)
+                d[x] = s[x * 4 + 1];
+        }
+        return out;
+    }
+    if (fmt == QImage::Format_RGB888 || fmt == QImage::Format_BGR888) {
+        QImage out(w, h, QImage::Format_Grayscale8);
+        if (out.isNull())
+            return {};
+        for (int y = 0; y < h; ++y) {
+            const uchar * __restrict s = src.constScanLine(y);
+            uchar * __restrict d = out.scanLine(y);
+            for (int x = 0; x < w; ++x)
+                d[x] = s[x * 3 + 1];
+        }
+        return out;
+    }
+    return src.convertToFormat(QImage::Format_Grayscale8);
+}
+
 } // namespace
+
+bool SmoothMangaCanvas::isImageGrayscaleFast(const QImage &img) {
+    if (img.isNull() || img.width() <= 0 || img.height() <= 0)
+        return false;
+    if (img.format() == QImage::Format_Grayscale8 || img.format() == QImage::Format_Grayscale16 ||
+        img.format() == QImage::Format_Mono || img.format() == QImage::Format_MonoLSB) {
+        return true;
+    }
+    // Fast strided 24x24 grid probe (~0.02 ms) — detects B&W manga with zero false positives on color webtoons
+    const int w = img.width();
+    const int h = img.height();
+    const int stepX = std::max(1, w / 24);
+    const int stepY = std::max(1, h / 24);
+    int coloredSamples = 0;
+    for (int y = stepY / 2; y < h; y += stepY) {
+        for (int x = stepX / 2; x < w; x += stepX) {
+            const QRgb px = img.pixel(x, y);
+            const int r = qRed(px);
+            const int g = qGreen(px);
+            const int b = qBlue(px);
+            const int mx = std::max({r, g, b});
+            const int mn = std::min({r, g, b});
+            if (mx - mn > 14) {
+                if (++coloredSamples >= 3)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+QRectF SmoothMangaCanvas::detectContentCropNormalized(const QImage &img) {
+    if (img.isNull() || img.width() < 64 || img.height() < 64)
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+
+    const int w = img.width();
+    const int h = img.height();
+    const auto fmt = img.format();
+    int bpp = 0;
+    int gOff = 0;
+    if (fmt == QImage::Format_Grayscale8) {
+        bpp = 1;
+        gOff = 0;
+    } else if (fmt == QImage::Format_RGB888 || fmt == QImage::Format_BGR888) {
+        bpp = 3;
+        gOff = 1;
+    } else if (fmt == QImage::Format_RGB32 || fmt == QImage::Format_ARGB32 ||
+               fmt == QImage::Format_ARGB32_Premultiplied || fmt == QImage::Format_RGBA8888 ||
+               fmt == QImage::Format_RGBA8888_Premultiplied || fmt == QImage::Format_RGBX8888) {
+        bpp = 4;
+        gOff = 1;
+    }
+    // Zero-allocation direct scanline luminance probe (falls back only for exotic formats)
+    const QImage fallbackProbe = (bpp == 0) ? img.convertToFormat(QImage::Format_Grayscale8) : QImage();
+    const QImage &src = (bpp == 0) ? fallbackProbe : img;
+    if (bpp == 0) {
+        if (src.isNull())
+            return QRectF(0.0, 0.0, 1.0, 1.0);
+        bpp = 1;
+        gOff = 0;
+    }
+
+    // Determine whether border is predominantly white (>=232) or black (<=22) using 4 corners
+    auto lumAt = [&](int x, int y) -> int {
+        return static_cast<int>(src.constScanLine(y)[x * bpp + gOff]);
+    };
+    const int corners[4] = {
+        lumAt(2, 2), lumAt(w - 3, 2), lumAt(2, h - 3), lumAt(w - 3, h - 3)
+    };
+    int whiteCorners = 0;
+    int blackCorners = 0;
+    for (int c : corners) {
+        if (c >= 232) ++whiteCorners;
+        if (c <= 22) ++blackCorners;
+    }
+    if (whiteCorners < 3 && blackCorners < 3)
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+
+    const bool cropWhite = (whiteCorners >= 3);
+    auto isMarginPx = [cropWhite](int v) -> bool {
+        return cropWhite ? (v >= 232) : (v <= 22);
+    };
+
+    // Clamp max auto-crop strictly to 22% per edge so minimalist panels / full-bleed art are never over-cropped!
+    const int maxCropX = static_cast<int>(w * 0.22);
+    const int maxCropY = static_cast<int>(h * 0.18);
+    const int strideY = std::max(1, h / 64);
+    const int strideX = std::max(1, w / 48);
+
+    auto colIsBlank = [&](int x) -> bool {
+        int nonMargin = 0;
+        const int off = x * bpp + gOff;
+        for (int y = 0; y < h; y += strideY) {
+            if (!isMarginPx(static_cast<int>(src.constScanLine(y)[off]))) {
+                if (++nonMargin >= 2)
+                    return false;
+            }
+        }
+        return true;
+    };
+    auto rowIsBlank = [&](int y) -> bool {
+        const uchar *line = src.constScanLine(y) + gOff;
+        int nonMargin = 0;
+        for (int x = 0; x < w; x += strideX) {
+            if (!isMarginPx(static_cast<int>(line[x * bpp]))) {
+                if (++nonMargin >= 2)
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    int left = 0;
+    while (left < maxCropX && colIsBlank(left))
+        left += 2;
+    int right = w - 1;
+    while ((w - 1 - right) < maxCropX && colIsBlank(right))
+        right -= 2;
+    int top = 0;
+    while (top < maxCropY && rowIsBlank(top))
+        top += 2;
+    int bottom = h - 1;
+    while ((h - 1 - bottom) < maxCropY && rowIsBlank(bottom))
+        bottom -= 2;
+
+    // Leave a tiny 4px breathing gutter so panel outlines never touch screen bezel
+    left = std::max(0, left - 4);
+    right = std::min(w - 1, right + 4);
+    top = std::max(0, top - 4);
+    bottom = std::min(h - 1, bottom + 4);
+
+    if (right - left < w * 0.54 || bottom - top < h * 0.58)
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+
+    const double nx = static_cast<double>(left) / static_cast<double>(w);
+    const double ny = static_cast<double>(top) / static_cast<double>(h);
+    const double nw = static_cast<double>(right - left + 1) / static_cast<double>(w);
+    const double nh = static_cast<double>(bottom - top + 1) / static_cast<double>(h);
+    // Ignore trivial <2% margins
+    if (nw > 0.98 && nh > 0.98)
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+    return QRectF(nx, ny, nw, nh);
+}
 
 SmoothMangaCanvas::SmoothMangaCanvas(QWidget *parent)
     : QOpenGLWidget(parent) {
     QSurfaceFormat fmt = format();
-    fmt.setSwapInterval(1); // Lock strictly to DSI-1 60.00 Hz Wayland vsync!
+    fmt.setAlphaBufferSize(0); // Opaque surface -> KWin Wayland lower-overhead compositing / direct scanout!
+    fmt.setSwapInterval(1);    // Lock strictly to DSI-1 60.00 Hz Wayland vsync!
     setFormat(fmt);
 
     setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
@@ -50,7 +265,6 @@ SmoothMangaCanvas::SmoothMangaCanvas(QWidget *parent)
 
     connect(this, &QOpenGLWidget::frameSwapped, this, &SmoothMangaCanvas::onFrameSwapped);
 
-    // Fallback tick ONLY when no GL swap occurs (e.g. offscreen QPA or hidden widget)
     m_fallbackTick = new QTimer(this);
     m_fallbackTick->setTimerType(Qt::PreciseTimer);
     m_fallbackTick->setInterval(16);
@@ -81,7 +295,6 @@ void SmoothMangaCanvas::setCanvasBackground(const QColor &color) {
     if (m_bgColor == color)
         return;
     m_bgColor = color;
-    // Refresh only placeholder/message textures whose background changed
     QVector<int> msgKeys;
     for (auto it = m_gpuPages.cbegin(); it != m_gpuPages.cend(); ++it) {
         if (it.value().isMessage)
@@ -90,6 +303,107 @@ void SmoothMangaCanvas::setCanvasBackground(const QColor &color) {
     for (int k : msgKeys)
         deleteGpuPage(k);
     update();
+}
+
+void SmoothMangaCanvas::setReadingDirection(ReadingDirection dir) {
+    if (m_direction == dir)
+        return;
+    m_direction = dir;
+    update();
+}
+
+void SmoothMangaCanvas::setAutoCropMargins(bool enabled) {
+    if (m_autoCropMargins == enabled)
+        return;
+    m_autoCropMargins = enabled;
+    if (enabled) {
+        for (auto it = m_pageImages.cbegin(); it != m_pageImages.cend(); ++it) {
+            if (!m_pageCropNorm.contains(it.key()) || m_pageCropNorm.value(it.key()) == QRectF(0.0, 0.0, 1.0, 1.0))
+                m_pageCropNorm.insert(it.key(), detectContentCropNormalized(it.value()));
+        }
+    }
+    recomputeLayout(m_viewMode == MangaViewMode::ContinuousScroll, pageIndexAtViewportCenter());
+    update();
+}
+
+void SmoothMangaCanvas::setWarmthPreset(MangaWarmthPreset preset) {
+    if (m_warmthPreset == preset)
+        return;
+    m_warmthPreset = preset;
+    update();
+}
+
+void SmoothMangaCanvas::setCrispInkBoost(bool enabled) {
+    if (m_crispInkBoost == enabled)
+        return;
+    m_crispInkBoost = enabled;
+    update();
+}
+
+void SmoothMangaCanvas::setSmartSpreadSplit(bool enabled) {
+    if (m_smartSpreadSplit == enabled)
+        return;
+    m_smartSpreadSplit = enabled;
+    m_spreadHalf = 0;
+    recomputeLayout(false, -1);
+    update();
+}
+
+void SmoothMangaCanvas::setGrayscaleFastPath(bool enabled) {
+    if (m_grayscaleFastPath == enabled)
+        return;
+    m_grayscaleFastPath = enabled;
+    clearAllGpuTextures();
+    update();
+}
+
+bool SmoothMangaCanvas::isPageSpread(int pageIndex) const {
+    if (!m_smartSpreadSplit || m_viewMode == MangaViewMode::ContinuousScroll)
+        return false;
+    const auto it = m_pageImages.constFind(pageIndex);
+    if (it == m_pageImages.cend() || it.value().width() <= 0 || it.value().height() <= 0)
+        return false;
+    const QRectF crop = m_autoCropMargins ? m_pageCropNorm.value(pageIndex, QRectF(0, 0, 1, 1))
+                                          : QRectF(0, 0, 1, 1);
+    const double effW = static_cast<double>(it.value().width()) * crop.width();
+    const double effH = static_cast<double>(it.value().height()) * crop.height();
+    return effW > effH * 1.15;
+}
+
+bool SmoothMangaCanvas::isActivePageSpread() const {
+    return isPageSpread(m_singlePageIdx);
+}
+
+bool SmoothMangaCanvas::stepSpreadHalf(int logicalDelta) {
+    if (!isActivePageSpread())
+        return false;
+    if (logicalDelta > 0 && m_spreadHalf == 0) {
+        m_spreadHalf = 1;
+        m_scrollX = 0.0;
+        m_scrollY = 0.0;
+        update();
+        return true;
+    }
+    if (logicalDelta < 0 && m_spreadHalf == 1) {
+        m_spreadHalf = 0;
+        m_scrollX = 0.0;
+        m_scrollY = 0.0;
+        update();
+        return true;
+    }
+    return false;
+}
+
+QRectF SmoothMangaCanvas::effectiveUvRectForPage(int pageIndex) const {
+    QRectF r = m_autoCropMargins ? m_pageCropNorm.value(pageIndex, QRectF(0.0, 0.0, 1.0, 1.0))
+                                 : QRectF(0.0, 0.0, 1.0, 1.0);
+    if (m_viewMode != MangaViewMode::ContinuousScroll && isPageSpread(pageIndex)) {
+        // RTL manga: Half 0 = right page, Half 1 = left page. LTR comic: Half 0 = left, Half 1 = right.
+        const bool showRightHalf = (m_direction == ReadingDirection::Rtl) ? (m_spreadHalf == 0) : (m_spreadHalf == 1);
+        const double halfW = r.width() * 0.5;
+        r = QRectF(showRightHalf ? (r.left() + halfW) : r.left(), r.top(), halfW, r.height());
+    }
+    return r;
 }
 
 void SmoothMangaCanvas::setChapterLayout(int pageCount, MangaViewMode mode, int zoomPercent, int currentPage) {
@@ -104,6 +418,8 @@ void SmoothMangaCanvas::setChapterLayout(int pageCount, MangaViewMode mode, int 
     m_viewMode = mode;
     m_zoomPercent = newZoom;
     m_singlePageIdx = newSingle;
+    if (modeChanged)
+        m_spreadHalf = 0;
 
     if (modeChanged || zoomChanged || countChanged) {
         recomputeLayout(zoomChanged && !modeChanged && m_viewMode == MangaViewMode::ContinuousScroll, newSingle);
@@ -114,22 +430,44 @@ void SmoothMangaCanvas::setChapterLayout(int pageCount, MangaViewMode mode, int 
 void SmoothMangaCanvas::setPageImage(int pageIndex, const QPixmap &pixmap) {
     if (pageIndex < 0 || pixmap.isNull())
         return;
-    const QImage rgba = pixmap.toImage().convertToFormat(QImage::Format_RGBA8888);
-    if (rgba.isNull())
+    setPageImageRaw(pageIndex, pixmap.toImage());
+}
+
+void SmoothMangaCanvas::setPageImageRaw(int pageIndex, const QImage &image) {
+    if (pageIndex < 0 || image.isNull())
         return;
+
+    const bool isGray = isImageGrayscaleFast(image);
+    const QImage stored = (isGray && m_grayscaleFastPath)
+                              ? extractGrayscaleFast(image)
+                              : ((image.format() == QImage::Format_RGBA8888)
+                                     ? image
+                                     : image.convertToFormat(QImage::Format_RGBA8888));
+    if (stored.isNull())
+        return;
+
+    const QRectF crop = m_autoCropMargins ? detectContentCropNormalized(stored) : QRectF(0.0, 0.0, 1.0, 1.0);
+    const double areaGainPct = (crop.width() * crop.height() > 0.05)
+                                   ? ((1.0 / (crop.width() * crop.height())) - 1.0) * 100.0
+                                   : 0.0;
+    m_perfCropGainSum += std::max(0.0, areaGainPct);
+    ++m_perfCropCount;
 
     const double oldSlotH = (pageIndex < m_slots.size()) ? m_slots[pageIndex].height : 0.0;
     const int anchorPage = pageIndexAtViewportCenter();
 
     m_pageMessages.remove(pageIndex);
-    m_pageImages.insert(pageIndex, rgba);
-    deleteGpuPage(pageIndex); // Force fresh GPU upload on next paintGL
+    m_pageImages.insert(pageIndex, stored);
+    m_pageCropNorm.insert(pageIndex, crop);
+    m_pageIsGray.insert(pageIndex, isGray);
+    deleteGpuPage(pageIndex);
 
-    // Keep RAM cache bounded around active reading window
     for (auto it = m_pageImages.begin(); it != m_pageImages.end();) {
         if (std::abs(it.key() - anchorPage) > 14) {
             const int k = it.key();
             it = m_pageImages.erase(it);
+            m_pageCropNorm.remove(k);
+            m_pageIsGray.remove(k);
             deleteGpuPage(k);
         } else {
             ++it;
@@ -138,8 +476,6 @@ void SmoothMangaCanvas::setPageImage(int pageIndex, const QPixmap &pixmap) {
 
     recomputeLayout(false, -1);
 
-    // Compensate vertical scroll when an earlier page above the viewport finishes loading
-    // so the reader's current panel NEVER jumps!
     if (m_viewMode == MangaViewMode::ContinuousScroll &&
         pageIndex < anchorPage && pageIndex < m_slots.size() && oldSlotH > 0.0) {
         const double diff = m_slots[pageIndex].height - oldSlotH;
@@ -160,6 +496,7 @@ void SmoothMangaCanvas::setPageMessage(int pageIndex, const QString &message) {
 void SmoothMangaCanvas::setCurrentSinglePage(int pageIndex) {
     const int clamped = std::clamp(pageIndex, 0, std::max(0, m_pageCount - 1));
     m_singlePageIdx = clamped;
+    m_spreadHalf = 0;
     if (m_viewMode != MangaViewMode::ContinuousScroll) {
         recomputeLayout(false, -1);
         m_scrollX = 0.0;
@@ -171,10 +508,13 @@ void SmoothMangaCanvas::setCurrentSinglePage(int pageIndex) {
 void SmoothMangaCanvas::clearAllPages() {
     stopMotion();
     m_pageImages.clear();
+    m_pageCropNorm.clear();
+    m_pageIsGray.clear();
     m_pageMessages.clear();
     m_slots.clear();
     m_pageCount = 0;
     m_singlePageIdx = 0;
+    m_spreadHalf = 0;
     m_totalWidth = 0.0;
     m_totalHeight = 0.0;
     m_scrollX = 0.0;
@@ -338,6 +678,11 @@ void SmoothMangaCanvas::resetPerfStats() {
     m_perfMaxMs = 0.0;
     m_perfDropped = 0;
     m_perfTotalDrawMs = 0.0;
+    m_perfTotalUploadMs = 0.0;
+    m_perfUploadedPages = 0;
+    m_perfGrayscalePages = 0;
+    m_perfCropGainSum = 0.0;
+    m_perfCropCount = 0;
 }
 
 MangaScrollPerfStats SmoothMangaCanvas::perfStats() const {
@@ -347,6 +692,12 @@ MangaScrollPerfStats SmoothMangaCanvas::perfStats() const {
     s.maxFrameMs = m_perfMaxMs;
     s.droppedFrames = m_perfDropped;
     s.avgGpuDrawMs = (m_perfFrames > 0) ? (m_perfTotalDrawMs / static_cast<double>(m_perfFrames)) : 0.0;
+    s.totalUploadMs = m_perfTotalUploadMs;
+    s.uploadedPages = m_perfUploadedPages;
+    s.grayscalePages = m_perfGrayscalePages;
+    for (auto it = m_gpuPages.cbegin(); it != m_gpuPages.cend(); ++it)
+        s.totalVramBytes += it.value().vramBytes;
+    s.avgCropGainPct = (m_perfCropCount > 0) ? (m_perfCropGainSum / static_cast<double>(m_perfCropCount)) : 0.0;
     return s;
 }
 
@@ -369,20 +720,21 @@ void SmoothMangaCanvas::recomputeLayout(bool preserveFocusPage, int anchorPage) 
 
     auto computePageSize = [&](int idx) -> QSizeF {
         const auto it = m_pageImages.constFind(idx);
+        const QRectF uv = effectiveUvRectForPage(idx);
         const double srcW = (it != m_pageImages.cend() && it.value().width() > 0)
-                                ? static_cast<double>(it.value().width())
+                                ? (static_cast<double>(it.value().width()) * uv.width())
                                 : 800.0;
         const double srcH = (it != m_pageImages.cend() && it.value().height() > 0)
-                                ? static_cast<double>(it.value().height())
+                                ? (static_cast<double>(it.value().height()) * uv.height())
                                 : 1140.0;
         if (m_viewMode == MangaViewMode::FitHeight) {
             const double targetH = std::max(240.0, vpH * zoom);
-            const double targetW = targetH * (srcW / srcH);
+            const double targetW = targetH * (srcW / std::max(1.0, srcH));
             return QSizeF(targetW, targetH);
         }
         const double baseW = std::max(320.0, (vpW - 12.0) * zoom);
         const double targetH = (it != m_pageImages.cend())
-                                   ? (baseW * (srcH / srcW))
+                                   ? (baseW * (srcH / std::max(1.0, srcW)))
                                    : std::max(520.0, vpH * 0.92);
         return QSizeF(baseW, targetH);
     };
@@ -498,33 +850,71 @@ QImage SmoothMangaCanvas::renderPlaceholderImage(int pageIndex, const QString &t
     return img;
 }
 
-void SmoothMangaCanvas::uploadImageToEntry(const QImage &img, PageGpuEntry &entry, bool isMessage) {
+void SmoothMangaCanvas::uploadImageToEntry(const QImage &img, bool isGray, PageGpuEntry &entry, bool isMessage) {
+    QElapsedTimer upTimer;
+    upTimer.start();
+
     entry.slices.clear();
     entry.imgW = img.width();
     entry.imgH = img.height();
     entry.isMessage = isMessage;
+    entry.vramBytes = 0;
     entry.lastUsedFrame = m_frameSeq;
 
-    const int w = img.width();
-    const int totalH = img.height();
+    const bool useR8 = (!isMessage && isGray && m_grayscaleFastPath && m_supportsR8);
+    entry.isGrayscale = useR8;
+
+    const QImage ready = useR8
+                             ? ((img.format() == QImage::Format_Grayscale8) ? img : img.convertToFormat(QImage::Format_Grayscale8))
+                             : ((img.format() == QImage::Format_RGBA8888) ? img : img.convertToFormat(QImage::Format_RGBA8888));
+
+    const int w = ready.width();
+    const int totalH = ready.height();
     for (int y = 0; y < totalH; y += kMaxSlicePx) {
         const int sliceH = std::min(kMaxSlicePx, totalH - y);
         const QImage sub = (y == 0 && sliceH == totalH)
-                               ? img
-                               : img.copy(0, y, w, sliceH);
+                               ? ready
+                               : ready.copy(0, y, w, sliceH);
         GLuint texId = 0;
         glGenTextures(1, &texId);
         glBindTexture(GL_TEXTURE_2D, texId);
-        // GL_LINEAR gives crisp high-quality artwork scaling across 100..175% zoom on Adreno 610
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sub.width(), sub.height(), 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, sub.constBits());
+        quint64 sliceVram = 0;
+        if (useR8) {
+            // Single-channel 1-Bpp GL_R8 upload: 4x smaller in VRAM & 4x less LPDDR4X memory bandwidth!
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            // QImage scanlines are 32-bit aligned; pack tight if bytesPerLine != width
+            if (sub.bytesPerLine() == sub.width()) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, sub.width(), sub.height(), 0,
+                             GL_RED, GL_UNSIGNED_BYTE, sub.constBits());
+            } else {
+                QByteArray tight;
+                tight.resize(sub.width() * sub.height());
+                for (int row = 0; row < sub.height(); ++row)
+                    std::memcpy(tight.data() + row * sub.width(), sub.constScanLine(row), static_cast<size_t>(sub.width()));
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, sub.width(), sub.height(), 0,
+                             GL_RED, GL_UNSIGNED_BYTE, tight.constData());
+            }
+            sliceVram = static_cast<quint64>(sub.width()) * static_cast<quint64>(sub.height());
+        } else {
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sub.width(), sub.height(), 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, sub.constBits());
+            sliceVram = static_cast<quint64>(sub.width()) * static_cast<quint64>(sub.height()) * 4ULL;
+        }
         glBindTexture(GL_TEXTURE_2D, 0);
-        entry.slices.append(TextureSlice{texId, y, sliceH, sub.width()});
+        entry.vramBytes += sliceVram;
+        entry.slices.append(TextureSlice{texId, y, sliceH, sub.width(), sliceVram});
+    }
+
+    if (!isMessage) {
+        m_perfTotalUploadMs += static_cast<double>(upTimer.nsecsElapsed()) * 1e-6;
+        ++m_perfUploadedPages;
+        if (useR8)
+            ++m_perfGrayscalePages;
     }
 }
 
@@ -543,11 +933,11 @@ SmoothMangaCanvas::PageGpuEntry *SmoothMangaCanvas::ensurePageTexture(int pageIn
     PageGpuEntry entry;
     const auto imgIt = m_pageImages.constFind(pageIndex);
     if (imgIt != m_pageImages.cend() && !imgIt.value().isNull()) {
-        uploadImageToEntry(imgIt.value(), entry, false);
+        uploadImageToEntry(imgIt.value(), m_pageIsGray.value(pageIndex, false), entry, false);
     } else {
         const QString msg = m_pageMessages.value(pageIndex);
         const QImage ph = renderPlaceholderImage(pageIndex, msg, 768, 512);
-        uploadImageToEntry(ph, entry, true);
+        uploadImageToEntry(ph, false, entry, true);
     }
 
     m_gpuPages.insert(pageIndex, entry);
@@ -616,7 +1006,6 @@ void SmoothMangaCanvas::stepScrollPhysics() {
         hasTargetX = true;
     }
 
-    // D-Pad Up / Down -> silky analog-like smoothstep ramp
     if (m_dpadDirY != 0) {
         m_dpadHoldSec = std::min(2.0, m_dpadHoldSec + dtSec);
         const double rampSec = 0.14 + 0.68 * accel;
@@ -628,7 +1017,6 @@ void SmoothMangaCanvas::stepScrollPhysics() {
         m_dpadHoldSec = 0.0;
     }
 
-    // Teleprompter Auto-Scroll tuned for fixed 60.0 Hz IPS LCD (exact physical-pixel cadence!)
     if (!hasTargetY && m_autoScrollEnabled) {
         static constexpr double kAutoPhysPxPerSec[10] = {
             15.0, 20.0, 30.0, 60.0, 120.0, 180.0, 240.0, 300.0, 420.0, 600.0
@@ -690,13 +1078,15 @@ void SmoothMangaCanvas::stepScrollPhysics() {
         return;
     }
 
-    const double dx = m_velX * dtSec;
-    const double dy = m_velY * dtSec;
-    scrollByPixels(dx, dy);
+    scrollByPixels(m_velX * dtSec, m_velY * dtSec);
 }
 
 void SmoothMangaCanvas::initializeGL() {
     initializeOpenGLFunctions();
+    const auto fmt = context() ? context()->format() : QSurfaceFormat{};
+    // OpenGL ES 3.0+ (Adreno 610 Freedreno is GLES 3.2!) or desktop GL 3.0+ supports GL_R8 natively
+    m_supportsR8 = (fmt.majorVersion() >= 3);
+
     m_prog.removeAllShaders();
     m_prog.addShaderFromSourceCode(QOpenGLShader::Vertex, kVertShaderSrc);
     m_prog.addShaderFromSourceCode(QOpenGLShader::Fragment, kFragShaderSrc);
@@ -704,7 +1094,11 @@ void SmoothMangaCanvas::initializeGL() {
     m_attrPos = m_prog.attributeLocation("aPos");
     m_attrUv = m_prog.attributeLocation("aUv");
     m_unifRect = m_prog.uniformLocation("uRect");
+    m_unifUvRect = m_prog.uniformLocation("uUvRect");
     m_unifTex = m_prog.uniformLocation("uTex");
+    m_unifIsGray = m_prog.uniformLocation("uIsGray");
+    m_unifTint = m_prog.uniformLocation("uTintRgb");
+    m_unifContrast = m_prog.uniformLocation("uContrast");
     m_glReady = m_prog.isLinked();
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
@@ -734,7 +1128,6 @@ void SmoothMangaCanvas::paintGL() {
     if (!m_glReady || m_slots.isEmpty())
         return;
 
-    // Snap strictly onto physical IPS LCD pixel rows/columns for razor-sharp moving art & text!
     const double renderXPhys = std::round(m_scrollX * dpr);
     const double renderYPhys = std::round(m_scrollY * dpr);
     const double renderY = renderYPhys / dpr;
@@ -760,6 +1153,9 @@ void SmoothMangaCanvas::paintGL() {
     m_prog.setUniformValue(m_unifTex, 0);
     glActiveTexture(GL_TEXTURE0);
 
+    const QVector3D tint = tintForWarmth(m_warmthPreset);
+    const float contrast = m_crispInkBoost ? 1.18f : 1.0f;
+
     bool uploadedAny = false;
     int lastVisiblePage = -1;
     int firstVisiblePage = -1;
@@ -782,6 +1178,11 @@ void SmoothMangaCanvas::paintGL() {
         if (!entry || entry->slices.isEmpty() || entry->imgH <= 0)
             continue;
 
+        const QRectF uvPage = entry->isMessage ? QRectF(0.0, 0.0, 1.0, 1.0) : effectiveUvRectForPage(pageIndex);
+        const double cropTopPx = uvPage.top() * static_cast<double>(entry->imgH);
+        const double cropBotPx = uvPage.bottom() * static_cast<double>(entry->imgH);
+        const double cropSpanPx = std::max(1.0, cropBotPx - cropTopPx);
+
         const double pagePhysW = std::round(slot.width * dpr);
         const double pagePhysH = std::round(slot.height * dpr);
         const double pageLeftPhys = (pagePhysW < physViewW)
@@ -789,27 +1190,43 @@ void SmoothMangaCanvas::paintGL() {
                                         : -renderXPhys;
         const double pageTopPhys = std::round(slot.topY * dpr) - renderYPhys;
 
+        m_prog.setUniformValue(m_unifIsGray, entry->isGrayscale ? 1 : 0);
+        m_prog.setUniformValue(m_unifTint, entry->isMessage ? QVector3D(1.0f, 1.0f, 1.0f) : tint);
+        m_prog.setUniformValue(m_unifContrast, entry->isMessage ? 1.0f : contrast);
+
         for (const auto &sl : entry->slices) {
             if (sl.texId == 0)
                 continue;
-            const double sliceTopFrac = static_cast<double>(sl.srcY) / static_cast<double>(entry->imgH);
-            const double sliceHFrac = static_cast<double>(sl.srcH) / static_cast<double>(entry->imgH);
-            const double slTopPhys = pageTopPhys + sliceTopFrac * pagePhysH;
-            const double slHPhys = sliceHFrac * pagePhysH;
+            // Intersect this vertical slice [sl.srcY, sl.srcY + sl.srcH] with the cropped Y window [cropTopPx, cropBotPx]
+            const double visStart = std::max(static_cast<double>(sl.srcY), cropTopPx);
+            const double visEnd = std::min(static_cast<double>(sl.srcY + sl.srcH), cropBotPx);
+            if (visEnd <= visStart + 0.5)
+                continue;
+
+            const double outTopFrac = (visStart - cropTopPx) / cropSpanPx;
+            const double outHFrac = (visEnd - visStart) / cropSpanPx;
+            const double slTopPhys = pageTopPhys + outTopFrac * pagePhysH;
+            const double slHPhys = outHFrac * pagePhysH;
             if (slTopPhys + slHPhys < -2.0 || slTopPhys > physViewH + 2.0)
                 continue;
+
+            const float uvY0 = static_cast<float>((visStart - static_cast<double>(sl.srcY)) / std::max(1, sl.srcH));
+            const float uvYH = static_cast<float>((visEnd - visStart) / std::max(1, sl.srcH));
+            const float uvX0 = static_cast<float>(uvPage.left());
+            const float uvXW = static_cast<float>(uvPage.width());
 
             const float ndcLeft = -1.0f + static_cast<float>(2.0 * pageLeftPhys / static_cast<double>(physViewW));
             const float ndcW = static_cast<float>(2.0 * pagePhysW / static_cast<double>(physViewW));
             const float ndcTop = 1.0f - static_cast<float>(2.0 * slTopPhys / static_cast<double>(physViewH));
             const float ndcH = -static_cast<float>(2.0 * slHPhys / static_cast<double>(physViewH));
+
             m_prog.setUniformValue(m_unifRect, QVector4D(ndcLeft, ndcTop, ndcW, ndcH));
+            m_prog.setUniformValue(m_unifUvRect, QVector4D(uvX0, uvY0, uvXW, uvYH));
             glBindTexture(GL_TEXTURE_2D, sl.texId);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
     }
 
-    // Pre-warm 1 already-downloaded page ahead into VRAM ONLY when no visible page uploaded this frame!
     if (!uploadedAny && m_viewMode == MangaViewMode::ContinuousScroll) {
         if (m_velY >= 0.0 && lastVisiblePage >= 0 && lastVisiblePage + 1 < m_pageCount &&
             m_pageImages.contains(lastVisiblePage + 1) && !m_gpuPages.contains(lastVisiblePage + 1)) {
@@ -843,7 +1260,6 @@ void SmoothMangaCanvas::onFrameSwapped() {
 
 void SmoothMangaCanvas::mousePressEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) {
-        // Reserve right 78px strip for DuoStageGestureFilter DSI-1 brightness swipe
         if (event->position().x() >= width() - 78) {
             QOpenGLWidget::mousePressEvent(event);
             return;

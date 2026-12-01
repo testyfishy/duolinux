@@ -6,8 +6,10 @@
 #include <QObject>
 #include <QPixmap>
 #include <QSet>
+#include <QVector>
 
 class QNetworkAccessManager;
+class QNetworkReply;
 class QNetworkRequest;
 
 namespace duomanga {
@@ -38,11 +40,24 @@ public:
     void saveChapterProgress(const KavitaChapter &ch, int pageNum); // 1-indexed pageNum (1..pages)
     void syncPendingOfflineProgress();
 
+    // Off-thread QImageReader::setScaledSize() DCT cover decoder (240x340 max, zero main-thread hitch!)
     void requestCover(const QString &cacheKey, const QString &url, const QMap<QString, QString> &extraHeaders = {});
     void requestPageImage(const KavitaChapter &ch, int pageIndex);
     void clearCaches();
 
+    // Multi-chapter resilient anti-block parallel download queue (Safe 1x / Smart 2x / Fast 3x)
     void downloadChapterOffline(const KavitaChapter &chapter);
+    void setDownloadConcurrency(DownloadConcurrencyMode mode);
+    DownloadConcurrencyMode downloadConcurrency() const { return m_dlConcurrency; }
+    void pauseDownloads();
+    void resumeDownloads();
+    bool isDownloadsPaused() const { return m_dlPaused; }
+    void cancelDownload(const QString &chapterKey);
+    void cancelAllDownloads();
+    void retryFailedDownloads();
+    QVector<MangaDownloadJob> downloadQueue() const { return m_dlQueue; }
+    int pendingDownloadCount() const;
+    bool isChapterQueuedOrActive(const QString &chapterKey) const;
     void refreshOfflineIndex();
 
 Q_SIGNALS:
@@ -60,6 +75,7 @@ Q_SIGNALS:
     void pageReady(const QString &chapterKey, int pageIndex, const QPixmap &pixmap, bool ok, const QString &error);
     void offlineDownloadProgress(const QString &chapterKey, int donePages, int totalPages);
     void offlineDownloadFinished(const QString &chapterKey, bool ok, const QString &error);
+    void downloadQueueChanged();
 
 private:
     QNetworkAccessManager *m_nam = nullptr;
@@ -68,7 +84,20 @@ private:
     QSet<QString> m_inflightPages;
     QCache<QString, QPixmap> m_pageCache;
     QHash<QString, KavitaChapter> m_offlineByKey;
-    QString m_activeOfflineDownloadKey;
+
+    // Resilient multi-chapter parallel page download queue state
+    QVector<MangaDownloadJob> m_dlQueue;
+    DownloadConcurrencyMode m_dlConcurrency = DownloadConcurrencyMode::Smart2x;
+    bool m_dlPaused = false;
+    int m_activeJobIdx = -1;
+    int m_nextPageToDispatch = 0;
+    int m_activePageWorkers = 0;
+    bool m_jobThrottledTo1x = false;
+    QSet<QNetworkReply *> m_activeDlReplies;
+    QHash<int, int> m_pageRetries;
+    QSet<int> m_donePagesSet;
+    bool m_jobFailedAny = false;
+    QString m_jobFirstError;
 
     QNetworkRequest makeRequest(const QString &url, bool withAuth = true, bool jsonBody = false) const;
     QNetworkRequest makePageRequest(const KavitaChapter &ch, int pageIndex) const;
@@ -78,7 +107,10 @@ private:
     void fetchOpdsCatalogPage(const QString &feedUrl, int depth, QString firstTitle, QVector<KavitaSeries> acc);
     QVector<KavitaSeries> parseSeriesArray(const QByteArray &data) const;
     void annotateOfflineChapter(KavitaChapter &ch) const;
-    void downloadNextPage(const KavitaChapter &chapter, int pageIdx);
+    void pumpDownloadQueue();
+    void dispatchNextDownloadPages();
+    void startDownloadPageWorker(int jobIdx, int pageIdx);
+    void finishActiveDownloadJob(bool ok, const QString &err);
 };
 
 } // namespace duomanga

@@ -33,6 +33,24 @@ enum class DpadScrollMode {
     Off,
 };
 
+enum class PageDpadMode {
+    LrOnly,     // Default in single-page modes: Left/Right turns pages (respecting RTL/LTR), Up/Down disabled (unless zoomed)
+    LrUdPan,    // Left/Right turns pages, Up/Down pans or steps
+    Off,
+};
+
+enum class DownloadConcurrencyMode {
+    Safe1x,     // 1 page worker at a time (strictly sequential)
+    Smart2x,    // Default: 2 staggered workers + instant auto-throttle to 1x on HTTP 429/503/Cloudflare
+    Fast3x,     // 3 staggered workers + instant auto-throttle to 1x on HTTP 429/503/Cloudflare
+};
+
+enum class MangaWarmthPreset {
+    Neutral6500K,
+    Warm4500K,
+    Amber3200K,
+};
+
 enum class MangaLibraryType {
     Kavita,
     Suwayomi,    // Tachiyomi / Mihon .apk extension server (GraphQL /api/graphql)
@@ -113,6 +131,65 @@ inline QString dpadScrollModeKey(DpadScrollMode mode) {
     case DpadScrollMode::Off: return QStringLiteral("off");
     }
     return QStringLiteral("smooth");
+}
+
+inline PageDpadMode parsePageDpadMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("lr_ud_pan") || v == QLatin1String("pan"))
+        return PageDpadMode::LrUdPan;
+    if (v == QLatin1String("off") || v == QLatin1String("none"))
+        return PageDpadMode::Off;
+    return PageDpadMode::LrOnly;
+}
+
+inline QString pageDpadModeKey(PageDpadMode mode) {
+    switch (mode) {
+    case PageDpadMode::LrUdPan: return QStringLiteral("lr_ud_pan");
+    case PageDpadMode::Off: return QStringLiteral("off");
+    default: return QStringLiteral("lr_only");
+    }
+}
+
+inline DownloadConcurrencyMode parseDownloadConcurrencyMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("safe") || v == QLatin1String("1x"))
+        return DownloadConcurrencyMode::Safe1x;
+    if (v == QLatin1String("fast") || v == QLatin1String("3x"))
+        return DownloadConcurrencyMode::Fast3x;
+    return DownloadConcurrencyMode::Smart2x;
+}
+
+inline QString downloadConcurrencyModeKey(DownloadConcurrencyMode mode) {
+    switch (mode) {
+    case DownloadConcurrencyMode::Safe1x: return QStringLiteral("safe");
+    case DownloadConcurrencyMode::Fast3x: return QStringLiteral("fast");
+    default: return QStringLiteral("smart");
+    }
+}
+
+inline MangaWarmthPreset parseMangaWarmthPreset(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("warm") || v == QLatin1String("4500k"))
+        return MangaWarmthPreset::Warm4500K;
+    if (v == QLatin1String("amber") || v == QLatin1String("night") || v == QLatin1String("3200k"))
+        return MangaWarmthPreset::Amber3200K;
+    return MangaWarmthPreset::Neutral6500K;
+}
+
+inline QString mangaWarmthPresetKey(MangaWarmthPreset p) {
+    switch (p) {
+    case MangaWarmthPreset::Warm4500K: return QStringLiteral("warm");
+    case MangaWarmthPreset::Amber3200K: return QStringLiteral("night");
+    default: return QStringLiteral("neutral");
+    }
+}
+
+inline QString mangaWarmthPresetLabel(MangaWarmthPreset p) {
+    switch (p) {
+    case MangaWarmthPreset::Warm4500K: return QStringLiteral("Warm");
+    case MangaWarmthPreset::Amber3200K: return QStringLiteral("Night");
+    default: return QStringLiteral("Off");
+    }
 }
 
 inline MangaLibraryType parseMangaLibraryType(const QString &value) {
@@ -314,6 +391,19 @@ struct KavitaSeries {
     }
 };
 
+struct MangaDownloadJob {
+    QString chapterKey;
+    QString seriesTitle;
+    QString chapterTitle;
+    KavitaChapter chapter;
+    QString status = QStringLiteral("Queued"); // Queued | Downloading | Paused | Done | Failed | Cancelled
+    int donePages = 0;
+    int totalPages = 0;
+    int activeWorkers = 0;
+    bool throttled = false;
+    QString error;
+};
+
 struct KavitaConfig {
     QString serverUrl;
     QString authMode = QStringLiteral("rest"); // rest | opds
@@ -327,6 +417,14 @@ struct KavitaConfig {
     QString readingDirection = QStringLiteral("rtl");
     QString scrollStick = QStringLiteral("right");     // right | left | both | off
     QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
+    QString pageDpadMode = QStringLiteral("lr_only");  // lr_only | lr_ud_pan | off
+    QString downloadConcurrency = QStringLiteral("smart"); // safe | smart | fast
+    QString warmthPreset = QStringLiteral("neutral");  // neutral | warm | night
+    bool autoCropMargins = true;                       // GPU zero-copy white/black margin auto-crop
+    bool crispInkBoost = false;                        // GPU contrast boost for faded scans
+    bool smartSpreadSplit = true;                      // Auto-split wide 2-page spreads in single-page modes
+    bool grayscaleFastPath = true;                     // Single-channel GL_R8 texture fast path for B&W manga
+    bool autoSleepBottomDeck = true;                   // True 0/255 IPS backlight-off after 20s idle in Reader
     bool continuousChapters = true;                    // auto-flow across chapter boundaries with pre-buffering
     int scrollSpeed = 5;                               // 1..10
     int autoScrollSpeed = 3;                           // 1..10 (exact 60 Hz physical-pixel cadence)

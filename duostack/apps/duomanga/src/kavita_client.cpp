@@ -2,16 +2,22 @@
 #include "duo_osk.h"
 #include "kavita_config.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
+#include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QXmlStreamReader>
@@ -53,6 +59,7 @@ KavitaClient::KavitaClient(QObject *parent)
 void KavitaClient::setConfig(const KavitaConfig &cfg) {
     m_cfg = cfg;
     m_cfg.serverUrl = normalizeUrl(m_cfg.serverUrl);
+    m_dlConcurrency = parseDownloadConcurrencyMode(m_cfg.downloadConcurrency);
 }
 
 QString KavitaClient::normalizeUrl(const QString &raw) {
@@ -667,6 +674,30 @@ void KavitaClient::syncPendingOfflineProgress() {
     }
 }
 
+namespace {
+
+QImage decodeCoverScaledDct(const QByteArray &bytes, const QSize &maxBox = QSize(240, 340)) {
+    QBuffer buf;
+    buf.setData(bytes);
+    buf.open(QIODevice::ReadOnly);
+    QImageReader reader(&buf);
+    reader.setAutoTransform(true);
+    const QSize orig = reader.size();
+    if (orig.isValid() && (orig.width() > maxBox.width() || orig.height() > maxBox.height()))
+        reader.setScaledSize(orig.scaled(maxBox, Qt::KeepAspectRatio));
+    return reader.read();
+}
+
+bool looksLikeHtmlOrChallenge(const QByteArray &bytes) {
+    if (bytes.size() < 32)
+        return true;
+    const QByteArray head = bytes.left(256).trimmed().toLower();
+    return head.startsWith("<!doctype") || head.startsWith("<html") || head.contains("cloudflare") ||
+           head.contains("just a moment");
+}
+
+} // namespace
+
 void KavitaClient::requestCover(const QString &cacheKey,
                                 const QString &url,
                                 const QMap<QString, QString> &extraHeaders) {
@@ -674,11 +705,28 @@ void KavitaClient::requestCover(const QString &cacheKey,
         return;
     const QString diskPath = safeCacheFile(cacheKey);
     if (QFileInfo::exists(diskPath)) {
-        QPixmap pm;
-        if (pm.load(diskPath) && !pm.isNull()) {
-            Q_EMIT coverReady(cacheKey, pm);
+        if (m_inflightCovers.contains(cacheKey))
             return;
-        }
+        m_inflightCovers.insert(cacheKey);
+        QPointer<KavitaClient> self(this);
+        QThreadPool::globalInstance()->start([self, cacheKey, diskPath]() {
+            QImageReader reader(diskPath);
+            reader.setAutoTransform(true);
+            const QSize orig = reader.size();
+            if (orig.isValid() && (orig.width() > 240 || orig.height() > 340))
+                reader.setScaledSize(orig.scaled(QSize(240, 340), Qt::KeepAspectRatio));
+            const QImage img = reader.read();
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, cacheKey, img]() {
+                if (!self)
+                    return;
+                self->m_inflightCovers.remove(cacheKey);
+                if (!img.isNull())
+                    Q_EMIT self->coverReady(cacheKey, QPixmap::fromImage(img));
+            }, Qt::QueuedConnection);
+        });
+        return;
     }
     if (m_inflightCovers.contains(cacheKey))
         return;
@@ -691,19 +739,31 @@ void KavitaClient::requestCover(const QString &cacheKey,
         req.setRawHeader(it.key().toUtf8(), it.value().toUtf8());
     QNetworkReply *reply = m_nam->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, cacheKey, diskPath, reply]() {
-        m_inflightCovers.remove(cacheKey);
         const QByteArray bytes = reply->readAll();
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
-        if (!ok || bytes.isEmpty())
+        if (!ok || bytes.isEmpty()) {
+            m_inflightCovers.remove(cacheKey);
             return;
-        QPixmap pm;
-        if (pm.loadFromData(bytes) && !pm.isNull()) {
-            QFile f(diskPath);
-            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                f.write(bytes);
-            Q_EMIT coverReady(cacheKey, pm);
         }
+        QPointer<KavitaClient> self(this);
+        QThreadPool::globalInstance()->start([self, cacheKey, diskPath, bytes]() {
+            const QImage img = decodeCoverScaledDct(bytes, QSize(240, 340));
+            if (!img.isNull()) {
+                QFile f(diskPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    f.write(bytes);
+            }
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, cacheKey, img]() {
+                if (!self)
+                    return;
+                self->m_inflightCovers.remove(cacheKey);
+                if (!img.isNull())
+                    Q_EMIT self->coverReady(cacheKey, QPixmap::fromImage(img));
+            }, Qt::QueuedConnection);
+        });
     });
 }
 
@@ -764,6 +824,35 @@ void KavitaClient::clearCaches() {
     QDir(KavitaConfigStore::coverCacheDir()).removeRecursively();
 }
 
+void KavitaClient::setDownloadConcurrency(DownloadConcurrencyMode mode) {
+    m_dlConcurrency = mode;
+    if (m_activeJobIdx >= 0 && !m_dlPaused && !m_jobThrottledTo1x)
+        dispatchNextDownloadPages();
+    Q_EMIT downloadQueueChanged();
+}
+
+int KavitaClient::pendingDownloadCount() const {
+    int n = 0;
+    for (const auto &j : m_dlQueue) {
+        if (j.status == QLatin1String("Queued") || j.status == QLatin1String("Downloading") ||
+            j.status == QLatin1String("Paused")) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+bool KavitaClient::isChapterQueuedOrActive(const QString &chapterKey) const {
+    for (const auto &j : m_dlQueue) {
+        if (j.chapterKey == chapterKey &&
+            (j.status == QLatin1String("Queued") || j.status == QLatin1String("Downloading") ||
+             j.status == QLatin1String("Paused"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void KavitaClient::downloadChapterOffline(const KavitaChapter &chapter) {
     const QString key = chapter.uniqueKey();
     if (chapter.format == 3) {
@@ -774,68 +863,310 @@ void KavitaClient::downloadChapterOffline(const KavitaChapter &chapter) {
         Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("Unknown chapter page count"));
         return;
     }
-    if (!m_activeOfflineDownloadKey.isEmpty()) {
-        Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("Another offline chapter download is already in progress"));
+    if (isChapterQueuedOrActive(key))
         return;
-    }
-    m_activeOfflineDownloadKey = key;
+
     KavitaChapter target = chapter;
     target.offlineKey = key;
     target.isDownloadedOffline = true;
     target.offlineDir = KavitaConfigStore::chapterOfflineDir(target.offlineKey);
-    QDir(target.offlineDir).removeRecursively();
-    QDir().mkpath(target.offlineDir);
-    downloadNextPage(target, 0);
+
+    MangaDownloadJob job;
+    job.chapterKey = key;
+    job.seriesTitle = target.seriesTitle.isEmpty() ? QStringLiteral("Manga") : target.seriesTitle;
+    job.chapterTitle = target.displayTitle();
+    job.chapter = target;
+    job.status = m_dlPaused ? QStringLiteral("Paused") : QStringLiteral("Queued");
+    job.donePages = 0;
+    job.totalPages = target.pages;
+    m_dlQueue.append(job);
+    Q_EMIT downloadQueueChanged();
+    pumpDownloadQueue();
 }
 
-void KavitaClient::downloadNextPage(const KavitaChapter &chapter, int pageIdx) {
-    const QString key = chapter.uniqueKey();
-    if (pageIdx >= chapter.pages) {
-        if (!KavitaConfigStore::saveOfflineChapter(chapter)) {
-            m_activeOfflineDownloadKey.clear();
-            QDir(chapter.offlineDir).removeRecursively();
-            Q_EMIT offlineDownloadFinished(key, false, QStringLiteral("Failed to write chapter metadata"));
+void KavitaClient::pauseDownloads() {
+    m_dlPaused = true;
+    const auto replies = m_activeDlReplies.values();
+    m_activeDlReplies.clear();
+    for (QNetworkReply *r : replies) {
+        if (r) r->abort();
+    }
+    m_activePageWorkers = 0;
+    for (auto &j : m_dlQueue) {
+        if (j.status == QLatin1String("Downloading") || j.status == QLatin1String("Queued")) {
+            j.status = QStringLiteral("Paused");
+            j.activeWorkers = 0;
+        }
+    }
+    m_activeJobIdx = -1;
+    Q_EMIT downloadQueueChanged();
+}
+
+void KavitaClient::resumeDownloads() {
+    m_dlPaused = false;
+    for (auto &j : m_dlQueue) {
+        if (j.status == QLatin1String("Paused"))
+            j.status = QStringLiteral("Queued");
+    }
+    Q_EMIT downloadQueueChanged();
+    pumpDownloadQueue();
+}
+
+void KavitaClient::cancelDownload(const QString &chapterKey) {
+    for (int i = 0; i < m_dlQueue.size(); ++i) {
+        if (m_dlQueue[i].chapterKey != chapterKey)
+            continue;
+        if (i == m_activeJobIdx) {
+            const auto replies = m_activeDlReplies.values();
+            m_activeDlReplies.clear();
+            for (QNetworkReply *r : replies) {
+                if (r) r->abort();
+            }
+            m_activePageWorkers = 0;
+            m_dlQueue[i].status = QStringLiteral("Cancelled");
+            m_dlQueue[i].activeWorkers = 0;
+            QDir(m_dlQueue[i].chapter.offlineDir).removeRecursively();
+            m_activeJobIdx = -1;
+            Q_EMIT offlineDownloadFinished(chapterKey, false, QStringLiteral("Cancelled"));
+            Q_EMIT downloadQueueChanged();
+            pumpDownloadQueue();
             return;
         }
-        m_activeOfflineDownloadKey.clear();
-        refreshOfflineIndex();
-        Q_EMIT offlineDownloadFinished(key, true, {});
+        if (m_dlQueue[i].status == QLatin1String("Queued") || m_dlQueue[i].status == QLatin1String("Paused")) {
+            m_dlQueue[i].status = QStringLiteral("Cancelled");
+            Q_EMIT downloadQueueChanged();
+            return;
+        }
+    }
+}
+
+void KavitaClient::cancelAllDownloads() {
+    const auto replies = m_activeDlReplies.values();
+    m_activeDlReplies.clear();
+    for (QNetworkReply *r : replies) {
+        if (r) r->abort();
+    }
+    m_activePageWorkers = 0;
+    for (auto &j : m_dlQueue) {
+        if (j.status == QLatin1String("Downloading") || j.status == QLatin1String("Queued") ||
+            j.status == QLatin1String("Paused")) {
+            j.status = QStringLiteral("Cancelled");
+            j.activeWorkers = 0;
+            QDir(j.chapter.offlineDir).removeRecursively();
+        }
+    }
+    m_activeJobIdx = -1;
+    Q_EMIT downloadQueueChanged();
+}
+
+void KavitaClient::retryFailedDownloads() {
+    bool any = false;
+    for (auto &j : m_dlQueue) {
+        if (j.status == QLatin1String("Failed") || j.status == QLatin1String("Cancelled")) {
+            j.status = QStringLiteral("Queued");
+            j.error.clear();
+            j.donePages = 0;
+            j.throttled = false;
+            any = true;
+        }
+    }
+    if (any) {
+        m_dlPaused = false;
+        Q_EMIT downloadQueueChanged();
+        pumpDownloadQueue();
+    }
+}
+
+void KavitaClient::pumpDownloadQueue() {
+    if (m_dlPaused || m_activeJobIdx >= 0)
+        return;
+
+    int nextIdx = -1;
+    for (int i = 0; i < m_dlQueue.size(); ++i) {
+        if (m_dlQueue[i].status == QLatin1String("Queued")) {
+            nextIdx = i;
+            break;
+        }
+    }
+    if (nextIdx < 0)
+        return;
+
+    m_activeJobIdx = nextIdx;
+    auto &job = m_dlQueue[m_activeJobIdx];
+    job.status = QStringLiteral("Downloading");
+    job.error.clear();
+    job.throttled = false;
+
+    QDir().mkpath(job.chapter.offlineDir);
+    m_donePagesSet.clear();
+    m_pageRetries.clear();
+    m_jobFailedAny = false;
+    m_jobFirstError.clear();
+    m_jobThrottledTo1x = false;
+    m_activePageWorkers = 0;
+    m_nextPageToDispatch = 0;
+
+    // Resume-friendly: skip pages already validly saved on disk!
+    for (int p = 0; p < job.totalPages; ++p) {
+        const QString pth = KavitaConfigStore::offlinePagePath(job.chapter.offlineDir, p);
+        if (QFileInfo::exists(pth) && QFileInfo(pth).size() > 64)
+            m_donePagesSet.insert(p);
+    }
+    job.donePages = m_donePagesSet.size();
+    Q_EMIT downloadQueueChanged();
+    dispatchNextDownloadPages();
+}
+
+void KavitaClient::dispatchNextDownloadPages() {
+    if (m_dlPaused || m_activeJobIdx < 0 || m_activeJobIdx >= m_dlQueue.size())
+        return;
+    auto &job = m_dlQueue[m_activeJobIdx];
+
+    if (m_donePagesSet.size() >= job.totalPages) {
+        finishActiveDownloadJob(true, {});
         return;
     }
 
+    int maxWorkers = 1;
+    if (!m_jobThrottledTo1x) {
+        if (m_dlConcurrency == DownloadConcurrencyMode::Fast3x) maxWorkers = 3;
+        else if (m_dlConcurrency == DownloadConcurrencyMode::Smart2x) maxWorkers = 2;
+    }
+
+    int launchedThisWave = 0;
+    while (m_activePageWorkers < maxWorkers && m_nextPageToDispatch < job.totalPages) {
+        const int pageIdx = m_nextPageToDispatch++;
+        if (m_donePagesSet.contains(pageIdx))
+            continue;
+        ++m_activePageWorkers;
+        job.activeWorkers = m_activePageWorkers;
+        const int staggerMs = launchedThisWave * 110;
+        ++launchedThisWave;
+        const int jobIdxSnapshot = m_activeJobIdx;
+        if (staggerMs <= 0) {
+            startDownloadPageWorker(jobIdxSnapshot, pageIdx);
+        } else {
+            QTimer::singleShot(staggerMs, this, [this, jobIdxSnapshot, pageIdx]() {
+                if (m_dlPaused || m_activeJobIdx != jobIdxSnapshot) {
+                    if (m_activePageWorkers > 0) --m_activePageWorkers;
+                    return;
+                }
+                startDownloadPageWorker(jobIdxSnapshot, pageIdx);
+            });
+        }
+    }
+
+    if (m_activePageWorkers == 0 && m_nextPageToDispatch >= job.totalPages) {
+        finishActiveDownloadJob(!m_jobFailedAny && m_donePagesSet.size() >= job.totalPages,
+                                m_jobFirstError.isEmpty() ? QStringLiteral("Some pages failed") : m_jobFirstError);
+    }
+}
+
+void KavitaClient::startDownloadPageWorker(int jobIdx, int pageIdx) {
+    if (m_dlPaused || m_activeJobIdx != jobIdx || jobIdx < 0 || jobIdx >= m_dlQueue.size()) {
+        if (m_activePageWorkers > 0) --m_activePageWorkers;
+        return;
+    }
+    const KavitaChapter chapter = m_dlQueue[jobIdx].chapter;
+    const QString key = chapter.uniqueKey();
+
     QNetworkReply *reply = m_nam->get(makePageRequest(chapter, pageIdx));
-    connect(reply, &QNetworkReply::finished, this, [this, chapter, key, pageIdx, reply]() {
+    m_activeDlReplies.insert(reply);
+
+    connect(reply, &QNetworkReply::finished, this, [this, jobIdx, pageIdx, chapter, key, reply]() {
+        m_activeDlReplies.remove(reply);
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray retryAfterRaw = reply->rawHeader("Retry-After");
         const QByteArray bytes = reply->readAll();
-        const bool bad = (reply->error() != QNetworkReply::NoError || code >= 400);
+        const auto netErr = reply->error();
         const QString errStr = reply->errorString();
         reply->deleteLater();
-        auto failDownload = [&](const QString &reason) {
-            m_activeOfflineDownloadKey.clear();
-            QDir(chapter.offlineDir).removeRecursively();
-            refreshOfflineIndex();
-            Q_EMIT offlineDownloadFinished(key, false, reason);
-        };
-        if (bad || bytes.isEmpty()) {
-            failDownload(errStr.isEmpty() ? QStringLiteral("Page %1 download failed").arg(pageIdx + 1) : errStr);
+
+        if (m_dlPaused || m_activeJobIdx != jobIdx || jobIdx < 0 || jobIdx >= m_dlQueue.size())
+            return;
+
+        if (m_activePageWorkers > 0)
+            --m_activePageWorkers;
+        auto &job = m_dlQueue[jobIdx];
+        job.activeWorkers = m_activePageWorkers;
+
+        const bool rateLimited = (code == 429 || code == 503 || looksLikeHtmlOrChallenge(bytes));
+        const bool bad = (netErr != QNetworkReply::NoError || code >= 400 || bytes.isEmpty() || looksLikeHtmlOrChallenge(bytes));
+
+        if (rateLimited && !m_jobThrottledTo1x) {
+            // Anti-block guard: immediately drop concurrency to polite 1x on any 429/503/Cloudflare stub!
+            m_jobThrottledTo1x = true;
+            job.throttled = true;
+            Q_EMIT downloadQueueChanged();
+        }
+
+        if (!bad) {
+            const QImage img = QImage::fromData(bytes);
+            if (!img.isNull()) {
+                const QString dst = KavitaConfigStore::offlinePagePath(chapter.offlineDir, pageIdx);
+                QFile f(dst);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(bytes) == bytes.size()) {
+                    f.close();
+                    m_donePagesSet.insert(pageIdx);
+                    job.donePages = m_donePagesSet.size();
+                    Q_EMIT offlineDownloadProgress(key, job.donePages, job.totalPages);
+                    Q_EMIT downloadQueueChanged();
+                    dispatchNextDownloadPages();
+                    return;
+                }
+            }
+        }
+
+        // Smart 3x retry with exponential backoff + Retry-After support!
+        const int attempt = m_pageRetries.value(pageIdx, 0) + 1;
+        if (attempt <= 3) {
+            m_pageRetries.insert(pageIdx, attempt);
+            int backoffMs = (attempt == 1) ? 450 : (attempt == 2 ? 1100 : 2200);
+            bool okRa = false;
+            const int raSec = retryAfterRaw.trimmed().toInt(&okRa);
+            if (okRa && raSec > 0)
+                backoffMs = std::clamp(raSec * 1000, 300, 8000);
+            ++m_activePageWorkers;
+            job.activeWorkers = m_activePageWorkers;
+            QTimer::singleShot(backoffMs, this, [this, jobIdx, pageIdx]() {
+                startDownloadPageWorker(jobIdx, pageIdx);
+            });
             return;
         }
-        const QImage img = QImage::fromData(bytes);
-        if (img.isNull()) {
-            failDownload(QStringLiteral("Page %1 returned invalid image data").arg(pageIdx + 1));
-            return;
+
+        m_jobFailedAny = true;
+        if (m_jobFirstError.isEmpty()) {
+            m_jobFirstError = (code == 429 || code == 503)
+                                  ? QStringLiteral("HTTP %1 rate-limited on page %2").arg(code).arg(pageIdx + 1)
+                                  : (errStr.isEmpty() ? QStringLiteral("Page %1 invalid image").arg(pageIdx + 1) : errStr);
         }
-        const QString dst = KavitaConfigStore::offlinePagePath(chapter.offlineDir, pageIdx);
-        QFile f(dst);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
-            f.close();
-            failDownload(QStringLiteral("Disk write failed on page %1").arg(pageIdx + 1));
-            return;
-        }
-        f.close();
-        Q_EMIT offlineDownloadProgress(key, pageIdx + 1, chapter.pages);
-        downloadNextPage(chapter, pageIdx + 1);
+        dispatchNextDownloadPages();
     });
+}
+
+void KavitaClient::finishActiveDownloadJob(bool ok, const QString &err) {
+    if (m_activeJobIdx < 0 || m_activeJobIdx >= m_dlQueue.size())
+        return;
+    auto &job = m_dlQueue[m_activeJobIdx];
+    const QString key = job.chapterKey;
+    job.activeWorkers = 0;
+
+    if (ok && KavitaConfigStore::saveOfflineChapter(job.chapter)) {
+        job.status = QStringLiteral("Done");
+        job.donePages = job.totalPages;
+        job.error.clear();
+        m_activeJobIdx = -1;
+        refreshOfflineIndex();
+        Q_EMIT offlineDownloadFinished(key, true, {});
+    } else {
+        job.status = QStringLiteral("Failed");
+        job.error = err.isEmpty() ? QStringLiteral("Download failed") : err;
+        m_activeJobIdx = -1;
+        refreshOfflineIndex();
+        Q_EMIT offlineDownloadFinished(key, false, job.error);
+    }
+    Q_EMIT downloadQueueChanged();
+    pumpDownloadQueue();
 }
 
 } // namespace duomanga

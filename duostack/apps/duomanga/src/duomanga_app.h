@@ -64,7 +64,13 @@ public:
     void setZoomPercent(int zoomPercent);
     void setContinuousChapters(bool enabled);
     void setCanvasTheme(const QString &canvasTheme);
+    void setAutoCropMargins(bool enabled);
+    void setWarmthPreset(MangaWarmthPreset preset);
+    void setCrispInkBoost(bool enabled);
+    void setSmartSpreadSplit(bool enabled);
+    void setGrayscaleFastPath(bool enabled);
     void showBrightnessFeedback(int percent);
+    SmoothMangaCanvas *mangaCanvas() const { return m_mangaCanvas; }
 
     // Unified 60 fps IPS LCD GPU smooth scroll & teleprompter controls
     void setScrollConfig(int speed, int accel);
@@ -178,6 +184,7 @@ public:
     explicit MangaDeckWindow(KavitaClient *client, MangaStageWindow *stageWin, QWidget *parent = nullptr);
 
     void autoConnectSavedSession();
+    void ensureDefaultLibraryAndEnter();
     void applyTheme(duoshared::ThemeMode mode);
     void refreshOfflineList();
     void setScreenSummary(const QString &summary);
@@ -302,6 +309,12 @@ private:
     QListWidget *m_libSeriesList = nullptr;
     QListWidget *m_offlineList = nullptr;
     QLabel *m_offlineStatusLabel = nullptr;
+    QListWidget *m_dlQueueList = nullptr;
+    QPushButton *m_dlModeSafeBtn = nullptr;
+    QPushButton *m_dlModeSmartBtn = nullptr;
+    QPushButton *m_dlModeFastBtn = nullptr;
+    QPushButton *m_dlPauseBtn = nullptr;
+    QPushButton *m_dlRetryBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QPushButton *m_searchOskBtn = nullptr;
     QListWidget *m_searchList = nullptr;
@@ -312,6 +325,7 @@ private:
     QLabel *m_seriesMetaLabel = nullptr;
     QPushButton *m_readSelectedBtn = nullptr;
     QPushButton *m_downloadSelectedBtn = nullptr;
+    QPushButton *m_downloadAllBtn = nullptr;
     QListWidget *m_chaptersList = nullptr;
     QString m_expectedSeriesCoverKey;
 
@@ -325,6 +339,7 @@ private:
     QComboBox *m_extSourceCombo = nullptr;
     QPushButton *m_extPopularBtn = nullptr;
     QPushButton *m_extLatestBtn = nullptr;
+    QPushButton *m_extCheckReadableBtn = nullptr;
     QLineEdit *m_extSourceSearchEdit = nullptr;
     QListWidget *m_extBrowseList = nullptr;
     QLineEdit *m_extGlobalSearchEdit = nullptr;
@@ -338,27 +353,32 @@ private:
     QPushButton *m_extReadBtn = nullptr;
     QPushButton *m_extSaveLibBtn = nullptr;
     QPushButton *m_extDownloadBtn = nullptr;
+    QPushButton *m_extDownloadAllBtn = nullptr;
     QListWidget *m_extChaptersList = nullptr;
     QString m_expectedExtCoverKey;
 
-    // Backend 2: Library Manager
+    // Backend 2: Library Manager (Edit-in-Place + Create)
     QListWidget *m_libMgrList = nullptr;
     QLineEdit *m_newLibNameEdit = nullptr;
     QComboBox *m_newLibTypeCombo = nullptr;
     QLineEdit *m_newLibUrlEdit = nullptr;
     QLineEdit *m_newLibUserEdit = nullptr;
     QLineEdit *m_newLibPassEdit = nullptr;
+    QPushButton *m_libSaveBtn = nullptr;
+    QPushButton *m_libNewBtn = nullptr;
     QLabel *m_libMgrStatusLabel = nullptr;
+    QString m_editingLibId;
 
     // Mode 1: Focused 800x520 Zero-Overflow Reader Deck (Display & Layout | Scroll & Auto-Read + Slim Bottom Scrubber)
     QLabel *m_readerTitleLabel = nullptr;
     QLabel *m_readerSubtitleLabel = nullptr;
+    QPushButton *m_closeChapterBtn = nullptr;
     QPushButton *m_dimBtn = nullptr;
     QPushButton *m_readerSubDisplayBtn = nullptr;
     QPushButton *m_readerSubScrollBtn = nullptr;
     QStackedWidget *m_readerSubStack = nullptr;
 
-    // Reader Sub 0: Display & Layout
+    // Reader Sub 0: Display & Layout + Zero-Cost GPU Visual Enhancers
     duoshared::TouchSlider *m_topBrightnessSlider = nullptr;
     QLabel *m_topBrightnessLabel = nullptr;
     QPushButton *m_viewContBtn = nullptr;
@@ -370,6 +390,12 @@ private:
     QPushButton *m_canvasSoftDarkBtn = nullptr;
     QPushButton *m_canvasBlackBtn = nullptr;
     QPushButton *m_canvasPaperBtn = nullptr;
+    QPushButton *m_autoCropBtn = nullptr;
+    QPushButton *m_warmthBtn = nullptr;
+    QPushButton *m_crispInkBtn = nullptr;
+    QPushButton *m_spreadSplitBtn = nullptr;
+    QPushButton *m_pagePrevBtn = nullptr;
+    QPushButton *m_pageNextBtn = nullptr;
 
     // Reader Sub 1: 60fps Smooth Scroll & Teleprompter Auto-Read
     QPushButton *m_autoScrollToggleBtn = nullptr;
@@ -384,20 +410,31 @@ private:
     QSlider *m_pageSlider = nullptr;
     QLabel *m_pageScrubLabel = nullptr;
 
+    // True IPS LCD Backlight-Off Auto-Sleep Shield (0/255 LED off + first-tap wake swallow!)
+    QWidget *m_sleepShield = nullptr;
+    QTimer *m_readerIdleTimer = nullptr;
+    bool m_deckAsleep = false;
+    int m_savedBottomBacklight = 30;
+
     // Mode 2: Settings
     QComboBox *m_settingsThemeCombo = nullptr;
     QComboBox *m_settingsViewCombo = nullptr;
     QComboBox *m_settingsDirCombo = nullptr;
     QComboBox *m_settingsStickCombo = nullptr;
     QComboBox *m_settingsDpadCombo = nullptr;
+    QComboBox *m_settingsPageDpadCombo = nullptr;
+    QComboBox *m_settingsDlModeCombo = nullptr;
     QSlider *m_settingsSpeedSlider = nullptr;
     QLabel *m_settingsSpeedLabel = nullptr;
     QSlider *m_settingsAccelSlider = nullptr;
     QLabel *m_settingsAccelLabel = nullptr;
     QCheckBox *m_continuousChaptersChk = nullptr;
+    QCheckBox *m_autoSleepChk = nullptr;
+    QCheckBox *m_grayscaleChk = nullptr;
     QCheckBox *m_mirrorTopChk = nullptr;
     QLabel *m_settingsScreenLabel = nullptr;
     QLabel *m_settingsAcctLabel = nullptr;
+    QLabel *m_settingsSavedLabel = nullptr;
 
     // Kavita data state
     QVector<KavitaLibrary> m_libraries;
@@ -435,6 +472,19 @@ private:
     QString m_pendingExternalAction; // "open" | "download" | "prefetch"
     int m_pendingExternalPrefetchRow = -1;
     bool m_showingLibraryManager = false;
+
+    // Browse Infinite Scroll & Chapter Readability Probe state
+    int m_extBrowsePage = 1;
+    bool m_extBrowseHasNext = false;
+    bool m_extBrowseLoadingMore = false;
+    QString m_extBrowseMode = QStringLiteral("popular");
+    QString m_extBrowseSourceId;
+    QString m_extBrowseQuery;
+    QSet<QString> m_brokenMangaKeys;
+    QVector<KavitaSeries> m_probeQueue;
+    bool m_probingReadable = false;
+    QString m_probingActiveKey;
+    QVector<int> m_pendingExtDownloadRows;
 
     struct CoverTarget {
         QListWidget *list = nullptr;
@@ -495,8 +545,16 @@ private:
     void rebuildExtChaptersList();
     void refreshJsInstalledSources();
     void refreshJsSavedLibrary();
-    void triggerExtBrowse(const QString &mode);
+    void triggerExtBrowse(const QString &mode, bool appendNextPage = false);
     void triggerExtAddRepo();
+    void toggleBrowseReadabilityCheck();
+    void pumpReadabilityProbe();
+    void refreshDownloadQueueUi();
+    void populateLibraryEditForm(const QString &libId);
+    bool confirmRemoveWithOfflineCheck(const QString &seriesTitle, bool &deleteOfflineOut);
+    void setDeckSleep(bool asleep);
+    void resetReaderIdleTimer();
+    void updateActiveLibraryHeaderLabel();
     void updateReaderTabVisibility();
     void syncSmoothScrollInputsToStage();
 };
