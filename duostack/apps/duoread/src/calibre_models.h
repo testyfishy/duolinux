@@ -477,6 +477,7 @@ struct CalibreConfig {
     bool continuousScroll = true;                      // pre-buffer prev/next chapters seamlessly
     int scrollSpeed = 5;                               // 1..10 (joystick & D-pad scroll amount)
     int stickAcceleration = 50;                        // 0..100% (0=linear, 100=high acceleration curve)
+    int trackpadAccel = 65;                            // 0..100% (trackpad velocity & kinetic fling boost)
     int autoScrollSpeed = 3;                           // 1..10 (teleprompter continuous reading crawl)
     int fontSizePx = 22;                               // 16..36
     int lineHeightPct = 155;                           // 125..200
@@ -493,6 +494,7 @@ struct CalibreConfig {
     QString lastBookKey;
     QString libraryViewMode = QStringLiteral("list"); // cards | list | compact
     bool trackpadOnLeft = false;                      // false = Right side (default), true = Left side
+    bool autoDimDeck = false;                         // false = OFF by default (dim only when user taps 🌙 Dim)
     QStringList customTags = defaultCustomTags();
 
     static QStringList defaultCustomTags() {

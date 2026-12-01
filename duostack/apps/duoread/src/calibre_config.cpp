@@ -257,6 +257,7 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.continuousScroll = obj.value(QStringLiteral("continuousScroll")).toBool(true);
     cfg.scrollSpeed = std::clamp(obj.value(QStringLiteral("scrollSpeed")).toInt(cfg.scrollSpeed), 1, 10);
     cfg.stickAcceleration = std::clamp(obj.value(QStringLiteral("stickAcceleration")).toInt(cfg.stickAcceleration), 0, 100);
+    cfg.trackpadAccel = std::clamp(obj.value(QStringLiteral("trackpadAccel")).toInt(cfg.trackpadAccel), 0, 100);
     cfg.autoScrollSpeed = std::clamp(obj.value(QStringLiteral("autoScrollSpeed")).toInt(cfg.autoScrollSpeed), 1, 10);
     cfg.fontSizePx = std::clamp(obj.value(QStringLiteral("fontSizePx")).toInt(cfg.fontSizePx), 16, 36);
     cfg.lineHeightPct = std::clamp(obj.value(QStringLiteral("lineHeightPct")).toInt(cfg.lineHeightPct), 125, 200);
@@ -282,6 +283,7 @@ CalibreConfig CalibreConfigStore::loadConfig() {
         cfg.libraryViewMode = QStringLiteral("list");
     }
     cfg.trackpadOnLeft = obj.value(QStringLiteral("trackpadOnLeft")).toBool(false);
+    cfg.autoDimDeck = obj.value(QStringLiteral("autoDimDeck")).toBool(false);
     if (obj.contains(QStringLiteral("customTags")) && obj.value(QStringLiteral("customTags")).isArray()) {
         QStringList loadedTags;
         for (const QJsonValue &tv : obj.value(QStringLiteral("customTags")).toArray()) {
@@ -383,6 +385,7 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("continuousScroll"), cfg.continuousScroll);
     obj.insert(QStringLiteral("scrollSpeed"), cfg.scrollSpeed);
     obj.insert(QStringLiteral("stickAcceleration"), cfg.stickAcceleration);
+    obj.insert(QStringLiteral("trackpadAccel"), cfg.trackpadAccel);
     obj.insert(QStringLiteral("autoScrollSpeed"), cfg.autoScrollSpeed);
     obj.insert(QStringLiteral("fontSizePx"), cfg.fontSizePx);
     obj.insert(QStringLiteral("lineHeightPct"), cfg.lineHeightPct);
@@ -399,6 +402,7 @@ bool CalibreConfigStore::saveConfig(const CalibreConfig &cfg) {
     obj.insert(QStringLiteral("lastBookKey"), cfg.lastBookKey);
     obj.insert(QStringLiteral("libraryViewMode"), cfg.libraryViewMode);
     obj.insert(QStringLiteral("trackpadOnLeft"), cfg.trackpadOnLeft);
+    obj.insert(QStringLiteral("autoDimDeck"), cfg.autoDimDeck);
     {
         QJsonArray tagsArr;
         for (const QString &t : cfg.customTags) {

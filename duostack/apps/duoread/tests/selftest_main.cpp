@@ -400,7 +400,8 @@ public:
             return {};
         };
 
-        // Verify Default 2-Column Read Deck: Metrics + Always-Visible Thumb Trackpad, Display settings HIDDEN until pressed!
+        // Verify Default 2-Column Read Deck: Full-Height Metrics + Full-Height Visible Thumb Trackpad,
+        // NO bottom 4-button bar, single ⚙ header icon, and autoDimDeck OFF by default!
         {
             deck.setMaximumSize(800, 520);
             deck.resize(800, 520);
@@ -409,8 +410,23 @@ public:
                 return fail(QStringLiteral("Default Reader view did not land on 2-Column Read Deck (Home)"));
             if (!deck.m_metricsCard->isVisible() || !deck.m_inlineTrackpad->isVisible())
                 return fail(QStringLiteral("Default Read Deck must show live Metrics card AND visible Thumb Trackpad"));
+            if (!deck.m_readerToolsBtn || !deck.m_readerToolsBtn->isVisible())
+                return fail(QStringLiteral("Default Read Deck header missing single ⚙ Reader Tools button"));
+            if (deck.m_readerSubDisplayBtn->isVisible() || deck.m_readerSubScrollBtn->isVisible() ||
+                deck.m_readerSubMemoryBtn->isVisible() || deck.m_readerSearchBtn->isVisible()) {
+                return fail(QStringLiteral("Default Read Deck must NOT display bottom 4-button bar (moved inside ⚙ Tools)"));
+            }
+            if (deck.m_inlineTrackpad->height() < 290) {
+                return fail(QStringLiteral("Inline Thumb Trackpad did not gain full vertical height (got %1px < 290px)")
+                                .arg(deck.m_inlineTrackpad->height()));
+            }
             if (deck.m_themeAntiGhostBtn->isVisible() || deck.m_readerFontSlider->isVisible())
-                return fail(QStringLiteral("Display settings must remain tucked away until 'Aa Display' is pressed"));
+                return fail(QStringLiteral("Display settings must remain tucked away until ⚙ Tools is pressed"));
+            // Verify autoDimDeck defaults to false (OFF!) and idle timer stays inactive!
+            if (deck.m_cfg.autoDimDeck || CalibreConfigStore::loadConfig().autoDimDeck ||
+                (deck.m_readerIdleTimer && deck.m_readerIdleTimer->isActive())) {
+                return fail(QStringLiteral("autoDimDeck must default to OFF and keep idle timer inactive!"));
+            }
             if (!deck.m_metricsPosLabel->text().contains(QLatin1String("of Book")) ||
                 !deck.m_metricsReadTimeLabel->text().contains(QLatin1String("words")) ||
                 !deck.m_metricsSessionLabel->text().contains(QLatin1String("Session"))) {
@@ -443,34 +459,61 @@ public:
             if (CalibreConfigStore::loadConfig().trackpadOnLeft)
                 return fail(QStringLiteral("⇄ Hand-swap button did not restore Trackpad back to Right"));
 
-            // Verify Inline Thumb Trackpad vertical drag scrolls smoothly!
-            const double yBeforeInlineDrag = stage.m_readerCanvas->scrollY();
-            const QPointF id0(deck.m_inlineTrackpad->width() * 0.5, deck.m_inlineTrackpad->height() * 0.72);
-            const QPointF id1(deck.m_inlineTrackpad->width() * 0.5, deck.m_inlineTrackpad->height() * 0.28);
-            QMouseEvent imp(QEvent::MouseButtonPress, id0, deck.m_inlineTrackpad->mapToGlobal(id0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-            QMouseEvent imm(QEvent::MouseMove, id1, deck.m_inlineTrackpad->mapToGlobal(id1), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-            QMouseEvent imr(QEvent::MouseButtonRelease, id1, deck.m_inlineTrackpad->mapToGlobal(id1), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(deck.m_inlineTrackpad, &imp);
-            QCoreApplication::sendEvent(deck.m_inlineTrackpad, &imm);
-            QCoreApplication::sendEvent(deck.m_inlineTrackpad, &imr);
-            pumpEvents(100);
-            stage.stopScrollMotion();
-            if (stage.m_readerCanvas->scrollY() <= yBeforeInlineDrag + 10.0)
-                return fail(QStringLiteral("Inline Thumb Trackpad vertical drag did not scroll SmoothReaderCanvas"));
+            // Verify Inline Thumb Trackpad vertical drag + velocity acceleration curve + kinetic fling momentum!
+            auto measureInlineTrackpadSwipe = [&](int accelPct) -> double {
+                stage.goToChapter(0, 0.0);
+                stage.stopScrollMotion();
+                pumpEvents(60);
+                deck.setTrackpadAccelValue(accelPct, false);
+                const double yStart = stage.m_readerCanvas->scrollY();
+                const double cx = deck.m_inlineTrackpad->width() * 0.5;
+                const double y0 = deck.m_inlineTrackpad->height() * 0.80;
+                const double y1 = deck.m_inlineTrackpad->height() * 0.62;
+                const double y2 = deck.m_inlineTrackpad->height() * 0.44;
+                const double y3 = deck.m_inlineTrackpad->height() * 0.26;
+                QMouseEvent imp(QEvent::MouseButtonPress, QPointF(cx, y0), deck.m_inlineTrackpad->mapToGlobal(QPointF(cx, y0)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(deck.m_inlineTrackpad, &imp);
+                for (double yStep : {y1, y2, y3}) {
+                    QThread::msleep(14);
+                    QMouseEvent imm(QEvent::MouseMove, QPointF(cx, yStep), deck.m_inlineTrackpad->mapToGlobal(QPointF(cx, yStep)), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(deck.m_inlineTrackpad, &imm);
+                }
+                QMouseEvent imr(QEvent::MouseButtonRelease, QPointF(cx, y3), deck.m_inlineTrackpad->mapToGlobal(QPointF(cx, y3)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(deck.m_inlineTrackpad, &imr);
+                runEventLoopMs(180); // Allow kinetic fling momentum to glide!
+                stage.stopScrollMotion();
+                return stage.m_readerCanvas->scrollY() - yStart;
+            };
+            const double distAccel0 = measureInlineTrackpadSwipe(0);
+            const double distAccel100 = measureInlineTrackpadSwipe(100);
+            deck.setTrackpadAccelValue(65, false); // Restore default 65%
+            if (distAccel0 <= 10.0)
+                return fail(QStringLiteral("Inline Thumb Trackpad vertical drag at 0%% accel did not scroll (dist=%.1f)").arg(distAccel0));
+            if (distAccel100 <= distAccel0 * 1.45) {
+                return fail(QStringLiteral("Higher trackpadAccel did not produce measurably greater scroll distance/velocity (0%%=%.1fpx vs 100%%=%.1fpx)")
+                                .arg(distAccel0).arg(distAccel100));
+            }
+            stage.goToChapter(0, 0.15);
+            pumpEvents(80);
 
             if (!shotDir.isEmpty())
                 deck.grab().save(shotDir + QStringLiteral("/duoread_deck.png"));
-            std::printf("PASS: Default 2-Col Read Deck (Metrics + Visible Trackpad + ⇄ Hand-Swap + >=42px buttons) verified!\n");
+            std::printf("PASS: Full-Height 2-Col Read Deck (Trackpad h=%dpx >= 290px, single ⚙ icon, autoDim=OFF, accel 0%%=%.0fpx vs 100%%=%.0fpx) verified!\n",
+                        deck.m_inlineTrackpad->height(), distAccel0, distAccel100);
         }
 
-        // Verify tucked-away Aa Display subsection opens with enlarged buttons >=42px, fits 800x520, and ← Back returns!
-        deck.m_readerSubDisplayBtn->click();
+        // Verify single ⚙ header button opens unified Reader Tools (← Back + Aa Display | ⚙ Scroll | 🧠 Memory | 🔍 Search)!
+        deck.m_readerToolsBtn->click();
         pumpEvents(100);
-        if (deck.m_readerViewStack->currentIndex() != ReadDeckWindow::ReaderViewDisplay ||
+        if (deck.m_readerViewStack->currentIndex() != ReadDeckWindow::ReaderViewTools ||
+            deck.m_readerToolsStack->currentIndex() != ReadDeckWindow::ReaderToolDisplay ||
+            !deck.m_readerToolsBackBtn->isVisible() ||
+            !deck.m_readerSubDisplayBtn->isVisible() || !deck.m_readerSubScrollBtn->isVisible() ||
+            !deck.m_readerSubMemoryBtn->isVisible() || !deck.m_readerSearchBtn->isVisible() ||
             !deck.m_themeAntiGhostBtn->isVisible()) {
-            return fail(QStringLiteral("Aa Display button did not open Display subsection"));
+            return fail(QStringLiteral("Single ⚙ button did not open unified Reader Tools with all 4 section tabs"));
         }
-        if (const QString err = verifyReaderDeckButtons(QStringLiteral("Aa Display")); !err.isEmpty())
+        if (const QString err = verifyReaderDeckButtons(QStringLiteral("Reader Tools: Aa Display")); !err.isEmpty())
             return fail(err);
         // Verify generous >=44px touch sliders + flanking -/+ Line Spacing buttons + debounced zero-fsync drag!
         if (deck.m_readerFontSlider->height() < 44 ||
@@ -570,16 +613,53 @@ public:
         }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duoread_reader_display.png"));
-        deck.m_displayBackBtn->click();
-        pumpEvents(80);
-        if (deck.m_readerViewStack->currentIndex() != ReadDeckWindow::ReaderViewHome)
-            return fail(QStringLiteral("Aa Display ← Back did not return to Default Read Deck"));
 
-        // Verify Teleprompter Auto-Scroll & live Scroll subsection + 60fps Wayland GPU benchmark!
+        // Switch 1-tap directly inside Reader Tools to ⚙ Scroll!
         deck.m_readerSubScrollBtn->click();
         pumpEvents(100);
-        if (const QString err = verifyReaderDeckButtons(QStringLiteral("Scroll Subsection")); !err.isEmpty())
+        if (deck.m_readerToolsStack->currentIndex() != ReadDeckWindow::ReaderToolScroll)
+            return fail(QStringLiteral("⚙ Scroll tab inside Reader Tools did not activate Scroll pane"));
+        if (const QString err = verifyReaderDeckButtons(QStringLiteral("Reader Tools: Scroll Subsection")); !err.isEmpty())
             return fail(err);
+        if (!deck.m_readerTrackpadAccelSlider || deck.m_readerTrackpadAccelSlider->height() < 44 ||
+            !deck.m_trackpadAccelDecBtn->isVisible() || !deck.m_trackpadAccelIncBtn->isVisible()) {
+            return fail(QStringLiteral("⚙ Scroll missing chunky >=44px Trackpad Accel slider or -/+ tap buttons"));
+        }
+        // Verify Trackpad Accel slider zero-lag drag (live % label, config saved on release) + -/+ buttons + Settings sync!
+        {
+            const int origTpAcc = deck.m_cfg.trackpadAccel;
+            const QPointF tStart(deck.m_readerTrackpadAccelSlider->width() * 0.25, deck.m_readerTrackpadAccelSlider->height() * 0.5);
+            const QPointF tEnd(deck.m_readerTrackpadAccelSlider->width() * 0.85, deck.m_readerTrackpadAccelSlider->height() * 0.5);
+            QMouseEvent tpP(QEvent::MouseButtonPress, tStart, deck.m_readerTrackpadAccelSlider->mapToGlobal(tStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent tpM(QEvent::MouseMove, tEnd, deck.m_readerTrackpadAccelSlider->mapToGlobal(tEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent tpR(QEvent::MouseButtonRelease, tEnd, deck.m_readerTrackpadAccelSlider->mapToGlobal(tEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_readerTrackpadAccelSlider, &tpP);
+            QCoreApplication::sendEvent(deck.m_readerTrackpadAccelSlider, &tpM);
+            const int draggedAcc = deck.m_readerTrackpadAccelSlider->value();
+            if (deck.m_readerTrackpadAccelLabel->text() != QStringLiteral("%1%").arg(draggedAcc))
+                return fail(QStringLiteral("Trackpad Accel live %% label did not update immediately during drag"));
+            if (CalibreConfigStore::loadConfig().trackpadAccel == draggedAcc && draggedAcc != origTpAcc)
+                return fail(QStringLiteral("Trackpad Accel slider wrote config.json mid-drag before sliderReleased!"));
+            QCoreApplication::sendEvent(deck.m_readerTrackpadAccelSlider, &tpR);
+            pumpEvents(100);
+            if (CalibreConfigStore::loadConfig().trackpadAccel != draggedAcc ||
+                deck.m_settingsTrackpadAccelSlider->value() != draggedAcc ||
+                deck.m_inlineTrackpad->scrollAcceleration() != draggedAcc ||
+                deck.m_darkTrackpad->scrollAcceleration() != draggedAcc) {
+                return fail(QStringLiteral("Trackpad Accel release did not persist or sync to Settings & trackpads"));
+            }
+            const int beforePlus = deck.m_cfg.trackpadAccel;
+            deck.m_trackpadAccelIncBtn->click();
+            pumpEvents(60);
+            if (deck.m_cfg.trackpadAccel != std::min(100, beforePlus + 5))
+                return fail(QStringLiteral("+ Trackpad Accel button did not step by +5%%"));
+            deck.m_trackpadAccelDecBtn->click();
+            pumpEvents(60);
+            if (deck.m_cfg.trackpadAccel != beforePlus)
+                return fail(QStringLiteral("- Trackpad Accel button did not step back by -5%%"));
+            deck.setTrackpadAccelValue(65, true);
+            pumpEvents(60);
+        }
         deck.m_autoScrollSpeedSlider->setValue(6);
         deck.m_readerScrollSpeedSlider->setValue(7);
         deck.m_readerAccelSlider->setValue(65);
@@ -610,20 +690,21 @@ public:
         std::printf("PASS: Teleprompter Auto-Scroll GPU 60fps bench: dy=%.1fpx, frames=%d, avgFrame=%.2fms, maxFrame=%.2fms, dropped=%d, avgGpuDraw=%.2fms\n",
                     autoEndY - autoStartY, autoStats.frameCount, autoStats.avgFrameMs,
                     autoStats.maxFrameMs, autoStats.droppedFrames, autoStats.avgGpuDrawMs);
-        deck.m_scrollBackBtn->click();
-        pumpEvents(80);
 
-        // Restore Serif / Medium / Left / Anti-Ghost defaults for clean visual snapshots
+        // Restore Serif / Medium / Left / Anti-Ghost defaults via 1-tap switch to Aa Display, then ← Back to Home!
         deck.m_readerSubDisplayBtn->click();
         pumpEvents(80);
         deck.m_themeAntiGhostBtn->click();
         deck.m_fontSerifBtn->click();
         deck.m_marginMedBtn->click();
         deck.m_alignToggleBtn->click();
-        deck.m_displayBackBtn->click();
+        deck.m_readerToolsBackBtn->click();
+        pumpEvents(80);
+        if (deck.m_readerViewStack->currentIndex() != ReadDeckWindow::ReaderViewHome)
+            return fail(QStringLiteral("Reader Tools ← Back did not return to Default Read Deck"));
         stage.goToChapter(0, 0.15);
         pumpEvents(140);
-        std::printf("PASS: Kindle Reader Aa Display, Auto-Scroll, D-Pad Left/Right & Bookmarks Pane verified!\n");
+        std::printf("PASS: Unified Reader Tools (⚙ -> Display/Scroll/Memory/Search + Trackpad Accel + ← Back) verified!\n");
 
         // 8. Sync read status via CSRF-authenticated Flask /login + /ajax/toggleread/<id> & Cinema Dim check
         deck.m_markReadBtn->click();
@@ -637,6 +718,8 @@ public:
 
         // Verify Illustration Pinboard & Deterministic Entity Memory while EPUB (containing base64 PNG) is open!
         {
+            deck.m_readerToolsBtn->click();
+            pumpEvents(60);
             deck.m_readerSubMemoryBtn->click();
             pumpEvents(120);
             if (deck.m_chapterIllustrations.isEmpty())
@@ -651,7 +734,7 @@ public:
             pumpEvents(80);
             if (!shotDir.isEmpty())
                 deck.grab().save(shotDir + QStringLiteral("/duoread_reader_memory_entities.png"));
-            deck.m_memoryBackBtn->click();
+            deck.m_readerToolsBackBtn->click();
             pumpEvents(80);
         }
 
@@ -1273,6 +1356,8 @@ public:
         // 13. Verify Zero-Blur Page-by-Page Mode, Line-Exact Pagination, Chapter Rollover & Per-Mode D-Pad Settings!
         {
             deck.switchTab(ReadDeckWindow::TabReader);
+            deck.m_readerToolsBtn->click();
+            pumpEvents(60);
             deck.m_readerSubScrollBtn->click();
             pumpEvents(100);
             deck.m_viewModePageBtn->click();
@@ -1358,20 +1443,43 @@ public:
             if (stage.currentChapterIndex() != 0)
                 return fail(QStringLiteral("D-Pad Up did not step to prev chapter when Page D-Pad was switched to lr_ud_ch"));
 
-            // Restore default lr_only + capture Settings -> Reading & Controls screenshots, then return to Scroll mode
+            // Restore default lr_only + verify Settings -> Reading autoDimDeck toggle & capture screenshots!
             deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
             deck.m_pageDpadModeCombo->setCurrentIndex(0); // lr_only
             pumpEvents(80);
-            if (!shotDir.isEmpty()) {
-                deck.openSettingsCategory(ReadDeckWindow::SettingsReading);
-                pumpEvents(100);
-                deck.grab().save(shotDir + QStringLiteral("/duoread_settings_reading.png"));
-                deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
-                pumpEvents(100);
+            deck.openSettingsCategory(ReadDeckWindow::SettingsReading);
+            pumpEvents(100);
+            if (!deck.m_autoDimDeckCheck || deck.m_autoDimDeckCheck->isChecked() ||
+                CalibreConfigStore::loadConfig().autoDimDeck) {
+                return fail(QStringLiteral("Settings -> Reading Auto-dim bottom screen checkbox must default to OFF"));
             }
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoread_settings_reading.png"));
+            // Toggle autoDimDeck ON -> persists & activates idle timer on Reader tab -> toggle OFF -> persists & stops timer!
+            deck.m_autoDimDeckCheck->setChecked(true);
+            pumpEvents(60);
+            if (!CalibreConfigStore::loadConfig().autoDimDeck)
+                return fail(QStringLiteral("autoDimDeck=true did not persist to config.json"));
+            deck.switchTab(ReadDeckWindow::TabReader);
+            pumpEvents(60);
+            if (!deck.m_readerIdleTimer || !deck.m_readerIdleTimer->isActive())
+                return fail(QStringLiteral("Enabling autoDimDeck did not start Reader idle timer"));
+            deck.openSettingsCategory(ReadDeckWindow::SettingsReading);
+            pumpEvents(60);
+            deck.m_autoDimDeckCheck->setChecked(false);
+            pumpEvents(60);
+            if (CalibreConfigStore::loadConfig().autoDimDeck)
+                return fail(QStringLiteral("autoDimDeck=false did not persist to config.json"));
+            deck.switchTab(ReadDeckWindow::TabReader);
+            pumpEvents(60);
+            if (deck.m_readerIdleTimer && deck.m_readerIdleTimer->isActive())
+                return fail(QStringLiteral("Disabling autoDimDeck did not stop Reader idle timer"));
+
+            deck.openSettingsCategory(ReadDeckWindow::SettingsControls);
+            pumpEvents(100);
             deck.m_viewModeScrollBtn->click();
             pumpEvents(100);
-            std::printf("PASS: Zero-Blur Page-by-Page Mode (%d pages in Ch 1), Left/Right page turn + Up/Down disabled (lr_only), chapter rollover & toggleable Settings verified!\n",
+            std::printf("PASS: Zero-Blur Page-by-Page Mode (%d pages in Ch 1), autoDimDeck toggle (default OFF), chapter rollover & Settings verified!\n",
                         ch1Pages);
         }
 
@@ -1422,6 +1530,8 @@ public:
             deck.switchTab(ReadDeckWindow::TabReader);
             deck.openReaderSubsection(ReadDeckWindow::ReaderViewHome);
             pumpEvents(60);
+            deck.m_readerToolsBtn->click();
+            pumpEvents(60);
             deck.m_readerSubMemoryBtn->click();
             pumpEvents(120);
             deck.m_memScanBtn->click();
@@ -1438,7 +1548,7 @@ public:
             if (!shotDir.isEmpty())
                 deck.grab().save(shotDir + QStringLiteral("/duoread_reader_memory_notes.png"));
             deck.m_memEntitiesTabBtn->click();
-            deck.m_memoryBackBtn->click();
+            deck.m_readerToolsBackBtn->click();
             pumpEvents(60);
 
             // Verify deterministic entity extraction accuracy on multi-chapter fantasy text
@@ -1584,10 +1694,10 @@ public:
 
                 // Spy on underlying buttons directly underneath the full-screen overlay to prove ZERO bleed-through!
                 int bleedHits = 0;
-                const QMetaObject::Connection c1 = QObject::connect(deck.m_readerSubDisplayBtn, &QPushButton::clicked, [&]() { ++bleedHits; });
+                const QMetaObject::Connection c1 = QObject::connect(deck.m_readerToolsBtn, &QPushButton::clicked, [&]() { ++bleedHits; });
                 const QMetaObject::Connection c2 = QObject::connect(deck.m_nextChapterBtn, &QPushButton::clicked, [&]() { ++bleedHits; });
-                const QPoint btnCenterInDeck = deck.m_readerSubDisplayBtn->mapTo(
-                    &deck, QPoint(deck.m_readerSubDisplayBtn->width() / 2, deck.m_readerSubDisplayBtn->height() / 2));
+                const QPoint btnCenterInDeck = deck.m_nextChapterBtn->mapTo(
+                    &deck, QPoint(deck.m_nextChapterBtn->width() / 2, deck.m_nextChapterBtn->height() / 2));
 
                 deck.m_dimBtn->click();
                 pumpEvents(100);
@@ -1605,7 +1715,7 @@ public:
                     QCoreApplication::sendEvent(deck.m_darkTrackpad, &rl);
                 };
 
-                // Bleed-through Test A: Mouse tap on overlay directly over underlying 'Aa Display' button!
+                // Bleed-through Test A: Mouse tap on overlay directly over underlying 'Next Ch' button!
                 sendTap(QPointF(btnCenterInDeck));
                 pumpEvents(60);
 
@@ -1626,13 +1736,13 @@ public:
 
                 // Bleed-through Test C: Even if an event targets the underlying widget directly while active, qApp filter swallows it!
                 {
-                    const QPointF localBtn(deck.m_readerSubDisplayBtn->width() * 0.5, deck.m_readerSubDisplayBtn->height() * 0.5);
-                    QMouseEvent pr(QEvent::MouseButtonPress, localBtn, deck.m_readerSubDisplayBtn->mapToGlobal(localBtn),
+                    const QPointF localBtn(deck.m_readerToolsBtn->width() * 0.5, deck.m_readerToolsBtn->height() * 0.5);
+                    QMouseEvent pr(QEvent::MouseButtonPress, localBtn, deck.m_readerToolsBtn->mapToGlobal(localBtn),
                                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                    QMouseEvent rl(QEvent::MouseButtonRelease, localBtn, deck.m_readerSubDisplayBtn->mapToGlobal(localBtn),
+                    QMouseEvent rl(QEvent::MouseButtonRelease, localBtn, deck.m_readerToolsBtn->mapToGlobal(localBtn),
                                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                    QCoreApplication::sendEvent(deck.m_readerSubDisplayBtn, &pr);
-                    QCoreApplication::sendEvent(deck.m_readerSubDisplayBtn, &rl);
+                    QCoreApplication::sendEvent(deck.m_readerToolsBtn, &pr);
+                    QCoreApplication::sendEvent(deck.m_readerToolsBtn, &rl);
                     pumpEvents(60);
                 }
 

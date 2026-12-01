@@ -123,6 +123,8 @@ public:
     void stepChapter(int delta);
     void stepPage(int delta);
     void scrollVertical(int deltaPixels);
+    void scrollVerticalF(double deltaPixels);
+    void applyScrollFling(double velPxPerSec);
     double currentScrollRatio() const;
     int currentChapterIndex() const { return m_chapterIdx; }
     int chapterCount() const { return m_doc.chapters.size(); }
@@ -407,26 +409,30 @@ private:
     QPushButton *m_step1OskBtn = nullptr;
     QLabel *m_loginErrorLabel = nullptr;
 
-    // Tab 0: Ergonomic 2-Column Read Deck + Tucked-Away Subsections
+    // Tab 0: Ergonomic 2-Column Read Deck + Unified Reader Tools View
     // m_readerViewStack pages:
-    //   0 = Default 2-Col Read Deck (Metrics + Visible Thumb Trackpad + Bottom Subsection Bar)
+    //   0 = Default 2-Col Read Deck (Full-Height Metrics + Full-Height Visible Thumb Trackpad)
     //   1 = Dedicated Bookmarks Pane
-    //   2 = Instant FTS5 Search Inside Novel Pane
-    //   3 = Aa Display & Typography Subsection
-    //   4 = Scroll & Page Mode Subsection
-    //   5 = Memory, Art Pinboard & Notes Subsection
+    //   2 = Unified Reader Tools View (← Back + Aa Display | ⚙ Scroll | 🧠 Memory | 🔍 Search)
     enum ReaderViewPage {
         ReaderViewHome = 0,
         ReaderViewBookmarks = 1,
-        ReaderViewSearch = 2,
-        ReaderViewDisplay = 3,
-        ReaderViewScroll = 4,
-        ReaderViewMemory = 5,
+        ReaderViewTools = 2,
+    };
+
+    enum ReaderToolTab {
+        ReaderToolDisplay = 0,
+        ReaderToolScroll = 1,
+        ReaderToolMemory = 2,
+        ReaderToolSearch = 3,
     };
 
     QStackedWidget *m_readerViewStack = nullptr;
+    QStackedWidget *m_readerToolsStack = nullptr;
     QLabel *m_readerBookTitle = nullptr;
     QLabel *m_readerChapterMeta = nullptr;
+    QPushButton *m_readerToolsBtn = nullptr;
+    QPushButton *m_readerToolsBackBtn = nullptr;
     QPushButton *m_readerSearchBtn = nullptr;
     QPushButton *m_bookmarksToggleBtn = nullptr;
     QPushButton *m_markReadBtn = nullptr;
@@ -453,10 +459,6 @@ private:
     QPushButton *m_trackpadSwapBtn = nullptr;
     duoshared::DuoInlineTrackpadWidget *m_inlineTrackpad = nullptr;
 
-    // Back buttons for tucked-away subsections
-    QPushButton *m_displayBackBtn = nullptr;
-    QPushButton *m_scrollBackBtn = nullptr;
-    QPushButton *m_memoryBackBtn = nullptr;
     QPushButton *m_displayModeScrollBtn = nullptr;
     QPushButton *m_displayModePageBtn = nullptr;
 
@@ -529,6 +531,10 @@ private:
     QLabel *m_readerScrollSpeedLabel = nullptr;
     duoshared::TouchSlider *m_readerAccelSlider = nullptr;
     QLabel *m_readerAccelLabel = nullptr;
+    QPushButton *m_trackpadAccelDecBtn = nullptr;
+    duoshared::TouchSlider *m_readerTrackpadAccelSlider = nullptr;
+    QPushButton *m_trackpadAccelIncBtn = nullptr;
+    QLabel *m_readerTrackpadAccelLabel = nullptr;
 
     // Dedicated Per-Book Bookmarks Pane (m_readerViewStack page 1)
     QPushButton *m_bookmarksBackBtn = nullptr;
@@ -537,8 +543,7 @@ private:
     QPushButton *m_removeBookmarkBtn = nullptr;
     QListWidget *m_bookmarksList = nullptr;
 
-    // Dedicated Instant FTS5 "Search Inside Novel" Pane (m_readerViewStack page 2)
-    QPushButton *m_novelSearchBackBtn = nullptr;
+    // Dedicated Instant FTS5 "Search Inside Novel" Tool Tab (m_readerToolsStack page 3)
     QLineEdit *m_novelSearchEdit = nullptr;
     QPushButton *m_novelSearchGoBtn = nullptr;
     QLabel *m_novelSearchStatsLabel = nullptr;
@@ -721,10 +726,15 @@ private:
     QComboBox *m_dpadModeCombo = nullptr;
     QComboBox *m_pageDpadModeCombo = nullptr;
     QCheckBox *m_continuousScrollCheck = nullptr;
+    QCheckBox *m_autoDimDeckCheck = nullptr;
     duoshared::TouchSlider *m_scrollSpeedSlider = nullptr;
     QLabel *m_scrollSpeedLabel = nullptr;
     duoshared::TouchSlider *m_stickAccelSlider = nullptr;
     QLabel *m_stickAccelLabel = nullptr;
+    QPushButton *m_settingsTrackpadAccelDecBtn = nullptr;
+    duoshared::TouchSlider *m_settingsTrackpadAccelSlider = nullptr;
+    QPushButton *m_settingsTrackpadAccelIncBtn = nullptr;
+    QLabel *m_settingsTrackpadAccelLabel = nullptr;
     duoshared::TouchSlider *m_fontSizeSlider = nullptr;
     QLabel *m_fontSizeLabel = nullptr;
     duoshared::TouchSlider *m_lineHeightSlider = nullptr;
@@ -934,7 +944,10 @@ private:
     void syncDownloadPowerKeepAwake();
     void updateReaderDeckLabels();
     void applyTrackpadHandedness();
+    void applyTrackpadAcceleration();
+    void setTrackpadAccelValue(int val, bool saveNow);
     void openReaderSubsection(int pageIdx);
+    void openReaderTools(int toolTab = -1);
     void startOrResetReadingSession();
     int currentChapterWordCount();
     void applyReaderStyleToStage();

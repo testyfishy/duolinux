@@ -33,6 +33,33 @@ double pointDistance(const QPointF &a, const QPointF &b) {
     return std::hypot(a.x() - b.x(), a.y() - b.y());
 }
 
+double computeAcceleratedScrollDelta(double rawDy, double dtSec, int accel0To100) {
+    if (std::abs(rawDy) < 0.01)
+        return 0.0;
+    const double accelNorm = static_cast<double>(std::clamp(accel0To100, 0, 100)) / 100.0;
+    if (accelNorm <= 0.001)
+        return rawDy; // Pure 1:1 gentle tracking at 0%
+    const double clampedDt = std::clamp(dtSec, 0.008, 0.080);
+    const double rawSpeed = std::abs(rawDy) / clampedDt; // px/s
+    // Slow careful reading drags (<= 90 px/s) remain accurate; quick thumb strokes ramp smoothly!
+    const double baseScale = 1.0 + 0.85 * accelNorm;
+    const double speedNorm = std::clamp((rawSpeed - 90.0) / 900.0, 0.0, 2.5);
+    const double speedFactor = std::pow(speedNorm, 1.15 + 0.35 * accelNorm);
+    const double accelBoost = 1.90 * accelNorm * (0.40 + 0.60 * accelNorm);
+    const double scale = std::clamp(baseScale * (1.0 + speedFactor * accelBoost), 1.0, 6.5);
+    return rawDy * scale;
+}
+
+double computeKineticFlingVelocity(double smoothedVelPxPerSec, qint64 sinceLastMoveMs, int accel0To100) {
+    if (sinceLastMoveMs > 90)
+        return 0.0;
+    const double accelNorm = static_cast<double>(std::clamp(accel0To100, 0, 100)) / 100.0;
+    const double flingMult = 0.55 + 0.90 * accelNorm;
+    const double maxFling = 1400.0 + 2600.0 * accelNorm;
+    const double vel = std::clamp(smoothedVelPxPerSec * flingMult, -maxFling, maxFling);
+    return (std::abs(vel) >= 45.0) ? vel : 0.0;
+}
+
 bool isPointerOrTouchEvent(QEvent::Type t) {
     switch (t) {
     case QEvent::MouseButtonPress:
@@ -129,6 +156,10 @@ void DuoDarkTrackpadOverlay::setHoldWakeMs(int ms) {
 
 void DuoDarkTrackpadOverlay::setDoubleTapWindowMs(int ms) {
     m_doubleTapWindowMs = std::clamp(ms, 150, 600);
+}
+
+void DuoDarkTrackpadOverlay::setScrollAcceleration(int accel0To100) {
+    m_scrollAccel = std::clamp(accel0To100, 0, 100);
 }
 
 void DuoDarkTrackpadOverlay::setAccentColor(const QColor &color) {
@@ -259,6 +290,8 @@ void DuoDarkTrackpadOverlay::resetGestureState() {
     m_pressed = false;
     m_activeTouchId = -1;
     m_mode = GestureMode::Idle;
+    m_dragVelPxPerSec = 0.0;
+    m_hasDragVel = false;
     if (m_holdProgress > 0.0) {
         m_holdProgress = 0.0;
         if (isVisible())
@@ -519,6 +552,9 @@ void DuoDarkTrackpadOverlay::handlePointerPress(const QPointF &pos) {
     m_pressed = true;
     m_pressPos = pos;
     m_lastPos = pos;
+    m_moveClock.restart();
+    m_dragVelPxPerSec = 0.0;
+    m_hasDragVel = false;
 
     if (isInsideWakeCircle(pos)) {
         m_mode = GestureMode::HoldWake;
@@ -550,25 +586,38 @@ void DuoDarkTrackpadOverlay::handlePointerMove(const QPointF &pos) {
         return;
     }
 
+    const double dtSec = m_moveClock.isValid()
+                             ? (static_cast<double>(m_moveClock.nsecsElapsed()) / 1e9)
+                             : 0.016;
     const double dx = pos.x() - m_pressPos.x();
     const double dy = pos.y() - m_pressPos.y();
+    const bool movedMeaningfully = pointDistance(pos, m_lastPos) >= 0.25;
+
+    auto emitAcceleratedDragStep = [&](double rawStepDy) {
+        if (std::abs(rawStepDy) <= 0.01)
+            return;
+        const double scaledDy = computeAcceleratedScrollDelta(rawStepDy, dtSec, m_scrollAccel);
+        const double clampedDt = std::clamp(dtSec, 0.008, 0.080);
+        const double instVel = std::clamp(scaledDy / clampedDt, -4200.0, 4200.0);
+        m_dragVelPxPerSec = m_hasDragVel ? (m_dragVelPxPerSec * 0.40 + instVel * 0.60) : instVel;
+        m_hasDragVel = true;
+        Q_EMIT smoothScrollDelta(scaledDy);
+    };
 
     if (m_mode == GestureMode::Undecided) {
         if (std::abs(dy) >= kVerticalDragStartPx && std::abs(dy) > std::abs(dx) * 1.15) {
             m_mode = GestureMode::VerticalDrag;
-            const double stepDy = m_lastPos.y() - pos.y();
-            if (std::abs(stepDy) > 0.01)
-                Q_EMIT smoothScrollDelta(stepDy);
+            emitAcceleratedDragStep(m_lastPos.y() - pos.y());
         } else if (std::abs(dx) >= kTapSlopPx && std::abs(dx) >= std::abs(dy) * 1.15) {
             m_mode = GestureMode::HorizontalSwipe;
         }
     } else if (m_mode == GestureMode::VerticalDrag) {
-        const double stepDy = m_lastPos.y() - pos.y();
-        if (std::abs(stepDy) > 0.01)
-            Q_EMIT smoothScrollDelta(stepDy);
+        emitAcceleratedDragStep(m_lastPos.y() - pos.y());
     }
 
     m_lastPos = pos;
+    if (movedMeaningfully)
+        m_moveClock.restart();
 }
 
 void DuoDarkTrackpadOverlay::handlePointerRelease(const QPointF &pos) {
@@ -576,8 +625,13 @@ void DuoDarkTrackpadOverlay::handlePointerRelease(const QPointF &pos) {
         return;
 
     const GestureMode finishedMode = m_mode;
+    const double dragVel = m_dragVelPxPerSec;
+    const bool hadDragVel = m_hasDragVel;
+    const qint64 sinceMoveMs = m_moveClock.isValid() ? m_moveClock.elapsed() : 0;
     m_pressed = false;
     m_mode = GestureMode::Idle;
+    m_dragVelPxPerSec = 0.0;
+    m_hasDragVel = false;
 
     if (finishedMode == GestureMode::HoldWake) {
         const qint64 elapsed = m_holdElapsed.isValid() ? m_holdElapsed.elapsed() : 0;
@@ -609,8 +663,14 @@ void DuoDarkTrackpadOverlay::handlePointerRelease(const QPointF &pos) {
         return;
     }
 
-    if (finishedMode == GestureMode::VerticalDrag)
+    if (finishedMode == GestureMode::VerticalDrag) {
+        if (hadDragVel) {
+            const double flingVel = computeKineticFlingVelocity(dragVel, sinceMoveMs, m_scrollAccel);
+            if (std::abs(flingVel) >= 45.0)
+                Q_EMIT smoothScrollFling(flingVel);
+        }
         return;
+    }
 
     if (finishedMode == GestureMode::Undecided && pointDistance(pos, m_pressPos) <= kTapSlopPx) {
         const double midX = std::max(1.0, static_cast<double>(width())) * 0.5;
@@ -718,6 +778,10 @@ DuoInlineTrackpadWidget::DuoInlineTrackpadWidget(QWidget *parent)
         m_flashSide = 0;
         update();
     });
+}
+
+void DuoInlineTrackpadWidget::setScrollAcceleration(int accel0To100) {
+    m_scrollAccel = std::clamp(accel0To100, 0, 100);
 }
 
 void DuoInlineTrackpadWidget::setAccentColor(const QColor &color) {
@@ -861,6 +925,9 @@ void DuoInlineTrackpadWidget::handlePointerPress(const QPointF &pos) {
     m_mode = GestureMode::Undecided;
     m_pressPos = pos;
     m_lastPos = pos;
+    m_moveClock.restart();
+    m_dragVelPxPerSec = 0.0;
+    m_hasDragVel = false;
     update();
 }
 
@@ -868,25 +935,38 @@ void DuoInlineTrackpadWidget::handlePointerMove(const QPointF &pos) {
     if (!m_pressed)
         return;
 
+    const double dtSec = m_moveClock.isValid()
+                             ? (static_cast<double>(m_moveClock.nsecsElapsed()) / 1e9)
+                             : 0.016;
     const double dx = pos.x() - m_pressPos.x();
     const double dy = pos.y() - m_pressPos.y();
+    const bool movedMeaningfully = pointDistance(pos, m_lastPos) >= 0.25;
+
+    auto emitAcceleratedDragStep = [&](double rawStepDy) {
+        if (std::abs(rawStepDy) <= 0.01)
+            return;
+        const double scaledDy = computeAcceleratedScrollDelta(rawStepDy, dtSec, m_scrollAccel);
+        const double clampedDt = std::clamp(dtSec, 0.008, 0.080);
+        const double instVel = std::clamp(scaledDy / clampedDt, -4200.0, 4200.0);
+        m_dragVelPxPerSec = m_hasDragVel ? (m_dragVelPxPerSec * 0.40 + instVel * 0.60) : instVel;
+        m_hasDragVel = true;
+        Q_EMIT smoothScrollDelta(scaledDy);
+    };
 
     if (m_mode == GestureMode::Undecided) {
         if (std::abs(dy) >= kVerticalDragStartPx && std::abs(dy) > std::abs(dx) * 1.15) {
             m_mode = GestureMode::VerticalDrag;
-            const double stepDy = m_lastPos.y() - pos.y();
-            if (std::abs(stepDy) > 0.01)
-                Q_EMIT smoothScrollDelta(stepDy);
+            emitAcceleratedDragStep(m_lastPos.y() - pos.y());
         } else if (std::abs(dx) >= kTapSlopPx && std::abs(dx) >= std::abs(dy) * 1.15) {
             m_mode = GestureMode::HorizontalSwipe;
         }
     } else if (m_mode == GestureMode::VerticalDrag) {
-        const double stepDy = m_lastPos.y() - pos.y();
-        if (std::abs(stepDy) > 0.01)
-            Q_EMIT smoothScrollDelta(stepDy);
+        emitAcceleratedDragStep(m_lastPos.y() - pos.y());
     }
 
     m_lastPos = pos;
+    if (movedMeaningfully)
+        m_moveClock.restart();
 }
 
 void DuoInlineTrackpadWidget::handlePointerRelease(const QPointF &pos) {
@@ -894,8 +974,13 @@ void DuoInlineTrackpadWidget::handlePointerRelease(const QPointF &pos) {
         return;
 
     const GestureMode finishedMode = m_mode;
+    const double dragVel = m_dragVelPxPerSec;
+    const bool hadDragVel = m_hasDragVel;
+    const qint64 sinceMoveMs = m_moveClock.isValid() ? m_moveClock.elapsed() : 0;
     m_pressed = false;
     m_mode = GestureMode::Idle;
+    m_dragVelPxPerSec = 0.0;
+    m_hasDragVel = false;
     update();
 
     if (finishedMode == GestureMode::HorizontalSwipe) {
@@ -910,8 +995,14 @@ void DuoInlineTrackpadWidget::handlePointerRelease(const QPointF &pos) {
         return;
     }
 
-    if (finishedMode == GestureMode::VerticalDrag)
+    if (finishedMode == GestureMode::VerticalDrag) {
+        if (hadDragVel) {
+            const double flingVel = computeKineticFlingVelocity(dragVel, sinceMoveMs, m_scrollAccel);
+            if (std::abs(flingVel) >= 45.0)
+                Q_EMIT smoothScrollFling(flingVel);
+        }
         return;
+    }
 
     if (finishedMode == GestureMode::Undecided && pointDistance(pos, m_pressPos) <= kTapSlopPx) {
         const double midX = std::max(1.0, static_cast<double>(width())) * 0.5;
@@ -927,6 +1018,8 @@ void DuoInlineTrackpadWidget::handlePointerCancel() {
     m_pressed = false;
     m_activeTouchId = -1;
     m_mode = GestureMode::Idle;
+    m_dragVelPxPerSec = 0.0;
+    m_hasDragVel = false;
     update();
 }
 

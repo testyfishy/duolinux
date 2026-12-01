@@ -65,6 +65,7 @@ public:
     double maxScrollY() const;
     void setScrollY(double y);
     void scrollByPixels(double deltaPx);
+    void applyScrollFling(double velPxPerSec);
 
     // Line-exact Page-by-Page Mode (zero 60 Hz scrolling blur, zero cut lines!)
     void setPaginatedMode(bool enabled);

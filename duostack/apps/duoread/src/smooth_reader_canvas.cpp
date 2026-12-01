@@ -284,7 +284,22 @@ void SmoothReaderCanvas::setScrollY(double y) {
 void SmoothReaderCanvas::scrollByPixels(double deltaPx) {
     if (m_paginatedMode || std::fabs(deltaPx) < 0.01)
         return;
+    // Direct drag input overrides any previous kinetic coast velocity
+    m_velocity = 0.0;
     setScrollY(m_scrollY + deltaPx);
+}
+
+void SmoothReaderCanvas::applyScrollFling(double velPxPerSec) {
+    if (m_paginatedMode)
+        return;
+    if (std::fabs(velPxPerSec) < 25.0) {
+        m_velocity = 0.0;
+        return;
+    }
+    if (m_autoScrollEnabled && velPxPerSec < 0.0)
+        setAutoScrollEnabled(false);
+    m_velocity = std::clamp(velPxPerSec, -4200.0, 4200.0);
+    ensureAnimationRunning();
 }
 
 void SmoothReaderCanvas::setPaginatedMode(bool enabled) {

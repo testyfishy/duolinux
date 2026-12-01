@@ -59,6 +59,9 @@ public:
     bool hapticsEnabled() const { return m_hapticsEnabled; }
     void setHapticsEnabled(bool enabled) { m_hapticsEnabled = enabled; }
 
+    int scrollAcceleration() const { return m_scrollAccel; }
+    void setScrollAcceleration(int accel0To100);
+
     void setAccentColor(const QColor &color);
     QColor accentColor() const { return m_accentColor; }
 
@@ -70,6 +73,7 @@ public:
 Q_SIGNALS:
     void pageStepRequested(int visualDelta);
     void smoothScrollDelta(double dyPx);
+    void smoothScrollFling(double velPxPerSec);
     void wakeUiRequested();
     void activeChanged(bool active);
 
@@ -122,6 +126,7 @@ private:
     int m_dimBacklight = 2;
     int m_holdWakeMs = 900;
     int m_doubleTapWindowMs = 320;
+    int m_scrollAccel = 65;
     QColor m_accentColor{52, 211, 153};
 
     bool m_pressed = false;
@@ -129,6 +134,9 @@ private:
     GestureMode m_mode = GestureMode::Idle;
     QPointF m_pressPos;
     QPointF m_lastPos;
+    QElapsedTimer m_moveClock;
+    double m_dragVelPxPerSec = 0.0;
+    bool m_hasDragVel = false;
     qreal m_holdProgress = 0.0;
 };
 
@@ -138,7 +146,7 @@ using DuoDarkTrackpad = DuoDarkTrackpadOverlay;
 // Shares the same zero-bleed-through touch + mouse gesture engine:
 //   - Tap Left / Swipe Right   -> pageStepRequested(-1) + aw86927 micro-tick haptic
 //   - Tap Right / Swipe Left   -> pageStepRequested(+1) + aw86927 micro-tick haptic
-//   - Vertical Drag / Wheel    -> smoothScrollDelta(dyPx)
+//   - Vertical Drag / Wheel    -> smoothScrollDelta(dyPx) + kinetic smoothScrollFling(velPxPerSec)
 class DuoInlineTrackpadWidget : public QWidget {
     Q_OBJECT
 public:
@@ -148,12 +156,16 @@ public:
     bool hapticsEnabled() const { return m_hapticsEnabled; }
     void setHapticsEnabled(bool enabled) { m_hapticsEnabled = enabled; }
 
+    int scrollAcceleration() const { return m_scrollAccel; }
+    void setScrollAcceleration(int accel0To100);
+
     void setAccentColor(const QColor &color);
     QColor accentColor() const { return m_accentColor; }
 
 Q_SIGNALS:
     void pageStepRequested(int visualDelta);
     void smoothScrollDelta(double dyPx);
+    void smoothScrollFling(double velPxPerSec);
 
 protected:
     bool event(QEvent *event) override;
@@ -181,12 +193,16 @@ private:
     QTimer *m_flashTimer = nullptr;
     QColor m_accentColor{52, 211, 153};
     bool m_hapticsEnabled = true;
+    int m_scrollAccel = 65;
 
     bool m_pressed = false;
     int m_activeTouchId = -1;
     GestureMode m_mode = GestureMode::Idle;
     QPointF m_pressPos;
     QPointF m_lastPos;
+    QElapsedTimer m_moveClock;
+    double m_dragVelPxPerSec = 0.0;
+    bool m_hasDragVel = false;
     int m_flashSide = 0; // -1 = left, +1 = right, 0 = none
 };
 

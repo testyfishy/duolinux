@@ -1250,6 +1250,18 @@ void ReadStageWindow::scrollVertical(int deltaPixels) {
     m_readerCanvas->scrollByPixels(static_cast<double>(deltaPixels));
 }
 
+void ReadStageWindow::scrollVerticalF(double deltaPixels) {
+    if (!hasOpenDocument() || !m_readerCanvas || std::fabs(deltaPixels) < 0.01)
+        return;
+    m_readerCanvas->scrollByPixels(deltaPixels);
+}
+
+void ReadStageWindow::applyScrollFling(double velPxPerSec) {
+    if (!hasOpenDocument() || !m_readerCanvas)
+        return;
+    m_readerCanvas->applyScrollFling(velPxPerSec);
+}
+
 QPair<double, double> ReadStageWindow::chapterVerticalBounds(int chapterIdx) const {
     if (!m_readerCanvas || m_loadedSpans.isEmpty())
         return {0.0, 1.0};
@@ -1962,6 +1974,7 @@ void ReadDeckWindow::buildUi() {
     // Combined Dim + Full-Screen Capacitive Trackpad with Top-Center Hold-to-Wake Ring & LRA haptics
     m_darkTrackpad = new duoshared::DuoDarkTrackpad(this);
     m_darkTrackpad->setAccentColor(QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex));
+    m_darkTrackpad->setScrollAcceleration(m_cfg.trackpadAccel);
     connect(m_darkTrackpad, &duoshared::DuoDarkTrackpad::pageStepRequested, this, [this](int visualDelta) {
         if (!m_stage || !m_stage->hasOpenDocument() || visualDelta == 0)
             return;
@@ -1971,9 +1984,13 @@ void ReadDeckWindow::buildUi() {
     connect(m_darkTrackpad, &duoshared::DuoDarkTrackpad::smoothScrollDelta, this, [this](double dyPx) {
         if (!m_stage || !m_stage->hasOpenDocument() || isPageModeActive())
             return;
-        const int delta = static_cast<int>(std::lround(dyPx));
-        if (delta != 0)
-            m_stage->scrollVertical(delta);
+        if (std::fabs(dyPx) >= 0.01)
+            m_stage->scrollVerticalF(dyPx);
+    });
+    connect(m_darkTrackpad, &duoshared::DuoDarkTrackpad::smoothScrollFling, this, [this](double velPxPerSec) {
+        if (!m_stage || !m_stage->hasOpenDocument() || isPageModeActive())
+            return;
+        m_stage->applyScrollFling(velPxPerSec);
     });
     connect(m_darkTrackpad, &duoshared::DuoDarkTrackpad::wakeUiRequested, this, [this]() {
         resetReaderIdleTimer();
@@ -2005,11 +2022,13 @@ void ReadDeckWindow::buildUi() {
         CalibreConfigStore::saveConfig(m_cfg);
     });
 
-    // Auto-enter Dark Trackpad (0/255 backlight off) after 15s idle while reading on DSI-1
+    // Optional auto-dim Dark Trackpad after 15s idle while reading on DSI-1 (OFF by default; user toggles in Settings -> Reading)
     m_readerIdleTimer = new QTimer(this);
     m_readerIdleTimer->setSingleShot(true);
     m_readerIdleTimer->setInterval(15000);
     connect(m_readerIdleTimer, &QTimer::timeout, this, [this]() {
+        if (!m_cfg.autoDimDeck)
+            return;
         const bool readingActive = (m_rootStack && m_rootStack->currentIndex() == 1 &&
                                     m_tabStack && m_tabStack->currentIndex() == TabReader &&
                                     m_stage && m_stage->hasOpenDocument());
@@ -2258,11 +2277,11 @@ QWidget *ReadDeckWindow::createReaderTab() {
     rootLay->addWidget(m_readerViewStack, 1);
 
     // =========================================================================
-    // View 0 (ReaderViewHome): Clean 2-Column Read Deck (NO settings wall!)
-    //   - Compact Header (46 px buttons): Book title + 🌙 Dim + ✕ Close
-    //   - Left Column (~46%): Live Reading Metrics + Slim Scrubber + Quick Nav
-    //   - Right Column (~54%): Always-Visible Thumb Trackpad + ⇄ Hand-Swap
-    //   - Bottom Subsection Bar (48 px buttons): Aa Display | ⚙ Scroll | 🧠 Memory | 🔍 Search
+    // View 0 (ReaderViewHome): Ultra-Clean 2-Column Read Deck (Full-Height Trackpad!)
+    //   - Compact Header (46 px buttons): Book title + ⚙ Tools + 🌙 Dim + ✕ Close
+    //   - Left Column (~46%): Full-Height Live Reading Metrics & Quick Nav
+    //   - Right Column (~54%): Full-Height Always-Visible Thumb Trackpad + ⇄ Hand-Swap
+    //   - NO bottom button bar -> full vertical real estate for the thumb trackpad!
     // =========================================================================
     auto *homeView = new QWidget(m_readerViewStack);
     auto *lay = new QVBoxLayout(homeView);
@@ -2299,6 +2318,15 @@ QWidget *ReadDeckWindow::createReaderTab() {
             startSourceMigration(m_lnReadingNovel, true);
     });
 
+    m_readerToolsBtn = new QPushButton(QStringLiteral("⚙"), homeView);
+    m_readerToolsBtn->setToolTip(QStringLiteral("Reader Tools (Display, Scroll, Memory, Search)"));
+    m_readerToolsBtn->setMinimumSize(46, 46);
+    m_readerToolsBtn->setMaximumWidth(52);
+    m_readerToolsBtn->setStyleSheet(QStringLiteral("QPushButton { font-size: 18px; padding: 2px; }"));
+    connect(m_readerToolsBtn, &QPushButton::clicked, this, [this]() {
+        openReaderTools(-1);
+    });
+
     m_dimBtn = new QPushButton(QStringLiteral("🌙 Dim"), homeView);
     m_dimBtn->setMinimumSize(104, 46);
     m_dimBtn->setToolTip(QStringLiteral("Dim + Full-Screen Trackpad (Hold top-center circle to wake)"));
@@ -2323,6 +2351,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
     hdrRow->addWidget(m_readerBookTitle, 1);
     hdrRow->addWidget(m_retryChapterBtn);
     hdrRow->addWidget(m_migrateChapterBtn);
+    hdrRow->addWidget(m_readerToolsBtn);
     hdrRow->addWidget(m_dimBtn);
     hdrRow->addWidget(m_closeBookBtn);
     lay->addLayout(hdrRow);
@@ -2464,6 +2493,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
 
     m_inlineTrackpad = new duoshared::DuoInlineTrackpadWidget(m_trackpadCard);
     m_inlineTrackpad->setAccentColor(QColor(duoshared::appBrand(duoshared::AppId::DuoRead).accentHex));
+    m_inlineTrackpad->setScrollAcceleration(m_cfg.trackpadAccel);
     connect(m_inlineTrackpad, &duoshared::DuoInlineTrackpadWidget::pageStepRequested, this, [this](int visualDelta) {
         if (!m_stage || !m_stage->hasOpenDocument() || visualDelta == 0)
             return;
@@ -2473,66 +2503,79 @@ QWidget *ReadDeckWindow::createReaderTab() {
     connect(m_inlineTrackpad, &duoshared::DuoInlineTrackpadWidget::smoothScrollDelta, this, [this](double dyPx) {
         if (!m_stage || !m_stage->hasOpenDocument() || isPageModeActive())
             return;
-        const int delta = static_cast<int>(std::lround(dyPx));
-        if (delta != 0)
-            m_stage->scrollVertical(delta);
+        if (std::fabs(dyPx) >= 0.01)
+            m_stage->scrollVerticalF(dyPx);
+    });
+    connect(m_inlineTrackpad, &duoshared::DuoInlineTrackpadWidget::smoothScrollFling, this, [this](double velPxPerSec) {
+        if (!m_stage || !m_stage->hasOpenDocument() || isPageModeActive())
+            return;
+        m_stage->applyScrollFling(velPxPerSec);
     });
     tpLay->addWidget(m_inlineTrackpad, 1);
 
     applyTrackpadHandedness();
     lay->addLayout(m_readDeckBodyLayout, 1);
 
-    // Bottom Subsection Bar (48 px finger-friendly buttons — settings stay tucked away until pressed!)
-    auto *subBarRow = new QHBoxLayout();
-    subBarRow->setContentsMargins(0, 0, 0, 0);
-    subBarRow->setSpacing(6);
+    // =========================================================================
+    // View 2 (ReaderViewTools): Unified Reader Tools / Settings View
+    //   - Single top bar (46 px): ← Back | Aa Display | ⚙ Scroll | 🧠 Memory | 🔍 Search
+    //   - 1-tap switching across all 4 Reader subsections inside strict 800x520!
+    // =========================================================================
+    auto *toolsView = new QWidget(m_readerViewStack);
+    auto *toolsRootLay = new QVBoxLayout(toolsView);
+    toolsRootLay->setContentsMargins(0, 0, 0, 0);
+    toolsRootLay->setSpacing(6);
 
-    m_readerSubDisplayBtn = new QPushButton(QStringLiteral("Aa  Display"), homeView);
-    m_readerSubScrollBtn = new QPushButton(QStringLiteral("⚙  Scroll"), homeView);
-    m_readerSubMemoryBtn = new QPushButton(QStringLiteral("🧠  Memory"), homeView);
-    m_readerSearchBtn = new QPushButton(QStringLiteral("🔍  Search"), homeView);
+    auto *toolsTopRow = new QHBoxLayout();
+    toolsTopRow->setContentsMargins(0, 0, 0, 0);
+    toolsTopRow->setSpacing(6);
+
+    m_readerToolsBackBtn = new QPushButton(QStringLiteral("← Back"), toolsView);
+    m_readerToolsBackBtn->setMinimumSize(100, 46);
+    m_readerToolsBackBtn->setMaximumWidth(110);
+    connect(m_readerToolsBackBtn, &QPushButton::clicked, this, [this]() {
+        openReaderSubsection(ReaderViewHome);
+    });
+    toolsTopRow->addWidget(m_readerToolsBackBtn);
+
+    m_readerSubDisplayBtn = new QPushButton(QStringLiteral("Aa  Display"), toolsView);
+    m_readerSubScrollBtn = new QPushButton(QStringLiteral("⚙  Scroll"), toolsView);
+    m_readerSubMemoryBtn = new QPushButton(QStringLiteral("🧠  Memory"), toolsView);
+    m_readerSearchBtn = new QPushButton(QStringLiteral("🔍  Search"), toolsView);
     m_readerSearchBtn->setToolTip(QStringLiteral("Instant FTS5 full-text search across downloaded chapters"));
 
     for (QPushButton *b : {m_readerSubDisplayBtn, m_readerSubScrollBtn, m_readerSubMemoryBtn, m_readerSearchBtn}) {
-        b->setMinimumHeight(48);
-        subBarRow->addWidget(b, 1);
+        b->setCheckable(true);
+        b->setMinimumHeight(46);
+        toolsTopRow->addWidget(b, 1);
     }
+    m_readerSubDisplayBtn->setChecked(true);
+
     connect(m_readerSubDisplayBtn, &QPushButton::clicked, this, [this]() {
-        openReaderSubsection(ReaderViewDisplay);
+        openReaderTools(ReaderToolDisplay);
     });
     connect(m_readerSubScrollBtn, &QPushButton::clicked, this, [this]() {
-        openReaderSubsection(ReaderViewScroll);
+        openReaderTools(ReaderToolScroll);
     });
     connect(m_readerSubMemoryBtn, &QPushButton::clicked, this, [this]() {
-        openReaderSubsection(ReaderViewMemory);
+        openReaderTools(ReaderToolMemory);
     });
     connect(m_readerSearchBtn, &QPushButton::clicked, this, [this]() {
         openNovelSearchPane();
     });
-    lay->addLayout(subBarRow);
+    toolsRootLay->addLayout(toolsTopRow);
+
+    m_readerToolsStack = new QStackedWidget(toolsView);
+    toolsRootLay->addWidget(m_readerToolsStack, 1);
 
     // =========================================================================
-    // View 3 (ReaderViewDisplay): Aa Display & Typography Subsection
+    // Tool Tab 0 (ReaderToolDisplay): Aa Display & Typography
     // =========================================================================
-    auto *displayPane = new QWidget(m_readerViewStack);
+    auto *displayPane = new QWidget(m_readerToolsStack);
     {
         auto *dRoot = new QVBoxLayout(displayPane);
         dRoot->setContentsMargins(0, 0, 0, 0);
         dRoot->setSpacing(6);
-
-        auto *dHdr = new QHBoxLayout();
-        dHdr->setSpacing(8);
-        m_displayBackBtn = new QPushButton(QStringLiteral("← Back"), displayPane);
-        m_displayBackBtn->setMinimumSize(112, 46);
-        connect(m_displayBackBtn, &QPushButton::clicked, this, [this]() {
-            openReaderSubsection(ReaderViewHome);
-        });
-        auto *dTitle = new QLabel(QStringLiteral("Aa  Display & Typography"), displayPane);
-        dTitle->setObjectName(QStringLiteral("SectionHeading"));
-        dTitle->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 700;"));
-        dHdr->addWidget(m_displayBackBtn);
-        dHdr->addWidget(dTitle, 1);
-        dRoot->addLayout(dHdr);
 
         auto *card = new QFrame(displayPane);
         card->setObjectName(QStringLiteral("CardFrame"));
@@ -2814,33 +2857,19 @@ QWidget *ReadDeckWindow::createReaderTab() {
     }
 
     // =========================================================================
-    // View 4 (ReaderViewScroll): Scroll, Auto-Read & Page Mode Subsection
+    // Tool Tab 1 (ReaderToolScroll): Scroll, Trackpad Velocity, Auto-Read & Page Mode
     // =========================================================================
-    auto *scrollPane = new QWidget(m_readerViewStack);
+    auto *scrollPane = new QWidget(m_readerToolsStack);
     {
         auto *sRoot = new QVBoxLayout(scrollPane);
         sRoot->setContentsMargins(0, 0, 0, 0);
         sRoot->setSpacing(6);
 
-        auto *sHdr = new QHBoxLayout();
-        sHdr->setSpacing(8);
-        m_scrollBackBtn = new QPushButton(QStringLiteral("← Back"), scrollPane);
-        m_scrollBackBtn->setMinimumSize(112, 46);
-        connect(m_scrollBackBtn, &QPushButton::clicked, this, [this]() {
-            openReaderSubsection(ReaderViewHome);
-        });
-        auto *sTitle = new QLabel(QStringLiteral("⚙  Scroll, Auto-Read & Page Mode"), scrollPane);
-        sTitle->setObjectName(QStringLiteral("SectionHeading"));
-        sTitle->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 700;"));
-        sHdr->addWidget(m_scrollBackBtn);
-        sHdr->addWidget(sTitle, 1);
-        sRoot->addLayout(sHdr);
-
         auto *card = new QFrame(scrollPane);
         card->setObjectName(QStringLiteral("CardFrame"));
         auto *rootV = new QVBoxLayout(card);
-        rootV->setContentsMargins(12, 10, 12, 10);
-        rootV->setSpacing(8);
+        rootV->setContentsMargins(10, 8, 10, 8);
+        rootV->setSpacing(6);
 
         // Mode switcher row: Continuous Scroll vs Page-by-Page (Zero 60 Hz Blur)
         auto *modeRow = new QHBoxLayout();
@@ -2850,7 +2879,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_viewModePageBtn = new QPushButton(QStringLiteral("📄  Page-by-Page (Crisp)"), card);
         for (QPushButton *b : {m_viewModeScrollBtn, m_viewModePageBtn}) {
             b->setCheckable(true);
-            b->setMinimumHeight(46);
+            b->setMinimumHeight(44);
         }
         connect(m_viewModeScrollBtn, &QPushButton::clicked, this, [this]() {
             setReadingViewMode(ReadingViewMode::Scroll);
@@ -2928,17 +2957,17 @@ QWidget *ReadDeckWindow::createReaderTab() {
         pgLay->addStretch(1);
         rootV->addWidget(m_pageControlsGroup, 1);
 
-        // Group B: 60fps Smooth Scroll & Teleprompter Auto-Read (shown when Scroll mode is active!)
+        // Group B: 60fps Smooth Scroll, Trackpad Velocity & Teleprompter Auto-Read (shown when Scroll mode is active!)
         m_scrollControlsGroup = new QWidget(card);
         auto *g = new QGridLayout(m_scrollControlsGroup);
         g->setContentsMargins(0, 0, 0, 0);
         g->setHorizontalSpacing(8);
-        g->setVerticalSpacing(8);
+        g->setVerticalSpacing(5);
 
         m_autoScrollToggleBtn = new QPushButton(QStringLiteral("▶  Start Auto-Scroll"), m_scrollControlsGroup);
         m_autoScrollToggleBtn->setObjectName(QStringLiteral("PrimaryButton"));
         m_autoScrollToggleBtn->setCheckable(true);
-        m_autoScrollToggleBtn->setMinimumHeight(48);
+        m_autoScrollToggleBtn->setMinimumHeight(44);
         connect(m_autoScrollToggleBtn, &QPushButton::clicked, this, [this](bool on) {
             if (m_stage && m_stage->hasOpenDocument() && !isPageModeActive()) {
                 m_stage->setAutoScrollSpeed(m_cfg.autoScrollSpeed);
@@ -2953,7 +2982,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_autoScrollSpeedSlider->setValue(m_cfg.autoScrollSpeed);
         m_autoScrollSpeedSlider->setMinimumHeight(44);
         m_autoScrollSpeedLabel = new QLabel(m_scrollControlsGroup);
-        m_autoScrollSpeedLabel->setMinimumWidth(62);
+        m_autoScrollSpeedLabel->setMinimumWidth(58);
         m_autoScrollSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         connect(m_autoScrollSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.autoScrollSpeed == val)
@@ -2973,7 +3002,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_readerScrollSpeedSlider->setValue(m_cfg.scrollSpeed);
         m_readerScrollSpeedSlider->setMinimumHeight(44);
         m_readerScrollSpeedLabel = new QLabel(m_scrollControlsGroup);
-        m_readerScrollSpeedLabel->setMinimumWidth(62);
+        m_readerScrollSpeedLabel->setMinimumWidth(58);
         m_readerScrollSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         connect(m_readerScrollSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.scrollSpeed == val)
@@ -2997,7 +3026,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_readerAccelSlider->setValue(m_cfg.stickAcceleration);
         m_readerAccelSlider->setMinimumHeight(44);
         m_readerAccelLabel = new QLabel(m_scrollControlsGroup);
-        m_readerAccelLabel->setMinimumWidth(62);
+        m_readerAccelLabel->setMinimumWidth(58);
         m_readerAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         connect(m_readerAccelSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.stickAcceleration == val)
@@ -3016,8 +3045,41 @@ QWidget *ReadDeckWindow::createReaderTab() {
             scheduleConfigSave(true);
         });
 
+        // Trackpad Velocity / Acceleration Slider with flanking - / + tap buttons (0 ms live % label, save on release!)
+        auto *tpAccRow = new QHBoxLayout();
+        tpAccRow->setContentsMargins(0, 0, 0, 0);
+        tpAccRow->setSpacing(6);
+        m_trackpadAccelDecBtn = new QPushButton(QStringLiteral("-"), m_scrollControlsGroup);
+        m_trackpadAccelDecBtn->setMinimumSize(46, 44);
+        m_trackpadAccelDecBtn->setMaximumWidth(54);
+        m_readerTrackpadAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, m_scrollControlsGroup);
+        m_readerTrackpadAccelSlider->setRange(0, 100);
+        m_readerTrackpadAccelSlider->setValue(m_cfg.trackpadAccel);
+        m_readerTrackpadAccelSlider->setMinimumHeight(44);
+        m_trackpadAccelIncBtn = new QPushButton(QStringLiteral("+"), m_scrollControlsGroup);
+        m_trackpadAccelIncBtn->setMinimumSize(46, 44);
+        m_trackpadAccelIncBtn->setMaximumWidth(54);
+        m_readerTrackpadAccelLabel = new QLabel(m_scrollControlsGroup);
+        m_readerTrackpadAccelLabel->setMinimumWidth(58);
+        m_readerTrackpadAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        connect(m_trackpadAccelDecBtn, &QPushButton::clicked, this, [this]() {
+            setTrackpadAccelValue(m_cfg.trackpadAccel - 5, true);
+        });
+        connect(m_trackpadAccelIncBtn, &QPushButton::clicked, this, [this]() {
+            setTrackpadAccelValue(m_cfg.trackpadAccel + 5, true);
+        });
+        connect(m_readerTrackpadAccelSlider, &QSlider::valueChanged, this, [this](int val) {
+            setTrackpadAccelValue(val, !m_readerTrackpadAccelSlider->isSliderDown());
+        });
+        connect(m_readerTrackpadAccelSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleConfigSave(true);
+        });
+        tpAccRow->addWidget(m_trackpadAccelDecBtn);
+        tpAccRow->addWidget(m_readerTrackpadAccelSlider, 1);
+        tpAccRow->addWidget(m_trackpadAccelIncBtn);
+
         m_readerScrollHintLabel = new QLabel(
-            QStringLiteral("D-Pad ↑/↓: Smooth Glide  ·  D-Pad ←/→: Prev / Next Chapter  ·  Right Stick: Smooth Scroll  ·  More in Settings"),
+            QStringLiteral("Trackpad Accel: 0% gentle 1:1 · 65% snappy glide · 100% rapid flicks + momentum"),
             m_scrollControlsGroup);
         m_readerScrollHintLabel->setObjectName(QStringLiteral("SecondaryText"));
         constrainLabel(m_readerScrollHintLabel);
@@ -3032,16 +3094,19 @@ QWidget *ReadDeckWindow::createReaderTab() {
         g->addWidget(new QLabel(QStringLiteral("Smooth Ramp"), m_scrollControlsGroup), 3, 0);
         g->addWidget(m_readerAccelSlider, 3, 1);
         g->addWidget(m_readerAccelLabel, 3, 2);
-        g->addWidget(m_readerScrollHintLabel, 4, 0, 1, 3);
+        g->addWidget(new QLabel(QStringLiteral("Trackpad Accel"), m_scrollControlsGroup), 4, 0);
+        g->addLayout(tpAccRow, 4, 1);
+        g->addWidget(m_readerTrackpadAccelLabel, 4, 2);
+        g->addWidget(m_readerScrollHintLabel, 5, 0, 1, 3);
         rootV->addWidget(m_scrollControlsGroup, 1);
 
         sRoot->addWidget(card, 1);
     }
 
     // =========================================================================
-    // View 5 (ReaderViewMemory): Entity Memory, Art Pinboard & Pinned Notes
+    // Tool Tab 2 (ReaderToolMemory): Entity Memory, Art Pinboard & Pinned Notes
     // =========================================================================
-    auto *memoryPane = new QWidget(m_readerViewStack);
+    auto *memoryPane = new QWidget(m_readerToolsStack);
     {
         auto *mRoot = new QVBoxLayout(memoryPane);
         mRoot->setContentsMargins(0, 0, 0, 0);
@@ -3049,12 +3114,6 @@ QWidget *ReadDeckWindow::createReaderTab() {
 
         auto *innerTabRow = new QHBoxLayout();
         innerTabRow->setSpacing(6);
-        m_memoryBackBtn = new QPushButton(QStringLiteral("← Back"), memoryPane);
-        m_memoryBackBtn->setMinimumSize(98, 46);
-        connect(m_memoryBackBtn, &QPushButton::clicked, this, [this]() {
-            openReaderSubsection(ReaderViewHome);
-        });
-        innerTabRow->addWidget(m_memoryBackBtn);
 
         m_memEntitiesTabBtn = new QPushButton(QStringLiteral("🧠 Entities"), memoryPane);
         m_memArtTabBtn = new QPushButton(QStringLiteral("🖼 Art (0)"), memoryPane);
@@ -3342,9 +3401,9 @@ QWidget *ReadDeckWindow::createReaderTab() {
     bmLay->addWidget(m_bookmarksList, 1);
 
     // =========================================================================
-    // View 2 (ReaderViewSearch): Instant SQLite FTS5 "Search Inside Novel" Pane
+    // Tool Tab 3 (ReaderToolSearch): Instant SQLite FTS5 "Search Inside Novel"
     // =========================================================================
-    auto *srchPane = new QWidget(m_readerViewStack);
+    auto *srchPane = new QWidget(m_readerToolsStack);
     {
         auto *sLay = new QVBoxLayout(srchPane);
         sLay->setContentsMargins(0, 0, 0, 0);
@@ -3352,11 +3411,6 @@ QWidget *ReadDeckWindow::createReaderTab() {
 
         auto *sTop = new QHBoxLayout();
         sTop->setSpacing(6);
-        m_novelSearchBackBtn = new QPushButton(QStringLiteral("← Back"), srchPane);
-        m_novelSearchBackBtn->setMinimumSize(104, 46);
-        connect(m_novelSearchBackBtn, &QPushButton::clicked, this, [this]() {
-            openReaderSubsection(ReaderViewHome);
-        });
 
         m_novelSearchEdit = new QLineEdit(srchPane);
         m_novelSearchEdit->setPlaceholderText(QStringLiteral("🔍 Search inside downloaded chapters (instant FTS5)..."));
@@ -3377,7 +3431,6 @@ QWidget *ReadDeckWindow::createReaderTab() {
             runNovelFtsSearch(m_novelSearchEdit->text());
         });
 
-        sTop->addWidget(m_novelSearchBackBtn);
         sTop->addWidget(m_novelSearchEdit, 1);
         sTop->addWidget(m_novelSearchGoBtn);
         sLay->addLayout(sTop);
@@ -3404,13 +3457,17 @@ QWidget *ReadDeckWindow::createReaderTab() {
         sLay->addWidget(m_novelSearchResultsList, 1);
     }
 
-    // Wire all 6 reader deck views in exact ReaderViewPage enum order
-    m_readerViewStack->addWidget(homeView);    // 0: ReaderViewHome
-    m_readerViewStack->addWidget(bmPane);      // 1: ReaderViewBookmarks
-    m_readerViewStack->addWidget(srchPane);    // 2: ReaderViewSearch
-    m_readerViewStack->addWidget(displayPane); // 3: ReaderViewDisplay
-    m_readerViewStack->addWidget(scrollPane);  // 4: ReaderViewScroll
-    m_readerViewStack->addWidget(memoryPane);  // 5: ReaderViewMemory
+    // Wire all 4 tools into m_readerToolsStack in exact ReaderToolTab enum order
+    m_readerToolsStack->addWidget(displayPane); // 0: ReaderToolDisplay
+    m_readerToolsStack->addWidget(scrollPane);  // 1: ReaderToolScroll
+    m_readerToolsStack->addWidget(memoryPane);  // 2: ReaderToolMemory
+    m_readerToolsStack->addWidget(srchPane);    // 3: ReaderToolSearch
+    m_readerToolsStack->setCurrentIndex(ReaderToolDisplay);
+
+    // Wire all 3 reader deck views in exact ReaderViewPage enum order
+    m_readerViewStack->addWidget(homeView);  // 0: ReaderViewHome
+    m_readerViewStack->addWidget(bmPane);    // 1: ReaderViewBookmarks
+    m_readerViewStack->addWidget(toolsView); // 2: ReaderViewTools
     m_readerViewStack->setCurrentIndex(ReaderViewHome);
 
     return tab;
@@ -4756,6 +4813,18 @@ QWidget *ReadDeckWindow::createSettingsTab() {
             syncReaderControlsUi();
         });
 
+        m_autoDimDeckCheck = new QCheckBox(
+            QStringLiteral("Auto-dim bottom screen after idle in Reader (default: Off)"), card);
+        m_autoDimDeckCheck->setChecked(m_cfg.autoDimDeck);
+        connect(m_autoDimDeckCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_cfg.autoDimDeck == on)
+                return;
+            m_cfg.autoDimDeck = on;
+            CalibreConfigStore::saveConfig(m_cfg);
+            resetReaderIdleTimer();
+            syncReaderControlsUi();
+        });
+
         m_offlineBtn = new QPushButton(QStringLiteral("Cache +10 Chapters Offline (Active Book)"), card);
         m_offlineBtn->setMinimumHeight(38);
         connect(m_offlineBtn, &QPushButton::clicked, this, [this]() {
@@ -4812,6 +4881,7 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         grid->addWidget(new QLabel(QStringLiteral("Deck UI Theme"), card), r, 0);
         grid->addWidget(m_appThemeCombo, r++, 1, 1, 2);
         grid->addWidget(m_continuousScrollCheck, r++, 0, 1, 3);
+        grid->addWidget(m_autoDimDeckCheck, r++, 0, 1, 3);
         grid->addWidget(m_offlineBtn, r++, 0, 1, 3);
         grid->addWidget(readSaveBtn, r++, 0, 1, 3);
         grid->addWidget(readSaveStatus, r++, 0, 1, 3);
@@ -4939,6 +5009,38 @@ QWidget *ReadDeckWindow::createSettingsTab() {
             scheduleConfigSave(true);
         });
 
+        auto *settingsTpAccRow = new QHBoxLayout();
+        settingsTpAccRow->setContentsMargins(0, 0, 0, 0);
+        settingsTpAccRow->setSpacing(6);
+        m_settingsTrackpadAccelDecBtn = new QPushButton(QStringLiteral("-"), card);
+        m_settingsTrackpadAccelDecBtn->setMinimumSize(44, 44);
+        m_settingsTrackpadAccelDecBtn->setMaximumWidth(50);
+        m_settingsTrackpadAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
+        m_settingsTrackpadAccelSlider->setRange(0, 100);
+        m_settingsTrackpadAccelSlider->setValue(m_cfg.trackpadAccel);
+        m_settingsTrackpadAccelSlider->setMinimumHeight(44);
+        m_settingsTrackpadAccelIncBtn = new QPushButton(QStringLiteral("+"), card);
+        m_settingsTrackpadAccelIncBtn->setMinimumSize(44, 44);
+        m_settingsTrackpadAccelIncBtn->setMaximumWidth(50);
+        m_settingsTrackpadAccelLabel = new QLabel(card);
+        m_settingsTrackpadAccelLabel->setMinimumWidth(52);
+        m_settingsTrackpadAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        connect(m_settingsTrackpadAccelDecBtn, &QPushButton::clicked, this, [this]() {
+            setTrackpadAccelValue(m_cfg.trackpadAccel - 5, true);
+        });
+        connect(m_settingsTrackpadAccelIncBtn, &QPushButton::clicked, this, [this]() {
+            setTrackpadAccelValue(m_cfg.trackpadAccel + 5, true);
+        });
+        connect(m_settingsTrackpadAccelSlider, &QSlider::valueChanged, this, [this](int val) {
+            setTrackpadAccelValue(val, !m_settingsTrackpadAccelSlider->isSliderDown());
+        });
+        connect(m_settingsTrackpadAccelSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleConfigSave(true);
+        });
+        settingsTpAccRow->addWidget(m_settingsTrackpadAccelDecBtn);
+        settingsTpAccRow->addWidget(m_settingsTrackpadAccelSlider, 1);
+        settingsTpAccRow->addWidget(m_settingsTrackpadAccelIncBtn);
+
         auto *ctrlSaveStatus = new QLabel(QStringLiteral("Changes save automatically — tap Save Controls anytime to confirm."), card);
         ctrlSaveStatus->setObjectName(QStringLiteral("SecondaryText"));
         constrainLabel(ctrlSaveStatus);
@@ -4964,6 +5066,9 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         grid->addWidget(new QLabel(QStringLiteral("Stick Accel"), card), r, 0);
         grid->addWidget(m_stickAccelSlider, r, 1);
         grid->addWidget(m_stickAccelLabel, r++, 2);
+        grid->addWidget(new QLabel(QStringLiteral("Trackpad Accel"), card), r, 0);
+        grid->addLayout(settingsTpAccRow, r, 1);
+        grid->addWidget(m_settingsTrackpadAccelLabel, r++, 2);
         grid->addWidget(ctrlSaveBtn, r++, 0, 1, 3);
         grid->addWidget(ctrlSaveStatus, r++, 0, 1, 3);
         lay->addWidget(card);
@@ -10334,6 +10439,10 @@ void ReadDeckWindow::deactivateDarkTrackpad(bool restoreBacklight) {
 void ReadDeckWindow::resetReaderIdleTimer() {
     if (!m_readerIdleTimer)
         return;
+    if (!m_cfg.autoDimDeck) {
+        m_readerIdleTimer->stop();
+        return;
+    }
     const bool readingActive = (m_rootStack && m_rootStack->currentIndex() == 1 &&
                                 m_tabStack && m_tabStack->currentIndex() == TabReader &&
                                 m_stage && m_stage->hasOpenDocument());
@@ -10385,8 +10494,7 @@ void ReadDeckWindow::openNovelSearchPane() {
     if (!m_stage || !m_stage->hasOpenDocument())
         return;
     ensureCurrentBookIndexedForFts();
-    if (m_readerViewStack)
-        m_readerViewStack->setCurrentIndex(2);
+    openReaderTools(ReaderToolSearch);
     if (m_novelSearchEdit) {
         m_novelSearchEdit->setFocus();
         if (!m_novelSearchEdit->text().trimmed().isEmpty())
@@ -10510,6 +10618,7 @@ void ReadDeckWindow::updateScrollSliderValueLabels() {
     const QString autoText = QStringLiteral("%1 / 10").arg(m_cfg.autoScrollSpeed);
     const QString spdText = QStringLiteral("%1 / 10").arg(m_cfg.scrollSpeed);
     const QString accText = QStringLiteral("%1%").arg(m_cfg.stickAcceleration);
+    const QString tpAccText = QStringLiteral("%1%").arg(m_cfg.trackpadAccel);
     if (m_autoScrollSpeedLabel)
         m_autoScrollSpeedLabel->setText(autoText);
     if (m_readerScrollSpeedLabel)
@@ -10520,6 +10629,10 @@ void ReadDeckWindow::updateScrollSliderValueLabels() {
         m_readerAccelLabel->setText(accText);
     if (m_stickAccelLabel)
         m_stickAccelLabel->setText(accText);
+    if (m_readerTrackpadAccelLabel)
+        m_readerTrackpadAccelLabel->setText(tpAccText);
+    if (m_settingsTrackpadAccelLabel)
+        m_settingsTrackpadAccelLabel->setText(tpAccText);
 }
 
 bool ReadDeckWindow::isPageModeActive() const {
@@ -10659,6 +10772,13 @@ void ReadDeckWindow::syncReaderControlsUi() {
     }
     if (m_readerAccelLabel)
         m_readerAccelLabel->setText(QStringLiteral("%1%").arg(m_cfg.stickAcceleration));
+    if (m_readerTrackpadAccelSlider) {
+        QSignalBlocker b(m_readerTrackpadAccelSlider);
+        m_readerTrackpadAccelSlider->setValue(m_cfg.trackpadAccel);
+    }
+    if (m_readerTrackpadAccelLabel)
+        m_readerTrackpadAccelLabel->setText(QStringLiteral("%1%").arg(m_cfg.trackpadAccel));
+    applyTrackpadAcceleration();
 
     if (m_stage) {
         m_stage->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
@@ -10686,6 +10806,10 @@ void ReadDeckWindow::syncReaderControlsUi() {
         QSignalBlocker b(m_continuousScrollCheck);
         m_continuousScrollCheck->setChecked(m_cfg.continuousScroll);
     }
+    if (m_autoDimDeckCheck) {
+        QSignalBlocker b(m_autoDimDeckCheck);
+        m_autoDimDeckCheck->setChecked(m_cfg.autoDimDeck);
+    }
     if (m_scrollSpeedSlider) {
         QSignalBlocker b(m_scrollSpeedSlider);
         m_scrollSpeedSlider->setValue(m_cfg.scrollSpeed);
@@ -10693,6 +10817,10 @@ void ReadDeckWindow::syncReaderControlsUi() {
     if (m_stickAccelSlider) {
         QSignalBlocker b(m_stickAccelSlider);
         m_stickAccelSlider->setValue(m_cfg.stickAcceleration);
+    }
+    if (m_settingsTrackpadAccelSlider) {
+        QSignalBlocker b(m_settingsTrackpadAccelSlider);
+        m_settingsTrackpadAccelSlider->setValue(m_cfg.trackpadAccel);
     }
     if (m_stickCombo) {
         QSignalBlocker b(m_stickCombo);
@@ -10832,17 +10960,65 @@ void ReadDeckWindow::applyTrackpadHandedness() {
     }
 }
 
+void ReadDeckWindow::applyTrackpadAcceleration() {
+    if (m_inlineTrackpad)
+        m_inlineTrackpad->setScrollAcceleration(m_cfg.trackpadAccel);
+    if (m_darkTrackpad)
+        m_darkTrackpad->setScrollAcceleration(m_cfg.trackpadAccel);
+}
+
+void ReadDeckWindow::setTrackpadAccelValue(int val, bool saveNow) {
+    const int clamped = std::clamp(val, 0, 100);
+    const bool changed = (m_cfg.trackpadAccel != clamped);
+    m_cfg.trackpadAccel = clamped;
+    updateScrollSliderValueLabels();
+    if (m_readerTrackpadAccelSlider && !m_readerTrackpadAccelSlider->isSliderDown() &&
+        m_readerTrackpadAccelSlider->value() != clamped) {
+        QSignalBlocker b(m_readerTrackpadAccelSlider);
+        m_readerTrackpadAccelSlider->setValue(clamped);
+    }
+    if (m_settingsTrackpadAccelSlider && !m_settingsTrackpadAccelSlider->isSliderDown() &&
+        m_settingsTrackpadAccelSlider->value() != clamped) {
+        QSignalBlocker b(m_settingsTrackpadAccelSlider);
+        m_settingsTrackpadAccelSlider->setValue(clamped);
+    }
+    applyTrackpadAcceleration();
+    if (saveNow && changed)
+        scheduleConfigSave(true);
+}
+
 void ReadDeckWindow::openReaderSubsection(int pageIdx) {
     if (!m_readerViewStack)
         return;
     const int clamped = std::clamp(pageIdx, 0, std::max(0, m_readerViewStack->count() - 1));
+    if (clamped == ReaderViewTools) {
+        openReaderTools(-1);
+        return;
+    }
     m_readerViewStack->setCurrentIndex(clamped);
-    if (clamped == ReaderViewMemory) {
+    if (clamped == ReaderViewBookmarks) {
+        refreshBookmarksList();
+    }
+}
+
+void ReadDeckWindow::openReaderTools(int toolTab) {
+    if (!m_readerViewStack || !m_readerToolsStack)
+        return;
+    m_readerViewStack->setCurrentIndex(ReaderViewTools);
+    int target = (toolTab >= 0)
+                     ? std::clamp(toolTab, 0, std::max(0, m_readerToolsStack->count() - 1))
+                     : std::clamp(m_readerToolsStack->currentIndex(), 0, std::max(0, m_readerToolsStack->count() - 1));
+    m_readerToolsStack->setCurrentIndex(target);
+    if (m_readerSubDisplayBtn) m_readerSubDisplayBtn->setChecked(target == ReaderToolDisplay);
+    if (m_readerSubScrollBtn) m_readerSubScrollBtn->setChecked(target == ReaderToolScroll);
+    if (m_readerSubMemoryBtn) m_readerSubMemoryBtn->setChecked(target == ReaderToolMemory);
+    if (m_readerSearchBtn) m_readerSearchBtn->setChecked(target == ReaderToolSearch);
+    if (target == ReaderToolMemory) {
         scanEntitiesForCurrentBook(false);
         refreshManualNotesUi();
         refreshChapterIllustrations();
-    } else if (clamped == ReaderViewBookmarks) {
-        refreshBookmarksList();
+    } else if (target == ReaderToolSearch) {
+        ensureCurrentBookIndexedForFts();
     }
 }
 
@@ -10984,6 +11160,8 @@ void ReadDeckWindow::updateSettingsLabels() {
     m_scrollSpeedLabel->setText(QStringLiteral("%1 / 10").arg(m_cfg.scrollSpeed));
     if (m_stickAccelLabel)
         m_stickAccelLabel->setText(QStringLiteral("%1%").arg(m_cfg.stickAcceleration));
+    if (m_settingsTrackpadAccelLabel)
+        m_settingsTrackpadAccelLabel->setText(QStringLiteral("%1%").arg(m_cfg.trackpadAccel));
     m_fontSizeLabel->setText(QStringLiteral("%1 px").arg(m_cfg.fontSizePx));
     if (m_lineHeightLabel)
         m_lineHeightLabel->setText(QStringLiteral("%1%").arg(m_cfg.lineHeightPct));
@@ -11047,7 +11225,7 @@ bool ReadDeckWindow::eventFilter(QObject *watched, QEvent *event) {
     }
 
     // Reset auto-trackpad idle timer on user touch/click/key interaction when DP-1 controls are awake
-    if (m_readerIdleTimer && m_readerIdleTimer->isActive() &&
+    if (m_cfg.autoDimDeck && m_readerIdleTimer && m_readerIdleTimer->isActive() &&
         (!m_darkTrackpad || !m_darkTrackpad->isActive())) {
         const auto et = event->type();
         if (et == QEvent::MouseButtonPress || et == QEvent::KeyPress || et == QEvent::Wheel) {
@@ -11067,11 +11245,13 @@ bool ReadDeckWindow::eventFilter(QObject *watched, QEvent *event) {
     if (readingActive && !isPageModeActive() && event->type() == QEvent::Wheel) {
         if (auto *w = qobject_cast<QWidget *>(watched)) {
             const bool insideSubList =
-                (m_readerViewStack && m_readerViewStack->currentIndex() == 1 &&
+                (m_readerViewStack && m_readerViewStack->currentIndex() == ReaderViewBookmarks &&
                  m_bookmarksList && (w == m_bookmarksList || m_bookmarksList->isAncestorOf(w))) ||
-                (m_readerViewStack && m_readerViewStack->currentIndex() == 2 &&
+                (m_readerViewStack && m_readerViewStack->currentIndex() == ReaderViewTools &&
+                 m_readerToolsStack && m_readerToolsStack->currentIndex() == ReaderToolSearch &&
                  m_novelSearchResultsList && (w == m_novelSearchResultsList || m_novelSearchResultsList->isAncestorOf(w))) ||
-                (m_readerViewStack && m_readerViewStack->currentIndex() == ReaderViewMemory &&
+                (m_readerViewStack && m_readerViewStack->currentIndex() == ReaderViewTools &&
+                 m_readerToolsStack && m_readerToolsStack->currentIndex() == ReaderToolMemory &&
                  ((m_memEntitiesList && (w == m_memEntitiesList || m_memEntitiesList->isAncestorOf(w))) ||
                   (m_artScrollArea && (w == m_artScrollArea || m_artScrollArea->isAncestorOf(w))) ||
                   (m_quickNotesList && (w == m_quickNotesList || m_quickNotesList->isAncestorOf(w)))));
