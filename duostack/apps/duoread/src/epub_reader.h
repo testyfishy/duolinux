@@ -2,6 +2,7 @@
 
 #include "calibre_models.h"
 
+#include <QFont>
 #include <QString>
 #include <QVector>
 
@@ -27,6 +28,7 @@ class EpubReader {
 public:
     static EpubDocument loadFromFile(const QString &filePath);
     static QString sanitizeWebChapterHtml(const QString &rawHtml);
+    static QFont readerDefaultFont(const ReaderStyleOptions &style);
     static QString readerBackgroundHex(ReaderTheme theme);
     static QString readerStyleSheet(const ReaderStyleOptions &style);
     static QString readerStyleSheet(ReaderTheme theme, int fontSizePx, int lineHeightPct);

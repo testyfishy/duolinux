@@ -259,6 +259,7 @@ private:
     void applyPendingScroll();
 
     // Continuous scroll engine helpers
+    QString buildLoadedWindowHtml() const;
     void onCanvasScrolled();
     void ensureContinuousBuffer();
     bool isChapterLoadedInWindow(int chapterIdx) const;
@@ -504,8 +505,12 @@ private:
     QPushButton *m_fontIncBtn = nullptr;
     duoshared::TouchSlider *m_readerFontSlider = nullptr;
     QLabel *m_readerFontLabel = nullptr;
+    QPushButton *m_lineDecBtn = nullptr;
+    QPushButton *m_lineIncBtn = nullptr;
     duoshared::TouchSlider *m_readerLineSlider = nullptr;
     QLabel *m_readerLineLabel = nullptr;
+    QTimer *m_typographyApplyTimer = nullptr;
+    QTimer *m_configSaveTimer = nullptr;
 
     // Reader Sub 1: Reading Mode (Continuous Scroll vs Page-by-Page) & Scroll Controls
     QPushButton *m_viewModeScrollBtn = nullptr;
@@ -524,10 +529,6 @@ private:
     QLabel *m_readerScrollSpeedLabel = nullptr;
     duoshared::TouchSlider *m_readerAccelSlider = nullptr;
     QLabel *m_readerAccelLabel = nullptr;
-
-    // Ultra-slim Chapter Progress Scrubber anchored at the bottom edge of Reader Deck
-    duoshared::TouchSlider *m_chapterSlider = nullptr;
-    QLabel *m_chapterScrubLabel = nullptr;
 
     // Dedicated Per-Book Bookmarks Pane (m_readerViewStack page 1)
     QPushButton *m_bookmarksBackBtn = nullptr;
@@ -937,6 +938,10 @@ private:
     void startOrResetReadingSession();
     int currentChapterWordCount();
     void applyReaderStyleToStage();
+    void scheduleTypographyApply(bool immediate);
+    void scheduleConfigSave(bool immediate);
+    void updateTypographyValueLabels();
+    void updateScrollSliderValueLabels();
     void syncReaderControlsUi();
     bool isPageModeActive() const;
     void setReadingViewMode(ReadingViewMode mode);

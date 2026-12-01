@@ -1105,16 +1105,17 @@ void ReadStageWindow::showChapterError(const QString &bookKey, int chapterIdx, c
                                .toHtmlEscaped();
     const QString errHtml = QStringLiteral(
                                 "<div style='padding:48px 36px; text-align:center;'>"
-                                "<h2 style='color:#F87171; margin-bottom:16px;'>Could not load chapter</h2>"
-                                "<p style='color:#E5E7EB; font-weight:600; margin-bottom:12px;'>%1</p>"
-                                "<p style='color:#9CA3AF; margin-bottom:20px;'>%2</p>"
-                                "<p style='color:#34D399; font-size:0.88em;'>"
+                                "<h2 style='color:#F87171; font-size:24px; margin-bottom:16px;'>Could not load chapter</h2>"
+                                "<p style='color:#E5E7EB; font-size:19px; font-weight:600; margin-bottom:12px;'>%1</p>"
+                                "<p style='color:#9CA3AF; font-size:17px; margin-bottom:20px;'>%2</p>"
+                                "<p style='color:#34D399; font-size:16px;'>"
                                 "Tap <b>Retry</b> or <b>⇄ Migrate</b> on the bottom deck, or press D-Pad Left/Right for another chapter."
                                 "</p></div>")
                                 .arg(chTitle, errEsc);
     m_suppressScrollTracking = true;
     if (m_readerCanvas) {
         m_readerCanvas->stopMotion();
+        m_readerCanvas->setDefaultFont(EpubReader::readerDefaultFont(currentReaderStyle()));
         m_readerCanvas->setHtml(errHtml);
     }
     m_suppressScrollTracking = false;
@@ -1475,6 +1476,20 @@ bool ReadStageWindow::hasChapterHtml(int chapterIdx) const {
     return !m_doc.chapters.at(chapterIdx).htmlBody.trimmed().isEmpty();
 }
 
+QString ReadStageWindow::buildLoadedWindowHtml() const {
+    const ReaderStyleOptions style = currentReaderStyle();
+    QString body;
+    for (int i = 0; i < m_loadedSpans.size(); ++i) {
+        const int idx = m_loadedSpans.at(i).chapterIdx;
+        if (idx < 0 || idx >= m_doc.chapters.size())
+            continue;
+        body += EpubReader::renderChapterFragment(
+            m_doc.chapters.at(idx), m_doc, style, i > 0 || idx > 0);
+    }
+    return QStringLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>%1</style></head><body>%2</body></html>")
+        .arg(EpubReader::readerStyleSheet(style), body);
+}
+
 bool ReadStageWindow::appendChapterToWindow(int chapterIdx) {
     if (!hasOpenDocument() || !m_readerCanvas || !hasChapterHtml(chapterIdx) || isChapterLoadedInWindow(chapterIdx))
         return false;
@@ -1482,18 +1497,24 @@ bool ReadStageWindow::appendChapterToWindow(int chapterIdx) {
     m_suppressScrollTracking = true;
     QTextDocument *doc = m_readerCanvas->document();
     const double prevH = (doc && doc->documentLayout()) ? doc->documentLayout()->documentSize().height() : 0.0;
+    const ReaderStyleOptions style = currentReaderStyle();
+    QTextBlockFormat cleanBlkFmt;
+    QTextCharFormat cleanCharFmt;
+    cleanCharFmt.setFont(EpubReader::readerDefaultFont(style));
+    cleanCharFmt.setVerticalAlignment(QTextCharFormat::AlignNormal);
+
     QTextCursor cur(doc);
     cur.movePosition(QTextCursor::End);
-    cur.insertBlock();
+    cur.insertBlock(cleanBlkFmt, cleanCharFmt);
     QTextCursor startAnchor = cur;
     startAnchor.setKeepPositionOnInsert(true);
     cur.insertHtml(EpubReader::renderChapterFragment(
-        m_doc.chapters.at(chapterIdx), m_doc, currentReaderStyle(), true));
+        m_doc.chapters.at(chapterIdx), m_doc, style, true));
     startAnchor.setKeepPositionOnInsert(false);
     cur.movePosition(QTextCursor::End);
     QTextCursor endAnchor = cur;
     m_loadedSpans.append(LoadedChapterSpan{chapterIdx, startAnchor, endAnchor});
-    m_readerCanvas->notifyDocumentAppended(prevH);
+    m_readerCanvas->notifyDocumentAppended(prevH, buildLoadedWindowHtml());
     m_suppressScrollTracking = false;
     return true;
 }
@@ -1510,19 +1531,27 @@ bool ReadStageWindow::prependChapterToWindow(int chapterIdx) {
     m_suppressScrollTracking = true;
     const double oldDocH = layout->documentSize().height();
     const double oldScroll = m_readerCanvas->scrollY();
+    const ReaderStyleOptions style = currentReaderStyle();
+    QTextBlockFormat cleanBlkFmt;
+    QTextCharFormat cleanCharFmt;
+    cleanCharFmt.setFont(EpubReader::readerDefaultFont(style));
+    cleanCharFmt.setVerticalAlignment(QTextCharFormat::AlignNormal);
 
     QTextCursor cur(doc);
     cur.movePosition(QTextCursor::Start);
+    cur.setBlockFormat(cleanBlkFmt);
+    cur.setBlockCharFormat(cleanCharFmt);
+    cur.setCharFormat(cleanCharFmt);
     cur.insertHtml(EpubReader::renderChapterFragment(
-        m_doc.chapters.at(chapterIdx), m_doc, currentReaderStyle(), chapterIdx > 0));
-    cur.insertBlock();
+        m_doc.chapters.at(chapterIdx), m_doc, style, chapterIdx > 0));
+    cur.insertBlock(cleanBlkFmt, cleanCharFmt);
 
     QTextCursor startAnchor(doc);
     startAnchor.movePosition(QTextCursor::Start);
     QTextCursor endAnchor = cur;
     m_loadedSpans.prepend(LoadedChapterSpan{chapterIdx, startAnchor, endAnchor});
 
-    m_readerCanvas->notifyDocumentChanged();
+    m_readerCanvas->notifyDocumentChanged(buildLoadedWindowHtml());
     // Compensate vertical scroll by the exact added pixel height so viewport never jumps!
     const double newDocH = layout->documentSize().height();
     const double delta = std::max(0.0, newDocH - oldDocH);
@@ -1553,7 +1582,7 @@ void ReadStageWindow::trimDistantChapters() {
         del.removeSelectedText();
         m_loadedSpans.removeFirst();
 
-        m_readerCanvas->notifyDocumentChanged();
+        m_readerCanvas->notifyDocumentChanged(buildLoadedWindowHtml());
         const double newDocH = layout->documentSize().height();
         const double removed = std::max(0.0, oldDocH - newDocH);
         m_readerCanvas->setScrollY(oldScroll - removed);
@@ -1677,6 +1706,7 @@ void ReadStageWindow::renderCurrentChapter() {
     const ReaderStyleOptions style = currentReaderStyle();
     const QString bg = EpubReader::readerBackgroundHex(m_readerTheme);
     m_readerCanvas->setBackgroundColor(QColor(bg));
+    m_readerCanvas->setDefaultFont(EpubReader::readerDefaultFont(style));
     m_readerCanvas->setDefaultStyleSheet(EpubReader::readerStyleSheet(style));
     m_readerCanvas->setHtml(EpubReader::renderChapterHtml(ch, m_doc, style));
 
@@ -1960,6 +1990,21 @@ void ReadDeckWindow::buildUi() {
     });
     m_sessionTickTimer->start();
 
+    // Debounced live typography preview & config persistence so dragging sliders stays silky 60 fps
+    m_typographyApplyTimer = new QTimer(this);
+    m_typographyApplyTimer->setSingleShot(true);
+    m_typographyApplyTimer->setInterval(130);
+    connect(m_typographyApplyTimer, &QTimer::timeout, this, [this]() {
+        applyReaderStyleToStage();
+    });
+
+    m_configSaveTimer = new QTimer(this);
+    m_configSaveTimer->setSingleShot(true);
+    m_configSaveTimer->setInterval(200);
+    connect(m_configSaveTimer, &QTimer::timeout, this, [this]() {
+        CalibreConfigStore::saveConfig(m_cfg);
+    });
+
     // Auto-enter Dark Trackpad (0/255 backlight off) after 15s idle while reading on DSI-1
     m_readerIdleTimer = new QTimer(this);
     m_readerIdleTimer->setSingleShot(true);
@@ -2201,8 +2246,10 @@ QWidget *ReadDeckWindow::createReaderTab() {
         "QPushButton#PrimaryButton { min-height: 44px; padding: 5px 12px; font-size: 14px; font-weight: 700; }"
         "QLineEdit { min-height: 44px; font-size: 14px; padding: 4px 10px; }"
         "QComboBox { min-height: 44px; font-size: 14px; }"
-        "QSlider { min-height: 36px; max-height: 40px; background: transparent; }"
-        "QSlider::handle:horizontal { width: 26px; height: 26px; margin: -7px 0; border-radius: 13px; }"));
+        "QSlider { min-height: 44px; max-height: 48px; background: transparent; }"
+        "QSlider::groove:horizontal { height: 14px; border-radius: 7px; }"
+        "QSlider::sub-page:horizontal { height: 14px; border-radius: 7px; }"
+        "QSlider::handle:horizontal { width: 34px; height: 34px; margin: -10px 0; border-radius: 17px; }"));
     auto *rootLay = new QVBoxLayout(tab);
     rootLay->setContentsMargins(2, 2, 2, 2);
     rootLay->setSpacing(0);
@@ -2289,8 +2336,8 @@ QWidget *ReadDeckWindow::createReaderTab() {
     m_metricsCard = new QFrame(homeView);
     m_metricsCard->setObjectName(QStringLiteral("CardFrame"));
     auto *mcLay = new QVBoxLayout(m_metricsCard);
-    mcLay->setContentsMargins(12, 10, 12, 10);
-    mcLay->setSpacing(6);
+    mcLay->setContentsMargins(14, 12, 14, 12);
+    mcLay->setSpacing(8);
 
     m_readerChapterMeta = new QLabel(QStringLiteral("Open a book or light novel from Library."), m_metricsCard);
     m_readerChapterMeta->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 600; color: #E2E8F0;"));
@@ -2321,45 +2368,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
     m_metricsSessionLabel->setStyleSheet(QStringLiteral("font-size: 12px; color: #64748B;"));
     constrainLabel(m_metricsSessionLabel);
 
-    // Slim Chapter Scrubber inside metrics card
-    auto *scrubRow = new QHBoxLayout();
-    scrubRow->setContentsMargins(0, 2, 0, 2);
-    scrubRow->setSpacing(8);
-    m_chapterSlider = new duoshared::TouchSlider(Qt::Horizontal, m_metricsCard);
-    m_chapterSlider->setRange(0, 0);
-    m_chapterSlider->setFixedHeight(22);
-    m_chapterSlider->setStyleSheet(QStringLiteral(
-        "QSlider { min-height: 22px; max-height: 22px; background: transparent; }"
-        "QSlider::groove:horizontal { height: 5px; border-radius: 2px; background: rgba(148,163,184,0.28); }"
-        "QSlider::sub-page:horizontal { height: 5px; border-radius: 2px; background: #10B981; }"
-        "QSlider::handle:horizontal { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: #34D399; border: 1px solid #064E3B; }"));
-    connect(m_chapterSlider, &QSlider::sliderPressed, this, [this]() {
-        if (m_stage && m_stage->hasOpenDocument())
-            m_stage->showChapterScrub(m_chapterSlider->value());
-    });
-    connect(m_chapterSlider, &QSlider::sliderMoved, this, [this](int val) {
-        if (m_stage && m_stage->chapterCount() > 0) {
-            if (m_chapterScrubLabel)
-                m_chapterScrubLabel->setText(QStringLiteral("Ch %1/%2").arg(val + 1).arg(m_stage->chapterCount()));
-            m_stage->showChapterScrub(val);
-        }
-    });
-    connect(m_chapterSlider, &QSlider::sliderReleased, this, [this]() {
-        if (m_stage) {
-            m_stage->hideChapterScrub();
-            m_stage->goToChapter(m_chapterSlider->value(), 0.0);
-        }
-        updateReaderDeckLabels();
-    });
-
-    m_chapterScrubLabel = new QLabel(QStringLiteral("Ch 0/0"), m_metricsCard);
-    m_chapterScrubLabel->setObjectName(QStringLiteral("SecondaryText"));
-    m_chapterScrubLabel->setMinimumWidth(58);
-    m_chapterScrubLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    scrubRow->addWidget(m_chapterSlider, 1);
-    scrubRow->addWidget(m_chapterScrubLabel);
-
-    // Quick Nav Row 1: ◀ Prev Ch | Next Ch ▶ (46 px height)
+    // Quick Nav Row 1: ◀ Prev Ch | Next Ch ▶ (46 px height — intentional chapter nav, zero accidental scrubber jumps!)
     auto *chNavRow = new QHBoxLayout();
     chNavRow->setSpacing(6);
     m_prevChapterBtn = new QPushButton(QStringLiteral("◀ Prev Ch"), m_metricsCard);
@@ -2424,7 +2433,6 @@ QWidget *ReadDeckWindow::createReaderTab() {
     mcLay->addWidget(m_metricsProgressSubLabel);
     mcLay->addWidget(m_metricsReadTimeLabel);
     mcLay->addWidget(m_metricsSessionLabel);
-    mcLay->addLayout(scrubRow);
     mcLay->addStretch(1);
     mcLay->addLayout(chNavRow);
     mcLay->addLayout(quickActRow);
@@ -2538,7 +2546,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_topBrightnessSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
         m_topBrightnessSlider->setRange(5, 100);
         m_topBrightnessSlider->setValue(initBright);
-        m_topBrightnessSlider->setFixedHeight(38);
+        m_topBrightnessSlider->setMinimumHeight(44);
         m_topBrightnessLabel = new QLabel(QStringLiteral("%1%").arg(initBright), card);
         m_topBrightnessLabel->setMinimumWidth(48);
         m_topBrightnessLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -2628,7 +2636,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
         g->addWidget(new QLabel(QStringLiteral("Font & Layout"), card), 2, 0);
         g->addLayout(typoRow, 2, 1, 1, 2);
 
-        // Row 3: Text Size (A- | slider | A+ | px)
+        // Row 3: Text Size (A- | 44px touch slider | A+ | px)
         auto *sizeRow = new QHBoxLayout();
         sizeRow->setSpacing(6);
         m_fontDecBtn = new QPushButton(QStringLiteral("A-"), card);
@@ -2637,26 +2645,67 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_readerFontSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
         m_readerFontSlider->setRange(16, 36);
         m_readerFontSlider->setValue(m_cfg.fontSizePx);
-        m_readerFontSlider->setFixedHeight(38);
+        m_readerFontSlider->setMinimumHeight(44);
         m_fontIncBtn = new QPushButton(QStringLiteral("A+"), card);
         m_fontIncBtn->setMinimumSize(54, 46);
         m_fontIncBtn->setMaximumWidth(64);
         m_readerFontLabel = new QLabel(card);
-        m_readerFontLabel->setMinimumWidth(48);
+        m_readerFontLabel->setMinimumWidth(52);
         m_readerFontLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         connect(m_fontDecBtn, &QPushButton::clicked, this, [this]() {
-            m_readerFontSlider->setValue(std::max(16, m_cfg.fontSizePx - 2));
+            const int next = std::max(16, m_cfg.fontSizePx - 2);
+            if (next == m_cfg.fontSizePx)
+                return;
+            m_cfg.fontSizePx = next;
+            if (m_readerFontSlider) {
+                QSignalBlocker b(m_readerFontSlider);
+                m_readerFontSlider->setValue(next);
+            }
+            if (m_fontSizeSlider) {
+                QSignalBlocker b(m_fontSizeSlider);
+                m_fontSizeSlider->setValue(next);
+            }
+            updateTypographyValueLabels();
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
         });
         connect(m_fontIncBtn, &QPushButton::clicked, this, [this]() {
-            m_readerFontSlider->setValue(std::min(36, m_cfg.fontSizePx + 2));
+            const int next = std::min(36, m_cfg.fontSizePx + 2);
+            if (next == m_cfg.fontSizePx)
+                return;
+            m_cfg.fontSizePx = next;
+            if (m_readerFontSlider) {
+                QSignalBlocker b(m_readerFontSlider);
+                m_readerFontSlider->setValue(next);
+            }
+            if (m_fontSizeSlider) {
+                QSignalBlocker b(m_fontSizeSlider);
+                m_fontSizeSlider->setValue(next);
+            }
+            updateTypographyValueLabels();
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
         });
         connect(m_readerFontSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.fontSizePx == val)
                 return;
             m_cfg.fontSizePx = val;
-            CalibreConfigStore::saveConfig(m_cfg);
-            applyReaderStyleToStage();
-            syncReaderControlsUi();
+            updateTypographyValueLabels();
+            if (m_fontSizeSlider && !m_fontSizeSlider->isSliderDown()) {
+                QSignalBlocker b(m_fontSizeSlider);
+                m_fontSizeSlider->setValue(val);
+            }
+            if (m_readerFontSlider->isSliderDown()) {
+                // Zero eMMC fsync mid-drag; debounce live preview so slider stays silky 60 fps!
+                scheduleTypographyApply(false);
+            } else {
+                scheduleTypographyApply(true);
+                scheduleConfigSave(true);
+            }
+        });
+        connect(m_readerFontSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
         });
         sizeRow->addWidget(m_fontDecBtn);
         sizeRow->addWidget(m_readerFontSlider, 1);
@@ -2665,24 +2714,81 @@ QWidget *ReadDeckWindow::createReaderTab() {
         g->addLayout(sizeRow, 3, 1);
         g->addWidget(m_readerFontLabel, 3, 2);
 
-        // Row 4: Line Spacing Slider
+        // Row 4: Line Spacing (- | 44px touch slider | + | %)
+        auto *lineRow = new QHBoxLayout();
+        lineRow->setSpacing(6);
+        m_lineDecBtn = new QPushButton(QStringLiteral("-"), card);
+        m_lineDecBtn->setMinimumSize(54, 46);
+        m_lineDecBtn->setMaximumWidth(64);
         m_readerLineSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
         m_readerLineSlider->setRange(125, 200);
         m_readerLineSlider->setValue(m_cfg.lineHeightPct);
-        m_readerLineSlider->setFixedHeight(38);
+        m_readerLineSlider->setMinimumHeight(44);
+        m_lineIncBtn = new QPushButton(QStringLiteral("+"), card);
+        m_lineIncBtn->setMinimumSize(54, 46);
+        m_lineIncBtn->setMaximumWidth(64);
         m_readerLineLabel = new QLabel(card);
-        m_readerLineLabel->setMinimumWidth(48);
+        m_readerLineLabel->setMinimumWidth(52);
         m_readerLineLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        connect(m_lineDecBtn, &QPushButton::clicked, this, [this]() {
+            const int next = std::max(125, m_cfg.lineHeightPct - 5);
+            if (next == m_cfg.lineHeightPct)
+                return;
+            m_cfg.lineHeightPct = next;
+            if (m_readerLineSlider) {
+                QSignalBlocker b(m_readerLineSlider);
+                m_readerLineSlider->setValue(next);
+            }
+            if (m_lineHeightSlider) {
+                QSignalBlocker b(m_lineHeightSlider);
+                m_lineHeightSlider->setValue(next);
+            }
+            updateTypographyValueLabels();
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
+        });
+        connect(m_lineIncBtn, &QPushButton::clicked, this, [this]() {
+            const int next = std::min(200, m_cfg.lineHeightPct + 5);
+            if (next == m_cfg.lineHeightPct)
+                return;
+            m_cfg.lineHeightPct = next;
+            if (m_readerLineSlider) {
+                QSignalBlocker b(m_readerLineSlider);
+                m_readerLineSlider->setValue(next);
+            }
+            if (m_lineHeightSlider) {
+                QSignalBlocker b(m_lineHeightSlider);
+                m_lineHeightSlider->setValue(next);
+            }
+            updateTypographyValueLabels();
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
+        });
         connect(m_readerLineSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.lineHeightPct == val)
                 return;
             m_cfg.lineHeightPct = val;
-            CalibreConfigStore::saveConfig(m_cfg);
-            applyReaderStyleToStage();
-            syncReaderControlsUi();
+            updateTypographyValueLabels();
+            if (m_lineHeightSlider && !m_lineHeightSlider->isSliderDown()) {
+                QSignalBlocker b(m_lineHeightSlider);
+                m_lineHeightSlider->setValue(val);
+            }
+            if (m_readerLineSlider->isSliderDown()) {
+                scheduleTypographyApply(false);
+            } else {
+                scheduleTypographyApply(true);
+                scheduleConfigSave(true);
+            }
         });
+        connect(m_readerLineSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
+        });
+        lineRow->addWidget(m_lineDecBtn);
+        lineRow->addWidget(m_readerLineSlider, 1);
+        lineRow->addWidget(m_lineIncBtn);
         g->addWidget(new QLabel(QStringLiteral("Line Spacing"), card), 4, 0);
-        g->addWidget(m_readerLineSlider, 4, 1);
+        g->addLayout(lineRow, 4, 1);
         g->addWidget(m_readerLineLabel, 4, 2);
 
         // Row 5: Quick Reading Mode (Continuous Scroll vs Crisp Page-by-Page)
@@ -2845,7 +2951,7 @@ QWidget *ReadDeckWindow::createReaderTab() {
         m_autoScrollSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, m_scrollControlsGroup);
         m_autoScrollSpeedSlider->setRange(1, 10);
         m_autoScrollSpeedSlider->setValue(m_cfg.autoScrollSpeed);
-        m_autoScrollSpeedSlider->setFixedHeight(38);
+        m_autoScrollSpeedSlider->setMinimumHeight(44);
         m_autoScrollSpeedLabel = new QLabel(m_scrollControlsGroup);
         m_autoScrollSpeedLabel->setMinimumWidth(62);
         m_autoScrollSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -2853,15 +2959,19 @@ QWidget *ReadDeckWindow::createReaderTab() {
             if (m_cfg.autoScrollSpeed == val)
                 return;
             m_cfg.autoScrollSpeed = val;
-            CalibreConfigStore::saveConfig(m_cfg);
+            updateScrollSliderValueLabels();
             if (m_stage) m_stage->setAutoScrollSpeed(val);
-            syncReaderControlsUi();
+            if (!m_autoScrollSpeedSlider->isSliderDown())
+                scheduleConfigSave(true);
+        });
+        connect(m_autoScrollSpeedSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleConfigSave(true);
         });
 
         m_readerScrollSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, m_scrollControlsGroup);
         m_readerScrollSpeedSlider->setRange(1, 10);
         m_readerScrollSpeedSlider->setValue(m_cfg.scrollSpeed);
-        m_readerScrollSpeedSlider->setFixedHeight(38);
+        m_readerScrollSpeedSlider->setMinimumHeight(44);
         m_readerScrollSpeedLabel = new QLabel(m_scrollControlsGroup);
         m_readerScrollSpeedLabel->setMinimumWidth(62);
         m_readerScrollSpeedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -2869,15 +2979,23 @@ QWidget *ReadDeckWindow::createReaderTab() {
             if (m_cfg.scrollSpeed == val)
                 return;
             m_cfg.scrollSpeed = val;
-            CalibreConfigStore::saveConfig(m_cfg);
+            updateScrollSliderValueLabels();
+            if (m_scrollSpeedSlider && !m_scrollSpeedSlider->isSliderDown()) {
+                QSignalBlocker b(m_scrollSpeedSlider);
+                m_scrollSpeedSlider->setValue(val);
+            }
             if (m_stage) m_stage->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
-            syncReaderControlsUi();
+            if (!m_readerScrollSpeedSlider->isSliderDown())
+                scheduleConfigSave(true);
+        });
+        connect(m_readerScrollSpeedSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleConfigSave(true);
         });
 
         m_readerAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, m_scrollControlsGroup);
         m_readerAccelSlider->setRange(0, 100);
         m_readerAccelSlider->setValue(m_cfg.stickAcceleration);
-        m_readerAccelSlider->setFixedHeight(38);
+        m_readerAccelSlider->setMinimumHeight(44);
         m_readerAccelLabel = new QLabel(m_scrollControlsGroup);
         m_readerAccelLabel->setMinimumWidth(62);
         m_readerAccelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -2885,9 +3003,17 @@ QWidget *ReadDeckWindow::createReaderTab() {
             if (m_cfg.stickAcceleration == val)
                 return;
             m_cfg.stickAcceleration = val;
-            CalibreConfigStore::saveConfig(m_cfg);
+            updateScrollSliderValueLabels();
+            if (m_stickAccelSlider && !m_stickAccelSlider->isSliderDown()) {
+                QSignalBlocker b(m_stickAccelSlider);
+                m_stickAccelSlider->setValue(val);
+            }
             if (m_stage) m_stage->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
-            syncReaderControlsUi();
+            if (!m_readerAccelSlider->isSliderDown())
+                scheduleConfigSave(true);
+        });
+        connect(m_readerAccelSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleConfigSave(true);
         });
 
         m_readerScrollHintLabel = new QLabel(
@@ -4525,27 +4651,53 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         m_fontSizeSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
         m_fontSizeSlider->setRange(16, 36);
         m_fontSizeSlider->setValue(m_cfg.fontSizePx);
+        m_fontSizeSlider->setMinimumHeight(44);
         m_fontSizeLabel = new QLabel(card);
         connect(m_fontSizeSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.fontSizePx == val)
                 return;
             m_cfg.fontSizePx = val;
-            CalibreConfigStore::saveConfig(m_cfg);
-            applyReaderStyleToStage();
-            syncReaderControlsUi();
+            updateTypographyValueLabels();
+            if (m_readerFontSlider && !m_readerFontSlider->isSliderDown()) {
+                QSignalBlocker b(m_readerFontSlider);
+                m_readerFontSlider->setValue(val);
+            }
+            if (m_fontSizeSlider->isSliderDown()) {
+                scheduleTypographyApply(false);
+            } else {
+                scheduleTypographyApply(true);
+                scheduleConfigSave(true);
+            }
+        });
+        connect(m_fontSizeSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
         });
 
         m_lineHeightSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
         m_lineHeightSlider->setRange(125, 200);
         m_lineHeightSlider->setValue(m_cfg.lineHeightPct);
+        m_lineHeightSlider->setMinimumHeight(44);
         m_lineHeightLabel = new QLabel(card);
         connect(m_lineHeightSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.lineHeightPct == val)
                 return;
             m_cfg.lineHeightPct = val;
-            CalibreConfigStore::saveConfig(m_cfg);
-            applyReaderStyleToStage();
-            syncReaderControlsUi();
+            updateTypographyValueLabels();
+            if (m_readerLineSlider && !m_readerLineSlider->isSliderDown()) {
+                QSignalBlocker b(m_readerLineSlider);
+                m_readerLineSlider->setValue(val);
+            }
+            if (m_lineHeightSlider->isSliderDown()) {
+                scheduleTypographyApply(false);
+            } else {
+                scheduleTypographyApply(true);
+                scheduleConfigSave(true);
+            }
+        });
+        connect(m_lineHeightSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleTypographyApply(true);
+            scheduleConfigSave(true);
         });
 
         m_readerThemeCombo = new QComboBox(card);
@@ -4746,27 +4898,45 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         m_scrollSpeedSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
         m_scrollSpeedSlider->setRange(1, 10);
         m_scrollSpeedSlider->setValue(m_cfg.scrollSpeed);
+        m_scrollSpeedSlider->setMinimumHeight(44);
         m_scrollSpeedLabel = new QLabel(card);
         connect(m_scrollSpeedSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.scrollSpeed == val)
                 return;
             m_cfg.scrollSpeed = val;
-            CalibreConfigStore::saveConfig(m_cfg);
+            updateScrollSliderValueLabels();
+            if (m_readerScrollSpeedSlider && !m_readerScrollSpeedSlider->isSliderDown()) {
+                QSignalBlocker b(m_readerScrollSpeedSlider);
+                m_readerScrollSpeedSlider->setValue(val);
+            }
             if (m_stage) m_stage->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
-            syncReaderControlsUi();
+            if (!m_scrollSpeedSlider->isSliderDown())
+                scheduleConfigSave(true);
+        });
+        connect(m_scrollSpeedSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleConfigSave(true);
         });
 
         m_stickAccelSlider = new duoshared::TouchSlider(Qt::Horizontal, card);
         m_stickAccelSlider->setRange(0, 100);
         m_stickAccelSlider->setValue(m_cfg.stickAcceleration);
+        m_stickAccelSlider->setMinimumHeight(44);
         m_stickAccelLabel = new QLabel(card);
         connect(m_stickAccelSlider, &QSlider::valueChanged, this, [this](int val) {
             if (m_cfg.stickAcceleration == val)
                 return;
             m_cfg.stickAcceleration = val;
-            CalibreConfigStore::saveConfig(m_cfg);
+            updateScrollSliderValueLabels();
+            if (m_readerAccelSlider && !m_readerAccelSlider->isSliderDown()) {
+                QSignalBlocker b(m_readerAccelSlider);
+                m_readerAccelSlider->setValue(val);
+            }
             if (m_stage) m_stage->setScrollConfig(m_cfg.scrollSpeed, m_cfg.stickAcceleration);
-            syncReaderControlsUi();
+            if (!m_stickAccelSlider->isSliderDown())
+                scheduleConfigSave(true);
+        });
+        connect(m_stickAccelSlider, &QSlider::sliderReleased, this, [this]() {
+            scheduleConfigSave(true);
         });
 
         auto *ctrlSaveStatus = new QLabel(QStringLiteral("Changes save automatically — tap Save Controls anytime to confirm."), card);
@@ -10299,6 +10469,59 @@ void ReadDeckWindow::applyReaderStyleToStage() {
     m_stage->setReaderStyle(opt);
 }
 
+void ReadDeckWindow::scheduleTypographyApply(bool immediate) {
+    if (immediate) {
+        if (m_typographyApplyTimer)
+            m_typographyApplyTimer->stop();
+        applyReaderStyleToStage();
+    } else if (m_typographyApplyTimer) {
+        m_typographyApplyTimer->start();
+    } else {
+        applyReaderStyleToStage();
+    }
+}
+
+void ReadDeckWindow::scheduleConfigSave(bool immediate) {
+    if (immediate) {
+        if (m_configSaveTimer)
+            m_configSaveTimer->stop();
+        CalibreConfigStore::saveConfig(m_cfg);
+    } else if (m_configSaveTimer) {
+        m_configSaveTimer->start();
+    } else {
+        CalibreConfigStore::saveConfig(m_cfg);
+    }
+}
+
+void ReadDeckWindow::updateTypographyValueLabels() {
+    const QString fsText = QStringLiteral("%1 px").arg(m_cfg.fontSizePx);
+    const QString lhText = QStringLiteral("%1%").arg(m_cfg.lineHeightPct);
+    if (m_readerFontLabel)
+        m_readerFontLabel->setText(fsText);
+    if (m_fontSizeLabel)
+        m_fontSizeLabel->setText(fsText);
+    if (m_readerLineLabel)
+        m_readerLineLabel->setText(lhText);
+    if (m_lineHeightLabel)
+        m_lineHeightLabel->setText(lhText);
+}
+
+void ReadDeckWindow::updateScrollSliderValueLabels() {
+    const QString autoText = QStringLiteral("%1 / 10").arg(m_cfg.autoScrollSpeed);
+    const QString spdText = QStringLiteral("%1 / 10").arg(m_cfg.scrollSpeed);
+    const QString accText = QStringLiteral("%1%").arg(m_cfg.stickAcceleration);
+    if (m_autoScrollSpeedLabel)
+        m_autoScrollSpeedLabel->setText(autoText);
+    if (m_readerScrollSpeedLabel)
+        m_readerScrollSpeedLabel->setText(spdText);
+    if (m_scrollSpeedLabel)
+        m_scrollSpeedLabel->setText(spdText);
+    if (m_readerAccelLabel)
+        m_readerAccelLabel->setText(accText);
+    if (m_stickAccelLabel)
+        m_stickAccelLabel->setText(accText);
+}
+
 bool ReadDeckWindow::isPageModeActive() const {
     return parseReadingViewMode(m_cfg.readingViewMode) == ReadingViewMode::Page;
 }
@@ -10678,7 +10901,6 @@ void ReadDeckWindow::updateReaderDeckLabels() {
         if (m_metricsProgressSubLabel) m_metricsProgressSubLabel->setText(QStringLiteral("0% of Chapter"));
         if (m_metricsReadTimeLabel) m_metricsReadTimeLabel->setText(QStringLiteral("—"));
         if (m_metricsSessionLabel) m_metricsSessionLabel->setText(QStringLiteral("Session 0m"));
-        if (m_chapterScrubLabel) m_chapterScrubLabel->setText(QStringLiteral("Ch 0/0"));
         if (m_offlineBtn) m_offlineBtn->setEnabled(false);
         return;
     }
@@ -10744,8 +10966,6 @@ void ReadDeckWindow::updateReaderDeckLabels() {
         m_nextChapterBtn->setEnabled(ch + 1 < total);
     if (m_pageCounterLabel)
         m_pageCounterLabel->setText(QStringLiteral("Page %1 / %2").arg(pgIdx + 1).arg(pgTotal));
-    if (m_chapterScrubLabel)
-        m_chapterScrubLabel->setText(QStringLiteral("Ch %1/%2").arg(ch + 1).arg(total));
     m_markReadBtn->setChecked(m_currentBook.isRead);
     m_markReadBtn->setText(m_currentBook.isRead ? QStringLiteral("Read ✓") : QStringLiteral("Mark Read"));
     if (m_offlineBtn) {
@@ -10756,11 +10976,6 @@ void ReadDeckWindow::updateReaderDeckLabels() {
                                                                        : QStringLiteral("Save Offline Copy (Active Book)")));
     }
 
-    if (m_chapterSlider) {
-        QSignalBlocker block(m_chapterSlider);
-        m_chapterSlider->setRange(0, std::max(0, total - 1));
-        m_chapterSlider->setValue(ch);
-    }
     if (m_dimOverlay && m_dimOverlay->isVisible())
         updateDimDetails();
 }
@@ -10983,6 +11198,12 @@ void ReadDeckWindow::keyReleaseEvent(QKeyEvent *event) {
 }
 
 void ReadDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_typographyApplyTimer && m_typographyApplyTimer->isActive())
+        m_typographyApplyTimer->stop();
+    if (m_configSaveTimer && m_configSaveTimer->isActive()) {
+        m_configSaveTimer->stop();
+        CalibreConfigStore::saveConfig(m_cfg);
+    }
     if (m_readerIdleTimer)
         m_readerIdleTimer->stop();
     if (m_stage && m_stage->isDeckDocked())

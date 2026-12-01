@@ -38,10 +38,14 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyleFactory>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextFragment>
 #include <QTextStream>
 #include <QThread>
 #include <QTimer>
@@ -413,11 +417,13 @@ public:
                 return fail(QStringLiteral("Default Read Deck live metrics missing expected fields (pos='%1', read='%2', sess='%3')")
                                 .arg(deck.m_metricsPosLabel->text(), deck.m_metricsReadTimeLabel->text(), deck.m_metricsSessionLabel->text()));
             }
-            const QPoint scrubBot = deck.m_chapterSlider->mapTo(
-                &deck, QPoint(deck.m_chapterSlider->width() - 1, deck.m_chapterSlider->height() - 1));
-            if (!deck.rect().contains(scrubBot))
-                return fail(QStringLiteral("Metrics chapter scrubber clipped outside 800x520 DP-1 (y=%1, h=%2)")
-                                .arg(scrubBot.y()).arg(deck.height()));
+            // Verify accidental-jump interactive chapter scrubber slider is completely removed from Read Deck!
+            if (!deck.m_metricsCard->findChildren<QSlider *>().isEmpty())
+                return fail(QStringLiteral("Read Deck metrics card must NOT contain an interactive chapter scrubber QSlider"));
+            if (!deck.m_metricsProgressBar->isVisible() ||
+                !deck.m_prevChapterBtn->isVisible() || !deck.m_nextChapterBtn->isVisible()) {
+                return fail(QStringLiteral("Read Deck must keep read-only progress bar and Prev/Next Chapter buttons"));
+            }
             if (const QString err = verifyReaderDeckButtons(QStringLiteral("Read Deck Home")); !err.isEmpty())
                 return fail(err);
 
@@ -466,6 +472,90 @@ public:
         }
         if (const QString err = verifyReaderDeckButtons(QStringLiteral("Aa Display")); !err.isEmpty())
             return fail(err);
+        // Verify generous >=44px touch sliders + flanking -/+ Line Spacing buttons + debounced zero-fsync drag!
+        if (deck.m_readerFontSlider->height() < 44 ||
+            deck.m_readerLineSlider->height() < 44 ||
+            deck.m_topBrightnessSlider->height() < 44) {
+            return fail(QStringLiteral("Aa Display sliders too short for touch (font=%1, line=%2, bright=%3)")
+                            .arg(deck.m_readerFontSlider->height())
+                            .arg(deck.m_readerLineSlider->height())
+                            .arg(deck.m_topBrightnessSlider->height()));
+        }
+        if (!deck.m_lineDecBtn || !deck.m_lineIncBtn ||
+            !deck.m_lineDecBtn->isVisible() || !deck.m_lineIncBtn->isVisible()) {
+            return fail(QStringLiteral("Aa Display missing flanking - / + Line Spacing tap buttons"));
+        }
+        {
+            const int origFs = deck.m_cfg.fontSizePx;
+            const int origLh = deck.m_cfg.lineHeightPct;
+            // Touch-drag Text Size slider: label updates instantly on move, config saves on release!
+            const QPointF fStart(deck.m_readerFontSlider->width() * 0.25, deck.m_readerFontSlider->height() * 0.5);
+            const QPointF fEnd(deck.m_readerFontSlider->width() * 0.75, deck.m_readerFontSlider->height() * 0.5);
+            QMouseEvent fp(QEvent::MouseButtonPress, fStart, deck.m_readerFontSlider->mapToGlobal(fStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent fm(QEvent::MouseMove, fEnd, deck.m_readerFontSlider->mapToGlobal(fEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent fr(QEvent::MouseButtonRelease, fEnd, deck.m_readerFontSlider->mapToGlobal(fEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_readerFontSlider, &fp);
+            QCoreApplication::sendEvent(deck.m_readerFontSlider, &fm);
+            const int draggedFs = deck.m_readerFontSlider->value();
+            if (deck.m_readerFontLabel->text() != QStringLiteral("%1 px").arg(draggedFs))
+                return fail(QStringLiteral("Text Size label did not update immediately during slider drag"));
+            if (CalibreConfigStore::loadConfig().fontSizePx == draggedFs && draggedFs != origFs)
+                return fail(QStringLiteral("Text Size slider wrote config.json mid-drag before sliderReleased!"));
+            QCoreApplication::sendEvent(deck.m_readerFontSlider, &fr);
+            pumpEvents(120);
+            if (CalibreConfigStore::loadConfig().fontSizePx != draggedFs || stage.m_fontSizePx != draggedFs)
+                return fail(QStringLiteral("Text Size slider release did not apply typography & persist to config.json"));
+
+            // Touch-drag Line Spacing slider + verify -/+ and A-/A+ buttons!
+            const QPointF lStart(deck.m_readerLineSlider->width() * 0.20, deck.m_readerLineSlider->height() * 0.5);
+            const QPointF lEnd(deck.m_readerLineSlider->width() * 0.70, deck.m_readerLineSlider->height() * 0.5);
+            QMouseEvent lp(QEvent::MouseButtonPress, lStart, deck.m_readerLineSlider->mapToGlobal(lStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent lm(QEvent::MouseMove, lEnd, deck.m_readerLineSlider->mapToGlobal(lEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent lr(QEvent::MouseButtonRelease, lEnd, deck.m_readerLineSlider->mapToGlobal(lEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(deck.m_readerLineSlider, &lp);
+            QCoreApplication::sendEvent(deck.m_readerLineSlider, &lm);
+            const int draggedLh = deck.m_readerLineSlider->value();
+            if (deck.m_readerLineLabel->text() != QStringLiteral("%1%").arg(draggedLh))
+                return fail(QStringLiteral("Line Spacing label did not update immediately during slider drag"));
+            if (CalibreConfigStore::loadConfig().lineHeightPct == draggedLh && draggedLh != origLh)
+                return fail(QStringLiteral("Line Spacing slider wrote config.json mid-drag before sliderReleased!"));
+            QCoreApplication::sendEvent(deck.m_readerLineSlider, &lr);
+            pumpEvents(120);
+            if (CalibreConfigStore::loadConfig().lineHeightPct != draggedLh || stage.m_lineHeightPct != draggedLh)
+                return fail(QStringLiteral("Line Spacing slider release did not apply typography & persist to config.json"));
+
+            // Tap A+, A-, +, - buttons and confirm instant application + persistence
+            const int fsBeforeInc = deck.m_cfg.fontSizePx;
+            deck.m_fontIncBtn->click();
+            pumpEvents(60);
+            if (deck.m_cfg.fontSizePx != std::min(36, fsBeforeInc + 2) ||
+                CalibreConfigStore::loadConfig().fontSizePx != deck.m_cfg.fontSizePx) {
+                return fail(QStringLiteral("A+ button did not step and persist fontSizePx"));
+            }
+            deck.m_fontDecBtn->click();
+            pumpEvents(60);
+            if (deck.m_cfg.fontSizePx != fsBeforeInc ||
+                CalibreConfigStore::loadConfig().fontSizePx != fsBeforeInc) {
+                return fail(QStringLiteral("A- button did not step back and persist fontSizePx"));
+            }
+            const int lhBeforeInc = deck.m_cfg.lineHeightPct;
+            deck.m_lineIncBtn->click();
+            pumpEvents(60);
+            if (deck.m_cfg.lineHeightPct != std::min(200, lhBeforeInc + 5) ||
+                CalibreConfigStore::loadConfig().lineHeightPct != deck.m_cfg.lineHeightPct) {
+                return fail(QStringLiteral("+ Line Spacing button did not step and persist lineHeightPct"));
+            }
+            deck.m_lineDecBtn->click();
+            pumpEvents(60);
+            if (deck.m_cfg.lineHeightPct != lhBeforeInc ||
+                CalibreConfigStore::loadConfig().lineHeightPct != lhBeforeInc) {
+                return fail(QStringLiteral("- Line Spacing button did not step back and persist lineHeightPct"));
+            }
+            // Restore original font size & line spacing for clean visual baseline
+            deck.m_readerFontSlider->setValue(origFs);
+            deck.m_readerLineSlider->setValue(origLh);
+            pumpEvents(80);
+        }
         deck.m_fontSansBtn->click();
         deck.m_marginWideBtn->click();
         deck.m_alignToggleBtn->click();
@@ -1809,6 +1899,140 @@ public:
                                 .arg(sawCalibreFeedCall ? 1 : 0));
             }
             std::printf("PASS: Cold launch with active LnReader library (no Calibre session) renders all novels immediately on BOTH screens with zero Calibre error!\n");
+        }
+
+        // Regression test (Bug 1): Hostile HTML + continuous multi-chapter transitions (forward append,
+        // trim, backward prepend, AND off-thread TileRasterWorker QTextDocument!) must keep EVERY
+        // body fragment locked at the EXACT configured pixel fontSize with ZERO pt-size collapse!
+        {
+            const int kTargetFs = 27;
+            EpubDocument hostileDoc;
+            hostileDoc.valid = true;
+            hostileDoc.title = QStringLiteral("Typography Lock Torture Test");
+            hostileDoc.author = QStringLiteral("Regression Suite");
+
+            const QStringList bodies = {
+                QStringLiteral("<div id=\"chapter-content\" class=\"chapter-c\"><p>CH1_BODY Normal chapter one paragraph.</p><p>CH1_FOOT Footnote ending<sup>1</sup></p></div>"),
+                QStringLiteral("<div id=\"chapter-content\" class=\"chapter-c\"><small><font size=\"1\" face=\"Arial\"><p style=\"font-size:0.5em; font: 9px serif;\">CH2_BODY Hostile small and font tags</p></div>"),
+                QStringLiteral("<div id=\"chapter-content\" class=\"chapter-c\"></p></div></div><p>CH3_BODY After stray closing tags and unclosed sup<sup>note</p><p>CH3_NEXT Must not be tiny superscript</p></div>"),
+                QStringLiteral("<style>body, p, div { font-size: 8px !important; }</style><small><small><sub>CH4_SUB<p>CH4_BODY After style and unclosed sub</p>"),
+                QStringLiteral("<div class=\"chapter-c\"><p>CH5_BODY Percent tokens %10 and %11 and %12 stay intact.</p></div><style>p{font-size:6px;}"),
+                QStringLiteral("<div id=\"chapter-content\" class=\"chapter-c\"><p>CH6_BODY Clean final chapter must remain 27px.</p></div>"),
+            };
+            for (int i = 0; i < bodies.size(); ++i) {
+                EpubChapter ch;
+                ch.index = i;
+                ch.title = QStringLiteral("Chapter %1").arg(i + 1);
+                ch.htmlBody = bodies.at(i);
+                hostileDoc.chapters.append(ch);
+            }
+
+            CalibreBook book;
+            book.title = hostileDoc.title;
+            book.calibreId = QStringLiteral("typo-lock-test");
+
+            ReaderStyleOptions st = stage.currentReaderStyle();
+            st.fontSizePx = kTargetFs;
+            st.lineHeightPct = 140;
+            stage.setReaderStyle(st);
+            stage.setPaginatedMode(false);
+            stage.setContinuousScrollEnabled(true);
+            stage.openDocument(book, hostileDoc, 0, 0.0);
+            pumpEvents(120);
+
+            // Append chapters 1..5 in continuous scroll window (triggers appendChapterToWindow + trimDistantChapters)
+            for (int i = 1; i < bodies.size(); ++i) {
+                stage.appendChapterToWindow(i);
+            }
+            stage.m_chapterIdx = 5;
+            stage.trimDistantChapters();
+            // Prepend earlier chapter back (triggers prependChapterToWindow)
+            if (!stage.isChapterLoadedInWindow(2))
+                stage.prependChapterToWindow(2);
+            pumpEvents(120);
+
+            auto verifyDocTypography = [&](QTextDocument *d, const QString &label) -> QString {
+                if (!d)
+                    return label + QStringLiteral(": null QTextDocument");
+                if (d->defaultFont().pixelSize() != kTargetFs || d->defaultFont().pointSizeF() > 0.0) {
+                    return QStringLiteral("%1: defaultFont drifted (px=%2, pt=%3)")
+                        .arg(label).arg(d->defaultFont().pixelSize()).arg(d->defaultFont().pointSizeF());
+                }
+                int checkedMarkers = 0;
+                for (QTextBlock b = d->begin(); b.isValid(); b = b.next()) {
+                    const QString txt = b.text();
+                    if (!txt.contains(QLatin1String("_BODY")) && !txt.contains(QLatin1String("_NEXT")))
+                        continue;
+                    for (auto it = b.begin(); !it.atEnd(); ++it) {
+                        const QTextFragment frag = it.fragment();
+                        if (!frag.isValid() || frag.text().trimmed().isEmpty())
+                            continue;
+                        const QTextCharFormat cf = frag.charFormat();
+                        const QFont fn = cf.font();
+                        if (cf.hasProperty(QTextFormat::FontPointSize) || fn.pixelSize() != kTargetFs) {
+                            return QStringLiteral("%1: font size drift on '%2' (px=%3, pt=%4, hasPt=%5)")
+                                .arg(label, frag.text().left(28))
+                                .arg(fn.pixelSize())
+                                .arg(fn.pointSizeF())
+                                .arg(cf.hasProperty(QTextFormat::FontPointSize) ? 1 : 0);
+                        }
+                        if (cf.verticalAlignment() != QTextCharFormat::AlignNormal &&
+                            frag.text().trimmed() != QLatin1String("note")) {
+                            return QStringLiteral("%1: leaked superscript/subscript alignment on '%2'")
+                                .arg(label, frag.text().left(28));
+                        }
+                        ++checkedMarkers;
+                    }
+                }
+                if (checkedMarkers < 3)
+                    return QStringLiteral("%1: expected >=3 body markers checked, got %2").arg(label).arg(checkedMarkers);
+                return {};
+            };
+
+            if (const QString err = verifyDocTypography(stage.m_readerCanvas->document(), QStringLiteral("Main QTextDocument (continuous)")); !err.isEmpty())
+                return fail(err);
+
+            // Mirror EXACT off-thread TileRasterWorker document reconstruction (the exact path that caused 9pt shrink!)
+            {
+                QTextDocument workerDoc;
+                workerDoc.setDocumentMargin(0.0);
+                workerDoc.setDefaultFont(stage.m_readerCanvas->defaultFont());
+                workerDoc.setDefaultStyleSheet(EpubReader::readerStyleSheet(stage.currentReaderStyle()));
+                workerDoc.setHtml(stage.m_readerCanvas->snapshotHtml());
+                workerDoc.setTextWidth(1200.0);
+                if (const QString err = verifyDocTypography(&workerDoc, QStringLiteral("Worker QTextDocument (snapshotHtml)")); !err.isEmpty())
+                    return fail(err);
+            }
+            // Also verify paginated chapter transitions forward & backward across all 6 hostile chapters!
+            stage.setPaginatedMode(true);
+            for (int i = 0; i < bodies.size(); ++i) {
+                stage.goToChapter(i, 0.0);
+                pumpEvents(40);
+                const QString lbl = QStringLiteral("Paginated Ch %1").arg(i + 1);
+                QTextDocument *d = stage.m_readerCanvas->document();
+                int found = 0;
+                for (QTextBlock b = d->begin(); b.isValid(); b = b.next()) {
+                    if (!b.text().contains(QLatin1String("_BODY")))
+                        continue;
+                    for (auto it = b.begin(); !it.atEnd(); ++it) {
+                        const QTextFragment frag = it.fragment();
+                        if (!frag.isValid() || frag.text().trimmed().isEmpty())
+                            continue;
+                        if (frag.charFormat().hasProperty(QTextFormat::FontPointSize) ||
+                            frag.charFormat().font().pixelSize() != kTargetFs) {
+                            return fail(QStringLiteral("%1 drifted (px=%2, pt=%3)")
+                                            .arg(lbl)
+                                            .arg(frag.charFormat().font().pixelSize())
+                                            .arg(frag.charFormat().font().pointSizeF()));
+                        }
+                        ++found;
+                    }
+                }
+                if (found == 0)
+                    return fail(QStringLiteral("%1 missing body marker").arg(lbl));
+            }
+            std::printf("PASS: Multi-chapter typography lock verified across 6 hostile chapters (main doc, off-thread worker doc, continuous & paginated = exact %dpx)!\n",
+                        kTargetFs);
         }
         return 0;
     }

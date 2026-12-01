@@ -51,12 +51,15 @@ public:
 
     QTextDocument *document() const { return m_doc; }
     void setBackgroundColor(const QColor &color);
+    void setDefaultFont(const QFont &font);
+    QFont defaultFont() const { return m_doc ? m_doc->defaultFont() : QFont(); }
     void setDefaultStyleSheet(const QString &css);
     void setHtml(const QString &html);
     QString toPlainText() const;
     QString toHtml() const;
-    void notifyDocumentChanged();
-    void notifyDocumentAppended(double previousDocHeight);
+    QString snapshotHtml() const { return m_htmlSnapshot; }
+    void notifyDocumentChanged(const QString &snapshotHtml = {});
+    void notifyDocumentAppended(double previousDocHeight, const QString &snapshotHtml = {});
 
     double scrollY() const { return m_scrollY; }
     double maxScrollY() const;

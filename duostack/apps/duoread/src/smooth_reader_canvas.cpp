@@ -8,6 +8,7 @@
 #include <QMouseEvent>
 #include <QMutexLocker>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QSurfaceFormat>
 #include <QTextBlock>
 #include <QTextLayout>
@@ -79,6 +80,7 @@ SmoothReaderCanvas::SmoothReaderCanvas(QWidget *parent)
     // DSI-1 is a rotated (Rotation: 2) IPS LCD with vertical RGB subpixels — force pure grayscale AA
     // so FreeType never introduces horizontal RGB color fringing on rotated text!
     QFont baseFont = m_doc->defaultFont();
+    baseFont.setPixelSize(22); // Always pixel-sized (pointSize=-1) to prevent Qt6 pt-vs-px font collapse!
     baseFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
     m_doc->setDefaultFont(baseFont);
 
@@ -181,6 +183,17 @@ void SmoothReaderCanvas::setBackgroundColor(const QColor &color) {
     update();
 }
 
+void SmoothReaderCanvas::setDefaultFont(const QFont &font) {
+    QFont f = font;
+    if (f.pixelSize() <= 0) {
+        const int fallbackPx = (f.pointSize() > 0) ? std::clamp(static_cast<int>(std::lround(f.pointSizeF() * 96.0 / 72.0)), 16, 36) : 22;
+        f.setPixelSize(fallbackPx);
+    }
+    f.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    m_doc->setDefaultFont(f);
+    bumpDocGeneration(false);
+}
+
 void SmoothReaderCanvas::setDefaultStyleSheet(const QString &css) {
     m_defaultCss = css;
     m_doc->setDefaultStyleSheet(css);
@@ -215,19 +228,30 @@ QString SmoothReaderCanvas::toHtml() const {
     return m_doc ? m_doc->toHtml() : QString();
 }
 
-void SmoothReaderCanvas::notifyDocumentChanged() {
+void SmoothReaderCanvas::notifyDocumentChanged(const QString &snapshotHtml) {
     updateDocumentMetrics();
-    bumpDocGeneration(true);
+    if (!snapshotHtml.isEmpty()) {
+        m_htmlSnapshot = snapshotHtml;
+        m_htmlSnapshotDirty = false;
+        bumpDocGeneration(false);
+    } else {
+        bumpDocGeneration(true);
+    }
     invalidateTiles();
     m_scrollY = std::clamp(m_scrollY, 0.0, maxScrollY());
     update();
 }
 
-void SmoothReaderCanvas::notifyDocumentAppended(double previousDocHeight) {
+void SmoothReaderCanvas::notifyDocumentAppended(double previousDocHeight, const QString &snapshotHtml) {
     updateDocumentMetrics();
     const int dirtyFrom = std::max(0, static_cast<int>(std::floor(std::max(0.0, previousDocHeight) / static_cast<double>(kTileLogicalH))));
     m_docGeneration.fetch_add(1, std::memory_order_release);
-    m_htmlSnapshotDirty = true;
+    if (!snapshotHtml.isEmpty()) {
+        m_htmlSnapshot = snapshotHtml;
+        m_htmlSnapshotDirty = false;
+    } else {
+        m_htmlSnapshotDirty = true;
+    }
     m_activeSnapshot.reset();
     {
         QMutexLocker lk(&m_readyMutex);
@@ -578,6 +602,9 @@ std::shared_ptr<const SmoothReaderCanvas::DocSnapshot> SmoothReaderCanvas::ensur
     }
     if (m_htmlSnapshotDirty) {
         m_htmlSnapshot = m_doc ? m_doc->toHtml() : QString();
+        // Defense-in-depth: never allow Qt's toHtml() <body style="font-size:9pt"> to override pixel-sized spans
+        static const QRegularExpression bodyPtRe(QStringLiteral("(?i)(<body\\b[^>]*style=\"[^\"]*)font-size\\s*:\\s*[0-9.]+pt\\s*;?"));
+        m_htmlSnapshot.replace(bodyPtRe, QStringLiteral("\\1"));
         m_htmlSnapshotDirty = false;
     }
     auto snap = std::make_shared<DocSnapshot>();
