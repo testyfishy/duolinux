@@ -147,7 +147,7 @@ void DuoDarkTrackpadOverlay::setSavedBacklight(int brightness) {
 void DuoDarkTrackpadOverlay::setDimBacklight(int brightness) {
     m_dimBacklight = std::clamp(brightness, 0, 30);
     if (m_active && m_backlightDimmed)
-        setBottomBacklight(m_dimBacklight);
+        acquireBottomBacklightDim(m_dimBacklight);
 }
 
 void DuoDarkTrackpadOverlay::setHoldWakeMs(int ms) {
@@ -223,11 +223,13 @@ void DuoDarkTrackpadOverlay::activate() {
         return;
     }
 
+    constexpr int kBottomFloorLevel = 30;
     const int currentBl = readBottomBacklight();
-    if (currentBl > m_dimBacklight)
-        m_savedBacklight = std::clamp(currentBl, 1, 255);
-    else if (currentBl > 0 && m_savedBacklight <= 0)
-        m_savedBacklight = std::clamp(currentBl, 1, 255);
+    // Never overwrite saved brightness with a dimmed/floor value (<= 30/255).
+    if (currentBl > std::max(m_dimBacklight, kBottomFloorLevel))
+        m_savedBacklight = std::clamp(currentBl, kBottomFloorLevel, 255);
+    else if (m_savedBacklight <= kBottomFloorLevel)
+        m_savedBacklight = 255;
 
     resetGestureState();
     m_active = true;
@@ -240,7 +242,7 @@ void DuoDarkTrackpadOverlay::activate() {
     update();
 
     m_backlightDimmed = true;
-    setBottomBacklight(m_dimBacklight);
+    acquireBottomBacklightDim(m_dimBacklight);
 
     Q_EMIT activeChanged(true);
 }
@@ -281,7 +283,7 @@ void DuoDarkTrackpadOverlay::restoreBacklightIfDimmed() {
     if (!m_backlightDimmed)
         return;
     m_backlightDimmed = false;
-    setBottomBacklight(std::clamp(m_savedBacklight, 1, 255));
+    releaseBottomBacklightDim(std::clamp(m_savedBacklight, 30, 255));
 }
 
 void DuoDarkTrackpadOverlay::resetGestureState() {

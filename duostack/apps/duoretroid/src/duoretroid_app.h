@@ -198,7 +198,7 @@ private:
     QWidget *m_sleepShield = nullptr;
     QTimer *m_inGameIdleTimer = nullptr;
     bool m_deckAsleep = false;
-    int m_savedBottomBacklight = 30;
+    int m_savedBottomBacklight = 255;
 
     // Telemetry & session timers
     QTimer *m_telemetryTimer = nullptr;

@@ -3,6 +3,7 @@
 #include "duo_haptics.h"
 #include "duo_icon.h"
 #include "duo_paths.h"
+#include "duo_stage_gestures.h"
 #include "duo_ui.h"
 
 #include <QApplication>
@@ -1475,7 +1476,7 @@ SteamDeckWindow::~SteamDeckWindow() {
             m_volQueryProc->waitForFinished(200);
         }
     }
-    if (m_darkTrackpad && m_darkTrackpad->isActive())
+    if (m_darkTrackpad)
         m_darkTrackpad->deactivate(true);
     forceExitGame();
 }
@@ -3579,6 +3580,7 @@ void SteamDeckWindow::refreshSettingsUi() {
             secIdx = 1; // 20s
         m_autoSleepSecCombo->setCurrentIndex(secIdx);
     }
+    readTopScreenBrightness();
 }
 
 // ---------------------------------------------------------------------------
@@ -3998,13 +4000,17 @@ void SteamDeckWindow::updateLiveTelemetry() {
 }
 
 void SteamDeckWindow::readTopScreenBrightness() {
-    const QString bPath = topBacklightPath();
-    if (bPath.isEmpty())
-        return;
-    const QString maxPath = QFileInfo(bPath).absolutePath() + QStringLiteral("/max_brightness");
-    const int cur = readSysIntFile(bPath);
-    const int maxV = std::max(1, readSysIntFile(maxPath));
-    const int pct = std::clamp((cur * 100) / maxV, 5, 100);
+    int pct = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
+    if (pct <= 0) {
+        const QString bPath = topBacklightPath();
+        if (bPath.isEmpty())
+            return;
+        const QString maxPath = QFileInfo(bPath).absolutePath() + QStringLiteral("/max_brightness");
+        const int cur = readSysIntFile(bPath);
+        const int maxV = std::max(1, readSysIntFile(maxPath));
+        pct = std::clamp((cur * 100) / maxV, 5, 100);
+    }
+    pct = std::clamp(pct, 5, 100);
     m_cachedBrightnessPct = pct;
 
     if (m_brightSlider) {
@@ -4023,6 +4029,11 @@ void SteamDeckWindow::readTopScreenBrightness() {
 
 void SteamDeckWindow::writeTopScreenBrightness(int percent) {
     const int pct = std::clamp(percent, 5, 100);
+    // Primary path: Plasma 6 org.kde.ScreenBrightness D-Bus (keeps DSI-1 hardware + KDE meter 100% in sync!)
+    if (duoshared::DuoStageGestureFilter::writeTopScreenBrightnessPercent(pct))
+        return;
+
+    // Fallback when running outside Plasma (e.g. Sway / headless)
     const QString bPath = topBacklightPath();
     if (!bPath.isEmpty()) {
         const QString maxPath = QFileInfo(bPath).absolutePath() + QStringLiteral("/max_brightness");
@@ -4034,7 +4045,6 @@ void SteamDeckWindow::writeTopScreenBrightness(int percent) {
             return;
         }
     }
-    // Use installed brightnessctl (works non-root via systemd-logind D-Bus — zero duo-top-backlight!)
     const QString bctl = QStandardPaths::findExecutable(QStringLiteral("brightnessctl"));
     if (!bctl.isEmpty()) {
         QProcess::startDetached(bctl, {QStringLiteral("-d"), topBacklightDeviceName(),
@@ -4142,7 +4152,7 @@ void SteamDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assign
 
 void SteamDeckWindow::closeEvent(QCloseEvent *event) {
     releaseHeldInputsSafely();
-    if (m_darkTrackpad && m_darkTrackpad->isActive())
+    if (m_darkTrackpad)
         m_darkTrackpad->deactivate(true);
     forceExitGame();
     Q_EMIT windowClosing();

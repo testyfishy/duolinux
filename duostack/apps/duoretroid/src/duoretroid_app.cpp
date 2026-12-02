@@ -4,6 +4,7 @@
 #include "duo_icon.h"
 #include "duo_osk.h"
 #include "duo_power.h"
+#include "duo_stage_gestures.h"
 #include "duo_ui.h"
 
 #include <QApplication>
@@ -617,6 +618,8 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
 }
 
 RetroidDeckWindow::~RetroidDeckWindow() {
+    if (m_deckAsleep)
+        setDeckSleep(false);
     stopActiveGame();
 }
 
@@ -1888,9 +1891,11 @@ void RetroidDeckWindow::setDeckSleep(bool asleep) {
     m_deckAsleep = asleep;
     if (asleep) {
         const int cur = duoshared::readBottomBacklight();
-        if (cur > 0)
+        if (cur > 30)
             m_savedBottomBacklight = cur;
-        duoshared::setBottomBacklight(0); // True IPS LED backlight OFF (0/255)!
+        else if (m_savedBottomBacklight <= 30)
+            m_savedBottomBacklight = 255;
+        duoshared::acquireBottomBacklightDim(0);
         if (m_sleepShield) {
             m_sleepShield->setGeometry(rect());
             m_sleepShield->raise();
@@ -1899,8 +1904,7 @@ void RetroidDeckWindow::setDeckSleep(bool asleep) {
     } else {
         if (m_sleepShield)
             m_sleepShield->hide();
-        if (m_savedBottomBacklight > 0)
-            duoshared::setBottomBacklight(m_savedBottomBacklight);
+        duoshared::releaseBottomBacklightDim(m_savedBottomBacklight > 30 ? m_savedBottomBacklight : 255);
     }
 }
 
@@ -1967,6 +1971,12 @@ void RetroidDeckWindow::handleHotkey(const QString &action) {
 }
 
 void RetroidDeckWindow::readTopScreenBrightness() {
+    const int pct = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
+    if (pct > 0 && m_podBrightSlider) {
+        QSignalBlocker b(m_podBrightSlider);
+        m_podBrightSlider->setValue(std::clamp(pct, 5, 100));
+        return;
+    }
     QDBusInterface iface(QStringLiteral("org.kde.Solid.PowerManagement"),
                          QStringLiteral("/org/kde/Solid/PowerManagement/Actions/BrightnessControl"),
                          QStringLiteral("org.kde.Solid.PowerManagement.Actions.BrightnessControl"),
@@ -1982,6 +1992,8 @@ void RetroidDeckWindow::readTopScreenBrightness() {
 }
 
 void RetroidDeckWindow::writeTopScreenBrightness(int percent) {
+    if (duoshared::DuoStageGestureFilter::writeTopScreenBrightnessPercent(percent))
+        return;
     QDBusInterface iface(QStringLiteral("org.kde.Solid.PowerManagement"),
                          QStringLiteral("/org/kde/Solid/PowerManagement/Actions/BrightnessControl"),
                          QStringLiteral("org.kde.Solid.PowerManagement.Actions.BrightnessControl"),
@@ -2024,6 +2036,8 @@ void RetroidDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assi
 }
 
 void RetroidDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_deckAsleep)
+        setDeckSleep(false);
     stopActiveGame();
     Q_EMIT windowClosing();
     QWidget::closeEvent(event);

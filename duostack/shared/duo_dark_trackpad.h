@@ -122,7 +122,7 @@ private:
     bool m_hapticsEnabled = true;
     bool m_appFilterInstalled = false;
     bool m_swallowUntilRelease = false;
-    int m_savedBacklight = 180;
+    int m_savedBacklight = 255;
     int m_dimBacklight = 2;
     int m_holdWakeMs = 900;
     int m_doubleTapWindowMs = 320;

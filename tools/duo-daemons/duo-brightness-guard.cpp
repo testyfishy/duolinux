@@ -1,32 +1,58 @@
-// Backlight floor guard for the two-panel handheld.
+// Backlight floor guard and PID-leased bottom-screen dim watchdog for the two-panel handheld.
 // Deliberately touches only sysfs (never kscreen-doctor) so it never triggers KWin modesets.
 
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <poll.h>
 #include <string>
+#include <sys/file.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
 namespace {
 
 constexpr int kFloorPercent = 12;
-constexpr int kPollMs = 2000;
+constexpr int kPollMs = 1000;
 const fs::path kBacklightRoot("/sys/class/backlight");
 const char *kTop = "backlight";
 const char *kBottom = "serial0-0";
 const fs::path kBottomOffFlag("/run/duo-bottom-off");
+const fs::path kBottomLevelFile("/run/duo-bottom-level");
+const fs::path kBottomDimPidFile("/run/duo-bottom-dim.pid");
+const char *kLockFile = "/run/duo-bottom-backlight.lock";
 
 volatile std::sig_atomic_t gStop = 0;
 
 void handleSignal(int) {
     gStop = 1;
 }
+
+class ScopedFileLock {
+public:
+    explicit ScopedFileLock(const char *path) {
+        fd_ = ::open(path, O_CREAT | O_RDWR, 0644);
+        if (fd_ >= 0) {
+            while (::flock(fd_, LOCK_EX) < 0 && errno == EINTR) {}
+        }
+    }
+    ~ScopedFileLock() {
+        if (fd_ >= 0) {
+            ::flock(fd_, LOCK_UN);
+            ::close(fd_);
+        }
+    }
+
+private:
+    int fd_ = -1;
+};
 
 std::optional<int> readInt(const fs::path &path) {
     std::ifstream in(path);
@@ -40,6 +66,12 @@ std::optional<int> readInt(const fs::path &path) {
     if (end == raw.c_str())
         return std::nullopt;
     return static_cast<int>(val);
+}
+
+bool isPidAlive(int pid) {
+    if (pid <= 1)
+        return false;
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
 }
 
 int floorFor(int maximum) {
@@ -66,6 +98,44 @@ void clampFloor(const char *device) {
     }
 }
 
+void checkStaleBottomDim() {
+    std::error_code ec;
+    if (!fs::exists(kBottomDimPidFile, ec))
+        return;
+
+    ScopedFileLock lock(kLockFile);
+    if (!fs::exists(kBottomDimPidFile, ec))
+        return;
+
+    auto ownerPid = readInt(kBottomDimPidFile);
+    if (ownerPid && isPidAlive(*ownerPid))
+        return;
+
+    // Owning app died/crashed/was SIGKILLed without calling undim -> recover immediately!
+    fs::remove(kBottomDimPidFile, ec);
+    if (fs::exists(kBottomOffFlag, ec))
+        return;
+
+    const fs::path botDir = kBacklightRoot / kBottom;
+    auto botMax = readInt(botDir / "max_brightness");
+    if (!botMax || *botMax <= 0)
+        return;
+    const int floorVal = floorFor(*botMax);
+    auto saved = readInt(kBottomLevelFile);
+    const int restoreVal = saved ? std::clamp(*saved, floorVal, *botMax) : *botMax;
+
+    std::ofstream out(botDir / "brightness");
+    if (out) {
+        out << restoreVal;
+        out.flush();
+        if (out) {
+            std::printf("brightness-guard: recovered stale bottom dim (dead pid=%d) -> %d\n",
+                        ownerPid ? *ownerPid : -1, restoreVal);
+            std::fflush(stdout);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -77,6 +147,7 @@ int main() {
 
     std::error_code ec;
     while (!gStop) {
+        checkStaleBottomDim();
         clampFloor(kTop);
         if (!fs::exists(kBottomOffFlag, ec))
             clampFloor(kBottom);

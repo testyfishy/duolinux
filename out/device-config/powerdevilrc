@@ -9,7 +9,11 @@ idleTime=0
 idleTime=0
 
 [AC][Display]
-UseProfileSpecificDisplayBrightness=true
+DimDisplayIdleTimeoutSec=-1
+DimDisplayWhenIdle=false
+TurnOffDisplayIdleTimeoutSec=-1
+TurnOffDisplayWhenIdle=false
+UseProfileSpecificDisplayBrightness=false
 
 [AC][LidAction]
 action=1
@@ -34,9 +38,11 @@ idleTime=0
 idleTime=0
 
 [Battery][Display]
-DisplayBrightness=52
+DimDisplayIdleTimeoutSec=-1
+DimDisplayWhenIdle=false
 TurnOffDisplayIdleTimeoutSec=-1
 TurnOffDisplayWhenIdle=false
+UseProfileSpecificDisplayBrightness=false
 
 [Battery][LidAction]
 action=1
@@ -53,6 +59,13 @@ idleTime=0
 [LowBattery]
 action=1
 inhibitLidActionWhenExternalMonitorPresent=false
+
+[LowBattery][Display]
+DimDisplayIdleTimeoutSec=-1
+DimDisplayWhenIdle=false
+TurnOffDisplayIdleTimeoutSec=-1
+TurnOffDisplayWhenIdle=false
+UseProfileSpecificDisplayBrightness=false
 
 [LowBattery][LidAction]
 action=1

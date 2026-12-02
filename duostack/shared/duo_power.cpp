@@ -26,8 +26,29 @@ constexpr const char *kBottomBacklightSysfs = "/sys/class/backlight/serial0-0/br
 constexpr const char *kBottomBacklightBin = "/usr/local/bin/duo-bottom-backlight";
 
 std::mutex g_keepAwakeMutex;
+std::mutex g_bottomBacklightMutex;
 bool g_audioKeepAwakeActive = false;
 bool g_downloadKeepAwakeActive = false;
+
+int runBottomBacklightSync(const QStringList &args) {
+    const QFileInfo bin(QString::fromLatin1(kBottomBacklightBin));
+    if (!bin.exists() || !bin.isExecutable())
+        return -1;
+    std::lock_guard<std::mutex> lock(g_bottomBacklightMutex);
+    QProcess proc;
+    QStringList fullArgs;
+    fullArgs << QStringLiteral("-n") << QString::fromLatin1(kBottomBacklightBin);
+    fullArgs << args;
+    proc.start(QStringLiteral("sudo"), fullArgs);
+    if (!proc.waitForStarted(300))
+        return -1;
+    if (!proc.waitForFinished(700)) {
+        proc.kill();
+        proc.waitForFinished(100);
+        return -1;
+    }
+    return (proc.exitStatus() == QProcess::NormalExit) ? proc.exitCode() : -1;
+}
 
 QString runtimeDirPath() {
     QString xdg = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
@@ -90,15 +111,35 @@ int readBottomBacklight() {
 }
 
 void setBottomBacklight(int value) {
-    const QFileInfo bin(QString::fromLatin1(kBottomBacklightBin));
-    if (!bin.exists() || !bin.isExecutable())
-        return;
     const int clamped = std::clamp(value, 0, 255);
-    QProcess::startDetached(QStringLiteral("sudo"),
-                            {QStringLiteral("-n"),
-                             QString::fromLatin1(kBottomBacklightBin),
-                             QStringLiteral("set"),
-                             QString::number(clamped)});
+    runBottomBacklightSync({QStringLiteral("set"), QString::number(clamped)});
+}
+
+void acquireBottomBacklightDim(int dimLevel) {
+    const int clamped = std::clamp(dimLevel, 0, 255);
+    const qint64 pid = QCoreApplication::applicationPid();
+    if (pid <= 1) {
+        setBottomBacklight(clamped);
+        return;
+    }
+    const int rc = runBottomBacklightSync(
+        {QStringLiteral("dim"), QString::number(pid), QString::number(clamped)});
+    if (rc == 2) {
+        // Fallback only for legacy duo-bottom-backlight without `dim` subcommand.
+        setBottomBacklight(clamped);
+    }
+}
+
+void releaseBottomBacklightDim(int fallbackRestoreLevel) {
+    const qint64 pid = QCoreApplication::applicationPid();
+    QStringList args{QStringLiteral("undim")};
+    if (pid > 1)
+        args << QString::number(pid);
+    const int rc = runBottomBacklightSync(args);
+    if (rc == 2 && fallbackRestoreLevel > 0) {
+        // Fallback only for legacy duo-bottom-backlight without `undim` subcommand.
+        setBottomBacklight(std::clamp(fallbackRestoreLevel, 30, 255));
+    }
 }
 
 void syncAudioKeepAwakePid(bool active) {

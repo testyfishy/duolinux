@@ -570,8 +570,25 @@ void startBottomBrightnessSync(BrightnessSyncState &st, std::vector<std::thread>
                 lvl = st.pendingLevel;
                 st.pendingLevel = -1;
             }
-            if (lvl < 0 || lvl == lastApplied)
+            if (lvl < 0)
                 continue;
+            if (lvl == lastApplied) {
+                // Re-apply if hardware drifted out of sync while neither off nor actively dimmed.
+                std::error_code ec;
+                const bool bottomOff = fs::exists(kBottomOffFlag, ec);
+                const bool dimLeased = fs::exists("/run/duo-bottom-dim.pid", ec);
+                bool drifted = false;
+                if (!bottomOff && !dimLeased) {
+                    const std::string hwRaw = readTrimmed("/sys/class/backlight/serial0-0/brightness");
+                    if (!hwRaw.empty()) {
+                        const int hwVal = std::atoi(hwRaw.c_str());
+                        const int expected = std::clamp(lvl, 30, 255);
+                        drifted = (hwVal != expected);
+                    }
+                }
+                if (!drifted)
+                    continue;
+            }
             lastApplied = lvl;
             std::string lvlStr = std::to_string(lvl);
             runExecWait({"sudo", "-n", "/usr/local/bin/duo-bottom-backlight", "set", lvlStr.c_str()});

@@ -141,7 +141,7 @@ struct RetroidConfig {
     QString colorTheme = QStringLiteral("softdark");    // softdark | midnight
     QString defaultShader = QStringLiteral("sharp");    // sharp | integer | lcd | crt
     QStringList extraRomRoots;                          // Optional MicroSD / external ROM roots
-    bool autoDimBottomInGame = true;
+    bool autoDimBottomInGame = false;
     int autoDimSeconds = 20;
     bool useDuoGamemode = true;
     bool uiHaptics = true;

@@ -198,7 +198,10 @@ RetroidConfig RetroidLibrary::loadConfig() {
         if (!s.isEmpty() && !cfg.extraRomRoots.contains(s))
             cfg.extraRomRoots.append(s);
     }
-    cfg.autoDimBottomInGame = o.value(QStringLiteral("autoDimBottomInGame")).toBool(cfg.autoDimBottomInGame);
+    // v2 default OFF: never inherit legacy autoDimBottomInGame:true
+    cfg.autoDimBottomInGame = o.contains(QStringLiteral("autoDimBottomV2"))
+                                  ? o.value(QStringLiteral("autoDimBottomV2")).toBool(false)
+                                  : false;
     cfg.autoDimSeconds = std::clamp(o.value(QStringLiteral("autoDimSeconds")).toInt(cfg.autoDimSeconds), 5, 300);
     cfg.useDuoGamemode = o.value(QStringLiteral("useDuoGamemode")).toBool(cfg.useDuoGamemode);
     cfg.uiHaptics = o.value(QStringLiteral("uiHaptics")).toBool(cfg.uiHaptics);
@@ -235,6 +238,7 @@ bool RetroidLibrary::saveConfig(const RetroidConfig &cfg) {
             roots.append(r.trimmed());
     }
     o.insert(QStringLiteral("extraRomRoots"), roots);
+    o.insert(QStringLiteral("autoDimBottomV2"), cfg.autoDimBottomInGame);
     o.insert(QStringLiteral("autoDimBottomInGame"), cfg.autoDimBottomInGame);
     o.insert(QStringLiteral("autoDimSeconds"), cfg.autoDimSeconds);
     o.insert(QStringLiteral("useDuoGamemode"), cfg.useDuoGamemode);

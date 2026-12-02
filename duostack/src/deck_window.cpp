@@ -2,6 +2,7 @@
 #include "config.h"
 #include "duo_haptics.h"
 #include "duo_osk.h"
+#include "duo_power.h"
 #include "duo_theme.h"
 #include "jellyfin_client.h"
 #include "mpv_widget.h"
@@ -3685,14 +3686,8 @@ void DeckWindow::restoreBottomBacklight() {
     if (!m_bottomBacklightDimmed)
         return;
     m_bottomBacklightDimmed = false;
-    const int restoreLvl = std::clamp(m_savedBottomBacklight, 30, 255);
-    if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duo-bottom-backlight"))) {
-        QProcess::startDetached(QStringLiteral("sudo"),
-                                {QStringLiteral("-n"),
-                                 QStringLiteral("/usr/local/bin/duo-bottom-backlight"),
-                                 QStringLiteral("set"),
-                                 QString::number(restoreLvl)});
-    }
+    const int restoreLvl = (m_savedBottomBacklight > 30) ? std::clamp(m_savedBottomBacklight, 30, 255) : 255;
+    duoshared::releaseBottomBacklightDim(restoreLvl);
 }
 
 void DeckWindow::updateCinemaDimDetails() {
@@ -3745,22 +3740,16 @@ void DeckWindow::activateCinemaDim() {
     if (m_stage && m_stage->mpvWidget())
         m_dimOverlay->updateStatus(m_stage->mpvWidget()->position(), m_stage->mpvWidget()->duration());
 
-    if (m_cfg.cinemaDimHardwareBacklight && !m_bottomBacklightDimmed &&
-        QFileInfo::exists(QStringLiteral("/sys/class/backlight/serial0-0/brightness")) &&
-        QFileInfo::exists(QStringLiteral("/usr/local/bin/duo-bottom-backlight"))) {
-        QFile bf(QStringLiteral("/sys/class/backlight/serial0-0/brightness"));
-        if (bf.open(QIODevice::ReadOnly)) {
-            bool ok = false;
-            const int cur = QString::fromUtf8(bf.readAll()).trimmed().toInt(&ok);
-            if (ok && cur > 0)
+    if (m_cfg.cinemaDimHardwareBacklight && !m_bottomBacklightDimmed) {
+        const int cur = duoshared::readBottomBacklight();
+        if (cur > 0) {
+            if (cur > 30)
                 m_savedBottomBacklight = cur;
+            else if (m_savedBottomBacklight <= 30)
+                m_savedBottomBacklight = 255;
+            m_bottomBacklightDimmed = true;
+            duoshared::acquireBottomBacklightDim(1);
         }
-        m_bottomBacklightDimmed = true;
-        QProcess::startDetached(QStringLiteral("sudo"),
-                                {QStringLiteral("-n"),
-                                 QStringLiteral("/usr/local/bin/duo-bottom-backlight"),
-                                 QStringLiteral("set"),
-                                 QStringLiteral("1")});
     }
 
     m_dimOverlay->setGeometry(rect());

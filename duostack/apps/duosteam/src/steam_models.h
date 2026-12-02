@@ -748,7 +748,7 @@ struct DuoSteamConfig {
     QString sdLibraryRoot;
     bool useSdForNewInstalls = false;
     QString prefixesRoot;
-    bool autoSleepDarkTrackpad = true;
+    bool autoSleepDarkTrackpad = false;
     int autoSleepSeconds = 20;
     bool hapticsEnabled = true;
     bool useGamemode = true;
@@ -779,6 +779,7 @@ struct DuoSteamConfig {
         o.insert(QStringLiteral("sdLibraryRoot"), sdLibraryRoot);
         o.insert(QStringLiteral("useSdForNewInstalls"), useSdForNewInstalls);
         o.insert(QStringLiteral("prefixesRoot"), prefixesRoot);
+        o.insert(QStringLiteral("autoSleepDeckV2"), autoSleepDarkTrackpad);
         o.insert(QStringLiteral("autoSleepDarkTrackpad"), autoSleepDarkTrackpad);
         o.insert(QStringLiteral("autoSleepSeconds"), autoSleepSeconds);
         o.insert(QStringLiteral("hapticsEnabled"), hapticsEnabled);
@@ -811,7 +812,10 @@ struct DuoSteamConfig {
         c.sdLibraryRoot = o.value(QStringLiteral("sdLibraryRoot")).toString();
         c.useSdForNewInstalls = o.value(QStringLiteral("useSdForNewInstalls")).toBool(false);
         c.prefixesRoot = o.value(QStringLiteral("prefixesRoot")).toString();
-        c.autoSleepDarkTrackpad = o.value(QStringLiteral("autoSleepDarkTrackpad")).toBool(true);
+        // v2 default OFF: never inherit legacy autoSleepDarkTrackpad:true that surprised users every 20s
+        c.autoSleepDarkTrackpad = o.contains(QStringLiteral("autoSleepDeckV2"))
+                                      ? o.value(QStringLiteral("autoSleepDeckV2")).toBool(false)
+                                      : false;
         c.autoSleepSeconds = o.value(QStringLiteral("autoSleepSeconds")).toInt(20);
         c.hapticsEnabled = o.value(QStringLiteral("hapticsEnabled")).toBool(true);
         c.useGamemode = o.value(QStringLiteral("useGamemode")).toBool(true);
