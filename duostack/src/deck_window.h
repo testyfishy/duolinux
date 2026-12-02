@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QPair>
+#include <QSet>
 #include <QSlider>
 #include <QVector>
 #include <QWidget>
@@ -269,6 +270,7 @@ private:
     QPushButton *m_stickyTopBtn = nullptr;
     QPushButton *m_stickyBackBtn = nullptr;
     QLabel *m_stickyTitleLabel = nullptr;
+    QPushButton *m_stickySortBtn = nullptr;
     QPushButton *m_stickySearchBtn = nullptr;
     QPushButton *m_stickyViewBtn = nullptr;
     bool m_headersCollapsed = false;
@@ -309,6 +311,10 @@ private:
     bool m_libLoading = false;
     bool m_libLoadingMore = false;
     int m_libTotalCount = 0;
+    int m_libNextStartIndex = 0;
+    quint64 m_libraryRequestGen = 0;
+    quint64 m_pendingSimilarGen = 0;
+    QSet<QString> m_libItemIds;
     bool m_libUnwatchedOnly = false;
     int m_libFilterMode = 0; // 0=All, 1=Unwatched, 2=Favorites
     int m_libSortMode = 0; // 0=A-Z, 1=Newest, 2=Year
@@ -483,6 +489,10 @@ private:
     void fetchCurrentLibraryLevel();
     void setLibraryLoading(bool loading, const QString &label = {});
     void updateLibraryFilterButtons();
+    void cycleLibrarySortMode();
+    static QString sortModeButtonText(int sortMode);
+    static QString includeTypesForLibraryView(const LibraryView &v);
+    static QVector<MediaItem> deduplicateItems(const QVector<MediaItem> &items, QSet<QString> *seenIds = nullptr);
     void recordLocalPlaybackPosition(const QString &itemId, double posSec, double durSec);
     void applyLocalResumeOverlay(QVector<MediaItem> &items) const;
     void refreshItemRowLabel(QListWidget *list, const QVector<MediaItem> &items, const QString &itemId);

@@ -38,7 +38,12 @@ struct ThemePalette {
     QString listItemHover;
     QString tabBg;
     QString tabSelectedBg;
+    QString scrollTrack;
+    QString scrollTrackBorder;
     QString scrollHandle;
+    QString scrollHandleBorder;
+    QString scrollHandleHover;
+    QString scrollHandlePressed;
     QString stageWelcomeEnd;
     QString stagePosterBg;
 };
@@ -73,7 +78,12 @@ ThemePalette paletteFor(ThemeMode mode) {
             /* listItemHover */ QStringLiteral("#101018"),
             /* tabBg */ QStringLiteral("#0A0A0F"),
             /* tabSelectedBg */ QStringLiteral("#0E1D2F"),
-            /* scrollHandle */ QStringLiteral("#2B2B3D"),
+            /* scrollTrack */ QStringLiteral("#161E2B"),
+            /* scrollTrackBorder */ QStringLiteral("#2A3A52"),
+            /* scrollHandle */ QStringLiteral("#38BDF8"),
+            /* scrollHandleBorder */ QStringLiteral("#BAE6FD"),
+            /* scrollHandleHover */ QStringLiteral("#7DD3FC"),
+            /* scrollHandlePressed */ QStringLiteral("#E0F2FE"),
             /* stageWelcomeEnd */ QStringLiteral("#000000"),
             /* stagePosterBg */ QStringLiteral("#0A0A0F"),
         };
@@ -107,7 +117,12 @@ ThemePalette paletteFor(ThemeMode mode) {
         /* listItemHover */ QStringLiteral("#182130"),
         /* tabBg */ QStringLiteral("#151C28"),
         /* tabSelectedBg */ QStringLiteral("#1C2738"),
-        /* scrollHandle */ QStringLiteral("#334155"),
+        /* scrollTrack */ QStringLiteral("#182232"),
+        /* scrollTrackBorder */ QStringLiteral("#334155"),
+        /* scrollHandle */ QStringLiteral("#38BDF8"),
+        /* scrollHandleBorder */ QStringLiteral("#BAE6FD"),
+        /* scrollHandleHover */ QStringLiteral("#7DD3FC"),
+        /* scrollHandlePressed */ QStringLiteral("#E0F2FE"),
         /* stageWelcomeEnd */ QStringLiteral("#111927"),
         /* stagePosterBg */ QStringLiteral("#151C28"),
     };
@@ -188,7 +203,7 @@ QString deckStyleSheet(ThemeMode mode) {
         "QListWidget::item { padding: 6px 10px; min-height: 40px; border-radius: 8px; margin: 1px 0; font-size: 13px; }\n"
         "QListWidget[viewDensity=\"compact\"]::item { padding: 5px 10px; min-height: 42px; border-radius: 7px; margin: 1px 0; font-size: 13px; }\n"
         "QListWidget[viewDensity=\"list\"]::item { padding: 7px 10px; min-height: 60px; border-radius: 8px; margin: 2px 0; font-size: 13px; }\n"
-        "QListWidget[viewDensity=\"cards\"]::item { padding: 6px 6px; border-radius: 10px; margin: 2px; font-size: 12px; }\n"
+        "QListWidget[viewDensity=\"cards\"]::item { padding: 4px 4px; border-radius: 9px; margin: 2px; font-size: 12px; }\n"
         "QListWidget#MusicTrackList::item { padding: 6px 10px; min-height: 38px; border-radius: 8px; margin: 2px 0; font-size: 13px; }\n"
         "QListWidget#MusicLyricsList::item { padding: 7px 14px; min-height: 34px; border-radius: 8px; margin: 2px 0; font-size: 15px; color: %11; }\n"
         "QListWidget#MusicLyricsList::item:selected { background-color: %4; color: %6; font-weight: 800; border: 1px solid %6; }\n"
@@ -213,16 +228,20 @@ QString deckStyleSheet(ThemeMode mode) {
         "QTabWidget::pane { border: 1px solid %2; border-radius: 10px; background-color: %9; }\n"
         "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 170px; min-height: 28px; padding: 6px 10px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 14px; font-weight: 700; }\n"
         "QTabBar::tab:selected { background-color: %12; color: %6; border-bottom: 2px solid %6; }\n"
-        "QScrollArea { background-color: %9; border: none; }\n"
-        "QScrollBar:vertical { background: %9; width: 28px; margin: 3px; border-radius: 11px; }\n"
-        "QScrollBar::handle:vertical { background: %13; min-height: 64px; border-radius: 9px; border: 2px solid %9; }\n"
-        "QScrollBar::handle:vertical:hover { background: %8; }\n"
-        "QScrollBar::handle:vertical:pressed { background: %6; }\n"
+        "QScrollArea { background-color: %9; border: none; }\n")
+        .arg(p.listBg, p.borderSoft, p.listItemHover, p.checkedBg, p.text, p.accent,
+             p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg);
+
+    qss += QStringLiteral(
+        "QScrollBar:vertical { background: %1; border: 1px solid %2; width: 28px; margin: 3px; border-radius: 11px; }\n"
+        "QScrollBar::handle:vertical { background: %3; min-height: 64px; border-radius: 9px; border: 2px solid %4; }\n"
+        "QScrollBar::handle:vertical:hover { background: %5; border: 2px solid #E0F2FE; }\n"
+        "QScrollBar::handle:vertical:pressed { background: %6; border: 2px solid #FFFFFF; }\n"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }\n"
         "QScrollBar:horizontal { height: 0px; width: 0px; }\n")
-        .arg(p.listBg, p.borderSoft, p.listItemHover, p.checkedBg, p.text, p.accent,
-             p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg, p.scrollHandle);
+        .arg(p.scrollTrack, p.scrollTrackBorder, p.scrollHandle, p.scrollHandleBorder,
+             p.scrollHandleHover, p.scrollHandlePressed);
 
     return qss;
 }

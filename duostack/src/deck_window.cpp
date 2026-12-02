@@ -69,8 +69,10 @@ constexpr int kListThumbW = 46;
 constexpr int kListThumbH = 66;
 constexpr int kCompactThumbW = 32;
 constexpr int kCompactThumbH = 44;
-constexpr int kCardThumbW = 148;
-constexpr int kCardThumbH = 152;
+constexpr int kCardThumbW = 104;
+constexpr int kCardThumbH = 130;
+constexpr int kCardGridW = 142;
+constexpr int kCardGridH = 186;
 
 QString normalizeViewMode(const QString &mode) {
     if (mode == QLatin1String("cards") || mode == QLatin1String("list") || mode == QLatin1String("compact"))
@@ -111,7 +113,7 @@ QSize thumbSizeForMode(const QString &mode) {
 }
 
 int requestWidthForMode(const QString &mode) {
-    return (mode == QLatin1String("cards")) ? 240 : 160;
+    return (mode == QLatin1String("cards")) ? 200 : 160;
 }
 
 void configureTouchScroller(QWidget *viewport) {
@@ -1261,6 +1263,11 @@ QWidget *DeckWindow::createBrowsePage() {
     m_stickyTitleLabel->setObjectName(QStringLiteral("SectionHeading"));
     m_stickyTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
+    m_stickySortBtn = new QPushButton(sortModeButtonText(m_libSortMode), m_stickyBar);
+    m_stickySortBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_stickySortBtn->setToolTip(QStringLiteral("Cycle sort order: A–Z, Newest, Year"));
+    connect(m_stickySortBtn, &QPushButton::clicked, this, &DeckWindow::cycleLibrarySortMode);
+
     m_stickySearchBtn = new QPushButton(QStringLiteral("🔍"), m_stickyBar);
     m_stickySearchBtn->setObjectName(QStringLiteral("CompactPill"));
     m_stickySearchBtn->setMinimumWidth(42);
@@ -1279,6 +1286,7 @@ QWidget *DeckWindow::createBrowsePage() {
     stickyLay->addWidget(m_stickyTopBtn);
     stickyLay->addWidget(m_stickyBackBtn);
     stickyLay->addWidget(m_stickyTitleLabel, 1);
+    stickyLay->addWidget(m_stickySortBtn);
     stickyLay->addWidget(m_stickySearchBtn);
     stickyLay->addWidget(m_stickyViewBtn);
     m_stickyBar->hide();
@@ -1466,16 +1474,11 @@ QWidget *DeckWindow::createBrowsePage() {
         fetchCurrentLibraryLevel();
     });
 
-    m_libSortBtn = new QPushButton(QStringLiteral("A–Z"), m_libHeaderWidget);
+    m_libSortBtn = new QPushButton(sortModeButtonText(m_libSortMode), m_libHeaderWidget);
     m_libSortBtn->setObjectName(QStringLiteral("CompactPill"));
+    m_libSortBtn->setMinimumWidth(92);
     m_libSortBtn->setToolTip(QStringLiteral("Cycle sort order: A–Z, Newest, Year"));
-    connect(m_libSortBtn, &QPushButton::clicked, this, [this]() {
-        m_libSortMode = (m_libSortMode + 1) % 3;
-        updateLibraryFilterButtons();
-        if (m_libSortMode != 0 && m_alphaOverlay)
-            m_alphaOverlay->hideImmediate();
-        fetchCurrentLibraryLevel();
-    });
+    connect(m_libSortBtn, &QPushButton::clicked, this, &DeckWindow::cycleLibrarySortMode);
 
     m_libSearchToggleBtn = new QPushButton(QStringLiteral("🔍"), m_libHeaderWidget);
     m_libSearchToggleBtn->setCheckable(true);
@@ -1561,7 +1564,8 @@ QWidget *DeckWindow::createBrowsePage() {
     m_alphaOverlay = new AlphabetScrollOverlay(m_libList);
     if (QScrollBar *libVsb = m_libList->verticalScrollBar()) {
         connect(libVsb, &QScrollBar::valueChanged, this, [this, libVsb]() {
-            if (!m_libLoading && !m_libLoadingMore && m_libItems.size() < m_libTotalCount &&
+            const int fetched = std::max(m_libNextStartIndex, static_cast<int>(m_libItems.size()));
+            if (!m_libLoading && !m_libLoadingMore && fetched < m_libTotalCount &&
                 libVsb->maximum() > 0 && libVsb->value() >= static_cast<int>(libVsb->maximum() * 0.85)) {
                 fetchNextLibraryPage();
             }
@@ -2038,6 +2042,12 @@ QWidget *DeckWindow::createBrowsePage() {
         m_nextUpItems.clear();
         m_latestItems.clear();
         m_libItems.clear();
+        m_libItemIds.clear();
+        m_libNextStartIndex = 0;
+        m_libTotalCount = 0;
+        m_libLoadingMore = false;
+        ++m_libraryRequestGen;
+        m_pendingSimilarGen = 0;
         m_episodeQueue.clear();
         m_thumbTargets.clear();
 
@@ -2192,6 +2202,7 @@ QWidget *DeckWindow::createBrowsePage() {
         if (!m_hasSelectedItem || !m_client || m_selectedItem.id.isEmpty())
             return;
         m_pendingSimilarTitle = m_selectedItem.name;
+        m_pendingSimilarGen = ++m_libraryRequestGen;
         switchBrowseTab(1);
         setLibraryLoading(true, QStringLiteral("Similar to %1").arg(m_selectedItem.name));
         m_client->fetchSimilar(m_selectedItem.id, 24);
@@ -3050,9 +3061,9 @@ void DeckWindow::applyViewModeToList(QListWidget *list) {
         list->setWrapping(true);
         list->setWordWrap(true);
         list->setUniformItemSizes(true);
-        list->setSpacing(6);
+        list->setSpacing(4);
         list->setIconSize(QSize(kCardThumbW, kCardThumbH));
-        list->setGridSize(QSize(176, 238));
+        list->setGridSize(QSize(kCardGridW, kCardGridH));
         list->setTextElideMode(Qt::ElideRight);
     } else if (mode == QLatin1String("list")) {
         list->setViewMode(QListView::ListMode);
@@ -3202,11 +3213,17 @@ void DeckWindow::updateStickyBar() {
                                                       : QStringLiteral("Home · Recently Added"));
         m_stickyTitleLabel->setText(sec);
         m_stickyBackBtn->hide();
+        if (m_stickySortBtn)
+            m_stickySortBtn->hide();
         m_stickySearchBtn->hide();
     } else if (bIdx == 1) {
         m_stickyTitleLabel->setText(m_libBreadcrumbLabel ? m_libBreadcrumbLabel->text() : QStringLiteral("Libraries"));
         const bool canBack = m_libBackBtn && m_libBackBtn->isEnabled();
         m_stickyBackBtn->setVisible(canBack);
+        if (m_stickySortBtn) {
+            m_stickySortBtn->setText(sortModeButtonText(m_libSortMode));
+            m_stickySortBtn->show();
+        }
         m_stickySearchBtn->show();
     }
     if (m_stickyViewBtn)
@@ -3303,6 +3320,53 @@ void DeckWindow::updateLibraryAlphabetBadge() {
     m_alphaOverlay->showLetter(letter, posText, ratio, sb->isSliderDown());
 }
 
+QString DeckWindow::sortModeButtonText(int sortMode) {
+    if (sortMode == 1)
+        return QStringLiteral("Sort: Newest");
+    if (sortMode == 2)
+        return QStringLiteral("Sort: Year");
+    return QStringLiteral("Sort: A–Z");
+}
+
+QString DeckWindow::includeTypesForLibraryView(const LibraryView &v) {
+    const QString ct = v.collectionType.trimmed().toLower();
+    if (ct == QLatin1String("movies"))
+        return QStringLiteral("Movie");
+    if (ct == QLatin1String("tvshows"))
+        return QStringLiteral("Series");
+    if (ct == QLatin1String("musicvideos"))
+        return QStringLiteral("MusicVideo");
+    if (ct == QLatin1String("boxsets"))
+        return QStringLiteral("BoxSet");
+    if (ct == QLatin1String("playlists"))
+        return QStringLiteral("Playlist");
+    return QString();
+}
+
+QVector<MediaItem> DeckWindow::deduplicateItems(const QVector<MediaItem> &items, QSet<QString> *seenIds) {
+    QSet<QString> localSeen;
+    QSet<QString> &seen = seenIds ? *seenIds : localSeen;
+    QVector<MediaItem> out;
+    out.reserve(items.size());
+    for (const auto &it : items) {
+        if (!it.id.isEmpty()) {
+            if (seen.contains(it.id))
+                continue;
+            seen.insert(it.id);
+        }
+        out.append(it);
+    }
+    return out;
+}
+
+void DeckWindow::cycleLibrarySortMode() {
+    m_libSortMode = (m_libSortMode + 1) % 3;
+    updateLibraryFilterButtons();
+    if (m_libSortMode != 0 && m_alphaOverlay)
+        m_alphaOverlay->hideImmediate();
+    fetchCurrentLibraryLevel();
+}
+
 void DeckWindow::updateLibraryFilterButtons() {
     if (m_libFilterBtn) {
         m_libFilterBtn->setChecked(m_libFilterMode != 0);
@@ -3313,14 +3377,11 @@ void DeckWindow::updateLibraryFilterButtons() {
         else
             m_libFilterBtn->setText(QStringLiteral("All"));
     }
-    if (m_libSortBtn) {
-        if (m_libSortMode == 1)
-            m_libSortBtn->setText(QStringLiteral("Newest"));
-        else if (m_libSortMode == 2)
-            m_libSortBtn->setText(QStringLiteral("Year"));
-        else
-            m_libSortBtn->setText(QStringLiteral("A–Z"));
-    }
+    const QString sortLabel = sortModeButtonText(m_libSortMode);
+    if (m_libSortBtn)
+        m_libSortBtn->setText(sortLabel);
+    if (m_stickySortBtn)
+        m_stickySortBtn->setText(sortLabel);
 }
 
 void DeckWindow::setLibraryLoading(bool loading, const QString &label) {
@@ -3334,7 +3395,9 @@ void DeckWindow::setLibraryLoading(bool loading, const QString &label) {
 void DeckWindow::fetchCurrentLibraryLevel() {
     if (!m_client)
         return;
+    const quint64 gen = ++m_libraryRequestGen;
     m_libTotalCount = 0;
+    m_libNextStartIndex = 0;
     m_libLoadingMore = false;
     QString filters;
     if (m_libFilterMode == 1)
@@ -3357,9 +3420,9 @@ void DeckWindow::fetchCurrentLibraryLevel() {
                                     : m_activeLibrary.id;
         const QString types = isMusicView(m_activeLibrary)
                                   ? QStringLiteral("MusicArtist,MusicAlbum,Audio,Playlist")
-                                  : QString();
+                                  : includeTypesForLibraryView(m_activeLibrary);
         setLibraryLoading(true);
-        m_client->fetchItems(QStringLiteral("lib"), scopeId, types, m_activeLibSearchTerm, 0, 100,
+        m_client->fetchItems(QStringLiteral("lib:%1").arg(gen), scopeId, types, m_activeLibSearchTerm, 0, 100,
                              sortBy, sortOrder, filters);
         return;
     }
@@ -3368,6 +3431,7 @@ void DeckWindow::fetchCurrentLibraryLevel() {
         return;
     const auto &top = m_browsePath.last();
     if (top.includeTypes == QLatin1String("__similar__")) {
+        m_pendingSimilarGen = gen;
         setLibraryLoading(true, top.title);
         m_client->fetchSimilar(top.parentId, 24);
         return;
@@ -3375,7 +3439,7 @@ void DeckWindow::fetchCurrentLibraryLevel() {
     // Preserve natural season/episode order when browsing inside a Series/Season
     const bool insideDrilldown = (m_browsePath.size() > 1);
     setLibraryLoading(true, top.title);
-    m_client->fetchItems(QStringLiteral("lib"),
+    m_client->fetchItems(QStringLiteral("lib:%1").arg(gen),
                          top.parentId,
                          top.includeTypes,
                          QString(),
@@ -3387,7 +3451,8 @@ void DeckWindow::fetchCurrentLibraryLevel() {
 }
 
 void DeckWindow::fetchNextLibraryPage() {
-    if (!m_client || m_libLoading || m_libLoadingMore || m_libItems.size() >= m_libTotalCount)
+    const int nextStart = std::max(m_libNextStartIndex, static_cast<int>(m_libItems.size()));
+    if (!m_client || m_libLoading || m_libLoadingMore || nextStart >= m_libTotalCount)
         return;
     if (!m_activeLibSearchTerm.isEmpty() || m_browsePath.isEmpty())
         return;
@@ -3411,11 +3476,11 @@ void DeckWindow::fetchNextLibraryPage() {
     }
     const bool insideDrilldown = (m_browsePath.size() > 1);
     m_libLoadingMore = true;
-    m_client->fetchItems(QStringLiteral("lib-more"),
+    m_client->fetchItems(QStringLiteral("lib-more:%1").arg(m_libraryRequestGen),
                          top.parentId,
                          top.includeTypes,
                          QString(),
-                         m_libItems.size(),
+                         nextStart,
                          250,
                          insideDrilldown ? QStringLiteral("SortName") : sortBy,
                          insideDrilldown ? QStringLiteral("Ascending") : sortOrder,
@@ -3446,7 +3511,7 @@ void DeckWindow::selectLibraryView(const LibraryView &v) {
         return;
     }
 
-    m_browsePath = {{v.name, v.id, QString()}};
+    m_browsePath = {{v.name, v.id, includeTypesForLibraryView(v)}};
     m_libBreadcrumbLabel->setText(v.name);
     m_libBackBtn->setEnabled(false);
     updateStickyBar();
@@ -3862,7 +3927,7 @@ void DeckWindow::onResumeLoaded(bool ok, const QVector<MediaItem> &items, const 
     Q_UNUSED(error);
     if (!ok)
         return;
-    m_resumeItems = items;
+    m_resumeItems = deduplicateItems(items);
     if (m_pendingHomeRefreshAfterStop)
         applyLocalResumeOverlay(m_resumeItems);
     if (m_homeSection == 0)
@@ -3875,7 +3940,7 @@ void DeckWindow::onNextUpLoaded(bool ok, const QVector<MediaItem> &items, const 
     Q_UNUSED(error);
     if (!ok)
         return;
-    m_nextUpItems = items;
+    m_nextUpItems = deduplicateItems(items);
     if (m_pendingHomeRefreshAfterStop)
         applyLocalResumeOverlay(m_nextUpItems);
     if (m_homeSection == 1)
@@ -3886,7 +3951,7 @@ void DeckWindow::onLatestLoaded(bool ok, const QVector<MediaItem> &items, const 
     Q_UNUSED(error);
     if (!ok)
         return;
-    m_latestItems = items;
+    m_latestItems = deduplicateItems(items);
     if (m_pendingHomeRefreshAfterStop)
         applyLocalResumeOverlay(m_latestItems);
     if (m_homeSection == 2)
@@ -3900,9 +3965,26 @@ void DeckWindow::onItemsLoaded(const QString &contextKey,
                                const QVector<MediaItem> &items,
                                int totalCount,
                                const QString &error) {
-    Q_UNUSED(totalCount);
     Q_UNUSED(error);
-    if (contextKey == QLatin1String("lib")) {
+    const bool isLibInit = (contextKey == QLatin1String("lib")) ||
+                           contextKey.startsWith(QLatin1String("lib:"));
+    const bool isLibMore = (contextKey == QLatin1String("lib-more")) ||
+                           contextKey.startsWith(QLatin1String("lib-more:"));
+
+    if (isLibInit && contextKey.startsWith(QLatin1String("lib:"))) {
+        bool genOk = false;
+        const quint64 gen = contextKey.mid(4).toULongLong(&genOk);
+        if (!genOk || gen != m_libraryRequestGen)
+            return; // Drop stale in-flight library response
+    }
+    if (isLibMore && contextKey.startsWith(QLatin1String("lib-more:"))) {
+        bool genOk = false;
+        const quint64 gen = contextKey.mid(9).toULongLong(&genOk);
+        if (!genOk || gen != m_libraryRequestGen)
+            return; // Drop stale in-flight pagination response
+    }
+
+    if (isLibInit) {
         setLibraryLoading(false);
         if (!m_activeLibSearchTerm.isEmpty()) {
             const QString scopeName = m_activeLibrary.name.isEmpty() ? QStringLiteral("Library") : m_activeLibrary.name;
@@ -3915,35 +3997,44 @@ void DeckWindow::onItemsLoaded(const QString &contextKey,
         }
         updateStickyBar();
     }
-    if (!ok)
-        return;
-
-    if (contextKey == QLatin1String("lib-more")) {
-        m_libLoadingMore = false;
-        if (!ok || items.isEmpty())
-            return;
-        const int startRow = m_libItems.size();
-        QVector<MediaItem> page = items;
-        applyLocalResumeOverlay(page);
-        for (const auto &it : page)
-            m_libItems.append(it);
-        if (totalCount > m_libTotalCount)
-            m_libTotalCount = totalCount;
-        appendItemList(m_libList, page, startRow);
+    if (!ok) {
+        if (isLibMore)
+            m_libLoadingMore = false;
         return;
     }
 
-    if (contextKey == QLatin1String("lib")) {
-        m_libItems = items;
-        m_libTotalCount = std::max(totalCount, static_cast<int>(items.size()));
+    if (isLibMore) {
+        m_libLoadingMore = false;
+        if (items.isEmpty())
+            return;
+        m_libNextStartIndex = std::max(m_libNextStartIndex, static_cast<int>(m_libItems.size())) + items.size();
+        if (totalCount > m_libTotalCount)
+            m_libTotalCount = totalCount;
+        QVector<MediaItem> uniquePage = deduplicateItems(items, &m_libItemIds);
+        if (uniquePage.isEmpty())
+            return;
+        const int startRow = m_libItems.size();
+        applyLocalResumeOverlay(uniquePage);
+        for (const auto &it : uniquePage)
+            m_libItems.append(it);
+        appendItemList(m_libList, uniquePage, startRow);
+        return;
+    }
+
+    if (isLibInit) {
+        m_libItemIds.clear();
+        m_libItems = deduplicateItems(items, &m_libItemIds);
+        m_libNextStartIndex = items.size();
+        m_libTotalCount = std::max(totalCount, m_libNextStartIndex);
         m_libLoadingMore = false;
         applyLocalResumeOverlay(m_libItems);
         populateItemList(m_libList, m_libItems);
         syncOskUiState();
     } else if (contextKey == QLatin1String("music-stage")) {
+        const QVector<MediaItem> dedup = deduplicateItems(items);
         QVector<MediaItem> tracks;
-        tracks.reserve(items.size());
-        for (const auto &it : items) {
+        tracks.reserve(dedup.size());
+        for (const auto &it : dedup) {
             if (it.type == QLatin1String("Audio") || !it.canBrowseChildren())
                 tracks.append(it);
         }
@@ -3964,7 +4055,7 @@ void DeckWindow::onItemsLoaded(const QString &contextKey,
             }
         }
     } else if (contextKey == QLatin1String("queue")) {
-        m_episodeQueue = items;
+        m_episodeQueue = deduplicateItems(items);
         m_queueList->clear();
         for (int i = 0; i < m_episodeQueue.size(); ++i) {
             const auto &ep = m_episodeQueue[i];
@@ -4025,8 +4116,10 @@ void DeckWindow::populateItemList(QListWidget *list, const QVector<MediaItem> &i
             label = line2.isEmpty() ? line1 : (line1 + QLatin1Char('\n') + line2);
         }
         auto *rowItem = new QListWidgetItem(fallback, label);
-        if (mode == QLatin1String("cards"))
+        if (mode == QLatin1String("cards")) {
             rowItem->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
+            rowItem->setSizeHint(QSize(kCardGridW - 8, kCardGridH - 8));
+        }
         list->addItem(rowItem);
 
         const QString posterId = item.posterTargetId();
@@ -4060,8 +4153,10 @@ void DeckWindow::appendItemList(QListWidget *list, const QVector<MediaItem> &ite
             label = line2.isEmpty() ? line1 : (line1 + QLatin1Char('\n') + line2);
         }
         auto *rowItem = new QListWidgetItem(fallback, label);
-        if (mode == QLatin1String("cards"))
+        if (mode == QLatin1String("cards")) {
             rowItem->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
+            rowItem->setSizeHint(QSize(kCardGridW - 8, kCardGridH - 8));
+        }
         list->addItem(rowItem);
 
         const QString posterId = item.posterTargetId();
@@ -4531,6 +4626,8 @@ void DeckWindow::onSimilarItemsLoaded(const QString &seedItemId,
                                       const QVector<MediaItem> &items,
                                       const QString &error) {
     Q_UNUSED(error);
+    if (m_pendingSimilarGen != 0 && m_pendingSimilarGen != m_libraryRequestGen)
+        return; // Drop stale similar items response
     setLibraryLoading(false);
     if (!ok)
         return;
@@ -4547,8 +4644,10 @@ void DeckWindow::onSimilarItemsLoaded(const QString &seedItemId,
     m_libBackBtn->setEnabled(m_browsePath.size() > 1);
     updateStickyBar();
 
-    m_libItems = items;
-    m_libTotalCount = items.size();
+    m_libItemIds.clear();
+    m_libItems = deduplicateItems(items, &m_libItemIds);
+    m_libNextStartIndex = items.size();
+    m_libTotalCount = m_libItems.size();
     m_libLoadingMore = false;
     populateItemList(m_libList, m_libItems);
     if (!m_libItems.isEmpty())

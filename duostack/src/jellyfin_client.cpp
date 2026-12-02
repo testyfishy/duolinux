@@ -527,10 +527,17 @@ void JellyfinClient::fetchItems(const QString &contextKey,
         }
     } else if (!includeItemTypes.isEmpty()) {
         q.addQueryItem(QStringLiteral("IncludeItemTypes"), includeItemTypes);
-        if (includeItemTypes == QLatin1String("Playlist") ||
+        if (includeItemTypes == QLatin1String("Movie") ||
+            includeItemTypes == QLatin1String("Series") ||
+            includeItemTypes == QLatin1String("MusicVideo") ||
+            includeItemTypes == QLatin1String("BoxSet") ||
+            includeItemTypes == QLatin1String("Playlist") ||
             includeItemTypes == QLatin1String("MusicAlbum") ||
             includeItemTypes == QLatin1String("MusicArtist")) {
             q.addQueryItem(QStringLiteral("Recursive"), QStringLiteral("true"));
+        }
+        if (includeItemTypes == QLatin1String("Movie")) {
+            q.addQueryItem(QStringLiteral("CollapseBoxSetItems"), QStringLiteral("false"));
         }
     }
 
@@ -1245,9 +1252,18 @@ MediaItem JellyfinClient::parseItem(const QJsonObject &obj) {
 QVector<MediaItem> JellyfinClient::parseItemArray(const QJsonArray &arr) {
     QVector<MediaItem> out;
     out.reserve(arr.size());
+    QSet<QString> seenIds;
+    seenIds.reserve(arr.size());
     for (const auto &v : arr) {
-        if (v.isObject())
-            out.append(parseItem(v.toObject()));
+        if (!v.isObject())
+            continue;
+        MediaItem item = parseItem(v.toObject());
+        if (!item.id.isEmpty()) {
+            if (seenIds.contains(item.id))
+                continue;
+            seenIds.insert(item.id);
+        }
+        out.append(std::move(item));
     }
     return out;
 }

@@ -226,6 +226,7 @@ class ServerState:
                 "Type": "Series",
                 "ParentId": "view-tv",
                 "ProductionYear": 2026,
+                "DateCreated": "2026-01-15T12:00:00Z",
                 "ChildCount": 1,
                 "IsFolder": True,
                 "OfficialRating": "TV-PG",
@@ -234,6 +235,23 @@ class ServerState:
                 "Genres": ["Tech", "Documentary"],
                 "ImageTags": {"Primary": "p-ser1"},
                 "BackdropImageTags": ["bd-ser1"],
+                "UserData": {"PlaybackPositionTicks": 0, "Played": False},
+            },
+            "ser-2": {
+                "Id": "ser-2",
+                "Name": "Zephyr Academy",
+                "Type": "Series",
+                "ParentId": "view-tv",
+                "ProductionYear": 2027,
+                "DateCreated": "2027-03-20T12:00:00Z",
+                "ChildCount": 1,
+                "IsFolder": True,
+                "OfficialRating": "TV-14",
+                "CommunityRating": 8.8,
+                "Overview": "Second series entry used to validate live Sort cycling (A-Z, Newest, Year).",
+                "Genres": ["Sci-Fi", "Anime"],
+                "ImageTags": {"Primary": "p-ser2"},
+                "BackdropImageTags": ["bd-ser2"],
                 "UserData": {"PlaybackPositionTicks": 0, "Played": False},
             },
             "sea-1": {
@@ -623,7 +641,9 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
             inc_types_raw = (query.get("IncludeItemTypes") or [""])[0]
             inc_types = {t.strip() for t in inc_types_raw.split(",") if t.strip()}
             sort_by = (query.get("SortBy") or [""])[0]
+            sort_order = (query.get("SortOrder") or ["Ascending"])[0]
             filters = (query.get("Filters") or [""])[0]
+            recursive = (query.get("Recursive") or [""])[0].lower() == "true"
             start_index = int((query.get("StartIndex") or ["0"])[0] or "0")
             limit = int((query.get("Limit") or ["250"])[0] or "250")
             with st.lock:
@@ -633,6 +653,10 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
                     st.audit["last_filters"] = filters
                 if start_index > 0:
                     st.audit["paginated_start_index"] = start_index
+                if inc_types_raw:
+                    st.audit["last_include_types"] = inc_types_raw
+                if recursive:
+                    st.audit["recursive_queries"] = int(st.audit.get("recursive_queries", 0)) + 1
             if search:
                 with st.lock:
                     st.audit["search_terms"].append(search)
@@ -655,6 +679,13 @@ class MockJellyfinHandler(http.server.BaseHTTPRequestHandler):
                 and ("IsUnplayed" not in filters or not it.get("UserData", {}).get("Played", False))
                 and ("IsFavorite" not in filters or bool(it.get("UserData", {}).get("IsFavorite", False)))
             ]
+            reverse = (sort_order.lower() == "descending")
+            if "DateCreated" in sort_by:
+                matched.sort(key=lambda it: (it.get("DateCreated", ""), it.get("Name", "").lower()), reverse=reverse)
+            elif "ProductionYear" in sort_by:
+                matched.sort(key=lambda it: (int(it.get("ProductionYear") or 0), it.get("Name", "").lower()), reverse=reverse)
+            elif "SortName" in sort_by:
+                matched.sort(key=lambda it: (int(it.get("ParentIndexNumber") or 0), int(it.get("IndexNumber") or 0), it.get("Name", "").lower()), reverse=reverse)
             self._send_json(200, {"TotalRecordCount": len(matched), "Items": matched[:limit]})
             return
 

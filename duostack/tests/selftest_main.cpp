@@ -26,10 +26,12 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QScroller>
 #include <QScrollerProperties>
+#include <QSet>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyleFactory>
@@ -606,14 +608,14 @@ public:
                          deck.m_libItems[0].id == QLatin1String("mov-1");
               }));
         deck.m_libSortBtn->click();
-        check("Library Sort cycles A-Z -> Newest and suppresses A-Z alphabet badge",
+        check("Library Sort cycles Sort: A–Z -> Sort: Newest and suppresses A-Z alphabet badge",
               waitUntil([&]() {
                   return deck.m_libSortMode == 1 &&
-                         deck.m_libSortBtn->text() == QLatin1String("Newest") &&
+                         deck.m_libSortBtn->text() == QStringLiteral("Sort: Newest") &&
                          !deck.m_libLoading;
               }));
         deck.m_libSortBtn->click();
-        waitUntil([&]() { return deck.m_libSortMode == 2 && !deck.m_libLoading; });
+        waitUntil([&]() { return deck.m_libSortMode == 2 && deck.m_libSortBtn->text() == QStringLiteral("Sort: Year") && !deck.m_libLoading; });
         deck.m_libSortBtn->click(); // back to A-Z
         deck.m_libFilterBtn->click(); // back to All (state 2 -> 0)
         waitUntil([&]() { return deck.m_libSortMode == 0 && deck.m_libFilterMode == 0 && !deck.m_libUnwatchedOnly && !deck.m_libLoading; });
@@ -624,6 +626,48 @@ public:
             deck.m_favItemBtn->click();
             waitUntil([&]() { return !deck.m_libItems[0].isFavorite; });
         }
+
+        // Verify Compact view displays visible top Sort button with zero clipping & actually reorders items!
+        deck.m_libViewButtons[1]->click(); // TV Shows (ser-1 "Duo Chronicles" 2026 + ser-2 "Zephyr Academy" 2027)
+        check("Compact view displays visible top Sort: A–Z button inside 800x520 without clipping",
+              waitUntil([&]() {
+                  return !deck.m_libLoading &&
+                         deck.m_cfg.libraryViewMode == QLatin1String("compact") &&
+                         deck.m_libSortBtn->isVisible() &&
+                         deck.m_libSortBtn->text() == QStringLiteral("Sort: A–Z") &&
+                         deck.m_libSortBtn->mapTo(&deck, QPoint(deck.m_libSortBtn->width(), 0)).x() <= deck.width() &&
+                         deck.m_libItems.size() == 2 &&
+                         deck.m_libItems[0].id == QLatin1String("ser-1");
+              }));
+        deck.m_libSortBtn->click(); // Sort: Newest -> ser-2 (2027) jumps ahead of ser-1 (2026)
+        check("Clicking top Sort button in Compact view switches to Sort: Newest and reorders items",
+              waitUntil([&]() {
+                  return !deck.m_libLoading &&
+                         deck.m_libSortBtn->text() == QStringLiteral("Sort: Newest") &&
+                         deck.m_libItems.size() == 2 &&
+                         deck.m_libItems[0].id == QLatin1String("ser-2") &&
+                         deck.m_libItems[1].id == QLatin1String("ser-1");
+              }));
+        deck.m_libSortBtn->click(); // Sort: Year -> 2027 before 2026
+        check("Sort: Year orders newer production year first",
+              waitUntil([&]() {
+                  return !deck.m_libLoading &&
+                         deck.m_libSortBtn->text() == QStringLiteral("Sort: Year") &&
+                         deck.m_libItems.size() == 2 &&
+                         deck.m_libItems[0].id == QLatin1String("ser-2");
+              }));
+        deck.m_libSortBtn->click(); // Back to Sort: A–Z
+        waitUntil([&]() {
+            return !deck.m_libLoading &&
+                   deck.m_libSortBtn->text() == QStringLiteral("Sort: A–Z") &&
+                   deck.m_libItems.size() == 2 &&
+                   deck.m_libItems[0].id == QLatin1String("ser-1");
+        });
+        // Switch back to Movies for Similar & Pagination checks
+        deck.m_libViewButtons[0]->click();
+        waitUntil([&]() { return !deck.m_libLoading && deck.m_libItems.size() == 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
+        deck.m_libList->setCurrentRow(0);
+        waitUntil([&]() { return deck.m_hasSelectedItem && deck.m_selectedItem.id == QLatin1String("mov-1"); });
 
         // Test "More Like This" (Similar Items) drill-down + Back button
         deck.m_similarItemBtn->click();
@@ -652,23 +696,190 @@ public:
                          deck.m_libItems[0].id == QLatin1String("mov-1") &&
                          deck.m_libItems[1].id == QLatin1String("ep-2");
               }));
+
+        // Test Strict Deduplication & Request Generation Guard against stale concurrent fetches + overlapping pagination
+        {
+            const quint64 activeGen = deck.m_libraryRequestGen;
+            MediaItem staleItem;
+            staleItem.id = QStringLiteral("stale-999");
+            staleItem.name = QStringLiteral("Stale Library Item");
+            staleItem.type = QStringLiteral("Movie");
+
+            // Stale page 1 and stale page 2+ replies from earlier generation MUST be dropped completely
+            deck.onItemsLoaded(QStringLiteral("lib:%1").arg(activeGen > 0 ? activeGen - 1 : 999999ULL),
+                               true, {staleItem}, 1, {});
+            deck.onItemsLoaded(QStringLiteral("lib-more:%1").arg(activeGen > 0 ? activeGen - 1 : 999999ULL),
+                               true, {staleItem}, 300, {});
+
+            // Overlapping pagination reply containing duplicate IDs (mov-1, ep-2, plus duplicated new item)
+            MediaItem uniqueNew;
+            uniqueNew.id = QStringLiteral("mov-unique-3");
+            uniqueNew.name = QStringLiteral("Unique Third Film");
+            uniqueNew.type = QStringLiteral("Movie");
+            deck.onItemsLoaded(QStringLiteral("lib-more:%1").arg(activeGen),
+                               true,
+                               {deck.m_libItems[0], deck.m_libItems[1], uniqueNew, uniqueNew},
+                               300,
+                               {});
+
+            QSet<QString> seen;
+            bool hasDuplicate = false;
+            bool hasStale = false;
+            for (const auto &it : deck.m_libItems) {
+                if (it.id == QLatin1String("stale-999"))
+                    hasStale = true;
+                if (seen.contains(it.id))
+                    hasDuplicate = true;
+                seen.insert(it.id);
+            }
+            check("Stale concurrent fetches dropped & overlapping pagination strictly deduplicated (0 duplicates)",
+                  !hasStale && !hasDuplicate &&
+                  deck.m_libItems.size() == 3 &&
+                  deck.m_libList->count() == 3 &&
+                  seen.contains(QStringLiteral("mov-unique-3")) &&
+                  DeckWindow::includeTypesForLibraryView(LibraryView{QStringLiteral("v1"), QStringLiteral("Movies"), QStringLiteral("movies")}) == QLatin1String("Movie") &&
+                  DeckWindow::includeTypesForLibraryView(LibraryView{QStringLiteral("v2"), QStringLiteral("Anime"), QStringLiteral("tvshows")}) == QLatin1String("Series"));
+        }
+
         deck.m_libViewButtons[0]->click(); // Reload clean Movies list
         waitUntil([&]() { return !deck.m_libLoading && deck.m_libItems.size() == 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
-        deck.cycleLibraryViewMode();
-        pumpEvents(120);
-        check("Card Grid view switches m_libList to IconMode with zero horizontal scroll",
-              deck.m_cfg.libraryViewMode == QLatin1String("cards") &&
-              deck.m_libList->viewMode() == QListView::IconMode &&
-              deck.m_libList->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff);
-        deck.cycleLibraryViewMode();
-        pumpEvents(80);
-        check("Detailed List view switches m_libList back to ListMode",
-              deck.m_cfg.libraryViewMode == QLatin1String("list") &&
-              deck.m_libList->viewMode() == QListView::ListMode);
-        deck.cycleLibraryViewMode();
-        pumpEvents(80);
-        check("Compact List view restores compact mode",
-              deck.m_cfg.libraryViewMode == QLatin1String("compact"));
+
+        // Verify Vertical Scrollbar Stylesheet is permanently bright (non-dimmed) in both AMOLED & Midnight themes
+        {
+            const QString amoledQss = deckStyleSheet(ThemeMode::Amoled);
+            const QString midnightQss = deckStyleSheet(ThemeMode::Midnight);
+            check("Vertical scrollbar stylesheet uses permanently bright non-dimmed colors",
+                  amoledQss.contains(QStringLiteral("#38BDF8")) &&
+                  amoledQss.contains(QStringLiteral("#BAE6FD")) &&
+                  amoledQss.contains(QStringLiteral("#161E2B")) &&
+                  !amoledQss.contains(QStringLiteral("#2B2B3D")) &&
+                  midnightQss.contains(QStringLiteral("#38BDF8")) &&
+                  midnightQss.contains(QStringLiteral("#BAE6FD")));
+        }
+
+        // Populate 16 realistic items to verify Card View (smaller 5-per-row cards) + Compact View (Sort button + bright right scrollbar) + capture screenshots
+        {
+            const QVector<MediaItem> savedItems = deck.m_libItems;
+            const QStringList demoTitles = {
+                QStringLiteral("Akira"), QStringLiteral("Belle"),
+                QStringLiteral("Blade Runner 2049"), QStringLiteral("Cowboy Bebop"),
+                QStringLiteral("Dune: Part Two"), QStringLiteral("Evangelion 3.0+1.0"),
+                QStringLiteral("Frieren"), QStringLiteral("Ghost in the Shell"),
+                QStringLiteral("Howl's Moving Castle"), QStringLiteral("Interstellar"),
+                QStringLiteral("Jujutsu Kaisen 0"), QStringLiteral("Kiki's Delivery Service"),
+                QStringLiteral("Nausicaa"), QStringLiteral("Paprika"),
+                QStringLiteral("Spirited Away"), QStringLiteral("Suzume"),
+            };
+            const QVector<QPair<QColor, QColor>> posterPalettes = {
+                {QColor(220, 38, 38), QColor(127, 29, 29)},
+                {QColor(219, 39, 119), QColor(88, 28, 135)},
+                {QColor(234, 88, 12), QColor(15, 23, 42)},
+                {QColor(14, 165, 233), QColor(30, 58, 138)},
+                {QColor(217, 119, 6), QColor(120, 53, 15)},
+                {QColor(99, 102, 241), QColor(30, 27, 75)},
+                {QColor(16, 185, 129), QColor(6, 78, 59)},
+                {QColor(6, 182, 212), QColor(22, 78, 99)},
+            };
+            QVector<MediaItem> demoItems;
+            for (int i = 0; i < demoTitles.size(); ++i) {
+                MediaItem mi;
+                mi.id = QStringLiteral("demo-%1").arg(i);
+                mi.name = demoTitles[i];
+                mi.type = QStringLiteral("Movie");
+                mi.productionYear = 1988 + (i * 2);
+                mi.runtimeTicks = static_cast<qint64>((95 + (i % 6) * 12) * 60) * 10000000LL;
+                mi.isFavorite = (i % 5 == 0);
+                mi.played = (i % 4 == 1);
+                demoItems.append(mi);
+            }
+            auto paintDemoPosters = [&]() {
+                const QSize sz = deck.m_libList->iconSize();
+                for (int i = 0; i < deck.m_libList->count() && i < demoItems.size(); ++i) {
+                    const auto &pal = posterPalettes[i % posterPalettes.size()];
+                    QPixmap px(sz);
+                    px.fill(Qt::transparent);
+                    QPainter p(&px);
+                    p.setRenderHint(QPainter::Antialiasing, true);
+                    QLinearGradient g(0, 0, 0, sz.height());
+                    g.setColorAt(0.0, pal.first);
+                    g.setColorAt(1.0, pal.second);
+                    p.setBrush(g);
+                    p.setPen(QPen(QColor(255, 255, 255, 48), 1.0));
+                    p.drawRoundedRect(QRectF(0.5, 0.5, sz.width() - 1.0, sz.height() - 1.0), 7.0, 7.0);
+                    if (sz.width() >= 80) {
+                        QFont f = p.font();
+                        f.setPixelSize(11);
+                        f.setBold(true);
+                        p.setFont(f);
+                        p.setPen(QColor(248, 250, 252, 235));
+                        p.drawText(QRectF(6, sz.height() - 32, sz.width() - 12, 26),
+                                   Qt::AlignCenter | Qt::TextWordWrap,
+                                   demoItems[i].name);
+                    }
+                    deck.m_libList->item(i)->setIcon(QIcon(px));
+                }
+            };
+
+            // 1. Compact View capture + bright scrollbar pixel check
+            deck.m_libItems = demoItems;
+            deck.populateItemList(deck.m_libList, demoItems);
+            paintDemoPosters();
+            deck.m_libList->setCurrentRow(0);
+            pumpEvents(150);
+
+            bool brightScrollbarPixel = false;
+            if (QScrollBar *vsb = deck.m_libList->verticalScrollBar(); vsb && vsb->isVisible()) {
+                const QImage sbImg = vsb->grab().toImage();
+                for (int y = 0; y < sbImg.height() && !brightScrollbarPixel; y += 2) {
+                    const QRgb px = sbImg.pixel(sbImg.width() / 2, y);
+                    // Bright sky-blue handle (#38BDF8 -> R=56, G=189, B=248)
+                    if (qGreen(px) >= 150 && qBlue(px) >= 200)
+                        brightScrollbarPixel = true;
+                }
+            }
+            check("Rendered vertical scrollbar handle paints permanently bright high-contrast sky accent",
+                  brightScrollbarPixel);
+            if (!captureDir.isEmpty())
+                saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin_compact_sort.png"));
+
+            // 2. Smaller Card Grid view check + capture
+            deck.cycleLibraryViewMode(); // compact -> cards
+            paintDemoPosters();
+            deck.m_libList->setCurrentRow(0);
+            pumpEvents(150);
+            const QSize cardGrid = deck.m_libList->gridSize();
+            const QSize cardIcon = deck.m_libList->iconSize();
+            const int cardsPerRow = (cardGrid.width() > 0)
+                                        ? (deck.m_libList->viewport()->width() / cardGrid.width())
+                                        : 0;
+            check("Card Grid view uses compact card size (<=146x192, >=4 cards/row) with zero horizontal scroll",
+                  deck.m_cfg.libraryViewMode == QLatin1String("cards") &&
+                  deck.m_libList->viewMode() == QListView::IconMode &&
+                  deck.m_libList->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff &&
+                  cardGrid.width() > 0 && cardGrid.width() <= 146 &&
+                  cardGrid.height() > 0 && cardGrid.height() <= 192 &&
+                  cardIcon.width() <= 110 && cardIcon.height() <= 144 &&
+                  cardsPerRow >= 4 &&
+                  deck.m_libSortBtn->isVisible());
+            if (!captureDir.isEmpty())
+                saveWidgetGrab(deck, captureDir + QStringLiteral("/duofin_cards_small.png"));
+
+            deck.cycleLibraryViewMode(); // cards -> list
+            pumpEvents(80);
+            check("Detailed List view switches m_libList back to ListMode with Sort button visible",
+                  deck.m_cfg.libraryViewMode == QLatin1String("list") &&
+                  deck.m_libList->viewMode() == QListView::ListMode &&
+                  deck.m_libSortBtn->isVisible());
+            deck.cycleLibraryViewMode(); // list -> compact
+            pumpEvents(80);
+            check("Compact List view restores compact mode with Sort button visible",
+                  deck.m_cfg.libraryViewMode == QLatin1String("compact") &&
+                  deck.m_libSortBtn->isVisible());
+
+            deck.m_libItems = savedItems;
+            deck.populateItemList(deck.m_libList, savedItems);
+            pumpEvents(80);
+        }
 
         // Verify touch-scroll stability: autoScroll & overshoot disabled, and active scrollbar drag never collapses headers
         {
@@ -700,8 +911,10 @@ public:
 
         deck.setHeadersCollapsed(true);
         pumpEvents(80);
-        check("Scroll-collapse hides top nav & library headers into compact sticky bar",
+        check("Scroll-collapse hides top nav & library headers into compact sticky bar with Sort button",
               deck.m_stickyBar->isVisible() &&
+              deck.m_stickySortBtn->isVisible() &&
+              deck.m_stickySortBtn->text().startsWith(QStringLiteral("Sort:")) &&
               !deck.m_browseNavWidget->isVisible() &&
               !deck.m_libHeaderWidget->isVisible());
         deck.m_stickyTopBtn->click();
