@@ -14,8 +14,9 @@ GAME_ID=""
 WORKDIR=""
 PREFIX=""
 CPU_MODE="box64-tuned"
-GPU_MODE="dxvk-sarek"
-RES_MODE="540p"
+GPU_MODE="dxvk"
+RES_MODE="675p"
+WINDOW_MODE="borderless"
 FPS_CAP="0"
 STEAM_MODE="shim"
 A73_PIN="1"
@@ -45,8 +46,10 @@ Options:
   --workdir <dir>           Working directory (default: dirname of --exe)
   --prefix <dir>            Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<game_id|appid>)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
-  --gpu <mode>              dxvk-sarek | dxvk | wined3d-gl | native (default: dxvk-sarek)
-  --res <mode>              540p | 576p | 675p | 720p | native (default: 540p)
+  --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
+  --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
+  --window-mode <mode>      borderless | windowed (default: borderless on top DSI-1 1200x675)
+  --borderless              Shorthand alias for --window-mode borderless
   --fps <int>               0 | 30 | 40 | 60 (default: 0 = uncapped)
   --steam-mode <mode>       shim | real | none (default: shim)
   --account-name <name>     Real Steam account/persona name for Goldberg configs.user.ini
@@ -75,8 +78,10 @@ while [ $# -gt 0 ]; do
         --workdir)        WORKDIR="${2:-}"; shift 2 ;;
         --prefix)         PREFIX="${2:-}"; shift 2 ;;
         --cpu)            CPU_MODE="${2:-box64-tuned}"; shift 2 ;;
-        --gpu)            GPU_MODE="${2:-dxvk-sarek}"; shift 2 ;;
-        --res)            RES_MODE="${2:-540p}"; shift 2 ;;
+        --gpu)            GPU_MODE="${2:-dxvk}"; shift 2 ;;
+        --res)            RES_MODE="${2:-675p}"; shift 2 ;;
+        --window-mode)    WINDOW_MODE="${2:-borderless}"; shift 2 ;;
+        --borderless)     WINDOW_MODE="borderless"; shift ;;
         --fps)            FPS_CAP="${2:-0}"; shift 2 ;;
         --steam-mode)     STEAM_MODE="${2:-shim}"; shift 2 ;;
         --account-name)   ACCOUNT_NAME="${2:-}"; shift 2 ;;
@@ -123,6 +128,10 @@ esac
 case "$STEAM_MODE" in
     shim|real|none) ;;
     *) echo "ERROR: Invalid --steam-mode '$STEAM_MODE'" >&2; exit 2 ;;
+esac
+case "$WINDOW_MODE" in
+    borderless|windowed) ;;
+    *) echo "ERROR: Invalid --window-mode '$WINDOW_MODE'" >&2; exit 2 ;;
 esac
 
 # Enforce TU_DEBUG=noconform when using DXVK 2.7.1 on Adreno 610 (upgrades Vulkan 1.0 -> 1.3)
@@ -192,12 +201,16 @@ declare -A RENV
 RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
 RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
 RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
+RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="true"
+RENV["MESA_GLTHREAD"]="true"
 RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
 RENV["MESA_SHADER_CACHE_MAX_SIZE"]="1G"
 RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
 RENV["WINEPREFIX"]="$PREFIX"
 RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
-RENV["DXVK_CONFIG"]="dxvk.numCompilerThreads = 3"
+RENV["DXVK_CONFIG"]="dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
+RENV["FEX_SILENTLOG"]="1"
+RENV["FEX_DISABLETELEMETRY"]="1"
 RENV["XDG_RUNTIME_DIR"]="$RUNTIME_DIR"
 RENV["WAYLAND_DISPLAY"]="${WAYLAND_DISPLAY:-wayland-0}"
 RENV["DISPLAY"]="${DISPLAY:-:0}"
@@ -254,36 +267,38 @@ case "$CPU_MODE" in
         ;;
 esac
 
-# GPU backend configuration (P6C: stripped phantom DXVK_ASYNC; wired real dyasync + low-latency + ddraw)
+# GPU backend configuration (P6C + Stage 1A A/B winners: disable winemenubuilder, MESA_GLTHREAD + Turnip submit thread)
 case "$GPU_MODE" in
     dxvk-sarek)
-        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml="
+        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
         RENV["DXVK_SHADER_COMPILATION_METHOD"]="dyasync"
         RENV["DXVK_FRAME_PACE"]="low-latency"
         ;;
     dxvk)
-        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml="
+        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
         ;;
     wined3d-gl)
-        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml="
+        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
         RENV["WINE_D3D_CONFIG"]="renderer=gl"
         ;;
     native)
-        RENV["WINEDLLOVERRIDES"]="mscoree,mshtml="
+        RENV["WINEDLLOVERRIDES"]="mscoree,mshtml,winemenubuilder.exe="
         ;;
 esac
 
-# FPS cap & MangoHud live telemetry/control (P6B)
+# FPS cap & MangoHud live telemetry/control (P6B + Stage 1A MangoHud v0.7.1 fix:
+# avoid no_display which disables autostart_log; use alpha=0 invisible HUD + MANGOHUD_DLSYM=1 for OpenGL+Vulkan!)
 if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
     RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
 fi
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
-    MH_CFG="no_display,log_interval=500,autostart_log=1,output_folder=${MANGOHUD_DIR}"
+    MH_CFG="alpha=0,background_alpha=0,fps_only,log_interval=250,autostart_log=2,output_folder=${MANGOHUD_DIR}"
     if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
         MH_CFG="fps_limit=${FPS_CAP},${MH_CFG}"
     fi
     RENV["MANGOHUD_CONFIG"]="$MH_CFG"
     RENV["MANGOHUD_LOG_FILE"]="$MANGOHUD_LOG"
+    RENV["MANGOHUD_DLSYM"]="1"
 fi
 
 # Safely merge DUOSTEAM_CUSTOM_ENV (newline/semicolon separated KEY=VAL) & --env args without eval
@@ -334,13 +349,13 @@ elif [ "$BIN_KIND" = "linux-x86_64" ]; then
 else
     if [ "$STEAM_MODE" = "real" ] && [ "$APPID" != "0" ]; then
         STEAM_EXE="$PREFIX/drive_c/Program Files (x86)/Steam/steam.exe"
-        if [ -n "$RES_WH" ]; then
+        if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
             CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${GAME_ARGS[@]}")
         else
             CMD+=(/usr/bin/wine "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${GAME_ARGS[@]}")
         fi
     else
-        if [ -n "$RES_WH" ]; then
+        if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
             CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$EXE" "${GAME_ARGS[@]}")
         else
             CMD+=(/usr/bin/wine "$EXE" "${GAME_ARGS[@]}")
@@ -350,7 +365,7 @@ fi
 
 emit_dry_run_json() {
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
-        "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
+        "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
         "$BIN_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
         "$GAMEMODE_OWNER" -- "${CMD[@]}" <<'PY'
 import json, os, sys
@@ -358,7 +373,7 @@ args = sys.argv[1:]
 sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
-(ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, fps, steam, a73,
+(ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
  bkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
@@ -371,6 +386,7 @@ out = {
     "cpu": cpu,
     "gpu": gpu,
     "res": res,
+    "windowMode": wmode,
     "fps": int(fps) if fps.isdigit() else 0,
     "steamMode": steam,
     "steamless": steamless == "1",
@@ -482,6 +498,7 @@ provision_prefix() {
                     fi
                 done
             done
+            rmdir "$PREFIX" 2>/dev/null || true
             mv "$tmp_pfx" "$PREFIX"
         else
             mkdir -p "$PREFIX"
@@ -561,7 +578,7 @@ if [ "$PREWARM_ONLY" = "1" ]; then
     exit 0
 fi
 
-# P9A: Reversible Deep-Tree gbe_fork Steamworks Shim + Real Identity + Automated Steamless Unpacke
+# P9A: Reversible Deep-Tree gbe_fork Steamworks Shim + Real Identity + Automated Steamless Unpacker
 manage_steam_shim() {
     if [ "$BIN_KIND" != "windows-pe" ] || [ ! -d "$WORKDIR" ]; then
         return 0
@@ -723,9 +740,9 @@ CHILD_PID=$!
 if [ -n "$STATE_FILE" ]; then
     mkdir -p "$(dirname "$STATE_FILE")"
     python3 - "$STATE_FILE" "$CHILD_PID" "$APPID" "$GAME_KEY" "$EXE" "$CPU_MODE" "$GPU_MODE" \
-        "$RES_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" "$PREFIX" "$MANGOHUD_LOG" <<'PY'
+        "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" "$PREFIX" "$MANGOHUD_LOG" <<'PY'
 import json, os, sys, time
-sfile, pid, appid, gkey, exe, cpu, gpu, res, fps, steam, a73, prefix, mlog = sys.argv[1:]
+sfile, pid, appid, gkey, exe, cpu, gpu, res, wmode, fps, steam, a73, prefix, mlog = sys.argv[1:]
 data = {
     "pid": int(pid),
     "pgid": int(pid),
@@ -735,6 +752,7 @@ data = {
     "cpu": cpu,
     "gpu": gpu,
     "res": res,
+    "windowMode": wmode,
     "fpsCap": int(fps) if fps.isdigit() else 0,
     "steamMode": steam,
     "a73Pin": a73 == "1",

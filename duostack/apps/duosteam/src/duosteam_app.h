@@ -24,6 +24,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include <deque>
 #include <memory>
 
 class QComboBox;
@@ -100,6 +101,43 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Horizontal Live Frame-Time Graph Widget (DP-1 Telemetry Deck):
+//   Anti-aliased custom QPainter rolling ring buffer (200 samples) plotting
+//   real MangoHud frame times in ms with 16.7ms (60fps) & 33.3ms (30fps)
+//   guides, translucent gradient fill, color-coded spikes, and Avg/p99 stats.
+// ---------------------------------------------------------------------------
+class FrameTimeGraphWidget : public QWidget {
+    Q_OBJECT
+public:
+    explicit FrameTimeGraphWidget(QWidget *parent = nullptr);
+
+    static constexpr int kMaxSamples = 200;
+
+    void pushSample(double frameTimeMs);
+    void pushSamples(const QVector<double> &samplesMs);
+    void clearSamples();
+
+    int sampleCount() const { return static_cast<int>(m_samples.size()); }
+    double avgFrameTimeMs() const;
+    double p99FrameTimeMs() const;
+    double latestFrameTimeMs() const;
+    double avgFps() const;
+    double scaleMaxMs() const;
+
+    void setThemeMode(duoshared::ThemeMode mode);
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    std::deque<double> m_samples;
+    duoshared::ThemeMode m_themeMode = duoshared::ThemeMode::Midnight;
+};
+
+// ---------------------------------------------------------------------------
 // Virtual Library Model & Delegate (P3A + P3B):
 //   Backed by indexed SQLite queryGames(), zero GUI-thread scaling or blur.
 // ---------------------------------------------------------------------------
@@ -111,7 +149,7 @@ public:
         AppIdRole,
         InstalledRole,
         FavoriteRole,
-        CompatTierRole,
+        CompatStatusRole,
         PlaytimeRole,
         SummaryRole,
     };
@@ -323,10 +361,13 @@ private:
     // Downloads & Settings
     void refreshDownloadsList();
     void refreshSettingsUi();
+    void applyTelemetryVisibility();
+    void saveHardwareTestFromUi();
 
     // Telemetry, Hardware Controls & OSK
     void updateLiveTelemetry();
-    RuntimeTelemetry sampleSystemTelemetry() const;
+    RuntimeTelemetry sampleSystemTelemetry();
+    void resetMangoHudReader();
     void applyDynamicFpsCap(FpsCap cap);
     void readTopScreenBrightness();
     void writeTopScreenBrightness(int percent);
@@ -412,6 +453,7 @@ private:
     QLabel *m_cpuLockedLabel = nullptr;
     QComboBox *m_gpuCombo = nullptr;
     QComboBox *m_resCombo = nullptr;
+    QComboBox *m_windowModeCombo = nullptr;
     QComboBox *m_fpsCombo = nullptr;
     QComboBox *m_steamModeCombo = nullptr;
     QComboBox *m_exeCombo = nullptr;
@@ -421,6 +463,10 @@ private:
     DuoToggleCheckBox *m_shaderCacheCheck = nullptr;
     DuoToggleCheckBox *m_mangohudCheck = nullptr;
     DuoToggleCheckBox *m_steamlessCheck = nullptr;
+    QComboBox *m_testStatusCombo = nullptr;
+    QLabel *m_testMetricsLabel = nullptr;
+    QLineEdit *m_testNotesEdit = nullptr;
+    QPushButton *m_saveTestBtn = nullptr;
     QLabel *m_snapshotStatusLabel = nullptr;
     QPushButton *m_snapshotNowBtn = nullptr;
     QPushButton *m_restoreSnapBtn = nullptr;
@@ -456,10 +502,21 @@ private:
     DuoToggleCheckBox *m_gamemodeCheck = nullptr;
     DuoToggleCheckBox *m_autoSnapshotCheck = nullptr;
     DuoToggleCheckBox *m_prewarmCheck = nullptr;
+    DuoToggleCheckBox *m_telShowGraphCheck = nullptr;
+    DuoToggleCheckBox *m_telShowFpsCheck = nullptr;
+    DuoToggleCheckBox *m_telShowCpuCheck = nullptr;
+    DuoToggleCheckBox *m_telShowGpuCheck = nullptr;
+    DuoToggleCheckBox *m_telShowMemCheck = nullptr;
     QPushButton *m_settingsOskBtn = nullptr;
     QPushButton *m_aboutBtn = nullptr;
 
     // Tab 4: In-Game Telemetry & Tuning
+    FrameTimeGraphWidget *m_frameTimeGraph = nullptr;
+    QWidget *m_telTilesContainer = nullptr;
+    QFrame *m_telFpsCard = nullptr;
+    QFrame *m_telCpuCard = nullptr;
+    QFrame *m_telGpuCard = nullptr;
+    QFrame *m_telRamCard = nullptr;
     QLabel *m_telFpsVal = nullptr;
     QLabel *m_telFpsSub = nullptr;
     QLabel *m_telCpuVal = nullptr;
@@ -500,6 +557,20 @@ private:
     QString m_runningPrefixDir;
     QByteArray m_logRingBuffer;
     QString m_liveTelemetryFile;
+    QString m_mangohudCsvPath;
+    qint64 m_mangohudReadOffset = 0;
+    int m_mangohudFpsCol = 0;
+    int m_mangohudFtCol = 1;
+    bool m_mangohudHeaderParsed = false;
+    QVector<double> m_sessionFrameTimesMs;
+    struct LastSessionMetrics {
+        double avgFps = 0.0;
+        double avgFrameMs = 0.0;
+        double p99FrameMs = 0.0;
+        QString profile;
+        qint64 epochMs = 0;
+    };
+    QHash<QString, LastSessionMetrics> m_lastSessionMetrics;
     QElapsedTimer m_sessionTimer;
     QTimer *m_telemetryTimer = nullptr;
     QTimer *m_clockTimer = nullptr;

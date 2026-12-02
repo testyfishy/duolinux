@@ -71,6 +71,7 @@ PALETTES = {
 }
 
 STATE_LOCK = threading.Lock()
+IMG_CACHE: dict[tuple[str, bool], bytes] = {}
 NEXT_CLIENT_ID = 900100000
 ACTIVE_CLIENT_ID = 0
 ACTIVE_REQUEST_ID = b""
@@ -304,7 +305,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fname = parts[-1]
             c1, c2 = PALETTES.get(app_id, ((30, 96, 150), (10, 18, 32)))
             is_hero = "hero" in fname
-            img = make_png(320 if is_hero else 160, 180 if is_hero else 240, c1, c2)
+            cache_key = (app_id, is_hero)
+            with STATE_LOCK:
+                img = IMG_CACHE.get(cache_key)
+            if img is None:
+                img = make_png(600 if is_hero else 300, 338 if is_hero else 450, c1, c2)
+                with STATE_LOCK:
+                    IMG_CACHE[cache_key] = img
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(img)))

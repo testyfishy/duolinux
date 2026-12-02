@@ -225,7 +225,7 @@ void computeRecommendations(PeBinaryProfile &prof) {
     } else if (hasGl && !hasD3d) {
         prof.recommendedGpu = GraphicsBackend::WineD3dGl;
     } else {
-        prof.recommendedGpu = GraphicsBackend::DxvkSarek;
+        prof.recommendedGpu = GraphicsBackend::DxvkMainline;
     }
 
     prof.recommendedSteamMode = prof.hasSteamApi ? SteamMode::LowRamShim : SteamMode::None;

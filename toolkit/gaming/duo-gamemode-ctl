@@ -6,7 +6,9 @@ STATE_DIR="/run/duo-gamemode"
 LOCK_FILE="$STATE_DIR/refcount"
 FLOCK_FILE="$STATE_DIR/.lock"
 FAN_OVERRIDE="$STATE_DIR/fan-override"
+A73_GOV="/sys/devices/system/cpu/cpufreq/policy4/scaling_governor"
 A73_MIN="/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq"
+GPU_GOV="/sys/class/devfreq/5900000.gpu/governor"
 GPU_MIN="/sys/class/devfreq/5900000.gpu/min_freq"
 GPU_POLL="/sys/class/devfreq/5900000.gpu/polling_interval"
 
@@ -19,14 +21,17 @@ case "${1:-}" in
     COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
     [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
     if [ "$COUNT" -eq 0 ]; then
+        [ -f "$STATE_DIR/orig_a73_gov" ] || cat "$A73_GOV" > "$STATE_DIR/orig_a73_gov" 2>/dev/null || true
         [ -f "$STATE_DIR/orig_a73_min" ] || cat "$A73_MIN" > "$STATE_DIR/orig_a73_min" 2>/dev/null || true
+        [ -f "$STATE_DIR/orig_gpu_gov" ] || cat "$GPU_GOV" > "$STATE_DIR/orig_gpu_gov" 2>/dev/null || true
         [ -f "$STATE_DIR/orig_gpu_min" ] || cat "$GPU_MIN" > "$STATE_DIR/orig_gpu_min" 2>/dev/null || true
         [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
 
-        # Eliminate A73 300MHz/cpuidle wakeups & GPU 320MHz drop-downs during active 3D gaming
-        echo 1401600 > "$A73_MIN" 2>/dev/null || true
-        echo 600000000 > "$GPU_MIN" 2>/dev/null || true
-        echo 16 > "$GPU_POLL" 2>/dev/null || true
+        # Lock Cortex-A73 BIG cores (2016 MHz) & Adreno 610 GPU (950 MHz) via performance governors:
+        # eliminates simple_ondemand 600MHz GPU underclocking & schedutil ramp spikes (verified <64C GPU / <71C CPU with fan override).
+        echo performance > "$A73_GOV" 2>/dev/null || echo 1804800 > "$A73_MIN" 2>/dev/null || true
+        echo performance > "$GPU_GOV" 2>/dev/null || echo 950000000 > "$GPU_MIN" 2>/dev/null || true
+        [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
 
         # Never mutate persistent /etc/duo/fan-profile on disk — use tmpfs override so crashes/reboots never stick!
         printf 'performance\n' > "$FAN_OVERRIDE"
@@ -40,9 +45,13 @@ case "${1:-}" in
     NEXT=$((COUNT > 0 ? COUNT - 1 : 0))
     echo "$NEXT" > "$LOCK_FILE"
     if [ "$NEXT" -eq 0 ]; then
+        [ -r "$STATE_DIR/orig_a73_gov" ] && cat "$STATE_DIR/orig_a73_gov" > "$A73_GOV" 2>/dev/null || echo schedutil > "$A73_GOV" 2>/dev/null || true
         [ -r "$STATE_DIR/orig_a73_min" ] && cat "$STATE_DIR/orig_a73_min" > "$A73_MIN" 2>/dev/null || echo 300000 > "$A73_MIN" 2>/dev/null || true
+        [ -r "$STATE_DIR/orig_gpu_gov" ] && cat "$STATE_DIR/orig_gpu_gov" > "$GPU_GOV" 2>/dev/null || echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
         [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
-        [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
+        if [ -w "$GPU_POLL" ]; then
+            [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
+        fi
         rm -f "$FAN_OVERRIDE" "$STATE_DIR"/orig_* "$LOCK_FILE"
         pkill -HUP -x duo-fan 2>/dev/null || true
     fi

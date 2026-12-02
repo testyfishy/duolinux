@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "device": "Retroid Pocket Duo Lite (SM6125 / Adreno 610 / Mesa 25.0.7 / Wine 11.16 Hangover)",
+  "testedDate": "2026-12-02",
+  "games": [
+    {
+      "appId": 646570,
+      "title": "Slay the Spire",
+      "tier": "Playable",
+      "status": "playable",
+      "avgFps": 64.86,
+      "avgFrameMs": 15.42,
+      "p99FrameMs": 20.58,
+      "testedBackend": "wined3d-gl",
+      "testedRes": "675p",
+      "testedProfile": "hangover-fex / wined3d-gl / 675p borderless (-Xint)",
+      "notes": "Runs 64.9 FPS (15.4 ms avg, 20.6 ms p99, 48.6 FPS 1% low) borderless on DSI-1 via jre/bin/java.exe -Xmx1G -Xint -jar desktop-1.0.jar with MESA_GLTHREAD=true and 950 MHz GPU. Default SlayTheSpire.exe C2 JIT crashes under FEX ARM64EC SMC without -Xint; cold card/texture load takes ~105 s."
+    },
+    {
+      "appId": 1173820,
+      "title": "FINAL FANTASY VI",
+      "tier": "Issues",
+      "status": "issues",
+      "avgFps": 10.34,
+      "avgFrameMs": 96.70,
+      "p99FrameMs": 96.70,
+      "testedBackend": "wined3d-gl",
+      "testedRes": "675p",
+      "testedProfile": "hangover-fex / wined3d-gl / 675p borderless",
+      "notes": "Renders crisp full-bleed 1920x1080 DSI-1 visuals on wined3d-gl + MESA_GLTHREAD=true (10.34 FPS splash/load, 6.2x over dxvk-sarek baseline). DXVK 2.7.1 reaches 12.86 FPS (60.1 ms p50, 210 ms p99) but presents a black swapchain on Turnip A610 during Unity MF video/intro transitions."
+    },
+    {
+      "appId": 1942280,
+      "title": "Brotato",
+      "tier": "Issues",
+      "status": "issues",
+      "avgFps": 0.0,
+      "avgFrameMs": 0.0,
+      "p99FrameMs": 0.0,
+      "testedBackend": "wined3d-gl",
+      "testedRes": "675p",
+      "testedProfile": "hangover-fex / wined3d-gl / 675p borderless",
+      "notes": "Boots cleanly in ~31 s to Blobfish Games / Godot splash on FD610 OpenGL ES 3.0 & 2.0 (gbe_fork Steam init & ModLoader succeed), then stalls at ~90% A73 CPU during 281 MB .pck asset/GDScript load under FEX ARM64EC without reaching the main menu within 95 s."
+    },
+    {
+      "appId": 223850,
+      "title": "3DMark",
+      "tier": "Issues",
+      "status": "issues",
+      "avgFps": 0.0,
+      "avgFrameMs": 0.0,
+      "p99FrameMs": 0.0,
+      "testedBackend": "dxvk",
+      "testedRes": "675p",
+      "testedProfile": "hangover-fex / dxvk 2.7.1 ARM64EC / 675p borderless",
+      "notes": "3DMark.exe launches native ARM64 jre_arm UI splash borderless on DSI-1 (~66 s) and standalone DX11 workloads (3DMarkSkyDiver.exe, 3DMarkAPIOverhead.exe) initialize cleanly to IPC '1 Ready' on Turnip A610, but full CEF/Choros benchmark orchestration requires Steam IPC & heavy RAM."
+    },
+    {
+      "appId": 368340,
+      "title": "CrossCode",
+      "tier": "Unsupported",
+      "status": "unsupported",
+      "avgFps": 0.0,
+      "avgFrameMs": 0.0,
+      "p99FrameMs": 0.0,
+      "testedBackend": "dxvk",
+      "testedRes": "675p",
+      "testedProfile": "hangover-fex / dxvk 2.7.1 ARM64EC / 675p borderless (--no-sandbox)",
+      "notes": "NW.js / Chromium + V8 exits early without --no-sandbox; with --no-sandbox on DXVK 2.7.1 it initializes Turnip DXGI and spawns renderer processes but fails to map a visible window (rc=5). ANGLE OpenGL fails due to missing WGL_NV_DX_interop2."
+    }
+  ]
+}

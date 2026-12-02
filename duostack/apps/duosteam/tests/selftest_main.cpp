@@ -326,6 +326,24 @@ sleep 30
         if (!lib.isDatabaseOpen())
             return fail(QStringLiteral("SteamLibrary SQLite WAL failed to open: %1").arg(lib.databaseError()));
 
+        // Verify Fix 6 & Fix 7 defaults BEFORE mutating config:
+        //   - autoSleepDarkTrackpad MUST default strictly to false (zero surprise auto-dim!)
+        //   - windowMode MUST default to BorderlessFullscreen + 675p (1200x675 top screen!)
+        {
+            const DuoSteamConfig freshCfg = lib.config();
+            if (freshCfg.autoSleepDarkTrackpad)
+                return fail(QStringLiteral("Default DuoSteamConfig::autoSleepDarkTrackpad must be false!"));
+            if (freshCfg.globalDefaultLaunch.windowMode != WindowMode::BorderlessFullscreen ||
+                freshCfg.globalDefaultLaunch.resolution != ResolutionPreset::Res675p ||
+                freshCfg.globalDefaultLaunch.graphicsBackend != GraphicsBackend::DxvkMainline) {
+                return fail(QStringLiteral("Default GameLaunchConfig must be BorderlessFullscreen at 675p with DXVK mainline!"));
+            }
+            if (!freshCfg.telemetryShowFrameTimeGraph || !freshCfg.telemetryShowFps ||
+                !freshCfg.telemetryShowCpu || !freshCfg.telemetryShowGpu) {
+                return fail(QStringLiteral("Default Telemetry Deck toggles should be enabled by default!"));
+            }
+        }
+
         DuoSteamConfig cfg = lib.config();
         cfg.depotDownloaderCmd = mockDlPath;
         cfg.runnerScriptPath = mockRunnerPath;
@@ -333,7 +351,7 @@ sleep 30
         cfg.prefixesRoot = tempRoot.filePath(QStringLiteral("Prefixes"));
         cfg.useGamemode = false;
         cfg.prewarmWineserver = false;
-        cfg.autoSleepDarkTrackpad = true;
+        cfg.autoSleepDarkTrackpad = false;
         cfg.autoSleepSeconds = 20;
         cfg.autoSnapshotSaves = true;
         if (!mockHttpUrl.isEmpty()) {
@@ -484,6 +502,8 @@ sleep 30
         int syncedCount = 0;
         bool sawBoxArt = false;
         bool sawHeroArt = false;
+        QSize stageCoverArtSize;
+        QSize heroBackdropArtSize;
         bool sawPollResponse = false;
         int lastPollHttp = 0;
         int lastPollEResult = 0;
@@ -516,8 +536,17 @@ sleep 30
         QObject::connect(&lib, &SteamLibrary::artworkReady,
                          [&](const QString &, bool hero, const QPixmap &pm) {
                              if (!pm.isNull()) {
-                                 if (hero) sawHeroArt = true;
-                                 else sawBoxArt = true;
+                                 if (hero) {
+                                     sawHeroArt = true;
+                                     if (pm.width() > heroBackdropArtSize.width())
+                                         heroBackdropArtSize = pm.size();
+                                 } else {
+                                     if (pm.width() >= 200) {
+                                         sawBoxArt = true;
+                                         if (pm.width() > stageCoverArtSize.width())
+                                             stageCoverArtSize = pm.size();
+                                     }
+                                 }
                              }
                          });
 
@@ -655,8 +684,77 @@ sleep 30
         if (!waitUntil([&]() { return sawBoxArt && sawHeroArt; }, 8000))
             return fail(QStringLiteral("Pre-baked off-thread box/hero artwork decode did not complete"));
 
-        std::printf("PASS [3/10]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + pre-baked art verified\n",
-                    syncedCount);
+        // Verify Fix 1: High-res Stage cover (>= 200px, 300x450) & smooth hero backdrop (>= 320px, 600x338, NEVER 96x54!)
+        if (stageCoverArtSize.width() < 200 || stageCoverArtSize.height() < 300) {
+            return fail(QStringLiteral("Stage cover art too low-res: %1x%2 (expected >= 200x300)")
+                            .arg(stageCoverArtSize.width()).arg(stageCoverArtSize.height()));
+        }
+        if (heroBackdropArtSize.width() < 320 || heroBackdropArtSize.height() < 180) {
+            return fail(QStringLiteral("Hero backdrop art too low-res: %1x%2 (expected >= 320x180, never 96x54!)")
+                            .arg(heroBackdropArtSize.width()).arg(heroBackdropArtSize.height()));
+        }
+
+        // Verify Fix 2: ZERO fake "Playable"/"Verified" badges on untested games!
+        {
+            const SteamGameEntry *stardewUntested = lib.findByAppId(413150);
+            if (!stardewUntested || stardewUntested->compatStatus != CompatTestStatus::Untested) {
+                return fail(QStringLiteral("Untested game did not default to CompatTestStatus::Untested!"));
+            }
+            if (stage.m_compatBadge && stage.m_compatBadge->text() != QLatin1String("Untested")) {
+                return fail(QStringLiteral("DSI-1 Stage showed fake compat badge '%1' for untested game (expected 'Untested')")
+                                .arg(stage.m_compatBadge->text()));
+            }
+            // Seed a real bundled hardware test record for Hollow Knight (367520) and verify real tier + metrics!
+            HardwareTestRecord hkRec;
+            hkRec.appId = 367520;
+            hkRec.title = QStringLiteral("Hollow Knight");
+            hkRec.status = CompatTestStatus::Verified;
+            hkRec.avgFps = 59.4;
+            hkRec.avgFrameMs = 16.8;
+            hkRec.p99FrameMs = 21.2;
+            hkRec.testedProfile = QStringLiteral("DXVK-Sarek · 675p · FEX");
+            hkRec.notes = QStringLiteral("Locked 60fps on SM6125");
+            hkRec.source = QStringLiteral("bundled");
+            lib.seedBundledHardwareLedger({hkRec});
+            const SteamGameEntry *hkTested = lib.findByAppId(367520);
+            if (!hkTested || hkTested->compatStatus != CompatTestStatus::Verified ||
+                hkTested->hardwareTest.avgFrameMs < 16.0 || hkTested->hardwareTest.p99FrameMs < 20.0) {
+                return fail(QStringLiteral("Bundled HardwareTestRecord did not apply Verified tier & metrics to Hollow Knight"));
+            }
+            // Verify user-saved HardwareTestRecord persists in SQLite steam_compat_tests!
+            HardwareTestRecord userRec;
+            userRec.appId = 504230;
+            userRec.status = CompatTestStatus::Playable;
+            userRec.avgFps = 44.5;
+            userRec.avgFrameMs = 22.4;
+            userRec.p99FrameMs = 31.0;
+            userRec.testedProfile = QStringLiteral("WineD3D · 675p");
+            userRec.notes = QStringLiteral("Smooth gameplay");
+            userRec.source = QStringLiteral("user");
+            if (!lib.saveHardwareTestRecord(userRec))
+                return fail(QStringLiteral("saveHardwareTestRecord failed"));
+            SteamLibrary verifyCompatLib;
+            const HardwareTestRecord reloadedRec = verifyCompatLib.hardwareTestRecord(QStringLiteral("steam_504230"), 504230);
+            if (reloadedRec.status != CompatTestStatus::Playable || reloadedRec.avgFrameMs < 22.0)
+                return fail(QStringLiteral("Saved HardwareTestRecord did not persist across SteamLibrary reload"));
+        }
+
+        // Verify Fix 4: Zero visible theme button in top DuoHeaderBar (theme lives strictly in Settings!)
+        if (deck.m_header) {
+            for (QPushButton *b : deck.m_header->findChildren<QPushButton *>()) {
+                if (b->isVisible() && (b->text().contains(QLatin1String("Theme"), Qt::CaseInsensitive) ||
+                                       b->text().contains(QLatin1String("☀")) ||
+                                       b->text().contains(QLatin1String("🌙")) ||
+                                       b->text().contains(QLatin1String("Slate"), Qt::CaseInsensitive))) {
+                    return fail(QStringLiteral("Forbidden theme toggle button visible in top DuoHeaderBar: '%1'").arg(b->text()));
+                }
+            }
+        }
+
+        std::printf("PASS [3/10]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
+                    syncedCount,
+                    stageCoverArtSize.width(), stageCoverArtSize.height(),
+                    heroBackdropArtSize.width(), heroBackdropArtSize.height());
 
         // 5. Verify DuoToggleCheckBox state & rendered pixels (White ✓ ON / Red ✕ OFF) + Settings About dialog!
         deck.setActiveTab(SteamDeckWindow::TabSettings);
@@ -747,11 +845,24 @@ sleep 30
                         ++whitePxOff;
                 }
             }
-            cb->setChecked(true); // restore
+            cb->setChecked(false); // restore default OFF (zero auto-dim!)
             if (redPxOff < 10 || whitePxOff > 2) {
                 return fail(QStringLiteral("DuoToggleCheckBox OFF pixel check failed (red=%1 white=%2)")
                                 .arg(redPxOff).arg(whitePxOff));
             }
+        }
+        // Verify Settings Theme button switches theme cleanly (strictly inside Settings!)
+        if (!deck.m_themeToggleBtn || !deck.m_themeToggleBtn->isVisible())
+            return fail(QStringLiteral("Settings Theme toggle button missing or hidden"));
+        {
+            const QString beforeTheme = lib.config().themeMode;
+            deck.m_themeToggleBtn->click();
+            pumpEvents(80);
+            const QString afterTheme = lib.config().themeMode;
+            if (afterTheme == beforeTheme)
+                return fail(QStringLiteral("Settings Theme toggle button did not switch themeMode"));
+            deck.m_themeToggleBtn->click(); // restore Midnight Slate
+            pumpEvents(80);
         }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_settings.png"));
@@ -967,6 +1078,56 @@ sleep 30
         if (!installedStardew || !installedStardew->installed)
             return fail(QStringLiteral("Completed depot download did not mark Stardew Valley installed"));
 
+        // Verify Fix 5: Downloaded Steam game retains installed=true across syncGamesDelta() + full SteamLibrary reload,
+        // AND appears under BOTH "installed" AND "local" filters!
+        {
+            SteamGameEntry cloudSyncEntry;
+            cloudSyncEntry.id = QStringLiteral("steam_413150");
+            cloudSyncEntry.appId = 413150;
+            cloudSyncEntry.title = QStringLiteral("Stardew Valley");
+            cloudSyncEntry.installed = false; // Cloud sync payload never knows local install state!
+            cloudSyncEntry.playtimeMinutes = 425;
+            lib.syncGamesDelta({cloudSyncEntry});
+
+            const SteamGameEntry *afterSync = lib.findByAppId(413150);
+            if (!afterSync || !afterSync->installed || afterSync->installDir.isEmpty())
+                return fail(QStringLiteral("syncGamesDelta() overwrote installed=true on downloaded Steam game!"));
+
+            // Full fresh SteamLibrary reload from SQLite DB (simulating closing & reopening DuoSteam!)
+            SteamLibrary reloadedLib;
+            const SteamGameEntry *afterReload = reloadedLib.findByAppId(413150);
+            if (!afterReload || !afterReload->installed)
+                return fail(QStringLiteral("Downloaded Steam game lost installed=true after reopening SteamLibrary!"));
+
+            const QVector<SteamGameEntry> localFiltered = reloadedLib.queryGames(QStringLiteral("local"));
+            bool stardewInLocal = false;
+            bool ftlInLocal = false;
+            for (const SteamGameEntry &e : localFiltered) {
+                if (e.appId == 413150) stardewInLocal = true;
+                if (e.id == localGame.id) ftlInLocal = true;
+            }
+            if (!stardewInLocal || !ftlInLocal) {
+                return fail(QStringLiteral("'Local' filter missing downloaded Steam game (stardew=%1) or custom EXE (ftl=%2)")
+                                .arg(stardewInLocal ? 1 : 0).arg(ftlInLocal ? 1 : 0));
+            }
+            // Select Stardew Valley in Library and verify Stage shows "Installed Locally" & Deck shows "▶ Play"
+            deck.setActiveTab(SteamDeckWindow::TabLibrary);
+            deck.m_filterLocalBtn->click();
+            pumpEvents(120);
+            const int sdRow = deck.m_gameModel->rowForGameId(QStringLiteral("steam_413150"));
+            if (sdRow < 0)
+                return fail(QStringLiteral("Clicking 'Local' filter button did not show downloaded Stardew Valley"));
+            deck.m_gameView->setCurrentIndex(deck.m_gameModel->index(sdRow, 0));
+            pumpEvents(100);
+            if (!stage.m_installBadge->text().contains(QLatin1String("Installed Locally")) ||
+                !deck.m_primaryActionBtn->text().contains(QLatin1String("Play"))) {
+                return fail(QStringLiteral("Installed Steam game missing 'Installed Locally' Stage badge ('%1') or '▶ Play' button ('%2')")
+                                .arg(stage.m_installBadge->text(), deck.m_primaryActionBtn->text()));
+            }
+            deck.m_filterAllBtn->click();
+            pumpEvents(80);
+        }
+
         // Capture Game Config on the installed Win64 PE-profiled game (showing PE pill, FEX ARM64EC lock,
         // Alternate .exe, Save Snapshots, and BOTH white ✓ ON & red ✕ OFF toggles!)
         if (!shotDir.isEmpty()) {
@@ -979,7 +1140,8 @@ sleep 30
             pumpEvents(40);
         }
 
-        // Launch game + verify 64 KB log ring buffer + Telemetry + Non-blocking PcInputBridge + Stuck-key watchdog!
+        // Launch game + verify 64 KB log ring buffer + Horizontal FrameTimeGraphWidget + Settings Telemetry toggles!
+        installedStardew = lib.findByAppId(413150);
         deck.launchGame(*installedStardew);
         if (!waitUntil([&]() { return deck.isGameRunning(); }, 4000))
             return fail(QStringLiteral("Mock game runner did not start"));
@@ -991,6 +1153,78 @@ sleep 30
             return fail(QStringLiteral("Live telemetry did not read mock FPS (got '%1')").arg(deck.m_telFpsVal->text()));
         if (!deck.recentLaunchLogs().contains(QLatin1String("DUOSTEAM_MOCK_RUNNER_STARTED")))
             return fail(QStringLiteral("64 KB diagnostic log ring buffer did not capture runner stdout"));
+
+        // Verify Fix 3: MangoHud v0.7.x timestamped output_folder CSV parsing + Horizontal FrameTimeGraphWidget!
+        if (!deck.m_frameTimeGraph || !deck.m_frameTimeGraph->isVisible())
+            return fail(QStringLiteral("Horizontal FrameTimeGraphWidget missing or hidden on Telemetry Deck"));
+        {
+            const QString mhDir = tempRoot.filePath(QStringLiteral("mangohud_csv_test"));
+            QDir().mkpath(mhDir);
+            const QString realCsv = mhDir + QStringLiteral("/wine64-preloader_2026-12-02_14-30-00.csv");
+            {
+                QFile cf(realCsv);
+                if (!cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    return fail(QStringLiteral("Unable to write test MangoHud CSV"));
+                cf.write("os,cpu,gpu,ram,kernel,driver,cpuscheduler\n"
+                         "Debian GNU/Linux 13,SM6125,Turnip Adreno 610,5400,7.2.11-nf,Mesa 25.0.7,schedutil\n"
+                         "fps,frametime,cpu_load,gpu_load,elapsed\n"
+                         "60.98,16.40,42,78,250\n"
+                         "59.88,16.70,43,80,500\n"
+                         "58.14,17.20,44,81,750\n"
+                         "44.44,22.50,48,85,1000\n"
+                         "60.61,16.50,41,77,1250\n"
+                         "60.24,16.60,41,78,1500\n"
+                         "26.04,38.40,55,92,1750\n"
+                         "59.17,16.90,42,79,2000\n"
+                         "60.61,16.50,42,79,2250\n"
+                         "59.52,16.80,43,80,2500\n"
+                         "58.82,17.00,43,80,2750\n"
+                         "60.98,16.40,41,78,3000\n");
+            }
+            // Point state JSON at placeholder mangohudLog inside mhDir (exactly like duosteam-run v2.0.0!)
+            {
+                QFile sf(deck.m_liveTelemetryFile);
+                if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    const QString payload = QStringLiteral("{\"pid\":%1,\"startedAt\":%2,\"mangohudLog\":\"%3/mangohud-steam_413150.csv\"}\n")
+                                                .arg(QCoreApplication::applicationPid())
+                                                .arg(QDateTime::currentSecsSinceEpoch() - 2)
+                                                .arg(mhDir);
+                    sf.write(payload.toUtf8());
+                }
+            }
+            deck.updateLiveTelemetry();
+            pumpEvents(120);
+        }
+        if (deck.m_frameTimeGraph->sampleCount() < 12 ||
+            deck.m_frameTimeGraph->avgFrameTimeMs() <= 0.0 ||
+            deck.m_frameTimeGraph->p99FrameTimeMs() < 35.0) {
+            return fail(QStringLiteral("FrameTimeGraphWidget MangoHud CSV parse/stats check failed (count=%1 avg=%2 p99=%3)")
+                            .arg(deck.m_frameTimeGraph->sampleCount())
+                            .arg(deck.m_frameTimeGraph->avgFrameTimeMs(), 0, 'f', 1)
+                            .arg(deck.m_frameTimeGraph->p99FrameTimeMs(), 0, 'f', 1));
+        }
+        if (deck.m_frameTimeGraph->width() < 680)
+            return fail(QStringLiteral("FrameTimeGraphWidget not spanning horizontal width (got %1px)").arg(deck.m_frameTimeGraph->width()));
+        if (!verifyWidgetInBounds(deck.m_frameTimeGraph, &deck, QStringLiteral("Telemetry FrameTimeGraph"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_forceExitBtn, &deck, QStringLiteral("Telemetry ForceExit"), clipErr))
+            return fail(clipErr);
+
+        // Toggle Settings Telemetry checkboxes -> verify immediate show/hide on DP-1 Telemetry Deck!
+        {
+            DuoSteamConfig tCfg = lib.config();
+            tCfg.telemetryShowFrameTimeGraph = false;
+            tCfg.telemetryShowMemory = false;
+            lib.setConfig(tCfg);
+            pumpEvents(60);
+            if (deck.m_frameTimeGraph->isVisible() || (deck.m_telRamCard && deck.m_telRamCard->isVisible()))
+                return fail(QStringLiteral("Telemetry widgets did not hide when toggled OFF in Settings"));
+            tCfg.telemetryShowFrameTimeGraph = true;
+            tCfg.telemetryShowMemory = true;
+            lib.setConfig(tCfg);
+            pumpEvents(60);
+            if (!deck.m_frameTimeGraph->isVisible() || (deck.m_telRamCard && !deck.m_telRamCard->isVisible()))
+                return fail(QStringLiteral("Telemetry widgets did not re-show when toggled ON in Settings"));
+        }
 
         if (!shotDir.isEmpty()) {
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_running.png"));
@@ -1059,32 +1293,38 @@ sleep 30
         std::printf("PASS [8/10]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
                     static_cast<long long>(macroEnqueueMs));
 
-        // 10. Verify real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract!
-        if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duosteam-run"))) {
+        // 10. Verify Borderless Fullscreen default runner arguments & real /usr/local/bin/duosteam-run v2.0.0 --dry-run!
+        {
             SteamGameEntry dryGame = *installedStardew;
             dryGame.launchCfg.customEnvVars = QStringLiteral("FOO=bar; TEST_FLAG=1");
             dryGame.launchCfg.customLaunchArgs = QStringLiteral("-windowed -save \"My Saves\"");
             QStringList dryArgs = SteamDeckWindow::buildRunnerArguments(dryGame, cfg, deck.m_liveTelemetryFile, lib.account());
-            dryArgs.prepend(QStringLiteral("--dry-run"));
-            QProcess dry;
-            dry.start(QStringLiteral("/usr/local/bin/duosteam-run"), dryArgs);
-            if (!dry.waitForFinished(5000)) {
-                dry.terminate();
-                if (!dry.waitForFinished(500)) {
-                    dry.kill();
-                    dry.waitForFinished(500);
+            const int wmIdx = dryArgs.indexOf(QStringLiteral("--window-mode"));
+            if (wmIdx < 0 || wmIdx + 1 >= dryArgs.size() || dryArgs.at(wmIdx + 1) != QLatin1String("borderless"))
+                return fail(QStringLiteral("buildRunnerArguments did not emit default '--window-mode borderless'"));
+
+            if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duosteam-run"))) {
+                dryArgs.prepend(QStringLiteral("--dry-run"));
+                QProcess dry;
+                dry.start(QStringLiteral("/usr/local/bin/duosteam-run"), dryArgs);
+                if (!dry.waitForFinished(5000)) {
+                    dry.terminate();
+                    if (!dry.waitForFinished(500)) {
+                        dry.kill();
+                        dry.waitForFinished(500);
+                    }
+                    return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run timed out"));
                 }
-                return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run timed out"));
+                if (dry.exitCode() != 0)
+                    return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run failed (exit=%1, err=%2)")
+                                    .arg(dry.exitCode()).arg(QString::fromUtf8(dry.readAllStandardError())));
+                const QJsonDocument dryDoc = QJsonDocument::fromJson(dry.readAllStandardOutput());
+                if (!dryDoc.isObject() || dryDoc.object().value(QStringLiteral("version")).toString() != QLatin1String("2.0.0"))
+                    return fail(QStringLiteral("duosteam-run --dry-run did not return valid v2.0.0 JSON"));
+                std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (--window-mode borderless) verified\n");
+            } else {
+                std::printf("PASS [9/10]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }
-            if (dry.exitCode() != 0)
-                return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run failed (exit=%1, err=%2)")
-                                .arg(dry.exitCode()).arg(QString::fromUtf8(dry.readAllStandardError())));
-            const QJsonDocument dryDoc = QJsonDocument::fromJson(dry.readAllStandardOutput());
-            if (!dryDoc.isObject() || dryDoc.object().value(QStringLiteral("version")).toString() != QLatin1String("2.0.0"))
-                return fail(QStringLiteral("duosteam-run --dry-run did not return valid v2.0.0 JSON"));
-            std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract verified\n");
-        } else {
-            std::printf("PASS [9/10]: /usr/local/bin/duosteam-run not present on host (skipped live dry-run)\n");
         }
 
         // 11. Verify Sign Out wipes session.vault and snaps BOTH DSI-1 & DP-1 back to Hard QR Login Gate!

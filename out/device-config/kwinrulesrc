@@ -1,28 +1,428 @@
 [General]
-count=3
-rules=duo-maximize-all,desktop-skip-taskbar,duo-moonlight
+count=26
+rules=duo-maximize-all,desktop-skip-taskbar,duo-moonlight,duo-tsukimi-player,duofin-stage,duofin-deck,duo-guac-display,duo-guac-controls,duobooks-top,duobooks-bottom,duomanga-top,duomanga-bottom,duoread-top,duoread-bottom,duotube-top,duotube-bottom,duospot-top,duospot-bottom,duosetup-top,duosetup-bottom,duoretroid-top,duoretroid-bottom,retroarch-top,duosteam-top,duosteam-bottom,duosteam-game-top
+
+[desktop-skip-taskbar]
+Description=Keep the desktop out of the task list
+skiptaskbar=true
+skiptaskbarrule=2
+types=2
+typesrule=2
+
+[duo-guac-controls]
+Description=DuoGuac Bottom Control Deck
+fullscreen=false
+fullscreenrule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+noborder=true
+noborderrule=2
+screen=1
+screenrule=3
+title=DuoGuac Controls
+titlematch=2
+types=1
+wmclass=duoguac
+wmclasscomplete=false
+wmclassmatch=1
+
+[duo-guac-display]
+Description=DuoGuac Top Remote Display
+fullscreen=true
+fullscreenrule=3
+noborder=true
+noborderrule=2
+screen=0
+screenrule=3
+title=DuoGuac Display
+titlematch=2
+types=1
+wmclass=duoguac
+wmclasscomplete=false
+wmclassmatch=1
 
 [duo-maximize-all]
-Description=Maximise every normal window
-types=1
-typesrule=2
+Description=Maximise every resizable window
 maximizehoriz=true
 maximizehorizrule=2
 maximizevert=true
 maximizevertrule=2
-
-[desktop-skip-taskbar]
-Description=Keep the desktop out of the task list
-types=2
+types=161
 typesrule=2
-skiptaskbar=true
-skiptaskbarrule=2
 
 [duo-moonlight]
 Description=Moonlight fullscreen on the top panel
+fullscreen=true
+fullscreenrule=2
+types=1
 wmclass=com.moonlight_stream.Moonlight
 wmclasscomplete=false
 wmclassmatch=1
-types=1
+
+[duo-tsukimi-player]
+Description=Tsukimi mpv player fullscreen on the top panel
 fullscreen=true
 fullscreenrule=2
+screen=0
+screenrule=2
+types=1
+typesrule=2
+wmclass=mpv
+wmclassmatch=2
+
+[duofin-stage]
+Description=DuoFin top display (fullscreen media stage)
+wmclass=duofin
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoFin Stage
+titlematch=2
+types=1
+fullscreen=true
+fullscreenrule=3
+above=true
+aboverule=3
+noborder=true
+noborderrule=3
+screen=0
+screenrule=3
+
+[duofin-deck]
+Description=DuoFin bottom display (maximized navigation & controls)
+wmclass=duofin
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoFin Deck
+titlematch=2
+types=1
+fullscreen=false
+fullscreenrule=3
+above=false
+aboverule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+screen=1
+screenrule=3
+
+[duobooks-top]
+Description=DuoBooks top display (fullscreen library showcase)
+wmclass=duobooks
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoBooks Library
+titlematch=2
+types=1
+fullscreen=true
+fullscreenrule=3
+above=true
+aboverule=3
+noborder=true
+noborderrule=3
+screen=0
+screenrule=3
+
+[duobooks-bottom]
+Description=DuoBooks bottom display (maximized audiobook player)
+wmclass=duobooks
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoBooks Player
+titlematch=2
+types=1
+fullscreen=false
+fullscreenrule=3
+above=false
+aboverule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+screen=1
+screenrule=3
+
+[duomanga-top]
+Description=DuoManga top display (fullscreen comic/manga stage)
+wmclass=duomanga
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoManga Reader
+titlematch=2
+types=1
+fullscreen=true
+fullscreenrule=3
+above=true
+aboverule=3
+noborder=true
+noborderrule=3
+screen=0
+screenrule=3
+
+[duomanga-bottom]
+Description=DuoManga bottom display (maximized library & reader deck)
+wmclass=duomanga
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoManga Deck
+titlematch=2
+types=1
+fullscreen=false
+fullscreenrule=3
+above=false
+aboverule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+screen=1
+screenrule=3
+
+[duoread-top]
+Description=DuoRead top display (fullscreen ebook stage)
+wmclass=duoread
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoRead Reader
+titlematch=2
+types=1
+fullscreen=true
+fullscreenrule=3
+above=true
+aboverule=3
+noborder=true
+noborderrule=3
+screen=0
+screenrule=3
+
+[duoread-bottom]
+Description=DuoRead bottom display (maximized chapter & library deck)
+wmclass=duoread
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoRead Deck
+titlematch=2
+types=1
+fullscreen=false
+fullscreenrule=3
+above=false
+aboverule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+screen=1
+screenrule=3
+
+[duotube-top]
+Description=DuoTube top display (fullscreen music library & queue)
+wmclass=duotube
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoTube Library
+titlematch=2
+types=1
+fullscreen=true
+fullscreenrule=3
+above=true
+aboverule=3
+noborder=true
+noborderrule=3
+screen=0
+screenrule=3
+
+[duotube-bottom]
+Description=DuoTube bottom display (maximized active player controls)
+wmclass=duotube
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoTube Player
+titlematch=2
+types=1
+fullscreen=false
+fullscreenrule=3
+above=false
+aboverule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+screen=1
+screenrule=3
+
+[duospot-top]
+Description=DuoSpot top display (fullscreen library, albums & queue)
+wmclass=duospot
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoSpot Library
+titlematch=2
+types=1
+fullscreen=true
+fullscreenrule=3
+above=true
+aboverule=3
+noborder=true
+noborderrule=3
+screen=0
+screenrule=3
+
+[duospot-bottom]
+Description=DuoSpot bottom display (maximized Spotify player & Connect deck)
+wmclass=duospot
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoSpot Player
+titlematch=2
+types=1
+fullscreen=false
+fullscreenrule=3
+above=false
+aboverule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+screen=1
+screenrule=3
+
+[duosetup-top]
+Description=DuoSetup top display (suite overview & active app status)
+wmclass=duosetup
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoSetup Overview
+titlematch=2
+types=1
+fullscreen=true
+fullscreenrule=3
+above=true
+aboverule=3
+noborder=true
+noborderrule=3
+screen=0
+screenrule=3
+
+[duosetup-bottom]
+Description=DuoSetup bottom display (maximized setup checklist)
+wmclass=duosetup
+wmclasscomplete=false
+wmclassmatch=1
+title=DuoSetup Checklist
+titlematch=2
+types=1
+fullscreen=false
+fullscreenrule=3
+above=false
+aboverule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+screen=1
+screenrule=3
+
+[duoretroid-top]
+Description=DuoRetroid Stage (Top 16:9)
+fullscreen=true
+fullscreenrule=3
+noborder=true
+noborderrule=2
+screen=0
+screenrule=3
+title=DuoRetroid Stage
+titlematch=2
+types=1
+wmclass=duoretroid
+wmclasscomplete=false
+wmclassmatch=1
+
+[duoretroid-bottom]
+Description=DuoRetroid Deck (Bottom 4:3)
+fullscreen=false
+fullscreenrule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+noborder=true
+noborderrule=2
+screen=1
+screenrule=3
+title=DuoRetroid Deck
+titlematch=2
+types=1
+wmclass=duoretroid
+wmclasscomplete=false
+wmclassmatch=1
+
+[retroarch-top]
+Description=RetroArch Vulkan on Top DSI-1
+fullscreen=true
+fullscreenrule=2
+noborder=true
+noborderrule=2
+screen=0
+screenrule=2
+types=1
+wmclass=retroarch
+wmclasscomplete=false
+wmclassmatch=1
+
+[duosteam-top]
+Description=DuoSteam Stage (Top 16:9)
+fullscreen=true
+fullscreenrule=3
+noborder=true
+noborderrule=2
+screen=0
+screenrule=3
+title=DuoSteam Stage
+titlematch=2
+types=1
+wmclass=duosteam
+wmclasscomplete=false
+wmclassmatch=1
+
+[duosteam-bottom]
+Description=DuoSteam Deck (Bottom 4:3)
+fullscreen=false
+fullscreenrule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
+noborder=true
+noborderrule=2
+screen=1
+screenrule=3
+title=DuoSteam Deck
+titlematch=2
+types=1
+wmclass=duosteam
+wmclasscomplete=false
+wmclassmatch=1
+
+[duosteam-game-top]
+Description=DuoSteam Wine & PC Games Borderless Fullscreen on Top DSI-1 (1200x675)
+fullscreen=true
+fullscreenrule=2
+maximizehoriz=false
+maximizehorizrule=2
+maximizevert=false
+maximizevertrule=2
+noborder=true
+noborderrule=2
+position=0,0
+positionrule=2
+screen=0
+screenrule=2
+size=1200,675
+sizerule=3
+types=1
+typesrule=2
+wmclass=.*[.]exe$|wine|steam_app_|^nw$|^java$|^javaw$|godot
+wmclasscomplete=false
+wmclassmatch=3

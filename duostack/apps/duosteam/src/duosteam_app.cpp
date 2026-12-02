@@ -455,6 +455,248 @@ void QrMatrixWidget::paintEvent(QPaintEvent *event) {
 }
 
 // ---------------------------------------------------------------------------
+// FrameTimeGraphWidget (Horizontal Live Anti-Aliased MangoHud Frame-Time Graph)
+// ---------------------------------------------------------------------------
+
+FrameTimeGraphWidget::FrameTimeGraphWidget(QWidget *parent)
+    : QWidget(parent) {
+    setMinimumHeight(132);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setAttribute(Qt::WA_OpaquePaintEvent, false);
+}
+
+void FrameTimeGraphWidget::pushSample(double frameTimeMs) {
+    if (!std::isfinite(frameTimeMs) || frameTimeMs <= 0.05)
+        return;
+    const double clamped = std::clamp(frameTimeMs, 0.5, 250.0);
+    m_samples.push_back(clamped);
+    while (static_cast<int>(m_samples.size()) > kMaxSamples)
+        m_samples.pop_front();
+    update();
+}
+
+void FrameTimeGraphWidget::pushSamples(const QVector<double> &samplesMs) {
+    bool changed = false;
+    for (double ft : samplesMs) {
+        if (!std::isfinite(ft) || ft <= 0.05)
+            continue;
+        m_samples.push_back(std::clamp(ft, 0.5, 250.0));
+        while (static_cast<int>(m_samples.size()) > kMaxSamples)
+            m_samples.pop_front();
+        changed = true;
+    }
+    if (changed)
+        update();
+}
+
+void FrameTimeGraphWidget::clearSamples() {
+    if (m_samples.empty())
+        return;
+    m_samples.clear();
+    update();
+}
+
+double FrameTimeGraphWidget::avgFrameTimeMs() const {
+    if (m_samples.empty())
+        return 0.0;
+    double sum = 0.0;
+    for (double v : m_samples)
+        sum += v;
+    return sum / static_cast<double>(m_samples.size());
+}
+
+double FrameTimeGraphWidget::p99FrameTimeMs() const {
+    if (m_samples.empty())
+        return 0.0;
+    QVector<double> sorted;
+    sorted.reserve(static_cast<int>(m_samples.size()));
+    for (double v : m_samples)
+        sorted.append(v);
+    std::sort(sorted.begin(), sorted.end());
+    const int idx = std::clamp(static_cast<int>(std::ceil(sorted.size() * 0.99)) - 1,
+                               0, static_cast<int>(sorted.size()) - 1);
+    return sorted.at(idx);
+}
+
+double FrameTimeGraphWidget::latestFrameTimeMs() const {
+    return m_samples.empty() ? 0.0 : m_samples.back();
+}
+
+double FrameTimeGraphWidget::avgFps() const {
+    const double avg = avgFrameTimeMs();
+    return (avg > 0.1) ? (1000.0 / avg) : 0.0;
+}
+
+double FrameTimeGraphWidget::scaleMaxMs() const {
+    double peak = 0.0;
+    for (double v : m_samples)
+        peak = std::max(peak, v);
+    return (peak > 46.0) ? 66.7 : 50.0;
+}
+
+void FrameTimeGraphWidget::setThemeMode(duoshared::ThemeMode mode) {
+    if (m_themeMode != mode) {
+        m_themeMode = mode;
+        update();
+    }
+}
+
+QSize FrameTimeGraphWidget::sizeHint() const {
+    return QSize(760, 156);
+}
+
+QSize FrameTimeGraphWidget::minimumSizeHint() const {
+    return QSize(320, 132);
+}
+
+void FrameTimeGraphWidget::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const bool softDark = (m_themeMode == duoshared::ThemeMode::SoftDark);
+    const QColor bgCol = softDark ? QColor(QStringLiteral("#151924")) : QColor(QStringLiteral("#0B1220"));
+    const QColor borderCol = softDark ? QColor(QStringLiteral("#2D3548")) : QColor(QStringLiteral("#1E2C42"));
+
+    p.setBrush(bgCol);
+    p.setPen(QPen(borderCol, 1.0));
+    p.drawRoundedRect(outer, 11.0, 11.0);
+
+    // Header strip inside the graph card: title on left, crisp inline Avg/p99 stats on right
+    const QRectF hdrRect(outer.left() + 12.0, outer.top() + 5.0, outer.width() - 24.0, 20.0);
+    QFont hdrFont = font();
+    hdrFont.setPixelSize(11);
+    hdrFont.setBold(true);
+    p.setFont(hdrFont);
+    p.setPen(QColor(QStringLiteral("#94A3B8")));
+    p.drawText(hdrRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("FRAME TIME (ms)"));
+
+    const double avgMs = avgFrameTimeMs();
+    const double p99Ms = p99FrameTimeMs();
+    const double curMs = latestFrameTimeMs();
+
+    auto colorForMs = [](double ms) -> QColor {
+        if (ms <= 18.0)
+            return QColor(QStringLiteral("#22C55E")); // Emerald <= 18 ms
+        if (ms <= 35.0)
+            return QColor(QStringLiteral("#F59E0B")); // Amber 18-35 ms
+        return QColor(QStringLiteral("#EF4444"));     // Crimson > 35 ms
+    };
+
+    if (!m_samples.empty()) {
+        const QString statsTxt = QStringLiteral("Now %1 ms  ·  Avg %2 ms  ·  p99 %3 ms")
+                                     .arg(curMs, 0, 'f', 1)
+                                     .arg(avgMs, 0, 'f', 1)
+                                     .arg(p99Ms, 0, 'f', 1);
+        p.setPen(colorForMs(curMs));
+        p.drawText(hdrRect, Qt::AlignRight | Qt::AlignVCenter, statsTxt);
+    } else {
+        p.setPen(QColor(QStringLiteral("#64748B")));
+        p.drawText(hdrRect, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("Waiting for frames..."));
+    }
+
+    // Plot region (leave crisp right-side axis margin for 16.7ms / 33.3ms labels)
+    const QRectF plot(outer.left() + 10.0, hdrRect.bottom() + 4.0,
+                      std::max(40.0, outer.width() - 78.0),
+                      std::max(40.0, outer.height() - 36.0));
+    const double maxMs = scaleMaxMs();
+
+    auto yForMs = [&](double ms) -> double {
+        const double clamped = std::clamp(ms, 0.0, maxMs);
+        return plot.bottom() - (clamped / maxMs) * plot.height();
+    };
+
+    // Subtle plot background box
+    p.setBrush(softDark ? QColor(14, 18, 28, 175) : QColor(7, 11, 20, 185));
+    p.setPen(QPen(QColor(30, 41, 59, 140), 1.0));
+    p.drawRoundedRect(plot, 6.0, 6.0);
+
+    // Subtle dashed horizontal guide lines at 16.7 ms (60 fps), 33.3 ms (30 fps), and top ceiling
+    QFont axisFont = font();
+    axisFont.setPixelSize(10);
+    axisFont.setWeight(QFont::DemiBold);
+    p.setFont(axisFont);
+
+    auto drawGuide = [&](double msVal, const QString &label, const QColor &lineCol, const QColor &textCol) {
+        const double y = yForMs(msVal);
+        QPen dashPen(lineCol, 1.0, Qt::DashLine);
+        dashPen.setDashPattern({4.0, 4.0});
+        p.setPen(dashPen);
+        p.drawLine(QPointF(plot.left() + 2.0, y), QPointF(plot.right() - 2.0, y));
+        p.setPen(textCol);
+        p.drawText(QRectF(plot.right() + 5.0, y - 8.0, 62.0, 16.0), Qt::AlignLeft | Qt::AlignVCenter, label);
+    };
+
+    drawGuide(16.7, QStringLiteral("16.7·60"), QColor(34, 197, 94, 95), QColor(QStringLiteral("#4ADE80")));
+    drawGuide(33.3, QStringLiteral("33.3·30"), QColor(245, 158, 11, 95), QColor(QStringLiteral("#FBBF24")));
+    p.setPen(QColor(QStringLiteral("#64748B")));
+    p.drawText(QRectF(plot.right() + 5.0, plot.top() - 2.0, 62.0, 14.0), Qt::AlignLeft | Qt::AlignTop,
+               maxMs > 55.0 ? QStringLiteral("66.7ms") : QStringLiteral("50.0ms"));
+    p.drawText(QRectF(plot.right() + 5.0, plot.bottom() - 12.0, 62.0, 14.0), Qt::AlignLeft | Qt::AlignBottom,
+               QStringLiteral("0ms"));
+
+    if (m_samples.empty())
+        return;
+
+    // Build point coordinates across horizontal plot (right-aligned rolling stream)
+    const int n = static_cast<int>(m_samples.size());
+    const double stepX = plot.width() / static_cast<double>(std::max(1, kMaxSamples - 1));
+    const double startX = plot.right() - static_cast<double>(n - 1) * stepX;
+
+    QVector<QPointF> pts;
+    pts.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const double x = std::clamp(startX + static_cast<double>(i) * stepX, plot.left() + 1.0, plot.right() - 1.0);
+        const double y = yForMs(m_samples[static_cast<std::size_t>(i)]);
+        pts.append(QPointF(x, y));
+    }
+
+    p.save();
+    QPainterPath clipPath;
+    clipPath.addRoundedRect(plot.adjusted(1.0, 1.0, -1.0, -1.0), 5.0, 5.0);
+    p.setClipPath(clipPath);
+
+    // Smooth translucent gradient fill under the curve
+    if (pts.size() >= 2) {
+        QPainterPath fillPath;
+        fillPath.moveTo(pts.first().x(), plot.bottom());
+        fillPath.lineTo(pts.first());
+        for (int i = 1; i < pts.size(); ++i)
+            fillPath.lineTo(pts[i]);
+        fillPath.lineTo(pts.last().x(), plot.bottom());
+        fillPath.closeSubpath();
+
+        const QColor topTint = colorForMs(avgMs);
+        QLinearGradient fillGrad(0.0, plot.top(), 0.0, plot.bottom());
+        fillGrad.setColorAt(0.0, QColor(topTint.red(), topTint.green(), topTint.blue(), 86));
+        fillGrad.setColorAt(0.65, QColor(topTint.red(), topTint.green(), topTint.blue(), 34));
+        fillGrad.setColorAt(1.0, QColor(topTint.red(), topTint.green(), topTint.blue(), 4));
+        p.fillPath(fillPath, fillGrad);
+
+        // Color-coded curve segments (emerald <=18ms, amber 18-35ms, crimson >35ms)
+        for (int i = 1; i < pts.size(); ++i) {
+            const double v0 = m_samples[static_cast<std::size_t>(i - 1)];
+            const double v1 = m_samples[static_cast<std::size_t>(i)];
+            const QColor segCol = colorForMs(std::max(v0, v1));
+            QPen segPen(segCol, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            p.setPen(segPen);
+            p.drawLine(pts[i - 1], pts[i]);
+        }
+    }
+
+    // Crisp latest-sample indicator dot
+    const QPointF &lastPt = pts.last();
+    const QColor dotCol = colorForMs(curMs);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(dotCol.red(), dotCol.green(), dotCol.blue(), 75));
+    p.drawEllipse(lastPt, 6.0, 6.0);
+    p.setBrush(dotCol);
+    p.drawEllipse(lastPt, 3.0, 3.0);
+    p.restore();
+}
+
+// ---------------------------------------------------------------------------
 // SteamGameListModel & SteamGameItemDelegate (Virtual QListView, Zero GUI Scale)
 // ---------------------------------------------------------------------------
 
@@ -480,14 +722,14 @@ QVariant SteamGameListModel::data(const QModelIndex &index, int role) const {
         return g.installed;
     case FavoriteRole:
         return g.favorite;
-    case CompatTierRole:
-        return static_cast<int>(g.compatTier);
+    case CompatStatusRole:
+        return static_cast<int>(g.compatStatus);
     case PlaytimeRole:
         return g.playtimeMinutes;
     case SummaryRole: {
         QStringList parts;
-        parts << (g.installed ? QStringLiteral("INSTALLED") : QStringLiteral("CLOUD"));
-        parts << compatTierLabel(g.compatTier);
+        parts << (g.installed ? QStringLiteral("Installed") : QStringLiteral("Cloud"));
+        parts << compatTestStatusLabel(g.compatStatus);
         parts << formatPlaytime(g.playtimeMinutes);
         return parts.join(QStringLiteral(" · "));
     }
@@ -583,11 +825,11 @@ void SteamGameItemDelegate::paint(QPainter *painter,
         painter->drawPixmap(coverRect, pm);
         painter->restore();
     } else {
-        const QColor tierCol(compatTierColorHex(g->compatTier));
+        const QColor statusCol(compatTestStatusColorHex(g->compatStatus));
         painter->setBrush(QColor(15, 23, 42));
-        painter->setPen(QPen(QColor(tierCol.red(), tierCol.green(), tierCol.blue(), 130), 1.0));
+        painter->setPen(QPen(QColor(statusCol.red(), statusCol.green(), statusCol.blue(), 130), 1.0));
         painter->drawRoundedRect(coverRect, 6, 6);
-        painter->setPen(tierCol);
+        painter->setPen(statusCol);
         QFont pf = option.font;
         pf.setPixelSize(11);
         pf.setBold(true);
@@ -596,11 +838,11 @@ void SteamGameItemDelegate::paint(QPainter *painter,
         painter->drawText(coverRect, Qt::AlignCenter, initials.isEmpty() ? QStringLiteral("PC") : initials);
     }
 
-    // Status pill on right edge
-    const QString statusTxt = g->installed ? QStringLiteral("READY") : QStringLiteral("CLOUD");
-    const QRect pillRect(itemRect.right() - 74, itemRect.top() + (itemRect.height() - 24) / 2, 64, 24);
-    painter->setBrush(g->installed ? QColor(34, 197, 94, 42) : QColor(56, 189, 248, 36));
-    painter->setPen(QPen(g->installed ? QColor(QStringLiteral("#22C55E")) : QColor(QStringLiteral("#38BDF8")), 1.0));
+    // Unmistakable green "Installed" pill on right edge (or subtle "Cloud" when not installed)
+    const QString statusTxt = g->installed ? QStringLiteral("Installed") : QStringLiteral("Cloud");
+    const QRect pillRect(itemRect.right() - 84, itemRect.top() + (itemRect.height() - 24) / 2, 74, 24);
+    painter->setBrush(g->installed ? QColor(34, 197, 94, 54) : QColor(56, 189, 248, 28));
+    painter->setPen(QPen(g->installed ? QColor(QStringLiteral("#22C55E")) : QColor(QStringLiteral("#38BDF8")), 1.2));
     painter->drawRoundedRect(pillRect, 7, 7);
     QFont pillFont = option.font;
     pillFont.setPixelSize(10);
@@ -628,7 +870,13 @@ void SteamGameItemDelegate::paint(QPainter *painter,
     painter->setFont(subFont);
     painter->setPen(QColor(QStringLiteral("#94A3B8")));
     QStringList subParts;
-    subParts << compatTierLabel(g->compatTier);
+    if (g->hardwareTest.isTested() && g->hardwareTest.avgFps > 0.1) {
+        subParts << QStringLiteral("%1 (%2 FPS)")
+                        .arg(compatTestStatusLabel(g->compatStatus))
+                        .arg(g->hardwareTest.avgFps, 0, 'f', 0);
+    } else {
+        subParts << compatTestStatusLabel(g->compatStatus);
+    }
     subParts << formatPlaytime(g->playtimeMinutes);
     if (g->installed && g->installSizeBytes > 0)
         subParts << formatSizeBytes(g->installSizeBytes);
@@ -655,13 +903,17 @@ void SteamStageWindow::buildUi() {
     outer->setSpacing(0);
 
     m_rootStack = new QStackedWidget(this);
+    m_rootStack->setObjectName(QStringLiteral("SteamStageStack"));
+    m_rootStack->setStyleSheet(QStringLiteral("#SteamStageStack { background: transparent; border: none; }"));
     outer->addWidget(m_rootStack);
 
     // -----------------------------------------------------------------------
     // Page 0: Hard QR Login Gate Stage Card (ZERO internal content when logged out!)
     // -----------------------------------------------------------------------
     m_gatePage = new QWidget(this);
+    m_gatePage->setObjectName(QStringLiteral("SteamGatePage"));
     m_gatePage->setAttribute(Qt::WA_TranslucentBackground, true);
+    m_gatePage->setStyleSheet(QStringLiteral("#SteamGatePage { background: transparent; border: none; }"));
     auto *gLay = new QVBoxLayout(m_gatePage);
     gLay->setContentsMargins(54, 36, 54, 36);
     gLay->setSpacing(18);
@@ -757,7 +1009,9 @@ void SteamStageWindow::buildUi() {
     // Page 1: Steam Hero Browse Showcase (Unlocked Only!)
     // -----------------------------------------------------------------------
     m_browsePage = new QWidget(this);
+    m_browsePage->setObjectName(QStringLiteral("SteamBrowsePage"));
     m_browsePage->setAttribute(Qt::WA_TranslucentBackground, true);
+    m_browsePage->setStyleSheet(QStringLiteral("#SteamBrowsePage { background: transparent; border: none; }"));
     auto *bLay = new QVBoxLayout(m_browsePage);
     bLay->setContentsMargins(38, 28, 38, 26);
     bLay->setSpacing(18);
@@ -768,9 +1022,9 @@ void SteamStageWindow::buildUi() {
     brandPill->setStyleSheet(QStringLiteral(
         "background: rgba(27,79,114,0.65); color: #66C0F4; border: 1px solid #66C0F4;"
         "border-radius: 12px; padding: 6px 16px; font-size: 13px; font-weight: 800;"));
-    m_compatBadge = new QLabel(QStringLiteral("Playable"), m_browsePage);
+    m_compatBadge = new QLabel(QStringLiteral("Untested"), m_browsePage);
     m_compatBadge->setStyleSheet(QStringLiteral(
-        "background: rgba(34,197,94,0.18); color: #4ADE80; border: 1px solid #22C55E;"
+        "background: rgba(15,23,42,0.72); color: #94A3B8; border: 1px solid #475569;"
         "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
     m_installBadge = new QLabel(QStringLiteral("Ready"), m_browsePage);
     m_installBadge->setStyleSheet(QStringLiteral(
@@ -795,7 +1049,7 @@ void SteamStageWindow::buildUi() {
 
     auto *heroCard = new QFrame(m_browsePage);
     heroCard->setStyleSheet(QStringLiteral(
-        "QFrame { background: rgba(11,16,26,0.84); border: 1px solid rgba(102,192,244,0.28); border-radius: 20px; }"));
+        "QFrame { background: rgba(11,16,26,0.72); border: 1px solid rgba(102,192,244,0.32); border-radius: 20px; }"));
     auto *hLay = new QHBoxLayout(heroCard);
     hLay->setContentsMargins(28, 24, 28, 24);
     hLay->setSpacing(30);
@@ -953,7 +1207,7 @@ QPixmap SteamStageWindow::renderCoverPlaceholder(const SteamGameEntry *game, con
     clip.addRoundedRect(QRectF(0, 0, sz.width(), sz.height()), 12, 12);
     p.setClipPath(clip);
 
-    const QColor accent(game ? compatTierColorHex(game->compatTier) : QString::fromLatin1(kAccentHex));
+    const QColor accent(game ? compatTestStatusColorHex(game->compatStatus) : QString::fromLatin1(kAccentHex));
     QLinearGradient grad(0, 0, sz.width(), sz.height());
     grad.setColorAt(0.0, QColor(18, 34, 54));
     grad.setColorAt(0.55, QColor(10, 17, 30));
@@ -1028,20 +1282,27 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
     const bool changedGame = (m_currentGameId != game->id);
     m_currentGameId = game->id;
 
-    const QString tierHex = compatTierColorHex(game->compatTier);
-    m_compatBadge->setText(compatTierLabel(game->compatTier));
-    m_compatBadge->setStyleSheet(QStringLiteral(
-        "background: rgba(15,23,42,0.75); color: %1; border: 1px solid %1;"
-        "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;").arg(tierHex));
+    // Honest Hardware-Tested Compatibility Badge (defaults to neutral "Untested", NEVER fake Playable/Verified!)
+    const QString statusHex = compatTestStatusColorHex(game->compatStatus);
+    m_compatBadge->setText(compatTestStatusLabel(game->compatStatus));
+    if (game->compatStatus == CompatTestStatus::Untested) {
+        m_compatBadge->setStyleSheet(QStringLiteral(
+            "background: rgba(15,23,42,0.74); color: #94A3B8; border: 1px solid #475569;"
+            "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
+    } else {
+        m_compatBadge->setStyleSheet(QStringLiteral(
+            "background: rgba(15,23,42,0.78); color: %1; border: 1px solid %1;"
+            "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;").arg(statusHex));
+    }
 
     m_installBadge->setText(game->installed
                                 ? (game->installSizeBytes > 0
-                                       ? QStringLiteral("Installed · %1").arg(formatSizeBytes(game->installSizeBytes))
-                                       : QStringLiteral("Installed"))
-                                : QStringLiteral("Ready"));
+                                       ? QStringLiteral("Installed Locally · %1").arg(formatSizeBytes(game->installSizeBytes))
+                                       : QStringLiteral("Installed Locally"))
+                                : QStringLiteral("Cloud Library"));
     m_installBadge->setStyleSheet(game->installed
-                                      ? QStringLiteral("background: rgba(34,197,94,0.18); color: #86EFAC; border: 1px solid #22C55E; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;")
-                                      : QStringLiteral("background: rgba(102,192,244,0.16); color: #7DD3FC; border: 1px solid #38BDF8; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
+                                      ? QStringLiteral("background: rgba(34,197,94,0.22); color: #86EFAC; border: 1px solid #22C55E; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;")
+                                      : QStringLiteral("background: rgba(102,192,244,0.14); color: #7DD3FC; border: 1px solid #38BDF8; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
 
     if (game->binaryProfile.valid) {
         m_peProfileBadge->setText(game->binaryProfile.summaryString());
@@ -1055,14 +1316,27 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
     metaParts << formatPlaytime(game->playtimeMinutes);
     if (game->installed && game->installSizeBytes > 0)
         metaParts << formatSizeBytes(game->installSizeBytes);
+    if (game->hardwareTest.isTested()) {
+        const QString mSum = game->hardwareTest.metricsSummary();
+        if (!mSum.isEmpty())
+            metaParts << mSum;
+    }
     m_metaLabel->setText(metaParts.join(QStringLiteral("  ·  ")));
 
     m_backendSpecLabel->setText(QStringLiteral("%1 · %2")
                                     .arg(game->launchCfg.summaryString(),
                                          steamModeLabel(game->launchCfg.steamMode)));
     m_backendSpecLabel->show();
-    if (!downloadSummary.isEmpty()) {
-        m_notesLabel->setText(downloadSummary);
+    QString noteText = downloadSummary;
+    if (noteText.isEmpty() && game->hardwareTest.isTested() && !game->hardwareTest.notes.trimmed().isEmpty()) {
+        noteText = QStringLiteral("Hardware Test (%1): %2")
+                       .arg(game->hardwareTest.source == QLatin1String("bundled")
+                                ? QStringLiteral("Verified Ledger")
+                                : QStringLiteral("Your Device"),
+                            game->hardwareTest.notes.trimmed());
+    }
+    if (!noteText.isEmpty()) {
+        m_notesLabel->setText(noteText);
         m_notesLabel->show();
     } else {
         m_notesLabel->hide();
@@ -1070,21 +1344,21 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
 
     if (changedGame) {
         m_heroBackdrop = QPixmap();
-        const QPixmap cachedBox = m_lib ? m_lib->cachedArtwork(game->id, false, QSize(250, 375)) : QPixmap();
+        const QPixmap cachedBox = m_lib ? m_lib->cachedArtwork(game->id, false, QSize(300, 450)) : QPixmap();
         if (!cachedBox.isNull())
             m_coverLabel->setPixmap(roundStageCoverPixmap(cachedBox, m_coverLabel->size()));
         else
             m_coverLabel->setPixmap(renderCoverPlaceholder(game, m_coverLabel->size()));
 
-        const QPixmap cachedHero = m_lib ? m_lib->cachedArtwork(game->id, true, QSize(96, 54)) : QPixmap();
+        const QPixmap cachedHero = m_lib ? m_lib->cachedArtwork(game->id, true, QSize(600, 338)) : QPixmap();
         if (!cachedHero.isNull())
             m_heroBackdrop = cachedHero;
 
         if (m_lib) {
             if (cachedBox.isNull())
-                m_lib->requestArtwork(*game, false, QSize(250, 375));
+                m_lib->requestArtwork(*game, false, QSize(300, 450));
             if (cachedHero.isNull())
-                m_lib->requestArtwork(*game, true, QSize(96, 54));
+                m_lib->requestArtwork(*game, true, QSize(600, 338));
         }
         update();
     }
@@ -1094,11 +1368,13 @@ void SteamStageWindow::setArtworkPixmap(const QString &gameId, bool hero, const 
     if (gameId != m_currentGameId || pm.isNull() || isShowingLoginGate())
         return;
     if (hero) {
-        // Pre-baked 96x54 off-thread blurred hero backdrop — ZERO GUI-thread blur/scale!
-        m_heroBackdrop = pm;
-        update();
+        // Pre-baked 600x338 smooth multi-pass blurred + vignette hero backdrop (ZERO pixelation!)
+        if (pm.width() >= 320) {
+            m_heroBackdrop = pm;
+            update();
+        }
     } else if (pm.width() >= 200) {
-        // Pre-baked 250x375 off-thread stage cover — clipped cleanly to rounded border!
+        // Pre-baked 300x450 crisp HiDPI stage cover — clipped cleanly to rounded border!
         m_coverLabel->setPixmap(roundStageCoverPixmap(pm, m_coverLabel->size()));
     }
 }
@@ -1165,10 +1441,10 @@ void SteamStageWindow::paintEvent(QPaintEvent *event) {
     p.setRenderHint(QPainter::Antialiasing, true);
 
     if (cur == m_browsePage && !m_heroBackdrop.isNull()) {
-        // Draw pre-baked 96x54 blurred hero stretched cleanly + dark scrim (zero GUI-thread blur!)
+        // Draw pre-baked 600x338 smooth blurred + vignette hero cleanly stretched to 1200x675
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
         p.drawPixmap(rect(), m_heroBackdrop);
-        p.fillRect(rect(), QColor(6, 10, 18, 170));
+        p.fillRect(rect(), QColor(6, 10, 18, 52));
     } else {
         QLinearGradient bg(0, 0, width(), height());
         if (m_themeMode == duoshared::ThemeMode::SoftDark) {
@@ -1355,6 +1631,8 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
         connect(m_authDepot, &SteamAuthDepotManager::librarySyncFinished, this, [this](bool ok, int count, const QString &msg) {
             if (isLockedBehindLoginGate())
                 return;
+            if (ok && m_lib)
+                m_lib->scanInstalledFoldersAsync();
             if (m_tabBuilt[TabLibrary])
                 refreshLibraryList();
             if (m_tabBuilt[TabSettings])
@@ -1440,7 +1718,7 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
     connect(m_qrCountdownTimer, &QTimer::timeout, this, &SteamDeckWindow::updateQrCountdown);
 
     m_telemetryTimer = new QTimer(this);
-    m_telemetryTimer->setInterval(1000);
+    m_telemetryTimer->setInterval(500);
     connect(m_telemetryTimer, &QTimer::timeout, this, &SteamDeckWindow::updateLiveTelemetry);
     // Do NOT start m_telemetryTimer on boot (P5A)!
 
@@ -1658,7 +1936,8 @@ void SteamDeckWindow::ensureMainShellBuilt() {
     m_header->addTab(TabSettings, QStringLiteral("Settings"));
     m_header->addTab(TabInGameTelemetry, QStringLiteral("Telemetry"));
     m_header->addTab(TabInGameTrackpad, QStringLiteral("Trackpad"));
-    m_header->setThemeButtonVisible(true);
+    // Theme toggle lives strictly inside Settings — ZERO theme button in the top navigation bar!
+    m_header->setThemeButtonVisible(false);
 
     const duoshared::ThemeMode mode = duoshared::parseThemeMode(
         m_lib ? m_lib->config().themeMode : QStringLiteral("midnight"));
@@ -1666,13 +1945,6 @@ void SteamDeckWindow::ensureMainShellBuilt() {
 
     connect(m_header, &duoshared::DuoHeaderBar::tabSelected, this, [this](int id) {
         setActiveTab(static_cast<DeckTab>(id));
-    });
-    connect(m_header, &duoshared::DuoHeaderBar::themeToggleClicked, this, [this]() {
-        if (!m_lib)
-            return;
-        DuoSteamConfig c = m_lib->config();
-        c.themeMode = duoshared::themeModeKey(duoshared::toggleThemeMode(duoshared::parseThemeMode(c.themeMode)));
-        m_lib->setConfig(c);
     });
     connect(m_header, &duoshared::DuoHeaderBar::quitClicked, this, &SteamDeckWindow::quitRequested);
     shellLay->addWidget(m_header);
@@ -2113,16 +2385,19 @@ QWidget *SteamDeckWindow::createTuningPane() {
                                 resolutionLabel(ResolutionPreset::Res576p),
                                 resolutionLabel(ResolutionPreset::Res675p),
                                 resolutionLabel(ResolutionPreset::Res720p)});
-    m_fpsCombo = addComboField(1, 1, QStringLiteral("FPS CAP"),
+    m_windowModeCombo = addComboField(1, 1, QStringLiteral("WINDOW MODE"),
+                                      {windowModeLabel(WindowMode::BorderlessFullscreen),
+                                       windowModeLabel(WindowMode::Windowed)});
+    m_fpsCombo = addComboField(2, 0, QStringLiteral("FPS CAP"),
                                {fpsCapLabel(FpsCap::Fps30),
                                 fpsCapLabel(FpsCap::Fps40),
                                 fpsCapLabel(FpsCap::Fps60),
                                 fpsCapLabel(FpsCap::FpsOff)});
-    m_steamModeCombo = addComboField(2, 0, QStringLiteral("STEAM MODE"),
+    m_steamModeCombo = addComboField(2, 1, QStringLiteral("STEAM MODE"),
                                      {steamModeLabel(SteamMode::LowRamShim),
                                       steamModeLabel(SteamMode::RealSteam),
                                       steamModeLabel(SteamMode::None)});
-    m_exeCombo = addComboField(2, 1, QStringLiteral("EXECUTABLE"), {});
+    m_exeCombo = addComboField(3, 0, QStringLiteral("EXECUTABLE"), {});
     connect(m_exeCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
         if (!m_lib || m_selectedGameId.isEmpty() || idx < 0)
             return;
@@ -2159,6 +2434,53 @@ QWidget *SteamDeckWindow::createTuningPane() {
     tGrid->addWidget(m_mangohudCheck, 1, 0);
     tGrid->addWidget(m_steamlessCheck, 1, 1);
     scLay->addWidget(toggleCard);
+
+    // Honest Hardware Compatibility Test Card (auto-filled from last MangoHud session!)
+    auto *compatCard = new QFrame(scrollContent);
+    compatCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *cLay = new QVBoxLayout(compatCard);
+    cLay->setContentsMargins(10, 6, 10, 6);
+    cLay->setSpacing(5);
+
+    auto *cTop = new QHBoxLayout();
+    cTop->setSpacing(8);
+    auto *cTitle = new QLabel(QStringLiteral("HARDWARE TEST STATUS"), compatCard);
+    cTitle->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
+    m_testMetricsLabel = new QLabel(QStringLiteral("Untested on this device"), compatCard);
+    m_testMetricsLabel->setStyleSheet(QStringLiteral("color: #7DD3FC; font-size: 11px; font-weight: 700;"));
+    m_testMetricsLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    cTop->addWidget(cTitle);
+    cTop->addWidget(m_testMetricsLabel, 1);
+    cLay->addLayout(cTop);
+
+    auto *cRow = new QHBoxLayout();
+    cRow->setSpacing(8);
+    m_testStatusCombo = new QComboBox(compatCard);
+    m_testStatusCombo->addItem(compatTestStatusLabel(CompatTestStatus::Untested), static_cast<int>(CompatTestStatus::Untested));
+    m_testStatusCombo->addItem(compatTestStatusLabel(CompatTestStatus::Verified), static_cast<int>(CompatTestStatus::Verified));
+    m_testStatusCombo->addItem(compatTestStatusLabel(CompatTestStatus::Playable), static_cast<int>(CompatTestStatus::Playable));
+    m_testStatusCombo->addItem(compatTestStatusLabel(CompatTestStatus::Issues), static_cast<int>(CompatTestStatus::Issues));
+    m_testStatusCombo->addItem(compatTestStatusLabel(CompatTestStatus::Unsupported), static_cast<int>(CompatTestStatus::Unsupported));
+    m_testStatusCombo->setMinimumHeight(36);
+    m_testStatusCombo->setMaximumHeight(38);
+    m_testStatusCombo->setMinimumWidth(148);
+    duoshared::enableTouchCombo(m_testStatusCombo);
+
+    m_testNotesEdit = new QLineEdit(compatCard);
+    m_testNotesEdit->setPlaceholderText(QStringLiteral("Optional test notes (e.g. smooth 60fps)..."));
+    m_testNotesEdit->setMinimumHeight(36);
+    m_testNotesEdit->setMaximumHeight(38);
+
+    m_saveTestBtn = new QPushButton(QStringLiteral("Save Test"), compatCard);
+    m_saveTestBtn->setMinimumHeight(36);
+    m_saveTestBtn->setMaximumHeight(38);
+    connect(m_saveTestBtn, &QPushButton::clicked, this, &SteamDeckWindow::saveHardwareTestFromUi);
+
+    cRow->addWidget(m_testStatusCombo);
+    cRow->addWidget(m_testNotesEdit, 1);
+    cRow->addWidget(m_saveTestBtn);
+    cLay->addLayout(cRow);
+    scLay->addWidget(compatCard);
 
     // Save Backups Card
     auto *snapCard = new QFrame(scrollContent);
@@ -2588,10 +2910,43 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     bindConfigCheck(m_autoSnapshotCheck, [](DuoSteamConfig &c, bool v) { c.autoSnapshotSaves = v; });
     bindConfigCheck(m_prewarmCheck, [](DuoSteamConfig &c, bool v) { c.prewarmWineserver = v; });
 
+    connect(m_autoSleepCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (m_autoSleepSecCombo)
+            m_autoSleepSecCombo->setEnabled(checked);
+    });
+
     tLay->addWidget(m_hapticsCheck);
     tLay->addWidget(m_gamemodeCheck);
     tLay->addWidget(m_autoSnapshotCheck);
     tLay->addWidget(m_prewarmCheck);
+
+    // Configurable In-Game Telemetry Deck widgets (Frame-Time Graph is primary!)
+    auto *telHdr = new QLabel(QStringLiteral("TELEMETRY DECK"), togglesBox);
+    telHdr->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800; padding-top: 6px;"));
+    tLay->addWidget(telHdr);
+
+    m_telShowGraphCheck = new DuoToggleCheckBox(QStringLiteral("Show Frame-Time Graph"), togglesBox);
+    m_telShowFpsCheck = new DuoToggleCheckBox(QStringLiteral("Show FPS"), togglesBox);
+    m_telShowCpuCheck = new DuoToggleCheckBox(QStringLiteral("Show CPU & Temp"), togglesBox);
+    m_telShowGpuCheck = new DuoToggleCheckBox(QStringLiteral("Show GPU"), togglesBox);
+    m_telShowMemCheck = new DuoToggleCheckBox(QStringLiteral("Show Memory"), togglesBox);
+
+    bindConfigCheck(m_telShowGraphCheck, [](DuoSteamConfig &c, bool v) { c.telemetryShowFrameTimeGraph = v; });
+    bindConfigCheck(m_telShowFpsCheck, [](DuoSteamConfig &c, bool v) { c.telemetryShowFps = v; });
+    bindConfigCheck(m_telShowCpuCheck, [](DuoSteamConfig &c, bool v) { c.telemetryShowCpu = v; });
+    bindConfigCheck(m_telShowGpuCheck, [](DuoSteamConfig &c, bool v) { c.telemetryShowGpu = v; });
+    bindConfigCheck(m_telShowMemCheck, [](DuoSteamConfig &c, bool v) { c.telemetryShowMemory = v; });
+
+    tLay->addWidget(m_telShowGraphCheck);
+    auto *telGrid = new QGridLayout();
+    telGrid->setContentsMargins(0, 0, 0, 0);
+    telGrid->setHorizontalSpacing(6);
+    telGrid->setVerticalSpacing(2);
+    telGrid->addWidget(m_telShowFpsCheck, 0, 0);
+    telGrid->addWidget(m_telShowCpuCheck, 0, 1);
+    telGrid->addWidget(m_telShowGpuCheck, 1, 0);
+    telGrid->addWidget(m_telShowMemCheck, 1, 1);
+    tLay->addLayout(telGrid);
     tLay->addStretch(1);
 
     scroll->setWidget(togglesBox);
@@ -2628,72 +2983,81 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     auto *w = new QWidget(this);
     auto *lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(7);
+    lay->setSpacing(6);
 
-    // Row 1: 4 live hardware telemetry tiles
-    auto *tilesRow = new QHBoxLayout();
-    tilesRow->setSpacing(8);
+    // Row 1 (Primary): Full-width horizontal live Frame-Time Graph (~776x156 px)
+    m_frameTimeGraph = new FrameTimeGraphWidget(w);
+    m_frameTimeGraph->setThemeMode(duoshared::parseThemeMode(
+        m_lib ? m_lib->config().themeMode : QStringLiteral("midnight")));
+    lay->addWidget(m_frameTimeGraph, 1);
 
-    auto makeTile = [&](const QString &title, QLabel *&valOut, QLabel *&subOut, const QString &accentHex) {
-        auto *card = new QFrame(w);
+    // Row 2 (Secondary, individually configurable in Settings): Compact live hardware tiles
+    m_telTilesContainer = new QWidget(w);
+    auto *tilesRow = new QHBoxLayout(m_telTilesContainer);
+    tilesRow->setContentsMargins(0, 0, 0, 0);
+    tilesRow->setSpacing(6);
+
+    auto makeTile = [&](const QString &title, QLabel *&valOut, QLabel *&subOut, const QString &accentHex) -> QFrame * {
+        auto *card = new QFrame(m_telTilesContainer);
         card->setObjectName(QStringLiteral("CardFrame"));
-        card->setFixedHeight(84);
+        card->setFixedHeight(68);
         auto *v = new QVBoxLayout(card);
-        v->setContentsMargins(10, 6, 10, 6);
-        v->setSpacing(2);
+        v->setContentsMargins(9, 4, 9, 4);
+        v->setSpacing(1);
         auto *t = new QLabel(title, card);
-        t->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 10px; font-weight: 800;"));
+        t->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 9px; font-weight: 800;"));
         valOut = new QLabel(QStringLiteral("--"), card);
-        valOut->setStyleSheet(QStringLiteral("color: %1; font-size: 19px; font-weight: 800;").arg(accentHex));
+        valOut->setStyleSheet(QStringLiteral("color: %1; font-size: 16px; font-weight: 800;").arg(accentHex));
         subOut = new QLabel(QStringLiteral("--"), card);
-        subOut->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 11px; font-weight: 600;"));
+        subOut->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 10px; font-weight: 600;"));
         v->addWidget(t);
         v->addWidget(valOut);
         v->addWidget(subOut);
         tilesRow->addWidget(card, 1);
+        return card;
     };
 
-    makeTile(QStringLiteral("FPS"), m_telFpsVal, m_telFpsSub, QStringLiteral("#4ADE80"));
-    makeTile(QStringLiteral("CPU"), m_telCpuVal, m_telCpuSub, QStringLiteral("#66C0F4"));
-    makeTile(QStringLiteral("GPU"), m_telGpuVal, m_telGpuSub, QStringLiteral("#F59E0B"));
+    m_telFpsCard = makeTile(QStringLiteral("FPS"), m_telFpsVal, m_telFpsSub, QStringLiteral("#4ADE80"));
+    m_telCpuCard = makeTile(QStringLiteral("CPU & TEMP"), m_telCpuVal, m_telCpuSub, QStringLiteral("#66C0F4"));
+    m_telGpuCard = makeTile(QStringLiteral("GPU"), m_telGpuVal, m_telGpuSub, QStringLiteral("#F59E0B"));
 
-    auto *ramCard = new QFrame(w);
-    ramCard->setObjectName(QStringLiteral("CardFrame"));
-    ramCard->setFixedHeight(84);
-    auto *ramLay = new QVBoxLayout(ramCard);
-    ramLay->setContentsMargins(10, 6, 10, 6);
-    ramLay->setSpacing(4);
-    auto *ramTitle = new QLabel(QStringLiteral("MEMORY"), ramCard);
-    ramTitle->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 10px; font-weight: 800;"));
-    m_telRamVal = new QLabel(QStringLiteral("-- / -- GB"), ramCard);
-    m_telRamVal->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 14px; font-weight: 800;"));
-    m_telRamBar = new QProgressBar(ramCard);
+    m_telRamCard = new QFrame(m_telTilesContainer);
+    m_telRamCard->setObjectName(QStringLiteral("CardFrame"));
+    m_telRamCard->setFixedHeight(68);
+    auto *ramLay = new QVBoxLayout(m_telRamCard);
+    ramLay->setContentsMargins(9, 4, 9, 4);
+    ramLay->setSpacing(3);
+    auto *ramTitle = new QLabel(QStringLiteral("MEMORY"), m_telRamCard);
+    ramTitle->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 9px; font-weight: 800;"));
+    m_telRamVal = new QLabel(QStringLiteral("-- / -- GB"), m_telRamCard);
+    m_telRamVal->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 13px; font-weight: 800;"));
+    m_telRamBar = new QProgressBar(m_telRamCard);
     m_telRamBar->setRange(0, 100);
     m_telRamBar->setValue(0);
-    m_telRamBar->setFixedHeight(14);
+    m_telRamBar->setFixedHeight(10);
     m_telRamBar->setTextVisible(false);
     ramLay->addWidget(ramTitle);
     ramLay->addWidget(m_telRamVal);
     ramLay->addWidget(m_telRamBar);
-    tilesRow->addWidget(ramCard, 1);
-    lay->addLayout(tilesRow);
+    tilesRow->addWidget(m_telRamCard, 1);
+    lay->addWidget(m_telTilesContainer);
 
-    // Row 2: 1-Tap FPS Cap Strip
+    // Row 3: 1-Tap FPS Cap Strip
     auto *fpsCard = new QFrame(w);
     fpsCard->setObjectName(QStringLiteral("CardFrame"));
     auto *fpsRow = new QHBoxLayout(fpsCard);
-    fpsRow->setContentsMargins(10, 6, 10, 6);
+    fpsRow->setContentsMargins(10, 4, 10, 4);
     fpsRow->setSpacing(8);
     auto *fpsLbl = new QLabel(QStringLiteral("FPS CAP"), fpsCard);
-    fpsLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px; font-weight: 800;"));
+    fpsLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
     fpsRow->addWidget(fpsLbl);
 
     const QVector<FpsCap> caps = {FpsCap::Fps30, FpsCap::Fps40, FpsCap::Fps60, FpsCap::FpsOff};
     for (FpsCap cap : caps) {
         auto *btn = new QPushButton(fpsCapLabel(cap), fpsCard);
         btn->setCheckable(true);
-        btn->setMinimumHeight(36);
-        btn->setMaximumHeight(38);
+        btn->setMinimumHeight(34);
+        btn->setMaximumHeight(36);
         btn->setProperty("fpsCapVal", fpsCapValue(cap));
         connect(btn, &QPushButton::clicked, this, [this, cap]() {
             applyDynamicFpsCap(cap);
@@ -2705,22 +3069,22 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     }
     lay->addWidget(fpsCard);
 
-    // Row 3: Top Brightness (brightnessctl) + Volume TouchSliders
+    // Row 4: Compact side-by-side Top Brightness + Volume TouchSliders (keeps DP-1 strictly inside 800x520!)
     auto *sliderCard = new QFrame(w);
     sliderCard->setObjectName(QStringLiteral("CardFrame"));
-    auto *sLay = new QVBoxLayout(sliderCard);
-    sLay->setContentsMargins(12, 7, 12, 7);
-    sLay->setSpacing(4);
+    auto *sLay = new QHBoxLayout(sliderCard);
+    sLay->setContentsMargins(10, 5, 10, 5);
+    sLay->setSpacing(14);
 
     auto *brRow = new QHBoxLayout();
-    auto *brLbl = new QLabel(QStringLiteral("☀ Brightness"), sliderCard);
-    brLbl->setFixedWidth(96);
-    brLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px; font-weight: 700;"));
+    brRow->setSpacing(6);
+    auto *brLbl = new QLabel(QStringLiteral("☀"), sliderCard);
+    brLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 13px; font-weight: 700;"));
     m_brightSlider = new duoshared::TouchSlider(Qt::Horizontal, sliderCard);
     m_brightSlider->setRange(5, 100);
     m_brightSlider->setValue(m_cachedBrightnessPct);
     m_brightValLabel = new QLabel(QStringLiteral("%1%").arg(m_cachedBrightnessPct), sliderCard);
-    m_brightValLabel->setFixedWidth(44);
+    m_brightValLabel->setFixedWidth(38);
     m_brightValLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     connect(m_brightSlider, &QSlider::valueChanged, this, [this](int v) {
         m_cachedBrightnessPct = v;
@@ -2736,17 +3100,16 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     brRow->addWidget(brLbl);
     brRow->addWidget(m_brightSlider, 1);
     brRow->addWidget(m_brightValLabel);
-    sLay->addLayout(brRow);
 
     auto *volRow = new QHBoxLayout();
-    auto *volLbl = new QLabel(QStringLiteral("🔊 Volume"), sliderCard);
-    volLbl->setFixedWidth(96);
-    volLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px; font-weight: 700;"));
+    volRow->setSpacing(6);
+    auto *volLbl = new QLabel(QStringLiteral("🔊"), sliderCard);
+    volLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 13px; font-weight: 700;"));
     m_volSlider = new duoshared::TouchSlider(Qt::Horizontal, sliderCard);
     m_volSlider->setRange(0, 100);
     m_volSlider->setValue(m_cachedVolumePct);
     m_volValLabel = new QLabel(QStringLiteral("%1%").arg(m_cachedVolumePct), sliderCard);
-    m_volValLabel->setFixedWidth(44);
+    m_volValLabel->setFixedWidth(38);
     m_volValLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int v) {
         m_cachedVolumePct = v;
@@ -2756,53 +3119,55 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     volRow->addWidget(volLbl);
     volRow->addWidget(m_volSlider, 1);
     volRow->addWidget(m_volValLabel);
-    sLay->addLayout(volRow);
+
+    sLay->addLayout(brRow, 1);
+    sLay->addLayout(volRow, 1);
     lay->addWidget(sliderCard);
 
-    // Row 4: Active Game Status Banner + Logs button
+    // Row 5: Active Game Status Banner + Logs button
     auto *bannerRow = new QHBoxLayout();
     bannerRow->setSpacing(8);
     m_activeGameBanner = new QLabel(QStringLiteral("No active game"), w);
     m_activeGameBanner->setStyleSheet(QStringLiteral(
         "color: #94A3B8; background: #0A101B; border: 1px solid #1E293B; border-radius: 9px;"
-        "padding: 6px 12px; font-size: 12px; font-weight: 600;"));
+        "padding: 5px 12px; font-size: 12px; font-weight: 600;"));
     m_telLogsBtn = new QPushButton(QStringLiteral("Logs"), w);
-    m_telLogsBtn->setMinimumHeight(34);
-    m_telLogsBtn->setMaximumHeight(36);
+    m_telLogsBtn->setMinimumHeight(32);
+    m_telLogsBtn->setMaximumHeight(34);
     connect(m_telLogsBtn, &QPushButton::clicked, this, &SteamDeckWindow::showLogsDialog);
     bannerRow->addWidget(m_activeGameBanner, 1);
     bannerRow->addWidget(m_telLogsBtn);
     lay->addLayout(bannerRow);
 
-    lay->addStretch(1);
-
-    // Row 5: Bottom Action Strip
+    // Row 6: Bottom Action Strip
     auto *actRow = new QHBoxLayout();
     actRow->setSpacing(8);
 
     m_darkTrackpadBtn = new QPushButton(QStringLiteral("🌙 Dim Screen"), w);
-    m_darkTrackpadBtn->setMinimumHeight(44);
-    m_darkTrackpadBtn->setMaximumHeight(46);
+    m_darkTrackpadBtn->setMinimumHeight(42);
+    m_darkTrackpadBtn->setMaximumHeight(44);
     connect(m_darkTrackpadBtn, &QPushButton::clicked, this, &SteamDeckWindow::activateDarkTrackpad);
 
     m_jumpTrackpadBtn = new QPushButton(QStringLiteral("Trackpad"), w);
     m_jumpTrackpadBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_jumpTrackpadBtn->setMinimumHeight(44);
-    m_jumpTrackpadBtn->setMaximumHeight(46);
+    m_jumpTrackpadBtn->setMinimumHeight(42);
+    m_jumpTrackpadBtn->setMaximumHeight(44);
     connect(m_jumpTrackpadBtn, &QPushButton::clicked, this, [this]() {
         setActiveTab(TabInGameTrackpad);
     });
 
     m_forceExitBtn = new QPushButton(QStringLiteral("Exit Game"), w);
     m_forceExitBtn->setObjectName(QStringLiteral("DangerButton"));
-    m_forceExitBtn->setMinimumHeight(44);
-    m_forceExitBtn->setMaximumHeight(46);
+    m_forceExitBtn->setMinimumHeight(42);
+    m_forceExitBtn->setMaximumHeight(44);
     connect(m_forceExitBtn, &QPushButton::clicked, this, &SteamDeckWindow::forceExitGame);
 
     actRow->addWidget(m_darkTrackpadBtn, 1);
     actRow->addWidget(m_jumpTrackpadBtn, 1);
     actRow->addWidget(m_forceExitBtn, 1);
     lay->addLayout(actRow);
+
+    applyTelemetryVisibility();
     return w;
 }
 
@@ -2980,6 +3345,8 @@ void SteamDeckWindow::applyThemeAll() {
         m_header->setThemeMode(mode);
     if (m_stage)
         m_stage->applyTheme(mode);
+    if (m_frameTimeGraph)
+        m_frameTimeGraph->setThemeMode(mode);
     syncConfigBehaviorOnly();
 }
 
@@ -2989,6 +3356,29 @@ void SteamDeckWindow::syncConfigBehaviorOnly() {
         m_darkTrackpad->setHapticsEnabled(haptics);
     if (m_trackpadWidget)
         m_trackpadWidget->setHapticsEnabled(haptics);
+    applyTelemetryVisibility();
+    resetInGameIdleTimer();
+}
+
+void SteamDeckWindow::applyTelemetryVisibility() {
+    if (!m_tabBuilt[TabInGameTelemetry])
+        return;
+    const DuoSteamConfig cfg = m_lib ? m_lib->config() : DuoSteamConfig{};
+    if (m_frameTimeGraph)
+        m_frameTimeGraph->setVisible(cfg.telemetryShowFrameTimeGraph);
+    if (m_telFpsCard)
+        m_telFpsCard->setVisible(cfg.telemetryShowFps);
+    if (m_telCpuCard)
+        m_telCpuCard->setVisible(cfg.telemetryShowCpu);
+    if (m_telGpuCard)
+        m_telGpuCard->setVisible(cfg.telemetryShowGpu);
+    if (m_telRamCard)
+        m_telRamCard->setVisible(cfg.telemetryShowMemory);
+    if (m_telTilesContainer) {
+        const bool anyTile = cfg.telemetryShowFps || cfg.telemetryShowCpu ||
+                             cfg.telemetryShowGpu || cfg.telemetryShowMemory;
+        m_telTilesContainer->setVisible(anyTile);
+    }
 }
 
 void SteamDeckWindow::updateHeaderMode() {
@@ -3188,6 +3578,8 @@ void SteamDeckWindow::refreshTuningFields() {
 
     m_gpuCombo->setCurrentIndex(static_cast<int>(cfg.graphicsBackend));
     m_resCombo->setCurrentIndex(static_cast<int>(cfg.resolution));
+    if (m_windowModeCombo)
+        m_windowModeCombo->setCurrentIndex(static_cast<int>(cfg.windowMode));
     m_fpsCombo->setCurrentIndex(static_cast<int>(cfg.fpsCap));
     m_steamModeCombo->setCurrentIndex(static_cast<int>(cfg.steamMode));
     m_launchArgsEdit->setText(cfg.customLaunchArgs);
@@ -3237,7 +3629,81 @@ void SteamDeckWindow::refreshTuningFields() {
 
     m_verifyGameBtn->setEnabled(g && g->appId > 0 && g->installed);
     m_snapshotNowBtn->setEnabled(g && g->installed);
+
+    // Populate Honest Hardware Test Card (auto-filled from last MangoHud session if available!)
+    if (m_testStatusCombo && m_testMetricsLabel && m_testNotesEdit && m_saveTestBtn) {
+        const QSignalBlocker bTest(m_testStatusCombo);
+        if (g) {
+            const HardwareTestRecord rec = g->hardwareTest;
+            const int statusIdx = m_testStatusCombo->findData(static_cast<int>(rec.status));
+            m_testStatusCombo->setCurrentIndex(statusIdx >= 0 ? statusIdx : 0);
+            m_testStatusCombo->setEnabled(true);
+            m_testNotesEdit->setText(rec.notes);
+            m_testNotesEdit->setEnabled(true);
+            m_saveTestBtn->setEnabled(true);
+
+            auto sit = m_lastSessionMetrics.constFind(g->id);
+            if (sit != m_lastSessionMetrics.constEnd() && sit->avgFrameMs > 0.1) {
+                m_testMetricsLabel->setText(QStringLiteral("Last run: %1 FPS · %2 ms avg · %3 ms p99")
+                                                .arg(sit->avgFps, 0, 'f', 1)
+                                                .arg(sit->avgFrameMs, 0, 'f', 1)
+                                                .arg(sit->p99FrameMs, 0, 'f', 1));
+            } else if (rec.isTested() && !rec.metricsSummary().isEmpty()) {
+                m_testMetricsLabel->setText(QStringLiteral("%1: %2")
+                                                .arg(rec.source == QLatin1String("bundled")
+                                                         ? QStringLiteral("Ledger")
+                                                         : QStringLiteral("Measured"),
+                                                     rec.metricsSummary()));
+            } else {
+                m_testMetricsLabel->setText(QStringLiteral("Untested on this device"));
+            }
+        } else {
+            m_testStatusCombo->setCurrentIndex(0);
+            m_testStatusCombo->setEnabled(false);
+            m_testNotesEdit->clear();
+            m_testNotesEdit->setEnabled(false);
+            m_saveTestBtn->setEnabled(false);
+            m_testMetricsLabel->setText(QStringLiteral("Select a game"));
+        }
+    }
+
     refreshSnapshotStatusForSelected();
+}
+
+void SteamDeckWindow::saveHardwareTestFromUi() {
+    if (!m_lib || m_selectedGameId.isEmpty() || !m_testStatusCombo)
+        return;
+    const SteamGameEntry *g = m_lib->findById(m_selectedGameId);
+    if (!g)
+        return;
+
+    HardwareTestRecord rec = g->hardwareTest;
+    rec.gameId = g->id;
+    rec.appId = g->appId;
+    rec.title = g->title;
+    rec.status = static_cast<CompatTestStatus>(m_testStatusCombo->currentData().toInt());
+    rec.notes = m_testNotesEdit ? m_testNotesEdit->text().trimmed() : QString();
+    rec.source = QStringLiteral("user");
+    rec.testedEpochMs = QDateTime::currentMSecsSinceEpoch();
+
+    // Auto-fill measured MangoHud session metrics if a recent run was recorded
+    auto sit = m_lastSessionMetrics.constFind(g->id);
+    if (sit != m_lastSessionMetrics.constEnd() && sit->avgFrameMs > 0.1) {
+        rec.avgFps = sit->avgFps;
+        rec.avgFrameMs = sit->avgFrameMs;
+        rec.p99FrameMs = sit->p99FrameMs;
+        rec.testedProfile = sit->profile;
+    } else if (rec.testedProfile.isEmpty()) {
+        rec.testedProfile = g->launchCfg.summaryString();
+    }
+
+    m_lib->saveHardwareTestRecord(rec);
+    refreshTuningFields();
+    onSelectedGameChanged();
+    if (m_stage) {
+        m_stage->showToast(QStringLiteral("Saved hardware test: %1 (%2)")
+                               .arg(g->title, compatTestStatusLabel(rec.status)), 2200);
+    }
 }
 
 void SteamDeckWindow::refreshSnapshotStatusForSelected() {
@@ -3307,6 +3773,8 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
         cfg.cpuBackend = CpuBackend::FexEmu;
     cfg.graphicsBackend = static_cast<GraphicsBackend>(std::max(0, m_gpuCombo->currentIndex()));
     cfg.resolution = static_cast<ResolutionPreset>(std::max(0, m_resCombo->currentIndex()));
+    if (m_windowModeCombo)
+        cfg.windowMode = static_cast<WindowMode>(std::max(0, m_windowModeCombo->currentIndex()));
     cfg.fpsCap = static_cast<FpsCap>(std::max(0, m_fpsCombo->currentIndex()));
     cfg.steamMode = static_cast<SteamMode>(std::max(0, m_steamModeCombo->currentIndex()));
     cfg.customLaunchArgs = m_launchArgsEdit->text().trimmed();
@@ -3579,6 +4047,28 @@ void SteamDeckWindow::refreshSettingsUi() {
         if (secIdx < 0)
             secIdx = 1; // 20s
         m_autoSleepSecCombo->setCurrentIndex(secIdx);
+        m_autoSleepSecCombo->setEnabled(cfg.autoSleepDarkTrackpad);
+
+        if (m_telShowGraphCheck) {
+            const QSignalBlocker bg(m_telShowGraphCheck);
+            m_telShowGraphCheck->setChecked(cfg.telemetryShowFrameTimeGraph);
+        }
+        if (m_telShowFpsCheck) {
+            const QSignalBlocker bf(m_telShowFpsCheck);
+            m_telShowFpsCheck->setChecked(cfg.telemetryShowFps);
+        }
+        if (m_telShowCpuCheck) {
+            const QSignalBlocker bc(m_telShowCpuCheck);
+            m_telShowCpuCheck->setChecked(cfg.telemetryShowCpu);
+        }
+        if (m_telShowGpuCheck) {
+            const QSignalBlocker bgu(m_telShowGpuCheck);
+            m_telShowGpuCheck->setChecked(cfg.telemetryShowGpu);
+        }
+        if (m_telShowMemCheck) {
+            const QSignalBlocker bm(m_telShowMemCheck);
+            m_telShowMemCheck->setChecked(cfg.telemetryShowMemory);
+        }
     }
     readTopScreenBrightness();
 }
@@ -3603,6 +4093,7 @@ QStringList SteamDeckWindow::buildRunnerArguments(const SteamGameEntry &game,
          << QStringLiteral("--cpu") << cpuKey
          << QStringLiteral("--gpu") << graphicsBackendKey(game.launchCfg.graphicsBackend)
          << QStringLiteral("--res") << resolutionKey(game.launchCfg.resolution)
+         << QStringLiteral("--window-mode") << windowModeKey(game.launchCfg.windowMode)
          << QStringLiteral("--fps") << QString::number(fpsCapValue(game.launchCfg.fpsCap))
          << QStringLiteral("--steam-mode") << sMode
          << QStringLiteral("--a73-pin") << (game.launchCfg.pinA73BigCores ? QStringLiteral("1") : QStringLiteral("0"))
@@ -3702,6 +4193,10 @@ void SteamDeckWindow::launchGame(const SteamGameEntry &game) {
 
     QFile::remove(m_liveTelemetryFile);
     m_logRingBuffer.clear();
+    resetMangoHudReader();
+    m_sessionFrameTimesMs.clear();
+    if (m_frameTimeGraph)
+        m_frameTimeGraph->clearSamples();
     m_forceExitRequested = false;
     m_runningGame = game;
     m_runningPrefixDir = resolvePrefixDirForGame(game, cfg);
@@ -3756,6 +4251,31 @@ void SteamDeckWindow::launchGame(const SteamGameEntry &game) {
                 if (m_lib && m_lib->config().autoSnapshotSaves && !m_runningGame.id.isEmpty())
                     triggerSaveSnapshotAsync(m_runningGame, QStringLiteral("post-exit"), false);
 
+                // Cache measured MangoHud session frame-time stats for Game Config hardware test recording!
+                QString postSummarySuffix;
+                if (!m_runningGame.id.isEmpty() && !m_sessionFrameTimesMs.isEmpty()) {
+                    double sum = 0.0;
+                    for (double v : m_sessionFrameTimesMs)
+                        sum += v;
+                    const double avgMs = sum / static_cast<double>(m_sessionFrameTimesMs.size());
+                    QVector<double> sorted = m_sessionFrameTimesMs;
+                    std::sort(sorted.begin(), sorted.end());
+                    const int p99Idx = std::clamp(static_cast<int>(std::ceil(sorted.size() * 0.99)) - 1,
+                                                  0, static_cast<int>(sorted.size()) - 1);
+                    const double p99Ms = sorted.at(p99Idx);
+                    LastSessionMetrics lm;
+                    lm.avgFrameMs = avgMs;
+                    lm.p99FrameMs = p99Ms;
+                    lm.avgFps = (avgMs > 0.1) ? (1000.0 / avgMs) : 0.0;
+                    lm.profile = m_runningGame.launchCfg.summaryString();
+                    lm.epochMs = QDateTime::currentMSecsSinceEpoch();
+                    m_lastSessionMetrics.insert(m_runningGame.id, lm);
+                    postSummarySuffix = QStringLiteral(" · Avg %1 ms (%2 FPS) · p99 %3 ms")
+                                            .arg(avgMs, 0, 'f', 1)
+                                            .arg(lm.avgFps, 0, 'f', 1)
+                                            .arg(p99Ms, 0, 'f', 1);
+                }
+
                 if (m_gamemodeActiveByUs) {
                     m_gamemodeActiveByUs = false;
                     toggleGamemodeHelper(false);
@@ -3779,7 +4299,7 @@ void SteamDeckWindow::launchGame(const SteamGameEntry &game) {
                     if (exitCode != 0)
                         m_stage->showToast(QStringLiteral("%1 exited (code %2) — tap Logs").arg(m_runningGame.title).arg(exitCode), 3200);
                     else
-                        m_stage->showToast(QStringLiteral("Exited %1").arg(m_runningGame.title), 2000);
+                        m_stage->showToast(QStringLiteral("Exited %1%2").arg(m_runningGame.title, postSummarySuffix), 2600);
                 }
                 Q_EMIT gameLaunchStateChanged(false, m_runningGame.id);
             });
@@ -3894,7 +4414,15 @@ void SteamDeckWindow::applyDynamicFpsCap(FpsCap cap) {
     }
 }
 
-RuntimeTelemetry SteamDeckWindow::sampleSystemTelemetry() const {
+void SteamDeckWindow::resetMangoHudReader() {
+    m_mangohudCsvPath.clear();
+    m_mangohudReadOffset = 0;
+    m_mangohudFpsCol = 0;
+    m_mangohudFtCol = 1;
+    m_mangohudHeaderParsed = false;
+}
+
+RuntimeTelemetry SteamDeckWindow::sampleSystemTelemetry() {
     RuntimeTelemetry t;
     t.cpuA53Mhz = readSysIntFile(QStringLiteral("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")) / 1000;
     t.cpuA73Mhz = readSysIntFile(QStringLiteral("/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq")) / 1000;
@@ -3909,40 +4437,139 @@ RuntimeTelemetry SteamDeckWindow::sampleSystemTelemetry() const {
         const QJsonDocument doc = QJsonDocument::fromJson(tf.readAll());
         if (doc.isObject()) {
             const QJsonObject o = doc.object();
-            const double fps = o.value(QStringLiteral("fps")).toDouble(0.0);
-            if (fps > 0.1) {
-                t.fps = fps;
-                t.frameTimeMs = o.value(QStringLiteral("frametime_ms")).toDouble(1000.0 / fps);
-                t.liveGameFpsAvailable = true;
-            } else {
-                const QString mhLog = o.value(QStringLiteral("mangohudLog")).toString();
-                if (!mhLog.isEmpty() && QFileInfo::exists(mhLog)) {
-                    QFile mf(mhLog);
-                    if (mf.open(QIODevice::ReadOnly)) {
-                        // Tail-seek ONLY last 2 KB instead of unbounded readAll()!
-                        const qint64 sz = mf.size();
-                        if (sz > 2048)
-                            mf.seek(sz - 2048);
-                        const QList<QByteArray> lines = mf.read(2048).split('\n');
-                        for (int i = static_cast<int>(lines.size()) - 1; i >= 0; --i) {
-                            const QByteArray ln = lines[i].trimmed();
-                            if (ln.isEmpty() || ln.startsWith("fps") || ln.startsWith("os,"))
+            QString mhLog = o.value(QStringLiteral("mangohudLog")).toString();
+            const qint64 startedAt = o.value(QStringLiteral("startedAt")).toVariant().toLongLong();
+            // MangoHud v0.7.1 with output_folder + autostart_log writes timestamped CSVs
+            // (<proc>_YYYY-MM-DD_HH-MM-SS.csv) inside output_folder rather than MANGOHUD_LOG_FILE.
+            if (!mhLog.isEmpty() && !QFileInfo::exists(mhLog)) {
+                const QFileInfo mhFi(mhLog);
+                const QDir mhDir = mhFi.isDir() ? QDir(mhLog) : mhFi.dir();
+                if (mhDir.exists()) {
+                    const QFileInfoList csvs = mhDir.entryInfoList(
+                        {QStringLiteral("*.csv")}, QDir::Files, QDir::Time);
+                    for (const QFileInfo &ci : csvs) {
+                        if (ci.fileName().endsWith(QLatin1String("_summary.csv"), Qt::CaseInsensitive))
+                            continue;
+                        if (startedAt > 0 && ci.lastModified().toSecsSinceEpoch() + 5 < startedAt)
+                            continue;
+                        mhLog = ci.absoluteFilePath();
+                        break;
+                    }
+                }
+            }
+            if (!mhLog.isEmpty() && QFileInfo::exists(mhLog)) {
+                if (m_mangohudCsvPath != mhLog) {
+                    resetMangoHudReader();
+                    m_mangohudCsvPath = mhLog;
+                }
+                QFile mf(mhLog);
+                if (mf.open(QIODevice::ReadOnly)) {
+                    const qint64 sz = mf.size();
+                    if (sz < m_mangohudReadOffset) {
+                        // Log file rotated/truncated
+                        m_mangohudReadOffset = 0;
+                        m_mangohudHeaderParsed = false;
+                    }
+                    // On first attach to a huge pre-existing CSV, parse header first, then tail-seek last 8 KB
+                    if (!m_mangohudHeaderParsed) {
+                        bool sawNumericData = false;
+                        for (int h = 0; h < 6 && !mf.atEnd(); ++h) {
+                            const QByteArray hLine = mf.readLine().trimmed();
+                            if (hLine.isEmpty())
                                 continue;
-                            const QList<QByteArray> cols = ln.split(',');
-                            if (!cols.isEmpty()) {
-                                bool okFps = false;
-                                const double mFps = cols[0].toDouble(&okFps);
-                                if (okFps && mFps > 0.1) {
-                                    t.fps = mFps;
-                                    t.frameTimeMs = (cols.size() > 1 && cols[1].toDouble() > 0.0)
-                                                        ? cols[1].toDouble()
-                                                        : (1000.0 / mFps);
-                                    t.liveGameFpsAvailable = true;
+                            const QByteArray low = hLine.toLower();
+                            if (low.contains("fps") && (low.contains("frametime") || low.contains("frame_timing") || low.contains(","))) {
+                                const QList<QByteArray> cols = low.split(',');
+                                int fpsIdx = -1;
+                                int ftIdx = -1;
+                                for (int ci = 0; ci < cols.size(); ++ci) {
+                                    const QByteArray key = cols[ci].trimmed();
+                                    if (key == "fps")
+                                        fpsIdx = ci;
+                                    else if (key == "frametime" || key == "frametime_ms" || key == "frame_timing")
+                                        ftIdx = ci;
+                                }
+                                if (fpsIdx >= 0 || ftIdx >= 0) {
+                                    m_mangohudFpsCol = fpsIdx;
+                                    m_mangohudFtCol = ftIdx;
+                                    m_mangohudHeaderParsed = true;
+                                    break;
+                                }
+                            } else if (h == 0) {
+                                bool ok = false;
+                                const QList<QByteArray> cols = hLine.split(',');
+                                if (!cols.isEmpty() && cols[0].trimmed().toDouble(&ok) > 0.0 && ok) {
+                                    sawNumericData = true;
                                     break;
                                 }
                             }
                         }
+                        if (sawNumericData) {
+                            mf.seek(0);
+                            m_mangohudHeaderParsed = true;
+                        }
+                        if (!m_mangohudHeaderParsed) {
+                            m_mangohudReadOffset = 0;
+                        } else {
+                            if (sz > mf.pos() + 8192) {
+                                mf.seek(sz - 8192);
+                                mf.readLine(); // skip partial line
+                            }
+                            m_mangohudReadOffset = mf.pos();
+                        }
+                    } else if (m_mangohudReadOffset > 0 && m_mangohudReadOffset <= sz) {
+                        mf.seek(m_mangohudReadOffset);
                     }
+
+                    const QByteArray chunk = m_mangohudHeaderParsed ? mf.read(16384) : QByteArray();
+                    if (!chunk.isEmpty()) {
+                        const int lastNl = chunk.lastIndexOf('\n');
+                        if (lastNl >= 0) {
+                            m_mangohudReadOffset += lastNl + 1;
+                            const QList<QByteArray> lines = chunk.left(lastNl).split('\n');
+                            for (const QByteArray &rawLn : lines) {
+                                const QByteArray ln = rawLn.trimmed();
+                                if (ln.isEmpty() || ln.startsWith("fps") || ln.startsWith("os,"))
+                                    continue;
+                                const QList<QByteArray> cols = ln.split(',');
+                                double sampleFps = 0.0;
+                                double sampleFt = 0.0;
+                                if (m_mangohudFpsCol >= 0 && m_mangohudFpsCol < cols.size()) {
+                                    bool ok = false;
+                                    const double v = cols[m_mangohudFpsCol].trimmed().toDouble(&ok);
+                                    if (ok && v > 0.1)
+                                        sampleFps = v;
+                                }
+                                if (m_mangohudFtCol >= 0 && m_mangohudFtCol < cols.size()) {
+                                    bool ok = false;
+                                    const double v = cols[m_mangohudFtCol].trimmed().toDouble(&ok);
+                                    if (ok && v > 0.1)
+                                        sampleFt = v;
+                                }
+                                if (sampleFt <= 0.1 && sampleFps > 0.1)
+                                    sampleFt = 1000.0 / sampleFps;
+                                if (sampleFps <= 0.1 && sampleFt > 0.1)
+                                    sampleFps = 1000.0 / sampleFt;
+                                if (sampleFt > 0.1) {
+                                    t.recentFrameTimesMs.append(sampleFt);
+                                    t.frameTimeMs = sampleFt;
+                                    t.fps = sampleFps;
+                                    t.liveGameFpsAvailable = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!t.liveGameFpsAvailable) {
+                const double fps = o.value(QStringLiteral("fps")).toDouble(0.0);
+                const double ft = o.value(QStringLiteral("frametime_ms")).toDouble(0.0);
+                if (fps > 0.1 || ft > 0.1) {
+                    t.fps = (fps > 0.1) ? fps : (1000.0 / ft);
+                    t.frameTimeMs = (ft > 0.1) ? ft : (1000.0 / t.fps);
+                    t.recentFrameTimesMs.append(t.frameTimeMs);
+                    t.liveGameFpsAvailable = true;
                 }
             }
         }
@@ -3955,6 +4582,18 @@ void SteamDeckWindow::updateLiveTelemetry() {
         return;
 
     const RuntimeTelemetry t = sampleSystemTelemetry();
+
+    // Feed real frame-time samples into the horizontal FrameTimeGraphWidget & session buffer
+    if (!t.recentFrameTimesMs.isEmpty()) {
+        if (m_frameTimeGraph)
+            m_frameTimeGraph->pushSamples(t.recentFrameTimesMs);
+        if (isGameRunning()) {
+            for (double ft : t.recentFrameTimesMs) {
+                if (m_sessionFrameTimesMs.size() < 7200)
+                    m_sessionFrameTimesMs.append(ft);
+            }
+        }
+    }
 
     if (t.liveGameFpsAvailable) {
         m_telFpsVal->setText(QStringLiteral("%1 FPS").arg(t.fps, 0, 'f', 1));

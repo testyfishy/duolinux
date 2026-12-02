@@ -419,20 +419,6 @@ QString sanitizeDirName(const QString &title, quint32 appId) {
     return out;
 }
 
-CompatTier inferCompatTier(quint32 appId, const QString &title) {
-    static const QSet<quint32> kVerifiedIds = {
-        413150, 367520, 504230, 1145360, 1794680, 646570, 2379780, 391540,
-        105600, 588650, 250900, 268910, 220, 400, 620,
-    };
-    if (kVerifiedIds.contains(appId))
-        return CompatTier::Verified;
-    const QString low = title.toLower();
-    if (low.contains(QLatin1String("pixel")) || low.contains(QLatin1String("indie")) ||
-        low.contains(QLatin1String("retro")) || low.contains(QLatin1String("classic")))
-        return CompatTier::Verified;
-    return CompatTier::Playable;
-}
-
 QString runtimeTmpfsDir() {
     QString base = qEnvironmentVariable("XDG_RUNTIME_DIR");
     if (base.isEmpty())
@@ -1517,9 +1503,9 @@ void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt) {
             g.title = name;
             g.playtimeMinutes = o.value(QStringLiteral("playtime_forever")).toVariant().toLongLong();
             g.lastPlayedEpoch = o.value(QStringLiteral("rtime_last_played")).toVariant().toLongLong();
-            g.compatTier = inferCompatTier(appId, name);
+            g.compatStatus = CompatTestStatus::Untested;
             g.compatNotes.clear();
-            g.boxArtUrl = QStringLiteral("%1/%2/library_600x900.jpg").arg(cdnBase).arg(appId);
+            g.boxArtUrl = QStringLiteral("%1/%2/library_600x900_2x.jpg").arg(cdnBase).arg(appId);
             g.heroArtUrl = QStringLiteral("%1/%2/library_hero.jpg").arg(cdnBase).arg(appId);
             parsed.append(g);
         }

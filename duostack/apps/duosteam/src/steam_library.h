@@ -33,6 +33,7 @@ public:
     static QString artworkCacheDir();
     static QString defaultInstallRoot();
     static QString defaultPrefixesRoot();
+    static QString defaultBundledLedgerPath();
     static void ensureDefaultFolders();
 
     bool isDatabaseOpen() const;
@@ -77,6 +78,15 @@ public:
                            const QString &fallbackTitle = {});
     bool inspectAndApplyProfile(const QString &id);
 
+    // Honest Hardware-Tested Compatibility Ledger (steam_compat_tests + bundled ledger).
+    // Untested games ALWAYS default to CompatTestStatus::Untested (zero guessed badges!).
+    HardwareTestRecord hardwareTestRecord(const QString &gameId, quint32 appId = 0) const;
+    QVector<HardwareTestRecord> allHardwareTestRecords() const;
+    bool saveHardwareTestRecord(const HardwareTestRecord &record);
+    bool removeHardwareTestRecord(const QString &gameId, quint32 appId = 0);
+    int seedBundledHardwareLedger(const QVector<HardwareTestRecord> &records);
+    int loadBundledHardwareLedgerFromJsonFile(const QString &jsonPath);
+
     // Persistent Download Queue storage (steam_downloads table, P4B).
     QVector<DownloadQueueItem> loadDownloadQueue() const;
     bool upsertDownloadQueueItem(const DownloadQueueItem &item);
@@ -91,11 +101,10 @@ public:
     int scanInstalledFolders();
     void scanInstalledFoldersAsync();
 
-    // Two-tier viewport-priority cover & pre-blurred hero artwork pipeline (P3B).
-    // Tier selection:
-    //   hero == true                 -> 96x54 pre-blurred JPEG q82 hero backdrop
-    //   hero == false && w <= 120    -> 76x112 pre-baked JPEG q82 list thumbnail
-    //   hero == false && w > 120     -> 250x375 pre-baked JPEG q82 stage cover
+    // Multi-tier viewport-priority cover & smooth blurred-hero artwork pipeline (v2):
+    //   hero == true                 -> 600x338 smooth blurred + vignette JPEG q88 (_hero_v2.jpg)
+    //   hero == false && w <= 140    -> 76x112 JPEG q85 list thumbnail (_thumb76.jpg)
+    //   hero == false && w > 140     -> 300x450 HiDPI JPEG q90 stage cover (_stage_v2.jpg)
     void prioritizeVisible(const QStringList &gameIds);
     void prioritizeVisibleAppIds(const QVector<quint32> &appIds);
     QPixmap cachedArtwork(const QString &gameId, bool hero) const;
@@ -117,9 +126,9 @@ Q_SIGNALS:
 
 private:
     enum class ArtTier {
-        ListThumb = 0,  // 76x112 JPEG q82
-        StageCover = 1, // 250x375 JPEG q82
-        HeroBlur = 2,   // 96x54 pre-blurred JPEG q82
+        ListThumb = 0,  // 76x112 JPEG q85
+        StageCover = 1, // 300x450 JPEG q90 (_stage_v2.jpg)
+        HeroBlur = 2,   // 600x338 smooth multi-pass blurred + vignette JPEG q88 (_hero_v2.jpg)
     };
 
     struct PendingArtRequest {
@@ -127,7 +136,7 @@ private:
         quint32 appId = 0;
         ArtTier tier = ArtTier::ListThumb;
         QString url;
-        QString fallbackUrl;
+        QStringList fallbackUrls;
         QString explicitPath;
     };
 
@@ -135,6 +144,9 @@ private:
     void closeDatabase();
     void migrateLegacyDuoKvIfNeeded();
     void loadAllFromDatabase();
+    void loadHardwareTestsLocked();
+    void applyHardwareTestToEntry(SteamGameEntry &g) const;
+    bool persistHardwareTestRowLocked(const HardwareTestRecord &rec);
     bool setKvValue(const QString &key, const QString &value);
     QString getKvValue(const QString &key, const QString &defaultValue = {}) const;
     bool persistGameRowLocked(const SteamGameEntry &g);
@@ -145,15 +157,17 @@ private:
     static ArtTier resolveArtTier(bool hero, const QSize &targetSize);
     static QString artTierSuffix(ArtTier tier);
     static QSize artTierSize(ArtTier tier);
+    static int artTierJpegQuality(ArtTier tier);
     static QString artMemKey(const QString &gameId, ArtTier tier);
     QString artDiskPath(const QString &gameId, ArtTier tier) const;
     void pumpArtQueue();
-    void startArtNetworkFetch(const PendingArtRequest &req, bool isFallbackRetry);
+    void startArtNetworkFetch(const PendingArtRequest &req, int fallbackIndex);
     void bakeAndDecodeOffThread(const QString &gameId,
                                 ArtTier tier,
                                 const QByteArray &rawBytes,
                                 const QString &sourceFilePath,
-                                const QString &bakedDiskPath);
+                                const QString &bakedDiskPath,
+                                bool alsoEmitListThumb = false);
 
     mutable std::mutex m_dbMutex;
     void *m_sqlite = nullptr; // opaque sqlite3*
@@ -163,6 +177,10 @@ private:
     DuoSteamConfig m_cfg;
     SteamAccountState m_account;
     QHash<QString, SteamGameEntry> m_games;
+    QHash<QString, HardwareTestRecord> m_userCompatTests;     // keyed by effectiveGameId()
+    QHash<quint32, HardwareTestRecord> m_userCompatByAppId;   // keyed by appId (>0)
+    QHash<QString, HardwareTestRecord> m_bundledCompatTests;  // keyed by effectiveGameId()
+    QHash<quint32, HardwareTestRecord> m_bundledCompatByAppId;// keyed by appId (>0)
 
     QNetworkAccessManager *m_nam = nullptr;
     QThreadPool *m_artPool = nullptr;

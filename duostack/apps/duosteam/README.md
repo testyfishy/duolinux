@@ -6,36 +6,41 @@
 
 - **Top Screen (`DSI-1` `1200×675` fullscreen — *Stage*):**
   - Hard QR-Only Login Gate when signed out (zero leaked library/tabs/settings).
-  - Blurred Steam hero artwork showcase with rounded cover art, SM6125 compatibility badges, active session banner, and fullscreen Windows game output (`540p` / `720p` scaling).
+  - HiDPI `300×450` cover art (`_stage_v2.jpg`) over a smooth `600×338` 3-pass blurred Steam hero backdrop (`_hero_v2.jpg`), honest hardware-tested compatibility badges (`Untested` by default; verified ledger seeded from `/usr/share/duosteam/hardware_compat_ledger.json`), `Installed Locally` pill, and borderless fullscreen Windows game output (`675p` native `DSI-1` default via KWin `[duosteam-game-top]` + `--window-mode borderless`).
   - Interactive top-screen OSK docking (`AppId::DuoSteam`) when `duo-kbd` opens on `DP-1`.
 - **Bottom Screen (`DP-1` `800×520` zero-clipping — *Companion Deck*):**
-  - **Library:** Normalized `0600` SQLite WAL + FTS5 game list (`2,000`-game bulk sync in `601 ms`, search in `4.50 ms`), virtual `QListView`, off-thread pre-baked artwork, and local/DRM-free `.exe` registration.
-  - **Per-Game Tuning & Save Backups:** Instant `PeInspector` (`~1.0 ms`) PE32/PE32+/ELF64 & `.bind` SteamStub auto-profiling, white `✓` / red `✕` vector toggles (`DuoToggleCheckBox`), per-game translator/renderer/resolution/FPS cap overrides, and **Zstd-1 `SaveSnapshotter`** (`~39 ms` SHA-256 deduplicated backup & atomic restore).
+  - **Library:** Normalized `0600` SQLite WAL + FTS5 game list, virtual `QListView`, persistent green **`Installed`** badges & fixed **`Local`** filter (downloaded Steam titles + custom local EXEs preserved across syncs and restarts), and honest `Untested` / hardware-tested compatibility labels.
+  - **Per-Game Tuning, Hardware Test Recorder & Save Backups:** Instant `PeInspector` (`~1.0 ms`) PE32/PE32+/ELF64 & `.bind` SteamStub auto-profiling, white `✓` / red `✕` vector toggles (`DuoToggleCheckBox`), per-game translator/renderer/resolution/borderless/FPS cap overrides, in-app **Hardware Test Status** recorder (auto-filled from last MangoHud session), and **Zstd-1 `SaveSnapshotter`** (`~45 ms` SHA-256 deduplicated backup & atomic restore).
   - **Downloads Queue:** Headless ARM64 **`DepotDownloader 3.4.0`** pinned to Cortex-A53 with pause/resume/cancel, MB/s progress, and lid-closed Wi-Fi keep-awake (`syncDownloadKeepAwakePid()`).
-  - **In-Game Companion Mode:** Live SM6125 telemetry (A73/A53/Adreno 610/RAM+ZRAM/MangoHud CSV), 1-tap FPS cap, Top Brightness & Volume sliders, **Force-Exit** (`setsid`/`-PGID` + `wineserver -k`), kernel **`/dev/uinput` PC Mouse Trackpad** (L/M/R click, tap-to-click, scroll strip), **2-page Hotkey Macro Deck** (`Esc`, `Tab`, `Enter`, `F5`, `F9`, `Space`, `Shift+Tab`, `Alt+F4`, `OSK`, non-blocking `0 ms` delivery + `releaseAllKeys()` stuck-key guard), and **`DuoDarkTrackpad`** (`0/255` backlight-off sleep with top-center hold-to-wake).
-  - **Settings & About:** Account Sign Out (snapping both screens back to the QR Gate), runtime defaults, and uniform **About** technical details card.
+  - **In-Game Companion Mode:** Horizontal anti-aliased live **Frame-Time Graph (`ms`)** (`200`-sample buffer, `16.7 ms` / `33.3 ms` guides, `Now / Avg / p99`, MangoHud v0.7.1 timestamped CSV streaming), live SM6125 telemetry (A73 `2016 MHz` / Adreno 610 `950 MHz` / RAM+ZRAM), 1-tap FPS cap, side-by-side Top Brightness & Volume sliders, **Exit Game** (`setsid`/`-PGID` + `wineserver -k`), kernel **`/dev/uinput` PC Mouse Trackpad**, **2-page Hotkey Macro Deck**, and manual **`DuoDarkTrackpad`** (`🌙 Dim Screen`, auto-sleep OFF by default).
+  - **Settings & About:** Account Sign Out, Theme selector (`Midnight Slate` / `Soft Dark`, zero top-bar Theme button, zero AMOLED Black), 5 configurable **Telemetry Deck** toggles (`Show Frame-Time Graph`, `Show FPS`, `Show CPU & Temp`, `Show GPU`, `Show Memory`), and uniform **About** technical details card.
 
 ## Security & Passwordless QR Authentication
 
-- **100% QR-Only Steam Auth:** Uses native `IAuthenticationService/BeginAuthSessionViaQR/v1` + `PollAuthSessionStatus/v1` with integer-scaled `libqrencode.so.4` QR codes and live countdown — zero password, 2FA code, or Web API key entry fields.
+- **100% QR-Only Steam Auth:** Uses native `IAuthenticationService/BeginAuthSessionViaQR/v1` + `PollAuthSessionStatus/v1` with `k_EAuthTokenPlatformType_SteamClient` (`platform_type = 1`), integer-scaled `libqrencode.so.4` QR codes, and live countdown — zero password, 2FA code, or Web API key entry fields.
 - **Encrypted Vault & Ephemeral Bridge:** Stores session credentials in a `0600` **AES-256-GCM** `session.vault` (`libcrypto.so.3`) with offline cached-session support; passes credentials to `DepotDownloader` only via a `0600` tmpfs `account.config` shredded on exit, sign-out, or queue drain.
 
 ## SM6125 Runtime Stack (`duosteam-run` v2.0.0)
 
-Orchestrated via [`overlay/usr/local/bin/duosteam-run`](../../../overlay/usr/local/bin/duosteam-run):
-- **CPU Translators:** **Hangover `11.16`** (native ARM64 Wine + `wowbox64.dll` + FEX `2608` ARM64EC/WoW64, auto-locked for Win64 PE) and **Box64 `v0.4.5`** (ARMv8.0-safe + DynaCache).
-- **Graphics Backends:** **DXVK-Sarek `v1.14.1`** (universal D3D8–11 Turnip A610 winner), hybrid **DXVK `v2.7.1` ARM64EC** (native ARM64 D3D10/11 + Sarek D3D8/9), and **WineD3D Freedreno GL 4.6** — enforcing Turnip ICD (`10_freedreno_a610.json`) to prevent `llvmpipe` fallback.
+Orchestrated via [`overlay/usr/local/bin/duosteam-run`](../../../overlay/usr/local/bin/duosteam-run), [`toolkit/gaming/duo-gamemode-ctl`](../../../toolkit/gaming/duo-gamemode-ctl), and [`out/device-config/kwinrulesrc`](../../../out/device-config/kwinrulesrc):
+- **CPU Translators & Clocks:** **Hangover `11.16`** (native ARM64 Wine + `wowbox64.dll` + FEX `2608` ARM64EC/WoW64, auto-locked for Win64 PE) and **Box64 `v0.4.5`**; `duo-gamemode` locks Adreno 610 to **`950 MHz`** and Cortex-A73 to **`2016 MHz`** with tmpfs `performance` fan override (atomically restored on exit).
+- **Graphics Backends:** Native ARM64EC **DXVK `v2.7.1`** default (`--gpu dxvk`, `MESA_VK_ENABLE_SUBMIT_THREAD=true`, `dxvk.maxFrameLatency = 1`), **DXVK-Sarek `v1.14.1`** (`--gpu dxvk-sarek`), and **WineD3D Freedreno GL 4.6** (`--gpu wined3d-gl`, `MESA_GLTHREAD=true`) — enforcing Turnip ICD (`10_freedreno_a610.json`) to prevent `llvmpipe` fallback.
+- **Borderless Fullscreen & Telemetry:** `--window-mode borderless` (`675p` default) paired with KWin `[duosteam-game-top]` snaps games full-bleed on `DSI-1`; MangoHud v0.7.1 logs invisible CSVs (`alpha=0,background_alpha=0,log_interval=250,autostart_log=2`, `MANGOHUD_DLSYM=1`) straight to the `DP-1` Frame-Time Graph.
 - **Steamworks & Performance:** Low-RAM **`gbe_fork`** Steamworks shim (with Real Steam fallback), **`Steamless` `v3.1.0.5`**, Cortex-A73 big-core pinning (`taskset -c 4-7 uclampset -m 640`), hardlink prefix management, and unified `/home/duo/.cache/duosteam/` shader/dynarec cache vault.
 
 ## Measured Hardware Highlights (SM6125)
 
-| Benchmark | Result |
-|---|---|
-| Cold Shell Startup & RSS | **`599 ms`** (`50.8–60.3 MB` VmRSS vs `1.2–1.5 GiB` Electron Steam) |
-| Warm Shader/Dynarec Launch | `19.27 s → 9.54 s` (**`2.02×`** faster) |
-| `540p` vs `720p` + A73 Pinning | **`+77.4%`** FPS (DXVK 2.7.1 ARM64EC), **`+75.0%`** (DXVK-Sarek), **`+64.6%`** (WineD3D GL) |
-| 2,000-Game Library Sync / FTS5 Search | **`601 ms`** bulk sync · **`4.50 ms`** search |
-| Save Snapshot (Zstd-1 + SHA-256) | **`~39 ms`** per snapshot with atomic restore |
+| Benchmark / Title | Tier | Result |
+|---|---|---|
+| **Slay the Spire** (`646570`) | **Playable** | **`64.86 FPS`** (`15.42 ms` avg, **`20.58 ms` p99**, `48.6 FPS` 1% low; `-Xint` + `wined3d-gl` borderless on `DSI-1`) |
+| **FINAL FANTASY VI** (`1173820`) | **Issues** | **`10.34 FPS`** crisp full-bleed visuals (`wined3d-gl`, `6.2×` over `1.66 FPS` baseline); `12.86 FPS` (`60.1 ms` p50) on `DXVK 2.7.1` (black swapchain on Turnip A610) |
+| **Brotato** (`1942280`) | **Issues** | Boots borderless (`30.6 s`) to FD610 Godot splash; stalls during `281 MB` `.pck` load under FEX |
+| **3DMark** (`223850`) | **Issues** | Native ARM64 JRE splash maps borderless (`66.3 s`); standalone DX11 workloads initialize to `1 Ready` (`<10 s`) |
+| **CrossCode** (`368340`) | **Unsupported** | NW.js/Chromium initializes Turnip DXGI w/ `--no-sandbox` but fails to map visible window (`rc=5`) |
+| Cold Shell Startup & RSS | — | **`599 ms`** (`50.8–60.3 MB` VmRSS vs `1.2–1.5 GiB` Electron Steam) |
+| `duobench_d3d11_x64` (`DXVK 2.7.1` ARM64EC) | — | `-33.4%` init, `-22.0%` p99 (`103.3 ms`) vs `dxvk-sarek`; `19.03 FPS` (`51.4 ms` p50) on `wined3d-gl + glthread` |
+| 2,000-Game Library Sync / FTS5 Search | — | **`655–682 ms`** 5% delta sync · **`4.98–5.55 ms`** FTS5 search |
+| Save Snapshot (Zstd-1 + SHA-256) | — | **`~42–48 ms`** per snapshot (`315.8×` ratio) with atomic restore |
 
 ## Build & Self-Test
 

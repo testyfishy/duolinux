@@ -44,11 +44,17 @@ enum class SteamMode {
     None = 2,
 };
 
-enum class CompatTier {
-    Verified = 0,
-    Playable = 1,
-    Experimental = 2,
-    LocalExe = 3,
+enum class WindowMode {
+    BorderlessFullscreen = 0, // Default: borderless fullscreen on DSI-1 (1200x675)
+    Windowed = 1,
+};
+
+enum class CompatTestStatus {
+    Untested = 0,
+    Verified = 1,
+    Playable = 2,
+    Issues = 3,
+    Unsupported = 4,
 };
 
 enum class PeArch {
@@ -210,13 +216,13 @@ inline QString graphicsBackendKey(GraphicsBackend g) {
     case GraphicsBackend::WineD3dGl: return QStringLiteral("wined3d-gl");
     case GraphicsBackend::Native: return QStringLiteral("native");
     }
-    return QStringLiteral("dxvk-sarek");
+    return QStringLiteral("dxvk");
 }
 
 inline QString graphicsBackendLabel(GraphicsBackend g) {
     switch (g) {
-    case GraphicsBackend::DxvkSarek: return QStringLiteral("DXVK (Default)");
-    case GraphicsBackend::DxvkMainline: return QStringLiteral("DXVK (Modern)");
+    case GraphicsBackend::DxvkSarek: return QStringLiteral("DXVK-Sarek");
+    case GraphicsBackend::DxvkMainline: return QStringLiteral("DXVK (Default)");
     case GraphicsBackend::WineD3dGl: return QStringLiteral("OpenGL");
     case GraphicsBackend::Native: return QStringLiteral("Vulkan / GL");
     }
@@ -225,13 +231,15 @@ inline QString graphicsBackendLabel(GraphicsBackend g) {
 
 inline GraphicsBackend parseGraphicsBackend(const QString &s) {
     const QString low = s.trimmed().toLower();
+    if (low == QLatin1String("dxvk-sarek"))
+        return GraphicsBackend::DxvkSarek;
     if (low == QLatin1String("dxvk") || low == QLatin1String("dxvk-gpl"))
         return GraphicsBackend::DxvkMainline;
     if (low == QLatin1String("wined3d-gl") || low == QLatin1String("wined3d") || low == QLatin1String("gl"))
         return GraphicsBackend::WineD3dGl;
     if (low == QLatin1String("native"))
         return GraphicsBackend::Native;
-    return GraphicsBackend::DxvkSarek;
+    return GraphicsBackend::DxvkMainline;
 }
 
 inline QString resolutionKey(ResolutionPreset r) {
@@ -329,43 +337,165 @@ inline SteamMode parseSteamMode(const QString &s) {
     return SteamMode::LowRamShim;
 }
 
-inline QString compatTierKey(CompatTier t) {
-    switch (t) {
-    case CompatTier::Verified: return QStringLiteral("verified");
-    case CompatTier::Playable: return QStringLiteral("playable");
-    case CompatTier::Experimental: return QStringLiteral("experimental");
-    case CompatTier::LocalExe: return QStringLiteral("local");
+inline QString windowModeKey(WindowMode w) {
+    switch (w) {
+    case WindowMode::Windowed: return QStringLiteral("windowed");
+    case WindowMode::BorderlessFullscreen: break;
     }
-    return QStringLiteral("playable");
+    return QStringLiteral("borderless");
 }
 
-inline QString compatTierLabel(CompatTier t) {
-    switch (t) {
-    case CompatTier::Verified: return QStringLiteral("Verified");
-    case CompatTier::Playable: return QStringLiteral("Playable");
-    case CompatTier::Experimental: return QStringLiteral("Experimental");
-    case CompatTier::LocalExe: return QStringLiteral("Local Game");
+inline QString windowModeLabel(WindowMode w) {
+    switch (w) {
+    case WindowMode::Windowed: return QStringLiteral("Windowed");
+    case WindowMode::BorderlessFullscreen: break;
     }
-    return QStringLiteral("Playable");
+    return QStringLiteral("Borderless Fullscreen");
 }
 
-inline QString compatTierColorHex(CompatTier t) {
-    switch (t) {
-    case CompatTier::Verified: return QStringLiteral("#22C55E");
-    case CompatTier::Playable: return QStringLiteral("#38BDF8");
-    case CompatTier::Experimental: return QStringLiteral("#F59E0B");
-    case CompatTier::LocalExe: return QStringLiteral("#A855F7");
-    }
-    return QStringLiteral("#38BDF8");
-}
-
-inline CompatTier parseCompatTier(const QString &s) {
+inline WindowMode parseWindowMode(const QString &s) {
     const QString low = s.trimmed().toLower();
-    if (low == QLatin1String("verified")) return CompatTier::Verified;
-    if (low == QLatin1String("experimental")) return CompatTier::Experimental;
-    if (low == QLatin1String("local")) return CompatTier::LocalExe;
-    return CompatTier::Playable;
+    if (low == QLatin1String("windowed") || low == QLatin1String("window"))
+        return WindowMode::Windowed;
+    return WindowMode::BorderlessFullscreen;
 }
+
+inline QString compatTestStatusKey(CompatTestStatus s) {
+    switch (s) {
+    case CompatTestStatus::Verified: return QStringLiteral("verified");
+    case CompatTestStatus::Playable: return QStringLiteral("playable");
+    case CompatTestStatus::Issues: return QStringLiteral("issues");
+    case CompatTestStatus::Unsupported: return QStringLiteral("unsupported");
+    case CompatTestStatus::Untested: break;
+    }
+    return QStringLiteral("untested");
+}
+
+inline QString compatTestStatusLabel(CompatTestStatus s) {
+    switch (s) {
+    case CompatTestStatus::Verified: return QStringLiteral("Verified");
+    case CompatTestStatus::Playable: return QStringLiteral("Playable");
+    case CompatTestStatus::Issues: return QStringLiteral("Issues");
+    case CompatTestStatus::Unsupported: return QStringLiteral("Unsupported");
+    case CompatTestStatus::Untested: break;
+    }
+    return QStringLiteral("Untested");
+}
+
+inline QString compatTestStatusColorHex(CompatTestStatus s) {
+    switch (s) {
+    case CompatTestStatus::Verified: return QStringLiteral("#22C55E");
+    case CompatTestStatus::Playable: return QStringLiteral("#38BDF8");
+    case CompatTestStatus::Issues: return QStringLiteral("#F59E0B");
+    case CompatTestStatus::Unsupported: return QStringLiteral("#EF4444");
+    case CompatTestStatus::Untested: break;
+    }
+    return QStringLiteral("#94A3B8");
+}
+
+inline CompatTestStatus parseCompatTestStatus(const QString &s) {
+    const QString low = s.trimmed().toLower();
+    if (low == QLatin1String("verified")) return CompatTestStatus::Verified;
+    if (low == QLatin1String("playable")) return CompatTestStatus::Playable;
+    if (low == QLatin1String("issues") || low == QLatin1String("experimental"))
+        return CompatTestStatus::Issues;
+    if (low == QLatin1String("unsupported") || low == QLatin1String("broken"))
+        return CompatTestStatus::Unsupported;
+    return CompatTestStatus::Untested;
+}
+
+// ---------------------------------------------------------------------------
+// Honest Hardware-Tested Compatibility Record (Zero Guessed Badges!)
+// ---------------------------------------------------------------------------
+struct HardwareTestRecord {
+    QString gameId;
+    quint32 appId = 0;
+    QString title;
+    CompatTestStatus status = CompatTestStatus::Untested;
+    double avgFps = 0.0;
+    double avgFrameMs = 0.0;
+    double p99FrameMs = 0.0;
+    QString testedProfile;
+    qint64 testedEpochMs = 0;
+    QString notes;
+    QString source = QStringLiteral("user"); // "bundled" | "user"
+
+    bool isTested() const {
+        return status != CompatTestStatus::Untested;
+    }
+
+    QString effectiveGameId() const {
+        const QString g = gameId.trimmed();
+        if (!g.isEmpty())
+            return g;
+        if (appId > 0)
+            return QStringLiteral("steam_%1").arg(appId);
+        return {};
+    }
+
+    QString metricsSummary() const {
+        QStringList parts;
+        if (avgFps > 0.1)
+            parts << QStringLiteral("%1 FPS").arg(avgFps, 0, 'f', 1);
+        if (avgFrameMs > 0.1)
+            parts << QStringLiteral("%1 ms avg").arg(avgFrameMs, 0, 'f', 1);
+        if (p99FrameMs > 0.1)
+            parts << QStringLiteral("%1 ms p99").arg(p99FrameMs, 0, 'f', 1);
+        if (!testedProfile.trimmed().isEmpty())
+            parts << testedProfile.trimmed();
+        return parts.join(QStringLiteral(" · "));
+    }
+
+    QJsonObject toJson() const {
+        QJsonObject o;
+        o.insert(QStringLiteral("gameId"), effectiveGameId());
+        o.insert(QStringLiteral("appId"), static_cast<qint64>(appId));
+        if (!title.isEmpty())
+            o.insert(QStringLiteral("title"), title);
+        o.insert(QStringLiteral("status"), compatTestStatusKey(status));
+        o.insert(QStringLiteral("avgFps"), avgFps);
+        o.insert(QStringLiteral("avgFrameMs"), avgFrameMs);
+        o.insert(QStringLiteral("p99FrameMs"), p99FrameMs);
+        o.insert(QStringLiteral("testedProfile"), testedProfile);
+        o.insert(QStringLiteral("testedEpochMs"), testedEpochMs);
+        o.insert(QStringLiteral("notes"), notes);
+        o.insert(QStringLiteral("source"), source.isEmpty() ? QStringLiteral("user") : source);
+        return o;
+    }
+
+    static HardwareTestRecord fromJson(const QJsonObject &o) {
+        HardwareTestRecord r;
+        r.gameId = o.value(QStringLiteral("gameId")).toString().trimmed();
+        r.appId = static_cast<quint32>(o.value(QStringLiteral("appId")).toVariant().toULongLong());
+        if (r.gameId.isEmpty() && r.appId > 0)
+            r.gameId = QStringLiteral("steam_%1").arg(r.appId);
+        r.title = o.value(QStringLiteral("title")).toString().trimmed();
+        const QString statusStr = o.contains(QStringLiteral("status"))
+                                      ? o.value(QStringLiteral("status")).toString()
+                                      : o.value(QStringLiteral("tier")).toString();
+        r.status = parseCompatTestStatus(statusStr);
+        r.avgFps = o.value(QStringLiteral("avgFps")).toDouble(0.0);
+        r.avgFrameMs = o.value(QStringLiteral("avgFrameMs")).toDouble(0.0);
+        r.p99FrameMs = o.value(QStringLiteral("p99FrameMs")).toDouble(0.0);
+        r.testedProfile = o.value(QStringLiteral("testedProfile")).toString().trimmed();
+        if (r.testedProfile.isEmpty()) {
+            const QString backend = o.value(QStringLiteral("testedBackend")).toString().trimmed();
+            const QString res = o.value(QStringLiteral("testedRes")).toString().trimmed();
+            if (!backend.isEmpty() && !res.isEmpty())
+                r.testedProfile = backend + QStringLiteral(" · ") + res;
+            else if (!backend.isEmpty())
+                r.testedProfile = backend;
+            else if (!res.isEmpty())
+                r.testedProfile = res;
+        }
+        r.testedEpochMs = o.value(QStringLiteral("testedEpochMs")).toVariant().toLongLong();
+        r.notes = o.value(QStringLiteral("notes")).toString().trimmed();
+        r.source = o.value(QStringLiteral("source")).toString(QStringLiteral("user")).trimmed();
+        if (r.source != QLatin1String("bundled"))
+            r.source = QStringLiteral("user");
+        return r;
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Native QR Auth Challenge (Steam IAuthenticationService + libqrencode matrix)
@@ -408,7 +538,7 @@ struct PeBinaryProfile {
     bool isConsole = false;        // Subsystem == CUI (3) vs GUI (2)
     GameEngineKind engine = GameEngineKind::Unknown;
     CpuBackend recommendedCpu = CpuBackend::Box64Tuned;
-    GraphicsBackend recommendedGpu = GraphicsBackend::DxvkSarek;
+    GraphicsBackend recommendedGpu = GraphicsBackend::DxvkMainline;
     SteamMode recommendedSteamMode = SteamMode::LowRamShim;
     qint64 fileSizeBytes = 0;
     int candidateScore = 0;
@@ -513,8 +643,9 @@ struct SaveSnapshotMeta {
 
 struct GameLaunchConfig {
     CpuBackend cpuBackend = CpuBackend::Box64Tuned;
-    GraphicsBackend graphicsBackend = GraphicsBackend::DxvkSarek;
-    ResolutionPreset resolution = ResolutionPreset::Res540p;
+    GraphicsBackend graphicsBackend = GraphicsBackend::DxvkMainline;
+    ResolutionPreset resolution = ResolutionPreset::Res675p;
+    WindowMode windowMode = WindowMode::BorderlessFullscreen;
     FpsCap fpsCap = FpsCap::Fps30;
     SteamMode steamMode = SteamMode::LowRamShim;
     bool pinA73BigCores = true;
@@ -532,6 +663,7 @@ struct GameLaunchConfig {
         o.insert(QStringLiteral("cpuBackend"), cpuBackendKey(cpuBackend));
         o.insert(QStringLiteral("graphicsBackend"), graphicsBackendKey(graphicsBackend));
         o.insert(QStringLiteral("resolution"), resolutionKey(resolution));
+        o.insert(QStringLiteral("windowMode"), windowModeKey(windowMode));
         o.insert(QStringLiteral("fpsCap"), fpsCapValue(fpsCap));
         o.insert(QStringLiteral("steamMode"), steamModeKey(steamMode));
         o.insert(QStringLiteral("pinA73BigCores"), pinA73BigCores);
@@ -554,6 +686,8 @@ struct GameLaunchConfig {
             c.graphicsBackend = parseGraphicsBackend(o.value(QStringLiteral("graphicsBackend")).toString());
         if (o.contains(QStringLiteral("resolution")))
             c.resolution = parseResolutionPreset(o.value(QStringLiteral("resolution")).toString());
+        if (o.contains(QStringLiteral("windowMode")))
+            c.windowMode = parseWindowMode(o.value(QStringLiteral("windowMode")).toString());
         if (o.contains(QStringLiteral("fpsCap")))
             c.fpsCap = parseFpsCap(o.value(QStringLiteral("fpsCap")).toInt(30));
         if (o.contains(QStringLiteral("steamMode")))
@@ -573,9 +707,10 @@ struct GameLaunchConfig {
     }
 
     QString summaryString() const {
-        return QStringLiteral("%1 · %2 · %3")
+        return QStringLiteral("%1 · %2 · %3 · %4")
             .arg(graphicsBackendLabel(graphicsBackend),
                  resolutionKey(resolution),
+                 windowMode == WindowMode::BorderlessFullscreen ? QStringLiteral("Borderless") : QStringLiteral("Windowed"),
                  fpsCapLabel(fpsCap));
     }
 };
@@ -593,7 +728,8 @@ struct SteamGameEntry {
     qint64 playtimeMinutes = 0;
     qint64 lastPlayedEpoch = 0;
     qint64 installSizeBytes = 0;
-    CompatTier compatTier = CompatTier::Playable;
+    CompatTestStatus compatStatus = CompatTestStatus::Untested;
+    HardwareTestRecord hardwareTest;
     QString compatNotes;
     QString boxArtUrl;
     QString heroArtUrl;
@@ -616,7 +752,9 @@ struct SteamGameEntry {
         o.insert(QStringLiteral("playtimeMinutes"), playtimeMinutes);
         o.insert(QStringLiteral("lastPlayedEpoch"), lastPlayedEpoch);
         o.insert(QStringLiteral("installSizeBytes"), installSizeBytes);
-        o.insert(QStringLiteral("compatTier"), compatTierKey(compatTier));
+        o.insert(QStringLiteral("compatStatus"), compatTestStatusKey(compatStatus));
+        if (hardwareTest.isTested())
+            o.insert(QStringLiteral("hardwareTest"), hardwareTest.toJson());
         o.insert(QStringLiteral("compatNotes"), compatNotes);
         o.insert(QStringLiteral("boxArtUrl"), boxArtUrl);
         o.insert(QStringLiteral("heroArtUrl"), heroArtUrl);
@@ -643,7 +781,13 @@ struct SteamGameEntry {
         g.playtimeMinutes = o.value(QStringLiteral("playtimeMinutes")).toVariant().toLongLong();
         g.lastPlayedEpoch = o.value(QStringLiteral("lastPlayedEpoch")).toVariant().toLongLong();
         g.installSizeBytes = o.value(QStringLiteral("installSizeBytes")).toVariant().toLongLong();
-        g.compatTier = parseCompatTier(o.value(QStringLiteral("compatTier")).toString());
+        if (o.contains(QStringLiteral("hardwareTest"))) {
+            g.hardwareTest = HardwareTestRecord::fromJson(o.value(QStringLiteral("hardwareTest")).toObject());
+            g.compatStatus = g.hardwareTest.status;
+        } else {
+            // Never inherit legacy fake compatTier guesses; default strictly to Untested.
+            g.compatStatus = CompatTestStatus::Untested;
+        }
         g.compatNotes = o.value(QStringLiteral("compatNotes")).toString();
         g.boxArtUrl = o.value(QStringLiteral("boxArtUrl")).toString();
         g.heroArtUrl = o.value(QStringLiteral("heroArtUrl")).toString();
@@ -755,6 +899,12 @@ struct DuoSteamConfig {
     bool autoSnapshotSaves = true;
     int maxSnapshotsPerGame = 5;
     bool prewarmWineserver = true;
+    // Configurable Telemetry Deck toggles (Frame-Time Graph is primary!)
+    bool telemetryShowFrameTimeGraph = true;
+    bool telemetryShowFps = true;
+    bool telemetryShowCpu = true;
+    bool telemetryShowGpu = true;
+    bool telemetryShowMemory = true;
     GameLaunchConfig globalDefaultLaunch;
 
     bool darkTheme() const { return themeMode.compare(QLatin1String("soft_dark"), Qt::CaseInsensitive) != 0; }
@@ -787,6 +937,11 @@ struct DuoSteamConfig {
         o.insert(QStringLiteral("autoSnapshotSaves"), autoSnapshotSaves);
         o.insert(QStringLiteral("maxSnapshotsPerGame"), maxSnapshotsPerGame);
         o.insert(QStringLiteral("prewarmWineserver"), prewarmWineserver);
+        o.insert(QStringLiteral("telemetryShowFrameTimeGraph"), telemetryShowFrameTimeGraph);
+        o.insert(QStringLiteral("telemetryShowFps"), telemetryShowFps);
+        o.insert(QStringLiteral("telemetryShowCpu"), telemetryShowCpu);
+        o.insert(QStringLiteral("telemetryShowGpu"), telemetryShowGpu);
+        o.insert(QStringLiteral("telemetryShowMemory"), telemetryShowMemory);
         o.insert(QStringLiteral("globalDefaultLaunch"), globalDefaultLaunch.toJson());
         return o;
     }
@@ -822,6 +977,11 @@ struct DuoSteamConfig {
         c.autoSnapshotSaves = o.value(QStringLiteral("autoSnapshotSaves")).toBool(true);
         c.maxSnapshotsPerGame = o.value(QStringLiteral("maxSnapshotsPerGame")).toInt(5);
         c.prewarmWineserver = o.value(QStringLiteral("prewarmWineserver")).toBool(true);
+        c.telemetryShowFrameTimeGraph = o.value(QStringLiteral("telemetryShowFrameTimeGraph")).toBool(true);
+        c.telemetryShowFps = o.value(QStringLiteral("telemetryShowFps")).toBool(true);
+        c.telemetryShowCpu = o.value(QStringLiteral("telemetryShowCpu")).toBool(true);
+        c.telemetryShowGpu = o.value(QStringLiteral("telemetryShowGpu")).toBool(true);
+        c.telemetryShowMemory = o.value(QStringLiteral("telemetryShowMemory")).toBool(true);
         if (o.contains(QStringLiteral("globalDefaultLaunch")))
             c.globalDefaultLaunch = GameLaunchConfig::fromJson(o.value(QStringLiteral("globalDefaultLaunch")).toObject());
         return c;
@@ -831,6 +991,7 @@ struct DuoSteamConfig {
 struct RuntimeTelemetry {
     double fps = 0.0;
     double frameTimeMs = 0.0;
+    QVector<double> recentFrameTimesMs;
     int cpuA73Mhz = 0;
     int cpuA53Mhz = 0;
     int cpuTempC = 0;

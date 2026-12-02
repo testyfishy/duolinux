@@ -26,6 +26,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -218,7 +219,9 @@ SteamGameEntry readGameRow(const Sqlite3Api *api, sqlite3_stmt *st) {
     g.playtimeMinutes = api->column_int64(st, 9);
     g.lastPlayedEpoch = api->column_int64(st, 10);
     g.installSizeBytes = api->column_int64(st, 11);
-    g.compatTier = parseCompatTier(colText(api, st, 12));
+    // Never trust legacy guessed compat_tier from steam_games; honest status comes solely from
+    // steam_compat_tests / bundled hardware test ledger via applyHardwareTestToEntry().
+    g.compatStatus = CompatTestStatus::Untested;
     g.compatNotes = colText(api, st, 13);
     g.boxArtUrl = colText(api, st, 14);
     g.heroArtUrl = colText(api, st, 15);
@@ -239,62 +242,91 @@ SteamGameEntry readGameRow(const Sqlite3Api *api, sqlite3_stmt *st) {
     return g;
 }
 
-// Fast 2-pass separable box blur off-thread on tiny 96x54 hero backdrops (takes < 0.2 ms!).
-QImage boxBlurTinyHero(const QImage &src, int radius = 3) {
+// Fast O(W*H) 3-pass separable running-sum box blur (smooth Gaussian approximation) +
+// rich dark vignette gradient for 600x338 DSI-1 hero backdrops (~3-4 ms off-thread on ARM64).
+QImage blurAndVignetteHero(const QImage &src, int radius = 11) {
     QImage img = src.convertToFormat(QImage::Format_RGB32);
     const int w = img.width();
     const int h = img.height();
-    if (w < 4 || h < 4 || radius < 1)
+    if (w < 8 || h < 8 || radius < 1)
         return img;
 
+    const int r = std::min(radius, std::min(w, h) / 4);
+    const int win = 2 * r + 1;
     QImage tmp(w, h, QImage::Format_RGB32);
-    for (int pass = 0; pass < 2; ++pass) {
-        // Horizontal pass
+
+    for (int pass = 0; pass < 3; ++pass) {
+        // Horizontal sliding-window pass
         for (int y = 0; y < h; ++y) {
             const auto *sLine = reinterpret_cast<const QRgb *>(img.constScanLine(y));
             auto *dLine = reinterpret_cast<QRgb *>(tmp.scanLine(y));
+            int sr = 0, sg = 0, sb = 0;
+            for (int kx = -r; kx <= r; ++kx) {
+                const QRgb px = sLine[std::clamp(kx, 0, w - 1)];
+                sr += qRed(px);
+                sg += qGreen(px);
+                sb += qBlue(px);
+            }
             for (int x = 0; x < w; ++x) {
-                int r = 0, g = 0, b = 0, cnt = 0;
-                const int x0 = std::max(0, x - radius);
-                const int x1 = std::min(w - 1, x + radius);
-                for (int kx = x0; kx <= x1; ++kx) {
-                    const QRgb px = sLine[kx];
-                    r += qRed(px);
-                    g += qGreen(px);
-                    b += qBlue(px);
-                    ++cnt;
-                }
-                dLine[x] = qRgb(r / cnt, g / cnt, b / cnt);
+                dLine[x] = qRgb(sr / win, sg / win, sb / win);
+                const QRgb subPx = sLine[std::clamp(x - r, 0, w - 1)];
+                const QRgb addPx = sLine[std::clamp(x + r + 1, 0, w - 1)];
+                sr += qRed(addPx) - qRed(subPx);
+                sg += qGreen(addPx) - qGreen(subPx);
+                sb += qBlue(addPx) - qBlue(subPx);
             }
         }
-        // Vertical pass (with subtle dark vignette tint so text stays readable)
-        for (int y = 0; y < h; ++y) {
-            auto *dLine = reinterpret_cast<QRgb *>(img.scanLine(y));
-            const int y0 = std::max(0, y - radius);
-            const int y1 = std::min(h - 1, y + radius);
-            for (int x = 0; x < w; ++x) {
-                int r = 0, g = 0, b = 0, cnt = 0;
-                for (int ky = y0; ky <= y1; ++ky) {
-                    const QRgb px = reinterpret_cast<const QRgb *>(tmp.constScanLine(ky))[x];
-                    r += qRed(px);
-                    g += qGreen(px);
-                    b += qBlue(px);
-                    ++cnt;
-                }
-                if (pass == 1) {
-                    r = (r * 72) / (cnt * 100);
-                    g = (g * 72) / (cnt * 100);
-                    b = (b * 78) / (cnt * 100);
-                } else {
-                    r /= cnt;
-                    g /= cnt;
-                    b /= cnt;
-                }
-                dLine[x] = qRgb(r, g, b);
+
+        // Vertical sliding-window pass
+        for (int x = 0; x < w; ++x) {
+            int sr = 0, sg = 0, sb = 0;
+            for (int ky = -r; ky <= r; ++ky) {
+                const QRgb px = reinterpret_cast<const QRgb *>(tmp.constScanLine(std::clamp(ky, 0, h - 1)))[x];
+                sr += qRed(px);
+                sg += qGreen(px);
+                sb += qBlue(px);
+            }
+            for (int y = 0; y < h; ++y) {
+                auto *dLine = reinterpret_cast<QRgb *>(img.scanLine(y));
+                dLine[x] = qRgb(sr / win, sg / win, sb / win);
+                const QRgb subPx = reinterpret_cast<const QRgb *>(tmp.constScanLine(std::clamp(y - r, 0, h - 1)))[x];
+                const QRgb addPx = reinterpret_cast<const QRgb *>(tmp.constScanLine(std::clamp(y + r + 1, 0, h - 1)))[x];
+                sr += qRed(addPx) - qRed(subPx);
+                sg += qGreen(addPx) - qGreen(subPx);
+                sb += qBlue(addPx) - qBlue(subPx);
             }
         }
     }
+
+    // Apply smooth dark slate radial + bottom vignette so DSI-1 foreground cards pop with zero banding
+    const float invW = 1.0f / static_cast<float>(std::max(1, w - 1));
+    const float invH = 1.0f / static_cast<float>(std::max(1, h - 1));
+    for (int y = 0; y < h; ++y) {
+        auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        const float ny = (static_cast<float>(y) * invH) * 2.0f - 1.0f; // -1..1
+        const float bottomShade = 1.0f - 0.24f * (static_cast<float>(y) * invH);
+        for (int x = 0; x < w; ++x) {
+            const float nx = (static_cast<float>(x) * invW) * 2.0f - 1.0f;
+            const float dist2 = std::min(1.8f, nx * nx * 0.72f + ny * ny * 0.92f);
+            const float vig = std::clamp((0.68f - 0.26f * dist2) * bottomShade, 0.16f, 0.72f);
+            const QRgb px = line[x];
+            const int rr = std::clamp(static_cast<int>(qRed(px) * vig + 4.0f), 0, 255);
+            const int gg = std::clamp(static_cast<int>(qGreen(px) * vig + 7.0f), 0, 255);
+            const int bb = std::clamp(static_cast<int>(qBlue(px) * (vig * 1.06f) + 12.0f), 0, 255);
+            line[x] = qRgb(rr, gg, bb);
+        }
+    }
     return img;
+}
+
+QString normalizeTitleForMatch(const QString &s) {
+    QString out;
+    out.reserve(s.size());
+    for (const QChar c : s) {
+        if (c.isLetterOrNumber())
+            out.append(c.toLower());
+    }
+    return out;
 }
 
 struct AcfAppInfo {
@@ -329,34 +361,29 @@ AcfAppInfo parseAppManifestAcf(const QString &acfPath) {
     return info;
 }
 
-// Extract AppID from .DepotDownloader staging folder if present (e.g. depot_413151.manifest or steam_appid.txt).
+// Extract AppID from steam_appid.txt, Goldberg steam_settings, .DepotDownloader marker, or app_<id> folder.
 quint32 probeAppIdInGameFolder(const QString &dirPath) {
-    const QString appIdTxt = dirPath + QStringLiteral("/steam_appid.txt");
-    if (QFileInfo::exists(appIdTxt)) {
-        QFile f(appIdTxt);
+    const QStringList candidates = {
+        dirPath + QStringLiteral("/steam_appid.txt"),
+        dirPath + QStringLiteral("/steam_settings/steam_appid.txt"),
+        dirPath + QStringLiteral("/.DepotDownloader/duosteam_appid.txt"),
+        dirPath + QStringLiteral("/duosteam_appid.txt"),
+    };
+    for (const QString &path : candidates) {
+        if (!QFileInfo::exists(path))
+            continue;
+        QFile f(path);
         if (f.open(QIODevice::ReadOnly)) {
             const quint32 id = QString::fromUtf8(f.read(32)).trimmed().toUInt();
             if (id > 0)
                 return id;
         }
     }
-    const QString gseAppId = dirPath + QStringLiteral("/steam_settings/steam_appid.txt");
-    if (QFileInfo::exists(gseAppId)) {
-        QFile f(gseAppId);
-        if (f.open(QIODevice::ReadOnly)) {
-            const quint32 id = QString::fromUtf8(f.read(32)).trimmed().toUInt();
-            if (id > 0)
-                return id;
-        }
-    }
-    const QString ddMarker = dirPath + QStringLiteral("/.DepotDownloader/duosteam_appid.txt");
-    if (QFileInfo::exists(ddMarker)) {
-        QFile f(ddMarker);
-        if (f.open(QIODevice::ReadOnly)) {
-            const quint32 id = QString::fromUtf8(f.read(32)).trimmed().toUInt();
-            if (id > 0)
-                return id;
-        }
+    const QString base = QFileInfo(dirPath).fileName();
+    if (base.startsWith(QLatin1String("app_"), Qt::CaseInsensitive)) {
+        const quint32 id = base.mid(4).toUInt();
+        if (id > 0)
+            return id;
     }
     return 0;
 }
@@ -480,6 +507,10 @@ QString SteamLibrary::defaultPrefixesRoot() {
     return defaultInstallRoot() + QStringLiteral("/prefixes");
 }
 
+QString SteamLibrary::defaultBundledLedgerPath() {
+    return QStringLiteral("/usr/share/duosteam/hardware_compat_ledger.json");
+}
+
 void SteamLibrary::ensureDefaultFolders() {
     QDir().mkpath(configDir());
     QDir().mkpath(artworkCacheDir());
@@ -568,7 +599,7 @@ bool SteamLibrary::openDatabase() {
             "  playtime_minutes INTEGER NOT NULL DEFAULT 0,"
             "  last_played_epoch INTEGER NOT NULL DEFAULT 0,"
             "  install_size_bytes INTEGER NOT NULL DEFAULT 0,"
-            "  compat_tier TEXT NOT NULL DEFAULT 'playable',"
+            "  compat_tier TEXT NOT NULL DEFAULT 'untested',"
             "  compat_notes TEXT NOT NULL DEFAULT '',"
             "  box_art_url TEXT NOT NULL DEFAULT '',"
             "  hero_art_url TEXT NOT NULL DEFAULT '',"
@@ -582,6 +613,19 @@ bool SteamLibrary::openDatabase() {
             "  ON steam_games(installed DESC, favorite DESC, last_played_epoch DESC, title COLLATE NOCASE ASC);"
             "CREATE INDEX IF NOT EXISTS idx_steam_games_appid ON steam_games(app_id);"
             "CREATE INDEX IF NOT EXISTS idx_steam_games_title ON steam_games(title COLLATE NOCASE);"
+            "CREATE TABLE IF NOT EXISTS steam_compat_tests ("
+            "  game_id TEXT PRIMARY KEY NOT NULL,"
+            "  app_id INTEGER NOT NULL DEFAULT 0,"
+            "  status TEXT NOT NULL DEFAULT 'untested',"
+            "  avg_fps REAL NOT NULL DEFAULT 0.0,"
+            "  avg_frame_ms REAL NOT NULL DEFAULT 0.0,"
+            "  p99_frame_ms REAL NOT NULL DEFAULT 0.0,"
+            "  tested_profile TEXT NOT NULL DEFAULT '',"
+            "  tested_epoch_ms INTEGER NOT NULL DEFAULT 0,"
+            "  notes TEXT NOT NULL DEFAULT '',"
+            "  source TEXT NOT NULL DEFAULT 'user'"
+            ");"
+            "CREATE INDEX IF NOT EXISTS idx_steam_compat_tests_appid ON steam_compat_tests(app_id);"
             "CREATE TABLE IF NOT EXISTS steam_downloads ("
             "  job_id TEXT PRIMARY KEY NOT NULL,"
             "  app_id INTEGER NOT NULL DEFAULT 0,"
@@ -609,6 +653,12 @@ bool SteamLibrary::openDatabase() {
     enforceSecureDbPermissions();
     migrateLegacyDuoKvIfNeeded();
     loadAllFromDatabase();
+    // Auto-load optional bundled hardware-tested compatibility ledger if deployed on device
+    if (QFileInfo::exists(defaultBundledLedgerPath()))
+        loadBundledHardwareLedgerFromJsonFile(defaultBundledLedgerPath());
+    const QString userLedger = configDir() + QStringLiteral("/hardware_compat_ledger.json");
+    if (QFileInfo::exists(userLedger))
+        loadBundledHardwareLedgerFromJsonFile(userLedger);
     return true;
 }
 
@@ -701,6 +751,85 @@ void SteamLibrary::migrateLegacyDuoKvIfNeeded() {
     execSql(api, db, "COMMIT;");
 }
 
+void SteamLibrary::loadHardwareTestsLocked() {
+    m_userCompatTests.clear();
+    m_userCompatByAppId.clear();
+    const Sqlite3Api *api = sqliteApi();
+    if (!api || !m_sqlite)
+        return;
+
+    static constexpr const char *kSql =
+        "SELECT game_id, app_id, status, avg_fps, avg_frame_ms, p99_frame_ms, "
+        "tested_profile, tested_epoch_ms, notes, source FROM steam_compat_tests;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return;
+    StmtGuard st(api, raw);
+    while (api->step(st.get()) == kSqliteRow) {
+        HardwareTestRecord r;
+        r.gameId = colText(api, st.get(), 0).trimmed();
+        r.appId = static_cast<quint32>(api->column_int64(st.get(), 1));
+        r.status = parseCompatTestStatus(colText(api, st.get(), 2));
+        r.avgFps = api->column_double(st.get(), 3);
+        r.avgFrameMs = api->column_double(st.get(), 4);
+        r.p99FrameMs = api->column_double(st.get(), 5);
+        r.testedProfile = colText(api, st.get(), 6);
+        r.testedEpochMs = api->column_int64(st.get(), 7);
+        r.notes = colText(api, st.get(), 8);
+        r.source = colText(api, st.get(), 9);
+        if (r.source != QLatin1String("bundled"))
+            r.source = QStringLiteral("user");
+        const QString key = r.effectiveGameId();
+        if (!key.isEmpty())
+            m_userCompatTests.insert(key, r);
+        if (r.appId > 0)
+            m_userCompatByAppId.insert(r.appId, r);
+    }
+}
+
+void SteamLibrary::applyHardwareTestToEntry(SteamGameEntry &g) const {
+    const HardwareTestRecord rec = hardwareTestRecord(g.id, g.appId);
+    g.hardwareTest = rec;
+    g.compatStatus = rec.status;
+    if (!rec.notes.trimmed().isEmpty())
+        g.compatNotes = rec.notes.trimmed();
+    else if (!rec.isTested())
+        g.compatNotes.clear();
+}
+
+bool SteamLibrary::persistHardwareTestRowLocked(const HardwareTestRecord &rec) {
+    const Sqlite3Api *api = sqliteApi();
+    const QString gid = rec.effectiveGameId();
+    if (!api || !m_sqlite || gid.isEmpty())
+        return false;
+
+    static constexpr const char *kSql =
+        "INSERT INTO steam_compat_tests("
+        "  game_id, app_id, status, avg_fps, avg_frame_ms, p99_frame_ms,"
+        "  tested_profile, tested_epoch_ms, notes, source"
+        ") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
+        "ON CONFLICT(game_id) DO UPDATE SET "
+        "  app_id=excluded.app_id, status=excluded.status, avg_fps=excluded.avg_fps,"
+        "  avg_frame_ms=excluded.avg_frame_ms, p99_frame_ms=excluded.p99_frame_ms,"
+        "  tested_profile=excluded.tested_profile, tested_epoch_ms=excluded.tested_epoch_ms,"
+        "  notes=excluded.notes, source=excluded.source;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return false;
+    StmtGuard st(api, raw);
+    bindText(api, st.get(), 1, gid);
+    api->bind_int64(st.get(), 2, static_cast<std::int64_t>(rec.appId));
+    bindText(api, st.get(), 3, compatTestStatusKey(rec.status));
+    api->bind_double(st.get(), 4, rec.avgFps);
+    api->bind_double(st.get(), 5, rec.avgFrameMs);
+    api->bind_double(st.get(), 6, rec.p99FrameMs);
+    bindText(api, st.get(), 7, rec.testedProfile);
+    api->bind_int64(st.get(), 8, rec.testedEpochMs > 0 ? rec.testedEpochMs : QDateTime::currentMSecsSinceEpoch());
+    bindText(api, st.get(), 9, rec.notes);
+    bindText(api, st.get(), 10, rec.source.isEmpty() ? QStringLiteral("user") : rec.source);
+    return api->step(st.get()) == kSqliteDone;
+}
+
 void SteamLibrary::loadAllFromDatabase() {
     const QString cfgJson = getKvValue(QStringLiteral("config/global"));
     if (!cfgJson.isEmpty()) {
@@ -728,6 +857,8 @@ void SteamLibrary::loadAllFromDatabase() {
     if (!api || !m_sqlite)
         return;
 
+    loadHardwareTestsLocked();
+
     static constexpr const char *kSelectAll =
         "SELECT id, app_id, title, install_dir, exe_path, candidate_exes_json, installed, favorite, "
         "is_local_exe, playtime_minutes, last_played_epoch, install_size_bytes, compat_tier, compat_notes, "
@@ -743,13 +874,30 @@ void SteamLibrary::loadAllFromDatabase() {
         SteamGameEntry g = readGameRow(api, st.get());
         if (g.id.isEmpty())
             continue;
-        if (g.installed && !g.exePath.isEmpty()) {
-            const QString fullExe = QFileInfo(g.exePath).isAbsolute()
-                                        ? g.exePath
-                                        : (g.installDir + QLatin1Char('/') + g.exePath);
-            if (!QFileInfo::exists(fullExe) && !g.installDir.isEmpty() && !QDir(g.installDir).exists())
+        // Preserve installed state whenever either installDir or exePath exists on disk!
+        if (g.installed) {
+            const bool hasDir = !g.installDir.isEmpty() && QDir(g.installDir).exists();
+            bool hasExe = false;
+            if (!g.exePath.isEmpty()) {
+                const QString fullExe = QFileInfo(g.exePath).isAbsolute()
+                                            ? g.exePath
+                                            : (g.installDir + QLatin1Char('/') + g.exePath);
+                hasExe = QFileInfo::exists(fullExe);
+            }
+            if (!hasDir && !hasExe && (!g.installDir.isEmpty() || !g.exePath.isEmpty()))
                 g.installed = false;
         }
+        // Upgrade legacy boxArtPath that pointed inside artworkCacheDir() to thumb76
+        const QString cacheDir = QDir::cleanPath(artworkCacheDir());
+        if (!g.boxArtPath.isEmpty() && QDir::cleanPath(g.boxArtPath).startsWith(cacheDir) &&
+            !g.boxArtPath.contains(QLatin1String("_stage_v2."))) {
+            g.boxArtPath.clear();
+        }
+        if (!g.heroArtPath.isEmpty() && QDir::cleanPath(g.heroArtPath).startsWith(cacheDir) &&
+            !g.heroArtPath.contains(QLatin1String("_hero_v2."))) {
+            g.heroArtPath.clear();
+        }
+        applyHardwareTestToEntry(g);
         m_games.insert(g.id, g);
     }
 }
@@ -842,7 +990,7 @@ bool SteamLibrary::persistGameRowLocked(const SteamGameEntry &g) {
     api->bind_int64(st.get(), 10, g.playtimeMinutes);
     api->bind_int64(st.get(), 11, g.lastPlayedEpoch);
     api->bind_int64(st.get(), 12, g.installSizeBytes);
-    bindText(api, st.get(), 13, compatTierKey(g.compatTier));
+    bindText(api, st.get(), 13, compatTestStatusKey(g.compatStatus));
     bindText(api, st.get(), 14, g.compatNotes);
     bindText(api, st.get(), 15, g.boxArtUrl);
     bindText(api, st.get(), 16, g.heroArtUrl);
@@ -928,7 +1076,7 @@ QVector<SteamGameEntry> SteamLibrary::queryGames(const QString &filterMode,
         else if (filterMode == QLatin1String("favorites"))
             sql.append(" AND favorite = 1");
         else if (filterMode == QLatin1String("local"))
-            sql.append(" AND is_local_exe = 1");
+            sql.append(" AND (installed = 1 OR is_local_exe = 1)");
 
         const QString q = searchText.trimmed();
         bool hasSearch = !q.isEmpty();
@@ -966,8 +1114,11 @@ QVector<SteamGameEntry> SteamLibrary::queryGames(const QString &filterMode,
                 bindText(api, st.get(), 1, QLatin1Char('%') + esc + QLatin1Char('%'));
             }
             QVector<SteamGameEntry> out;
-            while (api->step(st.get()) == kSqliteRow)
-                out.append(readGameRow(api, st.get()));
+            while (api->step(st.get()) == kSqliteRow) {
+                SteamGameEntry row = readGameRow(api, st.get());
+                applyHardwareTestToEntry(row);
+                out.append(std::move(row));
+            }
             return out;
         }
     }
@@ -977,19 +1128,20 @@ QVector<SteamGameEntry> SteamLibrary::queryGames(const QString &filterMode,
     out.reserve(m_games.size());
     const QString q = searchText.trimmed();
     for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
-        const SteamGameEntry &g = it.value();
+        SteamGameEntry g = it.value();
         if (filterMode == QLatin1String("installed") && !g.installed)
             continue;
         if (filterMode == QLatin1String("favorites") && !g.favorite)
             continue;
-        if (filterMode == QLatin1String("local") && !g.isLocalExe)
+        if (filterMode == QLatin1String("local") && !(g.installed || g.isLocalExe))
             continue;
         if (!q.isEmpty() && !g.title.contains(q, Qt::CaseInsensitive) &&
             !QString::number(g.appId).contains(q) &&
             !g.compatNotes.contains(q, Qt::CaseInsensitive)) {
             continue;
         }
-        out.append(g);
+        applyHardwareTestToEntry(g);
+        out.append(std::move(g));
     }
     std::sort(out.begin(), out.end(), [](const SteamGameEntry &a, const SteamGameEntry &b) {
         if (a.installed != b.installed) return a.installed > b.installed;
@@ -1027,12 +1179,13 @@ bool SteamLibrary::upsertGame(const SteamGameEntry &game, bool emitChanged) {
     SteamGameEntry copy = game;
     if (copy.appId > 0) {
         if (copy.boxArtUrl.isEmpty())
-            copy.boxArtUrl = QStringLiteral("%1/%2/library_600x900.jpg").arg(m_cfg.steamCdnBaseUrl).arg(copy.appId);
+            copy.boxArtUrl = QStringLiteral("%1/%2/library_600x900_2x.jpg").arg(m_cfg.steamCdnBaseUrl).arg(copy.appId);
         if (copy.heroArtUrl.isEmpty())
             copy.heroArtUrl = QStringLiteral("%1/%2/library_hero.jpg").arg(m_cfg.steamCdnBaseUrl).arg(copy.appId);
     }
     if (copy.launchCfg.prefixDir.isEmpty())
         copy.launchCfg.prefixDir = m_cfg.prefixesRoot + QLatin1Char('/') + sanitizeFileId(copy.id);
+    applyHardwareTestToEntry(copy);
 
     m_games.insert(copy.id, copy);
     {
@@ -1059,16 +1212,24 @@ int SteamLibrary::syncGamesDelta(const QVector<SteamGameEntry> &games) {
             if (g.id.isEmpty())
                 continue;
             SteamGameEntry merged = g;
-            if (const SteamGameEntry *existing = findById(g.id)) {
+            const SteamGameEntry *existing = findById(g.id);
+            if (!existing && g.appId > 0)
+                existing = findByAppId(g.appId);
+            if (existing) {
                 merged.favorite = existing->favorite;
+                merged.isLocalExe = existing->isLocalExe || merged.isLocalExe;
                 merged.launchCfg = existing->launchCfg;
                 merged.binaryProfile = existing->binaryProfile;
-                merged.candidateExes = existing->candidateExes;
+                if (!existing->candidateExes.isEmpty())
+                    merged.candidateExes = existing->candidateExes;
                 if (!existing->installDir.isEmpty() && merged.installDir.isEmpty())
                     merged.installDir = existing->installDir;
                 if (!existing->exePath.isEmpty() && merged.exePath.isEmpty())
                     merged.exePath = existing->exePath;
-                merged.installed = existing->installed || merged.installed;
+                // Strictly preserve installed=true for all locally present games across Steam re-syncs!
+                const bool dirPresent = !merged.installDir.isEmpty() && QDir(merged.installDir).exists();
+                const bool exePresent = !merged.exePath.isEmpty() && QFileInfo::exists(merged.exePath);
+                merged.installed = existing->installed || merged.installed || dirPresent || exePresent;
                 merged.installSizeBytes = std::max(existing->installSizeBytes, merged.installSizeBytes);
                 merged.lastPlayedEpoch = std::max(existing->lastPlayedEpoch, merged.lastPlayedEpoch);
                 merged.playtimeMinutes = std::max(existing->playtimeMinutes, merged.playtimeMinutes);
@@ -1081,12 +1242,13 @@ int SteamLibrary::syncGamesDelta(const QVector<SteamGameEntry> &games) {
             }
             if (merged.appId > 0) {
                 if (merged.boxArtUrl.isEmpty())
-                    merged.boxArtUrl = QStringLiteral("%1/%2/library_600x900.jpg").arg(m_cfg.steamCdnBaseUrl).arg(merged.appId);
+                    merged.boxArtUrl = QStringLiteral("%1/%2/library_600x900_2x.jpg").arg(m_cfg.steamCdnBaseUrl).arg(merged.appId);
                 if (merged.heroArtUrl.isEmpty())
                     merged.heroArtUrl = QStringLiteral("%1/%2/library_hero.jpg").arg(m_cfg.steamCdnBaseUrl).arg(merged.appId);
             }
             if (merged.launchCfg.prefixDir.isEmpty())
                 merged.launchCfg.prefixDir = m_cfg.prefixesRoot + QLatin1Char('/') + sanitizeFileId(merged.id);
+            applyHardwareTestToEntry(merged);
 
             m_games.insert(merged.id, merged);
             if (api && db && persistGameRowLocked(merged)) {
@@ -1194,6 +1356,7 @@ bool SteamLibrary::markGameInstalled(quint32 appId,
     if (appId == 0)
         return false;
     const QString id = QStringLiteral("steam_%1").arg(appId);
+    const QString cleanInstallDir = QDir::cleanPath(installDir);
     auto it = m_games.find(id);
     bool created = false;
     if (it == m_games.end()) {
@@ -1201,20 +1364,34 @@ bool SteamLibrary::markGameInstalled(quint32 appId,
         g.id = id;
         g.appId = appId;
         g.title = fallbackTitle.trimmed().isEmpty() ? QStringLiteral("Steam App %1").arg(appId) : fallbackTitle.trimmed();
-        g.compatTier = CompatTier::Playable;
+        g.compatStatus = CompatTestStatus::Untested;
         g.compatNotes.clear();
-        g.boxArtUrl = QStringLiteral("%1/%2/library_600x900.jpg").arg(m_cfg.steamCdnBaseUrl).arg(appId);
+        g.boxArtUrl = QStringLiteral("%1/%2/library_600x900_2x.jpg").arg(m_cfg.steamCdnBaseUrl).arg(appId);
         g.heroArtUrl = QStringLiteral("%1/%2/library_hero.jpg").arg(m_cfg.steamCdnBaseUrl).arg(appId);
         g.launchCfg = m_cfg.globalDefaultLaunch;
         g.launchCfg.prefixDir = m_cfg.prefixesRoot + QLatin1Char('/') + id;
         it = m_games.insert(id, g);
         created = true;
+    } else if ((it->title.isEmpty() || it->title.startsWith(QLatin1String("Steam App "))) && !fallbackTitle.trimmed().isEmpty()) {
+        it->title = fallbackTitle.trimmed();
     }
 
     it->installed = true;
-    it->installDir = installDir;
+    it->installDir = cleanInstallDir;
 
-    const QVector<PeBinaryProfile> cands = PeInspector::discoverExecutables(installDir);
+    // Best-effort persist AppID marker inside installDir/.DepotDownloader so future restarts always match by AppID!
+    if (!cleanInstallDir.isEmpty() && QDir(cleanInstallDir).exists()) {
+        const QString ddDir = cleanInstallDir + QStringLiteral("/.DepotDownloader");
+        const QString marker = ddDir + QStringLiteral("/duosteam_appid.txt");
+        if (!QFileInfo::exists(marker)) {
+            QDir().mkpath(ddDir);
+            QFile mf(marker);
+            if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                mf.write(QByteArray::number(appId) + "\n");
+        }
+    }
+
+    const QVector<PeBinaryProfile> cands = PeInspector::discoverExecutables(cleanInstallDir);
     it->candidateExes.clear();
     for (const PeBinaryProfile &p : cands)
         it->candidateExes.append(p.filePath);
@@ -1233,10 +1410,34 @@ bool SteamLibrary::markGameInstalled(quint32 appId,
             it->launchCfg.detectedArch = it->binaryProfile.arch;
     }
 
-    it->installSizeBytes = (sizeBytes > 0) ? sizeBytes : computeDirectorySizeBytes(installDir);
+    it->installSizeBytes = (sizeBytes > 0) ? sizeBytes : computeDirectorySizeBytes(cleanInstallDir);
+    applyHardwareTestToEntry(*it);
+
+    // Deduplicate any stale local_<hash> row pointing to the exact same Steam install directory
+    QStringList dupLocalIds;
+    if (!cleanInstallDir.isEmpty()) {
+        for (auto lit = m_games.cbegin(); lit != m_games.cend(); ++lit) {
+            if (lit.key() != id && lit.value().isLocalExe && lit.value().appId == 0 &&
+                QDir::cleanPath(lit.value().installDir) == cleanInstallDir) {
+                dupLocalIds.append(lit.key());
+            }
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(m_dbMutex);
         persistGameRowLocked(*it);
+        const Sqlite3Api *api = sqliteApi();
+        if (api && m_sqlite) {
+            for (const QString &dupId : dupLocalIds) {
+                m_games.remove(dupId);
+                sqlite3_stmt *raw = nullptr;
+                if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), "DELETE FROM steam_games WHERE id = ?1;", -1, &raw, nullptr) == kSqliteOk) {
+                    StmtGuard st(api, raw);
+                    bindText(api, st.get(), 1, dupId);
+                    api->step(st.get());
+                }
+            }
+        }
     }
     Q_EMIT libraryChanged();
     return true;
@@ -1257,6 +1458,179 @@ bool SteamLibrary::inspectAndApplyProfile(const QString &id) {
     }
     Q_EMIT libraryChanged();
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Honest Hardware-Tested Compatibility Ledger (Zero Guessed Badges!)
+// ---------------------------------------------------------------------------
+HardwareTestRecord SteamLibrary::hardwareTestRecord(const QString &gameId, quint32 appId) const {
+    const QString gid = gameId.trimmed();
+    if (!gid.isEmpty()) {
+        if (auto it = m_userCompatTests.constFind(gid); it != m_userCompatTests.constEnd())
+            return it.value();
+    }
+    if (appId > 0) {
+        if (auto it = m_userCompatByAppId.constFind(appId); it != m_userCompatByAppId.constEnd())
+            return it.value();
+    }
+    if (!gid.isEmpty()) {
+        if (auto it = m_bundledCompatTests.constFind(gid); it != m_bundledCompatTests.constEnd())
+            return it.value();
+    }
+    if (appId > 0) {
+        if (auto it = m_bundledCompatByAppId.constFind(appId); it != m_bundledCompatByAppId.constEnd())
+            return it.value();
+    }
+    HardwareTestRecord empty;
+    empty.gameId = !gid.isEmpty() ? gid : (appId > 0 ? QStringLiteral("steam_%1").arg(appId) : QString());
+    empty.appId = appId;
+    empty.status = CompatTestStatus::Untested;
+    return empty;
+}
+
+QVector<HardwareTestRecord> SteamLibrary::allHardwareTestRecords() const {
+    QHash<QString, HardwareTestRecord> merged = m_bundledCompatTests;
+    for (auto it = m_userCompatTests.cbegin(); it != m_userCompatTests.cend(); ++it)
+        merged.insert(it.key(), it.value());
+    QVector<HardwareTestRecord> out;
+    out.reserve(merged.size());
+    for (auto it = merged.cbegin(); it != merged.cend(); ++it)
+        out.append(it.value());
+    return out;
+}
+
+bool SteamLibrary::saveHardwareTestRecord(const HardwareTestRecord &record) {
+    HardwareTestRecord copy = record;
+    const QString gid = copy.effectiveGameId();
+    if (gid.isEmpty())
+        return false;
+    copy.gameId = gid;
+    if (copy.testedEpochMs <= 0)
+        copy.testedEpochMs = QDateTime::currentMSecsSinceEpoch();
+    if (copy.source != QLatin1String("bundled"))
+        copy.source = QStringLiteral("user");
+
+    if (copy.status == CompatTestStatus::Untested && copy.notes.trimmed().isEmpty() && copy.avgFps <= 0.0 && copy.avgFrameMs <= 0.0)
+        return removeHardwareTestRecord(gid, copy.appId);
+
+    m_userCompatTests.insert(gid, copy);
+    if (copy.appId > 0)
+        m_userCompatByAppId.insert(copy.appId, copy);
+
+    {
+        std::lock_guard<std::mutex> lock(m_dbMutex);
+        persistHardwareTestRowLocked(copy);
+        if (auto it = m_games.find(gid); it != m_games.end()) {
+            applyHardwareTestToEntry(*it);
+            persistGameRowLocked(*it);
+        } else if (copy.appId > 0) {
+            for (auto it2 = m_games.begin(); it2 != m_games.end(); ++it2) {
+                if (it2->appId == copy.appId) {
+                    applyHardwareTestToEntry(*it2);
+                    persistGameRowLocked(*it2);
+                }
+            }
+        }
+    }
+    Q_EMIT libraryChanged();
+    return true;
+}
+
+bool SteamLibrary::removeHardwareTestRecord(const QString &gameId, quint32 appId) {
+    const QString gid = !gameId.trimmed().isEmpty()
+                            ? gameId.trimmed()
+                            : (appId > 0 ? QStringLiteral("steam_%1").arg(appId) : QString());
+    if (gid.isEmpty())
+        return false;
+
+    m_userCompatTests.remove(gid);
+    if (appId > 0)
+        m_userCompatByAppId.remove(appId);
+
+    const Sqlite3Api *api = sqliteApi();
+    {
+        std::lock_guard<std::mutex> lock(m_dbMutex);
+        if (api && m_sqlite) {
+            sqlite3_stmt *raw = nullptr;
+            if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite),
+                                "DELETE FROM steam_compat_tests WHERE game_id = ?1;", -1, &raw, nullptr) == kSqliteOk) {
+                StmtGuard st(api, raw);
+                bindText(api, st.get(), 1, gid);
+                api->step(st.get());
+            }
+        }
+        if (auto it = m_games.find(gid); it != m_games.end()) {
+            applyHardwareTestToEntry(*it);
+            persistGameRowLocked(*it);
+        }
+    }
+    Q_EMIT libraryChanged();
+    return true;
+}
+
+int SteamLibrary::seedBundledHardwareLedger(const QVector<HardwareTestRecord> &records) {
+    int applied = 0;
+    for (const HardwareTestRecord &rec : records) {
+        HardwareTestRecord copy = rec;
+        const QString gid = copy.effectiveGameId();
+        if (gid.isEmpty())
+            continue;
+        copy.gameId = gid;
+        copy.source = QStringLiteral("bundled");
+        m_bundledCompatTests.insert(gid, copy);
+        if (copy.appId > 0)
+            m_bundledCompatByAppId.insert(copy.appId, copy);
+        ++applied;
+    }
+
+    if (applied > 0) {
+        {
+            std::lock_guard<std::mutex> lock(m_dbMutex);
+            for (auto it = m_games.begin(); it != m_games.end(); ++it) {
+                const CompatTestStatus prev = it->compatStatus;
+                const QString prevNotes = it->compatNotes;
+                applyHardwareTestToEntry(*it);
+                if (it->compatStatus != prev || it->compatNotes != prevNotes)
+                    persistGameRowLocked(*it);
+            }
+        }
+        Q_EMIT libraryChanged();
+    }
+    return applied;
+}
+
+int SteamLibrary::loadBundledHardwareLedgerFromJsonFile(const QString &jsonPath) {
+    QFile f(jsonPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return 0;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    QJsonArray arr;
+    if (doc.isArray()) {
+        arr = doc.array();
+    } else if (doc.isObject()) {
+        const QJsonObject obj = doc.object();
+        if (obj.value(QStringLiteral("games")).isArray())
+            arr = obj.value(QStringLiteral("games")).toArray();
+        else if (obj.value(QStringLiteral("records")).isArray())
+            arr = obj.value(QStringLiteral("records")).toArray();
+        else if (obj.value(QStringLiteral("ledger")).isArray())
+            arr = obj.value(QStringLiteral("ledger")).toArray();
+    }
+    if (arr.isEmpty())
+        return 0;
+
+    QVector<HardwareTestRecord> recs;
+    recs.reserve(arr.size());
+    for (const QJsonValue &v : arr) {
+        if (!v.isObject())
+            continue;
+        HardwareTestRecord r = HardwareTestRecord::fromJson(v.toObject());
+        if (!r.effectiveGameId().isEmpty()) {
+            r.source = QStringLiteral("bundled");
+            recs.append(std::move(r));
+        }
+    }
+    return seedBundledHardwareLedger(recs);
 }
 
 // ---------------------------------------------------------------------------
@@ -1377,7 +1751,7 @@ SteamGameEntry SteamLibrary::addLocalExeGame(const QString &exePath, const QStri
     g.candidateExes = QStringList{absPath};
     g.installed = fi.exists();
     g.isLocalExe = true;
-    g.compatTier = CompatTier::LocalExe;
+    g.compatStatus = CompatTestStatus::Untested;
     g.compatNotes.clear();
     g.installSizeBytes = fi.exists() ? fi.size() : 0;
     g.launchCfg = m_cfg.globalDefaultLaunch;
@@ -1428,6 +1802,8 @@ int SteamLibrary::scanInstalledFolders() {
     const QVector<ScannedGameCandidate> scanned = runFolderScanOffThread(roots);
     int discovered = 0;
     int updated = 0;
+    bool mutated = false;
+
     for (const ScannedGameCandidate &c : scanned) {
         if (c.isSteamApp && c.appId > 0) {
             const bool existed = (findByAppId(c.appId) != nullptr);
@@ -1436,24 +1812,74 @@ int SteamLibrary::scanInstalledFolders() {
             else ++discovered;
             continue;
         }
-        bool alreadyKnown = false;
+
+        // 1. Match existing game by persisted installDir or exePath — ALWAYS ensure installed=true!
+        QString matchedId;
         for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
-            if (it.value().installDir == c.installDir || it.value().exePath == c.exePath) {
-                alreadyKnown = true;
+            const QString exDir = it.value().installDir.isEmpty() ? QString() : QDir::cleanPath(it.value().installDir);
+            if ((!exDir.isEmpty() && exDir == c.installDir) ||
+                (!it.value().exePath.isEmpty() && QDir::cleanPath(it.value().exePath) == QDir::cleanPath(c.exePath))) {
+                matchedId = it.key();
                 break;
             }
         }
-        if (!alreadyKnown) {
-            SteamGameEntry g = addLocalExeGame(c.exePath, c.title);
-            if (auto it = m_games.find(g.id); it != m_games.end()) {
-                it->candidateExes = c.candidateExes;
-                it->installSizeBytes = c.sizeBytes;
-                std::lock_guard<std::mutex> lock(m_dbMutex);
-                persistGameRowLocked(*it);
+        if (!matchedId.isEmpty()) {
+            auto it = m_games.find(matchedId);
+            if (it != m_games.end()) {
+                if (it->appId > 0) {
+                    markGameInstalled(it->appId, c.installDir, c.exePath, c.sizeBytes, it->title);
+                } else {
+                    it->installed = true;
+                    it->installDir = c.installDir;
+                    it->exePath = c.exePath;
+                    it->candidateExes = c.candidateExes;
+                    it->binaryProfile = c.profile;
+                    it->installSizeBytes = std::max(it->installSizeBytes, c.sizeBytes);
+                    {
+                        std::lock_guard<std::mutex> lock(m_dbMutex);
+                        persistGameRowLocked(*it);
+                    }
+                    mutated = true;
+                }
+                ++updated;
+                continue;
             }
-            ++discovered;
         }
+
+        // 2. Match owned Steam game by normalized/sanitized folder name (e.g. "FINAL FANTASY VI", "Brotato")!
+        const QString normFolder = normalizeTitleForMatch(c.title);
+        quint32 matchedSteamAppId = 0;
+        QString matchedSteamTitle;
+        if (normFolder.size() >= 3) {
+            for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
+                if (it.value().appId == 0)
+                    continue;
+                if (normalizeTitleForMatch(it.value().title) == normFolder) {
+                    matchedSteamAppId = it.value().appId;
+                    matchedSteamTitle = it.value().title;
+                    break;
+                }
+            }
+        }
+        if (matchedSteamAppId > 0) {
+            markGameInstalled(matchedSteamAppId, c.installDir, c.exePath, c.sizeBytes, matchedSteamTitle);
+            ++updated;
+            continue;
+        }
+
+        // 3. Otherwise register as a local custom EXE game
+        SteamGameEntry g = addLocalExeGame(c.exePath, c.title);
+        if (auto it = m_games.find(g.id); it != m_games.end()) {
+            it->candidateExes = c.candidateExes;
+            it->installSizeBytes = c.sizeBytes;
+            std::lock_guard<std::mutex> lock(m_dbMutex);
+            persistGameRowLocked(*it);
+        }
+        ++discovered;
     }
+
+    if (mutated)
+        Q_EMIT libraryChanged();
     Q_EMIT installedScanFinished(discovered, updated);
     return discovered;
 }
@@ -1480,6 +1906,8 @@ void SteamLibrary::scanInstalledFoldersAsync() {
             self->m_scanRunning = false;
             int discovered = 0;
             int updated = 0;
+            bool mutated = false;
+
             for (const ScannedGameCandidate &c : scanned) {
                 if (c.isSteamApp && c.appId > 0) {
                     const bool existed = (self->findByAppId(c.appId) != nullptr);
@@ -1488,24 +1916,70 @@ void SteamLibrary::scanInstalledFoldersAsync() {
                     else ++discovered;
                     continue;
                 }
-                bool alreadyKnown = false;
+
+                QString matchedId;
                 for (auto it = self->m_games.cbegin(); it != self->m_games.cend(); ++it) {
-                    if (it.value().installDir == c.installDir || it.value().exePath == c.exePath) {
-                        alreadyKnown = true;
+                    const QString exDir = it.value().installDir.isEmpty() ? QString() : QDir::cleanPath(it.value().installDir);
+                    if ((!exDir.isEmpty() && exDir == c.installDir) ||
+                        (!it.value().exePath.isEmpty() && QDir::cleanPath(it.value().exePath) == QDir::cleanPath(c.exePath))) {
+                        matchedId = it.key();
                         break;
                     }
                 }
-                if (!alreadyKnown) {
-                    SteamGameEntry g = self->addLocalExeGame(c.exePath, c.title);
-                    if (auto it = self->m_games.find(g.id); it != self->m_games.end()) {
-                        it->candidateExes = c.candidateExes;
-                        it->installSizeBytes = c.sizeBytes;
-                        std::lock_guard<std::mutex> lock(self->m_dbMutex);
-                        self->persistGameRowLocked(*it);
+                if (!matchedId.isEmpty()) {
+                    auto it = self->m_games.find(matchedId);
+                    if (it != self->m_games.end()) {
+                        if (it->appId > 0) {
+                            self->markGameInstalled(it->appId, c.installDir, c.exePath, c.sizeBytes, it->title);
+                        } else {
+                            it->installed = true;
+                            it->installDir = c.installDir;
+                            it->exePath = c.exePath;
+                            it->candidateExes = c.candidateExes;
+                            it->binaryProfile = c.profile;
+                            it->installSizeBytes = std::max(it->installSizeBytes, c.sizeBytes);
+                            {
+                                std::lock_guard<std::mutex> lock(self->m_dbMutex);
+                                self->persistGameRowLocked(*it);
+                            }
+                            mutated = true;
+                        }
+                        ++updated;
+                        continue;
                     }
-                    ++discovered;
                 }
+
+                const QString normFolder = normalizeTitleForMatch(c.title);
+                quint32 matchedSteamAppId = 0;
+                QString matchedSteamTitle;
+                if (normFolder.size() >= 3) {
+                    for (auto it = self->m_games.cbegin(); it != self->m_games.cend(); ++it) {
+                        if (it.value().appId == 0)
+                            continue;
+                        if (normalizeTitleForMatch(it.value().title) == normFolder) {
+                            matchedSteamAppId = it.value().appId;
+                            matchedSteamTitle = it.value().title;
+                            break;
+                        }
+                    }
+                }
+                if (matchedSteamAppId > 0) {
+                    self->markGameInstalled(matchedSteamAppId, c.installDir, c.exePath, c.sizeBytes, matchedSteamTitle);
+                    ++updated;
+                    continue;
+                }
+
+                SteamGameEntry g = self->addLocalExeGame(c.exePath, c.title);
+                if (auto it = self->m_games.find(g.id); it != self->m_games.end()) {
+                    it->candidateExes = c.candidateExes;
+                    it->installSizeBytes = c.sizeBytes;
+                    std::lock_guard<std::mutex> lock(self->m_dbMutex);
+                    self->persistGameRowLocked(*it);
+                }
+                ++discovered;
             }
+            if (mutated)
+                Q_EMIT self->libraryChanged();
             Q_EMIT self->installedScanFinished(discovered, updated);
         }, Qt::QueuedConnection);
     });
@@ -1544,7 +2018,10 @@ QStringList SteamLibrary::detectMountedSdRoots() {
 }
 
 // ---------------------------------------------------------------------------
-// Two-Tier Viewport-Priority Pre-Baked Cover & Hero Pipeline (P3B)
+// Multi-Tier Viewport-Priority Pre-Baked Cover & Smooth Hero Pipeline (v2)
+//   ListThumb  : 76x112  JPEG q85 (_thumb76.jpg)  -- strictly DP-1 list rows
+//   StageCover : 300x450 JPEG q90 (_stage_v2.jpg) -- crisp HiDPI DSI-1 cover
+//   HeroBlur   : 600x338 JPEG q88 (_hero_v2.jpg)  -- smooth 3-pass Gaussian blur + vignette
 // ---------------------------------------------------------------------------
 SteamLibrary::ArtTier SteamLibrary::resolveArtTier(bool hero, const QSize &targetSize) {
     if (hero)
@@ -1557,8 +2034,8 @@ SteamLibrary::ArtTier SteamLibrary::resolveArtTier(bool hero, const QSize &targe
 QString SteamLibrary::artTierSuffix(ArtTier tier) {
     switch (tier) {
     case ArtTier::ListThumb: return QStringLiteral("thumb76");
-    case ArtTier::StageCover: return QStringLiteral("stage250");
-    case ArtTier::HeroBlur: return QStringLiteral("hero96");
+    case ArtTier::StageCover: return QStringLiteral("stage_v2");
+    case ArtTier::HeroBlur: return QStringLiteral("hero_v2");
     }
     return QStringLiteral("thumb76");
 }
@@ -1566,10 +2043,19 @@ QString SteamLibrary::artTierSuffix(ArtTier tier) {
 QSize SteamLibrary::artTierSize(ArtTier tier) {
     switch (tier) {
     case ArtTier::ListThumb: return QSize(76, 112);
-    case ArtTier::StageCover: return QSize(250, 375);
-    case ArtTier::HeroBlur: return QSize(96, 54);
+    case ArtTier::StageCover: return QSize(300, 450);
+    case ArtTier::HeroBlur: return QSize(600, 338);
     }
     return QSize(76, 112);
+}
+
+int SteamLibrary::artTierJpegQuality(ArtTier tier) {
+    switch (tier) {
+    case ArtTier::ListThumb: return 85;
+    case ArtTier::StageCover: return 90;
+    case ArtTier::HeroBlur: return 88;
+    }
+    return 85;
 }
 
 QString SteamLibrary::artMemKey(const QString &gameId, ArtTier tier) {
@@ -1628,7 +2114,8 @@ void SteamLibrary::bakeAndDecodeOffThread(const QString &gameId,
                                           ArtTier tier,
                                           const QByteArray &rawBytes,
                                           const QString &sourceFilePath,
-                                          const QString &bakedDiskPath) {
+                                          const QString &bakedDiskPath,
+                                          bool alsoEmitListThumb) {
     const QString memKey = artMemKey(gameId, tier);
     if (m_artMemCache.contains(memKey)) {
         if (QPixmap *pm = m_artMemCache.object(memKey))
@@ -1640,14 +2127,19 @@ void SteamLibrary::bakeAndDecodeOffThread(const QString &gameId,
     m_inFlightDecode.insert(memKey);
 
     const QSize targetSz = artTierSize(tier);
+    const int jpegQuality = artTierJpegQuality(tier);
     const bool isHero = (tier == ArtTier::HeroBlur);
     const bool needBake = !rawBytes.isEmpty() || (!sourceFilePath.isEmpty() && sourceFilePath != bakedDiskPath);
     const QString thumbAlsoPath = (!isHero && tier == ArtTier::StageCover)
                                       ? artDiskPath(gameId, ArtTier::ListThumb)
                                       : QString();
+    const QString thumbMemKey = (!isHero && tier == ArtTier::StageCover)
+                                    ? artMemKey(gameId, ArtTier::ListThumb)
+                                    : QString();
 
     QPointer<SteamLibrary> self(this);
-    m_artPool->start([self, gameId, tier, isHero, rawBytes, sourceFilePath, bakedDiskPath, thumbAlsoPath, targetSz, memKey, needBake]() {
+    m_artPool->start([self, gameId, tier, isHero, rawBytes, sourceFilePath, bakedDiskPath,
+                      thumbAlsoPath, thumbMemKey, targetSz, jpegQuality, memKey, needBake, alsoEmitListThumb]() {
         QImage img;
         if (!rawBytes.isEmpty()) {
             QBuffer buf;
@@ -1656,18 +2148,24 @@ void SteamLibrary::bakeAndDecodeOffThread(const QString &gameId,
             QImageReader reader(&buf);
             reader.setAutoTransform(true);
             const QSize orig = reader.size();
-            if (orig.isValid() && !orig.isEmpty())
+            // Only downscale inside reader if source is larger than 2x target; never upscale inside libjpeg!
+            if (orig.isValid() && !orig.isEmpty() &&
+                (orig.width() > targetSz.width() * 2 || orig.height() > targetSz.height() * 2)) {
                 reader.setScaledSize(orig.scaled(targetSz, Qt::KeepAspectRatioByExpanding));
+            }
             img = reader.read();
         } else {
             QImageReader reader(sourceFilePath);
             reader.setAutoTransform(true);
             const QSize orig = reader.size();
-            if (orig.isValid() && !orig.isEmpty() && (orig.width() > targetSz.width() || orig.height() > targetSz.height()))
+            if (orig.isValid() && !orig.isEmpty() &&
+                (orig.width() > targetSz.width() * 2 || orig.height() > targetSz.height() * 2)) {
                 reader.setScaledSize(orig.scaled(targetSz, Qt::KeepAspectRatioByExpanding));
+            }
             img = reader.read();
         }
 
+        QImage thumbImg;
         if (!img.isNull()) {
             if (img.size() != targetSz) {
                 QImage scaled = img.scaled(targetSz, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
@@ -1677,21 +2175,29 @@ void SteamLibrary::bakeAndDecodeOffThread(const QString &gameId,
                                   std::min(targetSz.height(), scaled.height()));
             }
             if (isHero && needBake)
-                img = boxBlurTinyHero(img, 3);
+                img = blurAndVignetteHero(img, 11);
 
             if (needBake && !bakedDiskPath.isEmpty()) {
                 QDir().mkpath(QFileInfo(bakedDiskPath).absolutePath());
                 QSaveFile sf(bakedDiskPath);
                 if (sf.open(QIODevice::WriteOnly)) {
-                    img.save(&sf, "JPEG", 82);
+                    img.save(&sf, "JPEG", jpegQuality);
                     sf.commit();
                 }
-                // Also pre-bake the 76x112 list thumbnail from the same bytes so zero second download is needed!
-                if (!thumbAlsoPath.isEmpty() && !QFileInfo::exists(thumbAlsoPath)) {
-                    const QImage thumb = img.scaled(QSize(76, 112), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            }
+            // Pre-bake the 76x112 DP-1 list thumbnail from the crisp 300x450 Stage cover
+            if (!thumbAlsoPath.isEmpty() && (needBake || alsoEmitListThumb || !QFileInfo::exists(thumbAlsoPath))) {
+                const QSize thumbSz = artTierSize(ArtTier::ListThumb);
+                QImage scaledT = img.scaled(thumbSz, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+                const int ox = std::max(0, (scaledT.width() - thumbSz.width()) / 2);
+                const int oy = std::max(0, (scaledT.height() - thumbSz.height()) / 2);
+                thumbImg = scaledT.copy(ox, oy, std::min(thumbSz.width(), scaledT.width()),
+                                        std::min(thumbSz.height(), scaledT.height()));
+                if (!QFileInfo::exists(thumbAlsoPath) || needBake) {
+                    QDir().mkpath(QFileInfo(thumbAlsoPath).absolutePath());
                     QSaveFile tsf(thumbAlsoPath);
                     if (tsf.open(QIODevice::WriteOnly)) {
-                        thumb.save(&tsf, "JPEG", 82);
+                        thumbImg.save(&tsf, "JPEG", artTierJpegQuality(ArtTier::ListThumb));
                         tsf.commit();
                     }
                 }
@@ -1700,7 +2206,7 @@ void SteamLibrary::bakeAndDecodeOffThread(const QString &gameId,
 
         if (!self)
             return;
-        QMetaObject::invokeMethod(self.data(), [self, gameId, isHero, img, memKey, bakedDiskPath]() {
+        QMetaObject::invokeMethod(self.data(), [self, gameId, tier, isHero, img, thumbImg, memKey, thumbMemKey, bakedDiskPath, alsoEmitListThumb]() {
             if (!self)
                 return;
             self->m_inFlightDecode.remove(memKey);
@@ -1708,11 +2214,20 @@ void SteamLibrary::bakeAndDecodeOffThread(const QString &gameId,
                 return;
             QPixmap pm = QPixmap::fromImage(img);
             self->m_artMemCache.insert(memKey, new QPixmap(pm));
+
+            if (!thumbImg.isNull() && !thumbMemKey.isEmpty()) {
+                QPixmap thumbPm = QPixmap::fromImage(thumbImg);
+                self->m_artMemCache.insert(thumbMemKey, new QPixmap(thumbPm));
+                if (alsoEmitListThumb)
+                    Q_EMIT self->artworkReady(gameId, false, thumbPm);
+            }
+
+            // ONLY persist StageCover or HeroBlur path — NEVER overwrite boxArtPath with a 76x112 ListThumb!
             auto it = self->m_games.find(gameId);
             if (it != self->m_games.end() && !bakedDiskPath.isEmpty()) {
-                if (isHero)
+                if (tier == ArtTier::HeroBlur)
                     it->heroArtPath = bakedDiskPath;
-                else
+                else if (tier == ArtTier::StageCover)
                     it->boxArtPath = bakedDiskPath;
             }
             Q_EMIT self->artworkReady(gameId, isHero, pm);
@@ -1729,14 +2244,14 @@ void SteamLibrary::requestArtwork(const SteamGameEntry &game, bool hero, const Q
         return;
     }
 
-    // 1. Check pre-baked exact-tier JPEG on disk (~0.5 ms NEON libjpeg-turbo decode!)
+    // 1. Check pre-baked versioned exact-tier JPEG on disk (_stage_v2.jpg / _hero_v2.jpg / _thumb76.jpg)
     const QString bakedPath = artDiskPath(game.id, tier);
     if (QFileInfo::exists(bakedPath) && QFileInfo(bakedPath).size() > 64) {
         bakeAndDecodeOffThread(game.id, tier, {}, bakedPath, bakedPath);
         return;
     }
 
-    // 2. If requesting 76x112 list thumb and 250x375 stage cover is already on disk, bake locally!
+    // 2. If requesting 76x112 list thumb and crisp 300x450 stage_v2 cover is already on disk, bake locally!
     if (tier == ArtTier::ListThumb) {
         const QString stagePath = artDiskPath(game.id, ArtTier::StageCover);
         if (QFileInfo::exists(stagePath) && QFileInfo(stagePath).size() > 64) {
@@ -1745,16 +2260,43 @@ void SteamLibrary::requestArtwork(const SteamGameEntry &game, bool hero, const Q
         }
     }
 
-    // 3. Explicit local art file path
+    // 3. Explicit user-provided local art file path ONLY (NEVER upscale stale low-res cache files!)
     const QString explicitPath = hero ? game.heroArtPath : game.boxArtPath;
-    if (!explicitPath.isEmpty() && QFileInfo::exists(explicitPath) && QFileInfo(explicitPath).size() > 64) {
+    const QString cacheDir = QDir::cleanPath(artworkCacheDir());
+    const bool insideCache = !explicitPath.isEmpty() && QDir::cleanPath(explicitPath).startsWith(cacheDir);
+    if (!explicitPath.isEmpty() && !insideCache && QFileInfo::exists(explicitPath) && QFileInfo(explicitPath).size() > 64) {
         bakeAndDecodeOffThread(game.id, tier, {}, explicitPath, bakedPath);
         return;
     }
 
     // 4. Queue viewport-prioritized CDN fetch (deduplicated per gameId + hero/box!)
-    const QString url = hero ? game.heroArtUrl : game.boxArtUrl;
-    if (url.isEmpty())
+    QString primaryUrl = hero ? game.heroArtUrl : game.boxArtUrl;
+    QStringList fallbacks;
+    if (game.appId > 0) {
+        const QString cdn = m_cfg.steamCdnBaseUrl;
+        if (!hero) {
+            // Upgrade legacy library_600x900.jpg URLs to crisp 2x primary -> 1x -> header.jpg fallback chain!
+            const QString url2x = QStringLiteral("%1/%2/library_600x900_2x.jpg").arg(cdn).arg(game.appId);
+            const QString url1x = QStringLiteral("%1/%2/library_600x900.jpg").arg(cdn).arg(game.appId);
+            const QString urlHdr = QStringLiteral("%1/%2/header.jpg").arg(cdn).arg(game.appId);
+            if (primaryUrl.isEmpty() || primaryUrl.endsWith(QLatin1String("/library_600x900.jpg"))) {
+                primaryUrl = url2x;
+                fallbacks << url1x << urlHdr;
+            } else if (primaryUrl == url2x) {
+                fallbacks << url1x << urlHdr;
+            } else {
+                fallbacks << url2x << url1x << urlHdr;
+            }
+        } else {
+            const QString urlHero = QStringLiteral("%1/%2/library_hero.jpg").arg(cdn).arg(game.appId);
+            const QString urlHdr = QStringLiteral("%1/%2/header.jpg").arg(cdn).arg(game.appId);
+            if (primaryUrl.isEmpty())
+                primaryUrl = urlHero;
+            if (primaryUrl != urlHdr)
+                fallbacks << urlHdr;
+        }
+    }
+    if (primaryUrl.isEmpty())
         return;
 
     const QString netKey = game.id + (hero ? QStringLiteral("_hero") : QStringLiteral("_box"));
@@ -1765,17 +2307,17 @@ void SteamLibrary::requestArtwork(const SteamGameEntry &game, bool hero, const Q
     req.gameId = game.id;
     req.appId = game.appId;
     req.tier = tier;
-    req.url = url;
-    if (!hero && game.appId > 0)
-        req.fallbackUrl = QStringLiteral("%1/%2/header.jpg").arg(m_cfg.steamCdnBaseUrl).arg(game.appId);
-    else if (hero && game.appId > 0)
-        req.fallbackUrl = QStringLiteral("%1/%2/header.jpg").arg(m_cfg.steamCdnBaseUrl).arg(game.appId);
+    req.url = primaryUrl;
+    req.fallbackUrls = fallbacks;
 
-    // Avoid duplicate queued entry for same netKey
-    for (const PendingArtRequest &qItem : m_pendingArtQueue) {
+    // Avoid duplicate queued entry for same netKey (upgrade tier to StageCover if Stage requests while ListThumb queued!)
+    for (PendingArtRequest &qItem : m_pendingArtQueue) {
         const QString qNetKey = qItem.gameId + (qItem.tier == ArtTier::HeroBlur ? QStringLiteral("_hero") : QStringLiteral("_box"));
-        if (qNetKey == netKey)
+        if (qNetKey == netKey) {
+            if (tier == ArtTier::StageCover && qItem.tier == ArtTier::ListThumb)
+                qItem.tier = ArtTier::StageCover;
             return;
+        }
     }
 
     if (m_priorityGameIds.contains(game.id) || tier == ArtTier::StageCover || tier == ArtTier::HeroBlur)
@@ -1799,12 +2341,22 @@ void SteamLibrary::pumpArtQueue() {
             continue;
         m_inFlightNet.insert(netKey);
         ++m_activeNetFetches;
-        startArtNetworkFetch(req, false);
+        startArtNetworkFetch(req, -1);
     }
 }
 
-void SteamLibrary::startArtNetworkFetch(const PendingArtRequest &req, bool isFallbackRetry) {
-    const QString targetUrl = isFallbackRetry ? req.fallbackUrl : req.url;
+void SteamLibrary::startArtNetworkFetch(const PendingArtRequest &req, int fallbackIndex) {
+    const QString targetUrl = (fallbackIndex < 0)
+                                  ? req.url
+                                  : req.fallbackUrls.value(fallbackIndex);
+    if (targetUrl.isEmpty()) {
+        const QString netKey = req.gameId + (req.tier == ArtTier::HeroBlur ? QStringLiteral("_hero") : QStringLiteral("_box"));
+        m_inFlightNet.remove(netKey);
+        m_activeNetFetches = std::max(0, m_activeNetFetches - 1);
+        pumpArtQueue();
+        return;
+    }
+
     QNetworkRequest netReq{QUrl(targetUrl)};
     netReq.setTransferTimeout(10000);
     netReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -1814,7 +2366,7 @@ void SteamLibrary::startArtNetworkFetch(const PendingArtRequest &req, bool isFal
     const QString netKey = req.gameId + (req.tier == ArtTier::HeroBlur ? QStringLiteral("_hero") : QStringLiteral("_box"));
     QPointer<SteamLibrary> self(this);
 
-    connect(reply, &QNetworkReply::finished, this, [self, reply, req, isFallbackRetry, netKey]() {
+    connect(reply, &QNetworkReply::finished, this, [self, reply, req, fallbackIndex, netKey]() {
         const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool ok = (reply->error() == QNetworkReply::NoError) && (httpCode == 0 || (httpCode >= 200 && httpCode < 300));
         const QByteArray bytes = ok ? reply->readAll() : QByteArray();
@@ -1822,9 +2374,10 @@ void SteamLibrary::startArtNetworkFetch(const PendingArtRequest &req, bool isFal
         if (!self)
             return;
 
-        // Automatic header.jpg fallback on 404 (or missing library_600x900.jpg / library_hero.jpg)
-        if ((!ok || bytes.size() < 64) && !isFallbackRetry && !req.fallbackUrl.isEmpty() && req.fallbackUrl != req.url) {
-            self->startArtNetworkFetch(req, true);
+        // Multi-step fallback: library_600x900_2x.jpg -> library_600x900.jpg -> header.jpg (or library_hero.jpg -> header.jpg)
+        const int nextFb = fallbackIndex + 1;
+        if ((!ok || bytes.size() < 64) && nextFb < req.fallbackUrls.size()) {
+            self->startArtNetworkFetch(req, nextFb);
             return;
         }
 
@@ -1832,14 +2385,13 @@ void SteamLibrary::startArtNetworkFetch(const PendingArtRequest &req, bool isFal
         self->m_activeNetFetches = std::max(0, self->m_activeNetFetches - 1);
 
         if (bytes.size() >= 64) {
-            // Bake StageCover + ListThumb together for box art, or HeroBlur for hero art
-            const ArtTier primaryTier = (req.tier == ArtTier::HeroBlur) ? ArtTier::HeroBlur : ArtTier::StageCover;
-            const QString primaryBaked = self->artDiskPath(req.gameId, primaryTier);
-            if (req.tier == ArtTier::ListThumb) {
-                self->bakeAndDecodeOffThread(req.gameId, ArtTier::ListThumb, bytes, {},
-                                             self->artDiskPath(req.gameId, ArtTier::ListThumb));
+            if (req.tier == ArtTier::HeroBlur) {
+                self->bakeAndDecodeOffThread(req.gameId, ArtTier::HeroBlur, bytes, {},
+                                             self->artDiskPath(req.gameId, ArtTier::HeroBlur));
             } else {
-                self->bakeAndDecodeOffThread(req.gameId, primaryTier, bytes, {}, primaryBaked);
+                // ALWAYS bake crisp 300x450 StageCover + 76x112 ListThumb together from the high-res CDN bytes!
+                self->bakeAndDecodeOffThread(req.gameId, ArtTier::StageCover, bytes, {},
+                                             self->artDiskPath(req.gameId, ArtTier::StageCover), true);
             }
         }
         self->pumpArtQueue();
