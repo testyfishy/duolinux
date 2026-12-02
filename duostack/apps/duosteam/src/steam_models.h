@@ -89,6 +89,7 @@ enum class GameEngineKind {
     DotNetXna = 5,
     Source = 6,
     JavaLibGdx = 7,
+    Godot3Native = 8,
 };
 
 inline QString peArchKey(PeArch a) {
@@ -144,6 +145,7 @@ inline QString gameEngineKey(GameEngineKind e) {
     case GameEngineKind::DotNetXna: return QStringLiteral("dotnet");
     case GameEngineKind::Source: return QStringLiteral("source");
     case GameEngineKind::JavaLibGdx: return QStringLiteral("java-libgdx");
+    case GameEngineKind::Godot3Native: return QStringLiteral("godot3-native");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("unknown");
@@ -158,6 +160,7 @@ inline QString gameEngineLabel(GameEngineKind e) {
     case GameEngineKind::DotNetXna: return QStringLiteral(".NET / XNA");
     case GameEngineKind::Source: return QStringLiteral("Source Engine");
     case GameEngineKind::JavaLibGdx: return QStringLiteral("Java / libGDX (Native ARM64)");
+    case GameEngineKind::Godot3Native: return QStringLiteral("Godot 3 (Native ARM64)");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("Custom");
@@ -167,6 +170,8 @@ inline GameEngineKind parseGameEngine(const QString &s) {
     const QString low = s.trimmed().toLower();
     if (low == QLatin1String("unity")) return GameEngineKind::Unity;
     if (low == QLatin1String("unreal")) return GameEngineKind::Unreal;
+    if (low == QLatin1String("godot3-native") || low == QLatin1String("godot3"))
+        return GameEngineKind::Godot3Native;
     if (low == QLatin1String("godot")) return GameEngineKind::Godot;
     if (low == QLatin1String("rpgmaker")) return GameEngineKind::RpgMaker;
     if (low == QLatin1String("dotnet")) return GameEngineKind::DotNetXna;
@@ -651,7 +656,7 @@ struct GameLaunchConfig {
     GraphicsBackend graphicsBackend = GraphicsBackend::DxvkMainline;
     ResolutionPreset resolution = ResolutionPreset::Res675p;
     WindowMode windowMode = WindowMode::BorderlessFullscreen;
-    FpsCap fpsCap = FpsCap::Fps30;
+    FpsCap fpsCap = FpsCap::Fps60;
     SteamMode steamMode = SteamMode::LowRamShim;
     bool pinA73BigCores = true;
     bool shaderDynarecCache = true;
@@ -694,7 +699,7 @@ struct GameLaunchConfig {
         if (o.contains(QStringLiteral("windowMode")))
             c.windowMode = parseWindowMode(o.value(QStringLiteral("windowMode")).toString());
         if (o.contains(QStringLiteral("fpsCap")))
-            c.fpsCap = parseFpsCap(o.value(QStringLiteral("fpsCap")).toInt(30));
+            c.fpsCap = parseFpsCap(o.value(QStringLiteral("fpsCap")).toInt(60));
         if (o.contains(QStringLiteral("steamMode")))
             c.steamMode = parseSteamMode(o.value(QStringLiteral("steamMode")).toString());
         c.pinA73BigCores = o.value(QStringLiteral("pinA73BigCores")).toBool(true);

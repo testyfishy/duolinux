@@ -167,6 +167,28 @@ bool writeSyntheticElf64(const QString &path) {
     return f.write(buf) == buf.size();
 }
 
+bool writeSyntheticGodot3Pck(const QString &path, quint32 major = 3, quint32 minor = 7) {
+    QByteArray buf(24, '\0');
+    buf[0] = 'G';
+    buf[1] = 'D';
+    buf[2] = 'P';
+    buf[3] = 'C';
+    auto putU32 = [&](int off, quint32 v) {
+        buf[off + 0] = static_cast<char>(v & 0xFFu);
+        buf[off + 1] = static_cast<char>((v >> 8) & 0xFFu);
+        buf[off + 2] = static_cast<char>((v >> 16) & 0xFFu);
+        buf[off + 3] = static_cast<char>((v >> 24) & 0xFFu);
+    };
+    putU32(4, 1u);     // fmt_ver = 1 (Godot 3.x)
+    putU32(8, major);  // ver_major
+    putU32(12, minor); // ver_minor
+    putU32(16, 0u);    // ver_patch
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return f.write(buf) == buf.size();
+}
+
 // Guaranteed RAII teardown: kills any wineserver / wineboot.exe / winedevice.exe referencing
 // this selftest's temporary root BEFORE QTemporaryDir deletes the prefix directory on disk
 // (deleting an active WINEPREFIX mid-wineboot causes wineboot.exe --init to spin at 100% CPU!).
@@ -956,7 +978,33 @@ sleep 30
             PeInspector::applyRecommendations(rec64, p64);
             if (rec64.cpuBackend != CpuBackend::FexEmu || !rec64.autoUnpackSteamless)
                 return fail(QStringLiteral("PeInspector::applyRecommendations did not select FEX ARM64EC + Steamless for Win64 .bind"));
-            std::printf("PASS [6/10]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind SteamStub, ELF64; avg=%.2fms)\n",
+
+            // Verify Godot 3.x GDPC .pck detection & executable priority over workshop utilities
+            const QString godotDir = tempRoot.filePath(QStringLiteral("Godot3Game"));
+            QDir().mkpath(godotDir);
+            const QString godotGameExe = godotDir + QStringLiteral("/Brotato.exe");
+            const QString godotUtilExe = godotDir + QStringLiteral("/GodotWorkshopUtility.exe");
+            const QString godotPckPath = godotDir + QStringLiteral("/Brotato.pck");
+            if (!writeSyntheticPe(godotGameExe, true, false) ||
+                !writeSyntheticPe(godotUtilExe, true, false) ||
+                !writeSyntheticGodot3Pck(godotPckPath, 3, 7)) {
+                return fail(QStringLiteral("Failed writing synthetic Godot 3.x test fixtures"));
+            }
+            const PeBinaryProfile pGodot = PeInspector::discoverBestExecutable(godotDir);
+            if (!pGodot.valid || pGodot.filePath != godotGameExe ||
+                pGodot.engine != GameEngineKind::Godot3Native ||
+                gameEngineLabel(pGodot.engine) != QLatin1String("Godot 3 (Native ARM64)") ||
+                pGodot.recommendedGpu != GraphicsBackend::Native ||
+                pGodot.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed Godot 3.x native detection (exe=%1 engine=%2)")
+                                .arg(pGodot.filePath, gameEngineLabel(pGodot.engine)));
+            }
+            GameLaunchConfig recGodot;
+            PeInspector::applyRecommendations(recGodot, pGodot);
+            if (recGodot.fpsCap != FpsCap::FpsOff || recGodot.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for Godot3Native"));
+
+            std::printf("PASS [6/10]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native ARM64; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -1304,24 +1352,133 @@ sleep 30
                 return fail(QStringLiteral("buildRunnerArguments did not emit default '--window-mode borderless'"));
 
             if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duosteam-run"))) {
-                dryArgs.prepend(QStringLiteral("--dry-run"));
-                QProcess dry;
-                dry.start(QStringLiteral("/usr/local/bin/duosteam-run"), dryArgs);
-                if (!dry.waitForFinished(5000)) {
-                    dry.terminate();
-                    if (!dry.waitForFinished(500)) {
-                        dry.kill();
-                        dry.waitForFinished(500);
+                auto runDryRun = [&](const QStringList &cliArgs, QJsonObject &outObj, QString &errMsg) -> bool {
+                    QStringList full = cliArgs;
+                    full.prepend(QStringLiteral("--dry-run"));
+                    QProcess dry;
+                    dry.start(QStringLiteral("/usr/local/bin/duosteam-run"), full);
+                    if (!dry.waitForFinished(5000)) {
+                        dry.terminate();
+                        if (!dry.waitForFinished(500)) {
+                            dry.kill();
+                            dry.waitForFinished(500);
+                        }
+                        errMsg = QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run timed out");
+                        return false;
                     }
-                    return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run timed out"));
+                    if (dry.exitCode() != 0) {
+                        errMsg = QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run failed (exit=%1, err=%2)")
+                                     .arg(dry.exitCode()).arg(QString::fromUtf8(dry.readAllStandardError()));
+                        return false;
+                    }
+                    const QJsonDocument dryDoc = QJsonDocument::fromJson(dry.readAllStandardOutput());
+                    if (!dryDoc.isObject() || dryDoc.object().value(QStringLiteral("version")).toString() != QLatin1String("2.0.0")) {
+                        errMsg = QStringLiteral("duosteam-run --dry-run did not return valid v2.0.0 JSON");
+                        return false;
+                    }
+                    outObj = dryDoc.object();
+                    return true;
+                };
+
+                QString dryErr;
+                QJsonObject baseObj;
+                dryGame.launchCfg.fpsCap = FpsCap::Fps60;
+                dryGame.launchCfg.mangohudEnabled = true;
+                dryArgs = SteamDeckWindow::buildRunnerArguments(dryGame, cfg, deck.m_liveTelemetryFile, lib.account());
+                if (!runDryRun(dryArgs, baseObj, dryErr))
+                    return fail(dryErr);
+                const QJsonObject baseEnv = baseObj.value(QStringLiteral("env")).toObject();
+                if (!baseEnv.value(QStringLiteral("DXVK_CONFIG")).toString().contains(QLatin1String("dxvk.enableGraphicsPipelineLibrary = False"))) {
+                    return fail(QStringLiteral("duosteam-run DXVK_CONFIG missing 'dxvk.enableGraphicsPipelineLibrary = False'"));
                 }
-                if (dry.exitCode() != 0)
-                    return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run failed (exit=%1, err=%2)")
-                                    .arg(dry.exitCode()).arg(QString::fromUtf8(dry.readAllStandardError())));
-                const QJsonDocument dryDoc = QJsonDocument::fromJson(dry.readAllStandardOutput());
-                if (!dryDoc.isObject() || dryDoc.object().value(QStringLiteral("version")).toString() != QLatin1String("2.0.0"))
-                    return fail(QStringLiteral("duosteam-run --dry-run did not return valid v2.0.0 JSON"));
-                std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (--window-mode borderless) verified\n");
+                if (!baseEnv.value(QStringLiteral("MANGOHUD_CONFIG")).toString().contains(QLatin1String("fps_limit_method=late"))) {
+                    return fail(QStringLiteral("duosteam-run MANGOHUD_CONFIG missing 'fps_limit_method=late' for --fps 60"));
+                }
+
+                // Verify native-arm64-godot3 dry-run when ARM64 Godot 3 runner is installed
+                if (QFileInfo::exists(QStringLiteral("/opt/duosteam/arm64-godot3/godot3-runner"))) {
+                    const QString gDir = tempRoot.filePath(QStringLiteral("Godot3Game"));
+                    QJsonObject gObj;
+                    const QStringList gArgs = {
+                        QStringLiteral("--exe"), gDir + QStringLiteral("/Brotato.exe"),
+                        QStringLiteral("--workdir"), gDir,
+                        QStringLiteral("--appid"), QStringLiteral("1942280"),
+                        QStringLiteral("--mangohud"), QStringLiteral("1"),
+                        QStringLiteral("--fps"), QStringLiteral("0"),
+                    };
+                    if (!runDryRun(gArgs, gObj, dryErr))
+                        return fail(dryErr);
+                    const QJsonObject gEnv = gObj.value(QStringLiteral("env")).toObject();
+                    if (gObj.value(QStringLiteral("runtime")).toString() != QLatin1String("native-arm64-godot3") ||
+                        gEnv.value(QStringLiteral("vblank_mode")).toString() != QLatin1String("0") ||
+                        gEnv.value(QStringLiteral("DUOSTEAM_WM_CLASS")).toString() != QLatin1String("duosteam-godot3")) {
+                        return fail(QStringLiteral("duosteam-run native-arm64-godot3 dry-run mismatch: runtime=%1")
+                                        .arg(gObj.value(QStringLiteral("runtime")).toString()));
+                    }
+                }
+
+                // Verify 3dmark-ipc dry-run when duosteam-3dmark-runner is installed
+                if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duosteam-3dmark-runner"))) {
+                    const QString dmRoot = tempRoot.filePath(QStringLiteral("Dry3DMark"));
+                    QDir().mkpath(dmRoot + QStringLiteral("/bin/x64"));
+                    QDir().mkpath(dmRoot + QStringLiteral("/dlc/ice-storm-test/bin/x64"));
+                    writeSyntheticPe(dmRoot + QStringLiteral("/bin/x64/3DMark.exe"), true, false);
+                    writeSyntheticPe(dmRoot + QStringLiteral("/dlc/ice-storm-test/bin/x64/3DMarkICFWorkload.exe"), true, false);
+                    QJsonObject dmObj;
+                    const QStringList dmArgs = {
+                        QStringLiteral("--exe"), dmRoot + QStringLiteral("/bin/x64/3DMark.exe"),
+                        QStringLiteral("--workdir"), dmRoot,
+                        QStringLiteral("--appid"), QStringLiteral("223850"),
+                        QStringLiteral("--mangohud"), QStringLiteral("1"),
+                    };
+                    if (!runDryRun(dmArgs, dmObj, dryErr))
+                        return fail(dryErr);
+                    if (dmObj.value(QStringLiteral("runtime")).toString() != QLatin1String("3dmark-ipc")) {
+                        return fail(QStringLiteral("duosteam-run 3dmark-ipc dry-run mismatch: runtime=%1")
+                                        .arg(dmObj.value(QStringLiteral("runtime")).toString()));
+                    }
+                }
+
+                // Verify native-arm64-jvm Gen-ZGC + mesa_glthread=false + fps_limit_method=late when ARM64 JVM is installed
+                if (QFileInfo::exists(QStringLiteral("/opt/duosteam/arm64-jvm/duosteam-jvm-bootstrap.jar"))) {
+                    const QString jDir = tempRoot.filePath(QStringLiteral("DryJvmGame"));
+                    QDir().mkpath(jDir);
+                    writeSyntheticPe(jDir + QStringLiteral("/SlayTheSpire.exe"), true, false);
+                    {
+                        QFile jf(jDir + QStringLiteral("/desktop-1.0.jar"));
+                        jf.open(QIODevice::WriteOnly);
+                        jf.write("PK");
+                        QFile cf(jDir + QStringLiteral("/config.json"));
+                        cf.open(QIODevice::WriteOnly);
+                        cf.write("{\"mainClass\":\"com.megacrit.cardcrawl.desktop.DesktopLauncher\",\"classPath\":[\"desktop-1.0.jar\"]}\n");
+                    }
+                    QJsonObject jObj;
+                    const QStringList jArgs = {
+                        QStringLiteral("--exe"), jDir + QStringLiteral("/SlayTheSpire.exe"),
+                        QStringLiteral("--workdir"), jDir,
+                        QStringLiteral("--appid"), QStringLiteral("646570"),
+                        QStringLiteral("--mangohud"), QStringLiteral("1"),
+                        QStringLiteral("--fps"), QStringLiteral("60"),
+                    };
+                    if (!runDryRun(jArgs, jObj, dryErr))
+                        return fail(dryErr);
+                    const QJsonObject jEnv = jObj.value(QStringLiteral("env")).toObject();
+                    const QJsonArray jCmd = jObj.value(QStringLiteral("cmd")).toArray();
+                    bool hasZgc = false;
+                    bool hasGenZgc = false;
+                    for (const QJsonValue &v : jCmd) {
+                        if (v.toString() == QLatin1String("-XX:+UseZGC")) hasZgc = true;
+                        if (v.toString() == QLatin1String("-XX:+ZGenerational")) hasGenZgc = true;
+                    }
+                    if (jObj.value(QStringLiteral("runtime")).toString() != QLatin1String("native-arm64-jvm") ||
+                        jEnv.value(QStringLiteral("mesa_glthread")).toString() != QLatin1String("false") ||
+                        !jEnv.value(QStringLiteral("MANGOHUD_CONFIG")).toString().contains(QLatin1String("fps_limit_method=late")) ||
+                        !hasZgc || !hasGenZgc) {
+                        return fail(QStringLiteral("duosteam-run native-arm64-jvm ZGC/jitter dry-run mismatch"));
+                    }
+                }
+
+                std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc) verified\n");
             } else {
                 std::printf("PASS [9/10]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }

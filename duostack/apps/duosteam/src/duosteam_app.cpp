@@ -4162,7 +4162,9 @@ void SteamDeckWindow::persistLastLogFile(const QString &gameId) const {
 void SteamDeckWindow::prewarmPrefixIfEnabled(const SteamGameEntry &game) {
     if (!m_lib)
         return;
-    if (game.binaryProfile.valid && game.binaryProfile.engine == GameEngineKind::JavaLibGdx)
+    if (game.binaryProfile.valid &&
+        (game.binaryProfile.engine == GameEngineKind::JavaLibGdx ||
+         game.binaryProfile.engine == GameEngineKind::Godot3Native))
         return;
     const DuoSteamConfig cfg = m_lib->config();
     if (!cfg.prewarmWineserver || !QFileInfo::exists(cfg.runnerScriptPath))

@@ -131,6 +131,21 @@ void classifyImportedDll(PeBinaryProfile &prof, const QString &dllName) {
     }
 }
 
+bool isGodot3PckFile(const QString &pckPath) {
+    QFile f(pckPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    unsigned char hdr[20]{};
+    if (f.read(reinterpret_cast<char *>(hdr), 16) < 16)
+        return false;
+    if (hdr[0] != 'G' || hdr[1] != 'D' || hdr[2] != 'P' || hdr[3] != 'C')
+        return false;
+    const quint32 fmtVer = readU32Le(hdr + 4);
+    const quint32 verMajor = readU32Le(hdr + 8);
+    const quint32 verMinor = readU32Le(hdr + 12);
+    return (fmtVer <= 1u) && (verMajor == 3u) && (verMinor <= 7u);
+}
+
 void detectSiblingEngineHints(PeBinaryProfile &prof) {
     const QFileInfo fi(prof.filePath);
     const QDir dir = fi.dir();
@@ -156,11 +171,18 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
         }
     }
 
-    // Godot: sibling .pck file with matching stem
+    // Godot: sibling .pck file with matching stem (or single .pck in folder); detect Godot 3.x GDPC header
     if (prof.engine == GameEngineKind::Unknown) {
-        if (dir.exists(base + QStringLiteral(".pck")) ||
-            lowerName.contains(QLatin1String("godot"))) {
-            prof.engine = GameEngineKind::Godot;
+        const QString stemPck = dir.filePath(base + QStringLiteral(".pck"));
+        if (QFileInfo::exists(stemPck)) {
+            prof.engine = isGodot3PckFile(stemPck) ? GameEngineKind::Godot3Native : GameEngineKind::Godot;
+        } else {
+            const QStringList pcks = dir.entryList({QStringLiteral("*.pck"), QStringLiteral("*.PCK")}, QDir::Files);
+            if (pcks.size() == 1 && isGodot3PckFile(dir.filePath(pcks.first()))) {
+                prof.engine = GameEngineKind::Godot3Native;
+            } else if (lowerName.contains(QLatin1String("godot"))) {
+                prof.engine = GameEngineKind::Godot;
+            }
         }
     }
 
@@ -221,7 +243,8 @@ void computeRecommendations(PeBinaryProfile &prof) {
     }
 
     if (prof.arch == PeArch::LinuxElfX64 || prof.arch == PeArch::LinuxElfArm64 ||
-        prof.arch == PeArch::LinuxElfX86 || prof.engine == GameEngineKind::JavaLibGdx) {
+        prof.arch == PeArch::LinuxElfX86 || prof.engine == GameEngineKind::JavaLibGdx ||
+        prof.engine == GameEngineKind::Godot3Native) {
         prof.recommendedGpu = GraphicsBackend::Native;
         prof.recommendedSteamMode = SteamMode::None;
         return;
@@ -514,6 +537,10 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
             fi.dir().exists(fi.completeBaseName() + QStringLiteral("_Data"))) {
             score += 180;
         }
+        if ((prof.engine == GameEngineKind::Godot || prof.engine == GameEngineKind::Godot3Native) &&
+            fi.dir().exists(fi.completeBaseName() + QStringLiteral(".pck"))) {
+            score += 240;
+        }
         if (prof.graphicsApiMask != GfxNone)
             score += 120;
         if (prof.hasSteamApi)
@@ -523,6 +550,8 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
         score -= depth * 25;
         if (lowerName.contains(QLatin1String("launcher")))
             score -= 120;
+        if (lowerName.contains(QLatin1String("workshop")) || lowerName.contains(QLatin1String("utility")))
+            score -= 220;
         if (prof.arch == PeArch::X64 || prof.arch == PeArch::ARM64EC)
             score += 20;
         else if (prof.arch == PeArch::X86)
@@ -559,6 +588,13 @@ void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProf
     cfg.graphicsBackend = profile.recommendedGpu;
     cfg.steamMode = profile.recommendedSteamMode;
     cfg.autoUnpackSteamless = profile.hasSteamStubBind;
+    if (profile.engine == GameEngineKind::Godot3Native) {
+        // Stage 1A winner: KWin Wayland compositor-paced 60 Hz (vblank_mode=0, gl_vsync=0)
+        cfg.fpsCap = FpsCap::FpsOff;
+    } else if (profile.engine == GameEngineKind::JavaLibGdx) {
+        // Stage 1B Case 7 winner: Gen-ZGC + mesa_glthread=false + MangoHud fps_limit=60,late
+        cfg.fpsCap = FpsCap::Fps60;
+    }
 }
 
 } // namespace duosteam

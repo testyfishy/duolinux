@@ -46,7 +46,7 @@ Options:
   --game-id <id>            Stable game identifier for per-game shader cache isolation
   --workdir <dir>           Working directory (default: dirname of --exe)
   --prefix <dir>            Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<game_id|appid>)
-  --runtime <mode>          auto | native-jvm | wine (default: auto)
+  --runtime <mode>          auto | native-godot3 | native-jvm | 3dmark-ipc | wine (default: auto)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
   --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
   --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
@@ -137,7 +137,7 @@ case "$WINDOW_MODE" in
     *) echo "ERROR: Invalid --window-mode '$WINDOW_MODE'" >&2; exit 2 ;;
 esac
 case "$RUNTIME_MODE" in
-    auto|native-jvm|wine) ;;
+    auto|native-godot3|native-jvm|3dmark-ipc|wine) ;;
     *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
 
@@ -225,10 +225,89 @@ elif [ "$BIN_KIND" = "linux-x86_64" ]; then
     RUNTIME_KIND="linux-x86_64"
 fi
 
+# Generalizable Native ARM64 Godot 3.x Auto-Detection
+# Bypasses Wine + FEX completely when a Godot 3.x .pck (GDPC magic, fmt<=1, ver 3.0..3.7)
+# is present alongside the EXE and /opt/duosteam/arm64-godot3/godot3-runner is installed.
+ARM64_GODOT3_DIR="${DUOSTEAM_ARM64_GODOT3_DIR:-/opt/duosteam/arm64-godot3}"
+ARM64_GODOT3_BIN="${ARM64_GODOT3_DIR}/godot3-runner"
+GODOT3_PCK=""
+GODOT3_HAS_STEAM="0"
+if { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-godot3" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -x "$ARM64_GODOT3_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    GODOT3_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$APPID" <<'PY' 2>/dev/null || true
+import glob, json, os, struct, sys
+
+exe, wdir, appid = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def is_godot3_pck(path):
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(20)
+        if len(hdr) < 16 or hdr[:4] != b"GDPC":
+            return False
+        fmt_ver, ver_maj, ver_min = struct.unpack("<III", hdr[4:16])
+        return fmt_ver in (0, 1) and ver_maj == 3 and ver_min <= 7
+    except Exception:
+        return False
+
+cands = []
+if exe:
+    exe_dir = os.path.dirname(exe)
+    stem = os.path.splitext(os.path.basename(exe))[0]
+    for d in (exe_dir, wdir):
+        if not d or not os.path.isdir(d):
+            continue
+        exact = os.path.join(d, stem + ".pck")
+        if os.path.isfile(exact):
+            cands.append(exact)
+        for entry in sorted(os.listdir(d)):
+            if entry.lower() == (stem + ".pck").lower():
+                p = os.path.join(d, entry)
+                if p not in cands:
+                    cands.append(p)
+
+if not cands:
+    pcks = sorted(glob.glob(os.path.join(wdir, "*.pck")))
+    if len(pcks) == 1:
+        cands.append(pcks[0])
+
+found_pck = ""
+for p in cands:
+    if is_godot3_pck(p):
+        found_pck = p
+        break
+
+if found_pck:
+    pdir = os.path.dirname(found_pck)
+    has_steam = (
+        (appid.isdigit() and int(appid) > 0)
+        or os.path.isfile(os.path.join(pdir, "steam_api64.dll"))
+        or os.path.isfile(os.path.join(pdir, "steam_api.dll"))
+        or os.path.isfile(os.path.join(pdir, "steam_appid.txt"))
+        or os.path.isfile(os.path.join(wdir, "steam_api64.dll"))
+        or os.path.isfile(os.path.join(wdir, "steam_api.dll"))
+        or os.path.isfile(os.path.join(wdir, "steam_appid.txt"))
+    )
+    print(json.dumps({"pck": found_pck, "hasSteam": has_steam}))
+PY
+)"
+    if [ -n "$GODOT3_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-godot3"
+        BIN_KIND="native-arm64-godot3"
+        GODOT3_PCK="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["pck"])' "$GODOT3_DETECT_OUT")"
+        if [ "$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("hasSteam") else "0")' "$GODOT3_DETECT_OUT")" = "1" ]; then
+            GODOT3_HAS_STEAM="1"
+        fi
+    fi
+fi
+
 JVM_MAIN_CLASS=""
 JVM_CLASSPATH=""
 JVM_VM_ARGS=()
-if [ "$RUNTIME_MODE" != "wine" ] && [ "$PREWARM_ONLY" != "1" ] && \
+if [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-jvm" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && \
    [ -n "$JAVA_ARM64_BIN" ] && [ -f "$ARM64_JVM_BOOTSTRAP" ] && [ -d "$ARM64_JVM_NATIVES" ] && \
    [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
     JVM_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
@@ -313,6 +392,61 @@ PY
     fi
 fi
 
+# Generalizable Zero-CEF 3DMark Choros IPC Auto-Detection
+# Drives authentic 3DMark DX11 workloads (Ice Storm, Cloud Gate, Sky Diver, Fire Strike) directly
+# via Choros stdin/stdout IPC (<400 MiB RAM) when launching 3DMark.exe with installed DLCs.
+THREEDMARK_RUNNER="${DUOSTEAM_3DMARK_RUNNER:-/usr/local/bin/duosteam-3dmark-runner}"
+THREEDMARK_STEAM_DIR=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "3dmark-ipc" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -x "$THREEDMARK_RUNNER" ] && [ -n "$EXE" ]; then
+    EXE_BASE_LOWER="$(basename "$EXE" | tr '[:upper:]' '[:lower:]')"
+    if [ "$RUNTIME_MODE" = "3dmark-ipc" ] || [ "$EXE_BASE_LOWER" = "3dmark.exe" ] || [ "$APPID" = "223850" ]; then
+        EXE_DIR_1="$(dirname "$EXE")"
+        EXE_DIR_2="$(dirname "$EXE_DIR_1")"
+        EXE_DIR_3="$(dirname "$EXE_DIR_2")"
+        for cand_root in "$WORKDIR" "$EXE_DIR_1" "$EXE_DIR_2" "$EXE_DIR_3"; do
+            if [ -n "$cand_root" ] && [ -d "$cand_root/dlc" ]; then
+                if [ -f "$cand_root/dlc/ice-storm-test/bin/x64/3DMarkICFWorkload.exe" ] || \
+                   [ -f "$cand_root/dlc/cloud-gate-test/bin/x64/3DMarkICFWorkload.exe" ] || \
+                   [ -f "$cand_root/dlc/sky-diver-test/bin/x64/3DMarkSkyDiver.exe" ] || \
+                   [ -f "$cand_root/dlc/fire-strike-test/bin/x64/3DMarkICFWorkload.exe" ]; then
+                    THREEDMARK_STEAM_DIR="$cand_root"
+                    break
+                fi
+            fi
+        done
+        if [ -n "$THREEDMARK_STEAM_DIR" ]; then
+            RUNTIME_KIND="3dmark-ipc"
+            if [ "$GPU_MODE" = "dxvk-sarek" ]; then
+                GPU_MODE="dxvk"
+            fi
+            [ -z "$TU_DEBUG_OPT" ] && TU_DEBUG_OPT="noconform"
+        fi
+    fi
+fi
+
+# Detect Unity & Unity IL2CPP (for Turnip A610 DXVK full-bleed args and safe non-JVM FEX tuning)
+IS_UNITY_GAME="0"
+IS_UNITY_IL2CPP="0"
+IS_WINE_JVM="0"
+if [ "$RUNTIME_KIND" = "wine-pe" ] && [ -n "$EXE" ]; then
+    EXE_DIR_CHK="$(dirname "$EXE")"
+    EXE_STEM_CHK="$(basename "$EXE")"
+    EXE_STEM_CHK="${EXE_STEM_CHK%.*}"
+    if [ -f "$EXE_DIR_CHK/UnityPlayer.dll" ] || [ -d "$EXE_DIR_CHK/${EXE_STEM_CHK}_Data" ] || \
+       [ -f "$WORKDIR/UnityPlayer.dll" ] || [ -d "$WORKDIR/${EXE_STEM_CHK}_Data" ]; then
+        IS_UNITY_GAME="1"
+    fi
+    if [ -f "$EXE_DIR_CHK/GameAssembly.dll" ] || [ -f "$WORKDIR/GameAssembly.dll" ]; then
+        IS_UNITY_IL2CPP="1"
+    fi
+    if [ -f "$WORKDIR/jre/bin/java.exe" ] || [ -f "$EXE_DIR_CHK/jre/bin/java.exe" ] || \
+       [ -f "$WORKDIR/jvm.dll" ] || [ -f "$EXE_DIR_CHK/jvm.dll" ]; then
+        IS_WINE_JVM="1"
+    fi
+fi
+
 # Build validated environment associative array (P6C: zero phantom vars!)
 declare -A RENV
 RENV["MESA_GLTHREAD"]="true"
@@ -329,7 +463,31 @@ else
     RENV["XAUTHORITY"]="$XAUTHORITY"
 fi
 
-if [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
+if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
+    RENV["MESA_GLTHREAD"]="true"
+    RENV["mesa_glthread"]="true"
+    RENV["vblank_mode"]="0"
+    RENV["DUOSTEAM_WM_CLASS"]="duosteam-godot3"
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$GODOT3_HAS_STEAM" = "1" ]; then
+        RENV["DUOSTEAM_GODOT_FEATURES"]="steam"
+    fi
+    if [ -f "${ARM64_GODOT3_DIR}/gamecontrollerdb.txt" ]; then
+        GCDB_STR="$(grep -v '^#' "${ARM64_GODOT3_DIR}/gamecontrollerdb.txt" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+        [ -n "$GCDB_STR" ] && RENV["SDL_GAMECONTROLLERCONFIG"]="$GCDB_STR"
+    fi
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
+    # Stage 1B jitter winner: mesa_glthread=false eliminates synchronous glGetIntegerv flush stalls
+    # in duosteam_scaler_pre_swap(), cutting std-dev -26.8% and max stutter -66.0%!
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
     RENV["DUOSTEAM_WM_CLASS"]="duosteam-jvm"
     if [ "$WINDOW_MODE" = "borderless" ] && [ -n "$RES_WH" ]; then
         RENV["DUOSTEAM_INTERNAL_RES"]="$RES_WH"
@@ -348,9 +506,18 @@ else
     RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
     RENV["WINEPREFIX"]="$PREFIX"
     RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
-    RENV["DXVK_CONFIG"]="dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
+    # Stage 1B Turnip A610 + DXVK 2.7.1 fix: disabling VK_EXT_graphics_pipeline_library fixes
+    # Unity 2019+ D3D11 black swapchain on Adreno 610 and improves 3DMark/Unity frame pacing!
+    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
     RENV["FEX_SILENTLOG"]="1"
     RENV["FEX_DISABLETELEMETRY"]="1"
+
+    # Safe FEX TSO/multiblock optimization (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!)
+    if [ "$IS_WINE_JVM" = "0" ] && { [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; }; then
+        RENV["FEX_TSOENABLED"]="0"
+        RENV["FEX_MULTIBLOCK"]="1"
+        RENV["STAGING_SHARED_MEMORY"]="1"
+    fi
 
     # Cache configuration (P6C: per-game Mesa & DXVK caches; stripped phantom FEX_DISKCACHE)
     if [ "$CACHE_ENABLED" = "1" ]; then
@@ -397,7 +564,7 @@ else
             ;;
     esac
 
-    # GPU backend configuration (P6C + Stage 1A A/B winners: disable winemenubuilder, MESA_GLTHREAD + Turnip submit thread)
+    # GPU backend configuration (P6C + Stage 1A/1B A/B winners: disable winemenubuilder, lowercase mesa_glthread, CSMT + Turnip submit thread)
     case "$GPU_MODE" in
         dxvk-sarek)
             RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
@@ -409,7 +576,7 @@ else
             ;;
         wined3d-gl)
             RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
-            RENV["WINE_D3D_CONFIG"]="renderer=gl"
+            RENV["WINE_D3D_CONFIG"]="renderer=gl;csmt=on"
             ;;
         native)
             RENV["WINEDLLOVERRIDES"]="mscoree,mshtml,winemenubuilder.exe="
@@ -417,15 +584,26 @@ else
     esac
 fi
 
-# FPS cap & MangoHud live telemetry/control (P6B + Stage 1A MangoHud v0.7.1 fix:
-# avoid no_display which disables autostart_log; use alpha=0 invisible HUD + MANGOHUD_DLSYM=1 for OpenGL+Vulkan!)
-if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && [ "$RUNTIME_KIND" != "native-arm64-jvm" ]; then
+# FPS cap & MangoHud live telemetry/control (P6B + Stage 1A/1B jitter winners:
+# avoid no_display which disables autostart_log; use alpha=0 invisible HUD + MANGOHUD_DLSYM=1;
+# Godot3 GLES2 uses gl_vsync=0 + early limiter; JVM/general uses gl_vsync=0 + late limiter!)
+if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && \
+   [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
+   [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
     RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
 fi
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
     MH_CFG="alpha=0,background_alpha=0,fps_only,log_interval=250,autostart_log=2,output_folder=${MANGOHUD_DIR}"
-    if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
-        MH_CFG="fps_limit=${FPS_CAP},${MH_CFG}"
+    if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
+        if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
+            MH_CFG="fps_limit=${FPS_CAP},fps_limit_method=early,gl_vsync=0,${MH_CFG}"
+        else
+            MH_CFG="gl_vsync=0,${MH_CFG}"
+        fi
+    elif [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
+        : # Benchmarks run uncapped so official Futuremark scores are accurate
+    elif [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
+        MH_CFG="gl_vsync=0,fps_limit=${FPS_CAP},fps_limit_method=late,${MH_CFG}"
     fi
     RENV["MANGOHUD_CONFIG"]="$MH_CFG"
     RENV["MANGOHUD_LOG_FILE"]="$MANGOHUD_LOG"
@@ -461,49 +639,86 @@ done
 
 # Build final command array
 CMD=()
-if [ "$A73_PIN" = "1" ]; then
-    CMD+=(taskset -c 4-7)
-    if command -v uclampset >/dev/null 2>&1; then
-        CMD+=(uclampset -m 640 --)
+if [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
+    if [ "$A73_PIN" = "1" ]; then
+        CMD+=(taskset -c 4-7)
+        if command -v uclampset >/dev/null 2>&1; then
+            CMD+=(uclampset -m 640 --)
+        fi
+    fi
+
+    if [ "$MANGOHUD_ENABLE" = "1" ] && command -v mangohud >/dev/null 2>&1; then
+        CMD+=(mangohud)
     fi
 fi
 
-if [ "$MANGOHUD_ENABLE" = "1" ] && command -v mangohud >/dev/null 2>&1; then
-    CMD+=(mangohud)
-fi
-
-if [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
+if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
+    GODOT3_DRIVER="${RENV[DUOSTEAM_GODOT_DRIVER]:-${DUOSTEAM_GODOT_DRIVER:-GLES2}}"
+    CMD+=("$ARM64_GODOT3_BIN" --main-pack "$GODOT3_PCK" --video-driver "$GODOT3_DRIVER")
+    if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
+        CMD+=(--resolution "$RES_WH")
+    else
+        CMD+=(--resolution 1920x1080 --position 0,0 --fullscreen)
+    fi
+    CMD+=("${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
     HAS_XMX=0
+    FILTERED_JVM_ARGS=()
     for a in "${JVM_VM_ARGS[@]}"; do
         [[ "$a" == -Xmx* ]] && HAS_XMX=1
+        [[ "$a" == -Xms* ]] && continue
+        FILTERED_JVM_ARGS+=("$a")
     done
-    CMD+=("$JAVA_ARM64_BIN" -Xms256m)
+    # Stage 1B jitter winner: Generational ZGC eliminates 70-99 ms G1GC STW spikes on Cortex-A73!
+    CMD+=("$JAVA_ARM64_BIN" -XX:+UseZGC -XX:+ZGenerational -Xms512m -XX:+AlwaysPreTouch)
     [ "$HAS_XMX" = "0" ] && CMD+=(-Xmx1G)
-    CMD+=("${JVM_VM_ARGS[@]}"
+    CMD+=("${FILTERED_JVM_ARGS[@]}"
           "-XX:ErrorFile=/tmp/duosteam_jvm_err_%p.log"
           "-Dduosteam.natives.dir=${ARM64_JVM_NATIVES}"
           "-Djava.library.path=${ARM64_JVM_NATIVES}"
           "-Dorg.lwjgl.librarypath=${ARM64_JVM_NATIVES}"
           -cp "${ARM64_JVM_BOOTSTRAP}:${JVM_CLASSPATH}"
           DuoSteamJvmBootstrap "$JVM_MAIN_CLASS" "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
+    THREEDMARK_SUITE="${RENV[DUOSTEAM_3DMARK_SUITE]:-${DUOSTEAM_3DMARK_SUITE:-ice-storm}}"
+    CMD+=("$THREEDMARK_RUNNER"
+          --steam-dir "$THREEDMARK_STEAM_DIR"
+          --suite "$THREEDMARK_SUITE"
+          --windowed 1
+          --prefix "$PREFIX"
+          --mangohud "$MANGOHUD_ENABLE"
+          --out-json "${RUNTIME_DIR}/duosteam-3dmark-last.json"
+          "${GAME_ARGS[@]}")
 elif [ "$BIN_KIND" = "linux-native" ]; then
     CMD+=("$EXE" "${GAME_ARGS[@]}")
 elif [ "$BIN_KIND" = "linux-x86_64" ]; then
     BOX64_BIN="$(command -v box64 2>/dev/null || echo /usr/local/bin/box64)"
     CMD+=("$BOX64_BIN" "$EXE" "${GAME_ARGS[@]}")
 else
+    # Unity D3D11 on Turnip DXVK needs explicit 1920x1080 fullscreen flags so KWin 1.6x scale
+    # never constrains the swapchain viewport to the top-left 1200x675 quadrant.
+    EXTRA_WINE_ARGS=()
+    if [ "$IS_UNITY_GAME" = "1" ] && [ "$WINDOW_MODE" = "borderless" ] && [ "$GPU_MODE" = "dxvk" ]; then
+        HAS_SCREEN_W=0
+        for ga in "${GAME_ARGS[@]}"; do
+            [ "$ga" = "-screen-width" ] && HAS_SCREEN_W=1
+        done
+        if [ "$HAS_SCREEN_W" = "0" ]; then
+            EXTRA_WINE_ARGS+=(-screen-width 1920 -screen-height 1080 -screen-fullscreen 1)
+        fi
+    fi
     if [ "$STEAM_MODE" = "real" ] && [ "$APPID" != "0" ]; then
         STEAM_EXE="$PREFIX/drive_c/Program Files (x86)/Steam/steam.exe"
         if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
-            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${GAME_ARGS[@]}")
+            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
         else
-            CMD+=(/usr/bin/wine "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${GAME_ARGS[@]}")
+            CMD+=(/usr/bin/wine "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
         fi
     else
         if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
-            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$EXE" "${GAME_ARGS[@]}")
+            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$EXE" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
         else
-            CMD+=(/usr/bin/wine "$EXE" "${GAME_ARGS[@]}")
+            CMD+=(/usr/bin/wine "$EXE" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
         fi
     fi
 fi
@@ -583,7 +798,7 @@ fi
 
 # P6A: Hardlink-Overlay Golden Prefix Provisioning (~1.35 s / 28 MB marginal on ext4!)
 resolve_same_fs_base_prefix() {
-    local parent_dir
+    local parent_di
     parent_dir="$(dirname "$PREFIX")"
     mkdir -p "$parent_dir"
 
@@ -617,7 +832,7 @@ provision_prefix() {
     fi
     if [ ! -d "$PREFIX/drive_c" ]; then
         mkdir -p "$(dirname "$PREFIX")"
-        local base_dir
+        local base_di
         base_dir="$(resolve_same_fs_base_prefix)"
         if [ -n "$base_dir" ] && [ -d "$base_dir/drive_c" ] && [ "$PREFIX" != "$base_dir" ]; then
             local tmp_pfx="${PREFIX}.prov.$$"
@@ -724,13 +939,13 @@ if [ "$PREWARM_ONLY" = "1" ]; then
     exit 0
 fi
 
-# P9A: Reversible Deep-Tree gbe_fork Steamworks Shim + Real Identity + Automated Steamless Unpacker
+# P9A: Reversible Deep-Tree gbe_fork Steamworks Shim + Real Identity + Automated Steamless Unpacke
 manage_steam_shim() {
-    if [ "$BIN_KIND" != "windows-pe" ] || [ ! -d "$WORKDIR" ]; then
+    if [ "$BIN_KIND" != "windows-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ ! -d "$WORKDIR" ]; then
         return 0
     fi
 
-    local exe_dir
+    local exe_di
     exe_dir="$(dirname "$EXE")"
 
     if [ "$STEAM_MODE" = "shim" ]; then
@@ -861,19 +1076,27 @@ provision_prefix
 manage_steam_shim
 
 # Sync libGDX/Slay the Spire info.displayconfig to match DUOSTEAM_INTERNAL_RES / borderless DSI-1
+# and eliminate the LwjglApplication Display.sync() + VSync double-pacer conflict (Stage 1B Case 7 winner!)
 if [ "$RUNTIME_KIND" = "native-arm64-jvm" ] && [ -f "$WORKDIR/info.displayconfig" ]; then
-    python3 - "$WORKDIR/info.displayconfig" "$WINDOW_MODE" "${RENV[DUOSTEAM_INTERNAL_RES]:-}" <<'PY' 2>/dev/null || true
+    python3 - "$WORKDIR/info.displayconfig" "$WINDOW_MODE" "${RENV[DUOSTEAM_INTERNAL_RES]:-}" "$FPS_CAP" "$MANGOHUD_ENABLE" <<'PY' 2>/dev/null || true
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-wmode, ires = sys.argv[2], sys.argv[3]
+wmode, ires, fps_cap, mh_en = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 lines = [ln.strip() for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()]
 while len(lines) < 6:
-    lines.append(["1200", "675", "60", "false", "false", "true"][len(lines)])
+    lines.append(["1200", "675", "0", "false", "false", "false"][len(lines)])
 if ires and "x" in ires:
     w, h = ires.split("x", 1)
     lines[0], lines[1], lines[3], lines[4] = w, h, "false", "false"
 elif wmode == "borderless":
     lines[0], lines[1], lines[3], lines[4] = "1920", "1080", "false", "true"
+# Always set foregroundFPS=0 to disable Display.sync() busy-sleep double-pacer!
+lines[2] = "0"
+# When MangoHud paces FPS via gl_vsync=0,fps_limit_method=late, disable LWJGL VSync so MangoHud is sole pace
+if mh_en == "1" and fps_cap.isdigit() and int(fps_cap) > 0:
+    lines[5] = "false"
+else:
+    lines[5] = "true"
 p.write_text("\n".join(lines[:6]) + "\n", encoding="utf-8")
 PY
 fi
