@@ -72,6 +72,54 @@ inline QString shaderPresetLabel(ShaderPreset s) {
     }
 }
 
+enum class PerformanceMode {
+    Auto = 0,     // Activates duo-gamemode (950 MHz GPU + 2016 MHz A73) on demanding 3D / dual-screen systems
+    Always = 1,   // Activates duo-gamemode for all systems
+    Balanced = 2, // Never activates duo-gamemode (whisper-quiet balanced clocks)
+};
+
+inline PerformanceMode parsePerformanceMode(const QString &v) {
+    const QString s = v.trimmed().toLower();
+    if (s == QLatin1String("always") || s == QLatin1String("on") || s == QLatin1String("performance"))
+        return PerformanceMode::Always;
+    if (s == QLatin1String("balanced") || s == QLatin1String("off"))
+        return PerformanceMode::Balanced;
+    return PerformanceMode::Auto;
+}
+
+inline QString performanceModeKey(PerformanceMode m) {
+    switch (m) {
+    case PerformanceMode::Always:   return QStringLiteral("always");
+    case PerformanceMode::Balanced: return QStringLiteral("balanced");
+    default:                        return QStringLiteral("auto");
+    }
+}
+
+inline QString performanceModeLabel(PerformanceMode m) {
+    switch (m) {
+    case PerformanceMode::Always:   return QStringLiteral("Always On");
+    case PerformanceMode::Balanced: return QStringLiteral("Balanced");
+    default:                        return QStringLiteral("Auto (3D & Dual-Screen)");
+    }
+}
+
+inline bool isDemandingSystem(const QString &systemId) {
+    const QString s = systemId.trimmed().toLower();
+    return s == QLatin1String("nds") || s == QLatin1String("dsi") || s == QLatin1String("3ds") ||
+           s == QLatin1String("psp") || s == QLatin1String("n64") || s == QLatin1String("dc") ||
+           s == QLatin1String("psx") || s == QLatin1String("gc") || s == QLatin1String("arcade");
+}
+
+inline bool shouldActivateGamemode(PerformanceMode mode, const QString &systemId) {
+    switch (mode) {
+    case PerformanceMode::Always:   return true;
+    case PerformanceMode::Balanced: return false;
+    case PerformanceMode::Auto:
+    default:
+        return isDemandingSystem(systemId);
+    }
+}
+
 struct BiosRequirement {
     QString systemId;
     QString fileName;
@@ -143,7 +191,10 @@ struct RetroidConfig {
     QStringList extraRomRoots;                          // Optional MicroSD / external ROM roots
     bool autoDimBottomInGame = false;
     int autoDimSeconds = 20;
-    bool useDuoGamemode = true;
+    QString performanceMode = QStringLiteral("auto");   // auto | always | balanced
+    bool useDuoGamemode = true;                         // Synchronized with performanceMode != balanced
+    bool showFrameTimeGraph = true;                     // Live horizontal ms graph on DP-1
+    bool showHardwareMetrics = true;                    // FPS / CPU / GPU / RAM metrics on DP-1
     bool uiHaptics = true;
     bool menuSfx = false;
     bool rewindEnabled = true;

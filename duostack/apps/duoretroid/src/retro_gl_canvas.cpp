@@ -75,15 +75,17 @@ void main() {
 QImage packetToQImage(const FramePacket &pkt) {
     if (pkt.width <= 0 || pkt.height <= 0 || pkt.pixels.empty())
         return {};
+    const int bpp = (pkt.format == FramePixelFormat::Rgb565) ? 2 : 4;
+    const int stride = (pkt.pitchBytes >= pkt.width * bpp) ? pkt.pitchBytes : (pkt.width * bpp);
     if (pkt.format == FramePixelFormat::Rgb565) {
-        QImage img(pkt.pixels.data(), pkt.width, pkt.height, pkt.width * 2, QImage::Format_RGB16);
+        QImage img(pkt.pixels.data(), pkt.width, pkt.height, stride, QImage::Format_RGB16);
         return img.convertToFormat(QImage::Format_RGB888);
     }
     if (pkt.format == FramePixelFormat::Xrgb8888) {
-        QImage img(pkt.pixels.data(), pkt.width, pkt.height, pkt.width * 4, QImage::Format_RGB32);
+        QImage img(pkt.pixels.data(), pkt.width, pkt.height, stride, QImage::Format_RGB32);
         return img.convertToFormat(QImage::Format_RGB888);
     }
-    QImage img(pkt.pixels.data(), pkt.width, pkt.height, pkt.width * 4, QImage::Format_RGBA8888);
+    QImage img(pkt.pixels.data(), pkt.width, pkt.height, stride, QImage::Format_RGBA8888);
     return img.copy();
 }
 
@@ -117,6 +119,7 @@ void RetroGlCanvas::setSlice(CanvasSlice slice) {
     if (m_slice == slice)
         return;
     m_slice = slice;
+    m_frameDirty = true;
     update();
 }
 
@@ -250,24 +253,73 @@ void RetroGlCanvas::paintGL() {
         return;
 
     glBindTexture(GL_TEXTURE_2D, m_tex);
-    if (m_frameDirty && (pkt->sequence == 0 || pkt->sequence != m_uploadedSeq)) {
-        const bool is565 = (pkt->format == FramePixelFormat::Rgb565);
-        const GLint align = is565 ? 2 : 4;
-        const GLenum glFmt = is565 ? GL_RGB : GL_RGBA;
-        const GLenum glType = is565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
-        glPixelStorei(GL_UNPACK_ALIGNMENT, align);
 
-        if (m_texW != pkt->width || m_texH != pkt->height || m_texFmt != pkt->format) {
-            glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(glFmt), pkt->width, pkt->height, 0,
-                         glFmt, glType, pkt->pixels.data());
-            m_texW = pkt->width;
-            m_texH = pkt->height;
-            m_texFmt = pkt->format;
-        } else {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pkt->width, pkt->height,
-                            glFmt, glType, pkt->pixels.data());
+    // Zero-copy NDS/DSi dual-screen slice geometry: upload ONLY the top or bottom half needed by this screen!
+    const bool useSlice = (m_slice != CanvasSlice::Full && pkt->height >= 2);
+    const int halfH = pkt->height / 2;
+    const int startRow = (useSlice && m_slice == CanvasSlice::BottomHalf) ? halfH : 0;
+    const int uploadH = useSlice
+                            ? ((m_slice == CanvasSlice::BottomHalf) ? (pkt->height - halfH) : halfH)
+                            : pkt->height;
+
+    const bool needUpload = m_frameDirty && (pkt->sequence == 0 || pkt->sequence != m_uploadedSeq || m_uploadedSlice != m_slice);
+    if (needUpload) {
+        const bool is565 = (pkt->format == FramePixelFormat::Rgb565);
+        const int bpp = is565 ? 2 : 4;
+        const size_t rowBytes = static_cast<size_t>(pkt->width) * static_cast<size_t>(bpp);
+        const size_t strideBytes = (pkt->pitchBytes >= static_cast<int>(rowBytes))
+                                       ? static_cast<size_t>(pkt->pitchBytes)
+                                       : rowBytes;
+        const size_t requiredBytes = (static_cast<size_t>(startRow) + static_cast<size_t>(uploadH) - 1u) * strideBytes + rowBytes;
+
+        if (pkt->pixels.size() >= requiredBytes) {
+            const uint8_t *srcBase = pkt->pixels.data() + static_cast<size_t>(startRow) * strideBytes;
+            const uint8_t *uploadPtr = srcBase;
+
+            // GLES 3.0 GL_UNPACK_ROW_LENGTH (0x0CF2) avoids row-copy when pitch is pixel-aligned;
+            // otherwise pack tightly into a persistent scratch buffer (zero per-frame heap alloc!).
+            constexpr GLenum kGlUnpackRowLength = 0x0CF2;
+            bool usedUnpackRowLen = false;
+            if (strideBytes != rowBytes) {
+                if ((strideBytes % static_cast<size_t>(bpp)) == 0 && format().majorVersion() >= 3) {
+                    glPixelStorei(kGlUnpackRowLength, static_cast<GLint>(strideBytes / static_cast<size_t>(bpp)));
+                    usedUnpackRowLen = true;
+                } else {
+                    m_rowScratch.resize(rowBytes * static_cast<size_t>(uploadH));
+                    for (int y = 0; y < uploadH; ++y) {
+                        std::memcpy(m_rowScratch.data() + static_cast<size_t>(y) * rowBytes,
+                                    srcBase + static_cast<size_t>(y) * strideBytes,
+                                    rowBytes);
+                    }
+                    uploadPtr = m_rowScratch.data();
+                }
+            }
+
+            const GLint align = is565 ? 2 : 4;
+            const GLenum glFmt = is565 ? GL_RGB : GL_RGBA;
+            const GLenum glType = is565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
+            glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+
+            if (m_texW != pkt->width || m_texH != uploadH || m_texFmt != pkt->format) {
+                glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(glFmt), pkt->width, uploadH, 0,
+                             glFmt, glType, uploadPtr);
+                m_texW = pkt->width;
+                m_texH = uploadH;
+                m_texFmt = pkt->format;
+                ++m_texReallocCount;
+            } else {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pkt->width, uploadH,
+                                glFmt, glType, uploadPtr);
+            }
+            ++m_texUploadCount;
+
+            if (usedUnpackRowLen)
+                glPixelStorei(kGlUnpackRowLength, 0);
+
+            m_lastGlError = glGetError();
         }
         m_uploadedSeq = pkt->sequence;
+        m_uploadedSlice = m_slice;
         m_frameDirty = false;
     }
 
@@ -285,15 +337,9 @@ void RetroGlCanvas::paintGL() {
     const float yTop = static_cast<float>(1.0 - (targetPx.top() / vpH) * 2.0);
     const float yBot = static_cast<float>(1.0 - (targetPx.bottom() / vpH) * 2.0);
 
-    float vTop = 0.0f;
-    float vBot = 1.0f;
-    if (m_slice == CanvasSlice::TopHalf) {
-        vTop = 0.0f;
-        vBot = 0.5f;
-    } else if (m_slice == CanvasSlice::BottomHalf) {
-        vTop = 0.5f;
-        vBot = 1.0f;
-    }
+    // Since each DS slice is uploaded directly as its own half-height texture, UV spans [0,1] with zero seam bleed!
+    const float vTop = 0.0f;
+    const float vBot = 1.0f;
 
     const float verts[16] = {
         x0, yTop, 0.0f, vTop,
@@ -302,14 +348,13 @@ void RetroGlCanvas::paintGL() {
         x1, yBot, 1.0f, vBot,
     };
 
-    const float effH = (m_slice == CanvasSlice::Full) ? static_cast<float>(pkt->height)
-                                                      : std::max(1.0f, static_cast<float>(pkt->height) * 0.5f);
+    const float effH = std::max(1.0f, static_cast<float>(uploadH));
     const float scaleX = static_cast<float>(targetPx.width()) / std::max(1.0f, static_cast<float>(pkt->width));
     const float scaleY = static_cast<float>(targetPx.height()) / effH;
 
     m_prog->bind();
     m_prog->setUniformValue("uTex", 0);
-    m_prog->setUniformValue("uSrcSize", QVector2D(static_cast<float>(pkt->width), static_cast<float>(pkt->height)));
+    m_prog->setUniformValue("uSrcSize", QVector2D(static_cast<float>(pkt->width), effH));
     m_prog->setUniformValue("uScale", QVector2D(scaleX, scaleY));
     m_prog->setUniformValue("uMode", static_cast<int>(m_shader));
     m_prog->setUniformValue("uSwizzleBGR", (pkt->format == FramePixelFormat::Xrgb8888) ? 1 : 0);

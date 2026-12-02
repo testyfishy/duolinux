@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# SM6125-optimized standalone PPSSPP launcher for Retroid Pocket Duo Lite.
+# - Verified Turnip Vulkan 1.3 + Freedreno GL env vars (Mesa 25.0.7 / /opt/mesa-a610 / bundled Mesa 26)
+# - Cortex-A73 BIG-core pinning (CPUs 4-7) + uclamp_min=640 scheduler boost
+# - RAII duo-gamemode-ctl on/off (skipped when DUORETROID_GAMEMODE_OWNED=1 to keep refcounts balanced)
+# - Preserves caller-provided MANGOHUD* telemetry env vars verbatim
+set -euo pipefail
+
+export TU_DEBUG="${TU_DEBUG:-noconform}"
+export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-true}"
+export mesa_glthread="${mesa_glthread:-true}"
+export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mesa_shader_cache}"
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
+export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+
+mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
+
+# Build A73 affinity + uclamp prefix when available
+LAUNCH_PREFIX=()
+if command -v taskset >/dev/null 2>&1; then
+    LAUNCH_PREFIX+=(taskset -c 4-7)
+fi
+if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
+    LAUNCH_PREFIX+=(uclampset -m 640)
+fi
+
+# When DuoRetroid already owns duo-gamemode-ctl, exec directly with zero extra shell process
+if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
+    exec "${LAUNCH_PREFIX[@]}" /opt/ppsspp/AppDir/AppRun "$@"
+fi
+
+# Standalone launch: engage SM6125 950 MHz GPU + 2016 MHz A73 clocks scoped cleanly to child lifetime
+HELPER="/usr/local/sbin/duo-gamemode-ctl"
+BOOSTED=0
+cleanup() {
+    if [ "$BOOSTED" -eq 1 ]; then
+        if [ "$(id -u)" -eq 0 ]; then
+            "$HELPER" off >/dev/null 2>&1 || true
+        else
+            sudo -n "$HELPER" off >/dev/null 2>&1 || true
+        fi
+        BOOSTED=0
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if [ -x "$HELPER" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        "$HELPER" on >/dev/null 2>&1 && BOOSTED=1 || true
+    elif sudo -n "$HELPER" on >/dev/null 2>&1; then
+        BOOSTED=1
+    fi
+fi
+
+"${LAUNCH_PREFIX[@]}" /opt/ppsspp/AppDir/AppRun "$@"

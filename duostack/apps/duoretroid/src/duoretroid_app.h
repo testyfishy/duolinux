@@ -9,9 +9,12 @@
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QVector>
 #include <QWidget>
 
+#include <deque>
+#include <functional>
 #include <memory>
 
 class QCheckBox;
@@ -39,6 +42,50 @@ class TouchSlider;
 } // namespace duoshared
 
 namespace duoretroid {
+
+// ---------------------------------------------------------------------------
+// Horizontal Live Frame-Time Graph Widget (DP-1 Companion Deck & NDS Perf Drawer):
+//   Matches DuoSteam's visual language: 200-sample rolling curve, 16.7ms (60fps)
+//   & 33.3ms (30fps) dashed target guides, 0-50ms auto-scaling to 66.7ms,
+//   emerald/amber/crimson spike coloring, and live Now / Avg / p99 stats.
+// ---------------------------------------------------------------------------
+class FrameTimeGraphWidget : public QWidget {
+    Q_OBJECT
+public:
+    explicit FrameTimeGraphWidget(QWidget *parent = nullptr);
+
+    static constexpr int kMaxSamples = 200;
+
+    void pushSample(double frameTimeMs);
+    void pushSamples(const QVector<double> &samplesMs);
+    void clearSamples();
+
+    int sampleCount() const { return static_cast<int>(m_samples.size()); }
+    double avgFrameTimeMs() const;
+    double p99FrameTimeMs() const;
+    double latestFrameTimeMs() const;
+    double avgFps() const;
+    double scaleMaxMs() const;
+
+    void setThemeMode(duoshared::ThemeMode mode);
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    std::deque<double> m_samples;
+    duoshared::ThemeMode m_themeMode = duoshared::ThemeMode::SoftDark;
+};
+
+struct StandaloneLaunchPlan {
+    QString program;
+    QStringList args;
+    QProcessEnvironment env;
+    QString mangohudDir;
+};
 
 class RetroidStageWindow : public QWidget {
     Q_OBJECT
@@ -108,6 +155,34 @@ public:
     void launchRom(const RomEntry &rom, const QString &explicitCoreOverride = {});
     void stopActiveGame();
     HostFrameStats liveHostStats() const { return m_host ? m_host->latestStats() : HostFrameStats{}; }
+    bool isGamemodeActive() const { return m_gamemodeActive; }
+
+    // Testable standalone launch wrapper builder (Cortex-A73 taskset/uclamp + Turnip/Freedreno + MangoHud CSV)
+    static StandaloneLaunchPlan buildStandaloneLaunchPlan(const QString &emuBin,
+                                                          const QStringList &emuArgs,
+                                                          const RomEntry &rom,
+                                                          const SystemSpec &sys,
+                                                          const RetroidConfig &cfg,
+                                                          bool gamemodeOwned,
+                                                          const QString &mangohudDir,
+                                                          const QString &tasksetBin = {},
+                                                          const QString &uclampsetBin = {},
+                                                          const QString &mangohudBin = {},
+                                                          const QProcessEnvironment &baseEnv = QProcessEnvironment::systemEnvironment());
+
+    // Testable RetroArch --appendconfig generator (fixes 1728x3072 DSI-1 portrait-overscan swapchain bug)
+    static QString buildRetroArchAppendConfig(const QString &videoDriver,
+                                              bool rewindEnabled,
+                                              const QString &biosDir,
+                                              const QString &coreOptDir,
+                                              const QString &saveDir,
+                                              const QString &stateDir);
+
+    // Ingests new samples from a MangoHud v0.7.x CSV file or output_folder directory
+    QVector<double> ingestMangoHudCsv(const QString &dirOrFilePath, qint64 minEpochSec = 0);
+
+    // Optional hook for isolated selftests to assert exact balanced RAII duo-gamemode-ctl on/off calls
+    void setGamemodeHookForTest(std::function<void(bool)> hook) { m_gamemodeHook = std::move(hook); }
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -164,8 +239,10 @@ private:
     QComboBox *m_themePresetCombo = nullptr;
     QComboBox *m_colorThemeCombo = nullptr;
     QComboBox *m_shaderCombo = nullptr;
+    QComboBox *m_perfModeCombo = nullptr;
+    QCheckBox *m_showGraphCheck = nullptr;
+    QCheckBox *m_showMetricsCheck = nullptr;
     QCheckBox *m_autoDimCheck = nullptr;
-    QCheckBox *m_gamemodeCheck = nullptr;
     QCheckBox *m_rewindCheck = nullptr;
     QCheckBox *m_hapticsCheck = nullptr;
     QLineEdit *m_extraRootEdit = nullptr;
@@ -176,6 +253,12 @@ private:
     // Tab 3: In-Game Live Companion Pod (Single-Screen & Standalone)
     QLabel *m_podTitleLabel = nullptr;
     QLabel *m_podTelemetryLabel = nullptr;
+    FrameTimeGraphWidget *m_podFrameTimeGraph = nullptr;
+    QWidget *m_podMetricsRow = nullptr;
+    QLabel *m_metricFpsLbl = nullptr;
+    QLabel *m_metricCpuLbl = nullptr;
+    QLabel *m_metricGpuLbl = nullptr;
+    QLabel *m_metricRamLbl = nullptr;
     QPushButton *m_podSaveModeBtn = nullptr;
     QPushButton *m_podLoadModeBtn = nullptr;
     bool m_podSaveMode = true;
@@ -188,9 +271,16 @@ private:
     duoshared::TouchSlider *m_podVolSlider = nullptr;
     int m_selectedSlot = 0;
 
-    // Mode 1: Full-Bleed Nintendo DS Bottom Screen + Slide-Over Quick Menu
+    // Mode 1: Full-Bleed Nintendo DS Bottom Screen + Narrow Toolbar + Perf Drawer + Slide-Over Quick Menu
     QWidget *m_dsContainer = nullptr;
+    QWidget *m_dsToolbar = nullptr;
+    QLabel *m_dsToolbarStatsLbl = nullptr;
+    QPushButton *m_dsPerfToggleBtn = nullptr;
+    QPushButton *m_dsMenuBtn = nullptr;
     RetroGlCanvas *m_dsBottomCanvas = nullptr;
+    QFrame *m_dsPerfDrawer = nullptr;
+    FrameTimeGraphWidget *m_dsFrameTimeGraph = nullptr;
+    QLabel *m_dsDrawerMetricsLbl = nullptr;
     QFrame *m_dsQuickOverlay = nullptr;
     bool m_dsSwapped = false;
 
@@ -200,13 +290,25 @@ private:
     bool m_deckAsleep = false;
     int m_savedBottomBacklight = 255;
 
-    // Telemetry & session timers
+    // RAII duo-gamemode ownership + MangoHud v0.7.x CSV tailer + telemetry timers
+    bool m_gamemodeActive = false;
+    std::function<void(bool)> m_gamemodeHook;
+    QString m_mangohudDir;
+    QString m_mangohudCsvPath;
+    qint64 m_mangohudReadOffset = 0;
+    qint64 m_standaloneLaunchEpochSec = 0;
+    int m_mangohudFpsCol = 0;
+    int m_mangohudFtCol = 1;
+    bool m_mangohudHeaderParsed = false;
+
     QTimer *m_telemetryTimer = nullptr;
     QTimer *m_headerClockTimer = nullptr;
     QElapsedTimer m_sessionTimer;
     QString m_activeRomId;
+    QString m_activeSystemIdPlaying;
     ShaderPreset m_activeShader = ShaderPreset::SharpBilinear;
     double m_lastFps = 0.0;
+    double m_lastFrameMs = 0.0;
 
     void buildUi();
     QWidget *createLibraryPane();
@@ -235,10 +337,17 @@ private:
     void setDeckSleep(bool asleep);
     void resetInGameIdleTimer();
     void toggleDsQuickOverlay();
+    void toggleDsPerfDrawer();
+    void positionDsOverlays();
     void cycleActiveShader();
     void handleHotkey(const QString &action);
     void readTopScreenBrightness();
     void writeTopScreenBrightness(int percent);
+    void applyTelemetryVisibility();
+    void pushFrameTimeSamples(const QVector<double> &samplesMs);
+    void resetMangoHudReader();
+    bool acquireGamemodeForSystem(const QString &systemId);
+    void releaseGamemode();
     void updateTelemetryStrip();
     void updateHeaderTelemetry();
     void handleKeyInput(int qtKey, bool pressed);

@@ -184,9 +184,7 @@ RetroidConfig RetroidLibrary::loadConfig() {
     cfg.frontendTheme = o.value(QStringLiteral("frontendTheme")).toString(cfg.frontendTheme);
     {
         const QString rawTheme = o.value(QStringLiteral("colorTheme")).toString(cfg.colorTheme).trimmed().toLower();
-        if (rawTheme == QLatin1String("midnight") || rawTheme == QLatin1String("amoled") ||
-            rawTheme == QLatin1String("pure_black") || rawTheme == QLatin1String("amoled_black") ||
-            rawTheme == QLatin1String("black")) {
+        if (rawTheme == QLatin1String("midnight") || rawTheme == QLatin1String("dark")) {
             cfg.colorTheme = QStringLiteral("midnight");
         } else {
             cfg.colorTheme = QStringLiteral("softdark");
@@ -203,7 +201,15 @@ RetroidConfig RetroidLibrary::loadConfig() {
                                   ? o.value(QStringLiteral("autoDimBottomV2")).toBool(false)
                                   : false;
     cfg.autoDimSeconds = std::clamp(o.value(QStringLiteral("autoDimSeconds")).toInt(cfg.autoDimSeconds), 5, 300);
-    cfg.useDuoGamemode = o.value(QStringLiteral("useDuoGamemode")).toBool(cfg.useDuoGamemode);
+    if (o.contains(QStringLiteral("performanceMode"))) {
+        cfg.performanceMode = performanceModeKey(parsePerformanceMode(o.value(QStringLiteral("performanceMode")).toString()));
+        cfg.useDuoGamemode = (parsePerformanceMode(cfg.performanceMode) != PerformanceMode::Balanced);
+    } else {
+        cfg.useDuoGamemode = o.value(QStringLiteral("useDuoGamemode")).toBool(true);
+        cfg.performanceMode = cfg.useDuoGamemode ? QStringLiteral("auto") : QStringLiteral("balanced");
+    }
+    cfg.showFrameTimeGraph = o.value(QStringLiteral("showFrameTimeGraph")).toBool(true);
+    cfg.showHardwareMetrics = o.value(QStringLiteral("showHardwareMetrics")).toBool(true);
     cfg.uiHaptics = o.value(QStringLiteral("uiHaptics")).toBool(cfg.uiHaptics);
     cfg.menuSfx = o.value(QStringLiteral("menuSfx")).toBool(cfg.menuSfx);
     cfg.rewindEnabled = o.value(QStringLiteral("rewindEnabled")).toBool(cfg.rewindEnabled);
@@ -241,7 +247,11 @@ bool RetroidLibrary::saveConfig(const RetroidConfig &cfg) {
     o.insert(QStringLiteral("autoDimBottomV2"), cfg.autoDimBottomInGame);
     o.insert(QStringLiteral("autoDimBottomInGame"), cfg.autoDimBottomInGame);
     o.insert(QStringLiteral("autoDimSeconds"), cfg.autoDimSeconds);
-    o.insert(QStringLiteral("useDuoGamemode"), cfg.useDuoGamemode);
+    const PerformanceMode perfMode = parsePerformanceMode(cfg.performanceMode);
+    o.insert(QStringLiteral("performanceMode"), performanceModeKey(perfMode));
+    o.insert(QStringLiteral("useDuoGamemode"), perfMode != PerformanceMode::Balanced);
+    o.insert(QStringLiteral("showFrameTimeGraph"), cfg.showFrameTimeGraph);
+    o.insert(QStringLiteral("showHardwareMetrics"), cfg.showHardwareMetrics);
     o.insert(QStringLiteral("uiHaptics"), cfg.uiHaptics);
     o.insert(QStringLiteral("menuSfx"), cfg.menuSfx);
     o.insert(QStringLiteral("rewindEnabled"), cfg.rewindEnabled);

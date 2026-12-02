@@ -83,12 +83,23 @@ public:
         }
 
         RetroidLibrary lib;
+        // Verify fresh default config before selftest overrides: Auto-Sleep strictly OFF, Performance Auto, Telemetry ON
+        {
+            const RetroidConfig defCfg;
+            if (defCfg.autoDimBottomInGame)
+                return fail(QStringLiteral("Default RetroidConfig::autoDimBottomInGame must be OFF"));
+            if (parsePerformanceMode(defCfg.performanceMode) != PerformanceMode::Auto)
+                return fail(QStringLiteral("Default RetroidConfig::performanceMode must be Auto"));
+            if (!defCfg.showFrameTimeGraph || !defCfg.showHardwareMetrics)
+                return fail(QStringLiteral("Default telemetry graph/metrics toggles must be ON"));
+        }
         if (!mockHttpUrl.isEmpty()) {
             RetroidConfig cfg = lib.config();
             cfg.thumbnailBaseUrl = mockHttpUrl + QStringLiteral("/thumbs");
             cfg.buildbotBaseUrl = mockHttpUrl + QStringLiteral("/cores");
-            cfg.useDuoGamemode = false; // Avoid sudo in isolated selftest
-            cfg.autoDimBottomInGame = true;
+            cfg.performanceMode = QStringLiteral("auto");
+            cfg.useDuoGamemode = true;
+            cfg.autoDimBottomInGame = false;
             cfg.autoDimSeconds = 60;
             lib.setConfig(cfg);
         }
@@ -96,6 +107,14 @@ public:
         RetroidStageWindow stage(&lib);
         RetroidDeckWindow deck(&lib, &stage);
         deck.m_host->setMuteAudio(true);
+
+        // Track RAII gamemode on/off calls without invoking sudo in isolated selftest
+        int gmOnCount = 0;
+        int gmOffCount = 0;
+        deck.setGamemodeHookForTest([&](bool on) {
+            if (on) ++gmOnCount;
+            else ++gmOffCount;
+        });
 
         duoshared::DuoScreenRouter router(
             QStringLiteral("duoretroid"),
@@ -175,12 +194,19 @@ public:
         deck.m_themePresetCombo->setCurrentIndex(0); // Back to Cocoon Dual
         pumpEvents(150);
 
-        // Verify Settings & Cores tab bounds + About DuoRetroid dialog
+        // Verify Settings & Cores tab bounds + PerformanceMode / Telemetry toggles + About DuoRetroid dialog
         deck.m_header->setActiveTab(RetroidDeckWindow::TabSettings);
         deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabSettings);
         pumpEvents(150);
         if (!deck.m_aboutBtn || !deck.m_aboutBtn->isVisible())
             return fail(QStringLiteral("Settings About DuoRetroid button missing or hidden"));
+        if (!deck.m_perfModeCombo || deck.m_perfModeCombo->count() != 3 ||
+            !deck.m_showGraphCheck || !deck.m_showMetricsCheck || !deck.m_autoDimCheck)
+            return fail(QStringLiteral("Settings missing Performance Mode or telemetry toggles"));
+        if (deck.m_autoDimCheck->isChecked())
+            return fail(QStringLiteral("Settings Auto-Sleep Screen must default OFF"));
+        if (!deck.m_showGraphCheck->isChecked() || !deck.m_showMetricsCheck->isChecked())
+            return fail(QStringLiteral("Settings Frame-Time Graph & Hardware Metrics must default ON"));
         const QPoint aboutBr = deck.m_aboutBtn->mapTo(&deck, QPoint(deck.m_aboutBtn->width(), deck.m_aboutBtn->height()));
         if (aboutBr.y() > deck.height() || aboutBr.x() > deck.width())
             return fail(QStringLiteral("Settings About button clipped (%1,%2 > %3x%4)")
@@ -222,16 +248,220 @@ public:
             return fail(QStringLiteral("Cores Download button clipped bottom (%1 > %2)").arg(dlBr.y()).arg(deck.height()));
         std::printf("PASS: Cocoon Dual / iiSU / ES-DE themes, BIOS MD5 check, and Cores/Settings bounds verified\n");
 
-        // 5. Verify Native C++ Embedded LibretroHost: Single-Screen GBA -> Save/Load State + Thumbnail + Companion Pod + IPS Sleep Shield!
+        // 4B. Verify PerformanceMode matrix, SM6125 core option defaults, Standalone Launch Plan, & MangoHud v0.7.x CSV ingestion
+        {
+            const QStringList demanding = {QStringLiteral("nds"), QStringLiteral("dsi"), QStringLiteral("3ds"),
+                                           QStringLiteral("psp"), QStringLiteral("n64"), QStringLiteral("dc"),
+                                           QStringLiteral("psx"), QStringLiteral("gc"), QStringLiteral("arcade")};
+            const QStringList light = {QStringLiteral("gb"), QStringLiteral("gbc"), QStringLiteral("gba"),
+                                       QStringLiteral("nes"), QStringLiteral("snes"), QStringLiteral("megadrive")};
+            for (const QString &s : demanding) {
+                if (!shouldActivateGamemode(PerformanceMode::Auto, s))
+                    return fail(QStringLiteral("Auto PerformanceMode should activate gamemode on %1").arg(s));
+                if (!shouldActivateGamemode(PerformanceMode::Always, s))
+                    return fail(QStringLiteral("Always PerformanceMode should activate gamemode on %1").arg(s));
+                if (shouldActivateGamemode(PerformanceMode::Balanced, s))
+                    return fail(QStringLiteral("Balanced PerformanceMode must skip gamemode on %1").arg(s));
+            }
+            for (const QString &s : light) {
+                if (shouldActivateGamemode(PerformanceMode::Auto, s))
+                    return fail(QStringLiteral("Auto PerformanceMode must skip gamemode on lightweight %1").arg(s));
+                if (!shouldActivateGamemode(PerformanceMode::Always, s))
+                    return fail(QStringLiteral("Always PerformanceMode should activate gamemode on %1").arg(s));
+                if (shouldActivateGamemode(PerformanceMode::Balanced, s))
+                    return fail(QStringLiteral("Balanced PerformanceMode must skip gamemode on %1").arg(s));
+            }
+
+            // Verify SM6125 core defaults
+            auto checkCoreOpt = [&](const QString &sysId, const QString &coreSo, const char *k, const char *expected) -> bool {
+                QHash<QByteArray, QByteArray> vars;
+                SystemSpec sp;
+                sp.id = sysId;
+                sp.dualScreen = (sysId == QLatin1String("nds"));
+                RomEntry r;
+                r.systemId = sysId;
+                r.fileName = QStringLiteral("test.") + sysId;
+                LibretroHost::applySm6125CoreDefaults(vars, sp, r, coreSo);
+                return vars.value(QByteArray(k)) == QByteArray(expected);
+            };
+            if (!checkCoreOpt(QStringLiteral("nds"), QStringLiteral("melondsds_libretro.so"), "melonds_jit_enable", "enabled") ||
+                !checkCoreOpt(QStringLiteral("nds"), QStringLiteral("melondsds_libretro.so"), "melonds_threaded_renderer", "enabled") ||
+                !checkCoreOpt(QStringLiteral("psx"), QStringLiteral("pcsx_rearmed_libretro.so"), "pcsx_rearmed_drc", "enabled") ||
+                !checkCoreOpt(QStringLiteral("dc"), QStringLiteral("flycast_libretro.so"), "reicast_threaded_rendering", "enabled") ||
+                !checkCoreOpt(QStringLiteral("n64"), QStringLiteral("mupen64plus_next_libretro.so"), "mupen64plus-cpucore", "dynamic_recompiler") ||
+                !checkCoreOpt(QStringLiteral("psp"), QStringLiteral("ppsspp_libretro.so"), "ppsspp_backend", "vulkan") ||
+                !checkCoreOpt(QStringLiteral("gba"), QStringLiteral("mgba_libretro.so"), "mgba_frameskip", "0")) {
+                return fail(QStringLiteral("SM6125 libretro core defaults verification failed"));
+            }
+
+            // Verify Standalone Launch Builder (taskset -c 4-7, uclampset -m 640, Turnip/Freedreno env, DUORETROID_GAMEMODE_OWNED=1, MangoHud CSV without no_display)
+            SystemSpec pspSys;
+            pspSys.id = QStringLiteral("psp");
+            RomEntry pspRom;
+            pspRom.systemId = QStringLiteral("psp");
+            pspRom.filePath = QStringLiteral("/tmp/test.iso");
+            RetroidConfig pspCfg;
+            pspCfg.showFrameTimeGraph = true;
+            pspCfg.showHardwareMetrics = true;
+            const QString mhDir = QDir::tempPath() + QStringLiteral("/duoretroid_selftest_mh");
+            QProcessEnvironment cleanEnv;
+            cleanEnv.insert(QStringLiteral("XDG_CACHE_HOME"), QDir::tempPath() + QStringLiteral("/duoretroid_selftest_cache"));
+            const StandaloneLaunchPlan plan = RetroidDeckWindow::buildStandaloneLaunchPlan(
+                QStringLiteral("/usr/local/bin/PPSSPPSDL"),
+                {pspRom.filePath},
+                pspRom,
+                pspSys,
+                pspCfg,
+                true,
+                mhDir,
+                QStringLiteral("/usr/bin/taskset"),
+                QStringLiteral("/usr/bin/uclampset"),
+                QStringLiteral("/usr/bin/mangohud"),
+                cleanEnv);
+            if (plan.program != QLatin1String("/usr/bin/taskset") ||
+                plan.args.size() < 8 ||
+                plan.args.at(0) != QLatin1String("-c") ||
+                plan.args.at(1) != QLatin1String("4-7") ||
+                plan.args.at(2) != QLatin1String("/usr/bin/uclampset") ||
+                plan.args.at(3) != QLatin1String("-m") ||
+                plan.args.at(4) != QLatin1String("640") ||
+                !plan.args.contains(QStringLiteral("/usr/bin/mangohud")) ||
+                !plan.args.contains(QStringLiteral("/usr/local/bin/PPSSPPSDL"))) {
+                return fail(QStringLiteral("StandaloneLaunchPlan command wrapper chain invalid: %1 %2")
+                                .arg(plan.program, plan.args.join(QLatin1Char(' '))));
+            }
+            const QString mhCfg = plan.env.value(QStringLiteral("MANGOHUD_CONFIG"));
+            if (plan.env.value(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD")) != QLatin1String("true") ||
+                plan.env.value(QStringLiteral("MESA_GLTHREAD")) != QLatin1String("true") ||
+                plan.env.value(QStringLiteral("mesa_glthread")) != QLatin1String("true") ||
+                plan.env.value(QStringLiteral("TU_DEBUG")) != QLatin1String("noconform") ||
+                plan.env.value(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE")) != QLatin1String("2G") ||
+                plan.env.value(QStringLiteral("DUORETROID_GAMEMODE_OWNED")) != QLatin1String("1") ||
+                plan.env.value(QStringLiteral("MANGOHUD_DLSYM")) != QLatin1String("1") ||
+                !mhCfg.contains(QLatin1String("alpha=0,background_alpha=0")) ||
+                !mhCfg.contains(QLatin1String("autostart_log=2")) ||
+                mhCfg.contains(QLatin1String("no_display"))) {
+                return fail(QStringLiteral("StandaloneLaunchPlan Mesa/Turnip/MangoHud env verification failed"));
+            }
+
+            // Verify RetroArch --appendconfig DSI-1 1200x675 swapchain fix (prevents 1728x3072 portrait-overscan bug)
+            const QString raAppend = RetroidDeckWindow::buildRetroArchAppendConfig(
+                QStringLiteral("vulkan"), false,
+                QStringLiteral("/tmp/bios"), QStringLiteral("/tmp/cfg"),
+                QStringLiteral("/tmp/saves"), QStringLiteral("/tmp/states"));
+            if (!raAppend.contains(QLatin1String("video_driver = \"vulkan\"")) ||
+                !raAppend.contains(QLatin1String("video_fullscreen = \"true\"")) ||
+                !raAppend.contains(QLatin1String("video_windowed_fullscreen = \"true\"")) ||
+                !raAppend.contains(QLatin1String("video_fullscreen_x = \"1200\"")) ||
+                !raAppend.contains(QLatin1String("video_fullscreen_y = \"675\"")) ||
+                !raAppend.contains(QLatin1String("video_max_swapchain_images = \"2\""))) {
+                return fail(QStringLiteral("RetroArch --appendconfig missing DSI-1 1200x675 Vulkan swapchain fix"));
+            }
+
+            // Verify MangoHud v0.7.x timestamped CSV ingestion (skips _summary.csv, parses multi-line v0.7.1 header)
+            QDir(mhDir).removeRecursively();
+            QDir().mkpath(mhDir);
+            {
+                QFile sumF(mhDir + QStringLiteral("/PPSSPPSDL_2026-12-02_08-00-02_summary.csv"));
+                sumF.open(QIODevice::WriteOnly);
+                sumF.write("fps,frametime\n999.0,1.0\n");
+            }
+            {
+                QFile csvF(mhDir + QStringLiteral("/PPSSPPSDL_2026-12-02_08-00-01.csv"));
+                csvF.open(QIODevice::WriteOnly);
+                csvF.write("os,cpu,gpu,ram,kernel,driver,cpuscheduler\n"
+                           "Debian,SM6125,Adreno 610,4096,6.12,Turnip,schedutil\n"
+                           "fps,frametime,cpu_load,gpu_load\n"
+                           "60.0,16.67,35,50\n"
+                           "59.5,16.81,36,52\n"
+                           "55.0,18.18,38,55\n"
+                           "60.1,16.64,34,49\n"
+                           "40.0,25.00,45,62\n");
+            }
+            deck.m_podFrameTimeGraph->clearSamples();
+            deck.resetMangoHudReader();
+            const QVector<double> ingested = deck.ingestMangoHudCsv(mhDir);
+            if (ingested.size() != 5 || deck.m_podFrameTimeGraph->sampleCount() != 5 ||
+                deck.m_podFrameTimeGraph->avgFrameTimeMs() < 15.0 || deck.m_podFrameTimeGraph->p99FrameTimeMs() < 24.0) {
+                return fail(QStringLiteral("MangoHud v0.7.x CSV ingestion failed (ingested=%1 count=%2 avg=%3 p99=%4)")
+                                .arg(ingested.size())
+                                .arg(deck.m_podFrameTimeGraph->sampleCount())
+                                .arg(deck.m_podFrameTimeGraph->avgFrameTimeMs())
+                                .arg(deck.m_podFrameTimeGraph->p99FrameTimeMs()));
+            }
+            QDir(mhDir).removeRecursively();
+            std::printf("PASS: PerformanceMode matrix, SM6125 core defaults, StandaloneLaunchPlan, & MangoHud v0.7.x CSV ingestion verified\n");
+        }
+
+        // 5. Verify Native C++ Embedded LibretroHost: Zero-Copy RGB565/SubImage2D + Frame-Time Graph + Companion Pod + RAII Gamemode!
         if (!mockCorePath.isEmpty() && QFileInfo::exists(mockCorePath)) {
+            // 5A. Verify zero-copy RGB565 & glTexSubImage2D texture reuse directly on RetroGlCanvas
+            {
+                stage.showGameStage(false, false, ShaderPreset::SharpBilinear);
+                auto *cv = stage.gameCanvas();
+                auto mkRgb565 = [](uint64_t seq, uint16_t fill) {
+                    auto p = std::make_shared<FramePacket>();
+                    p->width = 240;
+                    p->height = 160;
+                    p->pitchBytes = 240 * 2;
+                    p->aspect = 1.5f;
+                    p->format = FramePixelFormat::Rgb565;
+                    p->sequence = seq;
+                    p->pixels.resize(240u * 160u * 2u);
+                    auto *u16 = reinterpret_cast<uint16_t *>(p->pixels.data());
+                    std::fill(u16, u16 + 240u * 160u, fill);
+                    return p;
+                };
+                cv->presentFrame(mkRgb565(1, 0x07E0u));
+                pumpEvents(80);
+                const uint64_t realloc1 = cv->texReallocCount();
+                const uint64_t upload1 = cv->texUploadCount();
+                cv->presentFrame(mkRgb565(2, 0xF800u));
+                pumpEvents(80);
+                cv->presentFrame(mkRgb565(3, 0x001Fu));
+                pumpEvents(80);
+                if (cv->texFormat() != FramePixelFormat::Rgb565 ||
+                    cv->texWidth() != 240 || cv->texHeight() != 160 ||
+                    cv->texReallocCount() != realloc1 || cv->texUploadCount() < upload1 + 2 ||
+                    cv->lastGlError() != GL_NO_ERROR) {
+                    return fail(QStringLiteral("Zero-copy RGB565 glTexSubImage2D reuse failed (fmt=%1 %2x%3 realloc=%4->%5 upload=%6->%7 glErr=%8)")
+                                    .arg(static_cast<int>(cv->texFormat()))
+                                    .arg(cv->texWidth()).arg(cv->texHeight())
+                                    .arg(realloc1).arg(cv->texReallocCount())
+                                    .arg(upload1).arg(cv->texUploadCount())
+                                    .arg(static_cast<unsigned>(cv->lastGlError())));
+                }
+                std::printf("PASS: Zero-copy RGB565 native upload & glTexSubImage2D texture reuse verified (realloc=%llu, uploads=%llu)\n",
+                            static_cast<unsigned long long>(cv->texReallocCount()),
+                            static_cast<unsigned long long>(cv->texUploadCount()));
+            }
+
             const auto gbaList = lib.romsForSystem(QStringLiteral("gba"));
             if (gbaList.isEmpty())
                 return fail(QStringLiteral("Missing seeded GBA ROM"));
             RomEntry gba = gbaList.first();
-            // Force single-screen GBA test first (mock core starts 256x384 -> test GBA Companion Pod explicitly)
+            // Under PerformanceMode::Auto, lightweight GBA must NOT activate duo-gamemode!
+            const int gmOnBeforeGba = gmOnCount;
             deck.launchRom(gba, mockCorePath);
-            if (!waitUntil([&]() { return deck.m_host->isRunning() && deck.m_host->frameCount() >= 10; }, 5000))
-                return fail(QStringLiteral("LibretroHost did not render 10 frames via dlopen core"));
+            if (deck.isGamemodeActive() || gmOnCount != gmOnBeforeGba)
+                return fail(QStringLiteral("Auto PerformanceMode unexpectedly triggered duo-gamemode on GBA"));
+            if (!waitUntil([&]() {
+                    return deck.m_host->isRunning() &&
+                           deck.m_host->frameCount() >= 18 &&
+                           deck.m_podFrameTimeGraph->sampleCount() > 0;
+                }, 5000)) {
+                return fail(QStringLiteral("LibretroHost did not render >=18 frames + live frame-time samples"));
+            }
+
+            const HostFrameStats gbaStats = deck.m_host->latestStats();
+            if (gbaStats.frameTimeSamplesMs.isEmpty() ||
+                gbaStats.avgFrameMs <= 0.5 || gbaStats.avgFrameMs > 200.0 ||
+                gbaStats.p99FrameMs < gbaStats.avgFrameMs * 0.5) {
+                return fail(QStringLiteral("Invalid LibretroHost frame-time stats (samples=%1 avg=%2 p99=%3)")
+                                .arg(gbaStats.frameTimeSamplesMs.size())
+                                .arg(gbaStats.avgFrameMs)
+                                .arg(gbaStats.p99FrameMs));
+            }
 
             // Save State Slot 0 + verify thumbnail & state file created
             if (!deck.m_host->saveState(0))
@@ -248,12 +478,37 @@ public:
             if (deck.m_host->frameCount() < beforeLoad)
                 return fail(QStringLiteral("Unexpected frame counter regression"));
 
-            // Show Companion Pod & screenshot + verify strict 800x520 fit
+            // Show Companion Pod & verify Horizontal FrameTimeGraphWidget + strict 800x520 zero-clipping!
             deck.m_rootStack->setCurrentIndex(0);
             deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabPlaying);
             deck.refreshCompanionSlots();
             deck.updateTelemetryStrip();
             pumpEvents(200);
+            if (!deck.m_podFrameTimeGraph->isVisible() || !deck.m_podMetricsRow->isVisible())
+                return fail(QStringLiteral("Companion Pod Frame-Time Graph or Hardware Metrics row not visible"));
+            const QPoint graphBr = deck.m_podFrameTimeGraph->mapTo(
+                &deck, QPoint(deck.m_podFrameTimeGraph->width(), deck.m_podFrameTimeGraph->height()));
+            const QPoint volBr = deck.m_podVolSlider->mapTo(
+                &deck, QPoint(deck.m_podVolSlider->width(), deck.m_podVolSlider->height()));
+            if (graphBr.x() > deck.width() || graphBr.y() > deck.height() ||
+                volBr.x() > deck.width() || volBr.y() > deck.height()) {
+                return fail(QStringLiteral("Companion Pod clipped 800x520 (graph=%1,%2 vol=%3,%4 deck=%5x%6)")
+                                .arg(graphBr.x()).arg(graphBr.y())
+                                .arg(volBr.x()).arg(volBr.y())
+                                .arg(deck.width()).arg(deck.height()));
+            }
+            // Verify Settings telemetry toggles hide/show graph & metrics live
+            deck.m_showGraphCheck->setChecked(false);
+            deck.m_showMetricsCheck->setChecked(false);
+            pumpEvents(40);
+            if (deck.m_podFrameTimeGraph->isVisible() || deck.m_podMetricsRow->isVisible())
+                return fail(QStringLiteral("Disabling Settings telemetry checkboxes did not hide graph/metrics"));
+            deck.m_showGraphCheck->setChecked(true);
+            deck.m_showMetricsCheck->setChecked(true);
+            pumpEvents(40);
+            if (!deck.m_podFrameTimeGraph->isVisible() || !deck.m_podMetricsRow->isVisible())
+                return fail(QStringLiteral("Re-enabling Settings telemetry checkboxes did not restore graph/metrics"));
+
             if (!shotDir.isEmpty()) {
                 stage.grab().save(shotDir + QStringLiteral("/duoretroid_game_stage.png"));
                 deck.grab().save(shotDir + QStringLiteral("/duoretroid_companion_pod.png"));
@@ -274,13 +529,25 @@ public:
             deck.stopActiveGame();
             pumpEvents(150);
 
-            // 6. Verify Native Nintendo DS Dual-Screen Split (DSI-1 TopHalf + DP-1 BottomHalf + Touch Stylus + Quick Overlay)
+            // 6. Verify Native Nintendo DS Dual-Screen Split (RAII gamemode ON->OFF + half-height slice upload + 1-tap Perf drawer + Quick Overlay)
             const auto ndsList = lib.romsForSystem(QStringLiteral("nds"));
             if (ndsList.isEmpty())
                 return fail(QStringLiteral("Missing seeded NDS ROM"));
+            const int gmOnBeforeNds = gmOnCount;
+            const int gmOffBeforeNds = gmOffCount;
             deck.launchRom(ndsList.first(), mockCorePath);
-            if (!waitUntil([&]() { return deck.m_host->isRunning() && deck.m_host->frameCount() >= 8 && deck.m_rootStack->currentIndex() == 1; }, 5000))
+            if (!deck.isGamemodeActive() || gmOnCount != gmOnBeforeNds + 1)
+                return fail(QStringLiteral("Auto PerformanceMode did not activate RAII duo-gamemode on NDS"));
+            if (!waitUntil([&]() { return deck.m_host->isRunning() && deck.m_host->frameCount() >= 10 && deck.m_rootStack->currentIndex() == 1; }, 5000))
                 return fail(QStringLiteral("Native NDS dual-screen split did not activate on DSI-1 + DP-1"));
+
+            // Verify zero-copy half-height slice texture uploads (256x192 instead of full 256x384!)
+            pumpEvents(100);
+            if (stage.gameCanvas()->texHeight() != 192 || deck.m_dsBottomCanvas->texHeight() != 192) {
+                return fail(QStringLiteral("NDS dual-screen slice upload expected half-height 192, got top=%1 bottom=%2")
+                                .arg(stage.gameCanvas()->texHeight())
+                                .arg(deck.m_dsBottomCanvas->texHeight()));
+            }
 
             // Send stylus touch on DP-1 bottom canvas -> verify core receives pointer & updates framebuffer
             deck.m_host->setPointerState(true, 0, 0);
@@ -292,6 +559,20 @@ public:
                 deck.grab().save(shotDir + QStringLiteral("/duoretroid_ds_bottom.png"));
             }
 
+            // Verify 1-tap NDS Perf Drawer opens cleanly inside 800x520 without pausing gameplay
+            deck.toggleDsPerfDrawer();
+            pumpEvents(120);
+            if (!deck.m_dsPerfDrawer || !deck.m_dsPerfDrawer->isVisible() || deck.m_host->isPaused())
+                return fail(QStringLiteral("NDS 1-tap Perf drawer did not open cleanly without pausing"));
+            const QPoint drawerBr = deck.m_dsPerfDrawer->mapTo(
+                &deck, QPoint(deck.m_dsPerfDrawer->width(), deck.m_dsPerfDrawer->height()));
+            if (drawerBr.x() > deck.width() || drawerBr.y() > deck.height())
+                return fail(QStringLiteral("NDS Perf drawer clipped 800x520"));
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoretroid_ds_perf_drawer.png"));
+            deck.toggleDsPerfDrawer();
+            pumpEvents(60);
+
             // Trigger Select+Start Quick Menu Overlay on DS bottom screen
             deck.toggleDsQuickOverlay();
             pumpEvents(150);
@@ -301,7 +582,11 @@ public:
                 deck.grab().save(shotDir + QStringLiteral("/duoretroid_ds_overlay.png"));
 
             deck.stopActiveGame();
-            std::printf("PASS: Native C++ LibretroHost (60fps GL shaders, Save/Load + PNG thumbs, IPS Sleep Shield, NDS Dual-Screen Split + Stylus + Quick Overlay) verified\n");
+            if (deck.isGamemodeActive() || gmOffCount != gmOffBeforeNds + 1 || gmOnCount != gmOffCount) {
+                return fail(QStringLiteral("RAII duo-gamemode teardown unbalanced (active=%1 on=%2 off=%3)")
+                                .arg(deck.isGamemodeActive() ? 1 : 0).arg(gmOnCount).arg(gmOffCount));
+            }
+            std::printf("PASS: Native C++ LibretroHost (60fps GL shaders, Frame-Time Graph, Save/Load + PNG thumbs, IPS Sleep Shield, NDS Dual-Screen Half-Slice + Perf Drawer + RAII Gamemode) verified\n");
         }
 
         // Verify zero AMOLED theme option & DuoCheckBoxStyle white ✓ ON / red ✕ OFF rendering

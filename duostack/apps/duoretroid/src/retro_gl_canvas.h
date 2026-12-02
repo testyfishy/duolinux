@@ -30,9 +30,10 @@ enum class FramePixelFormat : uint8_t {
 };
 
 struct FramePacket {
-    std::vector<uint8_t> pixels; // Tightly packed rows: width * bpp * height
+    std::vector<uint8_t> pixels; // Packed rows (width * bpp * height) or pitchBytes * height
     int width = 0;
     int height = 0;
+    int pitchBytes = 0; // 0 = tightly packed (width * bpp)
     float aspect = 4.0f / 3.0f;
     FramePixelFormat format = FramePixelFormat::Rgba8888;
     bool dualScreen = false;
@@ -65,6 +66,12 @@ public:
 
     int frameWidth() const { return m_frame ? m_frame->width : 0; }
     int frameHeight() const { return m_frame ? m_frame->height : 0; }
+    int texWidth() const { return m_texW; }
+    int texHeight() const { return m_texH; }
+    FramePixelFormat texFormat() const { return m_texFmt; }
+    uint64_t texReallocCount() const { return m_texReallocCount; }
+    uint64_t texUploadCount() const { return m_texUploadCount; }
+    GLenum lastGlError() const { return m_lastGlError; }
     double lastPaintMs() const { return m_lastPaintMs; }
 
 Q_SIGNALS:
@@ -90,7 +97,12 @@ private:
 
     std::shared_ptr<const FramePacket> m_frame;
     uint64_t m_uploadedSeq = 0;
+    CanvasSlice m_uploadedSlice = CanvasSlice::Full;
     bool m_frameDirty = false;
+    uint64_t m_texReallocCount = 0;
+    uint64_t m_texUploadCount = 0;
+    GLenum m_lastGlError = GL_NO_ERROR;
+    std::vector<uint8_t> m_rowScratch;
     double m_lastPaintMs = 0.0;
 
     CanvasSlice m_slice = CanvasSlice::Full;

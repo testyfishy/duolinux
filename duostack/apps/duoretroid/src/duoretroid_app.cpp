@@ -66,30 +66,88 @@ QString formatBytes(qint64 bytes) {
     return QStringLiteral("%1 KB").arg(std::max<qint64>(1, bytes / 1024));
 }
 
-int readThermalMilliC(const char *path) {
-    QFile f(QString::fromLatin1(path));
+int readSysIntFile(const QString &path) {
+    QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return 0;
     return QString::fromUtf8(f.readAll()).trimmed().toInt();
 }
 
-int readGpuMhz() {
-    QFile f(QStringLiteral("/sys/class/devfreq/5900000.gpu/cur_freq"));
+qint64 readSysLongFile(const QString &path) {
+    QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return 0;
-    return static_cast<int>(QString::fromUtf8(f.readAll()).trimmed().toLongLong() / 1000000LL);
+    return QString::fromUtf8(f.readAll()).trimmed().toLongLong();
+}
+
+int readCpuTempC() {
+    int maxC = 0;
+    for (int z = 3; z <= 6; ++z) {
+        const int v = readSysIntFile(QStringLiteral("/sys/class/thermal/thermal_zone%1/temp").arg(z));
+        const int c = (v > 1000 && v < 130000) ? (v / 1000) : ((v > 10 && v < 130) ? v : 0);
+        if (c > maxC)
+            maxC = c;
+    }
+    if (maxC > 0)
+        return maxC;
+    const int v0 = readSysIntFile(QStringLiteral("/sys/class/thermal/thermal_zone0/temp"));
+    return (v0 > 1000) ? (v0 / 1000) : v0;
+}
+
+int readGpuTempC() {
+    const int v = readSysIntFile(QStringLiteral("/sys/class/thermal/thermal_zone7/temp"));
+    if (v > 1000 && v < 130000)
+        return v / 1000;
+    return (v > 10 && v < 130) ? v : 0;
+}
+
+int readCpuA73Mhz() {
+    const int khz = readSysIntFile(QStringLiteral("/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq"));
+    if (khz > 0)
+        return khz / 1000;
+    return readSysIntFile(QStringLiteral("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")) / 1000;
+}
+
+int readGpuMhz() {
+    static const QStringList kPaths = {
+        QStringLiteral("/sys/class/devfreq/5900000.gpu/cur_freq"),
+        QStringLiteral("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"),
+    };
+    for (const QString &p : kPaths) {
+        const qint64 hz = readSysLongFile(p);
+        if (hz > 1000000LL)
+            return static_cast<int>(hz / 1000000LL);
+    }
+    return 0;
+}
+
+void readRamUsedTotalMb(int &usedMb, int &totalMb) {
+    usedMb = 0;
+    totalMb = 0;
+    QFile f(QStringLiteral("/proc/meminfo"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    qint64 memTotalKb = 0;
+    qint64 memAvailKb = 0;
+    const QByteArray raw = f.readAll();
+    for (const QByteArray &line : raw.split('\n')) {
+        if (line.startsWith("MemTotal:"))
+            memTotalKb = line.mid(9).trimmed().split(' ').first().toLongLong();
+        else if (line.startsWith("MemAvailable:"))
+            memAvailKb = line.mid(13).trimmed().split(' ').first().toLongLong();
+    }
+    totalMb = static_cast<int>(memTotalKb / 1024LL);
+    usedMb = static_cast<int>(std::max<qint64>(0, memTotalKb - memAvailKb) / 1024LL);
 }
 
 QColor canvasBgForTheme(const QString &colorTheme) {
     const QString k = colorTheme.trimmed().toLower();
-    if (k == QLatin1String("midnight") || k == QLatin1String("amoled") ||
-        k == QLatin1String("pure_black") || k == QLatin1String("amoled_black") ||
-        k == QLatin1String("black"))
+    if (k == QLatin1String("midnight") || k == QLatin1String("dark"))
         return QColor(15, 23, 42); // Crisp Midnight Slate IPS
     return QColor(22, 25, 34); // IPS-friendly Soft Dark
 }
 
-void toggleGamemodeHelper(bool on) {
+void invokeGamemodeCtl(bool on) {
     const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
     if (!QFileInfo::exists(helper))
         return;
@@ -98,6 +156,242 @@ void toggleGamemodeHelper(bool on) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// FrameTimeGraphWidget (Horizontal Live Anti-Aliased Frame-Time Graph in ms)
+// ---------------------------------------------------------------------------
+
+FrameTimeGraphWidget::FrameTimeGraphWidget(QWidget *parent)
+    : QWidget(parent) {
+    setMinimumHeight(96);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setAttribute(Qt::WA_OpaquePaintEvent, false);
+}
+
+void FrameTimeGraphWidget::pushSample(double frameTimeMs) {
+    if (!std::isfinite(frameTimeMs) || frameTimeMs <= 0.05)
+        return;
+    const double clamped = std::clamp(frameTimeMs, 0.5, 250.0);
+    m_samples.push_back(clamped);
+    while (static_cast<int>(m_samples.size()) > kMaxSamples)
+        m_samples.pop_front();
+    update();
+}
+
+void FrameTimeGraphWidget::pushSamples(const QVector<double> &samplesMs) {
+    bool changed = false;
+    for (double ft : samplesMs) {
+        if (!std::isfinite(ft) || ft <= 0.05)
+            continue;
+        m_samples.push_back(std::clamp(ft, 0.5, 250.0));
+        while (static_cast<int>(m_samples.size()) > kMaxSamples)
+            m_samples.pop_front();
+        changed = true;
+    }
+    if (changed)
+        update();
+}
+
+void FrameTimeGraphWidget::clearSamples() {
+    if (m_samples.empty())
+        return;
+    m_samples.clear();
+    update();
+}
+
+double FrameTimeGraphWidget::avgFrameTimeMs() const {
+    if (m_samples.empty())
+        return 0.0;
+    double sum = 0.0;
+    for (double v : m_samples)
+        sum += v;
+    return sum / static_cast<double>(m_samples.size());
+}
+
+double FrameTimeGraphWidget::p99FrameTimeMs() const {
+    if (m_samples.empty())
+        return 0.0;
+    QVector<double> sorted;
+    sorted.reserve(static_cast<int>(m_samples.size()));
+    for (double v : m_samples)
+        sorted.append(v);
+    std::sort(sorted.begin(), sorted.end());
+    const int idx = std::clamp(static_cast<int>(std::ceil(sorted.size() * 0.99)) - 1,
+                               0, static_cast<int>(sorted.size()) - 1);
+    return sorted.at(idx);
+}
+
+double FrameTimeGraphWidget::latestFrameTimeMs() const {
+    return m_samples.empty() ? 0.0 : m_samples.back();
+}
+
+double FrameTimeGraphWidget::avgFps() const {
+    const double avg = avgFrameTimeMs();
+    return (avg > 0.1) ? (1000.0 / avg) : 0.0;
+}
+
+double FrameTimeGraphWidget::scaleMaxMs() const {
+    double peak = 0.0;
+    for (double v : m_samples)
+        peak = std::max(peak, v);
+    return (peak > 46.0) ? 66.7 : 50.0;
+}
+
+void FrameTimeGraphWidget::setThemeMode(duoshared::ThemeMode mode) {
+    if (m_themeMode != mode) {
+        m_themeMode = mode;
+        update();
+    }
+}
+
+QSize FrameTimeGraphWidget::sizeHint() const {
+    return QSize(760, 102);
+}
+
+QSize FrameTimeGraphWidget::minimumSizeHint() const {
+    return QSize(320, 96);
+}
+
+void FrameTimeGraphWidget::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const bool softDark = (m_themeMode == duoshared::ThemeMode::SoftDark);
+    const QColor bgCol = softDark ? QColor(QStringLiteral("#151924")) : QColor(QStringLiteral("#0B1220"));
+    const QColor borderCol = softDark ? QColor(QStringLiteral("#2D3548")) : QColor(QStringLiteral("#1E2C42"));
+
+    p.setBrush(bgCol);
+    p.setPen(QPen(borderCol, 1.0));
+    p.drawRoundedRect(outer, 10.0, 10.0);
+
+    // Header strip: title on left, crisp inline Now / Avg / p99 stats on right
+    const QRectF hdrRect(outer.left() + 10.0, outer.top() + 4.0, outer.width() - 20.0, 18.0);
+    QFont hdrFont = font();
+    hdrFont.setPixelSize(11);
+    hdrFont.setBold(true);
+    p.setFont(hdrFont);
+    p.setPen(QColor(QStringLiteral("#94A3B8")));
+    p.drawText(hdrRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("FRAME TIME (ms)"));
+
+    const double avgMs = avgFrameTimeMs();
+    const double p99Ms = p99FrameTimeMs();
+    const double curMs = latestFrameTimeMs();
+
+    auto colorForMs = [](double ms) -> QColor {
+        if (ms <= 18.0)
+            return QColor(QStringLiteral("#22C55E")); // Emerald <= 18 ms
+        if (ms <= 35.0)
+            return QColor(QStringLiteral("#F59E0B")); // Amber 18-35 ms
+        return QColor(QStringLiteral("#EF4444"));     // Crimson > 35 ms
+    };
+
+    if (!m_samples.empty()) {
+        const QString statsTxt = QStringLiteral("Now %1 ms  ·  Avg %2 ms  ·  p99 %3 ms")
+                                     .arg(curMs, 0, 'f', 1)
+                                     .arg(avgMs, 0, 'f', 1)
+                                     .arg(p99Ms, 0, 'f', 1);
+        p.setPen(colorForMs(curMs));
+        p.drawText(hdrRect, Qt::AlignRight | Qt::AlignVCenter, statsTxt);
+    } else {
+        p.setPen(QColor(QStringLiteral("#64748B")));
+        p.drawText(hdrRect, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("Waiting for frames..."));
+    }
+
+    // Plot region with crisp right-side axis margin for 16.7ms / 33.3ms target guides
+    const QRectF plot(outer.left() + 10.0, hdrRect.bottom() + 3.0,
+                      std::max(40.0, outer.width() - 76.0),
+                      std::max(32.0, outer.height() - 31.0));
+    const double maxMs = scaleMaxMs();
+
+    auto yForMs = [&](double ms) -> double {
+        const double clamped = std::clamp(ms, 0.0, maxMs);
+        return plot.bottom() - (clamped / maxMs) * plot.height();
+    };
+
+    p.setBrush(softDark ? QColor(14, 18, 28, 175) : QColor(7, 11, 20, 185));
+    p.setPen(QPen(QColor(30, 41, 59, 140), 1.0));
+    p.drawRoundedRect(plot, 6.0, 6.0);
+
+    QFont axisFont = font();
+    axisFont.setPixelSize(10);
+    axisFont.setWeight(QFont::DemiBold);
+    p.setFont(axisFont);
+
+    auto drawGuide = [&](double msVal, const QString &label, const QColor &lineCol, const QColor &textCol) {
+        const double y = yForMs(msVal);
+        QPen dashPen(lineCol, 1.0, Qt::DashLine);
+        dashPen.setDashPattern({4.0, 4.0});
+        p.setPen(dashPen);
+        p.drawLine(QPointF(plot.left() + 2.0, y), QPointF(plot.right() - 2.0, y));
+        p.setPen(textCol);
+        p.drawText(QRectF(plot.right() + 5.0, y - 7.0, 60.0, 14.0), Qt::AlignLeft | Qt::AlignVCenter, label);
+    };
+
+    drawGuide(16.7, QStringLiteral("16.7·60"), QColor(34, 197, 94, 95), QColor(QStringLiteral("#4ADE80")));
+    drawGuide(33.3, QStringLiteral("33.3·30"), QColor(245, 158, 11, 95), QColor(QStringLiteral("#FBBF24")));
+    p.setPen(QColor(QStringLiteral("#64748B")));
+    p.drawText(QRectF(plot.right() + 5.0, plot.top() - 2.0, 60.0, 13.0), Qt::AlignLeft | Qt::AlignTop,
+               maxMs > 55.0 ? QStringLiteral("66.7ms") : QStringLiteral("50.0ms"));
+    p.drawText(QRectF(plot.right() + 5.0, plot.bottom() - 12.0, 60.0, 13.0), Qt::AlignLeft | Qt::AlignBottom,
+               QStringLiteral("0ms"));
+
+    if (m_samples.empty())
+        return;
+
+    const int n = static_cast<int>(m_samples.size());
+    const double stepX = plot.width() / static_cast<double>(std::max(1, kMaxSamples - 1));
+    const double startX = plot.right() - static_cast<double>(n - 1) * stepX;
+
+    QVector<QPointF> pts;
+    pts.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const double x = std::clamp(startX + static_cast<double>(i) * stepX, plot.left() + 1.0, plot.right() - 1.0);
+        const double y = yForMs(m_samples[static_cast<std::size_t>(i)]);
+        pts.append(QPointF(x, y));
+    }
+
+    p.save();
+    QPainterPath clipPath;
+    clipPath.addRoundedRect(plot.adjusted(1.0, 1.0, -1.0, -1.0), 5.0, 5.0);
+    p.setClipPath(clipPath);
+
+    if (pts.size() >= 2) {
+        QPainterPath fillPath;
+        fillPath.moveTo(pts.first().x(), plot.bottom());
+        fillPath.lineTo(pts.first());
+        for (int i = 1; i < pts.size(); ++i)
+            fillPath.lineTo(pts[i]);
+        fillPath.lineTo(pts.last().x(), plot.bottom());
+        fillPath.closeSubpath();
+
+        const QColor topTint = colorForMs(avgMs);
+        QLinearGradient fillGrad(0.0, plot.top(), 0.0, plot.bottom());
+        fillGrad.setColorAt(0.0, QColor(topTint.red(), topTint.green(), topTint.blue(), 86));
+        fillGrad.setColorAt(0.65, QColor(topTint.red(), topTint.green(), topTint.blue(), 34));
+        fillGrad.setColorAt(1.0, QColor(topTint.red(), topTint.green(), topTint.blue(), 4));
+        p.fillPath(fillPath, fillGrad);
+
+        for (int i = 1; i < pts.size(); ++i) {
+            const double v0 = m_samples[static_cast<std::size_t>(i - 1)];
+            const double v1 = m_samples[static_cast<std::size_t>(i)];
+            const QColor segCol = colorForMs(std::max(v0, v1));
+            QPen segPen(segCol, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            p.setPen(segPen);
+            p.drawLine(pts[i - 1], pts[i]);
+        }
+    }
+
+    const QPointF &lastPt = pts.last();
+    const QColor dotCol = colorForMs(curMs);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(dotCol.red(), dotCol.green(), dotCol.blue(), 75));
+    p.drawEllipse(lastPt, 5.5, 5.5);
+    p.setBrush(dotCol);
+    p.drawEllipse(lastPt, 2.8, 2.8);
+    p.restore();
+}
 
 // ---------------------------------------------------------------------------
 // RetroidStageWindow (DSI-1 Top Screen 1200x675 — Hero Showcase + 60Hz GL Game)
@@ -475,7 +769,7 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
     });
 
     m_telemetryTimer = new QTimer(this);
-    m_telemetryTimer->setInterval(1000);
+    m_telemetryTimer->setInterval(500);
     connect(m_telemetryTimer, &QTimer::timeout, this, &RetroidDeckWindow::updateTelemetryStrip);
 
     m_headerClockTimer = new QTimer(this);
@@ -486,6 +780,7 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
 
     buildUi();
     applyThemeAll();
+    applyTelemetryVisibility();
     qApp->installEventFilter(this);
 
     // Wire A73 LibretroHost -> Top & Bottom Zero-Copy OpenGL ES Canvases (0 extra memcpy across screens!)
@@ -506,8 +801,12 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
                 }
             },
             Qt::QueuedConnection);
-    connect(m_host, &LibretroHost::statsUpdated, this, [this](double fps, double) {
+    connect(m_host, &LibretroHost::frameTimesReady, this,
+            &RetroidDeckWindow::pushFrameTimeSamples,
+            Qt::QueuedConnection);
+    connect(m_host, &LibretroHost::statsUpdated, this, [this](double fps, double frameMs) {
         m_lastFps = fps;
+        m_lastFrameMs = frameMs;
     });
     connect(m_host, &LibretroHost::stateSaved, this, [this](int slot, const QString &) {
         if (m_stage) m_stage->showToast(QStringLiteral("💾 Saved State Slot %1").arg(slot + 1));
@@ -665,9 +964,9 @@ void RetroidDeckWindow::buildUi() {
     // Mode 1: Full-Bleed Nintendo DS Bottom Screen + Slide-Over Quick Menu
     m_rootStack->addWidget(createDsTouchPane());
 
-    // Solid-Black Backlight-Off Wake Shield
+    // Dark IPS Backlight-Off Wake Shield (backlight driven to 0/255 when active)
     m_sleepShield = new QWidget(this);
-    m_sleepShield->setStyleSheet(QStringLiteral("background-color: #000000;"));
+    m_sleepShield->setStyleSheet(QStringLiteral("background-color: #0B1120;"));
     auto *shLay = new QVBoxLayout(m_sleepShield);
     auto *shLbl = new QLabel(QStringLiteral("Tap to wake"), m_sleepShield);
     shLbl->setAlignment(Qt::AlignCenter);
@@ -913,17 +1212,41 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
         m_lib->setConfig(m_cfg);
     });
 
+    m_perfModeCombo = new QComboBox(pane);
+    m_perfModeCombo->addItems({
+        performanceModeLabel(PerformanceMode::Auto),
+        performanceModeLabel(PerformanceMode::Always),
+        performanceModeLabel(PerformanceMode::Balanced),
+    });
+    m_perfModeCombo->setCurrentIndex(static_cast<int>(parsePerformanceMode(m_cfg.performanceMode)));
+    duoshared::enableTouchCombo(m_perfModeCombo);
+    connect(m_perfModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const auto mode = static_cast<PerformanceMode>(std::clamp(idx, 0, 2));
+        m_cfg.performanceMode = performanceModeKey(mode);
+        m_cfg.useDuoGamemode = (mode != PerformanceMode::Balanced);
+        m_lib->setConfig(m_cfg);
+    });
+
+    m_showGraphCheck = new QCheckBox(QStringLiteral("Show Frame-Time Graph"), pane);
+    m_showGraphCheck->setChecked(m_cfg.showFrameTimeGraph);
+    connect(m_showGraphCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg.showFrameTimeGraph = on;
+        m_lib->setConfig(m_cfg);
+        applyTelemetryVisibility();
+    });
+
+    m_showMetricsCheck = new QCheckBox(QStringLiteral("Show Hardware Metrics"), pane);
+    m_showMetricsCheck->setChecked(m_cfg.showHardwareMetrics);
+    connect(m_showMetricsCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg.showHardwareMetrics = on;
+        m_lib->setConfig(m_cfg);
+        applyTelemetryVisibility();
+    });
+
     m_autoDimCheck = new QCheckBox(QStringLiteral("Auto-Sleep Screen"), pane);
     m_autoDimCheck->setChecked(m_cfg.autoDimBottomInGame);
     connect(m_autoDimCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_cfg.autoDimBottomInGame = on;
-        m_lib->setConfig(m_cfg);
-    });
-
-    m_gamemodeCheck = new QCheckBox(QStringLiteral("Performance Mode"), pane);
-    m_gamemodeCheck->setChecked(m_cfg.useDuoGamemode);
-    connect(m_gamemodeCheck, &QCheckBox::toggled, this, [this](bool on) {
-        m_cfg.useDuoGamemode = on;
         m_lib->setConfig(m_cfg);
     });
 
@@ -945,15 +1268,15 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     m_extraRootEdit = new QLineEdit(pane);
     m_extraRootEdit->setPlaceholderText(QStringLiteral("Extra ROM folder"));
     m_extraRootEdit->setText(m_cfg.extraRomRoots.join(QStringLiteral(", ")));
-    m_extraRootEdit->setFixedHeight(36);
+    m_extraRootEdit->setFixedHeight(34);
 
     m_raUserEdit = new QLineEdit(pane);
     m_raUserEdit->setPlaceholderText(QStringLiteral("RetroAchievements user"));
     m_raUserEdit->setText(m_cfg.raUsername);
-    m_raUserEdit->setFixedHeight(36);
+    m_raUserEdit->setFixedHeight(34);
 
     auto *savePathsBtn = new QPushButton(QStringLiteral("Save && Rescan"), pane);
-    savePathsBtn->setFixedHeight(36);
+    savePathsBtn->setFixedHeight(34);
     connect(savePathsBtn, &QPushButton::clicked, this, [this]() {
         m_cfg.extraRomRoots.clear();
         for (const QString &tok : m_extraRootEdit->text().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
@@ -970,7 +1293,7 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
 
     auto *syncSavesBtn = new QPushButton(QStringLiteral("Backup Saves"), pane);
     syncSavesBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    syncSavesBtn->setFixedHeight(36);
+    syncSavesBtn->setFixedHeight(34);
     connect(syncSavesBtn, &QPushButton::clicked, this, [this]() {
         if (QFileInfo::exists(QStringLiteral("/usr/local/bin/duo-backup"))) {
             QProcess::startDetached(QStringLiteral("/usr/local/bin/duo-backup"), {QStringLiteral("backup")});
@@ -982,7 +1305,7 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     });
 
     m_aboutBtn = new QPushButton(QStringLiteral("About DuoRetroid"), pane);
-    m_aboutBtn->setFixedHeight(36);
+    m_aboutBtn->setFixedHeight(34);
     connect(m_aboutBtn, &QPushButton::clicked, this, &RetroidDeckWindow::showAboutDialog);
 
     m_settingsStatusLabel = new QLabel(pane);
@@ -996,16 +1319,24 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
 
     grid->addWidget(makeLbl(QStringLiteral("Shader")), 1, 0);
     grid->addWidget(m_shaderCombo, 1, 1);
-    grid->addWidget(m_autoDimCheck, 1, 2, 1, 2);
+    grid->addWidget(makeLbl(QStringLiteral("Performance")), 1, 2);
+    grid->addWidget(m_perfModeCombo, 1, 3);
 
-    grid->addWidget(m_gamemodeCheck, 2, 0, 1, 2);
-    grid->addWidget(m_rewindCheck, 2, 2, 1, 2);
+    grid->addWidget(m_showGraphCheck, 2, 0, 1, 2);
+    grid->addWidget(m_showMetricsCheck, 2, 2, 1, 2);
 
-    grid->addWidget(m_hapticsCheck, 3, 0, 1, 2);
-    grid->addWidget(m_raUserEdit, 3, 2, 1, 2);
+    auto *miscChecksRow = new QHBoxLayout();
+    miscChecksRow->setSpacing(12);
+    miscChecksRow->addWidget(m_autoDimCheck);
+    miscChecksRow->addWidget(m_rewindCheck);
+    miscChecksRow->addWidget(m_hapticsCheck);
+    miscChecksRow->addStretch(1);
+    grid->addLayout(miscChecksRow, 3, 0, 1, 4);
 
     grid->addWidget(makeLbl(QStringLiteral("ROM Folder")), 4, 0);
-    grid->addWidget(m_extraRootEdit, 4, 1, 1, 3);
+    grid->addWidget(m_extraRootEdit, 4, 1);
+    grid->addWidget(makeLbl(QStringLiteral("RetroAchv")), 4, 2);
+    grid->addWidget(m_raUserEdit, 4, 3);
 
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
@@ -1102,22 +1433,22 @@ void RetroidDeckWindow::showAboutDialog() {
 
 QWidget *RetroidDeckWindow::createCompanionPodPane() {
     auto *pane = new QWidget(this);
-    pane->setStyleSheet(QStringLiteral("QPushButton { min-height: 32px; padding: 3px 8px; } QSlider { min-height: 26px; }"));
+    pane->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 2px 8px; } QSlider { min-height: 24px; }"));
     auto *lay = new QVBoxLayout(pane);
     lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(6);
+    lay->setSpacing(4);
 
-    // Compact Header: Game title + Live Telemetry + Dim Deck + Exit
+    // Compact Header: Game title + Status subtitle + Dim Deck + Exit (52px)
     auto *hdrCard = new QFrame(pane);
     hdrCard->setObjectName(QStringLiteral("CardFrame"));
-    hdrCard->setFixedHeight(68);
+    hdrCard->setFixedHeight(52);
     hdrCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *hLay = new QHBoxLayout(hdrCard);
-    hLay->setContentsMargins(12, 8, 12, 8);
+    hLay->setContentsMargins(10, 5, 10, 5);
     hLay->setSpacing(8);
 
     auto *titleCol = new QVBoxLayout();
-    titleCol->setSpacing(1);
+    titleCol->setSpacing(0);
     m_podTitleLabel = new QLabel(QStringLiteral("No Game"), hdrCard);
     m_podTitleLabel->setObjectName(QStringLiteral("PlayTitle"));
     m_podTelemetryLabel = new QLabel(QStringLiteral("--"), hdrCard);
@@ -1126,18 +1457,47 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     titleCol->addWidget(m_podTelemetryLabel);
 
     auto *dimBtn = new QPushButton(QStringLiteral("🌙 Dim"), hdrCard);
-    dimBtn->setFixedHeight(36);
+    dimBtn->setFixedHeight(34);
     connect(dimBtn, &QPushButton::clicked, this, [this]() { setDeckSleep(true); });
 
     auto *exitBtn = new QPushButton(QStringLiteral("Exit"), hdrCard);
     exitBtn->setObjectName(QStringLiteral("DangerButton"));
-    exitBtn->setFixedHeight(36);
+    exitBtn->setFixedHeight(34);
     connect(exitBtn, &QPushButton::clicked, this, &RetroidDeckWindow::stopActiveGame);
 
     hLay->addLayout(titleCol, 1);
     hLay->addWidget(dimBtn);
     hLay->addWidget(exitBtn);
     lay->addWidget(hdrCard);
+
+    // Live Horizontal Frame-Time Graph (ms) — 100px, toggleable in Settings
+    m_podFrameTimeGraph = new FrameTimeGraphWidget(pane);
+    m_podFrameTimeGraph->setFixedHeight(100);
+    lay->addWidget(m_podFrameTimeGraph);
+
+    // Compact Live Hardware Telemetry Badges (FPS, CPU, GPU, RAM) — 26px, toggleable in Settings
+    m_podMetricsRow = new QWidget(pane);
+    m_podMetricsRow->setFixedHeight(26);
+    auto *metLay = new QHBoxLayout(m_podMetricsRow);
+    metLay->setContentsMargins(0, 0, 0, 0);
+    metLay->setSpacing(6);
+    auto makeMetricPill = [this](const QString &initial, const QString &accentHex) {
+        auto *lbl = new QLabel(initial, m_podMetricsRow);
+        lbl->setAlignment(Qt::AlignCenter);
+        lbl->setStyleSheet(QStringLiteral(
+            "background: rgba(15,23,42,0.75); color: %1; border: 1px solid rgba(148,163,184,0.22);"
+            "border-radius: 7px; padding: 2px 8px; font-size: 11px; font-weight: 700;").arg(accentHex));
+        return lbl;
+    };
+    m_metricFpsLbl = makeMetricPill(QStringLiteral("FPS --"), QStringLiteral("#4ADE80"));
+    m_metricCpuLbl = makeMetricPill(QStringLiteral("CPU --°C · -- MHz"), QStringLiteral("#67E8F9"));
+    m_metricGpuLbl = makeMetricPill(QStringLiteral("GPU -- MHz · --°C"), QStringLiteral("#C084FC"));
+    m_metricRamLbl = makeMetricPill(QStringLiteral("RAM --/-- GB"), QStringLiteral("#FBBF24"));
+    metLay->addWidget(m_metricFpsLbl, 1);
+    metLay->addWidget(m_metricCpuLbl, 2);
+    metLay->addWidget(m_metricGpuLbl, 2);
+    metLay->addWidget(m_metricRamLbl, 2);
+    lay->addWidget(m_podMetricsRow);
 
     // Save-State Mode Strip + 6-Slot Visual Save-State Grid (3x2)
     auto *modeRow = new QHBoxLayout();
@@ -1147,10 +1507,10 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     m_podSaveModeBtn = new QPushButton(QStringLiteral("Save"), pane);
     m_podSaveModeBtn->setCheckable(true);
     m_podSaveModeBtn->setChecked(true);
-    m_podSaveModeBtn->setFixedHeight(32);
+    m_podSaveModeBtn->setFixedHeight(28);
     m_podLoadModeBtn = new QPushButton(QStringLiteral("Load"), pane);
     m_podLoadModeBtn->setCheckable(true);
-    m_podLoadModeBtn->setFixedHeight(32);
+    m_podLoadModeBtn->setFixedHeight(28);
     connect(m_podSaveModeBtn, &QPushButton::clicked, this, [this]() {
         m_podSaveMode = true;
         m_podSaveModeBtn->setChecked(true);
@@ -1167,12 +1527,12 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     lay->addLayout(modeRow);
 
     auto *slotsGrid = new QGridLayout();
-    slotsGrid->setHorizontalSpacing(8);
-    slotsGrid->setVerticalSpacing(8);
+    slotsGrid->setHorizontalSpacing(6);
+    slotsGrid->setVerticalSpacing(6);
     for (int i = 0; i < 6; ++i) {
         auto *btn = new QPushButton(QStringLiteral("Slot %1\nEmpty").arg(i + 1), pane);
-        btn->setFixedHeight(86);
-        btn->setIconSize(QSize(104, 68));
+        btn->setFixedHeight(62);
+        btn->setIconSize(QSize(78, 48));
         connect(btn, &QPushButton::clicked, this, [this, i]() {
             m_selectedSlot = i;
             if (m_retroArchIpcActive) {
@@ -1197,11 +1557,12 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     }
     lay->addLayout(slotsGrid, 1);
 
-    // Tactical Controls Row
+    // Tactical Controls Row (32px)
     auto *ctrlRow = new QHBoxLayout();
     ctrlRow->setSpacing(6);
     m_podPauseBtn = new QPushButton(QStringLiteral("⏸ Pause"), pane);
     m_podPauseBtn->setCheckable(true);
+    m_podPauseBtn->setFixedHeight(32);
     connect(m_podPauseBtn, &QPushButton::toggled, this, [this](bool p) {
         if (m_retroArchIpcActive)
             sendRetroArchCmd(QByteArrayLiteral("PAUSE_TOGGLE"));
@@ -1212,6 +1573,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
 
     m_podFfBtn = new QPushButton(QStringLiteral("⏩ FF %1×").arg(m_cfg.fastForwardRate), pane);
     m_podFfBtn->setCheckable(true);
+    m_podFfBtn->setFixedHeight(32);
     connect(m_podFfBtn, &QPushButton::toggled, this, [this](bool on) {
         if (m_retroArchIpcActive)
             sendRetroArchCmd(QByteArrayLiteral("FAST_FORWARD"));
@@ -1221,6 +1583,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     });
 
     m_podRewindBtn = new QPushButton(QStringLiteral("⏪ Rewind"), pane);
+    m_podRewindBtn->setFixedHeight(32);
     connect(m_podRewindBtn, &QPushButton::pressed, this, [this]() {
         if (m_retroArchIpcActive) sendRetroArchCmd(QByteArrayLiteral("REWIND"));
         else m_host->setRewinding(true);
@@ -1230,6 +1593,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     });
 
     m_podShaderBtn = new QPushButton(QStringLiteral("🎨 %1").arg(shaderPresetLabel(m_activeShader)), pane);
+    m_podShaderBtn->setFixedHeight(32);
     connect(m_podShaderBtn, &QPushButton::clicked, this, [this]() {
         if (m_retroArchIpcActive)
             sendRetroArchCmd(QByteArrayLiteral("SHADER_NEXT"));
@@ -1238,6 +1602,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     });
 
     auto *resetBtn = new QPushButton(QStringLiteral("↻ Reset"), pane);
+    resetBtn->setFixedHeight(32);
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
         if (m_retroArchIpcActive)
             sendRetroArchCmd(QByteArrayLiteral("RESET"));
@@ -1253,7 +1618,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     ctrlRow->addWidget(resetBtn);
     lay->addLayout(ctrlRow);
 
-    // Compact Brightness & Volume Row
+    // Compact Brightness & Volume Row (28px)
     auto *slRow = new QHBoxLayout();
     slRow->setSpacing(8);
     auto *bLbl = new QLabel(QStringLiteral("☀ Top"), pane);
@@ -1286,6 +1651,33 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
 
+    // Narrow non-intrusive NDS toolbar strip (28px): keeps 1:1 capacitive stylus bottom screen 100% unobstructed!
+    m_dsToolbar = new QWidget(m_dsContainer);
+    m_dsToolbar->setFixedHeight(28);
+    m_dsToolbar->setStyleSheet(QStringLiteral(
+        "QWidget { background: #101624; border-bottom: 1px solid #1E293B; }"
+        "QPushButton { min-height: 22px; padding: 1px 10px; font-size: 11px; font-weight: 700; border-radius: 6px; }"));
+    auto *tbLay = new QHBoxLayout(m_dsToolbar);
+    tbLay->setContentsMargins(8, 2, 8, 2);
+    tbLay->setSpacing(6);
+
+    m_dsToolbarStatsLbl = new QLabel(QStringLiteral("NDS Touch"), m_dsToolbar);
+    m_dsToolbarStatsLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px; font-weight: 700; border: none; background: transparent;"));
+
+    m_dsPerfToggleBtn = new QPushButton(QStringLiteral("📊 Perf"), m_dsToolbar);
+    m_dsPerfToggleBtn->setCheckable(true);
+    m_dsPerfToggleBtn->setFixedHeight(22);
+    connect(m_dsPerfToggleBtn, &QPushButton::clicked, this, &RetroidDeckWindow::toggleDsPerfDrawer);
+
+    m_dsMenuBtn = new QPushButton(QStringLiteral("☰ Menu"), m_dsToolbar);
+    m_dsMenuBtn->setFixedHeight(22);
+    connect(m_dsMenuBtn, &QPushButton::clicked, this, &RetroidDeckWindow::toggleDsQuickOverlay);
+
+    tbLay->addWidget(m_dsToolbarStatsLbl, 1);
+    tbLay->addWidget(m_dsPerfToggleBtn);
+    tbLay->addWidget(m_dsMenuBtn);
+    lay->addWidget(m_dsToolbar);
+
     m_dsBottomCanvas = new RetroGlCanvas(m_dsContainer);
     m_dsBottomCanvas->setSlice(CanvasSlice::BottomHalf);
     m_dsBottomCanvas->setEnableTouchPointer(true);
@@ -1293,7 +1685,35 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     connect(m_dsBottomCanvas, &RetroGlCanvas::cornerQuickMenuRequested, this, &RetroidDeckWindow::toggleDsQuickOverlay);
     lay->addWidget(m_dsBottomCanvas, 1);
 
-    // Floating Quick Menu Overlay (triggered via Select+Start or top-right corner double-tap)
+    // Lightweight 1-tap Performance Drawer (live Frame-Time Graph + HW metrics, does NOT pause gameplay!)
+    m_dsPerfDrawer = new QFrame(m_dsContainer);
+    m_dsPerfDrawer->setObjectName(QStringLiteral("DsPerfDrawer"));
+    m_dsPerfDrawer->setStyleSheet(QStringLiteral(
+        "QFrame#DsPerfDrawer { background: rgba(11,17,32,0.95); border: 1px solid #22D3EE; border-radius: 12px; }"));
+    auto *pLay = new QVBoxLayout(m_dsPerfDrawer);
+    pLay->setContentsMargins(10, 8, 10, 8);
+    pLay->setSpacing(6);
+
+    auto *pHdr = new QHBoxLayout();
+    m_dsDrawerMetricsLbl = new QLabel(QStringLiteral("FPS -- · CPU --°C · GPU -- MHz · RAM --/-- GB"), m_dsPerfDrawer);
+    m_dsDrawerMetricsLbl->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 11px; font-weight: 700; border: none; background: transparent;"));
+    auto *hidePerfBtn = new QPushButton(QStringLiteral("✕ Hide"), m_dsPerfDrawer);
+    hidePerfBtn->setFixedHeight(24);
+    hidePerfBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 22px; padding: 1px 10px; font-size: 11px; }"));
+    connect(hidePerfBtn, &QPushButton::clicked, this, [this]() {
+        if (m_dsPerfDrawer) m_dsPerfDrawer->hide();
+        if (m_dsPerfToggleBtn) m_dsPerfToggleBtn->setChecked(false);
+    });
+    pHdr->addWidget(m_dsDrawerMetricsLbl, 1);
+    pHdr->addWidget(hidePerfBtn);
+    pLay->addLayout(pHdr);
+
+    m_dsFrameTimeGraph = new FrameTimeGraphWidget(m_dsPerfDrawer);
+    m_dsFrameTimeGraph->setFixedHeight(112);
+    pLay->addWidget(m_dsFrameTimeGraph);
+    m_dsPerfDrawer->hide();
+
+    // Floating Quick Menu Overlay (triggered via Select+Start, Menu button, or top-right corner double-tap)
     m_dsQuickOverlay = new QFrame(m_dsContainer);
     m_dsQuickOverlay->setObjectName(QStringLiteral("DsQuickOverlay"));
     m_dsQuickOverlay->setStyleSheet(QStringLiteral(
@@ -1383,6 +1803,295 @@ void RetroidDeckWindow::applyThemeAll() {
     }
     if (m_dsBottomCanvas)
         m_dsBottomCanvas->setBackgroundColor(canvasBgForTheme(m_cfg.colorTheme));
+    if (m_podFrameTimeGraph)
+        m_podFrameTimeGraph->setThemeMode(mode);
+    if (m_dsFrameTimeGraph)
+        m_dsFrameTimeGraph->setThemeMode(mode);
+}
+
+void RetroidDeckWindow::applyTelemetryVisibility() {
+    if (m_podFrameTimeGraph)
+        m_podFrameTimeGraph->setVisible(m_cfg.showFrameTimeGraph);
+    if (m_podMetricsRow)
+        m_podMetricsRow->setVisible(m_cfg.showHardwareMetrics);
+    if (m_dsFrameTimeGraph)
+        m_dsFrameTimeGraph->setVisible(m_cfg.showFrameTimeGraph);
+    if (m_dsDrawerMetricsLbl)
+        m_dsDrawerMetricsLbl->setVisible(m_cfg.showHardwareMetrics);
+    if (m_dsPerfToggleBtn)
+        m_dsPerfToggleBtn->setVisible(m_cfg.showFrameTimeGraph || m_cfg.showHardwareMetrics);
+    if (!m_cfg.showFrameTimeGraph && !m_cfg.showHardwareMetrics && m_dsPerfDrawer && m_dsPerfDrawer->isVisible()) {
+        m_dsPerfDrawer->hide();
+        if (m_dsPerfToggleBtn)
+            m_dsPerfToggleBtn->setChecked(false);
+    }
+}
+
+void RetroidDeckWindow::pushFrameTimeSamples(const QVector<double> &samplesMs) {
+    if (samplesMs.isEmpty())
+        return;
+    if (m_podFrameTimeGraph)
+        m_podFrameTimeGraph->pushSamples(samplesMs);
+    if (m_dsFrameTimeGraph)
+        m_dsFrameTimeGraph->pushSamples(samplesMs);
+    m_lastFrameMs = samplesMs.last();
+    if (m_lastFrameMs > 0.1)
+        m_lastFps = 1000.0 / m_lastFrameMs;
+}
+
+bool RetroidDeckWindow::acquireGamemodeForSystem(const QString &systemId) {
+    const PerformanceMode mode = parsePerformanceMode(m_cfg.performanceMode);
+    if (!shouldActivateGamemode(mode, systemId))
+        return false;
+    if (!m_gamemodeActive) {
+        m_gamemodeActive = true;
+        if (m_gamemodeHook)
+            m_gamemodeHook(true);
+        else
+            invokeGamemodeCtl(true);
+    }
+    return true;
+}
+
+void RetroidDeckWindow::releaseGamemode() {
+    if (!m_gamemodeActive)
+        return;
+    m_gamemodeActive = false;
+    if (m_gamemodeHook)
+        m_gamemodeHook(false);
+    else
+        invokeGamemodeCtl(false);
+}
+
+void RetroidDeckWindow::resetMangoHudReader() {
+    m_mangohudCsvPath.clear();
+    m_mangohudReadOffset = 0;
+    m_mangohudFpsCol = 0;
+    m_mangohudFtCol = 1;
+    m_mangohudHeaderParsed = false;
+}
+
+QVector<double> RetroidDeckWindow::ingestMangoHudCsv(const QString &dirOrFilePath, qint64 minEpochSec) {
+    QVector<double> out;
+    if (dirOrFilePath.isEmpty())
+        return out;
+
+    QString csvPath;
+    const QFileInfo fi(dirOrFilePath);
+    if (fi.exists() && fi.isFile()) {
+        csvPath = fi.absoluteFilePath();
+    } else {
+        const QDir dir = fi.isDir() ? QDir(dirOrFilePath) : fi.dir();
+        if (!dir.exists())
+            return out;
+        const QFileInfoList csvs = dir.entryInfoList({QStringLiteral("*.csv")}, QDir::Files, QDir::Time);
+        for (const QFileInfo &ci : csvs) {
+            if (ci.fileName().endsWith(QLatin1String("_summary.csv"), Qt::CaseInsensitive))
+                continue;
+            if (minEpochSec > 0 && ci.lastModified().toSecsSinceEpoch() + 5 < minEpochSec)
+                continue;
+            csvPath = ci.absoluteFilePath();
+            break;
+        }
+    }
+
+    if (csvPath.isEmpty() || !QFileInfo::exists(csvPath))
+        return out;
+
+    if (m_mangohudCsvPath != csvPath) {
+        resetMangoHudReader();
+        m_mangohudCsvPath = csvPath;
+    }
+
+    QFile mf(csvPath);
+    if (!mf.open(QIODevice::ReadOnly))
+        return out;
+
+    const qint64 sz = mf.size();
+    if (sz < m_mangohudReadOffset) {
+        m_mangohudReadOffset = 0;
+        m_mangohudHeaderParsed = false;
+    }
+
+    if (!m_mangohudHeaderParsed) {
+        bool sawNumericData = false;
+        for (int h = 0; h < 8 && !mf.atEnd(); ++h) {
+            const QByteArray hLine = mf.readLine().trimmed();
+            if (hLine.isEmpty())
+                continue;
+            const QByteArray low = hLine.toLower();
+            if (low.contains("fps") && (low.contains("frametime") || low.contains("frame_timing") || low.contains(","))) {
+                const QList<QByteArray> cols = low.split(',');
+                int fpsIdx = -1;
+                int ftIdx = -1;
+                for (int ci = 0; ci < cols.size(); ++ci) {
+                    const QByteArray key = cols[ci].trimmed();
+                    if (key == "fps")
+                        fpsIdx = ci;
+                    else if (key == "frametime" || key == "frametime_ms" || key == "frame_timing")
+                        ftIdx = ci;
+                }
+                if (fpsIdx >= 0 || ftIdx >= 0) {
+                    m_mangohudFpsCol = fpsIdx;
+                    m_mangohudFtCol = ftIdx;
+                    m_mangohudHeaderParsed = true;
+                    break;
+                }
+            } else if (h == 0) {
+                bool ok = false;
+                const QList<QByteArray> cols = hLine.split(',');
+                if (!cols.isEmpty() && cols[0].trimmed().toDouble(&ok) > 0.0 && ok) {
+                    sawNumericData = true;
+                    break;
+                }
+            }
+        }
+        if (sawNumericData) {
+            mf.seek(0);
+            m_mangohudHeaderParsed = true;
+        }
+        if (!m_mangohudHeaderParsed) {
+            m_mangohudReadOffset = 0;
+        } else {
+            if (sz > mf.pos() + 8192) {
+                mf.seek(sz - 8192);
+                mf.readLine();
+            }
+            m_mangohudReadOffset = mf.pos();
+        }
+    } else if (m_mangohudReadOffset > 0 && m_mangohudReadOffset <= sz) {
+        mf.seek(m_mangohudReadOffset);
+    }
+
+    const QByteArray chunk = m_mangohudHeaderParsed ? mf.read(16384) : QByteArray();
+    if (!chunk.isEmpty()) {
+        const int lastNl = chunk.lastIndexOf('\n');
+        const QByteArray complete = (lastNl >= 0) ? chunk.left(lastNl) : chunk;
+        if (lastNl >= 0)
+            m_mangohudReadOffset += lastNl + 1;
+        else
+            m_mangohudReadOffset += chunk.size();
+
+        const QList<QByteArray> lines = complete.split('\n');
+        for (const QByteArray &rawLn : lines) {
+            const QByteArray ln = rawLn.trimmed();
+            if (ln.isEmpty() || ln.startsWith("fps") || ln.startsWith("os,"))
+                continue;
+            const QList<QByteArray> cols = ln.split(',');
+            double sampleFps = 0.0;
+            double sampleFt = 0.0;
+            if (m_mangohudFpsCol >= 0 && m_mangohudFpsCol < cols.size()) {
+                bool ok = false;
+                const double v = cols[m_mangohudFpsCol].trimmed().toDouble(&ok);
+                if (ok && v > 0.1)
+                    sampleFps = v;
+            }
+            if (m_mangohudFtCol >= 0 && m_mangohudFtCol < cols.size()) {
+                bool ok = false;
+                const double v = cols[m_mangohudFtCol].trimmed().toDouble(&ok);
+                if (ok && v > 0.1)
+                    sampleFt = v;
+            }
+            if (sampleFt <= 0.1 && sampleFps > 0.1)
+                sampleFt = 1000.0 / sampleFps;
+            if (sampleFps <= 0.1 && sampleFt > 0.1)
+                sampleFps = 1000.0 / sampleFt;
+            if (sampleFt > 0.1) {
+                out.append(sampleFt);
+                m_lastFrameMs = sampleFt;
+                m_lastFps = sampleFps;
+            }
+        }
+    }
+
+    if (!out.isEmpty())
+        pushFrameTimeSamples(out);
+    return out;
+}
+
+StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString &emuBin,
+                                                                  const QStringList &emuArgs,
+                                                                  const RomEntry &rom,
+                                                                  const SystemSpec &sys,
+                                                                  const RetroidConfig &cfg,
+                                                                  bool gamemodeOwned,
+                                                                  const QString &mangohudDir,
+                                                                  const QString &tasksetBin,
+                                                                  const QString &uclampsetBin,
+                                                                  const QString &mangohudBin,
+                                                                  const QProcessEnvironment &baseEnv) {
+    Q_UNUSED(rom);
+    StandaloneLaunchPlan plan;
+    plan.env = baseEnv;
+    plan.mangohudDir = mangohudDir;
+
+    auto setIfMissing = [&](const QString &key, const QString &val) {
+        if (!plan.env.contains(key) || plan.env.value(key).trimmed().isEmpty())
+            plan.env.insert(key, val);
+    };
+
+    // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (respecting explicit user overrides)
+    setIfMissing(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD"), QStringLiteral("true"));
+    setIfMissing(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
+    setIfMissing(QStringLiteral("mesa_glthread"), QStringLiteral("true"));
+    setIfMissing(QStringLiteral("MESA_GLTHREAD"), QStringLiteral("true"));
+    setIfMissing(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
+
+    const QString cacheBase = !plan.env.value(QStringLiteral("XDG_CACHE_HOME")).trimmed().isEmpty()
+                                  ? plan.env.value(QStringLiteral("XDG_CACHE_HOME")).trimmed()
+                                  : (QDir::homePath() + QStringLiteral("/.cache"));
+    const QString shaderDir = cacheBase + QStringLiteral("/duostack/duoretroid/mesa_shaders/") +
+                              (sys.id.isEmpty() ? QStringLiteral("common") : sys.id);
+    QDir().mkpath(shaderDir);
+    setIfMissing(QStringLiteral("MESA_SHADER_CACHE_DIR"), shaderDir);
+
+    const QString turnipIcd = QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json");
+    if (QFileInfo::exists(turnipIcd))
+        setIfMissing(QStringLiteral("VK_ICD_FILENAMES"), turnipIcd);
+
+    // Coordinate RAII gamemode ownership with standalone wrappers (PPSSPPSDL / azahar / retroarch)
+    if (gamemodeOwned)
+        plan.env.insert(QStringLiteral("DUORETROID_GAMEMODE_OWNED"), QStringLiteral("1"));
+    else
+        plan.env.remove(QStringLiteral("DUORETROID_GAMEMODE_OWNED"));
+
+    // MangoHud v0.7.x invisible CSV logging (NEVER use no_display which disables autostart_log!)
+    const bool enableMango = !mangohudDir.isEmpty() && (cfg.showFrameTimeGraph || cfg.showHardwareMetrics);
+    if (enableMango) {
+        QDir().mkpath(mangohudDir);
+        setIfMissing(QStringLiteral("MANGOHUD"), QStringLiteral("1"));
+        setIfMissing(QStringLiteral("MANGOHUD_DLSYM"), QStringLiteral("1"));
+        const QString mhCfg = QStringLiteral(
+            "alpha=0,background_alpha=0,fps_only,log_interval=250,autostart_log=2,output_folder=%1")
+            .arg(mangohudDir);
+        setIfMissing(QStringLiteral("MANGOHUD_CONFIG"), mhCfg);
+    }
+
+    QStringList chain;
+    chain.append(emuBin);
+    chain.append(emuArgs);
+
+    if (enableMango && !mangohudBin.isEmpty())
+        chain.prepend(mangohudBin);
+
+    if (!uclampsetBin.isEmpty()) {
+        chain.prepend(QStringLiteral("--"));
+        chain.prepend(QStringLiteral("640"));
+        chain.prepend(QStringLiteral("-m"));
+        chain.prepend(uclampsetBin);
+    }
+
+    if (!tasksetBin.isEmpty()) {
+        chain.prepend(QStringLiteral("4-7"));
+        chain.prepend(QStringLiteral("-c"));
+        chain.prepend(tasksetBin);
+    }
+
+    if (!chain.isEmpty()) {
+        plan.program = chain.takeFirst();
+        plan.args = chain;
+    }
+    return plan;
 }
 
 void RetroidDeckWindow::rebuildSystemChips() {
@@ -1629,12 +2338,18 @@ void RetroidDeckWindow::launchRom(const RomEntry &rom, const QString &explicitCo
 
 void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
+    m_activeSystemIdPlaying = sys.id;
     m_activeShader = parseShaderPreset(rom.shaderOverride.isEmpty() ? sys.defaultShader : rom.shaderOverride);
     m_dsSwapped = false;
     m_retroArchIpcActive = false;
+    m_mangohudDir.clear();
+    resetMangoHudReader();
+    if (m_podFrameTimeGraph) m_podFrameTimeGraph->clearSamples();
+    if (m_dsFrameTimeGraph) m_dsFrameTimeGraph->clearSamples();
+    m_lastFps = 0.0;
+    m_lastFrameMs = 0.0;
 
-    if (m_cfg.useDuoGamemode)
-        toggleGamemodeHelper(true);
+    acquireGamemodeForSystem(sys.id);
 
     m_host->setRewindEnabled(m_cfg.rewindEnabled);
     m_host->setAudioVolume(m_cfg.audioVolume);
@@ -1643,8 +2358,7 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     if (!m_host->loadGame(corePath, rom, sys, RetroidLibrary::biosDir(), RetroidLibrary::savesDir(), err)) {
         // Automatic fallback: if core required 3D HW render (OpenGL/Vulkan), hand off to RetroArch Turnip Vulkan 1.3!
         const bool needsHw = m_host->requestedHwRender();
-        if (m_cfg.useDuoGamemode)
-            toggleGamemodeHelper(false);
+        releaseGamemode();
         if (needsHw && !QStandardPaths::findExecutable(QStringLiteral("retroarch")).isEmpty()) {
             launchRetroArchVulkan(corePath, rom, sys);
             return;
@@ -1657,6 +2371,7 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     m_sessionTimer.start();
     if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid gameplay active"));
     m_telemetryTimer->start();
+    applyTelemetryVisibility();
 
     m_header->setTabVisible(TabPlaying, true);
     m_header->setActiveTab(TabPlaying);
@@ -1672,6 +2387,7 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     }
     refreshCompanionSlots();
     readTopScreenBrightness();
+    updateTelemetryStrip();
 
     if (m_stage) {
         m_stage->showGameStage(m_host->isDualScreenGame(), m_dsSwapped, m_activeShader);
@@ -1680,6 +2396,8 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     if (m_host->isDualScreenGame()) {
         m_dsBottomCanvas->setShaderPreset(m_activeShader);
         m_dsBottomCanvas->setSlice(CanvasSlice::BottomHalf);
+        if (m_dsPerfDrawer) m_dsPerfDrawer->hide();
+        if (m_dsPerfToggleBtn) m_dsPerfToggleBtn->setChecked(false);
         m_rootStack->setCurrentIndex(1);
     } else {
         m_rootStack->setCurrentIndex(0);
@@ -1704,6 +2422,37 @@ void RetroidDeckWindow::selectRetroArchSlot(int slot) {
     }
 }
 
+QString RetroidDeckWindow::buildRetroArchAppendConfig(const QString &videoDriver,
+                                                      bool rewindEnabled,
+                                                      const QString &biosDir,
+                                                      const QString &coreOptDir,
+                                                      const QString &saveDir,
+                                                      const QString &stateDir) {
+    return QStringLiteral(
+        "video_driver = \"%1\"\n"
+        "audio_driver = \"pulse\"\n"
+        "menu_driver = \"ozone\"\n"
+        "video_fullscreen = \"true\"\n"
+        "video_windowed_fullscreen = \"true\"\n"
+        "video_fullscreen_x = \"1200\"\n"
+        "video_fullscreen_y = \"675\"\n"
+        "video_max_swapchain_images = \"2\"\n"
+        "vulkan_gpu_index = \"0\"\n"
+        "video_vsync = \"true\"\n"
+        "network_cmd_enable = \"true\"\n"
+        "network_cmd_port = \"55355\"\n"
+        "savestate_auto_index = \"false\"\n"
+        "state_slot = \"0\"\n"
+        "rewind_enable = \"%2\"\n"
+        "system_directory = \"%3\"\n"
+        "rgui_config_directory = \"%4\"\n"
+        "savefile_directory = \"%5\"\n"
+        "savestate_directory = \"%6\"\n")
+        .arg(videoDriver,
+             rewindEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+             biosDir, coreOptDir, saveDir, stateDir);
+}
+
 void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const RomEntry &rom, const SystemSpec &sys) {
     const QString raBin = QStandardPaths::findExecutable(QStringLiteral("retroarch"));
     if (raBin.isEmpty()) {
@@ -1711,7 +2460,7 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
         return;
     }
 
-    // Generate clean Turnip Vulkan 1.3 + UDP Companion Pod config under ~/.config/duostack/duoretroid/
+    // Generate clean Turnip Vulkan 1.3 + DSI-1 native 1200x675 swapchain + UDP Companion Pod --appendconfig
     const QString raCfgPath = RetroidLibrary::configDir() + QStringLiteral("/retroarch_vulkan.cfg");
     const QString saveDir = RetroidLibrary::savesDir() + QLatin1Char('/') + sys.id;
     const QString stateDir = RetroidLibrary::statesDir() + QLatin1Char('/') + sys.id;
@@ -1726,42 +2475,44 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
 
     QSaveFile cf(raCfgPath);
     if (cf.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        const QString cfgText = QStringLiteral(
-            "video_driver = \"%1\"\n"
-            "audio_driver = \"pulse\"\n"
-            "menu_driver = \"ozone\"\n"
-            "video_fullscreen = \"true\"\n"
-            "video_vsync = \"true\"\n"
-            "network_cmd_enable = \"true\"\n"
-            "network_cmd_port = \"55355\"\n"
-            "savestate_auto_index = \"false\"\n"
-            "state_slot = \"0\"\n"
-            "rewind_enable = \"%2\"\n"
-            "system_directory = \"%3\"\n"
-            "rgui_config_directory = \"%4\"\n"
-            "savefile_directory = \"%5\"\n"
-            "savestate_directory = \"%6\"\n")
-            .arg(videoDriver,
-                 m_cfg.rewindEnabled ? QStringLiteral("true") : QStringLiteral("false"),
-                 RetroidLibrary::biosDir(), raCoreOptDir, saveDir, stateDir);
+        const QString cfgText = buildRetroArchAppendConfig(
+            videoDriver, m_cfg.rewindEnabled, RetroidLibrary::biosDir(), raCoreOptDir, saveDir, stateDir);
         cf.write(cfgText.toUtf8());
         cf.commit();
     }
 
     m_activeRomId = rom.id;
+    m_activeSystemIdPlaying = sys.id;
     m_retroArchIpcActive = true;
     m_raCurrentSlot = 0;
     m_sessionTimer.start();
+    m_standaloneLaunchEpochSec = QDateTime::currentSecsSinceEpoch();
+    if (m_podFrameTimeGraph) m_podFrameTimeGraph->clearSamples();
+    if (m_dsFrameTimeGraph) m_dsFrameTimeGraph->clearSamples();
+    resetMangoHudReader();
+    m_lastFps = 0.0;
+    m_lastFrameMs = 0.0;
+
+    const bool gmOwned = acquireGamemodeForSystem(sys.id);
+
+    const QString runtimeDir = !qEnvironmentVariableIsEmpty("XDG_RUNTIME_DIR")
+                                   ? qEnvironmentVariable("XDG_RUNTIME_DIR")
+                                   : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    m_mangohudDir = runtimeDir + QStringLiteral("/duoretroid-mangohud");
+
+    const QStringList raArgs = {QStringLiteral("--appendconfig"), raCfgPath, QStringLiteral("-L"), corePath, rom.filePath};
+    const StandaloneLaunchPlan plan = buildStandaloneLaunchPlan(
+        raBin, raArgs, rom, sys, m_cfg, gmOwned, m_mangohudDir,
+        QStandardPaths::findExecutable(QStringLiteral("taskset")),
+        QStandardPaths::findExecutable(QStringLiteral("uclampset")),
+        QStandardPaths::findExecutable(QStringLiteral("mangohud")));
+
     if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid gameplay active"));
     m_telemetryTimer->start();
+    applyTelemetryVisibility();
 
     auto *proc = new QProcess(this);
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
-    env.insert(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
-    if (QFileInfo::exists(QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json")))
-        env.insert(QStringLiteral("VK_ICD_FILENAMES"), QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json"));
-    proc->setProcessEnvironment(env);
+    proc->setProcessEnvironment(plan.env);
     m_standaloneProc = proc;
     connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
         if (m_standaloneProc == proc)
@@ -1770,14 +2521,6 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
         proc->deleteLater();
         stopActiveGame();
     });
-
-    const QString gm = QStandardPaths::findExecutable(QStringLiteral("duo-gamemode"));
-    QString program = raBin;
-    QStringList args = {QStringLiteral("--config"), raCfgPath, QStringLiteral("-L"), corePath, rom.filePath};
-    if (m_cfg.useDuoGamemode && !gm.isEmpty()) {
-        args.prepend(program);
-        program = gm;
-    }
 
     m_header->setTabVisible(TabPlaying, true);
     m_header->setActiveTab(TabPlaying);
@@ -1794,20 +2537,51 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
     }
     refreshCompanionSlots();
     readTopScreenBrightness();
+    updateTelemetryStrip();
     if (!sys.dualScreen)
         resetInGameIdleTimer();
 
-    proc->start(program, args);
+    proc->start(plan.program, plan.args);
 }
 
 void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
+    m_activeSystemIdPlaying = sys.id;
     m_retroArchIpcActive = false;
     m_sessionTimer.start();
+    m_standaloneLaunchEpochSec = QDateTime::currentSecsSinceEpoch();
+    if (m_podFrameTimeGraph) m_podFrameTimeGraph->clearSamples();
+    if (m_dsFrameTimeGraph) m_dsFrameTimeGraph->clearSamples();
+    resetMangoHudReader();
+    m_lastFps = 0.0;
+    m_lastFrameMs = 0.0;
+
+    const bool gmOwned = acquireGamemodeForSystem(sys.id);
+
+    const QString runtimeDir = !qEnvironmentVariableIsEmpty("XDG_RUNTIME_DIR")
+                                   ? qEnvironmentVariable("XDG_RUNTIME_DIR")
+                                   : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    m_mangohudDir = runtimeDir + QStringLiteral("/duoretroid-mangohud");
+
+    QStringList emuArgs;
+    const QString base = QFileInfo(emuBin).fileName().toLower();
+    if (base.contains(QLatin1String("dolphin")))
+        emuArgs = {QStringLiteral("-e"), rom.filePath};
+    else
+        emuArgs = {rom.filePath};
+
+    const StandaloneLaunchPlan plan = buildStandaloneLaunchPlan(
+        emuBin, emuArgs, rom, sys, m_cfg, gmOwned, m_mangohudDir,
+        QStandardPaths::findExecutable(QStringLiteral("taskset")),
+        QStandardPaths::findExecutable(QStringLiteral("uclampset")),
+        QStandardPaths::findExecutable(QStringLiteral("mangohud")));
+
     if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid gameplay active"));
     m_telemetryTimer->start();
+    applyTelemetryVisibility();
 
     auto *proc = new QProcess(this);
+    proc->setProcessEnvironment(plan.env);
     m_standaloneProc = proc;
     connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
         if (m_standaloneProc == proc)
@@ -1816,29 +2590,16 @@ void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const Ro
         stopActiveGame();
     });
 
-    const QString gm = QStandardPaths::findExecutable(QStringLiteral("duo-gamemode"));
-    QString program = emuBin;
-    QStringList args;
-    const QString base = QFileInfo(emuBin).fileName().toLower();
-    if (base.contains(QLatin1String("dolphin")))
-        args = {QStringLiteral("-e"), rom.filePath};
-    else
-        args = {rom.filePath};
-
-    if (m_cfg.useDuoGamemode && !gm.isEmpty()) {
-        args.prepend(program);
-        program = gm;
-    }
-
     m_header->setTabVisible(TabPlaying, true);
     m_header->setActiveTab(TabPlaying);
     m_tabStack->setCurrentIndex(TabPlaying);
     m_rootStack->setCurrentIndex(0);
     m_podTitleLabel->setText(rom.title);
+    updateTelemetryStrip();
     if (!sys.dualScreen)
         resetInGameIdleTimer();
 
-    proc->start(program, args);
+    proc->start(plan.program, plan.args);
 }
 
 void RetroidDeckWindow::stopActiveGame() {
@@ -1864,17 +2625,21 @@ void RetroidDeckWindow::stopActiveGame() {
         m_standaloneProc = nullptr;
     }
     m_retroArchIpcActive = false;
-    if ((hadHost || hadStandalone) && m_cfg.useDuoGamemode)
-        toggleGamemodeHelper(false);
+    releaseGamemode();
+    m_mangohudDir.clear();
+    resetMangoHudReader();
 
     if (!m_activeRomId.isEmpty() && m_sessionTimer.isValid()) {
         m_lib->recordPlaySession(m_activeRomId, std::max<qint64>(1, m_sessionTimer.elapsed() / 1000));
         m_sessionTimer.invalidate();
     }
     m_activeRomId.clear();
+    m_activeSystemIdPlaying.clear();
 
     if (m_inhibitor) m_inhibitor->setInhibited(false);
     if (m_dsQuickOverlay) m_dsQuickOverlay->hide();
+    if (m_dsPerfDrawer) m_dsPerfDrawer->hide();
+    if (m_dsPerfToggleBtn) m_dsPerfToggleBtn->setChecked(false);
     if (m_stage && m_stage->gameCanvas()) m_stage->gameCanvas()->clearFrame();
     if (m_dsBottomCanvas) m_dsBottomCanvas->clearFrame();
 
@@ -1918,20 +2683,51 @@ void RetroidDeckWindow::resetInGameIdleTimer() {
     }
 }
 
+void RetroidDeckWindow::positionDsOverlays() {
+    if (m_dsQuickOverlay && m_dsQuickOverlay->isVisible()) {
+        const int ow = std::max(360, width() - 96);
+        const int oh = std::min(276, std::max(220, height() - 96));
+        m_dsQuickOverlay->setGeometry(QRect((width() - ow) / 2, (height() - oh) / 2, ow, oh));
+    }
+    if (m_dsPerfDrawer && m_dsPerfDrawer->isVisible()) {
+        const int dw = std::min(740, std::max(340, width() - 28));
+        const int dh = m_cfg.showFrameTimeGraph ? 164 : 52;
+        const int topY = m_dsToolbar ? (m_dsToolbar->height() + 6) : 34;
+        m_dsPerfDrawer->setGeometry(QRect((width() - dw) / 2, topY, dw, dh));
+    }
+}
+
 void RetroidDeckWindow::toggleDsQuickOverlay() {
     if (!m_dsQuickOverlay)
         return;
     const bool show = !m_dsQuickOverlay->isVisible();
     m_host->setPaused(show);
     if (show) {
-        const int ow = std::max(360, width() - 96);
-        const int oh = std::min(276, std::max(220, height() - 96));
-        m_dsQuickOverlay->setGeometry(QRect((width() - ow) / 2, (height() - oh) / 2, ow, oh));
-        m_dsQuickOverlay->raise();
+        if (m_dsPerfDrawer) m_dsPerfDrawer->hide();
+        if (m_dsPerfToggleBtn) m_dsPerfToggleBtn->setChecked(false);
         m_dsQuickOverlay->show();
+        positionDsOverlays();
+        m_dsQuickOverlay->raise();
     } else {
         m_dsQuickOverlay->hide();
     }
+}
+
+void RetroidDeckWindow::toggleDsPerfDrawer() {
+    if (!m_dsPerfDrawer)
+        return;
+    const bool show = !m_dsPerfDrawer->isVisible();
+    if (show) {
+        applyTelemetryVisibility();
+        updateTelemetryStrip();
+        m_dsPerfDrawer->show();
+        positionDsOverlays();
+        m_dsPerfDrawer->raise();
+    } else {
+        m_dsPerfDrawer->hide();
+    }
+    if (m_dsPerfToggleBtn)
+        m_dsPerfToggleBtn->setChecked(show);
 }
 
 void RetroidDeckWindow::cycleActiveShader() {
@@ -2006,22 +2802,69 @@ void RetroidDeckWindow::writeTopScreenBrightness(int percent) {
 }
 
 void RetroidDeckWindow::updateTelemetryStrip() {
-    if (!m_podTelemetryLabel)
-        return;
-    const int tCpu = readThermalMilliC("/sys/class/thermal/thermal_zone3/temp") / 1000;
-    const int gpuMhz = readGpuMhz();
-    if (m_retroArchIpcActive) {
-        m_podTelemetryLabel->setText(QStringLiteral("Active · CPU %1°C · GPU %2 MHz")
-                                         .arg(tCpu)
-                                         .arg(gpuMhz));
-        return;
+    // Poll MangoHud v0.7.x timestamped CSV when running standalone emulators (PPSSPP / Azahar / RetroArch)
+    if (!m_mangohudDir.isEmpty() && m_standaloneProc && m_standaloneProc->state() != QProcess::NotRunning) {
+        ingestMangoHudCsv(m_mangohudDir, m_standaloneLaunchEpochSec);
     }
+
+    const int cpuTempC = readCpuTempC();
+    const int cpuMhz = readCpuA73Mhz();
+    const int gpuMhz = readGpuMhz();
+    const int gpuTempC = readGpuTempC();
+    int ramUsedMb = 0, ramTotalMb = 0;
+    readRamUsedTotalMb(ramUsedMb, ramTotalMb);
+
     const HostFrameStats st = m_host ? m_host->latestStats() : HostFrameStats{};
-    const double fps = (st.fps > 0.1) ? st.fps : m_lastFps;
-    m_podTelemetryLabel->setText(QStringLiteral("%1 fps · CPU %2°C · GPU %3 MHz")
-                                     .arg(fps, 0, 'f', 1)
-                                     .arg(tCpu)
-                                     .arg(gpuMhz));
+    const bool embedded = m_host && m_host->isRunning();
+    const double fps = embedded
+                           ? ((st.fps > 0.1) ? st.fps : m_lastFps)
+                           : m_lastFps;
+    const double frameMs = embedded
+                               ? ((st.avgFrameMs > 0.1) ? st.avgFrameMs : m_lastFrameMs)
+                               : m_lastFrameMs;
+
+    const QString boostTag = m_gamemodeActive ? QStringLiteral("Boost 950/2016") : QStringLiteral("Balanced");
+    if (m_podTelemetryLabel) {
+        if (embedded) {
+            m_podTelemetryLabel->setText(QStringLiteral("%1 · %2 · core %3 ms")
+                                             .arg(m_host->coreName(), boostTag)
+                                             .arg(st.coreExecMs, 0, 'f', 2));
+        } else if (m_retroArchIpcActive) {
+            m_podTelemetryLabel->setText(QStringLiteral("RetroArch Vulkan · %1").arg(boostTag));
+        } else {
+            m_podTelemetryLabel->setText(QStringLiteral("Standalone · %1").arg(boostTag));
+        }
+    }
+
+    const QString fpsTxt = (fps > 0.1)
+                               ? QStringLiteral("FPS %1 (%2ms)").arg(fps, 0, 'f', 1).arg(frameMs > 0.1 ? frameMs : (1000.0 / fps), 0, 'f', 1)
+                               : QStringLiteral("FPS --");
+    const QString cpuTxt = (cpuMhz > 0)
+                               ? QStringLiteral("CPU %1°C · %2 MHz").arg(cpuTempC).arg(cpuMhz)
+                               : QStringLiteral("CPU %1°C").arg(cpuTempC);
+    const QString gpuTxt = (gpuTempC > 0)
+                               ? QStringLiteral("GPU %1 MHz · %2°C").arg(gpuMhz).arg(gpuTempC)
+                               : QStringLiteral("GPU %1 MHz").arg(gpuMhz);
+    const QString ramTxt = (ramTotalMb > 0)
+                               ? QStringLiteral("RAM %1/%2 GB")
+                                     .arg(static_cast<double>(ramUsedMb) / 1024.0, 0, 'f', 1)
+                                     .arg(static_cast<double>(ramTotalMb) / 1024.0, 0, 'f', 1)
+                               : QStringLiteral("RAM --");
+
+    if (m_metricFpsLbl) m_metricFpsLbl->setText(fpsTxt);
+    if (m_metricCpuLbl) m_metricCpuLbl->setText(cpuTxt);
+    if (m_metricGpuLbl) m_metricGpuLbl->setText(gpuTxt);
+    if (m_metricRamLbl) m_metricRamLbl->setText(ramTxt);
+
+    const QString combinedLine = QStringLiteral("%1  ·  %2  ·  %3  ·  %4").arg(fpsTxt, cpuTxt, gpuTxt, ramTxt);
+    if (m_dsDrawerMetricsLbl)
+        m_dsDrawerMetricsLbl->setText(combinedLine);
+    if (m_dsToolbarStatsLbl) {
+        if (m_cfg.showHardwareMetrics)
+            m_dsToolbarStatsLbl->setText(QStringLiteral("%1 · CPU %2°C · GPU %3 MHz").arg(fpsTxt).arg(cpuTempC).arg(gpuMhz));
+        else
+            m_dsToolbarStatsLbl->setText(QStringLiteral("NDS Touch"));
+    }
 }
 
 void RetroidDeckWindow::updateHeaderTelemetry() {
@@ -2047,11 +2890,7 @@ void RetroidDeckWindow::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     if (m_sleepShield && m_sleepShield->isVisible())
         m_sleepShield->setGeometry(rect());
-    if (m_dsQuickOverlay && m_dsQuickOverlay->isVisible()) {
-        const int ow = std::max(360, width() - 96);
-        const int oh = std::min(276, std::max(220, height() - 96));
-        m_dsQuickOverlay->setGeometry(QRect((width() - ow) / 2, (height() - oh) / 2, ow, oh));
-    }
+    positionDsOverlays();
 }
 
 void RetroidDeckWindow::handleKeyInput(int qtKey, bool pressed) {

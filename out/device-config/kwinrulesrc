@@ -1,6 +1,6 @@
 [General]
-count=26
-rules=duo-maximize-all,desktop-skip-taskbar,duo-moonlight,duo-tsukimi-player,duofin-stage,duofin-deck,duo-guac-display,duo-guac-controls,duobooks-top,duobooks-bottom,duomanga-top,duomanga-bottom,duoread-top,duoread-bottom,duotube-top,duotube-bottom,duospot-top,duospot-bottom,duosetup-top,duosetup-bottom,duoretroid-top,duoretroid-bottom,retroarch-top,duosteam-top,duosteam-bottom,duosteam-game-top
+count=29
+rules=duo-maximize-all,desktop-skip-taskbar,duo-moonlight,duo-tsukimi-player,duofin-stage,duofin-deck,duo-guac-display,duo-guac-controls,duobooks-top,duobooks-bottom,duomanga-top,duomanga-bottom,duoread-top,duoread-bottom,duotube-top,duotube-bottom,duospot-top,duospot-bottom,duosetup-top,duosetup-bottom,duoretroid-top,duoretroid-bottom,retroarch-top,ppsspp-top,azahar-top,azahar-bottom,duosteam-top,duosteam-bottom,duosteam-game-top
 
 [desktop-skip-taskbar]
 Description=Keep the desktop out of the task list
@@ -359,17 +359,80 @@ wmclasscomplete=false
 wmclassmatch=1
 
 [retroarch-top]
-Description=RetroArch Vulkan on Top DSI-1
+Description=RetroArch Vulkan Borderless Fullscreen on Top DSI-1
 fullscreen=true
-fullscreenrule=2
+fullscreenrule=3
+maximizehoriz=false
+maximizehorizrule=3
+maximizevert=false
+maximizevertrule=3
+noborder=true
+noborderrule=3
+position=0,0
+positionrule=3
+screen=0
+screenrule=3
+types=1
+wmclass=(?i)retroarch
+wmclasscomplete=false
+wmclassmatch=3
+
+[ppsspp-top]
+Description=PPSSPP Standalone Borderless Fullscreen on Top DSI-1
+fullscreen=true
+fullscreenrule=3
+maximizehoriz=false
+maximizehorizrule=3
+maximizevert=false
+maximizevertrule=3
+noborder=true
+noborderrule=3
+position=0,0
+positionrule=3
+screen=0
+screenrule=3
+types=1
+wmclass=(?i)ppsspp
+wmclasscomplete=false
+wmclassmatch=3
+
+[azahar-top]
+Description=Azahar 3DS Primary Screen Borderless Fullscreen on Top DSI-1
+fullscreen=true
+fullscreenrule=3
+maximizehoriz=false
+maximizehorizrule=3
+maximizevert=false
+maximizevertrule=3
+noborder=true
+noborderrule=3
+position=0,0
+positionrule=3
+screen=0
+screenrule=3
+types=1
+wmclass=(?i)azahar
+wmclasscomplete=false
+wmclassmatch=3
+
+[azahar-bottom]
+Description=Azahar 3DS Secondary Touch Screen on Bottom DP-1
+fullscreen=false
+fullscreenrule=3
+maximizehoriz=true
+maximizehorizrule=3
+maximizevert=true
+maximizevertrule=3
 noborder=true
 noborderrule=2
-screen=0
-screenrule=2
+screen=1
+screenrule=3
+title=Secondary Window
+titlematch=2
 types=1
-wmclass=retroarch
+wmclass=(?i)azahar
 wmclasscomplete=false
-wmclassmatch=1
+wmclassmatch=3
 
 [duosteam-top]
 Description=DuoSteam Stage (Top 16:9)

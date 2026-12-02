@@ -90,11 +90,21 @@ bool applyUclampMin(uint32_t utilMin) {
     DuoSchedAttr attr{};
     attr.size = sizeof(attr);
     attr.sched_flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN;
-    attr.sched_util_min = utilMin; // 0..1024 (384 ~= 37.5% prevents A73 dipping to 300MHz between frames)
+    attr.sched_util_min = utilMin; // 0..1024 (640 ~= 62.5% locks A73 scheduler capacity high between frames)
     return ::syscall(SYS_sched_setattr, 0, &attr, 0u) == 0;
 #else
     (void)utilMin;
     return false;
+#endif
+}
+
+inline void cpuSpinYield() {
+#if defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause" ::: "memory");
+#else
+    std::this_thread::yield();
 #endif
 }
 
@@ -599,6 +609,8 @@ void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height
     if (!data || width == 0 || height == 0)
         return; // Dupe frame
 
+    const auto presentT0 = std::chrono::steady_clock::now();
+
     auto pkt = std::make_shared<FramePacket>();
     pkt->width = static_cast<int>(width);
     pkt->height = static_cast<int>(height);
@@ -612,6 +624,7 @@ void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height
     if (m_pixelFormat == RETRO_PIXEL_FORMAT_RGB565) {
         pkt->format = FramePixelFormat::Rgb565;
         const size_t rowBytes = static_cast<size_t>(width) * 2;
+        pkt->pitchBytes = static_cast<int>(rowBytes);
         pkt->pixels.resize(rowBytes * height);
         if (pitch == rowBytes) {
             std::memcpy(pkt->pixels.data(), src, rowBytes * height);
@@ -622,6 +635,7 @@ void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height
     } else if (m_pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
         pkt->format = FramePixelFormat::Xrgb8888;
         const size_t rowBytes = static_cast<size_t>(width) * 4;
+        pkt->pitchBytes = static_cast<int>(rowBytes);
         pkt->pixels.resize(rowBytes * height);
         if (pitch == rowBytes) {
             std::memcpy(pkt->pixels.data(), src, rowBytes * height);
@@ -632,6 +646,7 @@ void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height
     } else {
         // Legacy 0RGB1555 -> packed RGB565 (2 Bpp, fast bit-op)
         pkt->format = FramePixelFormat::Rgb565;
+        pkt->pitchBytes = static_cast<int>(width) * 2;
         pkt->pixels.resize(static_cast<size_t>(width) * height * 2);
         auto *dst16 = reinterpret_cast<uint16_t *>(pkt->pixels.data());
         for (unsigned y = 0; y < height; ++y) {
@@ -653,6 +668,11 @@ void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height
     }
 
     Q_EMIT framePacketReady(std::move(pkt));
+
+    const double presentMs = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - presentT0)
+                                 .count();
+    m_lastPresentMs.store(presentMs, std::memory_order_relaxed);
 }
 
 void LibretroHost::pushAudioFrames(const int16_t *stereoFrames, size_t frames) {
@@ -888,6 +908,118 @@ bool LibretroHost::extractRomFromZipIfNeeded(const QString &zipPath, const QStri
     return false;
 }
 
+void LibretroHost::applySm6125CoreDefaults(QHash<QByteArray, QByteArray> &vars,
+                                           const SystemSpec &sys,
+                                           const RomEntry &rom,
+                                           const QString &corePath) {
+    const QString baseCore = QFileInfo(corePath).baseName().toLower();
+    const QString sysId = sys.id.trimmed().toLower();
+
+    // 8/16-bit lightweight defaults
+    if (sysId == QLatin1String("gb") || sysId == QLatin1String("gbc") || baseCore.contains(QLatin1String("gambatte"))) {
+        vars.insert("gambatte_gb_bootloader", "enabled");
+        vars.insert("gambatte_gb_hwmode", "Auto");
+        vars.insert("gambatte_gb_colorization", "auto");
+        vars.insert("gambatte_gbc_color_correction", "GBC only");
+        vars.insert("gambatte_gbc_color_correction_mode", "accurate");
+        vars.insert("gambatte_mix_frames", "lcd_ghosting_fast");
+        vars.insert("gambatte_audio_resampler", "sinc");
+    }
+    if (sysId == QLatin1String("gba") || baseCore.contains(QLatin1String("mgba"))) {
+        vars.insert("mgba_use_bios", "ON");
+        vars.insert("mgba_skip_bios", "OFF");
+        vars.insert("mgba_idle_optimization", "Remove Known");
+        vars.insert("mgba_frameskip", "0");
+    }
+    if (sysId == QLatin1String("snes") || baseCore.contains(QLatin1String("snes9x"))) {
+        vars.insert("snes9x_frameskip", "disabled");
+        vars.insert("snes9x_overclock_cycles", "disabled");
+        vars.insert("snes9x_reduce_sprite_flicker", "disabled");
+    }
+    if (sysId == QLatin1String("megadrive") || baseCore.contains(QLatin1String("genesis_plus_gx"))) {
+        vars.insert("genesis_plus_gx_render", "single field");
+        vars.insert("genesis_plus_gx_audio_filter", "low-pass");
+        vars.insert("genesis_plus_gx_frameskip", "disabled");
+    }
+    if (sysId == QLatin1String("nes") || baseCore.contains(QLatin1String("nestopia"))) {
+        vars.insert("nestopia_nospritelimit", "disabled");
+        vars.insert("nestopia_favored_system", "auto");
+        vars.insert("nestopia_blargg_ntsc_filter", "disabled");
+    }
+
+    // PlayStation 1 (ARM64 dynarec, threaded SPU/renderer, 1x native default for locked 60 FPS)
+    if (sysId == QLatin1String("psx") || baseCore.contains(QLatin1String("pcsx_rearmed")) ||
+        baseCore.contains(QLatin1String("swanstation"))) {
+        vars.insert("pcsx_rearmed_drc", "enabled");
+        vars.insert("pcsx_rearmed_spu_thread", "enabled");
+        vars.insert("pcsx_rearmed_neon_enhancement_enable", "disabled");
+        vars.insert("pcsx_rearmed_neon_interlace_enable", "disabled");
+        vars.insert("pcsx_rearmed_frameskip_type", "disabled");
+        vars.insert("pcsx_rearmed_show_bios_bootlogo", "disabled");
+        vars.insert("swanstation_CPU_ExecutionMode", "Recompiler");
+        vars.insert("swanstation_GPU_ResolutionScale", "1");
+        vars.insert("swanstation_GPU_ThreadedPresentation", "true");
+        vars.insert("duckstation_CPU.ExecutionMode", "Recompiler");
+        vars.insert("duckstation_GPU.ResolutionScale", "1");
+        vars.insert("duckstation_GPU.UseThread", "true");
+    }
+
+    // Sega Dreamcast (Flycast: threaded renderer, per-triangle sorting, 640x480, mipmapping off)
+    if (sysId == QLatin1String("dc") || baseCore.contains(QLatin1String("flycast"))) {
+        vars.insert("reicast_threaded_rendering", "enabled");
+        vars.insert("reicast_alpha_sorting", "per-triangle (normal)");
+        vars.insert("reicast_internal_resolution", "640x480");
+        vars.insert("reicast_mipmapping", "disabled");
+        vars.insert("reicast_frame_skipping", "disabled");
+    }
+
+    // Nintendo 64 (Mupen64Plus-Next: ARM64 dynarec, GLideN64, threaded renderer, 4:3 640x480)
+    if (sysId == QLatin1String("n64") || baseCore.contains(QLatin1String("mupen64plus"))) {
+        vars.insert("mupen64plus-cpucore", "dynamic_recompiler");
+        vars.insert("mupen64plus-rdp-plugin", "gliden64");
+        vars.insert("mupen64plus-EnableLODEmulation", "False");
+        vars.insert("mupen64plus-ThreadedRenderer", "True");
+        vars.insert("mupen64plus-43screensize", "640x480");
+        vars.insert("mupen64plus-aspect", "4:3");
+    }
+
+    // PlayStation Portable (libretro PPSSPP fallback: Turnip Vulkan, ARM64 JIT, fastmem, 2x 960x544)
+    if (sysId == QLatin1String("psp") || baseCore.contains(QLatin1String("ppsspp"))) {
+        vars.insert("ppsspp_backend", "vulkan");
+        vars.insert("ppsspp_cpu_core", "jit");
+        vars.insert("ppsspp_fast_memory", "enabled");
+        vars.insert("ppsspp_internal_resolution", "960x544");
+        vars.insert("ppsspp_separate_io_thread", "enabled");
+        vars.insert("ppsspp_auto_frameskip", "disabled");
+    }
+
+    // Nintendo DS / DSi (vertical top/bottom split, touch mode, JIT + threaded software renderer)
+    if (sys.dualScreen || sysId == QLatin1String("nds") || sysId == QLatin1String("dsi") ||
+        baseCore.contains(QLatin1String("melonds"))) {
+        const bool isDsiRom = rom.fileName.endsWith(QLatin1String(".dsi"), Qt::CaseInsensitive) ||
+                              sysId == QLatin1String("dsi");
+        const bool isMelonDsDs = baseCore.contains(QLatin1String("melondsds"));
+        vars.insert("melonds_screen_layout", "Top/Bottom");
+        vars.insert("melonds_screen_layout1", "top-bottom");
+        vars.insert("melonds_touch_mode", isMelonDsDs ? "auto" : "Touch");
+        vars.insert("melonds_jit_enable", "enabled");
+        vars.insert("melonds_jit_branch_optimisations", "enabled");
+        vars.insert("melonds_jit_literal_optimisations", "enabled");
+        vars.insert("melonds_jit_fast_memory", "enabled");
+        vars.insert("melonds_jit_block_size", "32");
+        vars.insert("melonds_threaded_renderer", "enabled");
+        vars.insert("melonds_render_mode", "software");
+        vars.insert("melonds_sysfile_mode", "native");
+        vars.insert("melonds_firmware_nds_path", "firmware.bin");
+        vars.insert("melonds_boot_mode", "direct");
+        vars.insert("melonds_boot_directly", "enabled");
+        vars.insert("melonds_console_mode", isDsiRom ? "dsi" : "ds");
+        vars.insert("melonds_audio_interpolation", isMelonDsDs ? "linear" : "Linear");
+        vars.insert("desmume_screens_layout", "top/bottom");
+        vars.insert("desmume_pointer_type", "touch");
+    }
+}
+
 bool LibretroHost::loadGame(const QString &corePath,
                             const RomEntry &rom,
                             const SystemSpec &sys,
@@ -948,45 +1080,8 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_coreVars.clear();
     m_pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
 
-    // Optimal SM6125 defaults for priority retro cores
-    if (sys.id == QLatin1String("gb") || sys.id == QLatin1String("gbc")) {
-        m_coreVars.insert("gambatte_gb_bootloader", "enabled");
-        m_coreVars.insert("gambatte_gb_hwmode", "Auto");
-        m_coreVars.insert("gambatte_gb_colorization", "auto");
-        m_coreVars.insert("gambatte_gbc_color_correction", "GBC only");
-        m_coreVars.insert("gambatte_gbc_color_correction_mode", "accurate");
-        m_coreVars.insert("gambatte_mix_frames", "lcd_ghosting_fast");
-        m_coreVars.insert("gambatte_audio_resampler", "sinc");
-    } else if (sys.id == QLatin1String("gba")) {
-        m_coreVars.insert("mgba_use_bios", "ON");
-        m_coreVars.insert("mgba_skip_bios", "OFF");
-        m_coreVars.insert("mgba_idle_optimization", "Remove Known");
-        m_coreVars.insert("mgba_frameskip", "0");
-    }
-
-    // Optimal SM6125 defaults for DS/DSi cores (vertical top/bottom split, touch mode, JIT & threaded 3D!)
-    if (sys.dualScreen) {
-        const bool isDsiRom = rom.fileName.endsWith(QLatin1String(".dsi"), Qt::CaseInsensitive);
-        const bool isMelonDsDs = QFileInfo(corePath).baseName().contains(QLatin1String("melondsds"), Qt::CaseInsensitive);
-        m_coreVars.insert("melonds_screen_layout", "Top/Bottom");
-        m_coreVars.insert("melonds_screen_layout1", "top-bottom");
-        m_coreVars.insert("melonds_touch_mode", isMelonDsDs ? "auto" : "Touch");
-        m_coreVars.insert("melonds_jit_enable", "enabled");
-        m_coreVars.insert("melonds_jit_branch_optimisations", "enabled");
-        m_coreVars.insert("melonds_jit_literal_optimisations", "enabled");
-        m_coreVars.insert("melonds_jit_fast_memory", "enabled");
-        m_coreVars.insert("melonds_jit_block_size", "32");
-        m_coreVars.insert("melonds_threaded_renderer", "enabled");
-        m_coreVars.insert("melonds_render_mode", "software");
-        m_coreVars.insert("melonds_sysfile_mode", "native");
-        m_coreVars.insert("melonds_firmware_nds_path", "firmware.bin");
-        m_coreVars.insert("melonds_boot_mode", "direct");
-        m_coreVars.insert("melonds_boot_directly", "enabled");
-        m_coreVars.insert("melonds_console_mode", isDsiRom ? "dsi" : "ds");
-        m_coreVars.insert("melonds_audio_interpolation", isMelonDsDs ? "linear" : "Linear");
-        m_coreVars.insert("desmume_screens_layout", "top/bottom");
-        m_coreVars.insert("desmume_pointer_type", "touch");
-    }
+    // Optimal SM6125 defaults for all supported retro cores
+    applySm6125CoreDefaults(m_coreVars, sys, rom, corePath);
 
     s_active = this;
     m_retroSetEnvironment(&LibretroHost::cbEnvironment);
@@ -1100,6 +1195,11 @@ void LibretroHost::unloadGame() {
         std::lock_guard<std::mutex> lk(m_frameMtx);
         m_latestPacket.reset();
     }
+    {
+        std::lock_guard<std::mutex> lk(m_statsMtx);
+        m_stats = HostFrameStats{};
+    }
+    m_lastPresentMs.store(0.0, std::memory_order_relaxed);
     m_rewindRing.clear();
     m_rewindTotalBytes = 0;
     m_romDataBuf.clear();
@@ -1316,7 +1416,7 @@ HostFrameStats LibretroHost::latestStats() const {
 
 void LibretroHost::emuThreadLoop() {
     const bool pinned = pinCurrentThreadToA73();
-    const bool clamped = applyUclampMin(384);
+    const bool clamped = applyUclampMin(640);
 
     auto nowNs = []() -> int64_t {
         struct timespec ts{};
@@ -1326,11 +1426,22 @@ void LibretroHost::emuThreadLoop() {
 
     const double fpsTarget = std::clamp(m_targetFps, 15.0, 120.0);
     const int64_t stepNs = static_cast<int64_t>(std::llround(1e9 / fpsTarget));
+    // Wake ~320 us early from clock_nanosleep and spin-yield the tail (<0.35 ms) for sub-0.1 ms pacing jitter!
+    constexpr int64_t kSpinTailNs = 320000LL;
+    constexpr size_t kRollingWindow = 200;
+
     int64_t nextFrameNs = nowNs() + stepNs;
+    auto lastFrameSteady = std::chrono::steady_clock::now();
+    bool hasLastFrame = false;
 
     int64_t statStartNs = nowNs();
     std::vector<double> runSamples;
     runSamples.reserve(64);
+    std::vector<double> presentSamples;
+    presentSamples.reserve(64);
+    QVector<double> batchFrameTimesMs;
+    batchFrameTimesMs.reserve(32);
+    std::deque<double> rollingFrameTimesMs;
     int statFrames = 0;
 
     while (!m_emuStop.load(std::memory_order_acquire)) {
@@ -1347,6 +1458,7 @@ void LibretroHost::emuThreadLoop() {
                 m_pendingCmdDone = true;
                 m_cmdCv.notify_all();
                 nextFrameNs = nowNs() + stepNs;
+                hasLastFrame = false;
             }
         }
 
@@ -1359,8 +1471,11 @@ void LibretroHost::emuThreadLoop() {
             });
             nextFrameNs = nowNs() + stepNs;
             statStartNs = nowNs();
+            hasLastFrame = false;
             statFrames = 0;
             runSamples.clear();
+            presentSamples.clear();
+            batchFrameTimesMs.clear();
             continue;
         }
 
@@ -1368,7 +1483,7 @@ void LibretroHost::emuThreadLoop() {
         const int steps = ff ? m_fastForwardRate.load(std::memory_order_relaxed) : 1;
 
         for (int s = 0; s < steps && !m_emuStop.load(std::memory_order_acquire); ++s) {
-            const int64_t r0 = nowNs();
+            const auto runT0 = std::chrono::steady_clock::now();
 
             if (m_rewinding.load(std::memory_order_relaxed) && m_retroUnserialize && !m_rewindRing.empty()) {
                 const QByteArray snap = m_rewindRing.back();
@@ -1407,20 +1522,28 @@ void LibretroHost::emuThreadLoop() {
                 }
             }
 
-            const double runMs = static_cast<double>(nowNs() - r0) * 1e-6;
+            const auto runT1 = std::chrono::steady_clock::now();
+            const double runMs = std::chrono::duration<double, std::milli>(runT1 - runT0).count();
             runSamples.push_back(runMs);
+            presentSamples.push_back(m_lastPresentMs.load(std::memory_order_relaxed));
             m_frameCount.fetch_add(1, std::memory_order_relaxed);
             ++statFrames;
         }
 
-        // Exact sub-millisecond hrtimer pacing (eliminates QTimer 4ms beat-frequency judder!)
+        // Exact sub-millisecond hrtimer pacing (clock_nanosleep + <0.35 ms busy-spin tail!)
         if (!ff) {
             const int64_t now = nowNs();
             if (nextFrameNs > now) {
-                struct timespec ts{};
-                ts.tv_sec = static_cast<time_t>(nextFrameNs / 1000000000LL);
-                ts.tv_nsec = static_cast<long>(nextFrameNs % 1000000000LL);
-                ::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+                if (nextFrameNs - now > kSpinTailNs + 100000LL) {
+                    const int64_t wakeNs = nextFrameNs - kSpinTailNs;
+                    struct timespec ts{};
+                    ts.tv_sec = static_cast<time_t>(wakeNs / 1000000000LL);
+                    ts.tv_nsec = static_cast<long>(wakeNs % 1000000000LL);
+                    ::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+                }
+                while (!m_emuStop.load(std::memory_order_acquire) && nowNs() < nextFrameNs) {
+                    cpuSpinYield();
+                }
                 nextFrameNs += stepNs;
             } else {
                 // If we fell behind by > 2 frames, resync cleanly to avoid burst catch-up
@@ -1430,35 +1553,83 @@ void LibretroHost::emuThreadLoop() {
             nextFrameNs = nowNs() + stepNs;
         }
 
-        // Publish telemetry every ~500 ms
+        // Record true end-to-end frame delivery time with steady_clock on every real frame
+        const auto frameEndSteady = std::chrono::steady_clock::now();
+        if (hasLastFrame) {
+            const double ftMs = std::clamp(
+                std::chrono::duration<double, std::milli>(frameEndSteady - lastFrameSteady).count(),
+                0.5, 250.0);
+            batchFrameTimesMs.append(ftMs);
+            rollingFrameTimesMs.push_back(ftMs);
+            while (rollingFrameTimesMs.size() > kRollingWindow)
+                rollingFrameTimesMs.pop_front();
+        }
+        lastFrameSteady = frameEndSteady;
+        hasLastFrame = true;
+
+        // Publish telemetry every ~250 ms so the live Frame-Time Graph stays fluid at 4 Hz
         const int64_t now = nowNs();
-        if (now - statStartNs >= 500000000LL && statFrames > 0) {
+        if (now - statStartNs >= 250000000LL && statFrames > 0) {
             const double elapsedSec = static_cast<double>(now - statStartNs) * 1e-9;
             const double fps = static_cast<double>(statFrames) / std::max(0.001, elapsedSec);
+
             std::sort(runSamples.begin(), runSamples.end());
-            double sum = 0.0;
-            for (double v : runSamples) sum += v;
-            const double avgMs = sum / static_cast<double>(runSamples.size());
-            const double p95Ms = runSamples[static_cast<size_t>(runSamples.size() * 0.95)];
-            const double p99Ms = runSamples[static_cast<size_t>(runSamples.size() * 0.99)];
+            double runSum = 0.0;
+            for (double v : runSamples) runSum += v;
+            const double avgRunMs = runSum / static_cast<double>(runSamples.size());
+            const double p95RunMs = runSamples[static_cast<size_t>(runSamples.size() * 0.95)];
+            const double p99RunMs = runSamples[static_cast<size_t>(runSamples.size() * 0.99)];
+
+            double presSum = 0.0;
+            for (double v : presentSamples) presSum += v;
+            const double avgPresentMs = presentSamples.empty() ? 0.0 : (presSum / static_cast<double>(presentSamples.size()));
+
+            double avgFrameMs = (fps > 0.1) ? (1000.0 / fps) : 0.0;
+            double p99FrameMs = avgFrameMs;
+            QVector<double> rollingVec;
+            if (!rollingFrameTimesMs.empty()) {
+                rollingVec.reserve(static_cast<int>(rollingFrameTimesMs.size()));
+                double ftSum = 0.0;
+                for (double v : rollingFrameTimesMs) {
+                    rollingVec.append(v);
+                    ftSum += v;
+                }
+                avgFrameMs = ftSum / static_cast<double>(rollingFrameTimesMs.size());
+                QVector<double> sortedFt = rollingVec;
+                std::sort(sortedFt.begin(), sortedFt.end());
+                const int p99Idx = std::clamp(static_cast<int>(std::ceil(sortedFt.size() * 0.99)) - 1,
+                                              0, static_cast<int>(sortedFt.size()) - 1);
+                p99FrameMs = sortedFt.at(p99Idx);
+            }
 
             {
                 std::lock_guard<std::mutex> lk(m_statsMtx);
                 m_stats.fps = fps;
-                m_stats.avgRunMs = avgMs;
-                m_stats.p95RunMs = p95Ms;
-                m_stats.p99RunMs = p99Ms;
+                m_stats.avgFps = (avgFrameMs > 0.1) ? (1000.0 / avgFrameMs) : fps;
+                m_stats.avgFrameMs = avgFrameMs;
+                m_stats.p99FrameMs = p99FrameMs;
+                m_stats.coreExecMs = avgRunMs;
+                m_stats.presentMs = avgPresentMs;
+                m_stats.avgRunMs = avgRunMs;
+                m_stats.p95RunMs = p95RunMs;
+                m_stats.p99RunMs = p99RunMs;
                 m_stats.frames = m_frameCount.load(std::memory_order_relaxed);
                 m_stats.audioUnderruns = m_audioUnderruns.load(std::memory_order_relaxed);
                 m_stats.pinnedA73 = pinned;
                 m_stats.uclampApplied = clamped;
                 m_stats.rewindThrottled = m_rewindAutoThrottled;
+                m_stats.frameTimeSamplesMs = std::move(rollingVec);
             }
 
-            Q_EMIT statsUpdated(fps, avgMs);
+            if (!batchFrameTimesMs.isEmpty()) {
+                Q_EMIT frameTimesReady(batchFrameTimesMs);
+                batchFrameTimesMs.clear();
+            }
+            Q_EMIT statsUpdated(fps, avgFrameMs);
             statStartNs = now;
             statFrames = 0;
             runSamples.clear();
+            presentSamples.clear();
         }
     }
 }

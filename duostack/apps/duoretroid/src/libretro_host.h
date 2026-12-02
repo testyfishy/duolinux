@@ -25,6 +25,11 @@ namespace duoretroid {
 
 struct HostFrameStats {
     double fps = 0.0;
+    double avgFps = 0.0;
+    double avgFrameMs = 0.0;
+    double p99FrameMs = 0.0;
+    double coreExecMs = 0.0;
+    double presentMs = 0.0;
     double avgRunMs = 0.0;
     double p95RunMs = 0.0;
     double p99RunMs = 0.0;
@@ -33,6 +38,7 @@ struct HostFrameStats {
     bool pinnedA73 = false;
     bool uclampApplied = false;
     bool rewindThrottled = false;
+    QVector<double> frameTimeSamplesMs; // Rolling up to 200 real frame-to-frame ms samples
 };
 
 class LibretroHost : public QObject {
@@ -83,8 +89,15 @@ public:
     quint64 frameCount() const { return m_frameCount.load(std::memory_order_relaxed); }
     HostFrameStats latestStats() const;
 
+    // Populates proven non-destructive SM6125 core defaults before retro_init()
+    static void applySm6125CoreDefaults(QHash<QByteArray, QByteArray> &vars,
+                                        const SystemSpec &sys,
+                                        const RomEntry &rom,
+                                        const QString &corePath);
+
 Q_SIGNALS:
     void framePacketReady(std::shared_ptr<const duoretroid::FramePacket> packet);
+    void frameTimesReady(const QVector<double> &samplesMs);
     void statsUpdated(double fps, double frameMs);
     void coreMessage(const QString &msg);
     void stateSaved(int slot, const QString &thumbPath);
@@ -190,6 +203,7 @@ private:
 
     QTimer *m_sramTimer = nullptr;
     std::atomic<uint64_t> m_frameCount{0};
+    std::atomic<double> m_lastPresentMs{0.0};
 
     mutable std::mutex m_statsMtx;
     HostFrameStats m_stats;

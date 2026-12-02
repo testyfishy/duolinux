@@ -7,18 +7,67 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QSocketNotifier>
 #include <QStyleFactory>
 #include <QSurfaceFormat>
 #include <QTimer>
 
+#include <csignal>
 #include <cstdio>
+#if defined(__linux__)
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+#if defined(__linux__)
+int g_sigPipe[2] = {-1, -1};
+
+void posixShutdownSignalHandler(int) {
+    if (g_sigPipe[0] >= 0) {
+        const char b = 1;
+        const ssize_t ignored = ::write(g_sigPipe[0], &b, 1);
+        (void)ignored;
+    }
+}
+#endif
+
+void applySm6125GraphicsEnvDefaults() {
+    auto setIfUnset = [](const char *key, const QByteArray &val) {
+        if (qEnvironmentVariableIsEmpty(key))
+            qputenv(key, val);
+    };
+    setIfUnset("mesa_glthread", QByteArrayLiteral("true"));
+    setIfUnset("MESA_GLTHREAD", QByteArrayLiteral("true"));
+    setIfUnset("MESA_VK_ENABLE_SUBMIT_THREAD", QByteArrayLiteral("true"));
+    setIfUnset("TU_DEBUG", QByteArrayLiteral("noconform"));
+    setIfUnset("MESA_SHADER_CACHE_MAX_SIZE", QByteArrayLiteral("2G"));
+
+    const QString cacheBase = !qEnvironmentVariableIsEmpty("XDG_CACHE_HOME")
+                                  ? qEnvironmentVariable("XDG_CACHE_HOME")
+                                  : (QDir::homePath() + QStringLiteral("/.cache"));
+    const QString shaderDir = cacheBase + QStringLiteral("/duostack/duoretroid/mesa_shaders");
+    QDir().mkpath(shaderDir);
+    setIfUnset("MESA_SHADER_CACHE_DIR", shaderDir.toUtf8());
+
+    const QString turnipIcd = QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json");
+    if (QFileInfo::exists(turnipIcd))
+        setIfUnset("VK_ICD_FILENAMES", turnipIcd.toUtf8());
+}
+
+} // namespace
 
 int main(int argc, char *argv[]) {
     QElapsedTimer bootClock;
     bootClock.start();
+
+    // Inject proven SM6125 Freedreno GLES + Turnip Vulkan defaults BEFORE QApplication/EGL init
+    applySm6125GraphicsEnvDefaults();
 
     QSurfaceFormat glFmt;
     glFmt.setRenderableType(QSurfaceFormat::OpenGLES);
@@ -34,6 +83,21 @@ int main(int argc, char *argv[]) {
     QGuiApplication::setDesktopFileName(QStringLiteral("duoretroid"));
     QApplication app(argc, argv);
     fastTheme.restoreAfterQAppInit();
+
+#if defined(__linux__)
+    QSocketNotifier *sigNotifier = nullptr;
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_sigPipe) == 0) {
+        std::signal(SIGINT, posixShutdownSignalHandler);
+        std::signal(SIGTERM, posixShutdownSignalHandler);
+        sigNotifier = new QSocketNotifier(g_sigPipe[1], QSocketNotifier::Read, &app);
+        QObject::connect(sigNotifier, &QSocketNotifier::activated, &app, [&app](QSocketDescriptor) {
+            char drain[16];
+            const ssize_t ignored = ::read(g_sigPipe[1], drain, sizeof(drain));
+            (void)ignored;
+            app.quit();
+        });
+    }
+#endif
 
     app.setApplicationName(QStringLiteral("duoretroid"));
     app.setApplicationDisplayName(QStringLiteral("DuoRetroid"));

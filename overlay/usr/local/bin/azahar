@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# SM6125-optimized standalone Azahar (Nintendo 3DS) Flatpak launcher for Retroid Pocket Duo Lite.
+# - Verified Flatpak Mesa 26.2.7 Turnip Vulkan 1.3 + Freedreno GL env vars
+# - Cortex-A73 BIG-core pinning (CPUs 4-7) + uclamp_min=640 scheduler boost
+# - RAII duo-gamemode-ctl on/off (skipped when DUORETROID_GAMEMODE_OWNED=1 to keep refcounts balanced)
+# - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars + grants output_folder rw access
+set -euo pipefail
+
+export TU_DEBUG="${TU_DEBUG:-noconform}"
+export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-true}"
+export mesa_glthread="${mesa_glthread:-true}"
+export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
+
+AZAHAR_SHADER_CACHE="$HOME/.var/app/org.azahar_emu.Azahar/cache/mesa_shader_cache"
+mkdir -p "$AZAHAR_SHADER_CACHE" 2>/dev/null || true
+
+FLATPAK_ARGS=(
+    run
+    --command=/app/bin/azahar
+    --env="TU_DEBUG=${TU_DEBUG}"
+    --env="MESA_VK_ENABLE_SUBMIT_THREAD=${MESA_VK_ENABLE_SUBMIT_THREAD}"
+    --env="mesa_glthread=${mesa_glthread}"
+    --env="MESA_GLTHREAD=${MESA_GLTHREAD}"
+    --env="MESA_SHADER_CACHE_MAX_SIZE=${MESA_SHADER_CACHE_MAX_SIZE}"
+    --env="MESA_SHADER_CACHE_DIR=${AZAHAR_SHADER_CACHE}"
+    --env="VK_ICD_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/freedreno_icd.aarch64.json"
+    --env="QT_QPA_PLATFORM=wayland"
+)
+
+# Forward caller-provided MangoHud / Mesa overlay telemetry env vars into the Flatpak sandbox
+if [ -n "${MANGOHUD:-}" ]; then
+    FLATPAK_ARGS+=(--env="MANGOHUD=${MANGOHUD}")
+fi
+if [ -n "${MANGOHUD_DLSYM:-}" ]; then
+    FLATPAK_ARGS+=(--env="MANGOHUD_DLSYM=${MANGOHUD_DLSYM}")
+fi
+if [ -n "${MANGOHUD_CONFIG:-}" ]; then
+    FLATPAK_ARGS+=(--env="MANGOHUD_CONFIG=${MANGOHUD_CONFIG}")
+    if [[ "$MANGOHUD_CONFIG" =~ output_folder=([^,]+) ]]; then
+        MH_OUT_DIR="${BASH_REMATCH[1]}"
+        [ -d "$MH_OUT_DIR" ] && FLATPAK_ARGS+=(--filesystem="${MH_OUT_DIR}:rw")
+    fi
+fi
+if [ -n "${VK_INSTANCE_LAYERS:-}" ]; then
+    FLATPAK_ARGS+=(--env="VK_INSTANCE_LAYERS=${VK_INSTANCE_LAYERS}")
+fi
+if [ -n "${VK_LAYER_MESA_OVERLAY_CONFIG:-}" ]; then
+    FLATPAK_ARGS+=(--env="VK_LAYER_MESA_OVERLAY_CONFIG=${VK_LAYER_MESA_OVERLAY_CONFIG}")
+    if [[ "$VK_LAYER_MESA_OVERLAY_CONFIG" =~ output_file=([^,]+) ]]; then
+        OV_OUT_DIR="$(dirname "${BASH_REMATCH[1]}")"
+        [ -d "$OV_OUT_DIR" ] && FLATPAK_ARGS+=(--filesystem="${OV_OUT_DIR}:rw")
+    fi
+fi
+
+# Grant read-only sandbox access for any external ROM path outside $HOME/DuoLibrary (e.g. SD card / /tmp)
+for arg in "$@"; do
+    if [[ "$arg" == /* ]] && [ -f "$arg" ]; then
+        ROM_DIR="$(dirname "$arg")"
+        FLATPAK_ARGS+=(--filesystem="${ROM_DIR}:ro")
+    fi
+done
+
+# Build A73 affinity + uclamp prefix when available
+LAUNCH_PREFIX=()
+if command -v taskset >/dev/null 2>&1; then
+    LAUNCH_PREFIX+=(taskset -c 4-7)
+fi
+if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
+    LAUNCH_PREFIX+=(uclampset -m 640)
+fi
+
+if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
+    exec "${LAUNCH_PREFIX[@]}" flatpak "${FLATPAK_ARGS[@]}" org.azahar_emu.Azahar "$@"
+fi
+
+# Standalone launch: engage SM6125 950 MHz GPU + 2016 MHz A73 clocks scoped cleanly to child lifetime
+HELPER="/usr/local/sbin/duo-gamemode-ctl"
+BOOSTED=0
+cleanup() {
+    if [ "$BOOSTED" -eq 1 ]; then
+        if [ "$(id -u)" -eq 0 ]; then
+            "$HELPER" off >/dev/null 2>&1 || true
+        else
+            sudo -n "$HELPER" off >/dev/null 2>&1 || true
+        fi
+        BOOSTED=0
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if [ -x "$HELPER" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        "$HELPER" on >/dev/null 2>&1 && BOOSTED=1 || true
+    elif sudo -n "$HELPER" on >/dev/null 2>&1; then
+        BOOSTED=1
+    fi
+fi
+
+"${LAUNCH_PREFIX[@]}" flatpak "${FLATPAK_ARGS[@]}" org.azahar_emu.Azahar "$@"
