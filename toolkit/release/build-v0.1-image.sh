@@ -53,12 +53,14 @@ ssh -n "${SSH_OPTS[@]}" "$DUO_HOST" '
         abl/restore_backup_abl.sh \
         abl/README.txt
 ' | tar -C "$BOOT_DIR" -xf -
+scp -q "${SSH_OPTS[@]}" "$DUO_HOST:/lib/firmware/edid/bottom-screen.bin" "$STAGE/bottom-screen.bin"
 
-echo "==> Rewriting SD initrd.img duo-init to target LABEL=STORAGE (preserving EDID stream)..."
-python3 - "$BOOT_DIR/initrd.img" <<'PY'
+echo "==> Rewriting SD initrd.img duo-init to target LABEL=STORAGE (preserving/embedding EDID stream)..."
+python3 - "$BOOT_DIR/initrd.img" "$STAGE/bottom-screen.bin" <<'PY'
 import gzip, sys
 
 initrd_path = sys.argv[1]
+edid_path = sys.argv[2]
 
 def parse_cpio_raw(raw):
     pos = 0
@@ -85,9 +87,33 @@ def parse_cpio_raw(raw):
         streams.append((start, pos, entries))
     return streams
 
+def make_cpio_entry(ino, mode, nlink, name, payload=b""):
+    name_b = name.encode("ascii") + b"\x00"
+    hdr = (
+        f"070701{ino:08X}{mode:08X}{0:08X}{0:08X}{nlink:08X}{0:08X}"
+        f"{len(payload):08X}{0:08X}{0:08X}{0:08X}{0:08X}{len(name_b):08X}{0:08X}"
+    ).encode("ascii")
+    entry = bytearray(hdr + name_b)
+    while len(entry) % 4:
+        entry += b"\x00"
+    entry += payload
+    while len(entry) % 4:
+        entry += b"\x00"
+    return bytes(entry)
+
+def build_edid_stream(edid_bytes):
+    assert len(edid_bytes) == 128, f"Expected 128-byte EDID, got {len(edid_bytes)}"
+    s = bytearray()
+    s += make_cpio_entry(1, 0o040755, 2, "lib")
+    s += make_cpio_entry(2, 0o040755, 2, "lib/firmware")
+    s += make_cpio_entry(3, 0o040755, 2, "lib/firmware/edid")
+    s += make_cpio_entry(4, 0o100644, 1, "lib/firmware/edid/bottom-screen.bin", edid_bytes)
+    s += make_cpio_entry(0, 0, 1, "TRAILER!!!")
+    return bytes(s)
+
 raw = gzip.decompress(open(initrd_path, "rb").read())
 streams = parse_cpio_raw(raw)
-assert len(streams) == 2, f"Expected 2 CPIO streams in initrd.img, got {len(streams)}"
+assert len(streams) in (1, 2), f"Expected 1 or 2 CPIO streams in initrd.img, got {len(streams)}"
 
 out = bytearray()
 for hdr, name_padded, fname, data in streams[0][2]:
@@ -106,8 +132,13 @@ for hdr, name_padded, fname, data in streams[0][2]:
 if len(out) % 512:
     out += b"\x00" * (512 - (len(out) % 512))
 
-s2_start, s2_end, _ = streams[1]
-combined = bytes(out) + raw[s2_start:s2_end]
+if len(streams) == 2:
+    s2_start, s2_end, _ = streams[1]
+    s2_raw = raw[s2_start:s2_end]
+else:
+    s2_raw = build_edid_stream(open(edid_path, "rb").read())
+
+combined = bytes(out) + s2_raw
 if len(combined) % 512:
     combined += b"\x00" * (512 - (len(combined) % 512))
 
@@ -168,26 +199,87 @@ rsync -aHAXS --numeric-ids --one-file-system --delete-excluded \
     --exclude='/root/.[!.]*' \
     --exclude='/home/duo/.ssh/*' \
     --exclude='/home/duo/.bash_history' \
+    --exclude='/home/duo/.*_history' \
+    --exclude='/home/duo/.sudo_as_admin_successful' \
     --exclude='/home/duo/.mozilla' \
     --exclude='/home/duo/.cache/*' \
+    --exclude='/home/duo/.var/*' \
+    --exclude='/home/duo/DuoLibrary' \
+    --exclude='/home/duo/DuoLibrary/*' \
     --exclude='/home/duo/OpenMobileGuac' \
     --exclude='/home/duo/Downloads/*' \
-    --exclude='/home/duo/Desktop/*' \
+    --exclude='/home/duo/.config/duostack' \
+    --exclude='/home/duo/.config/duostack/*' \
+    --exclude='/home/duo/.config/duofin' \
     --exclude='/home/duo/.config/duofin/*' \
+    --exclude='/home/duo/.config/duoread' \
+    --exclude='/home/duo/.config/duoread/*' \
+    --exclude='/home/duo/.config/duomanga' \
+    --exclude='/home/duo/.config/duomanga/*' \
+    --exclude='/home/duo/.config/duotube' \
+    --exclude='/home/duo/.config/duotube/*' \
+    --exclude='/home/duo/.config/duobooks' \
+    --exclude='/home/duo/.config/duobooks/*' \
+    --exclude='/home/duo/.config/duospot' \
+    --exclude='/home/duo/.config/duospot/*' \
+    --exclude='/home/duo/.config/duosetup' \
+    --exclude='/home/duo/.config/duosetup/*' \
+    --exclude='/home/duo/.config/duoretroid' \
+    --exclude='/home/duo/.config/duoretroid/*' \
+    --exclude='/home/duo/.config/duosteam' \
+    --exclude='/home/duo/.config/duosteam/*' \
+    --exclude='/home/duo/.config/DuoGuac' \
+    --exclude='/home/duo/.config/DuoGuac/*' \
+    --exclude='/home/duo/.config/Nextcloud' \
+    --exclude='/home/duo/.config/syncthing' \
+    --exclude='/home/duo/.config/libaccounts-glib' \
+    --exclude='/home/duo/.config/appletsrc.broken' \
+    --exclude='/home/duo/.config/spectaclerc' \
+    --exclude='/home/duo/.config/kactivitymanagerd-statsrc' \
     --exclude='/home/duo/.config/kwinrulesrc.bak*' \
     --exclude='/home/duo/.config/pulse/*-cookie' \
+    --exclude='/home/duo/.config/retroarch/saves/*' \
+    --exclude='/home/duo/.config/retroarch/states/*' \
+    --exclude='/home/duo/.config/retroarch/logs/*' \
+    --exclude='/home/duo/.config/retroarch/playlists/*' \
+    --exclude='/home/duo/.config/retroarch/screenshots/*' \
+    --exclude='/home/duo/.config/retroarch/downloads/*' \
+    --exclude='/home/duo/.config/ppsspp/PSP/SAVEDATA/*' \
+    --exclude='/home/duo/.config/ppsspp/PSP/PPSSPP_STATE/*' \
+    --exclude='/home/duo/.config/ppsspp/PSP/SYSTEM/CACHE/*' \
     --exclude='/home/duo/.ICEauthority*' \
     --exclude='/home/duo/.Xauthority*' \
     --exclude='/home/duo/.xsession-errors*' \
+    --exclude='/home/duo/.local/share/duoread*' \
+    --exclude='/home/duo/.local/share/duomanga*' \
+    --exclude='/home/duo/.local/share/duobooks*' \
+    --exclude='/home/duo/.local/share/duosteam' \
+    --exclude='/home/duo/.local/share/duosteam/*' \
+    --exclude='/home/duo/.local/share/duostack' \
+    --exclude='/home/duo/.local/share/duostack/*' \
+    --exclude='/home/duo/.local/share/DuoGuac' \
+    --exclude='/home/duo/.local/share/DuoGuac/*' \
+    --exclude='/home/duo/.local/share/IsolatedStorage' \
+    --exclude='/home/duo/.local/share/IsolatedStorage/*' \
+    --exclude='/home/duo/.local/share/Nextcloud' \
+    --exclude='/home/duo/.local/share/syncthing' \
     --exclude='/home/duo/.local/share/kwalletd' \
+    --exclude='/home/duo/.local/share/keyrings/*' \
     --exclude='/home/duo/.local/share/RecentDocuments' \
+    --exclude='/home/duo/.local/share/recently-used.xbel*' \
     --exclude='/home/duo/.local/share/klipper' \
     --exclude='/home/duo/.local/share/dolphin' \
     --exclude='/home/duo/.local/share/kate' \
     --exclude='/home/duo/.local/share/konsole' \
+    --exclude='/home/duo/.local/share/kactivitymanagerd' \
+    --exclude='/home/duo/.local/share/Trash' \
+    --exclude='/home/duo/.local/share/drkonqi' \
+    --exclude='/home/duo/.local/share/baloo' \
+    --exclude='/home/duo/.local/share/applications/wine-extension-*.desktop' \
     --exclude='/home/duo/.local/state/*' \
     --exclude='/usr/local/bin/duo-rescue-shell' \
     --exclude='/usr/local/bin/*.bak*' \
+    --exclude='/usr/local/bin/*-selftest' \
     --exclude='/var/lib/systemd/random-seed' \
     --exclude='/var/lib/dbus/machine-id' \
     --exclude='/var/lib/duo/firstboot.done' \
@@ -209,16 +301,58 @@ echo "==> Sanitizing staged rootfs..."
 rm -rf \
     "$ROOT/usr/lib/modules/7.2.0" \
     "$ROOT/usr/lib/modules/7.2.0-nf" \
-    "$ROOT/usr/lib/modules/7.3.5-nf"
+    "$ROOT/usr/lib/modules/7.3.5-nf" \
+    "$ROOT/home/duo/DuoLibrary" \
+    "$ROOT/home/duo/.config/duostack" \
+    "$ROOT/home/duo/.config/duofin" \
+    "$ROOT/home/duo/.config/duoread" \
+    "$ROOT/home/duo/.config/duomanga" \
+    "$ROOT/home/duo/.config/duotube" \
+    "$ROOT/home/duo/.config/duobooks" \
+    "$ROOT/home/duo/.config/duospot" \
+    "$ROOT/home/duo/.config/duosetup" \
+    "$ROOT/home/duo/.config/duoretroid" \
+    "$ROOT/home/duo/.config/duosteam" \
+    "$ROOT/home/duo/.config/DuoGuac" \
+    "$ROOT/home/duo/.config/Nextcloud" \
+    "$ROOT/home/duo/.config/syncthing" \
+    "$ROOT/home/duo/.config/libaccounts-glib" \
+    "$ROOT/home/duo/.local/share/duoread"* \
+    "$ROOT/home/duo/.local/share/duomanga"* \
+    "$ROOT/home/duo/.local/share/duobooks"* \
+    "$ROOT/home/duo/.local/share/duosteam" \
+    "$ROOT/home/duo/.local/share/duostack" \
+    "$ROOT/home/duo/.local/share/DuoGuac" \
+    "$ROOT/home/duo/.local/share/IsolatedStorage" \
+    "$ROOT/home/duo/.local/share/Nextcloud" \
+    "$ROOT/home/duo/.local/share/syncthing" \
+    "$ROOT/home/duo/.local/state/"* \
+    "$ROOT/home/duo/.cache/"* \
+    "$ROOT/home/duo/.var/"* \
+    "$ROOT/home/duo/.bash_history" \
+    "$ROOT/home/duo/".*_history \
+    "$ROOT/root/.bash_history" \
+    "$ROOT/root/".*_history \
+    "$ROOT/etc/systemd/system/multi-user.target.wants/syncthing"*
+
 mkdir -p \
     "$ROOT/proc" "$ROOT/sys" "$ROOT/dev" "$ROOT/run" "$ROOT/tmp" \
     "$ROOT/mnt" "$ROOT/media" "$ROOT/boot" \
     "$ROOT/var/log/journal" "$ROOT/var/tmp" "$ROOT/var/cache/apt/archives/partial" \
     "$ROOT/etc/NetworkManager/system-connections" \
-    "$ROOT/var/lib/tailscale" "$ROOT/root/.ssh" "$ROOT/home/duo/.ssh"
+    "$ROOT/var/lib/tailscale" "$ROOT/root/.ssh" "$ROOT/home/duo/.ssh" \
+    "$ROOT/home/duo/.cache" "$ROOT/home/duo/.local/state"
 chmod 1777 "$ROOT/tmp" "$ROOT/var/tmp"
-chmod 0700 "$ROOT/root" "$ROOT/root/.ssh" "$ROOT/var/lib/tailscale" "$ROOT/home/duo/.ssh"
-chown 1000:1000 "$ROOT/home/duo/.ssh"
+chmod 0700 "$ROOT/root" "$ROOT/root/.ssh" "$ROOT/var/lib/tailscale" "$ROOT/home/duo/.ssh" "$ROOT/home/duo/.cache"
+chown 1000:1000 "$ROOT/home/duo/.ssh" "$ROOT/home/duo/.cache" "$ROOT/home/duo/.local/state"
+
+# Enforce clean balanced fan profile and Plasma 6 powerdevilrc defaults
+printf 'balanced\n' > "$ROOT/etc/duo/fan-profile"
+chmod 0644 "$ROOT/etc/duo/fan-profile"
+if [ -f "$REPO_ROOT/out/device-config/powerdevilrc" ]; then
+    install -m 0600 "$REPO_ROOT/out/device-config/powerdevilrc" "$ROOT/home/duo/.config/powerdevilrc"
+    chown 1000:1000 "$ROOT/home/duo/.config/powerdevilrc"
+fi
 
 : > "$ROOT/etc/machine-id"
 chmod 0444 "$ROOT/etc/machine-id"
@@ -286,11 +420,34 @@ MUST_NOT_EXIST=(
     "$ROOT/etc/duo/tailscale.authkey"
     "$ROOT/home/duo/.mozilla"
     "$ROOT/home/duo/OpenMobileGuac"
-    "$ROOT/home/duo/.config/duofin/config.json"
+    "$ROOT/home/duo/DuoLibrary"
+    "$ROOT/home/duo/.config/duostack"
+    "$ROOT/home/duo/.config/duofin"
+    "$ROOT/home/duo/.config/duoread"
+    "$ROOT/home/duo/.config/duomanga"
+    "$ROOT/home/duo/.config/duotube"
+    "$ROOT/home/duo/.config/duobooks"
+    "$ROOT/home/duo/.config/duospot"
+    "$ROOT/home/duo/.config/duosetup"
+    "$ROOT/home/duo/.config/duoretroid"
+    "$ROOT/home/duo/.config/duosteam"
+    "$ROOT/home/duo/.config/DuoGuac"
+    "$ROOT/home/duo/.config/Nextcloud"
+    "$ROOT/home/duo/.config/syncthing"
+    "$ROOT/home/duo/.config/libaccounts-glib"
+    "$ROOT/home/duo/.local/share/duosteam"
+    "$ROOT/home/duo/.local/share/duostack"
+    "$ROOT/home/duo/.local/share/DuoGuac"
+    "$ROOT/home/duo/.local/share/IsolatedStorage"
+    "$ROOT/home/duo/.local/share/Nextcloud"
+    "$ROOT/home/duo/.local/share/syncthing"
+    "$ROOT/home/duo/.local/state/syncthing"
+    "$ROOT/home/duo/.bash_history"
+    "$ROOT/root/.bash_history"
     "$ROOT/opt/duo-stt"
 )
 for p in "${MUST_NOT_EXIST[@]}"; do
-    if [ -e "$p" ]; then
+    if [ -e "$p" ] || [ -L "$p" ]; then
         echo "AUDIT FAIL: sensitive/excluded path still exists: $p" >&2
         exit 1
     fi
@@ -300,15 +457,58 @@ for d in \
     "$ROOT/etc/NetworkManager/system-connections" \
     "$ROOT/var/lib/tailscale" \
     "$ROOT/root/.ssh" \
-    "$ROOT/home/duo/.ssh"; do
+    "$ROOT/home/duo/.ssh" \
+    "$ROOT/home/duo/.cache" \
+    "$ROOT/home/duo/.local/state" \
+    "$ROOT/tmp" \
+    "$ROOT/var/tmp"; do
     if [ -n "$(find "$d" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then
         echo "AUDIT FAIL: directory is not empty: $d" >&2
         exit 1
     fi
 done
 
-if [ -n "$(find "$ROOT/etc/ssh" -maxdepth 1 -name 'ssh_host_*' 2>/dev/null)" ]; then
-    echo "AUDIT FAIL: SSH host keys present in staged rootfs" >&2
+if [ -n "$(find "$ROOT/home/duo/.local/share" -maxdepth 1 -name 'duoread*' -o -name 'duomanga*' -o -name 'duobooks*' 2>/dev/null)" ]; then
+    echo "AUDIT FAIL: leftover DuoStack user share files in /home/duo/.local/share" >&2
+    exit 1
+fi
+
+if [ -n "$(find "$ROOT/home/duo/.var" -mindepth 1 2>/dev/null)" ]; then
+    echo "AUDIT FAIL: leftover Flatpak user profile data in /home/duo/.var" >&2
+    exit 1
+fi
+
+# Hard-fail if ANY session.vault, user *.db/*.sqlite*, DuoLibrary, BIOS *.bin, or SSH private key exists
+VAULT_HITS="$(find "$ROOT" -name 'session.vault' 2>/dev/null || true)"
+if [ -n "$VAULT_HITS" ]; then
+    echo "AUDIT FAIL: session.vault found in staged rootfs: $VAULT_HITS" >&2
+    exit 1
+fi
+
+DB_HITS="$(find "$ROOT/home" "$ROOT/root" "$ROOT/var/lib/tailscale" "$ROOT/etc/NetworkManager" \
+    \( -name '*.db' -o -name '*.db-wal' -o -name '*.db-shm' -o -name '*.sqlite' -o -name '*.sqlite3' \) 2>/dev/null || true)"
+if [ -n "$DB_HITS" ]; then
+    echo "AUDIT FAIL: user database found in staged rootfs: $DB_HITS" >&2
+    exit 1
+fi
+
+DUOLIB_HITS="$(find "$ROOT/home" "$ROOT/root" -name 'DuoLibrary' 2>/dev/null || true)"
+if [ -n "$DUOLIB_HITS" ]; then
+    echo "AUDIT FAIL: DuoLibrary found in staged rootfs: $DUOLIB_HITS" >&2
+    exit 1
+fi
+
+BIOS_HITS="$(find "$ROOT/home" "$ROOT/root" \
+    \( -iname '*bios*.bin' -o -iname 'scph*.bin' -o -iname 'psx*.bin' -o -iname 'firmware.bin' -o -iname 'aes_keys.txt' \) 2>/dev/null || true)"
+if [ -n "$BIOS_HITS" ]; then
+    echo "AUDIT FAIL: BIOS dump found in staged rootfs: $BIOS_HITS" >&2
+    exit 1
+fi
+
+SSH_KEY_HITS="$(find "$ROOT/home" "$ROOT/root" "$ROOT/etc/ssh" \
+    \( -name 'ssh_host_*' -o -name 'id_rsa' -o -name 'id_ed25519' -o -name 'id_ecdsa' -o -name 'id_dsa' -o -name '*.pem' \) 2>/dev/null || true)"
+if [ -n "$SSH_KEY_HITS" ]; then
+    echo "AUDIT FAIL: SSH key material present in staged rootfs: $SSH_KEY_HITS" >&2
     exit 1
 fi
 
@@ -323,10 +523,62 @@ if [ "$MOD_DIRS" != "7.2.11-nf" ]; then
     exit 1
 fi
 
-if grep -rnE 'PrivateA|100\.64\.0\.10|192\.168\.1\.33|192\.168\.1\.10|BEGIN OPENSSH PRIVATE KEY|ssh-ed25519|duo-rescue-shell' \
-    "$ROOT/etc" "$ROOT/home/duo/.config" "$ROOT/usr/local/bin" "$BOOT_DIR" \
+if grep -rnIE 'PrivateA|100\.64\.0\.10([^0-9]|$)|192\.168\.1\.(33|10)([^0-9]|$)|BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY|ssh-ed25519|duo-rescue-shell|^[[:space:]]*psk=' \
+    "$ROOT/etc" "$ROOT/home/duo" "$ROOT/usr/local/bin" "$BOOT_DIR" \
     --exclude-dir=udev 2>/dev/null | grep -v 'tailscale\.authkey\.example'; then
     echo "AUDIT FAIL: sensitive pattern found in staged filesystem" >&2
+    exit 1
+fi
+
+echo "==> Verifying fresh clean DuoLinux defaults & DuoStack binaries..."
+REQUIRED_FILES=(
+    "$ROOT/usr/local/bin/duofin"
+    "$ROOT/usr/local/bin/duoread"
+    "$ROOT/usr/local/bin/duomanga"
+    "$ROOT/usr/local/bin/duobooks"
+    "$ROOT/usr/local/bin/duotube"
+    "$ROOT/usr/local/bin/duospot"
+    "$ROOT/usr/local/bin/duosetup"
+    "$ROOT/usr/local/bin/duoretroid"
+    "$ROOT/usr/local/bin/duosteam"
+    "$ROOT/usr/local/bin/duosteam-run"
+    "$ROOT/usr/local/bin/DepotDownloader"
+    "$ROOT/usr/local/bin/duo-controller"
+    "$ROOT/usr/local/bin/duo-kbd"
+    "$ROOT/usr/local/bin/duo-fan"
+    "$ROOT/usr/local/bin/duo-bottom-backlight"
+    "$ROOT/usr/local/bin/duo-brightness-guard"
+    "$ROOT/usr/local/bin/duo-backkey"
+    "$ROOT/usr/local/bin/duo-lid"
+    "$ROOT/usr/local/bin/duo-hold-overlay"
+    "$ROOT/usr/local/bin/duo-gamemode"
+    "$ROOT/usr/local/lib/duotube/duotube-backend-worker.py"
+    "$ROOT/home/duo/Desktop/duofin.desktop"
+    "$ROOT/home/duo/Desktop/duoread.desktop"
+    "$ROOT/home/duo/Desktop/duomanga.desktop"
+    "$ROOT/home/duo/Desktop/duobooks.desktop"
+    "$ROOT/home/duo/Desktop/duotube.desktop"
+    "$ROOT/home/duo/Desktop/duospot.desktop"
+    "$ROOT/home/duo/Desktop/duosetup.desktop"
+    "$ROOT/home/duo/Desktop/duoretroid.desktop"
+    "$ROOT/home/duo/Desktop/duosteam.desktop"
+    "$ROOT/home/duo/Desktop/duo-controller.desktop"
+)
+for req in "${REQUIRED_FILES[@]}"; do
+    if [ ! -f "$req" ]; then
+        echo "AUDIT FAIL: required clean default/binary missing: $req" >&2
+        exit 1
+    fi
+done
+
+if [ "$(tr -d '\r\n ' < "$ROOT/etc/duo/fan-profile" 2>/dev/null || true)" != "balanced" ]; then
+    echo "AUDIT FAIL: /etc/duo/fan-profile is not 'balanced'" >&2
+    exit 1
+fi
+
+if ! grep -q '^DimDisplayWhenIdle=false$' "$ROOT/home/duo/.config/powerdevilrc" \
+   || ! grep -q '^TurnOffDisplayWhenIdle=false$' "$ROOT/home/duo/.config/powerdevilrc"; then
+    echo "AUDIT FAIL: /home/duo/.config/powerdevilrc missing Plasma 6 idle-dimming disables" >&2
     exit 1
 fi
 echo "==> Staged privacy & integrity audit PASSED cleanly."

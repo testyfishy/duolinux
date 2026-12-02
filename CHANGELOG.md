@@ -4,6 +4,15 @@ All notable changes in **DuoLinux** for the **Retroid Pocket Duo Lite** (`Qualco
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
+First public pre-release of **DuoLinux** (Debian 13 `trixie` `aarch64` + KDE Plasma 6 Wayland + 9-app DuoStack alpha suite) for the **Retroid Pocket Duo Lite (`SM6125`)**.
+
+- **Hardened `v0.1.0` Public Release Packager & Release Notes (`toolkit/release/build-v0.1-image.sh`, `docs/releases/v0.1.0.md`, `README.md`):**
+  - Hardened [`build-v0.1-image.sh`](toolkit/release/build-v0.1-image.sh) privacy sanitization to exclude and wipe all DuoStack user configs/symlinks (`/home/duo/.config/{duostack,duofin,duoread,duomanga,duotube,duobooks,duospot,duosetup,duoretroid,duosteam,DuoGuac}`), `/home/duo/DuoLibrary` (Light Novels, ROMs, BIOS dumps, Manga, Steam games/saves), `/home/duo/.local/share/{duoread*,duomanga*,duobooks*,duosteam,duostack,DuoGuac,IsolatedStorage}`, `/home/duo/.var/*` Flatpak user profiles, `/home/duo/.cache/*`, `/home/duo/.local/state/*` (including Syncthing), Nextcloud/SSH/NetworkManager/Tailscale secrets, and test binaries while preserving clean `/home/duo/Desktop/*.desktop` launcher icons, `/etc/duo/fan-profile` (`balanced`), Plasma 6 `powerdevilrc`, and offline `duo-kbd` voice models.
+  - Added automatic 1-or-2 CPIO stream handling in `build-v0.1-image.sh` (embedding `lib/firmware/edid/bottom-screen.bin` when absent) plus a strict post-sanitization verification gate that fails the build if any `session.vault`, user `*.db`/`*.sqlite*`, `DuoLibrary`, BIOS `*.bin`, SSH private key, Wi-Fi PSK, or Tailscale key exists, or if any required DuoStack binary, daemon, desktop icon, or clean default is missing.
+  - Built and checksum-verified `out/release/duolinux-v0.1.0-duol-sd.img.xz` (`2,772,392,956 B` / `~2.58 GiB`, SHA-256 `d0690bee752e700c66b02e61bca0ce63e0948fa7c9a146de680dd8c682cb628f`; uncompressed `13,088,325,632 B`, SHA-256 `9a7fe806ecc7fabb28fc8ddb85d6d3b197effae07dfdbdd26da1fc2aa4c602db`) and refreshed [`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md) + [`README.md`](README.md) with clear Duo Lite-only hardware scope and upfront alpha status for the 9 DuoStack apps.
+
 - **Bottom-Screen (`DP-1`) Silent Dimming & Brightness Meter Desync Permanent Fix (`out/device-config/powerdevilrc`, `tools/duo-daemons/{duo-bottom-backlight.cpp,duo-brightness-guard.cpp,duo-backkey.cpp}`, `duostack/shared/{duo_power.{h,cpp},duo_dark_trackpad.{h,cpp},duo_theme.cpp}`, `duostack/src/deck_window.cpp`, `duostack/apps/duosteam/src/{steam_models.h,duosteam_app.cpp}`, `duostack/apps/duoretroid/src/{retroid_models.h,retroid_library.cpp,duoretroid_app.{h,cpp}}`):**
   - **Root Causes Diagnosed Live on `10.55.0.1`:**
     1. **Plasma 6 PowerDevil `DimDisplayWhenIdle` active (`dimming to 30%`) while meter stayed at `100%`:** `/home/duo/.config/powerdevilrc` only carried dead Plasma 5 `[AC][DimDisplay] idleTime=0` / `[Battery][DimDisplay] idleTime=0` keys instead of Plasma 6 `[AC|Battery|LowBattery][Display] DimDisplayWhenIdle=false`, leaving PowerDevil's `DimDisplay` action enabled (defaulting to `true`). After idle (or immediately when closing an app like DuoTube/DuoSteam that released `DuoScreenInhibitor`), KWin dimmed BOTH `DSI-1` (`backlight = 77/255`) and `DP-1` (30% SDR software dimming) while `org.kde.ScreenBrightness` still reported `10000/10000 (100%)`.
@@ -431,7 +440,7 @@ All notable changes in **DuoLinux** for the **Retroid Pocket Duo Lite** (`Qualco
   - **DuoSpot** (`duospot`) — Spotify Connect controller & `libmpv2` preview player with OAuth2 PKCE + loopback callback, automatic `401` token refresh, `/search` `limit=10`, `/playlists/{id}/items` + `/tracks` pagination, `/me/tracks` Liked Songs, and `GET/PUT /me/player` device transfer & debounced volume control.
   - **DuoSetup** (`duosetup`) — Unified launcher & credential setup hub across **7** apps (`duofin`, `duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, and [`OpenMobileGuac`](https://github.com/testyfishy/OpenMobileGuac) `duoguac`), with live server probe/login verification (including Jellyfin Quick Connect), offline save, `0600` native config writers (`~/.config/DuoGuac/{profiles,credentials}.json` preserving distinct multi-profile entries), top-screen OSK mirroring, and launcher `.desktop` visibility management.
 
-## [0.1.0] - 2026-11-28
+### Initial `v0.1.0` Bring-Up (2026-11-28)
 
 First public flashable release of **DuoLinux** (Debian 13 `trixie` `aarch64` + KDE Plasma 6.3 Wayland) for the Retroid Pocket Duo Lite.
 
