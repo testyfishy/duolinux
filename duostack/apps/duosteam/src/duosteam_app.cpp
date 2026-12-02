@@ -3889,7 +3889,7 @@ std::unique_ptr<QDialog> SteamDeckWindow::createAboutDialog() {
             "• Native Qt6 / C++20 dual-screen architecture (zero Electron) for Wayland DSI-1 + DP-1\n"
             "• Passwordless Steam QR authentication (IAuthenticationService) stored in a 0600 AES-256-GCM local session vault\n"
             "• Indexed SQLite WAL library database and persistent headless DepotDownloader queue with lid-closed keep-awake\n"
-            "• Compatibility stack: Hangover / FEX ARM64EC (Win64), Box64 (Win32 / Linux x64), DXVK-Sarek, DXVK 2, and WineD3D (Turnip Vulkan / Freedreno GL)\n"
+            "• Compatibility stack: Native ARM64 OpenJDK / libGDX runtime, Hangover / FEX ARM64EC (Win64), Box64 (Win32 / Linux x64), DXVK-Sarek, DXVK 2, and WineD3D (Turnip Vulkan / Freedreno GL)\n"
             "• Static PE/ELF binary auto-profiler, hardlink Wine prefixes, pre-warmed wineserver, Goldberg (gbe_fork) Steam shim, and Steamless .bind support\n"
             "• Content-addressed Zstd save snapshots with SHA-256 deduplication\n"
             "• Kernel uinput virtual PC trackpad and non-blocking hotkey macros, MangoHud FPS telemetry, aw86927 LRA haptics, and duo-gamemode Cortex-A73 boost"),
@@ -4161,6 +4161,8 @@ void SteamDeckWindow::persistLastLogFile(const QString &gameId) const {
 
 void SteamDeckWindow::prewarmPrefixIfEnabled(const SteamGameEntry &game) {
     if (!m_lib)
+        return;
+    if (game.binaryProfile.valid && game.binaryProfile.engine == GameEngineKind::JavaLibGdx)
         return;
     const DuoSteamConfig cfg = m_lib->config();
     if (!cfg.prewarmWineserver || !QFileInfo::exists(cfg.runnerScriptPath))

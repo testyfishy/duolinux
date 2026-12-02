@@ -30,6 +30,7 @@ STEAMLESS_ENABLE="0"
 PREWARM_ENABLE="0"
 PREWARM_ONLY="0"
 GAMEMODE_OWNER="self"
+RUNTIME_MODE="auto"
 ACCOUNT_NAME="${DUOSTEAM_ACCOUNT_NAME:-}"
 STEAMID64="${DUOSTEAM_STEAMID64:-}"
 CUSTOM_ENV_ARGS=()
@@ -40,11 +41,12 @@ usage() {
 Usage: duosteam-run --exe <path> [options] [-- <game_args...>]
 
 Options:
-  --exe <path>              Path to game executable (.exe, x86_64 ELF, or native binary)
+  --exe <path>              Path to game executable (.exe, .jar, x86_64 ELF, or native binary)
   --appid <uint32>          Steam AppID (default: 0)
   --game-id <id>            Stable game identifier for per-game shader cache isolation
   --workdir <dir>           Working directory (default: dirname of --exe)
   --prefix <dir>            Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<game_id|appid>)
+  --runtime <mode>          auto | native-jvm | wine (default: auto)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
   --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
   --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
@@ -77,6 +79,7 @@ while [ $# -gt 0 ]; do
         --game-id)        GAME_ID="${2:-}"; shift 2 ;;
         --workdir)        WORKDIR="${2:-}"; shift 2 ;;
         --prefix)         PREFIX="${2:-}"; shift 2 ;;
+        --runtime)        RUNTIME_MODE="${2:-auto}"; shift 2 ;;
         --cpu)            CPU_MODE="${2:-box64-tuned}"; shift 2 ;;
         --gpu)            GPU_MODE="${2:-dxvk}"; shift 2 ;;
         --res)            RES_MODE="${2:-675p}"; shift 2 ;;
@@ -132,6 +135,10 @@ esac
 case "$WINDOW_MODE" in
     borderless|windowed) ;;
     *) echo "ERROR: Invalid --window-mode '$WINDOW_MODE'" >&2; exit 2 ;;
+esac
+case "$RUNTIME_MODE" in
+    auto|native-jvm|wine) ;;
+    *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
 
 # Enforce TU_DEBUG=noconform when using DXVK 2.7.1 on Adreno 610 (upgrades Vulkan 1.0 -> 1.3)
@@ -196,22 +203,121 @@ if [ -n "$EXE" ] && [ -f "$EXE" ]; then
     fi
 fi
 
+# Generalizable Native ARM64 JVM / libGDX / LWJGL2 Auto-Detection
+# Bypasses Wine + FEX completely when a game bundles a runnable libGDX/LWJGL JAR
+# (Packr config.json, direct .jar, or jre/bin/java.exe + desktop-*.jar) and
+# /opt/duosteam/arm64-jvm/ + ARM64 OpenJDK are installed.
+ARM64_JVM_DIR="${DUOSTEAM_ARM64_JVM_DIR:-/opt/duosteam/arm64-jvm}"
+ARM64_JVM_BOOTSTRAP="${ARM64_JVM_DIR}/duosteam-jvm-bootstrap.jar"
+ARM64_JVM_NATIVES="${ARM64_JVM_DIR}/natives"
+JAVA_ARM64_BIN=""
+for jcand in /usr/lib/jvm/java-21-openjdk-arm64/bin/java /usr/lib/jvm/java-17-openjdk-arm64/bin/java /usr/bin/java; do
+    if [ -x "$jcand" ]; then
+        JAVA_ARM64_BIN="$jcand"
+        break
+    fi
+done
+
+RUNTIME_KIND="wine-pe"
+if [ "$BIN_KIND" = "linux-native" ]; then
+    RUNTIME_KIND="linux-native"
+elif [ "$BIN_KIND" = "linux-x86_64" ]; then
+    RUNTIME_KIND="linux-x86_64"
+fi
+
+JVM_MAIN_CLASS=""
+JVM_CLASSPATH=""
+JVM_VM_ARGS=()
+if [ "$RUNTIME_MODE" != "wine" ] && [ "$PREWARM_ONLY" != "1" ] && \
+   [ -n "$JAVA_ARM64_BIN" ] && [ -f "$ARM64_JVM_BOOTSTRAP" ] && [ -d "$ARM64_JVM_NATIVES" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    JVM_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import glob, json, os, sys, zipfile
+
+exe, wdir, rmode = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def jar_manifest_main(jar_path):
+    try:
+        with zipfile.ZipFile(jar_path) as z:
+            if "META-INF/MANIFEST.MF" not in z.namelist():
+                return "", False
+            mf = z.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
+            main_cls = ""
+            for line in mf.splitlines():
+                if line.startswith("Main-Class:"):
+                    main_cls = line.split(":", 1)[1].strip()
+                    break
+            names = z.namelist()
+            is_gdx = any(n.startswith(("com/badlogic/gdx/", "org/lwjgl/")) for n in names)
+            return main_cls, is_gdx
+    except Exception:
+        return "", False
+
+cp_list = []
+main_cls = ""
+vm_args = []
+
+# 1. Packr bundle: config.json with classPath + mainClass (e.g., Slay the Spire)
+cfg_path = os.path.join(wdir, "config.json")
+if os.path.isfile(cfg_path):
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        if isinstance(cfg, dict) and cfg.get("mainClass") and cfg.get("classPath"):
+            resolved = []
+            for entry in cfg["classPath"]:
+                p = entry if os.path.isabs(entry) else os.path.join(wdir, entry)
+                if os.path.exists(p):
+                    resolved.append(p)
+            if resolved:
+                main_cls = str(cfg["mainClass"]).strip()
+                cp_list = resolved
+                for a in cfg.get("vmArgs", []):
+                    sa = str(a).strip()
+                    if sa and not sa.startswith("-Dsun.java2d.dpiaware"):
+                        vm_args.append(sa)
+    except Exception:
+        pass
+
+# 2. Direct .jar target
+if not main_cls and exe.lower().endswith(".jar") and os.path.isfile(exe):
+    mc, is_gdx = jar_manifest_main(exe)
+    if mc and (is_gdx or rmode == "native-jvm"):
+        main_cls = mc
+        cp_list = [exe]
+
+# 3. Bundled Windows JRE + desktop-*.jar (or single libGDX/LWJGL JAR)
+if not main_cls and (os.path.isfile(os.path.join(wdir, "jre", "bin", "java.exe")) or rmode == "native-jvm"):
+    cands = sorted(glob.glob(os.path.join(wdir, "desktop-*.jar")))
+    if not cands:
+        cands = sorted(glob.glob(os.path.join(wdir, "*.jar")))
+    for jar in cands:
+        mc, is_gdx = jar_manifest_main(jar)
+        if mc and (is_gdx or rmode == "native-jvm"):
+            main_cls = mc
+            cp_list = [jar]
+            break
+
+if main_cls and cp_list:
+    print(json.dumps({"mainClass": main_cls, "classPath": cp_list, "vmArgs": vm_args}))
+PY
+)"
+    if [ -n "$JVM_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-jvm"
+        BIN_KIND="native-arm64-jvm"
+        JVM_MAIN_CLASS="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mainClass"])' "$JVM_DETECT_OUT")"
+        JVM_CLASSPATH="$(python3 -c 'import json,sys; print(":".join(json.loads(sys.argv[1])["classPath"]))' "$JVM_DETECT_OUT")"
+        while IFS= read -r varg; do
+            [ -n "$varg" ] && JVM_VM_ARGS+=("$varg")
+        done < <(python3 -c 'import json,sys; print("\n".join(json.loads(sys.argv[1]).get("vmArgs", [])))' "$JVM_DETECT_OUT")
+    fi
+fi
+
 # Build validated environment associative array (P6C: zero phantom vars!)
 declare -A RENV
-RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
-RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
-RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
-RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="true"
 RENV["MESA_GLTHREAD"]="true"
 RENV["mesa_glthread"]="true"
-RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
 RENV["MESA_SHADER_CACHE_MAX_SIZE"]="1G"
-RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
-RENV["WINEPREFIX"]="$PREFIX"
-RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
-RENV["DXVK_CONFIG"]="dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
-RENV["FEX_SILENTLOG"]="1"
-RENV["FEX_DISABLETELEMETRY"]="1"
 RENV["XDG_RUNTIME_DIR"]="$RUNTIME_DIR"
 RENV["WAYLAND_DISPLAY"]="${WAYLAND_DISPLAY:-wayland-0}"
 RENV["DISPLAY"]="${DISPLAY:-:0}"
@@ -223,73 +329,97 @@ else
     RENV["XAUTHORITY"]="$XAUTHORITY"
 fi
 
-# Cache configuration (P6C: per-game Mesa & DXVK caches; stripped phantom FEX_DISKCACHE)
-if [ "$CACHE_ENABLED" = "1" ]; then
-    RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
-    RENV["DXVK_STATE_CACHE"]="1"
-    RENV["DXVK_STATE_CACHE_PATH"]="$DXVK_CACHE"
-    RENV["BOX64_DYNACACHE"]="1"
-    RENV["BOX64_DYNACACHE_FOLDER"]="$BOX64_CACHE"
-    RENV["BOX64_DYNACACHE_LIMIT"]="1024"
-    RENV["FEX_APP_DATA_LOCATION"]="$FEX_CACHE"
+if [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
+    RENV["DUOSTEAM_WM_CLASS"]="duosteam-jvm"
+    if [ "$WINDOW_MODE" = "borderless" ] && [ -n "$RES_WH" ]; then
+        RENV["DUOSTEAM_INTERNAL_RES"]="$RES_WH"
+    fi
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
 else
-    RENV["MESA_SHADER_CACHE_DISABLE"]="true"
-    RENV["DXVK_STATE_CACHE"]="0"
-    RENV["BOX64_DYNACACHE"]="0"
+    RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+    RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
+    RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
+    RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="true"
+    RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
+    RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
+    RENV["WINEPREFIX"]="$PREFIX"
+    RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
+    RENV["DXVK_CONFIG"]="dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
+    RENV["FEX_SILENTLOG"]="1"
+    RENV["FEX_DISABLETELEMETRY"]="1"
+
+    # Cache configuration (P6C: per-game Mesa & DXVK caches; stripped phantom FEX_DISKCACHE)
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+        RENV["DXVK_STATE_CACHE"]="1"
+        RENV["DXVK_STATE_CACHE_PATH"]="$DXVK_CACHE"
+        RENV["BOX64_DYNACACHE"]="1"
+        RENV["BOX64_DYNACACHE_FOLDER"]="$BOX64_CACHE"
+        RENV["BOX64_DYNACACHE_LIMIT"]="1024"
+        RENV["FEX_APP_DATA_LOCATION"]="$FEX_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+        RENV["DXVK_STATE_CACHE"]="0"
+        RENV["BOX64_DYNACACHE"]="0"
+    fi
+
+    # CPU translation flags
+    case "$CPU_MODE" in
+        box64-tuned)
+            RENV["HODLL"]="wowbox64.dll"
+            RENV["HODLL64"]="libarm64ecfex.dll"
+            RENV["BOX64_NOBANNER"]="1"
+            RENV["BOX64_DYNAREC_BIGBLOCK"]="3"
+            RENV["BOX64_DYNAREC_FASTNAN"]="1"
+            RENV["BOX64_DYNAREC_FASTROUND"]="1"
+            RENV["BOX64_DYNAREC_CALLRET"]="1"
+            RENV["BOX64_DYNAREC_STRONGMEM"]="0"
+            RENV["BOX64_DYNAREC_SAFEFLAGS"]="1"
+            ;;
+        box64-safe)
+            RENV["HODLL"]="wowbox64.dll"
+            RENV["HODLL64"]="libarm64ecfex.dll"
+            RENV["BOX64_NOBANNER"]="1"
+            RENV["BOX64_DYNAREC_BIGBLOCK"]="1"
+            RENV["BOX64_DYNAREC_FASTNAN"]="0"
+            RENV["BOX64_DYNAREC_FASTROUND"]="0"
+            RENV["BOX64_DYNAREC_CALLRET"]="0"
+            RENV["BOX64_DYNAREC_STRONGMEM"]="1"
+            RENV["BOX64_DYNAREC_SAFEFLAGS"]="2"
+            ;;
+        hangover-fex|fex)
+            RENV["HODLL"]="libwow64fex.dll"
+            RENV["HODLL64"]="libarm64ecfex.dll"
+            ;;
+    esac
+
+    # GPU backend configuration (P6C + Stage 1A A/B winners: disable winemenubuilder, MESA_GLTHREAD + Turnip submit thread)
+    case "$GPU_MODE" in
+        dxvk-sarek)
+            RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
+            RENV["DXVK_SHADER_COMPILATION_METHOD"]="dyasync"
+            RENV["DXVK_FRAME_PACE"]="low-latency"
+            ;;
+        dxvk)
+            RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
+            ;;
+        wined3d-gl)
+            RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
+            RENV["WINE_D3D_CONFIG"]="renderer=gl"
+            ;;
+        native)
+            RENV["WINEDLLOVERRIDES"]="mscoree,mshtml,winemenubuilder.exe="
+            ;;
+    esac
 fi
-
-# CPU translation flags
-case "$CPU_MODE" in
-    box64-tuned)
-        RENV["HODLL"]="wowbox64.dll"
-        RENV["HODLL64"]="libarm64ecfex.dll"
-        RENV["BOX64_NOBANNER"]="1"
-        RENV["BOX64_DYNAREC_BIGBLOCK"]="3"
-        RENV["BOX64_DYNAREC_FASTNAN"]="1"
-        RENV["BOX64_DYNAREC_FASTROUND"]="1"
-        RENV["BOX64_DYNAREC_CALLRET"]="1"
-        RENV["BOX64_DYNAREC_STRONGMEM"]="0"
-        RENV["BOX64_DYNAREC_SAFEFLAGS"]="1"
-        ;;
-    box64-safe)
-        RENV["HODLL"]="wowbox64.dll"
-        RENV["HODLL64"]="libarm64ecfex.dll"
-        RENV["BOX64_NOBANNER"]="1"
-        RENV["BOX64_DYNAREC_BIGBLOCK"]="1"
-        RENV["BOX64_DYNAREC_FASTNAN"]="0"
-        RENV["BOX64_DYNAREC_FASTROUND"]="0"
-        RENV["BOX64_DYNAREC_CALLRET"]="0"
-        RENV["BOX64_DYNAREC_STRONGMEM"]="1"
-        RENV["BOX64_DYNAREC_SAFEFLAGS"]="2"
-        ;;
-    hangover-fex|fex)
-        RENV["HODLL"]="libwow64fex.dll"
-        RENV["HODLL64"]="libarm64ecfex.dll"
-        ;;
-esac
-
-# GPU backend configuration (P6C + Stage 1A A/B winners: disable winemenubuilder, MESA_GLTHREAD + Turnip submit thread)
-case "$GPU_MODE" in
-    dxvk-sarek)
-        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
-        RENV["DXVK_SHADER_COMPILATION_METHOD"]="dyasync"
-        RENV["DXVK_FRAME_PACE"]="low-latency"
-        ;;
-    dxvk)
-        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
-        ;;
-    wined3d-gl)
-        RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
-        RENV["WINE_D3D_CONFIG"]="renderer=gl"
-        ;;
-    native)
-        RENV["WINEDLLOVERRIDES"]="mscoree,mshtml,winemenubuilder.exe="
-        ;;
-esac
 
 # FPS cap & MangoHud live telemetry/control (P6B + Stage 1A MangoHud v0.7.1 fix:
 # avoid no_display which disables autostart_log; use alpha=0 invisible HUD + MANGOHUD_DLSYM=1 for OpenGL+Vulkan!)
-if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
+if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && [ "$RUNTIME_KIND" != "native-arm64-jvm" ]; then
     RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
 fi
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
@@ -342,7 +472,21 @@ if [ "$MANGOHUD_ENABLE" = "1" ] && command -v mangohud >/dev/null 2>&1; then
     CMD+=(mangohud)
 fi
 
-if [ "$BIN_KIND" = "linux-native" ]; then
+if [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
+    HAS_XMX=0
+    for a in "${JVM_VM_ARGS[@]}"; do
+        [[ "$a" == -Xmx* ]] && HAS_XMX=1
+    done
+    CMD+=("$JAVA_ARM64_BIN" -Xms256m)
+    [ "$HAS_XMX" = "0" ] && CMD+=(-Xmx1G)
+    CMD+=("${JVM_VM_ARGS[@]}"
+          "-XX:ErrorFile=/tmp/duosteam_jvm_err_%p.log"
+          "-Dduosteam.natives.dir=${ARM64_JVM_NATIVES}"
+          "-Djava.library.path=${ARM64_JVM_NATIVES}"
+          "-Dorg.lwjgl.librarypath=${ARM64_JVM_NATIVES}"
+          -cp "${ARM64_JVM_BOOTSTRAP}:${JVM_CLASSPATH}"
+          DuoSteamJvmBootstrap "$JVM_MAIN_CLASS" "${GAME_ARGS[@]}")
+elif [ "$BIN_KIND" = "linux-native" ]; then
     CMD+=("$EXE" "${GAME_ARGS[@]}")
 elif [ "$BIN_KIND" = "linux-x86_64" ]; then
     BOX64_BIN="$(command -v box64 2>/dev/null || echo /usr/local/bin/box64)"
@@ -367,7 +511,7 @@ fi
 emit_dry_run_json() {
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
         "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
-        "$BIN_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
+        "$BIN_KIND" "$RUNTIME_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
         "$GAMEMODE_OWNER" -- "${CMD[@]}" <<'PY'
 import json, os, sys
 args = sys.argv[1:]
@@ -375,10 +519,11 @@ sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
 (ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
- bkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner) = meta
+ bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
     "version": ver,
+    "runtime": rkind,
     "exe": exe,
     "workdir": wdir,
     "appid": int(appid) if appid.isdigit() else 0,
@@ -715,6 +860,24 @@ trap cleanup EXIT INT TERM
 provision_prefix
 manage_steam_shim
 
+# Sync libGDX/Slay the Spire info.displayconfig to match DUOSTEAM_INTERNAL_RES / borderless DSI-1
+if [ "$RUNTIME_KIND" = "native-arm64-jvm" ] && [ -f "$WORKDIR/info.displayconfig" ]; then
+    python3 - "$WORKDIR/info.displayconfig" "$WINDOW_MODE" "${RENV[DUOSTEAM_INTERNAL_RES]:-}" <<'PY' 2>/dev/null || true
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+wmode, ires = sys.argv[2], sys.argv[3]
+lines = [ln.strip() for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()]
+while len(lines) < 6:
+    lines.append(["1200", "675", "60", "false", "false", "true"][len(lines)])
+if ires and "x" in ires:
+    w, h = ires.split("x", 1)
+    lines[0], lines[1], lines[3], lines[4] = w, h, "false", "false"
+elif wmode == "borderless":
+    lines[0], lines[1], lines[3], lines[4] = "1920", "1080", "false", "true"
+p.write_text("\n".join(lines[:6]) + "\n", encoding="utf-8")
+PY
+fi
+
 if [ "$A73_PIN" = "1" ] && [ "$GAMEMODE_OWNER" = "self" ] && [ -x "$GAMEMODE_HELPER" ]; then
     if [ "$(id -u)" -eq 0 ]; then
         "$GAMEMODE_HELPER" on >/dev/null 2>&1 && BOOSTED=1 || true
@@ -741,15 +904,16 @@ CHILD_PID=$!
 if [ -n "$STATE_FILE" ]; then
     mkdir -p "$(dirname "$STATE_FILE")"
     python3 - "$STATE_FILE" "$CHILD_PID" "$APPID" "$GAME_KEY" "$EXE" "$CPU_MODE" "$GPU_MODE" \
-        "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" "$PREFIX" "$MANGOHUD_LOG" <<'PY'
+        "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" "$PREFIX" "$MANGOHUD_LOG" "$RUNTIME_KIND" <<'PY'
 import json, os, sys, time
-sfile, pid, appid, gkey, exe, cpu, gpu, res, wmode, fps, steam, a73, prefix, mlog = sys.argv[1:]
+sfile, pid, appid, gkey, exe, cpu, gpu, res, wmode, fps, steam, a73, prefix, mlog, rkind = sys.argv[1:]
 data = {
     "pid": int(pid),
     "pgid": int(pid),
     "appid": int(appid) if appid.isdigit() else 0,
     "gameKey": gkey,
     "exe": exe,
+    "runtime": rkind,
     "cpu": cpu,
     "gpu": gpu,
     "res": res,

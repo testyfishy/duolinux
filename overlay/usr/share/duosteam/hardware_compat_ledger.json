@@ -6,15 +6,15 @@
     {
       "appId": 646570,
       "title": "Slay the Spire",
-      "tier": "Playable",
-      "status": "playable",
-      "avgFps": 64.86,
-      "avgFrameMs": 15.42,
-      "p99FrameMs": 20.58,
-      "testedBackend": "wined3d-gl",
+      "tier": "Verified",
+      "status": "verified",
+      "avgFps": 62.99,
+      "avgFrameMs": 15.88,
+      "p99FrameMs": 22.14,
+      "testedBackend": "native",
       "testedRes": "675p",
-      "testedProfile": "hangover-fex / wined3d-gl / 675p borderless (-Xint)",
-      "notes": "Runs 64.9 FPS (15.4 ms avg, 20.6 ms p99, 48.6 FPS 1% low) borderless on DSI-1 via jre/bin/java.exe -Xmx1G -Xint -jar desktop-1.0.jar with MESA_GLTHREAD=true and 950 MHz GPU. Default SlayTheSpire.exe C2 JIT crashes under FEX ARM64EC SMC without -Xint; cold card/texture load takes ~105 s."
+      "testedProfile": "native-arm64-jvm / Freedreno GL 4.6 / 675p->1080p blit borderless",
+      "notes": "Runs natively on ARM64 OpenJDK 21 (HotSpot C1+C2 JIT, zero Wine/FEX) via /opt/duosteam/arm64-jvm/ LWJGL 2.9.2 + libGDX 1.9.5 + OpenAL Soft on Freedreno FD610 with hardware GL blit 675p->1080p full-bleed DSI-1 scaling. Cold GL boot 10.3 s (5.0x faster than Wine+FEX -Xint 52.0 s), assets loaded 29.0 s, interactive Main Menu 41.0 s (2.6x faster than ~105 s baseline). VSync 60 FPS locked: 62.99 FPS avg (15.88 ms avg, 16.22 ms p50, 22.14 ms p99, 45.2 FPS 1% low); uncapped 73.66 FPS (13.58 ms avg; 94.63 FPS raw 720p); native Duo Lite gamepad detected."
     },
     {
       "appId": 1173820,

@@ -175,6 +175,18 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
         }
     }
 
+    // Java / libGDX Packr bundle (e.g. Slay the Spire): bundled JRE + config.json / desktop-*.jar
+    if (prof.engine == GameEngineKind::Unknown) {
+        const bool hasBundledJre = dir.exists(QStringLiteral("jre/bin/java.exe")) ||
+                                   dir.exists(QStringLiteral("jre"));
+        const bool hasPackrConfig = dir.exists(QStringLiteral("config.json"));
+        const bool hasDesktopJar = dir.exists(QStringLiteral("desktop-1.0.jar")) ||
+                                   !dir.entryList({QStringLiteral("desktop-*.jar")}, QDir::Files).isEmpty();
+        if (hasBundledJre && (hasPackrConfig || hasDesktopJar)) {
+            prof.engine = GameEngineKind::JavaLibGdx;
+        }
+    }
+
     // .NET / XNA fallback engine classification
     if (prof.engine == GameEngineKind::Unknown && prof.isDotNet)
         prof.engine = GameEngineKind::DotNetXna;
@@ -209,7 +221,7 @@ void computeRecommendations(PeBinaryProfile &prof) {
     }
 
     if (prof.arch == PeArch::LinuxElfX64 || prof.arch == PeArch::LinuxElfArm64 ||
-        prof.arch == PeArch::LinuxElfX86) {
+        prof.arch == PeArch::LinuxElfX86 || prof.engine == GameEngineKind::JavaLibGdx) {
         prof.recommendedGpu = GraphicsBackend::Native;
         prof.recommendedSteamMode = SteamMode::None;
         return;

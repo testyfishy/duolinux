@@ -22,9 +22,10 @@
 
 ## SM6125 Runtime Stack (`duosteam-run` v2.0.0)
 
-Orchestrated via [`overlay/usr/local/bin/duosteam-run`](../../../overlay/usr/local/bin/duosteam-run), [`toolkit/gaming/duo-gamemode-ctl`](../../../toolkit/gaming/duo-gamemode-ctl), and [`out/device-config/kwinrulesrc`](../../../out/device-config/kwinrulesrc):
+Orchestrated via [`overlay/usr/local/bin/duosteam-run`](../../../overlay/usr/local/bin/duosteam-run), [`toolkit/gaming/setup-arm64-jvm-runtime.sh`](../../../toolkit/gaming/setup-arm64-jvm-runtime.sh), [`toolkit/gaming/duo-gamemode-ctl`](../../../toolkit/gaming/duo-gamemode-ctl), and [`out/device-config/kwinrulesrc`](../../../out/device-config/kwinrulesrc):
+- **Native ARM64 JVM / libGDX Runtime (`/opt/duosteam/arm64-jvm/`):** Automatically intercepts Packr `config.json` / libGDX / LWJGL2 Java titles (`--runtime auto|native-jvm|wine`) to run natively on **ARM64 OpenJDK 21** (HotSpot C1+C2 JIT, zero Wine/FEX) with `-O3` ARM64 `liblwjgl64.so` (including `DUOSTEAM_WM_CLASS=duosteam-jvm` and hardware `glBlitFramebuffer` `675p→1080p` full-bleed + pointer scaler), `libgdx64.so`, `libgdx-freetype64.so`, `libgdx-controllers-desktop64.so` (native Duo Lite gamepad), OpenAL Soft, and an offline `libsteamworks4j.so` JNI stub.
 - **CPU Translators & Clocks:** **Hangover `11.16`** (native ARM64 Wine + `wowbox64.dll` + FEX `2608` ARM64EC/WoW64, auto-locked for Win64 PE) and **Box64 `v0.4.5`**; `duo-gamemode` locks Adreno 610 to **`950 MHz`** and Cortex-A73 to **`2016 MHz`** with tmpfs `performance` fan override (atomically restored on exit).
-- **Graphics Backends:** Native ARM64EC **DXVK `v2.7.1`** default (`--gpu dxvk`, `MESA_VK_ENABLE_SUBMIT_THREAD=true`, `dxvk.maxFrameLatency = 1`), **DXVK-Sarek `v1.14.1`** (`--gpu dxvk-sarek`), and **WineD3D Freedreno GL 4.6** (`--gpu wined3d-gl`, `MESA_GLTHREAD=true`) — enforcing Turnip ICD (`10_freedreno_a610.json`) to prevent `llvmpipe` fallback.
+- **Graphics Backends:** Native ARM64EC **DXVK `v2.7.1`** default (`--gpu dxvk`, `MESA_VK_ENABLE_SUBMIT_THREAD=true`, `dxvk.maxFrameLatency = 1`), **DXVK-Sarek `v1.14.1`** (`--gpu dxvk-sarek`), and **WineD3D / Freedreno GL 4.6** (`--gpu wined3d-gl|native`, `mesa_glthread=true`) — enforcing Turnip ICD (`10_freedreno_a610.json`) to prevent `llvmpipe` fallback.
 - **Borderless Fullscreen & Telemetry:** `--window-mode borderless` (`675p` default) paired with KWin `[duosteam-game-top]` snaps games full-bleed on `DSI-1`; MangoHud v0.7.1 logs invisible CSVs (`alpha=0,background_alpha=0,log_interval=250,autostart_log=2`, `MANGOHUD_DLSYM=1`) straight to the `DP-1` Frame-Time Graph.
 - **Steamworks & Performance:** Low-RAM **`gbe_fork`** Steamworks shim (with Real Steam fallback), **`Steamless` `v3.1.0.5`**, Cortex-A73 big-core pinning (`taskset -c 4-7 uclampset -m 640`), hardlink prefix management, and unified `/home/duo/.cache/duosteam/` shader/dynarec cache vault.
 
@@ -32,7 +33,7 @@ Orchestrated via [`overlay/usr/local/bin/duosteam-run`](../../../overlay/usr/loc
 
 | Benchmark / Title | Tier | Result |
 |---|---|---|
-| **Slay the Spire** (`646570`) | **Playable** | **`64.86 FPS`** (`15.42 ms` avg, **`20.58 ms` p99**, `48.6 FPS` 1% low; `-Xint` + `wined3d-gl` borderless on `DSI-1`) |
+| **Slay the Spire** (`646570`) | **Verified** | **Native ARM64 OpenJDK 21 + Freedreno GL 4.6 (`675p→1080p` blit borderless):** **`10.3 s`** GL splash (`5.0×` faster than Wine+FEX `-Xint` `52.0 s`), **`41.0 s`** Main Menu (`2.6×` faster than `~105 s`), **`62.99 FPS`** VSync locked (`15.88 ms` avg / `16.22 ms` p50 / `22.14 ms` p99), **`73.66 FPS`** uncapped full-bleed (`94.63 FPS` raw `720p`), native gamepad |
 | **FINAL FANTASY VI** (`1173820`) | **Issues** | **`10.34 FPS`** crisp full-bleed visuals (`wined3d-gl`, `6.2×` over `1.66 FPS` baseline); `12.86 FPS` (`60.1 ms` p50) on `DXVK 2.7.1` (black swapchain on Turnip A610) |
 | **Brotato** (`1942280`) | **Issues** | Boots borderless (`30.6 s`) to FD610 Godot splash; stalls during `281 MB` `.pck` load under FEX |
 | **3DMark** (`223850`) | **Issues** | Native ARM64 JRE splash maps borderless (`66.3 s`); standalone DX11 workloads initialize to `1 Ready` (`<10 s`) |

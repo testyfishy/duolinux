@@ -88,6 +88,7 @@ enum class GameEngineKind {
     RpgMaker = 4,
     DotNetXna = 5,
     Source = 6,
+    JavaLibGdx = 7,
 };
 
 inline QString peArchKey(PeArch a) {
@@ -142,6 +143,7 @@ inline QString gameEngineKey(GameEngineKind e) {
     case GameEngineKind::RpgMaker: return QStringLiteral("rpgmaker");
     case GameEngineKind::DotNetXna: return QStringLiteral("dotnet");
     case GameEngineKind::Source: return QStringLiteral("source");
+    case GameEngineKind::JavaLibGdx: return QStringLiteral("java-libgdx");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("unknown");
@@ -155,6 +157,7 @@ inline QString gameEngineLabel(GameEngineKind e) {
     case GameEngineKind::RpgMaker: return QStringLiteral("RPG Maker");
     case GameEngineKind::DotNetXna: return QStringLiteral(".NET / XNA");
     case GameEngineKind::Source: return QStringLiteral("Source Engine");
+    case GameEngineKind::JavaLibGdx: return QStringLiteral("Java / libGDX (Native ARM64)");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("Custom");
@@ -168,6 +171,8 @@ inline GameEngineKind parseGameEngine(const QString &s) {
     if (low == QLatin1String("rpgmaker")) return GameEngineKind::RpgMaker;
     if (low == QLatin1String("dotnet")) return GameEngineKind::DotNetXna;
     if (low == QLatin1String("source")) return GameEngineKind::Source;
+    if (low == QLatin1String("java-libgdx") || low == QLatin1String("javalibgdx") || low == QLatin1String("libgdx"))
+        return GameEngineKind::JavaLibGdx;
     return GameEngineKind::Unknown;
 }
 
