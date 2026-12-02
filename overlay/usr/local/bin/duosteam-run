@@ -421,7 +421,7 @@ fi
 
 # P6A: Hardlink-Overlay Golden Prefix Provisioning (~1.35 s / 28 MB marginal on ext4!)
 resolve_same_fs_base_prefix() {
-    local parent_di
+    local parent_dir
     parent_dir="$(dirname "$PREFIX")"
     mkdir -p "$parent_dir"
 
@@ -455,7 +455,7 @@ provision_prefix() {
     fi
     if [ ! -d "$PREFIX/drive_c" ]; then
         mkdir -p "$(dirname "$PREFIX")"
-        local base_di
+        local base_dir
         base_dir="$(resolve_same_fs_base_prefix)"
         if [ -n "$base_dir" ] && [ -d "$base_dir/drive_c" ] && [ "$PREFIX" != "$base_dir" ]; then
             local tmp_pfx="${PREFIX}.prov.$$"
@@ -567,7 +567,7 @@ manage_steam_shim() {
         return 0
     fi
 
-    local exe_di
+    local exe_dir
     exe_dir="$(dirname "$EXE")"
 
     if [ "$STEAM_MODE" = "shim" ]; then
@@ -641,16 +641,14 @@ EOF
     fi
 }
 
-provision_prefix
-manage_steam_shim
-
-# Engage SM6125 gaming clocks & fan profile atomically when A73_PIN=1 and GAMEMODE_OWNER=self
+# Engage SM6125 gaming clocks & fan override atomically when A73_PIN=1 and GAMEMODE_OWNER=self
 GAMEMODE_HELPER="/usr/local/sbin/duo-gamemode-ctl"
 BOOSTED=0
 CHILD_PID=0
 CLEANED_UP=0
 
-# P10A: Guaranteed single-run setsid Process-Group Reaper + Gamemode Cleanup
+# P10A: Guaranteed single-run setsid Process-Group Reaper + Wine & Gamemode Cleanup
+# Registered BEFORE provision_prefix so SIGTERM/SIGINT during wineboot -u never leaks orphan Wine procs!
 cleanup() {
     local rc=$?
     if [ "$CLEANED_UP" -eq 1 ]; then
@@ -695,6 +693,9 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT INT TERM
+
+provision_prefix
+manage_steam_shim
 
 if [ "$A73_PIN" = "1" ] && [ "$GAMEMODE_OWNER" = "self" ] && [ -x "$GAMEMODE_HELPER" ]; then
     if [ "$(id -u)" -eq 0 ]; then

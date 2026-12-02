@@ -15,7 +15,7 @@ BOOST=1
 if [ "${1:-}" = "--status" ]; then
     echo "GPU gov=$(cat /sys/class/devfreq/5900000.gpu/governor) freq=$(( $(cat /sys/class/devfreq/5900000.gpu/cur_freq) / 1000000 ))MHz poll=$(cat /sys/class/devfreq/5900000.gpu/polling_interval)ms"
     echo "A73 gov=$(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_governor) min=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq) / 1000 ))MHz cur=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq) / 1000 ))MHz"
-    echo "Fan profile=$(cat /etc/duo/fan-profile 2>/dev/null || echo unknown) TU_DEBUG=${TU_DEBUG:-unset}"
+    echo "Fan profile=$(cat /etc/duo/fan-profile 2>/dev/null || echo unknown) override=$(cat /run/duo-gamemode/fan-override 2>/dev/null || echo none) refcount=$(cat /run/duo-gamemode/refcount 2>/dev/null || echo 0) TU_DEBUG=${TU_DEBUG:-unset}"
     exit 0
 fi
 

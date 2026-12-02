@@ -45,7 +45,10 @@
 #include <functional>
 
 #if defined(__linux__)
+#include <csignal>
+#include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace duosteam {
@@ -163,6 +166,81 @@ bool writeSyntheticElf64(const QString &path) {
     return f.write(buf) == buf.size();
 }
 
+// Guaranteed RAII teardown: kills any wineserver / wineboot.exe / winedevice.exe referencing
+// this selftest's temporary root BEFORE QTemporaryDir deletes the prefix directory on disk
+// (deleting an active WINEPREFIX mid-wineboot causes wineboot.exe --init to spin at 100% CPU!).
+struct ScopedSelftestWineReaper {
+    QString tempRootPath;
+
+    explicit ScopedSelftestWineReaper(QString root) : tempRootPath(std::move(root)) {}
+
+    ~ScopedSelftestWineReaper() {
+        reap();
+    }
+
+    void reap() const {
+        if (tempRootPath.isEmpty())
+            return;
+
+        // 1. Clean wineserver -k for every prefix directory created under tempRoot
+        if (QFileInfo::exists(QStringLiteral("/usr/bin/wineserver"))) {
+            QStringList candidatePrefixes;
+            const QDir pfxRoot(tempRootPath + QStringLiteral("/Prefixes"));
+            if (pfxRoot.exists()) {
+                for (const QString &entry : pfxRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+                    candidatePrefixes.append(pfxRoot.filePath(entry));
+            }
+            const QString snapPfx = tempRootPath + QStringLiteral("/SnapPrefix");
+            if (QDir(snapPfx).exists())
+                candidatePrefixes.append(snapPfx);
+
+            for (const QString &pfx : candidatePrefixes) {
+                QProcess ws;
+                QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                env.insert(QStringLiteral("WINEPREFIX"), pfx);
+                ws.setProcessEnvironment(env);
+                ws.start(QStringLiteral("/usr/bin/wineserver"), {QStringLiteral("-k")});
+                if (!ws.waitForFinished(1200)) {
+                    ws.kill();
+                    ws.waitForFinished(300);
+                }
+            }
+        }
+
+#if defined(__linux__)
+        // 2. Fallback /proc scan: reap any orphan process whose WINEPREFIX points inside tempRootPath
+        const QByteArray needle = QByteArray("WINEPREFIX=") + tempRootPath.toUtf8();
+        const pid_t selfPid = ::getpid();
+        QVector<pid_t> victims;
+        if (DIR *procDir = ::opendir("/proc")) {
+            while (struct dirent *ent = ::readdir(procDir)) {
+                char *endPtr = nullptr;
+                long pidVal = std::strtol(ent->d_name, &endPtr, 10);
+                if (!endPtr || *endPtr != '\0' || pidVal <= 1)
+                    continue;
+                const pid_t pid = static_cast<pid_t>(pidVal);
+                if (pid == selfPid)
+                    continue;
+                QFile envFile(QStringLiteral("/proc/%1/environ").arg(pid));
+                if (!envFile.open(QIODevice::ReadOnly))
+                    continue;
+                const QByteArray envData = envFile.readAll();
+                if (envData.contains(needle))
+                    victims.append(pid);
+            }
+            ::closedir(procDir);
+        }
+        if (!victims.isEmpty()) {
+            for (pid_t pid : victims)
+                ::kill(pid, SIGTERM);
+            QThread::msleep(150);
+            for (pid_t pid : victims)
+                ::kill(pid, SIGKILL);
+        }
+#endif
+    }
+};
+
 } // namespace
 
 class DuoSteamSelfTest {
@@ -181,6 +259,8 @@ public:
         QTemporaryDir tempRoot(tempTemplate);
         if (!tempRoot.isValid())
             return fail(QStringLiteral("Unable to create QTemporaryDir"));
+        // Destroyed BEFORE tempRoot removes /var/tmp/duosteam-selftest-XXXXXX on every return path!
+        ScopedSelftestWineReaper wineReaper(tempRoot.path());
 
         // Isolate XDG config/data/cache so live user session.vault & duosteam.db are never clobbered!
         const QString xdgCfg = tempRoot.filePath(QStringLiteral("xdg_config"));
@@ -251,6 +331,7 @@ sleep 30
         cfg.libraryInstallRoot = tempRoot.filePath(QStringLiteral("Games"));
         cfg.prefixesRoot = tempRoot.filePath(QStringLiteral("Prefixes"));
         cfg.useGamemode = false;
+        cfg.prewarmWineserver = false;
         cfg.autoSleepDarkTrackpad = true;
         cfg.autoSleepSeconds = 20;
         cfg.autoSnapshotSaves = true;
@@ -821,7 +902,15 @@ sleep 30
             dryArgs.prepend(QStringLiteral("--dry-run"));
             QProcess dry;
             dry.start(QStringLiteral("/usr/local/bin/duosteam-run"), dryArgs);
-            if (!dry.waitForFinished(5000) || dry.exitCode() != 0)
+            if (!dry.waitForFinished(5000)) {
+                dry.terminate();
+                if (!dry.waitForFinished(500)) {
+                    dry.kill();
+                    dry.waitForFinished(500);
+                }
+                return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run timed out"));
+            }
+            if (dry.exitCode() != 0)
                 return fail(QStringLiteral("Real /usr/local/bin/duosteam-run --dry-run failed (exit=%1, err=%2)")
                                 .arg(dry.exitCode()).arg(QString::fromUtf8(dry.readAllStandardError())));
             const QJsonDocument dryDoc = QJsonDocument::fromJson(dry.readAllStandardOutput());

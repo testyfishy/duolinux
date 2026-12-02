@@ -1,49 +1,50 @@
 #!/usr/bin/env bash
-# Privileged helper for duo-gamemode: engages/restores SM6125 gaming clocks & fan profile atomically.
+# Privileged helper for duo-gamemode: engages/restores SM6125 gaming clocks & tmpfs fan override atomically.
 set -euo pipefail
 
 STATE_DIR="/run/duo-gamemode"
 LOCK_FILE="$STATE_DIR/refcount"
+FLOCK_FILE="$STATE_DIR/.lock"
+FAN_OVERRIDE="$STATE_DIR/fan-override"
 A73_MIN="/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq"
 GPU_MIN="/sys/class/devfreq/5900000.gpu/min_freq"
 GPU_POLL="/sys/class/devfreq/5900000.gpu/polling_interval"
-FAN_PROFILE="/etc/duo/fan-profile"
 
 mkdir -p "$STATE_DIR"
+exec 9>"$FLOCK_FILE"
+flock -x 9
 
 case "${1:-}" in
   on)
     COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
+    [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
     if [ "$COUNT" -eq 0 ]; then
-        cat "$A73_MIN" > "$STATE_DIR/orig_a73_min" 2>/dev/null || true
-        cat "$GPU_MIN" > "$STATE_DIR/orig_gpu_min" 2>/dev/null || true
-        cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
-        cat "$FAN_PROFILE" > "$STATE_DIR/orig_fan_profile" 2>/dev/null || true
+        [ -f "$STATE_DIR/orig_a73_min" ] || cat "$A73_MIN" > "$STATE_DIR/orig_a73_min" 2>/dev/null || true
+        [ -f "$STATE_DIR/orig_gpu_min" ] || cat "$GPU_MIN" > "$STATE_DIR/orig_gpu_min" 2>/dev/null || true
+        [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
 
         # Eliminate A73 300MHz/cpuidle wakeups & GPU 320MHz drop-downs during active 3D gaming
         echo 1401600 > "$A73_MIN" 2>/dev/null || true
         echo 600000000 > "$GPU_MIN" 2>/dev/null || true
         echo 16 > "$GPU_POLL" 2>/dev/null || true
-        if [ -w "$FAN_PROFILE" ]; then
-            echo "performance" > "$FAN_PROFILE"
-            pkill -HUP -x duo-fan 2>/dev/null || true
-        fi
+
+        # Never mutate persistent /etc/duo/fan-profile on disk — use tmpfs override so crashes/reboots never stick!
+        printf 'performance\n' > "$FAN_OVERRIDE"
+        pkill -HUP -x duo-fan 2>/dev/null || true
     fi
     echo $((COUNT + 1)) > "$LOCK_FILE"
     ;;
   off)
     COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 1)
+    [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=1
     NEXT=$((COUNT > 0 ? COUNT - 1 : 0))
     echo "$NEXT" > "$LOCK_FILE"
     if [ "$NEXT" -eq 0 ]; then
         [ -r "$STATE_DIR/orig_a73_min" ] && cat "$STATE_DIR/orig_a73_min" > "$A73_MIN" 2>/dev/null || echo 300000 > "$A73_MIN" 2>/dev/null || true
         [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
         [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
-        if [ -r "$STATE_DIR/orig_fan_profile" ] && [ -w "$FAN_PROFILE" ]; then
-            cat "$STATE_DIR/orig_fan_profile" > "$FAN_PROFILE"
-            pkill -HUP -x duo-fan 2>/dev/null || true
-        fi
-        rm -f "$STATE_DIR"/orig_* "$LOCK_FILE"
+        rm -f "$FAN_OVERRIDE" "$STATE_DIR"/orig_* "$LOCK_FILE"
+        pkill -HUP -x duo-fan 2>/dev/null || true
     fi
     ;;
   *)

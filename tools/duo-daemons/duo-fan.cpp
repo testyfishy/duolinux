@@ -31,6 +31,7 @@ constexpr double kReassertSec = 45.0;
 constexpr double kZoneRescanSec = 60.0;
 
 const fs::path kProfileFile("/etc/duo/fan-profile");
+const fs::path kOverrideFile("/run/duo-gamemode/fan-override");
 
 volatile std::sig_atomic_t gStop = 0;
 volatile std::sig_atomic_t gReload = 0;
@@ -98,8 +99,11 @@ struct ProfileCfg {
 // - PWM 64..77 (8.0k..9.4k RPM): +3.8..+5.4 dBA smooth airflow; holds full 6c+GPU load at 74..78C (0% throttle).
 // - Acoustic whine cliff: 37-blade BPF jumps +11.8 dB at PWM 89 (~9.8k..10.3k RPM, 6.06 kHz),
 //   and hits the ~7.8 kHz exhaust cavity resonance at PWM 140+ (+17.5..+23.7 dBA).
-ProfileCfg loadProfile() {
-    std::string name = readTrimmed(kProfileFile);
+ProfileCfg loadProfile(bool *fromOverride = nullptr) {
+    std::string overrideName = readTrimmed(kOverrideFile);
+    std::string name = !overrideName.empty() ? overrideName : readTrimmed(kProfileFile);
+    if (fromOverride)
+        *fromOverride = !overrideName.empty();
     if (name.empty())
         name = "balanced";
 
@@ -426,10 +430,12 @@ int main() {
     sigaction(SIGHUP, &sa, nullptr);
 
     claimFan();
-    ProfileCfg cfg = loadProfile();
+    bool isOverride = false;
+    ProfileCfg cfg = loadProfile(&isOverride);
     FanController ctrl(cfg);
-    std::printf("fan: profile %s start %dC stop %dC max %d (safety overdrive >=86C)\n",
-                cfg.name.c_str(), cfg.start, cfg.stop, ctrl.maxPwm());
+    std::printf("fan: profile %s%s start %dC stop %dC max %d (safety overdrive >=86C)\n",
+                cfg.name.c_str(), isOverride ? " (override)" : "",
+                cfg.start, cfg.stop, ctrl.maxPwm());
     std::fflush(stdout);
 
     Zones zones;
@@ -445,10 +451,12 @@ int main() {
     while (!gStop) {
         if (gReload) {
             gReload = 0;
-            cfg = loadProfile();
+            cfg = loadProfile(&isOverride);
             ctrl.setProfile(cfg);
-            std::printf("fan: reloaded profile %s start %dC stop %dC max %d\n",
-                        cfg.name.c_str(), cfg.start, cfg.stop, ctrl.maxPwm());
+            hasLogState = false;
+            std::printf("fan: reloaded profile %s%s start %dC stop %dC max %d\n",
+                        cfg.name.c_str(), isOverride ? " (override)" : "",
+                        cfg.start, cfg.stop, ctrl.maxPwm());
             std::fflush(stdout);
         }
 
