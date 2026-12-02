@@ -31,6 +31,7 @@ Independent hardware benchmarks, paired A/B comparisons, and qualitative validat
 - [**Engineering Milestones (Upcoming & Archived)**](MILESTONES.md) — Future target roadmap (ROCKNIX `7.3.x`/`7.4` kernel rebase) and archived Priorities 1–8 verification ledger
 - [**Help Wanted**](HELP-WANTED.md) — Remaining upstream/kernel work (`pa stop check fail:0x0330`, AW88166 upstreaming, `7.3.5-nf` audio)
 - [**Hardware Map**](HARDWARE.md) — Pinout, I2C/SPI buses, panels, regulators, soundwire, and storage layout
+- [**Retroid Pocket Duo (`Q-7790`) — Experimental Guide**](RETROID-POCKET-DUO.md) — Untested community starting point, hardware comparison, and diagnostic checklist for non-Lite Duo owners
 - [**CPU, GPU, Interconnect & Video**](CPU-GPU.md) — `cpufreq-hw`, Freedreno `FD610`, `/opt/mesa-a610`, `qnoc-sm6125`, and Venus `AR50`
 - [**Performance & Resource Use**](PERFORMANCE.md) — Per-process PSS footprint, `duo-fan` optimization, and display/bus baseline
 

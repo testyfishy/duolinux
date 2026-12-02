@@ -1,26 +1,50 @@
 #!/usr/bin/env bash
-# SM6125-optimized standalone PPSSPP launcher for Retroid Pocket Duo Lite.
-# - Verified Turnip Vulkan 1.3 + Freedreno GL env vars (Mesa 25.0.7 / /opt/mesa-a610 / bundled Mesa 26)
-# - Cortex-A73 BIG-core pinning (CPUs 4-7) + uclamp_min=640 scheduler boost
+# Board-aware standalone PPSSPP launcher for DuoLinux handhelds
+# (Retroid Pocket Duo Lite SM6125 + experimental Retroid Pocket Duo Q-7790).
+# - Turnip Vulkan + Freedreno GL env vars via duo-hw-profile (never uses /opt/mesa-a610 on Q-7790)
+# - Dynamic BIG-core pinning (4-7 on SM6125, 3-7 on Q-7790) + uclamp_min=640 scheduler boost
 # - RAII duo-gamemode-ctl on/off (skipped when DUORETROID_GAMEMODE_OWNED=1 to keep refcounts balanced)
 # - Preserves caller-provided MANGOHUD* telemetry env vars verbatim
 set -euo pipefail
 
-export TU_DEBUG="${TU_DEBUG:-noconform}"
+if [ -r /usr/local/bin/duo-hw-profile ]; then
+    # shellcheck disable=SC1091
+    source /usr/local/bin/duo-hw-profile
+fi
+
+DUO_SOC="${DUO_SOC:-sm6125}"
+BIG_CPUS="${DUO_BIG_CPUS:-4-7}"
+if [ -z "${DUO_TU_DEBUG_DEFAULT+x}" ]; then
+    DUO_TU_DEBUG_DEFAULT="noconform"
+fi
+if [ -z "${DUO_VK_ICD+x}" ]; then
+    DUO_VK_ICD="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+fi
+
+if [ "${DUO_USE_MESA_A610:-0}" != "1" ] && [ -n "${LD_LIBRARY_PATH:-}" ] && [[ "$LD_LIBRARY_PATH" == *"/opt/mesa-a610"* ]]; then
+    LD_LIBRARY_PATH="$(printf '%s' "$LD_LIBRARY_PATH" | tr ':' '\n' | grep -v '/opt/mesa-a610' | paste -sd: - || true)"
+    export LD_LIBRARY_PATH
+fi
+
+if [ -n "${TU_DEBUG:-$DUO_TU_DEBUG_DEFAULT}" ]; then
+    export TU_DEBUG="${TU_DEBUG:-$DUO_TU_DEBUG_DEFAULT}"
+fi
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-true}"
 export mesa_glthread="${mesa_glthread:-true}"
 export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mesa_shader_cache}"
-export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
+if [ -n "${VK_ICD_FILENAMES:-$DUO_VK_ICD}" ]; then
+    export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-$DUO_VK_ICD}"
+fi
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
 
 mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
 
-# Build A73 affinity + uclamp prefix when available
+# Build BIG-core affinity + uclamp prefix when available
 LAUNCH_PREFIX=()
 if command -v taskset >/dev/null 2>&1; then
-    LAUNCH_PREFIX+=(taskset -c 4-7)
+    LAUNCH_PREFIX+=(taskset -c "$BIG_CPUS")
 fi
 if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
     LAUNCH_PREFIX+=(uclampset -m 640)

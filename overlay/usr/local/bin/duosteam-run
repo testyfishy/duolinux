@@ -1,12 +1,37 @@
 #!/usr/bin/env bash
 # /usr/local/bin/duosteam-run
-# Native ARM64 Windows/Steam game runtime launcher for Retroid Pocket Duo Lite (SM6125).
-# v2.0.0: Hardlink-overlay golden prefix provisioning (P6A), scoped single-prefix wineserve
-# pre-warming & live FPS cap (P6B), validated env & per-game cache isolation (P6C),
-# reversible deep-tree gbe_fork shim + Steamless unpacker (P9A), setsid PGID reaper (P10A).
+# Native ARM64 Windows/Steam game runtime launcher for DuoLinux handhelds
+# (Retroid Pocket Duo Lite SM6125 + experimental Retroid Pocket Duo Q-7790).
+# v2.1.0: Dynamic hardware profile via duo-hw-profile (BIG/PRIME CPU masks,
+# dynamic Vulkan Turnip ICD & Adreno 722 support, board-aware resolution defaults).
 set -euo pipefail
 
-VERSION="2.0.0"
+VERSION="2.1.0"
+
+# Source dynamic hardware profile (works both installed and from repo tree)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -r /usr/local/bin/duo-hw-profile ]; then
+    # shellcheck disable=SC1091
+    source /usr/local/bin/duo-hw-profile
+elif [ -r "$SCRIPT_DIR/duo-hw-profile" ]; then
+    # shellcheck disable=SC1091
+    source "$SCRIPT_DIR/duo-hw-profile"
+fi
+
+DUO_BOARD="${DUO_BOARD:-duo-lite}"
+DUO_SOC="${DUO_SOC:-sm6125}"
+DUO_BIG_CPUS="${DUO_BIG_CPUS:-4-7}"
+DUO_DEFAULT_RES="${DUO_DEFAULT_RES:-675p}"
+DUO_DXVK_COMPILER_THREADS="${DUO_DXVK_COMPILER_THREADS:-3}"
+if [ -z "${DUO_VK_ICD+x}" ]; then
+    DUO_VK_ICD="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+fi
+if [ -z "${DUO_MESA_VK_DEVICE_SELECT+x}" ]; then
+    DUO_MESA_VK_DEVICE_SELECT="5143:6010000"
+fi
+if [ -z "${DUO_TU_DEBUG_DEFAULT+x}" ]; then
+    DUO_TU_DEBUG_DEFAULT="noconform"
+fi
 
 EXE=""
 APPID="0"
@@ -15,13 +40,13 @@ WORKDIR=""
 PREFIX=""
 CPU_MODE="box64-tuned"
 GPU_MODE="dxvk"
-RES_MODE="675p"
+RES_MODE="$DUO_DEFAULT_RES"
 WINDOW_MODE="borderless"
-FPS_CAP="0"
+FPS_CAP="${DUO_DEFAULT_FPS_CAP:-0}"
 STEAM_MODE="shim"
 A73_PIN="1"
 CACHE_ENABLED="1"
-TU_DEBUG_OPT="noconform"
+TU_DEBUG_OPT="$DUO_TU_DEBUG_DEFAULT"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 STATE_FILE="${RUNTIME_DIR}/duosteam-active.json"
 DRY_RUN="0"
@@ -49,18 +74,19 @@ Options:
   --runtime <mode>          auto | native-godot3 | native-jvm | native-nwjs | 3dmark-ipc | wine (default: auto)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
   --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
-  --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
+  --res <mode>              540p | 576p | 675p | 720p | 900p | 1080p | native (board default: 675p Lite / 720p Duo)
   --window-mode <mode>      borderless | windowed (default: borderless on top DSI-1 1200x675)
   --borderless              Shorthand alias for --window-mode borderless
-  --fps <int>               0 | 30 | 40 | 60 (default: 0 = uncapped)
+  --fps <int>               0 | 30 | 40 | 60 | 90 | 120 (default: 0 = uncapped)
   --steam-mode <mode>       shim | real | none (default: shim)
   --account-name <name>     Real Steam account/persona name for Goldberg configs.user.ini
   --steamid64 <uint64>      Real SteamID64 for Goldberg configs.user.ini
   --steamless <0|1>         Auto-unpack SteamStub (.bind) via Steamless.CLI.exe (default: 0)
-  --a73-pin <0|1>           Pin to Cortex-A73 cores 4-7 + uclamp_min=640 (default: 1)
+  --a73-pin <0|1>           Pin to BIG/PRIME CPU cores ($DUO_BIG_CPUS) + uclamp_min=640 (default: 1)
+  --big-pin <0|1>           Alias for --a73-pin
   --gamemode-owner <mode>   self | caller (default: self; caller avoids double refcount)
   --cache <0|1>             Enable per-game Box64/FEX/DXVK/Mesa cache vault (default: 1)
-  --tu-debug <flags>        Turnip TU_DEBUG flags (default: noconform)
+  --tu-debug <flags>        Turnip TU_DEBUG flags (default: noconform on A610, unset on A722)
   --state-file <path>       Live state JSON path (default: $XDG_RUNTIME_DIR/duosteam-active.json)
   --mangohud <0|1>          Enable MangoHud frame logging + live FPS cap (default: 0)
   --prewarm <0|1>           Keep single-prefix wineserver -p 30 warm (default: 0)
@@ -82,7 +108,7 @@ while [ $# -gt 0 ]; do
         --runtime)        RUNTIME_MODE="${2:-auto}"; shift 2 ;;
         --cpu)            CPU_MODE="${2:-box64-tuned}"; shift 2 ;;
         --gpu)            GPU_MODE="${2:-dxvk}"; shift 2 ;;
-        --res)            RES_MODE="${2:-675p}"; shift 2 ;;
+        --res)            RES_MODE="${2:-$DUO_DEFAULT_RES}"; shift 2 ;;
         --window-mode)    WINDOW_MODE="${2:-borderless}"; shift 2 ;;
         --borderless)     WINDOW_MODE="borderless"; shift ;;
         --fps)            FPS_CAP="${2:-0}"; shift 2 ;;
@@ -90,10 +116,10 @@ while [ $# -gt 0 ]; do
         --account-name)   ACCOUNT_NAME="${2:-}"; shift 2 ;;
         --steamid64)      STEAMID64="${2:-}"; shift 2 ;;
         --steamless)      STEAMLESS_ENABLE="${2:-0}"; shift 2 ;;
-        --a73-pin)        A73_PIN="${2:-1}"; shift 2 ;;
+        --a73-pin|--big-pin) A73_PIN="${2:-1}"; shift 2 ;;
         --gamemode-owner) GAMEMODE_OWNER="${2:-self}"; shift 2 ;;
         --cache)          CACHE_ENABLED="${2:-1}"; shift 2 ;;
-        --tu-debug)       TU_DEBUG_OPT="${2:-noconform}"; shift 2 ;;
+        --tu-debug)       TU_DEBUG_OPT="${2:-}"; shift 2 ;;
         --state-file)     STATE_FILE="${2:-}"; shift 2 ;;
         --mangohud)       MANGOHUD_ENABLE="${2:-0}"; shift 2 ;;
         --prewarm)        PREWARM_ENABLE="${2:-0}"; shift 2 ;;
@@ -125,6 +151,8 @@ case "$RES_MODE" in
     576p)   RES_WH="1024x576" ;;
     675p)   RES_WH="1200x675" ;;
     720p)   RES_WH="1280x720" ;;
+    900p)   RES_WH="1600x900" ;;
+    1080p)  RES_WH="1920x1080" ;;
     native) RES_WH="" ;;
     *) echo "ERROR: Invalid --res '$RES_MODE'" >&2; exit 2 ;;
 esac
@@ -141,8 +169,8 @@ case "$RUNTIME_MODE" in
     *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
 
-# Enforce TU_DEBUG=noconform when using DXVK 2.7.1 on Adreno 610 (upgrades Vulkan 1.0 -> 1.3)
-if [ "$GPU_MODE" = "dxvk" ] && [ -z "$TU_DEBUG_OPT" ]; then
+# Enforce TU_DEBUG=noconform when using DXVK 2.7.1 on SM6125 Adreno 610 (upgrades Vulkan 1.0 -> 1.3)
+if [ "$DUO_SOC" = "sm6125" ] && [ "$GPU_MODE" = "dxvk" ] && [ -z "$TU_DEBUG_OPT" ]; then
     TU_DEBUG_OPT="noconform"
 fi
 
@@ -484,7 +512,9 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && \
             if [ "$GPU_MODE" = "dxvk-sarek" ]; then
                 GPU_MODE="dxvk"
             fi
-            [ -z "$TU_DEBUG_OPT" ] && TU_DEBUG_OPT="noconform"
+            if [ "$DUO_SOC" = "sm6125" ] && [ -z "$TU_DEBUG_OPT" ]; then
+                TU_DEBUG_OPT="noconform"
+            fi
         fi
     fi
 fi
@@ -512,6 +542,10 @@ fi
 
 # Build validated environment associative array (P6C: zero phantom vars!)
 declare -A RENV
+if [ "${DUO_USE_MESA_A610:-0}" != "1" ] && [ -n "${LD_LIBRARY_PATH:-}" ] && [[ "$LD_LIBRARY_PATH" == *"/opt/mesa-a610"* ]]; then
+    CLEAN_LD="$(printf '%s' "$LD_LIBRARY_PATH" | tr ':' '\n' | grep -v '/opt/mesa-a610' | paste -sd: - || true)"
+    RENV["LD_LIBRARY_PATH"]="$CLEAN_LD"
+fi
 RENV["MESA_GLTHREAD"]="true"
 RENV["mesa_glthread"]="true"
 RENV["MESA_SHADER_CACHE_MAX_SIZE"]="1G"
@@ -581,17 +615,27 @@ elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
 else
-    RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+    if [ -n "$DUO_VK_ICD" ]; then
+        RENV["VK_ICD_FILENAMES"]="$DUO_VK_ICD"
+    fi
     RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
-    RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
+    if [ -n "$DUO_MESA_VK_DEVICE_SELECT" ]; then
+        RENV["MESA_VK_DEVICE_SELECT"]="$DUO_MESA_VK_DEVICE_SELECT"
+    fi
     RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="true"
-    RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
+    if [ -n "$TU_DEBUG_OPT" ]; then
+        RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
+    fi
     RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
     RENV["WINEPREFIX"]="$PREFIX"
     RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
-    # Stage 1B Turnip A610 + DXVK 2.7.1 fix: disabling VK_EXT_graphics_pipeline_library fixes
-    # Unity 2019+ D3D11 black swapchain on Adreno 610 and improves 3DMark/Unity frame pacing!
-    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
+    if [ "$DUO_SOC" = "sm6125" ]; then
+        # Stage 1B Turnip A610 + DXVK 2.7.1 fix: disabling VK_EXT_graphics_pipeline_library fixes
+        # Unity 2019+ D3D11 black swapchain on Adreno 610 and improves 3DMark/Unity frame pacing!
+        RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = ${DUO_DXVK_COMPILER_THREADS}"
+    else
+        RENV["DXVK_CONFIG"]="d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = ${DUO_DXVK_COMPILER_THREADS}"
+    fi
     RENV["FEX_SILENTLOG"]="1"
     RENV["FEX_DISABLETELEMETRY"]="1"
 
@@ -730,7 +774,7 @@ done
 CMD=()
 if [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
     if [ "$A73_PIN" = "1" ]; then
-        CMD+=(taskset -c 4-7)
+        CMD+=(taskset -c "$DUO_BIG_CPUS")
         if command -v uclampset >/dev/null 2>&1; then
             CMD+=(uclampset -m 640 --)
         fi
@@ -837,17 +881,20 @@ emit_dry_run_json() {
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
         "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
         "$BIN_KIND" "$RUNTIME_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
-        "$GAMEMODE_OWNER" -- "${CMD[@]}" <<'PY'
+        "$GAMEMODE_OWNER" "$DUO_BOARD" "$DUO_SOC" "$DUO_BIG_CPUS" -- "${CMD[@]}" <<'PY'
 import json, os, sys
 args = sys.argv[1:]
 sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
 (ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
- bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner) = meta
+ bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, board, soc, big_cpus) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
     "version": ver,
+    "board": board,
+    "soc": soc,
+    "bigCpus": big_cpus,
     "runtime": rkind,
     "exe": exe,
     "workdir": wdir,

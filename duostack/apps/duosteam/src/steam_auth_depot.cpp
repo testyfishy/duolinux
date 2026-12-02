@@ -434,15 +434,45 @@ bool setProcessCpuAffinity(qint64 pid, bool throttleToA53) {
 #if defined(__linux__)
     if (pid <= 0)
         return false;
+    const long ncpu = std::max<long>(1, ::sysconf(_SC_NPROCESSORS_CONF));
+    const int maxCpus = static_cast<int>(std::min<long>(ncpu, CPU_SETSIZE));
     cpu_set_t set;
     CPU_ZERO(&set);
     if (throttleToA53) {
-        // Pin to Cortex-A53 little cores (0-3) while a game runs on A73 (4-7)
-        for (int cpu = 0; cpu < 4; ++cpu)
-            CPU_SET(cpu, &set);
+        // Dynamically pin to LITTLE cores (0-3 on SM6125, 0-2 on Q-7790) while a game runs on BIG cores
+        QList<QPair<int, qint64>> freqs;
+        qint64 minFreq = 0;
+        qint64 maxFreq = 0;
+        for (int cpu = 0; cpu < maxCpus; ++cpu) {
+            QFile f(QStringLiteral("/sys/devices/system/cpu/cpu%1/cpufreq/cpuinfo_max_freq").arg(cpu));
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            bool ok = false;
+            const qint64 khz = QString::fromUtf8(f.readAll()).trimmed().toLongLong(&ok);
+            if (!ok || khz <= 0)
+                continue;
+            freqs.append({cpu, khz});
+            if (minFreq == 0 || khz < minFreq)
+                minFreq = khz;
+            if (khz > maxFreq)
+                maxFreq = khz;
+        }
+        int added = 0;
+        if (!freqs.isEmpty() && minFreq < maxFreq) {
+            for (const auto &p : freqs) {
+                if (p.second == minFreq) {
+                    CPU_SET(p.first, &set);
+                    ++added;
+                }
+            }
+        }
+        if (added == 0) {
+            for (int cpu = 0; cpu < std::min(maxCpus, 4); ++cpu)
+                CPU_SET(cpu, &set);
+        }
     } else {
-        // Unpin across all 8 cores (0-7) when idle -> 2.07x faster DepotDownloader!
-        for (int cpu = 0; cpu < 8; ++cpu)
+        // Unpin across all cores when idle -> 2.07x faster DepotDownloader!
+        for (int cpu = 0; cpu < maxCpus; ++cpu)
             CPU_SET(cpu, &set);
     }
     return ::sched_setaffinity(static_cast<pid_t>(pid), sizeof(set), &set) == 0;

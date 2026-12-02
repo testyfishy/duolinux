@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
-# SM6125-optimized standalone Azahar (Nintendo 3DS) Flatpak launcher for Retroid Pocket Duo Lite.
-# - Verified Flatpak Mesa 26.2.7 Turnip Vulkan 1.3 + Freedreno GL env vars
-# - Cortex-A73 BIG-core pinning (CPUs 4-7) + uclamp_min=640 scheduler boost
+# Board-aware standalone Azahar (Nintendo 3DS) Flatpak launcher for DuoLinux handhelds
+# (Retroid Pocket Duo Lite SM6125 + experimental Retroid Pocket Duo Q-7790).
+# - Verified Flatpak Mesa Turnip Vulkan + Freedreno GL env vars via duo-hw-profile
+# - Dynamic BIG-core pinning (4-7 on SM6125, 3-7 on Q-7790) + uclamp_min=640 scheduler boost
 # - RAII duo-gamemode-ctl on/off (skipped when DUORETROID_GAMEMODE_OWNED=1 to keep refcounts balanced)
 # - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars + grants output_folder rw access
 set -euo pipefail
 
-export TU_DEBUG="${TU_DEBUG:-noconform}"
+if [ -r /usr/local/bin/duo-hw-profile ]; then
+    # shellcheck disable=SC1091
+    source /usr/local/bin/duo-hw-profile
+fi
+
+BIG_CPUS="${DUO_BIG_CPUS:-4-7}"
+if [ -z "${DUO_TU_DEBUG_DEFAULT+x}" ]; then
+    DUO_TU_DEBUG_DEFAULT="noconform"
+fi
+TU_DEBUG_VAL="${TU_DEBUG:-$DUO_TU_DEBUG_DEFAULT}"
+if [ -n "$TU_DEBUG_VAL" ]; then
+    export TU_DEBUG="$TU_DEBUG_VAL"
+fi
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-true}"
 export mesa_glthread="${mesa_glthread:-true}"
 export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
@@ -19,7 +32,6 @@ mkdir -p "$AZAHAR_SHADER_CACHE" 2>/dev/null || true
 FLATPAK_ARGS=(
     run
     --command=/app/bin/azahar
-    --env="TU_DEBUG=${TU_DEBUG}"
     --env="MESA_VK_ENABLE_SUBMIT_THREAD=${MESA_VK_ENABLE_SUBMIT_THREAD}"
     --env="mesa_glthread=${mesa_glthread}"
     --env="MESA_GLTHREAD=${MESA_GLTHREAD}"
@@ -28,6 +40,9 @@ FLATPAK_ARGS=(
     --env="VK_ICD_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/freedreno_icd.aarch64.json"
     --env="QT_QPA_PLATFORM=wayland"
 )
+if [ -n "$TU_DEBUG_VAL" ]; then
+    FLATPAK_ARGS+=(--env="TU_DEBUG=${TU_DEBUG_VAL}")
+fi
 
 # Forward caller-provided MangoHud / Mesa overlay telemetry env vars into the Flatpak sandbox
 if [ -n "${MANGOHUD:-}" ]; then
@@ -62,10 +77,10 @@ for arg in "$@"; do
     fi
 done
 
-# Build A73 affinity + uclamp prefix when available
+# Build BIG-core affinity + uclamp prefix when available
 LAUNCH_PREFIX=()
 if command -v taskset >/dev/null 2>&1; then
-    LAUNCH_PREFIX+=(taskset -c 4-7)
+    LAUNCH_PREFIX+=(taskset -c "$BIG_CPUS")
 fi
 if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
     LAUNCH_PREFIX+=(uclampset -m 640)

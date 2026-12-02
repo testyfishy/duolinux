@@ -144,16 +144,38 @@ double readZramCompressionRatio() {
     return 0.0;
 }
 
-int readGpuMhz() {
-    static const QStringList kPaths = {
+QString discoverGpuFreqPath() {
+    static const QStringList kFastPaths = {
         QStringLiteral("/sys/class/devfreq/5900000.gpu/cur_freq"),
         QStringLiteral("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"),
     };
-    for (const QString &p : kPaths) {
-        const qint64 hz = readSysLongFile(p);
-        if (hz > 1000000LL)
-            return static_cast<int>(hz / 1000000LL);
+    for (const QString &p : kFastPaths) {
+        if (QFileInfo::exists(p))
+            return p;
     }
+    QDir dfDir(QStringLiteral("/sys/class/devfreq"));
+    if (dfDir.exists()) {
+        const QStringList entries = dfDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QString &name : entries) {
+            const QString lc = name.toLower();
+            if (lc.contains(QLatin1String("gpu")) || lc.contains(QLatin1String("kgsl")) ||
+                lc.contains(QLatin1String("adreno"))) {
+                const QString p = dfDir.filePath(name + QStringLiteral("/cur_freq"));
+                if (QFileInfo::exists(p))
+                    return p;
+            }
+        }
+    }
+    return {};
+}
+
+int readGpuMhz() {
+    static const QString freqPath = discoverGpuFreqPath();
+    if (freqPath.isEmpty())
+        return 0;
+    const qint64 hz = readSysLongFile(freqPath);
+    if (hz > 1000000LL)
+        return static_cast<int>(hz / 1000000LL);
     return 0;
 }
 

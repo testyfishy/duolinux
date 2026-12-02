@@ -1,21 +1,39 @@
 #!/usr/bin/env bash
-# duo-gamemode: Zero-daemon retro gaming performance wrapper for Retroid Pocket Duo Lite (SM6125).
-#
-# Measured hardware benefits on SM6125:
-#   - Pinning emulators to BIG Cortex-A73 cores (4-7) avoids 3.2x NEON / 6.8x memory-BW drop on A53.
-#   - Unlocking Turnip Vulkan 1.3 (TU_DEBUG=noconform) prevents fallback to llvmpipe / GLES.
-#   - Keeping A73 + GPU responsive eliminates the ~10% GPU frame-submission drop from A73 300MHz/cpuidle stalls.
+# duo-gamemode: Zero-daemon gaming performance wrapper for DuoLinux handhelds
+# (Retroid Pocket Duo Lite SM6125 and experimental Retroid Pocket Duo Q-7790).
 #
 # Usage:
 #   duo-gamemode [--no-boost] <command> [args...]
 #   duo-gamemode --status
 set -euo pipefail
 
+if [ -r /usr/local/bin/duo-hw-profile ]; then
+    # shellcheck disable=SC1091
+    source /usr/local/bin/duo-hw-profile
+fi
+
+BIG_CPUS="${DUO_BIG_CPUS:-4-7}"
+GPU_DEVFREQ="${DUO_GPU_DEVFREQ:-/sys/class/devfreq/5900000.gpu}"
+BIG_POLICIES_STR="${DUO_BIG_POLICIES:-/sys/devices/system/cpu/cpufreq/policy4}"
+
 BOOST=1
 if [ "${1:-}" = "--status" ]; then
-    GPU_POLL_VAL="$(cat /sys/class/devfreq/5900000.gpu/polling_interval 2>/dev/null || echo n/a)"
-    echo "GPU gov=$(cat /sys/class/devfreq/5900000.gpu/governor) freq=$(( $(cat /sys/class/devfreq/5900000.gpu/cur_freq) / 1000000 ))MHz poll=${GPU_POLL_VAL}ms"
-    echo "A73 gov=$(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_governor) min=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq) / 1000 ))MHz cur=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq) / 1000 ))MHz"
+    echo "Board=${DUO_BOARD:-duo-lite} SoC=${DUO_SOC:-sm6125} BIG_CPUS=${BIG_CPUS} VK_ICD=${DUO_VK_ICD:-auto}"
+    if [ -d "$GPU_DEVFREQ" ]; then
+        gpu_gov="$(cat "$GPU_DEVFREQ/governor" 2>/dev/null || echo unknown)"
+        gpu_cur="$(cat "$GPU_DEVFREQ/cur_freq" 2>/dev/null || echo 0)"
+        gpu_poll="$(cat "$GPU_DEVFREQ/polling_interval" 2>/dev/null || echo n/a)"
+        echo "GPU (${GPU_DEVFREQ##*/}) gov=${gpu_gov} freq=$(( gpu_cur / 1000000 ))MHz poll=${gpu_poll}ms"
+    else
+        echo "GPU devfreq=unavailable"
+    fi
+    for pdir in $BIG_POLICIES_STR; do
+        [ -d "$pdir" ] || continue
+        pgov="$(cat "$pdir/scaling_governor" 2>/dev/null || echo unknown)"
+        pmin="$(cat "$pdir/scaling_min_freq" 2>/dev/null || echo 0)"
+        pcur="$(cat "$pdir/scaling_cur_freq" 2>/dev/null || echo 0)"
+        echo "BIG (${pdir##*/}) gov=${pgov} min=$(( pmin / 1000 ))MHz cur=$(( pcur / 1000 ))MHz"
+    done
     echo "Fan profile=$(cat /etc/duo/fan-profile 2>/dev/null || echo unknown) override=$(cat /run/duo-gamemode/fan-override 2>/dev/null || echo none) refcount=$(cat /run/duo-gamemode/refcount 2>/dev/null || echo 0) TU_DEBUG=${TU_DEBUG:-unset}"
     exit 0
 fi
@@ -30,7 +48,12 @@ if [ $# -lt 1 ]; then
     exit 2
 fi
 
-export TU_DEBUG="${TU_DEBUG:-noconform}"
+if [ -n "${DUO_TU_DEBUG_DEFAULT:-}" ] && [ -z "${TU_DEBUG:-}" ]; then
+    export TU_DEBUG="$DUO_TU_DEBUG_DEFAULT"
+fi
+if [ -n "${DUO_VK_ICD:-}" ] && [ -z "${VK_ICD_FILENAMES:-}" ]; then
+    export VK_ICD_FILENAMES="$DUO_VK_ICD"
+fi
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 
 # Optional root/sudo clock & fan boost strictly scoped to the child process lifetime
@@ -55,5 +78,5 @@ if [ "$BOOST" -eq 1 ] && [ -x "$HELPER" ]; then
     fi
 fi
 
-# Pin emulator to the 4 BIG Cortex-A73 cores (CPUs 4-7); background OS daemons remain on LITTLE (0-3)
-taskset -c 4-7 "$@"
+# Pin emulator to BIG/PRIME cores (4-7 on SM6125 Duo Lite, 3-7 on Q-7790 Duo)
+taskset -c "$BIG_CPUS" "$@"

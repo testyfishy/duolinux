@@ -570,6 +570,20 @@ def main() -> int:
         os.makedirs(args.shot_dir, exist_ok=True)
 
     env = os.environ.copy()
+    env_board = env.get("DUO_BOARD", "").strip().lower()
+    env_soc = env.get("DUO_SOC", "").strip().lower()
+    if env_soc:
+        is_sm6125 = env_soc == "sm6125"
+    elif env_board:
+        is_sm6125 = env_board == "duo-lite"
+    else:
+        try:
+            with open("/proc/device-tree/compatible", "rb") as dtf:
+                dt_compat = dtf.read().lower()
+            is_sm6125 = any(k in dt_compat for k in (b"sm6125", b"qcs6125", b"duolite"))
+        except OSError:
+            is_sm6125 = True
+
     env.setdefault("WINEPREFIX", args.prefix)
     env.setdefault("WINEDEBUG", "-all")
     env.setdefault("HODLL", "libwow64fex.dll")
@@ -579,21 +593,36 @@ def main() -> int:
     env.setdefault("FEX_TSOENABLED", "0")
     env.setdefault("FEX_MULTIBLOCK", "1")
     env.setdefault("STAGING_SHARED_MEMORY", "1")
-    env.setdefault("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/10_freedreno_a610.json")
     env.setdefault("DXVK_FILTER_DEVICE_NAME", "Turnip")
-    env.setdefault("MESA_VK_DEVICE_SELECT", "5143:6010000")
     env.setdefault("MESA_VK_ENABLE_SUBMIT_THREAD", "true")
-    env.setdefault("TU_DEBUG", "noconform")
-    env.setdefault(
-        "DXVK_CONFIG",
-        "dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3",
-    )
+    dxvk_threads = env.get("DUO_DXVK_COMPILER_THREADS", "3" if is_sm6125 else "4")
+    if is_sm6125:
+        env.setdefault("VK_ICD_FILENAMES", env.get("DUO_VK_ICD", "/usr/share/vulkan/icd.d/10_freedreno_a610.json"))
+        env.setdefault("MESA_VK_DEVICE_SELECT", env.get("DUO_MESA_VK_DEVICE_SELECT", "5143:6010000"))
+        env.setdefault("TU_DEBUG", env.get("DUO_TU_DEBUG_DEFAULT", "noconform"))
+        env.setdefault(
+            "DXVK_CONFIG",
+            f"dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = {dxvk_threads}",
+        )
+    else:
+        if "LD_LIBRARY_PATH" in env and "/opt/mesa-a610" in env["LD_LIBRARY_PATH"]:
+            kept = [p for p in env["LD_LIBRARY_PATH"].split(":") if p and "/opt/mesa-a610" not in p]
+            env["LD_LIBRARY_PATH"] = ":".join(kept)
+        vk_icd = env.get("DUO_VK_ICD", "").strip() or "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+        if os.path.exists(vk_icd):
+            env.setdefault("VK_ICD_FILENAMES", vk_icd)
+        env.setdefault(
+            "DXVK_CONFIG",
+            f"d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = {dxvk_threads}",
+        )
     env.setdefault("WINEDLLOVERRIDES", "ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe=")
     env.setdefault("DXVK_STATE_CACHE", "1")
-    env.setdefault("DXVK_STATE_CACHE_PATH", "/home/duo/.cache/duosteam/dxvk/steam_223850")
-    env.setdefault("MESA_SHADER_CACHE_DIR", "/home/duo/.cache/duosteam/mesa/steam_223850")
+    cache_home = os.path.expanduser(env.get("XDG_CACHE_HOME") or "~/.cache")
+    env.setdefault("DXVK_STATE_CACHE_PATH", os.path.join(cache_home, "duosteam", "dxvk", "steam_223850"))
+    env.setdefault("MESA_SHADER_CACHE_DIR", os.path.join(cache_home, "duosteam", "mesa", "steam_223850"))
 
-    wine_cmd = ["taskset", "-c", "4-7"]
+    big_cpus = env.get("DUO_BIG_CPUS", "").strip() or ("4-7" if is_sm6125 else "3-7")
+    wine_cmd = ["taskset", "-c", big_cpus]
     if shutil.which("uclampset"):
         wine_cmd += ["uclampset", "-m", "640", "--"]
     if args.mangohud and shutil.which("mangohud"):

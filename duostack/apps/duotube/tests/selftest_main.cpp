@@ -152,11 +152,13 @@ public:
             }
             if (duoshared::themeModeKey(duoshared::parseThemeMode(QStringLiteral("amoled"))) != QLatin1String("midnight"))
                 return fail(QStringLiteral("Legacy 'amoled' theme did not migrate to 'midnight'"));
-            if (TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 30.0, QStringLiteral("avc1")) != QLatin1String("v4l2m2m-copy") ||
-                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 60.0, QStringLiteral("avc1")) != QLatin1String("v4l2m2m-copy") ||
-                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 60.0, QStringLiteral("avc1")) != QLatin1String("no") ||
-                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("vp9")) != QLatin1String("no") ||
-                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("av01")) != QLatin1String("no")) {
+            if (TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 30.0, QStringLiteral("avc1"), true) != QLatin1String("v4l2m2m-copy") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 60.0, QStringLiteral("avc1"), true) != QLatin1String("v4l2m2m-copy") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 60.0, QStringLiteral("avc1"), true) != QLatin1String("no") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("vp9"), true) != QLatin1String("no") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("av01"), true) != QLatin1String("no") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 60.0, QStringLiteral("avc1"), false) != QLatin1String("auto-safe") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 120.0, QStringLiteral("vp9"), false) != QLatin1String("auto-safe")) {
                 return fail(QStringLiteral("Smart Auto-HWDec Guard matrix failed"));
             }
 

@@ -7,7 +7,8 @@ class QWidget;
 
 namespace duoshared {
 
-// Reads current bottom-screen hardware backlight (/sys/class/backlight/serial0-0/brightness).
+// Reads current bottom-screen hardware backlight (auto-discovers /sys/class/backlight/serial0-0
+// on Duo Lite or secondary panel backlight on other dual-screen handhelds).
 // Returns -1 if the hardware backlight sysfs node is unavailable (e.g. desktop / single-screen).
 int readBottomBacklight();
 

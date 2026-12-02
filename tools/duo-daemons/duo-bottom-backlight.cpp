@@ -19,18 +19,33 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#include "duo-backlight-detect.hpp"
+
 namespace fs = std::filesystem;
 
 namespace {
 
 const fs::path kBacklightRoot("/sys/class/backlight");
-const fs::path kTop("backlight");
-const fs::path kBottom("serial0-0");
 const fs::path kBottomOffFlag("/run/duo-bottom-off");
 const fs::path kBottomLevelFile("/run/duo-bottom-level");
 const fs::path kBottomDimPidFile("/run/duo-bottom-dim.pid");
 const char *kLockFile = "/run/duo-bottom-backlight.lock";
 constexpr int kFloorPercent = 12;
+
+const duobl::BacklightPair &backlights() {
+    static const duobl::BacklightPair pair = duobl::detectBacklights(kBacklightRoot);
+    return pair;
+}
+
+fs::path topBacklightDir() {
+    const auto &p = backlights();
+    return p.top.empty() ? fs::path() : (kBacklightRoot / p.top);
+}
+
+fs::path bottomBacklightDir() {
+    const auto &p = backlights();
+    return p.bottom.empty() ? fs::path() : (kBacklightRoot / p.bottom);
+}
 
 class ScopedFileLock {
 public:
@@ -93,26 +108,34 @@ int floorFor(int maximum) {
 }
 
 std::optional<int> clampedBottom(int level) {
-    auto botMax = readInt(kBacklightRoot / kBottom / "max_brightness");
+    const fs::path botDir = bottomBacklightDir();
+    if (botDir.empty())
+        return std::nullopt;
+    auto botMax = readInt(botDir / "max_brightness");
     if (!botMax || *botMax <= 0)
         return std::nullopt;
     return std::clamp(level, floorFor(*botMax), *botMax);
 }
 
 std::optional<int> resolveSavedUserLevel() {
-    auto botMax = readInt(kBacklightRoot / kBottom / "max_brightness");
+    const fs::path botDir = bottomBacklightDir();
+    if (botDir.empty())
+        return std::nullopt;
+    auto botMax = readInt(botDir / "max_brightness");
     if (!botMax || *botMax <= 0)
         return std::nullopt;
     if (auto saved = readInt(kBottomLevelFile)) {
         return std::clamp(*saved, floorFor(*botMax), *botMax);
     }
-    const fs::path topDir = kBacklightRoot / kTop;
-    auto topCur = readInt(topDir / "brightness");
-    auto topMax = readInt(topDir / "max_brightness");
-    if (topCur && topMax && *topMax > 0) {
-        int scaled = static_cast<int>(
-            std::lround(static_cast<double>(*topCur) * (*botMax) / (*topMax)));
-        return std::clamp(scaled, floorFor(*botMax), *botMax);
+    const fs::path topDir = topBacklightDir();
+    if (!topDir.empty()) {
+        auto topCur = readInt(topDir / "brightness");
+        auto topMax = readInt(topDir / "max_brightness");
+        if (topCur && topMax && *topMax > 0) {
+            int scaled = static_cast<int>(
+                std::lround(static_cast<double>(*topCur) * (*botMax) / (*topMax)));
+            return std::clamp(scaled, floorFor(*botMax), *botMax);
+        }
     }
     return *botMax;
 }
@@ -122,16 +145,19 @@ int turnOff() {
     std::error_code ec;
     fs::remove(kBottomDimPidFile, ec);
     std::ofstream flag(kBottomOffFlag);
-    const fs::path botDir = kBacklightRoot / kBottom;
-    writeQuiet(botDir / "brightness", "0");
-    writeQuiet(botDir / "bl_power", "1");
+    const fs::path botDir = bottomBacklightDir();
+    if (!botDir.empty()) {
+        writeQuiet(botDir / "brightness", "0");
+        writeQuiet(botDir / "bl_power", "1");
+    }
     return 0;
 }
 
 int setLevel(int rawLevel) {
     ScopedFileLock lock(kLockFile);
+    const fs::path botDir = bottomBacklightDir();
     auto target = clampedBottom(rawLevel);
-    if (!target)
+    if (!target || botDir.empty())
         return 1;
     writeQuiet(kBottomLevelFile, std::to_string(*target));
     std::error_code ec;
@@ -139,7 +165,7 @@ int setLevel(int rawLevel) {
     fs::remove(kBottomDimPidFile, ec);
     if (fs::exists(kBottomOffFlag, ec))
         return 0;
-    writeQuiet(kBacklightRoot / kBottom / "brightness", std::to_string(*target));
+    writeQuiet(botDir / "brightness", std::to_string(*target));
     return 0;
 }
 
@@ -151,21 +177,24 @@ int dimForPid(int pid, int rawLevel) {
     if (fs::exists(kBottomOffFlag, ec))
         return 0;
 
-    auto botMax = readInt(kBacklightRoot / kBottom / "max_brightness");
+    const fs::path botDir = bottomBacklightDir();
+    if (botDir.empty())
+        return 1;
+    auto botMax = readInt(botDir / "max_brightness");
     if (!botMax || *botMax <= 0)
         return 1;
     const int floorVal = floorFor(*botMax);
 
     // Seed /run/duo-bottom-level ONLY if missing (never overwrite user brightness with dim!).
     if (!fs::exists(kBottomLevelFile, ec)) {
-        auto cur = readInt(kBacklightRoot / kBottom / "brightness");
+        auto cur = readInt(botDir / "brightness");
         const int seed = (cur && *cur > floorVal) ? std::clamp(*cur, floorVal, *botMax) : *botMax;
         writeQuiet(kBottomLevelFile, std::to_string(seed));
     }
 
     writeQuiet(kBottomDimPidFile, std::to_string(pid) + "\n");
     const int dimTarget = std::clamp(rawLevel, floorVal, *botMax);
-    writeQuiet(kBacklightRoot / kBottom / "brightness", std::to_string(dimTarget));
+    writeQuiet(botDir / "brightness", std::to_string(dimTarget));
     return 0;
 }
 
@@ -182,8 +211,9 @@ int undimForPid(int pid) {
     if (fs::exists(kBottomOffFlag, ec))
         return 0;
 
-    if (auto target = resolveSavedUserLevel()) {
-        writeQuiet(kBacklightRoot / kBottom / "brightness", std::to_string(*target));
+    const fs::path botDir = bottomBacklightDir();
+    if (auto target = resolveSavedUserLevel(); target && !botDir.empty()) {
+        writeQuiet(botDir / "brightness", std::to_string(*target));
     }
     return 0;
 }
@@ -193,26 +223,29 @@ int turnOn() {
     std::error_code ec;
     fs::remove(kBottomOffFlag, ec);
     fs::remove(kBottomDimPidFile, ec);
-    const fs::path botDir = kBacklightRoot / kBottom;
-    writeQuiet(botDir / "bl_power", "0");
-
-    if (auto target = resolveSavedUserLevel())
-        writeQuiet(botDir / "brightness", std::to_string(*target));
+    const fs::path botDir = bottomBacklightDir();
+    if (!botDir.empty()) {
+        writeQuiet(botDir / "bl_power", "0");
+        if (auto target = resolveSavedUserLevel())
+            writeQuiet(botDir / "brightness", std::to_string(*target));
+    }
     return 0;
 }
 
 int printStatus() {
     ScopedFileLock lock(kLockFile);
     std::error_code ec;
-    auto hw = readInt(kBacklightRoot / kBottom / "brightness");
+    const fs::path botDir = bottomBacklightDir();
+    auto hw = botDir.empty() ? std::nullopt : readInt(botDir / "brightness");
     auto saved = readInt(kBottomLevelFile);
     auto dimPid = readInt(kBottomDimPidFile);
     bool off = fs::exists(kBottomOffFlag, ec);
-    std::printf("hw=%d saved=%d dim_pid=%d off=%d\n",
+    std::printf("hw=%d saved=%d dim_pid=%d off=%d dev=%s\n",
                 hw ? *hw : -1,
                 saved ? *saved : -1,
                 dimPid ? *dimPid : 0,
-                off ? 1 : 0);
+                off ? 1 : 0,
+                backlights().bottom.empty() ? "none" : backlights().bottom.c_str());
     return 0;
 }
 

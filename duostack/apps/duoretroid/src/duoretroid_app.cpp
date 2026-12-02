@@ -80,6 +80,111 @@ qint64 readSysLongFile(const QString &path) {
     return QString::fromUtf8(f.readAll()).trimmed().toLongLong();
 }
 
+bool isSm6125SoC(const QProcessEnvironment *env = nullptr) {
+    const QString envBoard = env ? env->value(QStringLiteral("DUO_BOARD")).trimmed().toLower()
+                                 : qEnvironmentVariable("DUO_BOARD").trimmed().toLower();
+    if (!envBoard.isEmpty())
+        return envBoard == QLatin1String("duo-lite");
+
+    QFile f(QStringLiteral("/proc/device-tree/compatible"));
+    if (!f.open(QIODevice::ReadOnly))
+        return true; // Conservative Duo Lite default when DT is unavailable
+    const QByteArray compat = f.readAll().toLower();
+    return compat.contains("sm6125") || compat.contains("qcs6125") || compat.contains("duolite");
+}
+
+QString formatCpuRangeList(const QList<int> &cpus) {
+    if (cpus.isEmpty())
+        return {};
+    QStringList parts;
+    int start = cpus.first();
+    int prev = start;
+    for (int i = 1; i < cpus.size(); ++i) {
+        if (cpus[i] == prev + 1) {
+            prev = cpus[i];
+        } else {
+            parts.append(start == prev ? QString::number(start)
+                                       : QStringLiteral("%1-%2").arg(start).arg(prev));
+            start = prev = cpus[i];
+        }
+    }
+    parts.append(start == prev ? QString::number(start)
+                               : QStringLiteral("%1-%2").arg(start).arg(prev));
+    return parts.join(QLatin1Char(','));
+}
+
+QString discoverBigCpuMask(const QProcessEnvironment &env) {
+    const QString explicitMask = env.value(QStringLiteral("DUO_BIG_CPUS")).trimmed();
+    if (!explicitMask.isEmpty())
+        return explicitMask;
+
+    const bool sm6125 = isSm6125SoC(&env);
+    if (sm6125)
+        return QStringLiteral("4-7");
+
+    QList<QPair<int, qint64>> cpuFreqs;
+    qint64 minFreq = 0;
+    qint64 maxFreq = 0;
+    QDir cpuDir(QStringLiteral("/sys/devices/system/cpu"));
+    if (cpuDir.exists()) {
+        const QStringList entries = cpuDir.entryList(QStringList{QStringLiteral("cpu*")}, QDir::Dirs, QDir::Name);
+        for (const QString &name : entries) {
+            bool ok = false;
+            const int idx = name.mid(3).toInt(&ok);
+            if (!ok || idx < 0)
+                continue;
+            const qint64 f = readSysLongFile(cpuDir.filePath(name + QStringLiteral("/cpufreq/cpuinfo_max_freq")));
+            if (f <= 0)
+                continue;
+            cpuFreqs.append({idx, f});
+            if (minFreq == 0 || f < minFreq)
+                minFreq = f;
+            if (f > maxFreq)
+                maxFreq = f;
+        }
+    }
+    if (!cpuFreqs.isEmpty() && minFreq < maxFreq) {
+        QList<int> bigCpus;
+        for (const auto &p : cpuFreqs) {
+            if (p.second > minFreq)
+                bigCpus.append(p.first);
+        }
+        std::sort(bigCpus.begin(), bigCpus.end());
+        if (!bigCpus.isEmpty())
+            return formatCpuRangeList(bigCpus);
+    }
+
+    const QString envBoard = env.value(QStringLiteral("DUO_BOARD")).trimmed().toLower();
+    if (envBoard == QLatin1String("duo"))
+        return QStringLiteral("3-7");
+    return QStringLiteral("4-7");
+}
+
+QString discoverGpuFreqPath() {
+    static const QStringList kFastPaths = {
+        QStringLiteral("/sys/class/devfreq/5900000.gpu/cur_freq"),
+        QStringLiteral("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"),
+    };
+    for (const QString &p : kFastPaths) {
+        if (QFileInfo::exists(p))
+            return p;
+    }
+    QDir dfDir(QStringLiteral("/sys/class/devfreq"));
+    if (dfDir.exists()) {
+        const QStringList entries = dfDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QString &name : entries) {
+            const QString lc = name.toLower();
+            if (lc.contains(QLatin1String("gpu")) || lc.contains(QLatin1String("kgsl")) ||
+                lc.contains(QLatin1String("adreno"))) {
+                const QString p = dfDir.filePath(name + QStringLiteral("/cur_freq"));
+                if (QFileInfo::exists(p))
+                    return p;
+            }
+        }
+    }
+    return {};
+}
+
 int readCpuTempC() {
     int maxC = 0;
     for (int z = 3; z <= 6; ++z) {
@@ -109,15 +214,12 @@ int readCpuA73Mhz() {
 }
 
 int readGpuMhz() {
-    static const QStringList kPaths = {
-        QStringLiteral("/sys/class/devfreq/5900000.gpu/cur_freq"),
-        QStringLiteral("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"),
-    };
-    for (const QString &p : kPaths) {
-        const qint64 hz = readSysLongFile(p);
-        if (hz > 1000000LL)
-            return static_cast<int>(hz / 1000000LL);
-    }
+    static const QString freqPath = discoverGpuFreqPath();
+    if (freqPath.isEmpty())
+        return 0;
+    const qint64 hz = readSysLongFile(freqPath);
+    if (hz > 1000000LL)
+        return static_cast<int>(hz / 1000000LL);
     return 0;
 }
 
@@ -2030,9 +2132,28 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
             plan.env.insert(key, val);
     };
 
-    // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (respecting explicit user overrides)
+    const bool sm6125 = isSm6125SoC(&plan.env);
+
+    // Strip SM6125-only /opt/mesa-a610 library override on non-SM6125 SoCs (e.g. Q-7790 Adreno 722)
+    if (!sm6125 && plan.env.contains(QStringLiteral("LD_LIBRARY_PATH"))) {
+        const QString ld = plan.env.value(QStringLiteral("LD_LIBRARY_PATH"));
+        if (ld.contains(QLatin1String("/opt/mesa-a610"))) {
+            QStringList kept;
+            for (const QString &seg : ld.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+                if (!seg.contains(QLatin1String("/opt/mesa-a610")))
+                    kept.append(seg);
+            }
+            if (kept.isEmpty())
+                plan.env.remove(QStringLiteral("LD_LIBRARY_PATH"));
+            else
+                plan.env.insert(QStringLiteral("LD_LIBRARY_PATH"), kept.join(QLatin1Char(':')));
+        }
+    }
+
+    // Turnip Vulkan + Freedreno GLES tuning (respecting explicit user overrides)
     setIfMissing(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD"), QStringLiteral("true"));
-    setIfMissing(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
+    if (sm6125)
+        setIfMissing(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
     setIfMissing(QStringLiteral("mesa_glthread"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_GLTHREAD"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
@@ -2045,9 +2166,18 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
     QDir().mkpath(shaderDir);
     setIfMissing(QStringLiteral("MESA_SHADER_CACHE_DIR"), shaderDir);
 
-    const QString turnipIcd = QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json");
-    if (QFileInfo::exists(turnipIcd))
-        setIfMissing(QStringLiteral("VK_ICD_FILENAMES"), turnipIcd);
+    if (sm6125) {
+        const QString turnipIcd = QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json");
+        if (QFileInfo::exists(turnipIcd))
+            setIfMissing(QStringLiteral("VK_ICD_FILENAMES"), turnipIcd);
+    } else {
+        const QString envIcd = plan.env.value(QStringLiteral("DUO_VK_ICD")).trimmed();
+        const QString sysIcd = QStringLiteral("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json");
+        if (!envIcd.isEmpty() && QFileInfo::exists(envIcd))
+            setIfMissing(QStringLiteral("VK_ICD_FILENAMES"), envIcd);
+        else if (QFileInfo::exists(sysIcd))
+            setIfMissing(QStringLiteral("VK_ICD_FILENAMES"), sysIcd);
+    }
 
     // Coordinate RAII gamemode ownership with standalone wrappers (PPSSPPSDL / azahar / retroarch)
     if (gamemodeOwned)
@@ -2082,7 +2212,7 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
     }
 
     if (!tasksetBin.isEmpty()) {
-        chain.prepend(QStringLiteral("4-7"));
+        chain.prepend(discoverBigCpuMask(plan.env));
         chain.prepend(QStringLiteral("-c"));
         chain.prepend(tasksetBin);
     }

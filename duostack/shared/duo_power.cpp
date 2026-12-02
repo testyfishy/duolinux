@@ -4,6 +4,7 @@
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -22,8 +23,42 @@ namespace duoshared {
 
 namespace {
 
-constexpr const char *kBottomBacklightSysfs = "/sys/class/backlight/serial0-0/brightness";
 constexpr const char *kBottomBacklightBin = "/usr/local/bin/duo-bottom-backlight";
+
+QString detectBottomBacklightBrightnessPath() {
+    const QString root = QStringLiteral("/sys/class/backlight");
+    const QByteArray envBot = qgetenv("DUO_BOTTOM_BACKLIGHT");
+    if (!envBot.isEmpty()) {
+        const QString p = root + QLatin1Char('/') + QString::fromUtf8(envBot) + QStringLiteral("/brightness");
+        if (QFileInfo::exists(p))
+            return p;
+    }
+
+    // Exact Duo Lite (SM6125) fast-path
+    const QString duoLitePath = root + QStringLiteral("/serial0-0/brightness");
+    if (QFileInfo::exists(duoLitePath))
+        return duoLitePath;
+
+    QDir dir(root);
+    if (!dir.exists())
+        return {};
+
+    QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    if (entries.size() < 2)
+        return {};
+
+    // Heuristic match for secondary/bottom panel backlight on non-Lite dual-screen devices
+    for (const QString &name : entries) {
+        const QString lc = name.toLower();
+        if (lc.contains(QLatin1String("wl818")) || lc.contains(QLatin1String("bottom")) ||
+            lc.contains(QLatin1String("secondary")) || lc.contains(QLatin1String("dsi1")) ||
+            lc.contains(QLatin1String("dsi-2")) || lc.contains(QLatin1String("panel1")) ||
+            lc.contains(QLatin1String("dp"))) {
+            return root + QLatin1Char('/') + name + QStringLiteral("/brightness");
+        }
+    }
+    return root + QLatin1Char('/') + entries.at(1) + QStringLiteral("/brightness");
+}
 
 std::mutex g_keepAwakeMutex;
 std::mutex g_bottomBacklightMutex;
@@ -102,7 +137,10 @@ void removePidFileIfOwned(const QString &path, qint64 myPid) {
 } // namespace
 
 int readBottomBacklight() {
-    QFile f(QString::fromLatin1(kBottomBacklightSysfs));
+    const QString path = detectBottomBacklightBrightnessPath();
+    if (path.isEmpty())
+        return -1;
+    QFile f(path);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return -1;
     bool ok = false;

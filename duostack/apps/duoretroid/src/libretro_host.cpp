@@ -15,6 +15,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <utility>
+#include <vector>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -76,12 +78,45 @@ struct DuoSchedAttr {
 
 bool pinCurrentThreadToA73() {
     const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
-    if (ncpu < 8)
+    if (ncpu < 4)
         return false;
+
+    // Dynamically discover BIG/PRIME CPUs via cpuinfo_max_freq (4-7 on SM6125, 3-7 on Q-7790).
+    std::vector<std::pair<int, long long>> freqs;
+    long long minFreq = 0;
+    long long maxFreq = 0;
+    for (int c = 0; c < std::min<long>(ncpu, CPU_SETSIZE); ++c) {
+        QFile f(QStringLiteral("/sys/devices/system/cpu/cpu%1/cpufreq/cpuinfo_max_freq").arg(c));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        bool ok = false;
+        const long long khz = QString::fromUtf8(f.readAll()).trimmed().toLongLong(&ok);
+        if (!ok || khz <= 0)
+            continue;
+        freqs.emplace_back(c, khz);
+        if (minFreq == 0 || khz < minFreq)
+            minFreq = khz;
+        if (khz > maxFreq)
+            maxFreq = khz;
+    }
+
     cpu_set_t set;
     CPU_ZERO(&set);
-    for (int c = 4; c < std::min<long>(ncpu, 8); ++c)
-        CPU_SET(c, &set);
+    int added = 0;
+    if (!freqs.empty() && minFreq < maxFreq) {
+        for (const auto &p : freqs) {
+            if (p.second > minFreq) {
+                CPU_SET(p.first, &set);
+                ++added;
+            }
+        }
+    }
+    if (added == 0) {
+        if (ncpu < 8)
+            return false;
+        for (int c = 4; c < std::min<long>(ncpu, 8); ++c)
+            CPU_SET(c, &set);
+    }
     return ::pthread_setaffinity_np(::pthread_self(), sizeof(set), &set) == 0;
 }
 

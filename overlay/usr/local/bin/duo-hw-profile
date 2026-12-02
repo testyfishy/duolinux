@@ -1,0 +1,414 @@
+#!/usr/bin/env bash
+# /usr/local/bin/duo-hw-profile
+# Dynamic hardware profile detector for DuoLinux (Retroid Pocket Duo Lite SM6125,
+# Retroid Pocket Duo Q-7790 experimental, and generic ARM64 targets).
+#
+# Usage:
+#   source /usr/local/bin/duo-hw-profile   # exports DUO_* variables into current shell
+#   duo-hw-profile                         # prints KEY=VALUE lines (diagnostic / eval)
+#   duo-hw-profile --export                # prints shell-escaped `export KEY='VAL'` lines
+#   duo-hw-profile --json                  # prints JSON summary
+
+_duo_hw_is_sourced() {
+    [ "${BASH_SOURCE[0]}" != "$0" ]
+}
+
+_duo_hw_format_cpu_list() {
+    # Convert sorted space-separated CPU indices (e.g. "3 4 5 6 7") to range form ("3-7").
+    local list="$1"
+    local out="" start="" prev="" c
+    for c in $list; do
+        if [ -z "$start" ]; then
+            start="$c"
+            prev="$c"
+        elif [ "$c" -eq $((prev + 1)) ]; then
+            prev="$c"
+        else
+            if [ -n "$out" ]; then out="${out},"; fi
+            if [ "$start" -eq "$prev" ]; then
+                out="${out}${start}"
+            else
+                out="${out}${start}-${prev}"
+            fi
+            start="$c"
+            prev="$c"
+        fi
+    done
+    if [ -n "$start" ]; then
+        if [ -n "$out" ]; then out="${out},"; fi
+        if [ "$start" -eq "$prev" ]; then
+            out="${out}${start}"
+        else
+            out="${out}${start}-${prev}"
+        fi
+    fi
+    printf '%s' "$out"
+}
+
+_duo_hw_detect() {
+    local dt_model="" dt_compat=""
+    if [ -r /proc/device-tree/model ]; then
+        dt_model="$(tr -d '\0\r\n' < /proc/device-tree/model 2>/dev/null || true)"
+    fi
+    if [ -r /proc/device-tree/compatible ]; then
+        dt_compat="$(tr '\0' ',' < /proc/device-tree/compatible 2>/dev/null | sed 's/,$//' || true)"
+    fi
+
+    local dt_model_lc dt_compat_lc
+    dt_model_lc="$(printf '%s' "$dt_model" | tr '[:upper:]' '[:lower:]')"
+    dt_compat_lc="$(printf '%s' "$dt_compat" | tr '[:upper:]' '[:lower:]')"
+
+    local board="generic-arm64"
+    local soc="unknown"
+    local gpu_model="generic"
+
+    if [ -n "${DUO_HW_FORCE_BOARD:-}" ]; then
+        board="$DUO_HW_FORCE_BOARD"
+        case "$board" in
+            duo-lite) soc="sm6125"; gpu_model="adreno-610" ;;
+            duo)      soc="q7790";  gpu_model="adreno-722" ;;
+            *)        soc="unknown"; gpu_model="generic" ;;
+        esac
+    elif [[ "$dt_compat_lc" == *"retroidpocket,duolite"* ]] || \
+         [[ "$dt_compat_lc" == *"qcom,sm6125"* ]] || \
+         [[ "$dt_compat_lc" == *"qcom,qcs6125"* ]] || \
+         [[ "$dt_model_lc" == *"duo lite"* ]]; then
+        board="duo-lite"
+        soc="sm6125"
+        gpu_model="adreno-610"
+    elif [[ "$dt_compat_lc" == *"q7790"* ]] || \
+         [[ "$dt_compat_lc" == *"qcs7790"* ]] || \
+         [[ "$dt_compat_lc" == *"retroidpocket,duo"* ]] || \
+         [[ "$dt_model_lc" == *"retroid pocket duo"* ]]; then
+        board="duo"
+        soc="q7790"
+        gpu_model="adreno-722"
+    else
+        local arch
+        arch="$(uname -m 2>/dev/null || echo unknown)"
+        board="generic-${arch}"
+        if [[ "$dt_compat_lc" =~ qcom,([a-z0-9_-]+) ]]; then
+            soc="${BASH_REMATCH[1]}"
+        fi
+    fi
+
+    # -----------------------------------------------------------------------
+    # Dynamic LITTLE vs BIG/PRIME CPU discovery via cpuinfo_max_freq
+    #   SM6125 Duo Lite: cpu0-3 (1.80 GHz A53) -> LITTLE=0-3, cpu4-7 (2.02 GHz A73) -> BIG=4-7
+    #   Q-7790 Duo:      cpu0-2 (1.80 GHz A520) -> LITTLE=0-2, cpu3-6 (2.4 GHz) + cpu7 (2.6 GHz) -> BIG=3-7
+    # -----------------------------------------------------------------------
+    local cpu_dir idx freq
+    local -a cpu_ids=()
+    local -a cpu_freqs=()
+    local min_freq=0 max_freq=0
+
+    for cpu_dir in /sys/devices/system/cpu/cpu[0-9]*; do
+        [ -d "$cpu_dir" ] || continue
+        idx="${cpu_dir##*/cpu}"
+        [[ "$idx" =~ ^[0-9]+$ ]] || continue
+        if [ -r "$cpu_dir/cpufreq/cpuinfo_max_freq" ]; then
+            freq="$(cat "$cpu_dir/cpufreq/cpuinfo_max_freq" 2>/dev/null || true)"
+            if [[ "$freq" =~ ^[0-9]+$ ]] && [ "$freq" -gt 0 ]; then
+                cpu_ids+=("$idx")
+                cpu_freqs+=("$freq")
+                if [ "$min_freq" -eq 0 ] || [ "$freq" -lt "$min_freq" ]; then
+                    min_freq="$freq"
+                fi
+                if [ "$freq" -gt "$max_freq" ]; then
+                    max_freq="$freq"
+                fi
+            fi
+        fi
+    done
+
+    local little_list="" big_list="" prime_list=""
+    local big_count=0 little_count=0
+    local i
+    if [ "${#cpu_ids[@]}" -gt 0 ]; then
+        # Sort indices numerically while preserving freq lookup via associative map
+        local -A freq_by_cpu=()
+        for ((i = 0; i < ${#cpu_ids[@]}; i++)); do
+            freq_by_cpu["${cpu_ids[$i]}"]="${cpu_freqs[$i]}"
+        done
+        local sorted_ids
+        sorted_ids="$(printf '%s\n' "${cpu_ids[@]}" | sort -n)"
+        if [ "$min_freq" -lt "$max_freq" ]; then
+            for idx in $sorted_ids; do
+                freq="${freq_by_cpu[$idx]}"
+                if [ "$freq" -eq "$min_freq" ]; then
+                    little_list="${little_list:+$little_list }$idx"
+                    little_count=$((little_count + 1))
+                else
+                    big_list="${big_list:+$big_list }$idx"
+                    big_count=$((big_count + 1))
+                    if [ "$freq" -eq "$max_freq" ]; then
+                        prime_list="${prime_list:+$prime_list }$idx"
+                    fi
+                fi
+            done
+        else
+            for idx in $sorted_ids; do
+                big_list="${big_list:+$big_list }$idx"
+                big_count=$((big_count + 1))
+            done
+            little_list="$big_list"
+            little_count="$big_count"
+            prime_list="$big_list"
+        fi
+    fi
+
+    local little_cpus big_cpus prime_cpus
+    if [ -n "$big_list" ]; then
+        little_cpus="$(_duo_hw_format_cpu_list "$little_list")"
+        big_cpus="$(_duo_hw_format_cpu_list "$big_list")"
+        prime_cpus="$(_duo_hw_format_cpu_list "${prime_list:-$big_list}")"
+    elif [ "$board" = "duo-lite" ]; then
+        little_cpus="0-3"
+        big_cpus="4-7"
+        prime_cpus="4-7"
+        little_count=4
+        big_count=4
+    elif [ "$board" = "duo" ]; then
+        little_cpus="0-2"
+        big_cpus="3-7"
+        prime_cpus="7"
+        little_count=3
+        big_count=5
+    else
+        local ncpu
+        ncpu="$(nproc 2>/dev/null || echo 4)"
+        little_cpus="0-$((ncpu - 1))"
+        big_cpus="0-$((ncpu - 1))"
+        prime_cpus="$big_cpus"
+        little_count="$ncpu"
+        big_count="$ncpu"
+    fi
+
+    # Discover cpufreq policy dirs corresponding to BIG/PRIME cores
+    local big_policies="" big_policy="" pdir pfreq
+    for pdir in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do
+        [ -d "$pdir" ] || continue
+        if [ -r "$pdir/cpuinfo_max_freq" ]; then
+            pfreq="$(cat "$pdir/cpuinfo_max_freq" 2>/dev/null || true)"
+            if [[ "$pfreq" =~ ^[0-9]+$ ]] && [ "$min_freq" -gt 0 ]; then
+                if [ "$min_freq" -lt "$max_freq" ] && [ "$pfreq" -le "$min_freq" ]; then
+                    continue
+                fi
+                big_policies="${big_policies:+$big_policies }$pdir"
+                [ -z "$big_policy" ] && big_policy="$pdir"
+            fi
+        fi
+    done
+    if [ -z "$big_policy" ] && [ -d /sys/devices/system/cpu/cpufreq/policy4 ]; then
+        big_policy="/sys/devices/system/cpu/cpufreq/policy4"
+        big_policies="$big_policy"
+    fi
+
+    # -----------------------------------------------------------------------
+    # Dynamic GPU devfreq discovery
+    # -----------------------------------------------------------------------
+    local gpu_devfreq=""
+    if [ -d /sys/class/devfreq/5900000.gpu ]; then
+        gpu_devfreq="/sys/class/devfreq/5900000.gpu"
+    else
+        local df
+        for df in /sys/class/devfreq/*; do
+            [ -d "$df" ] || continue
+            local base="${df##*/}"
+            local base_lc
+            base_lc="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+            if [[ "$base_lc" == *".gpu"* ]] || [[ "$base_lc" == *"gpu"* ]] || \
+               [[ "$base_lc" == *"kgsl"* ]] || [[ "$base_lc" == *"adreno"* ]]; then
+                gpu_devfreq="$df"
+                break
+            fi
+            if [ -r "$df/device/of_node/compatible" ]; then
+                local df_compat
+                df_compat="$(tr '\0' ' ' < "$df/device/of_node/compatible" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+                if [[ "$df_compat" == *"adreno"* ]] || [[ "$df_compat" == *"gpu"* ]]; then
+                    gpu_devfreq="$df"
+                    break
+                fi
+            fi
+        done
+        if [ -z "$gpu_devfreq" ] && [ -d /sys/class/kgsl/kgsl-3d0/devfreq ]; then
+            gpu_devfreq="/sys/class/kgsl/kgsl-3d0/devfreq"
+        fi
+    fi
+
+    # -----------------------------------------------------------------------
+    # Dynamic Vulkan Turnip ICD & Mesa A610 selection
+    #   SM6125 / Adreno 610: uses /opt/mesa-a610 + 10_freedreno_a610.json + TU_DEBUG=noconform
+    #   Q-7790 / Adreno 722: uses system freedreno_icd.aarch64.json (NEVER /opt/mesa-a610!)
+    # -----------------------------------------------------------------------
+    local use_mesa_a610="0"
+    local vk_icd=""
+    local vk_device_select=""
+    local tu_debug_default=""
+
+    if [ "$soc" = "sm6125" ] || [ "$board" = "duo-lite" ]; then
+        [ -d /opt/mesa-a610 ] && use_mesa_a610="1"
+        if [ -r /usr/share/vulkan/icd.d/10_freedreno_a610.json ]; then
+            vk_icd="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+        elif [ -r /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json ]; then
+            vk_icd="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+        fi
+        vk_device_select="5143:6010000"
+        tu_debug_default="noconform"
+    else
+        use_mesa_a610="0"
+        if [ -r /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json ]; then
+            vk_icd="/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+        else
+            local icd
+            for icd in /usr/share/vulkan/icd.d/*freedreno*.json /etc/vulkan/icd.d/*freedreno*.json; do
+                [ -r "$icd" ] || continue
+                [[ "$icd" == *"a610"* ]] && continue
+                vk_icd="$icd"
+                break
+            done
+        fi
+        vk_device_select=""
+        tu_debug_default=""
+    fi
+
+    # -----------------------------------------------------------------------
+    # Dynamic Top vs Bottom backlight sysfs discovery
+    #   Duo Lite fast-path: backlight (top) + serial0-0 (bottom)
+    # -----------------------------------------------------------------------
+    local top_bl="" bot_bl=""
+    if [ -d /sys/class/backlight/backlight ] && [ -d /sys/class/backlight/serial0-0 ]; then
+        top_bl="backlight"
+        bot_bl="serial0-0"
+    else
+        local -a all_bls=()
+        local bdir bname bname_lc
+        for bdir in /sys/class/backlight/*; do
+            [ -d "$bdir" ] || continue
+            all_bls+=("${bdir##*/}")
+        done
+        for bname in "${all_bls[@]}"; do
+            bname_lc="$(printf '%s' "$bname" | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$bot_bl" ] && { [ "$bname" = "serial0-0" ] || [[ "$bname_lc" == *"wl818"* ]] || \
+               [[ "$bname_lc" == *"bottom"* ]] || [[ "$bname_lc" == *"secondary"* ]] || \
+               [[ "$bname_lc" == *"dsi1"* ]] || [[ "$bname_lc" == *"dsi-2"* ]] || \
+               [[ "$bname_lc" == *"panel1"* ]] || [[ "$bname_lc" == *"dp"* ]]; }; then
+                bot_bl="$bname"
+            elif [ -z "$top_bl" ] && { [ "$bname" = "backlight" ] || [[ "$bname_lc" == *"top"* ]] || \
+                 [[ "$bname_lc" == *"primary"* ]] || [[ "$bname_lc" == *"dsi0"* ]] || \
+                 [[ "$bname_lc" == *"dsi-1"* ]] || [[ "$bname_lc" == *"panel0"* ]]; }; then
+                top_bl="$bname"
+            fi
+        done
+        for bname in "${all_bls[@]}"; do
+            if [ -z "$top_bl" ] && [ "$bname" != "$bot_bl" ]; then
+                top_bl="$bname"
+            elif [ -z "$bot_bl" ] && [ "$bname" != "$top_bl" ]; then
+                bot_bl="$bname"
+            fi
+        done
+    fi
+
+    # -----------------------------------------------------------------------
+    # Resolution, FPS & compiler defaults
+    # -----------------------------------------------------------------------
+    local default_res="675p"
+    local default_fps_cap="0"
+    local dxvk_threads="3"
+    local display_refresh="60"
+    if [ "$board" = "duo" ]; then
+        default_res="720p"
+        default_fps_cap="0"
+        dxvk_threads="4"
+        display_refresh="120"
+    elif [ "$board" != "duo-lite" ]; then
+        default_res="720p"
+        default_fps_cap="0"
+        dxvk_threads="3"
+        display_refresh="60"
+    fi
+
+    DUO_BOARD="$board"
+    DUO_SOC="$soc"
+    DUO_GPU_MODEL="$gpu_model"
+    DUO_DT_MODEL="$dt_model"
+    DUO_DT_COMPAT="$dt_compat"
+    DUO_LITTLE_CPUS="$little_cpus"
+    DUO_BIG_CPUS="$big_cpus"
+    DUO_PRIME_CPUS="$prime_cpus"
+    DUO_LITTLE_CPU_COUNT="$little_count"
+    DUO_BIG_CPU_COUNT="$big_count"
+    DUO_BIG_POLICY="$big_policy"
+    DUO_BIG_POLICIES="$big_policies"
+    DUO_GPU_DEVFREQ="$gpu_devfreq"
+    DUO_USE_MESA_A610="$use_mesa_a610"
+    DUO_VK_ICD="$vk_icd"
+    DUO_MESA_VK_DEVICE_SELECT="$vk_device_select"
+    DUO_TU_DEBUG_DEFAULT="$tu_debug_default"
+    DUO_TOP_BACKLIGHT="$top_bl"
+    DUO_BOTTOM_BACKLIGHT="$bot_bl"
+    DUO_DEFAULT_RES="$default_res"
+    DUO_DEFAULT_FPS_CAP="$default_fps_cap"
+    DUO_DXVK_COMPILER_THREADS="$dxvk_threads"
+    DUO_DISPLAY_REFRESH="$display_refresh"
+
+    export DUO_BOARD DUO_SOC DUO_GPU_MODEL DUO_DT_MODEL DUO_DT_COMPAT \
+           DUO_LITTLE_CPUS DUO_BIG_CPUS DUO_PRIME_CPUS \
+           DUO_LITTLE_CPU_COUNT DUO_BIG_CPU_COUNT \
+           DUO_BIG_POLICY DUO_BIG_POLICIES DUO_GPU_DEVFREQ \
+           DUO_USE_MESA_A610 DUO_VK_ICD DUO_MESA_VK_DEVICE_SELECT DUO_TU_DEBUG_DEFAULT \
+           DUO_TOP_BACKLIGHT DUO_BOTTOM_BACKLIGHT \
+           DUO_DEFAULT_RES DUO_DEFAULT_FPS_CAP DUO_DXVK_COMPILER_THREADS DUO_DISPLAY_REFRESH
+}
+
+_duo_hw_detect
+
+if ! _duo_hw_is_sourced; then
+    set -euo pipefail
+    mode="kv"
+    case "${1:-}" in
+        ""|--env|--kv) mode="kv" ;;
+        --export)      mode="export" ;;
+        --json)        mode="json" ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: duo-hw-profile [--env|--export|--json|-h|--help]
+
+Auto-detects DuoLinux hardware profile (Retroid Pocket Duo Lite SM6125,
+Retroid Pocket Duo Q-7790 experimental, or generic ARM64) from Device Tree
+and sysfs. Can also be sourced directly in bash:
+  source /usr/local/bin/duo-hw-profile
+EOF
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+
+    _vars=(
+        DUO_BOARD DUO_SOC DUO_GPU_MODEL DUO_DT_MODEL DUO_DT_COMPAT
+        DUO_LITTLE_CPUS DUO_BIG_CPUS DUO_PRIME_CPUS
+        DUO_LITTLE_CPU_COUNT DUO_BIG_CPU_COUNT
+        DUO_BIG_POLICY DUO_BIG_POLICIES DUO_GPU_DEVFREQ
+        DUO_USE_MESA_A610 DUO_VK_ICD DUO_MESA_VK_DEVICE_SELECT DUO_TU_DEBUG_DEFAULT
+        DUO_TOP_BACKLIGHT DUO_BOTTOM_BACKLIGHT
+        DUO_DEFAULT_RES DUO_DEFAULT_FPS_CAP DUO_DXVK_COMPILER_THREADS DUO_DISPLAY_REFRESH
+    )
+
+    if [ "$mode" = "json" ]; then
+        python3 - "${_vars[@]}" <<'PY'
+import json, os, sys
+print(json.dumps({k: os.environ.get(k, "") for k in sys.argv[1:]}, indent=2, sort_keys=True))
+PY
+    elif [ "$mode" = "export" ]; then
+        for _k in "${_vars[@]}"; do
+            printf 'export %s=%q\n' "$_k" "${!_k:-}"
+        done
+    else
+        for _k in "${_vars[@]}"; do
+            printf '%s=%s\n' "$_k" "${!_k:-}"
+        done
+    fi
+fi
