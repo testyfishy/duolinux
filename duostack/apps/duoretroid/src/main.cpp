@@ -9,6 +9,7 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QSocketNotifier>
@@ -37,15 +38,29 @@ void posixShutdownSignalHandler(int) {
 }
 #endif
 
-void applySm6125GraphicsEnvDefaults() {
+bool isSm6125SoC() {
+    const QByteArray envBoard = qgetenv("DUO_BOARD").trimmed().toLower();
+    if (!envBoard.isEmpty())
+        return envBoard == "duo-lite";
+
+    QFile f(QStringLiteral("/proc/device-tree/compatible"));
+    if (!f.open(QIODevice::ReadOnly))
+        return true; // Conservative Duo Lite default when DT is unavailable
+    const QByteArray compat = f.readAll().toLower();
+    return compat.contains("sm6125") || compat.contains("qcs6125") || compat.contains("duolite");
+}
+
+void applyGraphicsEnvDefaults() {
     auto setIfUnset = [](const char *key, const QByteArray &val) {
         if (qEnvironmentVariableIsEmpty(key))
             qputenv(key, val);
     };
+    const bool sm6125 = isSm6125SoC();
     setIfUnset("mesa_glthread", QByteArrayLiteral("true"));
     setIfUnset("MESA_GLTHREAD", QByteArrayLiteral("true"));
     setIfUnset("MESA_VK_ENABLE_SUBMIT_THREAD", QByteArrayLiteral("true"));
-    setIfUnset("TU_DEBUG", QByteArrayLiteral("noconform"));
+    if (sm6125)
+        setIfUnset("TU_DEBUG", QByteArrayLiteral("noconform"));
     setIfUnset("MESA_SHADER_CACHE_MAX_SIZE", QByteArrayLiteral("2G"));
 
     const QString cacheBase = !qEnvironmentVariableIsEmpty("XDG_CACHE_HOME")
@@ -55,9 +70,18 @@ void applySm6125GraphicsEnvDefaults() {
     QDir().mkpath(shaderDir);
     setIfUnset("MESA_SHADER_CACHE_DIR", shaderDir.toUtf8());
 
-    const QString turnipIcd = QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json");
-    if (QFileInfo::exists(turnipIcd))
-        setIfUnset("VK_ICD_FILENAMES", turnipIcd.toUtf8());
+    if (sm6125) {
+        const QString turnipIcd = QStringLiteral("/usr/share/vulkan/icd.d/10_freedreno_a610.json");
+        if (QFileInfo::exists(turnipIcd))
+            setIfUnset("VK_ICD_FILENAMES", turnipIcd.toUtf8());
+    } else {
+        const QString envIcd = qEnvironmentVariable("DUO_VK_ICD").trimmed();
+        const QString sysIcd = QStringLiteral("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json");
+        if (!envIcd.isEmpty() && QFileInfo::exists(envIcd))
+            setIfUnset("VK_ICD_FILENAMES", envIcd.toUtf8());
+        else if (QFileInfo::exists(sysIcd))
+            setIfUnset("VK_ICD_FILENAMES", sysIcd.toUtf8());
+    }
 }
 
 } // namespace
@@ -66,8 +90,8 @@ int main(int argc, char *argv[]) {
     QElapsedTimer bootClock;
     bootClock.start();
 
-    // Inject proven SM6125 Freedreno GLES + Turnip Vulkan defaults BEFORE QApplication/EGL init
-    applySm6125GraphicsEnvDefaults();
+    // Inject board-aware Freedreno GLES + Turnip Vulkan defaults BEFORE QApplication/EGL init
+    applyGraphicsEnvDefaults();
 
     QSurfaceFormat glFmt;
     glFmt.setRenderableType(QSurfaceFormat::OpenGLES);

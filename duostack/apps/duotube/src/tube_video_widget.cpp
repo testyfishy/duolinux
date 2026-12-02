@@ -2,6 +2,7 @@
 #include "duo_mpv_dl.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QOpenGLContext>
@@ -81,18 +82,36 @@ private:
     TubeVideoWidget *m_owner = nullptr;
 };
 
+bool TubeVideoWidget::isSm6125VenusHardware() {
+    const QByteArray envBoard = qgetenv("DUO_BOARD").trimmed().toLower();
+    if (!envBoard.isEmpty())
+        return envBoard == "duo-lite";
+
+    QFile f(QStringLiteral("/proc/device-tree/compatible"));
+    if (!f.open(QIODevice::ReadOnly))
+        return true; // Conservative default when device-tree is unavailable (e.g. desktop test host)
+    const QByteArray compat = f.readAll().toLower();
+    return compat.contains("sm6125") || compat.contains("qcs6125") || compat.contains("duolite");
+}
+
 QString TubeVideoWidget::resolveEffectiveHwdec(const QString &configuredMode,
                                                int width,
                                                int height,
                                                double fps,
-                                               const QString &codec) {
+                                               const QString &codec,
+                                               bool enforceSm6125Ceiling) {
     const QString m = configuredMode.trimmed().toLower();
     if (m == QLatin1String("no") || m == QLatin1String("sw") || m == QLatin1String("software"))
         return QStringLiteral("no");
     if (m == QLatin1String("v4l2m2m-copy") || m == QLatin1String("venus") || m == QLatin1String("hw"))
         return QStringLiteral("v4l2m2m-copy");
 
-    // Smart Auto-HWDec Guard:
+    // On non-SM6125 SoCs (e.g. Retroid Pocket Duo Q-7790), skip the SM6125 Venus AR50
+    // 65M px/s ceiling so 1080p60/120Hz and modern codecs can use HW decode with clean SW fallback.
+    if (!enforceSm6125Ceiling)
+        return QStringLiteral("auto-safe");
+
+    // Smart Auto-HWDec Guard (SM6125 Duo Lite):
     // Qualcomm Venus AR50 excels at H.264 <= 65M px/s (1080p30 / 720p60),
     // but drops to 5-9 fps on 1080p60 H.264 or VP9/AV1. Drop cleanly to tuned SW decode in those cases.
     const QString c = codec.trimmed().toLower();

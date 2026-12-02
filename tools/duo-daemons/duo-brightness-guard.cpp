@@ -15,6 +15,8 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#include "duo-backlight-detect.hpp"
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -22,8 +24,6 @@ namespace {
 constexpr int kFloorPercent = 12;
 constexpr int kPollMs = 1000;
 const fs::path kBacklightRoot("/sys/class/backlight");
-const char *kTop = "backlight";
-const char *kBottom = "serial0-0";
 const fs::path kBottomOffFlag("/run/duo-bottom-off");
 const fs::path kBottomLevelFile("/run/duo-bottom-level");
 const fs::path kBottomDimPidFile("/run/duo-bottom-dim.pid");
@@ -78,7 +78,9 @@ int floorFor(int maximum) {
     return std::max(1, maximum * kFloorPercent / 100);
 }
 
-void clampFloor(const char *device) {
+void clampFloor(const std::string &device) {
+    if (device.empty())
+        return;
     const fs::path devDir = kBacklightRoot / device;
     auto maximum = readInt(devDir / "max_brightness");
     auto current = readInt(devDir / "brightness");
@@ -91,14 +93,16 @@ void clampFloor(const char *device) {
             out << floorVal;
             out.flush();
             if (out) {
-                std::printf("brightness-guard: %s %d -> %d\n", device, *current, floorVal);
+                std::printf("brightness-guard: %s %d -> %d\n", device.c_str(), *current, floorVal);
                 std::fflush(stdout);
             }
         }
     }
 }
 
-void checkStaleBottomDim() {
+void checkStaleBottomDim(const std::string &bottomDevice) {
+    if (bottomDevice.empty())
+        return;
     std::error_code ec;
     if (!fs::exists(kBottomDimPidFile, ec))
         return;
@@ -116,7 +120,7 @@ void checkStaleBottomDim() {
     if (fs::exists(kBottomOffFlag, ec))
         return;
 
-    const fs::path botDir = kBacklightRoot / kBottom;
+    const fs::path botDir = kBacklightRoot / bottomDevice;
     auto botMax = readInt(botDir / "max_brightness");
     if (!botMax || *botMax <= 0)
         return;
@@ -145,12 +149,28 @@ int main() {
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT, &sa, nullptr);
 
+    duobl::BacklightPair bls = duobl::detectBacklights(kBacklightRoot);
+    std::printf("brightness-guard: top=%s bottom=%s\n",
+                bls.top.empty() ? "none" : bls.top.c_str(),
+                bls.bottom.empty() ? "none" : bls.bottom.c_str());
+    std::fflush(stdout);
+
     std::error_code ec;
     while (!gStop) {
-        checkStaleBottomDim();
-        clampFloor(kTop);
+        if (bls.top.empty() || bls.bottom.empty()) {
+            const auto refreshed = duobl::detectBacklights(kBacklightRoot);
+            if (refreshed.top != bls.top || refreshed.bottom != bls.bottom) {
+                bls = refreshed;
+                std::printf("brightness-guard: detected top=%s bottom=%s\n",
+                            bls.top.empty() ? "none" : bls.top.c_str(),
+                            bls.bottom.empty() ? "none" : bls.bottom.c_str());
+                std::fflush(stdout);
+            }
+        }
+        checkStaleBottomDim(bls.bottom);
+        clampFloor(bls.top);
         if (!fs::exists(kBottomOffFlag, ec))
-            clampFloor(kBottom);
+            clampFloor(bls.bottom);
         ::poll(nullptr, 0, kPollMs);
     }
     return 0;

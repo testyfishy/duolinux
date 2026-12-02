@@ -17,6 +17,8 @@
 #include <unistd.h>
 #include <vector>
 
+#include "duo-backlight-detect.hpp"
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -88,20 +90,39 @@ int switchClosed(int fd) {
     return static_cast<int>(buf[0] & 1u);
 }
 
-void writeQuiet(const char *path, const char *val) {
+void writeQuiet(const fs::path &path, const std::string &val) {
     std::ofstream out(path);
     if (out)
         out << val;
 }
 
+int readIntOr(const fs::path &path, int fallback) {
+    std::ifstream in(path);
+    int v = fallback;
+    if (in && (in >> v) && v > 0)
+        return v;
+    return fallback;
+}
+
 void blank(bool writeOff) {
+    const fs::path blRoot("/sys/class/backlight");
+    const duobl::BacklightPair bls = duobl::detectBacklights(blRoot);
     if (writeOff) {
         runExec({"systemctl", "stop", "duo-brightness-guard"});
-        writeQuiet("/sys/class/backlight/backlight/brightness", "0");
-        writeQuiet("/sys/class/backlight/serial0-0/brightness", "0");
+        if (!bls.top.empty())
+            writeQuiet(blRoot / bls.top / "brightness", "0");
+        if (!bls.bottom.empty())
+            writeQuiet(blRoot / bls.bottom / "brightness", "0");
     } else {
-        writeQuiet("/sys/class/backlight/backlight/brightness", "150");
-        writeQuiet("/sys/class/backlight/serial0-0/brightness", "255");
+        if (!bls.top.empty()) {
+            const int topMax = readIntOr(blRoot / bls.top / "max_brightness", 255);
+            const int topRestore = (topMax == 255) ? 150 : std::max(1, topMax * 60 / 100);
+            writeQuiet(blRoot / bls.top / "brightness", std::to_string(topRestore));
+        }
+        if (!bls.bottom.empty()) {
+            const int botMax = readIntOr(blRoot / bls.bottom / "max_brightness", 255);
+            writeQuiet(blRoot / bls.bottom / "brightness", std::to_string(botMax));
+        }
         runExec({"systemctl", "start", "duo-brightness-guard"});
     }
 }

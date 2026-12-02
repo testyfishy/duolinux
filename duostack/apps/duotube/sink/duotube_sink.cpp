@@ -664,18 +664,52 @@ std::string toLowerAscii(std::string s) {
 }
 
 // ============================================================================
-// Optimization #3: LITTLE-Core Pinning (0-3) + uclamp_max
+// Optimization #3: LITTLE-Core Pinning (0-3 on SM6125, 0-2 on Q-7790) + uclamp_max
 // ============================================================================
 bool applyLittleCoreAndUclamp(bool pinLittle, uint32_t uclampMax) {
     bool pinned = false;
     if (pinLittle) {
         long ncpu = ::sysconf(_SC_NPROCESSORS_ONLN);
-        if (ncpu >= 8) {
+        if (ncpu >= 4) {
+            std::vector<std::pair<int, long long>> freqs;
+            long long minFreq = 0;
+            long long maxFreq = 0;
+            for (int c = 0; c < std::min<long>(ncpu, CPU_SETSIZE); ++c) {
+                char path[128];
+                std::snprintf(path, sizeof(path),
+                              "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+                FILE *fp = std::fopen(path, "r");
+                if (!fp)
+                    continue;
+                long long khz = 0;
+                const int n = std::fscanf(fp, "%lld", &khz);
+                std::fclose(fp);
+                if (n == 1 && khz > 0) {
+                    freqs.emplace_back(c, khz);
+                    if (minFreq == 0 || khz < minFreq)
+                        minFreq = khz;
+                    if (khz > maxFreq)
+                        maxFreq = khz;
+                }
+            }
+
             cpu_set_t set;
             CPU_ZERO(&set);
-            for (int c = 0; c < 4; ++c)
-                CPU_SET(c, &set);
-            if (::sched_setaffinity(0, sizeof(set), &set) == 0) {
+            int added = 0;
+            if (!freqs.empty() && minFreq < maxFreq) {
+                for (const auto &p : freqs) {
+                    if (p.second == minFreq) {
+                        CPU_SET(p.first, &set);
+                        ++added;
+                    }
+                }
+            } else if (ncpu >= 8) {
+                for (int c = 0; c < 4; ++c) {
+                    CPU_SET(c, &set);
+                    ++added;
+                }
+            }
+            if (added > 0 && ::sched_setaffinity(0, sizeof(set), &set) == 0) {
                 pinned = true;
             }
         }

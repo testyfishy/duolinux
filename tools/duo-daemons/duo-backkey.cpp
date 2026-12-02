@@ -30,6 +30,8 @@
 #include <unistd.h>
 #include <vector>
 
+#include "duo-backlight-detect.hpp"
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -579,11 +581,15 @@ void startBottomBrightnessSync(BrightnessSyncState &st, std::vector<std::thread>
                 const bool dimLeased = fs::exists("/run/duo-bottom-dim.pid", ec);
                 bool drifted = false;
                 if (!bottomOff && !dimLeased) {
-                    const std::string hwRaw = readTrimmed("/sys/class/backlight/serial0-0/brightness");
-                    if (!hwRaw.empty()) {
-                        const int hwVal = std::atoi(hwRaw.c_str());
-                        const int expected = std::clamp(lvl, 30, 255);
-                        drifted = (hwVal != expected);
+                    static const std::string kBotBl = duobl::detectBacklights().bottom;
+                    if (!kBotBl.empty()) {
+                        const std::string hwPath = (fs::path("/sys/class/backlight") / kBotBl / "brightness").string();
+                        const std::string hwRaw = readTrimmed(hwPath.c_str());
+                        if (!hwRaw.empty()) {
+                            const int hwVal = std::atoi(hwRaw.c_str());
+                            const int expected = std::clamp(lvl, 30, 255);
+                            drifted = (hwVal != expected);
+                        }
                     }
                 }
                 if (!drifted)

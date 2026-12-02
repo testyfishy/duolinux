@@ -23,11 +23,14 @@ public:
     explicit TubeVideoWidget(QWidget *parent = nullptr);
     ~TubeVideoWidget() override;
 
+    static bool isSm6125VenusHardware();
+
     static QString resolveEffectiveHwdec(const QString &configuredMode,
                                          int width,
                                          int height,
                                          double fps,
-                                         const QString &codec);
+                                         const QString &codec,
+                                         bool enforceSm6125Ceiling = isSm6125VenusHardware());
 
     void loadMedia(const QString &videoUrl,
                    const QString &separateAudioUrl = {},

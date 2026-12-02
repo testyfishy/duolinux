@@ -1,16 +1,67 @@
 #!/usr/bin/env bash
-# Privileged helper for duo-gamemode: engages/restores SM6125 gaming clocks & tmpfs fan override atomically.
+# Privileged helper for duo-gamemode: engages/restores BIG-core & GPU gaming clocks
+# and tmpfs fan override atomically. Supports Retroid Pocket Duo Lite (SM6125) and
+# dynamically discovers BIG/PRIME cpufreq policies + GPU devfreq on Q-7790 / ARM64.
 set -euo pipefail
+
+# Load dynamic hardware profile when available
+if [ -r /usr/local/bin/duo-hw-profile ]; then
+    # shellcheck disable=SC1091
+    source /usr/local/bin/duo-hw-profile
+fi
 
 STATE_DIR="/run/duo-gamemode"
 LOCK_FILE="$STATE_DIR/refcount"
 FLOCK_FILE="$STATE_DIR/.lock"
 FAN_OVERRIDE="$STATE_DIR/fan-override"
-A73_GOV="/sys/devices/system/cpu/cpufreq/policy4/scaling_governor"
-A73_MIN="/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq"
-GPU_GOV="/sys/class/devfreq/5900000.gpu/governor"
-GPU_MIN="/sys/class/devfreq/5900000.gpu/min_freq"
-GPU_POLL="/sys/class/devfreq/5900000.gpu/polling_interval"
+
+DUO_SOC="${DUO_SOC:-sm6125}"
+
+# Resolve BIG/PRIME cpufreq policies (falls back to policy4 on SM6125 Duo Lite)
+BIG_POLICIES=()
+if [ -n "${DUO_BIG_POLICIES:-}" ]; then
+    read -ra BIG_POLICIES <<< "$DUO_BIG_POLICIES"
+elif [ -d /sys/devices/system/cpu/cpufreq/policy4 ]; then
+    BIG_POLICIES=("/sys/devices/system/cpu/cpufreq/policy4")
+fi
+
+# Resolve GPU devfreq node (falls back to SM6125 5900000.gpu)
+GPU_DEVFREQ="${DUO_GPU_DEVFREQ:-}"
+if [ -z "$GPU_DEVFREQ" ]; then
+    if [ -d /sys/class/devfreq/5900000.gpu ]; then
+        GPU_DEVFREQ="/sys/class/devfreq/5900000.gpu"
+    else
+        for df in /sys/class/devfreq/*; do
+            [ -d "$df" ] || continue
+            case "${df##*/}" in
+                *gpu*|*kgsl*|*adreno*) GPU_DEVFREQ="$df"; break ;;
+            esac
+        done
+    fi
+fi
+GPU_GOV="${GPU_DEVFREQ:+$GPU_DEVFREQ/governor}"
+GPU_MIN="${GPU_DEVFREQ:+$GPU_DEVFREQ/min_freq}"
+GPU_POLL="${GPU_DEVFREQ:+$GPU_DEVFREQ/polling_interval}"
+
+# Pick the highest available frequency <= target (or nearest available >= target)
+pick_freq_near_pct() {
+    local avail_file="$1" max_file="$2" pct="$3"
+    local max_f="" target="" best="" f
+    [ -r "$max_file" ] && max_f="$(cat "$max_file" 2>/dev/null || true)"
+    [[ "$max_f" =~ ^[0-9]+$ ]] && [ "$max_f" -gt 0 ] || return 1
+    target=$(( max_f * pct / 100 ))
+    if [ -r "$avail_file" ]; then
+        for f in $(tr ' ' '\n' < "$avail_file" 2>/dev/null | sort -n); do
+            [[ "$f" =~ ^[0-9]+$ ]] || continue
+            if [ "$f" -ge "$target" ]; then
+                best="$f"
+                break
+            fi
+            best="$f"
+        done
+    fi
+    printf '%s' "${best:-$target}"
+}
 
 mkdir -p "$STATE_DIR"
 exec 9>"$FLOCK_FILE"
@@ -21,17 +72,38 @@ case "${1:-}" in
     COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
     [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
     if [ "$COUNT" -eq 0 ]; then
-        [ -f "$STATE_DIR/orig_a73_gov" ] || cat "$A73_GOV" > "$STATE_DIR/orig_a73_gov" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_a73_min" ] || cat "$A73_MIN" > "$STATE_DIR/orig_a73_min" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_gpu_gov" ] || cat "$GPU_GOV" > "$STATE_DIR/orig_gpu_gov" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_gpu_min" ] || cat "$GPU_MIN" > "$STATE_DIR/orig_gpu_min" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
+        # Save & boost BIG/PRIME CPU clusters
+        for pdir in "${BIG_POLICIES[@]}"; do
+            [ -d "$pdir" ] || continue
+            pname="${pdir##*/}"
+            [ -r "$pdir/scaling_governor" ] && { [ -f "$STATE_DIR/orig_${pname}_gov" ] || cat "$pdir/scaling_governor" > "$STATE_DIR/orig_${pname}_gov" 2>/dev/null || true; }
+            [ -r "$pdir/scaling_min_freq" ] && { [ -f "$STATE_DIR/orig_${pname}_min" ] || cat "$pdir/scaling_min_freq" > "$STATE_DIR/orig_${pname}_min" 2>/dev/null || true; }
+            if [ "$DUO_SOC" = "sm6125" ] && [ "$pname" = "policy4" ]; then
+                # Lock Cortex-A73 BIG cores (2016 MHz) via performance governor on Duo Lite:
+                # eliminates schedutil ramp spikes (verified <64C GPU / <71C CPU with fan override).
+                echo performance > "$pdir/scaling_governor" 2>/dev/null || echo 1804800 > "$pdir/scaling_min_freq" 2>/dev/null || true
+            else
+                target_cpu="$(pick_freq_near_pct "$pdir/scaling_available_frequencies" "$pdir/cpuinfo_max_freq" 65 || true)"
+                [ -n "$target_cpu" ] && [ -w "$pdir/scaling_min_freq" ] && echo "$target_cpu" > "$pdir/scaling_min_freq" 2>/dev/null || true
+            fi
+        done
 
-        # Lock Cortex-A73 BIG cores (2016 MHz) & Adreno 610 GPU (950 MHz) via performance governors:
-        # eliminates simple_ondemand 600MHz GPU underclocking & schedutil ramp spikes (verified <64C GPU / <71C CPU with fan override).
-        echo performance > "$A73_GOV" 2>/dev/null || echo 1804800 > "$A73_MIN" 2>/dev/null || true
-        echo performance > "$GPU_GOV" 2>/dev/null || echo 950000000 > "$GPU_MIN" 2>/dev/null || true
-        [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
+        # Save & boost GPU devfreq governor/floor + responsive polling interval
+        if [ -n "$GPU_DEVFREQ" ] && [ -d "$GPU_DEVFREQ" ]; then
+            [ -r "$GPU_GOV" ] && { [ -f "$STATE_DIR/orig_gpu_gov" ] || cat "$GPU_GOV" > "$STATE_DIR/orig_gpu_gov" 2>/dev/null || true; }
+            [ -r "$GPU_MIN" ] && { [ -f "$STATE_DIR/orig_gpu_min" ] || cat "$GPU_MIN" > "$STATE_DIR/orig_gpu_min" 2>/dev/null || true; }
+            [ -r "$GPU_POLL" ] && { [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true; }
+            if [ "$DUO_SOC" = "sm6125" ] && [ "${GPU_DEVFREQ##*/}" = "5900000.gpu" ]; then
+                # Lock Adreno 610 GPU (950 MHz) via performance governor on Duo Lite:
+                # eliminates simple_ondemand 600MHz GPU underclocking during active 3D gaming.
+                echo performance > "$GPU_GOV" 2>/dev/null || echo 950000000 > "$GPU_MIN" 2>/dev/null || true
+                [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
+            else
+                target_gpu="$(pick_freq_near_pct "$GPU_DEVFREQ/available_frequencies" "$GPU_DEVFREQ/max_freq" 60 || true)"
+                [ -n "$target_gpu" ] && [ -w "$GPU_MIN" ] && echo "$target_gpu" > "$GPU_MIN" 2>/dev/null || true
+                [ -w "$GPU_POLL" ] && echo 16 > "$GPU_POLL" 2>/dev/null || true
+            fi
+        fi
 
         # Never mutate persistent /etc/duo/fan-profile on disk — use tmpfs override so crashes/reboots never stick!
         printf 'performance\n' > "$FAN_OVERRIDE"
@@ -45,13 +117,53 @@ case "${1:-}" in
     NEXT=$((COUNT > 0 ? COUNT - 1 : 0))
     echo "$NEXT" > "$LOCK_FILE"
     if [ "$NEXT" -eq 0 ]; then
-        [ -r "$STATE_DIR/orig_a73_gov" ] && cat "$STATE_DIR/orig_a73_gov" > "$A73_GOV" 2>/dev/null || echo schedutil > "$A73_GOV" 2>/dev/null || true
-        [ -r "$STATE_DIR/orig_a73_min" ] && cat "$STATE_DIR/orig_a73_min" > "$A73_MIN" 2>/dev/null || echo 300000 > "$A73_MIN" 2>/dev/null || true
-        [ -r "$STATE_DIR/orig_gpu_gov" ] && cat "$STATE_DIR/orig_gpu_gov" > "$GPU_GOV" 2>/dev/null || echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
-        [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
-        if [ -w "$GPU_POLL" ]; then
-            [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
+        for pdir in "${BIG_POLICIES[@]}"; do
+            [ -d "$pdir" ] || continue
+            pname="${pdir##*/}"
+            if [ -w "$pdir/scaling_governor" ]; then
+                if [ -r "$STATE_DIR/orig_${pname}_gov" ]; then
+                    cat "$STATE_DIR/orig_${pname}_gov" > "$pdir/scaling_governor" 2>/dev/null || true
+                elif [ "$pname" = "policy4" ] && [ -r "$STATE_DIR/orig_a73_gov" ]; then
+                    cat "$STATE_DIR/orig_a73_gov" > "$pdir/scaling_governor" 2>/dev/null || true
+                elif [ "$DUO_SOC" = "sm6125" ] && [ "$pname" = "policy4" ]; then
+                    echo schedutil > "$pdir/scaling_governor" 2>/dev/null || true
+                fi
+            fi
+            if [ -w "$pdir/scaling_min_freq" ]; then
+                if [ -r "$STATE_DIR/orig_${pname}_min" ]; then
+                    cat "$STATE_DIR/orig_${pname}_min" > "$pdir/scaling_min_freq" 2>/dev/null || true
+                elif [ "$pname" = "policy4" ] && [ -r "$STATE_DIR/orig_a73_min" ]; then
+                    cat "$STATE_DIR/orig_a73_min" > "$pdir/scaling_min_freq" 2>/dev/null || true
+                elif [ -r "$pdir/cpuinfo_min_freq" ]; then
+                    cat "$pdir/cpuinfo_min_freq" > "$pdir/scaling_min_freq" 2>/dev/null || true
+                else
+                    echo 300000 > "$pdir/scaling_min_freq" 2>/dev/null || true
+                fi
+            fi
+        done
+
+        if [ -n "$GPU_DEVFREQ" ] && [ -d "$GPU_DEVFREQ" ]; then
+            if [ -w "$GPU_GOV" ]; then
+                if [ -r "$STATE_DIR/orig_gpu_gov" ]; then
+                    cat "$STATE_DIR/orig_gpu_gov" > "$GPU_GOV" 2>/dev/null || true
+                elif [ "$DUO_SOC" = "sm6125" ]; then
+                    echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
+                fi
+            fi
+            if [ -w "$GPU_MIN" ]; then
+                if [ -r "$STATE_DIR/orig_gpu_min" ]; then
+                    cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || true
+                elif [ "$DUO_SOC" = "sm6125" ]; then
+                    echo 320000000 > "$GPU_MIN" 2>/dev/null || true
+                else
+                    echo 0 > "$GPU_MIN" 2>/dev/null || true
+                fi
+            fi
+            if [ -w "$GPU_POLL" ]; then
+                [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
+            fi
         fi
+
         rm -f "$FAN_OVERRIDE" "$STATE_DIR"/orig_* "$LOCK_FILE"
         pkill -HUP -x duo-fan 2>/dev/null || true
     fi

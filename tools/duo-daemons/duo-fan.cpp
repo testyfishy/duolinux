@@ -1,6 +1,7 @@
 // Fan control for the Duo Lite: acoustically tuned balanced default, data-driven, never hunting.
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -261,6 +262,45 @@ private:
     int maxCurvePwm_ = 0;
 };
 
+std::string toLowerCopy(const std::string &s) {
+    std::string out = s;
+    for (char &ch : out)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+bool isSocThermalZoneName(const std::string &rawName) {
+    const std::string name = toLowerCopy(rawName);
+    return name.rfind("cpuss", 0) == 0 ||
+           name.rfind("cpu-", 0) == 0 ||
+           name.rfind("cpu0", 0) == 0 ||
+           name.rfind("cpu1", 0) == 0 ||
+           name.rfind("cpu2", 0) == 0 ||
+           name.rfind("cpu3", 0) == 0 ||
+           name.rfind("cpu4", 0) == 0 ||
+           name.rfind("cpu5", 0) == 0 ||
+           name.rfind("cpu6", 0) == 0 ||
+           name.rfind("cpu7", 0) == 0 ||
+           name.rfind("gpuss", 0) == 0 ||
+           name.rfind("gpu", 0) == 0 ||
+           name.rfind("pm6125", 0) == 0 ||
+           name.rfind("pm7", 0) == 0 ||
+           name.rfind("pm8", 0) == 0 ||
+           name.rfind("tsens", 0) == 0 ||
+           name.rfind("nspss", 0) == 0 ||
+           name.rfind("soc", 0) == 0;
+}
+
+bool isNonSocThermalZoneName(const std::string &rawName) {
+    const std::string name = toLowerCopy(rawName);
+    return name.find("batt") != std::string::npos ||
+           name.find("bms") != std::string::npos ||
+           name.find("chg") != std::string::npos ||
+           name.find("usb") != std::string::npos ||
+           name.find("wifi") != std::string::npos ||
+           name.find("wlan") != std::string::npos;
+}
+
 class Zones {
 public:
     ~Zones() { closeAll(); }
@@ -271,18 +311,30 @@ public:
         lastScan_ = now;
         closeAll();
         std::error_code ec;
+        std::vector<fs::path> fallbackZones;
         for (const auto &ent : fs::directory_iterator("/sys/class/thermal", ec)) {
             const std::string fname = ent.path().filename().string();
             if (fname.rfind("thermal_zone", 0) != 0)
                 continue;
             const std::string name = readTrimmed(ent.path() / "type");
-            if (name.rfind("cpuss", 0) != 0 && name.rfind("cpu-", 0) != 0 &&
-                name.rfind("gpu", 0) != 0 && name.rfind("pm6125", 0) != 0) {
-                continue;
+            if (isSocThermalZoneName(name)) {
+                int fd = ::open((ent.path() / "temp").c_str(), O_RDONLY);
+                if (fd >= 0)
+                    fds_.push_back(fd);
+            } else if (!name.empty() && !isNonSocThermalZoneName(name)) {
+                fallbackZones.push_back(ent.path());
             }
-            int fd = ::open((ent.path() / "temp").c_str(), O_RDONLY);
-            if (fd >= 0)
-                fds_.push_back(fd);
+        }
+        // Generic fallback for unknown SoC/kernel zone naming (e.g. new Q-7790 DTS)
+        if (fds_.empty()) {
+            for (const auto &zp : fallbackZones) {
+                auto t = readInt(zp / "temp");
+                if (t && *t >= 10000 && *t <= 125000) {
+                    int fd = ::open((zp / "temp").c_str(), O_RDONLY);
+                    if (fd >= 0)
+                        fds_.push_back(fd);
+                }
+            }
         }
     }
 
@@ -315,13 +367,19 @@ private:
 
 std::optional<fs::path> findFan() {
     std::error_code ec;
+    std::optional<fs::path> fallback;
     for (const auto &ent : fs::directory_iterator("/sys/class/hwmon", ec)) {
         if (ent.path().filename().string().rfind("hwmon", 0) != 0)
             continue;
-        if (readTrimmed(ent.path() / "name") == "pwmfan")
+        const std::string hwName = toLowerCopy(readTrimmed(ent.path() / "name"));
+        if (hwName == "pwmfan")
             return ent.path();
+        if (!fallback && hwName.find("fan") != std::string::npos &&
+            fs::exists(ent.path() / "pwm1", ec)) {
+            fallback = ent.path();
+        }
     }
-    return std::nullopt;
+    return fallback;
 }
 
 void claimFan() {
@@ -334,7 +392,9 @@ void claimFan() {
         for (const auto &sub : fs::directory_iterator(ent.path(), ec)) {
             if (sub.path().filename().string().rfind("cdev", 0) != 0)
                 continue;
-            if (readTrimmed(sub.path() / "type") == "pwm-fan") {
+            const std::string ctype = toLowerCopy(readTrimmed(sub.path() / "type"));
+            if (ctype == "pwm-fan" || ctype == "pwmfan" || ctype == "pwm_fan" ||
+                ctype.find("fan") != std::string::npos) {
                 drivesFan = true;
                 break;
             }
@@ -356,15 +416,49 @@ void claimFan() {
     }
 }
 
-std::optional<fs::path> findBigCpuCoolingDev() {
+std::vector<fs::path> findBigCpuCoolingDevs() {
     std::error_code ec;
+    std::vector<std::pair<std::string, int>> policies;
+    int minMaxFreq = 0;
+    int maxMaxFreq = 0;
+
+    for (const auto &ent : fs::directory_iterator("/sys/devices/system/cpu/cpufreq", ec)) {
+        const std::string pname = ent.path().filename().string();
+        if (pname.rfind("policy", 0) != 0 || pname.size() <= 6)
+            continue;
+        auto freq = readInt(ent.path() / "cpuinfo_max_freq");
+        if (!freq || *freq <= 0)
+            continue;
+        const std::string cpuNum = pname.substr(6);
+        policies.emplace_back(cpuNum, *freq);
+        if (minMaxFreq == 0 || *freq < minMaxFreq)
+            minMaxFreq = *freq;
+        if (*freq > maxMaxFreq)
+            maxMaxFreq = *freq;
+    }
+
+    std::vector<std::string> wantedTypes;
+    if (!policies.empty() && minMaxFreq < maxMaxFreq) {
+        for (const auto &[cpuNum, freq] : policies) {
+            if (freq > minMaxFreq)
+                wantedTypes.push_back("cpufreq-cpu" + cpuNum);
+        }
+    }
+    if (wantedTypes.empty()) {
+        // Duo Lite (SM6125) fallback if cpufreq sysfs is unavailable
+        wantedTypes.push_back("cpufreq-cpu4");
+    }
+
+    std::vector<fs::path> result;
     for (const auto &ent : fs::directory_iterator("/sys/class/thermal", ec)) {
         if (ent.path().filename().string().rfind("cooling_device", 0) != 0)
             continue;
-        if (readTrimmed(ent.path() / "type") == "cpufreq-cpu4")
-            return ent.path();
+        const std::string ctype = readTrimmed(ent.path() / "type");
+        if (std::find(wantedTypes.begin(), wantedTypes.end(), ctype) != wantedTypes.end())
+            result.push_back(ent.path());
     }
-    return std::nullopt;
+    std::sort(result.begin(), result.end());
+    return result;
 }
 
 class Pwm {
@@ -440,7 +534,7 @@ int main() {
 
     Zones zones;
     zones.scanIfNeeded(monoNow(), true);
-    auto bigCpuCdev = findBigCpuCoolingDev();
+    auto bigCpuCdevs = findBigCpuCoolingDevs();
     int safetyThrottleState = 0;
     std::optional<Pwm> pwm;
     double lastLog = 0.0;
@@ -483,8 +577,8 @@ int main() {
             continue;
         }
 
-        // Fail-safe passive throttle for big cluster (since claimFan switched cpu-1-0..3 to user_space)
-        if (bigCpuCdev) {
+        // Fail-safe passive throttle for BIG/PRIME cluster(s) (since claimFan switched fan zones to user_space)
+        if (!bigCpuCdevs.empty()) {
             int wantState = safetyThrottleState;
             if (tempC >= 101)
                 wantState = 3;
@@ -495,7 +589,12 @@ int main() {
             else if (tempC <= 89)
                 wantState = 0;
             if (wantState != safetyThrottleState) {
-                if (writeText(*bigCpuCdev / "cur_state", std::to_string(wantState))) {
+                bool anyWritten = false;
+                for (const auto &cdev : bigCpuCdevs) {
+                    if (writeText(cdev / "cur_state", std::to_string(wantState)))
+                        anyWritten = true;
+                }
+                if (anyWritten) {
                     safetyThrottleState = wantState;
                     std::printf("fan: big-core safety throttle state=%d at %dC\n", wantState, tempC);
                     std::fflush(stdout);
@@ -521,7 +620,9 @@ int main() {
         ::poll(nullptr, 0, delayMs);
     }
 
-    if (bigCpuCdev && safetyThrottleState != 0)
-        writeText(*bigCpuCdev / "cur_state", "0");
+    if (!bigCpuCdevs.empty() && safetyThrottleState != 0) {
+        for (const auto &cdev : bigCpuCdevs)
+            writeText(cdev / "cur_state", "0");
+    }
     return 0;
 }
