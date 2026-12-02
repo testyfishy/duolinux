@@ -1223,6 +1223,33 @@ void SmoothMangaCanvas::scrollByPixels(double dx, double dy) {
     }
 }
 
+void SmoothMangaCanvas::scrollByTrackpadDelta(double dy) {
+    if (std::fabs(dy) < 0.01)
+        return;
+    // Direct trackpad drag overrides any previous kinetic fling velocity cleanly
+    m_velX = 0.0;
+    m_velY = 0.0;
+    m_trackpadFlingActive = false;
+    if (m_autoScrollEnabled && dy < 0.0)
+        setAutoScrollEnabled(false);
+    scrollByPixels(0.0, dy);
+}
+
+void SmoothMangaCanvas::applyScrollFling(double velPxPerSec) {
+    if (m_viewMode != MangaViewMode::ContinuousScroll && maxScrollY() <= 2.0)
+        return;
+    if (std::fabs(velPxPerSec) < 25.0) {
+        m_velY = 0.0;
+        m_trackpadFlingActive = false;
+        return;
+    }
+    if (m_autoScrollEnabled && velPxPerSec < 0.0)
+        setAutoScrollEnabled(false);
+    m_velY = std::clamp(velPxPerSec, -4200.0, 4200.0);
+    m_trackpadFlingActive = true;
+    ensureAnimationRunning();
+}
+
 void SmoothMangaCanvas::scrollToPage(int pageIndex) {
     if (m_viewMode != MangaViewMode::ContinuousScroll) {
         setCurrentSinglePage(pageIndex);
@@ -1260,6 +1287,10 @@ int SmoothMangaCanvas::pageIndexAtViewportCenter() const {
 void SmoothMangaCanvas::setScrollConfig(int speed1To10, int accel0To100) {
     m_scrollSpeed = std::clamp(speed1To10, 1, 10);
     m_accelPct = std::clamp(accel0To100, 0, 100);
+}
+
+void SmoothMangaCanvas::setTrackpadAccel(int accel0To100) {
+    m_trackpadAccel = std::clamp(accel0To100, 0, 100);
 }
 
 void SmoothMangaCanvas::setDpadDirection(int dirY) {
@@ -1306,6 +1337,7 @@ void SmoothMangaCanvas::stopMotion() {
     m_dpadHoldSec = 0.0;
     m_velX = 0.0;
     m_velY = 0.0;
+    m_trackpadFlingActive = false;
     m_edgeOverscrollAccum = 0.0;
     m_touchDown = false;
     m_touchDragged = false;
@@ -1775,8 +1807,14 @@ void SmoothMangaCanvas::stepScrollPhysics() {
         hasTargetY = true;
     }
 
+    const double effectiveDampAccel =
+        (!hasTargetY && !hasTargetX && m_trackpadFlingActive)
+            ? (static_cast<double>(std::clamp(m_trackpadAccel, 0, 100)) / 100.0)
+            : accel;
+    if (hasTargetY || hasTargetX)
+        m_trackpadFlingActive = false;
     const double followRate = 22.0 - 11.0 * accel;
-    const double dampRate = 9.5 - 4.0 * accel;
+    const double dampRate = 9.5 - 4.0 * effectiveDampAccel;
     const double alpha = 1.0 - std::exp(-dtSec * followRate);
     const double damp = std::exp(-dtSec * dampRate);
 
@@ -1793,6 +1831,7 @@ void SmoothMangaCanvas::stepScrollPhysics() {
     if (!hasTargetY && !hasTargetX && std::fabs(m_velY) < 4.0 && std::fabs(m_velX) < 4.0) {
         m_velX = 0.0;
         m_velY = 0.0;
+        m_trackpadFlingActive = false;
         m_animating = false;
         if (m_fallbackTick)
             m_fallbackTick->stop();
@@ -2014,6 +2053,7 @@ void SmoothMangaCanvas::mousePressEvent(QMouseEvent *event) {
         m_touchVelY = 0.0;
         m_velX = 0.0;
         m_velY = 0.0;
+        m_trackpadFlingActive = false;
         if (m_autoScrollEnabled)
             setAutoScrollEnabled(false);
         event->accept();

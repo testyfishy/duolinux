@@ -6,6 +6,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSslError>
 #include <QUrl>
 
 #include <algorithm>
@@ -14,7 +15,13 @@ namespace duomanga {
 
 SuwayomiClient::SuwayomiClient(QObject *parent)
     : QObject(parent),
-      m_nam(new QNetworkAccessManager(this)) {}
+      m_nam(new QNetworkAccessManager(this)) {
+    connect(m_nam, &QNetworkAccessManager::sslErrors, this,
+            [this](QNetworkReply *reply, const QList<QSslError> &) {
+                if (reply && m_allowSelfSignedSsl)
+                    reply->ignoreSslErrors();
+            });
+}
 
 QString SuwayomiClient::normalizeUrl(const QString &raw) {
     QString s = raw.trimmed();
@@ -36,6 +43,12 @@ QString SuwayomiClient::normalizeUrl(const QString &raw) {
 void SuwayomiClient::setProfile(const MangaLibraryProfile &profile) {
     m_profile = profile;
     m_serverUrl = normalizeUrl(profile.serverUrl);
+    if (profile.allowSelfSignedSsl)
+        m_allowSelfSignedSsl = true;
+}
+
+void SuwayomiClient::setAllowSelfSignedSsl(bool allow) {
+    m_allowSelfSignedSsl = allow;
 }
 
 QMap<QString, QString> SuwayomiClient::authHeaders() const {
@@ -491,6 +504,43 @@ void SuwayomiClient::fetchChaptersForManga(int mangaId, const KavitaSeries &seri
         for (const auto &r : rows)
             chapters.append(r.ch);
         Q_EMIT mangaDetailLoaded(mangaId, true, series, chapters, {});
+    });
+}
+
+void SuwayomiClient::fetchMangaDetailForProbe(int mangaId, const QString &probeKey) {
+    if (mangaId <= 0) {
+        Q_EMIT mangaDetailProbed(probeKey, mangaId, false, 0, QStringLiteral("Invalid manga ID"));
+        return;
+    }
+    const QString q = QStringLiteral(
+        "mutation FetchChaptersProbe($id: Int!) {"
+        "  fetchChapters(input: { mangaId: $id }) {"
+        "    chapters { id }"
+        "  }"
+        "}");
+    QJsonObject vars;
+    vars.insert(QStringLiteral("id"), mangaId);
+    postGraphql(q, vars, [this, mangaId, probeKey](bool ok, const QJsonObject &data, const QString &err) {
+        if (!ok) {
+            Q_EMIT mangaDetailProbed(probeKey, mangaId, false, 0,
+                                     err.isEmpty() ? QStringLiteral("Probe failed") : err);
+            return;
+        }
+        const QJsonArray arr = data.value(QStringLiteral("fetchChapters"))
+                                   .toObject()
+                                   .value(QStringLiteral("chapters"))
+                                   .toArray();
+        int validCount = 0;
+        for (const QJsonValue &v : arr) {
+            if (v.toObject().value(QStringLiteral("id")).toInt() > 0)
+                ++validCount;
+        }
+        if (validCount <= 0) {
+            Q_EMIT mangaDetailProbed(probeKey, mangaId, false, 0, QStringLiteral("No chapters"));
+        } else {
+            Q_EMIT mangaDetailProbed(probeKey, mangaId, true, validCount,
+                                     QStringLiteral("%1 ch readable").arg(validCount));
+        }
     });
 }
 

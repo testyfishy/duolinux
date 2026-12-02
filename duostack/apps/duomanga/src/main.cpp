@@ -483,6 +483,7 @@ int main(int argc, char *argv[]) {
                      &deckWin, &duomanga::MangaDeckWindow::onScreensChanged);
     duoshared::wireDualWindowClose(&stageWin, &deckWin, [&stageWin]() {
         stageWin.flushReadingProgress();
+        duomanga::KavitaConfigStore::flushAsyncSaves();
     });
     QObject::connect(&deckWin, &duomanga::MangaDeckWindow::quitRequested,
                      &deckWin, &QWidget::close);
@@ -493,9 +494,11 @@ int main(int argc, char *argv[]) {
     if (benchStartup) {
         duoshared::scheduleBenchStartupExit(app, benchTimer);
     } else {
-        // Direct-to-Library startup (no blocking Kavita server gate on first open!)
-        QTimer::singleShot(100, &deckWin, &duomanga::MangaDeckWindow::ensureDefaultLibraryAndEnter);
+        // Direct-to-Library cold startup (zero Kavita login flash!)
+        QTimer::singleShot(0, &deckWin, &duomanga::MangaDeckWindow::ensureDefaultLibraryAndEnter);
     }
 
-    return app.exec();
+    const int rc = app.exec();
+    duomanga::KavitaConfigStore::flushAsyncSaves();
+    return rc;
 }

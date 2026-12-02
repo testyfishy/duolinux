@@ -22,6 +22,8 @@ public:
 
     void setConfig(const KavitaConfig &cfg);
     const KavitaConfig &config() const { return m_cfg; }
+    void setAllowSelfSignedSsl(bool allow);
+    bool allowSelfSignedSsl() const { return m_allowSelfSignedSsl; }
 
     static QString normalizeUrl(const QString &raw);
     QString seriesCoverUrl(int seriesId) const;
@@ -60,6 +62,10 @@ public:
     int pendingDownloadCount() const;
     bool isChapterQueuedOrActive(const QString &chapterKey) const;
     void refreshOfflineIndex();
+    int offlineCountForSeries(const QString &seriesTitle) const;
+    qint64 offlineBytesForSeries(const QString &seriesTitle) const;
+    bool isChapterOffline(const QString &chapterKey) const;
+    QVector<KavitaChapter> offlineChaptersSnapshot() const;
 
 Q_SIGNALS:
     void serverPinged(bool ok, const QString &normalizedUrl, const QString &message);
@@ -82,10 +88,13 @@ Q_SIGNALS:
 private:
     QNetworkAccessManager *m_nam = nullptr;
     KavitaConfig m_cfg;
+    bool m_allowSelfSignedSsl = false;
     QSet<QString> m_inflightCovers;
     QSet<QString> m_inflightPages;
     QCache<QString, DecodedMangaPage> m_pageCache;
     QHash<QString, KavitaChapter> m_offlineByKey;
+    QHash<QString, int> m_offlineCountBySeries;
+    QHash<QString, qint64> m_offlineBytesBySeries;
 
     // Resilient multi-chapter parallel page download queue state
     QVector<MangaDownloadJob> m_dlQueue;

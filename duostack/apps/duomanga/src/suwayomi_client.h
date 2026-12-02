@@ -26,6 +26,8 @@ public:
 
     void setProfile(const MangaLibraryProfile &profile);
     const MangaLibraryProfile &profile() const { return m_profile; }
+    void setAllowSelfSignedSsl(bool allow);
+    bool allowSelfSignedSsl() const { return m_allowSelfSignedSsl; }
     QString serverUrl() const { return m_serverUrl; }
     QMap<QString, QString> authHeaders() const;
 
@@ -41,6 +43,7 @@ public:
     void fetchSourceManga(const QString &sourceId, const QString &mode, int page, const QString &query = {});
     void fetchLibraryMangas();
     void fetchMangaDetailAndChapters(int mangaId);
+    void fetchMangaDetailForProbe(int mangaId, const QString &probeKey);
     void setMangaInLibrary(int mangaId, bool inLibrary);
     void fetchChapterPages(int chapterId, const QString &requestTag = {});
     void saveChapterProgress(int chapterId, int lastPageRead, bool isRead);
@@ -65,6 +68,11 @@ Q_SIGNALS:
                            const duomanga::KavitaSeries &series,
                            const QVector<duomanga::KavitaChapter> &chapters,
                            const QString &error);
+    void mangaDetailProbed(const QString &probeKey,
+                           int mangaId,
+                           bool readable,
+                           int chapterCount,
+                           const QString &reason);
     void mangaLibraryToggled(int mangaId, bool ok, bool inLibrary, const QString &error);
     void chapterPagesLoaded(int chapterId,
                             const QString &requestTag,
@@ -76,6 +84,7 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
     MangaLibraryProfile m_profile;
     QString m_serverUrl;
+    bool m_allowSelfSignedSsl = false;
 
     QNetworkRequest makeGraphqlRequest(const QString &baseUrl,
                                        const QString &username,

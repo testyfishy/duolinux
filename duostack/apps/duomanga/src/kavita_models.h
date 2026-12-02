@@ -69,6 +69,7 @@ enum class MangaLibraryType {
     Kavita,
     Suwayomi,    // Tachiyomi / Mihon .apk extension server (GraphQL /api/graphql)
     MangayomiJs, // On-device embedded QuickJS-NG JS manga extension repo (zero server)
+    LocalCbz,    // Local folder scanned for .cbz / .zip & chapter folders
 };
 
 inline MangaViewMode parseMangaViewMode(const QString &value) {
@@ -216,6 +217,8 @@ inline MangaLibraryType parseMangaLibraryType(const QString &value) {
         return MangaLibraryType::Suwayomi;
     if (v == QLatin1String("mangayomi") || v == QLatin1String("mangayomi_js") || v == QLatin1String("js"))
         return MangaLibraryType::MangayomiJs;
+    if (v == QLatin1String("local_cbz") || v == QLatin1String("local") || v == QLatin1String("cbz"))
+        return MangaLibraryType::LocalCbz;
     return MangaLibraryType::Kavita;
 }
 
@@ -223,6 +226,7 @@ inline QString mangaLibraryTypeKey(MangaLibraryType type) {
     switch (type) {
     case MangaLibraryType::Suwayomi: return QStringLiteral("suwayomi");
     case MangaLibraryType::MangayomiJs: return QStringLiteral("mangayomi_js");
+    case MangaLibraryType::LocalCbz: return QStringLiteral("local_cbz");
     case MangaLibraryType::Kavita: return QStringLiteral("kavita");
     }
     return QStringLiteral("kavita");
@@ -230,15 +234,57 @@ inline QString mangaLibraryTypeKey(MangaLibraryType type) {
 
 inline QString mangaLibraryTypeLabel(MangaLibraryType type) {
     switch (type) {
-    case MangaLibraryType::Suwayomi: return QStringLiteral("Tachiyomi / Suwayomi");
-    case MangaLibraryType::MangayomiJs: return QStringLiteral("Manga JS Plugins");
+    case MangaLibraryType::Suwayomi: return QStringLiteral("Suwayomi Server");
+    case MangaLibraryType::MangayomiJs: return QStringLiteral("Manga Extensions");
+    case MangaLibraryType::LocalCbz: return QStringLiteral("Local CBZ Folder");
     case MangaLibraryType::Kavita: return QStringLiteral("Kavita Server");
     }
     return QStringLiteral("Kavita Server");
 }
 
 // ---------------------------------------------------------------------------
-// Multi-Library Profile & Extension Models (Kavita + Suwayomi + Mangayomi JS)
+// Canonical Readability Identity & Health Models (manga_health.json)
+// ---------------------------------------------------------------------------
+
+inline QString normalizeMangaPath(const QString &raw) {
+    QString p = raw.trimmed();
+    while (p.startsWith(QLatin1Char('/')))
+        p.remove(0, 1);
+    while (p.endsWith(QLatin1Char('/')))
+        p.chop(1);
+    return p;
+}
+
+inline QString normalizedMangaIdentityKey(const QString &sourceId, const QString &pathOrUrl) {
+    const QString sid = sourceId.trimmed().toLower();
+    const QString normPath = normalizeMangaPath(pathOrUrl);
+    if (sid.isEmpty() || normPath.isEmpty())
+        return {};
+    return sid + QLatin1Char('|') + normPath;
+}
+
+struct MangaHealthRecord {
+    bool broken = false;
+    QString reason;
+    qint64 checkedAtEpochMs = 0;
+
+    QString statusString() const {
+        return broken ? QStringLiteral("broken") : QStringLiteral("ok");
+    }
+};
+
+struct SeriesUserMeta {
+    bool favorite = false;
+    QStringList tags;
+    QHash<QString, qint64> tagTimestamps; // tag -> epoch ms when applied
+    qint64 lastReadEpochMs = 0;
+    int lastChapterIndex = 0;
+    int lastPageRead = 0;
+    int totalChapters = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Multi-Library Profile & Extension Models (Kavita + Suwayomi + Mangayomi JS + Local CBZ)
 // ---------------------------------------------------------------------------
 
 struct MangaLibraryProfile {
@@ -254,9 +300,25 @@ struct MangaLibraryProfile {
     QString password; // Optional Basic Auth for Suwayomi
     QString token;
     QString apiKey;
+    bool allowSelfSignedSsl = false;
 
-    // Mangayomi JS plugin repo URLs (zero plugins bundled; user supplies index.json URLs)
+    // Mangayomi JS / Suwayomi extension repo URLs & persisted language filter
     QStringList repoUrls;
+    QString preferredLang;
+
+    // Local CBZ / ZIP folder library path (defaults to ~/DuoLibrary/Manga when empty)
+    QString localDir;
+
+    bool isConfigured() const {
+        if (type == MangaLibraryType::Kavita) {
+            if (authMode == QLatin1String("opds"))
+                return !opdsUrl.trimmed().isEmpty();
+            return !serverUrl.trimmed().isEmpty();
+        }
+        if (type == MangaLibraryType::Suwayomi)
+            return !serverUrl.trimmed().isEmpty();
+        return true; // MangayomiJs and LocalCbz are valid immediately
+    }
 };
 
 struct MangaExtensionMeta {
@@ -310,8 +372,8 @@ struct KavitaChapter {
     QString offlineDir;
     QString offlineCbzPath; // Standard single-file .cbz archive path (transparent fallback to loose PNGs)
 
-    // External Tachiyomi/Suwayomi or Mangayomi JS chapter bindings
-    QString externalBackend; // "" (Kavita) | "suwayomi" | "mangayomi_js"
+    // External Tachiyomi/Suwayomi, Mangayomi JS, or Local CBZ chapter bindings
+    QString externalBackend; // "" (Kavita) | "suwayomi" | "mangayomi_js" | "local_cbz"
     QString externalLibraryId;
     QString externalSourceId;
     QString externalChapterUrl;
@@ -333,6 +395,12 @@ struct KavitaChapter {
                                        .toHex()
                                        .left(16);
             return QStringLiteral("mjs_%1").arg(QString::fromLatin1(dig));
+        }
+        if (externalBackend == QLatin1String("local_cbz") && !offlineCbzPath.isEmpty()) {
+            const QByteArray dig = QCryptographicHash::hash(offlineCbzPath.toUtf8(), QCryptographicHash::Sha1)
+                                       .toHex()
+                                       .left(16);
+            return QStringLiteral("cbz_%1").arg(QString::fromLatin1(dig));
         }
         if (id > 0)
             return QStringLiteral("rest_%1").arg(id);
@@ -381,8 +449,8 @@ struct KavitaSeries {
     bool isOpdsSubsection = false;
     QVector<KavitaChapter> inlineChapters;
 
-    // Optional external manga metadata (Suwayomi / Mangayomi JS)
-    QString externalBackend; // "" | "suwayomi" | "mangayomi_js"
+    // Optional external manga metadata (Suwayomi / Mangayomi JS / Local CBZ)
+    QString externalBackend; // "" | "suwayomi" | "mangayomi_js" | "local_cbz"
     QString externalLibraryId;
     QString externalSourceId;
     QString externalSourceName;
@@ -394,15 +462,76 @@ struct KavitaSeries {
     bool inLibrary = false;
     int unreadCount = 0;
 
+    // DuoManga v4 unified user metadata (favorites, custom tags, history, local CBZ)
+    bool favorite = false;
+    QStringList tags;
+    QHash<QString, qint64> tagTimestamps; // tag -> epoch ms when applied
+    qint64 lastReadEpochMs = 0;
+    int lastChapterIndex = 0;
+    int lastPageRead = 0;
+    int totalChapters = 0;
+    QString localCbzPath;
+
+    bool hasTag(const QString &tag) const {
+        for (const QString &t : tags) {
+            if (t.compare(tag, Qt::CaseInsensitive) == 0)
+                return true;
+        }
+        return false;
+    }
+
     QString externalUniqueKey() const {
         if (externalBackend == QLatin1String("suwayomi") && suwayomiMangaId > 0)
             return QStringLiteral("suw_m_%1").arg(suwayomiMangaId);
+        if (externalBackend == QLatin1String("local_cbz") && !localCbzPath.isEmpty()) {
+            const QByteArray dig = QCryptographicHash::hash(localCbzPath.toUtf8(), QCryptographicHash::Sha1)
+                                       .toHex()
+                                       .left(16);
+            return QStringLiteral("cbz_m_%1").arg(QString::fromLatin1(dig));
+        }
         const QByteArray dig = QCryptographicHash::hash(
                                    (externalSourceId + QLatin1Char('|') + externalUrl).toUtf8(),
                                    QCryptographicHash::Sha1)
                                    .toHex()
                                    .left(16);
         return QStringLiteral("mjs_m_%1").arg(QString::fromLatin1(dig));
+    }
+
+    // Canonical identity key used across series_meta.json for Kavita, Suwayomi, Mangayomi JS, and LocalCbz
+    QString seriesMetaKey() const {
+        if (externalBackend == QLatin1String("suwayomi") ||
+            externalBackend == QLatin1String("mangayomi_js") ||
+            externalBackend == QLatin1String("local_cbz")) {
+            return externalUniqueKey();
+        }
+        if (id > 0)
+            return QStringLiteral("kav_%1_%2").arg(libraryId).arg(id);
+        if (!opdsHref.isEmpty()) {
+            const QByteArray dig = QCryptographicHash::hash(opdsHref.toUtf8(), QCryptographicHash::Sha1)
+                                       .toHex()
+                                       .left(16);
+            return QStringLiteral("opds_m_%1").arg(QString::fromLatin1(dig));
+        }
+        const QByteArray dig = QCryptographicHash::hash(displayTitle().toLower().toUtf8(), QCryptographicHash::Sha1)
+                                   .toHex()
+                                   .left(16);
+        return QStringLiteral("title_%1").arg(QString::fromLatin1(dig));
+    }
+
+    // Canonical readability key for manga_health.json: sourceId|normalizedPath
+    QString readabilityIdentityKey() const {
+        if (externalBackend == QLatin1String("suwayomi")) {
+            const QString src = QStringLiteral("suwayomi:") +
+                                (externalSourceId.trimmed().isEmpty() ? QStringLiteral("0") : externalSourceId.trimmed());
+            if (suwayomiMangaId > 0)
+                return normalizedMangaIdentityKey(src, QString::number(suwayomiMangaId));
+            if (!externalUrl.isEmpty())
+                return normalizedMangaIdentityKey(src, externalUrl);
+            return {};
+        }
+        if (!externalSourceId.trimmed().isEmpty() && !externalUrl.trimmed().isEmpty())
+            return normalizedMangaIdentityKey(externalSourceId, externalUrl);
+        return {};
     }
 
     QString displayTitle() const {
@@ -444,13 +573,30 @@ struct KavitaConfig {
     bool crispInkBoost = false;                        // GPU contrast boost for faded scans
     bool smartSpreadSplit = true;                      // Auto-split wide 2-page spreads in single-page modes
     bool grayscaleFastPath = true;                     // Single-channel GL_R8 texture fast path for B&W manga
-    bool autoSleepBottomDeck = true;                   // True 0/255 IPS backlight-off after 20s idle in Reader
+    bool autoDimDeck = false;                          // OFF by default! Never inherits legacy autoSleepBottomDeck: true
+    bool autoSleepBottomDeck = false;                  // Deprecated v3 compat alias (kept only for transitional compilation)
     bool continuousChapters = true;                    // auto-flow across chapter boundaries with pre-buffering
     int scrollSpeed = 5;                               // 1..10
     int autoScrollSpeed = 3;                           // 1..10 (exact 60 Hz physical-pixel cadence)
     int stickAcceleration = 50;                        // 0..100%
+    int trackpadAccel = 65;                            // 0..100% (thumb trackpad velocity & kinetic fling boost)
+    bool trackpadOnLeft = false;                       // false = Right side (default), true = Left side
     int zoomPercent = 100;                             // 100..175
     bool mirrorTopOnKeyboard = true;
+    bool allowSelfSignedSsl = false;
+    QString libraryViewMode = QStringLiteral("cards"); // cards | list | compact
+    QStringList customTags = defaultCustomTags();
+
+    static QStringList defaultCustomTags() {
+        return {
+            QStringLiteral("Favorite"),
+            QStringLiteral("Plan to Read"),
+            QStringLiteral("Reading"),
+            QStringLiteral("Completed"),
+            QStringLiteral("Previously Read"),
+            QStringLiteral("Dropped"),
+        };
+    }
 
     QVector<MangaLibraryProfile> libraries;
     QString activeLibraryId;

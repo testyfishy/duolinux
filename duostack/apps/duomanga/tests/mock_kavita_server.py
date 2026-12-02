@@ -120,7 +120,7 @@ class KavitaState:
             601: make_cover_png(245, 158, 11, 146, 64, 14),
         }
         self.pages: dict[tuple[int, int], bytes] = {}
-        for cid, cnt in ((101, 5), (102, 5), (201, 4), (5011, 3), (5012, 3), (6011, 3), (6012, 3)):
+        for cid, cnt in ((101, 5), (102, 5), (201, 4), (5011, 3), (5012, 3), (6011, 3), (6012, 3), (6021, 2)):
             for p in range(cnt):
                 self.pages[(cid, p)] = make_comic_page_png(cid, p)
 
@@ -335,7 +335,32 @@ class MockKavitaHandler(http.server.BaseHTTPRequestHandler):
                     "baseUrl": f"http://{host}/mangayomi/site",
                     "isNsfw": False,
                     "itemType": 0,
-                }
+                    "sourceCodeLanguage": 1,
+                },
+                {
+                    "id": "mock-manga-jp",
+                    "name": "Shonen Raw JP",
+                    "lang": "ja",
+                    "version": "1.2.0",
+                    "iconUrl": f"http://{host}/mangayomi/cover/601.png",
+                    "sourceCodeUrl": f"http://{host}/mangayomi/plugins/mock-manga.js",
+                    "baseUrl": f"http://{host}/mangayomi/site",
+                    "isNsfw": False,
+                    "itemType": 0,
+                    "sourceCodeLanguage": 1,
+                },
+                {
+                    "id": "mock-dart-ignored",
+                    "name": "Dart Only Source",
+                    "lang": "en",
+                    "version": "1.0.0",
+                    "iconUrl": f"http://{host}/mangayomi/cover/601.png",
+                    "sourceCodeUrl": f"http://{host}/mangayomi/plugins/ignored.dart",
+                    "baseUrl": f"http://{host}/mangayomi/site",
+                    "isNsfw": False,
+                    "itemType": 0,
+                    "sourceCodeLanguage": 0,
+                },
             ]
             self._send_json(200, repo)
             return
@@ -424,6 +449,16 @@ class DefaultExtension extends MProvider {
                 f"<img src='http://{host}/mangayomi/cover/601.png'/>"
                 "<span class='title'>Clockwork Blade</span>"
                 "</a></div>"
+                "<div class='manga-card'>"
+                f"<a href='http://{host}/mangayomi/site/manga/solar'>"
+                f"<img src='http://{host}/mangayomi/cover/601.png'/>"
+                "<span class='title'>Solar Samurai</span>"
+                "</a></div>"
+                "<div class='manga-card'>"
+                f"<a href='http://{host}/mangayomi/site/manga/broken'>"
+                f"<img src='http://{host}/mangayomi/cover/601.png'/>"
+                "<span class='title'>Broken Ghost Manga</span>"
+                "</a></div>"
                 "</body></html>"
             )
             self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
@@ -446,10 +481,39 @@ class DefaultExtension extends MProvider {
             self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
             return
 
-        if path in ("/mangayomi/site/chapter/6011", "/mangayomi/site/chapter/6012"):
-            cid = 6011 if path.endswith("6011") else 6012
+        if path == "/mangayomi/site/manga/solar":
             host = self.headers.get("Host", "127.0.0.1:18098")
-            imgs = "".join(f"<img src='http://{host}/mangayomi/page/{cid}/{p}.png'/>" for p in range(3))
+            html = (
+                "<html><body>"
+                "<h1 class='manga-title'>Solar Samurai</h1>"
+                "<div class='author'>H. Tanaka</div>"
+                "<div class='desc'>Second readable manga fixture for Discover & Badge testing.</div>"
+                f"<img class='cover' src='http://{host}/mangayomi/cover/601.png'/>"
+                "<div class='ch-list'>"
+                f"<a href='http://{host}/mangayomi/site/chapter/6021'>Chapter 1: Dawn Edge</a>"
+                "</div></body></html>"
+            )
+            self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
+            return
+
+        if path == "/mangayomi/site/manga/broken":
+            host = self.headers.get("Host", "127.0.0.1:18098")
+            html = (
+                "<html><body>"
+                "<h1 class='manga-title'>Broken Ghost Manga</h1>"
+                "<div class='author'>Unknown</div>"
+                "<div class='desc'>Zero-chapter broken manga fixture for persistent readability health.</div>"
+                f"<img class='cover' src='http://{host}/mangayomi/cover/601.png'/>"
+                "<div class='ch-list'></div></body></html>"
+            )
+            self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
+            return
+
+        if path in ("/mangayomi/site/chapter/6011", "/mangayomi/site/chapter/6012", "/mangayomi/site/chapter/6021"):
+            cid = 6011 if path.endswith("6011") else (6012 if path.endswith("6012") else 6021)
+            cnt = 2 if cid == 6021 else 3
+            host = self.headers.get("Host", "127.0.0.1:18098")
+            imgs = "".join(f"<img src='http://{host}/mangayomi/page/{cid}/{p}.png'/>" for p in range(cnt))
             html = f"<html><body><div class='reader-pages'>{imgs}</div></body></html>"
             self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
             return

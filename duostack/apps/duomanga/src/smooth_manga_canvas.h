@@ -115,12 +115,16 @@ public:
     double maxScrollY() const;
     void setScrollPos(double x, double y, bool emitSignal = true);
     void scrollByPixels(double dx, double dy);
+    void scrollByTrackpadDelta(double dy);
+    void applyScrollFling(double velPxPerSec);
     void scrollToPage(int pageIndex);
     void scrollToBottom();
     int pageIndexAtViewportCenter() const;
 
-    // Unified smooth input controls (D-Pad, 2D Stick, Wheel, Auto-Scroll)
+    // Unified smooth input controls (D-Pad, 2D Stick, Trackpad, Wheel, Auto-Scroll)
     void setScrollConfig(int speed1To10, int accel0To100);
+    void setTrackpadAccel(int accel0To100);
+    int trackpadAccel() const { return m_trackpadAccel; }
     void setDpadDirection(int dirY); // -1 = up, 0 = released, +1 = down
     void setStickAxes(double axisX, double axisY);
     void setAutoScrollEnabled(bool enabled);
@@ -244,6 +248,8 @@ private:
     // Unified 60 Hz vsync-locked smooth motion state
     int m_scrollSpeed = 5;       // 1..10
     int m_accelPct = 50;         // 0..100
+    int m_trackpadAccel = 65;    // 0..100 (trackpad kinetic fling glide tuning)
+    bool m_trackpadFlingActive = false;
     int m_dpadDirY = 0;          // -1, 0, +1
     double m_stickX = 0.0;       // -1..+1
     double m_stickY = 0.0;       // -1..+1

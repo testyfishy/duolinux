@@ -21,10 +21,12 @@ extern "C" {
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QSslError>
 #include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace duomanga {
@@ -100,6 +102,31 @@ QString statusFromMangayomi(const QJsonValue &val) {
     }
 }
 
+QString classifyProbeError(const QString &err) {
+    const QString low = err.trimmed().toLower();
+    if (low.isEmpty())
+        return QStringLiteral("Unreadable");
+    if (low.contains(QLatin1String("cloudflare")) || low.contains(QLatin1String("just a moment")))
+        return QStringLiteral("Cloudflare");
+    if (low.contains(QLatin1String("403")))
+        return QStringLiteral("HTTP 403");
+    if (low.contains(QLatin1String("404")))
+        return QStringLiteral("HTTP 404");
+    if (low.contains(QLatin1String("429")))
+        return QStringLiteral("HTTP 429");
+    if (low.contains(QLatin1String("502")) || low.contains(QLatin1String("503")) || low.contains(QLatin1String("504")))
+        return QStringLiteral("Server 5xx");
+    if (low.contains(QLatin1String("timeout")) || low.contains(QLatin1String("timed out")) ||
+        low.contains(QLatin1String("operation canceled")))
+        return QStringLiteral("Timeout");
+    if (low.contains(QLatin1String("host")) && low.contains(QLatin1String("not found")))
+        return QStringLiteral("DNS / Offline");
+    if (low.contains(QLatin1String("ssl")) || low.contains(QLatin1String("tls")))
+        return QStringLiteral("SSL error");
+    const QString clean = err.trimmed().section(QLatin1Char('\n'), 0, 0).trimmed();
+    return clean.size() > 48 ? (clean.left(45) + QStringLiteral("…")) : clean;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -112,6 +139,18 @@ public:
     explicit MangayomiWorker(QObject *parent = nullptr) : QObject(parent) {}
     ~MangayomiWorker() override {
         teardownVm();
+    }
+
+    void setAllowSelfSignedSslAtomic(bool allow) {
+        m_allowSelfSignedSsl.store(allow, std::memory_order_relaxed);
+    }
+
+    quint64 nextProbeGeneration() {
+        return m_probeGen.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    void cancelProbesAtomic() {
+        m_probeGen.fetch_add(1, std::memory_order_relaxed);
     }
 
     QString performSyncHttpFetch(const QString &urlStr,
@@ -223,16 +262,31 @@ public Q_SLOTS:
 
         QVector<MangaExtensionMeta> out;
         out.reserve(arr.size());
+        bool sawApkEntry = false;
         for (const QJsonValue &v : arr) {
             const QJsonObject o = v.toObject();
+            const QString rawCodeUrl = o.value(QStringLiteral("sourceCodeUrl")).toString(
+                o.value(QStringLiteral("url")).toString());
+            if (o.contains(QStringLiteral("apk")) || o.contains(QStringLiteral("pkg")) ||
+                rawCodeUrl.endsWith(QLatin1String(".apk"), Qt::CaseInsensitive)) {
+                sawApkEntry = true;
+            }
             // Skip explicitly non-manga entries (Mangayomi itemType: 0=manga, 1=anime, 2=novel)
             if (o.contains(QStringLiteral("itemType")) && o.value(QStringLiteral("itemType")).toInt(0) != 0)
                 continue;
-            const QString srcLang = o.value(QStringLiteral("sourceCodeLanguage")).toString().toLower();
-            if (!srcLang.isEmpty() && srcLang != QLatin1String("javascript") && srcLang != QLatin1String("js") &&
-                o.value(QStringLiteral("sourceCodeLanguage")).toInt(1) == 0) {
-                continue; // Dart source, not JS
+            // Strict JavaScript-only filter (Mangayomi sourceCodeLanguage: 0=Dart, 1=JavaScript)
+            const QJsonValue langVal = o.value(QStringLiteral("sourceCodeLanguage"));
+            if (langVal.isDouble() && langVal.toInt(1) == 0)
+                continue; // Dart source, not JavaScript
+            if (langVal.isString()) {
+                const QString srcLang = langVal.toString().trimmed().toLower();
+                if (!srcLang.isEmpty() && srcLang != QLatin1String("javascript") &&
+                    srcLang != QLatin1String("js") && srcLang != QLatin1String("1")) {
+                    continue;
+                }
             }
+            if (rawCodeUrl.endsWith(QLatin1String(".dart"), Qt::CaseInsensitive))
+                continue;
 
             MangaExtensionMeta e;
             e.id = o.value(QStringLiteral("id")).toVariant().toString().trimmed();
@@ -242,8 +296,6 @@ public Q_SLOTS:
             e.lang = o.value(QStringLiteral("lang")).toString(QStringLiteral("en")).trimmed();
             e.version = o.value(QStringLiteral("version")).toString().trimmed();
             e.iconUrl = resolveRelativeUrl(repoUrl, o.value(QStringLiteral("iconUrl")).toString());
-            const QString rawCodeUrl = o.value(QStringLiteral("sourceCodeUrl")).toString(
-                o.value(QStringLiteral("url")).toString());
             e.sourceUrl = resolveRelativeUrl(repoUrl, rawCodeUrl);
             e.baseUrl = o.value(QStringLiteral("baseUrl")).toString().trimmed();
             e.repoUrl = repoUrl;
@@ -259,6 +311,12 @@ public Q_SLOTS:
                 e.localPath = KavitaConfigStore::jsPluginFile(libraryId, e.id);
             }
             out.append(e);
+        }
+        if (out.isEmpty() && sawApkEntry) {
+            Q_EMIT repositoryLoaded(
+                libraryId, repoUrl, false, {},
+                QStringLiteral("This looks like a Tachiyomi APK repository. Add a Suwayomi Server library to use APK repos, or paste a Mangayomi JS index.json URL here."));
+            return;
         }
         std::sort(out.begin(), out.end(), [](const MangaExtensionMeta &a, const MangaExtensionMeta &b) {
             return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
@@ -381,6 +439,39 @@ public Q_SLOTS:
         Q_EMIT mangaListLoaded(libraryId, extId, mode, page, true, list, hasNext, {});
     }
 
+    void doGlobalBrowse(const QString &libraryId, int page, bool showLatest) {
+        const QVector<MangaExtensionMeta> installed = KavitaConfigStore::loadInstalledJsPlugins(libraryId);
+        const int effPage = std::max(1, page);
+        const QString method = showLatest ? QStringLiteral("getLatestUpdates") : QStringLiteral("getPopular");
+        int totalMangas = 0;
+        int okSources = 0;
+        int failedSources = 0;
+        for (const auto &ext : installed) {
+            QString err;
+            MangaExtensionMeta meta;
+            const QString vmKey = ensureExtLoaded(libraryId, ext.id, &meta, &err);
+            if (vmKey.isEmpty()) {
+                ++failedSources;
+                continue;
+            }
+            QJsonArray args;
+            args.append(effPage);
+            const QString resJson = invokeExtMethod(vmKey, method, args, &err);
+            if (!err.isEmpty()) {
+                ++failedSources;
+                continue;
+            }
+            bool hasNext = false;
+            const QVector<KavitaSeries> mangas = parseMangaListJson(libraryId, meta, resJson, &hasNext);
+            ++okSources;
+            if (!mangas.isEmpty()) {
+                totalMangas += mangas.size();
+                Q_EMIT globalBrowseChunk(libraryId, meta.id, meta.name, effPage, showLatest, mangas);
+            }
+        }
+        Q_EMIT globalBrowseFinished(libraryId, effPage, showLatest, totalMangas, okSources, failedSources);
+    }
+
     void doGlobalSearch(const QString &libraryId, const QString &query) {
         const QVector<MangaExtensionMeta> installed = KavitaConfigStore::loadInstalledJsPlugins(libraryId);
         int total = 0;
@@ -443,11 +534,17 @@ public Q_SLOTS:
             genres.append(gv.toString());
         s.genres = genres.join(QStringLiteral(", "));
 
-        // Check saved library status
+        // Check saved library status & preserve user tags/favorites/reading metadata
         const QString sKey = s.externalUniqueKey();
         for (const auto &sv : KavitaConfigStore::loadSavedJsManga(libraryId)) {
             if (sv.externalUniqueKey() == sKey) {
                 s.inLibrary = true;
+                s.favorite = sv.favorite;
+                s.tags = sv.tags;
+                s.tagTimestamps = sv.tagTimestamps;
+                s.lastReadEpochMs = sv.lastReadEpochMs;
+                s.lastChapterIndex = sv.lastChapterIndex;
+                s.lastPageRead = sv.lastPageRead;
                 break;
             }
         }
@@ -486,7 +583,81 @@ public Q_SLOTS:
             }
         }
 
+        s.totalChapters = chapters.size();
         Q_EMIT mangaDetailLoaded(libraryId, extId, true, s, chapters, {});
+    }
+
+    void doProbeDiscoverMangas(const QString &libraryId,
+                               const QVector<KavitaSeries> &mangas,
+                               quint64 probeGen) {
+        const int total = mangas.size();
+        int checked = 0;
+        int brokenCount = 0;
+
+        for (int i = 0; i < total; ++i) {
+            if (m_probeGen.load(std::memory_order_relaxed) != probeGen) {
+                Q_EMIT mangaHealthProbeFinished(checked, brokenCount, true);
+                return;
+            }
+            const KavitaSeries &m = mangas.at(i);
+            const QString key = KavitaConfigStore::readabilityKey(m);
+            bool broken = false;
+            QString reason;
+
+            if (m.externalSourceId.trimmed().isEmpty() || m.externalUrl.trimmed().isEmpty()) {
+                broken = true;
+                reason = QStringLiteral("Invalid URL");
+            } else {
+                QString err;
+                MangaExtensionMeta meta;
+                const QString vmKey = ensureExtLoaded(libraryId, m.externalSourceId, &meta, &err);
+                if (vmKey.isEmpty()) {
+                    broken = true;
+                    reason = classifyProbeError(err);
+                } else {
+                    QJsonArray args;
+                    args.append(m.externalUrl);
+                    const QString resJson = invokeExtMethod(vmKey, QStringLiteral("getDetail"), args, &err);
+                    if (m_probeGen.load(std::memory_order_relaxed) != probeGen) {
+                        Q_EMIT mangaHealthProbeFinished(checked, brokenCount, true);
+                        return;
+                    }
+                    if (!err.isEmpty()) {
+                        broken = true;
+                        reason = classifyProbeError(err);
+                    } else {
+                        const QJsonObject o = QJsonDocument::fromJson(resJson.toUtf8()).object();
+                        const QJsonArray chArr = o.value(QStringLiteral("chapters")).toArray();
+                        int validChapters = 0;
+                        for (const QJsonValue &cv : chArr) {
+                            const QJsonObject co = cv.toObject();
+                            const QString chUrl = co.value(QStringLiteral("url")).toString(
+                                co.value(QStringLiteral("link")).toString()).trimmed();
+                            if (!chUrl.isEmpty())
+                                ++validChapters;
+                        }
+                        if (validChapters <= 0) {
+                            broken = true;
+                            reason = QStringLiteral("No chapters");
+                        } else {
+                            broken = false;
+                            reason = QStringLiteral("%1 ch readable").arg(validChapters);
+                        }
+                    }
+                }
+            }
+
+            ++checked;
+            if (broken)
+                ++brokenCount;
+            Q_EMIT mangaHealthProbed(key, m.externalSourceId, m.externalUrl, broken, reason);
+            Q_EMIT mangaHealthProbeProgress(checked, total, brokenCount);
+
+            if (i + 1 < total && m_probeGen.load(std::memory_order_relaxed) == probeGen)
+                QThread::msleep(50);
+        }
+
+        Q_EMIT mangaHealthProbeFinished(checked, brokenCount, false);
     }
 
     void doFetchChapterPages(const QString &libraryId,
@@ -551,6 +722,18 @@ Q_SIGNALS:
                          const QVector<duomanga::KavitaSeries> &mangas,
                          bool hasNextPage,
                          const QString &error);
+    void globalBrowseChunk(const QString &libraryId,
+                           const QString &extId,
+                           const QString &extName,
+                           int page,
+                           bool showLatest,
+                           const QVector<duomanga::KavitaSeries> &mangas);
+    void globalBrowseFinished(const QString &libraryId,
+                              int page,
+                              bool showLatest,
+                              int totalMangas,
+                              int okSources,
+                              int failedSources);
     void globalSearchChunk(const QString &libraryId,
                            const QString &extId,
                            const QString &extName,
@@ -570,17 +753,31 @@ Q_SIGNALS:
                             const QStringList &pageUrls,
                             const QMap<QString, QString> &headers,
                             const QString &error);
+    void mangaHealthProbed(const QString &mangaKey,
+                           const QString &sourceId,
+                           const QString &url,
+                           bool broken,
+                           const QString &reason);
+    void mangaHealthProbeProgress(int doneCount, int totalCount, int brokenCount);
+    void mangaHealthProbeFinished(int checkedCount, int brokenCount, bool cancelled);
 
 private:
     QNetworkAccessManager *m_nam = nullptr;
     JSRuntime *m_rt = nullptr;
     JSContext *m_ctx = nullptr;
     QSet<QString> m_loadedExts;
+    std::atomic<bool> m_allowSelfSignedSsl{false};
+    std::atomic<quint64> m_probeGen{0};
 
     void ensureNetwork() {
         if (!m_nam) {
             m_nam = new QNetworkAccessManager(this);
             m_nam->setCookieJar(new QNetworkCookieJar(m_nam));
+            connect(m_nam, &QNetworkAccessManager::sslErrors, this,
+                    [this](QNetworkReply *reply, const QList<QSslError> &) {
+                        if (reply && m_allowSelfSignedSsl.load(std::memory_order_relaxed))
+                            reply->ignoreSslErrors();
+                    });
         }
     }
 
@@ -927,18 +1124,30 @@ MangayomiEngine::MangayomiEngine(QObject *parent)
     connect(m_worker, &MangayomiWorker::extensionInstalled, this, &MangayomiEngine::extensionInstalled);
     connect(m_worker, &MangayomiWorker::extensionUninstalled, this, &MangayomiEngine::extensionUninstalled);
     connect(m_worker, &MangayomiWorker::mangaListLoaded, this, &MangayomiEngine::mangaListLoaded);
+    connect(m_worker, &MangayomiWorker::globalBrowseChunk, this, &MangayomiEngine::globalBrowseChunk);
+    connect(m_worker, &MangayomiWorker::globalBrowseFinished, this, &MangayomiEngine::globalBrowseFinished);
     connect(m_worker, &MangayomiWorker::globalSearchChunk, this, &MangayomiEngine::globalSearchChunk);
     connect(m_worker, &MangayomiWorker::globalSearchFinished, this, &MangayomiEngine::globalSearchFinished);
     connect(m_worker, &MangayomiWorker::mangaDetailLoaded, this, &MangayomiEngine::mangaDetailLoaded);
     connect(m_worker, &MangayomiWorker::chapterPagesLoaded, this, &MangayomiEngine::chapterPagesLoaded);
+    connect(m_worker, &MangayomiWorker::mangaHealthProbed, this, &MangayomiEngine::mangaHealthProbed);
+    connect(m_worker, &MangayomiWorker::mangaHealthProbeProgress, this, &MangayomiEngine::mangaHealthProbeProgress);
+    connect(m_worker, &MangayomiWorker::mangaHealthProbeFinished, this, &MangayomiEngine::mangaHealthProbeFinished);
 
     m_thread.setObjectName(QStringLiteral("DuoMangaJsWorker"));
     m_thread.start();
 }
 
 MangayomiEngine::~MangayomiEngine() {
+    if (m_worker)
+        m_worker->cancelProbesAtomic();
     m_thread.quit();
     m_thread.wait(5000);
+}
+
+void MangayomiEngine::setAllowSelfSignedSsl(bool allow) {
+    if (m_worker)
+        m_worker->setAllowSelfSignedSslAtomic(allow);
 }
 
 void MangayomiEngine::fetchRepository(const QString &libraryId, const QString &repoUrl) {
@@ -966,6 +1175,11 @@ void MangayomiEngine::fetchMangaList(const QString &libraryId,
                               Q_ARG(QString, mode), Q_ARG(int, page), Q_ARG(QString, query));
 }
 
+void MangayomiEngine::globalBrowse(const QString &libraryId, int page, bool showLatest) {
+    QMetaObject::invokeMethod(m_worker, "doGlobalBrowse", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId), Q_ARG(int, page), Q_ARG(bool, showLatest));
+}
+
 void MangayomiEngine::globalSearch(const QString &libraryId, const QString &query) {
     QMetaObject::invokeMethod(m_worker, "doGlobalSearch", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, query));
@@ -986,6 +1200,21 @@ void MangayomiEngine::fetchChapterPages(const QString &libraryId,
     QMetaObject::invokeMethod(m_worker, "doFetchChapterPages", Qt::QueuedConnection,
                               Q_ARG(QString, libraryId), Q_ARG(QString, extId),
                               Q_ARG(QString, chapterUrl), Q_ARG(QString, requestTag));
+}
+
+void MangayomiEngine::probeDiscoverMangas(const QString &libraryId, const QVector<KavitaSeries> &mangas) {
+    if (!m_worker)
+        return;
+    const quint64 gen = m_worker->nextProbeGeneration();
+    QMetaObject::invokeMethod(m_worker, "doProbeDiscoverMangas", Qt::QueuedConnection,
+                              Q_ARG(QString, libraryId),
+                              Q_ARG(QVector<duomanga::KavitaSeries>, mangas),
+                              Q_ARG(quint64, gen));
+}
+
+void MangayomiEngine::cancelDiscoverProbes() {
+    if (m_worker)
+        m_worker->cancelProbesAtomic();
 }
 
 } // namespace duomanga

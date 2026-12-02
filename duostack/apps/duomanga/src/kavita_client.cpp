@@ -19,6 +19,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
+#include <QSslError>
 #include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
@@ -56,6 +57,11 @@ KavitaClient::KavitaClient(QObject *parent)
     : QObject(parent),
       m_nam(new QNetworkAccessManager(this)),
       m_pageCache(48) {
+    connect(m_nam, &QNetworkAccessManager::sslErrors, this,
+            [this](QNetworkReply *reply, const QList<QSslError> &) {
+                if (reply && m_allowSelfSignedSsl)
+                    reply->ignoreSslErrors();
+            });
     refreshOfflineIndex();
 }
 
@@ -66,7 +72,12 @@ KavitaClient::~KavitaClient() {
 void KavitaClient::setConfig(const KavitaConfig &cfg) {
     m_cfg = cfg;
     m_cfg.serverUrl = normalizeUrl(m_cfg.serverUrl);
+    m_allowSelfSignedSsl = m_cfg.allowSelfSignedSsl;
     m_dlConcurrency = parseDownloadConcurrencyMode(m_cfg.downloadConcurrency);
+}
+
+void KavitaClient::setAllowSelfSignedSsl(bool allow) {
+    m_allowSelfSignedSsl = allow;
 }
 
 QString KavitaClient::normalizeUrl(const QString &raw) {
@@ -141,9 +152,54 @@ QNetworkRequest KavitaClient::makePageRequest(const KavitaChapter &ch, int pageI
 
 void KavitaClient::refreshOfflineIndex() {
     m_offlineByKey.clear();
+    m_offlineCountBySeries.clear();
+    m_offlineBytesBySeries.clear();
     const QVector<KavitaChapter> list = KavitaConfigStore::loadOfflineChapters();
-    for (const auto &ch : list)
+    for (const auto &ch : list) {
         m_offlineByKey.insert(ch.uniqueKey(), ch);
+        const QString titleKey = ch.seriesTitle.trimmed().toLower();
+        if (!titleKey.isEmpty()) {
+            m_offlineCountBySeries[titleKey] = m_offlineCountBySeries.value(titleKey, 0) + 1;
+            qint64 bytes = 0;
+            if (!ch.offlineCbzPath.isEmpty()) {
+                const QFileInfo fi(ch.offlineCbzPath);
+                if (fi.exists())
+                    bytes += fi.size();
+            }
+            if (bytes == 0 && !ch.offlineDir.isEmpty()) {
+                const QFileInfoList files = QDir(ch.offlineDir).entryInfoList(QDir::Files | QDir::Readable);
+                for (const QFileInfo &fi : files)
+                    bytes += fi.size();
+            }
+            m_offlineBytesBySeries[titleKey] = m_offlineBytesBySeries.value(titleKey, 0) + bytes;
+        }
+    }
+}
+
+int KavitaClient::offlineCountForSeries(const QString &seriesTitle) const {
+    const QString key = seriesTitle.trimmed().toLower();
+    if (key.isEmpty())
+        return 0;
+    return m_offlineCountBySeries.value(key, 0);
+}
+
+qint64 KavitaClient::offlineBytesForSeries(const QString &seriesTitle) const {
+    const QString key = seriesTitle.trimmed().toLower();
+    if (key.isEmpty())
+        return 0;
+    return m_offlineBytesBySeries.value(key, 0);
+}
+
+bool KavitaClient::isChapterOffline(const QString &chapterKey) const {
+    return !chapterKey.isEmpty() && m_offlineByKey.contains(chapterKey);
+}
+
+QVector<KavitaChapter> KavitaClient::offlineChaptersSnapshot() const {
+    QVector<KavitaChapter> out;
+    out.reserve(m_offlineByKey.size());
+    for (auto it = m_offlineByKey.cbegin(); it != m_offlineByKey.cend(); ++it)
+        out.append(it.value());
+    return out;
 }
 
 void KavitaClient::annotateOfflineChapter(KavitaChapter &ch) const {
@@ -739,6 +795,31 @@ void KavitaClient::requestCover(const QString &cacheKey,
     if (m_inflightCovers.contains(cacheKey))
         return;
     m_inflightCovers.insert(cacheKey);
+
+    // Local CBZ / ZIP cover fast path: extract page 0 off-thread via DuoChapterPack!
+    if (url.startsWith(QLatin1String("cbz://"), Qt::CaseInsensitive)) {
+        const QString cbzPath = url.mid(6);
+        QPointer<KavitaClient> self(this);
+        QThreadPool::globalInstance()->start([self, cacheKey, diskPath, cbzPath]() {
+            const QByteArray bytes = duoshared::DuoChapterPack::readCbzPage(cbzPath, 0);
+            const QImage img = bytes.isEmpty() ? QImage{} : decodeCoverScaledDct(bytes, QSize(240, 340));
+            if (!img.isNull() && !bytes.isEmpty()) {
+                QFile f(diskPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    f.write(bytes);
+            }
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, cacheKey, img]() {
+                if (!self)
+                    return;
+                self->m_inflightCovers.remove(cacheKey);
+                if (!img.isNull())
+                    Q_EMIT self->coverReady(cacheKey, QPixmap::fromImage(img));
+            }, Qt::QueuedConnection);
+        });
+        return;
+    }
 
     const bool isKavitaHost = !m_cfg.serverUrl.isEmpty() && url.startsWith(m_cfg.serverUrl, Qt::CaseInsensitive) &&
                               extraHeaders.isEmpty();
