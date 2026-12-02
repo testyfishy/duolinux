@@ -23,11 +23,13 @@
 #include <QSaveFile>
 #include <QStorageInfo>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #if defined(__linux__)
@@ -474,14 +476,27 @@ SteamLibrary::SteamLibrary(QObject *parent)
     : QObject(parent),
       m_nam(new QNetworkAccessManager(this)),
       m_artPool(new QThreadPool(this)),
-      m_artMemCache(256) {
+      m_artMemCache(256),
+      m_screenTimer(new QTimer(this)),
+      m_screenEmitTimer(new QTimer(this)) {
     // Dedicated 2-thread pool for cover art decoding/baking so SM6125 GUI & games never contend.
     m_artPool->setMaxThreadCount(2);
+
+    m_screenTimer->setSingleShot(true);
+    connect(m_screenTimer, &QTimer::timeout, this, &SteamLibrary::pumpFeasibilityQueue);
+
+    m_screenEmitTimer->setSingleShot(true);
+    m_screenEmitTimer->setInterval(350);
+    connect(m_screenEmitTimer, &QTimer::timeout, this, [this]() {
+        Q_EMIT libraryChanged();
+    });
+
     ensureDefaultFolders();
     openDatabase();
 }
 
 SteamLibrary::~SteamLibrary() {
+    stopFeasibilityScreening();
     if (m_artPool)
         m_artPool->waitForDone(1500);
     closeDatabase();
@@ -641,6 +656,16 @@ bool SteamLibrary::openDatabase() {
             "  updated_epoch_ms INTEGER NOT NULL DEFAULT 0,"
             "  error_msg TEXT NOT NULL DEFAULT '',"
             "  error_code TEXT NOT NULL DEFAULT ''"
+            ");"
+            "CREATE TABLE IF NOT EXISTS steam_sysreq_cache ("
+            "  app_id INTEGER PRIMARY KEY NOT NULL,"
+            "  min_req_html TEXT NOT NULL DEFAULT '',"
+            "  score INTEGER NOT NULL DEFAULT 0,"
+            "  unlikely INTEGER NOT NULL DEFAULT 0,"
+            "  reason TEXT NOT NULL DEFAULT '',"
+            "  min_ram_gb INTEGER NOT NULL DEFAULT 0,"
+            "  min_storage_gb INTEGER NOT NULL DEFAULT 0,"
+            "  screened_epoch_ms INTEGER NOT NULL DEFAULT 0"
             ");";
 
         if (!execSql(api, raw, kSchemaSql, &m_dbError)) {
@@ -787,14 +812,89 @@ void SteamLibrary::loadHardwareTestsLocked() {
     }
 }
 
+void SteamLibrary::loadSysReqCacheLocked() {
+    m_sysreqCache.clear();
+    const Sqlite3Api *api = sqliteApi();
+    if (!api || !m_sqlite)
+        return;
+
+    static constexpr const char *kSql =
+        "SELECT app_id, min_req_html, score, unlikely, reason, min_ram_gb, min_storage_gb, screened_epoch_ms "
+        "FROM steam_sysreq_cache;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return;
+    StmtGuard st(api, raw);
+    while (api->step(st.get()) == kSqliteRow) {
+        const quint32 appId = static_cast<quint32>(api->column_int64(st.get(), 0));
+        if (appId == 0)
+            continue;
+        FeasibilityReport rep;
+        rep.screened = true;
+        rep.score = api->column_int(st.get(), 2);
+        rep.unlikelyPlayable = (api->column_int(st.get(), 3) != 0);
+        rep.reasonSummary = colText(api, st.get(), 4);
+        rep.minRamGb = api->column_int(st.get(), 5);
+        rep.minStorageGb = api->column_int(st.get(), 6);
+        m_sysreqCache.insert(appId, std::move(rep));
+    }
+}
+
 void SteamLibrary::applyHardwareTestToEntry(SteamGameEntry &g) const {
     const HardwareTestRecord rec = hardwareTestRecord(g.id, g.appId);
     g.hardwareTest = rec;
-    g.compatStatus = rec.status;
-    if (!rec.notes.trimmed().isEmpty())
-        g.compatNotes = rec.notes.trimmed();
-    else if (!rec.isTested())
+    if (g.appId > 0) {
+        if (auto sit = m_sysreqCache.constFind(g.appId); sit != m_sysreqCache.constEnd())
+            g.feasibility = sit.value();
+        else
+            g.feasibility = FeasibilityReport{};
+    } else {
+        g.feasibility = FeasibilityReport{};
+    }
+
+    // Real hardware tests ALWAYS win over fuzzy screening!
+    if (rec.isTested()) {
+        g.compatStatus = rec.status;
+        if (!rec.notes.trimmed().isEmpty())
+            g.compatNotes = rec.notes.trimmed();
+        else
+            g.compatNotes.clear();
+    } else if (g.feasibility.screened && g.feasibility.unlikelyPlayable) {
+        g.compatStatus = CompatTestStatus::UnlikelyPlayable;
+        g.compatNotes = g.feasibility.reasonSummary;
+    } else {
+        // Honest asymmetry: NEVER guess Playable or Verified — stay strictly Untested!
+        g.compatStatus = CompatTestStatus::Untested;
         g.compatNotes.clear();
+    }
+}
+
+bool SteamLibrary::persistSysReqCacheLocked(quint32 appId, const QString &minHtml, const FeasibilityReport &rep) {
+    const Sqlite3Api *api = sqliteApi();
+    if (!api || !m_sqlite || appId == 0)
+        return false;
+
+    static constexpr const char *kSql =
+        "INSERT INTO steam_sysreq_cache("
+        "  app_id, min_req_html, score, unlikely, reason, min_ram_gb, min_storage_gb, screened_epoch_ms"
+        ") VALUES (?1,?2,?3,?4,?5,?6,?7,?8) "
+        "ON CONFLICT(app_id) DO UPDATE SET "
+        "  min_req_html=excluded.min_req_html, score=excluded.score, unlikely=excluded.unlikely,"
+        "  reason=excluded.reason, min_ram_gb=excluded.min_ram_gb, min_storage_gb=excluded.min_storage_gb,"
+        "  screened_epoch_ms=excluded.screened_epoch_ms;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return false;
+    StmtGuard st(api, raw);
+    api->bind_int64(st.get(), 1, static_cast<std::int64_t>(appId));
+    bindText(api, st.get(), 2, minHtml);
+    api->bind_int(st.get(), 3, rep.score);
+    api->bind_int(st.get(), 4, rep.unlikelyPlayable ? 1 : 0);
+    bindText(api, st.get(), 5, rep.reasonSummary);
+    api->bind_int(st.get(), 6, rep.minRamGb);
+    api->bind_int(st.get(), 7, rep.minStorageGb);
+    api->bind_int64(st.get(), 8, QDateTime::currentMSecsSinceEpoch());
+    return api->step(st.get()) == kSqliteDone;
 }
 
 bool SteamLibrary::persistHardwareTestRowLocked(const HardwareTestRecord &rec) {
@@ -858,6 +958,7 @@ void SteamLibrary::loadAllFromDatabase() {
         return;
 
     loadHardwareTestsLocked();
+    loadSysReqCacheLocked();
 
     static constexpr const char *kSelectAll =
         "SELECT id, app_id, title, install_dir, exe_path, candidate_exes_json, installed, favorite, "
@@ -1015,6 +1116,7 @@ void SteamLibrary::saveAccountLocked() {
 
 void SteamLibrary::setConfig(const DuoSteamConfig &cfg) {
     const QString prevTheme = m_cfg.themeMode;
+    const bool prevAutoScreen = m_cfg.autoScreenSpecs;
     m_cfg = cfg;
     if (m_cfg.libraryInstallRoot.isEmpty())
         m_cfg.libraryInstallRoot = defaultInstallRoot();
@@ -1025,6 +1127,8 @@ void SteamLibrary::setConfig(const DuoSteamConfig &cfg) {
     if (!m_cfg.sdLibraryRoot.trimmed().isEmpty())
         QDir().mkpath(m_cfg.sdLibraryRoot.trimmed());
     saveConfigLocked();
+    if (prevAutoScreen && !m_cfg.autoScreenSpecs)
+        stopFeasibilityScreening();
     Q_EMIT configChanged();
     if (prevTheme != m_cfg.themeMode)
         Q_EMIT themeChanged(m_cfg.themeMode);
@@ -1049,6 +1153,37 @@ int SteamLibrary::favoriteCount() const {
     int count = 0;
     for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
         if (it.value().favorite)
+            ++count;
+    }
+    return count;
+}
+
+int SteamLibrary::unlikelyCount() const {
+    int count = 0;
+    for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
+        const SteamGameEntry &g = it.value();
+        if (g.compatStatus == CompatTestStatus::UnlikelyPlayable && !g.hardwareTest.isTested())
+            ++count;
+    }
+    return count;
+}
+
+int SteamLibrary::screenedCount() const {
+    int count = 0;
+    for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
+        const SteamGameEntry &g = it.value();
+        if (g.appId == 0)
+            continue;
+        if (g.hardwareTest.isTested() || m_sysreqCache.contains(g.appId))
+            ++count;
+    }
+    return count;
+}
+
+int SteamLibrary::screenableTotalCount() const {
+    int count = 0;
+    for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
+        if (it.value().appId > 0)
             ++count;
     }
     return count;
@@ -1099,7 +1234,7 @@ QVector<SteamGameEntry> SteamLibrary::queryGames(const QString &filterMode,
             sql.append(" ORDER BY installed DESC, favorite DESC, last_played_epoch DESC, title COLLATE NOCASE ASC");
         }
 
-        if (limit > 0)
+        if (limit > 0 && !m_cfg.hideUnlikelyPlayable)
             sql.append(" LIMIT " + QByteArray::number(limit));
         sql.append(';');
 
@@ -1117,7 +1252,14 @@ QVector<SteamGameEntry> SteamLibrary::queryGames(const QString &filterMode,
             while (api->step(st.get()) == kSqliteRow) {
                 SteamGameEntry row = readGameRow(api, st.get());
                 applyHardwareTestToEntry(row);
+                if (m_cfg.hideUnlikelyPlayable &&
+                    row.compatStatus == CompatTestStatus::UnlikelyPlayable &&
+                    !row.installed && !row.hardwareTest.isTested()) {
+                    continue;
+                }
                 out.append(std::move(row));
+                if (limit > 0 && static_cast<int>(out.size()) >= limit)
+                    break;
             }
             return out;
         }
@@ -1141,6 +1283,11 @@ QVector<SteamGameEntry> SteamLibrary::queryGames(const QString &filterMode,
             continue;
         }
         applyHardwareTestToEntry(g);
+        if (m_cfg.hideUnlikelyPlayable &&
+            g.compatStatus == CompatTestStatus::UnlikelyPlayable &&
+            !g.installed && !g.hardwareTest.isTested()) {
+            continue;
+        }
         out.append(std::move(g));
     }
     std::sort(out.begin(), out.end(), [](const SteamGameEntry &a, const SteamGameEntry &b) {
@@ -1631,6 +1778,318 @@ int SteamLibrary::loadBundledHardwareLedgerFromJsonFile(const QString &jsonPath)
         }
     }
     return seedBundledHardwareLedger(recs);
+}
+
+// ---------------------------------------------------------------------------
+// Asymmetric Fuzzy-Logic PC Requirements Screener & Offline SQLite WAL Cache
+// ---------------------------------------------------------------------------
+
+FeasibilityReport SteamLibrary::cachedFeasibility(quint32 appId) const {
+    if (appId == 0)
+        return {};
+    auto it = m_sysreqCache.constFind(appId);
+    return (it != m_sysreqCache.constEnd()) ? it.value() : FeasibilityReport{};
+}
+
+bool SteamLibrary::saveFeasibilityResult(quint32 appId, const QString &minHtml, const FeasibilityReport &report) {
+    if (appId == 0)
+        return false;
+    FeasibilityReport copy = report;
+    copy.screened = true;
+    m_sysreqCache.insert(appId, copy);
+
+    bool anyEntryMutated = false;
+    {
+        std::lock_guard<std::mutex> lock(m_dbMutex);
+        persistSysReqCacheLocked(appId, minHtml, copy);
+        for (auto it = m_games.begin(); it != m_games.end(); ++it) {
+            if (it->appId == appId) {
+                const CompatTestStatus prev = it->compatStatus;
+                const QString prevReason = it->feasibility.reasonSummary;
+                applyHardwareTestToEntry(*it);
+                if (it->compatStatus != prev || it->feasibility.reasonSummary != prevReason)
+                    anyEntryMutated = true;
+            }
+        }
+    }
+    emitFeasibilityProgress();
+    if (anyEntryMutated)
+        scheduleDebouncedLibraryChanged(m_screenPrioritySet.contains(appId));
+    return true;
+}
+
+int SteamLibrary::feasibilityIntervalMs() const {
+    const QString base = m_cfg.steamStoreBaseUrl.trimmed().toLower();
+    if (base.contains(QLatin1String("127.0.0.1")) || base.contains(QLatin1String("localhost")))
+        return 25;
+    return 1150;
+}
+
+void SteamLibrary::emitFeasibilityProgress() {
+    Q_EMIT feasibilityProgress(screenedCount(), screenableTotalCount(), unlikelyCount());
+}
+
+void SteamLibrary::scheduleDebouncedLibraryChanged(bool immediate) {
+    if (!m_screenEmitTimer) {
+        Q_EMIT libraryChanged();
+        return;
+    }
+    if (immediate) {
+        m_screenEmitTimer->stop();
+        Q_EMIT libraryChanged();
+    } else if (!m_screenEmitTimer->isActive()) {
+        m_screenEmitTimer->start();
+    }
+}
+
+void SteamLibrary::startFeasibilityScreening() {
+    m_screenFailedThisSession.clear();
+    m_screenConsecutiveErrors = 0;
+    m_screenBackoffMs = 0;
+
+    QVector<quint32> toAdd;
+    toAdd.reserve(m_games.size());
+    for (auto it = m_games.cbegin(); it != m_games.cend(); ++it) {
+        const SteamGameEntry &g = it.value();
+        if (g.appId == 0)
+            continue;
+        if (g.hardwareTest.isTested() || m_sysreqCache.contains(g.appId) || m_screenQueuedSet.contains(g.appId))
+            continue;
+        toAdd.append(g.appId);
+    }
+
+    // Prioritize installed or priority games first, then ascending appId for deterministic progress
+    std::sort(toAdd.begin(), toAdd.end(), [this](quint32 a, quint32 b) {
+        const bool pa = m_screenPrioritySet.contains(a);
+        const bool pb = m_screenPrioritySet.contains(b);
+        if (pa != pb)
+            return pa > pb;
+        return a < b;
+    });
+
+    for (quint32 appId : toAdd) {
+        if (m_screenPrioritySet.contains(appId))
+            m_screenQueue.push_front(appId);
+        else
+            m_screenQueue.push_back(appId);
+        m_screenQueuedSet.insert(appId);
+    }
+
+    emitFeasibilityProgress();
+    if (m_screenQueue.empty() && !m_activeScreenReply) {
+        m_screeningActive = false;
+        return;
+    }
+
+    m_screeningActive = true;
+    if (!m_activeScreenReply && m_screenTimer && !m_screenTimer->isActive())
+        scheduleNextFeasibilityFetch(15);
+}
+
+void SteamLibrary::stopFeasibilityScreening() {
+    m_screeningActive = false;
+    if (m_screenTimer)
+        m_screenTimer->stop();
+    if (m_screenEmitTimer)
+        m_screenEmitTimer->stop();
+    if (m_activeScreenReply) {
+        QNetworkReply *r = m_activeScreenReply;
+        m_activeScreenReply = nullptr;
+        r->disconnect(this);
+        r->abort();
+        r->deleteLater();
+    }
+    m_screenQueue.clear();
+    m_screenQueuedSet.clear();
+}
+
+void SteamLibrary::prioritizeFeasibilityAppId(quint32 appId) {
+    if (appId == 0)
+        return;
+    m_screenPrioritySet.insert(appId);
+
+    if (m_sysreqCache.contains(appId))
+        return;
+    if (const SteamGameEntry *g = findByAppId(appId)) {
+        if (g->hardwareTest.isTested())
+            return;
+    } else {
+        return;
+    }
+
+    if (m_screenQueuedSet.contains(appId)) {
+        auto it = std::find(m_screenQueue.begin(), m_screenQueue.end(), appId);
+        if (it != m_screenQueue.end())
+            m_screenQueue.erase(it);
+    } else {
+        m_screenQueuedSet.insert(appId);
+    }
+    m_screenQueue.push_front(appId);
+
+    if (m_cfg.autoScreenSpecs && !m_screeningActive && !m_activeScreenReply) {
+        m_screeningActive = true;
+        scheduleNextFeasibilityFetch(20);
+    }
+}
+
+void SteamLibrary::prioritizeFeasibilityAppIds(const QVector<quint32> &appIds) {
+    // Push in reverse so appIds.first() ends up at the very front of the deque
+    for (int i = static_cast<int>(appIds.size()) - 1; i >= 0; --i)
+        prioritizeFeasibilityAppId(appIds.at(i));
+}
+
+void SteamLibrary::scheduleNextFeasibilityFetch(int delayMs) {
+    if (!m_screeningActive || !m_screenTimer)
+        return;
+    if (m_screenQueue.empty()) {
+        m_screeningActive = false;
+        emitFeasibilityProgress();
+        if (m_screenEmitTimer && m_screenEmitTimer->isActive()) {
+            m_screenEmitTimer->stop();
+            Q_EMIT libraryChanged();
+        }
+        return;
+    }
+    const int waitMs = (delayMs >= 0) ? delayMs : std::max(feasibilityIntervalMs(), m_screenBackoffMs);
+    m_screenTimer->start(waitMs);
+}
+
+void SteamLibrary::pumpFeasibilityQueue() {
+    if (!m_screeningActive || m_activeScreenReply)
+        return;
+
+    quint32 appId = 0;
+    while (!m_screenQueue.empty()) {
+        const quint32 cand = m_screenQueue.front();
+        m_screenQueue.pop_front();
+        m_screenQueuedSet.remove(cand);
+        if (cand == 0 || m_sysreqCache.contains(cand) || m_screenFailedThisSession.contains(cand))
+            continue;
+        const SteamGameEntry *g = findByAppId(cand);
+        if (!g || g->hardwareTest.isTested())
+            continue;
+        appId = cand;
+        break;
+    }
+
+    if (appId == 0) {
+        m_screeningActive = false;
+        emitFeasibilityProgress();
+        if (m_screenEmitTimer && m_screenEmitTimer->isActive()) {
+            m_screenEmitTimer->stop();
+            Q_EMIT libraryChanged();
+        }
+        return;
+    }
+
+    QString base = m_cfg.steamStoreBaseUrl.trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("https://store.steampowered.com");
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+
+    const QString urlStr = QStringLiteral("%1/api/appdetails?appids=%2&filters=basic,categories&l=english")
+                               .arg(base)
+                               .arg(appId);
+    QNetworkRequest req{QUrl(urlStr)};
+    req.setTransferTimeout(10000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    req.setRawHeader("User-Agent", "DuoSteam/2.0 (RetroidPocketDuoLite ARM64)");
+    req.setRawHeader("Accept", "application/json");
+
+    QNetworkReply *reply = m_nam->get(req);
+    m_activeScreenReply = reply;
+    QPointer<SteamLibrary> self(this);
+
+    connect(reply, &QNetworkReply::finished, this, [self, reply, appId]() {
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
+        const QByteArray payload = reply->readAll();
+        reply->deleteLater();
+        if (!self)
+            return;
+        if (self->m_activeScreenReply == reply)
+            self->m_activeScreenReply = nullptr;
+        if (!self->m_screeningActive)
+            return;
+
+        if (httpCode == 429) {
+            // Polite rate-limit backoff: re-queue at front, back off, stop cleanly after repeated 429s
+            ++self->m_screenConsecutiveErrors;
+            self->m_screenBackoffMs = std::min(30000, std::max(5000, self->m_screenBackoffMs * 2));
+            if (self->m_screenConsecutiveErrors >= 5) {
+                self->m_screeningActive = false;
+                self->emitFeasibilityProgress();
+                return;
+            }
+            if (!self->m_screenQueuedSet.contains(appId)) {
+                self->m_screenQueue.push_front(appId);
+                self->m_screenQueuedSet.insert(appId);
+            }
+            self->scheduleNextFeasibilityFetch(self->m_screenBackoffMs);
+            return;
+        }
+
+        if (netErr != QNetworkReply::NoError || (httpCode != 0 && (httpCode < 200 || httpCode >= 300))) {
+            // Network/offline error: do NOT cache so we can retry when online; pause gracefully if offline
+            ++self->m_screenConsecutiveErrors;
+            if (self->m_screenConsecutiveErrors <= 3) {
+                std::fprintf(stderr, "[DuoSteam] Feasibility fetch appId=%u http=%d err=%d: %s\n",
+                             appId, httpCode, static_cast<int>(netErr), qPrintable(errStr));
+            }
+            self->m_screenFailedThisSession.insert(appId);
+            if (self->m_screenConsecutiveErrors >= 3) {
+                self->m_screeningActive = false;
+                self->emitFeasibilityProgress();
+                return;
+            }
+            self->scheduleNextFeasibilityFetch();
+            return;
+        }
+
+        self->m_screenConsecutiveErrors = 0;
+        self->m_screenBackoffMs = 0;
+
+        QString minHtml;
+        QStringList categories;
+        const QJsonDocument doc = QJsonDocument::fromJson(payload);
+        if (doc.isObject()) {
+            const QJsonObject appObj = doc.object().value(QString::number(appId)).toObject();
+            if (appObj.value(QStringLiteral("success")).toBool(false)) {
+                const QJsonObject dataObj = appObj.value(QStringLiteral("data")).toObject();
+                const QJsonValue pcReqVal = dataObj.value(QStringLiteral("pc_requirements"));
+                if (pcReqVal.isObject()) {
+                    minHtml = pcReqVal.toObject().value(QStringLiteral("minimum")).toString();
+                }
+                const QJsonArray catArr = dataObj.value(QStringLiteral("categories")).toArray();
+                for (const QJsonValue &cv : catArr) {
+                    if (cv.isObject()) {
+                        const QJsonObject co = cv.toObject();
+                        const int cid = co.value(QStringLiteral("id")).toInt(0);
+                        const QString desc = co.value(QStringLiteral("description")).toString().trimmed();
+                        if (!desc.isEmpty())
+                            categories.append(desc);
+                        if (cid == 402 || cid == 54)
+                            categories.append(QStringLiteral("VR Only"));
+                        else if (cid == 401 || cid == 53)
+                            categories.append(QStringLiteral("VR Supported"));
+                    } else if (cv.isString()) {
+                        categories.append(cv.toString().trimmed());
+                    }
+                }
+            }
+        }
+
+        QString title;
+        if (const SteamGameEntry *g = self->findByAppId(appId))
+            title = g->title;
+
+        const FeasibilityReport rep = evaluatePcRequirementsFeasibility(minHtml, categories, title);
+        self->saveFeasibilityResult(appId, minHtml, rep);
+        self->scheduleNextFeasibilityFetch();
+    });
 }
 
 // ---------------------------------------------------------------------------

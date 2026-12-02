@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPixmap>
+#include <QPointer>
 #include <QSet>
 #include <QSize>
 #include <QString>
@@ -16,7 +17,9 @@
 #include <mutex>
 
 class QNetworkAccessManager;
+class QNetworkReply;
 class QThreadPool;
+class QTimer;
 
 namespace duosteam {
 
@@ -49,6 +52,10 @@ public:
     int totalCount() const { return static_cast<int>(m_games.size()); }
     int installedCount() const;
     int favoriteCount() const;
+    int unlikelyCount() const;
+    int screenedCount() const;
+    int screenableTotalCount() const;
+    bool isFeasibilityScreeningActive() const { return m_screeningActive; }
 
     // Indexed SQLite queries (< 2 ms at 2,000 games) + convenience lookups.
     QVector<SteamGameEntry> allGames() const;
@@ -87,6 +94,15 @@ public:
     int seedBundledHardwareLedger(const QVector<HardwareTestRecord> &records);
     int loadBundledHardwareLedgerFromJsonFile(const QString &jsonPath);
 
+    // Asymmetric Fuzzy-Logic PC Requirements Screener & Offline SQLite WAL Cache (steam_sysreq_cache).
+    // ONLY flags UnlikelyPlayable when published Steam minimum specs overwhelm Duo Lite; NEVER guesses Playable/Verified.
+    FeasibilityReport cachedFeasibility(quint32 appId) const;
+    bool saveFeasibilityResult(quint32 appId, const QString &minHtml, const FeasibilityReport &report);
+    void startFeasibilityScreening();
+    void stopFeasibilityScreening();
+    void prioritizeFeasibilityAppId(quint32 appId);
+    void prioritizeFeasibilityAppIds(const QVector<quint32> &appIds);
+
     // Persistent Download Queue storage (steam_downloads table, P4B).
     QVector<DownloadQueueItem> loadDownloadQueue() const;
     bool upsertDownloadQueueItem(const DownloadQueueItem &item);
@@ -123,6 +139,7 @@ Q_SIGNALS:
     void accountChanged();
     void artworkReady(const QString &gameId, bool hero, const QPixmap &pixmap);
     void installedScanFinished(int discoveredCount, int updatedCount);
+    void feasibilityProgress(int screened, int total, int unlikelyCount);
 
 private:
     enum class ArtTier {
@@ -145,8 +162,15 @@ private:
     void migrateLegacyDuoKvIfNeeded();
     void loadAllFromDatabase();
     void loadHardwareTestsLocked();
+    void loadSysReqCacheLocked();
     void applyHardwareTestToEntry(SteamGameEntry &g) const;
     bool persistHardwareTestRowLocked(const HardwareTestRecord &rec);
+    bool persistSysReqCacheLocked(quint32 appId, const QString &minHtml, const FeasibilityReport &rep);
+    void scheduleNextFeasibilityFetch(int delayMs = -1);
+    void pumpFeasibilityQueue();
+    int feasibilityIntervalMs() const;
+    void emitFeasibilityProgress();
+    void scheduleDebouncedLibraryChanged(bool immediate = false);
     bool setKvValue(const QString &key, const QString &value);
     QString getKvValue(const QString &key, const QString &defaultValue = {}) const;
     bool persistGameRowLocked(const SteamGameEntry &g);
@@ -181,6 +205,7 @@ private:
     QHash<quint32, HardwareTestRecord> m_userCompatByAppId;   // keyed by appId (>0)
     QHash<QString, HardwareTestRecord> m_bundledCompatTests;  // keyed by effectiveGameId()
     QHash<quint32, HardwareTestRecord> m_bundledCompatByAppId;// keyed by appId (>0)
+    QHash<quint32, FeasibilityReport> m_sysreqCache;          // keyed by Steam appId (>0)
 
     QNetworkAccessManager *m_nam = nullptr;
     QThreadPool *m_artPool = nullptr;
@@ -191,6 +216,18 @@ private:
     QSet<QString> m_priorityGameIds;
     int m_activeNetFetches = 0;
     bool m_scanRunning = false;
+
+    // Polite background Steam Store PC requirements screener state
+    QTimer *m_screenTimer = nullptr;
+    QTimer *m_screenEmitTimer = nullptr;
+    QPointer<QNetworkReply> m_activeScreenReply;
+    std::deque<quint32> m_screenQueue;
+    QSet<quint32> m_screenQueuedSet;
+    QSet<quint32> m_screenPrioritySet;
+    QSet<quint32> m_screenFailedThisSession;
+    bool m_screeningActive = false;
+    int m_screenConsecutiveErrors = 0;
+    int m_screenBackoffMs = 0;
 };
 
 } // namespace duosteam

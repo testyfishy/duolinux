@@ -1,4 +1,6 @@
 add_library(duosteam_core STATIC
+    src/steam_feasibility.h
+    src/steam_feasibility.cpp
     src/steam_models.h
     src/pe_inspector.h
     src/pe_inspector.cpp

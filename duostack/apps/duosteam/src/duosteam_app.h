@@ -361,6 +361,7 @@ private:
     // Downloads & Settings
     void refreshDownloadsList();
     void refreshSettingsUi();
+    void updateFeasibilityProgressUi(int screened, int total, int unlikelyCount);
     void applyTelemetryVisibility();
     void saveHardwareTestFromUi();
 
@@ -443,6 +444,8 @@ private:
     QLabel *m_libraryStatusLabel = nullptr;
     QString m_activeFilter = QStringLiteral("all");
     QString m_selectedGameId;
+    QString m_lastListQueryKey;
+    bool m_lastHideUnlikely = false;
 
     // Tab 1: Per-Game Tuning & Detail
     QLabel *m_tuningHeaderLabel = nullptr;
@@ -496,6 +499,10 @@ private:
     duoshared::TouchSlider *m_settingsBrightSlider = nullptr;
     QLabel *m_settingsBrightVal = nullptr;
     QPushButton *m_themeToggleBtn = nullptr;
+    DuoToggleCheckBox *m_hideUnlikelyCheck = nullptr;
+    DuoToggleCheckBox *m_autoScreenSpecsCheck = nullptr;
+    QPushButton *m_screenSpecsBtn = nullptr;
+    QLabel *m_screenSpecsProgressLabel = nullptr;
     DuoToggleCheckBox *m_autoSleepCheck = nullptr;
     QComboBox *m_autoSleepSecCombo = nullptr;
     DuoToggleCheckBox *m_hapticsCheck = nullptr;

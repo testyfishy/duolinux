@@ -729,7 +729,7 @@ QVariant SteamGameListModel::data(const QModelIndex &index, int role) const {
     case SummaryRole: {
         QStringList parts;
         parts << (g.installed ? QStringLiteral("Installed") : QStringLiteral("Cloud"));
-        parts << compatTestStatusLabel(g.compatStatus);
+        parts << compatTestStatusShortLabel(g.compatStatus);
         parts << formatPlaytime(g.playtimeMinutes);
         return parts.join(QStringLiteral(" · "));
     }
@@ -864,24 +864,45 @@ void SteamGameItemDelegate::paint(QPainter *painter,
     const QString elidedTitle = QFontMetrics(titleFont).elidedText(displayTitle, Qt::ElideRight, textW);
     painter->drawText(QRect(textLeft, itemRect.top() + 8, textW, 24), Qt::AlignLeft | Qt::AlignVCenter, elidedTitle);
 
-    QFont subFont = option.font;
-    subFont.setPixelSize(11);
-    subFont.setWeight(QFont::Medium);
-    painter->setFont(subFont);
-    painter->setPen(QColor(QStringLiteral("#94A3B8")));
-    QStringList subParts;
+    QString statusPart;
     if (g->hardwareTest.isTested() && g->hardwareTest.avgFps > 0.1) {
-        subParts << QStringLiteral("%1 (%2 FPS)")
-                        .arg(compatTestStatusLabel(g->compatStatus))
-                        .arg(g->hardwareTest.avgFps, 0, 'f', 0);
+        statusPart = QStringLiteral("%1 (%2 FPS)")
+                         .arg(compatTestStatusShortLabel(g->compatStatus))
+                         .arg(g->hardwareTest.avgFps, 0, 'f', 0);
     } else {
-        subParts << compatTestStatusLabel(g->compatStatus);
+        statusPart = compatTestStatusShortLabel(g->compatStatus);
     }
-    subParts << formatPlaytime(g->playtimeMinutes);
-    if (g->installed && g->installSizeBytes > 0)
-        subParts << formatSizeBytes(g->installSizeBytes);
-    const QString elidedSub = QFontMetrics(subFont).elidedText(subParts.join(QStringLiteral(" · ")), Qt::ElideRight, textW);
-    painter->drawText(QRect(textLeft, itemRect.top() + 34, textW, 22), Qt::AlignLeft | Qt::AlignVCenter, elidedSub);
+
+    QFont statusFont = option.font;
+    statusFont.setPixelSize(11);
+    statusFont.setWeight(g->compatStatus == CompatTestStatus::Untested ? QFont::Medium : QFont::Bold);
+    painter->setFont(statusFont);
+    painter->setPen(QColor(compatTestStatusColorHex(g->compatStatus)));
+
+    const QFontMetrics statusFm(statusFont);
+    const QString elidedStatus = statusFm.elidedText(statusPart, Qt::ElideRight, textW);
+    const int statusW = statusFm.horizontalAdvance(elidedStatus);
+    const int subY = itemRect.top() + 34;
+    painter->drawText(QRect(textLeft, subY, std::min(textW, statusW + 2), 22),
+                      Qt::AlignLeft | Qt::AlignVCenter, elidedStatus);
+
+    const int tailLeft = textLeft + statusW;
+    const int tailW = textW - statusW;
+    if (tailW > 12) {
+        QFont subFont = option.font;
+        subFont.setPixelSize(11);
+        subFont.setWeight(QFont::Medium);
+        painter->setFont(subFont);
+        painter->setPen(QColor(QStringLiteral("#94A3B8")));
+
+        QStringList tailParts;
+        tailParts << formatPlaytime(g->playtimeMinutes);
+        if (g->installed && g->installSizeBytes > 0)
+            tailParts << formatSizeBytes(g->installSizeBytes);
+        const QString tailStr = QStringLiteral(" · ") + tailParts.join(QStringLiteral(" · "));
+        const QString elidedTail = QFontMetrics(subFont).elidedText(tailStr, Qt::ElideRight, tailW);
+        painter->drawText(QRect(tailLeft, subY, tailW, 22), Qt::AlignLeft | Qt::AlignVCenter, elidedTail);
+    }
 
     painter->restore();
 }
@@ -1283,12 +1304,17 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
     m_currentGameId = game->id;
 
     // Honest Hardware-Tested Compatibility Badge (defaults to neutral "Untested", NEVER fake Playable/Verified!)
+    // Asymmetric fuzzy screener may ONLY flag UnlikelyPlayable when published Steam minimum specs overwhelm Duo Lite.
     const QString statusHex = compatTestStatusColorHex(game->compatStatus);
     m_compatBadge->setText(compatTestStatusLabel(game->compatStatus));
     if (game->compatStatus == CompatTestStatus::Untested) {
         m_compatBadge->setStyleSheet(QStringLiteral(
             "background: rgba(15,23,42,0.74); color: #94A3B8; border: 1px solid #475569;"
             "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
+    } else if (game->compatStatus == CompatTestStatus::UnlikelyPlayable) {
+        m_compatBadge->setStyleSheet(QStringLiteral(
+            "background: rgba(244,132,95,0.22); color: #FDA4AF; border: 1px solid #F4845F;"
+            "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;"));
     } else {
         m_compatBadge->setStyleSheet(QStringLiteral(
             "background: rgba(15,23,42,0.78); color: %1; border: 1px solid %1;"
@@ -1328,14 +1354,31 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
                                          steamModeLabel(game->launchCfg.steamMode)));
     m_backendSpecLabel->show();
     QString noteText = downloadSummary;
+    bool isUnlikelyInfoBox = false;
     if (noteText.isEmpty() && game->hardwareTest.isTested() && !game->hardwareTest.notes.trimmed().isEmpty()) {
         noteText = QStringLiteral("Hardware Test (%1): %2")
                        .arg(game->hardwareTest.source == QLatin1String("bundled")
                                 ? QStringLiteral("Verified Ledger")
                                 : QStringLiteral("Your Device"),
                             game->hardwareTest.notes.trimmed());
+    } else if (noteText.isEmpty() && !game->hardwareTest.isTested() &&
+               game->compatStatus == CompatTestStatus::UnlikelyPlayable) {
+        isUnlikelyInfoBox = true;
+        const QString reason = game->feasibility.reasonSummary.trimmed();
+        noteText = reason.isEmpty()
+                       ? QStringLiteral("PC Spec Estimate · Steam minimum specs exceed Duo Lite (5.3 GB RAM / Adreno 610)")
+                       : QStringLiteral("PC Spec Estimate · %1").arg(reason);
     }
     if (!noteText.isEmpty()) {
+        if (isUnlikelyInfoBox) {
+            m_notesLabel->setStyleSheet(QStringLiteral(
+                "color: #FED7AA; background: rgba(124,45,18,0.44); border: 1px solid rgba(244,132,95,0.55);"
+                "border-radius: 12px; padding: 12px 16px; font-size: 14px; font-weight: 600;"));
+        } else {
+            m_notesLabel->setStyleSheet(QStringLiteral(
+                "color: #94A3B8; background: rgba(15,23,42,0.58); border: 1px solid rgba(148,163,184,0.16);"
+                "border-radius: 12px; padding: 12px 16px; font-size: 14px;"));
+        }
         m_notesLabel->setText(noteText);
         m_notesLabel->show();
     } else {
@@ -1559,6 +1602,8 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
                 m_stage->showToast(QStringLiteral("Scan complete: %1 new, %2 updated").arg(discovered).arg(updated), 2200);
             }
         });
+        connect(m_lib, &SteamLibrary::feasibilityProgress, this, &SteamDeckWindow::updateFeasibilityProgressUi);
+        m_lastHideUnlikely = m_lib->config().hideUnlikelyPlayable;
     }
 
     // Wire QR-Only SteamAuthDepotManager signals
@@ -1631,8 +1676,11 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
         connect(m_authDepot, &SteamAuthDepotManager::librarySyncFinished, this, [this](bool ok, int count, const QString &msg) {
             if (isLockedBehindLoginGate())
                 return;
-            if (ok && m_lib)
+            if (ok && m_lib) {
                 m_lib->scanInstalledFoldersAsync();
+                if (m_lib->config().autoScreenSpecs)
+                    m_lib->startFeasibilityScreening();
+            }
             if (m_tabBuilt[TabLibrary])
                 refreshLibraryList();
             if (m_tabBuilt[TabSettings])
@@ -1746,6 +1794,8 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
 }
 
 SteamDeckWindow::~SteamDeckWindow() {
+    if (m_lib)
+        m_lib->stopFeasibilityScreening();
     releaseHeldInputsSafely();
     if (m_volQueryProc) {
         m_volQueryProc->disconnect(this);
@@ -2028,6 +2078,8 @@ void SteamDeckWindow::syncAuthGateState(bool triggerPostLoginSync) {
         m_initialScanTriggered = true;
         m_lib->scanInstalledFoldersAsync();
     }
+    if (m_lib && m_lib->config().autoScreenSpecs && m_lib->totalCount() > 0)
+        m_lib->startFeasibilityScreening();
     if (triggerPostLoginSync && m_authDepot && m_lib && m_lib->totalCount() == 0)
         m_authDepot->syncOwnedLibrary();
 }
@@ -2074,6 +2126,8 @@ void SteamDeckWindow::updateQrCountdown() {
 }
 
 void SteamDeckWindow::handleSignOutCleanup() {
+    if (m_lib)
+        m_lib->stopFeasibilityScreening();
     releaseHeldInputsSafely();
     if (isGameRunning())
         forceExitGame();
@@ -2249,13 +2303,13 @@ QWidget *SteamDeckWindow::createLibraryPane() {
     });
 
     m_libraryStatusLabel = new QLabel(QStringLiteral("0 games"), w);
-    m_libraryStatusLabel->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 12px; font-weight: 600;"));
+    m_libraryStatusLabel->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 11px; font-weight: 600;"));
     m_libraryStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     actRow->addWidget(m_primaryActionBtn, 2);
     actRow->addWidget(m_tuneJumpBtn, 1);
     actRow->addWidget(m_favBtn, 1);
-    actRow->addWidget(m_libraryStatusLabel, 2);
+    actRow->addWidget(m_libraryStatusLabel, 3);
     lay->addLayout(actRow);
     return w;
 }
@@ -2864,6 +2918,40 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     tLay->setContentsMargins(2, 0, 4, 0);
     tLay->setSpacing(2);
 
+    // PC Spec Screener (Honest Asymmetric Fuzzy Filter — NEVER guesses Playable/Verified!)
+    auto *screenHdr = new QLabel(QStringLiteral("PC SPEC SCREENER"), togglesBox);
+    screenHdr->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
+    tLay->addWidget(screenHdr);
+
+    m_hideUnlikelyCheck = new DuoToggleCheckBox(QStringLiteral("Hide Unlikely Playable"), togglesBox);
+    m_autoScreenSpecsCheck = new DuoToggleCheckBox(QStringLiteral("Auto-Screen PC Specs"), togglesBox);
+    tLay->addWidget(m_hideUnlikelyCheck);
+    tLay->addWidget(m_autoScreenSpecsCheck);
+
+    auto *screenRow = new QHBoxLayout();
+    screenRow->setSpacing(6);
+    m_screenSpecsProgressLabel = new QLabel(QStringLiteral("Specs: 0/0 screened · 0 unlikely"), togglesBox);
+    m_screenSpecsProgressLabel->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px; font-weight: 600;"));
+    m_screenSpecsBtn = new QPushButton(QStringLiteral("Screen Specs"), togglesBox);
+    m_screenSpecsBtn->setMinimumHeight(34);
+    m_screenSpecsBtn->setMaximumHeight(36);
+    m_screenSpecsBtn->setStyleSheet(QStringLiteral("padding: 3px 10px; font-size: 11px; font-weight: 700;"));
+    connect(m_screenSpecsBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_lib)
+            return;
+        m_lib->startFeasibilityScreening();
+        if (m_stage) {
+            m_stage->showToast(m_lib->isFeasibilityScreeningActive()
+                                   ? QStringLiteral("Screening Steam PC requirements...")
+                                   : QStringLiteral("All Steam PC specs already screened"),
+                               2000);
+        }
+        updateFeasibilityProgressUi(m_lib->screenedCount(), m_lib->screenableTotalCount(), m_lib->unlikelyCount());
+    });
+    screenRow->addWidget(m_screenSpecsProgressLabel, 1);
+    screenRow->addWidget(m_screenSpecsBtn);
+    tLay->addLayout(screenRow);
+
     auto *sleepRow = new QHBoxLayout();
     sleepRow->setSpacing(6);
     m_autoSleepCheck = new DuoToggleCheckBox(QStringLiteral("Auto-Sleep Screen"), togglesBox);
@@ -2904,11 +2992,22 @@ QWidget *SteamDeckWindow::createSettingsPane() {
             m_lib->setConfig(c);
         });
     };
+    bindConfigCheck(m_hideUnlikelyCheck, [](DuoSteamConfig &c, bool v) { c.hideUnlikelyPlayable = v; });
+    bindConfigCheck(m_autoScreenSpecsCheck, [](DuoSteamConfig &c, bool v) { c.autoScreenSpecs = v; });
     bindConfigCheck(m_autoSleepCheck, [](DuoSteamConfig &c, bool v) { c.autoSleepDarkTrackpad = v; });
     bindConfigCheck(m_hapticsCheck, [](DuoSteamConfig &c, bool v) { c.hapticsEnabled = v; });
     bindConfigCheck(m_gamemodeCheck, [](DuoSteamConfig &c, bool v) { c.useGamemode = v; });
     bindConfigCheck(m_autoSnapshotCheck, [](DuoSteamConfig &c, bool v) { c.autoSnapshotSaves = v; });
     bindConfigCheck(m_prewarmCheck, [](DuoSteamConfig &c, bool v) { c.prewarmWineserver = v; });
+
+    connect(m_autoScreenSpecsCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!m_lib)
+            return;
+        if (checked)
+            m_lib->startFeasibilityScreening();
+        else
+            m_lib->stopFeasibilityScreening();
+    });
 
     connect(m_autoSleepCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (m_autoSleepSecCombo)
@@ -3358,6 +3457,14 @@ void SteamDeckWindow::syncConfigBehaviorOnly() {
         m_trackpadWidget->setHapticsEnabled(haptics);
     applyTelemetryVisibility();
     resetInGameIdleTimer();
+    if (m_lib) {
+        const bool curHide = m_lib->config().hideUnlikelyPlayable;
+        if (curHide != m_lastHideUnlikely) {
+            m_lastHideUnlikely = curHide;
+            if (!isLockedBehindLoginGate() && m_tabBuilt[TabLibrary])
+                refreshLibraryList();
+        }
+    }
 }
 
 void SteamDeckWindow::applyTelemetryVisibility() {
@@ -3441,13 +3548,33 @@ void SteamDeckWindow::refreshLibraryList() {
         return;
 
     const QString queryText = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    const bool hideUnlikely = m_lib->config().hideUnlikelyPlayable;
+    const QString queryKey = m_activeFilter + QLatin1Char('|') + queryText + QLatin1Char('|') + (hideUnlikely ? QLatin1Char('1') : QLatin1Char('0'));
+    const bool sameQuery = (queryKey == m_lastListQueryKey);
+    m_lastListQueryKey = queryKey;
+    const int prevScroll = (sameQuery && m_gameView->verticalScrollBar()) ? m_gameView->verticalScrollBar()->value() : 0;
+
     QVector<SteamGameEntry> rows = m_lib->queryGames(m_activeFilter, queryText);
     const QString prevSelected = m_selectedGameId;
 
     m_gameModel->setGames(std::move(rows));
-    m_libraryStatusLabel->setText(QStringLiteral("%1 shown · %2 installed")
-                                      .arg(m_gameModel->rowCount())
-                                      .arg(m_lib->installedCount()));
+    const int shownCount = m_gameModel->rowCount();
+    const int installed = m_lib->installedCount();
+    const int unlikely = m_lib->unlikelyCount();
+    if (hideUnlikely && unlikely > 0) {
+        m_libraryStatusLabel->setText(QStringLiteral("%1 shown (%2 unlikely hidden)")
+                                          .arg(shownCount)
+                                          .arg(unlikely));
+    } else if (unlikely > 0) {
+        m_libraryStatusLabel->setText(QStringLiteral("%1 shown · %2 installed · %3 unlikely")
+                                          .arg(shownCount)
+                                          .arg(installed)
+                                          .arg(unlikely));
+    } else {
+        m_libraryStatusLabel->setText(QStringLiteral("%1 shown · %2 installed")
+                                          .arg(shownCount)
+                                          .arg(installed));
+    }
 
     if (m_gameModel->rowCount() > 0) {
         int restoreRow = prevSelected.isEmpty() ? 0 : m_gameModel->rowForGameId(prevSelected);
@@ -3457,6 +3584,8 @@ void SteamDeckWindow::refreshLibraryList() {
         m_gameView->setCurrentIndex(idx);
         if (const SteamGameEntry *g = m_gameModel->gameAt(restoreRow))
             m_selectedGameId = g->id;
+        if (sameQuery && m_gameView->verticalScrollBar())
+            m_gameView->verticalScrollBar()->setValue(prevScroll);
     } else {
         m_selectedGameId.clear();
     }
@@ -3479,12 +3608,19 @@ void SteamDeckWindow::requestVisibleRowArtwork() {
     const int endRow = std::min(m_gameModel->rowCount() - 1, lastVisible + 4);
 
     QStringList prioIds;
+    QVector<quint32> prioAppIds;
     prioIds.reserve(endRow - firstRow + 1);
+    prioAppIds.reserve(endRow - firstRow + 1);
     for (int r = firstRow; r <= endRow; ++r) {
-        if (const SteamGameEntry *g = m_gameModel->gameAt(r))
+        if (const SteamGameEntry *g = m_gameModel->gameAt(r)) {
             prioIds.append(g->id);
+            if (g->appId > 0)
+                prioAppIds.append(g->appId);
+        }
     }
     m_lib->prioritizeVisible(prioIds);
+    if (!prioAppIds.isEmpty())
+        m_lib->prioritizeFeasibilityAppIds(prioAppIds);
 
     for (int r = firstRow; r <= endRow; ++r) {
         if (const SteamGameEntry *g = m_gameModel->gameAt(r)) {
@@ -3506,6 +3642,8 @@ void SteamDeckWindow::onSelectedGameChanged() {
             g = m_lib->findById(m_selectedGameId);
         }
     }
+    if (g && g->appId > 0)
+        m_lib->prioritizeFeasibilityAppId(g->appId);
 
     if (m_primaryActionBtn) {
         if (!g) {
@@ -4065,12 +4203,36 @@ void SteamDeckWindow::refreshSettingsUi() {
             const QSignalBlocker bgu(m_telShowGpuCheck);
             m_telShowGpuCheck->setChecked(cfg.telemetryShowGpu);
         }
+        if (m_hideUnlikelyCheck) {
+            const QSignalBlocker bh(m_hideUnlikelyCheck);
+            m_hideUnlikelyCheck->setChecked(cfg.hideUnlikelyPlayable);
+        }
+        if (m_autoScreenSpecsCheck) {
+            const QSignalBlocker bas(m_autoScreenSpecsCheck);
+            m_autoScreenSpecsCheck->setChecked(cfg.autoScreenSpecs);
+        }
         if (m_telShowMemCheck) {
             const QSignalBlocker bm(m_telShowMemCheck);
             m_telShowMemCheck->setChecked(cfg.telemetryShowMemory);
         }
     }
+    updateFeasibilityProgressUi(m_lib->screenedCount(), m_lib->screenableTotalCount(), m_lib->unlikelyCount());
     readTopScreenBrightness();
+}
+
+void SteamDeckWindow::updateFeasibilityProgressUi(int screened, int total, int unlikelyCount) {
+    if (m_screenSpecsProgressLabel) {
+        m_screenSpecsProgressLabel->setText(
+            QStringLiteral("Specs: %1/%2 screened · %3 unlikely")
+                .arg(screened)
+                .arg(total)
+                .arg(unlikelyCount));
+    }
+    if (m_screenSpecsBtn && m_lib) {
+        m_screenSpecsBtn->setText(m_lib->isFeasibilityScreeningActive()
+                                      ? QStringLiteral("Screening...")
+                                      : QStringLiteral("Screen Specs"));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4795,6 +4957,8 @@ void SteamDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assign
 }
 
 void SteamDeckWindow::closeEvent(QCloseEvent *event) {
+    if (m_lib)
+        m_lib->stopFeasibilityScreening();
     releaseHeldInputsSafely();
     if (m_darkTrackpad)
         m_darkTrackpad->deactivate(true);

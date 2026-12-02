@@ -60,7 +60,61 @@ MOCK_GAMES = [
     {"appid": 1145360, "name": "Hades", "playtime_forever": 265, "rtime_last_played": 1732300000},
     {"appid": 2379780, "name": "Balatro", "playtime_forever": 190, "rtime_last_played": 1732200000},
     {"appid": 504230, "name": "Celeste", "playtime_forever": 145, "rtime_last_played": 1732100000},
+    {"appid": 1623730, "name": "Palworld", "playtime_forever": 35, "rtime_last_played": 1732000000},
+    {"appid": 1172470, "name": "Apex Legends", "playtime_forever": 20, "rtime_last_played": 1731900000},
+    {"appid": 546560, "name": "Half-Life: Alyx", "playtime_forever": 10, "rtime_last_played": 1731800000},
 ]
+
+MOCK_APPDETAILS = {
+    "413150": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Windows Vista or greater</li><li><strong>Processor:</strong> 2 Ghz</li><li><strong>Memory:</strong> 2 GB RAM</li><li><strong>Graphics:</strong> Intel HD 3000 / 256 mb video memory, shader model 3.0+</li><li><strong>Storage:</strong> 500 MB available space</li></ul>"
+        },
+        "categories": [{"id": 2, "description": "Single-player"}],
+    },
+    "367520": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>Memory:</strong> 4 GB RAM</li><li><strong>Graphics:</strong> GeForce 9800GTX+ (1GB) or Intel HD 4000</li><li><strong>DirectX:</strong> Version 10</li><li><strong>Storage:</strong> 9 GB available space</li></ul>"
+        },
+        "categories": [{"id": 2, "description": "Single-player"}],
+    },
+    "1145360": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>Memory:</strong> 4 GB RAM</li><li><strong>Graphics:</strong> 1GB VRAM / DirectX 10+ support</li><li><strong>Storage:</strong> 15 GB available space</li></ul>"
+        },
+        "categories": [{"id": 2, "description": "Single-player"}],
+    },
+    "2379780": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>Memory:</strong> 1 GB RAM</li><li><strong>Graphics:</strong> OpenGL 2.1 compatible graphics card</li><li><strong>Storage:</strong> 150 MB available space</li></ul>"
+        },
+        "categories": [{"id": 2, "description": "Single-player"}],
+    },
+    "504230": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>Memory:</strong> 2 GB RAM</li><li><strong>Graphics:</strong> OpenGL 3.0+ (2.1 with ARB extensions acceptable)</li><li><strong>Storage:</strong> 1200 MB available space</li></ul>"
+        },
+        "categories": [{"id": 2, "description": "Single-player"}],
+    },
+    "1623730": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Windows 10 or later (64-Bit)</li><li><strong>Processor:</strong> i5-3570K 3.4 GHz 4 Core</li><li><strong>Memory:</strong> 16 GB RAM</li><li><strong>Graphics:</strong> GeForce GTX 1060 (6GB)</li><li><strong>DirectX:</strong> Version 11</li><li><strong>Storage:</strong> 70 GB available space</li></ul>"
+        },
+        "categories": [{"id": 2, "description": "Single-player"}, {"id": 1, "description": "Multi-player"}],
+    },
+    "1172470": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>Memory:</strong> 6 GB RAM</li><li><strong>Graphics:</strong> NVIDIA GeForce GT 640</li><li><strong>Storage:</strong> 22 GB available space</li><li><strong>Additional Notes:</strong> Requires Easy Anti-Cheat kernel driver.</li></ul>"
+        },
+        "categories": [{"id": 1, "description": "Multi-player"}],
+    },
+    "546560": {
+        "pc_requirements": {
+            "minimum": "<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>Memory:</strong> 12 GB RAM</li><li><strong>Graphics:</strong> GTX 1060 / RX 580 - 6GB VRAM</li><li><strong>Additional Notes:</strong> VR headset required.</li></ul>"
+        },
+        "categories": [{"id": 2, "description": "Single-player"}, {"id": 402, "description": "VR Only"}],
+    },
+}
 
 PALETTES = {
     "413150": ((34, 139, 94), (16, 44, 34)),
@@ -68,6 +122,9 @@ PALETTES = {
     "1145360": ((185, 45, 58), (34, 10, 18)),
     "2379780": ((132, 62, 198), (22, 12, 44)),
     "504230": ((214, 92, 140), (24, 20, 56)),
+    "1623730": ((48, 128, 188), (18, 38, 62)),
+    "1172470": ((196, 56, 48), (42, 14, 14)),
+    "546560": ((218, 132, 34), (42, 26, 12)),
 }
 
 STATE_LOCK = threading.Lock()
@@ -297,6 +354,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ]
                 }
             })
+            return
+
+        if parsed.path.startswith("/api/appdetails"):
+            qs = urllib.parse.parse_qs(parsed.query)
+            appids = qs.get("appids", [""])[0].split(",")
+            resp = {}
+            for raw_id in appids:
+                aid = raw_id.strip()
+                if not aid:
+                    continue
+                if aid in MOCK_APPDETAILS:
+                    resp[aid] = {"success": True, "data": MOCK_APPDETAILS[aid]}
+                else:
+                    resp[aid] = {"success": False}
+            self._send_json(resp)
             return
 
         if parsed.path.startswith("/cdn/"):

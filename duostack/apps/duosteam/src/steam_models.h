@@ -1,5 +1,7 @@
 #pragma once
 
+#include "steam_feasibility.h"
+
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -55,6 +57,7 @@ enum class CompatTestStatus {
     Playable = 2,
     Issues = 3,
     Unsupported = 4,
+    UnlikelyPlayable = 5,
 };
 
 enum class PeArch {
@@ -381,6 +384,7 @@ inline QString compatTestStatusKey(CompatTestStatus s) {
     case CompatTestStatus::Playable: return QStringLiteral("playable");
     case CompatTestStatus::Issues: return QStringLiteral("issues");
     case CompatTestStatus::Unsupported: return QStringLiteral("unsupported");
+    case CompatTestStatus::UnlikelyPlayable: return QStringLiteral("unlikely");
     case CompatTestStatus::Untested: break;
     }
     return QStringLiteral("untested");
@@ -392,9 +396,16 @@ inline QString compatTestStatusLabel(CompatTestStatus s) {
     case CompatTestStatus::Playable: return QStringLiteral("Playable");
     case CompatTestStatus::Issues: return QStringLiteral("Issues");
     case CompatTestStatus::Unsupported: return QStringLiteral("Unsupported");
+    case CompatTestStatus::UnlikelyPlayable: return QStringLiteral("Unlikely Playable");
     case CompatTestStatus::Untested: break;
     }
     return QStringLiteral("Untested");
+}
+
+inline QString compatTestStatusShortLabel(CompatTestStatus s) {
+    if (s == CompatTestStatus::UnlikelyPlayable)
+        return QStringLiteral("Unlikely");
+    return compatTestStatusLabel(s);
 }
 
 inline QString compatTestStatusColorHex(CompatTestStatus s) {
@@ -403,6 +414,7 @@ inline QString compatTestStatusColorHex(CompatTestStatus s) {
     case CompatTestStatus::Playable: return QStringLiteral("#38BDF8");
     case CompatTestStatus::Issues: return QStringLiteral("#F59E0B");
     case CompatTestStatus::Unsupported: return QStringLiteral("#EF4444");
+    case CompatTestStatus::UnlikelyPlayable: return QStringLiteral("#F4845F");
     case CompatTestStatus::Untested: break;
     }
     return QStringLiteral("#94A3B8");
@@ -416,6 +428,8 @@ inline CompatTestStatus parseCompatTestStatus(const QString &s) {
         return CompatTestStatus::Issues;
     if (low == QLatin1String("unsupported") || low == QLatin1String("broken"))
         return CompatTestStatus::Unsupported;
+    if (low == QLatin1String("unlikely") || low == QLatin1String("unlikely_playable"))
+        return CompatTestStatus::UnlikelyPlayable;
     return CompatTestStatus::Untested;
 }
 
@@ -436,7 +450,8 @@ struct HardwareTestRecord {
     QString source = QStringLiteral("user"); // "bundled" | "user"
 
     bool isTested() const {
-        return status != CompatTestStatus::Untested;
+        return status != CompatTestStatus::Untested &&
+               status != CompatTestStatus::UnlikelyPlayable;
     }
 
     QString effectiveGameId() const {
@@ -745,6 +760,7 @@ struct SteamGameEntry {
     qint64 installSizeBytes = 0;
     CompatTestStatus compatStatus = CompatTestStatus::Untested;
     HardwareTestRecord hardwareTest;
+    FeasibilityReport feasibility;
     QString compatNotes;
     QString boxArtUrl;
     QString heroArtUrl;
@@ -770,6 +786,8 @@ struct SteamGameEntry {
         o.insert(QStringLiteral("compatStatus"), compatTestStatusKey(compatStatus));
         if (hardwareTest.isTested())
             o.insert(QStringLiteral("hardwareTest"), hardwareTest.toJson());
+        if (feasibility.screened)
+            o.insert(QStringLiteral("feasibility"), feasibility.toJson());
         o.insert(QStringLiteral("compatNotes"), compatNotes);
         o.insert(QStringLiteral("boxArtUrl"), boxArtUrl);
         o.insert(QStringLiteral("heroArtUrl"), heroArtUrl);
@@ -796,12 +814,20 @@ struct SteamGameEntry {
         g.playtimeMinutes = o.value(QStringLiteral("playtimeMinutes")).toVariant().toLongLong();
         g.lastPlayedEpoch = o.value(QStringLiteral("lastPlayedEpoch")).toVariant().toLongLong();
         g.installSizeBytes = o.value(QStringLiteral("installSizeBytes")).toVariant().toLongLong();
+        if (o.contains(QStringLiteral("feasibility")))
+            g.feasibility = FeasibilityReport::fromJson(o.value(QStringLiteral("feasibility")).toObject());
         if (o.contains(QStringLiteral("hardwareTest"))) {
             g.hardwareTest = HardwareTestRecord::fromJson(o.value(QStringLiteral("hardwareTest")).toObject());
-            g.compatStatus = g.hardwareTest.status;
+            g.compatStatus = g.hardwareTest.isTested()
+                                 ? g.hardwareTest.status
+                                 : (g.feasibility.screened && g.feasibility.unlikelyPlayable
+                                        ? CompatTestStatus::UnlikelyPlayable
+                                        : CompatTestStatus::Untested);
         } else {
-            // Never inherit legacy fake compatTier guesses; default strictly to Untested.
-            g.compatStatus = CompatTestStatus::Untested;
+            // Never inherit legacy fake compatTier guesses; default strictly to Untested (or UnlikelyPlayable if screened).
+            g.compatStatus = (g.feasibility.screened && g.feasibility.unlikelyPlayable)
+                                 ? CompatTestStatus::UnlikelyPlayable
+                                 : CompatTestStatus::Untested;
         }
         g.compatNotes = o.value(QStringLiteral("compatNotes")).toString();
         g.boxArtUrl = o.value(QStringLiteral("boxArtUrl")).toString();
@@ -903,6 +929,7 @@ struct DuoSteamConfig {
     QString steamApiBaseUrl = QStringLiteral("https://api.steampowered.com");
     QString steamCdnBaseUrl = QStringLiteral("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps");
     QString steamCommunityBaseUrl = QStringLiteral("https://steamcommunity.com");
+    QString steamStoreBaseUrl = QStringLiteral("https://store.steampowered.com");
     QString libraryInstallRoot;
     QString sdLibraryRoot;
     bool useSdForNewInstalls = false;
@@ -914,6 +941,8 @@ struct DuoSteamConfig {
     bool autoSnapshotSaves = true;
     int maxSnapshotsPerGame = 5;
     bool prewarmWineserver = true;
+    bool hideUnlikelyPlayable = false;
+    bool autoScreenSpecs = true;
     // Configurable Telemetry Deck toggles (Frame-Time Graph is primary!)
     bool telemetryShowFrameTimeGraph = true;
     bool telemetryShowFps = true;
@@ -940,6 +969,7 @@ struct DuoSteamConfig {
         o.insert(QStringLiteral("steamApiBaseUrl"), steamApiBaseUrl);
         o.insert(QStringLiteral("steamCdnBaseUrl"), steamCdnBaseUrl);
         o.insert(QStringLiteral("steamCommunityBaseUrl"), steamCommunityBaseUrl);
+        o.insert(QStringLiteral("steamStoreBaseUrl"), steamStoreBaseUrl);
         o.insert(QStringLiteral("libraryInstallRoot"), libraryInstallRoot);
         o.insert(QStringLiteral("sdLibraryRoot"), sdLibraryRoot);
         o.insert(QStringLiteral("useSdForNewInstalls"), useSdForNewInstalls);
@@ -952,6 +982,8 @@ struct DuoSteamConfig {
         o.insert(QStringLiteral("autoSnapshotSaves"), autoSnapshotSaves);
         o.insert(QStringLiteral("maxSnapshotsPerGame"), maxSnapshotsPerGame);
         o.insert(QStringLiteral("prewarmWineserver"), prewarmWineserver);
+        o.insert(QStringLiteral("hideUnlikelyPlayable"), hideUnlikelyPlayable);
+        o.insert(QStringLiteral("autoScreenSpecs"), autoScreenSpecs);
         o.insert(QStringLiteral("telemetryShowFrameTimeGraph"), telemetryShowFrameTimeGraph);
         o.insert(QStringLiteral("telemetryShowFps"), telemetryShowFps);
         o.insert(QStringLiteral("telemetryShowCpu"), telemetryShowCpu);
@@ -978,6 +1010,8 @@ struct DuoSteamConfig {
             c.steamCdnBaseUrl = o.value(QStringLiteral("steamCdnBaseUrl")).toString(c.steamCdnBaseUrl);
         if (o.contains(QStringLiteral("steamCommunityBaseUrl")))
             c.steamCommunityBaseUrl = o.value(QStringLiteral("steamCommunityBaseUrl")).toString(c.steamCommunityBaseUrl);
+        if (o.contains(QStringLiteral("steamStoreBaseUrl")))
+            c.steamStoreBaseUrl = o.value(QStringLiteral("steamStoreBaseUrl")).toString(c.steamStoreBaseUrl);
         c.libraryInstallRoot = o.value(QStringLiteral("libraryInstallRoot")).toString();
         c.sdLibraryRoot = o.value(QStringLiteral("sdLibraryRoot")).toString();
         c.useSdForNewInstalls = o.value(QStringLiteral("useSdForNewInstalls")).toBool(false);
@@ -992,6 +1026,8 @@ struct DuoSteamConfig {
         c.autoSnapshotSaves = o.value(QStringLiteral("autoSnapshotSaves")).toBool(true);
         c.maxSnapshotsPerGame = o.value(QStringLiteral("maxSnapshotsPerGame")).toInt(5);
         c.prewarmWineserver = o.value(QStringLiteral("prewarmWineserver")).toBool(true);
+        c.hideUnlikelyPlayable = o.value(QStringLiteral("hideUnlikelyPlayable")).toBool(false);
+        c.autoScreenSpecs = o.value(QStringLiteral("autoScreenSpecs")).toBool(true);
         c.telemetryShowFrameTimeGraph = o.value(QStringLiteral("telemetryShowFrameTimeGraph")).toBool(true);
         c.telemetryShowFps = o.value(QStringLiteral("telemetryShowFps")).toBool(true);
         c.telemetryShowCpu = o.value(QStringLiteral("telemetryShowCpu")).toBool(true);

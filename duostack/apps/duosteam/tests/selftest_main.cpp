@@ -9,6 +9,7 @@
 #include "pe_inspector.h"
 #include "save_snapshotter.h"
 #include "steam_auth_depot.h"
+#include "steam_feasibility.h"
 #include "steam_library.h"
 
 #include <QApplication>
@@ -364,6 +365,10 @@ sleep 30
                 !freshCfg.telemetryShowCpu || !freshCfg.telemetryShowGpu) {
                 return fail(QStringLiteral("Default Telemetry Deck toggles should be enabled by default!"));
             }
+            if (freshCfg.hideUnlikelyPlayable)
+                return fail(QStringLiteral("Default DuoSteamConfig::hideUnlikelyPlayable must be false!"));
+            if (!freshCfg.autoScreenSpecs)
+                return fail(QStringLiteral("Default DuoSteamConfig::autoScreenSpecs must be true!"));
         }
 
         DuoSteamConfig cfg = lib.config();
@@ -379,6 +384,7 @@ sleep 30
         if (!mockHttpUrl.isEmpty()) {
             cfg.steamApiBaseUrl = mockHttpUrl;
             cfg.steamCommunityBaseUrl = mockHttpUrl;
+            cfg.steamStoreBaseUrl = mockHttpUrl;
             cfg.steamCdnBaseUrl = mockHttpUrl + QStringLiteral("/cdn");
         }
         lib.setConfig(cfg);
@@ -761,6 +767,162 @@ sleep 30
                 return fail(QStringLiteral("Saved HardwareTestRecord did not persist across SteamLibrary reload"));
         }
 
+        // Verify Asymmetric Fuzzy-Logic PC Requirements Screener (scoring, mock /api/appdetails,
+        // hardware-test precedence, SQLite steam_sysreq_cache reload, Stage info box, hideUnlikelyPlayable filter)!
+        {
+            // 1. Direct deterministic unit assertions across all fuzzy rules
+            const FeasibilityReport repAaa = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<strong>Minimum:</strong><ul><li><strong>Memory:</strong> 16 GB RAM</li><li><strong>Graphics:</strong> GeForce GTX 1060 6GB</li><li><strong>Storage:</strong> 70 GB available space</li></ul>"),
+                {QStringLiteral("Single-player")}, QStringLiteral("Heavy AAA"));
+            if (!repAaa.screened || !repAaa.unlikelyPlayable || repAaa.score < 70 ||
+                repAaa.minRamGb != 16 || repAaa.minStorageGb != 70 || repAaa.reasonSummary.isEmpty()) {
+                return fail(QStringLiteral("Fuzzy screener failed heavy AAA case (score=%1 ram=%2 stor=%3)")
+                                .arg(repAaa.score).arg(repAaa.minRamGb).arg(repAaa.minStorageGb));
+            }
+
+            const FeasibilityReport repBorderline8 = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<ul><li><strong>Memory:</strong> 8 GB RAM</li><li><strong>Graphics:</strong> Intel HD 4000</li><li><strong>Storage:</strong> 5 GB available space</li></ul>"));
+            if (!repBorderline8.screened || repBorderline8.unlikelyPlayable || repBorderline8.score != 35) {
+                return fail(QStringLiteral("Fuzzy screener wrongly flagged 8GB-alone as Unlikely (score=%1)").arg(repBorderline8.score));
+            }
+
+            const FeasibilityReport repCombo = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<ul><li><strong>Memory:</strong> 8 GB RAM</li><li><strong>Graphics:</strong> GeForce GTX 1050 (2GB)</li><li><strong>Storage:</strong> 12 GB available space</li></ul>"));
+            if (!repCombo.unlikelyPlayable || repCombo.score < 70) {
+                return fail(QStringLiteral("Fuzzy screener failed 8GB+GTX1050 combo (score=%1)").arg(repCombo.score));
+            }
+
+            const FeasibilityReport repDx12 = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<ul><li><strong>Memory:</strong> 8 GB RAM</li><li><strong>DirectX:</strong> Version 12</li></ul>"));
+            if (!repDx12.dx12Only || !repDx12.unlikelyPlayable || repDx12.score < 70) {
+                return fail(QStringLiteral("Fuzzy screener failed 8GB+DX12-only case (score=%1 dx12=%2)")
+                                .arg(repDx12.score).arg(repDx12.dx12Only ? 1 : 0));
+            }
+
+            const FeasibilityReport repEac = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<ul><li><strong>Memory:</strong> 4 GB RAM</li><li><strong>Additional Notes:</strong> Requires Easy Anti-Cheat.</li></ul>"));
+            if (!repEac.kernelAntiCheat || !repEac.unlikelyPlayable || repEac.score < 70) {
+                return fail(QStringLiteral("Fuzzy screener failed kernel anti-cheat case (score=%1)").arg(repEac.score));
+            }
+
+            const FeasibilityReport repVr = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<ul><li><strong>Memory:</strong> 4 GB RAM</li></ul>"),
+                {QStringLiteral("VR Only")});
+            if (!repVr.vrOnly || !repVr.unlikelyPlayable || repVr.score < 70) {
+                return fail(QStringLiteral("Fuzzy screener failed VR Only category case (score=%1)").arg(repVr.score));
+            }
+
+            const FeasibilityReport repVrOpt = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<ul><li><strong>Memory:</strong> 4 GB RAM</li></ul>"),
+                {QStringLiteral("VR Only"), QStringLiteral("VR Supported")});
+            if (repVrOpt.vrOnly || repVrOpt.unlikelyPlayable) {
+                return fail(QStringLiteral("Fuzzy screener wrongly flagged VR Supported hybrid as VR Only"));
+            }
+
+            const FeasibilityReport repIndie = evaluatePcRequirementsFeasibility(
+                QStringLiteral("<ul><li><strong>Memory:</strong> 4 GB RAM</li><li><strong>Graphics:</strong> Intel HD Graphics</li><li><strong>Storage:</strong> 2 GB available space</li></ul>"));
+            if (!repIndie.screened || repIndie.unlikelyPlayable || repIndie.score >= 70) {
+                return fail(QStringLiteral("Fuzzy screener wrongly flagged light indie as Unlikely (score=%1)").arg(repIndie.score));
+            }
+
+            // 2. Live mock /api/appdetails background screening across all synced games
+            lib.startFeasibilityScreening();
+            if (!waitUntil([&]() { return lib.screenedCount() >= lib.screenableTotalCount() && !lib.isFeasibilityScreeningActive(); }, 8000)) {
+                return fail(QStringLiteral("Background PC requirements screener did not finish (%1/%2)")
+                                .arg(lib.screenedCount()).arg(lib.screenableTotalCount()));
+            }
+            pumpEvents(420); // allow debounced libraryChanged() to flush into UI
+
+            const SteamGameEntry *pal = lib.findByAppId(1623730);
+            const SteamGameEntry *apex = lib.findByAppId(1172470);
+            const SteamGameEntry *alyx = lib.findByAppId(546560);
+            const SteamGameEntry *sdv = lib.findByAppId(413150);
+            const SteamGameEntry *bal = lib.findByAppId(2379780);
+            if (!pal || pal->compatStatus != CompatTestStatus::UnlikelyPlayable || pal->feasibility.reasonSummary.isEmpty() ||
+                !apex || apex->compatStatus != CompatTestStatus::UnlikelyPlayable ||
+                !alyx || alyx->compatStatus != CompatTestStatus::UnlikelyPlayable) {
+                return fail(QStringLiteral("Mock /api/appdetails did not flag Palworld/Apex/Alyx as UnlikelyPlayable"));
+            }
+            if (!sdv || sdv->compatStatus != CompatTestStatus::Untested ||
+                !bal || bal->compatStatus != CompatTestStatus::Untested) {
+                return fail(QStringLiteral("Honest asymmetry violated: light indie did not stay strictly Untested!"));
+            }
+
+            // 3. Verify SQLite steam_sysreq_cache offline reload persistence (zero network!)
+            {
+                SteamLibrary offlineReloadLib;
+                const SteamGameEntry *palReload = offlineReloadLib.findByAppId(1623730);
+                const SteamGameEntry *alyxReload = offlineReloadLib.findByAppId(546560);
+                const SteamGameEntry *sdvReload = offlineReloadLib.findByAppId(413150);
+                if (!palReload || palReload->compatStatus != CompatTestStatus::UnlikelyPlayable ||
+                    palReload->feasibility.minRamGb != 16 || palReload->feasibility.minStorageGb != 70 ||
+                    palReload->feasibility.reasonSummary.isEmpty() ||
+                    !alyxReload || alyxReload->compatStatus != CompatTestStatus::UnlikelyPlayable ||
+                    !sdvReload || sdvReload->compatStatus != CompatTestStatus::Untested) {
+                    return fail(QStringLiteral("SQLite steam_sysreq_cache did not persist across offline SteamLibrary reload"));
+                }
+            }
+
+            // 4. Verify DSI-1 Stage Unlikely Playable top pill + transparent info box (never blocking Install!)
+            deck.setActiveTab(SteamDeckWindow::TabLibrary);
+            pumpEvents(80);
+            const int palRow = deck.m_gameModel->rowForGameId(QStringLiteral("steam_1623730"));
+            if (palRow < 0)
+                return fail(QStringLiteral("Palworld row missing from Library list"));
+            deck.m_gameView->setCurrentIndex(deck.m_gameModel->index(palRow, 0));
+            pumpEvents(120);
+            if (stage.m_compatBadge->text() != QLatin1String("Unlikely Playable") ||
+                !stage.m_notesLabel->isVisible() ||
+                !stage.m_notesLabel->text().contains(QLatin1String("16 GB RAM")) ||
+                !deck.m_primaryActionBtn->isEnabled()) {
+                return fail(QStringLiteral("DSI-1 Stage Unlikely Playable badge/info box or Install button check failed (badge='%1', note='%2')")
+                                .arg(stage.m_compatBadge->text(), stage.m_notesLabel->text()));
+            }
+            if (!deck.m_libraryStatusLabel->text().contains(QLatin1String("unlikely"))) {
+                return fail(QStringLiteral("DP-1 footer missing unlikely summary count (got '%1')")
+                                .arg(deck.m_libraryStatusLabel->text()));
+            }
+
+            // 5. Verify Real Hardware Test ALWAYS overrides UnlikelyPlayable (and survives hideUnlikelyPlayable!)
+            HardwareTestRecord overrideRec;
+            overrideRec.appId = 1623730;
+            overrideRec.title = QStringLiteral("Palworld");
+            overrideRec.status = CompatTestStatus::Playable;
+            overrideRec.avgFps = 31.2;
+            overrideRec.notes = QStringLiteral("Real device override test");
+            overrideRec.source = QStringLiteral("user");
+            if (!lib.saveHardwareTestRecord(overrideRec))
+                return fail(QStringLiteral("Failed saving hardware-test override for Palworld"));
+            const SteamGameEntry *palOverridden = lib.findByAppId(1623730);
+            if (!palOverridden || palOverridden->compatStatus != CompatTestStatus::Playable)
+                return fail(QStringLiteral("Real hardware test did not override UnlikelyPlayable!"));
+            lib.removeHardwareTestRecord(QStringLiteral("steam_1623730"), 1623730);
+            const SteamGameEntry *palRestored = lib.findByAppId(1623730);
+            if (!palRestored || palRestored->compatStatus != CompatTestStatus::UnlikelyPlayable)
+                return fail(QStringLiteral("Removing hardware test did not restore cached UnlikelyPlayable status"));
+
+            // 6. Verify hideUnlikelyPlayable filtering (hides 3 unlikely games, keeps Verified/Playable/Untested)
+            const int countBeforeHide = lib.queryGames(QStringLiteral("all")).size();
+            DuoSteamConfig hideCfg = lib.config();
+            hideCfg.hideUnlikelyPlayable = true;
+            lib.setConfig(hideCfg);
+            pumpEvents(100);
+            const QVector<SteamGameEntry> hiddenRows = lib.queryGames(QStringLiteral("all"));
+            if (hiddenRows.size() != countBeforeHide - 3 ||
+                deck.m_gameModel->rowForGameId(QStringLiteral("steam_1623730")) >= 0 ||
+                deck.m_gameModel->rowForGameId(QStringLiteral("steam_413150")) < 0 ||
+                deck.m_gameModel->rowForGameId(QStringLiteral("steam_367520")) < 0 ||
+                !deck.m_libraryStatusLabel->text().contains(QLatin1String("unlikely hidden"))) {
+                return fail(QStringLiteral("hideUnlikelyPlayable filter mismatch (before=%1 after=%2 footer='%3')")
+                                .arg(countBeforeHide).arg(hiddenRows.size()).arg(deck.m_libraryStatusLabel->text()));
+            }
+            hideCfg.hideUnlikelyPlayable = false;
+            lib.setConfig(hideCfg);
+            pumpEvents(80);
+            if (deck.m_gameModel->rowCount() != countBeforeHide)
+                return fail(QStringLiteral("Disabling hideUnlikelyPlayable did not restore hidden titles"));
+        }
+
         // Verify Fix 4: Zero visible theme button in top DuoHeaderBar (theme lives strictly in Settings!)
         if (deck.m_header) {
             for (QPushButton *b : deck.m_header->findChildren<QPushButton *>()) {
@@ -783,8 +945,18 @@ sleep 30
         pumpEvents(180);
         if (!verifyWidgetInBounds(deck.m_signOutBtn, &deck, QStringLiteral("Settings SignOut"), clipErr) ||
             !verifyWidgetInBounds(deck.m_settingsOskBtn, &deck, QStringLiteral("Settings OSK"), clipErr) ||
-            !verifyWidgetInBounds(deck.m_aboutBtn, &deck, QStringLiteral("Settings About"), clipErr))
+            !verifyWidgetInBounds(deck.m_aboutBtn, &deck, QStringLiteral("Settings About"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_hideUnlikelyCheck, &deck, QStringLiteral("Settings HideUnlikely"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_autoScreenSpecsCheck, &deck, QStringLiteral("Settings AutoScreenSpecs"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_screenSpecsBtn, &deck, QStringLiteral("Settings ScreenSpecs"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_screenSpecsProgressLabel, &deck, QStringLiteral("Settings ScreenProgress"), clipErr))
             return fail(clipErr);
+
+        if (!deck.m_hideUnlikelyCheck || deck.m_hideUnlikelyCheck->isChecked() ||
+            !deck.m_autoScreenSpecsCheck || !deck.m_autoScreenSpecsCheck->isChecked() ||
+            !deck.m_screenSpecsProgressLabel || !deck.m_screenSpecsProgressLabel->text().contains(QLatin1String("screened"))) {
+            return fail(QStringLiteral("Settings PC Spec Screener toggles/progress state mismatch"));
+        }
 
         // Verify About DuoSteam button & dialog content + 44px Close button
         if (!deck.m_aboutBtn || !deck.m_aboutBtn->isVisible())
@@ -1557,6 +1729,215 @@ sleep 30
         std::printf("DUOSTEAM_SELFTEST_PASS (10/10)\n");
         return 0;
     }
+
+    static int runLiveRealDbQc(const QString &sourceDbPath, const QString &sourceArtDir,
+                               const QString &shotDir, const QString &mockAuthUrl) {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        auto fail = [](const QString &msg) -> int {
+            std::fprintf(stderr, "DUOSTEAM_QC_FAIL: %s\n", qPrintable(msg));
+            return 1;
+        };
+        if (!QFileInfo::exists(sourceDbPath))
+            return fail(QStringLiteral("Source DB does not exist: %1").arg(sourceDbPath));
+        if (shotDir.isEmpty())
+            return fail(QStringLiteral("--shot-dir is required for --qc-real-db"));
+
+        const QString tempTemplate = QDir(QStringLiteral("/var/tmp")).exists()
+                                         ? QStringLiteral("/var/tmp/duosteam-liveqc-XXXXXX")
+                                         : QStringLiteral("duosteam-liveqc-XXXXXX");
+        QTemporaryDir tempRoot(tempTemplate);
+        if (!tempRoot.isValid())
+            return fail(QStringLiteral("Unable to create temp QC dir"));
+
+        const QString xdgCfg = tempRoot.filePath(QStringLiteral("xdg_config"));
+        const QString xdgData = tempRoot.filePath(QStringLiteral("xdg_data"));
+        const QString xdgCache = tempRoot.filePath(QStringLiteral("xdg_cache"));
+        const QString dbDir = xdgCfg + QStringLiteral("/duostack/duosteam");
+        const QString artDir = xdgCache + QStringLiteral("/duostack/duosteam/art");
+        QDir().mkpath(dbDir);
+        QDir().mkpath(xdgData);
+        QDir().mkpath(artDir);
+
+        const QString tempDb = dbDir + QStringLiteral("/duosteam.db");
+        if (!QFile::copy(sourceDbPath, tempDb))
+            return fail(QStringLiteral("Failed copying real DB into isolated temp dir"));
+
+        if (!sourceArtDir.isEmpty() && QDir(sourceArtDir).exists()) {
+            const QDir srcArt(sourceArtDir);
+            for (const QFileInfo &fi : srcArt.entryInfoList(QDir::Files))
+                QFile::copy(fi.absoluteFilePath(), artDir + QLatin1Char('/') + fi.fileName());
+        }
+
+        qputenv("XDG_CONFIG_HOME", xdgCfg.toUtf8());
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("XDG_CACHE_HOME", xdgCache.toUtf8());
+
+        // Seed synthetic client JWT into isolated temp vault so Hard Login Gate unlocks on temp DB
+        {
+            SteamLibrary initLib;
+            if (!initLib.isDatabaseOpen())
+                return fail(QStringLiteral("Temp real DB failed to open"));
+            DuoSteamConfig c = initLib.config();
+            c.hideUnlikelyPlayable = false;
+            c.autoScreenSpecs = true;
+            if (!mockAuthUrl.isEmpty())
+                c.steamApiBaseUrl = mockAuthUrl;
+            c.steamStoreBaseUrl = QStringLiteral("https://store.steampowered.com");
+            c.steamCdnBaseUrl = QStringLiteral("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps");
+            initLib.setConfig(c);
+
+            SteamAccountState acc = initLib.account();
+            if (acc.steamId64.isEmpty())
+                acc.steamId64 = QStringLiteral("76561198000012345");
+            if (acc.accountName.isEmpty())
+                acc.accountName = QStringLiteral("duo_qc");
+            if (acc.personaName.isEmpty())
+                acc.personaName = QStringLiteral("DuoSteam User");
+            acc.authenticated = true;
+            acc.offlineCachedSession = false;
+            const qint64 futureExp = QDateTime::currentSecsSinceEpoch() + 86400;
+            acc.refreshTokenExpiresEpoch = futureExp;
+            acc.accessTokenExpiresEpoch = futureExp;
+            initLib.setAccount(acc);
+
+            const QByteArray hdr = QByteArrayLiteral("{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}")
+                                       .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+            const QByteArray pay = QStringLiteral("{\"iss\":\"steam\",\"sub\":\"%1\",\"aud\":[\"client\",\"renew\",\"derive\"],\"exp\":%2}")
+                                       .arg(acc.steamId64).arg(futureExp).toUtf8()
+                                       .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+            const QString jwt = QString::fromLatin1(hdr + "." + pay + ".c2lnbmF0dXJl");
+
+            SteamAuthDepotManager vaultWriter(&initLib);
+            vaultWriter.m_refreshToken = jwt;
+            vaultWriter.m_accessToken = jwt;
+            vaultWriter.m_signedIn = true;
+            if (!vaultWriter.saveSessionVault())
+                return fail(QStringLiteral("Failed writing temp QC session.vault"));
+        }
+
+        SteamLibrary lib;
+        SteamAuthDepotManager authDepot(&lib);
+        if (!mockAuthUrl.isEmpty())
+            authDepot.setAuthApiBaseUrl(mockAuthUrl);
+        SteamStageWindow stage(&lib);
+        SteamDeckWindow deck(&lib, &authDepot, &stage);
+
+        duoshared::DuoScreenRouter router(
+            QStringLiteral("duosteam"),
+            QStringLiteral("DuoSteam Stage"),
+            QStringLiteral("DuoSteam Deck"),
+            true,
+            false);
+        QObject::connect(&router, &duoshared::DuoScreenRouter::screensChanged,
+                         &deck, &SteamDeckWindow::onScreensChanged);
+        router.attach(&stage, &deck, false);
+        router.applyPlacement();
+        waitUntil([&]() { return stage.width() == 1200 && deck.width() <= 800; }, 2000);
+        if (deck.width() > 800 || deck.height() > 540) {
+            stage.resize(1200, 675);
+            deck.resize(800, 520);
+        }
+        pumpEvents(250);
+
+        if (deck.isLockedBehindLoginGate() || stage.isShowingLoginGate())
+            return fail(QStringLiteral("Live QC did not unlock from isolated temp session.vault"));
+
+        // Prioritize real Steam titles (Palworld + mix of heavy AAA & light indie titles from the 314-game DB!)
+        const QVector<quint32> sampleApps = {
+            1623730, // Palworld
+            2526380, // Sword of Convallaria
+            1761390, // Hatsune Miku: Project DIVA Mega Mix+
+            1173770, // FINAL FANTASY
+            960090,  // Bloons TD 6
+            2679460, // Metaphor: ReFantazio
+            1364780, // Street Fighter 6
+            2161700, // Persona 3 Reload
+            1462040, // FINAL FANTASY VII REMAKE INTERGRADE
+            391540,  // Undertale
+            1086940, // Baldur's Gate 3
+            292030,  // The Witcher 3
+        };
+        QVector<quint32> presentApps;
+        for (quint32 aid : sampleApps) {
+            if (lib.findByAppId(aid))
+                presentApps.append(aid);
+        }
+        lib.prioritizeFeasibilityAppIds(presentApps);
+        lib.startFeasibilityScreening();
+
+        // Wait up to 35s for real https://store.steampowered.com polite screening (~1.15s/req) on these titles
+        waitUntil([&]() {
+            int done = 0;
+            for (quint32 aid : presentApps) {
+                if (lib.cachedFeasibility(aid).screened)
+                    ++done;
+            }
+            return done >= std::min<int>(static_cast<int>(presentApps.size()), 10);
+        }, 35000);
+        lib.stopFeasibilityScreening();
+        pumpEvents(500);
+
+        std::printf("=== LIVE REAL-STORE SCREENING RESULTS (total=%d screened=%d unlikely=%d) ===\n",
+                    lib.totalCount(), lib.screenedCount(), lib.unlikelyCount());
+        for (quint32 aid : presentApps) {
+            if (const SteamGameEntry *g = lib.findByAppId(aid)) {
+                std::printf("  appId=%u title=\"%s\" status=%s score=%d ram=%dGB stor=%dGB reason=\"%s\"\n",
+                            g->appId, qPrintable(g->title),
+                            qPrintable(compatTestStatusLabel(g->compatStatus)),
+                            g->feasibility.score, g->feasibility.minRamGb, g->feasibility.minStorageGb,
+                            qPrintable(g->feasibility.reasonSummary));
+            }
+        }
+
+        const SteamGameEntry *pal = lib.findByAppId(1623730);
+        if (!pal || pal->compatStatus != CompatTestStatus::UnlikelyPlayable)
+            return fail(QStringLiteral("Real Steam Store Palworld (1623730) was not flagged Unlikely Playable!"));
+
+        QDir().mkpath(shotDir);
+
+        // 1. Select Palworld -> wait for real cover/hero art -> capture DSI-1 Stage + DP-1 All Library!
+        deck.setActiveTab(SteamDeckWindow::TabLibrary);
+        deck.refreshLibraryList();
+        pumpEvents(200);
+        const int palRow = deck.m_gameModel->rowForGameId(QStringLiteral("steam_1623730"));
+        if (palRow < 0)
+            return fail(QStringLiteral("Palworld row missing in real library"));
+        deck.m_gameView->setCurrentIndex(deck.m_gameModel->index(palRow, 0));
+        // Scroll slightly so installed Verified/Playable games + Palworld (Unlikely) + Untested titles show together!
+        deck.m_gameView->scrollTo(deck.m_gameModel->index(std::max(0, palRow - 3), 0), QAbstractItemView::PositionAtTop);
+        pumpEvents(250);
+        waitUntil([&]() { return !lib.cachedArtwork(QStringLiteral("steam_1623730"), false, QSize(300, 450)).isNull(); }, 5000);
+        pumpEvents(400);
+
+        stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_unlikely.png"));
+        deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_all_unlikely.png"));
+
+        // 2. Capture DP-1 Settings showing Hide Unlikely Playable (OFF red ✕) & Auto-Screen PC Specs (ON white ✓) + progress
+        deck.setActiveTab(SteamDeckWindow::TabSettings);
+        pumpEvents(220);
+        QString clipErr;
+        if (!verifyWidgetInBounds(deck.m_hideUnlikelyCheck, &deck, QStringLiteral("QC HideUnlikely"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_autoScreenSpecsCheck, &deck, QStringLiteral("QC AutoScreenSpecs"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_screenSpecsBtn, &deck, QStringLiteral("QC ScreenSpecsBtn"), clipErr))
+            return fail(clipErr);
+        deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_settings_screen.png"));
+
+        // 3. Toggle Hide Unlikely Playable ON -> switch back to Library -> capture DP-1 filtered view!
+        deck.m_hideUnlikelyCheck->setChecked(true);
+        pumpEvents(150);
+        deck.setActiveTab(SteamDeckWindow::TabLibrary);
+        pumpEvents(250);
+        if (deck.m_gameModel->rowForGameId(QStringLiteral("steam_1623730")) >= 0)
+            return fail(QStringLiteral("Palworld still visible when Hide Unlikely Playable is enabled!"));
+        // Scroll so Verified/Playable installed titles + Untested titles (e.g. Sword of Convallaria / Bloons TD 6) are visible
+        deck.m_gameView->scrollTo(deck.m_gameModel->index(std::min(deck.m_gameModel->rowCount() - 1, 2), 0),
+                                  QAbstractItemView::PositionAtTop);
+        pumpEvents(250);
+        deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_hide_unlikely.png"));
+
+        std::printf("DUOSTEAM_LIVE_QC_PASS: saved 4 screenshots in %s\n", qPrintable(shotDir));
+        return 0;
+    }
 };
 
 } // namespace duosteam
@@ -1590,11 +1971,20 @@ int main(int argc, char *argv[]) {
     QCommandLineOption shotOpt(QStringLiteral("shot-dir"), QStringLiteral("Screenshot output directory"), QStringLiteral("dir"));
     QCommandLineOption liveQrOpt(QStringLiteral("live-qr-shot-dir"), QStringLiteral("Real live Steam QR screenshot directory"), QStringLiteral("dir"));
     QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Force single screen"));
+    QCommandLineOption qcDbOpt(QStringLiteral("qc-real-db"), QStringLiteral("Run live real-store visual QC on copied DB"), QStringLiteral("path"));
+    QCommandLineOption qcArtOpt(QStringLiteral("qc-art-dir"), QStringLiteral("Optional art cache directory to copy for live QC"), QStringLiteral("dir"));
     parser.addOption(httpOpt);
     parser.addOption(shotOpt);
     parser.addOption(liveQrOpt);
     parser.addOption(singleOpt);
+    parser.addOption(qcDbOpt);
+    parser.addOption(qcArtOpt);
     parser.process(app);
+
+    if (parser.isSet(qcDbOpt)) {
+        return duosteam::DuoSteamSelfTest::runLiveRealDbQc(
+            parser.value(qcDbOpt), parser.value(qcArtOpt), parser.value(shotOpt), parser.value(httpOpt));
+    }
 
     return duosteam::DuoSteamSelfTest::run(parser.value(httpOpt), parser.value(shotOpt),
                                            parser.isSet(singleOpt), parser.value(liveQrOpt));
