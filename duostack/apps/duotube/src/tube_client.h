@@ -20,6 +20,7 @@ namespace duotube {
 
 class TubeClient : public QObject {
     Q_OBJECT
+    friend class DuoTubeSelfTest;
 public:
     explicit TubeClient(QObject *parent = nullptr);
     ~TubeClient() override;
@@ -29,6 +30,13 @@ public:
     static bool isYtDlpAvailable();
     static QString locateBackendWorkerScript();
     static QStringList availableHomeTopics();
+    static int scoreAudioCandidate(const QJsonObject &ao, const QString &mimeOrType, int bitrate);
+    static int scoreVideoCandidate(const QString &codec,
+                                   int height,
+                                   double fps,
+                                   int maxHeight,
+                                   bool allow1080p60,
+                                   bool preferHardwareVp9);
 
     void probeServer(const QString &rawUrl);
     void cancelPendingProbe();

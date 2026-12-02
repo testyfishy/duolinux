@@ -297,35 +297,79 @@ class WorkerEngine:
         audio_only = bool(req.get("audioOnly", False))
         max_h = int(req.get("maxVideoHeight") or 1080)
         allow_1080p60 = bool(req.get("allow1080p60", False))
+        use_hw_sink = bool(req.get("useHardwareSink", True))
         pot_url = str(req.get("poTokenServer") or "").strip()
         cookies = str(req.get("cookiesFile") or "").strip()
         ladder = req.get("playerClients")
         if not isinstance(ladder, list) or not ladder:
             ladder = list(DEFAULT_CLIENT_LADDER)
 
+        # Rec #2/#3: Always prefer native 48 kHz Opus (itag 251) over 44.1 kHz AAC (itag 140)
+        # to match SM6125 LPASS / AW88166 48 kHz hardware with zero PipeWire resampling.
+        audio_sel = (
+            "bestaudio[acodec^=opus][asr=48000][protocol^=http]/"
+            "bestaudio[acodec^=opus][protocol^=http]/"
+            "bestaudio[acodec^=mp4a][protocol^=http]/"
+            "bestaudio[ext=m4a][protocol^=http]/"
+            "bestaudio[protocol^=http]/bestaudio"
+        )
+
         if audio_only:
-            fmt = "bestaudio[acodec^=mp4a][protocol^=http]/bestaudio[ext=m4a]/bestaudio/best"
+            fmt = f"{audio_sel}/best"
         elif max_h >= 1080 and not allow_1080p60:
-            # Smart 1080p Auto: H.264 1080p30 or 720p60 (Qualcomm Venus AR50 sweet spot)
-            # Note: require height>720 on the fps<=32 tier so 60fps uploads select 720p60 instead of downgrading to 480p30!
-            fmt = (
-                "bestvideo[vcodec^=avc1][height>720][height<=1080][fps<=32][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-                "bestvideo[vcodec^=avc1][height<=720][fps<=62][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-                "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-                "bestvideo[height<=720][vcodec!*=av01][protocol^=http]+bestaudio[protocol^=http]/"
-                "best[ext=mp4][height<=720]/best"
-            )
+            # Smart 1080p Auto: Venus AR50 hardware sweet spot (<=1080p30 or <=720p60)
+            # When duotube-sink is active, unlock hardware VP9 (v4l2vp9dec) alongside H.264 while deprioritizing AV1.
+            if use_hw_sink:
+                video_sel = (
+                    "bestvideo[vcodec^=vp9][height>720][height<=1080][fps<=32][protocol^=http]/"
+                    "bestvideo[vcodec^=vp09][height>720][height<=1080][fps<=32][protocol^=http]/"
+                    "bestvideo[vcodec^=avc1][height>720][height<=1080][fps<=32][protocol^=http]/"
+                    "bestvideo[vcodec^=vp9][height<=720][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=vp09][height<=720][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=avc1][height<=720][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=vp9][height<=1080][protocol^=http]/"
+                    "bestvideo[vcodec^=vp09][height<=1080][protocol^=http]/"
+                    "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]/"
+                    "bestvideo[height<=720][vcodec!*=av01][protocol^=http]"
+                )
+            else:
+                video_sel = (
+                    "bestvideo[vcodec^=avc1][height>720][height<=1080][fps<=32][protocol^=http]/"
+                    "bestvideo[vcodec^=avc1][height<=720][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]/"
+                    "bestvideo[height<=720][vcodec!*=av01][protocol^=http]"
+                )
+            fmt = f"({video_sel})+({audio_sel})/best[ext=mp4][height<=720]/best"
         elif max_h >= 1080 and allow_1080p60:
-            fmt = (
-                "bestvideo[vcodec^=avc1][height<=1080][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-                "bestvideo[vcodec^=avc1][height<=1080]+bestaudio/best[ext=mp4][height<=1080]/best"
-            )
+            if use_hw_sink:
+                video_sel = (
+                    "bestvideo[vcodec^=vp9][height<=1080][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=vp09][height<=1080][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=avc1][height<=1080][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=vp9][height<=1080]/"
+                    "bestvideo[vcodec^=avc1][height<=1080]"
+                )
+            else:
+                video_sel = (
+                    "bestvideo[vcodec^=avc1][height<=1080][fps<=62][protocol^=http]/"
+                    "bestvideo[vcodec^=avc1][height<=1080]"
+                )
+            fmt = f"({video_sel})+({audio_sel})/best[ext=mp4][height<=1080]/best"
         else:
-            fmt = (
-                f"bestvideo[vcodec^=avc1][height<={max_h}][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-                f"bestvideo[vcodec^=avc1][height<={max_h}]+bestaudio/"
-                f"best[ext=mp4][height<={max_h}]/best"
-            )
+            if use_hw_sink:
+                video_sel = (
+                    f"bestvideo[vcodec^=vp9][height<={max_h}][fps<=62][protocol^=http]/"
+                    f"bestvideo[vcodec^=vp09][height<={max_h}][fps<=62][protocol^=http]/"
+                    f"bestvideo[vcodec^=avc1][height<={max_h}][fps<=62][protocol^=http]/"
+                    f"bestvideo[vcodec^=vp9][height<={max_h}]/"
+                    f"bestvideo[vcodec^=avc1][height<={max_h}]"
+                )
+            else:
+                video_sel = (
+                    f"bestvideo[vcodec^=avc1][height<={max_h}][fps<=62][protocol^=http]/"
+                    f"bestvideo[vcodec^=avc1][height<={max_h}]"
+                )
+            fmt = f"({video_sel})+({audio_sel})/best[ext=mp4][height<={max_h}]/best"
 
         watch_url = video_id if "://" in video_id else f"https://www.youtube.com/watch?v={video_id}"
         last_err = "No playable stream extracted"
@@ -354,19 +398,23 @@ class WorkerEngine:
             separate_audio_url = ""
             headers_map: dict[str, Any] = {}
             chosen_fmt: dict[str, Any] = info
+            chosen_audio: dict[str, Any] = info
 
             req_formats = info.get("requested_formats")
             req_downloads = info.get("requested_downloads")
             if isinstance(req_formats, list) and req_formats:
                 first = req_formats[0] if isinstance(req_formats[0], dict) else {}
                 chosen_fmt = first
+                chosen_audio = first
                 primary_url = str(first.get("url") or "")
                 headers_map = first.get("http_headers") or info.get("http_headers") or {}
                 if not audio_only and len(req_formats) >= 2 and isinstance(req_formats[1], dict):
+                    chosen_audio = req_formats[1]
                     separate_audio_url = str(req_formats[1].get("url") or "")
             elif isinstance(req_downloads, list) and req_downloads:
                 first = req_downloads[0] if isinstance(req_downloads[0], dict) else {}
                 chosen_fmt = first
+                chosen_audio = first
                 primary_url = str(first.get("url") or "")
                 headers_map = first.get("http_headers") or info.get("http_headers") or {}
             else:
@@ -396,6 +444,8 @@ class WorkerEngine:
                 "videoHeight": int(chosen_fmt.get("height") or info.get("height") or 0),
                 "videoFps": float(chosen_fmt.get("fps") or info.get("fps") or 0.0),
                 "videoCodec": str(chosen_fmt.get("vcodec") or info.get("vcodec") or ""),
+                "audioCodec": str(chosen_audio.get("acodec") or info.get("acodec") or ""),
+                "audioSampleRate": int(chosen_audio.get("asr") or info.get("asr") or 0),
                 "title": str(info.get("title") or ""),
                 "artist": str(info.get("channel") or info.get("uploader") or ""),
                 "channelId": str(info.get("channel_id") or ""),

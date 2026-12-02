@@ -180,6 +180,8 @@ TubeConfig TubeConfigStore::loadConfig() {
     if (savedVersion < 2 && cfg.maxVideoHeight == 720)
         cfg.maxVideoHeight = 1080; // v2 smart 1080p Auto (1080p30 / 720p60 H.264)
     cfg.allow1080p60 = obj.value(QStringLiteral("allow1080p60")).toBool(cfg.allow1080p60);
+    cfg.useHardwareSink = obj.value(QStringLiteral("useHardwareSink")).toBool(cfg.useHardwareSink);
+    cfg.freezeDeckWhenIdle = obj.value(QStringLiteral("freezeDeckWhenIdle")).toBool(cfg.freezeDeckWhenIdle);
     cfg.musicOnlyMode = obj.value(QStringLiteral("musicOnlyMode")).toBool(cfg.musicOnlyMode);
     cfg.sponsorBlockEnabled = obj.value(QStringLiteral("sponsorBlockEnabled")).toBool(cfg.sponsorBlockEnabled);
     cfg.sponsorBlockSkipExtras = obj.value(QStringLiteral("sponsorBlockSkipExtras")).toBool(cfg.sponsorBlockSkipExtras);
@@ -230,6 +232,8 @@ bool TubeConfigStore::saveConfig(const TubeConfig &cfg) {
     obj.insert(QStringLiteral("volume"), std::clamp(cfg.volume, 0, 100));
     obj.insert(QStringLiteral("maxVideoHeight"), clampMaxHeight(cfg.maxVideoHeight));
     obj.insert(QStringLiteral("allow1080p60"), cfg.allow1080p60);
+    obj.insert(QStringLiteral("useHardwareSink"), cfg.useHardwareSink);
+    obj.insert(QStringLiteral("freezeDeckWhenIdle"), cfg.freezeDeckWhenIdle);
     obj.insert(QStringLiteral("musicOnlyMode"), cfg.musicOnlyMode);
     obj.insert(QStringLiteral("sponsorBlockEnabled"), cfg.sponsorBlockEnabled);
     obj.insert(QStringLiteral("sponsorBlockSkipExtras"), cfg.sponsorBlockSkipExtras);

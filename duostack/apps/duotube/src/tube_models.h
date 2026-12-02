@@ -133,6 +133,8 @@ struct ResolvedPlayback {
     int videoHeight = 0;
     double videoFps = 0.0;
     QString videoCodec;
+    QString audioCodec;
+    int audioSampleRate = 0;
     QString providerTag;
     QVector<TubeChapter> chapters;
     QVector<TubeTrack> related;
@@ -191,8 +193,10 @@ struct TubeConfig {
 
     // Playback & ergonomics
     int volume = 90;
-    int maxVideoHeight = 1080; // 360 | 480 | 720 | 1080 (1080 prefers 1080p30 / 720p60 H.264 unless allow1080p60)
+    int maxVideoHeight = 1080; // 360 | 480 | 720 | 1080 (1080 prefers 1080p30 / 720p60 VP9/H.264 unless allow1080p60)
     bool allow1080p60 = false;
+    bool useHardwareSink = true;    // Rec #4: Split-process zero-copy Venus DMABUF sink (duotube-sink)
+    bool freezeDeckWhenIdle = true; // Rec #3: Touch-gated DP-1 zero-commit freeze after 3 s idle
     bool musicOnlyMode = false;
     bool sponsorBlockEnabled = true;
     bool sponsorBlockSkipExtras = true;

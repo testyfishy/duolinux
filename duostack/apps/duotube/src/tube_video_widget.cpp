@@ -37,6 +37,8 @@ public:
         setFormat(fmt);
     }
 
+    void detachOwner() { m_owner = nullptr; }
+
 protected:
     void initializeGL() override {
         if (m_owner)
@@ -110,19 +112,52 @@ TubeVideoWidget::TubeVideoWidget(QWidget *parent) : QWidget(parent) {
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
-
-    m_glWindow = new TubeVideoWindow(this);
-    m_container = QWidget::createWindowContainer(m_glWindow, this);
-    m_container->setFocusPolicy(Qt::NoFocus);
-    lay->addWidget(m_container);
+    // QOpenGLWindow + 10.5 MB AR30 framebuffer are created lazily in ensureSurfaceResources()
+    // only when libmpv video fallback is actually used, and torn down in releaseSurfaceResources()
+    // when duotube-sink owns DSI-1!
 }
 
 TubeVideoWidget::~TubeVideoWidget() {
+    releaseSurfaceResources();
+}
+
+void TubeVideoWidget::ensureSurfaceResources() {
+    if (m_glWindow && m_container)
+        return;
+    m_glWindow = new TubeVideoWindow(this);
+    m_container = QWidget::createWindowContainer(m_glWindow, this);
+    m_container->setFocusPolicy(Qt::NoFocus);
+    if (layout())
+        layout()->addWidget(m_container);
+    m_container->show();
+}
+
+void TubeVideoWidget::releaseSurfaceResources() {
+    ++m_loadGen;
+    m_stopped = true;
+    m_hasPendingLoad = false;
+    m_pendingVideoUrl.clear();
+    m_pendingAudioUrl.clear();
+    m_pendingAudioGen = 0;
+
     destroyRenderContext();
     if (m_mpv && m_api) {
         m_api->set_wakeup_callback(m_mpv, nullptr, nullptr);
         m_api->terminate_destroy(m_mpv);
         m_mpv = nullptr;
+    }
+    if (m_glWindow)
+        m_glWindow->detachOwner();
+    if (m_container) {
+        if (layout())
+            layout()->removeWidget(m_container);
+        m_container->hide();
+        delete m_container.data();
+        m_container.clear();
+        m_glWindow.clear();
+    } else if (m_glWindow) {
+        delete m_glWindow.data();
+        m_glWindow.clear();
     }
 }
 
@@ -351,6 +386,7 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
                                 const QString &hintCodec) {
     if (videoUrl.isEmpty())
         return;
+    ensureSurfaceResources();
     if (!ensureMpvInitialized()) {
         Q_EMIT playbackError(QStringLiteral("libmpv video backend unavailable"));
         return;

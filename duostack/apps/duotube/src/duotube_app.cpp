@@ -9,6 +9,7 @@
 #include "duo_ui.h"
 #include "tube_client.h"
 #include "tube_config.h"
+#include "tube_sink_client.h"
 #include "tube_video_widget.h"
 
 #include <QApplication>
@@ -16,8 +17,10 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QEvent>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGridLayout>
@@ -25,6 +28,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProgressBar>
@@ -32,6 +36,7 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStackedWidget>
@@ -39,9 +44,14 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
+
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 namespace duotube {
 
@@ -1184,8 +1194,38 @@ void TubeStageWindow::showLibraryStage() {
         m_rootStack->setCurrentIndex(0);
 }
 
+void TubeStageWindow::enterHardwareSinkMode() {
+    hideScrubPreview();
+    hideNextUpCountdown();
+    if (m_videoWidget)
+        m_videoWidget->releaseSurfaceResources();
+    m_hardwareSinkActive = true;
+    hide();
+}
+
+void TubeStageWindow::exitHardwareSinkMode(bool dualScreen) {
+    const bool wasSink = m_hardwareSinkActive;
+    m_hardwareSinkActive = false;
+    showLibraryStage();
+    if (wasSink || !isVisible()) {
+        if (dualScreen) {
+            const auto assign = duoshared::DuoScreenRouter::detectScreens();
+            if (assign.topScreen) {
+                winId();
+                if (auto *wh = windowHandle())
+                    wh->setScreen(assign.topScreen);
+                setGeometry(assign.topScreen->geometry());
+            }
+            showFullScreen();
+        } else {
+            show();
+        }
+        raise();
+    }
+}
+
 bool TubeStageWindow::isShowingVideo() const {
-    return m_rootStack && m_rootStack->currentIndex() == 2;
+    return m_hardwareSinkActive || (m_rootStack && m_rootStack->currentIndex() == 2);
 }
 
 void TubeStageWindow::setSwipeGesturesEnabled(bool enabled) {
@@ -1626,11 +1666,45 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
         m_video->setVolume(m_cfg.volume);
         m_video->setHwdec(m_cfg.hwdecMode);
     }
+    m_sink = new TubeSinkClient(this);
+
+#ifdef __linux__
+    CPU_ZERO(&m_savedCpuSet);
+    if (::sched_getaffinity(0, sizeof(m_savedCpuSet), &m_savedCpuSet) == 0)
+        m_hasSavedCpuSet = true;
+#endif
 
     buildUi();
     syncSettingsUiFromConfig();
     applyTheme(duoshared::parseThemeMode(m_cfg.themeMode));
     updateModeUiState();
+
+    if (qApp) {
+        qApp->installEventFilter(this);
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this]() {
+            if (m_sink)
+                m_sink->shutdown();
+            setLittleCoreAffinity(false);
+        });
+    }
+
+    m_deckIdleFreezeTimer = new QTimer(this);
+    m_deckIdleFreezeTimer->setSingleShot(true);
+    m_deckIdleFreezeTimer->setInterval(m_idleFreezeTimeoutMs);
+    connect(m_deckIdleFreezeTimer, &QTimer::timeout, this, &TubeDeckWindow::enterDeckFrozenState);
+
+    m_sponsorWakeTimer = new QTimer(this);
+    m_sponsorWakeTimer->setSingleShot(true);
+    connect(m_sponsorWakeTimer, &QTimer::timeout, this, [this]() {
+        if (!m_mediaLoaded || !m_cfg.sponsorBlockEnabled)
+            return;
+        if (m_usingHardwareSink && m_sink && m_deckFrozen) {
+            // Wake sink briefly to receive exact STATE and skip the SponsorBlock segment, then re-freeze
+            exitDeckFrozenState();
+            scheduleDeckIdleFreeze();
+        }
+        checkSponsorSegmentsAt(m_playingVideo, activePosition());
+    });
 
     m_oskWatcher = new duoshared::DuoOskWatcher(this);
     m_oskWatcher->attachBottomWindow(this);
@@ -1712,6 +1786,37 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
         connect(m_audio, &duoshared::DuoMpvAudio::playbackError, this, [this](const QString &msg) {
             if (!m_playingVideo)
                 m_statusLabel->setText(QStringLiteral("Audio error: %1").arg(msg));
+        });
+    }
+
+    if (m_sink) {
+        connect(m_sink, &TubeSinkClient::positionChanged, this, [this](double sec) {
+            if (m_usingHardwareSink)
+                onPlaybackPositionTick(true, sec);
+        });
+        connect(m_sink, &TubeSinkClient::durationChanged, this, [this](double dur) {
+            if (m_usingHardwareSink)
+                onPlaybackDurationTick(true, dur);
+        });
+        connect(m_sink, &TubeSinkClient::pauseChanged, this, [this](bool paused) {
+            if (m_usingHardwareSink)
+                onPlaybackPauseTick(true, paused);
+        });
+        connect(m_sink, &TubeSinkClient::telemetryChanged, this, [this]() {
+            if (m_usingHardwareSink)
+                updateVideoTelemetryLabel();
+        });
+        connect(m_sink, &TubeSinkClient::playbackEnded, this, [this]() {
+            if (m_usingHardwareSink)
+                onPlaybackEndTick(true);
+        });
+        connect(m_sink, &TubeSinkClient::playbackError, this, [this](const QString &code, const QString &msg) {
+            if (m_usingHardwareSink && code != QLatin1String("UNSUPPORTED_CODEC") && code != QLatin1String("LOAD_FAILED"))
+                m_statusLabel->setText(QStringLiteral("Sink error: %1").arg(msg));
+        });
+        connect(m_sink, &TubeSinkClient::fallbackRequired, this, [this](const QString &reason) {
+            if (m_usingHardwareSink)
+                fallbackFromHardwareSinkToMpv(reason);
         });
     }
 
@@ -1797,11 +1902,7 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
             if (m_queue.isEmpty()) {
                 cancelNextUpCountdown();
                 m_queueIdx = -1;
-                m_mediaLoaded = false;
-                if (m_video) m_video->stop();
-                if (m_audio) m_audio->stop();
-                if (m_stage) m_stage->showLibraryStage();
-                m_playingVideo = false;
+                stopPlayback();
             } else if (removedActive) {
                 cancelNextUpCountdown();
                 m_queueIdx = std::clamp(idx, 0, static_cast<int>(m_queue.size()) - 1);
@@ -1817,14 +1918,9 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
             cancelNextUpCountdown();
             m_queue.clear();
             m_queueIdx = -1;
-            m_mediaLoaded = false;
-            if (m_video) m_video->stop();
-            if (m_audio) m_audio->stop();
-            m_playingVideo = false;
-            if (m_stage) {
-                m_stage->showLibraryStage();
+            stopPlayback();
+            if (m_stage)
                 m_stage->setQueue({}, -1);
-            }
             TubeConfigStore::saveQueue({}, 0);
             m_titleLabel->setText(QStringLiteral("Ready"));
             m_artistLabel->setText(QStringLiteral("Queue cleared"));
@@ -1988,12 +2084,67 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
     }
 }
 
+TubeDeckWindow::~TubeDeckWindow() {
+    if (qApp)
+        qApp->removeEventFilter(this);
+    if (m_deckIdleFreezeTimer)
+        m_deckIdleFreezeTimer->stop();
+    if (m_sponsorWakeTimer)
+        m_sponsorWakeTimer->stop();
+    if (m_sink)
+        m_sink->shutdown();
+    setLittleCoreAffinity(false);
+}
+
+void TubeDeckWindow::setIdleFreezeTimeoutMs(int ms) {
+    m_idleFreezeTimeoutMs = std::max(50, ms);
+    if (m_deckIdleFreezeTimer)
+        m_deckIdleFreezeTimer->setInterval(m_idleFreezeTimeoutMs);
+}
+
+bool TubeDeckWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (event) {
+        bool userEvent = false;
+        switch (event->type()) {
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::Wheel:
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+            userEvent = true;
+            break;
+        case QEvent::MouseMove: {
+            auto *me = static_cast<QMouseEvent *>(event);
+            userEvent = (me->buttons() != Qt::NoButton);
+            break;
+        }
+        default:
+            break;
+        }
+        if (userEvent) {
+            if (auto *w = qobject_cast<QWidget *>(watched)) {
+                if (w == this || isAncestorOf(w))
+                    noteUserDeckInteraction();
+            } else if (watched == windowHandle()) {
+                noteUserDeckInteraction();
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void TubeDeckWindow::closeEvent(QCloseEvent *event) {
     if (m_stage && m_stage->isDeckDocked())
         m_stage->undockInteractiveDeck(m_outerLayout, this);
     if (m_dimOverlay)
         m_dimOverlay->restoreBacklightIfDimmed();
     stopPlayback();
+    if (m_sink)
+        m_sink->shutdown();
+    setLittleCoreAffinity(false);
     Q_EMIT windowClosing();
     QWidget::closeEvent(event);
 }
@@ -2024,7 +2175,11 @@ void TubeDeckWindow::buildUi() {
     m_dimOverlay->setHoldToUnlock(m_cfg.dimHoldToUnlock);
     m_dimOverlay->setDimBottomBacklight(m_cfg.dimBottomBacklight);
     m_dimOverlay->hide();
-    connect(m_dimOverlay, &duoshared::CinemaDimOverlay::wakeRequested, m_dimOverlay, &QWidget::hide);
+    connect(m_dimOverlay, &duoshared::CinemaDimOverlay::wakeRequested, this, [this]() {
+        if (m_dimOverlay)
+            m_dimOverlay->hide();
+        scheduleDeckIdleFreeze();
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2050,6 +2205,8 @@ QWidget *TubeDeckWindow::createPlayerPage() {
         const QString q = m_searchEdit->text().trimmed();
         if (q.isEmpty() || !m_client)
             return;
+        if (m_usingHardwareSink)
+            stopHardwareSinkAndRestoreStage();
         if (m_loadingBar) m_loadingBar->show();
         const bool chanMode = m_stage && m_stage->isSearchModeChannels();
         if (m_stage) {
@@ -2083,6 +2240,11 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     connect(m_stageToggleBtn, &QPushButton::clicked, this, [this]() {
         if (!m_stage || m_stage->isDeckDocked())
             return;
+        if (m_usingHardwareSink && m_sinkVideoVisible) {
+            // Rec #4: Cleanly STOP duotube-sink and instantaneously re-show TubeStageWindow on DSI-1
+            stopHardwareSinkAndRestoreStage();
+            return;
+        }
         if (m_stage->isShowingVideo()) {
             m_stage->showLibraryStage();
             m_stageToggleBtn->setText(QStringLiteral("Video"));
@@ -2178,6 +2340,8 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_queueQuickBtn = new QPushButton(QStringLiteral("Queue"), playerCard);
     m_queueQuickBtn->setMinimumHeight(36);
     connect(m_queueQuickBtn, &QPushButton::clicked, this, [this]() {
+        if (m_usingHardwareSink)
+            stopHardwareSinkAndRestoreStage();
         if (m_stage) {
             m_stage->showLibraryStage();
             m_stage->switchTab(TubeStageWindow::TabQueue);
@@ -2188,6 +2352,8 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_relatedQuickBtn = new QPushButton(QStringLiteral("Related"), playerCard);
     m_relatedQuickBtn->setMinimumHeight(36);
     connect(m_relatedQuickBtn, &QPushButton::clicked, this, [this]() {
+        if (m_usingHardwareSink)
+            stopHardwareSinkAndRestoreStage();
         if (m_stage) {
             m_stage->showRelatedInSearchTab();
             updateModeUiState();
@@ -2228,6 +2394,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
         m_userScrubbing = false;
         if (m_stage) m_stage->hideScrubPreview();
         seekActive(static_cast<double>(m_seekSlider->value()));
+        scheduleDeckIdleFreeze();
     });
     seekRow->addWidget(m_posLabel);
     seekRow->addWidget(m_seekSlider, 1);
@@ -2320,6 +2487,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_dimBtn = new QPushButton(QStringLiteral("🌙 Dim"), page);
     m_dimBtn->setMinimumHeight(40);
     connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
+        exitDeckFrozenState();
         updateDimDetails();
         m_dimOverlay->setGeometry(rect());
         m_dimOverlay->show();
@@ -2375,9 +2543,17 @@ QWidget *TubeDeckWindow::createPlayerPage() {
                                   ? m_queue.at(m_queueIdx).displayTitle()
                                   : QString();
         if (duoshared::enterBackgroundAudioPlay(QStringLiteral("DuoTube"), title, m_stage, this, true)) {
-            if (!m_cfg.musicOnlyMode && m_mediaLoaded)
-                onToggleMusicOnly(true);
-            syncPowerFlags();
+            if (m_usingHardwareSink && m_sink && m_mediaLoaded) {
+                // Tear down DSI-1 surface via VIDEO_ENABLE false while duotube-sink keeps playing LITTLE-core 48 kHz Opus!
+                m_sinkVideoVisible = false;
+                m_sink->setVideoEnabled(false);
+                updateVideoTelemetryLabel();
+                syncPowerFlags();
+            } else {
+                if (!m_cfg.musicOnlyMode && m_mediaLoaded)
+                    onToggleMusicOnly(true);
+                syncPowerFlags();
+            }
         }
     });
 
@@ -2610,6 +2786,41 @@ QWidget *TubeDeckWindow::createSettingsHubPage() {
     hwRow->addWidget(m_cfgHwdecCombo, 1);
     p1->addLayout(hwRow);
 
+    m_cfgHardwareSinkCheck = new QCheckBox(
+        QStringLiteral("Ultra-Low-Power Hardware Sink (Zero-Copy Venus)"), sa1);
+    connect(m_cfgHardwareSinkCheck, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_cfg.useHardwareSink == on)
+            return;
+        m_cfg.useHardwareSink = on;
+        TubeConfigStore::saveConfig(m_cfg);
+        if (m_client) m_client->setConfig(m_cfg);
+        if (!m_cfg.musicOnlyMode && m_mediaLoaded && m_queueIdx >= 0 && m_queueIdx < m_queue.size()) {
+            playTrack(m_queue.at(m_queueIdx), activePosition(), activeIsPaused());
+        } else if (!on && m_usingHardwareSink) {
+            stopHardwareSinkAndRestoreStage();
+        }
+        updateVideoTelemetryLabel();
+    });
+
+    m_cfgFreezeDeckCheck = new QCheckBox(
+        QStringLiteral("Freeze Bottom Deck When Idle (Zero Wakeups)"), sa1);
+    connect(m_cfgFreezeDeckCheck, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_cfg.freezeDeckWhenIdle == on)
+            return;
+        m_cfg.freezeDeckWhenIdle = on;
+        TubeConfigStore::saveConfig(m_cfg);
+        if (!on) {
+            exitDeckFrozenState();
+        } else {
+            scheduleDeckIdleFreeze();
+        }
+    });
+
+    m_cfgSinkTelemetryLbl = new QLabel(
+        m_sink ? m_sink->detailedTelemetrySummary() : QStringLiteral("Hardware Sink ready"), sa1);
+    m_cfgSinkTelemetryLbl->setObjectName(QStringLiteral("SecondaryText"));
+    m_cfgSinkTelemetryLbl->setWordWrap(true);
+
     m_cfgAudioOnlyCheck = new QCheckBox(QStringLiteral("Audio-Only Mode (Music Mode)"), sa1);
     connect(m_cfgAudioOnlyCheck, &QCheckBox::toggled, this, &TubeDeckWindow::onToggleMusicOnly);
 
@@ -2661,6 +2872,9 @@ QWidget *TubeDeckWindow::createSettingsHubPage() {
     regRow->addWidget(m_cfgRegionEdit);
     regRow->addStretch(1);
 
+    p1->addWidget(m_cfgHardwareSinkCheck);
+    p1->addWidget(m_cfgFreezeDeckCheck);
+    p1->addWidget(m_cfgSinkTelemetryLbl);
     p1->addWidget(m_cfgAudioOnlyCheck);
     p1->addWidget(m_cfgSponsorBlockCheck);
     p1->addWidget(m_cfgSponsorExtrasCheck);
@@ -2902,7 +3116,7 @@ QWidget *TubeDeckWindow::createSettingsHubPage() {
     // ---------------- Pane 5: About ----------------
     QVBoxLayout *p5 = nullptr;
     QScrollArea *sa5 = makeScrollPane(p5);
-    auto *aboutTitle = new QLabel(QStringLiteral("DuoTube v2 (%1)").arg(QStringLiteral(DUOTUBE_VERSION)), sa5);
+    auto *aboutTitle = new QLabel(QStringLiteral("DuoTube v3 (%1)").arg(QStringLiteral(DUOTUBE_VERSION)), sa5);
     aboutTitle->setObjectName(QStringLiteral("PageTitle"));
     aboutTitle->setTextFormat(Qt::PlainText);
 
@@ -2919,11 +3133,11 @@ QWidget *TubeDeckWindow::createSettingsHubPage() {
     auto *techGrid = new QGridLayout();
     techGrid->setSpacing(6);
     const QList<QPair<QString, QString>> rows = {
-        {QStringLiteral("Runtime"), QStringLiteral("Native Qt6 / C++20 (Zero-Electron)")},
-        {QStringLiteral("Video Pipeline"), QStringLiteral("libmpv2 OpenGL ES 3.0 + Qualcomm Venus AR50 HW Decode")},
-        {QStringLiteral("Auto-HWDec Guard"), QStringLiteral("H.264 1080p30 / 720p60 HW, automatic SW guard above 65M px/s")},
+        {QStringLiteral("Runtime"), QStringLiteral("Native Qt6 / C++20 UI + Headless Zero-Copy duotube-sink")},
+        {QStringLiteral("Video Pipeline"), QStringLiteral("Zero-Copy Venus DMABUF (VP9/H.264) + libmpv2 OpenGLES Fallback")},
+        {QStringLiteral("Power Architecture"), QStringLiteral("UI-Freezer Top Teardown, 3s DP-1 Idle Freeze, LITTLE-Core Pinning")},
+        {QStringLiteral("Audio Pipeline"), QStringLiteral("Native 48 kHz Opus (itag 251) zero-resample + 2048-frame quantum")},
         {QStringLiteral("Upstream Engine"), QStringLiteral("Native InnerTube JSON + Parallel Atom/RSS + Hot-Updatable yt-dlp")},
-        {QStringLiteral("Playback Features"), QStringLiteral("SponsorBlock Auto-Skip, Chapters, Subscriptions, Favorite Channels")},
         {QStringLiteral("Dual-Screen UX"), QStringLiteral("DSI-1 Multi-View Browser + Video Stage, DP-1 Mini Player + Cinema Dim")},
     };
     for (int i = 0; i < rows.size(); ++i) {
@@ -2980,6 +3194,17 @@ void TubeDeckWindow::syncSettingsUiFromConfig() {
     if (m_cfgHwdecCombo) {
         QSignalBlocker b(m_cfgHwdecCombo);
         m_cfgHwdecCombo->setCurrentIndex(hwdecComboIndex(m_cfg.hwdecMode));
+    }
+    if (m_cfgHardwareSinkCheck) {
+        QSignalBlocker b(m_cfgHardwareSinkCheck);
+        m_cfgHardwareSinkCheck->setChecked(m_cfg.useHardwareSink);
+    }
+    if (m_cfgFreezeDeckCheck) {
+        QSignalBlocker b(m_cfgFreezeDeckCheck);
+        m_cfgFreezeDeckCheck->setChecked(m_cfg.freezeDeckWhenIdle);
+    }
+    if (m_cfgSinkTelemetryLbl && m_sink) {
+        m_cfgSinkTelemetryLbl->setText(m_sink->detailedTelemetrySummary());
     }
     if (m_cfgAudioOnlyCheck) {
         QSignalBlocker b(m_cfgAudioOnlyCheck);
@@ -3061,6 +3286,7 @@ void TubeDeckWindow::syncSettingsUiFromConfig() {
 }
 
 void TubeDeckWindow::openSettingsHub(int categoryIndex) {
+    exitDeckFrozenState();
     syncSettingsUiFromConfig();
     const int idx = std::clamp(categoryIndex, 0, static_cast<int>(m_settingsNavBtns.size()) - 1);
     if (idx >= 0 && idx < m_settingsNavBtns.size())
@@ -3078,6 +3304,7 @@ void TubeDeckWindow::closeSettingsHub() {
     if (m_rootStack)
         m_rootStack->setCurrentIndex(0);
     syncOskUiState();
+    scheduleDeckIdleFreeze();
 }
 
 bool TubeDeckWindow::isSettingsOpen() const {
@@ -3125,14 +3352,19 @@ void TubeDeckWindow::cancelNextUpCountdown() {
 
 void TubeDeckWindow::stopPlayback() {
     cancelNextUpCountdown();
+    exitDeckFrozenState();
     m_mediaLoaded = false;
     m_playingVideo = false;
+    m_usingHardwareSink = false;
+    m_sinkVideoVisible = false;
     m_pendingStartSeconds = 0.0;
     m_pendingStartPaused = false;
+    setLittleCoreAffinity(false);
     if (m_loadingBar) m_loadingBar->hide();
+    if (m_sink) m_sink->stop();
     if (m_video) m_video->stop();
     if (m_audio) m_audio->stop();
-    if (m_stage) m_stage->showLibraryStage();
+    if (m_stage) m_stage->exitHardwareSinkMode(m_lastDualScreen);
     if (m_dimOverlay && m_dimOverlay->isVisible())
         m_dimOverlay->hide();
     setPlayPauseButtonState(true);
@@ -3144,20 +3376,34 @@ void TubeDeckWindow::stopPlayback() {
     }
     if (m_statusLabel)
         m_statusLabel->setText(QStringLiteral("Stopped"));
+    if (m_cfgSinkTelemetryLbl && m_sink)
+        m_cfgSinkTelemetryLbl->setText(m_sink->detailedTelemetrySummary());
     syncPowerFlags();
     updateModeUiState();
 }
 
 void TubeDeckWindow::updateVideoTelemetryLabel() {
-    if (!m_playingVideo || !m_video || !m_statusLabel)
+    if (m_cfgSinkTelemetryLbl && m_sink)
+        m_cfgSinkTelemetryLbl->setText(m_sink->detailedTelemetrySummary());
+    if (m_deckFrozen)
+        return; // Zero Qt repaints while DP-1 is in Touch-Gated Frozen State!
+    if (!m_playingVideo || !m_statusLabel)
         return;
     if (!m_cfg.showCodecBadge) {
         m_statusLabel->setText(QStringLiteral("Playing Video"));
         return;
     }
-    const QString badge = m_video->telemetryBadge();
-    if (!badge.isEmpty())
-        m_statusLabel->setText(badge);
+    if (m_usingHardwareSink && m_sink) {
+        const QString badge = m_sink->telemetryBadge();
+        if (!badge.isEmpty())
+            m_statusLabel->setText(badge);
+        return;
+    }
+    if (m_video) {
+        const QString badge = m_video->telemetryBadge();
+        if (!badge.isEmpty())
+            m_statusLabel->setText(badge);
+    }
 }
 
 void TubeDeckWindow::updateDimDetails() {
@@ -3165,18 +3411,24 @@ void TubeDeckWindow::updateDimDetails() {
         return;
     const QString title = m_titleLabel ? m_titleLabel->text() : QString();
     const QString artist = m_artistLabel ? m_artistLabel->text() : QString();
-    const QString badge = (m_playingVideo && m_video && !m_video->telemetryBadge().isEmpty())
-                              ? m_video->telemetryBadge()
-                              : (m_playingVideo ? QStringLiteral("Video %1p").arg(m_cfg.maxVideoHeight)
-                                                : QStringLiteral("Audio Only"));
+    QString badge;
+    if (m_usingHardwareSink && m_sink)
+        badge = m_sink->telemetryBadge();
+    else if (m_playingVideo && m_video)
+        badge = m_video->telemetryBadge();
+    if (badge.isEmpty()) {
+        badge = m_playingVideo ? QStringLiteral("Video %1p").arg(m_cfg.maxVideoHeight)
+                               : QStringLiteral("Audio Only");
+    }
     const QString modeStr = QStringLiteral("%1 · %2x").arg(badge).arg(m_playbackSpeed, 0, 'f', 2);
     m_dimOverlay->setMediaDetails(title, artist, modeStr, true);
     m_dimOverlay->updateStatus(activePosition(), activeDuration(), {});
 }
 
 void TubeDeckWindow::syncPowerFlags() {
-    const bool playingAudio = m_cfg.bgLidClosedPlay && m_mediaLoaded && !m_playingVideo && !activeIsPaused();
-    const bool playingVid = m_mediaLoaded && m_playingVideo && !activeIsPaused();
+    const bool sinkAudioOnly = m_usingHardwareSink && m_mediaLoaded && !m_sinkVideoVisible;
+    const bool playingAudio = m_cfg.bgLidClosedPlay && m_mediaLoaded && (!m_playingVideo || sinkAudioOnly) && !activeIsPaused();
+    const bool playingVid = m_mediaLoaded && m_playingVideo && !sinkAudioOnly && !activeIsPaused();
     duoshared::syncAudioKeepAwakePid(playingAudio);
     if (m_screenInhibitor)
         m_screenInhibitor->setInhibited(playingVid, QStringLiteral("DuoTube video playback"));
@@ -3186,7 +3438,7 @@ void TubeDeckWindow::updateModeUiState() {
     if (m_stageToggleBtn) {
         if (m_cfg.musicOnlyMode)
             m_stageToggleBtn->setText(QStringLiteral("Library"));
-        else if (m_stage && m_stage->isShowingVideo())
+        else if ((m_usingHardwareSink && m_sinkVideoVisible) || (m_stage && m_stage->isShowingVideo()))
             m_stageToggleBtn->setText(QStringLiteral("Library"));
         else
             m_stageToggleBtn->setText(m_playingVideo ? QStringLiteral("Video") : QStringLiteral("Library"));
@@ -3199,14 +3451,20 @@ void TubeDeckWindow::updateModeUiState() {
 }
 
 double TubeDeckWindow::activePosition() const {
+    if (m_usingHardwareSink && m_sink)
+        return m_sink->position();
     return (m_playingVideo && m_video) ? m_video->position() : (m_audio ? m_audio->position() : 0.0);
 }
 
 double TubeDeckWindow::activeDuration() const {
+    if (m_usingHardwareSink && m_sink)
+        return m_sink->duration();
     return (m_playingVideo && m_video) ? m_video->duration() : (m_audio ? m_audio->duration() : 0.0);
 }
 
 bool TubeDeckWindow::activeIsPaused() const {
+    if (m_usingHardwareSink && m_sink)
+        return m_sink->isPaused();
     return (m_playingVideo && m_video) ? m_video->isPaused() : (m_audio ? m_audio->isPaused() : false);
 }
 
@@ -3219,20 +3477,26 @@ void TubeDeckWindow::seekActive(double seconds) {
         else
             ++it;
     }
-    if (m_playingVideo && m_video)
+    if (m_usingHardwareSink && m_sink)
+        m_sink->seekAbsolute(target);
+    else if (m_playingVideo && m_video)
         m_video->seekAbsolute(target);
     else if (m_audio)
         m_audio->seekAbsolute(target);
+    scheduleNextSponsorWake();
 }
 
 void TubeDeckWindow::toggleActivePause() {
-    if (m_playingVideo && m_video)
+    if (m_usingHardwareSink && m_sink)
+        m_sink->togglePause();
+    else if (m_playingVideo && m_video)
         m_video->togglePause();
     else if (m_audio)
         m_audio->togglePause();
 }
 
 void TubeDeckWindow::setActiveVolume(int val) {
+    if (m_sink && m_usingHardwareSink) m_sink->setVolume(val);
     if (m_audio) m_audio->setVolume(val);
     if (m_video) m_video->setVolume(val);
 }
@@ -3241,60 +3505,79 @@ void TubeDeckWindow::setActiveSpeed(double speed) {
     m_playbackSpeed = speed;
     if (m_speedBtn)
         m_speedBtn->setText(QStringLiteral("%1x").arg(speed, 0, 'f', speed == 1.0 || speed == 2.0 ? 1 : 2));
+    if (m_sink && m_usingHardwareSink) m_sink->setSpeed(speed);
     if (m_audio) m_audio->setSpeed(speed);
     if (m_video) m_video->setSpeed(speed);
+}
+
+void TubeDeckWindow::checkSponsorSegmentsAt(bool fromVideo, double sec) {
+    if (!m_cfg.sponsorBlockEnabled)
+        return;
+    const double dur = activeDuration();
+    for (int i = 0; i < m_sponsorSegs.size(); ++i) {
+        if (m_skippedSegs.contains(i))
+            continue;
+        const auto &seg = m_sponsorSegs.at(i);
+        if (sec >= seg.startSec && sec < seg.endSec - 0.3) {
+            m_skippedSegs.insert(i);
+            const QString cat = seg.category.isEmpty() ? QStringLiteral("segment") : seg.category;
+            const QString startStr = duoshared::formatDuration(seg.startSec);
+            const QString endStr = duoshared::formatDuration(seg.endSec);
+            if (!m_deckFrozen && m_statusLabel) {
+                m_statusLabel->setText(QStringLiteral("Skipped %1 (%2 → %3)").arg(cat, startStr, endStr));
+                QTimer::singleShot(2800, this, &TubeDeckWindow::updateVideoTelemetryLabel);
+            }
+            if (m_stage && m_playingVideo && !m_usingHardwareSink) {
+                m_stage->showToast(
+                    QStringLiteral("⏭ Skipped %1 (%2 → %3)").arg(cat, startStr, endStr), 2600);
+            }
+            duoshared::DuoHaptics::instance().playTick();
+            if (dur > 0.5 && seg.endSec >= dur - 0.5)
+                onPlaybackEndTick(fromVideo);
+            else
+                seekActive(seg.endSec + 0.05);
+            break;
+        }
+    }
 }
 
 void TubeDeckWindow::onPlaybackPositionTick(bool fromVideo, double sec) {
     if (fromVideo != m_playingVideo)
         return;
-    m_posLabel->setText(duoshared::formatDuration(sec));
-    if (!m_userScrubbing) {
-        QSignalBlocker b(m_seekSlider);
-        m_seekSlider->setValue(static_cast<int>(sec));
-    }
-    if (m_dimOverlay && m_dimOverlay->isVisible())
-        updateDimDetails();
 
-    if (m_cfg.sponsorBlockEnabled) {
-        const double dur = activeDuration();
-        for (int i = 0; i < m_sponsorSegs.size(); ++i) {
-            if (m_skippedSegs.contains(i))
-                continue;
-            const auto &seg = m_sponsorSegs.at(i);
-            if (sec >= seg.startSec && sec < seg.endSec - 0.3) {
-                m_skippedSegs.insert(i);
-                const QString cat = seg.category.isEmpty() ? QStringLiteral("segment") : seg.category;
-                const QString startStr = duoshared::formatDuration(seg.startSec);
-                const QString endStr = duoshared::formatDuration(seg.endSec);
-                m_statusLabel->setText(QStringLiteral("Skipped %1 (%2 → %3)").arg(cat, startStr, endStr));
-                QTimer::singleShot(2800, this, &TubeDeckWindow::updateVideoTelemetryLabel);
-                if (m_stage && m_playingVideo) {
-                    m_stage->showToast(
-                        QStringLiteral("⏭ Skipped %1 (%2 → %3)").arg(cat, startStr, endStr), 2600);
-                }
-                duoshared::DuoHaptics::instance().playTick();
-                if (dur > 0.5 && seg.endSec >= dur - 0.5)
-                    onPlaybackEndTick(fromVideo);
-                else
-                    seekActive(seg.endSec + 0.05);
-                break;
-            }
+    // Rec #3: Touch-Gated DP-1 Zero-Commit Freeze — suppress ALL Qt repaints while frozen!
+    if (!m_deckFrozen) {
+        ++m_positionUiUpdateCount;
+        m_posLabel->setText(duoshared::formatDuration(sec));
+        if (!m_userScrubbing) {
+            QSignalBlocker b(m_seekSlider);
+            m_seekSlider->setValue(static_cast<int>(sec));
         }
+        if (m_dimOverlay && m_dimOverlay->isVisible())
+            updateDimDetails();
     }
+
+    checkSponsorSegmentsAt(fromVideo, sec);
 }
 
 void TubeDeckWindow::onPlaybackDurationTick(bool fromVideo, double dur) {
     if (fromVideo != m_playingVideo)
         return;
-    m_durLabel->setText(duoshared::formatDuration(dur));
-    QSignalBlocker b(m_seekSlider);
-    m_seekSlider->setRange(0, std::max(1, static_cast<int>(dur)));
+    if (!m_deckFrozen) {
+        m_durLabel->setText(duoshared::formatDuration(dur));
+        QSignalBlocker b(m_seekSlider);
+        m_seekSlider->setRange(0, std::max(1, static_cast<int>(dur)));
+    }
 }
 
 void TubeDeckWindow::onPlaybackPauseTick(bool fromVideo, bool paused) {
     if (fromVideo != m_playingVideo)
         return;
+    if (paused) {
+        exitDeckFrozenState();
+    } else {
+        scheduleDeckIdleFreeze();
+    }
     setPlayPauseButtonState(paused);
     syncPowerFlags();
 }
@@ -3302,15 +3585,16 @@ void TubeDeckWindow::onPlaybackPauseTick(bool fromVideo, bool paused) {
 void TubeDeckWindow::onPlaybackEndTick(bool fromVideo) {
     if (fromVideo != m_playingVideo)
         return;
+    exitDeckFrozenState();
     if (m_cfg.repeatOne && m_queueIdx >= 0 && m_queueIdx < m_queue.size()) {
         playTrack(m_queue.at(m_queueIdx));
         return;
     }
-    if (!m_cfg.autoPlayNext) {
+    if (!m_cfg.autoPlayNext || m_queue.size() <= 1) {
         stopPlayback();
         return;
     }
-    if (fromVideo && m_queue.size() > 1 && m_stage && m_stage->isShowingVideo()) {
+    if (fromVideo && !m_usingHardwareSink && m_queue.size() > 1 && m_stage && m_stage->isShowingVideo()) {
         int nextIdx = m_queueIdx;
         if (m_cfg.shuffle) {
             while (nextIdx == m_queueIdx)
@@ -3499,13 +3783,18 @@ void TubeDeckWindow::playTrack(const TubeTrack &track, double startSeconds, bool
 void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, const QString &error) {
     if (m_loadingBar) m_loadingBar->hide();
     if (!ok) {
+        exitDeckFrozenState();
         m_mediaLoaded = false;
+        m_usingHardwareSink = false;
+        m_sinkVideoVisible = false;
         m_pendingStartSeconds = 0.0;
         m_pendingStartPaused = false;
+        setLittleCoreAffinity(false);
+        if (m_sink) m_sink->stop();
         if (m_audio) m_audio->stop();
         if (m_video) m_video->stop();
         m_playingVideo = false;
-        if (m_stage) m_stage->showLibraryStage();
+        if (m_stage) m_stage->exitHardwareSinkMode(m_lastDualScreen);
         setPlayPauseButtonState(true);
         m_statusLabel->setText(QStringLiteral("Stream error: %1").arg(error));
         syncPowerFlags();
@@ -3513,6 +3802,7 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
         return;
     }
 
+    m_lastResolvedPlayback = pb;
     m_lastResolvedWasInnerTube = pb.providerTag.contains(QLatin1String("InnerTube"), Qt::CaseInsensitive);
     m_playStartClock.restart();
 
@@ -3544,12 +3834,83 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
     m_pendingStartSeconds = 0.0;
     m_pendingStartPaused = false;
 
-    if (pb.isVideo && m_video && !m_cfg.musicOnlyMode) {
-        if (m_audio) m_audio->stop();
-        m_playingVideo = true;
-        m_mediaLoaded = true;
-        if (m_stage && (!m_cfg.mirrorOskToTop || !m_oskWatcher || !m_oskWatcher->isKeyboardOpen()))
+    const bool wantHwSink = pb.isVideo && !m_cfg.musicOnlyMode && m_cfg.useHardwareSink &&
+                            m_sink && m_sink->isAvailable() &&
+                            TubeSinkClient::isCodecHardwareSupported(pb.videoCodec);
+    if (wantHwSink) {
+        startHardwareSinkPlayback(pb, startSec, startPaused);
+    } else if (pb.isVideo && m_video && !m_cfg.musicOnlyMode) {
+        startMpvVideoPlayback(pb, startSec, startPaused);
+    } else {
+        startMpvAudioPlayback(pb, startSec, startPaused);
+    }
+
+    if (m_cfg.sponsorBlockEnabled && m_client)
+        m_client->fetchSponsorSegments(pb.track.id);
+}
+
+void TubeDeckWindow::startHardwareSinkPlayback(const ResolvedPlayback &pb, double startSec, bool startPaused) {
+    exitDeckFrozenState();
+    if (m_audio) m_audio->stop();
+    m_usingHardwareSink = true;
+    m_playingVideo = true;
+    m_mediaLoaded = true;
+
+    const bool oskOpen = m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen();
+    m_sinkVideoVisible = !oskOpen;
+    if (m_stage && m_sinkVideoVisible) {
+        // Rec #4: Destroy libmpv GL context + 10.5 MB AR30 framebuffer and hide TubeStageWindow completely!
+        m_stage->enterHardwareSinkMode();
+    } else if (m_video) {
+        m_video->releaseSurfaceResources();
+    }
+
+    SinkLoadRequest req;
+    req.videoUrl = pb.primaryUrl;
+    req.audioUrl = pb.separateAudioUrl;
+    req.headers = pb.httpHeaders;
+    req.startSec = startSec;
+    req.paused = startPaused;
+    req.volumePercent = m_cfg.volume;
+    req.speed = m_playbackSpeed;
+    req.audioOnly = !m_sinkVideoVisible;
+    req.videoCodec = pb.videoCodec;
+    req.audioCodec = pb.audioCodec.isEmpty() ? QStringLiteral("opus") : pb.audioCodec;
+    req.width = pb.videoWidth;
+    req.height = pb.videoHeight;
+    req.fps = pb.videoFps;
+    m_sink->loadMedia(req);
+
+    // Rec #3: Confine duotube-ui to LITTLE cores 0-3 during active duotube-sink playback
+    setLittleCoreAffinity(true);
+
+    setPlayPauseButtonState(startPaused);
+    updateVideoTelemetryLabel();
+    if (m_statusLabel && m_statusLabel->text().isEmpty())
+        m_statusLabel->setText(QStringLiteral("Venus DMABUF"));
+    syncPowerFlags();
+    updateModeUiState();
+    scheduleDeckIdleFreeze();
+}
+
+void TubeDeckWindow::startMpvVideoPlayback(const ResolvedPlayback &pb, double startSec, bool startPaused) {
+    exitDeckFrozenState();
+    if (m_sink && m_usingHardwareSink)
+        m_sink->stop();
+    m_usingHardwareSink = false;
+    m_sinkVideoVisible = false;
+    setLittleCoreAffinity(false);
+
+    if (m_audio) m_audio->stop();
+    m_playingVideo = true;
+    m_mediaLoaded = true;
+    if (m_stage) {
+        if (m_stage->isHardwareSinkActive() || !m_stage->isVisible())
+            m_stage->exitHardwareSinkMode(m_lastDualScreen);
+        if (!m_cfg.mirrorOskToTop || !m_oskWatcher || !m_oskWatcher->isKeyboardOpen())
             m_stage->showVideoStage();
+    }
+    if (m_video) {
         m_video->setVolume(m_cfg.volume);
         m_video->setSpeed(m_playbackSpeed);
         m_video->setHwdec(m_cfg.hwdecMode);
@@ -3557,26 +3918,200 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
                            pb.videoWidth, pb.videoHeight, pb.videoFps, pb.videoCodec);
         if (startPaused)
             m_video->setPaused(true);
+    }
+    if (m_statusLabel)
         m_statusLabel->setText(QStringLiteral("Playing Video"));
-    } else {
-        if (m_video) m_video->stop();
-        m_playingVideo = false;
-        m_mediaLoaded = true;
-        if (m_stage && (!m_cfg.mirrorOskToTop || !m_oskWatcher || !m_oskWatcher->isKeyboardOpen()))
+    setPlayPauseButtonState(startPaused);
+    syncPowerFlags();
+    updateModeUiState();
+    scheduleDeckIdleFreeze();
+}
+
+void TubeDeckWindow::startMpvAudioPlayback(const ResolvedPlayback &pb, double startSec, bool startPaused) {
+    exitDeckFrozenState();
+    if (m_sink && m_usingHardwareSink)
+        m_sink->stop();
+    m_usingHardwareSink = false;
+    m_sinkVideoVisible = false;
+    setLittleCoreAffinity(false);
+
+    if (m_video) m_video->stop();
+    m_playingVideo = false;
+    m_mediaLoaded = true;
+    if (m_stage) {
+        if (m_stage->isHardwareSinkActive() || !m_stage->isVisible())
+            m_stage->exitHardwareSinkMode(m_lastDualScreen);
+        if (!m_cfg.mirrorOskToTop || !m_oskWatcher || !m_oskWatcher->isKeyboardOpen())
             m_stage->showLibraryStage();
+    }
+    if (m_audio) {
         m_audio->setVolume(m_cfg.volume);
         m_audio->setSpeed(m_playbackSpeed);
         m_audio->loadTrack(pb.primaryUrl, startSec, {}, pb.httpHeaders);
         if (startPaused)
             m_audio->setPaused(true);
-        m_statusLabel->setText(QStringLiteral("Audio Only"));
     }
+    if (m_statusLabel)
+        m_statusLabel->setText(QStringLiteral("Audio Only"));
     setPlayPauseButtonState(startPaused);
     syncPowerFlags();
     updateModeUiState();
+    scheduleDeckIdleFreeze();
+}
 
-    if (m_cfg.sponsorBlockEnabled && m_client)
-        m_client->fetchSponsorSegments(pb.track.id);
+void TubeDeckWindow::fallbackFromHardwareSinkToMpv(const QString &reason) {
+    const double resumePos = m_sink ? m_sink->position() : 0.0;
+    const bool wasPaused = m_sink ? m_sink->isPaused() : false;
+    if (m_sink && m_sink->isConnected())
+        m_sink->stop();
+    m_usingHardwareSink = false;
+    m_sinkVideoVisible = false;
+    setLittleCoreAffinity(false);
+    if (m_stage)
+        m_stage->exitHardwareSinkMode(m_lastDualScreen);
+
+    if (!m_lastResolvedPlayback.primaryUrl.isEmpty() && m_video && !m_cfg.musicOnlyMode) {
+        startMpvVideoPlayback(m_lastResolvedPlayback, resumePos, wasPaused);
+        if (m_statusLabel && !reason.isEmpty())
+            m_statusLabel->setText(QStringLiteral("libmpv fallback"));
+    } else {
+        stopPlayback();
+    }
+}
+
+void TubeDeckWindow::stopHardwareSinkAndRestoreStage() {
+    exitDeckFrozenState();
+    if (m_sink)
+        m_sink->stop();
+    m_usingHardwareSink = false;
+    m_sinkVideoVisible = false;
+    m_playingVideo = false;
+    m_mediaLoaded = false;
+    setLittleCoreAffinity(false);
+    if (m_stage)
+        m_stage->exitHardwareSinkMode(m_lastDualScreen);
+    setPlayPauseButtonState(true);
+    if (m_statusLabel)
+        m_statusLabel->setText(QStringLiteral("Browsing Library"));
+    if (m_cfgSinkTelemetryLbl && m_sink)
+        m_cfgSinkTelemetryLbl->setText(m_sink->detailedTelemetrySummary());
+    syncPowerFlags();
+    updateModeUiState();
+}
+
+void TubeDeckWindow::noteUserDeckInteraction() {
+    if (m_deckFrozen)
+        exitDeckFrozenState();
+    scheduleDeckIdleFreeze();
+}
+
+void TubeDeckWindow::scheduleDeckIdleFreeze() {
+    if (!m_deckIdleFreezeTimer)
+        return;
+    m_deckIdleFreezeTimer->stop();
+    if (!m_cfg.freezeDeckWhenIdle || !m_mediaLoaded || activeIsPaused() ||
+        m_userScrubbing || isSettingsOpen() ||
+        (m_dimOverlay && m_dimOverlay->isVisible())) {
+        return;
+    }
+    if (!m_deckFrozen)
+        m_deckIdleFreezeTimer->start(m_idleFreezeTimeoutMs);
+}
+
+void TubeDeckWindow::enterDeckFrozenState() {
+    if (m_deckFrozen || !m_cfg.freezeDeckWhenIdle || !m_mediaLoaded ||
+        activeIsPaused() || m_userScrubbing || isSettingsOpen() ||
+        (m_dimOverlay && m_dimOverlay->isVisible())) {
+        return;
+    }
+    // Rec #3: Enter DP-1 Zero-Commit Frozen State — 100% normal user brightness,
+    // ZERO Qt repaints, ZERO Wayland commits on DP-1, ZERO 4 Hz socket wakeups!
+    m_deckFrozen = true;
+    if (m_dimClockTimer)
+        m_dimClockTimer->stop();
+    if (m_usingHardwareSink && m_sink)
+        m_sink->setUiFrozen(true);
+    scheduleNextSponsorWake();
+}
+
+void TubeDeckWindow::exitDeckFrozenState() {
+    if (m_deckIdleFreezeTimer)
+        m_deckIdleFreezeTimer->stop();
+    if (m_sponsorWakeTimer)
+        m_sponsorWakeTimer->stop();
+    if (!m_deckFrozen)
+        return;
+    m_deckFrozen = false;
+    if (m_dimClockTimer && !m_dimClockTimer->isActive())
+        m_dimClockTimer->start();
+    if (m_usingHardwareSink && m_sink)
+        m_sink->setUiFrozen(false);
+
+    // Immediately snap seekbar & timestamp to current playback position
+    const double curPos = activePosition();
+    const double curDur = activeDuration();
+    if (m_posLabel)
+        m_posLabel->setText(duoshared::formatDuration(curPos));
+    if (m_durLabel && curDur > 0.0)
+        m_durLabel->setText(duoshared::formatDuration(curDur));
+    if (m_seekSlider && !m_userScrubbing) {
+        QSignalBlocker b(m_seekSlider);
+        if (curDur > 0.0)
+            m_seekSlider->setRange(0, std::max(1, static_cast<int>(curDur)));
+        m_seekSlider->setValue(static_cast<int>(curPos));
+    }
+    ++m_positionUiUpdateCount;
+    updateVideoTelemetryLabel();
+}
+
+void TubeDeckWindow::scheduleNextSponsorWake() {
+    if (!m_sponsorWakeTimer)
+        return;
+    m_sponsorWakeTimer->stop();
+    if (!m_deckFrozen || !m_cfg.sponsorBlockEnabled || m_sponsorSegs.isEmpty() || !m_mediaLoaded || activeIsPaused())
+        return;
+    const double curPos = activePosition();
+    const double spd = std::max(0.25, m_playbackSpeed);
+    double nearestSec = -1.0;
+    for (int i = 0; i < m_sponsorSegs.size(); ++i) {
+        if (m_skippedSegs.contains(i))
+            continue;
+        const auto &seg = m_sponsorSegs.at(i);
+        if (seg.endSec <= curPos + 0.3)
+            continue;
+        const double delta = std::max(0.05, (seg.startSec - curPos) / spd);
+        if (nearestSec < 0.0 || delta < nearestSec)
+            nearestSec = delta;
+    }
+    if (nearestSec >= 0.0)
+        m_sponsorWakeTimer->start(static_cast<int>(std::lround(nearestSec * 1000.0)));
+}
+
+void TubeDeckWindow::setLittleCoreAffinity(bool littleOnly) {
+#ifdef __linux__
+    if (m_littleAffinityActive == littleOnly)
+        return;
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu < 8) {
+        m_littleAffinityActive = littleOnly;
+        return;
+    }
+    if (littleOnly) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        for (int cpu = 0; cpu < 4; ++cpu)
+            CPU_SET(cpu, &mask);
+        if (::sched_setaffinity(0, sizeof(mask), &mask) == 0)
+            m_littleAffinityActive = true;
+    } else if (m_hasSavedCpuSet) {
+        if (::sched_setaffinity(0, sizeof(m_savedCpuSet), &m_savedCpuSet) == 0)
+            m_littleAffinityActive = false;
+    } else {
+        m_littleAffinityActive = false;
+    }
+#else
+    m_littleAffinityActive = littleOnly;
+#endif
 }
 
 void TubeDeckWindow::onVideoExtrasLoaded(const QString &videoId,
@@ -3601,6 +4136,7 @@ void TubeDeckWindow::onSponsorSegmentsLoaded(const QString &videoId, const QVect
     if (m_queueIdx >= 0 && m_queueIdx < m_queue.size() && m_queue.at(m_queueIdx).id == videoId) {
         m_sponsorSegs = segments;
         m_skippedSegs.clear();
+        scheduleNextSponsorWake();
     }
 }
 
@@ -3706,6 +4242,24 @@ void TubeDeckWindow::onToggleMusicOnly(bool enabled) {
     }
     updateModeUiState();
 
+    if (m_usingHardwareSink && m_sink && m_mediaLoaded) {
+        // Seamless audio-only toggle via VIDEO_ENABLE on duotube-sink (zero re-resolve!)
+        m_sinkVideoVisible = !enabled;
+        m_sink->setVideoEnabled(!enabled);
+        if (enabled) {
+            if (m_stage) m_stage->exitHardwareSinkMode(m_lastDualScreen);
+        } else {
+            const bool oskOpen = m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen();
+            if (!oskOpen && m_stage)
+                m_stage->enterHardwareSinkMode();
+        }
+        updateVideoTelemetryLabel();
+        syncPowerFlags();
+        updateModeUiState();
+        refreshHomeFeed();
+        return;
+    }
+
     if (m_mediaLoaded && m_queueIdx >= 0 && m_queueIdx < m_queue.size()) {
         playTrack(m_queue.at(m_queueIdx), activePosition(), activeIsPaused());
     } else if (enabled && m_stage && (!m_cfg.mirrorOskToTop || !m_oskWatcher || !m_oskWatcher->isKeyboardOpen())) {
@@ -3736,6 +4290,10 @@ void TubeDeckWindow::syncOskUiState() {
         return;
     const bool open = m_cfg.mirrorOskToTop && m_oskWatcher && m_oskWatcher->isKeyboardOpen();
     if (open) {
+        if (m_usingHardwareSink && m_sinkVideoVisible && m_sink) {
+            m_sink->setVideoEnabled(false);
+            m_stage->exitHardwareSinkMode(m_lastDualScreen);
+        }
         if (!m_stage->isDeckDocked()) {
             m_stage->dockInteractiveDeck(m_rootStack);
             if (m_oskPlaceholder)
@@ -3745,10 +4303,15 @@ void TubeDeckWindow::syncOskUiState() {
         if (m_oskPlaceholder)
             m_oskPlaceholder->hide();
         m_stage->undockInteractiveDeck(m_outerLayout, this);
+        if (m_usingHardwareSink && m_sinkVideoVisible && m_sink) {
+            m_stage->enterHardwareSinkMode();
+            m_sink->setVideoEnabled(true);
+        }
     }
 }
 
 void TubeDeckWindow::onGamepadButton(int button) {
+    noteUserDeckInteraction();
     using B = duoshared::DuoGamepad::Button;
     const auto b = static_cast<B>(button);
     if (isSettingsOpen()) {

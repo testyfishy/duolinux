@@ -11,6 +11,10 @@
 #include <QVector>
 #include <QWidget>
 
+#ifdef __linux__
+#include <sched.h>
+#endif
+
 class QButtonGroup;
 class QCheckBox;
 class QComboBox;
@@ -44,6 +48,7 @@ class DuoToastPill;
 namespace duotube {
 
 class TubeClient;
+class TubeSinkClient;
 class TubeTrackDelegate;
 class TubeVideoWidget;
 
@@ -77,6 +82,9 @@ public:
     void switchTab(int tabIdx);
     void showVideoStage();
     void showLibraryStage();
+    void enterHardwareSinkMode();
+    void exitHardwareSinkMode(bool dualScreen);
+    bool isHardwareSinkActive() const { return m_hardwareSinkActive; }
     bool isShowingVideo() const;
 
     void moveCursor(int delta);
@@ -150,6 +158,7 @@ private:
     duoshared::ThemeMode m_themeMode = duoshared::ThemeMode::Midnight;
     ViewMode m_viewMode = ViewCards;
     bool m_swipeGesturesEnabled = true;
+    bool m_hardwareSinkActive = false;
 
     QStackedWidget *m_rootStack = nullptr;
     duoshared::DuoHeaderBar *m_header = nullptr;
@@ -255,6 +264,12 @@ class TubeDeckWindow : public QWidget {
     friend class DuoTubeSelfTest;
 public:
     explicit TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidget *parent = nullptr);
+    ~TubeDeckWindow() override;
+
+    TubeSinkClient *sinkClient() const { return m_sink; }
+    bool isUsingHardwareSink() const { return m_usingHardwareSink; }
+    bool isDeckFrozen() const { return m_deckFrozen; }
+    void setIdleFreezeTimeoutMs(int ms);
 
     void playQueue(const QVector<TubeTrack> &queue, int startIndex);
     void playTrack(const TubeTrack &track, double startSeconds = 0.0, bool startPaused = false);
@@ -272,6 +287,7 @@ Q_SIGNALS:
     void windowClosing();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -301,21 +317,35 @@ private:
     duoshared::DuoOskDeckPlaceholder *m_oskPlaceholder = nullptr;
     duoshared::DuoMpvAudio *m_audio = nullptr;
     TubeVideoWidget *m_video = nullptr;
+    TubeSinkClient *m_sink = nullptr;
     duoshared::CinemaDimOverlay *m_dimOverlay = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     duoshared::DuoScreenInhibitor *m_screenInhibitor = nullptr;
     QTimer *m_volSaveTimer = nullptr;
+    QTimer *m_deckIdleFreezeTimer = nullptr;
+    QTimer *m_sponsorWakeTimer = nullptr;
     QLineEdit *m_activeInput = nullptr;
     bool m_lastDualScreen = true;
 
     bool m_playingVideo = false;
+    bool m_usingHardwareSink = false;
+    bool m_sinkVideoVisible = false;
     bool m_mediaLoaded = false;
+    bool m_deckFrozen = false;
+    int m_idleFreezeTimeoutMs = 3000;
+    int m_positionUiUpdateCount = 0;
+    bool m_littleAffinityActive = false;
+#ifdef __linux__
+    cpu_set_t m_savedCpuSet{};
+    bool m_hasSavedCpuSet = false;
+#endif
     bool m_pendingStartPaused = false;
     double m_pendingStartSeconds = 0.0;
     double m_playbackSpeed = 1.0;
     bool m_lastResolvedWasInnerTube = false;
     bool m_retriedViaYtDlp = false;
+    ResolvedPlayback m_lastResolvedPlayback;
     QElapsedTimer m_playStartClock;
     QString m_activeHomeTopic = QStringLiteral("All");
 
@@ -377,6 +407,9 @@ private:
     // Settings Pane 1: Playback & Video
     QComboBox *m_cfgQualityCombo = nullptr;
     QComboBox *m_cfgHwdecCombo = nullptr;
+    QCheckBox *m_cfgHardwareSinkCheck = nullptr;
+    QCheckBox *m_cfgFreezeDeckCheck = nullptr;
+    QLabel *m_cfgSinkTelemetryLbl = nullptr;
     QCheckBox *m_cfgAudioOnlyCheck = nullptr;
     QCheckBox *m_cfgSponsorBlockCheck = nullptr;
     QCheckBox *m_cfgSponsorExtrasCheck = nullptr;
@@ -461,6 +494,20 @@ private:
     void onToggleFavorite();
     void updateDimDetails();
     void syncPowerFlags();
+
+    void startHardwareSinkPlayback(const ResolvedPlayback &pb, double startSec, bool startPaused);
+    void startMpvVideoPlayback(const ResolvedPlayback &pb, double startSec, bool startPaused);
+    void startMpvAudioPlayback(const ResolvedPlayback &pb, double startSec, bool startPaused);
+    void fallbackFromHardwareSinkToMpv(const QString &reason);
+    void stopHardwareSinkAndRestoreStage();
+
+    void noteUserDeckInteraction();
+    void scheduleDeckIdleFreeze();
+    void enterDeckFrozenState();
+    void exitDeckFrozenState();
+    void scheduleNextSponsorWake();
+    void checkSponsorSegmentsAt(bool fromVideo, double sec);
+    void setLittleCoreAffinity(bool littleOnly);
 };
 
 } // namespace duotube

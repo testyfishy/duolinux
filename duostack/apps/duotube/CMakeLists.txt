@@ -4,6 +4,8 @@ add_library(duotube_core STATIC
     src/tube_config.cpp
     src/tube_client.h
     src/tube_client.cpp
+    src/tube_sink_client.h
+    src/tube_sink_client.cpp
     src/tube_video_widget.h
     src/tube_video_widget.cpp
     src/duotube_app.h
@@ -42,3 +44,7 @@ target_link_libraries(duotube-selftest PRIVATE duotube_core)
 
 install(TARGETS duotube RUNTIME DESTINATION bin)
 install(PROGRAMS backend/duotube-backend-worker.py DESTINATION lib/duotube)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sink/CMakeLists.txt" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sink/duotube_sink.cpp")
+    add_subdirectory(sink)
+endif()

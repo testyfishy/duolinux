@@ -7,6 +7,7 @@
 #include "duotube_app.h"
 #include "tube_client.h"
 #include "tube_config.h"
+#include "tube_sink_client.h"
 #include "tube_video_widget.h"
 
 #include <QApplication>
@@ -17,14 +18,19 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QMouseEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -127,18 +133,22 @@ public:
             return 1;
         };
 
-        // 0. Unit checks: Zero AMOLED Black migration + Smart Auto-HWDec Guard
+        // 0. Unit checks: Zero AMOLED Black migration + Smart Auto-HWDec Guard + 48 kHz Opus / VP9 Stream Priority
         {
             TubeConfig defCfg;
             if (defCfg.themeMode != QLatin1String("midnight") ||
                 defCfg.hwdecMode != QLatin1String("auto") ||
                 defCfg.maxVideoHeight != 1080 ||
                 defCfg.libraryViewMode != QLatin1String("cards") ||
-                defCfg.backendMode != QLatin1String("builtin")) {
-                return fail(QStringLiteral("Unexpected v2 defaults: theme=%1 hwdec=%2 maxH=%3 view=%4 mode=%5")
+                defCfg.backendMode != QLatin1String("builtin") ||
+                !defCfg.useHardwareSink ||
+                !defCfg.freezeDeckWhenIdle) {
+                return fail(QStringLiteral("Unexpected v2/v3 defaults: theme=%1 hwdec=%2 maxH=%3 view=%4 mode=%5 sink=%6 freeze=%7")
                                 .arg(defCfg.themeMode, defCfg.hwdecMode)
                                 .arg(defCfg.maxVideoHeight)
-                                .arg(defCfg.libraryViewMode, defCfg.backendMode));
+                                .arg(defCfg.libraryViewMode, defCfg.backendMode)
+                                .arg(defCfg.useHardwareSink ? 1 : 0)
+                                .arg(defCfg.freezeDeckWhenIdle ? 1 : 0));
             }
             if (duoshared::themeModeKey(duoshared::parseThemeMode(QStringLiteral("amoled"))) != QLatin1String("midnight"))
                 return fail(QStringLiteral("Legacy 'amoled' theme did not migrate to 'midnight'"));
@@ -149,6 +159,96 @@ public:
                 TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("av01")) != QLatin1String("no")) {
                 return fail(QStringLiteral("Smart Auto-HWDec Guard matrix failed"));
             }
+
+            // Rec #2/#3: Verify 48 kHz Opus (itag 251) outscores 44.1 kHz AAC (itag 140), while DUBBED stays penalized
+            QJsonObject opus251;
+            opus251.insert(QStringLiteral("itag"), 251);
+            opus251.insert(QStringLiteral("audioSampleRate"), QStringLiteral("48000"));
+            opus251.insert(QStringLiteral("audioTrackType"), QStringLiteral("ORIGINAL"));
+            QJsonObject aac140;
+            aac140.insert(QStringLiteral("itag"), 140);
+            aac140.insert(QStringLiteral("audioSampleRate"), QStringLiteral("44100"));
+            aac140.insert(QStringLiteral("audioTrackType"), QStringLiteral("ORIGINAL"));
+            QJsonObject dubbedOpus = opus251;
+            dubbedOpus.insert(QStringLiteral("audioTrackType"), QStringLiteral("DUBBED"));
+
+            const int scOpus = TubeClient::scoreAudioCandidate(opus251, QStringLiteral("audio/webm; codecs=\"opus\""), 155000);
+            const int scAac = TubeClient::scoreAudioCandidate(aac140, QStringLiteral("audio/mp4; codecs=\"mp4a.40.2\""), 129000);
+            const int scDub = TubeClient::scoreAudioCandidate(dubbedOpus, QStringLiteral("audio/webm; codecs=\"opus\""), 160000);
+            if (!(scOpus > scAac && scAac > scDub)) {
+                return fail(QStringLiteral("Audio priority check failed: opus48k=%1 aac44k=%2 dubbed=%3")
+                                .arg(scOpus).arg(scAac).arg(scDub));
+            }
+
+            // Rec #2/#3: Verify VP9 + H.264 hardware codec tiering vs AV1 deprioritization
+            const int scVp9Hw = TubeClient::scoreVideoCandidate(QStringLiteral("vp9"), 1080, 30.0, 1080, false, true);
+            const int scH264Hw = TubeClient::scoreVideoCandidate(QStringLiteral("avc1"), 1080, 30.0, 1080, false, true);
+            const int scAv1Hw = TubeClient::scoreVideoCandidate(QStringLiteral("av01"), 1080, 30.0, 1080, false, true);
+            const int scVp9Mpv = TubeClient::scoreVideoCandidate(QStringLiteral("vp9"), 1080, 30.0, 1080, false, false);
+            const int scH264Mpv = TubeClient::scoreVideoCandidate(QStringLiteral("avc1"), 1080, 30.0, 1080, false, false);
+            if (!(scVp9Hw > scH264Hw && scH264Hw > scAv1Hw && scH264Mpv > scVp9Mpv)) {
+                return fail(QStringLiteral("Video codec priority matrix failed: vp9Hw=%1 h264Hw=%2 av1=%3 h264Mpv=%4 vp9Mpv=%5")
+                                .arg(scVp9Hw).arg(scH264Hw).arg(scAv1Hw).arg(scH264Mpv).arg(scVp9Mpv));
+            }
+            if (TubeSinkClient::isCodecHardwareSupported(QStringLiteral("av01.0.05M.08")) ||
+                !TubeSinkClient::isCodecHardwareSupported(QStringLiteral("vp9")) ||
+                !TubeSinkClient::isCodecHardwareSupported(QStringLiteral("avc1"))) {
+                return fail(QStringLiteral("TubeSinkClient::isCodecHardwareSupported codec gate failed"));
+            }
+
+            // Verify InnerTube response parser picks 48 kHz Opus + VP9 when useHardwareSink=true
+            TubeClient selClient;
+            TubeConfig selCfg;
+            selCfg.useHardwareSink = true;
+            selCfg.maxVideoHeight = 1080;
+            selClient.setConfig(selCfg);
+
+            QJsonArray adapt;
+            adapt.append(QJsonObject{
+                {QStringLiteral("url"), QStringLiteral("http://mock/vid_av01.mp4")},
+                {QStringLiteral("mimeType"), QStringLiteral("video/mp4; codecs=\"av01.0.08M.08\"")},
+                {QStringLiteral("width"), 1920}, {QStringLiteral("height"), 1080}, {QStringLiteral("fps"), 30},
+            });
+            adapt.append(QJsonObject{
+                {QStringLiteral("url"), QStringLiteral("http://mock/vid_h264.mp4")},
+                {QStringLiteral("mimeType"), QStringLiteral("video/mp4; codecs=\"avc1.640028\"")},
+                {QStringLiteral("width"), 1920}, {QStringLiteral("height"), 1080}, {QStringLiteral("fps"), 30},
+            });
+            adapt.append(QJsonObject{
+                {QStringLiteral("url"), QStringLiteral("http://mock/vid_vp9.webm")},
+                {QStringLiteral("mimeType"), QStringLiteral("video/webm; codecs=\"vp9\"")},
+                {QStringLiteral("width"), 1920}, {QStringLiteral("height"), 1080}, {QStringLiteral("fps"), 30},
+            });
+            adapt.append(QJsonObject{
+                {QStringLiteral("itag"), 140},
+                {QStringLiteral("url"), QStringLiteral("http://mock/aud_aac140.m4a")},
+                {QStringLiteral("mimeType"), QStringLiteral("audio/mp4; codecs=\"mp4a.40.2\"")},
+                {QStringLiteral("bitrate"), 129000},
+                {QStringLiteral("audioSampleRate"), QStringLiteral("44100")},
+            });
+            adapt.append(QJsonObject{
+                {QStringLiteral("itag"), 251},
+                {QStringLiteral("url"), QStringLiteral("http://mock/aud_opus251.webm")},
+                {QStringLiteral("mimeType"), QStringLiteral("audio/webm; codecs=\"opus\"")},
+                {QStringLiteral("bitrate"), 152000},
+                {QStringLiteral("audioSampleRate"), QStringLiteral("48000")},
+            });
+            QJsonObject mockPlayerRoot{
+                {QStringLiteral("playabilityStatus"), QJsonObject{{QStringLiteral("status"), QStringLiteral("OK")}}},
+                {QStringLiteral("streamingData"), QJsonObject{{QStringLiteral("adaptiveFormats"), adapt}}},
+            };
+            TubeTrack dummyTrack;
+            dummyTrack.id = QStringLiteral("unit_vp9");
+            const ResolvedPlayback selPb = selClient.parseInnerTubePlayerResponse(dummyTrack, mockPlayerRoot, false);
+            if (selPb.primaryUrl != QLatin1String("http://mock/vid_vp9.webm") ||
+                selPb.separateAudioUrl != QLatin1String("http://mock/aud_opus251.webm") ||
+                selPb.audioCodec != QLatin1String("opus") ||
+                selPb.audioSampleRate != 48000) {
+                return fail(QStringLiteral("InnerTube VP9 + 48kHz Opus selection failed: vid=%1 aud=%2 ac=%3 sr=%4")
+                                .arg(selPb.primaryUrl, selPb.separateAudioUrl, selPb.audioCodec)
+                                .arg(selPb.audioSampleRate));
+            }
+            std::printf("PASS: 48 kHz Opus (itag 251) & Hardware VP9/H.264 stream selection priority verified\n");
         }
 
         // Isolate hot-updatable upstream yt-dlp zipapp dir so selftest never writes mock 2099.01.01 into user ~/.local/share
@@ -160,12 +260,15 @@ public:
         }
 
         // Seed config to point InnerTube, RSS, and SponsorBlock at local mock server
+        // (Tests 1-7 exercise libmpv TubeVideoWidget; Test 10 exercises UI-Freezer Hardware Sink + DP-1 Freeze)
         TubeConfig bootCfg;
         bootCfg.backendMode = QStringLiteral("builtin");
         bootCfg.innertubeBaseUrl = serverUrl;
         bootCfg.rssFeedBaseUrl = serverUrl;
         bootCfg.sponsorBlockServer = serverUrl;
         bootCfg.homeConfigured = false;
+        bootCfg.useHardwareSink = false;
+        bootCfg.freezeDeckWhenIdle = false;
         TubeConfigStore::saveConfig(bootCfg);
 
         TubeClient client;
@@ -607,6 +710,252 @@ public:
                                 .arg(ladderPb.providerTag));
             }
             std::printf("PASS: Companion, Federated 503, Hot Update (2099.01.01), SmartTube ladder, and Hybrid failover verified\n");
+        }
+
+        // 10. Rec #3 & #4: UI-Freezer Split-Process TubeSinkClient IPC + Top-Screen Teardown +
+        //     3-second Touch-Gated DP-1 Zero-Commit Freeze + Settings Toggles + Seamless AV1 Fallback
+        {
+            // Verify Settings -> Playback checkboxes render crisp white ✓ / red ✕ and persist
+            deck.openSettingsHub(1);
+            pumpEvents(120);
+            if (!deck.m_cfgHardwareSinkCheck || !deck.m_cfgFreezeDeckCheck)
+                return fail(QStringLiteral("Missing Settings -> Playback Hardware Sink / Idle Freeze checkboxes"));
+            QString cbErr2;
+            if (!verifyCheckBoxPixels(deck.m_cfgHardwareSinkCheck, cbErr2))
+                return fail(QStringLiteral("Hardware Sink checkbox visual check failed: %1").arg(cbErr2));
+            if (!verifyCheckBoxPixels(deck.m_cfgFreezeDeckCheck, cbErr2))
+                return fail(QStringLiteral("Freeze Deck checkbox visual check failed: %1").arg(cbErr2));
+            deck.m_cfgHardwareSinkCheck->setChecked(true);
+            deck.m_cfgFreezeDeckCheck->setChecked(true);
+            pumpEvents(100);
+            const TubeConfig reloaded = TubeConfigStore::loadConfig();
+            if (!reloaded.useHardwareSink || !reloaded.freezeDeckWhenIdle)
+                return fail(QStringLiteral("useHardwareSink / freezeDeckWhenIdle did not persist"));
+            deck.closeSettingsHub();
+            pumpEvents(100);
+
+            // Spin up an in-process mock duotube-sink UNIX socket server implementing contract #228
+            const QString mockSock = QDir::tempPath() +
+                                     QStringLiteral("/duotube-selftest-sink-%1.sock").arg(QCoreApplication::applicationPid());
+            QFile::remove(mockSock);
+            QLocalServer mockSinkSrv;
+            if (!mockSinkSrv.listen(mockSock))
+                return fail(QStringLiteral("Failed to listen on mock duotube-sink UNIX socket: %1").arg(mockSinkSrv.errorString()));
+
+            QPointer<QLocalSocket> srvConn;
+            QVector<QJsonObject> receivedCmds;
+            QByteArray srvReadBuf;
+            auto sendSrvEvent = [&](const QJsonObject &ev) {
+                if (srvConn && srvConn->state() == QLocalSocket::ConnectedState) {
+                    srvConn->write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+                    srvConn->flush();
+                }
+            };
+            QObject::connect(&mockSinkSrv, &QLocalServer::newConnection, [&]() {
+                srvConn = mockSinkSrv.nextPendingConnection();
+                sendSrvEvent(QJsonObject{
+                    {QStringLiteral("event"), QStringLiteral("READY")},
+                    {QStringLiteral("pid"), 4242},
+                    {QStringLiteral("version"), QStringLiteral("3.0")},
+                    {QStringLiteral("hwCodecs"), QJsonArray{QStringLiteral("h264"), QStringLiteral("vp9"), QStringLiteral("h265")}},
+                    {QStringLiteral("dmabuf"), true},
+                });
+                QObject::connect(srvConn, &QLocalSocket::readyRead, [&, conn = srvConn.data()]() {
+                    srvReadBuf.append(conn->readAll());
+                    while (true) {
+                        const int nl = srvReadBuf.indexOf('\n');
+                        if (nl < 0) break;
+                        const QByteArray line = srvReadBuf.left(nl).trimmed();
+                        srvReadBuf.remove(0, nl + 1);
+                        if (line.isEmpty()) continue;
+                        const QJsonObject cmdObj = QJsonDocument::fromJson(line).object();
+                        receivedCmds.append(cmdObj);
+                        const QString cmd = cmdObj.value(QStringLiteral("cmd")).toString();
+                        if (cmd == QLatin1String("PING")) {
+                            sendSrvEvent(QJsonObject{{QStringLiteral("event"), QStringLiteral("PONG")}, {QStringLiteral("pid"), 4242}});
+                        } else if (cmd == QLatin1String("LOAD")) {
+                            sendSrvEvent(QJsonObject{
+                                {QStringLiteral("event"), QStringLiteral("STATE")},
+                                {QStringLiteral("playing"), true},
+                                {QStringLiteral("paused"), false},
+                                {QStringLiteral("pos"), 12.0},
+                                {QStringLiteral("dur"), 120.0},
+                                {QStringLiteral("volume"), 0.9},
+                                {QStringLiteral("speed"), 1.0},
+                                {QStringLiteral("videoEnabled"), true},
+                                {QStringLiteral("codec"), QStringLiteral("vp9")},
+                                {QStringLiteral("hwdec"), QStringLiteral("v4l2vp9dec+dmabuf")},
+                                {QStringLiteral("drmFormat"), QStringLiteral("NV12")},
+                                {QStringLiteral("width"), 1920},
+                                {QStringLiteral("height"), 1080},
+                                {QStringLiteral("fps"), 30.0},
+                                {QStringLiteral("staticSkipped"), 7},
+                                {QStringLiteral("burstState"), QStringLiteral("HIBERNATING")},
+                                {QStringLiteral("bufferSec"), 22.0},
+                                {QStringLiteral("littleOnly"), true},
+                            });
+                        } else if (cmd == QLatin1String("UI_FREEZE") && !cmdObj.value(QStringLiteral("enabled")).toBool(true)) {
+                            sendSrvEvent(QJsonObject{
+                                {QStringLiteral("event"), QStringLiteral("STATE")},
+                                {QStringLiteral("playing"), true},
+                                {QStringLiteral("paused"), false},
+                                {QStringLiteral("pos"), 43.0},
+                                {QStringLiteral("dur"), 120.0},
+                                {QStringLiteral("codec"), QStringLiteral("vp9")},
+                                {QStringLiteral("hwdec"), QStringLiteral("v4l2vp9dec+dmabuf")},
+                                {QStringLiteral("width"), 1920},
+                                {QStringLiteral("height"), 1080},
+                                {QStringLiteral("fps"), 30.0},
+                                {QStringLiteral("burstState"), QStringLiteral("HIBERNATING")},
+                                {QStringLiteral("littleOnly"), true},
+                            });
+                        }
+                    }
+                });
+            });
+
+            auto hasCmd = [&](const QString &name) {
+                for (const auto &c : receivedCmds) {
+                    if (c.value(QStringLiteral("cmd")).toString() == name)
+                        return true;
+                }
+                return false;
+            };
+
+            // Point deck's TubeSinkClient at our in-process mock server
+            deck.m_sink->setSocketPathOverride(mockSock);
+            deck.m_sink->setExternalServerOnly(true);
+            if (deck.m_idleFreezeTimeoutMs != 3000)
+                return fail(QStringLiteral("Default DP-1 idle freeze timeout must be 3000 ms"));
+            deck.setIdleFreezeTimeoutMs(220); // Speed up selftest verification
+
+            // Ensure musicOnlyMode is off before video playback test
+            deck.onToggleMusicOnly(false);
+            pumpEvents(80);
+
+            ResolvedPlayback vp9Pb;
+            vp9Pb.track.id = QStringLiteral("yt_vp9_sink");
+            vp9Pb.track.title = QStringLiteral("Venus Zero-Copy VP9");
+            vp9Pb.track.artist = QStringLiteral("DuoTube Lab");
+            vp9Pb.primaryUrl = serverUrl + QStringLiteral("/video/yt_01.mp4");
+            vp9Pb.separateAudioUrl = serverUrl + QStringLiteral("/audio/yt_01.wav");
+            vp9Pb.isVideo = true;
+            vp9Pb.videoWidth = 1920;
+            vp9Pb.videoHeight = 1080;
+            vp9Pb.videoFps = 30.0;
+            vp9Pb.videoCodec = QStringLiteral("vp9");
+            vp9Pb.audioCodec = QStringLiteral("opus");
+            vp9Pb.audioSampleRate = 48000;
+            deck.m_queue = {vp9Pb.track};
+            deck.m_queueIdx = 0;
+
+            deck.onPlaybackResolved(vp9Pb, true, {});
+            if (!waitUntil([&]() { return hasCmd(QStringLiteral("LOAD")) && deck.m_sink->duration() > 100.0; }, 4000))
+                return fail(QStringLiteral("TubeSinkClient LOAD / STATE IPC handshake failed"));
+
+            // Verify Rec #4 True Top-Screen Teardown: stage hidden AND QOpenGLWindow destroyed!
+            if (!deck.isUsingHardwareSink() || stage.isVisible() || stage.videoWidget()->hasActiveGlWindow()) {
+                return fail(QStringLiteral("Top-screen teardown failed: usingSink=%1 stageVisible=%2 glWin=%3")
+                                .arg(deck.isUsingHardwareSink() ? 1 : 0)
+                                .arg(stage.isVisible() ? 1 : 0)
+                                .arg(stage.videoWidget()->hasActiveGlWindow() ? 1 : 0));
+            }
+            const QString badge = deck.m_statusLabel ? deck.m_statusLabel->text() : QString();
+            if (!badge.contains(QLatin1String("1080p30")) ||
+                !badge.contains(QLatin1String("VP9")) ||
+                !badge.contains(QLatin1String("Venus DMABUF")) ||
+                !badge.contains(QLatin1String("Burst-Sleep"))) {
+                return fail(QStringLiteral("Mini Player live sink telemetry badge unexpected: %1").arg(badge));
+            }
+
+            // Exercise PAUSE, SEEK, SEEK_REL, VOLUME, SPEED, PING IPC commands
+            deck.toggleActivePause();
+            deck.seekActive(25.0);
+            deck.m_sink->seekRelative(10.0);
+            deck.setActiveVolume(75);
+            deck.setActiveSpeed(1.25);
+            deck.m_sink->ping();
+            if (!waitUntil([&]() {
+                    return hasCmd(QStringLiteral("PAUSE")) &&
+                           hasCmd(QStringLiteral("SEEK")) &&
+                           hasCmd(QStringLiteral("SEEK_REL")) &&
+                           hasCmd(QStringLiteral("VOLUME")) &&
+                           hasCmd(QStringLiteral("SPEED")) &&
+                           hasCmd(QStringLiteral("PING"));
+                }, 3000)) {
+                return fail(QStringLiteral("TubeSinkClient control IPC commands missing"));
+            }
+
+            // Verify Rec #3 Touch-Gated DP-1 Zero-Commit Freeze!
+            if (!waitUntil([&]() { return deck.isDeckFrozen(); }, 2000))
+                return fail(QStringLiteral("DP-1 did not enter Touch-Gated Frozen State after idle timeout"));
+            bool sawFreezeTrue = false;
+            for (const auto &c : receivedCmds) {
+                if (c.value(QStringLiteral("cmd")).toString() == QLatin1String("UI_FREEZE") &&
+                    c.value(QStringLiteral("enabled")).toBool(false)) {
+                    sawFreezeTrue = true;
+                }
+            }
+            if (!sawFreezeTrue)
+                return fail(QStringLiteral("UI_FREEZE true was not sent to duotube-sink on idle"));
+            if (deck.m_dimOverlay && deck.m_dimOverlay->isVisible())
+                return fail(QStringLiteral("DP-1 Idle Freeze must NEVER dim/obscure the bottom screen!"));
+
+            const int uiUpdatesWhileFrozenStart = deck.m_positionUiUpdateCount;
+            sendSrvEvent(QJsonObject{
+                {QStringLiteral("event"), QStringLiteral("STATE")},
+                {QStringLiteral("playing"), true},
+                {QStringLiteral("paused"), false},
+                {QStringLiteral("pos"), 42.0},
+                {QStringLiteral("dur"), 120.0},
+            });
+            pumpEvents(120);
+            if (deck.m_positionUiUpdateCount != uiUpdatesWhileFrozenStart) {
+                return fail(QStringLiteral("Frozen DP-1 performed %1 position UI updates (expected 0)")
+                                .arg(deck.m_positionUiUpdateCount - uiUpdatesWhileFrozenStart));
+            }
+
+            // Simulate touch/click on DP-1 -> immediate wake, UI_FREEZE false, and instant snap to 00:43!
+            QMouseEvent pressEv(QEvent::MouseButtonPress, QPointF(20.0, 20.0), QPointF(20.0, 20.0),
+                                Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent releaseEv(QEvent::MouseButtonRelease, QPointF(20.0, 20.0), QPointF(20.0, 20.0),
+                                  Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&deck, &pressEv);
+            QCoreApplication::sendEvent(&deck, &releaseEv);
+            if (!waitUntil([&]() { return !deck.isDeckFrozen() && deck.m_seekSlider->value() == 43; }, 2000)) {
+                return fail(QStringLiteral("Touch wake failed to exit Frozen State or snap seekbar (frozen=%1 slider=%2)")
+                                .arg(deck.isDeckFrozen() ? 1 : 0)
+                                .arg(deck.m_seekSlider->value()));
+            }
+            bool sawFreezeFalse = false;
+            for (const auto &c : receivedCmds) {
+                if (c.value(QStringLiteral("cmd")).toString() == QLatin1String("UI_FREEZE") &&
+                    !c.value(QStringLiteral("enabled")).toBool(true)) {
+                    sawFreezeFalse = true;
+                }
+            }
+            if (!sawFreezeFalse)
+                return fail(QStringLiteral("UI_FREEZE false was not sent on DP-1 touch wake"));
+
+            // Verify EOF with 1-item queue cleanly sends STOP and restores TubeStageWindow on DSI-1!
+            sendSrvEvent(QJsonObject{{QStringLiteral("event"), QStringLiteral("EOF")}});
+            if (!waitUntil([&]() { return hasCmd(QStringLiteral("STOP")) && stage.isVisible() && !deck.isUsingHardwareSink(); }, 2500)) {
+                return fail(QStringLiteral("EOF/STOP failed to restore TubeStageWindow on DSI-1"));
+            }
+
+            // Verify seamless automatic fallback to libmpv TubeVideoWidget on AV1 stream!
+            ResolvedPlayback av1Pb = vp9Pb;
+            av1Pb.videoCodec = QStringLiteral("av01.0.05M.08");
+            deck.onPlaybackResolved(av1Pb, true, {});
+            pumpEvents(200);
+            if (deck.isUsingHardwareSink() || !stage.isVisible() || !stage.isShowingVideo() || !stage.videoWidget()->hasActiveGlWindow()) {
+                return fail(QStringLiteral("AV1 stream did not seamlessly fall back to libmpv TubeVideoWidget"));
+            }
+            deck.stopPlayback();
+            deck.m_sink->shutdown();
+            mockSinkSrv.close();
+            QFile::remove(mockSock);
+            std::printf("PASS: UI-Freezer TubeSinkClient IPC, Top-Screen Teardown, DP-1 Touch-Gated Freeze, and AV1 Fallback verified\n");
         }
 
         const QJsonObject audit = fetchAudit(serverUrl);

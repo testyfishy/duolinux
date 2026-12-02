@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QImage>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
@@ -37,6 +38,9 @@ public:
                    double hintFps = 0.0,
                    const QString &hintCodec = {});
     void stop();
+    void releaseSurfaceResources();
+    void ensureSurfaceResources();
+    bool hasActiveGlWindow() const { return !m_glWindow.isNull(); }
 
     void setPaused(bool paused);
     void togglePause();
@@ -81,8 +85,8 @@ private:
     bool ensureMpvInitialized();
     void ensureRenderContext();
 
-    TubeVideoWindow *m_glWindow = nullptr;
-    QWidget *m_container = nullptr;
+    QPointer<TubeVideoWindow> m_glWindow;
+    QPointer<QWidget> m_container;
 
     const duoshared::MpvApi *m_api = nullptr;
     mpv_handle *m_mpv = nullptr;

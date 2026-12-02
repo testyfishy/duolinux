@@ -468,19 +468,49 @@ int parseHeightLabel(const QJsonObject &so) {
     return 0;
 }
 
-int videoCodecBonus(const QString &codecOrType) {
+int videoCodecBonus(const QString &codecOrType, bool preferHardwareVp9 = true) {
     const QString c = codecOrType.toLower();
+    if (c.contains(QLatin1String("vp9")) || c.contains(QLatin1String("vp09")))
+        return preferHardwareVp9 ? 440 : 120;
     if (c.contains(QLatin1String("avc1")) || c.contains(QLatin1String("h264")))
         return 400;
-    if (c.contains(QLatin1String("vp9")) || c.contains(QLatin1String("vp09")))
-        return 120;
-    if (c.contains(QLatin1String("hev1")) || c.contains(QLatin1String("hvc1")) || c.contains(QLatin1String("h265")))
-        return 100;
+    if (c.contains(QLatin1String("hev1")) || c.contains(QLatin1String("hvc1")) ||
+        c.contains(QLatin1String("h265")) || c.contains(QLatin1String("hevc")))
+        return preferHardwareVp9 ? 360 : 100;
     if (c.contains(QLatin1String("av01")) || c.contains(QLatin1String("av1")))
         return -800; // Snapdragon 665 lacks AV1 HW decode
     if (c.contains(QLatin1String("mp4")))
         return 50;
     return 0;
+}
+
+int parseAudioSampleRate(const QJsonObject &ao) {
+    const QJsonValue v = ao.value(QStringLiteral("audioSampleRate"));
+    if (v.isDouble())
+        return v.toInt(0);
+    if (v.isString())
+        return v.toString().trimmed().toInt();
+    const QJsonValue asr = ao.value(QStringLiteral("asr"));
+    if (asr.isDouble())
+        return asr.toInt(0);
+    if (asr.isString())
+        return asr.toString().trimmed().toInt();
+    return 0;
+}
+
+QString detectAudioCodecName(const QJsonObject &ao, const QString &mimeOrType) {
+    const QString low = (mimeOrType + QLatin1Char(' ') +
+                         ao.value(QStringLiteral("codec")).toString() + QLatin1Char(' ') +
+                         ao.value(QStringLiteral("encoding")).toString())
+                            .toLower();
+    const int itag = ao.value(QStringLiteral("itag")).toInt(0);
+    if (low.contains(QLatin1String("opus")) || itag == 251 || itag == 250 || itag == 249)
+        return QStringLiteral("opus");
+    if (low.contains(QLatin1String("mp4a")) || low.contains(QLatin1String("aac")) || itag == 140 || itag == 139)
+        return QStringLiteral("aac");
+    if (low.contains(QLatin1String("vorbis")))
+        return QStringLiteral("vorbis");
+    return {};
 }
 
 int scoreAudioObject(const QJsonObject &ao, const QString &mimeOrType, int bitrate) {
@@ -498,10 +528,22 @@ int scoreAudioObject(const QJsonObject &ao, const QString &mimeOrType, int bitra
         if (dname.contains(QLatin1String("original")))
             score += 200000;
     }
-    if (mimeOrType.contains(QLatin1String("mp4a"), Qt::CaseInsensitive) ||
-        mimeOrType.contains(QLatin1String("mp4"), Qt::CaseInsensitive) ||
-        mimeOrType.contains(QLatin1String("aac"), Qt::CaseInsensitive)) {
-        score += 50000;
+
+    // Rec #2/#3: Prefer native 48 kHz Opus (itag 251) over 44.1 kHz AAC (itag 140)
+    // to match SM6125 LPASS / AW88166 48 kHz hardware natively with zero PipeWire resampling.
+    const int itag = ao.value(QStringLiteral("itag")).toInt(0);
+    const int sampleRate = parseAudioSampleRate(ao);
+    const QString codec = detectAudioCodecName(ao, mimeOrType);
+    if (codec == QLatin1String("opus")) {
+        score += 120000;
+        if (itag == 251)
+            score += 35000;
+        if (sampleRate == 48000 || sampleRate == 0)
+            score += 25000; // YouTube Opus streams are natively 48 kHz
+    } else if (codec == QLatin1String("aac") || mimeOrType.contains(QLatin1String("mp4"), Qt::CaseInsensitive)) {
+        score += 40000;
+        if (sampleRate == 48000)
+            score += 15000;
     }
     return score;
 }
@@ -745,6 +787,51 @@ QStringList TubeClient::availableHomeTopics() {
         QStringLiteral("Live"),
         QStringLiteral("Movies"),
     };
+}
+
+int TubeClient::scoreAudioCandidate(const QJsonObject &ao, const QString &mimeOrType, int bitrate) {
+    return scoreAudioObject(ao, mimeOrType, bitrate);
+}
+
+int TubeClient::scoreVideoCandidate(const QString &codec,
+                                    int height,
+                                    double fps,
+                                    int maxHeight,
+                                    bool allow1080p60,
+                                    bool preferHardwareVp9) {
+    if (height <= 0 || height > maxHeight)
+        return std::numeric_limits<int>::min();
+
+    const QString c = codec.trimmed().toLower();
+    const bool isVp9 = c.contains(QLatin1String("vp9")) || c.contains(QLatin1String("vp09"));
+    const bool isAvc = c.contains(QLatin1String("avc1")) || c.contains(QLatin1String("h264"));
+    const bool isHevc = c.contains(QLatin1String("hev1")) || c.contains(QLatin1String("hvc1")) ||
+                        c.contains(QLatin1String("h265")) || c.contains(QLatin1String("hevc"));
+    const bool isAv1 = c.contains(QLatin1String("av01")) || c.contains(QLatin1String("av1"));
+
+    // When duotube-sink (Venus zero-copy DMABUF) is active, both VP9 (v4l2vp9dec) and H.264 (v4l2h264dec)
+    // are hardware-accelerated on SM6125, with VP9 preferred for 30-40% lower bitrate & cleaner quality.
+    // When libmpv fallback is active, H.264 remains Tier 1 because libmpv v4l2m2m-copy targets H.264.
+    // AV1 is always deprioritized because SM6125 Venus has no AV1 HW decoder.
+    const bool isVenusTier1 = preferHardwareVp9 ? (isVp9 || isAvc || isHevc) : isAvc;
+    const int codecTieBonus = preferHardwareVp9
+                                  ? (isVp9 ? 20000 : (isAvc ? 10000 : (isHevc ? 5000 : 0)))
+                                  : (isAvc ? 20000 : (isVp9 ? 5000 : 0));
+
+    if (maxHeight >= 1080 && !allow1080p60) {
+        if (isVenusTier1 && height <= 1080 && height > 720 && fps <= 32.0)
+            return 1000000 + codecTieBonus + height * 100;
+        if (isVenusTier1 && height <= 720 && fps <= 62.0)
+            return 900000 + codecTieBonus + height * 100 + static_cast<int>(fps * 10);
+        if (isVenusTier1 && height <= 1080)
+            return 700000 + codecTieBonus + height * 100;
+        if (!isAv1)
+            return 400000 + codecTieBonus + height * 100;
+        return 100000 + height * 10;
+    }
+
+    const int base = isVenusTier1 ? 900000 : (!isAv1 ? 400000 : 100000);
+    return base + codecTieBonus + height * 100 + static_cast<int>(fps * 5);
 }
 
 TubeClient::TubeClient(QObject *parent)
@@ -2467,6 +2554,8 @@ ResolvedPlayback TubeClient::parseInnerTubePlayerResponse(const TubeTrack &track
     const QJsonArray formats = sd.value(QStringLiteral("formats")).toArray();
 
     QString bestAudio;
+    QString bestAudioCodec;
+    int bestAudioSampleRate = 0;
     int bestAudioScore = std::numeric_limits<int>::min();
 
     struct VidCand {
@@ -2482,8 +2571,9 @@ ResolvedPlayback TubeClient::parseInnerTubePlayerResponse(const TubeTrack &track
 
     const int capH = m_cfg.maxVideoHeight;
     const bool allow1080p60 = m_cfg.allow1080p60;
+    const bool preferHwVp9 = m_cfg.useHardwareSink;
 
-    auto scoreVideoFormat = [capH, allow1080p60](const QJsonObject &fo, bool progressive) -> VidCand {
+    auto scoreVideoFormat = [capH, allow1080p60, preferHwVp9](const QJsonObject &fo, bool progressive) -> VidCand {
         VidCand c;
         c.url = fo.value(QStringLiteral("url")).toString().trimmed();
         if (c.url.isEmpty())
@@ -2499,33 +2589,14 @@ ResolvedPlayback TubeClient::parseInnerTubePlayerResponse(const TubeTrack &track
         const QString lowMime = mime.toLower();
         if (lowMime.contains(QLatin1String("avc1"))) c.codec = QStringLiteral("avc1");
         else if (lowMime.contains(QLatin1String("vp9")) || lowMime.contains(QLatin1String("vp09"))) c.codec = QStringLiteral("vp9");
+        else if (lowMime.contains(QLatin1String("hev1")) || lowMime.contains(QLatin1String("hvc1")) || lowMime.contains(QLatin1String("h265"))) c.codec = QStringLiteral("hevc");
         else if (lowMime.contains(QLatin1String("av01"))) c.codec = QStringLiteral("av01");
         else c.codec = QStringLiteral("mp4");
 
         if (c.h <= 0 || c.h > capH)
             return {};
 
-        const bool isAvc = (c.codec == QLatin1String("avc1"));
-        const bool isAv1 = (c.codec == QLatin1String("av01"));
-        int score = 0;
-
-        // Venus AR50 Smart Tiering:
-        // Tier 1: H.264 1080p<=30 (when capH>=1080) or 720p60 (when 60fps video & !allow1080p60)
-        if (capH >= 1080 && !allow1080p60) {
-            if (isAvc && c.h <= 1080 && c.h > 720 && c.fps <= 32.0) {
-                score = 1000000 + c.h * 100;
-            } else if (isAvc && c.h <= 720 && c.fps <= 62.0) {
-                score = 900000 + c.h * 100 + static_cast<int>(c.fps * 10);
-            } else if (isAvc && c.h <= 1080) {
-                score = 700000 + c.h * 100;
-            } else if (!isAv1) {
-                score = 400000 + c.h * 100;
-            } else {
-                score = 100000 + c.h * 10;
-            }
-        } else {
-            score = (isAvc ? 900000 : (!isAv1 ? 400000 : 100000)) + c.h * 100 + static_cast<int>(c.fps * 5);
-        }
+        int score = TubeClient::scoreVideoCandidate(c.codec, c.h, c.fps, capH, allow1080p60, preferHwVp9);
         if (progressive)
             score += 50; // tie-breaker only
         c.score = score;
@@ -2544,6 +2615,10 @@ ResolvedPlayback TubeClient::parseInnerTubePlayerResponse(const TubeTrack &track
             if (sc > bestAudioScore) {
                 bestAudioScore = sc;
                 bestAudio = url;
+                bestAudioCodec = detectAudioCodecName(fo, mime);
+                bestAudioSampleRate = parseAudioSampleRate(fo);
+                if (bestAudioSampleRate == 0 && bestAudioCodec == QLatin1String("opus"))
+                    bestAudioSampleRate = 48000;
             }
         } else if (!audioOnly && mime.startsWith(QLatin1String("video/"), Qt::CaseInsensitive)) {
             const VidCand cand = scoreVideoFormat(fo, false);
@@ -2566,6 +2641,8 @@ ResolvedPlayback TubeClient::parseInnerTubePlayerResponse(const TubeTrack &track
     }
 
     pb.httpHeaders = {QStringLiteral("User-Agent: %1").arg(QString::fromLatin1(kIosUserAgent))};
+    pb.audioCodec = bestAudioCodec;
+    pb.audioSampleRate = bestAudioSampleRate;
     if (audioOnly) {
         pb.primaryUrl = bestAudio;
         return pb;
@@ -2694,7 +2771,7 @@ ResolvedPlayback TubeClient::parsePipedStreamResponse(const TubeTrack &track,
         const bool videoOnly = vo.value(QStringLiteral("videoOnly")).toBool(false);
         const QString codecStr = vo.value(QStringLiteral("codec")).toString() + QLatin1Char(' ') +
                                  vo.value(QStringLiteral("mimeType")).toString();
-        const int cBonus = videoCodecBonus(codecStr);
+        const int cBonus = videoCodecBonus(codecStr, m_cfg.useHardwareSink);
 
         if (h > 0 && h <= capH) {
             const int score = h * 1000 + cBonus;
@@ -2786,7 +2863,7 @@ ResolvedPlayback TubeClient::parseInvidiousStreamResponse(const TubeTrack &track
         } else if (typ.startsWith(QLatin1String("video/"))) {
             const int h = parseHeightLabel(fo);
             const QString enc = fo.value(QStringLiteral("encoding")).toString() + QLatin1Char(' ') + typ;
-            const int sc = h * 1000 + videoCodecBonus(enc);
+            const int sc = h * 1000 + videoCodecBonus(enc, m_cfg.useHardwareSink);
             if (h > 0 && h <= capH && sc > bestDashScore) {
                 bestDashScore = sc;
                 bestDashVideo = u;
@@ -2806,7 +2883,7 @@ ResolvedPlayback TubeClient::parseInvidiousStreamResponse(const TubeTrack &track
         const int h = parseHeightLabel(fo);
         const QString typ = fo.value(QStringLiteral("encoding")).toString() + QLatin1Char(' ') +
                             fo.value(QStringLiteral("type")).toString();
-        const int sc = h * 1000 + videoCodecBonus(typ);
+        const int sc = h * 1000 + videoCodecBonus(typ, m_cfg.useHardwareSink);
         if (h > 0 && h <= capH && sc > bestProgScore) {
             bestProgScore = sc;
             bestProg = u;
@@ -2943,6 +3020,7 @@ void TubeClient::resolveViaYtDlp(const TubeTrack &track, bool audioOnly, quint64
         req.insert(QStringLiteral("audioOnly"), audioOnly);
         req.insert(QStringLiteral("maxVideoHeight"), m_cfg.maxVideoHeight);
         req.insert(QStringLiteral("allow1080p60"), m_cfg.allow1080p60);
+        req.insert(QStringLiteral("useHardwareSink"), m_cfg.useHardwareSink);
         req.insert(QStringLiteral("poTokenServer"), m_cfg.poTokenServer);
         if (!m_cfg.cookiesFile.isEmpty())
             req.insert(QStringLiteral("cookiesFile"), m_cfg.cookiesFile);
@@ -2974,6 +3052,8 @@ void TubeClient::resolveViaYtDlp(const TubeTrack &track, bool audioOnly, quint64
             pb.videoHeight = resp.value(QStringLiteral("videoHeight")).toInt(0);
             pb.videoFps = resp.value(QStringLiteral("videoFps")).toDouble(0.0);
             pb.videoCodec = resp.value(QStringLiteral("videoCodec")).toString();
+            pb.audioCodec = resp.value(QStringLiteral("audioCodec")).toString();
+            pb.audioSampleRate = resp.value(QStringLiteral("audioSampleRate")).toInt(0);
             pb.providerTag = resp.value(QStringLiteral("provider")).toString(QStringLiteral("yt-dlp"));
             for (const QJsonValue &hv : resp.value(QStringLiteral("httpHeaders")).toArray())
                 pb.httpHeaders.append(hv.toString());
@@ -3090,8 +3170,15 @@ void TubeClient::resolveViaLegacyCli(const TubeTrack &track, bool audioOnly, qui
             pb.videoFps = f0.value(QStringLiteral("fps")).toDouble(0.0);
             pb.videoCodec = f0.value(QStringLiteral("vcodec")).toString();
             pb.httpHeaders = extractHeaders(f0);
-            if (!audioOnly && reqFormats.size() >= 2)
-                pb.separateAudioUrl = reqFormats.at(1).toObject().value(QStringLiteral("url")).toString();
+            if (!audioOnly && reqFormats.size() >= 2) {
+                const QJsonObject f1 = reqFormats.at(1).toObject();
+                pb.separateAudioUrl = f1.value(QStringLiteral("url")).toString();
+                pb.audioCodec = f1.value(QStringLiteral("acodec")).toString();
+                pb.audioSampleRate = f1.value(QStringLiteral("asr")).toInt(0);
+            } else if (audioOnly) {
+                pb.audioCodec = f0.value(QStringLiteral("acodec")).toString();
+                pb.audioSampleRate = f0.value(QStringLiteral("asr")).toInt(0);
+            }
         } else if (!reqDownloads.isEmpty()) {
             pb.primaryUrl = reqDownloads.first().toObject().value(QStringLiteral("url")).toString();
             pb.httpHeaders = extractHeaders(reqDownloads.first().toObject());
@@ -3110,19 +3197,46 @@ void TubeClient::resolveViaLegacyCli(const TubeTrack &track, bool audioOnly, qui
         Q_EMIT playbackResolved(pb, true, {});
     });
 
+    // Prefer native 48 kHz Opus (itag 251) over 44.1 kHz AAC (itag 140) to avoid PipeWire resampling
+    const QString audioSel = QStringLiteral(
+        "bestaudio[acodec^=opus][asr=48000][protocol^=http]/"
+        "bestaudio[acodec^=opus][protocol^=http]/"
+        "bestaudio[acodec^=mp4a][protocol^=http]/"
+        "bestaudio[protocol^=http]/bestaudio");
     QString fmt;
     if (audioOnly) {
-        fmt = QStringLiteral("bestaudio[acodec^=mp4a][protocol^=http]/bestaudio[ext=m4a]/bestaudio/best");
+        fmt = audioSel + QStringLiteral("/best");
     } else if (m_cfg.maxVideoHeight >= 1080 && !m_cfg.allow1080p60) {
-        fmt = QStringLiteral(
-            "bestvideo[vcodec^=avc1][height<=1080][fps<=30][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-            "bestvideo[vcodec^=avc1][height<=720][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-            "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-            "best[ext=mp4][height<=720]/best");
+        const QString vidSel = m_cfg.useHardwareSink
+                                   ? QStringLiteral(
+                                         "bestvideo[vcodec^=vp9][height>720][height<=1080][fps<=32][protocol^=http]/"
+                                         "bestvideo[vcodec^=vp09][height>720][height<=1080][fps<=32][protocol^=http]/"
+                                         "bestvideo[vcodec^=avc1][height>720][height<=1080][fps<=32][protocol^=http]/"
+                                         "bestvideo[vcodec^=vp9][height<=720][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=vp09][height<=720][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=avc1][height<=720][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=vp9][height<=1080][protocol^=http]/"
+                                         "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]")
+                                   : QStringLiteral(
+                                         "bestvideo[vcodec^=avc1][height>720][height<=1080][fps<=32][protocol^=http]/"
+                                         "bestvideo[vcodec^=avc1][height<=720][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]");
+        fmt = QStringLiteral("(%1)+(%2)/best[ext=mp4][height<=720]/best").arg(vidSel, audioSel);
     } else {
-        fmt = QStringLiteral(
-                  "bestvideo[vcodec^=avc1][height<=%1][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
-                  "bestvideo[vcodec^=avc1][height<=%1]+bestaudio/best[ext=mp4][height<=%1]/best")
+        const QString vidSel = m_cfg.useHardwareSink
+                                   ? QStringLiteral(
+                                         "bestvideo[vcodec^=vp9][height<=%1][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=vp09][height<=%1][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=avc1][height<=%1][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=vp9][height<=%1]/"
+                                         "bestvideo[vcodec^=avc1][height<=%1]")
+                                         .arg(m_cfg.maxVideoHeight)
+                                   : QStringLiteral(
+                                         "bestvideo[vcodec^=avc1][height<=%1][fps<=62][protocol^=http]/"
+                                         "bestvideo[vcodec^=avc1][height<=%1]")
+                                         .arg(m_cfg.maxVideoHeight);
+        fmt = QStringLiteral("(%1)+(%2)/best[ext=mp4][height<=%3]/best")
+                  .arg(vidSel, audioSel)
                   .arg(m_cfg.maxVideoHeight);
     }
     const QString watchUrl = QStringLiteral("https://www.youtube.com/watch?v=") + track.id;
