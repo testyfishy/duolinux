@@ -58,15 +58,15 @@
     {
       "appId": 368340,
       "title": "CrossCode",
-      "tier": "Unsupported",
-      "status": "unsupported",
-      "avgFps": 0.0,
-      "avgFrameMs": 0.0,
-      "p99FrameMs": 0.0,
-      "testedBackend": "dxvk",
-      "testedRes": "675p",
-      "testedProfile": "hangover-fex / dxvk 2.7.1 ARM64EC / 675p borderless (--no-sandbox)",
-      "notes": "NW.js / Chromium + V8 exits early without --no-sandbox; with --no-sandbox on DXVK 2.7.1 it initializes Turnip DXGI and spawns renderer processes but fails to map a visible window (rc=5). ANGLE OpenGL fails due to missing WGL_NV_DX_interop2."
+      "tier": "Verified",
+      "status": "verified",
+      "avgFps": 48.58,
+      "avgFrameMs": 20.59,
+      "p99FrameMs": 42.50,
+      "testedBackend": "native",
+      "testedRes": "native",
+      "testedProfile": "native-arm64-nwjs (v0.121.0) / ANGLE Freedreno GLES 3.2 (mesa_glthread=false, vblank_mode=0) / 1080p full-bleed DSI-1",
+      "notes": "Runs natively on ARM64 NW.js v0.121.0 (/opt/duosteam/arm64-nwjs/nw with read-only shadow overlay staging & offline Greenworks JS stub, zero Wine/FEX, CrossCode install directory 100% untouched) on Freedreno Adreno 610 GLES 3.2 + mesa_glthread=false + vblank_mode=0 at full-bleed 1920x1080 on DSI-1 with live compositor frame-time CSV telemetry on DP-1. Title screen locks 59.96 FPS (16.68 ms avg, 16.80 ms p99, 0.06 ms std-dev); night-lit hideout gameplay runs 48.58 FPS avg (20.59 ms avg, 19.60 ms p50, 35.30 ms p95, 42.50 ms p99, 23.53 FPS 1% low, 6.23 ms std-dev — +45.6% FPS / +90.5% 1% low / -50.9% jitter vs Turnip Vulkan ANGLE 33.36 FPS). Active PipeWire stereo audio, persistent local saves, Retroid Pocket Duo Lite Gamepad (/dev/input/js0), and zero-leak PGID + crashpad teardown verified."
     }
   ]
 }

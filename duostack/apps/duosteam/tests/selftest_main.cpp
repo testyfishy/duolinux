@@ -1004,7 +1004,38 @@ sleep 30
             if (recGodot.fpsCap != FpsCap::FpsOff || recGodot.graphicsBackend != GraphicsBackend::Native)
                 return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for Godot3Native"));
 
-            std::printf("PASS [6/10]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native ARM64; avg=%.2fms)\n",
+            // Verify NW.js / HTML5 detection (CrossCode / RPG Maker MV/MZ)
+            const QString nwjsDir = tempRoot.filePath(QStringLiteral("NwjsGame"));
+            QDir().mkpath(nwjsDir + QStringLiteral("/assets"));
+            const QString nwjsGameExe = nwjsDir + QStringLiteral("/CrossCode.exe");
+            if (!writeSyntheticPe(nwjsGameExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic NW.js EXE fixture"));
+            {
+                QFile pf(nwjsDir + QStringLiteral("/package.json"));
+                pf.open(QIODevice::WriteOnly);
+                pf.write("{\"name\":\"CrossCode\",\"main\":\"assets/node-webkit.html\"}\n");
+                QFile nd(nwjsDir + QStringLiteral("/nw.dll"));
+                nd.open(QIODevice::WriteOnly);
+                nd.write("MZ");
+                QFile hf(nwjsDir + QStringLiteral("/assets/node-webkit.html"));
+                hf.open(QIODevice::WriteOnly);
+                hf.write("<!DOCTYPE html><html></html>\n");
+            }
+            const PeBinaryProfile pNwjs = PeInspector::discoverBestExecutable(nwjsDir);
+            if (!pNwjs.valid || pNwjs.filePath != nwjsGameExe ||
+                pNwjs.engine != GameEngineKind::NwjsNative ||
+                gameEngineLabel(pNwjs.engine) != QLatin1String("NW.js / HTML5 (Native ARM64)") ||
+                pNwjs.recommendedGpu != GraphicsBackend::Native ||
+                pNwjs.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed NW.js native detection (exe=%1 engine=%2)")
+                                .arg(pNwjs.filePath, gameEngineLabel(pNwjs.engine)));
+            }
+            GameLaunchConfig recNwjs;
+            PeInspector::applyRecommendations(recNwjs, pNwjs);
+            if (recNwjs.fpsCap != FpsCap::FpsOff || recNwjs.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for NwjsNative"));
+
+            std::printf("PASS [6/10]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native, NW.js Native ARM64; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -1478,7 +1509,35 @@ sleep 30
                     }
                 }
 
-                std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc) verified\n");
+                // Verify native-arm64-nwjs dry-run when ARM64 NW.js runtime is installed
+                if (QFileInfo::exists(QStringLiteral("/opt/duosteam/arm64-nwjs/nw"))) {
+                    const QString nwDir = tempRoot.filePath(QStringLiteral("NwjsGame"));
+                    QJsonObject nwObj;
+                    const QStringList nwArgs = {
+                        QStringLiteral("--exe"), nwDir + QStringLiteral("/CrossCode.exe"),
+                        QStringLiteral("--workdir"), nwDir,
+                        QStringLiteral("--appid"), QStringLiteral("368340"),
+                        QStringLiteral("--mangohud"), QStringLiteral("1"),
+                        QStringLiteral("--fps"), QStringLiteral("0"),
+                    };
+                    if (!runDryRun(nwArgs, nwObj, dryErr))
+                        return fail(dryErr);
+                    const QJsonObject nwEnv = nwObj.value(QStringLiteral("env")).toObject();
+                    const QJsonArray nwCmd = nwObj.value(QStringLiteral("cmd")).toArray();
+                    bool hasNwClass = false;
+                    for (const QJsonValue &v : nwCmd) {
+                        if (v.toString() == QLatin1String("--class=duosteam-nwjs"))
+                            hasNwClass = true;
+                    }
+                    if (nwObj.value(QStringLiteral("runtime")).toString() != QLatin1String("native-arm64-nwjs") ||
+                        !hasNwClass ||
+                        nwEnv.value(QStringLiteral("DUOSTEAM_MANGOHUD_CSV")).toString().isEmpty()) {
+                        return fail(QStringLiteral("duosteam-run native-arm64-nwjs dry-run mismatch: runtime=%1")
+                                        .arg(nwObj.value(QStringLiteral("runtime")).toString()));
+                    }
+                }
+
+                std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs) verified\n");
             } else {
                 std::printf("PASS [9/10]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }

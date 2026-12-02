@@ -4164,7 +4164,8 @@ void SteamDeckWindow::prewarmPrefixIfEnabled(const SteamGameEntry &game) {
         return;
     if (game.binaryProfile.valid &&
         (game.binaryProfile.engine == GameEngineKind::JavaLibGdx ||
-         game.binaryProfile.engine == GameEngineKind::Godot3Native))
+         game.binaryProfile.engine == GameEngineKind::Godot3Native ||
+         game.binaryProfile.engine == GameEngineKind::NwjsNative))
         return;
     const DuoSteamConfig cfg = m_lib->config();
     if (!cfg.prewarmWineserver || !QFileInfo::exists(cfg.runnerScriptPath))

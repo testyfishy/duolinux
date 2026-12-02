@@ -4,6 +4,8 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSet>
 
 #include <algorithm>
@@ -146,6 +148,29 @@ bool isGodot3PckFile(const QString &pckPath) {
     return (fmtVer <= 1u) && (verMajor == 3u) && (verMinor <= 7u);
 }
 
+bool isNwjsGameDir(const QDir &dir) {
+    if (!dir.exists(QStringLiteral("package.json")))
+        return false;
+    QFile f(dir.filePath(QStringLiteral("package.json")));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.read(65536));
+    if (!doc.isObject())
+        return false;
+    const QString mainEntry = doc.object().value(QStringLiteral("main")).toString().trimmed();
+    const QString lowMain = mainEntry.toLower();
+    const bool htmlMain = lowMain.endsWith(QLatin1String(".html")) ||
+                          lowMain.endsWith(QLatin1String(".htm"));
+    if (!htmlMain)
+        return false;
+    const bool hasNwMarker = dir.exists(QStringLiteral("nw.dll")) ||
+                             dir.exists(QStringLiteral("nw_elf.dll")) ||
+                             dir.exists(QStringLiteral("icudtl.dat")) ||
+                             dir.exists(QStringLiteral("assets/node-webkit.html")) ||
+                             dir.exists(QStringLiteral("www/index.html"));
+    return hasNwMarker;
+}
+
 void detectSiblingEngineHints(PeBinaryProfile &prof) {
     const QFileInfo fi(prof.filePath);
     const QDir dir = fi.dir();
@@ -183,6 +208,13 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
             } else if (lowerName.contains(QLatin1String("godot"))) {
                 prof.engine = GameEngineKind::Godot;
             }
+        }
+    }
+
+    // NW.js / HTML5 apps (CrossCode, RPG Maker MV/MZ, etc.): package.json with HTML main + NW.js markers
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isNwjsGameDir(dir)) {
+            prof.engine = GameEngineKind::NwjsNative;
         }
     }
 
@@ -244,7 +276,8 @@ void computeRecommendations(PeBinaryProfile &prof) {
 
     if (prof.arch == PeArch::LinuxElfX64 || prof.arch == PeArch::LinuxElfArm64 ||
         prof.arch == PeArch::LinuxElfX86 || prof.engine == GameEngineKind::JavaLibGdx ||
-        prof.engine == GameEngineKind::Godot3Native) {
+        prof.engine == GameEngineKind::Godot3Native ||
+        prof.engine == GameEngineKind::NwjsNative) {
         prof.recommendedGpu = GraphicsBackend::Native;
         prof.recommendedSteamMode = SteamMode::None;
         return;
@@ -541,6 +574,9 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
             fi.dir().exists(fi.completeBaseName() + QStringLiteral(".pck"))) {
             score += 240;
         }
+        if (prof.engine == GameEngineKind::NwjsNative && depth == 0) {
+            score += 200;
+        }
         if (prof.graphicsApiMask != GfxNone)
             score += 120;
         if (prof.hasSteamApi)
@@ -588,8 +624,9 @@ void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProf
     cfg.graphicsBackend = profile.recommendedGpu;
     cfg.steamMode = profile.recommendedSteamMode;
     cfg.autoUnpackSteamless = profile.hasSteamStubBind;
-    if (profile.engine == GameEngineKind::Godot3Native) {
-        // Stage 1A winner: KWin Wayland compositor-paced 60 Hz (vblank_mode=0, gl_vsync=0)
+    if (profile.engine == GameEngineKind::Godot3Native ||
+        profile.engine == GameEngineKind::NwjsNative) {
+        // Native Wayland/XWayland compositor-paced 60 Hz (zero artificial sleep jitter!)
         cfg.fpsCap = FpsCap::FpsOff;
     } else if (profile.engine == GameEngineKind::JavaLibGdx) {
         // Stage 1B Case 7 winner: Gen-ZGC + mesa_glthread=false + MangoHud fps_limit=60,late
