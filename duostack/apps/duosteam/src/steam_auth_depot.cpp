@@ -4,6 +4,7 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -595,6 +596,14 @@ bool SteamAuthDepotManager::encodeQrMatrix(const QString &text, int &outWidth, Q
     return true;
 }
 
+QByteArray SteamAuthDepotManager::encodeProtobufFormBody(const QByteArray &pbBytes) {
+    // Qt6 QUrlQuery::toString(QUrl::FullyEncoded) leaves '+' unencoded (sub-delim),
+    // which Steam's application/x-www-form-urlencoded parser decodes as SPACE (0x20),
+    // corrupting Base64 into HTTP 400 "Invalid input_protobuf_encoded parameter"!
+    // QUrl::toPercentEncoding encodes '+', '/', and '=' into %2B, %2F, and %3D.
+    return QByteArrayLiteral("input_protobuf_encoded=") + QUrl::toPercentEncoding(pbBytes.toBase64());
+}
+
 // ---------------------------------------------------------------------------
 // P1B: 0600 AES-256-GCM Encrypted Session Vault (libcrypto.so.3)
 // ---------------------------------------------------------------------------
@@ -851,6 +860,8 @@ void SteamAuthDepotManager::beginQrAuth() {
 
     m_qrAuthActive = true;
     m_qrPollInFlight = false;
+    m_qrConsecutiveErrors = 0;
+    m_qrRemoteInteractionSeen = false;
     m_activeChallenge = QrAuthChallenge{};
 
     // CAuthentication_BeginAuthSessionViaQR_Request
@@ -872,9 +883,7 @@ void SteamAuthDepotManager::beginQrAuth() {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
     req.setRawHeader("User-Agent", "DuoSteam/2.0");
 
-    QUrlQuery body;
-    body.addQueryItem(QStringLiteral("input_protobuf_encoded"), QString::fromLatin1(reqPb.toBase64()));
-    const QByteArray postData = body.toString(QUrl::FullyEncoded).toUtf8();
+    const QByteArray postData = encodeProtobufFormBody(reqPb);
 
     Q_EMIT authStatusChanged(false, QStringLiteral("Connecting..."));
 
@@ -882,6 +891,8 @@ void SteamAuthDepotManager::beginQrAuth() {
     QPointer<SteamAuthDepotManager> self(this);
     connect(reply, &QNetworkReply::finished, this, [self, reply]() {
         const auto netErr = reply->error();
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const int eresult = reply->rawHeader("X-eresult").toInt();
         const QString errStr = reply->errorString();
         const QByteArray raw = reply->readAll();
         const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
@@ -889,7 +900,10 @@ void SteamAuthDepotManager::beginQrAuth() {
         if (!self || !self->m_qrAuthActive)
             return;
 
-        if (netErr != QNetworkReply::NoError || raw.isEmpty()) {
+        if (netErr != QNetworkReply::NoError || httpCode >= 400 || raw.isEmpty()) {
+            qWarning() << "[DuoSteam] BeginAuthSessionViaQR failed:"
+                       << "http=" << httpCode << "eresult=" << eresult
+                       << "err=" << errStr << "body=" << raw.left(200);
             self->m_qrAuthActive = false;
             Q_EMIT self->authStatusChanged(false, QStringLiteral("Sign-in failed: %1").arg(errStr));
             return;
@@ -949,6 +963,8 @@ void SteamAuthDepotManager::cancelQrAuth() {
     m_qrAuthActive = false;
     m_qrPollInFlight = false;
     m_qrAutoRefreshCount = 0;
+    m_qrConsecutiveErrors = 0;
+    m_qrRemoteInteractionSeen = false;
     m_qrPollTimer->stop();
     m_activeChallenge = QrAuthChallenge{};
 }
@@ -983,17 +999,18 @@ void SteamAuthDepotManager::pollQrAuthStatus() {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
     req.setRawHeader("User-Agent", "DuoSteam/2.0");
 
-    QUrlQuery body;
-    body.addQueryItem(QStringLiteral("input_protobuf_encoded"), QString::fromLatin1(reqPb.toBase64()));
-    const QByteArray postData = body.toString(QUrl::FullyEncoded).toUtf8();
+    const QByteArray postData = encodeProtobufFormBody(reqPb);
 
     QNetworkReply *reply = m_nam->post(req, postData);
     QPointer<SteamAuthDepotManager> self(this);
     connect(reply, &QNetworkReply::finished, this, [self, reply]() {
         const auto netErr = reply->error();
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString errStr = reply->errorString();
         const QByteArray raw = reply->readAll();
         const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
         const int eresult = reply->rawHeader("X-eresult").toInt();
+        const QString steamErrMsg = QString::fromUtf8(reply->rawHeader("X-error_message")).trimmed();
         reply->deleteLater();
         if (!self)
             return;
@@ -1001,20 +1018,56 @@ void SteamAuthDepotManager::pollQrAuthStatus() {
         if (!self->m_qrAuthActive)
             return;
 
-        if (netErr != QNetworkReply::NoError)
-            return; // Transient network hiccup: retry on next timer tick
+        if (netErr != QNetworkReply::NoError || httpCode >= 400) {
+            qWarning() << "[DuoSteam] PollAuthSessionStatus error:"
+                       << "http=" << httpCode << "netErr=" << netErr
+                       << "eresult=" << eresult << "msg=" << errStr
+                       << "body=" << raw.left(200);
+            ++self->m_qrConsecutiveErrors;
+            Q_EMIT self->qrPollCompleted(httpCode, eresult, false);
+            if (self->m_qrConsecutiveErrors >= 3) {
+                Q_EMIT self->authStatusChanged(false, QStringLiteral("Connection error — tap Refresh"));
+            }
+            return;
+        }
 
         // EResult 27 = Expired, 42 = NoMatch
         if (eresult == 27 || eresult == 42) {
-            self->beginQrAuth();
+            qWarning() << "[DuoSteam] PollAuthSessionStatus session expired/no-match (eresult=" << eresult << "), refreshing QR";
+            Q_EMIT self->qrPollCompleted(httpCode, eresult, false);
+            if (self->m_qrAutoRefreshCount < 3) {
+                ++self->m_qrAutoRefreshCount;
+                const int savedCount = self->m_qrAutoRefreshCount;
+                self->beginQrAuth();
+                self->m_qrAutoRefreshCount = savedCount;
+            } else {
+                self->cancelQrAuth();
+                Q_EMIT self->qrChallengeExpired();
+                Q_EMIT self->authStatusChanged(false, QStringLiteral("QR code expired — tap Refresh"));
+            }
             return;
         }
+
+        if (eresult != 0 && eresult != 1) {
+            qWarning() << "[DuoSteam] PollAuthSessionStatus Steam eresult failure:"
+                       << eresult << steamErrMsg;
+            ++self->m_qrConsecutiveErrors;
+            Q_EMIT self->qrPollCompleted(httpCode, eresult, false);
+            if (self->m_qrConsecutiveErrors >= 3) {
+                Q_EMIT self->authStatusChanged(false, QStringLiteral("Connection error — tap Refresh"));
+            }
+            return;
+        }
+
+        const bool hadErrorBanner = (self->m_qrConsecutiveErrors >= 3);
+        self->m_qrConsecutiveErrors = 0;
 
         quint64 newClientId = 0;
         QString newChallengeUrl;
         QString refreshToken;
         QString accessToken;
         QString accountName;
+        bool hadRemoteInteraction = false;
 
         if (contentType.contains(QLatin1String("json")) || raw.trimmed().startsWith('{')) {
             const QJsonDocument doc = QJsonDocument::fromJson(raw);
@@ -1027,6 +1080,7 @@ void SteamAuthDepotManager::pollQrAuthStatus() {
             newChallengeUrl = resp.value(QStringLiteral("new_challenge_url")).toString().trimmed();
             refreshToken = resp.value(QStringLiteral("refresh_token")).toString().trimmed();
             accessToken = resp.value(QStringLiteral("access_token")).toString().trimmed();
+            hadRemoteInteraction = resp.value(QStringLiteral("had_remote_interaction")).toBool(false);
             accountName = resp.value(QStringLiteral("account_name")).toString().trimmed();
         } else {
             const QVector<PbField> fields = pbDecodeMessage(raw);
@@ -1039,14 +1093,28 @@ void SteamAuthDepotManager::pollQrAuthStatus() {
                     refreshToken = QString::fromUtf8(f.bytesVal).trimmed();
                 else if (f.fieldNum == 4 && f.wireType == 2)
                     accessToken = QString::fromUtf8(f.bytesVal).trimmed();
+                else if (f.fieldNum == 5 && f.wireType == 0)
+                    hadRemoteInteraction = (f.varintVal != 0);
                 else if (f.fieldNum == 6 && f.wireType == 2)
                     accountName = QString::fromUtf8(f.bytesVal).trimmed();
             }
         }
 
+        Q_EMIT self->qrPollCompleted(httpCode, eresult, hadRemoteInteraction);
+
         if (!refreshToken.isEmpty()) {
             self->completeSignIn(accountName, refreshToken, accessToken);
             return;
+        }
+
+        if (hadRemoteInteraction && !self->m_qrRemoteInteractionSeen) {
+            self->m_qrRemoteInteractionSeen = true;
+            // Speed up polling while user taps Approve on their phone so unlock feels instant!
+            if (self->m_qrPollTimer->interval() > 1500)
+                self->m_qrPollTimer->setInterval(1500);
+            Q_EMIT self->authStatusChanged(false, QStringLiteral("Approve in Steam App..."));
+        } else if (hadErrorBanner && !self->m_qrRemoteInteractionSeen) {
+            Q_EMIT self->authStatusChanged(false, QString());
         }
 
         if (!newChallengeUrl.isEmpty() && newChallengeUrl != self->m_activeChallenge.challengeUrl) {
@@ -1076,6 +1144,10 @@ void SteamAuthDepotManager::completeSignIn(const QString &accountName,
 
     if (m_lib) {
         SteamAccountState acc = m_lib->account();
+        if (!steamId.isEmpty() && acc.steamId64 != steamId) {
+            acc.personaName.clear();
+            acc.avatarUrl.clear();
+        }
         acc.accountName = accountName.isEmpty() ? steamId : accountName;
         acc.steamId64 = steamId;
         if (acc.personaName.isEmpty())
@@ -1088,10 +1160,14 @@ void SteamAuthDepotManager::completeSignIn(const QString &accountName,
         m_lib->setAccount(acc);
     }
 
-    saveSessionVault();
+    if (!saveSessionVault()) {
+        qWarning() << "[DuoSteam] Failed to save encrypted session vault:" << sessionVaultPath();
+    }
     const QString label = m_lib ? m_lib->account().displayName() : accountName;
     Q_EMIT authStatusChanged(true, QStringLiteral("Signed in as %1").arg(label));
 
+    if (m_accessToken.isEmpty())
+        refreshAccessTokenAsync(false);
     fetchPlayerSummaryAsync();
     syncOwnedLibrary();
 }
@@ -1116,9 +1192,7 @@ void SteamAuthDepotManager::refreshAccessTokenAsync(bool isStartupValidation) {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
     req.setRawHeader("User-Agent", "DuoSteam/2.0");
 
-    QUrlQuery body;
-    body.addQueryItem(QStringLiteral("input_protobuf_encoded"), QString::fromLatin1(reqPb.toBase64()));
-    const QByteArray postData = body.toString(QUrl::FullyEncoded).toUtf8();
+    const QByteArray postData = encodeProtobufFormBody(reqPb);
 
     QNetworkReply *reply = m_nam->post(req, postData);
     QPointer<SteamAuthDepotManager> self(this);
@@ -1150,6 +1224,12 @@ void SteamAuthDepotManager::refreshAccessTokenAsync(bool isStartupValidation) {
             Q_EMIT self->sessionExpired(QStringLiteral("Session expired. Sign in again."));
             Q_EMIT self->signedOut();
             Q_EMIT self->authStatusChanged(false, QStringLiteral("Session expired"));
+            return;
+        }
+
+        if (httpCode >= 400) {
+            qWarning() << "[DuoSteam] GenerateAccessTokenForApp HTTP error:"
+                       << httpCode << "eresult=" << eresult << "body=" << raw.left(200);
             return;
         }
 
@@ -1198,12 +1278,15 @@ void SteamAuthDepotManager::fetchPlayerSummaryAsync() {
     if (acc.steamId64.isEmpty())
         return;
 
-    QUrl url(authApiBaseUrl() + QStringLiteral("/ISteamUser/GetPlayerSummaries/v2/"));
-    QUrlQuery q;
-    q.addQueryItem(QStringLiteral("access_token"), m_accessToken);
-    q.addQueryItem(QStringLiteral("steamids"), acc.steamId64);
-    q.addQueryItem(QStringLiteral("format"), QStringLiteral("json"));
-    url.setQuery(q);
+    // ISteamUser/GetPlayerSummaries/v2 rejects access_token (requires WebAPI key=).
+    // IPlayerService/GetPlayerLinkDetails/v1 accepts Steam QR access_token with zero WebAPI key!
+    const QByteArray inputJson = QStringLiteral("{\"steamids\":[\"%1\"]}").arg(acc.steamId64.trimmed()).toUtf8();
+    const QString urlStr = authApiBaseUrl() +
+                           QStringLiteral("/IPlayerService/GetPlayerLinkDetails/v1/?access_token=") +
+                           QString::fromLatin1(QUrl::toPercentEncoding(m_accessToken.toUtf8())) +
+                           QStringLiteral("&input_json=") +
+                           QString::fromLatin1(QUrl::toPercentEncoding(inputJson));
+    QUrl url(urlStr);
 
     QNetworkRequest req(url);
     req.setTransferTimeout(10000);
@@ -1213,19 +1296,40 @@ void SteamAuthDepotManager::fetchPlayerSummaryAsync() {
     QPointer<SteamAuthDepotManager> self(this);
     connect(reply, &QNetworkReply::finished, this, [self, reply]() {
         const bool ok = (reply->error() == QNetworkReply::NoError);
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray raw = ok ? reply->readAll() : QByteArray();
+        if (!ok) {
+            qWarning() << "[DuoSteam] GetPlayerLinkDetails failed: http=" << httpCode << reply->errorString();
+        }
         reply->deleteLater();
         if (!self || !self->m_lib || !self->m_signedIn || raw.isEmpty())
             return;
 
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
-        const QJsonArray players = doc.object().value(QStringLiteral("response")).toObject()
-                                       .value(QStringLiteral("players")).toArray();
-        if (players.isEmpty())
-            return;
-        const QJsonObject p = players.first().toObject();
-        const QString persona = p.value(QStringLiteral("personaname")).toString().trimmed();
-        const QString avatar = p.value(QStringLiteral("avatarmedium")).toString().trimmed();
+        const QJsonObject respObj = doc.object().value(QStringLiteral("response")).toObject();
+        QString persona;
+        QString avatar;
+
+        // Primary: IPlayerService/GetPlayerLinkDetails/v1 response shape
+        const QJsonArray accounts = respObj.value(QStringLiteral("accounts")).toArray();
+        if (!accounts.isEmpty()) {
+            const QJsonObject pub = accounts.first().toObject().value(QStringLiteral("public_data")).toObject();
+            persona = pub.value(QStringLiteral("persona_name")).toString().trimmed();
+            const QString shaAvatar = pub.value(QStringLiteral("sha_digest_avatar")).toString().trimmed();
+            if (!shaAvatar.isEmpty())
+                avatar = QStringLiteral("https://avatars.steamstatic.com/%1_medium.jpg").arg(shaAvatar);
+        }
+        // Fallback: legacy players[] shape
+        if (persona.isEmpty()) {
+            const QJsonArray players = respObj.value(QStringLiteral("players")).toArray();
+            if (!players.isEmpty()) {
+                const QJsonObject p = players.first().toObject();
+                persona = p.value(QStringLiteral("personaname")).toString().trimmed();
+                if (avatar.isEmpty())
+                    avatar = p.value(QStringLiteral("avatarmedium")).toString().trimmed();
+            }
+        }
+
         if (!persona.isEmpty() || !avatar.isEmpty()) {
             SteamAccountState a = self->m_lib->account();
             if (!persona.isEmpty())
@@ -1329,6 +1433,7 @@ void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt) {
         self->m_syncInFlight = false;
 
         if (netErr != QNetworkReply::NoError || (httpCode >= 400)) {
+            qWarning() << "[DuoSteam] GetOwnedGames sync failed: http=" << httpCode << errStr;
             Q_EMIT self->librarySyncFinished(false, 0, QStringLiteral("Sync failed: %1").arg(errStr));
             return;
         }

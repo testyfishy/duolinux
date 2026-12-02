@@ -69,7 +69,64 @@ PALETTES = {
 
 STATE_LOCK = threading.Lock()
 NEXT_CLIENT_ID = 900100000
+ACTIVE_CLIENT_ID = 0
+ACTIVE_REQUEST_ID = b""
 POLL_COUNT = 0
+
+
+def decode_pb_fields(buf: bytes) -> dict[int, list[tuple[int, object]]]:
+    """Minimal protobuf wire decoder to validate input_protobuf_encoded strictly like real Steam."""
+    pos = 0
+    fields: dict[int, list[tuple[int, object]]] = {}
+    while pos < len(buf):
+        tag, sh = 0, 0
+        while pos < len(buf):
+            b = buf[pos]
+            pos += 1
+            tag |= (b & 0x7F) << sh
+            if not (b & 0x80):
+                break
+            sh += 7
+        fn, wt = tag >> 3, tag & 7
+        if wt == 0:
+            v, sh = 0, 0
+            while pos < len(buf):
+                b = buf[pos]
+                pos += 1
+                v |= (b & 0x7F) << sh
+                if not (b & 0x80):
+                    break
+                sh += 7
+            fields.setdefault(fn, []).append((wt, v))
+        elif wt == 1:
+            if pos + 8 > len(buf):
+                raise ValueError("truncated fixed64")
+            val = struct.unpack("<Q", buf[pos:pos + 8])[0]
+            pos += 8
+            fields.setdefault(fn, []).append((wt, val))
+        elif wt == 2:
+            ln, sh = 0, 0
+            while pos < len(buf):
+                b = buf[pos]
+                pos += 1
+                ln |= (b & 0x7F) << sh
+                if not (b & 0x80):
+                    break
+                sh += 7
+            if pos + ln > len(buf):
+                raise ValueError("truncated bytes")
+            val = buf[pos:pos + ln]
+            pos += ln
+            fields.setdefault(fn, []).append((wt, val))
+        elif wt == 5:
+            if pos + 4 > len(buf):
+                raise ValueError("truncated fixed32")
+            val = buf[pos:pos + 4]
+            pos += 4
+            fields.setdefault(fn, []).append((wt, val))
+        else:
+            raise ValueError(f"unsupported wire type {wt}")
+    return fields
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -85,49 +142,97 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_bad_protobuf(self, detail: str = "Invalid input_protobuf_encoded parameter"):
+        body = f"<html><head><title>Bad Request</title></head><body><h1>Bad Request</h1>{detail}</body></html>".encode("utf-8")
+        self.send_response(400)
+        self.send_header("Content-Type", "text/html; charset=UTF-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _parse_input_protobuf(self, raw_body: bytes) -> dict[int, list[tuple[int, object]]] | None:
+        """Strictly replicates Steam's application/x-www-form-urlencoded + Base64 + protobuf decoding.
+        Any unencoded '+' in the POST body becomes a SPACE and fails Base64 validation with HTTP 400!"""
+        try:
+            text = raw_body.decode("utf-8")
+            # Reject raw '+' outright as well as via parse_qs (which converts '+' -> ' ')
+            params = urllib.parse.parse_qs(text, keep_blank_values=True, strict_parsing=True)
+            vals = params.get("input_protobuf_encoded")
+            if not vals or not vals[0]:
+                self._send_bad_protobuf("Missing input_protobuf_encoded parameter")
+                return None
+            pb_bytes = base64.b64decode(vals[0].encode("ascii"), validate=True)
+            return decode_pb_fields(pb_bytes)
+        except Exception as exc:
+            self._send_bad_protobuf(f"Invalid input_protobuf_encoded parameter: {exc}")
+            return None
+
     def do_POST(self):
-        global NEXT_CLIENT_ID, POLL_COUNT
+        global NEXT_CLIENT_ID, ACTIVE_CLIENT_ID, ACTIVE_REQUEST_ID, POLL_COUNT
         content_len = int(self.headers.get("Content-Length", "0"))
-        if content_len > 0:
-            self.rfile.read(content_len)
+        raw_body = self.rfile.read(content_len) if content_len > 0 else b""
 
         parsed = urllib.parse.urlparse(self.path)
 
         if parsed.path.startswith("/IAuthenticationService/BeginAuthSessionViaQR/v1"):
+            fields = self._parse_input_protobuf(raw_body)
+            if fields is None:
+                return
             with STATE_LOCK:
                 NEXT_CLIENT_ID += 1
                 cid = NEXT_CLIENT_ID
+                # Bytes chosen specifically so Base64 of PollAuthSessionStatus protobuf ALWAYS contains '+', '/', AND '=='!
+                req_bytes = b"\xfb\xff\xfe\x3e\x7f\xbf\xfb\xef\xbe" + struct.pack(">Q", cid)
+                ACTIVE_CLIENT_ID = cid
+                ACTIVE_REQUEST_ID = req_bytes
                 POLL_COUNT = 0
-            req_id = base64.b64encode(f"duosteam-req-{cid}".encode("utf-8")).decode("ascii")
+            req_id_b64 = base64.b64encode(req_bytes).decode("ascii")
             self._send_json({
                 "response": {
                     "client_id": str(cid),
                     "challenge_url": f"https://s.team/q/1/DUOSTEAM_MOCK_{cid}",
-                    "request_id": req_id,
+                    "request_id": req_id_b64,
                     "interval": 0.5,
                 }
             })
             return
 
         if parsed.path.startswith("/IAuthenticationService/PollAuthSessionStatus/v1"):
+            fields = self._parse_input_protobuf(raw_body)
+            if fields is None:
+                return
+            got_cid = fields.get(1, [(0, 0)])[0][1]
+            got_req_id = fields.get(2, [(2, b"")])[0][1]
             with STATE_LOCK:
+                expected_cid = ACTIVE_CLIENT_ID
+                expected_req = ACTIVE_REQUEST_ID
+                if got_cid != expected_cid or got_req_id != expected_req:
+                    self._send_bad_protobuf("Corrupted client_id or request_id in PollAuthSessionStatus")
+                    return
                 POLL_COUNT += 1
                 count = POLL_COUNT
-            if count < 2:
-                # First poll: waiting for mobile app approval
-                self._send_json({"response": {}})
+            if count == 1:
+                # First poll: waiting for scan
+                self._send_json({"response": {"had_remote_interaction": False}})
+            elif count == 2:
+                # Second poll: user scanned QR on phone, awaiting Approve tap!
+                self._send_json({"response": {"had_remote_interaction": True}})
             else:
-                # Second poll: approved! Issue valid JWT refresh + access tokens
+                # Third poll: approved! Issue valid JWT refresh + access tokens
                 self._send_json({
                     "response": {
                         "account_name": MOCK_ACCOUNT,
                         "refresh_token": make_mock_jwt(MOCK_STEAMID64, 30 * 86400),
                         "access_token": make_mock_jwt(MOCK_STEAMID64, 86400),
+                        "had_remote_interaction": True,
                     }
                 })
             return
 
         if parsed.path.startswith("/IAuthenticationService/GenerateAccessTokenForApp/v1"):
+            fields = self._parse_input_protobuf(raw_body)
+            if fields is None:
+                return
             self._send_json({
                 "response": {
                     "access_token": make_mock_jwt(MOCK_STEAMID64, 86400),
@@ -143,6 +248,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path.startswith("/IPlayerService/GetOwnedGames/v1"):
             self._send_json({"response": {"game_count": len(MOCK_GAMES), "games": MOCK_GAMES}})
+            return
+
+        if parsed.path.startswith("/IPlayerService/GetPlayerLinkDetails/v1"):
+            self._send_json({
+                "response": {
+                    "accounts": [
+                        {
+                            "public_data": {
+                                "steamid": MOCK_STEAMID64,
+                                "persona_name": MOCK_PERSONA,
+                                "sha_digest_avatar": "",
+                            }
+                        }
+                    ]
+                }
+            })
             return
 
         if parsed.path.startswith("/ISteamUser/GetPlayerSummaries/v2"):

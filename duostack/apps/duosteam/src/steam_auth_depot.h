@@ -47,6 +47,10 @@ public:
     // Encodes text into a 2D QR module matrix via runtime dlopen("libqrencode.so.4").
     static bool encodeQrMatrix(const QString &text, int &outWidth, QByteArray &outModules);
 
+    // Encodes raw protobuf bytes as an application/x-www-form-urlencoded
+    // input_protobuf_encoded=... body with '+', '/', and '=' percent-encoded (%2B/%2F/%3D).
+    static QByteArray encodeProtobufFormBody(const QByteArray &pbBytes);
+
     // Syncs owned Steam library via IPlayerService/GetOwnedGames/v1/?access_token=... (zero WebAPI key!)
     void syncOwnedLibrary();
 
@@ -73,6 +77,7 @@ public:
 Q_SIGNALS:
     void qrChallengeReady(const QrAuthChallenge &challenge);
     void qrChallengeExpired();
+    void qrPollCompleted(int httpStatus, int eResult, bool hadRemoteInteraction);
     void authStatusChanged(bool authenticated, const QString &statusMessage);
     void signedOut();
     void sessionExpired(const QString &reason);
@@ -129,6 +134,8 @@ private:
     bool m_qrAuthActive = false;
     bool m_qrPollInFlight = false;
     int m_qrAutoRefreshCount = 0;
+    int m_qrConsecutiveErrors = 0;
+    bool m_qrRemoteInteractionSeen = false;
     QrAuthChallenge m_activeChallenge;
 
     // In-memory secrets ONLY (never stored in SQLite duosteam.db or passed on CLI)
