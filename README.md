@@ -20,7 +20,7 @@
 **DuoLinux** turns the **Retroid Pocket Duo Lite** into a snappy, purpose-built Linux handheld for gaming, streaming, reading, and everyday desktop use — booting in seconds alongside your existing Android install (Android stays completely untouched).
 
 - **Designed for Two Screens:** Watch, read, and play fullscreen on the top display while browsing libraries, controlling playback, typing, and tweaking settings on the bottom touchscreen.
-- **9 Native Dual-Screen Apps Included:** Purpose-built apps for Jellyfin, YouTube, Audiobookshelf, Manga, Web Novels & EPUBs, Spotify, Retro Emulation, and PC/Steam gaming — fast, lightweight, and styled in true AMOLED Black.
+- **9 Native Dual-Screen Apps Included:** Purpose-built apps for Jellyfin, YouTube, Audiobookshelf, Manga, Web Novels & EPUBs, Spotify, Retro Emulation, and PC/Steam gaming — fast, lightweight, and styled in IPS-optimized **Midnight Slate / Soft Dark** palettes.
 - **Ready for Real Daily Use:** Full hardware acceleration, 1080p hardware video playback, 5 GHz Wi-Fi, Bluetooth, Tailscale VPN, crisp stereo speakers, offline voice typing, silent idle cooling, and an 80% battery health charge cap.
 
 ---
@@ -42,10 +42,10 @@ Instead of fighting two tiny desktop monitors, DuoLinux treats the Duo Lite's sc
 
 ## 📱 DuoStack — 9 Native Dual-Screen Apps
 
-Every app in **[DuoStack](duostack/README.md)** is built natively for the Duo Lite — sharing true AMOLED Black themes, haptic scrolling, swipe-for-volume/brightness gestures, a screen-off **Dark Trackpad** mode for eyes-free control, and lid-closed background audio & downloads.
+Every app in **[DuoStack](duostack/README.md)** is built natively for the Duo Lite — sharing IPS-optimized **Midnight Slate / Soft Dark** themes, haptic scrolling, swipe-for-volume/brightness gestures, a screen-off **Dark Trackpad** mode for eyes-free control, and lid-closed background audio & downloads.
 
 <div align="center">
-  <img src="docs/assets/showcase-duofin.png" alt="DuoFin dual-screen Jellyfin movie showcase, Music Stage, and AMOLED Black companion deck" width="100%" />
+  <img src="docs/assets/showcase-duofin.png" alt="DuoFin dual-screen Jellyfin movie showcase, Music Stage, and Midnight Slate companion deck" width="100%" />
   <p><em><strong>DuoFin</strong>: fullscreen cinema and synced-lyrics Music Stage up top, with tactile playback controls and Cinema Dim down below.</em></p>
 </div>
 
@@ -59,13 +59,13 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
 | **DuoManga** | Read manga and comics from **Kavita**, **Suwayomi**, or extensions with auto-crop, Guided Panel Flow, and a live 2.5× bottom-screen loupe. | Kavita · Suwayomi (Tachiyomi) · Mangayomi plugins | [DuoManga Guide](duostack/apps/duomanga/README.md) |
 | **DuoRead** | Read **Calibre-Web**, **LNReader** web novels, and **EPUBs** with instant chapter opening, full-book search, character memory, and a flickable trackpad. | Calibre-Web · LNReader plugins | [DuoRead Guide](duostack/apps/duoread/README.md) |
 | **DuoSpot** | Control **Spotify Connect** devices, browse playlists and Liked Songs, manage your queue, and listen with the screen dimmed or lid closed. | Spotify Connect · `librespot` · `mpv` | [DuoSpot Guide](duostack/apps/duospot/README.md) |
-| **DuoRetroid** | Play classic handheld and console games (GB/GBA/NDS/DSi/3DS/PSP) with native DS dual-screen stylus play, visual save states, and shaders. | RetroArch / `libretro` · PPSSPP · Azahar (3DS) | [DuoRetroid Guide](duostack/apps/duoretroid/README.md) |
+| **DuoRetroid** | Play hardware-tested consoles & handhelds (**Dreamcast** via Flycast, **PSP** via PPSSPP, **3DS** via Azahar, **NDS/DSi** via melonDS DS, **SNES** via Snes9x, **GBA** via mGBA, **GB/GBC** via Gambatte; other consoles/cores untested — see guide) with native DS dual-screen stylus play, visual save states, and shaders. | Flycast (RetroArch) · PPSSPP · Azahar · melonDS DS · Snes9x · mGBA · Gambatte | [DuoRetroid Guide](duostack/apps/duoretroid/README.md) |
 | **DuoSteam** | Sign into **Steam** via QR code to download and play Windows & indie games with a lightweight runtime, save backups, and a bottom-screen PC trackpad & macro deck. | Steam · Hangover (Wine) · Box64 / FEX · DXVK · DepotDownloader | [DuoSteam Guide](duostack/apps/duosteam/README.md) |
 | **DuoSetup** | Connect your self-hosted servers, sign in once, and toggle which DuoStack apps appear on your launcher from one unified dashboard. | DuoStack clients · [OpenMobileGuac](https://github.com/testyfishy/OpenMobileGuac) | [DuoSetup Guide](duostack/apps/duosetup/README.md) |
 
 <div align="center">
   <img src="docs/assets/showcase-duostack-suite.png" alt="DuoStack gallery showing DuoTube, DuoBooks, DuoManga, DuoRead, DuoSpot, and DuoSetup" width="100%" />
-  <p><em>One cohesive AMOLED Black interface across video, music, audiobooks, manga, novels, retro emulation, and PC gaming — see <a href="duostack/README.md"><strong>DuoStack Architecture</strong></a>.</em></p>
+  <p><em>One cohesive Midnight Slate / Soft Dark interface across video, music, audiobooks, manga, novels, retro emulation, and PC gaming — see <a href="duostack/README.md"><strong>DuoStack Architecture</strong></a>.</em></p>
 </div>
 
 ---
