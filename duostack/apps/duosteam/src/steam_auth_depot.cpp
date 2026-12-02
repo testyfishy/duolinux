@@ -370,6 +370,7 @@ void secureWipeString(QString &s) {
 
 struct JwtClaims {
     QString sub;
+    QStringList aud;
     qint64 exp = 0;
     qint64 iat = 0;
 };
@@ -388,6 +389,18 @@ JwtClaims decodeJwtPayload(const QString &jwt) {
     out.sub = o.value(QStringLiteral("sub")).toString().trimmed();
     if (out.sub.isEmpty() && o.value(QStringLiteral("sub")).isDouble())
         out.sub = QString::number(o.value(QStringLiteral("sub")).toVariant().toULongLong());
+    const QJsonValue audVal = o.value(QStringLiteral("aud"));
+    if (audVal.isArray()) {
+        for (const QJsonValue &v : audVal.toArray()) {
+            const QString s = v.toString().trimmed();
+            if (!s.isEmpty())
+                out.aud.append(s);
+        }
+    } else if (audVal.isString()) {
+        const QString s = audVal.toString().trimmed();
+        if (!s.isEmpty())
+            out.aud.append(s);
+    }
     out.exp = o.value(QStringLiteral("exp")).toVariant().toLongLong();
     out.iat = o.value(QStringLiteral("iat")).toVariant().toLongLong();
     return out;
@@ -562,6 +575,26 @@ bool SteamAuthDepotManager::isSignedIn() const {
 
 bool SteamAuthDepotManager::isOfflineCachedSession() const {
     return isSignedIn() && m_lib && m_lib->account().offlineCachedSession;
+}
+
+bool SteamAuthDepotManager::isSteamClientRefreshToken(const QString &jwt) {
+    const JwtClaims claims = decodeJwtPayload(jwt);
+    return claims.aud.contains(QStringLiteral("client"));
+}
+
+QString SteamAuthDepotManager::sanitizeDownloaderLogLine(const QString &line) {
+    QString out = line.trimmed();
+    if (out.isEmpty())
+        return out;
+    // Redact JWTs (header.payload.signature) so refresh/access tokens never reach logs or UI
+    static const QRegularExpression jwtRe(
+        QStringLiteral(R"(\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,})?\b)"));
+    out.replace(jwtRe, QStringLiteral("<redacted-token>"));
+    static const QRegularExpression secretKvRe(
+        QStringLiteral(R"((access_token|refresh_token|password|guard_data)\s*([:=])\s*\S+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(secretKvRe, QStringLiteral("\\1\\2<redacted>"));
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -823,13 +856,28 @@ void SteamAuthDepotManager::restoreOrValidateSession() {
     const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
     if (vaultAcc.refreshTokenExpiresEpoch > 0 && vaultAcc.refreshTokenExpiresEpoch <= nowSec) {
         wipeSessionVaultAndMemory();
+        m_sessionNotice = QStringLiteral("Session expired. Sign in again.");
         SteamAccountState empty;
         m_lib->setAccount(empty);
-        Q_EMIT sessionExpired(QStringLiteral("Session expired. Sign in again."));
+        Q_EMIT sessionExpired(m_sessionNotice);
         Q_EMIT signedOut();
         return;
     }
 
+    // Steam CM / DepotDownloader requires k_EAuthTokenPlatformType_SteamClient (aud contains "client").
+    // Automatically invalidate legacy web-only ("web") tokens so the user gets a fresh SteamClient QR session.
+    if (!isSteamClientRefreshToken(rt)) {
+        qWarning() << "[DuoSteam] Existing session.vault refresh token lacks 'client' audience; requiring fresh QR sign-in.";
+        wipeSessionVaultAndMemory();
+        m_sessionNotice = QStringLiteral("Please sign in again with QR code");
+        SteamAccountState empty;
+        m_lib->setAccount(empty);
+        Q_EMIT sessionExpired(m_sessionNotice);
+        Q_EMIT signedOut();
+        return;
+    }
+
+    m_sessionNotice.clear();
     m_refreshToken = rt;
     m_accessToken = at;
     m_signedIn = true;
@@ -857,6 +905,7 @@ void SteamAuthDepotManager::restoreOrValidateSession() {
 // ---------------------------------------------------------------------------
 void SteamAuthDepotManager::beginQrAuth() {
     cancelQrAuth();
+    m_sessionNotice.clear();
 
     m_qrAuthActive = true;
     m_qrPollInFlight = false;
@@ -864,16 +913,20 @@ void SteamAuthDepotManager::beginQrAuth() {
     m_qrRemoteInteractionSeen = false;
     m_activeChallenge = QrAuthChallenge{};
 
-    // CAuthentication_BeginAuthSessionViaQR_Request
+    // CAuthentication_BeginAuthSessionViaQR_Request (steammessages_auth.steamclient.proto):
+    //   EAuthTokenPlatformType: 1 = k_EAuthTokenPlatformType_SteamClient (REQUIRED for Steam CM / DepotDownloader!)
+    //                           2 = k_EAuthTokenPlatformType_WebBrowser (rejected by Steam CM with InvalidPassword!)
+    constexpr quint64 kPlatformSteamClient = 1;
+
     QByteArray devDetails;
     pbAppendString(devDetails, 1, QStringLiteral("DuoSteam (Retroid Pocket Duo)"));
-    pbAppendVarintField(devDetails, 2, 2); // k_EAuthTokenPlatformType_SteamClient
+    pbAppendVarintField(devDetails, 2, kPlatformSteamClient); // CAuthentication_DeviceDetails.platform_type = SteamClient
     pbAppendVarintField(devDetails, 3, static_cast<quint64>(static_cast<qint64>(-203))); // Linux
     pbAppendVarintField(devDetails, 4, 528); // Handheld
 
     QByteArray reqPb;
     pbAppendString(reqPb, 1, QStringLiteral("DuoSteam (Retroid Pocket Duo)"));
-    pbAppendVarintField(reqPb, 2, 2);
+    pbAppendVarintField(reqPb, 2, kPlatformSteamClient); // CAuthentication_BeginAuthSessionViaQR_Request.platform_type = SteamClient
     pbAppendBytes(reqPb, 3, devDetails);
     pbAppendString(reqPb, 4, QStringLiteral("Client"));
 
@@ -1134,6 +1187,7 @@ void SteamAuthDepotManager::completeSignIn(const QString &accountName,
                                            const QString &refreshToken,
                                            const QString &accessToken) {
     cancelQrAuth();
+    m_sessionNotice.clear();
     m_refreshToken = refreshToken;
     m_accessToken = accessToken;
     m_signedIn = true;
@@ -1973,6 +2027,8 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
     persistJob(m_queue[nextIdx]);
 
     m_activeJobId = m_queue[nextIdx].jobId;
+    m_activeJobLogTail.clear();
+    m_activeJobLastErrorLine.clear();
     m_lastSpeedSampleMs = QDateTime::currentMSecsSinceEpoch();
     m_lastSampleBytes = m_queue[nextIdx].downloadedBytes;
     Q_EMIT queueChanged();
@@ -1980,6 +2036,9 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
 
     // P1C: Seed zero-secret tmpfs IsolatedStorage account.config
     const QString tmpfsDataHome = prepareTmpfsAccountConfigDir();
+    if (tmpfsDataHome.isEmpty() && isSignedIn()) {
+        qWarning() << "[DuoSteam] Failed to prepare tmpfs IsolatedStorage account.config for DepotDownloader";
+    }
 
     auto *proc = new QProcess(this);
     m_dlProc = proc;
@@ -2048,6 +2107,11 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
                         });
                     } else {
                         const QString errCode = self->m_queue[idx].errorCode;
+                        qWarning() << "[DuoSteam] DepotDownloader exited non-zero:"
+                                   << "app=" << self->m_queue[idx].appId
+                                   << "exitCode=" << exitCode
+                                   << "errorCode=" << errCode
+                                   << "tail=" << self->m_activeJobLogTail.join(QStringLiteral(" | "));
                         const bool nonRetryable = (errCode == QLatin1String("token_rejected") ||
                                                    errCode == QLatin1String("no_subscription") ||
                                                    errCode == QLatin1String("disk_full"));
@@ -2069,8 +2133,12 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
                         self->m_queue[idx].status = QStringLiteral("failed");
                         self->m_queue[idx].speedMBps = 0.0;
                         self->m_queue[idx].etaSeconds = -1;
-                        if (self->m_queue[idx].errorMsg.isEmpty())
-                            self->m_queue[idx].errorMsg = QStringLiteral("Download failed (code %1)").arg(exitCode);
+                        if (self->m_queue[idx].errorMsg.isEmpty()) {
+                            if (!self->m_activeJobLastErrorLine.isEmpty())
+                                self->m_queue[idx].errorMsg = self->m_activeJobLastErrorLine.left(160);
+                            else
+                                self->m_queue[idx].errorMsg = QStringLiteral("Download failed (code %1)").arg(exitCode);
+                        }
                         self->m_queue[idx].updatedEpochMs = QDateTime::currentMSecsSinceEpoch();
                         self->persistJob(self->m_queue[idx]);
 
@@ -2078,6 +2146,20 @@ void SteamAuthDepotManager::startNextQueuedDownload() {
                         const QString err = self->m_queue[idx].errorMsg;
                         Q_EMIT self->queueChanged();
                         Q_EMIT self->downloadFailed(appId, err);
+
+                        // Only force sign-out when Steam CM genuinely rejected the token on a failed exit!
+                        if (errCode == QLatin1String("token_rejected")) {
+                            self->wipeSessionVaultAndMemory();
+                            self->m_sessionNotice = QStringLiteral("Session expired. Sign in again.");
+                            if (self->m_lib) {
+                                SteamAccountState empty;
+                                self->m_lib->setAccount(empty);
+                            }
+                            Q_EMIT self->sessionExpired(self->m_sessionNotice);
+                            Q_EMIT self->signedOut();
+                            self->updateKeepAwakeState();
+                            return;
+                        }
                     }
                 }
                 self->startNextQueuedDownload();
@@ -2137,20 +2219,34 @@ void SteamAuthDepotManager::parseDownloaderOutputLine(const QString &line) {
     if (idx < 0 || line.isEmpty())
         return;
 
-    // Structured error classification for real DepotDownloader v3.4.0 output
-    if (line.contains(QLatin1String("Access token was rejected"), Qt::CaseInsensitive) ||
-        line.contains(QLatin1String("InvalidPassword"), Qt::CaseInsensitive) ||
-        line.contains(QLatin1String("Expired"), Qt::CaseInsensitive)) {
+    const QString safeLine = sanitizeDownloaderLogLine(line);
+    if (!safeLine.isEmpty()) {
+        m_activeJobLogTail.append(safeLine);
+        while (m_activeJobLogTail.size() > 20)
+            m_activeJobLogTail.removeFirst();
+    }
+
+    // Structured error classification for real DepotDownloader v3.4.0 output.
+    // Match ONLY genuine Steam CM auth rejection messages (never bare "Expired" which could appear in filenames!).
+    const bool isSteamAuthRejection =
+        safeLine.contains(QLatin1String("Access token was rejected"), Qt::CaseInsensitive) ||
+        safeLine.contains(QLatin1String("InvalidPassword"), Qt::CaseInsensitive) ||
+        safeLine.contains(QLatin1String("EResult.Expired"), Qt::CaseInsensitive) ||
+        safeLine.contains(QLatin1String("Unable to login to Steam: Expired"), Qt::CaseInsensitive) ||
+        safeLine.contains(QLatin1String("Unable to login to Steam3: Expired"), Qt::CaseInsensitive) ||
+        safeLine.contains(QLatin1String("LogonSessionReplaced"), Qt::CaseInsensitive);
+
+    if (isSteamAuthRejection) {
         m_queue[idx].errorCode = QStringLiteral("token_rejected");
         m_queue[idx].errorMsg = QStringLiteral("Session expired. Sign in again.");
-        Q_EMIT sessionExpired(m_queue[idx].errorMsg);
-    } else if (line.contains(QLatin1String("No subscription"), Qt::CaseInsensitive) ||
-               line.contains(QLatin1String("not owned"), Qt::CaseInsensitive) ||
-               line.contains(QLatin1String("App does not have"), Qt::CaseInsensitive)) {
+    } else if (safeLine.contains(QLatin1String("No subscription"), Qt::CaseInsensitive) ||
+               safeLine.contains(QLatin1String("not owned"), Qt::CaseInsensitive) ||
+               safeLine.contains(QLatin1String("App does not have"), Qt::CaseInsensitive) ||
+               safeLine.contains(QLatin1String("Insufficient privileges"), Qt::CaseInsensitive)) {
         m_queue[idx].errorCode = QStringLiteral("no_subscription");
         m_queue[idx].errorMsg = QStringLiteral("Game unavailable for this account.");
-    } else if (line.contains(QLatin1String("No space left"), Qt::CaseInsensitive) ||
-               line.contains(QLatin1String("Disk full"), Qt::CaseInsensitive)) {
+    } else if (safeLine.contains(QLatin1String("No space left"), Qt::CaseInsensitive) ||
+               safeLine.contains(QLatin1String("Disk full"), Qt::CaseInsensitive)) {
         m_queue[idx].errorCode = QStringLiteral("disk_full");
         m_queue[idx].errorMsg = QStringLiteral("Storage full.");
     }
@@ -2161,10 +2257,19 @@ void SteamAuthDepotManager::parseDownloaderOutputLine(const QString &line) {
     static const QRegularExpression bytesRe(QStringLiteral(R"(\((\d+)\s*/\s*(\d+)\))"));
 
     bool changed = false;
-    const auto pctMatch = pctRe.match(line);
+    const auto pctMatch = pctRe.match(safeLine);
     if (pctMatch.hasMatch()) {
         m_queue[idx].progressPct = std::clamp(pctMatch.captured(1).toDouble(), 0.0, 100.0);
         changed = true;
+    } else if (!safeLine.isEmpty() &&
+               (safeLine.contains(QLatin1String("error"), Qt::CaseInsensitive) ||
+                safeLine.contains(QLatin1String("failed"), Qt::CaseInsensitive) ||
+                safeLine.contains(QLatin1String("unable to"), Qt::CaseInsensitive) ||
+                safeLine.contains(QLatin1String("rejected"), Qt::CaseInsensitive) ||
+                safeLine.contains(QLatin1String("denied"), Qt::CaseInsensitive) ||
+                safeLine.contains(QLatin1String("exception"), Qt::CaseInsensitive) ||
+                safeLine.contains(QLatin1String("app does not"), Qt::CaseInsensitive))) {
+        m_activeJobLastErrorLine = safeLine;
     }
 
     const auto speedMatch = speedRe.match(line);

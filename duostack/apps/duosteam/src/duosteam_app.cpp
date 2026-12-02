@@ -1723,6 +1723,11 @@ void SteamDeckWindow::syncAuthGateState(bool triggerPostLoginSync) {
     const bool signedIn = m_authDepot && m_authDepot->isSignedIn();
     if (!signedIn) {
         m_authStack->setCurrentWidget(m_loginGatePage);
+        if (m_gateStatusLabel && m_gateStatusLabel->text().trimmed().isEmpty() &&
+            m_authDepot && !m_authDepot->sessionNotice().trimmed().isEmpty()) {
+            m_gateStatusLabel->setText(m_authDepot->sessionNotice());
+            m_gateStatusLabel->show();
+        }
         if (m_clockTimer)
             m_clockTimer->stop();
         updateTelemetryTimerGating();

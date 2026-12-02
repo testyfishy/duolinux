@@ -34,6 +34,7 @@
 #include <QMouseEvent>
 #include <QProcess>
 #include <QPushButton>
+#include <QSet>
 #include <QStackedWidget>
 #include <QStyleFactory>
 #include <QSurfaceFormat>
@@ -411,6 +412,68 @@ sleep 30
                 return fail(QStringLiteral("encodeProtobufFormBody failed to percent-encode + / = (got: %1)")
                                 .arg(QString::fromLatin1(encodedForm)));
             }
+
+            // Verify JWT audience validation (reject legacy web-only token, accept SteamClient token)
+            auto makeTestJwt = [](const QByteArray &payloadJson) {
+                const QByteArray hdr = QByteArrayLiteral("{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}")
+                                           .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+                const QByteArray pay = payloadJson.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+                return QString::fromLatin1(hdr + "." + pay + ".c2lnbmF0dXJl");
+            };
+            const qint64 futureExp = QDateTime::currentSecsSinceEpoch() + 86400;
+            const QString webOnlyJwt = makeTestJwt(
+                QStringLiteral("{\"iss\":\"steam\",\"sub\":\"76561198000012345\",\"aud\":[\"web\",\"renew\",\"derive\"],\"exp\":%1}")
+                    .arg(futureExp).toUtf8());
+            const QString clientJwt = makeTestJwt(
+                QStringLiteral("{\"iss\":\"steam\",\"sub\":\"76561198000012345\",\"aud\":[\"client\",\"renew\",\"derive\"],\"exp\":%1}")
+                    .arg(futureExp).toUtf8());
+            if (SteamAuthDepotManager::isSteamClientRefreshToken(webOnlyJwt))
+                return fail(QStringLiteral("isSteamClientRefreshToken wrongly accepted a web-only JWT"));
+            if (!SteamAuthDepotManager::isSteamClientRefreshToken(clientJwt))
+                return fail(QStringLiteral("isSteamClientRefreshToken wrongly rejected a SteamClient JWT"));
+
+            // Verify log sanitization redacts JWTs and token key-value pairs
+            const QString sanitized = SteamAuthDepotManager::sanitizeDownloaderLogLine(
+                QStringLiteral("Access token rejected for ") + clientJwt + QStringLiteral(" access_token=secret123"));
+            if (sanitized.contains(clientJwt) || sanitized.contains(QLatin1String("secret123")) ||
+                !sanitized.contains(QLatin1String("<redacted-token>")) ||
+                !sanitized.contains(QLatin1String("Access token rejected"))) {
+                return fail(QStringLiteral("sanitizeDownloaderLogLine failed to mask secret token: %1").arg(sanitized));
+            }
+
+            // Verify restoreOrValidateSession() auto-invalidates a legacy web-only session.vault!
+            {
+                const QByteArray prevCfg = qgetenv("XDG_CONFIG_HOME");
+                const QString legCfg = tempRoot.filePath(QStringLiteral("legacy_vault_xdg_config"));
+                QDir().mkpath(legCfg);
+                qputenv("XDG_CONFIG_HOME", legCfg.toUtf8());
+                {
+                    SteamLibrary legLib;
+                    SteamAccountState legAcc;
+                    legAcc.accountName = QStringLiteral("legacy_web_user");
+                    legAcc.steamId64 = QStringLiteral("76561198000012345");
+                    legAcc.authenticated = true;
+                    legAcc.refreshTokenExpiresEpoch = futureExp;
+                    legLib.setAccount(legAcc);
+
+                    SteamAuthDepotManager writer(&legLib);
+                    writer.m_refreshToken = webOnlyJwt;
+                    writer.m_accessToken = webOnlyJwt;
+                    writer.m_signedIn = true;
+                    if (!writer.saveSessionVault() || !QFileInfo::exists(SteamAuthDepotManager::sessionVaultPath())) {
+                        qputenv("XDG_CONFIG_HOME", prevCfg);
+                        return fail(QStringLiteral("Failed to write synthetic legacy web-only session.vault"));
+                    }
+
+                    SteamAuthDepotManager checker(&legLib);
+                    if (checker.isSignedIn() || QFileInfo::exists(SteamAuthDepotManager::sessionVaultPath()) ||
+                        !checker.sessionNotice().contains(QLatin1String("sign in again"))) {
+                        qputenv("XDG_CONFIG_HOME", prevCfg);
+                        return fail(QStringLiteral("restoreOrValidateSession() failed to reject/wipe legacy web-only session.vault"));
+                    }
+                }
+                qputenv("XDG_CONFIG_HOME", prevCfg);
+            }
         }
 
         // Tap "Show QR Code" -> verify live QrAuthChallenge matrix + QR poll -> 0600 session.vault -> reload!
@@ -533,6 +596,58 @@ sleep 30
             SteamAuthDepotManager reloadedAuth(&lib);
             if (!reloadedAuth.isSignedIn())
                 return fail(QStringLiteral("Reloaded SteamAuthDepotManager failed to restore 0600 session.vault"));
+
+            // Verify buildDownloaderArgs() emits ONLY valid DepotDownloader v3.4.0 flags and zero secret tokens!
+            DownloadQueueItem probeItem;
+            probeItem.appId = 1173820;
+            probeItem.targetDir = tempRoot.filePath(QStringLiteral("Games/FF6"));
+            probeItem.validateMode = true;
+            const QStringList ddArgs = reloadedAuth.buildDownloaderArgs(probeItem);
+            static const QSet<QString> kValidFlags = {
+                QStringLiteral("-app"), QStringLiteral("-os"), QStringLiteral("-all-archs"),
+                QStringLiteral("-dir"), QStringLiteral("-max-downloads"), QStringLiteral("-validate"),
+                QStringLiteral("-username"), QStringLiteral("-remember-password"),
+            };
+            for (const QString &a : ddArgs) {
+                if (a.startsWith(QLatin1Char('-')) && !kValidFlags.contains(a))
+                    return fail(QStringLiteral("buildDownloaderArgs emitted unexpected DepotDownloader flag: %1").arg(a));
+                if (a == QLatin1String("-password") || a.startsWith(QLatin1String("eyJ")))
+                    return fail(QStringLiteral("buildDownloaderArgs leaked secret/password on CLI"));
+            }
+            if (!ddArgs.contains(QStringLiteral("-all-archs")) ||
+                !ddArgs.contains(QStringLiteral("-remember-password")) ||
+                !ddArgs.contains(QStringLiteral("-validate"))) {
+                return fail(QStringLiteral("buildDownloaderArgs missing expected DepotDownloader v3.4.0 flags"));
+            }
+
+            // Verify prepareTmpfsAccountConfigDir() seeds the exact .NET 9 IsolatedStorage path DepotDownloader v3.4.0 reads!
+            const QString tmpfsRoot = reloadedAuth.prepareTmpfsAccountConfigDir();
+            const QString expectedCfg = tmpfsRoot +
+                QStringLiteral("/IsolatedStorage/aaaaaaaa.aaa/bbbbbbbb.bbb/Url.joqclffwnsbkmuhpgepib5hcamhtnrgj/AssemFiles/account.config");
+            if (tmpfsRoot.isEmpty() || !QFileInfo::exists(expectedCfg) || QFileInfo(expectedCfg).size() < 16)
+                return fail(QStringLiteral("prepareTmpfsAccountConfigDir did not seed expected IsolatedStorage account.config: %1").arg(expectedCfg));
+#if defined(__linux__)
+            struct stat cfgSt {};
+            if (::stat(expectedCfg.toUtf8().constData(), &cfgSt) != 0 || (cfgSt.st_mode & 0777) != 0600)
+                return fail(QStringLiteral("tmpfs account.config permissions are %1 instead of 0600").arg(cfgSt.st_mode & 0777, 0, 8));
+#endif
+            reloadedAuth.cleanupTmpfsAccountConfigDir();
+
+            // Verify parseDownloaderOutputLine ignores bare "Expired" in filenames and detects real Steam CM rejection
+            DownloadQueueItem parseProbe;
+            parseProbe.jobId = QStringLiteral("parse_probe");
+            parseProbe.appId = 1173820;
+            parseProbe.status = QStringLiteral("downloading");
+            reloadedAuth.m_queue.append(parseProbe);
+            reloadedAuth.m_activeJobId = parseProbe.jobId;
+            reloadedAuth.parseDownloaderOutputLine(QStringLiteral("18.50% Content/ExpiredPass.pak"));
+            if (!reloadedAuth.m_queue.last().errorCode.isEmpty())
+                return fail(QStringLiteral("parseDownloaderOutputLine falsely triggered errorCode on filename containing 'Expired'"));
+            reloadedAuth.parseDownloaderOutputLine(QStringLiteral("Access token was rejected (InvalidPassword)."));
+            if (reloadedAuth.m_queue.last().errorCode != QLatin1String("token_rejected"))
+                return fail(QStringLiteral("parseDownloaderOutputLine failed to classify 'Access token was rejected (InvalidPassword).'"));
+            reloadedAuth.m_queue.removeLast();
+            reloadedAuth.m_activeJobId.clear();
         }
 
         if (!waitUntil([&]() { return syncDone && syncedCount >= 5; }, 8000))

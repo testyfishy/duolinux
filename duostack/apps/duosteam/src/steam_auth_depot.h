@@ -41,8 +41,16 @@ public:
     // Session state & Hard Login Gate query
     bool isSignedIn() const;
     bool isOfflineCachedSession() const;
+    QString sessionNotice() const { return m_sessionNotice; }
     void restoreOrValidateSession();
     void signOut();
+
+    // Returns true iff JWT payload 'aud' claim contains "client" (k_EAuthTokenPlatformType_SteamClient).
+    // Legacy web-only ("web") tokens are rejected by Steam CM / DepotDownloader.
+    static bool isSteamClientRefreshToken(const QString &jwt);
+
+    // Masks JWTs and secret token strings before logging or storing DepotDownloader error lines.
+    static QString sanitizeDownloaderLogLine(const QString &line);
 
     // Encodes text into a 2D QR module matrix via runtime dlopen("libqrencode.so.4").
     static bool encodeQrMatrix(const QString &text, int &outWidth, QByteArray &outModules);
@@ -88,6 +96,8 @@ Q_SIGNALS:
     void keepAwakeStateChanged(bool active);
 
 private:
+    friend class DuoSteamSelfTest;
+
     // Native Steam IAuthenticationService RPC helpers
     void pollQrAuthStatus();
     void refreshAccessTokenAsync(bool isStartupValidation);
@@ -146,6 +156,9 @@ private:
     bool m_gameRunning = false;
 
     QString m_activeJobId;
+    QStringList m_activeJobLogTail;
+    QString m_activeJobLastErrorLine;
+    QString m_sessionNotice;
     QVector<DownloadQueueItem> m_queue;
     bool m_keepAwakeActive = false;
     qint64 m_lastSpeedSampleMs = 0;

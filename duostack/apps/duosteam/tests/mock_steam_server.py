@@ -35,14 +35,17 @@ def make_png(width: int, height: int, rgb_top: tuple[int, int, int], rgb_bot: tu
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
-def make_mock_jwt(sub: str, ttl_sec: int) -> str:
+def make_mock_jwt(sub: str, ttl_sec: int, aud: list[str] | None = None) -> str:
     def b64u(obj: dict) -> str:
         raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
         return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
     now = int(time.time())
     hdr = b64u({"alg": "EdDSA", "typ": "JWT"})
-    pay = b64u({"iss": "steam", "sub": sub, "iat": now, "exp": now + ttl_sec})
+    claims = {"iss": "steam", "sub": sub, "iat": now, "exp": now + ttl_sec}
+    if aud is not None:
+        claims["aud"] = aud
+    pay = b64u(claims)
     sig = base64.urlsafe_b64encode(b"duosteam-mock-signature-bytes").decode("ascii").rstrip("=")
     return f"{hdr}.{pay}.{sig}"
 
@@ -178,6 +181,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fields = self._parse_input_protobuf(raw_body)
             if fields is None:
                 return
+            # Strictly assert platform_type == 1 (k_EAuthTokenPlatformType_SteamClient)
+            # in BOTH top-level field 2 AND nested device_details (field 3) field 2!
+            top_platform = fields.get(2, [(0, 0)])[0][1]
+            dev_bytes = fields.get(3, [(2, b"")])[0][1]
+            try:
+                dev_fields = decode_pb_fields(dev_bytes) if isinstance(dev_bytes, (bytes, bytearray)) else {}
+            except Exception as exc:
+                self._send_bad_protobuf(f"Invalid device_details protobuf: {exc}")
+                return
+            dev_platform = dev_fields.get(2, [(0, 0)])[0][1]
+            if top_platform != 1 or dev_platform != 1:
+                self._send_bad_protobuf(
+                    f"Expected k_EAuthTokenPlatformType_SteamClient (1) in both top-level ({top_platform}) and device_details ({dev_platform})"
+                )
+                return
             with STATE_LOCK:
                 NEXT_CLIENT_ID += 1
                 cid = NEXT_CLIENT_ID
@@ -218,12 +236,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # Second poll: user scanned QR on phone, awaiting Approve tap!
                 self._send_json({"response": {"had_remote_interaction": True}})
             else:
-                # Third poll: approved! Issue valid JWT refresh + access tokens
+                # Third poll: approved! Issue valid SteamClient JWT refresh + access tokens
                 self._send_json({
                     "response": {
                         "account_name": MOCK_ACCOUNT,
-                        "refresh_token": make_mock_jwt(MOCK_STEAMID64, 30 * 86400),
-                        "access_token": make_mock_jwt(MOCK_STEAMID64, 86400),
+                        "refresh_token": make_mock_jwt(MOCK_STEAMID64, 30 * 86400, ["client", "renew", "derive"]),
+                        "access_token": make_mock_jwt(MOCK_STEAMID64, 86400, ["client"]),
                         "had_remote_interaction": True,
                     }
                 })
@@ -235,7 +253,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             self._send_json({
                 "response": {
-                    "access_token": make_mock_jwt(MOCK_STEAMID64, 86400),
+                    "access_token": make_mock_jwt(MOCK_STEAMID64, 86400, ["client"]),
                 }
             })
             return
