@@ -2,6 +2,7 @@
 #include "duo_chapter_pack.h"
 #include "duo_paths.h"
 #include "duo_sqlite_store.h"
+#include "duo_theme.h"
 
 #include <QCollator>
 #include <QDateTime>
@@ -767,8 +768,19 @@ KavitaConfig KavitaConfigStore::load() {
     cfg.username = obj.value(QStringLiteral("username")).toString();
     cfg.token = obj.value(QStringLiteral("token")).toString();
     cfg.apiKey = obj.value(QStringLiteral("apiKey")).toString();
-    cfg.themeMode = obj.value(QStringLiteral("themeMode")).toString(QStringLiteral("amoled"));
-    cfg.canvasTheme = obj.value(QStringLiteral("canvasTheme")).toString(QStringLiteral("softdark"));
+    cfg.themeMode = duoshared::themeModeKey(duoshared::parseThemeMode(
+        obj.value(QStringLiteral("themeMode")).toString(QStringLiteral("midnight"))));
+    {
+        const QString rawCanvas = obj.value(QStringLiteral("canvasTheme")).toString(QStringLiteral("softdark")).trimmed().toLower();
+        if (rawCanvas == QLatin1String("paper") || rawCanvas == QLatin1String("white"))
+            cfg.canvasTheme = QStringLiteral("paper");
+        else if (rawCanvas == QLatin1String("midnight") || rawCanvas == QLatin1String("black") ||
+                 rawCanvas == QLatin1String("amoled") || rawCanvas == QLatin1String("pure_black") ||
+                 rawCanvas == QLatin1String("amoled_black"))
+            cfg.canvasTheme = QStringLiteral("midnight");
+        else
+            cfg.canvasTheme = QStringLiteral("softdark");
+    }
     cfg.viewMode = obj.value(QStringLiteral("viewMode")).toString(QStringLiteral("continuous"));
     cfg.readingDirection = obj.value(QStringLiteral("readingDirection")).toString(QStringLiteral("rtl"));
     cfg.scrollStick = obj.value(QStringLiteral("scrollStick")).toString(QStringLiteral("right"));

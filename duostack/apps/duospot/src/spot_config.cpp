@@ -1,5 +1,6 @@
 #include "spot_config.h"
 #include "duo_paths.h"
+#include "duo_theme.h"
 
 #include <QDir>
 #include <QFile>
@@ -44,7 +45,8 @@ SpotConfig SpotConfigStore::loadConfig() {
     cfg.tokenExpiresAtEpoch = obj.value(QStringLiteral("tokenExpiresAtEpoch")).toInteger(0);
     cfg.userDisplayName = obj.value(QStringLiteral("userDisplayName")).toString();
     cfg.preferredDeviceId = obj.value(QStringLiteral("preferredDeviceId")).toString();
-    cfg.themeMode = obj.value(QStringLiteral("themeMode")).toString(cfg.themeMode);
+    cfg.themeMode = duoshared::themeModeKey(duoshared::parseThemeMode(
+        obj.value(QStringLiteral("themeMode")).toString(cfg.themeMode)));
     cfg.volume = std::clamp(obj.value(QStringLiteral("volume")).toInt(cfg.volume), 0, 100);
     cfg.mirrorOskToTop = obj.value(QStringLiteral("mirrorOskToTop")).toBool(true);
     cfg.shuffle = obj.value(QStringLiteral("shuffle")).toBool(false);

@@ -333,8 +333,8 @@ void ShowcaseWidget::clearBackdrop() {
     update();
 }
 
-void ShowcaseWidget::setAmoled(bool amoled) {
-    m_amoled = amoled;
+void ShowcaseWidget::setSoftDark(bool softDark) {
+    m_softDark = softDark;
     update();
 }
 
@@ -342,7 +342,7 @@ void ShowcaseWidget::paintEvent(QPaintEvent *event) {
     Q_UNUSED(event);
     QPainter p(this);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    const QColor base = m_amoled ? QColor(0, 0, 0) : QColor(9, 12, 18);
+    const QColor base = m_softDark ? QColor(22, 25, 34) : QColor(15, 23, 42);
     p.fillRect(rect(), base);
 
     if (!m_backdrop.isNull()) {
@@ -881,7 +881,7 @@ StageWindow::StageWindow(JellyfinClient *client, QWidget *parent)
     m_stack->addWidget(m_musicPage);
 
     m_stack->setCurrentIndex(0);
-    applyTheme(ThemeMode::Amoled);
+    applyTheme(ThemeMode::Midnight);
 
     if (m_client) {
         connect(m_client, &JellyfinClient::imageReady, this, &StageWindow::onImageReady);
@@ -897,7 +897,7 @@ void StageWindow::applyTheme(ThemeMode mode) {
     m_themeMode = mode;
     setStyleSheet(stageStyleSheet(mode));
     if (m_showcasePage)
-        m_showcasePage->setAmoled(mode == ThemeMode::Amoled);
+        m_showcasePage->setSoftDark(mode == ThemeMode::SoftDark);
     if (m_deckHostPage)
         m_deckHostPage->setStyleSheet(deckStyleSheet(mode));
     if (m_musicPage)

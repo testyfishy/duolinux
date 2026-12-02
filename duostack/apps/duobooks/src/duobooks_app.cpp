@@ -173,10 +173,7 @@ QWidget *LibraryWindow::createLoginPage() {
     m_loginThemeBtn = new QPushButton(duoshared::themeModeDisplayName(duoshared::parseThemeMode(m_cfg.themeMode)), page);
     m_loginThemeBtn->setMinimumWidth(148);
     connect(m_loginThemeBtn, &QPushButton::clicked, this, [this]() {
-        const auto next = (duoshared::parseThemeMode(m_cfg.themeMode) == duoshared::ThemeMode::Amoled)
-                              ? duoshared::ThemeMode::Midnight
-                              : duoshared::ThemeMode::Amoled;
-        Q_EMIT themeChangeRequested(next);
+        Q_EMIT themeChangeRequested(duoshared::toggleThemeMode(duoshared::parseThemeMode(m_cfg.themeMode)));
     });
 
     auto *quitBtn = new QPushButton(QStringLiteral("Quit"), page);
@@ -576,8 +573,8 @@ QWidget *LibraryWindow::createLibraryPage() {
     acctForm->setSpacing(12);
 
     m_settingsThemeCombo = new QComboBox(acctCard);
-    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
     m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Soft Dark"), QStringLiteral("soft_dark"));
     duoshared::enableTouchCombo(m_settingsThemeCombo);
     connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingUi)
@@ -1525,13 +1522,10 @@ QWidget *PlayerWindow::createIdlePage() {
     m_idleStatusPill = new QLabel(QStringLiteral("Ready"), page);
     m_idleStatusPill->setObjectName(QStringLiteral("UserPill"));
 
-    m_idleThemeBtn = new QPushButton(QStringLiteral("AMOLED Black"), page);
+    m_idleThemeBtn = new QPushButton(QStringLiteral("Midnight Slate"), page);
     m_idleThemeBtn->setMinimumWidth(140);
     connect(m_idleThemeBtn, &QPushButton::clicked, this, [this]() {
-        const auto next = (duoshared::parseThemeMode(m_cfg.themeMode) == duoshared::ThemeMode::Amoled)
-                              ? duoshared::ThemeMode::Midnight
-                              : duoshared::ThemeMode::Amoled;
-        setThemeMode(next, true);
+        setThemeMode(duoshared::toggleThemeMode(duoshared::parseThemeMode(m_cfg.themeMode)), true);
     });
 
     topRow->addWidget(title, 1);
@@ -1916,18 +1910,18 @@ QWidget *PlayerWindow::createPlayerPage() {
 
     auto *themeRow = new QHBoxLayout();
     themeRow->setSpacing(8);
-    m_playAmoledBtn = new QPushButton(QStringLiteral("AMOLED Black"), ctrlTab);
     m_playMidnightBtn = new QPushButton(QStringLiteral("Midnight Slate"), ctrlTab);
-    m_playAmoledBtn->setCheckable(true);
+    m_playSoftDarkBtn = new QPushButton(QStringLiteral("Soft Dark"), ctrlTab);
     m_playMidnightBtn->setCheckable(true);
-    connect(m_playAmoledBtn, &QPushButton::clicked, this, [this]() {
-        setThemeMode(duoshared::ThemeMode::Amoled, true);
-    });
+    m_playSoftDarkBtn->setCheckable(true);
     connect(m_playMidnightBtn, &QPushButton::clicked, this, [this]() {
         setThemeMode(duoshared::ThemeMode::Midnight, true);
     });
-    themeRow->addWidget(m_playAmoledBtn, 1);
+    connect(m_playSoftDarkBtn, &QPushButton::clicked, this, [this]() {
+        setThemeMode(duoshared::ThemeMode::SoftDark, true);
+    });
     themeRow->addWidget(m_playMidnightBtn, 1);
+    themeRow->addWidget(m_playSoftDarkBtn, 1);
 
     cForm->addRow(QStringLiteral("Volume"), volRow);
     cForm->addRow(QStringLiteral("Sleep Timer"), sleepRow);
@@ -1944,9 +1938,9 @@ void PlayerWindow::applyTheme(duoshared::ThemeMode mode) {
     setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoBooks));
     if (m_idleThemeBtn)
         m_idleThemeBtn->setText(duoshared::themeModeDisplayName(mode));
-    if (m_playAmoledBtn && m_playMidnightBtn) {
-        m_playAmoledBtn->setChecked(mode == duoshared::ThemeMode::Amoled);
+    if (m_playSoftDarkBtn && m_playMidnightBtn) {
         m_playMidnightBtn->setChecked(mode == duoshared::ThemeMode::Midnight);
+        m_playSoftDarkBtn->setChecked(mode == duoshared::ThemeMode::SoftDark);
     }
 }
 

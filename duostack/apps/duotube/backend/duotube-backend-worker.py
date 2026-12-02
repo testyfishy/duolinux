@@ -295,7 +295,8 @@ class WorkerEngine:
         if not video_id:
             return {"ok": False, "error": "Missing videoId"}
         audio_only = bool(req.get("audioOnly", False))
-        max_h = int(req.get("maxVideoHeight") or 720)
+        max_h = int(req.get("maxVideoHeight") or 1080)
+        allow_1080p60 = bool(req.get("allow1080p60", False))
         pot_url = str(req.get("poTokenServer") or "").strip()
         cookies = str(req.get("cookiesFile") or "").strip()
         ladder = req.get("playerClients")
@@ -303,12 +304,27 @@ class WorkerEngine:
             ladder = list(DEFAULT_CLIENT_LADDER)
 
         if audio_only:
-            fmt = "bestaudio[ext=m4a]/bestaudio/best"
+            fmt = "bestaudio[acodec^=mp4a][protocol^=http]/bestaudio[ext=m4a]/bestaudio/best"
+        elif max_h >= 1080 and not allow_1080p60:
+            # Smart 1080p Auto: H.264 1080p30 or 720p60 (Qualcomm Venus AR50 sweet spot)
+            # Note: require height>720 on the fps<=32 tier so 60fps uploads select 720p60 instead of downgrading to 480p30!
+            fmt = (
+                "bestvideo[vcodec^=avc1][height>720][height<=1080][fps<=32][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+                "bestvideo[vcodec^=avc1][height<=720][fps<=62][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+                "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+                "bestvideo[height<=720][vcodec!*=av01][protocol^=http]+bestaudio[protocol^=http]/"
+                "best[ext=mp4][height<=720]/best"
+            )
+        elif max_h >= 1080 and allow_1080p60:
+            fmt = (
+                "bestvideo[vcodec^=avc1][height<=1080][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+                "bestvideo[vcodec^=avc1][height<=1080]+bestaudio/best[ext=mp4][height<=1080]/best"
+            )
         else:
             fmt = (
-                f"bestvideo[height<={max_h}][vcodec^=avc1]+bestaudio[ext=m4a]/"
-                f"bestvideo[height<={max_h}][vcodec!*=av01]+bestaudio/"
-                f"best[height<={max_h}][vcodec!*=av01]/best[height<={max_h}]/best"
+                f"bestvideo[vcodec^=avc1][height<={max_h}][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+                f"bestvideo[vcodec^=avc1][height<={max_h}]+bestaudio/"
+                f"best[ext=mp4][height<={max_h}]/best"
             )
 
         watch_url = video_id if "://" in video_id else f"https://www.youtube.com/watch?v={video_id}"
@@ -337,17 +353,20 @@ class WorkerEngine:
             primary_url = ""
             separate_audio_url = ""
             headers_map: dict[str, Any] = {}
+            chosen_fmt: dict[str, Any] = info
 
             req_formats = info.get("requested_formats")
             req_downloads = info.get("requested_downloads")
             if isinstance(req_formats, list) and req_formats:
                 first = req_formats[0] if isinstance(req_formats[0], dict) else {}
+                chosen_fmt = first
                 primary_url = str(first.get("url") or "")
                 headers_map = first.get("http_headers") or info.get("http_headers") or {}
                 if not audio_only and len(req_formats) >= 2 and isinstance(req_formats[1], dict):
                     separate_audio_url = str(req_formats[1].get("url") or "")
             elif isinstance(req_downloads, list) and req_downloads:
                 first = req_downloads[0] if isinstance(req_downloads[0], dict) else {}
+                chosen_fmt = first
                 primary_url = str(first.get("url") or "")
                 headers_map = first.get("http_headers") or info.get("http_headers") or {}
             else:
@@ -373,6 +392,10 @@ class WorkerEngine:
                 "separateAudioUrl": separate_audio_url,
                 "httpHeaders": http_headers,
                 "isVideo": not audio_only,
+                "videoWidth": int(chosen_fmt.get("width") or info.get("width") or 0),
+                "videoHeight": int(chosen_fmt.get("height") or info.get("height") or 0),
+                "videoFps": float(chosen_fmt.get("fps") or info.get("fps") or 0.0),
+                "videoCodec": str(chosen_fmt.get("vcodec") or info.get("vcodec") or ""),
                 "title": str(info.get("title") or ""),
                 "artist": str(info.get("channel") or info.get("uploader") or ""),
                 "channelId": str(info.get("channel_id") or ""),

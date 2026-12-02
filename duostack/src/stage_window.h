@@ -30,14 +30,14 @@ public:
 
     void setBackdrop(const QPixmap &backdrop);
     void clearBackdrop();
-    void setAmoled(bool amoled);
+    void setSoftDark(bool softDark);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
     QPixmap m_backdrop;
-    bool m_amoled = true;
+    bool m_softDark = false;
 };
 
 class StageWindow : public QWidget {
@@ -172,7 +172,7 @@ private:
     bool m_syncingMusicUi = false;
 
     int m_preMirrorIndex = 0;
-    ThemeMode m_themeMode = ThemeMode::Amoled;
+    ThemeMode m_themeMode = ThemeMode::Midnight;
 
     // Top-screen video swipe gestures (Left = Volume 0..100/Mute, Right = Top Screen Brightness ONLY)
     enum class GestureMode { None, Volume, Brightness };

@@ -6,6 +6,7 @@
 #include "retroid_library.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -303,6 +304,43 @@ public:
             std::printf("PASS: Native C++ LibretroHost (60fps GL shaders, Save/Load + PNG thumbs, IPS Sleep Shield, NDS Dual-Screen Split + Stylus + Quick Overlay) verified\n");
         }
 
+        // Verify zero AMOLED theme option & DuoCheckBoxStyle white ✓ ON / red ✕ OFF rendering
+        {
+            if (!deck.m_colorThemeCombo || deck.m_colorThemeCombo->count() != 2 ||
+                deck.m_colorThemeCombo->findText(QStringLiteral("AMOLED"), Qt::MatchContains) != -1)
+                return fail(QStringLiteral("AMOLED theme still present in DuoRetroid colorThemeCombo"));
+            QCheckBox probeCb(QStringLiteral("Probe"), &deck);
+            probeCb.setStyleSheet(QStringLiteral("QCheckBox { background-color: #0F172A; }"));
+            probeCb.setGeometry(8, 8, 180, 40);
+            probeCb.setChecked(true);
+            probeCb.show();
+            pumpEvents(40);
+            const QImage onImg = probeCb.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+            int whiteOn = 0, redOn = 0;
+            for (int y = 0; y < onImg.height(); ++y) {
+                for (int x = 0; x < std::min(36, onImg.width()); ++x) {
+                    const QRgb px = onImg.pixel(x, y);
+                    if (qRed(px) >= 230 && qGreen(px) >= 230 && qBlue(px) >= 230) ++whiteOn;
+                    if (qRed(px) >= 200 && qGreen(px) <= 100 && qBlue(px) <= 100) ++redOn;
+                }
+            }
+            probeCb.setChecked(false);
+            pumpEvents(40);
+            const QImage offImg = probeCb.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+            int whiteOff = 0, redOff = 0;
+            for (int y = 0; y < offImg.height(); ++y) {
+                for (int x = 0; x < std::min(36, offImg.width()); ++x) {
+                    const QRgb px = offImg.pixel(x, y);
+                    if (qRed(px) >= 230 && qGreen(px) >= 230 && qBlue(px) >= 230) ++whiteOff;
+                    if (qRed(px) >= 200 && qGreen(px) <= 100 && qBlue(px) <= 100) ++redOff;
+                }
+            }
+            if (whiteOn < 15 || redOn > 5 || redOff < 15 || whiteOff > 5)
+                return fail(QStringLiteral("DuoCheckBoxStyle QCheckBox pixel check failed in DuoRetroid (whiteOn=%1 redOn=%2 redOff=%3 whiteOff=%4)")
+                                .arg(whiteOn).arg(redOn).arg(redOff).arg(whiteOff));
+            std::printf("PASS: DuoRetroid zero-AMOLED & DuoCheckBoxStyle (white ✓ ON, red ✕ OFF) verified\n");
+        }
+
         std::printf("DUORETROID_SELFTEST_PASS\n");
         return 0;
     }
@@ -328,7 +366,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("duoretroid"));
     app.setApplicationDisplayName(QStringLiteral("DuoRetroid"));
     app.setApplicationVersion(QStringLiteral(DUORETROID_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoRetroid);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoRetroid));
 
     QCommandLineParser parser;

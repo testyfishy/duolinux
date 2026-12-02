@@ -978,7 +978,7 @@ QWidget *SpotDeckWindow::createPlayerPage() {
     m_themeBtn->setMinimumHeight(46);
     connect(m_themeBtn, &QPushButton::clicked, this, [this]() {
         const auto cur = duoshared::parseThemeMode(m_cfg.themeMode);
-        const auto next = (cur == duoshared::ThemeMode::Amoled) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
+        const auto next = duoshared::toggleThemeMode(cur);
         m_cfg.themeMode = duoshared::themeModeKey(next);
         SpotConfigStore::saveConfig(m_cfg);
         applyTheme(next);

@@ -138,7 +138,7 @@ struct CoreInfo {
 
 struct RetroidConfig {
     QString frontendTheme = QStringLiteral("cocoon");   // cocoon | iisu | esde
-    QString colorTheme = QStringLiteral("softdark");    // softdark | amoled | midnight
+    QString colorTheme = QStringLiteral("softdark");    // softdark | midnight
     QString defaultShader = QStringLiteral("sharp");    // sharp | integer | lcd | crt
     QStringList extraRomRoots;                          // Optional MicroSD / external ROM roots
     bool autoDimBottomInGame = true;

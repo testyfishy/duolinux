@@ -1,5 +1,7 @@
 #include "theme.h"
+#include "duo_theme.h"
 
+#include <QApplication>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
@@ -49,56 +51,56 @@ struct ThemePalette {
 };
 
 ThemePalette paletteFor(ThemeMode mode) {
-    if (mode == ThemeMode::Amoled) {
+    if (mode == ThemeMode::SoftDark) {
         return {
-            /* canvas */ QStringLiteral("#000000"),
-            /* cardBg */ QStringLiteral("#08080C"),
-            /* inputBg */ QStringLiteral("#0B0B10"),
-            /* buttonBg */ QStringLiteral("#111118"),
-            /* buttonHover */ QStringLiteral("#1B1B26"),
-            /* buttonPressed */ QStringLiteral("#252534"),
-            /* disabledBg */ QStringLiteral("#09090D"),
-            /* border */ QStringLiteral("#232332"),
-            /* borderSoft */ QStringLiteral("#1A1A26"),
-            /* text */ QStringLiteral("#DCE3EE"),
-            /* secondaryText */ QStringLiteral("#8B95A7"),
-            /* mutedText */ QStringLiteral("#566073"),
+            /* canvas */ QStringLiteral("#161922"),
+            /* cardBg */ QStringLiteral("#232836"),
+            /* inputBg */ QStringLiteral("#1E222E"),
+            /* buttonBg */ QStringLiteral("#262C3B"),
+            /* buttonHover */ QStringLiteral("#30374A"),
+            /* buttonPressed */ QStringLiteral("#3B4359"),
+            /* disabledBg */ QStringLiteral("#1C202B"),
+            /* border */ QStringLiteral("#3B4254"),
+            /* borderSoft */ QStringLiteral("#2F3546"),
+            /* text */ QStringLiteral("#E7EBF2"),
+            /* secondaryText */ QStringLiteral("#A1ABB9"),
+            /* mutedText */ QStringLiteral("#717B8C"),
             /* accent */ QStringLiteral("#38BDF8"),
             /* accentText */ QStringLiteral("#7DD3FC"),
-            /* primaryBg */ QStringLiteral("#075985"),
+            /* primaryBg */ QStringLiteral("#0284C7"),
             /* primaryHover */ QStringLiteral("#0369A1"),
-            /* primaryText */ QStringLiteral("#E0F2FE"),
-            /* checkedBg */ QStringLiteral("#0B2236"),
-            /* dangerBg */ QStringLiteral("#450A0A"),
-            /* dangerBorder */ QStringLiteral("#DC2626"),
-            /* dangerText */ QStringLiteral("#FECACA"),
-            /* grooveBg */ QStringLiteral("#16161F"),
-            /* handleBg */ QStringLiteral("#DCE3EE"),
-            /* listBg */ QStringLiteral("#000000"),
-            /* listItemHover */ QStringLiteral("#101018"),
-            /* tabBg */ QStringLiteral("#0A0A0F"),
-            /* tabSelectedBg */ QStringLiteral("#0E1D2F"),
-            /* scrollTrack */ QStringLiteral("#161E2B"),
-            /* scrollTrackBorder */ QStringLiteral("#2A3A52"),
+            /* primaryText */ QStringLiteral("#FFFFFF"),
+            /* checkedBg */ QStringLiteral("#1E3A54"),
+            /* dangerBg */ QStringLiteral("#7F1D1D"),
+            /* dangerBorder */ QStringLiteral("#EF4444"),
+            /* dangerText */ QStringLiteral("#FEE2E2"),
+            /* grooveBg */ QStringLiteral("#2D3344"),
+            /* handleBg */ QStringLiteral("#F8FAFC"),
+            /* listBg */ QStringLiteral("#1B1F2A"),
+            /* listItemHover */ QStringLiteral("#262C3B"),
+            /* tabBg */ QStringLiteral("#1E222E"),
+            /* tabSelectedBg */ QStringLiteral("#263448"),
+            /* scrollTrack */ QStringLiteral("#202533"),
+            /* scrollTrackBorder */ QStringLiteral("#3B4254"),
             /* scrollHandle */ QStringLiteral("#38BDF8"),
             /* scrollHandleBorder */ QStringLiteral("#BAE6FD"),
             /* scrollHandleHover */ QStringLiteral("#7DD3FC"),
             /* scrollHandlePressed */ QStringLiteral("#E0F2FE"),
-            /* stageWelcomeEnd */ QStringLiteral("#000000"),
-            /* stagePosterBg */ QStringLiteral("#0A0A0F"),
+            /* stageWelcomeEnd */ QStringLiteral("#1D2230"),
+            /* stagePosterBg */ QStringLiteral("#232836"),
         };
     }
 
     return {
-        /* canvas */ QStringLiteral("#0D1117"),
-        /* cardBg */ QStringLiteral("#121823"),
-        /* inputBg */ QStringLiteral("#151C28"),
-        /* buttonBg */ QStringLiteral("#1A2332"),
-        /* buttonHover */ QStringLiteral("#222E42"),
-        /* buttonPressed */ QStringLiteral("#2A3952"),
-        /* disabledBg */ QStringLiteral("#121822"),
-        /* border */ QStringLiteral("#2A364B"),
-        /* borderSoft */ QStringLiteral("#222C3D"),
+        /* canvas */ QStringLiteral("#0F172A"),
+        /* cardBg */ QStringLiteral("#1E293B"),
+        /* inputBg */ QStringLiteral("#162032"),
+        /* buttonBg */ QStringLiteral("#1E293B"),
+        /* buttonHover */ QStringLiteral("#273449"),
+        /* buttonPressed */ QStringLiteral("#334155"),
+        /* disabledBg */ QStringLiteral("#141C2B"),
+        /* border */ QStringLiteral("#334155"),
+        /* borderSoft */ QStringLiteral("#263348"),
         /* text */ QStringLiteral("#F1F5F9"),
         /* secondaryText */ QStringLiteral("#94A3B8"),
         /* mutedText */ QStringLiteral("#64748B"),
@@ -111,37 +113,49 @@ ThemePalette paletteFor(ThemeMode mode) {
         /* dangerBg */ QStringLiteral("#7F1D1D"),
         /* dangerBorder */ QStringLiteral("#EF4444"),
         /* dangerText */ QStringLiteral("#FEE2E2"),
-        /* grooveBg */ QStringLiteral("#1E293B"),
+        /* grooveBg */ QStringLiteral("#243247"),
         /* handleBg */ QStringLiteral("#F8FAFC"),
-        /* listBg */ QStringLiteral("#11161F"),
-        /* listItemHover */ QStringLiteral("#182130"),
-        /* tabBg */ QStringLiteral("#151C28"),
-        /* tabSelectedBg */ QStringLiteral("#1C2738"),
-        /* scrollTrack */ QStringLiteral("#182232"),
+        /* listBg */ QStringLiteral("#131B2E"),
+        /* listItemHover */ QStringLiteral("#1E293B"),
+        /* tabBg */ QStringLiteral("#162032"),
+        /* tabSelectedBg */ QStringLiteral("#1C2E45"),
+        /* scrollTrack */ QStringLiteral("#182234"),
         /* scrollTrackBorder */ QStringLiteral("#334155"),
         /* scrollHandle */ QStringLiteral("#38BDF8"),
         /* scrollHandleBorder */ QStringLiteral("#BAE6FD"),
         /* scrollHandleHover */ QStringLiteral("#7DD3FC"),
         /* scrollHandlePressed */ QStringLiteral("#E0F2FE"),
-        /* stageWelcomeEnd */ QStringLiteral("#111927"),
-        /* stagePosterBg */ QStringLiteral("#151C28"),
+        /* stageWelcomeEnd */ QStringLiteral("#162238"),
+        /* stagePosterBg */ QStringLiteral("#1E293B"),
     };
 }
 
 } // namespace
 
 ThemeMode parseThemeMode(const QString &value) {
-    if (value.trimmed().compare(QLatin1String("midnight"), Qt::CaseInsensitive) == 0)
-        return ThemeMode::Midnight;
-    return ThemeMode::Amoled;
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("soft_dark") || v == QLatin1String("softdark") ||
+        v == QLatin1String("soft") || v == QLatin1String("charcoal") ||
+        v == QLatin1String("antighost")) {
+        return ThemeMode::SoftDark;
+    }
+    return ThemeMode::Midnight;
+}
+
+ThemeMode toggleThemeMode(ThemeMode mode) {
+    return (mode == ThemeMode::SoftDark) ? ThemeMode::Midnight : ThemeMode::SoftDark;
 }
 
 QString themeModeKey(ThemeMode mode) {
-    return (mode == ThemeMode::Midnight) ? QStringLiteral("midnight") : QStringLiteral("amoled");
+    return (mode == ThemeMode::SoftDark) ? QStringLiteral("soft_dark") : QStringLiteral("midnight");
 }
 
 QString themeModeDisplayName(ThemeMode mode) {
-    return (mode == ThemeMode::Midnight) ? QStringLiteral("Midnight Slate") : QStringLiteral("AMOLED Black");
+    return (mode == ThemeMode::SoftDark) ? QStringLiteral("Soft Dark") : QStringLiteral("Midnight Slate");
+}
+
+void installCheckBoxStyle(QApplication *app) {
+    duoshared::installDuoCheckBoxStyle(app, duoshared::AppId::DuoFin);
 }
 
 QString deckStyleSheet(ThemeMode mode) {

@@ -1,6 +1,7 @@
 #include "calibre_config.h"
 #include "duo_chapter_pack.h"
 #include "duo_paths.h"
+#include "duo_theme.h"
 #include "entity_memory.h"
 
 #include <QCryptographicHash>
@@ -572,8 +573,10 @@ CalibreConfig CalibreConfigStore::loadConfig() {
     cfg.serverUrl = obj.value(QStringLiteral("serverUrl")).toString();
     cfg.username = obj.value(QStringLiteral("username")).toString();
     cfg.password = obj.value(QStringLiteral("password")).toString();
-    cfg.themeMode = obj.value(QStringLiteral("themeMode")).toString(cfg.themeMode);
-    cfg.readerTheme = obj.value(QStringLiteral("readerTheme")).toString(cfg.readerTheme);
+    cfg.themeMode = duoshared::themeModeKey(duoshared::parseThemeMode(
+        obj.value(QStringLiteral("themeMode")).toString(cfg.themeMode)));
+    cfg.readerTheme = readerThemeKey(parseReaderTheme(
+        obj.value(QStringLiteral("readerTheme")).toString(cfg.readerTheme)));
     cfg.scrollStick = obj.value(QStringLiteral("scrollStick")).toString(cfg.scrollStick);
     cfg.dpadScrollMode = obj.value(QStringLiteral("dpadScrollMode")).toString(cfg.dpadScrollMode);
     cfg.readingViewMode = readingViewModeKey(parseReadingViewMode(

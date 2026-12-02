@@ -2966,7 +2966,7 @@ QWidget *ReadDeckWindow::createMainPage() {
     connect(m_headerBar, &duoshared::DuoHeaderBar::tabSelected, this, &ReadDeckWindow::switchTab);
     connect(m_headerBar, &duoshared::DuoHeaderBar::themeToggleClicked, this, [this]() {
         const auto cur = duoshared::parseThemeMode(m_cfg.themeMode);
-        const auto next = (cur == duoshared::ThemeMode::Amoled) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
+        const auto next = duoshared::toggleThemeMode(cur);
         m_cfg.themeMode = duoshared::themeModeKey(next);
         CalibreConfigStore::saveConfig(m_cfg);
         applyTheme(next);
@@ -3337,7 +3337,6 @@ QWidget *ReadDeckWindow::createReaderTab() {
         auto *themeRow = new QHBoxLayout();
         themeRow->setSpacing(6);
         m_themeAntiGhostBtn = new QPushButton(QStringLiteral("Soft Dark"), card);
-        m_themeAmoledBtn = new QPushButton(QStringLiteral("Pure Black"), card);
         m_themeMidnightBtn = new QPushButton(QStringLiteral("Midnight"), card);
         m_themeSepiaBtn = new QPushButton(QStringLiteral("Sepia"), card);
         m_themePaperBtn = new QPushButton(QStringLiteral("Paper"), card);
@@ -3347,14 +3346,13 @@ QWidget *ReadDeckWindow::createReaderTab() {
             applyReaderStyleToStage();
             syncReaderControlsUi();
         };
-        for (QPushButton *b : {m_themeAntiGhostBtn, m_themeAmoledBtn, m_themeMidnightBtn, m_themeSepiaBtn, m_themePaperBtn}) {
+        for (QPushButton *b : {m_themeAntiGhostBtn, m_themeMidnightBtn, m_themeSepiaBtn, m_themePaperBtn}) {
             b->setCheckable(true);
             b->setMinimumHeight(46);
             b->setStyleSheet(QStringLiteral("QPushButton { padding: 4px 6px; font-size: 13px; }"));
             themeRow->addWidget(b, 1);
         }
         connect(m_themeAntiGhostBtn, &QPushButton::clicked, this, [setThemeKey]() { setThemeKey(QStringLiteral("antighost")); });
-        connect(m_themeAmoledBtn, &QPushButton::clicked, this, [setThemeKey]() { setThemeKey(QStringLiteral("amoled")); });
         connect(m_themeMidnightBtn, &QPushButton::clicked, this, [setThemeKey]() { setThemeKey(QStringLiteral("midnight")); });
         connect(m_themeSepiaBtn, &QPushButton::clicked, this, [setThemeKey]() { setThemeKey(QStringLiteral("sepia")); });
         connect(m_themePaperBtn, &QPushButton::clicked, this, [setThemeKey]() { setThemeKey(QStringLiteral("paper")); });
@@ -5527,13 +5525,12 @@ QWidget *ReadDeckWindow::createSettingsTab() {
 
         m_readerThemeCombo = new QComboBox(card);
         m_readerThemeCombo->addItem(QStringLiteral("Soft Dark"), QStringLiteral("antighost"));
-        m_readerThemeCombo->addItem(QStringLiteral("Pure Black"), QStringLiteral("amoled"));
         m_readerThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
         m_readerThemeCombo->addItem(QStringLiteral("Warm Sepia"), QStringLiteral("sepia"));
         m_readerThemeCombo->addItem(QStringLiteral("Crisp Paper"), QStringLiteral("paper"));
         constrainComboBox(m_readerThemeCombo, 10);
         {
-            const int idx = m_readerThemeCombo->findData(m_cfg.readerTheme);
+            const int idx = m_readerThemeCombo->findData(readerThemeKey(parseReaderTheme(m_cfg.readerTheme)));
             if (idx >= 0) m_readerThemeCombo->setCurrentIndex(idx);
         }
         connect(m_readerThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
@@ -5547,10 +5544,10 @@ QWidget *ReadDeckWindow::createSettingsTab() {
         });
 
         m_appThemeCombo = new QComboBox(card);
-        m_appThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
         m_appThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
+        m_appThemeCombo->addItem(QStringLiteral("Soft Dark"), QStringLiteral("soft_dark"));
         constrainComboBox(m_appThemeCombo, 10);
-        m_appThemeCombo->setCurrentIndex(duoshared::parseThemeMode(m_cfg.themeMode) == duoshared::ThemeMode::Midnight ? 1 : 0);
+        m_appThemeCombo->setCurrentIndex(duoshared::parseThemeMode(m_cfg.themeMode) == duoshared::ThemeMode::SoftDark ? 1 : 0);
         connect(m_appThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
             m_cfg.themeMode = m_appThemeCombo->currentData().toString();
             CalibreConfigStore::saveConfig(m_cfg);
@@ -11941,7 +11938,6 @@ void ReadDeckWindow::syncReaderControlsUi() {
     const QString theme = m_cfg.readerTheme.trimmed().toLower();
     const ReaderTheme parsedTheme = parseReaderTheme(theme);
     if (m_themeAntiGhostBtn) m_themeAntiGhostBtn->setChecked(parsedTheme == ReaderTheme::AntiGhost);
-    if (m_themeAmoledBtn) m_themeAmoledBtn->setChecked(parsedTheme == ReaderTheme::Amoled);
     if (m_themeMidnightBtn) m_themeMidnightBtn->setChecked(parsedTheme == ReaderTheme::Midnight);
     if (m_themeSepiaBtn) m_themeSepiaBtn->setChecked(parsedTheme == ReaderTheme::Sepia);
     if (m_themePaperBtn) m_themePaperBtn->setChecked(parsedTheme == ReaderTheme::Paper);

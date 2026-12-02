@@ -1,31 +1,51 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace duotube {
 
 enum class TubeBackendMode {
-    Piped,
-    YtDlp,
-    Auto,
+    Builtin, // Primary: Native InnerTube JSON + Atom/RSS + lazy yt-dlp fallback
+    Piped,   // Custom Piped / Invidious / Companion server
+    Auto,    // Hybrid: Built-In + Custom server failover
+    YtDlp = Builtin, // Backwards-compatible alias
 };
 
 inline TubeBackendMode parseBackendMode(const QString &value) {
     const QString v = value.trimmed().toLower();
-    if (v == QLatin1String("ytdlp"))
-        return TubeBackendMode::YtDlp;
+    if (v == QLatin1String("piped") || v == QLatin1String("custom") || v == QLatin1String("server"))
+        return TubeBackendMode::Piped;
     if (v == QLatin1String("auto") || v == QLatin1String("hybrid"))
         return TubeBackendMode::Auto;
-    return TubeBackendMode::Piped;
+    return TubeBackendMode::Builtin;
 }
 
 inline QString backendModeKey(TubeBackendMode mode) {
-    if (mode == TubeBackendMode::YtDlp)
-        return QStringLiteral("ytdlp");
+    if (mode == TubeBackendMode::Piped)
+        return QStringLiteral("piped");
     if (mode == TubeBackendMode::Auto)
         return QStringLiteral("auto");
-    return QStringLiteral("piped");
+    return QStringLiteral("builtin");
+}
+
+inline QString normalizeViewMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("two_col") || v == QLatin1String("2col") || v == QLatin1String("two-col"))
+        return QStringLiteral("two_col");
+    if (v == QLatin1String("compact") || v == QLatin1String("list"))
+        return QStringLiteral("compact");
+    return QStringLiteral("cards");
+}
+
+inline QString normalizeHwdecMode(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("no") || v == QLatin1String("sw") || v == QLatin1String("software"))
+        return QStringLiteral("no");
+    if (v == QLatin1String("v4l2m2m-copy") || v == QLatin1String("venus") || v == QLatin1String("hw"))
+        return QStringLiteral("v4l2m2m-copy");
+    return QStringLiteral("auto");
 }
 
 struct TubeUpstreamStatus {
@@ -65,10 +85,14 @@ struct TubeSponsorSegment {
 };
 
 struct TubeChannel {
-    QString id;
-    QString name;
-    QString url;
-    QString avatarUrl;
+    QString id;              // Canonical UC... ID (required for instant Atom/RSS)
+    QString name;            // Display name
+    QString handle;          // Optional @handle
+    QString url;             // /channel/UC...
+    QString avatarUrl;       // Channel avatar thumbnail
+    QString subscriberText;  // e.g. "500K subscribers" (channel search metadata)
+    bool favorite = false;   // ★ Pinned to top & prioritized in Home/Subs
+    qint64 addedAtEpochMs = 0;
 };
 
 struct TubeTrack {
@@ -85,6 +109,12 @@ struct TubeTrack {
     QStringList httpHeaders;
     double durationSeconds = 0.0;
     qint64 views = -1;
+    qint64 publishedEpochSec = 0;
+    QString publishedText;
+    int videoWidth = 0;
+    int videoHeight = 0;
+    double videoFps = 0.0;
+    QString videoCodec;
     bool isShort = false;
     QVector<TubeChapter> chapters;
 
@@ -99,6 +129,10 @@ struct ResolvedPlayback {
     QString separateAudioUrl;
     QStringList httpHeaders;
     bool isVideo = false;
+    int videoWidth = 0;
+    int videoHeight = 0;
+    double videoFps = 0.0;
+    QString videoCodec;
     QString providerTag;
     QVector<TubeChapter> chapters;
     QVector<TubeTrack> related;
@@ -113,37 +147,68 @@ struct TubePlaylist {
 };
 
 struct TubeConfig {
+    static constexpr int kCurrentConfigVersion = 2;
+
+    int configVersion = kCurrentConfigVersion;
     QString serverUrl;
-    QStringList fallbackServers;                    // PipePipe-style federated failover instances
-    QString backendMode = QStringLiteral("piped");  // piped | ytdlp | auto
-    QString apiFlavor = QStringLiteral("piped");    // piped | invidious | companion (auto-detected)
+    QStringList fallbackServers;                      // PipePipe-style federated failover instances
+    QString backendMode = QStringLiteral("builtin");  // builtin | auto | piped
+    QString apiFlavor = QStringLiteral("piped");      // piped | invidious | companion (auto-detected)
     QString profileLabel = QStringLiteral("YouTube + Music");
     QString region = QStringLiteral("US");
-    QString themeMode = QStringLiteral("amoled");
-    QString hwdecMode = QStringLiteral("no");
+    QString themeMode = QStringLiteral("midnight");   // midnight | soft_dark (ZERO AMOLED black!)
+    QString hwdecMode = QStringLiteral("auto");       // auto | v4l2m2m-copy | no
     QString sponsorBlockServer = QStringLiteral("https://sponsor.ajay.app");
-    QString poTokenServer = QStringLiteral("http://127.0.0.1:4416"); // Optional bgutil-ytdlp-pot-provider
+    QString poTokenServer = QStringLiteral("http://127.0.0.1:4416");
     QStringList playerClients = {
         QStringLiteral("default"),
         QStringLiteral("tv,mweb"),
         QStringLiteral("android_vr"),
         QStringLiteral("web_safari"),
-    }; // SmartTube-style InnerTube fallback ladder
+    };
     QString rssFeedBaseUrl = QStringLiteral("https://www.youtube.com");
+    QString innertubeBaseUrl = QStringLiteral("https://www.youtube.com");
     QString cookiesFile;
     QString upstreamUpdateUrl;
+
+    // Home feed personalization
+    bool homeConfigured = false;
+    QStringList homeTopics = {
+        QStringLiteral("Trending"),
+        QStringLiteral("Gaming"),
+        QStringLiteral("Tech"),
+        QStringLiteral("Music"),
+    };
+    QStringList homeCustomKeywords;
+    bool homeIncludeSubscriptions = true;
+    bool homePrioritizeFavorites = true;
+    bool homeHideShorts = true;
+
+    // Multi-view persistence
+    QString libraryViewMode = QStringLiteral("cards"); // cards | two_col | compact
+    bool showMetadataBadges = true;
+    bool showCodecBadge = true;
+
+    // Playback & ergonomics
     int volume = 90;
-    int maxVideoHeight = 720; // 360 | 480 | 720 | 1080
-    bool musicOnlyMode = false; // false = Video + Music, true = Music Only audio player
+    int maxVideoHeight = 1080; // 360 | 480 | 720 | 1080 (1080 prefers 1080p30 / 720p60 H.264 unless allow1080p60)
+    bool allow1080p60 = false;
+    bool musicOnlyMode = false;
     bool sponsorBlockEnabled = true;
+    bool sponsorBlockSkipExtras = true;
+    bool autoPlayNext = true;
+    bool bgLidClosedPlay = true;
     bool useRssChannelFastPath = true;
     bool mirrorOskToTop = true;
+    bool swipeGesturesEnabled = true;
+    bool dimHoldToUnlock = true;
+    bool dimBottomBacklight = true;
     bool shuffle = false;
     bool repeatOne = false;
 
     bool hasSession() const {
         const auto m = parseBackendMode(backendMode);
-        if (m == TubeBackendMode::YtDlp || m == TubeBackendMode::Auto)
+        if (m == TubeBackendMode::Builtin || m == TubeBackendMode::Auto)
             return true;
         return !serverUrl.trimmed().isEmpty() || !fallbackServers.isEmpty();
     }

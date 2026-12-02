@@ -38,7 +38,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("duoretroid"));
     app.setApplicationDisplayName(QStringLiteral("DuoRetroid"));
     app.setApplicationVersion(QStringLiteral(DUORETROID_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoRetroid);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoRetroid));
 
     QCommandLineParser parser;

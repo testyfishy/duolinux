@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QFrame>
 #include <QIcon>
+#include <QProxyStyle>
 #include <QSlider>
 #include <QString>
 #include <QWidget>
@@ -30,8 +31,9 @@ class QTimer;
 namespace duoshared {
 
 enum class ThemeMode {
-    Amoled,
     Midnight,
+    SoftDark,
+    Amoled = Midnight, // Legacy backwards-compatible alias (pure #000000 AMOLED removed for IPS panels)
 };
 
 enum class AppId {
@@ -62,6 +64,7 @@ struct AppBrand {
 AppBrand appBrand(AppId id);
 
 ThemeMode parseThemeMode(const QString &value);
+ThemeMode toggleThemeMode(ThemeMode mode);
 QString themeModeKey(ThemeMode mode);
 QString themeModeDisplayName(ThemeMode mode);
 
@@ -70,6 +73,30 @@ QString duoAppStyleSheet(ThemeMode mode,
                          const QString &primaryBgHex = QStringLiteral("#075985"),
                          const QString &primaryHoverHex = QStringLiteral("#0369A1"));
 QString duoAppStyleSheet(ThemeMode mode, AppId id);
+
+class DuoCheckBoxStyle : public QProxyStyle {
+public:
+    explicit DuoCheckBoxStyle(const QColor &accent = QColor(56, 189, 248), QStyle *baseStyle = nullptr);
+    explicit DuoCheckBoxStyle(AppId id, QStyle *baseStyle = nullptr);
+
+    void setAccentColor(const QColor &accent);
+    QColor accentColor() const { return m_accent; }
+
+    void drawPrimitive(PrimitiveElement element,
+                       const QStyleOption *option,
+                       QPainter *painter,
+                       const QWidget *widget = nullptr) const override;
+    int pixelMetric(PixelMetric metric,
+                    const QStyleOption *option = nullptr,
+                    const QWidget *widget = nullptr) const override;
+
+private:
+    QColor m_accent;
+};
+
+DuoCheckBoxStyle *installDuoCheckBoxStyle(QApplication *app,
+                                          const QColor &accent = QColor(56, 189, 248));
+DuoCheckBoxStyle *installDuoCheckBoxStyle(QApplication *app, AppId id);
 
 class TouchSlider : public QSlider {
     Q_OBJECT

@@ -33,6 +33,8 @@
 #include <QScrollerProperties>
 #include <QShowEvent>
 #include <QStyle>
+#include <QStyleFactory>
+#include <QStyleOption>
 #include <QStyleOptionSlider>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -73,7 +75,12 @@ struct Palette {
     QString listItemHover;
     QString tabBg;
     QString tabSelectedBg;
+    QString scrollTrack;
+    QString scrollTrackBorder;
     QString scrollHandle;
+    QString scrollHandleBorder;
+    QString scrollHandleHover;
+    QString scrollHandlePressed;
 };
 
 Palette makePalette(ThemeMode mode,
@@ -90,52 +97,63 @@ Palette makePalette(ThemeMode mode,
     };
 
     const QColor accentCol(accentHex);
+    const QColor whiteCol(255, 255, 255);
+    const QString sbBorder = blendHex(accentCol, whiteCol, 0.52);
+    const QString sbHover = blendHex(accentCol, whiteCol, 0.24);
+    const QString sbPressed = blendHex(accentCol, whiteCol, 0.44);
 
-    if (mode == ThemeMode::Amoled) {
-        const QColor canvasCol(QStringLiteral("#000000"));
+    if (mode == ThemeMode::SoftDark) {
+        // Warm low-glare IPS charcoal palette (zero #000000)
+        const QColor canvasCol(QStringLiteral("#161922"));
         return {
-            /* canvas */ QStringLiteral("#000000"),
-            /* cardBg */ QStringLiteral("#08080C"),
-            /* inputBg */ QStringLiteral("#0B0B10"),
-            /* buttonBg */ QStringLiteral("#111118"),
-            /* buttonHover */ QStringLiteral("#1B1B26"),
-            /* buttonPressed */ QStringLiteral("#252534"),
-            /* disabledBg */ QStringLiteral("#09090D"),
-            /* border */ QStringLiteral("#232332"),
-            /* borderSoft */ QStringLiteral("#1A1A26"),
-            /* text */ QStringLiteral("#DCE3EE"),
-            /* secondaryText */ QStringLiteral("#8B95A7"),
-            /* mutedText */ QStringLiteral("#566073"),
+            /* canvas */ QStringLiteral("#161922"),
+            /* cardBg */ QStringLiteral("#232836"),
+            /* inputBg */ QStringLiteral("#1E222E"),
+            /* buttonBg */ QStringLiteral("#262C3B"),
+            /* buttonHover */ QStringLiteral("#30374A"),
+            /* buttonPressed */ QStringLiteral("#3B4359"),
+            /* disabledBg */ QStringLiteral("#1C202B"),
+            /* border */ QStringLiteral("#3B4254"),
+            /* borderSoft */ QStringLiteral("#2F3546"),
+            /* text */ QStringLiteral("#E7EBF2"),
+            /* secondaryText */ QStringLiteral("#A1ABB9"),
+            /* mutedText */ QStringLiteral("#717B8C"),
             /* accent */ accentHex,
             /* accentText */ QStringLiteral("#E2E8F0"),
             /* primaryBg */ primaryBgHex,
             /* primaryHover */ primaryHoverHex,
             /* primaryText */ QStringLiteral("#FFFFFF"),
-            /* checkedBg */ blendHex(canvasCol, accentCol, 0.14),
-            /* dangerBg */ QStringLiteral("#450A0A"),
-            /* dangerBorder */ QStringLiteral("#DC2626"),
-            /* dangerText */ QStringLiteral("#FECACA"),
-            /* grooveBg */ QStringLiteral("#16161F"),
-            /* handleBg */ QStringLiteral("#DCE3EE"),
-            /* listBg */ QStringLiteral("#000000"),
-            /* listItemHover */ QStringLiteral("#101018"),
-            /* tabBg */ QStringLiteral("#0A0A0F"),
-            /* tabSelectedBg */ blendHex(canvasCol, accentCol, 0.12),
-            /* scrollHandle */ QStringLiteral("#2B2B3D"),
+            /* checkedBg */ blendHex(canvasCol, accentCol, 0.22),
+            /* dangerBg */ QStringLiteral("#7F1D1D"),
+            /* dangerBorder */ QStringLiteral("#EF4444"),
+            /* dangerText */ QStringLiteral("#FEE2E2"),
+            /* grooveBg */ QStringLiteral("#2D3344"),
+            /* handleBg */ QStringLiteral("#F8FAFC"),
+            /* listBg */ QStringLiteral("#1B1F2A"),
+            /* listItemHover */ QStringLiteral("#262C3B"),
+            /* tabBg */ QStringLiteral("#1E222E"),
+            /* tabSelectedBg */ blendHex(canvasCol, accentCol, 0.20),
+            /* scrollTrack */ QStringLiteral("#202533"),
+            /* scrollTrackBorder */ QStringLiteral("#3B4254"),
+            /* scrollHandle */ accentHex,
+            /* scrollHandleBorder */ sbBorder,
+            /* scrollHandleHover */ sbHover,
+            /* scrollHandlePressed */ sbPressed,
         };
     }
 
-    const QColor canvasCol(QStringLiteral("#0D1117"));
+    // Midnight Slate: crisp, rich dark IPS default (zero #000000)
+    const QColor canvasCol(QStringLiteral("#0F172A"));
     return {
-        /* canvas */ QStringLiteral("#0D1117"),
-        /* cardBg */ QStringLiteral("#121823"),
-        /* inputBg */ QStringLiteral("#151C28"),
-        /* buttonBg */ QStringLiteral("#1A2332"),
-        /* buttonHover */ QStringLiteral("#222E42"),
-        /* buttonPressed */ QStringLiteral("#2A3952"),
-        /* disabledBg */ QStringLiteral("#121822"),
-        /* border */ QStringLiteral("#2A364B"),
-        /* borderSoft */ QStringLiteral("#222C3D"),
+        /* canvas */ QStringLiteral("#0F172A"),
+        /* cardBg */ QStringLiteral("#1E293B"),
+        /* inputBg */ QStringLiteral("#162032"),
+        /* buttonBg */ QStringLiteral("#1E293B"),
+        /* buttonHover */ QStringLiteral("#273449"),
+        /* buttonPressed */ QStringLiteral("#334155"),
+        /* disabledBg */ QStringLiteral("#141C2B"),
+        /* border */ QStringLiteral("#334155"),
+        /* borderSoft */ QStringLiteral("#263348"),
         /* text */ QStringLiteral("#F1F5F9"),
         /* secondaryText */ QStringLiteral("#94A3B8"),
         /* mutedText */ QStringLiteral("#64748B"),
@@ -144,17 +162,22 @@ Palette makePalette(ThemeMode mode,
         /* primaryBg */ primaryBgHex,
         /* primaryHover */ primaryHoverHex,
         /* primaryText */ QStringLiteral("#FFFFFF"),
-        /* checkedBg */ blendHex(canvasCol, accentCol, 0.20),
+        /* checkedBg */ blendHex(canvasCol, accentCol, 0.22),
         /* dangerBg */ QStringLiteral("#7F1D1D"),
         /* dangerBorder */ QStringLiteral("#EF4444"),
         /* dangerText */ QStringLiteral("#FEE2E2"),
-        /* grooveBg */ QStringLiteral("#1E293B"),
+        /* grooveBg */ QStringLiteral("#243247"),
         /* handleBg */ QStringLiteral("#F8FAFC"),
-        /* listBg */ QStringLiteral("#11161F"),
-        /* listItemHover */ QStringLiteral("#182130"),
-        /* tabBg */ QStringLiteral("#151C28"),
-        /* tabSelectedBg */ blendHex(canvasCol, accentCol, 0.18),
-        /* scrollHandle */ QStringLiteral("#334155"),
+        /* listBg */ QStringLiteral("#131B2E"),
+        /* listItemHover */ QStringLiteral("#1E293B"),
+        /* tabBg */ QStringLiteral("#162032"),
+        /* tabSelectedBg */ blendHex(canvasCol, accentCol, 0.20),
+        /* scrollTrack */ QStringLiteral("#182234"),
+        /* scrollTrackBorder */ QStringLiteral("#334155"),
+        /* scrollHandle */ accentHex,
+        /* scrollHandleBorder */ sbBorder,
+        /* scrollHandleHover */ sbHover,
+        /* scrollHandlePressed */ sbPressed,
     };
 }
 
@@ -207,17 +230,26 @@ AppBrand appBrand(AppId id) {
 }
 
 ThemeMode parseThemeMode(const QString &value) {
-    if (value.trimmed().compare(QLatin1String("midnight"), Qt::CaseInsensitive) == 0)
-        return ThemeMode::Midnight;
-    return ThemeMode::Amoled;
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("soft_dark") || v == QLatin1String("softdark") ||
+        v == QLatin1String("soft") || v == QLatin1String("charcoal") ||
+        v == QLatin1String("antighost")) {
+        return ThemeMode::SoftDark;
+    }
+    // Legacy "amoled" / "pure_black" / "amoled_black" / "black" migrate cleanly to Midnight Slate
+    return ThemeMode::Midnight;
+}
+
+ThemeMode toggleThemeMode(ThemeMode mode) {
+    return (mode == ThemeMode::SoftDark) ? ThemeMode::Midnight : ThemeMode::SoftDark;
 }
 
 QString themeModeKey(ThemeMode mode) {
-    return (mode == ThemeMode::Midnight) ? QStringLiteral("midnight") : QStringLiteral("amoled");
+    return (mode == ThemeMode::SoftDark) ? QStringLiteral("soft_dark") : QStringLiteral("midnight");
 }
 
 QString themeModeDisplayName(ThemeMode mode) {
-    return (mode == ThemeMode::Midnight) ? QStringLiteral("Midnight Slate") : QStringLiteral("AMOLED Black");
+    return (mode == ThemeMode::SoftDark) ? QStringLiteral("Soft Dark") : QStringLiteral("Midnight Slate");
 }
 
 QString duoAppStyleSheet(ThemeMode mode,
@@ -282,24 +314,26 @@ QString duoAppStyleSheet(ThemeMode mode,
         "QTabWidget::pane { border: 1px solid %2; border-radius: 10px; background-color: %9; }\n"
         "QTabBar::tab { background-color: %10; border: 1px solid %2; min-width: 168px; min-height: 28px; padding: 6px 12px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; color: %11; font-size: 15px; font-weight: 700; }\n"
         "QTabBar::tab:selected { background-color: %12; color: %6; border-bottom: 2px solid %6; }\n"
-        "QScrollArea { background-color: %9; border: none; }\n"
-        "QScrollBar:vertical { background: %9; width: 28px; margin: 3px; border-radius: 11px; }\n"
-        "QScrollBar::handle:vertical { background: %13; min-height: 64px; border-radius: 9px; border: 2px solid %9; }\n"
-        "QScrollBar::handle:vertical:hover { background: %8; }\n"
-        "QScrollBar::handle:vertical:pressed { background: %6; }\n"
+        "QScrollArea { background-color: %9; border: none; }\n")
+        .arg(p.listBg, p.borderSoft, p.listItemHover, p.checkedBg, p.text, p.accent,
+             p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg);
+
+    qss += QStringLiteral(
+        "QScrollBar:vertical { background: %1; border: 1px solid %2; width: 28px; margin: 3px; border-radius: 11px; }\n"
+        "QScrollBar::handle:vertical { background: %3; min-height: 64px; border-radius: 9px; border: 2px solid %4; }\n"
+        "QScrollBar::handle:vertical:hover { background: %5; border: 2px solid #F8FAFC; }\n"
+        "QScrollBar::handle:vertical:pressed { background: %6; border: 2px solid #FFFFFF; }\n"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }\n"
         "QScrollBar:horizontal { background: transparent; height: 0px; width: 0px; }\n"
         "QScrollBar::handle:horizontal { height: 0px; width: 0px; }\n"
         "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }\n"
         "QCheckBox { spacing: 10px; font-size: 15px; min-height: 36px; }\n"
-        "QCheckBox::indicator { width: 22px; height: 22px; border-radius: 6px; border: 2px solid %2; background-color: %10; }\n"
-        "QCheckBox::indicator:checked { background-color: %6; border: 2px solid %6; }\n"
         "QRadioButton { spacing: 10px; font-size: 15px; min-height: 36px; }\n"
-        "QRadioButton::indicator { width: 20px; height: 20px; border-radius: 10px; border: 2px solid %2; background-color: %10; }\n"
-        "QRadioButton::indicator:checked { background-color: %6; border: 2px solid %6; }\n")
-        .arg(p.listBg, p.borderSoft, p.listItemHover, p.checkedBg, p.text, p.accent,
-             p.grooveBg, p.handleBg, p.canvas, p.tabBg, p.secondaryText, p.tabSelectedBg, p.scrollHandle);
+        "QRadioButton::indicator { width: 20px; height: 20px; border-radius: 10px; border: 2px solid %7; background-color: %8; }\n"
+        "QRadioButton::indicator:checked { background-color: %3; border: 2px solid %3; }\n")
+        .arg(p.scrollTrack, p.scrollTrackBorder, p.scrollHandle, p.scrollHandleBorder,
+             p.scrollHandleHover, p.scrollHandlePressed, p.borderSoft, p.tabBg);
 
     return qss;
 }
@@ -307,6 +341,122 @@ QString duoAppStyleSheet(ThemeMode mode,
 QString duoAppStyleSheet(ThemeMode mode, AppId id) {
     const AppBrand b = appBrand(id);
     return duoAppStyleSheet(mode, b.accentHex, b.primaryBgHex, b.primaryHoverHex);
+}
+
+DuoCheckBoxStyle::DuoCheckBoxStyle(const QColor &accent, QStyle *baseStyle)
+    : QProxyStyle(baseStyle), m_accent(accent.isValid() ? accent : QColor(56, 189, 248)) {}
+
+DuoCheckBoxStyle::DuoCheckBoxStyle(AppId id, QStyle *baseStyle)
+    : QProxyStyle(baseStyle) {
+    const AppBrand b = appBrand(id);
+    const QColor col(b.accentHex);
+    m_accent = col.isValid() ? col : QColor(56, 189, 248);
+}
+
+void DuoCheckBoxStyle::setAccentColor(const QColor &accent) {
+    if (accent.isValid())
+        m_accent = accent;
+}
+
+int DuoCheckBoxStyle::pixelMetric(PixelMetric metric,
+                                  const QStyleOption *option,
+                                  const QWidget *widget) const {
+    if (metric == QStyle::PM_IndicatorWidth || metric == QStyle::PM_IndicatorHeight)
+        return 26;
+    if (metric == QStyle::PM_CheckBoxLabelSpacing)
+        return 10;
+    return QProxyStyle::pixelMetric(metric, option, widget);
+}
+
+void DuoCheckBoxStyle::drawPrimitive(PrimitiveElement element,
+                                     const QStyleOption *option,
+                                     QPainter *painter,
+                                     const QWidget *widget) const {
+    if (element != QStyle::PE_IndicatorCheckBox || !option || !painter) {
+        QProxyStyle::drawPrimitive(element, option, painter, widget);
+        return;
+    }
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+
+    const bool checked = (option->state & QStyle::State_On);
+    const bool tristate = (option->state & QStyle::State_NoChange);
+    const bool enabled = (option->state & QStyle::State_Enabled);
+    const bool hovered = (option->state & QStyle::State_MouseOver);
+    const bool pressed = (option->state & QStyle::State_Sunken);
+    const bool lightTheme = (option->palette.color(QPalette::WindowText).lightness() < 128);
+
+    if (!enabled)
+        painter->setOpacity(0.45);
+
+    const int side = std::max(16, std::min(option->rect.width(), option->rect.height()));
+    const int bx = option->rect.x() + (option->rect.width() - side) / 2;
+    const int by = option->rect.y() + (option->rect.height() - side) / 2;
+    const QRectF boxF(bx + 0.75, by + 0.75, side - 1.5, side - 1.5);
+    const qreal radius = 6.0;
+
+    if (checked || tristate) {
+        const QColor baseFill = (m_accent.lightnessF() > 0.62) ? m_accent.darker(118) : m_accent;
+        const QColor fill = pressed ? baseFill.darker(116)
+                                    : (hovered ? baseFill.lighter(110) : baseFill);
+        const QColor border = m_accent.lighter(122);
+        painter->setBrush(fill);
+        painter->setPen(QPen(border, 1.5));
+        painter->drawRoundedRect(boxF, radius, radius);
+
+        if (checked) {
+            QPainterPath checkPath;
+            checkPath.moveTo(bx + side * 0.22, by + side * 0.52);
+            checkPath.lineTo(bx + side * 0.42, by + side * 0.73);
+            checkPath.lineTo(bx + side * 0.78, by + side * 0.29);
+            painter->setPen(QPen(QColor(255, 255, 255), std::max(2.6, side * 0.115),
+                                 Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(checkPath);
+        } else {
+            QPainterPath dashPath;
+            dashPath.moveTo(bx + side * 0.25, by + side * 0.50);
+            dashPath.lineTo(bx + side * 0.75, by + side * 0.50);
+            painter->setPen(QPen(QColor(255, 255, 255), std::max(2.6, side * 0.115),
+                                 Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(dashPath);
+        }
+    } else {
+        const QColor fill = lightTheme
+                                ? (hovered ? QColor(QStringLiteral("#CBD5E1")) : QColor(QStringLiteral("#E2E8F0")))
+                                : (hovered ? QColor(QStringLiteral("#26354B")) : QColor(QStringLiteral("#1E293B")));
+        const QColor border = lightTheme ? QColor(QStringLiteral("#94A3B8")) : QColor(QStringLiteral("#475569"));
+        painter->setBrush(fill);
+        painter->setPen(QPen(border, 1.5));
+        painter->drawRoundedRect(boxF, radius, radius);
+
+        QPainterPath xPath;
+        xPath.moveTo(bx + side * 0.28, by + side * 0.28);
+        xPath.lineTo(bx + side * 0.72, by + side * 0.72);
+        xPath.moveTo(bx + side * 0.72, by + side * 0.28);
+        xPath.lineTo(bx + side * 0.28, by + side * 0.72);
+        painter->setPen(QPen(QColor(QStringLiteral("#EF4444")), std::max(2.5, side * 0.11),
+                             Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(xPath);
+    }
+
+    painter->restore();
+}
+
+DuoCheckBoxStyle *installDuoCheckBoxStyle(QApplication *app, const QColor &accent) {
+    if (!app)
+        return nullptr;
+    auto *style = new DuoCheckBoxStyle(accent, QStyleFactory::create(QStringLiteral("Fusion")));
+    app->setStyle(style);
+    return style;
+}
+
+DuoCheckBoxStyle *installDuoCheckBoxStyle(QApplication *app, AppId id) {
+    const AppBrand b = appBrand(id);
+    return installDuoCheckBoxStyle(app, QColor(b.accentHex));
 }
 
 TouchSlider::TouchSlider(Qt::Orientation orientation, QWidget *parent)

@@ -1170,13 +1170,12 @@ void SteamStageWindow::paintEvent(QPaintEvent *event) {
         p.fillRect(rect(), QColor(6, 10, 18, 170));
     } else {
         QLinearGradient bg(0, 0, width(), height());
-        if (m_themeMode == duoshared::ThemeMode::Midnight) {
-            bg.setColorAt(0.0, QColor(14, 24, 40));
-            bg.setColorAt(1.0, QColor(9, 13, 21));
+        if (m_themeMode == duoshared::ThemeMode::SoftDark) {
+            bg.setColorAt(0.0, QColor(27, 31, 42));
+            bg.setColorAt(1.0, QColor(22, 25, 34));
         } else {
-            bg.setColorAt(0.0, QColor(8, 16, 28));
-            bg.setColorAt(0.55, QColor(2, 5, 10));
-            bg.setColorAt(1.0, QColor(0, 0, 0));
+            bg.setColorAt(0.0, QColor(19, 27, 46));
+            bg.setColorAt(1.0, QColor(15, 23, 42));
         }
         p.fillRect(rect(), bg);
     }
@@ -1661,7 +1660,7 @@ void SteamDeckWindow::ensureMainShellBuilt() {
     m_header->setThemeButtonVisible(true);
 
     const duoshared::ThemeMode mode = duoshared::parseThemeMode(
-        m_lib ? m_lib->config().themeMode : QStringLiteral("amoled"));
+        m_lib ? m_lib->config().themeMode : QStringLiteral("midnight"));
     m_header->setThemeMode(mode);
 
     connect(m_header, &duoshared::DuoHeaderBar::tabSelected, this, [this](int id) {
@@ -1671,7 +1670,7 @@ void SteamDeckWindow::ensureMainShellBuilt() {
         if (!m_lib)
             return;
         DuoSteamConfig c = m_lib->config();
-        c.themeMode = (c.themeMode == QLatin1String("amoled")) ? QStringLiteral("midnight") : QStringLiteral("amoled");
+        c.themeMode = duoshared::themeModeKey(duoshared::toggleThemeMode(duoshared::parseThemeMode(c.themeMode)));
         m_lib->setConfig(c);
     });
     connect(m_header, &duoshared::DuoHeaderBar::quitClicked, this, &SteamDeckWindow::quitRequested);
@@ -2514,7 +2513,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     auto *rTopRow = new QHBoxLayout();
     auto *cfgTitle = new QLabel(QStringLiteral("SETTINGS"), rightCard);
     cfgTitle->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 10px; font-weight: 800;"));
-    m_themeToggleBtn = new QPushButton(QStringLiteral("Theme: AMOLED"), rightCard);
+    m_themeToggleBtn = new QPushButton(QStringLiteral("Theme: Midnight Slate"), rightCard);
     m_themeToggleBtn->setMinimumHeight(34);
     m_themeToggleBtn->setMaximumHeight(36);
     m_themeToggleBtn->setStyleSheet(QStringLiteral("padding: 3px 10px; font-size: 12px; font-weight: 700;"));
@@ -2522,7 +2521,7 @@ QWidget *SteamDeckWindow::createSettingsPane() {
         if (!m_lib)
             return;
         DuoSteamConfig c = m_lib->config();
-        c.themeMode = (c.themeMode == QLatin1String("amoled")) ? QStringLiteral("midnight") : QStringLiteral("amoled");
+        c.themeMode = duoshared::themeModeKey(duoshared::toggleThemeMode(duoshared::parseThemeMode(c.themeMode)));
         m_lib->setConfig(c);
     });
     rTopRow->addWidget(cfgTitle);
@@ -2972,7 +2971,7 @@ QWidget *SteamDeckWindow::createInGameTrackpadPane() {
 
 void SteamDeckWindow::applyThemeAll() {
     const duoshared::ThemeMode mode = duoshared::parseThemeMode(
-        m_lib ? m_lib->config().themeMode : QStringLiteral("amoled"));
+        m_lib ? m_lib->config().themeMode : QStringLiteral("midnight"));
     setStyleSheet(duoshared::duoAppStyleSheet(mode, QString::fromLatin1(kAccentHex),
                                               QString::fromLatin1(kPrimaryBgHex),
                                               QString::fromLatin1(kPrimaryHoverHex)));
@@ -3374,7 +3373,7 @@ std::unique_ptr<QDialog> SteamDeckWindow::createAboutDialog() {
     dlg->resize(dlgW, dlgH);
 
     const duoshared::ThemeMode mode = duoshared::parseThemeMode(
-        m_lib ? m_lib->config().themeMode : QStringLiteral("amoled"));
+        m_lib ? m_lib->config().themeMode : QStringLiteral("midnight"));
     dlg->setStyleSheet(duoshared::duoAppStyleSheet(mode, QString::fromLatin1(kAccentHex),
                                                    QString::fromLatin1(kPrimaryBgHex),
                                                    QString::fromLatin1(kPrimaryHoverHex)));

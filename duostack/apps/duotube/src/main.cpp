@@ -22,12 +22,13 @@ int main(int argc, char *argv[]) {
     benchTimer.start();
     duoshared::ScopedFastQtPlatformTheme fastTheme;
 
-    QSurfaceFormat fmt;
+    QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
     fmt.setRenderableType(QSurfaceFormat::OpenGLES);
     fmt.setVersion(3, 0);
     fmt.setDepthBufferSize(0);
     fmt.setStencilBufferSize(0);
     fmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+    fmt.setSwapInterval(0);
     QSurfaceFormat::setDefaultFormat(fmt);
 
     QGuiApplication::setDesktopFileName(QStringLiteral("duotube"));
@@ -37,11 +38,12 @@ int main(int argc, char *argv[]) {
     app.setApplicationDisplayName(QStringLiteral("DuoTube"));
     app.setApplicationVersion(QStringLiteral(DUOTUBE_VERSION));
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoTube);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoTube));
     std::setlocale(LC_NUMERIC, "C");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Dual-screen YouTube Video & Music player for Retroid Pocket Duo Lite"));
+    parser.setApplicationDescription(QStringLiteral("Dual-screen YouTube Video and Music player for Retroid Pocket Duo Lite"));
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -88,8 +90,8 @@ int main(int argc, char *argv[]) {
 
     if (benchStartup) {
         duoshared::scheduleBenchStartupExit(app, benchTimer);
-    } else if (cfg.hasSession()) {
-        QTimer::singleShot(100, &deckWin, &duotube::TubeDeckWindow::autoConnectSavedSession);
+    } else {
+        QTimer::singleShot(80, &deckWin, &duotube::TubeDeckWindow::autoConnectSavedSession);
     }
 
     return app.exec();

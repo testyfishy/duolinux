@@ -190,7 +190,7 @@ private:
     QPixmap renderCoverPlaceholder(const SteamGameEntry *game, const QSize &sz) const;
 
     SteamLibrary *m_lib = nullptr;
-    duoshared::ThemeMode m_themeMode = duoshared::ThemeMode::Amoled;
+    duoshared::ThemeMode m_themeMode = duoshared::ThemeMode::Midnight;
     QStackedWidget *m_rootStack = nullptr;
     QPointer<QWidget> m_preOskPage;
 

@@ -128,6 +128,11 @@ AUDIT: dict[str, object] = {
     "invidious_deprecated_type_music": False,
     "companion_hits": 0,
     "rss_hits": 0,
+    "innertube_browse_hits": 0,
+    "innertube_search_hits": 0,
+    "innertube_channel_search_hits": 0,
+    "innertube_player_hits": 0,
+    "innertube_next_hits": 0,
     "flaky_503_hits": 0,
     "upstream_update_hits": 0,
     "search": 0,
@@ -269,20 +274,35 @@ class TubeHandler(http.server.BaseHTTPRequestHandler):
             cid = (qs.get("channel_id") or ["UC_NEON_000001"])[0]
             with LOCK:
                 AUDIT["rss_hits"] = int(AUDIT["rss_hits"]) + 1
+            if cid == "UC_POCKET_0002":
+                author = "Pocket Beats"
+                vid = "yt_02"
+                vtitle = "Handheld Lo-Fi Study (RSS Newer)"
+                pub = "2026-12-01T12:00:00+00:00"
+                art = "/art/2.png"
+                views = "88000"
+            else:
+                author = "Neon Horizon"
+                vid = "yt_01"
+                vtitle = "Nightwave Synth (RSS Fast-Path)"
+                pub = "2026-11-28T10:00:00+00:00"
+                art = "/art/1.png"
+                views = "42000"
             xml_body = f'''<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
   <yt:channelId>{cid}</yt:channelId>
-  <title>Neon Horizon</title>
-  <author><name>Neon Horizon</name></author>
+  <title>{author}</title>
+  <author><name>{author}</name></author>
   <entry>
-    <yt:videoId>yt_01</yt:videoId>
+    <yt:videoId>{vid}</yt:videoId>
     <yt:channelId>{cid}</yt:channelId>
-    <title>Nightwave Synth (RSS Fast-Path)</title>
-    <link rel="alternate" href="https://www.youtube.com/watch?v=yt_01"/>
-    <author><name>Neon Horizon</name></author>
+    <title>{vtitle}</title>
+    <published>{pub}</published>
+    <link rel="alternate" href="https://www.youtube.com/watch?v={vid}"/>
+    <author><name>{author}</name></author>
     <media:group>
-      <media:thumbnail url="/art/1.png"/>
-      <media:community><media:statistics views="42000"/></media:community>
+      <media:thumbnail url="{art}"/>
+      <media:community><media:statistics views="{views}"/></media:community>
     </media:group>
   </entry>
 </feed>'''
@@ -485,6 +505,160 @@ class TubeHandler(http.server.BaseHTTPRequestHandler):
                 if "_dubbed" in path:
                     AUDIT["audio_dubbed_hits"] = int(AUDIT["audio_dubbed_hits"]) + 1
             self._send_range("audio/wav", WAV_BYTES)
+            return
+
+        self._send(404, "text/plain", b"not found")
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        length = int(self.headers.get("Content-Length") or "0")
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+        host_hdr = self.headers.get("Host") or "127.0.0.1"
+        base = f"http://{host_hdr}"
+
+        def make_vr(t: dict[str, object]) -> dict[str, object]:
+            cid = "UC_NEON_000001" if t["videoId"] == "yt_01" else ("UC_POCKET_0002" if t["videoId"] == "yt_02" else "UC_KYOTO_00003")
+            return {
+                "videoRenderer": {
+                    "videoId": t["videoId"],
+                    "title": {"simpleText": t["title"]},
+                    "ownerText": {
+                        "runs": [{
+                            "text": t["uploaderName"],
+                            "navigationEndpoint": {
+                                "browseEndpoint": {"browseId": cid, "canonicalBaseUrl": f"/channel/{cid}"}
+                            },
+                        }]
+                    },
+                    "lengthText": {"simpleText": "0:10"},
+                    "viewCountText": {"simpleText": "142K views"},
+                    "publishedTimeText": {"simpleText": "2 days ago"},
+                    "thumbnail": {"thumbnails": [{"url": f"{base}{t['thumbnail']}", "width": 320, "height": 180}]},
+                }
+            }
+
+        if path == "/youtubei/v1/browse":
+            with LOCK:
+                AUDIT["innertube_browse_hits"] = int(AUDIT["innertube_browse_hits"]) + 1
+            payload = {"contents": {"items": [make_vr(t) for t in TRACKS]}}
+            self._send(200, "application/json", json.dumps(payload).encode())
+            return
+
+        if path == "/youtubei/v1/search":
+            params = str(body.get("params") or "")
+            q = str(body.get("query") or "").strip().lower()
+            if params == "EgIQAg==":
+                with LOCK:
+                    AUDIT["innertube_channel_search_hits"] = int(AUDIT["innertube_channel_search_hits"]) + 1
+                chans = [
+                    {
+                        "channelRenderer": {
+                            "channelId": "UC_NEON_000001",
+                            "title": {"simpleText": "Neon Horizon"},
+                            "navigationEndpoint": {"browseEndpoint": {"browseId": "UC_NEON_000001", "canonicalBaseUrl": "/@NeonHorizon"}},
+                            "thumbnail": {"thumbnails": [{"url": f"{base}/art/1.png", "width": 176, "height": 176}]},
+                            "subscriberCountText": {"simpleText": "250K subscribers"},
+                        }
+                    },
+                    {
+                        "channelRenderer": {
+                            "channelId": "UC_POCKET_0002",
+                            "title": {"simpleText": "Pocket Beats"},
+                            "navigationEndpoint": {"browseEndpoint": {"browseId": "UC_POCKET_0002", "canonicalBaseUrl": "/@PocketBeats"}},
+                            "thumbnail": {"thumbnails": [{"url": f"{base}/art/2.png", "width": 176, "height": 176}]},
+                            "subscriberCountText": {"simpleText": "95K subscribers"},
+                        }
+                    },
+                ]
+                self._send(200, "application/json", json.dumps({"contents": chans}).encode())
+                return
+
+            with LOCK:
+                AUDIT["innertube_search_hits"] = int(AUDIT["innertube_search_hits"]) + 1
+            items = [t for t in TRACKS if not q or q in str(t["title"]).lower() or q in str(t["uploaderName"]).lower()] or TRACKS
+            self._send(200, "application/json", json.dumps({"contents": [make_vr(t) for t in items]}).encode())
+            return
+
+        if path == "/youtubei/v1/player":
+            vid = str(body.get("videoId") or "yt_01")
+            with LOCK:
+                AUDIT["innertube_player_hits"] = int(AUDIT["innertube_player_hits"]) + 1
+            if "force_fail" in vid:
+                self._send(200, "application/json", json.dumps({"playabilityStatus": {"status": "LOGIN_REQUIRED"}}).encode())
+                return
+            tmeta = next((t for t in TRACKS if t["videoId"] == vid), TRACKS[0])
+            cid = "UC_NEON_000001" if vid == "yt_01" else ("UC_POCKET_0002" if vid == "yt_02" else "UC_KYOTO_00003")
+            payload = {
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {
+                    "videoId": vid,
+                    "title": tmeta["title"],
+                    "author": tmeta["uploaderName"],
+                    "channelId": cid,
+                    "shortDescription": "0:00 Intro\n0:05 Main Act\nDuoTube v2 InnerTube IOS fast-path",
+                    "thumbnail": {"thumbnails": [{"url": f"{base}{tmeta['thumbnail']}", "width": 320, "height": 180}]},
+                },
+                "streamingData": {
+                    "formats": [
+                        {
+                            "url": f"{base}/video/{vid}_av01.mp4",
+                            "mimeType": 'video/mp4; codecs="av01.0.05M.08"',
+                            "width": 1280,
+                            "height": 720,
+                            "fps": 60,
+                        },
+                        {
+                            "url": f"{base}/video/{vid}.mp4",
+                            "mimeType": 'video/mp4; codecs="avc1.64001f, mp4a.40.2"',
+                            "width": 640,
+                            "height": 360,
+                            "fps": 24,
+                        },
+                    ],
+                    "adaptiveFormats": [
+                        {
+                            "url": f"{base}/audio/{vid}_dubbed.wav",
+                            "mimeType": 'audio/mp4; codecs="mp4a.40.2"',
+                            "bitrate": 256000,
+                            "audioTrackType": "DUBBED",
+                        },
+                        {
+                            "url": f"{base}/audio/{vid}.wav",
+                            "mimeType": 'audio/mp4; codecs="mp4a.40.2"',
+                            "bitrate": 160000,
+                            "audioTrackType": "ORIGINAL",
+                        },
+                    ],
+                },
+            }
+            self._send(200, "application/json", json.dumps(payload).encode())
+            return
+
+        if path == "/youtubei/v1/next":
+            with LOCK:
+                AUDIT["innertube_next_hits"] = int(AUDIT["innertube_next_hits"]) + 1
+            payload = {
+                "chapters": [
+                    {"chapterRenderer": {"title": {"simpleText": "Intro"}, "timeRangeStartMillis": 0}},
+                    {"chapterRenderer": {"title": {"simpleText": "Main Act"}, "timeRangeStartMillis": 5000}},
+                ],
+                "related": [make_vr(t) for t in TRACKS[1:]],
+            }
+            self._send(200, "application/json", json.dumps(payload).encode())
+            return
+
+        if path == "/youtubei/v1/navigation/resolve_url":
+            payload = {
+                "endpoint": {
+                    "browseEndpoint": {"browseId": "UC_NEON_000001", "canonicalBaseUrl": "/@NeonHorizon"}
+                }
+            }
+            self._send(200, "application/json", json.dumps(payload).encode())
             return
 
         self._send(404, "text/plain", b"not found")

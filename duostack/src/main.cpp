@@ -29,7 +29,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("duofin"));
     app.setApplicationDisplayName(QStringLiteral("DuoFin"));
     app.setApplicationVersion(QStringLiteral(DUOFIN_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duofin::installCheckBoxStyle(&app);
     app.setWindowIcon(duofin::createAppIcon());
 
     // Required by libmpv before mpv_create()

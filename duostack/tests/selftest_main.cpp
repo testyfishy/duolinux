@@ -8,6 +8,7 @@
 #include "theme.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -157,14 +158,48 @@ public:
 
         pumpEvents(1200);
 
-        // 0. Check initial dual-screen placement & AMOLED theme
+        // 0. Check initial dual-screen placement & IPS Midnight Slate theme (zero AMOLED)
         const auto assign = ScreenRouter::detectScreens();
         if (!forceSingleScreen) {
             check("Dual-screen hardware detected (DSI-1 + DP-1)", assign.dualScreen);
         } else {
             check("Single-screen mode active (--single-screen)", true);
         }
-        check("Initial theme defaults to AMOLED Black", parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
+        check("Initial theme defaults to Midnight Slate (zero AMOLED)",
+              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Midnight &&
+              parseThemeMode(QStringLiteral("amoled")) == ThemeMode::Midnight &&
+              !deckStyleSheet(ThemeMode::Midnight).contains(QStringLiteral("#000000")) &&
+              !deckStyleSheet(ThemeMode::SoftDark).contains(QStringLiteral("#000000")));
+        {
+            QCheckBox probeCb(QStringLiteral("Probe"), &deck);
+            probeCb.setStyleSheet(QStringLiteral("QCheckBox { background-color: #0F172A; }"));
+            probeCb.setGeometry(8, 8, 180, 40);
+            probeCb.setChecked(true);
+            probeCb.show();
+            pumpEvents(40);
+            const QImage onImg = probeCb.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+            int whiteOn = 0, redOn = 0;
+            for (int y = 0; y < onImg.height(); ++y) {
+                for (int x = 0; x < std::min(36, onImg.width()); ++x) {
+                    const QRgb px = onImg.pixel(x, y);
+                    if (qRed(px) >= 230 && qGreen(px) >= 230 && qBlue(px) >= 230) ++whiteOn;
+                    if (qRed(px) >= 200 && qGreen(px) <= 100 && qBlue(px) <= 100) ++redOn;
+                }
+            }
+            probeCb.setChecked(false);
+            pumpEvents(40);
+            const QImage offImg = probeCb.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+            int whiteOff = 0, redOff = 0;
+            for (int y = 0; y < offImg.height(); ++y) {
+                for (int x = 0; x < std::min(36, offImg.width()); ++x) {
+                    const QRgb px = offImg.pixel(x, y);
+                    if (qRed(px) >= 230 && qGreen(px) >= 230 && qBlue(px) >= 230) ++whiteOff;
+                    if (qRed(px) >= 200 && qGreen(px) <= 100 && qBlue(px) <= 100) ++redOff;
+                }
+            }
+            check("DuoCheckBoxStyle renders white ✓ when checked and red ✕ when unchecked",
+                  whiteOn >= 15 && redOn <= 5 && redOff >= 15 && whiteOff <= 5);
+        }
         check("Login screen starts on Step 0 (Server Entry only; Quick Connect & Password hidden)",
               deck.m_rootStack->currentIndex() == 0 &&
               deck.m_loginStepStack->currentIndex() == 0 &&
@@ -744,17 +779,20 @@ public:
         deck.m_libViewButtons[0]->click(); // Reload clean Movies list
         waitUntil([&]() { return !deck.m_libLoading && deck.m_libItems.size() == 1 && deck.m_libItems[0].id == QLatin1String("mov-1"); });
 
-        // Verify Vertical Scrollbar Stylesheet is permanently bright (non-dimmed) in both AMOLED & Midnight themes
+        // Verify Vertical Scrollbar Stylesheet is permanently bright (non-dimmed) in both Midnight & Soft Dark themes
         {
-            const QString amoledQss = deckStyleSheet(ThemeMode::Amoled);
+            const QString softQss = deckStyleSheet(ThemeMode::SoftDark);
             const QString midnightQss = deckStyleSheet(ThemeMode::Midnight);
             check("Vertical scrollbar stylesheet uses permanently bright non-dimmed colors",
-                  amoledQss.contains(QStringLiteral("#38BDF8")) &&
-                  amoledQss.contains(QStringLiteral("#BAE6FD")) &&
-                  amoledQss.contains(QStringLiteral("#161E2B")) &&
-                  !amoledQss.contains(QStringLiteral("#2B2B3D")) &&
+                  softQss.contains(QStringLiteral("#38BDF8")) &&
+                  softQss.contains(QStringLiteral("#BAE6FD")) &&
+                  softQss.contains(QStringLiteral("#202533")) &&
+                  !softQss.contains(QStringLiteral("#2B2B3D")) &&
+                  !softQss.contains(QStringLiteral("#000000")) &&
                   midnightQss.contains(QStringLiteral("#38BDF8")) &&
-                  midnightQss.contains(QStringLiteral("#BAE6FD")));
+                  midnightQss.contains(QStringLiteral("#BAE6FD")) &&
+                  midnightQss.contains(QStringLiteral("#182234")) &&
+                  !midnightQss.contains(QStringLiteral("#000000")));
         }
 
         // Populate 16 realistic items to verify Card View (smaller 5-per-row cards) + Compact View (Sort button + bright right scrollbar) + capture screenshots
@@ -976,15 +1014,18 @@ public:
         }
 
         const int midnightIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("midnight"));
-        const int amoledIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("amoled"));
+        const int softDarkIdx = deck.m_settingsThemeCombo->findData(QStringLiteral("soft_dark"));
+        check("Settings Appearance removes AMOLED Black option",
+              deck.m_settingsThemeCombo->findData(QStringLiteral("amoled")) == -1 &&
+              midnightIdx >= 0 && softDarkIdx >= 0);
+        deck.m_settingsThemeCombo->setCurrentIndex(softDarkIdx);
+        pumpEvents(100);
+        check("Settings Appearance switches live to Soft Dark",
+              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::SoftDark);
         deck.m_settingsThemeCombo->setCurrentIndex(midnightIdx);
         pumpEvents(100);
-        check("Settings Appearance switches live to Midnight Slate",
+        check("Settings Appearance switches back to Midnight Slate",
               parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Midnight);
-        deck.m_settingsThemeCombo->setCurrentIndex(amoledIdx);
-        pumpEvents(100);
-        check("Settings Appearance switches back to AMOLED Black",
-              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled);
 
         // 8b. Preferred Audio & Subtitle Language defaults, persistence & Smart selection rules
         check("Language settings default to Primary=eng, Secondary=jpn, Sub=eng, Mode=smart",
@@ -1236,12 +1277,12 @@ public:
               clickButtonContaining(&deck, QStringLiteral("16:9")) &&
               clickButtonContaining(&deck, QStringLiteral("Fit")));
 
-        deck.m_playMidnightBtn->click();
+        deck.m_playSoftDarkBtn->click();
         pumpEvents(150);
-        deck.m_playAmoledBtn->click();
+        deck.m_playMidnightBtn->click();
         pumpEvents(200);
-        check("Mid-playback AMOLED / Midnight toggle updates live",
-              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Amoled && deck.m_playAmoledBtn->isChecked());
+        check("Mid-playback Soft Dark / Midnight toggle updates live",
+              parseThemeMode(deck.m_cfg.themeMode) == ThemeMode::Midnight && deck.m_playMidnightBtn->isChecked());
 
         if (!captureDir.isEmpty()) {
             pumpEvents(300);
@@ -1544,7 +1585,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("duofin-selftest"));
     app.setApplicationVersion(QStringLiteral(DUOFIN_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duofin::installCheckBoxStyle(&app);
     app.setWindowIcon(duofin::createAppIcon());
 
     std::setlocale(LC_NUMERIC, "C");

@@ -258,14 +258,14 @@ DuoKeyboardMirrorWidget::DuoKeyboardMirrorWidget(AppId appId, QWidget *parent)
     m_contextLinesLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     outer->addWidget(m_contextLinesLabel, 1);
 
-    applyTheme(ThemeMode::Amoled);
+    applyTheme(ThemeMode::Midnight);
 }
 
 void DuoKeyboardMirrorWidget::applyTheme(ThemeMode mode) {
     const AppBrand b = appBrand(m_appId);
     setStyleSheet(duoAppStyleSheet(mode, m_appId));
-    const QString boxBg = (mode == ThemeMode::Amoled) ? QStringLiteral("#0B0B10") : QStringLiteral("#151C28");
-    const QString textCol = (mode == ThemeMode::Amoled) ? QStringLiteral("#F8FAFC") : QStringLiteral("#FFFFFF");
+    const QString boxBg = (mode == ThemeMode::SoftDark) ? QStringLiteral("#232836") : QStringLiteral("#1E293B");
+    const QString textCol = QStringLiteral("#F8FAFC");
     m_valueLabel->setStyleSheet(QStringLiteral(
         "background-color: %1; border: 2px solid %2; border-radius: 14px;"
         "padding: 18px 22px; font-size: 30px; font-weight: 700; color: %3;")
@@ -344,7 +344,7 @@ DuoOskDockHost::DuoOskDockHost(AppId appId, QWidget *parent)
     m_slotLayout->setSpacing(0);
     outer->addLayout(m_slotLayout, 1);
 
-    applyTheme(ThemeMode::Amoled);
+    applyTheme(ThemeMode::Midnight);
 }
 
 void DuoOskDockHost::applyTheme(ThemeMode mode) {
@@ -380,7 +380,7 @@ DuoOskDeckPlaceholder::DuoOskDeckPlaceholder(const QString &appName, QWidget *pa
     setObjectName(QStringLiteral("DuoRoot"));
     setAttribute(Qt::WA_StyledBackground, true);
     setAutoFillBackground(true);
-    setStyleSheet(QStringLiteral("#DuoRoot { background-color: #000000; }"));
+    setStyleSheet(QStringLiteral("#DuoRoot { background-color: #0F172A; }"));
 
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(18, 12, 18, 12);

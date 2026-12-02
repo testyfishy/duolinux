@@ -60,7 +60,7 @@ struct SpotConfig {
     qint64 tokenExpiresAtEpoch = 0;
     QString userDisplayName;
     QString preferredDeviceId;
-    QString themeMode = QStringLiteral("amoled");
+    QString themeMode = QStringLiteral("midnight");
     int volume = 85;
     bool mirrorOskToTop = true;
     bool shuffle = false;

@@ -1,9 +1,14 @@
 #include "tube_video_widget.h"
 #include "duo_mpv_dl.h"
 
+#include <QCoreApplication>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QOpenGLWindow>
+#include <QSurfaceFormat>
+#include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
@@ -14,25 +19,126 @@ namespace duotube {
 
 namespace {
 constexpr quint64 kAudioAddTagBase = 1000000ULL;
+constexpr double kVenusMaxPixelsPerSec = 65000000.0; // SM6125 Venus AR50 ceiling (~1080p30 / 720p60)
+constexpr double kPositionUiThrottleSec = 0.25;      // 4 Hz UI tick to keep DSI-1 60Hz free of DP-1 stalls
+} // namespace
+
+class TubeVideoWindow : public QOpenGLWindow {
+public:
+    explicit TubeVideoWindow(TubeVideoWidget *owner)
+        : QOpenGLWindow(QOpenGLWindow::NoPartialUpdate), m_owner(owner) {
+        QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        fmt.setRenderableType(QSurfaceFormat::OpenGLES);
+        fmt.setVersion(3, 0);
+        fmt.setDepthBufferSize(0);
+        fmt.setStencilBufferSize(0);
+        fmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+        fmt.setSwapInterval(0);
+        setFormat(fmt);
+    }
+
+protected:
+    void initializeGL() override {
+        if (m_owner)
+            m_owner->onWindowInitializeGL();
+    }
+
+    void paintGL() override {
+        if (m_owner)
+            m_owner->onWindowPaintGL();
+    }
+
+    void mousePressEvent(QMouseEvent *event) override {
+        forwardMouseEvent(event);
+        QOpenGLWindow::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        forwardMouseEvent(event);
+        QOpenGLWindow::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        forwardMouseEvent(event);
+        QOpenGLWindow::mouseReleaseEvent(event);
+    }
+
+private:
+    void forwardMouseEvent(QMouseEvent *event) {
+        if (!m_owner || !event)
+            return;
+        QMouseEvent mapped(event->type(),
+                           event->position(),
+                           event->globalPosition(),
+                           event->button(),
+                           event->buttons(),
+                           event->modifiers());
+        QCoreApplication::sendEvent(m_owner, &mapped);
+    }
+
+    TubeVideoWidget *m_owner = nullptr;
+};
+
+QString TubeVideoWidget::resolveEffectiveHwdec(const QString &configuredMode,
+                                               int width,
+                                               int height,
+                                               double fps,
+                                               const QString &codec) {
+    const QString m = configuredMode.trimmed().toLower();
+    if (m == QLatin1String("no") || m == QLatin1String("sw") || m == QLatin1String("software"))
+        return QStringLiteral("no");
+    if (m == QLatin1String("v4l2m2m-copy") || m == QLatin1String("venus") || m == QLatin1String("hw"))
+        return QStringLiteral("v4l2m2m-copy");
+
+    // Smart Auto-HWDec Guard:
+    // Qualcomm Venus AR50 excels at H.264 <= 65M px/s (1080p30 / 720p60),
+    // but drops to 5-9 fps on 1080p60 H.264 or VP9/AV1. Drop cleanly to tuned SW decode in those cases.
+    const QString c = codec.trimmed().toLower();
+    if (!c.isEmpty() && !c.contains(QLatin1String("avc")) && !c.contains(QLatin1String("h264")))
+        return QStringLiteral("no");
+
+    if (width > 0 && height > 0 && fps > 0.5) {
+        const double pxPerSec = static_cast<double>(width) * static_cast<double>(height) * fps;
+        if (pxPerSec > kVenusMaxPixelsPerSec)
+            return QStringLiteral("no");
+    }
+    return QStringLiteral("v4l2m2m-copy");
 }
 
-TubeVideoWidget::TubeVideoWidget(QWidget *parent) : QOpenGLWidget(parent) {
-    // Defer dlopen("libmpv.so.2") + mpv_initialize() until first loadMedia() so
-    // DuoTube launches instantly without loading FFmpeg/mpv before first paint.
+TubeVideoWidget::TubeVideoWidget(QWidget *parent) : QWidget(parent) {
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+
+    m_glWindow = new TubeVideoWindow(this);
+    m_container = QWidget::createWindowContainer(m_glWindow, this);
+    m_container->setFocusPolicy(Qt::NoFocus);
+    lay->addWidget(m_container);
 }
 
 TubeVideoWidget::~TubeVideoWidget() {
-    if (m_mpvGl && m_api) {
-        makeCurrent();
-        m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-        m_api->render_context_free(m_mpvGl);
-        m_mpvGl = nullptr;
-        doneCurrent();
-    }
+    destroyRenderContext();
     if (m_mpv && m_api) {
         m_api->set_wakeup_callback(m_mpv, nullptr, nullptr);
         m_api->terminate_destroy(m_mpv);
         m_mpv = nullptr;
+    }
+}
+
+void TubeVideoWidget::destroyRenderContext() {
+    if (!m_mpvGl || !m_api)
+        return;
+    if (m_glWindow && m_glWindow->context()) {
+        m_glWindow->makeCurrent();
+        m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+        m_api->render_context_free(m_mpvGl);
+        m_mpvGl = nullptr;
+        m_glWindow->doneCurrent();
+    } else {
+        m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+        m_api->render_context_free(m_mpvGl);
+        m_mpvGl = nullptr;
     }
 }
 
@@ -48,18 +154,34 @@ bool TubeVideoWidget::ensureMpvInitialized() {
     if (!m_mpv)
         return false;
 
-    m_api->set_option_string(m_mpv, "terminal", "yes");
+    m_activeHwdec = resolveEffectiveHwdec(m_hwdecMode, 0, 0, 0.0, {});
+
+    m_api->set_option_string(m_mpv, "terminal", "no");
     m_api->set_option_string(m_mpv, "msg-level", "all=warn");
     m_api->set_option_string(m_mpv, "vo", "libmpv");
     m_api->set_option_string(m_mpv, "gpu-api", "opengl");
-    const QByteArray hw = m_hwdecMode.toUtf8();
-    m_api->set_option_string(m_mpv, "hwdec", hw.isEmpty() ? "no" : hw.constData());
+    m_api->set_option_string(m_mpv, "profile", "fast");
+    m_api->set_option_string(m_mpv, "hwdec", m_activeHwdec.toUtf8().constData());
     m_api->set_option_string(m_mpv, "fbo-format", "rgba8");
+    m_api->set_option_string(m_mpv, "scale", "bilinear");
+    m_api->set_option_string(m_mpv, "dscale", "bilinear");
+    m_api->set_option_string(m_mpv, "cscale", "bilinear");
+    m_api->set_option_string(m_mpv, "correct-downscaling", "no");
+    m_api->set_option_string(m_mpv, "linear-downscaling", "no");
+    m_api->set_option_string(m_mpv, "sigmoid-upscaling", "no");
+    m_api->set_option_string(m_mpv, "dither-depth", "no");
+    m_api->set_option_string(m_mpv, "opengl-pbo", "yes");
+    m_api->set_option_string(m_mpv, "framedrop", "vo");
+    m_api->set_option_string(m_mpv, "video-sync", "audio");
+    m_api->set_option_string(m_mpv, "vd-lavc-fast", "yes");
+    m_api->set_option_string(m_mpv, "vd-lavc-skiploopfilter", "nonref");
     m_api->set_option_string(m_mpv, "ao", "pipewire,pulse,alsa");
     m_api->set_option_string(m_mpv, "keep-open", "no");
     m_api->set_option_string(m_mpv, "cache", "yes");
-    m_api->set_option_string(m_mpv, "demuxer-max-bytes", "64MiB");
+    m_api->set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
     m_api->set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
+    m_api->set_option_string(m_mpv, "demuxer-readahead-secs", "20");
+    m_api->set_option_string(m_mpv, "network-timeout", "15");
     m_api->set_option_string(m_mpv, "ytdl", "no");
 
     if (m_api->initialize(m_mpv) < 0) {
@@ -75,6 +197,10 @@ bool TubeVideoWidget::ensureMpvInitialized() {
     m_api->observe_property(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE);
     m_api->observe_property(m_mpv, 0, "video-params/w", MPV_FORMAT_INT64);
     m_api->observe_property(m_mpv, 0, "video-params/h", MPV_FORMAT_INT64);
+    m_api->observe_property(m_mpv, 0, "container-fps", MPV_FORMAT_DOUBLE);
+    m_api->observe_property(m_mpv, 0, "hwdec-current", MPV_FORMAT_STRING);
+    m_api->observe_property(m_mpv, 0, "video-codec", MPV_FORMAT_STRING);
+    m_api->observe_property(m_mpv, 0, "frame-drop-count", MPV_FORMAT_INT64);
 
     double vol = static_cast<double>(m_volume);
     m_api->set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &vol);
@@ -86,7 +212,7 @@ bool TubeVideoWidget::ensureMpvInitialized() {
 }
 
 void TubeVideoWidget::ensureRenderContext() {
-    if (m_mpvGl || !m_mpv || !m_api)
+    if (m_mpvGl || !m_mpv || !m_api || !m_glWindow)
         return;
 
     mpv_opengl_init_params glInit{&TubeVideoWidget::getProcAddress, this};
@@ -103,15 +229,9 @@ void TubeVideoWidget::ensureRenderContext() {
         return;
     }
     m_api->render_context_set_update_callback(m_mpvGl, &TubeVideoWidget::onRenderUpdate, this);
-    if (QOpenGLContext *ctx = context()) {
+    if (QOpenGLContext *ctx = m_glWindow->context()) {
         connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this]() {
-            if (m_mpvGl && m_api) {
-                makeCurrent();
-                m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-                m_api->render_context_free(m_mpvGl);
-                m_mpvGl = nullptr;
-                doneCurrent();
-            }
+            destroyRenderContext();
         });
     }
 }
@@ -134,7 +254,7 @@ void TubeVideoWidget::onRenderUpdate(void *ctx) {
     QMetaObject::invokeMethod(self, "onMpvFrameReady", Qt::QueuedConnection);
 }
 
-void TubeVideoWidget::initializeGL() {
+void TubeVideoWidget::onWindowInitializeGL() {
     if (!m_mpv)
         return;
 
@@ -144,28 +264,32 @@ void TubeVideoWidget::initializeGL() {
         const QString a = m_pendingAudioUrl;
         const double st = m_pendingStartSec;
         const QStringList hdrs = m_pendingHeaders;
+        const int hw = m_pendingHintW;
+        const int hh = m_pendingHintH;
+        const double hf = m_pendingHintFps;
+        const QString hc = m_pendingHintCodec;
         m_hasPendingLoad = false;
         m_pendingVideoUrl.clear();
-        loadMedia(v, a, st, hdrs);
+        loadMedia(v, a, st, hdrs, hw, hh, hf, hc);
     }
 }
 
-void TubeVideoWidget::paintGL() {
-    if (!m_mpvGl || !m_api || m_stopped) {
+void TubeVideoWidget::onWindowPaintGL() {
+    if (!m_mpvGl || !m_api || m_stopped || !m_glWindow) {
         if (QOpenGLContext *ctx = QOpenGLContext::currentContext()) {
             if (QOpenGLFunctions *gl = ctx->functions()) {
-                gl->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                gl->glClearColor(0.058f, 0.090f, 0.165f, 1.0f); // Midnight Slate #0F172A
                 gl->glClear(GL_COLOR_BUFFER_BIT);
             }
         }
         return;
     }
 
-    const qreal dpr = devicePixelRatioF();
-    const int pw = std::max(1, static_cast<int>(std::lround(width() * dpr)));
-    const int ph = std::max(1, static_cast<int>(std::lround(height() * dpr)));
+    const qreal dpr = m_glWindow->devicePixelRatio();
+    const int pw = std::max(1, static_cast<int>(std::lround(m_glWindow->width() * dpr)));
+    const int ph = std::max(1, static_cast<int>(std::lround(m_glWindow->height() * dpr)));
 
-    mpv_opengl_fbo fbo{static_cast<int>(defaultFramebufferObject()), pw, ph, 0};
+    mpv_opengl_fbo fbo{static_cast<int>(m_glWindow->defaultFramebufferObject()), pw, ph, 0};
     int flipY = 1;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
@@ -176,17 +300,55 @@ void TubeVideoWidget::paintGL() {
 }
 
 void TubeVideoWidget::onMpvFrameReady() {
-    if (m_mpvGl && m_api && isVisible()) {
+    if (m_mpvGl && m_api && m_glWindow && isVisible()) {
         const uint64_t flags = m_api->render_context_update(m_mpvGl);
         if (flags & MPV_RENDER_UPDATE_FRAME)
-            update();
+            m_glWindow->update();
     }
+}
+
+QImage TubeVideoWidget::grabVideoFrame() const {
+    if (m_glWindow && m_glWindow->isValid())
+        return m_glWindow->grabFramebuffer();
+    return {};
+}
+
+QString TubeVideoWidget::telemetryBadge() const {
+    QStringList parts;
+    if (m_videoHeight > 0) {
+        if (m_containerFps > 1.0)
+            parts.append(QStringLiteral("%1p%2").arg(m_videoHeight).arg(static_cast<int>(std::lround(m_containerFps))));
+        else
+            parts.append(QStringLiteral("%1p").arg(m_videoHeight));
+    }
+    const QString vc = m_videoCodec.toLower();
+    if (vc.contains(QLatin1String("h264")) || vc.contains(QLatin1String("avc")))
+        parts.append(QStringLiteral("H.264"));
+    else if (vc.contains(QLatin1String("vp9")))
+        parts.append(QStringLiteral("VP9"));
+    else if (vc.contains(QLatin1String("av1")) || vc.contains(QLatin1String("av01")))
+        parts.append(QStringLiteral("AV1"));
+    else if (vc.contains(QLatin1String("hevc")) || vc.contains(QLatin1String("h265")))
+        parts.append(QStringLiteral("HEVC"));
+
+    if (m_hwdecCurrent.contains(QLatin1String("v4l2m2m"), Qt::CaseInsensitive))
+        parts.append(QStringLiteral("Venus HW"));
+    else if (!m_hwdecCurrent.isEmpty() && m_hwdecCurrent != QLatin1String("no"))
+        parts.append(QStringLiteral("HW"));
+    else if (m_videoHeight > 0)
+        parts.append(QStringLiteral("SW"));
+
+    return parts.join(QStringLiteral(" · "));
 }
 
 void TubeVideoWidget::loadMedia(const QString &videoUrl,
                                 const QString &separateAudioUrl,
                                 double startSeconds,
-                                const QStringList &extraHeaders) {
+                                const QStringList &extraHeaders,
+                                int hintWidth,
+                                int hintHeight,
+                                double hintFps,
+                                const QString &hintCodec) {
     if (videoUrl.isEmpty())
         return;
     if (!ensureMpvInitialized()) {
@@ -201,25 +363,41 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
     m_pendingAudioGen = m_pendingAudioUrl.isEmpty() ? 0 : m_loadGen;
     m_pendingHeaders = extraHeaders;
     m_position = startSeconds;
+    m_lastEmittedPos = -10.0;
     m_duration = 0.0;
     m_paused = false;
     m_videoWidth = 0;
     m_videoHeight = 0;
+    m_containerFps = 0.0;
+    m_hwdecCurrent.clear();
+    m_videoCodec.clear();
+    m_droppedFrames = 0;
 
-    if (!m_mpvGl && isValid()) {
-        makeCurrent();
+    if (!m_mpvGl && m_glWindow && m_glWindow->isValid()) {
+        m_glWindow->makeCurrent();
         ensureRenderContext();
-        doneCurrent();
+        m_glWindow->doneCurrent();
     }
     if (!m_mpvGl) {
         m_pendingVideoUrl = videoUrl;
         m_pendingStartSec = startSeconds;
+        m_pendingHintW = hintWidth;
+        m_pendingHintH = hintHeight;
+        m_pendingHintFps = hintFps;
+        m_pendingHintCodec = hintCodec;
         m_hasPendingLoad = true;
-        update();
+        if (m_glWindow)
+            m_glWindow->update();
         return;
     }
     m_hasPendingLoad = false;
     m_pendingVideoUrl.clear();
+
+    const QString effectiveHw = resolveEffectiveHwdec(m_hwdecMode, hintWidth, hintHeight, hintFps, hintCodec);
+    if (effectiveHw != m_activeHwdec) {
+        m_activeHwdec = effectiveHw;
+        m_api->set_property_string(m_mpv, "hwdec", m_activeHwdec.toUtf8().constData());
+    }
 
     QString userAgent;
     std::vector<QByteArray> headerUtf8;
@@ -274,11 +452,17 @@ void TubeVideoWidget::stop() {
     m_pendingAudioUrl.clear();
     m_pendingAudioGen = 0;
     m_position = 0.0;
+    m_lastEmittedPos = -10.0;
     m_duration = 0.0;
     m_paused = false;
     m_videoWidth = 0;
     m_videoHeight = 0;
-    update();
+    m_containerFps = 0.0;
+    m_hwdecCurrent.clear();
+    m_videoCodec.clear();
+    m_droppedFrames = 0;
+    if (m_glWindow && m_glWindow->isExposed())
+        m_glWindow->update();
     if (!m_mpv || !m_api)
         return;
     const char *cmd[] = {"stop", nullptr};
@@ -302,6 +486,7 @@ void TubeVideoWidget::togglePause() {
 void TubeVideoWidget::seekAbsolute(double seconds) {
     if (!m_mpv || !m_api)
         return;
+    m_lastEmittedPos = -10.0;
     const QByteArray pos = QByteArray::number(std::max(0.0, seconds), 'f', 2);
     const char *cmd[] = {"seek", pos.constData(), "absolute", "exact", nullptr};
     m_api->command_async(m_mpv, 0, cmd);
@@ -310,6 +495,7 @@ void TubeVideoWidget::seekAbsolute(double seconds) {
 void TubeVideoWidget::seekRelative(double deltaSeconds) {
     if (!m_mpv || !m_api)
         return;
+    m_lastEmittedPos = -10.0;
     const QByteArray delta = QByteArray::number(deltaSeconds, 'f', 1);
     const char *cmd[] = {"seek", delta.constData(), "relative", nullptr};
     m_api->command_async(m_mpv, 0, cmd);
@@ -331,11 +517,12 @@ void TubeVideoWidget::setSpeed(double speed) {
 }
 
 void TubeVideoWidget::setHwdec(const QString &mode) {
-    m_hwdecMode = mode;
+    m_hwdecMode = mode.trimmed().isEmpty() ? QStringLiteral("auto") : mode.trimmed();
+    const QString effective = resolveEffectiveHwdec(m_hwdecMode, m_videoWidth, m_videoHeight, m_containerFps, m_videoCodec);
+    m_activeHwdec = effective;
     if (!m_mpv || !m_api)
         return;
-    const QByteArray hw = mode.toUtf8();
-    m_api->set_property_string(m_mpv, "hwdec", hw.constData());
+    m_api->set_property_string(m_mpv, "hwdec", m_activeHwdec.toUtf8().constData());
 }
 
 void TubeVideoWidget::onMpvEvents() {
@@ -393,7 +580,10 @@ void TubeVideoWidget::handlePropertyChange(const char *name, int format, void *d
 
     if (std::strcmp(name, "time-pos") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_position = *static_cast<double *>(data);
-        Q_EMIT positionChanged(m_position);
+        if (std::abs(m_position - m_lastEmittedPos) >= kPositionUiThrottleSec) {
+            m_lastEmittedPos = m_position;
+            Q_EMIT positionChanged(m_position);
+        }
     } else if (std::strcmp(name, "duration") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_duration = *static_cast<double *>(data);
         Q_EMIT durationChanged(m_duration);
@@ -412,9 +602,24 @@ void TubeVideoWidget::handlePropertyChange(const char *name, int format, void *d
     } else if (std::strcmp(name, "video-params/w") == 0 && format == MPV_FORMAT_INT64) {
         m_videoWidth = static_cast<int>(*static_cast<int64_t *>(data));
         Q_EMIT videoSizeChanged(m_videoWidth, m_videoHeight);
+        Q_EMIT telemetryChanged();
     } else if (std::strcmp(name, "video-params/h") == 0 && format == MPV_FORMAT_INT64) {
         m_videoHeight = static_cast<int>(*static_cast<int64_t *>(data));
         Q_EMIT videoSizeChanged(m_videoWidth, m_videoHeight);
+        Q_EMIT telemetryChanged();
+    } else if (std::strcmp(name, "container-fps") == 0 && format == MPV_FORMAT_DOUBLE) {
+        m_containerFps = *static_cast<double *>(data);
+        Q_EMIT telemetryChanged();
+    } else if (std::strcmp(name, "hwdec-current") == 0 && format == MPV_FORMAT_STRING) {
+        const char *str = *static_cast<char **>(data);
+        m_hwdecCurrent = str ? QString::fromUtf8(str) : QString();
+        Q_EMIT telemetryChanged();
+    } else if (std::strcmp(name, "video-codec") == 0 && format == MPV_FORMAT_STRING) {
+        const char *str = *static_cast<char **>(data);
+        m_videoCodec = str ? QString::fromUtf8(str) : QString();
+        Q_EMIT telemetryChanged();
+    } else if (std::strcmp(name, "frame-drop-count") == 0 && format == MPV_FORMAT_INT64) {
+        m_droppedFrames = static_cast<qint64>(*static_cast<int64_t *>(data));
     }
 }
 

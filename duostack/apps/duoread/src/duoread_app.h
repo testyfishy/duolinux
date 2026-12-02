@@ -506,7 +506,6 @@ private:
     duoshared::TouchSlider *m_topBrightnessSlider = nullptr;
     QLabel *m_topBrightnessLabel = nullptr;
     QPushButton *m_themeAntiGhostBtn = nullptr;
-    QPushButton *m_themeAmoledBtn = nullptr;
     QPushButton *m_themeMidnightBtn = nullptr;
     QPushButton *m_themeSepiaBtn = nullptr;
     QPushButton *m_themePaperBtn = nullptr;

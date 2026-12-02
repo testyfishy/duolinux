@@ -182,7 +182,16 @@ RetroidConfig RetroidLibrary::loadConfig() {
         return cfg;
 
     cfg.frontendTheme = o.value(QStringLiteral("frontendTheme")).toString(cfg.frontendTheme);
-    cfg.colorTheme = o.value(QStringLiteral("colorTheme")).toString(cfg.colorTheme);
+    {
+        const QString rawTheme = o.value(QStringLiteral("colorTheme")).toString(cfg.colorTheme).trimmed().toLower();
+        if (rawTheme == QLatin1String("midnight") || rawTheme == QLatin1String("amoled") ||
+            rawTheme == QLatin1String("pure_black") || rawTheme == QLatin1String("amoled_black") ||
+            rawTheme == QLatin1String("black")) {
+            cfg.colorTheme = QStringLiteral("midnight");
+        } else {
+            cfg.colorTheme = QStringLiteral("softdark");
+        }
+    }
     cfg.defaultShader = o.value(QStringLiteral("defaultShader")).toString(cfg.defaultShader);
     for (const QJsonValue &v : o.value(QStringLiteral("extraRomRoots")).toArray()) {
         const QString s = v.toString().trimmed();

@@ -165,8 +165,9 @@ public:
         const auto assign = duoshared::DuoScreenRouter::detectScreens();
         check(forceSingleScreen ? "Single-screen mode active" : "Dual-screen hardware detected (DSI-1 + DP-1)",
               forceSingleScreen || assign.dualScreen);
-        check("Default AMOLED Black theme active",
-              duoshared::parseThemeMode(libWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
+        check("Default Midnight Slate theme active (no AMOLED)",
+              duoshared::parseThemeMode(libWin.m_cfg.themeMode) == duoshared::ThemeMode::Midnight &&
+              duoshared::parseThemeMode(QStringLiteral("amoled")) == duoshared::ThemeMode::Midnight);
 
         // 1. Ping server & URL normalization
         const QUrl parsed(serverUrl);
@@ -318,12 +319,16 @@ public:
         check("Sleep Timer Off clears timer",
               playerWin.m_sleepStatusLabel->text().contains(QStringLiteral("off"), Qt::CaseInsensitive));
 
+        playerWin.m_playSoftDarkBtn->click();
+        pumpEvents(100);
+        check("Soft Dark / Midnight toggle synchronizes to Soft Dark across both windows",
+              duoshared::parseThemeMode(libWin.m_cfg.themeMode) == duoshared::ThemeMode::SoftDark &&
+              duoshared::parseThemeMode(playerWin.m_cfg.themeMode) == duoshared::ThemeMode::SoftDark);
         playerWin.m_playMidnightBtn->click();
         pumpEvents(100);
-        playerWin.m_playAmoledBtn->click();
-        check("AMOLED / Midnight toggle synchronizes across both windows",
-              duoshared::parseThemeMode(libWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled &&
-              duoshared::parseThemeMode(playerWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
+        check("Soft Dark / Midnight toggle synchronizes back to Midnight across both windows",
+              duoshared::parseThemeMode(libWin.m_cfg.themeMode) == duoshared::ThemeMode::Midnight &&
+              duoshared::parseThemeMode(playerWin.m_cfg.themeMode) == duoshared::ThemeMode::Midnight);
 
         // 10. Cinema Dim show (verify solid black pixels, 2s hold guard, wake & Stop)
         clickButtonContaining(&playerWin, QStringLiteral("Cinema Dim"));
@@ -427,7 +432,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("duobooks-selftest"));
     app.setApplicationVersion(QStringLiteral(DUOBOOKS_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoBooks);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoBooks));
 
     std::setlocale(LC_NUMERIC, "C");

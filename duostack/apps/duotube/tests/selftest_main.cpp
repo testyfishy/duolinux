@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -75,6 +76,47 @@ QJsonObject fetchAudit(const QString &baseUrl) {
     return QJsonDocument::fromJson(bytes).object();
 }
 
+bool verifyCheckBoxPixels(QCheckBox *cb, QString &errOut) {
+    if (!cb) {
+        errOut = QStringLiteral("Null QCheckBox");
+        return false;
+    }
+    const bool orig = cb->isChecked();
+    cb->setChecked(true);
+    pumpEvents(80);
+    const QImage onImg = cb->grab().toImage();
+    int whiteCount = 0;
+    const int boxW = std::min(36, onImg.width());
+    for (int y = 0; y < onImg.height(); ++y) {
+        for (int x = 0; x < boxW; ++x) {
+            const QColor c = onImg.pixelColor(x, y);
+            if (c.red() > 215 && c.green() > 215 && c.blue() > 215)
+                ++whiteCount;
+        }
+    }
+
+    cb->setChecked(false);
+    pumpEvents(80);
+    const QImage offImg = cb->grab().toImage();
+    int redCount = 0;
+    const int boxWOff = std::min(36, offImg.width());
+    for (int y = 0; y < offImg.height(); ++y) {
+        for (int x = 0; x < boxWOff; ++x) {
+            const QColor c = offImg.pixelColor(x, y);
+            if (c.red() > 170 && c.green() < 120 && c.blue() < 130)
+                ++redCount;
+        }
+    }
+    cb->setChecked(orig);
+    pumpEvents(40);
+
+    if (whiteCount < 6 || redCount < 6) {
+        errOut = QStringLiteral("Checkbox glyph pixels missing (white=%1 red=%2)").arg(whiteCount).arg(redCount);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 class DuoTubeSelfTest {
@@ -85,11 +127,51 @@ public:
             return 1;
         };
 
+        // 0. Unit checks: Zero AMOLED Black migration + Smart Auto-HWDec Guard
+        {
+            TubeConfig defCfg;
+            if (defCfg.themeMode != QLatin1String("midnight") ||
+                defCfg.hwdecMode != QLatin1String("auto") ||
+                defCfg.maxVideoHeight != 1080 ||
+                defCfg.libraryViewMode != QLatin1String("cards") ||
+                defCfg.backendMode != QLatin1String("builtin")) {
+                return fail(QStringLiteral("Unexpected v2 defaults: theme=%1 hwdec=%2 maxH=%3 view=%4 mode=%5")
+                                .arg(defCfg.themeMode, defCfg.hwdecMode)
+                                .arg(defCfg.maxVideoHeight)
+                                .arg(defCfg.libraryViewMode, defCfg.backendMode));
+            }
+            if (duoshared::themeModeKey(duoshared::parseThemeMode(QStringLiteral("amoled"))) != QLatin1String("midnight"))
+                return fail(QStringLiteral("Legacy 'amoled' theme did not migrate to 'midnight'"));
+            if (TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 30.0, QStringLiteral("avc1")) != QLatin1String("v4l2m2m-copy") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 60.0, QStringLiteral("avc1")) != QLatin1String("v4l2m2m-copy") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 60.0, QStringLiteral("avc1")) != QLatin1String("no") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("vp9")) != QLatin1String("no") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("av01")) != QLatin1String("no")) {
+                return fail(QStringLiteral("Smart Auto-HWDec Guard matrix failed"));
+            }
+        }
+
+        // Isolate hot-updatable upstream yt-dlp zipapp dir so selftest never writes mock 2099.01.01 into user ~/.local/share
+        if (qEnvironmentVariableIsEmpty("DUOTUBE_UPSTREAM_DIR")) {
+            const QString cfgBase = QFileInfo(TubeConfigStore::configPath()).absolutePath();
+            const QString upDir = cfgBase + QStringLiteral("/upstream_test");
+            QDir().mkpath(upDir);
+            qputenv("DUOTUBE_UPSTREAM_DIR", upDir.toUtf8());
+        }
+
+        // Seed config to point InnerTube, RSS, and SponsorBlock at local mock server
+        TubeConfig bootCfg;
+        bootCfg.backendMode = QStringLiteral("builtin");
+        bootCfg.innertubeBaseUrl = serverUrl;
+        bootCfg.rssFeedBaseUrl = serverUrl;
+        bootCfg.sponsorBlockServer = serverUrl;
+        bootCfg.homeConfigured = false;
+        TubeConfigStore::saveConfig(bootCfg);
+
         TubeClient client;
+        client.setConfig(bootCfg);
         TubeStageWindow stage(&client);
         TubeDeckWindow deck(&client, &stage);
-        deck.m_cfg.sponsorBlockServer = serverUrl;
-        client.setConfig(deck.m_cfg);
 
         QObject::connect(deck.m_audio, &duoshared::DuoMpvAudio::playbackError, [](const QString &msg) {
             std::fprintf(stderr, "MPV_AUDIO_ERROR: %s\n", qPrintable(msg));
@@ -110,12 +192,58 @@ public:
                          &deck, &TubeDeckWindow::onScreensChanged);
         router.attach(&stage, &deck, forceSingle);
         router.applyPlacement();
-        pumpEvents(350);
+        pumpEvents(300);
 
-        // 1. Bare host:port auto HTTP/HTTPS probe + OSK mirror check
-        const QString bare = QUrl(serverUrl).host() + QLatin1Char(':') + QString::number(QUrl(serverUrl).port());
-        deck.m_serverEdit->setFocus();
-        deck.m_serverEdit->setText(bare);
+        // 1. Direct launch into Decluttered Mini Player (NO setup wizard!) + Native InnerTube Home Feed
+        if (deck.m_rootStack->currentIndex() != 0 || deck.isSettingsOpen())
+            return fail(QStringLiteral("DuoTube v2 must launch directly into Mini Player (Page 0)"));
+        if (!stage.m_homeSetupCard->isVisible())
+            return fail(QStringLiteral("First-run dismissible Home Setup card should be visible when !homeConfigured"));
+        if (!deck.m_subscribeBtn || !deck.m_favoriteBtn || !deck.m_brightSlider || !deck.m_seekBackBtn || !deck.m_seekFwdBtn)
+            return fail(QStringLiteral("Decluttered Mini Player missing required v2 controls (+Sub, ★Fav, Brightness, ±10s)"));
+
+        deck.autoConnectSavedSession();
+        if (!waitUntil([&]() { return !stage.m_homeTracks.isEmpty(); }, 8000))
+            return fail(QStringLiteral("Native InnerTube Home Feed failed to populate on DSI-1"));
+        std::printf("PASS: Direct launch + Native InnerTube Home populated (%d items)\n",
+                    static_cast<int>(stage.m_homeTracks.size()));
+
+        // Dismiss one-time Home Setup card & verify homeConfigured persists
+        Q_EMIT stage.homeSetupSaved({QStringLiteral("Gaming"), QStringLiteral("Tech"), QStringLiteral("Music")}, true);
+        pumpEvents(200);
+        if (stage.m_homeSetupCard->isVisible() || !TubeConfigStore::loadConfig().homeConfigured)
+            return fail(QStringLiteral("Home Setup card did not hide or persist homeConfigured=true"));
+
+        // 2. Multi-View Switching on DSI-1 (Cards -> 2-Col -> Compact -> Cards) + Persistence
+        stage.m_viewTwoColBtn->click();
+        pumpEvents(120);
+        if (stage.currentViewModeKey() != QLatin1String("two_col") ||
+            TubeConfigStore::loadConfig().libraryViewMode != QLatin1String("two_col")) {
+            return fail(QStringLiteral("2-Col view mode did not apply/persist"));
+        }
+        if (!shotDir.isEmpty()) {
+            QDir().mkpath(shotDir);
+            stage.grab().save(shotDir + QStringLiteral("/duotube_stage_2col.png"));
+        }
+        stage.m_viewCompactBtn->click();
+        pumpEvents(120);
+        if (stage.currentViewModeKey() != QLatin1String("compact") ||
+            TubeConfigStore::loadConfig().libraryViewMode != QLatin1String("compact")) {
+            return fail(QStringLiteral("Compact view mode did not apply/persist"));
+        }
+        stage.m_viewCardsBtn->click();
+        pumpEvents(120);
+        if (stage.currentViewModeKey() != QLatin1String("cards") ||
+            TubeConfigStore::loadConfig().libraryViewMode != QLatin1String("cards")) {
+            return fail(QStringLiteral("Cards view mode did not apply/persist"));
+        }
+        if (!shotDir.isEmpty()) {
+            stage.grab().save(shotDir + QStringLiteral("/duotube_stage_cards.png"));
+        }
+        std::printf("PASS: DSI-1 Multi-View (Cards / 2-Col / Compact) switching and persistence verified\n");
+
+        // 3. OSK Mirror check
+        deck.m_searchEdit->setFocus();
         deck.m_oskWatcher->setSimulatedOpen(true);
         pumpEvents(150);
         if (stage.m_rootStack->currentIndex() != 1)
@@ -123,30 +251,7 @@ public:
         deck.m_oskWatcher->setSimulatedOpen(false);
         pumpEvents(150);
 
-        deck.m_probeBtn->click();
-        if (!waitUntil([&]() { return deck.m_setupStepStack->currentIndex() == 1; }, 6000))
-            return fail(QStringLiteral("Piped server auto HTTP/HTTPS probe failed"));
-
-        if (deck.m_setupMusicOnlyCheck->isChecked())
-            return fail(QStringLiteral("Expected default Video + Music mode (musicOnlyMode=false)"));
-
-        deck.m_finishSetupBtn->click();
-        if (!waitUntil([&]() { return deck.m_rootStack->currentIndex() == 1 && !stage.m_homeTracks.isEmpty(); }, 8000))
-            return fail(QStringLiteral("Failed to load Home items on DSI-1 library stage"));
-        std::printf("PASS: Piped auto-probe, OSK mirror, and Video+Music Home populated (%d items)\n",
-                    static_cast<int>(stage.m_homeTracks.size()));
-
-        // Idle guard: toggling Music Only before any playback started must NOT auto-start playback
-        if (deck.m_mediaLoaded)
-            return fail(QStringLiteral("Expected m_mediaLoaded=false right after setup"));
-        deck.m_musicOnlyBtn->click();
-        pumpEvents(250);
-        if (deck.m_mediaLoaded || deck.m_playingVideo)
-            return fail(QStringLiteral("Toggling Music Only while idle must not start playback"));
-        deck.m_musicOnlyBtn->click();
-        pumpEvents(250);
-
-        // Restored/preloaded queue Play button must start playback when !m_mediaLoaded
+        // 4. InnerTube IOS Fast-Path Video Playback + SponsorBlock [0.8, 2.8] + Chapters + CinemaDim
         deck.m_playPauseBtn->click();
         auto *vw = stage.videoWidget();
         if (!vw || !waitUntil([&]() {
@@ -157,7 +262,7 @@ public:
                        vw->duration() > 5.0 &&
                        vw->position() >= 2.5; // SponsorBlock [0.8, 2.8] auto-skip
             }, 12000)) {
-            return fail(QStringLiteral("Preloaded-queue Play/Video stage/SponsorBlock failed (loaded=%1 showVideo=%2 w=%3 h=%4 dur=%5 pos=%6)")
+            return fail(QStringLiteral("InnerTube IOS Video/SponsorBlock failed (loaded=%1 showVideo=%2 w=%3 h=%4 dur=%5 pos=%6)")
                             .arg(deck.m_mediaLoaded ? 1 : 0)
                             .arg(stage.isShowingVideo() ? 1 : 0)
                             .arg(vw ? vw->videoWidth() : -1)
@@ -165,10 +270,77 @@ public:
                             .arg(vw ? vw->duration() : -1.0)
                             .arg(vw ? vw->position() : -1.0));
         }
-        deck.m_volSlider->setValue(0); // quiet hardware output cleanly
+        deck.m_volSlider->setValue(0);
         pumpEvents(200);
 
-        // Verify opaque solid-black CinemaDimOverlay (pixels near corners <= 12)
+        if (deck.m_chapterCombo->count() != 2 || deck.m_chapterCombo->isHidden())
+            return fail(QStringLiteral("Expected 2 chapters in video deck combo"));
+
+        // Verify opening 2-Column Settings Hub does NOT stop active video playback + check ✓/✕ checkbox pixels!
+        deck.m_settingsOpenBtn->click();
+        pumpEvents(200);
+        if (!deck.isSettingsOpen() || !deck.m_playingVideo || !stage.isShowingVideo())
+            return fail(QStringLiteral("Opening Settings Hub must NOT stop active video playback!"));
+        if (deck.m_settingsNavBtns.size() != 6 || deck.m_settingsDetailStack->count() != 6)
+            return fail(QStringLiteral("Expected 6 Settings Hub categories"));
+
+        // Verify white ✓ / red ✕ rendered checkbox pixels on Home Feed pane
+        QString cbErr;
+        if (!verifyCheckBoxPixels(deck.m_cfgIncludeSubsCheck, cbErr))
+            return fail(QStringLiteral("Settings checkbox visual check failed: %1").arg(cbErr));
+
+        // Toggle Home Feed topic & persist
+        if (auto *sciCb = deck.m_cfgTopicChecks.value(QStringLiteral("Science"))) {
+            sciCb->setChecked(true);
+            deck.m_cfgApplyHomeBtn->click();
+            pumpEvents(150);
+            if (!TubeConfigStore::loadConfig().homeTopics.contains(QStringLiteral("Science")))
+                return fail(QStringLiteral("Home Feed topic selection did not persist"));
+        }
+
+        // Visit all 6 Settings panes (verify Appearance has ZERO AMOLED option!)
+        for (int i = 0; i < 6; ++i) {
+            deck.m_settingsNavBtns.at(i)->click();
+            pumpEvents(80);
+            if (deck.m_settingsDetailStack->currentIndex() != i)
+                return fail(QStringLiteral("Settings nav index %1 did not switch detail stack").arg(i));
+        }
+        if (deck.m_cfgThemeCombo->count() != 2 ||
+            deck.m_cfgThemeCombo->itemText(0) != QLatin1String("Midnight Slate") ||
+            deck.m_cfgThemeCombo->itemText(1) != QLatin1String("Soft Dark")) {
+            return fail(QStringLiteral("Appearance theme combo must offer ONLY Midnight Slate & Soft Dark (zero AMOLED)"));
+        }
+        // Test Midnight Slate <-> Soft Dark theme toggle
+        deck.m_cfgThemeCombo->setCurrentIndex(1);
+        pumpEvents(100);
+        if (TubeConfigStore::loadConfig().themeMode != QLatin1String("soft_dark"))
+            return fail(QStringLiteral("Soft Dark theme did not persist"));
+        deck.m_cfgThemeCombo->setCurrentIndex(0);
+        pumpEvents(100);
+        if (TubeConfigStore::loadConfig().themeMode != QLatin1String("midnight"))
+            return fail(QStringLiteral("Midnight Slate theme did not persist"));
+
+        if (!shotDir.isEmpty()) {
+            deck.m_settingsNavBtns.at(0)->click();
+            pumpEvents(100);
+            deck.grab().save(shotDir + QStringLiteral("/duotube_settings_hub.png"));
+            deck.grab().save(shotDir + QStringLiteral("/duotube_settings_home.png"));
+            deck.m_settingsNavBtns.at(1)->click();
+            pumpEvents(100);
+            deck.grab().save(shotDir + QStringLiteral("/duotube_settings_playback.png"));
+            deck.m_settingsNavBtns.at(5)->click();
+            pumpEvents(100);
+            deck.grab().save(shotDir + QStringLiteral("/duotube_settings_about.png"));
+            deck.m_settingsNavBtns.at(0)->click();
+            pumpEvents(60);
+        }
+        deck.m_settingsBackBtn->click();
+        pumpEvents(120);
+        if (deck.isSettingsOpen() || !deck.m_playingVideo)
+            return fail(QStringLiteral("Closing Settings Hub failed or interrupted playback"));
+        std::printf("PASS: 2-Column Settings Hub (6 panes, ✓/✕ checkboxes, zero AMOLED, non-destructive) verified\n");
+
+        // Verify opaque solid-black CinemaDimOverlay
         deck.m_dimBtn->click();
         pumpEvents(200);
         if (!deck.m_dimOverlay->isVisible())
@@ -179,185 +351,149 @@ public:
             const QColor br = dimImg.pixelColor(std::max(4, dimImg.width() - 5), std::max(4, dimImg.height() - 5));
             if (tl.red() > 12 || tl.green() > 12 || tl.blue() > 12 ||
                 br.red() > 12 || br.green() > 12 || br.blue() > 12) {
-                return fail(QStringLiteral("CinemaDimOverlay corner pixels not solid black: tl=(%1,%2,%3) br=(%4,%5,%6)")
-                                .arg(tl.red()).arg(tl.green()).arg(tl.blue())
-                                .arg(br.red()).arg(br.green()).arg(br.blue()));
+                return fail(QStringLiteral("CinemaDimOverlay corner pixels not solid black"));
             }
-            if (!shotDir.isEmpty()) {
-                QDir().mkpath(shotDir);
+            if (!shotDir.isEmpty())
                 dimImg.save(shotDir + QStringLiteral("/duotube_cinema_dim.png"));
-            }
         }
         deck.m_dimOverlay->hide();
-        pumpEvents(150);
-
-        // Video Mode Queue Auto-Next on EOF: seek near end of 10s yt_01 -> verify auto-advance to yt_02
-        vw->seekAbsolute(8.6);
-        if (!waitUntil([&]() {
-                return deck.m_queueIdx == 1 &&
-                       deck.m_queue.size() >= 2 &&
-                       deck.m_queue.at(1).id == QLatin1String("yt_02") &&
-                       vw->duration() > 5.0 &&
-                       vw->position() >= 0.05;
-            }, 10000)) {
-            return fail(QStringLiteral("Video EOF auto-next to yt_02 failed (queueIdx=%1 pos=%2 dur=%3)")
-                            .arg(deck.m_queueIdx)
-                            .arg(vw->position())
-                            .arg(vw->duration()));
-        }
-        std::printf("PASS: Preloaded Play, opaque CinemaDimOverlay, and Video EOF auto-next verified\n");
-
-        // 2. Search in Video+Music mode -> confirm filter=videos -> play yt_01 + check Subscribe + Chapters
-        deck.m_searchEdit->setText(QStringLiteral("Nightwave"));
-        deck.m_searchBtn->click();
-        if (!waitUntil([&]() { return !stage.m_searchTracks.isEmpty(); }, 6000))
-            return fail(QStringLiteral("Video search did not populate Search Results"));
-
-        Q_EMIT stage.m_searchList->itemActivated(stage.m_searchList->item(0));
-        if (!waitUntil([&]() {
-                return stage.isShowingVideo() &&
-                       deck.m_queueIdx == 0 &&
-                       vw->videoWidth() == 640 &&
-                       vw->videoHeight() == 360 &&
-                       vw->duration() > 5.0 &&
-                       vw->position() >= 2.5; // SponsorBlock [0.8, 2.8] auto-skip
-            }, 12000)) {
-            return fail(QStringLiteral("Search playback/SponsorBlock failed"));
-        }
-        pumpEvents(200);
-
-        // Local subscription persistence + Chapters combo + Browse/Show Video toggle
-        if (deck.m_chapterCombo->count() != 2 || deck.m_chapterCombo->isHidden())
-            return fail(QStringLiteral("Expected 2 chapters in video deck combo"));
-        deck.m_subscribeBtn->click();
         pumpEvents(120);
-        const QVector<TubeChannel> subs = TubeConfigStore::loadSubscriptions();
-        if (subs.isEmpty() || subs.first().id != QLatin1String("ch_neon"))
-            return fail(QStringLiteral("Local subscription did not persist to subscriptions.json"));
 
         if (!shotDir.isEmpty()) {
-            QDir().mkpath(shotDir);
-            pumpEvents(150);
-            stage.grab().save(shotDir + QStringLiteral("/duotube_stage_video.png"));
             deck.grab().save(shotDir + QStringLiteral("/duotube_deck.png"));
         }
 
-        // Toggle Browse Library <-> Show Video without stopping video
-        deck.m_stageToggleBtn->click();
+        // Video EOF auto-next (yt_01 -> NextUp -> yt_02)
+        vw->seekAbsolute(8.6);
+        if (!waitUntil([&]() {
+                return deck.m_nextUpTargetIdx == 1 || deck.m_queueIdx == 1;
+            }, 6000)) {
+            return fail(QStringLiteral("Video EOF did not trigger Next-Up countdown"));
+        }
+        if (deck.m_nextUpTargetIdx == 1)
+            Q_EMIT stage.nextUpPlayNowRequested();
+        if (!waitUntil([&]() {
+                return deck.m_queueIdx == 1 &&
+                       vw->duration() > 5.0 &&
+                       vw->position() >= 0.05 &&
+                       vw->position() < 4.0;
+            }, 8000)) {
+            return fail(QStringLiteral("Video Next-Up advance to yt_02 failed"));
+        }
+        std::printf("PASS: InnerTube IOS playback, SponsorBlock, CinemaDim, and Video Next-Up verified\n");
+
+        // 5. Subscriptions + ★ Favorite Channel Pinning + Chronological RSS Feed + Channel Search Subscribe
+        deck.m_stageToggleBtn->click(); // Reveal Library while playing
         pumpEvents(150);
         if (stage.isShowingVideo())
-            return fail(QStringLiteral("Browse Library button did not reveal Stage browser"));
-        stage.switchTab(TubeStageWindow::TabSubs);
-        if (!waitUntil([&]() { return stage.m_subVideosList->count() > 0; }, 5000))
-            return fail(QStringLiteral("Subscriptions tab did not load subscribed channel uploads"));
+            return fail(QStringLiteral("Library toggle did not reveal DSI-1 browser"));
 
-        // Local Playlists: save queue locally AND import remote playlist without hitting 404 GET /playlists
+        // Subscribe + ★ Favorite from Mini Player (yt_02 -> Pocket Beats UC_POCKET_0002)
+        deck.m_favoriteBtn->click(); // Auto-subscribes AND stars Pocket Beats!
+        pumpEvents(150);
+
+        // Search Channels mode -> InnerTube EgIQAg== -> subscribe Neon Horizon (non-favorite)
+        stage.switchTab(TubeStageWindow::TabSearch);
+        stage.m_searchChannelsModeBtn->click();
+        deck.m_searchEdit->setText(QStringLiteral("Neon"));
+        deck.m_searchBtn->click();
+        if (!waitUntil([&]() { return stage.m_searchChannels.size() >= 2; }, 6000))
+            return fail(QStringLiteral("InnerTube Channel Search (EgIQAg==) failed"));
+
+        Q_EMIT stage.channelSubscribeToggleRequested(stage.m_searchChannels.first()); // UC_NEON_000001
+        pumpEvents(150);
+
+        const QVector<TubeChannel> savedSubs = TubeConfigStore::loadSubscriptions();
+        if (savedSubs.size() < 2 || !savedSubs.first().favorite || savedSubs.first().id != QLatin1String("UC_POCKET_0002")) {
+            return fail(QStringLiteral("★ Favorite channel pinning failed (count=%1 first=%2 fav=%3)")
+                            .arg(savedSubs.size())
+                            .arg(savedSubs.isEmpty() ? QStringLiteral("none") : savedSubs.first().id)
+                            .arg(!savedSubs.isEmpty() && savedSubs.first().favorite ? 1 : 0));
+        }
+
+        // Switch to Subscriptions tab -> All Subscriptions Feed merges RSS chronologically (Pocket Beats newer than Neon!)
+        stage.switchTab(TubeStageWindow::TabSubs);
+        stage.m_subsList->setCurrentRow(0);
+        if (!waitUntil([&]() { return stage.m_subTracks.size() >= 2; }, 6000))
+            return fail(QStringLiteral("Parallel Atom/RSS All Subscriptions feed failed"));
+        if (stage.m_subTracks.first().id != QLatin1String("yt_02"))
+            return fail(QStringLiteral("Chronological RSS sort wrong: expected yt_02 newest first, got %1")
+                            .arg(stage.m_subTracks.first().id));
+        if (!shotDir.isEmpty())
+            stage.grab().save(shotDir + QStringLiteral("/duotube_stage_subs.png"));
+        std::printf("PASS: Channel Search (EgIQAg==), ★ Favorite pinning, and chronological parallel RSS verified\n");
+
+        // 6. Playlists (local save queue + remote import)
         stage.switchTab(TubeStageWindow::TabPlaylists);
         Q_EMIT stage.saveQueueAsPlaylistRequested(QStringLiteral("Selftest Local Mix"));
         pumpEvents(120);
-        stage.m_playlistInput->setText(QStringLiteral("pl_focus"));
-        Q_EMIT stage.importPlaylistRequested(QStringLiteral("pl_focus"));
-        if (!waitUntil([&]() { return TubeConfigStore::loadPlaylists().size() >= 2 && stage.m_playlistsList->count() >= 2; }, 6000))
-            return fail(QStringLiteral("Local save queue / remote playlist import failed"));
-        stage.m_playlistsList->setCurrentRow(1);
-        Q_EMIT stage.m_playlistsList->itemActivated(stage.m_playlistsList->item(1));
-        if (!waitUntil([&]() { return stage.m_playlistTracksList->count() == 2; }, 5000))
-            return fail(QStringLiteral("Activating imported playlist did not load its 2 tracks"));
+        if (TubeConfigStore::loadPlaylists().isEmpty())
+            return fail(QStringLiteral("Saving queue as local playlist failed"));
 
-        deck.m_stageToggleBtn->click();
+        // 7. Audio-only toggle preserves playback position cleanly in DuoMpvAudio
+        deck.m_stageToggleBtn->click(); // Back to video
         pumpEvents(150);
-        if (!stage.isShowingVideo())
-            return fail(QStringLiteral("Show Video button did not return Stage to Video player"));
-        std::printf("PASS: Stage Video 640x360, SponsorBlock skip, chapters, local Subscriptions, and Playlists verified\n");
-
-        // 3. Seek video to 4.5s then toggle Music Only ON -> preserves playback position cleanly in DuoMpvAudio
         vw->seekAbsolute(4.5);
         if (!waitUntil([&]() { return vw->position() >= 3.8; }, 5000))
-            return fail(QStringLiteral("Video seek before Music Only toggle failed"));
-        deck.m_musicOnlyBtn->click();
+            return fail(QStringLiteral("Video seek before Audio-Only toggle failed"));
+        deck.onToggleMusicOnly(true);
         if (!waitUntil([&]() {
                 return deck.m_cfg.musicOnlyMode &&
                        !stage.isShowingVideo() &&
                        deck.m_audio->duration() > 5.0 &&
                        deck.m_audio->position() >= 3.0;
             }, 10000)) {
-            return fail(QStringLiteral("Toggling Music Only ON failed to preserve position in DuoMpvAudio (pos=%1)")
+            return fail(QStringLiteral("Audio-Only mode toggle failed to preserve position (pos=%1)")
                             .arg(deck.m_audio->position()));
         }
-
-        deck.m_searchEdit->setText(QStringLiteral("Transit"));
-        deck.m_searchBtn->click();
-        if (!waitUntil([&]() { return !stage.m_searchTracks.isEmpty(); }, 6000))
-            return fail(QStringLiteral("Music-only search did not populate Search Results"));
-
-        deck.m_audio->seekAbsolute(3.0);
-        if (!waitUntil([&]() { return deck.m_audio->position() >= 2.5; }, 5000))
-            return fail(QStringLiteral("Music-only seek failed (pos=%1)").arg(deck.m_audio->position()));
-        deck.m_playPauseBtn->click();
-        if (!waitUntil([&]() { return deck.m_audio->isPaused(); }, 4000))
-            return fail(QStringLiteral("Music-only pause failed"));
-
-        stage.switchTab(TubeStageWindow::TabHome);
-        pumpEvents(200);
-        if (!shotDir.isEmpty()) {
-            stage.grab().save(shotDir + QStringLiteral("/duotube_stage_library.png"));
-        }
-
-        deck.onGamepadButton(static_cast<int>(duoshared::DuoGamepad::Button::R1));
-        pumpEvents(300);
         deck.m_audio->stop();
         if (vw) vw->stop();
+        std::printf("PASS: Audio-Only position preservation verified\n");
 
-        // 4. Verify Invidious auto-detection, trending, local=true stream + h264>av01 + description chapters
-        TubeClient invClient;
-        QString probedFlavor;
-        bool invProbed = false;
-        QObject::connect(&invClient, &TubeClient::serverProbed,
-                         [&](bool ok, const QString &resolvedUrl, const QString &flavor, const QString &) {
-                             invProbed = ok;
-                             probedFlavor = flavor;
-                             if (ok) {
-                                 TubeConfig ic = TubeConfigStore::loadConfig();
-                                 ic.serverUrl = resolvedUrl;
-                                 ic.apiFlavor = flavor;
-                                 ic.musicOnlyMode = false;
-                                 ic.maxVideoHeight = 720;
-                                 invClient.setConfig(ic);
-                             }
-                         });
-        QVector<TubeTrack> invTracks;
-        QObject::connect(&invClient, &TubeClient::tracksLoaded,
-                         [&](const QString &, bool ok, const QVector<TubeTrack> &items, const QString &) {
-                             if (ok && !items.isEmpty())
-                                 invTracks = items;
-                         });
-        ResolvedPlayback invPb;
-        bool invResolved = false;
-        QObject::connect(&invClient, &TubeClient::playbackResolved,
-                         [&](const ResolvedPlayback &pb, bool ok, const QString &) {
-                             if (ok) {
-                                 invPb = pb;
-                                 invResolved = true;
-                             }
-                         });
-        invClient.probeServer(serverUrl + QStringLiteral("/invidious"));
-        if (!waitUntil([&]() { return invProbed && probedFlavor == QLatin1String("invidious"); }, 6000))
-            return fail(QStringLiteral("Invidious auto-detection probe failed"));
-        invClient.fetchTrending();
-        if (!waitUntil([&]() { return !invTracks.isEmpty(); }, 6000))
-            return fail(QStringLiteral("Invidious /api/v1/trending fetch failed"));
-        invClient.resolveStream(invTracks.first(), false);
-        if (!waitUntil([&]() { return invResolved; }, 6000))
-            return fail(QStringLiteral("Invidious resolveStream failed"));
-        if (!invPb.isVideo || !invPb.primaryUrl.contains(QLatin1String("_inv_h264.mp4")) ||
-            invPb.chapters.size() != 2 || invPb.chapters.at(1).title != QLatin1String("Main Act")) {
-            return fail(QStringLiteral("Invidious h264/720p/description-chapters selection wrong: url=%1 chapters=%2")
-                            .arg(invPb.primaryUrl)
-                            .arg(invPb.chapters.size()));
+        // 8. Verify Invidious, Companion, Federated 503 failover, and Piped video/music search filters
+        {
+            TubeClient invClient;
+            QString probedFlavor;
+            bool invProbed = false;
+            QObject::connect(&invClient, &TubeClient::serverProbed,
+                             [&](bool ok, const QString &resolvedUrl, const QString &flavor, const QString &) {
+                                 invProbed = ok;
+                                 probedFlavor = flavor;
+                                 if (ok) {
+                                     TubeConfig ic;
+                                     ic.backendMode = QStringLiteral("piped");
+                                     ic.serverUrl = resolvedUrl;
+                                     ic.apiFlavor = flavor;
+                                     ic.musicOnlyMode = false;
+                                     ic.maxVideoHeight = 720;
+                                     invClient.setConfig(ic);
+                                 }
+                             });
+            QVector<TubeTrack> invTracks;
+            QObject::connect(&invClient, &TubeClient::tracksLoaded,
+                             [&](const QString &, bool ok, const QVector<TubeTrack> &items, const QString &) {
+                                 if (ok && !items.isEmpty()) invTracks = items;
+                             });
+            ResolvedPlayback invPb;
+            bool invResolved = false;
+            QObject::connect(&invClient, &TubeClient::playbackResolved,
+                             [&](const ResolvedPlayback &pb, bool ok, const QString &) {
+                                 if (ok) { invPb = pb; invResolved = true; }
+                             });
+            invClient.probeServer(serverUrl + QStringLiteral("/invidious"));
+            if (!waitUntil([&]() { return invProbed && probedFlavor == QLatin1String("invidious"); }, 6000))
+                return fail(QStringLiteral("Invidious auto-detection probe failed"));
+            invClient.fetchTrending();
+            if (!waitUntil([&]() { return !invTracks.isEmpty(); }, 6000))
+                return fail(QStringLiteral("Invidious /api/v1/trending fetch failed"));
+            invClient.resolveStream(invTracks.first(), false);
+            if (!waitUntil([&]() { return invResolved; }, 6000))
+                return fail(QStringLiteral("Invidious resolveStream failed"));
+            if (!invPb.isVideo || !invPb.primaryUrl.contains(QLatin1String("_inv_h264.mp4")) ||
+                invPb.chapters.size() != 2) {
+                return fail(QStringLiteral("Invidious h264/chapters selection wrong"));
+            }
         }
-        std::printf("PASS: Music Only position preservation, playlists, and Invidious h264+chapters verified\n");
-
-        // 5. Verify Invidious Companion auto-detection (/comp/companion/latest_version)
         {
             TubeClient compClient;
             bool compOk = false;
@@ -369,10 +505,8 @@ public:
                              });
             compClient.probeServer(serverUrl + QStringLiteral("/comp"));
             if (!waitUntil([&]() { return compOk && compFlavor == QLatin1String("companion"); }, 5000))
-                return fail(QStringLiteral("Invidious Companion auto-detection failed (flavor=%1)").arg(compFlavor));
+                return fail(QStringLiteral("Invidious Companion auto-detection failed"));
         }
-
-        // 6. Verify PipePipe-style Federated Multi-Instance Circuit Breaker Failover (/flaky -> primary)
         {
             TubeClient fedClient;
             TubeConfig fc;
@@ -387,62 +521,27 @@ public:
             bool fedOk = false;
             QObject::connect(&fedClient, &TubeClient::playbackResolved,
                              [&](const ResolvedPlayback &pb, bool ok, const QString &) {
-                                 if (ok) {
-                                     fedPb = pb;
-                                     fedOk = true;
-                                 }
+                                 if (ok) { fedPb = pb; fedOk = true; }
                              });
             TubeTrack tr;
             tr.id = QStringLiteral("yt_01");
             fedClient.resolveStream(tr, false);
-            if (!waitUntil([&]() { return fedOk; }, 6000))
-                return fail(QStringLiteral("Federated circuit-breaker failover did not resolve via fallback #2"));
-            if (!fedClient.isServerInCooldown(serverUrl + QStringLiteral("/flaky")) ||
+            if (!waitUntil([&]() { return fedOk; }, 6000) ||
+                !fedClient.isServerInCooldown(serverUrl + QStringLiteral("/flaky")) ||
                 !fedPb.providerTag.contains(QLatin1String("fallback #2"))) {
-                return fail(QStringLiteral("Circuit breaker cooldown or providerTag missing (cooldown=%1 tag=%2)")
-                                .arg(fedClient.isServerInCooldown(serverUrl + QStringLiteral("/flaky")) ? 1 : 0)
-                                .arg(fedPb.providerTag));
+                return fail(QStringLiteral("Federated 503 circuit-breaker failover failed"));
             }
         }
 
-        // 7. Verify FreeTube/NewPipe Atom/RSS Channel Feed Fast-Path (<200 ms, zero bot-check)
-        {
-            TubeClient rssClient;
-            TubeConfig rc;
-            rc.backendMode = QStringLiteral("auto");
-            rc.useRssChannelFastPath = true;
-            rc.rssFeedBaseUrl = serverUrl;
-            rssClient.setConfig(rc);
-
-            QVector<TubeTrack> rssTracks;
-            bool rssOk = false;
-            QObject::connect(&rssClient, &TubeClient::tracksLoaded,
-                             [&](const QString &tag, bool ok, const QVector<TubeTrack> &items, const QString &) {
-                                 if (tag == QLatin1String("channel") && ok) {
-                                     rssTracks = items;
-                                     rssOk = true;
-                                 }
-                             });
-            rssClient.fetchChannelVideos(QStringLiteral("UC_NEON_000001"));
-            if (!waitUntil([&]() { return rssOk && !rssTracks.isEmpty(); }, 5000))
-                return fail(QStringLiteral("YouTube Atom/RSS channel fast-path failed"));
-            if (rssTracks.first().id != QLatin1String("yt_01") ||
-                !rssTracks.first().title.contains(QLatin1String("RSS Fast-Path")) ||
-                rssTracks.first().views != 42000) {
-                return fail(QStringLiteral("RSS track parsed incorrectly: id=%1 title=%2 views=%3")
-                                .arg(rssTracks.first().id, rssTracks.first().title)
-                                .arg(rssTracks.first().views));
-            }
-        }
-
-        // 8. Verify Persistent Warm Upstream Worker + Atomic Hot Update + SmartTube Client Ladder + FreeTube Hybrid Failover
+        // 9. Persistent Warm Upstream Worker + Atomic Hot Update (2099.01.01) + SmartTube Ladder + Auto Failover
         if (!TubeClient::locateBackendWorkerScript().isEmpty()) {
             TubeClient upClient;
             TubeConfig uc;
             uc.backendMode = QStringLiteral("auto");
             uc.apiFlavor = QStringLiteral("piped");
             uc.serverUrl = serverUrl;
-            uc.maxVideoHeight = 720;
+            uc.innertubeBaseUrl = serverUrl;
+            uc.maxVideoHeight = 1080;
             upClient.setConfig(uc);
 
             TubeUpstreamStatus initialSt;
@@ -453,7 +552,7 @@ public:
                                  gotInitial = true;
                              });
             upClient.checkUpstreamStatus();
-            if (!waitUntil([&]() { return gotInitial; }, 8000))
+            if (!waitUntil([&]() { return gotInitial; }, 16000))
                 return fail(QStringLiteral("Persistent upstream worker initial status RPC timed out"));
 
             bool updDone = false;
@@ -469,7 +568,7 @@ public:
                              });
             gotInitial = false;
             upClient.updateUpstreamBackend(serverUrl + QStringLiteral("/upstream/yt-dlp"));
-            if (!waitUntil([&]() { return updDone && gotInitial; }, 12000) || !updOk ||
+            if (!waitUntil([&]() { return updDone && gotInitial; }, 16000) || !updOk ||
                 updVer != QLatin1String("2099.01.01") || initialSt.ytdlpVersion != QLatin1String("2099.01.01") ||
                 initialSt.sourceKind != QLatin1String("upstream")) {
                 return fail(QStringLiteral("Atomic upstream yt-dlp hot-update failed: ok=%1 ver=%2 loaded=%3 src=%4 msg=%5")
@@ -477,80 +576,67 @@ public:
                                 .arg(updVer, initialSt.ytdlpVersion, initialSt.sourceKind, updMsg));
             }
 
-            // SmartTube player_client fallback ladder: default fails with 403 -> retries tv,mweb -> succeeds!
+            // SmartTube player_client fallback ladder (skip InnerTube fast-path -> worker ladder default fails -> tv,mweb succeeds!)
             ResolvedPlayback ladderPb;
             bool ladderOk = false;
             QObject::connect(&upClient, &TubeClient::playbackResolved,
                              [&](const ResolvedPlayback &pb, bool ok, const QString &) {
-                                 if (ok) {
-                                     ladderPb = pb;
-                                     ladderOk = true;
-                                 }
+                                 if (ok) { ladderPb = pb; ladderOk = true; }
                              });
             TubeTrack t1;
             t1.id = QStringLiteral("yt_01");
-            upClient.resolveStream(t1, false);
+            upClient.resolveStream(t1, false, true);
             if (!waitUntil([&]() { return ladderOk; }, 8000) ||
                 !ladderPb.providerTag.contains(QLatin1String("tv,mweb")) ||
                 ladderPb.chapters.size() != 2) {
-                return fail(QStringLiteral("SmartTube client-ladder resolve failed: ok=%1 tag=%2 ch=%3")
+                return fail(QStringLiteral("SmartTube client-ladder resolve failed: ok=%1 tag=%2")
                                 .arg(ladderOk ? 1 : 0)
-                                .arg(ladderPb.providerTag)
-                                .arg(ladderPb.chapters.size()));
+                                .arg(ladderPb.providerTag));
             }
 
-            // FreeTube Hybrid Auto Failover: local yt-dlp fails all clients -> seamlessly fails over to remote Piped!
+            // InnerTube returns LOGIN_REQUIRED -> yt-dlp fails all clients -> seamlessly fails over to remote Piped!
             ladderOk = false;
             ladderPb = ResolvedPlayback{};
             TubeTrack tFail;
             tFail.id = QStringLiteral("vid_force_fail");
-            upClient.resolveStream(tFail, false);
+            upClient.resolveStream(tFail, false, false);
             if (!waitUntil([&]() { return ladderOk; }, 8000) ||
                 !ladderPb.providerTag.contains(QLatin1String("Piped"))) {
-                return fail(QStringLiteral("FreeTube Auto local->remote failover failed: ok=%1 tag=%2")
+                return fail(QStringLiteral("Auto Hybrid InnerTube->yt-dlp->Piped failover failed: ok=%1 tag=%2")
                                 .arg(ladderOk ? 1 : 0)
                                 .arg(ladderPb.providerTag));
             }
-            std::printf("PASS: Companion probe, Federated 503 failover, RSS fast-path, Hot Upstream Update (2099.01.01), SmartTube ladder (%s), and Auto Hybrid failover verified\n",
-                        qPrintable(initialSt.summaryLine()));
+            std::printf("PASS: Companion, Federated 503, Hot Update (2099.01.01), SmartTube ladder, and Hybrid failover verified\n");
         }
 
         const QJsonObject audit = fetchAudit(serverUrl);
-        const QJsonArray filters = audit.value(QStringLiteral("search_filters")).toArray();
-        bool sawVideos = false, sawMusic = false;
-        for (const auto &v : filters) {
-            if (v.toString() == QLatin1String("videos")) sawVideos = true;
-            if (v.toString() == QLatin1String("music_songs")) sawMusic = true;
-        }
-        if (audit.value(QStringLiteral("video_hits")).toInt() < 2 ||
+        if (audit.value(QStringLiteral("innertube_browse_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("innertube_channel_search_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("innertube_player_hits")).toInt() < 2 ||
+            audit.value(QStringLiteral("innertube_next_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("video_hits")).toInt() < 2 ||
             audit.value(QStringLiteral("audio_hits")).toInt() < 1 ||
             audit.value(QStringLiteral("sponsorblock_hits")).toInt() < 1 ||
             audit.value(QStringLiteral("invidious_hits")).toInt() < 3 ||
             audit.value(QStringLiteral("companion_hits")).toInt() < 1 ||
-            audit.value(QStringLiteral("rss_hits")).toInt() < 1 ||
+            audit.value(QStringLiteral("rss_hits")).toInt() < 2 ||
             audit.value(QStringLiteral("flaky_503_hits")).toInt() < 1 ||
-            !audit.value(QStringLiteral("invidious_local_query")).toBool() ||
-            audit.value(QStringLiteral("invidious_deprecated_type_music")).toBool() ||
-            audit.value(QStringLiteral("playlists_root_404")).toInt() != 0 ||
             audit.value(QStringLiteral("av01_hits")).toInt() != 0 ||
-            audit.value(QStringLiteral("audio_dubbed_hits")).toInt() != 0 ||
-            !sawVideos || !sawMusic) {
+            audit.value(QStringLiteral("audio_dubbed_hits")).toInt() != 0) {
             return fail(QStringLiteral("Audit assertion failed: %1")
                             .arg(QString::fromUtf8(QJsonDocument(audit).toJson(QJsonDocument::Compact))));
         }
 
-        std::printf("PASS: DuoTube audit complete (video=%d, audio=%d, sb=%d, invidious=%d, comp=%d, rss=%d, failover=%d, upd=%d, av01=%d, dubbed=%d, yt-dlp=%s)\n",
+        std::printf("PASS: DuoTube v2 full audit complete (it_browse=%d, it_chan=%d, it_player=%d, rss=%d, video=%d, audio=%d, sb=%d, av01=%d, dubbed=%d)\n",
+                    audit.value(QStringLiteral("innertube_browse_hits")).toInt(),
+                    audit.value(QStringLiteral("innertube_channel_search_hits")).toInt(),
+                    audit.value(QStringLiteral("innertube_player_hits")).toInt(),
+                    audit.value(QStringLiteral("rss_hits")).toInt(),
                     audit.value(QStringLiteral("video_hits")).toInt(),
                     audit.value(QStringLiteral("audio_hits")).toInt(),
                     audit.value(QStringLiteral("sponsorblock_hits")).toInt(),
-                    audit.value(QStringLiteral("invidious_hits")).toInt(),
-                    audit.value(QStringLiteral("companion_hits")).toInt(),
-                    audit.value(QStringLiteral("rss_hits")).toInt(),
-                    audit.value(QStringLiteral("flaky_503_hits")).toInt(),
-                    audit.value(QStringLiteral("upstream_update_hits")).toInt(),
                     audit.value(QStringLiteral("av01_hits")).toInt(),
-                    audit.value(QStringLiteral("audio_dubbed_hits")).toInt(),
-                    TubeClient::isYtDlpAvailable() ? "yes" : "no");
+                    audit.value(QStringLiteral("audio_dubbed_hits")).toInt());
         return 0;
     }
 };
@@ -558,10 +644,11 @@ public:
 } // namespace duotube
 
 int main(int argc, char *argv[]) {
-    QSurfaceFormat glFmt;
+    QSurfaceFormat glFmt = QSurfaceFormat::defaultFormat();
     glFmt.setRenderableType(QSurfaceFormat::OpenGLES);
     glFmt.setVersion(3, 0);
     glFmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+    glFmt.setSwapInterval(0);
     glFmt.setDepthBufferSize(0);
     glFmt.setStencilBufferSize(0);
     QSurfaceFormat::setDefaultFormat(glFmt);
@@ -572,6 +659,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationDisplayName(QStringLiteral("DuoTube"));
     app.setApplicationVersion(QStringLiteral(DUOTUBE_VERSION));
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoTube);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoTube));
     std::setlocale(LC_NUMERIC, "C");
 

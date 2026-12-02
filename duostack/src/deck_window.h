@@ -397,7 +397,7 @@ private:
     QPushButton *m_muteBtn = nullptr;
     QVector<QPair<double, QPushButton *>> m_speedBtns;
     QVector<QPair<QString, QPushButton *>> m_aspectBtns;
-    QPushButton *m_playAmoledBtn = nullptr;
+    QPushButton *m_playSoftDarkBtn = nullptr;
     QPushButton *m_playMidnightBtn = nullptr;
     QComboBox *m_liveHwdecCombo = nullptr;
     QComboBox *m_liveQualityCombo = nullptr;

@@ -12,7 +12,7 @@ struct AbsConfig {
     QString userId;
     QString username;
     QString deviceId;
-    QString themeMode = QStringLiteral("amoled");
+    QString themeMode = QStringLiteral("midnight");
     double defaultSpeed = 1.0;
     int defaultVolume = 100;
     int skipBackSec = 15;

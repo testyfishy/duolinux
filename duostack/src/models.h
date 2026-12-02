@@ -13,7 +13,7 @@ struct AppConfig {
     QString userName;
     QString deviceId;
     QString hwdecMode = QStringLiteral("auto-safe");
-    QString themeMode = QStringLiteral("amoled");
+    QString themeMode = QStringLiteral("midnight");
     QString libraryViewMode = QStringLiteral("compact"); // cards | compact | list
     QString musicSubTab = QStringLiteral("library"); // library | albums | playlists
     bool backgroundMusicLidClosed = true;

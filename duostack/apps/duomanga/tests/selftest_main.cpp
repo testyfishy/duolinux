@@ -170,8 +170,9 @@ public:
                    stageWin.width() >= 1100 && deckWin.width() >= 760;
         }, 4000);
         check("Windows placed & sized on DSI-1 (top >=1100w) and DP-1 (bottom >=760w)", stagePlaced);
-        check("Default AMOLED Black theme active",
-              duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Amoled);
+        check("Default Midnight Slate theme active (no AMOLED)",
+              duoshared::parseThemeMode(deckWin.m_cfg.themeMode) == duoshared::ThemeMode::Midnight &&
+              duoshared::parseThemeMode(QStringLiteral("amoled")) == duoshared::ThemeMode::Midnight);
 
         // 0. Zero Cold-Launch Login Flash + Direct-to-Library startup + autoDimDeck OFF by default!
         const bool startedOnMain = (deckWin.m_rootStack->currentIndex() == 1);
@@ -1030,7 +1031,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("duomanga-selftest"));
     app.setApplicationVersion(QStringLiteral(DUOMANGA_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoManga);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoManga));
 
     std::setlocale(LC_NUMERIC, "C");

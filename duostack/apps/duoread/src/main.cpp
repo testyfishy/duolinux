@@ -843,7 +843,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("duoread"));
     app.setApplicationDisplayName(QStringLiteral("DuoRead"));
     app.setApplicationVersion(QStringLiteral(DUOREAD_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoRead);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoRead));
 
     std::setlocale(LC_NUMERIC, "C");

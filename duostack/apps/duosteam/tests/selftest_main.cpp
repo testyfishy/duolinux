@@ -1123,7 +1123,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("duosteam"));
     app.setApplicationDisplayName(QStringLiteral("DuoSteam"));
     app.setApplicationVersion(QStringLiteral(DUOSTEAM_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, QColor(QStringLiteral("#2563EB")));
     app.setWindowIcon(duoshared::createDualScreenAppIcon(
         QColor(QStringLiteral("#1B2838")),
         QColor(QStringLiteral("#66C0F4")),

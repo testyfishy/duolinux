@@ -290,9 +290,17 @@ bool DuoPaths::migrateLegacyDir(const QString &legacyPath, const QString &target
 
 QString DuoPaths::globalThemeMode(const QString &fallback) {
     const QString t = readGlobalJson().value(QStringLiteral("themeMode")).toString().trimmed().toLower();
-    if (t == QLatin1String("amoled") || t == QLatin1String("midnight"))
-        return t;
-    return fallback;
+    if (t == QLatin1String("soft_dark") || t == QLatin1String("softdark") ||
+        t == QLatin1String("soft") || t == QLatin1String("antighost"))
+        return QStringLiteral("soft_dark");
+    if (t == QLatin1String("midnight") || t == QLatin1String("amoled") ||
+        t == QLatin1String("pure_black") || t == QLatin1String("amoled_black") ||
+        t == QLatin1String("black"))
+        return QStringLiteral("midnight");
+    const QString fb = fallback.trimmed().toLower();
+    if (fb == QLatin1String("soft_dark") || fb == QLatin1String("softdark"))
+        return QStringLiteral("soft_dark");
+    return QStringLiteral("midnight");
 }
 
 bool DuoPaths::globalMirrorOskToTop(bool fallback) {

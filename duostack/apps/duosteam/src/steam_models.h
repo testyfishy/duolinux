@@ -738,7 +738,7 @@ struct DownloadQueueItem {
 using DepotDownloadItem = DownloadQueueItem;
 
 struct DuoSteamConfig {
-    QString themeMode = QStringLiteral("amoled");
+    QString themeMode = QStringLiteral("midnight");
     QString runnerScriptPath = QStringLiteral("/usr/local/bin/duosteam-run");
     QString depotDownloaderCmd;
     QString steamApiBaseUrl = QStringLiteral("https://api.steampowered.com");
@@ -757,8 +757,8 @@ struct DuoSteamConfig {
     bool prewarmWineserver = true;
     GameLaunchConfig globalDefaultLaunch;
 
-    bool darkTheme() const { return themeMode.compare(QLatin1String("midnight"), Qt::CaseInsensitive) != 0; }
-    void setDarkTheme(bool amoled) { themeMode = amoled ? QStringLiteral("amoled") : QStringLiteral("midnight"); }
+    bool darkTheme() const { return themeMode.compare(QLatin1String("soft_dark"), Qt::CaseInsensitive) != 0; }
+    void setDarkTheme(bool midnight) { themeMode = midnight ? QStringLiteral("midnight") : QStringLiteral("soft_dark"); }
     bool autoSleepEnabled() const { return autoSleepDarkTrackpad; }
 
     QString activeInstallRoot() const {
@@ -792,8 +792,12 @@ struct DuoSteamConfig {
 
     static DuoSteamConfig fromJson(const QJsonObject &o) {
         DuoSteamConfig c;
-        if (o.contains(QStringLiteral("themeMode")))
-            c.themeMode = o.value(QStringLiteral("themeMode")).toString(QStringLiteral("amoled"));
+        if (o.contains(QStringLiteral("themeMode"))) {
+            const QString raw = o.value(QStringLiteral("themeMode")).toString(QStringLiteral("midnight")).trimmed().toLower();
+            c.themeMode = (raw == QLatin1String("soft_dark") || raw == QLatin1String("softdark"))
+                              ? QStringLiteral("soft_dark")
+                              : QStringLiteral("midnight");
+        }
         if (o.contains(QStringLiteral("runnerScriptPath")))
             c.runnerScriptPath = o.value(QStringLiteral("runnerScriptPath")).toString(QStringLiteral("/usr/local/bin/duosteam-run"));
         c.depotDownloaderCmd = o.value(QStringLiteral("depotDownloaderCmd")).toString();

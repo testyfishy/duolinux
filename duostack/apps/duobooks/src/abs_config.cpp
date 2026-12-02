@@ -1,5 +1,6 @@
 #include "abs_config.h"
 #include "duo_paths.h"
+#include "duo_theme.h"
 
 #include <QDir>
 #include <QFile>
@@ -63,8 +64,8 @@ AbsConfig AbsConfigStore::load() {
             cfg.username = obj.value(QStringLiteral("username")).toString().trimmed();
             cfg.deviceId = obj.value(QStringLiteral("deviceId")).toString().trimmed();
             const QString tm = obj.value(QStringLiteral("themeMode")).toString().trimmed();
-            if (tm == QLatin1String("amoled") || tm == QLatin1String("midnight"))
-                cfg.themeMode = tm;
+            if (!tm.isEmpty())
+                cfg.themeMode = duoshared::themeModeKey(duoshared::parseThemeMode(tm));
             cfg.defaultSpeed = std::clamp(obj.value(QStringLiteral("defaultSpeed")).toDouble(1.0), 0.5, 3.0);
             cfg.defaultVolume = std::clamp(obj.value(QStringLiteral("defaultVolume")).toInt(100), 0, 100);
             cfg.skipBackSec = std::clamp(obj.value(QStringLiteral("skipBackSec")).toInt(15), 5, 60);

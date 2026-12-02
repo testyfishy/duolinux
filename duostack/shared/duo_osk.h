@@ -104,7 +104,7 @@ private:
     QPointer<QWidget> m_dockedWidget;
 };
 
-// Clean AMOLED Black backdrop shown on DP-1 behind duo-kbd while the Deck is docked on DSI-1.
+// Clean Midnight Slate backdrop shown on DP-1 behind duo-kbd while the Deck is docked on DSI-1.
 class DuoOskDeckPlaceholder : public QWidget {
     Q_OBJECT
 public:

@@ -202,8 +202,10 @@ QString seriesCoverCacheKey(const KavitaSeries &s) {
 
 QColor canvasBackgroundColor(const QString &canvasTheme) {
     const QString k = canvasTheme.trimmed().toLower();
-    if (k == QLatin1String("black") || k == QLatin1String("amoled"))
-        return QColor(0, 0, 0);
+    if (k == QLatin1String("midnight") || k == QLatin1String("black") ||
+        k == QLatin1String("amoled") || k == QLatin1String("pure_black") ||
+        k == QLatin1String("amoled_black"))
+        return QColor(15, 23, 42);
     if (k == QLatin1String("paper") || k == QLatin1String("white"))
         return QColor(250, 249, 246);
     return QColor(24, 28, 36);
@@ -2526,10 +2528,7 @@ QWidget *MangaDeckWindow::createLoginPage() {
     m_loginThemeBtn = new QPushButton(duoshared::themeModeDisplayName(duoshared::parseThemeMode(m_cfg.themeMode)), page);
     m_loginThemeBtn->setMinimumWidth(132);
     connect(m_loginThemeBtn, &QPushButton::clicked, this, [this]() {
-        const auto next = (duoshared::parseThemeMode(m_cfg.themeMode) == duoshared::ThemeMode::Amoled)
-                              ? duoshared::ThemeMode::Midnight
-                              : duoshared::ThemeMode::Amoled;
-        setThemeMode(next, true);
+        setThemeMode(duoshared::toggleThemeMode(duoshared::parseThemeMode(m_cfg.themeMode)), true);
     });
 
     topRow->addWidget(iconLbl);
@@ -2651,7 +2650,7 @@ QWidget *MangaDeckWindow::createMainPage() {
     connect(m_headerBar, &duoshared::DuoHeaderBar::tabSelected, this, &MangaDeckWindow::switchTab);
     connect(m_headerBar, &duoshared::DuoHeaderBar::themeToggleClicked, this, [this]() {
         const auto cur = duoshared::parseThemeMode(m_cfg.themeMode);
-        const auto next = (cur == duoshared::ThemeMode::Amoled) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
+        const auto next = duoshared::toggleThemeMode(cur);
         setThemeMode(next, true);
     });
     connect(m_headerBar, &duoshared::DuoHeaderBar::quitClicked, this, &MangaDeckWindow::quitRequested);
@@ -3038,7 +3037,7 @@ QWidget *MangaDeckWindow::createReaderTab() {
         auto *bgRow = new QHBoxLayout();
         bgRow->setSpacing(6);
         m_canvasSoftDarkBtn = new QPushButton(QStringLiteral("Soft Dark"), card);
-        m_canvasBlackBtn = new QPushButton(QStringLiteral("Pure Black"), card);
+        m_canvasMidnightBtn = new QPushButton(QStringLiteral("Midnight"), card);
         m_canvasPaperBtn = new QPushButton(QStringLiteral("Paper"), card);
         auto setCanvas = [this](const QString &key) {
             m_cfg.canvasTheme = key;
@@ -3047,13 +3046,13 @@ QWidget *MangaDeckWindow::createReaderTab() {
             scheduleConfigSave(true);
             syncReaderControlState();
         };
-        for (QPushButton *b : {m_canvasSoftDarkBtn, m_canvasBlackBtn, m_canvasPaperBtn}) {
+        for (QPushButton *b : {m_canvasSoftDarkBtn, m_canvasMidnightBtn, m_canvasPaperBtn}) {
             b->setCheckable(true);
             b->setMinimumHeight(40);
             bgRow->addWidget(b, 1);
         }
         connect(m_canvasSoftDarkBtn, &QPushButton::clicked, this, [setCanvas]() { setCanvas(QStringLiteral("softdark")); });
-        connect(m_canvasBlackBtn, &QPushButton::clicked, this, [setCanvas]() { setCanvas(QStringLiteral("black")); });
+        connect(m_canvasMidnightBtn, &QPushButton::clicked, this, [setCanvas]() { setCanvas(QStringLiteral("midnight")); });
         connect(m_canvasPaperBtn, &QPushButton::clicked, this, [setCanvas]() { setCanvas(QStringLiteral("paper")); });
         g->addWidget(new QLabel(QStringLiteral("Background"), card), 1, 0);
         g->addLayout(bgRow, 1, 1, 1, 2);
@@ -5131,7 +5130,7 @@ QWidget *MangaDeckWindow::createReadingSettingsPage(QWidget *parent) {
 
     m_settingsCanvasThemeCombo = new QComboBox(card);
     m_settingsCanvasThemeCombo->addItem(QStringLiteral("Soft Dark"), QStringLiteral("softdark"));
-    m_settingsCanvasThemeCombo->addItem(QStringLiteral("Pure Black"), QStringLiteral("black"));
+    m_settingsCanvasThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
     m_settingsCanvasThemeCombo->addItem(QStringLiteral("Paper"), QStringLiteral("paper"));
     constrainComboBox(m_settingsCanvasThemeCombo, 10);
     connect(m_settingsCanvasThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
@@ -5156,8 +5155,8 @@ QWidget *MangaDeckWindow::createReadingSettingsPage(QWidget *parent) {
     });
 
     m_settingsThemeCombo = new QComboBox(card);
-    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
     m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Soft Dark"), QStringLiteral("soft_dark"));
     constrainComboBox(m_settingsThemeCombo, 10);
     connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingUi) return;
@@ -7901,9 +7900,15 @@ void MangaDeckWindow::syncReaderControlState() {
     if (m_dirLtrBtn) m_dirLtrBtn->setChecked(rd == ReadingDirection::Ltr);
     if (m_zoomLabel) m_zoomLabel->setText(QStringLiteral("%1%").arg(m_cfg.zoomPercent));
 
-    const QString bg = m_cfg.canvasTheme.trimmed().toLower();
-    if (m_canvasSoftDarkBtn) m_canvasSoftDarkBtn->setChecked(bg != QLatin1String("black") && bg != QLatin1String("paper"));
-    if (m_canvasBlackBtn) m_canvasBlackBtn->setChecked(bg == QLatin1String("black"));
+    const QString bgRaw = m_cfg.canvasTheme.trimmed().toLower();
+    const QString bg = (bgRaw == QLatin1String("paper") || bgRaw == QLatin1String("white"))
+                           ? QStringLiteral("paper")
+                           : ((bgRaw == QLatin1String("midnight") || bgRaw == QLatin1String("black") ||
+                               bgRaw == QLatin1String("amoled") || bgRaw == QLatin1String("pure_black"))
+                                  ? QStringLiteral("midnight")
+                                  : QStringLiteral("softdark"));
+    if (m_canvasSoftDarkBtn) m_canvasSoftDarkBtn->setChecked(bg == QLatin1String("softdark"));
+    if (m_canvasMidnightBtn) m_canvasMidnightBtn->setChecked(bg == QLatin1String("midnight"));
     if (m_canvasPaperBtn) m_canvasPaperBtn->setChecked(bg == QLatin1String("paper"));
 
     if (m_autoCropBtn) m_autoCropBtn->setChecked(m_cfg.autoCropMargins);

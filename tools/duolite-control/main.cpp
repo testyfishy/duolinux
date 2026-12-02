@@ -30,9 +30,12 @@
 #include <QMainWindow>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPair>
 #include <QPointer>
 #include <QProcess>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -48,6 +51,7 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QStyleFactory>
+#include <QStyleOption>
 #include <QStyleOptionSlider>
 #include <QTableWidget>
 #include <QTimer>
@@ -683,6 +687,91 @@ QScrollArea *wrapScroll(QWidget *content) {
 
 }  // namespace
 
+class DuoCheckBoxStyle final : public QProxyStyle {
+public:
+    explicit DuoCheckBoxStyle(const QColor &accent = QColor(56, 189, 248), QStyle *baseStyle = nullptr)
+        : QProxyStyle(baseStyle), m_accent(accent.isValid() ? accent : QColor(56, 189, 248)) {}
+
+    int pixelMetric(PixelMetric metric,
+                    const QStyleOption *option = nullptr,
+                    const QWidget *widget = nullptr) const override {
+        if (metric == QStyle::PM_IndicatorWidth || metric == QStyle::PM_IndicatorHeight)
+            return 26;
+        if (metric == QStyle::PM_CheckBoxLabelSpacing)
+            return 10;
+        return QProxyStyle::pixelMetric(metric, option, widget);
+    }
+
+    void drawPrimitive(PrimitiveElement element,
+                       const QStyleOption *option,
+                       QPainter *painter,
+                       const QWidget *widget = nullptr) const override {
+        if (element != QStyle::PE_IndicatorCheckBox || !option || !painter) {
+            QProxyStyle::drawPrimitive(element, option, painter, widget);
+            return;
+        }
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+
+        const bool checked = (option->state & QStyle::State_On);
+        const bool tristate = (option->state & QStyle::State_NoChange);
+        const bool enabled = (option->state & QStyle::State_Enabled);
+        const bool hovered = (option->state & QStyle::State_MouseOver);
+        const bool pressed = (option->state & QStyle::State_Sunken);
+
+        if (!enabled)
+            painter->setOpacity(0.45);
+
+        const int side = std::max(16, std::min(option->rect.width(), option->rect.height()));
+        const int bx = option->rect.x() + (option->rect.width() - side) / 2;
+        const int by = option->rect.y() + (option->rect.height() - side) / 2;
+        const QRectF boxF(bx + 0.75, by + 0.75, side - 1.5, side - 1.5);
+
+        if (checked || tristate) {
+            const QColor baseFill = (m_accent.lightnessF() > 0.62) ? m_accent.darker(118) : m_accent;
+            const QColor fill = pressed ? baseFill.darker(116)
+                                        : (hovered ? baseFill.lighter(110) : baseFill);
+            painter->setBrush(fill);
+            painter->setPen(QPen(m_accent.lighter(122), 1.5));
+            painter->drawRoundedRect(boxF, 6.0, 6.0);
+
+            QPainterPath path;
+            if (checked) {
+                path.moveTo(bx + side * 0.22, by + side * 0.52);
+                path.lineTo(bx + side * 0.42, by + side * 0.73);
+                path.lineTo(bx + side * 0.78, by + side * 0.29);
+            } else {
+                path.moveTo(bx + side * 0.25, by + side * 0.50);
+                path.lineTo(bx + side * 0.75, by + side * 0.50);
+            }
+            painter->setPen(QPen(QColor(255, 255, 255), std::max(2.6, side * 0.115),
+                                 Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(path);
+        } else {
+            const QColor fill = hovered ? QColor(QStringLiteral("#26354B")) : QColor(QStringLiteral("#1E293B"));
+            painter->setBrush(fill);
+            painter->setPen(QPen(QColor(QStringLiteral("#475569")), 1.5));
+            painter->drawRoundedRect(boxF, 6.0, 6.0);
+
+            QPainterPath xPath;
+            xPath.moveTo(bx + side * 0.28, by + side * 0.28);
+            xPath.lineTo(bx + side * 0.72, by + side * 0.72);
+            xPath.moveTo(bx + side * 0.72, by + side * 0.28);
+            xPath.lineTo(bx + side * 0.28, by + side * 0.72);
+            painter->setPen(QPen(QColor(QStringLiteral("#EF4444")), std::max(2.5, side * 0.11),
+                                 Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(xPath);
+        }
+
+        painter->restore();
+    }
+
+private:
+    QColor m_accent;
+};
+
 class MainWindow final : public QMainWindow {
     Q_OBJECT
 
@@ -691,8 +780,8 @@ public:
         setWindowTitle(QStringLiteral("DuoLite Control"));
         resize(780, 520);
 
-        m_amoledMode = readTrimmed(duoUserConfigDir() + QStringLiteral("/theme"), QStringLiteral("amoled"))
-                           .compare(QStringLiteral("midnight"), Qt::CaseInsensitive) != 0;
+        const QString savedTheme = readTrimmed(duoUserConfigDir() + QStringLiteral("/theme"), QStringLiteral("midnight")).toLower();
+        m_softDarkMode = (savedTheme == QLatin1String("soft_dark") || savedTheme == QLatin1String("softdark"));
 
         auto *central = new QWidget(this);
         setCentralWidget(central);
@@ -700,7 +789,7 @@ public:
         root->setContentsMargins(10, 8, 10, 8);
         root->setSpacing(8);
 
-        // Top bar with title + AMOLED/Midnight toggle
+        // Top bar with title + Midnight Slate / Soft Dark toggle
         auto *topBar = new QHBoxLayout();
         auto *titleLbl = new QLabel(QStringLiteral("DuoLite Control"));
         QFont tf = titleLbl->font();
@@ -709,7 +798,7 @@ public:
         titleLbl->setFont(tf);
         m_themeBtn = new QPushButton();
         m_themeBtn->setMinimumHeight(42);
-        m_themeBtn->setToolTip(QStringLiteral("Switch between AMOLED Black and Midnight Slate"));
+        m_themeBtn->setToolTip(QStringLiteral("Switch between Midnight Slate and Soft Dark"));
         connect(m_themeBtn, &QPushButton::clicked, this, &MainWindow::onToggleTheme);
         topBar->addWidget(titleLbl);
         topBar->addStretch(1);
@@ -771,15 +860,15 @@ public:
 
 private slots:
     void onToggleTheme() {
-        m_amoledMode = !m_amoledMode;
-        const QString modeStr = m_amoledMode ? QStringLiteral("amoled") : QStringLiteral("midnight");
+        m_softDarkMode = !m_softDarkMode;
+        const QString modeStr = m_softDarkMode ? QStringLiteral("soft_dark") : QStringLiteral("midnight");
         writeTextFile(duoUserConfigDir() + QStringLiteral("/theme"), modeStr + QLatin1Char('\n'));
         QJsonObject g = readJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"));
         g.insert(QStringLiteral("themeMode"), modeStr);
         writeJsonObjFile(duoStackConfigRoot() + QStringLiteral("/global.json"), g);
         applyTheme();
-        setStatus(m_amoledMode ? QStringLiteral("Theme set to AMOLED Black.")
-                               : QStringLiteral("Theme set to Midnight Slate."));
+        setStatus(m_softDarkMode ? QStringLiteral("Theme set to Soft Dark.")
+                                 : QStringLiteral("Theme set to Midnight Slate."));
     }
 
     void onTabChanged(int idx) {
@@ -818,54 +907,54 @@ private slots:
 
 private:
     void applyTheme() {
-        m_themeBtn->setText(m_amoledMode ? QStringLiteral("AMOLED Black") : QStringLiteral("Midnight Slate"));
-        const QString canvas = m_amoledMode ? QStringLiteral("#000000") : QStringLiteral("#0D1117");
-        const QString card = m_amoledMode ? QStringLiteral("#08080C") : QStringLiteral("#121823");
-        const QString btnBg = m_amoledMode ? QStringLiteral("#111118") : QStringLiteral("#1A2332");
-        const QString btnHov = m_amoledMode ? QStringLiteral("#1B1B26") : QStringLiteral("#222E42");
-        const QString border = m_amoledMode ? QStringLiteral("#232332") : QStringLiteral("#2A364B");
-        const QString desc = m_amoledMode ? QStringLiteral("#8B95A7") : QStringLiteral("#94A3B8");
-        const QString groove = m_amoledMode ? QStringLiteral("#16161F") : QStringLiteral("#1E293B");
-        const QString handle = m_amoledMode ? QStringLiteral("#2B2B3D") : QStringLiteral("#334155");
+        m_themeBtn->setText(m_softDarkMode ? QStringLiteral("Soft Dark") : QStringLiteral("Midnight Slate"));
+        const QString canvas = m_softDarkMode ? QStringLiteral("#161922") : QStringLiteral("#0F172A");
+        const QString card = m_softDarkMode ? QStringLiteral("#232836") : QStringLiteral("#1E293B");
+        const QString btnBg = m_softDarkMode ? QStringLiteral("#262C3B") : QStringLiteral("#1E293B");
+        const QString btnHov = m_softDarkMode ? QStringLiteral("#30374A") : QStringLiteral("#273449");
+        const QString border = m_softDarkMode ? QStringLiteral("#3B4254") : QStringLiteral("#334155");
+        const QString desc = m_softDarkMode ? QStringLiteral("#A1ABB9") : QStringLiteral("#94A3B8");
+        const QString groove = m_softDarkMode ? QStringLiteral("#2D3344") : QStringLiteral("#243247");
+        const QString sbTrack = m_softDarkMode ? QStringLiteral("#202533") : QStringLiteral("#182234");
 
         qApp->setStyleSheet(QStringLiteral(
-            "QMainWindow, QDialog, QScrollArea, QStackedWidget, QWidget#ScrollContent { background-color: %1; color: #DCE3EE; }\n"
+            "QMainWindow, QDialog, QScrollArea, QStackedWidget, QWidget#ScrollContent { background-color: %1; color: #F1F5F9; }\n"
             "QScrollArea > QWidget > QWidget { background-color: %1; }\n"
-            "QWidget { color: #DCE3EE; font-size: 14px; }\n"
+            "QWidget { color: #F1F5F9; font-size: 14px; }\n"
             "QLabel { background-color: transparent; }\n"
             "QListWidget, QTableWidget { background-color: %2; border: 1px solid %5; border-radius: 10px; outline: none; }\n"
             "QListWidget::item { padding: 8px 10px; min-height: 32px; border-radius: 8px; }\n"
             "QListWidget::item:selected { background-color: #075985; color: #FFFFFF; border: 1px solid #38BDF8; }\n"
             "QTableWidget::item { padding: 8px 10px; }\n"
             "QTableWidget::item:selected { background-color: #075985; color: #FFFFFF; }\n"
-            "QHeaderView::section { background-color: %3; color: #DCE3EE; padding: 8px; border: 0; border-bottom: 1px solid %5; font-weight: 700; }\n"
-            "QPushButton { background-color: %3; border: 1px solid %5; border-radius: 10px; min-height: 42px; padding: 5px 12px; font-weight: 600; color: #DCE3EE; }\n"
+            "QHeaderView::section { background-color: %3; color: #F1F5F9; padding: 8px; border: 0; border-bottom: 1px solid %5; font-weight: 700; }\n"
+            "QPushButton { background-color: %3; border: 1px solid %5; border-radius: 10px; min-height: 42px; padding: 5px 12px; font-weight: 600; color: #F1F5F9; }\n"
             "QPushButton:hover { background-color: %4; }\n"
             "QPushButton[duoActive=\"true\"] { background-color: #075985; color: #FFFFFF; border: 2px solid #38BDF8; font-weight: 700; }\n"
             "QPushButton[duoActive=\"true\"]:hover { background-color: #0369A1; }\n"
-            "QComboBox, QSpinBox, QLineEdit { background-color: %2; border: 1px solid %5; border-radius: 10px; min-height: 40px; padding: 4px 10px; color: #DCE3EE; combobox-popup: 0; }\n"
+            "QComboBox, QSpinBox, QLineEdit { background-color: %2; border: 1px solid %5; border-radius: 10px; min-height: 40px; padding: 4px 10px; color: #F1F5F9; combobox-popup: 0; }\n"
             "QLineEdit:focus { border: 1px solid #38BDF8; }\n"
-            "QComboBox QAbstractItemView { background-color: %2; border: 1px solid #38BDF8; color: #DCE3EE; selection-background-color: #075985; }\n"
+            "QComboBox QAbstractItemView { background-color: %2; border: 1px solid #38BDF8; color: #F1F5F9; selection-background-color: #075985; }\n"
             "QComboBox QAbstractItemView::item { min-height: 44px; padding: 8px 12px; }\n"
             "QCheckBox, QRadioButton { spacing: 10px; min-height: 38px; }\n"
-            "QCheckBox::indicator { width: 22px; height: 22px; border-radius: 6px; border: 2px solid %5; background-color: %2; }\n"
-            "QCheckBox::indicator:checked { background-color: #38BDF8; border: 2px solid #38BDF8; }\n"
             "QRadioButton::indicator { width: 20px; height: 20px; border-radius: 10px; border: 2px solid %5; background-color: %2; }\n"
             "QRadioButton::indicator:checked { background-color: #38BDF8; border: 2px solid #38BDF8; }\n"
             "QSlider { min-height: 40px; background: transparent; }\n"
             "QSlider::groove:horizontal { height: 14px; background: %7; border-radius: 7px; }\n"
             "QSlider::sub-page:horizontal { background: #38BDF8; border-radius: 7px; }\n"
-            "QSlider::handle:horizontal { background: #DCE3EE; border: 2px solid #38BDF8; width: 30px; height: 30px; margin: -8px 0; border-radius: 15px; }\n"
-            "QScrollBar:vertical { background: %1; width: 28px; margin: 2px; border-radius: 14px; }\n"
-            "QScrollBar::handle:vertical { background: %8; min-height: 64px; border-radius: 12px; margin: 2px; }\n"
-            "QScrollBar::handle:vertical:pressed { background: #38BDF8; }\n"
+            "QSlider::handle:horizontal { background: #F8FAFC; border: 2px solid #38BDF8; width: 30px; height: 30px; margin: -8px 0; border-radius: 15px; }\n"
+            "QScrollBar:vertical { background: %8; border: 1px solid %5; width: 28px; margin: 2px; border-radius: 11px; }\n"
+            "QScrollBar::handle:vertical { background: #38BDF8; min-height: 64px; border-radius: 9px; border: 2px solid #BAE6FD; }\n"
+            "QScrollBar::handle:vertical:hover { background: #7DD3FC; border: 2px solid #E0F2FE; }\n"
+            "QScrollBar::handle:vertical:pressed { background: #E0F2FE; border: 2px solid #FFFFFF; }\n"
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }\n"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }\n"
             "QScrollBar:horizontal { background: transparent; height: 0px; width: 0px; }\n"
             "QScrollBar::handle:horizontal { height: 0px; width: 0px; }\n"
             "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }\n"
             "QLabel[duoDesc=\"true\"] { color: %6; font-size: 13px; }\n"
             "QLabel[duoMono=\"true\"] { font-family: monospace; font-size: 13px; color: #94A3B8; }\n")
-            .arg(canvas, card, btnBg, btnHov, border, desc, groove, handle));
+            .arg(canvas, card, btnBg, btnHov, border, desc, groove, sbTrack));
     }
 
     void setStatus(const QString &msg) {
@@ -2671,7 +2760,7 @@ private:
         return wrapScroll(content);
     }
 
-    bool m_amoledMode = true;
+    bool m_softDarkMode = false;
     bool m_builtTabs[8] = {true, false, false, false, false, false, false, false};
 
     QPushButton *m_themeBtn = nullptr;
@@ -2782,7 +2871,7 @@ int main(int argc, char *argv[]) {
     }
 
     // Bypass unused KDEPlasmaPlatformTheme6 (~128 libKF6 loads, ~600-925 ms & ~38 MB RAM
-    // faster startup; DuoLite Control uses explicit Fusion style + custom AMOLED/Midnight QSS).
+    // faster startup; DuoLite Control uses explicit Fusion + DuoCheckBoxStyle + IPS QSS).
     // Qt6 checks XDG_CURRENT_DESKTOP/KDE_FULL_SESSION during QApplication ctor, so temporarily
     // unset them and restore right after so child tools inherit the normal Plasma environment.
     const bool hadDesktop = qEnvironmentVariableIsSet("XDG_CURRENT_DESKTOP");
@@ -2800,7 +2889,8 @@ int main(int argc, char *argv[]) {
         qputenv("KDE_FULL_SESSION", savedKde);
     app.setApplicationName(QStringLiteral("duo-controller"));
     app.setApplicationDisplayName(QStringLiteral("DuoLite Control"));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    app.setStyle(new DuoCheckBoxStyle(QColor(QStringLiteral("#38BDF8")),
+                                      QStyleFactory::create(QStringLiteral("Fusion"))));
 
     QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (runtimeDir.isEmpty())

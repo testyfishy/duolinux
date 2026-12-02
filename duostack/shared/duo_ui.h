@@ -54,7 +54,7 @@ private:
     QPushButton *m_themeBtn = nullptr;
     QPushButton *m_quitBtn = nullptr;
     QHash<int, QPushButton *> m_tabs;
-    ThemeMode m_themeMode = ThemeMode::Amoled;
+    ThemeMode m_themeMode = ThemeMode::Midnight;
 };
 
 } // namespace duoshared

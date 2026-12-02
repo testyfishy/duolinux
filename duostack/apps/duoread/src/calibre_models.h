@@ -11,7 +11,6 @@ namespace duoread {
 
 enum class ReaderTheme {
     AntiGhost,
-    Amoled,
     Midnight,
     Sepia,
     Paper,
@@ -56,7 +55,10 @@ enum class LibraryType {
 
 inline ReaderTheme parseReaderTheme(const QString &value) {
     const QString v = value.trimmed().toLower();
-    if (v == QLatin1String("antighost") || v == QLatin1String("dark"))
+    if (v == QLatin1String("antighost") || v == QLatin1String("dark") ||
+        v == QLatin1String("soft_dark") || v == QLatin1String("softdark") ||
+        v == QLatin1String("amoled") || v == QLatin1String("pure_black") ||
+        v == QLatin1String("amoled_black") || v == QLatin1String("black"))
         return ReaderTheme::AntiGhost;
     if (v == QLatin1String("midnight"))
         return ReaderTheme::Midnight;
@@ -64,15 +66,12 @@ inline ReaderTheme parseReaderTheme(const QString &value) {
         return ReaderTheme::Sepia;
     if (v == QLatin1String("paper"))
         return ReaderTheme::Paper;
-    if (v == QLatin1String("amoled"))
-        return ReaderTheme::Amoled;
     return ReaderTheme::AntiGhost;
 }
 
 inline QString readerThemeKey(ReaderTheme theme) {
     switch (theme) {
     case ReaderTheme::AntiGhost: return QStringLiteral("antighost");
-    case ReaderTheme::Amoled: return QStringLiteral("amoled");
     case ReaderTheme::Midnight: return QStringLiteral("midnight");
     case ReaderTheme::Sepia: return QStringLiteral("sepia");
     case ReaderTheme::Paper: return QStringLiteral("paper");
@@ -82,13 +81,12 @@ inline QString readerThemeKey(ReaderTheme theme) {
 
 inline QString readerThemeLabel(ReaderTheme theme) {
     switch (theme) {
-    case ReaderTheme::AntiGhost: return QStringLiteral("OLED Anti-Ghost");
-    case ReaderTheme::Amoled: return QStringLiteral("AMOLED Black");
+    case ReaderTheme::AntiGhost: return QStringLiteral("Soft Dark");
     case ReaderTheme::Midnight: return QStringLiteral("Midnight Slate");
     case ReaderTheme::Sepia: return QStringLiteral("Warm Sepia");
     case ReaderTheme::Paper: return QStringLiteral("Crisp Paper");
     }
-    return QStringLiteral("OLED Anti-Ghost");
+    return QStringLiteral("Soft Dark");
 }
 
 inline ScrollStick parseScrollStick(const QString &value) {
@@ -235,7 +233,7 @@ struct NovelHealthRecord {
 };
 
 struct ReaderStyleOptions {
-    ReaderTheme theme = ReaderTheme::Amoled;
+    ReaderTheme theme = ReaderTheme::AntiGhost;
     int fontSizePx = 22;
     int lineHeightPct = 155;
     QString fontFamily = QStringLiteral("serif"); // serif | sans | mono
@@ -488,8 +486,8 @@ struct CalibreConfig {
     QString serverUrl;
     QString username;
     QString password;
-    QString themeMode = QStringLiteral("amoled");
-    QString readerTheme = QStringLiteral("antighost"); // antighost | amoled | midnight | sepia | paper
+    QString themeMode = QStringLiteral("midnight");
+    QString readerTheme = QStringLiteral("antighost"); // antighost | midnight | sepia | paper
     QString scrollStick = QStringLiteral("right");     // right | left | off
     QString dpadScrollMode = QStringLiteral("smooth"); // smooth | page | off
     QString readingViewMode = QStringLiteral("scroll"); // scroll | page

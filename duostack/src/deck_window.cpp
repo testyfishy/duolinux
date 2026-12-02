@@ -933,7 +933,7 @@ void DeckWindow::buildUi() {
     m_rootStack = new QStackedWidget(this);
     m_rootLay->addWidget(m_rootStack, 1);
 
-    // Lightweight AMOLED backdrop shown on DP-1 while the interactive Deck is docked on DSI-1 for OSK typing
+    // Lightweight Midnight Slate backdrop shown on DP-1 while the interactive Deck is docked on DSI-1 for OSK typing
     m_oskPlaceholder = new QWidget(this);
     m_oskPlaceholder->setObjectName(QStringLiteral("PageContainer"));
     auto *phLay = new QVBoxLayout(m_oskPlaceholder);
@@ -994,10 +994,7 @@ QWidget *DeckWindow::createLoginPage() {
     m_loginThemeBtn = new QPushButton(themeModeDisplayName(parseThemeMode(m_cfg.themeMode)), m_loginStep0Header);
     m_loginThemeBtn->setMinimumSize(142, 46);
     connect(m_loginThemeBtn, &QPushButton::clicked, this, [this]() {
-        const ThemeMode next = (parseThemeMode(m_cfg.themeMode) == ThemeMode::Amoled)
-                                   ? ThemeMode::Midnight
-                                   : ThemeMode::Amoled;
-        setThemeMode(next, true);
+        setThemeMode(toggleThemeMode(parseThemeMode(m_cfg.themeMode)), true);
     });
 
     auto *quitBtn0 = new QPushButton(QStringLiteral("Quit"), m_loginStep0Header);
@@ -1088,10 +1085,7 @@ QWidget *DeckWindow::createLoginPage() {
     m_loginStep1ThemeBtn = new QPushButton(themeModeDisplayName(parseThemeMode(m_cfg.themeMode)), m_loginStep1Header);
     m_loginStep1ThemeBtn->setMinimumSize(134, 46);
     connect(m_loginStep1ThemeBtn, &QPushButton::clicked, this, [this]() {
-        const ThemeMode next = (parseThemeMode(m_cfg.themeMode) == ThemeMode::Amoled)
-                                   ? ThemeMode::Midnight
-                                   : ThemeMode::Amoled;
-        setThemeMode(next, true);
+        setThemeMode(toggleThemeMode(parseThemeMode(m_cfg.themeMode)), true);
     });
 
     auto *quitBtn1 = new QPushButton(QStringLiteral("Quit"), m_loginStep1Header);
@@ -1698,8 +1692,8 @@ QWidget *DeckWindow::createBrowsePage() {
 
     // --- Category 0: Display & UI ---
     m_settingsThemeCombo = new QComboBox(settingsPage);
-    m_settingsThemeCombo->addItem(QStringLiteral("AMOLED Black"), QStringLiteral("amoled"));
     m_settingsThemeCombo->addItem(QStringLiteral("Midnight Slate"), QStringLiteral("midnight"));
+    m_settingsThemeCombo->addItem(QStringLiteral("Soft Dark"), QStringLiteral("soft_dark"));
     enableTouchCombo(m_settingsThemeCombo);
     connect(m_settingsThemeCombo, &QComboBox::currentIndexChanged, this, [this]() {
         if (m_syncingControls)
@@ -2705,18 +2699,18 @@ QWidget *DeckWindow::createPlaybackPage() {
 
     auto *themeRow = new QHBoxLayout();
     themeRow->setSpacing(8);
-    m_playAmoledBtn = new QPushButton(QStringLiteral("AMOLED Black"), vidTab);
     m_playMidnightBtn = new QPushButton(QStringLiteral("Midnight Slate"), vidTab);
-    m_playAmoledBtn->setCheckable(true);
+    m_playSoftDarkBtn = new QPushButton(QStringLiteral("Soft Dark"), vidTab);
     m_playMidnightBtn->setCheckable(true);
-    connect(m_playAmoledBtn, &QPushButton::clicked, this, [this]() {
-        setThemeMode(ThemeMode::Amoled, true);
-    });
+    m_playSoftDarkBtn->setCheckable(true);
     connect(m_playMidnightBtn, &QPushButton::clicked, this, [this]() {
         setThemeMode(ThemeMode::Midnight, true);
     });
-    themeRow->addWidget(m_playAmoledBtn, 1);
+    connect(m_playSoftDarkBtn, &QPushButton::clicked, this, [this]() {
+        setThemeMode(ThemeMode::SoftDark, true);
+    });
     themeRow->addWidget(m_playMidnightBtn, 1);
+    themeRow->addWidget(m_playSoftDarkBtn, 1);
 
     vForm->addRow(QStringLiteral("Volume"), volRow);
     vForm->addRow(QStringLiteral("Speed"), speedRow);
@@ -2802,9 +2796,9 @@ void DeckWindow::setThemeMode(ThemeMode mode, bool persist) {
         if (idx >= 0)
             m_settingsThemeCombo->setCurrentIndex(idx);
     }
-    if (m_playAmoledBtn && m_playMidnightBtn) {
-        m_playAmoledBtn->setChecked(mode == ThemeMode::Amoled);
+    if (m_playSoftDarkBtn && m_playMidnightBtn) {
         m_playMidnightBtn->setChecked(mode == ThemeMode::Midnight);
+        m_playSoftDarkBtn->setChecked(mode == ThemeMode::SoftDark);
     }
     applyTheme();
     if (persist)

@@ -559,8 +559,8 @@ struct KavitaConfig {
     QString username;
     QString token;
     QString apiKey;
-    QString themeMode = QStringLiteral("amoled");
-    QString canvasTheme = QStringLiteral("softdark");  // softdark (low-ghost IPS LCD) | black | paper
+    QString themeMode = QStringLiteral("midnight");
+    QString canvasTheme = QStringLiteral("softdark");  // softdark (low-ghost IPS LCD) | midnight | paper
     QString viewMode = QStringLiteral("continuous");
     QString readingDirection = QStringLiteral("rtl");
     QString scrollStick = QStringLiteral("right");     // right | left | both | off

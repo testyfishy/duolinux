@@ -80,11 +80,12 @@ int readGpuMhz() {
 }
 
 QColor canvasBgForTheme(const QString &colorTheme) {
-    if (colorTheme == QLatin1String("amoled"))
-        return QColor(0, 0, 0);
-    if (colorTheme == QLatin1String("midnight"))
-        return QColor(12, 18, 32);
-    return QColor(20, 24, 33); // IPS-friendly Soft Dark
+    const QString k = colorTheme.trimmed().toLower();
+    if (k == QLatin1String("midnight") || k == QLatin1String("amoled") ||
+        k == QLatin1String("pure_black") || k == QLatin1String("amoled_black") ||
+        k == QLatin1String("black"))
+        return QColor(15, 23, 42); // Crisp Midnight Slate IPS
+    return QColor(22, 25, 34); // IPS-friendly Soft Dark
 }
 
 void toggleGamemodeHelper(bool on) {
@@ -889,11 +890,11 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     });
 
     m_colorThemeCombo = new QComboBox(pane);
-    m_colorThemeCombo->addItems({QStringLiteral("Soft Dark"), QStringLiteral("AMOLED"), QStringLiteral("Midnight")});
-    m_colorThemeCombo->setCurrentIndex(m_cfg.colorTheme == QLatin1String("amoled") ? 1 : (m_cfg.colorTheme == QLatin1String("midnight") ? 2 : 0));
+    m_colorThemeCombo->addItems({QStringLiteral("Soft Dark"), QStringLiteral("Midnight")});
+    m_colorThemeCombo->setCurrentIndex(m_cfg.colorTheme == QLatin1String("midnight") ? 1 : 0);
     duoshared::enableTouchCombo(m_colorThemeCombo);
     connect(m_colorThemeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        m_cfg.colorTheme = (idx == 1) ? QStringLiteral("amoled") : (idx == 2 ? QStringLiteral("midnight") : QStringLiteral("softdark"));
+        m_cfg.colorTheme = (idx == 1) ? QStringLiteral("midnight") : QStringLiteral("softdark");
         m_lib->setConfig(m_cfg);
         applyThemeAll();
         onSelectedRomChanged();
@@ -1022,9 +1023,9 @@ std::unique_ptr<QDialog> RetroidDeckWindow::createAboutDialog() {
     const int dlgH = std::min(440, std::max(340, height() - 36));
     dlg->resize(dlgW, dlgH);
 
-    const auto mode = (m_cfg.colorTheme == QLatin1String("midnight"))
-                          ? duoshared::ThemeMode::Midnight
-                          : duoshared::ThemeMode::Amoled;
+    const auto mode = (m_cfg.colorTheme == QLatin1String("softdark"))
+                          ? duoshared::ThemeMode::SoftDark
+                          : duoshared::ThemeMode::Midnight;
     dlg->setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoRetroid));
 
     auto *lay = new QVBoxLayout(dlg.get());
@@ -1368,7 +1369,7 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
 }
 
 void RetroidDeckWindow::applyThemeAll() {
-    const auto mode = (m_cfg.colorTheme == QLatin1String("midnight")) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
+    const auto mode = (m_cfg.colorTheme == QLatin1String("softdark")) ? duoshared::ThemeMode::SoftDark : duoshared::ThemeMode::Midnight;
     const QString qss = duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoRetroid);
     setStyleSheet(qss);
     if (m_stage) {

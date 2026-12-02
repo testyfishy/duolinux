@@ -22,13 +22,21 @@
 #include <QXmlStreamReader>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <memory>
 
 namespace duotube {
 
 namespace {
 
 constexpr qint64 kInstanceCooldownMs = 120000;
+constexpr const char *kWebClientVersion = "2.20250101.00.00";
+constexpr const char *kIosClientVersion = "20.10.4";
+constexpr const char *kWebUserAgent =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+constexpr const char *kIosUserAgent =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 QString sanitizeKey(const QString &k) {
     QString s;
@@ -46,6 +54,13 @@ QString stripTrailingSlash(QString s) {
     while (s.endsWith(QLatin1Char('/')))
         s.chop(1);
     return s;
+}
+
+QString normalizeImageUrl(QString u) {
+    u = u.trimmed();
+    if (u.startsWith(QLatin1String("//")))
+        u.prepend(QStringLiteral("https:"));
+    return u;
 }
 
 QString normalizeVideoId(QString id) {
@@ -116,8 +131,310 @@ QString normalizePlaylistId(const QString &raw) {
 }
 
 bool isCanonicalYouTubeChannelId(const QString &cid) {
-    // Official YouTube Atom/RSS feeds work for canonical UC... channel IDs (typically 24 chars)
     return cid.startsWith(QLatin1String("UC")) && cid.size() >= 12 && !cid.contains(QLatin1Char(' '));
+}
+
+QString extractTextRuns(const QJsonValue &val) {
+    if (val.isString())
+        return val.toString().trimmed();
+    if (!val.isObject())
+        return {};
+    const QJsonObject obj = val.toObject();
+    if (obj.contains(QStringLiteral("simpleText")))
+        return obj.value(QStringLiteral("simpleText")).toString().trimmed();
+    if (obj.contains(QStringLiteral("content")))
+        return obj.value(QStringLiteral("content")).toString().trimmed();
+    const QJsonArray runs = obj.value(QStringLiteral("runs")).toArray();
+    if (!runs.isEmpty()) {
+        QString out;
+        for (const QJsonValue &r : runs)
+            out.append(r.toObject().value(QStringLiteral("text")).toString());
+        return out.trimmed();
+    }
+    return {};
+}
+
+double parseClockDuration(const QString &text) {
+    const QString s = text.trimmed();
+    if (s.isEmpty())
+        return 0.0;
+    const QStringList parts = s.split(QLatin1Char(':'));
+    if (parts.size() < 2 || parts.size() > 3)
+        return 0.0;
+    double total = 0.0;
+    for (const QString &p : parts) {
+        bool ok = false;
+        const int v = p.trimmed().toInt(&ok);
+        if (!ok || v < 0)
+            return 0.0;
+        total = total * 60.0 + static_cast<double>(v);
+    }
+    return total;
+}
+
+qint64 parseHumanViews(const QString &text) {
+    const QString low = text.trimmed().toLower();
+    if (low.isEmpty())
+        return -1;
+    static const QRegularExpression suffixRe(QStringLiteral("([\\d.,]+)\\s*([kmb])?"));
+    const auto m = suffixRe.match(low);
+    if (!m.hasMatch())
+        return -1;
+    QString numStr = m.captured(1);
+    const QString suf = m.captured(2);
+    if (suf.isEmpty()) {
+        numStr.remove(QLatin1Char(','));
+        numStr.remove(QLatin1Char('.'));
+        bool ok = false;
+        const qint64 v = numStr.toLongLong(&ok);
+        return ok ? v : -1;
+    }
+    numStr.remove(QLatin1Char(','));
+    bool ok = false;
+    double val = numStr.toDouble(&ok);
+    if (!ok)
+        return -1;
+    if (suf == QLatin1String("k")) val *= 1000.0;
+    else if (suf == QLatin1String("m")) val *= 1000000.0;
+    else if (suf == QLatin1String("b")) val *= 1000000000.0;
+    return static_cast<qint64>(std::llround(val));
+}
+
+QString pickInnerTubeThumb(const QJsonObject &thumbObj, const QString &videoId = {}) {
+    const QJsonArray arr = thumbObj.value(QStringLiteral("thumbnails")).toArray();
+    QString best;
+    int bestW = -1;
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        const QString u = normalizeImageUrl(o.value(QStringLiteral("url")).toString());
+        const int w = o.value(QStringLiteral("width")).toInt(0);
+        if (u.isEmpty())
+            continue;
+        // Prefer 320..640px crisp thumbs for cards (fast download, sharp 16:9)
+        if (best.isEmpty() || (w >= 280 && w <= 720 && (bestW < 280 || bestW > 720 || w > bestW)) ||
+            (bestW < 280 && w > bestW)) {
+            best = u;
+            bestW = w;
+        }
+    }
+    if (!best.isEmpty())
+        return best;
+    if (!videoId.isEmpty())
+        return QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(videoId);
+    return {};
+}
+
+bool parseInnerTubeVideoRenderer(const QJsonObject &vr, TubeTrack &out) {
+    const QString vid = vr.value(QStringLiteral("videoId")).toString().trimmed();
+    if (vid.isEmpty())
+        return false;
+    out = TubeTrack{};
+    out.id = vid;
+    out.title = extractTextRuns(vr.value(QStringLiteral("title")));
+    if (out.title.isEmpty())
+        out.title = extractTextRuns(vr.value(QStringLiteral("headline")));
+    if (out.title.isEmpty())
+        return false;
+
+    auto readByline = [&](const QJsonObject &byObj) {
+        if (out.artist.isEmpty())
+            out.artist = extractTextRuns(byObj);
+        const QJsonArray runs = byObj.value(QStringLiteral("runs")).toArray();
+        for (const QJsonValue &rv : runs) {
+            const QJsonObject ro = rv.toObject();
+            const QJsonObject be = ro.value(QStringLiteral("navigationEndpoint"))
+                                       .toObject()
+                                       .value(QStringLiteral("browseEndpoint"))
+                                       .toObject();
+            const QString bid = be.value(QStringLiteral("browseId")).toString().trimmed();
+            const QString base = be.value(QStringLiteral("canonicalBaseUrl")).toString().trimmed();
+            if (!bid.isEmpty() && out.channelId.isEmpty())
+                out.channelId = normalizeChannelId(bid);
+            if (!base.isEmpty() && out.channelUrl.isEmpty())
+                out.channelUrl = base;
+        }
+    };
+    if (vr.contains(QStringLiteral("ownerText")))
+        readByline(vr.value(QStringLiteral("ownerText")).toObject());
+    if (vr.contains(QStringLiteral("longBylineText")))
+        readByline(vr.value(QStringLiteral("longBylineText")).toObject());
+    if (vr.contains(QStringLiteral("shortBylineText")))
+        readByline(vr.value(QStringLiteral("shortBylineText")).toObject());
+    if (out.channelUrl.isEmpty() && !out.channelId.isEmpty())
+        out.channelUrl = QStringLiteral("/channel/") + out.channelId;
+
+    out.artworkUrl = pickInnerTubeThumb(vr.value(QStringLiteral("thumbnail")).toObject(), vid);
+    const QString lenText = extractTextRuns(vr.value(QStringLiteral("lengthText")));
+    out.durationSeconds = parseClockDuration(lenText);
+    if (out.durationSeconds <= 0.0) {
+        const QJsonArray overlays = vr.value(QStringLiteral("thumbnailOverlays")).toArray();
+        for (const QJsonValue &ov : overlays) {
+            const QJsonObject ts = ov.toObject().value(QStringLiteral("thumbnailOverlayTimeStatusRenderer")).toObject();
+            if (!ts.isEmpty()) {
+                const QString style = ts.value(QStringLiteral("style")).toString().toUpper();
+                if (style == QLatin1String("SHORTS"))
+                    out.isShort = true;
+                const double d = parseClockDuration(extractTextRuns(ts.value(QStringLiteral("text"))));
+                if (d > 0.0)
+                    out.durationSeconds = d;
+            }
+        }
+    }
+
+    const QString viewStr = extractTextRuns(vr.value(QStringLiteral("viewCountText")));
+    out.views = parseHumanViews(viewStr.isEmpty() ? extractTextRuns(vr.value(QStringLiteral("shortViewCountText"))) : viewStr);
+    out.publishedText = extractTextRuns(vr.value(QStringLiteral("publishedTimeText")));
+
+    const QJsonObject nav = vr.value(QStringLiteral("navigationEndpoint")).toObject();
+    if (nav.contains(QStringLiteral("reelWatchEndpoint")))
+        out.isShort = true;
+    const QString webUrl = nav.value(QStringLiteral("commandMetadata"))
+                               .toObject()
+                               .value(QStringLiteral("webCommandMetadata"))
+                               .toObject()
+                               .value(QStringLiteral("url"))
+                               .toString();
+    if (webUrl.contains(QLatin1String("/shorts/")))
+        out.isShort = true;
+    if (out.title.contains(QLatin1String("#shorts"), Qt::CaseInsensitive) &&
+        out.durationSeconds > 0.0 && out.durationSeconds <= 65.0) {
+        out.isShort = true;
+    }
+    return true;
+}
+
+void extractInnerTubeVideos(const QJsonValue &val,
+                            QVector<TubeTrack> &out,
+                            QSet<QString> &seenIds,
+                            int maxCount) {
+    if (out.size() >= maxCount)
+        return;
+    if (val.isArray()) {
+        const QJsonArray arr = val.toArray();
+        for (const QJsonValue &item : arr) {
+            extractInnerTubeVideos(item, out, seenIds, maxCount);
+            if (out.size() >= maxCount)
+                return;
+        }
+        return;
+    }
+    if (!val.isObject())
+        return;
+    const QJsonObject obj = val.toObject();
+    for (const QString &key : {QStringLiteral("videoRenderer"),
+                               QStringLiteral("gridVideoRenderer"),
+                               QStringLiteral("compactVideoRenderer"),
+                               QStringLiteral("playlistVideoRenderer")}) {
+        if (obj.contains(key)) {
+            TubeTrack t;
+            if (parseInnerTubeVideoRenderer(obj.value(key).toObject(), t) && !seenIds.contains(t.id)) {
+                seenIds.insert(t.id);
+                out.append(t);
+            }
+            return;
+        }
+    }
+    if (obj.contains(QStringLiteral("reelItemRenderer"))) {
+        const QJsonObject rr = obj.value(QStringLiteral("reelItemRenderer")).toObject();
+        TubeTrack t;
+        if (parseInnerTubeVideoRenderer(rr, t) && !seenIds.contains(t.id)) {
+            t.isShort = true;
+            seenIds.insert(t.id);
+            out.append(t);
+        }
+        return;
+    }
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (it.value().isObject() || it.value().isArray()) {
+            extractInnerTubeVideos(it.value(), out, seenIds, maxCount);
+            if (out.size() >= maxCount)
+                return;
+        }
+    }
+}
+
+void extractInnerTubeChannels(const QJsonValue &val,
+                              QVector<TubeChannel> &out,
+                              QSet<QString> &seenIds,
+                              int maxCount) {
+    if (out.size() >= maxCount)
+        return;
+    if (val.isArray()) {
+        for (const QJsonValue &item : val.toArray()) {
+            extractInnerTubeChannels(item, out, seenIds, maxCount);
+            if (out.size() >= maxCount)
+                return;
+        }
+        return;
+    }
+    if (!val.isObject())
+        return;
+    const QJsonObject obj = val.toObject();
+    if (obj.contains(QStringLiteral("channelRenderer"))) {
+        const QJsonObject cr = obj.value(QStringLiteral("channelRenderer")).toObject();
+        TubeChannel ch;
+        ch.id = normalizeChannelId(cr.value(QStringLiteral("channelId")).toString());
+        ch.name = extractTextRuns(cr.value(QStringLiteral("title")));
+        const QString canon = cr.value(QStringLiteral("navigationEndpoint"))
+                                  .toObject()
+                                  .value(QStringLiteral("browseEndpoint"))
+                                  .toObject()
+                                  .value(QStringLiteral("canonicalBaseUrl"))
+                                  .toString()
+                                  .trimmed();
+        if (canon.startsWith(QLatin1String("/@")))
+            ch.handle = canon.mid(1);
+        else if (canon.startsWith(QLatin1Char('@')))
+            ch.handle = canon;
+        ch.url = canon.isEmpty() ? (QStringLiteral("/channel/") + ch.id) : canon;
+        ch.avatarUrl = pickInnerTubeThumb(cr.value(QStringLiteral("thumbnail")).toObject());
+        QString subTxt = extractTextRuns(cr.value(QStringLiteral("videoCountText")));
+        const QString subTxt2 = extractTextRuns(cr.value(QStringLiteral("subscriberCountText")));
+        if (subTxt2.contains(QLatin1String("subscriber"), Qt::CaseInsensitive))
+            subTxt = subTxt2;
+        else if (subTxt.startsWith(QLatin1Char('@')) && !subTxt2.isEmpty()) {
+            if (ch.handle.isEmpty())
+                ch.handle = subTxt;
+            subTxt = subTxt2;
+        }
+        ch.subscriberText = subTxt;
+        if (!ch.id.isEmpty() && !ch.name.isEmpty() && !seenIds.contains(ch.id)) {
+            seenIds.insert(ch.id);
+            out.append(ch);
+        }
+        return;
+    }
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (it.value().isObject() || it.value().isArray()) {
+            extractInnerTubeChannels(it.value(), out, seenIds, maxCount);
+            if (out.size() >= maxCount)
+                return;
+        }
+    }
+}
+
+void extractInnerTubeChapters(const QJsonValue &val, QVector<TubeChapter> &out) {
+    if (val.isArray()) {
+        for (const QJsonValue &item : val.toArray())
+            extractInnerTubeChapters(item, out);
+        return;
+    }
+    if (!val.isObject())
+        return;
+    const QJsonObject obj = val.toObject();
+    if (obj.contains(QStringLiteral("chapterRenderer"))) {
+        const QJsonObject cr = obj.value(QStringLiteral("chapterRenderer")).toObject();
+        TubeChapter ch;
+        ch.title = extractTextRuns(cr.value(QStringLiteral("title")));
+        ch.startSeconds = cr.value(QStringLiteral("timeRangeStartMillis")).toDouble(0.0) / 1000.0;
+        if (!ch.title.isEmpty())
+            out.append(ch);
+        return;
+    }
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (it.value().isObject() || it.value().isArray())
+            extractInnerTubeChapters(it.value(), out);
+    }
 }
 
 int parseHeightLabel(const QJsonObject &so) {
@@ -156,9 +473,9 @@ int videoCodecBonus(const QString &codecOrType) {
     if (c.contains(QLatin1String("avc1")) || c.contains(QLatin1String("h264")))
         return 400;
     if (c.contains(QLatin1String("vp9")) || c.contains(QLatin1String("vp09")))
-        return 250;
+        return 120;
     if (c.contains(QLatin1String("hev1")) || c.contains(QLatin1String("hvc1")) || c.contains(QLatin1String("h265")))
-        return 150;
+        return 100;
     if (c.contains(QLatin1String("av01")) || c.contains(QLatin1String("av1")))
         return -800; // Snapdragon 665 lacks AV1 HW decode
     if (c.contains(QLatin1String("mp4")))
@@ -173,7 +490,16 @@ int scoreAudioObject(const QJsonObject &ao, const QString &mimeOrType, int bitra
         score -= 500000;
     else if (trackType.contains(QLatin1String("ORIGINAL")) || trackType.contains(QLatin1String("DEFAULT")))
         score += 200000;
-    if (mimeOrType.contains(QLatin1String("mp4"), Qt::CaseInsensitive) ||
+    const QJsonObject at = ao.value(QStringLiteral("audioTrack")).toObject();
+    if (!at.isEmpty()) {
+        if (at.value(QStringLiteral("audioIsDefault")).toBool(false))
+            score += 250000;
+        const QString dname = at.value(QStringLiteral("displayName")).toString().toLower();
+        if (dname.contains(QLatin1String("original")))
+            score += 200000;
+    }
+    if (mimeOrType.contains(QLatin1String("mp4a"), Qt::CaseInsensitive) ||
+        mimeOrType.contains(QLatin1String("mp4"), Qt::CaseInsensitive) ||
         mimeOrType.contains(QLatin1String("aac"), Qt::CaseInsensitive)) {
         score += 50000;
     }
@@ -252,10 +578,30 @@ bool isJsonArrayOrObject(const QByteArray &bytes) {
     return err.error == QJsonParseError::NoError && (doc.isArray() || doc.isObject());
 }
 
-QVector<TubeTrack> parseAtomFeedXml(const QByteArray &xmlBytes, const QString &fallbackChannelId) {
-    QVector<TubeTrack> out;
+QString formatRelativeDate(qint64 epochSec) {
+    if (epochSec <= 0)
+        return {};
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const qint64 diff = std::max<qint64>(0, now - epochSec);
+    if (diff < 3600)
+        return QStringLiteral("%1m ago").arg(std::max<qint64>(1, diff / 60));
+    if (diff < 86400)
+        return QStringLiteral("%1h ago").arg(diff / 3600);
+    if (diff < 86400 * 30)
+        return QStringLiteral("%1d ago").arg(diff / 86400);
+    return QDateTime::fromSecsSinceEpoch(epochSec).date().toString(QStringLiteral("MMM d"));
+}
+
+struct ParsedAtomFeed {
+    QString channelName;
+    QVector<TubeTrack> tracks;
+};
+
+ParsedAtomFeed parseAtomFeedXml(const QByteArray &xmlBytes, const QString &fallbackChannelId) {
+    ParsedAtomFeed res;
     QXmlStreamReader xml(xmlBytes);
     QString feedAuthor;
+    QString feedTitle;
     QString feedChannelId = fallbackChannelId;
     bool inEntry = false;
     bool inAuthor = false;
@@ -270,7 +616,7 @@ QVector<TubeTrack> parseAtomFeedXml(const QByteArray &xmlBytes, const QString &f
                 inEntry = true;
                 cur = TubeTrack{};
                 cur.channelId = feedChannelId;
-                cur.artist = feedAuthor;
+                cur.artist = feedAuthor.isEmpty() ? feedTitle : feedAuthor;
             } else if (name == QLatin1String("author")) {
                 inAuthor = true;
             } else if (!inEntry) {
@@ -278,6 +624,8 @@ QVector<TubeTrack> parseAtomFeedXml(const QByteArray &xmlBytes, const QString &f
                     feedChannelId = xml.readElementText().trimmed();
                 } else if (inAuthor && name == QLatin1String("name")) {
                     feedAuthor = xml.readElementText().trimmed();
+                } else if (name == QLatin1String("title") && feedTitle.isEmpty()) {
+                    feedTitle = xml.readElementText().trimmed();
                 }
             } else {
                 if (name == QLatin1String("videoId")) {
@@ -286,6 +634,13 @@ QVector<TubeTrack> parseAtomFeedXml(const QByteArray &xmlBytes, const QString &f
                     cur.channelId = xml.readElementText().trimmed();
                 } else if (name == QLatin1String("title") && cur.title.isEmpty()) {
                     cur.title = xml.readElementText().trimmed();
+                } else if (name == QLatin1String("published")) {
+                    const QString pub = xml.readElementText().trimmed();
+                    const QDateTime dt = QDateTime::fromString(pub, Qt::ISODate);
+                    if (dt.isValid()) {
+                        cur.publishedEpochSec = dt.toSecsSinceEpoch();
+                        cur.publishedText = formatRelativeDate(cur.publishedEpochSec);
+                    }
                 } else if (inAuthor && name == QLatin1String("name")) {
                     cur.artist = xml.readElementText().trimmed();
                 } else if (name == QLatin1String("thumbnail") && ns.contains(QLatin1String("mrss"))) {
@@ -319,17 +674,18 @@ QVector<TubeTrack> parseAtomFeedXml(const QByteArray &xmlBytes, const QString &f
                     if (cur.channelId.isEmpty())
                         cur.channelId = feedChannelId;
                     if (cur.artist.isEmpty())
-                        cur.artist = feedAuthor;
+                        cur.artist = feedAuthor.isEmpty() ? feedTitle : feedAuthor;
                     if (cur.channelUrl.isEmpty() && !cur.channelId.isEmpty())
                         cur.channelUrl = QStringLiteral("/channel/") + cur.channelId;
                     if (cur.artworkUrl.isEmpty())
-                        cur.artworkUrl = QStringLiteral("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(cur.id);
-                    out.append(cur);
+                        cur.artworkUrl = QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(cur.id);
+                    res.tracks.append(cur);
                 }
             }
         }
     }
-    return out;
+    res.channelName = feedAuthor.isEmpty() ? feedTitle : feedAuthor;
+    return res;
 }
 
 QVector<TubeTrack> parseWorkerTrackArray(const QJsonArray &arr) {
@@ -353,7 +709,43 @@ QVector<TubeTrack> parseWorkerTrackArray(const QJsonArray &arr) {
     return out;
 }
 
+// Map curated topic names to verified official YouTube topic browseIds or fresh weekly search queries
+QString officialBrowseIdForTopic(const QString &topic) {
+    const QString t = topic.trimmed().toLower();
+    if (t == QLatin1String("gaming")) return QStringLiteral("UCOpNcN46UbXVtpKMrmU4Abg");
+    if (t == QLatin1String("music")) return QStringLiteral("UC-9-kyTW8ZkZNDHQJ6FgpwQ");
+    if (t == QLatin1String("news")) return QStringLiteral("UCYfdidRxbB8Qhf0Nx7ioOYw");
+    if (t == QLatin1String("sports")) return QStringLiteral("UCEgdi0XIXXZ-qJOFPf4JSKw");
+    if (t == QLatin1String("learning")) return QStringLiteral("UCtFRv9O2AHqOZjjynzrv-xg");
+    if (t == QLatin1String("live")) return QStringLiteral("UC4R8DWoMoI7CAwX8_LjQHig");
+    if (t == QLatin1String("movies")) return QStringLiteral("UClgRkhTL3_hImCAmdLfDE4g");
+    return {};
+}
+
+QString searchQueryForTopic(const QString &topic) {
+    const QString t = topic.trimmed().toLower();
+    if (t == QLatin1String("trending")) return QStringLiteral("trending popular videos");
+    if (t == QLatin1String("tech")) return QStringLiteral("tech review hardware linux gadgets");
+    if (t == QLatin1String("science")) return QStringLiteral("science documentary space physics explained");
+    return topic.trimmed();
+}
+
 } // namespace
+
+QStringList TubeClient::availableHomeTopics() {
+    return {
+        QStringLiteral("Trending"),
+        QStringLiteral("Gaming"),
+        QStringLiteral("Tech"),
+        QStringLiteral("Music"),
+        QStringLiteral("Science"),
+        QStringLiteral("News"),
+        QStringLiteral("Sports"),
+        QStringLiteral("Learning"),
+        QStringLiteral("Live"),
+        QStringLiteral("Movies"),
+    };
+}
 
 TubeClient::TubeClient(QObject *parent)
     : QObject(parent),
@@ -448,7 +840,6 @@ QStringList TubeClient::healthyOrderedServers() const {
         else
             healthy.append(s);
     }
-    // Try healthy instances first, then fall back to cooled instances rather than deadlocking
     healthy.append(cooled);
     return healthy;
 }
@@ -487,8 +878,51 @@ QNetworkRequest TubeClient::makeRequest(const QString &url) const {
     return req;
 }
 
+QNetworkRequest TubeClient::makeInnerTubeRequest(const QString &endpointPath, bool iosClient) const {
+    const QString base = m_cfg.innertubeBaseUrl.trimmed().isEmpty()
+                             ? QStringLiteral("https://www.youtube.com")
+                             : stripTrailingSlash(m_cfg.innertubeBaseUrl);
+    QNetworkRequest req{QUrl(base + endpointPath + QStringLiteral("?prettyPrint=false"))};
+    req.setTransferTimeout(10000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setRawHeader("Accept", "application/json");
+    if (iosClient) {
+        req.setRawHeader("User-Agent", kIosUserAgent);
+        req.setRawHeader("X-YouTube-Client-Name", "5");
+        req.setRawHeader("X-YouTube-Client-Version", kIosClientVersion);
+    } else {
+        req.setRawHeader("User-Agent", kWebUserAgent);
+        req.setRawHeader("X-YouTube-Client-Name", "1");
+        req.setRawHeader("X-YouTube-Client-Version", kWebClientVersion);
+        req.setRawHeader("Origin", "https://www.youtube.com");
+    }
+    return req;
+}
+
+QJsonObject TubeClient::makeInnerTubeContext(bool iosClient) const {
+    QJsonObject client;
+    const QString gl = m_cfg.region.trimmed().isEmpty() ? QStringLiteral("US") : m_cfg.region.trimmed().toUpper();
+    client.insert(QStringLiteral("hl"), QStringLiteral("en"));
+    client.insert(QStringLiteral("gl"), gl);
+    if (iosClient) {
+        client.insert(QStringLiteral("clientName"), QStringLiteral("IOS"));
+        client.insert(QStringLiteral("clientVersion"), QString::fromLatin1(kIosClientVersion));
+        client.insert(QStringLiteral("deviceMake"), QStringLiteral("Apple"));
+        client.insert(QStringLiteral("deviceModel"), QStringLiteral("iPhone16,2"));
+        client.insert(QStringLiteral("osName"), QStringLiteral("iPhone"));
+        client.insert(QStringLiteral("osVersion"), QStringLiteral("18.3.2.22D82"));
+    } else {
+        client.insert(QStringLiteral("clientName"), QStringLiteral("WEB"));
+        client.insert(QStringLiteral("clientVersion"), QString::fromLatin1(kWebClientVersion));
+    }
+    QJsonObject ctx;
+    ctx.insert(QStringLiteral("client"), client);
+    return ctx;
+}
+
 // ---------------------------------------------------------------------------
-// Persistent Warm Upstream JSON-RPC Worker
+// Persistent Warm Upstream JSON-RPC Worker (Lazy-started fallback + playlists)
 // ---------------------------------------------------------------------------
 
 bool TubeClient::ensureWorkerStarted() {
@@ -654,7 +1088,8 @@ void TubeClient::checkUpstreamStatus() {
     QJsonObject req;
     req.insert(QStringLiteral("op"), QStringLiteral("status"));
     req.insert(QStringLiteral("poTokenServer"), m_cfg.poTokenServer);
-    sendWorkerRpc(req, 6000, [this, script](bool ok, const QJsonObject &resp, const QString &err) {
+    // 15 s timeout so cold zipapp import on LITTLE cores never false-fails
+    sendWorkerRpc(req, 15000, [this, script](bool ok, const QJsonObject &resp, const QString &err) {
         TubeUpstreamStatus st;
         st.available = ok;
         st.workerPath = script;
@@ -684,7 +1119,7 @@ void TubeClient::updateUpstreamBackend(const QString &overrideUrl) {
         const QString prevVer = resp.value(QStringLiteral("previousVersion")).toString();
         const bool restart = resp.value(QStringLiteral("restartRequired")).toBool(true);
         if (restart)
-            stopWorker(); // Next request or status check boots directly onto the new upstream zipapp
+            stopWorker();
         const QString msg = prevVer.isEmpty()
                                 ? QStringLiteral("Updated upstream yt-dlp to %1").arg(newVer)
                                 : QStringLiteral("Updated upstream yt-dlp: %1 → %2").arg(prevVer, newVer);
@@ -694,18 +1129,142 @@ void TubeClient::updateUpstreamBackend(const QString &overrideUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// Native InnerTube JSON API Helpers (Browse / Search / Next / Player IOS)
+// ---------------------------------------------------------------------------
+
+void TubeClient::fetchInnerTubeBrowse(const QString &browseId,
+                                      const QString &params,
+                                      std::function<void(bool ok, const QJsonObject &root, const QString &err)> cb) {
+    QJsonObject body;
+    body.insert(QStringLiteral("context"), makeInnerTubeContext(false));
+    body.insert(QStringLiteral("browseId"), browseId);
+    if (!params.isEmpty())
+        body.insert(QStringLiteral("params"), params);
+
+    QNetworkReply *reply = m_nam->post(makeInnerTubeRequest(QStringLiteral("/youtubei/v1/browse"), false),
+                                       QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        const QString errStr = reply->errorString();
+        const QByteArray bytes = reply->readAll();
+        reply->deleteLater();
+        if (err != QNetworkReply::NoError || code < 200 || code >= 300) {
+            if (cb) cb(false, {}, code > 0 ? QStringLiteral("HTTP %1").arg(code) : errStr);
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(bytes);
+        if (!doc.isObject()) {
+            if (cb) cb(false, {}, QStringLiteral("Invalid InnerTube browse JSON"));
+            return;
+        }
+        if (cb) cb(true, doc.object(), {});
+    });
+}
+
+void TubeClient::fetchInnerTubeSearch(const QString &query,
+                                      const QString &params,
+                                      int,
+                                      std::function<void(bool ok, const QJsonObject &root, const QString &err)> cb) {
+    QJsonObject body;
+    body.insert(QStringLiteral("context"), makeInnerTubeContext(false));
+    body.insert(QStringLiteral("query"), query);
+    if (!params.isEmpty())
+        body.insert(QStringLiteral("params"), params);
+
+    QNetworkReply *reply = m_nam->post(makeInnerTubeRequest(QStringLiteral("/youtubei/v1/search"), false),
+                                       QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        const QString errStr = reply->errorString();
+        const QByteArray bytes = reply->readAll();
+        reply->deleteLater();
+        if (err != QNetworkReply::NoError || code < 200 || code >= 300) {
+            if (cb) cb(false, {}, code > 0 ? QStringLiteral("HTTP %1").arg(code) : errStr);
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(bytes);
+        if (!doc.isObject()) {
+            if (cb) cb(false, {}, QStringLiteral("Invalid InnerTube search JSON"));
+            return;
+        }
+        if (cb) cb(true, doc.object(), {});
+    });
+}
+
+void TubeClient::fetchInnerTubeTopic(const QString &topic,
+                                     std::function<void(bool ok, const QVector<TubeTrack> &tracks, const QString &err)> cb) {
+    const QString browseId = officialBrowseIdForTopic(topic);
+    if (!browseId.isEmpty()) {
+        fetchInnerTubeBrowse(browseId, {}, [cb = std::move(cb)](bool ok, const QJsonObject &root, const QString &err) {
+            if (!ok) {
+                if (cb) cb(false, {}, err);
+                return;
+            }
+            QVector<TubeTrack> out;
+            QSet<QString> seen;
+            extractInnerTubeVideos(root, out, seen, 24);
+            if (cb) cb(!out.isEmpty(), out, out.isEmpty() ? QStringLiteral("Empty topic feed") : QString{});
+        });
+        return;
+    }
+
+    const QString q = searchQueryForTopic(topic);
+    // params="EgQIAxAB" = Videos uploaded this week (fresh topic feed)
+    fetchInnerTubeSearch(q, QStringLiteral("EgQIAxAB"), 20, [cb = std::move(cb)](bool ok, const QJsonObject &root, const QString &err) {
+        if (!ok) {
+            if (cb) cb(false, {}, err);
+            return;
+        }
+        QVector<TubeTrack> out;
+        QSet<QString> seen;
+        extractInnerTubeVideos(root, out, seen, 20);
+        if (cb) cb(!out.isEmpty(), out, out.isEmpty() ? QStringLiteral("No topic videos") : QString{});
+    });
+}
+
+void TubeClient::fetchInnerTubeNextExtras(const QString &videoId) {
+    if (videoId.trimmed().isEmpty())
+        return;
+    QJsonObject body;
+    body.insert(QStringLiteral("context"), makeInnerTubeContext(false));
+    body.insert(QStringLiteral("videoId"), videoId.trimmed());
+
+    QNetworkReply *reply = m_nam->post(makeInnerTubeRequest(QStringLiteral("/youtubei/v1/next"), false),
+                                       QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, videoId]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        const QByteArray bytes = reply->readAll();
+        reply->deleteLater();
+        if (err != QNetworkReply::NoError || code < 200 || code >= 300)
+            return;
+        const QJsonObject root = QJsonDocument::fromJson(bytes).object();
+        if (root.isEmpty())
+            return;
+        QVector<TubeChapter> chapters;
+        extractInnerTubeChapters(root, chapters);
+        QVector<TubeTrack> related;
+        QSet<QString> seen{videoId};
+        extractInnerTubeVideos(root, related, seen, 16);
+        if (!chapters.isEmpty() || !related.isEmpty())
+            Q_EMIT videoExtrasLoaded(videoId, chapters, related);
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Server Probing (Piped / Invidious / Invidious Companion)
 // ---------------------------------------------------------------------------
 
 void TubeClient::probeServer(const QString &rawUrl) {
     const quint64 gen = ++m_probeGen;
-    // Allow comma-separated failover list: probe the primary entry first
     static const QRegularExpression splitRe(QStringLiteral("[,;\\r\\n]+"));
     const QStringList entries = rawUrl.split(splitRe, Qt::SkipEmptyParts);
     const QString primaryRaw = entries.isEmpty() ? rawUrl : entries.first().trimmed();
     const QStringList candidates = duoshared::buildServerUrlCandidates(primaryRaw);
     if (candidates.isEmpty()) {
-        Q_EMIT serverProbed(false, {}, {}, QStringLiteral("Enter a Piped / Invidious / Companion URL or use local yt-dlp"));
+        Q_EMIT serverProbed(false, {}, {}, QStringLiteral("Enter a Piped / Invidious / Companion URL"));
         return;
     }
     probeCandidates(candidates, 0, {}, gen);
@@ -855,6 +1414,7 @@ TubeTrack TubeClient::parseTrackObject(const QJsonObject &obj, const QString &ba
     t.views = obj.value(QStringLiteral("views")).toInteger(-1);
     if (t.views < 0)
         t.views = obj.value(QStringLiteral("viewCount")).toInteger(-1);
+    t.publishedText = obj.value(QStringLiteral("uploadedDate")).toString(obj.value(QStringLiteral("publishedText")).toString());
     t.isShort = obj.value(QStringLiteral("isShort")).toBool(false);
     t.streamUrl = resolveUrlForServer(baseUrl, obj.value(QStringLiteral("streamUrl")).toString());
     t.videoUrl = resolveUrlForServer(baseUrl, obj.value(QStringLiteral("videoUrl")).toString());
@@ -862,29 +1422,192 @@ TubeTrack TubeClient::parseTrackObject(const QJsonObject &obj, const QString &ba
 }
 
 // ---------------------------------------------------------------------------
-// Catalog Queries (Auto Hybrid, Persistent Upstream yt-dlp, RSS Fast-Path, Federated Pool)
+// Home Feed Aggregator (Parallel Atom/RSS Subs + Native InnerTube Topics)
 // ---------------------------------------------------------------------------
 
 void TubeClient::fetchTrending() {
+    fetchHomeFeed({}, {});
+}
+
+void TubeClient::fetchHomeFeed(const QVector<TubeChannel> &subs, const QString &topicFilter) {
     const auto mode = parseBackendMode(m_cfg.backendMode);
-    if (mode == TubeBackendMode::YtDlp || mode == TubeBackendMode::Auto) {
+    if (mode == TubeBackendMode::Piped) {
+        const QStringList pool = healthyOrderedServers();
+        if (pool.isEmpty()) {
+            Q_EMIT tracksLoaded(QStringLiteral("home"), false, {}, QStringLiteral("No server configured"));
+            return;
+        }
+        fetchTrendingFromPool(pool, 0, {});
+        return;
+    }
+
+    const quint64 gen = ++m_homeGen;
+    const QString filter = topicFilter.trimmed();
+    const bool isAll = filter.isEmpty() || filter.compare(QLatin1String("All"), Qt::CaseInsensitive) == 0;
+    const bool isSubsOnly = filter.compare(QLatin1String("Subscriptions"), Qt::CaseInsensitive) == 0;
+
+    if (isSubsOnly) {
+        if (subs.isEmpty()) {
+            Q_EMIT tracksLoaded(QStringLiteral("home"), true, {}, {});
+            return;
+        }
+        fetchSubscriptionsFeed(subs, QStringLiteral("home"));
+        return;
+    }
+
+    struct HomeGather {
+        int remaining = 0;
+        bool finished = false;
+        QVector<TubeTrack> favSubTracks;
+        QVector<TubeTrack> regSubTracks;
+        QVector<QVector<TubeTrack>> topicBuckets;
+        QString lastError;
+        bool hideShorts = true;
+        bool prioritizeFavorites = true;
+    };
+
+    auto gather = std::make_shared<HomeGather>();
+    gather->hideShorts = m_cfg.homeHideShorts;
+    gather->prioritizeFavorites = m_cfg.homePrioritizeFavorites;
+
+    QStringList topicsToFetch;
+    if (isAll) {
+        if (m_cfg.musicOnlyMode) {
+            topicsToFetch.append(QStringLiteral("Music"));
+        } else {
+            for (const QString &t : m_cfg.homeTopics) {
+                if (!t.trimmed().isEmpty() && topicsToFetch.size() < 5)
+                    topicsToFetch.append(t.trimmed());
+            }
+            for (const QString &kw : m_cfg.homeCustomKeywords) {
+                if (!kw.trimmed().isEmpty() && topicsToFetch.size() < 7)
+                    topicsToFetch.append(kw.trimmed());
+            }
+            if (topicsToFetch.isEmpty())
+                topicsToFetch = {QStringLiteral("Trending"), QStringLiteral("Tech"), QStringLiteral("Gaming")};
+        }
+    } else {
+        topicsToFetch.append(filter);
+    }
+
+    QVector<TubeChannel> rssChannels;
+    if (isAll && m_cfg.homeIncludeSubscriptions && !subs.isEmpty()) {
+        QVector<TubeChannel> sorted = subs;
+        TubeConfigStore::sortSubscriptions(sorted);
+        for (const auto &ch : sorted) {
+            if (isCanonicalYouTubeChannelId(ch.id) && rssChannels.size() < 10)
+                rssChannels.append(ch);
+        }
+    }
+
+    gather->topicBuckets.resize(topicsToFetch.size());
+    gather->remaining = topicsToFetch.size() + rssChannels.size();
+
+    auto finishHome = [this, gen, gather, mode]() {
+        if (gather->finished || gen != m_homeGen)
+            return;
+        gather->finished = true;
+
+        auto sortByDate = [](QVector<TubeTrack> &list) {
+            std::stable_sort(list.begin(), list.end(), [](const TubeTrack &a, const TubeTrack &b) {
+                return a.publishedEpochSec > b.publishedEpochSec;
+            });
+        };
+        sortByDate(gather->favSubTracks);
+        sortByDate(gather->regSubTracks);
+
+        QVector<TubeTrack> merged;
+        QSet<QString> seen;
+        auto pushTrack = [&](const TubeTrack &t) {
+            if (t.id.isEmpty() || seen.contains(t.id))
+                return;
+            if (gather->hideShorts && t.isShort)
+                return;
+            seen.insert(t.id);
+            merged.append(t);
+        };
+
+        if (gather->prioritizeFavorites) {
+            for (int i = 0; i < std::min<int>(8, gather->favSubTracks.size()); ++i)
+                pushTrack(gather->favSubTracks.at(i));
+            for (int i = 0; i < std::min<int>(6, gather->regSubTracks.size()); ++i)
+                pushTrack(gather->regSubTracks.at(i));
+        } else {
+            QVector<TubeTrack> combined = gather->favSubTracks;
+            combined.append(gather->regSubTracks);
+            sortByDate(combined);
+            for (int i = 0; i < std::min<int>(12, combined.size()); ++i)
+                pushTrack(combined.at(i));
+        }
+
+        // Round-robin interleave topics so every chosen topic is visible right away
+        int maxBucket = 0;
+        for (const auto &b : gather->topicBuckets)
+            maxBucket = std::max(maxBucket, static_cast<int>(b.size()));
+        for (int row = 0; row < maxBucket && merged.size() < 48; ++row) {
+            for (const auto &b : gather->topicBuckets) {
+                if (row < b.size())
+                    pushTrack(b.at(row));
+                if (merged.size() >= 48)
+                    break;
+            }
+        }
+
+        if (!merged.isEmpty()) {
+            Q_EMIT tracksLoaded(QStringLiteral("home"), true, merged, {});
+            return;
+        }
+        if (mode == TubeBackendMode::Auto) {
+            const QStringList pool = healthyOrderedServers();
+            if (!pool.isEmpty()) {
+                fetchTrendingFromPool(pool, 0, gather->lastError);
+                return;
+            }
+        }
+        // Final fallback: yt-dlp worker search if InnerTube returned nothing
         const QString q = m_cfg.musicOnlyMode
-                              ? QStringLiteral("ytsearch8:top music tracks")
-                              : QStringLiteral("ytsearch8:featured tech science music videos");
-        searchViaYtDlp(QStringLiteral("trending"), q, mode == TubeBackendMode::Auto);
-        return;
+                              ? QStringLiteral("ytsearch10:top music tracks")
+                              : QStringLiteral("ytsearch10:featured tech gaming music videos");
+        searchViaYtDlp(QStringLiteral("home"), q, false);
+    };
+
+    // Safety ceiling so one slow network leg never delays Home past 5 seconds
+    QTimer::singleShot(5000, this, [finishHome]() { finishHome(); });
+
+    for (const auto &ch : rssChannels) {
+        const bool isFav = ch.favorite;
+        fetchSingleChannelRss(ch.id, [gen, this, gather, isFav, finishHome](bool ok, const QString &, const QVector<TubeTrack> &tracks) {
+            if (gen != m_homeGen || gather->finished)
+                return;
+            if (ok) {
+                if (isFav)
+                    gather->favSubTracks.append(tracks);
+                else
+                    gather->regSubTracks.append(tracks);
+            }
+            if (--gather->remaining <= 0)
+                finishHome();
+        });
     }
-    const QStringList pool = healthyOrderedServers();
-    if (pool.isEmpty()) {
-        Q_EMIT tracksLoaded(QStringLiteral("trending"), false, {}, QStringLiteral("No backend configured"));
-        return;
+
+    for (int i = 0; i < topicsToFetch.size(); ++i) {
+        const QString topic = topicsToFetch.at(i);
+        fetchInnerTubeTopic(topic, [gen, this, gather, i, finishHome](bool ok, const QVector<TubeTrack> &tracks, const QString &err) {
+            if (gen != m_homeGen || gather->finished)
+                return;
+            if (ok)
+                gather->topicBuckets[i] = tracks;
+            else if (!err.isEmpty())
+                gather->lastError = err;
+            if (--gather->remaining <= 0)
+                finishHome();
+        });
     }
-    fetchTrendingFromPool(pool, 0, {});
 }
 
 void TubeClient::fetchTrendingFromPool(const QStringList &pool, int idx, const QString &lastErr) {
     if (idx < 0 || idx >= pool.size()) {
-        Q_EMIT tracksLoaded(QStringLiteral("trending"), false, {},
+        Q_EMIT tracksLoaded(QStringLiteral("home"), false, {},
                             lastErr.isEmpty() ? QStringLiteral("All remote instances failed") : lastErr);
         return;
     }
@@ -925,9 +1648,13 @@ void TubeClient::fetchTrendingFromPool(const QStringList &pool, int idx, const Q
             if (!t.id.isEmpty())
                 out.append(t);
         }
-        Q_EMIT tracksLoaded(QStringLiteral("trending"), true, out, {});
+        Q_EMIT tracksLoaded(QStringLiteral("home"), true, out, {});
     });
 }
+
+// ---------------------------------------------------------------------------
+// Playlists
+// ---------------------------------------------------------------------------
 
 void TubeClient::fetchPlaylists() {
     Q_EMIT playlistsLoaded(true, TubeConfigStore::loadPlaylists(), {});
@@ -947,12 +1674,40 @@ void TubeClient::fetchPlaylistTracks(const QString &playlistId, bool saveImporte
     }
 
     const auto mode = parseBackendMode(m_cfg.backendMode);
-    if (mode == TubeBackendMode::YtDlp || mode == TubeBackendMode::Auto) {
-        searchViaYtDlp(QStringLiteral("playlist"),
-                       QStringLiteral("https://www.youtube.com/playlist?list=") + pid,
-                       mode == TubeBackendMode::Auto,
-                       pid,
-                       saveImported);
+    if (mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto) {
+        // Fast native InnerTube browse for VL<playlistId>, fallback to yt-dlp worker
+        const QString browseId = pid.startsWith(QLatin1String("VL")) ? pid : (QStringLiteral("VL") + pid);
+        fetchInnerTubeBrowse(browseId, {}, [this, pid, saveImported, mode](bool ok, const QJsonObject &root, const QString &) {
+            if (ok) {
+                QVector<TubeTrack> tracks;
+                QSet<QString> seen;
+                extractInnerTubeVideos(root, tracks, seen, 50);
+                if (!tracks.isEmpty()) {
+                    if (saveImported) {
+                        TubePlaylist pl;
+                        pl.id = pid;
+                        pl.name = extractTextRuns(root.value(QStringLiteral("metadata"))
+                                                      .toObject()
+                                                      .value(QStringLiteral("playlistMetadataRenderer"))
+                                                      .toObject()
+                                                      .value(QStringLiteral("title")));
+                        if (pl.name.isEmpty())
+                            pl.name = pid;
+                        pl.thumbnailUrl = tracks.first().artworkUrl;
+                        pl.trackCount = tracks.size();
+                        pl.tracks = tracks;
+                        Q_EMIT playlistImported(pl);
+                    }
+                    Q_EMIT tracksLoaded(QStringLiteral("playlist"), true, tracks, {});
+                    return;
+                }
+            }
+            searchViaYtDlp(QStringLiteral("playlist"),
+                           QStringLiteral("https://www.youtube.com/playlist?list=") + pid,
+                           mode == TubeBackendMode::Auto,
+                           pid,
+                           saveImported);
+        });
         return;
     }
 
@@ -1012,9 +1767,16 @@ void TubeClient::fetchPlaylistFromPool(const QString &pid, bool saveImported, co
     });
 }
 
-bool TubeClient::tryFetchChannelViaRss(const QString &channelId) {
-    if (!m_cfg.useRssChannelFastPath || !isCanonicalYouTubeChannelId(channelId) || m_cfg.rssFeedBaseUrl.isEmpty())
-        return false;
+// ---------------------------------------------------------------------------
+// Subscriptions & Channels (Parallel Atom/RSS + InnerTube Browse/Resolve)
+// ---------------------------------------------------------------------------
+
+void TubeClient::fetchSingleChannelRss(const QString &channelId,
+                                       std::function<void(bool ok, const QString &channelName, const QVector<TubeTrack> &tracks)> cb) {
+    if (!m_cfg.useRssChannelFastPath || !isCanonicalYouTubeChannelId(channelId) || m_cfg.rssFeedBaseUrl.isEmpty()) {
+        if (cb) cb(false, {}, {});
+        return;
+    }
 
     const QString rssUrl = QStringLiteral("%1/feeds/videos.xml?channel_id=%2")
                                .arg(stripTrailingSlash(m_cfg.rssFeedBaseUrl),
@@ -1022,25 +1784,164 @@ bool TubeClient::tryFetchChannelViaRss(const QString &channelId) {
     QNetworkRequest req = makeRequest(rssUrl);
     req.setTransferTimeout(5000);
     QNetworkReply *reply = m_nam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, channelId]() {
+    connect(reply, &QNetworkReply::finished, this, [reply, channelId, cb = std::move(cb)]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto err = reply->error();
         const QByteArray bytes = reply->readAll();
         reply->deleteLater();
-
         if (err == QNetworkReply::NoError && code >= 200 && code < 300) {
-            const QVector<TubeTrack> rssTracks = parseAtomFeedXml(bytes, channelId);
-            if (!rssTracks.isEmpty()) {
-                Q_EMIT tracksLoaded(QStringLiteral("channel"), true, rssTracks, {});
+            const ParsedAtomFeed parsed = parseAtomFeedXml(bytes, channelId);
+            if (!parsed.tracks.isEmpty()) {
+                if (cb) cb(true, parsed.channelName, parsed.tracks);
                 return;
             }
         }
+        if (cb) cb(false, {}, {});
+    });
+}
 
-        // Seamless fallback to primary configured backend if RSS returned empty or failed
+void TubeClient::fetchSubscriptionsFeed(const QVector<TubeChannel> &channels, const QString &sourceTag) {
+    const quint64 gen = ++m_subsFeedGen;
+    if (channels.isEmpty()) {
+        Q_EMIT tracksLoaded(sourceTag, true, {}, {});
+        return;
+    }
+
+    struct SubGather {
+        int remaining = 0;
+        bool done = false;
+        QVector<TubeTrack> tracks;
+    };
+    auto gather = std::make_shared<SubGather>();
+    const int count = std::min<int>(channels.size(), 20);
+    gather->remaining = count;
+
+    auto finish = [this, gen, sourceTag, gather]() {
+        if (gather->done || gen != m_subsFeedGen)
+            return;
+        gather->done = true;
+
+        std::stable_sort(gather->tracks.begin(), gather->tracks.end(), [](const TubeTrack &a, const TubeTrack &b) {
+            return a.publishedEpochSec > b.publishedEpochSec;
+        });
+        QVector<TubeTrack> dedup;
+        QSet<QString> seen;
+        for (const auto &t : gather->tracks) {
+            if (!t.id.isEmpty() && !seen.contains(t.id)) {
+                seen.insert(t.id);
+                dedup.append(t);
+            }
+        }
+        Q_EMIT tracksLoaded(sourceTag, true, dedup, {});
+    };
+
+    QTimer::singleShot(6000, this, [finish]() { finish(); });
+
+    const auto mode = parseBackendMode(m_cfg.backendMode);
+    for (int i = 0; i < count; ++i) {
+        const TubeChannel ch = channels.at(i);
+        if (isCanonicalYouTubeChannelId(ch.id) && m_cfg.useRssChannelFastPath) {
+            fetchSingleChannelRss(ch.id, [this, gen, gather, ch, finish](bool ok, const QString &, const QVector<TubeTrack> &tracks) {
+                if (gen != m_subsFeedGen || gather->done)
+                    return;
+                if (ok) {
+                    gather->tracks.append(tracks);
+                    if (--gather->remaining <= 0)
+                        finish();
+                } else {
+                    // Fallback to InnerTube browse for this channel
+                    fetchInnerTubeBrowse(ch.id, QStringLiteral("EgZ2aWRlb3PyBgQKAjoA"),
+                                         [this, gen, gather, finish](bool bok, const QJsonObject &root, const QString &) {
+                                             if (gen != m_subsFeedGen || gather->done)
+                                                 return;
+                                             if (bok) {
+                                                 QVector<TubeTrack> out;
+                                                 QSet<QString> seen;
+                                                 extractInnerTubeVideos(root, out, seen, 15);
+                                                 gather->tracks.append(out);
+                                             }
+                                             if (--gather->remaining <= 0)
+                                                 finish();
+                                         });
+                }
+            });
+        } else if (mode == TubeBackendMode::Piped) {
+            const QStringList pool = healthyOrderedServers();
+            if (pool.isEmpty()) {
+                if (--gather->remaining <= 0) finish();
+            } else {
+                const QString base = pool.first();
+                const bool useInv = (m_cfg.apiFlavor == QLatin1String("invidious") || m_cfg.apiFlavor == QLatin1String("companion"));
+                const QString url = useInv
+                                        ? QStringLiteral("%1/api/v1/channels/%2/videos").arg(base, ch.id)
+                                        : QStringLiteral("%1/channel/%2").arg(base, ch.id);
+                QNetworkReply *reply = m_nam->get(makeRequest(url));
+                connect(reply, &QNetworkReply::finished, this, [this, reply, gen, gather, base, finish]() {
+                    const QByteArray bytes = reply->readAll();
+                    const auto err = reply->error();
+                    reply->deleteLater();
+                    if (gen != m_subsFeedGen || gather->done)
+                        return;
+                    if (err == QNetworkReply::NoError) {
+                        const QJsonDocument doc = QJsonDocument::fromJson(bytes);
+                        const QJsonArray arr = doc.isArray()
+                                                   ? doc.array()
+                                                   : (doc.object().contains(QStringLiteral("videos"))
+                                                          ? doc.object().value(QStringLiteral("videos")).toArray()
+                                                          : doc.object().value(QStringLiteral("relatedStreams")).toArray());
+                        for (const QJsonValue &v : arr) {
+                            const TubeTrack t = parseTrackObject(v.toObject(), base);
+                            if (!t.id.isEmpty())
+                                gather->tracks.append(t);
+                        }
+                    }
+                    if (--gather->remaining <= 0)
+                        finish();
+                });
+            }
+        } else {
+            fetchInnerTubeBrowse(ch.id, QStringLiteral("EgZ2aWRlb3PyBgQKAjoA"),
+                                 [this, gen, gather, finish](bool bok, const QJsonObject &root, const QString &) {
+                                     if (gen != m_subsFeedGen || gather->done)
+                                         return;
+                                     if (bok) {
+                                         QVector<TubeTrack> out;
+                                         QSet<QString> seen;
+                                         extractInnerTubeVideos(root, out, seen, 15);
+                                         gather->tracks.append(out);
+                                     }
+                                     if (--gather->remaining <= 0)
+                                         finish();
+                                 });
+        }
+    }
+}
+
+bool TubeClient::tryFetchChannelViaRss(const QString &channelId) {
+    if (!m_cfg.useRssChannelFastPath || !isCanonicalYouTubeChannelId(channelId) || m_cfg.rssFeedBaseUrl.isEmpty())
+        return false;
+
+    fetchSingleChannelRss(channelId, [this, channelId](bool ok, const QString &, const QVector<TubeTrack> &rssTracks) {
+        if (ok && !rssTracks.isEmpty()) {
+            Q_EMIT tracksLoaded(QStringLiteral("channel"), true, rssTracks, {});
+            return;
+        }
         const auto mode = parseBackendMode(m_cfg.backendMode);
-        if (mode == TubeBackendMode::YtDlp || mode == TubeBackendMode::Auto) {
-            const QString chanUrl = QStringLiteral("https://www.youtube.com/channel/%1/videos").arg(channelId);
-            searchViaYtDlp(QStringLiteral("channel"), chanUrl, mode == TubeBackendMode::Auto, channelId);
+        if (mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto) {
+            fetchInnerTubeBrowse(channelId, QStringLiteral("EgZ2aWRlb3PyBgQKAjoA"),
+                                 [this, channelId, mode](bool bok, const QJsonObject &root, const QString &) {
+                                     if (bok) {
+                                         QVector<TubeTrack> out;
+                                         QSet<QString> seen;
+                                         extractInnerTubeVideos(root, out, seen, 30);
+                                         if (!out.isEmpty()) {
+                                             Q_EMIT tracksLoaded(QStringLiteral("channel"), true, out, {});
+                                             return;
+                                         }
+                                     }
+                                     const QString chanUrl = QStringLiteral("https://www.youtube.com/channel/%1/videos").arg(channelId);
+                                     searchViaYtDlp(QStringLiteral("channel"), chanUrl, mode == TubeBackendMode::Auto, channelId);
+                                 });
             return;
         }
         const QStringList pool = healthyOrderedServers();
@@ -1052,21 +1953,39 @@ bool TubeClient::tryFetchChannelViaRss(const QString &channelId) {
     return true;
 }
 
-void TubeClient::fetchChannelVideos(const QString &rawChannelId) {
+void TubeClient::fetchChannelVideos(const QString &rawChannelId, bool forceInnerTube) {
     const QString channelId = normalizeChannelId(rawChannelId);
     if (channelId.isEmpty())
         return;
 
     const auto mode = parseBackendMode(m_cfg.backendMode);
-    // FreeTube / NewPipe trick: canonical UC... channels use official Atom/RSS (~80ms, zero bot-check)
-    const bool customLocalRss = !m_cfg.rssFeedBaseUrl.isEmpty() &&
-                                !m_cfg.rssFeedBaseUrl.contains(QLatin1String("youtube.com"), Qt::CaseInsensitive);
-    if ((mode == TubeBackendMode::YtDlp || mode == TubeBackendMode::Auto || customLocalRss) &&
-        tryFetchChannelViaRss(channelId)) {
-        return;
+    if (!forceInnerTube) {
+        const bool customLocalRss = !m_cfg.rssFeedBaseUrl.isEmpty() &&
+                                    !m_cfg.rssFeedBaseUrl.contains(QLatin1String("youtube.com"), Qt::CaseInsensitive);
+        if ((mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto || customLocalRss) &&
+            tryFetchChannelViaRss(channelId)) {
+            return;
+        }
     }
 
-    if (mode == TubeBackendMode::YtDlp || mode == TubeBackendMode::Auto) {
+    if (mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto) {
+        if (isCanonicalYouTubeChannelId(channelId)) {
+            fetchInnerTubeBrowse(channelId, QStringLiteral("EgZ2aWRlb3PyBgQKAjoA"),
+                                 [this, channelId, mode](bool ok, const QJsonObject &root, const QString &) {
+                                     if (ok) {
+                                         QVector<TubeTrack> out;
+                                         QSet<QString> seen;
+                                         extractInnerTubeVideos(root, out, seen, 30);
+                                         if (!out.isEmpty()) {
+                                             Q_EMIT tracksLoaded(QStringLiteral("channel"), true, out, {});
+                                             return;
+                                         }
+                                     }
+                                     const QString chanUrl = QStringLiteral("https://www.youtube.com/channel/%1/videos").arg(channelId);
+                                     searchViaYtDlp(QStringLiteral("channel"), chanUrl, mode == TubeBackendMode::Auto, channelId);
+                                 });
+            return;
+        }
         const QString chanUrl = channelId.startsWith(QLatin1Char('@'))
                                     ? QStringLiteral("https://www.youtube.com/%1/videos").arg(channelId)
                                     : QStringLiteral("https://www.youtube.com/channel/%1/videos").arg(channelId);
@@ -1127,17 +2046,119 @@ void TubeClient::fetchChannelFromPool(const QString &channelId, const QStringLis
     });
 }
 
+void TubeClient::resolveChannelHandle(const QString &rawHandleOrUrl) {
+    const QString trimmed = rawHandleOrUrl.trimmed();
+    if (trimmed.isEmpty()) {
+        Q_EMIT channelResolved(false, {}, QStringLiteral("Enter a channel @handle, URL, or UC... ID"));
+        return;
+    }
+
+    const QString norm = normalizeChannelId(trimmed);
+    if (isCanonicalYouTubeChannelId(norm)) {
+        // Fast RSS metadata lookup for canonical UC... ID
+        fetchSingleChannelRss(norm, [this, norm](bool ok, const QString &name, const QVector<TubeTrack> &) {
+            TubeChannel ch;
+            ch.id = norm;
+            ch.name = (ok && !name.isEmpty()) ? name : norm;
+            ch.url = QStringLiteral("/channel/") + norm;
+            ch.addedAtEpochMs = QDateTime::currentMSecsSinceEpoch();
+            Q_EMIT channelResolved(true, ch, {});
+        });
+        return;
+    }
+
+    // Try InnerTube navigation/resolve_url for @handles & full URLs, fallback to channel search
+    QString urlToResolve = trimmed;
+    if (!urlToResolve.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) &&
+        !urlToResolve.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+        if (!urlToResolve.startsWith(QLatin1Char('@')))
+            urlToResolve.prepend(QLatin1Char('@'));
+        urlToResolve = QStringLiteral("https://www.youtube.com/") + urlToResolve;
+    }
+
+    QJsonObject body;
+    body.insert(QStringLiteral("context"), makeInnerTubeContext(false));
+    body.insert(QStringLiteral("url"), urlToResolve);
+
+    QNetworkReply *reply = m_nam->post(makeInnerTubeRequest(QStringLiteral("/youtubei/v1/navigation/resolve_url"), false),
+                                       QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, trimmed, norm]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        const QByteArray bytes = reply->readAll();
+        reply->deleteLater();
+
+        if (err == QNetworkReply::NoError && code >= 200 && code < 300) {
+            const QJsonObject root = QJsonDocument::fromJson(bytes).object();
+            const QJsonObject be = root.value(QStringLiteral("endpoint"))
+                                       .toObject()
+                                       .value(QStringLiteral("browseEndpoint"))
+                                       .toObject();
+            const QString bid = normalizeChannelId(be.value(QStringLiteral("browseId")).toString());
+            const QString canon = be.value(QStringLiteral("canonicalBaseUrl")).toString().trimmed();
+            if (isCanonicalYouTubeChannelId(bid)) {
+                fetchSingleChannelRss(bid, [this, bid, canon, norm](bool ok, const QString &name, const QVector<TubeTrack> &) {
+                    TubeChannel ch;
+                    ch.id = bid;
+                    ch.name = (ok && !name.isEmpty()) ? name : (norm.isEmpty() ? bid : norm);
+                    if (canon.startsWith(QLatin1String("/@")))
+                        ch.handle = canon.mid(1);
+                    else if (norm.startsWith(QLatin1Char('@')))
+                        ch.handle = norm;
+                    ch.url = canon.isEmpty() ? (QStringLiteral("/channel/") + bid) : canon;
+                    ch.addedAtEpochMs = QDateTime::currentMSecsSinceEpoch();
+                    Q_EMIT channelResolved(true, ch, {});
+                });
+                return;
+            }
+        }
+
+        // Fallback: InnerTube channel search picking top result
+        fetchInnerTubeSearch(trimmed, QStringLiteral("EgIQAg=="), 5,
+                             [this, trimmed](bool ok, const QJsonObject &root, const QString &serr) {
+                                 if (ok) {
+                                     QVector<TubeChannel> chans;
+                                     QSet<QString> seen;
+                                     extractInnerTubeChannels(root, chans, seen, 5);
+                                     if (!chans.isEmpty()) {
+                                         TubeChannel ch = chans.first();
+                                         ch.addedAtEpochMs = QDateTime::currentMSecsSinceEpoch();
+                                         Q_EMIT channelResolved(true, ch, {});
+                                         return;
+                                     }
+                                 }
+                                 Q_EMIT channelResolved(false, {}, serr.isEmpty() ? QStringLiteral("Channel not found: %1").arg(trimmed) : serr);
+                             });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Search (Videos + Channels)
+// ---------------------------------------------------------------------------
+
 void TubeClient::searchTracks(const QString &query) {
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty())
         return;
     const auto mode = parseBackendMode(m_cfg.backendMode);
-    if (mode == TubeBackendMode::YtDlp || mode == TubeBackendMode::Auto) {
-        const QString prefix = QStringLiteral("ytsearch10:");
-        searchViaYtDlp(QStringLiteral("search"),
-                       m_cfg.musicOnlyMode ? (prefix + trimmed + QStringLiteral(" official audio")) : (prefix + trimmed),
-                       mode == TubeBackendMode::Auto,
-                       trimmed);
+    if (mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto) {
+        const QString effectiveQuery = m_cfg.musicOnlyMode ? (trimmed + QStringLiteral(" official audio")) : trimmed;
+        fetchInnerTubeSearch(effectiveQuery, {}, 24, [this, trimmed, mode](bool ok, const QJsonObject &root, const QString &) {
+            if (ok) {
+                QVector<TubeTrack> out;
+                QSet<QString> seen;
+                extractInnerTubeVideos(root, out, seen, 24);
+                if (!out.isEmpty()) {
+                    Q_EMIT tracksLoaded(QStringLiteral("search"), true, out, {});
+                    return;
+                }
+            }
+            const QString prefix = QStringLiteral("ytsearch10:");
+            searchViaYtDlp(QStringLiteral("search"),
+                           m_cfg.musicOnlyMode ? (prefix + trimmed + QStringLiteral(" official audio")) : (prefix + trimmed),
+                           mode == TubeBackendMode::Auto,
+                           trimmed);
+        });
         return;
     }
 
@@ -1147,6 +2168,100 @@ void TubeClient::searchTracks(const QString &query) {
         return;
     }
     searchTracksFromPool(trimmed, pool, 0, {});
+}
+
+void TubeClient::searchChannels(const QString &query) {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const auto mode = parseBackendMode(m_cfg.backendMode);
+    if (mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto) {
+        fetchInnerTubeSearch(trimmed, QStringLiteral("EgIQAg=="), 20,
+                             [this, trimmed, mode](bool ok, const QJsonObject &root, const QString &err) {
+                                 if (ok) {
+                                     QVector<TubeChannel> out;
+                                     QSet<QString> seen;
+                                     extractInnerTubeChannels(root, out, seen, 20);
+                                     if (!out.isEmpty()) {
+                                         Q_EMIT channelsLoaded(QStringLiteral("search_channels"), true, out, {});
+                                         return;
+                                     }
+                                 }
+                                 if (mode == TubeBackendMode::Auto) {
+                                     const QStringList pool = healthyOrderedServers();
+                                     if (!pool.isEmpty()) {
+                                         searchChannelsFromPool(trimmed, pool, 0, err);
+                                         return;
+                                     }
+                                 }
+                                 Q_EMIT channelsLoaded(QStringLiteral("search_channels"), false, {},
+                                                       err.isEmpty() ? QStringLiteral("No channels found") : err);
+                             });
+        return;
+    }
+    const QStringList pool = healthyOrderedServers();
+    if (pool.isEmpty()) {
+        Q_EMIT channelsLoaded(QStringLiteral("search_channels"), false, {}, QStringLiteral("No backend configured"));
+        return;
+    }
+    searchChannelsFromPool(trimmed, pool, 0, {});
+}
+
+void TubeClient::searchChannelsFromPool(const QString &trimmed, const QStringList &pool, int idx, const QString &lastErr) {
+    if (idx < 0 || idx >= pool.size()) {
+        Q_EMIT channelsLoaded(QStringLiteral("search_channels"), false, {},
+                              lastErr.isEmpty() ? QStringLiteral("All remote instances failed") : lastErr);
+        return;
+    }
+    const QString base = pool.at(idx);
+    const bool useInvidious = (m_cfg.apiFlavor == QLatin1String("invidious") || m_cfg.apiFlavor == QLatin1String("companion"));
+    QUrl u;
+    if (useInvidious) {
+        u = QUrl(base + QStringLiteral("/api/v1/search"));
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("q"), trimmed);
+        q.addQueryItem(QStringLiteral("type"), QStringLiteral("channel"));
+        u.setQuery(q);
+    } else {
+        u = QUrl(base + QStringLiteral("/search"));
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("q"), trimmed);
+        q.addQueryItem(QStringLiteral("filter"), QStringLiteral("channels"));
+        u.setQuery(q);
+    }
+
+    QNetworkReply *reply = m_nam->get(makeRequest(u.toString()));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, trimmed, pool, idx, base]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        const QString errStr = reply->errorString();
+        const QByteArray bytes = reply->readAll();
+        reply->deleteLater();
+        if (err != QNetworkReply::NoError || (code > 0 && code >= 400)) {
+            markServerFailure(base);
+            searchChannelsFromPool(trimmed, pool, idx + 1, code > 0 ? QStringLiteral("HTTP %1").arg(code) : errStr);
+            return;
+        }
+        markServerSuccess(base);
+        const QJsonDocument doc = QJsonDocument::fromJson(bytes);
+        const QJsonArray arr = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("items")).toArray();
+        QVector<TubeChannel> out;
+        for (const QJsonValue &v : arr) {
+            const QJsonObject o = v.toObject();
+            TubeChannel ch;
+            ch.id = normalizeChannelId(o.value(QStringLiteral("authorId")).toString(
+                o.value(QStringLiteral("id")).toString(o.value(QStringLiteral("url")).toString())));
+            ch.name = o.value(QStringLiteral("name")).toString(o.value(QStringLiteral("author")).toString());
+            ch.url = o.value(QStringLiteral("url")).toString(o.value(QStringLiteral("authorUrl")).toString());
+            ch.avatarUrl = resolveUrlForServer(base, o.value(QStringLiteral("thumbnail")).toString());
+            const qint64 subs = o.value(QStringLiteral("subscribers")).toInteger(o.value(QStringLiteral("subCount")).toInteger(-1));
+            if (subs >= 0)
+                ch.subscriberText = QStringLiteral("%1 subscribers").arg(subs);
+            if (!ch.id.isEmpty() && !ch.name.isEmpty())
+                out.append(ch);
+        }
+        Q_EMIT channelsLoaded(QStringLiteral("search_channels"), true, out, {});
+    });
 }
 
 void TubeClient::searchTracksFromPool(const QString &trimmed, const QStringList &pool, int idx, const QString &lastErr) {
@@ -1208,7 +2323,7 @@ void TubeClient::searchViaYtDlp(const QString &sourceTag,
     if (!locateBackendWorkerScript().isEmpty() &&
         !QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty()) {
         QJsonObject req;
-        req.insert(QStringLiteral("op"), sourceTag);
+        req.insert(QStringLiteral("op"), sourceTag == QLatin1String("home") ? QStringLiteral("trending") : sourceTag);
         req.insert(QStringLiteral("query"), query);
         req.insert(QStringLiteral("limit"), 12);
         req.insert(QStringLiteral("poTokenServer"), m_cfg.poTokenServer);
@@ -1233,7 +2348,7 @@ void TubeClient::searchViaYtDlp(const QString &sourceTag,
             if (allowRemoteFallback) {
                 const QStringList pool = healthyOrderedServers();
                 if (!pool.isEmpty()) {
-                    if (sourceTag == QLatin1String("trending"))
+                    if (sourceTag == QLatin1String("trending") || sourceTag == QLatin1String("home"))
                         fetchTrendingFromPool(pool, 0, err);
                     else if (sourceTag == QLatin1String("search"))
                         searchTracksFromPool(fallbackArg, pool, 0, err);
@@ -1319,8 +2434,192 @@ void TubeClient::searchViaLegacyCli(const QString &sourceTag, const QString &que
 }
 
 // ---------------------------------------------------------------------------
-// Stream Resolution (Piped / Invidious / Companion / Warm yt-dlp Client Ladder)
+// Stream Resolution (InnerTube IOS Fast-Path -> Warm yt-dlp -> Remote Pool)
 // ---------------------------------------------------------------------------
+
+ResolvedPlayback TubeClient::parseInnerTubePlayerResponse(const TubeTrack &track,
+                                                          const QJsonObject &root,
+                                                          bool audioOnly) const {
+    ResolvedPlayback pb;
+    pb.track = track;
+    pb.isVideo = !audioOnly;
+    pb.providerTag = QStringLiteral("InnerTube (IOS)");
+
+    const QJsonObject playStatus = root.value(QStringLiteral("playabilityStatus")).toObject();
+    if (playStatus.value(QStringLiteral("status")).toString().compare(QLatin1String("OK"), Qt::CaseInsensitive) != 0)
+        return pb;
+
+    const QJsonObject vd = root.value(QStringLiteral("videoDetails")).toObject();
+    if (pb.track.title.isEmpty())
+        pb.track.title = vd.value(QStringLiteral("title")).toString();
+    if (pb.track.artist.isEmpty())
+        pb.track.artist = vd.value(QStringLiteral("author")).toString();
+    if (pb.track.channelId.isEmpty())
+        pb.track.channelId = normalizeChannelId(vd.value(QStringLiteral("channelId")).toString());
+    if (pb.track.channelUrl.isEmpty() && !pb.track.channelId.isEmpty())
+        pb.track.channelUrl = QStringLiteral("/channel/") + pb.track.channelId;
+    if (pb.track.artworkUrl.isEmpty())
+        pb.track.artworkUrl = pickInnerTubeThumb(vd.value(QStringLiteral("thumbnail")).toObject(), pb.track.id);
+    pb.chapters = parseChaptersFromDescription(vd.value(QStringLiteral("shortDescription")).toString());
+
+    const QJsonObject sd = root.value(QStringLiteral("streamingData")).toObject();
+    const QJsonArray adaptive = sd.value(QStringLiteral("adaptiveFormats")).toArray();
+    const QJsonArray formats = sd.value(QStringLiteral("formats")).toArray();
+
+    QString bestAudio;
+    int bestAudioScore = std::numeric_limits<int>::min();
+
+    struct VidCand {
+        QString url;
+        int w = 0;
+        int h = 0;
+        double fps = 0.0;
+        QString codec;
+        bool progressive = false;
+        int score = std::numeric_limits<int>::min();
+    };
+    VidCand bestVid;
+
+    const int capH = m_cfg.maxVideoHeight;
+    const bool allow1080p60 = m_cfg.allow1080p60;
+
+    auto scoreVideoFormat = [capH, allow1080p60](const QJsonObject &fo, bool progressive) -> VidCand {
+        VidCand c;
+        c.url = fo.value(QStringLiteral("url")).toString().trimmed();
+        if (c.url.isEmpty())
+            return c;
+        const QString mime = fo.value(QStringLiteral("mimeType")).toString();
+        if (!mime.startsWith(QLatin1String("video/"), Qt::CaseInsensitive))
+            return {};
+        c.w = fo.value(QStringLiteral("width")).toInt(0);
+        c.h = parseHeightLabel(fo);
+        c.fps = fo.value(QStringLiteral("fps")).toDouble(30.0);
+        c.progressive = progressive;
+
+        const QString lowMime = mime.toLower();
+        if (lowMime.contains(QLatin1String("avc1"))) c.codec = QStringLiteral("avc1");
+        else if (lowMime.contains(QLatin1String("vp9")) || lowMime.contains(QLatin1String("vp09"))) c.codec = QStringLiteral("vp9");
+        else if (lowMime.contains(QLatin1String("av01"))) c.codec = QStringLiteral("av01");
+        else c.codec = QStringLiteral("mp4");
+
+        if (c.h <= 0 || c.h > capH)
+            return {};
+
+        const bool isAvc = (c.codec == QLatin1String("avc1"));
+        const bool isAv1 = (c.codec == QLatin1String("av01"));
+        int score = 0;
+
+        // Venus AR50 Smart Tiering:
+        // Tier 1: H.264 1080p<=30 (when capH>=1080) or 720p60 (when 60fps video & !allow1080p60)
+        if (capH >= 1080 && !allow1080p60) {
+            if (isAvc && c.h <= 1080 && c.h > 720 && c.fps <= 32.0) {
+                score = 1000000 + c.h * 100;
+            } else if (isAvc && c.h <= 720 && c.fps <= 62.0) {
+                score = 900000 + c.h * 100 + static_cast<int>(c.fps * 10);
+            } else if (isAvc && c.h <= 1080) {
+                score = 700000 + c.h * 100;
+            } else if (!isAv1) {
+                score = 400000 + c.h * 100;
+            } else {
+                score = 100000 + c.h * 10;
+            }
+        } else {
+            score = (isAvc ? 900000 : (!isAv1 ? 400000 : 100000)) + c.h * 100 + static_cast<int>(c.fps * 5);
+        }
+        if (progressive)
+            score += 50; // tie-breaker only
+        c.score = score;
+        return c;
+    };
+
+    for (const QJsonValue &fv : adaptive) {
+        const QJsonObject fo = fv.toObject();
+        const QString url = fo.value(QStringLiteral("url")).toString().trimmed();
+        if (url.isEmpty())
+            continue;
+        const QString mime = fo.value(QStringLiteral("mimeType")).toString();
+        if (mime.startsWith(QLatin1String("audio/"), Qt::CaseInsensitive)) {
+            const int br = fo.value(QStringLiteral("bitrate")).toInt(0);
+            const int sc = scoreAudioObject(fo, mime, br);
+            if (sc > bestAudioScore) {
+                bestAudioScore = sc;
+                bestAudio = url;
+            }
+        } else if (!audioOnly && mime.startsWith(QLatin1String("video/"), Qt::CaseInsensitive)) {
+            const VidCand cand = scoreVideoFormat(fo, false);
+            if (!cand.url.isEmpty() && cand.score > bestVid.score)
+                bestVid = cand;
+        }
+    }
+
+    for (const QJsonValue &fv : formats) {
+        const QJsonObject fo = fv.toObject();
+        if (!audioOnly) {
+            const VidCand cand = scoreVideoFormat(fo, true);
+            if (!cand.url.isEmpty() && cand.score > bestVid.score)
+                bestVid = cand;
+        } else if (bestAudio.isEmpty()) {
+            const QString u = fo.value(QStringLiteral("url")).toString().trimmed();
+            if (!u.isEmpty())
+                bestAudio = u;
+        }
+    }
+
+    pb.httpHeaders = {QStringLiteral("User-Agent: %1").arg(QString::fromLatin1(kIosUserAgent))};
+    if (audioOnly) {
+        pb.primaryUrl = bestAudio;
+        return pb;
+    }
+
+    if (!bestVid.url.isEmpty() && (bestVid.progressive || !bestAudio.isEmpty())) {
+        pb.primaryUrl = bestVid.url;
+        if (!bestVid.progressive)
+            pb.separateAudioUrl = bestAudio;
+        pb.videoWidth = bestVid.w;
+        pb.videoHeight = bestVid.h;
+        pb.videoFps = bestVid.fps;
+        pb.videoCodec = bestVid.codec;
+    } else if (!sd.value(QStringLiteral("hlsManifestUrl")).toString().isEmpty()) {
+        pb.primaryUrl = sd.value(QStringLiteral("hlsManifestUrl")).toString();
+    }
+    return pb;
+}
+
+void TubeClient::resolveViaInnerTubePlayer(const TubeTrack &track,
+                                           bool audioOnly,
+                                           quint64 resolveGen,
+                                           bool allowRemoteFallback) {
+    QJsonObject body;
+    body.insert(QStringLiteral("context"), makeInnerTubeContext(true));
+    body.insert(QStringLiteral("videoId"), track.id);
+    body.insert(QStringLiteral("contentCheckOk"), true);
+    body.insert(QStringLiteral("racyCheckOk"), true);
+
+    QNetworkRequest req = makeInnerTubeRequest(QStringLiteral("/youtubei/v1/player"), true);
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_nam->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, track, audioOnly, resolveGen, allowRemoteFallback]() {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = reply->error();
+        const QByteArray bytes = reply->readAll();
+        reply->deleteLater();
+        if (resolveGen != m_resolveGen)
+            return;
+
+        if (err == QNetworkReply::NoError && code >= 200 && code < 300) {
+            const QJsonObject root = QJsonDocument::fromJson(bytes).object();
+            const ResolvedPlayback pb = parseInnerTubePlayerResponse(track, root, audioOnly);
+            if (!pb.primaryUrl.isEmpty()) {
+                Q_EMIT playbackResolved(pb, true, {});
+                // Fetch chapters & related videos asynchronously without blocking video start!
+                fetchInnerTubeNextExtras(track.id);
+                return;
+            }
+        }
+        // Seamless automatic fallback to warm persistent yt-dlp worker!
+        resolveViaYtDlp(track, audioOnly, resolveGen, allowRemoteFallback);
+    });
+}
 
 ResolvedPlayback TubeClient::parsePipedStreamResponse(const TubeTrack &track,
                                                       const QJsonObject &obj,
@@ -1402,9 +2701,13 @@ ResolvedPlayback TubeClient::parsePipedStreamResponse(const TubeTrack &track,
             if (!videoOnly && score > bestProgScore) {
                 bestProgScore = score;
                 bestProgUrl = u;
+                pb.videoHeight = h;
+                pb.videoCodec = vo.value(QStringLiteral("codec")).toString();
             } else if (videoOnly && score > bestDashScore) {
                 bestDashScore = score;
                 bestDashUrl = u;
+                pb.videoHeight = h;
+                pb.videoCodec = vo.value(QStringLiteral("codec")).toString();
             }
         }
         const int fScore = (h > 0 ? h * 1000 : 99999000) - cBonus;
@@ -1487,6 +2790,8 @@ ResolvedPlayback TubeClient::parseInvidiousStreamResponse(const TubeTrack &track
             if (h > 0 && h <= capH && sc > bestDashScore) {
                 bestDashScore = sc;
                 bestDashVideo = u;
+                pb.videoHeight = h;
+                pb.videoCodec = fo.value(QStringLiteral("encoding")).toString();
             }
         }
     }
@@ -1505,6 +2810,8 @@ ResolvedPlayback TubeClient::parseInvidiousStreamResponse(const TubeTrack &track
         if (h > 0 && h <= capH && sc > bestProgScore) {
             bestProgScore = sc;
             bestProg = u;
+            pb.videoHeight = h;
+            pb.videoCodec = fo.value(QStringLiteral("encoding")).toString();
         }
     }
 
@@ -1525,7 +2832,7 @@ ResolvedPlayback TubeClient::parseInvidiousStreamResponse(const TubeTrack &track
     return pb;
 }
 
-void TubeClient::resolveStream(const TubeTrack &track, bool forceAudioOnly) {
+void TubeClient::resolveStream(const TubeTrack &track, bool forceAudioOnly, bool skipInnerTubeFastPath) {
     const quint64 gen = ++m_resolveGen;
     const bool audioOnly = forceAudioOnly || m_cfg.musicOnlyMode;
 
@@ -1536,6 +2843,10 @@ void TubeClient::resolveStream(const TubeTrack &track, bool forceAudioOnly) {
         pb.separateAudioUrl = track.audioUrl;
         pb.httpHeaders = track.httpHeaders;
         pb.isVideo = true;
+        pb.videoWidth = track.videoWidth;
+        pb.videoHeight = track.videoHeight;
+        pb.videoFps = track.videoFps;
+        pb.videoCodec = track.videoCodec;
         pb.providerTag = QStringLiteral("Direct");
         pb.chapters = track.chapters;
         Q_EMIT playbackResolved(pb, true, {});
@@ -1554,8 +2865,12 @@ void TubeClient::resolveStream(const TubeTrack &track, bool forceAudioOnly) {
     }
 
     const auto mode = parseBackendMode(m_cfg.backendMode);
-    if (mode == TubeBackendMode::YtDlp || mode == TubeBackendMode::Auto) {
-        resolveViaYtDlp(track, audioOnly, gen, mode == TubeBackendMode::Auto);
+    if (mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto) {
+        if (!skipInnerTubeFastPath && !m_cfg.innertubeBaseUrl.trimmed().isEmpty()) {
+            resolveViaInnerTubePlayer(track, audioOnly, gen, mode == TubeBackendMode::Auto);
+        } else {
+            resolveViaYtDlp(track, audioOnly, gen, mode == TubeBackendMode::Auto);
+        }
         return;
     }
 
@@ -1627,6 +2942,7 @@ void TubeClient::resolveViaYtDlp(const TubeTrack &track, bool audioOnly, quint64
         req.insert(QStringLiteral("videoId"), track.id);
         req.insert(QStringLiteral("audioOnly"), audioOnly);
         req.insert(QStringLiteral("maxVideoHeight"), m_cfg.maxVideoHeight);
+        req.insert(QStringLiteral("allow1080p60"), m_cfg.allow1080p60);
         req.insert(QStringLiteral("poTokenServer"), m_cfg.poTokenServer);
         if (!m_cfg.cookiesFile.isEmpty())
             req.insert(QStringLiteral("cookiesFile"), m_cfg.cookiesFile);
@@ -1654,6 +2970,10 @@ void TubeClient::resolveViaYtDlp(const TubeTrack &track, bool audioOnly, quint64
             pb.isVideo = resp.value(QStringLiteral("isVideo")).toBool(!audioOnly);
             pb.primaryUrl = resp.value(QStringLiteral("primaryUrl")).toString();
             pb.separateAudioUrl = resp.value(QStringLiteral("separateAudioUrl")).toString();
+            pb.videoWidth = resp.value(QStringLiteral("videoWidth")).toInt(0);
+            pb.videoHeight = resp.value(QStringLiteral("videoHeight")).toInt(0);
+            pb.videoFps = resp.value(QStringLiteral("videoFps")).toDouble(0.0);
+            pb.videoCodec = resp.value(QStringLiteral("videoCodec")).toString();
             pb.providerTag = resp.value(QStringLiteral("provider")).toString(QStringLiteral("yt-dlp"));
             for (const QJsonValue &hv : resp.value(QStringLiteral("httpHeaders")).toArray())
                 pb.httpHeaders.append(hv.toString());
@@ -1763,8 +3083,13 @@ void TubeClient::resolveViaLegacyCli(const TubeTrack &track, bool audioOnly, qui
         const QJsonArray reqFormats = root.value(QStringLiteral("requested_formats")).toArray();
         const QJsonArray reqDownloads = root.value(QStringLiteral("requested_downloads")).toArray();
         if (!reqFormats.isEmpty()) {
-            pb.primaryUrl = reqFormats.first().toObject().value(QStringLiteral("url")).toString();
-            pb.httpHeaders = extractHeaders(reqFormats.first().toObject());
+            const QJsonObject f0 = reqFormats.first().toObject();
+            pb.primaryUrl = f0.value(QStringLiteral("url")).toString();
+            pb.videoWidth = f0.value(QStringLiteral("width")).toInt(0);
+            pb.videoHeight = f0.value(QStringLiteral("height")).toInt(0);
+            pb.videoFps = f0.value(QStringLiteral("fps")).toDouble(0.0);
+            pb.videoCodec = f0.value(QStringLiteral("vcodec")).toString();
+            pb.httpHeaders = extractHeaders(f0);
             if (!audioOnly && reqFormats.size() >= 2)
                 pb.separateAudioUrl = reqFormats.at(1).toObject().value(QStringLiteral("url")).toString();
         } else if (!reqDownloads.isEmpty()) {
@@ -1785,12 +3110,21 @@ void TubeClient::resolveViaLegacyCli(const TubeTrack &track, bool audioOnly, qui
         Q_EMIT playbackResolved(pb, true, {});
     });
 
-    const QString fmt = audioOnly
-                            ? QStringLiteral("bestaudio[ext=m4a]/bestaudio/best")
-                            : QStringLiteral("bestvideo[height<=%1][vcodec^=avc1]+bestaudio[ext=m4a]/"
-                                             "bestvideo[height<=%1][vcodec!*=av01]+bestaudio/"
-                                             "best[height<=%1][vcodec!*=av01]/best[height<=%1]/best")
-                                  .arg(m_cfg.maxVideoHeight);
+    QString fmt;
+    if (audioOnly) {
+        fmt = QStringLiteral("bestaudio[acodec^=mp4a][protocol^=http]/bestaudio[ext=m4a]/bestaudio/best");
+    } else if (m_cfg.maxVideoHeight >= 1080 && !m_cfg.allow1080p60) {
+        fmt = QStringLiteral(
+            "bestvideo[vcodec^=avc1][height<=1080][fps<=30][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+            "bestvideo[vcodec^=avc1][height<=720][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+            "bestvideo[vcodec^=avc1][height<=1080][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+            "best[ext=mp4][height<=720]/best");
+    } else {
+        fmt = QStringLiteral(
+                  "bestvideo[vcodec^=avc1][height<=%1][fps<=60][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/"
+                  "bestvideo[vcodec^=avc1][height<=%1]+bestaudio/best[ext=mp4][height<=%1]/best")
+                  .arg(m_cfg.maxVideoHeight);
+    }
     const QString watchUrl = QStringLiteral("https://www.youtube.com/watch?v=") + track.id;
 
     proc->start(QStringLiteral("yt-dlp"),
@@ -1803,9 +3137,14 @@ void TubeClient::fetchSponsorSegments(const QString &videoId) {
         return;
     const QString base = stripTrailingSlash(m_cfg.sponsorBlockServer);
 
-    const QString cats = m_cfg.musicOnlyMode
-                             ? QStringLiteral("[\"sponsor\",\"selfpromo\",\"music_offtopic\"]")
-                             : QStringLiteral("[\"sponsor\",\"selfpromo\"]");
+    QString cats;
+    if (m_cfg.musicOnlyMode && m_cfg.sponsorBlockSkipExtras)
+        cats = QStringLiteral("[\"sponsor\",\"selfpromo\",\"music_offtopic\"]");
+    else if (m_cfg.sponsorBlockSkipExtras)
+        cats = QStringLiteral("[\"sponsor\",\"selfpromo\"]");
+    else
+        cats = QStringLiteral("[\"sponsor\"]");
+
     const QString url = QStringLiteral("%1/api/skipSegments?videoID=%2&categories=%3")
                             .arg(base,
                                  QString::fromUtf8(QUrl::toPercentEncoding(videoId.trimmed())),

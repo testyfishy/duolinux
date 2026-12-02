@@ -63,7 +63,7 @@ public:
     static QString resolveExecPath(const QString &appId, const QString &defaultPath = {});
 
     static QMap<QString, bool> loadEnabledMap();
-    static bool saveEnabledMap(const QMap<QString, bool> &enabled, const QString &themeMode = QStringLiteral("amoled"));
+    static bool saveEnabledMap(const QMap<QString, bool> &enabled, const QString &themeMode = QStringLiteral("midnight"));
     static QString loadThemeMode();
 
     static bool applyDesktopVisibility(const QMap<QString, bool> &enabled, QString *errorOut = nullptr);

@@ -100,7 +100,7 @@ private:
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     SuiteAccountManager *m_accounts = nullptr;
 
-    QString m_themeMode = QStringLiteral("amoled");
+    QString m_themeMode = QStringLiteral("midnight");
     QVector<SuiteAppEntry> m_catalog;
     QMap<QString, bool> m_enabled;
     QVector<AppAccountSummary> m_summaries;

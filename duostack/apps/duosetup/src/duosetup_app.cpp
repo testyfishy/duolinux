@@ -310,7 +310,7 @@ void SetupDeckWindow::closeEvent(QCloseEvent *event) {
 
 void SetupDeckWindow::toggleTheme() {
     const auto cur = duoshared::parseThemeMode(m_themeMode);
-    const auto next = (cur == duoshared::ThemeMode::Amoled) ? duoshared::ThemeMode::Midnight : duoshared::ThemeMode::Amoled;
+    const auto next = duoshared::toggleThemeMode(cur);
     m_themeMode = duoshared::themeModeKey(next);
     SetupStore::saveEnabledMap(m_enabled, m_themeMode);
     applyTheme(next);

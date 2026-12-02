@@ -1,5 +1,6 @@
 #include "setup_store.h"
 #include "duo_paths.h"
+#include "duo_theme.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -202,7 +203,8 @@ QMap<QString, bool> SetupStore::loadEnabledMap() {
 
 QString SetupStore::loadThemeMode() {
     const QJsonObject root = readJsonObjectFile(configPath());
-    return root.value(QStringLiteral("themeMode")).toString(QStringLiteral("amoled"));
+    const QString raw = root.value(QStringLiteral("themeMode")).toString(QStringLiteral("midnight"));
+    return duoshared::themeModeKey(duoshared::parseThemeMode(raw));
 }
 
 bool SetupStore::saveEnabledMap(const QMap<QString, bool> &enabled, const QString &themeMode) {
@@ -577,7 +579,7 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         else if (obj.value(QStringLiteral("deviceId")).toString().trimmed().isEmpty())
             obj.insert(QStringLiteral("deviceId"), QUuid::createUuid().toString(QUuid::WithoutBraces));
         if (!obj.contains(QStringLiteral("themeMode")))
-            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("midnight"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
 
@@ -602,7 +604,7 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         if (!newUser.isEmpty())
             obj.insert(QStringLiteral("username"), newUser);
         if (!obj.contains(QStringLiteral("themeMode")))
-            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("midnight"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
 
@@ -635,7 +637,7 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
                 obj.insert(QStringLiteral("apiKey"), QString());
         }
         if (!obj.contains(QStringLiteral("themeMode")))
-            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("midnight"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
 
@@ -646,7 +648,7 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         obj.insert(QStringLiteral("username"), draft.username.trimmed());
         obj.insert(QStringLiteral("password"), draft.secret);
         if (!obj.contains(QStringLiteral("themeMode")))
-            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("midnight"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
 
@@ -671,7 +673,7 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         obj.insert(QStringLiteral("profileLabel"),
                    draft.profileName.trimmed().isEmpty() ? QStringLiteral("YouTube + Music") : draft.profileName.trimmed());
         if (!obj.contains(QStringLiteral("themeMode")))
-            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("midnight"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
 
@@ -696,7 +698,7 @@ bool SetupStore::saveAccountDraft(const AppCredentialDraft &draft, QString *erro
         if (!draft.username.trimmed().isEmpty())
             obj.insert(QStringLiteral("userDisplayName"), draft.username.trimmed());
         if (!obj.contains(QStringLiteral("themeMode")))
-            obj.insert(QStringLiteral("themeMode"), QStringLiteral("amoled"));
+            obj.insert(QStringLiteral("themeMode"), QStringLiteral("midnight"));
         return writeJsonDocAtomic(path, QJsonDocument(obj), true, errorOut);
     }
 

@@ -251,8 +251,42 @@ public:
             return fail(QStringLiteral("Reader Dim button not labeled '🌙 Dim' (got '%1')").arg(deck.m_dimBtn->text()));
         if (!deck.m_themeAntiGhostBtn->isChecked() ||
             deck.m_themeAntiGhostBtn->text() != QLatin1String("Soft Dark") ||
-            deck.m_themeAmoledBtn->text() != QLatin1String("Pure Black"))
-            return fail(QStringLiteral("LCD-accurate Soft Dark default theme / Pure Black label mismatch"));
+            deck.m_readerThemeCombo->findData(QStringLiteral("amoled")) != -1 ||
+            deck.m_appThemeCombo->findData(QStringLiteral("amoled")) != -1 ||
+            parseReaderTheme(QStringLiteral("amoled")) != ReaderTheme::AntiGhost ||
+            EpubReader::readerBackgroundHex(parseReaderTheme(QStringLiteral("amoled"))) == QLatin1String("#000000"))
+            return fail(QStringLiteral("IPS Soft Dark default theme / AMOLED removal verification failed"));
+        {
+            QCheckBox probeCb(QStringLiteral("Probe"), &deck);
+            probeCb.setStyleSheet(QStringLiteral("QCheckBox { background-color: #0F172A; }"));
+            probeCb.setGeometry(8, 8, 180, 40);
+            probeCb.setChecked(true);
+            probeCb.show();
+            pumpEvents(40);
+            const QImage onImg = probeCb.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+            int whiteOn = 0, redOn = 0;
+            for (int y = 0; y < onImg.height(); ++y) {
+                for (int x = 0; x < std::min(36, onImg.width()); ++x) {
+                    const QRgb px = onImg.pixel(x, y);
+                    if (qRed(px) >= 230 && qGreen(px) >= 230 && qBlue(px) >= 230) ++whiteOn;
+                    if (qRed(px) >= 200 && qGreen(px) <= 100 && qBlue(px) <= 100) ++redOn;
+                }
+            }
+            probeCb.setChecked(false);
+            pumpEvents(40);
+            const QImage offImg = probeCb.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+            int whiteOff = 0, redOff = 0;
+            for (int y = 0; y < offImg.height(); ++y) {
+                for (int x = 0; x < std::min(36, offImg.width()); ++x) {
+                    const QRgb px = offImg.pixel(x, y);
+                    if (qRed(px) >= 230 && qGreen(px) >= 230 && qBlue(px) >= 230) ++whiteOff;
+                    if (qRed(px) >= 200 && qGreen(px) <= 100 && qBlue(px) <= 100) ++redOff;
+                }
+            }
+            if (whiteOn < 15 || redOn > 5 || redOff < 15 || whiteOff > 5)
+                return fail(QStringLiteral("DuoCheckBoxStyle QCheckBox pixel check failed in DuoRead (whiteOn=%1 redOn=%2 redOff=%3 whiteOff=%4)")
+                                .arg(whiteOn).arg(redOn).arg(redOff).arg(whiteOff));
+        }
 
         // 5. Open first book -> downloads deflated EPUB -> verifies Reader tab appears, TOC title, entities, img base64 & table
         deck.m_booksList->setCurrentRow(0);
@@ -2781,7 +2815,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("duoread"));
     app.setApplicationDisplayName(QStringLiteral("DuoRead"));
     app.setApplicationVersion(QStringLiteral(DUOREAD_VERSION));
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    duoshared::installDuoCheckBoxStyle(&app, duoshared::AppId::DuoRead);
     app.setWindowIcon(duoshared::createDualScreenAppIcon(duoshared::AppId::DuoRead));
     std::setlocale(LC_NUMERIC, "C");
 

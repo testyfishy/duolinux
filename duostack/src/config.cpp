@@ -1,5 +1,6 @@
 #include "config.h"
 #include "duo_paths.h"
+#include "theme.h"
 
 #include <QDir>
 #include <QFile>
@@ -40,8 +41,8 @@ AppConfig ConfigStore::load() {
                 cfg.hwdecMode = hw;
             }
             const QString tm = obj.value(QStringLiteral("themeMode")).toString().trimmed();
-            if (tm == QLatin1String("amoled") || tm == QLatin1String("midnight"))
-                cfg.themeMode = tm;
+            if (!tm.isEmpty())
+                cfg.themeMode = duofin::themeModeKey(duofin::parseThemeMode(tm));
             const QString vm = obj.value(QStringLiteral("libraryViewMode")).toString().trimmed();
             if (vm == QLatin1String("cards") || vm == QLatin1String("compact") || vm == QLatin1String("list"))
                 cfg.libraryViewMode = vm;

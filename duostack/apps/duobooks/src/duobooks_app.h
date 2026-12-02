@@ -279,7 +279,7 @@ private:
     QPushButton *m_muteBtn = nullptr;
     QLabel *m_sleepStatusLabel = nullptr;
     QVector<QPair<int, QPushButton *>> m_sleepBtns; // -1=EndCh, 0=Off, >0=minutes
-    QPushButton *m_playAmoledBtn = nullptr;
+    QPushButton *m_playSoftDarkBtn = nullptr;
     QPushButton *m_playMidnightBtn = nullptr;
 
     AbsPlaybackSession m_session;

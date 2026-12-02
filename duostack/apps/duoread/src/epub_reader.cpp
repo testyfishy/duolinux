@@ -672,8 +672,7 @@ QString EpubReader::readerBackgroundHex(ReaderTheme theme) {
     case ReaderTheme::AntiGhost: return QStringLiteral("#181C24");
     case ReaderTheme::Sepia: return QStringLiteral("#F4ECD8");
     case ReaderTheme::Paper: return QStringLiteral("#FAF9F6");
-    case ReaderTheme::Midnight: return QStringLiteral("#0D1117");
-    case ReaderTheme::Amoled: return QStringLiteral("#000000");
+    case ReaderTheme::Midnight: return QStringLiteral("#0F172A");
     }
     return QStringLiteral("#181C24");
 }
@@ -899,21 +898,18 @@ QString EpubReader::sanitizeWebChapterHtml(const QString &rawHtml) {
 }
 
 QString EpubReader::readerStyleSheet(const ReaderStyleOptions &style) {
-    QString bg = QStringLiteral("#000000");
-    QString fg = QStringLiteral("#E2E8F0");
+    QString bg = QStringLiteral("#181C24");
+    QString fg = QStringLiteral("#CBD5E1");
     QString accent = QStringLiteral("#10B981");
-    QString muted = QStringLiteral("#64748B");
+    QString muted = QStringLiteral("#8B98A9");
 
     switch (style.theme) {
     case ReaderTheme::AntiGhost:
         // Soft charcoal + off-white ink narrows the IPS LCD black-to-white twist delta for faster GtG pixel response and less dark-room glare
         bg = QStringLiteral("#181C24"); fg = QStringLiteral("#CBD5E1"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#8B98A9");
         break;
-    case ReaderTheme::Amoled:
-        bg = QStringLiteral("#000000"); fg = QStringLiteral("#E2E8F0"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#64748B");
-        break;
     case ReaderTheme::Midnight:
-        bg = QStringLiteral("#0D1117"); fg = QStringLiteral("#F1F5F9"); accent = QStringLiteral("#34D399"); muted = QStringLiteral("#94A3B8");
+        bg = QStringLiteral("#0F172A"); fg = QStringLiteral("#F1F5F9"); accent = QStringLiteral("#34D399"); muted = QStringLiteral("#94A3B8");
         break;
     case ReaderTheme::Sepia:
         bg = QStringLiteral("#F4ECD8"); fg = QStringLiteral("#3B2F21"); accent = QStringLiteral("#047857"); muted = QStringLiteral("#786552");
@@ -979,9 +975,6 @@ QString EpubReader::renderChapterFragment(const EpubChapter &chapter,
     switch (style.theme) {
     case ReaderTheme::AntiGhost:
         fg = QStringLiteral("#CBD5E1"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#8B98A9");
-        break;
-    case ReaderTheme::Amoled:
-        fg = QStringLiteral("#E2E8F0"); accent = QStringLiteral("#10B981"); muted = QStringLiteral("#64748B");
         break;
     case ReaderTheme::Midnight:
         fg = QStringLiteral("#F1F5F9"); accent = QStringLiteral("#34D399"); muted = QStringLiteral("#94A3B8");

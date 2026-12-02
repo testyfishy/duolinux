@@ -47,7 +47,7 @@ public:
     static bool migrateLegacyDir(const QString &legacyPath, const QString &targetPath, bool createSymlink = true);
 
     // Global shared DuoStack preferences (~/.config/duostack/global.json)
-    static QString globalThemeMode(const QString &fallback = QStringLiteral("amoled"));
+    static QString globalThemeMode(const QString &fallback = QStringLiteral("midnight"));
     static bool globalMirrorOskToTop(bool fallback = true);
 };
 
