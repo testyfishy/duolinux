@@ -49,17 +49,19 @@ Every app in **[DuoStack](duostack/README.md)** is built natively for the Duo Li
   <p><em><strong>DuoFin</strong>: fullscreen cinema and synced-lyrics Music Stage up top, with tactile playback controls and Cinema Dim down below.</em></p>
 </div>
 
-| App | What It Does | Deep Dive |
-|---|---|---|
-| **DuoFin** | Stream movies, TV shows, and music from **Jellyfin** with hardware video playback, Skip Intro, synced lyrics, and Instant Mix radio. | [DuoFin Guide](duostack/src/README.md) |
-| **DuoTube** | Watch **YouTube** and listen to **YouTube Music** with SponsorBlock auto-skip, chapters, local subscriptions, and background audio. | [DuoTube Guide](duostack/apps/duotube/README.md) |
-| **DuoBooks** | Listen to your **Audiobookshelf** library with offline downloads, chapter lists, bookmarks, sleep timer, and lid-closed playback. | [DuoBooks Guide](duostack/apps/duobooks/README.md) |
-| **DuoManga** | Read manga and comics from **Kavita**, **Suwayomi**, or extensions with auto-crop, Guided Panel Flow, and a live 2.5× bottom-screen loupe. | [DuoManga Guide](duostack/apps/duomanga/README.md) |
-| **DuoRead** | Read **Calibre-Web**, **LNReader** web novels, and **EPUBs** with instant chapter opening, full-book search, character memory, and a flickable trackpad. | [DuoRead Guide](duostack/apps/duoread/README.md) |
-| **DuoSpot** | Control **Spotify Connect** devices, browse playlists and Liked Songs, manage your queue, and listen with the screen dimmed or lid closed. | [DuoSpot Guide](duostack/apps/duospot/README.md) |
-| **DuoRetroid** | Play classic handheld and console games (GB/GBA/NDS/DSi/3DS/PSP) with native DS dual-screen stylus play, visual save states, and shaders. | [DuoRetroid Guide](duostack/apps/duoretroid/README.md) |
-| **DuoSteam** | Sign into **Steam** via QR code to download and play Windows & indie games with a lightweight runtime, save backups, and a bottom-screen PC trackpad & macro deck. | [DuoSteam Guide](duostack/apps/duosteam/README.md) |
-| **DuoSetup** | Connect your self-hosted servers, sign in once, and toggle which DuoStack apps appear on your launcher from one unified dashboard. | [DuoSetup Guide](duostack/apps/duosetup/README.md) |
+Rather than locking you into closed forks, every DuoStack app integrates directly with established upstream servers, plugin ecosystems, emulators, and runtimes — so upstream fixes, new sources, and performance updates roll straight in.
+
+| App | What It Does | Upstream Ecosystem | Deep Dive |
+|---|---|---|---|
+| **DuoFin** | Stream movies, TV shows, and music from **Jellyfin** with hardware video playback, Skip Intro, synced lyrics, and Instant Mix radio. | Jellyfin · `mpv` | [DuoFin Guide](duostack/src/README.md) |
+| **DuoTube** | Watch **YouTube** and listen to **YouTube Music** with SponsorBlock auto-skip, chapters, local subscriptions, and background audio. | `yt-dlp` · Piped / Invidious · SponsorBlock · `mpv` | [DuoTube Guide](duostack/apps/duotube/README.md) |
+| **DuoBooks** | Listen to your **Audiobookshelf** library with offline downloads, chapter lists, bookmarks, sleep timer, and lid-closed playback. | Audiobookshelf · `mpv` | [DuoBooks Guide](duostack/apps/duobooks/README.md) |
+| **DuoManga** | Read manga and comics from **Kavita**, **Suwayomi**, or extensions with auto-crop, Guided Panel Flow, and a live 2.5× bottom-screen loupe. | Kavita · Suwayomi (Tachiyomi) · Mangayomi plugins | [DuoManga Guide](duostack/apps/duomanga/README.md) |
+| **DuoRead** | Read **Calibre-Web**, **LNReader** web novels, and **EPUBs** with instant chapter opening, full-book search, character memory, and a flickable trackpad. | Calibre-Web · LNReader plugins | [DuoRead Guide](duostack/apps/duoread/README.md) |
+| **DuoSpot** | Control **Spotify Connect** devices, browse playlists and Liked Songs, manage your queue, and listen with the screen dimmed or lid closed. | Spotify Connect · `librespot` · `mpv` | [DuoSpot Guide](duostack/apps/duospot/README.md) |
+| **DuoRetroid** | Play classic handheld and console games (GB/GBA/NDS/DSi/3DS/PSP) with native DS dual-screen stylus play, visual save states, and shaders. | RetroArch / `libretro` · PPSSPP · Azahar (3DS) | [DuoRetroid Guide](duostack/apps/duoretroid/README.md) |
+| **DuoSteam** | Sign into **Steam** via QR code to download and play Windows & indie games with a lightweight runtime, save backups, and a bottom-screen PC trackpad & macro deck. | Steam · Hangover (Wine) · Box64 / FEX · DXVK · DepotDownloader | [DuoSteam Guide](duostack/apps/duosteam/README.md) |
+| **DuoSetup** | Connect your self-hosted servers, sign in once, and toggle which DuoStack apps appear on your launcher from one unified dashboard. | DuoStack clients · [OpenMobileGuac](https://github.com/testyfishy/OpenMobileGuac) | [DuoSetup Guide](duostack/apps/duosetup/README.md) |
 
 <div align="center">
   <img src="docs/assets/showcase-duostack-suite.png" alt="DuoStack gallery showing DuoTube, DuoBooks, DuoManga, DuoRead, DuoSpot, and DuoSetup" width="100%" />
