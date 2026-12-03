@@ -115,12 +115,14 @@ int main(int argc, char *argv[]) {
     QCommandLineOption benchRomOpt(QStringLiteral("bench-rom"), QStringLiteral("ROM path for --bench-core"), QStringLiteral("romPath"));
     QCommandLineOption benchSysOpt(QStringLiteral("bench-sys"), QStringLiteral("System ID for --bench-core (e.g. gba, snes, nds)"), QStringLiteral("sysId"), QStringLiteral("gba"));
     QCommandLineOption benchMsOpt(QStringLiteral("bench-ms"), QStringLiteral("Duration in ms for --bench-core"), QStringLiteral("ms"), QStringLiteral("3500"));
+    QCommandLineOption noRunAheadOpt(QStringLiteral("no-runahead"), QStringLiteral("Disable 1-frame 2D Run-Ahead for A/B benchmarking"));
     parser.addOption(singleOpt);
     parser.addOption(benchOpt);
     parser.addOption(benchCoreOpt);
     parser.addOption(benchRomOpt);
     parser.addOption(benchSysOpt);
     parser.addOption(benchMsOpt);
+    parser.addOption(noRunAheadOpt);
     parser.process(app);
 
     duoretroid::RetroidLibrary lib;
@@ -153,8 +155,11 @@ int main(int argc, char *argv[]) {
         const QString romPath = parser.value(benchRomOpt);
         const QString sysId = parser.value(benchSysOpt);
         const int durMs = std::max(1000, parser.value(benchMsOpt).toInt());
+        const bool disableRunAhead = parser.isSet(noRunAheadOpt);
 
-        QTimer::singleShot(150, &app, [&deck, &stage, &app, corePath, romPath, sysId, durMs]() {
+        QTimer::singleShot(150, &app, [&deck, &stage, &app, corePath, romPath, sysId, durMs, disableRunAhead]() {
+            if (disableRunAhead)
+                deck.setRunAheadOverride(false);
             duoretroid::RomEntry rom;
             rom.id = QStringLiteral("bench_") + sysId;
             rom.systemId = sysId;
@@ -167,12 +172,28 @@ int main(int argc, char *argv[]) {
             QTimer::singleShot(durMs, &app, [&deck, &stage, &app, corePath]() {
                 const auto st = deck.liveHostStats();
                 const double glMs = (stage.gameCanvas() ? stage.gameCanvas()->lastPaintMs() : 0.0);
-                std::printf("LIVE_BENCH core=%s fps=%.2f avg_run_ms=%.3f p95_run_ms=%.3f p99_run_ms=%.3f "
-                            "gl_paint_ms=%.3f frames=%llu a73=%d uclamp=%d rewind_throttled=%d\n",
+                const char *fmtStr = (st.pixelFormat == duoretroid::FramePixelFormat::Rgb565)
+                                         ? "rgb565"
+                                         : ((st.pixelFormat == duoretroid::FramePixelFormat::Xrgb8888) ? "xrgb8888" : "rgba8888");
+                std::printf("LIVE_BENCH core=%s fps=%.2f avg_ft=%.3f p50=%.3f p95=%.3f p99=%.3f low1=%.2f sd=%.3f "
+                            "avg_run_ms=%.3f p95_run_ms=%.3f p99_run_ms=%.3f gl_paint_ms=%.3f frames=%llu "
+                            "eco_little=%d eco_promo=%d nds_c4=%d nds_r56=%d a73=%d uclamp=%d "
+                            "vblank=%d vb_hz=%.3f ra=%d ra_bypass=%d ra_ser_ms=%.3f "
+                            "dp1_pres=%llu dp1_skip=%llu dp1_skip_pct=%.1f fmt=%s underruns=%u rewind_throttled=%d\n",
                             qPrintable(QFileInfo(corePath).baseName()),
-                            st.fps, st.avgRunMs, st.p95RunMs, st.p99RunMs, glMs,
+                            st.avgFps > 0.1 ? st.avgFps : st.fps,
+                            st.avgFrameMs, st.p50FrameMs, st.p95FrameMs, st.p99FrameMs, st.low1Fps, st.jitterSdMs,
+                            st.avgRunMs, st.p95RunMs, st.p99RunMs, glMs,
                             static_cast<unsigned long long>(st.frames),
-                            st.pinnedA73 ? 1 : 0, st.uclampApplied ? 1 : 0, st.rewindThrottled ? 1 : 0);
+                            st.pinnedEcoLittle ? 1 : 0, st.ecoPromotedToBig ? 1 : 0,
+                            st.pinnedNdsCore4 ? 1 : 0, st.ndsRasterThreadsPinned,
+                            st.pinnedA73 ? 1 : 0, st.uclampApplied ? 1 : 0,
+                            st.vblankSynced ? 1 : 0, st.measuredVblankHz,
+                            st.runAheadActive ? 1 : 0, st.runAheadAutoBypassed ? 1 : 0, st.avgSerializeMs,
+                            static_cast<unsigned long long>(st.dp1PresentedFrames),
+                            static_cast<unsigned long long>(st.dp1SkippedFrames),
+                            st.dp1SkipPercent, fmtStr, st.audioUnderruns,
+                            st.rewindThrottled ? 1 : 0);
                 std::fflush(stdout);
                 deck.stopActiveGame();
                 app.quit();

@@ -41,6 +41,7 @@
 #include <QTimer>
 #include <QUdpSocket>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -505,8 +506,8 @@ void RetroidStageWindow::buildUi() {
     bLay->addWidget(m_heroCard, 1);
     m_rootStack->addWidget(m_browsePage);
 
-    // Page 1: Full-Bleed 60 Hz OpenGL ES Gameplay Stage
-    m_gameCanvas = new RetroGlCanvas(this);
+    // Page 1: Full-Bleed 60 Hz OpenGL ES Gameplay Stage (DSI-1: swapInterval=1 for 1:1 hardware Wayland VBlank!)
+    m_gameCanvas = new RetroGlCanvas(this, 1);
     m_rootStack->addWidget(m_gameCanvas);
 
     m_toast = new duoshared::DuoToastPill(this);
@@ -779,25 +780,53 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
     m_headerClockTimer->start();
 
     buildUi();
+    // Ensure DP-1 secondary window uses swapInterval=0 so Companion Pod & dirty DS bottom updates
+    // NEVER block Qt's GUI thread waiting on DP-1's out-of-phase Wayland VBlank (keeps DSI-1 locked 1:1 at 60 Hz!)
+    setAttribute(Qt::WA_NativeWindow, true);
+    (void)winId();
+    if (QWindow *wh = windowHandle()) {
+        QSurfaceFormat deckFmt = QSurfaceFormat::defaultFormat();
+        deckFmt.setSwapInterval(0);
+        wh->setFormat(deckFmt);
+    }
     applyThemeAll();
     applyTelemetryVisibility();
     qApp->installEventFilter(this);
 
-    // Wire A73 LibretroHost -> Top & Bottom Zero-Copy OpenGL ES Canvases (0 extra memcpy across screens!)
+    // Wire DSI-1 hardware Wayland VBlank (QOpenGLWidget::frameSwapped) directly to LibretroHost pacing!
+    if (m_stage && m_stage->gameCanvas()) {
+        connect(m_stage->gameCanvas(), &RetroGlCanvas::vblankSwapped, this,
+                [this](qint64 monoNs, quint64 paintedSeq) {
+                    if (m_host)
+                        m_host->notifyVBlank(static_cast<int64_t>(monoNs), static_cast<uint64_t>(paintedSeq));
+                },
+                Qt::DirectConnection);
+    }
+
+    // Wire LibretroHost -> Top & Bottom Zero-Copy OpenGL ES Canvases (0 extra memcpy across screens!)
     connect(m_host, &LibretroHost::framePacketReady, this,
             [this](std::shared_ptr<const duoretroid::FramePacket> pkt) {
                 if (!pkt)
                     return;
-                if (m_stage && m_stage->gameCanvas())
-                    m_stage->gameCanvas()->presentFrame(pkt);
-                if (pkt->dualScreen && m_dsBottomCanvas) {
-                    if (m_rootStack->currentIndex() != 1) {
-                        m_dsBottomCanvas->setShaderPreset(m_activeShader);
-                        m_dsBottomCanvas->setSlice(m_dsSwapped ? CanvasSlice::TopHalf : CanvasSlice::BottomHalf);
-                        m_rootStack->setCurrentIndex(1);
-                        if (m_stage) m_stage->showGameStage(true, m_dsSwapped, m_activeShader);
+                if (m_stage && m_stage->gameCanvas()) {
+                    if (m_stage->gameCanvas()->vblankPumpEnabled())
+                        m_stage->gameCanvas()->stageFramePacket(pkt);
+                    else
+                        m_stage->gameCanvas()->presentFrame(pkt);
+                }
+                if (pkt->dualScreen) {
+                    RetroGlCanvas *bcv = ensureDsBottomCanvas();
+                    if (bcv) {
+                        if (m_rootStack->currentIndex() != 1) {
+                            bcv->setShaderPreset(m_activeShader);
+                            bcv->setSlice(m_dsSwapped ? CanvasSlice::TopHalf : CanvasSlice::BottomHalf);
+                            bcv->forceNextUpload(2);
+                            m_rootStack->setCurrentIndex(1);
+                            if (m_stage) m_stage->showGameStage(true, m_dsSwapped, m_activeShader);
+                        }
+                        bcv->presentFrame(pkt);
+                        m_host->updateDp1Counters(bcv->presentedFrames(), bcv->skippedFrames());
                     }
-                    m_dsBottomCanvas->presentFrame(pkt);
                 }
             },
             Qt::QueuedConnection);
@@ -814,6 +843,7 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
         refreshCompanionSlots();
     });
     connect(m_host, &LibretroHost::stateLoaded, this, [this](int slot) {
+        if (m_dsBottomCanvas) m_dsBottomCanvas->forceNextUpload(2);
         if (m_stage) m_stage->showToast(QStringLiteral("📂 Loaded State Slot %1").arg(slot + 1));
         if (m_cfg.uiHaptics) duoshared::DuoHaptics::instance().playTick();
     });
@@ -1243,6 +1273,14 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
         applyTelemetryVisibility();
     });
 
+    m_runAheadCheck = new QCheckBox(QStringLiteral("Run-Ahead (1 Frame, 2D)"), pane);
+    m_runAheadCheck->setChecked(m_cfg.runAhead2D);
+    connect(m_runAheadCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg.runAhead2D = on;
+        if (m_host) m_host->setRunAheadEnabled(on);
+        m_lib->setConfig(m_cfg);
+    });
+
     m_autoDimCheck = new QCheckBox(QStringLiteral("Auto-Sleep Screen"), pane);
     m_autoDimCheck->setChecked(m_cfg.autoDimBottomInGame);
     connect(m_autoDimCheck, &QCheckBox::toggled, this, [this](bool on) {
@@ -1326,7 +1364,8 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     grid->addWidget(m_showMetricsCheck, 2, 2, 1, 2);
 
     auto *miscChecksRow = new QHBoxLayout();
-    miscChecksRow->setSpacing(12);
+    miscChecksRow->setSpacing(10);
+    miscChecksRow->addWidget(m_runAheadCheck);
     miscChecksRow->addWidget(m_autoDimCheck);
     miscChecksRow->addWidget(m_rewindCheck);
     miscChecksRow->addWidget(m_hapticsCheck);
@@ -1647,9 +1686,9 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
 
 QWidget *RetroidDeckWindow::createDsTouchPane() {
     m_dsContainer = new QWidget(this);
-    auto *lay = new QVBoxLayout(m_dsContainer);
-    lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(0);
+    m_dsLayout = new QVBoxLayout(m_dsContainer);
+    m_dsLayout->setContentsMargins(0, 0, 0, 0);
+    m_dsLayout->setSpacing(0);
 
     // Narrow non-intrusive NDS toolbar strip (28px): keeps 1:1 capacitive stylus bottom screen 100% unobstructed!
     m_dsToolbar = new QWidget(m_dsContainer);
@@ -1676,14 +1715,9 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     tbLay->addWidget(m_dsToolbarStatsLbl, 1);
     tbLay->addWidget(m_dsPerfToggleBtn);
     tbLay->addWidget(m_dsMenuBtn);
-    lay->addWidget(m_dsToolbar);
-
-    m_dsBottomCanvas = new RetroGlCanvas(m_dsContainer);
-    m_dsBottomCanvas->setSlice(CanvasSlice::BottomHalf);
-    m_dsBottomCanvas->setEnableTouchPointer(true);
-    connect(m_dsBottomCanvas, &RetroGlCanvas::pointerChanged, m_host, &LibretroHost::setPointerState);
-    connect(m_dsBottomCanvas, &RetroGlCanvas::cornerQuickMenuRequested, this, &RetroidDeckWindow::toggleDsQuickOverlay);
-    lay->addWidget(m_dsBottomCanvas, 1);
+    m_dsLayout->addWidget(m_dsToolbar);
+    // NOTE: m_dsBottomCanvas (QOpenGLWidget) is lazily created via ensureDsBottomCanvas() ONLY on NDS/dual-screen!
+    // That keeps DP-1 a pure zero-EGL wl_shm surface during 2D games (SNES/GBA/GBC) -> zero GPU context contention!
 
     // Lightweight 1-tap Performance Drawer (live Frame-Time Graph + HW metrics, does NOT pause gameplay!)
     m_dsPerfDrawer = new QFrame(m_dsContainer);
@@ -1759,6 +1793,7 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
         m_dsSwapped = !m_dsSwapped;
         if (m_stage) m_stage->showGameStage(true, m_dsSwapped, m_activeShader);
         m_dsBottomCanvas->setSlice(m_dsSwapped ? CanvasSlice::TopHalf : CanvasSlice::BottomHalf);
+        m_dsBottomCanvas->forceNextUpload(2);
         if (m_stage) m_stage->showToast(QStringLiteral("Screens Swapped"));
         m_dsQuickOverlay->hide();
         m_host->setPaused(false);
@@ -1766,6 +1801,7 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     auto *shaderBtn = new QPushButton(QStringLiteral("Shader"), m_dsQuickOverlay);
     connect(shaderBtn, &QPushButton::clicked, this, [this]() {
         cycleActiveShader();
+        if (m_dsBottomCanvas) m_dsBottomCanvas->forceNextUpload(2);
         m_dsQuickOverlay->hide();
         m_host->setPaused(false);
     });
@@ -1773,6 +1809,7 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     resumeBtn->setObjectName(QStringLiteral("PrimaryButton"));
     connect(resumeBtn, &QPushButton::clicked, this, [this]() {
         m_dsQuickOverlay->hide();
+        if (m_dsBottomCanvas) m_dsBottomCanvas->forceNextUpload(2);
         m_host->setPaused(false);
     });
     auto *exitBtn = new QPushButton(QStringLiteral("✕ Exit Game"), m_dsQuickOverlay);
@@ -1789,6 +1826,23 @@ QWidget *RetroidDeckWindow::createDsTouchPane() {
     m_dsQuickOverlay->hide();
 
     return m_dsContainer;
+}
+
+RetroGlCanvas *RetroidDeckWindow::ensureDsBottomCanvas() {
+    if (!m_dsBottomCanvas && m_dsContainer && m_dsLayout) {
+        // DP-1 bottom NDS canvas uses swapInterval=0 + ARMv8 CRC32 Dirty-Screen Zero-Upload Gating!
+        m_dsBottomCanvas = new RetroGlCanvas(m_dsContainer, 0);
+        m_dsBottomCanvas->setSlice(CanvasSlice::BottomHalf);
+        m_dsBottomCanvas->setDirtyScreenGatingEnabled(true);
+        m_dsBottomCanvas->setEnableTouchPointer(true);
+        m_dsBottomCanvas->setBackgroundColor(canvasBgForTheme(m_cfg.colorTheme));
+        connect(m_dsBottomCanvas, &RetroGlCanvas::pointerChanged, m_host, &LibretroHost::setPointerState);
+        connect(m_dsBottomCanvas, &RetroGlCanvas::cornerQuickMenuRequested, this, &RetroidDeckWindow::toggleDsQuickOverlay);
+        m_dsLayout->addWidget(m_dsBottomCanvas, 1);
+        if (m_dsPerfDrawer) m_dsPerfDrawer->raise();
+        if (m_dsQuickOverlay) m_dsQuickOverlay->raise();
+    }
+    return m_dsBottomCanvas;
 }
 
 void RetroidDeckWindow::applyThemeAll() {
@@ -2336,6 +2390,16 @@ void RetroidDeckWindow::launchRom(const RomEntry &rom, const QString &explicitCo
     if (m_stage) m_stage->showToast(msg, 3200);
 }
 
+void RetroidDeckWindow::setRunAheadOverride(bool enabled) {
+    m_cfg.runAhead2D = enabled;
+    if (m_runAheadCheck) {
+        QSignalBlocker blk(m_runAheadCheck);
+        m_runAheadCheck->setChecked(enabled);
+    }
+    if (m_host)
+        m_host->setRunAheadEnabled(enabled);
+}
+
 void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
     m_activeSystemIdPlaying = sys.id;
@@ -2346,12 +2410,18 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
     resetMangoHudReader();
     if (m_podFrameTimeGraph) m_podFrameTimeGraph->clearSamples();
     if (m_dsFrameTimeGraph) m_dsFrameTimeGraph->clearSamples();
+    if (m_dsBottomCanvas) {
+        m_dsBottomCanvas->resetDirtyStats();
+        m_dsBottomCanvas->forceNextUpload(2);
+    }
     m_lastFps = 0.0;
     m_lastFrameMs = 0.0;
 
     acquireGamemodeForSystem(sys.id);
 
+    m_host->setPerformanceMode(parsePerformanceMode(m_cfg.performanceMode));
     m_host->setRewindEnabled(m_cfg.rewindEnabled);
+    m_host->setRunAheadEnabled(m_cfg.runAhead2D);
     m_host->setAudioVolume(m_cfg.audioVolume);
 
     QString err;
@@ -2391,11 +2461,17 @@ void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEnt
 
     if (m_stage) {
         m_stage->showGameStage(m_host->isDualScreenGame(), m_dsSwapped, m_activeShader);
+        if (m_stage->gameCanvas())
+            m_stage->gameCanvas()->setVBlankPumpEnabled(true);
         m_stage->showToast(QStringLiteral("▶ %1 (%2)").arg(rom.title, m_host->coreName()), 2000);
     }
     if (m_host->isDualScreenGame()) {
-        m_dsBottomCanvas->setShaderPreset(m_activeShader);
-        m_dsBottomCanvas->setSlice(CanvasSlice::BottomHalf);
+        if (RetroGlCanvas *bcv = ensureDsBottomCanvas()) {
+            bcv->resetDirtyStats();
+            bcv->setShaderPreset(m_activeShader);
+            bcv->setSlice(CanvasSlice::BottomHalf);
+            bcv->forceNextUpload(2);
+        }
         if (m_dsPerfDrawer) m_dsPerfDrawer->hide();
         if (m_dsPerfToggleBtn) m_dsPerfToggleBtn->setChecked(false);
         m_rootStack->setCurrentIndex(1);
@@ -2705,11 +2781,16 @@ void RetroidDeckWindow::toggleDsQuickOverlay() {
     if (show) {
         if (m_dsPerfDrawer) m_dsPerfDrawer->hide();
         if (m_dsPerfToggleBtn) m_dsPerfToggleBtn->setChecked(false);
+        if (m_dsBottomCanvas) m_dsBottomCanvas->setOverlayDirty(true);
         m_dsQuickOverlay->show();
         positionDsOverlays();
         m_dsQuickOverlay->raise();
     } else {
         m_dsQuickOverlay->hide();
+        if (m_dsBottomCanvas) {
+            m_dsBottomCanvas->setOverlayDirty(false);
+            m_dsBottomCanvas->forceNextUpload(2);
+        }
     }
 }
 
@@ -2725,6 +2806,7 @@ void RetroidDeckWindow::toggleDsPerfDrawer() {
         m_dsPerfDrawer->raise();
     } else {
         m_dsPerfDrawer->hide();
+        if (m_dsBottomCanvas) m_dsBottomCanvas->forceNextUpload(2);
     }
     if (m_dsPerfToggleBtn)
         m_dsPerfToggleBtn->setChecked(show);
@@ -2823,11 +2905,19 @@ void RetroidDeckWindow::updateTelemetryStrip() {
                                ? ((st.avgFrameMs > 0.1) ? st.avgFrameMs : m_lastFrameMs)
                                : m_lastFrameMs;
 
-    const QString boostTag = m_gamemodeActive ? QStringLiteral("Boost 950/2016") : QStringLiteral("Balanced");
+    QString boostTag;
+    if (embedded && st.pinnedEcoLittle)
+        boostTag = QStringLiteral("Eco-60 A53");
+    else if (m_gamemodeActive)
+        boostTag = QStringLiteral("Boost 950/2016");
+    else
+        boostTag = QStringLiteral("Balanced");
+
     if (m_podTelemetryLabel) {
         if (embedded) {
-            m_podTelemetryLabel->setText(QStringLiteral("%1 · %2 · core %3 ms")
-                                             .arg(m_host->coreName(), boostTag)
+            const QString raTag = st.runAheadActive ? QStringLiteral(" · RA-1f") : QString{};
+            m_podTelemetryLabel->setText(QStringLiteral("%1 · %2%3 · core %4 ms")
+                                             .arg(m_host->coreName(), boostTag, raTag)
                                              .arg(st.coreExecMs, 0, 'f', 2));
         } else if (m_retroArchIpcActive) {
             m_podTelemetryLabel->setText(QStringLiteral("RetroArch Vulkan · %1").arg(boostTag));
@@ -2860,10 +2950,15 @@ void RetroidDeckWindow::updateTelemetryStrip() {
     if (m_dsDrawerMetricsLbl)
         m_dsDrawerMetricsLbl->setText(combinedLine);
     if (m_dsToolbarStatsLbl) {
-        if (m_cfg.showHardwareMetrics)
-            m_dsToolbarStatsLbl->setText(QStringLiteral("%1 · CPU %2°C · GPU %3 MHz").arg(fpsTxt).arg(cpuTempC).arg(gpuMhz));
-        else
+        if (m_cfg.showHardwareMetrics) {
+            const QString skipTag = (st.dp1PresentedFrames + st.dp1SkippedFrames > 0)
+                                        ? QStringLiteral(" · DP1 skip %1%").arg(st.dp1SkipPercent, 0, 'f', 0)
+                                        : QString{};
+            m_dsToolbarStatsLbl->setText(QStringLiteral("%1 · CPU %2°C · GPU %3 MHz%4")
+                                             .arg(fpsTxt).arg(cpuTempC).arg(gpuMhz).arg(skipTag));
+        } else {
             m_dsToolbarStatsLbl->setText(QStringLiteral("NDS Touch"));
+        }
     }
 }
 

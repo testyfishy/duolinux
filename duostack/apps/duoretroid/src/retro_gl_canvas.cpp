@@ -1,15 +1,27 @@
 #include "retro_gl_canvas.h"
 
 #include <QMouseEvent>
+#include <QShowEvent>
 #include <QSurfaceFormat>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <time.h>
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#endif
 
 namespace duoretroid {
 
 namespace {
+
+int64_t monotonicNowNs() {
+    struct timespec ts{};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
 
 const char *kVertSrc = R"(
 attribute vec2 aPos;
@@ -91,17 +103,48 @@ QImage packetToQImage(const FramePacket &pkt) {
 
 } // namespace
 
-RetroGlCanvas::RetroGlCanvas(QWidget *parent)
+RetroGlCanvas::RetroGlCanvas(QWidget *parent, int swapInterval)
     : QOpenGLWidget(parent) {
-    // Opaque surface hints KWin Wayland toward lower-overhead compositing / direct scanout
+    // Opaque surface hints KWin Wayland toward lower-overhead compositing / direct scanout.
+    // DSI-1 uses swapInterval=1 (1:1 Wayland wl_surface.frame VBlank lock);
+    // DP-1 uses swapInterval=0 so out-of-phase secondary updates never stall DSI-1!
     QSurfaceFormat fmt = format();
     fmt.setAlphaBufferSize(0);
-    fmt.setSwapInterval(1);
+    fmt.setSwapInterval(swapInterval);
     setFormat(fmt);
 
     setAttribute(Qt::WA_OpaquePaintEvent, true);
     setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
     setFocusPolicy(Qt::StrongFocus);
+
+    connect(this, &QOpenGLWidget::frameSwapped, this, [this]() {
+        Q_EMIT vblankSwapped(static_cast<qint64>(monotonicNowNs()), static_cast<quint64>(m_paintedSeq));
+        // In pipelined VBlank pump mode, arm the NEXT Wayland wl_surface.frame IMMEDIATELY on swap!
+        // Emulation computes frame N+1 in parallel while KWin waits for next VBlank -> exact 1:1 59.8-60.0 Hz!
+        if (m_vblankPumpEnabled && isVisible()) {
+            update();
+        }
+    });
+}
+
+void RetroGlCanvas::setVBlankPumpEnabled(bool enabled) {
+    if (m_vblankPumpEnabled == enabled)
+        return;
+    m_vblankPumpEnabled = enabled;
+    if (enabled && isVisible())
+        update();
+}
+
+void RetroGlCanvas::stageFramePacket(const std::shared_ptr<const FramePacket> &packet) {
+    if (!packet || packet->width <= 0 || packet->height <= 0 || packet->pixels.empty())
+        return;
+    {
+        std::lock_guard<std::mutex> lk(m_stagedMtx);
+        m_stagedFrame = packet;
+    }
+    if (!m_vblankPumpEnabled) {
+        presentFrame(packet);
+    }
 }
 
 RetroGlCanvas::~RetroGlCanvas() {
@@ -115,11 +158,122 @@ RetroGlCanvas::~RetroGlCanvas() {
     doneCurrent();
 }
 
+bool RetroGlCanvas::usingHardwareCrc32() {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+    return true;
+#else
+    return false;
+#endif
+}
+
+uint64_t RetroGlCanvas::computeSliceHash64(const uint8_t *base, int width, int height, int bpp, size_t strideBytes) {
+    if (!base || width <= 0 || height <= 0 || bpp <= 0)
+        return 0;
+    const size_t rowBytes = static_cast<size_t>(width) * static_cast<size_t>(bpp);
+    if (strideBytes < rowBytes)
+        strideBytes = rowBytes;
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+    // Dual-lane hardware ARMv8 CRC32C (__crc32cd): hashes 96 KB RGB565 NDS slice in <12 us on Cortex-A73!
+    uint32_t c0 = 0xFFFFFFFFu;
+    uint32_t c1 = 0x9E3779B9u;
+    auto hashSpan = [&](const uint8_t *p, size_t n) {
+        size_t i = 0;
+        for (; i + 16 <= n; i += 16) {
+            uint64_t w0 = 0, w1 = 0;
+            std::memcpy(&w0, p + i, 8);
+            std::memcpy(&w1, p + i + 8, 8);
+            c0 = __crc32cd(c0, w0);
+            c1 = __crc32cd(c1, w1);
+        }
+        if (i + 8 <= n) {
+            uint64_t w0 = 0;
+            std::memcpy(&w0, p + i, 8);
+            c0 = __crc32cd(c0, w0);
+            i += 8;
+        }
+        if (i + 4 <= n) {
+            uint32_t w = 0;
+            std::memcpy(&w, p + i, 4);
+            c1 = __crc32cw(c1, w);
+            i += 4;
+        }
+        if (i + 2 <= n) {
+            uint16_t h = 0;
+            std::memcpy(&h, p + i, 2);
+            c0 = __crc32ch(c0, h);
+            i += 2;
+        }
+        if (i < n) {
+            c1 = __crc32cb(c1, p[i]);
+        }
+    };
+    if (strideBytes == rowBytes) {
+        hashSpan(base, rowBytes * static_cast<size_t>(height));
+    } else {
+        for (int y = 0; y < height; ++y)
+            hashSpan(base + static_cast<size_t>(y) * strideBytes, rowBytes);
+    }
+    return (static_cast<uint64_t>(c1) << 32) | static_cast<uint64_t>(c0);
+#else
+    // Fast portable 64-bit unrolled mixer fallback (non-ARMv8-CRC targets)
+    uint64_t h0 = 0xcbf29ce484222325ULL;
+    uint64_t h1 = 0x9e3779b97f4a7c15ULL;
+    auto hashSpan = [&](const uint8_t *p, size_t n) {
+        size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+            uint64_t w = 0;
+            std::memcpy(&w, p + i, 8);
+            h0 = (h0 ^ w) * 0x100000001b3ULL;
+            h1 = ((h1 << 7) | (h1 >> 57)) ^ (w * 0x9e3779b97f4a7c15ULL);
+        }
+        for (; i < n; ++i) {
+            h0 = (h0 ^ p[i]) * 0x100000001b3ULL;
+        }
+    };
+    if (strideBytes == rowBytes) {
+        hashSpan(base, rowBytes * static_cast<size_t>(height));
+    } else {
+        for (int y = 0; y < height; ++y)
+            hashSpan(base + static_cast<size_t>(y) * strideBytes, rowBytes);
+    }
+    return h0 ^ (h1 + 0x9e3779b97f4a7c15ULL + (h0 << 6) + (h0 >> 2));
+#endif
+}
+
+void RetroGlCanvas::setDirtyScreenGatingEnabled(bool enabled) {
+    if (m_dirtyScreenGating == enabled)
+        return;
+    m_dirtyScreenGating = enabled;
+    forceNextUpload(2);
+}
+
+void RetroGlCanvas::setOverlayDirty(bool dirty) {
+    m_overlayDirty = dirty;
+    if (dirty) {
+        forceNextUpload(1);
+        update();
+    }
+}
+
+void RetroGlCanvas::forceNextUpload(int frames) {
+    m_forceUploadFrames = std::max(m_forceUploadFrames, std::max(1, frames));
+    m_hasSliceHash = false;
+    m_frameDirty = true;
+}
+
+void RetroGlCanvas::resetDirtyStats() {
+    m_presentedFrames = 0;
+    m_skippedFrames = 0;
+    m_hasSliceHash = false;
+    m_forceUploadFrames = 2;
+}
+
 void RetroGlCanvas::setSlice(CanvasSlice slice) {
     if (m_slice == slice)
         return;
     m_slice = slice;
-    m_frameDirty = true;
+    forceNextUpload(2);
     update();
 }
 
@@ -127,17 +281,57 @@ void RetroGlCanvas::setShaderPreset(ShaderPreset preset) {
     if (m_shader == preset)
         return;
     m_shader = preset;
+    forceNextUpload(1);
     update();
 }
 
 void RetroGlCanvas::setBackgroundColor(const QColor &color) {
     m_bgColor = color;
+    forceNextUpload(1);
     update();
 }
 
 void RetroGlCanvas::presentFrame(const std::shared_ptr<const FramePacket> &packet) {
     if (!packet || packet->width <= 0 || packet->height <= 0 || packet->pixels.empty())
         return;
+
+    if (m_dirtyScreenGating) {
+        const bool useSlice = (m_slice != CanvasSlice::Full && packet->height >= 2);
+        const int halfH = packet->height / 2;
+        const int startRow = (useSlice && m_slice == CanvasSlice::BottomHalf) ? halfH : 0;
+        const int uploadH = useSlice
+                                ? ((m_slice == CanvasSlice::BottomHalf) ? (packet->height - halfH) : halfH)
+                                : packet->height;
+        const int bpp = (packet->format == FramePixelFormat::Rgb565) ? 2 : 4;
+        const size_t rowBytes = static_cast<size_t>(packet->width) * static_cast<size_t>(bpp);
+        const size_t strideBytes = (packet->pitchBytes >= static_cast<int>(rowBytes))
+                                       ? static_cast<size_t>(packet->pitchBytes)
+                                       : rowBytes;
+        const size_t requiredBytes = (static_cast<size_t>(startRow) + static_cast<size_t>(uploadH) - 1u) * strideBytes + rowBytes;
+
+        if (packet->pixels.size() >= requiredBytes) {
+            const uint8_t *srcBase = packet->pixels.data() + static_cast<size_t>(startRow) * strideBytes;
+            const uint64_t hash = computeSliceHash64(srcBase, packet->width, uploadH, bpp, strideBytes);
+            if (m_forceUploadFrames == 0 && !m_overlayDirty && m_hasSliceHash &&
+                hash == m_lastSliceHash &&
+                packet->width == m_lastSliceW &&
+                uploadH == m_lastSliceH &&
+                packet->format == m_lastSliceFmt) {
+                ++m_skippedFrames;
+                m_frame = packet; // Keep latest pointer for thumbnails, skip glTexSubImage2D & Wayland commit!
+                return;
+            }
+            m_lastSliceHash = hash;
+            m_lastSliceW = packet->width;
+            m_lastSliceH = uploadH;
+            m_lastSliceFmt = packet->format;
+            m_hasSliceHash = true;
+            if (m_forceUploadFrames > 0)
+                --m_forceUploadFrames;
+        }
+    }
+
+    ++m_presentedFrames;
     m_frame = packet;
     m_frameDirty = true;
     update();
@@ -159,9 +353,16 @@ void RetroGlCanvas::presentFrame(const uint8_t *rgba, int width, int height, flo
 }
 
 void RetroGlCanvas::clearFrame() {
+    {
+        std::lock_guard<std::mutex> lk(m_stagedMtx);
+        m_stagedFrame.reset();
+    }
+    m_vblankPumpEnabled = false;
     m_frame.reset();
     m_frameDirty = false;
     m_uploadedSeq = 0;
+    m_paintedSeq = 0;
+    resetDirtyStats();
     update();
 }
 
@@ -200,7 +401,13 @@ void RetroGlCanvas::initializeGL() {
 }
 
 void RetroGlCanvas::resizeGL(int, int) {
+    forceNextUpload(2);
     update();
+}
+
+void RetroGlCanvas::showEvent(QShowEvent *event) {
+    QOpenGLWidget::showEvent(event);
+    forceNextUpload(2);
 }
 
 QRectF RetroGlCanvas::computeTargetRect(int vpW, int vpH) const {
@@ -247,6 +454,21 @@ void RetroGlCanvas::paintGL() {
     glViewport(0, 0, vpW, vpH);
     glClearColor(m_bgColor.redF(), m_bgColor.greenF(), m_bgColor.blueF(), 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+
+    // Pick up any newly staged packet produced in parallel by the emulation thread (zero-copy handoff!)
+    {
+        std::shared_ptr<const FramePacket> staged;
+        {
+            std::lock_guard<std::mutex> lk(m_stagedMtx);
+            if (m_stagedFrame && m_stagedFrame != m_frame)
+                staged = m_stagedFrame;
+        }
+        if (staged) {
+            m_frame = std::move(staged);
+            m_frameDirty = true;
+            ++m_presentedFrames;
+        }
+    }
 
     const auto pkt = m_frame;
     if (!pkt || !m_prog || !m_prog->isLinked() || m_tex == 0)
@@ -369,6 +591,7 @@ void RetroGlCanvas::paintGL() {
 
     m_prog->release();
     glBindTexture(GL_TEXTURE_2D, 0);
+    m_paintedSeq = pkt->sequence;
     m_lastPaintMs = static_cast<double>(paintClk.nsecsElapsed()) * 1e-6;
 }
 

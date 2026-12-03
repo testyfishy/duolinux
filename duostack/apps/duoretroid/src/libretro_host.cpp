@@ -74,28 +74,92 @@ struct DuoSchedAttr {
     uint32_t sched_util_max;
 };
 
+int currentTid() {
+#ifdef SYS_gettid
+    return static_cast<int>(::syscall(SYS_gettid));
+#else
+    return 0;
+#endif
+}
+
+bool pinTidToRange(int tid, int firstCpu, int lastCpuInclusive) {
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu < 4)
+        return false;
+    const int hi = std::min<int>(static_cast<int>(ncpu) - 1, lastCpuInclusive);
+    if (firstCpu > hi)
+        return false;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c = firstCpu; c <= hi; ++c)
+        CPU_SET(c, &set);
+    return ::sched_setaffinity(static_cast<pid_t>(tid), sizeof(set), &set) == 0;
+}
+
 bool pinCurrentThreadToA73() {
     const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
     if (ncpu < 8)
         return false;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    for (int c = 4; c < std::min<long>(ncpu, 8); ++c)
-        CPU_SET(c, &set);
-    return ::pthread_setaffinity_np(::pthread_self(), sizeof(set), &set) == 0;
+    return pinTidToRange(0, 4, 7);
 }
 
-bool applyUclampMin(uint32_t utilMin) {
+bool pinCurrentThreadToLittle() {
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu < 4)
+        return false;
+    return pinTidToRange(0, 0, 3);
+}
+
+bool pinCurrentThreadToCore(int cpuId) {
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu <= cpuId || cpuId < 0)
+        return false;
+    return pinTidToRange(0, cpuId, cpuId);
+}
+
+void restoreTidAffinityAll(int tid) {
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu <= 0)
+        return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c = 0; c < std::min<int>(static_cast<int>(ncpu), CPU_SETSIZE); ++c)
+        CPU_SET(c, &set);
+    ::sched_setaffinity(static_cast<pid_t>(tid), sizeof(set), &set);
+}
+
+std::set<int> snapshotProcessTids() {
+    std::set<int> tids;
+    DIR *d = ::opendir("/proc/self/task");
+    if (!d)
+        return tids;
+    while (struct dirent *ent = ::readdir(d)) {
+        if (ent->d_name[0] >= '0' && ent->d_name[0] <= '9') {
+            const int tid = std::atoi(ent->d_name);
+            if (tid > 0)
+                tids.insert(tid);
+        }
+    }
+    ::closedir(d);
+    return tids;
+}
+
+bool applyUclampMinTid(int tid, uint32_t utilMin) {
 #ifdef SYS_sched_setattr
     DuoSchedAttr attr{};
     attr.size = sizeof(attr);
     attr.sched_flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN;
     attr.sched_util_min = utilMin; // 0..1024 (640 ~= 62.5% locks A73 scheduler capacity high between frames)
-    return ::syscall(SYS_sched_setattr, 0, &attr, 0u) == 0;
+    return ::syscall(SYS_sched_setattr, static_cast<pid_t>(tid), &attr, 0u) == 0;
 #else
+    (void)tid;
     (void)utilMin;
     return false;
 #endif
+}
+
+bool applyUclampMin(uint32_t utilMin) {
+    return applyUclampMinTid(0, utilMin);
 }
 
 inline void cpuSpinYield() {
@@ -467,7 +531,12 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void *data) {
         return false;
     }
     case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
-        if (data) *static_cast<int *>(data) = 3; // Bit 0 = video, Bit 1 = audio
+        if (data) {
+            int mask = 0;
+            if (!m_suppressVideo) mask |= 1; // Bit 0 = video
+            if (!m_suppressAudio) mask |= 2; // Bit 1 = audio
+            *static_cast<int *>(data) = mask;
+        }
         return true;
     case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
         if (data) *static_cast<bool *>(data) = m_fastForward.load(std::memory_order_relaxed);
@@ -606,12 +675,26 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void *data) {
 }
 
 void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height, size_t pitch) {
-    if (!data || width == 0 || height == 0)
-        return; // Dupe frame
+    if (m_suppressVideo || !data || width == 0 || height == 0)
+        return; // Headless Run-Ahead frame N or dupe frame
 
     const auto presentT0 = std::chrono::steady_clock::now();
 
-    auto pkt = std::make_shared<FramePacket>();
+    // Reuse an idle FramePacket slot from our 4-slot pool when refcount == 1 (0 per-frame heap alloc!)
+    std::shared_ptr<FramePacket> pkt;
+    for (auto &slot : m_packetPool) {
+        if (!slot) {
+            slot = std::make_shared<FramePacket>();
+            pkt = slot;
+            break;
+        }
+        if (slot.use_count() == 1) {
+            pkt = slot;
+            break;
+        }
+    }
+    if (!pkt)
+        pkt = std::make_shared<FramePacket>();
     pkt->width = static_cast<int>(width);
     pkt->height = static_cast<int>(height);
     pkt->aspect = m_aspectRatio;
@@ -676,7 +759,8 @@ void LibretroHost::handleVideo(const void *data, unsigned width, unsigned height
 }
 
 void LibretroHost::pushAudioFrames(const int16_t *stereoFrames, size_t frames) {
-    if (m_muteAudio.load(std::memory_order_relaxed) ||
+    if (m_suppressAudio ||
+        m_muteAudio.load(std::memory_order_relaxed) ||
         m_fastForward.load(std::memory_order_relaxed) ||
         m_rewinding.load(std::memory_order_relaxed)) {
         return;
@@ -690,12 +774,20 @@ void LibretroHost::pushAudioFrames(const int16_t *stereoFrames, size_t frames) {
     const uint32_t mask = static_cast<uint32_t>(kAudioRingFrames - 1);
     const uint32_t avail = (wr - rd) & mask;
 
-    // RetroArch-style Dynamic Rate Control (DRC): smoothly nudge resample ratio ±0.5% around 35% target fill
-    // Eliminates clicks/pops from 59.73Hz GBA / 59.83Hz NDS / 60.10Hz SNES clock drift vs 60.00Hz panel!
+    // 1:1 VBlank-aware Dynamic Rate Control (DRC):
+    // Feed-forward ratio locks audio cleanly to DSI-1 hardware VBlank cadence (59.812-60.0 Hz:
+    // -0.023% NDS, +0.14% GBA, -0.48% SNES — pitch-inaudible!) + gentle ring-fill feedback eliminates underruns!
+    double baseRatio = 1.0;
+    if (m_vblankLiveActive.load(std::memory_order_relaxed)) {
+        const double panelHz = m_measuredVblankHz.load(std::memory_order_relaxed);
+        if (panelHz >= 50.0 && panelHz <= 72.0 && m_targetFps >= 50.0 && m_targetFps <= 72.0) {
+            baseRatio = std::clamp(m_targetFps / panelHz, 0.988, 1.012);
+        }
+    }
     const double fill = static_cast<double>(avail) / static_cast<double>(kAudioRingFrames);
     const double targetFill = 0.30;
     const double err = targetFill - fill; // >0 = ring getting empty (stretch slightly), <0 = filling up (compress)
-    m_drcRatio = std::clamp(1.0 + err * 0.012, 0.995, 1.005);
+    m_drcRatio = std::clamp(baseRatio * (1.0 + err * 0.010), 0.985, 1.015);
 
     const double step = 1.0 / m_drcRatio;
     double pos = m_drcFrac;
@@ -782,6 +874,10 @@ void LibretroHost::startAudioThread(double sampleRate) {
 
     m_audioStop.store(false, std::memory_order_release);
     m_audioThread = std::thread([this, pa, paWrite, paFree]() {
+        ::pthread_setname_np(::pthread_self(), "duoretro-aud");
+        m_audioTid.store(currentTid(), std::memory_order_relaxed);
+        // Keep PipeWire/audio playback strictly on LITTLE A53 cores 0-3 (never preempts A73 or wakes BIG cluster!)
+        pinCurrentThreadToLittle();
         std::vector<int16_t> chunk;
         chunk.reserve(2048);
         const uint32_t mask = static_cast<uint32_t>(kAudioRingFrames - 1);
@@ -1072,6 +1168,12 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_activeRom = rom;
     m_activeSys = sys;
     m_dualScreen = sys.dualScreen;
+    m_isMelonDs = corePath.contains(QLatin1String("melonds"), Qt::CaseInsensitive) ||
+                  sys.dualScreen ||
+                  sys.id.compare(QLatin1String("nds"), Qt::CaseInsensitive) == 0 ||
+                  sys.id.compare(QLatin1String("dsi"), Qt::CaseInsensitive) == 0;
+    m_ecoLittleMode = !m_isMelonDs && isLightweight2DSystem(sys.id) &&
+                      (m_perfMode != PerformanceMode::Always);
     m_requestedHwRender = false;
     m_biosDirUtf8 = biosDir.toUtf8();
     m_saveDirUtf8 = (saveDir + QLatin1Char('/') + rom.systemId).toUtf8();
@@ -1079,6 +1181,21 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_corePathUtf8 = corePath.toUtf8();
     m_coreVars.clear();
     m_pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
+    m_suppressVideo = false;
+    m_suppressAudio = false;
+    m_runAheadDirty = false;
+    m_runAheadAutoBypassed = false;
+    m_runAheadEligible = false;
+    m_runAheadBuf.clear();
+
+    // Snapshot existing process TIDs before retro_init/load_game so melondsds worker threads can be pinned to A73 5-6!
+    m_preCoreTids = snapshotProcessTids();
+    m_pinnedWorkerTids.clear();
+    m_mainUiTid = currentTid();
+    if (m_ecoLittleMode || m_isMelonDs) {
+        // Keep Qt UI / Wayland presentation on LITTLE A53 0-3 so A73 stays power-gated (2D) or dedicated to ARM9+3D (NDS)
+        pinTidToRange(m_mainUiTid, 0, 3);
+    }
 
     // Optimal SM6125 defaults for all supported retro cores
     applySm6125CoreDefaults(m_coreVars, sys, rom, corePath);
@@ -1154,9 +1271,33 @@ bool LibretroHost::loadGame(const QString &corePath,
     m_frameCount.store(0, std::memory_order_relaxed);
     m_frameSeq = 0;
 
+    // Reset VBlank sync & DP-1 Dirty-Screen counters
+    m_vblankSeq.store(0, std::memory_order_relaxed);
+    m_lastPaintedSeq.store(0, std::memory_order_relaxed);
+    m_lastVblankNs.store(0, std::memory_order_relaxed);
+    m_measuredVblankHz.store(59.812, std::memory_order_relaxed);
+    m_vblankLiveActive.store(false, std::memory_order_relaxed);
+    m_dp1Presented.store(0, std::memory_order_relaxed);
+    m_dp1Skipped.store(0, std::memory_order_relaxed);
+
+    // Check 1-Frame Predictive Run-Ahead eligibility (fast 2D cores with state <= 4 MiB, NOT dual-screen NDS)
+    constexpr size_t kMaxRunAheadStateBytes = 4u * 1024u * 1024u;
+    if (!m_dualScreen && !m_isMelonDs && isLightweight2DSystem(sys.id) &&
+        m_retroSerializeSize && m_retroSerialize && m_retroUnserialize) {
+        const size_t serSz = m_retroSerializeSize();
+        if (serSz > 0 && serSz <= kMaxRunAheadStateBytes) {
+            m_runAheadBuf.resize(serSz);
+            m_runAheadEligible = true;
+        }
+    }
+
     startAudioThread(m_sampleRate);
 
-    // Launch dedicated Cortex-A73 pinned real-time emulation thread (decoupled from Qt GUI event loop!)
+    // Pin any melondsds rasterizer threads spawned during retro_init / retro_load_game to A73 cores 5-6
+    if (m_isMelonDs)
+        pinNewMelondsWorkerThreads();
+
+    // Launch dedicated real-time emulation thread (Eco-60 LITTLE 0-3 for 2D, A73 Core 4 for NDS!)
     m_emuStop.store(false, std::memory_order_release);
     m_emuThread = std::thread(&LibretroHost::emuThreadLoop, this);
     m_sramTimer->start();
@@ -1169,12 +1310,14 @@ void LibretroHost::unloadGame() {
     if (m_emuThread.joinable()) {
         m_emuStop.store(true, std::memory_order_release);
         m_cmdCv.notify_all();
+        m_vblankCv.notify_all();
         m_emuThread.join();
     }
 
     stopAudioThread();
 
     if (m_gameLoaded.exchange(false, std::memory_order_acq_rel)) {
+        restoreRunAheadStateUnlocked();
         flushSaveRamUnlocked();
         if (m_retroUnloadGame)
             m_retroUnloadGame();
@@ -1190,6 +1333,23 @@ void LibretroHost::unloadGame() {
     }
     if (s_active == this)
         s_active = nullptr;
+
+    if (m_mainUiTid > 0) {
+        restoreTidAffinityAll(m_mainUiTid);
+        applyUclampMinTid(m_mainUiTid, 0);
+        m_mainUiTid = 0;
+    }
+    m_emuTid.store(0, std::memory_order_relaxed);
+    m_audioTid.store(0, std::memory_order_relaxed);
+    m_preCoreTids.clear();
+    m_pinnedWorkerTids.clear();
+    m_runAheadBuf.clear();
+    m_runAheadEligible = false;
+    m_runAheadDirty = false;
+    m_suppressVideo = false;
+    m_suppressAudio = false;
+    for (auto &slot : m_packetPool)
+        slot.reset();
 
     {
         std::lock_guard<std::mutex> lk(m_frameMtx);
@@ -1218,6 +1378,7 @@ bool LibretroHost::runOnEmuThreadSync(std::function<bool()> fn) {
     m_pendingCmd = std::move(fn);
     m_pendingCmdDone = false;
     m_cmdCv.notify_one();
+    m_vblankCv.notify_one();
     m_cmdCv.wait(lk, [this]() { return m_pendingCmdDone || m_emuStop.load(std::memory_order_acquire); });
     return m_pendingCmdResult;
 }
@@ -1225,6 +1386,90 @@ bool LibretroHost::runOnEmuThreadSync(std::function<bool()> fn) {
 void LibretroHost::setPaused(bool paused) {
     m_paused.store(paused, std::memory_order_release);
     m_cmdCv.notify_one();
+    m_vblankCv.notify_one();
+}
+
+void LibretroHost::notifyVBlank(int64_t monotonicNs, uint64_t paintedSeq) {
+    const int64_t prevNs = m_lastVblankNs.exchange(monotonicNs, std::memory_order_relaxed);
+    if (prevNs > 0 && monotonicNs > prevNs) {
+        const double dtMs = static_cast<double>(monotonicNs - prevNs) * 1e-6;
+        // Accept genuine ~50..72 Hz panel VBlank intervals for smooth EMA refresh estimation
+        if (dtMs >= 13.5 && dtMs <= 20.5) {
+            const double instHz = 1000.0 / dtMs;
+            const double curHz = m_measuredVblankHz.load(std::memory_order_relaxed);
+            m_measuredVblankHz.store(curHz * 0.92 + instHz * 0.08, std::memory_order_relaxed);
+        }
+    }
+    if (paintedSeq > 0) {
+        uint64_t prevPainted = m_lastPaintedSeq.load(std::memory_order_relaxed);
+        while (paintedSeq > prevPainted &&
+               !m_lastPaintedSeq.compare_exchange_weak(prevPainted, paintedSeq, std::memory_order_release, std::memory_order_relaxed)) {
+        }
+    }
+    m_vblankLiveActive.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(m_vblankMtx);
+        m_vblankSeq.fetch_add(1, std::memory_order_release);
+    }
+    m_vblankCv.notify_one();
+}
+
+void LibretroHost::updateDp1Counters(uint64_t presented, uint64_t skipped) {
+    m_dp1Presented.store(presented, std::memory_order_relaxed);
+    m_dp1Skipped.store(skipped, std::memory_order_relaxed);
+}
+
+void LibretroHost::restoreRunAheadStateUnlocked() {
+    if (m_runAheadDirty && m_retroUnserialize && !m_runAheadBuf.empty()) {
+        m_retroUnserialize(m_runAheadBuf.data(), m_runAheadBuf.size());
+        m_runAheadDirty = false;
+    }
+}
+
+int LibretroHost::pinNewMelondsWorkerThreads() {
+    if (!m_isMelonDs)
+        return 0;
+    const long ncpu = ::sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu < 7)
+        return 0;
+    const int emuTid = m_emuTid.load(std::memory_order_relaxed);
+    const int audTid = m_audioTid.load(std::memory_order_relaxed);
+    auto isInfrastructureThread = [](int tid) -> bool {
+        char path[64];
+        std::snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
+        FILE *fp = std::fopen(path, "r");
+        if (!fp)
+            return true;
+        char comm[64] = {};
+        const size_t n = std::fread(comm, 1, sizeof(comm) - 1, fp);
+        std::fclose(fp);
+        comm[n] = '\0';
+        const char *skipTokens[] = {
+            "QDBus", "Wayland", "Thread (", "duoretr:", "duoretro:", "duoret:",
+            "gallium", "glthread", "gdrv", "disk$", "traceq", "ir3q",
+            "pipewire", "pw-", "pulse", "threaded-ml", "duoretro-emu", "duoretro-aud"
+        };
+        for (const char *tok : skipTokens) {
+            if (std::strstr(comm, tok) != nullptr)
+                return true;
+        }
+        return false;
+    };
+    const std::set<int> nowTids = snapshotProcessTids();
+    for (int tid : nowTids) {
+        if (tid <= 0 || tid == m_mainUiTid || tid == emuTid || tid == audTid)
+            continue;
+        if (m_preCoreTids.count(tid) || m_pinnedWorkerTids.count(tid))
+            continue;
+        if (isInfrastructureThread(tid))
+            continue;
+        // Pin melondsds 3D software rasterizer worker thread(s) strictly to BIG A73 cores 5-6!
+        if (pinTidToRange(tid, 5, 6)) {
+            applyUclampMinTid(tid, 640);
+            m_pinnedWorkerTids.insert(tid);
+        }
+    }
+    return static_cast<int>(m_pinnedWorkerTids.size());
 }
 
 void LibretroHost::setFastForward(bool enabled, int multiplier) {
@@ -1415,8 +1660,36 @@ HostFrameStats LibretroHost::latestStats() const {
 }
 
 void LibretroHost::emuThreadLoop() {
-    const bool pinned = pinCurrentThreadToA73();
-    const bool clamped = applyUclampMin(640);
+    ::pthread_setname_np(::pthread_self(), "duoretro-emu");
+    m_emuTid.store(currentTid(), std::memory_order_relaxed);
+
+    bool pinnedA73 = false;
+    bool pinnedEcoLittle = false;
+    bool ecoPromotedToBig = false;
+    bool pinnedNdsCore4 = false;
+    bool clamped = false;
+    int ndsRasterPinned = static_cast<int>(m_pinnedWorkerTids.size());
+
+    if (m_ecoLittleMode) {
+        // "Eco-60": Pin 2D cores strictly to Cortex-A53 LITTLE cores 0-3 (BIG A73 cluster stays power-gated!).
+        // uclamp_min=640 on a 0-3-pinned thread ONLY keeps LITTLE A53 at brisk 1.5-1.8 GHz (cannot wake A73 4-7!).
+        pinnedEcoLittle = pinCurrentThreadToLittle();
+        if (pinnedEcoLittle) {
+            clamped = applyUclampMin(640);
+            if (m_mainUiTid > 0)
+                applyUclampMinTid(m_mainUiTid, 512);
+        }
+    } else if (m_isMelonDs) {
+        // Dedicated NDS/DSi topology: ARM9/ARM7 strictly on BIG A73 Core 4, 3D rasterizer workers on Cores 5-6!
+        pinnedNdsCore4 = pinCurrentThreadToCore(4);
+        pinnedA73 = pinnedNdsCore4 || pinCurrentThreadToA73();
+        clamped = applyUclampMin(640);
+        if (m_mainUiTid > 0)
+            applyUclampMinTid(m_mainUiTid, 512);
+    } else {
+        pinnedA73 = pinCurrentThreadToA73();
+        clamped = applyUclampMin(640);
+    }
 
     auto nowNs = []() -> int64_t {
         struct timespec ts{};
@@ -1429,6 +1702,7 @@ void LibretroHost::emuThreadLoop() {
     // Wake ~320 us early from clock_nanosleep and spin-yield the tail (<0.35 ms) for sub-0.1 ms pacing jitter!
     constexpr int64_t kSpinTailNs = 320000LL;
     constexpr size_t kRollingWindow = 200;
+    constexpr size_t kMaxRunAheadStateBytes = 4u * 1024u * 1024u;
 
     int64_t nextFrameNs = nowNs() + stepNs;
     auto lastFrameSteady = std::chrono::steady_clock::now();
@@ -1439,19 +1713,25 @@ void LibretroHost::emuThreadLoop() {
     runSamples.reserve(64);
     std::vector<double> presentSamples;
     presentSamples.reserve(64);
+    std::vector<double> serSamples;
+    serSamples.reserve(64);
     QVector<double> batchFrameTimesMs;
     batchFrameTimesMs.reserve(32);
     std::deque<double> rollingFrameTimesMs;
     int statFrames = 0;
+    int ecoSlowWindows = 0;
+    int runAheadWarmup = 0;
+    int runAheadSlowStreak = 0;
 
     while (!m_emuStop.load(std::memory_order_acquire)) {
-        // Service synchronous Save/Load/Reset/SRAM commands between frames (zero races!)
+        // Service synchronous Save/Load/Reset/SRAM commands between frames (restore authoritative Run-Ahead state first!)
         {
             std::unique_lock<std::mutex> lk(m_cmdMtx);
             if (m_pendingCmd) {
                 auto fn = std::move(m_pendingCmd);
                 m_pendingCmd = nullptr;
                 lk.unlock();
+                restoreRunAheadStateUnlocked();
                 const bool res = fn();
                 lk.lock();
                 m_pendingCmdResult = res;
@@ -1463,6 +1743,7 @@ void LibretroHost::emuThreadLoop() {
         }
 
         if (m_paused.load(std::memory_order_acquire)) {
+            restoreRunAheadStateUnlocked();
             std::unique_lock<std::mutex> lk(m_cmdMtx);
             m_cmdCv.wait_for(lk, std::chrono::milliseconds(16), [this]() {
                 return m_emuStop.load(std::memory_order_acquire) ||
@@ -1475,25 +1756,118 @@ void LibretroHost::emuThreadLoop() {
             statFrames = 0;
             runSamples.clear();
             presentSamples.clear();
+            serSamples.clear();
             batchFrameTimesMs.clear();
             continue;
         }
 
         const bool ff = m_fastForward.load(std::memory_order_relaxed);
+        const bool rew = m_rewinding.load(std::memory_order_relaxed);
         const int steps = ff ? m_fastForwardRate.load(std::memory_order_relaxed) : 1;
+        const bool wantRunAhead = !ff && !rew &&
+                                  m_runAheadEligible &&
+                                  !m_runAheadAutoBypassed &&
+                                  m_runAheadEnabled.load(std::memory_order_acquire);
+
+        if (!wantRunAhead && m_runAheadDirty) {
+            restoreRunAheadStateUnlocked();
+        }
+
+        const uint64_t prevVblankSeq = m_vblankSeq.load(std::memory_order_acquire);
+        uint64_t emittedSeqThisTick = 0;
 
         for (int s = 0; s < steps && !m_emuStop.load(std::memory_order_acquire); ++s) {
             const auto runT0 = std::chrono::steady_clock::now();
 
-            if (m_rewinding.load(std::memory_order_relaxed) && m_retroUnserialize && !m_rewindRing.empty()) {
+            if (rew && m_retroUnserialize && !m_rewindRing.empty()) {
+                restoreRunAheadStateUnlocked();
                 const QByteArray snap = m_rewindRing.back();
                 m_rewindRing.pop_back();
                 m_rewindTotalBytes -= static_cast<size_t>(snap.size());
                 m_retroUnserialize(snap.constData(), static_cast<size_t>(snap.size()));
+                m_suppressVideo = false;
+                m_suppressAudio = false;
                 m_retroRun();
+            } else if (wantRunAhead) {
+                // Step 4 (from previous tick): restore authoritative state before running frame N+1 with fresh live input
+                if (m_runAheadDirty) {
+                    m_retroUnserialize(m_runAheadBuf.data(), m_runAheadBuf.size());
+                    m_runAheadDirty = false;
+                }
+
+                // Step 1: Authoritative frame N (produces real audio, suppresses video output via GET_AUDIO_VIDEO_ENABLE)
+                m_suppressVideo = true;
+                m_suppressAudio = false;
+                m_retroRun();
+                m_suppressVideo = false;
+
+                // Step 2: Serialize authoritative post-frame-N state into reusable pre-allocated buffer (0 per-frame alloc!)
+                const size_t curSz = m_retroSerializeSize();
+                bool serOk = false;
+                double serMs = 0.0;
+                if (curSz > 0 && curSz <= kMaxRunAheadStateBytes) {
+                    if (m_runAheadBuf.size() != curSz)
+                        m_runAheadBuf.resize(curSz);
+                    const int64_t s0 = nowNs();
+                    serOk = m_retroSerialize(m_runAheadBuf.data(), curSz);
+                    serMs = static_cast<double>(nowNs() - s0) * 1e-6;
+                    serSamples.push_back(serMs);
+                }
+
+                // Auto-bypass if retro_serialize fails, or sustains > 5.0 ms for 5 consecutive frames after warmup
+                if (serOk && runAheadWarmup >= 20 && serMs > 5.0)
+                    ++runAheadSlowStreak;
+                else if (serOk)
+                    runAheadSlowStreak = 0;
+
+                if (!serOk || runAheadSlowStreak >= 5) {
+                    m_runAheadAutoBypassed = true;
+                    // Run next frame normally without audio suppression so video updates cleanly
+                    m_suppressVideo = false;
+                    m_suppressAudio = true;
+                    m_retroRun();
+                    m_suppressAudio = false;
+                } else {
+                    ++runAheadWarmup;
+
+                    // Opportunistically reuse the already-serialized Run-Ahead buffer for Rewind (0 double-serialize!)
+                    const uint64_t fc = m_frameCount.load(std::memory_order_relaxed);
+                    if (m_rewindEnabled.load(std::memory_order_relaxed) && !m_rewindAutoThrottled &&
+                        (fc % static_cast<uint64_t>(m_rewindStride) == 0)) {
+                        if (curSz > kMaxAutoRewindStateBytes) {
+                            m_rewindAutoThrottled = true;
+                        } else {
+                            if (serMs > 1.2)
+                                m_rewindStride = 30;
+                            while (!m_rewindRing.empty() &&
+                                   (m_rewindRing.size() >= kMaxRewindSnapshots || m_rewindTotalBytes + curSz > kMaxRewindBytes)) {
+                                m_rewindTotalBytes -= static_cast<size_t>(m_rewindRing.front().size());
+                                m_rewindRing.pop_front();
+                            }
+                            m_rewindRing.emplace_back(reinterpret_cast<const char *>(m_runAheadBuf.data()),
+                                                      static_cast<qsizetype>(curSz));
+                            m_rewindTotalBytes += curSz;
+                        }
+                    }
+
+                    // Step 3: Speculative headless frame N+1 (audio muted, video presented -> strips 16.7 ms input lag!)
+                    m_suppressVideo = false;
+                    m_suppressAudio = true;
+                    m_retroRun();
+                    m_suppressAudio = false;
+                    m_runAheadDirty = true;
+                }
             } else {
+                m_suppressVideo = false;
+                m_suppressAudio = false;
                 m_retroRun();
+
                 const uint64_t fc = m_frameCount.load(std::memory_order_relaxed);
+                // Discover and pin lazily spawned melondsds 3D software rasterizer worker threads to A73 5-6!
+                if (m_isMelonDs && (fc == 1 || fc == 15 || fc == 60)) {
+                    ndsRasterPinned = pinNewMelondsWorkerThreads();
+                }
+
                 if (!ff && m_rewindEnabled.load(std::memory_order_relaxed) && !m_rewindAutoThrottled &&
                     (fc % static_cast<uint64_t>(m_rewindStride) == 0) && m_retroSerializeSize && m_retroSerialize) {
                     const size_t sz = m_retroSerializeSize();
@@ -1505,7 +1879,7 @@ void LibretroHost::emuThreadLoop() {
                         const bool ok = m_retroSerialize(snap.data(), sz);
                         const double serMs = static_cast<double>(nowNs() - s0) * 1e-6;
                         if (serMs > 3.5) {
-                            // Auto-throttle rewind on cores with slow serialize (e.g. mGBA 10ms) to keep 60fps silky!
+                            // Auto-throttle rewind on cores with slow serialize to keep 60fps silky!
                             m_rewindAutoThrottled = true;
                         } else if (ok) {
                             if (serMs > 1.2)
@@ -1522,6 +1896,7 @@ void LibretroHost::emuThreadLoop() {
                 }
             }
 
+            emittedSeqThisTick = m_frameSeq;
             const auto runT1 = std::chrono::steady_clock::now();
             const double runMs = std::chrono::duration<double, std::milli>(runT1 - runT0).count();
             runSamples.push_back(runMs);
@@ -1530,8 +1905,37 @@ void LibretroHost::emuThreadLoop() {
             ++statFrames;
         }
 
-        // Exact sub-millisecond hrtimer pacing (clock_nanosleep + <0.35 ms busy-spin tail!)
-        if (!ff) {
+        // Pacing: Pipelined 1:1 Hardware-Locked DSI-1 Wayland VBlank Sync with 25 ms watchdog fallback!
+        // Because DSI-1's VBlank pump arms the next wl_surface.frame immediately on frameSwapped(),
+        // emuThread computes frame N in parallel with KWin's VBlank interval and wakes cleanly on VBlank N+1!
+        const bool useVblank = !ff && m_vblankSyncEnabled.load(std::memory_order_acquire) &&
+                               m_vblankLiveActive.load(std::memory_order_acquire);
+        bool waitedOnVblank = false;
+        if (useVblank) {
+            std::unique_lock<std::mutex> lk(m_vblankMtx);
+            const bool woken = m_vblankCv.wait_for(lk, std::chrono::milliseconds(25), [&]() {
+                if (m_emuStop.load(std::memory_order_acquire) || m_paused.load(std::memory_order_acquire))
+                    return true;
+                {
+                    std::lock_guard<std::mutex> clk(m_cmdMtx);
+                    if (m_pendingCmd)
+                        return true;
+                }
+                return m_vblankSeq.load(std::memory_order_acquire) != prevVblankSeq;
+            });
+            if (woken) {
+                waitedOnVblank = true;
+                nextFrameNs = nowNs() + stepNs;
+            } else {
+                // Window occluded/minimized (>25 ms watchdog): seamlessly switch to hrtimer until VBlank resumes
+                m_vblankLiveActive.store(false, std::memory_order_release);
+                nextFrameNs = nowNs() + stepNs;
+            }
+        }
+        (void)emittedSeqThisTick;
+
+        if (!ff && !waitedOnVblank) {
+            // Exact sub-millisecond hrtimer pacing (clock_nanosleep + <0.35 ms busy-spin tail!)
             const int64_t now = nowNs();
             if (nextFrameNs > now) {
                 if (nextFrameNs - now > kSpinTailNs + 100000LL) {
@@ -1549,7 +1953,7 @@ void LibretroHost::emuThreadLoop() {
                 // If we fell behind by > 2 frames, resync cleanly to avoid burst catch-up
                 nextFrameNs = (now - nextFrameNs > stepNs * 2) ? (now + stepNs) : (nextFrameNs + stepNs);
             }
-        } else {
+        } else if (ff) {
             nextFrameNs = nowNs() + stepNs;
         }
 
@@ -1580,12 +1984,37 @@ void LibretroHost::emuThreadLoop() {
             const double p95RunMs = runSamples[static_cast<size_t>(runSamples.size() * 0.95)];
             const double p99RunMs = runSamples[static_cast<size_t>(runSamples.size() * 0.99)];
 
+            // Eco-60 auto-promotion guard: if a 2D core + Run-Ahead ever sustains > 11 ms on LITTLE 0-3
+            // (after 1.5s warmup), cleanly promote to A73 so 60fps never drops!
+            if (pinnedEcoLittle && !ecoPromotedToBig && !ff && m_frameCount.load(std::memory_order_relaxed) > 90) {
+                if (avgRunMs > 11.5) {
+                    if (++ecoSlowWindows >= 6) {
+                        if (pinCurrentThreadToA73()) {
+                            pinnedEcoLittle = false;
+                            pinnedA73 = true;
+                            ecoPromotedToBig = true;
+                            clamped = applyUclampMin(640);
+                        }
+                    }
+                } else {
+                    ecoSlowWindows = 0;
+                }
+            }
+
             double presSum = 0.0;
             for (double v : presentSamples) presSum += v;
             const double avgPresentMs = presentSamples.empty() ? 0.0 : (presSum / static_cast<double>(presentSamples.size()));
 
+            double serSum = 0.0;
+            for (double v : serSamples) serSum += v;
+            const double avgSerMs = serSamples.empty() ? 0.0 : (serSum / static_cast<double>(serSamples.size()));
+
             double avgFrameMs = (fps > 0.1) ? (1000.0 / fps) : 0.0;
+            double p50FrameMs = avgFrameMs;
+            double p95FrameMs = avgFrameMs;
             double p99FrameMs = avgFrameMs;
+            double low1Fps = fps;
+            double jitterSdMs = 0.0;
             QVector<double> rollingVec;
             if (!rollingFrameTimesMs.empty()) {
                 rollingVec.reserve(static_cast<int>(rollingFrameTimesMs.size()));
@@ -1595,19 +2024,47 @@ void LibretroHost::emuThreadLoop() {
                     ftSum += v;
                 }
                 avgFrameMs = ftSum / static_cast<double>(rollingFrameTimesMs.size());
+                double varSum = 0.0;
+                for (double v : rollingFrameTimesMs) {
+                    const double d = v - avgFrameMs;
+                    varSum += d * d;
+                }
+                jitterSdMs = std::sqrt(varSum / static_cast<double>(rollingFrameTimesMs.size()));
+
                 QVector<double> sortedFt = rollingVec;
                 std::sort(sortedFt.begin(), sortedFt.end());
-                const int p99Idx = std::clamp(static_cast<int>(std::ceil(sortedFt.size() * 0.99)) - 1,
-                                              0, static_cast<int>(sortedFt.size()) - 1);
-                p99FrameMs = sortedFt.at(p99Idx);
+                const int n = static_cast<int>(sortedFt.size());
+                p50FrameMs = sortedFt.at(std::clamp(n / 2, 0, n - 1));
+                p95FrameMs = sortedFt.at(std::clamp(static_cast<int>(std::ceil(n * 0.95)) - 1, 0, n - 1));
+                p99FrameMs = sortedFt.at(std::clamp(static_cast<int>(std::ceil(n * 0.99)) - 1, 0, n - 1));
+                const int top1 = std::max(1, n / 100);
+                double slowSum = 0.0;
+                for (int i = n - top1; i < n; ++i)
+                    slowSum += sortedFt.at(i);
+                low1Fps = (slowSum > 0.1) ? (1000.0 / (slowSum / static_cast<double>(top1))) : fps;
             }
+
+            const uint64_t dp1Pres = m_dp1Presented.load(std::memory_order_relaxed);
+            const uint64_t dp1Skip = m_dp1Skipped.load(std::memory_order_relaxed);
+            const uint64_t dp1Tot = dp1Pres + dp1Skip;
+            const double dp1SkipPct = (dp1Tot > 0) ? (100.0 * static_cast<double>(dp1Skip) / static_cast<double>(dp1Tot)) : 0.0;
+
+            FramePixelFormat curFmt = FramePixelFormat::Rgba8888;
+            if (m_pixelFormat == RETRO_PIXEL_FORMAT_RGB565 || m_pixelFormat == RETRO_PIXEL_FORMAT_0RGB1555)
+                curFmt = FramePixelFormat::Rgb565;
+            else if (m_pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888)
+                curFmt = FramePixelFormat::Xrgb8888;
 
             {
                 std::lock_guard<std::mutex> lk(m_statsMtx);
                 m_stats.fps = fps;
                 m_stats.avgFps = (avgFrameMs > 0.1) ? (1000.0 / avgFrameMs) : fps;
                 m_stats.avgFrameMs = avgFrameMs;
+                m_stats.p50FrameMs = p50FrameMs;
+                m_stats.p95FrameMs = p95FrameMs;
                 m_stats.p99FrameMs = p99FrameMs;
+                m_stats.low1Fps = low1Fps;
+                m_stats.jitterSdMs = jitterSdMs;
                 m_stats.coreExecMs = avgRunMs;
                 m_stats.presentMs = avgPresentMs;
                 m_stats.avgRunMs = avgRunMs;
@@ -1615,9 +2072,22 @@ void LibretroHost::emuThreadLoop() {
                 m_stats.p99RunMs = p99RunMs;
                 m_stats.frames = m_frameCount.load(std::memory_order_relaxed);
                 m_stats.audioUnderruns = m_audioUnderruns.load(std::memory_order_relaxed);
-                m_stats.pinnedA73 = pinned;
+                m_stats.pinnedA73 = pinnedA73;
+                m_stats.pinnedEcoLittle = pinnedEcoLittle;
+                m_stats.ecoPromotedToBig = ecoPromotedToBig;
+                m_stats.pinnedNdsCore4 = pinnedNdsCore4;
+                m_stats.ndsRasterThreadsPinned = ndsRasterPinned;
                 m_stats.uclampApplied = clamped;
                 m_stats.rewindThrottled = m_rewindAutoThrottled;
+                m_stats.vblankSynced = m_vblankLiveActive.load(std::memory_order_relaxed);
+                m_stats.measuredVblankHz = m_measuredVblankHz.load(std::memory_order_relaxed);
+                m_stats.runAheadActive = wantRunAhead && !m_runAheadAutoBypassed;
+                m_stats.runAheadAutoBypassed = m_runAheadAutoBypassed;
+                m_stats.avgSerializeMs = avgSerMs;
+                m_stats.dp1PresentedFrames = dp1Pres;
+                m_stats.dp1SkippedFrames = dp1Skip;
+                m_stats.dp1SkipPercent = dp1SkipPct;
+                m_stats.pixelFormat = curFmt;
                 m_stats.frameTimeSamplesMs = std::move(rollingVec);
             }
 
@@ -1630,8 +2100,10 @@ void LibretroHost::emuThreadLoop() {
             statFrames = 0;
             runSamples.clear();
             presentSamples.clear();
+            serSamples.clear();
         }
     }
+    restoreRunAheadStateUnlocked();
 }
 
 } // namespace duoretroid

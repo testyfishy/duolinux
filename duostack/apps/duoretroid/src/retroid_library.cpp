@@ -213,6 +213,7 @@ RetroidConfig RetroidLibrary::loadConfig() {
     cfg.uiHaptics = o.value(QStringLiteral("uiHaptics")).toBool(cfg.uiHaptics);
     cfg.menuSfx = o.value(QStringLiteral("menuSfx")).toBool(cfg.menuSfx);
     cfg.rewindEnabled = o.value(QStringLiteral("rewindEnabled")).toBool(cfg.rewindEnabled);
+    cfg.runAhead2D = o.value(QStringLiteral("runAhead2D")).toBool(cfg.runAhead2D);
     cfg.fastForwardRate = std::clamp(o.value(QStringLiteral("fastForwardRate")).toInt(cfg.fastForwardRate), 2, 4);
     cfg.audioVolume = std::clamp(o.value(QStringLiteral("audioVolume")).toInt(cfg.audioVolume), 0, 100);
     cfg.retroAchievementsEnabled = o.value(QStringLiteral("retroAchievementsEnabled")).toBool(false);
@@ -255,6 +256,7 @@ bool RetroidLibrary::saveConfig(const RetroidConfig &cfg) {
     o.insert(QStringLiteral("uiHaptics"), cfg.uiHaptics);
     o.insert(QStringLiteral("menuSfx"), cfg.menuSfx);
     o.insert(QStringLiteral("rewindEnabled"), cfg.rewindEnabled);
+    o.insert(QStringLiteral("runAhead2D"), cfg.runAhead2D);
     o.insert(QStringLiteral("fastForwardRate"), cfg.fastForwardRate);
     o.insert(QStringLiteral("audioVolume"), cfg.audioVolume);
     o.insert(QStringLiteral("retroAchievementsEnabled"), cfg.retroAchievementsEnabled);

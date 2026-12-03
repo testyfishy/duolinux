@@ -154,6 +154,7 @@ public:
 
     void launchRom(const RomEntry &rom, const QString &explicitCoreOverride = {});
     void stopActiveGame();
+    void setRunAheadOverride(bool enabled);
     HostFrameStats liveHostStats() const { return m_host ? m_host->latestStats() : HostFrameStats{}; }
     bool isGamemodeActive() const { return m_gamemodeActive; }
 
@@ -242,6 +243,7 @@ private:
     QComboBox *m_perfModeCombo = nullptr;
     QCheckBox *m_showGraphCheck = nullptr;
     QCheckBox *m_showMetricsCheck = nullptr;
+    QCheckBox *m_runAheadCheck = nullptr;
     QCheckBox *m_autoDimCheck = nullptr;
     QCheckBox *m_rewindCheck = nullptr;
     QCheckBox *m_hapticsCheck = nullptr;
@@ -273,11 +275,13 @@ private:
 
     // Mode 1: Full-Bleed Nintendo DS Bottom Screen + Narrow Toolbar + Perf Drawer + Slide-Over Quick Menu
     QWidget *m_dsContainer = nullptr;
+    QVBoxLayout *m_dsLayout = nullptr;
     QWidget *m_dsToolbar = nullptr;
     QLabel *m_dsToolbarStatsLbl = nullptr;
     QPushButton *m_dsPerfToggleBtn = nullptr;
     QPushButton *m_dsMenuBtn = nullptr;
     RetroGlCanvas *m_dsBottomCanvas = nullptr;
+    RetroGlCanvas *ensureDsBottomCanvas();
     QFrame *m_dsPerfDrawer = nullptr;
     FrameTimeGraphWidget *m_dsFrameTimeGraph = nullptr;
     QLabel *m_dsDrawerMetricsLbl = nullptr;

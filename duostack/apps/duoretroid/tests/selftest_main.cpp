@@ -92,6 +92,8 @@ public:
                 return fail(QStringLiteral("Default RetroidConfig::performanceMode must be Auto"));
             if (!defCfg.showFrameTimeGraph || !defCfg.showHardwareMetrics)
                 return fail(QStringLiteral("Default telemetry graph/metrics toggles must be ON"));
+            if (!defCfg.runAhead2D)
+                return fail(QStringLiteral("Default RetroidConfig::runAhead2D must be ON"));
         }
         if (!mockHttpUrl.isEmpty()) {
             RetroidConfig cfg = lib.config();
@@ -201,8 +203,16 @@ public:
         if (!deck.m_aboutBtn || !deck.m_aboutBtn->isVisible())
             return fail(QStringLiteral("Settings About DuoRetroid button missing or hidden"));
         if (!deck.m_perfModeCombo || deck.m_perfModeCombo->count() != 3 ||
-            !deck.m_showGraphCheck || !deck.m_showMetricsCheck || !deck.m_autoDimCheck)
-            return fail(QStringLiteral("Settings missing Performance Mode or telemetry toggles"));
+            !deck.m_showGraphCheck || !deck.m_showMetricsCheck || !deck.m_autoDimCheck || !deck.m_runAheadCheck)
+            return fail(QStringLiteral("Settings missing Performance Mode, Run-Ahead, or telemetry toggles"));
+        if (!deck.m_runAheadCheck->isChecked())
+            return fail(QStringLiteral("Settings Run-Ahead (1 Frame, 2D) must default ON"));
+        const QPoint raBr = deck.m_runAheadCheck->mapTo(&deck, QPoint(deck.m_runAheadCheck->width(), deck.m_runAheadCheck->height()));
+        const QPoint hapBr = deck.m_hapticsCheck->mapTo(&deck, QPoint(deck.m_hapticsCheck->width(), deck.m_hapticsCheck->height()));
+        if (raBr.x() > deck.width() || raBr.y() > deck.height() || hapBr.x() > deck.width() || hapBr.y() > deck.height())
+            return fail(QStringLiteral("Settings checkboxes clipped 800x520 (ra=%1,%2 hap=%3,%4 deck=%5x%6)")
+                            .arg(raBr.x()).arg(raBr.y()).arg(hapBr.x()).arg(hapBr.y())
+                            .arg(deck.width()).arg(deck.height()));
         if (deck.m_autoDimCheck->isChecked())
             return fail(QStringLiteral("Settings Auto-Sleep Screen must default OFF"));
         if (!deck.m_showGraphCheck->isChecked() || !deck.m_showMetricsCheck->isChecked())
@@ -266,6 +276,10 @@ public:
             for (const QString &s : light) {
                 if (shouldActivateGamemode(PerformanceMode::Auto, s))
                     return fail(QStringLiteral("Auto PerformanceMode must skip gamemode on lightweight %1").arg(s));
+                if (shouldActivateGamemode(PerformanceMode::EcoLittle, s))
+                    return fail(QStringLiteral("EcoLittle PerformanceMode must skip gamemode on %1").arg(s));
+                if (!isLightweight2DSystem(s))
+                    return fail(QStringLiteral("isLightweight2DSystem must be true for %1").arg(s));
                 if (!shouldActivateGamemode(PerformanceMode::Always, s))
                     return fail(QStringLiteral("Always PerformanceMode should activate gamemode on %1").arg(s));
                 if (shouldActivateGamemode(PerformanceMode::Balanced, s))
@@ -434,6 +448,62 @@ public:
                 std::printf("PASS: Zero-copy RGB565 native upload & glTexSubImage2D texture reuse verified (realloc=%llu, uploads=%llu)\n",
                             static_cast<unsigned long long>(cv->texReallocCount()),
                             static_cast<unsigned long long>(cv->texUploadCount()));
+
+                // 5B. Verify ARMv8 CRC32 Dirty-Screen Zero-Upload Gating on RetroGlCanvas
+                {
+                    auto *bcv = deck.ensureDsBottomCanvas();
+                    bcv->setSlice(CanvasSlice::BottomHalf);
+                    bcv->setDirtyScreenGatingEnabled(true);
+                    bcv->resetDirtyStats();
+                    auto mkDs565 = [](uint64_t seq, uint16_t topFill, uint16_t botFill) {
+                        auto p = std::make_shared<FramePacket>();
+                        p->width = 256;
+                        p->height = 384;
+                        p->pitchBytes = 256 * 2;
+                        p->aspect = 256.0f / 384.0f;
+                        p->format = FramePixelFormat::Rgb565;
+                        p->dualScreen = true;
+                        p->sequence = seq;
+                        p->pixels.resize(256u * 384u * 2u);
+                        auto *u16 = reinterpret_cast<uint16_t *>(p->pixels.data());
+                        std::fill(u16, u16 + 256u * 192u, topFill);
+                        std::fill(u16 + 256u * 192u, u16 + 256u * 384u, botFill);
+                        return p;
+                    };
+                    auto f1 = mkDs565(10, 0x001Fu, 0x1234u);
+                    const uint64_t h1 = RetroGlCanvas::computeSliceHash64(
+                        f1->pixels.data() + 256u * 192u * 2u, 256, 192, 2, 256 * 2);
+                    const uint64_t h2 = RetroGlCanvas::computeSliceHash64(
+                        f1->pixels.data() + 256u * 192u * 2u, 256, 192, 2, 256 * 2);
+                    auto fDiff = mkDs565(11, 0x001Fu, 0x1234u);
+                    fDiff->pixels[256u * 192u * 2u + 100u] ^= 0x01u;
+                    const uint64_t h3 = RetroGlCanvas::computeSliceHash64(
+                        fDiff->pixels.data() + 256u * 192u * 2u, 256, 192, 2, 256 * 2);
+                    if (h1 != h2 || h1 == h3)
+                        return fail(QStringLiteral("CRC32 slice hash determinism/sensitivity failed"));
+
+                    // First 2 frames always force-upload; next 3 identical bottom frames (even with changing top!) MUST skip!
+                    bcv->presentFrame(mkDs565(20, 0x1111u, 0x5555u));
+                    bcv->presentFrame(mkDs565(21, 0x2222u, 0x5555u));
+                    bcv->presentFrame(mkDs565(22, 0x3333u, 0x5555u));
+                    bcv->presentFrame(mkDs565(23, 0x4444u, 0x5555u));
+                    bcv->presentFrame(mkDs565(24, 0x5555u, 0x5555u));
+                    if (bcv->presentedFrames() != 2 || bcv->skippedFrames() != 3)
+                        return fail(QStringLiteral("DP-1 Dirty-Screen gating expected pres=2 skip=3, got pres=%1 skip=%2")
+                                        .arg(bcv->presentedFrames()).arg(bcv->skippedFrames()));
+                    // Changing 1 pixel in bottom slice MUST present immediately
+                    bcv->presentFrame(fDiff);
+                    if (bcv->presentedFrames() != 3 || bcv->skippedFrames() != 3)
+                        return fail(QStringLiteral("DP-1 Dirty-Screen gating failed to present on 1-pixel diff"));
+                    // forceNextUpload(1) MUST bypass skip on identical frame
+                    bcv->forceNextUpload(1);
+                    bcv->presentFrame(fDiff);
+                    if (bcv->presentedFrames() != 4)
+                        return fail(QStringLiteral("DP-1 Dirty-Screen gating forceNextUpload(1) did not force present"));
+                    bcv->clearFrame();
+                    std::printf("PASS: ARMv8 CRC32 Dirty-Screen Zero-Upload Gating verified (hw_crc32=%d, pres=4, skip=3)\n",
+                                RetroGlCanvas::usingHardwareCrc32() ? 1 : 0);
+                }
             }
 
             const auto gbaList = lib.romsForSystem(QStringLiteral("gba"));
@@ -462,6 +532,12 @@ public:
                                 .arg(gbaStats.avgFrameMs)
                                 .arg(gbaStats.p99FrameMs));
             }
+            if (!gbaStats.runAheadActive)
+                return fail(QStringLiteral("1-Frame Predictive Run-Ahead did not activate on 2D GBA mock core"));
+            if (!gbaStats.pinnedEcoLittle)
+                return fail(QStringLiteral("Eco-60 LITTLE (0-3) cluster pinning did not activate on 2D GBA core"));
+            std::printf("PASS: 2D GBA Eco-60 LITTLE pinning & 1-Frame Predictive Run-Ahead verified (ser=%.3fms, vb=%d)\n",
+                        gbaStats.avgSerializeMs, gbaStats.vblankSynced ? 1 : 0);
 
             // Save State Slot 0 + verify thumbnail & state file created
             if (!deck.m_host->saveState(0))
@@ -542,11 +618,18 @@ public:
                 return fail(QStringLiteral("Native NDS dual-screen split did not activate on DSI-1 + DP-1"));
 
             // Verify zero-copy half-height slice texture uploads (256x192 instead of full 256x384!)
-            pumpEvents(100);
+            // AND verify DP-1 Dirty-Screen Zero-Upload Gating skipped redundant static bottom frames!
+            pumpEvents(180);
             if (stage.gameCanvas()->texHeight() != 192 || deck.m_dsBottomCanvas->texHeight() != 192) {
                 return fail(QStringLiteral("NDS dual-screen slice upload expected half-height 192, got top=%1 bottom=%2")
                                 .arg(stage.gameCanvas()->texHeight())
                                 .arg(deck.m_dsBottomCanvas->texHeight()));
+            }
+            const uint64_t dsSkipBeforeTouch = deck.m_dsBottomCanvas->skippedFrames();
+            const uint64_t dsPresBeforeTouch = deck.m_dsBottomCanvas->presentedFrames();
+            if (dsSkipBeforeTouch < 2) {
+                return fail(QStringLiteral("NDS DP-1 Dirty-Screen gating expected skipped frames on static bottom slice (pres=%1 skip=%2)")
+                                .arg(dsPresBeforeTouch).arg(dsSkipBeforeTouch));
             }
 
             // Send stylus touch on DP-1 bottom canvas -> verify core receives pointer & updates framebuffer
@@ -554,6 +637,13 @@ public:
             pumpEvents(120);
             deck.m_host->setPointerState(false, 0, 0);
             pumpEvents(80);
+            if (deck.m_dsBottomCanvas->presentedFrames() <= dsPresBeforeTouch) {
+                return fail(QStringLiteral("NDS DP-1 canvas did not present after stylus touch changed bottom framebuffer"));
+            }
+            std::printf("PASS: Live NDS DP-1 Dirty-Screen Gating verified (skip=%.1f%%, pres=%llu, skip=%llu)\n",
+                        deck.m_dsBottomCanvas->skipPercent(),
+                        static_cast<unsigned long long>(deck.m_dsBottomCanvas->presentedFrames()),
+                        static_cast<unsigned long long>(deck.m_dsBottomCanvas->skippedFrames()));
             if (!shotDir.isEmpty()) {
                 stage.grab().save(shotDir + QStringLiteral("/duoretroid_ds_top.png"));
                 deck.grab().save(shotDir + QStringLiteral("/duoretroid_ds_bottom.png"));

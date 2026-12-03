@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -27,7 +28,11 @@ struct HostFrameStats {
     double fps = 0.0;
     double avgFps = 0.0;
     double avgFrameMs = 0.0;
+    double p50FrameMs = 0.0;
+    double p95FrameMs = 0.0;
     double p99FrameMs = 0.0;
+    double low1Fps = 0.0;
+    double jitterSdMs = 0.0;
     double coreExecMs = 0.0;
     double presentMs = 0.0;
     double avgRunMs = 0.0;
@@ -36,8 +41,21 @@ struct HostFrameStats {
     uint64_t frames = 0;
     uint32_t audioUnderruns = 0;
     bool pinnedA73 = false;
+    bool pinnedEcoLittle = false;
+    bool ecoPromotedToBig = false;
+    bool pinnedNdsCore4 = false;
+    int ndsRasterThreadsPinned = 0;
     bool uclampApplied = false;
     bool rewindThrottled = false;
+    bool vblankSynced = false;
+    double measuredVblankHz = 0.0;
+    bool runAheadActive = false;
+    bool runAheadAutoBypassed = false;
+    double avgSerializeMs = 0.0;
+    uint64_t dp1PresentedFrames = 0;
+    uint64_t dp1SkippedFrames = 0;
+    double dp1SkipPercent = 0.0;
+    FramePixelFormat pixelFormat = FramePixelFormat::Rgba8888;
     QVector<double> frameTimeSamplesMs; // Rolling up to 200 real frame-to-frame ms samples
 };
 
@@ -69,6 +87,12 @@ public:
     void setFastForward(bool enabled, int multiplier = 3);
     void setRewinding(bool enabled);
     void setRewindEnabled(bool enabled) { m_rewindEnabled.store(enabled, std::memory_order_relaxed); }
+    void setRunAheadEnabled(bool enabled) { m_runAheadEnabled.store(enabled, std::memory_order_release); }
+    bool isRunAheadEnabled() const { return m_runAheadEnabled.load(std::memory_order_acquire); }
+    void setVBlankSyncEnabled(bool enabled) { m_vblankSyncEnabled.store(enabled, std::memory_order_release); }
+    void setPerformanceMode(PerformanceMode mode) { m_perfMode = mode; }
+    void notifyVBlank(int64_t monotonicNs, uint64_t paintedSeq);
+    void updateDp1Counters(uint64_t presented, uint64_t skipped);
     void setAudioVolume(int percent); // 0..100
     void setMuteAudio(bool mute) { m_muteAudio.store(mute, std::memory_order_relaxed); }
     void resetGame();
@@ -145,6 +169,8 @@ private:
     void pushAudioFrames(const int16_t *stereoFrames, size_t frames);
     void emuThreadLoop();
     bool runOnEmuThreadSync(std::function<bool()> fn);
+    void restoreRunAheadStateUnlocked();
+    int pinNewMelondsWorkerThreads();
     void loadSaveRam();
     void flushSaveRamUnlocked();
     void startAudioThread(double sampleRate);
@@ -153,6 +179,7 @@ private:
 
     RomEntry m_activeRom;
     SystemSpec m_activeSys;
+    PerformanceMode m_perfMode = PerformanceMode::Auto;
     QString m_coreName;
     QByteArray m_biosDirUtf8;
     QByteArray m_saveDirUtf8;
@@ -164,6 +191,8 @@ private:
     std::atomic<bool> m_gameLoaded{false};
     std::atomic<bool> m_paused{false};
     bool m_dualScreen = false;
+    bool m_isMelonDs = false;
+    bool m_ecoLittleMode = false;
     bool m_requestedHwRender = false;
     std::atomic<bool> m_fastForward{false};
     std::atomic<int> m_fastForwardRate{3};
@@ -171,6 +200,39 @@ private:
     std::atomic<bool> m_rewindEnabled{true};
     bool m_rewindAutoThrottled = false;
     int m_rewindStride = 15;
+
+    // 1-Frame Predictive Run-Ahead state (fast 2D cores, zero per-frame heap alloc!)
+    std::atomic<bool> m_runAheadEnabled{true};
+    bool m_runAheadEligible = false;
+    bool m_runAheadAutoBypassed = false;
+    bool m_runAheadDirty = false;
+    bool m_suppressVideo = false;
+    bool m_suppressAudio = false;
+    std::vector<uint8_t> m_runAheadBuf;
+
+    // 1:1 Hardware-Locked DSI-1 Wayland VBlank Sync + measured panel cadence
+    std::atomic<bool> m_vblankSyncEnabled{true};
+    std::mutex m_vblankMtx;
+    std::condition_variable m_vblankCv;
+    std::atomic<uint64_t> m_vblankSeq{0};
+    std::atomic<uint64_t> m_lastPaintedSeq{0};
+    std::atomic<int64_t> m_lastVblankNs{0};
+    std::atomic<double> m_measuredVblankHz{59.812};
+    std::atomic<bool> m_vblankLiveActive{false};
+
+    // DP-1 Dirty-Screen Gating telemetry counters (updated lock-free from GUI canvas)
+    std::atomic<uint64_t> m_dp1Presented{0};
+    std::atomic<uint64_t> m_dp1Skipped{0};
+
+    // Thread affinity / cluster pinning discovery state
+    std::set<int> m_preCoreTids;
+    std::set<int> m_pinnedWorkerTids;
+    int m_mainUiTid = 0;
+    std::atomic<int> m_emuTid{0};
+    std::atomic<int> m_audioTid{0};
+
+    // Reusable FramePacket pool (eliminates 60/s 192 KB heap allocations)
+    std::array<std::shared_ptr<FramePacket>, 4> m_packetPool;
 
     enum retro_pixel_format m_pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
     double m_targetFps = 60.0;
