@@ -1,0 +1,52 @@
+name: Game / Emulator Compatibility Report
+description: Report compatibility, FPS, frame-pacing, thermal behavior, and settings for a game or emulator title on the Retroid Pocket Duo Lite.
+title: "[Compat]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share your hands-on game or emulator test results on the **Retroid Pocket Duo Lite (`SM6125`)**!
+        Please do not upload copyrighted ROMs, BIOS files, or commercial game assets.
+
+  - type: input
+    id: game_console_appid
+    attributes:
+      label: Game / Console & AppID
+      description: Title name along with Steam AppID (for DuoSteam) or Console/Platform (for DuoRetroid).
+      placeholder: "e.g., Slay the Spire (Steam AppID 646570) or Mario Kart DS (NDS)"
+    validations:
+      required: true
+
+  - type: input
+    id: runtime_emulator
+    attributes:
+      label: Runtime / Emulator Used
+      description: Which DuoSteam runtime or DuoRetroid emulator/core was used?
+      placeholder: "e.g., DuoSteam (Wine 11.16 Hangover + DXVK / Native ARM64 JVM / Godot 3 / NW.js) or DuoRetroid (Flycast / PPSSPP / Azahar / melonDS DS / Snes9x / mGBA / Gambatte)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: fps_jitter_thermal
+    attributes:
+      label: Observed FPS / Jitter / Thermal Notes
+      description: Share observed average FPS, stutter/jitter behavior, crashes/glitches, fan profile, and temperatures.
+      placeholder: |
+        - Average FPS / 1% low:
+        - Stutters, visual glitches, or audio issues:
+        - Fan profile (Quiet / Balanced / Max Override) & approximate temps:
+    validations:
+      required: true
+
+  - type: textarea
+    id: settings_used
+    attributes:
+      label: Settings Used
+      description: Resolution scale, renderer (Vulkan / GLES / DXVK / WineD3D), Wayland/XWayland, FPS cap, shaders, or custom launch flags.
+      placeholder: |
+        - Renderer / Scale:
+        - FPS Cap / Run-Ahead / Shaders:
+        - Custom env vars or launch flags (if any):
+    validations:
+      required: true

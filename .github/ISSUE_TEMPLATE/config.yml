@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Private Security Vulnerability
+    url: https://github.com/testyfishy/duolinux/security/advisories/new
+    about: Privately disclose a security vulnerability directly to the maintainer via GitHub Private Vulnerability Reporting (do not open a public issue).

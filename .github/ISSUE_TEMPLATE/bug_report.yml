@@ -1,0 +1,83 @@
+name: Bug Report
+description: Report a bug, crash, UI glitch, or OS/hardware issue in DuoLinux or a DuoStack app.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **DuoLinux**! Please fill out all required fields below so the issue can be reproduced and triaged.
+        If this is a **security vulnerability**, do **not** open a public issue — use [Private Vulnerability Reporting](https://github.com/testyfishy/duolinux/security/advisories/new) instead.
+
+  - type: dropdown
+    id: build_version
+    attributes:
+      label: DuoLinux Build / Release Version
+      description: Which DuoLinux image or branch are you running?
+      options:
+        - v0.1.0
+        - duostack-v0.1.1-alpha
+        - main
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / App
+      description: Select the app or subsystem where the bug occurs.
+      options:
+        - DuoSteam
+        - DuoRetroid
+        - DuoTube
+        - DuoFin
+        - DuoSpot
+        - DuoBooks
+        - DuoRead
+        - DuoManga
+        - DuoLite Control
+        - Kernel / OS / Thermal
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Clear Description
+      description: Describe the bug clearly and concisely.
+      placeholder: What went wrong?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps to reproduce the behavior on the Retroid Pocket Duo Lite.
+      placeholder: |
+        1. Open '...'
+        2. Tap / press '...'
+        3. Observe error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+      placeholder: |
+        **Expected:** ...
+        **Actual:** ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots (optional)
+      description: Paste relevant journalctl / app logs, crash output, or attach screenshots.
+      placeholder: Paste logs or drag-and-drop screenshots here...
+    validations:
+      required: false

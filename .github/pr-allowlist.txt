@@ -1,0 +1,13 @@
+# DuoLinux Pull Request Allowlist
+#
+# This repository does not accept unsolicited Pull Requests.
+# Only the repository owner and GitHub usernames explicitly listed below are
+# permitted to keep Pull Requests open; PRs from all other accounts are
+# automatically commented on and closed by .github/workflows/pr-gatekeeper.yml.
+#
+# How to approve a future contributor:
+#   1. Add their GitHub username on its own line below (case-insensitive).
+#   2. Commit directly to the default branch (main).
+#   3. Lines starting with '#' and blank lines are ignored.
+
+testyfishy

@@ -1,0 +1,85 @@
+name: PR Gatekeeper (Maintainer & Allowlist Only)
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check-pr-author:
+    name: Enforce PR Allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR author against default-branch allowlist
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const pull_number = pr.number;
+            const author = (pr.user?.login || '').trim().toLowerCase();
+            const defaultBranch = context.payload.repository?.default_branch || 'main';
+
+            // Always allow the repository owner, plus entries from .github/pr-allowlist.txt
+            // read strictly from the repository's default branch (never from the untrusted PR head).
+            const allowlist = new Set([owner.toLowerCase()]);
+
+            try {
+              const { data } = await github.rest.repos.getContent({
+                owner,
+                repo,
+                path: '.github/pr-allowlist.txt',
+                ref: defaultBranch,
+              });
+
+              if (!Array.isArray(data) && data.type === 'file' && data.content) {
+                const text = Buffer.from(data.content, 'base64').toString('utf8');
+                for (const rawLine of text.split(/\r?\n/)) {
+                  const line = rawLine.trim();
+                  if (!line || line.startsWith('#')) continue;
+                  allowlist.add(line.toLowerCase());
+                }
+              }
+            } catch (err) {
+              if (err.status === 404) {
+                core.warning(
+                  `.github/pr-allowlist.txt not found on '${defaultBranch}'; falling back to repository owner (${owner.toLowerCase()}).`
+                );
+              } else {
+                throw err;
+              }
+            }
+
+            if (allowlist.has(author)) {
+              core.info(`Approved PR author: ${author}`);
+              return;
+            }
+
+            core.info(`Unapproved PR author '${author}'; posting policy notice and closing PR #${pull_number}.`);
+
+            const body = [
+              `Thank you for your interest in **DuoLinux**!`,
+              ``,
+              `This repository is actively maintained by the author and **does not accept unsolicited Pull Requests**. Only the repository owner and explicitly allowlisted contributors in [\`.github/pr-allowlist.txt\`](https://github.com/${owner}/${repo}/blob/${defaultBranch}/.github/pr-allowlist.txt) can open Pull Requests, so this PR has been automatically closed.`,
+              ``,
+              `- **Forking & cloning are very welcome!** Feel free to fork or clone the repository for your own builds and customizations.`,
+              `- **Found a bug, have a feature idea, or want to share hardware/game compatibility notes?** Please open a structured Issue here: https://github.com/testyfishy/duolinux/issues/new/choose`,
+              `- **Security report?** Please use GitHub Private Vulnerability Reporting rather than a public Issue or PR (see [\`SECURITY.md\`](https://github.com/${owner}/${repo}/blob/${defaultBranch}/SECURITY.md)).`,
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pull_number,
+              body,
+            });
+
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number,
+              state: 'closed',
+            });

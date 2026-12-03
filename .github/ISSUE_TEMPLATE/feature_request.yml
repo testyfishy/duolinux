@@ -1,0 +1,51 @@
+name: Feature Request / Idea
+description: Suggest a new feature, workflow enhancement, or quality-of-life improvement for DuoLinux.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea for **DuoLinux** or a **DuoStack** app? Share the use case and desired behavior below.
+        Note: This repository does not accept unsolicited Pull Requests — please discuss ideas here via Issues.
+
+  - type: dropdown
+    id: target_subsystem
+    attributes:
+      label: Target App / Subsystem
+      description: Which app or part of DuoLinux does this request apply to?
+      options:
+        - DuoSteam
+        - DuoRetroid
+        - DuoTube
+        - DuoFin
+        - DuoSpot
+        - DuoBooks
+        - DuoRead
+        - DuoManga
+        - DuoSetup
+        - DuoLite Control
+        - Kernel / OS / Thermal
+        - Plasma Desktop / Input / OSK
+        - Build / Installer / Tooling
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem_use_case
+    attributes:
+      label: Problem or Use Case
+      description: What problem does this solve, or what handheld workflow would it improve?
+      placeholder: Describe the friction or scenario you ran into...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_behavior
+    attributes:
+      label: Proposed Behavior
+      description: How should this feature work across the top (`DSI-1`) and/or bottom (`DP-1`) screens?
+      placeholder: Describe the ideal behavior, UI interaction, or configuration option...
+    validations:
+      required: true
