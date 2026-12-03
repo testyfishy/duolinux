@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # SM6125-optimized standalone PPSSPP launcher for Retroid Pocket Duo Lite.
 # - Verified Turnip Vulkan 1.3 + Freedreno GL env vars (Mesa 25.0.7 / /opt/mesa-a610 / bundled Mesa 26)
-# - Cortex-A73 BIG-core pinning (CPUs 4-7) + uclamp_min=640 scheduler boost
+# - Track 3 Novel Architectures (all individually overridable via env):
+#     * DUO_PPSSPP_ASYM_FBO=1          Per-FBO asymmetric scaling (2x primary geometry/UI, 1x post-FX/bloom/shadow)
+#     * DUO_PPSSPP_THREAD_PARTITION=1  Big A73 (4-7) for Emu/Vulkan/Main, LITTLE A53 (0-3) for IO/SAS/Audio
+#     * DUO_PPSSPP_REFRESH_HZ=59.812   Exact DSI-1 panel-clock lock (eliminates 59.940 vs 59.812 Hz beat hitch)
+#     * DUO_PPSSPP_PREROTATE=1         Wayland Vulkan pre-rotated direct scanout onto DRM plane-0
+# - Cortex-A73 BIG-core initial pinning (CPUs 4-7) + uclamp_min=640 scheduler boost
 # - RAII duo-gamemode-ctl on/off (skipped when DUORETROID_GAMEMODE_OWNED=1 to keep refcounts balanced)
 # - Preserves caller-provided MANGOHUD* telemetry env vars verbatim
 set -euo pipefail
@@ -14,6 +19,15 @@ export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mesa_shader_cache}"
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+
+# DuoLinux Track 3 PPSSPP architectures
+export DUO_PPSSPP_ASYM_FBO="${DUO_PPSSPP_ASYM_FBO:-1}"
+export DUO_PPSSPP_THREAD_PARTITION="${DUO_PPSSPP_THREAD_PARTITION:-1}"
+export DUO_PPSSPP_BIG_CPUS="${DUO_PPSSPP_BIG_CPUS:-4-7}"
+export DUO_PPSSPP_LITTLE_CPUS="${DUO_PPSSPP_LITTLE_CPUS:-0-3}"
+export DUO_PPSSPP_REFRESH_HZ="${DUO_PPSSPP_REFRESH_HZ:-59.812}"
+export DUO_PPSSPP_PREROTATE="${DUO_PPSSPP_PREROTATE:-1}"
+export DUO_PPSSPP_NIGHTLIGHT_INHIBIT="${DUO_PPSSPP_NIGHTLIGHT_INHIBIT:-1}"
 
 mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
 

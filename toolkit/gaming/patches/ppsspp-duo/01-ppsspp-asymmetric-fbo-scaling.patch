@@ -1,0 +1,109 @@
+diff --git a/GPU/Common/FramebufferManagerCommon.cpp b/GPU/Common/FramebufferManagerCommon.cpp
+index 18bc85c..f510b94 100644
+--- a/GPU/Common/FramebufferManagerCommon.cpp
++++ b/GPU/Common/FramebufferManagerCommon.cpp
+@@ -506,8 +506,14 @@ VirtualFramebuffer *FramebufferManagerCommon::DoSetRenderFrameBuffer(Framebuffer
+ 		}
+ 
+ 		if (!resized && renderScaleFactor_ != 1 && vfb->renderScaleFactor == 1) {
+-			// Might be time to change this framebuffer - have we used depth?
+-			if ((vfb->usageFlags & FB_USAGE_COLOR_MIXED_DEPTH) && !PSP_CoreParameter().compat.flags().ForceLowerResolutionForEffectsOn) {
++			// Might be time to change this framebuffer - have we used depth or become a primary display FBO?
++			const bool isPrimaryDisplay =
++				(vfb->fb_address == displayFramebufPtr_ || vfb->fb_address == prevDisplayFramebufPtr_ ||
++				 (vfb->usageFlags & FB_USAGE_DISPLAYED_FRAMEBUFFER) != 0);
++			const bool promoteForDepth =
++				(vfb->usageFlags & FB_USAGE_COLOR_MIXED_DEPTH) &&
++				!PSP_CoreParameter().compat.flags().ForceLowerResolutionForEffectsOn;
++			if ((promoteForDepth || isPrimaryDisplay) && !DuoShouldClampFboTo1x(vfb)) {
+ 				ResizeFramebufFBO(vfb, vfb->width, vfb->height, true);
+ 				_assert_(vfb->renderScaleFactor != 1);
+ 			}
+@@ -1807,6 +1813,43 @@ void FramebufferManagerCommon::DecimateFBOs() {
+ }
+ 
+ // Requires width/height to be set already.
++static bool DuoAsymFboEnabled() {
++	static int cached = -1;
++	if (cached < 0) {
++		const char *env = getenv("DUO_PPSSPP_ASYM_FBO");
++		cached = (env && env[0] == '1') ? 1 : 0;
++	}
++	return cached == 1;
++}
++
++bool FramebufferManagerCommon::DuoShouldClampFboTo1x(const VirtualFramebuffer *vfb) const {
++	if (!DuoAsymFboEnabled() || renderScaleFactor_ <= 1.0f || !vfb) {
++		return false;
++	}
++	const int bw = vfb->bufferWidth > 0 ? vfb->bufferWidth : vfb->width;
++	const int bh = vfb->bufferHeight > 0 ? vfb->bufferHeight : vfb->height;
++	// Any offscreen FBO smaller than full PSP screen (480x272) or wider than 800
++	// (bloom pyramids, shadow maps, blur passes, environment maps, mip buffers) -> 1x native.
++	if (bw < 480 || bh < 272 || bw > 800) {
++		return true;
++	}
++	// Full-frame (>=480x272) buffers: keep primary display & main depth-backed geometry/UI at full scale (2x+).
++	if (vfb->fb_address == displayFramebufPtr_ ||
++	    vfb->fb_address == prevDisplayFramebufPtr_ ||
++	    (displayFramebuf_ && vfb->fb_address == displayFramebuf_->fb_address) ||
++	    (vfb->usageFlags & FB_USAGE_DISPLAYED_FRAMEBUFFER) != 0 ||
++	    (vfb->usageFlags & FB_USAGE_COLOR_MIXED_DEPTH) != 0 ||
++	    vfb->last_frame_displayed != 0) {
++		return false;
++	}
++	// Standard PSP VRAM primary front/back display addresses (double-buffered 512x272 @ 16/32bpp).
++	if (vfb->fb_address == 0x04000000 || vfb->fb_address == 0x04044000 || vfb->fb_address == 0x04088000) {
++		return false;
++	}
++	// Secondary full-frame offscreen post-FX / bloom / motion-blur / copy target -> clamp to 1x.
++	return true;
++}
++
+ void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w, int h, bool force, bool skipCopy) {
+ 	_dbg_assert_(w > 0);
+ 	_dbg_assert_(h > 0);
+@@ -1848,6 +1891,11 @@ void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w,
+ 		force1x = true;
+ 	}
+ 
++	const bool duoClamped1x = DuoShouldClampFboTo1x(vfb);
++	if (duoClamped1x) {
++		force1x = true;
++	}
++
+ 	if (force1x && g_Config.iInternalResolution != 1) {
+ 		vfb->renderScaleFactor = 1;
+ 		vfb->renderWidth = vfb->bufferWidth;
+@@ -1857,6 +1905,19 @@ void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w,
+ 		vfb->renderWidth = (u16)(vfb->bufferWidth * renderScaleFactor_);
+ 		vfb->renderHeight = (u16)(vfb->bufferHeight * renderScaleFactor_);
+ 	}
++	if (DuoAsymFboEnabled()) {
++		static int logEnv = -1;
++		if (logEnv < 0) {
++			const char *e = getenv("DUO_PPSSPP_ASYM_FBO_LOG");
++			logEnv = (e && e[0] == '1') ? 1 : 0;
++		}
++		if (logEnv == 1) {
++			fprintf(stderr, "[DUO_ASYM_FBO] addr=%08x z=%08x buf=%dx%d -> render=%dx%d (scale=%dx, %s)\n",
++				vfb->fb_address, vfb->z_address, (int)vfb->bufferWidth, (int)vfb->bufferHeight,
++				(int)vfb->renderWidth, (int)vfb->renderHeight, (int)vfb->renderScaleFactor,
++				duoClamped1x ? "clamped-1x-postfx" : "primary-fullres");
++		}
++	}
+ 
+ 	bool creating = old.bufferWidth == 0;
+ 	if (creating) {
+diff --git a/GPU/Common/FramebufferManagerCommon.h b/GPU/Common/FramebufferManagerCommon.h
+index 883a51a..654d2f7 100644
+--- a/GPU/Common/FramebufferManagerCommon.h
++++ b/GPU/Common/FramebufferManagerCommon.h
+@@ -543,6 +543,7 @@ class FramebufferManagerCommon {
+ 	void BlitFramebufferDepth(VirtualFramebuffer *src, VirtualFramebuffer *dst, bool allowSizeMismatch = false);
+ 
+ 	void ResizeFramebufFBO(VirtualFramebuffer *vfb, int w, int h, bool force = false, bool skipCopy = false);
++	bool DuoShouldClampFboTo1x(const VirtualFramebuffer *vfb) const;
+ 
+ 	static bool ShouldDownloadFramebufferColor(const VirtualFramebuffer *vfb);
+ 	static bool ShouldDownloadFramebufferDepth(const VirtualFramebuffer *vfb);

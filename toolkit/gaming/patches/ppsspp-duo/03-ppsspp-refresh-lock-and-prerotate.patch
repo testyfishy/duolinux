@@ -1,0 +1,342 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 910f322..6c11779 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -249,6 +249,9 @@ if(UNIX AND NOT (APPLE OR ANDROID) AND VULKAN)
+ 	elseif(USE_WAYLAND_WSI)
+ 		include_directories(${WAYLAND_INCLUDE_DIR})
+ 		add_compile_definitions(VK_USE_PLATFORM_WAYLAND_KHR)
++		if(WAYLAND_CLIENT_LIBRARIES)
++			link_libraries(${WAYLAND_CLIENT_LIBRARIES})
++		endif()
+ 	endif()
+ 
+ 	if(USE_VULKAN_DISPLAY_KHR)
+diff --git a/Common/GPU/Vulkan/VulkanContext.cpp b/Common/GPU/Vulkan/VulkanContext.cpp
+index 9b38473..511b23a 100644
+--- a/Common/GPU/Vulkan/VulkanContext.cpp
++++ b/Common/GPU/Vulkan/VulkanContext.cpp
+@@ -7,6 +7,10 @@
+ 
+ #include "Common/System/System.h"
+ #include "Common/System/Display.h"
++#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
++#include <wayland-client.h>
++#include <dlfcn.h>
++#endif
+ #include "Common/Log.h"
+ #include "Common/GPU/Shader.h"
+ #include "Common/GPU/Vulkan/VulkanContext.h"
+@@ -391,7 +395,210 @@ void VulkanContext::DestroySwapchain() {
+ 	swapchainInited_ = false;
+ }
+ 
++#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
++static void *g_duoDbusLib = nullptr;
++static void *g_duoDbusConn = nullptr;
++
++static void DuoNightLightInhibit(bool enable) {
++	typedef void (*fn_err_init)(void *);
++	typedef void (*fn_err_free)(void *);
++	typedef void *(*fn_bus_get_priv)(int, void *);
++	typedef void *(*fn_msg_new)(const char *, const char *, const char *, const char *);
++	typedef void *(*fn_send_block)(void *, void *, int, void *);
++	typedef void (*fn_msg_unref)(void *);
++	typedef void (*fn_conn_close)(void *);
++	typedef void (*fn_conn_unref)(void *);
++
++	const char *env_nl = getenv("DUO_PPSSPP_NIGHTLIGHT_INHIBIT");
++	if (!enable) {
++		if (g_duoDbusConn && g_duoDbusLib) {
++			auto p_close = (fn_conn_close)dlsym(g_duoDbusLib, "dbus_connection_close");
++			auto p_unref = (fn_conn_unref)dlsym(g_duoDbusLib, "dbus_connection_unref");
++			if (p_close) p_close(g_duoDbusConn);
++			if (p_unref) p_unref(g_duoDbusConn);
++		}
++		g_duoDbusConn = nullptr;
++		return;
++	}
++	if (env_nl && env_nl[0] == '0')
++		return;
++	if (g_duoDbusConn)
++		return;
++	if (!g_duoDbusLib)
++		g_duoDbusLib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
++	if (!g_duoDbusLib)
++		return;
++
++	auto p_einit = (fn_err_init)dlsym(g_duoDbusLib, "dbus_error_init");
++	auto p_efree = (fn_err_free)dlsym(g_duoDbusLib, "dbus_error_free");
++	auto p_get   = (fn_bus_get_priv)dlsym(g_duoDbusLib, "dbus_bus_get_private");
++	auto p_mnew  = (fn_msg_new)dlsym(g_duoDbusLib, "dbus_message_new_method_call");
++	auto p_send  = (fn_send_block)dlsym(g_duoDbusLib, "dbus_connection_send_with_reply_and_block");
++	auto p_munrf = (fn_msg_unref)dlsym(g_duoDbusLib, "dbus_message_unref");
++	if (!p_einit || !p_efree || !p_get || !p_mnew || !p_send || !p_munrf)
++		return;
++
++	char err_buf[128];
++	memset(err_buf, 0, sizeof(err_buf));
++	p_einit(err_buf);
++	void *conn = p_get(0 /* DBUS_BUS_SESSION */, err_buf);
++	if (!conn) {
++		p_efree(err_buf);
++		return;
++	}
++	void *msg = p_mnew("org.kde.KWin", "/org/kde/KWin/NightLight", "org.kde.KWin.NightLight", "inhibit");
++	if (msg) {
++		void *rep = p_send(conn, msg, 1500, err_buf);
++		p_munrf(msg);
++		if (rep) p_munrf(rep);
++	}
++	p_efree(err_buf);
++	g_duoDbusConn = conn;
++}
++
++struct DuoOutputEntry {
++	struct wl_output *out = nullptr;
++	int transform = WL_OUTPUT_TRANSFORM_NORMAL;
++	int pixels = 0;
++};
++
++struct DuoWaylandProbe {
++	struct wl_compositor *compositor = nullptr;
++	std::vector<DuoOutputEntry *> outputs;
++};
++
++static void duo_out_geom(void *data, struct wl_output *, int32_t, int32_t, int32_t, int32_t,
++                         int32_t, const char *, const char *, int32_t transform) {
++	auto *e = (DuoOutputEntry *)data;
++	e->transform = transform;
++}
++static void duo_out_mode(void *data, struct wl_output *, uint32_t flags, int32_t w, int32_t h, int32_t) {
++	auto *e = (DuoOutputEntry *)data;
++	if ((flags & WL_OUTPUT_MODE_CURRENT) && w * h > e->pixels) {
++		e->pixels = w * h;
++	}
++}
++static void duo_out_done(void *, struct wl_output *) {}
++static void duo_out_scale(void *, struct wl_output *, int32_t) {}
++static const struct wl_output_listener duo_out_listener = {
++	duo_out_geom, duo_out_mode, duo_out_done, duo_out_scale
++};
++
++static void duo_reg_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
++	auto *p = (DuoWaylandProbe *)data;
++	if (strcmp(iface, wl_compositor_interface.name) == 0 && !p->compositor) {
++		p->compositor = (struct wl_compositor *)wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
++	} else if (strcmp(iface, wl_output_interface.name) == 0) {
++		struct wl_output *out = (struct wl_output *)wl_registry_bind(reg, name, &wl_output_interface, ver < 2 ? ver : 2);
++		if (out) {
++			auto *entry = new DuoOutputEntry{};
++			entry->out = out;
++			p->outputs.push_back(entry);
++			wl_output_add_listener(out, &duo_out_listener, entry);
++		}
++	}
++}
++static void duo_reg_remove(void *, struct wl_registry *, uint32_t) {}
++static const struct wl_registry_listener duo_reg_listener = { duo_reg_global, duo_reg_remove };
++
++static void duo_comp_reg_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
++	auto **comp = (struct wl_compositor **)data;
++	if (strcmp(iface, wl_compositor_interface.name) == 0 && !*comp) {
++		*comp = (struct wl_compositor *)wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
++	}
++}
++static void duo_comp_reg_remove(void *, struct wl_registry *, uint32_t) {}
++static const struct wl_registry_listener duo_comp_reg_listener = { duo_comp_reg_global, duo_comp_reg_remove };
++
++// Probe primary output transform on an isolated wl_display_connect(NULL) so SDL2's wl_display
++// never receives foreign wl_output objects in wl_surface.enter callbacks!
++static int DuoProbePrimaryOutputTransform() {
++	struct wl_display *probeDpy = wl_display_connect(nullptr);
++	if (!probeDpy)
++		return WL_OUTPUT_TRANSFORM_NORMAL;
++	DuoWaylandProbe probe{};
++	int bestTransform = WL_OUTPUT_TRANSFORM_NORMAL;
++	int bestPixels = 0;
++	struct wl_registry *reg = wl_display_get_registry(probeDpy);
++	if (reg) {
++		wl_registry_add_listener(reg, &duo_reg_listener, &probe);
++		wl_display_roundtrip(probeDpy);
++		wl_display_roundtrip(probeDpy);
++		for (auto *entry : probe.outputs) {
++			if (entry->pixels > bestPixels) {
++				bestPixels = entry->pixels;
++				bestTransform = entry->transform;
++			}
++			wl_output_destroy(entry->out);
++			delete entry;
++		}
++		if (probe.compositor)
++			wl_compositor_destroy(probe.compositor);
++		wl_registry_destroy(reg);
++	}
++	wl_display_disconnect(probeDpy);
++	return bestTransform;
++}
++
++// Returns WL_OUTPUT_TRANSFORM_90 / 270 if pre-rotation should be enabled, else WL_OUTPUT_TRANSFORM_NORMAL.
++static int DuoConfigureWaylandPreRotate(struct wl_display *dpy, struct wl_surface *surf, uint32_t logW, uint32_t logH) {
++	const char *env = getenv("DUO_PPSSPP_PREROTATE");
++	if (!env || env[0] == '0' || !dpy || !surf) {
++		return WL_OUTPUT_TRANSFORM_NORMAL;
++	}
++
++	int chosen = WL_OUTPUT_TRANSFORM_NORMAL;
++	if (strcmp(env, "90") == 0) {
++		chosen = WL_OUTPUT_TRANSFORM_90;
++	} else if (strcmp(env, "270") == 0) {
++		chosen = WL_OUTPUT_TRANSFORM_270;
++	} else {
++		int tr = DuoProbePrimaryOutputTransform();
++		if (tr == WL_OUTPUT_TRANSFORM_90 || tr == WL_OUTPUT_TRANSFORM_270)
++			chosen = tr;
++	}
++
++	if (chosen != WL_OUTPUT_TRANSFORM_NORMAL) {
++		wl_surface_set_buffer_transform(surf, chosen);
++		// Set opaque region using a private wl_event_queue binding ONLY wl_compositor (never wl_output).
++		struct wl_event_queue *queue = wl_display_create_queue(dpy);
++		if (queue) {
++			struct wl_display *dpyWrap = (struct wl_display *)wl_proxy_create_wrapper(dpy);
++			if (dpyWrap) {
++				wl_proxy_set_queue((struct wl_proxy *)dpyWrap, queue);
++				struct wl_compositor *comp = nullptr;
++				struct wl_registry *reg = wl_display_get_registry(dpyWrap);
++				if (reg) {
++					wl_registry_add_listener(reg, &duo_comp_reg_listener, &comp);
++					wl_display_roundtrip_queue(dpy, queue);
++					if (comp && logW > 0 && logH > 0) {
++						struct wl_region *opaque = wl_compositor_create_region(comp);
++						if (opaque) {
++							wl_region_add(opaque, 0, 0, (int32_t)logW, (int32_t)logH);
++							wl_surface_set_opaque_region(surf, opaque);
++							wl_region_destroy(opaque);
++						}
++					}
++					if (comp)
++						wl_compositor_destroy(comp);
++					wl_registry_destroy(reg);
++				}
++				wl_proxy_wrapper_destroy(dpyWrap);
++			}
++			wl_event_queue_destroy(queue);
++		}
++		DuoNightLightInhibit(true);
++	}
++	return chosen;
++}
++#endif
++
+ void VulkanContext::DestroySurface() {
++#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
++	if (winsys_ == WINDOWSYSTEM_WAYLAND) {
++		DuoNightLightInhibit(false);
++	}
++#endif
+ 	if (surface_ != VK_NULL_HANDLE) {
+ 		vkDestroySurfaceKHR(instance_, surface_, nullptr);
+ 		surface_ = VK_NULL_HANDLE;
+@@ -1472,6 +1679,28 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
+ 		preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+ 	}
+ 
++#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
++	if (winsys_ == WINDOWSYSTEM_WAYLAND && preTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
++	    swapChainExtent_.width > swapChainExtent_.height) {
++		int wlTr = DuoConfigureWaylandPreRotate(
++			(struct wl_display *)winsysData1_, (struct wl_surface *)winsysData2_,
++			swapChainExtent_.width, swapChainExtent_.height);
++		if (wlTr == WL_OUTPUT_TRANSFORM_90) {
++			g_display.rotation = DisplayRotation::ROTATE_270;
++			g_display.rot_matrix.setRotationZ270();
++			std::swap(swapChainExtent_.width, swapChainExtent_.height);
++			NOTICE_LOG(Log::G3D, "[DUO_PREROTATE] Wayland WL_OUTPUT_TRANSFORM_90 -> PPSSPP ROTATE_270 direct scanout (%ux%u)",
++				swapChainExtent_.width, swapChainExtent_.height);
++		} else if (wlTr == WL_OUTPUT_TRANSFORM_270) {
++			g_display.rotation = DisplayRotation::ROTATE_90;
++			g_display.rot_matrix.setRotationZ90();
++			std::swap(swapChainExtent_.width, swapChainExtent_.height);
++			NOTICE_LOG(Log::G3D, "[DUO_PREROTATE] Wayland WL_OUTPUT_TRANSFORM_270 -> PPSSPP ROTATE_90 direct scanout (%ux%u)",
++				swapChainExtent_.width, swapChainExtent_.height);
++		}
++	}
++#endif
++
+ 	// Only log transforms if relevant.
+ 	if (surfCapabilities_.supportedTransforms != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+ 		std::string preTransformStr = surface_transforms_to_string(preTransform);
+diff --git a/Core/HLE/sceDisplay.cpp b/Core/HLE/sceDisplay.cpp
+index 9cc9bc7..794853d 100644
+--- a/Core/HLE/sceDisplay.cpp
++++ b/Core/HLE/sceDisplay.cpp
+@@ -114,6 +114,24 @@ static int framerate;
+ // 1.001f to compensate for the classic 59.94 NTSC framerate that the PSP seems to have.
+ static double timePerVblank;
+ 
++// DuoLinux Arch 3: Optional exact panel-clock lock (e.g. DUO_PPSSPP_REFRESH_HZ=59.812 for DSI-1)
++// to eliminate the 59.940 vs 59.812 Hz (~7.8s) periodic beat hitch (-0.21%, pitch-inaudible).
++static double DuoCustomRefreshHz() {
++	static int inited = 0;
++	static double cachedHz = 0.0;
++	if (!inited) {
++		inited = 1;
++		const char *env = getenv("DUO_PPSSPP_REFRESH_HZ");
++		if (env && env[0] != '\0') {
++			double hz = atof(env);
++			if (hz >= 45.0 && hz <= 120.0) {
++				cachedHz = hz;
++			}
++		}
++	}
++	return cachedHz;
++}
++
+ // Don't include this in the state, time increases regardless of state.
+ static double curFrameTime;
+ static double lastFrameTime;
+@@ -402,7 +420,7 @@ static void DoFrameDropLogging(float scaledTimestep) {
+ 
+ // All the throttling and frameskipping logic is here.
+ // This is called just before we drop out of the main loop, in order to allow the submit and present to happen.
+-static void DoFrameTiming(bool throttle, bool *skipFrame, float scaledTimestep, bool endOfFrame) {
++static void DoFrameTiming(bool throttle, bool *skipFrame, double scaledTimestep, bool endOfFrame) {
+ 	PROFILE_THIS_SCOPE("timing");
+ 	*skipFrame = false;
+ 
+@@ -677,9 +695,9 @@ void __DisplayFlip(int cyclesLate) {
+ 		gpuStats.numFlips++;
+ 	}
+ 
+-	float scaledTimestep = (float)numVBlanksSinceFlip * timePerVblank;
++	double scaledTimestep = (double)numVBlanksSinceFlip * timePerVblank;
+ 	if (fpsLimit > 0 && fpsLimit != framerate) {
+-		scaledTimestep *= (float)framerate / fpsLimit;
++		scaledTimestep *= (double)framerate / (double)fpsLimit;
+ 	}
+ 	bool skipFrame;
+ 	DoFrameTiming(throttle, &skipFrame, scaledTimestep, nextFrame);
+@@ -1160,6 +1178,20 @@ static void __DisplaySetFramerate(void) {
+ 	else
+ 		framerate = g_Config.iDisplayRefreshRate;
+ 
+-	timePerVblank = 1.001 / (double)framerate;
+-	frameMs = 1001.0 / (double)framerate;
++	double customHz = DuoCustomRefreshHz();
++	if (customHz > 0.0 && framerate == 60) {
++		timePerVblank = 1.0 / customHz;
++		// Keep emulated PSP CoreTiming frameMs at authentic 59.940 Hz cycles so audio/CPU stay exact
++		// while wall-clock host pacing locks 1:1 to DSI-1's measured refresh rate.
++		frameMs = 1001.0 / (double)framerate;
++		static bool loggedRefreshLock = false;
++		if (!loggedRefreshLock) {
++			loggedRefreshLock = true;
++			NOTICE_LOG(Log::sceDisplay, "[DUO_REFRESH_LOCK] Locked host pacing to %.3f Hz (timePerVblank=%.6f ms)",
++				customHz, timePerVblank * 1000.0);
++		}
++	} else {
++		timePerVblank = 1.001 / (double)framerate;
++		frameMs = 1001.0 / (double)framerate;
++	}
+ }
