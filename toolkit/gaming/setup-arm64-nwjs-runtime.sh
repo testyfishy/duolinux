@@ -277,11 +277,27 @@ const greenworks = Object.assign(emitter, {
   getCloudQuota(successCb) {
     if (typeof successCb === 'function') setImmediate(() => successCb(104857600, 104857600));
   },
+  _safeCloudPath(fileName) {
+    const raw = String(fileName || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const normalized = path.posix.normalize(raw);
+    if (!normalized || normalized === '.' || normalized === '..' ||
+        normalized.startsWith('../') || path.posix.isAbsolute(normalized) ||
+        normalized.includes('\0')) {
+      throw new Error('Invalid cloud file path: ' + fileName);
+    }
+    const resolvedRoot = path.resolve(cloudDir);
+    const resolvedTarget = path.resolve(resolvedRoot, normalized);
+    if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+      throw new Error('Cloud path escaped root: ' + fileName);
+    }
+    return resolvedTarget;
+  },
   saveTextToFile(fileName, content, successCb, errorCb) {
     try {
       ensureDirs();
-      const safe = path.basename(String(fileName));
-      fs.writeFileSync(path.join(cloudDir, safe), String(content), 'utf8');
+      const target = this._safeCloudPath(fileName);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, String(content), 'utf8');
       if (typeof successCb === 'function') setImmediate(() => successCb());
     } catch (err) {
       if (typeof errorCb === 'function') setImmediate(() => errorCb(String(err)));
@@ -289,8 +305,8 @@ const greenworks = Object.assign(emitter, {
   },
   readTextFromFile(fileName, successCb, errorCb) {
     try {
-      const safe = path.basename(String(fileName));
-      const data = fs.readFileSync(path.join(cloudDir, safe), 'utf8');
+      const target = this._safeCloudPath(fileName);
+      const data = fs.readFileSync(target, 'utf8');
       if (typeof successCb === 'function') setImmediate(() => successCb(data));
     } catch (err) {
       if (typeof errorCb === 'function') setImmediate(() => errorCb(String(err)));
@@ -298,8 +314,7 @@ const greenworks = Object.assign(emitter, {
   },
   deleteFile(fileName, successCb, errorCb) {
     try {
-      const safe = path.basename(String(fileName));
-      const target = path.join(cloudDir, safe);
+      const target = this._safeCloudPath(fileName);
       if (fs.existsSync(target)) fs.unlinkSync(target);
       if (typeof successCb === 'function') setImmediate(() => successCb());
     } catch (err) {
@@ -307,8 +322,16 @@ const greenworks = Object.assign(emitter, {
     }
   },
   getFileCount() {
+    const countRec = (dir) => {
+      let n = 0;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) n += countRec(path.join(dir, entry.name));
+        else if (entry.isFile()) n += 1;
+      }
+      return n;
+    };
     try {
-      return fs.readdirSync(cloudDir).length;
+      return countRec(cloudDir);
     } catch (_) {
       return 0;
     }

@@ -97,6 +97,12 @@ Q_SIGNALS:
 
 private:
     friend class DuoSteamSelfTest;
+    friend class SteamCloudManager;
+
+    // Narrow in-memory credential accessor strictly for SteamCloudManager CM logon (never logged).
+    bool cmCredentials(QString &outSteamId64,
+                       QString &outAccountName,
+                       QString &outRefreshToken) const;
 
     // Native Steam IAuthenticationService RPC helpers
     void pollQrAuthStatus();

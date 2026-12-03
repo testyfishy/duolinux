@@ -1,6 +1,7 @@
 #include "steam_auth_depot.h"
 #include "duo_power.h"
 #include "pe_inspector.h"
+#include "steam_pb_wire.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -62,117 +63,7 @@ bool loadSym(void *handle, const char *name, FnPtr &out) {
 #endif
 }
 
-// ---------------------------------------------------------------------------
-// Minimal C++20 Protobuf Wire Encoder / Decoder (zero external protobuf dep)
-// ---------------------------------------------------------------------------
-void pbAppendVarint(QByteArray &out, quint64 v) {
-    while (true) {
-        unsigned char b = static_cast<unsigned char>(v & 0x7Fu);
-        v >>= 7;
-        if (v != 0)
-            out.append(static_cast<char>(b | 0x80u));
-        else {
-            out.append(static_cast<char>(b));
-            break;
-        }
-    }
-}
-
-void pbAppendTag(QByteArray &out, quint32 fieldNum, quint32 wireType) {
-    pbAppendVarint(out, (static_cast<quint64>(fieldNum) << 3) | (wireType & 0x7u));
-}
-
-void pbAppendBytes(QByteArray &out, quint32 fieldNum, const QByteArray &data) {
-    pbAppendTag(out, fieldNum, 2);
-    pbAppendVarint(out, static_cast<quint64>(data.size()));
-    out.append(data);
-}
-
-void pbAppendString(QByteArray &out, quint32 fieldNum, const QString &str) {
-    pbAppendBytes(out, fieldNum, str.toUtf8());
-}
-
-void pbAppendVarintField(QByteArray &out, quint32 fieldNum, quint64 v) {
-    pbAppendTag(out, fieldNum, 0);
-    pbAppendVarint(out, v);
-}
-
-void pbAppendFixed64Field(QByteArray &out, quint32 fieldNum, quint64 v) {
-    pbAppendTag(out, fieldNum, 1);
-    for (int i = 0; i < 8; ++i)
-        out.append(static_cast<char>((v >> (i * 8)) & 0xFFu));
-}
-
-bool pbReadVarint(const QByteArray &buf, int &pos, quint64 &outVal) {
-    outVal = 0;
-    int shift = 0;
-    while (pos < buf.size() && shift < 64) {
-        const unsigned char b = static_cast<unsigned char>(buf.at(pos++));
-        outVal |= static_cast<quint64>(b & 0x7Fu) << shift;
-        if ((b & 0x80u) == 0)
-            return true;
-        shift += 7;
-    }
-    return false;
-}
-
-struct PbField {
-    quint32 fieldNum = 0;
-    quint32 wireType = 0;
-    quint64 varintVal = 0;
-    quint32 fixed32Val = 0;
-    quint64 fixed64Val = 0;
-    QByteArray bytesVal;
-};
-
-QVector<PbField> pbDecodeMessage(const QByteArray &buf) {
-    QVector<PbField> fields;
-    int pos = 0;
-    while (pos < buf.size()) {
-        quint64 tag = 0;
-        if (!pbReadVarint(buf, pos, tag))
-            break;
-        PbField f;
-        f.fieldNum = static_cast<quint32>(tag >> 3);
-        f.wireType = static_cast<quint32>(tag & 0x7u);
-        if (f.wireType == 0) {
-            if (!pbReadVarint(buf, pos, f.varintVal))
-                break;
-        } else if (f.wireType == 1) {
-            if (pos + 8 > buf.size())
-                break;
-            quint64 v = 0;
-            for (int i = 0; i < 8; ++i)
-                v |= static_cast<quint64>(static_cast<unsigned char>(buf.at(pos + i))) << (i * 8);
-            f.fixed64Val = v;
-            pos += 8;
-        } else if (f.wireType == 2) {
-            quint64 len = 0;
-            if (!pbReadVarint(buf, pos, len) || len > static_cast<quint64>(buf.size() - pos))
-                break;
-            f.bytesVal = buf.mid(pos, static_cast<int>(len));
-            pos += static_cast<int>(len);
-        } else if (f.wireType == 5) {
-            if (pos + 4 > buf.size())
-                break;
-            quint32 v = 0;
-            for (int i = 0; i < 4; ++i)
-                v |= static_cast<quint32>(static_cast<unsigned char>(buf.at(pos + i))) << (i * 8);
-            f.fixed32Val = v;
-            pos += 4;
-        } else {
-            break;
-        }
-        fields.append(f);
-    }
-    return fields;
-}
-
-float fixed32ToFloat(quint32 raw) {
-    float f = 0.0f;
-    std::memcpy(&f, &raw, sizeof(f));
-    return f;
-}
+using namespace duosteam::pb;
 
 // ---------------------------------------------------------------------------
 // Runtime dlopen("libqrencode.so.4") ABI
@@ -561,6 +452,23 @@ bool SteamAuthDepotManager::isSignedIn() const {
 
 bool SteamAuthDepotManager::isOfflineCachedSession() const {
     return isSignedIn() && m_lib && m_lib->account().offlineCachedSession;
+}
+
+bool SteamAuthDepotManager::cmCredentials(QString &outSteamId64,
+                                          QString &outAccountName,
+                                          QString &outRefreshToken) const {
+    outSteamId64.clear();
+    outAccountName.clear();
+    outRefreshToken.clear();
+    if (!isSignedIn() || m_refreshToken.isEmpty() || !m_lib)
+        return false;
+    const SteamAccountState acc = m_lib->account();
+    if (acc.steamId64.trimmed().isEmpty())
+        return false;
+    outSteamId64 = acc.steamId64.trimmed();
+    outAccountName = acc.accountName.trimmed();
+    outRefreshToken = m_refreshToken;
+    return true;
 }
 
 bool SteamAuthDepotManager::isSteamClientRefreshToken(const QString &jwt) {

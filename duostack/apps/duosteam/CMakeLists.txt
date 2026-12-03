@@ -8,6 +8,13 @@ add_library(duosteam_core STATIC
     src/save_snapshotter.cpp
     src/steam_library.h
     src/steam_library.cpp
+    src/steam_pb_wire.h
+    src/steam_cm_socket.h
+    src/steam_cm_socket.cpp
+    src/steam_cloud_paths.h
+    src/steam_cloud_paths.cpp
+    src/steam_cloud_manager.h
+    src/steam_cloud_manager.cpp
     src/steam_auth_depot.h
     src/steam_auth_depot.cpp
     src/pc_input_bridge.h

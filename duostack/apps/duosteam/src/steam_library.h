@@ -109,6 +109,18 @@ public:
     bool removeDownloadQueueItem(const QString &jobId);
     bool clearFinishedDownloadQueueItems();
 
+    // Bidirectional Steam Cloud Sync storage (steam_cloud_ufs_cache, steam_cloud_state, steam_cloud_files).
+    CloudUfsCacheEntry loadCloudUfsCache(quint32 appId) const;
+    bool saveCloudUfsCache(quint32 appId,
+                           quint32 changeNumber,
+                           const QString &ufsJson,
+                           qint64 fetchedEpochMs = 0);
+    CloudGameState loadCloudState(quint32 appId) const;
+    bool saveCloudState(const CloudGameState &state);
+    QHash<quint32, CloudGameState> loadAllCloudStates() const;
+    QVector<CloudFileBaseline> loadCloudFileBaselines(quint32 appId) const;
+    bool replaceCloudFileBaselines(quint32 appId, const QVector<CloudFileBaseline> &baselines);
+
     // Add a local / DRM-free Windows .exe game directly (with PE auto-profiling).
     SteamGameEntry addLocalExeGame(const QString &exePath, const QString &customTitle = {});
 

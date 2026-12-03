@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Local mock Steam IAuthenticationService (QR) + WebAPI + CDN server for duosteam-selftest."""
+"""Local mock Steam IAuthenticationService (QR) + WebAPI + CDN + CM WebSocket Cloud server for duosteam-selftest."""
 
 import base64
+import hashlib
 import http.server
+import io
 import json
+import socket
 import struct
 import sys
 import threading
 import time
 import urllib.parse
+import zipfile
 import zlib
 
 
@@ -50,9 +54,34 @@ def make_mock_jwt(sub: str, ttl_sec: int, aud: list[str] | None = None) -> str:
     return f"{hdr}.{pay}.{sig}"
 
 
+def is_valid_client_jwt(token: str) -> bool:
+    parts = token.split(".")
+    if len(parts) < 2:
+        return False
+    pad = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(pad.encode("ascii")).decode("utf-8"))
+        aud = claims.get("aud", [])
+        if isinstance(aud, list):
+            return "client" in aud
+        return aud == "client"
+    except Exception:
+        return False
+
+
+def make_single_file_zip(inner_name: str, data: bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(inner_name, data)
+    return buf.getvalue()
+
+
 MOCK_STEAMID64 = "76561198000012345"
 MOCK_ACCOUNT = "duo_qr_tester"
 MOCK_PERSONA = "DuoSteam Tester"
+ANON_STEAMID = (1 << 56) | (10 << 52)
+PROTO_MASK = 0x80000000
+INVALID_JOBID = 0xFFFFFFFFFFFFFFFF
 
 MOCK_GAMES = [
     {"appid": 413150, "name": "Stardew Valley", "playtime_forever": 420, "rtime_last_played": 1732500000},
@@ -125,6 +154,213 @@ PALETTES = {
     "1623730": ((48, 128, 188), (18, 38, 62)),
     "1172470": ((196, 56, 48), (42, 14, 14)),
     "546560": ((218, 132, 34), (42, 26, 12)),
+    "646570": ((64, 108, 154), (18, 28, 46)),
+    "1942280": ((176, 118, 42), (38, 24, 14)),
+    "368340": ((44, 152, 184), (14, 34, 48)),
+    "1173820": ((118, 64, 168), (24, 14, 42)),
+}
+
+# Real-world Valve PICS UFS VDFs & equivalent JSON for test AppIDs
+MOCK_UFS_VDFS = {
+    646570: '''"appinfo"
+{
+\t"appid"\t\t"646570"
+\t"ufs"
+\t{
+\t\t"quota"\t\t"100000000000"
+\t\t"maxnumfiles"\t\t"10000"
+\t\t"savefiles"
+\t\t{
+\t\t\t"0"
+\t\t\t{
+\t\t\t\t"root"\t\t"gameinstall"
+\t\t\t\t"path"\t\t"preferences"
+\t\t\t\t"pattern"\t\t"*"
+\t\t\t}
+\t\t\t"1"
+\t\t\t{
+\t\t\t\t"root"\t\t"gameinstall"
+\t\t\t\t"path"\t\t"betaPreferences"
+\t\t\t\t"pattern"\t\t"*"
+\t\t\t}
+\t\t\t"2"
+\t\t\t{
+\t\t\t\t"root"\t\t"gameinstall"
+\t\t\t\t"path"\t\t"saves"
+\t\t\t\t"pattern"\t\t"*"
+\t\t\t}
+\t\t}
+\t}
+}
+''',
+    1942280: '''"appinfo"
+{
+\t"appid"\t\t"1942280"
+\t"ufs"
+\t{
+\t\t"quota"\t\t"104857600"
+\t\t"maxnumfiles"\t\t"50"
+\t\t"savefiles"
+\t\t{
+\t\t\t"0"
+\t\t\t{
+\t\t\t\t"root"\t\t"WinAppDataRoaming"
+\t\t\t\t"path"\t\t"Brotato/{64BitSteamID}"
+\t\t\t\t"pattern"\t\t"*.json"
+\t\t\t\t"recursive"\t\t"1"
+\t\t\t}
+\t\t}
+\t\t"rootoverrides"
+\t\t{
+\t\t\t"0"
+\t\t\t{
+\t\t\t\t"root"\t\t"WinAppDataRoaming"
+\t\t\t\t"os"\t\t"Linux"
+\t\t\t\t"oscompare"\t\t"="
+\t\t\t\t"useinstead"\t\t"LinuxXdgDataHome"
+\t\t\t\t"addpath"\t\t""
+\t\t\t}
+\t\t}
+\t}
+}
+''',
+    368340: '''"appinfo"
+{
+\t"appid"\t\t"368340"
+\t"ufs"
+\t{
+\t\t"quota"\t\t"104857600"
+\t\t"maxnumfiles"\t\t"5"
+\t\t"savefiles"
+\t\t{
+\t\t\t"0"
+\t\t\t{
+\t\t\t\t"root"\t\t"WinAppDataLocal"
+\t\t\t\t"path"\t\t"."
+\t\t\t\t"pattern"\t\t"cc.sav*"
+\t\t\t}
+\t\t}
+\t\t"rootoverrides"
+\t\t{
+\t\t\t"0"
+\t\t\t{
+\t\t\t\t"root"\t\t"WinAppDataLocal"
+\t\t\t\t"os"\t\t"Windows"
+\t\t\t\t"oscompare"\t\t"="
+\t\t\t\t"useinstead"\t\t"WinAppDataLocal"
+\t\t\t\t"addpath"\t\t"CrossCode"
+\t\t\t}
+\t\t\t"2"
+\t\t\t{
+\t\t\t\t"root"\t\t"WinAppDataLocal"
+\t\t\t\t"os"\t\t"Linux"
+\t\t\t\t"oscompare"\t\t"="
+\t\t\t\t"useinstead"\t\t"LinuxHome"
+\t\t\t\t"addpath"\t\t".config/CrossCode/Default"
+\t\t\t}
+\t\t}
+\t}
+}
+''',
+    1173820: '''"appinfo"
+{
+\t"appid"\t\t"1173820"
+\t"ufs"
+\t{
+\t\t"quota"\t\t"104857600"
+\t\t"maxnumfiles"\t\t"100"
+\t\t"savefiles"
+\t\t{
+\t\t\t"0"
+\t\t\t{
+\t\t\t\t"root"\t\t"WinMyDocuments"
+\t\t\t\t"path"\t\t"My Games/FINAL FANTASY VI PR/Steam/{64BitSteamID}"
+\t\t\t\t"pattern"\t\t"*"
+\t\t\t\t"platforms"
+\t\t\t\t{
+\t\t\t\t\t"1"\t\t"Windows"
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+}
+''',
+    223850: '''"appinfo"
+{
+\t"appid"\t\t"223850"
+\t"ufs"
+\t{
+\t}
+}
+''',
+    413150: '''"appinfo"
+{
+\t"appid"\t\t"413150"
+\t"ufs"
+\t{
+\t\t"quota"\t\t"104857600"
+\t\t"maxnumfiles"\t\t"100"
+\t\t"savefiles"
+\t\t{
+\t\t\t"0"
+\t\t\t{
+\t\t\t\t"root"\t\t"WinAppDataRoaming"
+\t\t\t\t"path"\t\t"StardewValley/Saves"
+\t\t\t\t"pattern"\t\t"*"
+\t\t\t\t"recursive"\t\t"1"
+\t\t\t}
+\t\t}
+\t}
+}
+''',
+}
+
+MOCK_UFS_JSON = {
+    646570: {
+        "quota": "100000000000",
+        "maxnumfiles": "10000",
+        "savefiles": {
+            "0": {"root": "gameinstall", "path": "preferences", "pattern": "*"},
+            "1": {"root": "gameinstall", "path": "betaPreferences", "pattern": "*"},
+            "2": {"root": "gameinstall", "path": "saves", "pattern": "*"},
+        },
+    },
+    1942280: {
+        "quota": "104857600",
+        "maxnumfiles": "50",
+        "savefiles": {
+            "0": {"root": "WinAppDataRoaming", "path": "Brotato/{64BitSteamID}", "pattern": "*.json", "recursive": "1"},
+        },
+        "rootoverrides": {
+            "0": {"root": "WinAppDataRoaming", "os": "Linux", "oscompare": "=", "useinstead": "LinuxXdgDataHome", "addpath": ""},
+        },
+    },
+    368340: {
+        "quota": "104857600",
+        "maxnumfiles": "5",
+        "savefiles": {
+            "0": {"root": "WinAppDataLocal", "path": ".", "pattern": "cc.sav*"},
+        },
+        "rootoverrides": {
+            "0": {"root": "WinAppDataLocal", "os": "Windows", "oscompare": "=", "useinstead": "WinAppDataLocal", "addpath": "CrossCode"},
+            "2": {"root": "WinAppDataLocal", "os": "Linux", "oscompare": "=", "useinstead": "LinuxHome", "addpath": ".config/CrossCode/Default"},
+        },
+    },
+    1173820: {
+        "quota": "104857600",
+        "maxnumfiles": "100",
+        "savefiles": {
+            "0": {"root": "WinMyDocuments", "path": "My Games/FINAL FANTASY VI PR/Steam/{64BitSteamID}", "pattern": "*", "platforms": {"1": "Windows"}},
+        },
+    },
+    223850: {},
+    413150: {
+        "quota": "104857600",
+        "maxnumfiles": "100",
+        "savefiles": {
+            "0": {"root": "WinAppDataRoaming", "path": "StardewValley/Saves", "pattern": "*", "recursive": "1"},
+        },
+    },
 }
 
 STATE_LOCK = threading.Lock()
@@ -134,9 +370,94 @@ ACTIVE_CLIENT_ID = 0
 ACTIVE_REQUEST_ID = b""
 POLL_COUNT = 0
 
+HTTP_PORT = 18765
+WS_PORT = 0
+
+# Mock Steam Cloud State (protected by STATE_LOCK)
+CLOUD_APPS: dict[int, dict] = {}
+CLOUD_BATCHES: dict[int, dict] = {}
+CLOUD_STAGED_PUTS: dict[tuple[int, str], dict] = {}
+CLOUD_NEXT_BATCH_ID = 5000
+CLOUD_RPC_LOG: list[str] = []
+CLOUD_COMPLETED_BATCHES: list[dict] = []
+CM_OFFLINE = False
+ACTIVE_WS_CONNS: set[socket.socket] = set()
+
+
+def get_or_init_cloud_app(appid: int) -> dict:
+    app = CLOUD_APPS.get(appid)
+    if app is None:
+        ufs = MOCK_UFS_JSON.get(appid, {})
+        max_bytes = int(ufs.get("quota", "0")) if ufs else 0
+        max_files = int(ufs.get("maxnumfiles", "0")) if ufs else 0
+        app = {
+            "change_number": 1,
+            "max_num_bytes": max_bytes,
+            "max_num_files": max_files,
+            "files": {},  # cloud_path -> {data: bytes, sha1: bytes, mtime: int, machine_name: str, compress_zip: bool, persist_state: int}
+        }
+        CLOUD_APPS[appid] = app
+    return app
+
+
+def split_cloud_prefix_and_name(cloud_path: str) -> tuple[str, str]:
+    """Splits '%RootName%dir/file' into ('%RootName%dir/', 'file') or ('', 'file') for Root 0."""
+    norm = cloud_path.replace("\\", "/")
+    if norm.startswith("%"):
+        end_pct = norm.find("%", 1)
+        if end_pct > 1:
+            last_slash = norm.rfind("/")
+            if last_slash > end_pct:
+                return norm[: last_slash + 1], norm[last_slash + 1 :]
+            return norm[: end_pct + 1], norm[end_pct + 1 :]
+    return "", norm
+
+
+# ---------------------------------------------------------------------------
+# Minimal Protobuf Wire Encoder & Decoder (Zero third-party deps)
+# ---------------------------------------------------------------------------
+
+def pb_varint(val: int) -> bytes:
+    if val < 0:
+        val &= 0xFFFFFFFFFFFFFFFF
+    out = bytearray()
+    while True:
+        b = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def pb_tag(fn: int, wt: int) -> bytes:
+    return pb_varint((fn << 3) | wt)
+
+
+def pb_varint_field(fn: int, val: int) -> bytes:
+    return pb_tag(fn, 0) + pb_varint(val)
+
+
+def pb_bool_field(fn: int, val: bool) -> bytes:
+    return pb_tag(fn, 0) + pb_varint(1 if val else 0)
+
+
+def pb_fixed64_field(fn: int, val: int) -> bytes:
+    return pb_tag(fn, 1) + struct.pack("<Q", val & 0xFFFFFFFFFFFFFFFF)
+
+
+def pb_bytes_field(fn: int, data: bytes) -> bytes:
+    return pb_tag(fn, 2) + pb_varint(len(data)) + data
+
+
+def pb_str_field(fn: int, text: str) -> bytes:
+    return pb_bytes_field(fn, text.encode("utf-8"))
+
 
 def decode_pb_fields(buf: bytes) -> dict[int, list[tuple[int, object]]]:
-    """Minimal protobuf wire decoder to validate input_protobuf_encoded strictly like real Steam."""
+    """Minimal protobuf wire decoder to validate protobuf payloads strictly like real Steam."""
     pos = 0
     fields: dict[int, list[tuple[int, object]]] = {}
     while pos < len(buf):
@@ -190,6 +511,450 @@ def decode_pb_fields(buf: bytes) -> dict[int, list[tuple[int, object]]]:
     return fields
 
 
+def pb_first_int(fields: dict, fn: int, default: int = 0) -> int:
+    vals = fields.get(fn)
+    return int(vals[0][1]) if vals else default
+
+
+def pb_first_bytes(fields: dict, fn: int, default: bytes = b"") -> bytes:
+    vals = fields.get(fn)
+    return vals[0][1] if vals and isinstance(vals[0][1], (bytes, bytearray)) else default
+
+
+def pb_first_str(fields: dict, fn: int, default: str = "") -> str:
+    raw = pb_first_bytes(fields, fn)
+    return raw.decode("utf-8", errors="replace") if raw else default
+
+
+# ---------------------------------------------------------------------------
+# Raw TCP RFC-6455 Binary WebSocket Steam CM Server
+# ---------------------------------------------------------------------------
+
+def build_cm_packet(emsg: int, body: bytes, session_id: int = 0, jobid_target: int = 0,
+                    eresult: int = 1, error_message: str = "") -> bytes:
+    hdr = b""
+    if session_id:
+        hdr += pb_varint_field(2, session_id)
+    if jobid_target:
+        hdr += pb_fixed64_field(11, jobid_target)
+    if eresult != 1:
+        hdr += pb_varint_field(13, eresult)
+    if error_message:
+        hdr += pb_str_field(14, error_message)
+    return struct.pack("<II", emsg | PROTO_MASK, len(hdr)) + hdr + body
+
+
+def ws_send_frame(conn: socket.socket, opcode: int, payload: bytes) -> None:
+    hdr = bytearray([0x80 | (opcode & 0x0F)])
+    ln = len(payload)
+    if ln <= 125:
+        hdr.append(ln)
+    elif ln <= 65535:
+        hdr.append(126)
+        hdr.extend(struct.pack(">H", ln))
+    else:
+        hdr.append(127)
+        hdr.extend(struct.pack(">Q", ln))
+    conn.sendall(bytes(hdr) + payload)
+
+
+def recv_exact(conn: socket.socket, n: int) -> bytes | None:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def ws_recv_frame(conn: socket.socket) -> tuple[int, bytes] | None:
+    first2 = recv_exact(conn, 2)
+    if not first2:
+        return None
+    b0, b1 = first2[0], first2[1]
+    opcode = b0 & 0x0F
+    masked = (b1 & 0x80) != 0
+    ln = b1 & 0x7F
+    if ln == 126:
+        ext = recv_exact(conn, 2)
+        if not ext:
+            return None
+        ln = struct.unpack(">H", ext)[0]
+    elif ln == 127:
+        ext = recv_exact(conn, 8)
+        if not ext:
+            return None
+        ln = struct.unpack(">Q", ext)[0]
+    mask_key = recv_exact(conn, 4) if masked else b"\x00\x00\x00\x00"
+    if mask_key is None:
+        return None
+    payload = recv_exact(conn, ln) if ln > 0 else b""
+    if payload is None:
+        return None
+    if masked and payload:
+        arr = bytearray(payload)
+        for i in range(len(arr)):
+            arr[i] ^= mask_key[i & 3]
+        payload = bytes(arr)
+    return opcode, payload
+
+
+def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]:
+    global CLOUD_NEXT_BATCH_ID
+    fields = decode_pb_fields(body) if body else {}
+
+    with STATE_LOCK:
+        CLOUD_RPC_LOG.append(method)
+
+        if method == "Cloud.SignalAppLaunchIntent#1":
+            return 1, "", b""
+
+        if method == "Cloud.SignalAppExitSyncDone#1":
+            return 1, "", b""
+
+        if method == "Cloud.GetClientEncryptionKey#1":
+            key32 = hashlib.sha256(b"duosteam-mock-cloud-encryption-key-v1").digest()
+            crc = zlib.crc32(key32) & 0xFFFFFFFF
+            resp = pb_bytes_field(1, key32) + pb_varint_field(2, crc)
+            return 1, "", resp
+
+        if method == "Cloud.ClientGetAppQuotaUsage#1":
+            appid = pb_first_int(fields, 1)
+            app = get_or_init_cloud_app(appid)
+            active = [f for f in app["files"].values() if f.get("persist_state", 0) == 0]
+            existing_bytes = sum(len(f["data"]) for f in active)
+            resp = (
+                pb_varint_field(1, len(active))
+                + pb_varint_field(2, existing_bytes)
+                + pb_varint_field(3, app["max_num_files"])
+                + pb_varint_field(4, app["max_num_bytes"])
+            )
+            return 1, "", resp
+
+        if method == "Cloud.GetAppFileChangelist#1":
+            appid = pb_first_int(fields, 1)
+            app = get_or_init_cloud_app(appid)
+            prefixes: list[str] = []
+            prefix_idx: dict[str, int] = {}
+            machines: list[str] = []
+            machine_idx: dict[str, int] = {}
+
+            resp = pb_varint_field(1, app["change_number"])
+            for cpath, info in sorted(app["files"].items()):
+                pfx, fname = split_cloud_prefix_and_name(cpath)
+                if pfx not in prefix_idx:
+                    prefix_idx[pfx] = len(prefixes)
+                    prefixes.append(pfx)
+                mname = info.get("machine_name", "PC-Desktop")
+                if mname not in machine_idx:
+                    machine_idx[mname] = len(machines)
+                    machines.append(mname)
+                fmsg = (
+                    pb_str_field(1, fname)
+                    + pb_bytes_field(2, info["sha1"])
+                    + pb_varint_field(3, int(info["mtime"]))
+                    + pb_varint_field(4, len(info["data"]))
+                    + pb_varint_field(5, int(info.get("persist_state", 0)))
+                    + pb_varint_field(6, 0xFFFFFFFF)
+                    + pb_varint_field(7, prefix_idx[pfx])
+                    + pb_varint_field(8, machine_idx[mname])
+                    + pb_bool_field(9, False)
+                )
+                resp += pb_bytes_field(2, fmsg)
+            resp += pb_bool_field(3, False)
+            for pfx in prefixes:
+                resp += pb_str_field(4, pfx)
+            for mname in machines:
+                resp += pb_str_field(5, mname)
+            return 1, "", resp
+
+        if method == "Cloud.ClientFileDownload#1":
+            appid = pb_first_int(fields, 1)
+            filename = pb_first_str(fields, 2)
+            app = get_or_init_cloud_app(appid)
+            info = app["files"].get(filename)
+            if not info or info.get("persist_state", 0) != 0:
+                return 9, "FileNotFound", b""
+            raw_data = info["data"]
+            transfer_data = (
+                make_single_file_zip(filename.split("/")[-1] or "save.dat", raw_data)
+                if info.get("compress_zip", False)
+                else raw_data
+            )
+            quoted = urllib.parse.quote(filename, safe="")
+            resp = (
+                pb_varint_field(1, appid)
+                + pb_varint_field(2, len(transfer_data))
+                + pb_varint_field(3, len(raw_data))
+                + pb_bytes_field(4, info["sha1"])
+                + pb_varint_field(5, int(info["mtime"]))
+                + pb_bool_field(6, False)
+                + pb_str_field(7, f"127.0.0.1:{HTTP_PORT}")
+                + pb_str_field(8, f"/cloud_cdn/{appid}/{quoted}")
+                + pb_bool_field(9, False)
+                + pb_bool_field(11, False)
+            )
+            return 1, "", resp
+
+        if method == "Cloud.BeginAppUploadBatch#1":
+            appid = pb_first_int(fields, 1)
+            machine = pb_first_str(fields, 2, "DuoSteam")
+            app = get_or_init_cloud_app(appid)
+            CLOUD_NEXT_BATCH_ID += 1
+            bid = CLOUD_NEXT_BATCH_ID
+            CLOUD_BATCHES[bid] = {
+                "appid": appid,
+                "machine": machine,
+                "uploads": {},
+                "deletes": [],
+            }
+            resp = pb_varint_field(1, bid) + pb_varint_field(4, app["change_number"] + 1)
+            return 1, "", resp
+
+        if method == "Cloud.ClientBeginFileUpload#1":
+            appid = pb_first_int(fields, 1)
+            file_size = pb_first_int(fields, 2)
+            raw_size = pb_first_int(fields, 3)
+            file_sha = pb_first_bytes(fields, 4)
+            mtime = pb_first_int(fields, 5)
+            filename = pb_first_str(fields, 6)
+            batch_id = pb_first_int(fields, 13)
+            CLOUD_STAGED_PUTS[(appid, filename)] = {
+                "expected_sha": file_sha,
+                "mtime": mtime,
+                "raw_size": raw_size,
+                "batch_id": batch_id,
+                "data": None,
+            }
+            quoted = urllib.parse.quote(filename, safe="")
+            blk = (
+                pb_str_field(1, f"127.0.0.1:{HTTP_PORT}")
+                + pb_str_field(2, f"/cloud_cdn/{appid}/{quoted}")
+                + pb_bool_field(3, False)
+                + pb_varint_field(4, 4)  # PUT
+                + pb_varint_field(6, 0)
+                + pb_varint_field(7, file_size)
+            )
+            resp = pb_bool_field(1, False) + pb_bytes_field(2, blk)
+            return 1, "", resp
+
+        if method == "Cloud.ClientCommitFileUpload#1":
+            transfer_ok = pb_first_int(fields, 1) != 0
+            appid = pb_first_int(fields, 2)
+            file_sha = pb_first_bytes(fields, 3)
+            filename = pb_first_str(fields, 4)
+            staged = CLOUD_STAGED_PUTS.get((appid, filename))
+            if not transfer_ok or not staged or staged["data"] is None:
+                return 1, "", pb_bool_field(1, False)
+            actual_sha = hashlib.sha1(staged["data"]).digest()
+            if file_sha and actual_sha != file_sha:
+                return 1, "", pb_bool_field(1, False)
+            batch = CLOUD_BATCHES.get(staged["batch_id"])
+            if batch:
+                batch["uploads"][filename] = {
+                    "data": staged["data"],
+                    "sha1": actual_sha,
+                    "mtime": staged["mtime"] or int(time.time()),
+                    "machine_name": batch["machine"],
+                    "compress_zip": False,
+                    "persist_state": 0,
+                }
+            return 1, "", pb_bool_field(1, True)
+
+        if method == "Cloud.ClientDeleteFile#1":
+            appid = pb_first_int(fields, 1)
+            filename = pb_first_str(fields, 2)
+            batch_id = pb_first_int(fields, 4)
+            batch = CLOUD_BATCHES.get(batch_id)
+            if batch:
+                batch["deletes"].append(filename)
+            else:
+                app = get_or_init_cloud_app(appid)
+                app["files"].pop(filename, None)
+            return 1, "", b""
+
+        if method == "Cloud.CompleteAppUploadBatchBlocking#1":
+            appid = pb_first_int(fields, 1)
+            batch_id = pb_first_int(fields, 2)
+            batch_eresult = pb_first_int(fields, 3, 1)
+            batch = CLOUD_BATCHES.pop(batch_id, None)
+            CLOUD_COMPLETED_BATCHES.append({
+                "appid": appid,
+                "batch_id": batch_id,
+                "batch_eresult": batch_eresult,
+                "uploaded": sorted(batch["uploads"].keys()) if batch else [],
+                "deleted": list(batch["deletes"]) if batch else [],
+            })
+            if batch and batch_eresult == 1:
+                app = get_or_init_cloud_app(appid)
+                for fname, finfo in batch["uploads"].items():
+                    app["files"][fname] = finfo
+                for del_name in batch["deletes"]:
+                    app["files"].pop(del_name, None)
+                app["change_number"] += 1
+            return 1, "", b""
+
+    return 2, f"Unsupported method {method}", b""
+
+
+def handle_cm_ws_client(conn: socket.socket):
+    with STATE_LOCK:
+        if CM_OFFLINE:
+            try:
+                conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+            except Exception:
+                pass
+            conn.close()
+            return
+        ACTIVE_WS_CONNS.add(conn)
+
+    try:
+        conn.settimeout(15.0)
+        req = b""
+        while b"\r\n\r\n" not in req and len(req) < 16384:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            req += chunk
+        hdr_text = req.split(b"\r\n\r\n", 1)[0].decode("latin1", errors="replace")
+        ws_key = ""
+        for line in hdr_text.splitlines()[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                if k.strip().lower() == "sec-websocket-key":
+                    ws_key = v.strip()
+        if not ws_key:
+            conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            return
+        accept = base64.b64encode(
+            hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+        ).decode("ascii")
+        resp = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        ).encode("ascii")
+        conn.sendall(resp)
+        conn.settimeout(60.0)
+
+        session_id = 4201
+        while True:
+            frame = ws_recv_frame(conn)
+            if frame is None:
+                break
+            opcode, payload = frame
+            if opcode == 0x08:
+                try:
+                    ws_send_frame(conn, 0x08, b"")
+                except Exception:
+                    pass
+                break
+            if opcode == 0x09:
+                ws_send_frame(conn, 0x0A, payload)
+                continue
+            if opcode != 0x02 or len(payload) < 8:
+                continue
+
+            with STATE_LOCK:
+                if CM_OFFLINE:
+                    break
+
+            raw_emsg, hdr_len = struct.unpack("<II", payload[:8])
+            emsg = raw_emsg & ~PROTO_MASK
+            hdr_bytes = payload[8 : 8 + hdr_len]
+            body_bytes = payload[8 + hdr_len :]
+            hdr_fields = decode_pb_fields(hdr_bytes) if hdr_bytes else {}
+            steamid = pb_first_int(hdr_fields, 1)
+            jobid_src = pb_first_int(hdr_fields, 10)
+            target_job = pb_first_str(hdr_fields, 12)
+
+            if emsg == 5514:  # ClientLogon
+                body_fields = decode_pb_fields(body_bytes) if body_bytes else {}
+                token = pb_first_str(body_fields, 108)
+                is_anon = (steamid == ANON_STEAMID or steamid == 0)
+                if not is_anon and not is_valid_client_jwt(token):
+                    logon_resp = pb_varint_field(1, 5)  # InvalidPassword
+                    pkt = build_cm_packet(751, logon_resp, session_id=0, eresult=5)
+                    ws_send_frame(conn, 0x02, pkt)
+                    continue
+                logon_resp = (
+                    pb_varint_field(1, 1)          # eresult = OK
+                    + pb_varint_field(3, 30)       # heartbeat_seconds
+                    + pb_varint_field(7, 14)       # cell_id
+                    + pb_varint_field(27, 777001)  # client_instance_id
+                )
+                pkt = build_cm_packet(751, logon_resp, session_id=session_id)
+                ws_send_frame(conn, 0x02, pkt)
+
+            elif emsg == 703:  # ClientHeartBeat
+                continue
+
+            elif emsg == 706:  # ClientLogOff
+                break
+
+            elif emsg == 8903:  # ClientPICSProductInfoRequest (field 2 = apps)
+                body_fields = decode_pb_fields(body_bytes) if body_bytes else {}
+                resp_body = b""
+                for _, raw_app in body_fields.get(2, []):
+                    af = decode_pb_fields(raw_app)
+                    aid = pb_first_int(af, 1)
+                    vdf_str = MOCK_UFS_VDFS.get(aid, f'"appinfo"\n{{\n\t"appid"\t\t"{aid}"\n\t"ufs"\n\t{{\n\t}}\n}}\n')
+                    vdf_bytes = vdf_str.encode("utf-8")
+                    app_entry = (
+                        pb_varint_field(1, aid)
+                        + pb_varint_field(2, 1001)
+                        + pb_bool_field(3, False)
+                        + pb_bytes_field(4, hashlib.sha1(vdf_bytes).digest())
+                        + pb_bytes_field(5, vdf_bytes)
+                        + pb_bool_field(6, False)
+                    )
+                    resp_body += pb_bytes_field(1, app_entry)
+                resp_body += pb_bool_field(6, False)
+                pkt = build_cm_packet(8904, resp_body, session_id=session_id, jobid_target=jobid_src)
+                ws_send_frame(conn, 0x02, pkt)
+
+            elif emsg == 151:  # ServiceMethodCallFromClient
+                eresult, err_msg, resp_body = handle_cloud_service_rpc(target_job, body_bytes)
+                if jobid_src != 0 and jobid_src != INVALID_JOBID:
+                    pkt = build_cm_packet(147, resp_body, session_id=session_id,
+                                          jobid_target=jobid_src, eresult=eresult, error_message=err_msg)
+                    ws_send_frame(conn, 0x02, pkt)
+    except Exception:
+        pass
+    finally:
+        with STATE_LOCK:
+            ACTIVE_WS_CONNS.discard(conn)
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def start_cm_ws_server(preferred_port: int = 0) -> int:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", preferred_port))
+    srv.listen(32)
+    actual_port = srv.getsockname()[1]
+
+    def accept_loop():
+        while True:
+            try:
+                conn, _ = srv.accept()
+                threading.Thread(target=handle_cm_ws_client, args=(conn,), daemon=True).start()
+            except Exception:
+                break
+
+    threading.Thread(target=accept_loop, daemon=True).start()
+    return actual_port
+
+
+# ---------------------------------------------------------------------------
+# HTTP WebAPI + Mock CDN + Test Control Endpoints
+# ---------------------------------------------------------------------------
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -216,7 +981,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         Any unencoded '+' in the POST body becomes a SPACE and fails Base64 validation with HTTP 400!"""
         try:
             text = raw_body.decode("utf-8")
-            # Reject raw '+' outright as well as via parse_qs (which converts '+' -> ' ')
             params = urllib.parse.parse_qs(text, keep_blank_values=True, strict_parsing=True)
             vals = params.get("input_protobuf_encoded")
             if not vals or not vals[0]:
@@ -228,19 +992,109 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_bad_protobuf(f"Invalid input_protobuf_encoded parameter: {exc}")
             return None
 
-    def do_POST(self):
-        global NEXT_CLIENT_ID, ACTIVE_CLIENT_ID, ACTIVE_REQUEST_ID, POLL_COUNT
+    def do_PUT(self):
         content_len = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(content_len) if content_len > 0 else b""
-
         parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path.startswith("/cloud_cdn/"):
+            rest = parsed.path[len("/cloud_cdn/"):]
+            parts = rest.split("/", 1)
+            if len(parts) != 2:
+                self.send_response(400)
+                self.end_headers()
+                return
+            appid = int(parts[0])
+            filename = urllib.parse.unquote(parts[1])
+            actual_sha = hashlib.sha1(raw_body).digest()
+            with STATE_LOCK:
+                staged = CLOUD_STAGED_PUTS.get((appid, filename))
+                if not staged:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if staged["expected_sha"] and actual_sha != staged["expected_sha"]:
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                staged["data"] = raw_body
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        global NEXT_CLIENT_ID, ACTIVE_CLIENT_ID, ACTIVE_REQUEST_ID, POLL_COUNT, CM_OFFLINE
+        content_len = int(self.headers.get("Content-Length", "0"))
+        raw_body = self.rfile.read(content_len) if content_len > 0 else b""
+        parsed = urllib.parse.urlparse(self.path)
+
+        # Test control endpoints for Steam Cloud E2E suite
+        if parsed.path == "/test/cloud_seed":
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            appid = int(payload.get("appid", 0))
+            replace = bool(payload.get("replace", False))
+            with STATE_LOCK:
+                app = get_or_init_cloud_app(appid)
+                if replace:
+                    app["files"].clear()
+                if "max_num_bytes" in payload:
+                    app["max_num_bytes"] = int(payload["max_num_bytes"])
+                if "max_num_files" in payload:
+                    app["max_num_files"] = int(payload["max_num_files"])
+                for f in payload.get("files", []):
+                    cpath = f["cloud_path"]
+                    data = base64.b64decode(f.get("content_b64", ""))
+                    app["files"][cpath] = {
+                        "data": data,
+                        "sha1": hashlib.sha1(data).digest(),
+                        "mtime": int(f.get("mtime", int(time.time()))),
+                        "machine_name": str(f.get("machine_name", "PC-Desktop")),
+                        "compress_zip": bool(f.get("compress_zip", False)),
+                        "persist_state": int(f.get("persist_state", 0)),
+                    }
+                if "change_number" in payload:
+                    app["change_number"] = int(payload["change_number"])
+                else:
+                    app["change_number"] += 1
+                ch = app["change_number"]
+            self._send_json({"ok": True, "appid": appid, "change_number": ch})
+            return
+
+        if parsed.path == "/test/cloud_reset_log":
+            with STATE_LOCK:
+                CLOUD_RPC_LOG.clear()
+                CLOUD_COMPLETED_BATCHES.clear()
+            self._send_json({"ok": True})
+            return
+
+        if parsed.path == "/test/cm_offline":
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            offline = bool(payload.get("offline", False))
+            to_close: list[socket.socket] = []
+            with STATE_LOCK:
+                CM_OFFLINE = offline
+                if offline:
+                    to_close = list(ACTIVE_WS_CONNS)
+            for c in to_close:
+                try:
+                    c.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            self._send_json({"ok": True, "offline": offline})
+            return
 
         if parsed.path.startswith("/IAuthenticationService/BeginAuthSessionViaQR/v1"):
             fields = self._parse_input_protobuf(raw_body)
             if fields is None:
                 return
-            # Strictly assert platform_type == 1 (k_EAuthTokenPlatformType_SteamClient)
-            # in BOTH top-level field 2 AND nested device_details (field 3) field 2!
             top_platform = fields.get(2, [(0, 0)])[0][1]
             dev_bytes = fields.get(3, [(2, b"")])[0][1]
             try:
@@ -257,7 +1111,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with STATE_LOCK:
                 NEXT_CLIENT_ID += 1
                 cid = NEXT_CLIENT_ID
-                # Bytes chosen specifically so Base64 of PollAuthSessionStatus protobuf ALWAYS contains '+', '/', AND '=='!
                 req_bytes = b"\xfb\xff\xfe\x3e\x7f\xbf\xfb\xef\xbe" + struct.pack(">Q", cid)
                 ACTIVE_CLIENT_ID = cid
                 ACTIVE_REQUEST_ID = req_bytes
@@ -288,13 +1141,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 POLL_COUNT += 1
                 count = POLL_COUNT
             if count == 1:
-                # First poll: waiting for scan
                 self._send_json({"response": {"had_remote_interaction": False}})
             elif count == 2:
-                # Second poll: user scanned QR on phone, awaiting Approve tap!
                 self._send_json({"response": {"had_remote_interaction": True}})
             else:
-                # Third poll: approved! Issue valid SteamClient JWT refresh + access tokens
                 self._send_json({
                     "response": {
                         "account_name": MOCK_ACCOUNT,
@@ -321,6 +1171,86 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+
+        if parsed.path.startswith("/ISteamDirectory/GetCMListForConnect/v1"):
+            self._send_json({
+                "response": {
+                    "serverlist": [
+                        {
+                            "endpoint": f"ws://127.0.0.1:{WS_PORT}/cmsocket/",
+                            "type": "websockets",
+                        }
+                    ]
+                }
+            })
+            return
+
+        if parsed.path.startswith("/v1/info/"):
+            aid_str = parsed.path[len("/v1/info/"):].strip("/")
+            try:
+                aid = int(aid_str)
+            except ValueError:
+                self.send_response(400)
+                self.end_headers()
+                return
+            ufs = MOCK_UFS_JSON.get(aid, {})
+            self._send_json({"data": {str(aid): {"_change_number": 1001, "ufs": ufs}}})
+            return
+
+        if parsed.path == "/test/cloud_state":
+            qs = urllib.parse.parse_qs(parsed.query)
+            aid = int(qs.get("appid", ["0"])[0] or "0")
+            with STATE_LOCK:
+                app = get_or_init_cloud_app(aid) if aid else None
+                files_out = {}
+                if app:
+                    for cpath, info in app["files"].items():
+                        files_out[cpath] = {
+                            "sha1": info["sha1"].hex(),
+                            "size": len(info["data"]),
+                            "mtime": info["mtime"],
+                            "machine_name": info.get("machine_name", ""),
+                            "content_b64": base64.b64encode(info["data"]).decode("ascii"),
+                        }
+                out = {
+                    "appid": aid,
+                    "change_number": app["change_number"] if app else 0,
+                    "files": files_out,
+                    "rpc_log": list(CLOUD_RPC_LOG),
+                    "completed_batches": list(CLOUD_COMPLETED_BATCHES),
+                    "cm_offline": CM_OFFLINE,
+                }
+            self._send_json(out)
+            return
+
+        if parsed.path.startswith("/cloud_cdn/"):
+            rest = parsed.path[len("/cloud_cdn/"):]
+            parts = rest.split("/", 1)
+            if len(parts) != 2:
+                self.send_response(400)
+                self.end_headers()
+                return
+            appid = int(parts[0])
+            filename = urllib.parse.unquote(parts[1])
+            with STATE_LOCK:
+                app = get_or_init_cloud_app(appid)
+                info = app["files"].get(filename)
+            if not info or info.get("persist_state", 0) != 0:
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw_data = info["data"]
+            payload = (
+                make_single_file_zip(filename.split("/")[-1] or "save.dat", raw_data)
+                if info.get("compress_zip", False)
+                else raw_data
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
 
         if parsed.path.startswith("/IPlayerService/GetOwnedGames/v1"):
             self._send_json({"response": {"game_count": len(MOCK_GAMES), "games": MOCK_GAMES}})
@@ -396,9 +1326,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 18765
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"MOCK_STEAM_SERVER_READY port={port}", flush=True)
+    global HTTP_PORT, WS_PORT
+    HTTP_PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18765
+    ws_pref = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    WS_PORT = start_cm_ws_server(ws_pref)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), Handler)
+    ready_info = {
+        "status": "MOCK_STEAM_SERVER_READY",
+        "port": HTTP_PORT,
+        "ws_port": WS_PORT,
+        "cm_ws_url": f"ws://127.0.0.1:{WS_PORT}/cmsocket/",
+    }
+    print(json.dumps(ready_info), flush=True)
     srv.serve_forever()
 
 

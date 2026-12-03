@@ -9,12 +9,14 @@
 #include "pe_inspector.h"
 #include "save_snapshotter.h"
 #include "steam_auth_depot.h"
+#include "steam_cloud_manager.h"
 #include "steam_library.h"
 #include "steam_models.h"
 
 #include <QAbstractListModel>
 #include <QByteArray>
 #include <QCheckBox>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QPixmap>
@@ -184,6 +186,29 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Touch-Friendly Steam Cloud Conflict Resolution Dialog (DP-1 800x520)
+// ---------------------------------------------------------------------------
+class CloudConflictDialog : public QDialog {
+    Q_OBJECT
+    friend class DuoSteamSelfTest;
+public:
+    explicit CloudConflictDialog(const CloudConflictSummary &summary,
+                                 duoshared::ThemeMode themeMode,
+                                 QWidget *parent = nullptr);
+
+    SteamCloudManager::ConflictResolution resolution() const { return m_resolution; }
+
+private:
+    SteamCloudManager::ConflictResolution m_resolution = SteamCloudManager::ConflictResolution::Cancel;
+    QLabel *m_headerLabel = nullptr;
+    QLabel *m_localCardBody = nullptr;
+    QLabel *m_cloudCardBody = nullptr;
+    QPushButton *m_useCloudBtn = nullptr;
+    QPushButton *m_keepLocalBtn = nullptr;
+    QPushButton *m_skipSyncBtn = nullptr;
+};
+
+// ---------------------------------------------------------------------------
 // SteamStageWindow (DSI-1 Top Screen 1200x675):
 //   Page 0: Hard Login Gate / Live Large QR Stage Card (ZERO internal content when signed out!)
 //   Page 1: Browse Hero Showcase (pre-baked 96x54 blurred hero + 250x375 cover, PE auto-profile)
@@ -205,7 +230,9 @@ public:
 
     // Unlocked Browse & Running states
     void showBrowseShowcase(const SteamGameEntry *game, int totalGames, int installedGames,
-                            const SteamAccountState &acc, const QString &downloadSummary);
+                            const SteamAccountState &acc, const QString &downloadSummary,
+                            const CloudGameState *cloudState = nullptr);
+    void updateCloudSyncBadge(quint32 appId, const CloudGameState &state);
     void showRunningOverlay(const SteamGameEntry &game, const RuntimeTelemetry &tel, qint64 elapsedSec);
     void setArtworkPixmap(const QString &gameId, bool hero, const QPixmap &pm);
     void showToast(const QString &text, int durationMs = 2400);
@@ -244,6 +271,7 @@ private:
     QWidget *m_browsePage = nullptr;
     QLabel *m_compatBadge = nullptr;
     QLabel *m_installBadge = nullptr;
+    QLabel *m_cloudSyncBadge = nullptr;
     QLabel *m_peProfileBadge = nullptr;
     QLabel *m_accountBadge = nullptr;
     QLabel *m_coverLabel = nullptr;
@@ -263,6 +291,7 @@ private:
     duoshared::DuoToastPill *m_toast = nullptr;
 
     QString m_currentGameId;
+    quint32 m_currentAppId = 0;
     QPixmap m_heroBackdrop;
 };
 
@@ -296,13 +325,15 @@ public:
                                             const SteamAccountState &acc = {});
 
     void launchGame(const SteamGameEntry &game);
+    void requestLaunchGame(const SteamGameEntry &game);
     void forceExitGame();
     bool isGameRunning() const;
     bool isLockedBehindLoginGate() const;
     void setActiveTab(DeckTab tab);
 
-    // Exposes live bridge, dark trackpad & diagnostic log buffer for selftests
+    // Exposes live bridge, cloud manager, dark trackpad & diagnostic log buffer for selftests
     PcInputBridge *inputBridge() const { return m_inputBridge; }
+    SteamCloudManager *cloudManager() const { return m_cloudMgr; }
     duoshared::DuoDarkTrackpadOverlay *darkTrackpad() const { return m_darkTrackpad; }
     QString recentLaunchLogs() const;
 
@@ -349,11 +380,18 @@ private:
     void onSelectedGameChanged();
     void updateTelemetryTimerGating();
 
-    // Tuning, PE Auto-Profile & Save Snapshots
+    // Tuning, PE Auto-Profile, Save Snapshots & Steam Cloud Sync
     void refreshTuningFields();
     void saveCurrentTuningFromUi(bool launchAfter);
     void refreshSnapshotStatusForSelected();
+    void refreshCloudStatusForSelected();
     void triggerSaveSnapshotAsync(const SteamGameEntry &game, const QString &reason, bool showToastOnDone);
+    void startGameProcess(const SteamGameEntry &game);
+    void triggerPostExitCloudSync(const SteamGameEntry &exitedGame);
+    void showCloudSyncBanner(const QString &message, int current, int total, bool preLaunchSkippable);
+    void hideCloudSyncBanner();
+    std::unique_ptr<CloudConflictDialog> createCloudConflictDialog(const CloudConflictSummary &summary);
+    void presentCloudConflictDialog(quint32 appId, const CloudConflictSummary &summary);
     void showLogsDialog();
     std::unique_ptr<QDialog> createAboutDialog();
     void showAboutDialog();
@@ -386,6 +424,7 @@ private:
 
     SteamLibrary *m_lib = nullptr;
     SteamAuthDepotManager *m_authDepot = nullptr;
+    SteamCloudManager *m_cloudMgr = nullptr;
     SteamStageWindow *m_stage = nullptr;
     PcInputBridge *m_inputBridge = nullptr;
     duoshared::DuoGamepad *m_gamepad = nullptr;
@@ -442,6 +481,10 @@ private:
     QPushButton *m_tuneJumpBtn = nullptr;
     QPushButton *m_favBtn = nullptr;
     QLabel *m_libraryStatusLabel = nullptr;
+    QFrame *m_cloudBannerFrame = nullptr;
+    QLabel *m_cloudBannerLabel = nullptr;
+    QProgressBar *m_cloudBannerProgress = nullptr;
+    QPushButton *m_cloudBannerSkipBtn = nullptr;
     QString m_activeFilter = QStringLiteral("all");
     QString m_selectedGameId;
     QString m_lastListQueryKey;
@@ -471,6 +514,8 @@ private:
     QLineEdit *m_testNotesEdit = nullptr;
     QPushButton *m_saveTestBtn = nullptr;
     QLabel *m_snapshotStatusLabel = nullptr;
+    QLabel *m_cloudStatusLabel = nullptr;
+    QPushButton *m_cloudSyncBtn = nullptr;
     QPushButton *m_snapshotNowBtn = nullptr;
     QPushButton *m_restoreSnapBtn = nullptr;
     QPushButton *m_saveTuningBtn = nullptr;
@@ -508,6 +553,7 @@ private:
     DuoToggleCheckBox *m_hapticsCheck = nullptr;
     DuoToggleCheckBox *m_gamemodeCheck = nullptr;
     DuoToggleCheckBox *m_autoSnapshotCheck = nullptr;
+    DuoToggleCheckBox *m_autoSyncCloudCheck = nullptr;
     DuoToggleCheckBox *m_prewarmCheck = nullptr;
     DuoToggleCheckBox *m_telShowGraphCheck = nullptr;
     DuoToggleCheckBox *m_telShowFpsCheck = nullptr;
@@ -586,6 +632,11 @@ private:
     int m_cachedBrightnessPct = 75;
     int m_cachedVolumePct = 70;
     bool m_dualScreen = true;
+    bool m_destroying = false;
+    bool m_pendingLaunchActive = false;
+    SteamGameEntry m_pendingLaunchGame;
+    SteamCloudManager::SyncMode m_activeCloudSyncMode = SteamCloudManager::SyncMode::Manual;
+    QPointer<CloudConflictDialog> m_activeConflictDialog;
 };
 
 } // namespace duosteam

@@ -10,15 +10,19 @@
   - Interactive top-screen OSK docking (`AppId::DuoSteam`) when `duo-kbd` opens on `DP-1`.
 - **Bottom Screen (`DP-1` `800×520` zero-clipping — *Companion Deck*):**
   - **Library:** Normalized `0600` SQLite WAL + FTS5 game list, virtual `QListView`, persistent green **`Installed`** badges & fixed **`Local`** filter (downloaded Steam titles + custom local EXEs preserved across syncs and restarts), semantic compatibility status labels (emerald `Verified`, cyan `Playable`, amber-coral `Unlikely`, neutral `Untested`), offline SQLite WAL `steam_sysreq_cache` polite background Store screener (~1 req/`1.15 s`, prioritizing selected/visible titles), and optional **`Hide Unlikely Playable`** filter (never hiding installed or hardware-tested games) with live footer summary counts.
-  - **Per-Game Tuning, Hardware Test Recorder & Save Backups:** Instant `PeInspector` (`~1.0 ms`) PE32/PE32+/ELF64 & `.bind` SteamStub auto-profiling, white `✓` / red `✕` vector toggles (`DuoToggleCheckBox`), per-game translator/renderer/resolution/borderless/FPS cap overrides, in-app **Hardware Test Status** recorder (auto-filled from last MangoHud session), and **Zstd-1 `SaveSnapshotter`** (`~45 ms` SHA-256 deduplicated backup & atomic restore).
+  - **Per-Game Tuning, Hardware Test Recorder, Save Backups & Steam Cloud Sync:** Instant `PeInspector` (`~1.0 ms`) PE32/PE32+/ELF64 & `.bind` SteamStub auto-profiling, white `✓` / red `✕` vector toggles (`DuoToggleCheckBox`), per-game translator/renderer/resolution/borderless/FPS cap overrides, in-app **Hardware Test Status** recorder (auto-filled from last MangoHud session), **Zstd-1 `SaveSnapshotter`** (`~45 ms` SHA-256 deduplicated backup & atomic restore across Wine and Native ARM64 runtimes), and 1-tap **`☁ Sync`** manual Steam Cloud sync with live status & quota usage.
   - **Downloads Queue:** Headless ARM64 **`DepotDownloader 3.4.0`** pinned to Cortex-A53 with pause/resume/cancel, MB/s progress, and lid-closed Wi-Fi keep-awake (`syncDownloadKeepAwakePid()`).
   - **In-Game Companion Mode:** Horizontal anti-aliased live **Frame-Time Graph (`ms`)** (`200`-sample buffer, `16.7 ms` / `33.3 ms` guides, `Now / Avg / p99`, MangoHud v0.7.1 timestamped CSV streaming), live SM6125 telemetry (A73 `2016 MHz` / Adreno 610 `950 MHz` / RAM+ZRAM), 1-tap FPS cap, side-by-side Top Brightness & Volume sliders, **Exit Game** (`setsid`/`-PGID` + `wineserver -k`), kernel **`/dev/uinput` PC Mouse Trackpad**, **2-page Hotkey Macro Deck**, and manual **`DuoDarkTrackpad`** (`🌙 Dim Screen`, auto-sleep OFF by default).
-  - **Settings & About:** Account Sign Out, Theme selector (`Midnight Slate` / `Soft Dark`, zero top-bar Theme button, zero AMOLED Black), **PC Spec Screener** (`Hide Unlikely Playable` default OFF `✕`, `Auto-Screen PC Specs` default ON `✓`, compact `Screen Specs` button & live screened counter), 5 configurable **Telemetry Deck** toggles (`Show Frame-Time Graph`, `Show FPS`, `Show CPU & Temp`, `Show GPU`, `Show Memory`), and uniform **About** technical details card.
+  - **Settings & About:** Account Sign Out, Theme selector (`Midnight Slate` / `Soft Dark`, zero top-bar Theme button, zero AMOLED Black), **PC Spec Screener** (`Hide Unlikely Playable` default OFF `✕`, `Auto-Screen PC Specs` default ON `✓`, compact `Screen Specs` button & live screened counter), **`Auto-Sync Steam Cloud Saves`** toggle (default ON `✓`), 5 configurable **Telemetry Deck** toggles (`Show Frame-Time Graph`, `Show FPS`, `Show CPU & Temp`, `Show GPU`, `Show Memory`), and uniform **About** technical details card.
 
-## Security & Passwordless QR Authentication
+## Security, Passwordless QR Auth & Automatic Bidirectional Steam Cloud Sync
 
 - **100% QR-Only Steam Auth:** Uses native `IAuthenticationService/BeginAuthSessionViaQR/v1` + `PollAuthSessionStatus/v1` with `k_EAuthTokenPlatformType_SteamClient` (`platform_type = 1`), integer-scaled `libqrencode.so.4` QR codes, and live countdown — zero password, 2FA code, or Web API key entry fields.
 - **Encrypted Vault & Ephemeral Bridge:** Stores session credentials in a `0600` **AES-256-GCM** `session.vault` (`libcrypto.so.3`) with offline cached-session support; passes credentials to `DepotDownloader` only via a `0600` tmpfs `account.config` shredded on exit, sign-out, or queue drain.
+- **Automatic Bidirectional Steam Cloud Sync (`SteamCmSocket` + `SteamCloudPaths` + `SteamCloudManager`):**
+  - **Native Steam CM WebSocket (`wss://<cm>/cmsocket/`):** Zero-dependency RFC-6455 Binary WebSocket + Protobuf wire client over `Qt6::Network`, directly reusing the SteamClient JWT from `session.vault` (`EMsg 5514 -> 751`, `EMsg 8903 -> 8904` PICS `ufs` discovery, and `EMsg 151 -> 147` `Cloud.*#1` Unified Service RPCs including PKZIP/gzip/zlib decompression & AES-256 Steam symmetric decryption).
+  - **Universal PICS `ufs` + Root 0 Across All 4 Runtimes:** Evaluates Valve PICS `savefiles`, `rootoverrides`, `pathtransforms`, and `{64BitSteamID}`/`{Steam3AccountID}` placeholders across **Wine (`wine-pe` + `gbe_fork`)**, **Native ARM64 JVM (`gameinstall`)**, **Native ARM64 Godot 3 (`LinuxXdgDataHome`)**, **Native ARM64 NW.js** (`--user-data-dir` redirect to `~/.local/share/duosteam/nwjs-data/<gameKey>/Default`), and **Root 0 (`ISteamRemoteStorage`)**, rejecting `..`/absolute path traversals.
+  - **Pre-Launch / Post-Exit Lifecycle & Conflict Protection:** Automatically pulls cloud saves before launch (slim 36 px `DP-1` progress banner with non-blocking **`Skip`** button; offline fallback never blocks playing), uploads local save mutations & deletions atomically after game exit (`BeginAppUploadBatch` .. `CompleteAppUploadBatchBlocking` + `SignalAppExitSyncDone`; offline sessions mark `Pending Upload` and flush on next reconnect), creates a mandatory **`SaveSnapshotter`** `.tar.zst` safety backup before ANY cloud download/overwrite mutates disk, and presents a touch-friendly 3-way **`CloudConflictDialog`** (`Use Cloud Saves` / `Keep Local Saves` / `Play Without Syncing`) whenever local and cloud saves both diverge from the SQLite baseline (`steam_cloud_files`). Live status is surfaced on `DSI-1` Stage (`☁ Synced` / `☁ Syncing...` / `☁ Pending Upload` / `☁ Conflict` / `☁ Offline`).
 
 ## SM6125 Runtime Stack (`duosteam-run` v2.0.0)
 
@@ -54,7 +58,8 @@ cd duostack
 ./scripts/cross-build.sh
 DUO_SSH_KEY=~/.ssh/duo_key ./scripts/install-duo.sh root@10.55.0.1
 
-# Live Wayland self-test (10/10 dual-screen + 10/10 --single-screen)
-./duosteam-selftest
-./duosteam-selftest --single-screen
+# Live Wayland self-test (11/11 dual-screen + 11/11 --single-screen) & read-only live Valve CM PICS probe
+./duosteam-selftest --mock-http http://127.0.0.1:18765
+./duosteam-selftest --mock-http http://127.0.0.1:18765 --single-screen
+./duosteam-selftest --live-pics-probe
 ```

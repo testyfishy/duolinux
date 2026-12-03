@@ -9,14 +9,19 @@
 #include "pe_inspector.h"
 #include "save_snapshotter.h"
 #include "steam_auth_depot.h"
+#include "steam_cloud_manager.h"
+#include "steam_cloud_paths.h"
+#include "steam_cm_socket.h"
 #include "steam_feasibility.h"
 #include "steam_library.h"
+#include "steam_pb_wire.h"
 
 #include <QApplication>
 #include <QColor>
 #include <QComboBox>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDialog>
 #include <QDir>
@@ -26,6 +31,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -33,14 +39,21 @@
 #include <QListView>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPainter>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSet>
 #include <QStackedWidget>
 #include <QStyleFactory>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
+#include <QUrl>
 
 #include <cstdio>
 #include <cstring>
@@ -102,6 +115,49 @@ bool verifyWidgetInBounds(QWidget *child, QWidget *deck, const QString &label, Q
                      .arg(br.x())
                      .arg(br.y());
         return false;
+    }
+    return true;
+}
+
+bool httpJsonRequest(const QString &method,
+                     const QString &urlStr,
+                     const QJsonObject &bodyObj,
+                     QJsonObject *outResp,
+                     QString *errOut = nullptr) {
+    QNetworkAccessManager nam;
+    QNetworkRequest req{QUrl(urlStr)};
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = nullptr;
+    if (method == QLatin1String("POST")) {
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        const QByteArray payload = QJsonDocument(bodyObj).toJson(QJsonDocument::Compact);
+        reply = nam.post(req, payload);
+    } else {
+        reply = nam.get(req);
+    }
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timeout.start(5000);
+    loop.exec();
+    const bool finished = reply->isFinished();
+    const auto err = reply->error();
+    const QByteArray raw = finished ? reply->readAll() : QByteArray();
+    const QString errStr = reply->errorString();
+    if (!finished)
+        reply->abort();
+    reply->deleteLater();
+    if (!finished || err != QNetworkReply::NoError) {
+        if (errOut)
+            *errOut = QStringLiteral("HTTP %1 %2 failed: %3").arg(method, urlStr, finished ? errStr : QStringLiteral("timeout"));
+        return false;
+    }
+    if (outResp) {
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (doc.isObject())
+            *outResp = doc.object();
     }
     return true;
 }
@@ -369,6 +425,8 @@ sleep 30
                 return fail(QStringLiteral("Default DuoSteamConfig::hideUnlikelyPlayable must be false!"));
             if (!freshCfg.autoScreenSpecs)
                 return fail(QStringLiteral("Default DuoSteamConfig::autoScreenSpecs must be true!"));
+            if (!freshCfg.autoSyncCloudSaves)
+                return fail(QStringLiteral("Default DuoSteamConfig::autoSyncCloudSaves must be true!"));
         }
 
         DuoSteamConfig cfg = lib.config();
@@ -395,6 +453,10 @@ sleep 30
 
         SteamStageWindow stage(&lib);
         SteamDeckWindow deck(&lib, &authDepot, &stage);
+        if (!mockHttpUrl.isEmpty() && deck.cloudManager()) {
+            deck.cloudManager()->setUfsFallbackBaseUrl(mockHttpUrl);
+            deck.cloudManager()->setTimeoutMs(4000);
+        }
 
         duoshared::DuoScreenRouter router(
             QStringLiteral("duosteam"),
@@ -413,7 +475,7 @@ sleep 30
         }
         pumpEvents(200);
 
-        std::printf("PASS [1/10]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
+        std::printf("PASS [1/11]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
                     stage.width(), stage.height(), deck.width(), deck.height());
 
         // 3. Verify Logged-Out HARD QR-ONLY LOGIN GATE (DSI-1 + DP-1, ZERO password/2FA fields, tabs locked!)
@@ -631,7 +693,7 @@ sleep 30
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_qr.png"));
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_qr.png"));
         }
-        std::printf("PASS [2/10]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
+        std::printf("PASS [2/11]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
                     deck.m_deckQrWidget->challenge().qrWidth, deck.m_deckQrWidget->challenge().qrWidth);
 
         // Wait for PollAuthSessionStatus (+ / = request_id validation + had_remote_interaction + approval) -> unlock shell -> library sync + artwork!
@@ -935,7 +997,7 @@ sleep 30
             }
         }
 
-        std::printf("PASS [3/10]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
+        std::printf("PASS [3/11]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
                     syncedCount,
                     stageCoverArtSize.width(), stageCoverArtSize.height(),
                     heroBackdropArtSize.width(), heroBackdropArtSize.height());
@@ -1060,7 +1122,7 @@ sleep 30
         }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_settings.png"));
-        std::printf("PASS [4/10]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
+        std::printf("PASS [4/11]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
 
         // 6. Verify Normalized SQLite WAL 2,000-game bulk/delta sync & < 5 ms search (isolated DB)!
         {
@@ -1119,7 +1181,7 @@ sleep 30
                 return fail(QStringLiteral("2000-game SQLite search failed (hits=%1, time=%2 ms, limit=10.0 ms)")
                                 .arg(found.size()).arg(searchMs, 0, 'f', 2));
             }
-            std::printf("PASS [5/10]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
+            std::printf("PASS [5/11]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
                         static_cast<long long>(bulkMs), static_cast<long long>(deltaMs),
                         searchMs, static_cast<int>(found.size()));
             std::fflush(stdout);
@@ -1207,7 +1269,7 @@ sleep 30
             if (recNwjs.fpsCap != FpsCap::FpsOff || recNwjs.graphicsBackend != GraphicsBackend::Native)
                 return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for NwjsNative"));
 
-            std::printf("PASS [6/10]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native, NW.js Native ARM64; avg=%.2fms)\n",
+            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native, NW.js Native ARM64; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -1267,7 +1329,7 @@ sleep 30
             QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
             if (restored != payload)
                 return fail(QStringLiteral("Restored save content mismatch"));
-            std::printf("PASS [7/10]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
+            std::printf("PASS [7/11]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
                         static_cast<long long>(snapMs), snapRatio,
                         static_cast<long long>(m1.rawBytes), static_cast<long long>(m1.sizeBytes));
         }
@@ -1541,7 +1603,7 @@ sleep 30
         if (deck.isGameRunning())
             return fail(QStringLiteral("forceExitGame() did not terminate game process"));
 
-        std::printf("PASS [8/10]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
+        std::printf("PASS [8/11]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
                     static_cast<long long>(macroEnqueueMs));
 
         // 10. Verify Borderless Fullscreen default runner arguments & real /usr/local/bin/duosteam-run v2.0.0 --dry-run!
@@ -1709,9 +1771,9 @@ sleep 30
                     }
                 }
 
-                std::printf("PASS [9/10]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs) verified\n");
+                std::printf("PASS [9/11]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs) verified\n");
             } else {
-                std::printf("PASS [9/10]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
+                std::printf("PASS [9/11]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }
         }
 
@@ -1724,9 +1786,737 @@ sleep 30
             !deck.isLockedBehindLoginGate() || !stage.isShowingLoginGate()) {
             return fail(QStringLiteral("Sign Out did not wipe session.vault and lock both DSI-1 & DP-1 back to QR Login Gate"));
         }
-        std::printf("PASS [10/10]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
+        std::printf("PASS [10/11]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
 
-        std::printf("DUOSTEAM_SELFTEST_PASS (10/10)\n");
+        // 12. Pass [11/11] Steam Cloud Bidirectional Sync Suite (Universal 4-Runtime Matrix,
+        //     Pre-Launch PKZIP Download + SHA-1 + mtime + SQLite Baseline, Post-Exit Atomic Upload Batch,
+        //     True Conflict + CloudConflictDialog 800x520 Bounds + Pre-Download SaveSnapshotter Backup & Restore,
+        //     Offline Fallback & pending_upload Recovery, and Dual-Screen UI Bounds)!
+        {
+            // Re-sign-in cleanly via QR to verify post-signout recovery + active SteamClient JWT for CM Cloud!
+            authSucceeded = false;
+            deck.m_showQrBtn->click();
+            if (!waitUntil([&]() { return authSucceeded && authDepot.isSignedIn() && !deck.isLockedBehindLoginGate(); }, 10000))
+                return fail(QStringLiteral("Pass [11/11] re-sign-in after Sign Out failed"));
+            pumpEvents(150);
+
+            SteamCloudManager *cloudMgr = deck.cloudManager();
+            if (!cloudMgr)
+                return fail(QStringLiteral("SteamDeckWindow::cloudManager() is null"));
+            cloudMgr->setUfsFallbackBaseUrl(mockHttpUrl);
+            cloudMgr->setTimeoutMs(4000);
+
+            const QString steamId64 = lib.account().steamId64.isEmpty()
+                                          ? QStringLiteral("76561198000012345")
+                                          : lib.account().steamId64;
+
+            // (1) Universal UFS & 4-Runtime Path-Mapping Matrix + Traversal Rejection
+            {
+                // 646570 Slay the Spire (JVM gameinstall)
+                SteamGameEntry gSts;
+                gSts.id = QStringLiteral("steam_646570");
+                gSts.appId = 646570;
+                gSts.title = QStringLiteral("Slay the Spire");
+                gSts.installDir = tempRoot.filePath(QStringLiteral("Games/SlayTheSpire"));
+                gSts.binaryProfile.valid = true;
+                gSts.binaryProfile.engine = GameEngineKind::JavaLibGdx;
+                QDir().mkpath(gSts.installDir);
+                const CloudPathContext ctxSts = CloudPathContext::fromGame(gSts, steamId64, lib.account().accountName, cfg.prefixesRoot);
+                QJsonObject ufsResp;
+                QString httpErr;
+                if (!httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/v1/info/646570"), {}, &ufsResp, &httpErr))
+                    return fail(httpErr);
+                const CloudUfsConfig ufsSts = SteamCloudPaths::parseUfsConfig(
+                    ufsResp.value(QStringLiteral("data")).toObject().value(QStringLiteral("646570")).toObject().value(QStringLiteral("ufs")).toObject());
+                const QString mappedSts = SteamCloudPaths::mapCloudFileToLocalPath(ctxSts, ufsSts, QStringLiteral("%gameinstall%preferences/STSPlayer"));
+                if (mappedSts != QDir::cleanPath(gSts.installDir + QStringLiteral("/preferences/STSPlayer")))
+                    return fail(QStringLiteral("UFS 646570 JVM mapping mismatch: got '%1'").arg(mappedSts));
+
+                // 1942280 Brotato (Godot3 LinuxXdgDataHome + {64BitSteamID})
+                SteamGameEntry gBro;
+                gBro.id = QStringLiteral("steam_1942280");
+                gBro.appId = 1942280;
+                gBro.title = QStringLiteral("Brotato");
+                gBro.installDir = tempRoot.filePath(QStringLiteral("Games/Brotato"));
+                gBro.binaryProfile.valid = true;
+                gBro.binaryProfile.engine = GameEngineKind::Godot3Native;
+                const CloudPathContext ctxBro = CloudPathContext::fromGame(gBro, steamId64, lib.account().accountName, cfg.prefixesRoot);
+                if (!httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/v1/info/1942280"), {}, &ufsResp, &httpErr))
+                    return fail(httpErr);
+                const CloudUfsConfig ufsBro = SteamCloudPaths::parseUfsConfig(
+                    ufsResp.value(QStringLiteral("data")).toObject().value(QStringLiteral("1942280")).toObject().value(QStringLiteral("ufs")).toObject());
+                const QString mappedBro = SteamCloudPaths::mapCloudFileToLocalPath(
+                    ctxBro, ufsBro, QStringLiteral("%WinAppDataRoaming%Brotato/%1/save_v3_0.json").arg(steamId64));
+                const QString expectBro = QDir::cleanPath(xdgData + QStringLiteral("/Brotato/%1/save_v3_0.json").arg(steamId64));
+                if (mappedBro != expectBro)
+                    return fail(QStringLiteral("UFS 1942280 Godot3 mapping mismatch: got '%1' expected '%2'").arg(mappedBro, expectBro));
+
+                // 368340 CrossCode (NW.js --user-data-dir redirect)
+                SteamGameEntry gCc;
+                gCc.id = QStringLiteral("steam_368340");
+                gCc.appId = 368340;
+                gCc.title = QStringLiteral("CrossCode");
+                gCc.installDir = tempRoot.filePath(QStringLiteral("Games/CrossCode"));
+                gCc.binaryProfile.valid = true;
+                gCc.binaryProfile.engine = GameEngineKind::NwjsNative;
+                const CloudPathContext ctxCc = CloudPathContext::fromGame(gCc, steamId64, lib.account().accountName, cfg.prefixesRoot);
+                if (!httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/v1/info/368340"), {}, &ufsResp, &httpErr))
+                    return fail(httpErr);
+                const CloudUfsConfig ufsCc = SteamCloudPaths::parseUfsConfig(
+                    ufsResp.value(QStringLiteral("data")).toObject().value(QStringLiteral("368340")).toObject().value(QStringLiteral("ufs")).toObject());
+                const QString mappedCc = SteamCloudPaths::mapCloudFileToLocalPath(ctxCc, ufsCc, QStringLiteral("%WinAppDataLocal%cc.save"));
+                const QString expectCc = QDir::cleanPath(xdgData + QStringLiteral("/duosteam/nwjs-data/steam_368340/Default/cc.save"));
+                if (mappedCc != expectCc)
+                    return fail(QStringLiteral("UFS 368340 NW.js redirect mismatch: got '%1' expected '%2'").arg(mappedCc, expectCc));
+
+                // 1173820 FF VI (Wine WinMyDocuments + Root 0 GSE Saves)
+                SteamGameEntry gFf6;
+                gFf6.id = QStringLiteral("steam_1173820");
+                gFf6.appId = 1173820;
+                gFf6.title = QStringLiteral("FINAL FANTASY VI");
+                gFf6.installDir = tempRoot.filePath(QStringLiteral("Games/FF6"));
+                gFf6.binaryProfile.valid = true;
+                gFf6.binaryProfile.engine = GameEngineKind::Unity;
+                const CloudPathContext ctxFf6 = CloudPathContext::fromGame(gFf6, steamId64, lib.account().accountName, cfg.prefixesRoot);
+                if (!httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/v1/info/1173820"), {}, &ufsResp, &httpErr))
+                    return fail(httpErr);
+                const CloudUfsConfig ufsFf6 = SteamCloudPaths::parseUfsConfig(
+                    ufsResp.value(QStringLiteral("data")).toObject().value(QStringLiteral("1173820")).toObject().value(QStringLiteral("ufs")).toObject());
+                const QString mappedFf6 = SteamCloudPaths::mapCloudFileToLocalPath(
+                    ctxFf6, ufsFf6, QStringLiteral("%WinMyDocuments%My Games/FINAL FANTASY VI PR/Steam/%1/slot1.sav").arg(steamId64));
+                const QString expectFf6 = QDir::cleanPath(
+                    ctxFf6.prefixDir + QStringLiteral("/drive_c/users/%1/Documents/My Games/FINAL FANTASY VI PR/Steam/%2/slot1.sav")
+                                           .arg(ctxFf6.wineUser, steamId64));
+                if (mappedFf6 != expectFf6)
+                    return fail(QStringLiteral("UFS 1173820 Wine WinMyDocuments mismatch: got '%1' expected '%2'").arg(mappedFf6, expectFf6));
+
+                // Root 0 GSE Saves (Wine)
+                const QString mappedRoot0 = SteamCloudPaths::mapCloudFileToLocalPath(ctxFf6, ufsFf6, QStringLiteral("slot0.dat"));
+                const QString expectRoot0 = QDir::cleanPath(
+                    ctxFf6.prefixDir + QStringLiteral("/drive_c/users/%1/AppData/Roaming/GSE Saves/1173820/remote/slot0.dat").arg(ctxFf6.wineUser));
+                if (mappedRoot0 != expectRoot0)
+                    return fail(QStringLiteral("Root 0 GSE Saves mismatch: got '%1' expected '%2'").arg(mappedRoot0, expectRoot0));
+
+                // Strict path traversal rejection
+                if (SteamCloudPaths::isSafeRelativePath(QStringLiteral("../escape.sav")) ||
+                    !SteamCloudPaths::mapCloudFileToLocalPath(ctxSts, ufsSts, QStringLiteral("%gameinstall%preferences/../../etc/passwd")).isEmpty() ||
+                    !SteamCloudPaths::mapCloudFileToLocalPath(ctxFf6, ufsFf6, QStringLiteral("../evil.sav")).isEmpty() ||
+                    !SteamCloudPaths::mapCloudFileToLocalPath(ctxFf6, ufsFf6, QStringLiteral("/etc/passwd")).isEmpty()) {
+                    return fail(QStringLiteral("SteamCloudPaths failed to reject path traversal!"));
+                }
+            }
+
+            // Prepare installed test game Slay the Spire (646570) in library for full bidirectional E2E flow
+            SteamGameEntry stsGame;
+            stsGame.id = QStringLiteral("steam_646570");
+            stsGame.appId = 646570;
+            stsGame.title = QStringLiteral("Slay the Spire");
+            stsGame.installDir = tempRoot.filePath(QStringLiteral("Games/SlayTheSpire"));
+            stsGame.exePath = stsGame.installDir + QStringLiteral("/SlayTheSpire.exe");
+            stsGame.installed = true;
+            stsGame.installSizeBytes = 512LL * 1024 * 1024;
+            stsGame.binaryProfile.valid = true;
+            stsGame.binaryProfile.arch = PeArch::X64;
+            stsGame.binaryProfile.engine = GameEngineKind::JavaLibGdx;
+            QDir().mkpath(stsGame.installDir);
+            writeSyntheticPe(stsGame.exePath, true, false);
+            lib.upsertGame(stsGame, true);
+            pumpEvents(150);
+
+            // Also verify 223850 (3DMark, empty UFS + 0 files + 0 quota) reports CloudSyncStatus::Unsupported cleanly
+            {
+                SteamGameEntry g3d;
+                g3d.id = QStringLiteral("steam_223850");
+                g3d.appId = 223850;
+                g3d.title = QStringLiteral("3DMark");
+                g3d.installDir = tempRoot.filePath(QStringLiteral("Games/3DMark"));
+                g3d.installed = true;
+                bool done3d = false;
+                CloudSyncResult res3d;
+                auto conn = QObject::connect(cloudMgr, &SteamCloudManager::syncFinished,
+                                             [&](quint32 aid, const CloudSyncResult &r) {
+                                                 if (aid == 223850) { done3d = true; res3d = r; }
+                                             });
+                cloudMgr->syncGame(g3d, SteamCloudManager::SyncMode::Manual);
+                const bool okWait = waitUntil([&]() { return done3d; }, 6000);
+                QObject::disconnect(conn);
+                if (!okWait || res3d.status != CloudSyncStatus::Unsupported)
+                    return fail(QStringLiteral("223850 empty UFS did not resolve to CloudSyncStatus::Unsupported (status=%1)")
+                                    .arg(cloudSyncStatusKey(res3d.status)));
+            }
+
+            // (2) Pre-Launch Cloud-Only Download + PKZIP Decompression + SHA-1 + mtime + SQLite Baseline
+            const QByteArray seedPlayerBytes = QByteArrayLiteral("{\"name\":\"DuoHero\",\"ironclad_ascension\":12,\"cloud_zip_test\":true}\n");
+            const QByteArray seedAutoBytes = QByteArrayLiteral("AUTOSAVE_ACT2_FLOOR28_HP64_GOLD210");
+            const qint64 seedMtime1 = 1732600000;
+            const qint64 seedMtime2 = 1732600123;
+            {
+                QJsonArray filesArr;
+                filesArr.append(QJsonObject{
+                    {QStringLiteral("cloud_path"), QStringLiteral("%gameinstall%preferences/STSPlayer")},
+                    {QStringLiteral("content_b64"), QString::fromLatin1(seedPlayerBytes.toBase64())},
+                    {QStringLiteral("mtime"), seedMtime1},
+                    {QStringLiteral("machine_name"), QStringLiteral("SteamDeck-PC")},
+                    {QStringLiteral("compress_zip"), true},
+                });
+                filesArr.append(QJsonObject{
+                    {QStringLiteral("cloud_path"), QStringLiteral("%gameinstall%saves/IRONCLAD.autosave")},
+                    {QStringLiteral("content_b64"), QString::fromLatin1(seedAutoBytes.toBase64())},
+                    {QStringLiteral("mtime"), seedMtime2},
+                    {QStringLiteral("machine_name"), QStringLiteral("SteamDeck-PC")},
+                    {QStringLiteral("compress_zip"), false},
+                });
+                QString httpErr;
+                if (!httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cloud_seed"),
+                                     QJsonObject{
+                                         {QStringLiteral("appid"), 646570},
+                                         {QStringLiteral("replace"), true},
+                                         {QStringLiteral("files"), filesArr},
+                                     },
+                                     nullptr, &httpErr)) {
+                    return fail(httpErr);
+                }
+
+                bool preDone = false;
+                CloudSyncResult preRes;
+                auto conn = QObject::connect(cloudMgr, &SteamCloudManager::syncFinished,
+                                             [&](quint32 aid, const CloudSyncResult &r) {
+                                                 if (aid == 646570) { preDone = true; preRes = r; }
+                                             });
+                cloudMgr->syncGame(stsGame, SteamCloudManager::SyncMode::PreLaunch);
+                const bool okWait = waitUntil([&]() { return preDone; }, 8000);
+                QObject::disconnect(conn);
+                if (!okWait || !preRes.ok || preRes.status != CloudSyncStatus::Synced || preRes.downloadedCount != 2) {
+                    return fail(QStringLiteral("PreLaunch PKZIP download failed (wait=%1 ok=%2 status=%3 dl=%4 msg='%5')")
+                                    .arg(okWait ? 1 : 0).arg(preRes.ok ? 1 : 0)
+                                    .arg(cloudSyncStatusKey(preRes.status)).arg(preRes.downloadedCount).arg(preRes.message));
+                }
+
+                const QString p1 = stsGame.installDir + QStringLiteral("/preferences/STSPlayer");
+                const QString p2 = stsGame.installDir + QStringLiteral("/saves/IRONCLAD.autosave");
+                QFile f1(p1);
+                QFile f2(p2);
+                if (!f1.open(QIODevice::ReadOnly) || !f2.open(QIODevice::ReadOnly))
+                    return fail(QStringLiteral("Downloaded cloud save files missing on disk"));
+                const QByteArray got1 = f1.readAll();
+                const QByteArray got2 = f2.readAll();
+                if (got1 != seedPlayerBytes || got2 != seedAutoBytes)
+                    return fail(QStringLiteral("Downloaded/PKZIP-decompressed bytes mismatch"));
+                if (QFileInfo(p1).lastModified().toSecsSinceEpoch() != seedMtime1 ||
+                    QFileInfo(p2).lastModified().toSecsSinceEpoch() != seedMtime2) {
+                    return fail(QStringLiteral("Downloaded cloud save mtime not restored accurately"));
+                }
+                const auto baselines = lib.loadCloudFileBaselines(646570);
+                if (baselines.size() != 2)
+                    return fail(QStringLiteral("SQLite steam_cloud_files expected 2 baselines, got %1").arg(baselines.size()));
+            }
+
+            // (6a) Verify DSI-1 Stage m_cloudSyncBadge & DP-1 TabTuning ☁ Sync button + capture cloud_stage_and_tuning.png!
+            {
+                deck.setActiveTab(SteamDeckWindow::TabLibrary);
+                deck.refreshLibraryList();
+                pumpEvents(120);
+                const int stsRow = deck.m_gameModel->rowForGameId(stsGame.id);
+                if (stsRow < 0)
+                    return fail(QStringLiteral("Slay the Spire row missing in Library"));
+                deck.m_gameView->setCurrentIndex(deck.m_gameModel->index(stsRow, 0));
+                pumpEvents(140);
+                if (!stage.m_cloudSyncBadge || !stage.m_cloudSyncBadge->isVisible() ||
+                    !stage.m_cloudSyncBadge->text().contains(QLatin1String("Synced"))) {
+                    return fail(QStringLiteral("DSI-1 Stage m_cloudSyncBadge missing or wrong text ('%1')")
+                                    .arg(stage.m_cloudSyncBadge ? stage.m_cloudSyncBadge->text() : QStringLiteral("null")));
+                }
+                if (!verifyWidgetInBounds(stage.m_cloudSyncBadge, &stage, QStringLiteral("Stage CloudBadge"), clipErr))
+                    return fail(clipErr);
+
+                deck.setActiveTab(SteamDeckWindow::TabTuning);
+                pumpEvents(140);
+                if (auto *sa = deck.m_tabStack->widget(SteamDeckWindow::TabTuning)->findChild<QScrollArea *>())
+                    sa->ensureWidgetVisible(deck.m_cloudSyncBtn, 16, 16);
+                pumpEvents(120);
+                if (!deck.m_cloudSyncBtn || !deck.m_cloudSyncBtn->isVisible() ||
+                    deck.m_cloudSyncBtn->height() < 44 ||
+                    !deck.m_cloudStatusLabel || !deck.m_cloudStatusLabel->text().contains(QLatin1String("Cloud: Synced"))) {
+                    return fail(QStringLiteral("TabTuning Cloud Sync button/label mismatch (h=%1 lbl='%2')")
+                                    .arg(deck.m_cloudSyncBtn ? deck.m_cloudSyncBtn->height() : -1)
+                                    .arg(deck.m_cloudStatusLabel ? deck.m_cloudStatusLabel->text() : QStringLiteral("null")));
+                }
+                if (!verifyWidgetInBounds(deck.m_cloudSyncBtn, &deck, QStringLiteral("Tuning CloudSyncBtn"), clipErr) ||
+                    !verifyWidgetInBounds(deck.m_snapshotNowBtn, &deck, QStringLiteral("Tuning BackupNowBtn"), clipErr) ||
+                    !verifyWidgetInBounds(deck.m_restoreSnapBtn, &deck, QStringLiteral("Tuning RestoreBtn"), clipErr) ||
+                    !verifyWidgetInBounds(deck.m_cloudStatusLabel, &deck, QStringLiteral("Tuning CloudStatus"), clipErr))
+                    return fail(clipErr);
+
+                if (!shotDir.isEmpty()) {
+                    QDir().mkpath(shotDir);
+                    QImage stageImg = stage.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+                    stageImg.setDevicePixelRatio(1.0);
+                    QImage deckImg = deck.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+                    deckImg.setDevicePixelRatio(1.0);
+                    QImage composite(std::max(stageImg.width(), deckImg.width()),
+                                     stageImg.height() + deckImg.height() + 16,
+                                     QImage::Format_ARGB32);
+                    composite.fill(QColor(10, 14, 22));
+                    QPainter cp(&composite);
+                    cp.drawImage((composite.width() - stageImg.width()) / 2, 0, stageImg);
+                    cp.drawImage((composite.width() - deckImg.width()) / 2, stageImg.height() + 16, deckImg);
+                    cp.end();
+                    composite.save(shotDir + QStringLiteral("/cloud_stage_and_tuning.png"));
+                }
+            }
+
+            // (3) Post-Exit Atomic Upload Batch (modify 1, add 1, delete 1 baseline file)
+            const QByteArray modPlayerBytes = QByteArrayLiteral("{\"name\":\"DuoHero\",\"ironclad_ascension\":13,\"post_exit\":true}\n");
+            const QByteArray newSilentBytes = QByteArrayLiteral("{\"silent_wins\":7,\"best_score\":1420}\n");
+            {
+                QString httpErr;
+                QJsonObject beforeState;
+                if (!httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cloud_reset_log"), {}, nullptr, &httpErr) ||
+                    !httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/test/cloud_state?appid=646570"), {}, &beforeState, &httpErr)) {
+                    return fail(httpErr);
+                }
+                const qint64 changeBefore = beforeState.value(QStringLiteral("change_number")).toVariant().toLongLong();
+
+                {
+                    QFile mf(stsGame.installDir + QStringLiteral("/preferences/STSPlayer"));
+                    mf.open(QIODevice::WriteOnly | QIODevice::Truncate);
+                    mf.write(modPlayerBytes);
+                }
+                {
+                    QFile nf(stsGame.installDir + QStringLiteral("/preferences/STSDataTheSilent"));
+                    nf.open(QIODevice::WriteOnly | QIODevice::Truncate);
+                    nf.write(newSilentBytes);
+                }
+                QFile::remove(stsGame.installDir + QStringLiteral("/saves/IRONCLAD.autosave"));
+
+                bool postDone = false;
+                CloudSyncResult postRes;
+                auto conn = QObject::connect(cloudMgr, &SteamCloudManager::syncFinished,
+                                             [&](quint32 aid, const CloudSyncResult &r) {
+                                                 if (aid == 646570) { postDone = true; postRes = r; }
+                                             });
+                cloudMgr->syncGame(stsGame, SteamCloudManager::SyncMode::PostExit);
+                const bool okWait = waitUntil([&]() { return postDone; }, 8000);
+                QObject::disconnect(conn);
+                if (!okWait || !postRes.ok || postRes.uploadedCount != 2 || postRes.deletedCloudCount != 1) {
+                    return fail(QStringLiteral("PostExit atomic upload batch failed (ok=%1 up=%2 del=%3 msg='%4')")
+                                    .arg(postRes.ok ? 1 : 0).arg(postRes.uploadedCount).arg(postRes.deletedCloudCount).arg(postRes.message));
+                }
+
+                QJsonObject afterState;
+                if (!httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/test/cloud_state?appid=646570"), {}, &afterState, &httpErr))
+                    return fail(httpErr);
+                const qint64 changeAfter = afterState.value(QStringLiteral("change_number")).toVariant().toLongLong();
+                if (changeAfter <= changeBefore)
+                    return fail(QStringLiteral("Mock cloud change_number did not increment (%1 -> %2)").arg(changeBefore).arg(changeAfter));
+
+                QStringList rpcs;
+                for (const QJsonValue &v : afterState.value(QStringLiteral("rpc_log")).toArray())
+                    rpcs.append(v.toString());
+                const QStringList requiredRpcs = {
+                    QStringLiteral("Cloud.BeginAppUploadBatch#1"),
+                    QStringLiteral("Cloud.ClientBeginFileUpload#1"),
+                    QStringLiteral("Cloud.ClientCommitFileUpload#1"),
+                    QStringLiteral("Cloud.ClientDeleteFile#1"),
+                    QStringLiteral("Cloud.CompleteAppUploadBatchBlocking#1"),
+                    QStringLiteral("Cloud.SignalAppExitSyncDone#1"),
+                };
+                for (const QString &reqRpc : requiredRpcs) {
+                    if (!rpcs.contains(reqRpc))
+                        return fail(QStringLiteral("PostExit missing expected Steam Cloud RPC: %1").arg(reqRpc));
+                }
+                const QJsonArray batches = afterState.value(QStringLiteral("completed_batches")).toArray();
+                if (batches.isEmpty() || batches.last().toObject().value(QStringLiteral("batch_eresult")).toInt() != 1)
+                    return fail(QStringLiteral("CompleteAppUploadBatchBlocking did not commit with eresult=1"));
+
+                const QJsonObject cloudFiles = afterState.value(QStringLiteral("files")).toObject();
+                if (!cloudFiles.contains(QStringLiteral("%gameinstall%preferences/STSPlayer")) ||
+                    !cloudFiles.contains(QStringLiteral("%gameinstall%preferences/STSDataTheSilent")) ||
+                    cloudFiles.contains(QStringLiteral("%gameinstall%saves/IRONCLAD.autosave"))) {
+                    return fail(QStringLiteral("Mock cloud file map after PostExit batch does not match add/modify/delete"));
+                }
+                const QByteArray srvPlayer = QByteArray::fromBase64(
+                    cloudFiles.value(QStringLiteral("%gameinstall%preferences/STSPlayer")).toObject().value(QStringLiteral("content_b64")).toString().toLatin1());
+                if (srvPlayer != modPlayerBytes)
+                    return fail(QStringLiteral("Uploaded STSPlayer content mismatch on mock cloud server"));
+            }
+
+            // (4) True Conflict Detection + CloudConflictDialog 800x520 Bounds + Pre-Download SaveSnapshotter Backup & Restore
+            const QByteArray localDiverged = QByteArrayLiteral("LOCAL_DIVERGED_SAVE_V99_PRECIOUS_PROGRESS");
+            const QByteArray cloudDiverged = QByteArrayLiteral("CLOUD_DIVERGED_SAVE_V88_FROM_GAMING_PC");
+            {
+                const QString playerPath = stsGame.installDir + QStringLiteral("/preferences/STSPlayer");
+                {
+                    QFile lf(playerPath);
+                    lf.open(QIODevice::WriteOnly | QIODevice::Truncate);
+                    lf.write(localDiverged);
+                }
+                QJsonArray seedArr;
+                seedArr.append(QJsonObject{
+                    {QStringLiteral("cloud_path"), QStringLiteral("%gameinstall%preferences/STSPlayer")},
+                    {QStringLiteral("content_b64"), QString::fromLatin1(cloudDiverged.toBase64())},
+                    {QStringLiteral("mtime"), QDateTime::currentSecsSinceEpoch() + 60},
+                    {QStringLiteral("machine_name"), QStringLiteral("Gaming-PC")},
+                    {QStringLiteral("compress_zip"), false},
+                });
+                QString httpErr;
+                if (!httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cloud_seed"),
+                                     QJsonObject{{QStringLiteral("appid"), 646570}, {QStringLiteral("replace"), false}, {QStringLiteral("files"), seedArr}},
+                                     nullptr, &httpErr)) {
+                    return fail(httpErr);
+                }
+
+                bool sawConflict = false;
+                bool resolvedDone = false;
+                CloudSyncResult resolvedRes;
+                auto c1 = QObject::connect(cloudMgr, &SteamCloudManager::conflictDetected,
+                                           [&](quint32 aid, const CloudConflictSummary &) {
+                                               if (aid == 646570) sawConflict = true;
+                                           });
+                auto c2 = QObject::connect(cloudMgr, &SteamCloudManager::syncFinished,
+                                           [&](quint32 aid, const CloudSyncResult &r) {
+                                               if (aid == 646570) { resolvedDone = true; resolvedRes = r; }
+                                           });
+
+                deck.setActiveTab(SteamDeckWindow::TabLibrary);
+                pumpEvents(80);
+                cloudMgr->syncGame(stsGame, SteamCloudManager::SyncMode::Manual);
+                const bool conflictOk = waitUntil([&]() { return sawConflict && deck.m_activeConflictDialog && deck.m_activeConflictDialog->isVisible(); }, 8000);
+                if (!conflictOk) {
+                    QObject::disconnect(c1);
+                    QObject::disconnect(c2);
+                    return fail(QStringLiteral("True conflict did not emit conflictDetected and open CloudConflictDialog"));
+                }
+                pumpEvents(140);
+
+                // Verify ZERO silent overwrite before user choice!
+                {
+                    QFile checkLf(playerPath);
+                    checkLf.open(QIODevice::ReadOnly);
+                    if (checkLf.readAll() != localDiverged) {
+                        QObject::disconnect(c1);
+                        QObject::disconnect(c2);
+                        return fail(QStringLiteral("Conflict silently overwrote local save before user decision!"));
+                    }
+                }
+
+                CloudConflictDialog *cdlg = deck.m_activeConflictDialog.data();
+                if (cdlg->width() > 800 || cdlg->height() > 520 ||
+                    cdlg->m_useCloudBtn->height() < 44 || cdlg->m_keepLocalBtn->height() < 44 || cdlg->m_skipSyncBtn->height() < 44 ||
+                    !verifyWidgetInBounds(cdlg->m_headerLabel, cdlg, QStringLiteral("Conflict Header"), clipErr) ||
+                    !verifyWidgetInBounds(cdlg->m_localCardBody, cdlg, QStringLiteral("Conflict LocalCard"), clipErr) ||
+                    !verifyWidgetInBounds(cdlg->m_cloudCardBody, cdlg, QStringLiteral("Conflict CloudCard"), clipErr) ||
+                    !verifyWidgetInBounds(cdlg->m_useCloudBtn, cdlg, QStringLiteral("Conflict UseCloud"), clipErr) ||
+                    !verifyWidgetInBounds(cdlg->m_keepLocalBtn, cdlg, QStringLiteral("Conflict KeepLocal"), clipErr) ||
+                    !verifyWidgetInBounds(cdlg->m_skipSyncBtn, cdlg, QStringLiteral("Conflict SkipSync"), clipErr)) {
+                    QObject::disconnect(c1);
+                    QObject::disconnect(c2);
+                    return fail(clipErr.isEmpty()
+                                    ? QStringLiteral("CloudConflictDialog failed 800x520 / >=44px bounds check (dlg=%1x%2 btns=%3,%4,%5)")
+                                          .arg(cdlg->width()).arg(cdlg->height())
+                                          .arg(cdlg->m_useCloudBtn->height())
+                                          .arg(cdlg->m_keepLocalBtn->height())
+                                          .arg(cdlg->m_skipSyncBtn->height())
+                                    : clipErr);
+                }
+                if (!shotDir.isEmpty()) {
+                    QDir().mkpath(shotDir);
+                    cdlg->grab().save(shotDir + QStringLiteral("/cloud_conflict_dialog.png"));
+                }
+
+                // Choose "Use Cloud Saves" -> verify mandatory SaveSnapshotter pre-cloud-conflict backup + cloud download!
+                cdlg->m_useCloudBtn->click();
+                const bool resWait = waitUntil([&]() { return resolvedDone; }, 8000);
+                QObject::disconnect(c1);
+                QObject::disconnect(c2);
+                if (!resWait || !resolvedRes.ok || resolvedRes.downloadedCount < 1 || resolvedRes.backupSnapshotId.isEmpty()) {
+                    return fail(QStringLiteral("Conflict UseCloud resolution failed (ok=%1 dl=%2 snap='%3' msg='%4')")
+                                    .arg(resolvedRes.ok ? 1 : 0).arg(resolvedRes.downloadedCount)
+                                    .arg(resolvedRes.backupSnapshotId, resolvedRes.message));
+                }
+                {
+                    QFile afterCf(playerPath);
+                    afterCf.open(QIODevice::ReadOnly);
+                    if (afterCf.readAll() != cloudDiverged)
+                        return fail(QStringLiteral("UseCloud did not write cloud save bytes to disk"));
+                }
+
+                // Prove SaveSnapshotter::restoreSnapshot() recovers 100% of original local bytes!
+                const auto snaps = SaveSnapshotter::listSnapshots(stsGame.id);
+                SaveSnapshotMeta conflictSnap;
+                for (const auto &sm : snaps) {
+                    if (sm.snapshotId == resolvedRes.backupSnapshotId || sm.reason == QLatin1String("pre-cloud-conflict")) {
+                        conflictSnap = sm;
+                        break;
+                    }
+                }
+                if (conflictSnap.snapshotId.isEmpty())
+                    return fail(QStringLiteral("Pre-download SaveSnapshotter backup missing from listSnapshots"));
+                QString restoreErr;
+                if (!SaveSnapshotter::restoreSnapshot(conflictSnap, cfg.prefixesRoot, &restoreErr))
+                    return fail(QStringLiteral("SaveSnapshotter::restoreSnapshot failed for pre-cloud-conflict backup: %1").arg(restoreErr));
+                {
+                    QFile restoredF(playerPath);
+                    restoredF.open(QIODevice::ReadOnly);
+                    if (restoredF.readAll() != localDiverged)
+                        return fail(QStringLiteral("Restored pre-cloud-conflict snapshot did not recover original local bytes!"));
+                }
+                // Re-write cloudDiverged so local matches synced baseline cleanly before offline test
+                {
+                    QFile syncF(playerPath);
+                    syncF.open(QIODevice::WriteOnly | QIODevice::Truncate);
+                    syncF.write(cloudDiverged);
+                }
+            }
+
+            // (5) Offline Fallback & pending_upload Recovery
+            {
+                QString httpErr;
+                if (!httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cm_offline"),
+                                     QJsonObject{{QStringLiteral("offline"), true}}, nullptr, &httpErr)) {
+                    return fail(httpErr);
+                }
+                pumpEvents(150);
+
+                // Offline Pre-Launch MUST NOT block launching!
+                deck.requestLaunchGame(stsGame);
+                if (!waitUntil([&]() { return deck.isGameRunning(); }, 6000)) {
+                    httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cm_offline"),
+                                    QJsonObject{{QStringLiteral("offline"), false}}, nullptr, nullptr);
+                    return fail(QStringLiteral("Offline PreLaunch cloud sync blocked game launch!"));
+                }
+                deck.forceExitGame();
+                pumpEvents(200);
+                // Wait for any automatic post-exit offline check from forceExitGame to finish
+                waitUntil([&]() { return !cloudMgr->isSyncing(); }, 4000);
+
+                // Mutate local save while offline -> PostExit records PendingUpload
+                const QByteArray offlineBytes = QByteArrayLiteral("OFFLINE_PROGRESS_SAVE_V101_QUEUED");
+                {
+                    QFile of(stsGame.installDir + QStringLiteral("/preferences/STSPlayer"));
+                    of.open(QIODevice::WriteOnly | QIODevice::Truncate);
+                    of.write(offlineBytes);
+                }
+                bool offPostDone = false;
+                CloudSyncResult offPostRes;
+                auto connOff = QObject::connect(cloudMgr, &SteamCloudManager::syncFinished,
+                                                [&](quint32 aid, const CloudSyncResult &r) {
+                                                    if (aid == 646570) { offPostDone = true; offPostRes = r; }
+                                                });
+                cloudMgr->syncGame(stsGame, SteamCloudManager::SyncMode::PostExit);
+                const bool offWait = waitUntil([&]() { return offPostDone; }, 6000);
+                QObject::disconnect(connOff);
+                if (!offWait || offPostRes.status != CloudSyncStatus::PendingUpload ||
+                    lib.loadCloudState(646570).status != CloudSyncStatus::PendingUpload) {
+                    httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cm_offline"),
+                                    QJsonObject{{QStringLiteral("offline"), false}}, nullptr, nullptr);
+                    return fail(QStringLiteral("Offline PostExit did not record PendingUpload (status=%1)")
+                                    .arg(cloudSyncStatusKey(offPostRes.status)));
+                }
+
+                // Reconnect CM -> PreLaunch flushes PendingUpload cleanly!
+                if (!httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cm_offline"),
+                                     QJsonObject{{QStringLiteral("offline"), false}}, nullptr, &httpErr)) {
+                    return fail(httpErr);
+                }
+                pumpEvents(100);
+                bool flushDone = false;
+                CloudSyncResult flushRes;
+                auto connFlush = QObject::connect(cloudMgr, &SteamCloudManager::syncFinished,
+                                                  [&](quint32 aid, const CloudSyncResult &r) {
+                                                      if (aid == 646570) { flushDone = true; flushRes = r; }
+                                                  });
+                cloudMgr->syncGame(stsGame, SteamCloudManager::SyncMode::PreLaunch);
+                const bool flushWait = waitUntil([&]() { return flushDone; }, 8000);
+                QObject::disconnect(connFlush);
+                if (!flushWait || !flushRes.ok || flushRes.status != CloudSyncStatus::Synced || flushRes.uploadedCount < 1) {
+                    return fail(QStringLiteral("PendingUpload reconnect flush failed (ok=%1 status=%2 up=%3 msg='%4')")
+                                    .arg(flushRes.ok ? 1 : 0).arg(cloudSyncStatusKey(flushRes.status))
+                                    .arg(flushRes.uploadedCount).arg(flushRes.message));
+                }
+                QJsonObject finalSrv;
+                if (!httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/test/cloud_state?appid=646570"), {}, &finalSrv, &httpErr))
+                    return fail(httpErr);
+                const QByteArray flushedSrvBytes = QByteArray::fromBase64(
+                    finalSrv.value(QStringLiteral("files")).toObject()
+                        .value(QStringLiteral("%gameinstall%preferences/STSPlayer")).toObject()
+                        .value(QStringLiteral("content_b64")).toString().toLatin1());
+                if (flushedSrvBytes != offlineBytes)
+                    return fail(QStringLiteral("Flushed offline save bytes did not reach mock cloud server"));
+            }
+
+            // (6b) Verify Settings Auto-Sync Steam Cloud Saves toggle bounds & persistence + capture cloud_settings_toggle.png!
+            {
+                deck.setActiveTab(SteamDeckWindow::TabSettings);
+                pumpEvents(140);
+                if (!deck.m_autoSyncCloudCheck || !deck.m_autoSyncCloudCheck->isChecked())
+                    return fail(QStringLiteral("Settings Auto-Sync Steam Cloud Saves toggle missing or not ON by default"));
+                if (auto *sa = deck.m_tabStack->widget(SteamDeckWindow::TabSettings)->findChild<QScrollArea *>())
+                    sa->ensureWidgetVisible(deck.m_autoSyncCloudCheck, 16, 16);
+                pumpEvents(120);
+                if (!verifyWidgetInBounds(deck.m_autoSyncCloudCheck, &deck, QStringLiteral("Settings AutoSyncCloud"), clipErr))
+                    return fail(clipErr);
+                if (!shotDir.isEmpty()) {
+                    QDir().mkpath(shotDir);
+                    deck.grab().save(shotDir + QStringLiteral("/cloud_settings_toggle.png"));
+                }
+                deck.m_autoSyncCloudCheck->setChecked(false);
+                pumpEvents(60);
+                if (lib.config().autoSyncCloudSaves)
+                    return fail(QStringLiteral("Unchecking Auto-Sync Steam Cloud Saves did not persist to config"));
+                deck.m_autoSyncCloudCheck->setChecked(true);
+                pumpEvents(60);
+                if (!lib.config().autoSyncCloudSaves)
+                    return fail(QStringLiteral("Re-checking Auto-Sync Steam Cloud Saves did not persist to config"));
+            }
+
+            std::printf("PASS [11/11]: Steam Cloud Bidirectional Sync Suite verified (4-runtime UFS + Root 0 + traversal reject, PKZIP download + SHA-1 + mtime, atomic upload/delete batch, conflict dialog + pre-download SaveSnapshotter restore, offline pending_upload recovery, dual-screen bounds)\n");
+        }
+
+        std::printf("DUOSTEAM_SELFTEST_PASS (11/11)\n");
+        return 0;
+    }
+
+    static int runLivePicsProbe() {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        auto fail = [](const QString &msg) -> int {
+            std::fprintf(stderr, "DUOSTEAM_LIVE_PICS_PROBE_FAIL: %s\n", qPrintable(msg));
+            return 1;
+        };
+
+        SteamCmSocket cm;
+        bool loggedOn = false;
+        bool failed = false;
+        QString failMsg;
+        quint32 cellId = 0;
+        quint64 instanceId = 0;
+
+        QObject::connect(&cm, &SteamCmSocket::loggedOn, [&](int, quint32 cid, quint64 iid) {
+            loggedOn = true;
+            cellId = cid;
+            instanceId = iid;
+        });
+        QObject::connect(&cm, &SteamCmSocket::logonFailed, [&](int eRes, const QString &err) {
+            failed = true;
+            failMsg = QStringLiteral("CM logon failed (EResult=%1): %2").arg(eRes).arg(err);
+        });
+
+        QElapsedTimer clock;
+        clock.start();
+        cm.connectAnonymous(QStringLiteral("https://api.steampowered.com"), QString(), 15000);
+        if (!waitUntil([&]() { return loggedOn || failed; }, 16000) || !loggedOn)
+            return fail(failed ? failMsg : QStringLiteral("Timed out connecting anonymously to Valve Steam CM"));
+        const qint64 connectMs = clock.elapsed();
+        std::printf("LIVE_CM_ANON_LOGON_OK: cell_id=%u client_instance_id=%llu latency=%lldms\n",
+                    cellId, static_cast<unsigned long long>(instanceId), static_cast<long long>(connectMs));
+
+        const QVector<quint32> probeApps = {646570u, 1942280u, 368340u, 1173820u, 223850u};
+        bool picsDone = false;
+        bool picsOk = false;
+        QString picsErr;
+        QVector<PicsAppInfoResult> apps;
+
+        QElapsedTimer picsClock;
+        picsClock.start();
+        cm.requestPicsProductInfo(
+            probeApps,
+            [&](bool ok, const QString &err, const QVector<PicsAppInfoResult> &res) {
+                picsDone = true;
+                picsOk = ok;
+                picsErr = err;
+                apps = res;
+            },
+            15000);
+        if (!waitUntil([&]() { return picsDone; }, 16000) || !picsOk) {
+            cm.disconnectFromCm();
+            return fail(picsErr.isEmpty() ? QStringLiteral("Live PICS ProductInfo timed out") : picsErr);
+        }
+        const qint64 picsMs = picsClock.elapsed();
+        std::printf("LIVE_CM_PICS_OK: apps=%d latency=%lldms\n", static_cast<int>(apps.size()), static_cast<long long>(picsMs));
+
+        // Detect live on-device SteamID64 folder if present (read-only!)
+        QString detectedSteamId = QStringLiteral("76561198000012345");
+        {
+            const QDir broDir(QDir::homePath() + QStringLiteral("/.local/share/Brotato"));
+            if (broDir.exists()) {
+                for (const QString &sub : broDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                    if (sub.size() >= 15 && sub.startsWith(QLatin1String("7656"))) {
+                        detectedSteamId = sub;
+                        break;
+                    }
+                }
+            }
+        }
+
+        struct ProbeSpec {
+            quint32 appId;
+            const char *title;
+            const char *dirRel;
+            GameEngineKind engine;
+            bool expectUfs;
+        };
+        const QVector<ProbeSpec> specs = {
+            {646570u,  "Slay the Spire",   "DuoLibrary/Games/Steam/Slay the Spire", GameEngineKind::JavaLibGdx,   true},
+            {1942280u, "Brotato",          "DuoLibrary/Games/Steam/Brotato",        GameEngineKind::Godot3Native, true},
+            {368340u,  "CrossCode",        "DuoLibrary/Games/Steam/CrossCode",      GameEngineKind::NwjsNative,   true},
+            {1173820u, "FINAL FANTASY VI", "DuoLibrary/Games/Steam/FINAL FANTASY VI", GameEngineKind::Unity,      true},
+            {223850u,  "3DMark",           "DuoLibrary/Games/Steam/3DMark",         GameEngineKind::Unknown,      false},
+        };
+
+        int verifiedCount = 0;
+        for (const ProbeSpec &sp : specs) {
+            const PicsAppInfoResult *found = nullptr;
+            for (const PicsAppInfoResult &a : apps) {
+                if (a.appId == sp.appId) {
+                    found = &a;
+                    break;
+                }
+            }
+            if (!found || found->vdfBuffer.isEmpty()) {
+                cm.disconnectFromCm();
+                return fail(QStringLiteral("Missing live PICS VDF for app %1").arg(sp.appId));
+            }
+            const QJsonObject ufsObj = pb::extractUfsJsonFromAppInfoVdf(found->vdfBuffer);
+            const CloudUfsConfig ufs = SteamCloudPaths::parseUfsConfig(ufsObj);
+            if (sp.expectUfs && ufs.saveFiles.isEmpty()) {
+                cm.disconnectFromCm();
+                return fail(QStringLiteral("Expected non-empty UFS savefiles for app %1").arg(sp.appId));
+            }
+            if (!sp.expectUfs && !ufs.isEmpty()) {
+                cm.disconnectFromCm();
+                return fail(QStringLiteral("Expected empty UFS for app %1").arg(sp.appId));
+            }
+
+            SteamGameEntry g;
+            g.id = QStringLiteral("steam_%1").arg(sp.appId);
+            g.appId = sp.appId;
+            g.title = QString::fromLatin1(sp.title);
+            g.installDir = QDir::homePath() + QLatin1Char('/') + QString::fromLatin1(sp.dirRel);
+            g.binaryProfile.valid = (sp.engine != GameEngineKind::Unknown);
+            g.binaryProfile.engine = sp.engine;
+            const CloudPathContext ctx = CloudPathContext::fromGame(
+                g, detectedSteamId, QStringLiteral("duo"),
+                QDir::homePath() + QStringLiteral("/.local/share/duosteam/prefixes"));
+
+            QString firstResolvedDir = QStringLiteral("(none)");
+            if (!ufs.saveFiles.isEmpty())
+                firstResolvedDir = SteamCloudPaths::resolveRuleLocalDir(ctx, ufs, ufs.saveFiles.first());
+
+            const QVector<CloudLocalFile> localFiles = SteamCloudPaths::scanLocalSaveFiles(ctx, ufs);
+            QString samplePath = localFiles.isEmpty() ? QStringLiteral("(none on disk)") : localFiles.first().localPath;
+            std::printf("  PICS app=%u (%s) ch=%u rules=%d overrides=%d quota=%lld maxFiles=%d runtime=%s resolvedDir=%s matchedLocal=%d sample=%s\n",
+                        sp.appId, sp.title, found->changeNumber,
+                        static_cast<int>(ufs.saveFiles.size()), static_cast<int>(ufs.rootOverrides.size()),
+                        static_cast<long long>(ufs.quotaBytes), ufs.maxNumFiles,
+                        qPrintable(cloudRuntimeKindKey(ctx.runtime)),
+                        qPrintable(firstResolvedDir),
+                        static_cast<int>(localFiles.size()),
+                        qPrintable(samplePath));
+            ++verifiedCount;
+        }
+
+        cm.disconnectFromCm();
+        std::printf("DUOSTEAM_LIVE_PICS_PROBE_PASS (%d/5 apps)\n", verifiedCount);
         return 0;
     }
 
@@ -1821,6 +2611,10 @@ sleep 30
             authDepot.setAuthApiBaseUrl(mockAuthUrl);
         SteamStageWindow stage(&lib);
         SteamDeckWindow deck(&lib, &authDepot, &stage);
+        if (!mockAuthUrl.isEmpty() && deck.cloudManager()) {
+            deck.cloudManager()->setUfsFallbackBaseUrl(mockAuthUrl);
+            deck.cloudManager()->setTimeoutMs(4000);
+        }
 
         duoshared::DuoScreenRouter router(
             QStringLiteral("duosteam"),
@@ -1973,13 +2767,18 @@ int main(int argc, char *argv[]) {
     QCommandLineOption singleOpt(QStringLiteral("single-screen"), QStringLiteral("Force single screen"));
     QCommandLineOption qcDbOpt(QStringLiteral("qc-real-db"), QStringLiteral("Run live real-store visual QC on copied DB"), QStringLiteral("path"));
     QCommandLineOption qcArtOpt(QStringLiteral("qc-art-dir"), QStringLiteral("Optional art cache directory to copy for live QC"), QStringLiteral("dir"));
+    QCommandLineOption livePicsOpt(QStringLiteral("live-pics-probe"), QStringLiteral("Run read-only live Valve CM anonymous PICS UFS + 5-game path mapping probe"));
     parser.addOption(httpOpt);
     parser.addOption(shotOpt);
     parser.addOption(liveQrOpt);
     parser.addOption(singleOpt);
     parser.addOption(qcDbOpt);
     parser.addOption(qcArtOpt);
+    parser.addOption(livePicsOpt);
     parser.process(app);
+
+    if (parser.isSet(livePicsOpt))
+        return duosteam::DuoSteamSelfTest::runLivePicsProbe();
 
     if (parser.isSet(qcDbOpt)) {
         return duosteam::DuoSteamSelfTest::runLiveRealDbQc(

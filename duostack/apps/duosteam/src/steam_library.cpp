@@ -666,6 +666,33 @@ bool SteamLibrary::openDatabase() {
             "  min_ram_gb INTEGER NOT NULL DEFAULT 0,"
             "  min_storage_gb INTEGER NOT NULL DEFAULT 0,"
             "  screened_epoch_ms INTEGER NOT NULL DEFAULT 0"
+            ");"
+            "CREATE TABLE IF NOT EXISTS steam_cloud_ufs_cache ("
+            "  app_id INTEGER PRIMARY KEY NOT NULL,"
+            "  change_number INTEGER NOT NULL DEFAULT 0,"
+            "  ufs_json TEXT NOT NULL DEFAULT '{}',"
+            "  fetched_epoch_ms INTEGER NOT NULL DEFAULT 0"
+            ");"
+            "CREATE TABLE IF NOT EXISTS steam_cloud_state ("
+            "  app_id INTEGER PRIMARY KEY NOT NULL,"
+            "  steam_id64 TEXT NOT NULL DEFAULT '',"
+            "  last_change_number INTEGER NOT NULL DEFAULT 0,"
+            "  last_sync_epoch_ms INTEGER NOT NULL DEFAULT 0,"
+            "  sync_status TEXT NOT NULL DEFAULT 'idle',"
+            "  status_detail TEXT NOT NULL DEFAULT '',"
+            "  quota_used_bytes INTEGER NOT NULL DEFAULT 0,"
+            "  quota_max_bytes INTEGER NOT NULL DEFAULT 0,"
+            "  file_count INTEGER NOT NULL DEFAULT 0"
+            ");"
+            "CREATE TABLE IF NOT EXISTS steam_cloud_files ("
+            "  app_id INTEGER NOT NULL,"
+            "  cloud_path TEXT NOT NULL,"
+            "  local_path TEXT NOT NULL,"
+            "  baseline_sha1 TEXT NOT NULL DEFAULT '',"
+            "  baseline_size INTEGER NOT NULL DEFAULT 0,"
+            "  baseline_mtime INTEGER NOT NULL DEFAULT 0,"
+            "  last_synced_epoch_ms INTEGER NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (app_id, cloud_path)"
             ");";
 
         if (!execSql(api, raw, kSchemaSql, &m_dbError)) {
@@ -2855,6 +2882,262 @@ void SteamLibrary::startArtNetworkFetch(const PendingArtRequest &req, int fallba
         }
         self->pumpArtQueue();
     });
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional Steam Cloud Sync SQLite WAL Persistence
+// ---------------------------------------------------------------------------
+
+CloudUfsCacheEntry SteamLibrary::loadCloudUfsCache(quint32 appId) const {
+    CloudUfsCacheEntry out;
+    if (appId == 0)
+        return out;
+    const Sqlite3Api *api = sqliteApi();
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    if (!api || !m_sqlite)
+        return out;
+
+    static constexpr const char *kSql =
+        "SELECT change_number, ufs_json, fetched_epoch_ms FROM steam_cloud_ufs_cache WHERE app_id = ?1 LIMIT 1;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return out;
+    StmtGuard st(api, raw);
+    api->bind_int64(st.get(), 1, static_cast<std::int64_t>(appId));
+    if (api->step(st.get()) == kSqliteRow) {
+        out.appId = appId;
+        out.changeNumber = static_cast<quint32>(api->column_int64(st.get(), 0));
+        out.ufsJson = colText(api, st.get(), 1);
+        out.fetchedEpochMs = api->column_int64(st.get(), 2);
+        out.valid = true;
+    }
+    return out;
+}
+
+bool SteamLibrary::saveCloudUfsCache(quint32 appId,
+                                     quint32 changeNumber,
+                                     const QString &ufsJson,
+                                     qint64 fetchedEpochMs) {
+    if (appId == 0)
+        return false;
+    const Sqlite3Api *api = sqliteApi();
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    if (!api || !m_sqlite)
+        return false;
+
+    const qint64 ts = fetchedEpochMs > 0 ? fetchedEpochMs : QDateTime::currentMSecsSinceEpoch();
+    static constexpr const char *kSql =
+        "INSERT INTO steam_cloud_ufs_cache(app_id, change_number, ufs_json, fetched_epoch_ms) "
+        "VALUES(?1, ?2, ?3, ?4) "
+        "ON CONFLICT(app_id) DO UPDATE SET "
+        "  change_number=excluded.change_number,"
+        "  ufs_json=excluded.ufs_json,"
+        "  fetched_epoch_ms=excluded.fetched_epoch_ms;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return false;
+    StmtGuard st(api, raw);
+    api->bind_int64(st.get(), 1, static_cast<std::int64_t>(appId));
+    api->bind_int64(st.get(), 2, static_cast<std::int64_t>(changeNumber));
+    bindText(api, st.get(), 3, ufsJson.isEmpty() ? QStringLiteral("{}") : ufsJson);
+    api->bind_int64(st.get(), 4, ts);
+    return api->step(st.get()) == kSqliteDone;
+}
+
+CloudGameState SteamLibrary::loadCloudState(quint32 appId) const {
+    CloudGameState out;
+    out.appId = appId;
+    if (appId == 0)
+        return out;
+    const Sqlite3Api *api = sqliteApi();
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    if (!api || !m_sqlite)
+        return out;
+
+    static constexpr const char *kSql =
+        "SELECT steam_id64, last_change_number, last_sync_epoch_ms, sync_status, "
+        "status_detail, quota_used_bytes, quota_max_bytes, file_count "
+        "FROM steam_cloud_state WHERE app_id = ?1 LIMIT 1;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return out;
+    StmtGuard st(api, raw);
+    api->bind_int64(st.get(), 1, static_cast<std::int64_t>(appId));
+    if (api->step(st.get()) == kSqliteRow) {
+        out.steamId64 = colText(api, st.get(), 0);
+        out.lastChangeNumber = static_cast<quint64>(std::max<std::int64_t>(0, api->column_int64(st.get(), 1)));
+        out.lastSyncEpochMs = api->column_int64(st.get(), 2);
+        out.status = parseCloudSyncStatus(colText(api, st.get(), 3));
+        out.statusDetail = colText(api, st.get(), 4);
+        out.quotaUsedBytes = api->column_int64(st.get(), 5);
+        out.quotaMaxBytes = api->column_int64(st.get(), 6);
+        out.fileCount = api->column_int(st.get(), 7);
+    }
+    return out;
+}
+
+bool SteamLibrary::saveCloudState(const CloudGameState &state) {
+    if (state.appId == 0)
+        return false;
+    const Sqlite3Api *api = sqliteApi();
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    if (!api || !m_sqlite)
+        return false;
+
+    static constexpr const char *kSql =
+        "INSERT INTO steam_cloud_state("
+        "  app_id, steam_id64, last_change_number, last_sync_epoch_ms, sync_status,"
+        "  status_detail, quota_used_bytes, quota_max_bytes, file_count"
+        ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "
+        "ON CONFLICT(app_id) DO UPDATE SET "
+        "  steam_id64=excluded.steam_id64,"
+        "  last_change_number=excluded.last_change_number,"
+        "  last_sync_epoch_ms=excluded.last_sync_epoch_ms,"
+        "  sync_status=excluded.sync_status,"
+        "  status_detail=excluded.status_detail,"
+        "  quota_used_bytes=excluded.quota_used_bytes,"
+        "  quota_max_bytes=excluded.quota_max_bytes,"
+        "  file_count=excluded.file_count;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return false;
+    StmtGuard st(api, raw);
+    api->bind_int64(st.get(), 1, static_cast<std::int64_t>(state.appId));
+    bindText(api, st.get(), 2, state.steamId64);
+    api->bind_int64(st.get(), 3, static_cast<std::int64_t>(state.lastChangeNumber));
+    api->bind_int64(st.get(), 4, state.lastSyncEpochMs);
+    bindText(api, st.get(), 5, cloudSyncStatusKey(state.status));
+    bindText(api, st.get(), 6, state.statusDetail);
+    api->bind_int64(st.get(), 7, state.quotaUsedBytes);
+    api->bind_int64(st.get(), 8, state.quotaMaxBytes);
+    api->bind_int(st.get(), 9, state.fileCount);
+    return api->step(st.get()) == kSqliteDone;
+}
+
+QHash<quint32, CloudGameState> SteamLibrary::loadAllCloudStates() const {
+    QHash<quint32, CloudGameState> out;
+    const Sqlite3Api *api = sqliteApi();
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    if (!api || !m_sqlite)
+        return out;
+
+    static constexpr const char *kSql =
+        "SELECT app_id, steam_id64, last_change_number, last_sync_epoch_ms, sync_status, "
+        "status_detail, quota_used_bytes, quota_max_bytes, file_count FROM steam_cloud_state;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return out;
+    StmtGuard st(api, raw);
+    while (api->step(st.get()) == kSqliteRow) {
+        CloudGameState s;
+        s.appId = static_cast<quint32>(api->column_int64(st.get(), 0));
+        if (s.appId == 0)
+            continue;
+        s.steamId64 = colText(api, st.get(), 1);
+        s.lastChangeNumber = static_cast<quint64>(std::max<std::int64_t>(0, api->column_int64(st.get(), 2)));
+        s.lastSyncEpochMs = api->column_int64(st.get(), 3);
+        s.status = parseCloudSyncStatus(colText(api, st.get(), 4));
+        s.statusDetail = colText(api, st.get(), 5);
+        s.quotaUsedBytes = api->column_int64(st.get(), 6);
+        s.quotaMaxBytes = api->column_int64(st.get(), 7);
+        s.fileCount = api->column_int(st.get(), 8);
+        out.insert(s.appId, std::move(s));
+    }
+    return out;
+}
+
+QVector<CloudFileBaseline> SteamLibrary::loadCloudFileBaselines(quint32 appId) const {
+    QVector<CloudFileBaseline> out;
+    if (appId == 0)
+        return out;
+    const Sqlite3Api *api = sqliteApi();
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    if (!api || !m_sqlite)
+        return out;
+
+    static constexpr const char *kSql =
+        "SELECT cloud_path, local_path, baseline_sha1, baseline_size, baseline_mtime, last_synced_epoch_ms "
+        "FROM steam_cloud_files WHERE app_id = ?1 ORDER BY cloud_path ASC;";
+    sqlite3_stmt *raw = nullptr;
+    if (api->prepare_v2(static_cast<sqlite3 *>(m_sqlite), kSql, -1, &raw, nullptr) != kSqliteOk)
+        return out;
+    StmtGuard st(api, raw);
+    api->bind_int64(st.get(), 1, static_cast<std::int64_t>(appId));
+    while (api->step(st.get()) == kSqliteRow) {
+        CloudFileBaseline b;
+        b.appId = appId;
+        b.cloudPath = colText(api, st.get(), 0);
+        b.localPath = colText(api, st.get(), 1);
+        b.baselineSha1 = colText(api, st.get(), 2);
+        b.baselineSize = api->column_int64(st.get(), 3);
+        b.baselineMtime = api->column_int64(st.get(), 4);
+        b.lastSyncedEpochMs = api->column_int64(st.get(), 5);
+        if (!b.cloudPath.isEmpty())
+            out.append(std::move(b));
+    }
+    return out;
+}
+
+bool SteamLibrary::replaceCloudFileBaselines(quint32 appId, const QVector<CloudFileBaseline> &baselines) {
+    if (appId == 0)
+        return false;
+    const Sqlite3Api *api = sqliteApi();
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    if (!api || !m_sqlite)
+        return false;
+
+    auto *db = static_cast<sqlite3 *>(m_sqlite);
+    if (!execSql(api, db, "BEGIN IMMEDIATE;"))
+        return false;
+
+    bool ok = true;
+    {
+        sqlite3_stmt *delRaw = nullptr;
+        if (api->prepare_v2(db, "DELETE FROM steam_cloud_files WHERE app_id = ?1;", -1, &delRaw, nullptr) == kSqliteOk) {
+            StmtGuard delSt(api, delRaw);
+            api->bind_int64(delSt.get(), 1, static_cast<std::int64_t>(appId));
+            ok = (api->step(delSt.get()) == kSqliteDone);
+        } else {
+            ok = false;
+        }
+    }
+
+    if (ok && !baselines.isEmpty()) {
+        static constexpr const char *kInsSql =
+            "INSERT INTO steam_cloud_files("
+            "  app_id, cloud_path, local_path, baseline_sha1, baseline_size, baseline_mtime, last_synced_epoch_ms"
+            ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);";
+        sqlite3_stmt *insRaw = nullptr;
+        if (api->prepare_v2(db, kInsSql, -1, &insRaw, nullptr) == kSqliteOk) {
+            StmtGuard insSt(api, insRaw);
+            const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+            for (const CloudFileBaseline &b : baselines) {
+                if (b.cloudPath.isEmpty())
+                    continue;
+                api->reset(insSt.get());
+                api->clear_bindings(insSt.get());
+                api->bind_int64(insSt.get(), 1, static_cast<std::int64_t>(appId));
+                bindText(api, insSt.get(), 2, b.cloudPath);
+                bindText(api, insSt.get(), 3, b.localPath);
+                bindText(api, insSt.get(), 4, b.baselineSha1);
+                api->bind_int64(insSt.get(), 5, b.baselineSize);
+                api->bind_int64(insSt.get(), 6, b.baselineMtime);
+                api->bind_int64(insSt.get(), 7, b.lastSyncedEpochMs > 0 ? b.lastSyncedEpochMs : nowMs);
+                if (api->step(insSt.get()) != kSqliteDone) {
+                    ok = false;
+                    break;
+                }
+            }
+        } else {
+            ok = false;
+        }
+    }
+
+    if (ok) {
+        return execSql(api, db, "COMMIT;");
+    }
+    execSql(api, db, "ROLLBACK;");
+    return false;
 }
 
 } // namespace duosteam

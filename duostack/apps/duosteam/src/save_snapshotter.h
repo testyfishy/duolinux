@@ -2,6 +2,7 @@
 
 #include "steam_models.h"
 
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -45,10 +46,23 @@ public:
                                     int maxKeep,
                                     std::function<void(const SaveSnapshotMeta &, bool dedupSkipped, const QString &error)> done);
 
+    // Multi-runtime cloud safety backup (Wine + JVM + Godot 3 + NW.js):
+    // Archives exact copies of all existing local files + `_duosteam_cloud_manifest.json`
+    // into an atomic `.tar.zst` (`zstd -1`) snapshot under snapshotsDirForGame(gameId).
+    static SaveSnapshotMeta createCloudBackupSnapshot(
+        const QString &gameId,
+        quint32 appId,
+        const QVector<QPair<QString, QString>> &logicalAndLocalPaths,
+        const QString &reason = QStringLiteral("pre-cloud-download"),
+        int maxKeep = 5,
+        QString *errorOut = nullptr,
+        bool *dedupSkipped = nullptr);
+
     // Lists all snapshots for a game, sorted newest-first.
     static QVector<SaveSnapshotMeta> listSnapshots(const QString &gameId);
 
-    // Atomically restores a snapshot archive back into prefixDir.
+    // Atomically restores a snapshot archive: if it contains `_duosteam_cloud_manifest.json`,
+    // restores each file atomically to its recorded absolute path; otherwise restores into prefixDir.
     static bool restoreSnapshot(const SaveSnapshotMeta &meta,
                                 const QString &prefixDir,
                                 QString *errorOut = nullptr);

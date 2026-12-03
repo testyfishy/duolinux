@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPair>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -940,6 +941,8 @@ struct DuoSteamConfig {
     bool useGamemode = true;
     bool autoSnapshotSaves = true;
     int maxSnapshotsPerGame = 5;
+    bool autoSyncCloudSaves = true;
+    QString steamCmWsUrlOverride;
     bool prewarmWineserver = true;
     bool hideUnlikelyPlayable = false;
     bool autoScreenSpecs = true;
@@ -981,6 +984,9 @@ struct DuoSteamConfig {
         o.insert(QStringLiteral("useGamemode"), useGamemode);
         o.insert(QStringLiteral("autoSnapshotSaves"), autoSnapshotSaves);
         o.insert(QStringLiteral("maxSnapshotsPerGame"), maxSnapshotsPerGame);
+        o.insert(QStringLiteral("autoSyncCloudSaves"), autoSyncCloudSaves);
+        if (!steamCmWsUrlOverride.trimmed().isEmpty())
+            o.insert(QStringLiteral("steamCmWsUrlOverride"), steamCmWsUrlOverride.trimmed());
         o.insert(QStringLiteral("prewarmWineserver"), prewarmWineserver);
         o.insert(QStringLiteral("hideUnlikelyPlayable"), hideUnlikelyPlayable);
         o.insert(QStringLiteral("autoScreenSpecs"), autoScreenSpecs);
@@ -1025,6 +1031,8 @@ struct DuoSteamConfig {
         c.useGamemode = o.value(QStringLiteral("useGamemode")).toBool(true);
         c.autoSnapshotSaves = o.value(QStringLiteral("autoSnapshotSaves")).toBool(true);
         c.maxSnapshotsPerGame = o.value(QStringLiteral("maxSnapshotsPerGame")).toInt(5);
+        c.autoSyncCloudSaves = o.value(QStringLiteral("autoSyncCloudSaves")).toBool(true);
+        c.steamCmWsUrlOverride = o.value(QStringLiteral("steamCmWsUrlOverride")).toString().trimmed();
         c.prewarmWineserver = o.value(QStringLiteral("prewarmWineserver")).toBool(true);
         c.hideUnlikelyPlayable = o.value(QStringLiteral("hideUnlikelyPlayable")).toBool(false);
         c.autoScreenSpecs = o.value(QStringLiteral("autoScreenSpecs")).toBool(true);
@@ -1037,6 +1045,148 @@ struct DuoSteamConfig {
             c.globalDefaultLaunch = GameLaunchConfig::fromJson(o.value(QStringLiteral("globalDefaultLaunch")).toObject());
         return c;
     }
+};
+
+// ---------------------------------------------------------------------------
+// Bidirectional Steam Cloud Sync State & Models (Stage 2A)
+// ---------------------------------------------------------------------------
+enum class CloudSyncStatus {
+    Idle = 0,
+    Synced = 1,
+    Syncing = 2,
+    PendingUpload = 3,
+    Conflict = 4,
+    Offline = 5,
+    Unsupported = 6,
+    Error = 7,
+};
+
+inline QString cloudSyncStatusKey(CloudSyncStatus s) {
+    switch (s) {
+    case CloudSyncStatus::Synced: return QStringLiteral("synced");
+    case CloudSyncStatus::Syncing: return QStringLiteral("syncing");
+    case CloudSyncStatus::PendingUpload: return QStringLiteral("pending_upload");
+    case CloudSyncStatus::Conflict: return QStringLiteral("conflict");
+    case CloudSyncStatus::Offline: return QStringLiteral("offline");
+    case CloudSyncStatus::Unsupported: return QStringLiteral("unsupported");
+    case CloudSyncStatus::Error: return QStringLiteral("error");
+    case CloudSyncStatus::Idle: break;
+    }
+    return QStringLiteral("idle");
+}
+
+inline QString cloudSyncStatusLabel(CloudSyncStatus s) {
+    switch (s) {
+    case CloudSyncStatus::Synced: return QStringLiteral("Cloud Synced");
+    case CloudSyncStatus::Syncing: return QStringLiteral("Syncing...");
+    case CloudSyncStatus::PendingUpload: return QStringLiteral("Pending Upload");
+    case CloudSyncStatus::Conflict: return QStringLiteral("Cloud Conflict");
+    case CloudSyncStatus::Offline: return QStringLiteral("Cloud Offline");
+    case CloudSyncStatus::Unsupported: return QStringLiteral("Not Supported");
+    case CloudSyncStatus::Error: return QStringLiteral("Sync Error");
+    case CloudSyncStatus::Idle: break;
+    }
+    return QStringLiteral("Idle");
+}
+
+inline QString cloudSyncStatusColorHex(CloudSyncStatus s) {
+    switch (s) {
+    case CloudSyncStatus::Synced: return QStringLiteral("#22C55E");
+    case CloudSyncStatus::Syncing: return QStringLiteral("#38BDF8");
+    case CloudSyncStatus::PendingUpload: return QStringLiteral("#F59E0B");
+    case CloudSyncStatus::Conflict: return QStringLiteral("#EF4444");
+    case CloudSyncStatus::Offline: return QStringLiteral("#94A3B8");
+    case CloudSyncStatus::Unsupported: return QStringLiteral("#64748B");
+    case CloudSyncStatus::Error: return QStringLiteral("#F97316");
+    case CloudSyncStatus::Idle: break;
+    }
+    return QStringLiteral("#94A3B8");
+}
+
+inline CloudSyncStatus parseCloudSyncStatus(const QString &s) {
+    const QString low = s.trimmed().toLower();
+    if (low == QLatin1String("synced")) return CloudSyncStatus::Synced;
+    if (low == QLatin1String("syncing")) return CloudSyncStatus::Syncing;
+    if (low == QLatin1String("pending_upload")) return CloudSyncStatus::PendingUpload;
+    if (low == QLatin1String("conflict")) return CloudSyncStatus::Conflict;
+    if (low == QLatin1String("offline")) return CloudSyncStatus::Offline;
+    if (low == QLatin1String("unsupported")) return CloudSyncStatus::Unsupported;
+    if (low == QLatin1String("error")) return CloudSyncStatus::Error;
+    return CloudSyncStatus::Idle;
+}
+
+struct CloudUfsCacheEntry {
+    quint32 appId = 0;
+    quint32 changeNumber = 0;
+    QString ufsJson;
+    qint64 fetchedEpochMs = 0;
+    bool valid = false;
+};
+
+struct CloudGameState {
+    quint32 appId = 0;
+    QString steamId64;
+    quint64 lastChangeNumber = 0;
+    qint64 lastSyncEpochMs = 0;
+    CloudSyncStatus status = CloudSyncStatus::Idle;
+    QString statusDetail;
+    qint64 quotaUsedBytes = 0;
+    qint64 quotaMaxBytes = 0;
+    int fileCount = 0;
+};
+
+struct CloudFileBaseline {
+    quint32 appId = 0;
+    QString cloudPath;
+    QString localPath;
+    QString baselineSha1;
+    qint64 baselineSize = 0;
+    qint64 baselineMtime = 0;
+    qint64 lastSyncedEpochMs = 0;
+};
+
+struct CloudConflictFileInfo {
+    QString cloudPath;
+    QString localPath;
+    QString localSha1;
+    qint64 localSize = 0;
+    qint64 localMtime = 0;
+    bool localExists = false;
+    QString cloudSha1;
+    qint64 cloudSize = 0;
+    qint64 cloudMtime = 0;
+    bool cloudExists = false;
+    QString cloudMachineName;
+};
+
+struct CloudConflictSummary {
+    quint32 appId = 0;
+    QString gameId;
+    QString gameTitle;
+    int localFileCount = 0;
+    qint64 localTotalBytes = 0;
+    qint64 localLatestMtime = 0;
+    int cloudFileCount = 0;
+    qint64 cloudTotalBytes = 0;
+    qint64 cloudLatestMtime = 0;
+    QString cloudMachineName;
+    QVector<CloudConflictFileInfo> conflictedFiles;
+};
+
+struct CloudSyncResult {
+    quint32 appId = 0;
+    CloudSyncStatus status = CloudSyncStatus::Idle;
+    bool ok = false;
+    bool cancelled = false;
+    int downloadedCount = 0;
+    int uploadedCount = 0;
+    int deletedLocalCount = 0;
+    int deletedCloudCount = 0;
+    int mappedCloudFileCount = 0;
+    QString message;
+    QString backupSnapshotId;
+    QStringList pendingRemoteMachines;
+    QVector<QPair<QString, QString>> mappedCloudToLocal;
 };
 
 struct RuntimeTelemetry {
