@@ -22,6 +22,12 @@ STEAM_MODE="shim"
 A73_PIN="1"
 CACHE_ENABLED="1"
 TU_DEBUG_OPT="noconform"
+TU_DEBUG_EXPLICIT="0"
+WAYLAND_MODE="0"
+WAYLAND_SET="0"
+RENDER_SCALE=""
+RENDER_SCALE_SET="0"
+COMPAT_LEDGER="${DUOSTEAM_COMPAT_LEDGER:-/usr/share/duosteam/hardware_compat_ledger.json}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 STATE_FILE="${RUNTIME_DIR}/duosteam-active.json"
 DRY_RUN="0"
@@ -61,6 +67,8 @@ Options:
   --gamemode-owner <mode>   self | caller (default: self; caller avoids double refcount)
   --cache <0|1>             Enable per-game Box64/FEX/DXVK/Mesa cache vault (default: 1)
   --tu-debug <flags>        Turnip TU_DEBUG flags (default: noconform)
+  --wayland <0|1>           Use native winewayland.drv (1) or XWayland (0, default)
+  --render-scale <float>    Wayland wp_viewporter scale factor (0.25..1.0, e.g. 0.5)
   --state-file <path>       Live state JSON path (default: $XDG_RUNTIME_DIR/duosteam-active.json)
   --mangohud <0|1>          Enable MangoHud frame logging + live FPS cap (default: 0)
   --prewarm <0|1>           Keep single-prefix wineserver -p 30 warm (default: 0)
@@ -93,7 +101,9 @@ while [ $# -gt 0 ]; do
         --a73-pin)        A73_PIN="${2:-1}"; shift 2 ;;
         --gamemode-owner) GAMEMODE_OWNER="${2:-self}"; shift 2 ;;
         --cache)          CACHE_ENABLED="${2:-1}"; shift 2 ;;
-        --tu-debug)       TU_DEBUG_OPT="${2:-noconform}"; shift 2 ;;
+        --tu-debug)       TU_DEBUG_OPT="${2:-}"; [ "$TU_DEBUG_OPT" != "noconform" ] && TU_DEBUG_EXPLICIT="1"; shift 2 ;;
+        --wayland)        WAYLAND_MODE="${2:-0}"; WAYLAND_SET="1"; shift 2 ;;
+        --render-scale)   RENDER_SCALE="${2:-}"; RENDER_SCALE_SET="1"; shift 2 ;;
         --state-file)     STATE_FILE="${2:-}"; shift 2 ;;
         --mangohud)       MANGOHUD_ENABLE="${2:-0}"; shift 2 ;;
         --prewarm)        PREWARM_ENABLE="${2:-0}"; shift 2 ;;
@@ -140,6 +150,110 @@ case "$RUNTIME_MODE" in
     auto|native-godot3|native-jvm|native-nwjs|3dmark-ipc|wine) ;;
     *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
+
+# Honor DUOSTEAM_WAYLAND / DUOSTEAM_RENDER_SCALE env overrides (and check custom env before ledger defaults)
+if [ "$WAYLAND_SET" = "0" ] && [ -n "${DUOSTEAM_WAYLAND:-}" ]; then
+    WAYLAND_MODE="$DUOSTEAM_WAYLAND"
+    WAYLAND_SET="1"
+fi
+if [ "$RENDER_SCALE_SET" = "0" ] && [ -n "${DUOSTEAM_RENDER_SCALE:-}" ]; then
+    RENDER_SCALE="$DUOSTEAM_RENDER_SCALE"
+    RENDER_SCALE_SET="1"
+fi
+
+# Pre-scan DUOSTEAM_CUSTOM_ENV & --env args so explicit user overrides ALWAYS beat ledger defaults
+prescan_custom_override() {
+    local pair="$1"
+    pair="${pair#"${pair%%[![:space:]]*}"}"
+    pair="${pair%"${pair##*[![:space:]]}"}"
+    [[ "$pair" != *=* ]] && return 0
+    local k="${pair%%=*}"
+    local v="${pair#*=}"
+    case "$k" in
+        DUOSTEAM_WAYLAND)
+            if [ "$WAYLAND_SET" = "0" ]; then
+                WAYLAND_MODE="$v"
+                WAYLAND_SET="1"
+            fi
+            ;;
+        DUOSTEAM_RENDER_SCALE|WINE_WAYLAND_RENDER_SCALE)
+            if [ "$RENDER_SCALE_SET" = "0" ]; then
+                RENDER_SCALE="$v"
+                RENDER_SCALE_SET="1"
+            fi
+            ;;
+        TU_DEBUG)
+            TU_DEBUG_EXPLICIT="1"
+            ;;
+    esac
+}
+if [ -n "${DUOSTEAM_CUSTOM_ENV:-}" ]; then
+    while IFS= read -r line; do
+        IFS=';' read -ra segs <<< "$line"
+        for seg in "${segs[@]}"; do
+            prescan_custom_override "$seg"
+        done
+    done <<< "$DUOSTEAM_CUSTOM_ENV"
+fi
+for kv in "${CUSTOM_ENV_ARGS[@]}"; do
+    prescan_custom_override "$kv"
+done
+
+# Auto-apply verified per-game ledger defaults (wayland, renderScale, tuDebug) when not overridden
+if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ]; then
+    LEDGER_DEFAULTS="$(python3 - "$COMPAT_LEDGER" "$APPID" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+    aid = int(sys.argv[2])
+    for g in data.get("games", []):
+        if g.get("appId") == aid:
+            wl = ""
+            if "wayland" in g and isinstance(g["wayland"], bool):
+                wl = "1" if g["wayland"] else "0"
+            rs = ""
+            if "renderScale" in g and g["renderScale"] is not None:
+                rs = str(g["renderScale"]).strip()
+            td = ""
+            if "tuDebug" in g and isinstance(g["tuDebug"], str):
+                td = g["tuDebug"].strip()
+            print(f"{wl}\t{rs}\t{td}")
+            break
+except Exception:
+    pass
+PY
+)"
+    if [ -n "$LEDGER_DEFAULTS" ]; then
+        IFS=$'\t' read -r LEDGER_WL LEDGER_RS LEDGER_TD <<< "$LEDGER_DEFAULTS"
+        if [ "$WAYLAND_SET" = "0" ] && [ -n "$LEDGER_WL" ]; then
+            WAYLAND_MODE="$LEDGER_WL"
+        fi
+        if [ "$RENDER_SCALE_SET" = "0" ] && [ -n "$LEDGER_RS" ]; then
+            RENDER_SCALE="$LEDGER_RS"
+        fi
+        if [ "$TU_DEBUG_EXPLICIT" = "0" ] && [ -n "$LEDGER_TD" ]; then
+            TU_DEBUG_OPT="$LEDGER_TD"
+        fi
+    fi
+fi
+
+case "$WAYLAND_MODE" in
+    0|1) ;;
+    *) echo "ERROR: Invalid --wayland '$WAYLAND_MODE' (expected 0 or 1)" >&2; exit 2 ;;
+esac
+if [ -n "$RENDER_SCALE" ]; then
+    if ! awk -v s="$RENDER_SCALE" 'BEGIN { exit !(s ~ /^[0-9]*\.?[0-9]+$/ && (s + 0) >= 0.25 && (s + 0) <= 1.0) }'; then
+        echo "ERROR: Invalid --render-scale '$RENDER_SCALE' (expected float in 0.25..1.0)" >&2
+        exit 2
+    fi
+fi
+
+# Live kernel /dev/ntsync + Hangover wineserver capability detection
+NTSYNC_READY="0"
+if [ -c /dev/ntsync ] && grep -aqF '/dev/ntsync' /usr/bin/wineserver 2>/dev/null; then
+    NTSYNC_READY="1"
+fi
 
 # Enforce TU_DEBUG=noconform when using DXVK 2.7.1 on Adreno 610 (upgrades Vulkan 1.0 -> 1.3)
 if [ "$GPU_MODE" = "dxvk" ] && [ -z "$TU_DEBUG_OPT" ]; then
@@ -517,7 +631,11 @@ RENV["mesa_glthread"]="true"
 RENV["MESA_SHADER_CACHE_MAX_SIZE"]="1G"
 RENV["XDG_RUNTIME_DIR"]="$RUNTIME_DIR"
 RENV["WAYLAND_DISPLAY"]="${WAYLAND_DISPLAY:-wayland-0}"
-RENV["DISPLAY"]="${DISPLAY:-:0}"
+if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ]; then
+    : # Native winewayland.drv requires DISPLAY unset (also unset before exec below)
+else
+    RENV["DISPLAY"]="${DISPLAY:-:0}"
+fi
 
 if [ -z "${XAUTHORITY:-}" ]; then
     XAUTH_FOUND="$(ls "${RUNTIME_DIR}"/xauth_* 2>/dev/null | head -1 || true)"
@@ -591,15 +709,30 @@ else
     RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
     # Stage 1B Turnip A610 + DXVK 2.7.1 fix: disabling VK_EXT_graphics_pipeline_library fixes
     # Unity 2019+ D3D11 black swapchain on Adreno 610 and improves 3DMark/Unity frame pacing!
-    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
+    # For 3dmark-ipc benchmarks, omit dxgi.maxFrameLatency = 1 (avoids -20.6% Adreno 610 CPU/GPU
+    # lockstep serialization); interactive games keep dxgi.maxFrameLatency = 1 for lowest input lag.
+    if [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
+        RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3"
+    else
+        RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxgi.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
+    fi
+    if [ "$GPU_MODE" = "dxvk" ] && [ "$FPS_CAP" = "0" ]; then
+        RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
+    fi
+    if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
+        RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
+    fi
     RENV["FEX_SILENTLOG"]="1"
     RENV["FEX_DISABLETELEMETRY"]="1"
 
-    # Safe FEX TSO/multiblock optimization (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!)
-    if [ "$IS_WINE_JVM" = "0" ] && { [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; }; then
-        RENV["FEX_TSOENABLED"]="0"
-        RENV["FEX_MULTIBLOCK"]="1"
-        RENV["STAGING_SHARED_MEMORY"]="1"
+    # Safe FEX TSO/multiblock optimization (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
+    # Unity IL2CPP pairs FEX_TSOENABLED=0 with -force-gfx-direct; 3dmark-ipc runs reliably
+    # with FEX_TSOENABLED=0 under /dev/ntsync after fixing unbuffered os.read() Choros IPC!)
+    if [ "$IS_WINE_JVM" = "0" ]; then
+        if [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; then
+            RENV["FEX_TSOENABLED"]="0"
+            RENV["FEX_MULTIBLOCK"]="1"
+        fi
     fi
 
     # Cache configuration (P6C: per-game Mesa & DXVK caches; stripped phantom FEX_DISKCACHE)
@@ -805,16 +938,48 @@ elif [ "$BIN_KIND" = "linux-x86_64" ]; then
     BOX64_BIN="$(command -v box64 2>/dev/null || echo /usr/local/bin/box64)"
     CMD+=("$BOX64_BIN" "$EXE" "${GAME_ARGS[@]}")
 else
-    # Unity D3D11 on Turnip DXVK needs explicit 1920x1080 fullscreen flags so KWin 1.6x scale
-    # never constrains the swapchain viewport to the top-left 1200x675 quadrant.
+    # Unity Umbrella Rules (Stage 1 & 1B SM6125 winners):
+    # - Job worker count: 3 when /dev/ntsync is active (+32% 1% low / -35% jitter vs 1),
+    #   or 1 fallback without /dev/ntsync (prevents 7-worker wineserver pipe-IPC collapse).
+    # - Force direct Gfx whenever FEX_TSOENABLED=0 (eliminates lock-free GfxDeviceWorker ring wedge).
+    # - Borderless resolution: native Wayland (-popupwindow + wp_viewporter scaled WxH) or
+    #   XWayland 1920x1080 fullscreen so KWin 1.6x scale never clips the swapchain.
     EXTRA_WINE_ARGS=()
-    if [ "$IS_UNITY_GAME" = "1" ] && [ "$WINDOW_MODE" = "borderless" ] && [ "$GPU_MODE" = "dxvk" ]; then
+    UNITY_SYNC_W=""
+    UNITY_SYNC_H=""
+    if [ "$IS_UNITY_GAME" = "1" ]; then
+        HAS_JOB_WORKERS=0
+        HAS_GFX_FLAG=0
         HAS_SCREEN_W=0
         for ga in "${GAME_ARGS[@]}"; do
-            [ "$ga" = "-screen-width" ] && HAS_SCREEN_W=1
+            case "$ga" in
+                -job-worker-count) HAS_JOB_WORKERS=1 ;;
+                -force-gfx-direct|-force-gfx-mt|-force-gfx-jobs) HAS_GFX_FLAG=1 ;;
+                -screen-width) HAS_SCREEN_W=1 ;;
+            esac
         done
-        if [ "$HAS_SCREEN_W" = "0" ]; then
-            EXTRA_WINE_ARGS+=(-screen-width 1920 -screen-height 1080 -screen-fullscreen 1)
+        if [ "$HAS_JOB_WORKERS" = "0" ]; then
+            if [ "$NTSYNC_READY" = "1" ]; then
+                EXTRA_WINE_ARGS+=(-job-worker-count 3)
+            else
+                EXTRA_WINE_ARGS+=(-job-worker-count 1)
+            fi
+        fi
+        if [ "$HAS_GFX_FLAG" = "0" ] && [ "${RENV[FEX_TSOENABLED]:-1}" = "0" ]; then
+            EXTRA_WINE_ARGS+=(-force-gfx-direct)
+        fi
+        if [ "$WINDOW_MODE" = "borderless" ] && [ "$HAS_SCREEN_W" = "0" ] && { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; }; then
+            if [ "$WAYLAND_MODE" = "1" ]; then
+                EFF_SCALE="${RENDER_SCALE:-1.0}"
+                read -r SCALED_W SCALED_H <<< "$(awk -v s="$EFF_SCALE" 'BEGIN { printf "%d %d", int(1920 * s + 0.5), int(1080 * s + 0.5) }')"
+                UNITY_SYNC_W="$SCALED_W"
+                UNITY_SYNC_H="$SCALED_H"
+                EXTRA_WINE_ARGS+=(-popupwindow -screen-width "$SCALED_W" -screen-height "$SCALED_H" -screen-fullscreen 0)
+            else
+                UNITY_SYNC_W="1920"
+                UNITY_SYNC_H="1080"
+                EXTRA_WINE_ARGS+=(-screen-width 1920 -screen-height 1080 -screen-fullscreen 1)
+            fi
         fi
     fi
     if [ "$STEAM_MODE" = "real" ] && [ "$APPID" != "0" ]; then
@@ -837,14 +1002,14 @@ emit_dry_run_json() {
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
         "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
         "$BIN_KIND" "$RUNTIME_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
-        "$GAMEMODE_OWNER" -- "${CMD[@]}" <<'PY'
+        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" -- "${CMD[@]}" <<'PY'
 import json, os, sys
 args = sys.argv[1:]
 sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
 (ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
- bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner) = meta
+ bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
     "version": ver,
@@ -858,6 +1023,9 @@ out = {
     "gpu": gpu,
     "res": res,
     "windowMode": wmode,
+    "wayland": wayland == "1",
+    "renderScale": rscale if rscale else None,
+    "ntsyncReady": ntsync == "1",
     "fps": int(fps) if fps.isdigit() else 0,
     "steamMode": steam,
     "steamless": steamless == "1",
@@ -1039,7 +1207,11 @@ prewarm_single_prefix() {
             WINEPREFIX="$prev_pfx" /usr/bin/wineserver -k >/dev/null 2>&1 || true
         fi
     fi
-    WINEPREFIX="$PREFIX" WINEDEBUG=-all /usr/bin/wineserver -p 30 >/dev/null 2>&1 || true
+    if [ "$A73_PIN" = "1" ]; then
+        WINEPREFIX="$PREFIX" WINEDEBUG=-all taskset -c 0-3 /usr/bin/wineserver -p 60 >/dev/null 2>&1 || true
+    else
+        WINEPREFIX="$PREFIX" WINEDEBUG=-all /usr/bin/wineserver -p 30 >/dev/null 2>&1 || true
+    fi
     printf '%s\n' "$PREFIX" > "$WARM_TRACKER"
 }
 
@@ -1133,6 +1305,7 @@ EOF
 GAMEMODE_HELPER="/usr/local/sbin/duo-gamemode-ctl"
 BOOSTED=0
 CHILD_PID=0
+PINNER_PID=0
 CLEANED_UP=0
 
 # P10A: Guaranteed single-run setsid Process-Group Reaper + Wine & Gamemode Cleanup
@@ -1143,6 +1316,13 @@ cleanup() {
         exit "$rc"
     fi
     CLEANED_UP=1
+
+    if [ "$PINNER_PID" -gt 0 ]; then
+        kill -TERM "$PINNER_PID" 2>/dev/null || true
+        kill -KILL "$PINNER_PID" 2>/dev/null || true
+        wait "$PINNER_PID" 2>/dev/null || true
+        PINNER_PID=0
+    fi
 
     if [ "$CHILD_PID" -gt 0 ]; then
         # Kill entire process group (-PGID) so wine/explorer/winedevice/launchers NEVER leak!
@@ -1202,6 +1382,30 @@ trap cleanup EXIT INT TERM
 provision_prefix
 manage_steam_shim
 
+# Sync Unity Screenmanager PlayerPrefs in user.reg to match borderless Wayland/X11 resolution
+# (prevents stale 1920x1080 / Use Native=1 registry values from overflowing wp_viewporter scale!)
+if [ "$IS_UNITY_GAME" = "1" ] && [ -n "${UNITY_SYNC_W:-}" ] && [ -f "$PREFIX/user.reg" ]; then
+    python3 - "$PREFIX/user.reg" "$UNITY_SYNC_W" "$UNITY_SYNC_H" "$PREFIX" "$WAYLAND_MODE" <<'PY' 2>/dev/null || true
+import os, re, subprocess, sys
+reg_path, w, h, pfx, wl = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+txt = open(reg_path, "r", encoding="utf-8", errors="ignore").read()
+w_hex, h_hex = f"{w:08x}", f"{h:08x}"
+fs_hex = "00000003" if wl == "1" else "00000001"
+new_txt = re.sub(r'("Screenmanager Resolution Width_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{w_hex}', txt)
+new_txt = re.sub(r'("Screenmanager Resolution Height_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{h_hex}', new_txt)
+new_txt = re.sub(r'("Screenmanager Resolution Use Native_h\d+"=dword:)[0-9a-fA-F]{8}', r'\g<1>00000000', new_txt)
+new_txt = re.sub(r'("Screenmanager Fullscreen mode_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{fs_hex}', new_txt)
+if new_txt != txt:
+    env = {**os.environ, "WINEPREFIX": pfx}
+    subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["/usr/bin/wineserver", "-w"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    tmp = reg_path + ".duosteam.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new_txt)
+    os.replace(tmp, reg_path)
+PY
+fi
+
 # Stage read-only NW.js shadow overlay (~/.cache/duosteam/nwjs-stage/<gamekey>) without touching original game dir!
 if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
     mkdir -p "$NWJS_USER_DATA_DIR"
@@ -1254,6 +1458,23 @@ for k in "${!RENV[@]}"; do
     export "$k=${RENV[$k]}"
 done
 
+# Native winewayland.drv requires DISPLAY unset (unless explicitly overridden by user --env DISPLAY=...)
+# Also restart any stale prewarmed/Steamless wineserver+explorer.exe so explorer.exe starts fresh
+# under winewayland.drv with WINE_WAYLAND_RENDER_SCALE (preventing stale 1920x1080 X11 display metrics!).
+if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ]; then
+    if [ -z "${RENV[DISPLAY]+x}" ]; then
+        unset DISPLAY
+    fi
+    WINEPREFIX="$PREFIX" /usr/bin/wineserver -k >/dev/null 2>&1 || true
+    WINEPREFIX="$PREFIX" /usr/bin/wineserver -w >/dev/null 2>&1 || true
+fi
+
+# Asymmetric BIG.little offload: pre-start wineserver pinned to LITTLE Cortex-A53 cluster (0-3)
+# so it never contends with FEX JIT / DXVK threads on BIG Cortex-A73 L2 cache (4-7).
+if [ "$BIN_KIND" = "windows-pe" ] && [ "$A73_PIN" = "1" ]; then
+    WINEPREFIX="$PREFIX" WINEDEBUG=-all taskset -c 0-3 /usr/bin/wineserver -p 60 >/dev/null 2>&1 || true
+fi
+
 # Launch child process in its own session / process group (setsid) from WORKDIR!
 [ -d "$WORKDIR" ] && cd "$WORKDIR"
 if command -v setsid >/dev/null 2>&1; then
@@ -1262,6 +1483,36 @@ else
     "${CMD[@]}" &
 fi
 CHILD_PID=$!
+
+# Lightweight self-terminating background helper: offloads wineserver, Square Enix audio (Sead*),
+# HID/XInput, and Wine MMDevAPI audio threads to LITTLE A53 0-3 while CHILD_PID is alive.
+if [ "$BIN_KIND" = "windows-pe" ] && [ "$A73_PIN" = "1" ]; then
+    (
+        trap - EXIT INT TERM
+        set +euo pipefail
+        declare -A PINNED_TIDS=()
+        MY_UID="$(id -u)"
+        while kill -0 "$CHILD_PID" 2>/dev/null; do
+            for comm_file in /proc/[0-9]*/task/[0-9]*/comm; do
+                [ -r "$comm_file" ] || continue
+                tid_dir="${comm_file%/comm}"
+                tid="${tid_dir##*/}"
+                [ -n "${PINNED_TIDS[$tid]:-}" ] && continue
+                read -r tname < "$comm_file" 2>/dev/null || continue
+                case "$tname" in
+                    wineserver|Sead*|HIDInput|wine_xinput*|wine_mmdevapi*)
+                        if [ -O "$comm_file" ] || [ "$MY_UID" = "0" ]; then
+                            taskset -pc 0-3 "$tid" >/dev/null 2>&1 || true
+                            PINNED_TIDS["$tid"]=1
+                        fi
+                        ;;
+                esac
+            done
+            sleep 2
+        done
+    ) &
+    PINNER_PID=$!
+fi
 
 # Write live telemetry/state JSON atomically
 if [ -n "$STATE_FILE" ]; then

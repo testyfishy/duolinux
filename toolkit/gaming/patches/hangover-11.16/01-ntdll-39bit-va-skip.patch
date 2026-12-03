@@ -1,0 +1,251 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 21513d2..85fc911 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1542,9 +1542,225 @@ static struct wine_rb_entry *find_view_inside_range( void **base_ptr, void **end
+  * Try mmaping some expected free memory region, eventually stepping and
+  * retrying inside it, and return where it actually succeeded, or NULL.
+  */
++#ifdef __linux__
++static int parse_proc_maps_range( const char *line, size_t len, UINT_PTR *v_start, UINT_PTR *v_end )
++{
++    UINT_PTR a = 0, b = 0;
++    size_t i = 0, b_start;
++
++    while (i < len)
++    {
++        char c = line[i];
++        if (c >= '0' && c <= '9') a = (a << 4) | (UINT_PTR)(c - '0');
++        else if (c >= 'a' && c <= 'f') a = (a << 4) | (UINT_PTR)(c - 'a' + 10);
++        else if (c >= 'A' && c <= 'F') a = (a << 4) | (UINT_PTR)(c - 'A' + 10);
++        else break;
++        i++;
++    }
++    if (i == 0 || i >= len || line[i] != '-') return 0;
++    i++;
++    b_start = i;
++    while (i < len)
++    {
++        char c = line[i];
++        if (c >= '0' && c <= '9') b = (b << 4) | (UINT_PTR)(c - '0');
++        else if (c >= 'a' && c <= 'f') b = (b << 4) | (UINT_PTR)(c - 'a' + 10);
++        else if (c >= 'A' && c <= 'F') b = (b << 4) | (UINT_PTR)(c - 'A' + 10);
++        else break;
++        i++;
++    }
++    if (i == b_start) return 0;
++    *v_start = a;
++    *v_end = b;
++    return 1;
++}
++
++/* Scan /proc/self/maps without heap allocation to jump past large occupied
++ * kernel/guard VMAs (e.g. >90 GiB guard regions in 39-bit ARM64 VA space)
++ * instead of stepping 64 KiB at a time with millions of EEXIST mmap() calls.
++ * Returns: 1 if next candidate written to *out_next, 0 if no free gap exists,
++ *          -1 if /proc/self/maps could not be read (caller falls back to step). */
++static int find_unmapped_gap_from_proc_maps( void *base, void *end, ptrdiff_t step,
++                                             void *cur_start, size_t size, void **out_next )
++{
++    int fd;
++    char buf[4096];
++    size_t used = 0;
++    UINT_PTR prev_end = 0;
++    UINT_PTR base_addr = (UINT_PTR)base;
++    UINT_PTR end_addr = (UINT_PTR)end;
++    UINT_PTR cur_addr = (UINT_PTR)cur_start;
++    UINT_PTR ustep = (step < 0) ? (UINT_PTR)(-step) : (UINT_PTR)step;
++    UINT_PTR align_mask;
++    UINT_PTR best = 0;
++    int found = 0;
++    int eof = 0;
++
++    if (step == 0 || (ustep & (ustep - 1)) != 0) return -1;
++    align_mask = ustep - 1;
++
++    fd = open( "/proc/self/maps", O_RDONLY | O_CLOEXEC );
++    if (fd < 0) return -1;
++
++    while (!eof)
++    {
++        ssize_t n = read( fd, buf + used, sizeof(buf) - used );
++        size_t pos = 0;
++
++        if (n < 0)
++        {
++            if (errno == EINTR) continue;
++            close( fd );
++            return -1;
++        }
++        if (n == 0) eof = 1;
++        else used += (size_t)n;
++
++        while (pos < used)
++        {
++            char *nl = memchr( buf + pos, '\n', used - pos );
++            size_t line_len;
++            UINT_PTR v_start = 0, v_end = 0;
++
++            if (!nl)
++            {
++                if (!eof) break;
++                line_len = used - pos;
++            }
++            else
++            {
++                line_len = (size_t)(nl - (buf + pos));
++            }
++
++            if (parse_proc_maps_range( buf + pos, line_len, &v_start, &v_end ))
++            {
++                if (step < 0)
++                {
++                    if (cur_addr >= ustep)
++                    {
++                        UINT_PTR lo = (base_addr > prev_end) ? base_addr : prev_end;
++                        UINT_PTR hi = (end_addr < v_start) ? end_addr : v_start;
++                        if (hi > lo && (hi - lo) >= size)
++                        {
++                            UINT_PTR max_cand = hi - size;
++                            UINT_PTR max_prog = cur_addr - ustep;
++                            UINT_PTR cand;
++                            if (max_cand > max_prog) max_cand = max_prog;
++                            cand = max_cand & ~align_mask;
++                            if (cand >= lo && cand < cur_addr && cand <= hi - size)
++                            {
++                                best = cand;
++                                found = 1;
++                            }
++                        }
++                    }
++                }
++                else
++                {
++                    if (cur_addr <= (UINT_PTR)-1 - ustep)
++                    {
++                        UINT_PTR min_prog = cur_addr + ustep;
++                        UINT_PTR lo = (base_addr > min_prog) ? base_addr : min_prog;
++                        UINT_PTR hi = (end_addr < v_start) ? end_addr : v_start;
++                        if (prev_end > lo) lo = prev_end;
++                        if (hi > lo && (hi - lo) >= size)
++                        {
++                            UINT_PTR cand = (lo + align_mask) & ~align_mask;
++                            if (cand >= lo && cand < hi && (hi - cand) >= size)
++                            {
++                                best = cand;
++                                found = 1;
++                                eof = 1;
++                                break;
++                            }
++                        }
++                    }
++                }
++                if (v_end > prev_end) prev_end = v_end;
++                if (v_start >= end_addr)
++                {
++                    eof = 1;
++                    break;
++                }
++            }
++            pos += line_len + (nl ? 1 : 0);
++        }
++
++        if (!eof)
++        {
++            if (pos > 0 && pos < used)
++            {
++                memmove( buf, buf + pos, used - pos );
++                used -= pos;
++            }
++            else if (pos >= used)
++            {
++                used = 0;
++            }
++            else if (used == sizeof(buf))
++            {
++                used = 0;
++            }
++        }
++    }
++
++    if (prev_end < end_addr && !(step > 0 && found))
++    {
++        if (step < 0)
++        {
++            if (cur_addr >= ustep)
++            {
++                UINT_PTR lo = (base_addr > prev_end) ? base_addr : prev_end;
++                UINT_PTR hi = end_addr;
++                if (hi > lo && (hi - lo) >= size)
++                {
++                    UINT_PTR max_cand = hi - size;
++                    UINT_PTR max_prog = cur_addr - ustep;
++                    UINT_PTR cand;
++                    if (max_cand > max_prog) max_cand = max_prog;
++                    cand = max_cand & ~align_mask;
++                    if (cand >= lo && cand < cur_addr && cand <= hi - size)
++                    {
++                        best = cand;
++                        found = 1;
++                    }
++                }
++            }
++        }
++        else if (!found && cur_addr <= (UINT_PTR)-1 - ustep)
++        {
++            UINT_PTR min_prog = cur_addr + ustep;
++            UINT_PTR lo = (base_addr > min_prog) ? base_addr : min_prog;
++            UINT_PTR hi = end_addr;
++            if (prev_end > lo) lo = prev_end;
++            if (hi > lo && (hi - lo) >= size)
++            {
++                UINT_PTR cand = (lo + align_mask) & ~align_mask;
++                if (cand >= lo && cand < hi && (hi - cand) >= size)
++                {
++                    best = cand;
++                    found = 1;
++                }
++            }
++        }
++    }
++
++    close( fd );
++    if (found)
++    {
++        *out_next = (void *)best;
++        return 1;
++    }
++    return 0;
++}
++#endif
++
+ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+                                 void *start, size_t size, int unix_prot )
+ {
++#ifdef __linux__
++    unsigned int eexist_count = 0;
++#endif
+     while (start && base <= start && (char*)start + size <= (char*)end)
+     {
+         if (anon_mmap_tryfixed( start, size, unix_prot, 0 ) != MAP_FAILED) return start;
+@@ -1559,6 +1775,20 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+             (step < 0 && (char *)start - (char *)base < -step) ||
+             step == 0)
+             break;
++#ifdef __linux__
++        if (++eexist_count >= 4)
++        {
++            void *next = NULL;
++            int res = find_unmapped_gap_from_proc_maps( base, end, step, start, size, &next );
++            if (res == 1)
++            {
++                start = next;
++                eexist_count = 0;
++                continue;
++            }
++            if (res == 0) return NULL;
++        }
++#endif
+         start = (char *)start + step;
+     }
+ 

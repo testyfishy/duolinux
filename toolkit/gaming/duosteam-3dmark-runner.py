@@ -362,8 +362,7 @@ def run_workload(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
+        bufsize=0,
         env=env,
         start_new_session=True,
     )
@@ -378,7 +377,7 @@ def run_workload(
 
     def send(cmd_str: str) -> None:
         if proc.stdin:
-            proc.stdin.write(cmd_str + "\n")
+            proc.stdin.write((cmd_str + "\n").encode("utf-8"))
             proc.stdin.flush()
 
     def take_screenshot_async() -> None:
@@ -409,7 +408,14 @@ def run_workload(
         import select
 
         deadline = t0 + timeout_s
-        while True:
+        out_fd = proc.stdout.fileno()
+        err_fd = proc.stderr.fileno()
+        open_fds = [out_fd, err_fd]
+        out_buf = bytearray()
+        err_buf = bytearray()
+        done_workload = False
+
+        while not done_workload:
             if time.monotonic() > deadline:
                 status = f"timeout_in_{state}"
                 break
@@ -417,91 +423,112 @@ def run_workload(
                 shot_taken = True
                 take_screenshot_async()
 
-            rlist, _, _ = select.select([proc.stdout, proc.stderr], [], [], 0.25)
+            if not open_fds:
+                break
+            rlist, _, _ = select.select(open_fds, [], [], 0.25)
             if not rlist:
                 if proc.poll() is not None:
                     break
                 continue
 
-            if proc.stderr in rlist:
-                err_line = proc.stderr.readline()
-                if err_line:
-                    stderr_lines.append(err_line.rstrip())
-                    if len(stderr_lines) > 80:
-                        stderr_lines.pop(0)
+            if err_fd in rlist:
+                chunk = os.read(err_fd, 4096)
+                if not chunk:
+                    open_fds.remove(err_fd)
+                else:
+                    err_buf.extend(chunk)
+                    while b"\n" in err_buf:
+                        nl = err_buf.index(b"\n")
+                        err_line = bytes(err_buf[:nl]).decode("utf-8", errors="replace").rstrip("\r")
+                        del err_buf[: nl + 1]
+                        if err_line:
+                            stderr_lines.append(err_line)
+                            if len(stderr_lines) > 80:
+                                stderr_lines.pop(0)
 
-            if proc.stdout in rlist:
-                line = proc.stdout.readline()
-                if not line:
+            if out_fd in rlist:
+                chunk = os.read(out_fd, 4096)
+                if not chunk:
+                    open_fds.remove(out_fd)
                     if proc.poll() is not None:
                         break
                     continue
-                code, msg = parse_ipc_line(line)
-                if verbose and code not in (601, 500):
-                    print(f"[3dmark:{workload['id']}] <- {code} {msg[:140]}", flush=True)
+                out_buf.extend(chunk)
+                while b"\n" in out_buf:
+                    nl = out_buf.index(b"\n")
+                    line = bytes(out_buf[:nl]).decode("utf-8", errors="replace").rstrip("\r")
+                    del out_buf[: nl + 1]
+                    code, msg = parse_ipc_line(line)
+                    if verbose and code not in (601, 500):
+                        print(f"[3dmark:{workload['id']}] <- {code} {msg[:140]}", flush=True)
 
-                if code == 1:  # READY
-                    state = "settings"
-                    for sline in build_settings_xml(
-                        dlc_dir, workload, width, height, windowed, extra_settings, log_dir
-                    ):
-                        send(sline)
-                elif code in (900, 901):  # SETTINGS_OK (check exact numeric code dynamically!)
-                    pass
+                    if code == 1:  # READY
+                        state = "settings"
+                        for sline in build_settings_xml(
+                            dlc_dir, workload, width, height, windowed, extra_settings, log_dir
+                        ):
+                            send(sline)
+                    elif code in (900, 901):  # SETTINGS_OK (check exact numeric code dynamically!)
+                        pass
 
-                # Futuremark Choros numeric IPC codes (verified from choros.jar IpcMessageType):
-                # 1=READY, 100=SINGLE_INIT_BEGIN, 101=SINGLE_INIT_OK, 103=SINGLE_INIT_ERROR
-                # 200=INIT_BEGIN, 201=INIT_OK, 203=INIT_ERROR
-                # 300=WORK_BEGIN, 301=WORK_OK, 302=WORK_CANCEL, 303=WORK_ERROR
-                # 400=DEINIT_BEGIN, 401=DEINIT_OK, 402=DEINIT_ERROR
-                # 700=RESULTS_BEGIN, 701=RESULTS_LINE, 702=RESULTS_END, 703=RESULTS_FAIL
-                # 800=WATCHDOG_OK, 900=SETTINGS_OK, 901=SETTINGS_FAIL, 1000=EXIT_OK
-                if code == 900 or ("settings" in msg.lower() and "ok" in msg.lower()):
-                    state = "singleinit"
-                    send("singleinit")
-                elif code == 901:
-                    status = f"settings_fail: {msg}"
-                    send("exit")
-                    break
-                elif code == 101:  # SINGLE_INIT_OK
-                    state = "init"
-                    send("init")
-                elif code in (102, 103):
-                    status = f"singleinit_err({code}): {msg}"
-                    send("exit")
-                    break
-                elif code == 201:  # INIT_OK
-                    state = "work"
-                    work_started_at = time.monotonic()
-                    send("work")
-                elif code in (202, 203):
-                    status = f"init_err({code}): {msg}"
-                    send("exit")
-                    break
-                elif code == 301:  # WORK_OK
-                    state = "results"
-                    send("results")
-                elif code in (302, 303):
-                    status = f"work_err({code}): {msg}"
-                    send("exit")
-                    break
-                elif code == 700:  # RESULTS_BEGIN
-                    collecting_results = True
-                elif code == 701 and collecting_results:  # RESULTS_LINE
-                    result_lines.append(msg)
-                elif code == 702:  # RESULTS_END
-                    collecting_results = False
-                    state = "deinit"
-                    status = "ok"
-                    send("deinit")
-                elif code == 703:
-                    status = f"results_fail: {msg}"
-                    send("deinit")
-                elif code == 401:  # DEINIT_OK
-                    state = "exit"
-                    send("exit")
-                elif code == 1000:  # EXIT_OK
-                    break
+                    # Futuremark Choros numeric IPC codes (verified from choros.jar IpcMessageType):
+                    # 1=READY, 100=SINGLE_INIT_BEGIN, 101=SINGLE_INIT_OK, 103=SINGLE_INIT_ERROR
+                    # 200=INIT_BEGIN, 201=INIT_OK, 203=INIT_ERROR
+                    # 300=WORK_BEGIN, 301=WORK_OK, 302=WORK_CANCEL, 303=WORK_ERROR
+                    # 400=DEINIT_BEGIN, 401=DEINIT_OK, 402=DEINIT_ERROR
+                    # 700=RESULTS_BEGIN, 701=RESULTS_LINE, 702=RESULTS_END, 703=RESULTS_FAIL
+                    # 800=WATCHDOG_OK, 900=SETTINGS_OK, 901=SETTINGS_FAIL, 1000=EXIT_OK
+                    if code == 900 or ("settings" in msg.lower() and "ok" in msg.lower()):
+                        state = "singleinit"
+                        send("singleinit")
+                    elif code == 901:
+                        status = f"settings_fail: {msg}"
+                        send("exit")
+                        done_workload = True
+                        break
+                    elif code == 101:  # SINGLE_INIT_OK
+                        state = "init"
+                        send("init")
+                    elif code in (102, 103):
+                        status = f"singleinit_err({code}): {msg}"
+                        send("exit")
+                        done_workload = True
+                        break
+                    elif code == 201:  # INIT_OK
+                        state = "work"
+                        work_started_at = time.monotonic()
+                        send("work")
+                    elif code in (202, 203):
+                        status = f"init_err({code}): {msg}"
+                        send("exit")
+                        done_workload = True
+                        break
+                    elif code == 301:  # WORK_OK
+                        state = "results"
+                        send("results")
+                    elif code in (302, 303):
+                        status = f"work_err({code}): {msg}"
+                        send("exit")
+                        done_workload = True
+                        break
+                    elif code == 700:  # RESULTS_BEGIN
+                        collecting_results = True
+                    elif code == 701 and collecting_results:  # RESULTS_LINE
+                        result_lines.append(msg)
+                    elif code == 702:  # RESULTS_END
+                        collecting_results = False
+                        state = "deinit"
+                        status = "ok"
+                        send("deinit")
+                    elif code == 703:
+                        status = f"results_fail: {msg}"
+                        send("deinit")
+                    elif code == 401:  # DEINIT_OK
+                        state = "exit"
+                        send("exit")
+                    elif code == 1000:  # EXIT_OK
+                        done_workload = True
+                        break
     finally:
         try:
             proc.wait(timeout=4)
@@ -578,15 +605,15 @@ def main() -> int:
     env.setdefault("FEX_DISABLETELEMETRY", "1")
     env.setdefault("FEX_TSOENABLED", "0")
     env.setdefault("FEX_MULTIBLOCK", "1")
-    env.setdefault("STAGING_SHARED_MEMORY", "1")
     env.setdefault("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/10_freedreno_a610.json")
     env.setdefault("DXVK_FILTER_DEVICE_NAME", "Turnip")
     env.setdefault("MESA_VK_DEVICE_SELECT", "5143:6010000")
     env.setdefault("MESA_VK_ENABLE_SUBMIT_THREAD", "true")
+    env.setdefault("MESA_VK_WSI_PRESENT_MODE", "immediate")
     env.setdefault("TU_DEBUG", "noconform")
     env.setdefault(
         "DXVK_CONFIG",
-        "dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.maxFrameLatency = 1; dxvk.numCompilerThreads = 3",
+        "dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3",
     )
     env.setdefault("WINEDLLOVERRIDES", "ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe=")
     env.setdefault("DXVK_STATE_CACHE", "1")
