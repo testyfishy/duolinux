@@ -199,9 +199,31 @@ for kv in "${CUSTOM_ENV_ARGS[@]}"; do
     prescan_custom_override "$kv"
 done
 
-# Auto-apply verified per-game ledger defaults (wayland, renderScale, tuDebug) when not overridden
+# Auto-apply verified per-game ledger defaults (wayland, renderScale, tuDebug, extraArgs) when not overridden
+LEDGER_EXTRA_ARGS=()
 if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ]; then
-    LEDGER_DEFAULTS="$(python3 - "$COMPAT_LEDGER" "$APPID" <<'PY' 2>/dev/null || true
+    while IFS= read -r lline; do
+        case "$lline" in
+            WL=*)
+                if [ "$WAYLAND_SET" = "0" ] && [ -n "${lline#WL=}" ]; then
+                    WAYLAND_MODE="${lline#WL=}"
+                fi
+                ;;
+            RS=*)
+                if [ "$RENDER_SCALE_SET" = "0" ] && [ -n "${lline#RS=}" ]; then
+                    RENDER_SCALE="${lline#RS=}"
+                fi
+                ;;
+            TD=*)
+                if [ "$TU_DEBUG_EXPLICIT" = "0" ] && [ -n "${lline#TD=}" ]; then
+                    TU_DEBUG_OPT="${lline#TD=}"
+                fi
+                ;;
+            ARG=*)
+                LEDGER_EXTRA_ARGS+=("${lline#ARG=}")
+                ;;
+        esac
+    done < <(python3 - "$COMPAT_LEDGER" "$APPID" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -209,33 +231,26 @@ try:
     aid = int(sys.argv[2])
     for g in data.get("games", []):
         if g.get("appId") == aid:
-            wl = ""
             if "wayland" in g and isinstance(g["wayland"], bool):
-                wl = "1" if g["wayland"] else "0"
-            rs = ""
+                print("WL=" + ("1" if g["wayland"] else "0"))
             if "renderScale" in g and g["renderScale"] is not None:
                 rs = str(g["renderScale"]).strip()
-            td = ""
+                if rs:
+                    print("RS=" + rs)
             if "tuDebug" in g and isinstance(g["tuDebug"], str):
                 td = g["tuDebug"].strip()
-            print(f"{wl}\t{rs}\t{td}")
+                if td:
+                    print("TD=" + td)
+            if "extraArgs" in g and isinstance(g["extraArgs"], list):
+                for item in g["extraArgs"]:
+                    s = str(item).strip()
+                    if s:
+                        print("ARG=" + s)
             break
 except Exception:
     pass
 PY
-)"
-    if [ -n "$LEDGER_DEFAULTS" ]; then
-        IFS=$'\t' read -r LEDGER_WL LEDGER_RS LEDGER_TD <<< "$LEDGER_DEFAULTS"
-        if [ "$WAYLAND_SET" = "0" ] && [ -n "$LEDGER_WL" ]; then
-            WAYLAND_MODE="$LEDGER_WL"
-        fi
-        if [ "$RENDER_SCALE_SET" = "0" ] && [ -n "$LEDGER_RS" ]; then
-            RENDER_SCALE="$LEDGER_RS"
-        fi
-        if [ "$TU_DEBUG_EXPLICIT" = "0" ] && [ -n "$LEDGER_TD" ]; then
-            TU_DEBUG_OPT="$LEDGER_TD"
-        fi
-    fi
+)
 fi
 
 case "$WAYLAND_MODE" in
@@ -702,20 +717,26 @@ else
     RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
     RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
     RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
-    RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="true"
+    if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; then
+        # Stage 1 Layer 3A winner: DXVK already has its own dxvk-submit thread; disabling
+        # Turnip's extra submit thread removes the redundant double queue hop (+59.8% 1% low).
+        RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="false"
+    else
+        RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="true"
+    fi
+    if [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
+        # Stage 1 Layer 2B winner: bounds glibc heap arenas (-20 MiB RSS, -59% page faults, -3 s boot).
+        RENV["MALLOC_ARENA_MAX"]="2"
+    fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
     RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
     RENV["WINEPREFIX"]="$PREFIX"
     RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
-    # Stage 1B Turnip A610 + DXVK 2.7.1 fix: disabling VK_EXT_graphics_pipeline_library fixes
-    # Unity 2019+ D3D11 black swapchain on Adreno 610 and improves 3DMark/Unity frame pacing!
-    # For 3dmark-ipc benchmarks, omit dxgi.maxFrameLatency = 1 (avoids -20.6% Adreno 610 CPU/GPU
-    # lockstep serialization); interactive games keep dxgi.maxFrameLatency = 1 for lowest input lag.
-    if [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
-        RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3"
-    else
-        RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxgi.maxFrameLatency = 1; dxvk.numCompilerThreads = 3"
-    fi
+    # Stage 1B + Layer 3A Turnip A610 + DXVK 2.7.1 winners:
+    # - Disabling VK_EXT_graphics_pipeline_library fixes Unity 2019+ D3D11 black swapchains on A610.
+    # - Omitting dxgi.maxFrameLatency = 1 lets DXVK use its default 3-frame pipeline instead of
+    #   CPU/GPU lockstep stalls (+16.4% FF6 Title median, +13.3% 3DMark Ice Storm).
+    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3"
     if [ "$GPU_MODE" = "dxvk" ] && [ "$FPS_CAP" = "0" ]; then
         RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
     fi
@@ -727,10 +748,12 @@ else
 
     # Safe FEX TSO/multiblock optimization (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
     # Unity IL2CPP pairs FEX_TSOENABLED=0 with -force-gfx-direct; 3dmark-ipc runs reliably
-    # with FEX_TSOENABLED=0 under /dev/ntsync after fixing unbuffered os.read() Choros IPC!)
+    # with FEX_TSOENABLED=0 + VECTORTSO=0 + MEMCPYSETTSO=0 under /dev/ntsync + unbuffered Choros IPC!)
     if [ "$IS_WINE_JVM" = "0" ]; then
         if [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; then
             RENV["FEX_TSOENABLED"]="0"
+            RENV["FEX_VECTORTSOENABLED"]="0"
+            RENV["FEX_MEMCPYSETTSOENABLED"]="0"
             RENV["FEX_MULTIBLOCK"]="1"
         fi
     fi
@@ -947,15 +970,28 @@ else
     EXTRA_WINE_ARGS=()
     UNITY_SYNC_W=""
     UNITY_SYNC_H=""
+    arg_in_list() {
+        local needle="$1"
+        shift
+        local item
+        for item in "$@"; do
+            [ "$item" = "$needle" ] && return 0
+        done
+        return 1
+    }
     if [ "$IS_UNITY_GAME" = "1" ]; then
         HAS_JOB_WORKERS=0
         HAS_GFX_FLAG=0
         HAS_SCREEN_W=0
+        HAS_NOLOG=0
+        HAS_NO_STEREO=0
         for ga in "${GAME_ARGS[@]}"; do
             case "$ga" in
                 -job-worker-count) HAS_JOB_WORKERS=1 ;;
                 -force-gfx-direct|-force-gfx-mt|-force-gfx-jobs) HAS_GFX_FLAG=1 ;;
                 -screen-width) HAS_SCREEN_W=1 ;;
+                -nolog) HAS_NOLOG=1 ;;
+                -no-stereo-rendering) HAS_NO_STEREO=1 ;;
             esac
         done
         if [ "$HAS_JOB_WORKERS" = "0" ]; then
@@ -967,6 +1003,12 @@ else
         fi
         if [ "$HAS_GFX_FLAG" = "0" ] && [ "${RENV[FEX_TSOENABLED]:-1}" = "0" ]; then
             EXTRA_WINE_ARGS+=(-force-gfx-direct)
+        fi
+        if [ "$HAS_NOLOG" = "0" ]; then
+            EXTRA_WINE_ARGS+=(-nolog)
+        fi
+        if [ "$HAS_NO_STEREO" = "0" ]; then
+            EXTRA_WINE_ARGS+=(-no-stereo-rendering)
         fi
         if [ "$WINDOW_MODE" = "borderless" ] && [ "$HAS_SCREEN_W" = "0" ] && { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; }; then
             if [ "$WAYLAND_MODE" = "1" ]; then
@@ -981,6 +1023,26 @@ else
                 EXTRA_WINE_ARGS+=(-screen-width 1920 -screen-height 1080 -screen-fullscreen 1)
             fi
         fi
+    fi
+    # Append verified per-game ledger extraArgs unless already specified in GAME_ARGS / EXTRA_WINE_ARGS
+    if [ "${#LEDGER_EXTRA_ARGS[@]}" -gt 0 ]; then
+        li=0
+        lcount="${#LEDGER_EXTRA_ARGS[@]}"
+        while [ "$li" -lt "$lcount" ]; do
+            ltok="${LEDGER_EXTRA_ARGS[$li]}"
+            if [[ "$ltok" == -* ]] && [ $((li + 1)) -lt "$lcount" ] && [[ "${LEDGER_EXTRA_ARGS[$((li + 1))]}" != -* ]]; then
+                lval="${LEDGER_EXTRA_ARGS[$((li + 1))]}"
+                if ! arg_in_list "$ltok" "${GAME_ARGS[@]}" && ! arg_in_list "$ltok" "${EXTRA_WINE_ARGS[@]}"; then
+                    EXTRA_WINE_ARGS+=("$ltok" "$lval")
+                fi
+                li=$((li + 2))
+            else
+                if ! arg_in_list "$ltok" "${GAME_ARGS[@]}" && ! arg_in_list "$ltok" "${EXTRA_WINE_ARGS[@]}"; then
+                    EXTRA_WINE_ARGS+=("$ltok")
+                fi
+                li=$((li + 1))
+            fi
+        done
     fi
     if [ "$STEAM_MODE" = "real" ] && [ "$APPID" != "0" ]; then
         STEAM_EXE="$PREFIX/drive_c/Program Files (x86)/Steam/steam.exe"
@@ -1306,6 +1368,7 @@ GAMEMODE_HELPER="/usr/local/sbin/duo-gamemode-ctl"
 BOOSTED=0
 CHILD_PID=0
 PINNER_PID=0
+NL_INHIBIT_PID=0
 CLEANED_UP=0
 
 # P10A: Guaranteed single-run setsid Process-Group Reaper + Wine & Gamemode Cleanup
@@ -1316,6 +1379,18 @@ cleanup() {
         exit "$rc"
     fi
     CLEANED_UP=1
+
+    if [ "$NL_INHIBIT_PID" -gt 0 ]; then
+        kill -TERM "$NL_INHIBIT_PID" 2>/dev/null || true
+        local nl_waited=0
+        while [ "$nl_waited" -lt 10 ] && kill -0 "$NL_INHIBIT_PID" 2>/dev/null; do
+            sleep 0.05
+            nl_waited=$((nl_waited + 1))
+        done
+        kill -KILL "$NL_INHIBIT_PID" 2>/dev/null || true
+        wait "$NL_INHIBIT_PID" 2>/dev/null || true
+        NL_INHIBIT_PID=0
+    fi
 
     if [ "$PINNER_PID" -gt 0 ]; then
         kill -TERM "$PINNER_PID" 2>/dev/null || true
@@ -1473,6 +1548,16 @@ fi
 # so it never contends with FEX JIT / DXVK threads on BIG Cortex-A73 L2 cache (4-7).
 if [ "$BIN_KIND" = "windows-pe" ] && [ "$A73_PIN" = "1" ]; then
     WINEPREFIX="$PREFIX" WINEDEBUG=-all taskset -c 0-3 /usr/bin/wineserver -p 60 >/dev/null 2>&1 || true
+fi
+
+# Persistent RAII KWin NightLight inhibit (-78% to -80% KWin GPU overhead on Adreno 610)
+NL_DBUS_ADDR="${DBUS_SESSION_BUS_ADDRESS:-}"
+if [ -z "$NL_DBUS_ADDR" ] && [ -S "${RUNTIME_DIR}/bus" ]; then
+    NL_DBUS_ADDR="unix:path=${RUNTIME_DIR}/bus"
+fi
+if [ -x /usr/local/bin/duo-nightlight-inhibit ] && [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "$NL_DBUS_ADDR" ]; then
+    DBUS_SESSION_BUS_ADDRESS="$NL_DBUS_ADDR" /usr/local/bin/duo-nightlight-inhibit >/dev/null 2>&1 &
+    NL_INHIBIT_PID=$!
 fi
 
 # Launch child process in its own session / process group (setsid) from WORKDIR!

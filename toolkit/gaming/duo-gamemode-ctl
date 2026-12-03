@@ -12,6 +12,8 @@ FLOCK_FILE="$STATE_DIR/.lock"
 FAN_OVERRIDE="$STATE_DIR/fan-override"
 PROFILE_OVERRIDE="$STATE_DIR/profile-override"
 ACTIVE_PROFILE="$STATE_DIR/active-profile"
+PMQOS_PID_FILE="$STATE_DIR/pmqos.pid"
+PMQOS_DEV="/dev/cpu_dma_latency"
 SYS_FAN_PROFILE="/etc/duo/fan-profile"
 
 A73_GOV="/sys/devices/system/cpu/cpufreq/policy4/scaling_governor"
@@ -114,7 +116,52 @@ apply_profile_clocks() {
     pkill -HUP -x duo-fan 2>/dev/null || true
 }
 
+stop_pmqos_holder() {
+    if [ -r "$PMQOS_PID_FILE" ]; then
+        local pid
+        pid="$(tr -d ' \t\r\n' < "$PMQOS_PID_FILE" 2>/dev/null || true)"
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            local fd_target
+            fd_target="$(readlink "/proc/$pid/fd/3" 2>/dev/null || true)"
+            if [ "$fd_target" = "$PMQOS_DEV" ]; then
+                kill -TERM "$pid" 2>/dev/null || true
+                local waited=0
+                while [ "$waited" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+                    sleep 0.05
+                    waited=$((waited + 1))
+                done
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
+        fi
+    fi
+    rm -f "$PMQOS_PID_FILE"
+}
+
+start_pmqos_holder() {
+    stop_pmqos_holder
+    [ -w "$PMQOS_DEV" ] || return 0
+    # Hold /dev/cpu_dma_latency open with little-endian int32(50) (50 us max wakeup latency)
+    # to lock out SM6125's 621 us cpu-sleep-1-0 deep C-state during active gameplay at 0% CPU.
+    # Close flock FD 9 and stdio so callers/sudo never block or deadlock.
+    (
+        trap '' HUP
+        exec 9>&-
+        exec 3>"$PMQOS_DEV" || exit 1
+        printf '\x32\x00\x00\x00' >&3 || exit 1
+        exec sleep infinity
+    ) </dev/null >/dev/null 2>&1 &
+    local pid=$!
+    printf '%s\n' "$pid" > "$PMQOS_PID_FILE"
+    local waited=0
+    while [ "$waited" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+        [ "$(readlink "/proc/$pid/fd/3" 2>/dev/null || true)" = "$PMQOS_DEV" ] && break
+        sleep 0.02
+        waited=$((waited + 1))
+    done
+}
+
 restore_originals() {
+    stop_pmqos_holder
     # Unlock full bounds before restoring min/max to guarantee zero EINVAL ordering issues
     echo 2016000 > "$A73_MAX" 2>/dev/null || true
     echo 300000  > "$A73_MIN" 2>/dev/null || true
@@ -158,6 +205,7 @@ case "$CMD" in
             save_originals_if_missing
             PROF="$(resolve_profile "$EXPLICIT_PROF")"
             apply_profile_clocks "$PROF"
+            start_pmqos_holder
         elif [ -n "$EXPLICIT_PROF" ]; then
             # Explicit profile override (e.g. --max) upgrades an already-active session immediately
             PROF="$(resolve_profile "$EXPLICIT_PROF")"
