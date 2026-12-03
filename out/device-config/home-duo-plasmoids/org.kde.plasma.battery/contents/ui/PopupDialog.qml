@@ -31,6 +31,13 @@ PlasmaExtras.Representation {
 
     property bool isTlpInstalled
 
+    property string duoProfile: "balanced"
+    property string duoEffectiveProfile: "balanced"
+    property bool duoGamemode: false
+    property string duoTelemetrySummary: ""
+    property bool duoBusy: false
+    property string duoError: ""
+
     // List of active power management inhibitions (applications that are
     // blocking sleep and screen locking).
     //
@@ -50,6 +57,7 @@ PlasmaExtras.Representation {
 
     signal inhibitionChangeRequested(bool inhibit)
     signal activateProfileRequested(string profile)
+    signal duoProfileSelected(string profile)
 
     collapseMarginsHint: true
 
@@ -59,7 +67,7 @@ PlasmaExtras.Representation {
         id: scrollView
 
         focus: false
-        implicitHeight: Math.min(batteryRepeater.contentHeight, Kirigami.Units.gridUnit * 26)
+        implicitHeight: Math.min(batteryRepeater.contentHeight, Kirigami.Units.gridUnit * 28)
         PlasmaComponents3.ScrollBar.vertical.policy: batteryRepeater.contentHeight > scrollView.availableHeight + 2
             ? PlasmaComponents3.ScrollBar.AsNeeded
             : PlasmaComponents3.ScrollBar.AlwaysOff
@@ -88,30 +96,21 @@ PlasmaExtras.Representation {
             header: Column {
                 width: scrollView.availableWidth
 
-                PowerProfileItem {
+                DuoPerformanceSelector {
+                    id: duoPerfSelector
                     anchors.left: parent.left
                     anchors.right: parent.right
 
-                    KeyNavigation.up: batteryRepeater.footerItem
-                    KeyNavigation.down: batteryRepeater.count > 0 ? batteryRepeater.itemAtIndex(0) : batteryRepeater.footerItem
-                    KeyNavigation.backtab: KeyNavigation.up
-                    KeyNavigation.tab: KeyNavigation.down
+                    activeProfile: dialog.duoProfile
+                    effectiveProfile: dialog.duoEffectiveProfile
+                    gamemodeActive: dialog.duoGamemode
+                    telemetrySummary: dialog.duoTelemetrySummary
+                    busy: dialog.duoBusy
+                    errorText: dialog.duoError
 
-                    profilesInstalled: dialog.profilesInstalled
-                    profilesAvailable: dialog.profiles.length > 0
-                    activeProfile: dialog.activeProfile
-                    activeProfileError: dialog.activeProfileError
-                    inhibitionReason: dialog.inhibitionReason
-                    degradationReason: dialog.degradationReason
-                    profileHolds: dialog.profileHolds
-
-                    isTlpInstalled: dialog.isTlpInstalled
-
-                    onActivateProfileRequested: profile => {
-                        dialog.activateProfileRequested(profile);
+                    onProfileSelected: profile => {
+                        dialog.duoProfileSelected(profile);
                     }
-
-                    onActiveFocusChanged: if (activeFocus) scrollView.positionViewAtItem(this)
                 }
 
                 Kirigami.Separator {

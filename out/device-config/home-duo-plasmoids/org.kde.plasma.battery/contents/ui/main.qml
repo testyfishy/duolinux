@@ -18,12 +18,142 @@ import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 import org.kde.kirigami as Kirigami
 import org.kde.kitemmodels as KItemModels
+import org.kde.plasma.plasma5support as Plasma5Support
 
 import org.kde.plasma.private.batterymonitor
 import org.kde.plasma.private.battery
 
 PlasmoidItem {
     id: batterymonitor
+
+    property string duoProfile: "balanced"
+    property string duoEffectiveProfile: "balanced"
+    property bool duoGamemode: false
+    property string duoTelemetrySummary: ""
+    property bool duoBusy: false
+    property string duoError: ""
+
+    function normalizeDuoProfile(raw) {
+        const k = (raw || "").trim().toLowerCase();
+        if (k === "quiet") {
+            return "quiet";
+        }
+        if (k === "performance" || k === "max") {
+            return "performance";
+        }
+        return "balanced";
+    }
+
+    function duoProfileDisplayLabel(key) {
+        if (key === "quiet") {
+            return "Quiet (1401/600 MHz · Silent)";
+        }
+        if (key === "performance") {
+            return "Max Override (2016/950 MHz · Max)";
+        }
+        return "Balanced (1536/820 MHz · 0-Drain)";
+    }
+
+    function parseDuoStatus(stdoutText) {
+        const trimmed = (stdoutText || "").trim();
+        if (trimmed === "") {
+            return false;
+        }
+        try {
+            const obj = JSON.parse(trimmed);
+            if (obj && typeof obj === "object") {
+                if (typeof obj.profile === "string") {
+                    batterymonitor.duoProfile = normalizeDuoProfile(obj.profile);
+                }
+                if (typeof obj.effective_profile === "string") {
+                    batterymonitor.duoEffectiveProfile = normalizeDuoProfile(obj.effective_profile);
+                } else {
+                    batterymonitor.duoEffectiveProfile = batterymonitor.duoProfile;
+                }
+                batterymonitor.duoGamemode = !!obj.gamemode;
+                if (typeof obj.summary === "string") {
+                    batterymonitor.duoTelemetrySummary = obj.summary;
+                }
+                batterymonitor.duoError = "";
+                return true;
+            }
+        } catch (e) {
+            // Keep previous valid telemetry if a partial read occurs
+        }
+        return false;
+    }
+
+    function refreshDuoStatus() {
+        if (batterymonitor.duoBusy) {
+            return;
+        }
+        const cmd = "/usr/local/bin/duo-power-profile status";
+        if (duoProfileExec.connectedSources.indexOf(cmd) === -1) {
+            duoProfileExec.connectSource(cmd);
+        }
+    }
+
+    function setDuoProfile(profile) {
+        const norm = normalizeDuoProfile(profile);
+        batterymonitor.duoProfile = norm;
+        batterymonitor.duoError = "";
+        batterymonitor.duoBusy = true;
+
+        // Disconnect any in-flight status poll before applying a new profile
+        const statusCmd = "/usr/local/bin/duo-power-profile status";
+        if (duoProfileExec.connectedSources.indexOf(statusCmd) !== -1) {
+            duoProfileExec.disconnectSource(statusCmd);
+        }
+
+        const setCmd = "/usr/local/bin/duo-power-profile set " + norm;
+        if (duoProfileExec.connectedSources.indexOf(setCmd) !== -1) {
+            duoProfileExec.disconnectSource(setCmd);
+        }
+        duoProfileExec.connectSource(setCmd);
+    }
+
+    Plasma5Support.DataSource {
+        id: duoProfileExec
+        engine: "executable"
+        connectedSources: []
+        onNewData: (sourceName, data) => {
+            const exitCode = data["exit code"];
+            const stdoutText = data["stdout"] || "";
+            const stderrText = (data["stderr"] || "").trim();
+            const isSetCmd = sourceName.indexOf("/usr/local/bin/duo-power-profile set ") === 0;
+
+            duoProfileExec.disconnectSource(sourceName);
+
+            if (isSetCmd) {
+                batterymonitor.duoBusy = false;
+                if (exitCode === 0) {
+                    batterymonitor.parseDuoStatus(stdoutText);
+                } else {
+                    batterymonitor.duoError = stderrText !== ""
+                        ? stderrText
+                        : "Failed to switch performance profile";
+                    batterymonitor.refreshDuoStatus();
+                }
+            } else if (exitCode === 0) {
+                batterymonitor.parseDuoStatus(stdoutText);
+            }
+        }
+    }
+
+    // Zero idle CPU overhead: poll live telemetry ONLY while the battery popup is expanded
+    Timer {
+        id: duoTelemetryTimer
+        interval: 2000
+        repeat: true
+        running: batterymonitor.expanded
+        onTriggered: batterymonitor.refreshDuoStatus()
+    }
+
+    onExpandedChanged: {
+        if (batterymonitor.expanded) {
+            batterymonitor.refreshDuoStatus();
+        }
+    }
 
     PowerProfilesControl {
         id: powerProfilesControl
@@ -99,7 +229,7 @@ PlasmoidItem {
     LayoutMirroring.childrenInherit: true
 
     Plasmoid.status: {
-        if (inhibitionControl.isManuallyInhibited || !powerProfilesControl.isInDefaultPowerProfile) {
+        if (inhibitionControl.isManuallyInhibited || batterymonitor.duoProfile !== "balanced" || !powerProfilesControl.isInDefaultPowerProfile) {
             return PlasmaCore.Types.ActiveStatus;
         }
 
@@ -166,24 +296,9 @@ PlasmoidItem {
             parts.push(i18n("Middle-click to disable automatic sleep and screen locking"));
         }
 
-        if (powerProfilesControl.isInPerformanceProfile) {
-            if (powerProfilesControl.isHeldOnPowerProfile) {
-                parts.push(i18np("An application has requested activating Performance mode",
-                                 "%1 applications have requested activating Performance mode",
-                                 powerProfilesControl.profileHolds.length));
-            } else {
-                parts.push(i18n("System is in Performance mode; scroll to change"));
-            }
-        } else if (powerProfilesControl.isInPowersaveProfile) {
-            if (powerProfilesControl.isHeldOnPowerProfile) {
-                parts.push(i18np("An application has requested activating Power Save mode",
-                                "%1 applications have requested activating Power Save mode",
-                                powerProfilesControl.profileHolds.length));
-            } else {
-                parts.push(i18n("System is in Power Save mode; scroll to change"));
-            }
-        } else if (powerProfilesControl.isInBalancedProfile) {
-            parts.push(i18n("System is in Balanced Power mode; scroll to change"));
+        parts.push("Performance Profile: " + batterymonitor.duoProfileDisplayLabel(batterymonitor.duoProfile));
+        if (batterymonitor.duoTelemetrySummary !== "") {
+            parts.push(batterymonitor.duoTelemetrySummary);
         }
 
         return parts.join("\n");
@@ -215,10 +330,12 @@ PlasmoidItem {
         isDischarging: !batteryControl.pluggedIn
 
         isManuallyInhibited: inhibitionControl.isManuallyInhibited
-        isInDefaultPowerProfile: powerProfilesControl.isInDefaultPowerProfile
-        isInPowersaveProfile: powerProfilesControl.isInPowersaveProfile
-        isInBalancedProfile: powerProfilesControl.isInBalancedProfile
-        isInPerformanceProfile: powerProfilesControl.isInPerformanceProfile
+        isInDefaultPowerProfile: batterymonitor.duoProfile === "balanced"
+        isInPowersaveProfile: batterymonitor.duoProfile === "quiet"
+        isInBalancedProfile: batterymonitor.duoProfile === "balanced"
+        isInPerformanceProfile: batterymonitor.duoProfile === "performance"
+        duoProfile: batterymonitor.duoProfile
+        duoGamemode: batterymonitor.duoGamemode
 
         model: batteryControl
 
@@ -234,24 +351,17 @@ PlasmoidItem {
         }
 
         onWheel: wheel => {
-            if (!powerProfilesControl.isPowerProfileDaemonInstalled) {
-                return;
-            }
-
-            let { profiles } = powerProfilesControl;
-            if (profiles.length === 0) {
-                return;
-            }
-
-            let { activeProfile } = powerProfilesControl;
-            let newProfile = activeProfile;
-
+            const ordered = ["quiet", "balanced", "performance"];
             const delta = (wheel.inverted ? -1 : 1) * (wheel.angleDelta.y ? wheel.angleDelta.y : -wheel.angleDelta.x);
-            // Magic number 120 for common "one click"
-            // See: https://qt-project.org/doc/qt-5/qml-qtquick-wheelevent.html#angleDelta-prop
-            const steps = Math.round(delta/120);
-            const newProfileIndex = Math.max(0, Math.min(profiles.length - 1, profiles.indexOf(activeProfile) + steps));
-            batterymonitor.activateProfileRequested(profiles[newProfileIndex])
+            const steps = Math.round(delta / 120);
+            if (steps === 0) {
+                return;
+            }
+            const curIdx = Math.max(0, ordered.indexOf(batterymonitor.duoProfile));
+            const nextIdx = Math.max(0, Math.min(ordered.length - 1, curIdx + steps));
+            if (nextIdx !== curIdx) {
+                batterymonitor.setDuoProfile(ordered[nextIdx]);
+            }
         }
     }
 
@@ -260,11 +370,11 @@ PlasmoidItem {
 
         readonly property var pmControl: inhibitionControl
 
-        Layout.minimumWidth: Kirigami.Units.gridUnit * 10
+        Layout.minimumWidth: Math.max(Kirigami.Units.gridUnit * 20, 380)
         Layout.maximumWidth: Kirigami.Units.gridUnit * 80
-        Layout.preferredWidth: Kirigami.Units.gridUnit * 20
+        Layout.preferredWidth: Math.max(Kirigami.Units.gridUnit * 21, 392)
 
-        Layout.minimumHeight: Math.max(Kirigami.Units.gridUnit * 19, Math.min(implicitHeight, Kirigami.Units.gridUnit * 26))
+        Layout.minimumHeight: Math.max(Kirigami.Units.gridUnit * 19, Math.min(implicitHeight, Kirigami.Units.gridUnit * 28))
         Layout.maximumHeight: Kirigami.Units.gridUnit * 40
         Layout.preferredHeight: Math.max(Kirigami.Units.gridUnit * 19, implicitHeight)
 
@@ -286,6 +396,17 @@ PlasmoidItem {
         degradationReason: powerProfilesControl.degradationReason
         profileHolds: powerProfilesControl.profileHolds
         isTlpInstalled: powerProfilesControl.isTlpInstalled
+
+        duoProfile: batterymonitor.duoProfile
+        duoEffectiveProfile: batterymonitor.duoEffectiveProfile
+        duoGamemode: batterymonitor.duoGamemode
+        duoTelemetrySummary: batterymonitor.duoTelemetrySummary
+        duoBusy: batterymonitor.duoBusy
+        duoError: batterymonitor.duoError
+
+        onDuoProfileSelected: profile => {
+            batterymonitor.setDuoProfile(profile);
+        }
 
         onActivateProfileRequested: profile => {
             batterymonitor.activateProfileRequested(profile);
@@ -327,5 +448,6 @@ PlasmoidItem {
 
     Component.onCompleted: {
         Plasmoid.setInternalAction("configure", configureAction);
+        refreshDuoStatus();
     }
 }

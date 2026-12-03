@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# Fast zero-dependency performance/power profile controller & telemetry helper
+# for DuoLinux (Retroid Pocket Duo Lite / Qualcomm SM6125).
+#
+# Subcommands:
+#   duo-power-profile status
+#   duo-power-profile set <quiet|balanced|max|performance>
+#
+# Uses the exact same PMI632 USB-C power calibration and /etc/duo/fan-profile
+# backend as DuoLite Control (duo-sys-set -> SIGHUP duo-fan + duo-gamemode-ctl refresh).
+set -euo pipefail
+
+FAN_PROFILE_FILE="/etc/duo/fan-profile"
+GM_DIR="/run/duo-gamemode"
+BAT_DIR="/sys/class/power_supply/battery"
+SYS_SET="/usr/local/bin/duo-sys-set"
+GM_CTL="/usr/local/sbin/duo-gamemode-ctl"
+
+normalize_profile_into() {
+    local -n _np_out="$1"
+    case "${2:-}" in
+        quiet)           _np_out="quiet" ;;
+        performance|max) _np_out="performance" ;;
+        *)               _np_out="balanced" ;;
+    esac
+}
+
+read_trimmed_into() {
+    local -n _rt_out="$1"
+    local _val=""
+    if [ -r "$2" ]; then
+        IFS= read -r _val < "$2" 2>/dev/null || true
+    fi
+    _val="${_val//$'\r'/}"
+    _val="${_val#"${_val%%[![:space:]]*}"}"
+    _val="${_val%"${_val##*[![:space:]]}"}"
+    _rt_out="$_val"
+}
+
+emit_status() {
+    local raw_prof="" profile="" ov_raw="" eff_profile=""
+    local ref_raw="" gamemode="false" gm_active="" gm_prof=""
+
+    read_trimmed_into raw_prof "$FAN_PROFILE_FILE"
+    normalize_profile_into profile "$raw_prof"
+
+    read_trimmed_into ov_raw "$GM_DIR/fan-override"
+    if [ -n "$ov_raw" ]; then
+        normalize_profile_into eff_profile "$ov_raw"
+    else
+        eff_profile="$profile"
+    fi
+
+    read_trimmed_into ref_raw "$GM_DIR/refcount"
+    if [[ "$ref_raw" =~ ^[0-9]+$ ]] && [ "$ref_raw" -gt 0 ]; then
+        gamemode="true"
+        read_trimmed_into gm_active "$GM_DIR/active-profile"
+        normalize_profile_into gm_prof "${gm_active:-$eff_profile}"
+    fi
+
+    # Fan RPM and PWM% from pwmfan hwmon
+    local fan_rpm=0 fan_pwm=0 fan_pwm_pct=0 hw_name="" tmp=""
+    for d in /sys/class/hwmon/hwmon*; do
+        [ -r "$d/name" ] || continue
+        IFS= read -r hw_name < "$d/name" 2>/dev/null || continue
+        if [ "$hw_name" = "pwmfan" ]; then
+            read_trimmed_into tmp "$d/fan1_input"
+            [[ "$tmp" =~ ^[0-9]+$ ]] && fan_rpm="$tmp"
+            read_trimmed_into tmp "$d/pwm1"
+            if [[ "$tmp" =~ ^[0-9]+$ ]]; then
+                fan_pwm="$tmp"
+                fan_pwm_pct=$(( (fan_pwm * 100 + 127) / 255 ))
+                [ "$fan_pwm_pct" -gt 100 ] && fan_pwm_pct=100
+            fi
+            break
+        fi
+    done
+
+    # CPU & GPU max temperatures (millidegrees C -> integer & 0.1 C)
+    local cpu_max_mc=0 gpu_max_mc=0 tz_type="" tz_val=""
+    for d in /sys/class/thermal/thermal_zone*; do
+        [ -r "$d/type" ] && [ -r "$d/temp" ] || continue
+        IFS= read -r tz_type < "$d/type" 2>/dev/null || continue
+        case "$tz_type" in
+            cpuss*|cpu-*)
+                IFS= read -r tz_val < "$d/temp" 2>/dev/null || continue
+                [[ "$tz_val" =~ ^-?[0-9]+$ ]] && [ "$tz_val" -gt "$cpu_max_mc" ] && cpu_max_mc="$tz_val"
+                ;;
+            gpu*)
+                IFS= read -r tz_val < "$d/temp" 2>/dev/null || continue
+                [[ "$tz_val" =~ ^-?[0-9]+$ ]] && [ "$tz_val" -gt "$gpu_max_mc" ] && gpu_max_mc="$tz_val"
+                ;;
+        esac
+    done
+
+    local hot_mc="$cpu_max_mc"
+    [ "$gpu_max_mc" -gt "$hot_mc" ] && hot_mc="$gpu_max_mc"
+    local cpu_dc=$(( (cpu_max_mc + 50) / 100 ))
+    local gpu_dc=$(( (gpu_max_mc + 50) / 100 ))
+    local temp_c=$(( (hot_mc + 500) / 1000 ))
+    local cpu_c_str="$((cpu_dc / 10)).$((cpu_dc % 10))"
+    local gpu_c_str="$((gpu_dc / 10)).$((gpu_dc % 10))"
+
+    # Calibrated PMI632 USB-C input power:
+    #   usbW = (in_voltage_usb_in_i_uv_input * 2.5e-6) * (in_voltage_usb_in_v_div_16_input * 1e-6)
+    # Using exact 64-bit integer tenths of a Watt: (i_uv * 25 * v_uv + 5e11) / 1e12
+    local usb_plugged="false" usb_w_str="0.0" usb_i_uv="" usb_v_uv="" usb_dw=0
+    for d in /sys/bus/iio/devices/iio:device*; do
+        [ -r "$d/in_voltage_usb_in_i_uv_input" ] || continue
+        read_trimmed_into usb_i_uv "$d/in_voltage_usb_in_i_uv_input"
+        read_trimmed_into usb_v_uv "$d/in_voltage_usb_in_v_div_16_input"
+        if [[ "$usb_i_uv" =~ ^-?[0-9]+$ ]] && [[ "$usb_v_uv" =~ ^-?[0-9]+$ ]]; then
+            if [ "$usb_v_uv" -ge 3500000 ]; then
+                usb_plugged="true"
+                if [ "$usb_i_uv" -gt 0 ]; then
+                    usb_dw=$(( (usb_i_uv * 25 * usb_v_uv + 500000000000) / 1000000000000 ))
+                else
+                    usb_dw=0
+                fi
+                usb_w_str="$((usb_dw / 10)).$((usb_dw % 10))"
+            fi
+        fi
+        break
+    done
+
+    # Battery net power (W), capacity (%), status
+    local bat_pct=0 bat_status="Unknown" bat_i_ua="" bat_v_uv=""
+    local bat_net_json="0.0" bat_net_signed="0.0"
+    read_trimmed_into tmp "$BAT_DIR/capacity"
+    [[ "$tmp" =~ ^[0-9]+$ ]] && bat_pct="$tmp"
+    read_trimmed_into tmp "$BAT_DIR/status"
+    if [ -n "$tmp" ]; then
+        bat_status="${tmp//\"/}"
+        bat_status="${bat_status//\\/}"
+    fi
+    read_trimmed_into bat_i_ua "$BAT_DIR/current_now"
+    read_trimmed_into bat_v_uv "$BAT_DIR/voltage_now"
+    if [[ "$bat_i_ua" =~ ^-?[0-9]+$ ]] && [[ "$bat_v_uv" =~ ^-?[0-9]+$ ]]; then
+        local prod=$(( bat_i_ua * bat_v_uv ))
+        local sign=""
+        local abs_prod="$prod"
+        if [ "$prod" -lt 0 ]; then
+            sign="-"
+            abs_prod=$(( -prod ))
+        elif [ "$prod" -gt 0 ]; then
+            sign="+"
+        fi
+        local bat_dw=$(( (abs_prod + 50000000000) / 100000000000 ))
+        if [ "$bat_dw" -eq 0 ]; then
+            bat_net_json="0.0"
+            bat_net_signed="0.0"
+        else
+            local mag="$((bat_dw / 10)).$((bat_dw % 10))"
+            if [ "$sign" = "-" ]; then
+                bat_net_json="-${mag}"
+                bat_net_signed="-${mag}"
+            else
+                bat_net_json="${mag}"
+                bat_net_signed="+${mag}"
+            fi
+        fi
+    fi
+
+    # Crisp 1-line summary matching DuoLite Control telemetry
+    local summary=""
+    if [ "$usb_plugged" = "true" ]; then
+        summary="USB ${usb_w_str}W · Bat ${bat_net_signed}W · ${temp_c}°C · ${fan_rpm} RPM"
+    else
+        summary="Battery ${bat_net_signed}W · ${temp_c}°C · ${fan_rpm} RPM"
+    fi
+    if [ "$gamemode" = "true" ]; then
+        summary="${summary} · Game Boost Active"
+    fi
+
+    printf '{"profile":"%s","effective_profile":"%s","gamemode":%s,"gamemode_profile":"%s","usb_plugged":%s,"usb_w":%s,"bat_net_w":%s,"bat_net_str":"%sW","bat_pct":%d,"bat_status":"%s","fan_rpm":%d,"fan_pwm_pct":%d,"cpu_c":%s,"gpu_c":%s,"temp_c":%d,"summary":"%s"}\n' \
+        "$profile" "$eff_profile" "$gamemode" "$gm_prof" "$usb_plugged" \
+        "$usb_w_str" "$bat_net_json" "$bat_net_signed" "$bat_pct" "$bat_status" \
+        "$fan_rpm" "$fan_pwm_pct" "$cpu_c_str" "$gpu_c_str" "$temp_c" "$summary"
+}
+
+cmd_set() {
+    local raw="${1:-}"
+    local target="" pp_target=""
+    case "$raw" in
+        quiet)           target="quiet";       pp_target="power-saver" ;;
+        balanced)        target="balanced";    pp_target="balanced" ;;
+        max|performance) target="performance"; pp_target="performance" ;;
+        *)
+            echo "Usage: duo-power-profile set <quiet|balanced|max|performance>" >&2
+            exit 2
+            ;;
+    esac
+
+    # Atomically update /etc/duo/fan-profile, send glitch-free SIGHUP to duo-fan,
+    # and refresh active duo-gamemode clocks/fan via whitelisted duo-sys-set.
+    if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+        "$SYS_SET" fan-profile "$target"
+    else
+        sudo -n "$SYS_SET" fan-profile "$target"
+    fi
+
+    # Belt-and-suspenders: if duo-gamemode is active and active-profile lags, refresh explicitly.
+    local ref_raw="" act_raw="" act_now=""
+    read_trimmed_into ref_raw "$GM_DIR/refcount"
+    if [[ "$ref_raw" =~ ^[0-9]+$ ]] && [ "$ref_raw" -gt 0 ] && [ -x "$GM_CTL" ]; then
+        read_trimmed_into act_raw "$GM_DIR/active-profile"
+        normalize_profile_into act_now "$act_raw"
+        if [ "$act_now" != "$target" ]; then
+            if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+                "$GM_CTL" refresh || true
+            else
+                sudo -n "$GM_CTL" refresh || true
+            fi
+        fi
+    fi
+
+    # Optional best-effort sync with UPower/power-profiles-daemon (non-fatal if absent or placeholder-limited).
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        if [ "$pp_target" = "performance" ]; then
+            powerprofilesctl set performance >/dev/null 2>&1 || powerprofilesctl set balanced >/dev/null 2>&1 || true
+        else
+            powerprofilesctl set "$pp_target" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    emit_status
+}
+
+case "${1:-status}" in
+    status)
+        emit_status
+        ;;
+    set)
+        shift
+        cmd_set "${1:-}"
+        ;;
+    *)
+        echo "Usage: duo-power-profile <status|set <quiet|balanced|max|performance>>" >&2
+        exit 2
+        ;;
+esac

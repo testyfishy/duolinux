@@ -44,6 +44,9 @@ MouseArea {
     required property bool isInBalancedProfile
     required property bool isInPerformanceProfile
 
+    property string duoProfile: "balanced"
+    property bool duoGamemode: false
+
     property alias model: view.model
 
     readonly property color fillAccentColor: {
@@ -171,6 +174,30 @@ MouseArea {
             font.pixelSize: 18
             font.weight: Font.Bold
             renderType: Text.NativeRendering
+        }
+
+        // Subtle profile override badge ONLY when overridden away from default Balanced
+        Rectangle {
+            id: profileOverrideBadge
+            visible: root.duoProfile === "quiet" || root.duoProfile === "performance"
+            Layout.alignment: Qt.AlignVCenter
+            implicitHeight: 18
+            implicitWidth: root.duoProfile === "performance" ? 32 : 19
+            radius: 5
+            color: root.duoProfile === "performance"
+                ? Qt.rgba(0.85, 0.34, 0.08, 0.45)
+                : Qt.rgba(0.08, 0.58, 0.54, 0.42)
+            border.width: 1
+            border.color: root.duoProfile === "performance" ? "#FB923C" : "#2DD4BF"
+
+            Text {
+                anchors.centerIn: parent
+                text: root.duoProfile === "performance" ? "MAX" : "Q"
+                color: root.duoProfile === "performance" ? "#FFEDD5" : "#CCFBF1"
+                font.pixelSize: root.duoProfile === "performance" ? 10 : 11
+                font.weight: Font.Bold
+                renderType: Text.NativeRendering
+            }
         }
     }
 
