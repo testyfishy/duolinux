@@ -1,12 +1,18 @@
-// Fan control for the Duo Lite: acoustically tuned balanced default, data-driven, never hunting.
+// Silky-smooth continuous fan & thermal-power controller for the Retroid Pocket Duo Lite (SM6125).
+// Empirically calibrated via DMIC2 Welch PSD acoustic sweeps & PMI632 USB-C power profiling:
+//   - 0.5 s active loop (3.0 s deep idle at 0 RPM), continuous EMA filter (tau = 8.0 s)
+//   - Continuous piecewise-linear feedforward + bounded PI trim (Kp=0.6, Ki=0.08, I in [-6, +10])
+//   - Asymmetric floating-point slew-rate limiter (rounded only at sysfs write -> ~65 RPM / +1 PWM steps)
+//   - Closed-loop Soft-DVFS thermal-power shedding ladder on cpufreq-cpu4 & devfreq-5900000.gpu
+//   - Glitch-free SIGHUP profile reload + emergency >=85C overdrive (capped at PWM 230 saturation) & >=95C failsafe
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include <deque>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -21,11 +27,26 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr double kPollFastSec = 2.0;
-constexpr double kPollSlowSec = 5.0;
-constexpr double kWindowSec = 16.0;
-constexpr int kHysteresis = 2;
-constexpr int kNearStart = 10;
+constexpr double kPollActiveSec = 0.5;
+constexpr double kPollIdleSec = 3.0;
+constexpr double kNearStartC = 8.0;
+constexpr double kEmaTauSec = 8.0;
+constexpr double kStartDwellSec = 2.0;
+constexpr double kStopDwellSec = 15.0;
+constexpr double kMinStopHoldSec = 1.0;
+
+constexpr double kPiKp = 0.6;
+constexpr double kPiKi = 0.08;
+constexpr double kPiIMin = -6.0;
+constexpr double kPiIMax = 10.0;
+
+constexpr double kSafetyOverdriveStartC = 85.0;
+constexpr double kSafetyFastSlewC = 88.0;
+constexpr double kSafetyFastSlewPerSec = 10.0;
+constexpr double kMaxHardwarePwm = 230.0;  // 100% RPM blower saturation (15,644 RPM vs 15,703 at 255)
+
+constexpr double kSoftDvfsDwellSec = 6.0;
+
 constexpr double kHeartbeatSec = 900.0;
 constexpr double kReassertSec = 45.0;
 constexpr double kZoneRescanSec = 60.0;
@@ -55,9 +76,12 @@ std::string readTrimmed(const fs::path &path) {
         return {};
     std::string raw;
     std::getline(in, raw);
-    while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' '))
+    while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ' || raw.back() == '\t'))
         raw.pop_back();
-    return raw;
+    size_t start = 0;
+    while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t'))
+        ++start;
+    return start > 0 ? raw.substr(start) : raw;
 }
 
 std::optional<int> readInt(const fs::path &path) {
@@ -80,83 +104,124 @@ bool writeText(const fs::path &path, const std::string &val) {
     return static_cast<bool>(out);
 }
 
-struct ProfileCfg {
-    std::string name;
-    std::vector<std::pair<int, int>> curve;
-    int start = 60;
-    int stop = 53;
-    int minpwm = 28;
-    int minstop = 24;
-    int minstart = 52;
-    int step_up = 3;
-    int step_down = 2;
+struct SoftDvfsStep {
+    double triggerC = 999.0;
+    double releaseC = 999.0;
+    int cpuState = 0;
+    int gpuState = 0;
 };
 
-// Curves grounded in live built-in DMIC Welch PSD acoustic sweep & sustained SM6125
-// (6c A73 2016 MHz + Adreno 610 950 MHz) thermal soak on Retroid Pocket Duo Lite:
-// - Cold-start reliable from PWM 20 (~3,350 RPM); minstart 48..64 gives inaudible/smooth spin-up.
-// - PWM 26..51 (4.3k..6.9k RPM): +0.0..+0.2 dBA above ambient (virtually silent).
-// - PWM 64..77 (8.0k..9.4k RPM): +3.8..+5.4 dBA smooth airflow; holds full 6c+GPU load at 74..78C (0% throttle).
-// - Acoustic whine cliff: 37-blade BPF jumps +11.8 dB at PWM 89 (~9.8k..10.3k RPM, 6.06 kHz),
-//   and hits the ~7.8 kHz exhaust cavity resonance at PWM 140+ (+17.5..+23.7 dBA).
+struct ProfileCfg {
+    std::string name;
+    std::vector<std::pair<double, double>> curve;
+    double startC = 61.0;
+    double stopC = 54.0;
+    double kickPwm = 34.0;
+    double kickSec = 0.6;
+    double minPwm = 26.0;
+    double minStopPwm = 20.0;
+    double piTargetC = 73.0;
+    double acousticCap = 80.0;
+    double slewUpPerSec = 2.0;
+    double slewDownPerSec = 1.0;
+    bool softDvfsEnabled = true;
+    std::array<SoftDvfsStep, 3> softSteps{};
+};
+
 ProfileCfg loadProfile(bool *fromOverride = nullptr) {
     std::string overrideName = readTrimmed(kOverrideFile);
     std::string name = !overrideName.empty() ? overrideName : readTrimmed(kProfileFile);
     if (fromOverride)
         *fromOverride = !overrideName.empty();
+    if (name == "max")
+        name = "performance";
     if (name.empty())
         name = "balanced";
 
     ProfileCfg cfg;
     if (name == "quiet") {
         cfg.name = "quiet";
-        // Ultra-quiet bedtime/reading cap: stays strictly below the 9.5k RPM BPF whine cliff up to 85C.
-        cfg.curve = {{55, 0}, {62, 26}, {68, 36}, {74, 48}, {80, 62}, {85, 76}};
-        cfg.start = 62;
-        cfg.stop = 55;
-        cfg.minpwm = 26;
-        cfg.minstop = 22;
-        cfg.minstart = 48;
-        cfg.step_up = 2;
-        cfg.step_down = 2;
+        cfg.curve = {{56.0, 0.0}, {63.0, 24.0}, {69.0, 36.0}, {74.0, 48.0}, {79.0, 60.0}};
+        cfg.startC = 63.0;
+        cfg.stopC = 56.0;
+        cfg.kickPwm = 32.0;
+        cfg.kickSec = 0.6;
+        cfg.minPwm = 24.0;
+        cfg.minStopPwm = 20.0;
+        cfg.piTargetC = 72.0;
+        cfg.acousticCap = 60.0;
+        cfg.slewUpPerSec = 1.5;
+        cfg.slewDownPerSec = 1.0;
+        cfg.softDvfsEnabled = true;
+        // cpufreq-cpu4 state 4 = 1056 MHz; devfreq-5900000.gpu state 5 = 465 MHz
+        cfg.softSteps = {{
+            {75.0, 71.0, 4, 0},
+            {79.0, 75.0, 4, 5},
+            {82.0, 78.0, 4, 5},
+        }};
     } else if (name == "performance") {
         cfg.name = "performance";
-        // Aggressive cooling for benchmarks / hot ambient / duo-gamemode (blower saturates ~PWM 230).
-        cfg.curve = {{49, 0}, {56, 48}, {62, 74}, {68, 102}, {74, 136}, {80, 178}, {85, 225}, {88, 255}};
-        cfg.start = 56;
-        cfg.stop = 49;
-        cfg.minpwm = 48;
-        cfg.minstop = 36;
-        cfg.minstart = 64;
-        cfg.step_up = 8;
-        cfg.step_down = 4;
+        cfg.curve = {
+            {50.0, 0.0}, {57.0, 36.0}, {64.0, 64.0}, {70.0, 90.0},
+            {76.0, 115.0}, {82.0, 140.0}, {88.0, 190.0}, {92.0, 230.0},
+        };
+        cfg.startC = 57.0;
+        cfg.stopC = 50.0;
+        cfg.kickPwm = 40.0;
+        cfg.kickSec = 0.6;
+        cfg.minPwm = 32.0;
+        cfg.minStopPwm = 20.0;
+        cfg.piTargetC = 76.0;
+        cfg.acousticCap = 140.0;
+        cfg.slewUpPerSec = 5.0;
+        cfg.slewDownPerSec = 2.0;
+        cfg.softDvfsEnabled = false;
     } else {
         cfg.name = "balanced";
-        // Default profile: 0 RPM silent idle (<60C), inaudible light cruise (PWM 28..48),
-        // and smooth sustained gaming plateau right at the non-whiny acoustic knee (PWM 64..82).
-        cfg.curve = {{53, 0}, {60, 28}, {68, 48}, {74, 64}, {78, 74}, {82, 82}, {86, 96}};
-        cfg.start = 60;
-        cfg.stop = 53;
-        cfg.minpwm = 28;
-        cfg.minstop = 24;
-        cfg.minstart = 52;
-        cfg.step_up = 3;
-        cfg.step_down = 2;
+        cfg.curve = {
+            {54.0, 0.0}, {61.0, 26.0}, {68.0, 44.0},
+            {73.0, 60.0}, {77.0, 74.0}, {81.0, 80.0},
+        };
+        cfg.startC = 61.0;
+        cfg.stopC = 54.0;
+        cfg.kickPwm = 34.0;
+        cfg.kickSec = 0.6;
+        cfg.minPwm = 26.0;
+        cfg.minStopPwm = 20.0;
+        cfg.piTargetC = 73.0;
+        cfg.acousticCap = 80.0;
+        cfg.slewUpPerSec = 2.0;
+        cfg.slewDownPerSec = 1.0;
+        cfg.softDvfsEnabled = true;
+        // cpufreq-cpu4: state 3 = 1401.6 MHz, state 4 = 1056 MHz
+        // devfreq-5900000.gpu: state 3 = 745 MHz, state 4 = 600 MHz
+        cfg.softSteps = {{
+            {78.0, 74.0, 3, 0},
+            {81.0, 77.0, 3, 3},
+            {84.0, 80.0, 4, 4},
+        }};
     }
     return cfg;
 }
 
-int interpolate(double tempC, const std::vector<std::pair<int, int>> &curve) {
+double interpolate(double tempC, const std::vector<std::pair<double, double>> &curve) {
+    if (curve.empty())
+        return 0.0;
     if (tempC <= curve.front().first)
         return curve.front().second;
     if (tempC >= curve.back().first)
         return curve.back().second;
     for (size_t i = 0; i + 1 < curve.size(); ++i) {
-        int t0 = curve[i].first, p0 = curve[i].second;
-        int t1 = curve[i + 1].first, p1 = curve[i + 1].second;
+        const double t0 = curve[i].first;
+        const double p0 = curve[i].second;
+        const double t1 = curve[i + 1].first;
+        const double p1 = curve[i + 1].second;
         if (t0 <= tempC && tempC <= t1) {
-            double ratio = (tempC - t0) / static_cast<double>(t1 - t0);
-            return static_cast<int>(std::lround(p0 + ratio * (p1 - p0)));
+            const double span = t1 - t0;
+            if (span <= 0.0)
+                return p1;
+            const double ratio = (tempC - t0) / span;
+            return p0 + ratio * (p1 - p0);
         }
     }
     return curve.back().second;
@@ -164,101 +229,232 @@ int interpolate(double tempC, const std::vector<std::pair<int, int>> &curve) {
 
 class FanController {
 public:
-    explicit FanController(const ProfileCfg &cfg) : cfg_(cfg) {
-        for (const auto &[t, p] : cfg_.curve)
-            maxCurvePwm_ = std::max(maxCurvePwm_, p);
-    }
+    explicit FanController(const ProfileCfg &cfg) : cfg_(cfg) {}
 
     int step(int tempMc, double now) {
-        samples_.emplace_back(now, tempMc);
-        const double cutoff = now - kWindowSec;
-        while (!samples_.empty() && samples_.front().first < cutoff)
-            samples_.pop_front();
-
-        long long sum = 0;
-        for (const auto &[ts, val] : samples_)
-            sum += val;
-        avgCD_ = static_cast<double>(sum) / static_cast<double>(samples_.size()) / 1000.0;
-        avgC_ = static_cast<int>(std::lround(avgCD_));
-
-        if (avgCD_ >= cfg_.start) {
-            ++above_;
-            below_ = 0;
-        } else if (avgCD_ <= cfg_.stop) {
-            ++below_;
-            above_ = 0;
+        const double nowC = static_cast<double>(tempMc) / 1000.0;
+        double dt = kPollActiveSec;
+        if (!hasEma_) {
+            emaC_ = nowC;
+            hasEma_ = true;
         } else {
-            above_ = 0;
-            below_ = 0;
+            dt = std::clamp(now - lastStepTime_, 0.05, 5.0);
+            const double alpha = dt / (kEmaTauSec + dt);
+            emaC_ += alpha * (nowC - emaC_);
         }
+        lastStepTime_ = now;
 
-        if (!running_ && above_ >= 2) {
-            running_ = true;
-            kickUntil_ = now + 0.8;
-            applied_ = cfg_.minstart;
-        } else if (running_ && below_ >= 10) {
-            running_ = false;
-            applied_ = 0;
-        }
+        const double hotC = std::max(emaC_, nowC);
+        const double dwellDt = std::min(dt, kPollActiveSec);
 
-        if (running_) {
-            const double nowCD = tempMc / 1000.0;
-            int wanted = std::max(cfg_.minpwm, interpolate(avgCD_, cfg_.curve));
-            wanted = std::min(wanted, maxCurvePwm_);
-
-            // Thermal-safety overdrive: keep quiet/balanced untouched below 86C,
-            // then ramp decisively to full 255 PWM by 95C so sustained hot-ambient
-            // gaming never creeps toward thermal throttling.
-            static const std::vector<std::pair<int, int>> kSafetyOverdrive = {
-                {86, 96}, {89, 145}, {92, 200}, {95, 255},
-            };
-            const double hotCD = std::max(avgCD_, nowCD);
-            if (hotCD >= 86.0) {
-                wanted = std::max(wanted, interpolate(hotCD, kSafetyOverdrive));
+        if (!running_) {
+            if (emaC_ >= cfg_.startC || hotC >= kSafetyOverdriveStartC) {
+                aboveSec_ += dwellDt;
+                belowSec_ = 0.0;
+            } else {
+                aboveSec_ = 0.0;
             }
-            wanted = std::clamp(wanted, cfg_.minpwm, 255);
-
-            if (wanted > target_ + kHysteresis || wanted < target_ - kHysteresis || hotCD >= 88.0)
-                target_ = wanted;
-
-            const int stepUp = (hotCD >= 88.0) ? std::max(cfg_.step_up, 12) : cfg_.step_up;
-            if (now < kickUntil_)
-                applied_ = cfg_.minstart;
-            else if (target_ > applied_)
-                applied_ = std::min(target_, applied_ + stepUp);
-            else if (target_ < applied_)
-                applied_ = std::max(target_, applied_ - cfg_.step_down);
-            applied_ = std::max(applied_, cfg_.minstop);
+            if (aboveSec_ >= kStartDwellSec || hotC >= kSafetyOverdriveStartC) {
+                running_ = true;
+                stopping_ = false;
+                stopHoldUntil_ = 0.0;
+                aboveSec_ = 0.0;
+                belowSec_ = 0.0;
+                integral_ = 0.0;
+                kickUntil_ = now + cfg_.kickSec;
+                appliedPwm_ = cfg_.kickPwm;
+                targetPwm_ = cfg_.kickPwm;
+            }
         } else {
-            applied_ = 0;
-            target_ = 0;
+            if (emaC_ <= cfg_.stopC && hotC < kSafetyOverdriveStartC) {
+                belowSec_ += dwellDt;
+                aboveSec_ = 0.0;
+                if (belowSec_ >= kStopDwellSec)
+                    stopping_ = true;
+            } else {
+                belowSec_ = 0.0;
+                stopping_ = false;
+                stopHoldUntil_ = 0.0;
+            }
         }
-        return applied_;
+
+        if (!running_) {
+            appliedPwm_ = 0.0;
+            targetPwm_ = 0.0;
+            integral_ = 0.0;
+            return 0;
+        }
+
+        if (stopping_) {
+            targetPwm_ = cfg_.minStopPwm;
+            integral_ = 0.0;
+            const double maxDown = cfg_.slewDownPerSec * dt;
+            if (appliedPwm_ > cfg_.minStopPwm) {
+                appliedPwm_ = std::max(cfg_.minStopPwm, appliedPwm_ - maxDown);
+            }
+            if (appliedPwm_ <= cfg_.minStopPwm + 0.01) {
+                appliedPwm_ = cfg_.minStopPwm;
+                if (stopHoldUntil_ <= 0.0) {
+                    stopHoldUntil_ = now + kMinStopHoldSec;
+                } else if (now >= stopHoldUntil_) {
+                    running_ = false;
+                    stopping_ = false;
+                    stopHoldUntil_ = 0.0;
+                    belowSec_ = 0.0;
+                    appliedPwm_ = 0.0;
+                    targetPwm_ = 0.0;
+                    return 0;
+                }
+            }
+            return static_cast<int>(std::lround(appliedPwm_));
+        }
+
+        // Feedforward continuous curve + gentle bounded PI trim
+        const double pwmFf = interpolate(emaC_, cfg_.curve);
+        double pwmRaw = pwmFf;
+        if (emaC_ > cfg_.piTargetC && pwmFf < cfg_.acousticCap) {
+            const double err = emaC_ - cfg_.piTargetC;
+            integral_ = std::clamp(integral_ + kPiKi * err * dt, kPiIMin, kPiIMax);
+            pwmRaw = pwmFf + kPiKp * err + integral_;
+        } else if (emaC_ <= cfg_.piTargetC) {
+            // Smoothly unwind integral toward 0 below target so cool cruise tracks feedforward cleanly
+            const double err = emaC_ - cfg_.piTargetC;
+            if (integral_ > 0.0) {
+                integral_ = std::max(0.0, integral_ + kPiKi * err * dt);
+            } else if (integral_ < 0.0) {
+                integral_ = std::min(0.0, integral_ - kPiKi * err * dt);
+            }
+            if (pwmFf < cfg_.acousticCap)
+                pwmRaw = pwmFf + integral_;
+        }
+        pwmRaw = std::clamp(pwmRaw, cfg_.minPwm, cfg_.acousticCap);
+
+        // Thermal safety overdrive (all profiles) strictly >= 85.0 C, capped at PWM 230 (100% RPM saturation)
+        if (hotC >= kSafetyOverdriveStartC) {
+            const std::vector<std::pair<double, double>> overdriveCurve = {
+                {85.0, cfg_.acousticCap},
+                {88.0, std::max(cfg_.acousticCap, 130.0)},
+                {91.0, 180.0},
+                {94.0, kMaxHardwarePwm},
+            };
+            double od = interpolate(hotC, overdriveCurve);
+            if (cfg_.name == "performance")
+                od = std::max(od, pwmFf);
+            pwmRaw = std::clamp(std::max(pwmRaw, od), cfg_.minPwm, kMaxHardwarePwm);
+        }
+
+        targetPwm_ = pwmRaw;
+
+        if (now < kickUntil_) {
+            appliedPwm_ = std::max(appliedPwm_, cfg_.kickPwm);
+        } else {
+            const double upRate = (hotC >= kSafetyFastSlewC)
+                                      ? std::max(cfg_.slewUpPerSec, kSafetyFastSlewPerSec)
+                                      : cfg_.slewUpPerSec;
+            const double maxUp = upRate * dt;
+            const double maxDown = cfg_.slewDownPerSec * dt;
+            if (targetPwm_ > appliedPwm_)
+                appliedPwm_ = std::min(targetPwm_, appliedPwm_ + maxUp);
+            else if (targetPwm_ < appliedPwm_)
+                appliedPwm_ = std::max(targetPwm_, appliedPwm_ - maxDown);
+            appliedPwm_ = std::max(appliedPwm_, cfg_.minStopPwm);
+        }
+
+        return static_cast<int>(std::lround(appliedPwm_));
     }
 
-    int avgC() const { return avgC_; }
-    int target() const { return target_; }
+    double emaC() const { return emaC_; }
+    int avgC() const { return static_cast<int>(std::lround(emaC_)); }
+    double targetPwm() const { return targetPwm_; }
+    double appliedPwm() const { return appliedPwm_; }
     bool running() const { return running_; }
-    int maxPwm() const { return maxCurvePwm_; }
+    int acousticCap() const { return static_cast<int>(std::lround(cfg_.acousticCap)); }
+
     void setProfile(const ProfileCfg &cfg) {
         cfg_ = cfg;
-        maxCurvePwm_ = 0;
-        for (const auto &[t, p] : cfg_.curve)
-            maxCurvePwm_ = std::max(maxCurvePwm_, p);
+        integral_ = std::clamp(integral_, kPiIMin, kPiIMax);
+        // Preserve running_, emaC_, and appliedPwm_ for glitch-free SIGHUP transitions
     }
 
 private:
     ProfileCfg cfg_;
-    std::deque<std::pair<double, int>> samples_;
-    int applied_ = 0;
-    int target_ = 0;
+    bool hasEma_ = false;
+    double emaC_ = 0.0;
+    double lastStepTime_ = 0.0;
+    double appliedPwm_ = 0.0;
+    double targetPwm_ = 0.0;
+    double integral_ = 0.0;
     bool running_ = false;
-    int above_ = 0;
-    int below_ = 0;
+    bool stopping_ = false;
+    double aboveSec_ = 0.0;
+    double belowSec_ = 0.0;
     double kickUntil_ = 0.0;
-    double avgCD_ = 0.0;
-    int avgC_ = 0;
-    int maxCurvePwm_ = 0;
+    double stopHoldUntil_ = 0.0;
+};
+
+class SoftDvfsLadder {
+public:
+    void reset() {
+        level_ = 0;
+        pendingLevel_ = 0;
+        pendingSince_ = 0.0;
+    }
+
+    int update(double emaC, double now, const ProfileCfg &cfg) {
+        if (!cfg.softDvfsEnabled) {
+            reset();
+            return 0;
+        }
+
+        int desired = level_;
+        // Check upward transitions (can step up through highest crossed trigger)
+        for (int idx = 2; idx >= 0; --idx) {
+            if (emaC >= cfg.softSteps[static_cast<size_t>(idx)].triggerC) {
+                desired = std::max(desired, idx + 1);
+                break;
+            }
+        }
+        // Check downward transitions with 4 C hysteresis
+        while (desired > 0) {
+            const auto &curStep = cfg.softSteps[static_cast<size_t>(desired - 1)];
+            if (emaC <= curStep.releaseC)
+                --desired;
+            else
+                break;
+        }
+
+        if (desired == level_) {
+            pendingLevel_ = level_;
+            pendingSince_ = 0.0;
+            return level_;
+        }
+
+        if (desired != pendingLevel_) {
+            pendingLevel_ = desired;
+            pendingSince_ = now;
+            return level_;
+        }
+
+        if ((now - pendingSince_) >= kSoftDvfsDwellSec) {
+            level_ = desired;
+            pendingSince_ = 0.0;
+        }
+        return level_;
+    }
+
+    int level() const { return level_; }
+
+    std::pair<int, int> statesFor(const ProfileCfg &cfg) const {
+        if (!cfg.softDvfsEnabled || level_ <= 0 || level_ > 3)
+            return {0, 0};
+        const auto &st = cfg.softSteps[static_cast<size_t>(level_ - 1)];
+        return {st.cpuState, st.gpuState};
+    }
+
+private:
+    int level_ = 0;
+    int pendingLevel_ = 0;
+    double pendingSince_ = 0.0;
 };
 
 class Zones {
@@ -356,12 +552,12 @@ void claimFan() {
     }
 }
 
-std::optional<fs::path> findBigCpuCoolingDev() {
+std::optional<fs::path> findCoolingDevByType(const std::string &targetType) {
     std::error_code ec;
     for (const auto &ent : fs::directory_iterator("/sys/class/thermal", ec)) {
         if (ent.path().filename().string().rfind("cooling_device", 0) != 0)
             continue;
-        if (readTrimmed(ent.path() / "type") == "cpufreq-cpu4")
+        if (readTrimmed(ent.path() / "type") == targetType)
             return ent.path();
     }
     return std::nullopt;
@@ -433,15 +629,24 @@ int main() {
     bool isOverride = false;
     ProfileCfg cfg = loadProfile(&isOverride);
     FanController ctrl(cfg);
-    std::printf("fan: profile %s%s start %dC stop %dC max %d (safety overdrive >=86C)\n",
+    SoftDvfsLadder softDvfs;
+
+    std::printf("fan: profile %s%s start %.0fC stop %.0fC cap %d slew +%.1f/-%.1f PWM/s (overdrive >=85C..230)\n",
                 cfg.name.c_str(), isOverride ? " (override)" : "",
-                cfg.start, cfg.stop, ctrl.maxPwm());
+                cfg.startC, cfg.stopC, ctrl.acousticCap(),
+                cfg.slewUpPerSec, cfg.slewDownPerSec);
     std::fflush(stdout);
 
     Zones zones;
     zones.scanIfNeeded(monoNow(), true);
-    auto bigCpuCdev = findBigCpuCoolingDev();
+    auto bigCpuCdev = findCoolingDevByType("cpufreq-cpu4");
+    auto gpuCdev = findCoolingDevByType("devfreq-5900000.gpu");
+
+    int appliedCpuCdevState = 0;
+    int appliedGpuCdevState = 0;
     int safetyThrottleState = 0;
+    int lastSoftLevel = 0;
+
     std::optional<Pwm> pwm;
     double lastLog = 0.0;
     bool hasLogState = false;
@@ -453,17 +658,21 @@ int main() {
             gReload = 0;
             cfg = loadProfile(&isOverride);
             ctrl.setProfile(cfg);
+            if (!cfg.softDvfsEnabled)
+                softDvfs.reset();
             hasLogState = false;
-            std::printf("fan: reloaded profile %s%s start %dC stop %dC max %d\n",
+            std::printf("fan: reloaded profile %s%s start %.0fC stop %.0fC cap %d slew +%.1f/-%.1f PWM/s\n",
                         cfg.name.c_str(), isOverride ? " (override)" : "",
-                        cfg.start, cfg.stop, ctrl.maxPwm());
+                        cfg.startC, cfg.stopC, ctrl.acousticCap(),
+                        cfg.slewUpPerSec, cfg.slewDownPerSec);
             std::fflush(stdout);
         }
 
-        double now = monoNow();
+        const double now = monoNow();
         if (!pwm || !pwm->exists()) {
             auto fanPath = findFan();
             ctrl = FanController(cfg);
+            softDvfs.reset();
             if (!fanPath) {
                 pwm.reset();
                 ::poll(nullptr, 0, 5000);
@@ -474,40 +683,57 @@ int main() {
         }
 
         zones.scanIfNeeded(now);
-        int temp = zones.hottest();
-        int applied = ctrl.step(temp, now);
-        int tempC = temp / 1000;
+        const int tempMc = zones.hottest();
+        const int applied = ctrl.step(tempMc, now);
+        const double tempCD = static_cast<double>(tempMc) / 1000.0;
+        const int tempC = tempMc / 1000;
 
         if (!pwm->write(applied, now)) {
             pwm.reset();
             continue;
         }
 
-        // Fail-safe passive throttle for big cluster (since claimFan switched cpu-1-0..3 to user_space)
-        if (bigCpuCdev) {
-            int wantState = safetyThrottleState;
-            if (tempC >= 101)
-                wantState = 3;
-            else if (tempC >= 98)
-                wantState = 2;
-            else if (tempC >= 95)
-                wantState = 1;
-            else if (tempC <= 89)
-                wantState = 0;
-            if (wantState != safetyThrottleState) {
-                if (writeText(*bigCpuCdev / "cur_state", std::to_string(wantState))) {
-                    safetyThrottleState = wantState;
-                    std::printf("fan: big-core safety throttle state=%d at %dC\n", wantState, tempC);
-                    std::fflush(stdout);
-                }
-            }
+        // Closed-loop Soft-DVFS thermal-power shedding ladder (quiet & balanced)
+        const int softLevel = softDvfs.update(ctrl.emaC(), now, cfg);
+        const auto [softCpuState, softGpuState] = softDvfs.statesFor(cfg);
+        if (softLevel != lastSoftLevel) {
+            std::printf("fan: soft-dvfs level=%d (cpu_state=%d gpu_state=%d) at ema=%.1fC [%s]\n",
+                        softLevel, softCpuState, softGpuState, ctrl.emaC(), cfg.name.c_str());
+            std::fflush(stdout);
+            lastSoftLevel = softLevel;
         }
 
-        bool changed = !hasLogState || (ctrl.running() != lastLogState) || std::abs(applied - lastLogPwm) >= 4;
+        // Emergency passive failsafe throttle for big cluster across all profiles (95/98/101 C)
+        int wantSafety = safetyThrottleState;
+        if (tempC >= 101)
+            wantSafety = 3;
+        else if (tempC >= 98)
+            wantSafety = 2;
+        else if (tempC >= 95)
+            wantSafety = 1;
+        else if (tempC <= 89)
+            wantSafety = 0;
+        if (wantSafety != safetyThrottleState) {
+            safetyThrottleState = wantSafety;
+            std::printf("fan: big-core safety throttle state=%d at %dC\n", safetyThrottleState, tempC);
+            std::fflush(stdout);
+        }
+
+        const int wantCpuState = std::max(softCpuState, safetyThrottleState);
+        if (bigCpuCdev && wantCpuState != appliedCpuCdevState) {
+            if (writeText(*bigCpuCdev / "cur_state", std::to_string(wantCpuState)))
+                appliedCpuCdevState = wantCpuState;
+        }
+        if (gpuCdev && softGpuState != appliedGpuCdevState) {
+            if (writeText(*gpuCdev / "cur_state", std::to_string(softGpuState)))
+                appliedGpuCdevState = softGpuState;
+        }
+
+        const bool changed = !hasLogState || (ctrl.running() != lastLogState) || std::abs(applied - lastLogPwm) >= 4;
         if (changed || (now - lastLog) >= kHeartbeatSec) {
-            std::printf("fan: avg %dC now %dC target %d pwm %d %s [%s]\n",
-                        ctrl.avgC(), tempC, ctrl.target(), applied,
-                        ctrl.running() ? "on" : "off", cfg.name.c_str());
+            std::printf("fan: ema %.1fC now %.1fC target %.1f pwm %d %s [%s] dvfs=L%d\n",
+                        ctrl.emaC(), tempCD, ctrl.targetPwm(), applied,
+                        ctrl.running() ? "on" : "off", cfg.name.c_str(), softLevel);
             std::fflush(stdout);
             lastLog = now;
             hasLogState = true;
@@ -515,13 +741,19 @@ int main() {
             lastLogPwm = applied;
         }
 
-        int delayMs = (ctrl.running() || tempC >= cfg.start - kNearStart)
-                          ? static_cast<int>(kPollFastSec * 1000)
-                          : static_cast<int>(kPollSlowSec * 1000);
+        const bool activeCadence = ctrl.running() ||
+                                   tempCD >= (cfg.startC - kNearStartC) ||
+                                   ctrl.emaC() >= (cfg.startC - kNearStartC) ||
+                                   softLevel > 0;
+        const int delayMs = activeCadence
+                                ? static_cast<int>(kPollActiveSec * 1000)
+                                : static_cast<int>(kPollIdleSec * 1000);
         ::poll(nullptr, 0, delayMs);
     }
 
-    if (bigCpuCdev && safetyThrottleState != 0)
+    if (bigCpuCdev && appliedCpuCdevState != 0)
         writeText(*bigCpuCdev / "cur_state", "0");
+    if (gpuCdev && appliedGpuCdevState != 0)
+        writeText(*gpuCdev / "cur_state", "0");
     return 0;
 }

@@ -17,6 +17,30 @@ Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, and A53 c
 
 ---
 
+## Thermal, Acoustic & USB-C Power Calibration (2026-12-02)
+
+Live DMIC2 Welch PSD acoustic sweeps (`PipeWire` node `56`, `48 kHz`, IEC 61672 A-weighted `dBA-FS`) and calibrated `PMI632` VADC USB-C power profiling (`iio:device1/in_voltage_usb_in_i_uv_input × 2.5 A/V × VBUS`) established the exact physical limits of the Retroid Pocket Duo Lite (`SM6125`):
+
+- **37-Blade Blower Physics & Acoustic Cliff (`50 kHz` `pwm-clk`):**
+  - Strictly monotonic **`~65.5 RPM / +1 PWM`** with zero hardware bucketing; cold spin-up threshold `PWM 18` (`3,049 RPM`), stall `PWM 16`, saturation `PWM 230` (`15,644 RPM` vs `15,703 RPM` at `255`).
+  - Ambient `0 RPM` floor: `-49.68 dBA-FS`. Quiet ceiling `PWM 60` (`7,470 RPM`, `-36.95 dBA-FS`, `~80 mW`); Balanced smooth-airflow ceiling `PWM 75–80` (`8,498–8,832 RPM`, `-31.63` to `-30.25 dBA-FS`, `~150–220 mW`), strictly below the **`PWM 90–140` acoustic cliff** (`7.4–8.0 kHz` exhaust cavity resonance peaking at `-16.85 dBA-FS` / `+32.8 dBA` at `PWM 160` while drawing `~0.8–1.6 W` blower power).
+- **USB-C Wall Power Ceiling (`1.5 A` SDP/Host ICL):**
+  - Hard input ceiling **`6.75–6.96 W`** (`1.49 A` @ `4.675 V` droop). With both screens at `255/255` (`~3.4–4.0 W` idle), `~2.8–3.5 W` dynamic SoC+fan headroom exists before battery discharge begins.
+- **SM6125 DVFS Sweet Spot (`A73 1536 MHz + GPU 820 MHz`):**
+  - Dropping A73 from `2016 → 1536 MHz` slashes peak CPU temperature by **`-17.1 °C` to `-18.1 °C`** and total power by **`-1.40 W`**, eliminating USB-C battery drain under heavy load while keeping **`86.3–88.1%` of Max Override 3D FPS** (`24.12 FPS` vs `27.92 FPS` in `duobench_d3d11_x64`; `38.80 FPS` vs `44.06 FPS` in 3DMark Ice Storm GT1).
+
+### Unified Thermal, Fan & Gaming Profiles (`duo-fan` + `duo-gamemode-ctl`)
+
+`duo-fan` (`tools/duo-daemons/duo-fan.cpp`) runs a **`0.5 s` active loop** (`3.0 s` deep idle at `0 RPM`), continuous EMA temperature filter (`τ = 8.0 s`), soft spin-up kick (`PWM 32/34/40` for `0.6 s`), `15 s` stop dwell down to `minstop = 20 → 0`, piecewise-linear feedforward + bounded PI trim (`Kp = 0.6`, `Ki = 0.08`, `I ∈ [-6, +10]`), asymmetric floating-point slew-rate limiting (rounded only at sysfs write → **`max |ΔPWM| = 1`** / `~65 RPM` increments), glitch-free `SIGHUP` reload (`duo-sys-set` + `duo-gamemode-ctl refresh`), and a 3-step **Soft-DVFS shedding ladder** (`cooling_device2` `cpufreq-cpu4` + `cooling_device3` `devfreq-5900000.gpu`, `4 °C` hysteresis, `6 s` dwell) active in `Quiet` and `Balanced`:
+
+| Profile (`/etc/duo/fan-profile`) | Fan Start / Stop | Acoustic Cap / Slew (`PWM/s`) | `duo-gamemode` Clocks (`A73` / `A53` / `GPU`) | Soft-DVFS Ladder (`L1 / L2 / L3`) | Live Verified Gaming Behavior |
+|---|---|---|---|---|---|
+| **`quiet`** (*Quiet*) | `63 °C / 56 °C` | `PWM 60` · `+1.5 / -1.0` | `652.8–1401.6` / `≤1305.6` / `320–600 MHz` (`poll=12`) | `75°C (1056)` / `79°C (GPU 465)` / `82°C` | `<64 °C`, `0 mA` USB drain, whisper quiet |
+| **`balanced`** (*Balanced*, Default) | `61 °C / 54 °C` | `PWM 80` · `+2.0 / -1.0` | `902.4–1536` / `≤1420.8` / `600–820 MHz` (`poll=8`) | `78°C (1401)` / `81°C (GPU 745)` / `84°C (1056/600)` | `24.12 FPS` (`86.4%` max), `4.03–5.93 W`, **`0.0 mA` 3D drain**, `-46.62 dBA-FS` (**`-28.4` to `-29.8 dBA` quieter** vs old `PWM 140–160`) |
+| **`performance`** (*Max Override*, alias `max`) | `57 °C / 50 °C` | `PWM 140` (overdrive `230` at `92–94 °C`) · `+5.0 / -2.0` | `2016` (`perf`) / `≤1804.8` / `950 MHz` (`perf`, `poll=8`) | Disabled (`>=95/98/101 °C` emergency failsafe only) | Uncapped max FPS; opt-in via UI or `duo-gamemode --max` |
+
+---
+
 ## Historical Early Baseline (Pre-C++20 Rewrite)
 
 ### Where the memory actually is

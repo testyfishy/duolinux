@@ -22,6 +22,8 @@ namespace fs = std::filesystem;
 namespace {
 
 const fs::path kFanFile("/etc/duo/fan-profile");
+const fs::path kGamemodeRefFile("/run/duo-gamemode/refcount");
+const fs::path kGamemodeCtl("/usr/local/sbin/duo-gamemode-ctl");
 const fs::path kMouseFile("/etc/duo/mouse-mode");
 const fs::path kChargeFile("/etc/duo/charge-limit");
 const fs::path kCtrlFile("/etc/duo/controller.json");
@@ -86,14 +88,52 @@ bool parseStrictInt(const char *s, int &out) {
     return true;
 }
 
-int setFanProfile(const std::string &profile) {
+bool writeTextAtomic(const fs::path &path, const std::string &content, mode_t mode = 0644) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    const fs::path tmpPath = path.parent_path() / ("." + path.filename().string() + ".tmp." + std::to_string(::getpid()));
+    {
+        std::ofstream out(tmpPath, std::ios::trunc);
+        if (!out)
+            return false;
+        out << content;
+        out.flush();
+        if (!out) {
+            fs::remove(tmpPath, ec);
+            return false;
+        }
+    }
+    ::chmod(tmpPath.c_str(), mode);
+    if (::rename(tmpPath.c_str(), path.c_str()) != 0) {
+        fs::remove(tmpPath, ec);
+        return false;
+    }
+    return true;
+}
+
+int setFanProfile(const std::string &rawProfile) {
+    std::string profile = (rawProfile == "max") ? "performance" : rawProfile;
     if (profile != "quiet" && profile != "balanced" && profile != "performance") {
-        std::fprintf(stderr, "invalid fan profile: %s\n", profile.c_str());
+        std::fprintf(stderr, "invalid fan profile: %s\n", rawProfile.c_str());
         return 2;
     }
-    if (!writeText(kFanFile, profile + "\n"))
+    if (!writeTextAtomic(kFanFile, profile + "\n"))
         return 1;
-    return runExec({"systemctl", "restart", "duo-fan.service"});
+
+    // Glitch-free reload via SIGHUP so RPM never drops to 0; fall back to restart only if not running.
+    int rc = runExec({"pkill", "-HUP", "-x", "duo-fan"});
+    if (rc != 0)
+        rc = runExec({"systemctl", "restart", "duo-fan.service"});
+
+    // If duo-gamemode is currently active (refcount > 0), immediately refresh active gaming clocks/fan!
+    if (auto refRaw = readText(kGamemodeRefFile)) {
+        char *end = nullptr;
+        long count = std::strtol(refRaw->c_str(), &end, 10);
+        std::error_code ec;
+        if (end != refRaw->c_str() && count > 0 && fs::exists(kGamemodeCtl, ec))
+            runExec({kGamemodeCtl.c_str(), "refresh"});
+    }
+    return rc;
 }
 
 int setMouseMode(const std::string &mode) {

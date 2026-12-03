@@ -443,7 +443,7 @@ def run_workload(
                 if code == 1:  # READY
                     state = "settings"
                     for sline in build_settings_xml(
-                        dlc_dir, workload, width, height, windowed, extra_settings, log_di
+                        dlc_dir, workload, width, height, windowed, extra_settings, log_dir
                     ):
                         send(sline)
                 elif code in (900, 901):  # SETTINGS_OK (check exact numeric code dynamically!)

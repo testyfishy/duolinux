@@ -1,63 +1,190 @@
 #!/usr/bin/env bash
-# Privileged helper for duo-gamemode: engages/restores SM6125 gaming clocks & tmpfs fan override atomically.
+# Privileged helper for duo-gamemode: profile-aware SM6125 gaming clocks & tmpfs fan override.
+# Empirically calibrated for Retroid Pocket Duo Lite USB-C power equilibrium & below-cliff acoustics:
+#   - quiet:       A73 schedutil (652.8..1401.6 MHz), A53 <=1305.6 MHz, GPU simple_ondemand (320..600 MHz, poll=12), no fan override
+#   - balanced:    A73 schedutil (902.4..1536 MHz),   A53 <=1420.8 MHz, GPU simple_ondemand (600..820 MHz, poll=8),  no fan override (DEFAULT)
+#   - performance: A73 performance (2016 MHz),        A53 <=1804.8 MHz, GPU performance (950 MHz, poll=8),           fan override = performance
 set -euo pipefail
 
 STATE_DIR="/run/duo-gamemode"
 LOCK_FILE="$STATE_DIR/refcount"
 FLOCK_FILE="$STATE_DIR/.lock"
 FAN_OVERRIDE="$STATE_DIR/fan-override"
+PROFILE_OVERRIDE="$STATE_DIR/profile-override"
+ACTIVE_PROFILE="$STATE_DIR/active-profile"
+SYS_FAN_PROFILE="/etc/duo/fan-profile"
+
 A73_GOV="/sys/devices/system/cpu/cpufreq/policy4/scaling_governor"
 A73_MIN="/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq"
+A73_MAX="/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq"
+A53_GOV="/sys/devices/system/cpu/cpufreq/policy0/scaling_governor"
+A53_MAX="/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq"
 GPU_GOV="/sys/class/devfreq/5900000.gpu/governor"
 GPU_MIN="/sys/class/devfreq/5900000.gpu/min_freq"
+GPU_MAX="/sys/class/devfreq/5900000.gpu/max_freq"
 GPU_POLL="/sys/class/devfreq/5900000.gpu/polling_interval"
 
 mkdir -p "$STATE_DIR"
 exec 9>"$FLOCK_FILE"
 flock -x 9
 
-case "${1:-}" in
-  on)
-    COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
-    [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
-    if [ "$COUNT" -eq 0 ]; then
-        [ -f "$STATE_DIR/orig_a73_gov" ] || cat "$A73_GOV" > "$STATE_DIR/orig_a73_gov" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_a73_min" ] || cat "$A73_MIN" > "$STATE_DIR/orig_a73_min" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_gpu_gov" ] || cat "$GPU_GOV" > "$STATE_DIR/orig_gpu_gov" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_gpu_min" ] || cat "$GPU_MIN" > "$STATE_DIR/orig_gpu_min" 2>/dev/null || true
-        [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
+normalize_profile() {
+    case "${1:-}" in
+        quiet)       echo "quiet" ;;
+        balanced)    echo "balanced" ;;
+        performance|max) echo "performance" ;;
+        *)           echo "balanced" ;;
+    esac
+}
 
-        # Lock Cortex-A73 BIG cores (2016 MHz) & Adreno 610 GPU (950 MHz) via performance governors:
-        # eliminates simple_ondemand 600MHz GPU underclocking & schedutil ramp spikes (verified <64C GPU / <71C CPU with fan override).
-        echo performance > "$A73_GOV" 2>/dev/null || echo 1804800 > "$A73_MIN" 2>/dev/null || true
-        echo performance > "$GPU_GOV" 2>/dev/null || echo 950000000 > "$GPU_MIN" 2>/dev/null || true
-        [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
-
-        # Never mutate persistent /etc/duo/fan-profile on disk — use tmpfs override so crashes/reboots never stick!
-        printf 'performance\n' > "$FAN_OVERRIDE"
-        pkill -HUP -x duo-fan 2>/dev/null || true
+resolve_profile() {
+    local raw=""
+    if [ -n "${1:-}" ]; then
+        raw="$1"
+    elif [ -r "$PROFILE_OVERRIDE" ]; then
+        raw="$(tr -d ' \t\r\n' < "$PROFILE_OVERRIDE" 2>/dev/null || true)"
+    elif [ -r "$SYS_FAN_PROFILE" ]; then
+        raw="$(tr -d ' \t\r\n' < "$SYS_FAN_PROFILE" 2>/dev/null || true)"
     fi
-    echo $((COUNT + 1)) > "$LOCK_FILE"
-    ;;
-  off)
-    COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 1)
-    [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=1
-    NEXT=$((COUNT > 0 ? COUNT - 1 : 0))
-    echo "$NEXT" > "$LOCK_FILE"
-    if [ "$NEXT" -eq 0 ]; then
-        [ -r "$STATE_DIR/orig_a73_gov" ] && cat "$STATE_DIR/orig_a73_gov" > "$A73_GOV" 2>/dev/null || echo schedutil > "$A73_GOV" 2>/dev/null || true
-        [ -r "$STATE_DIR/orig_a73_min" ] && cat "$STATE_DIR/orig_a73_min" > "$A73_MIN" 2>/dev/null || echo 300000 > "$A73_MIN" 2>/dev/null || true
-        [ -r "$STATE_DIR/orig_gpu_gov" ] && cat "$STATE_DIR/orig_gpu_gov" > "$GPU_GOV" 2>/dev/null || echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
-        [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
-        if [ -w "$GPU_POLL" ]; then
-            [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
+    normalize_profile "$raw"
+}
+
+save_originals_if_missing() {
+    [ -f "$STATE_DIR/orig_a73_gov" ]  || cat "$A73_GOV"  > "$STATE_DIR/orig_a73_gov"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a73_min" ]  || cat "$A73_MIN"  > "$STATE_DIR/orig_a73_min"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a73_max" ]  || cat "$A73_MAX"  > "$STATE_DIR/orig_a73_max"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a53_gov" ]  || cat "$A53_GOV"  > "$STATE_DIR/orig_a53_gov"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a53_max" ]  || cat "$A53_MAX"  > "$STATE_DIR/orig_a53_max"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_gov" ]  || cat "$GPU_GOV"  > "$STATE_DIR/orig_gpu_gov"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_min" ]  || cat "$GPU_MIN"  > "$STATE_DIR/orig_gpu_min"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_max" ]  || cat "$GPU_MAX"  > "$STATE_DIR/orig_gpu_max"  2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
+}
+
+apply_profile_clocks() {
+    local prof="$1"
+    # Unlock full hardware range first to prevent min > max EINVAL when switching between profiles
+    echo 2016000 > "$A73_MAX" 2>/dev/null || true
+    echo 300000  > "$A73_MIN" 2>/dev/null || true
+    echo 1804800 > "$A53_MAX" 2>/dev/null || true
+    echo 950000000 > "$GPU_MAX" 2>/dev/null || true
+    echo 320000000 > "$GPU_MIN" 2>/dev/null || true
+
+    case "$prof" in
+        quiet)
+            echo schedutil > "$A73_GOV" 2>/dev/null || true
+            echo 1401600   > "$A73_MAX" 2>/dev/null || true
+            echo 652800    > "$A73_MIN" 2>/dev/null || true
+            echo schedutil > "$A53_GOV" 2>/dev/null || true
+            echo 1305600   > "$A53_MAX" 2>/dev/null || true
+            echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
+            echo 600000000 > "$GPU_MAX" 2>/dev/null || true
+            echo 320000000 > "$GPU_MIN" 2>/dev/null || true
+            [ -w "$GPU_POLL" ] && echo 12 > "$GPU_POLL" 2>/dev/null || true
+            rm -f "$FAN_OVERRIDE"
+            ;;
+        performance)
+            echo performance > "$A73_GOV" 2>/dev/null || true
+            echo 2016000     > "$A73_MAX" 2>/dev/null || true
+            echo 300000      > "$A73_MIN" 2>/dev/null || true
+            echo schedutil   > "$A53_GOV" 2>/dev/null || true
+            echo 1804800     > "$A53_MAX" 2>/dev/null || true
+            echo performance > "$GPU_GOV" 2>/dev/null || true
+            echo 950000000   > "$GPU_MAX" 2>/dev/null || true
+            echo 950000000   > "$GPU_MIN" 2>/dev/null || true
+            [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
+            printf 'performance\n' > "$FAN_OVERRIDE"
+            ;;
+        *)
+            # balanced (default): SM6125 golden USB-C power-equilibrium sweet spot (0 mA drain, <67C, <=80 PWM)
+            echo schedutil > "$A73_GOV" 2>/dev/null || true
+            echo 1536000   > "$A73_MAX" 2>/dev/null || true
+            echo 902400    > "$A73_MIN" 2>/dev/null || true
+            echo schedutil > "$A53_GOV" 2>/dev/null || true
+            echo 1420800   > "$A53_MAX" 2>/dev/null || true
+            echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
+            echo 820000000 > "$GPU_MAX" 2>/dev/null || true
+            echo 600000000 > "$GPU_MIN" 2>/dev/null || true
+            [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
+            rm -f "$FAN_OVERRIDE"
+            ;;
+    esac
+
+    printf '%s\n' "$prof" > "$ACTIVE_PROFILE"
+    pkill -HUP -x duo-fan 2>/dev/null || true
+}
+
+restore_originals() {
+    # Unlock full bounds before restoring min/max to guarantee zero EINVAL ordering issues
+    echo 2016000 > "$A73_MAX" 2>/dev/null || true
+    echo 300000  > "$A73_MIN" 2>/dev/null || true
+    echo 1804800 > "$A53_MAX" 2>/dev/null || true
+    echo 950000000 > "$GPU_MAX" 2>/dev/null || true
+    echo 320000000 > "$GPU_MIN" 2>/dev/null || true
+
+    [ -r "$STATE_DIR/orig_a73_gov" ] && cat "$STATE_DIR/orig_a73_gov" > "$A73_GOV" 2>/dev/null || echo schedutil > "$A73_GOV" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_a73_max" ] && cat "$STATE_DIR/orig_a73_max" > "$A73_MAX" 2>/dev/null || echo 2016000 > "$A73_MAX" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_a73_min" ] && cat "$STATE_DIR/orig_a73_min" > "$A73_MIN" 2>/dev/null || echo 300000 > "$A73_MIN" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_a53_gov" ] && cat "$STATE_DIR/orig_a53_gov" > "$A53_GOV" 2>/dev/null || echo schedutil > "$A53_GOV" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_a53_max" ] && cat "$STATE_DIR/orig_a53_max" > "$A53_MAX" 2>/dev/null || echo 1804800 > "$A53_MAX" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_gpu_gov" ] && cat "$STATE_DIR/orig_gpu_gov" > "$GPU_GOV" 2>/dev/null || echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_gpu_max" ] && cat "$STATE_DIR/orig_gpu_max" > "$GPU_MAX" 2>/dev/null || echo 950000000 > "$GPU_MAX" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
+    if [ -w "$GPU_POLL" ]; then
+        [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
+    fi
+    rm -f "$FAN_OVERRIDE" "$PROFILE_OVERRIDE" "$ACTIVE_PROFILE" "$STATE_DIR"/orig_* "$LOCK_FILE"
+    pkill -HUP -x duo-fan 2>/dev/null || true
+}
+
+CMD="${1:-}"
+EXPLICIT_PROF=""
+case "$CMD" in
+    on)          EXPLICIT_PROF="${2:-}" ;;
+    on-quiet)    CMD="on"; EXPLICIT_PROF="quiet" ;;
+    on-balanced) CMD="on"; EXPLICIT_PROF="balanced" ;;
+    on-max)      CMD="on"; EXPLICIT_PROF="performance" ;;
+esac
+
+case "$CMD" in
+    on)
+        COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
+        [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
+        if [ -n "$EXPLICIT_PROF" ]; then
+            NORM_OV="$(normalize_profile "$EXPLICIT_PROF")"
+            printf '%s\n' "$NORM_OV" > "$PROFILE_OVERRIDE"
         fi
-        rm -f "$FAN_OVERRIDE" "$STATE_DIR"/orig_* "$LOCK_FILE"
-        pkill -HUP -x duo-fan 2>/dev/null || true
-    fi
-    ;;
-  *)
-    echo "Usage: duo-gamemode-ctl on|off" >&2
-    exit 2
-    ;;
+        if [ "$COUNT" -eq 0 ]; then
+            save_originals_if_missing
+            PROF="$(resolve_profile "$EXPLICIT_PROF")"
+            apply_profile_clocks "$PROF"
+        elif [ -n "$EXPLICIT_PROF" ]; then
+            # Explicit profile override (e.g. --max) upgrades an already-active session immediately
+            PROF="$(resolve_profile "$EXPLICIT_PROF")"
+            apply_profile_clocks "$PROF"
+        fi
+        echo $((COUNT + 1)) > "$LOCK_FILE"
+        ;;
+    refresh)
+        COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
+        [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
+        if [ "$COUNT" -gt 0 ]; then
+            rm -f "$PROFILE_OVERRIDE"
+            PROF="$(resolve_profile "")"
+            apply_profile_clocks "$PROF"
+        fi
+        ;;
+    off)
+        COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 1)
+        [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=1
+        NEXT=$((COUNT > 0 ? COUNT - 1 : 0))
+        echo "$NEXT" > "$LOCK_FILE"
+        if [ "$NEXT" -eq 0 ]; then
+            restore_originals
+        fi
+        ;;
+    *)
+        echo "Usage: duo-gamemode-ctl on [quiet|balanced|performance|max] | on-quiet | on-balanced | on-max | refresh | off" >&2
+        exit 2
+        ;;
 esac

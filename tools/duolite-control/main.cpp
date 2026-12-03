@@ -16,6 +16,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHeaderView>
@@ -26,6 +27,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QLockFile>
 #include <QMainWindow>
 #include <QMetaObject>
@@ -899,6 +901,15 @@ private slots:
             }
         }
         m_stack->setCurrentIndex(idx);
+        if (m_powerTimer) {
+            if (idx == 4) {
+                refreshPowerInfo();
+                if (!m_powerTimer->isActive())
+                    m_powerTimer->start();
+            } else {
+                m_powerTimer->stop();
+            }
+        }
         if (idx == 5)
             refreshStorageOverview();
         else if (idx == 6)
@@ -953,7 +964,10 @@ private:
             "QScrollBar::handle:horizontal { height: 0px; width: 0px; }\n"
             "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }\n"
             "QLabel[duoDesc=\"true\"] { color: %6; font-size: 13px; }\n"
-            "QLabel[duoMono=\"true\"] { font-family: monospace; font-size: 13px; color: #94A3B8; }\n")
+            "QLabel[duoMono=\"true\"] { font-family: monospace; font-size: 13px; color: #94A3B8; }\n"
+            "QFrame#TelemetryCard { background-color: %2; border: 1px solid %5; border-radius: 10px; }\n"
+            "QLabel[duoTelHead=\"true\"] { font-size: 14px; font-weight: 600; color: #F1F5F9; }\n"
+            "QLabel[duoTelPower=\"true\"] { font-family: monospace; font-size: 13px; color: #38BDF8; font-weight: 600; }\n")
             .arg(canvas, card, btnBg, btnHov, border, desc, groove, sbTrack));
     }
 
@@ -2070,41 +2084,166 @@ private:
     }
 
     // ------------------------------------------------------------------
-    // Page 4: Power & Cooling (lazy + native QtDBus)
+    // Page 4: Power & Cooling (lazy + live zero-blocking sysfs telemetry + native QtDBus)
     // ------------------------------------------------------------------
-    void refreshPowerInfo() {
-        const QString fanProf = readTrimmed(kFanFile, QStringLiteral("balanced"));
+    static QString normalizeFanProfileKey(const QString &raw) {
+        const QString k = raw.trimmed().toLower();
+        if (k == QLatin1String("quiet"))
+            return QStringLiteral("quiet");
+        if (k == QLatin1String("performance") || k == QLatin1String("max"))
+            return QStringLiteral("performance");
+        return QStringLiteral("balanced");
+    }
+
+    static QString fanProfileLabel(const QString &key) {
+        if (key == QLatin1String("quiet"))
+            return QStringLiteral("Quiet");
+        if (key == QLatin1String("performance"))
+            return QStringLiteral("Max Override");
+        return QStringLiteral("Balanced");
+    }
+
+    static QString fanProfileSubtitle(const QString &key) {
+        if (key == QLatin1String("quiet"))
+            return QStringLiteral("Quiet: Whisper airflow (≤60 PWM) · A73 1.40 GHz / GPU 600 MHz · 0 mA USB drain.");
+        if (key == QLatin1String("performance"))
+            return QStringLiteral("Max Override: Uncapped clocks (A73 2.02 GHz / GPU 950 MHz) & full fan · may drain on 1.5 A USB.");
+        return QStringLiteral("Balanced (Default): Power-balanced & quiet (≤80 PWM) · A73 1.54 GHz / GPU 820 MHz · 0 mA USB drain.");
+    }
+
+    void discoverTelemetryPaths() {
+        if (m_telemetryDiscovered)
+            return;
+        m_telemetryDiscovered = true;
+
+        QDir hwDir(QStringLiteral("/sys/class/hwmon"));
+        for (const QString &entry : hwDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (readTrimmed(hwDir.filePath(entry) + QStringLiteral("/name")) == QLatin1String("pwmfan")) {
+                m_fanHwmonDir = hwDir.filePath(entry);
+                break;
+            }
+        }
+
+        QDir iioDir(QStringLiteral("/sys/bus/iio/devices"));
+        for (const QString &entry : iioDir.entryList({QStringLiteral("iio:device*")}, QDir::Dirs)) {
+            const QString cand = iioDir.filePath(entry);
+            if (QFileInfo::exists(cand + QStringLiteral("/in_voltage_usb_in_i_uv_input"))) {
+                m_pmiIioDir = cand;
+                break;
+            }
+        }
+
+        QDir tzDir(QStringLiteral("/sys/class/thermal"));
+        for (const QString &entry : tzDir.entryList({QStringLiteral("thermal_zone*")}, QDir::Dirs)) {
+            const QString base = tzDir.filePath(entry);
+            const QString ztype = readTrimmed(base + QStringLiteral("/type"));
+            if (ztype.startsWith(QLatin1String("cpuss")) || ztype.startsWith(QLatin1String("cpu-")))
+                m_cpuTempPaths.append(base + QStringLiteral("/temp"));
+            else if (ztype.startsWith(QLatin1String("gpu")))
+                m_gpuTempPaths.append(base + QStringLiteral("/temp"));
+        }
+    }
+
+    void refreshPowerTelemetry() {
+        if (!m_thermalLbl)
+            return;
+        discoverTelemetryPaths();
+
+        const QString fanProf = normalizeFanProfileKey(readTrimmed(kFanFile, QStringLiteral("balanced")));
+        const QString fanOvRaw = readTrimmed(QStringLiteral("/run/duo-gamemode/fan-override"));
+        const QString effProf = fanOvRaw.isEmpty() ? fanProf : normalizeFanProfileKey(fanOvRaw);
+        QString fanDisp = fanProfileLabel(effProf);
+        if (!fanOvRaw.isEmpty() && effProf != fanProf)
+            fanDisp += QStringLiteral(" (Game)");
+
+        QString rpmStr = QStringLiteral("?");
+        QString pwmPctStr = QStringLiteral("?");
+        if (!m_fanHwmonDir.isEmpty()) {
+            bool okRpm = false;
+            const int rpmVal = readTrimmed(m_fanHwmonDir + QStringLiteral("/fan1_input")).toInt(&okRpm);
+            if (okRpm)
+                rpmStr = QLocale::c().toString(rpmVal);
+            bool okPwm = false;
+            const int pwmVal = readTrimmed(m_fanHwmonDir + QStringLiteral("/pwm1")).toInt(&okPwm);
+            if (okPwm)
+                pwmPctStr = QString::number(qBound(0, static_cast<int>(std::lround(pwmVal * 100.0 / 255.0)), 100)) + QLatin1Char('%');
+        }
+
+        double cpuMaxC = 0.0;
+        for (const QString &p : m_cpuTempPaths) {
+            bool ok = false;
+            const int mc = readTrimmed(p).toInt(&ok);
+            if (ok)
+                cpuMaxC = qMax(cpuMaxC, mc / 1000.0);
+        }
+        double gpuMaxC = 0.0;
+        for (const QString &p : m_gpuTempPaths) {
+            bool ok = false;
+            const int mc = readTrimmed(p).toInt(&ok);
+            if (ok)
+                gpuMaxC = qMax(gpuMaxC, mc / 1000.0);
+        }
+
+        // Calibrated PMI632 USB-C input power: in_voltage_usb_in_i_uv_input (0.4 V/A -> 2.5e-6 A/uV) * VBUS (uV * 1e-6)
+        QString usbStr = QStringLiteral("Unplugged");
+        if (!m_pmiIioDir.isEmpty()) {
+            bool okI = false, okV = false;
+            const double iUv = readTrimmed(m_pmiIioDir + QStringLiteral("/in_voltage_usb_in_i_uv_input")).toDouble(&okI);
+            const double vUv = readTrimmed(m_pmiIioDir + QStringLiteral("/in_voltage_usb_in_v_div_16_input")).toDouble(&okV);
+            const double usbV = vUv * 1e-6;
+            if (okI && okV && usbV >= 3.5) {
+                const double usbW = (iUv * 2.5e-6) * usbV;
+                usbStr = QStringLiteral("%1 W").arg(qMax(0.0, usbW), 0, 'f', 1);
+            }
+        }
+
         const QString cap = readTrimmed(kBatDir + QStringLiteral("/capacity"), QStringLiteral("?"));
         const QString bstat = readTrimmed(kBatDir + QStringLiteral("/status"), QStringLiteral("?"));
         const QString cStart = readTrimmed(kBatDir + QStringLiteral("/charge_control_start_threshold"), QStringLiteral("?"));
         const QString cEnd = readTrimmed(kBatDir + QStringLiteral("/charge_control_end_threshold"), QStringLiteral("?"));
-        const QString ppCur = dbusGetPowerProfile();
 
-        QString rpm = QStringLiteral("?");
-        QDir hwDir(QStringLiteral("/sys/class/hwmon"));
-        for (const QString &entry : hwDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-            if (readTrimmed(hwDir.filePath(entry) + QStringLiteral("/name")) == QStringLiteral("pwmfan")) {
-                rpm = readTrimmed(hwDir.filePath(entry) + QStringLiteral("/fan1_input"), QStringLiteral("?"));
-                break;
-            }
-        }
-        double maxC = 0.0;
-        QDir tzDir(QStringLiteral("/sys/class/thermal"));
-        for (const QString &entry : tzDir.entryList({QStringLiteral("thermal_zone*")}, QDir::Dirs)) {
-            bool ok = false;
-            const int mc = readTrimmed(tzDir.filePath(entry) + QStringLiteral("/temp")).toInt(&ok);
-            if (ok)
-                maxC = qMax(maxC, mc / 1000.0);
+        QString batNetStr = QStringLiteral("?");
+        bool okBI = false, okBV = false;
+        const double batIuA = readTrimmed(kBatDir + QStringLiteral("/current_now")).toDouble(&okBI);
+        const double batVuV = readTrimmed(kBatDir + QStringLiteral("/voltage_now")).toDouble(&okBV);
+        if (okBI && okBV) {
+            const double batW = (batIuA * 1e-6) * (batVuV * 1e-6);
+            if (std::abs(batW) < 0.05)
+                batNetStr = QStringLiteral("0.0 W");
+            else
+                batNetStr = QStringLiteral("%1%2 W").arg(batW > 0.0 ? QStringLiteral("+") : QStringLiteral("-"))
+                                                    .arg(std::abs(batW), 0, 'f', 1);
         }
 
         m_thermalLbl->setText(
-            QStringLiteral("Fan: %1 (%2 RPM)  ·  Temp: %3°C\n"
-                           "Battery: %4% (%5)  ·  Charge Limit: %6–%7%  ·  Power: %8")
-                .arg(fanProf, rpm, QString::number(maxC, 'f', 1), cap, bstat, cStart, cEnd, ppCur));
+            QStringLiteral("Fan: %1 · %2 RPM (%3)  ·  CPU %4°C  GPU %5°C")
+                .arg(fanDisp, rpmStr, pwmPctStr,
+                     QString::number(cpuMaxC, 'f', 1),
+                     QString::number(gpuMaxC, 'f', 1)));
+
+        if (m_powerTelLbl) {
+            m_powerTelLbl->setText(
+                QStringLiteral("USB: %1  ·  Bat Net: %2  ·  Bat: %3% (%4)")
+                    .arg(usbStr, batNetStr, cap, bstat));
+        }
+        if (m_powerMetaLbl) {
+            m_powerMetaLbl->setText(
+                QStringLiteral("Charge Limit: %1–%2%  ·  OS Power Mode: %3")
+                    .arg(cStart, cEnd, m_cachedPowerProfile));
+        }
+        if (m_fanDescLbl)
+            m_fanDescLbl->setText(fanProfileSubtitle(fanProf));
 
         setActiveGroup(m_fanBtns, fanProf);
+    }
+
+    void refreshPowerInfo() {
+        m_cachedPowerProfile = dbusGetPowerProfile();
+        refreshPowerTelemetry();
+
+        const QString cEnd = readTrimmed(kBatDir + QStringLiteral("/charge_control_end_threshold"), QStringLiteral("?"));
         setActiveGroup(m_chgBtns, m_chgBtns.contains(cEnd) ? cEnd : QString());
-        setActiveGroup(m_ppBtns, m_ppBtns.contains(ppCur) ? ppCur : QString());
+        setActiveGroup(m_ppBtns, m_ppBtns.contains(m_cachedPowerProfile) ? m_cachedPowerProfile : QString());
 
         bool okEnd = false;
         const int endInt = cEnd.toInt(&okEnd);
@@ -2128,33 +2267,54 @@ private:
         box->setContentsMargins(8, 8, 8, 8);
         box->setSpacing(10);
 
+        // Live zero-blocking hardware telemetry card (USB-C W, Battery Net ±W, Fan RPM/PWM%, CPU/GPU °C)
+        auto *telCard = new QFrame();
+        telCard->setObjectName(QStringLiteral("TelemetryCard"));
+        auto *telLay = new QVBoxLayout(telCard);
+        telLay->setContentsMargins(12, 8, 12, 8);
+        telLay->setSpacing(3);
+
         m_thermalLbl = new QLabel();
         m_thermalLbl->setWordWrap(true);
-        box->addWidget(m_thermalLbl);
+        m_thermalLbl->setProperty("duoTelHead", true);
+        telLay->addWidget(m_thermalLbl);
 
-        box->addWidget(makeSectionLabel(QStringLiteral("Fan")));
-        auto *fanGrid = new QGridLayout();
-        fanGrid->setSpacing(8);
-        int fanIdx = 0;
+        m_powerTelLbl = new QLabel();
+        m_powerTelLbl->setWordWrap(true);
+        m_powerTelLbl->setProperty("duoTelPower", true);
+        telLay->addWidget(m_powerTelLbl);
+
+        m_powerMetaLbl = new QLabel();
+        m_powerMetaLbl->setWordWrap(true);
+        m_powerMetaLbl->setProperty("duoDesc", true);
+        telLay->addWidget(m_powerMetaLbl);
+
+        box->addWidget(telCard);
+
+        box->addWidget(makeSectionLabel(QStringLiteral("Thermal & Fan Profile")));
+        auto *fanRow = new QHBoxLayout();
+        fanRow->setSpacing(8);
         for (const auto &[prof, desc] : QVector<QPair<QString, QString>>{
                  {QStringLiteral("quiet"), QStringLiteral("Quiet")},
                  {QStringLiteral("balanced"), QStringLiteral("Balanced")},
-                 {QStringLiteral("performance"), QStringLiteral("Performance")},
+                 {QStringLiteral("performance"), QStringLiteral("Max Override")},
              }) {
             auto *b = new QPushButton(desc);
-            connect(b, &QPushButton::clicked, this, [this, prof]() {
+            connect(b, &QPushButton::clicked, this, [this, prof, desc]() {
                 runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kSysSet, QStringLiteral("fan-profile"), prof}, {},
-                         [this, prof](int rc, const QString &out) {
+                         [this, desc](int rc, const QString &out) {
                              refreshPowerInfo();
-                             setStatus(rc == 0 ? QStringLiteral("Fan set to ") + prof + QStringLiteral(".")
+                             setStatus(rc == 0 ? QStringLiteral("Profile set to ") + desc + QStringLiteral(".")
                                                : QStringLiteral("Failed: ") + out);
                          });
             });
-            fanGrid->addWidget(b, fanIdx / 2, fanIdx % 2);
-            ++fanIdx;
+            fanRow->addWidget(b, 1);
             m_fanBtns.insert(prof, b);
         }
-        box->addLayout(fanGrid);
+        box->addLayout(fanRow);
+
+        m_fanDescLbl = makeDescLabel(QString());
+        box->addWidget(m_fanDescLbl);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Charge Limit")));
         auto *chgGrid = new QGridLayout();
@@ -2259,7 +2419,12 @@ private:
         box->addLayout(refRow);
         box->addStretch(1);
 
+        m_powerTimer = new QTimer(this);
+        m_powerTimer->setInterval(1500);
+        connect(m_powerTimer, &QTimer::timeout, this, &MainWindow::refreshPowerTelemetry);
+
         refreshPowerInfo();
+        m_powerTimer->start();
         return wrapScroll(content);
     }
 
@@ -2809,10 +2974,20 @@ private:
     QCheckBox *m_voicePrewarmCheck = nullptr;
     QCheckBox *m_voiceSpaceCheck = nullptr;
 
-    // Page 3
+    // Page 4 (Power & Cooling)
     bool m_suppressChg = false;
     bool m_suppressToggles = false;
+    bool m_telemetryDiscovered = false;
+    QString m_fanHwmonDir;
+    QString m_pmiIioDir;
+    QStringList m_cpuTempPaths;
+    QStringList m_gpuTempPaths;
+    QString m_cachedPowerProfile = QStringLiteral("balanced");
     QLabel *m_thermalLbl = nullptr;
+    QLabel *m_powerTelLbl = nullptr;
+    QLabel *m_powerMetaLbl = nullptr;
+    QLabel *m_fanDescLbl = nullptr;
+    QTimer *m_powerTimer = nullptr;
     QMap<QString, QPushButton *> m_fanBtns;
     QMap<QString, QPushButton *> m_chgBtns;
     QMap<QString, QPushButton *> m_ppBtns;
