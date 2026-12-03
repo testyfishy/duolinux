@@ -18,6 +18,9 @@ enum class CloudRuntimeKind {
     ThreeDMarkIpc = 4,
     LinuxNative = 5,
     LinuxX86_64 = 6,
+    NativeArm64Godot4 = 7,
+    NativeArm64Love2d = 8,
+    NativeArm64FnaMono = 9,
 };
 
 QString cloudRuntimeKindKey(CloudRuntimeKind kind);

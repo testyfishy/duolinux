@@ -8,26 +8,26 @@
       "title": "Slay the Spire",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 59.78,
-      "avgFrameMs": 16.73,
-      "p99FrameMs": 28.35,
+      "avgFps": 59.70,
+      "avgFrameMs": 16.75,
+      "p99FrameMs": 19.44,
       "testedBackend": "native",
       "testedRes": "675p",
-      "testedProfile": "native-arm64-jvm (Gen-ZGC) / Freedreno GL 4.6 (mesa_glthread=false) / 675p->1080p + MH fps_limit=60,late",
-      "notes": "Runs natively on ARM64 OpenJDK 21 (zero Wine/FEX) via /opt/duosteam/arm64-jvm/ LWJGL 2.9.2 + libGDX 1.9.5 + OpenAL Soft on Freedreno FD610 with hardware GL blit 675p->1080p full-bleed DSI-1 scaling. 13-case every-frame jitter elimination winner: Generational ZGC (-XX:+UseZGC -XX:+ZGenerational -Xms512m -Xmx1G -XX:+AlwaysPreTouch) + mesa_glthread=false + disabling Display.sync double-pacer + MangoHud gl_vsync=0,fps_limit=60,fps_limit_method=late locks 59.78 FPS (16.73 ms avg, 16.66 ms p50, 20.71 ms p95, 28.35 ms p99), cutting jitter std-dev -26.8% (3.85->2.82 ms; -49.7% vs VSync-only) and max stutter -66.0% (93.0->31.61 ms, zero >32 ms pauses across 842 frames)."
+      "testedProfile": "native-arm64-jvm (Gen-ZGC) / Freedreno GL 4.6 (mesa_glthread=false) / RAII NightLight + PM QoS 50 us / 675p->1080p",
+      "notes": "Runs natively on ARM64 OpenJDK 21 (zero Wine/FEX) via /opt/duosteam/arm64-jvm/ LWJGL 2.9.2 + libGDX 1.9.5 + OpenAL Soft on Freedreno FD610 with hardware GL blit 675p->1080p full-bleed DSI-1 scaling. With RAII KWin NightLight inhibit (-88.5% KWin GPU) + PM QoS 50 us + Generational ZGC + mesa_glthread=false, holds locked 59.70 FPS on Balanced (1536/820: P50 16.63 ms, P95 19.42 ms, P99 19.44 ms, 10.16% combined GPU @ 600 MHz, 55.4 C GPU, -10.7 C vs NoNLI Max) with 251.98 FPS uncapped headroom."
     },
     {
       "appId": 1942280,
       "title": "Brotato",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 65.85,
-      "avgFrameMs": 16.09,
-      "p99FrameMs": 22.56,
+      "avgFps": 59.89,
+      "avgFrameMs": 16.70,
+      "p99FrameMs": 19.24,
       "testedBackend": "native",
       "testedRes": "native",
-      "testedProfile": "native-arm64-godot3 / Freedreno GLES2 / 1080p full-bleed DSI-1",
-      "notes": "Runs natively on ARM64 Godot 3.7.dev (/opt/duosteam/arm64-godot3/godot3-runner with built-in offline GodotSteam stub, zero Wine/FEX, Brotato.pck untouched) on Freedreno FD610 GLES2 + mesa_glthread=true + vblank_mode=0 (KWin Wayland compositor-paced 60 Hz) at full-bleed 1920x1080 on DSI-1. Cold boot-to-render 27.1 s (eliminates Wine+FEX >95 s stall). Active Wave 1 combat: 65.85 FPS avg (16.09 ms avg, 16.66 ms p50, 21.09 ms p95, 22.56 ms p99, 3.33 ms std-dev, 44.33 FPS 1% low — +50.6% FPS / +82.2% 1% low over GLES3 43.72 FPS); with MangoHud fps_limit=60,fps_limit_method=early: 63.29 FPS avg (3.08 ms std-dev). Native Retroid Pocket Duo Lite Gamepad udev + SDL mapping verified."
+      "testedProfile": "native-arm64-godot3 / Freedreno GLES2 / RAII NightLight + PM QoS 50 us / 1080p full-bleed DSI-1",
+      "notes": "Runs natively on ARM64 Godot 3.7.dev (/opt/duosteam/arm64-godot3/godot3-runner with built-in offline GodotSteam stub, zero Wine/FEX, Brotato.pck untouched) on Freedreno FD610 GLES2 + mesa_glthread=true + vblank_mode=0 + RAII KWin NightLight inhibit (-85.4% KWin GPU) + PM QoS 50 us at full-bleed 1920x1080 on DSI-1. Max (2016/950): locked 59.89 FPS (P50 16.59 ms, P99 19.24 ms, 1.21 ms jitter SD -75.9%, 50.87 FPS 1% low +57.8%). Balanced (1536/820): locked 60 FPS pacing at literal 0 RPM silent fan (57.7 C A73 / 55.8 C GPU, 6.65% combined GPU @ 624 MHz) with 220.77 FPS uncapped headroom. Native Retroid Pocket Duo Lite Gamepad udev + SDL mapping verified."
     },
     {
       "appId": 223850,
@@ -64,13 +64,13 @@
       "title": "CrossCode",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 48.58,
-      "avgFrameMs": 20.59,
-      "p99FrameMs": 42.50,
+      "avgFps": 59.71,
+      "avgFrameMs": 16.75,
+      "p99FrameMs": 16.80,
       "testedBackend": "native",
       "testedRes": "native",
-      "testedProfile": "native-arm64-nwjs (v0.121.0) / ANGLE Freedreno GLES 3.2 (mesa_glthread=false, vblank_mode=0) / 1080p full-bleed DSI-1",
-      "notes": "Runs natively on ARM64 NW.js v0.121.0 (/opt/duosteam/arm64-nwjs/nw with read-only shadow overlay staging & offline Greenworks JS stub, zero Wine/FEX, CrossCode install directory 100% untouched) on Freedreno Adreno 610 GLES 3.2 + mesa_glthread=false + vblank_mode=0 at full-bleed 1920x1080 on DSI-1 with live compositor frame-time CSV telemetry on DP-1. Title screen locks 59.96 FPS (16.68 ms avg, 16.80 ms p99, 0.06 ms std-dev); night-lit hideout gameplay runs 48.58 FPS avg (20.59 ms avg, 19.60 ms p50, 35.30 ms p95, 42.50 ms p99, 23.53 FPS 1% low, 6.23 ms std-dev — +45.6% FPS / +90.5% 1% low / -50.9% jitter vs Turnip Vulkan ANGLE 33.36 FPS). Active PipeWire stereo audio, persistent local saves, Retroid Pocket Duo Lite Gamepad (/dev/input/js0), and zero-leak PGID + crashpad teardown verified."
+      "testedProfile": "native-arm64-nwjs (v0.121.0) / Wayland Ozone + MALLOC_ARENA_MAX=2 / ANGLE Freedreno GLES 3.2 / RAII NightLight + PM QoS 50 us / 1080p full-bleed DSI-1",
+      "notes": "Runs natively on ARM64 NW.js v0.121.0 (/opt/duosteam/arm64-nwjs/nw with read-only shadow overlay staging & offline Greenworks JS stub, zero Wine/FEX, CrossCode install directory 100% untouched) via native Wayland Ozone (--ozone-platform=wayland, overrideable via DUOSTEAM_NWJS_OZONE=x11) + MALLOC_ARENA_MAX=2 + ANGLE Freedreno GLES 3.2 (mesa_glthread=false, vblank_mode=0) + RAII KWin NightLight inhibit (-84.0% KWin GPU) + PM QoS 50 us at upright full-bleed DSI-1 with zero DP-1 spillover. Live night-lit hideout.entrance gameplay: 59.71 FPS Max (2016/950; Wayland Ozone 59.42 FPS, P50/P95/P99 = 16.7/16.8/16.8 ms, 35.84 FPS 1% low +50.4%, 1.58 ms SD -80.5%, 190.0 MiB PSS) and 59.40 FPS Balanced (1536/820; Wayland Ozone 59.21 FPS, P50/P95/P99 = 16.7/16.8/16.8 ms, -7.4 C GPU, -45% fan RPM). Active PipeWire stereo audio, persistent local saves, Retroid Pocket Duo Lite Gamepad, and zero-leak PGID + crashpad teardown verified."
     }
   ]
 }

@@ -1,5 +1,6 @@
 #include "steam_cloud_paths.h"
 #include "duo_paths.h"
+#include "pe_inspector.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -67,13 +68,13 @@ QStringList sortedNumericFirstKeys(const QJsonObject &obj) {
     return keys;
 }
 
-bool isGodot3PckFile(const QString &path) {
+int detectGodotPckMajorCloud(const QString &path) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
-        return false;
+        return 0;
     const QByteArray hdr = f.read(16);
     if (hdr.size() < 16 || std::memcmp(hdr.constData(), "GDPC", 4) != 0)
-        return false;
+        return 0;
     auto u32 = [&](int off) -> quint32 {
         const auto *p = reinterpret_cast<const unsigned char *>(hdr.constData() + off);
         return static_cast<quint32>(p[0]) |
@@ -84,7 +85,21 @@ bool isGodot3PckFile(const QString &path) {
     const quint32 fmtVer = u32(4);
     const quint32 verMaj = u32(8);
     const quint32 verMin = u32(12);
-    return (fmtVer == 0u || fmtVer == 1u) && verMaj == 3u && verMin <= 7u;
+    if ((fmtVer == 0u || fmtVer == 1u) && verMaj == 3u && verMin <= 7u)
+        return 3;
+    if ((fmtVer >= 1u && fmtVer <= 3u) && verMaj == 4u)
+        return 4;
+    return 0;
+}
+
+bool dirHasFileCiCloud(const QDir &dir, const QString &targetLower) {
+    if (dir.exists(targetLower))
+        return true;
+    for (const QString &name : dir.entryList(QDir::Files)) {
+        if (name.compare(targetLower, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
 }
 
 bool hasNwjsMarkerInDir(const QString &dirPath) {
@@ -452,7 +467,10 @@ QString cloudRuntimeKindKey(CloudRuntimeKind kind) {
     case CloudRuntimeKind::WinePe: return QStringLiteral("wine-pe");
     case CloudRuntimeKind::NativeArm64Jvm: return QStringLiteral("native-arm64-jvm");
     case CloudRuntimeKind::NativeArm64Godot3: return QStringLiteral("native-arm64-godot3");
+    case CloudRuntimeKind::NativeArm64Godot4: return QStringLiteral("native-arm64-godot4");
     case CloudRuntimeKind::NativeArm64Nwjs: return QStringLiteral("native-arm64-nwjs");
+    case CloudRuntimeKind::NativeArm64Love2d: return QStringLiteral("native-arm64-love2d");
+    case CloudRuntimeKind::NativeArm64FnaMono: return QStringLiteral("native-arm64-fna-mono");
     case CloudRuntimeKind::ThreeDMarkIpc: return QStringLiteral("3dmark-ipc");
     case CloudRuntimeKind::LinuxNative: return QStringLiteral("linux-native");
     case CloudRuntimeKind::LinuxX86_64: return QStringLiteral("linux-x86_64");
@@ -470,10 +488,16 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
     switch (game.binaryProfile.engine) {
     case GameEngineKind::Godot3Native:
         return CloudRuntimeKind::NativeArm64Godot3;
+    case GameEngineKind::Godot4Native:
+        return CloudRuntimeKind::NativeArm64Godot4;
     case GameEngineKind::JavaLibGdx:
         return CloudRuntimeKind::NativeArm64Jvm;
     case GameEngineKind::NwjsNative:
         return CloudRuntimeKind::NativeArm64Nwjs;
+    case GameEngineKind::Love2dNative:
+        return CloudRuntimeKind::NativeArm64Love2d;
+    case GameEngineKind::FnaMonoNative:
+        return CloudRuntimeKind::NativeArm64FnaMono;
     default:
         break;
     }
@@ -493,7 +517,7 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
     if (!game.installDir.isEmpty() && !dirsToCheck.contains(game.installDir))
         dirsToCheck.append(game.installDir);
 
-    // Godot 3 .pck detection
+    // Strict Godot 3 vs Godot 4 .pck detection
     for (const QString &d : dirsToCheck) {
         const QDir dir(d);
         if (!dir.exists())
@@ -502,13 +526,19 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
             const QString stemPck = QFileInfo(game.exePath).completeBaseName() + QStringLiteral(".pck");
             const QFileInfoList pcks = dir.entryInfoList({QStringLiteral("*.pck")}, QDir::Files);
             for (const QFileInfo &fi : pcks) {
-                if (fi.fileName().compare(stemPck, Qt::CaseInsensitive) == 0 && isGodot3PckFile(fi.absoluteFilePath()))
-                    return CloudRuntimeKind::NativeArm64Godot3;
+                if (fi.fileName().compare(stemPck, Qt::CaseInsensitive) == 0) {
+                    const int maj = detectGodotPckMajorCloud(fi.absoluteFilePath());
+                    if (maj == 3) return CloudRuntimeKind::NativeArm64Godot3;
+                    if (maj == 4) return CloudRuntimeKind::NativeArm64Godot4;
+                }
             }
         }
         const QFileInfoList allPcks = dir.entryInfoList({QStringLiteral("*.pck")}, QDir::Files);
-        if (allPcks.size() == 1 && isGodot3PckFile(allPcks.first().absoluteFilePath()))
-            return CloudRuntimeKind::NativeArm64Godot3;
+        if (allPcks.size() == 1) {
+            const int maj = detectGodotPckMajorCloud(allPcks.first().absoluteFilePath());
+            if (maj == 3) return CloudRuntimeKind::NativeArm64Godot3;
+            if (maj == 4) return CloudRuntimeKind::NativeArm64Godot4;
+        }
     }
 
     // Native ARM64 JVM / libGDX detection
@@ -523,6 +553,32 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
     for (const QString &d : dirsToCheck) {
         if (hasNwjsMarkerInDir(d))
             return CloudRuntimeKind::NativeArm64Nwjs;
+    }
+
+    // Native ARM64 LÖVE 2D sibling love.dll detection
+    for (const QString &d : dirsToCheck) {
+        const QDir dir(d);
+        if (dir.exists() && dirHasFileCiCloud(dir, QStringLiteral("love.dll")))
+            return CloudRuntimeKind::NativeArm64Love2d;
+    }
+
+    // Full PE inspection fallback for embedded Godot4 GDPC, fused LÖVE 2D ZIP, and CLR+FNA/MonoGame
+    if (!game.exePath.isEmpty() && QFileInfo::exists(game.exePath)) {
+        const PeBinaryProfile inspected = PeInspector::inspectFile(game.exePath);
+        if (inspected.valid) {
+            switch (inspected.engine) {
+            case GameEngineKind::Godot3Native:
+                return CloudRuntimeKind::NativeArm64Godot3;
+            case GameEngineKind::Godot4Native:
+                return CloudRuntimeKind::NativeArm64Godot4;
+            case GameEngineKind::Love2dNative:
+                return CloudRuntimeKind::NativeArm64Love2d;
+            case GameEngineKind::FnaMonoNative:
+                return CloudRuntimeKind::NativeArm64FnaMono;
+            default:
+                break;
+            }
+        }
     }
 
     // Direct Linux ELF executable check

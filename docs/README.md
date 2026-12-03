@@ -27,6 +27,7 @@ Independent hardware benchmarks, paired A/B comparisons, and qualitative validat
 
 ## Status, Hardware & Architecture
 
+- [**3-Tier Gaming Architecture Philosophy**](ARCHITECTURE_PHILOSOPHY.md) — Flagship manifesto on DuoLinux's 3-tier umbrella gaming strategy: 6 live-verified Tier 1 native ARM64 engine runtimes (`0%` x86 translation), hardened Tier 2 `Wine 11.16 /dev/ntsync + FEX + DXVK 2.7.1 + Turnip` stack, Tier 3 declarative hints, and upstream alignment
 - [**Port Status & Open Roadmap**](STATE.md) — Current `7.2.11-nf` subsystem ledger, Goal 8b `7.3.5-nf` audio stall diff, and open items
 - [**Engineering Milestones (Upcoming & Archived)**](MILESTONES.md) — Future target roadmap (ROCKNIX `7.3.x`/`7.4` kernel rebase) and archived Priorities 1–8 verification ledger
 - [**Help Wanted**](HELP-WANTED.md) — Remaining upstream/kernel work (`pa stop check fail:0x0330`, AW88166 upstreaming, `7.3.5-nf` audio)

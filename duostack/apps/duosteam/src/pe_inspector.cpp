@@ -127,25 +127,146 @@ void classifyImportedDll(PeBinaryProfile &prof, const QString &dllName) {
         prof.hasSteamApi = true;
     } else if (low == QLatin1String("unityplayer.dll")) {
         prof.engine = GameEngineKind::Unity;
+    } else if (low == QLatin1String("love.dll")) {
+        if (prof.engine == GameEngineKind::Unknown)
+            prof.engine = GameEngineKind::Love2dNative;
     } else if (low == QLatin1String("tier0.dll") || low == QLatin1String("vstdlib.dll")) {
         if (prof.engine == GameEngineKind::Unknown)
             prof.engine = GameEngineKind::Source;
     }
 }
 
-bool isGodot3PckFile(const QString &pckPath) {
-    QFile f(pckPath);
-    if (!f.open(QIODevice::ReadOnly))
-        return false;
-    unsigned char hdr[20]{};
-    if (f.read(reinterpret_cast<char *>(hdr), 16) < 16)
-        return false;
+quint64 readU64Le(const unsigned char *p) {
+    return static_cast<quint64>(readU32Le(p)) |
+           (static_cast<quint64>(readU32Le(p + 4)) << 32);
+}
+
+int inspectGdpcAt(QFile &f, qint64 offset) {
+    unsigned char hdr[16]{};
+    if (!readExactAt(f, offset, hdr, sizeof(hdr)))
+        return 0;
     if (hdr[0] != 'G' || hdr[1] != 'D' || hdr[2] != 'P' || hdr[3] != 'C')
-        return false;
+        return 0;
     const quint32 fmtVer = readU32Le(hdr + 4);
     const quint32 verMajor = readU32Le(hdr + 8);
     const quint32 verMinor = readU32Le(hdr + 12);
-    return (fmtVer <= 1u) && (verMajor == 3u) && (verMinor <= 7u);
+    if (fmtVer <= 1u && verMajor == 3u && verMinor <= 7u)
+        return 3;
+    if (fmtVer >= 1u && fmtVer <= 3u && verMajor == 4u)
+        return 4;
+    return 0;
+}
+
+int detectGodotPckMajor(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return 0;
+    const qint64 sz = f.size();
+    if (sz < 16)
+        return 0;
+    const int headMaj = inspectGdpcAt(f, 0);
+    if (headMaj != 0)
+        return headMaj;
+    // Embedded Godot .pck inside Windows PE: footer is 8-byte size/offset + "GDPC" at EOF-4.
+    if (sz >= 28) {
+        unsigned char tail[12]{};
+        if (readExactAt(f, sz - 12, tail, sizeof(tail)) &&
+            tail[8] == 'G' && tail[9] == 'D' && tail[10] == 'P' && tail[11] == 'C') {
+            const quint64 val = readU64Le(tail);
+            if (val <= static_cast<quint64>(sz - 12)) {
+                const qint64 candFromEnd = sz - 12 - static_cast<qint64>(val);
+                const int m1 = inspectGdpcAt(f, candFromEnd);
+                if (m1 != 0)
+                    return m1;
+                const int m2 = inspectGdpcAt(f, static_cast<qint64>(val));
+                if (m2 != 0)
+                    return m2;
+            }
+        }
+    }
+    return 0;
+}
+
+bool dirHasFileCaseInsensitive(const QDir &dir, const QString &targetLower) {
+    if (dir.exists(targetLower))
+        return true;
+    const QStringList files = dir.entryList(QDir::Files);
+    for (const QString &name : files) {
+        if (name.compare(targetLower, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool isFusedLoveZipFile(const QString &exePath) {
+    QFile f(exePath);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const qint64 sz = f.size();
+    if (sz < 22)
+        return false;
+
+    // Scan tail (<= 65558 bytes) for ZIP End of Central Directory signature PK\x05\x06.
+    const qint64 tailLen = std::min<qint64>(sz, 65558);
+    const qint64 tailStart = sz - tailLen;
+    QByteArray tailBuf(static_cast<int>(tailLen), Qt::Uninitialized);
+    if (!readExactAt(f, tailStart, tailBuf.data(), tailLen))
+        return false;
+
+    const auto *tb = reinterpret_cast<const unsigned char *>(tailBuf.constData());
+    qint64 eocdRel = -1;
+    for (qint64 i = tailLen - 22; i >= 0; --i) {
+        if (tb[i] == 0x50u && tb[i + 1] == 0x4Bu && tb[i + 2] == 0x05u && tb[i + 3] == 0x06u) {
+            const quint16 commentLen = readU16Le(tb + i + 20);
+            if (i + 22 + static_cast<qint64>(commentLen) == tailLen) {
+                eocdRel = i;
+                break;
+            }
+        }
+    }
+    if (eocdRel < 0)
+        return false;
+
+    const quint16 totalEntries = readU16Le(tb + eocdRel + 10);
+    const quint32 cdSize = readU32Le(tb + eocdRel + 12);
+    const quint32 cdOffset = readU32Le(tb + eocdRel + 16);
+    if (totalEntries == 0u || cdSize < 46u)
+        return false;
+
+    // Fused PE+ZIP archives prepend PE bytes before the ZIP; locate CD relative to EOCD.
+    const qint64 eocdAbs = tailStart + eocdRel;
+    qint64 cdAbs = eocdAbs - static_cast<qint64>(cdSize);
+    if (cdAbs < 0)
+        cdAbs = static_cast<qint64>(cdOffset);
+    if (cdAbs < 0 || cdAbs + 46 > eocdAbs)
+        return false;
+
+    const qint64 readLen = std::min<qint64>(static_cast<qint64>(cdSize), 524288);
+    if (cdAbs + readLen > sz)
+        return false;
+    QByteArray cdBuf(static_cast<int>(readLen), Qt::Uninitialized);
+    if (!readExactAt(f, cdAbs, cdBuf.data(), readLen))
+        return false;
+
+    const auto *cb = reinterpret_cast<const unsigned char *>(cdBuf.constData());
+    qint64 pos = 0;
+    const int maxEntries = std::min<int>(static_cast<int>(totalEntries), 4096);
+    for (int idx = 0; idx < maxEntries && pos + 46 <= readLen; ++idx) {
+        if (cb[pos] != 0x50u || cb[pos + 1] != 0x4Bu || cb[pos + 2] != 0x01u || cb[pos + 3] != 0x02u)
+            break;
+        const quint16 nameLen = readU16Le(cb + pos + 28);
+        const quint16 extraLen = readU16Le(cb + pos + 30);
+        const quint16 commentLen = readU16Le(cb + pos + 32);
+        if (pos + 46 + nameLen > readLen)
+            break;
+        if (nameLen == 8u) {
+            const QByteArrayView nameView(reinterpret_cast<const char *>(cb + pos + 46), 8);
+            if (nameView.compare(QByteArrayView("main.lua", 8), Qt::CaseInsensitive) == 0)
+                return true;
+        }
+        pos += 46 + static_cast<qint64>(nameLen) + static_cast<qint64>(extraLen) + static_cast<qint64>(commentLen);
+    }
+    return false;
 }
 
 bool isNwjsGameDir(const QDir &dir) {
@@ -196,18 +317,38 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
         }
     }
 
-    // Godot: sibling .pck file with matching stem (or single .pck in folder); detect Godot 3.x GDPC header
+    // Godot: sibling .pck file with matching stem, single .pck in folder, or embedded PE footer GDPC;
+    // strictly discriminate Godot 3 (ver_major == 3) vs Godot 4 (ver_major == 4).
     if (prof.engine == GameEngineKind::Unknown) {
+        int godotMajor = 0;
+        bool hasAnyPck = false;
         const QString stemPck = dir.filePath(base + QStringLiteral(".pck"));
         if (QFileInfo::exists(stemPck)) {
-            prof.engine = isGodot3PckFile(stemPck) ? GameEngineKind::Godot3Native : GameEngineKind::Godot;
+            hasAnyPck = true;
+            godotMajor = detectGodotPckMajor(stemPck);
         } else {
             const QStringList pcks = dir.entryList({QStringLiteral("*.pck"), QStringLiteral("*.PCK")}, QDir::Files);
-            if (pcks.size() == 1 && isGodot3PckFile(dir.filePath(pcks.first()))) {
-                prof.engine = GameEngineKind::Godot3Native;
-            } else if (lowerName.contains(QLatin1String("godot"))) {
-                prof.engine = GameEngineKind::Godot;
+            for (const QString &pckName : pcks) {
+                if (pckName.compare(base + QStringLiteral(".pck"), Qt::CaseInsensitive) == 0) {
+                    hasAnyPck = true;
+                    godotMajor = detectGodotPckMajor(dir.filePath(pckName));
+                    break;
+                }
             }
+            if (!hasAnyPck && pcks.size() == 1) {
+                hasAnyPck = true;
+                godotMajor = detectGodotPckMajor(dir.filePath(pcks.first()));
+            }
+        }
+        if (godotMajor == 0) {
+            godotMajor = detectGodotPckMajor(prof.filePath);
+        }
+        if (godotMajor == 3) {
+            prof.engine = GameEngineKind::Godot3Native;
+        } else if (godotMajor == 4) {
+            prof.engine = GameEngineKind::Godot4Native;
+        } else if (hasAnyPck || lowerName.contains(QLatin1String("godot"))) {
+            prof.engine = GameEngineKind::Godot;
         }
     }
 
@@ -215,6 +356,14 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
     if (prof.engine == GameEngineKind::Unknown) {
         if (isNwjsGameDir(dir)) {
             prof.engine = GameEngineKind::NwjsNative;
+        }
+    }
+
+    // LÖVE 2D: sibling love.dll or fused Windows PE+ZIP containing root main.lua
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (dirHasFileCaseInsensitive(dir, QStringLiteral("love.dll")) ||
+            isFusedLoveZipFile(prof.filePath)) {
+            prof.engine = GameEngineKind::Love2dNative;
         }
     }
 
@@ -241,9 +390,17 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
         }
     }
 
-    // .NET / XNA fallback engine classification
-    if (prof.engine == GameEngineKind::Unknown && prof.isDotNet)
-        prof.engine = GameEngineKind::DotNetXna;
+    // Mono / FNA / MonoGame CIL executable (strictly excluding UnityPlayer.dll titles!)
+    if (prof.engine == GameEngineKind::Unknown && prof.isDotNet) {
+        const bool isUnity = dirHasFileCaseInsensitive(dir, QStringLiteral("unityplayer.dll"));
+        const bool hasFna = dirHasFileCaseInsensitive(dir, QStringLiteral("fna.dll")) ||
+                            dirHasFileCaseInsensitive(dir, QStringLiteral("monogame.framework.dll"));
+        if (!isUnity && hasFna) {
+            prof.engine = GameEngineKind::FnaMonoNative;
+        } else {
+            prof.engine = GameEngineKind::DotNetXna;
+        }
+    }
 
     // Sibling steam_api DLL check (e.g., Unity plugins or same folder)
     if (!prof.hasSteamApi) {
@@ -275,9 +432,7 @@ void computeRecommendations(PeBinaryProfile &prof) {
     }
 
     if (prof.arch == PeArch::LinuxElfX64 || prof.arch == PeArch::LinuxElfArm64 ||
-        prof.arch == PeArch::LinuxElfX86 || prof.engine == GameEngineKind::JavaLibGdx ||
-        prof.engine == GameEngineKind::Godot3Native ||
-        prof.engine == GameEngineKind::NwjsNative) {
+        prof.arch == PeArch::LinuxElfX86 || isNativeArm64Tier1Engine(prof.engine)) {
         prof.recommendedGpu = GraphicsBackend::Native;
         prof.recommendedSteamMode = SteamMode::None;
         return;
@@ -570,11 +725,14 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
             fi.dir().exists(fi.completeBaseName() + QStringLiteral("_Data"))) {
             score += 180;
         }
-        if ((prof.engine == GameEngineKind::Godot || prof.engine == GameEngineKind::Godot3Native) &&
+        if ((prof.engine == GameEngineKind::Godot || prof.engine == GameEngineKind::Godot3Native ||
+             prof.engine == GameEngineKind::Godot4Native) &&
             fi.dir().exists(fi.completeBaseName() + QStringLiteral(".pck"))) {
             score += 240;
         }
-        if (prof.engine == GameEngineKind::NwjsNative && depth == 0) {
+        if ((prof.engine == GameEngineKind::NwjsNative || prof.engine == GameEngineKind::Love2dNative ||
+             prof.engine == GameEngineKind::FnaMonoNative) &&
+            depth == 0) {
             score += 200;
         }
         if (prof.graphicsApiMask != GfxNone)
@@ -625,7 +783,10 @@ void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProf
     cfg.steamMode = profile.recommendedSteamMode;
     cfg.autoUnpackSteamless = profile.hasSteamStubBind;
     if (profile.engine == GameEngineKind::Godot3Native ||
-        profile.engine == GameEngineKind::NwjsNative) {
+        profile.engine == GameEngineKind::Godot4Native ||
+        profile.engine == GameEngineKind::NwjsNative ||
+        profile.engine == GameEngineKind::Love2dNative ||
+        profile.engine == GameEngineKind::FnaMonoNative) {
         // Native Wayland/XWayland compositor-paced 60 Hz (zero artificial sleep jitter!)
         cfg.fpsCap = FpsCap::FpsOff;
     } else if (profile.engine == GameEngineKind::JavaLibGdx) {

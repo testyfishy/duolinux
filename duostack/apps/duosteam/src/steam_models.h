@@ -95,6 +95,9 @@ enum class GameEngineKind {
     JavaLibGdx = 7,
     Godot3Native = 8,
     NwjsNative = 9,
+    Love2dNative = 10,
+    Godot4Native = 11,
+    FnaMonoNative = 12,
 };
 
 inline QString peArchKey(PeArch a) {
@@ -152,6 +155,9 @@ inline QString gameEngineKey(GameEngineKind e) {
     case GameEngineKind::JavaLibGdx: return QStringLiteral("java-libgdx");
     case GameEngineKind::Godot3Native: return QStringLiteral("godot3-native");
     case GameEngineKind::NwjsNative: return QStringLiteral("nwjs-native");
+    case GameEngineKind::Love2dNative: return QStringLiteral("love2d-native");
+    case GameEngineKind::Godot4Native: return QStringLiteral("godot4-native");
+    case GameEngineKind::FnaMonoNative: return QStringLiteral("fna-mono-native");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("unknown");
@@ -168,6 +174,9 @@ inline QString gameEngineLabel(GameEngineKind e) {
     case GameEngineKind::JavaLibGdx: return QStringLiteral("Java / libGDX (Native ARM64)");
     case GameEngineKind::Godot3Native: return QStringLiteral("Godot 3 (Native ARM64)");
     case GameEngineKind::NwjsNative: return QStringLiteral("NW.js / HTML5 (Native ARM64)");
+    case GameEngineKind::Love2dNative: return QStringLiteral("LÖVE 2D (Native ARM64)");
+    case GameEngineKind::Godot4Native: return QStringLiteral("Godot 4 (Native ARM64)");
+    case GameEngineKind::FnaMonoNative: return QStringLiteral("Mono / FNA (Native ARM64)");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("Custom");
@@ -179,15 +188,30 @@ inline GameEngineKind parseGameEngine(const QString &s) {
     if (low == QLatin1String("unreal")) return GameEngineKind::Unreal;
     if (low == QLatin1String("godot3-native") || low == QLatin1String("godot3"))
         return GameEngineKind::Godot3Native;
+    if (low == QLatin1String("godot4-native") || low == QLatin1String("godot4"))
+        return GameEngineKind::Godot4Native;
     if (low == QLatin1String("godot")) return GameEngineKind::Godot;
     if (low == QLatin1String("nwjs-native") || low == QLatin1String("nwjs") || low == QLatin1String("node-webkit"))
         return GameEngineKind::NwjsNative;
+    if (low == QLatin1String("love2d-native") || low == QLatin1String("love2d") || low == QLatin1String("love"))
+        return GameEngineKind::Love2dNative;
+    if (low == QLatin1String("fna-mono-native") || low == QLatin1String("fna-mono") || low == QLatin1String("fna"))
+        return GameEngineKind::FnaMonoNative;
     if (low == QLatin1String("rpgmaker")) return GameEngineKind::RpgMaker;
     if (low == QLatin1String("dotnet")) return GameEngineKind::DotNetXna;
     if (low == QLatin1String("source")) return GameEngineKind::Source;
     if (low == QLatin1String("java-libgdx") || low == QLatin1String("javalibgdx") || low == QLatin1String("libgdx"))
         return GameEngineKind::JavaLibGdx;
     return GameEngineKind::Unknown;
+}
+
+inline bool isNativeArm64Tier1Engine(GameEngineKind e) {
+    return e == GameEngineKind::JavaLibGdx ||
+           e == GameEngineKind::Godot3Native ||
+           e == GameEngineKind::Godot4Native ||
+           e == GameEngineKind::NwjsNative ||
+           e == GameEngineKind::Love2dNative ||
+           e == GameEngineKind::FnaMonoNative;
 }
 
 inline QString cpuBackendKey(CpuBackend b) {

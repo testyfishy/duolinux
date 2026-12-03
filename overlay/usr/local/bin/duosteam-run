@@ -52,7 +52,7 @@ Options:
   --game-id <id>            Stable game identifier for per-game shader cache isolation
   --workdir <dir>           Working directory (default: dirname of --exe)
   --prefix <dir>            Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<game_id|appid>)
-  --runtime <mode>          auto | native-godot3 | native-jvm | native-nwjs | 3dmark-ipc | wine (default: auto)
+  --runtime <mode>          auto | native-godot3 | native-godot4 | native-jvm | native-nwjs | native-love2d | native-fna-mono | 3dmark-ipc | wine (default: auto)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
   --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
   --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
@@ -147,9 +147,14 @@ case "$WINDOW_MODE" in
     *) echo "ERROR: Invalid --window-mode '$WINDOW_MODE'" >&2; exit 2 ;;
 esac
 case "$RUNTIME_MODE" in
-    auto|native-godot3|native-jvm|native-nwjs|3dmark-ipc|wine) ;;
+    auto|native-godot3|native-godot4|native-jvm|native-nwjs|native-love2d|native-fna-mono|3dmark-ipc|wine) ;;
     *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
+
+GODOT4_DRIVER_OPT="${DUOSTEAM_GODOT4_DRIVER:-opengl3}"
+NWJS_OZONE_OPT="${DUOSTEAM_NWJS_OZONE:-wayland}"
+LOVE2D_VIDEODRIVER_OPT="${DUOSTEAM_LOVE2D_VIDEODRIVER:-wayland}"
+FNA_VIDEODRIVER_OPT="${DUOSTEAM_FNA_VIDEODRIVER:-wayland}"
 
 # Honor DUOSTEAM_WAYLAND / DUOSTEAM_RENDER_SCALE env overrides (and check custom env before ledger defaults)
 if [ "$WAYLAND_SET" = "0" ] && [ -n "${DUOSTEAM_WAYLAND:-}" ]; then
@@ -184,6 +189,18 @@ prescan_custom_override() {
             ;;
         TU_DEBUG)
             TU_DEBUG_EXPLICIT="1"
+            ;;
+        DUOSTEAM_GODOT4_DRIVER)
+            GODOT4_DRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_NWJS_OZONE)
+            NWJS_OZONE_OPT="$v"
+            ;;
+        DUOSTEAM_LOVE2D_VIDEODRIVER)
+            LOVE2D_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_FNA_VIDEODRIVER)
+            FNA_VIDEODRIVER_OPT="$v"
             ;;
     esac
 }
@@ -354,31 +371,67 @@ elif [ "$BIN_KIND" = "linux-x86_64" ]; then
     RUNTIME_KIND="linux-x86_64"
 fi
 
-# Generalizable Native ARM64 Godot 3.x Auto-Detection
-# Bypasses Wine + FEX completely when a Godot 3.x .pck (GDPC magic, fmt<=1, ver 3.0..3.7)
-# is present alongside the EXE and /opt/duosteam/arm64-godot3/godot3-runner is installed.
+# Generalizable Native ARM64 Godot 3.x / Godot 4.x Auto-Detection
+# Strict GDPC header ver_major discrimination (standalone *.pck AND embedded PE footer GDPC):
+#   - ver_major == 3 (fmt 0..1, ver_min <= 7) -> native-arm64-godot3 (Brotato, Godot 3.x)
+#   - ver_major == 4 (fmt 1..3)               -> native-arm64-godot4 (Godot 4.4.1-stable)
 ARM64_GODOT3_DIR="${DUOSTEAM_ARM64_GODOT3_DIR:-/opt/duosteam/arm64-godot3}"
 ARM64_GODOT3_BIN="${ARM64_GODOT3_DIR}/godot3-runner"
+ARM64_GODOT4_DIR="${DUOSTEAM_ARM64_GODOT4_DIR:-/opt/duosteam/arm64-godot4}"
+ARM64_GODOT4_BIN="${ARM64_GODOT4_DIR}/godot4-runner"
 GODOT3_PCK=""
 GODOT3_HAS_STEAM="0"
-if { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-godot3" ]; } && \
-   [ "$PREWARM_ONLY" != "1" ] && [ -x "$ARM64_GODOT3_BIN" ] && \
+GODOT4_PCK=""
+GODOT4_HAS_STEAM="0"
+if { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-godot3" ] || [ "$RUNTIME_MODE" = "native-godot4" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && \
+   { [ -x "$ARM64_GODOT3_BIN" ] || [ -x "$ARM64_GODOT4_BIN" ]; } && \
    [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
-    GODOT3_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$APPID" <<'PY' 2>/dev/null || true
+    GODOT_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$APPID" "$RUNTIME_MODE" "$ARM64_GODOT3_BIN" "$ARM64_GODOT4_BIN" <<'PY' 2>/dev/null || true
 import glob, json, os, struct, sys
 
-exe, wdir, appid = sys.argv[1], sys.argv[2], sys.argv[3]
+exe, wdir, appid, rmode, g3_bin, g4_bin = sys.argv[1:7]
+g3_ok = os.access(g3_bin, os.X_OK) and rmode in ("auto", "native-godot3")
+g4_ok = os.access(g4_bin, os.X_OK) and rmode in ("auto", "native-godot4")
 
-def is_godot3_pck(path):
+def inspect_gdpc_at(f, offset):
     try:
-        with open(path, "rb") as f:
-            hdr = f.read(20)
+        f.seek(offset)
+        hdr = f.read(20)
         if len(hdr) < 16 or hdr[:4] != b"GDPC":
-            return False
+            return None
         fmt_ver, ver_maj, ver_min = struct.unpack("<III", hdr[4:16])
-        return fmt_ver in (0, 1) and ver_maj == 3 and ver_min <= 7
+        if fmt_ver in (0, 1) and ver_maj == 3 and ver_min <= 7:
+            return 3
+        if fmt_ver in (1, 2, 3) and ver_maj == 4:
+            return 4
     except Exception:
-        return False
+        pass
+    return None
+
+def detect_pck_major(path):
+    try:
+        sz = os.path.getsize(path)
+        if sz < 16:
+            return None
+        with open(path, "rb") as f:
+            maj = inspect_gdpc_at(f, 0)
+            if maj is not None:
+                return maj
+            # Embedded Godot .pck inside Windows PE: footer has 8-byte pck_size (or offset) + "GDPC" at EOF-4
+            if sz >= 28:
+                f.seek(sz - 12)
+                tail = f.read(12)
+                if len(tail) == 12 and tail[8:12] == b"GDPC":
+                    val = struct.unpack("<Q", tail[:8])[0]
+                    for cand_off in (sz - 12 - val, val):
+                        if 0 <= cand_off <= sz - 16:
+                            maj = inspect_gdpc_at(f, cand_off)
+                            if maj is not None:
+                                return maj
+    except Exception:
+        pass
+    return None
 
 cands = []
 if exe:
@@ -401,13 +454,22 @@ if not cands:
     if len(pcks) == 1:
         cands.append(pcks[0])
 
+# Also inspect EXE itself for embedded Godot footer GDPC
+if exe and os.path.isfile(exe) and exe not in cands:
+    cands.append(exe)
+
 found_pck = ""
+found_maj = 0
 for p in cands:
-    if is_godot3_pck(p):
-        found_pck = p
+    maj = detect_pck_major(p)
+    if maj == 3 and g3_ok:
+        found_pck, found_maj = p, 3
+        break
+    if maj == 4 and g4_ok:
+        found_pck, found_maj = p, 4
         break
 
-if found_pck:
+if found_pck and found_maj in (3, 4):
     pdir = os.path.dirname(found_pck)
     has_steam = (
         (appid.isdigit() and int(appid) > 0)
@@ -418,15 +480,23 @@ if found_pck:
         or os.path.isfile(os.path.join(wdir, "steam_api.dll"))
         or os.path.isfile(os.path.join(wdir, "steam_appid.txt"))
     )
-    print(json.dumps({"pck": found_pck, "hasSteam": has_steam}))
+    print(json.dumps({"major": found_maj, "pck": found_pck, "hasSteam": has_steam}))
 PY
 )"
-    if [ -n "$GODOT3_DETECT_OUT" ]; then
-        RUNTIME_KIND="native-arm64-godot3"
-        BIN_KIND="native-arm64-godot3"
-        GODOT3_PCK="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["pck"])' "$GODOT3_DETECT_OUT")"
-        if [ "$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("hasSteam") else "0")' "$GODOT3_DETECT_OUT")" = "1" ]; then
-            GODOT3_HAS_STEAM="1"
+    if [ -n "$GODOT_DETECT_OUT" ]; then
+        GODOT_MAJ="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["major"])' "$GODOT_DETECT_OUT")"
+        GODOT_PCK_FOUND="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["pck"])' "$GODOT_DETECT_OUT")"
+        GODOT_STEAM_FLAG="$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("hasSteam") else "0")' "$GODOT_DETECT_OUT")"
+        if [ "$GODOT_MAJ" = "3" ]; then
+            RUNTIME_KIND="native-arm64-godot3"
+            BIN_KIND="native-arm64-godot3"
+            GODOT3_PCK="$GODOT_PCK_FOUND"
+            GODOT3_HAS_STEAM="$GODOT_STEAM_FLAG"
+        elif [ "$GODOT_MAJ" = "4" ]; then
+            RUNTIME_KIND="native-arm64-godot4"
+            BIN_KIND="native-arm64-godot4"
+            GODOT4_PCK="$GODOT_PCK_FOUND"
+            GODOT4_HAS_STEAM="$GODOT_STEAM_FLAG"
         fi
     fi
 fi
@@ -434,7 +504,7 @@ fi
 JVM_MAIN_CLASS=""
 JVM_CLASSPATH=""
 JVM_VM_ARGS=()
-if [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
    { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-jvm" ]; } && \
    [ "$PREWARM_ONLY" != "1" ] && \
    [ -n "$JAVA_ARM64_BIN" ] && [ -f "$ARM64_JVM_BOOTSTRAP" ] && [ -d "$ARM64_JVM_NATIVES" ] && \
@@ -531,7 +601,7 @@ ARM64_NWJS_STAGER="${ARM64_NWJS_DIR}/duosteam-nwjs-stage.py"
 NWJS_GAME_DIR=""
 NWJS_STAGE_DIR=""
 NWJS_USER_DATA_DIR=""
-if [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && \
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
    { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-nwjs" ]; } && \
    [ "$PREWARM_ONLY" != "1" ] && [ -x "$ARM64_NWJS_BIN" ] && \
    [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
@@ -581,6 +651,154 @@ PY
         NWJS_GAME_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameDir"])' "$NWJS_DETECT_OUT")"
         NWJS_STAGE_DIR="${CACHE_ROOT}/nwjs-stage/${GAME_KEY}"
         NWJS_USER_DATA_DIR="${HOME_DIR}/.local/share/duosteam/nwjs-data/${GAME_KEY}"
+    fi
+fi
+
+# Generalizable Native ARM64 LÖVE 2D Auto-Detection
+# Bypasses Wine + FEX completely when sibling love.dll exists OR fused Windows .exe is a ZIP
+# containing main.lua (or sibling *.love) and /opt/duosteam/arm64-love2d/luasteam.so + love exist.
+ARM64_LOVE2D_DIR="${DUOSTEAM_ARM64_LOVE2D_DIR:-/opt/duosteam/arm64-love2d}"
+ARM64_LOVE2D_LUASTEAM="${ARM64_LOVE2D_DIR}/luasteam.so"
+ARM64_LOVE2D_BIN=""
+if [ -x "${ARM64_LOVE2D_DIR}/love" ]; then
+    ARM64_LOVE2D_BIN="${ARM64_LOVE2D_DIR}/love"
+elif command -v love >/dev/null 2>&1; then
+    ARM64_LOVE2D_BIN="$(command -v love)"
+fi
+LOVE2D_TARGET=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-love2d" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -n "$ARM64_LOVE2D_BIN" ] && [ -f "$ARM64_LOVE2D_LUASTEAM" ] && \
+   [ -n "$EXE" ] && [ -f "$EXE" ]; then
+    LOVE2D_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import glob, json, os, sys, zipfile
+
+exe, wdir, rmode = sys.argv[1:4]
+exe_dir = os.path.dirname(exe)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+def is_fused_love_zip(path):
+    try:
+        with zipfile.ZipFile(path, "r") as z:
+            names = z.namelist()
+            return any(n == "main.lua" or n.lower() == "main.lua" for n in names)
+    except Exception:
+        return False
+
+has_love_dll = has_file_ci(exe_dir, "love.dll") or has_file_ci(wdir, "love.dll")
+fused_ok = is_fused_love_zip(exe)
+
+target = ""
+if fused_ok:
+    target = exe
+elif has_love_dll:
+    loves = sorted(glob.glob(os.path.join(exe_dir, "*.love"))) or sorted(glob.glob(os.path.join(wdir, "*.love")))
+    target = loves[0] if len(loves) == 1 else exe
+elif rmode == "native-love2d":
+    loves = sorted(glob.glob(os.path.join(exe_dir, "*.love"))) or sorted(glob.glob(os.path.join(wdir, "*.love")))
+    target = loves[0] if len(loves) == 1 else exe
+
+if target:
+    print(json.dumps({"target": target, "fused": fused_ok, "loveDll": has_love_dll}))
+PY
+)"
+    if [ -n "$LOVE2D_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-love2d"
+        BIN_KIND="native-arm64-love2d"
+        LOVE2D_TARGET="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["target"])' "$LOVE2D_DETECT_OUT")"
+    fi
+fi
+
+# Generalizable Native ARM64 Mono / FNA Auto-Detection
+# Bypasses Wine + FEX completely when a PE32/PE32+ has a CLR Runtime Header (Data Dir #14)
+# or imports mscoree.dll AND sibling FNA.dll / MonoGame.Framework.dll exists (excluding Unity!),
+# and /opt/duosteam/arm64-fna-mono/lib/libFNA3D.so.0 + mono exist.
+ARM64_FNA_DIR="${DUOSTEAM_ARM64_FNA_DIR:-/opt/duosteam/arm64-fna-mono}"
+ARM64_FNA_LIB="${ARM64_FNA_DIR}/lib/libFNA3D.so.0"
+MONO_ARM64_BIN="$(command -v mono 2>/dev/null || true)"
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-fna-mono" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -f "$ARM64_FNA_LIB" ] && [ -n "$MONO_ARM64_BIN" ] && [ -x "$MONO_ARM64_BIN" ] && \
+   [ -n "$EXE" ] && [ -f "$EXE" ]; then
+    FNA_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import json, os, struct, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+exe_dir = os.path.dirname(exe)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+# Exclude Unity titles explicitly
+if has_file_ci(exe_dir, "UnityPlayer.dll") or has_file_ci(wdir, "UnityPlayer.dll"):
+    sys.exit(0)
+
+has_fna_dll = (
+    has_file_ci(exe_dir, "FNA.dll")
+    or has_file_ci(wdir, "FNA.dll")
+    or has_file_ci(exe_dir, "MonoGame.Framework.dll")
+    or has_file_ci(wdir, "MonoGame.Framework.dll")
+)
+
+def is_pe_clr(path):
+    try:
+        with open(path, "rb") as f:
+            dos = f.read(64)
+            if len(dos) < 64 or dos[:2] != b"MZ":
+                return False
+            pe_off = struct.unpack("<I", dos[0x3C:0x40])[0]
+            f.seek(pe_off)
+            coff = f.read(24)
+            if len(coff) < 24 or coff[:4] != b"PE\x00\x00":
+                return False
+            opt_sz = struct.unpack("<H", coff[20:22])[0]
+            opt = f.read(opt_sz)
+            if len(opt) < 2:
+                return False
+            magic = struct.unpack("<H", opt[:2])[0]
+            if magic == 0x020B:
+                num_off, dd_off = 108, 112
+            elif magic == 0x010B:
+                num_off, dd_off = 92, 96
+            else:
+                return False
+            if len(opt) >= dd_off + 15 * 8:
+                num_dirs = struct.unpack("<I", opt[num_off:num_off + 4])[0]
+                if num_dirs > 14:
+                    clr_rva, clr_sz = struct.unpack("<II", opt[dd_off + 14 * 8:dd_off + 15 * 8])
+                    if clr_rva != 0 and clr_sz != 0:
+                        return True
+            # Fallback: scan bounded header/import slice for mscoree.dll
+            f.seek(0)
+            head_chunk = f.read(262144).lower()
+            if b"mscoree.dll" in head_chunk:
+                return True
+    except Exception:
+        pass
+    return False
+
+clr_ok = is_pe_clr(exe)
+if (clr_ok and has_fna_dll) or (rmode == "native-fna-mono" and (clr_ok or has_fna_dll)):
+    print(json.dumps({"exe": exe, "clr": clr_ok, "fnaDll": has_fna_dll}))
+PY
+)"
+    if [ -n "$FNA_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-fna-mono"
+        BIN_KIND="native-arm64-fna-mono"
     fi
 fi
 
@@ -679,6 +897,30 @@ if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
     else
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
+elif [ "$RUNTIME_KIND" = "native-arm64-godot4" ]; then
+    GODOT4_DRIVER="${GODOT4_DRIVER_OPT:-opengl3}"
+    if [ "$GODOT4_DRIVER" = "vulkan" ]; then
+        RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+        RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
+        RENV["TU_DEBUG"]="${TU_DEBUG_OPT:-noconform}"
+    else
+        RENV["MESA_GLTHREAD"]="false"
+        RENV["mesa_glthread"]="false"
+        RENV["vblank_mode"]="0"
+    fi
+    RENV["DUOSTEAM_WM_CLASS"]="duosteam-godot4"
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ -f "${ARM64_GODOT4_DIR}/gamecontrollerdb.txt" ]; then
+        GCDB_STR="$(grep -v '^#' "${ARM64_GODOT4_DIR}/gamecontrollerdb.txt" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+        [ -n "$GCDB_STR" ] && RENV["SDL_GAMECONTROLLERCONFIG"]="$GCDB_STR"
+    fi
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
 elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
     # Stage 1B jitter winner: mesa_glthread=false eliminates synchronous glGetIntegerv flush stalls
     # in duosteam_scaler_pre_swap(), cutting std-dev -26.8% and max stutter -66.0%!
@@ -694,11 +936,13 @@ elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
 elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
-    # Empirical Adreno 610 A/B winner: X11 + ANGLE Freedreno GLES 3.2 + mesa_glthread=false + vblank_mode=0
-    # delivers +45.6% FPS / +90.5% 1% low / -50.9% jitter std-dev over Turnip Vulkan ANGLE!
+    # Stage 1 A/B winner: Native Wayland Ozone + MALLOC_ARENA_MAX=2 + ANGLE Freedreno GLES 3.2
+    # + mesa_glthread=false + vblank_mode=0 (tightens P50/P95/P99 to 16.7/16.8/16.8 ms, -16.3 MiB PSS,
+    # 100% upright full-bleed on DSI-1 with zero DP-1 spillover; DUOSTEAM_NWJS_OZONE=x11 fallback).
     RENV["MESA_GLTHREAD"]="false"
     RENV["mesa_glthread"]="false"
     RENV["vblank_mode"]="0"
+    RENV["MALLOC_ARENA_MAX"]="2"
     RENV["NODE_PATH"]="${ARM64_NWJS_DIR}/node_modules"
     RENV["DUOSTEAM_APPID"]="$APPID"
     RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
@@ -708,6 +952,40 @@ elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
     elif [ -S "${RUNTIME_DIR}/bus" ]; then
         RENV["DBUS_SESSION_BUS_ADDRESS"]="unix:path=${RUNTIME_DIR}/bus"
     fi
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-love2d" ]; then
+    # Stage 1 A/B winner: Native Wayland SDL2 wp_viewporter cuts Adreno 610 GPU -31.5% vs X11!
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${LOVE2D_VIDEODRIVER_OPT:-wayland}"
+    RENV["LUA_CPATH"]="${ARM64_LOVE2D_DIR}/?.so;;"
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-fna-mono" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${FNA_VIDEODRIVER_OPT:-wayland}"
+    if [ -f "${ARM64_FNA_DIR}/mono.config" ]; then
+        RENV["MONO_CONFIG"]="${ARM64_FNA_DIR}/mono.config"
+    elif [ -f "${ARM64_FNA_DIR}/FNA.dll.config" ]; then
+        RENV["MONO_CONFIG"]="${ARM64_FNA_DIR}/FNA.dll.config"
+    fi
+    RENV["LD_LIBRARY_PATH"]="${ARM64_FNA_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
     if [ "$CACHE_ENABLED" = "1" ]; then
         RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
     else
@@ -828,7 +1106,9 @@ fi
 # Godot3 GLES2 uses gl_vsync=0 + early limiter; JVM/general uses gl_vsync=0 + late limiter!)
 if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
-   [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
+   [ "$RUNTIME_KIND" != "native-arm64-godot4" ] && [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && \
+   [ "$RUNTIME_KIND" != "native-arm64-love2d" ] && [ "$RUNTIME_KIND" != "native-arm64-fna-mono" ] && \
+   [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
     RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
 fi
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
@@ -906,6 +1186,22 @@ if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
         CMD+=(--resolution 1920x1080 --position 0,0 --fullscreen)
     fi
     CMD+=("${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-godot4" ]; then
+    GODOT4_DRIVER="${RENV[DUOSTEAM_GODOT4_DRIVER]:-${GODOT4_DRIVER_OPT:-opengl3}}"
+    if [ "$GODOT4_DRIVER" = "vulkan" ]; then
+        # Adreno 610 rule: NEVER use forward_plus (compute shader failure); always use mobile!
+        CMD+=("$ARM64_GODOT4_BIN" --main-pack "$GODOT4_PCK"
+              --rendering-driver vulkan --rendering-method mobile --display-driver x11)
+    else
+        CMD+=("$ARM64_GODOT4_BIN" --main-pack "$GODOT4_PCK"
+              --rendering-driver opengl3 --display-driver x11)
+    fi
+    if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
+        CMD+=(--windowed --resolution "$RES_WH")
+    else
+        CMD+=(--fullscreen)
+    fi
+    CMD+=("${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
     HAS_XMX=0
     FILTERED_JVM_ARGS=()
@@ -927,10 +1223,11 @@ elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
 elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
     NWJS_APP_ARG="$NWJS_STAGE_DIR"
     [ ! -f "$ARM64_NWJS_STAGER" ] && NWJS_APP_ARG="$NWJS_GAME_DIR"
+    NWJS_OZONE="${RENV[DUOSTEAM_NWJS_OZONE]:-${NWJS_OZONE_OPT:-wayland}}"
     CMD+=("$ARM64_NWJS_BIN" "$NWJS_APP_ARG"
           "--user-data-dir=${NWJS_USER_DATA_DIR}"
           "--class=duosteam-nwjs"
-          "--ozone-platform=x11"
+          "--ozone-platform=${NWJS_OZONE}"
           "--use-gl=angle"
           "--use-angle=gles"
           "--disable-vulkan"
@@ -945,6 +1242,10 @@ elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
           "--disable-crash-reporter"
           "--disable-breakpad"
           "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-love2d" ]; then
+    CMD+=("$ARM64_LOVE2D_BIN" "$LOVE2D_TARGET" "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-fna-mono" ]; then
+    CMD+=("$MONO_ARM64_BIN" "$EXE" "${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
     THREEDMARK_SUITE="${RENV[DUOSTEAM_3DMARK_SUITE]:-${DUOSTEAM_3DMARK_SUITE:-ice-storm}}"
     CMD+=("$THREEDMARK_RUNNER"
