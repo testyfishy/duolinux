@@ -1,0 +1,268 @@
+diff --git a/src/audio_core/cubeb_sink.cpp b/src/audio_core/cubeb_sink.cpp
+index 1430ca6..a439b1f 100644
+--- a/src/audio_core/cubeb_sink.cpp
++++ b/src/audio_core/cubeb_sink.cpp
+@@ -10,6 +10,7 @@
+ #include "audio_core/audio_types.h"
+ #include "audio_core/cubeb_sink.h"
+ #include "common/logging/log.h"
++#include "common/thread.h"
+ 
+ namespace AudioCore {
+ 
+@@ -117,6 +118,11 @@ void CubebSink::SetCallback(std::function<void(s16*, std::size_t)> cb) {
+ 
+ long CubebSink::Impl::DataCallback(cubeb_stream* stream, void* user_data, const void* input_buffer,
+                                    void* output_buffer, long num_frames) {
++    thread_local bool duo_audio_pinned = false;
++    if (!duo_audio_pinned) {
++        Common::ApplyDuoThreadAffinity("CubebAudio");
++        duo_audio_pinned = true;
++    }
+     auto* impl = static_cast<Impl*>(user_data);
+     auto* buffer = static_cast<s16*>(output_buffer);
+ 
+diff --git a/src/audio_core/lle/lle.cpp b/src/audio_core/lle/lle.cpp
+index 388fe64..82dcb62 100644
+--- a/src/audio_core/lle/lle.cpp
++++ b/src/audio_core/lle/lle.cpp
+@@ -152,6 +152,7 @@ struct DspLle::Impl final {
+     static constexpr u32 TeakraSlice = 16384;
+ 
+     void TeakraThread() {
++        Common::SetCurrentThreadName("CPUCore1_DSP");
+         while (true) {
+             teakra.Run(TeakraSlice);
+             teakra_slice_barrier.Sync();
+diff --git a/src/citra_qt/bootmanager.cpp b/src/citra_qt/bootmanager.cpp
+index 79997e4..5f52af0 100644
+--- a/src/citra_qt/bootmanager.cpp
++++ b/src/citra_qt/bootmanager.cpp
+@@ -15,6 +15,7 @@
+ #include "common/microprofile.h"
+ #include "common/scm_rev.h"
+ #include "common/settings.h"
++#include "common/thread.h"
+ #include "core/3ds.h"
+ #include "core/core.h"
+ #include "core/frontend/framebuffer_layout.h"
+@@ -61,6 +62,7 @@ static GMainWindow* GetMainWindow() {
+ }
+ 
+ void EmuThread::run() {
++    Common::SetCurrentThreadName("CPUCore0");
+     MicroProfileOnThreadCreate("EmuThread");
+     const auto scope = core_context.Acquire();
+ 
+diff --git a/src/citra_qt/citra_qt.cpp b/src/citra_qt/citra_qt.cpp
+index fcff983..0a5a74e 100644
+--- a/src/citra_qt/citra_qt.cpp
++++ b/src/citra_qt/citra_qt.cpp
+@@ -4517,6 +4517,9 @@ static Qt::HighDpiScaleFactorRoundingPolicy GetHighDpiRoundingPolicy() {
+ }
+ 
+ int LaunchQtFrontend(int argc, char* argv[]) {
++    // DuoLinux Arch 3: Offload Qt GUI main thread, Wayland/DBus, input, and PipeWire/Cubeb
++    // audio threads strictly to LITTLE Cortex-A53 Cores 0-3 (BIG A73 4-7 reserved for 3DS emulation).
++    Common::PinCurrentThreadToLittle();
+ #ifdef __APPLE__
+     // Ensure that the linker doesn't optimize qt_swizzle.mm out of existence.
+     QtSwizzle::Dummy();
+diff --git a/src/common/thread.cpp b/src/common/thread.cpp
+index 68004a6..d8bf420 100644
+--- a/src/common/thread.cpp
++++ b/src/common/thread.cpp
+@@ -23,6 +23,11 @@
+ #ifndef _WIN32
+ #include <unistd.h>
+ #endif
++#ifdef __linux__
++#include <cstdlib>
++#include <cstring>
++#include <sys/syscall.h>
++#endif
+ 
+ #ifdef __FreeBSD__
+ #define cpu_set_t cpuset_t
+@@ -106,6 +111,7 @@ void SetCurrentThreadName(const char* name) {
+         errno = e;
+         LOG_ERROR(Common, "Failed to set thread name to '{}': {}", truncated, GetLastErrorMsg());
+     }
++    ApplyDuoThreadAffinity(name);
+ #else
+     pthread_setname_np(pthread_self(), name);
+ #endif
+@@ -120,4 +126,123 @@ void SetCurrentThreadName(const char*) {
+ 
+ #endif
+ 
++#ifdef __linux__
++namespace {
++
++struct DuoSchedAttr {
++    u32 size;
++    u32 sched_policy;
++    u64 sched_flags;
++    s32 sched_nice;
++    u32 sched_priority;
++    u64 sched_runtime;
++    u64 sched_deadline;
++    u64 sched_period;
++    u32 sched_util_min;
++    u32 sched_util_max;
++};
++
++constexpr u64 DUO_SCHED_FLAG_KEEP_ALL = 0x08ULL | 0x10ULL;
++constexpr u64 DUO_SCHED_FLAG_UTIL_CLAMP_MIN = 0x20ULL;
++constexpr u64 DUO_SCHED_FLAG_UTIL_CLAMP_MAX = 0x40ULL;
++
++static void SetCurrentThreadUclamp(u32 util_min, u32 util_max) {
++#ifdef SYS_sched_setattr
++    DuoSchedAttr attr{};
++    attr.size = sizeof(attr);
++    attr.sched_flags = DUO_SCHED_FLAG_KEEP_ALL | DUO_SCHED_FLAG_UTIL_CLAMP_MIN |
++                       DUO_SCHED_FLAG_UTIL_CLAMP_MAX;
++    attr.sched_util_min = util_min;
++    attr.sched_util_max = util_max;
++    syscall(SYS_sched_setattr, 0, &attr, 0u);
++#else
++    (void)util_min;
++    (void)util_max;
++#endif
++}
++
++static void SetCurrentThreadCpuRange(int first_cpu, int last_cpu) {
++    cpu_set_t set;
++    CPU_ZERO(&set);
++    for (int c = first_cpu; c <= last_cpu; ++c) {
++        if (c >= 0 && c < CPU_SETSIZE) {
++            CPU_SET(c, &set);
++        }
++    }
++    sched_setaffinity(0, sizeof(set), &set);
++}
++
++static bool ContainsCI(const char* hay, const char* needle) {
++    if (!hay || !needle) return false;
++    const std::size_t nlen = std::strlen(needle);
++    for (const char* p = hay; *p; ++p) {
++        std::size_t i = 0;
++        while (i < nlen && p[i]) {
++            char a = p[i];
++            char b = needle[i];
++            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
++            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
++            if (a != b) break;
++            ++i;
++        }
++        if (i == nlen) return true;
++    }
++    return false;
++}
++
++} // namespace
++
++bool IsDuoThreadPinEnabled() {
++    const char* env = std::getenv("DUO_AZAHAR_THREAD_PIN");
++    return (env != nullptr && env[0] != '0');
++}
++
++void PinCurrentThreadToLittle() {
++    if (!IsDuoThreadPinEnabled()) return;
++    SetCurrentThreadCpuRange(0, 3);
++    SetCurrentThreadUclamp(0, 1024);
++}
++
++void PinCurrentThreadToVulkanBig() {
++    if (!IsDuoThreadPinEnabled()) return;
++    SetCurrentThreadCpuRange(6, 7);
++    SetCurrentThreadUclamp(640, 1024);
++}
++
++void ApplyDuoThreadAffinity(const char* role_name) {
++    if (!IsDuoThreadPinEnabled() || !role_name) {
++        return;
++    }
++    // 1. Emulated 3DS Core0 (main game loop / ARM11 JIT): strictly BIG Cortex-A73 Core 4
++    if (ContainsCI(role_name, "CPUCore0") || ContainsCI(role_name, "EmuThread")) {
++        SetCurrentThreadCpuRange(4, 4);
++        SetCurrentThreadUclamp(640, 1024);
++        return;
++    }
++    // 2. Emulated 3DS Core1 / DSP / Teakra / Shader JIT workers: strictly BIG Cortex-A73 Core 5
++    if (ContainsCI(role_name, "CPUCore1") || ContainsCI(role_name, "DSP") ||
++        ContainsCI(role_name, "Teakra") || ContainsCI(role_name, "Shader workers")) {
++        SetCurrentThreadCpuRange(5, 5);
++        SetCurrentThreadUclamp(512, 1024);
++        return;
++    }
++    // 3. PICA200 / Vulkan render, submit, present, pipeline workers: strictly BIG Cortex-A73 Cores 6-7
++    if (ContainsCI(role_name, "Vulkan") || ContainsCI(role_name, "PICA") ||
++        ContainsCI(role_name, "VideoCore") || ContainsCI(role_name, "Present") ||
++        ContainsCI(role_name, "Pipeline worker")) {
++        SetCurrentThreadCpuRange(6, 7);
++        SetCurrentThreadUclamp(640, 1024);
++        return;
++    }
++    // 4. UI, Audio output, Disk Shader Cache, FS I/O, Logging, PlayTime, Custom textures: LITTLE A53 0-3
++    SetCurrentThreadCpuRange(0, 3);
++    SetCurrentThreadUclamp(0, 1024);
++}
++#else
++bool IsDuoThreadPinEnabled() { return false; }
++void PinCurrentThreadToLittle() {}
++void PinCurrentThreadToVulkanBig() {}
++void ApplyDuoThreadAffinity(const char*) {}
++#endif
++
+ } // namespace Common
+diff --git a/src/common/thread.h b/src/common/thread.h
+index 44d3703..35df51f 100644
+--- a/src/common/thread.h
++++ b/src/common/thread.h
+@@ -112,4 +112,10 @@ void SetCurrentThreadPriority(ThreadPriority new_priority);
+ 
+ void SetCurrentThreadName(const char* name);
+ 
++/// DuoLinux Arch 3: Strict SM6125 Big/LITTLE thread isolation helpers
++void ApplyDuoThreadAffinity(const char* role_name);
++void PinCurrentThreadToLittle();
++void PinCurrentThreadToVulkanBig();
++bool IsDuoThreadPinEnabled();
++
+ } // namespace Common
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index aea1cf5..8f40094 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "common/assert.h"
+ #include "common/settings.h"
++#include "common/thread.h"
+ #include "core/frontend/emu_window.h"
+ #include "video_core/custom_textures/custom_format.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+@@ -633,12 +634,22 @@ bool Instance::CreateDevice() {
+     // LibRetro builds: device already created by frontend, just return after feature detection
+     return true;
+ #else
++    const bool pin_vk = Common::IsDuoThreadPinEnabled();
++    if (pin_vk) {
++        Common::PinCurrentThreadToVulkanBig();
++    }
+     try {
+         device = physical_device.createDeviceUnique(device_chain.get());
+     } catch (vk::ExtensionNotPresentError& err) {
++        if (pin_vk) {
++            Common::PinCurrentThreadToLittle();
++        }
+         LOG_CRITICAL(Render_Vulkan, "Some required extensions are not available {}", err.what());
+         return false;
+     }
++    if (pin_vk) {
++        Common::PinCurrentThreadToLittle();
++    }
+ 
+     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
+ 

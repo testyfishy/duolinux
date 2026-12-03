@@ -1,0 +1,769 @@
+diff --git a/src/citra_qt/citra_qt.cpp b/src/citra_qt/citra_qt.cpp
+index f75e16f..fcff983 100644
+--- a/src/citra_qt/citra_qt.cpp
++++ b/src/citra_qt/citra_qt.cpp
+@@ -1365,6 +1365,21 @@ bool GMainWindow::LoadROM(const QString& filename) {
+         ShutdownGame();
+     }
+ 
++    // DuoLinux Wayland fix: when SeparateWindows is active, set the Secondary Window title
++    // and show secondary_window BEFORE InitRenderTarget() / Vulkan surface creation so:
++    //  1) KWin [azahar-bottom] matches "Secondary Window" immediately and routes it to DP-1,
++    //  2) Qt6 Wayland maps the final wl_surface before Vulkan attaches wp_linux_drm_syncobj_surface_v1.
++    if (Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows) {
++        if (!secondary_window->windowTitle().contains(QStringLiteral("Secondary Window"))) {
++            secondary_window->setWindowTitle(QStringLiteral("Azahar | Secondary Window"));
++        }
++        if (!secondary_window->isVisible()) {
++            secondary_window->restoreGeometry(UISettings::values.secondarywindow_geometry);
++            secondary_window->show();
++            QCoreApplication::processEvents();
++        }
++    }
++
+     if (!render_window->InitRenderTarget() || !secondary_window->InitRenderTarget()) {
+         LOG_CRITICAL(Frontend, "Failed to initialize render targets!");
+         return false;
+@@ -2786,8 +2801,10 @@ void GMainWindow::UpdateSecondaryWindowVisibility() {
+         return;
+     }
+     if (Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows) {
+-        secondary_window->restoreGeometry(UISettings::values.secondarywindow_geometry);
+-        secondary_window->show();
++        if (!secondary_window->isVisible()) {
++            secondary_window->restoreGeometry(UISettings::values.secondarywindow_geometry);
++            secondary_window->show();
++        }
+     } else {
+         UISettings::values.secondarywindow_geometry = secondary_window->saveGeometry();
+         secondary_window->hide();
+diff --git a/src/video_core/CMakeLists.txt b/src/video_core/CMakeLists.txt
+index 528072c..42745f0 100644
+--- a/src/video_core/CMakeLists.txt
++++ b/src/video_core/CMakeLists.txt
+@@ -215,6 +215,9 @@ target_include_directories(video_core PRIVATE ${HOST_SHADERS_INCLUDE})
+ create_target_directory_groups(video_core)
+ 
+ target_link_libraries(video_core PUBLIC citra_common citra_core)
++if (UNIX AND NOT APPLE AND NOT ANDROID)
++    target_link_libraries(video_core PRIVATE wayland-client)
++endif()
+ target_link_libraries(video_core PRIVATE Boost::serialization dds-ktx json-headers nihstro-headers tsl::robin_map)
+ 
+ if ("x86_64" IN_LIST ARCHITECTURE)
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+index 5221fdf..d46a0c9 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -2,6 +2,12 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#if defined(__ARM_FEATURE_CRC32)
++#include <arm_acle.h>
++#endif
+ #include "common/assert.h"
+ #include "common/logging/log.h"
+ #include "common/memory_detect.h"
+@@ -56,6 +62,68 @@ constexpr std::array<f32, 4 * 4> MakeOrthographicMatrix(u32 width, u32 height) {
+     // clang-format on
+ }
+ 
++constexpr std::array<f32, 4 * 4> MakePreRotatedOrthographicMatrix(u32 width, u32 height,
++                                                                  int wl_transform) {
++    // Rotate NDC (x_ndc, y_ndc) in Vulkan Y-down clip space to match Wayland output transform
++    // transform == 1 (90 CCW buffer -> 90 CW output): (x', y') = (-y_ndc, x_ndc)
++    // transform == 3 (270 CCW buffer -> 270 CW output): (x', y') = (y_ndc, -x_ndc)
++    if (wl_transform == 1) {
++        return { 0.f,         -2.f / height, 0.f,  1.f,
++                 2.f / width,  0.f,          0.f, -1.f,
++                 0.f,          0.f,          1.f,  0.f,
++                 0.f,          0.f,          0.f,  1.f};
++    }
++    return { 0.f,          2.f / height, 0.f, -1.f,
++            -2.f / width,  0.f,          0.f,  1.f,
++             0.f,          0.f,          1.f,  0.f,
++             0.f,          0.f,          0.f,  1.f};
++}
++
++static u64 DuoFastCrc64(const u8* data, std::size_t len, u64 seed) noexcept {
++    u32 crc_lo = static_cast<u32>(seed);
++    u32 crc_hi = static_cast<u32>(seed >> 32);
++#if defined(__ARM_FEATURE_CRC32)
++    while (len >= 16) {
++        u64 w0, w1;
++        std::memcpy(&w0, data, 8);
++        std::memcpy(&w1, data + 8, 8);
++        crc_lo = __crc32cd(crc_lo, w0);
++        crc_hi = __crc32cd(crc_hi, w1);
++        data += 16;
++        len -= 16;
++    }
++    while (len >= 8) {
++        u64 w0;
++        std::memcpy(&w0, data, 8);
++        crc_lo = __crc32cd(crc_lo, w0);
++        data += 8;
++        len -= 8;
++    }
++    while (len > 0) {
++        crc_hi = __crc32cb(crc_hi, *data++);
++        --len;
++    }
++#else
++    u64 h = seed ^ 0xcbf29ce484222325ULL;
++    while (len >= 8) {
++        u64 w;
++        std::memcpy(&w, data, 8);
++        h ^= w;
++        h *= 0x100000001b3ULL;
++        data += 8;
++        len -= 8;
++    }
++    while (len > 0) {
++        h ^= *data++;
++        h *= 0x100000001b3ULL;
++        --len;
++    }
++    crc_lo = static_cast<u32>(h);
++    crc_hi = static_cast<u32>(h >> 32);
++#endif
++    return (static_cast<u64>(crc_hi) << 32) | crc_lo;
++}
++
+ constexpr static std::array<vk::DescriptorSetLayoutBinding, 1> PRESENT_BINDINGS = {{
+     {0, vk::DescriptorType::eCombinedImageSampler, 3, vk::ShaderStageFlagBits::eFragment},
+ }};
+@@ -129,16 +197,42 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
+     CompileShaders();
+     BuildLayouts();
+     BuildPipelines();
+-    if (secondary_window) {
++    const char* dirty_env = std::getenv("DUO_AZAHAR_DIRTY_DP1");
++    duo_dirty_dp1_enabled = (dirty_env != nullptr && dirty_env[0] != '0');
++    if (const char* ft_path = std::getenv("DUO_AZAHAR_FRAMETIMES_FILE"); ft_path && ft_path[0]) {
++        duo_ft_file = std::fopen(ft_path, "w");
++    }
++    duo_last_stats_flush_tp = std::chrono::steady_clock::now();
++    LOG_INFO(Render_Vulkan, "[DuoAzahar] Dirty-DP1 gating={}", duo_dirty_dp1_enabled ? "ON" : "OFF");
++
++    // Only initialize secondary PresentWindow up-front when SeparateWindows is active
++    // (avoids creating a Vulkan Wayland surface on a hidden Qt window).
++    if (secondary_window &&
++        Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows) {
+         secondary_present_window_ptr = std::make_unique<PresentWindow>(
+             *secondary_window, instance, scheduler, IsLowRefreshRate());
+     }
+ }
+ 
+ RendererVulkan::~RendererVulkan() {
++    FlushDuoStatsFile(true);
++    if (duo_ft_file) {
++        std::fflush(duo_ft_file);
++        std::fclose(duo_ft_file);
++        duo_ft_file = nullptr;
++    }
++    const u64 dp1_total = duo_dp1_presented + duo_dp1_skipped;
++    const double skip_pct = dp1_total > 0 ? (100.0 * static_cast<double>(duo_dp1_skipped) / static_cast<double>(dp1_total)) : 0.0;
++    LOG_INFO(Render_Vulkan,
++             "[DuoAzahar] Summary: dsi1_presented={} dp1_presented={} dp1_skipped={} dp1_skip_pct={:.2f}%",
++             duo_dsi1_presented, duo_dp1_presented, duo_dp1_skipped, skip_pct);
++
+     vk::Device device = instance.GetDevice();
+     scheduler.Finish();
+     main_present_window.WaitPresent();
++    if (secondary_present_window_ptr) {
++        secondary_present_window_ptr->WaitPresent();
++    }
+     device.waitIdle();
+ 
+     device.destroyShaderModule(present_vertex_shader);
+@@ -200,15 +294,15 @@ void RendererVulkan::PrepareDraw(Frame* frame, const Layout::FramebufferLayout&
+         const vk::Viewport viewport = {
+             .x = 0.0f,
+             .y = 0.0f,
+-            .width = static_cast<float>(layout.width),
+-            .height = static_cast<float>(layout.height),
++            .width = static_cast<float>(frame->width),
++            .height = static_cast<float>(frame->height),
+             .minDepth = 0.0f,
+             .maxDepth = 1.0f,
+         };
+ 
+         const vk::Rect2D scissor = {
+             .offset = {0, 0},
+-            .extent = {layout.width, layout.height},
++            .extent = {frame->width, frame->height},
+         };
+ 
+         cmdbuf.setViewport(0, viewport);
+@@ -240,10 +334,13 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
+         Core::PerfStats::game_frames_updated) {
+         Frame* frame = window.GetRenderFrame();
+ 
+-        if (layout.width != frame->width || layout.height != frame->height) {
++        const bool pre_rot = (!isSecondaryWindow && window.GetDuoPreRotateTransform() != 0);
++        const u32 target_w = pre_rot ? layout.height : layout.width;
++        const u32 target_h = pre_rot ? layout.width : layout.height;
++        if (target_w != frame->width || target_h != frame->height) {
+             window.WaitPresent();
+             scheduler.Finish();
+-            window.RecreateFrame(frame, layout.width, layout.height);
++            window.RecreateFrame(frame, target_w, target_h);
+         }
+ 
+         clear_color.float32[0] = Settings::values.bg_red.GetValue();
+@@ -1026,7 +1123,10 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout&
+ 
+     const auto& top_screen = layout.top_screen;
+     const auto& bottom_screen = layout.bottom_screen;
+-    draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
++    const int pre_rot_tr = !isSecondaryWindow ? main_present_window.GetDuoPreRotateTransform() : 0;
++    draw_info.modelview = (pre_rot_tr != 0)
++                              ? MakePreRotatedOrthographicMatrix(layout.width, layout.height, pre_rot_tr)
++                              : MakeOrthographicMatrix(layout.width, layout.height);
+ 
+     draw_info.layer = 0;
+ 
+@@ -1123,6 +1223,100 @@ void RendererVulkan::DrawCursor(const Layout::FramebufferLayout& layout) {
+     });
+ }
+ 
++bool RendererVulkan::ShouldPresentSecondaryWindow(
++    const Layout::FramebufferLayout& secondary_layout) {
++    if (!duo_dirty_dp1_enabled) {
++        return true;
++    }
++
++    const auto& fb = pica.regs.framebuffer_config[1];
++    const auto& color_fill = pica.regs_lcd.color_fill_bottom;
++    const PAddr fb_addr = fb.active_fb == 0 ? fb.address_left1 : fb.address_left2;
++    const u32 fb_size = fb.stride * fb.height;
++    rasterizer.SetTrackedBottomFramebuffer(fb_addr, fb_size);
++
++    const u64 gpu_gen = rasterizer.GetBottomGpuDirtyGen();
++
++    // Build deterministic fingerprint covering metadata + cursor + actual bottom framebuffer pixels
++    struct MetaBlock {
++        u32 fb_addr;
++        u32 width;
++        u32 height;
++        u32 stride;
++        u32 fmt;
++        u32 color_fill_en;
++        u32 color_fill_rgb;
++        u32 lay_w;
++        u32 lay_h;
++        u32 swap_scr;
++        u32 cursor_vis;
++        s32 cursor_x;
++        s32 cursor_y;
++    } meta{};
++    meta.fb_addr = fb_addr;
++    meta.width = fb.width.Value();
++    meta.height = fb.height.Value();
++    meta.stride = fb.stride;
++    meta.fmt = static_cast<u32>(fb.color_format.Value());
++    meta.color_fill_en = color_fill.is_enabled ? 1u : 0u;
++    meta.color_fill_rgb = color_fill.raw;
++    meta.lay_w = secondary_layout.width;
++    meta.lay_h = secondary_layout.height;
++    meta.swap_scr = Settings::values.swap_screen.GetValue() ? 1u : 0u;
++    const auto cursor = secondary_window ? secondary_window->GetCursorInfo() : render_window.GetCursorInfo();
++    meta.cursor_vis = cursor.visible ? 1u : 0u;
++    meta.cursor_x = static_cast<s32>(cursor.projected_x);
++    meta.cursor_y = static_cast<s32>(cursor.projected_y);
++
++    u64 hash = DuoFastCrc64(reinterpret_cast<const u8*>(&meta), sizeof(meta), 0x9e3779b97f4a7c15ULL);
++    if (!color_fill.is_enabled && fb_addr != 0 && fb_size > 0 && fb_size <= 4u * 1024u * 1024u) {
++        if (const u8* ptr = memory.GetPhysicalPointer(fb_addr); ptr != nullptr) {
++            hash = DuoFastCrc64(ptr, fb_size, hash);
++        }
++    }
++
++    const bool force_initial = (duo_dp1_presented < 4);
++    const bool size_changed =
++        (secondary_layout.width != duo_last_dp1_width || secondary_layout.height != duo_last_dp1_height);
++    const bool gpu_dirty = (gpu_gen != duo_last_dp1_gpu_gen);
++    const bool pixel_dirty = (hash != duo_last_dp1_hash);
++
++    if (force_initial || size_changed || gpu_dirty || pixel_dirty) {
++        duo_last_dp1_hash = hash;
++        duo_last_dp1_gpu_gen = gpu_gen;
++        duo_last_dp1_width = secondary_layout.width;
++        duo_last_dp1_height = secondary_layout.height;
++        return true;
++    }
++
++    return false;
++}
++
++void RendererVulkan::FlushDuoStatsFile(bool force) {
++    const char* stats_path = std::getenv("DUO_AZAHAR_STATS_FILE");
++    if (!stats_path || !stats_path[0]) {
++        return;
++    }
++    const auto now = std::chrono::steady_clock::now();
++    if (!force && (now - duo_last_stats_flush_tp) < std::chrono::seconds(2)) {
++        return;
++    }
++    duo_last_stats_flush_tp = now;
++    if (std::FILE* f = std::fopen(stats_path, "w")) {
++        const u64 dp1_total = duo_dp1_presented + duo_dp1_skipped;
++        const double skip_pct =
++            dp1_total > 0 ? (100.0 * static_cast<double>(duo_dp1_skipped) / static_cast<double>(dp1_total))
++                          : 0.0;
++        std::fprintf(f, "dirty_dp1_enabled=%d\n", duo_dirty_dp1_enabled ? 1 : 0);
++        std::fprintf(f, "dsi1_presented=%llu\n", static_cast<unsigned long long>(duo_dsi1_presented));
++        std::fprintf(f, "dp1_presented=%llu\n", static_cast<unsigned long long>(duo_dp1_presented));
++        std::fprintf(f, "dp1_skipped=%llu\n", static_cast<unsigned long long>(duo_dp1_skipped));
++        std::fprintf(f, "dp1_skip_pct=%.2f\n", skip_pct);
++        std::fprintf(f, "prerotate_transform=%d\n", main_present_window.GetDuoPreRotateTransform());
++        std::fclose(f);
++    }
++}
++
+ void RendererVulkan::SwapBuffers() {
+     system.perf_stats->StartSwap();
+     screenRendered = false;
+@@ -1148,6 +1342,17 @@ void RendererVulkan::SwapBuffers() {
+     RenderScreenshot();
+     isSecondaryWindow = false;
+     RenderToWindow(main_present_window, layout, false);
++    ++duo_dsi1_presented;
++    {
++        const auto now_tp = std::chrono::steady_clock::now();
++        if (duo_has_last_dsi1_tp && duo_ft_file) {
++            const double dt_ms =
++                std::chrono::duration<double, std::milli>(now_tp - duo_last_dsi1_tp).count();
++            std::fprintf(duo_ft_file, "%.3f\n", dt_ms);
++        }
++        duo_last_dsi1_tp = now_tp;
++        duo_has_last_dsi1_tp = true;
++    }
+ #ifndef ANDROID
+     if (Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows) {
+         ASSERT(secondary_window);
+@@ -1157,10 +1362,20 @@ void RendererVulkan::SwapBuffers() {
+                 *secondary_window, instance, scheduler, IsLowRefreshRate());
+         }
+         isSecondaryWindow = true;
+-        RenderToWindow(*secondary_present_window_ptr, secondary_layout, false);
++        if (ShouldPresentSecondaryWindow(secondary_layout)) {
++            RenderToWindow(*secondary_present_window_ptr, secondary_layout, false);
++            ++duo_dp1_presented;
++        } else {
++            // Bottom screen pixels are unchanged: skip entire DP-1 Vulkan draw/submit/present!
++            ++duo_dp1_skipped;
++            if (Settings::values.use_skip_duplicate_frames.GetValue()) {
++                Core::PerfStats::game_frames_updated = false;
++            }
++        }
+         secondary_window->PollEvents();
+     }
+ #endif
++    FlushDuoStatsFile(false);
+ 
+ #ifdef ANDROID
+     if (secondary_window) {
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/renderer_vulkan/renderer_vulkan.h
+index 2f1c261..abc8314 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.h
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.h
+@@ -4,6 +4,9 @@
+ 
+ #pragma once
+ 
++#include <chrono>
++#include <cstdio>
++
+ #include "common/common_types.h"
+ #include "common/math_util.h"
+ #include "video_core/renderer_base.h"
+@@ -153,6 +156,23 @@ private:
+     bool isSecondaryWindow;
+     bool secondaryWindowEnabled;
+     bool screenRendered;
++
++    // DuoLinux Arch 1: Adaptive Dirty-Frame DP-1 Bottom-Screen Gating & Telemetry
++    bool duo_dirty_dp1_enabled{false};
++    u64 duo_last_dp1_hash{0};
++    u64 duo_last_dp1_gpu_gen{0};
++    u32 duo_last_dp1_width{0};
++    u32 duo_last_dp1_height{0};
++    u64 duo_dp1_presented{0};
++    u64 duo_dp1_skipped{0};
++    u64 duo_dsi1_presented{0};
++    std::chrono::steady_clock::time_point duo_last_dsi1_tp{};
++    std::chrono::steady_clock::time_point duo_last_stats_flush_tp{};
++    bool duo_has_last_dsi1_tp{false};
++    std::FILE* duo_ft_file{nullptr};
++
++    [[nodiscard]] bool ShouldPresentSecondaryWindow(const Layout::FramebufferLayout& secondary_layout);
++    void FlushDuoStatsFile(bool force);
+ };
+ 
+ } // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
+index 91ceba7..c2f6bb9 100644
+--- a/src/video_core/renderer_vulkan/vk_present_window.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+@@ -14,6 +14,12 @@
+ #include "vk_platform.h"
+ 
+ #include <vk_mem_alloc.h>
++#include <cstdlib>
++#include <cstring>
++#if defined(__linux__) && !defined(ANDROID)
++#include <dlfcn.h>
++#include <wayland-client.h>
++#endif
+ 
+ MICROPROFILE_DEFINE(Vulkan_WaitPresent, "Vulkan", "Wait For Present", MP_RGB(128, 128, 128));
+ 
+@@ -21,6 +27,190 @@ namespace Vulkan {
+ 
+ namespace {
+ 
++#if defined(__linux__) && !defined(ANDROID)
++static void* g_duo_dbus_lib = nullptr;
++static void* g_duo_dbus_conn = nullptr;
++
++static void DuoNightLightInhibit(bool enable) {
++    using fn_err_init = void (*)(void*);
++    using fn_err_free = void (*)(void*);
++    using fn_bus_get_priv = void* (*)(int, void*);
++    using fn_msg_new = void* (*)(const char*, const char*, const char*, const char*);
++    using fn_send_block = void* (*)(void*, void*, int, void*);
++    using fn_msg_unref = void (*)(void*);
++    using fn_conn_close = void (*)(void*);
++    using fn_conn_unref = void (*)(void*);
++
++    const char* env_nl = std::getenv("DUO_AZAHAR_NIGHTLIGHT_INHIBIT");
++    if (!enable) {
++        if (g_duo_dbus_conn && g_duo_dbus_lib) {
++            auto p_close = reinterpret_cast<fn_conn_close>(dlsym(g_duo_dbus_lib, "dbus_connection_close"));
++            auto p_unref = reinterpret_cast<fn_conn_unref>(dlsym(g_duo_dbus_lib, "dbus_connection_unref"));
++            if (p_close) p_close(g_duo_dbus_conn);
++            if (p_unref) p_unref(g_duo_dbus_conn);
++        }
++        g_duo_dbus_conn = nullptr;
++        return;
++    }
++    if (env_nl && env_nl[0] == '0') return;
++    if (g_duo_dbus_conn) return;
++    if (!g_duo_dbus_lib) g_duo_dbus_lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
++    if (!g_duo_dbus_lib) return;
++
++    auto p_einit = reinterpret_cast<fn_err_init>(dlsym(g_duo_dbus_lib, "dbus_error_init"));
++    auto p_efree = reinterpret_cast<fn_err_free>(dlsym(g_duo_dbus_lib, "dbus_error_free"));
++    auto p_get = reinterpret_cast<fn_bus_get_priv>(dlsym(g_duo_dbus_lib, "dbus_bus_get_private"));
++    auto p_mnew = reinterpret_cast<fn_msg_new>(dlsym(g_duo_dbus_lib, "dbus_message_new_method_call"));
++    auto p_send = reinterpret_cast<fn_send_block>(dlsym(g_duo_dbus_lib, "dbus_connection_send_with_reply_and_block"));
++    auto p_munrf = reinterpret_cast<fn_msg_unref>(dlsym(g_duo_dbus_lib, "dbus_message_unref"));
++    if (!p_einit || !p_efree || !p_get || !p_mnew || !p_send || !p_munrf) return;
++
++    char err_buf[128]{};
++    p_einit(err_buf);
++    void* conn = p_get(0, err_buf);
++    if (!conn) {
++        p_efree(err_buf);
++        return;
++    }
++    void* msg = p_mnew("org.kde.KWin", "/org/kde/KWin/NightLight", "org.kde.KWin.NightLight", "inhibit");
++    if (msg) {
++        void* rep = p_send(conn, msg, 1000, err_buf);
++        p_munrf(msg);
++        if (rep) p_munrf(rep);
++    }
++    p_efree(err_buf);
++    g_duo_dbus_conn = conn;
++}
++
++struct DuoOutputEntry {
++    struct wl_output* out = nullptr;
++    int transform = WL_OUTPUT_TRANSFORM_NORMAL;
++    int pixels = 0;
++};
++
++struct DuoWaylandProbe {
++    std::vector<DuoOutputEntry*> outputs;
++};
++
++static void duo_out_geom(void* data, struct wl_output*, int32_t, int32_t, int32_t, int32_t,
++                         int32_t, const char*, const char*, int32_t transform) {
++    static_cast<DuoOutputEntry*>(data)->transform = transform;
++}
++static void duo_out_mode(void* data, struct wl_output*, uint32_t flags, int32_t w, int32_t h, int32_t) {
++    auto* e = static_cast<DuoOutputEntry*>(data);
++    if ((flags & WL_OUTPUT_MODE_CURRENT) && w * h > e->pixels) {
++        e->pixels = w * h;
++    }
++}
++static void duo_out_done(void*, struct wl_output*) {}
++static void duo_out_scale(void*, struct wl_output*, int32_t) {}
++static const struct wl_output_listener duo_out_listener = {
++    duo_out_geom, duo_out_mode, duo_out_done, duo_out_scale
++};
++
++static void duo_reg_global(void* data, struct wl_registry* reg, uint32_t name, const char* iface, uint32_t ver) {
++    auto* p = static_cast<DuoWaylandProbe*>(data);
++    if (std::strcmp(iface, wl_output_interface.name) == 0) {
++        auto* out = static_cast<struct wl_output*>(
++            wl_registry_bind(reg, name, &wl_output_interface, ver < 2 ? ver : 2));
++        if (out) {
++            auto* entry = new DuoOutputEntry{};
++            entry->out = out;
++            p->outputs.push_back(entry);
++            wl_output_add_listener(out, &duo_out_listener, entry);
++        }
++    }
++}
++static void duo_reg_remove(void*, struct wl_registry*, uint32_t) {}
++static const struct wl_registry_listener duo_reg_listener = {duo_reg_global, duo_reg_remove};
++
++static int DuoProbePrimaryOutputTransform() {
++    struct wl_display* probe_dpy = wl_display_connect(nullptr);
++    if (!probe_dpy) return WL_OUTPUT_TRANSFORM_NORMAL;
++    DuoWaylandProbe probe{};
++    int best_transform = WL_OUTPUT_TRANSFORM_NORMAL;
++    int best_pixels = 0;
++    struct wl_registry* reg = wl_display_get_registry(probe_dpy);
++    if (reg) {
++        wl_registry_add_listener(reg, &duo_reg_listener, &probe);
++        wl_display_roundtrip(probe_dpy);
++        wl_display_roundtrip(probe_dpy);
++        for (auto* entry : probe.outputs) {
++            if (entry->pixels > best_pixels) {
++                best_pixels = entry->pixels;
++                best_transform = entry->transform;
++            }
++            wl_output_destroy(entry->out);
++            delete entry;
++        }
++        wl_registry_destroy(reg);
++    }
++    wl_display_disconnect(probe_dpy);
++    return best_transform;
++}
++
++static int DuoConfigureWaylandPreRotate(const Frontend::EmuWindow& emu_window) {
++    const char* env = std::getenv("DUO_AZAHAR_PREROTATE");
++    if (!env || env[0] == '0') return 0;
++    const auto winfo = emu_window.GetWindowInfo();
++    if (winfo.type != Frontend::WindowSystemType::Wayland || !winfo.render_surface) return 0;
++    int chosen = WL_OUTPUT_TRANSFORM_NORMAL;
++    if (std::strcmp(env, "90") == 0) {
++        chosen = WL_OUTPUT_TRANSFORM_90;
++    } else if (std::strcmp(env, "270") == 0) {
++        chosen = WL_OUTPUT_TRANSFORM_270;
++    } else {
++        const int tr = DuoProbePrimaryOutputTransform();
++        if (tr == WL_OUTPUT_TRANSFORM_90 || tr == WL_OUTPUT_TRANSFORM_270) {
++            chosen = tr;
++        }
++    }
++    if (chosen != WL_OUTPUT_TRANSFORM_NORMAL) {
++        auto* surf = static_cast<struct wl_surface*>(winfo.render_surface);
++        wl_surface_set_buffer_transform(surf, chosen);
++        if (auto* dpy = static_cast<struct wl_display*>(winfo.display_connection)) {
++            struct wl_event_queue* queue = wl_display_create_queue(dpy);
++            if (queue) {
++                struct wl_display* dpy_wrap = static_cast<struct wl_display*>(wl_proxy_create_wrapper(dpy));
++                wl_proxy_set_queue(reinterpret_cast<struct wl_proxy*>(dpy_wrap), queue);
++                struct wl_compositor* comp = nullptr;
++                auto comp_glob = [](void* data, struct wl_registry* reg, uint32_t name,
++                                    const char* iface, uint32_t ver) {
++                    auto** c = static_cast<struct wl_compositor**>(data);
++                    if (std::strcmp(iface, wl_compositor_interface.name) == 0 && !*c) {
++                        *c = static_cast<struct wl_compositor*>(
++                            wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4));
++                    }
++                };
++                auto comp_rem = [](void*, struct wl_registry*, uint32_t) {};
++                static const struct wl_registry_listener comp_lst = {comp_glob, comp_rem};
++                struct wl_registry* reg = wl_display_get_registry(dpy_wrap);
++                if (reg) {
++                    wl_registry_add_listener(reg, &comp_lst, &comp);
++                    wl_display_roundtrip_queue(dpy, queue);
++                    if (comp) {
++                        struct wl_region* region = wl_compositor_create_region(comp);
++                        if (region) {
++                            wl_region_add(region, 0, 0, 2147483647, 2147483647);
++                            wl_surface_set_opaque_region(surf, region);
++                            wl_region_destroy(region);
++                        }
++                        wl_compositor_destroy(comp);
++                    }
++                    wl_registry_destroy(reg);
++                }
++                wl_proxy_wrapper_destroy(dpy_wrap);
++                wl_event_queue_destroy(queue);
++            }
++        }
++        DuoNightLightInhibit(true);
++        LOG_INFO(Render_Vulkan, "[DuoPreRotate] Enabled Wayland buffer_transform={} + opaque region on primary window", chosen);
++        return chosen;
++    }
++    return 0;
++}
++#endif
++
+ bool CanBlitToSwapchain(const vk::PhysicalDevice& physical_device, vk::Format format) {
+     const vk::FormatProperties props{physical_device.getFormatProperties(format)};
+     return static_cast<bool>(props.optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitDst);
+@@ -147,12 +337,28 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
+         }
+     }
+ 
++#if defined(__linux__) && !defined(ANDROID)
++    if (!emu_window.isSecondary()) {
++        if (emu_window.GetWindowInfo().type == Frontend::WindowSystemType::Wayland) {
++            DuoNightLightInhibit(true);
++            duo_nightlight_inhibited = true;
++        }
++        duo_prerotate_transform = DuoConfigureWaylandPreRotate(emu_window);
++    }
++#endif
++
+     if (use_present_thread) {
+         present_thread = std::jthread([this](std::stop_token token) { PresentThread(token); });
+     }
+ }
+ 
+ PresentWindow::~PresentWindow() {
++#if defined(__linux__) && !defined(ANDROID)
++    if (duo_nightlight_inhibited) {
++        DuoNightLightInhibit(false);
++        duo_nightlight_inhibited = false;
++    }
++#endif
+     scheduler.Finish();
+     const vk::Device device = instance.GetDevice();
+     // If the window is destroyed before the next_surface is
+diff --git a/src/video_core/renderer_vulkan/vk_present_window.h b/src/video_core/renderer_vulkan/vk_present_window.h
+index 3773d37..c02a77d 100644
+--- a/src/video_core/renderer_vulkan/vk_present_window.h
++++ b/src/video_core/renderer_vulkan/vk_present_window.h
+@@ -67,6 +67,10 @@ public:
+         return swapchain.GetSurfaceFormat().format;
+     }
+ 
++    [[nodiscard]] int GetDuoPreRotateTransform() const noexcept {
++        return duo_prerotate_transform;
++    }
++
+ private:
+     void PresentThread(std::stop_token token);
+ 
+@@ -100,6 +104,8 @@ private:
+     bool blit_supported;
+     bool use_present_thread{true};
+     void* last_render_surface{};
++    int duo_prerotate_transform{0};
++    bool duo_nightlight_inhibited{false};
+ };
+ 
+ } // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 96fe552..910426d 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -540,6 +540,14 @@ void RasterizerVulkan::DrawTriangles() {
+ 
+ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+     MICROPROFILE_SCOPE(Vulkan_Drawing);
++    {
++        const auto& fb = regs.framebuffer.framebuffer;
++        const PAddr color_addr = fb.GetColorBufferPhysicalAddress();
++        if (color_addr != 0) {
++            const u32 fb_size = fb.GetWidth() * fb.GetHeight() * 4u;
++            MarkBottomGpuDirty(color_addr, fb_size);
++        }
++    }
+     SyncDrawState();
+ 
+     const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
+@@ -787,14 +795,24 @@ void RasterizerVulkan::ClearAll(bool flush) {
+ }
+ 
+ bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
++    const u32 out_bpp = Pica::BytesPerPixel(config.output_format);
++    const u32 out_size = config.output_width * config.output_height * out_bpp;
++    MarkBottomGpuDirty(config.GetPhysicalOutputAddress(), out_size);
+     return res_cache.AccelerateDisplayTransfer(config);
+ }
+ 
+ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) {
++    const u32 out_size = config.texture_copy.size;
++    MarkBottomGpuDirty(config.GetPhysicalOutputAddress(), out_size ? out_size : 320u * 240u * 4u);
+     return res_cache.AccelerateTextureCopy(config);
+ }
+ 
+ bool RasterizerVulkan::AccelerateFill(const Pica::MemoryFillConfig& config) {
++    const PAddr start = config.GetStartAddress();
++    const PAddr end = config.GetEndAddress();
++    if (end > start) {
++        MarkBottomGpuDirty(start, end - start);
++    }
+     return res_cache.AccelerateFill(config);
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
+index 0fe71d8..7e649de 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.h
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
+@@ -4,6 +4,8 @@
+ 
+ #pragma once
+ 
++#include <atomic>
++
+ #include "video_core/rasterizer_accelerated.h"
+ #include "video_core/renderer_vulkan/vk_descriptor_update_queue.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+@@ -64,6 +66,31 @@ public:
+     /// Switches the disk resources to the specified title
+     void SwitchDiskResources(u64 title_id) override;
+ 
++    /// DuoLinux Arch 1: Track bottom LCD framebuffer range for GPU-write dirty detection
++    void SetTrackedBottomFramebuffer(PAddr addr, u32 size) noexcept {
++        tracked_bottom_addr.store(addr, std::memory_order_relaxed);
++        tracked_bottom_size.store(size, std::memory_order_relaxed);
++    }
++
++    [[nodiscard]] u64 GetBottomGpuDirtyGen() const noexcept {
++        return bottom_gpu_dirty_gen.load(std::memory_order_relaxed);
++    }
++
++    void MarkBottomGpuDirty(PAddr addr, u32 size) noexcept {
++        const PAddr b_addr = tracked_bottom_addr.load(std::memory_order_relaxed);
++        const u32 b_size = tracked_bottom_size.load(std::memory_order_relaxed);
++        if (b_addr == 0 || b_size == 0 || size == 0) {
++            return;
++        }
++        const u64 a0 = addr;
++        const u64 a1 = a0 + size;
++        const u64 b0 = b_addr;
++        const u64 b1 = b0 + b_size;
++        if (a0 < b1 && b0 < a1) {
++            bottom_gpu_dirty_gen.fetch_add(1, std::memory_order_relaxed);
++        }
++    }
++
+ private:
+     /// Syncs pipeline state from PICA registers
+     void SyncDrawState();
+@@ -141,6 +168,9 @@ private:
+     u32 uniform_size_aligned_vs;
+     u32 uniform_size_aligned_fs;
+     bool async_shaders{false};
++    std::atomic<PAddr> tracked_bottom_addr{0};
++    std::atomic<u32> tracked_bottom_size{0};
++    std::atomic<u64> bottom_gpu_dirty_gen{0};
+ };
+ 
+ } // namespace Vulkan

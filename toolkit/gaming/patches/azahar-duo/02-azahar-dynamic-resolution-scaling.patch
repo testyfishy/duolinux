@@ -1,0 +1,220 @@
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+index d46a0c9..08abc73 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -204,6 +204,7 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
+     }
+     duo_last_stats_flush_tp = std::chrono::steady_clock::now();
+     LOG_INFO(Render_Vulkan, "[DuoAzahar] Dirty-DP1 gating={}", duo_dirty_dp1_enabled ? "ON" : "OFF");
++    InitDuoDrs();
+ 
+     // Only initialize secondary PresentWindow up-front when SeparateWindows is active
+     // (avoids creating a Vulkan Wayland surface on a hidden Qt window).
+@@ -224,8 +225,11 @@ RendererVulkan::~RendererVulkan() {
+     const u64 dp1_total = duo_dp1_presented + duo_dp1_skipped;
+     const double skip_pct = dp1_total > 0 ? (100.0 * static_cast<double>(duo_dp1_skipped) / static_cast<double>(dp1_total)) : 0.0;
+     LOG_INFO(Render_Vulkan,
+-             "[DuoAzahar] Summary: dsi1_presented={} dp1_presented={} dp1_skipped={} dp1_skip_pct={:.2f}%",
+-             duo_dsi1_presented, duo_dp1_presented, duo_dp1_skipped, skip_pct);
++             "[DuoAzahar] Summary: dsi1_presented={} dp1_presented={} dp1_skipped={} dp1_skip_pct={:.2f}% "
++             "drs_enabled={} drs_scale={}x (bounds {}x-{}x) drs_down={} drs_up={}",
++             duo_dsi1_presented, duo_dp1_presented, duo_dp1_skipped, skip_pct,
++             duo_drs_enabled ? 1 : 0, duo_drs_active_scale, duo_drs_min_scale, duo_drs_max_scale,
++             duo_drs_steps_down, duo_drs_steps_up);
+ 
+     vk::Device device = instance.GetDevice();
+     scheduler.Finish();
+@@ -1313,10 +1317,128 @@ void RendererVulkan::FlushDuoStatsFile(bool force) {
+         std::fprintf(f, "dp1_skipped=%llu\n", static_cast<unsigned long long>(duo_dp1_skipped));
+         std::fprintf(f, "dp1_skip_pct=%.2f\n", skip_pct);
+         std::fprintf(f, "prerotate_transform=%d\n", main_present_window.GetDuoPreRotateTransform());
++        std::fprintf(f, "drs_enabled=%d\n", duo_drs_enabled ? 1 : 0);
++        std::fprintf(f, "drs_min=%u\n", static_cast<unsigned>(duo_drs_min_scale));
++        std::fprintf(f, "drs_max=%u\n", static_cast<unsigned>(duo_drs_max_scale));
++        std::fprintf(f, "drs_active_scale=%u\n", static_cast<unsigned>(duo_drs_active_scale));
++        std::fprintf(f, "drs_steps_down=%u\n", static_cast<unsigned>(duo_drs_steps_down));
++        std::fprintf(f, "drs_steps_up=%u\n", static_cast<unsigned>(duo_drs_steps_up));
++        std::fprintf(f, "drs_target_hz=%u\n", static_cast<unsigned>(duo_drs_target_hz));
++        std::fprintf(f, "drs_last_p95_ms=%.2f\n", duo_drs_last_p95_ms);
++        std::fprintf(f, "drs_last_work_p95_ms=%.2f\n", duo_drs_last_work_p95_ms);
+         std::fclose(f);
+     }
+ }
+ 
++void RendererVulkan::InitDuoDrs() {
++    const char* env = std::getenv("DUO_AZAHAR_DRS");
++    duo_drs_enabled = (env != nullptr && env[0] != '0');
++    const u16 configured = std::max<u16>(1, Settings::values.resolution_factor.GetValue());
++    duo_drs_min_scale = 1;
++    duo_drs_max_scale = configured;
++    if (const char* min_s = std::getenv("DUO_AZAHAR_DRS_MIN"); min_s && min_s[0]) {
++        const int v = std::atoi(min_s);
++        if (v >= 1 && v <= 4) duo_drs_min_scale = static_cast<u16>(v);
++    }
++    if (const char* max_s = std::getenv("DUO_AZAHAR_DRS_MAX"); max_s && max_s[0]) {
++        const int v = std::atoi(max_s);
++        if (v >= duo_drs_min_scale && v <= 4) duo_drs_max_scale = static_cast<u16>(v);
++    }
++    if (duo_drs_min_scale > duo_drs_max_scale) {
++        duo_drs_min_scale = duo_drs_max_scale;
++    }
++    duo_drs_active_scale = std::clamp(configured, duo_drs_min_scale, duo_drs_max_scale);
++    if (duo_drs_enabled) {
++        LOG_INFO(Render_Vulkan, "[DuoDRS] Enabled: active={}x bounds=[{}x..{}x] window={} frames",
++                 duo_drs_active_scale, duo_drs_min_scale, duo_drs_max_scale, DUO_DRS_WINDOW);
++    }
++}
++
++void RendererVulkan::TickDuoDrs(double wall_dt_ms, double work_dt_ms) {
++    if (!duo_drs_enabled || duo_drs_max_scale <= duo_drs_min_scale) {
++        return;
++    }
++    // Wait 120 frames after launch to avoid shader-compile warmup spikes
++    if (duo_drs_warmup_frames < 120) {
++        ++duo_drs_warmup_frames;
++        return;
++    }
++
++    duo_drs_wall_window[duo_drs_idx] = std::clamp(wall_dt_ms, 1.0, 250.0);
++    duo_drs_work_window[duo_drs_idx] = std::clamp(work_dt_ms, 0.2, 250.0);
++    ++duo_drs_idx;
++    if (duo_drs_idx < DUO_DRS_WINDOW) {
++        return;
++    }
++    duo_drs_idx = 0;
++
++    auto sorted_wall = duo_drs_wall_window;
++    auto sorted_work = duo_drs_work_window;
++    std::sort(sorted_wall.begin(), sorted_wall.end());
++    std::sort(sorted_work.begin(), sorted_work.end());
++
++    const double wall_p50 = sorted_wall[DUO_DRS_WINDOW / 2];
++    const double wall_p95 = sorted_wall[DUO_DRS_WINDOW - 2]; // ~95th percentile of 30 frames
++    const double work_p95 = sorted_work[DUO_DRS_WINDOW - 2];
++    duo_drs_last_p95_ms = wall_p95;
++    duo_drs_last_work_p95_ms = work_p95;
++
++    // Auto-detect true 30 Hz games vs lagging 60 Hz games using PerfStats emulation_speed
++    const auto perf = system.perf_stats->GetLastStats();
++    const bool is_30hz_game = (perf.emulation_speed >= 0.94 && wall_p50 >= 29.0);
++    duo_drs_target_hz = is_30hz_game ? 30u : 60u;
++
++    // 60 Hz panel (59.812 Hz = 16.72 ms VBlank):
++    //   - Work budget = 15.0 ms (30.0 ms for 30 Hz)
++    //   - Wall p95 over-budget threshold = 19.2 ms (misses VSync / <52 FPS; 35.5 ms for 30 Hz)
++    //   - Step-up hysteresis = sustained wall_p95 <= 18.0 ms AND work_p95 < 0.72 * work_budget for 4 windows
++    const double work_budget = is_30hz_game ? 30.0 : 15.0;
++    const double wall_over_thresh = is_30hz_game ? 35.5 : 19.2;
++    const double wall_ok_ceiling = is_30hz_game ? 34.5 : 18.2;
++    const double work_up_thresh = 0.72 * work_budget;
++
++    const u16 cur_scale = Settings::values.resolution_factor.GetValue();
++    if (cur_scale >= duo_drs_min_scale && cur_scale <= duo_drs_max_scale) {
++        duo_drs_active_scale = cur_scale;
++    }
++
++    const bool over_budget = (wall_p95 > wall_over_thresh);
++    const bool has_headroom = (wall_p95 <= wall_ok_ceiling && work_p95 < work_up_thresh);
++
++    if (over_budget) {
++        ++duo_drs_over_budget_windows;
++        duo_drs_headroom_windows = 0;
++        if (duo_drs_over_budget_windows >= 2 && duo_drs_active_scale > duo_drs_min_scale) {
++            const u16 next_scale = static_cast<u16>(duo_drs_active_scale - 1);
++            Settings::values.resolution_factor.SetValue(next_scale);
++            ++duo_drs_steps_down;
++            LOG_INFO(Render_Vulkan,
++                     "[DuoDRS] STEP DOWN {}x -> {}x (wall_p95={:.2f}ms > {:.1f}ms, work_p95={:.2f}ms, target={}Hz)",
++                     duo_drs_active_scale, next_scale, wall_p95, wall_over_thresh, work_p95, duo_drs_target_hz);
++            duo_drs_active_scale = next_scale;
++            duo_drs_over_budget_windows = 0;
++            FlushDuoStatsFile(true);
++        }
++    } else if (has_headroom) {
++        duo_drs_over_budget_windows = 0;
++        ++duo_drs_headroom_windows;
++        if (duo_drs_headroom_windows >= 4 && duo_drs_active_scale < duo_drs_max_scale) {
++            const u16 next_scale = static_cast<u16>(duo_drs_active_scale + 1);
++            Settings::values.resolution_factor.SetValue(next_scale);
++            ++duo_drs_steps_up;
++            LOG_INFO(Render_Vulkan,
++                     "[DuoDRS] STEP UP {}x -> {}x (wall_p95={:.2f}ms, work_p95={:.2f}ms < {:.2f}ms, target={}Hz)",
++                     duo_drs_active_scale, next_scale, wall_p95, work_p95, work_up_thresh, duo_drs_target_hz);
++            duo_drs_active_scale = next_scale;
++            duo_drs_headroom_windows = 0;
++            FlushDuoStatsFile(true);
++        }
++    } else {
++        duo_drs_over_budget_windows = 0;
++        duo_drs_headroom_windows = 0;
++    }
++}
++
+ void RendererVulkan::SwapBuffers() {
+     system.perf_stats->StartSwap();
+     screenRendered = false;
+@@ -1345,10 +1467,19 @@ void RendererVulkan::SwapBuffers() {
+     ++duo_dsi1_presented;
+     {
+         const auto now_tp = std::chrono::steady_clock::now();
+-        if (duo_has_last_dsi1_tp && duo_ft_file) {
++        if (duo_has_last_dsi1_tp) {
+             const double dt_ms =
+                 std::chrono::duration<double, std::milli>(now_tp - duo_last_dsi1_tp).count();
+-            std::fprintf(duo_ft_file, "%.3f\n", dt_ms);
++            if (duo_ft_file) {
++                std::fprintf(duo_ft_file, "%.3f\n", dt_ms);
++            }
++            const auto perf_now = system.perf_stats->GetLastStats();
++            double work_ms = (perf_now.time_gpu + perf_now.time_hle_svc + perf_now.time_hle_ipc +
++                              perf_now.time_remaining) * 1000.0;
++            if (work_ms <= 0.01 && duo_drs_has_frame_start) {
++                work_ms = std::chrono::duration<double, std::milli>(now_tp - duo_drs_frame_start_tp).count();
++            }
++            TickDuoDrs(dt_ms, work_ms);
+         }
+         duo_last_dsi1_tp = now_tp;
+         duo_has_last_dsi1_tp = true;
+@@ -1396,6 +1527,8 @@ void RendererVulkan::SwapBuffers() {
+     system.perf_stats->EndSwap();
+     rasterizer.TickFrame();
+     EndFrame();
++    duo_drs_frame_start_tp = std::chrono::steady_clock::now();
++    duo_drs_has_frame_start = true;
+ }
+ 
+ void RendererVulkan::RenderScreenshot() {
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/renderer_vulkan/renderer_vulkan.h
+index abc8314..2c82ab9 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.h
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.h
+@@ -173,6 +173,29 @@ private:
+ 
+     [[nodiscard]] bool ShouldPresentSecondaryWindow(const Layout::FramebufferLayout& secondary_layout);
+     void FlushDuoStatsFile(bool force);
++
++    // DuoLinux Arch 2: Frame-Time-Driven Dynamic Resolution Scaling (DRS)
++    static constexpr std::size_t DUO_DRS_WINDOW = 30;
++    bool duo_drs_enabled{false};
++    u16 duo_drs_min_scale{1};
++    u16 duo_drs_max_scale{2};
++    u16 duo_drs_active_scale{1};
++    u32 duo_drs_warmup_frames{0};
++    std::array<double, DUO_DRS_WINDOW> duo_drs_wall_window{};
++    std::array<double, DUO_DRS_WINDOW> duo_drs_work_window{};
++    std::size_t duo_drs_idx{0};
++    u32 duo_drs_over_budget_windows{0};
++    u32 duo_drs_headroom_windows{0};
++    u32 duo_drs_steps_down{0};
++    u32 duo_drs_steps_up{0};
++    u32 duo_drs_target_hz{60};
++    double duo_drs_last_p95_ms{0.0};
++    double duo_drs_last_work_p95_ms{0.0};
++    std::chrono::steady_clock::time_point duo_drs_frame_start_tp{};
++    bool duo_drs_has_frame_start{false};
++
++    void InitDuoDrs();
++    void TickDuoDrs(double wall_dt_ms, double work_dt_ms);
+ };
+ 
+ } // namespace Vulkan
