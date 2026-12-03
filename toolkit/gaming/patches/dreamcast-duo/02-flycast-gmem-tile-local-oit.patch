@@ -1,0 +1,903 @@
+diff --git a/core/cfg/option.cpp b/core/cfg/option.cpp
+index 575622c..90cae78 100644
+--- a/core/cfg/option.cpp
++++ b/core/cfg/option.cpp
+@@ -86,6 +86,7 @@ Option<bool> Fog("rend.Fog", true);
+ Option<bool> FloatVMUs("rend.FloatVMUs");
+ Option<bool> Rotate90("rend.Rotate90");
+ Option<bool> PerStripSorting("rend.PerStripSorting");
++Option<bool> GmemOit("rend.GmemOit", false);
+ #ifdef __APPLE__
+ Option<bool> DelayFrameSwapping("rend.DelayFrameSwapping", false);
+ #else
+diff --git a/core/cfg/option.h b/core/cfg/option.h
+index 05f9489..432ad04 100644
+--- a/core/cfg/option.h
++++ b/core/cfg/option.h
+@@ -456,6 +456,7 @@ extern Option<bool> Fog;
+ extern Option<bool> FloatVMUs;
+ extern Option<bool> Rotate90;
+ extern Option<bool> PerStripSorting;
++extern Option<bool> GmemOit;
+ extern Option<bool> DelayFrameSwapping;	// Delay swapping frame until FB_R_SOF matches FB_W_SOF
+ extern Option<bool> WidescreenGameHacks;
+ extern std::array<Option<int>, 4> CrosshairColor;
+diff --git a/core/rend/vulkan/drawer.cpp b/core/rend/vulkan/drawer.cpp
+index 27d89c9..81e93a4 100644
+--- a/core/rend/vulkan/drawer.cpp
++++ b/core/rend/vulkan/drawer.cpp
+@@ -379,30 +379,57 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
+ 	const std::array<float, 6> pushConstants = { 0, 0, 0, 0, 0, 0 };
+ 	cmdBuffer.pushConstants<float>(pipelineManager->GetPipelineLayout(), vk::ShaderStageFlagBits::eFragment, 0, pushConstants);
+ 
+-	RenderPass previous_pass{};
+-    for (int render_pass = 0; render_pass < (int)rendContext->render_passes.size(); render_pass++)
+-    {
+-        const RenderPass& current_pass = rendContext->render_passes[render_pass];
+-
+-        DEBUG_LOG(RENDERER, "Render pass %d OP %d PT %d TR %d MV %d autosort %d", render_pass + 1,
+-        		current_pass.op_count - previous_pass.op_count,
+-				current_pass.pt_count - previous_pass.pt_count,
+-				current_pass.tr_count - previous_pass.tr_count,
+-				current_pass.mvo_count - previous_pass.mvo_count, current_pass.autosort);
+-		DrawList(cmdBuffer, ListType_Opaque, false, rendContext->global_param_op, previous_pass.op_count, current_pass.op_count);
+-		DrawList(cmdBuffer, ListType_Punch_Through, false, rendContext->global_param_pt, previous_pass.pt_count, current_pass.pt_count);
+-		DrawModVols(cmdBuffer, previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count);
+-		if (current_pass.autosort)
+-        {
+-			if (!config::PerStripSorting)
+-				DrawSorted(cmdBuffer, rendContext->sortedTriangles, previous_pass.sorted_tr_count, current_pass.sorted_tr_count, render_pass + 1 < (int)rendContext->render_passes.size());
++	if (IsGmemOitActive())
++	{
++		// Subpass 0: Opaque + Punch-Through + Modifier Volumes -> GMEM opaqueColor + Depth
++		RenderPass prev_op{};
++		for (int rp = 0; rp < (int)rendContext->render_passes.size(); rp++)
++		{
++			const RenderPass& cur = rendContext->render_passes[rp];
++			DrawList(cmdBuffer, ListType_Opaque, false, rendContext->global_param_op, prev_op.op_count, cur.op_count);
++			DrawList(cmdBuffer, ListType_Punch_Through, false, rendContext->global_param_pt, prev_op.pt_count, cur.pt_count);
++			DrawModVols(cmdBuffer, prev_op.mvo_count, cur.mvo_count - prev_op.mvo_count);
++			prev_op = cur;
++		}
++		// Subpass 1: Order-Independent Translucent accumulation -> GMEM accum + reveal (zero DRAM spill!)
++		BeginGmemOitTranslucentSubpass(cmdBuffer);
++		RenderPass prev_tr{};
++		for (int rp = 0; rp < (int)rendContext->render_passes.size(); rp++)
++		{
++			const RenderPass& cur = rendContext->render_passes[rp];
++			DrawList(cmdBuffer, ListType_Translucent, false, rendContext->global_param_tr, prev_tr.tr_count, cur.tr_count);
++			prev_tr = cur;
++		}
++		// Subpass 2: Tile-local subpassLoad() resolve inside Adreno GMEM -> finalColor
++		ResolveGmemOitSubpass(cmdBuffer);
++	}
++	else
++	{
++		RenderPass previous_pass{};
++		for (int render_pass = 0; render_pass < (int)rendContext->render_passes.size(); render_pass++)
++		{
++			const RenderPass& current_pass = rendContext->render_passes[render_pass];
++
++			DEBUG_LOG(RENDERER, "Render pass %d OP %d PT %d TR %d MV %d autosort %d", render_pass + 1,
++					current_pass.op_count - previous_pass.op_count,
++					current_pass.pt_count - previous_pass.pt_count,
++					current_pass.tr_count - previous_pass.tr_count,
++					current_pass.mvo_count - previous_pass.mvo_count, current_pass.autosort);
++			DrawList(cmdBuffer, ListType_Opaque, false, rendContext->global_param_op, previous_pass.op_count, current_pass.op_count);
++			DrawList(cmdBuffer, ListType_Punch_Through, false, rendContext->global_param_pt, previous_pass.pt_count, current_pass.pt_count);
++			DrawModVols(cmdBuffer, previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count);
++			if (current_pass.autosort)
++			{
++				if (!config::PerStripSorting)
++					DrawSorted(cmdBuffer, rendContext->sortedTriangles, previous_pass.sorted_tr_count, current_pass.sorted_tr_count, render_pass + 1 < (int)rendContext->render_passes.size());
++				else
++					DrawList(cmdBuffer, ListType_Translucent, true, rendContext->global_param_tr, previous_pass.tr_count, current_pass.tr_count);
++			}
+ 			else
+-				DrawList(cmdBuffer, ListType_Translucent, true, rendContext->global_param_tr, previous_pass.tr_count, current_pass.tr_count);
+-        }
+-		else
+-			DrawList(cmdBuffer, ListType_Translucent, false, rendContext->global_param_tr, previous_pass.tr_count, current_pass.tr_count);
+-		previous_pass = current_pass;
+-    }
++				DrawList(cmdBuffer, ListType_Translucent, false, rendContext->global_param_tr, previous_pass.tr_count, current_pass.tr_count);
++			previous_pass = current_pass;
++		}
++	}
+     curMainBuffer = nullptr;
+ 
+ 	return !rendContext->isRTT;
+@@ -578,11 +605,97 @@ void TextureDrawer::EndRenderPass()
+ 	Drawer::EndRenderPass();
+ }
+ 
++void ScreenDrawer::InitGmemResolvePipeline()
++{
++	vk::Device device = GetContext()->GetDevice();
++	std::array<vk::DescriptorSetLayoutBinding, 3> bindings = {
++		vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eInputAttachment, 1, vk::ShaderStageFlagBits::eFragment),
++		vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eInputAttachment, 1, vk::ShaderStageFlagBits::eFragment),
++		vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eInputAttachment, 1, vk::ShaderStageFlagBits::eFragment),
++	};
++	gmemResolveDescLayout = device.createDescriptorSetLayoutUnique(
++		vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
++
++	vk::DescriptorPoolSize poolSize(vk::DescriptorType::eInputAttachment, 3);
++	gmemResolveDescPool = device.createDescriptorPoolUnique(
++		vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), 1, poolSize));
++
++	vk::DescriptorSetLayout dsl = *gmemResolveDescLayout;
++	gmemResolveDescSet = device.allocateDescriptorSets(
++		vk::DescriptorSetAllocateInfo(*gmemResolveDescPool, 1, &dsl))[0];
++
++	std::array<vk::DescriptorImageInfo, 3> imgInfos = {
++		vk::DescriptorImageInfo(nullptr, gmemOpaqueAttachment->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal),
++		vk::DescriptorImageInfo(nullptr, gmemAccumAttachment->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal),
++		vk::DescriptorImageInfo(nullptr, gmemRevealAttachment->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal),
++	};
++	std::array<vk::WriteDescriptorSet, 3> writes = {
++		vk::WriteDescriptorSet(gmemResolveDescSet, 0, 0, vk::DescriptorType::eInputAttachment, imgInfos[0]),
++		vk::WriteDescriptorSet(gmemResolveDescSet, 1, 0, vk::DescriptorType::eInputAttachment, imgInfos[1]),
++		vk::WriteDescriptorSet(gmemResolveDescSet, 2, 0, vk::DescriptorType::eInputAttachment, imgInfos[2]),
++	};
++	device.updateDescriptorSets(writes, nullptr);
++
++	gmemResolvePipelineLayout = device.createPipelineLayoutUnique(
++		vk::PipelineLayoutCreateInfo(vk::PipelineLayoutCreateFlags(), *gmemResolveDescLayout));
++
++	std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
++		vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex, shaderManager->GetGmemOitResolveVertexShader(), "main"),
++		vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, shaderManager->GetGmemOitResolveFragmentShader(), "main"),
++	};
++	vk::PipelineVertexInputStateCreateInfo vertexInput;
++	vk::PipelineInputAssemblyStateCreateInfo inputAssembly({}, vk::PrimitiveTopology::eTriangleList);
++	vk::PipelineViewportStateCreateInfo viewportState({}, 1, nullptr, 1, nullptr);
++	vk::PipelineRasterizationStateCreateInfo raster({}, false, false, vk::PolygonMode::eFill, vk::CullModeFlagBits::eNone, vk::FrontFace::eCounterClockwise, false, 0.f, 0.f, 0.f, 1.f);
++	vk::PipelineMultisampleStateCreateInfo multisample({}, vk::SampleCountFlagBits::e1);
++	vk::PipelineDepthStencilStateCreateInfo depthStencil({}, false, false);
++	vk::ColorComponentFlags rgba = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
++	vk::PipelineColorBlendAttachmentState blendAtt(false, vk::BlendFactor::eOne, vk::BlendFactor::eZero, vk::BlendOp::eAdd,
++		vk::BlendFactor::eOne, vk::BlendFactor::eZero, vk::BlendOp::eAdd, rgba);
++	vk::PipelineColorBlendStateCreateInfo blendState({}, false, vk::LogicOp::eNoOp, blendAtt);
++	std::array<vk::DynamicState, 2> dynStates = { vk::DynamicState::eViewport, vk::DynamicState::eScissor };
++	vk::PipelineDynamicStateCreateInfo dynState({}, dynStates);
++
++	vk::GraphicsPipelineCreateInfo pci(
++		{}, stages, &vertexInput, &inputAssembly, nullptr, &viewportState, &raster,
++		&multisample, &depthStencil, &blendState, &dynState,
++		*gmemResolvePipelineLayout, *renderPassClear, 2u);
++	gmemResolvePipeline = device.createGraphicsPipelineUnique(GetContext()->GetPipelineCache(), pci).value;
++}
++
++void ScreenDrawer::BeginGmemOitTranslucentSubpass(vk::CommandBuffer cmdBuffer)
++{
++	if (!gmemOitActive || gmemSubpassIndex != 0)
++		return;
++	cmdBuffer.nextSubpass(vk::SubpassContents::eInline);
++	gmemSubpassIndex = 1;
++}
++
++void ScreenDrawer::ResolveGmemOitSubpass(vk::CommandBuffer cmdBuffer)
++{
++	if (!gmemOitActive || gmemSubpassIndex >= 2)
++		return;
++	while (gmemSubpassIndex < 2)
++	{
++		cmdBuffer.nextSubpass(vk::SubpassContents::eInline);
++		gmemSubpassIndex++;
++	}
++	cmdBuffer.setViewport(0, vk::Viewport(0.f, 0.f, (float)viewport.width, (float)viewport.height, 0.f, 1.f));
++	cmdBuffer.setScissor(0, vk::Rect2D({ 0, 0 }, viewport));
++	cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *gmemResolvePipeline);
++	cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *gmemResolvePipelineLayout, 0, gmemResolveDescSet, nullptr);
++	cmdBuffer.draw(3, 1, 0, 0);
++}
++
+ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderManager, const vk::Extent2D& viewport)
+ {
+ 	emulateFramebuffer = config::EmulateFramebuffer;
+ 	this->shaderManager = shaderManager;
+-	if (this->viewport != viewport)
++	bool wantGmemOit = config::GmemOit && !emulateFramebuffer;
++	bool modeChanged = (gmemOitActive != wantGmemOit);
++	gmemOitActive = wantGmemOit;
++
++	if (this->viewport != viewport || modeChanged)
+ 	{
+ 		if (!framebuffers.empty()) {
+ 			verify(commandPool != nullptr);
+@@ -592,6 +705,18 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
+ 			commandPool->addToFlight(new Deleter(std::move(colorAttachments)));
+ 		if (depthAttachment)
+ 			commandPool->addToFlight(new Deleter(depthAttachment.release()));
++		if (gmemOpaqueAttachment)
++			commandPool->addToFlight(new Deleter(gmemOpaqueAttachment.release()));
++		if (gmemAccumAttachment)
++			commandPool->addToFlight(new Deleter(gmemAccumAttachment.release()));
++		if (gmemRevealAttachment)
++			commandPool->addToFlight(new Deleter(gmemRevealAttachment.release()));
++		renderPassLoad.reset();
++		renderPassClear.reset();
++		gmemResolvePipeline.reset();
++		gmemResolvePipelineLayout.reset();
++		gmemResolveDescPool.reset();
++		gmemResolveDescLayout.reset();
+ 		transitionNeeded.clear();
+ 		clearNeeded.clear();
+ 	}
+@@ -604,44 +729,132 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
+ 				vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransientAttachment,
+ 				"DEPTH ATTACHMENT");
+ 	}
++	if (gmemOitActive && !gmemOpaqueAttachment)
++	{
++		const vk::ImageUsageFlags gmemUsage = vk::ImageUsageFlagBits::eColorAttachment
++				| vk::ImageUsageFlagBits::eInputAttachment
++				| vk::ImageUsageFlagBits::eTransientAttachment;
++		gmemOpaqueAttachment = std::make_unique<FramebufferAttachment>(GetContext()->GetPhysicalDevice(), GetContext()->GetDevice());
++		gmemOpaqueAttachment->Init(viewport.width, viewport.height, vk::Format::eR8G8B8A8Unorm, gmemUsage, "GMEM OPAQUE");
++		gmemAccumAttachment = std::make_unique<FramebufferAttachment>(GetContext()->GetPhysicalDevice(), GetContext()->GetDevice());
++		gmemAccumAttachment->Init(viewport.width, viewport.height, vk::Format::eR16G16B16A16Sfloat, gmemUsage, "GMEM OIT ACCUM");
++		gmemRevealAttachment = std::make_unique<FramebufferAttachment>(GetContext()->GetPhysicalDevice(), GetContext()->GetDevice());
++		gmemRevealAttachment->Init(viewport.width, viewport.height, vk::Format::eR8G8B8A8Unorm, gmemUsage, "GMEM OIT REVEAL");
++	}
+ 
+ 	if (!renderPassLoad)
+ 	{
+-		std::array<vk::AttachmentDescription, 2> attachmentDescriptions = {
+-				// Color attachment
+-				vk::AttachmentDescription(vk::AttachmentDescriptionFlags(), vk::Format::eR8G8B8A8Unorm, vk::SampleCountFlagBits::e1,
+-						vk::AttachmentLoadOp::eLoad, vk::AttachmentStoreOp::eStore,
+-						vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
+-						config::EmulateFramebuffer ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eShaderReadOnlyOptimal,
+-						config::EmulateFramebuffer ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eShaderReadOnlyOptimal),
+-				// Depth attachment
+-				vk::AttachmentDescription(vk::AttachmentDescriptionFlags(), GetContext()->GetDepthFormat(), vk::SampleCountFlagBits::e1,
+-						vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
+-						vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
+-						vk::ImageLayout::eUndefined, vk::ImageLayout::eDepthStencilAttachmentOptimal),
+-		};
+-		vk::AttachmentReference colorReference(0, vk::ImageLayout::eColorAttachmentOptimal);
+-		vk::AttachmentReference depthReference(1, vk::ImageLayout::eDepthStencilAttachmentOptimal);
+-
+-		vk::SubpassDescription subpass(vk::SubpassDescriptionFlags(), vk::PipelineBindPoint::eGraphics,
+-						nullptr,
+-						colorReference,
+-						nullptr,
+-						&depthReference);
+-
+-		vk::SubpassDependency dependency(0, vk::SubpassExternal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eFragmentShader,
+-				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead,vk::DependencyFlagBits::eByRegion);
+-
+-		renderPassLoad = GetContext()->GetDevice().createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(),
+-				attachmentDescriptions,
+-				subpass,
+-				dependency));
+-
+-		attachmentDescriptions[0].loadOp = vk::AttachmentLoadOp::eClear;
+-		renderPassClear = GetContext()->GetDevice().createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(),
+-				attachmentDescriptions,
+-				subpass,
+-				dependency));
++		if (gmemOitActive)
++		{
++			std::array<vk::AttachmentDescription, 5> attachmentDescriptions = {
++				vk::AttachmentDescription({}, vk::Format::eR8G8B8A8Unorm, vk::SampleCountFlagBits::e1,
++					vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eStore,
++					vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
++					vk::ImageLayout::eUndefined, vk::ImageLayout::eShaderReadOnlyOptimal),
++				vk::AttachmentDescription({}, GetContext()->GetDepthFormat(), vk::SampleCountFlagBits::e1,
++					vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
++					vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
++					vk::ImageLayout::eUndefined, vk::ImageLayout::eDepthStencilAttachmentOptimal),
++				vk::AttachmentDescription({}, vk::Format::eR8G8B8A8Unorm, vk::SampleCountFlagBits::e1,
++					vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
++					vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
++					vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal),
++				vk::AttachmentDescription({}, vk::Format::eR16G16B16A16Sfloat, vk::SampleCountFlagBits::e1,
++					vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
++					vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
++					vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal),
++				vk::AttachmentDescription({}, vk::Format::eR8G8B8A8Unorm, vk::SampleCountFlagBits::e1,
++					vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
++					vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
++					vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal),
++			};
++			vk::AttachmentReference finalColorRef(0, vk::ImageLayout::eColorAttachmentOptimal);
++			vk::AttachmentReference depthRef(1, vk::ImageLayout::eDepthStencilAttachmentOptimal);
++			vk::AttachmentReference opaqueColorRef(2, vk::ImageLayout::eColorAttachmentOptimal);
++			std::array<vk::AttachmentReference, 2> trColorRefs = {
++				vk::AttachmentReference(3, vk::ImageLayout::eColorAttachmentOptimal),
++				vk::AttachmentReference(4, vk::ImageLayout::eColorAttachmentOptimal),
++			};
++			std::array<vk::AttachmentReference, 3> resolveInputRefs = {
++				vk::AttachmentReference(2, vk::ImageLayout::eShaderReadOnlyOptimal),
++				vk::AttachmentReference(3, vk::ImageLayout::eShaderReadOnlyOptimal),
++				vk::AttachmentReference(4, vk::ImageLayout::eShaderReadOnlyOptimal),
++			};
++			std::array<vk::SubpassDescription, 3> subpasses = {
++				vk::SubpassDescription({}, vk::PipelineBindPoint::eGraphics, nullptr, opaqueColorRef, nullptr, &depthRef),
++				vk::SubpassDescription({}, vk::PipelineBindPoint::eGraphics, nullptr, trColorRefs, nullptr, &depthRef),
++				vk::SubpassDescription({}, vk::PipelineBindPoint::eGraphics, resolveInputRefs, finalColorRef, nullptr, nullptr),
++			};
++			std::array<vk::SubpassDependency, 4> deps = {
++				vk::SubpassDependency(0, 1,
++					vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests,
++					vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests,
++					vk::AccessFlagBits::eDepthStencilAttachmentWrite,
++					vk::AccessFlagBits::eDepthStencilAttachmentRead,
++					vk::DependencyFlagBits::eByRegion),
++				vk::SubpassDependency(0, 2,
++					vk::PipelineStageFlagBits::eColorAttachmentOutput,
++					vk::PipelineStageFlagBits::eFragmentShader,
++					vk::AccessFlagBits::eColorAttachmentWrite,
++					vk::AccessFlagBits::eInputAttachmentRead,
++					vk::DependencyFlagBits::eByRegion),
++				vk::SubpassDependency(1, 2,
++					vk::PipelineStageFlagBits::eColorAttachmentOutput,
++					vk::PipelineStageFlagBits::eFragmentShader,
++					vk::AccessFlagBits::eColorAttachmentWrite,
++					vk::AccessFlagBits::eInputAttachmentRead,
++					vk::DependencyFlagBits::eByRegion),
++				vk::SubpassDependency(2, vk::SubpassExternal,
++					vk::PipelineStageFlagBits::eColorAttachmentOutput,
++					vk::PipelineStageFlagBits::eFragmentShader,
++					vk::AccessFlagBits::eColorAttachmentWrite,
++					vk::AccessFlagBits::eShaderRead,
++					vk::DependencyFlagBits::eByRegion),
++			};
++			renderPassLoad = GetContext()->GetDevice().createRenderPassUnique(
++				vk::RenderPassCreateInfo({}, attachmentDescriptions, subpasses, deps));
++			renderPassClear = GetContext()->GetDevice().createRenderPassUnique(
++				vk::RenderPassCreateInfo({}, attachmentDescriptions, subpasses, deps));
++			InitGmemResolvePipeline();
++			NOTICE_LOG(RENDERER, "[Flycast/Duo]: GMEM-Resident Tile-Local OIT active (3-subpass subpassLoad(), 0MB SSBO, %ux%u)",
++				viewport.width, viewport.height);
++		}
++		else
++		{
++			std::array<vk::AttachmentDescription, 2> attachmentDescriptions = {
++					vk::AttachmentDescription(vk::AttachmentDescriptionFlags(), vk::Format::eR8G8B8A8Unorm, vk::SampleCountFlagBits::e1,
++							vk::AttachmentLoadOp::eLoad, vk::AttachmentStoreOp::eStore,
++							vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
++							config::EmulateFramebuffer ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eShaderReadOnlyOptimal,
++							config::EmulateFramebuffer ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eShaderReadOnlyOptimal),
++					vk::AttachmentDescription(vk::AttachmentDescriptionFlags(), GetContext()->GetDepthFormat(), vk::SampleCountFlagBits::e1,
++							vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
++							vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare,
++							vk::ImageLayout::eUndefined, vk::ImageLayout::eDepthStencilAttachmentOptimal),
++			};
++			vk::AttachmentReference colorReference(0, vk::ImageLayout::eColorAttachmentOptimal);
++			vk::AttachmentReference depthReference(1, vk::ImageLayout::eDepthStencilAttachmentOptimal);
++
++			vk::SubpassDescription subpass(vk::SubpassDescriptionFlags(), vk::PipelineBindPoint::eGraphics,
++							nullptr,
++							colorReference,
++							nullptr,
++							&depthReference);
++
++			vk::SubpassDependency dependency(0, vk::SubpassExternal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eFragmentShader,
++					vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead,vk::DependencyFlagBits::eByRegion);
++
++			renderPassLoad = GetContext()->GetDevice().createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(),
++					attachmentDescriptions,
++					subpass,
++					dependency));
++
++			attachmentDescriptions[0].loadOp = vk::AttachmentLoadOp::eClear;
++			renderPassClear = GetContext()->GetDevice().createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(),
++					attachmentDescriptions,
++					subpass,
++					dependency));
++		}
+ 	}
+ 	size_t size = GetSwapChainSize();
+ 	if (colorAttachments.size() > size)
+@@ -653,10 +866,6 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
+ 	}
+ 	else
+ 	{
+-		std::array<vk::ImageView, 2> attachments = {
+-				nullptr,
+-				depthAttachment->GetImageView(),
+-		};
+ 		while (colorAttachments.size() < size)
+ 		{
+ 			colorAttachments.push_back(std::make_unique<FramebufferAttachment>(
+@@ -668,10 +877,29 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
+ 				usage |= vk::ImageUsageFlagBits::eSampled;
+ 			colorAttachments.back()->Init(viewport.width, viewport.height, vk::Format::eR8G8B8A8Unorm, usage,
+ 					"COLOR ATTACHMENT " + std::to_string(colorAttachments.size() - 1));
+-			attachments[0] = colorAttachments.back()->GetImageView();
+-			vk::FramebufferCreateInfo createInfo(vk::FramebufferCreateFlags(), *renderPassLoad,
+-					attachments, viewport.width, viewport.height, 1);
+-			framebuffers.push_back(GetContext()->GetDevice().createFramebufferUnique(createInfo));
++			if (gmemOitActive)
++			{
++				std::array<vk::ImageView, 5> attachments = {
++					colorAttachments.back()->GetImageView(),
++					depthAttachment->GetImageView(),
++					gmemOpaqueAttachment->GetImageView(),
++					gmemAccumAttachment->GetImageView(),
++					gmemRevealAttachment->GetImageView(),
++				};
++				vk::FramebufferCreateInfo createInfo(vk::FramebufferCreateFlags(), *renderPassLoad,
++						attachments, viewport.width, viewport.height, 1);
++				framebuffers.push_back(GetContext()->GetDevice().createFramebufferUnique(createInfo));
++			}
++			else
++			{
++				std::array<vk::ImageView, 2> attachments = {
++					colorAttachments.back()->GetImageView(),
++					depthAttachment->GetImageView(),
++				};
++				vk::FramebufferCreateInfo createInfo(vk::FramebufferCreateFlags(), *renderPassLoad,
++						attachments, viewport.width, viewport.height, 1);
++				framebuffers.push_back(GetContext()->GetDevice().createFramebufferUnique(createInfo));
++			}
+ 			transitionNeeded.push_back(true);
+ 			clearNeeded.push_back(true);
+ 		}
+@@ -680,7 +908,7 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
+ 
+ 	if (!screenPipelineManager)
+ 		screenPipelineManager = std::make_unique<PipelineManager>();
+-	screenPipelineManager->Init(shaderManager, *renderPassLoad);
++	screenPipelineManager->Init(shaderManager, *renderPassLoad, gmemOitActive);
+ 	Drawer::Init(samplerManager, screenPipelineManager.get());
+ }
+ 
+@@ -690,6 +918,7 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
+ 	{
+ 		NewImage();
+ 		frameRendered = false;
++		gmemSubpassIndex = 0;
+ 		vk::CommandBuffer commandBuffer = commandPool->Allocate(true);
+ 		commandBuffer.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+ 
+@@ -703,9 +932,24 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
+ 
+ 		vk::RenderPass renderPass = clearNeeded[GetCurrentImage()] || rendContext->clearFramebuffer ? *renderPassClear : *renderPassLoad;
+ 		clearNeeded[GetCurrentImage()] = false;
+-		const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };
+-		commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(renderPass, *framebuffers[GetCurrentImage()],
+-				vk::Rect2D( { 0, 0 }, viewport), clear_colors), vk::SubpassContents::eInline);
++		if (gmemOitActive)
++		{
++			const std::array<vk::ClearValue, 5> clear_colors = {
++				vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }),
++				vk::ClearDepthStencilValue { 0.f, 0 },
++				vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }),
++				vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 0.f }),
++				vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }),
++			};
++			commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(renderPass, *framebuffers[GetCurrentImage()],
++					vk::Rect2D( { 0, 0 }, viewport), clear_colors), vk::SubpassContents::eInline);
++		}
++		else
++		{
++			const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };
++			commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(renderPass, *framebuffers[GetCurrentImage()],
++					vk::Rect2D( { 0, 0 }, viewport), clear_colors), vk::SubpassContents::eInline);
++		}
+ 		currentCommandBuffer = commandBuffer;
+ 		renderPassStarted = true;
+ 	}
+@@ -723,6 +967,8 @@ void ScreenDrawer::EndRenderPass()
+ {
+ 	if (!renderPassStarted)
+ 		return;
++	if (gmemOitActive && gmemSubpassIndex < 2)
++		ResolveGmemOitSubpass(currentCommandBuffer);
+ 	currentCommandBuffer.endRenderPass();
+ 	if (emulateFramebuffer)
+ 	{
+diff --git a/core/rend/vulkan/drawer.h b/core/rend/vulkan/drawer.h
+index 1cd6f8a..850865a 100644
+--- a/core/rend/vulkan/drawer.h
++++ b/core/rend/vulkan/drawer.h
+@@ -235,6 +235,9 @@ public:
+ protected:
+ 	virtual u32 GetSwapChainSize() { return GetContext()->GetSwapChainSize(); }
+ 	virtual vk::CommandBuffer BeginRenderPass() = 0;
++	virtual bool IsGmemOitActive() const { return false; }
++	virtual void BeginGmemOitTranslucentSubpass(vk::CommandBuffer cmdBuffer) {}
++	virtual void ResolveGmemOitSubpass(vk::CommandBuffer cmdBuffer) {}
+ 	void NewImage()
+ 	{
+ 		descriptorSets.nextFrame();
+@@ -296,13 +299,22 @@ public:
+ 	void Term()
+ 	{
+ 		screenPipelineManager.reset();
++		gmemResolvePipeline.reset();
++		gmemResolvePipelineLayout.reset();
++		gmemResolveDescPool.reset();
++		gmemResolveDescLayout.reset();
+ 		renderPassLoad.reset();
+ 		renderPassClear.reset();
+ 		framebuffers.clear();
+ 		colorAttachments.clear();
+ 		depthAttachment.reset();
++		gmemOpaqueAttachment.reset();
++		gmemAccumAttachment.reset();
++		gmemRevealAttachment.reset();
+ 		transitionNeeded.clear();
+ 		clearNeeded.clear();
++		gmemOitActive = false;
++		gmemSubpassIndex = 0;
+ 		Drawer::Term();
+ 	}
+ 
+@@ -323,6 +335,9 @@ public:
+ protected:
+ 	vk::CommandBuffer BeginRenderPass() override;
+ 	u32 GetSwapChainSize() override { return 2; }
++	bool IsGmemOitActive() const override { return gmemOitActive; }
++	void BeginGmemOitTranslucentSubpass(vk::CommandBuffer cmdBuffer) override;
++	void ResolveGmemOitSubpass(vk::CommandBuffer cmdBuffer) override;
+ 
+ private:
+ 	std::unique_ptr<PipelineManager> screenPipelineManager;
+@@ -336,6 +351,19 @@ private:
+ 	ShaderManager *shaderManager = nullptr;
+ 	std::vector<bool> transitionNeeded;
+ 	std::vector<bool> clearNeeded;
++	void InitGmemResolvePipeline();
++
++	std::unique_ptr<FramebufferAttachment> gmemOpaqueAttachment;
++	std::unique_ptr<FramebufferAttachment> gmemAccumAttachment;
++	std::unique_ptr<FramebufferAttachment> gmemRevealAttachment;
++	vk::UniqueDescriptorSetLayout gmemResolveDescLayout;
++	vk::UniqueDescriptorPool gmemResolveDescPool;
++	vk::DescriptorSet gmemResolveDescSet;
++	vk::UniquePipelineLayout gmemResolvePipelineLayout;
++	vk::UniquePipeline gmemResolvePipeline;
++	bool gmemOitActive = false;
++	int gmemSubpassIndex = 0;
++
+ 	bool frameRendered = false;
+ 	float aspectRatio = 0.f;
+ 	bool emulateFramebuffer = false;
+diff --git a/core/rend/vulkan/pipeline.cpp b/core/rend/vulkan/pipeline.cpp
+index a113f3c..5f5b910 100644
+--- a/core/rend/vulkan/pipeline.cpp
++++ b/core/rend/vulkan/pipeline.cpp
+@@ -363,11 +363,13 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 
+ 	// Color flags and blending
+ 	vk::ColorComponentFlags colorComponentFlags(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+-	// Apparently punch-through polys support blending, or at least some combinations
+-	// Opaque polygons support blending in list continuations (wild guess)
+ 	u32 src = pp.tsp.SrcInstr;
+ 	u32 dst = pp.tsp.DstInstr;
+-	vk::PipelineColorBlendAttachmentState pipelineColorBlendAttachmentState
++	bool useGmemOit = gmemOitMode && listType == ListType_Translucent;
++	if (useGmemOit)
++		pipelineDepthStencilStateCreateInfo.depthWriteEnable = false;
++
++	vk::PipelineColorBlendAttachmentState singleBlendAttachment
+ 	{
+ 	  true,                          // blendEnable
+ 	  getBlendFactor(src, true),     // srcColorBlendFactor
+@@ -378,13 +380,28 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 	  vk::BlendOp::eAdd,             // alphaBlendOp
+ 	  colorComponentFlags            // colorWriteMask
+ 	};
++	std::array<vk::PipelineColorBlendAttachmentState, 2> gmemBlendAttachments = {{
++	  {
++	    true,
++	    vk::BlendFactor::eOne, vk::BlendFactor::eOne, vk::BlendOp::eAdd,
++	    vk::BlendFactor::eOne, vk::BlendFactor::eOne, vk::BlendOp::eAdd,
++	    colorComponentFlags
++	  },
++	  {
++	    true,
++	    vk::BlendFactor::eOne,  vk::BlendFactor::eOne,               vk::BlendOp::eAdd,
++	    vk::BlendFactor::eZero, vk::BlendFactor::eOneMinusSrcAlpha,  vk::BlendOp::eAdd,
++	    colorComponentFlags
++	  },
++	}};
+ 
+ 	vk::PipelineColorBlendStateCreateInfo pipelineColorBlendStateCreateInfo
+ 	(
+ 	  vk::PipelineColorBlendStateCreateFlags(),   // flags
+ 	  false,                                      // logicOpEnable
+ 	  vk::LogicOp::eNoOp,                         // logicOp
+-	  pipelineColorBlendAttachmentState,         // attachments
++	  useGmemOit ? 2u : 1u,
++	  useGmemOit ? gmemBlendAttachments.data() : &singleBlendAttachment,
+ 	  { { 1.0f, 1.0f, 1.0f, 1.0f } }              // blendConstants
+ 	);
+ 
+@@ -409,6 +426,8 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 	params.palette = gpuPalette;
+ 	params.divPosZ = divPosZ;
+ 	params.dithering = dithering;
++	params.gmemOit = useGmemOit;
++	params.gmemOitAdditive = useGmemOit && (dst == 1);
+ 	vk::ShaderModule fragment_module = shaderManager->GetFragmentShader(params);
+ 
+ 	std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
+@@ -429,7 +448,8 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
+ 	  &pipelineColorBlendStateCreateInfo,         // pColorBlendState
+ 	  &pipelineDynamicStateCreateInfo,            // pDynamicState
+ 	  *pipelineLayout,                            // layout
+-	  renderPass                                  // renderPass
++	  renderPass,                                 // renderPass
++	  useGmemOit ? 1u : 0u                        // subpass
+ 	);
+ 
+ 	pipelines[hash(listType, sortTriangles, &pp, gpuPalette, dithering)] = GetContext()->GetDevice().createGraphicsPipelineUnique(GetContext()->GetPipelineCache(),
+diff --git a/core/rend/vulkan/pipeline.h b/core/rend/vulkan/pipeline.h
+index 08fcf62..c780cac 100644
+--- a/core/rend/vulkan/pipeline.h
++++ b/core/rend/vulkan/pipeline.h
+@@ -176,7 +176,7 @@ class PipelineManager
+ public:
+ 	virtual ~PipelineManager() = default;
+ 
+-	void Init(ShaderManager *shaderManager, vk::RenderPass renderPass)
++	void Init(ShaderManager *shaderManager, vk::RenderPass renderPass, bool gmemOit = false)
+ 	{
+ 		this->shaderManager = shaderManager;
+ 
+@@ -204,12 +204,14 @@ public:
+ 					vk::PipelineLayoutCreateInfo(vk::PipelineLayoutCreateFlags(), layouts, pushConstant));
+ 		}
+ 
+-		if (this->renderPass != renderPass)
++		if (this->renderPass != renderPass || this->gmemOitMode != gmemOit)
+ 		{
+ 			this->renderPass = renderPass;
++			this->gmemOitMode = gmemOit;
+ 			Reset();
+ 		}
+ 	}
++	bool IsGmemOit() const { return gmemOitMode; }
+ 
+ 	vk::Pipeline GetPipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering)
+ 	{
+@@ -348,6 +350,7 @@ protected:
+ 	VulkanContext *GetContext() const { return VulkanContext::Instance(); }
+ 
+ 	vk::RenderPass renderPass;
++	bool gmemOitMode = false;
+ 	ShaderManager *shaderManager = nullptr;
+ };
+ 
+diff --git a/core/rend/vulkan/shaders.cpp b/core/rend/vulkan/shaders.cpp
+index 9321d08..7df5ace 100644
+--- a/core/rend/vulkan/shaders.cpp
++++ b/core/rend/vulkan/shaders.cpp
+@@ -63,7 +63,12 @@ void main()
+ )";
+ 
+ static const char FragmentShaderTop[] = R"(
++#if GMEM_OIT == 1
++layout (location = 0) out vec4 outAccum;
++layout (location = 1) out vec4 outReveal;
++#else
+ layout (location = 0) out vec4 FragColor;
++#endif
+ #define gl_FragColor FragColor
+ 
+ layout (std140, set = 0, binding = 1) uniform FragmentShaderUniforms
+@@ -303,7 +308,47 @@ void main()
+ 	vec4 dv = vec4(r, r, r, 1.) / uniformBuffer.ditherDivisor;
+ 	color = clamp(floor(color * 255. + dv) / 255., 0., 1.);
+ #endif
++#if GMEM_OIT == 1
++	highp float oitA = clamp(color.a, 0.0, 1.0);
++#if GMEM_OIT_ADD == 1
++	outAccum  = vec4(0.0);
++	outReveal = vec4(color.rgb * oitA, 0.0);
++#else
++	// PowerVR2 reverse-Z gl_FragDepth in [0, 1] (1.0 = near, 0.0 = far)
++	highp float oitZ = clamp(gl_FragDepth, 0.0, 1.0);
++	highp float oitW = clamp(oitA * max(1e-2, 3e3 * pow(oitZ, 4.0)), 1e-2, 3e3);
++	outAccum  = vec4(color.rgb * oitA, oitA) * oitW;
++	outReveal = vec4(0.0, 0.0, 0.0, oitA);
++#endif
++#else
+ 	gl_FragColor = color;
++#endif
++}
++)";
++
++static const char GmemOitResolveVertexShaderSource[] = R"(
++void main()
++{
++	vec2 pos = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
++	gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
++}
++)";
++
++static const char GmemOitResolveFragmentShaderSource[] = R"(
++layout (input_attachment_index = 0, set = 0, binding = 0) uniform subpassInput inOpaque;
++layout (input_attachment_index = 1, set = 0, binding = 1) uniform subpassInput inAccum;
++layout (input_attachment_index = 2, set = 0, binding = 2) uniform subpassInput inReveal;
++layout (location = 0) out vec4 outColor;
++
++void main()
++{
++	vec4 opaque  = subpassLoad(inOpaque);
++	vec4 accum   = subpassLoad(inAccum);
++	vec4 revAdd  = subpassLoad(inReveal);
++	float reveal = clamp(revAdd.a, 0.0, 1.0);
++	vec3 trans   = accum.rgb / max(accum.a, 1e-4);
++	vec3 resolved = mix(trans, opaque.rgb, reveal) + revAdd.rgb;
++	outColor = vec4(clamp(resolved, 0.0, 1.0), 1.0);
+ }
+ )";
+ 
+@@ -761,6 +806,8 @@ vk::UniqueShaderModule ShaderManager::compileShader(const FragmentShaderParams&
+ 		.addConstant("pp_Palette", params.palette)
+ 		.addConstant("DIV_POS_Z", (int)params.divPosZ)
+ 		.addConstant("DITHERING", (int)params.dithering)
++		.addConstant("GMEM_OIT", (int)params.gmemOit)
++		.addConstant("GMEM_OIT_ADD", (int)params.gmemOitAdditive)
+ 		.addSource(GouraudSource)
+ 		.addSource(FragmentShaderTop)
+ 		.addSource(FragmentShaderCommon)
+@@ -797,3 +844,17 @@ vk::UniqueShaderModule ShaderManager::compileQuadFragmentShader(bool ignoreTexAl
+ 			.addSource(QuadFragmentShaderSource);
+ 	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eFragment,src.generate());
+ }
++
++vk::UniqueShaderModule ShaderManager::compileGmemOitResolveVertexShader()
++{
++	VulkanSource src;
++	src.addSource(GmemOitResolveVertexShaderSource);
++	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eVertex, src.generate());
++}
++
++vk::UniqueShaderModule ShaderManager::compileGmemOitResolveFragmentShader()
++{
++	VulkanSource src;
++	src.addSource(GmemOitResolveFragmentShaderSource);
++	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eFragment, src.generate());
++}
+diff --git a/core/rend/vulkan/shaders.h b/core/rend/vulkan/shaders.h
+index f938265..3cad7aa 100644
+--- a/core/rend/vulkan/shaders.h
++++ b/core/rend/vulkan/shaders.h
+@@ -52,6 +52,8 @@ struct FragmentShaderParams
+ 	int palette;
+ 	bool divPosZ;
+ 	bool dithering;
++	bool gmemOit;
++	bool gmemOitAdditive;
+ 
+ 	u32 hash()
+ 	{
+@@ -59,7 +61,8 @@ struct FragmentShaderParams
+ 			| ((u32)texture << 3) | ((u32)ignoreTexAlpha << 4) | (shaderInstr << 5)
+ 			| ((u32)offset << 7) | ((u32)fog << 8) | ((u32)gouraud << 10)
+ 			| ((u32)bumpmap << 11) | ((u32)clamping << 12) | ((u32)trilinear << 13)
+-			| ((u32)palette << 14) | ((u32)divPosZ << 16) | ((u32)dithering << 17);
++			| ((u32)palette << 14) | ((u32)divPosZ << 16) | ((u32)dithering << 17)
++			| ((u32)gmemOit << 18) | ((u32)gmemOitAdditive << 19);
+ 	}
+ };
+ 
+@@ -132,6 +135,18 @@ public:
+ 			return *quadVertexShader;
+ 		}
+ 	}
++	vk::ShaderModule GetGmemOitResolveVertexShader()
++	{
++		if (!gmemOitResolveVertexShader)
++			gmemOitResolveVertexShader = compileGmemOitResolveVertexShader();
++		return *gmemOitResolveVertexShader;
++	}
++	vk::ShaderModule GetGmemOitResolveFragmentShader()
++	{
++		if (!gmemOitResolveFragmentShader)
++			gmemOitResolveFragmentShader = compileGmemOitResolveFragmentShader();
++		return *gmemOitResolveFragmentShader;
++	}
+ 	vk::ShaderModule GetQuadFragmentShader(bool ignoreTexAlpha)
+ 	{
+ 		if (ignoreTexAlpha)
+@@ -159,6 +174,8 @@ public:
+ 		quadRotateVertexShader.reset();
+ 		quadFragmentShader.reset();
+ 		quadNoAlphaFragmentShader.reset();
++		gmemOitResolveVertexShader.reset();
++		gmemOitResolveFragmentShader.reset();
+ 	}
+ 
+ private:
+@@ -178,6 +195,8 @@ private:
+ 	vk::UniqueShaderModule compileModVolFragmentShader(bool divPosZ);
+ 	vk::UniqueShaderModule compileQuadVertexShader(bool rotate);
+ 	vk::UniqueShaderModule compileQuadFragmentShader(bool ignoreTexAlpha);
++	vk::UniqueShaderModule compileGmemOitResolveVertexShader();
++	vk::UniqueShaderModule compileGmemOitResolveFragmentShader();
+ 
+ 	std::map<u32, vk::UniqueShaderModule> vertexShaders;
+ 	std::map<u32, vk::UniqueShaderModule> fragmentShaders;
+@@ -187,4 +206,6 @@ private:
+ 	vk::UniqueShaderModule quadRotateVertexShader;
+ 	vk::UniqueShaderModule quadFragmentShader;
+ 	vk::UniqueShaderModule quadNoAlphaFragmentShader;
++	vk::UniqueShaderModule gmemOitResolveVertexShader;
++	vk::UniqueShaderModule gmemOitResolveFragmentShader;
+ };
+diff --git a/shell/libretro/libretro.cpp b/shell/libretro/libretro.cpp
+index c5f781a..ed1793c 100644
+--- a/shell/libretro/libretro.cpp
++++ b/shell/libretro/libretro.cpp
+@@ -895,6 +895,7 @@ static void update_variables(bool first_startup)
+ 	var.key = CORE_OPTION_NAME "_alpha_sorting";
+ 	var.value = nullptr;
+ 	RenderType previous_renderer = config::RendererType;
++	bool previous_gmem_oit = config::GmemOit;
+ 	environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+ 	if (var.value != nullptr && !strcmp(var.value, "per-pixel (accurate)"))
+ 	{
+@@ -913,6 +914,26 @@ static void update_variables(bool first_startup)
+ 			break;
+ 		}
+ 		config::PerStripSorting = false;	// Not used
++		config::GmemOit = false;
++	}
++	else if (var.value != nullptr && !strcmp(var.value, "per-pixel-gmem (tile-local OIT)"))
++	{
++		switch (config::RendererType)
++		{
++		case RenderType::Vulkan_OIT:
++			config::RendererType = RenderType::Vulkan;
++			break;
++		case RenderType::DirectX11_OIT:
++			config::RendererType = RenderType::DirectX11;
++			break;
++		case RenderType::OpenGL_OIT:
++			config::RendererType = RenderType::OpenGL;
++			break;
++		default:
++			break;
++		}
++		config::GmemOit = true;
++		config::PerStripSorting = true; // Order-independent in GMEM: skip CPU triangle sort!
+ 	}
+ 	else
+ 	{
+@@ -930,10 +951,11 @@ static void update_variables(bool first_startup)
+ 		default:
+ 			break;
+ 		}
++		config::GmemOit = false;
+ 		config::PerStripSorting = var.value != nullptr && !strcmp(var.value, "per-strip (fast, least accurate)");
+ 	}
+ 
+-	if (!first_startup && previous_renderer != config::RendererType) {
++	if (!first_startup && (previous_renderer != config::RendererType || previous_gmem_oit != config::GmemOit)) {
+ 		rend_term_renderer();
+ 		rend_init_renderer();
+ 	}
+diff --git a/shell/libretro/libretro_core_options.h b/shell/libretro/libretro_core_options.h
+index 81c631f..9d84ce6 100644
+--- a/shell/libretro/libretro_core_options.h
++++ b/shell/libretro/libretro_core_options.h
+@@ -378,6 +378,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       {
+          { "per-strip (fast, least accurate)", "Per-Strip (fast, least accurate)" },
+          { "per-triangle (normal)",            "Per-Triangle (normal)" },
++         { "per-pixel-gmem (tile-local OIT)",  "Per-Pixel GMEM (Tile-Local OIT)" },
+ #if defined(HAVE_OIT) || defined(HAVE_VULKAN) || defined(HAVE_D3D11)
+          { "per-pixel (accurate)",             "Per-Pixel (accurate, but slowest)" },
+ #endif
+diff --git a/shell/libretro/option.cpp b/shell/libretro/option.cpp
+index ee041d7..2eb402e 100644
+--- a/shell/libretro/option.cpp
++++ b/shell/libretro/option.cpp
+@@ -73,6 +73,7 @@ Option<bool> Fog(CORE_OPTION_NAME "_fog", true);
+ Option<bool> FloatVMUs("");
+ Option<bool> Rotate90("");
+ Option<bool> PerStripSorting("");
++Option<bool> GmemOit("");
+ Option<bool> DelayFrameSwapping(CORE_OPTION_NAME "_delay_frame_swapping");
+ Option<bool> WidescreenGameHacks(CORE_OPTION_NAME "_widescreen_cheats");
+ std::array<Option<int>, 4> CrosshairColor {

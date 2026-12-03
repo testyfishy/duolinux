@@ -1,0 +1,652 @@
+diff --git a/gfx/common/vulkan_common.c b/gfx/common/vulkan_common.c
+index 4b02ceb..7d6bb0e 100644
+--- a/gfx/common/vulkan_common.c
++++ b/gfx/common/vulkan_common.c
+@@ -2039,15 +2039,20 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
+       }
+    }
+ 
+-   /* If still in FIFO with no swap interval, try MAILBOX */
+-   for (i = 0; i < present_mode_count; i++)
++   /* If still in FIFO with no swap interval, or DuoLinux pre-rotated Wayland direct scanout
++    * (where Wayland MAILBOX is 100% tear-free and avoids DRM plane-0 FIFO 30Hz quantization), try MAILBOX */
+    {
+-      if (     !swap_interval
+-            && swapchain_present_mode == VK_PRESENT_MODE_FIFO_KHR
+-            && present_modes[i] == VK_PRESENT_MODE_MAILBOX_KHR)
++      const char *env_mb = getenv("DUO_VK_DIRECT_MAILBOX");
++      bool duo_direct_mb = (vk->context.pre_rotate != 0) && (!env_mb || env_mb[0] != '0');
++      for (i = 0; i < present_mode_count; i++)
+       {
+-         swapchain_present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+-         break;
++         if (     (!swap_interval || duo_direct_mb)
++               && swapchain_present_mode == VK_PRESENT_MODE_FIFO_KHR
++               && present_modes[i] == VK_PRESENT_MODE_MAILBOX_KHR)
++         {
++            swapchain_present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
++            break;
++         }
+       }
+    }
+ 
+@@ -2215,6 +2220,15 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
+     * for GPU-rendered cores. */
+    desired_swapchain_images    = settings->uints.video_max_swapchain_images;
+ 
++   /* DuoLinux: Direct scanout on DRM plane-0 pins 1-2 buffers in KMS; ensure >=4 images for MAILBOX
++    * (matching Turnip minImageCount=4) or >=3 for FIFO so vkAcquireNextImageKHR never stalls on VBlank! */
++   if (vk->context.pre_rotate != 0)
++   {
++      unsigned min_direct = (swapchain_present_mode == VK_PRESENT_MODE_MAILBOX_KHR) ? 4u : 3u;
++      if (desired_swapchain_images < min_direct)
++         desired_swapchain_images = min_direct;
++   }
++
+    /* We don't clamp the number of images requested to what is reported
+     * as supported by the implementation in surface_properties.minImageCount,
+     * because MESA always reports a minImageCount of 4, but 3 and 2 work
+diff --git a/gfx/common/vulkan_common.h b/gfx/common/vulkan_common.h
+index 29a489c..d38dfb9 100644
+--- a/gfx/common/vulkan_common.h
++++ b/gfx/common/vulkan_common.h
+@@ -386,6 +386,7 @@ typedef struct vulkan_context
+    unsigned swapchain_width;
+    unsigned swapchain_height;
+    unsigned swap_interval;
++   unsigned pre_rotate;
+    unsigned num_recycled_acquire_semaphores;
+ 
+    uint8_t flags;
+@@ -577,6 +578,9 @@ typedef struct vk
+    math_matrix_4x4 mvp, mvp_no_rot, mvp_menu; /* float alignment */
+    VkViewport vk_vp;
+    VkRenderPass render_pass;
++   VkRenderPass render_pass_noclear;
++   uint32_t pillar_clean_mask;
++   struct video_viewport last_pillar_vp;
+    struct video_viewport vp;
+    float translate_x;
+    float translate_y;
+diff --git a/gfx/common/wayland_common.c b/gfx/common/wayland_common.c
+index 8b0f557..56970d9 100644
+--- a/gfx/common/wayland_common.c
++++ b/gfx/common/wayland_common.c
+@@ -234,6 +234,33 @@ void libdecor_frame_handle_commit(struct libdecor_frame *frame,
+       void *data) { }
+ #endif
+ 
++int gfx_ctx_wl_get_duo_buffer_transform(gfx_ctx_wayland_data_t *wl)
++{
++   const char *env_pr;
++   int t;
++   if (!wl || !wl->fullscreen || !wl->current_output)
++      return WL_OUTPUT_TRANSFORM_NORMAL;
++   env_pr = getenv("DUO_VK_PREROTATE");
++   if (env_pr && env_pr[0] == '0')
++      return WL_OUTPUT_TRANSFORM_NORMAL;
++   t = wl->current_output->transform;
++   if (t == WL_OUTPUT_TRANSFORM_90 || t == WL_OUTPUT_TRANSFORM_270)
++      return t;
++   return WL_OUTPUT_TRANSFORM_NORMAL;
++}
++
++float gfx_ctx_wl_get_duo_surface_scale(void)
++{
++   const char *env_sc = getenv("DUO_VK_SURFACE_SCALE");
++   if (env_sc && env_sc[0] != '\0')
++   {
++      float v = (float)atof(env_sc);
++      if (v >= 0.40f && v <= 1.0f)
++         return v;
++   }
++   return 1.0f;
++}
++
+ void gfx_ctx_wl_get_video_size_common(void *data,
+       unsigned *width, unsigned *height)
+ {
+@@ -265,6 +292,28 @@ void gfx_ctx_wl_get_video_size_common(void *data,
+      *height = wl->fractional_scale ?
+         FRACTIONAL_SCALE_MULT(wl->height, wl->pending_fractional_scale_num) : wl->height * wl->pending_buffer_scale;
+    }
++
++   /* DuoLinux: optional wp_viewporter surface scale & pre-rotated physical swapchain extents */
++   {
++      float sc = gfx_ctx_wl_get_duo_surface_scale();
++      int tr   = gfx_ctx_wl_get_duo_buffer_transform(wl);
++      if (wl->viewport && sc < 0.999f)
++      {
++         unsigned sw = (unsigned)((float)(*width)  * sc + 0.5f) & ~1u;
++         unsigned sh = (unsigned)((float)(*height) * sc + 0.5f) & ~1u;
++         if (sw >= 320 && sh >= 240)
++         {
++            *width  = sw;
++            *height = sh;
++         }
++      }
++      if (tr == WL_OUTPUT_TRANSFORM_90 || tr == WL_OUTPUT_TRANSFORM_270)
++      {
++         unsigned tmp = *width;
++         *width       = *height;
++         *height      = tmp;
++      }
++   }
+ }
+ 
+ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
+@@ -1064,16 +1113,21 @@ void gfx_ctx_wl_check_window_common(gfx_ctx_wayland_data_t *wl,
+ 
+    get_video_size(wl, &new_width, &new_height);
+ 
+-   if (     wl->pending_buffer_scale != wl->buffer_scale
+-         || wl->pending_fractional_scale_num != wl->fractional_scale_num
+-         || new_width  != *width
+-         || new_height != *height)
+    {
+-      wl->buffer_scale         = wl->pending_buffer_scale;
+-      wl->fractional_scale_num = wl->pending_fractional_scale_num;
+-      *width                   = new_width;
+-      *height                  = new_height;
+-      *resize                  = true;
++      int desired_transform = gfx_ctx_wl_get_duo_buffer_transform(wl);
++      if (     wl->pending_buffer_scale != wl->buffer_scale
++            || wl->pending_fractional_scale_num != wl->fractional_scale_num
++            || desired_transform != wl->last_buffer_transform
++            || new_width  != *width
++            || new_height != *height)
++      {
++         wl->buffer_scale         = wl->pending_buffer_scale;
++         wl->fractional_scale_num = wl->pending_fractional_scale_num;
++         wl->buffer_transform     = desired_transform;
++         *width                   = new_width;
++         *height                  = new_height;
++         *resize                  = true;
++      }
+    }
+ 
+    *quit = (bool)frontend_driver_get_signal_handler_state();
+diff --git a/gfx/common/wayland_common.h b/gfx/common/wayland_common.h
+index 41f32a9..589e378 100644
+--- a/gfx/common/wayland_common.h
++++ b/gfx/common/wayland_common.h
+@@ -58,6 +58,9 @@ void libdecor_frame_handle_commit(struct libdecor_frame *frame,
+ void gfx_ctx_wl_get_video_size_common(void *data, unsigned *width,
+       unsigned *height);
+ 
++int gfx_ctx_wl_get_duo_buffer_transform(gfx_ctx_wayland_data_t *wl);
++float gfx_ctx_wl_get_duo_surface_scale(void);
++
+ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl);
+ 
+ void gfx_ctx_wl_update_title_common(void *data);
+diff --git a/gfx/drivers/vulkan.c b/gfx/drivers/vulkan.c
+index 203e144..6f37a11 100644
+--- a/gfx/drivers/vulkan.c
++++ b/gfx/drivers/vulkan.c
+@@ -2008,6 +2008,15 @@ static void vulkan_init_render_pass(
+ 
+    vkCreateRenderPass(vk->context->device,
+          &rp_info, NULL, &vk->render_pass);
++
++   /* DuoLinux Arch 2: Pillar-culled render pass (LOAD_OP_DONT_CARE, preserves pre-cleared
++    * black pillarboxes outside active 4:3 renderArea on Adreno TBDR GMEM). */
++   attachment.loadOp        = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++   attachment.initialLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++   attachment.finalLayout   = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++   vkCreateRenderPass(vk->context->device,
++         &rp_info, NULL, &vk->render_pass_noclear);
++   vk->pillar_clean_mask    = 0;
+ }
+ 
+ 
+@@ -2765,6 +2774,12 @@ static void vulkan_deinit_framebuffers(vk_t *vk)
+                vk->backbuffers[i].view, NULL);
+    }
+ 
++   if (vk->render_pass_noclear != VK_NULL_HANDLE)
++   {
++      vkDestroyRenderPass(vk->context->device, vk->render_pass_noclear, NULL);
++      vk->render_pass_noclear = VK_NULL_HANDLE;
++   }
++   vk->pillar_clean_mask = 0;
+    vkDestroyRenderPass(vk->context->device, vk->render_pass, NULL);
+ }
+ 
+@@ -3780,27 +3795,50 @@ static void vulkan_set_projection(vk_t *vk,
+          0.0f,     0.0f,    0.0f,    1.0f }
+    };
+ 
+-   /* Calculate projection. */
+-   matrix_4x4_ortho(vk->mvp_no_rot, ortho->left, ortho->right,
+-         ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
+-
+-   if (!allow_rotate)
+-      tmp = vk->mvp_no_rot;
+-   else
++   /* Calculate projection (including WSI pre-rotation for direct scanout).
++    * Vulkan Y-down NDC maps Wayland CCW pre_rot (1=90 CCW, 3=270 CCW) to (4 - pre_rot)*90 deg. */
+    {
+-      radians                 = M_PI * vk->rotation / 180.0f;
+-      cosine                  = cosf(radians);
+-      sine                    = sinf(radians);
+-      MAT_ELEM_4X4(rot, 0, 0) = cosine;
+-      MAT_ELEM_4X4(rot, 0, 1) = -sine;
+-      MAT_ELEM_4X4(rot, 1, 0) = sine;
+-      MAT_ELEM_4X4(rot, 1, 1) = cosine;
+-      matrix_4x4_multiply(tmp, rot, vk->mvp_no_rot);
+-   }
+-   matrix_4x4_multiply(vk->mvp, trn, tmp);
++      unsigned pre_rot     = vk->context ? (vk->context->pre_rotate & 3u) : 0;
++      unsigned pre_rot_deg = pre_rot ? ((4u - pre_rot) * 90u) : 0u;
++      unsigned total_deg   = (allow_rotate ? vk->rotation : 0u) + pre_rot_deg;
++
++      matrix_4x4_ortho(vk->mvp_no_rot, ortho->left, ortho->right,
++            ortho->bottom, ortho->top, ortho->znear, ortho->zfar);
++
++      if ((total_deg % 360u) == 0)
++         tmp = vk->mvp_no_rot;
++      else
++      {
++         radians                 = M_PI * (float)total_deg / 180.0f;
++         cosine                  = cosf(radians);
++         sine                    = sinf(radians);
++         MAT_ELEM_4X4(rot, 0, 0) = cosine;
++         MAT_ELEM_4X4(rot, 0, 1) = -sine;
++         MAT_ELEM_4X4(rot, 1, 0) = sine;
++         MAT_ELEM_4X4(rot, 1, 1) = cosine;
++         matrix_4x4_multiply(tmp, rot, vk->mvp_no_rot);
++      }
++      matrix_4x4_multiply(vk->mvp, trn, tmp);
+ 
+-   /* Required for translate_x+y / negative offsets to also work in RGUI */
+-   matrix_4x4_multiply(vk->mvp_menu, trn, vk->mvp_no_rot);
++      /* Apply pre-rotation to menu/OSD MVP too so menus stay upright */
++      if ((pre_rot_deg % 360u) == 0)
++      {
++         matrix_4x4_multiply(vk->mvp_menu, trn, vk->mvp_no_rot);
++      }
++      else
++      {
++         math_matrix_4x4 tmp_menu;
++         radians                 = M_PI * (float)pre_rot_deg / 180.0f;
++         cosine                  = cosf(radians);
++         sine                    = sinf(radians);
++         MAT_ELEM_4X4(rot, 0, 0) = cosine;
++         MAT_ELEM_4X4(rot, 0, 1) = -sine;
++         MAT_ELEM_4X4(rot, 1, 0) = sine;
++         MAT_ELEM_4X4(rot, 1, 1) = cosine;
++         matrix_4x4_multiply(tmp_menu, rot, vk->mvp_no_rot);
++         matrix_4x4_multiply(vk->mvp_menu, trn, tmp_menu);
++      }
++   }
+ }
+ 
+ static void vulkan_set_rotation(void *data, unsigned rotation)
+@@ -3828,41 +3866,65 @@ static void vulkan_set_video_mode(void *data,
+ static void vulkan_set_viewport(void *data, unsigned vp_width,
+       unsigned vp_height, bool force_full, bool allow_rotate)
+ {
+-   float device_aspect       = (float)vp_width / vp_height;
+    struct video_ortho ortho  = {0, 1, 0, 1, -1, 1};
+    settings_t *settings      = config_get_ptr();
+    bool video_scale_integer  = settings->bools.video_scale_integer;
+    vk_t *vk                  = (vk_t*)data;
++   unsigned pre_rot          = (vk && vk->context) ? vk->context->pre_rotate : 0;
++   bool swap_axes            = (pre_rot == 1 || pre_rot == 3);
++   unsigned log_w            = swap_axes ? vp_height : vp_width;
++   unsigned log_h            = swap_axes ? vp_width  : vp_height;
++   float device_aspect       = (float)log_w / (float)(log_h ? log_h : 1);
+ 
+    if (vk->ctx_driver->translate_aspect)
+       device_aspect         = vk->ctx_driver->translate_aspect(
+-            vk->ctx_data, vp_width, vp_height);
++            vk->ctx_data, log_w, log_h);
+ 
+    if (video_scale_integer && !force_full)
+    {
+       video_viewport_get_scaled_integer(&vk->vp,
+-            vp_width, vp_height,
++            log_w, log_h,
+             video_driver_get_aspect_ratio(),
+             vk->flags & VK_FLAG_KEEP_ASPECT,
+             true);
+-      vp_width  = vk->vp.width;
+-      vp_height = vk->vp.height;
+    }
+    else if ((vk->flags & VK_FLAG_KEEP_ASPECT) && !force_full)
+    {
+-      video_viewport_get_scaled_aspect2(&vk->vp, vp_width, vp_height,
++      video_viewport_get_scaled_aspect2(&vk->vp, log_w, log_h,
+             true, device_aspect, video_driver_get_aspect_ratio());
+-      vp_width        = vk->vp.width;
+-      vp_height       = vk->vp.height;
+    }
+    else
+    {
+       vk->vp.x        = 0;
+       vk->vp.y        = 0;
+-      vk->vp.width    = vp_width;
+-      vk->vp.height   = vp_height;
++      vk->vp.width    = log_w;
++      vk->vp.height   = log_h;
+    }
+ 
++   /* Map logical landscape viewport into pre-rotated physical swapchain coordinates */
++   if (swap_axes)
++   {
++      struct video_viewport lvp = vk->vp;
++      if (pre_rot == 1)
++      {
++         /* WL_OUTPUT_TRANSFORM_90 (90 CCW): x_phys = y_log, y_phys = W_log - (x_log + w_log) */
++         vk->vp.x      = lvp.y;
++         vk->vp.y      = (int)log_w - (lvp.x + (int)lvp.width);
++         vk->vp.width  = lvp.height;
++         vk->vp.height = lvp.width;
++      }
++      else
++      {
++         /* WL_OUTPUT_TRANSFORM_270 (270 CCW): x_phys = H_log - (y_log + h_log), y_phys = x_log */
++         vk->vp.x      = (int)log_h - (lvp.y + (int)lvp.height);
++         vk->vp.y      = lvp.x;
++         vk->vp.width  = lvp.height;
++         vk->vp.height = lvp.width;
++      }
++   }
++   vp_width  = vk->vp.width;
++   vp_height = vk->vp.height;
++
+    if (vk->vp.x < 0)
+    {
+       vk->translate_x = (float)vk->vp.x * 2;
+@@ -4697,21 +4759,95 @@ static bool vulkan_frame(void *data, const void *frame,
+    if (     (backbuffer->image != VK_NULL_HANDLE)
+          && (vk->context->flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN))
+    {
+-      rp_info.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+-      rp_info.pNext                    = NULL;
+-      rp_info.renderPass               = vk->render_pass;
+-      rp_info.framebuffer              = backbuffer->framebuffer;
+-      rp_info.renderArea.offset.x      = 0;
+-      rp_info.renderArea.offset.y      = 0;
+-      rp_info.renderArea.extent.width  = vk->context->swapchain_width;
+-      rp_info.renderArea.extent.height = vk->context->swapchain_height;
+-      rp_info.clearValueCount          = 1;
+-      rp_info.pClearValues             = &clear_color;
+-
+-      clear_color.color.float32[0]     = 0.0f;
+-      clear_color.color.float32[1]     = 0.0f;
+-      clear_color.color.float32[2]     = 0.0f;
+-      clear_color.color.float32[3]     = 0.0f;
++      {
++         bool has_full_draw = false;
++         bool allow_cull    = true;
++         const char *env_pc = getenv("DUO_VK_PILLAR_CULL");
++         unsigned sw        = vk->context->swapchain_width;
++         unsigned sh        = vk->context->swapchain_height;
++         uint32_t img_bit   = 1u << (swapchain_index & 31u);
++#ifdef VULKAN_HDR_SWAPCHAIN
++         if (use_main_buffer)
++            allow_cull = false;
++#endif
++         if (env_pc && env_pc[0] == '0')
++            allow_cull = false;
++#ifdef HAVE_OVERLAY
++         if (vk->flags & VK_FLAG_OVERLAY_ENABLE)
++            has_full_draw = true;
++#endif
++#if defined(HAVE_MENU)
++         if (vk->flags & VK_FLAG_MENU_ENABLE)
++            has_full_draw = true;
++         else if (statistics_show)
++            has_full_draw = true;
++#endif
++         if (!string_is_empty(msg))
++            has_full_draw = true;
++#ifdef HAVE_GFX_WIDGETS
++         if (widgets_active)
++            has_full_draw = true;
++#endif
++         if (has_full_draw)
++            vk->pillar_clean_mask = 0;
++
++         if (     vk->last_pillar_vp.x      != vk->vp.x
++               || vk->last_pillar_vp.y      != vk->vp.y
++               || vk->last_pillar_vp.width  != vk->vp.width
++               || vk->last_pillar_vp.height != vk->vp.height)
++         {
++            vk->pillar_clean_mask = 0;
++            vk->last_pillar_vp    = vk->vp;
++         }
++
++         {
++            int32_t rx  = vk->vp.x < 0 ? 0 : vk->vp.x;
++            int32_t ry  = vk->vp.y < 0 ? 0 : vk->vp.y;
++            uint32_t rw = (vk->vp.width > 0 && (uint32_t)rx < sw) ? (uint32_t)vk->vp.width : 0;
++            uint32_t rh = (vk->vp.height > 0 && (uint32_t)ry < sh) ? (uint32_t)vk->vp.height : 0;
++            if ((uint32_t)rx + rw > sw) rw = sw - (uint32_t)rx;
++            if ((uint32_t)ry + rh > sh) rh = sh - (uint32_t)ry;
++            bool is_pillar = (rw > 0 && rh > 0 && (rx > 0 || ry > 0 || rw < sw || rh < sh));
++
++            rp_info.sType       = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
++            rp_info.pNext       = NULL;
++            rp_info.framebuffer = backbuffer->framebuffer;
++
++            if (     allow_cull
++                  && !has_full_draw
++                  && is_pillar
++                  && vk->render_pass_noclear != VK_NULL_HANDLE
++                  && (vk->pillar_clean_mask & img_bit))
++            {
++               /* Steady-state 4:3 pillar-culled TBDR pass: skip clearing/loading/resolving 25% pillarbox tiles */
++               rp_info.renderPass               = vk->render_pass_noclear;
++               rp_info.renderArea.offset.x      = rx;
++               rp_info.renderArea.offset.y      = ry;
++               rp_info.renderArea.extent.width  = rw;
++               rp_info.renderArea.extent.height = rh;
++               rp_info.clearValueCount          = 0;
++               rp_info.pClearValues             = NULL;
++            }
++            else
++            {
++               rp_info.renderPass               = vk->render_pass;
++               rp_info.renderArea.offset.x      = 0;
++               rp_info.renderArea.offset.y      = 0;
++               rp_info.renderArea.extent.width  = sw;
++               rp_info.renderArea.extent.height = sh;
++               rp_info.clearValueCount          = 1;
++               rp_info.pClearValues             = &clear_color;
++
++               clear_color.color.float32[0]     = 0.0f;
++               clear_color.color.float32[1]     = 0.0f;
++               clear_color.color.float32[2]     = 0.0f;
++               clear_color.color.float32[3]     = 0.0f;
++
++               if (allow_cull && !has_full_draw && is_pillar)
++                  vk->pillar_clean_mask |= img_bit;
++            }
++         }
++      }
+ 
+       /* Begin render pass and set up viewport */
+       vkCmdBeginRenderPass(vk->cmd, &rp_info, VK_SUBPASS_CONTENTS_INLINE);
+diff --git a/gfx/drivers_context/wayland_vk_ctx.c b/gfx/drivers_context/wayland_vk_ctx.c
+index 5cfcdd8..4b8a222 100644
+--- a/gfx/drivers_context/wayland_vk_ctx.c
++++ b/gfx/drivers_context/wayland_vk_ctx.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include <unistd.h>
++#include <dlfcn.h>
+ 
+ #include <wayland-client.h>
+ #include <wayland-cursor.h>
+@@ -52,8 +53,80 @@ static void xdg_toplevel_handle_configure(void *data,
+    wl->configured = false;
+ }
+ 
++/* DuoLinux: RAII KWin NightLight inhibitor via dlopen(libdbus-1.so.3).
++ * KWin NightLight (color tint shader) prevents DRM plane-0 direct scanout;
++ * holding an inhibit cookie during fullscreen Vulkan gameplay unlocks 0% KWin GPU
++ * direct scanout and auto-restores NightLight the instant RetroArch exits. */
++static void *g_duo_dbus_lib  = NULL;
++static void *g_duo_dbus_conn = NULL;
++
++static void duo_nightlight_inhibit(bool enable)
++{
++   typedef void *(*fn_bus_get_priv)(int, void*);
++   typedef void *(*fn_msg_new)(const char*, const char*, const char*, const char*);
++   typedef void *(*fn_send_block)(void*, void*, int, void*);
++   typedef void  (*fn_msg_unref)(void*);
++   typedef void  (*fn_conn_close)(void*);
++   typedef void  (*fn_conn_unref)(void*);
++   typedef void  (*fn_err_init)(void*);
++   typedef void  (*fn_err_free)(void*);
++   const char *env_nl = getenv("DUO_VK_NIGHTLIGHT_INHIBIT");
++
++   if (!enable)
++   {
++      if (g_duo_dbus_conn && g_duo_dbus_lib)
++      {
++         fn_conn_close p_close = (fn_conn_close)dlsym(g_duo_dbus_lib, "dbus_connection_close");
++         fn_conn_unref p_unref = (fn_conn_unref)dlsym(g_duo_dbus_lib, "dbus_connection_unref");
++         if (p_close) p_close(g_duo_dbus_conn);
++         if (p_unref) p_unref(g_duo_dbus_conn);
++      }
++      g_duo_dbus_conn = NULL;
++      return;
++   }
++   if (env_nl && env_nl[0] == '0')
++      return;
++   if (g_duo_dbus_conn)
++      return;
++   if (!g_duo_dbus_lib)
++      g_duo_dbus_lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
++   if (!g_duo_dbus_lib)
++      return;
++   {
++      fn_err_init     p_einit = (fn_err_init)dlsym(g_duo_dbus_lib, "dbus_error_init");
++      fn_err_free     p_efree = (fn_err_free)dlsym(g_duo_dbus_lib, "dbus_error_free");
++      fn_bus_get_priv p_get   = (fn_bus_get_priv)dlsym(g_duo_dbus_lib, "dbus_bus_get_private");
++      fn_msg_new      p_mnew  = (fn_msg_new)dlsym(g_duo_dbus_lib, "dbus_message_new_method_call");
++      fn_send_block   p_send  = (fn_send_block)dlsym(g_duo_dbus_lib, "dbus_connection_send_with_reply_and_block");
++      fn_msg_unref    p_munrf = (fn_msg_unref)dlsym(g_duo_dbus_lib, "dbus_message_unref");
++      char err_buf[128];
++      void *conn, *msg, *rep;
++      if (!p_einit || !p_efree || !p_get || !p_mnew || !p_send || !p_munrf)
++         return;
++      memset(err_buf, 0, sizeof(err_buf));
++      p_einit(err_buf);
++      conn = p_get(0 /* DBUS_BUS_SESSION */, err_buf);
++      if (!conn)
++      {
++         p_efree(err_buf);
++         return;
++      }
++      msg = p_mnew("org.kde.KWin", "/org/kde/KWin/NightLight", "org.kde.KWin.NightLight", "inhibit");
++      if (msg)
++      {
++         rep = p_send(conn, msg, 1500, err_buf);
++         p_munrf(msg);
++         if (rep)
++            p_munrf(rep);
++      }
++      p_efree(err_buf);
++      g_duo_dbus_conn = conn;
++   }
++}
++
+ static void gfx_ctx_wl_destroy_resources(gfx_ctx_wayland_data_t *wl)
+ {
++   duo_nightlight_inhibit(false);
+    if (!wl)
+       return;
+    vulkan_context_destroy(&wl->vk, wl->surface);
+@@ -77,12 +150,51 @@ static void gfx_ctx_wl_check_window(void *data, bool *quit,
+ static bool gfx_ctx_wl_set_resize(void *data, unsigned width, unsigned height)
+ {
+    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
++   int desired_transform      = gfx_ctx_wl_get_duo_buffer_transform(wl);
+ 
+-   wl->last_buffer_scale = wl->buffer_scale;
++   wl->last_buffer_scale         = wl->buffer_scale;
+    wl->last_fractional_scale_num = wl->fractional_scale_num;
+-   if (!wl->fractional_scale)
++   wl->buffer_transform          = desired_transform;
++   wl->last_buffer_transform     = desired_transform;
++
++   if (wl->viewport)
++   {
++      wl_surface_set_buffer_scale(wl->surface, 1);
++      if (wl->width > 0 && wl->height > 0)
++         wp_viewport_set_destination(wl->viewport, wl->width, wl->height);
++   }
++   else if (!wl->fractional_scale)
+       wl_surface_set_buffer_scale(wl->surface, wl->buffer_scale);
+ 
++   wl_surface_set_buffer_transform(wl->surface, desired_transform);
++
++   /* Mark surface fully opaque & inhibit NightLight so KWin promotes XB24 UBWC buffer straight to DRM plane-0 */
++   if (wl->compositor && wl->width > 0 && wl->height > 0)
++   {
++      struct wl_region *opaque = wl_compositor_create_region(wl->compositor);
++      if (opaque)
++      {
++         wl_region_add(opaque, 0, 0, wl->width, wl->height);
++         wl_surface_set_opaque_region(wl->surface, opaque);
++         wl_region_destroy(opaque);
++      }
++   }
++
++   if (desired_transform == WL_OUTPUT_TRANSFORM_90)
++      wl->vk.context.pre_rotate = 1;
++   else if (desired_transform == WL_OUTPUT_TRANSFORM_270)
++      wl->vk.context.pre_rotate = 3;
++   else if (desired_transform == WL_OUTPUT_TRANSFORM_180)
++      wl->vk.context.pre_rotate = 2;
++   else
++      wl->vk.context.pre_rotate = 0;
++
++   duo_nightlight_inhibit(desired_transform != WL_OUTPUT_TRANSFORM_NORMAL);
++
++   if (desired_transform != WL_OUTPUT_TRANSFORM_NORMAL)
++      RARCH_LOG("[Wayland/Vulkan/Duo]: Pre-rotated direct scanout active (transform=%d, swapchain=%ux%u, logical=%ux%u).\n",
++            desired_transform, width, height, wl->width, wl->height);
++
+    if (vulkan_create_swapchain(&wl->vk, width, height, wl->swap_interval))
+    {
+       wl->ignore_configuration = false;
+diff --git a/input/common/wayland_common.c b/input/common/wayland_common.c
+index 9f5d273..c01c402 100644
+--- a/input/common/wayland_common.c
++++ b/input/common/wayland_common.c
+@@ -682,6 +682,7 @@ static void wl_output_handle_geometry(void *data,
+    oi->physical_height = physical_height;
+    oi->make            = strdup(make);
+    oi->model           = strdup(model);
++   oi->transform       = transform;
+ }
+ 
+ static void wl_output_handle_mode(void *data,
+diff --git a/input/common/wayland_common.h b/input/common/wayland_common.h
+index 8ccae5f..ede5c3b 100644
+--- a/input/common/wayland_common.h
++++ b/input/common/wayland_common.h
+@@ -88,6 +88,7 @@ typedef struct output_info
+    unsigned physical_width;
+    unsigned physical_height;
+    unsigned scale;
++   int transform;
+    char *make;
+    char *model;
+ } output_info_t;
+@@ -218,6 +219,8 @@ typedef struct gfx_ctx_wayland_data
+    unsigned last_buffer_scale;
+    unsigned pending_buffer_scale;
+    unsigned buffer_scale;
++   int buffer_transform;
++   int last_buffer_transform;
+    unsigned last_fractional_scale_num;
+    unsigned pending_fractional_scale_num;
+    unsigned fractional_scale_num;
