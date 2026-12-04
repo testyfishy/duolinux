@@ -106,6 +106,10 @@ bool hasNwjsMarkerInDir(const QString &dirPath) {
     if (dirPath.isEmpty())
         return false;
     const QDir d(dirPath);
+    if ((d.exists(QStringLiteral("www/js/rpg_core.js")) && d.exists(QStringLiteral("www/index.html"))) ||
+        (d.exists(QStringLiteral("js/rmmz_core.js")) && d.exists(QStringLiteral("index.html")))) {
+        return true;
+    }
     if (!d.exists(QStringLiteral("package.json")))
         return false;
     QFile pkgFile(d.filePath(QStringLiteral("package.json")));

@@ -627,17 +627,33 @@ if wdir and os.path.isdir(wdir) and wdir not in cands:
     cands.append(wdir)
 
 for d in cands:
+    is_rpgm_mv = (
+        os.path.isfile(os.path.join(d, "www", "js", "rpg_core.js"))
+        and os.path.isfile(os.path.join(d, "www", "index.html"))
+    )
+    is_rpgm_mz = (
+        os.path.isfile(os.path.join(d, "js", "rmmz_core.js"))
+        and os.path.isfile(os.path.join(d, "index.html"))
+    )
+
     pkg_path = os.path.join(d, "package.json")
-    if not os.path.isfile(pkg_path):
-        continue
-    try:
-        with open(pkg_path, "r", encoding="utf-8-sig") as f:
-            pkg = json.load(f)
-    except Exception:
-        continue
-    if not isinstance(pkg, dict):
-        continue
-    main_entry = str(pkg.get("main", "")).strip()
+    main_entry = ""
+    if os.path.isfile(pkg_path):
+        try:
+            with open(pkg_path, "r", encoding="utf-8-sig") as f:
+                pkg = json.load(f)
+            if isinstance(pkg, dict):
+                main_entry = str(pkg.get("main", "")).strip()
+        except Exception:
+            main_entry = ""
+
+    if is_rpgm_mv:
+        print(json.dumps({"gameDir": d, "main": main_entry or "www/index.html", "engine": "rpgmaker-mv"}))
+        break
+    if is_rpgm_mz:
+        print(json.dumps({"gameDir": d, "main": main_entry or "index.html", "engine": "rpgmaker-mz"}))
+        break
+
     low_main = main_entry.lower()
     if not (low_main.endswith(".html") or low_main.endswith(".htm")):
         continue
@@ -650,7 +666,7 @@ for d in cands:
         or rmode == "native-nwjs"
     )
     if has_marker:
-        print(json.dumps({"gameDir": d, "main": main_entry}))
+        print(json.dumps({"gameDir": d, "main": main_entry, "engine": "nwjs"}))
         break
 PY
 )"

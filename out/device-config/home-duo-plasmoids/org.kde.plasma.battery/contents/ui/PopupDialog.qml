@@ -35,6 +35,9 @@ PlasmaExtras.Representation {
     property string duoEffectiveProfile: "balanced"
     property bool duoGamemode: false
     property int duoGpuMaxMhz: 950
+    property bool duoUsbPlugged: false
+    property real duoUsbLimitW: 0.0
+    property string duoUsbSupply: ""
     property string duoTelemetrySummary: ""
     property bool duoBusy: false
     property string duoError: ""
@@ -106,6 +109,9 @@ PlasmaExtras.Representation {
                     effectiveProfile: dialog.duoEffectiveProfile
                     gamemodeActive: dialog.duoGamemode
                     gpuMaxMhz: dialog.duoGpuMaxMhz
+                    usbPlugged: dialog.duoUsbPlugged
+                    usbLimitW: dialog.duoUsbLimitW
+                    usbSupplyLabel: dialog.duoUsbSupply
                     telemetrySummary: dialog.duoTelemetrySummary
                     busy: dialog.duoBusy
                     errorText: dialog.duoError

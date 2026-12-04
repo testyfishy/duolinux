@@ -10,6 +10,7 @@
 #   - /etc/fex-emu/Config.json                              (0644 root:root, plus /usr/share/fex-emu symlink if absent)
 #   - /etc/udev/rules.d/99-duo-gpu-devfreq.rules            (0644 root:root + udevadm reload/trigger)
 #   - /etc/tmpfiles.d/99-duo-mm-perf.conf                   (0644 root:root + systemd-tmpfiles --create)
+#   - /etc/xdg/autostart/kaccess.desktop & ~/.config/autostart/kaccess.desktop (Hidden=true, reclaims ~27 MiB PSS)
 #   - /usr/share/kwin/scripts/duo-fullscreen-nightlight/{metadata.json,contents/code/main.js} (0644 root:root)
 #   - /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service (0644 root:root)
 #   - /usr/local/bin/duo-fullscreen-nightlightd             (0755 root:root, when built ARM64 binary is present)
@@ -83,6 +84,7 @@ DRIRC_SRC="$REPO_ROOT/overlay/etc/drirc"
 FEX_JSON_SRC="$REPO_ROOT/overlay/etc/fex-emu/Config.json"
 UDEV_GPU_SRC="$REPO_ROOT/overlay/etc/udev/rules.d/99-duo-gpu-devfreq.rules"
 MM_PERF_SRC="$REPO_ROOT/overlay/etc/tmpfiles.d/99-duo-mm-perf.conf"
+KACCESS_AUTOSTART_SRC="$REPO_ROOT/overlay/etc/xdg/autostart/kaccess.desktop"
 KWIN_NL_META_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json"
 KWIN_NL_JS_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js"
 DBUS_NL_SVC_SRC="$REPO_ROOT/overlay/usr/share/dbus-1/services/org.duolinux.NightLightGuard.service"
@@ -99,6 +101,7 @@ MIRROR_DRIRC="$REPO_ROOT/out/device-config/etc-drirc"
 MIRROR_FEX="$REPO_ROOT/out/device-config/etc-fex-emu/Config.json"
 MIRROR_UDEV_GPU="$REPO_ROOT/out/device-config/etc-udev-rules-d/99-duo-gpu-devfreq.rules"
 MIRROR_MM_PERF="$REPO_ROOT/out/device-config/etc-tmpfiles.d/99-duo-mm-perf.conf"
+MIRROR_KACCESS_AUTOSTART="$REPO_ROOT/out/device-config/autostart/kaccess.desktop"
 MIRROR_KWIN_NL_META="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/metadata.json"
 MIRROR_KWIN_NL_JS="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/contents/code/main.js"
 MIRROR_DBUS_NL_SVC="$REPO_ROOT/out/device-config/usr-share-dbus-1-services/org.duolinux.NightLightGuard.service"
@@ -143,7 +146,7 @@ validate_local_sources() {
     local f
     for f in \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
-        "$MM_PERF_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
+        "$MM_PERF_SRC" "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
     do
         if [ ! -f "$f" ]; then
@@ -161,6 +164,7 @@ validate_local_sources() {
         "$FEX_JSON_SRC|$MIRROR_FEX" \
         "$UDEV_GPU_SRC|$MIRROR_UDEV_GPU" \
         "$MM_PERF_SRC|$MIRROR_MM_PERF" \
+        "$KACCESS_AUTOSTART_SRC|$MIRROR_KACCESS_AUTOSTART" \
         "$KWIN_NL_META_SRC|$MIRROR_KWIN_NL_META" \
         "$KWIN_NL_JS_SRC|$MIRROR_KWIN_NL_JS" \
         "$DBUS_NL_SVC_SRC|$MIRROR_DBUS_NL_SVC"
@@ -191,10 +195,10 @@ validate_local_sources() {
         node --check "$KWIN_NL_JS_SRC"
     fi
 
-    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, KWin JS/JSON, D-Bus service, QML
+    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, autostart, KWin JS/JSON, D-Bus service, QML
     python3 - \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
-        "$MM_PERF_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
+        "$MM_PERF_SRC" "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" <<'PY'
 import json
 import re
@@ -204,13 +208,13 @@ from pathlib import Path
 
 (
     env_p, prof_p, drirc_p, fex_p, udev_p,
-    mm_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
+    mm_p, kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
-) = [Path(p) for p in sys.argv[1:16]]
+) = [Path(p) for p in sys.argv[1:17]]
 
 all_files = (
     env_p, prof_p, drirc_p, fex_p, udev_p,
-    mm_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
+    mm_p, kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
 )
 
@@ -327,7 +331,7 @@ udev_lines = [l.strip() for l in udev_p.read_text(encoding="utf-8").splitlines()
 if not any('KERNEL=="5900000.gpu"' in l and 'ATTR{polling_interval}="10"' in l for l in udev_lines):
     sys.exit(f"ERROR: {udev_p} missing expected 5900000.gpu polling_interval=10 rule")
 
-# 6. tmpfiles.d 99-duo-mm-perf.conf validation
+# 6. tmpfiles.d 99-duo-mm-perf.conf validation (THP + MGLRU + schedutil rate_limit_us)
 expected_mm = {
     "/sys/kernel/mm/transparent_hugepage/enabled": "madvise",
     "/sys/kernel/mm/transparent_hugepage/defrag": "defer+madvise",
@@ -335,6 +339,8 @@ expected_mm = {
     "/sys/kernel/mm/transparent_hugepage/khugepaged/alloc_sleep_millisecs": "60000",
     "/sys/kernel/mm/lru_gen/enabled": "7",
     "/sys/kernel/mm/lru_gen/min_ttl_ms": "1000",
+    "/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us": "500",
+    "/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us": "500",
 }
 parsed_mm = {}
 for lineno, line in enumerate(mm_p.read_text(encoding="utf-8").splitlines(), 1):
@@ -348,6 +354,14 @@ for lineno, line in enumerate(mm_p.read_text(encoding="utf-8").splitlines(), 1):
 for k, v in expected_mm.items():
     if parsed_mm.get(k) != v:
         sys.exit(f"ERROR: {mm_p} expected {k}={v!r}, got {parsed_mm.get(k)!r}")
+for forbidden_knob in ("up_rate_limit_us", "down_rate_limit_us"):
+    if any(forbidden_knob in k for k in parsed_mm):
+        sys.exit(f"ERROR: {mm_p} must not reference non-existent mainline 7.2.11 knob {forbidden_knob!r}")
+
+# 6b. kaccess.desktop autostart gate validation (R-11: -27 MiB PSS)
+kaccess_lines = [l.strip() for l in kaccess_p.read_text(encoding="utf-8").splitlines() if l.strip()]
+if kaccess_lines != ["[Desktop Entry]", "Hidden=true"]:
+    sys.exit(f"ERROR: Unexpected kaccess.desktop content in {kaccess_p}: {kaccess_lines!r}")
 
 # 7. Global Fullscreen NightLight Guard (KWin 6 metadata.json, main.js, D-Bus service)
 kmeta = json.loads(kwin_meta_p.read_text(encoding="utf-8"))
@@ -394,6 +408,7 @@ install_from_staging() {
         /etc/fex-emu \
         /etc/udev/rules.d \
         /etc/tmpfiles.d \
+        /etc/xdg/autostart \
         /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code \
         /usr/share/dbus-1/services \
         /usr/local/bin \
@@ -405,6 +420,7 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/Config.json" /etc/fex-emu/Config.json
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/kaccess.desktop" /etc/xdg/autostart/kaccess.desktop
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/org.duolinux.NightLightGuard.service" /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service
@@ -432,6 +448,12 @@ install_from_staging() {
     fi
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
         "${sudo_cmd[@]}" systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
+    fi
+
+    # Gate kaccess autostart for user duo too (~27 MiB PSS reclaim, persists across plasma-desktop upgrades)
+    if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
+        "${sudo_cmd[@]}" install -d -o duo -g duo -m 0755 /home/duo/.config/autostart
+        "${sudo_cmd[@]}" install -o duo -g duo -m 0644 "$stage_dir/kaccess.desktop" /home/duo/.config/autostart/kaccess.desktop
     fi
 
     # Update Plasma 6 battery plasmoid selector QML if installed for user duo
@@ -486,6 +508,7 @@ install_from_staging() {
         /etc/fex-emu/Config.json \
         /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
         /etc/tmpfiles.d/99-duo-mm-perf.conf \
+        /etc/xdg/autostart/kaccess.desktop \
         /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json \
         /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js \
         /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service \
@@ -516,6 +539,7 @@ cp "$DRIRC_SRC" "$LOCAL_STAGE/drirc"
 cp "$FEX_JSON_SRC" "$LOCAL_STAGE/Config.json"
 cp "$UDEV_GPU_SRC" "$LOCAL_STAGE/99-duo-gpu-devfreq.rules"
 cp "$MM_PERF_SRC" "$LOCAL_STAGE/99-duo-mm-perf.conf"
+cp "$KACCESS_AUTOSTART_SRC" "$LOCAL_STAGE/kaccess.desktop"
 cp "$KWIN_NL_META_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.metadata.json"
 cp "$KWIN_NL_JS_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.main.js"
 cp "$DBUS_NL_SVC_SRC" "$LOCAL_STAGE/org.duolinux.NightLightGuard.service"
@@ -533,6 +557,7 @@ STAGE_FILES=(
     Config.json
     99-duo-gpu-devfreq.rules
     99-duo-mm-perf.conf
+    kaccess.desktop
     duo-fullscreen-nightlight.metadata.json
     duo-fullscreen-nightlight.main.js
     org.duolinux.NightLightGuard.service
@@ -600,6 +625,7 @@ $SUDO install -d -o root -g root -m 0755 \
     /etc/fex-emu \
     /etc/udev/rules.d \
     /etc/tmpfiles.d \
+    /etc/xdg/autostart \
     /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code \
     /usr/share/dbus-1/services \
     /usr/local/bin \
@@ -611,6 +637,7 @@ $SUDO install -o root -g root -m 0644 "$STAGE/drirc" /etc/drirc
 $SUDO install -o root -g root -m 0644 "$STAGE/Config.json" /etc/fex-emu/Config.json
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
+$SUDO install -o root -g root -m 0644 "$STAGE/kaccess.desktop" /etc/xdg/autostart/kaccess.desktop
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
 $SUDO install -o root -g root -m 0644 "$STAGE/org.duolinux.NightLightGuard.service" /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service
@@ -634,6 +661,11 @@ if [ -f /etc/tmpfiles.d/duo-gpu-devfreq.conf ] && grep -q "polling_interval.*16$
 fi
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     $SUDO systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
+fi
+
+if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
+    $SUDO install -d -o duo -g duo -m 0755 /home/duo/.config/autostart
+    $SUDO install -o duo -g duo -m 0644 "$STAGE/kaccess.desktop" /home/duo/.config/autostart/kaccess.desktop
 fi
 
 PLASMOID_UI="/home/duo/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui"
@@ -684,6 +716,7 @@ sha256sum \
     /etc/fex-emu/Config.json \
     /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
     /etc/tmpfiles.d/99-duo-mm-perf.conf \
+    /etc/xdg/autostart/kaccess.desktop \
     /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json \
     /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js \
     /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service \

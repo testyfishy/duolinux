@@ -30,6 +30,9 @@ PlasmoidItem {
     property string duoEffectiveProfile: "balanced"
     property bool duoGamemode: false
     property int duoGpuMaxMhz: 950
+    property bool duoUsbPlugged: false
+    property real duoUsbLimitW: 0.0
+    property string duoUsbSupply: ""
     property string duoTelemetrySummary: ""
     property bool duoBusy: false
     property string duoError: ""
@@ -75,6 +78,17 @@ PlasmoidItem {
                 batterymonitor.duoGamemode = !!obj.gamemode;
                 if (typeof obj.gpu_max_mhz === "number" && obj.gpu_max_mhz > 0) {
                     batterymonitor.duoGpuMaxMhz = Math.round(obj.gpu_max_mhz);
+                }
+                batterymonitor.duoUsbPlugged = !!obj.usb_plugged;
+                if (typeof obj.usb_limit_w === "number" && isFinite(obj.usb_limit_w) && obj.usb_limit_w >= 0) {
+                    batterymonitor.duoUsbLimitW = obj.usb_limit_w;
+                } else {
+                    batterymonitor.duoUsbLimitW = 0.0;
+                }
+                if (typeof obj.usb_supply === "string") {
+                    batterymonitor.duoUsbSupply = obj.usb_supply.trim();
+                } else {
+                    batterymonitor.duoUsbSupply = "";
                 }
                 if (typeof obj.summary === "string") {
                     batterymonitor.duoTelemetrySummary = obj.summary;
@@ -406,6 +420,9 @@ PlasmoidItem {
         duoEffectiveProfile: batterymonitor.duoEffectiveProfile
         duoGamemode: batterymonitor.duoGamemode
         duoGpuMaxMhz: batterymonitor.duoGpuMaxMhz
+        duoUsbPlugged: batterymonitor.duoUsbPlugged
+        duoUsbLimitW: batterymonitor.duoUsbLimitW
+        duoUsbSupply: batterymonitor.duoUsbSupply
         duoTelemetrySummary: batterymonitor.duoTelemetrySummary
         duoBusy: batterymonitor.duoBusy
         duoError: batterymonitor.duoError

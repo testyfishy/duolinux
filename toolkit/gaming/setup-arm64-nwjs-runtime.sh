@@ -532,13 +532,28 @@ def mirror_dir_with_greenworks_stub(src_dir: str, dst_dir: str, gw_stub_js: str)
 
 def stage_game(game_dir: str, stage_dir: str, runtime_dir: str, window_mode: str, res_wh: str) -> None:
     src_pkg = os.path.join(game_dir, "package.json")
-    if not os.path.isfile(src_pkg):
+    pkg = None
+    if os.path.isfile(src_pkg):
+        with open(src_pkg, "r", encoding="utf-8-sig") as f:
+            pkg = json.load(f)
+        if not isinstance(pkg, dict):
+            raise ValueError("package.json root is not an object")
+    elif os.path.isfile(os.path.join(game_dir, "www", "js", "rpg_core.js")) and os.path.isfile(
+        os.path.join(game_dir, "www", "index.html")
+    ):
+        pkg = {"name": os.path.basename(os.path.abspath(game_dir)) or "rpgmaker-mv", "main": "www/index.html"}
+    elif os.path.isfile(os.path.join(game_dir, "js", "rmmz_core.js")) and os.path.isfile(
+        os.path.join(game_dir, "index.html")
+    ):
+        pkg = {"name": os.path.basename(os.path.abspath(game_dir)) or "rpgmaker-mz", "main": "index.html"}
+    else:
         raise FileNotFoundError(f"Missing package.json in {game_dir}")
 
-    with open(src_pkg, "r", encoding="utf-8-sig") as f:
-        pkg = json.load(f)
-    if not isinstance(pkg, dict):
-        raise ValueError("package.json root is not an object")
+    if not pkg.get("main"):
+        if os.path.isfile(os.path.join(game_dir, "www", "index.html")):
+            pkg["main"] = "www/index.html"
+        elif os.path.isfile(os.path.join(game_dir, "index.html")):
+            pkg["main"] = "index.html"
 
     if os.path.lexists(stage_dir):
         shutil.rmtree(stage_dir)

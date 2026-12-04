@@ -17,6 +17,9 @@ Item {
     property string effectiveProfile: "balanced"
     property bool gamemodeActive: false
     property int gpuMaxMhz: 950
+    property bool usbPlugged: false
+    property real usbLimitW: 0.0
+    property string usbSupplyLabel: ""
     property string telemetrySummary: ""
     property bool busy: false
     property string errorText: ""
@@ -26,6 +29,22 @@ Item {
     implicitHeight: contentCol.implicitHeight + 16
 
     readonly property int displayGpuMaxMhz: root.gpuMaxMhz > 0 ? root.gpuMaxMhz : 950
+    readonly property bool isLimitedSupply: root.usbPlugged && root.usbLimitW > 0.0 && root.usbLimitW < 10.0
+    readonly property bool isFastSupply: root.usbPlugged && root.usbLimitW >= 14.0
+    readonly property bool showSupplyBadge: isLimitedSupply || isFastSupply
+    readonly property string formattedSupplyBase: {
+        if (root.usbSupplyLabel !== "") {
+            return root.usbSupplyLabel;
+        }
+        const roundedTenths = Math.round(root.usbLimitW * 10) / 10;
+        const wStr = (Math.abs(roundedTenths - Math.round(roundedTenths)) < 0.05)
+            ? String(Math.round(roundedTenths))
+            : roundedTenths.toFixed(1);
+        return root.usbLimitW >= 14.0 ? (wStr + "W USB-C") : (wStr + "W USB");
+    }
+    readonly property string supplyBadgeText: root.isLimitedSupply
+        ? (root.formattedSupplyBase + " · Limited")
+        : root.formattedSupplyBase
 
     readonly property var profileOptions: [
         {
@@ -272,6 +291,34 @@ Item {
                     font.weight: Font.Medium
                     elide: Text.ElideRight
                     renderType: Text.NativeRendering
+                }
+
+                Rectangle {
+                    visible: root.showSupplyBadge
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.maximumWidth: 140
+                    implicitHeight: 18
+                    implicitWidth: Math.min(supplyBadgeLbl.implicitWidth + 10, 140)
+                    radius: 9
+                    color: root.isLimitedSupply
+                        ? Qt.rgba(0.96, 0.62, 0.04, 0.22)
+                        : Qt.rgba(0.08, 0.72, 0.65, 0.22)
+                    border.width: 1
+                    border.color: root.isLimitedSupply ? "#FBBF24" : "#2DD4BF"
+
+                    Text {
+                        id: supplyBadgeLbl
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - 8)
+                        text: root.supplyBadgeText
+                        textFormat: Text.PlainText
+                        color: root.isLimitedSupply ? "#FDE68A" : "#99F6E4"
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignHCenter
+                        renderType: Text.NativeRendering
+                    }
                 }
             }
         }

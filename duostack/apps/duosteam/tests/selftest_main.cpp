@@ -1269,7 +1269,89 @@ sleep 30
             if (recNwjs.fpsCap != FpsCap::FpsOff || recNwjs.graphicsBackend != GraphicsBackend::Native)
                 return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for NwjsNative"));
 
-            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native, NW.js Native ARM64; avg=%.2fms)\n",
+            // Verify RPG Maker MV detection (www/js/rpg_core.js + www/index.html -> NwjsNative, even without nw.dll / package.json)
+            const QString rpgmMvDir = tempRoot.filePath(QStringLiteral("RpgMakerMvGame"));
+            QDir().mkpath(rpgmMvDir + QStringLiteral("/www/js"));
+            QDir().mkpath(rpgmMvDir + QStringLiteral("/www/data"));
+            const QString rpgmMvExe = rpgmMvDir + QStringLiteral("/Game.exe");
+            if (!writeSyntheticPe(rpgmMvExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic RPG Maker MV EXE fixture"));
+            {
+                QFile jsf(rpgmMvDir + QStringLiteral("/www/js/rpg_core.js"));
+                jsf.open(QIODevice::WriteOnly);
+                jsf.write("// RPG Maker MV core\n");
+                QFile hf(rpgmMvDir + QStringLiteral("/www/index.html"));
+                hf.open(QIODevice::WriteOnly);
+                hf.write("<!DOCTYPE html><html></html>\n");
+                QFile sf(rpgmMvDir + QStringLiteral("/www/data/System.json"));
+                sf.open(QIODevice::WriteOnly);
+                sf.write("{\"gameTitle\":\"Test MV\"}\n");
+            }
+            const PeBinaryProfile pMv = PeInspector::discoverBestExecutable(rpgmMvDir);
+            if (!pMv.valid || pMv.filePath != rpgmMvExe ||
+                pMv.engine != GameEngineKind::NwjsNative ||
+                pMv.recommendedGpu != GraphicsBackend::Native ||
+                pMv.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed RPG Maker MV -> NwjsNative detection (exe=%1 engine=%2)")
+                                .arg(pMv.filePath, gameEngineLabel(pMv.engine)));
+            }
+            GameLaunchConfig recMv;
+            PeInspector::applyRecommendations(recMv, pMv);
+            if (recMv.fpsCap != FpsCap::FpsOff || recMv.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for RPG Maker MV"));
+
+            // Verify RPG Maker MZ detection (js/rmmz_core.js + index.html -> NwjsNative)
+            const QString rpgmMzDir = tempRoot.filePath(QStringLiteral("RpgMakerMzGame"));
+            QDir().mkpath(rpgmMzDir + QStringLiteral("/js"));
+            QDir().mkpath(rpgmMzDir + QStringLiteral("/data"));
+            const QString rpgmMzExe = rpgmMzDir + QStringLiteral("/Game.exe");
+            if (!writeSyntheticPe(rpgmMzExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic RPG Maker MZ EXE fixture"));
+            {
+                QFile pf(rpgmMzDir + QStringLiteral("/package.json"));
+                pf.open(QIODevice::WriteOnly);
+                pf.write("{\"name\":\"TestMZ\",\"main\":\"index.html\"}\n");
+                QFile jsf(rpgmMzDir + QStringLiteral("/js/rmmz_core.js"));
+                jsf.open(QIODevice::WriteOnly);
+                jsf.write("// RPG Maker MZ core\n");
+                QFile hf(rpgmMzDir + QStringLiteral("/index.html"));
+                hf.open(QIODevice::WriteOnly);
+                hf.write("<!DOCTYPE html><html></html>\n");
+                QFile sf(rpgmMzDir + QStringLiteral("/data/System.json"));
+                sf.open(QIODevice::WriteOnly);
+                sf.write("{\"gameTitle\":\"Test MZ\"}\n");
+            }
+            const PeBinaryProfile pMz = PeInspector::discoverBestExecutable(rpgmMzDir);
+            if (!pMz.valid || pMz.filePath != rpgmMzExe ||
+                pMz.engine != GameEngineKind::NwjsNative ||
+                pMz.recommendedGpu != GraphicsBackend::Native ||
+                pMz.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed RPG Maker MZ -> NwjsNative detection (exe=%1 engine=%2)")
+                                .arg(pMz.filePath, gameEngineLabel(pMz.engine)));
+            }
+            GameLaunchConfig recMz;
+            PeInspector::applyRecommendations(recMz, pMz);
+            if (recMz.fpsCap != FpsCap::FpsOff || recMz.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for RPG Maker MZ"));
+
+            // Verify legacy Ruby RGSS RPG Maker VX Ace stays GameEngineKind::RpgMaker (NOT falsely promoted to NwjsNative)
+            const QString rpgmVxDir = tempRoot.filePath(QStringLiteral("RpgMakerVxAceGame"));
+            QDir().mkpath(rpgmVxDir + QStringLiteral("/System"));
+            const QString rpgmVxExe = rpgmVxDir + QStringLiteral("/Game.exe");
+            if (!writeSyntheticPe(rpgmVxExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic RPG Maker VX Ace EXE fixture"));
+            {
+                QFile dllf(rpgmVxDir + QStringLiteral("/System/RGSS301.dll"));
+                dllf.open(QIODevice::WriteOnly);
+                dllf.write("MZ");
+            }
+            const PeBinaryProfile pVx = PeInspector::discoverBestExecutable(rpgmVxDir);
+            if (!pVx.valid || pVx.engine != GameEngineKind::RpgMaker) {
+                return fail(QStringLiteral("PeInspector misclassified legacy RGSS3 RPG Maker (engine=%1)")
+                                .arg(gameEngineLabel(pVx.engine)));
+            }
+
+            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native, NW.js + RPG Maker MV/MZ Native ARM64; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -1768,6 +1850,24 @@ sleep 30
                         nwEnv.value(QStringLiteral("DUOSTEAM_MANGOHUD_CSV")).toString().isEmpty()) {
                         return fail(QStringLiteral("duosteam-run native-arm64-nwjs dry-run mismatch: runtime=%1")
                                         .arg(nwObj.value(QStringLiteral("runtime")).toString()));
+                    }
+
+                    // Verify RPG Maker MV & MZ dry-run automatically route through native-arm64-nwjs
+                    for (const QString &subDir : {QStringLiteral("RpgMakerMvGame"), QStringLiteral("RpgMakerMzGame")}) {
+                        const QString rmDir = tempRoot.filePath(subDir);
+                        QJsonObject rmObj;
+                        const QStringList rmArgs = {
+                            QStringLiteral("--exe"), rmDir + QStringLiteral("/Game.exe"),
+                            QStringLiteral("--workdir"), rmDir,
+                            QStringLiteral("--mangohud"), QStringLiteral("0"),
+                            QStringLiteral("--fps"), QStringLiteral("0"),
+                        };
+                        if (!runDryRun(rmArgs, rmObj, dryErr))
+                            return fail(dryErr);
+                        if (rmObj.value(QStringLiteral("runtime")).toString() != QLatin1String("native-arm64-nwjs")) {
+                            return fail(QStringLiteral("duosteam-run did not route %1 to native-arm64-nwjs (got runtime=%2)")
+                                            .arg(subDir, rmObj.value(QStringLiteral("runtime")).toString()));
+                        }
                     }
                 }
 

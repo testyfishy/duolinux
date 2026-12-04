@@ -269,13 +269,32 @@ bool isFusedLoveZipFile(const QString &exePath) {
     return false;
 }
 
+bool isRpgMakerMvDir(const QDir &dir) {
+    return dir.exists(QStringLiteral("www/js/rpg_core.js")) &&
+           dir.exists(QStringLiteral("www/index.html"));
+}
+
+bool isRpgMakerMzDir(const QDir &dir) {
+    return dir.exists(QStringLiteral("js/rmmz_core.js")) &&
+           dir.exists(QStringLiteral("index.html"));
+}
+
 bool isNwjsGameDir(const QDir &dir) {
+    // RPG Maker MV (www/js/rpg_core.js + www/index.html) and RPG Maker MZ
+    // (js/rmmz_core.js + index.html) are HTML5/Chromium NW.js titles that run
+    // directly on native-arm64-nwjs (Wayland Ozone, 0% x86 translation).
+    if (isRpgMakerMvDir(dir) || isRpgMakerMzDir(dir))
+        return true;
+
     if (!dir.exists(QStringLiteral("package.json")))
         return false;
     QFile f(dir.filePath(QStringLiteral("package.json")));
     if (!f.open(QIODevice::ReadOnly))
         return false;
-    const QJsonDocument doc = QJsonDocument::fromJson(f.read(65536));
+    QByteArray raw = f.read(65536);
+    if (raw.startsWith("\xEF\xBB\xBF"))
+        raw.remove(0, 3);
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
     if (!doc.isObject())
         return false;
     const QString mainEntry = doc.object().value(QStringLiteral("main")).toString().trimmed();
