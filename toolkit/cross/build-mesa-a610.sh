@@ -103,6 +103,11 @@ if ! grep -q 'a610_raw_magic_regs' src/freedreno/common/freedreno_devices.py; th
     echo "Applying $PATCH..."
     patch -p1 < "$PATCH"
 fi
+MV_PATCH="$REPO/patches/mesa/0002-turnip-a610-multiviewport-$VER.patch"
+if [ -f "$MV_PATCH" ] && grep -q 'features->multiViewport = pdevice->info->props.has_hw_multiview;' src/freedreno/vulkan/tu_device.cc; then
+    echo "Applying $MV_PATCH..."
+    patch -p1 < "$MV_PATCH"
+fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
 # Debian 13 trixie (1.44). wayland-protocols is pure build-time XML compiled by

@@ -3,14 +3,15 @@
 # (Turnip Vulkan + Freedreno GL/GLES/EGL/GBM) on Retroid Pocket Duo Lite (SM6125).
 #
 # Usage:
-#   bash toolkit/cross/deploy-mesa-a610.sh [--host duo@10.55.0.1] [--tarball PATH]
+#   bash toolkit/cross/deploy-mesa-a610.sh [--host duo@10.55.0.1] [--key ~/.ssh/duo_ssh_key] [--tarball PATH]
 #   bash toolkit/cross/deploy-mesa-a610.sh --validate-only [--tarball PATH]
-#   bash toolkit/cross/deploy-mesa-a610.sh --rollback [--host duo@10.55.0.1]
+#   bash toolkit/cross/deploy-mesa-a610.sh --rollback [--host duo@10.55.0.1] [--key ~/.ssh/duo_ssh_key]
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEFAULT_VER="${MESA_VERSION:-26.3.1}"
 HOST="${DUO_HOST:-duo@10.55.0.1}"
+SSH_KEY="${DUO_KEY:-}"
 MODE="deploy"
 TARBALL=""
 
@@ -18,6 +19,10 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --host)
             HOST="$2"
+            shift 2
+            ;;
+        --key)
+            SSH_KEY="$2"
             shift 2
             ;;
         --tarball)
@@ -133,8 +138,25 @@ PY
     echo "PASS: all offline validation checks succeeded"
 }
 
+if [ -z "$SSH_KEY" ]; then
+    if [ -f "$HOME/.ssh/duo_key" ]; then
+        SSH_KEY="$HOME/.ssh/duo_key"
+    elif [ -f "$HOME/.ssh/duo_ssh_key" ]; then
+        SSH_KEY="$HOME/.ssh/duo_ssh_key"
+    fi
+fi
+
+SSH_OPTS=(-o ConnectTimeout=5 -o BatchMode=yes)
+if [ -n "$SSH_KEY" ]; then
+    if [ ! -f "$SSH_KEY" ]; then
+        echo "ERROR: SSH key not found: $SSH_KEY" >&2
+        exit 1
+    fi
+    SSH_OPTS+=(-i "$SSH_KEY")
+fi
+
 check_ssh() {
-    if ! ssh -o ConnectTimeout=4 -o BatchMode=yes "$HOST" "true" 2>/dev/null; then
+    if ! ssh "${SSH_OPTS[@]}" "$HOST" "true" 2>/dev/null; then
         echo "ERROR: $HOST is unreachable (SSH_EXIT=255)" >&2
         exit 255
     fi
@@ -142,7 +164,7 @@ check_ssh() {
 
 verify_remote() {
     echo "=== Remote live verification on $HOST ==="
-    ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" bash -s <<'REMOTE_VERIFY'
+    ssh "${SSH_OPTS[@]}" "$HOST" bash -s <<'REMOTE_VERIFY'
 set -euo pipefail
 echo "--- ldconfig ---"
 ldconfig -p | grep -E 'libEGL_mesa|libGLX_mesa|libgbm' | head -n 10 || true
@@ -179,7 +201,7 @@ fi
 if [ "$MODE" = "rollback" ]; then
     check_ssh
     echo "=== Rolling back /opt/mesa-a610 on $HOST ==="
-    ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" bash -s <<'REMOTE_ROLLBACK'
+    ssh "${SSH_OPTS[@]}" "$HOST" bash -s <<'REMOTE_ROLLBACK'
 set -euo pipefail
 if [ ! -d /opt/mesa-a610.bak-prev ]; then
     echo "ERROR: /opt/mesa-a610.bak-prev does not exist on device" >&2
@@ -210,7 +232,7 @@ validate_local
 check_ssh
 
 echo "=== Staging tarball and configs to $HOST ==="
-scp -o ConnectTimeout=5 -o BatchMode=yes \
+scp "${SSH_OPTS[@]}" \
     "$TARBALL" \
     "$ICD_JSON" \
     "$EGL_JSON" \
@@ -219,7 +241,7 @@ scp -o ConnectTimeout=5 -o BatchMode=yes \
     "$HOST:/tmp/"
 
 TAR_BASE="$(basename "$TARBALL")"
-ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" bash -s -- "$TAR_BASE" <<'REMOTE_DEPLOY'
+ssh "${SSH_OPTS[@]}" "$HOST" bash -s -- "$TAR_BASE" <<'REMOTE_DEPLOY'
 set -euo pipefail
 TAR_BASE="$1"
 STAGE="/tmp/mesa-a610-stage"

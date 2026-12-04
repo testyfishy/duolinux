@@ -104,20 +104,23 @@ MIRROR_KWIN_NL_JS="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fulls
 MIRROR_DBUS_NL_SVC="$REPO_ROOT/out/device-config/usr-share-dbus-1-services/org.duolinux.NightLightGuard.service"
 
 find_arm64_binary() {
-    local cand
+    local cand best=""
     for cand in "$@"; do
         if [ -f "$cand" ] && [ -x "$cand" ]; then
             if command -v file >/dev/null 2>&1; then
-                if file -b "$cand" 2>/dev/null | grep -qiE 'ELF 64-bit.*(ARM aarch64|aarch64)'; then
-                    printf '%s\n' "$cand"
-                    return 0
+                if ! file -b "$cand" 2>/dev/null | grep -qiE 'ELF 64-bit.*(ARM aarch64|aarch64)'; then
+                    continue
                 fi
-            else
-                printf '%s\n' "$cand"
-                return 0
+            fi
+            if [ -z "$best" ] || [ "$cand" -nt "$best" ]; then
+                best="$cand"
             fi
         fi
     done
+    if [ -n "$best" ]; then
+        printf '%s\n' "$best"
+        return 0
+    fi
     return 1
 }
 
@@ -458,7 +461,7 @@ install_from_staging() {
             if [ "$(id -un)" = "duo" ]; then
                 kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
             else
-                "${sudo_cmd[@]}" -u duo kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
+                sudo -u duo kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
             fi
         fi
         if [ -S "/run/user/${duo_uid}/bus" ]; then
@@ -466,8 +469,8 @@ install_from_staging() {
                 DBUS_SESSION_BUS_ADDRESS="$duo_bus" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
                     DBUS_SESSION_BUS_ADDRESS="$duo_bus" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
             else
-                "${sudo_cmd[@]}" -u duo DBUS_SESSION_BUS_ADDRESS="$duo_bus" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
-                    "${sudo_cmd[@]}" -u duo DBUS_SESSION_BUS_ADDRESS="$duo_bus" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
+                sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
+                    sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
             fi
         fi
     fi
@@ -653,7 +656,7 @@ if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
         if [ "$(id -un)" = "duo" ]; then
             kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
         else
-            $SUDO -u duo kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
+            sudo -u duo kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
         fi
     fi
     if [ -S "/run/user/${DUO_UID}/bus" ]; then
@@ -661,8 +664,8 @@ if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
             DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
                 DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
         else
-            $SUDO -u duo DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
-                $SUDO -u duo DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
+            sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
+                sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
         fi
     fi
 fi
