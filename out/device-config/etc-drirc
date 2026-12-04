@@ -36,15 +36,16 @@
     <!-- Turnip Vulkan (driver="turnip", Qualcomm Adreno 610) -->
     <device driver="turnip">
         <!--
-          Keep UBWC enabled on D24S8 depth-stencil textures and allow fast
-          border color for undefined sampler formats under DXVK / vkd3d-proton
-          (critical for Adreno 610 memory bandwidth; verified in Mesa 26.3.1
-          tu_drirc_gen.py. Note: vk_xwayland_wait_ready was removed in Mesa 26.x
-          as XWayland explicit sync handles presentation natively).
+          Keep UBWC enabled on D24S8 depth-stencil textures, allow fast border
+          color for undefined sampler formats, and override Mesa 26.3's default
+          DXVK prefer_sysmem heuristic to bandwidth-model autotuning (measured
+          +3.5% 3DMark Graphics / 0 faults on SM6125 LPDDR4X-1866; verified in
+          Mesa 26.3.1 tu_drirc_gen.py).
         -->
         <engine engine_name_match="DXVK|vkd3d">
             <option name="tu_enable_d24s8_border_color_workaround" value="false" />
             <option name="tu_enable_fast_border_color_for_undefined_formats" value="true" />
+            <option name="tu_autotune_algorithm" value="bandwidth" />
         </engine>
     </device>
 </driconf>

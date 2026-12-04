@@ -28,7 +28,7 @@ OUT_FILE="${A610_PROBE_OUT:-/home/duo/.cache/s665-bench/a610_hw_feature_probe.tx
 VKPEAK_BIN="${A610_PROBE_VKPEAK:-}"
 VKMARK_BIN="${A610_PROBE_VKMARK:-}"
 VKMARK_OPT_ROOT="${A610_PROBE_VKMARK_ROOT:-/tmp/s665-bench/opt-root}"
-VKPEAK_TIMEOUT="${A610_PROBE_VKPEAK_TIMEOUT:-40}"
+VKPEAK_TIMEOUT="${A610_PROBE_VKPEAK_TIMEOUT:-150}"
 SANITY_TIMEOUT="${A610_PROBE_SANITY_TIMEOUT:-25}"
 ONLY_FILTER=""
 SKIP_COMBINED="0"
@@ -78,7 +78,7 @@ Options:
   --out <path>          Report file path (default: /home/duo/.cache/s665-bench/a610_hw_feature_probe.txt)
   --vkpeak <path>       Explicit path to ARM64 vkpeak binary
   --vkmark <path>       Explicit path to vkmark binary (optional; falls back to vkcube sanity)
-  --timeout <secs>      Per-test vkpeak timeout in seconds (default: 40)
+  --timeout <secs>      Per-test vkpeak timeout in seconds (default: 150)
   --only <p1,p2,...>    Comma-separated subset of verified candidates to probe
   --skip-combined       Skip the combined-winners verification pass
   --list                Print all 12 Mesa 26.3.1 verified FD_DEV_FEATURES candidates and exit
@@ -183,6 +183,15 @@ elif command -v vkmark >/dev/null 2>&1; then
     VKMARK_BIN="$(command -v vkmark)"
     SANITY_MODE="vkmark"
 elif [ -x "$VKMARK_OPT_ROOT/usr/bin/vkmark" ]; then
+    VKMARK_BIN="$VKMARK_OPT_ROOT/usr/bin/vkmark"
+    VKMARK_EXTRA_LD="$VKMARK_OPT_ROOT/usr/lib/aarch64-linux-gnu:$VKMARK_OPT_ROOT/usr/lib/aarch64-linux-gnu/vkmark"
+    VKMARK_EXTRA_ARGS=(
+        --winsys-dir "$VKMARK_OPT_ROOT/usr/lib/aarch64-linux-gnu/vkmark"
+        --data-dir "$VKMARK_OPT_ROOT/usr/share/vkmark"
+    )
+    SANITY_MODE="vkmark"
+elif [ -x "/home/duo/.cache/s665-bench/opt/root/usr/bin/vkmark" ]; then
+    VKMARK_OPT_ROOT="/home/duo/.cache/s665-bench/opt/root"
     VKMARK_BIN="$VKMARK_OPT_ROOT/usr/bin/vkmark"
     VKMARK_EXTRA_LD="$VKMARK_OPT_ROOT/usr/lib/aarch64-linux-gnu:$VKMARK_OPT_ROOT/usr/lib/aarch64-linux-gnu/vkmark"
     VKMARK_EXTRA_ARGS=(

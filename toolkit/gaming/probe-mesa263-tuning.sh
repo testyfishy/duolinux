@@ -33,7 +33,7 @@ set -euo pipefail
 
 OUT_FILE="${MESA263_PROBE_OUT:-/home/duo/.cache/s665-bench/mesa263_tuning_probe.txt}"
 DUOBENCH_EXE="${MESA263_PROBE_DUOBENCH:-}"
-DUOBENCH_PREFIX="${MESA263_PROBE_DUOBENCH_PREFIX:-/home/duo/.local/share/duosteam/prefixes/duobench}"
+DUOBENCH_PREFIX="${MESA263_PROBE_DUOBENCH_PREFIX:-/home/duo/.local/share/duosteam/prefixes/duobench_d3d11_x64}"
 THREEDMARK_RUNNER="${MESA263_PROBE_3DMARK_RUNNER:-/usr/local/bin/duosteam-3dmark-runner}"
 THREEDMARK_DIR="${MESA263_PROBE_3DMARK_DIR:-/home/duo/DuoLibrary/Games/Steam/3DMark}"
 THREEDMARK_TESTS="${MESA263_PROBE_3DMARK_TESTS:-gt1,gt2}"
@@ -327,6 +327,7 @@ if [ "$SKIP_DUOBENCH" != "1" ] && [ -z "$DUOBENCH_EXE" ]; then
     for cand in \
         "/home/duo/.cache/s665-bench/duobench_d3d11_x64.exe" \
         "/tmp/s665-bench/duobench_d3d11_x64.exe" \
+        "/opt/duosteam/benchmarks/duobench_d3d11_x64.exe" \
         "/home/duo/DuoLibrary/Benchmarks/duobench_d3d11_x64.exe" \
         "/opt/duosteam/bench/duobench_d3d11_x64.exe"
     do
@@ -455,7 +456,7 @@ run_duobench_case() {
     local rc=0
     timeout -k 5 "$DUOBENCH_TIMEOUT" \
         env -u TU_AUTOTUNE_ALGO -u TU_AUTOTUNE_FLAGS "${env_args[@]}" \
-        taskset -c 4-7 /usr/bin/wine "$DUOBENCH_EXE" >"$out_log" 2>"$err_log" || rc=$?
+        taskset -c 4-7 /usr/bin/wine "$DUOBENCH_EXE" --width 1200 --height 675 --frames 240 >"$out_log" 2>"$err_log" || rc=$?
 
     if [ -n "$cap_pid" ]; then
         kill "$cap_pid" >/dev/null 2>&1 || true
@@ -472,14 +473,31 @@ run_duobench_case() {
     local fps="0.00" p50="n/a" p99="n/a"
     local parsed
     parsed="$(python3 - "$out_log" <<'PY'
-import re, sys
+import json, re, sys
 txt = open(sys.argv[1], "r", encoding="utf-8", errors="ignore").read()
-m_fps = re.search(r'(?:avg[_\s]*fps|fps)\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)', txt, re.I)
-if not m_fps:
-    m_fps = re.search(r'([0-9]+(?:\.[0-9]+)?)\s*FPS\b', txt, re.I)
-m_p50 = re.search(r'p50\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)', txt, re.I)
-m_p99 = re.search(r'p99\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)', txt, re.I)
-print(f"{m_fps.group(1) if m_fps else '0.00'}|{m_p50.group(1) if m_p50 else 'n/a'}|{m_p99.group(1) if m_p99 else 'n/a'}")
+fps = p50 = p99 = None
+for line in reversed(txt.splitlines()):
+    s = line.strip()
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            d = json.loads(s)
+            if "avg_fps" in d:
+                fps = f"{float(d['avg_fps']):.2f}"
+                if "p50_ms" in d: p50 = f"{float(d['p50_ms']):.2f}"
+                if "p99_ms" in d: p99 = f"{float(d['p99_ms']):.2f}"
+                break
+        except Exception:
+            pass
+if fps is None:
+    m_fps = re.search(r'"?(?:avg[_\s]*fps|fps)"?\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)', txt, re.I)
+    if not m_fps:
+        m_fps = re.search(r'([0-9]+(?:\.[0-9]+)?)\s*FPS\b', txt, re.I)
+    m_p50 = re.search(r'"?p50(?:_ms)?"?\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)', txt, re.I)
+    m_p99 = re.search(r'"?p99(?:_ms)?"?\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)', txt, re.I)
+    fps = m_fps.group(1) if m_fps else "0.00"
+    p50 = m_p50.group(1) if m_p50 else "n/a"
+    p99 = m_p99.group(1) if m_p99 else "n/a"
+print(f"{fps}|{p50}|{p99}")
 PY
 )"
     IFS='|' read -r fps p50 p99 <<< "$parsed"

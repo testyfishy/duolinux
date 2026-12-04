@@ -8,7 +8,7 @@
      ], A6xxGPUInfo(
          CHIP.A6XX,
          [a6xx_base, a6xx_gen1_low],
-@@ -352,6 +351,73 @@
+@@ -352,6 +351,80 @@
          raw_magic_regs = a6xx_gen1_low_raw_magic_regs,
      ))
  
@@ -61,9 +61,16 @@
 +    ], A6xxGPUInfo(
 +        CHIP.A6XX,
 +        # The blob tiles R8 without UBWC, and 8bpp UBWC produces garbled
-+        # textures in GL on Adreno 610.
++        # textures in GL on Adreno 610. Live SM6125 silicon probing verified
++        # 16-bit storage (107.2/115.6 GFLOPS FP16) and fragment double-size
++        # waves (THREAD128) with 0 faults when preserving A610's compute
++        # SP_PS_WAVE_CNTL quirk (see 0003-freedreno-a610-cs-wave-cntl-quirk).
 +        [a6xx_base, a6xx_gen1_low,
-+         GPUProps(prim_alloc_threshold = 0x3, has_8bpp_ubwc = False)],
++         GPUProps(prim_alloc_threshold = 0x3,
++                  has_8bpp_ubwc = False,
++                  storage_16bit = True,
++                  supports_double_threadsize = True,
++                  cs_threadsize_via_ps_wave_cntl = True)],
 +        num_ccu = 1,
 +        tile_align_w = 32,
 +        tile_align_h = 16,

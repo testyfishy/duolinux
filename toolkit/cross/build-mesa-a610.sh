@@ -108,6 +108,11 @@ if [ -f "$MV_PATCH" ] && grep -q 'features->multiViewport = pdevice->info->props
     echo "Applying $MV_PATCH..."
     patch -p1 < "$MV_PATCH"
 fi
+CS_QUIRK_PATCH="$REPO/patches/mesa/0003-freedreno-a610-cs-wave-cntl-quirk-$VER.patch"
+if [ -f "$CS_QUIRK_PATCH" ] && ! grep -q 'cs_threadsize_via_ps_wave_cntl' src/freedreno/common/freedreno_dev_info.h; then
+    echo "Applying $CS_QUIRK_PATCH..."
+    patch -p1 < "$CS_QUIRK_PATCH"
+fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
 # Debian 13 trixie (1.44). wayland-protocols is pure build-time XML compiled by

@@ -442,9 +442,13 @@ install_from_staging() {
         fi
     fi
 
-    # Apply global THP + MGLRU sysfs defaults immediately and neutralize any stale 16 ms tmpfile
+    # Apply global THP + MGLRU sysfs defaults immediately, neutralize any stale 16 ms tmpfile,
+    # and remove legacy duplicate /etc/tmpfiles.d/mglru.conf (now owned by 99-duo-mm-perf.conf).
     if [ -f /etc/tmpfiles.d/duo-gpu-devfreq.conf ] && grep -q 'polling_interval.*16$' /etc/tmpfiles.d/duo-gpu-devfreq.conf 2>/dev/null; then
         "${sudo_cmd[@]}" sed -i 's/polling_interval - - - - 16$/polling_interval - - - - 10/' /etc/tmpfiles.d/duo-gpu-devfreq.conf || true
+    fi
+    if [ -f /etc/tmpfiles.d/mglru.conf ]; then
+        "${sudo_cmd[@]}" rm -f /etc/tmpfiles.d/mglru.conf
     fi
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
         "${sudo_cmd[@]}" systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
@@ -658,6 +662,9 @@ fi
 
 if [ -f /etc/tmpfiles.d/duo-gpu-devfreq.conf ] && grep -q "polling_interval.*16$" /etc/tmpfiles.d/duo-gpu-devfreq.conf 2>/dev/null; then
     $SUDO sed -i "s/polling_interval - - - - 16$/polling_interval - - - - 10/" /etc/tmpfiles.d/duo-gpu-devfreq.conf || true
+fi
+if [ -f /etc/tmpfiles.d/mglru.conf ]; then
+    $SUDO rm -f /etc/tmpfiles.d/mglru.conf
 fi
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     $SUDO systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
