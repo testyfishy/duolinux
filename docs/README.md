@@ -27,6 +27,7 @@ Independent hardware benchmarks, paired A/B comparisons, and qualitative validat
 
 ## Status, Hardware & Architecture
 
+- [**Global Performance Lab & 44-Idea Experiment Manifesto**](GLOBAL_PERFORMANCE_LAB.md) — Live-verified `Mesa 26.3.1` + `1804/950` Balanced silicon scorecard (`vkpeak 3.96×` copy-d2d / `99.6%` peak, `vkmark +42.6%`, `3DMark Ice Storm 12,561` / `Graphics 14,637`, DMIC2 `-38.29 dBA-FS` zero whine), OS-wide propagation matrix, 44 concrete global optimization ideas (11 Novel · 11 Vendor-Inspired · 11 Open-Source Community · 11 Re-Examined/Dismissed), and chronological A/B decision ledger
 - [**3-Tier Gaming Architecture Philosophy**](ARCHITECTURE_PHILOSOPHY.md) — Flagship manifesto on DuoLinux's 3-tier umbrella gaming strategy: 6 live-verified Tier 1 native ARM64 engine runtimes (`0%` x86 translation), hardened Tier 2 `Wine 11.16 /dev/ntsync + FEX + DXVK 2.7.1 + Turnip` stack, Tier 3 declarative hints, and upstream alignment
 - [**Port Status & Open Roadmap**](STATE.md) — Current `7.2.11-nf` subsystem ledger, Goal 8b `7.3.5-nf` audio stall diff, and open items
 - [**Engineering Milestones (Upcoming & Archived)**](MILESTONES.md) — Future target roadmap (ROCKNIX `7.3.x`/`7.4` kernel rebase) and archived Priorities 1–8 verification ledger

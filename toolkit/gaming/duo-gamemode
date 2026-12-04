@@ -3,8 +3,8 @@
 #
 # Reads active thermal/power profile from /etc/duo/fan-profile (default: balanced):
 #   - quiet:       A73 <=1401.6 MHz, GPU <=600 MHz, Quiet fan (<=60 PWM, whisper quiet)
-#   - balanced:    A73 <=1804.8 MHz, GPU <=950 MHz, Balanced fan (<=80 PWM, 74C CPU-first Soft-DVFS, uclamp_min=384)
-#   - performance: A73 2016 MHz,     GPU 950 MHz,   Max Override fan (explicit opt-in via --max or profile, uclamp_min=512)
+#   - balanced:    A73 <=1804.8 MHz, GPU <=HW_MAX (950/980/1050 MHz), Balanced fan (<=80 PWM, 74C CPU-first Soft-DVFS, uclamp_min=384)
+#   - performance: A73 2016 MHz,     GPU HW_MAX (950/980/1050 MHz),   Max Override fan (explicit opt-in via --max or profile, uclamp_min=512)
 #
 # Usage:
 #   duo-gamemode [--no-boost | --max | --quiet | --balanced] <command> [args...]

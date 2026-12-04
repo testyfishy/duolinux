@@ -21,7 +21,7 @@ FPS_CAP="0"
 STEAM_MODE="shim"
 A73_PIN="1"
 CACHE_ENABLED="1"
-TU_DEBUG_OPT="noconform"
+TU_DEBUG_OPT="${TU_DEBUG:-noconform}"
 TU_DEBUG_EXPLICIT="0"
 WAYLAND_MODE="0"
 WAYLAND_SET="0"
@@ -101,7 +101,16 @@ while [ $# -gt 0 ]; do
         --a73-pin)        A73_PIN="${2:-1}"; shift 2 ;;
         --gamemode-owner) GAMEMODE_OWNER="${2:-self}"; shift 2 ;;
         --cache)          CACHE_ENABLED="${2:-1}"; shift 2 ;;
-        --tu-debug)       TU_DEBUG_OPT="${2:-}"; [ "$TU_DEBUG_OPT" != "noconform" ] && TU_DEBUG_EXPLICIT="1"; shift 2 ;;
+        --tu-debug)
+            _tu_arg="${2:-}"
+            if [ "$_tu_arg" != "noconform" ]; then
+                TU_DEBUG_OPT="$_tu_arg"
+                TU_DEBUG_EXPLICIT="1"
+            elif [ -z "$TU_DEBUG_OPT" ]; then
+                TU_DEBUG_OPT="noconform"
+            fi
+            shift 2
+            ;;
         --wayland)        WAYLAND_MODE="${2:-0}"; WAYLAND_SET="1"; shift 2 ;;
         --render-scale)   RENDER_SCALE="${2:-}"; RENDER_SCALE_SET="1"; shift 2 ;;
         --state-file)     STATE_FILE="${2:-}"; shift 2 ;;
@@ -857,11 +866,13 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && [ -n "$EXE" ]; then
     fi
 fi
 
-# Build validated environment associative array (P6C: zero phantom vars!)
+# Build validated environment associative array (P6C: zero phantom vars, inherits OS-wide 60-duo-gpu.conf defaults!)
 declare -A RENV
 RENV["MESA_GLTHREAD"]="true"
 RENV["mesa_glthread"]="true"
-RENV["MESA_SHADER_CACHE_MAX_SIZE"]="1G"
+RENV["MESA_SHADER_CACHE_MAX_SIZE"]="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+RENV["MESA_DISK_CACHE_SINGLE_FILE"]="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
+RENV["MALLOC_ARENA_MAX"]="${MALLOC_ARENA_MAX:-2}"
 RENV["XDG_RUNTIME_DIR"]="$RUNTIME_DIR"
 RENV["WAYLAND_DISPLAY"]="${WAYLAND_DISPLAY:-wayland-0}"
 if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ]; then
@@ -1000,11 +1011,11 @@ else
         # Turnip's extra submit thread removes the redundant double queue hop (+59.8% 1% low).
         RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="false"
     else
-        RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="true"
+        RENV["MESA_VK_ENABLE_SUBMIT_THREAD"]="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
     fi
     if [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
         # Stage 1 Layer 2B winner: bounds glibc heap arenas (-20 MiB RSS, -59% page faults, -3 s boot).
-        RENV["MALLOC_ARENA_MAX"]="2"
+        RENV["MALLOC_ARENA_MAX"]="${MALLOC_ARENA_MAX:-2}"
     fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
     RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
@@ -1021,18 +1032,19 @@ else
     if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
         RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
     fi
-    RENV["FEX_SILENTLOG"]="1"
-    RENV["FEX_DISABLETELEMETRY"]="1"
+    RENV["FEX_SILENTLOG"]="${FEX_SILENTLOG:-1}"
+    RENV["FEX_DISABLETELEMETRY"]="${FEX_DISABLETELEMETRY:-1}"
+    # Global safe FEX defaults (matches /etc/environment.d/60-duo-gpu.conf & /etc/fex-emu/Config.json)
+    RENV["FEX_VECTORTSOENABLED"]="${FEX_VECTORTSOENABLED:-0}"
+    RENV["FEX_MEMCPYSETTSOENABLED"]="${FEX_MEMCPYSETTSOENABLED:-0}"
+    RENV["FEX_MULTIBLOCK"]="${FEX_MULTIBLOCK:-1}"
 
-    # Safe FEX TSO/multiblock optimization (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
+    # Safe scalar FEX TSO relaxation (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
     # Unity IL2CPP pairs FEX_TSOENABLED=0 with -force-gfx-direct; 3dmark-ipc runs reliably
     # with FEX_TSOENABLED=0 + VECTORTSO=0 + MEMCPYSETTSO=0 under /dev/ntsync + unbuffered Choros IPC!)
     if [ "$IS_WINE_JVM" = "0" ]; then
         if [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; then
             RENV["FEX_TSOENABLED"]="0"
-            RENV["FEX_VECTORTSOENABLED"]="0"
-            RENV["FEX_MEMCPYSETTSOENABLED"]="0"
-            RENV["FEX_MULTIBLOCK"]="1"
         fi
     fi
 

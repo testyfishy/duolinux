@@ -345,11 +345,13 @@ public:
                                 .arg(plan.program, plan.args.join(QLatin1Char(' '))));
             }
             const QString mhCfg = plan.env.value(QStringLiteral("MANGOHUD_CONFIG"));
-            if (plan.env.value(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD")) != QLatin1String("true") ||
+            if (plan.env.value(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD")) != QLatin1String("false") ||
                 plan.env.value(QStringLiteral("MESA_GLTHREAD")) != QLatin1String("true") ||
                 plan.env.value(QStringLiteral("mesa_glthread")) != QLatin1String("true") ||
                 plan.env.value(QStringLiteral("TU_DEBUG")) != QLatin1String("noconform") ||
                 plan.env.value(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE")) != QLatin1String("2G") ||
+                plan.env.value(QStringLiteral("MESA_DISK_CACHE_SINGLE_FILE")) != QLatin1String("1") ||
+                plan.env.value(QStringLiteral("MALLOC_ARENA_MAX")) != QLatin1String("2") ||
                 plan.env.value(QStringLiteral("DUORETROID_GAMEMODE_OWNED")) != QLatin1String("1") ||
                 plan.env.value(QStringLiteral("MANGOHUD_DLSYM")) != QLatin1String("1") ||
                 !mhCfg.contains(QLatin1String("alpha=0,background_alpha=0")) ||

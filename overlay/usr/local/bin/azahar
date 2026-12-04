@@ -12,10 +12,12 @@
 set -euo pipefail
 
 export TU_DEBUG="${TU_DEBUG:-noconform}"
-export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-true}"
+export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
 export mesa_glthread="${mesa_glthread:-true}"
 export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
 
@@ -68,6 +70,8 @@ build_launch_cmd() {
             --env="mesa_glthread=${mesa_glthread}"
             --env="MESA_GLTHREAD=${MESA_GLTHREAD}"
             --env="MESA_SHADER_CACHE_MAX_SIZE=${MESA_SHADER_CACHE_MAX_SIZE}"
+            --env="MESA_DISK_CACHE_SINGLE_FILE=${MESA_DISK_CACHE_SINGLE_FILE}"
+            --env="MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX}"
             --env="MESA_SHADER_CACHE_DIR=${AZAHAR_SHADER_CACHE}"
             --env="VK_ICD_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/freedreno_icd.aarch64.json"
             --env="QT_QPA_PLATFORM=${QT_QPA_PLATFORM}"

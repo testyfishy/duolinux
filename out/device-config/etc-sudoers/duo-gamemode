@@ -1,2 +1,2 @@
-# Allow duo user to toggle scoped retro-gaming boost via duo-gamemode-ctl
-duo ALL=(root) NOPASSWD: /usr/local/sbin/duo-gamemode-ctl on, /usr/local/sbin/duo-gamemode-ctl off
+# Allow duo user to toggle profile-aware gaming clocks via duo-gamemode-ctl
+duo ALL=(root) NOPASSWD: /usr/local/sbin/duo-gamemode-ctl on, /usr/local/sbin/duo-gamemode-ctl on-quiet, /usr/local/sbin/duo-gamemode-ctl on-balanced, /usr/local/sbin/duo-gamemode-ctl on-max, /usr/local/sbin/duo-gamemode-ctl refresh, /usr/local/sbin/duo-gamemode-ctl off

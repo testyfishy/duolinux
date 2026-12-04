@@ -44,9 +44,11 @@ void applySm6125GraphicsEnvDefaults() {
     };
     setIfUnset("mesa_glthread", QByteArrayLiteral("true"));
     setIfUnset("MESA_GLTHREAD", QByteArrayLiteral("true"));
-    setIfUnset("MESA_VK_ENABLE_SUBMIT_THREAD", QByteArrayLiteral("true"));
+    setIfUnset("MESA_VK_ENABLE_SUBMIT_THREAD", QByteArrayLiteral("false"));
     setIfUnset("TU_DEBUG", QByteArrayLiteral("noconform"));
     setIfUnset("MESA_SHADER_CACHE_MAX_SIZE", QByteArrayLiteral("2G"));
+    setIfUnset("MESA_DISK_CACHE_SINGLE_FILE", QByteArrayLiteral("1"));
+    setIfUnset("MALLOC_ARENA_MAX", QByteArrayLiteral("2"));
 
     const QString cacheBase = !qEnvironmentVariableIsEmpty("XDG_CACHE_HOME")
                                   ? qEnvironmentVariable("XDG_CACHE_HOME")

@@ -2084,12 +2084,14 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
             plan.env.insert(key, val);
     };
 
-    // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (respecting explicit user overrides)
-    setIfMissing(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD"), QStringLiteral("true"));
+    // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (matches OS-wide 60-duo-gpu.conf)
+    setIfMissing(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD"), QStringLiteral("false"));
     setIfMissing(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
     setIfMissing(QStringLiteral("mesa_glthread"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_GLTHREAD"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
+    setIfMissing(QStringLiteral("MESA_DISK_CACHE_SINGLE_FILE"), QStringLiteral("1"));
+    setIfMissing(QStringLiteral("MALLOC_ARENA_MAX"), QStringLiteral("2"));
 
     const QString cacheBase = !plan.env.value(QStringLiteral("XDG_CACHE_HOME")).trimmed().isEmpty()
                                   ? plan.env.value(QStringLiteral("XDG_CACHE_HOME")).trimmed()
@@ -2909,7 +2911,7 @@ void RetroidDeckWindow::updateTelemetryStrip() {
     if (embedded && st.pinnedEcoLittle)
         boostTag = QStringLiteral("Eco-60 A53");
     else if (m_gamemodeActive)
-        boostTag = QStringLiteral("Boost 950/2016");
+        boostTag = QStringLiteral("Game Boost");
     else
         boostTag = QStringLiteral("Balanced");
 
