@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# SM6125-optimized standalone Dolphin (GameCube + Wii) launcher for Retroid Pocket Duo Lite.
+# - Native ARM64 JIT64 + 48-bit VA Fastmem + Turnip Vulkan 1.3 via /opt/mesa-a610
+# - Auto-selects Wayland WSI if Dolphin supports VK_KHR_wayland_surface, or seamless
+#   KWin XWayland (QT_QPA_PLATFORM=xcb) when Debian's dolphin-emu is built X11-WSI-only
+#   so Turnip Vulkan 1.3 renders fullscreen on DSI-1 without failing surface creation
+# - Profile-aware duo-gamemode (Balanced 1804/950 by default, Cortex-A73 4-7 pinning + uclamp)
+# - Respects DUORETROID_GAMEMODE_OWNED=1 to keep duo-gamemode-ctl refcounts balanced
+# - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
+set -euo pipefail
+
+export TU_DEBUG="${TU_DEBUG:-noconform}"
+export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/duostack/duoretroid/mesa_shaders/gc}"
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
+
+mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
+
+DOLPHIN_BIN="${DUO_DOLPHIN_BIN:-/usr/games/dolphin-emu}"
+if [ ! -x "$DOLPHIN_BIN" ]; then
+    DOLPHIN_BIN="$(command -v dolphin-emu || true)"
+fi
+if [ -z "$DOLPHIN_BIN" ] || [ ! -x "$DOLPHIN_BIN" ]; then
+    echo "dolphin-duo: dolphin-emu binary not found (install package dolphin-emu)" >&2
+    exit 127
+fi
+
+# WSI selection: Debian trixie dolphin-emu 2503 links VK_KHR_xlib_surface (no VK_KHR_wayland_surface).
+# When using Vulkan on an X11-WSI-only binary, route through KWin's rootless XWayland (:0) automatically.
+if [ -z "${QT_QPA_PLATFORM:-}" ]; then
+    if grep -qao 'VK_KHR_wayland_surface' "$DOLPHIN_BIN" 2>/dev/null; then
+        export QT_QPA_PLATFORM="wayland"
+    elif [ -S /tmp/.X11-unix/X0 ]; then
+        export QT_QPA_PLATFORM="xcb"
+        export DISPLAY="${DISPLAY:-:0}"
+        if [ -z "${XAUTHORITY:-}" ]; then
+            XAUTH_CAND="$(ls "/run/user/$(id -u)"/xauth_* 2>/dev/null | head -n1 || true)"
+            [ -n "$XAUTH_CAND" ] && export XAUTHORITY="$XAUTH_CAND"
+        fi
+    else
+        export QT_QPA_PLATFORM="wayland"
+    fi
+fi
+
+# Build Dolphin arguments:
+# - If called with a ROM path (first arg does not start with '-'), launch directly in batch fullscreen mode (-b -e "$@")
+# - If caller already passed Dolphin flags (e.g. -b, -e, -C, --help), forward verbatim
+DOLPHIN_ARGS=()
+if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+    DOLPHIN_ARGS=(-b -e "$@")
+else
+    DOLPHIN_ARGS=("$@")
+fi
+
+# When DuoRetroid already owns duo-gamemode-ctl, exec directly with A73 pinning and no double refcount
+if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
+    LAUNCH_PREFIX=()
+    if command -v taskset >/dev/null 2>&1; then
+        LAUNCH_PREFIX+=(taskset -c 4-7)
+    fi
+    if command -v uclampset >/dev/null 2>&1 && uclampset -m 384 true >/dev/null 2>&1; then
+        LAUNCH_PREFIX+=(uclampset -m 384)
+    fi
+    exec "${LAUNCH_PREFIX[@]}" "$DOLPHIN_BIN" "${DOLPHIN_ARGS[@]}"
+fi
+
+if [ -x /usr/local/bin/duo-gamemode ]; then
+    exec /usr/local/bin/duo-gamemode "$DOLPHIN_BIN" "${DOLPHIN_ARGS[@]}"
+fi
+
+exec "$DOLPHIN_BIN" "${DOLPHIN_ARGS[@]}"
