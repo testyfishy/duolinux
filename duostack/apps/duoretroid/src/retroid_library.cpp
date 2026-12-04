@@ -387,7 +387,8 @@ int RetroidLibrary::rescanRoms() {
                 if (!extSet.contains(ext))
                     continue;
                 // Skip multi-track .bin files if a matching .cue exists in the same folder
-                if (ext == QLatin1String("bin") && sys.id == QLatin1String("psx")) {
+                if (ext == QLatin1String("bin") &&
+                    (sys.id == QLatin1String("psx") || sys.id == QLatin1String("saturn") || sys.id == QLatin1String("megadrive"))) {
                     const QString cuePath = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".cue");
                     if (QFileInfo::exists(cuePath))
                         continue;
@@ -593,7 +594,12 @@ QVector<CoreInfo> RetroidLibrary::listKnownCores() const {
         {"melonds", "melonDS", "NDS"},
         {"melondsds", "melonDS DS", "NDS"},
         {"desmume", "DeSmuME", "NDS"},
-        {"genesis_plus_gx", "Genesis Plus GX", "Genesis / MD"},
+        {"genesis_plus_gx", "Genesis Plus GX", "Genesis / MD / CD / SMS / GG"},
+        {"picodrive", "PicoDrive", "Sega 32X / Genesis / SMS"},
+        {"yabasanshiro", "YabaSanshiro", "Sega Saturn"},
+        {"yabause", "Yabause (HLE)", "Sega Saturn"},
+        {"kronos", "Kronos", "Sega Saturn"},
+        {"mednafen_saturn", "Beetle Saturn", "Sega Saturn"},
         {"swanstation", "SwanStation", "PS1"},
         {"pcsx_rearmed", "PCSX ReARMed", "PS1"},
         {"mupen64plus_next", "Mupen64Plus-Next", "N64"},

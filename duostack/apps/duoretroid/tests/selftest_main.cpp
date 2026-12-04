@@ -262,9 +262,12 @@ public:
         {
             const QStringList demanding = {QStringLiteral("nds"), QStringLiteral("dsi"), QStringLiteral("3ds"),
                                            QStringLiteral("psp"), QStringLiteral("n64"), QStringLiteral("dc"),
-                                           QStringLiteral("psx"), QStringLiteral("gc"), QStringLiteral("arcade")};
+                                           QStringLiteral("psx"), QStringLiteral("gc"), QStringLiteral("wii"),
+                                           QStringLiteral("saturn"), QStringLiteral("ps2"), QStringLiteral("vita"),
+                                           QStringLiteral("arcade")};
             const QStringList light = {QStringLiteral("gb"), QStringLiteral("gbc"), QStringLiteral("gba"),
-                                       QStringLiteral("nes"), QStringLiteral("snes"), QStringLiteral("megadrive")};
+                                       QStringLiteral("nes"), QStringLiteral("snes"), QStringLiteral("megadrive"),
+                                       QStringLiteral("sms"), QStringLiteral("gg"), QStringLiteral("sega32x")};
             for (const QString &s : demanding) {
                 if (!shouldActivateGamemode(PerformanceMode::Auto, s))
                     return fail(QStringLiteral("Auto PerformanceMode should activate gamemode on %1").arg(s));
@@ -284,6 +287,60 @@ public:
                     return fail(QStringLiteral("Always PerformanceMode should activate gamemode on %1").arg(s));
                 if (shouldActivateGamemode(PerformanceMode::Balanced, s))
                     return fail(QStringLiteral("Balanced PerformanceMode must skip gamemode on %1").arg(s));
+            }
+
+            // Verify all Wave 1 + Wave 2 requested consoles, cores, standalone launchers, and BIOS entries
+            const QStringList expectedConsoles = {
+                QStringLiteral("nes"), QStringLiteral("snes"), QStringLiteral("gb"), QStringLiteral("gbc"),
+                QStringLiteral("gba"), QStringLiteral("nds"), QStringLiteral("3ds"), QStringLiteral("gc"),
+                QStringLiteral("wii"), QStringLiteral("psx"), QStringLiteral("ps2"), QStringLiteral("psp"),
+                QStringLiteral("vita"), QStringLiteral("megadrive"), QStringLiteral("sega32x"),
+                QStringLiteral("sms"), QStringLiteral("gg"), QStringLiteral("saturn"), QStringLiteral("dc")
+            };
+            for (const QString &cid : expectedConsoles) {
+                if (!lib.findSystem(cid))
+                    return fail(QStringLiteral("Missing expected system spec: %1").arg(cid));
+            }
+            const SystemSpec *psxSpec = lib.findSystem(QStringLiteral("psx"));
+            const SystemSpec *gcSpec = lib.findSystem(QStringLiteral("gc"));
+            const SystemSpec *wiiSpec = lib.findSystem(QStringLiteral("wii"));
+            const SystemSpec *ps2Spec = lib.findSystem(QStringLiteral("ps2"));
+            const SystemSpec *vitaSpec = lib.findSystem(QStringLiteral("vita"));
+            const SystemSpec *satSpec = lib.findSystem(QStringLiteral("saturn"));
+            const SystemSpec *mdSpec = lib.findSystem(QStringLiteral("megadrive"));
+            if (!psxSpec || psxSpec->preferredCores.first() != QLatin1String("swanstation") || !psxSpec->prefersVulkanHw ||
+                !gcSpec || !gcSpec->standaloneBins.contains(QStringLiteral("dolphin-duo")) || !gcSpec->extensions.contains(QStringLiteral("dol")) ||
+                !wiiSpec || !wiiSpec->preferStandalone || !wiiSpec->standaloneBins.contains(QStringLiteral("dolphin-duo")) ||
+                !ps2Spec || !ps2Spec->preferStandalone || !ps2Spec->standaloneBins.contains(QStringLiteral("ps2-duo")) ||
+                !vitaSpec || !vitaSpec->preferStandalone || !vitaSpec->standaloneBins.contains(QStringLiteral("vita3k-duo")) ||
+                !satSpec || !satSpec->preferredCores.contains(QStringLiteral("yabasanshiro")) || !satSpec->prefersVulkanHw ||
+                !mdSpec || !mdSpec->extensions.contains(QStringLiteral("chd")) || !mdSpec->extensions.contains(QStringLiteral("cue"))) {
+                return fail(QStringLiteral("Expanded Wave 1/Wave 2 system spec verification failed"));
+            }
+            bool hasSaturnBios = false, hasPs2Bios = false;
+            for (const auto &br : defaultBiosRequirements()) {
+                if (br.systemId == QLatin1String("saturn") && br.fileName == QLatin1String("saturn_bios.bin"))
+                    hasSaturnBios = true;
+                if (br.systemId == QLatin1String("ps2") && br.fileName == QLatin1String("scph39001.bin"))
+                    hasPs2Bios = true;
+            }
+            if (!hasSaturnBios || !hasPs2Bios)
+                return fail(QStringLiteral("Missing saturn_bios.bin or scph39001.bin in defaultBiosRequirements()"));
+
+            // Verify standalone launcher exact CLI arg routing for dolphin-duo, ps2-duo, vita3k-duo, and raw fallbacks
+            {
+                RomEntry gcR; gcR.systemId = QStringLiteral("gc"); gcR.filePath = QStringLiteral("/roms/gc/game.rvz");
+                RomEntry ps2Iso; ps2Iso.systemId = QStringLiteral("ps2"); ps2Iso.filePath = QStringLiteral("/roms/ps2/game.chd");
+                RomEntry ps2Elf; ps2Elf.systemId = QStringLiteral("ps2"); ps2Elf.filePath = QStringLiteral("/roms/ps2/cube.elf");
+                RomEntry vitaR; vitaR.systemId = QStringLiteral("vita"); vitaR.filePath = QStringLiteral("/roms/vita/demo.vpk");
+                if (RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/usr/local/bin/dolphin-duo"), gcR) != QStringList{gcR.filePath} ||
+                    RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/usr/games/dolphin-emu"), gcR) != QStringList{QStringLiteral("-e"), gcR.filePath} ||
+                    RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/usr/local/bin/ps2-duo"), ps2Iso) != QStringList{ps2Iso.filePath} ||
+                    RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/usr/local/bin/vita3k-duo"), vitaR) != QStringList{vitaR.filePath} ||
+                    RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/opt/play-emu/Play"), ps2Elf) != QStringList{QStringLiteral("--fullscreen"), QStringLiteral("--elf"), ps2Elf.filePath} ||
+                    RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/opt/play-emu/Play"), ps2Iso) != QStringList{QStringLiteral("--fullscreen"), QStringLiteral("--disc"), ps2Iso.filePath}) {
+                    return fail(QStringLiteral("buildStandaloneArgs() CLI routing verification failed"));
+                }
             }
 
             // Verify SM6125 core defaults

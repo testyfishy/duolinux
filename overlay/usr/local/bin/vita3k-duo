@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# SM6125-optimized standalone PlayStation Vita (Vita3K) launcher for Retroid Pocket Duo Lite.
+# - Native ARM64 Vita3K (extracted AppImage in /opt/vita3k/ -> zero FUSE overhead)
+# - Forces host /opt/mesa-a610 Turnip Vulkan 1.3.363 (SHARUN_ALLOW_SYS_VKICD=1)
+# - Auto-detects Wayland / XWayland for SDL/Qt windowing
+# - Supports launching a .vpk/.zip package, an installed 9-char Title ID (e.g. DUO300001 ->
+#   lightweight --frontend sdl --fullscreen -r <ID>), or raw Vita3K CLI flags
+# - Profile-aware duo-gamemode (Balanced 1804/950 by default, Cortex-A73 4-7 pinning + uclamp)
+# - Respects DUORETROID_GAMEMODE_OWNED=1 to keep duo-gamemode-ctl refcounts balanced
+# - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
+set -euo pipefail
+
+export TU_DEBUG="${TU_DEBUG:-noconform}"
+export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/duostack/duoretroid/mesa_shaders/vita}"
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
+export VK_DRIVER_FILES="${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
+export SHARUN_ALLOW_SYS_VKICD="${SHARUN_ALLOW_SYS_VKICD:-1}"
+
+mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
+
+VITA3K_BIN="${DUO_VITA3K_BIN:-/opt/vita3k/AppRun}"
+if [ ! -x "$VITA3K_BIN" ]; then
+    VITA3K_BIN="$(command -v Vita3K || true)"
+fi
+if [ -z "$VITA3K_BIN" ] || [ ! -x "$VITA3K_BIN" ]; then
+    echo "vita3k-duo: Vita3K binary not found at /opt/vita3k/AppRun" >&2
+    exit 127
+fi
+
+# SDL / Qt Wayland vs XWayland auto-detection
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+    export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+elif [ -S /tmp/.X11-unix/X0 ]; then
+    export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}"
+    export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
+    export DISPLAY="${DISPLAY:-:0}"
+    if [ -z "${XAUTHORITY:-}" ]; then
+        XAUTH_CAND="$(ls "/run/user/$(id -u)"/xauth_* 2>/dev/null | head -n1 || true)"
+        [ -n "$XAUTH_CAND" ] && export XAUTHORITY="$XAUTH_CAND"
+    fi
+fi
+
+# Build Vita3K arguments:
+# - Installed 9-char alphanumeric Title ID (e.g. DUO300001, PCSE00001) -> --frontend sdl --fullscreen -r <ID>
+# - .vpk/.zip path or content folder -> --fullscreen <path>
+# - Leading '-' flags -> forward verbatim
+VITA_ARGS=()
+if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+    TARGET="$1"
+    shift
+    if [ ! -e "$TARGET" ] && [[ "$TARGET" =~ ^[A-Z0-9]{9}$ ]]; then
+        VITA_ARGS=(--frontend sdl --fullscreen -r "$TARGET" "$@")
+    else
+        VITA_ARGS=(--fullscreen "$TARGET" "$@")
+    fi
+else
+    VITA_ARGS=("$@")
+fi
+
+# When DuoRetroid already owns duo-gamemode-ctl, exec directly with A73 pinning and no double refcount
+if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
+    LAUNCH_PREFIX=()
+    if command -v taskset >/dev/null 2>&1; then
+        LAUNCH_PREFIX+=(taskset -c 4-7)
+    fi
+    if command -v uclampset >/dev/null 2>&1 && uclampset -m 384 true >/dev/null 2>&1; then
+        LAUNCH_PREFIX+=(uclampset -m 384)
+    fi
+    exec "${LAUNCH_PREFIX[@]}" "$VITA3K_BIN" "${VITA_ARGS[@]}"
+fi
+
+if [ -x /usr/local/bin/duo-gamemode ]; then
+    exec /usr/local/bin/duo-gamemode "$VITA3K_BIN" "${VITA_ARGS[@]}"
+fi
+
+exec "$VITA3K_BIN" "${VITA_ARGS[@]}"

@@ -158,6 +158,9 @@ public:
     HostFrameStats liveHostStats() const { return m_host ? m_host->latestStats() : HostFrameStats{}; }
     bool isGamemodeActive() const { return m_gamemodeActive; }
 
+    // Testable standalone CLI argument builder (dolphin-duo, ps2-duo, vita3k-duo, raw fallbacks)
+    static QStringList buildStandaloneArgs(const QString &emuBin, const RomEntry &rom);
+
     // Testable standalone launch wrapper builder (Cortex-A73 taskset/uclamp + Turnip/Freedreno + MangoHud CSV)
     static StandaloneLaunchPlan buildStandaloneLaunchPlan(const QString &emuBin,
                                                           const QStringList &emuArgs,

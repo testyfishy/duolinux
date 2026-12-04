@@ -2546,7 +2546,10 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
     QDir().mkpath(saveDir);
     QDir().mkpath(stateDir);
 
-    const QString videoDriver = QFileInfo(corePath).baseName().contains(QLatin1String("citra"), Qt::CaseInsensitive)
+    const QString coreBase = QFileInfo(corePath).baseName().toLower();
+    const QString videoDriver = (coreBase.contains(QLatin1String("citra")) ||
+                                 coreBase.contains(QLatin1String("yabasanshiro")) ||
+                                 coreBase.contains(QLatin1String("kronos")))
                                     ? QStringLiteral("glcore")
                                     : QStringLiteral("vulkan");
     const QString raCoreOptDir = QDir::homePath() + QStringLiteral("/.config/retroarch/config");
@@ -2622,6 +2625,30 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
     proc->start(plan.program, plan.args);
 }
 
+QStringList RetroidDeckWindow::buildStandaloneArgs(const QString &emuBin, const RomEntry &rom) {
+    const QString base = QFileInfo(emuBin).fileName().toLower();
+    // DuoLinux SM6125 wrappers (dolphin-duo, ps2-duo, vita3k-duo) accept <rom> directly
+    if (base == QLatin1String("dolphin-duo") ||
+        base == QLatin1String("ps2-duo") ||
+        base == QLatin1String("vita3k-duo")) {
+        return {rom.filePath};
+    }
+    if (base.contains(QLatin1String("dolphin")))
+        return {QStringLiteral("-e"), rom.filePath};
+    if (base.contains(QLatin1String("armsx2"))) {
+        if (rom.filePath.endsWith(QLatin1String(".elf"), Qt::CaseInsensitive))
+            return {QStringLiteral("-batch"), QStringLiteral("-fullscreen"), QStringLiteral("-elf"), rom.filePath};
+        return {QStringLiteral("-batch"), QStringLiteral("-fullscreen"), QStringLiteral("-fastboot"), QStringLiteral("--"), rom.filePath};
+    }
+    if (base == QLatin1String("play")) {
+        const bool isElf = rom.filePath.endsWith(QLatin1String(".elf"), Qt::CaseInsensitive);
+        return {QStringLiteral("--fullscreen"), isElf ? QStringLiteral("--elf") : QStringLiteral("--disc"), rom.filePath};
+    }
+    if (base.contains(QLatin1String("vita3k")))
+        return {QStringLiteral("--fullscreen"), rom.filePath};
+    return {rom.filePath};
+}
+
 void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
     m_activeSystemIdPlaying = sys.id;
@@ -2641,12 +2668,7 @@ void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const Ro
                                    : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     m_mangohudDir = runtimeDir + QStringLiteral("/duoretroid-mangohud");
 
-    QStringList emuArgs;
-    const QString base = QFileInfo(emuBin).fileName().toLower();
-    if (base.contains(QLatin1String("dolphin")))
-        emuArgs = {QStringLiteral("-e"), rom.filePath};
-    else
-        emuArgs = {rom.filePath};
+    const QStringList emuArgs = buildStandaloneArgs(emuBin, rom);
 
     const StandaloneLaunchPlan plan = buildStandaloneLaunchPlan(
         emuBin, emuArgs, rom, sys, m_cfg, gmOwned, m_mangohudDir,

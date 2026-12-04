@@ -112,13 +112,16 @@ inline bool isDemandingSystem(const QString &systemId) {
     const QString s = systemId.trimmed().toLower();
     return s == QLatin1String("nds") || s == QLatin1String("dsi") || s == QLatin1String("3ds") ||
            s == QLatin1String("psp") || s == QLatin1String("n64") || s == QLatin1String("dc") ||
-           s == QLatin1String("psx") || s == QLatin1String("gc") || s == QLatin1String("arcade");
+           s == QLatin1String("psx") || s == QLatin1String("gc") || s == QLatin1String("wii") ||
+           s == QLatin1String("saturn") || s == QLatin1String("ps2") || s == QLatin1String("vita") ||
+           s == QLatin1String("arcade");
 }
 
 inline bool isLightweight2DSystem(const QString &systemId) {
     const QString s = systemId.trimmed().toLower();
     return s == QLatin1String("gb") || s == QLatin1String("gbc") || s == QLatin1String("gba") ||
-           s == QLatin1String("snes") || s == QLatin1String("nes") || s == QLatin1String("megadrive");
+           s == QLatin1String("snes") || s == QLatin1String("nes") || s == QLatin1String("megadrive") ||
+           s == QLatin1String("sms") || s == QLatin1String("gg") || s == QLatin1String("sega32x");
 }
 
 inline bool shouldActivateGamemode(PerformanceMode mode, const QString &systemId) {
@@ -273,20 +276,56 @@ inline QVector<SystemSpec> defaultSystemSpecs() {
         {QStringLiteral("psx"), QStringLiteral("PS1"), QStringLiteral("Sony PlayStation"),
          QStringLiteral("Sony - PlayStation"), QStringLiteral("#3B82F6"), QStringLiteral("crt"),
          {QStringLiteral("chd"), QStringLiteral("cue"), QStringLiteral("bin"), QStringLiteral("pbp"), QStringLiteral("m3u"), QStringLiteral("iso")},
-         {QStringLiteral("pcsx_rearmed"), QStringLiteral("swanstation"), QStringLiteral("mednafen_psx")},
-         {QStringLiteral("duckstation-qt"), QStringLiteral("retroarch")}, false, false, false},
+         {QStringLiteral("swanstation"), QStringLiteral("pcsx_rearmed"), QStringLiteral("mednafen_psx")},
+         {QStringLiteral("duckstation-qt"), QStringLiteral("retroarch")}, false, false, true},
 
-        {QStringLiteral("megadrive"), QStringLiteral("Genesis"), QStringLiteral("Sega Genesis / Mega Drive"),
-         QStringLiteral("Sega - Mega Drive - Genesis"), QStringLiteral("#0EA5E9"), QStringLiteral("crt"),
-         {QStringLiteral("md"), QStringLiteral("gen"), QStringLiteral("smd"), QStringLiteral("bin"), QStringLiteral("zip")},
-         {QStringLiteral("genesis_plus_gx"), QStringLiteral("picodrive")},
-         {QStringLiteral("retroarch")}, false, false, false},
+        {QStringLiteral("ps2"), QStringLiteral("PS2"), QStringLiteral("Sony PlayStation 2"),
+         QStringLiteral("Sony - PlayStation 2"), QStringLiteral("#1D4ED8"), QStringLiteral("sharp"),
+         {QStringLiteral("chd"), QStringLiteral("iso"), QStringLiteral("cso"), QStringLiteral("gz"), QStringLiteral("bin"), QStringLiteral("elf")},
+         {QStringLiteral("play")},
+         {QStringLiteral("ps2-duo"), QStringLiteral("armsx2"), QStringLiteral("Play")}, false, true, true},
 
         {QStringLiteral("psp"), QStringLiteral("PSP"), QStringLiteral("PlayStation Portable"),
          QStringLiteral("Sony - PlayStation Portable"), QStringLiteral("#F43F5E"), QStringLiteral("sharp"),
          {QStringLiteral("iso"), QStringLiteral("cso"), QStringLiteral("chd"), QStringLiteral("pbp")},
          {QStringLiteral("ppsspp")},
          {QStringLiteral("PPSSPPSDL"), QStringLiteral("ppsspp"), QStringLiteral("retroarch")}, false, true, true},
+
+        {QStringLiteral("vita"), QStringLiteral("PS Vita"), QStringLiteral("PlayStation Vita"),
+         QStringLiteral("Sony - PlayStation Vita"), QStringLiteral("#0EA5E9"), QStringLiteral("sharp"),
+         {QStringLiteral("vpk"), QStringLiteral("zip")},
+         {},
+         {QStringLiteral("vita3k-duo"), QStringLiteral("Vita3K")}, false, true, true},
+
+        {QStringLiteral("megadrive"), QStringLiteral("Genesis"), QStringLiteral("Sega Genesis / Mega Drive / CD"),
+         QStringLiteral("Sega - Mega Drive - Genesis"), QStringLiteral("#0EA5E9"), QStringLiteral("crt"),
+         {QStringLiteral("md"), QStringLiteral("gen"), QStringLiteral("smd"), QStringLiteral("bin"), QStringLiteral("chd"), QStringLiteral("cue"), QStringLiteral("zip")},
+         {QStringLiteral("genesis_plus_gx"), QStringLiteral("picodrive")},
+         {QStringLiteral("retroarch")}, false, false, false},
+
+        {QStringLiteral("sega32x"), QStringLiteral("32X"), QStringLiteral("Sega 32X"),
+         QStringLiteral("Sega - 32X"), QStringLiteral("#F59E0B"), QStringLiteral("crt"),
+         {QStringLiteral("32x"), QStringLiteral("bin"), QStringLiteral("md"), QStringLiteral("zip")},
+         {QStringLiteral("picodrive")},
+         {QStringLiteral("retroarch")}, false, false, false},
+
+        {QStringLiteral("sms"), QStringLiteral("SMS"), QStringLiteral("Sega Master System"),
+         QStringLiteral("Sega - Master System - Mark III"), QStringLiteral("#2563EB"), QStringLiteral("crt"),
+         {QStringLiteral("sms"), QStringLiteral("sg"), QStringLiteral("zip")},
+         {QStringLiteral("genesis_plus_gx"), QStringLiteral("picodrive")},
+         {QStringLiteral("retroarch")}, false, false, false},
+
+        {QStringLiteral("gg"), QStringLiteral("GG"), QStringLiteral("Sega Game Gear"),
+         QStringLiteral("Sega - Game Gear"), QStringLiteral("#14B8A6"), QStringLiteral("lcd"),
+         {QStringLiteral("gg"), QStringLiteral("zip")},
+         {QStringLiteral("genesis_plus_gx")},
+         {QStringLiteral("retroarch")}, false, false, false},
+
+        {QStringLiteral("saturn"), QStringLiteral("Saturn"), QStringLiteral("Sega Saturn"),
+         QStringLiteral("Sega - Saturn"), QStringLiteral("#6366F1"), QStringLiteral("sharp"),
+         {QStringLiteral("chd"), QStringLiteral("cue"), QStringLiteral("iso"), QStringLiteral("mds"), QStringLiteral("zip")},
+         {QStringLiteral("yabasanshiro"), QStringLiteral("yabause"), QStringLiteral("kronos"), QStringLiteral("mednafen_saturn")},
+         {QStringLiteral("retroarch")}, false, false, true},
 
         {QStringLiteral("dc"), QStringLiteral("Dreamcast"), QStringLiteral("Sega Dreamcast"),
          QStringLiteral("Sega - Dreamcast"), QStringLiteral("#F97316"), QStringLiteral("sharp"),
@@ -302,9 +341,15 @@ inline QVector<SystemSpec> defaultSystemSpecs() {
 
         {QStringLiteral("gc"), QStringLiteral("GameCube"), QStringLiteral("Nintendo GameCube"),
          QStringLiteral("Nintendo - GameCube"), QStringLiteral("#A855F7"), QStringLiteral("sharp"),
-         {QStringLiteral("rvz"), QStringLiteral("iso"), QStringLiteral("gcm"), QStringLiteral("ciso"), QStringLiteral("gcz")},
+         {QStringLiteral("rvz"), QStringLiteral("iso"), QStringLiteral("gcm"), QStringLiteral("ciso"), QStringLiteral("gcz"), QStringLiteral("dol"), QStringLiteral("elf")},
          {QStringLiteral("dolphin")},
-         {QStringLiteral("dolphin-emu-nogui"), QStringLiteral("dolphin-emu")}, false, true, true},
+         {QStringLiteral("dolphin-duo"), QStringLiteral("dolphin-emu-nogui"), QStringLiteral("dolphin-emu")}, false, true, true},
+
+        {QStringLiteral("wii"), QStringLiteral("Wii"), QStringLiteral("Nintendo Wii"),
+         QStringLiteral("Nintendo - Wii"), QStringLiteral("#38BDF8"), QStringLiteral("sharp"),
+         {QStringLiteral("rvz"), QStringLiteral("wbfs"), QStringLiteral("iso"), QStringLiteral("wad"), QStringLiteral("gcz"), QStringLiteral("ciso"), QStringLiteral("dol"), QStringLiteral("elf")},
+         {QStringLiteral("dolphin")},
+         {QStringLiteral("dolphin-duo"), QStringLiteral("dolphin-emu-nogui"), QStringLiteral("dolphin-emu")}, false, true, true},
 
         {QStringLiteral("3ds"), QStringLiteral("3DS"), QStringLiteral("Nintendo 3DS"),
          QStringLiteral("Nintendo - Nintendo 3DS"), QStringLiteral("#EC4899"), QStringLiteral("sharp"),
@@ -329,6 +374,8 @@ inline QVector<BiosRequirement> defaultBiosRequirements() {
         {QStringLiteral("psx"), QStringLiteral("scph5501.bin"), QStringLiteral("490f666e1afb15b7362b406ed1cea246"), true, QStringLiteral("PS1 USA BIOS")},
         {QStringLiteral("psx"), QStringLiteral("scph5500.bin"), QStringLiteral("8dd7d5296a650fac7319bce665a6a53c"), false, QStringLiteral("PS1 JPN BIOS")},
         {QStringLiteral("psx"), QStringLiteral("scph5502.bin"), QStringLiteral("32736f17079d0b2b7024407c39bd3050"), false, QStringLiteral("PS1 EUR BIOS")},
+        {QStringLiteral("ps2"), QStringLiteral("scph39001.bin"), QStringLiteral("d5ce2c7d119f563ce04bc04dbc3a323e"), false, QStringLiteral("PS2 USA BIOS (ARMSX2; Play! HLE works without BIOS)")},
+        {QStringLiteral("saturn"), QStringLiteral("saturn_bios.bin"), QStringLiteral("85ec9ca47d8f6807718151cbcca8b964"), false, QStringLiteral("Sega Saturn BIOS (YabaSanshiro/Kronos; Yabause HLE optional)")},
         {QStringLiteral("dc"), QStringLiteral("dc_boot.bin"), QStringLiteral("e10c53c2f8b90bab96ead2d368858623"), false, QStringLiteral("Dreamcast Boot BIOS")},
         {QStringLiteral("dc"), QStringLiteral("dc_flash.bin"), QStringLiteral("0a93f7940c455905bea6e392dfde92a4"), false, QStringLiteral("Dreamcast Flash")},
         {QStringLiteral("megadrive"), QStringLiteral("bios_CD_U.bin"), QStringLiteral("2efd74e3232ff260e371b99f84024f7f"), false, QStringLiteral("Sega CD USA BIOS")},

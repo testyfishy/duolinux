@@ -1,0 +1,6 @@
+<Config>
+    <Preference Name="video.gshandler" Type="integer" Value="1" />
+    <Preference Name="video.gsh.resfactor" Type="integer" Value="1" />
+    <Preference Name="video.gsh.presentationmode" Type="integer" Value="1" />
+    <Preference Name="ps2.limitframerate" Type="boolean" Value="true" />
+</Config>

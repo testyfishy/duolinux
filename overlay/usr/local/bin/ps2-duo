@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# SM6125-optimized standalone PlayStation 2 launcher for Retroid Pocket Duo Lite.
+# - Primary engine: Native ARM64 ARMSX2 3.0.1 (/opt/armsx2/usr/bin/armsx2-qt) with
+#   ARM64 EE/IOP/VU0/VU1 JIT, 4 GB VA48 Fastmem, MTVU, and native Wayland Turnip Vulkan 1.3
+#   (automatically used when a user-supplied PS2 BIOS is present in ~/DuoLibrary/Games/BIOS/ps2
+#   or ~/.config/ARMSX2/bios, or when forced via DUO_PS2_ENGINE=armsx2).
+# - Zero-BIOS HLE fallback: Native ARM64 Play! (/opt/play-emu/Play, Adreno Mobile-Vulkan build)
+#   used automatically when launching a ROM/ELF without an installed PS2 BIOS (or DUO_PS2_ENGINE=play).
+# - Profile-aware duo-gamemode (Balanced 1804/950 by default, Cortex-A73 4-7 pinning + uclamp)
+# - Respects DUORETROID_GAMEMODE_OWNED=1 to keep duo-gamemode-ctl refcounts balanced
+# - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
+set -euo pipefail
+
+export TU_DEBUG="${TU_DEBUG:-noconform}"
+export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/duostack/duoretroid/mesa_shaders/ps2}"
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
+
+mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
+
+ARMSX2_DIR="${DUO_ARMSX2_DIR:-/opt/armsx2}"
+ARMSX2_BIN="${DUO_ARMSX2_BIN:-$ARMSX2_DIR/usr/bin/armsx2-qt}"
+PLAY_BIN="${DUO_PLAY_BIN:-/opt/play-emu/Play}"
+
+# Helper: check whether a user-supplied PS2 BIOS (>=4 MiB, excluding 512 KiB PS1 BIOS) exists
+has_ps2_bios() {
+    local d f sz
+    for d in "$HOME/DuoLibrary/Games/BIOS/ps2" "$HOME/.config/ARMSX2/bios"; do
+        [ -d "$d" ] || continue
+        for f in "$d"/*.bin "$d"/*.BIN "$d"/*.rom "$d"/*.ROM "$d"/*.nvm; do
+            [ -f "$f" ] || continue
+            sz=$(stat -c '%s' "$f" 2>/dev/null || echo 0)
+            if [ "$sz" -ge 4000000 ]; then
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Select engine: auto -> ARMSX2 if PS2 BIOS present or no ROM arg; Play! HLE if ROM arg & no PS2 BIOS
+ENGINE="${DUO_PS2_ENGINE:-auto}"
+if [ "${1:-}" = "--armsx2" ]; then
+    ENGINE="armsx2"
+    shift
+elif [ "${1:-}" = "--play" ]; then
+    ENGINE="play"
+    shift
+fi
+
+if [ "$ENGINE" = "auto" ]; then
+    if [ $# -gt 0 ] && [[ "$1" != -* ]] && ! has_ps2_bios && [ -x "$PLAY_BIN" ]; then
+        ENGINE="play"
+    elif [ -x "$ARMSX2_BIN" ]; then
+        ENGINE="armsx2"
+    elif [ -x "$PLAY_BIN" ]; then
+        ENGINE="play"
+    else
+        echo "ps2-duo: neither ARMSX2 ($ARMSX2_BIN) nor Play! ($PLAY_BIN) is installed" >&2
+        exit 127
+    fi
+fi
+
+setup_xwayland_env() {
+    export QT_QPA_PLATFORM="xcb"
+    export DISPLAY="${DISPLAY:-:0}"
+    if [ -z "${XAUTHORITY:-}" ]; then
+        local xauth_cand
+        xauth_cand="$(ls "/run/user/$(id -u)"/xauth_* 2>/dev/null | head -n1 || true)"
+        [ -n "$xauth_cand" ] && export XAUTHORITY="$xauth_cand"
+    fi
+}
+
+LAUNCH_BIN=""
+LAUNCH_ARGS=()
+
+if [ "$ENGINE" = "play" ]; then
+    if [ ! -x "$PLAY_BIN" ]; then
+        echo "ps2-duo: Play! binary not found at $PLAY_BIN" >&2
+        exit 127
+    fi
+    # Play! Vulkan/Qt6 uses VK_KHR_xcb_surface -> route cleanly through KWin XWayland (:0)
+    if [ -z "${QT_QPA_PLATFORM:-}" ] && [ -S /tmp/.X11-unix/X0 ]; then
+        setup_xwayland_env
+    fi
+    LAUNCH_BIN="$PLAY_BIN"
+    if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+        ROM_PATH="$1"
+        shift
+        case "${ROM_PATH,,}" in
+            *.elf)
+                LAUNCH_ARGS=(--fullscreen --elf "$ROM_PATH" "$@")
+                ;;
+            *)
+                LAUNCH_ARGS=(--fullscreen --disc "$ROM_PATH" "$@")
+                ;;
+        esac
+    else
+        LAUNCH_ARGS=("$@")
+    fi
+else
+    if [ ! -x "$ARMSX2_BIN" ]; then
+        echo "ps2-duo: ARMSX2 binary not found at $ARMSX2_BIN" >&2
+        exit 127
+    fi
+    export LD_LIBRARY_PATH="$ARMSX2_DIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # ARMSX2 3.0.1 supports native VK_KHR_wayland_surface on Wayland (fallback to XWayland if needed)
+    if [ -z "${QT_QPA_PLATFORM:-}" ]; then
+        if [ -n "${WAYLAND_DISPLAY:-}" ] && grep -qao 'VK_KHR_wayland_surface' "$ARMSX2_BIN" 2>/dev/null; then
+            export QT_QPA_PLATFORM="wayland"
+        elif [ -S /tmp/.X11-unix/X0 ]; then
+            setup_xwayland_env
+        else
+            export QT_QPA_PLATFORM="wayland"
+        fi
+    fi
+    LAUNCH_BIN="$ARMSX2_BIN"
+    if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+        ROM_PATH="$1"
+        shift
+        case "${ROM_PATH,,}" in
+            *.elf)
+                LAUNCH_ARGS=(-batch -fullscreen -elf "$ROM_PATH" "$@")
+                ;;
+            *)
+                LAUNCH_ARGS=(-batch -fullscreen -fastboot -- "$ROM_PATH" "$@")
+                ;;
+        esac
+    elif [ $# -eq 0 ]; then
+        LAUNCH_ARGS=(-bigpicture -fullscreen)
+    else
+        LAUNCH_ARGS=("$@")
+    fi
+fi
+
+# When DuoRetroid already owns duo-gamemode-ctl, exec directly with A73 pinning and no double refcount
+if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
+    LAUNCH_PREFIX=()
+    if command -v taskset >/dev/null 2>&1; then
+        LAUNCH_PREFIX+=(taskset -c 4-7)
+    fi
+    if command -v uclampset >/dev/null 2>&1 && uclampset -m 384 true >/dev/null 2>&1; then
+        LAUNCH_PREFIX+=(uclampset -m 384)
+    fi
+    exec "${LAUNCH_PREFIX[@]}" "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
+fi
+
+if [ -x /usr/local/bin/duo-gamemode ]; then
+    exec /usr/local/bin/duo-gamemode "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
+fi
+
+exec "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
