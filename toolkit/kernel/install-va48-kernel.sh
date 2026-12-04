@@ -20,7 +20,7 @@
 #
 # Usage:
 #   toolkit/kernel/install-va48-kernel.sh --validate-only [--out-dir /root/build-7211-va48/out]
-#   toolkit/kernel/install-va48-kernel.sh --stage <950|980|1050> [--host duo@10.55.0.1] [--key /root/.ssh/duo_key]
+#   toolkit/kernel/install-va48-kernel.sh --stage <950|950-ddrbw|980|1050> [--host duo@10.55.0.1] [--key /root/.ssh/duo_key]
 #   toolkit/kernel/install-va48-kernel.sh --rollback [--host duo@10.55.0.1] [--key /root/.ssh/duo_key]
 set -euo pipefail
 
@@ -42,9 +42,9 @@ usage() {
 Usage: install-va48-kernel.sh [options]
 
 Actions (pick exactly one):
-  --validate-only          Validate local kernel, 3 DTBs, and merged-/usr modules tarball only
-  --stage <950|980|1050>   Install 7.2.11-nf-va48 kernel + modules + selected stage DTB on target
-  --rollback               Restore /mnt/boot/KERNEL.7.2.11-nf.bak and 950 MHz DTB backup on target
+  --validate-only               Validate local kernel, DTBs, and merged-/usr modules tarball only
+  --stage <950|950-ddrbw|980|1050>  Install 7.2.11-nf-va48 kernel + modules + selected stage DTB on target
+  --rollback                    Restore /mnt/boot/KERNEL.7.2.11-nf.bak and 950 MHz DTB backup on target
 
 Options:
   --host USER@HOST         SSH target (default: duo@10.55.0.1 or $DUO_USER_HOST)
@@ -106,9 +106,9 @@ fi
 
 if [ "$MODE" = "stage" ]; then
     case "$STAGE_MHZ" in
-        950|980|1050) ;;
+        950|950-ddrbw|980|1050) ;;
         *)
-            echo "ERROR: --stage must be one of: 950, 980, 1050 (got: $STAGE_MHZ)" >&2
+            echo "ERROR: --stage must be one of: 950, 950-ddrbw, 980, 1050 (got: $STAGE_MHZ)" >&2
             exit 2
             ;;
     esac
@@ -117,15 +117,17 @@ fi
 KERNEL_SRC="$OUT_DIR/KERNEL-${KREL}"
 MODULES_SRC="$OUT_DIR/modules-${KREL}.tgz"
 DTB_950_SRC="$OUT_DIR/sm6125-retroid-pocket-duo-lite-950mhz-stock.dtb"
+DTB_950_DDRBW_SRC="$OUT_DIR/sm6125-retroid-pocket-duo-lite-950mhz-ddrbw.dtb"
 DTB_980_SRC="$OUT_DIR/sm6125-retroid-pocket-duo-lite-980mhz.dtb"
 DTB_1050_SRC="$OUT_DIR/sm6125-retroid-pocket-duo-lite-1050mhz.dtb"
 
 resolve_dtb_for_stage() {
     case "$1" in
-        950)  printf '%s\n' "$DTB_950_SRC" ;;
-        980)  printf '%s\n' "$DTB_980_SRC" ;;
-        1050) printf '%s\n' "$DTB_1050_SRC" ;;
-        *)    return 1 ;;
+        950)       printf '%s\n' "$DTB_950_SRC" ;;
+        950-ddrbw) printf '%s\n' "$DTB_950_DDRBW_SRC" ;;
+        980)       printf '%s\n' "$DTB_980_SRC" ;;
+        1050)      printf '%s\n' "$DTB_1050_SRC" ;;
+        *)         return 1 ;;
     esac
 }
 
@@ -133,7 +135,7 @@ validate_local_artifacts() {
     echo "==> Validating ${KREL} artifacts in ${OUT_DIR}..."
 
     local f
-    for f in "$KERNEL_SRC" "$MODULES_SRC" "$DTB_950_SRC" "$DTB_980_SRC" "$DTB_1050_SRC"; do
+    for f in "$KERNEL_SRC" "$MODULES_SRC" "$DTB_950_SRC" "$DTB_950_DDRBW_SRC" "$DTB_980_SRC" "$DTB_1050_SRC"; do
         if [ ! -f "$f" ] || [ ! -s "$f" ]; then
             echo "ERROR: Missing or empty artifact: $f" >&2
             exit 1
@@ -148,9 +150,9 @@ validate_local_artifacts() {
         exit 1
     fi
 
-    # Verify all 3 DTBs have valid flattened device tree magic (d0 0d fe ed)
+    # Verify all 4 DTBs have valid flattened device tree magic (d0 0d fe ed)
     local d d_magic
-    for d in "$DTB_950_SRC" "$DTB_980_SRC" "$DTB_1050_SRC"; do
+    for d in "$DTB_950_SRC" "$DTB_950_DDRBW_SRC" "$DTB_980_SRC" "$DTB_1050_SRC"; do
         d_magic="$(od -An -tx1 -N4 "$d" | tr -d ' \n')"
         if [ "$d_magic" != "d00dfeed" ]; then
             echo "ERROR: $d is not a valid FDT DTB (magic=$d_magic, expected d00dfeed)" >&2
@@ -178,8 +180,8 @@ validate_local_artifacts() {
     fi
 
     echo "    modules tarball : PASS (${total_entries} entries, first=${first_entry}, ZERO top-level lib/)"
-    sha256sum "$KERNEL_SRC" "$MODULES_SRC" "$DTB_950_SRC" "$DTB_980_SRC" "$DTB_1050_SRC"
-    echo "==> Validation PASS: ${KREL} kernel, 3 DTBs (950/980/1050 MHz), and merged-/usr modules tarball verified."
+    sha256sum "$KERNEL_SRC" "$MODULES_SRC" "$DTB_950_SRC" "$DTB_950_DDRBW_SRC" "$DTB_980_SRC" "$DTB_1050_SRC"
+    echo "==> Validation PASS: ${KREL} kernel, 4 DTBs (950/950-ddrbw/980/1050 MHz), and merged-/usr modules tarball verified."
 }
 
 resolve_ssh_opts() {

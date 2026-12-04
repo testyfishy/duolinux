@@ -1,0 +1,12 @@
+[Unit]
+Description=Pin SM6125 peripheral IRQs to LITTLE A53 0-3 and isolate BIG A73 4-7
+After=local-fs.target network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+AllowedCPUs=0-3
+ExecStart=/usr/local/sbin/duo-irq-affinity
+
+[Install]
+WantedBy=multi-user.target

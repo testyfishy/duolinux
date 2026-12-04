@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# /usr/local/sbin/duo-irq-affinity
+# Isolate SM6125 peripheral hardware IRQs onto LITTLE Cortex-A53 cores (0-3)
+# and spread high-rate GPU, storage/USB, and WiFi IRQs across CPUs 1, 2, 3 so
+# BIG Cortex-A73 cores (4-7) remain 100% interrupt-free for games, emulators & UI.
+set -euo pipefail
+
+[ -r /proc/interrupts ] || exit 0
+
+set_affinity() {
+    local irq="$1"
+    local cpus="$2"
+    local aff="/proc/irq/${irq}/smp_affinity_list"
+    [ -w "$aff" ] || return 1
+    printf '%s\n' "$cpus" > "$aff" 2>/dev/null || return 1
+    return 0
+}
+
+pinned_all=0
+pinned_gpu=0
+pinned_io=0
+pinned_wifi=0
+
+while IFS= read -r line; do
+    # Match numeric IRQ rows only (skip header, IPI*, Err)
+    irq="${line%%:*}"
+    irq="${irq//[[:space:]]/}"
+    case "$irq" in
+        ''|*[!0-9]*) continue ;;
+    esac
+
+    # Skip per-CPU PPIs / timers / PMU that belong to every core
+    case "$line" in
+        *arch_timer*|*arch_mem_timer*|*arm-pmu*|*arm_pmu*) continue ;;
+    esac
+
+    target="0-3"
+    bucket="all"
+    case "$line" in
+        *gpu-irq*|*dsi_isr*|*dp_display_isr*|*venus*|*" msm")
+            target="1"
+            bucket="gpu"
+            ;;
+        *mmc0*|*mmc1*|*4744000.mmc*|*4784000.mmc*|*dwc3*)
+            target="2"
+            bucket="io"
+            ;;
+        *WLAN_CE_*)
+            target="3"
+            bucket="wifi"
+            ;;
+    esac
+
+    if set_affinity "$irq" "$target"; then
+        pinned_all=$((pinned_all + 1))
+        case "$bucket" in
+            gpu)  pinned_gpu=$((pinned_gpu + 1)) ;;
+            io)   pinned_io=$((pinned_io + 1)) ;;
+            wifi) pinned_wifi=$((pinned_wifi + 1)) ;;
+        esac
+    fi
+done < /proc/interrupts
+
+echo "duo-irq-affinity: pinned ${pinned_all} peripheral IRQs to A53 0-3 (gpu/disp->cpu1:${pinned_gpu}, mmc/usb->cpu2:${pinned_io}, wlan->cpu3:${pinned_wifi}); A73 4-7 isolated."

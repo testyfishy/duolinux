@@ -10,6 +10,10 @@
 #   - /etc/fex-emu/Config.json                              (0644 root:root, plus /usr/share/fex-emu symlink if absent)
 #   - /etc/udev/rules.d/99-duo-gpu-devfreq.rules            (0644 root:root + udevadm reload/trigger)
 #   - /etc/tmpfiles.d/99-duo-mm-perf.conf                   (0644 root:root + systemd-tmpfiles --create)
+#   - /etc/sysctl.d/99-duo-sched.conf                       (0644 root:root + sysctl -p)
+#   - /etc/mpv/mpv.conf                                     (0644 root:root, Venus AR50 + Wayland)
+#   - /usr/local/sbin/duo-irq-affinity                      (0755 root:root)
+#   - /etc/systemd/system/duo-irq-affinity.service          (0644 root:root, enabled + started)
 #   - /etc/xdg/autostart/kaccess.desktop & ~/.config/autostart/kaccess.desktop (Hidden=true, reclaims ~27 MiB PSS)
 #   - /usr/share/kwin/scripts/duo-fullscreen-nightlight/{metadata.json,contents/code/main.js} (0644 root:root)
 #   - /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service (0644 root:root)
@@ -84,6 +88,10 @@ DRIRC_SRC="$REPO_ROOT/overlay/etc/drirc"
 FEX_JSON_SRC="$REPO_ROOT/overlay/etc/fex-emu/Config.json"
 UDEV_GPU_SRC="$REPO_ROOT/overlay/etc/udev/rules.d/99-duo-gpu-devfreq.rules"
 MM_PERF_SRC="$REPO_ROOT/overlay/etc/tmpfiles.d/99-duo-mm-perf.conf"
+SYSCTL_SCHED_SRC="$REPO_ROOT/overlay/etc/sysctl.d/99-duo-sched.conf"
+MPV_CONF_SRC="$REPO_ROOT/overlay/etc/mpv/mpv.conf"
+IRQ_AFF_SRC="$REPO_ROOT/overlay/usr/local/sbin/duo-irq-affinity"
+IRQ_SVC_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-irq-affinity.service"
 KACCESS_AUTOSTART_SRC="$REPO_ROOT/overlay/etc/xdg/autostart/kaccess.desktop"
 KWIN_NL_META_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json"
 KWIN_NL_JS_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js"
@@ -101,6 +109,10 @@ MIRROR_DRIRC="$REPO_ROOT/out/device-config/etc-drirc"
 MIRROR_FEX="$REPO_ROOT/out/device-config/etc-fex-emu/Config.json"
 MIRROR_UDEV_GPU="$REPO_ROOT/out/device-config/etc-udev-rules-d/99-duo-gpu-devfreq.rules"
 MIRROR_MM_PERF="$REPO_ROOT/out/device-config/etc-tmpfiles.d/99-duo-mm-perf.conf"
+MIRROR_SYSCTL_SCHED="$REPO_ROOT/out/device-config/etc-sysctl.d/99-duo-sched.conf"
+MIRROR_MPV_CONF="$REPO_ROOT/out/device-config/etc-mpv/mpv.conf"
+MIRROR_IRQ_AFF="$REPO_ROOT/out/device-config/usr-local-sbin/duo-irq-affinity"
+MIRROR_IRQ_SVC="$REPO_ROOT/out/device-config/etc-systemd/duo-irq-affinity.service"
 MIRROR_KACCESS_AUTOSTART="$REPO_ROOT/out/device-config/autostart/kaccess.desktop"
 MIRROR_KWIN_NL_META="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/metadata.json"
 MIRROR_KWIN_NL_JS="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/contents/code/main.js"
@@ -146,7 +158,8 @@ validate_local_sources() {
     local f
     for f in \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
-        "$MM_PERF_SRC" "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
+        "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
+        "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
     do
         if [ ! -f "$f" ]; then
@@ -164,6 +177,10 @@ validate_local_sources() {
         "$FEX_JSON_SRC|$MIRROR_FEX" \
         "$UDEV_GPU_SRC|$MIRROR_UDEV_GPU" \
         "$MM_PERF_SRC|$MIRROR_MM_PERF" \
+        "$SYSCTL_SCHED_SRC|$MIRROR_SYSCTL_SCHED" \
+        "$MPV_CONF_SRC|$MIRROR_MPV_CONF" \
+        "$IRQ_AFF_SRC|$MIRROR_IRQ_AFF" \
+        "$IRQ_SVC_SRC|$MIRROR_IRQ_SVC" \
         "$KACCESS_AUTOSTART_SRC|$MIRROR_KACCESS_AUTOSTART" \
         "$KWIN_NL_META_SRC|$MIRROR_KWIN_NL_META" \
         "$KWIN_NL_JS_SRC|$MIRROR_KWIN_NL_JS" \
@@ -180,6 +197,7 @@ validate_local_sources() {
     # Shell syntax validation
     sh -n "$PROFILE_SH_SRC"
     bash -n "$PROFILE_SH_SRC"
+    bash -n "$IRQ_AFF_SRC"
     bash -n "$GAMEMODE_SRC"
     bash -n "$GAMEMODE_CTL_SRC"
     bash -n "$POWER_PROFILE_SRC"
@@ -195,10 +213,11 @@ validate_local_sources() {
         node --check "$KWIN_NL_JS_SRC"
     fi
 
-    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, autostart, KWin JS/JSON, D-Bus service, QML
+    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, sysctl, mpv, irq-affinity, autostart, KWin JS/JSON, D-Bus service, QML
     python3 - \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
-        "$MM_PERF_SRC" "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
+        "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
+        "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" <<'PY'
 import json
 import re
@@ -208,13 +227,15 @@ from pathlib import Path
 
 (
     env_p, prof_p, drirc_p, fex_p, udev_p,
-    mm_p, kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
+    mm_p, sysctl_p, mpv_p, irq_aff_p, irq_svc_p,
+    kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
-) = [Path(p) for p in sys.argv[1:17]]
+) = [Path(p) for p in sys.argv[1:21]]
 
 all_files = (
     env_p, prof_p, drirc_p, fex_p, udev_p,
-    mm_p, kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
+    mm_p, sysctl_p, mpv_p, irq_aff_p, irq_svc_p,
+    kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
 )
 
@@ -236,6 +257,8 @@ expected_env = {
     "FEX_VECTORTSOENABLED": "0",
     "FEX_MEMCPYSETTSOENABLED": "0",
     "FEX_MULTIBLOCK": "1",
+    "FEX_SMCCHECKS": "mtrack",
+    "FEX_VOLATILEMETADATA": "1",
     "FEX_SILENTLOG": "1",
     "FEX_DISABLETELEMETRY": "1",
 }
@@ -319,6 +342,8 @@ expected_fex = {
     "VectorTSOEnabled": "0",
     "MemcpySetTSOEnabled": "0",
     "Multiblock": "1",
+    "SMCChecks": "mtrack",
+    "VolatileMetadata": "1",
     "SilentLog": "1",
     "DisableTelemetry": "1",
 }
@@ -408,6 +433,9 @@ install_from_staging() {
         /etc/fex-emu \
         /etc/udev/rules.d \
         /etc/tmpfiles.d \
+        /etc/sysctl.d \
+        /etc/mpv \
+        /etc/systemd/system \
         /etc/xdg/autostart \
         /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code \
         /usr/share/dbus-1/services \
@@ -420,6 +448,10 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/Config.json" /etc/fex-emu/Config.json
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-sched.conf" /etc/sysctl.d/99-duo-sched.conf
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/mpv.conf" /etc/mpv/mpv.conf
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-irq-affinity" /usr/local/sbin/duo-irq-affinity
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-irq-affinity.service" /etc/systemd/system/duo-irq-affinity.service
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/kaccess.desktop" /etc/xdg/autostart/kaccess.desktop
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
@@ -452,6 +484,13 @@ install_from_staging() {
     fi
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
         "${sudo_cmd[@]}" systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
+    fi
+    if command -v sysctl >/dev/null 2>&1; then
+        "${sudo_cmd[@]}" sysctl -q -p /etc/sysctl.d/99-duo-sched.conf >/dev/null 2>&1 || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        "${sudo_cmd[@]}" systemctl daemon-reload >/dev/null 2>&1 || true
+        "${sudo_cmd[@]}" systemctl enable --now duo-irq-affinity.service >/dev/null 2>&1 || true
     fi
 
     # Gate kaccess autostart for user duo too (~27 MiB PSS reclaim, persists across plasma-desktop upgrades)
@@ -543,6 +582,10 @@ cp "$DRIRC_SRC" "$LOCAL_STAGE/drirc"
 cp "$FEX_JSON_SRC" "$LOCAL_STAGE/Config.json"
 cp "$UDEV_GPU_SRC" "$LOCAL_STAGE/99-duo-gpu-devfreq.rules"
 cp "$MM_PERF_SRC" "$LOCAL_STAGE/99-duo-mm-perf.conf"
+cp "$SYSCTL_SCHED_SRC" "$LOCAL_STAGE/99-duo-sched.conf"
+cp "$MPV_CONF_SRC" "$LOCAL_STAGE/mpv.conf"
+cp "$IRQ_AFF_SRC" "$LOCAL_STAGE/duo-irq-affinity"
+cp "$IRQ_SVC_SRC" "$LOCAL_STAGE/duo-irq-affinity.service"
 cp "$KACCESS_AUTOSTART_SRC" "$LOCAL_STAGE/kaccess.desktop"
 cp "$KWIN_NL_META_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.metadata.json"
 cp "$KWIN_NL_JS_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.main.js"
@@ -561,6 +604,10 @@ STAGE_FILES=(
     Config.json
     99-duo-gpu-devfreq.rules
     99-duo-mm-perf.conf
+    99-duo-sched.conf
+    mpv.conf
+    duo-irq-affinity
+    duo-irq-affinity.service
     kaccess.desktop
     duo-fullscreen-nightlight.metadata.json
     duo-fullscreen-nightlight.main.js
@@ -629,6 +676,9 @@ $SUDO install -d -o root -g root -m 0755 \
     /etc/fex-emu \
     /etc/udev/rules.d \
     /etc/tmpfiles.d \
+    /etc/sysctl.d \
+    /etc/mpv \
+    /etc/systemd/system \
     /etc/xdg/autostart \
     /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code \
     /usr/share/dbus-1/services \
@@ -641,6 +691,10 @@ $SUDO install -o root -g root -m 0644 "$STAGE/drirc" /etc/drirc
 $SUDO install -o root -g root -m 0644 "$STAGE/Config.json" /etc/fex-emu/Config.json
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
+$SUDO install -o root -g root -m 0644 "$STAGE/99-duo-sched.conf" /etc/sysctl.d/99-duo-sched.conf
+$SUDO install -o root -g root -m 0644 "$STAGE/mpv.conf" /etc/mpv/mpv.conf
+$SUDO install -o root -g root -m 0755 "$STAGE/duo-irq-affinity" /usr/local/sbin/duo-irq-affinity
+$SUDO install -o root -g root -m 0644 "$STAGE/duo-irq-affinity.service" /etc/systemd/system/duo-irq-affinity.service
 $SUDO install -o root -g root -m 0644 "$STAGE/kaccess.desktop" /etc/xdg/autostart/kaccess.desktop
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
@@ -668,6 +722,13 @@ if [ -f /etc/tmpfiles.d/mglru.conf ]; then
 fi
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     $SUDO systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
+fi
+if command -v sysctl >/dev/null 2>&1; then
+    $SUDO sysctl -q -p /etc/sysctl.d/99-duo-sched.conf >/dev/null 2>&1 || true
+fi
+if command -v systemctl >/dev/null 2>&1; then
+    $SUDO systemctl daemon-reload >/dev/null 2>&1 || true
+    $SUDO systemctl enable --now duo-irq-affinity.service >/dev/null 2>&1 || true
 fi
 
 if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then

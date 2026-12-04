@@ -3,6 +3,8 @@
     "VectorTSOEnabled": "0",
     "MemcpySetTSOEnabled": "0",
     "Multiblock": "1",
+    "SMCChecks": "mtrack",
+    "VolatileMetadata": "1",
     "SilentLog": "1",
     "DisableTelemetry": "1"
   }
