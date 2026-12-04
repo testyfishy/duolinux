@@ -2,18 +2,20 @@
 
 Measurements taken on the device (SM6125, Debian 13, Plasma 6.3.6, 5.3 GiB RAM).
 
-## Current Measured Baseline (Goals 11–13, 2026-11-29)
+## Current Measured Baseline (`7.2.11-nf-va48` + Baked `Mesa 26.3.1` + `d133b1a`, 2026-12-04)
 
-Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, and A53 core isolation superseded the early Python baseline below (full paired A/B reports in [CPP-DAEMONS-AND-EFFICIENCY.md](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md), [FINAL-QUALITY-AUDIT.md](benchmarks/FINAL-QUALITY-AUDIT.md), and [IDLE-EFFICIENCY-AND-THERMALS.md](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md)):
+Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, `kaccess` removal, `duo-irq-affinity` peripheral IRQ isolation, `7.2.11-nf-va48` (`48-bit VA` + `950mhz-ddrbw.dtb`), and baked `Mesa 26.3.1` (`THREAD128` + `FP16` + `bandwidth`) superseded the early Python baseline below (full paired A/B reports in [GLOBAL_PERFORMANCE_LAB.md](GLOBAL_PERFORMANCE_LAB.md), [CPP-DAEMONS-AND-EFFICIENCY.md](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md), [FINAL-QUALITY-AUDIT.md](benchmarks/FINAL-QUALITY-AUDIT.md), and [IDLE-EFFICIENCY-AND-THERMALS.md](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md)):
 
-| Metric | Early Python Baseline | Current Measured (`7.2.11-nf #12`) | Delta |
+| Metric | Early Python Baseline | Current Measured (`7.2.11-nf-va48` + `d133b1a`) | Delta |
 |---|---:|---:|---|
-| **Always-on Duo daemons RSS** | `59.6 MiB` (Python 3) | **`14.2 MiB`** (C++20, `0` idle Python procs) | **`-76.2%`** (`-45.4 MiB`) |
-| **`InputPlumber 0.85.0` settled idle** | `~4.4%` 1-core / `451.2 ctx/s` | **`0.00%` CPU / `0.00 ctx/s`** (all 8 threads) | **`-100%`** (`0004-zero-idle-poll.patch`) |
-| **`pwmfan` (`duo-fan` `quiet`) at idle** | `4,516 RPM` / `162.8` GPIO IRQs/s | **`0 RPM` (`pwm1=0`) / `0.0` IRQs/s** (`60 °C / 54 °C`) | **Silent idle**; ramps to `7,852 RPM` at `70–74 °C` load |
-| **`IRQ 11` (`arch_timer`) quiet idle** | `452.9 /s` | **`151.7 /s`** *(before final `dbus0` `-125/s` cut)* | **`-66.5%+`** |
-| **Background daemon CPU placement** | Mixed `0-7` | **All pinned to A53 `0-3`** (`cpu4`–`cpu7` `99.3–100%` `cpu-sleep-1-0`) | Zero big-core housekeeping wakeups |
-| **Kernel + initrd boot / Health Gate** | `17.957 s` | **`2.975 s`** (`6.04×`) · **`PASS=23 WARN=0 FAIL=0`** | `0` DPU errors, `0` failed units |
+| **Always-on Duo daemons RSS** | `59.6 MiB` (Python 3) + `kaccess` `27 MiB` | **`13.29 MiB`** (C++20, `0` idle Python, `kaccess=0`) | **`-77.7%`** daemons (`-73.3 MiB` total) |
+| **`InputPlumber 0.85.0` settled idle** | `~4.4%` 1-core / `451.2 ctx/s` | **`0.000%` CPU / `0.00 ctx/s`** (all 8 threads) | **`-100%`** (`0004-zero-idle-poll.patch`) |
+| **`pwmfan` (`duo-fan`) at idle** | `4,516 RPM` / `162.8` GPIO IRQs/s | **`0 RPM` (`pwm1=0`) / `0.0` IRQs/s** (`<54 °C` stop) | **Silent idle**; `Balanced` capped `≤ 80 PWM` zero-whine |
+| **`IRQ 11` (`arch_timer`) settled idle** | `452.9 /s` | **`88.2 /s`** *(down from `151.7 /s` Goal 11)* | **`-80.5%`** (`-41.9%` vs Goal 11) |
+| **Background daemon & peripheral IRQ placement** | Mixed `0-7` (all 116 IRQs on CPU0) | **Daemons + all `53` SPIs pinned to A53 `0-3`** (`gpu/venus→1`, `mmc1/dwc3→2`, `WLAN→3`, **`0` peripheral IRQs on BIG A73 `4–7`**) | Zero big-core housekeeping or IRQ wakeups |
+| **Kernel + initrd boot / Health Gate** | `17.957 s` (`39-bit VA`) | **`2.975 s`** (`6.04×`) · **`48-bit VA`** · **`PASS=23 WARN=0 FAIL=0`** | `tainted=0`, `0` GPU/SMMU/Venus faults, `0` failed units |
+| **1080p Hardware Video (`libmpv2` + Venus `AR50`)** | Software CPU decode | **`1080p30` `30.00 FPS` locked (`0` dropped frames)** (`v4l2m2m-copy`, `10.5%` mpv GPU, `14.9%` KWin CPU, `60.9 °C` GPU) | Hardware Venus H.264 (`/etc/mpv/mpv.conf`, `0` faults) |
+| **Full-System Gaming (`Balanced 1804/950`)** | Old Bal `29.5` FF6 / `10.8` duobench / `41.7–52.6%` PSP / `48.2–51.1%` 3DS GPU | **FF6 `43.7–45.8 FPS`** (`+48–55%`), **CrossCode `59.85 FPS`**, **Brotato `59.7` / `100.2` uncapped**, **DC `2× HD` `39.3 FPS` (`+32.3%`) & OIT `51.7 FPS`**, **PPSSPP `23.2/31.8%` GPU (`-40–44%`) @ `59.91 FPS`**, **Azahar `39.1–41.1%` GPU (`-19%`) @ `59.7–59.9 FPS`** | Massive whole-system FPS & GPU efficiency gains (`0` faults) |
 
 ---
 
@@ -45,10 +47,13 @@ DuoLinux promotes its A/B-proven SM6125 defaults OS-wide so desktop Plasma/KWin,
 
 | File (`overlay/` & `out/device-config/`) | Target Path | Purpose & Key Defaults |
 |---|---|---|
-| `etc/environment.d/60-duo-gpu.conf` | `/etc/environment.d/60-duo-gpu.conf` | Systemd user session defaults: `TU_DEBUG=noconform`, `MESA_SHADER_CACHE_MAX_SIZE=2G`, `MESA_DISK_CACHE_SINGLE_FILE=1`, `MESA_VK_ENABLE_SUBMIT_THREAD=false`, `MALLOC_ARENA_MAX=2`, `FEX_VECTORTSOENABLED=0`, `FEX_MEMCPYSETTSOENABLED=0`, `FEX_MULTIBLOCK=1`, `FEX_SILENTLOG=1`, `FEX_DISABLETELEMETRY=1` |
+| `etc/environment.d/60-duo-gpu.conf` | `/etc/environment.d/60-duo-gpu.conf` | Systemd user session defaults: `TU_DEBUG=noconform`, `MESA_SHADER_CACHE_MAX_SIZE=2G`, `MESA_DISK_CACHE_SINGLE_FILE=1`, `MESA_VK_ENABLE_SUBMIT_THREAD=false`, `MALLOC_ARENA_MAX=2`, `FEX_VECTORTSOENABLED=0`, `FEX_MEMCPYSETTSOENABLED=0`, `FEX_MULTIBLOCK=1`, `FEX_SMCCHECKS=mtrack`, `FEX_VOLATILEMETADATA=1`, `FEX_SILENTLOG=1`, `FEX_DISABLETELEMETRY=1` |
 | `etc/profile.d/duo-gpu.sh` | `/etc/profile.d/duo-gpu.sh` | POSIX `export VAR="${VAR:-default}"` mirror for login shells, SSH, and non-systemd launches |
-| `etc/drirc` | `/etc/drirc` | Mesa 26.3.1-verified `<driconf>`: disables `mesa_glthread_app_profile` (`0`) on `msm` for `kwin_wayland`, `godot*`, `nw`, `love`, `mono`/`mono-sgen`, and keeps UBWC enabled on D24S8 (`tu_enable_d24s8_border_color_workaround=false`) + `tu_enable_fast_border_color_for_undefined_formats=true` for `DXVK\|vkd3d` on `turnip` (`vk_xwayland_wait_ready` removed in Mesa 26.x) |
-| `etc/fex-emu/Config.json` | `/etc/fex-emu/Config.json` | Global FEX-Emu defaults (`VectorTSOEnabled=0`, `MemcpySetTSOEnabled=0`, `Multiblock=1`, `SilentLog=1`, `DisableTelemetry=1`); scalar `TSOEnabled` remains `1` globally for multithreaded safety |
+| `etc/drirc` | `/etc/drirc` | Mesa 26.3.1-verified `<driconf>`: disables `mesa_glthread_app_profile` (`0`) on `msm` for `kwin_wayland`, `godot*`, `nw`, `love`, `mono`/`mono-sgen`, promotes `tu_autotune_algorithm="bandwidth"` globally, and keeps UBWC enabled on D24S8 (`tu_enable_d24s8_border_color_workaround=false`) + `tu_enable_fast_border_color_for_undefined_formats=true` for `DXVK\|vkd3d` on `turnip` |
+| `etc/fex-emu/Config.json` | `/etc/fex-emu/Config.json` | Global FEX-Emu defaults (`VectorTSOEnabled=0`, `MemcpySetTSOEnabled=0`, `Multiblock=1`, `SMCChecks=mtrack`, `VolatileMetadata=1`, `SilentLog=1`, `DisableTelemetry=1`); scalar `TSOEnabled` remains `1` globally for multithreaded safety |
+| `usr/local/sbin/duo-irq-affinity` + `etc/systemd/system/duo-irq-affinity.service` | `/usr/local/sbin/duo-irq-affinity` | Boot-time oneshot pinning all `53` routable GICv3 peripheral SPIs to LITTLE A53 `0–3` (`gpu-irq`/`venus` → CPU1, `mmc*`/`dwc3` → CPU2, `WLAN_CE_*` → CPU3, others → CPU0) with **`0` peripheral IRQs on BIG Cortex-A73 `4–7`** |
+| `etc/sysctl.d/99-duo-sched.conf` | `/etc/sysctl.d/99-duo-sched.conf` | Byte-bounded HS400ES eMMC writeback cap (`vm.dirty_background_bytes=33554432` = `32 MiB`, `vm.dirty_bytes=134217728` = `128 MiB`) eliminating synchronous flush stutters |
+| `etc/mpv/mpv.conf` | `/etc/mpv/mpv.conf` | Global Qualcomm Venus `AR50` hardware decode defaults (`hwdec=v4l2m2m-copy`, `vo=gpu`, `gpu-context=wayland`, `gpu-api=opengl`, `profile=fast`, PipeWire) — live-verified **`30.00 FPS` locked (`0` dropped frames)** @ `1080p30` |
 | `etc/udev/rules.d/99-duo-gpu-devfreq.rules` | `/etc/udev/rules.d/99-duo-gpu-devfreq.rules` | Sets Adreno 610 (`5900000.gpu`) global `polling_interval=10` ms at boot (`5×` faster clock ramp vs stock `50 ms`, paired with kernel patch `0096`) |
 | `etc/tmpfiles.d/99-duo-mm-perf.conf` | `/etc/tmpfiles.d/99-duo-mm-perf.conf` | Global MM tuning: THP `enabled=madvise`, `defrag=defer+madvise`, `khugepaged` `scan_sleep_millisecs=60000` / `alloc_sleep_millisecs=60000` (zero compaction stalls / zero idle churn), and `MGLRU` `lru_gen/enabled=7` (core + MMU leaf/PMD aging) + `min_ttl_ms=1000` |
 | `usr/share/kwin/scripts/duo-fullscreen-nightlight/` + `usr/share/dbus-1/services/org.duolinux.NightLightGuard.service` + `toolkit/gaming/duo-fullscreen-nightlightd.c` | `/usr/share/kwin/scripts/duo-fullscreen-nightlight/`, `/usr/share/dbus-1/services/org.duolinux.NightLightGuard.service`, `/usr/local/bin/duo-fullscreen-nightlightd` | **Global Automatic Fullscreen NightLight Guard:** Event-driven KWin 6 JS script (`windowAdded`/`windowRemoved`/`fullScreenChanged`/`minimizedChanged`/`closed`, ignoring desktop/dock/notification/popup/OSD windows) paired with a D-Bus-activated `67 KB` C11 RAII helper (`0` procs / `0 KiB` / `0.00%` CPU at desktop idle; blocking `poll()` `0.00%` CPU while fullscreen; native D-Bus `uint32` `inhibit()`/`uninhibit(u)` stacking cleanly with `duo-nightlight-inhibit`) |
