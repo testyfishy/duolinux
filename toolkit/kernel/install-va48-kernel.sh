@@ -30,9 +30,9 @@ TARGET_HOST="${DUO_USER_HOST:-duo@10.55.0.1}"
 SSH_KEY="${DUO_KEY:-}"
 BOOT_DEV="${DUO_BOOT_DEV:-/dev/mmcblk1p88}"
 BOOT_MNT="/mnt/boot"
-DTB_TARGET_NAME="sm6125-retroid-pocket-duo-lite.dtb"
+DTB_TARGET_NAME="dtbs/qcom/sm6125-retroid-pocket-duo-lite.dtb"
 KERNEL_BAK_NAME="KERNEL.7.2.11-nf.bak"
-DTB_BAK_NAME="sm6125-retroid-pocket-duo-lite.dtb.950mhz.bak"
+DTB_BAK_NAME="dtbs/qcom/sm6125-retroid-pocket-duo-lite.dtb.950mhz.bak"
 
 MODE=""
 STAGE_MHZ=""
@@ -301,9 +301,15 @@ cp "$KERNEL_SRC" "$LOCAL_STAGE/KERNEL.new"
 cp "$DTB_SRC" "$LOCAL_STAGE/dtb.new"
 cp "$MODULES_SRC" "$LOCAL_STAGE/modules.tgz"
 
-tar -C "$LOCAL_STAGE" -cf - KERNEL.new dtb.new modules.tgz \
-| ssh "${SSH_OPTS[@]}" "$TARGET_HOST" \
-    "KREL='${KREL}' STAGE_MHZ='${STAGE_MHZ}' BOOT_DEV='${BOOT_DEV}' BOOT_MNT='${BOOT_MNT}' DTB_TARGET_NAME='${DTB_TARGET_NAME}' KERNEL_BAK_NAME='${KERNEL_BAK_NAME}' DTB_BAK_NAME='${DTB_BAK_NAME}' KERNEL_SHA='${KERNEL_SHA}' MODULES_SHA='${MODULES_SHA}' DTB_SHA='${DTB_SHA}' bash -s" <<'REMOTE_INSTALL'
+REMOTE_STAGE="$(ssh "${SSH_OPTS[@]}" "$TARGET_HOST" 'mktemp -d /tmp/va48-install.XXXXXX')"
+scp "${SSH_OPTS[@]}" \
+    "$LOCAL_STAGE/KERNEL.new" \
+    "$LOCAL_STAGE/dtb.new" \
+    "$LOCAL_STAGE/modules.tgz" \
+    "${TARGET_HOST}:${REMOTE_STAGE}/"
+
+ssh "${SSH_OPTS[@]}" "$TARGET_HOST" \
+    "STAGE='${REMOTE_STAGE}' KREL='${KREL}' STAGE_MHZ='${STAGE_MHZ}' BOOT_DEV='${BOOT_DEV}' BOOT_MNT='${BOOT_MNT}' DTB_TARGET_NAME='${DTB_TARGET_NAME}' KERNEL_BAK_NAME='${KERNEL_BAK_NAME}' DTB_BAK_NAME='${DTB_BAK_NAME}' KERNEL_SHA='${KERNEL_SHA}' MODULES_SHA='${MODULES_SHA}' DTB_SHA='${DTB_SHA}' bash -s" <<'REMOTE_INSTALL'
 set -euo pipefail
 
 SUDO=""
@@ -311,7 +317,6 @@ if [ "$(id -u)" -ne 0 ]; then
     SUDO="sudo"
 fi
 
-STAGE="$(mktemp -d /tmp/va48-install.XXXXXX)"
 cleanup_remote() {
     if mountpoint -q "$BOOT_MNT" 2>/dev/null; then
         sync || true
@@ -329,8 +334,7 @@ fi
 LIB_TARGET_BEFORE="$(readlink /lib)"
 echo "==> [1/6] Pre-check PASS: /lib -> ${LIB_TARGET_BEFORE}"
 
-# 2. Unpack staged transfer & verify SHA-256 on device
-tar -C "$STAGE" -xf -
+# 2. Verify SHA-256 of staged files on device
 GOT_K_SHA="$(sha256sum "$STAGE/KERNEL.new" | awk '{print $1}')"
 GOT_D_SHA="$(sha256sum "$STAGE/dtb.new" | awk '{print $1}')"
 GOT_M_SHA="$(sha256sum "$STAGE/modules.tgz" | awk '{print $1}')"
