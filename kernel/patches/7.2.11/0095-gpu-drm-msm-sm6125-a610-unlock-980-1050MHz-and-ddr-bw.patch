@@ -1,0 +1,95 @@
+From 89f86e77aec758f4f10bf9c30b710ddd82c3e491 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Fri, 4 Dec 2026 01:43:43 -0700
+Subject: [PATCH] gpu: drm/msm: sm6125: unlock Adreno 610 980/1050 MHz OPPs and
+ bump lower-OPP DDR BW
+
+Modelled after sibling SM6115 Adreno 610 patch (0004):
+- Raise gpu_cc_pll_vco upper bound to 2.1 GHz (2.1 GHz / 2 = 1050 MHz) and add 980 MHz & 1050 MHz entries to ftbl_gpu_cc_gx_gfx3d_clk_src in gpucc-sm6125.c.
+- Add rpmpd_opp_turbo_high: opp11 (opp-level = <464>, SUPER_TURBO, within sm6125_desc.max_state = RPM_SMD_LEVEL_BINNING = 512) under rpmpd_opp_table in sm6125.dtsi.
+- Bump lower GPU OPP LPDDR4X peak bandwidth votes in sm6125-retroid-pocket-duo-lite.dts (600 MHz -> 6220000 kBps / 1555 MHz DDR; 745 MHz -> 7216000 kBps / 1804 MHz DDR) and add opp-980000000 (rpmpd_opp_turbo_no_cpr) and opp-1050000000 (rpmpd_opp_turbo_high).
+---
+ .../dts/qcom/sm6125-retroid-pocket-duo-lite.dts  | 16 ++++++++++++++--
+ arch/arm64/boot/dts/qcom/sm6125.dtsi             |  4 ++++
+ drivers/clk/qcom/gpucc-sm6125.c                  |  4 +++-
+ 3 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+index d0f3ea437..53ee102b7 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
++++ b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+@@ -807,13 +807,13 @@ opp-465000000 {
+ 			opp-600000000 {
+ 				opp-hz = /bits/ 64 <600000000>;
+ 				required-opps = <&rpmpd_opp_svs_plus>;
+-				opp-peak-kBps = <4800000>;
++				opp-peak-kBps = <6220000>;
+ 			};
+ 
+ 			opp-745000000 {
+ 				opp-hz = /bits/ 64 <745000000>;
+ 				required-opps = <&rpmpd_opp_nom>;
+-				opp-peak-kBps = <6000000>;
++				opp-peak-kBps = <7216000>;
+ 			};
+ 
+ 			opp-820000000 {
+@@ -834,6 +834,18 @@ opp-950000000 {
+ 				required-opps = <&rpmpd_opp_turbo_no_cpr>;
+ 				opp-peak-kBps = <7216000>;
+ 			};
++
++			opp-980000000 {
++				opp-hz = /bits/ 64 <980000000>;
++				required-opps = <&rpmpd_opp_turbo_no_cpr>;
++				opp-peak-kBps = <7216000>;
++			};
++
++			opp-1050000000 {
++				opp-hz = /bits/ 64 <1050000000>;
++				required-opps = <&rpmpd_opp_turbo_high>;
++				opp-peak-kBps = <7216000>;
++			};
+ 		};
+ 	};
+ 
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index e79befcb9..912143efc 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -252,6 +252,10 @@ rpmpd_opp_turbo: opp9 {
+ 						rpmpd_opp_turbo_no_cpr: opp10 {
+ 							opp-level = <RPM_SMD_LEVEL_TURBO_NO_CPR>;
+ 						};
++
++						rpmpd_opp_turbo_high: opp11 {
++							opp-level = <464>;
++						};
+ 					};
+ 				};
+ 			};
+diff --git a/drivers/clk/qcom/gpucc-sm6125.c b/drivers/clk/qcom/gpucc-sm6125.c
+index ecaabd58b..c9be5c6fb 100644
+--- a/drivers/clk/qcom/gpucc-sm6125.c
++++ b/drivers/clk/qcom/gpucc-sm6125.c
+@@ -36,7 +36,7 @@ enum {
+ };
+ 
+ static const struct pll_vco gpu_cc_pll_vco[] = {
+-	{ 1000000000, 2000000000, 0 },
++	{ 1000000000, 2100000000, 0 },
+ 	{ 500000000,  1000000000, 2 },
+ };
+ 
+@@ -149,6 +149,8 @@ static const struct freq_tbl ftbl_gpu_cc_gx_gfx3d_clk_src[] = {
+ 	F(820000000, P_GPU_CC_PLL0_OUT_AUX2, 2, 0, 0),
+ 	F(900000000, P_GPU_CC_PLL0_OUT_AUX2, 2, 0, 0),
+ 	F(950000000, P_GPU_CC_PLL0_OUT_AUX2, 2, 0, 0),
++	F(980000000, P_GPU_CC_PLL0_OUT_AUX2, 2, 0, 0),
++	F(1050000000, P_GPU_CC_PLL0_OUT_AUX2, 2, 0, 0),
+ 	{ }
+ };
+ 
+-- 
+2.53.0
+

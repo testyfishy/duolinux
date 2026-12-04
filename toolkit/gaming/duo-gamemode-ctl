@@ -3,8 +3,8 @@
 # Empirically calibrated for Retroid Pocket Duo Lite's 18 W QC (9 V / 2 A) & 15 W USB-C (5 V / 3 A)
 # supply envelope and PWM <= 80 quiet acoustic cap (zero 7.4-8.0 kHz exhaust whine):
 #   - quiet:       A73 schedutil (652.8..1401.6 MHz), A53 <=1305.6 MHz, GPU simple_ondemand (320..600 MHz, poll=12), no fan override
-#   - balanced:    A73 schedutil (902.4..1804.8 MHz), A53 <=1612.8 MHz, GPU simple_ondemand (600..950 MHz, poll=8),  no fan override (DEFAULT)
-#   - performance: A73 performance (2016 MHz),        A53 <=1804.8 MHz, GPU performance (950 MHz, poll=8),           fan override = performance
+#   - balanced:    A73 schedutil (902.4..1804.8 MHz), A53 <=1612.8 MHz, GPU simple_ondemand (600..HW_MAX MHz, poll=8), no fan override (DEFAULT)
+#   - performance: A73 performance (2016 MHz),        A53 <=1804.8 MHz, GPU performance (HW_MAX MHz, poll=8),          fan override = performance
 set -euo pipefail
 
 STATE_DIR="/run/duo-gamemode"
@@ -26,6 +26,7 @@ GPU_GOV="/sys/class/devfreq/5900000.gpu/governor"
 GPU_MIN="/sys/class/devfreq/5900000.gpu/min_freq"
 GPU_MAX="/sys/class/devfreq/5900000.gpu/max_freq"
 GPU_POLL="/sys/class/devfreq/5900000.gpu/polling_interval"
+GPU_AVAIL="/sys/class/devfreq/5900000.gpu/available_frequencies"
 
 mkdir -p "$STATE_DIR"
 exec 9>"$FLOCK_FILE"
@@ -64,13 +65,33 @@ save_originals_if_missing() {
     [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
 }
 
+detect_gpu_hw_max() {
+    local max_hz=0 tok="" raw=""
+    if [ -r "$GPU_AVAIL" ]; then
+        IFS= read -r -d '' raw < "$GPU_AVAIL" 2>/dev/null || true
+        for tok in $raw; do
+            if [[ "$tok" =~ ^[0-9]+$ ]] && [ "$tok" -gt "$max_hz" ]; then
+                max_hz="$tok"
+            fi
+        done
+    fi
+    if [ "$max_hz" -gt 0 ]; then
+        printf '%s\n' "$max_hz"
+    else
+        printf '950000000\n'
+    fi
+}
+
 apply_profile_clocks() {
     local prof="$1"
+    local GPU_HW_MAX
+    GPU_HW_MAX="$(detect_gpu_hw_max)"
+
     # Unlock full hardware range first to prevent min > max EINVAL when switching between profiles
     echo 2016000 > "$A73_MAX" 2>/dev/null || true
     echo 300000  > "$A73_MIN" 2>/dev/null || true
     echo 1804800 > "$A53_MAX" 2>/dev/null || true
-    echo 950000000 > "$GPU_MAX" 2>/dev/null || true
+    echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
     echo 320000000 > "$GPU_MIN" 2>/dev/null || true
 
     case "$prof" in
@@ -93,20 +114,20 @@ apply_profile_clocks() {
             echo schedutil   > "$A53_GOV" 2>/dev/null || true
             echo 1804800     > "$A53_MAX" 2>/dev/null || true
             echo performance > "$GPU_GOV" 2>/dev/null || true
-            echo 950000000   > "$GPU_MAX" 2>/dev/null || true
-            echo 950000000   > "$GPU_MIN" 2>/dev/null || true
+            echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
+            echo "$GPU_HW_MAX" > "$GPU_MIN" 2>/dev/null || true
             [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
             printf 'performance\n' > "$FAN_OVERRIDE"
             ;;
         *)
-            # balanced (default): Quiet-First 15-18 W envelope (A73 <=1804.8 / GPU <=950, <=80 PWM, 74C CPU-first Soft-DVFS)
+            # balanced (default): Quiet-First 15-18 W envelope (A73 <=1804.8 / GPU <=HW_MAX, <=80 PWM, 74C CPU-first Soft-DVFS)
             echo schedutil > "$A73_GOV" 2>/dev/null || true
             echo 1804800   > "$A73_MAX" 2>/dev/null || true
             echo 902400    > "$A73_MIN" 2>/dev/null || true
             echo schedutil > "$A53_GOV" 2>/dev/null || true
             echo 1612800   > "$A53_MAX" 2>/dev/null || true
             echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
-            echo 950000000 > "$GPU_MAX" 2>/dev/null || true
+            echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
             echo 600000000 > "$GPU_MIN" 2>/dev/null || true
             [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
             rm -f "$FAN_OVERRIDE"
@@ -163,11 +184,14 @@ start_pmqos_holder() {
 
 restore_originals() {
     stop_pmqos_holder
+    local GPU_HW_MAX
+    GPU_HW_MAX="$(detect_gpu_hw_max)"
+
     # Unlock full bounds before restoring min/max to guarantee zero EINVAL ordering issues
     echo 2016000 > "$A73_MAX" 2>/dev/null || true
     echo 300000  > "$A73_MIN" 2>/dev/null || true
     echo 1804800 > "$A53_MAX" 2>/dev/null || true
-    echo 950000000 > "$GPU_MAX" 2>/dev/null || true
+    echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
     echo 320000000 > "$GPU_MIN" 2>/dev/null || true
 
     [ -r "$STATE_DIR/orig_a73_gov" ] && cat "$STATE_DIR/orig_a73_gov" > "$A73_GOV" 2>/dev/null || echo schedutil > "$A73_GOV" 2>/dev/null || true
@@ -176,7 +200,7 @@ restore_originals() {
     [ -r "$STATE_DIR/orig_a53_gov" ] && cat "$STATE_DIR/orig_a53_gov" > "$A53_GOV" 2>/dev/null || echo schedutil > "$A53_GOV" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_a53_max" ] && cat "$STATE_DIR/orig_a53_max" > "$A53_MAX" 2>/dev/null || echo 1804800 > "$A53_MAX" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_gpu_gov" ] && cat "$STATE_DIR/orig_gpu_gov" > "$GPU_GOV" 2>/dev/null || echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
-    [ -r "$STATE_DIR/orig_gpu_max" ] && cat "$STATE_DIR/orig_gpu_max" > "$GPU_MAX" 2>/dev/null || echo 950000000 > "$GPU_MAX" 2>/dev/null || true
+    [ -r "$STATE_DIR/orig_gpu_max" ] && cat "$STATE_DIR/orig_gpu_max" > "$GPU_MAX" 2>/dev/null || echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
     if [ -w "$GPU_POLL" ]; then
         [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 10 > "$GPU_POLL" 2>/dev/null || true

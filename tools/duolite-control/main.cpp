@@ -2103,12 +2103,27 @@ private:
         return QStringLiteral("Balanced");
     }
 
-    static QString fanProfileSubtitle(const QString &key) {
+    static int detectGpuHwMaxMhz() {
+        const QString raw = readTrimmed(QStringLiteral("/sys/class/devfreq/5900000.gpu/available_frequencies"));
+        qulonglong maxHz = 0;
+        for (const QString &tok : raw.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+            bool ok = false;
+            const qulonglong hz = tok.toULongLong(&ok);
+            if (ok && hz > maxHz)
+                maxHz = hz;
+        }
+        if (maxHz >= 1000000ULL)
+            return static_cast<int>((maxHz + 500000ULL) / 1000000ULL);
+        return 950;
+    }
+
+    static QString fanProfileSubtitle(const QString &key, int gpuMaxMhz = 950) {
+        const int gpuMax = gpuMaxMhz > 0 ? gpuMaxMhz : 950;
         if (key == QLatin1String("quiet"))
             return QStringLiteral("Quiet: Whisper airflow (≤60 PWM) · A73 1.40 GHz / GPU 600 MHz · 0 mA USB drain.");
         if (key == QLatin1String("performance"))
-            return QStringLiteral("Max Override: Uncapped clocks (A73 2.02 GHz / GPU 950 MHz) & full fan · may drain on 1.5 A USB.");
-        return QStringLiteral("Balanced (Default): Quiet & fast (≤80 PWM) · A73 1.80 GHz / GPU 950 MHz · CPU-first 74 °C thermal shield.");
+            return QStringLiteral("Max Override: Uncapped clocks (A73 2.02 GHz / GPU %1 MHz) & full fan · may drain on 1.5 A USB.").arg(gpuMax);
+        return QStringLiteral("Balanced (Default): Quiet & fast (≤80 PWM) · A73 1.80 GHz / GPU %1 MHz · CPU-first 74 °C thermal shield.").arg(gpuMax);
     }
 
     void discoverTelemetryPaths() {
@@ -2232,7 +2247,7 @@ private:
                     .arg(cStart, cEnd, m_cachedPowerProfile));
         }
         if (m_fanDescLbl)
-            m_fanDescLbl->setText(fanProfileSubtitle(fanProf));
+            m_fanDescLbl->setText(fanProfileSubtitle(fanProf, detectGpuHwMaxMhz()));
 
         setActiveGroup(m_fanBtns, fanProf);
     }

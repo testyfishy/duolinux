@@ -14,6 +14,7 @@ FAN_PROFILE_FILE="/etc/duo/fan-profile"
 GM_DIR="/run/duo-gamemode"
 BAT_DIR="/sys/class/power_supply/battery"
 CHG_DIR="/sys/class/power_supply/pmi632-charger"
+GPU_AVAIL="${DUO_GPU_AVAIL_FILE:-/sys/class/devfreq/5900000.gpu/available_frequencies}"
 SYS_SET="/usr/local/bin/duo-sys-set"
 GM_CTL="/usr/local/sbin/duo-gamemode-ctl"
 
@@ -194,6 +195,20 @@ emit_status() {
         fi
     fi
 
+    # Live hardware GPU max frequency in MHz (zero-fork parse of devfreq available_frequencies)
+    local gpu_max_mhz=950 gpu_max_hz=0 gpu_avail_raw="" gpu_tok=""
+    if [ -r "$GPU_AVAIL" ]; then
+        IFS= read -r -d '' gpu_avail_raw < "$GPU_AVAIL" 2>/dev/null || true
+        for gpu_tok in $gpu_avail_raw; do
+            if [[ "$gpu_tok" =~ ^[0-9]+$ ]] && [ "$gpu_tok" -gt "$gpu_max_hz" ]; then
+                gpu_max_hz="$gpu_tok"
+            fi
+        done
+        if [ "$gpu_max_hz" -ge 1000000 ]; then
+            gpu_max_mhz=$(( (gpu_max_hz + 500000) / 1000000 ))
+        fi
+    fi
+
     # Crisp 1-line summary matching DuoLite Control telemetry
     local summary=""
     if [ "$usb_plugged" = "true" ]; then
@@ -205,8 +220,8 @@ emit_status() {
         summary="${summary} · Game Boost Active"
     fi
 
-    printf '{"profile":"%s","effective_profile":"%s","gamemode":%s,"gamemode_profile":"%s","usb_plugged":%s,"usb_w":%s,"usb_limit_w":%s,"usb_supply":"%s","usb_type":"%s","bat_net_w":%s,"bat_net_str":"%sW","bat_pct":%d,"bat_status":"%s","fan_rpm":%d,"fan_pwm_pct":%d,"cpu_c":%s,"gpu_c":%s,"temp_c":%d,"summary":"%s"}\n' \
-        "$profile" "$eff_profile" "$gamemode" "$gm_prof" "$usb_plugged" \
+    printf '{"profile":"%s","effective_profile":"%s","gamemode":%s,"gamemode_profile":"%s","gpu_max_mhz":%d,"usb_plugged":%s,"usb_w":%s,"usb_limit_w":%s,"usb_supply":"%s","usb_type":"%s","bat_net_w":%s,"bat_net_str":"%sW","bat_pct":%d,"bat_status":"%s","fan_rpm":%d,"fan_pwm_pct":%d,"cpu_c":%s,"gpu_c":%s,"temp_c":%d,"summary":"%s"}\n' \
+        "$profile" "$eff_profile" "$gamemode" "$gm_prof" "$gpu_max_mhz" "$usb_plugged" \
         "$usb_w_str" "$usb_limit_w_str" "$usb_supply_label" "$usb_type" \
         "$bat_net_json" "$bat_net_signed" "$bat_pct" "$bat_status" \
         "$fan_rpm" "$fan_pwm_pct" "$cpu_c_str" "$gpu_c_str" "$temp_c" "$summary"

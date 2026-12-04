@@ -29,6 +29,7 @@ PlasmoidItem {
     property string duoProfile: "balanced"
     property string duoEffectiveProfile: "balanced"
     property bool duoGamemode: false
+    property int duoGpuMaxMhz: 950
     property string duoTelemetrySummary: ""
     property bool duoBusy: false
     property string duoError: ""
@@ -45,13 +46,14 @@ PlasmoidItem {
     }
 
     function duoProfileDisplayLabel(key) {
+        const gpuMax = batterymonitor.duoGpuMaxMhz > 0 ? batterymonitor.duoGpuMaxMhz : 950;
         if (key === "quiet") {
             return "Quiet (1401/600 MHz · Silent)";
         }
         if (key === "performance") {
-            return "Max Override (2016/950 MHz · Max)";
+            return "Max Override (2016/" + gpuMax + " MHz · Max)";
         }
-        return "Balanced (1804/950 MHz · Quiet+)";
+        return "Balanced (1804/" + gpuMax + " MHz · Quiet+)";
     }
 
     function parseDuoStatus(stdoutText) {
@@ -71,6 +73,9 @@ PlasmoidItem {
                     batterymonitor.duoEffectiveProfile = batterymonitor.duoProfile;
                 }
                 batterymonitor.duoGamemode = !!obj.gamemode;
+                if (typeof obj.gpu_max_mhz === "number" && obj.gpu_max_mhz > 0) {
+                    batterymonitor.duoGpuMaxMhz = Math.round(obj.gpu_max_mhz);
+                }
                 if (typeof obj.summary === "string") {
                     batterymonitor.duoTelemetrySummary = obj.summary;
                 }
@@ -400,6 +405,7 @@ PlasmoidItem {
         duoProfile: batterymonitor.duoProfile
         duoEffectiveProfile: batterymonitor.duoEffectiveProfile
         duoGamemode: batterymonitor.duoGamemode
+        duoGpuMaxMhz: batterymonitor.duoGpuMaxMhz
         duoTelemetrySummary: batterymonitor.duoTelemetrySummary
         duoBusy: batterymonitor.duoBusy
         duoError: batterymonitor.duoError

@@ -16,6 +16,7 @@ Item {
     property string activeProfile: "balanced"
     property string effectiveProfile: "balanced"
     property bool gamemodeActive: false
+    property int gpuMaxMhz: 950
     property string telemetrySummary: ""
     property bool busy: false
     property string errorText: ""
@@ -23,6 +24,8 @@ Item {
     signal profileSelected(string profile)
 
     implicitHeight: contentCol.implicitHeight + 16
+
+    readonly property int displayGpuMaxMhz: root.gpuMaxMhz > 0 ? root.gpuMaxMhz : 950
 
     readonly property var profileOptions: [
         {
@@ -39,7 +42,7 @@ Item {
         {
             key: "balanced",
             title: "Balanced",
-            subtitle: "1804/950 · Quiet+",
+            subtitle: "1804/" + root.displayGpuMaxMhz + " · Quiet+",
             badge: "Quiet+",
             accent: "#38BDF8",
             fill: Qt.rgba(0.08, 0.48, 0.78, 0.36),
@@ -50,7 +53,7 @@ Item {
         {
             key: "performance",
             title: "Max Override",
-            subtitle: "2016/950 · Max",
+            subtitle: "2016/" + root.displayGpuMaxMhz + " · Max",
             badge: "Max",
             accent: "#FB923C",
             fill: Qt.rgba(0.85, 0.34, 0.08, 0.36),

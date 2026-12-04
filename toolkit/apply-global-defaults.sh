@@ -11,7 +11,7 @@
 #   - /usr/local/bin/duo-gamemode                           (0755 root:root)
 #   - /usr/local/sbin/duo-gamemode-ctl                      (0755 root:root)
 #   - /usr/local/bin/duo-power-profile                      (0755 root:root)
-#   - ~/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui/{DuoPerformanceSelector,main}.qml
+#   - ~/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui/{DuoPerformanceSelector,PopupDialog,main}.qml
 #   - /usr/local/bin/duo-fan & /usr/local/bin/duo-controller (when built ARM64 binaries are present)
 #
 # Usage:
@@ -81,6 +81,7 @@ GAMEMODE_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode"
 GAMEMODE_CTL_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode-ctl"
 POWER_PROFILE_SRC="$REPO_ROOT/overlay/usr/local/bin/duo-power-profile"
 QML_SELECTOR_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/DuoPerformanceSelector.qml"
+QML_POPUP_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/PopupDialog.qml"
 QML_MAIN_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/main.qml"
 
 MIRROR_ENV="$REPO_ROOT/out/device-config/etc-environment.d/60-duo-gpu.conf"
@@ -122,7 +123,7 @@ validate_local_sources() {
     local f
     for f in \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
-        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_MAIN_SRC"
+        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
     do
         if [ ! -f "$f" ]; then
             echo "ERROR: Missing source file: $f" >&2
@@ -158,19 +159,19 @@ validate_local_sources() {
     # Python validation: zero CRLF, environment.d(5) syntax, XML drirc schema, FEX Config.json schema, udev + QML
     python3 - \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
-        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_MAIN_SRC" <<'PY'
+        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" <<'PY'
 import json
 import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_main_p = [
-    Path(p) for p in sys.argv[1:11]
+env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p = [
+    Path(p) for p in sys.argv[1:12]
 ]
 
 # 1. Zero CRLF check across all text files
-for p in (env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_main_p):
+for p in (env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p):
     raw = p.read_bytes()
     if b"\r" in raw:
         sys.exit(f"ERROR: CRLF byte found in {p}")
@@ -283,7 +284,7 @@ if not any('KERNEL=="5900000.gpu"' in l and 'ATTR{polling_interval}="10"' in l f
     sys.exit(f"ERROR: {udev_p} missing expected 5900000.gpu polling_interval=10 rule")
 
 # 6. QML balanced brace sanity check
-for qp in (qml_sel_p, qml_main_p):
+for qp in (qml_sel_p, qml_pop_p, qml_main_p):
     qt = qp.read_text(encoding="utf-8")
     if qt.count("{") != qt.count("}") or qt.count("[") != qt.count("]"):
         sys.exit(f"ERROR: Unbalanced brackets/braces in {qp}")
@@ -334,6 +335,7 @@ install_from_staging() {
     local plasmoid_ui="/home/duo/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui"
     if [ -d "$plasmoid_ui" ]; then
         "${sudo_cmd[@]}" install -o duo -g duo -m 0644 "$stage_dir/DuoPerformanceSelector.qml" "$plasmoid_ui/DuoPerformanceSelector.qml"
+        "${sudo_cmd[@]}" install -o duo -g duo -m 0644 "$stage_dir/PopupDialog.qml" "$plasmoid_ui/PopupDialog.qml"
         "${sudo_cmd[@]}" install -o duo -g duo -m 0644 "$stage_dir/main.qml" "$plasmoid_ui/main.qml"
     fi
 
@@ -383,6 +385,7 @@ cp "$GAMEMODE_SRC" "$LOCAL_STAGE/duo-gamemode"
 cp "$GAMEMODE_CTL_SRC" "$LOCAL_STAGE/duo-gamemode-ctl"
 cp "$POWER_PROFILE_SRC" "$LOCAL_STAGE/duo-power-profile"
 cp "$QML_SELECTOR_SRC" "$LOCAL_STAGE/DuoPerformanceSelector.qml"
+cp "$QML_POPUP_SRC" "$LOCAL_STAGE/PopupDialog.qml"
 cp "$QML_MAIN_SRC" "$LOCAL_STAGE/main.qml"
 
 STAGE_FILES=(
@@ -395,6 +398,7 @@ STAGE_FILES=(
     duo-gamemode-ctl
     duo-power-profile
     DuoPerformanceSelector.qml
+    PopupDialog.qml
     main.qml
 )
 if [ -n "$DUO_FAN_BIN" ]; then
@@ -475,6 +479,7 @@ fi
 PLASMOID_UI="/home/duo/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui"
 if [ -d "$PLASMOID_UI" ]; then
     $SUDO install -o duo -g duo -m 0644 "$STAGE/DuoPerformanceSelector.qml" "$PLASMOID_UI/DuoPerformanceSelector.qml"
+    $SUDO install -o duo -g duo -m 0644 "$STAGE/PopupDialog.qml" "$PLASMOID_UI/PopupDialog.qml"
     $SUDO install -o duo -g duo -m 0644 "$STAGE/main.qml" "$PLASMOID_UI/main.qml"
 fi
 

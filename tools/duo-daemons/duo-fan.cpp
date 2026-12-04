@@ -16,6 +16,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <optional>
 #include <poll.h>
 #include <string>
@@ -53,10 +55,12 @@ constexpr double kZoneRescanSec = 60.0;
 
 const fs::path kProfileFile("/etc/duo/fan-profile");
 const fs::path kOverrideFile("/run/duo-gamemode/fan-override");
+const fs::path kGpuAvailFreqsFile("/sys/class/devfreq/5900000.gpu/available_frequencies");
 
 volatile std::sig_atomic_t gStop = 0;
 volatile std::sig_atomic_t gReload = 0;
 
+#ifndef DUO_FAN_UNIT_TEST
 void handleSignal(int sig) {
     if (sig == SIGHUP)
         gReload = 1;
@@ -69,6 +73,7 @@ double monoNow() {
     ::clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 }
+#endif
 
 std::string readTrimmed(const fs::path &path) {
     std::ifstream in(path);
@@ -95,6 +100,7 @@ std::optional<int> readInt(const fs::path &path) {
     return static_cast<int>(v);
 }
 
+#ifndef DUO_FAN_UNIT_TEST
 bool writeText(const fs::path &path, const std::string &val) {
     std::ofstream out(path);
     if (!out)
@@ -103,12 +109,69 @@ bool writeText(const fs::path &path, const std::string &val) {
     out.flush();
     return static_cast<bool>(out);
 }
+#endif
+
+// Parse devfreq available_frequencies (Hz) into a strictly descending unique MHz table
+// matching Linux devfreq_cooling.c state ordering (state 0 = highest OPP, max_state = lowest OPP).
+std::vector<int> parseGpuFreqTableMhz(const std::string &raw) {
+    std::vector<int> mhz;
+    const char *p = raw.c_str();
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            ++p;
+        if (*p == '\0')
+            break;
+        char *end = nullptr;
+        const unsigned long long hz = std::strtoull(p, &end, 10);
+        if (end == p) {
+            while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+                ++p;
+            continue;
+        }
+        if (hz >= 1000000ULL) {
+            mhz.push_back(static_cast<int>((hz + 500000ULL) / 1000000ULL));
+        } else if (hz > 0ULL) {
+            mhz.push_back(static_cast<int>(hz));
+        }
+        p = end;
+    }
+    std::sort(mhz.begin(), mhz.end(), std::greater<int>());
+    mhz.erase(std::unique(mhz.begin(), mhz.end()), mhz.end());
+    return mhz;
+}
+
+std::vector<int> readGpuFreqTableMhz(const fs::path &availPath = kGpuAvailFreqsFile) {
+    std::ifstream in(availPath);
+    if (!in)
+        return {};
+    std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return parseGpuFreqTableMhz(all);
+}
+
+int resolveGpuCoolingState(int targetMaxMhz,
+                           const std::vector<int> &descMhzTable,
+                           int maxCoolingState = -1) {
+    if (targetMaxMhz <= 0)
+        return 0;
+    static const std::vector<int> kFallbackSm6125DescMhz = {950, 900, 820, 745, 600, 465, 320};
+    const std::vector<int> &table = descMhzTable.empty() ? kFallbackSm6125DescMhz : descMhzTable;
+    int state = static_cast<int>(table.size()) - 1;
+    for (size_t i = 0; i < table.size(); ++i) {
+        if (table[i] <= targetMaxMhz) {
+            state = static_cast<int>(i);
+            break;
+        }
+    }
+    if (maxCoolingState >= 0)
+        state = std::clamp(state, 0, maxCoolingState);
+    return state;
+}
 
 struct SoftDvfsStep {
     double triggerC = 999.0;
     double releaseC = 999.0;
     int cpuState = 0;
-    int gpuState = 0;
+    int gpuMaxMhz = 0;  // 0 = uncapped (cooling state 0 = hardware max GPU clock)
 };
 
 struct ProfileCfg {
@@ -153,11 +216,11 @@ ProfileCfg loadProfile(bool *fromOverride = nullptr) {
         cfg.slewUpPerSec = 1.5;
         cfg.slewDownPerSec = 1.0;
         cfg.softDvfsEnabled = true;
-        // cpufreq-cpu4 state 4 = 1056 MHz; devfreq-5900000.gpu state 5 = 465 MHz
+        // cpufreq-cpu4 state 4 = 1056 MHz; GPU target MHz resolved dynamically from devfreq OPP table
         cfg.softSteps = {{
             {75.0, 71.0, 4, 0},
-            {79.0, 75.0, 4, 5},
-            {82.0, 78.0, 4, 5},
+            {79.0, 75.0, 4, 465},
+            {82.0, 78.0, 4, 465},
         }};
     } else if (name == "performance") {
         cfg.name = "performance";
@@ -193,13 +256,14 @@ ProfileCfg loadProfile(bool *fromOverride = nullptr) {
         cfg.slewUpPerSec = 2.0;
         cfg.slewDownPerSec = 1.0;
         cfg.softDvfsEnabled = true;
-        // CPU-first thermal shield (keeps GPU unlocked at 950 MHz on Step 1):
+        // CPU-first thermal shield (keeps GPU uncapped at hardware max clock on Step 1):
         // cpufreq-cpu4: state 2 = 1536 MHz, state 3 = 1401.6 MHz, state 4 = 1056 MHz
-        // devfreq-5900000.gpu: state 0 = 950 MHz, state 2 = 820 MHz, state 4 = 600 MHz
+        // devfreq-5900000.gpu: target MHz (0 = uncapped max, 820, 600) resolved dynamically
+        // across stock 7-OPP (950 MHz), 8-OPP (980 MHz), and 9-OPP (1050 MHz) kernels.
         cfg.softSteps = {{
             {74.0, 70.0, 2, 0},
-            {78.0, 74.0, 3, 2},
-            {82.0, 78.0, 4, 4},
+            {78.0, 74.0, 3, 820},
+            {82.0, 78.0, 4, 600},
         }};
     }
     return cfg;
@@ -445,11 +509,13 @@ public:
 
     int level() const { return level_; }
 
-    std::pair<int, int> statesFor(const ProfileCfg &cfg) const {
+    std::pair<int, int> statesFor(const ProfileCfg &cfg,
+                                  const std::vector<int> &gpuDescMhz,
+                                  int gpuMaxState = -1) const {
         if (!cfg.softDvfsEnabled || level_ <= 0 || level_ > 3)
             return {0, 0};
         const auto &st = cfg.softSteps[static_cast<size_t>(level_ - 1)];
-        return {st.cpuState, st.gpuState};
+        return {st.cpuState, resolveGpuCoolingState(st.gpuMaxMhz, gpuDescMhz, gpuMaxState)};
     }
 
 private:
@@ -458,6 +524,7 @@ private:
     double pendingSince_ = 0.0;
 };
 
+#ifndef DUO_FAN_UNIT_TEST
 class Zones {
 public:
     ~Zones() { closeAll(); }
@@ -615,9 +682,11 @@ private:
     bool enabled_ = false;
     double lastCheck_ = 0.0;
 };
+#endif
 
 }  // namespace
 
+#ifndef DUO_FAN_UNIT_TEST
 int main() {
     struct sigaction sa{};
     sa.sa_handler = handleSignal;
@@ -642,6 +711,15 @@ int main() {
     zones.scanIfNeeded(monoNow(), true);
     auto bigCpuCdev = findCoolingDevByType("cpufreq-cpu4");
     auto gpuCdev = findCoolingDevByType("devfreq-5900000.gpu");
+    std::vector<int> gpuDescMhz = readGpuFreqTableMhz();
+    int gpuMaxState = gpuCdev ? readInt(*gpuCdev / "max_state").value_or(-1) : -1;
+    std::printf("fan: gpu opp table max=%dMHz (%zu opps: 820->s%d 600->s%d 465->s%d)\n",
+                gpuDescMhz.empty() ? 950 : gpuDescMhz.front(),
+                gpuDescMhz.size(),
+                resolveGpuCoolingState(820, gpuDescMhz, gpuMaxState),
+                resolveGpuCoolingState(600, gpuDescMhz, gpuMaxState),
+                resolveGpuCoolingState(465, gpuDescMhz, gpuMaxState));
+    std::fflush(stdout);
 
     int appliedCpuCdevState = 0;
     int appliedGpuCdevState = 0;
@@ -659,6 +737,9 @@ int main() {
             gReload = 0;
             cfg = loadProfile(&isOverride);
             ctrl.setProfile(cfg);
+            gpuDescMhz = readGpuFreqTableMhz();
+            if (gpuCdev)
+                gpuMaxState = readInt(*gpuCdev / "max_state").value_or(-1);
             if (!cfg.softDvfsEnabled)
                 softDvfs.reset();
             hasLogState = false;
@@ -696,7 +777,7 @@ int main() {
 
         // Closed-loop Soft-DVFS thermal-power shedding ladder (quiet & balanced)
         const int softLevel = softDvfs.update(ctrl.emaC(), now, cfg);
-        const auto [softCpuState, softGpuState] = softDvfs.statesFor(cfg);
+        const auto [softCpuState, softGpuState] = softDvfs.statesFor(cfg, gpuDescMhz, gpuMaxState);
         if (softLevel != lastSoftLevel) {
             std::printf("fan: soft-dvfs level=%d (cpu_state=%d gpu_state=%d) at ema=%.1fC [%s]\n",
                         softLevel, softCpuState, softGpuState, ctrl.emaC(), cfg.name.c_str());
@@ -758,3 +839,4 @@ int main() {
         writeText(*gpuCdev / "cur_state", "0");
     return 0;
 }
+#endif

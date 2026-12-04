@@ -198,3 +198,5 @@
                DuoLinux Builder <builder@duolinux.local>
 0094  duolinux  wifi: ath10k: skip hwmon registration on WCN3990
                DuoLinux Builder <builder@duolinux.local>
+0095  duolinux  gpu: drm/msm: sm6125: unlock Adreno 610 980/1050 MHz OPPs and bump lower-OPP DDR BW
+               DuoLinux Builder <builder@duolinux.local>
