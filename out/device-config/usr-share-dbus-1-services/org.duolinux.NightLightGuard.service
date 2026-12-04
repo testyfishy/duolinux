@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.duolinux.NightLightGuard
+Exec=/usr/local/bin/duo-fullscreen-nightlightd

@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "DuoLinux"
+            }
+        ],
+        "Description": "Automatically inhibits KWin NightLight while any fullscreen application window is active (0% idle CPU, event-driven)",
+        "Id": "duo-fullscreen-nightlight",
+        "License": "GPL-3.0-or-later",
+        "Name": "Duo Global Fullscreen NightLight Guard"
+    },
+    "X-Plasma-API": "javascript"
+}

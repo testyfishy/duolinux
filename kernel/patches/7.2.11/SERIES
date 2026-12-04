@@ -200,3 +200,5 @@
                DuoLinux Builder <builder@duolinux.local>
 0095  duolinux  gpu: drm/msm: sm6125: unlock Adreno 610 980/1050 MHz OPPs and bump lower-OPP DDR BW
                DuoLinux Builder <builder@duolinux.local>
+0096  duolinux  gpu: drm/msm: responsive devfreq polling and wake submit-boost
+               DuoLinux Builder <builder@duolinux.local>

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # apply-global-defaults.sh: Idempotent validator and deployer for DuoLinux's
-# SM6125 OS-wide GPU, Vulkan, allocator, Mesa drirc, FEX-Emu, and duo-gamemode defaults.
+# SM6125 OS-wide GPU, Vulkan, allocator, Mesa drirc, FEX-Emu, THP/MGLRU MM,
+# Global Fullscreen NightLight Guard, and duo-gamemode defaults.
 #
 # Deploys:
 #   - /etc/environment.d/60-duo-gpu.conf                    (0644 root:root)
@@ -8,6 +9,10 @@
 #   - /etc/drirc                                            (0644 root:root)
 #   - /etc/fex-emu/Config.json                              (0644 root:root, plus /usr/share/fex-emu symlink if absent)
 #   - /etc/udev/rules.d/99-duo-gpu-devfreq.rules            (0644 root:root + udevadm reload/trigger)
+#   - /etc/tmpfiles.d/99-duo-mm-perf.conf                   (0644 root:root + systemd-tmpfiles --create)
+#   - /usr/share/kwin/scripts/duo-fullscreen-nightlight/{metadata.json,contents/code/main.js} (0644 root:root)
+#   - /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service (0644 root:root)
+#   - /usr/local/bin/duo-fullscreen-nightlightd             (0755 root:root, when built ARM64 binary is present)
 #   - /usr/local/bin/duo-gamemode                           (0755 root:root)
 #   - /usr/local/sbin/duo-gamemode-ctl                      (0755 root:root)
 #   - /usr/local/bin/duo-power-profile                      (0755 root:root)
@@ -77,6 +82,10 @@ PROFILE_SH_SRC="$REPO_ROOT/overlay/etc/profile.d/duo-gpu.sh"
 DRIRC_SRC="$REPO_ROOT/overlay/etc/drirc"
 FEX_JSON_SRC="$REPO_ROOT/overlay/etc/fex-emu/Config.json"
 UDEV_GPU_SRC="$REPO_ROOT/overlay/etc/udev/rules.d/99-duo-gpu-devfreq.rules"
+MM_PERF_SRC="$REPO_ROOT/overlay/etc/tmpfiles.d/99-duo-mm-perf.conf"
+KWIN_NL_META_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json"
+KWIN_NL_JS_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js"
+DBUS_NL_SVC_SRC="$REPO_ROOT/overlay/usr/share/dbus-1/services/org.duolinux.NightLightGuard.service"
 GAMEMODE_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode"
 GAMEMODE_CTL_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode-ctl"
 POWER_PROFILE_SRC="$REPO_ROOT/overlay/usr/local/bin/duo-power-profile"
@@ -89,6 +98,10 @@ MIRROR_PROFILE="$REPO_ROOT/out/device-config/etc-profile.d/duo-gpu.sh"
 MIRROR_DRIRC="$REPO_ROOT/out/device-config/etc-drirc"
 MIRROR_FEX="$REPO_ROOT/out/device-config/etc-fex-emu/Config.json"
 MIRROR_UDEV_GPU="$REPO_ROOT/out/device-config/etc-udev-rules-d/99-duo-gpu-devfreq.rules"
+MIRROR_MM_PERF="$REPO_ROOT/out/device-config/etc-tmpfiles.d/99-duo-mm-perf.conf"
+MIRROR_KWIN_NL_META="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/metadata.json"
+MIRROR_KWIN_NL_JS="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/contents/code/main.js"
+MIRROR_DBUS_NL_SVC="$REPO_ROOT/out/device-config/usr-share-dbus-1-services/org.duolinux.NightLightGuard.service"
 
 find_arm64_binary() {
     local cand
@@ -116,6 +129,10 @@ DUO_CTRL_BIN="$(find_arm64_binary \
     "$REPO_ROOT/tools/duolite-control/build-arm64/duo-controller" \
     "/root/build-duolite-control/duo-controller" \
     || true)"
+DUO_NL_GUARD_BIN="$(find_arm64_binary \
+    "$REPO_ROOT/tools/duo-daemons/build-arm64/duo-fullscreen-nightlightd" \
+    "/root/build-duo-daemons/duo-fullscreen-nightlightd" \
+    || true)"
 
 validate_local_sources() {
     echo "==> Validating DuoLinux global default sources..."
@@ -123,6 +140,7 @@ validate_local_sources() {
     local f
     for f in \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
+        "$MM_PERF_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
     do
         if [ ! -f "$f" ]; then
@@ -138,12 +156,16 @@ validate_local_sources() {
         "$PROFILE_SH_SRC|$MIRROR_PROFILE" \
         "$DRIRC_SRC|$MIRROR_DRIRC" \
         "$FEX_JSON_SRC|$MIRROR_FEX" \
-        "$UDEV_GPU_SRC|$MIRROR_UDEV_GPU"
+        "$UDEV_GPU_SRC|$MIRROR_UDEV_GPU" \
+        "$MM_PERF_SRC|$MIRROR_MM_PERF" \
+        "$KWIN_NL_META_SRC|$MIRROR_KWIN_NL_META" \
+        "$KWIN_NL_JS_SRC|$MIRROR_KWIN_NL_JS" \
+        "$DBUS_NL_SVC_SRC|$MIRROR_DBUS_NL_SVC"
     do
         a="${pair%%|*}"
         b="${pair#*|}"
-        if [ -f "$b" ] && ! cmp -s "$a" "$b"; then
-            echo "ERROR: Mirror mismatch between $a and $b" >&2
+        if [ ! -f "$b" ] || ! cmp -s "$a" "$b"; then
+            echo "ERROR: Mirror missing or mismatch between $a and $b" >&2
             exit 1
         fi
     done
@@ -156,9 +178,20 @@ validate_local_sources() {
     bash -n "$POWER_PROFILE_SRC"
     bash -n "${BASH_SOURCE[0]}"
 
-    # Python validation: zero CRLF, environment.d(5) syntax, XML drirc schema, FEX Config.json schema, udev + QML
+    # Optional systemd-tmpfiles dry-run parse check
+    if command -v systemd-tmpfiles >/dev/null 2>&1; then
+        systemd-tmpfiles --dry-run --create "$MM_PERF_SRC" >/dev/null
+    fi
+
+    # Optional Node.js syntax check for KWin 6 JS script
+    if command -v node >/dev/null 2>&1; then
+        node --check "$KWIN_NL_JS_SRC"
+    fi
+
+    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, KWin JS/JSON, D-Bus service, QML
     python3 - \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
+        "$MM_PERF_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" <<'PY'
 import json
 import re
@@ -166,12 +199,20 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p = [
-    Path(p) for p in sys.argv[1:12]
-]
+(
+    env_p, prof_p, drirc_p, fex_p, udev_p,
+    mm_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
+    gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
+) = [Path(p) for p in sys.argv[1:16]]
+
+all_files = (
+    env_p, prof_p, drirc_p, fex_p, udev_p,
+    mm_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
+    gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
+)
 
 # 1. Zero CRLF check across all text files
-for p in (env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p):
+for p in all_files:
     raw = p.read_bytes()
     if b"\r" in raw:
         sys.exit(f"ERROR: CRLF byte found in {p}")
@@ -283,13 +324,57 @@ udev_lines = [l.strip() for l in udev_p.read_text(encoding="utf-8").splitlines()
 if not any('KERNEL=="5900000.gpu"' in l and 'ATTR{polling_interval}="10"' in l for l in udev_lines):
     sys.exit(f"ERROR: {udev_p} missing expected 5900000.gpu polling_interval=10 rule")
 
-# 6. QML balanced brace sanity check
+# 6. tmpfiles.d 99-duo-mm-perf.conf validation
+expected_mm = {
+    "/sys/kernel/mm/transparent_hugepage/enabled": "madvise",
+    "/sys/kernel/mm/transparent_hugepage/defrag": "defer+madvise",
+    "/sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs": "60000",
+    "/sys/kernel/mm/transparent_hugepage/khugepaged/alloc_sleep_millisecs": "60000",
+    "/sys/kernel/mm/lru_gen/enabled": "7",
+    "/sys/kernel/mm/lru_gen/min_ttl_ms": "1000",
+}
+parsed_mm = {}
+for lineno, line in enumerate(mm_p.read_text(encoding="utf-8").splitlines(), 1):
+    s = line.strip()
+    if not s or s.startswith("#"):
+        continue
+    parts = s.split()
+    if len(parts) != 7 or parts[0] != "w-" or parts[2:6] != ["-", "-", "-", "-"]:
+        sys.exit(f"ERROR: Invalid tmpfiles.d line {lineno} in {mm_p}: {line!r}")
+    parsed_mm[parts[1]] = parts[6]
+for k, v in expected_mm.items():
+    if parsed_mm.get(k) != v:
+        sys.exit(f"ERROR: {mm_p} expected {k}={v!r}, got {parsed_mm.get(k)!r}")
+
+# 7. Global Fullscreen NightLight Guard (KWin 6 metadata.json, main.js, D-Bus service)
+kmeta = json.loads(kwin_meta_p.read_text(encoding="utf-8"))
+if kmeta.get("KPackageStructure") != "KWin/Script" or kmeta.get("X-Plasma-API") != "javascript":
+    sys.exit(f"ERROR: Invalid KWin script metadata in {kwin_meta_p}")
+if kmeta.get("KPlugin", {}).get("Id") != "duo-fullscreen-nightlight":
+    sys.exit(f"ERROR: Unexpected KPlugin.Id in {kwin_meta_p}")
+
+kjs = kwin_js_p.read_text(encoding="utf-8")
+if kjs.count("{") != kjs.count("}") or kjs.count("(") != kjs.count(")") or kjs.count("[") != kjs.count("]"):
+    sys.exit(f"ERROR: Unbalanced delimiters in {kwin_js_p}")
+for required_tok in ("workspace.windowAdded", "fullScreenChanged", "minimizedChanged", "closed", "org.duolinux.NightLightGuard", "SetFullscreen"):
+    if required_tok not in kjs:
+        sys.exit(f"ERROR: Missing required token {required_tok!r} in {kwin_js_p}")
+for forbidden_tok in ("setInterval", "setTimeout"):
+    if forbidden_tok in kjs:
+        sys.exit(f"ERROR: Forbidden polling call {forbidden_tok!r} in {kwin_js_p}")
+
+dbus_txt = dbus_svc_p.read_text(encoding="utf-8")
+for required_line in ("[D-BUS Service]", "Name=org.duolinux.NightLightGuard", "Exec=/usr/local/bin/duo-fullscreen-nightlightd"):
+    if required_line not in dbus_txt.splitlines():
+        sys.exit(f"ERROR: Missing {required_line!r} in {dbus_svc_p}")
+
+# 8. QML balanced brace sanity check
 for qp in (qml_sel_p, qml_pop_p, qml_main_p):
     qt = qp.read_text(encoding="utf-8")
     if qt.count("{") != qt.count("}") or qt.count("[") != qt.count("]"):
         sys.exit(f"ERROR: Unbalanced brackets/braces in {qp}")
 
-print("Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, QML OK, mirrors match")
+print("Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, THP/MGLRU tmpfiles OK, KWin NightLight Guard OK, QML OK, mirrors match")
 PY
 }
 
@@ -305,6 +390,9 @@ install_from_staging() {
         /etc/profile.d \
         /etc/fex-emu \
         /etc/udev/rules.d \
+        /etc/tmpfiles.d \
+        /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code \
+        /usr/share/dbus-1/services \
         /usr/local/bin \
         /usr/local/sbin
 
@@ -313,6 +401,10 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/drirc" /etc/drirc
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/Config.json" /etc/fex-emu/Config.json
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/org.duolinux.NightLightGuard.service" /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode" /usr/local/bin/duo-gamemode
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-power-profile" /usr/local/bin/duo-power-profile
@@ -331,6 +423,11 @@ install_from_staging() {
         fi
     fi
 
+    # Apply global THP + MGLRU sysfs defaults immediately
+    if command -v systemd-tmpfiles >/dev/null 2>&1; then
+        "${sudo_cmd[@]}" systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
+    fi
+
     # Update Plasma 6 battery plasmoid selector QML if installed for user duo
     local plasmoid_ui="/home/duo/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui"
     if [ -d "$plasmoid_ui" ]; then
@@ -347,6 +444,33 @@ install_from_staging() {
     if [ -f "$stage_dir/duo-controller" ]; then
         "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-controller" /usr/local/bin/duo-controller
     fi
+    if [ -f "$stage_dir/duo-fullscreen-nightlightd" ]; then
+        "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-fullscreen-nightlightd" /usr/local/bin/duo-fullscreen-nightlightd
+        pkill -TERM -x duo-fullscreen-nightlightd >/dev/null 2>&1 || true
+    fi
+
+    # Enable Global Fullscreen NightLight Guard KWin 6 script cleanly for user duo
+    if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
+        local duo_uid duo_bus
+        duo_uid="$(id -u duo)"
+        duo_bus="unix:path=/run/user/${duo_uid}/bus"
+        if command -v kwriteconfig6 >/dev/null 2>&1; then
+            if [ "$(id -un)" = "duo" ]; then
+                kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
+            else
+                "${sudo_cmd[@]}" -u duo kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
+            fi
+        fi
+        if [ -S "/run/user/${duo_uid}/bus" ]; then
+            if [ "$(id -un)" = "duo" ]; then
+                DBUS_SESSION_BUS_ADDRESS="$duo_bus" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
+                    DBUS_SESSION_BUS_ADDRESS="$duo_bus" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
+            else
+                "${sudo_cmd[@]}" -u duo DBUS_SESSION_BUS_ADDRESS="$duo_bus" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
+                    "${sudo_cmd[@]}" -u duo DBUS_SESSION_BUS_ADDRESS="$duo_bus" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
 
     echo "==> Installed global defaults:"
     sha256sum \
@@ -355,6 +479,10 @@ install_from_staging() {
         /etc/drirc \
         /etc/fex-emu/Config.json \
         /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
+        /etc/tmpfiles.d/99-duo-mm-perf.conf \
+        /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json \
+        /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js \
+        /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service \
         /usr/local/bin/duo-gamemode \
         /usr/local/sbin/duo-gamemode-ctl \
         /usr/local/bin/duo-power-profile
@@ -381,6 +509,10 @@ cp "$PROFILE_SH_SRC" "$LOCAL_STAGE/duo-gpu.sh"
 cp "$DRIRC_SRC" "$LOCAL_STAGE/drirc"
 cp "$FEX_JSON_SRC" "$LOCAL_STAGE/Config.json"
 cp "$UDEV_GPU_SRC" "$LOCAL_STAGE/99-duo-gpu-devfreq.rules"
+cp "$MM_PERF_SRC" "$LOCAL_STAGE/99-duo-mm-perf.conf"
+cp "$KWIN_NL_META_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.metadata.json"
+cp "$KWIN_NL_JS_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.main.js"
+cp "$DBUS_NL_SVC_SRC" "$LOCAL_STAGE/org.duolinux.NightLightGuard.service"
 cp "$GAMEMODE_SRC" "$LOCAL_STAGE/duo-gamemode"
 cp "$GAMEMODE_CTL_SRC" "$LOCAL_STAGE/duo-gamemode-ctl"
 cp "$POWER_PROFILE_SRC" "$LOCAL_STAGE/duo-power-profile"
@@ -394,6 +526,10 @@ STAGE_FILES=(
     drirc
     Config.json
     99-duo-gpu-devfreq.rules
+    99-duo-mm-perf.conf
+    duo-fullscreen-nightlight.metadata.json
+    duo-fullscreen-nightlight.main.js
+    org.duolinux.NightLightGuard.service
     duo-gamemode
     duo-gamemode-ctl
     duo-power-profile
@@ -408,6 +544,10 @@ fi
 if [ -n "$DUO_CTRL_BIN" ]; then
     cp "$DUO_CTRL_BIN" "$LOCAL_STAGE/duo-controller"
     STAGE_FILES+=(duo-controller)
+fi
+if [ -n "$DUO_NL_GUARD_BIN" ]; then
+    cp "$DUO_NL_GUARD_BIN" "$LOCAL_STAGE/duo-fullscreen-nightlightd"
+    STAGE_FILES+=(duo-fullscreen-nightlightd)
 fi
 
 if [ "$MODE" = "local" ]; then
@@ -453,6 +593,9 @@ $SUDO install -d -o root -g root -m 0755 \
     /etc/profile.d \
     /etc/fex-emu \
     /etc/udev/rules.d \
+    /etc/tmpfiles.d \
+    /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code \
+    /usr/share/dbus-1/services \
     /usr/local/bin \
     /usr/local/sbin
 
@@ -461,6 +604,10 @@ $SUDO install -o root -g root -m 0644 "$STAGE/duo-gpu.sh" /etc/profile.d/duo-gpu
 $SUDO install -o root -g root -m 0644 "$STAGE/drirc" /etc/drirc
 $SUDO install -o root -g root -m 0644 "$STAGE/Config.json" /etc/fex-emu/Config.json
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
+$SUDO install -o root -g root -m 0644 "$STAGE/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
+$SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
+$SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
+$SUDO install -o root -g root -m 0644 "$STAGE/org.duolinux.NightLightGuard.service" /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode" /usr/local/bin/duo-gamemode
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-power-profile" /usr/local/bin/duo-power-profile
@@ -474,6 +621,10 @@ if command -v udevadm >/dev/null 2>&1; then
     if [ "$(cat /run/duo-gamemode/refcount 2>/dev/null || echo 0)" = "0" ]; then
         $SUDO udevadm trigger --subsystem-match=devfreq --sysname-match=5900000.gpu >/dev/null 2>&1 || true
     fi
+fi
+
+if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    $SUDO systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
 fi
 
 PLASMOID_UI="/home/duo/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui"
@@ -490,6 +641,31 @@ fi
 if [ -f "$STAGE/duo-controller" ]; then
     $SUDO install -o root -g root -m 0755 "$STAGE/duo-controller" /usr/local/bin/duo-controller
 fi
+if [ -f "$STAGE/duo-fullscreen-nightlightd" ]; then
+    $SUDO install -o root -g root -m 0755 "$STAGE/duo-fullscreen-nightlightd" /usr/local/bin/duo-fullscreen-nightlightd
+    pkill -TERM -x duo-fullscreen-nightlightd >/dev/null 2>&1 || true
+fi
+
+if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
+    DUO_UID="$(id -u duo)"
+    DUO_BUS="unix:path=/run/user/${DUO_UID}/bus"
+    if command -v kwriteconfig6 >/dev/null 2>&1; then
+        if [ "$(id -un)" = "duo" ]; then
+            kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
+        else
+            $SUDO -u duo kwriteconfig6 --file /home/duo/.config/kwinrc --group Plugins --key duo-fullscreen-nightlightEnabled true
+        fi
+    fi
+    if [ -S "/run/user/${DUO_UID}/bus" ]; then
+        if [ "$(id -un)" = "duo" ]; then
+            DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
+                DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
+        else
+            $SUDO -u duo DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
+                $SUDO -u duo DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
+        fi
+    fi
+fi
 
 echo "==> Installed global defaults on $(hostname):"
 sha256sum \
@@ -498,6 +674,10 @@ sha256sum \
     /etc/drirc \
     /etc/fex-emu/Config.json \
     /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
+    /etc/tmpfiles.d/99-duo-mm-perf.conf \
+    /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json \
+    /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js \
+    /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service \
     /usr/local/bin/duo-gamemode \
     /usr/local/sbin/duo-gamemode-ctl \
     /usr/local/bin/duo-power-profile
