@@ -1,0 +1,52 @@
+<?xml version="1.0" standalone="yes"?>
+<!--
+  DuoLinux OS-wide Mesa 25.0+ DRI configuration for Qualcomm SM6125 (Adreno 610).
+  Every option name below is verified directly against Mesa 25.0.7
+  (driinfo_gallium.h, driinfo_freedreno.h, and src/freedreno/vulkan/tu_device.cc)
+  so Mesa emits zero unknown-option warnings on stderr.
+-->
+<driconf>
+    <!-- Freedreno Gallium OpenGL / GLES / EGL (driver="msm") -->
+    <device driver="msm">
+        <!--
+          Disable glthread on compositors and native engines that either manage
+          their own render thread or suffer big-core contention on SM6125 (4x A73).
+          (Mesa 25.0 Gallium driconf option: mesa_glthread_app_profile = 0)
+        -->
+        <application name="KWin Wayland" executable="kwin_wayland">
+            <option name="mesa_glthread_app_profile" value="0" />
+        </application>
+        <application name="Godot Engine" executable_regexp="^godot">
+            <option name="mesa_glthread_app_profile" value="0" />
+        </application>
+        <application name="NW.js" executable="nw">
+            <option name="mesa_glthread_app_profile" value="0" />
+        </application>
+        <application name="LOVE 2D" executable="love">
+            <option name="mesa_glthread_app_profile" value="0" />
+        </application>
+        <application name="Mono / FNA" executable="mono">
+            <option name="mesa_glthread_app_profile" value="0" />
+        </application>
+        <application name="Mono SGen / FNA" executable="mono-sgen">
+            <option name="mesa_glthread_app_profile" value="0" />
+        </application>
+    </device>
+
+    <!-- Turnip Vulkan (driver="turnip", Qualcomm Adreno 610) -->
+    <device driver="turnip">
+        <!--
+          Keep UBWC enabled on D24S8 depth-stencil textures under DXVK / vkd3d-proton
+          (critical for Adreno 610 memory bandwidth; verified in Mesa 25.0.7 tu_device.cc).
+        -->
+        <engine engine_name_match="DXVK|vkd3d">
+            <option name="tu_disable_d24s8_border_color_workaround" value="true" />
+        </engine>
+        <!--
+          Keep XWayland Vulkan presentation non-blocking globally (verified in Mesa 25.0.7).
+        -->
+        <application name="Default">
+            <option name="vk_xwayland_wait_ready" value="false" />
+        </application>
+    </device>
+</driconf>

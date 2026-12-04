@@ -20,6 +20,7 @@ if [ "${1:-}" = "--status" ]; then
     echo "A73 gov=$(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_governor) cur=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq) / 1000 ))MHz min=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq) / 1000 ))MHz max=$(( $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq) / 1000 ))MHz"
     echo "A53 max=$(( $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq) / 1000 ))MHz"
     echo "Fan profile=$(cat /etc/duo/fan-profile 2>/dev/null || echo balanced) active=$(cat /run/duo-gamemode/active-profile 2>/dev/null || echo none) override=$(cat /run/duo-gamemode/fan-override 2>/dev/null || echo none) refcount=$(cat /run/duo-gamemode/refcount 2>/dev/null || echo 0) TU_DEBUG=${TU_DEBUG:-unset}"
+    echo "Global MESA_SHADER_CACHE_MAX_SIZE=${MESA_SHADER_CACHE_MAX_SIZE:-unset} MESA_DISK_CACHE_SINGLE_FILE=${MESA_DISK_CACHE_SINGLE_FILE:-unset} MESA_VK_ENABLE_SUBMIT_THREAD=${MESA_VK_ENABLE_SUBMIT_THREAD:-unset} MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-unset} FEX_VECTORTSOENABLED=${FEX_VECTORTSOENABLED:-unset} FEX_MEMCPYSETTSOENABLED=${FEX_MEMCPYSETTSOENABLED:-unset} FEX_MULTIBLOCK=${FEX_MULTIBLOCK:-unset}"
     exit 0
 fi
 
@@ -41,6 +42,14 @@ fi
 
 export TU_DEBUG="${TU_DEBUG:-noconform}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
+export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
+export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export FEX_VECTORTSOENABLED="${FEX_VECTORTSOENABLED:-0}"
+export FEX_MEMCPYSETTSOENABLED="${FEX_MEMCPYSETTSOENABLED:-0}"
+export FEX_MULTIBLOCK="${FEX_MULTIBLOCK:-1}"
+export FEX_SILENTLOG="${FEX_SILENTLOG:-1}"
+export FEX_DISABLETELEMETRY="${FEX_DISABLETELEMETRY:-1}"
 
 HELPER="/usr/local/sbin/duo-gamemode-ctl"
 BOOSTED=0

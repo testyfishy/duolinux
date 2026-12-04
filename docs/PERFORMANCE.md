@@ -39,6 +39,20 @@ Live DMIC2 Welch PSD acoustic sweeps (`PipeWire` node `56`, `48 kHz`, IEC 61672 
 | **`balanced`** (*Balanced*, Default) | `61 °C / 54 °C` | `PWM 80` · `+2.0 / -1.0` | `902.4–1536` / `≤1420.8` / `600–820 MHz` (`poll=8`) | `78°C (1401)` / `81°C (GPU 745)` / `84°C (1056/600)` | `24.12 FPS` (`86.4%` max), `4.03–5.93 W`, **`0.0 mA` 3D drain**, `-46.62 dBA-FS` (**`-28.4` to `-29.8 dBA` quieter** vs old `PWM 140–160`) |
 | **`performance`** (*Max Override*, alias `max`) | `57 °C / 50 °C` | `PWM 140` (overdrive `230` at `92–94 °C`) · `+5.0 / -2.0` | `2016` (`perf`) / `≤1804.8` / `950 MHz` (`perf`, `poll=8`) | Disabled (`>=95/98/101 °C` emergency failsafe only) | Uncapped max FPS; opt-in via UI or `duo-gamemode --max` |
 
+### Global OS GPU, Vulkan, Allocator & FEX Defaults
+
+DuoLinux promotes its A/B-proven SM6125 defaults OS-wide so desktop Plasma/KWin, interactive SSH/login shells, retro emulators, and native/translated games inherit the same safe baseline automatically while preserving per-command overrides (`${VAR:-default}`):
+
+| File (`overlay/` & `out/device-config/`) | Target Path | Purpose & Key Defaults |
+|---|---|---|
+| `etc/environment.d/60-duo-gpu.conf` | `/etc/environment.d/60-duo-gpu.conf` | Systemd user session defaults: `TU_DEBUG=noconform`, `MESA_SHADER_CACHE_MAX_SIZE=2G`, `MESA_DISK_CACHE_SINGLE_FILE=1`, `MESA_VK_ENABLE_SUBMIT_THREAD=false`, `MALLOC_ARENA_MAX=2`, `FEX_VECTORTSOENABLED=0`, `FEX_MEMCPYSETTSOENABLED=0`, `FEX_MULTIBLOCK=1`, `FEX_SILENTLOG=1`, `FEX_DISABLETELEMETRY=1` |
+| `etc/profile.d/duo-gpu.sh` | `/etc/profile.d/duo-gpu.sh` | POSIX `export VAR="${VAR:-default}"` mirror for login shells, SSH, and non-systemd launches |
+| `etc/drirc` | `/etc/drirc` | Mesa 25.0-verified `<driconf>`: disables `mesa_glthread_app_profile` (`0`) on `msm` for `kwin_wayland`, `godot*`, `nw`, `love`, `mono`/`mono-sgen`, and enables `tu_disable_d24s8_border_color_workaround=true` (`DXVK\|vkd3d`) + non-blocking `vk_xwayland_wait_ready=false` on `turnip` |
+| `etc/fex-emu/Config.json` | `/etc/fex-emu/Config.json` | Global FEX-Emu defaults (`VectorTSOEnabled=0`, `MemcpySetTSOEnabled=0`, `Multiblock=1`, `SilentLog=1`, `DisableTelemetry=1`); scalar `TSOEnabled` remains `1` globally for multithreaded safety |
+| `toolkit/gaming/duo-gamemode` | `/usr/local/bin/duo-gamemode` | Exports the same `${VAR:-default}` fallbacks and prints global state in `--status` |
+
+Deploy or verify idempotently with `toolkit/apply-global-defaults.sh` (SSH default `duo@10.55.0.1`, `--local` on-device, or `--validate-only` offline).
+
 ---
 
 ## Historical Early Baseline (Pre-C++20 Rewrite)
