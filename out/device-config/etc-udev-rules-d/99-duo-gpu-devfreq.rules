@@ -1,0 +1,2 @@
+# DuoLinux SM6125 Adreno 610: responsive 10 ms devfreq polling (5x faster clock ramp vs 50 ms default)
+ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="5900000.gpu", ATTR{polling_interval}="10"

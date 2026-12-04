@@ -13,6 +13,7 @@ set -euo pipefail
 FAN_PROFILE_FILE="/etc/duo/fan-profile"
 GM_DIR="/run/duo-gamemode"
 BAT_DIR="/sys/class/power_supply/battery"
+CHG_DIR="/sys/class/power_supply/pmi632-charger"
 SYS_SET="/usr/local/bin/duo-sys-set"
 GM_CTL="/usr/local/sbin/duo-gamemode-ctl"
 
@@ -123,6 +124,38 @@ emit_status() {
         break
     done
 
+    # PMI632 charger capability detection (zero-fork: current_max + usb_type + VBUS)
+    local chg_imax_ua="" chg_type_raw="" usb_type="Unknown"
+    local usb_limit_w_str="0.0" usb_supply_label=""
+    read_trimmed_into chg_imax_ua "$CHG_DIR/current_max"
+    read_trimmed_into chg_type_raw "$CHG_DIR/usb_type"
+    if [[ "$chg_type_raw" == *\[*\]* ]]; then
+        local _after="${chg_type_raw#*\[}"
+        usb_type="${_after%%\]*}"
+        usb_type="${usb_type//\"/}"
+        usb_type="${usb_type//\\/}"
+    elif [ -n "$chg_type_raw" ]; then
+        usb_type="${chg_type_raw%% *}"
+        usb_type="${usb_type//\"/}"
+        usb_type="${usb_type//\\/}"
+    fi
+    if [ "$usb_plugged" = "true" ] && [[ "$chg_imax_ua" =~ ^[0-9]+$ ]] && [ "$chg_imax_ua" -gt 0 ]; then
+        local nom_mv=5000 supply_kind="USB"
+        if [[ "$usb_v_uv" =~ ^[0-9]+$ ]] && [ "$usb_v_uv" -ge 7500000 ]; then
+            nom_mv=9000
+            supply_kind="QC"
+        elif [ "$chg_imax_ua" -ge 2500000 ]; then
+            supply_kind="USB-C"
+        fi
+        local limit_dw=$(( (chg_imax_ua * nom_mv + 50000000) / 100000000 ))
+        usb_limit_w_str="$((limit_dw / 10)).$((limit_dw % 10))"
+        local w_disp="$usb_limit_w_str"
+        if [ $((limit_dw % 10)) -eq 0 ]; then
+            w_disp="$((limit_dw / 10))"
+        fi
+        usb_supply_label="${w_disp}W ${supply_kind}"
+    fi
+
     # Battery net power (W), capacity (%), status
     local bat_pct=0 bat_status="Unknown" bat_i_ua="" bat_v_uv=""
     local bat_net_json="0.0" bat_net_signed="0.0"
@@ -172,9 +205,10 @@ emit_status() {
         summary="${summary} · Game Boost Active"
     fi
 
-    printf '{"profile":"%s","effective_profile":"%s","gamemode":%s,"gamemode_profile":"%s","usb_plugged":%s,"usb_w":%s,"bat_net_w":%s,"bat_net_str":"%sW","bat_pct":%d,"bat_status":"%s","fan_rpm":%d,"fan_pwm_pct":%d,"cpu_c":%s,"gpu_c":%s,"temp_c":%d,"summary":"%s"}\n' \
+    printf '{"profile":"%s","effective_profile":"%s","gamemode":%s,"gamemode_profile":"%s","usb_plugged":%s,"usb_w":%s,"usb_limit_w":%s,"usb_supply":"%s","usb_type":"%s","bat_net_w":%s,"bat_net_str":"%sW","bat_pct":%d,"bat_status":"%s","fan_rpm":%d,"fan_pwm_pct":%d,"cpu_c":%s,"gpu_c":%s,"temp_c":%d,"summary":"%s"}\n' \
         "$profile" "$eff_profile" "$gamemode" "$gm_prof" "$usb_plugged" \
-        "$usb_w_str" "$bat_net_json" "$bat_net_signed" "$bat_pct" "$bat_status" \
+        "$usb_w_str" "$usb_limit_w_str" "$usb_supply_label" "$usb_type" \
+        "$bat_net_json" "$bat_net_signed" "$bat_pct" "$bat_status" \
         "$fan_rpm" "$fan_pwm_pct" "$cpu_c_str" "$gpu_c_str" "$temp_c" "$summary"
 }
 

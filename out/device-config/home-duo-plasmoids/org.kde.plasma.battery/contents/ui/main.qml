@@ -51,7 +51,7 @@ PlasmoidItem {
         if (key === "performance") {
             return "Max Override (2016/950 MHz · Max)";
         }
-        return "Balanced (1536/820 MHz · 0-Drain)";
+        return "Balanced (1804/950 MHz · Quiet+)";
     }
 
     function parseDuoStatus(stdoutText) {

@@ -193,12 +193,13 @@ ProfileCfg loadProfile(bool *fromOverride = nullptr) {
         cfg.slewUpPerSec = 2.0;
         cfg.slewDownPerSec = 1.0;
         cfg.softDvfsEnabled = true;
-        // cpufreq-cpu4: state 3 = 1401.6 MHz, state 4 = 1056 MHz
-        // devfreq-5900000.gpu: state 3 = 745 MHz, state 4 = 600 MHz
+        // CPU-first thermal shield (keeps GPU unlocked at 950 MHz on Step 1):
+        // cpufreq-cpu4: state 2 = 1536 MHz, state 3 = 1401.6 MHz, state 4 = 1056 MHz
+        // devfreq-5900000.gpu: state 0 = 950 MHz, state 2 = 820 MHz, state 4 = 600 MHz
         cfg.softSteps = {{
-            {78.0, 74.0, 3, 0},
-            {81.0, 77.0, 3, 3},
-            {84.0, 80.0, 4, 4},
+            {74.0, 70.0, 2, 0},
+            {78.0, 74.0, 3, 2},
+            {82.0, 78.0, 4, 4},
         }};
     }
     return cfg;

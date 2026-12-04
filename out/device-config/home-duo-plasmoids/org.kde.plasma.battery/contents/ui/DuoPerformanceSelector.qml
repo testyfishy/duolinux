@@ -39,8 +39,8 @@ Item {
         {
             key: "balanced",
             title: "Balanced",
-            subtitle: "1536/820 · 0-Drain",
-            badge: "0-Drain",
+            subtitle: "1804/950 · Quiet+",
+            badge: "Quiet+",
             accent: "#38BDF8",
             fill: Qt.rgba(0.08, 0.48, 0.78, 0.36),
             badgeFill: Qt.rgba(0.08, 0.48, 0.78, 0.28),

@@ -2,9 +2,9 @@
 # duo-gamemode: Profile-aware retro & PC gaming wrapper for Retroid Pocket Duo Lite (SM6125).
 #
 # Reads active thermal/power profile from /etc/duo/fan-profile (default: balanced):
-#   - quiet:       A73 <=1401.6 MHz, GPU <=600 MHz, Quiet fan (0 mA USB drain, whisper quiet)
-#   - balanced:    A73 <=1536 MHz,   GPU <=820 MHz, Balanced fan (0 mA USB drain, <67C, <=80 PWM)
-#   - performance: A73 2016 MHz,     GPU 950 MHz,   Max Override fan (explicit opt-in via --max or profile)
+#   - quiet:       A73 <=1401.6 MHz, GPU <=600 MHz, Quiet fan (<=60 PWM, whisper quiet)
+#   - balanced:    A73 <=1804.8 MHz, GPU <=950 MHz, Balanced fan (<=80 PWM, 74C CPU-first Soft-DVFS, uclamp_min=384)
+#   - performance: A73 2016 MHz,     GPU 950 MHz,   Max Override fan (explicit opt-in via --max or profile, uclamp_min=512)
 #
 # Usage:
 #   duo-gamemode [--no-boost | --max | --quiet | --balanced] <command> [args...]
@@ -79,6 +79,32 @@ if [ "$BOOST" -eq 1 ] && [ -x "$HELPER" ]; then
     elif [ "$ON_SUBCMD" != "on" ] && sudo -n "$HELPER" on >/dev/null 2>&1; then
         BOOSTED=1
     fi
+fi
+
+# Android-style uclamp_min hint for instant (<2 ms) schedutil big-core ramp without frame-time lag.
+# Guarded safely: skipped for quiet or --no-boost, and falls straight through to taskset if unavailable/denied.
+EFFECTIVE_PROFILE="$PROFILE_FLAG"
+if [ -z "$EFFECTIVE_PROFILE" ]; then
+    if [ -r /run/duo-gamemode/active-profile ]; then
+        EFFECTIVE_PROFILE="$(tr -d ' \t\r\n' < /run/duo-gamemode/active-profile 2>/dev/null || true)"
+    elif [ -r /etc/duo/fan-profile ]; then
+        EFFECTIVE_PROFILE="$(tr -d ' \t\r\n' < /etc/duo/fan-profile 2>/dev/null || true)"
+    fi
+fi
+
+UCLAMP_MIN=0
+if [ "$BOOST" -eq 1 ]; then
+    case "${EFFECTIVE_PROFILE:-balanced}" in
+        quiet)           UCLAMP_MIN=0 ;;
+        performance|max) UCLAMP_MIN=512 ;;
+        *)               UCLAMP_MIN=384 ;;
+    esac
+fi
+
+if [ "$UCLAMP_MIN" -gt 0 ] && command -v uclampset >/dev/null 2>&1; then
+    # Apply to current shell so taskset and all child game threads inherit uclamp_min
+    # without double-launching "$@" if the game itself exits non-zero.
+    uclampset -m "$UCLAMP_MIN" -p $$ >/dev/null 2>&1 || true
 fi
 
 # Pin game/emulator to the 4 BIG Cortex-A73 cores (CPUs 4-7); background OS daemons remain on LITTLE (0-3)

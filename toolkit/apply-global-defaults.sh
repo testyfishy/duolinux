@@ -3,11 +3,16 @@
 # SM6125 OS-wide GPU, Vulkan, allocator, Mesa drirc, FEX-Emu, and duo-gamemode defaults.
 #
 # Deploys:
-#   - /etc/environment.d/60-duo-gpu.conf  (0644 root:root)
-#   - /etc/profile.d/duo-gpu.sh           (0644 root:root)
-#   - /etc/drirc                          (0644 root:root)
-#   - /etc/fex-emu/Config.json            (0644 root:root, plus /usr/share/fex-emu symlink if absent)
-#   - /usr/local/bin/duo-gamemode         (0755 root:root)
+#   - /etc/environment.d/60-duo-gpu.conf                    (0644 root:root)
+#   - /etc/profile.d/duo-gpu.sh                             (0644 root:root)
+#   - /etc/drirc                                            (0644 root:root)
+#   - /etc/fex-emu/Config.json                              (0644 root:root, plus /usr/share/fex-emu symlink if absent)
+#   - /etc/udev/rules.d/99-duo-gpu-devfreq.rules            (0644 root:root + udevadm reload/trigger)
+#   - /usr/local/bin/duo-gamemode                           (0755 root:root)
+#   - /usr/local/sbin/duo-gamemode-ctl                      (0755 root:root)
+#   - /usr/local/bin/duo-power-profile                      (0755 root:root)
+#   - ~/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui/{DuoPerformanceSelector,main}.qml
+#   - /usr/local/bin/duo-fan & /usr/local/bin/duo-controller (when built ARM64 binaries are present)
 #
 # Usage:
 #   toolkit/apply-global-defaults.sh [--host duo@10.55.0.1] [--key ~/.ssh/duo_key]
@@ -71,18 +76,54 @@ ENV_CONF_SRC="$REPO_ROOT/overlay/etc/environment.d/60-duo-gpu.conf"
 PROFILE_SH_SRC="$REPO_ROOT/overlay/etc/profile.d/duo-gpu.sh"
 DRIRC_SRC="$REPO_ROOT/overlay/etc/drirc"
 FEX_JSON_SRC="$REPO_ROOT/overlay/etc/fex-emu/Config.json"
+UDEV_GPU_SRC="$REPO_ROOT/overlay/etc/udev/rules.d/99-duo-gpu-devfreq.rules"
 GAMEMODE_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode"
+GAMEMODE_CTL_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode-ctl"
+POWER_PROFILE_SRC="$REPO_ROOT/overlay/usr/local/bin/duo-power-profile"
+QML_SELECTOR_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/DuoPerformanceSelector.qml"
+QML_MAIN_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/main.qml"
 
 MIRROR_ENV="$REPO_ROOT/out/device-config/etc-environment.d/60-duo-gpu.conf"
 MIRROR_PROFILE="$REPO_ROOT/out/device-config/etc-profile.d/duo-gpu.sh"
 MIRROR_DRIRC="$REPO_ROOT/out/device-config/etc-drirc"
 MIRROR_FEX="$REPO_ROOT/out/device-config/etc-fex-emu/Config.json"
+MIRROR_UDEV_GPU="$REPO_ROOT/out/device-config/etc-udev-rules-d/99-duo-gpu-devfreq.rules"
+
+find_arm64_binary() {
+    local cand
+    for cand in "$@"; do
+        if [ -f "$cand" ] && [ -x "$cand" ]; then
+            if command -v file >/dev/null 2>&1; then
+                if file -b "$cand" 2>/dev/null | grep -qiE 'ELF 64-bit.*(ARM aarch64|aarch64)'; then
+                    printf '%s\n' "$cand"
+                    return 0
+                fi
+            else
+                printf '%s\n' "$cand"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+DUO_FAN_BIN="$(find_arm64_binary \
+    "$REPO_ROOT/tools/duo-daemons/build-arm64/duo-fan" \
+    "/root/build-duo-daemons/duo-fan" \
+    || true)"
+DUO_CTRL_BIN="$(find_arm64_binary \
+    "$REPO_ROOT/tools/duolite-control/build-arm64/duo-controller" \
+    "/root/build-duolite-control/duo-controller" \
+    || true)"
 
 validate_local_sources() {
     echo "==> Validating DuoLinux global default sources..."
 
     local f
-    for f in "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$GAMEMODE_SRC"; do
+    for f in \
+        "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
+        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_MAIN_SRC"
+    do
         if [ ! -f "$f" ]; then
             echo "ERROR: Missing source file: $f" >&2
             exit 1
@@ -95,7 +136,8 @@ validate_local_sources() {
         "$ENV_CONF_SRC|$MIRROR_ENV" \
         "$PROFILE_SH_SRC|$MIRROR_PROFILE" \
         "$DRIRC_SRC|$MIRROR_DRIRC" \
-        "$FEX_JSON_SRC|$MIRROR_FEX"
+        "$FEX_JSON_SRC|$MIRROR_FEX" \
+        "$UDEV_GPU_SRC|$MIRROR_UDEV_GPU"
     do
         a="${pair%%|*}"
         b="${pair#*|}"
@@ -109,20 +151,26 @@ validate_local_sources() {
     sh -n "$PROFILE_SH_SRC"
     bash -n "$PROFILE_SH_SRC"
     bash -n "$GAMEMODE_SRC"
+    bash -n "$GAMEMODE_CTL_SRC"
+    bash -n "$POWER_PROFILE_SRC"
     bash -n "${BASH_SOURCE[0]}"
 
-    # Python validation: zero CRLF, environment.d(5) syntax, XML drirc schema, FEX Config.json schema
-    python3 - "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$GAMEMODE_SRC" <<'PY'
+    # Python validation: zero CRLF, environment.d(5) syntax, XML drirc schema, FEX Config.json schema, udev + QML
+    python3 - \
+        "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
+        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_MAIN_SRC" <<'PY'
 import json
 import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-env_p, prof_p, drirc_p, fex_p, gm_p = [Path(p) for p in sys.argv[1:6]]
+env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_main_p = [
+    Path(p) for p in sys.argv[1:11]
+]
 
-# 1. Zero CRLF check across all files
-for p in (env_p, prof_p, drirc_p, fex_p, gm_p):
+# 1. Zero CRLF check across all text files
+for p in (env_p, prof_p, drirc_p, fex_p, udev_p, gm_p, gmctl_p, pprof_p, qml_sel_p, qml_main_p):
     raw = p.read_bytes()
     if b"\r" in raw:
         sys.exit(f"ERROR: CRLF byte found in {p}")
@@ -225,7 +273,18 @@ for k, v in expected_fex.items():
     if cfg.get(k) != v:
         sys.exit(f"ERROR: {fex_p} expected Config.{k}={v!r}, got {cfg.get(k)!r}")
 
-print("Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 25.0 XML OK, FEX Config.json OK, mirrors match")
+# 5. udev 99-duo-gpu-devfreq.rules validation
+udev_lines = [l.strip() for l in udev_p.read_text(encoding="utf-8").splitlines() if l.strip() and not l.strip().startswith("#")]
+if not any('KERNEL=="5900000.gpu"' in l and 'ATTR{polling_interval}="10"' in l for l in udev_lines):
+    sys.exit(f"ERROR: {udev_p} missing expected 5900000.gpu polling_interval=10 rule")
+
+# 6. QML balanced brace sanity check
+for qp in (qml_sel_p, qml_main_p):
+    qt = qp.read_text(encoding="utf-8")
+    if qt.count("{") != qt.count("}") or qt.count("[") != qt.count("]"):
+        sys.exit(f"ERROR: Unbalanced brackets/braces in {qp}")
+
+print("Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 25.0 XML OK, FEX Config.json OK, udev 10ms OK, QML OK, mirrors match")
 PY
 }
 
@@ -240,18 +299,47 @@ install_from_staging() {
         /etc/environment.d \
         /etc/profile.d \
         /etc/fex-emu \
-        /usr/local/bin
+        /etc/udev/rules.d \
+        /usr/local/bin \
+        /usr/local/sbin
 
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/60-duo-gpu.conf" /etc/environment.d/60-duo-gpu.conf
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-gpu.sh" /etc/profile.d/duo-gpu.sh
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/drirc" /etc/drirc
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/Config.json" /etc/fex-emu/Config.json
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode" /usr/local/bin/duo-gamemode
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-power-profile" /usr/local/bin/duo-power-profile
 
     # Mirror /etc/fex-emu/Config.json into FEX's compiled GLOBAL_DATA_DIRECTORY (/usr/share/fex-emu)
     # when that directory exists and no non-symlink package config occupies it.
     if [ -d /usr/share/fex-emu ] && { [ ! -e /usr/share/fex-emu/Config.json ] || [ -L /usr/share/fex-emu/Config.json ]; }; then
         "${sudo_cmd[@]}" ln -sfn /etc/fex-emu/Config.json /usr/share/fex-emu/Config.json
+    fi
+
+    # Reload udev rules and apply 10 ms Adreno 610 polling immediately when not in an active gamemode boost
+    if command -v udevadm >/dev/null 2>&1; then
+        "${sudo_cmd[@]}" udevadm control --reload-rules >/dev/null 2>&1 || true
+        if [ "$(cat /run/duo-gamemode/refcount 2>/dev/null || echo 0)" = "0" ]; then
+            "${sudo_cmd[@]}" udevadm trigger --subsystem-match=devfreq --sysname-match=5900000.gpu >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # Update Plasma 6 battery plasmoid selector QML if installed for user duo
+    local plasmoid_ui="/home/duo/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui"
+    if [ -d "$plasmoid_ui" ]; then
+        "${sudo_cmd[@]}" install -o duo -g duo -m 0644 "$stage_dir/DuoPerformanceSelector.qml" "$plasmoid_ui/DuoPerformanceSelector.qml"
+        "${sudo_cmd[@]}" install -o duo -g duo -m 0644 "$stage_dir/main.qml" "$plasmoid_ui/main.qml"
+    fi
+
+    # Optional ARM64 binaries when staged
+    if [ -f "$stage_dir/duo-fan" ]; then
+        "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-fan" /usr/local/bin/duo-fan
+        "${sudo_cmd[@]}" systemctl try-restart duo-fan >/dev/null 2>&1 || true
+    fi
+    if [ -f "$stage_dir/duo-controller" ]; then
+        "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-controller" /usr/local/bin/duo-controller
     fi
 
     echo "==> Installed global defaults:"
@@ -260,7 +348,10 @@ install_from_staging() {
         /etc/profile.d/duo-gpu.sh \
         /etc/drirc \
         /etc/fex-emu/Config.json \
-        /usr/local/bin/duo-gamemode
+        /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
+        /usr/local/bin/duo-gamemode \
+        /usr/local/sbin/duo-gamemode-ctl \
+        /usr/local/bin/duo-power-profile
 
     echo "==> Verifying fresh login shell environment:"
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${HOME:-/root}" bash -lc '
@@ -283,7 +374,33 @@ cp "$ENV_CONF_SRC" "$LOCAL_STAGE/60-duo-gpu.conf"
 cp "$PROFILE_SH_SRC" "$LOCAL_STAGE/duo-gpu.sh"
 cp "$DRIRC_SRC" "$LOCAL_STAGE/drirc"
 cp "$FEX_JSON_SRC" "$LOCAL_STAGE/Config.json"
+cp "$UDEV_GPU_SRC" "$LOCAL_STAGE/99-duo-gpu-devfreq.rules"
 cp "$GAMEMODE_SRC" "$LOCAL_STAGE/duo-gamemode"
+cp "$GAMEMODE_CTL_SRC" "$LOCAL_STAGE/duo-gamemode-ctl"
+cp "$POWER_PROFILE_SRC" "$LOCAL_STAGE/duo-power-profile"
+cp "$QML_SELECTOR_SRC" "$LOCAL_STAGE/DuoPerformanceSelector.qml"
+cp "$QML_MAIN_SRC" "$LOCAL_STAGE/main.qml"
+
+STAGE_FILES=(
+    60-duo-gpu.conf
+    duo-gpu.sh
+    drirc
+    Config.json
+    99-duo-gpu-devfreq.rules
+    duo-gamemode
+    duo-gamemode-ctl
+    duo-power-profile
+    DuoPerformanceSelector.qml
+    main.qml
+)
+if [ -n "$DUO_FAN_BIN" ]; then
+    cp "$DUO_FAN_BIN" "$LOCAL_STAGE/duo-fan"
+    STAGE_FILES+=(duo-fan)
+fi
+if [ -n "$DUO_CTRL_BIN" ]; then
+    cp "$DUO_CTRL_BIN" "$LOCAL_STAGE/duo-controller"
+    STAGE_FILES+=(duo-controller)
+fi
 
 if [ "$MODE" = "local" ]; then
     echo "==> Deploying global defaults locally..."
@@ -310,13 +427,8 @@ if [ -n "$SSH_KEY" ]; then
     SSH_OPTS+=(-i "$SSH_KEY")
 fi
 
-echo "==> Deploying global defaults to $TARGET_HOST..."
-tar -C "$LOCAL_STAGE" -cf - \
-    60-duo-gpu.conf \
-    duo-gpu.sh \
-    drirc \
-    Config.json \
-    duo-gamemode \
+echo "==> Deploying global defaults to $TARGET_HOST (${#STAGE_FILES[@]} items)..."
+tar -C "$LOCAL_STAGE" -cf - "${STAGE_FILES[@]}" \
 | ssh "${SSH_OPTS[@]}" "$TARGET_HOST" '
 set -euo pipefail
 STAGE="$(mktemp -d)"
@@ -332,16 +444,42 @@ $SUDO install -d -o root -g root -m 0755 \
     /etc/environment.d \
     /etc/profile.d \
     /etc/fex-emu \
-    /usr/local/bin
+    /etc/udev/rules.d \
+    /usr/local/bin \
+    /usr/local/sbin
 
 $SUDO install -o root -g root -m 0644 "$STAGE/60-duo-gpu.conf" /etc/environment.d/60-duo-gpu.conf
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-gpu.sh" /etc/profile.d/duo-gpu.sh
 $SUDO install -o root -g root -m 0644 "$STAGE/drirc" /etc/drirc
 $SUDO install -o root -g root -m 0644 "$STAGE/Config.json" /etc/fex-emu/Config.json
+$SUDO install -o root -g root -m 0644 "$STAGE/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode" /usr/local/bin/duo-gamemode
+$SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
+$SUDO install -o root -g root -m 0755 "$STAGE/duo-power-profile" /usr/local/bin/duo-power-profile
 
 if [ -d /usr/share/fex-emu ] && { [ ! -e /usr/share/fex-emu/Config.json ] || [ -L /usr/share/fex-emu/Config.json ]; }; then
     $SUDO ln -sfn /etc/fex-emu/Config.json /usr/share/fex-emu/Config.json
+fi
+
+if command -v udevadm >/dev/null 2>&1; then
+    $SUDO udevadm control --reload-rules >/dev/null 2>&1 || true
+    if [ "$(cat /run/duo-gamemode/refcount 2>/dev/null || echo 0)" = "0" ]; then
+        $SUDO udevadm trigger --subsystem-match=devfreq --sysname-match=5900000.gpu >/dev/null 2>&1 || true
+    fi
+fi
+
+PLASMOID_UI="/home/duo/.local/share/plasma/plasmoids/org.kde.plasma.battery/contents/ui"
+if [ -d "$PLASMOID_UI" ]; then
+    $SUDO install -o duo -g duo -m 0644 "$STAGE/DuoPerformanceSelector.qml" "$PLASMOID_UI/DuoPerformanceSelector.qml"
+    $SUDO install -o duo -g duo -m 0644 "$STAGE/main.qml" "$PLASMOID_UI/main.qml"
+fi
+
+if [ -f "$STAGE/duo-fan" ]; then
+    $SUDO install -o root -g root -m 0755 "$STAGE/duo-fan" /usr/local/bin/duo-fan
+    $SUDO systemctl try-restart duo-fan >/dev/null 2>&1 || true
+fi
+if [ -f "$STAGE/duo-controller" ]; then
+    $SUDO install -o root -g root -m 0755 "$STAGE/duo-controller" /usr/local/bin/duo-controller
 fi
 
 echo "==> Installed global defaults on $(hostname):"
@@ -350,7 +488,10 @@ sha256sum \
     /etc/profile.d/duo-gpu.sh \
     /etc/drirc \
     /etc/fex-emu/Config.json \
-    /usr/local/bin/duo-gamemode
+    /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
+    /usr/local/bin/duo-gamemode \
+    /usr/local/sbin/duo-gamemode-ctl \
+    /usr/local/bin/duo-power-profile
 
 echo "==> Verifying fresh login shell environment:"
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${HOME:-/home/duo}" bash -lc '\''

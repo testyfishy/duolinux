@@ -11,7 +11,7 @@
 [![Hardware Verified](https://img.shields.io/badge/Health%20Gate-23%2F23%20PASS-00C853?style=flat-square)](toolkit/duo-health-check.sh)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 
-[Why DuoLinux](#-built-for-two-screens) · [DuoStack Apps](#-duostack--9-native-dual-screen-apps) · [Gaming Philosophy](docs/ARCHITECTURE_PHILOSOPHY.md) · [Handheld Polish](#-handheld-polish) · [Quick Start](#-quick-start) · [Go Deeper](#-go-deeper) · [Policy & Issues](CONTRIBUTING.md)
+[Why DuoLinux](#-built-for-two-screens) · [DuoStack Apps](#-duostack--9-native-dual-screen-apps) · [Performance](#-performance--engineering-highlights) · [Gaming Philosophy](docs/ARCHITECTURE_PHILOSOPHY.md) · [Handheld Polish](#-handheld-polish) · [Quick Start](#-quick-start) · [Go Deeper](#-go-deeper) · [Policy & Issues](CONTRIBUTING.md)
 
 </div>
 
@@ -70,6 +70,28 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
   <img src="docs/assets/showcase-duostack-suite.png" alt="DuoStack gallery showing DuoTube, DuoBooks, DuoManga, DuoRead, DuoSpot, and DuoSetup" width="100%" />
   <p><em>One cohesive Midnight Slate / Soft Dark interface across video, music, audiobooks, manga, novels, retro emulation, and PC gaming — see <a href="duostack/README.md"><strong>DuoStack Architecture</strong></a>.</em></p>
 </div>
+
+---
+
+## ⚡ Performance & Engineering Highlights
+
+Every optimization in DuoLinux is measured head-to-head on real **Retroid Pocket Duo Lite (`SM6125` · 4× Cortex-A73 + 4× Cortex-A53 · Adreno 610 · 5.3 GiB RAM)** hardware — keeping idle power and acoustics near zero while extracting desktop-grade smoothness from a `15–18 W` handheld envelope ([full benchmarks & methodology](docs/PERFORMANCE.md) · [3-Tier Gaming Philosophy](docs/ARCHITECTURE_PHILOSOPHY.md)):
+
+| Area | Before / Baseline | Shipped DuoLinux (`SM6125`) | Measured Gain |
+|---|---|---|---|
+| **Always-on Duo daemons RSS** | `59.6 MiB` (Python 3) | **`14.2 MiB`** (C++20, `0` idle Python procs) | **`-76.2%`** RAM |
+| **`InputPlumber` settled idle CPU** | `~4.4%` 1-core (`451 ctx/s`) | **`0.00%`** CPU (`0.00 ctx/s`, all 8 threads) | **`-100%`** idle wakeups |
+| **Kernel + initrd boot / Health Gate** | `17.96 s` | **`2.98 s`** · **`0 RPM`** silent idle · **`PASS=23 WARN=0 FAIL=0`** | **`6.04×`** faster boot |
+| **`3DMark Ice Storm` (`Wine 11.16 + FEX + /dev/ntsync`)** | `8,755` (`Physics 6,784`) | **`10,098`** (`Graphics 10,603`, **`Physics 8,657`**) | **`+15.3%`** (`+27.6%` Physics) |
+| **`FINAL FANTASY VI` (Title / Narshe Town)** | `6.52 FPS` / `1.90 FPS` | **`59.4 FPS`** / **`40.8 FPS`** median | **`9.1×`** / **`21.5×`** |
+| **Native ARM64 Tier 1 Steam Runtimes (6 engines)** | x86 Wine/FEX overhead | **CrossCode `59.7 FPS`** (`-84%` KWin GPU) · **Brotato `60 FPS @ 0 RPM`** | **`0%`** x86 translation |
+| **Azahar 3DS (`2×`, native ARM64)** | `26.2–26.6 FPS` | **`59.9 FPS`** (`99.7%` dirty `DP-1` skip, `2.34×` faster boot) | **`+128%`** (`3.9×` 1% low) |
+| **Dreamcast (Flycast Vulkan)** | `23.2 FPS` OIT / `34.9%` KWin | **`47.0 FPS`** GMEM tile-local OIT · **`0.0%`** KWin GPU scanout (`60.2 FPS`) | **`2.02×`** OIT · **`0%`** comp. GPU |
+| **PPSSPP (`v1.20.4`, asym FBO + direct scanout)** | `27.4 FPS` `3×` / `98.6%` GPU | **`59.9 FPS`** `3×` locked · **`41.7%`** total GPU · **`0 RPM`** fan | **`2.19×`** FPS · **`-57.7%`** GPU |
+| **`melonDS DS` (3-pass PGO+LTO + HW CRC32)** | `27.6–28.0 FPS` 3D | **`40.6–45.0 FPS`** 3D (`98.9%` `DP-1` skip) + Eco-60 LITTLE / 1-frame RA | **`+45–63%`** 3D FPS |
+
+- **OS-Wide SM6125 Defaults Out of the Box:** System-wide [`60-duo-gpu.conf`](overlay/etc/environment.d/60-duo-gpu.conf) + [`duo-gpu.sh`](overlay/etc/profile.d/duo-gpu.sh), Mesa 25.0-verified [`/etc/drirc`](overlay/etc/drirc), global [`/etc/fex-emu/Config.json`](overlay/etc/fex-emu/Config.json), Android-style `uclamp_min` (`384`/`512`) in [`duo-gamemode`](toolkit/gaming/duo-gamemode), **`10 ms`** global Adreno 610 `devfreq` polling ([`99-duo-gpu-devfreq.rules`](overlay/etc/udev/rules.d/99-duo-gpu-devfreq.rules), `5×` faster clock ramp), `/dev/cpu_dma_latency = 50 µs` deep-idle lockout, and automatic RAII KWin NightLight inhibit (**`-78–80%`** KWin GPU overhead).
+- **Quiet-First `Balanced` Default (`1804.8 MHz` A73 / `950 MHz` GPU · `≤ 80 PWM` Zero-Whine):** Calibrated for `18 W` QC (`9 V / 2 A`) and `15 W` USB-C (`5 V / 3 A`) supplies, unlocking full Adreno 610 `950 MHz` headroom while keeping the blower strictly below the `7.4–8.0 kHz` exhaust resonance cliff and protecting thermals with a `74 °C` CPU-first Soft-DVFS shield.
 
 ---
 

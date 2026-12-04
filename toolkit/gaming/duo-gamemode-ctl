@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Privileged helper for duo-gamemode: profile-aware SM6125 gaming clocks & tmpfs fan override.
-# Empirically calibrated for Retroid Pocket Duo Lite USB-C power equilibrium & below-cliff acoustics:
+# Empirically calibrated for Retroid Pocket Duo Lite's 18 W QC (9 V / 2 A) & 15 W USB-C (5 V / 3 A)
+# supply envelope and PWM <= 80 quiet acoustic cap (zero 7.4-8.0 kHz exhaust whine):
 #   - quiet:       A73 schedutil (652.8..1401.6 MHz), A53 <=1305.6 MHz, GPU simple_ondemand (320..600 MHz, poll=12), no fan override
-#   - balanced:    A73 schedutil (902.4..1536 MHz),   A53 <=1420.8 MHz, GPU simple_ondemand (600..820 MHz, poll=8),  no fan override (DEFAULT)
+#   - balanced:    A73 schedutil (902.4..1804.8 MHz), A53 <=1612.8 MHz, GPU simple_ondemand (600..950 MHz, poll=8),  no fan override (DEFAULT)
 #   - performance: A73 performance (2016 MHz),        A53 <=1804.8 MHz, GPU performance (950 MHz, poll=8),           fan override = performance
 set -euo pipefail
 
@@ -98,14 +99,14 @@ apply_profile_clocks() {
             printf 'performance\n' > "$FAN_OVERRIDE"
             ;;
         *)
-            # balanced (default): SM6125 golden USB-C power-equilibrium sweet spot (0 mA drain, <67C, <=80 PWM)
+            # balanced (default): Quiet-First 15-18 W envelope (A73 <=1804.8 / GPU <=950, <=80 PWM, 74C CPU-first Soft-DVFS)
             echo schedutil > "$A73_GOV" 2>/dev/null || true
-            echo 1536000   > "$A73_MAX" 2>/dev/null || true
+            echo 1804800   > "$A73_MAX" 2>/dev/null || true
             echo 902400    > "$A73_MIN" 2>/dev/null || true
             echo schedutil > "$A53_GOV" 2>/dev/null || true
-            echo 1420800   > "$A53_MAX" 2>/dev/null || true
+            echo 1612800   > "$A53_MAX" 2>/dev/null || true
             echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
-            echo 820000000 > "$GPU_MAX" 2>/dev/null || true
+            echo 950000000 > "$GPU_MAX" 2>/dev/null || true
             echo 600000000 > "$GPU_MIN" 2>/dev/null || true
             [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
             rm -f "$FAN_OVERRIDE"
@@ -178,7 +179,7 @@ restore_originals() {
     [ -r "$STATE_DIR/orig_gpu_max" ] && cat "$STATE_DIR/orig_gpu_max" > "$GPU_MAX" 2>/dev/null || echo 950000000 > "$GPU_MAX" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
     if [ -w "$GPU_POLL" ]; then
-        [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 16 > "$GPU_POLL" 2>/dev/null || true
+        [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 10 > "$GPU_POLL" 2>/dev/null || true
     fi
     rm -f "$FAN_OVERRIDE" "$PROFILE_OVERRIDE" "$ACTIVE_PROFILE" "$STATE_DIR"/orig_* "$LOCK_FILE"
     pkill -HUP -x duo-fan 2>/dev/null || true
