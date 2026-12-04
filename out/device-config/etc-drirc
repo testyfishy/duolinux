@@ -1,8 +1,8 @@
 <?xml version="1.0" standalone="yes"?>
 <!--
-  DuoLinux OS-wide Mesa 25.0+ DRI configuration for Qualcomm SM6125 (Adreno 610).
-  Every option name below is verified directly against Mesa 25.0.7
-  (driinfo_gallium.h, driinfo_freedreno.h, and src/freedreno/vulkan/tu_device.cc)
+  DuoLinux OS-wide Mesa 26.3+ DRI configuration for Qualcomm SM6125 (Adreno 610).
+  Every option name below is verified directly against Mesa 26.3.1
+  (driinfo_gallium.h, driinfo_freedreno.h, and src/freedreno/vulkan/tu_drirc_gen.py)
   so Mesa emits zero unknown-option warnings on stderr.
 -->
 <driconf>
@@ -11,7 +11,7 @@
         <!--
           Disable glthread on compositors and native engines that either manage
           their own render thread or suffer big-core contention on SM6125 (4x A73).
-          (Mesa 25.0 Gallium driconf option: mesa_glthread_app_profile = 0)
+          (Mesa 26.3 Gallium driconf option: mesa_glthread_app_profile = 0)
         -->
         <application name="KWin Wayland" executable="kwin_wayland">
             <option name="mesa_glthread_app_profile" value="0" />
@@ -36,17 +36,15 @@
     <!-- Turnip Vulkan (driver="turnip", Qualcomm Adreno 610) -->
     <device driver="turnip">
         <!--
-          Keep UBWC enabled on D24S8 depth-stencil textures under DXVK / vkd3d-proton
-          (critical for Adreno 610 memory bandwidth; verified in Mesa 25.0.7 tu_device.cc).
+          Keep UBWC enabled on D24S8 depth-stencil textures and allow fast
+          border color for undefined sampler formats under DXVK / vkd3d-proton
+          (critical for Adreno 610 memory bandwidth; verified in Mesa 26.3.1
+          tu_drirc_gen.py. Note: vk_xwayland_wait_ready was removed in Mesa 26.x
+          as XWayland explicit sync handles presentation natively).
         -->
         <engine engine_name_match="DXVK|vkd3d">
-            <option name="tu_disable_d24s8_border_color_workaround" value="true" />
+            <option name="tu_enable_d24s8_border_color_workaround" value="false" />
+            <option name="tu_enable_fast_border_color_for_undefined_formats" value="true" />
         </engine>
-        <!--
-          Keep XWayland Vulkan presentation non-blocking globally (verified in Mesa 25.0.7).
-        -->
-        <application name="Default">
-            <option name="vk_xwayland_wait_ready" value="false" />
-        </application>
     </device>
 </driconf>

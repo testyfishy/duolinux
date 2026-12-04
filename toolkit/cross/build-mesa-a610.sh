@@ -1,12 +1,17 @@
 #!/bin/bash
-# Cross-build Debian trixie Mesa 25.0.7 with the Adreno 610 stock register &
-# 8bpp UBWC fix (patches/mesa/0001-freedreno-a610-registers-25.0.7.patch)
-# into an isolated /opt/mesa-a610 prefix and package mesa-a610.tar.gz.
+# Cross-build upstream Mesa (default: 26.3.1) with the Adreno 610 stock
+# Android 14 context-init register & 8bpp UBWC fix
+# (patches/mesa/0001-freedreno-a610-registers-<ver>.patch)
+# into an isolated /opt/mesa-a610 prefix for ARM64 Debian 13 (trixie) and
+# package ~/duo-build/mesa-a610-<ver>.tar.gz (+ mesa-a610.tar.gz symlink).
 #
-# Prerequisites on WSL2 Ubuntu 26.04 host:
+# Usage:
+#   bash toolkit/cross/build-mesa-a610.sh [--version 26.3.1] [--opt O3|O2]
+#
+# Prerequisites on WSL2 Ubuntu host:
 #   apt-get install meson ninja-build g++-aarch64-linux-gnu python3-mako \
-#     glslang-tools wayland-protocols libwayland-bin python3-packaging \
-#     python3-pycparser python3-ply dpkg-dev
+#     python3-yaml glslang-tools wayland-protocols libwayland-bin \
+#     python3-packaging python3-pycparser python3-ply curl xz-utils binutils
 #   bash toolkit/cross/setup-sysroot.sh \
 #     libglvnd-dev libglvnd0 \
 #     libdrm-dev libdrm2 libdrm-freedreno1 libelf-dev libelf1t64 \
@@ -23,56 +28,147 @@
 #     x11proto-dev libxml2-dev libxml2 libarchive-dev libarchive13t64 \
 #     libvulkan-dev libvulkan1
 #
-# Output: ~/duo-build/mesa-a610.tar.gz (extract to /opt/ on Duo)
+# Output:
+#   ~/duo-build/mesa-a610-<ver>.tar.gz (extract to /opt/ on Duo)
+#   ~/duo-build/mesa-a610.tar.gz -> mesa-a610-<ver>.tar.gz
 set -euo pipefail
+
+VER="${MESA_VERSION:-26.3.1}"
+OPT_LEVEL="${MESA_OPT_LEVEL:-O3}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --version)
+            VER="$2"
+            shift 2
+            ;;
+        --opt)
+            OPT_LEVEL="$2"
+            shift 2
+            ;;
+        -h|--help)
+            sed -n '2,31p' "$0"
+            exit 0
+            ;;
+        *)
+            echo "unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "$OPT_LEVEL" in
+    O2|O3) ;;
+    *)
+        echo "invalid --opt value '$OPT_LEVEL' (expected O2 or O3)" >&2
+        exit 2
+        ;;
+esac
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SYSROOT="${SYSROOT:-/srv/duo-arm64-sysroot}"
 WORK="${WORK:-$HOME/duo-build}"
-SRC="$WORK/mesa-25.0.7"
-BUILD="$WORK/mesa-25.0.7-build"
-DEST="$WORK/mesa-a610-dest"
-PATCH="$REPO/patches/mesa/0001-freedreno-a610-registers-25.0.7.patch"
+SRC="$WORK/mesa-$VER"
+BUILD="$WORK/mesa-$VER-build"
+DEST="$WORK/mesa-$VER-dest"
+TARBALL_SRC="$WORK/mesa-$VER.tar.xz"
+PATCH="$REPO/patches/mesa/0001-freedreno-a610-registers-$VER.patch"
 
 if [ ! -f "$SYSROOT/usr/lib/aarch64-linux-gnu/pkgconfig/libdrm_freedreno.pc" ]; then
     echo "missing Mesa arm64 sysroot deps; run toolkit/cross/setup-sysroot.sh with Mesa deps first" >&2
     exit 1
 fi
 
-mkdir -p "$WORK/mesa-deb"
+if [ ! -f "$PATCH" ]; then
+    echo "missing Adreno 610 patch for Mesa $VER: $PATCH" >&2
+    exit 1
+fi
+
+mkdir -p "$WORK"
 if [ ! -d "$SRC" ]; then
-    cd "$WORK/mesa-deb"
-    cat > /tmp/duo-deb-src.list <<'EOF'
-deb-src [trusted=yes] http://deb.debian.org/debian trixie main
-deb-src [trusted=yes] http://deb.debian.org/debian trixie-updates main
-EOF
-    apt_src=(
-        -o "Dir::Etc::sourcelist=/tmp/duo-deb-src.list"
-        -o "Dir::Etc::sourceparts=/dev/null"
-        -o "Dir::State::status=/dev/null"
-    )
-    apt-get "${apt_src[@]}" update -qq
-    apt-get "${apt_src[@]}" source mesa
-    SRC_DIR="$(find . -maxdepth 1 -type d -name 'mesa-*' | head -n 1)"
-    mv "$SRC_DIR" "$SRC"
+    if [ ! -f "$TARBALL_SRC" ]; then
+        echo "Downloading upstream Mesa $VER from archive.mesa3d.org..."
+        curl -fSL -o "$TARBALL_SRC.part" "https://archive.mesa3d.org/mesa-$VER.tar.xz"
+        mv "$TARBALL_SRC.part" "$TARBALL_SRC"
+    fi
+    echo "Verifying $TARBALL_SRC integrity..."
+    xz -t "$TARBALL_SRC"
+    if [ "$VER" = "26.3.1" ]; then
+        echo "4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961  $TARBALL_SRC" | sha256sum -c -
+    fi
+    tar -C "$WORK" -xf "$TARBALL_SRC"
 fi
 
 cd "$SRC"
 if ! grep -q 'a610_raw_magic_regs' src/freedreno/common/freedreno_devices.py; then
+    echo "Applying $PATCH..."
     patch -p1 < "$PATCH"
+fi
+
+# Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
+# Debian 13 trixie (1.44). wayland-protocols is pure build-time XML compiled by
+# wayland-scanner (zero runtime library dependency). Stage ONLY its SHA256-verified
+# XML tree + a build-time pkg-config file so --wrap-mode=nodownload stays strict,
+# no unused wayland-protocols files get installed into /opt/mesa-a610, and host
+# wayland-scanner 1.24 doesn't choke on wayland-protocols' own strict enum-header.
+WP_PC_DIR=""
+WP_WRAP="$SRC/subprojects/wayland-protocols.wrap"
+if [ -f "$WP_WRAP" ]; then
+    WP_DIR_NAME="$(awk -F' = ' '$1=="directory"{print $2}' "$WP_WRAP")"
+    WP_URL="$(awk -F' = ' '$1=="source_url"{print $2}' "$WP_WRAP")"
+    WP_FILE="$(awk -F' = ' '$1=="source_filename"{print $2}' "$WP_WRAP")"
+    WP_HASH="$(awk -F' = ' '$1=="source_hash"{print $2}' "$WP_WRAP")"
+    WP_VER="${WP_DIR_NAME#wayland-protocols-}"
+    WP_TAR="$WORK/$WP_FILE"
+    WP_SRC="$WORK/$WP_DIR_NAME"
+    WP_PC_DIR="$WORK/wayland-protocols-pc"
+    if [ ! -f "$WP_TAR" ]; then
+        echo "Downloading build-time XML wrap $WP_FILE..."
+        curl -fSL -o "$WP_TAR.part" "$WP_URL"
+        mv "$WP_TAR.part" "$WP_TAR"
+    fi
+    echo "$WP_HASH  $WP_TAR" | sha256sum -c -
+    if [ ! -d "$WP_SRC" ]; then
+        tar -C "$WORK" -xf "$WP_TAR"
+    fi
+    mkdir -p "$WP_PC_DIR"
+    cat > "$WP_PC_DIR/wayland-protocols.pc" <<EOF
+prefix=$WP_SRC
+datarootdir=\${prefix}
+pkgdatadir=\${datarootdir}
+
+Name: Wayland Protocols
+Description: Wayland protocol files (build-time XML only)
+Version: $WP_VER
+EOF
+    # Remove any unpacked subproject dir so Meson resolves wayland-protocols cleanly via pkg-config
+    rm -rf "$SRC/subprojects/$WP_DIR_NAME" "$SRC/subprojects/packagecache"
+fi
+
+PKG_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+if [ -n "$WP_PC_DIR" ]; then
+    PKG_LIBDIR="$WP_PC_DIR:$PKG_LIBDIR"
 fi
 
 cat > /tmp/aarch64-pkg-config <<EOF
 #!/bin/sh
 export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
-export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+export PKG_CONFIG_LIBDIR="$PKG_LIBDIR"
 export PKG_CONFIG_PATH=""
+# wayland-protocols is pure build-time XML located outside SYSROOT
+for arg in "\$@"; do
+    if [ "\$arg" = "wayland-protocols" ]; then
+        unset PKG_CONFIG_SYSROOT_DIR
+        break
+    fi
+done
 exec /usr/bin/pkg-config "\$@"
 EOF
 chmod +x /tmp/aarch64-pkg-config
 
 # Put Debian trixie sysroot C headers ahead of Ubuntu's cross-libc headers so
-# glibc <= 2.41 types/symbols match Duo, while letting g++ find libstdc++ headers.
+# glibc <= 2.41 types/symbols match Duo, while letting g++ resolve C++ headers
+# and link strictly against Debian 13's libstdc++.so.6.0.33 in $SYSROOT.
+# SM6125 (Snapdragon 665) is 4x Cortex-A73 + 4x Cortex-A53 (ARMv8.0-A + CRC + Crypto).
 cat > /tmp/meson-aarch64-duo.txt <<EOF
 [binaries]
 c = 'aarch64-linux-gnu-gcc'
@@ -83,9 +179,9 @@ pkg-config = '/tmp/aarch64-pkg-config'
 wayland-scanner = '/usr/bin/wayland-scanner'
 
 [built-in options]
-c_args = ['--sysroot=$SYSROOT', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-O2']
+c_args = ['--sysroot=$SYSROOT', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-$OPT_LEVEL', '-march=armv8-a+crc+crypto', '-mtune=cortex-a73.cortex-a53']
 c_link_args = ['--sysroot=$SYSROOT', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu']
-cpp_args = ['--sysroot=$SYSROOT', '-O2']
+cpp_args = ['--sysroot=$SYSROOT', '-$OPT_LEVEL', '-march=armv8-a+crc+crypto', '-mtune=cortex-a73.cortex-a53']
 cpp_link_args = ['--sysroot=$SYSROOT', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu']
 
 [host_machine]
@@ -96,8 +192,13 @@ endian = 'little'
 
 [properties]
 sys_root = '$SYSROOT'
-pkg_config_libdir = '$SYSROOT/usr/lib/aarch64-linux-gnu/pkgconfig:$SYSROOT/usr/share/pkgconfig'
+pkg_config_libdir = '$PKG_LIBDIR'
 EOF
+
+EXTRA_MESON_ARGS=()
+if grep -q "'gallium-rusticl'" "$SRC/meson.options" 2>/dev/null || grep -q "'gallium-rusticl'" "$SRC/meson_options.txt" 2>/dev/null; then
+    EXTRA_MESON_ARGS+=(-Dgallium-rusticl=false)
+fi
 
 rm -rf "$BUILD" "$DEST"
 meson setup "$BUILD" "$SRC" \
@@ -118,7 +219,6 @@ meson setup "$BUILD" "$SRC" \
     -Degl=enabled \
     -Dgbm=enabled \
     -Dllvm=disabled \
-    -Dshared-glapi=enabled \
     -Dxmlconfig=enabled \
     -Dzstd=enabled \
     -Dvalgrind=disabled \
@@ -126,24 +226,85 @@ meson setup "$BUILD" "$SRC" \
     -Dlmsensors=disabled \
     -Dmicrosoft-clc=disabled \
     -Dtools=[] \
-    -Dbuild-tests=false
+    -Dbuild-tests=false \
+    "${EXTRA_MESON_ARGS[@]}"
 
 ninja -C "$BUILD" -j"$(nproc)"
 DESTDIR="$DEST" ninja -C "$BUILD" install
 
 LIBDIR="$DEST/opt/mesa-a610/lib/aarch64-linux-gnu"
-for req in libEGL_mesa.so.0 libGLX_mesa.so.0 libgallium-25.0.7.so libgbm.so.1 libvulkan_freedreno.so gbm/dri_gbm.so; do
+for req in libEGL_mesa.so.0 libGLX_mesa.so.0 "libgallium-$VER.so" libgbm.so.1 libvulkan_freedreno.so gbm/dri_gbm.so; do
     if [ ! -e "$LIBDIR/$req" ]; then
         echo "missing expected Mesa library: $LIBDIR/$req" >&2
         exit 1
     fi
 done
-if find "$LIBDIR" -maxdepth 1 \( -name 'libxml2*' -o -name 'libarchive*' \) | grep -q .; then
+if find "$LIBDIR" -maxdepth 2 \( -name 'libxml2*' -o -name 'libarchive*' \) | grep -q .; then
     echo "unexpected bundled subproject library in $LIBDIR" >&2
-    find "$LIBDIR" -maxdepth 1 \( -name 'libxml2*' -o -name 'libarchive*' \) >&2
+    find "$LIBDIR" -maxdepth 2 \( -name 'libxml2*' -o -name 'libarchive*' \) >&2
     exit 1
 fi
 
-mkdir -p "$WORK"
-tar -C "$DEST/opt" -czf "$WORK/mesa-a610.tar.gz" mesa-a610
-echo "Built $WORK/mesa-a610.tar.gz"
+echo "=== Verifying ARM64 ELF & Debian 13 (trixie) ABI compatibility ==="
+MAX_GLIBC="2.41"
+MAX_GLIBCXX="3.4.33"
+MAX_CXXABI="1.3.15"
+
+ver_gt() {
+    # Returns 0 (true) if $1 > $2 using sort -V
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
+}
+
+while IFS= read -r -d '' so; do
+    file_out="$(file -L "$so")"
+    if ! printf '%s\n' "$file_out" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64'; then
+        echo "FAIL: non-aarch64 ELF: $file_out" >&2
+        exit 1
+    fi
+
+    # Verify every NEEDED library exists in either $LIBDIR or $SYSROOT
+    while IFS= read -r needed; do
+        [ -z "$needed" ] && continue
+        if [ ! -e "$LIBDIR/$needed" ] && \
+           [ ! -e "$SYSROOT/lib/aarch64-linux-gnu/$needed" ] && \
+           [ ! -e "$SYSROOT/usr/lib/aarch64-linux-gnu/$needed" ]; then
+            echo "FAIL: $so requires $needed which is missing from sysroot and /opt/mesa-a610" >&2
+            exit 1
+        fi
+    done < <(readelf -d "$so" | awk -F'[][]' '/\(NEEDED\)/{print $2}')
+
+    # Verify GLIBC <= 2.41, GLIBCXX <= 3.4.33, CXXABI <= 1.3.15
+    for v in $(readelf -V "$so" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu); do
+        num="${v#GLIBC_}"
+        if ver_gt "$num" "$MAX_GLIBC"; then
+            echo "FAIL: $so requires $v (> GLIBC_$MAX_GLIBC)" >&2
+            exit 1
+        fi
+    done
+    for v in $(readelf -V "$so" | grep -oE 'GLIBCXX_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu); do
+        num="${v#GLIBCXX_}"
+        if ver_gt "$num" "$MAX_GLIBCXX"; then
+            echo "FAIL: $so requires $v (> GLIBCXX_$MAX_GLIBCXX)" >&2
+            exit 1
+        fi
+    done
+    for v in $(readelf -V "$so" | grep -oE 'CXXABI_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu); do
+        num="${v#CXXABI_}"
+        if ver_gt "$num" "$MAX_CXXABI"; then
+            echo "FAIL: $so requires $v (> CXXABI_$MAX_CXXABI)" >&2
+            exit 1
+        fi
+    done
+done < <(find "$LIBDIR" -type f -name '*.so*' -print0)
+
+ICD_JSON="$(find "$DEST/opt/mesa-a610/share/vulkan/icd.d" -maxdepth 1 -name 'freedreno_icd.*.json' | head -n 1 || true)"
+if [ -n "$ICD_JSON" ] && [ -f "$ICD_JSON" ]; then
+    echo "Generated Vulkan ICD JSON ($ICD_JSON):"
+    cat "$ICD_JSON"
+fi
+
+OUT_TAR="$WORK/mesa-a610-$VER.tar.gz"
+tar -C "$DEST/opt" -czf "$OUT_TAR" mesa-a610
+ln -sfn "mesa-a610-$VER.tar.gz" "$WORK/mesa-a610.tar.gz"
+echo "Built $OUT_TAR ($(du -h "$OUT_TAR" | awk '{print $1}'))"
+echo "Updated symlink $WORK/mesa-a610.tar.gz -> mesa-a610-$VER.tar.gz"

@@ -206,28 +206,32 @@ for k, v in expected_env.items():
 if "FEX_TSOENABLED" in parsed_env:
     sys.exit("ERROR: FEX_TSOENABLED must not be forced globally in 60-duo-gpu.conf")
 
-# 3. drirc strict XML + Mesa 25.0 option allowlist validation
+# 3. drirc strict XML + Mesa 26.3 option allowlist validation
 allowed_msm = {
     "mesa_glthread_app_profile",
     "mesa_glthread_driver",
     "disable_conservative_lrz",
+    "disable_explicit_sync_heuristic",
     "disable_throttling",
     "dual_color_blend_by_location",
+    "heap_memory_percent",
 }
 allowed_turnip = {
-    "vk_x11_override_min_image_count",
-    "vk_khr_present_wait",
-    "vk_x11_strict_image_count",
-    "vk_x11_ensure_min_image_count",
-    "vk_xwayland_wait_ready",
-    "vk_wsi_force_bgra8_unorm_first",
-    "vk_wsi_force_swapchain_to_current_extent",
-    "vk_x11_ignore_suboptimal",
-    "vk_dont_care_as_load",
     "disable_conservative_lrz",
-    "tu_dont_reserve_descriptor_set",
+    "force_vk_devicename",
+    "force_vk_vendor",
+    "heap_memory_percent",
+    "tu_allow_concurrent_binning",
     "tu_allow_oob_indirect_ubo_loads",
-    "tu_disable_d24s8_border_color_workaround",
+    "tu_autotune_algorithm",
+    "tu_dont_care_as_load",
+    "tu_dont_reserve_descriptor_set",
+    "tu_emulate_alpha_to_coverage",
+    "tu_enable_d24s8_border_color_workaround",
+    "tu_enable_fast_border_color_for_undefined_formats",
+    "tu_enable_softfloat32",
+    "tu_ignore_frag_depth_direction",
+    "tu_use_tex_coord_round_nearest_even_mode",
 }
 tree = ET.parse(drirc_p)
 root = tree.getroot()
@@ -253,7 +257,7 @@ for dev in root:
             if not oname or oval is None:
                 sys.exit(f"ERROR: <option> missing name/value in {drirc_p}")
             if oname not in allow:
-                sys.exit(f"ERROR: Option {oname!r} not in Mesa 25.0 verified set for driver={drv!r}")
+                sys.exit(f"ERROR: Option {oname!r} not in Mesa 26.3 verified set for driver={drv!r}")
 
 # 4. FEX Config.json validation
 fex_data = json.loads(fex_p.read_text(encoding="utf-8"))
@@ -284,7 +288,7 @@ for qp in (qml_sel_p, qml_main_p):
     if qt.count("{") != qt.count("}") or qt.count("[") != qt.count("]"):
         sys.exit(f"ERROR: Unbalanced brackets/braces in {qp}")
 
-print("Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 25.0 XML OK, FEX Config.json OK, udev 10ms OK, QML OK, mirrors match")
+print("Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, QML OK, mirrors match")
 PY
 }
 
