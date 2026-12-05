@@ -23,6 +23,8 @@ A73_PIN="1"
 CACHE_ENABLED="1"
 TU_DEBUG_OPT="${TU_DEBUG:-noconform}"
 TU_DEBUG_EXPLICIT="0"
+FEX_TSO_EXPLICIT="0"
+LEDGER_FEX_TSO=""
 WAYLAND_MODE="0"
 WAYLAND_SET="0"
 RENDER_SCALE=""
@@ -52,9 +54,9 @@ Options:
   --game-id <id>            Stable game identifier for per-game shader cache isolation
   --workdir <dir>           Working directory (default: dirname of --exe)
   --prefix <dir>            Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<game_id|appid>)
-  --runtime <mode>          auto | native-godot3 | native-godot4 | native-jvm | native-nwjs | native-love2d | native-fna-mono | native-renpy | native-electron | native-hashlink | native-easyrpg | native-scummvm | native-ags | 3dmark-ipc | wine (default: auto)
+  --runtime <mode>          auto | native-godot3 | native-godot4 | native-jvm | native-nwjs | native-love2d | native-fna-mono | native-renpy | native-electron | native-hashlink | native-easyrpg | native-scummvm | native-ags | native-openmw | native-devilutionx | native-gzdoom | 3dmark-ipc | wine (default: auto)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
-  --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
+  --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | wined3d-vk | native (default: dxvk)
   --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
   --window-mode <mode>      borderless | windowed (default: borderless on top DSI-1 1200x675)
   --borderless              Shorthand alias for --window-mode borderless
@@ -136,7 +138,7 @@ case "$CPU_MODE" in
     *) echo "ERROR: Invalid --cpu '$CPU_MODE'" >&2; exit 2 ;;
 esac
 case "$GPU_MODE" in
-    dxvk-sarek|dxvk|wined3d-gl|native) ;;
+    dxvk-sarek|dxvk|wined3d-gl|wined3d-vk|native) ;;
     *) echo "ERROR: Invalid --gpu '$GPU_MODE'" >&2; exit 2 ;;
 esac
 case "$RES_MODE" in
@@ -156,7 +158,7 @@ case "$WINDOW_MODE" in
     *) echo "ERROR: Invalid --window-mode '$WINDOW_MODE'" >&2; exit 2 ;;
 esac
 case "$RUNTIME_MODE" in
-    auto|native-godot3|native-godot4|native-jvm|native-nwjs|native-love2d|native-fna-mono|native-renpy|native-electron|native-hashlink|native-easyrpg|native-scummvm|native-ags|3dmark-ipc|wine) ;;
+    auto|native-godot3|native-godot4|native-jvm|native-nwjs|native-love2d|native-fna-mono|native-renpy|native-electron|native-hashlink|native-easyrpg|native-scummvm|native-ags|native-openmw|native-devilutionx|native-gzdoom|3dmark-ipc|wine) ;;
     *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
 
@@ -172,6 +174,11 @@ SCUMMVM_VIDEODRIVER_OPT="${DUOSTEAM_SCUMMVM_VIDEODRIVER:-wayland}"
 SCUMMVM_GFX_MODE_OPT="${DUOSTEAM_SCUMMVM_GFX_MODE:-opengl}"
 AGS_VIDEODRIVER_OPT="${DUOSTEAM_AGS_VIDEODRIVER:-wayland}"
 AGS_GFX_DRIVER_OPT="${DUOSTEAM_AGS_GFX_DRIVER:-ogl}"
+OPENMW_VIDEODRIVER_OPT="${DUOSTEAM_OPENMW_VIDEODRIVER:-wayland}"
+DEVILUTIONX_VIDEODRIVER_OPT="${DUOSTEAM_DEVILUTIONX_VIDEODRIVER:-wayland}"
+GZDOOM_VIDEODRIVER_OPT="${DUOSTEAM_GZDOOM_VIDEODRIVER:-wayland}"
+# Empirical Adreno 610 A/B winner (Freedoom E1M1): gles2 = 263.64 FPS (3.83 ms p50) vs opengl 42.35 FPS vs vulkan 31.67 FPS!
+GZDOOM_BACKEND_OPT="${DUOSTEAM_GZDOOM_BACKEND:-gles2}"
 
 # Honor DUOSTEAM_WAYLAND / DUOSTEAM_RENDER_SCALE env overrides (and check custom env before ledger defaults)
 if [ "$WAYLAND_SET" = "0" ] && [ -n "${DUOSTEAM_WAYLAND:-}" ]; then
@@ -206,6 +213,9 @@ prescan_custom_override() {
             ;;
         TU_DEBUG)
             TU_DEBUG_EXPLICIT="1"
+            ;;
+        FEX_TSOENABLED)
+            FEX_TSO_EXPLICIT="1"
             ;;
         DUOSTEAM_GODOT4_DRIVER)
             GODOT4_DRIVER_OPT="$v"
@@ -243,6 +253,18 @@ prescan_custom_override() {
         DUOSTEAM_AGS_GFX_DRIVER)
             AGS_GFX_DRIVER_OPT="$v"
             ;;
+        DUOSTEAM_OPENMW_VIDEODRIVER)
+            OPENMW_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_DEVILUTIONX_VIDEODRIVER)
+            DEVILUTIONX_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_GZDOOM_VIDEODRIVER)
+            GZDOOM_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_GZDOOM_BACKEND)
+            GZDOOM_BACKEND_OPT="$v"
+            ;;
     esac
 }
 if [ -n "${DUOSTEAM_CUSTOM_ENV:-}" ]; then
@@ -277,6 +299,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     TU_DEBUG_OPT="${lline#TD=}"
                 fi
                 ;;
+            TSO=*)
+                if [ "$FEX_TSO_EXPLICIT" = "0" ] && [ -n "${lline#TSO=}" ]; then
+                    LEDGER_FEX_TSO="${lline#TSO=}"
+                fi
+                ;;
             ARG=*)
                 LEDGER_EXTRA_ARGS+=("${lline#ARG=}")
                 ;;
@@ -299,6 +326,8 @@ try:
                 td = g["tuDebug"].strip()
                 if td:
                     print("TD=" + td)
+            if "fexTso" in g and isinstance(g["fexTso"], bool):
+                print("TSO=" + ("1" if g["fexTso"] else "0"))
             if "extraArgs" in g and isinstance(g["extraArgs"], list):
                 for item in g["extraArgs"]:
                     s = str(item).strip()
@@ -1588,6 +1617,237 @@ PY
     fi
 fi
 
+# Generalizable Native ARM64 OpenMW (TES3: Morrowind) Auto-Detection
+# Bypasses Wine + FEX completely when Morrowind.exe + Data Files/Morrowind.esm exist
+# and /opt/duosteam/arm64-openmw/openmw is installed (auto-includes Tribunal/Bloodmoon ESMs).
+ARM64_OPENMW_DIR="${DUOSTEAM_ARM64_OPENMW_DIR:-/opt/duosteam/arm64-openmw}"
+ARM64_OPENMW_BIN=""
+if [ -x "${ARM64_OPENMW_DIR}/openmw" ]; then
+    ARM64_OPENMW_BIN="${ARM64_OPENMW_DIR}/openmw"
+elif command -v openmw >/dev/null 2>&1; then
+    ARM64_OPENMW_BIN="$(command -v openmw)"
+fi
+OPENMW_GAME_DIR=""
+OPENMW_DATA_FILES_DIR=""
+OPENMW_CONFIG_DIR=""
+OPENMW_USER_DATA_DIR=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-openmw" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -n "$ARM64_OPENMW_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    OPENMW_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import json, os, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+def find_entry_ci(d, name, want_dir=False):
+    if not d or not os.path.isdir(d):
+        return ""
+    low = name.lower()
+    try:
+        for e in os.listdir(d):
+            if e.lower() == low:
+                p = os.path.join(d, e)
+                if (os.path.isdir(p) if want_dir else os.path.isfile(p)):
+                    return p
+    except Exception:
+        pass
+    return ""
+
+for d in cands:
+    has_exe = (os.path.basename(exe).lower() == "morrowind.exe") or bool(find_entry_ci(d, "Morrowind.exe", False))
+    data_files = find_entry_ci(d, "Data Files", True)
+    has_esm = bool(data_files and find_entry_ci(data_files, "Morrowind.esm", False))
+    if (has_exe and has_esm) or (rmode == "native-openmw" and (has_esm or bool(data_files))):
+        print(json.dumps({"gameDir": d, "dataFiles": data_files or os.path.join(d, "Data Files")}))
+        break
+PY
+)"
+    if [ -n "$OPENMW_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-openmw"
+        BIN_KIND="native-arm64-openmw"
+        OPENMW_GAME_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameDir"])' "$OPENMW_DETECT_OUT")"
+        OPENMW_DATA_FILES_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["dataFiles"])' "$OPENMW_DETECT_OUT")"
+        OPENMW_CONFIG_DIR="${HOME_DIR}/.config/duosteam/openmw/${GAME_KEY}"
+        OPENMW_USER_DATA_DIR="${HOME_DIR}/.local/share/duosteam/openmw/${GAME_KEY}"
+    fi
+fi
+
+# Generalizable Native ARM64 DevilutionX (Diablo 1 / Hellfire) Auto-Detection
+# Bypasses Wine + FEX completely when Diablo.exe (or hellfire.exe) + DIABDAT.MPQ exist
+# and /opt/duosteam/arm64-devilutionx/devilutionx is installed.
+ARM64_DEVILUTIONX_DIR="${DUOSTEAM_ARM64_DEVILUTIONX_DIR:-/opt/duosteam/arm64-devilutionx}"
+ARM64_DEVILUTIONX_BIN=""
+if [ -x "${ARM64_DEVILUTIONX_DIR}/devilutionx" ]; then
+    ARM64_DEVILUTIONX_BIN="${ARM64_DEVILUTIONX_DIR}/devilutionx"
+elif command -v devilutionx >/dev/null 2>&1; then
+    ARM64_DEVILUTIONX_BIN="$(command -v devilutionx)"
+fi
+DEVILUTIONX_GAME_DIR=""
+DEVILUTIONX_SAVE_DIR=""
+DEVILUTIONX_CONFIG_DIR=""
+DEVILUTIONX_HELLFIRE="0"
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-devilutionx" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -n "$ARM64_DEVILUTIONX_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    DEVILUTIONX_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import json, os, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+exe_low = os.path.basename(exe).lower() if exe else ""
+for d in cands:
+    has_exe = exe_low in ("diablo.exe", "hellfire.exe") or has_file_ci(d, "Diablo.exe") or has_file_ci(d, "hellfire.exe")
+    has_mpq = has_file_ci(d, "DIABDAT.MPQ")
+    if (has_exe and has_mpq) or (rmode == "native-devilutionx" and has_mpq):
+        is_hf = (exe_low == "hellfire.exe") or (has_file_ci(d, "hellfire.mpq") and not has_file_ci(d, "Diablo.exe"))
+        print(json.dumps({"gameDir": d, "hellfire": is_hf}))
+        break
+PY
+)"
+    if [ -n "$DEVILUTIONX_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-devilutionx"
+        BIN_KIND="native-arm64-devilutionx"
+        DEVILUTIONX_GAME_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameDir"])' "$DEVILUTIONX_DETECT_OUT")"
+        DEVILUTIONX_HELLFIRE="$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("hellfire") else "0")' "$DEVILUTIONX_DETECT_OUT")"
+        DEVILUTIONX_SAVE_DIR="${HOME_DIR}/.local/share/duosteam/devilutionx/${GAME_KEY}"
+        DEVILUTIONX_CONFIG_DIR="${HOME_DIR}/.config/duosteam/devilutionx/${GAME_KEY}"
+    fi
+fi
+
+# Generalizable Native ARM64 GZDoom (DOOM / DOOM II / Final DOOM / Heretic / Hexen / Strife / Freedoom / *.ipk3) Auto-Detection
+# Conservative zero-false-positive detection: detects classic IWADs (with valid "IWAD" magic) or gzdoom.exe + *.ipk3,
+# strictly excluding modern idTech6/7/8 titles (DOOM 2016 / DOOM Eternal).
+ARM64_GZDOOM_DIR="${DUOSTEAM_ARM64_GZDOOM_DIR:-/opt/duosteam/arm64-gzdoom}"
+ARM64_GZDOOM_BIN=""
+if [ -x "${ARM64_GZDOOM_DIR}/gzdoom" ]; then
+    ARM64_GZDOOM_BIN="${ARM64_GZDOOM_DIR}/gzdoom"
+elif command -v gzdoom >/dev/null 2>&1; then
+    ARM64_GZDOOM_BIN="$(command -v gzdoom)"
+fi
+GZDOOM_GAME_DIR=""
+GZDOOM_IWAD=""
+GZDOOM_CONFIG_DIR=""
+GZDOOM_SAVE_DIR=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-gzdoom" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -n "$ARM64_GZDOOM_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    GZDOOM_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import json, os, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+EXCLUDED_EXES = {"doomx64.exe", "doomx64vk.exe", "doometernalx64vk.exe", "doomthedarkages.exe"}
+KNOWN_IWADS = (
+    "doom2.wad", "doom.wad", "doomu.wad", "tnt.wad", "plutonia.wad",
+    "heretic.wad", "hexen.wad", "strife1.wad", "freedoom2.wad", "freedoom1.wad",
+)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+def is_valid_iwad(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"IWAD"
+    except Exception:
+        return False
+
+def find_iwad_in_dir(d):
+    if not d or not os.path.isdir(d):
+        return ""
+    try:
+        by_low = {e.lower(): os.path.join(d, e) for e in os.listdir(d) if os.path.isfile(os.path.join(d, e))}
+    except Exception:
+        return ""
+    for w in KNOWN_IWADS:
+        p = by_low.get(w)
+        if p and is_valid_iwad(p):
+            return p
+    return ""
+
+exe_low = os.path.basename(exe).lower() if exe else ""
+if rmode != "native-gzdoom" and exe_low in EXCLUDED_EXES:
+    sys.exit(0)
+
+for d in cands:
+    if rmode != "native-gzdoom" and any(has_file_ci(d, ex) for ex in EXCLUDED_EXES):
+        continue
+    # 1. gzdoom.exe + *.ipk3
+    has_gz_exe = (exe_low == "gzdoom.exe") or has_file_ci(d, "gzdoom.exe")
+    if has_gz_exe or rmode == "native-gzdoom":
+        try:
+            ipk3s = sorted(os.path.join(d, e) for e in os.listdir(d)
+                           if e.lower().endswith(".ipk3") and os.path.isfile(os.path.join(d, e)))
+        except Exception:
+            ipk3s = []
+        if ipk3s:
+            print(json.dumps({"gameDir": d, "iwad": ipk3s[0]}))
+            sys.exit(0)
+    # 2. Classic IWAD in root, base/, or rerelease/
+    search_dirs = [d]
+    try:
+        for e in sorted(os.listdir(d)):
+            sub = os.path.join(d, e)
+            if e.lower() in ("base", "rerelease") and os.path.isdir(sub):
+                search_dirs.append(sub)
+    except Exception:
+        pass
+    for sd in search_dirs:
+        iwad = find_iwad_in_dir(sd)
+        if iwad:
+            print(json.dumps({"gameDir": d, "iwad": iwad}))
+            sys.exit(0)
+PY
+)"
+    if [ -n "$GZDOOM_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-gzdoom"
+        BIN_KIND="native-arm64-gzdoom"
+        GZDOOM_GAME_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameDir"])' "$GZDOOM_DETECT_OUT")"
+        GZDOOM_IWAD="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["iwad"])' "$GZDOOM_DETECT_OUT")"
+        GZDOOM_CONFIG_DIR="${HOME_DIR}/.config/duosteam/gzdoom/${GAME_KEY}"
+        GZDOOM_SAVE_DIR="${HOME_DIR}/.local/share/duosteam/gzdoom/${GAME_KEY}"
+    fi
+fi
+
 # Generalizable Zero-CEF 3DMark Choros IPC Auto-Detection
 # Drives authentic 3DMark DX11 workloads (Ice Storm, Cloud Gate, Sky Diver, Fire Strike) directly
 # via Choros stdin/stdout IPC (<400 MiB RAM) when launching 3DMark.exe with installed DLCs.
@@ -1881,6 +2141,68 @@ elif [ "$RUNTIME_KIND" = "native-arm64-ags" ]; then
     else
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
+elif [ "$RUNTIME_KIND" = "native-arm64-openmw" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${OPENMW_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${OPENMW_VIDEODRIVER_OPT:-wayland}"
+    if [ -d "${ARM64_OPENMW_DIR}/lib" ]; then
+        RENV["LD_LIBRARY_PATH"]="${ARM64_OPENMW_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+        RENV["OSG_LIBRARY_PATH"]="${ARM64_OPENMW_DIR}/lib"
+    fi
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-devilutionx" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${DEVILUTIONX_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${DEVILUTIONX_VIDEODRIVER_OPT:-wayland}"
+    if [ -d "${ARM64_DEVILUTIONX_DIR}/lib" ]; then
+        RENV["LD_LIBRARY_PATH"]="${ARM64_DEVILUTIONX_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+    if [ -d "${ARM64_DEVILUTIONX_DIR}/share" ]; then
+        RENV["XDG_DATA_DIRS"]="${ARM64_DEVILUTIONX_DIR}/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    fi
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-gzdoom" ]; then
+    GZDOOM_BE="${GZDOOM_BACKEND_OPT:-gles2}"
+    if [ "$GZDOOM_BE" = "vulkan" ] || [ "$GZDOOM_BE" = "1" ]; then
+        RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
+        RENV["MESA_VK_DEVICE_SELECT"]="5143:6010000"
+        RENV["TU_DEBUG"]="${TU_DEBUG_OPT:-noconform}"
+    else
+        RENV["MESA_GLTHREAD"]="false"
+        RENV["mesa_glthread"]="false"
+        RENV["vblank_mode"]="0"
+    fi
+    RENV["SDL_VIDEODRIVER"]="${GZDOOM_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${GZDOOM_VIDEODRIVER_OPT:-wayland}"
+    if [ -d "${ARM64_GZDOOM_DIR}/lib" ]; then
+        RENV["LD_LIBRARY_PATH"]="${ARM64_GZDOOM_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
 else
     RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
     RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
@@ -1918,10 +2240,12 @@ else
     RENV["FEX_MEMCPYSETTSOENABLED"]="${FEX_MEMCPYSETTSOENABLED:-0}"
     RENV["FEX_MULTIBLOCK"]="${FEX_MULTIBLOCK:-1}"
 
-    # Safe scalar FEX TSO relaxation (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
-    # Unity IL2CPP pairs FEX_TSOENABLED=0 with -force-gfx-direct; 3dmark-ipc runs reliably
-    # with FEX_TSOENABLED=0 + VECTORTSO=0 + MEMCPYSETTSO=0 under /dev/ntsync + unbuffered Choros IPC!)
-    if [ "$IS_WINE_JVM" = "0" ]; then
+    # Safe scalar FEX TSO policy (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
+    # Per-game hardware_compat_ledger.json "fexTso" beats heuristics when present:
+    # e.g. 3DMark (223850) fexTso=false (+30.0% Overall / +71.1% Physics), FFVI (1173820) fexTso=true (59.47 FPS zero-hitch).)
+    if [ -n "$LEDGER_FEX_TSO" ] && [ "$IS_WINE_JVM" = "0" ]; then
+        RENV["FEX_TSOENABLED"]="$LEDGER_FEX_TSO"
+    elif [ "$IS_WINE_JVM" = "0" ]; then
         if [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; then
             RENV["FEX_TSOENABLED"]="0"
         fi
@@ -1986,6 +2310,10 @@ else
             RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
             RENV["WINE_D3D_CONFIG"]="renderer=gl;csmt=on"
             ;;
+        wined3d-vk)
+            RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
+            RENV["WINE_D3D_CONFIG"]="renderer=vulkan;csmt=on"
+            ;;
         native)
             RENV["WINEDLLOVERRIDES"]="mscoree,mshtml,winemenubuilder.exe="
             ;;
@@ -2002,6 +2330,8 @@ if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-renpy" ] && [ "$RUNTIME_KIND" != "native-arm64-electron" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-hashlink" ] && [ "$RUNTIME_KIND" != "native-arm64-easyrpg" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-scummvm" ] && [ "$RUNTIME_KIND" != "native-arm64-ags" ] && \
+   [ "$RUNTIME_KIND" != "native-arm64-openmw" ] && [ "$RUNTIME_KIND" != "native-arm64-devilutionx" ] && \
+   [ "$RUNTIME_KIND" != "native-arm64-gzdoom" ] && \
    [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
     RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
 fi
@@ -2217,6 +2547,44 @@ elif [ "$RUNTIME_KIND" = "native-arm64-ags" ]; then
         CMD+=(--fullscreen)
     fi
     CMD+=("$AGS_GAME_TARGET" "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-openmw" ]; then
+    CMD+=("$ARM64_OPENMW_BIN"
+          --replace=config
+          --config "$OPENMW_CONFIG_DIR"
+          --user-data "$OPENMW_USER_DATA_DIR")
+    if [ -d "${ARM64_OPENMW_DIR}/resources" ]; then
+        CMD+=(--resources "${ARM64_OPENMW_DIR}/resources")
+    fi
+    CMD+=("${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-devilutionx" ]; then
+    CMD+=("$ARM64_DEVILUTIONX_BIN"
+          --data-dir "$DEVILUTIONX_GAME_DIR"
+          --save-dir "$DEVILUTIONX_SAVE_DIR"
+          --config-dir "$DEVILUTIONX_CONFIG_DIR")
+    if [ "$DEVILUTIONX_HELLFIRE" = "1" ]; then
+        CMD+=(--hellfire)
+    fi
+    CMD+=("${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-gzdoom" ]; then
+    GZDOOM_BE="${RENV[DUOSTEAM_GZDOOM_BACKEND]:-${GZDOOM_BACKEND_OPT:-gles2}}"
+    case "$GZDOOM_BE" in
+        vulkan|1)     GZDOOM_BE_NUM="1" ;;
+        gles|gles2|3) GZDOOM_BE_NUM="3" ;;
+        opengl|gl|0)  GZDOOM_BE_NUM="0" ;;
+        softpoly|2)   GZDOOM_BE_NUM="2" ;;
+        *)            GZDOOM_BE_NUM="3" ;;
+    esac
+    CMD+=("$ARM64_GZDOOM_BIN"
+          -config "${GZDOOM_CONFIG_DIR}/gzdoom.ini"
+          -savedir "$GZDOOM_SAVE_DIR"
+          -iwad "$GZDOOM_IWAD"
+          +vid_preferbackend "$GZDOOM_BE_NUM")
+    if [ "$WINDOW_MODE" = "windowed" ]; then
+        CMD+=(+fullscreen 0)
+    else
+        CMD+=(+fullscreen 1)
+    fi
+    CMD+=("${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
     THREEDMARK_SUITE="${RENV[DUOSTEAM_3DMARK_SUITE]:-${DUOSTEAM_3DMARK_SUITE:-ice-storm}}"
     CMD+=("$THREEDMARK_RUNNER"
@@ -2506,10 +2874,10 @@ provision_prefix() {
             dxvk)
                 cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/arm64ec/{d3d8,d3d9,d3d10core,d3d11,dxgi}.dll "$sys32/" 2>/dev/null || true
                 cp --remove-destination -f /opt/duosteam/vkd3d-proton/arm64ec/{d3d12,d3d12core}.dll "$sys32/" 2>/dev/null || true
-                cp --remove-destination -f /opt/duosteam/dxvk-sarek/x32/{ddraw,d3d8,d3d9}.dll "$sys64/" 2>/dev/null || true
-                cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/x32/{d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
+                cp --remove-destination -f /opt/duosteam/dxvk-sarek/x32/{ddraw,d3d8}.dll "$sys64/" 2>/dev/null || true
+                cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/x32/{d3d9,d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
                 ;;
-            wined3d-gl|native)
+            wined3d-gl|wined3d-vk|native)
                 for f in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll d3d12.dll d3d12core.dll dxgi.dll; do
                     if [ -f "$bak32/$f" ]; then
                         cp --remove-destination -f "$bak32/$f" "$sys32/$f" 2>/dev/null || true
@@ -2772,6 +3140,62 @@ if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
     fi
 elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
     mkdir -p "$ELECTRON_USER_DATA_DIR"
+elif [ "$RUNTIME_KIND" = "native-arm64-openmw" ]; then
+    mkdir -p "$OPENMW_CONFIG_DIR" "$OPENMW_USER_DATA_DIR"
+    if [ -f "${ARM64_OPENMW_DIR}/defaults.bin" ]; then
+        ln -sf "${ARM64_OPENMW_DIR}/defaults.bin" "${OPENMW_CONFIG_DIR}/defaults.bin"
+    fi
+    if [ -f "${ARM64_OPENMW_DIR}/gamecontrollerdb.txt" ]; then
+        ln -sf "${ARM64_OPENMW_DIR}/gamecontrollerdb.txt" "${OPENMW_CONFIG_DIR}/gamecontrollerdb.txt"
+    fi
+    python3 - "$OPENMW_CONFIG_DIR/openmw.cfg" "$OPENMW_CONFIG_DIR/settings.cfg" "$OPENMW_DATA_FILES_DIR" "${ARM64_OPENMW_DIR}/resources" "$WINDOW_MODE" "${RES_WH:-1200x675}" <<'PY'
+import os, sys
+
+cfg_path, settings_path, data_files, res_dir, wmode, res_wh = sys.argv[1:7]
+
+def find_ci(d, name):
+    if not os.path.isdir(d):
+        return ""
+    low = name.lower()
+    for e in os.listdir(d):
+        if e.lower() == low and os.path.isfile(os.path.join(d, e)):
+            return e
+    return ""
+
+lines = [
+    "# Auto-generated by duosteam-run (Native ARM64 OpenMW)",
+    "encoding=win1252",
+]
+if os.path.isdir(res_dir):
+    lines.append(f'resources="{res_dir}"')
+lines.append(f'data="{data_files}"')
+for bsa in ("Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa"):
+    found = find_ci(data_files, bsa)
+    if found:
+        lines.append(f"fallback-archive={found}")
+for esm in ("Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"):
+    found = find_ci(data_files, esm)
+    if found:
+        lines.append(f"content={found}")
+with open(cfg_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+
+if not os.path.exists(settings_path):
+    w, h = (res_wh.split("x", 1) if "x" in res_wh else ("1200", "675"))
+    fs = "false" if wmode == "windowed" else "true"
+    with open(settings_path, "w", encoding="utf-8") as f:
+        f.write(
+            "[Video]\n"
+            f"resolution x = {w}\n"
+            f"resolution y = {h}\n"
+            f"fullscreen = {fs}\n"
+            "vsync mode = 0\n"
+        )
+PY
+elif [ "$RUNTIME_KIND" = "native-arm64-devilutionx" ]; then
+    mkdir -p "$DEVILUTIONX_SAVE_DIR" "$DEVILUTIONX_CONFIG_DIR"
+elif [ "$RUNTIME_KIND" = "native-arm64-gzdoom" ]; then
+    mkdir -p "$GZDOOM_CONFIG_DIR" "$GZDOOM_SAVE_DIR"
 fi
 
 # Sync libGDX/Slay the Spire info.displayconfig to match DUOSTEAM_INTERNAL_RES / borderless DSI-1
@@ -2843,6 +3267,8 @@ fi
 # Launch child process in its own session / process group (setsid) from WORKDIR!
 if [ "$RUNTIME_KIND" = "native-arm64-renpy" ] && [ -d "$ARM64_RENPY_DIR" ]; then
     cd "$ARM64_RENPY_DIR"
+elif [ "$RUNTIME_KIND" = "native-arm64-openmw" ] && [ -d "$ARM64_OPENMW_DIR" ]; then
+    cd "$ARM64_OPENMW_DIR"
 elif [ -d "$WORKDIR" ]; then
     cd "$WORKDIR"
 fi

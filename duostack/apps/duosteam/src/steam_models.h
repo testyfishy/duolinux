@@ -104,6 +104,9 @@ enum class GameEngineKind {
     EasyRpgNative = 16,
     ScummVmNative = 17,
     AgsNative = 18,
+    OpenMwNative = 19,
+    DevilutionXNative = 20,
+    GzDoomNative = 21,
 };
 
 inline QString peArchKey(PeArch a) {
@@ -170,6 +173,9 @@ inline QString gameEngineKey(GameEngineKind e) {
     case GameEngineKind::EasyRpgNative: return QStringLiteral("easyrpg-native");
     case GameEngineKind::ScummVmNative: return QStringLiteral("scummvm-native");
     case GameEngineKind::AgsNative: return QStringLiteral("ags-native");
+    case GameEngineKind::OpenMwNative: return QStringLiteral("openmw-native");
+    case GameEngineKind::DevilutionXNative: return QStringLiteral("devilutionx-native");
+    case GameEngineKind::GzDoomNative: return QStringLiteral("gzdoom-native");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("unknown");
@@ -195,6 +201,9 @@ inline QString gameEngineLabel(GameEngineKind e) {
     case GameEngineKind::EasyRpgNative: return QStringLiteral("EasyRPG / RM2K (Native ARM64)");
     case GameEngineKind::ScummVmNative: return QStringLiteral("ScummVM (Native ARM64)");
     case GameEngineKind::AgsNative: return QStringLiteral("AGS (Native ARM64)");
+    case GameEngineKind::OpenMwNative: return QStringLiteral("OpenMW (Native ARM64)");
+    case GameEngineKind::DevilutionXNative: return QStringLiteral("DevilutionX (Native ARM64)");
+    case GameEngineKind::GzDoomNative: return QStringLiteral("GZDoom (Native ARM64)");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("Custom");
@@ -228,6 +237,15 @@ inline GameEngineKind parseGameEngine(const QString &s) {
         return GameEngineKind::ScummVmNative;
     if (low == QLatin1String("ags-native") || low == QLatin1String("ags"))
         return GameEngineKind::AgsNative;
+    if (low == QLatin1String("openmw-native") || low == QLatin1String("openmw") ||
+        low == QLatin1String("morrowind"))
+        return GameEngineKind::OpenMwNative;
+    if (low == QLatin1String("devilutionx-native") || low == QLatin1String("devilutionx") ||
+        low == QLatin1String("diablo"))
+        return GameEngineKind::DevilutionXNative;
+    if (low == QLatin1String("gzdoom-native") || low == QLatin1String("gzdoom") ||
+        low == QLatin1String("idtech1"))
+        return GameEngineKind::GzDoomNative;
     if (low == QLatin1String("rpgmaker")) return GameEngineKind::RpgMaker;
     if (low == QLatin1String("dotnet")) return GameEngineKind::DotNetXna;
     if (low == QLatin1String("source")) return GameEngineKind::Source;
@@ -248,7 +266,10 @@ inline bool isNativeArm64Tier1Engine(GameEngineKind e) {
            e == GameEngineKind::HashLinkNative ||
            e == GameEngineKind::EasyRpgNative ||
            e == GameEngineKind::ScummVmNative ||
-           e == GameEngineKind::AgsNative;
+           e == GameEngineKind::AgsNative ||
+           e == GameEngineKind::OpenMwNative ||
+           e == GameEngineKind::DevilutionXNative ||
+           e == GameEngineKind::GzDoomNative;
 }
 
 inline QString cpuBackendKey(CpuBackend b) {

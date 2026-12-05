@@ -1685,7 +1685,162 @@ sleep 30
                 return fail(QStringLiteral("PeInspector failed unknown Windows .dll plugin safety guard for AGS"));
             }
 
-            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard; avg=%.2fms)\n",
+            // Verify OpenMW (TES3: Morrowind) positive detection (Morrowind.exe + Data Files/Morrowind.esm) -> OpenMwNative
+            const QString omwDir = tempRoot.filePath(QStringLiteral("OpenMwMorrowind"));
+            QDir().mkpath(omwDir + QStringLiteral("/Data Files"));
+            const QString omwExe = omwDir + QStringLiteral("/Morrowind.exe");
+            const QString omwLauncher = omwDir + QStringLiteral("/Morrowind Launcher.exe");
+            if (!writeSyntheticPe(omwExe, false, false) || !writeSyntheticPe(omwLauncher, false, false))
+                return fail(QStringLiteral("Failed writing synthetic OpenMW EXE fixtures"));
+            {
+                QFile esm(omwDir + QStringLiteral("/Data Files/Morrowind.esm"));
+                esm.open(QIODevice::WriteOnly);
+                esm.write("TES3\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", 16);
+                QFile trib(omwDir + QStringLiteral("/Data Files/Tribunal.esm"));
+                trib.open(QIODevice::WriteOnly);
+                trib.write("TES3\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", 16);
+            }
+            const PeBinaryProfile pOmw = PeInspector::discoverBestExecutable(omwDir);
+            if (!pOmw.valid || pOmw.filePath != omwExe ||
+                pOmw.engine != GameEngineKind::OpenMwNative ||
+                gameEngineLabel(pOmw.engine) != QLatin1String("OpenMW (Native ARM64)") ||
+                pOmw.recommendedGpu != GraphicsBackend::Native ||
+                pOmw.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed OpenMW native detection (exe=%1 engine=%2)")
+                                .arg(pOmw.filePath, gameEngineLabel(pOmw.engine)));
+            }
+            GameLaunchConfig recOmw;
+            PeInspector::applyRecommendations(recOmw, pOmw);
+            if (recOmw.fpsCap != FpsCap::FpsOff || recOmw.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for OpenMwNative"));
+            {
+                SteamGameEntry mGame;
+                mGame.installDir = omwDir;
+                mGame.exePath = omwExe;
+                if (detectRuntimeKindForGame(mGame) != CloudRuntimeKind::NativeArm64OpenMw ||
+                    cloudRuntimeKindKey(CloudRuntimeKind::NativeArm64OpenMw) != QLatin1String("native-arm64-openmw")) {
+                    return fail(QStringLiteral("detectRuntimeKindForGame failed for OpenMW"));
+                }
+            }
+
+            // Verify OpenMW guard: Morrowind.exe without Data Files/Morrowind.esm must NOT match OpenMwNative
+            const QString omwNoEsmDir = tempRoot.filePath(QStringLiteral("OpenMwNoEsm"));
+            QDir().mkpath(omwNoEsmDir + QStringLiteral("/Data Files"));
+            const QString omwNoEsmExe = omwNoEsmDir + QStringLiteral("/Morrowind.exe");
+            if (!writeSyntheticPe(omwNoEsmExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic OpenMW guard EXE fixture"));
+            const PeBinaryProfile pOmwGuard = PeInspector::discoverBestExecutable(omwNoEsmDir);
+            if (!pOmwGuard.valid || pOmwGuard.engine == GameEngineKind::OpenMwNative) {
+                return fail(QStringLiteral("PeInspector falsely classified Morrowind.exe without Morrowind.esm as OpenMwNative"));
+            }
+
+            // Verify DevilutionX (Diablo 1 / Hellfire) positive detection (Diablo.exe + DIABDAT.MPQ) -> DevilutionXNative
+            const QString devxDir = tempRoot.filePath(QStringLiteral("DevilutionXDiablo"));
+            QDir().mkpath(devxDir);
+            const QString devxExe = devxDir + QStringLiteral("/Diablo.exe");
+            if (!writeSyntheticPe(devxExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic DevilutionX EXE fixture"));
+            {
+                QFile mpq(devxDir + QStringLiteral("/DIABDAT.MPQ"));
+                mpq.open(QIODevice::WriteOnly);
+                mpq.write("MPQ\x1a\x20\x00\x00\x00", 8);
+            }
+            const PeBinaryProfile pDevx = PeInspector::discoverBestExecutable(devxDir);
+            if (!pDevx.valid || pDevx.filePath != devxExe ||
+                pDevx.engine != GameEngineKind::DevilutionXNative ||
+                gameEngineLabel(pDevx.engine) != QLatin1String("DevilutionX (Native ARM64)") ||
+                pDevx.recommendedGpu != GraphicsBackend::Native ||
+                pDevx.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed DevilutionX native detection (exe=%1 engine=%2)")
+                                .arg(pDevx.filePath, gameEngineLabel(pDevx.engine)));
+            }
+            GameLaunchConfig recDevx;
+            PeInspector::applyRecommendations(recDevx, pDevx);
+            if (recDevx.fpsCap != FpsCap::FpsOff || recDevx.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for DevilutionXNative"));
+            {
+                SteamGameEntry dGame;
+                dGame.installDir = devxDir;
+                dGame.exePath = devxExe;
+                if (detectRuntimeKindForGame(dGame) != CloudRuntimeKind::NativeArm64DevilutionX ||
+                    cloudRuntimeKindKey(CloudRuntimeKind::NativeArm64DevilutionX) != QLatin1String("native-arm64-devilutionx")) {
+                    return fail(QStringLiteral("detectRuntimeKindForGame failed for DevilutionX"));
+                }
+            }
+
+            // Verify DevilutionX guard: Diablo.exe without DIABDAT.MPQ must NOT match DevilutionXNative
+            const QString devxNoMpqDir = tempRoot.filePath(QStringLiteral("DevilutionXNoMpq"));
+            QDir().mkpath(devxNoMpqDir);
+            const QString devxNoMpqExe = devxNoMpqDir + QStringLiteral("/Diablo.exe");
+            if (!writeSyntheticPe(devxNoMpqExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic DevilutionX guard EXE fixture"));
+            const PeBinaryProfile pDevxGuard = PeInspector::discoverBestExecutable(devxNoMpqDir);
+            if (!pDevxGuard.valid || pDevxGuard.engine == GameEngineKind::DevilutionXNative) {
+                return fail(QStringLiteral("PeInspector falsely classified Diablo.exe without DIABDAT.MPQ as DevilutionXNative"));
+            }
+
+            // Verify GZDoom positive detection #1: Classic IWAD pack (DOOM2.WAD with IWAD magic) -> GzDoomNative
+            const QString gzClassicDir = tempRoot.filePath(QStringLiteral("GzDoomClassic"));
+            QDir().mkpath(gzClassicDir + QStringLiteral("/base"));
+            const QString gzClassicExe = gzClassicDir + QStringLiteral("/dosbox_doom2.exe");
+            if (!writeSyntheticPe(gzClassicExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic GZDoom classic EXE fixture"));
+            {
+                QFile wad(gzClassicDir + QStringLiteral("/base/DOOM2.WAD"));
+                wad.open(QIODevice::WriteOnly);
+                wad.write("IWAD\x00\x00\x00\x00\x0c\x00\x00\x00", 12);
+            }
+            const PeBinaryProfile pGzClassic = PeInspector::discoverBestExecutable(gzClassicDir);
+            if (!pGzClassic.valid || pGzClassic.filePath != gzClassicExe ||
+                pGzClassic.engine != GameEngineKind::GzDoomNative ||
+                gameEngineLabel(pGzClassic.engine) != QLatin1String("GZDoom (Native ARM64)") ||
+                pGzClassic.recommendedGpu != GraphicsBackend::Native ||
+                pGzClassic.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed GZDoom classic IWAD detection (exe=%1 engine=%2)")
+                                .arg(pGzClassic.filePath, gameEngineLabel(pGzClassic.engine)));
+            }
+            GameLaunchConfig recGz;
+            PeInspector::applyRecommendations(recGz, pGzClassic);
+            if (recGz.fpsCap != FpsCap::FpsOff || recGz.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for GzDoomNative"));
+            {
+                SteamGameEntry gGame;
+                gGame.installDir = gzClassicDir;
+                gGame.exePath = gzClassicExe;
+                if (detectRuntimeKindForGame(gGame) != CloudRuntimeKind::NativeArm64GzDoom ||
+                    cloudRuntimeKindKey(CloudRuntimeKind::NativeArm64GzDoom) != QLatin1String("native-arm64-gzdoom")) {
+                    return fail(QStringLiteral("detectRuntimeKindForGame failed for GZDoom"));
+                }
+            }
+
+            // Verify GZDoom positive detection #2: Standalone GZDoom Steam game (gzdoom.exe + *.ipk3) -> GzDoomNative
+            const QString gzIpk3Dir = tempRoot.filePath(QStringLiteral("GzDoomSelacoLike"));
+            QDir().mkpath(gzIpk3Dir);
+            const QString gzIpk3Exe = gzIpk3Dir + QStringLiteral("/gzdoom.exe");
+            if (!writeSyntheticPe(gzIpk3Exe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic GZDoom ipk3 EXE fixture"));
+            {
+                QFile ipk3(gzIpk3Dir + QStringLiteral("/hedon.ipk3"));
+                ipk3.open(QIODevice::WriteOnly);
+                ipk3.write("PK\x03\x04", 4);
+            }
+            const PeBinaryProfile pGzIpk3 = PeInspector::discoverBestExecutable(gzIpk3Dir);
+            if (!pGzIpk3.valid || pGzIpk3.engine != GameEngineKind::GzDoomNative) {
+                return fail(QStringLiteral("PeInspector failed GZDoom gzdoom.exe + *.ipk3 detection"));
+            }
+
+            // Verify GZDoom negative guard: Modern idTech6/7 DOOM 2016 / DOOM Eternal must NEVER match GzDoomNative!
+            const QString doomModernDir = tempRoot.filePath(QStringLiteral("DoomEternalModern"));
+            QDir().mkpath(doomModernDir);
+            const QString doomModernExe = doomModernDir + QStringLiteral("/DOOMEternalx64vk.exe");
+            if (!writeSyntheticPe(doomModernExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic DOOM Eternal guard EXE fixture"));
+            const PeBinaryProfile pDoomModern = PeInspector::discoverBestExecutable(doomModernDir);
+            if (!pDoomModern.valid || pDoomModern.engine == GameEngineKind::GzDoomNative) {
+                return fail(QStringLiteral("PeInspector falsely classified modern idTech7 DOOMEternalx64vk.exe as GzDoomNative"));
+            }
+
+            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -2205,7 +2360,82 @@ sleep 30
                     }
                 }
 
-                std::printf("PASS [9/11]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs) verified\n");
+                // Verify native-arm64-openmw dry-run + guard when ARM64 OpenMW runtime is installed
+                if (QFileInfo::exists(QStringLiteral("/opt/duosteam/arm64-openmw/openmw"))) {
+                    const QString mwDir = tempRoot.filePath(QStringLiteral("OpenMwMorrowind"));
+                    QJsonObject mwObj;
+                    const QStringList mwArgs = {
+                        QStringLiteral("--exe"), mwDir + QStringLiteral("/Morrowind.exe"),
+                        QStringLiteral("--workdir"), mwDir,
+                        QStringLiteral("--mangohud"), QStringLiteral("0"),
+                        QStringLiteral("--fps"), QStringLiteral("0"),
+                    };
+                    if (!runDryRun(mwArgs, mwObj, dryErr))
+                        return fail(dryErr);
+                    const QJsonObject mwEnv = mwObj.value(QStringLiteral("env")).toObject();
+                    if (mwObj.value(QStringLiteral("runtime")).toString() != QLatin1String("native-arm64-openmw") ||
+                        mwEnv.value(QStringLiteral("SDL_VIDEODRIVER")).toString() != QLatin1String("wayland")) {
+                        return fail(QStringLiteral("duosteam-run native-arm64-openmw dry-run mismatch: runtime=%1")
+                                        .arg(mwObj.value(QStringLiteral("runtime")).toString()));
+                    }
+                }
+
+                // Verify native-arm64-devilutionx dry-run when ARM64 DevilutionX runtime is installed
+                if (QFileInfo::exists(QStringLiteral("/opt/duosteam/arm64-devilutionx/devilutionx"))) {
+                    const QString dxDir = tempRoot.filePath(QStringLiteral("DevilutionXDiablo"));
+                    QJsonObject dxObj;
+                    const QStringList dxArgs = {
+                        QStringLiteral("--exe"), dxDir + QStringLiteral("/Diablo.exe"),
+                        QStringLiteral("--workdir"), dxDir,
+                        QStringLiteral("--mangohud"), QStringLiteral("0"),
+                        QStringLiteral("--fps"), QStringLiteral("0"),
+                    };
+                    if (!runDryRun(dxArgs, dxObj, dryErr))
+                        return fail(dryErr);
+                    const QJsonObject dxEnv = dxObj.value(QStringLiteral("env")).toObject();
+                    if (dxObj.value(QStringLiteral("runtime")).toString() != QLatin1String("native-arm64-devilutionx") ||
+                        dxEnv.value(QStringLiteral("SDL_VIDEODRIVER")).toString() != QLatin1String("wayland")) {
+                        return fail(QStringLiteral("duosteam-run native-arm64-devilutionx dry-run mismatch: runtime=%1")
+                                        .arg(dxObj.value(QStringLiteral("runtime")).toString()));
+                    }
+                }
+
+                // Verify native-arm64-gzdoom dry-run + modern DOOM Eternal negative guard when ARM64 GZDoom is installed
+                if (QFileInfo::exists(QStringLiteral("/opt/duosteam/arm64-gzdoom/gzdoom"))) {
+                    const QString gzDir = tempRoot.filePath(QStringLiteral("GzDoomClassic"));
+                    QJsonObject gzObj;
+                    const QStringList gzArgs = {
+                        QStringLiteral("--exe"), gzDir + QStringLiteral("/dosbox_doom2.exe"),
+                        QStringLiteral("--workdir"), gzDir,
+                        QStringLiteral("--mangohud"), QStringLiteral("0"),
+                        QStringLiteral("--fps"), QStringLiteral("0"),
+                    };
+                    if (!runDryRun(gzArgs, gzObj, dryErr))
+                        return fail(dryErr);
+                    const QJsonObject gzEnv = gzObj.value(QStringLiteral("env")).toObject();
+                    if (gzObj.value(QStringLiteral("runtime")).toString() != QLatin1String("native-arm64-gzdoom") ||
+                        gzEnv.value(QStringLiteral("SDL_VIDEODRIVER")).toString() != QLatin1String("wayland")) {
+                        return fail(QStringLiteral("duosteam-run native-arm64-gzdoom dry-run mismatch: runtime=%1")
+                                        .arg(gzObj.value(QStringLiteral("runtime")).toString()));
+                    }
+
+                    const QString modDir = tempRoot.filePath(QStringLiteral("DoomEternalModern"));
+                    QJsonObject modObj;
+                    const QStringList modArgs = {
+                        QStringLiteral("--exe"), modDir + QStringLiteral("/DOOMEternalx64vk.exe"),
+                        QStringLiteral("--workdir"), modDir,
+                        QStringLiteral("--mangohud"), QStringLiteral("0"),
+                        QStringLiteral("--fps"), QStringLiteral("0"),
+                    };
+                    if (!runDryRun(modArgs, modObj, dryErr))
+                        return fail(dryErr);
+                    if (modObj.value(QStringLiteral("runtime")).toString() != QLatin1String("wine-pe")) {
+                        return fail(QStringLiteral("duosteam-run modern DOOM Eternal negative guard failed: runtime=%1")
+                                        .arg(modObj.value(QStringLiteral("runtime")).toString()));
+                    }
+                }
+
+                std::printf("PASS [9/11]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs, openmw, devilutionx, gzdoom) verified\n");
             } else {
                 std::printf("PASS [9/11]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }

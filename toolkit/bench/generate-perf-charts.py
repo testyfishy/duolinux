@@ -3,7 +3,7 @@
 Generate DuoLinux shared-timeline performance progression figure.
 
 Reads verified machine-readable benchmark JSONs directly from docs/benchmarks/
-(M3..M7) and pairs them with verified historical milestones from
+(M3..M8) and pairs them with verified historical milestones from
 docs/GLOBAL_PERFORMANCE_LAB.md and docs/PERFORMANCE.md (M0..M2).
 Never fabricates intermediate data points: markers are drawn ONLY on verified
 measurements, with dashed connectors across unmeasured intermediate milestones.
@@ -150,8 +150,8 @@ def add_endpoint_pill(
     color: str,
     *,
     y_text: float | None = None,
-    x_text: float = 7.22,
-    fontsize: float = 9.2,
+    x_text: float = 8.26,
+    fontsize: float = 9.0,
     bold: bool = True,
 ) -> None:
     """Draw a crisp right-margin callout pill with a subtle leader line."""
@@ -187,18 +187,19 @@ def add_endpoint_pill(
 
 
 def main() -> None:
-    # Load verified machine-readable benchmark JSONs (M3..M7)
+    # Load verified machine-readable benchmark JSONs (M3..M8)
     j_pre = load_json("cpu_pre_baseline.json")
     j_ind = load_json("cpu_post_optimized.json")
     j_nov = load_json("cpu_post_novel.json")
     j_p2b = load_json("cpu_post_phase2b.json")
     j_all6 = load_json("cpu_post_all6.json")
+    j_deep = load_json("cpu_post_deep.json")
     j_sys = load_json("system_post_phase2b.json")
 
-    runs_m3_m7 = [j_pre, j_ind, j_nov, j_p2b, j_all6]
+    runs_m3_m8 = [j_pre, j_ind, j_nov, j_p2b, j_all6, j_deep]
 
-    # Shared X-axis milestones (0..7)
-    xs = list(range(8))
+    # Shared X-axis milestones (0..8)
+    xs = list(range(9))
     milestone_labels = [
         "M0 · Dec 02\nBaseline\nMesa 25.0.7",
         "M1 · Dec 04\nMesa 26.3.1\nGlobal Defaults",
@@ -208,6 +209,7 @@ def main() -> None:
         "M5 · Dec 05\n18 Novel CPU\nwinetopo · 2M THP",
         "M6 · Dec 05\nPhase 2B Boot\nSMC-off · bwmon",
         "M7 · Dec 05\nAll-6 Final\nThinLTO K+Mesa",
+        "M8 · Dec 05\nDeep Frontiers\nPGO+ir3 · 2M PMD",
     ]
 
     # ------------------------------------------------------------------
@@ -215,23 +217,23 @@ def main() -> None:
     #   M0: GLOBAL_PERFORMANCE_LAB.md §1 / EXP-04 (v0.1.0 / Mesa 25.0.7)
     #   M1: GLOBAL_PERFORMANCE_LAB.md EXP-09 (a62e0af / cfa29d4)
     #   M2: GLOBAL_PERFORMANCE_LAB.md EXP-15 (1bf7965)
-    #   M3..M7: cpu_{pre_baseline,post_optimized,post_novel,post_phase2b,post_all6}.json
+    #   M3..M8: cpu_{pre_baseline,post_optimized,post_novel,post_phase2b,post_all6,post_deep}.json
     # ------------------------------------------------------------------
     max_overall = [8755, 12561, 13319] + [
         r["stage6_3dmark_ice_storm"]["max"]["scores"]["overall_score"]
-        for r in runs_m3_m7
+        for r in runs_m3_m8
     ]
     max_graphics = [9549, 14637, 16088] + [
         r["stage6_3dmark_ice_storm"]["max"]["scores"]["graphics_score"]
-        for r in runs_m3_m7
+        for r in runs_m3_m8
     ]
     bal_overall = [None, None, 12344] + [
         r["stage6_3dmark_ice_storm"]["balanced"]["scores"]["overall_score"]
-        for r in runs_m3_m7
+        for r in runs_m3_m8
     ]
     max_physics = [None, None, 8312] + [
         r["stage6_3dmark_ice_storm"]["max"]["scores"]["physics_score"]
-        for r in runs_m3_m7
+        for r in runs_m3_m8
     ]
 
     # ------------------------------------------------------------------
@@ -240,10 +242,10 @@ def main() -> None:
     def med(run: dict, key: str) -> float:
         return float(run["summary"][key]["median"])
 
-    getpid_vals = [med(r, "stages.stage4_syscall_ipc_futex.metrics.getpid_syscall_ns") for r in runs_m3_m7]
-    pf1t_vals = [med(r, "stages.stage2_memory_vm_zram.metrics.page_fault_64mb.1t_k_faults_s") for r in runs_m3_m7]
-    evfd_vals = [med(r, "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.eventfd_8t_ring_us_hop") for r in runs_m3_m7]
-    ptr64_vals = [med(r, "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.64mb") for r in runs_m3_m7]
+    getpid_vals = [med(r, "stages.stage4_syscall_ipc_futex.metrics.getpid_syscall_ns") for r in runs_m3_m8]
+    pf1t_vals = [med(r, "stages.stage2_memory_vm_zram.metrics.page_fault_64mb.1t_k_faults_s") for r in runs_m3_m8]
+    evfd_vals = [med(r, "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.eventfd_8t_ring_us_hop") for r in runs_m3_m8]
+    ptr64_vals = [med(r, "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.64mb") for r in runs_m3_m8]
 
     syscall_mult = [None, None, None] + [getpid_vals[0] / v for v in getpid_vals]
     pf1t_mult = [None, None, None] + [v / pf1t_vals[0] for v in pf1t_vals]
@@ -251,14 +253,14 @@ def main() -> None:
     ptr64_mult = [None, None, None] + [ptr64_vals[0] / v for v in ptr64_vals]
 
     gl_p2b = float(j_sys["gpu_benchmarks"]["glmark2_es2_wayland_2023_01"]["onscreen_phong_nightlight_inhibited_balanced_fps"])
-    gl_raw = [95.0, None, 154.0, None, 154.0, 154.0, gl_p2b, 630.0]
+    gl_raw = [95.0, None, 154.0, None, 154.0, 154.0, gl_p2b, 630.0, None]
     gl_mult = [None if v is None else v / gl_raw[0] for v in gl_raw]
 
     init_base = 3991.0
-    init_raw = [None, None, None, init_base, None, None, 850.18, 605.46]
+    init_raw = [None, None, None, init_base, None, None, 850.18, 605.46, None]
     init_mult = [None if v is None else init_base / v for v in init_raw]
 
-    d3d11_raw = [12.39, 14.11, 25.41, None, 25.40, 25.20, 25.31, 25.37]
+    d3d11_raw = [12.39, 14.11, 25.41, None, 25.40, 25.20, 25.31, 25.37, None]
     d3d11_mult = [None if v is None else v / d3d11_raw[0] for v in d3d11_raw]
 
     # ------------------------------------------------------------------
@@ -302,11 +304,11 @@ def main() -> None:
     fig.patch.set_facecolor(BG_FIG)
 
     # Generous top header breathing room + crisp right callout margin
-    fig.subplots_adjust(left=0.068, right=0.812, top=0.862, bottom=0.116)
+    fig.subplots_adjust(left=0.064, right=0.806, top=0.862, bottom=0.118)
 
     # Figure Header (zero collision between DuoLinux brand and title)
     fig.text(
-        0.068,
+        0.064,
         0.955,
         "DuoLinux",
         color=C_CYAN,
@@ -316,7 +318,7 @@ def main() -> None:
         ha="left",
     )
     fig.text(
-        0.168,
+        0.164,
         0.955,
         "Performance Progression on Retroid Pocket Duo Lite (SM6125)",
         color=TEXT_PRI,
@@ -326,20 +328,20 @@ def main() -> None:
         ha="left",
     )
     fig.text(
-        0.068,
+        0.064,
         0.919,
-        "Shared-timeline progression from initial Mesa 25.0.7 baseline (M0) to All-6 Silicon Levers (M7)  ·  "
-        "100% live hardware measurements (0 GPU/SMMU faults, 52/52 2× cold-reboot verified)",
+        "Shared-timeline progression from initial Mesa 25.0.7 baseline (M0) to Deep Frontiers (M8: FEX 2M PMD · Mesa PGO+ir3 · 16 Tier 1 · Native DSP)  ·  "
+        "100% live hardware (0 faults, 52/52 + 23/23 PASS)",
         color=TEXT_SEC,
-        fontsize=10.1,
+        fontsize=9.6,
         va="center",
         ha="left",
     )
 
     for ax in (ax1, ax2):
         ax.set_facecolor(BG_AX)
-        ax.set_xlim(-0.34, 7.18)
-        ax.axvspan(2.55, 7.18, color="#1C2636", alpha=0.35, zorder=0)
+        ax.set_xlim(-0.34, 8.20)
+        ax.axvspan(2.55, 8.20, color="#1C2636", alpha=0.35, zorder=0)
         for x in xs:
             ax.axvline(x, color=GRID_COL, linewidth=0.85, linestyle=":", alpha=0.8, zorder=1)
         ax.yaxis.grid(True, color=GRID_COL, linewidth=0.85, alpha=0.85, zorder=1)
@@ -354,36 +356,36 @@ def main() -> None:
     # TOP PANEL — 3DMark Ice Storm Progression
     # ==================================================================
     ax1.set_title(
-        "3DMark Ice Storm Score Progression  (Wine 11.16 ARM64EC + FEX-2612 + DXVK 2.7.1 · Higher is Better)",
+        "3DMark Ice Storm Score Progression  (Wine 11.16 ARM64EC + FEX-2612 2M PMD + DXVK 2.7.1 + Mesa PGO/0005 · Higher is Better)",
         loc="left",
-        fontsize=11.8,
+        fontsize=11.5,
         fontweight="bold",
         color=TEXT_PRI,
         pad=11,
     )
     ax1.set_ylabel("3DMark Score", fontsize=10.4, fontweight="bold", color=TEXT_SEC, labelpad=8)
-    ax1.set_ylim(6400, 18500)
+    ax1.set_ylim(6400, 19300)
     ax1.yaxis.set_major_locator(mticker.MultipleLocator(2000))
     ax1.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
 
-    # Era header banners cleanly placed in reserved headroom above 17,600
+    # Era header banners cleanly placed in reserved headroom above 18,400
     ax1.text(
         1.10,
-        17980,
+        18750,
         "GPU, MESA 26.3.1, VA48 & WSI SCANOUT WAVE",
         color=TEXT_MUT,
-        fontsize=8.3,
+        fontsize=8.2,
         fontweight="bold",
         ha="center",
         va="center",
         zorder=2,
     )
     ax1.text(
-        4.88,
-        17980,
-        "CPU ARCHITECTURE, BOOT/DTB & ALL-6 SILICON LEVERS WAVE",
+        5.38,
+        18750,
+        "CPU ARCHITECTURE, BOOT/DTB, ALL-6 LEVERS & DEEP FRONTIERS WAVE",
         color="#8AB4E8",
-        fontsize=8.3,
+        fontsize=8.2,
         fontweight="bold",
         ha="center",
         va="center",
@@ -393,11 +395,11 @@ def main() -> None:
     # Subtle reference line for old M3 Max (13,221) with label in wide-open center space
     ax1.axhline(13221, color=C_AMBER, linestyle=(0, (4, 4)), linewidth=1.0, alpha=0.40, zorder=2)
     ax1.text(
-        3.25,
-        13600,
+        3.12,
+        13720,
         "M3 Max Baseline (13,221) — surpassed by Quiet Balanced",
         color=C_AMBER,
-        fontsize=8.3,
+        fontsize=8.1,
         alpha=0.90,
         ha="center",
         va="bottom",
@@ -426,18 +428,21 @@ def main() -> None:
         ax1, xs, max_physics, color=C_VIOLET, label="Physics Score — Max CPU (4× A73)", marker="^", linewidth=2.6
     )
 
-    # Right-margin endpoint pills
-    add_endpoint_pill(ax1, ep_gfx[0], ep_gfx[1], f"Graphics · {ep_gfx[1]:,.0f}", C_EMERALD, y_text=16600)
-    add_endpoint_pill(ax1, ep_max[0], ep_max[1], f"Max Overall · {ep_max[1]:,.0f} (+75%)", C_CYAN, y_text=15420)
-    add_endpoint_pill(ax1, ep_bal[0], ep_bal[1], f"Balanced · {ep_bal[1]:,.0f} (PWM 66)", C_AMBER, y_text=14240)
-    add_endpoint_pill(ax1, ep_phys[0], ep_phys[1], f"Physics · {ep_phys[1]:,.0f} (+62%)", C_VIOLET, y_text=13060)
+    # Right-margin endpoint pills (cleanly spaced, zero collisions)
+    pct_gfx = (ep_gfx[1] / max_graphics[0] - 1.0) * 100.0
+    pct_max = (ep_max[1] / max_overall[0] - 1.0) * 100.0
+    pct_phys = (ep_phys[1] / max_physics[2] - 1.0) * 100.0
+    add_endpoint_pill(ax1, ep_gfx[0], ep_gfx[1], f"Graphics · {ep_gfx[1]:,.0f} (+{pct_gfx:.0f}%)", C_EMERALD, y_text=17350)
+    add_endpoint_pill(ax1, ep_max[0], ep_max[1], f"Max Overall · {ep_max[1]:,.0f} (+{pct_max:.0f}%)", C_CYAN, y_text=16050)
+    add_endpoint_pill(ax1, ep_bal[0], ep_bal[1], f"Balanced · {ep_bal[1]:,.0f} (PWM 62)", C_AMBER, y_text=14750)
+    add_endpoint_pill(ax1, ep_phys[0], ep_phys[1], f"Physics · {ep_phys[1]:,.0f} (+{pct_phys:.0f}%)", C_VIOLET, y_text=13450)
 
     # Clean start-point labels (completely clear of legend and lines!)
-    ax1.text(0.0, 10050, "9,549", color=C_EMERALD, fontsize=8.6, fontweight="bold", ha="center", va="bottom", zorder=6)
-    ax1.text(0.0, 8280, "8,755", color=C_CYAN, fontsize=8.6, fontweight="bold", ha="center", va="top", zorder=6)
-    ax1.text(2.0, 7820, "8,312", color=C_VIOLET, fontsize=8.6, fontweight="bold", ha="center", va="top", zorder=6)
-    ax1.text(2.0, 11850, "12,344", color=C_AMBER, fontsize=8.6, fontweight="bold", ha="center", va="top", zorder=6)
-    ax1.text(6.08, 14540, "14,890", color=C_AMBER, fontsize=8.3, fontweight="bold", ha="left", va="top", zorder=6)
+    ax1.text(0.0, 10080, "9,549", color=C_EMERALD, fontsize=8.5, fontweight="bold", ha="center", va="bottom", zorder=6)
+    ax1.text(0.0, 8250, "8,755", color=C_CYAN, fontsize=8.5, fontweight="bold", ha="center", va="top", zorder=6)
+    ax1.text(2.0, 7780, "8,312", color=C_VIOLET, fontsize=8.5, fontweight="bold", ha="center", va="top", zorder=6)
+    ax1.text(2.0, 11820, "12,344", color=C_AMBER, fontsize=8.5, fontweight="bold", ha="center", va="top", zorder=6)
+    ax1.text(6.0, 14450, "14,890", color=C_AMBER, fontsize=8.1, fontweight="bold", ha="center", va="top", zorder=6)
 
     # Inflection callout annotations (strictly in open whitespace)
     ann_bbox = dict(
@@ -450,9 +455,9 @@ def main() -> None:
     ax1.annotate(
         "Mesa 26.3.1 +\nA610 FP16 / THREAD128\n(Gfx 9,549 → 16,088)",
         xy=(2, 16088),
-        xytext=(0.56, 16250),
+        xytext=(0.64, 16650),
         color=TEXT_PRI,
-        fontsize=8.3,
+        fontsize=8.2,
         ha="center",
         va="center",
         bbox=ann_bbox,
@@ -462,9 +467,9 @@ def main() -> None:
     ax1.annotate(
         "libduo_winetopo.so\n4-Core BIG Topology\n(Phys 8,529 → 9,878)",
         xy=(5, 9878),
-        xytext=(3.78, 10780),
+        xytext=(3.68, 10750),
         color=TEXT_PRI,
-        fontsize=8.3,
+        fontsize=8.2,
         ha="center",
         va="center",
         bbox=ann_bbox,
@@ -472,11 +477,11 @@ def main() -> None:
         zorder=7,
     )
     ax1.annotate(
-        "Phase 2B: nospectre_v2 +\nDecoupled bwmon DDR\n(Phys +35.5% · Bal 14,890!)",
+        "Phase 2B: nospectre_v2 +\nDecoupled bwmon DDR\n(Phys +35.5% · Bal 14,890)",
         xy=(6, 13382),
-        xytext=(5.40, 11100),
+        xytext=(5.72, 11050),
         color=TEXT_PRI,
-        fontsize=8.3,
+        fontsize=8.2,
         ha="center",
         va="center",
         bbox=ann_bbox,
@@ -484,15 +489,27 @@ def main() -> None:
         zorder=7,
     )
     ax1.annotate(
-        "Clang ThinLTO A73\nKernel + Mesa + L5-V4",
-        xy=(7, 15335),
-        xytext=(5.68, 16920),
+        "M7: Clang ThinLTO A73\nKernel + Mesa + L5-V4",
+        xy=(7, 15984),
+        xytext=(4.45, 17420),
         color=TEXT_PRI,
-        fontsize=8.3,
+        fontsize=8.1,
         ha="center",
         va="center",
         bbox=ann_bbox,
-        arrowprops=dict(arrowstyle="->", color=C_CYAN, lw=1.35, connectionstyle="arc3,rad=-0.14"),
+        arrowprops=dict(arrowstyle="->", color=C_CYAN, lw=1.30, connectionstyle="arc3,rad=-0.06"),
+        zorder=7,
+    )
+    ax1.annotate(
+        "M8 Deep Frontiers:\nMesa PGO + 0005 ir3/3 +\nFEX 2M PMD (Gfx 16,799!)",
+        xy=(8, 16799),
+        xytext=(6.92, 17560),
+        color=TEXT_PRI,
+        fontsize=8.1,
+        ha="center",
+        va="center",
+        bbox=ann_bbox,
+        arrowprops=dict(arrowstyle="->", color=C_EMERALD, lw=1.35, connectionstyle="arc3,rad=-0.12"),
         zorder=7,
     )
 
@@ -618,17 +635,17 @@ def main() -> None:
 
     # Shared X-axis tick labels
     ax2.set_xticks(xs)
-    ax2.set_xticklabels(milestone_labels, fontsize=8.7, color=TEXT_PRI, linespacing=1.22)
+    ax2.set_xticklabels(milestone_labels, fontsize=8.3, color=TEXT_PRI, linespacing=1.20)
     ax2.tick_params(axis="x", pad=7)
 
     # Footer source note
     fig.text(
-        0.068,
+        0.064,
         0.018,
-        "Sources: docs/benchmarks/cpu_{pre_baseline,post_optimized,post_novel,post_phase2b,post_all6}.json · "
+        "Sources: docs/benchmarks/cpu_{pre_baseline,post_optimized,post_novel,post_phase2b,post_all6,post_deep}.json · "
         "system_post_phase2b.json · docs/GLOBAL_PERFORMANCE_LAB.md · Dashed segments span unmeasured milestones (zero fabricated points).",
         color=TEXT_MUT,
-        fontsize=8.1,
+        fontsize=8.0,
         va="center",
         ha="left",
     )

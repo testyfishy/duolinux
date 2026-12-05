@@ -693,6 +693,109 @@ bool isAgsGameDir(const QDir &dir, const QString &exePath) {
     return true;
 }
 
+QString findSubDirCaseInsensitive(const QDir &dir, const QString &targetLower) {
+    if (dir.exists(targetLower) && QFileInfo(dir.filePath(targetLower)).isDir())
+        return dir.filePath(targetLower);
+    const QStringList subDirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &sub : subDirs) {
+        if (sub.compare(targetLower, Qt::CaseInsensitive) == 0)
+            return dir.filePath(sub);
+    }
+    return {};
+}
+
+bool isOpenMwGameDir(const QDir &dir, const QString &lowerExeName) {
+    // Deterministic TES3: Morrowind Steam detection: Morrowind.exe + Data Files/Morrowind.esm
+    const bool hasMwExe = (lowerExeName == QLatin1String("morrowind.exe")) ||
+                          dirHasFileCaseInsensitive(dir, QStringLiteral("morrowind.exe"));
+    if (!hasMwExe)
+        return false;
+    const QString dataFilesPath = findSubDirCaseInsensitive(dir, QStringLiteral("data files"));
+    if (dataFilesPath.isEmpty())
+        return false;
+    return dirHasFileCaseInsensitive(QDir(dataFilesPath), QStringLiteral("morrowind.esm"));
+}
+
+bool isDevilutionXGameDir(const QDir &dir, const QString &lowerExeName) {
+    // Deterministic Diablo 1 / Hellfire detection: Diablo.exe (or hellfire.exe) + DIABDAT.MPQ
+    const bool hasDiabloExe = (lowerExeName == QLatin1String("diablo.exe")) ||
+                              (lowerExeName == QLatin1String("hellfire.exe")) ||
+                              dirHasFileCaseInsensitive(dir, QStringLiteral("diablo.exe")) ||
+                              dirHasFileCaseInsensitive(dir, QStringLiteral("hellfire.exe"));
+    if (!hasDiabloExe)
+        return false;
+    return dirHasFileCaseInsensitive(dir, QStringLiteral("diabdat.mpq"));
+}
+
+bool fileHasIwadMagic(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    char hdr[4]{};
+    return f.read(hdr, 4) == 4 &&
+           hdr[0] == 'I' && hdr[1] == 'W' && hdr[2] == 'A' && hdr[3] == 'D';
+}
+
+bool dirHasClassicDoomIwad(const QDir &dir) {
+    if (!dir.exists())
+        return false;
+    static const QSet<QString> kKnownIwads = {
+        QStringLiteral("doom.wad"),
+        QStringLiteral("doomu.wad"),
+        QStringLiteral("doom2.wad"),
+        QStringLiteral("tnt.wad"),
+        QStringLiteral("plutonia.wad"),
+        QStringLiteral("heretic.wad"),
+        QStringLiteral("hexen.wad"),
+        QStringLiteral("strife1.wad"),
+        QStringLiteral("freedoom1.wad"),
+        QStringLiteral("freedoom2.wad"),
+    };
+    const QStringList files = dir.entryList(QDir::Files);
+    for (const QString &name : files) {
+        if (kKnownIwads.contains(name.toLower()) && fileHasIwadMagic(dir.filePath(name)))
+            return true;
+    }
+    return false;
+}
+
+bool isGzDoomGameDir(const QDir &dir, const QString &lowerExeName) {
+    // Explicitly exclude modern idTech 6/7/8 Doom titles (DOOM 2016, DOOM Eternal, etc.)
+    static const QSet<QString> kExcludedModernDoomExes = {
+        QStringLiteral("doomx64.exe"),
+        QStringLiteral("doomx64vk.exe"),
+        QStringLiteral("doometernalx64vk.exe"),
+        QStringLiteral("doomthedarkages.exe"),
+    };
+    if (kExcludedModernDoomExes.contains(lowerExeName))
+        return false;
+    for (const QString &bad : kExcludedModernDoomExes) {
+        if (dirHasFileCaseInsensitive(dir, bad))
+            return false;
+    }
+
+    // 1. Standalone GZDoom Steam games (e.g. Hedon, Selaco, Ashes): gzdoom.exe + *.ipk3
+    const bool hasGzExe = (lowerExeName == QLatin1String("gzdoom.exe")) ||
+                          dirHasFileCaseInsensitive(dir, QStringLiteral("gzdoom.exe"));
+    if (hasGzExe) {
+        const QStringList files = dir.entryList(QDir::Files);
+        for (const QString &name : files) {
+            if (name.endsWith(QLatin1String(".ipk3"), Qt::CaseInsensitive))
+                return true;
+        }
+    }
+
+    // 2. Classic idTech1 IWAD packs in root or standard Steam classic Doom subfolders (base/, rerelease/)
+    if (dirHasClassicDoomIwad(dir))
+        return true;
+    for (const QString &subName : {QStringLiteral("base"), QStringLiteral("rerelease")}) {
+        const QString subPath = findSubDirCaseInsensitive(dir, subName);
+        if (!subPath.isEmpty() && dirHasClassicDoomIwad(QDir(subPath)))
+            return true;
+    }
+    return false;
+}
+
 void detectSiblingEngineHints(PeBinaryProfile &prof) {
     const QFileInfo fi(prof.filePath);
     const QDir dir = fi.dir();
@@ -802,6 +905,28 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
     if (prof.engine == GameEngineKind::Unknown) {
         if (isAgsGameDir(dir, prof.filePath)) {
             prof.engine = GameEngineKind::AgsNative;
+        }
+    }
+
+    // OpenMW (TES3: Morrowind): Morrowind.exe + Data Files/Morrowind.esm
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isOpenMwGameDir(dir, lowerName)) {
+            prof.engine = GameEngineKind::OpenMwNative;
+        }
+    }
+
+    // DevilutionX (Diablo 1 / Hellfire): Diablo.exe or hellfire.exe + DIABDAT.MPQ
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isDevilutionXGameDir(dir, lowerName)) {
+            prof.engine = GameEngineKind::DevilutionXNative;
+        }
+    }
+
+    // GZDoom (DOOM / DOOM II / Final DOOM / Heretic / Hexen / Strife / Freedoom / gzdoom.exe + *.ipk3;
+    // strictly excluding modern idTech6/7 DOOM 2016 / DOOM Eternal)
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isGzDoomGameDir(dir, lowerName)) {
+            prof.engine = GameEngineKind::GzDoomNative;
         }
     }
 
@@ -1178,11 +1303,22 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
              prof.engine == GameEngineKind::FnaMonoNative || prof.engine == GameEngineKind::RenPyNative ||
              prof.engine == GameEngineKind::ElectronNative || prof.engine == GameEngineKind::HashLinkNative ||
              prof.engine == GameEngineKind::EasyRpgNative || prof.engine == GameEngineKind::ScummVmNative ||
-             prof.engine == GameEngineKind::AgsNative) &&
+             prof.engine == GameEngineKind::AgsNative || prof.engine == GameEngineKind::OpenMwNative ||
+             prof.engine == GameEngineKind::DevilutionXNative || prof.engine == GameEngineKind::GzDoomNative) &&
             depth == 0) {
             score += 200;
         }
         if (prof.engine == GameEngineKind::EasyRpgNative && lowerName == QLatin1String("rpg_rt.exe")) {
+            score += 80;
+        }
+        if (prof.engine == GameEngineKind::OpenMwNative && lowerName == QLatin1String("morrowind.exe")) {
+            score += 80;
+        }
+        if (prof.engine == GameEngineKind::DevilutionXNative &&
+            (lowerName == QLatin1String("diablo.exe") || lowerName == QLatin1String("hellfire.exe"))) {
+            score += 80;
+        }
+        if (prof.engine == GameEngineKind::GzDoomNative && lowerName == QLatin1String("gzdoom.exe")) {
             score += 80;
         }
         if (prof.graphicsApiMask != GfxNone)
@@ -1242,7 +1378,10 @@ void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProf
         profile.engine == GameEngineKind::HashLinkNative ||
         profile.engine == GameEngineKind::EasyRpgNative ||
         profile.engine == GameEngineKind::ScummVmNative ||
-        profile.engine == GameEngineKind::AgsNative) {
+        profile.engine == GameEngineKind::AgsNative ||
+        profile.engine == GameEngineKind::OpenMwNative ||
+        profile.engine == GameEngineKind::DevilutionXNative ||
+        profile.engine == GameEngineKind::GzDoomNative) {
         // Native Wayland/XWayland compositor-paced 60 Hz (zero artificial sleep jitter!)
         cfg.fpsCap = FpsCap::FpsOff;
     } else if (profile.engine == GameEngineKind::JavaLibGdx) {

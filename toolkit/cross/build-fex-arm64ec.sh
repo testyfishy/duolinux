@@ -241,6 +241,19 @@ build_fex() {
 
     local commit_sha
     commit_sha="$(git -C "$fex_src" rev-parse --short=12 HEAD)"
+
+    # Reset any previous local patch edits before applying repo patches/fex/*.patch
+    git -C "$fex_src" checkout -- .
+    local applied_patches=()
+    if [ -d "$REPO/patches/fex" ]; then
+        for p in "$REPO/patches/fex"/*.patch; do
+            [ -f "$p" ] || continue
+            echo "=== Applying patch: $(basename "$p") ==="
+            git -C "$fex_src" apply "$p"
+            applied_patches+=("$(basename "$p")")
+        done
+    fi
+
     echo "=== Building FEX ${FEX_REF} (${commit_sha}) for -mcpu=${TUNE_CPU} ==="
 
     local b_ec="$WORK_DIR/build-arm64ec-${TUNE_CPU}"
@@ -279,6 +292,7 @@ commit=${commit_sha}
 tune_cpu=${TUNE_CPU}
 compiler=$(arm64ec-w64-mingw32-clang++ --version | head -n 1)
 lto=False
+patches=${applied_patches[*]:-none}
 built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 

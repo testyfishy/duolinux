@@ -6,7 +6,8 @@
 # package ~/duo-build/mesa-a610-<ver>.tar.gz (+ mesa-a610.tar.gz symlink).
 #
 # Usage:
-#   bash toolkit/cross/build-mesa-a610.sh [--version 26.3.1] [--opt O3|O2] [--compiler clang|gcc]
+#   bash toolkit/cross/build-mesa-a610.sh [--version 26.3.1] [--opt O3|O2] [--compiler clang|gcc] \
+#     [--pgo-gen /tmp/mesa-pgo | --pgo-use /path/to/mesa.profdata] [--tag suffix]
 #
 # Prerequisites on WSL2 Ubuntu host:
 #   apt-get install meson ninja-build g++-aarch64-linux-gnu clang lld llvm python3-mako \
@@ -36,6 +37,9 @@ set -euo pipefail
 VER="${MESA_VERSION:-26.3.1}"
 OPT_LEVEL="${MESA_OPT_LEVEL:-O3}"
 COMPILER="${MESA_COMPILER:-clang}"
+PGO_GEN="${MESA_PGO_GEN:-}"
+PGO_USE="${MESA_PGO_USE:-}"
+TAG="${MESA_TAG:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --version)
@@ -50,8 +54,20 @@ while [ $# -gt 0 ]; do
             COMPILER="$2"
             shift 2
             ;;
+        --pgo-gen)
+            PGO_GEN="$2"
+            shift 2
+            ;;
+        --pgo-use)
+            PGO_USE="$2"
+            shift 2
+            ;;
+        --tag)
+            TAG="$2"
+            shift 2
+            ;;
         -h|--help)
-            sed -n '2,31p' "$0"
+            sed -n '2,32p' "$0"
             exit 0
             ;;
         *)
@@ -75,13 +91,26 @@ case "$COMPILER" in
         exit 2
         ;;
 esac
+if [ -n "$PGO_GEN" ] && [ -n "$PGO_USE" ]; then
+    echo "cannot combine --pgo-gen and --pgo-use" >&2
+    exit 2
+fi
+if { [ -n "$PGO_GEN" ] || [ -n "$PGO_USE" ]; } && [ "$COMPILER" != "clang" ]; then
+    echo "--pgo-gen/--pgo-use require --compiler clang" >&2
+    exit 2
+fi
+if [ -n "$PGO_USE" ] && [ ! -f "$PGO_USE" ]; then
+    echo "missing PGO profile data: $PGO_USE" >&2
+    exit 1
+fi
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SYSROOT="${SYSROOT:-/srv/duo-arm64-sysroot}"
 WORK="${WORK:-$HOME/duo-build}"
 SRC="$WORK/mesa-$VER"
-BUILD="$WORK/mesa-$VER-build"
-DEST="$WORK/mesa-$VER-dest"
+SUFFIX="${TAG:+-$TAG}"
+BUILD="$WORK/mesa-$VER${SUFFIX}-build"
+DEST="$WORK/mesa-$VER${SUFFIX}-dest"
 TARBALL_SRC="$WORK/mesa-$VER.tar.xz"
 PATCH="$REPO/patches/mesa/0001-freedreno-a610-registers-$VER.patch"
 
@@ -129,6 +158,11 @@ WSI_PREROTATE_PATCH="$REPO/patches/mesa/0004-wsi-wayland-a6xx-2d-prerotate-direc
 if [ -f "$WSI_PREROTATE_PATCH" ] && ! grep -q 'DUO_WSI_PREROTATE' src/vulkan/wsi/wsi_common_wayland.c; then
     echo "Applying $WSI_PREROTATE_PATCH..."
     patch -p1 < "$WSI_PREROTATE_PATCH"
+fi
+IR3_TILE_PATCH="$REPO/patches/mesa/0005-freedreno-a610-ir3-thread128-and-tile-hoist-$VER.patch"
+if [ -f "$IR3_TILE_PATCH" ] && ! grep -q 'tracks_tile_ts' src/freedreno/vulkan/tu_autotune.h; then
+    echo "Applying $IR3_TILE_PATCH..."
+    patch -p1 < "$IR3_TILE_PATCH"
 fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
@@ -205,6 +239,20 @@ if [ "$COMPILER" = "clang" ]; then
         echo "missing /usr/lib/gcc-cross/aarch64-linux-gnu/<ver>; install g++-aarch64-linux-gnu" >&2
         exit 1
     fi
+    PGO_COMPILE_ARGS=""
+    PGO_LINK_ARGS=""
+    if [ -n "$PGO_GEN" ]; then
+        CLANG_RES_DIR="$(clang -print-resource-dir)"
+        if [ ! -f "$CLANG_RES_DIR/lib/linux/libclang_rt.profile-aarch64.a" ]; then
+            echo "missing $CLANG_RES_DIR/lib/linux/libclang_rt.profile-aarch64.a (extract from libclang-rt-<ver>-dev:arm64)" >&2
+            exit 1
+        fi
+        PGO_COMPILE_ARGS=", '-fprofile-generate=$PGO_GEN', '-fprofile-update=atomic'"
+        PGO_LINK_ARGS=", '-fprofile-generate=$PGO_GEN'"
+    elif [ -n "$PGO_USE" ]; then
+        PGO_COMPILE_ARGS=", '-fprofile-use=$PGO_USE', '-Wno-profile-instr-unprofiled', '-Wno-profile-instr-out-of-date'"
+        PGO_LINK_ARGS=", '-fprofile-use=$PGO_USE'"
+    fi
     cat > /tmp/meson-aarch64-duo.txt <<EOF
 [binaries]
 c = 'clang'
@@ -216,10 +264,10 @@ pkg-config = '/tmp/aarch64-pkg-config'
 wayland-scanner = '/usr/bin/wayland-scanner'
 
 [built-in options]
-c_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-$OPT_LEVEL', '-mcpu=cortex-a73', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition', '-Wno-unused-command-line-argument']
-c_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-z,pack-relative-relocs', '-Wno-unused-command-line-argument']
-cpp_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-isystem', '/usr/aarch64-linux-gnu/include/c++/$GCC_CROSS_VER', '-isystem', '/usr/aarch64-linux-gnu/include/c++/$GCC_CROSS_VER/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-$OPT_LEVEL', '-mcpu=cortex-a73', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition', '-Wno-unused-command-line-argument']
-cpp_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-z,pack-relative-relocs', '-Wno-unused-command-line-argument']
+c_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-$OPT_LEVEL', '-mcpu=cortex-a73', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition', '-Wno-unused-command-line-argument'$PGO_COMPILE_ARGS]
+c_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-z,pack-relative-relocs', '-Wno-unused-command-line-argument'$PGO_LINK_ARGS]
+cpp_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-isystem', '/usr/aarch64-linux-gnu/include/c++/$GCC_CROSS_VER', '-isystem', '/usr/aarch64-linux-gnu/include/c++/$GCC_CROSS_VER/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-$OPT_LEVEL', '-mcpu=cortex-a73', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition', '-Wno-unused-command-line-argument'$PGO_COMPILE_ARGS]
+cpp_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-z,pack-relative-relocs', '-Wno-unused-command-line-argument'$PGO_LINK_ARGS]
 
 [host_machine]
 system = 'linux'
@@ -367,8 +415,10 @@ if [ -n "$ICD_JSON" ] && [ -f "$ICD_JSON" ]; then
     cat "$ICD_JSON"
 fi
 
-OUT_TAR="$WORK/mesa-a610-$VER.tar.gz"
+OUT_TAR="$WORK/mesa-a610-$VER${SUFFIX}.tar.gz"
 tar -C "$DEST/opt" -czf "$OUT_TAR" mesa-a610
-ln -sfn "mesa-a610-$VER.tar.gz" "$WORK/mesa-a610.tar.gz"
+if [ -z "$PGO_GEN" ] && [ -z "$TAG" ]; then
+    ln -sfn "mesa-a610-$VER${SUFFIX}.tar.gz" "$WORK/mesa-a610.tar.gz"
+    echo "Updated symlink $WORK/mesa-a610.tar.gz -> mesa-a610-$VER${SUFFIX}.tar.gz"
+fi
 echo "Built $OUT_TAR ($(du -h "$OUT_TAR" | awk '{print $1}'))"
-echo "Updated symlink $WORK/mesa-a610.tar.gz -> mesa-a610-$VER.tar.gz"

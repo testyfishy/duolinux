@@ -481,6 +481,9 @@ QString cloudRuntimeKindKey(CloudRuntimeKind kind) {
     case CloudRuntimeKind::NativeArm64EasyRpg: return QStringLiteral("native-arm64-easyrpg");
     case CloudRuntimeKind::NativeArm64ScummVm: return QStringLiteral("native-arm64-scummvm");
     case CloudRuntimeKind::NativeArm64Ags: return QStringLiteral("native-arm64-ags");
+    case CloudRuntimeKind::NativeArm64OpenMw: return QStringLiteral("native-arm64-openmw");
+    case CloudRuntimeKind::NativeArm64DevilutionX: return QStringLiteral("native-arm64-devilutionx");
+    case CloudRuntimeKind::NativeArm64GzDoom: return QStringLiteral("native-arm64-gzdoom");
     case CloudRuntimeKind::ThreeDMarkIpc: return QStringLiteral("3dmark-ipc");
     case CloudRuntimeKind::LinuxNative: return QStringLiteral("linux-native");
     case CloudRuntimeKind::LinuxX86_64: return QStringLiteral("linux-x86_64");
@@ -520,6 +523,12 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
         return CloudRuntimeKind::NativeArm64ScummVm;
     case GameEngineKind::AgsNative:
         return CloudRuntimeKind::NativeArm64Ags;
+    case GameEngineKind::OpenMwNative:
+        return CloudRuntimeKind::NativeArm64OpenMw;
+    case GameEngineKind::DevilutionXNative:
+        return CloudRuntimeKind::NativeArm64DevilutionX;
+    case GameEngineKind::GzDoomNative:
+        return CloudRuntimeKind::NativeArm64GzDoom;
     default:
         break;
     }
@@ -609,6 +618,12 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
                 return CloudRuntimeKind::NativeArm64ScummVm;
             case GameEngineKind::AgsNative:
                 return CloudRuntimeKind::NativeArm64Ags;
+            case GameEngineKind::OpenMwNative:
+                return CloudRuntimeKind::NativeArm64OpenMw;
+            case GameEngineKind::DevilutionXNative:
+                return CloudRuntimeKind::NativeArm64DevilutionX;
+            case GameEngineKind::GzDoomNative:
+                return CloudRuntimeKind::NativeArm64GzDoom;
             default:
                 break;
             }
