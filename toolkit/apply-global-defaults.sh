@@ -8,6 +8,7 @@
 #   - /etc/profile.d/duo-gpu.sh                             (0644 root:root)
 #   - /etc/drirc                                            (0644 root:root)
 #   - /etc/fex-emu/Config.json                              (0644 root:root, plus /usr/share/fex-emu & /usr/local/share/fex-emu symlinks)
+#   - /etc/box64.box64rc                                    (0644 root:root, Cortex-A73 global [*] profile + upstream overrides)
 #   - /etc/udev/rules.d/99-duo-gpu-devfreq.rules            (0644 root:root + udevadm reload/trigger)
 #   - /etc/tmpfiles.d/99-duo-mm-perf.conf                   (0644 root:root + systemd-tmpfiles --create)
 #   - /etc/sysctl.d/99-duo-sched.conf                       (0644 root:root + sysctl -p)
@@ -88,12 +89,17 @@ ENV_CONF_SRC="$REPO_ROOT/overlay/etc/environment.d/60-duo-gpu.conf"
 PROFILE_SH_SRC="$REPO_ROOT/overlay/etc/profile.d/duo-gpu.sh"
 DRIRC_SRC="$REPO_ROOT/overlay/etc/drirc"
 FEX_JSON_SRC="$REPO_ROOT/overlay/etc/fex-emu/Config.json"
+BOX64RC_SRC="$REPO_ROOT/overlay/etc/box64.box64rc"
 UDEV_GPU_SRC="$REPO_ROOT/overlay/etc/udev/rules.d/99-duo-gpu-devfreq.rules"
 MM_PERF_SRC="$REPO_ROOT/overlay/etc/tmpfiles.d/99-duo-mm-perf.conf"
 SYSCTL_SCHED_SRC="$REPO_ROOT/overlay/etc/sysctl.d/99-duo-sched.conf"
 MPV_CONF_SRC="$REPO_ROOT/overlay/etc/mpv/mpv.conf"
 IRQ_AFF_SRC="$REPO_ROOT/overlay/usr/local/sbin/duo-irq-affinity"
 IRQ_SVC_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-irq-affinity.service"
+UCLAMP_SRC="$REPO_ROOT/overlay/usr/local/sbin/duo-apply-uclamp"
+ZRAM_GEN_SRC="$REPO_ROOT/overlay/etc/systemd/zram-generator.conf"
+ZRAM_RECOMP_SVC_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-zram-recomp.service"
+ZRAM_RECOMP_TMR_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-zram-recomp.timer"
 SYS_SLICE_A53_SRC="$REPO_ROOT/overlay/etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf"
 USER_A53_DROPINS=(
     "background.slice.d/10-duo-a53-isolate.conf"
@@ -118,6 +124,11 @@ USER_A53_DROPINS=(
     "duo-backkey.service.d/10-duo-a53-isolate.conf"
     "duo-touch-rclick.service.d/10-duo-a53-isolate.conf"
 )
+USER_TIMERSLACK_DROPINS=(
+    "plasma-kwin_wayland.service.d/20-duo-timerslack.conf"
+    "pipewire.service.d/20-duo-timerslack.conf"
+    "pipewire-pulse.service.d/20-duo-timerslack.conf"
+)
 KACCESS_AUTOSTART_SRC="$REPO_ROOT/overlay/etc/xdg/autostart/kaccess.desktop"
 KWIN_NL_META_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json"
 KWIN_NL_JS_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js"
@@ -125,6 +136,9 @@ DBUS_NL_SVC_SRC="$REPO_ROOT/overlay/usr/share/dbus-1/services/org.duolinux.Night
 GAMEMODE_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode"
 GAMEMODE_CTL_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode-ctl"
 POWER_PROFILE_SRC="$REPO_ROOT/overlay/usr/local/bin/duo-power-profile"
+DOLPHIN_DUO_SRC="$REPO_ROOT/overlay/usr/local/bin/dolphin-duo"
+PS2_DUO_SRC="$REPO_ROOT/overlay/usr/local/bin/ps2-duo"
+VITA3K_DUO_SRC="$REPO_ROOT/overlay/usr/local/bin/vita3k-duo"
 QML_SELECTOR_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/DuoPerformanceSelector.qml"
 QML_POPUP_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/PopupDialog.qml"
 QML_MAIN_SRC="$REPO_ROOT/out/device-config/home-duo-plasmoids/org.kde.plasma.battery/contents/ui/main.qml"
@@ -133,12 +147,17 @@ MIRROR_ENV="$REPO_ROOT/out/device-config/etc-environment.d/60-duo-gpu.conf"
 MIRROR_PROFILE="$REPO_ROOT/out/device-config/etc-profile.d/duo-gpu.sh"
 MIRROR_DRIRC="$REPO_ROOT/out/device-config/etc-drirc"
 MIRROR_FEX="$REPO_ROOT/out/device-config/etc-fex-emu/Config.json"
+MIRROR_BOX64RC="$REPO_ROOT/out/device-config/etc-box64/box64.box64rc"
 MIRROR_UDEV_GPU="$REPO_ROOT/out/device-config/etc-udev-rules-d/99-duo-gpu-devfreq.rules"
 MIRROR_MM_PERF="$REPO_ROOT/out/device-config/etc-tmpfiles.d/99-duo-mm-perf.conf"
 MIRROR_SYSCTL_SCHED="$REPO_ROOT/out/device-config/etc-sysctl.d/99-duo-sched.conf"
 MIRROR_MPV_CONF="$REPO_ROOT/out/device-config/etc-mpv/mpv.conf"
 MIRROR_IRQ_AFF="$REPO_ROOT/out/device-config/usr-local-sbin/duo-irq-affinity"
 MIRROR_IRQ_SVC="$REPO_ROOT/out/device-config/etc-systemd/duo-irq-affinity.service"
+MIRROR_UCLAMP="$REPO_ROOT/out/device-config/usr-local-sbin/duo-apply-uclamp"
+MIRROR_ZRAM_GEN="$REPO_ROOT/out/device-config/etc-systemd/zram-generator.conf/zram-generator.conf"
+MIRROR_ZRAM_RECOMP_SVC="$REPO_ROOT/out/device-config/etc-systemd/duo-zram-recomp.service"
+MIRROR_ZRAM_RECOMP_TMR="$REPO_ROOT/out/device-config/etc-systemd/duo-zram-recomp.timer"
 MIRROR_SYS_SLICE_A53="$REPO_ROOT/out/device-config/etc-systemd/system.slice.d/10-duo-a53-isolate.conf"
 MIRROR_KACCESS_AUTOSTART="$REPO_ROOT/out/device-config/autostart/kaccess.desktop"
 MIRROR_KWIN_NL_META="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/metadata.json"
@@ -184,11 +203,14 @@ validate_local_sources() {
 
     local f rel
     for f in \
-        "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
+        "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$BOX64RC_SRC" "$UDEV_GPU_SRC" \
         "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
+        "$UCLAMP_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
         "$SYS_SLICE_A53_SRC" \
         "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
-        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
+        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" \
+        "$DOLPHIN_DUO_SRC" "$PS2_DUO_SRC" "$VITA3K_DUO_SRC" \
+        "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
     do
         if [ ! -f "$f" ]; then
             echo "ERROR: Missing source file: $f" >&2
@@ -211,6 +233,21 @@ validate_local_sources() {
         a53_user_srcs+=("$src")
     done
 
+    local timerslack_user_srcs=()
+    for rel in "${USER_TIMERSLACK_DROPINS[@]}"; do
+        local src="$REPO_ROOT/overlay/etc/systemd/user/$rel"
+        local mir="$REPO_ROOT/out/device-config/etc-systemd-user/$rel"
+        if [ ! -f "$src" ]; then
+            echo "ERROR: Missing source file: $src" >&2
+            exit 1
+        fi
+        if [ ! -f "$mir" ] || ! cmp -s "$src" "$mir"; then
+            echo "ERROR: Mirror missing or mismatch between $src and $mir" >&2
+            exit 1
+        fi
+        timerslack_user_srcs+=("$src")
+    done
+
     # Verify overlay/ and out/device-config/ mirrors are byte-for-byte identical
     local pair a b
     for pair in \
@@ -218,12 +255,17 @@ validate_local_sources() {
         "$PROFILE_SH_SRC|$MIRROR_PROFILE" \
         "$DRIRC_SRC|$MIRROR_DRIRC" \
         "$FEX_JSON_SRC|$MIRROR_FEX" \
+        "$BOX64RC_SRC|$MIRROR_BOX64RC" \
         "$UDEV_GPU_SRC|$MIRROR_UDEV_GPU" \
         "$MM_PERF_SRC|$MIRROR_MM_PERF" \
         "$SYSCTL_SCHED_SRC|$MIRROR_SYSCTL_SCHED" \
         "$MPV_CONF_SRC|$MIRROR_MPV_CONF" \
         "$IRQ_AFF_SRC|$MIRROR_IRQ_AFF" \
         "$IRQ_SVC_SRC|$MIRROR_IRQ_SVC" \
+        "$UCLAMP_SRC|$MIRROR_UCLAMP" \
+        "$ZRAM_GEN_SRC|$MIRROR_ZRAM_GEN" \
+        "$ZRAM_RECOMP_SVC_SRC|$MIRROR_ZRAM_RECOMP_SVC" \
+        "$ZRAM_RECOMP_TMR_SRC|$MIRROR_ZRAM_RECOMP_TMR" \
         "$SYS_SLICE_A53_SRC|$MIRROR_SYS_SLICE_A53" \
         "$KACCESS_AUTOSTART_SRC|$MIRROR_KACCESS_AUTOSTART" \
         "$KWIN_NL_META_SRC|$MIRROR_KWIN_NL_META" \
@@ -242,9 +284,13 @@ validate_local_sources() {
     sh -n "$PROFILE_SH_SRC"
     bash -n "$PROFILE_SH_SRC"
     bash -n "$IRQ_AFF_SRC"
+    bash -n "$UCLAMP_SRC"
     bash -n "$GAMEMODE_SRC"
     bash -n "$GAMEMODE_CTL_SRC"
     bash -n "$POWER_PROFILE_SRC"
+    bash -n "$DOLPHIN_DUO_SRC"
+    bash -n "$PS2_DUO_SRC"
+    bash -n "$VITA3K_DUO_SRC"
     bash -n "${BASH_SOURCE[0]}"
 
     # Optional systemd-tmpfiles dry-run parse check
@@ -257,12 +303,15 @@ validate_local_sources() {
         node --check "$KWIN_NL_JS_SRC"
     fi
 
-    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, sysctl, mpv, irq-affinity, A53 systemd drop-ins, autostart, KWin JS/JSON, D-Bus service, QML
+    # Python validation: zero CRLF, environment.d(5) + GLIBC_TUNABLES, box64.box64rc, XML drirc, FEX Config.json, udev, tmpfiles.d, sysctl, mpv, irq-affinity, A53 systemd drop-ins, emulator uclamp, autostart, KWin JS/JSON, D-Bus service, QML
     python3 - \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
         "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
         "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" \
+        "$UCLAMP_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
+        "$BOX64RC_SRC" "$DOLPHIN_DUO_SRC" "$PS2_DUO_SRC" "$VITA3K_DUO_SRC" \
+        "${#timerslack_user_srcs[@]}" "${timerslack_user_srcs[@]}" \
         "$SYS_SLICE_A53_SRC" "${a53_user_srcs[@]}" <<'PY'
 import json
 import re
@@ -274,15 +323,22 @@ from pathlib import Path
     env_p, prof_p, drirc_p, fex_p, udev_p,
     mm_p, sysctl_p, mpv_p, irq_aff_p, irq_svc_p,
     kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
-    gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
-) = [Path(p) for p in sys.argv[1:21]]
-a53_dropins = [Path(p) for p in sys.argv[21:]]
+    gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p,
+    uclamp_p, zram_gen_p, zram_svc_p, zram_tmr_p,
+    box64rc_p, dolphin_p, ps2_p, vita3k_p
+) = [Path(p) for p in sys.argv[1:29]]
+n_ts = int(sys.argv[29])
+timerslack_dropins = [Path(p) for p in sys.argv[30:30 + n_ts]]
+a53_dropins = [Path(p) for p in sys.argv[30 + n_ts:]]
 
 all_files = (
     env_p, prof_p, drirc_p, fex_p, udev_p,
     mm_p, sysctl_p, mpv_p, irq_aff_p, irq_svc_p,
     kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p,
+    uclamp_p, zram_gen_p, zram_svc_p, zram_tmr_p,
+    box64rc_p, dolphin_p, ps2_p, vita3k_p,
+    *timerslack_dropins,
     *a53_dropins,
 )
 
@@ -294,13 +350,20 @@ for p in all_files:
     if not raw.endswith(b"\n"):
         sys.exit(f"ERROR: Missing trailing newline in {p}")
 
-# 2. environment.d(5) strict KEY=VALUE validation
+# 2. environment.d(5) strict KEY=VALUE validation (+ profile.d GLIBC_TUNABLES symmetry)
+expected_glibc_tunables = (
+    "glibc.malloc.arena_max=4:glibc.malloc.tcache_count=64:"
+    "glibc.malloc.mmap_threshold=524288:glibc.malloc.trim_threshold=1048576:"
+    "glibc.malloc.top_pad=262144:glibc.malloc.hugetlb=1:"
+    "glibc.pthread.stack_cache_size=8388608"
+)
 expected_env = {
     "TU_DEBUG": "noconform",
     "MESA_SHADER_CACHE_MAX_SIZE": "2G",
     "MESA_DISK_CACHE_SINGLE_FILE": "1",
     "MESA_VK_ENABLE_SUBMIT_THREAD": "false",
     "MALLOC_ARENA_MAX": "2",
+    "GLIBC_TUNABLES": expected_glibc_tunables,
     "FEX_VECTORTSOENABLED": "0",
     "FEX_MEMCPYSETTSOENABLED": "0",
     "FEX_MULTIBLOCK": "1",
@@ -326,6 +389,56 @@ for k, v in expected_env.items():
         sys.exit(f"ERROR: {env_p} expected {k}={v!r}, got {parsed_env.get(k)!r}")
 if "FEX_TSOENABLED" in parsed_env:
     sys.exit("ERROR: FEX_TSOENABLED must not be forced globally in 60-duo-gpu.conf")
+
+prof_txt = prof_p.read_text(encoding="utf-8")
+expected_prof_line = f'export GLIBC_TUNABLES="${{GLIBC_TUNABLES:-{expected_glibc_tunables}}}"'
+if expected_prof_line not in prof_txt.splitlines():
+    sys.exit(f"ERROR: {prof_p} missing symmetric GLIBC_TUNABLES export: {expected_prof_line!r}")
+
+# 2b. /etc/box64.box64rc Cortex-A73 [*] section validation (must precede [*setup*])
+b64_lines = box64rc_p.read_text(encoding="utf-8").splitlines()
+try:
+    star_idx = b64_lines.index("[*]")
+    setup_idx = b64_lines.index("[*setup*]")
+except ValueError as exc:
+    sys.exit(f"ERROR: {box64rc_p} missing required section header: {exc}")
+if star_idx >= setup_idx:
+    sys.exit(f"ERROR: {box64rc_p} global [*] section must precede [*setup*] overrides")
+star_kv = {}
+for ln in b64_lines[star_idx + 1:]:
+    s = ln.strip()
+    if s.startswith("["):
+        break
+    if not s or s.startswith("#"):
+        continue
+    if "=" in s:
+        k, v = s.split("=", 1)
+        star_kv[k.strip()] = v.split("#", 1)[0].strip()
+expected_b64 = {
+    "BOX64_DYNAREC_BIGBLOCK": "2",
+    "BOX64_DYNAREC_STRONGMEM": "0",
+    "BOX64_DYNAREC_WEAKBARRIER": "2",
+    "BOX64_DYNAREC_FASTNAN": "1",
+    "BOX64_DYNAREC_FASTROUND": "1",
+    "BOX64_DYNAREC_SAFEFLAGS": "0",
+    "BOX64_DYNAREC_NATIVEFLAGS": "1",
+    "BOX64_DYNAREC_FORWARD": "512",
+    "BOX64_DYNAREC_WAIT": "1",
+    "BOX64_DYNAREC_ALIGNED_ATOMICS": "0",
+}
+for k, v in expected_b64.items():
+    if star_kv.get(k) != v:
+        sys.exit(f"ERROR: {box64rc_p} [*] expected {k}={v!r}, got {star_kv.get(k)!r}")
+if star_kv.get("BOX64_DYNAREC_CALLRET") in ("1", "2"):
+    sys.exit(f"ERROR: {box64rc_p} [*] must not enable CALLRET=1/2 (regressed A73 int/fp32 -8..-9%)")
+
+# 2c. Standalone emulator wrapper uclamp_min=640 symmetry (C6-4)
+for emu_p in (dolphin_p, ps2_p, vita3k_p):
+    emu_txt = emu_p.read_text(encoding="utf-8")
+    if "uclampset -m 640" not in emu_txt:
+        sys.exit(f"ERROR: {emu_p} missing unified uclampset -m 640")
+    if "uclampset -m 384" in emu_txt:
+        sys.exit(f"ERROR: {emu_p} still contains stale uclampset -m 384")
 
 # 3. drirc strict XML + Mesa 26.3 option allowlist validation
 allowed_msm = {
@@ -407,16 +520,23 @@ udev_lines = [l.strip() for l in udev_p.read_text(encoding="utf-8").splitlines()
 if not any('KERNEL=="5900000.gpu"' in l and 'ATTR{polling_interval}="10"' in l for l in udev_lines):
     sys.exit(f"ERROR: {udev_p} missing expected 5900000.gpu polling_interval=10 rule")
 
-# 6. tmpfiles.d 99-duo-mm-perf.conf validation (THP + MGLRU + schedutil rate_limit_us)
+# 6. tmpfiles.d 99-duo-mm-perf.conf validation (THP/mTHP + MGLRU + schedutil + cpuidle + PREEMPT_LAZY + EEVDF)
 expected_mm = {
     "/sys/kernel/mm/transparent_hugepage/enabled": "madvise",
     "/sys/kernel/mm/transparent_hugepage/defrag": "defer+madvise",
+    "/sys/kernel/mm/transparent_hugepage/shmem_enabled": "advise",
+    "/sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled": "always",
+    "/sys/kernel/mm/transparent_hugepage/hugepages-16kB/enabled": "madvise",
     "/sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs": "60000",
     "/sys/kernel/mm/transparent_hugepage/khugepaged/alloc_sleep_millisecs": "60000",
     "/sys/kernel/mm/lru_gen/enabled": "7",
     "/sys/kernel/mm/lru_gen/min_ttl_ms": "1000",
     "/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us": "500",
     "/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us": "500",
+    "/sys/devices/system/cpu/cpuidle/current_governor": "teo",
+    "/sys/kernel/debug/sched/preempt": "lazy",
+    "/sys/kernel/debug/sched/base_slice_ns": "3000000",
+    "/sys/kernel/debug/sched/migration_cost_ns": "1000000",
 }
 parsed_mm = {}
 for lineno, line in enumerate(mm_p.read_text(encoding="utf-8").splitlines(), 1):
@@ -433,6 +553,43 @@ for k, v in expected_mm.items():
 for forbidden_knob in ("up_rate_limit_us", "down_rate_limit_us"):
     if any(forbidden_knob in k for k in parsed_mm):
         sys.exit(f"ERROR: {mm_p} must not reference non-existent mainline 7.2.11 knob {forbidden_knob!r}")
+
+# 6a. sysctl 99-duo-sched.conf + zram-generator.conf + timerslack drop-ins validation
+expected_sysctl = {
+    "kernel.sched_energy_aware": "0",
+    "kernel.sched_autogroup_enabled": "0",
+    "vm.vfs_cache_pressure": "50",
+    "vm.dirty_background_bytes": "33554432",
+    "vm.dirty_bytes": "134217728",
+    "vm.compaction_proactiveness": "0",
+    "vm.extfrag_threshold": "750",
+    "vm.max_map_count": "1048576",
+    "vm.stat_interval": "15",
+    "vm.min_free_kbytes": "65536",
+    "vm.watermark_boost_factor": "0",
+    "vm.watermark_scale_factor": "125",
+}
+parsed_sysctl = {}
+for line in sysctl_p.read_text(encoding="utf-8").splitlines():
+    s = line.strip()
+    if not s or s.startswith("#"):
+        continue
+    if "=" not in s:
+        sys.exit(f"ERROR: Invalid sysctl line in {sysctl_p}: {line!r}")
+    k, v = [x.strip() for x in s.split("=", 1)]
+    parsed_sysctl[k] = v
+for k, v in expected_sysctl.items():
+    if parsed_sysctl.get(k) != v:
+        sys.exit(f"ERROR: {sysctl_p} expected {k}={v!r}, got {parsed_sysctl.get(k)!r}")
+
+zram_txt = zram_gen_p.read_text(encoding="utf-8")
+if "compression-algorithm = lz4 zstd" not in zram_txt:
+    sys.exit(f"ERROR: {zram_gen_p} missing 'compression-algorithm = lz4 zstd'")
+
+for tp in timerslack_dropins:
+    tlines = [l.strip() for l in tp.read_text(encoding="utf-8").splitlines() if l.strip() and not l.strip().startswith("#")]
+    if tlines != ["[Service]", "TimerSlackNSec=1us"]:
+        sys.exit(f"ERROR: Unexpected timerslack drop-in content in {tp}: {tlines!r}")
 
 # 6b. kaccess.desktop autostart gate validation (R-11: -27 MiB PSS)
 kaccess_lines = [l.strip() for l in kaccess_p.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -482,7 +639,7 @@ for dp in a53_dropins:
         if "AllowedCPUs=" not in lines:
             sys.exit(f"ERROR: {dp} must reset AllowedCPUs= before AllowedCPUs=0-3 to override 10-duo-a73.conf")
 
-print(f"Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, THP/MGLRU tmpfiles OK, {len(a53_dropins)} A53 isolation drop-ins OK, KWin NightLight Guard OK, QML OK, mirrors match")
+print(f"Validation PASS: zero CRLF, environment.d(5)+GLIBC_TUNABLES OK, box64.box64rc OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, THP/MGLRU/TEO/LAZY tmpfiles OK, {len(a53_dropins)} A53 isolation + {len(timerslack_dropins)} timerslack drop-ins OK, emulator uclamp=640 OK, KWin NightLight Guard OK, QML OK, mirrors match")
 PY
 }
 
@@ -512,12 +669,17 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-gpu.sh" /etc/profile.d/duo-gpu.sh
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/drirc" /etc/drirc
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/Config.json" /etc/fex-emu/Config.json
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/box64.box64rc" /etc/box64.box64rc
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/99-duo-sched.conf" /etc/sysctl.d/99-duo-sched.conf
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/mpv.conf" /etc/mpv/mpv.conf
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-irq-affinity" /usr/local/sbin/duo-irq-affinity
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-irq-affinity.service" /etc/systemd/system/duo-irq-affinity.service
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-apply-uclamp" /usr/local/sbin/duo-apply-uclamp
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/zram-generator.conf" /etc/systemd/zram-generator.conf
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-zram-recomp.service" /etc/systemd/system/duo-zram-recomp.service
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-zram-recomp.timer" /etc/systemd/system/duo-zram-recomp.timer
     "${sudo_cmd[@]}" install -d -o root -g root -m 0755 /etc/systemd/system/system.slice.d
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
     if [ -d "$stage_dir/systemd-user" ]; then
@@ -540,6 +702,9 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode" /usr/local/bin/duo-gamemode
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-power-profile" /usr/local/bin/duo-power-profile
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/dolphin-duo" /usr/local/bin/dolphin-duo
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/ps2-duo" /usr/local/bin/ps2-duo
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/vita3k-duo" /usr/local/bin/vita3k-duo
 
     # Mirror /etc/fex-emu/Config.json into FEX's compiled GLOBAL_DATA_DIRECTORY
     # (/usr/share/fex-emu and /usr/local/share/fex-emu for Wine/Hangover FEX DLLs)
@@ -579,6 +744,10 @@ install_from_staging() {
         "${sudo_cmd[@]}" systemctl set-property --runtime system.slice AllowedCPUs=0-3 >/dev/null 2>&1 || true
         "${sudo_cmd[@]}" systemctl enable duo-irq-affinity.service >/dev/null 2>&1 || true
         "${sudo_cmd[@]}" systemctl restart duo-irq-affinity.service >/dev/null 2>&1 || true
+        "${sudo_cmd[@]}" systemctl enable --now duo-zram-recomp.timer >/dev/null 2>&1 || true
+    fi
+    if [ -x /usr/local/sbin/duo-apply-uclamp ]; then
+        "${sudo_cmd[@]}" /usr/local/sbin/duo-apply-uclamp >/dev/null 2>&1 || true
     fi
 
     # Gate kaccess autostart for user duo too (~27 MiB PSS reclaim, persists across plasma-desktop upgrades)
@@ -656,6 +825,7 @@ install_from_staging() {
         /etc/profile.d/duo-gpu.sh \
         /etc/drirc \
         /etc/fex-emu/Config.json \
+        /etc/box64.box64rc \
         /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
         /etc/tmpfiles.d/99-duo-mm-perf.conf \
         /etc/xdg/autostart/kaccess.desktop \
@@ -664,13 +834,16 @@ install_from_staging() {
         /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service \
         /usr/local/bin/duo-gamemode \
         /usr/local/sbin/duo-gamemode-ctl \
-        /usr/local/bin/duo-power-profile
+        /usr/local/bin/duo-power-profile \
+        /usr/local/bin/dolphin-duo \
+        /usr/local/bin/ps2-duo \
+        /usr/local/bin/vita3k-duo
 
     echo "==> Verifying fresh login shell environment:"
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${HOME:-/root}" bash -lc '
-        printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_MAXINST=%s FEX_DYNAMICL1CACHE=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
+        printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s GLIBC_TUNABLES=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_MAXINST=%s FEX_DYNAMICL1CACHE=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
             "${TU_DEBUG:-unset}" "${MESA_SHADER_CACHE_MAX_SIZE:-unset}" "${MESA_DISK_CACHE_SINGLE_FILE:-unset}" \
-            "${MESA_VK_ENABLE_SUBMIT_THREAD:-unset}" "${MALLOC_ARENA_MAX:-unset}" "${FEX_VECTORTSOENABLED:-unset}" \
+            "${MESA_VK_ENABLE_SUBMIT_THREAD:-unset}" "${MALLOC_ARENA_MAX:-unset}" "${GLIBC_TUNABLES:-unset}" "${FEX_VECTORTSOENABLED:-unset}" \
             "${FEX_MEMCPYSETTSOENABLED:-unset}" "${FEX_MULTIBLOCK:-unset}" "${FEX_MAXINST:-unset}" "${FEX_DYNAMICL1CACHE:-unset}" "${FEX_SILENTLOG:-unset}" "${FEX_DISABLETELEMETRY:-unset}"
     '
 }
@@ -687,15 +860,20 @@ cp "$ENV_CONF_SRC" "$LOCAL_STAGE/60-duo-gpu.conf"
 cp "$PROFILE_SH_SRC" "$LOCAL_STAGE/duo-gpu.sh"
 cp "$DRIRC_SRC" "$LOCAL_STAGE/drirc"
 cp "$FEX_JSON_SRC" "$LOCAL_STAGE/Config.json"
+cp "$BOX64RC_SRC" "$LOCAL_STAGE/box64.box64rc"
 cp "$UDEV_GPU_SRC" "$LOCAL_STAGE/99-duo-gpu-devfreq.rules"
 cp "$MM_PERF_SRC" "$LOCAL_STAGE/99-duo-mm-perf.conf"
 cp "$SYSCTL_SCHED_SRC" "$LOCAL_STAGE/99-duo-sched.conf"
 cp "$MPV_CONF_SRC" "$LOCAL_STAGE/mpv.conf"
 cp "$IRQ_AFF_SRC" "$LOCAL_STAGE/duo-irq-affinity"
 cp "$IRQ_SVC_SRC" "$LOCAL_STAGE/duo-irq-affinity.service"
+cp "$UCLAMP_SRC" "$LOCAL_STAGE/duo-apply-uclamp"
+cp "$ZRAM_GEN_SRC" "$LOCAL_STAGE/zram-generator.conf"
+cp "$ZRAM_RECOMP_SVC_SRC" "$LOCAL_STAGE/duo-zram-recomp.service"
+cp "$ZRAM_RECOMP_TMR_SRC" "$LOCAL_STAGE/duo-zram-recomp.timer"
 mkdir -p "$LOCAL_STAGE/systemd-system/system.slice.d"
 cp "$SYS_SLICE_A53_SRC" "$LOCAL_STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf"
-for _rel in "${USER_A53_DROPINS[@]}"; do
+for _rel in "${USER_A53_DROPINS[@]}" "${USER_TIMERSLACK_DROPINS[@]}"; do
     mkdir -p "$LOCAL_STAGE/systemd-user/$(dirname "$_rel")"
     cp "$REPO_ROOT/overlay/etc/systemd/user/$_rel" "$LOCAL_STAGE/systemd-user/$_rel"
 done
@@ -706,6 +884,9 @@ cp "$DBUS_NL_SVC_SRC" "$LOCAL_STAGE/org.duolinux.NightLightGuard.service"
 cp "$GAMEMODE_SRC" "$LOCAL_STAGE/duo-gamemode"
 cp "$GAMEMODE_CTL_SRC" "$LOCAL_STAGE/duo-gamemode-ctl"
 cp "$POWER_PROFILE_SRC" "$LOCAL_STAGE/duo-power-profile"
+cp "$DOLPHIN_DUO_SRC" "$LOCAL_STAGE/dolphin-duo"
+cp "$PS2_DUO_SRC" "$LOCAL_STAGE/ps2-duo"
+cp "$VITA3K_DUO_SRC" "$LOCAL_STAGE/vita3k-duo"
 cp "$QML_SELECTOR_SRC" "$LOCAL_STAGE/DuoPerformanceSelector.qml"
 cp "$QML_POPUP_SRC" "$LOCAL_STAGE/PopupDialog.qml"
 cp "$QML_MAIN_SRC" "$LOCAL_STAGE/main.qml"
@@ -715,12 +896,17 @@ STAGE_FILES=(
     duo-gpu.sh
     drirc
     Config.json
+    box64.box64rc
     99-duo-gpu-devfreq.rules
     99-duo-mm-perf.conf
     99-duo-sched.conf
     mpv.conf
     duo-irq-affinity
     duo-irq-affinity.service
+    duo-apply-uclamp
+    zram-generator.conf
+    duo-zram-recomp.service
+    duo-zram-recomp.timer
     systemd-system
     systemd-user
     kaccess.desktop
@@ -730,6 +916,9 @@ STAGE_FILES=(
     duo-gamemode
     duo-gamemode-ctl
     duo-power-profile
+    dolphin-duo
+    ps2-duo
+    vita3k-duo
     DuoPerformanceSelector.qml
     PopupDialog.qml
     main.qml
@@ -804,12 +993,17 @@ $SUDO install -o root -g root -m 0644 "$STAGE/60-duo-gpu.conf" /etc/environment.
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-gpu.sh" /etc/profile.d/duo-gpu.sh
 $SUDO install -o root -g root -m 0644 "$STAGE/drirc" /etc/drirc
 $SUDO install -o root -g root -m 0644 "$STAGE/Config.json" /etc/fex-emu/Config.json
+$SUDO install -o root -g root -m 0644 "$STAGE/box64.box64rc" /etc/box64.box64rc
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-gpu-devfreq.rules" /etc/udev/rules.d/99-duo-gpu-devfreq.rules
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-mm-perf.conf" /etc/tmpfiles.d/99-duo-mm-perf.conf
 $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-sched.conf" /etc/sysctl.d/99-duo-sched.conf
 $SUDO install -o root -g root -m 0644 "$STAGE/mpv.conf" /etc/mpv/mpv.conf
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-irq-affinity" /usr/local/sbin/duo-irq-affinity
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-irq-affinity.service" /etc/systemd/system/duo-irq-affinity.service
+$SUDO install -o root -g root -m 0755 "$STAGE/duo-apply-uclamp" /usr/local/sbin/duo-apply-uclamp
+$SUDO install -o root -g root -m 0644 "$STAGE/zram-generator.conf" /etc/systemd/zram-generator.conf
+$SUDO install -o root -g root -m 0644 "$STAGE/duo-zram-recomp.service" /etc/systemd/system/duo-zram-recomp.service
+$SUDO install -o root -g root -m 0644 "$STAGE/duo-zram-recomp.timer" /etc/systemd/system/duo-zram-recomp.timer
 $SUDO install -d -o root -g root -m 0755 /etc/systemd/system/system.slice.d
 $SUDO install -o root -g root -m 0644 "$STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
 if [ -d "$STAGE/systemd-user" ]; then
@@ -831,6 +1025,9 @@ $SUDO install -o root -g root -m 0644 "$STAGE/org.duolinux.NightLightGuard.servi
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode" /usr/local/bin/duo-gamemode
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-power-profile" /usr/local/bin/duo-power-profile
+$SUDO install -o root -g root -m 0755 "$STAGE/dolphin-duo" /usr/local/bin/dolphin-duo
+$SUDO install -o root -g root -m 0755 "$STAGE/ps2-duo" /usr/local/bin/ps2-duo
+$SUDO install -o root -g root -m 0755 "$STAGE/vita3k-duo" /usr/local/bin/vita3k-duo
 
 if [ -d /usr/share/fex-emu ] && { [ ! -e /usr/share/fex-emu/Config.json ] || [ -L /usr/share/fex-emu/Config.json ]; }; then
     $SUDO ln -sfn /etc/fex-emu/Config.json /usr/share/fex-emu/Config.json
@@ -864,6 +1061,10 @@ if command -v systemctl >/dev/null 2>&1; then
     $SUDO systemctl set-property --runtime system.slice AllowedCPUs=0-3 >/dev/null 2>&1 || true
     $SUDO systemctl enable duo-irq-affinity.service >/dev/null 2>&1 || true
     $SUDO systemctl restart duo-irq-affinity.service >/dev/null 2>&1 || true
+    $SUDO systemctl enable --now duo-zram-recomp.timer >/dev/null 2>&1 || true
+fi
+if [ -x /usr/local/sbin/duo-apply-uclamp ]; then
+    $SUDO /usr/local/sbin/duo-apply-uclamp >/dev/null 2>&1 || true
 fi
 
 if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
@@ -926,6 +1127,7 @@ sha256sum \
     /etc/profile.d/duo-gpu.sh \
     /etc/drirc \
     /etc/fex-emu/Config.json \
+    /etc/box64.box64rc \
     /etc/udev/rules.d/99-duo-gpu-devfreq.rules \
     /etc/tmpfiles.d/99-duo-mm-perf.conf \
     /etc/xdg/autostart/kaccess.desktop \
@@ -934,13 +1136,16 @@ sha256sum \
     /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service \
     /usr/local/bin/duo-gamemode \
     /usr/local/sbin/duo-gamemode-ctl \
-    /usr/local/bin/duo-power-profile
+    /usr/local/bin/duo-power-profile \
+    /usr/local/bin/dolphin-duo \
+    /usr/local/bin/ps2-duo \
+    /usr/local/bin/vita3k-duo
 
 echo "==> Verifying fresh login shell environment:"
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${HOME:-/home/duo}" bash -lc '\''
-    printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_MAXINST=%s FEX_DYNAMICL1CACHE=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
+    printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s GLIBC_TUNABLES=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_MAXINST=%s FEX_DYNAMICL1CACHE=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
         "${TU_DEBUG:-unset}" "${MESA_SHADER_CACHE_MAX_SIZE:-unset}" "${MESA_DISK_CACHE_SINGLE_FILE:-unset}" \
-        "${MESA_VK_ENABLE_SUBMIT_THREAD:-unset}" "${MALLOC_ARENA_MAX:-unset}" "${FEX_VECTORTSOENABLED:-unset}" \
+        "${MESA_VK_ENABLE_SUBMIT_THREAD:-unset}" "${MALLOC_ARENA_MAX:-unset}" "${GLIBC_TUNABLES:-unset}" "${FEX_VECTORTSOENABLED:-unset}" \
         "${FEX_MEMCPYSETTSOENABLED:-unset}" "${FEX_MULTIBLOCK:-unset}" "${FEX_MAXINST:-unset}" "${FEX_DYNAMICL1CACHE:-unset}" "${FEX_SILENTLOG:-unset}" "${FEX_DISABLETELEMETRY:-unset}"
 '\''
 '

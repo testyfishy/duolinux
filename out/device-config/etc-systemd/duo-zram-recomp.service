@@ -1,0 +1,10 @@
+[Unit]
+Description=DuoLinux zram0 background zstd idle-page recompression (C2-1)
+ConditionPathExists=/sys/block/zram0/recompress
+
+[Service]
+Type=oneshot
+AllowedCPUs=0-3
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/bin/sh -c 'orig=$(awk "{print \$1}" /sys/block/zram0/mm_stat 2>/dev/null || echo 0); [ "${orig:-0}" -gt 1048576 ] || exit 0; echo all > /sys/block/zram0/idle && echo type=idle > /sys/block/zram0/recompress'

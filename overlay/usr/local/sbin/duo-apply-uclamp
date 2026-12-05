@@ -1,0 +1,34 @@
+#!/bin/bash
+root="/sys/fs/cgroup"
+u="${root}/user.slice"
+u1="${u}/user-1000.slice"
+srv="${u1}/user@1000.service"
+
+for _ in $(seq 1 25); do
+  [ -d "$srv/session.slice" ] && [ -d "$srv/app.slice" ] && break
+  sleep 0.2
+done
+
+for p in "$root" "$u" "$u1" "$srv"; do
+  [ -w "$p/cgroup.subtree_control" ] && echo "+cpu +cpuset" > "$p/cgroup.subtree_control" 2>/dev/null || true
+done
+
+for d in "$u" "$u1" "$srv" "$srv/session.slice" "$srv/app.slice"; do
+  [ -w "$d/cpu.uclamp.min" ] && echo 60 > "$d/cpu.uclamp.min" 2>/dev/null || true
+done
+
+for svc in "$srv/session.slice"/*.service "$srv/app.slice"/*.service; do
+  [ -w "$svc/cpu.uclamp.min" ] && echo 60 > "$svc/cpu.uclamp.min" 2>/dev/null || true
+done
+
+# Verified Stage 3 EEVDF + PREEMPT_LAZY winners (C3-2, C3-4)
+if [ -w /sys/kernel/debug/sched/preempt ]; then
+  echo lazy > /sys/kernel/debug/sched/preempt 2>/dev/null || true
+fi
+if [ -w /sys/kernel/debug/sched/base_slice_ns ]; then
+  echo 3000000 > /sys/kernel/debug/sched/base_slice_ns 2>/dev/null || true
+fi
+if [ -w /sys/kernel/debug/sched/migration_cost_ns ]; then
+  echo 1000000 > /sys/kernel/debug/sched/migration_cost_ns 2>/dev/null || true
+fi
+exit 0

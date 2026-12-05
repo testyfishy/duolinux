@@ -12,7 +12,6 @@ set_target_properties(duotube-sink PROPERTIES
 )
 
 target_compile_options(duotube-sink PRIVATE
-    -O2
     -Wall
     -Wextra
     -Wpedantic

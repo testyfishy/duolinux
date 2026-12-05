@@ -13,7 +13,7 @@ add_library(duotube_core STATIC
 )
 
 target_include_directories(duotube_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(duotube_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duotube_core PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(duotube_core PUBLIC
     DUOTUBE_VERSION="${PROJECT_VERSION}"
     QT_NO_KEYWORDS
@@ -33,13 +33,13 @@ target_link_libraries(duotube_core PUBLIC
 add_executable(duotube
     src/main.cpp
 )
-target_compile_options(duotube PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duotube PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duotube PRIVATE duotube_core)
 
 add_executable(duotube-selftest
     tests/selftest_main.cpp
 )
-target_compile_options(duotube-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duotube-selftest PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duotube-selftest PRIVATE duotube_core)
 
 install(TARGETS duotube RUNTIME DESTINATION bin)

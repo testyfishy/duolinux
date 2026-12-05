@@ -23,7 +23,7 @@ add_library(duoread_core STATIC
 )
 
 target_include_directories(duoread_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(duoread_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duoread_core PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(duoread_core PUBLIC
     DUOREAD_VERSION="${PROJECT_VERSION}"
     QT_NO_KEYWORDS
@@ -45,13 +45,13 @@ target_link_libraries(duoread_core PUBLIC
 add_executable(duoread
     src/main.cpp
 )
-target_compile_options(duoread PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duoread PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duoread PRIVATE duoread_core)
 
 add_executable(duoread-selftest
     tests/selftest_main.cpp
 )
-target_compile_options(duoread-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duoread-selftest PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duoread-selftest PRIVATE duoread_core)
 
 install(TARGETS duoread RUNTIME DESTINATION bin)

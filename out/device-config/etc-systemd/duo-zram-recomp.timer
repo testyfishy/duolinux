@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically recompress idle zram0 pages from lz4 to zstd (C2-1)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=15min
+AccuracySec=2min
+
+[Install]
+WantedBy=timers.target

@@ -21,7 +21,14 @@ for svc in "$srv/session.slice"/*.service "$srv/app.slice"/*.service; do
   [ -w "$svc/cpu.uclamp.min" ] && echo 60 > "$svc/cpu.uclamp.min" 2>/dev/null || true
 done
 
+# Verified Stage 3 EEVDF + PREEMPT_LAZY winners (C3-2, C3-4)
+if [ -w /sys/kernel/debug/sched/preempt ]; then
+  echo lazy > /sys/kernel/debug/sched/preempt 2>/dev/null || true
+fi
 if [ -w /sys/kernel/debug/sched/base_slice_ns ]; then
-  echo 1500000 > /sys/kernel/debug/sched/base_slice_ns 2>/dev/null || true
+  echo 3000000 > /sys/kernel/debug/sched/base_slice_ns 2>/dev/null || true
+fi
+if [ -w /sys/kernel/debug/sched/migration_cost_ns ]; then
+  echo 1000000 > /sys/kernel/debug/sched/migration_cost_ns 2>/dev/null || true
 fi
 exit 0

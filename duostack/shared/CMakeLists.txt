@@ -45,7 +45,7 @@ target_include_directories(duo_shared PUBLIC
 target_include_directories(duo_shared SYSTEM PRIVATE
     "${CMAKE_SOURCE_DIR}/third_party/quickjs"
 )
-target_compile_options(duo_shared PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duo_shared PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(duo_shared PUBLIC QT_NO_KEYWORDS)
 
 target_link_libraries(duo_shared PUBLIC

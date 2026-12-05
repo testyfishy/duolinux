@@ -1,0 +1,2615 @@
+{
+  "schema_version": 1,
+  "label": "pre_baseline",
+  "timestamp_utc": "2026-12-05T02:54:17Z",
+  "total_elapsed_s": 492.74,
+  "system_info": {
+    "uname": "Linux duo 7.2.11-nf-va48 #4 SMP PREEMPT_DYNAMIC Fri Dec  4 03:02:56 MST 2026 aarch64 GNU/Linux",
+    "cmdline": "console=tty0 root=LABEL=STORAGE rw rootwait loglevel=7 panic=30 video=efifb:off gpt clk_ignore_unused rdinit=/duo-init boot=LABEL=ROCKNIX disk=LABEL=STORAGE allow_mismatched_32bit_el0 systemd.show_status=1 drm.edid_firmware=DP-1:edid/bottom-screen.bin",
+    "glibc_version": "ldd (Debian GLIBC 2.41-12+deb13u5) 2.41",
+    "box64_version": "Box64 arm64 v0.4.5 16bfa06f6 with Dynarec built on Nov 30 2026 18:35:56",
+    "preempt_mode": "(full) lazy",
+    "thp_enabled": "always [madvise] never",
+    "mthp_enabled": {
+      "hugepages-1024kB": "always inherit madvise [never]",
+      "hugepages-128kB": "always inherit madvise [never]",
+      "hugepages-16kB": "always inherit madvise [never]",
+      "hugepages-2048kB": "always [inherit] madvise never",
+      "hugepages-256kB": "always inherit madvise [never]",
+      "hugepages-32kB": "always inherit madvise [never]",
+      "hugepages-512kB": "always inherit madvise [never]",
+      "hugepages-64kB": "always inherit madvise [never]",
+      "hugepages-8kB": ""
+    },
+    "cpuidle_governor": "menu",
+    "cpuidle_a73_states": {
+      "state0": {
+        "name": "WFI",
+        "latency_us": 1,
+        "residency_us": 1,
+        "disable": 0
+      },
+      "state1": {
+        "name": "cpu-sleep-1-0",
+        "latency_us": 621,
+        "residency_us": 1110,
+        "disable": 0
+      }
+    },
+    "schedutil_a73_rate_limit_us": 1000,
+    "sched_base_slice_ns": 1500000,
+    "zramctl": "NAME       ALGORITHM DISKSIZE DATA COMPR TOTAL STREAMS MOUNTPOINT\n/dev/zram0 zstd          2.7G   8K  995B   32K         [SWAP]",
+    "glibc_tunables_env": "",
+    "malloc_arena_max_env": "",
+    "fex_config": {
+      "Config": {
+        "VectorTSOEnabled": "0",
+        "MemcpySetTSOEnabled": "0",
+        "Multiblock": "1",
+        "MaxInst": "500",
+        "DynamicL1Cache": "0",
+        "SMCChecks": "mtrack",
+        "VolatileMetadata": "1",
+        "SilentLog": "1",
+        "DisableTelemetry": "1"
+      }
+    },
+    "fan_profile": "balanced"
+  },
+  "telemetry_start": {
+    "ts": 1796438767.4,
+    "a73_max_c": 53.8,
+    "a73_avg_c": 52.38,
+    "gpu_c": 50.3,
+    "a53_cur_khz": 300000,
+    "a53_max_khz": 1804800,
+    "a73_gov": "schedutil",
+    "a73_cur_khz": 1401600,
+    "a73_min_khz": 300000,
+    "a73_max_khz": 2016000,
+    "gpu_gov": "simple_ondemand",
+    "gpu_cur_hz": 320000000,
+    "fan_pwm": 0,
+    "fan_rpm": 0,
+    "fan_profile": "balanced",
+    "gamemode_refcount": 0,
+    "ipi1_a73_total": 15834150,
+    "ebi_peak_kbps": 800000
+  },
+  "telemetry_end": {
+    "ts": 1796439257.71,
+    "a73_max_c": 56.7,
+    "a73_avg_c": 56.62,
+    "gpu_c": 55.4,
+    "a53_cur_khz": 300000,
+    "a53_max_khz": 1804800,
+    "a73_gov": "schedutil",
+    "a73_cur_khz": 652800,
+    "a73_min_khz": 300000,
+    "a73_max_khz": 2016000,
+    "gpu_gov": "simple_ondemand",
+    "gpu_cur_hz": 320000000,
+    "fan_pwm": 98,
+    "fan_rpm": 10967,
+    "fan_profile": "balanced",
+    "gamemode_refcount": 0,
+    "ipi1_a73_total": 16710985,
+    "ebi_peak_kbps": 800000
+  },
+  "dmesg_faults_delta": 0,
+  "iterations": [
+    {
+      "iteration": 1,
+      "cooldown_wait_s": 0.02,
+      "start_a73_c": 54.1,
+      "stages": {
+        "stage1_cache_tlb_ipc": {
+          "metrics": {
+            "ptr_chase_ns": {
+              "16kb": 2.554,
+              "256kb": 12.45,
+              "2mb": 214.224,
+              "16mb": 327.919,
+              "64mb": 381.944,
+              "64mb_madv_hugepage": 265.243
+            },
+            "compute_1t": {
+              "int_alu_mops_s": 992.89,
+              "int_alu_ms": 100.72,
+              "fp32_simd_gflops": 7.591,
+              "fp32_simd_ms": 33.73,
+              "crc32_arx_mb_s": 2214.53,
+              "crc32_arx_ms": 9.03,
+              "sgemm128_gflops": 4.582,
+              "sgemm128_ms": 36.61
+            },
+            "compute_4t": {
+              "int_alu_mops_s": 3876.48,
+              "int_alu_ms": 103.19,
+              "fp32_simd_gflops": 29.348,
+              "fp32_simd_ms": 34.89,
+              "crc32_arx_mb_s": 1382.08,
+              "crc32_arx_ms": 57.88,
+              "sgemm128_gflops": 17.426,
+              "sgemm128_ms": 38.51
+            }
+          },
+          "elapsed_s": 5.438,
+          "ipi1_a73_delta": 27,
+          "telemetry_before": {
+            "ts": 1796438767.44,
+            "a73_max_c": 53.5,
+            "a73_avg_c": 52.23,
+            "gpu_c": 50.3,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 1056000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15834156,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438773.0,
+            "a73_max_c": 55.8,
+            "a73_avg_c": 55.6,
+            "gpu_c": 50.9,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15834183,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage2_memory_vm_zram": {
+          "metrics": {
+            "stream_64mb_1t": {
+              "copy_best_mb_s": 9690.3,
+              "copy_mean_mb_s": 9600.0,
+              "triad_best_mb_s": 9639.0,
+              "triad_mean_mb_s": 9414.1
+            },
+            "stream_64mb_4t": {
+              "copy_best_mb_s": 6914.3,
+              "copy_mean_mb_s": 6725.7,
+              "triad_best_mb_s": 6091.2,
+              "triad_mean_mb_s": 5951.7
+            },
+            "page_fault_64mb": {
+              "1t_k_faults_s": 29.39,
+              "1t_ms": 557.56,
+              "4t_k_faults_s": 77.87,
+              "4t_ms": 210.4
+            },
+            "lz4_inproc_32mb": {
+              "compress_mb_s": 112.3,
+              "decompress_mb_s": 101.3,
+              "ratio": 2.44
+            },
+            "ebi_peak_kbps_during": 7216000,
+            "a73_peak_khz_during": 2016000,
+            "zstd_32mb": {
+              "compress_1t_mb_s": 99.83,
+              "decompress_1t_mb_s": 187.12,
+              "compress_4t_mb_s": 116.58,
+              "ratio": 3.926
+            }
+          },
+          "elapsed_s": 12.046,
+          "ipi1_a73_delta": 254,
+          "telemetry_before": {
+            "ts": 1796438773.03,
+            "a73_max_c": 55.4,
+            "a73_avg_c": 54.73,
+            "gpu_c": 50.9,
+            "a53_cur_khz": 1804800,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 652800,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15834186,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438785.16,
+            "a73_max_c": 54.1,
+            "a73_avg_c": 53.8,
+            "gpu_c": 51.2,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15834440,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage3_sched_dvfs_idle": {
+          "metrics": {
+            "wakeup_2ms_us": {
+              "avg": 380.4,
+              "p50": 540.65,
+              "p95": 624.45,
+              "p99": 689.92,
+              "max": 1032.01,
+              "spikes_gt_200us": 156,
+              "nivcsw": 0
+            },
+            "wakeup_5ms_us": {
+              "avg": 546.4,
+              "p50": 555.83,
+              "p95": 610.1,
+              "p99": 816.3,
+              "max": 951.51,
+              "spikes_gt_200us": 192,
+              "nivcsw": 0
+            },
+            "ctx_switch": {
+              "pipe_2t_same_cpu_us": 128.832,
+              "pipe_2t_cross_core_us": 80.832,
+              "eventfd_8t_ring_us_hop": 458.351,
+              "eventfd_8t_k_switches_s": 2.18
+            },
+            "contention_8t_on_4c": {
+              "total_mops_s": 1058.48,
+              "fairness_cov_pct": 61.26,
+              "nivcsw": 254,
+              "nvcsw": 0
+            },
+            "schedutil_ramp": {
+              "start_khz_avg": 300000,
+              "target_khz": 1915200,
+              "peak_khz_avg": 2016000,
+              "ramp_avg_ms": 70.16,
+              "ramp_min_ms": 68.36,
+              "ramp_max_ms": 72.15,
+              "reached_trials": 5
+            }
+          },
+          "elapsed_s": 9.647,
+          "ipi1_a73_delta": 27932,
+          "telemetry_before": {
+            "ts": 1796438786.42,
+            "a73_max_c": 54.5,
+            "a73_avg_c": 54.05,
+            "gpu_c": 51.6,
+            "a53_cur_khz": 1420800,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15835000,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438796.22,
+            "a73_max_c": 51.9,
+            "a73_avg_c": 51.3,
+            "gpu_c": 50.6,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15862932,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage4_syscall_ipc_futex": {
+          "metrics": {
+            "getpid_syscall_ns": 28797.6,
+            "clock_gettime_vdso_ns": 40.14,
+            "futex_cross_core_ns_op": 16276.8,
+            "futex_same_cpu_ns_op": 64004.5
+          },
+          "elapsed_s": 3.63,
+          "ipi1_a73_delta": 72,
+          "telemetry_before": {
+            "ts": 1796438796.25,
+            "a73_max_c": 51.6,
+            "a73_avg_c": 51.15,
+            "gpu_c": 50.3,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15862932,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438800.05,
+            "a73_max_c": 52.5,
+            "a73_avg_c": 52.2,
+            "gpu_c": 50.6,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15863004,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage5_allocator_glibc_simd": {
+          "metrics": {
+            "malloc_4t": {
+              "small_m_allocs_s": 46.595,
+              "small_ms": 21.46,
+              "medium_m_allocs_s": 5.347,
+              "medium_ms": 44.88,
+              "mixed_handoff_m_allocs_s": 0.179,
+              "mixed_handoff_ms": 893.81
+            },
+            "glibc_simd_gb_s": {
+              "memcpy_4kb": 11.5,
+              "memcpy_64kb": 7.96,
+              "memcpy_4mb": 4.5,
+              "memset_4kb": 15.64,
+              "memset_64kb": 8.32,
+              "memset_4mb": 9.04,
+              "memcmp_4kb": 7.61,
+              "memcmp_64kb": 6.74,
+              "memcmp_4mb": 4.81
+            },
+            "userspace_python_sqlite": {
+              "python3_startup_avg_ms": 133.89,
+              "python3_startup_min_ms": 121.55,
+              "python3_json_5k_ms": 109.5,
+              "sqlite_mem_tx_ms": 211.36
+            }
+          },
+          "elapsed_s": 1.902,
+          "ipi1_a73_delta": 11951,
+          "telemetry_before": {
+            "ts": 1796438800.08,
+            "a73_max_c": 52.5,
+            "a73_avg_c": 52.05,
+            "gpu_c": 50.6,
+            "a53_cur_khz": 614400,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15863004,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438802.12,
+            "a73_max_c": 54.8,
+            "a73_avg_c": 54.38,
+            "gpu_c": 51.9,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15874955,
+            "ebi_peak_kbps": 7216000
+          }
+        },
+        "stage6_translation_jit": {
+          "fex_2612_duobench_s3": {
+            "result": {
+              "arch": "x86_64",
+              "scale": 3,
+              "int_ms": 1054.63,
+              "sse2_ms": 455.72,
+              "mt4_ms": 610.92,
+              "total_ms": 2121.27,
+              "score": 141.4,
+              "chk": "bd724271_2d5264f8_1089.728"
+            },
+            "raw_tail": [
+              "{\"arch\":\"x86_64\",\"scale\":3,\"int_ms\":1054.63,\"sse2_ms\":455.72,\"mt4_ms\":610.92,\"total_ms\":2121.27,\"score\":141.4,\"chk\":\"bd724271_2d5264f8_1089.728\"}"
+            ],
+            "telemetry_before": {
+              "ts": 1796438803.47,
+              "a73_max_c": 55.1,
+              "a73_avg_c": 54.7,
+              "gpu_c": 51.2,
+              "a53_cur_khz": 300000,
+              "a53_max_khz": 1804800,
+              "a73_gov": "schedutil",
+              "a73_cur_khz": 300000,
+              "a73_min_khz": 300000,
+              "a73_max_khz": 2016000,
+              "gpu_gov": "simple_ondemand",
+              "gpu_cur_hz": 320000000,
+              "fan_pwm": 0,
+              "fan_rpm": 0,
+              "fan_profile": "balanced",
+              "gamemode_refcount": 0,
+              "ipi1_a73_total": 15874957,
+              "ebi_peak_kbps": 1804000
+            },
+            "telemetry_after": {
+              "ts": 1796438820.24,
+              "a73_max_c": 54.5,
+              "a73_avg_c": 54.05,
+              "gpu_c": 51.2,
+              "a53_cur_khz": 300000,
+              "a53_max_khz": 1804800,
+              "a73_gov": "schedutil",
+              "a73_cur_khz": 1401600,
+              "a73_min_khz": 300000,
+              "a73_max_khz": 2016000,
+              "gpu_gov": "simple_ondemand",
+              "gpu_cur_hz": 320000000,
+              "fan_pwm": 0,
+              "fan_rpm": 0,
+              "fan_profile": "balanced",
+              "gamemode_refcount": 0,
+              "ipi1_a73_total": 15923289,
+              "ebi_peak_kbps": 1804000
+            }
+          },
+          "box64_045": {
+            "duobench_cpu_elf_x64": {
+              "result": {
+                "arch": "x86_64_elf",
+                "scale": 3,
+                "int_ms": 1107.09,
+                "sse2_ms": 463.75,
+                "mt4_ms": 537.28,
+                "total_ms": 2108.12,
+                "score": 142.3,
+                "chk": "bd724271_2d5264f8_1089.728"
+              },
+              "telemetry_before": {
+                "ts": 1796438820.27,
+                "a73_max_c": 54.1,
+                "a73_avg_c": 53.33,
+                "gpu_c": 51.2,
+                "a53_cur_khz": 300000,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 15923291,
+                "ebi_peak_kbps": 1200000
+              },
+              "telemetry_after": {
+                "ts": 1796438822.61,
+                "a73_max_c": 67.4,
+                "a73_avg_c": 66.08,
+                "gpu_c": 52.8,
+                "a53_cur_khz": 614400,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 15923328,
+                "ebi_peak_kbps": 1804000
+              }
+            },
+            "cpu_microbench_x86_64": {
+              "result": {
+                "arch": "x86_64",
+                "cpus": [
+                  4,
+                  5,
+                  6,
+                  7
+                ],
+                "stage1_cache_tlb_ipc": {
+                  "compute_1t": {
+                    "int_alu_mops_s": 652.5,
+                    "int_alu_ms": 153.26,
+                    "fp32_simd_gflops": 6.433,
+                    "fp32_simd_ms": 39.8,
+                    "crc32_arx_mb_s": 166.43,
+                    "crc32_arx_ms": 120.17,
+                    "sgemm128_gflops": 2.116,
+                    "sgemm128_ms": 79.3
+                  },
+                  "compute_4t": {
+                    "int_alu_mops_s": 2786.33,
+                    "int_alu_ms": 143.56,
+                    "fp32_simd_gflops": 28.654,
+                    "fp32_simd_ms": 35.74,
+                    "crc32_arx_mb_s": 602.84,
+                    "crc32_arx_ms": 132.71,
+                    "sgemm128_gflops": 8.301,
+                    "sgemm128_ms": 80.85
+                  }
+                },
+                "elapsed_s": 0.792,
+                "sink": 17073359584675511512
+              },
+              "telemetry_before": {
+                "ts": 1796438822.64,
+                "a73_max_c": 62.8,
+                "a73_avg_c": 62.2,
+                "gpu_c": 52.8,
+                "a53_cur_khz": 300000,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 15923330,
+                "ebi_peak_kbps": 1804000
+              },
+              "telemetry_after": {
+                "ts": 1796438823.77,
+                "a73_max_c": 61.2,
+                "a73_avg_c": 60.5,
+                "gpu_c": 52.5,
+                "a53_cur_khz": 300000,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 15923377,
+                "ebi_peak_kbps": 1804000
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "iteration": 2,
+      "cooldown_wait_s": 2.05,
+      "start_a73_c": 52.8,
+      "stages": {
+        "stage1_cache_tlb_ipc": {
+          "metrics": {
+            "ptr_chase_ns": {
+              "16kb": 2.555,
+              "256kb": 12.371,
+              "2mb": 215.192,
+              "16mb": 328.187,
+              "64mb": 383.683,
+              "64mb_madv_hugepage": 269.753
+            },
+            "compute_1t": {
+              "int_alu_mops_s": 993.84,
+              "int_alu_ms": 100.62,
+              "fp32_simd_gflops": 7.695,
+              "fp32_simd_ms": 33.27,
+              "crc32_arx_mb_s": 2096.05,
+              "crc32_arx_ms": 9.54,
+              "sgemm128_gflops": 4.586,
+              "sgemm128_ms": 36.59
+            },
+            "compute_4t": {
+              "int_alu_mops_s": 3872.04,
+              "int_alu_ms": 103.3,
+              "fp32_simd_gflops": 29.937,
+              "fp32_simd_ms": 34.2,
+              "crc32_arx_mb_s": 1409.74,
+              "crc32_arx_ms": 56.75,
+              "sgemm128_gflops": 17.409,
+              "sgemm128_ms": 38.55
+            }
+          },
+          "elapsed_s": 5.455,
+          "ipi1_a73_delta": 27,
+          "telemetry_before": {
+            "ts": 1796438825.85,
+            "a73_max_c": 53.5,
+            "a73_avg_c": 52.45,
+            "gpu_c": 51.2,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 652800,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15923386,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438831.42,
+            "a73_max_c": 57.7,
+            "a73_avg_c": 57.27,
+            "gpu_c": 51.9,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15923413,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage2_memory_vm_zram": {
+          "metrics": {
+            "stream_64mb_1t": {
+              "copy_best_mb_s": 9683.0,
+              "copy_mean_mb_s": 9607.4,
+              "triad_best_mb_s": 9690.6,
+              "triad_mean_mb_s": 9419.3
+            },
+            "stream_64mb_4t": {
+              "copy_best_mb_s": 6918.0,
+              "copy_mean_mb_s": 6789.7,
+              "triad_best_mb_s": 6218.3,
+              "triad_mean_mb_s": 6069.2
+            },
+            "page_fault_64mb": {
+              "1t_k_faults_s": 29.39,
+              "1t_ms": 557.5,
+              "4t_k_faults_s": 78.23,
+              "4t_ms": 209.43
+            },
+            "lz4_inproc_32mb": {
+              "compress_mb_s": 112.2,
+              "decompress_mb_s": 102.5,
+              "ratio": 2.44
+            },
+            "ebi_peak_kbps_during": 7216000,
+            "a73_peak_khz_during": 2016000,
+            "zstd_32mb": {
+              "compress_1t_mb_s": 99.29,
+              "decompress_1t_mb_s": 187.29,
+              "compress_4t_mb_s": 117.68,
+              "ratio": 3.926
+            }
+          },
+          "elapsed_s": 12.013,
+          "ipi1_a73_delta": 265,
+          "telemetry_before": {
+            "ts": 1796438831.45,
+            "a73_max_c": 56.4,
+            "a73_avg_c": 55.92,
+            "gpu_c": 51.9,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 652800,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15923416,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438843.52,
+            "a73_max_c": 55.4,
+            "a73_avg_c": 55.1,
+            "gpu_c": 52.2,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15923681,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage3_sched_dvfs_idle": {
+          "metrics": {
+            "wakeup_2ms_us": {
+              "avg": 383.31,
+              "p50": 540.02,
+              "p95": 604.09,
+              "p99": 675.49,
+              "max": 696.79,
+              "spikes_gt_200us": 165,
+              "nivcsw": 0
+            },
+            "wakeup_5ms_us": {
+              "avg": 530.82,
+              "p50": 553.9,
+              "p95": 632.65,
+              "p99": 757.13,
+              "max": 758.75,
+              "spikes_gt_200us": 190,
+              "nivcsw": 0
+            },
+            "ctx_switch": {
+              "pipe_2t_same_cpu_us": 128.952,
+              "pipe_2t_cross_core_us": 80.022,
+              "eventfd_8t_ring_us_hop": 448.09,
+              "eventfd_8t_k_switches_s": 2.23
+            },
+            "contention_8t_on_4c": {
+              "total_mops_s": 1057.76,
+              "fairness_cov_pct": 16.29,
+              "nivcsw": 423,
+              "nvcsw": 0
+            },
+            "schedutil_ramp": {
+              "start_khz_avg": 300000,
+              "target_khz": 1915200,
+              "peak_khz_avg": 2016000,
+              "ramp_avg_ms": 66.6,
+              "ramp_min_ms": 63.41,
+              "ramp_max_ms": 72.0,
+              "reached_trials": 5
+            }
+          },
+          "elapsed_s": 9.539,
+          "ipi1_a73_delta": 27931,
+          "telemetry_before": {
+            "ts": 1796438844.76,
+            "a73_max_c": 55.1,
+            "a73_avg_c": 54.62,
+            "gpu_c": 52.2,
+            "a53_cur_khz": 1420800,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15924239,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438854.57,
+            "a73_max_c": 52.5,
+            "a73_avg_c": 51.9,
+            "gpu_c": 50.9,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15952170,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage4_syscall_ipc_futex": {
+          "metrics": {
+            "getpid_syscall_ns": 28806.53,
+            "clock_gettime_vdso_ns": 40.12,
+            "futex_cross_core_ns_op": 16629.4,
+            "futex_same_cpu_ns_op": 64043.5
+          },
+          "elapsed_s": 3.638,
+          "ipi1_a73_delta": 99,
+          "telemetry_before": {
+            "ts": 1796438854.6,
+            "a73_max_c": 52.5,
+            "a73_avg_c": 51.98,
+            "gpu_c": 51.2,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15952170,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438858.39,
+            "a73_max_c": 53.2,
+            "a73_avg_c": 52.9,
+            "gpu_c": 51.6,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15952269,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage5_allocator_glibc_simd": {
+          "metrics": {
+            "malloc_4t": {
+              "small_m_allocs_s": 46.549,
+              "small_ms": 21.48,
+              "medium_m_allocs_s": 5.396,
+              "medium_ms": 44.48,
+              "mixed_handoff_m_allocs_s": 0.183,
+              "mixed_handoff_ms": 876.34
+            },
+            "glibc_simd_gb_s": {
+              "memcpy_4kb": 10.5,
+              "memcpy_64kb": 8.05,
+              "memcpy_4mb": 4.56,
+              "memset_4kb": 15.59,
+              "memset_64kb": 8.09,
+              "memset_4mb": 10.27,
+              "memcmp_4kb": 7.53,
+              "memcmp_64kb": 6.29,
+              "memcmp_4mb": 4.64
+            },
+            "userspace_python_sqlite": {
+              "python3_startup_avg_ms": 144.64,
+              "python3_startup_min_ms": 121.77,
+              "python3_json_5k_ms": 110.03,
+              "sqlite_mem_tx_ms": 211.06
+            }
+          },
+          "elapsed_s": 1.899,
+          "ipi1_a73_delta": 11861,
+          "telemetry_before": {
+            "ts": 1796438858.42,
+            "a73_max_c": 53.2,
+            "a73_avg_c": 52.75,
+            "gpu_c": 51.2,
+            "a53_cur_khz": 614400,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15952269,
+            "ebi_peak_kbps": 800000
+          },
+          "telemetry_after": {
+            "ts": 1796438860.46,
+            "a73_max_c": 55.1,
+            "a73_avg_c": 54.8,
+            "gpu_c": 52.5,
+            "a53_cur_khz": 300000,
+            "a53_max_khz": 1804800,
+            "a73_gov": "schedutil",
+            "a73_cur_khz": 300000,
+            "a73_min_khz": 300000,
+            "a73_max_khz": 2016000,
+            "gpu_gov": "simple_ondemand",
+            "gpu_cur_hz": 320000000,
+            "fan_pwm": 0,
+            "fan_rpm": 0,
+            "fan_profile": "balanced",
+            "gamemode_refcount": 0,
+            "ipi1_a73_total": 15964130,
+            "ebi_peak_kbps": 800000
+          }
+        },
+        "stage6_translation_jit": {
+          "fex_2612_duobench_s3": {
+            "result": {
+              "arch": "x86_64",
+              "scale": 3,
+              "int_ms": 1051.35,
+              "sse2_ms": 453.88,
+              "mt4_ms": 606.47,
+              "total_ms": 2111.7,
+              "score": 142.1,
+              "chk": "bd724271_2d5264f8_1089.728"
+            },
+            "raw_tail": [
+              "{\"arch\":\"x86_64\",\"scale\":3,\"int_ms\":1051.35,\"sse2_ms\":453.88,\"mt4_ms\":606.47,\"total_ms\":2111.70,\"score\":142.1,\"chk\":\"bd724271_2d5264f8_1089.728\"}"
+            ],
+            "telemetry_before": {
+              "ts": 1796438861.82,
+              "a73_max_c": 57.4,
+              "a73_avg_c": 55.85,
+              "gpu_c": 52.2,
+              "a53_cur_khz": 300000,
+              "a53_max_khz": 1804800,
+              "a73_gov": "schedutil",
+              "a73_cur_khz": 2016000,
+              "a73_min_khz": 300000,
+              "a73_max_khz": 2016000,
+              "gpu_gov": "simple_ondemand",
+              "gpu_cur_hz": 320000000,
+              "fan_pwm": 0,
+              "fan_rpm": 0,
+              "fan_profile": "balanced",
+              "gamemode_refcount": 0,
+              "ipi1_a73_total": 15964134,
+              "ebi_peak_kbps": 1804000
+            },
+            "telemetry_after": {
+              "ts": 1796438878.86,
+              "a73_max_c": 56.4,
+              "a73_avg_c": 55.27,
+              "gpu_c": 51.9,
+              "a53_cur_khz": 300000,
+              "a53_max_khz": 1804800,
+              "a73_gov": "schedutil",
+              "a73_cur_khz": 1401600,
+              "a73_min_khz": 300000,
+              "a73_max_khz": 2016000,
+              "gpu_gov": "simple_ondemand",
+              "gpu_cur_hz": 320000000,
+              "fan_pwm": 0,
+              "fan_rpm": 0,
+              "fan_profile": "balanced",
+              "gamemode_refcount": 0,
+              "ipi1_a73_total": 16012989,
+              "ebi_peak_kbps": 1804000
+            }
+          },
+          "box64_045": {
+            "duobench_cpu_elf_x64": {
+              "result": {
+                "arch": "x86_64_elf",
+                "scale": 3,
+                "int_ms": 1106.67,
+                "sse2_ms": 463.4,
+                "mt4_ms": 536.18,
+                "total_ms": 2106.25,
+                "score": 142.4,
+                "chk": "bd724271_2d5264f8_1089.728"
+              },
+              "telemetry_before": {
+                "ts": 1796438878.88,
+                "a73_max_c": 54.5,
+                "a73_avg_c": 53.98,
+                "gpu_c": 51.6,
+                "a53_cur_khz": 300000,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 16012991,
+                "ebi_peak_kbps": 1200000
+              },
+              "telemetry_after": {
+                "ts": 1796438881.23,
+                "a73_max_c": 67.7,
+                "a73_avg_c": 66.33,
+                "gpu_c": 52.8,
+                "a53_cur_khz": 300000,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 16013003,
+                "ebi_peak_kbps": 1200000
+              }
+            },
+            "cpu_microbench_x86_64": {
+              "result": {
+                "arch": "x86_64",
+                "cpus": [
+                  4,
+                  5,
+                  6,
+                  7
+                ],
+                "stage1_cache_tlb_ipc": {
+                  "compute_1t": {
+                    "int_alu_mops_s": 710.64,
+                    "int_alu_ms": 140.72,
+                    "fp32_simd_gflops": 7.953,
+                    "fp32_simd_ms": 32.19,
+                    "crc32_arx_mb_s": 172.93,
+                    "crc32_arx_ms": 115.65,
+                    "sgemm128_gflops": 2.197,
+                    "sgemm128_ms": 76.38
+                  },
+                  "compute_4t": {
+                    "int_alu_mops_s": 2708.49,
+                    "int_alu_ms": 147.68,
+                    "fp32_simd_gflops": 28.601,
+                    "fp32_simd_ms": 35.8,
+                    "crc32_arx_mb_s": 589.5,
+                    "crc32_arx_ms": 135.71,
+                    "sgemm128_gflops": 8.287,
+                    "sgemm128_ms": 80.98
+                  }
+                },
+                "elapsed_s": 0.767,
+                "sink": 17073359584675511512
+              },
+              "telemetry_before": {
+                "ts": 1796438881.26,
+                "a73_max_c": 63.5,
+                "a73_avg_c": 62.67,
+                "gpu_c": 52.8,
+                "a53_cur_khz": 300000,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 16013005,
+                "ebi_peak_kbps": 1200000
+              },
+              "telemetry_after": {
+                "ts": 1796438882.3,
+                "a73_max_c": 67.7,
+                "a73_avg_c": 66.25,
+                "gpu_c": 53.2,
+                "a53_cur_khz": 300000,
+                "a53_max_khz": 1804800,
+                "a73_gov": "schedutil",
+                "a73_cur_khz": 652800,
+                "a73_min_khz": 300000,
+                "a73_max_khz": 2016000,
+                "gpu_gov": "simple_ondemand",
+                "gpu_cur_hz": 320000000,
+                "fan_pwm": 0,
+                "fan_rpm": 0,
+                "fan_profile": "balanced",
+                "gamemode_refcount": 0,
+                "ipi1_a73_total": 16013055,
+                "ebi_peak_kbps": 1804000
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "summary": {
+    "cooldown_wait_s": {
+      "values": [
+        0.02,
+        2.05
+      ],
+      "mean": 1.035,
+      "median": 1.035,
+      "spread_pct": 196.14
+    },
+    "iteration": {
+      "values": [
+        1.0,
+        2.0
+      ],
+      "mean": 1.5,
+      "median": 1.5,
+      "spread_pct": 66.67
+    },
+    "stages.stage1_cache_tlb_ipc.elapsed_s": {
+      "values": [
+        5.438,
+        5.455
+      ],
+      "mean": 5.4465,
+      "median": 5.4465,
+      "spread_pct": 0.31
+    },
+    "stages.stage1_cache_tlb_ipc.ipi1_a73_delta": {
+      "values": [
+        27.0,
+        27.0
+      ],
+      "mean": 27.0,
+      "median": 27.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.crc32_arx_mb_s": {
+      "values": [
+        2214.53,
+        2096.05
+      ],
+      "mean": 2155.29,
+      "median": 2155.29,
+      "spread_pct": 5.5
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.crc32_arx_ms": {
+      "values": [
+        9.03,
+        9.54
+      ],
+      "mean": 9.285,
+      "median": 9.285,
+      "spread_pct": 5.49
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.fp32_simd_gflops": {
+      "values": [
+        7.591,
+        7.695
+      ],
+      "mean": 7.643,
+      "median": 7.643,
+      "spread_pct": 1.36
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.fp32_simd_ms": {
+      "values": [
+        33.73,
+        33.27
+      ],
+      "mean": 33.5,
+      "median": 33.5,
+      "spread_pct": 1.37
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.int_alu_mops_s": {
+      "values": [
+        992.89,
+        993.84
+      ],
+      "mean": 993.365,
+      "median": 993.365,
+      "spread_pct": 0.1
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.int_alu_ms": {
+      "values": [
+        100.72,
+        100.62
+      ],
+      "mean": 100.67,
+      "median": 100.67,
+      "spread_pct": 0.1
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.sgemm128_gflops": {
+      "values": [
+        4.582,
+        4.586
+      ],
+      "mean": 4.584,
+      "median": 4.584,
+      "spread_pct": 0.09
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_1t.sgemm128_ms": {
+      "values": [
+        36.61,
+        36.59
+      ],
+      "mean": 36.6,
+      "median": 36.6,
+      "spread_pct": 0.05
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.crc32_arx_mb_s": {
+      "values": [
+        1382.08,
+        1409.74
+      ],
+      "mean": 1395.91,
+      "median": 1395.91,
+      "spread_pct": 1.98
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.crc32_arx_ms": {
+      "values": [
+        57.88,
+        56.75
+      ],
+      "mean": 57.315,
+      "median": 57.315,
+      "spread_pct": 1.97
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.fp32_simd_gflops": {
+      "values": [
+        29.348,
+        29.937
+      ],
+      "mean": 29.6425,
+      "median": 29.6425,
+      "spread_pct": 1.99
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.fp32_simd_ms": {
+      "values": [
+        34.89,
+        34.2
+      ],
+      "mean": 34.545,
+      "median": 34.545,
+      "spread_pct": 2.0
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.int_alu_mops_s": {
+      "values": [
+        3876.48,
+        3872.04
+      ],
+      "mean": 3874.26,
+      "median": 3874.26,
+      "spread_pct": 0.11
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.int_alu_ms": {
+      "values": [
+        103.19,
+        103.3
+      ],
+      "mean": 103.245,
+      "median": 103.245,
+      "spread_pct": 0.11
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.sgemm128_gflops": {
+      "values": [
+        17.426,
+        17.409
+      ],
+      "mean": 17.4175,
+      "median": 17.4175,
+      "spread_pct": 0.1
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.compute_4t.sgemm128_ms": {
+      "values": [
+        38.51,
+        38.55
+      ],
+      "mean": 38.53,
+      "median": 38.53,
+      "spread_pct": 0.1
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.16kb": {
+      "values": [
+        2.554,
+        2.555
+      ],
+      "mean": 2.5545,
+      "median": 2.5545,
+      "spread_pct": 0.04
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.16mb": {
+      "values": [
+        327.919,
+        328.187
+      ],
+      "mean": 328.053,
+      "median": 328.053,
+      "spread_pct": 0.08
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.256kb": {
+      "values": [
+        12.45,
+        12.371
+      ],
+      "mean": 12.4105,
+      "median": 12.4105,
+      "spread_pct": 0.64
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.2mb": {
+      "values": [
+        214.224,
+        215.192
+      ],
+      "mean": 214.708,
+      "median": 214.708,
+      "spread_pct": 0.45
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.64mb": {
+      "values": [
+        381.944,
+        383.683
+      ],
+      "mean": 382.8135,
+      "median": 382.8135,
+      "spread_pct": 0.45
+    },
+    "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.64mb_madv_hugepage": {
+      "values": [
+        265.243,
+        269.753
+      ],
+      "mean": 267.498,
+      "median": 267.498,
+      "spread_pct": 1.69
+    },
+    "stages.stage2_memory_vm_zram.elapsed_s": {
+      "values": [
+        12.046,
+        12.013
+      ],
+      "mean": 12.0295,
+      "median": 12.0295,
+      "spread_pct": 0.27
+    },
+    "stages.stage2_memory_vm_zram.ipi1_a73_delta": {
+      "values": [
+        254.0,
+        265.0
+      ],
+      "mean": 259.5,
+      "median": 259.5,
+      "spread_pct": 4.24
+    },
+    "stages.stage2_memory_vm_zram.metrics.a73_peak_khz_during": {
+      "values": [
+        2016000.0,
+        2016000.0
+      ],
+      "mean": 2016000.0,
+      "median": 2016000.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage2_memory_vm_zram.metrics.ebi_peak_kbps_during": {
+      "values": [
+        7216000.0,
+        7216000.0
+      ],
+      "mean": 7216000.0,
+      "median": 7216000.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage2_memory_vm_zram.metrics.lz4_inproc_32mb.compress_mb_s": {
+      "values": [
+        112.3,
+        112.2
+      ],
+      "mean": 112.25,
+      "median": 112.25,
+      "spread_pct": 0.09
+    },
+    "stages.stage2_memory_vm_zram.metrics.lz4_inproc_32mb.decompress_mb_s": {
+      "values": [
+        101.3,
+        102.5
+      ],
+      "mean": 101.9,
+      "median": 101.9,
+      "spread_pct": 1.18
+    },
+    "stages.stage2_memory_vm_zram.metrics.lz4_inproc_32mb.ratio": {
+      "values": [
+        2.44,
+        2.44
+      ],
+      "mean": 2.44,
+      "median": 2.44,
+      "spread_pct": 0.0
+    },
+    "stages.stage2_memory_vm_zram.metrics.page_fault_64mb.1t_k_faults_s": {
+      "values": [
+        29.39,
+        29.39
+      ],
+      "mean": 29.39,
+      "median": 29.39,
+      "spread_pct": 0.0
+    },
+    "stages.stage2_memory_vm_zram.metrics.page_fault_64mb.1t_ms": {
+      "values": [
+        557.56,
+        557.5
+      ],
+      "mean": 557.53,
+      "median": 557.53,
+      "spread_pct": 0.01
+    },
+    "stages.stage2_memory_vm_zram.metrics.page_fault_64mb.4t_k_faults_s": {
+      "values": [
+        77.87,
+        78.23
+      ],
+      "mean": 78.05,
+      "median": 78.05,
+      "spread_pct": 0.46
+    },
+    "stages.stage2_memory_vm_zram.metrics.page_fault_64mb.4t_ms": {
+      "values": [
+        210.4,
+        209.43
+      ],
+      "mean": 209.915,
+      "median": 209.915,
+      "spread_pct": 0.46
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_1t.copy_best_mb_s": {
+      "values": [
+        9690.3,
+        9683.0
+      ],
+      "mean": 9686.65,
+      "median": 9686.65,
+      "spread_pct": 0.08
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_1t.copy_mean_mb_s": {
+      "values": [
+        9600.0,
+        9607.4
+      ],
+      "mean": 9603.7,
+      "median": 9603.7,
+      "spread_pct": 0.08
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_1t.triad_best_mb_s": {
+      "values": [
+        9639.0,
+        9690.6
+      ],
+      "mean": 9664.8,
+      "median": 9664.8,
+      "spread_pct": 0.53
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_1t.triad_mean_mb_s": {
+      "values": [
+        9414.1,
+        9419.3
+      ],
+      "mean": 9416.7,
+      "median": 9416.7,
+      "spread_pct": 0.06
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_4t.copy_best_mb_s": {
+      "values": [
+        6914.3,
+        6918.0
+      ],
+      "mean": 6916.15,
+      "median": 6916.15,
+      "spread_pct": 0.05
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_4t.copy_mean_mb_s": {
+      "values": [
+        6725.7,
+        6789.7
+      ],
+      "mean": 6757.7,
+      "median": 6757.7,
+      "spread_pct": 0.95
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_4t.triad_best_mb_s": {
+      "values": [
+        6091.2,
+        6218.3
+      ],
+      "mean": 6154.75,
+      "median": 6154.75,
+      "spread_pct": 2.07
+    },
+    "stages.stage2_memory_vm_zram.metrics.stream_64mb_4t.triad_mean_mb_s": {
+      "values": [
+        5951.7,
+        6069.2
+      ],
+      "mean": 6010.45,
+      "median": 6010.45,
+      "spread_pct": 1.95
+    },
+    "stages.stage2_memory_vm_zram.metrics.zstd_32mb.compress_1t_mb_s": {
+      "values": [
+        99.83,
+        99.29
+      ],
+      "mean": 99.56,
+      "median": 99.56,
+      "spread_pct": 0.54
+    },
+    "stages.stage2_memory_vm_zram.metrics.zstd_32mb.compress_4t_mb_s": {
+      "values": [
+        116.58,
+        117.68
+      ],
+      "mean": 117.13,
+      "median": 117.13,
+      "spread_pct": 0.94
+    },
+    "stages.stage2_memory_vm_zram.metrics.zstd_32mb.decompress_1t_mb_s": {
+      "values": [
+        187.12,
+        187.29
+      ],
+      "mean": 187.205,
+      "median": 187.205,
+      "spread_pct": 0.09
+    },
+    "stages.stage2_memory_vm_zram.metrics.zstd_32mb.ratio": {
+      "values": [
+        3.926,
+        3.926
+      ],
+      "mean": 3.926,
+      "median": 3.926,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.elapsed_s": {
+      "values": [
+        9.647,
+        9.539
+      ],
+      "mean": 9.593,
+      "median": 9.593,
+      "spread_pct": 1.13
+    },
+    "stages.stage3_sched_dvfs_idle.ipi1_a73_delta": {
+      "values": [
+        27932.0,
+        27931.0
+      ],
+      "mean": 27931.5,
+      "median": 27931.5,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.contention_8t_on_4c.fairness_cov_pct": {
+      "values": [
+        61.26,
+        16.29
+      ],
+      "mean": 38.775,
+      "median": 38.775,
+      "spread_pct": 115.98
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.contention_8t_on_4c.nivcsw": {
+      "values": [
+        254.0,
+        423.0
+      ],
+      "mean": 338.5,
+      "median": 338.5,
+      "spread_pct": 49.93
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.contention_8t_on_4c.nvcsw": {
+      "values": [
+        0.0,
+        0.0
+      ],
+      "mean": 0.0,
+      "median": 0.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.contention_8t_on_4c.total_mops_s": {
+      "values": [
+        1058.48,
+        1057.76
+      ],
+      "mean": 1058.12,
+      "median": 1058.12,
+      "spread_pct": 0.07
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.eventfd_8t_k_switches_s": {
+      "values": [
+        2.18,
+        2.23
+      ],
+      "mean": 2.205,
+      "median": 2.205,
+      "spread_pct": 2.27
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.eventfd_8t_ring_us_hop": {
+      "values": [
+        458.351,
+        448.09
+      ],
+      "mean": 453.2205,
+      "median": 453.2205,
+      "spread_pct": 2.26
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.pipe_2t_cross_core_us": {
+      "values": [
+        80.832,
+        80.022
+      ],
+      "mean": 80.427,
+      "median": 80.427,
+      "spread_pct": 1.01
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.pipe_2t_same_cpu_us": {
+      "values": [
+        128.832,
+        128.952
+      ],
+      "mean": 128.892,
+      "median": 128.892,
+      "spread_pct": 0.09
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.schedutil_ramp.peak_khz_avg": {
+      "values": [
+        2016000.0,
+        2016000.0
+      ],
+      "mean": 2016000.0,
+      "median": 2016000.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.schedutil_ramp.ramp_avg_ms": {
+      "values": [
+        70.16,
+        66.6
+      ],
+      "mean": 68.38,
+      "median": 68.38,
+      "spread_pct": 5.21
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.schedutil_ramp.ramp_max_ms": {
+      "values": [
+        72.15,
+        72.0
+      ],
+      "mean": 72.075,
+      "median": 72.075,
+      "spread_pct": 0.21
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.schedutil_ramp.ramp_min_ms": {
+      "values": [
+        68.36,
+        63.41
+      ],
+      "mean": 65.885,
+      "median": 65.885,
+      "spread_pct": 7.51
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.schedutil_ramp.reached_trials": {
+      "values": [
+        5.0,
+        5.0
+      ],
+      "mean": 5.0,
+      "median": 5.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.schedutil_ramp.start_khz_avg": {
+      "values": [
+        300000.0,
+        300000.0
+      ],
+      "mean": 300000.0,
+      "median": 300000.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.schedutil_ramp.target_khz": {
+      "values": [
+        1915200.0,
+        1915200.0
+      ],
+      "mean": 1915200.0,
+      "median": 1915200.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_2ms_us.avg": {
+      "values": [
+        380.4,
+        383.31
+      ],
+      "mean": 381.855,
+      "median": 381.855,
+      "spread_pct": 0.76
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_2ms_us.max": {
+      "values": [
+        1032.01,
+        696.79
+      ],
+      "mean": 864.4,
+      "median": 864.4,
+      "spread_pct": 38.78
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_2ms_us.nivcsw": {
+      "values": [
+        0.0,
+        0.0
+      ],
+      "mean": 0.0,
+      "median": 0.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_2ms_us.p50": {
+      "values": [
+        540.65,
+        540.02
+      ],
+      "mean": 540.335,
+      "median": 540.335,
+      "spread_pct": 0.12
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_2ms_us.p95": {
+      "values": [
+        624.45,
+        604.09
+      ],
+      "mean": 614.27,
+      "median": 614.27,
+      "spread_pct": 3.31
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_2ms_us.p99": {
+      "values": [
+        689.92,
+        675.49
+      ],
+      "mean": 682.705,
+      "median": 682.705,
+      "spread_pct": 2.11
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_2ms_us.spikes_gt_200us": {
+      "values": [
+        156.0,
+        165.0
+      ],
+      "mean": 160.5,
+      "median": 160.5,
+      "spread_pct": 5.61
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_5ms_us.avg": {
+      "values": [
+        546.4,
+        530.82
+      ],
+      "mean": 538.61,
+      "median": 538.61,
+      "spread_pct": 2.89
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_5ms_us.max": {
+      "values": [
+        951.51,
+        758.75
+      ],
+      "mean": 855.13,
+      "median": 855.13,
+      "spread_pct": 22.54
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_5ms_us.nivcsw": {
+      "values": [
+        0.0,
+        0.0
+      ],
+      "mean": 0.0,
+      "median": 0.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_5ms_us.p50": {
+      "values": [
+        555.83,
+        553.9
+      ],
+      "mean": 554.865,
+      "median": 554.865,
+      "spread_pct": 0.35
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_5ms_us.p95": {
+      "values": [
+        610.1,
+        632.65
+      ],
+      "mean": 621.375,
+      "median": 621.375,
+      "spread_pct": 3.63
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_5ms_us.p99": {
+      "values": [
+        816.3,
+        757.13
+      ],
+      "mean": 786.715,
+      "median": 786.715,
+      "spread_pct": 7.52
+    },
+    "stages.stage3_sched_dvfs_idle.metrics.wakeup_5ms_us.spikes_gt_200us": {
+      "values": [
+        192.0,
+        190.0
+      ],
+      "mean": 191.0,
+      "median": 191.0,
+      "spread_pct": 1.05
+    },
+    "stages.stage4_syscall_ipc_futex.elapsed_s": {
+      "values": [
+        3.63,
+        3.638
+      ],
+      "mean": 3.634,
+      "median": 3.634,
+      "spread_pct": 0.22
+    },
+    "stages.stage4_syscall_ipc_futex.ipi1_a73_delta": {
+      "values": [
+        72.0,
+        99.0
+      ],
+      "mean": 85.5,
+      "median": 85.5,
+      "spread_pct": 31.58
+    },
+    "stages.stage4_syscall_ipc_futex.metrics.clock_gettime_vdso_ns": {
+      "values": [
+        40.14,
+        40.12
+      ],
+      "mean": 40.13,
+      "median": 40.13,
+      "spread_pct": 0.05
+    },
+    "stages.stage4_syscall_ipc_futex.metrics.futex_cross_core_ns_op": {
+      "values": [
+        16276.8,
+        16629.4
+      ],
+      "mean": 16453.1,
+      "median": 16453.1,
+      "spread_pct": 2.14
+    },
+    "stages.stage4_syscall_ipc_futex.metrics.futex_same_cpu_ns_op": {
+      "values": [
+        64004.5,
+        64043.5
+      ],
+      "mean": 64024.0,
+      "median": 64024.0,
+      "spread_pct": 0.06
+    },
+    "stages.stage4_syscall_ipc_futex.metrics.getpid_syscall_ns": {
+      "values": [
+        28797.6,
+        28806.53
+      ],
+      "mean": 28802.065,
+      "median": 28802.065,
+      "spread_pct": 0.03
+    },
+    "stages.stage5_allocator_glibc_simd.elapsed_s": {
+      "values": [
+        1.902,
+        1.899
+      ],
+      "mean": 1.9005,
+      "median": 1.9005,
+      "spread_pct": 0.16
+    },
+    "stages.stage5_allocator_glibc_simd.ipi1_a73_delta": {
+      "values": [
+        11951.0,
+        11861.0
+      ],
+      "mean": 11906.0,
+      "median": 11906.0,
+      "spread_pct": 0.76
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memcmp_4kb": {
+      "values": [
+        7.61,
+        7.53
+      ],
+      "mean": 7.57,
+      "median": 7.57,
+      "spread_pct": 1.06
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memcmp_4mb": {
+      "values": [
+        4.81,
+        4.64
+      ],
+      "mean": 4.725,
+      "median": 4.725,
+      "spread_pct": 3.6
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memcmp_64kb": {
+      "values": [
+        6.74,
+        6.29
+      ],
+      "mean": 6.515,
+      "median": 6.515,
+      "spread_pct": 6.91
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memcpy_4kb": {
+      "values": [
+        11.5,
+        10.5
+      ],
+      "mean": 11.0,
+      "median": 11.0,
+      "spread_pct": 9.09
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memcpy_4mb": {
+      "values": [
+        4.5,
+        4.56
+      ],
+      "mean": 4.53,
+      "median": 4.53,
+      "spread_pct": 1.32
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memcpy_64kb": {
+      "values": [
+        7.96,
+        8.05
+      ],
+      "mean": 8.005,
+      "median": 8.005,
+      "spread_pct": 1.12
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memset_4kb": {
+      "values": [
+        15.64,
+        15.59
+      ],
+      "mean": 15.615,
+      "median": 15.615,
+      "spread_pct": 0.32
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memset_4mb": {
+      "values": [
+        9.04,
+        10.27
+      ],
+      "mean": 9.655,
+      "median": 9.655,
+      "spread_pct": 12.74
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.glibc_simd_gb_s.memset_64kb": {
+      "values": [
+        8.32,
+        8.09
+      ],
+      "mean": 8.205,
+      "median": 8.205,
+      "spread_pct": 2.8
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.malloc_4t.medium_m_allocs_s": {
+      "values": [
+        5.347,
+        5.396
+      ],
+      "mean": 5.3715,
+      "median": 5.3715,
+      "spread_pct": 0.91
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.malloc_4t.medium_ms": {
+      "values": [
+        44.88,
+        44.48
+      ],
+      "mean": 44.68,
+      "median": 44.68,
+      "spread_pct": 0.9
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.malloc_4t.mixed_handoff_m_allocs_s": {
+      "values": [
+        0.179,
+        0.183
+      ],
+      "mean": 0.181,
+      "median": 0.181,
+      "spread_pct": 2.21
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.malloc_4t.mixed_handoff_ms": {
+      "values": [
+        893.81,
+        876.34
+      ],
+      "mean": 885.075,
+      "median": 885.075,
+      "spread_pct": 1.97
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.malloc_4t.small_m_allocs_s": {
+      "values": [
+        46.595,
+        46.549
+      ],
+      "mean": 46.572,
+      "median": 46.572,
+      "spread_pct": 0.1
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.malloc_4t.small_ms": {
+      "values": [
+        21.46,
+        21.48
+      ],
+      "mean": 21.47,
+      "median": 21.47,
+      "spread_pct": 0.09
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.userspace_python_sqlite.python3_json_5k_ms": {
+      "values": [
+        109.5,
+        110.03
+      ],
+      "mean": 109.765,
+      "median": 109.765,
+      "spread_pct": 0.48
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.userspace_python_sqlite.python3_startup_avg_ms": {
+      "values": [
+        133.89,
+        144.64
+      ],
+      "mean": 139.265,
+      "median": 139.265,
+      "spread_pct": 7.72
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.userspace_python_sqlite.python3_startup_min_ms": {
+      "values": [
+        121.55,
+        121.77
+      ],
+      "mean": 121.66,
+      "median": 121.66,
+      "spread_pct": 0.18
+    },
+    "stages.stage5_allocator_glibc_simd.metrics.userspace_python_sqlite.sqlite_mem_tx_ms": {
+      "values": [
+        211.36,
+        211.06
+      ],
+      "mean": 211.21,
+      "median": 211.21,
+      "spread_pct": 0.14
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.elapsed_s": {
+      "values": [
+        0.792,
+        0.767
+      ],
+      "mean": 0.7795,
+      "median": 0.7795,
+      "spread_pct": 3.21
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.crc32_arx_mb_s": {
+      "values": [
+        166.43,
+        172.93
+      ],
+      "mean": 169.68,
+      "median": 169.68,
+      "spread_pct": 3.83
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.crc32_arx_ms": {
+      "values": [
+        120.17,
+        115.65
+      ],
+      "mean": 117.91,
+      "median": 117.91,
+      "spread_pct": 3.83
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.fp32_simd_gflops": {
+      "values": [
+        6.433,
+        7.953
+      ],
+      "mean": 7.193,
+      "median": 7.193,
+      "spread_pct": 21.13
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.fp32_simd_ms": {
+      "values": [
+        39.8,
+        32.19
+      ],
+      "mean": 35.995,
+      "median": 35.995,
+      "spread_pct": 21.14
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.int_alu_mops_s": {
+      "values": [
+        652.5,
+        710.64
+      ],
+      "mean": 681.57,
+      "median": 681.57,
+      "spread_pct": 8.53
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.int_alu_ms": {
+      "values": [
+        153.26,
+        140.72
+      ],
+      "mean": 146.99,
+      "median": 146.99,
+      "spread_pct": 8.53
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.sgemm128_gflops": {
+      "values": [
+        2.116,
+        2.197
+      ],
+      "mean": 2.1565,
+      "median": 2.1565,
+      "spread_pct": 3.76
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_1t.sgemm128_ms": {
+      "values": [
+        79.3,
+        76.38
+      ],
+      "mean": 77.84,
+      "median": 77.84,
+      "spread_pct": 3.75
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.crc32_arx_mb_s": {
+      "values": [
+        602.84,
+        589.5
+      ],
+      "mean": 596.17,
+      "median": 596.17,
+      "spread_pct": 2.24
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.crc32_arx_ms": {
+      "values": [
+        132.71,
+        135.71
+      ],
+      "mean": 134.21,
+      "median": 134.21,
+      "spread_pct": 2.24
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.fp32_simd_gflops": {
+      "values": [
+        28.654,
+        28.601
+      ],
+      "mean": 28.6275,
+      "median": 28.6275,
+      "spread_pct": 0.19
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.fp32_simd_ms": {
+      "values": [
+        35.74,
+        35.8
+      ],
+      "mean": 35.77,
+      "median": 35.77,
+      "spread_pct": 0.17
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.int_alu_mops_s": {
+      "values": [
+        2786.33,
+        2708.49
+      ],
+      "mean": 2747.41,
+      "median": 2747.41,
+      "spread_pct": 2.83
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.int_alu_ms": {
+      "values": [
+        143.56,
+        147.68
+      ],
+      "mean": 145.62,
+      "median": 145.62,
+      "spread_pct": 2.83
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.sgemm128_gflops": {
+      "values": [
+        8.301,
+        8.287
+      ],
+      "mean": 8.294,
+      "median": 8.294,
+      "spread_pct": 0.17
+    },
+    "stages.stage6_translation_jit.box64_045.cpu_microbench_x86_64.result.stage1_cache_tlb_ipc.compute_4t.sgemm128_ms": {
+      "values": [
+        80.85,
+        80.98
+      ],
+      "mean": 80.915,
+      "median": 80.915,
+      "spread_pct": 0.16
+    },
+    "stages.stage6_translation_jit.box64_045.duobench_cpu_elf_x64.result.int_ms": {
+      "values": [
+        1107.09,
+        1106.67
+      ],
+      "mean": 1106.88,
+      "median": 1106.88,
+      "spread_pct": 0.04
+    },
+    "stages.stage6_translation_jit.box64_045.duobench_cpu_elf_x64.result.mt4_ms": {
+      "values": [
+        537.28,
+        536.18
+      ],
+      "mean": 536.73,
+      "median": 536.73,
+      "spread_pct": 0.2
+    },
+    "stages.stage6_translation_jit.box64_045.duobench_cpu_elf_x64.result.scale": {
+      "values": [
+        3.0,
+        3.0
+      ],
+      "mean": 3.0,
+      "median": 3.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage6_translation_jit.box64_045.duobench_cpu_elf_x64.result.score": {
+      "values": [
+        142.3,
+        142.4
+      ],
+      "mean": 142.35,
+      "median": 142.35,
+      "spread_pct": 0.07
+    },
+    "stages.stage6_translation_jit.box64_045.duobench_cpu_elf_x64.result.sse2_ms": {
+      "values": [
+        463.75,
+        463.4
+      ],
+      "mean": 463.575,
+      "median": 463.575,
+      "spread_pct": 0.08
+    },
+    "stages.stage6_translation_jit.box64_045.duobench_cpu_elf_x64.result.total_ms": {
+      "values": [
+        2108.12,
+        2106.25
+      ],
+      "mean": 2107.185,
+      "median": 2107.185,
+      "spread_pct": 0.09
+    },
+    "stages.stage6_translation_jit.fex_2612_duobench_s3.result.int_ms": {
+      "values": [
+        1054.63,
+        1051.35
+      ],
+      "mean": 1052.99,
+      "median": 1052.99,
+      "spread_pct": 0.31
+    },
+    "stages.stage6_translation_jit.fex_2612_duobench_s3.result.mt4_ms": {
+      "values": [
+        610.92,
+        606.47
+      ],
+      "mean": 608.695,
+      "median": 608.695,
+      "spread_pct": 0.73
+    },
+    "stages.stage6_translation_jit.fex_2612_duobench_s3.result.scale": {
+      "values": [
+        3.0,
+        3.0
+      ],
+      "mean": 3.0,
+      "median": 3.0,
+      "spread_pct": 0.0
+    },
+    "stages.stage6_translation_jit.fex_2612_duobench_s3.result.score": {
+      "values": [
+        141.4,
+        142.1
+      ],
+      "mean": 141.75,
+      "median": 141.75,
+      "spread_pct": 0.49
+    },
+    "stages.stage6_translation_jit.fex_2612_duobench_s3.result.sse2_ms": {
+      "values": [
+        455.72,
+        453.88
+      ],
+      "mean": 454.8,
+      "median": 454.8,
+      "spread_pct": 0.4
+    },
+    "stages.stage6_translation_jit.fex_2612_duobench_s3.result.total_ms": {
+      "values": [
+        2121.27,
+        2111.7
+      ],
+      "mean": 2116.485,
+      "median": 2116.485,
+      "spread_pct": 0.45
+    },
+    "start_a73_c": {
+      "values": [
+        54.1,
+        52.8
+      ],
+      "mean": 53.45,
+      "median": 53.45,
+      "spread_pct": 2.43
+    }
+  },
+  "stage6_3dmark_ice_storm": {
+    "balanced": {
+      "profile": "balanced",
+      "display_mode": "xwayland (--wayland 0 --mangohud 0)",
+      "cooldown_wait_s": 2.05,
+      "start_a73_c": 53.2,
+      "rc": 0,
+      "elapsed_s": 186.34,
+      "scores": {
+        "graphics_score": 15709,
+        "physics_score": 7245,
+        "overall_score": 12471
+      },
+      "workloads": {
+        "gt1": {
+          "status": "ok",
+          "primary_fps": 70.77274322509766,
+          "elapsed_s": 78.11
+        },
+        "gt2": {
+          "status": "ok",
+          "primary_fps": 65.99999237060547,
+          "elapsed_s": 59.97
+        },
+        "physics": {
+          "status": "ok",
+          "primary_fps": 23.000667572021484,
+          "elapsed_s": 45.33
+        }
+      },
+      "peak_a73_c": 71.2,
+      "peak_gpu_c": 71.9,
+      "peak_fan_rpm": 7595,
+      "a73_freq_med_khz": 1804800,
+      "gpu_freq_med_hz": 950000000,
+      "gpu_faults_delta": 0,
+      "telemetry_before": {
+        "ts": 1796438885.4,
+        "a73_max_c": 53.5,
+        "a73_avg_c": 53.0,
+        "gpu_c": 51.6,
+        "a53_cur_khz": 300000,
+        "a53_max_khz": 1612800,
+        "a73_gov": "schedutil",
+        "a73_cur_khz": 902400,
+        "a73_min_khz": 902400,
+        "a73_max_khz": 1804800,
+        "gpu_gov": "simple_ondemand",
+        "gpu_cur_hz": 600000000,
+        "fan_pwm": 0,
+        "fan_rpm": 0,
+        "fan_profile": "balanced",
+        "gamemode_refcount": 1,
+        "ipi1_a73_total": 16013120,
+        "ebi_peak_kbps": 800000
+      },
+      "telemetry_after": {
+        "ts": 1796439070.35,
+        "a73_max_c": 62.5,
+        "a73_avg_c": 61.38,
+        "gpu_c": 65.1,
+        "a53_cur_khz": 864000,
+        "a53_max_khz": 1612800,
+        "a73_gov": "schedutil",
+        "a73_cur_khz": 1401600,
+        "a73_min_khz": 902400,
+        "a73_max_khz": 1804800,
+        "gpu_gov": "simple_ondemand",
+        "gpu_cur_hz": 950000000,
+        "fan_pwm": 47,
+        "fan_rpm": 7236,
+        "fan_profile": "balanced",
+        "gamemode_refcount": 1,
+        "ipi1_a73_total": 16360337,
+        "ebi_peak_kbps": 7216000
+      },
+      "log_tail": [
+        "      \"raw_len\": 40918,",
+        "      \"primary_fps\": 23.000667572021484,",
+        "      \"fields\": {",
+        "        \"fps\": \"28.1690121\"",
+        "      },",
+        "      \"status\": \"ok\",",
+        "      \"elapsed_s\": 45.33",
+        "    }",
+        "  }",
+        "}"
+      ]
+    },
+    "max": {
+      "profile": "max",
+      "display_mode": "xwayland (--wayland 0 --mangohud 0)",
+      "cooldown_wait_s": 2.05,
+      "start_a73_c": 56.7,
+      "rc": 0,
+      "elapsed_s": 180.9,
+      "scores": {
+        "graphics_score": 15748,
+        "physics_score": 8468,
+        "overall_score": 13221
+      },
+      "workloads": {
+        "gt1": {
+          "status": "ok",
+          "primary_fps": 70.08393859863281,
+          "elapsed_s": 75.4
+        },
+        "gt2": {
+          "status": "ok",
+          "primary_fps": 66.93588256835938,
+          "elapsed_s": 58.4
+        },
+        "physics": {
+          "status": "ok",
+          "primary_fps": 26.88261604309082,
+          "elapsed_s": 44.23
+        }
+      },
+      "peak_a73_c": 75.8,
+      "peak_gpu_c": 71.9,
+      "peak_fan_rpm": 11205,
+      "a73_freq_med_khz": 2016000,
+      "gpu_freq_med_hz": 950000000,
+      "gpu_faults_delta": 0,
+      "telemetry_before": {
+        "ts": 1796439074.8,
+        "a73_max_c": 59.6,
+        "a73_avg_c": 58.02,
+        "gpu_c": 55.1,
+        "a53_cur_khz": 300000,
+        "a53_max_khz": 1804800,
+        "a73_gov": "performance",
+        "a73_cur_khz": 2016000,
+        "a73_min_khz": 300000,
+        "a73_max_khz": 2016000,
+        "gpu_gov": "performance",
+        "gpu_cur_hz": 950000000,
+        "fan_pwm": 47,
+        "fan_rpm": 6898,
+        "fan_profile": "balanced",
+        "gamemode_refcount": 1,
+        "ipi1_a73_total": 16361169,
+        "ebi_peak_kbps": 800000
+      },
+      "telemetry_after": {
+        "ts": 1796439254.42,
+        "a73_max_c": 61.9,
+        "a73_avg_c": 61.3,
+        "gpu_c": 63.2,
+        "a53_cur_khz": 1804800,
+        "a53_max_khz": 1804800,
+        "a73_gov": "performance",
+        "a73_cur_khz": 2016000,
+        "a73_min_khz": 300000,
+        "a73_max_khz": 2016000,
+        "gpu_gov": "performance",
+        "gpu_cur_hz": 950000000,
+        "fan_pwm": 102,
+        "fan_rpm": 11260,
+        "fan_profile": "balanced",
+        "gamemode_refcount": 1,
+        "ipi1_a73_total": 16710077,
+        "ebi_peak_kbps": 7216000
+      },
+      "log_tail": [
+        "      \"raw_len\": 38504,",
+        "      \"primary_fps\": 26.88261604309082,",
+        "      \"fields\": {",
+        "        \"fps\": \"29.7872314\"",
+        "      },",
+        "      \"status\": \"ok\",",
+        "      \"elapsed_s\": 44.23",
+        "    }",
+        "  }",
+        "}"
+      ]
+    }
+  }
+}

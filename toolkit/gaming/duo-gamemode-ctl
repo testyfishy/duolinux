@@ -20,8 +20,11 @@ SYS_FAN_PROFILE="/etc/duo/fan-profile"
 A73_GOV="/sys/devices/system/cpu/cpufreq/policy4/scaling_governor"
 A73_MIN="/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq"
 A73_MAX="/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq"
+A73_SCHEDUTIL_RL="/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us"
 A53_GOV="/sys/devices/system/cpu/cpufreq/policy0/scaling_governor"
 A53_MAX="/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq"
+A53_SCHEDUTIL_RL="/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us"
+SCHEDUTIL_RATE_LIMIT_US="500"
 GPU_GOV="/sys/class/devfreq/5900000.gpu/governor"
 GPU_MIN="/sys/class/devfreq/5900000.gpu/min_freq"
 GPU_MAX="/sys/class/devfreq/5900000.gpu/max_freq"
@@ -82,6 +85,13 @@ detect_gpu_hw_max() {
     fi
 }
 
+restore_schedutil_rate_limit() {
+    # Switching policy0/policy4 performance -> schedutil recreates schedutil/rate_limit_us
+    # at kernel default 1000 us; immediately re-apply 500 us so OSM DVFS stays crisp (C3-3).
+    [ -w "$A73_SCHEDUTIL_RL" ] && echo "$SCHEDUTIL_RATE_LIMIT_US" > "$A73_SCHEDUTIL_RL" 2>/dev/null || true
+    [ -w "$A53_SCHEDUTIL_RL" ] && echo "$SCHEDUTIL_RATE_LIMIT_US" > "$A53_SCHEDUTIL_RL" 2>/dev/null || true
+}
+
 apply_profile_clocks() {
     local prof="$1"
     local GPU_HW_MAX
@@ -101,6 +111,7 @@ apply_profile_clocks() {
             echo 652800    > "$A73_MIN" 2>/dev/null || true
             echo schedutil > "$A53_GOV" 2>/dev/null || true
             echo 1305600   > "$A53_MAX" 2>/dev/null || true
+            restore_schedutil_rate_limit
             echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
             echo 600000000 > "$GPU_MAX" 2>/dev/null || true
             echo 320000000 > "$GPU_MIN" 2>/dev/null || true
@@ -113,6 +124,7 @@ apply_profile_clocks() {
             echo 300000      > "$A73_MIN" 2>/dev/null || true
             echo schedutil   > "$A53_GOV" 2>/dev/null || true
             echo 1804800     > "$A53_MAX" 2>/dev/null || true
+            restore_schedutil_rate_limit
             echo performance > "$GPU_GOV" 2>/dev/null || true
             echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
             echo "$GPU_HW_MAX" > "$GPU_MIN" 2>/dev/null || true
@@ -126,6 +138,7 @@ apply_profile_clocks() {
             echo 902400    > "$A73_MIN" 2>/dev/null || true
             echo schedutil > "$A53_GOV" 2>/dev/null || true
             echo 1612800   > "$A53_MAX" 2>/dev/null || true
+            restore_schedutil_rate_limit
             echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
             echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
             echo 600000000 > "$GPU_MIN" 2>/dev/null || true
@@ -199,6 +212,7 @@ restore_originals() {
     [ -r "$STATE_DIR/orig_a73_min" ] && cat "$STATE_DIR/orig_a73_min" > "$A73_MIN" 2>/dev/null || echo 300000 > "$A73_MIN" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_a53_gov" ] && cat "$STATE_DIR/orig_a53_gov" > "$A53_GOV" 2>/dev/null || echo schedutil > "$A53_GOV" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_a53_max" ] && cat "$STATE_DIR/orig_a53_max" > "$A53_MAX" 2>/dev/null || echo 1804800 > "$A53_MAX" 2>/dev/null || true
+    restore_schedutil_rate_limit
     [ -r "$STATE_DIR/orig_gpu_gov" ] && cat "$STATE_DIR/orig_gpu_gov" > "$GPU_GOV" 2>/dev/null || echo simple_ondemand > "$GPU_GOV" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_gpu_max" ] && cat "$STATE_DIR/orig_gpu_max" > "$GPU_MAX" 2>/dev/null || echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
     [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true

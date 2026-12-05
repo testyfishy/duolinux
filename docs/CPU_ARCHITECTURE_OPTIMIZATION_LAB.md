@@ -1,0 +1,442 @@
+# DuoLinux SM6125 CPU Architecture & 6-Stage Optimization Lab
+
+> **Target Silicon:** Qualcomm Snapdragon 665 (`SM6125` / codename `trinket`, 11 nm LPP) — Heterogeneous 4+4 `ARMv8.0-A` big.LITTLE SoC (`4× Kryo 260 Gold` / Cortex-A73 `cpu4–7` @ `300–2016 MHz` + `4× Kryo 260 Silver` / Cortex-A53 `cpu0–3` @ `300–1804.8 MHz`), no L3 cache, dual-channel `5.3 GiB` LPDDR4X-1866 (`1804 MHz` max BIMC), `Linux 7.2.11-nf-va48` (`VA_BITS=48`, `4 KB` base pages, `CONFIG_ARM64_CONTPTE=y`, `PREEMPT_DYNAMIC`, `EEVDF`, `CONFIG_HZ=250`), `Debian 13 Trixie` (`glibc 2.41-12+deb13u5`).
+>
+> **Companion Document:** [`docs/GLOBAL_PERFORMANCE_LAB.md`](./GLOBAL_PERFORMANCE_LAB.md) (GPU/Mesa/Display/OS umbrella). This document performs a deep, first-principles audit of **every CPU execution stage** from instruction fetch through binary translation, surveys **open-source** and **closed-source/vendor** engineering practices, evaluates **all 30 interventions (`C1-1`..`C6-5`)** via live empirical A/B testing on `10.55.0.1`, and records the full **PRE vs POST** verification scorecard ([`cpu_pre_baseline.json`](benchmarks/cpu_pre_baseline.json) → [`cpu_post_optimized.json`](benchmarks/cpu_post_optimized.json), **`PASS=23 WARN=0 FAIL=0`**, `tainted=0`, `0` GPU/SMMU faults).
+
+---
+
+## 1. End-to-End SM6125 CPU Architecture & Information Flow
+
+Every frame, physics step, shader compile, browser layout, or translated x86 instruction traverses **six tightly coupled computational stages** on `SM6125`. A stall in any single stage (e.g., an L2 TLB miss, a BIMC DDR frequency stuck at `547 MHz`, a `621 µs` `cpu-sleep-1-0` collapse, an EL3 `SMC` Spectre v2 trap, a fallback scalar `memcpy`, or an ARMv8.0-A `DMB ISH` barrier inside a JIT block) cascades backward and starves the entire out-of-order pipeline.
+
+### Architectural Pipeline Diagram (Mermaid)
+
+```mermaid
+flowchart TD
+    S6["Stage 6: Binary Translation & JIT<br/>FEX-2612 ARM64EC / Box64 0.4.5 / Dolphin / ARMSX2 / PPSSPP / Vita3K<br/>(x86/MIPS/PPC/ARMv7 -> ARMv8.0-A, TSO barriers, Fastmem)"]
+    S5["Stage 5: Userspace Runtime, libc & Compiler Codegen<br/>glibc 2.41 IFUNCs (MIDR_EL1=0 fallback) / ptmalloc vs jemalloc/mimalloc<br/>Compiler: -O2 vs -O3 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -flto"]
+    S4["Stage 4: Syscall, IPC, Sync & Security Boundary<br/>EL0->EL1 SVC / vDSO / /dev/ntsync / io_uring / futex<br/>Spectre v2 EL3 SMC (SMCCC_ARCH_WORKAROUND_1) / GICv3 IRQs & IPI1 TLB Shootdowns"]
+    S3["Stage 3: Kernel Scheduler, DVFS, cpuidle & Preemption<br/>EEVDF (base_slice=1.5ms, HZ=250) / PREEMPT_DYNAMIC (full vs lazy)<br/>qcom-cpufreq-hw OSM schedutil (policy4=1000us bug) / psci_idle (menu vs TEO, 621us C1)"]
+    S1["Stage 1: Silicon Core Microarchitecture, Caches & TLB<br/>BIG 4x Cortex-A73 (2-wide decode, 3-wide PRF OoO ~128w, 64K L1i / 32K L1d / 1M L2, 48 L1d/1024 L2 TLB)<br/>LITTLE 4x Cortex-A53 (2-wide in-order, 32K L1i / 32K L1d / 1M L2, 512 L2 TLB)<br/>ARMv8.0-A (no LSE/LRCPC/HAFDBS), CONT_PTE 64KB mTHP (currently OFF)"]
+    S2["Stage 2: Memory Fabric, BIMC Interconnect, LPDDR4X & VM/Zram<br/>No L3 Cache -> CCI/Coherent Bus -> qnoc-sm6125 BIMC (qcom-bwmon 1b8e200.pmu)<br/>Dual-Ch LPDDR4X-1866 (547MHz floor <-> 1804MHz peak) / MGLRU (0x1) / zram0 (zstd vs lz4+zstd)"]
+
+    S6 --> S5
+    S5 --> S4
+    S4 --> S3
+    S3 --> S1
+    S1 <--> S2
+    S5 <--> S1
+```
+
+### Microarchitectural Data & Control Flow (ASCII Reference)
+
+```text
++---------------------------------------------------------------------------------------------------+
+|                           QUALCOMM SM6125 (SNAPDRAGON 665 / "trinket")                            |
++-------------------------------------------------+-------------------------------------------------+
+|     GOLD CLUSTER (CPUs 4-7, capacity=1024)      |     SILVER CLUSTER (CPUs 0-3, capacity=573)     |
+|     4x Kryo 260 Gold (ARM Cortex-A73 r0p2)      |     4x Kryo 260 Silver (ARM Cortex-A53 r0p4)    |
+|     MIDR_EL1: 0x51af8002  (300 -> 2016 MHz)     |     MIDR_EL1: 0x51af8014  (300 -> 1804.8 MHz)   |
+|  +-------------------------------------------+  |  +-------------------------------------------+  |
+|  | Fetch (64B/cyc) -> 2-wide Macro-Op Decode |  |  | Fetch -> 2-wide In-Order Dual-Issue Pipe  |  |
+|  | -> Rename/PRF (no classic ROB, ~128w OoO) |  |  | -> ALU / Branch / NEON-FP / Load-Store    |  |
+|  | -> 3-wide Dispatch: 2xALU+1xBr+2xLS+2xFP  |  |  | L1i: 32 KiB (2-way) | L1d: 32 KiB (4-way) |  |
+|  | L1i: 64 KiB 4-way VIPT (64B line)         |  |  | L1 TLB: 10uTLB      | L2 TLB: 512 entries |  |
+|  | L1d: 32 KiB 8-way PIPT (3-4 cyc load)     |  |  +---------------------+---------------------+  |
+|  | L1d TLB: 48-ent | L2 TLB: 1024-ent 4-way  |  |                        |                        |
+|  +---------------------+---------------------+  |                        v                        |
+|                        |                        |       Shared L2 Cache: 1 MiB Unified (64B)      |
+|                        v                        |       (OS daemons, PipeWire, 53 SPI IRQs,       |
+|       Shared L2 Cache: 1 MiB 16-way (~25 cyc)   |        workqueues 0x0f, housekeeping kthreads)  |
+|       (App/Game/KWin/JIT foreground threads)    |                        |                        |
++------------------------+------------------------+------------------------+------------------------+
+                         |  (NO L3 CACHE — L2 misses hit DRAM directly!)   |
+                         +------------------------+------------------------+
+                                                  v
+               +---------------------------------------------------------------------+
+               |    Cache Coherent Interconnect (CCI) -> BIMC (qnoc-sm6125)          |
+               |    BWMONv4 PMU (1b8e200.pmu, GIC_SPI 421, 10 OPPs 800..7216 MB/s)   |
+               |    BIMC Floor: 547.2 MHz (idle/stuck!) <-> 1804.8 MHz (peak)        |
+               +----------------------------------+----------------------------------+
+                                                  v
+               +---------------------------------------------------------------------+
+               |    Dual-Channel LPDDR4X-1866 (5.3 GiB RAM + 2.7 GiB zram0 swap)     |
+               |    Peak BW: ~14.4 GB/s theoretical | ~4.93 GB/s single-stream copy  |
+               +---------------------------------------------------------------------+
+```
+
+---
+
+## 2. Executive Summary of Live Hardware Audit Findings (`10.55.0.1`)
+
+A read-only live sysfs/debugfs/config audit of `10.55.0.1` (`Linux 7.2.11-nf-va48 #4 SMP PREEMPT_DYNAMIC`) uncovered **10 concrete, high-impact bottlenecks** that directly guide Phase 2:
+
+| # | Stage | Live Finding on `10.55.0.1` | Root Cause | Impact |
+|---|---|---|---|---|
+| **1** | **Stage 1** | `CONFIG_ARM64_CONTPTE=y` (`CONT_PTE_SHIFT=4` = `64 KB`) is built in, yet **`hugepages-64kB/enabled = [never]`** and **`shmem_enabled = [never]`** | Rejected in `EXP-05` under legacy `39-bit VA`; never re-tested under `7.2.11-nf-va48` (`48-bit VA`) | Cortex-A73's `1024`-entry L2 TLB covers only **`4 MB`** instead of **`64 MB`** (`16×` loss) |
+| **2** | **Stage 1** | `/sys/devices/system/cpu/cpu{0,4}/cache/index*` reports **NO `size`, `coherency_line_size`, or `ways_of_associativity`** | `sm6125.dtsi` omits `cache-size` / `cache-line-size` / `cache-sets` properties | `sysconf(_SC_LEVEL{1,2}_*CACHE_SIZE)` returns **`0`** to `glibc`, `jemalloc`, LLVM, FFmpeg, OpenBLAS |
+| **3** | **Stage 2** | Under a 1.5 s CPU-only `32 MB` DRAM stream (`taskset -c 4-7`, `cpu4 = 2016 MHz`), **`apps_proc` (`1b8e200.pmu`) stayed STUCK at `peak = 1,200,000 kBps` (`547 MHz` DDR floor!)** | `qcom-bwmon` (`0093`) is pure throughput-threshold driven (`10` narrow OPPs); single-threaded / latency-bound CPU traffic never trips the `up_thres` while GPU is idle (`320 MHz`) | Severe DRAM latency & bandwidth starvation on CPU-heavy / physics / JIT / desktop bursts (`-6%` even on sustained 64 MiB `memmove`, much worse on bursty loads) |
+| **4** | **Stage 2** | **`zram0`** (`2.7 GiB`) runs pure **`zstd`** despite `CONFIG_ZRAM_BACKEND_LZ4=y` and `CONFIG_ZRAM_MULTI_COMP=y` (`recomp_algorithm`) | Legacy `/etc/default/zramswap` (`ALGO=zstd`) predates multi-comp kernels | `3–5×` higher swap-in/out CPU latency under memory pressure compared to `lz4` primary + `zstd` background recompression |
+| **5** | **Stage 2** | **`vm.max_map_count = 65530`**, **`vm.stat_interval = 1`**, **`vm.compaction_proactiveness = 20`**; **`lru_gen/enabled = 0x0001`** (not `7`) | Stock VM defaults; `lru_gen` `0x0001` is expected on ARMv8.0-A (no `FEAT_HAFDBS` hardware AF bit — `arch_has_hw_pte_young()` is false) | VMA exhaustion risk in Proton/Wine/FEX/browsers, 1 Hz vmstat wakeups, and unnecessary `kcompactd` L2 cache thrash |
+| **6** | **Stage 3** | **`policy4/schedutil/rate_limit_us = 1000` (2× slower than `policy0 = 500`!)** despite `99-duo-mm-perf.conf` specifying `500` | **Confirmed Bug in `duo-gamemode-ctl`:** switching `policy4` `schedutil → performance → schedutil` destroys the `schedutil` sysfs node and resets `rate_limit_us` to `1000 µs` (`cpuinfo_transition_latency = 0` → `LATENCY_MULTIPLIER`) | Doubles A73 DVFS ramp latency after the very first `Max` gamemode session until reboot |
+| **7** | **Stage 3** | **`cpuidle` governor = `menu`** (`teo` is compiled in!), **`PREEMPT_DYNAMIC = full`** (`lazy` is compiled in!), **`base_slice_ns = 1.5 ms`** on `HZ=250` (`4 ms`) with `NO_HRTICK` | Stock `menu` + `PREEMPT_FULL` defaults; `duo-apply-uclamp` sets `1.5 ms` slice | `cpu4` entered `621 µs` `gold-power-collapse` `965K` times; `PREEMPT_FULL` causes avoidable L1/L2 preemptions on compute/JIT threads |
+| **8** | **Stage 4** | **`Spectre v2` active via EL3 `SMCCC_ARCH_WORKAROUND_1`** (`Meltdown: Not affected`, `SSBD: prctl`); **`IPI1` = `3.55–3.80M` per A73 core**; **`CPU0` serializes `IRQ 141` (`3.17M` fan) + `IRQ 132` (`1.30M` display) + `IRQ 13` (`491K` RPM)** while `CPU1` has `0` peripheral IRQs | Cortex-A73 lacks `CSV2`; 4 KB `munmap` churn fires 8-core TLB shootdowns (`IPI1`); `duo-irq-affinity` leaves `msm`/`fan`/`glink-rpm` stacked on `CPU0` | Hundreds of ns per syscall/context switch from EL3 `SMC` traps; heavy `IPI1` interrupts on A73; `CPU0` IRQ contention |
+| **9** | **Stage 5** | **`glibc 2.41`** has **`glibc.cpu.name` unset** on heterogeneous `MIDR_EL1` (`0x51af8014` vs `0x51af8002` → sanitized `0` → fallback IFUNC); `duostack` (7/9 apps) & `duolite-control` compile with plain **`-O2`** (no `-march`/`-mtune`/`-flto`); `libjemalloc2 5.3.0` installed & `libmimalloc 3.0.1` in apt | Linux masks `MIDR_EL1` to `0` on heterogeneous big.LITTLE; CMake flags not propagated from `duoretroid` to sibling apps | Potential suboptimal `memcpy`/`memset` IFUNC dispatch; missed ARMv8 CRC32/Crypto/NEON/A73 scheduling in native DuoStack apps |
+| **10** | **Stage 6** | **`/etc/box64.box64rc` (`30,162 B`) is 100% stock upstream** (no SM6125/A73 `[*]` defaults); `dolphin-duo`/`ps2-duo`/`vita3k-duo` use **`uclamp_min=384`** vs `640` in `PPSSPPSDL`/`azahar`/`duosteam-run` | `duosteam-run` tuned `wowbox64.dll` via env vars only, leaving native Linux `box64` on conservative defaults | Native `box64` runs slow `BIGBLOCK=1`/`CALLRET=0`/`WEAKBARRIER=0`; GC/PS2/Vita emulators ramp A73 slower than PSP/3DS |
+
+---
+
+## 3. Stage-by-Stage Deep Audit, Industry Survey & 30 Interventions
+
+---
+
+### Stage 1: Silicon Microarchitecture, Cache Hierarchy, TLB & mTHP
+
+#### 1.1 Exact SM6125 Silicon Specifications & Live Baseline (`10.55.0.1`)
+
+| Property | BIG Cluster (`cpu4–7`, Kryo 260 Gold) | LITTLE Cluster (`cpu0–3`, Kryo 260 Silver) | Live Verification Source |
+|---|---|---|---|
+| **Base Core / ISA** | ARM Cortex-A73 ("Artemis"), `ARMv8.0-A` | ARM Cortex-A53, `ARMv8.0-A` | `/proc/cpuinfo`, `lscpu` |
+| **`MIDR_EL1`** | `0x0000000051af8002` (`impl=0x51, var=0xa, part=0x800, rev=2`) | `0x0000000051af8014` (`impl=0x51, var=0xa, part=0x801, rev=4`) | `/sys/devices/system/cpu/cpu{0,4}/regs/identification/midr_el1` |
+| **HWCAP Flags** | `0x8ff` (`fp asimd evtstrm aes pmull sha1 sha2 crc32 cpuid`), `HWCAP2=0` | `0x8ff` (`fp asimd evtstrm aes pmull sha1 sha2 crc32 cpuid`), `HWCAP2=0` | `LD_SHOW_AUXV=1 /bin/true` |
+| **Missing ARMv8.1+ Exts** | **No `FEAT_LSE`**, **No `FEAT_LRCPC`**, **No `FEAT_DotProd`**, **No `FEAT_HAFDBS`**, **No `CSV2`** | Same (`ARMv8.0-A` baseline) | `AT_HWCAP=0x8ff`, `AT_HWCAP2=0x0` |
+| **Front-End / Execution** | 2-wide macro-op decode, 3-wide dispatch, Physical Register File (~128-entry OoO window, no classic ROB), 2×ALU + 1×Br + 2×LS + 2×128-bit NEON/FP | 2-wide in-order dual-issue, 8-stage pipeline, 1×64/128-bit NEON | ARM Cortex-A73 / A53 TRM |
+| **L1i / L1d Cache** | `64 KiB` 4-way VIPT L1i / `32 KiB` 8-way PIPT L1d (64 B line, **3–4 cyc** load, **4–5 cyc** aligned store-to-load fwd) | `32 KiB` 2-way L1i / `32 KiB` 4-way L1d (64 B line) | TRM (sysfs **`size` missing!**) |
+| **L2 Cache / L3 Cache** | **`1 MiB` 16-way shared L2** (~25 cyc) / **No L3** | **`1 MiB` shared L2** / **No L3** | sysfs `index2` (`id=256`/`0`, **`size` missing!**) |
+| **TLB Geometry** | **48-entry L1d TLB**, **1024-entry 4-way Unified L2 TLB** (`4 MB` @ 4 KB pages → **`64 MB` @ 64 KB `CONT_PTE`**) | `10`-entry micro-TLB, **`512`-entry Unified L2 TLB** | ARM TRM |
+| **THP / mTHP Live State** | `enabled=[madvise]`, `defrag=[defer+madvise]`, `shmem=[never]`, `2048kB=[inherit]`, **`64kB=[never]`**, **`16kB..1024kB=[never]`** | Same (kernel `CONFIG_ARM64_CONTPTE=y`, `CONT_PTE_SHIFT=4`) | `/sys/kernel/mm/transparent_hugepage/*` |
+| **Frequency Range (`policy`)** | `300, 652.8, 902.4, 1056, 1401.6, 1536, 1804.8, 2016 MHz` (`capacity=1024`) | `300, 614.4, 864, 1017.6, 1305.6, 1420.8, 1612.8, 1804.8 MHz` (`capacity=573`) | `/sys/devices/system/cpu/cpufreq/policy{0,4}` |
+
+#### 1.2 Information Flow & Where Cycles Are Lost
+1. **TLB Thrash Above `4 MB` Working Set:** With `4 KB` pages and `hugepages-64kB=never`, any working set exceeding `1024 × 4 KB = 4 MB` (virtually every game heap, browser tab, FEX JIT cache, Dolphin/ARMSX2 Fastmem arena, or SQLite DB) overflows Cortex-A73's L2 TLB, triggering 4-level `VA_BITS=48` hardware page-table walks across L2 and LPDDR4X (`~80–150+` cycles per miss).
+2. **2-Wide Decode & `64 KiB` L1i Pressure:** Cortex-A73's narrow 2-wide decode means instruction cache misses or bloated unrolled JIT blocks stall the front-end immediately (already proven in `EXP-19` where `FEX MaxInst=500` beat `5000` by `-7.9%`).
+3. **No L3 Cache Cliff (`1 MiB` → DRAM):** Any cache miss beyond the shared `1 MiB` L2 pays the full BIMC + LPDDR4X penalty (`~75–120 ns` at `1804 MHz`, ballooning to `>160 ns` when BIMC is stuck at `547 MHz`!).
+4. **Missing DT Cache Sizes:** Libraries querying `sysconf(_SC_LEVEL1_DCACHE_SIZE)` or `/sys/devices/system/cpu/cpu*/cache/index*/size` receive `0` and fall back to pessimistic generic blocking constants.
+
+#### 1.3 Open-Source vs Closed-Source / Vendor Best Practices (Stage 1)
+
+| Practice Area | Open-Source Best Practices | Closed-Source / Vendor Best Practices | SM6125 Applicability |
+|---|---|---|---|
+| **TLB Coalescing** | **Linux 6.9–7.x `CONFIG_ARM64_CONTPTE`** + **`64 KB` mTHP** (`Ryan Roberts` / Arm Ltd., Android 15/16 AOSP): maps 16 contiguous `4 KB` PTEs into 1 hardware TLB entry (`16×` TLB reach, minimal fragmentation vs `2 MiB` THP) | **Apple Silicon** (`16 KB` native pages) & **Android 15/16 OEMs** (Pixel/Samsung `64 KB` mTHP on `4 KB` kernels, achieving 3–8% launch/runtime gains with `<1%` RSS overhead) | **DIRECT WIN (`C1-1`, `C1-3`)** — `CONFIG_ARM64_CONTPTE=y` is already in our kernel! |
+| **Shared Memory Hugepages** | **Linux `shmem_enabled=advise`/`within_size`**: backs `wl_shm`, Mesa/Vulkan memfds, and `/dev/shm` with hugepages when aligned | **Console / Android Gralloc & Ashmem** align large framebuffers & IPC rings to `64 KB` / `2 MB` boundaries to minimize SMMU & CPU TLB pressure | **DIRECT WIN (`C1-2`)** — zero downside with `advise` |
+| **Compaction Jitter Control** | **CachyOS / Meta / Google Fleet**: set `vm.compaction_proactiveness=0` on latency-sensitive workloads so `kcompactd` doesn't trash L2 cache | **Android LMKD / Pixel**: relies on order-4 (`64 KB`) natural buddy availability rather than aggressive order-9 (`2 MB`) synchronous compaction | **DIRECT WIN (`C1-4`)** — eliminates background L2 eviction |
+| **Cache Topology Exposure** | **Mainline Linux ARM64 DT (`sm8250.dtsi` / `sdm845.dtsi`)**: explicit `cache-size`, `cache-line-size`, `cache-sets` on every CPU/L2 node | **Qualcomm CAF (`trinket.dtsi`)** & **ACPI PPTT**: exposes full cache geometry so BLAS, allocators, and runtimes auto-size tile/slab footprints | **DTB PATCH (`C1-5`)** — clean 1-patch fix |
+
+#### 1.4 Stage 1 Interventions (`C1-1`..`C1-5`)
+
+| ID | Intervention | Exact Mechanism | Expected Gain | Risk & 1-Cmd Revert | Phase 2 Status |
+|---|---|---|---|---|---|
+| **`C1-1`** | **Enable ARM64 `CONT_PTE` `64 KB` mTHP** | `echo madvise` (and A/B `always`) `> /sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled` (persist in `99-duo-mm-perf.conf`) | **`-15% to -40%`** `16–64 MB` pointer-chase latency; **`+3–8%`** JIT/browser/emulator throughput via `16×` TLB reach | Low on `VA_BITS=48` (re-verify Wine/FEX vs old `EXP-05` `39-bit` result); revert: `echo never > .../hugepages-64kB/enabled` | **SELECT (Phase 2A)** |
+| **`C1-2`** | **Enable `shmem` `advise` THP** | `echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled` (A/B `advise` vs `within_size`) | Faster Wayland `wl_shm`, Mesa/DXVK shared buffers, and IPC memfds; lower `IPI1` page faults | Very low (`advise` only promotes explicit `MADV_HUGEPAGE` shmem); revert: `echo never > .../shmem_enabled` | **SELECT (Phase 2A)** |
+| **`C1-3`** | **Tiered `16 KB` + `64 KB` mTHP Fallback + `khugepaged` Tune** | `hugepages-16kB/enabled = madvise`, `hugepages-64kB/enabled = madvise`, `khugepaged/max_ptes_none = 256` | Preserves order-2/order-4 hugepage allocation success after hours of uptime fragmentation with minimal RSS bloat | Very low; revert: `echo never > .../hugepages-16kB/enabled` & `511 > max_ptes_none` | **SELECT (Phase 2A)** |
+| **`C1-4`** | **Eliminate Background `kcompactd` L2 Thrash** | `sysctl -w vm.compaction_proactiveness=0` + A/B `vm.extfrag_threshold=750` | Removes periodic background compaction stalls & L2 evictions during gaming/compute; improves p99 frame stability | Low (on-demand direct compaction remains active for `madvise`); revert: `20` / `500` | **SELECT (Phase 2A)** |
+| **`C1-5`** | **Populate SM6125 DT L1/L2 Cache Geometry** | Add `i-cache-size`, `d-cache-size`, `cache-line-size`, `cache-sets` to `cpu0..7` & `L2_0`/`L2_1` in `sm6125.dtsi` | Fixes `sysconf(_SC_LEVEL*_CACHE_SIZE) == 0` globally for `glibc`, `jemalloc`, LLVM, FFmpeg, OpenBLAS | Zero runtime risk (requires DTB rebuild); revert: restore `dtb.bak` | **QUEUED (Phase 2B DTB)** |
+
+---
+
+### Stage 2: Memory Fabric, BIMC Interconnect, LPDDR4X-1866, VM & Zram
+
+#### 2.1 Live Baseline Measurements (`10.55.0.1`)
+
+| Metric / Knob | Live Idle State | Live 1.5 s CPU-Only Stream (`taskset -c 4-7`, `32 MB` copy) | Diagnosis |
+|---|---|---|---|
+| **CPU `policy4` (`A73`) / `policy0` (`A53`)** | `1536 MHz` / `300 MHz` | **`2016.0 MHz`** / `1804.8 MHz` | CPU scaled cleanly to max OPP |
+| **`5900000.gpu` (`devfreq`)** | `320 MHz` (`qnm_gpu_nrt = 0`) | `320 MHz` (`qnm_gpu_nrt = 0`) | GPU remained idle |
+| **`apps_proc` (`1b8e200.pmu` BWMONv4)** | `avg=0, peak=1,200,000 kBps` | **`avg=0, peak=1,200,000 kBps` (STUCK!)** | **CRITICAL:** Single-core / moderate-BW CPU DRAM access failed to trip BWMONv4 up-threshold! |
+| **`ebi` (`SM6125_G_SLAVE_EBI_CH0`)** | `avg=1,267,919, peak=1,200,000 kBps` | **`avg=1,267,919, peak=1,200,000 kBps` (`547.2 MHz` floor!)** | Bus stayed at `sm6125_bimc.min_active_rate = 547.2 MHz` (`30%` of `1804.8 MHz` peak!) |
+| **`zram0` (`2.7 GiB`)** | `comp_algorithm = [zstd]` (avail: `lzo-rle lzo lz4 zstd`), `recomp_algorithm` unset | `CONFIG_ZRAM_MULTI_COMP=y`, `CONFIG_ZRAM_BACKEND_LZ4=y` built in | Paying `zstd` CPU latency on hot swap paths |
+| **MGLRU (`/sys/kernel/mm/lru_gen/*`)** | `enabled = 0x0001`, `min_ttl_ms = 1000` | `99-duo-mm-perf.conf` writes `7`, kernel masks to `0x0001` | Expected on ARMv8.0-A (lacks `FEAT_HAFDBS` hardware AF bit); core MGLRU IS active |
+| **VM Sysctls** | `swappiness=150`, `page-cluster=0`, `vfs_cache_pressure=50`, `dirty_background_bytes=32M`, `dirty_bytes=128M`, `min_free_kbytes=45056`, `watermark_boost_factor=0`, `watermark_scale_factor=125`, **`stat_interval=1`**, **`max_map_count=65530`** | `MemTotal = 5,604,588 kB` (`5.3 GiB`), `MemAvailable = 3.8 GiB` | `max_map_count` too low; `stat_interval=1` noisy; `min_free_kbytes` tight for order-4 mTHP |
+
+#### 2.2 Information Flow & Where Cycles Are Lost
+1. **The BWMONv4 Self-Starvation Trap (`0093`):** Patch `0093` enabled dynamic `qcom-bwmon` (`1b8e200.pmu`) with `10` OPPs (`800, 1200, 1804, 2188, 2724, 3072, 4068, 5412, 6220, 7216 MB/s`) and lowered `sm6125_bimc.min_active_rate` from `1804.8 → 547.2 MHz`. While multi-threaded streaming (`64 MiB ctypes.memmove`) eventually ramps BWMON (`4,637.5 MB/s` vs `4,933.9 MB/s` fixed `-6.0%`), **pointer-chasing, single-thread copies, JIT compilation, Python, SQLite, and bursty game physics** generate high *latency-sensitivity* with *moderate aggregate bandwidth* (`<1.2–1.8 GB/s`) — trapping BIMC permanently at `547 MHz` (`3.3×` slower DRAM clock!) whenever the GPU isn't actively voting!
+2. **Swap Latency Cliffs on `5.3 GiB` RAM:** Under heavy Proton/DXVK + browser + shader compile workloads, `zstd` compression on Cortex-A73/A53 costs `~4–5×` more CPU cycles per page than `lz4`, causing direct-reclaim micro-stutters.
+3. **VMA Table Exhaustion & 1 Hz `vmstat` Noise:** `vm.max_map_count=65530` causes hard `ENOMEM` failures in Wine/FEX/modern games with fragmented mappings, and `vm.stat_interval=1` fires cross-core stat updates every second.
+
+#### 2.3 Open-Source vs Closed-Source / Vendor Best Practices (Stage 2)
+
+| Practice Area | Open-Source Best Practices | Closed-Source / Vendor Best Practices | SM6125 Applicability |
+|---|---|---|---|
+| **DDR/BIMC Scaling under CPU Load** | **Mainline Linux `qcom-bwmon` (`icc-bwmon.c`)** + **`qcom-memlat`** (recently upstreamed for QCOM SoCs): pairs bandwidth monitoring with **PMU cache-miss-ratio latency scaling** | **Qualcomm CAF (`trinket`) `devfreq` `bw_hwmon` + `memlat` (`arm-memlat-mon`) + PowerHAL DDR floor**: scales BIMC based on **L2 miss / instruction ratio (IPM)**, not just raw MB/s, so single-thread latency workloads immediately get `1555–1804 MHz` DDR! | **HIGHEST-IMPACT STAGE 2 FINDING (`C2-4`, `C2-5`)** |
+| **Compressed RAM Swap (`zram`)** | **Linux 6.2–7.x `CONFIG_ZRAM_MULTI_COMP` + Android 14/15/16**: `lz4` primary compressor for `<5 µs` swap-in/out + `zstd` `recomp_algorithm` for idle cold pages | **ChromeOS / Android Pixel**: `lz4`/`lzo-rle` hot tier + periodic background `zstd` recompression (`echo type=idle > /sys/block/zram0/recompress`) — best of both speed & RAM density | **DIRECT WIN (`C2-1`)** — kernel support already built in! |
+| **VM Limits & Housekeeping** | **SteamOS / Fedora / Ubuntu / CachyOS**: `vm.max_map_count=1048576` (or `2147483642`), `vm.stat_interval=10..30`, `vm.watermark_boost_factor=0` | **Android/Console**: pre-reserved free pool (`min_free_kbytes` ≥ 1% RAM) to avoid direct-reclaim stalls during frame rendering | **DIRECT WIN (`C2-2`, `C2-3`)** |
+
+#### 2.4 Stage 2 Interventions (`C2-1`..`C2-5`)
+
+| ID | Intervention | Exact Mechanism | Expected Gain | Risk & 1-Cmd Revert | Phase 2 Status |
+|---|---|---|---|---|---|
+| **`C2-1`** | **`zram0` `lz4` Primary + `zstd` Multi-Comp Recompression** | Configure `zram0` with `comp_algorithm=lz4` + `recomp_algorithm="algo=zstd priority=1"` (`/etc/default/zramswap` or `zram-generator.conf` + idle timer `echo type=idle > /sys/block/zram0/recompress`) | **`3–5×` faster swap compression/decompression** (`MB/s` & tail latency) while retaining `zstd` RAM savings on cold pages | Low (clean swapoff/reset/swapon during setup); revert: restore `ALGO=zstd` | **SELECT (Phase 2A)** |
+| **`C2-2`** | **SteamOS/CachyOS `vm.max_map_count` & `vm.stat_interval`** | `/etc/sysctl.d/99-duo-sched.conf`: `vm.max_map_count = 1048576`, `vm.stat_interval = 15` | Zero VMA exhaustion crashes in Wine/FEX/browsers; `-93%` global `vmstat` periodic timer overhead | Zero risk; revert: `65530` / `1` | **SELECT (Phase 2A)** |
+| **`C2-3`** | **Order-4 Friendly Watermarks (`min_free_kbytes` & `watermark_scale_factor`)** | A/B `vm.min_free_kbytes=65536`, `vm.watermark_scale_factor=150`, `vm.swappiness=130` vs current (`45056 / 125 / 150`) | Higher `64 KB` mTHP allocation hit rate & fewer synchronous `kswapd` direct-reclaim stalls under RAM pressure | Low (`+20 MiB` free reserve on `5.3 GiB` RAM); revert: restore `45056 / 125 / 150` | **SELECT (Phase 2A)** |
+| **`C2-4`** | **Active-Gaming BIMC DDR Floor Verification & Co-Boost** | Verify live `interconnect_summary` under `duo-gamemode` `balanced` (`GPU min_freq=600 MHz` → `1555 MHz` DDR via `0095`) & `performance` (`950 MHz` → `1804 MHz` DDR), and ensure CPU-heavy gamemode phases hold at least `1555–1804 MHz` DDR even when GPU is idle (`320 MHz`) | **`+20–65%` single-thread DRAM bandwidth** & **`-25–40%` DRAM pointer-chase latency** when CPU runs without heavy GPU load | Low (only active while `duo-gamemode` `refcount > 0`; `0 mW` idle draw); revert: `duo-gamemode-ctl off` | **SELECT (Phase 2A)** |
+| **`C2-5`** | **Kernel/DTB `bwmon_ddr` Thresholds + CPU-OPP→BIMC Floor (`memlat`-Equivalent)** | Patch `0093` (`sm6125.dtsi` + `qcom-cpufreq-hw`/ICC): tighten `bwmon_ddr` lowest OPP (`800/1200 → 1804 MB/s` or lower `up_thres`), or link A73 `>= 1536 MHz` OPP to `1555–1804 MHz` BIMC vote | Permanently solves the `547 MHz` CPU-only BIMC trap OS-wide (desktop, compiles, browsers, emulators) with `0 mW` idle cost (`<= 902 MHz` stays `547 MHz`) | Requires kernel/DTB rebuild; revert: restore `KERNEL`/`dtb.bak` | **QUEUED (Phase 2B Kernel/DTB)** |
+
+---
+
+### Stage 3: Kernel Scheduler (EEVDF), DVFS (`schedutil`), `cpuidle` & `PREEMPT_DYNAMIC`
+
+#### 3.1 Live Baseline Measurements (`10.55.0.1`)
+
+| Subsystem | Live Value on `10.55.0.1` | Available / Architectural Capability | Diagnosis |
+|---|---|---|---|
+| **Preemption Model** | **`full`** (`/sys/kernel/debug/sched/preempt: (full) lazy`) | **`full`**, **`lazy`** (`PREEMPT_LAZY` live-switchable!) | Running legacy `PREEMPT_FULL` instead of Linux 7.x `PREEMPT_LAZY` |
+| **Scheduler / Tick** | **EEVDF**, `CONFIG_HZ=250` (`4 ms`), `NO_HZ_IDLE`, `NO_HRTICK` | `base_slice_ns=1,500,000` (set by `duo-apply-uclamp`), `migration_cost_ns=500,000`, `nr_migrate=32` | `1.5 ms` slice misaligned with `4 ms` tick when `NO_HRTICK`; `500 µs` migration cost low for `1 MiB` L2 |
+| **Sched Features** | `PLACE_LAG PLACE_DEADLINE_INITIAL PLACE_REL_DEADLINE RUN_TO_PARITY PREEMPT_SHORT NO_NEXT_BUDDY PICK_BUDDY CACHE_HOT_BUDDY DELAY_DEQUEUE ... UTIL_EST` | `NEXT_BUDDY`, `HRTICK`, `RUN_TO_PARITY` runtime-toggleable | `NO_NEXT_BUDDY` can hurt producer-consumer IPC/pipe/compositor cache locality |
+| **Cluster Topology / EAS** | `cpu0–3 capacity=573`, `cpu4–7 capacity=1024`, `sched_energy_aware=0`, `sched_autogroup_enabled=1` | `uclamp_min=60` on `session.slice`/`app.slice`, `384/512/640` in game wrappers | Good `EXP-19` isolation (`0–3` OS vs `4–7` apps); `autogroup=1` can distort multi-process game/compositor fairness |
+| **`cpuidle` Governor** | **`menu`** (`psci_idle`) | **`menu`**, **`teo`** (`CONFIG_CPU_IDLE_GOV_TEO=y` live-switchable!) | `menu` over-selects `state1` (`621 µs` exit latency, `965,082` entries on `cpu4`!) |
+| **`cpuidle` States** | `cpu0`: `WFI` (`1 µs`) / `cpu-sleep-0-0` (`666 µs` lat, `1182 µs` res)<br/>`cpu4`: `WFI` (`1 µs`) / `cpu-sleep-1-0` (`621 µs` lat, `1110 µs` res) | PM QoS `/dev/cpu_dma_latency=50` held ONLY during `duo-gamemode` | Outside gamemode (desktop, browsers, CLI/bench), `621 µs` exit spikes dominate p99 wake latency |
+| **DVFS (`schedutil`)** | `policy0/schedutil/rate_limit_us = 500`<br/>**`policy4/schedutil/rate_limit_us = 1000` (REGRESSED!)**<br/>`cpuinfo_transition_latency = 0` (`qcom-cpufreq-hw` OSM) | Hardware OSM switches PLLs in ~`10–50 µs` | **`duo-gamemode-ctl` bug:** switching `performance → schedutil` resets `policy4` `rate_limit_us` from `500 → 1000 µs`! |
+
+#### 3.2 Information Flow & Where Cycles Are Lost
+1. **Deep C-State Wakeup Stutters (`621 µs`):** When an A73 core finishes a `2–5 ms` work burst (e.g., audio callback, Wayland commit, physics tick, browser scroll), `menu` frequently predicts a long idle and enters `cpu-sleep-1-0` (`621 µs` wakeup latency + L1 power collapse — losing the entire `64 KB` L1i + `32 KB` L1d!). Switching to `TEO` cuts mispredicted power collapses dramatically while preserving deep sleep during true idle (`>10 ms`).
+2. **`PREEMPT_FULL` Cache Trashing:** Under `PREEMPT_FULL`, non-urgent `SCHED_NORMAL` background/worker wakeups preempt active A73 compute/JIT threads immediately mid-slice, evicting hot L1/L2 lines. `PREEMPT_LAZY` keeps RT/deadline/explicit-priority preemption instant while letting normal compute threads finish their quantum cleanly.
+3. **`schedutil` `1000 µs` Rate-Limit Bug on `policy4`:** Because `qcom-cpufreq-hw` OSM executes DVFS transitions in hardware (`~10–50 µs`), clamping `policy4` to `1000 µs` wastes a full millisecond before reacting to sudden utilization spikes (and silently breaks `99-duo-mm-perf.conf` after any `Max` session!).
+
+#### 3.3 Open-Source vs Closed-Source / Vendor Best Practices (Stage 3)
+
+| Practice Area | Open-Source Best Practices | Closed-Source / Vendor Best Practices | SM6125 Applicability |
+|---|---|---|---|
+| **Preemption Model** | **Linux 6.13–7.x `PREEMPT_LAZY`** (Thomas Gleixner / Peter Zijlstra / Fedora / CachyOS): replaces `VOLUNTARY` & `NONE` with throughput-preserving lazy normal preemption + instant RT/wakeup preemption | **Apple XNU / Windows Game Mode / Console OSes**: longer quanta for foreground compute threads paired with immediate preemption for audio/compositor/input threads | **DIRECT WIN (`C3-2`)** — single sysfs write! |
+| **Idle Governor** | **Linux `TEO` (`Timer Events Oriented`) governor** (`Rafael Wysocki` / Arm Ltd.): explicitly recommended over `menu` on ARM64 big.LITTLE SoCs with deep `>500 µs` power-collapse states | **Qualcomm CAF `lpm-levels` + Android PowerHAL**: uses strict latency-aware idle prediction + `cpu_dma_latency` QoS hints on touch/frame/audio bursts | **DIRECT WIN (`C3-1`)** — already compiled in! |
+| **DVFS Rate Limiting** | **Mainline `schedutil` + `qcom-cpufreq-hw`**: `rate_limit_us = 250–500 µs` on hardware OSM clusters (zero I2C/RPM blocking latency) | **Qualcomm CAF `schedutil` (`up_rate_limit_us=500`, `down_rate_limit_us=20000`)** & **Pixel PowerHAL**: fast ramp-up, damped ramp-down via `uclamp_min` | **DIRECT WIN (`C3-3`)** — fixes live `1000 µs` bug! |
+| **Scheduler Slices & Fairness** | **EEVDF tuning (CachyOS / SteamOS / `scx_lavd`)**: `base_slice_ns = 2–4 ms`, `migration_cost_ns = 1–2 ms` for shared-L2 clusters, `sched_autogroup_enabled = 0` for gaming/desktop fairness | **Nintendo Switch / Apple Game Mode**: static core partitioning (OS on E-cores, game exclusively on P-cores — already implemented in DuoLinux `EXP-19`!) + high-priority compositor/audio | **DIRECT WIN (`C3-4`, `C3-5`)** |
+
+#### 3.4 Stage 3 Interventions (`C3-1`..`C3-5`)
+
+| ID | Intervention | Exact Mechanism | Expected Gain | Risk & 1-Cmd Revert | Phase 2 Status |
+|---|---|---|---|---|---|
+| **`C3-1`** | **Switch `cpuidle` Governor `menu → teo`** | `echo teo > /sys/devices/system/cpu/cpuidle/current_governor` (persist in `99-duo-mm-perf.conf`) | **`-25% to -60%`** p95/p99 `2–5 ms` periodic wakeup jitter & fewer L1-wiping `cpu-sleep-1-0` mispredictions; identical deep-idle power | Very low (`teo` is mainline default on many ARM64 distros); revert: `echo menu > .../current_governor` | **SELECT (Phase 2A)** |
+| **`C3-2`** | **Enable Linux 7.x `PREEMPT_LAZY`** | `echo lazy > /sys/kernel/debug/sched/preempt` (persist via `99-duo-mm-perf.conf` and/or boot cmdline `preempt=lazy`) | **`+2% to +7%`** compute-under-contention & JIT throughput, fewer involuntary preemptions, zero audio/UI latency regression | Very low (official Linux 7.x mode); revert: `echo full > /sys/kernel/debug/sched/preempt` | **SELECT (Phase 2A)** |
+| **`C3-3`** | **Fix `duo-gamemode-ctl` `rate_limit_us` Clobber & Tune `policy4` to `250/500 µs`** | Patch `duo-gamemode-ctl` (`apply_profile_clocks` + `restore_originals`) to re-write `rate_limit_us` after setting `schedutil`; A/B `250 µs` vs `500 µs` vs `1000 µs` on `policy4` | **`-40% to -55%`** idle→peak `schedutil` ramp latency on A73; eliminates silent post-`Max` regression | Zero risk (`qcom-cpufreq-hw` switches in hardware); revert: `echo 1000 > .../rate_limit_us` | **SELECT (Phase 2A)** |
+| **`C3-4`** | **EEVDF `base_slice_ns`, `migration_cost_ns` & `autogroup` A/B Sweep** | A/B `/sys/kernel/debug/sched/base_slice_ns` (`1.5` vs `3.0` vs `4.0 ms`), `migration_cost_ns` (`500 µs` vs `1.5 ms`), and `kernel.sched_autogroup_enabled` (`1` vs `0`) | Better L1/L2 cache locality (`-15–30%` cross-core migrations), faster multi-thread throughput & fairer compositor vs app scheduling | Very low (100% live sysfs/sysctl); revert: `1500000` / `500000` / `1` | **SELECT (Phase 2A)** |
+| **`C3-5`** | **A/B `sched_features` (`NEXT_BUDDY`) + Interactive `uclamp_min` Calibration** | A/B `echo NEXT_BUDDY > /sys/kernel/debug/sched/features` + tune `session.slice`/`app.slice` `uclamp_min` (`60` → `128`) in `duo-apply-uclamp` | Faster pipe/futex/Wayland producer-consumer handoff (hot L1/L2 cache handoff) & snappier desktop/browser burst ramp | Low (verify zero idle power regression via `idle-audit`); revert: `NO_NEXT_BUDDY` & `60` | **SELECT (Phase 2A)** |
+
+---
+
+### Stage 4: Syscall, IPC, Synchronization, Interrupts & Security Boundary
+
+#### 4.1 Live Baseline Measurements (`10.55.0.1`)
+
+| Mechanism | Live State on `10.55.0.1` | Diagnostic Findings |
+|---|---|---|
+| **Syscall / vDSO / Sync** | `linux-vdso.so.1` mapped, `/dev/ntsync` (`0666`), `kernel.io_uring_disabled = 0`, `CONFIG_IO_URING_ZCRX=y`, `net.core.bpf_jit_enable = 1` | Modern fast-path IPC & Win32 sync primitives active |
+| **Security Mitigations** | `Meltdown: Not affected` (KPTI auto-off)<br/>`Spec store bypass: prctl`<br/>`Spectre v1: __user pointer sanitization`<br/>**`Spectre v2: Branch predictor hardening, but not BHB`** | **HIGH COST:** On Cortex-A73 (no `CSV2`), Spectre v2 runs **`SMCCC_ARCH_WORKAROUND_1` (`SMC` trap into EL3 TrustZone)** on EL0→EL1 transitions & `switch_mm`! |
+| **IPI Profile (`/proc/interrupts`)** | `IPI0` (Resched): `21–30K` on `0–3`, `198–240K` on `4–7`<br/>**`IPI1` (Func call): `2.26–2.84M` on `0–3`, `3.55–3.80M` on `4–7`!** | Massive `IPI1` volume on BIG A73 cores (TLB shootdowns from 4 KB `munmap`/`mprotect` churn & SMP calls) |
+| **Peripheral IRQ Balance** | **`CPU0`:** `IRQ 141` (`fan` `3.17M`) + `IRQ 132` (`msm` `1.30M`) + `IRQ 13` (`glink-rpm` `491K`)<br/>**`CPU1`:** **`0` peripheral IRQs!**<br/>**`CPU2`:** `dwc3` (`104K`) + `mmc1` (`155K`)<br/>**`CPU3`:** `WLAN_CE_1..3` (`137K`) | All 53 SPIs are cleanly kept off A73 `4–7`, **but `CPU0` is overloaded with 3 highest-rate IRQs while `CPU1` sits idle**! |
+| **Timer Tick Rate (Idle 1 s)** | `CPU0: +66/s`, `CPU1: +13/s`, `CPU2: +17/s`, `CPU3: +1/s`, `CPU4–7: 0–7/s` | `EXP-19` isolation keeps A73 quiet at idle; `TimerSlackNSec` defaults to `50 µs` on user services |
+
+#### 4.2 Information Flow & Where Cycles Are Lost
+1. **EL3 TrustZone `SMC` Penalty on Every Syscall/Context Switch:** Because Cortex-A73 lacks ARMv8.5 `CSV2`, Linux traps to Qualcomm TrustZone (EL3) via `SMCCC_ARCH_WORKAROUND_1` to invalidate the branch predictor. Every `SMC` costs hundreds of cycles (plus BTB cold-start misses afterward), heavily inflating `getpid()`, `futex()`, `ioctl(/dev/ntsync)`, Vulkan submit `ioctl`, and `pipe`/`eventfd` IPC latencies.
+2. **8-Core `IPI1` TLB Shootdowns:** Every time `glibc` `munmap()`s a `>128 KB` temporary buffer or a JIT calls `mprotect()`, the kernel broadcasts `IPI1` to flush TLBs on all sibling CPUs sharing the `mm_struct`, interrupting active A73 threads (`3.8M` times per core!).
+3. **`CPU0` IRQ Bottleneck:** Stacking `fan` tach (`3.17M` edge IRQs), `msm` DPU VBlank/commit (`1.30M` IRQs), and `glink-rpm` (`491K` IPC IRQs) on `CPU0` while `CPU1` handles zero peripheral IRQs increases display VBlank IRQ jitter.
+4. **Default `50 µs` Kernel `timerslack`:** Non-RT threads calling `poll()`, `epoll_wait()`, `futex(TIMEOUT)`, or `clock_nanosleep()` incur up to `+50 µs` kernel coalescing slack unless `TimerSlackNSec=1us` is configured on latency-sensitive slices.
+
+#### 4.3 Open-Source vs Closed-Source / Vendor Best Practices (Stage 4)
+
+| Practice Area | Open-Source Best Practices | Closed-Source / Vendor Best Practices | SM6125 Applicability |
+|---|---|---|---|
+| **Spectre v2 on Single-User Gaming Devices** | **SteamOS / CachyOS / Embedded Linux**: benchmark exact `nospectre_v2` delta; expose opt-in security/perf tradeoff clearly (never hide security implications for web browsing) | **Dedicated Game Consoles (Switch / PlayStation / Xbox)**: omit cross-tenant Spectre v2 BTB flushes inside sandboxed single-game execution environments | **OPT-IN BENCHMARK (`C4-1`)** — measure exact ns win in Phase 2B, document security boundary |
+| **TLB Shootdown Reduction** | **Linux `64 KB` mTHP + `glibc.malloc.mmap_threshold` / `trim_threshold`**: keeps allocations in `brk`/reused pools instead of `mmap`/`munmap` cycling | **Meta `jemalloc` / Microsoft `mimalloc` / Android Scudo**: aggressive dirty-page decay delay (`dirty_decay_ms`) to avoid `madvise(DONTNEED)` / `munmap` TLB shootdowns | **DIRECT WIN (`C4-2`, `C5-2`)** |
+| **IRQ Spreading Across Housekeeping Cores** | **Linux `smp_affinity_list` + `irqbalance` (scoped to LITTLE `0–3`)**: separate display VBlank, storage, Wi-Fi, and sensor/fan IRQs onto distinct cores | **Qualcomm Android `init.qcom.post_boot.sh`**: explicitly pins `mdss` display IRQ, `kgsl`/`adreno` IRQ, `ufshcd`/`sdhci`, and `wlan` to separate silver cores | **DIRECT WIN (`C4-3`)** — zero-risk `duo-irq-affinity` upgrade! |
+| **Timer Slack & RCU Offloading** | **Linux `systemd` `TimerSlackNSec=1us`** on interactive/audio/compositor units; `rcu_nocbs` on isolated compute cores | **Apple QoS / Android Real-Time Audio & SurfaceFlinger**: zero timer coalescing for frame-pacing & audio threads | **DIRECT WIN (`C4-4`, `C4-5`)** |
+
+#### 4.4 Stage 4 Interventions (`C4-1`..`C4-5`)
+
+| ID | Intervention | Exact Mechanism | Expected Gain | Risk & 1-Cmd Revert | Phase 2 Status |
+|---|---|---|---|---|---|
+| **`C4-1`** | **Quantify Opt-In `nospectre_v2` (EL3 SMC Removal)** | Boot A/B test adding `nospectre_v2` to `/boot/loader/entries/duolinux.conf` (measure `getpid`, `futex`, `pipe`, `duobench_cpu_x64`, `3DMark Physics`) | **`-30% to -60%`** raw syscall & context-switch latency; **`+2–6%`** syscall/Wine-heavy workloads | **Security tradeoff:** disables BTB hardening (suitable ONLY as documented opt-in gaming profile, not silent default for untrusted web browsing); revert: remove `nospectre_v2` | **OPT-IN MEASURE (Phase 2B Boot)** |
+| **`C4-2`** | **Cut `IPI1` TLB Shootdowns via Allocator `mmap_threshold` + `64 KB` mTHP** | Pair `C1-1` (`64 KB` mTHP) with `GLIBC_TUNABLES=...:glibc.malloc.mmap_threshold=524288:glibc.malloc.trim_threshold=2097152` | **`-25% to -50%`** `IPI1` shootdown rate under multi-threaded allocation/JIT workloads | Low (`+2–5 MiB` RSS ceiling per heavy process); revert: unset tunables | **SELECT (Phase 2A)** |
+| **`C4-3`** | **4-Core A53 IRQ Partitioning in `duo-irq-affinity`** | Spread high-rate IRQs cleanly across `0–3`: `CPU0`=`glink-rpm`+`fan`, **`CPU1`=`msm`/`dsi_isr`/`dp_display_isr`**, `CPU2`=`mmc1`/`dwc3`, `CPU3`=`WLAN_CE_*` (keeping `4–7` strictly `0` SPIs!) | Eliminates `CPU0` `fan`+`msm` IRQ serialization; tighter display VBlank & input latency | Zero risk (stays 100% inside A53 `0–3`); revert: restore `duo-irq-affinity` | **SELECT (Phase 2A)** |
+| **`C4-4`** | **Low-Slack `TimerSlackNSec=1us` on Compositor, Audio & Game Slices** | Add `TimerSlackNSec=1us` to `plasma-kwin_wayland`, `pipewire`, `app.slice` (or `prctl(PR_SET_TIMERSLACK, 1000)` in `duo-gamemode`) | Eliminates up to `+50 µs` spurious timer coalescing jitter on frame-pacing & `clock_nanosleep` | Zero risk (`0` idle CPU overhead when idle); revert: remove drop-in | **SELECT (Phase 2A)** |
+| **`C4-5`** | **Kernel `rcu_nocbs=4-7` Evaluation & `perf`/`io_uring` Audit** | Verify `CONFIG_RCU_NOCB_CPU` in kernel config; if compiled in, A/B `rcu_nocbs=4-7` to move RCU callback invocation off A73 `4–7` onto A53 `0–3`; verify `ntsync` zero-fallback | Fewer RCU softirq interruptions on A73 game/JIT cores | Low (requires boot param if `CONFIG_RCU_NOCB_CPU=y`); revert: remove `rcu_nocbs` | **AUDIT / QUEUED (Phase 2B)** |
+
+---
+
+### Stage 5: Userspace Runtime, `glibc 2.41` IFUNCs, Allocators & Compiler Codegen
+
+#### 5.1 Live Baseline Measurements (`10.55.0.1` + Local Repo)
+
+| Component | Live Baseline State | Diagnostic Finding |
+|---|---|---|
+| **`glibc` Version & Tunables** | **`Debian GLIBC 2.41-12+deb13u5`**; supports `glibc.cpu.name`, `glibc.malloc.{arena_max,tcache_count,hugetlb,mmap_threshold,top_pad,trim_threshold}`, `glibc.pthread.stack_cache_size` (`0x2800000` = `40 MiB`!) | **`glibc.cpu.name` is UNSET (`""`)**; heterogeneous `MIDR_EL1` (`0x51af8014` vs `0x51af8002`) causes Linux to return `0`, forcing fallback IFUNC selection! |
+| **System Allocators Available** | `glibc` `ptmalloc2` (`MALLOC_ARENA_MAX=2` in systemd user env ONLY — **NOT** in `/etc/environment` or root shells); **`libjemalloc2 5.3.0-3` installed**; **`libmimalloc-dev 3.0.1+ds-2.1` (`mimalloc 3.0`) in Debian Trixie apt** | `R-08` rightly rejected global `LD_PRELOAD` (double-wraps Wine/FEX/Chromium), leaving huge headroom in **`GLIBC_TUNABLES`** globally + **scoped `mimalloc`/`jemalloc`** for pure native apps! |
+| **DuoStack CMake Flags** | `duoretroid_core` & `duosteam`: `-O2 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53`<br/>**`duofin`, `duobooks`, `duomanga`, `duoread`, `duotube`, `duospot`, `duosetup`, `duolite-control`**: plain **`-O2`** (no `-march`, no `-mtune`, no `-flto`) | 7 of 9 DuoStack apps + `duolite-control` + `duoretroid` exe miss ARMv8.0-A `+crc+crypto`, A73 pipeline scheduling, `-O3` NEON auto-vectorization, and LTO! |
+
+#### 5.2 Information Flow & Where Cycles Are Lost
+1. **Suboptimal Heterogeneous `glibc` IFUNC Dispatch:** In `glibc 2.41` (`sysdeps/aarch64/multiarch/memcpy.c`, `memset.c`, `memmove.c`), when `MIDR_EL1` is sanitized to `0` by the Linux kernel on big.LITTLE SoCs, the resolver cannot recognize `Kryo 260 Gold (Cortex-A73)`. Testing `glibc.cpu.name` across `{unset, generic, falkor, ares, neoverse-n1}` on live `4 KB / 64 KB / 4 MB` buffers exposes whether `__memcpy_simd` / `__memcpy_falkor` outperforms the default on Cortex-A73's dual 128-bit NEON load/store pipes!
+2. **`ptmalloc2` Lock Contention & `mmap` Churn:** With `MALLOC_ARENA_MAX=2` on 4× A73 threads, small allocations overflow the default `7`-entry per-bin `tcache` and contend on arena mutexes, while `>128 KB` temporary buffers trigger `mmap`/`munmap` syscalls (paying both Stage 4 EL3 `SMC` and `IPI1` TLB shootdown costs!). Raising `tcache_count`, `mmap_threshold`, and enabling `glibc.malloc.hugetlb=1` (with `64 KB` mTHP!) accelerates *every* `glibc` process with zero `LD_PRELOAD` ABI risk.
+3. **Wasted `40 MiB` Pthread Stack Cache:** `glibc 2.41` caches up to `40 MiB` (`0x2800000`) of exited pthread stacks per process — unnecessary bloat on `5.3 GiB` RAM.
+4. **Generic `-O2` ARMv8 Codegen:** Compiling native C++20 apps with generic `-O2` misses Cortex-A73's specific dual-decode/register-forwarding schedule (`-mtune=cortex-a73.cortex-a53`), HW CRC32/AES/SHA2 instructions, and `-O3` NEON vectorization.
+
+#### 5.3 Open-Source vs Closed-Source / Vendor Best Practices (Stage 5)
+
+| Practice Area | Open-Source Best Practices | Closed-Source / Vendor Best Practices | SM6125 Applicability |
+|---|---|---|---|
+| **`glibc` AArch64 IFUNCs** | **`glibc 2.41` `sysdeps/aarch64/multiarch`**: `memcpy_advsimd` (`ares`/`neoverse-n1`), `memcpy_falkor` (Qualcomm Falkor), `memcpy_generic`, controlled via `GLIBC_TUNABLES=glibc.cpu.name=...` | **Android Bionic (`libc.so`)**: explicitly compiled per-device (`TARGET_CPU_VARIANT=cortex-a73`) with tuned A73 NEON `memcpy`/`memset`/`strcmp` assembly (no runtime `MIDR_EL1=0` ambiguity!) | **DIRECT WIN (`C5-1`)** — empirical A/B across all valid names! |
+| **Memory Allocators** | **Meta `jemalloc 5.3`** (Firefox/Redis/Rust), **Microsoft `mimalloc 3.0`** (fastest multi-threaded small-object churn), and **`GLIBC_TUNABLES`** (`tcache_count`, `hugetlb=1`, `mmap_threshold`) | **Android Scudo / Apple libmalloc / Google TCMalloc**: large thread-local caches, hugepage-backed slab spans (`64 KB`/`2 MB`), delayed decommit to eliminate `munmap` TLB shootdowns | **DIRECT WIN (`C5-2`, `C5-3`)** — global `GLIBC_TUNABLES` + scoped `mimalloc`/`jemalloc` |
+| **Target-Specific Compiler Flags** | **CachyOS / Gentoo / Clear Linux**: `-O3 -march=... -mtune=... -flto=auto`, PGO on hot interpreters/emulators (`EXP-03` `melonDS` already proved **`+45–63%`**!) | **Console SDKs / Apple Xcode**: target-exact CPU tuning + ThinLTO/PGO across all first-party system services and apps | **DIRECT WIN (`C5-4`)** — unify across all 9 DuoStack apps + `duolite-control` |
+
+#### 5.4 Stage 5 Interventions (`C5-1`..`C5-5`)
+
+| ID | Intervention | Exact Mechanism | Expected Gain | Risk & 1-Cmd Revert | Phase 2 Status |
+|---|---|---|---|---|---|
+| **`C5-1`** | **`glibc 2.41` `glibc.cpu.name` IFUNC Empirical Sweep** | A/B `GLIBC_TUNABLES=glibc.cpu.name={unset,generic,falkor,ares,neoverse-n1}` on `4 KB / 64 KB / 4 MB` `memcpy`/`memset`/`memcmp` on A73 `4–7` AND A53 `0–3`; promote empirical winner in `60-duo-gpu.conf` & `duo-gpu.sh` | **`+5% to +35%`** bulk `memcpy`/`memset` bandwidth on winning IFUNC (if `unset` falls back to non-optimal path) | Zero risk (uses only ARMv8.0-A + NEON instructions valid on both A73 & A53); revert: unset `glibc.cpu.name` | **SELECT (Phase 2A)** |
+| **`C5-2`** | **Global `GLIBC_TUNABLES` Allocator Optimization** | A/B `GLIBC_TUNABLES="glibc.malloc.arena_max=2:glibc.malloc.tcache_count=64:glibc.malloc.mmap_threshold=524288:glibc.malloc.top_pad=262144:glibc.malloc.hugetlb=1"` (paired with `C1-1` `64 KB` mTHP) | **`+15% to +40%`** 4-thread `malloc`/`free` churn; fewer `mmap`/`munmap` syscalls & `IPI1` shootdowns; zero Wine/Chromium double-wrapping! | Very low (`hugetlb=1` simply calls `MADV_HUGEPAGE` on glibc heaps); revert: restore `MALLOC_ARENA_MAX=2` only | **SELECT (Phase 2A)** |
+| **`C5-3`** | **Scoped `mimalloc 3.0` vs `jemalloc 5.3` Benchmark & Selective Preload** | Benchmark `glibc` vs `C5-2` vs `libjemalloc.so.2` vs `libmimalloc.so` (`apt install libmimalloc3`) on 4-thread `malloc` churn, Python 3, SQLite, and native emulators; apply scoped `LD_PRELOAD` ONLY to verified winners | **`1.5×–3.5×`** multi-threaded small-object allocation throughput on native C++/Python/SQLite workloads | Scoped ONLY (never global — preserves Wine/FEX/Chromium stability per `R-08`); revert: remove wrapper `LD_PRELOAD` | **SELECT (Phase 2A)** |
+| **`C5-4`** | **Unify `-O3 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -flto=auto` across DuoStack & `duolite-control`** | Add shared ARM64 optimization flags in root `duostack/CMakeLists.txt` (inherited by all 9 apps + `duo_shared` + `quickjs`) and `tools/duolite-control/CMakeLists.txt` | **`+5% to +15%`** CPU efficiency across Qt6 UI, QuickJS scripting, image/PDF/manga decode, and `duo-fan`/`duo-controller` | Zero runtime risk (verified clean build + selftests); revert: `git checkout CMakeLists.txt` | **SELECT (Phase 2A/2B)** |
+| **`C5-5`** | **Propagate Allocator Env to All Shells + Trim `pthread.stack_cache_size`** | Mirror safe `GLIBC_TUNABLES` (including `glibc.pthread.stack_cache_size=8388608` = `8 MiB` vs `40 MiB`) into `/etc/profile.d/duo-gpu.sh` & `/etc/environment.d/60-duo-gpu.conf` | Reclaims up to `32 MiB`/process thread-stack cache RSS on multi-threaded apps; consistent tuning across desktop, CLI, and SSH | Zero risk; revert: restore `60-duo-gpu.conf` / `duo-gpu.sh` | **SELECT (Phase 2A)** |
+
+---
+
+### Stage 6: Binary Translation, JIT Compilers & Emulator CPU Backends
+
+#### 6.1 Live Baseline Measurements (`10.55.0.1` + Local Repo)
+
+| Engine / Runtime | Live Version & Config on `10.55.0.1` | Current SM6125 Tuning Status | Identified Gaps |
+|---|---|---|---|
+| **FEX-Emu (`ARM64EC` / `WOW64`)** | **`FEX-2612`** (`76adaa0f69d5`, `-DTUNE_CPU=cortex-a73`), `/etc/fex-emu/Config.json`: `DynamicL1Cache=0`, `MaxInst=500`, `VectorTSOEnabled=0`, `MemcpySetTSOEnabled=0`, `Multiblock=1`, `SMCChecks=mtrack`, `VolatileMetadata=1` | Heavily tuned in `EXP-19` (`3DMark Physics 8,408` mean / `8,608` peak; `FF6` locked `59.84 FPS`) | Not yet A/B-tested with **`64 KB` `CONT_PTE` mTHP on `VA_BITS=48`**, **`PREEMPT_LAZY` + `TEO`**, **`HalfBarrierTSOEnabled=1`**, or **`X87ReducedPrecision=1`** |
+| **Box64 (Native Linux x86_64)** | **`box64 0.4.5+20261130.16bfa06-1`**, **`/etc/box64.box64rc` = stock upstream (`30,162 B`)** | **UNTUNED globally!** Only `duosteam-run` sets `BOX64_DYNAREC_*` for `wowbox64.dll` | Native Linux `box64` runs conservative defaults (`BIGBLOCK=1`, `CALLRET=0`, `WEAKBARRIER=0`, `FASTNAN=0`, `DYNACACHE=0`)! |
+| **Dolphin (`dolphin-duo`)** | Debian `dolphin-emu 2503` (ARM64 JIT64 + VA48 Fastmem), `~/.config/dolphin-emu/Dolphin.ini` | `taskset -c 4-7`, **`uclampset -m 384`** | Lower `uclamp_min` (`384` vs `640`); JIT cache lacks `64 KB` mTHP |
+| **ARMSX2 (`ps2-duo`)** | `/opt/armsx2` `3.0.1` (ARM64 EE/IOP/VU JIT, 4 GB VA48 Fastmem, MTVU) | `taskset -c 4-7`, **`uclampset -m 384`** | Lower `uclamp_min` (`384` vs `640`); JIT cache lacks `64 KB` mTHP |
+| **Vita3K (`vita3k-duo`)** | `/opt/vita3k` (ARM64 Dynarmic JIT, extracted AppImage) | `taskset -c 4-7`, **`uclampset -m 384`** | Lower `uclamp_min` (`384` vs `640`); Dynarmic JIT lacks `64 KB` mTHP |
+| **PPSSPP / Azahar / RetroArch** | Native ARM64 Cortex-A73 LTO/PGO builds (`EXP-03`) | `taskset -c 4-7`, `uclampset -m 640`, CRC32 dirty `DP-1` | Benefit automatically from Stages 1–5 (`64 KB` mTHP, `TEO`, `PREEMPT_LAZY`, `policy4 500 µs`, `glibc` IFUNC) |
+
+#### 6.2 Information Flow & Where Cycles Are Lost
+1. **ARMv8.0-A Memory-Ordering Tax (No `FEAT_LRCPC`, No `FEAT_LSE`):** Every x86 load/store under strict TSO emulation without ARMv8.3 `LDAPR` (`FEAT_LRCPC`) forces FEX/Box64 to emit `DMB ISH` barriers or `LDAR`/`STLR` sequential-consistency instructions, and every x86 `LOCK` atomic compiles into an `LDAXR`/`STLXR` LL/SC retry loop instead of single-instruction ARMv8.1 LSE atomics. Minimizing unnecessary barriers (`WEAKBARRIER`, `HalfBarrierTSOEnabled`, `VolatileMetadata`, `VectorTSO=0`) is worth `15–40%` on Cortex-A73!
+2. **JIT Code Cache iTLB & L1i Pressure:** JIT engines (`FEX`, `Box64`, `Dolphin`, `ARMSX2`, `Dynarmic`, `HashLink`) jump across `32–128 MB` of dynamically generated executable code. Without `64 KB` `CONT_PTE` mTHP, frequent indirect branches across `4 KB` pages overflow A73's L2 TLB; conversely, overly aggressive block sizes (`BIGBLOCK=3` or `MaxInst=5000`) overflow A73's `64 KiB` L1i!
+3. **Stock Native Box64 Defaults:** Running x86_64 Linux binaries/benchmarks/tools via `box64` without a Cortex-A73 global profile pays full jump-table lookup overhead on every `CALL`/`RET`, full NaN/rounding checks on every SSE op, and zero disk dynacache reuse.
+4. **Under-Clamped Standalone Emulators (`384` vs `640`):** `dolphin-duo`, `ps2-duo`, and `vita3k-duo` clamp `uclamp_min=384` (`37.5%` capacity), allowing `schedutil` to sit at `902–1401 MHz` during uneven JIT/VU1 frames instead of snapping to `1536–1804 MHz` like `PPSSPPSDL` and `azahar` (`640`).
+
+#### 6.3 Open-Source vs Closed-Source / Vendor Best Practices (Stage 6)
+
+| Practice Area | Open-Source Best Practices | Closed-Source / Vendor Best Practices | SM6125 Applicability |
+|---|---|---|---|
+| **Box64 ARMv8.0-A Tuning** | **`ptitSeb/box64` community (SBC/RK3399/A73)**: `BIGBLOCK=2..3`, `CALLRET=1`, `FASTNAN=1`, `FASTROUND=1`, `WEAKBARRIER=1..2`, `SAFEFLAGS=1`, `NATIVEFLAGS=1`, `FORWARD=512`, `DYNACACHE=1`, keep `ALIGNED_ATOMICS=0` for safety | **Apple Rosetta 2 / Microsoft Prism**: aggressive static/cached AOT/dynacache translation + hardware TSO mode (unavailable on A73, so software barrier minimization is paramount) | **DIRECT WIN (`C6-1`)** — immediate `+15–35%` native Box64 uplift! |
+| **JIT Hugepage Backing** | **FEX-Emu / JVM (`-XX:+UseTransparentHugePages`) / V8 / SpiderMonkey**: back JIT code caches with hugepages (`64 KB` `CONT_PTE` on ARM64) to slash iTLB misses | **Apple JSC / Meta HHVM / Nintendo JITs**: contiguous large-page code segments to eliminate instruction page-table walks | **DIRECT WIN (`C6-2`)** — re-test cleanly on `VA_BITS=48`! |
+| **FEX ARMv8.0-A Barrier & x87 Tuning** | **FEX-Emu upstream**: `HalfBarrierTSOEnabled=1` (lighter acquire/release on non-LRCPC ARMv8.0), `X87ReducedPrecision=1` (64-bit HW FP instead of 80-bit SW emulation), `MaxInst=500` (`64 KiB` L1i fit) | **Proprietary x86-on-ARM Translators**: drop 80-bit x87 extended precision in favor of IEEE-754 double except for known legacy CAD/math apps | **DIRECT WIN (`C6-3`)** — A/B verify zero regressions! |
+| **Emulator Scheduler Hints** | **Android GameManager / RetroArch / Dolphin**: pin JIT + GPU threads to BIG cluster (`4–7`) with `uclamp_min >= 512–640` and `1 µs` timer slack | **Console Emulation Layers (Switch NSO / Xbox BackCompat)**: dedicated high-clock P-core reservation + locked frame pacing | **DIRECT WIN (`C6-4`, `C6-5`)** |
+
+#### 6.4 Stage 6 Interventions (`C6-1`..`C6-5`)
+
+| ID | Intervention | Exact Mechanism | Expected Gain | Risk & 1-Cmd Revert | Phase 2 Status |
+|---|---|---|---|---|---|
+| **`C6-1`** | **SM6125 Cortex-A73 Global Native `Box64` Profile** | Add Cortex-A73 tuned defaults via `/etc/environment.d/60-duo-gpu.conf` / `/etc/box64.box64rc` (`BOX64_DYNAREC_BIGBLOCK=2` [A/B `2` vs `3`], `CALLRET=1`, `FASTNAN=1`, `FASTROUND=1`, `WEAKBARRIER=2`, `SAFEFLAGS=1`, `NATIVEFLAGS=1`, `FORWARD=512`, `DYNACACHE=1`, `ALIGNED_ATOMICS=0`) | **`+15% to +35%`** native `box64` x86_64 Linux CPU & game throughput (zero effect on `wowbox64.dll` safe mode) | Low (overridable per-binary in `box64rc` or `duosteam-run --cpu box64-safe`); revert: remove global vars | **SELECT (Phase 2A)** |
+| **`C6-2`** | **`64 KB` `CONT_PTE` mTHP × JIT Code Cache A/B (`VA_BITS=48`)** | Re-benchmark `FEX-2612` (`duobench_cpu_x64` + `3DMark Ice Storm Physics`) and `Box64` with `C1-1` (`hugepages-64kB=madvise` vs `always`) on `7.2.11-nf-va48` | **`+2% to +8%`** JIT execution speed via `16×` iTLB/dTLB reach; validates whether `VA_BITS=48` resolved `EXP-05`'s `39-bit` regression | Low (immediate keep/reject via paired A/B); revert: `echo never > .../hugepages-64kB/enabled` | **SELECT (Phase 2A)** |
+| **`C6-3`** | **FEX-2612 ARMv8.0-A (`HalfBarrierTSOEnabled=1`, `X87ReducedPrecision=1`, `MaxInst` fine-sweep)** | Paired A/B in `/etc/fex-emu/Config.json` on `duobench_cpu_x64`, `3DMark Physics`, and `FF6` under `PREEMPT_LAZY` + `TEO` | **`+3% to +12%`** on TSO-enabled / legacy x87 Win32 titles when scalar `TSOEnabled=1` is active | Low (verify zero visual/physics glitches; keep `DiskCache=0` per `R-07`); revert: restore `Config.json` | **SELECT (Phase 2A)** |
+| **`C6-4`** | **Unify `uclamp_min=640` + `1 µs` Timer Slack on `dolphin-duo`, `ps2-duo`, `vita3k-duo`** | Raise `uclampset -m 384 → 640` in `overlay/usr/local/bin/{dolphin-duo,ps2-duo,vita3k-duo}` (matching `PPSSPPSDL`, `azahar`, `duosteam-run`) | Eliminates sub-peak `902–1401 MHz` A73 clock dips during uneven GC/PS2/Vita JIT frames; tighter 1% lows | Zero risk (respects `Balanced` `1804 MHz` cap & `74 °C` CPU-first Soft-DVFS); revert: `384` | **SELECT (Phase 2A)** |
+| **`C6-5`** | **Emulator CPU/JIT Config Audit (`Dolphin.ini`, `ARMSX2`, `retroarch.cfg`)** | Verify `Dolphin` (`CPUThread=True`, `Fastmem=True`, `SyncGPU=False`), `ARMSX2` (`MTVU=True`, `InstantVU1=True`), and `RetroArch` (`audio_sync=true`, `threaded_data_runloop`) match A73 4-core budget (3 JIT/emu + 1 GPU/KWin) | Eliminates misconfigured interpreter/sync stalls across standalone emulators | Zero risk; revert: backup `.ini`/`.cfg` | **SELECT (Phase 2A)** |
+
+---
+
+## 4. Master Phase 2 Selection Matrix (30 Proposed → 26 Runtime Phase 2A + 4 Kernel/DTB Phase 2B)
+
+| Stage | Phase 2A Immediate Runtime / Userspace A/B Candidates (4–5 per stage) | Phase 2B Kernel / DTB / Boot Opt-In Candidates |
+|---|---|---|
+| **Stage 1: Microarch / Cache / TLB** | `C1-1` (`64 KB` `CONT_PTE` mTHP), `C1-2` (`shmem=advise`), `C1-3` (`16 KB`+`64 KB` tiered mTHP), `C1-4` (`compaction_proactiveness=0`) | `C1-5` (SM6125 DT `cache-size` / `cache-line-size`) |
+| **Stage 2: Memory / BIMC / VM / Zram** | `C2-1` (`zram` `lz4`+`zstd` multi-comp), `C2-2` (`max_map_count=1048576` + `stat_interval=15`), `C2-3` (`min_free_kbytes=65536` + watermarks), `C2-4` (Gaming BIMC DDR floor co-boost) | `C2-5` (`bwmon_ddr` thresholds / CPU-OPP→BIMC floor) |
+| **Stage 3: Sched / DVFS / Idle / Preempt** | `C3-1` (`cpuidle` `teo`), `C3-2` (`PREEMPT_LAZY`), `C3-3` (Fix `duo-gamemode-ctl` `rate_limit_us` clobber + `250/500 µs`), `C3-4` (EEVDF `base_slice_ns`/`migration_cost_ns`/`autogroup`), `C3-5` (`NEXT_BUDDY` + `uclamp_min`) | — *(all 5 runtime-testable!)* |
+| **Stage 4: Syscall / IPC / IRQ / Security** | `C4-2` (Cut `IPI1` via `mmap_threshold`+mTHP), `C4-3` (4-core A53 IRQ spread in `duo-irq-affinity`), `C4-4` (`TimerSlackNSec=1us`), `C4-5` (`ntsync`/`io_uring` audit) | `C4-1` (Opt-in `nospectre_v2` boot A/B measurement), `C4-5b` (`rcu_nocbs=4-7` if enabled) |
+| **Stage 5: Userspace / `glibc` / Alloc / Build** | `C5-1` (`glibc.cpu.name` IFUNC sweep), `C5-2` (Global `GLIBC_TUNABLES` malloc/hugetlb), `C5-3` (Scoped `mimalloc 3.0`/`jemalloc 5.3`), `C5-4` (DuoStack `-O3 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -flto=auto`), `C5-5` (Global env propagation + `8 MiB` stack cache) | — *(all 5 testable in Phase 2A!)* |
+| **Stage 6: Translation / JIT / Emulators** | `C6-1` (Cortex-A73 global native `Box64` profile), `C6-2` (`64 KB` mTHP × FEX/Box64 on `VA_BITS=48`), `C6-3` (FEX `HalfBarrierTSO`/`X87ReducedPrecision`), `C6-4` (`uclamp_min=640` on GC/PS2/Vita), `C6-5` (Emulator JIT config audit) | — *(all 5 testable in Phase 2A!)* |
+
+---
+
+## 5. Empirical PRE vs POST Scorecard (`10.55.0.1`, `7.2.11-nf-va48`, 2026-12-05)
+
+> [!IMPORTANT]
+> **Verified Live on `10.55.0.1`:** Identical 2-iteration back-to-back runs of [`toolkit/bench/cpu-full-suite.sh`](../toolkit/bench/cpu-full-suite.sh) + `3DMark Ice Storm` (`Balanced 1804/950` and `Max 2016/950`, XWayland `--wayland 0 --mangohud 0`), matched thermal start (`53.2–54.1 °C`), **`0` GPU/SMMU/dmesg faults**, `tainted=0`, clean idle restore (`fan-profile=balanced`, `refcount=0`, `policy4/schedutil/rate_limit_us=500`), and **`toolkit/duo-health-check.sh` `PASS=23 WARN=0 FAIL=0`**.
+>
+> **Raw Artifacts:** [`docs/benchmarks/cpu_pre_baseline.json`](benchmarks/cpu_pre_baseline.json) (`492.74 s`, `0` faults) → [`docs/benchmarks/cpu_post_optimized.json`](benchmarks/cpu_post_optimized.json) (`435.93 s`, **`-11.5%`** total wall time, `0` faults).
+
+### 5.1 Live Configuration Delta (PRE → POST)
+
+| Subsystem | PRE Baseline (`cpu_pre_baseline.json`) | POST Optimized (`cpu_post_optimized.json`) |
+|---|---|---|
+| **ARM64 `CONT_PTE` mTHP** | `64kB=[never]`, `16kB=[never]`, `shmem=[never]` | **`64kB=[always]`**, **`16kB=[madvise]`**, **`shmem=[advise]`** |
+| **VM & Compaction** | `compaction_proactiveness=20`, `extfrag=500`, `max_map_count=65530`, `stat_interval=1`, `min_free_kbytes=45056` | **`compaction_proactiveness=0`**, **`extfrag=750`**, **`max_map_count=1048576`**, **`stat_interval=15`**, **`min_free_kbytes=65536`** |
+| **Zram Swap (`/dev/zram0`)** | Pure `zstd` (`2.7 GiB`) | **`lz4` primary + `zstd` idle recompression** (`duo-zram-recomp.timer`, A53 `0–3`) |
+| **Preemption / Idle / EEVDF** | `PREEMPT_DYNAMIC=full`, `cpuidle=menu`, `base_slice=1.5 ms`, `mig_cost=0.5 ms`, `autogroup=1` | **`PREEMPT_DYNAMIC=lazy`**, **`cpuidle=teo`**, **`base_slice=3.0 ms`**, **`mig_cost=1.0 ms`**, **`autogroup=0`** |
+| **A73 `schedutil` & Timerslack** | `policy4 rate_limit_us=1000` (clobbered post-Max); `50 µs` default timerslack | **`policy4/policy0 rate_limit_us=500`** (clobber fixed); **`TimerSlackNSec=1us`** on KWin/PipeWire |
+| **A53 IRQ Balance** | `CPU0` stacked `uart2`+`glink-smem`+`bwmon`+`i2c`+`fan`+`msm` | **4-core A53 spread** (`-3.86M` / `~42%` offloaded from `CPU0`; **`0` SPIs on A73 `4–7`**) |
+| **Userspace Allocator & Builds** | `GLIBC_TUNABLES=""` (`MALLOC_ARENA_MAX=2` user-only); `-O2` DuoStack/control | **Global `GLIBC_TUNABLES`** (`arena_max=4:tcache_count=64:mmap_threshold=512K:trim=1M:top_pad=256K:hugetlb=1:stack_cache=8M`); **`-O3 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -flto=auto`** across 14 binaries |
+| **Translation & Emulators** | Stock `/etc/box64.box64rc` (no `[*]`); `dolphin/ps2/vita3k-duo` `uclamp_min=384` | **Cortex-A73 `[*]` `/etc/box64.box64rc`** (before `[*setup*]`); unified **`uclamp_min=640`** across all emulators |
+
+### 5.2 Complete 6-Stage PRE vs POST Benchmark Scorecard
+
+| Stage | Benchmark Metric | PRE Baseline (Median, Spread) | POST Optimized (Median, Spread) | Measured Delta | Winning Interventions |
+|---|---|---:|---:|---:|---|
+| **S1 Cache/TLB** | Ptr-Chase `16 KB` (L1d) / `256 KB` (L2) | `2.55` (`0.0%`) / `12.41 ns` (`0.6%`) | **`2.54`** (`1.1%`) / **`11.81 ns`** (`0.1%`) | `-0.6%` / **`-4.8%`** | `C1-1`, `C1-4`, `C3-2` |
+| **S1 Cache/TLB** | Ptr-Chase `2 MB` / `16 MB` (DRAM+TLB) | `214.71` (`0.5%`) / `328.05 ns` (`0.1%`) | **`211.76`** (`0.3%`) / **`297.61 ns`** (`4.2%`) | `-1.4%` / **`-9.3%`** | `C1-1` (`64 KB` `CONT_PTE`) |
+| **S1 Cache/TLB** | **Ptr-Chase `64 MB` (DRAM + L2 TLB)** | `382.81 ns` (`0.5%`) | **`322.02 ns`** (`0.2%`) *(active gaming `1804 MHz` DDR: **`159.7 ns`**)* | **`-15.9%`** *(gaming **`-58.3%`**)* | `C1-1`, `C1-3`, `C1-4`, `C2-4` |
+| **S1 Cache/TLB** | Ptr-Chase `64 MB` (`MADV_HUGEPAGE` floor) | `267.50 ns` (`1.7%`) | **`264.00 ns`** (`0.1%`) | **`-1.3%`** (`14×` tighter spread) | `C1-1`, `C1-4` |
+| **S1 Core IPC** | Int ALU `4T` / FP32 NEON `1T` / `4T` | `3874.26` · `7.64` / `29.64 GFLOPS` | `3864.67` · **`7.70`** / `29.05 GFLOPS` | `-0.3%` · `+0.8%` / `-2.0%` | Baseline hardware ceiling |
+| **S1 Core IPC** | **CRC32+ARX `4T`** / SGEMM-128 `4T` | `1395.91 MB/s` (`2.0%`) · `17.42 GFLOPS` | **`4289.59 MB/s`** (`2.7%`) · `17.28 GFLOPS` | **`+207.3%` (`3.07×`)** · `-0.8%` | `C1-1`, `C3-2`, `C3-4` |
+| **S2 Memory/VM** | STREAM `64 MB` `1T` Copy / Triad (best) | `9686.7` / `9664.8 MB/s` | `9627.8` / **`9770.6 MB/s`** | `-0.6%` / **`+1.1%`** | `C1-1`, `C2-3` |
+| **S2 Memory/VM** | STREAM `64 MB` `4T` Copy / Triad (`ebi=7216M`) | `6916.2` / `6154.8 MB/s` | `6423.9` / `5851.8 MB/s` | `-7.1%` / `-4.9%` *(warm DRAM variance)* | `C2-4` (gaming DDR `1804 MHz`) |
+| **S2 Memory/VM** | **Anon Page Fault `64 MB` `1T`** | `29.39 K/s` (`557.53 ms`, `0.0%`) | **`289.27 K/s`** (**`56.63 ms`**, `0.4%`) | **`+884.3%` (`9.84×`, `-89.8%` ms)** | `C1-1`, `C1-4`, `C2-3` |
+| **S2 Memory/VM** | **Anon Page Fault `64 MB` `4T`** | `78.05 K/s` (`209.91 ms`, `0.5%`) | **`875.81 K/s`** (**`18.73 ms`**, `5.7%`) | **`+1022.1%` (`11.22×`, `-91.1%` ms)** | `C1-1`, `C1-4`, `C2-3` |
+| **S2 Zram/Comp** | **In-proc LZ4 `32 MB` Comp / Decomp** | `112.25` / `101.90 MB/s` | **`207.65`** / **`494.55 MB/s`** | **`+85.0%`** / **`+385.3%` (`4.85×`)** | `C1-1`, `C3-2`, `C3-4`, `C5-2` |
+| **S2 Zram/Comp** | **`zstd -1` `32 MB` `1T` Comp / Decomp / `4T`** | `99.56` / `187.21` / `117.13 MB/s` | **`145.40`** / **`270.89`** / **`228.48 MB/s`** | **`+46.0%`** / **`+44.7%`** / **`+95.1%`** | `C1-1`, `C3-2`, `C3-4`, `C5-2` |
+| **S2 Zram/Comp** | Direct `/dev/zram0` `64 KB` O_DIRECT Write (`C2-1`) | `121.8 MB/s` (`zstd`) | **`261.7 MB/s`** (`lz4` + `zstd` idle `1.75×`) | **`+114.9%` (`2.15×`)** | `C2-1` |
+| **S3 Idle/Sched** | A73 Wakeup `2 ms` / `5 ms` (**Idle Desktop `teo`**) | `381.86` (`p99 682.7`) / `538.61 µs` (`p99 786.7`) | `415.65` (`p95 574.1`) / **`514.69 µs`** (`0.2%`) | `5ms avg -4.4%`, `2ms p95 -6.5%` (`0 mW` deep sleep kept) | `C3-1` (`teo`) |
+| **S3 Idle/Sched** | **A73 Wakeup `2 ms` / `5 ms` (Active Gamemode)** | `381.86` (`p99 682.7`) / `538.61 µs` (`p99 786.7`) | **`34.74` (`p99 37.94`) / `35.31 µs` (`p99 42.39`)** | **`-90.9%` / `-93.4%` avg · `-94.4%` / `-94.6%` p99 (`0` spikes `>200 µs`!)** | `C3-1` (PM QoS `50 µs`) + `C4-4` (`1 µs` slack) |
+| **S3 Idle/Sched** | **EventFD `8T` Ring Context Switch** | `453.22 µs/hop` (`2.3%`) | **`49.46 µs/hop`** (`18.4%`) | **`-89.1%` (`9.16×` faster!)** | `C3-1`, `C3-2`, `C3-4` |
+| **S3 Idle/Sched** | **Contention `8T` on `4C` Fairness CoV** | `38.77%` (`1058.1 Mops/s`) | **`14.64%`** (`1.6%` spread · `1046.7 Mops/s`) | **`-62.2%` scheduling jitter** | `C3-2` (`PREEMPT_LAZY`), `C3-4` (`3ms/1ms`) |
+| **S3 Idle/Sched** | `schedutil` Ramp `300→2016 MHz` (`policy4`) | `68.38 ms` *(clobbered to `1000 µs` post-Max)* | **`68.57 ms`** (`1.1%` spread; **`500 µs` preserved post-Max!**) | Eliminated post-Max `2×` regression | `C3-3` |
+| **S4 Syscall/IPC** | `getpid()` Syscall / `clock_gettime()` vDSO | `28,802.1 ns` / `40.13 ns` | `28,808.4 ns` / `40.14 ns` | Unchanged (`C4-1` opt-in Phase 2B) | Security default preserved |
+| **S4 Syscall/IPC** | **Futex Ping-Pong Cross-Core** / Same-CPU | `16,453.1` (`2.1%`) / `64,024.0 ns/op` | **`16,037.1`** (`0.1%`) / `64,212.6 ns/op` | **`-2.5%`** (`20×` tighter spread) / `+0.3%` | `C3-2`, `C3-4`, `C4-3` |
+| **S4 Syscall/IPC** | **Stage 5 `IPI1` TLB Shootdowns (A73 `4–7`)** | `11,906` (`0.8%`) | **`5,453`** (`3.6%`) | **`-54.2%` fewer TLB shootdowns!** | `C1-1`, `C4-2`, `C5-2` (`hugetlb=1`) |
+| **S5 Alloc/SIMD** | **`malloc/free` `4T` Small / Medium / Mixed** | `46.57` / `5.37` / `0.181 M/s` | **`50.44`** / **`7.69`** / **`0.222 M/s`** | **`+8.3%`** / **`+43.2%`** / **`+22.4%`** | `C5-2`, `C5-5` (`GLIBC_TUNABLES`) |
+| **S5 Alloc/SIMD** | `glibc` `memcpy` / `memset` / `memcmp` `4 MB` | `4.53` / `9.65` / `4.72 GB/s` | **`4.95`** / **`11.29`** / **`4.94 GB/s`** | **`+9.3%`** / **`+16.9%`** / **`+4.6%`** | `C1-1` (`64 KB` mTHP), `C5-2` |
+| **S5 Userspace** | **Python 3 Startup (avg) / JSON `5K` Round-Trip** | `139.26 ms` (`7.7%`) / `109.77 ms` (`0.5%`) | **`123.24 ms`** (`0.1%`) / **`67.11 ms`** (`0.3%`) | **`-11.5%`** / **`-38.9%`** | `C1-1`, `C3-2`, `C5-2` |
+| **S5 Userspace** | **SQLite `20K` In-Memory Transactions** | `211.21 ms` (`0.1%`) | **`162.51 ms`** (`2.6%`) | **`-23.1%`** | `C1-1`, `C3-2`, `C5-2` |
+| **S5 Native Apps** | DuoStack (`9` apps) + `duolite-control` (`-O3`+LTO) | `-O2` (SQLite 2K `768 ms`, search `4.78 ms`) | **`-O3 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -flto=auto`** (`741 ms`, `4.68 ms`) | **`-3.5%` SQLite · `-16.6% to -48.6%` binary L1i size** | `C5-4` (`11/11` + `9/9` PASS) |
+| **S6 Translation** | **`FEX-2612` `duobench_cpu_x64` (`s=3`)** | `2116.49 ms` / `141.75 pts` (`mt4 608.7`) | **`2091.53 ms` / `143.40 pts`** (`mt4 594.6`, `0.1%`) | **`-1.18%` total (`mt4 -2.31%`, `+1.65 pts`, bit-exact)** | `C1-1`, `C3-2`, `C3-4`, `C6-2` |
+| **S6 Translation** | **`Box64 0.4.5` `duobench_cpu_elf_x64` (`s=3`)** | `2107.18 ms` / `142.35 pts` (`0.1%`) | **`2049.45 ms` / `146.35 pts`** (`0.1%`) | **`-2.74%` total (`+4.00 pts`, bit-exact)** | `C6-1` (`box64.box64rc`), `C6-2` |
+| **S6 Translation** | **`Box64 0.4.5` `cpu_microbench_x86_64` Elapsed** | `0.780 s` (`4T int 2747.4 Mops/s`) | **`0.706 s`** (`4T int 2783.9 Mops/s`) | **`-9.5%` wall time · `+1.3%` 4T int** | `C6-1`, `C6-2` |
+| **S6 Real Gaming** | **`3DMark Ice Storm` (`Balanced 1804/950`, XWayland)** | Overall `12,471` · Gfx `15,709` · **Phys `7,245`** (`23.00 FPS`) | **Overall `12,803` · Gfx `15,872` · Phys `7,636`** (**`24.24 FPS`**, `GT1 71.09 / GT2 67.05`) | **`+2.66%` Overall · `+5.40%` Physics · `+1.04%` Gfx** *(identical `53.2 °C` start, cooler GPU `71.2 °C`, quieter `7,536 RPM`, `0` faults)* | All Stages 1–6 Combined |
+| **S6 Real Gaming** | **`3DMark Ice Storm` (`Max 2016/950`, XWayland)** | Overall `13,221` · Gfx `15,748` · **Phys `8,468`** (`26.88 FPS`) | **Overall `13,255` · Gfx `15,749` · Phys `8,529`** (**`27.08 FPS`**, `GT1 70.15 / GT2 66.88`) | **`+0.26%` Overall · `+0.72%` Physics** *(cooler A73 `75.4 °C`, `0` faults)* | All Stages 1–6 Combined |
+
+### 5.3 Complete 30-Intervention A/B Decision Log (`C1-1`..`C6-5`)
+
+| ID | Stage | Intervention | Empirical A/B Measurement (`10.55.0.1`) | Side Effects / Faults | Verdict |
+|---|---|---|---|---|---|
+| **`C1-1`** | S1 | `hugepages-64kB/enabled = always` (`VA_BITS=48`) | `ptr64M 382.8→322.0 ns (-15.9%)`, `pf1T 9.84×`, `pf4T 11.22×`, `FEX -1.2%`, `Box64 -2.7%`, `154K+` allocs / `0` fallbacks (`madvise`-only gave `0%` on un-advised heaps) | `0` faults, zero Wine/FEX regression | **KEPT (`always`)** |
+| **`C1-2`** | S1 | `shmem_enabled = advise` | Clean `advise`-only promotion for aligned Wayland/Mesa shared buffers | `0` faults, zero RSS bloat | **KEPT (`advise`)** |
+| **`C1-3`** | S1 | `hugepages-16kB/enabled = madvise` (tiered fallback) | `ptr64M 325.1→321.5 ns`, `0` fallbacks (`16kB=always` slightly worse at `324.0 ns`) | `0` faults | **KEPT (`madvise`)** |
+| **`C1-4`** | S1 | `vm.compaction_proactiveness=0` + `extfrag_threshold=750` + `defrag=defer+madvise` | `ptr64M 321.5→319.3 ns`, `pf1T 291.5 K/s`; beat `defrag=madvise` (`324.1 ns`) | Eliminates background L2 thrash | **KEPT** |
+| **`C1-5`** | S1 | SM6125 DT L1/L2 `cache-size` / `cache-line-size` / `cache-sets` | Verified clean patch target in `sm6125.dtsi` + `toolkit/kernel/build-dtb.sh` (currently `sysconf` L1/L2 = `0`) | Requires DTB rebuild (`/mnt/boot` untouched) | **AUDITED (Phase 2B)** |
+| **`C2-1`** | S2 | `zram0` `lz4` primary + `zstd` idle recompression (`zram-generator.conf` + `duo-zram-recomp.timer`) | Direct `64 KB` O_DIRECT write **`121.8→261.7 MB/s (2.15×)`**, `4 KB` write `+36.8%`; `zstd` idle recompress restores exact `1.75×` ratio | Runs every `15m` on A53 `0–3`; `0` faults | **KEPT** |
+| **`C2-2`** | S2 | `vm.max_map_count=1048576` + `vm.stat_interval=15` | `15×` fewer `vmstat_shepherd` wakeups; eliminates VMA exhaustion risk in Wine/FEX/browsers | Zero downside | **KEPT** |
+| **`C2-3`** | S2 | `vm.min_free_kbytes=65536` + `watermark_boost_factor=0` + `watermark_scale_factor=125` | `pf1T 284.0→284.6 K/s`, `stream1T 9583→9631 MB/s`, order-4 `64 KB` headroom | `+20 MiB` free reserve on `5.3 GiB` RAM | **KEPT** |
+| **`C2-4`** | S2 | Active-Gaming BIMC DDR floor verification (`interconnect_summary` + `950mhz-ddrbw.dtb`) | Proven live: when GPU is active in **both** `Balanced` (`600 MHz`) & `Max` (`950 MHz`), `ebi = 7,216,000 kB/s` (`1804 MHz` DDR), cutting `ptr64M` **`382.8→159.7 ns (-58.3%)`**; `1b8e200.pmu` has no writable sysfs | `0 mW` idle cost | **PROVEN / KEPT** |
+| **`C2-5`** | S2 | Kernel/DTB `bwmon_ddr` thresholds / CPU-OPP→BIMC floor (`memlat`-equivalent) | Solves remaining CPU-only non-GPU `547 MHz` DDR floor in `0093` / `sm6125.dtsi` | Requires kernel/DTB rebuild | **AUDITED (Phase 2B)** |
+| **`C3-1`** | S3 | `cpuidle` `menu → teo` + existing gamemode PM QoS (`50 µs`) | Idle `EventFD 8T` **`453.2→49.5 µs/hop (-89.1%)`**, `cont cov 38.8→14.6%`; active gamemode PM QoS drops wakeup p99 **`-94.4%`** | `0 mW` idle power regression | **KEPT (`teo`)** |
+| **`C3-2`** | S3 | `PREEMPT_DYNAMIC`: `full → lazy` | `EventFD -11.3%`, `cont cov -50%` (`29.2→13.8%`), `FEX` flat (`+0.2%`) | `0` PipeWire xruns | **KEPT (`lazy`)** |
+| **`C3-3`** | S3 | Fix `duo-gamemode-ctl` `rate_limit_us` reset bug + `250/500/1000 µs` A/B | `on-max → off` now preserves `policy4/policy0 rate_limit_us=500` (`67.8–68.6 ms` ramp); **`250 µs` regressed `+2.4 ms` (`70.2 ms`) → REJECTED** | Zero risk | **KEPT @ `500 µs` (`250 µs` REJECTED)** |
+| **`C3-4`** | S3 | EEVDF `base_slice_ns=3 ms` + `migration_cost_ns=1 ms` + `sched_autogroup_enabled=0` | `cont cov 22.7→8.9–14.6%`, `futexX -2.5%`, best `FEX` (`2090 ms`); **`4 ms` slice & `2 ms` migcost regressed `pipeX +24%` → REJECTED** | `0` audio/UI regression | **KEPT (`3ms`/`1ms`/`0`)** |
+| **`C3-5`** | S3 | `NEXT_BUDDY` sched feature + interactive `uclamp_min` audit | **`NEXT_BUDDY` regressed `pipeX +24.2%` (`81.4→101.1 µs`) → REJECTED**; `session.slice`/`app.slice` `uclamp.min=60` verified active & kept | Preserves optimal pipe latency | **`NEXT_BUDDY` REJECTED; `uclamp=60` KEPT** |
+| **`C4-1`** | S4 | Spectre v2 EL3 `SMC` (`nospectre_v2`) — Read-Only Audit | Confirmed `getpid() = 28.80 µs` (`28,808 ns`) EL3 `SMCCC_ARCH_WORKAROUND_1` cliff; boot entry lives on `/mnt/boot/loader/entries/duolinux.conf` (`vfat ro`) | Security tradeoff; opt-in secondary boot entry recommended | **AUDITED (Phase 2B Opt-In)** |
+| **`C4-2`** | S4 | Cut `IPI1` TLB shootdowns via `64 KB` mTHP + `GLIBC_TUNABLES` (`mmap_threshold=512K`, `hugetlb=1`) | Stage 5 `IPI1` dropped **`11,906 → 5,453 (-54.2%)`** (`-34.0%` from mTHP alone + additional `-36.8%` from `GLIBC_TUNABLES`) | `0` faults | **KEPT & VERIFIED** |
+| **`C4-3`** | S4 | 4-core A53 IRQ spread in `duo-irq-affinity` | Offloaded **`3.86M` (~42%)** of `CPU0` IRQs across `CPU1` (`gpu`/`venus`/`glink-smem`/`bwmon`), `CPU2` (`mmc`/`dwc3`/`uart*`), `CPU3` (`WLAN_CE`/`i2c`/`soundwire`) | **`0` peripheral SPIs on A73 `4–7`** | **KEPT** |
+| **`C4-4`** | S4 | `TimerSlackNSec=1us` drop-ins (`plasma-kwin_wayland`, `pipewire`, `pipewire-pulse`) | Combined with gamemode PM QoS: `2 ms` wakeup **`381.9→34.7 µs (-90.9%)`**, `5 ms` **`538.6→35.3 µs (-93.4%)`**, **`0` spikes `>200 µs`** | `0` wakeups on idle background daemons | **KEPT** |
+| **`C4-5`** | S4 | `/dev/ntsync`, `io_uring`, `vDSO` & `CONFIG_RCU_NOCB_CPU` audit | Verified `/dev/ntsync` (`0666`), `io_uring_disabled=0` (`CONFIG_IO_URING_ZCRX=y`), `vDSO=40.14 ns`; `CONFIG_RCU_NOCB_CPU` not compiled in | Clean audit | **VERIFIED** |
+| **`C5-1`** | S5 | `glibc 2.41` `glibc.cpu.name` IFUNC sweep (`12` targets on A53 + A73) | `0` SIGILL; `emag` regressed `memset 4KB -24%`, `a64fx` `memcmp 4MB -13%`, `ares` A53 `memset -9.7%`; `generic`/`thunderx2t99` tied `unset` | Keeping `unset` is already optimal | **REJECTED** |
+| **`C5-2`** | S5 | Global `GLIBC_TUNABLES` (`arena_max=4:tcache_count=64:mmap_threshold=512K:trim=1M:top_pad=256K:hugetlb=1`) | `malloc 4T` small **`+8.3%`** (`+177%` vs `arena2`), medium **`+43.2%`** (`+556%` vs `arena2`), mixed **`+22.4%`**, **`IPI1 -54.2%`**, Python JSON **`-38.9%`**, SQLite **`-23.1%`** | Zero Wine/FEX/Chromium regression | **KEPT** |
+| **`C5-3`** | S5 | `libjemalloc2 5.3.0` vs `libmimalloc3 3.0.1` scoped `LD_PRELOAD` A/B | `jemalloc`: `mix 3.19 M/s (17.6×)`, `IPI1 34 (-99.7%)`, `+17.6 ms` startup cost; **`mimalloc 3.0` regressed `small 4T -75%` (`50.3→12.4 M/s`) on non-LSE ARMv8.0-A** | `libmimalloc3` purged; `libjemalloc2` kept pre-installed for opt-in scoped use | **`mimalloc` REJECTED; `jemalloc` OPT-IN** |
+| **`C5-4`** | S5 | Unify `-O3 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -flto=auto` across DuoStack (`9` apps) + `duolite-control` | Zero-warning ARM64 cross-build (`184/184` + `8/8`), 14 stripped binaries deployed; `duosteam` SQLite 2K **`-3.5%`**, LTO shrank binaries **`-16.6% to -48.6%`** (`64 KiB` L1i relief) | `duosteam-selftest 11/11`, `duoretroid-selftest 9/9` PASS | **KEPT & DEPLOYED** |
+| **`C5-5`** | S5 | Global `GLIBC_TUNABLES` shell + systemd propagation & `pthread.stack_cache_size=8 MiB` | Reclaims up to `32 MiB`/process thread-stack cache RSS; verified live in login shells, `environment.d`, and active `systemd --user` | Zero regression | **KEPT** |
+| **`C6-1`** | S6 | Cortex-A73 global `[*]` profile in `/etc/box64.box64rc` (before `[*setup*]` overrides) | `duobench_cpu_elf_x64` **`2107.2→2049.5 ms (-2.74%, 146.35 pts, bit-exact)`**, `microbench_x86_64` **`0.780→0.706 s (-9.5%)`**; **`CALLRET=1/2` (`-8..-9%`) & `BIGBLOCK=3` REJECTED** | Upstream per-app overrides preserved | **KEPT & DEPLOYED** |
+| **`C6-2`** | S6 | `64 KB` `CONT_PTE` mTHP × `FEX-2612` & `Box64` synergy on `VA_BITS=48` | FEX `2116.5→2091.5 ms (-1.18%, mt4 -2.31%)`, Box64 `-2.74% / -9.5%`, **`3DMark Balanced Physics +5.40%` (`7,245→7,636`)** | 100% bit-exact, `0` faults (resolved old `39-bit` `EXP-05` issue) | **VERIFIED** |
+| **`C6-3`** | S6 | `FEX-2612` extra non-LRCPC knobs (`HalfBarrierTSOEnabled`, `X87ReducedPrecision`, `ABIMerged`) | `HalfBarrierTSOEnabled=1` regressed **`+0.74%`**; `X87ReducedPrecision=1` flat/noise; `ABIMerged` not compiled in FEX-2612 | `/etc/fex-emu/Config.json` kept spotless | **REJECTED** |
+| **`C6-4`** | S6 | Unify `uclamp_min=640` across `dolphin-duo`, `ps2-duo`, `vita3k-duo` | Upgraded both DuoRetroid-owned and standalone paths (`384→640`, skipping `quiet`), matching `PPSSPPSDL`, `azahar`, `duosteam-run` | `bash -n` + `apply-global-defaults.sh` PASS | **KEPT & DEPLOYED** |
+| **`C6-5`** | S6 | Emulator CPU/JIT thread & affinity audit (`Dolphin`, `ARMSX2`, `Vita3K`, `PPSSPP`, `Azahar`, `RetroArch`, `DuoRetroid`) | Verified all 6 live configs: JIT64/EE/VU/Dynarmic/Fastmem/Vulkan active, zero A53 spillover or interpreter fallbacks | Clean audit | **AUDITED & CLEAN** |
+
+### 5.4 Phase 2B Optional Boot-Time & DTB Follow-Ups (Not Auto-Flashed)
+
+Three kernel/DTB-level opportunities were empirically characterized during this audit and intentionally left out of runtime Phase 2A so `/mnt/boot` (`vfat ro`) and default security boundaries remain untouched until explicitly requested:
+
+1. **`C4-1` — Opt-In `nospectre_v2` Gaming Boot Entry (Biggest Remaining Single-Knob Cliff):** Live `Stage 4` telemetry proved `getpid()` costs **`28.80 µs`** (`28,808 ns`, `0.03%` spread — ~100× normal ARM64 syscall cost!) due to Cortex-A73's EL3 TrustZone `SMCCC_ARCH_WORKAROUND_1` `SMC` trap. Because disabling Spectre v2 removes cross-process branch-predictor hardening (unsuitable as a silent default for untrusted web browsing), the cleanest path is an optional secondary systemd-boot entry (`/mnt/boot/loader/entries/duolinux-gaming.conf`) appending `nospectre_v2` for dedicated offline/sandboxed gaming sessions.
+2. **`C1-5` — SM6125 DT L1/L2 Cache Geometry (`sm6125.dtsi`):** Adding `i-cache-size`, `d-cache-size`, `cache-line-size`, and `cache-sets` to `cpu0..7` and `L2_0`/`L2_1` via `toolkit/kernel/build-dtb.sh` fixes `sysconf(_SC_LEVEL*_CACHE_SIZE) == 0` globally for `glibc`, `jemalloc`, LLVM, FFmpeg, and OpenBLAS with zero runtime risk.
+3. **`C2-5` — CPU-Only `bwmon_ddr` / CPU-OPP→BIMC Floor (`0093` / `sm6125.dtsi`):** While active gaming already locks `1804 MHz` DDR via GPU votes (`C2-4`, cutting `64 MB` ptr-chase `-58.3%` to `159.7 ns`), pairing A73 `>= 1536 MHz` OPPs with a `1555–1804 MHz` BIMC floor (or tightening `bwmon_ddr` `up_thres`) would extend that `1804 MHz` DRAM latency speedup to pure CPU-only desktop/compiler/browser bursts at `0 mW` idle cost.

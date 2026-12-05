@@ -12,7 +12,7 @@ add_library(duobooks_core STATIC
 
 target_include_directories(duobooks_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(duobooks_core PUBLIC DUOBOOKS_VERSION="0.1.0")
-target_compile_options(duobooks_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duobooks_core PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duobooks_core PUBLIC
     duo_shared
     Qt6::Network
@@ -21,13 +21,13 @@ target_link_libraries(duobooks_core PUBLIC
 add_executable(duobooks
     src/main.cpp
 )
-target_compile_options(duobooks PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duobooks PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duobooks PRIVATE duobooks_core)
 
 add_executable(duobooks-selftest
     tests/selftest_main.cpp
 )
-target_compile_options(duobooks-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
+target_compile_options(duobooks-selftest PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duobooks-selftest PRIVATE duobooks_core)
 
 install(TARGETS duobooks RUNTIME DESTINATION bin)

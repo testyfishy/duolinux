@@ -36,7 +36,11 @@ cpulist_overlaps_a73() {
     return 1
 }
 
-# 1. Pin peripheral hardware SPIs to A53 0-3 (spread GPU/disp->1, mmc/usb->2, wlan->3)
+# 1. Pin peripheral hardware SPIs across all 4 A53 cores (0-3) while keeping A73 (4-7) at 0 SPIs:
+#    - CPU0: glink-rpm + low-rate misc (hardware-chained msm_mdss & msmgpio/fan stay on CPU0)
+#    - CPU1: gpu-irq, venus, glink-smem, 1b8e200.pmu (bwmon), display ISRs (when writable)
+#    - CPU2: mmc0/mmc1, dwc3 USB, qcom_geni_serial_uart* (offloads ~3.2M controller UART IRQs off CPU0)
+#    - CPU3: WLAN_CE_*, i2c (4a84000/4a88000/4c80000), soundwire
 pinned_all=0
 pinned_gpu=0
 pinned_io=0
@@ -59,15 +63,15 @@ if [ -r /proc/interrupts ]; then
         target="0-3"
         bucket="all"
         case "$line" in
-            *gpu-irq*|*dsi_isr*|*dp_display_isr*|*venus*|*" msm")
+            *gpu-irq*|*dsi_isr*|*dp_display_isr*|*venus*|*" msm"|*glink-smem*|*1b8e200.pmu*)
                 target="1"
                 bucket="gpu"
                 ;;
-            *mmc0*|*mmc1*|*4744000.mmc*|*4784000.mmc*|*dwc3*)
+            *mmc0*|*mmc1*|*4744000.mmc*|*4784000.mmc*|*dwc3*|*qcom_geni_serial_uart*)
                 target="2"
                 bucket="io"
                 ;;
-            *WLAN_CE_*)
+            *WLAN_CE_*|*4a84000.i2c*|*4a88000.i2c*|*4c80000.i2c*|*soundwire*)
                 target="3"
                 bucket="wifi"
                 ;;

@@ -24,11 +24,7 @@ add_library(duosteam_core STATIC
 )
 
 target_include_directories(duosteam_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-    target_compile_options(duosteam_core PRIVATE -O2 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -Wall -Wextra -Wpedantic)
-else()
-    target_compile_options(duosteam_core PRIVATE -O2 -Wall -Wextra -Wpedantic)
-endif()
+target_compile_options(duosteam_core PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(duosteam_core PUBLIC
     DUOSTEAM_VERSION="${PROJECT_VERSION}"
     QT_NO_KEYWORDS
@@ -49,21 +45,13 @@ target_link_libraries(duosteam_core PUBLIC
 add_executable(duosteam
     src/main.cpp
 )
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-    target_compile_options(duosteam PRIVATE -O2 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -Wall -Wextra -Wpedantic)
-else()
-    target_compile_options(duosteam PRIVATE -O2 -Wall -Wextra -Wpedantic)
-endif()
+target_compile_options(duosteam PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duosteam PRIVATE duosteam_core)
 
 add_executable(duosteam-selftest
     tests/selftest_main.cpp
 )
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-    target_compile_options(duosteam-selftest PRIVATE -O2 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -Wall -Wextra -Wpedantic)
-else()
-    target_compile_options(duosteam-selftest PRIVATE -O2 -Wall -Wextra -Wpedantic)
-endif()
+target_compile_options(duosteam-selftest PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(duosteam-selftest PRIVATE duosteam_core)
 
 install(TARGETS duosteam RUNTIME DESTINATION bin)

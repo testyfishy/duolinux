@@ -142,14 +142,20 @@ if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
     if command -v taskset >/dev/null 2>&1; then
         LAUNCH_PREFIX+=(taskset -c 4-7)
     fi
-    if command -v uclampset >/dev/null 2>&1 && uclampset -m 384 true >/dev/null 2>&1; then
-        LAUNCH_PREFIX+=(uclampset -m 384)
+    if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
+        LAUNCH_PREFIX+=(uclampset -m 640)
     fi
     exec "${LAUNCH_PREFIX[@]}" "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
 fi
 
-if [ -x /usr/local/bin/duo-gamemode ]; then
-    exec /usr/local/bin/duo-gamemode "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
+UCLAMP_PREFIX=()
+FAN_PROF="$(tr -d ' \t\r\n' < /etc/duo/fan-profile 2>/dev/null || echo balanced)"
+if [ "$FAN_PROF" != "quiet" ] && command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
+    UCLAMP_PREFIX+=(uclampset -m 640)
 fi
 
-exec "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
+if [ -x /usr/local/bin/duo-gamemode ]; then
+    exec /usr/local/bin/duo-gamemode "${UCLAMP_PREFIX[@]}" "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
+fi
+
+exec "${UCLAMP_PREFIX[@]}" "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"

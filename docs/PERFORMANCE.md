@@ -18,6 +18,23 @@ Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, `kaccess`
 | **1080p Hardware Video (`libmpv2` `waylandvk` + `/etc/mpv/mpv.conf`)** | Software decode / `855` VO drops @ `1080p60` (`EXP-17` GLES) | **`1080p30` `30.00 FPS` (`0` drops, Venus HW)** · **`1080p60` `60.00 FPS` (`0` steady-state VO drops, `1` init switch)** · **BOTH `plane-0` `XR24` UBWC `0.00%` KWin GPU, `GPU 56.7–59.9 °C`, `0 RPM` fan** | **`-99.9%` `1080p60` drops · `0.00%` KWin GPU · `0 RPM` silent** |
 | **Full-System Gaming (`Balanced 1804/950`)** | Old Bal `29.5` FF6 / `10.8` duobench / `41.7–52.6%` PSP / `48.2–51.1%` 3DS GPU | **FF6 `43.7–45.8 FPS`** (`+48–55%`), **CrossCode `59.85 FPS`**, **Brotato `59.7` / `100.2` uncapped**, **DC `2× HD` `39.3 FPS` (`+32.3%`) & OIT `51.7 FPS`**, **PPSSPP `23.2/31.8%` GPU (`-40–44%`) @ `59.91 FPS`**, **Azahar `39.1–41.1%` GPU (`-19%`) @ `59.7–59.9 FPS`** | Massive whole-system FPS & GPU efficiency gains (`0` faults) |
 
+### 6-Stage SM6125 CPU Pipeline Optimization (`PRE → POST`, 2026-12-05)
+
+End-to-end 6-stage CPU architecture audit and 30-intervention empirical A/B sweep (`C1-1`..`C6-5`) verified on `10.55.0.1` via identical 2-iteration runs of [`toolkit/bench/cpu-full-suite.sh`](../toolkit/bench/cpu-full-suite.sh) ([`cpu_pre_baseline.json`](benchmarks/cpu_pre_baseline.json) → [`cpu_post_optimized.json`](benchmarks/cpu_post_optimized.json); full methodology & per-intervention verdicts in [**`docs/CPU_ARCHITECTURE_OPTIMIZATION_LAB.md`**](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md)):
+
+| Stage | Metric | PRE Baseline | POST Optimized | Measured Gain | Key Winners |
+|---|---|---:|---:|---:|---|
+| **S1 Cache/TLB** | Ptr-Chase `64 MB` / `16 MB` (`ns`) | `382.81` / `328.05` | **`322.02`** / **`297.61`** | **`-15.9%`** / **`-9.3%`** *(gaming DDR: **`159.7 ns`**, **`-58.3%`**)* | `64 KB` `CONT_PTE` mTHP (`always`), `16 KB` `madvise`, `compaction_proactiveness=0` |
+| **S1 Core IPC** | `CRC32+ARX 4T` (`MB/s`) | `1,395.91` | **`4,289.59`** | **`3.07×` (`+207.3%`)** | `64 KB` mTHP + `PREEMPT_LAZY` + EEVDF `3ms/1ms` |
+| **S2 Memory/VM** | Anon Page Fault `64 MB` `1T` / `4T` (`K/s`) | `29.39` / `78.05` | **`289.27`** / **`875.81`** | **`9.84×`** / **`11.22×`** (`-90%` latency) | `64 KB` `CONT_PTE` mTHP + `min_free_kbytes=65536` |
+| **S2 Zram/Comp** | Direct `/dev/zram0` Write · In-proc LZ4 Decomp | `121.8` · `101.9 MB/s` | **`261.7`** · **`494.6 MB/s`** | **`2.15×`** · **`4.85×`** (`zstd` idle `1.75×` ratio kept) | `zram0` `lz4` primary + `zstd` `duo-zram-recomp.timer` |
+| **S3 Idle/Sched** | `EventFD 8T` Ring · Contention `8T/4C` CoV | `453.22 µs/hop` · `38.8%` | **`49.46 µs/hop`** · **`14.6%`** | **`-89.1%` (`9.16×`)** · **`-62.2%` jitter** | `cpuidle=teo`, `PREEMPT_LAZY`, EEVDF `3ms/1ms`, `autogroup=0` |
+| **S3/S4 Wakeup** | Active Gamemode Wakeup `2 ms` / `5 ms` (`p99`) | `381.9` (`682.7`) / `538.6 µs` (`786.7`) | **`34.7` (`37.9`) / `35.3 µs` (`42.4`)** | **`-90.9%` / `-93.4%` avg · `-94.5%` p99** (`0` spikes `>200 µs`) | PM QoS `50 µs` + `TimerSlackNSec=1us` + `policy4 rl=500` fix |
+| **S4/S5 Allocator** | `malloc 4T` Med / Mixed · `IPI1` Shootdowns | `5.37` / `0.181 M/s` · `11,906` | **`7.69`** / **`0.222 M/s`** · **`5,453`** | **`+43.2%`** / **`+22.4%`** · **`-54.2%` `IPI1`** | Global `GLIBC_TUNABLES` (`arena=4`, `tcache=64`, `hugetlb=1`, `8 MiB` stack cache) |
+| **S5 Userspace** | Python 3 Startup / JSON `5K` / SQLite `20K` | `139.3` / `109.8` / `211.2 ms` | **`123.2`** / **`67.1`** / **`162.5 ms`** | **`-11.5%`** / **`-38.9%`** / **`-23.1%`** | Stages 1–5 + `-O3 -march=armv8-a+crc+crypto -mtune=cortex-a73.cortex-a53 -flto=auto` DuoStack |
+| **S6 Translation** | `FEX-2612` / `Box64 0.4.5` `duobench` (`s=3`) | `2116.5` / `2107.2 ms` | **`2091.5`** / **`2049.5 ms`** | **`-1.18%`** / **`-2.74%`** (`Box64` microbench `-9.5%`, bit-exact) | Cortex-A73 `/etc/box64.box64rc` `[*]` + `64 KB` mTHP + `uclamp=640` emulators |
+| **S6 Real Gaming** | **`3DMark Ice Storm` (`Balanced 1804/950`)** | `12,471` (`Gfx 15,709` · **`Phys 7,245`**) | **`12,803`** (`Gfx 15,872` · **`Phys 7,636`**) | **`+2.66%` Overall · `+5.40%` Physics** (`Max` Phys `8,468→8,529`, `0` faults) | All 6 Stages Combined (`PASS=23 WARN=0 FAIL=0`) |
+
 ---
 
 ## Thermal, Acoustic & USB-C Power Calibration (2026-12-02)

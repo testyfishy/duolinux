@@ -16,5 +16,5 @@ target_compile_definitions(quickjs_ng PRIVATE
     _GNU_SOURCE
     CONFIG_VERSION="0.18.0-ng"
 )
-target_compile_options(quickjs_ng PRIVATE -O2 -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-implicit-fallthrough)
+target_compile_options(quickjs_ng PRIVATE -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-implicit-fallthrough)
 target_link_libraries(quickjs_ng PUBLIC m pthread)
