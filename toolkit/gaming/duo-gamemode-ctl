@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Privileged helper for duo-gamemode: profile-aware SM6125 gaming clocks & tmpfs fan override.
+# Privileged helper for duo-gamemode: profile-aware SM6125 gaming clocks, asymmetric A73-only
+# cpuidle state1 gating (N3-1), active BIMC/LPDDR4X interconnect co-boost (N2-1), & fan override.
 # Empirically calibrated for Retroid Pocket Duo Lite's 18 W QC (9 V / 2 A) & 15 W USB-C (5 V / 3 A)
 # supply envelope and PWM <= 80 quiet acoustic cap (zero 7.4-8.0 kHz exhaust whine):
-#   - quiet:       A73 schedutil (652.8..1401.6 MHz), A53 <=1305.6 MHz, GPU simple_ondemand (320..600 MHz, poll=12), no fan override
-#   - balanced:    A73 schedutil (902.4..1804.8 MHz), A53 <=1612.8 MHz, GPU simple_ondemand (600..HW_MAX MHz, poll=8), no fan override (DEFAULT)
-#   - performance: A73 performance (2016 MHz),        A53 <=1804.8 MHz, GPU performance (HW_MAX MHz, poll=8),          fan override = performance
+#   - quiet:       A73 schedutil (652.8..1401.6 MHz), A53 <=1305.6 MHz, GPU simple_ondemand (320..600 MHz, poll=12, pm=auto), no fan override
+#   - balanced:    A73 schedutil (902.4..1804.8 MHz), A53 <=1612.8 MHz, GPU simple_ondemand (600..HW_MAX MHz, poll=8, pm=on -> 7.2GB/s DDR), no fan override (DEFAULT)
+#   - performance: A73 performance (2016 MHz),        A53 <=1804.8 MHz, GPU performance (HW_MAX MHz, poll=8, pm=on -> 7.2GB/s DDR), fan override = performance
 set -euo pipefail
 
 STATE_DIR="/run/duo-gamemode"
@@ -30,6 +31,7 @@ GPU_MIN="/sys/class/devfreq/5900000.gpu/min_freq"
 GPU_MAX="/sys/class/devfreq/5900000.gpu/max_freq"
 GPU_POLL="/sys/class/devfreq/5900000.gpu/polling_interval"
 GPU_AVAIL="/sys/class/devfreq/5900000.gpu/available_frequencies"
+GPU_PM_CTRL="/sys/devices/platform/soc@0/5900000.gpu/power/control"
 
 mkdir -p "$STATE_DIR"
 exec 9>"$FLOCK_FILE"
@@ -57,15 +59,16 @@ resolve_profile() {
 }
 
 save_originals_if_missing() {
-    [ -f "$STATE_DIR/orig_a73_gov" ]  || cat "$A73_GOV"  > "$STATE_DIR/orig_a73_gov"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_a73_min" ]  || cat "$A73_MIN"  > "$STATE_DIR/orig_a73_min"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_a73_max" ]  || cat "$A73_MAX"  > "$STATE_DIR/orig_a73_max"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_a53_gov" ]  || cat "$A53_GOV"  > "$STATE_DIR/orig_a53_gov"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_a53_max" ]  || cat "$A53_MAX"  > "$STATE_DIR/orig_a53_max"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_gpu_gov" ]  || cat "$GPU_GOV"  > "$STATE_DIR/orig_gpu_gov"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_gpu_min" ]  || cat "$GPU_MIN"  > "$STATE_DIR/orig_gpu_min"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_gpu_max" ]  || cat "$GPU_MAX"  > "$STATE_DIR/orig_gpu_max"  2>/dev/null || true
-    [ -f "$STATE_DIR/orig_gpu_poll" ] || cat "$GPU_POLL" > "$STATE_DIR/orig_gpu_poll" 2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a73_gov" ]    || cat "$A73_GOV"     > "$STATE_DIR/orig_a73_gov"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a73_min" ]    || cat "$A73_MIN"     > "$STATE_DIR/orig_a73_min"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a73_max" ]    || cat "$A73_MAX"     > "$STATE_DIR/orig_a73_max"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a53_gov" ]    || cat "$A53_GOV"     > "$STATE_DIR/orig_a53_gov"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_a53_max" ]    || cat "$A53_MAX"     > "$STATE_DIR/orig_a53_max"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_gov" ]    || cat "$GPU_GOV"     > "$STATE_DIR/orig_gpu_gov"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_min" ]    || cat "$GPU_MIN"     > "$STATE_DIR/orig_gpu_min"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_max" ]    || cat "$GPU_MAX"     > "$STATE_DIR/orig_gpu_max"     2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_poll" ]   || cat "$GPU_POLL"    > "$STATE_DIR/orig_gpu_poll"    2>/dev/null || true
+    [ -f "$STATE_DIR/orig_gpu_pm" ]     || cat "$GPU_PM_CTRL" > "$STATE_DIR/orig_gpu_pm"      2>/dev/null || true
 }
 
 detect_gpu_hw_max() {
@@ -92,6 +95,41 @@ restore_schedutil_rate_limit() {
     [ -w "$A53_SCHEDUTIL_RL" ] && echo "$SCHEDUTIL_RATE_LIMIT_US" > "$A53_SCHEDUTIL_RL" 2>/dev/null || true
 }
 
+stop_legacy_pmqos_holder() {
+    # Clean up any legacy /dev/cpu_dma_latency holder left by older duo-gamemode-ctl versions.
+    if [ -r "$PMQOS_PID_FILE" ]; then
+        local pid
+        pid="$(tr -d ' \t\r\n' < "$PMQOS_PID_FILE" 2>/dev/null || true)"
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            local fd_target
+            fd_target="$(readlink "/proc/$pid/fd/3" 2>/dev/null || true)"
+            if [ "$fd_target" = "$PMQOS_DEV" ]; then
+                kill -TERM "$pid" 2>/dev/null || true
+                local waited=0
+                while [ "$waited" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+                    sleep 0.05
+                    waited=$((waited + 1))
+                done
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
+        fi
+    fi
+    rm -f "$PMQOS_PID_FILE"
+}
+
+set_a73_deep_idle_disable() {
+    # Asymmetric A73-only cpuidle state1 gating (N3-1):
+    # Lock out SM6125's 621 us cpu-sleep-1-0 deep C-state ONLY on BIG Cortex-A73 cores (4-7),
+    # while leaving LITTLE Cortex-A53 cores (0-3) in full 90%+ deep power-collapse (state1/disable=0).
+    # Matches global /dev/cpu_dma_latency (-71%..-76% A73 wakeup latency) with zero background daemon.
+    local val="$1"
+    local cpu p
+    for cpu in 4 5 6 7; do
+        p="/sys/devices/system/cpu/cpu${cpu}/cpuidle/state1/disable"
+        [ -w "$p" ] && echo "$val" > "$p" 2>/dev/null || true
+    done
+}
+
 apply_profile_clocks() {
     local prof="$1"
     local GPU_HW_MAX
@@ -116,6 +154,8 @@ apply_profile_clocks() {
             echo 600000000 > "$GPU_MAX" 2>/dev/null || true
             echo 320000000 > "$GPU_MIN" 2>/dev/null || true
             [ -w "$GPU_POLL" ] && echo 12 > "$GPU_POLL" 2>/dev/null || true
+            # Quiet profile preserves GPU runtime autosuspend for lowest battery draw
+            [ -w "$GPU_PM_CTRL" ] && echo auto > "$GPU_PM_CTRL" 2>/dev/null || true
             rm -f "$FAN_OVERRIDE"
             ;;
         performance)
@@ -129,6 +169,9 @@ apply_profile_clocks() {
             echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
             echo "$GPU_HW_MAX" > "$GPU_MIN" 2>/dev/null || true
             [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
+            # Active BIMC/LPDDR4X interconnect co-boost (N2-1): keep 5900000.gpu runtime-resumed
+            # so EBI stays locked at 7,216,000 kB/s (1804 MHz LPDDR4X; -50% DRAM latency on CPU/physics).
+            [ -w "$GPU_PM_CTRL" ] && echo on > "$GPU_PM_CTRL" 2>/dev/null || true
             printf 'performance\n' > "$FAN_OVERRIDE"
             ;;
         *)
@@ -143,6 +186,8 @@ apply_profile_clocks() {
             echo "$GPU_HW_MAX" > "$GPU_MAX" 2>/dev/null || true
             echo 600000000 > "$GPU_MIN" 2>/dev/null || true
             [ -w "$GPU_POLL" ] && echo 8 > "$GPU_POLL" 2>/dev/null || true
+            # Active BIMC/LPDDR4X interconnect co-boost (N2-1): +279 mW active only, 0 mW idle on restore
+            [ -w "$GPU_PM_CTRL" ] && echo on > "$GPU_PM_CTRL" 2>/dev/null || true
             rm -f "$FAN_OVERRIDE"
             ;;
     esac
@@ -151,52 +196,9 @@ apply_profile_clocks() {
     pkill -HUP -x duo-fan 2>/dev/null || true
 }
 
-stop_pmqos_holder() {
-    if [ -r "$PMQOS_PID_FILE" ]; then
-        local pid
-        pid="$(tr -d ' \t\r\n' < "$PMQOS_PID_FILE" 2>/dev/null || true)"
-        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-            local fd_target
-            fd_target="$(readlink "/proc/$pid/fd/3" 2>/dev/null || true)"
-            if [ "$fd_target" = "$PMQOS_DEV" ]; then
-                kill -TERM "$pid" 2>/dev/null || true
-                local waited=0
-                while [ "$waited" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
-                    sleep 0.05
-                    waited=$((waited + 1))
-                done
-                kill -KILL "$pid" 2>/dev/null || true
-            fi
-        fi
-    fi
-    rm -f "$PMQOS_PID_FILE"
-}
-
-start_pmqos_holder() {
-    stop_pmqos_holder
-    [ -w "$PMQOS_DEV" ] || return 0
-    # Hold /dev/cpu_dma_latency open with little-endian int32(50) (50 us max wakeup latency)
-    # to lock out SM6125's 621 us cpu-sleep-1-0 deep C-state during active gameplay at 0% CPU.
-    # Close flock FD 9 and stdio so callers/sudo never block or deadlock.
-    (
-        trap '' HUP
-        exec 9>&-
-        exec 3>"$PMQOS_DEV" || exit 1
-        printf '\x32\x00\x00\x00' >&3 || exit 1
-        exec sleep infinity
-    ) </dev/null >/dev/null 2>&1 &
-    local pid=$!
-    printf '%s\n' "$pid" > "$PMQOS_PID_FILE"
-    local waited=0
-    while [ "$waited" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
-        [ "$(readlink "/proc/$pid/fd/3" 2>/dev/null || true)" = "$PMQOS_DEV" ] && break
-        sleep 0.02
-        waited=$((waited + 1))
-    done
-}
-
 restore_originals() {
-    stop_pmqos_holder
+    stop_legacy_pmqos_holder
+    set_a73_deep_idle_disable 0
     local GPU_HW_MAX
     GPU_HW_MAX="$(detect_gpu_hw_max)"
 
@@ -218,6 +220,9 @@ restore_originals() {
     [ -r "$STATE_DIR/orig_gpu_min" ] && cat "$STATE_DIR/orig_gpu_min" > "$GPU_MIN" 2>/dev/null || echo 320000000 > "$GPU_MIN" 2>/dev/null || true
     if [ -w "$GPU_POLL" ]; then
         [ -r "$STATE_DIR/orig_gpu_poll" ] && cat "$STATE_DIR/orig_gpu_poll" > "$GPU_POLL" 2>/dev/null || echo 10 > "$GPU_POLL" 2>/dev/null || true
+    fi
+    if [ -w "$GPU_PM_CTRL" ]; then
+        [ -r "$STATE_DIR/orig_gpu_pm" ] && cat "$STATE_DIR/orig_gpu_pm" > "$GPU_PM_CTRL" 2>/dev/null || echo auto > "$GPU_PM_CTRL" 2>/dev/null || true
     fi
     rm -f "$FAN_OVERRIDE" "$PROFILE_OVERRIDE" "$ACTIVE_PROFILE" "$STATE_DIR"/orig_* "$LOCK_FILE"
     pkill -HUP -x duo-fan 2>/dev/null || true
@@ -242,9 +247,10 @@ case "$CMD" in
         fi
         if [ "$COUNT" -eq 0 ]; then
             save_originals_if_missing
+            stop_legacy_pmqos_holder
             PROF="$(resolve_profile "$EXPLICIT_PROF")"
             apply_profile_clocks "$PROF"
-            start_pmqos_holder
+            set_a73_deep_idle_disable 1
         elif [ -n "$EXPLICIT_PROF" ]; then
             # Explicit profile override (e.g. --max) upgrades an already-active session immediately
             PROF="$(resolve_profile "$EXPLICIT_PROF")"

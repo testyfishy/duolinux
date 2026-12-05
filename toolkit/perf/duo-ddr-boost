@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# duo-ddr-boost (N2-1): Zero-idle-cost on-demand BIMC/LPDDR4X-1866 interconnect co-booster.
+#
+# On SM6125, qcom-bwmon (1b8e200.pmu) leaves LPDDR4X stuck at 547.2 MHz (800,000 kB/s EBI)
+# during latency-sensitive CPU workloads whenever 5900000.gpu is runtime-suspended.
+# Holding 5900000.gpu/power/control=on keeps EBI at 7,216,000 kB/s (1804 MHz LPDDR4X),
+# cutting 2-64 MB pointer-chase latency by ~50% (313 -> 155 ns) and speeding up Python JSON
+# (-12.6%), SQLite (-6.6%), and FEX-2612 at +279 mW active / 0 mW idle when restored to auto.
+#
+# Usage:
+#   duo-ddr-boost -- <command> [args...]   Run command with BIMC boosted, restore on exit
+#   duo-ddr-boost status                   Show current GPU runtime PM and EBI peak vote
+#   sudo duo-ddr-boost on | off            Explicitly toggle BIMC hold (respects duo-gamemode)
+set -euo pipefail
+
+GPU_PM_CTRL="/sys/devices/platform/soc@0/5900000.gpu/power/control"
+GPU_PM_STAT="/sys/devices/platform/soc@0/5900000.gpu/power/runtime_status"
+GAMEMODE_REF="/run/duo-gamemode/refcount"
+
+show_status() {
+    local pm_ctrl pm_stat ebi_peak
+    pm_ctrl="$(cat "$GPU_PM_CTRL" 2>/dev/null || echo unknown)"
+    pm_stat="$(cat "$GPU_PM_STAT" 2>/dev/null || echo unknown)"
+    ebi_peak="$(awk '$1 == "ebi" { print $3; exit }' /sys/kernel/debug/interconnect/interconnect_summary 2>/dev/null || echo unknown)"
+    printf 'gpu_pm_control=%s gpu_runtime_status=%s ebi_peak_kbps=%s\n' "$pm_ctrl" "$pm_stat" "$ebi_peak"
+}
+
+set_pm_ctrl() {
+    local val="$1"
+    if [ -w "$GPU_PM_CTRL" ]; then
+        echo "$val" > "$GPU_PM_CTRL"
+    else
+        echo "$val" | sudo tee "$GPU_PM_CTRL" >/dev/null
+    fi
+}
+
+case "${1:-}" in
+    status)
+        show_status
+        ;;
+    on)
+        set_pm_ctrl on
+        ;;
+    off)
+        if [ "$(cat "$GAMEMODE_REF" 2>/dev/null || echo 0)" -gt 0 ]; then
+            # Active duo-gamemode owns power/control; do not drop its boost prematurely
+            exit 0
+        fi
+        set_pm_ctrl auto
+        ;;
+    --)
+        shift
+        [ $# -gt 0 ] || { echo "Usage: duo-ddr-boost -- <command> [args...]" >&2; exit 2; }
+        ORIG_PM="$(cat "$GPU_PM_CTRL" 2>/dev/null || echo auto)"
+        cleanup() {
+            if [ "$ORIG_PM" != "on" ] && [ "$(cat "$GAMEMODE_REF" 2>/dev/null || echo 0)" -eq 0 ]; then
+                set_pm_ctrl auto 2>/dev/null || true
+            fi
+        }
+        trap cleanup EXIT INT TERM
+        set_pm_ctrl on
+        "$@"
+        ;;
+    *)
+        echo "Usage: duo-ddr-boost status | on | off | -- <command> [args...]" >&2
+        exit 2
+        ;;
+esac

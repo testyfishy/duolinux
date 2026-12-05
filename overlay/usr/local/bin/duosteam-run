@@ -1639,6 +1639,25 @@ for kv in "${CUSTOM_ENV_ARGS[@]}"; do
     apply_custom_env_pair "$kv"
 done
 
+# Novel CPU Wave 2 (N6-2): Virtualized 4-core BIG-only Windows CPU topology for Hangover Wine 11.16.
+# Vanilla Hangover Wine lacks Proton's WINE_CPU_TOPOLOGY patch and reports all 8 SM6125 cores even
+# under taskset -c 4-7, causing 2x thread oversubscription on the 4 Cortex-A73 cores.
+# libduo_winetopo.so mirrors sched_getaffinity() (4-7 -> 4 CPUs): +18.6% 3DMark Balanced Physics,
+# +9.4% Max Physics (30.49 FPS), -2.6C cooler, -15.1% duobench_d3d11 p99! Override: DUOSTEAM_CPU_TOPOLOGY=0|auto|<list>.
+if { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && [ "$A73_PIN" = "1" ]; then
+    TOPO_OPT="${RENV[DUOSTEAM_CPU_TOPOLOGY]:-${DUOSTEAM_CPU_TOPOLOGY:-auto}}"
+    if [ "$TOPO_OPT" != "0" ] && [ "$TOPO_OPT" != "off" ] && [ -r /usr/local/lib/libduo_winetopo.so ]; then
+        if [ "$TOPO_OPT" != "auto" ] && [ "$TOPO_OPT" != "1" ]; then
+            RENV["DUO_WINE_TOPOLOGY_CPUS"]="$TOPO_OPT"
+        fi
+        CUR_PRELOAD="${RENV[LD_PRELOAD]:-${LD_PRELOAD:-}}"
+        case ":${CUR_PRELOAD}:" in
+            *:/usr/local/lib/libduo_winetopo.so:*) ;;
+            *) RENV["LD_PRELOAD"]="/usr/local/lib/libduo_winetopo.so${CUR_PRELOAD:+:$CUR_PRELOAD}" ;;
+        esac
+    fi
+fi
+
 # Build final command array
 CMD=()
 if [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then

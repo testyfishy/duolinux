@@ -97,6 +97,7 @@ MPV_CONF_SRC="$REPO_ROOT/overlay/etc/mpv/mpv.conf"
 IRQ_AFF_SRC="$REPO_ROOT/overlay/usr/local/sbin/duo-irq-affinity"
 IRQ_SVC_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-irq-affinity.service"
 UCLAMP_SRC="$REPO_ROOT/overlay/usr/local/sbin/duo-apply-uclamp"
+UCLAMP_DROPIN_SRC="$REPO_ROOT/overlay/etc/systemd/system/user@1000.service.d/10-duo-uclamp.conf"
 ZRAM_GEN_SRC="$REPO_ROOT/overlay/etc/systemd/zram-generator.conf"
 ZRAM_RECOMP_SVC_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-zram-recomp.service"
 ZRAM_RECOMP_TMR_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-zram-recomp.timer"
@@ -135,6 +136,7 @@ KWIN_NL_JS_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightli
 DBUS_NL_SVC_SRC="$REPO_ROOT/overlay/usr/share/dbus-1/services/org.duolinux.NightLightGuard.service"
 GAMEMODE_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode"
 GAMEMODE_CTL_SRC="$REPO_ROOT/toolkit/gaming/duo-gamemode-ctl"
+DDR_BOOST_SRC="$REPO_ROOT/toolkit/perf/duo-ddr-boost"
 POWER_PROFILE_SRC="$REPO_ROOT/overlay/usr/local/bin/duo-power-profile"
 DOLPHIN_DUO_SRC="$REPO_ROOT/overlay/usr/local/bin/dolphin-duo"
 PS2_DUO_SRC="$REPO_ROOT/overlay/usr/local/bin/ps2-duo"
@@ -155,6 +157,7 @@ MIRROR_MPV_CONF="$REPO_ROOT/out/device-config/etc-mpv/mpv.conf"
 MIRROR_IRQ_AFF="$REPO_ROOT/out/device-config/usr-local-sbin/duo-irq-affinity"
 MIRROR_IRQ_SVC="$REPO_ROOT/out/device-config/etc-systemd/duo-irq-affinity.service"
 MIRROR_UCLAMP="$REPO_ROOT/out/device-config/usr-local-sbin/duo-apply-uclamp"
+MIRROR_UCLAMP_DROPIN="$REPO_ROOT/out/device-config/etc-systemd/user@1000.service.d/10-duo-uclamp.conf"
 MIRROR_ZRAM_GEN="$REPO_ROOT/out/device-config/etc-systemd/zram-generator.conf/zram-generator.conf"
 MIRROR_ZRAM_RECOMP_SVC="$REPO_ROOT/out/device-config/etc-systemd/duo-zram-recomp.service"
 MIRROR_ZRAM_RECOMP_TMR="$REPO_ROOT/out/device-config/etc-systemd/duo-zram-recomp.timer"
@@ -205,10 +208,10 @@ validate_local_sources() {
     for f in \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$BOX64RC_SRC" "$UDEV_GPU_SRC" \
         "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
-        "$UCLAMP_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
+        "$UCLAMP_SRC" "$UCLAMP_DROPIN_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
         "$SYS_SLICE_A53_SRC" \
         "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
-        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" \
+        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$DDR_BOOST_SRC" "$POWER_PROFILE_SRC" \
         "$DOLPHIN_DUO_SRC" "$PS2_DUO_SRC" "$VITA3K_DUO_SRC" \
         "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
     do
@@ -263,6 +266,7 @@ validate_local_sources() {
         "$IRQ_AFF_SRC|$MIRROR_IRQ_AFF" \
         "$IRQ_SVC_SRC|$MIRROR_IRQ_SVC" \
         "$UCLAMP_SRC|$MIRROR_UCLAMP" \
+        "$UCLAMP_DROPIN_SRC|$MIRROR_UCLAMP_DROPIN" \
         "$ZRAM_GEN_SRC|$MIRROR_ZRAM_GEN" \
         "$ZRAM_RECOMP_SVC_SRC|$MIRROR_ZRAM_RECOMP_SVC" \
         "$ZRAM_RECOMP_TMR_SRC|$MIRROR_ZRAM_RECOMP_TMR" \
@@ -287,6 +291,7 @@ validate_local_sources() {
     bash -n "$UCLAMP_SRC"
     bash -n "$GAMEMODE_SRC"
     bash -n "$GAMEMODE_CTL_SRC"
+    bash -n "$DDR_BOOST_SRC"
     bash -n "$POWER_PROFILE_SRC"
     bash -n "$DOLPHIN_DUO_SRC"
     bash -n "$PS2_DUO_SRC"
@@ -309,7 +314,7 @@ validate_local_sources() {
         "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
         "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" \
-        "$UCLAMP_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
+        "$UCLAMP_SRC" "$UCLAMP_DROPIN_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
         "$BOX64RC_SRC" "$DOLPHIN_DUO_SRC" "$PS2_DUO_SRC" "$VITA3K_DUO_SRC" \
         "${#timerslack_user_srcs[@]}" "${timerslack_user_srcs[@]}" \
         "$SYS_SLICE_A53_SRC" "${a53_user_srcs[@]}" <<'PY'
@@ -324,19 +329,19 @@ from pathlib import Path
     mm_p, sysctl_p, mpv_p, irq_aff_p, irq_svc_p,
     kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p,
-    uclamp_p, zram_gen_p, zram_svc_p, zram_tmr_p,
+    uclamp_p, uclamp_dropin_p, zram_gen_p, zram_svc_p, zram_tmr_p,
     box64rc_p, dolphin_p, ps2_p, vita3k_p
-) = [Path(p) for p in sys.argv[1:29]]
-n_ts = int(sys.argv[29])
-timerslack_dropins = [Path(p) for p in sys.argv[30:30 + n_ts]]
-a53_dropins = [Path(p) for p in sys.argv[30 + n_ts:]]
+) = [Path(p) for p in sys.argv[1:30]]
+n_ts = int(sys.argv[30])
+timerslack_dropins = [Path(p) for p in sys.argv[31:31 + n_ts]]
+a53_dropins = [Path(p) for p in sys.argv[31 + n_ts:]]
 
 all_files = (
     env_p, prof_p, drirc_p, fex_p, udev_p,
     mm_p, sysctl_p, mpv_p, irq_aff_p, irq_svc_p,
     kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p,
-    uclamp_p, zram_gen_p, zram_svc_p, zram_tmr_p,
+    uclamp_p, uclamp_dropin_p, zram_gen_p, zram_svc_p, zram_tmr_p,
     box64rc_p, dolphin_p, ps2_p, vita3k_p,
     *timerslack_dropins,
     *a53_dropins,
@@ -422,9 +427,11 @@ expected_b64 = {
     "BOX64_DYNAREC_FASTROUND": "1",
     "BOX64_DYNAREC_SAFEFLAGS": "0",
     "BOX64_DYNAREC_NATIVEFLAGS": "1",
+    "BOX64_DYNAREC_DF": "0",
     "BOX64_DYNAREC_FORWARD": "512",
     "BOX64_DYNAREC_WAIT": "1",
     "BOX64_DYNAREC_ALIGNED_ATOMICS": "0",
+    "BOX64_NOBANNER": "1",
 }
 for k, v in expected_b64.items():
     if star_kv.get(k) != v:
@@ -524,7 +531,9 @@ if not any('KERNEL=="5900000.gpu"' in l and 'ATTR{polling_interval}="10"' in l f
 expected_mm = {
     "/sys/kernel/mm/transparent_hugepage/enabled": "madvise",
     "/sys/kernel/mm/transparent_hugepage/defrag": "defer+madvise",
-    "/sys/kernel/mm/transparent_hugepage/shmem_enabled": "advise",
+    "/sys/kernel/mm/transparent_hugepage/shmem_enabled": "within_size",
+    "/sys/kernel/mm/transparent_hugepage/hugepages-2048kB/enabled": "always",
+    "/sys/kernel/mm/transparent_hugepage/hugepages-512kB/enabled": "always",
     "/sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled": "always",
     "/sys/kernel/mm/transparent_hugepage/hugepages-16kB/enabled": "madvise",
     "/sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs": "60000",
@@ -537,6 +546,7 @@ expected_mm = {
     "/sys/kernel/debug/sched/preempt": "lazy",
     "/sys/kernel/debug/sched/base_slice_ns": "3000000",
     "/sys/kernel/debug/sched/migration_cost_ns": "1000000",
+    "/sys/kernel/debug/sched/features": "NO_PLACE_LAG",
 }
 parsed_mm = {}
 for lineno, line in enumerate(mm_p.read_text(encoding="utf-8").splitlines(), 1):
@@ -585,6 +595,14 @@ for k, v in expected_sysctl.items():
 zram_txt = zram_gen_p.read_text(encoding="utf-8")
 if "compression-algorithm = lz4 zstd" not in zram_txt:
     sys.exit(f"ERROR: {zram_gen_p} missing 'compression-algorithm = lz4 zstd'")
+
+uclamp_txt = uclamp_p.read_text(encoding="utf-8")
+for required_tok in ("duo-uclamp-late", "--late", "background.slice", "NO_PLACE_LAG", "cpuidle/current_governor"):
+    if required_tok not in uclamp_txt:
+        sys.exit(f"ERROR: {uclamp_p} missing cold-boot persistence guard {required_tok!r}")
+uclamp_dropin_lines = [l.strip() for l in uclamp_dropin_p.read_text(encoding="utf-8").splitlines() if l.strip() and not l.strip().startswith("#")]
+if "ExecStartPost=+/usr/local/sbin/duo-apply-uclamp" not in uclamp_dropin_lines:
+    sys.exit(f"ERROR: {uclamp_dropin_p} missing ExecStartPost=+/usr/local/sbin/duo-apply-uclamp")
 
 for tp in timerslack_dropins:
     tlines = [l.strip() for l in tp.read_text(encoding="utf-8").splitlines() if l.strip() and not l.strip().startswith("#")]
@@ -682,6 +700,8 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-zram-recomp.timer" /etc/systemd/system/duo-zram-recomp.timer
     "${sudo_cmd[@]}" install -d -o root -g root -m 0755 /etc/systemd/system/system.slice.d
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
+    "${sudo_cmd[@]}" install -d -o root -g root -m 0755 /etc/systemd/system/user@1000.service.d
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/systemd-system/user@1000.service.d/10-duo-uclamp.conf" /etc/systemd/system/user@1000.service.d/10-duo-uclamp.conf
     if [ -d "$stage_dir/systemd-user" ]; then
         local _drop_dir _drop_file _rel_dir _base
         for _drop_dir in "$stage_dir"/systemd-user/*.d; do
@@ -701,6 +721,7 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/org.duolinux.NightLightGuard.service" /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode" /usr/local/bin/duo-gamemode
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
+    "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-ddr-boost" /usr/local/bin/duo-ddr-boost
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-power-profile" /usr/local/bin/duo-power-profile
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/dolphin-duo" /usr/local/bin/dolphin-duo
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/ps2-duo" /usr/local/bin/ps2-duo
@@ -873,6 +894,8 @@ cp "$ZRAM_RECOMP_SVC_SRC" "$LOCAL_STAGE/duo-zram-recomp.service"
 cp "$ZRAM_RECOMP_TMR_SRC" "$LOCAL_STAGE/duo-zram-recomp.timer"
 mkdir -p "$LOCAL_STAGE/systemd-system/system.slice.d"
 cp "$SYS_SLICE_A53_SRC" "$LOCAL_STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf"
+mkdir -p "$LOCAL_STAGE/systemd-system/user@1000.service.d"
+cp "$UCLAMP_DROPIN_SRC" "$LOCAL_STAGE/systemd-system/user@1000.service.d/10-duo-uclamp.conf"
 for _rel in "${USER_A53_DROPINS[@]}" "${USER_TIMERSLACK_DROPINS[@]}"; do
     mkdir -p "$LOCAL_STAGE/systemd-user/$(dirname "$_rel")"
     cp "$REPO_ROOT/overlay/etc/systemd/user/$_rel" "$LOCAL_STAGE/systemd-user/$_rel"
@@ -883,6 +906,7 @@ cp "$KWIN_NL_JS_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.main.js"
 cp "$DBUS_NL_SVC_SRC" "$LOCAL_STAGE/org.duolinux.NightLightGuard.service"
 cp "$GAMEMODE_SRC" "$LOCAL_STAGE/duo-gamemode"
 cp "$GAMEMODE_CTL_SRC" "$LOCAL_STAGE/duo-gamemode-ctl"
+cp "$DDR_BOOST_SRC" "$LOCAL_STAGE/duo-ddr-boost"
 cp "$POWER_PROFILE_SRC" "$LOCAL_STAGE/duo-power-profile"
 cp "$DOLPHIN_DUO_SRC" "$LOCAL_STAGE/dolphin-duo"
 cp "$PS2_DUO_SRC" "$LOCAL_STAGE/ps2-duo"
@@ -915,6 +939,7 @@ STAGE_FILES=(
     org.duolinux.NightLightGuard.service
     duo-gamemode
     duo-gamemode-ctl
+    duo-ddr-boost
     duo-power-profile
     dolphin-duo
     ps2-duo
@@ -1006,6 +1031,8 @@ $SUDO install -o root -g root -m 0644 "$STAGE/duo-zram-recomp.service" /etc/syst
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-zram-recomp.timer" /etc/systemd/system/duo-zram-recomp.timer
 $SUDO install -d -o root -g root -m 0755 /etc/systemd/system/system.slice.d
 $SUDO install -o root -g root -m 0644 "$STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
+$SUDO install -d -o root -g root -m 0755 /etc/systemd/system/user@1000.service.d
+$SUDO install -o root -g root -m 0644 "$STAGE/systemd-system/user@1000.service.d/10-duo-uclamp.conf" /etc/systemd/system/user@1000.service.d/10-duo-uclamp.conf
 if [ -d "$STAGE/systemd-user" ]; then
     for _drop_dir in "$STAGE"/systemd-user/*.d; do
         [ -d "$_drop_dir" ] || continue
@@ -1024,6 +1051,7 @@ $SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.main.js"
 $SUDO install -o root -g root -m 0644 "$STAGE/org.duolinux.NightLightGuard.service" /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode" /usr/local/bin/duo-gamemode
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
+$SUDO install -o root -g root -m 0755 "$STAGE/duo-ddr-boost" /usr/local/bin/duo-ddr-boost
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-power-profile" /usr/local/bin/duo-power-profile
 $SUDO install -o root -g root -m 0755 "$STAGE/dolphin-duo" /usr/local/bin/dolphin-duo
 $SUDO install -o root -g root -m 0755 "$STAGE/ps2-duo" /usr/local/bin/ps2-duo

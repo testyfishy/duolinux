@@ -623,6 +623,17 @@ def main() -> int:
     env.setdefault("DXVK_STATE_CACHE_PATH", "/home/duo/.cache/duosteam/dxvk/steam_223850")
     env.setdefault("MESA_SHADER_CACHE_DIR", "/home/duo/.cache/duosteam/mesa/steam_223850")
 
+    # Novel CPU Wave 2 (N6-2): mirror duosteam-run's 4-core BIG-only Windows topology shim
+    # (libduo_winetopo.so) so Hangover Wine 11.16 sees 4 CPUs matching taskset -c 4-7.
+    topo_opt = env.get("DUOSTEAM_CPU_TOPOLOGY", "auto").strip().lower()
+    winetopo_so = "/usr/local/lib/libduo_winetopo.so"
+    if topo_opt not in ("0", "off") and os.access(winetopo_so, os.R_OK):
+        if topo_opt not in ("auto", "1", ""):
+            env["DUO_WINE_TOPOLOGY_CPUS"] = env.get("DUOSTEAM_CPU_TOPOLOGY", "")
+        cur_preload = env.get("LD_PRELOAD", "")
+        if winetopo_so not in cur_preload.split(":"):
+            env["LD_PRELOAD"] = f"{winetopo_so}:{cur_preload}" if cur_preload else winetopo_so
+
     wine_cmd = ["taskset", "-c", "4-7"]
     if shutil.which("uclampset"):
         wine_cmd += ["uclampset", "-m", "640", "--"]

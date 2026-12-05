@@ -1,13 +1,30 @@
 #!/bin/bash
+# /usr/local/sbin/duo-apply-uclamp
+# Applies DuoLinux cgroup v2 uclamp policies (session/app min=60, system/background max=40)
+# and reinforces boot-critical cpuidle/schedutil/debugfs-sched knobs once user@1000 starts.
+# Supports --late for the non-blocking post-Plasma re-sweep that catches user background.slice
+# created after user@1000.service notifies READY.
+LATE_MODE=0
+if [ "${1:-}" = "--late" ]; then
+  LATE_MODE=1
+fi
+
 root="/sys/fs/cgroup"
 u="${root}/user.slice"
 u1="${u}/user-1000.slice"
 srv="${u1}/user@1000.service"
 
-for _ in $(seq 1 25); do
-  [ -d "$srv/session.slice" ] && [ -d "$srv/app.slice" ] && break
-  sleep 0.2
-done
+if [ "$LATE_MODE" -eq 1 ]; then
+  for _ in $(seq 1 40); do
+    [ -w "$srv/background.slice/cpu.uclamp.max" ] && break
+    sleep 0.5
+  done
+else
+  for _ in $(seq 1 25); do
+    [ -d "$srv/session.slice" ] && [ -d "$srv/app.slice" ] && break
+    sleep 0.2
+  done
+fi
 
 for p in "$root" "$u" "$u1" "$srv"; do
   [ -w "$p/cgroup.subtree_control" ] && echo "+cpu +cpuset" > "$p/cgroup.subtree_control" 2>/dev/null || true
@@ -21,7 +38,26 @@ for svc in "$srv/session.slice"/*.service "$srv/app.slice"/*.service; do
   [ -w "$svc/cpu.uclamp.min" ] && echo 60 > "$svc/cpu.uclamp.min" 2>/dev/null || true
 done
 
-# Verified Stage 3 EEVDF + PREEMPT_LAZY winners (C3-2, C3-4)
+# Background A53 thermal & power rail ceiling (N3-3):
+# Cap system.slice and user background.slice to 40% uclamp_max (~1306 MHz A53 V-F knee;
+# -105 mW board power, -2.0C A53 / -5.5C A73 peak temp under mixed load, 0 PipeWire xruns
+# since PipeWire lives in session.slice).
+for bg in "$root/system.slice" "$srv/background.slice"; do
+  [ -w "$bg/cpu.uclamp.max" ] && echo 40 > "$bg/cpu.uclamp.max" 2>/dev/null || true
+done
+
+# Reinforce boot-critical mTHP/MGLRU/cpuidle/schedutil/EEVDF/PREEMPT_LAZY knobs
+# (guards against systemd-tmpfiles-setup.service racing sys-kernel-debug.mount at early boot).
+if [ -r /etc/tmpfiles.d/99-duo-mm-perf.conf ] && command -v systemd-tmpfiles >/dev/null 2>&1; then
+  systemd-tmpfiles --create /etc/tmpfiles.d/99-duo-mm-perf.conf >/dev/null 2>&1 || true
+fi
+if [ -w /sys/devices/system/cpu/cpuidle/current_governor ]; then
+  echo teo > /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null || true
+fi
+for pol in policy0 policy4; do
+  rl="/sys/devices/system/cpu/cpufreq/${pol}/schedutil/rate_limit_us"
+  [ -w "$rl" ] && echo 500 > "$rl" 2>/dev/null || true
+done
 if [ -w /sys/kernel/debug/sched/preempt ]; then
   echo lazy > /sys/kernel/debug/sched/preempt 2>/dev/null || true
 fi
@@ -31,4 +67,19 @@ fi
 if [ -w /sys/kernel/debug/sched/migration_cost_ns ]; then
   echo 1000000 > /sys/kernel/debug/sched/migration_cost_ns 2>/dev/null || true
 fi
+if [ -w /sys/kernel/debug/sched/features ]; then
+  echo NO_PLACE_LAG > /sys/kernel/debug/sched/features 2>/dev/null || true
+fi
+
+# At initial user@1000.service start, Plasma has not spawned background.slice yet.
+# Schedule a one-shot non-blocking re-sweep (+12s) whenever background.slice is not yet capped at 40.00.
+if [ "$LATE_MODE" -eq 0 ] && command -v systemd-run >/dev/null 2>&1; then
+  bg_val="$(cat "$srv/background.slice/cpu.uclamp.max" 2>/dev/null || echo missing)"
+  if [ "$bg_val" != "40.00" ] && [ "$bg_val" != "40" ]; then
+    systemctl stop duo-uclamp-late.timer 2>/dev/null || true
+    systemd-run --collect --no-block --quiet --on-active=12s --unit=duo-uclamp-late \
+      -p Slice=system.slice -p AllowedCPUs=0-3 /usr/local/sbin/duo-apply-uclamp --late 2>/dev/null || true
+  fi
+fi
+
 exit 0

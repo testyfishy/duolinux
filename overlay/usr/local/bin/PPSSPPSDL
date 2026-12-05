@@ -22,6 +22,16 @@ export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
 
+# Novel CPU Wave 2 (N5-2): scoped libjemalloc 5.3 (-3.9% A73 IPI1 shootdowns, -2.5 MiB RSS, 0 faults)
+export DUO_PPSSPP_JEMALLOC="${DUO_PPSSPP_JEMALLOC:-1}"
+if [ "$DUO_PPSSPP_JEMALLOC" = "1" ] && [ -r /usr/lib/aarch64-linux-gnu/libjemalloc.so.2 ]; then
+    export MALLOC_CONF="${MALLOC_CONF:-narenas:4,dirty_decay_ms:5000,metadata_thp:auto}"
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/lib/aarch64-linux-gnu/libjemalloc.so.2:*) ;;
+        *) export LD_PRELOAD="/usr/lib/aarch64-linux-gnu/libjemalloc.so.2${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+
 # DuoLinux Track 3 PPSSPP architectures
 export DUO_PPSSPP_ASYM_FBO="${DUO_PPSSPP_ASYM_FBO:-1}"
 export DUO_PPSSPP_THREAD_PARTITION="${DUO_PPSSPP_THREAD_PARTITION:-1}"

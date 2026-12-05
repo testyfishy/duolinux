@@ -1,8 +1,11 @@
 # DuoLinux SM6125 (Cortex-A73 ARMv8.0-A) global Box64 0.4.5 dynarec defaults.
 # Placed BEFORE upstream per-app sections so fragile installers ([*setup*], [*install*])
 # and app-specific workarounds automatically override these defaults.
-# Empirically verified on 10.55.0.1: duobench_cpu_elf_x64 2111.9 -> 2041.5 ms (-3.3%, bit-exact),
-# cpu_microbench_x86_64 0.780 -> 0.691 s (-11.4%, zero int/fp32 regression; CALLRET=1 rejected).
+# Empirically verified on 10.55.0.1:
+# - Wave 1: duobench_cpu_elf_x64 2111.9 -> 2041.5 ms (-3.3%, bit-exact),
+#   cpu_microbench_x86_64 0.780 -> 0.691 s (-11.4%, zero int/fp32 regression; CALLRET=1 rejected).
+# - Wave 2 (N6-3): BOX64_DYNAREC_DF=0 further cuts duobench_cpu_elf_x64 2066.5 -> 2003.5 ms
+#   (-3.05%, mt4 -7.5%, 3/3 zero overlap, bit-exact) and cpu_microbench_x86_64 0.708 -> 0.703 s (-0.7%).
 [*]
 BOX64_DYNAREC_BIGBLOCK=2
 BOX64_DYNAREC_STRONGMEM=0
@@ -11,9 +14,11 @@ BOX64_DYNAREC_FASTNAN=1
 BOX64_DYNAREC_FASTROUND=1
 BOX64_DYNAREC_SAFEFLAGS=0
 BOX64_DYNAREC_NATIVEFLAGS=1
+BOX64_DYNAREC_DF=0
 BOX64_DYNAREC_FORWARD=512
 BOX64_DYNAREC_WAIT=1
 BOX64_DYNAREC_ALIGNED_ATOMICS=0
+BOX64_NOBANNER=1
 
 # System-wide .box64rc
 
@@ -26,6 +31,7 @@ BOX64_DYNAREC_ALIGNED_ATOMICS=0
 # using safest dynarec settings here, has some installers do crazy things
 BOX64_DYNACACHE=0
 BOX64_DYNAREC_SAFEFLAGS=2
+BOX64_DYNAREC_DF=1
 #BOX64_DYNAREC_BIGBLOCK=0
 #BOX64_DYNAREC_CALLRET=0
 
@@ -33,6 +39,7 @@ BOX64_DYNAREC_SAFEFLAGS=2
 # using safest dynarec settings here, as some installers do crazy things
 BOX64_DYNACACHE=0
 BOX64_DYNAREC_SAFEFLAGS=2
+BOX64_DYNAREC_DF=1
 BOX64_DYNAREC_BIGBLOCK=0
 BOX64_DYNAREC_CALLRET=0
 
