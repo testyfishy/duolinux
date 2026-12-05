@@ -2,6 +2,11 @@
 
 Measurements taken on the device (SM6125, Debian 13, Plasma 6.3.6, 5.3 GiB RAM).
 
+<div align="center">
+  <img src="assets/performance_progression.png" alt="DuoLinux shared-timeline performance progression from initial Mesa 25.0.7 baseline to All-6 Silicon Levers on SM6125" width="100%" />
+  <p><em>Shared-timeline progression across 8 hardware-verified milestones (<code>M0</code> Mesa 25.0.7 baseline → <code>M7</code> All-6 Silicon Levers) — reproduced via <a href="../toolkit/bench/generate-perf-charts.py"><code>toolkit/bench/generate-perf-charts.py</code></a>.</em></p>
+</div>
+
 ## Current Measured Baseline (`7.2.11-nf-va48-a73` Clang ThinLTO + Clang ThinLTO `Mesa 26.3.1` + All 6 Silicon Levers, 2026-12-05)
 
 Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, `kaccess` removal, `duo-irq-affinity` peripheral IRQ isolation, lean Clang 21.1.8 ThinLTO **`7.2.11-nf-va48-a73`** (`0` dead `paciasp` NOPs, `+COMPAT_VDSO`, `48-bit VA` + `phase2b.dtb` `C4-1`/`C1-5`/`C2-5`), Clang ThinLTO+ICF+`DT_RELR` **`Mesa 26.3.1`** (`-94.5%` relocs, `THREAD128` + `FP16` + `bandwidth` + `0004` `A6XX_2D` direct scanout), Cortex-A73 native ARM64EC `DXVK 2.7.1` (D3D8/9/10/11) & `vkd3d-proton v2.14.1` (D3D12), `L5-V4` Balanced `2016 MHz` quiet boost, `L2-V1` `libduo_winetopo.so` A53 async offload, and `13` Tier 1 native ARM64 engines superseded all earlier baselines (full machine-readable snapshots in [`cpu_post_all6.json`](benchmarks/cpu_post_all6.json), [`pmu_flame_report.md`](benchmarks/pmu_flame_report.md), [`cpu_post_phase2b.json`](benchmarks/cpu_post_phase2b.json), and [`system_post_phase2b.json`](benchmarks/system_post_phase2b.json), plus reports in [GLOBAL_PERFORMANCE_LAB.md](GLOBAL_PERFORMANCE_LAB.md), [CPU_ARCHITECTURE_OPTIMIZATION_LAB.md](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md), [CPP-DAEMONS-AND-EFFICIENCY.md](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md), [FINAL-QUALITY-AUDIT.md](benchmarks/FINAL-QUALITY-AUDIT.md), and [IDLE-EFFICIENCY-AND-THERMALS.md](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md)):
