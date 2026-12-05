@@ -651,7 +651,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# G. Clean Idle & Stability Gates
+# G. Clean Idle, Stability & Phase 2B Boot/DTB Gates
 # ---------------------------------------------------------------------------
 SYS_FAIL=$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | wc -l)
 USR_FAIL=$(sudo -u duo env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | wc -l)
@@ -675,6 +675,69 @@ if [ "$FAN_PROF" = "balanced" ] && [ "$GM_REF" = "0" ] && [ -z "$STRAY" ]; then
     ok "G03 Clean idle: fan-profile=balanced, refcount=0, 0 stray processes"
 else
     fail "G03 Idle check failed (fan=$FAN_PROF refcount=$GM_REF stray='$STRAY')"
+fi
+
+# Phase 2B Boot/DTB Gates (C50..C52)
+CMDLINE_VAL="$(read_val /proc/cmdline)"
+SPECTRE_V2="$(read_val /sys/devices/system/cpu/vulnerabilities/spectre_v2)"
+SPECTRE_V4="$(read_val /sys/devices/system/cpu/vulnerabilities/spec_store_bypass)"
+if printf '%s\n' "$CMDLINE_VAL" | grep -Eq '(^|[[:space:]])nospectre_v2([[:space:]]|$)' && \
+   printf '%s\n' "$CMDLINE_VAL" | grep -Eq '(^|[[:space:]])ssbd=force-off([[:space:]]|$)' && \
+   printf '%s\n' "$SPECTRE_V2" | grep -qi 'Vulnerable' && \
+   printf '%s\n' "$SPECTRE_V4" | grep -qi 'Vulnerable'; then
+    ok "C50 C4-1 nospectre_v2 + ssbd=force-off active (spectre_v2=$SPECTRE_V2, v4=$SPECTRE_V4)"
+else
+    fail "C50 C4-1 EL3 SMC bypass not active (spectre_v2='$SPECTRE_V2' v4='$SPECTRE_V4')"
+fi
+
+C0_L1D="$(read_val /sys/devices/system/cpu/cpu0/cache/index0/size)"
+C0_L1I="$(read_val /sys/devices/system/cpu/cpu0/cache/index1/size)"
+C0_L2="$(read_val /sys/devices/system/cpu/cpu0/cache/index2/size)"
+C4_L1D="$(read_val /sys/devices/system/cpu/cpu4/cache/index0/size)"
+C4_L1I="$(read_val /sys/devices/system/cpu/cpu4/cache/index1/size)"
+C4_L2="$(read_val /sys/devices/system/cpu/cpu4/cache/index2/size)"
+if [ "$C0_L1D" = "32K" ] && [ "$C0_L1I" = "32K" ] && [ "$C0_L2" = "512K" ] && \
+   [ "$C4_L1D" = "64K" ] && [ "$C4_L1I" = "64K" ] && [ "$C4_L2" = "1024K" ]; then
+    ok "C51 C1-5 Kryo-260 DT cache geometry active (cpu0=32K/32K/512K, cpu4=64K/64K/1024K)"
+else
+    fail "C51 C1-5 DT cache geometry mismatch (cpu0=${C0_L1D}/${C0_L1I}/${C0_L2} cpu4=${C4_L1D}/${C4_L1I}/${C4_L2})"
+fi
+
+BWMON_CHK="$(python3 - <<'PY'
+import glob, os, struct
+
+base = "/sys/firmware/devicetree/base/soc@0/pmu@1b8e200/opp-table"
+if not os.path.isdir(base):
+    print("FAIL:opp-table missing")
+    raise SystemExit(0)
+
+opps = []
+for d in sorted(glob.glob(os.path.join(base, "opp-*"))):
+    pf = os.path.join(d, "opp-peak-kBps")
+    af = os.path.join(d, "opp-avg-kBps")
+    if not os.path.isfile(pf):
+        continue
+    peak = struct.unpack(">I", open(pf, "rb").read()[:4])[0]
+    avg = struct.unpack(">I", open(af, "rb").read()[:4])[0] if os.path.isfile(af) else 0
+    opps.append((os.path.basename(d), peak, avg))
+
+if not opps:
+    print("FAIL:no OPPs parsed")
+else:
+    opps.sort(key=lambda x: x[1])
+    min_peak = opps[0][1]
+    max_peak = opps[-1][1]
+    max_avg = max(x[2] for x in opps)
+    if min_peak <= 320000 and max_peak == 7216000 and max_avg >= 12000000:
+        print(f"OK:n={len(opps)},idle_peak={min_peak},max_peak={max_peak},max_avg={max_avg}")
+    else:
+        print(f"FAIL:min_peak={min_peak},max_peak={max_peak},max_avg={max_avg}")
+PY
+)"
+if [[ "$BWMON_CHK" == OK:* ]]; then
+    ok "C52 C2-5 1b8e200.pmu tuned bwmon OPP table active (${BWMON_CHK#OK:})"
+else
+    fail "C52 C2-5 1b8e200.pmu OPP table mismatch (${BWMON_CHK#FAIL:})"
 fi
 
 echo "=== PERSISTENCE SUMMARY: PASS=$PASS FAIL=$FAIL ==="
