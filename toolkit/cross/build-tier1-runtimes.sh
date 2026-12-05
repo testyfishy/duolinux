@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # toolkit/cross/build-tier1-runtimes.sh
-# Reproducible builder/installer for DuoSteam Tier 1 Native ARM64 Runtimes:
+# Reproducible builder/installer for DuoSteam Tier 1 Native ARM64 Runtimes (6 newly added engines,
+# bringing DuoSteam from 7 -> 13 Tier 1 native ARM64 engine families with 0% x86 translation):
 #   1. /opt/duosteam/arm64-renpy/    (Ren'Py 8.6.2 official ARM64 Python 3.12 + SDL2 + GL/GLES2)
 #   2. /opt/duosteam/arm64-electron/ (Electron v35.7.5 official linux-arm64 Ozone Wayland)
 #   3. /opt/duosteam/arm64-hashlink/ (HashLink 1.16+ AArch64 IR-JIT VM + standard HDLLs, Cortex-A73 tuned)
+#   4. /opt/duosteam/arm64-easyrpg/  (EasyRPG Player 0.8.1.1 + static liblcf 0.8.1, Cortex-A73 tuned, SDL2 Wayland)
+#   5. /opt/duosteam/arm64-scummvm/  (ScummVM 2.9.0 Debian 13 Trixie arm64 + scummvm-data + bundled non-base libs)
+#   6. /opt/duosteam/arm64-ags/      (Adventure Game Studio v3.6.3.17, Cortex-A73 tuned, SDL2 + OGL + builtin plugins)
 #
 # Usage (from WSL root):
-#   bash toolkit/cross/build-tier1-runtimes.sh [--stage-only] [--deploy] [--only renpy|electron|hashlink]
+#   bash toolkit/cross/build-tier1-runtimes.sh [--stage-only] [--deploy] [--only renpy|electron|hashlink|easyrpg|scummvm|ags]
 #
 # Environment overrides:
 #   BUILD_DIR   Work/cache directory (default: /root/tier1-runtimes-build)
@@ -31,6 +35,10 @@ ELECTRON_URL="https://github.com/electron/electron/releases/download/${ELECTRON_
 HASHLINK_REPO="https://github.com/bmdhacks/hashlink.git"
 HASHLINK_BRANCH="aarch64-ir"
 HASHLINK_COMMIT="36847555a56ed65a04f33c317f5d7587391795e7"
+
+LIBLCF_VERSION="0.8.1"
+EASYRPG_VERSION="0.8.1.1"
+AGS_VERSION="v3.6.3.17"
 
 DO_DEPLOY=1
 ONLY=""
@@ -223,12 +231,375 @@ EOF
     file "${out}/hl" "${out}/libhl.so" "${out}/sdl.hdll"
 }
 
+# ---------------------------------------------------------------------------
+# 4. EasyRPG Player 0.8.1.1 + static liblcf 0.8.1 (Cross-compiled on Debian Trixie)
+# ---------------------------------------------------------------------------
+build_easyrpg() {
+    echo "=== [4/6] Cross-Compiling EasyRPG Player ${EASYRPG_VERSION} + liblcf ${LIBLCF_VERSION} (Cortex-A73 tuned) ==="
+    local src_lcf="${BUILD_DIR}/src/liblcf"
+    local src_player="${BUILD_DIR}/src/Player"
+    mkdir -p "${BUILD_DIR}/src"
+    if [ ! -d "$src_lcf/.git" ]; then
+        git clone --depth 1 --branch "$LIBLCF_VERSION" https://github.com/EasyRPG/liblcf.git "$src_lcf"
+    fi
+    if [ ! -d "$src_player/.git" ]; then
+        git clone --depth 1 --branch "$EASYRPG_VERSION" https://github.com/EasyRPG/Player.git "$src_player"
+    fi
+
+    local out="${STAGE_DIR}/arm64-easyrpg"
+    rm -rf "$out"
+    mkdir -p "$out/lib"
+
+    docker run --rm \
+        -v "${src_lcf}:/src/liblcf:ro" \
+        -v "${src_player}:/src/Player:ro" \
+        -v "${out}:/out" \
+        debian:trixie bash -euo pipefail -c '
+export DEBIAN_FRONTEND=noninteractive
+dpkg --add-architecture arm64
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+    build-essential cmake ninja-build pkg-config ca-certificates python3 patchelf \
+    gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+    libsdl2-dev:arm64 libpng-dev:arm64 zlib1g-dev:arm64 libfreetype-dev:arm64 \
+    libharfbuzz-dev:arm64 libpixman-1-dev:arm64 libicu-dev:arm64 libexpat1-dev:arm64 \
+    libfmt-dev:arm64 nlohmann-json3-dev liblhasa-dev:arm64 libmpg123-dev:arm64 \
+    libsndfile1-dev:arm64 libvorbis-dev:arm64 libogg-dev:arm64 libopusfile-dev:arm64 \
+    libxmp-dev:arm64 libspeexdsp-dev:arm64 libinih-dev:arm64
+
+cat > /tmp/tc-arm64.cmake <<EOF
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
+set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
+set(CMAKE_FIND_ROOT_PATH /usr/aarch64-linux-gnu /usr/lib/aarch64-linux-gnu)
+set(CMAKE_PREFIX_PATH /usr/lib/aarch64-linux-gnu/cmake /usr/local/arm64)
+set(CMAKE_LIBRARY_ARCHITECTURE aarch64-linux-gnu)
+set(ENV{PKG_CONFIG_LIBDIR} "/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig:/usr/local/arm64/lib/pkgconfig")
+set(ENV{PKG_CONFIG_PATH} "/usr/local/arm64/lib/pkgconfig")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+EOF
+
+export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig:/usr/local/arm64/lib/pkgconfig"
+export PKG_CONFIG_PATH="/usr/local/arm64/lib/pkgconfig"
+OPT_FLAGS="-O3 -mcpu=cortex-a73.cortex-a53 -pipe"
+
+cmake -S /src/liblcf -B /tmp/build-liblcf -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=/tmp/tc-arm64.cmake \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr/local/arm64 \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DLIBLCF_ENABLE_TESTS=OFF \
+    -DLIBLCF_ENABLE_TOOLS=OFF \
+    -DCMAKE_C_FLAGS="$OPT_FLAGS" \
+    -DCMAKE_CXX_FLAGS="$OPT_FLAGS"
+cmake --build /tmp/build-liblcf -j"$(nproc)"
+cmake --install /tmp/build-liblcf
+
+cmake -S /src/Player -B /tmp/build-player -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=/tmp/tc-arm64.cmake \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DPLAYER_TARGET_PLATFORM=SDL2 \
+    -DPLAYER_ENABLE_TESTS=OFF \
+    -DPLAYER_WITH_FLUIDSYNTH=OFF \
+    -DPLAYER_WITH_WILDMIDI=OFF \
+    -DPLAYER_ENABLE_FMMIDI=ON \
+    -DCMAKE_CXX_FLAGS="$OPT_FLAGS" \
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--as-needed -Wl,-rpath,\$ORIGIN:\$ORIGIN/lib"
+cmake --build /tmp/build-player -j"$(nproc)"
+
+cp -f /tmp/build-player/easyrpg-player /out/easyrpg-player
+aarch64-linux-gnu-strip --strip-unneeded /out/easyrpg-player
+patchelf --set-rpath "\$ORIGIN:\$ORIGIN/lib" /out/easyrpg-player
+chmod 755 /out/easyrpg-player
+
+python3 - /out/easyrpg-player /out/lib <<'\''PYEOF'\''
+import os, re, shutil, subprocess, sys
+bin_path, libdir = sys.argv[1], sys.argv[2]
+os.makedirs(libdir, exist_ok=True)
+SEARCH = ["/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu"]
+SKIP = (
+    "ld-linux", "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so",
+    "libgcc_s.so", "libstdc++.so", "libz.so", "libpng16.so", "libfreetype.so",
+    "libharfbuzz.so", "libexpat.so", "libSDL2-2.0.so", "libGL", "libEGL", "libGLES",
+    "libwayland", "libdrm", "libX", "libxcb", "libxkbcommon", "libasound", "libpulse",
+    "libpipewire", "libdbus", "libudev", "libsystemd", "libglib-2.0", "libgobject-2.0",
+    "libfontconfig", "libogg.so", "libvorbis", "libbz2", "liblzma", "libzstd",
+    "libpcre2", "libbrotli", "libgraphite2", "libffi", "libmount", "libblkid",
+    "libselinux", "libcap", "libgomp", "libatomic", "libresolv", "libmvec", "libgbm", "libdecor"
+)
+def needed(path):
+    out = subprocess.check_output(["aarch64-linux-gnu-readelf", "-d", path], text=True, stderr=subprocess.DEVNULL)
+    return re.findall(r"Shared library: \[([^\]]+)\]", out)
+def find_lib(name):
+    for d in SEARCH:
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return os.path.realpath(p)
+    return None
+seen, q = set(), list(needed(bin_path))
+while q:
+    lib = q.pop(0)
+    if lib in seen: continue
+    seen.add(lib)
+    if lib.startswith(SKIP): continue
+    real = find_lib(lib)
+    if not real: continue
+    dst = os.path.join(libdir, lib)
+    if not os.path.exists(dst):
+        shutil.copy2(real, dst)
+        os.chmod(dst, 0o755)
+        q.extend(needed(dst))
+PYEOF
+'
+
+    cat > "${out}/runtime-info.json" <<EOF
+{
+  "runtime": "native-arm64-easyrpg",
+  "easyrpgVersion": "${EASYRPG_VERSION}",
+  "liblcfVersion": "${LIBLCF_VERSION}",
+  "cpuTuning": "cortex-a73.cortex-a53",
+  "arch": "aarch64",
+  "binary": "/opt/duosteam/arm64-easyrpg/easyrpg-player",
+  "videoBackend": "sdl2-wayland",
+  "installedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+    echo "  Staged EasyRPG: $(du -sh "$out" | awk '{print $1}')"
+    file "${out}/easyrpg-player"
+}
+
+# ---------------------------------------------------------------------------
+# 5. ScummVM 2.9.0 Native ARM64 Runtime (Debian 13 Trixie arm64 + scummvm-data)
+# ---------------------------------------------------------------------------
+build_scummvm() {
+    echo "=== [5/6] Staging ScummVM Debian 13 Trixie ARM64 + scummvm-data ==="
+    local out="${STAGE_DIR}/arm64-scummvm"
+    rm -rf "$out"
+    mkdir -p "$out/lib" "$out/data"
+
+    local pkg_ver
+    pkg_ver="$(docker run --rm \
+        -v "${out}:/out" \
+        debian:trixie bash -euo pipefail -c '
+export DEBIAN_FRONTEND=noninteractive
+dpkg --add-architecture arm64
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends \
+    binutils-aarch64-linux-gnu patchelf python3 scummvm:arm64 scummvm-data >/dev/null
+
+cp -f /usr/games/scummvm /out/scummvm
+patchelf --set-rpath "\$ORIGIN:\$ORIGIN/lib" /out/scummvm
+chmod 755 /out/scummvm
+rm -rf /out/data
+cp -a /usr/share/scummvm /out/data
+
+python3 - /out/scummvm /out/lib <<'\''PYEOF'\''
+import os, re, shutil, subprocess, sys
+bin_path, libdir = sys.argv[1], sys.argv[2]
+os.makedirs(libdir, exist_ok=True)
+SEARCH = ["/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu"]
+SKIP = (
+    "ld-linux", "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so",
+    "libgcc_s.so", "libstdc++.so", "libz.so", "libpng16.so", "libfreetype.so",
+    "libharfbuzz.so", "libexpat.so", "libSDL2-2.0.so", "libGL", "libEGL", "libGLES",
+    "libwayland", "libdrm", "libX", "libxcb", "libxkbcommon", "libasound", "libpulse",
+    "libpipewire", "libdbus", "libudev", "libsystemd", "libglib-2.0", "libgobject-2.0",
+    "libgio-2.0", "libgmodule-2.0", "libfontconfig", "libogg.so", "libvorbis",
+    "libbz2", "liblzma", "libzstd", "libpcre2", "libbrotli", "libgraphite2",
+    "libffi", "libmount", "libblkid", "libselinux", "libcap", "libgomp",
+    "libatomic", "libresolv", "libmvec", "libgbm", "libdecor", "libjpeg.so",
+    "libpixman", "libpng", "libssl", "libcrypto", "libgnutls", "libnettle",
+    "libhogweed", "libgmp", "libp11-kit", "libtasn1", "libidn2", "libunistring",
+    "libkrb5", "libk5crypto", "libcom_err", "libgssapi_krb5", "libkeyutils"
+)
+def needed(path):
+    out = subprocess.check_output(["aarch64-linux-gnu-readelf", "-d", path], text=True, stderr=subprocess.DEVNULL)
+    return re.findall(r"Shared library: \[([^\]]+)\]", out)
+def find_lib(name):
+    for d in SEARCH:
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return os.path.realpath(p)
+    return None
+seen, q = set(), list(needed(bin_path))
+while q:
+    lib = q.pop(0)
+    if lib in seen: continue
+    seen.add(lib)
+    if lib.startswith(SKIP): continue
+    real = find_lib(lib)
+    if not real: continue
+    dst = os.path.join(libdir, lib)
+    if not os.path.exists(dst):
+        shutil.copy2(real, dst)
+        os.chmod(dst, 0o755)
+        subprocess.run(["patchelf", "--set-rpath", "$ORIGIN", dst], stderr=subprocess.DEVNULL)
+        q.extend(needed(dst))
+PYEOF
+
+dpkg-query -W -f="\${Version}" scummvm:arm64
+')"
+
+    cat > "${out}/runtime-info.json" <<EOF
+{
+  "runtime": "native-arm64-scummvm",
+  "scummvmVersion": "${pkg_ver}",
+  "source": "debian-trixie-arm64",
+  "arch": "aarch64",
+  "binary": "/opt/duosteam/arm64-scummvm/scummvm",
+  "dataDir": "/opt/duosteam/arm64-scummvm/data",
+  "videoBackend": "sdl2-wayland-opengl",
+  "installedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+    echo "  Staged ScummVM (${pkg_ver}): $(du -sh "$out" | awk '{print $1}')"
+    file "${out}/scummvm"
+}
+
+# ---------------------------------------------------------------------------
+# 6. Adventure Game Studio (AGS v3.6.3.17, Cross-compiled on Debian Trixie)
+# ---------------------------------------------------------------------------
+build_ags() {
+    echo "=== [6/6] Cross-Compiling AGS ${AGS_VERSION} (Cortex-A73 tuned, SDL2 + OGL + Builtin Plugins) ==="
+    local src="${BUILD_DIR}/src/ags"
+    mkdir -p "${BUILD_DIR}/src"
+    if [ ! -d "$src/.git" ]; then
+        git clone --depth 1 --branch "$AGS_VERSION" https://github.com/adventuregamestudio/ags.git "$src"
+    fi
+
+    local out="${STAGE_DIR}/arm64-ags"
+    rm -rf "$out"
+    mkdir -p "$out/lib"
+
+    docker run --rm \
+        -v "${src}:/src/ags:ro" \
+        -v "${out}:/out" \
+        debian:trixie bash -euo pipefail -c '
+export DEBIAN_FRONTEND=noninteractive
+dpkg --add-architecture arm64
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+    build-essential cmake ninja-build pkg-config ca-certificates git python3 patchelf \
+    gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+    libsdl2-dev:arm64 libogg-dev:arm64 libvorbis-dev:arm64 libtheora-dev:arm64 \
+    libgl-dev:arm64 libgles-dev:arm64 libegl-dev:arm64 libglm-dev \
+    libtinyxml2-dev:arm64 zlib1g-dev:arm64 libfreetype-dev:arm64
+
+cat > /tmp/tc-arm64.cmake <<EOF
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
+set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
+set(CMAKE_FIND_ROOT_PATH /usr/aarch64-linux-gnu /usr/lib/aarch64-linux-gnu)
+set(CMAKE_PREFIX_PATH /usr/lib/aarch64-linux-gnu/cmake)
+set(CMAKE_LIBRARY_ARCHITECTURE aarch64-linux-gnu)
+set(ENV{PKG_CONFIG_LIBDIR} "/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+EOF
+
+export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
+OPT_FLAGS="-O3 -mcpu=cortex-a73.cortex-a53 -pipe"
+
+cmake -S /src/ags -B /tmp/build-ags -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=/tmp/tc-arm64.cmake \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DAGS_BUILD_ENGINE=ON \
+    -DAGS_BUILD_TOOLS=OFF \
+    -DAGS_BUILD_COMPILER=OFF \
+    -DAGS_TESTS=OFF \
+    -DAGS_BUILTIN_PLUGINS=ON \
+    -DAGS_USE_LOCAL_SDL2=ON \
+    -DAGS_USE_LOCAL_SDL2_SOUND=OFF \
+    -DAGS_USE_LOCAL_MINIZ=OFF \
+    -DAGS_USE_LOCAL_OGG=ON \
+    -DAGS_USE_LOCAL_VORBIS=ON \
+    -DAGS_USE_LOCAL_THEORA=ON \
+    -DAGS_USE_LOCAL_GLM=ON \
+    -DAGS_USE_LOCAL_TINYXML2=ON \
+    -DALLEGRO_USE_CONSTRUCTOR_EXITCODE=0 \
+    -DALLEGRO_USE_CONSTRUCTOR_EXITCODE__TRYRUN_OUTPUT="" \
+    -DCMAKE_C_FLAGS="$OPT_FLAGS" \
+    -DCMAKE_CXX_FLAGS="$OPT_FLAGS" \
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--as-needed -Wl,-rpath,\$ORIGIN:\$ORIGIN/lib"
+cmake --build /tmp/build-ags -j"$(nproc)"
+
+cp -f /tmp/build-ags/ags /out/ags
+aarch64-linux-gnu-strip --strip-unneeded /out/ags
+patchelf --set-rpath "\$ORIGIN:\$ORIGIN/lib" /out/ags
+chmod 755 /out/ags
+
+python3 - /out/ags /out/lib <<'\''PYEOF'\''
+import os, re, shutil, subprocess, sys
+bin_path, libdir = sys.argv[1], sys.argv[2]
+os.makedirs(libdir, exist_ok=True)
+SEARCH = ["/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu"]
+SKIP = (
+    "ld-linux", "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so",
+    "libgcc_s.so", "libstdc++.so", "libz.so", "libpng16.so", "libfreetype.so",
+    "libharfbuzz.so", "libexpat.so", "libSDL2-2.0.so", "libGL", "libEGL", "libGLES",
+    "libwayland", "libdrm", "libX", "libxcb", "libxkbcommon", "libasound", "libpulse",
+    "libpipewire", "libdbus", "libudev", "libsystemd", "libglib-2.0", "libgobject-2.0",
+    "libfontconfig", "libogg.so", "libvorbis", "libbz2", "liblzma", "libzstd",
+    "libpcre2", "libbrotli", "libgraphite2", "libffi", "libmount", "libblkid",
+    "libselinux", "libcap", "libgomp", "libatomic", "libresolv", "libmvec", "libgbm", "libdecor"
+)
+def needed(path):
+    out = subprocess.check_output(["aarch64-linux-gnu-readelf", "-d", path], text=True, stderr=subprocess.DEVNULL)
+    return re.findall(r"Shared library: \[([^\]]+)\]", out)
+def find_lib(name):
+    for d in SEARCH:
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return os.path.realpath(p)
+    return None
+seen, q = set(), list(needed(bin_path))
+while q:
+    lib = q.pop(0)
+    if lib in seen: continue
+    seen.add(lib)
+    if lib.startswith(SKIP): continue
+    real = find_lib(lib)
+    if not real: continue
+    dst = os.path.join(libdir, lib)
+    if not os.path.exists(dst):
+        shutil.copy2(real, dst)
+        os.chmod(dst, 0o755)
+        q.extend(needed(dst))
+PYEOF
+'
+
+    cat > "${out}/runtime-info.json" <<EOF
+{
+  "runtime": "native-arm64-ags",
+  "agsVersion": "${AGS_VERSION}",
+  "cpuTuning": "cortex-a73.cortex-a53",
+  "builtinPlugins": ["agsflashlight", "agsblend", "ags_snowrain", "ags_parallax", "agspalrender", "agsspritefont"],
+  "arch": "aarch64",
+  "binary": "/opt/duosteam/arm64-ags/ags",
+  "videoBackend": "sdl2-wayland-opengl",
+  "installedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+    echo "  Staged AGS: $(du -sh "$out" | awk '{print $1}')"
+    file "${out}/ags"
+}
+
 want renpy    && build_renpy
 want electron && build_electron
 want hashlink && build_hashlink
+want easyrpg  && build_easyrpg
+want scummvm  && build_scummvm
+want ags      && build_ags
 
 # ---------------------------------------------------------------------------
-# 4. Deploy to 10.55.0.1:/opt/duosteam/ & Verify ldd (ZERO missing libs!)
+# 7. Deploy to 10.55.0.1:/opt/duosteam/ & Verify ldd (ZERO missing libs!)
 # ---------------------------------------------------------------------------
 if [ "$DO_DEPLOY" = "1" ]; then
     echo "=== Deploying staged Tier 1 ARM64 runtimes to ${DUO_HOST}:/opt/duosteam/ ==="
@@ -246,12 +617,15 @@ if [ "$DO_DEPLOY" = "1" ]; then
     want renpy    && deploy_one arm64-renpy
     want electron && deploy_one arm64-electron
     want hashlink && deploy_one arm64-hashlink
+    want easyrpg  && deploy_one arm64-easyrpg
+    want scummvm  && deploy_one arm64-scummvm
+    want ags      && deploy_one arm64-ags
 
     echo "=== Verifying ldd & versions on ${DUO_HOST} ==="
     ssh "${SSH_OPTS[@]}" "$DUO_HOST" '
 set -euo pipefail
 echo "--- Disk sizes ---"
-du -sh /opt/duosteam/arm64-renpy /opt/duosteam/arm64-electron /opt/duosteam/arm64-hashlink 2>/dev/null || true
+du -sh /opt/duosteam/arm64-renpy /opt/duosteam/arm64-electron /opt/duosteam/arm64-hashlink /opt/duosteam/arm64-easyrpg /opt/duosteam/arm64-scummvm /opt/duosteam/arm64-ags 2>/dev/null || true
 
 if [ -x /opt/duosteam/arm64-renpy/lib/py3-linux-aarch64/renpy ]; then
     echo "--- RenPy ldd check ---"
@@ -275,6 +649,30 @@ if [ -x /opt/duosteam/arm64-hashlink/hl ]; then
     if [ -n "$MISSING" ]; then echo "HASHLINK MISSING LIBS:"; echo "$MISSING"; exit 1; fi
     echo "HashLink ldd: OK (0 missing)"
     LD_LIBRARY_PATH=/opt/duosteam/arm64-hashlink /opt/duosteam/arm64-hashlink/hl --version
+fi
+
+if [ -x /opt/duosteam/arm64-easyrpg/easyrpg-player ]; then
+    echo "--- EasyRPG ldd check ---"
+    MISSING=$(LD_LIBRARY_PATH=/opt/duosteam/arm64-easyrpg/lib ldd /opt/duosteam/arm64-easyrpg/easyrpg-player 2>&1 | grep "not found" || true)
+    if [ -n "$MISSING" ]; then echo "EASYRPG MISSING LIBS:"; echo "$MISSING"; exit 1; fi
+    echo "EasyRPG ldd: OK (0 missing)"
+    LD_LIBRARY_PATH=/opt/duosteam/arm64-easyrpg/lib /opt/duosteam/arm64-easyrpg/easyrpg-player --version
+fi
+
+if [ -x /opt/duosteam/arm64-scummvm/scummvm ]; then
+    echo "--- ScummVM ldd check ---"
+    MISSING=$(LD_LIBRARY_PATH=/opt/duosteam/arm64-scummvm/lib ldd /opt/duosteam/arm64-scummvm/scummvm 2>&1 | grep "not found" || true)
+    if [ -n "$MISSING" ]; then echo "SCUMMVM MISSING LIBS:"; echo "$MISSING"; exit 1; fi
+    echo "ScummVM ldd: OK (0 missing)"
+    LD_LIBRARY_PATH=/opt/duosteam/arm64-scummvm/lib /opt/duosteam/arm64-scummvm/scummvm --version
+fi
+
+if [ -x /opt/duosteam/arm64-ags/ags ]; then
+    echo "--- AGS ldd check ---"
+    MISSING=$(LD_LIBRARY_PATH=/opt/duosteam/arm64-ags/lib ldd /opt/duosteam/arm64-ags/ags 2>&1 | grep "not found" || true)
+    if [ -n "$MISSING" ]; then echo "AGS MISSING LIBS:"; echo "$MISSING"; exit 1; fi
+    echo "AGS ldd: OK (0 missing)"
+    LD_LIBRARY_PATH=/opt/duosteam/arm64-ags/lib /opt/duosteam/arm64-ags/ags --version
 fi
 '
 fi

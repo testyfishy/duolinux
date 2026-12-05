@@ -6,10 +6,10 @@
 # package ~/duo-build/mesa-a610-<ver>.tar.gz (+ mesa-a610.tar.gz symlink).
 #
 # Usage:
-#   bash toolkit/cross/build-mesa-a610.sh [--version 26.3.1] [--opt O3|O2]
+#   bash toolkit/cross/build-mesa-a610.sh [--version 26.3.1] [--opt O3|O2] [--compiler clang|gcc]
 #
 # Prerequisites on WSL2 Ubuntu host:
-#   apt-get install meson ninja-build g++-aarch64-linux-gnu python3-mako \
+#   apt-get install meson ninja-build g++-aarch64-linux-gnu clang lld llvm python3-mako \
 #     python3-yaml glslang-tools wayland-protocols libwayland-bin \
 #     python3-packaging python3-pycparser python3-ply curl xz-utils binutils
 #   bash toolkit/cross/setup-sysroot.sh \
@@ -35,6 +35,7 @@ set -euo pipefail
 
 VER="${MESA_VERSION:-26.3.1}"
 OPT_LEVEL="${MESA_OPT_LEVEL:-O3}"
+COMPILER="${MESA_COMPILER:-clang}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --version)
@@ -43,6 +44,10 @@ while [ $# -gt 0 ]; do
             ;;
         --opt)
             OPT_LEVEL="$2"
+            shift 2
+            ;;
+        --compiler)
+            COMPILER="$2"
             shift 2
             ;;
         -h|--help)
@@ -60,6 +65,13 @@ case "$OPT_LEVEL" in
     O2|O3) ;;
     *)
         echo "invalid --opt value '$OPT_LEVEL' (expected O2 or O3)" >&2
+        exit 2
+        ;;
+esac
+case "$COMPILER" in
+    clang|gcc) ;;
+    *)
+        echo "invalid --compiler value '$COMPILER' (expected clang or gcc)" >&2
         exit 2
         ;;
 esac
@@ -181,10 +193,47 @@ EOF
 chmod +x /tmp/aarch64-pkg-config
 
 # Put Debian trixie sysroot C headers ahead of Ubuntu's cross-libc headers so
-# glibc <= 2.41 types/symbols match Duo, while letting g++ resolve C++ headers
-# and link strictly against Debian 13's libstdc++.so.6.0.33 in $SYSROOT.
+# glibc <= 2.41 types/symbols match Duo, while linking strictly against Debian 13's
+# libstdc++.so.6.0.33 in $SYSROOT.
 # SM6125 (Snapdragon 665) is 4x Cortex-A73 + 4x Cortex-A53 (ARMv8.0-A + CRC + Crypto).
-cat > /tmp/meson-aarch64-duo.txt <<EOF
+# Default (--compiler clang): Clang + LLD ThinLTO + -mcpu=cortex-a73 + safe ICF +
+# glibc-compatible DT_RELR (-Wl,-z,pack-relative-relocs, cutting .rela.dyn by -94.5%).
+EXTRA_MESON_ARGS=()
+if [ "$COMPILER" = "clang" ]; then
+    GCC_CROSS_VER="$(ls -1 /usr/lib/gcc-cross/aarch64-linux-gnu 2>/dev/null | sort -V | tail -n 1)"
+    if [ -z "$GCC_CROSS_VER" ]; then
+        echo "missing /usr/lib/gcc-cross/aarch64-linux-gnu/<ver>; install g++-aarch64-linux-gnu" >&2
+        exit 1
+    fi
+    cat > /tmp/meson-aarch64-duo.txt <<EOF
+[binaries]
+c = 'clang'
+cpp = 'clang++'
+ar = 'llvm-ar'
+nm = 'llvm-nm'
+strip = 'llvm-strip'
+pkg-config = '/tmp/aarch64-pkg-config'
+wayland-scanner = '/usr/bin/wayland-scanner'
+
+[built-in options]
+c_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-$OPT_LEVEL', '-mcpu=cortex-a73', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition', '-Wno-unused-command-line-argument']
+c_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-z,pack-relative-relocs', '-Wno-unused-command-line-argument']
+cpp_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-isystem', '/usr/aarch64-linux-gnu/include/c++/$GCC_CROSS_VER', '-isystem', '/usr/aarch64-linux-gnu/include/c++/$GCC_CROSS_VER/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include/aarch64-linux-gnu', '-isystem', '$SYSROOT/usr/include', '-$OPT_LEVEL', '-mcpu=cortex-a73', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition', '-Wno-unused-command-line-argument']
+cpp_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-B/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L/usr/lib/gcc-cross/aarch64-linux-gnu/$GCC_CROSS_VER', '-L$SYSROOT/lib/aarch64-linux-gnu', '-L$SYSROOT/usr/lib/aarch64-linux-gnu', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-z,pack-relative-relocs', '-Wno-unused-command-line-argument']
+
+[host_machine]
+system = 'linux'
+cpu_family = 'aarch64'
+cpu = 'cortex-a73'
+endian = 'little'
+
+[properties]
+sys_root = '$SYSROOT'
+pkg_config_libdir = '$PKG_LIBDIR'
+EOF
+    EXTRA_MESON_ARGS+=(-Db_lto=true -Db_lto_mode=thin -Dallow-broken-lto=true)
+else
+    cat > /tmp/meson-aarch64-duo.txt <<EOF
 [binaries]
 c = 'aarch64-linux-gnu-gcc'
 cpp = 'aarch64-linux-gnu-g++'
@@ -209,8 +258,8 @@ endian = 'little'
 sys_root = '$SYSROOT'
 pkg_config_libdir = '$PKG_LIBDIR'
 EOF
+fi
 
-EXTRA_MESON_ARGS=()
 if grep -q "'gallium-rusticl'" "$SRC/meson.options" 2>/dev/null || grep -q "'gallium-rusticl'" "$SRC/meson_options.txt" 2>/dev/null; then
     EXTRA_MESON_ARGS+=(-Dgallium-rusticl=false)
 fi

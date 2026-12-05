@@ -24,6 +24,9 @@ enum class CloudRuntimeKind {
     NativeArm64RenPy = 10,
     NativeArm64Electron = 11,
     NativeArm64HashLink = 12,
+    NativeArm64EasyRpg = 13,
+    NativeArm64ScummVm = 14,
+    NativeArm64Ags = 15,
 };
 
 QString cloudRuntimeKindKey(CloudRuntimeKind kind);

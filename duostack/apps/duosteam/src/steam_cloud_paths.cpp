@@ -478,6 +478,9 @@ QString cloudRuntimeKindKey(CloudRuntimeKind kind) {
     case CloudRuntimeKind::NativeArm64RenPy: return QStringLiteral("native-arm64-renpy");
     case CloudRuntimeKind::NativeArm64Electron: return QStringLiteral("native-arm64-electron");
     case CloudRuntimeKind::NativeArm64HashLink: return QStringLiteral("native-arm64-hashlink");
+    case CloudRuntimeKind::NativeArm64EasyRpg: return QStringLiteral("native-arm64-easyrpg");
+    case CloudRuntimeKind::NativeArm64ScummVm: return QStringLiteral("native-arm64-scummvm");
+    case CloudRuntimeKind::NativeArm64Ags: return QStringLiteral("native-arm64-ags");
     case CloudRuntimeKind::ThreeDMarkIpc: return QStringLiteral("3dmark-ipc");
     case CloudRuntimeKind::LinuxNative: return QStringLiteral("linux-native");
     case CloudRuntimeKind::LinuxX86_64: return QStringLiteral("linux-x86_64");
@@ -511,6 +514,12 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
         return CloudRuntimeKind::NativeArm64Electron;
     case GameEngineKind::HashLinkNative:
         return CloudRuntimeKind::NativeArm64HashLink;
+    case GameEngineKind::EasyRpgNative:
+        return CloudRuntimeKind::NativeArm64EasyRpg;
+    case GameEngineKind::ScummVmNative:
+        return CloudRuntimeKind::NativeArm64ScummVm;
+    case GameEngineKind::AgsNative:
+        return CloudRuntimeKind::NativeArm64Ags;
     default:
         break;
     }
@@ -594,6 +603,12 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
                 return CloudRuntimeKind::NativeArm64Electron;
             case GameEngineKind::HashLinkNative:
                 return CloudRuntimeKind::NativeArm64HashLink;
+            case GameEngineKind::EasyRpgNative:
+                return CloudRuntimeKind::NativeArm64EasyRpg;
+            case GameEngineKind::ScummVmNative:
+                return CloudRuntimeKind::NativeArm64ScummVm;
+            case GameEngineKind::AgsNative:
+                return CloudRuntimeKind::NativeArm64Ags;
             default:
                 break;
             }

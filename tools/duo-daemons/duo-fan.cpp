@@ -188,7 +188,7 @@ struct ProfileCfg {
     double slewUpPerSec = 2.0;
     double slewDownPerSec = 1.0;
     bool softDvfsEnabled = true;
-    std::array<SoftDvfsStep, 3> softSteps{};
+    std::vector<SoftDvfsStep> softSteps;
 };
 
 ProfileCfg loadProfile(bool *fromOverride = nullptr) {
@@ -217,11 +217,11 @@ ProfileCfg loadProfile(bool *fromOverride = nullptr) {
         cfg.slewDownPerSec = 1.0;
         cfg.softDvfsEnabled = true;
         // cpufreq-cpu4 state 4 = 1056 MHz; GPU target MHz resolved dynamically from devfreq OPP table
-        cfg.softSteps = {{
+        cfg.softSteps = {
             {75.0, 71.0, 4, 0},
             {79.0, 75.0, 4, 465},
             {82.0, 78.0, 4, 465},
-        }};
+        };
     } else if (name == "performance") {
         cfg.name = "performance";
         cfg.curve = {
@@ -256,15 +256,19 @@ ProfileCfg loadProfile(bool *fromOverride = nullptr) {
         cfg.slewUpPerSec = 2.0;
         cfg.slewDownPerSec = 1.0;
         cfg.softDvfsEnabled = true;
-        // CPU-first thermal shield (keeps GPU uncapped at hardware max clock on Step 1):
-        // cpufreq-cpu4: state 2 = 1536 MHz, state 3 = 1401.6 MHz, state 4 = 1056 MHz
-        // devfreq-5900000.gpu: target MHz (0 = uncapped max, 820, 600) resolved dynamically
-        // across stock 7-OPP (950 MHz), 8-OPP (980 MHz), and 9-OPP (1050 MHz) kernels.
-        cfg.softSteps = {{
+        // Thermal-gated 2016 MHz quiet boost + CPU-first thermal shield (GPU uncapped through 78 C):
+        //   L0 (<68 C, re-engage <=64 C): cpufreq-cpu4 state 0 = 2016 MHz,   GPU uncapped (HW_MAX)
+        //   L1 (>=68 C, release <=64 C):  cpufreq-cpu4 state 1 = 1804.8 MHz, GPU uncapped (HW_MAX)
+        //   L2 (>=74 C, release <=70 C):  cpufreq-cpu4 state 2 = 1536 MHz,   GPU uncapped (HW_MAX)
+        //   L3 (>=78 C, release <=74 C):  cpufreq-cpu4 state 3 = 1401.6 MHz, GPU 820 MHz
+        //   L4 (>=82 C, release <=78 C):  cpufreq-cpu4 state 4 = 1056 MHz,   GPU 600 MHz
+        // Original quiet fan curve preserved (PWM strictly <= 80, zero 7.4-8.0 kHz cavity whine).
+        cfg.softSteps = {
+            {68.0, 64.0, 1, 0},
             {74.0, 70.0, 2, 0},
             {78.0, 74.0, 3, 820},
             {82.0, 78.0, 4, 600},
-        }};
+        };
     }
     return cfg;
 }
@@ -466,20 +470,23 @@ public:
     }
 
     int update(double emaC, double now, const ProfileCfg &cfg) {
-        if (!cfg.softDvfsEnabled) {
+        const int nSteps = static_cast<int>(cfg.softSteps.size());
+        if (!cfg.softDvfsEnabled || nSteps == 0) {
             reset();
             return 0;
         }
 
+        if (level_ > nSteps)
+            level_ = nSteps;
         int desired = level_;
         // Check upward transitions (can step up through highest crossed trigger)
-        for (int idx = 2; idx >= 0; --idx) {
+        for (int idx = nSteps - 1; idx >= 0; --idx) {
             if (emaC >= cfg.softSteps[static_cast<size_t>(idx)].triggerC) {
                 desired = std::max(desired, idx + 1);
                 break;
             }
         }
-        // Check downward transitions with 4 C hysteresis
+        // Check downward transitions with per-step hysteresis
         while (desired > 0) {
             const auto &curStep = cfg.softSteps[static_cast<size_t>(desired - 1)];
             if (emaC <= curStep.releaseC)
@@ -494,13 +501,19 @@ public:
             return level_;
         }
 
+        // Preserve dwell timer when escalating further upward (prevents delayed throttling during fast thermal ramps)
+        const bool sameUpwardRamp = (desired > level_) && (pendingLevel_ > level_) && (pendingSince_ > 0.0);
         if (desired != pendingLevel_) {
             pendingLevel_ = desired;
-            pendingSince_ = now;
-            return level_;
+            if (!sameUpwardRamp) {
+                pendingSince_ = now;
+                return level_;
+            }
         }
 
-        if ((now - pendingSince_) >= kSoftDvfsDwellSec) {
+        // Fast 2.0 s downshift out of L0 turbo (2016 -> 1804.8 MHz) prevents heatsink pre-heat overshoot
+        const double reqDwell = (level_ == 0 && desired == 1 && cfg.name == "balanced") ? 2.0 : kSoftDvfsDwellSec;
+        if ((now - pendingSince_) >= reqDwell) {
             level_ = desired;
             pendingSince_ = 0.0;
         }
@@ -512,7 +525,7 @@ public:
     std::pair<int, int> statesFor(const ProfileCfg &cfg,
                                   const std::vector<int> &gpuDescMhz,
                                   int gpuMaxState = -1) const {
-        if (!cfg.softDvfsEnabled || level_ <= 0 || level_ > 3)
+        if (!cfg.softDvfsEnabled || level_ <= 0 || level_ > static_cast<int>(cfg.softSteps.size()))
             return {0, 0};
         const auto &st = cfg.softSteps[static_cast<size_t>(level_ - 1)];
         return {st.cpuState, resolveGpuCoolingState(st.gpuMaxMhz, gpuDescMhz, gpuMaxState)};

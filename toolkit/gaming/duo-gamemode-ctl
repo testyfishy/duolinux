@@ -4,7 +4,7 @@
 # Empirically calibrated for Retroid Pocket Duo Lite's 18 W QC (9 V / 2 A) & 15 W USB-C (5 V / 3 A)
 # supply envelope and PWM <= 80 quiet acoustic cap (zero 7.4-8.0 kHz exhaust whine):
 #   - quiet:       A73 schedutil (652.8..1401.6 MHz), A53 <=1305.6 MHz, GPU simple_ondemand (320..600 MHz, poll=12, pm=auto), no fan override
-#   - balanced:    A73 schedutil (902.4..1804.8 MHz), A53 <=1612.8 MHz, GPU simple_ondemand (600..HW_MAX MHz, poll=8, pm=on -> 7.2GB/s DDR), no fan override (DEFAULT)
+#   - balanced:    A73 schedutil (902.4..2016.0 MHz thermal-gated ->1804.8@70C ->1536@74C), A53 <=1612.8 MHz, GPU simple_ondemand (600..HW_MAX MHz, poll=8, pm=on -> 7.2GB/s DDR), no fan override (DEFAULT)
 #   - performance: A73 performance (2016 MHz),        A53 <=1804.8 MHz, GPU performance (HW_MAX MHz, poll=8, pm=on -> 7.2GB/s DDR), fan override = performance
 set -euo pipefail
 
@@ -175,9 +175,10 @@ apply_profile_clocks() {
             printf 'performance\n' > "$FAN_OVERRIDE"
             ;;
         *)
-            # balanced (default): Quiet-First 15-18 W envelope (A73 <=1804.8 / GPU <=HW_MAX, <=80 PWM, 74C CPU-first Soft-DVFS)
+            # balanced (default): Quiet-First 15-18 W envelope with thermal-gated 2016 MHz quiet boost
+            # (duo-fan Soft-DVFS gates A73 2016 -> 1804.8 MHz at 70C/66C hyst, -> 1536 MHz at 74C; GPU <=HW_MAX; PWM <=80)
             echo schedutil > "$A73_GOV" 2>/dev/null || true
-            echo 1804800   > "$A73_MAX" 2>/dev/null || true
+            echo 2016000   > "$A73_MAX" 2>/dev/null || true
             echo 902400    > "$A73_MIN" 2>/dev/null || true
             echo schedutil > "$A53_GOV" 2>/dev/null || true
             echo 1612800   > "$A53_MAX" 2>/dev/null || true

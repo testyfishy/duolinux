@@ -1502,7 +1502,190 @@ sleep 30
                 return fail(QStringLiteral("PeInspector failed custom .hdll safety guard for HashLink"));
             }
 
-            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard; avg=%.2fms)\n",
+            // Verify EasyRPG (RPG Maker 2000/2003) positive detection -> EasyRpgNative + Native/Uncapped
+            const QString easyRpgDir = tempRoot.filePath(QStringLiteral("EasyRpg2k3Game"));
+            QDir().mkpath(easyRpgDir);
+            const QString easyRpgExe = easyRpgDir + QStringLiteral("/RPG_RT.exe");
+            if (!writeSyntheticPe(easyRpgExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic EasyRPG EXE fixture"));
+            {
+                QFile ldb(easyRpgDir + QStringLiteral("/RPG_RT.ldb"));
+                ldb.open(QIODevice::WriteOnly);
+                ldb.write("\x0aLcfDataBase", 12);
+                QFile lmt(easyRpgDir + QStringLiteral("/RPG_RT.lmt"));
+                lmt.open(QIODevice::WriteOnly);
+                lmt.write("\x0aLcfMapTree", 11);
+            }
+            const PeBinaryProfile pEasy = PeInspector::discoverBestExecutable(easyRpgDir);
+            if (!pEasy.valid || pEasy.filePath != easyRpgExe ||
+                pEasy.engine != GameEngineKind::EasyRpgNative ||
+                gameEngineLabel(pEasy.engine) != QLatin1String("EasyRPG / RM2K (Native ARM64)") ||
+                pEasy.recommendedGpu != GraphicsBackend::Native ||
+                pEasy.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed EasyRPG native detection (exe=%1 engine=%2)")
+                                .arg(pEasy.filePath, gameEngineLabel(pEasy.engine)));
+            }
+            GameLaunchConfig recEasy;
+            PeInspector::applyRecommendations(recEasy, pEasy);
+            if (recEasy.fpsCap != FpsCap::FpsOff || recEasy.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for EasyRpgNative"));
+            {
+                SteamGameEntry eGame;
+                eGame.installDir = easyRpgDir;
+                eGame.exePath = easyRpgExe;
+                if (detectRuntimeKindForGame(eGame) != CloudRuntimeKind::NativeArm64EasyRpg ||
+                    cloudRuntimeKindKey(CloudRuntimeKind::NativeArm64EasyRpg) != QLatin1String("native-arm64-easyrpg")) {
+                    return fail(QStringLiteral("detectRuntimeKindForGame failed for EasyRPG"));
+                }
+            }
+
+            // Verify EasyRPG guard: RPG Maker XP (RGSS102E.dll) must NOT be promoted to EasyRpgNative
+            const QString rpgmXpDir = tempRoot.filePath(QStringLiteral("RpgMakerXpGame"));
+            QDir().mkpath(rpgmXpDir);
+            const QString rpgmXpExe = rpgmXpDir + QStringLiteral("/Game.exe");
+            if (!writeSyntheticPe(rpgmXpExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic RPG Maker XP EXE fixture"));
+            {
+                QFile rgss(rpgmXpDir + QStringLiteral("/RGSS102E.dll"));
+                rgss.open(QIODevice::WriteOnly);
+                rgss.write("MZ");
+            }
+            const PeBinaryProfile pXp = PeInspector::discoverBestExecutable(rpgmXpDir);
+            if (!pXp.valid || pXp.engine != GameEngineKind::RpgMaker) {
+                return fail(QStringLiteral("PeInspector misclassified RPG Maker XP RGSS102E.dll (engine=%1)")
+                                .arg(gameEngineLabel(pXp.engine)));
+            }
+
+            // Verify ScummVM positive detection (explicit scummvm.exe + scummvm.ini) -> ScummVmNative
+            const QString scummDir = tempRoot.filePath(QStringLiteral("ScummVmSteamGame"));
+            QDir().mkpath(scummDir);
+            const QString scummExe = scummDir + QStringLiteral("/scummvm.exe");
+            if (!writeSyntheticPe(scummExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic ScummVM EXE fixture"));
+            {
+                QFile ini(scummDir + QStringLiteral("/scummvm.ini"));
+                ini.open(QIODevice::WriteOnly);
+                ini.write("[scummvm]\ngfx_mode=opengl\n");
+            }
+            const PeBinaryProfile pScumm = PeInspector::discoverBestExecutable(scummDir);
+            if (!pScumm.valid || pScumm.filePath != scummExe ||
+                pScumm.engine != GameEngineKind::ScummVmNative ||
+                gameEngineLabel(pScumm.engine) != QLatin1String("ScummVM (Native ARM64)") ||
+                pScumm.recommendedGpu != GraphicsBackend::Native ||
+                pScumm.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed ScummVM native detection (exe=%1 engine=%2)")
+                                .arg(pScumm.filePath, gameEngineLabel(pScumm.engine)));
+            }
+            GameLaunchConfig recScumm;
+            PeInspector::applyRecommendations(recScumm, pScumm);
+            if (recScumm.fpsCap != FpsCap::FpsOff || recScumm.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for ScummVmNative"));
+            {
+                SteamGameEntry sGame;
+                sGame.installDir = scummDir;
+                sGame.exePath = scummExe;
+                if (detectRuntimeKindForGame(sGame) != CloudRuntimeKind::NativeArm64ScummVm ||
+                    cloudRuntimeKindKey(CloudRuntimeKind::NativeArm64ScummVm) != QLatin1String("native-arm64-scummvm")) {
+                    return fail(QStringLiteral("detectRuntimeKindForGame failed for ScummVM"));
+                }
+            }
+
+            // Verify ScummVM conservative guard: ordinary Win32 game must NEVER falsely match ScummVmNative
+            const QString plainAdvDir = tempRoot.filePath(QStringLiteral("PlainWin32Adventure"));
+            QDir().mkpath(plainAdvDir);
+            const QString plainAdvExe = plainAdvDir + QStringLiteral("/Adventure.exe");
+            if (!writeSyntheticPe(plainAdvExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic plain Win32 adventure EXE fixture"));
+            const PeBinaryProfile pPlainAdv = PeInspector::discoverBestExecutable(plainAdvDir);
+            if (!pPlainAdv.valid || pPlainAdv.engine == GameEngineKind::ScummVmNative) {
+                return fail(QStringLiteral("PeInspector falsely classified generic Win32 game as ScummVmNative"));
+            }
+
+            // Verify AGS 3.x positive detection (acsetup.cfg + ac2game.dta + built-in agsteam/agsblend DLLs) -> AgsNative
+            const QString agsDir = tempRoot.filePath(QStringLiteral("AgsCleanGame"));
+            QDir().mkpath(agsDir);
+            const QString agsExe = agsDir + QStringLiteral("/MysteryGame.exe");
+            if (!writeSyntheticPe(agsExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic AGS EXE fixture"));
+            {
+                QFile cfg(agsDir + QStringLiteral("/acsetup.cfg"));
+                cfg.open(QIODevice::WriteOnly);
+                cfg.write("[misc]\ngamecolordepth=32\n");
+                QFile dta(agsDir + QStringLiteral("/ac2game.dta"));
+                dta.open(QIODevice::WriteOnly);
+                dta.write("Adventure Creator Game File v2\n");
+                QFile p1(agsDir + QStringLiteral("/agsteam.dll"));
+                p1.open(QIODevice::WriteOnly);
+                p1.write("MZ");
+                QFile p2(agsDir + QStringLiteral("/agsblend.dll"));
+                p2.open(QIODevice::WriteOnly);
+                p2.write("MZ");
+            }
+            const PeBinaryProfile pAgs = PeInspector::discoverBestExecutable(agsDir);
+            if (!pAgs.valid || pAgs.filePath != agsExe ||
+                pAgs.engine != GameEngineKind::AgsNative ||
+                gameEngineLabel(pAgs.engine) != QLatin1String("AGS (Native ARM64)") ||
+                pAgs.recommendedGpu != GraphicsBackend::Native ||
+                pAgs.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed AGS native detection (exe=%1 engine=%2)")
+                                .arg(pAgs.filePath, gameEngineLabel(pAgs.engine)));
+            }
+            GameLaunchConfig recAgs;
+            PeInspector::applyRecommendations(recAgs, pAgs);
+            if (recAgs.fpsCap != FpsCap::FpsOff || recAgs.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for AgsNative"));
+            {
+                SteamGameEntry aGame;
+                aGame.installDir = agsDir;
+                aGame.exePath = agsExe;
+                if (detectRuntimeKindForGame(aGame) != CloudRuntimeKind::NativeArm64Ags ||
+                    cloudRuntimeKindKey(CloudRuntimeKind::NativeArm64Ags) != QLatin1String("native-arm64-ags")) {
+                    return fail(QStringLiteral("detectRuntimeKindForGame failed for AGS"));
+                }
+            }
+
+            // Verify AGS signed *.ags pack detection (acsetup.cfg + CLIB\x1a game.ags) -> AgsNative
+            const QString agsPackDir = tempRoot.filePath(QStringLiteral("AgsPackGame"));
+            QDir().mkpath(agsPackDir);
+            const QString agsPackExe = agsPackDir + QStringLiteral("/PackGame.exe");
+            if (!writeSyntheticPe(agsPackExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic AGS pack EXE fixture"));
+            {
+                QFile cfg(agsPackDir + QStringLiteral("/acsetup.cfg"));
+                cfg.open(QIODevice::WriteOnly);
+                cfg.write("[graphics]\ndriver=OGL\n");
+                QFile pak(agsPackDir + QStringLiteral("/PackGame.ags"));
+                pak.open(QIODevice::WriteOnly);
+                pak.write("CLIB\x1a\x1e\x00\x00\x00", 9);
+            }
+            const PeBinaryProfile pAgsPack = PeInspector::discoverBestExecutable(agsPackDir);
+            if (!pAgsPack.valid || pAgsPack.engine != GameEngineKind::AgsNative) {
+                return fail(QStringLiteral("PeInspector failed AGS *.ags CLIB pack detection"));
+            }
+
+            // Verify AGS unknown third-party Windows .dll plugin safety guard -> falls back cleanly to Wine!
+            const QString agsCustomDllDir = tempRoot.filePath(QStringLiteral("AgsCustomPluginGame"));
+            QDir().mkpath(agsCustomDllDir);
+            const QString agsCustomExe = agsCustomDllDir + QStringLiteral("/CustomPluginAgs.exe");
+            if (!writeSyntheticPe(agsCustomExe, false, false))
+                return fail(QStringLiteral("Failed writing synthetic AGS custom plugin EXE fixture"));
+            {
+                QFile cfg(agsCustomDllDir + QStringLiteral("/acsetup.cfg"));
+                cfg.open(QIODevice::WriteOnly);
+                cfg.write("[misc]\ngamecolordepth=32\n");
+                QFile dta(agsCustomDllDir + QStringLiteral("/ac2game.dta"));
+                dta.open(QIODevice::WriteOnly);
+                dta.write("Adventure Creator Game File v2\n");
+                QFile badDll(agsCustomDllDir + QStringLiteral("/custom_win_plugin.dll"));
+                badDll.open(QIODevice::WriteOnly);
+                badDll.write("MZ");
+            }
+            const PeBinaryProfile pAgsCustom = PeInspector::discoverBestExecutable(agsCustomDllDir);
+            if (!pAgsCustom.valid || pAgsCustom.engine == GameEngineKind::AgsNative) {
+                return fail(QStringLiteral("PeInspector failed unknown Windows .dll plugin safety guard for AGS"));
+            }
+
+            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard; avg=%.2fms)\n",
                         peAvgMs);
         }
 

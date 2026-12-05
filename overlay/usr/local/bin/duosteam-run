@@ -52,7 +52,7 @@ Options:
   --game-id <id>            Stable game identifier for per-game shader cache isolation
   --workdir <dir>           Working directory (default: dirname of --exe)
   --prefix <dir>            Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<game_id|appid>)
-  --runtime <mode>          auto | native-godot3 | native-godot4 | native-jvm | native-nwjs | native-love2d | native-fna-mono | native-renpy | native-electron | native-hashlink | 3dmark-ipc | wine (default: auto)
+  --runtime <mode>          auto | native-godot3 | native-godot4 | native-jvm | native-nwjs | native-love2d | native-fna-mono | native-renpy | native-electron | native-hashlink | native-easyrpg | native-scummvm | native-ags | 3dmark-ipc | wine (default: auto)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
   --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
   --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
@@ -156,7 +156,7 @@ case "$WINDOW_MODE" in
     *) echo "ERROR: Invalid --window-mode '$WINDOW_MODE'" >&2; exit 2 ;;
 esac
 case "$RUNTIME_MODE" in
-    auto|native-godot3|native-godot4|native-jvm|native-nwjs|native-love2d|native-fna-mono|native-renpy|native-electron|native-hashlink|3dmark-ipc|wine) ;;
+    auto|native-godot3|native-godot4|native-jvm|native-nwjs|native-love2d|native-fna-mono|native-renpy|native-electron|native-hashlink|native-easyrpg|native-scummvm|native-ags|3dmark-ipc|wine) ;;
     *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
 
@@ -167,6 +167,11 @@ FNA_VIDEODRIVER_OPT="${DUOSTEAM_FNA_VIDEODRIVER:-wayland}"
 RENPY_VIDEODRIVER_OPT="${DUOSTEAM_RENPY_VIDEODRIVER:-wayland}"
 ELECTRON_OZONE_OPT="${DUOSTEAM_ELECTRON_OZONE:-wayland}"
 HASHLINK_VIDEODRIVER_OPT="${DUOSTEAM_HASHLINK_VIDEODRIVER:-wayland}"
+EASYRPG_VIDEODRIVER_OPT="${DUOSTEAM_EASYRPG_VIDEODRIVER:-wayland}"
+SCUMMVM_VIDEODRIVER_OPT="${DUOSTEAM_SCUMMVM_VIDEODRIVER:-wayland}"
+SCUMMVM_GFX_MODE_OPT="${DUOSTEAM_SCUMMVM_GFX_MODE:-opengl}"
+AGS_VIDEODRIVER_OPT="${DUOSTEAM_AGS_VIDEODRIVER:-wayland}"
+AGS_GFX_DRIVER_OPT="${DUOSTEAM_AGS_GFX_DRIVER:-ogl}"
 
 # Honor DUOSTEAM_WAYLAND / DUOSTEAM_RENDER_SCALE env overrides (and check custom env before ledger defaults)
 if [ "$WAYLAND_SET" = "0" ] && [ -n "${DUOSTEAM_WAYLAND:-}" ]; then
@@ -222,6 +227,21 @@ prescan_custom_override() {
             ;;
         DUOSTEAM_HASHLINK_VIDEODRIVER)
             HASHLINK_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_EASYRPG_VIDEODRIVER)
+            EASYRPG_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_SCUMMVM_VIDEODRIVER)
+            SCUMMVM_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_SCUMMVM_GFX_MODE)
+            SCUMMVM_GFX_MODE_OPT="$v"
+            ;;
+        DUOSTEAM_AGS_VIDEODRIVER)
+            AGS_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_AGS_GFX_DRIVER)
+            AGS_GFX_DRIVER_OPT="$v"
             ;;
     esac
 }
@@ -1225,6 +1245,349 @@ PY
     fi
 fi
 
+# Generalizable Native ARM64 EasyRPG (RPG Maker 2000 / 2003) Auto-Detection
+# Bypasses Wine + FEX completely when RPG_RT.ldb + RPG_RT.lmt (+ RPG_RT.exe / RPG_RT.ini) exist
+# (strictly excluding RPG Maker MV/MZ NW.js and XP/VX/VX Ace RGSS*.dll titles!).
+ARM64_EASYRPG_DIR="${DUOSTEAM_ARM64_EASYRPG_DIR:-/opt/duosteam/arm64-easyrpg}"
+ARM64_EASYRPG_BIN=""
+if [ -x "${ARM64_EASYRPG_DIR}/easyrpg-player" ]; then
+    ARM64_EASYRPG_BIN="${ARM64_EASYRPG_DIR}/easyrpg-player"
+elif command -v easyrpg-player >/dev/null 2>&1; then
+    ARM64_EASYRPG_BIN="$(command -v easyrpg-player)"
+fi
+EASYRPG_GAME_DIR=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-easyrpg" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -n "$ARM64_EASYRPG_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    EASYRPG_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import json, os, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+def has_rgss_dll(d):
+    for sub in (d, os.path.join(d, "System")):
+        if not os.path.isdir(sub):
+            continue
+        try:
+            for e in os.listdir(sub):
+                low = e.lower()
+                if low.startswith("rgss") and low.endswith(".dll") and os.path.isfile(os.path.join(sub, e)):
+                    return True
+        except Exception:
+            pass
+    return False
+
+for d in cands:
+    if os.path.isfile(os.path.join(d, "www", "js", "rpg_core.js")) or os.path.isfile(os.path.join(d, "js", "rmmz_core.js")):
+        continue
+    if has_rgss_dll(d):
+        continue
+    has_ldb = has_file_ci(d, "RPG_RT.ldb")
+    has_lmt = has_file_ci(d, "RPG_RT.lmt")
+    if not (has_ldb and has_lmt):
+        continue
+    if rmode != "native-easyrpg":
+        if not (has_file_ci(d, "RPG_RT.exe") or has_file_ci(d, "RPG_RT.ini")):
+            continue
+    print(json.dumps({"gameDir": d}))
+    break
+PY
+)"
+    if [ -n "$EASYRPG_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-easyrpg"
+        BIN_KIND="native-arm64-easyrpg"
+        EASYRPG_GAME_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameDir"])' "$EASYRPG_DETECT_OUT")"
+    fi
+fi
+
+# Generalizable Native ARM64 ScummVM Auto-Detection
+# Conservative zero-false-positive detection: requires explicit Windows scummvm.exe or scummvm.ini
+# shipped alongside game data AND live `scummvm --detect --path=<dir>` confirmation; if ScummVM does
+# not recognize a game ID in the folder, cleanly falls back to Wine!
+ARM64_SCUMMVM_DIR="${DUOSTEAM_ARM64_SCUMMVM_DIR:-/opt/duosteam/arm64-scummvm}"
+ARM64_SCUMMVM_BIN=""
+if [ -x "${ARM64_SCUMMVM_DIR}/scummvm" ]; then
+    ARM64_SCUMMVM_BIN="${ARM64_SCUMMVM_DIR}/scummvm"
+elif command -v scummvm >/dev/null 2>&1; then
+    ARM64_SCUMMVM_BIN="$(command -v scummvm)"
+fi
+SCUMMVM_GAME_DIR=""
+SCUMMVM_GAME_ID=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-scummvm" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -n "$ARM64_SCUMMVM_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    SCUMMVM_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" "$ARM64_SCUMMVM_BIN" "$ARM64_SCUMMVM_DIR" <<'PY' 2>/dev/null || true
+import configparser, json, os, subprocess, sys
+
+exe, wdir, rmode, scumm_bin, scumm_dir = sys.argv[1:6]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+def find_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return ""
+    low = name.lower()
+    try:
+        for e in os.listdir(d):
+            p = os.path.join(d, e)
+            if e.lower() == low and os.path.isfile(p):
+                return p
+    except Exception:
+        pass
+    return ""
+
+has_marker = (os.path.basename(exe).lower() == "scummvm.exe")
+marker_dir = ""
+for d in cands:
+    if has_file_ci(d, "scummvm.exe") or has_file_ci(d, "scummvm.ini"):
+        has_marker = True
+        marker_dir = d
+        break
+    for e in sorted(os.listdir(d)):
+        sub = os.path.join(d, e)
+        if e.lower() == "scummvm" and os.path.isdir(sub):
+            if has_file_ci(sub, "scummvm.exe") or has_file_ci(sub, "scummvm.ini"):
+                has_marker = True
+                marker_dir = d
+                break
+    if has_marker:
+        break
+
+if not has_marker and rmode != "native-scummvm":
+    sys.exit(0)
+
+# Build ordered list of candidate game data directories (check scummvm.ini path=, root, parent of scummvm/, subdirs)
+data_dirs = []
+def add_dir(p):
+    if p and os.path.isdir(p):
+        rp = os.path.normpath(p)
+        if rp not in data_dirs:
+            data_dirs.append(rp)
+
+for d in ([marker_dir] if marker_dir else []) + cands:
+    ini_path = find_file_ci(d, "scummvm.ini") or find_file_ci(os.path.join(d, "scummvm"), "scummvm.ini")
+    if ini_path:
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            cp.read(ini_path, encoding="utf-8", errors="ignore")
+            for sec in cp.sections():
+                if sec.lower() == "scummvm":
+                    continue
+                p = cp.get(sec, "path", fallback="").strip()
+                if p:
+                    p = p.replace("\\", "/")
+                    add_dir(p if os.path.isabs(p) else os.path.join(os.path.dirname(ini_path), p))
+                    add_dir(os.path.join(d, p))
+        except Exception:
+            pass
+    add_dir(d)
+    if os.path.basename(d).lower() == "scummvm":
+        add_dir(os.path.dirname(d))
+
+# Also check immediate subdirectories if root contains data/ or game/ folder
+for base in list(data_dirs):
+    try:
+        for e in sorted(os.listdir(base)):
+            sub = os.path.join(base, e)
+            if os.path.isdir(sub) and e.lower() not in ("scummvm", "steam_settings", "_commonredist", "directx"):
+                add_dir(sub)
+    except Exception:
+        pass
+
+env = os.environ.copy()
+lib_dir = os.path.join(scumm_dir, "lib")
+if os.path.isdir(lib_dir):
+    prev = env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_dir
+env["SDL_VIDEODRIVER"] = "dummy"
+env["SDL_AUDIODRIVER"] = "dummy"
+
+data_extra = os.path.join(scumm_dir, "data")
+for cand in data_dirs[:12]:
+    cmd = [scumm_bin, "--detect", f"--path={cand}"]
+    if os.path.isdir(data_extra):
+        cmd.append(f"--extrapath={data_extra}")
+    try:
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=6)
+    except Exception:
+        continue
+    out_lines = (res.stdout or "").splitlines()
+    saw_sep = False
+    for line in out_lines:
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("---"):
+            saw_sep = True
+            continue
+        if saw_sep and not s.lower().startswith("scummvm could not find"):
+            toks = s.split()
+            if toks:
+                gid = toks[0]
+                if gid and not gid.startswith("-"):
+                    print(json.dumps({"gameDir": cand, "gameId": gid}))
+                    sys.exit(0)
+PY
+)"
+    if [ -n "$SCUMMVM_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-scummvm"
+        BIN_KIND="native-arm64-scummvm"
+        SCUMMVM_GAME_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameDir"])' "$SCUMMVM_DETECT_OUT")"
+        SCUMMVM_GAME_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameId"])' "$SCUMMVM_DETECT_OUT")"
+    fi
+fi
+
+# Generalizable Native ARM64 Adventure Game Studio (AGS 3.x) Auto-Detection
+# Bypasses Wine + FEX completely when acsetup.cfg + ac2game.dta (or signed *.ags / embedded CLIB EXE)
+# exist AND no unknown third-party Windows-only .dll AGS plugins are present (unknown .dll plugins
+# cleanly fall back to Wine!).
+ARM64_AGS_DIR="${DUOSTEAM_ARM64_AGS_DIR:-/opt/duosteam/arm64-ags}"
+ARM64_AGS_BIN=""
+if [ -x "${ARM64_AGS_DIR}/ags" ]; then
+    ARM64_AGS_BIN="${ARM64_AGS_DIR}/ags"
+elif command -v ags >/dev/null 2>&1; then
+    ARM64_AGS_BIN="$(command -v ags)"
+fi
+AGS_GAME_TARGET=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-ags" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -n "$ARM64_AGS_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    AGS_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import json, os, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+ALLOWED_DLLS = {
+    "agsflashlight", "agsblend", "ags_snowrain", "ags_snowrain20", "ags_parallax",
+    "agspalrender", "agsspritefont", "agsplugin.spritefont",
+    "agsteam", "agsteam-unified", "agsteam-disjoint",
+    "agsgalaxy", "agsgalaxy-unified", "agsgalaxy-disjoint",
+    "ags_shell", "agsshell", "agsappopenurl", "agsjoy", "agswadjetutil",
+    "steam_api", "steam_api64", "galaxy", "galaxy64", "sdl2", "sdl2_sound",
+    "openal32", "soft_oal", "ogg", "vorbis", "vorbisfile", "theora",
+    "freetype", "zlib1", "dxgi", "ucrtbase",
+}
+ALLOWED_PREFIXES = (
+    "msvcp", "msvcr", "vcruntime", "concrt", "api-ms-win-",
+    "d3d", "d3dx", "xinput", "libgcc_", "libstdc++", "libwinpthread",
+    "libogg", "libvorbis", "libtheora", "alleg",
+)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+def has_ags_sig(path):
+    try:
+        sz = os.path.getsize(path)
+        if sz < 5:
+            return False
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if head.startswith((b"CLIB\x1a", b"Adventure Creator Game File")) or b"Adventure Game Studio" in head:
+                return True
+            if sz >= 12:
+                f.seek(sz - 12)
+                if f.read(12) == b"CLIB\x01\x02\x03\x04SIGE":
+                    return True
+    except Exception:
+        pass
+    return False
+
+def has_unsupported_win_dll(d):
+    try:
+        for fn in os.listdir(d):
+            low = fn.lower()
+            if not low.endswith(".dll") or not os.path.isfile(os.path.join(d, fn)):
+                continue
+            stem = low[:-4]
+            if stem in ALLOWED_DLLS or stem.startswith(ALLOWED_PREFIXES):
+                continue
+            return True
+    except Exception:
+        pass
+    return False
+
+for d in cands:
+    has_cfg = has_file_ci(d, "acsetup.cfg")
+    has_data = False
+    has_signed_dta = False
+    target = d
+    for fn in sorted(os.listdir(d)):
+        low = fn.lower()
+        fp = os.path.join(d, fn)
+        if not os.path.isfile(fp):
+            continue
+        if low == "ac2game.dta":
+            has_data = True
+            if has_ags_sig(fp):
+                has_signed_dta = True
+        elif low.endswith(".ags") and has_ags_sig(fp):
+            has_data = True
+            target = fp
+    if not has_data and has_cfg and exe and os.path.isfile(exe) and has_ags_sig(exe):
+        has_data = True
+        target = exe
+    if not ((has_cfg and has_data) or has_signed_dta or (rmode == "native-ags" and (has_cfg or has_data))):
+        continue
+    if rmode != "native-ags" and has_unsupported_win_dll(d):
+        continue
+    print(json.dumps({"gameDir": d, "target": target}))
+    break
+PY
+)"
+    if [ -n "$AGS_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-ags"
+        BIN_KIND="native-arm64-ags"
+        AGS_GAME_TARGET="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["target"])' "$AGS_DETECT_OUT")"
+    fi
+fi
+
 # Generalizable Zero-CEF 3DMark Choros IPC Auto-Detection
 # Drives authentic 3DMark DX11 workloads (Ice Storm, Cloud Gate, Sky Diver, Fire Strike) directly
 # via Choros stdin/stdout IPC (<400 MiB RAM) when launching 3DMark.exe with installed DLCs.
@@ -1467,6 +1830,57 @@ elif [ "$RUNTIME_KIND" = "native-arm64-hashlink" ]; then
     else
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
+elif [ "$RUNTIME_KIND" = "native-arm64-easyrpg" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${EASYRPG_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${EASYRPG_VIDEODRIVER_OPT:-wayland}"
+    if [ -d "${ARM64_EASYRPG_DIR}/lib" ]; then
+        RENV["LD_LIBRARY_PATH"]="${ARM64_EASYRPG_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-scummvm" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${SCUMMVM_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${SCUMMVM_VIDEODRIVER_OPT:-wayland}"
+    if [ -d "${ARM64_SCUMMVM_DIR}/lib" ]; then
+        RENV["LD_LIBRARY_PATH"]="${ARM64_SCUMMVM_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-ags" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${AGS_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${AGS_VIDEODRIVER_OPT:-wayland}"
+    if [ -d "${ARM64_AGS_DIR}/lib" ]; then
+        RENV["LD_LIBRARY_PATH"]="${ARM64_AGS_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
 else
     RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
     RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
@@ -1566,7 +1980,7 @@ else
             RENV["DXVK_FRAME_PACE"]="low-latency"
             ;;
         dxvk)
-            RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
+            RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
             ;;
         wined3d-gl)
             RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
@@ -1586,7 +2000,9 @@ if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-godot4" ] && [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-love2d" ] && [ "$RUNTIME_KIND" != "native-arm64-fna-mono" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-renpy" ] && [ "$RUNTIME_KIND" != "native-arm64-electron" ] && \
-   [ "$RUNTIME_KIND" != "native-arm64-hashlink" ] && [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
+   [ "$RUNTIME_KIND" != "native-arm64-hashlink" ] && [ "$RUNTIME_KIND" != "native-arm64-easyrpg" ] && \
+   [ "$RUNTIME_KIND" != "native-arm64-scummvm" ] && [ "$RUNTIME_KIND" != "native-arm64-ags" ] && \
+   [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
     RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
 fi
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
@@ -1766,6 +2182,41 @@ elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
           "${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "native-arm64-hashlink" ]; then
     CMD+=("$ARM64_HASHLINK_BIN" "$HASHLINK_BOOT" "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-easyrpg" ]; then
+    CMD+=("$ARM64_EASYRPG_BIN" --project-path "$EASYRPG_GAME_DIR")
+    if [ "$WINDOW_MODE" = "windowed" ]; then
+        CMD+=(--window)
+    else
+        CMD+=(--fullscreen)
+    fi
+    CMD+=("${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-scummvm" ]; then
+    SCUMMVM_GFX="${RENV[DUOSTEAM_SCUMMVM_GFX_MODE]:-${SCUMMVM_GFX_MODE_OPT:-opengl}}"
+    CMD+=("$ARM64_SCUMMVM_BIN" "--gfx-mode=${SCUMMVM_GFX}")
+    if [ -d "${ARM64_SCUMMVM_DIR}/data" ]; then
+        CMD+=("--extrapath=${ARM64_SCUMMVM_DIR}/data" "--themepath=${ARM64_SCUMMVM_DIR}/data")
+    fi
+    if [ "$WINDOW_MODE" = "windowed" ]; then
+        CMD+=(--no-fullscreen)
+    else
+        CMD+=(--fullscreen)
+    fi
+    CMD+=("--path=${SCUMMVM_GAME_DIR}")
+    if [ -n "$SCUMMVM_GAME_ID" ]; then
+        CMD+=("$SCUMMVM_GAME_ID")
+    else
+        CMD+=(--auto-detect)
+    fi
+    CMD+=("${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-ags" ]; then
+    AGS_GFX="${RENV[DUOSTEAM_AGS_GFX_DRIVER]:-${AGS_GFX_DRIVER_OPT:-ogl}}"
+    CMD+=("$ARM64_AGS_BIN" --gfxdriver "$AGS_GFX")
+    if [ "$WINDOW_MODE" = "windowed" ]; then
+        CMD+=(--windowed)
+    else
+        CMD+=(--fullscreen)
+    fi
+    CMD+=("$AGS_GAME_TARGET" "${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
     THREEDMARK_SUITE="${RENV[DUOSTEAM_3DMARK_SUITE]:-${DUOSTEAM_3DMARK_SUITE:-ice-storm}}"
     CMD+=("$THREEDMARK_RUNNER"
@@ -2013,7 +2464,7 @@ provision_prefix() {
             fi
             # 4. Private inodes for mutable D3D/DDraw override DLLs
             for sub in system32 syswow64; do
-                for dll in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+                for dll in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll d3d12.dll d3d12core.dll dxgi.dll; do
                     if [ -f "$base_dir/drive_c/windows/$sub/$dll" ]; then
                         cp --remove-destination -a "$base_dir/drive_c/windows/$sub/$dll" \
                            "$tmp_pfx/drive_c/windows/$sub/$dll" 2>/dev/null || true
@@ -2039,7 +2490,7 @@ provision_prefix() {
         local bak32="$PREFIX/.duosteam-builtin/system32"
         local bak64="$PREFIX/.duosteam-builtin/syswow64"
         mkdir -p "$sys32" "$sys64" "$bak32" "$bak64"
-        for f in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+        for f in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll d3d12.dll d3d12core.dll dxgi.dll; do
             if [ ! -f "$bak32/$f" ] && [ -f "$sys32/$f" ]; then
                 cp --remove-destination -a "$sys32/$f" "$bak32/$f" 2>/dev/null || true
             fi
@@ -2053,13 +2504,13 @@ provision_prefix() {
                 cp --remove-destination -f /opt/duosteam/dxvk-sarek/x32/{ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
                 ;;
             dxvk)
-                cp --remove-destination -f /opt/duosteam/dxvk-sarek/x64/{d3d8,d3d9}.dll "$sys32/" 2>/dev/null || true
-                cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/arm64ec/{d3d10core,d3d11,dxgi}.dll "$sys32/" 2>/dev/null || true
+                cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/arm64ec/{d3d8,d3d9,d3d10core,d3d11,dxgi}.dll "$sys32/" 2>/dev/null || true
+                cp --remove-destination -f /opt/duosteam/vkd3d-proton/arm64ec/{d3d12,d3d12core}.dll "$sys32/" 2>/dev/null || true
                 cp --remove-destination -f /opt/duosteam/dxvk-sarek/x32/{ddraw,d3d8,d3d9}.dll "$sys64/" 2>/dev/null || true
                 cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/x32/{d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
                 ;;
             wined3d-gl|native)
-                for f in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+                for f in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll d3d12.dll d3d12core.dll dxgi.dll; do
                     if [ -f "$bak32/$f" ]; then
                         cp --remove-destination -f "$bak32/$f" "$sys32/$f" 2>/dev/null || true
                     elif [ -f "/usr/lib/wine/aarch64-windows/$f" ]; then

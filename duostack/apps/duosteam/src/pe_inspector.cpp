@@ -505,6 +505,194 @@ bool isHashLinkGameDir(const QDir &dir) {
     return true;
 }
 
+bool hasRgssDllInDir(const QDir &dir) {
+    auto dirHasRgss = [](const QDir &d) {
+        if (!d.exists())
+            return false;
+        const QStringList files = d.entryList(QDir::Files);
+        for (const QString &name : files) {
+            const QString low = name.toLower();
+            if (low.startsWith(QLatin1String("rgss")) && low.endsWith(QLatin1String(".dll")))
+                return true;
+        }
+        return false;
+    };
+    return dirHasRgss(dir) || dirHasRgss(QDir(dir.filePath(QStringLiteral("System"))));
+}
+
+bool isEasyRpgGameDir(const QDir &dir) {
+    // Strictly disambiguate from RPG Maker MV/MZ (NW.js) and RPG Maker XP/VX/VX Ace (RGSS -> Wine).
+    if (isRpgMakerMvDir(dir) || isRpgMakerMzDir(dir) || hasRgssDllInDir(dir))
+        return false;
+
+    const bool hasLdb = dirHasFileCaseInsensitive(dir, QStringLiteral("rpg_rt.ldb"));
+    const bool hasLmt = dirHasFileCaseInsensitive(dir, QStringLiteral("rpg_rt.lmt"));
+    if (!hasLdb || !hasLmt)
+        return false;
+
+    return dirHasFileCaseInsensitive(dir, QStringLiteral("rpg_rt.exe")) ||
+           dirHasFileCaseInsensitive(dir, QStringLiteral("rpg_rt.ini"));
+}
+
+bool isScummVmGameDir(const QDir &dir, const QString &lowerExeName) {
+    // Conservative zero-false-positive detection: requires an explicit Windows ScummVM binary/config
+    // shipped in the Steam game folder (or a nested scummvm/ subfolder).
+    if (lowerExeName == QLatin1String("scummvm.exe"))
+        return true;
+    if (dirHasFileCaseInsensitive(dir, QStringLiteral("scummvm.exe")) ||
+        dirHasFileCaseInsensitive(dir, QStringLiteral("scummvm.ini"))) {
+        return true;
+    }
+    const QStringList subDirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &sub : subDirs) {
+        if (sub.compare(QLatin1String("scummvm"), Qt::CaseInsensitive) == 0) {
+            const QDir subDir(dir.filePath(sub));
+            if (dirHasFileCaseInsensitive(subDir, QStringLiteral("scummvm.exe")) ||
+                dirHasFileCaseInsensitive(subDir, QStringLiteral("scummvm.ini"))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool fileHasAgsPackSignature(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const qint64 sz = f.size();
+    if (sz < 5)
+        return false;
+    const QByteArray head = f.read(64);
+    if (head.startsWith("CLIB\x1a") ||
+        head.startsWith("Adventure Creator Game File") ||
+        head.contains("Adventure Game Studio")) {
+        return true;
+    }
+    // AGS Windows EXEs often append a CLIB pack with 12-byte TailSig "CLIB\x01\x02\x03\x04SIGE".
+    if (sz >= 12) {
+        QByteArray tail(12, Qt::Uninitialized);
+        if (readExactAt(f, sz - 12, tail.data(), 12) &&
+            tail == QByteArray("CLIB\x01\x02\x03\x04SIGE", 12)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool hasUnsupportedAgsWinPluginDll(const QDir &dir) {
+    // Ground-truth allowlist matching upstream AGS v3.6.3.17 built-in plugins & stubs
+    // (Engine/plugin/agsplugin.cpp + Engine/plugin/plugin_stubs.cpp) plus standard runtime DLLs.
+    static const QSet<QString> kAllowedDllStems = {
+        // Built-in AGS plugins (AGS_BUILTIN_PLUGINS=ON)
+        QStringLiteral("agsflashlight"),
+        QStringLiteral("agsblend"),
+        QStringLiteral("ags_snowrain"),
+        QStringLiteral("ags_snowrain20"),
+        QStringLiteral("ags_parallax"),
+        QStringLiteral("agspalrender"),
+        QStringLiteral("agsspritefont"),
+        QStringLiteral("agsplugin.spritefont"),
+        // Built-in AGS plugin stubs (plugin_stubs.cpp)
+        QStringLiteral("agsteam"),
+        QStringLiteral("agsteam-unified"),
+        QStringLiteral("agsteam-disjoint"),
+        QStringLiteral("agsgalaxy"),
+        QStringLiteral("agsgalaxy-unified"),
+        QStringLiteral("agsgalaxy-disjoint"),
+        QStringLiteral("ags_shell"),
+        QStringLiteral("agsshell"),
+        QStringLiteral("agsappopenurl"),
+        QStringLiteral("agsjoy"),
+        QStringLiteral("agswadjetutil"),
+        // Standard non-plugin Windows / SDL2 / audio / Steam / Galaxy runtime DLLs
+        QStringLiteral("steam_api"),
+        QStringLiteral("steam_api64"),
+        QStringLiteral("galaxy"),
+        QStringLiteral("galaxy64"),
+        QStringLiteral("sdl2"),
+        QStringLiteral("sdl2_sound"),
+        QStringLiteral("openal32"),
+        QStringLiteral("soft_oal"),
+        QStringLiteral("ogg"),
+        QStringLiteral("vorbis"),
+        QStringLiteral("vorbisfile"),
+        QStringLiteral("theora"),
+        QStringLiteral("freetype"),
+        QStringLiteral("zlib1"),
+        QStringLiteral("dxgi"),
+        QStringLiteral("ucrtbase"),
+    };
+    static const QStringList kAllowedPrefixes = {
+        QStringLiteral("msvcp"),
+        QStringLiteral("msvcr"),
+        QStringLiteral("vcruntime"),
+        QStringLiteral("concrt"),
+        QStringLiteral("api-ms-win-"),
+        QStringLiteral("d3d"),
+        QStringLiteral("d3dx"),
+        QStringLiteral("xinput"),
+        QStringLiteral("libgcc_"),
+        QStringLiteral("libstdc++"),
+        QStringLiteral("libwinpthread"),
+        QStringLiteral("libogg"),
+        QStringLiteral("libvorbis"),
+        QStringLiteral("libtheora"),
+        QStringLiteral("alleg"),
+    };
+
+    const QStringList files = dir.entryList(QDir::Files);
+    for (const QString &name : files) {
+        const QString low = name.toLower();
+        if (!low.endsWith(QLatin1String(".dll")))
+            continue;
+        const QString stem = low.left(low.size() - 4);
+        if (kAllowedDllStems.contains(stem))
+            continue;
+        bool allowedPrefix = false;
+        for (const QString &pfx : kAllowedPrefixes) {
+            if (stem.startsWith(pfx)) {
+                allowedPrefix = true;
+                break;
+            }
+        }
+        if (!allowedPrefix)
+            return true;
+    }
+    return false;
+}
+
+bool isAgsGameDir(const QDir &dir, const QString &exePath) {
+    const bool hasCfg = dirHasFileCaseInsensitive(dir, QStringLiteral("acsetup.cfg"));
+    bool hasData = false;
+    bool hasSignedDta = false;
+
+    const QStringList files = dir.entryList(QDir::Files);
+    for (const QString &name : files) {
+        const QString low = name.toLower();
+        if (low == QLatin1String("ac2game.dta")) {
+            hasData = true;
+            if (fileHasAgsPackSignature(dir.filePath(name)))
+                hasSignedDta = true;
+        } else if (low.endsWith(QLatin1String(".ags"))) {
+            if (fileHasAgsPackSignature(dir.filePath(name)))
+                hasData = true;
+        }
+    }
+
+    if (!hasData && hasCfg && fileHasAgsPackSignature(exePath))
+        hasData = true;
+
+    if (!((hasCfg && hasData) || hasSignedDta))
+        return false;
+
+    // Conservative safety guard: reject AGS games shipping unknown Windows-only third-party .dll plugins -> Wine fallback
+    if (hasUnsupportedAgsWinPluginDll(dir))
+        return false;
+
+    return true;
+}
+
 void detectSiblingEngineHints(PeBinaryProfile &prof) {
     const QFileInfo fi(prof.filePath);
     const QDir dir = fi.dir();
@@ -594,6 +782,29 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
         }
     }
 
+    // EasyRPG (RPG Maker 2000 / 2003): RPG_RT.exe + RPG_RT.ldb + RPG_RT.lmt
+    // (strictly distinct from RPG Maker MV/MZ NW.js and XP/VX/VX Ace RGSS*.dll)
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isEasyRpgGameDir(dir)) {
+            prof.engine = GameEngineKind::EasyRpgNative;
+        }
+    }
+
+    // ScummVM: explicit Windows scummvm.exe / scummvm.ini shipped alongside adventure game data
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isScummVmGameDir(dir, lowerName)) {
+            prof.engine = GameEngineKind::ScummVmNative;
+        }
+    }
+
+    // Adventure Game Studio (AGS 3.x): acsetup.cfg + ac2game.dta / signed *.ags / embedded CLIB EXE
+    // (guarded against unknown third-party Windows-only .dll AGS plugins -> Wine fallback)
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isAgsGameDir(dir, prof.filePath)) {
+            prof.engine = GameEngineKind::AgsNative;
+        }
+    }
+
     // LÖVE 2D: sibling love.dll or fused Windows PE+ZIP containing root main.lua
     if (prof.engine == GameEngineKind::Unknown) {
         if (dirHasFileCaseInsensitive(dir, QStringLiteral("love.dll")) ||
@@ -606,9 +817,7 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
     if (prof.engine == GameEngineKind::Unknown) {
         if (dir.exists(QStringLiteral("www/data/System.json")) ||
             dir.exists(QStringLiteral("data/System.json")) ||
-            dir.exists(QStringLiteral("System/RGSS301.dll")) ||
-            dir.exists(QStringLiteral("RGSS301.dll")) ||
-            dir.exists(QStringLiteral("RGSS202E.dll"))) {
+            hasRgssDllInDir(dir)) {
             prof.engine = GameEngineKind::RpgMaker;
         }
     }
@@ -967,9 +1176,14 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
         }
         if ((prof.engine == GameEngineKind::NwjsNative || prof.engine == GameEngineKind::Love2dNative ||
              prof.engine == GameEngineKind::FnaMonoNative || prof.engine == GameEngineKind::RenPyNative ||
-             prof.engine == GameEngineKind::ElectronNative || prof.engine == GameEngineKind::HashLinkNative) &&
+             prof.engine == GameEngineKind::ElectronNative || prof.engine == GameEngineKind::HashLinkNative ||
+             prof.engine == GameEngineKind::EasyRpgNative || prof.engine == GameEngineKind::ScummVmNative ||
+             prof.engine == GameEngineKind::AgsNative) &&
             depth == 0) {
             score += 200;
+        }
+        if (prof.engine == GameEngineKind::EasyRpgNative && lowerName == QLatin1String("rpg_rt.exe")) {
+            score += 80;
         }
         if (prof.graphicsApiMask != GfxNone)
             score += 120;
@@ -1025,7 +1239,10 @@ void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProf
         profile.engine == GameEngineKind::FnaMonoNative ||
         profile.engine == GameEngineKind::RenPyNative ||
         profile.engine == GameEngineKind::ElectronNative ||
-        profile.engine == GameEngineKind::HashLinkNative) {
+        profile.engine == GameEngineKind::HashLinkNative ||
+        profile.engine == GameEngineKind::EasyRpgNative ||
+        profile.engine == GameEngineKind::ScummVmNative ||
+        profile.engine == GameEngineKind::AgsNative) {
         // Native Wayland/XWayland compositor-paced 60 Hz (zero artificial sleep jitter!)
         cfg.fpsCap = FpsCap::FpsOff;
     } else if (profile.engine == GameEngineKind::JavaLibGdx) {
