@@ -113,6 +113,11 @@ if [ -f "$CS_QUIRK_PATCH" ] && ! grep -q 'cs_threadsize_via_ps_wave_cntl' src/fr
     echo "Applying $CS_QUIRK_PATCH..."
     patch -p1 < "$CS_QUIRK_PATCH"
 fi
+WSI_PREROTATE_PATCH="$REPO/patches/mesa/0004-wsi-wayland-a6xx-2d-prerotate-direct-scanout-$VER.patch"
+if [ -f "$WSI_PREROTATE_PATCH" ] && ! grep -q 'DUO_WSI_PREROTATE' src/vulkan/wsi/wsi_common_wayland.c; then
+    echo "Applying $WSI_PREROTATE_PATCH..."
+    patch -p1 < "$WSI_PREROTATE_PATCH"
+fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
 # Debian 13 trixie (1.44). wayland-protocols is pure build-time XML compiled by
