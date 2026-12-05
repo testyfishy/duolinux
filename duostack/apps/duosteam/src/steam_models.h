@@ -98,6 +98,9 @@ enum class GameEngineKind {
     Love2dNative = 10,
     Godot4Native = 11,
     FnaMonoNative = 12,
+    RenPyNative = 13,
+    ElectronNative = 14,
+    HashLinkNative = 15,
 };
 
 inline QString peArchKey(PeArch a) {
@@ -158,6 +161,9 @@ inline QString gameEngineKey(GameEngineKind e) {
     case GameEngineKind::Love2dNative: return QStringLiteral("love2d-native");
     case GameEngineKind::Godot4Native: return QStringLiteral("godot4-native");
     case GameEngineKind::FnaMonoNative: return QStringLiteral("fna-mono-native");
+    case GameEngineKind::RenPyNative: return QStringLiteral("renpy-native");
+    case GameEngineKind::ElectronNative: return QStringLiteral("electron-native");
+    case GameEngineKind::HashLinkNative: return QStringLiteral("hashlink-native");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("unknown");
@@ -177,6 +183,9 @@ inline QString gameEngineLabel(GameEngineKind e) {
     case GameEngineKind::Love2dNative: return QStringLiteral("LÖVE 2D (Native ARM64)");
     case GameEngineKind::Godot4Native: return QStringLiteral("Godot 4 (Native ARM64)");
     case GameEngineKind::FnaMonoNative: return QStringLiteral("Mono / FNA (Native ARM64)");
+    case GameEngineKind::RenPyNative: return QStringLiteral("Ren'Py 8 (Native ARM64)");
+    case GameEngineKind::ElectronNative: return QStringLiteral("Electron (Native ARM64)");
+    case GameEngineKind::HashLinkNative: return QStringLiteral("HashLink (Native ARM64)");
     case GameEngineKind::Unknown: break;
     }
     return QStringLiteral("Custom");
@@ -197,6 +206,12 @@ inline GameEngineKind parseGameEngine(const QString &s) {
         return GameEngineKind::Love2dNative;
     if (low == QLatin1String("fna-mono-native") || low == QLatin1String("fna-mono") || low == QLatin1String("fna"))
         return GameEngineKind::FnaMonoNative;
+    if (low == QLatin1String("renpy-native") || low == QLatin1String("renpy8") || low == QLatin1String("renpy"))
+        return GameEngineKind::RenPyNative;
+    if (low == QLatin1String("electron-native") || low == QLatin1String("electron"))
+        return GameEngineKind::ElectronNative;
+    if (low == QLatin1String("hashlink-native") || low == QLatin1String("hashlink") || low == QLatin1String("hl"))
+        return GameEngineKind::HashLinkNative;
     if (low == QLatin1String("rpgmaker")) return GameEngineKind::RpgMaker;
     if (low == QLatin1String("dotnet")) return GameEngineKind::DotNetXna;
     if (low == QLatin1String("source")) return GameEngineKind::Source;
@@ -211,7 +226,10 @@ inline bool isNativeArm64Tier1Engine(GameEngineKind e) {
            e == GameEngineKind::Godot4Native ||
            e == GameEngineKind::NwjsNative ||
            e == GameEngineKind::Love2dNative ||
-           e == GameEngineKind::FnaMonoNative;
+           e == GameEngineKind::FnaMonoNative ||
+           e == GameEngineKind::RenPyNative ||
+           e == GameEngineKind::ElectronNative ||
+           e == GameEngineKind::HashLinkNative;
 }
 
 inline QString cpuBackendKey(CpuBackend b) {

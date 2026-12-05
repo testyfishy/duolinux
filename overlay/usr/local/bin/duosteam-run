@@ -52,7 +52,7 @@ Options:
   --game-id <id>            Stable game identifier for per-game shader cache isolation
   --workdir <dir>           Working directory (default: dirname of --exe)
   --prefix <dir>            Wine prefix dir (default: ~/.local/share/duosteam/prefixes/<game_id|appid>)
-  --runtime <mode>          auto | native-godot3 | native-godot4 | native-jvm | native-nwjs | native-love2d | native-fna-mono | 3dmark-ipc | wine (default: auto)
+  --runtime <mode>          auto | native-godot3 | native-godot4 | native-jvm | native-nwjs | native-love2d | native-fna-mono | native-renpy | native-electron | native-hashlink | 3dmark-ipc | wine (default: auto)
   --cpu <mode>              box64-tuned | box64-safe | hangover-fex | fex (default: box64-tuned)
   --gpu <mode>              dxvk | dxvk-sarek | wined3d-gl | native (default: dxvk)
   --res <mode>              540p | 576p | 675p | 720p | native (default: 675p)
@@ -156,7 +156,7 @@ case "$WINDOW_MODE" in
     *) echo "ERROR: Invalid --window-mode '$WINDOW_MODE'" >&2; exit 2 ;;
 esac
 case "$RUNTIME_MODE" in
-    auto|native-godot3|native-godot4|native-jvm|native-nwjs|native-love2d|native-fna-mono|3dmark-ipc|wine) ;;
+    auto|native-godot3|native-godot4|native-jvm|native-nwjs|native-love2d|native-fna-mono|native-renpy|native-electron|native-hashlink|3dmark-ipc|wine) ;;
     *) echo "ERROR: Invalid --runtime '$RUNTIME_MODE'" >&2; exit 2 ;;
 esac
 
@@ -164,6 +164,9 @@ GODOT4_DRIVER_OPT="${DUOSTEAM_GODOT4_DRIVER:-opengl3}"
 NWJS_OZONE_OPT="${DUOSTEAM_NWJS_OZONE:-wayland}"
 LOVE2D_VIDEODRIVER_OPT="${DUOSTEAM_LOVE2D_VIDEODRIVER:-wayland}"
 FNA_VIDEODRIVER_OPT="${DUOSTEAM_FNA_VIDEODRIVER:-wayland}"
+RENPY_VIDEODRIVER_OPT="${DUOSTEAM_RENPY_VIDEODRIVER:-wayland}"
+ELECTRON_OZONE_OPT="${DUOSTEAM_ELECTRON_OZONE:-wayland}"
+HASHLINK_VIDEODRIVER_OPT="${DUOSTEAM_HASHLINK_VIDEODRIVER:-wayland}"
 
 # Honor DUOSTEAM_WAYLAND / DUOSTEAM_RENDER_SCALE env overrides (and check custom env before ledger defaults)
 if [ "$WAYLAND_SET" = "0" ] && [ -n "${DUOSTEAM_WAYLAND:-}" ]; then
@@ -210,6 +213,15 @@ prescan_custom_override() {
             ;;
         DUOSTEAM_FNA_VIDEODRIVER)
             FNA_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_RENPY_VIDEODRIVER)
+            RENPY_VIDEODRIVER_OPT="$v"
+            ;;
+        DUOSTEAM_ELECTRON_OZONE)
+            ELECTRON_OZONE_OPT="$v"
+            ;;
+        DUOSTEAM_HASHLINK_VIDEODRIVER)
+            HASHLINK_VIDEODRIVER_OPT="$v"
             ;;
     esac
 }
@@ -827,6 +839,392 @@ PY
     fi
 fi
 
+# Generalizable Native ARM64 Ren'Py 8.x (Python 3) Auto-Detection
+# Bypasses Wine + FEX completely when renpy/ + game/*.{rpyc,rpy,rpyb,rpa} exist AND the title is
+# NOT legacy Ren'Py 7.x / Python 2.7 (lib/python2.7, lib/py2-*, python27.dll, version_tuple (7,...)).
+ARM64_RENPY_DIR="${DUOSTEAM_ARM64_RENPY_DIR:-/opt/duosteam/arm64-renpy}"
+ARM64_RENPY_BIN="${ARM64_RENPY_DIR}/renpy.sh"
+RENPY_GAME_DIR=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-renpy" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -x "$ARM64_RENPY_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    RENPY_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import glob, json, os, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+def is_legacy_renpy7(d):
+    lib_dir = os.path.join(d, "lib")
+    has_py3 = False
+    has_py2 = has_file_ci(d, "python27.dll")
+    has_legacy_win = False
+    if os.path.isdir(lib_dir):
+        try:
+            for sub in os.listdir(lib_dir):
+                full = os.path.join(lib_dir, sub)
+                if not os.path.isdir(full):
+                    continue
+                low = sub.lower()
+                if low.startswith(("py3-", "python3")):
+                    has_py3 = True
+                elif low.startswith(("py2-", "python2")):
+                    has_py2 = True
+                elif low in ("windows-x86_64", "windows-i686"):
+                    has_legacy_win = True
+                    if has_file_ci(full, "python27.dll"):
+                        has_py2 = True
+        except Exception:
+            pass
+    if (has_py2 or has_legacy_win) and not has_py3:
+        return True
+    for rel in ("renpy/vc_version.py", "renpy/__init__.py"):
+        p = os.path.join(d, rel)
+        if os.path.isfile(p):
+            try:
+                head = open(p, "rb").read(8192)
+                if any(tok in head for tok in (b"version_tuple = (7,", b"version_tuple = (6,",
+                                               b"version_tuple=(7,", b"version_tuple=(6,")):
+                    return True
+            except Exception:
+                pass
+    return False
+
+for d in cands:
+    gdir = os.path.join(d, "game")
+    rdir = os.path.join(d, "renpy")
+    if not os.path.isdir(gdir):
+        continue
+    has_scripts = any(
+        glob.glob(os.path.join(gdir, pat))
+        for pat in ("*.rpyc", "*.rpy", "*.rpyb", "*.rpa")
+    )
+    if not has_scripts:
+        continue
+    if rmode != "native-renpy":
+        if not os.path.isdir(rdir):
+            continue
+        if is_legacy_renpy7(d):
+            continue
+    print(json.dumps({"gameDir": d}))
+    break
+PY
+)"
+    if [ -n "$RENPY_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-renpy"
+        BIN_KIND="native-arm64-renpy"
+        RENPY_GAME_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["gameDir"])' "$RENPY_DETECT_OUT")"
+    fi
+fi
+
+# Generalizable Native ARM64 Electron Auto-Detection
+# Bypasses Wine + FEX completely when resources/app.asar or resources/app/package.json + Electron
+# markers exist (strictly disambiguated from NW.js).
+# Critical safety guard: scans resources/ (unpacked & app.asar index) for Windows PE / non-ARM64
+# native .node binaries; if any incompatible native .node addon is found, cleanly falls back to Wine!
+ARM64_ELECTRON_DIR="${DUOSTEAM_ARM64_ELECTRON_DIR:-/opt/duosteam/arm64-electron}"
+ARM64_ELECTRON_BIN="${ARM64_ELECTRON_DIR}/electron"
+ELECTRON_APP_TARGET=""
+ELECTRON_USER_DATA_DIR=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-electron" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -x "$ARM64_ELECTRON_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    ELECTRON_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" <<'PY' 2>/dev/null || true
+import json, os, struct, sys
+
+exe, wdir, rmode = sys.argv[1:4]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+def has_file_ci(d, name):
+    if not d or not os.path.isdir(d):
+        return False
+    low = name.lower()
+    try:
+        return any(e.lower() == low and os.path.isfile(os.path.join(d, e)) for e in os.listdir(d))
+    except Exception:
+        return False
+
+def is_arm64_elf(path):
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(20)
+        return len(hdr) >= 20 and hdr[:4] == b"\x7fELF" and struct.unpack("<H", hdr[18:20])[0] == 0x00B7
+    except Exception:
+        return False
+
+def asar_tree_has_bad_node(tree, unpacked_root, prefix=""):
+    files = tree.get("files") if isinstance(tree, dict) else None
+    if not isinstance(files, dict):
+        return False
+    for name, entry in files.items():
+        if not isinstance(entry, dict):
+            continue
+        rel = f"{prefix}/{name}" if prefix else name
+        if "files" in entry:
+            if asar_tree_has_bad_node(entry, unpacked_root, rel):
+                return True
+        elif name.lower().endswith(".node"):
+            upath = os.path.join(unpacked_root, rel)
+            if not (os.path.isfile(upath) and is_arm64_elf(upath)):
+                return True
+    return False
+
+def has_incompatible_native_node(d):
+    res_dir = os.path.join(d, "resources")
+    if not os.path.isdir(res_dir):
+        return False
+    scanned = 0
+    for root, _dirs, files in os.walk(res_dir):
+        for fn in files:
+            scanned += 1
+            if scanned > 4096:
+                break
+            if fn.lower().endswith(".node"):
+                fp = os.path.join(root, fn)
+                if not is_arm64_elf(fp):
+                    return True
+        if scanned > 4096:
+            break
+    asar_path = os.path.join(res_dir, "app.asar")
+    if os.path.isfile(asar_path):
+        try:
+            with open(asar_path, "rb") as f:
+                hdr = f.read(16)
+                if len(hdr) == 16:
+                    jlen = struct.unpack("<I", hdr[12:16])[0]
+                    if 2 <= jlen <= 4 * 1024 * 1024:
+                        meta = json.loads(f.read(jlen).decode("utf-8", "replace"))
+                        if asar_tree_has_bad_node(meta, os.path.join(res_dir, "app.asar.unpacked")):
+                            return True
+        except Exception:
+            pass
+    return False
+
+for d in cands:
+    if has_file_ci(d, "nw.dll") or has_file_ci(d, "nw_elf.dll"):
+        continue
+    asar_path = os.path.join(d, "resources", "app.asar")
+    app_dir = os.path.join(d, "resources", "app")
+    app_pkg = os.path.join(app_dir, "package.json")
+    has_asar = os.path.isfile(asar_path)
+    has_app_pkg = os.path.isfile(app_pkg)
+    if not has_asar and not has_app_pkg:
+        continue
+    if not has_asar and rmode != "native-electron":
+        has_marker = any(
+            has_file_ci(d, m)
+            for m in ("chrome_elf.dll", "license.electron.txt", "v8_context_snapshot.bin",
+                      "ffmpeg.dll", "icudtl.dat", "libegl.dll")
+        ) or os.path.isfile(os.path.join(d, "resources", "default_app.asar"))
+        if not has_marker:
+            continue
+    if rmode != "native-electron" and has_incompatible_native_node(d):
+        continue
+    target = asar_path if has_asar else app_dir
+    print(json.dumps({"gameDir": d, "target": target}))
+    break
+PY
+)"
+    if [ -n "$ELECTRON_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-electron"
+        BIN_KIND="native-arm64-electron"
+        ELECTRON_APP_TARGET="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["target"])' "$ELECTRON_DETECT_OUT")"
+        ELECTRON_USER_DATA_DIR="${HOME_DIR}/.local/share/duosteam/electron-data/${GAME_KEY}"
+    fi
+fi
+
+# Generalizable Native ARM64 HashLink VM Auto-Detection
+# Bypasses Wine + FEX completely when a valid HLB hlboot.dat exists AND all required native .hdll
+# libraries are provided by /opt/duosteam/arm64-hashlink/ (custom Windows-only .hdlls like
+# directx.hdll or proprietary game plugins cleanly fall back to Wine!).
+ARM64_HASHLINK_DIR="${DUOSTEAM_ARM64_HASHLINK_DIR:-/opt/duosteam/arm64-hashlink}"
+ARM64_HASHLINK_BIN="${ARM64_HASHLINK_DIR}/hl"
+HASHLINK_BOOT=""
+if [ "$RUNTIME_KIND" = "wine-pe" ] && \
+   { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-hashlink" ]; } && \
+   [ "$PREWARM_ONLY" != "1" ] && [ -x "$ARM64_HASHLINK_BIN" ] && \
+   [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
+    HASHLINK_DETECT_OUT="$(python3 - "$EXE" "$WORKDIR" "$RUNTIME_MODE" "$ARM64_HASHLINK_DIR" <<'PY' 2>/dev/null || true
+import json, os, struct, sys
+
+exe, wdir, rmode, hl_dir = sys.argv[1:5]
+cands = []
+if exe:
+    ed = os.path.dirname(exe)
+    if ed and os.path.isdir(ed):
+        cands.append(ed)
+if wdir and os.path.isdir(wdir) and wdir not in cands:
+    cands.append(wdir)
+
+supported_hdlls = {"std"}
+if os.path.isdir(hl_dir):
+    for fn in os.listdir(hl_dir):
+        low = fn.lower()
+        if low.endswith(".hdll"):
+            supported_hdlls.add(low[:-5])
+
+def find_file_ci(d, target):
+    low = target.lower()
+    try:
+        for fn in os.listdir(d):
+            if fn.lower() == low and os.path.isfile(os.path.join(d, fn)):
+                return os.path.join(d, fn)
+    except Exception:
+        pass
+    return ""
+
+def has_unknown_sibling_hdll(d):
+    try:
+        for fn in os.listdir(d):
+            low = fn.lower()
+            if low.endswith(".hdll") and os.path.isfile(os.path.join(d, fn)):
+                stem = low[:-5]
+                if stem not in supported_hdlls:
+                    return True
+    except Exception:
+        pass
+    return False
+
+def parse_hlboot_required_libs(path):
+    # Lightweight HLB header + type + natives parser (matches hashlink src/code.c)
+    try:
+        data = open(path, "rb").read()
+    except Exception:
+        return None
+    if len(data) < 4 or data[:3] != b"HLB":
+        return None
+    ver = data[3]
+    if ver < 2 or ver > 7:
+        return None
+    if len(data) < 12:
+        return []
+    pos = 4
+    n = len(data)
+    def u8():
+        nonlocal pos
+        if pos >= n: raise EOFError()
+        v = data[pos]; pos += 1; return v
+    def uindex():
+        b = u8()
+        if (b & 0x80) == 0:
+            return b & 0x7F
+        if (b & 0x40) == 0:
+            c = u8()
+            return c | ((b & 31) << 8)
+        c = u8(); d = u8(); e = u8()
+        return ((b & 31) << 24) | (c << 16) | (d << 8) | e
+    def read_strings(count):
+        nonlocal pos
+        if pos + 4 > n: raise EOFError()
+        total_sz = struct.unpack_from("<I", data, pos)[0]; pos += 4
+        if pos + total_sz > n: raise EOFError()
+        blob = data[pos:pos + total_sz]; pos += total_sz
+        lens = [uindex() for _ in range(count)]
+        out = []
+        off = 0
+        for ln in lens:
+            out.append(blob[off:off + ln].decode("utf-8", "replace"))
+            off += ln + 1
+        return out
+    def skip_type():
+        k = u8()
+        if k in (10, 20):  # HFUN, HMETHOD
+            nargs = u8()
+            for _ in range(nargs): uindex()
+            _ret = uindex()
+        elif k in (11, 21):  # HOBJ, HSTRUCT
+            _name = uindex(); _super = uindex(); _glob = uindex()
+            nfields = uindex(); nproto = uindex(); nbind = uindex()
+            for _ in range(nfields): uindex(); uindex()
+            for _ in range(nproto): uindex(); uindex(); uindex()
+            for _ in range(nbind): uindex(); uindex()
+        elif k == 15:  # HVIRTUAL
+            nf = uindex()
+            for _ in range(nf): uindex(); uindex()
+        elif k == 17:  # HABSTRACT
+            uindex()
+        elif k == 18:  # HENUM
+            _name = uindex(); _glob = uindex(); ncons = uindex()
+            for _ in range(ncons):
+                uindex(); np = uindex()
+                for _ in range(np): uindex()
+        elif k in (14, 19, 22):  # HREF, HNULL, HPACKED
+            uindex()
+    try:
+        if ver >= 7:
+            pos += 4 + 16  # file_size + build_id
+        flags = uindex()
+        nints = uindex(); nfloats = uindex(); nstrings = uindex()
+        nbytes = uindex() if ver >= 5 else 0
+        ntypes = uindex(); nglobals = uindex(); nnatives = uindex()
+        _nfuncs = uindex()
+        _nconsts = uindex() if ver >= 4 else 0
+        _entry = uindex()
+        pos += nints * 4 + nfloats * 8
+        strings = read_strings(nstrings)
+        if ver >= 5:
+            bsz = struct.unpack_from("<I", data, pos)[0]; pos += 4 + bsz
+            for _ in range(nbytes): uindex()
+        if flags & 1:
+            ndf = uindex(); _ = read_strings(ndf)
+        for _ in range(ntypes): skip_type()
+        for _ in range(nglobals): uindex()
+        req = []
+        for _ in range(nnatives):
+            lib_idx = uindex(); _name_idx = uindex(); _t = uindex(); _f = uindex()
+            lib_name = strings[lib_idx] if 0 <= lib_idx < len(strings) else ""
+            if lib_name and not lib_name.startswith("?"):
+                req.append(lib_name.lower())
+        return req
+    except Exception:
+        return []
+
+for d in cands:
+    boot = find_file_ci(d, "hlboot.dat")
+    if not boot:
+        continue
+    req_libs = parse_hlboot_required_libs(boot)
+    if req_libs is None:
+        continue
+    if rmode != "native-hashlink":
+        if has_unknown_sibling_hdll(d):
+            continue
+        if any(lib not in supported_hdlls for lib in req_libs):
+            continue
+    print(json.dumps({"gameDir": d, "boot": boot}))
+    break
+PY
+)"
+    if [ -n "$HASHLINK_DETECT_OUT" ]; then
+        RUNTIME_KIND="native-arm64-hashlink"
+        BIN_KIND="native-arm64-hashlink"
+        HASHLINK_BOOT="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["boot"])' "$HASHLINK_DETECT_OUT")"
+    fi
+fi
+
 # Generalizable Zero-CEF 3DMark Choros IPC Auto-Detection
 # Drives authentic 3DMark DX11 workloads (Ice Storm, Cloud Gate, Sky Diver, Fire Strike) directly
 # via Choros stdin/stdout IPC (<400 MiB RAM) when launching 3DMark.exe with installed DLCs.
@@ -1018,6 +1416,57 @@ elif [ "$RUNTIME_KIND" = "native-arm64-fna-mono" ]; then
     else
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
+elif [ "$RUNTIME_KIND" = "native-arm64-renpy" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${RENPY_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${RENPY_VIDEODRIVER_OPT:-wayland}"
+    # Prevent the game's bundled Windows renpy/ directory from shadowing /opt/duosteam/arm64-renpy/renpy/
+    RENV["PYTHONSAFEPATH"]="1"
+    RENV["PYTHONPATH"]="${ARM64_RENPY_DIR}"
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["MALLOC_ARENA_MAX"]="2"
+    RENV["ELECTRON_OZONE_PLATFORM_HINT"]="${ELECTRON_OZONE_OPT:-wayland}"
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+        RENV["DBUS_SESSION_BUS_ADDRESS"]="$DBUS_SESSION_BUS_ADDRESS"
+    elif [ -S "${RUNTIME_DIR}/bus" ]; then
+        RENV["DBUS_SESSION_BUS_ADDRESS"]="unix:path=${RUNTIME_DIR}/bus"
+    fi
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
+elif [ "$RUNTIME_KIND" = "native-arm64-hashlink" ]; then
+    RENV["MESA_GLTHREAD"]="false"
+    RENV["mesa_glthread"]="false"
+    RENV["vblank_mode"]="0"
+    RENV["SDL_VIDEODRIVER"]="${HASHLINK_VIDEODRIVER_OPT:-wayland}"
+    RENV["SDL_VIDEO_DRIVER"]="${HASHLINK_VIDEODRIVER_OPT:-wayland}"
+    RENV["LD_LIBRARY_PATH"]="${ARM64_HASHLINK_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    RENV["DUOSTEAM_APPID"]="$APPID"
+    RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
+    RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
+    if [ "$CACHE_ENABLED" = "1" ]; then
+        RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
+    else
+        RENV["MESA_SHADER_CACHE_DISABLE"]="true"
+    fi
 else
     RENV["VK_ICD_FILENAMES"]="/usr/share/vulkan/icd.d/10_freedreno_a610.json"
     RENV["DXVK_FILTER_DEVICE_NAME"]="Turnip"
@@ -1136,13 +1585,13 @@ if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-godot4" ] && [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-love2d" ] && [ "$RUNTIME_KIND" != "native-arm64-fna-mono" ] && \
-   [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
+   [ "$RUNTIME_KIND" != "native-arm64-renpy" ] && [ "$RUNTIME_KIND" != "native-arm64-electron" ] && \
+   [ "$RUNTIME_KIND" != "native-arm64-hashlink" ] && [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
     RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
 fi
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
-    if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
-        # libMangoHud_dlsym.so deadlocks Chromium PartitionAlloc; NW.js compositor preload emits
-        # MangoHud v0.7.x-compatible CSV rows directly into MANGOHUD_LOG for DuoSteam's FrameTimeGraphWidget!
+    if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ] || [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
+        # libMangoHud_dlsym.so deadlocks Chromium PartitionAlloc; Chromium runtimes skip LD_PRELOAD MangoHud!
         RENV["DUOSTEAM_MANGOHUD_CSV"]="$MANGOHUD_LOG"
     else
         MH_CFG="alpha=0,background_alpha=0,fps_only,log_interval=250,autostart_log=2,output_folder=${MANGOHUD_DIR}"
@@ -1200,7 +1649,7 @@ if [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
         fi
     fi
 
-    if [ "$MANGOHUD_ENABLE" = "1" ] && [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && command -v mangohud >/dev/null 2>&1; then
+    if [ "$MANGOHUD_ENABLE" = "1" ] && [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && [ "$RUNTIME_KIND" != "native-arm64-electron" ] && command -v mangohud >/dev/null 2>&1; then
         CMD+=(mangohud)
     fi
 fi
@@ -1274,6 +1723,30 @@ elif [ "$RUNTIME_KIND" = "native-arm64-love2d" ]; then
     CMD+=("$ARM64_LOVE2D_BIN" "$LOVE2D_TARGET" "${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "native-arm64-fna-mono" ]; then
     CMD+=("$MONO_ARM64_BIN" "$EXE" "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-renpy" ]; then
+    CMD+=("$ARM64_RENPY_BIN" "$RENPY_GAME_DIR" "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
+    ELECTRON_OZONE="${RENV[DUOSTEAM_ELECTRON_OZONE]:-${ELECTRON_OZONE_OPT:-wayland}}"
+    CMD+=("$ARM64_ELECTRON_BIN" "$ELECTRON_APP_TARGET"
+          "--user-data-dir=${ELECTRON_USER_DATA_DIR}"
+          "--class=duosteam-electron"
+          "--no-sandbox"
+          "--disable-gpu-sandbox"
+          "--ozone-platform=${ELECTRON_OZONE}"
+          "--enable-features=UseOzonePlatform"
+          "--use-gl=angle"
+          "--use-angle=gles"
+          "--disable-vulkan"
+          "--disable-features=Vulkan"
+          "--ignore-gpu-blocklist"
+          "--enable-gpu-rasterization"
+          "--enable-zero-copy"
+          "--autoplay-policy=no-user-gesture-required"
+          "--disable-crash-reporter"
+          "--disable-breakpad"
+          "${GAME_ARGS[@]}")
+elif [ "$RUNTIME_KIND" = "native-arm64-hashlink" ]; then
+    CMD+=("$ARM64_HASHLINK_BIN" "$HASHLINK_BOOT" "${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
     THREEDMARK_SUITE="${RENV[DUOSTEAM_3DMARK_SUITE]:-${DUOSTEAM_3DMARK_SUITE:-ice-storm}}"
     CMD+=("$THREEDMARK_RUNNER"
@@ -1746,7 +2219,7 @@ cleanup() {
     fi
 
     if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
-        # Reap any detached chrome_crashpad_handler / Chromium helper referencing this game's data/stage di
+        # Reap any detached chrome_crashpad_handler / Chromium helper referencing this game's data/stage dir
         if [ -n "$NWJS_USER_DATA_DIR" ]; then
             pkill -TERM -f "$NWJS_USER_DATA_DIR" 2>/dev/null || true
         fi
@@ -1759,6 +2232,12 @@ cleanup() {
         fi
         if [ -n "$NWJS_STAGE_DIR" ]; then
             pkill -KILL -f "$NWJS_STAGE_DIR" 2>/dev/null || true
+        fi
+    elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
+        if [ -n "$ELECTRON_USER_DATA_DIR" ]; then
+            pkill -TERM -f "$ELECTRON_USER_DATA_DIR" 2>/dev/null || true
+            sleep 0.2
+            pkill -KILL -f "$ELECTRON_USER_DATA_DIR" 2>/dev/null || true
         fi
     fi
 
@@ -1821,6 +2300,8 @@ if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
             --window-mode "$WINDOW_MODE" \
             --res "${RES_WH:-1200x675}"
     fi
+elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
+    mkdir -p "$ELECTRON_USER_DATA_DIR"
 fi
 
 # Sync libGDX/Slay the Spire info.displayconfig to match DUOSTEAM_INTERNAL_RES / borderless DSI-1
@@ -1890,7 +2371,11 @@ if [ -x /usr/local/bin/duo-nightlight-inhibit ] && [ -n "${WAYLAND_DISPLAY:-}" ]
 fi
 
 # Launch child process in its own session / process group (setsid) from WORKDIR!
-[ -d "$WORKDIR" ] && cd "$WORKDIR"
+if [ "$RUNTIME_KIND" = "native-arm64-renpy" ] && [ -d "$ARM64_RENPY_DIR" ]; then
+    cd "$ARM64_RENPY_DIR"
+elif [ -d "$WORKDIR" ]; then
+    cd "$WORKDIR"
+fi
 if command -v setsid >/dev/null 2>&1; then
     setsid "${CMD[@]}" &
 else

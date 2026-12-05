@@ -7,13 +7,15 @@
 #   - /etc/environment.d/60-duo-gpu.conf                    (0644 root:root)
 #   - /etc/profile.d/duo-gpu.sh                             (0644 root:root)
 #   - /etc/drirc                                            (0644 root:root)
-#   - /etc/fex-emu/Config.json                              (0644 root:root, plus /usr/share/fex-emu symlink if absent)
+#   - /etc/fex-emu/Config.json                              (0644 root:root, plus /usr/share/fex-emu & /usr/local/share/fex-emu symlinks)
 #   - /etc/udev/rules.d/99-duo-gpu-devfreq.rules            (0644 root:root + udevadm reload/trigger)
 #   - /etc/tmpfiles.d/99-duo-mm-perf.conf                   (0644 root:root + systemd-tmpfiles --create)
 #   - /etc/sysctl.d/99-duo-sched.conf                       (0644 root:root + sysctl -p)
 #   - /etc/mpv/mpv.conf                                     (0644 root:root, Venus AR50 + Wayland)
 #   - /usr/local/sbin/duo-irq-affinity                      (0755 root:root)
-#   - /etc/systemd/system/duo-irq-affinity.service          (0644 root:root, enabled + started)
+#   - /etc/systemd/system/duo-irq-affinity.service          (0644 root:root, enabled + restarted)
+#   - /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf (0644 root:root, A53 OS isolation)
+#   - /etc/systemd/user/{background.slice,pipewire*,wireplumber,filter-chain,dbus,xdg-*,plasma-{kded6,ksmserver,plasmashell,krunner},mpris-proxy,gcr-ssh-agent,gnome-keyring-daemon,ssh-agent,duo-backkey,duo-touch-rclick}.d/*-duo-a53-isolate.conf (0644 root:root)
 #   - /etc/xdg/autostart/kaccess.desktop & ~/.config/autostart/kaccess.desktop (Hidden=true, reclaims ~27 MiB PSS)
 #   - /usr/share/kwin/scripts/duo-fullscreen-nightlight/{metadata.json,contents/code/main.js} (0644 root:root)
 #   - /usr/share/dbus-1/services/org.duolinux.NightLightGuard.service (0644 root:root)
@@ -92,6 +94,30 @@ SYSCTL_SCHED_SRC="$REPO_ROOT/overlay/etc/sysctl.d/99-duo-sched.conf"
 MPV_CONF_SRC="$REPO_ROOT/overlay/etc/mpv/mpv.conf"
 IRQ_AFF_SRC="$REPO_ROOT/overlay/usr/local/sbin/duo-irq-affinity"
 IRQ_SVC_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-irq-affinity.service"
+SYS_SLICE_A53_SRC="$REPO_ROOT/overlay/etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf"
+USER_A53_DROPINS=(
+    "background.slice.d/10-duo-a53-isolate.conf"
+    "pipewire.service.d/10-duo-a53-isolate.conf"
+    "pipewire-pulse.service.d/10-duo-a53-isolate.conf"
+    "wireplumber.service.d/10-duo-a53-isolate.conf"
+    "filter-chain.service.d/10-duo-a53-isolate.conf"
+    "dbus.service.d/10-duo-a53-isolate.conf"
+    "xdg-desktop-portal.service.d/10-duo-a53-isolate.conf"
+    "xdg-desktop-portal-kde.service.d/10-duo-a53-isolate.conf"
+    "xdg-desktop-portal-gtk.service.d/10-duo-a53-isolate.conf"
+    "xdg-document-portal.service.d/10-duo-a53-isolate.conf"
+    "xdg-permission-store.service.d/10-duo-a53-isolate.conf"
+    "plasma-kded6.service.d/10-duo-a53-isolate.conf"
+    "plasma-ksmserver.service.d/10-duo-a53-isolate.conf"
+    "plasma-plasmashell.service.d/20-duo-a53-isolate.conf"
+    "plasma-krunner.service.d/20-duo-a53-isolate.conf"
+    "mpris-proxy.service.d/10-duo-a53-isolate.conf"
+    "gcr-ssh-agent.service.d/10-duo-a53-isolate.conf"
+    "gnome-keyring-daemon.service.d/10-duo-a53-isolate.conf"
+    "ssh-agent.service.d/10-duo-a53-isolate.conf"
+    "duo-backkey.service.d/10-duo-a53-isolate.conf"
+    "duo-touch-rclick.service.d/10-duo-a53-isolate.conf"
+)
 KACCESS_AUTOSTART_SRC="$REPO_ROOT/overlay/etc/xdg/autostart/kaccess.desktop"
 KWIN_NL_META_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json"
 KWIN_NL_JS_SRC="$REPO_ROOT/overlay/usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js"
@@ -113,6 +139,7 @@ MIRROR_SYSCTL_SCHED="$REPO_ROOT/out/device-config/etc-sysctl.d/99-duo-sched.conf
 MIRROR_MPV_CONF="$REPO_ROOT/out/device-config/etc-mpv/mpv.conf"
 MIRROR_IRQ_AFF="$REPO_ROOT/out/device-config/usr-local-sbin/duo-irq-affinity"
 MIRROR_IRQ_SVC="$REPO_ROOT/out/device-config/etc-systemd/duo-irq-affinity.service"
+MIRROR_SYS_SLICE_A53="$REPO_ROOT/out/device-config/etc-systemd/system.slice.d/10-duo-a53-isolate.conf"
 MIRROR_KACCESS_AUTOSTART="$REPO_ROOT/out/device-config/autostart/kaccess.desktop"
 MIRROR_KWIN_NL_META="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/metadata.json"
 MIRROR_KWIN_NL_JS="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/contents/code/main.js"
@@ -155,10 +182,11 @@ DUO_NL_GUARD_BIN="$(find_arm64_binary \
 validate_local_sources() {
     echo "==> Validating DuoLinux global default sources..."
 
-    local f
+    local f rel
     for f in \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
         "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
+        "$SYS_SLICE_A53_SRC" \
         "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC"
     do
@@ -166,6 +194,21 @@ validate_local_sources() {
             echo "ERROR: Missing source file: $f" >&2
             exit 1
         fi
+    done
+
+    local a53_user_srcs=()
+    for rel in "${USER_A53_DROPINS[@]}"; do
+        local src="$REPO_ROOT/overlay/etc/systemd/user/$rel"
+        local mir="$REPO_ROOT/out/device-config/etc-systemd-user/$rel"
+        if [ ! -f "$src" ]; then
+            echo "ERROR: Missing source file: $src" >&2
+            exit 1
+        fi
+        if [ ! -f "$mir" ] || ! cmp -s "$src" "$mir"; then
+            echo "ERROR: Mirror missing or mismatch between $src and $mir" >&2
+            exit 1
+        fi
+        a53_user_srcs+=("$src")
     done
 
     # Verify overlay/ and out/device-config/ mirrors are byte-for-byte identical
@@ -181,6 +224,7 @@ validate_local_sources() {
         "$MPV_CONF_SRC|$MIRROR_MPV_CONF" \
         "$IRQ_AFF_SRC|$MIRROR_IRQ_AFF" \
         "$IRQ_SVC_SRC|$MIRROR_IRQ_SVC" \
+        "$SYS_SLICE_A53_SRC|$MIRROR_SYS_SLICE_A53" \
         "$KACCESS_AUTOSTART_SRC|$MIRROR_KACCESS_AUTOSTART" \
         "$KWIN_NL_META_SRC|$MIRROR_KWIN_NL_META" \
         "$KWIN_NL_JS_SRC|$MIRROR_KWIN_NL_JS" \
@@ -213,12 +257,13 @@ validate_local_sources() {
         node --check "$KWIN_NL_JS_SRC"
     fi
 
-    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, sysctl, mpv, irq-affinity, autostart, KWin JS/JSON, D-Bus service, QML
+    # Python validation: zero CRLF, environment.d(5), XML drirc, FEX Config.json, udev, tmpfiles.d, sysctl, mpv, irq-affinity, A53 systemd drop-ins, autostart, KWin JS/JSON, D-Bus service, QML
     python3 - \
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$UDEV_GPU_SRC" \
         "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
         "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
-        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" <<'PY'
+        "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$POWER_PROFILE_SRC" "$QML_SELECTOR_SRC" "$QML_POPUP_SRC" "$QML_MAIN_SRC" \
+        "$SYS_SLICE_A53_SRC" "${a53_user_srcs[@]}" <<'PY'
 import json
 import re
 import sys
@@ -231,12 +276,14 @@ from pathlib import Path
     kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
     gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
 ) = [Path(p) for p in sys.argv[1:21]]
+a53_dropins = [Path(p) for p in sys.argv[21:]]
 
 all_files = (
     env_p, prof_p, drirc_p, fex_p, udev_p,
     mm_p, sysctl_p, mpv_p, irq_aff_p, irq_svc_p,
     kaccess_p, kwin_meta_p, kwin_js_p, dbus_svc_p,
-    gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p
+    gm_p, gmctl_p, pprof_p, qml_sel_p, qml_pop_p, qml_main_p,
+    *a53_dropins,
 )
 
 # 1. Zero CRLF check across all text files
@@ -257,6 +304,8 @@ expected_env = {
     "FEX_VECTORTSOENABLED": "0",
     "FEX_MEMCPYSETTSOENABLED": "0",
     "FEX_MULTIBLOCK": "1",
+    "FEX_MAXINST": "500",
+    "FEX_DYNAMICL1CACHE": "0",
     "FEX_SMCCHECKS": "mtrack",
     "FEX_VOLATILEMETADATA": "1",
     "FEX_SILENTLOG": "1",
@@ -342,6 +391,8 @@ expected_fex = {
     "VectorTSOEnabled": "0",
     "MemcpySetTSOEnabled": "0",
     "Multiblock": "1",
+    "MaxInst": "500",
+    "DynamicL1Cache": "0",
     "SMCChecks": "mtrack",
     "VolatileMetadata": "1",
     "SilentLog": "1",
@@ -416,7 +467,22 @@ for qp in (qml_sel_p, qml_pop_p, qml_main_p):
     if qt.count("{") != qt.count("}") or qt.count("[") != qt.count("]"):
         sys.exit(f"ERROR: Unbalanced brackets/braces in {qp}")
 
-print("Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, THP/MGLRU tmpfiles OK, KWin NightLight Guard OK, QML OK, mirrors match")
+# 9. Systemd A53 CPU isolation drop-ins validation
+for dp in a53_dropins:
+    parent = dp.parent.name
+    if parent in ("plasma-kwin_wayland.service.d", "app.slice.d", "session.slice.d"):
+        sys.exit(f"ERROR: Forbidden A53 restriction on {parent}: {dp}")
+    lines = [l.strip() for l in dp.read_text(encoding="utf-8").splitlines() if l.strip() and not l.strip().startswith("#")]
+    expected_hdr = "[Slice]" if parent.endswith(".slice.d") else "[Service]"
+    if not lines or lines[0] != expected_hdr:
+        sys.exit(f"ERROR: {dp} must start with {expected_hdr}")
+    if "AllowedCPUs=0-3" not in lines:
+        sys.exit(f"ERROR: {dp} missing AllowedCPUs=0-3")
+    if parent in ("plasma-plasmashell.service.d", "plasma-krunner.service.d"):
+        if "AllowedCPUs=" not in lines:
+            sys.exit(f"ERROR: {dp} must reset AllowedCPUs= before AllowedCPUs=0-3 to override 10-duo-a73.conf")
+
+print(f"Validation PASS: zero CRLF, environment.d(5) OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, THP/MGLRU tmpfiles OK, {len(a53_dropins)} A53 isolation drop-ins OK, KWin NightLight Guard OK, QML OK, mirrors match")
 PY
 }
 
@@ -452,6 +518,21 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/mpv.conf" /etc/mpv/mpv.conf
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-irq-affinity" /usr/local/sbin/duo-irq-affinity
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-irq-affinity.service" /etc/systemd/system/duo-irq-affinity.service
+    "${sudo_cmd[@]}" install -d -o root -g root -m 0755 /etc/systemd/system/system.slice.d
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
+    if [ -d "$stage_dir/systemd-user" ]; then
+        local _drop_dir _drop_file _rel_dir _base
+        for _drop_dir in "$stage_dir"/systemd-user/*.d; do
+            [ -d "$_drop_dir" ] || continue
+            _rel_dir="$(basename "$_drop_dir")"
+            "${sudo_cmd[@]}" install -d -o root -g root -m 0755 "/etc/systemd/user/$_rel_dir"
+            for _drop_file in "$_drop_dir"/*.conf; do
+                [ -f "$_drop_file" ] || continue
+                _base="$(basename "$_drop_file")"
+                "${sudo_cmd[@]}" install -o root -g root -m 0644 "$_drop_file" "/etc/systemd/user/$_rel_dir/$_base"
+            done
+        done
+    fi
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/kaccess.desktop" /etc/xdg/autostart/kaccess.desktop
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
@@ -460,10 +541,15 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-gamemode-ctl" /usr/local/sbin/duo-gamemode-ctl
     "${sudo_cmd[@]}" install -o root -g root -m 0755 "$stage_dir/duo-power-profile" /usr/local/bin/duo-power-profile
 
-    # Mirror /etc/fex-emu/Config.json into FEX's compiled GLOBAL_DATA_DIRECTORY (/usr/share/fex-emu)
-    # when that directory exists and no non-symlink package config occupies it.
+    # Mirror /etc/fex-emu/Config.json into FEX's compiled GLOBAL_DATA_DIRECTORY
+    # (/usr/share/fex-emu and /usr/local/share/fex-emu for Wine/Hangover FEX DLLs)
+    # when no non-symlink package config occupies those paths.
     if [ -d /usr/share/fex-emu ] && { [ ! -e /usr/share/fex-emu/Config.json ] || [ -L /usr/share/fex-emu/Config.json ]; }; then
         "${sudo_cmd[@]}" ln -sfn /etc/fex-emu/Config.json /usr/share/fex-emu/Config.json
+    fi
+    "${sudo_cmd[@]}" install -d -o root -g root -m 0755 /usr/local/share/fex-emu
+    if [ ! -e /usr/local/share/fex-emu/Config.json ] || [ -L /usr/local/share/fex-emu/Config.json ]; then
+        "${sudo_cmd[@]}" ln -sfn /etc/fex-emu/Config.json /usr/local/share/fex-emu/Config.json
     fi
 
     # Reload udev rules and apply 10 ms Adreno 610 polling immediately when not in an active gamemode boost
@@ -490,7 +576,9 @@ install_from_staging() {
     fi
     if command -v systemctl >/dev/null 2>&1; then
         "${sudo_cmd[@]}" systemctl daemon-reload >/dev/null 2>&1 || true
-        "${sudo_cmd[@]}" systemctl enable --now duo-irq-affinity.service >/dev/null 2>&1 || true
+        "${sudo_cmd[@]}" systemctl set-property --runtime system.slice AllowedCPUs=0-3 >/dev/null 2>&1 || true
+        "${sudo_cmd[@]}" systemctl enable duo-irq-affinity.service >/dev/null 2>&1 || true
+        "${sudo_cmd[@]}" systemctl restart duo-irq-affinity.service >/dev/null 2>&1 || true
     fi
 
     # Gate kaccess autostart for user duo too (~27 MiB PSS reclaim, persists across plasma-desktop upgrades)
@@ -533,10 +621,29 @@ install_from_staging() {
             fi
         fi
         if [ -S "/run/user/${duo_uid}/bus" ]; then
+            local _u_units=(
+                background.slice pipewire.service pipewire-pulse.service wireplumber.service
+                filter-chain.service dbus.service xdg-desktop-portal.service
+                xdg-desktop-portal-kde.service xdg-desktop-portal-gtk.service
+                xdg-document-portal.service xdg-permission-store.service
+                plasma-kded6.service plasma-ksmserver.service plasma-plasmashell.service
+                plasma-krunner.service mpris-proxy.service gcr-ssh-agent.service
+                gnome-keyring-daemon.service ssh-agent.service duo-backkey.service
+                duo-touch-rclick.service
+            )
+            local _u_unit
             if [ "$(id -un)" = "duo" ]; then
+                DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" systemctl --user daemon-reload >/dev/null 2>&1 || true
+                for _u_unit in "${_u_units[@]}"; do
+                    DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" systemctl --user set-property --runtime "$_u_unit" AllowedCPUs=0-3 >/dev/null 2>&1 || true
+                done
                 DBUS_SESSION_BUS_ADDRESS="$duo_bus" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
                     DBUS_SESSION_BUS_ADDRESS="$duo_bus" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
             else
+                sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" systemctl --user daemon-reload >/dev/null 2>&1 || true
+                for _u_unit in "${_u_units[@]}"; do
+                    sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" systemctl --user set-property --runtime "$_u_unit" AllowedCPUs=0-3 >/dev/null 2>&1 || true
+                done
                 sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
                     sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$duo_bus" XDG_RUNTIME_DIR="/run/user/${duo_uid}" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
             fi
@@ -561,10 +668,10 @@ install_from_staging() {
 
     echo "==> Verifying fresh login shell environment:"
     env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${HOME:-/root}" bash -lc '
-        printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
+        printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_MAXINST=%s FEX_DYNAMICL1CACHE=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
             "${TU_DEBUG:-unset}" "${MESA_SHADER_CACHE_MAX_SIZE:-unset}" "${MESA_DISK_CACHE_SINGLE_FILE:-unset}" \
             "${MESA_VK_ENABLE_SUBMIT_THREAD:-unset}" "${MALLOC_ARENA_MAX:-unset}" "${FEX_VECTORTSOENABLED:-unset}" \
-            "${FEX_MEMCPYSETTSOENABLED:-unset}" "${FEX_MULTIBLOCK:-unset}" "${FEX_SILENTLOG:-unset}" "${FEX_DISABLETELEMETRY:-unset}"
+            "${FEX_MEMCPYSETTSOENABLED:-unset}" "${FEX_MULTIBLOCK:-unset}" "${FEX_MAXINST:-unset}" "${FEX_DYNAMICL1CACHE:-unset}" "${FEX_SILENTLOG:-unset}" "${FEX_DISABLETELEMETRY:-unset}"
     '
 }
 
@@ -586,6 +693,12 @@ cp "$SYSCTL_SCHED_SRC" "$LOCAL_STAGE/99-duo-sched.conf"
 cp "$MPV_CONF_SRC" "$LOCAL_STAGE/mpv.conf"
 cp "$IRQ_AFF_SRC" "$LOCAL_STAGE/duo-irq-affinity"
 cp "$IRQ_SVC_SRC" "$LOCAL_STAGE/duo-irq-affinity.service"
+mkdir -p "$LOCAL_STAGE/systemd-system/system.slice.d"
+cp "$SYS_SLICE_A53_SRC" "$LOCAL_STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf"
+for _rel in "${USER_A53_DROPINS[@]}"; do
+    mkdir -p "$LOCAL_STAGE/systemd-user/$(dirname "$_rel")"
+    cp "$REPO_ROOT/overlay/etc/systemd/user/$_rel" "$LOCAL_STAGE/systemd-user/$_rel"
+done
 cp "$KACCESS_AUTOSTART_SRC" "$LOCAL_STAGE/kaccess.desktop"
 cp "$KWIN_NL_META_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.metadata.json"
 cp "$KWIN_NL_JS_SRC" "$LOCAL_STAGE/duo-fullscreen-nightlight.main.js"
@@ -608,6 +721,8 @@ STAGE_FILES=(
     mpv.conf
     duo-irq-affinity
     duo-irq-affinity.service
+    systemd-system
+    systemd-user
     kaccess.desktop
     duo-fullscreen-nightlight.metadata.json
     duo-fullscreen-nightlight.main.js
@@ -695,6 +810,20 @@ $SUDO install -o root -g root -m 0644 "$STAGE/99-duo-sched.conf" /etc/sysctl.d/9
 $SUDO install -o root -g root -m 0644 "$STAGE/mpv.conf" /etc/mpv/mpv.conf
 $SUDO install -o root -g root -m 0755 "$STAGE/duo-irq-affinity" /usr/local/sbin/duo-irq-affinity
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-irq-affinity.service" /etc/systemd/system/duo-irq-affinity.service
+$SUDO install -d -o root -g root -m 0755 /etc/systemd/system/system.slice.d
+$SUDO install -o root -g root -m 0644 "$STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
+if [ -d "$STAGE/systemd-user" ]; then
+    for _drop_dir in "$STAGE"/systemd-user/*.d; do
+        [ -d "$_drop_dir" ] || continue
+        _rel_dir="$(basename "$_drop_dir")"
+        $SUDO install -d -o root -g root -m 0755 "/etc/systemd/user/$_rel_dir"
+        for _drop_file in "$_drop_dir"/*.conf; do
+            [ -f "$_drop_file" ] || continue
+            _base="$(basename "$_drop_file")"
+            $SUDO install -o root -g root -m 0644 "$_drop_file" "/etc/systemd/user/$_rel_dir/$_base"
+        done
+    done
+fi
 $SUDO install -o root -g root -m 0644 "$STAGE/kaccess.desktop" /etc/xdg/autostart/kaccess.desktop
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.metadata.json" /usr/share/kwin/scripts/duo-fullscreen-nightlight/metadata.json
 $SUDO install -o root -g root -m 0644 "$STAGE/duo-fullscreen-nightlight.main.js" /usr/share/kwin/scripts/duo-fullscreen-nightlight/contents/code/main.js
@@ -705,6 +834,10 @@ $SUDO install -o root -g root -m 0755 "$STAGE/duo-power-profile" /usr/local/bin/
 
 if [ -d /usr/share/fex-emu ] && { [ ! -e /usr/share/fex-emu/Config.json ] || [ -L /usr/share/fex-emu/Config.json ]; }; then
     $SUDO ln -sfn /etc/fex-emu/Config.json /usr/share/fex-emu/Config.json
+fi
+$SUDO install -d -o root -g root -m 0755 /usr/local/share/fex-emu
+if [ ! -e /usr/local/share/fex-emu/Config.json ] || [ -L /usr/local/share/fex-emu/Config.json ]; then
+    $SUDO ln -sfn /etc/fex-emu/Config.json /usr/local/share/fex-emu/Config.json
 fi
 
 if command -v udevadm >/dev/null 2>&1; then
@@ -728,7 +861,9 @@ if command -v sysctl >/dev/null 2>&1; then
 fi
 if command -v systemctl >/dev/null 2>&1; then
     $SUDO systemctl daemon-reload >/dev/null 2>&1 || true
-    $SUDO systemctl enable --now duo-irq-affinity.service >/dev/null 2>&1 || true
+    $SUDO systemctl set-property --runtime system.slice AllowedCPUs=0-3 >/dev/null 2>&1 || true
+    $SUDO systemctl enable duo-irq-affinity.service >/dev/null 2>&1 || true
+    $SUDO systemctl restart duo-irq-affinity.service >/dev/null 2>&1 || true
 fi
 
 if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
@@ -766,10 +901,19 @@ if id duo >/dev/null 2>&1 && [ -d /home/duo/.config ]; then
         fi
     fi
     if [ -S "/run/user/${DUO_UID}/bus" ]; then
+        _U_UNITS="background.slice pipewire.service pipewire-pulse.service wireplumber.service filter-chain.service dbus.service xdg-desktop-portal.service xdg-desktop-portal-kde.service xdg-desktop-portal-gtk.service xdg-document-portal.service xdg-permission-store.service plasma-kded6.service plasma-ksmserver.service plasma-plasmashell.service plasma-krunner.service mpris-proxy.service gcr-ssh-agent.service gnome-keyring-daemon.service ssh-agent.service duo-backkey.service duo-touch-rclick.service"
         if [ "$(id -un)" = "duo" ]; then
+            DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" systemctl --user daemon-reload >/dev/null 2>&1 || true
+            for _u_unit in $_U_UNITS; do
+                DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" systemctl --user set-property --runtime "$_u_unit" AllowedCPUs=0-3 >/dev/null 2>&1 || true
+            done
             DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
                 DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
         else
+            sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" systemctl --user daemon-reload >/dev/null 2>&1 || true
+            for _u_unit in $_U_UNITS; do
+                sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" systemctl --user set-property --runtime "$_u_unit" AllowedCPUs=0-3 >/dev/null 2>&1 || true
+            done
             sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || \
                 sudo -u duo env DBUS_SESSION_BUS_ADDRESS="$DUO_BUS" XDG_RUNTIME_DIR="/run/user/${DUO_UID}" busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
         fi
@@ -794,10 +938,10 @@ sha256sum \
 
 echo "==> Verifying fresh login shell environment:"
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${HOME:-/home/duo}" bash -lc '\''
-    printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
+    printf "TU_DEBUG=%s MESA_SHADER_CACHE_MAX_SIZE=%s MESA_DISK_CACHE_SINGLE_FILE=%s MESA_VK_ENABLE_SUBMIT_THREAD=%s MALLOC_ARENA_MAX=%s FEX_VECTORTSOENABLED=%s FEX_MEMCPYSETTSOENABLED=%s FEX_MULTIBLOCK=%s FEX_MAXINST=%s FEX_DYNAMICL1CACHE=%s FEX_SILENTLOG=%s FEX_DISABLETELEMETRY=%s\n" \
         "${TU_DEBUG:-unset}" "${MESA_SHADER_CACHE_MAX_SIZE:-unset}" "${MESA_DISK_CACHE_SINGLE_FILE:-unset}" \
         "${MESA_VK_ENABLE_SUBMIT_THREAD:-unset}" "${MALLOC_ARENA_MAX:-unset}" "${FEX_VECTORTSOENABLED:-unset}" \
-        "${FEX_MEMCPYSETTSOENABLED:-unset}" "${FEX_MULTIBLOCK:-unset}" "${FEX_SILENTLOG:-unset}" "${FEX_DISABLETELEMETRY:-unset}"
+        "${FEX_MEMCPYSETTSOENABLED:-unset}" "${FEX_MULTIBLOCK:-unset}" "${FEX_MAXINST:-unset}" "${FEX_DYNAMICL1CACHE:-unset}" "${FEX_SILENTLOG:-unset}" "${FEX_DISABLETELEMETRY:-unset}"
 '\''
 '
 echo "==> Done ($TARGET_HOST)."

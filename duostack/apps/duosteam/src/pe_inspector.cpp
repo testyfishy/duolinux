@@ -311,6 +311,200 @@ bool isNwjsGameDir(const QDir &dir) {
     return hasNwMarker;
 }
 
+bool isLinuxArm64ElfFile(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    unsigned char hdr[20]{};
+    if (f.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) < 20)
+        return false;
+    return hdr[0] == 0x7Fu && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F' &&
+           readU16Le(hdr + 18) == 0x00B7u;
+}
+
+bool asarJsonTreeHasNodeAddon(const QJsonObject &obj, const QDir &unpackedDir, const QString &relPrefix = {}) {
+    const QJsonObject files = obj.value(QStringLiteral("files")).toObject();
+    for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
+        const QString name = it.key();
+        const QJsonObject entry = it.value().toObject();
+        const QString relPath = relPrefix.isEmpty() ? name : (relPrefix + QLatin1Char('/') + name);
+        if (entry.contains(QStringLiteral("files"))) {
+            if (asarJsonTreeHasNodeAddon(entry, unpackedDir, relPath))
+                return true;
+        } else if (name.endsWith(QLatin1String(".node"), Qt::CaseInsensitive)) {
+            const QString unpackedPath = unpackedDir.filePath(relPath);
+            if (!QFileInfo::exists(unpackedPath) || !isLinuxArm64ElfFile(unpackedPath))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool hasIncompatibleElectronNativeAddon(const QDir &dir) {
+    const QString resPath = dir.filePath(QStringLiteral("resources"));
+    if (!QDir(resPath).exists())
+        return false;
+
+    // 1. Scan unpacked files under resources/ (app/node_modules, app.asar.unpacked, etc.) for *.node
+    QDirIterator it(resPath, QDir::Files, QDirIterator::Subdirectories);
+    int scanned = 0;
+    while (it.hasNext() && scanned < 4096) {
+        const QString fp = it.next();
+        ++scanned;
+        if (!fp.endsWith(QLatin1String(".node"), Qt::CaseInsensitive))
+            continue;
+        if (!isLinuxArm64ElfFile(fp))
+            return true;
+    }
+
+    // 2. Inspect resources/app.asar JSON file index for packed *.node native addons
+    const QString asarPath = dir.filePath(QStringLiteral("resources/app.asar"));
+    QFile asar(asarPath);
+    if (asar.open(QIODevice::ReadOnly) && asar.size() > 16) {
+        unsigned char hdr[16]{};
+        if (asar.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) == 16) {
+            const quint32 jsonLen = readU32Le(hdr + 12);
+            if (jsonLen >= 2u && jsonLen <= 4u * 1024u * 1024u && 16 + static_cast<qint64>(jsonLen) <= asar.size()) {
+                const QByteArray jsonRaw = asar.read(static_cast<qint64>(jsonLen));
+                const QJsonDocument doc = QJsonDocument::fromJson(jsonRaw);
+                if (doc.isObject()) {
+                    const QDir unpackedDir(dir.filePath(QStringLiteral("resources/app.asar.unpacked")));
+                    if (asarJsonTreeHasNodeAddon(doc.object(), unpackedDir))
+                        return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool isElectronGameDir(const QDir &dir) {
+    // Strictly disambiguate from NW.js titles
+    if (dirHasFileCaseInsensitive(dir, QStringLiteral("nw.dll")) ||
+        dirHasFileCaseInsensitive(dir, QStringLiteral("nw_elf.dll"))) {
+        return false;
+    }
+
+    const bool hasAsar = QFileInfo(dir.filePath(QStringLiteral("resources/app.asar"))).isFile();
+    const bool hasAppPkg = QFileInfo(dir.filePath(QStringLiteral("resources/app/package.json"))).isFile();
+    if (!hasAsar && !hasAppPkg)
+        return false;
+
+    if (!hasAsar) {
+        const bool hasElectronMarker =
+            dirHasFileCaseInsensitive(dir, QStringLiteral("chrome_elf.dll")) ||
+            dirHasFileCaseInsensitive(dir, QStringLiteral("license.electron.txt")) ||
+            dirHasFileCaseInsensitive(dir, QStringLiteral("v8_context_snapshot.bin")) ||
+            dirHasFileCaseInsensitive(dir, QStringLiteral("ffmpeg.dll")) ||
+            dirHasFileCaseInsensitive(dir, QStringLiteral("icudtl.dat")) ||
+            dirHasFileCaseInsensitive(dir, QStringLiteral("libegl.dll")) ||
+            QFileInfo(dir.filePath(QStringLiteral("resources/default_app.asar"))).isFile();
+        if (!hasElectronMarker)
+            return false;
+    }
+
+    // Safety guard: reject Electron titles shipping Windows PE / non-ARM64 native .node addons -> Wine fallback
+    if (hasIncompatibleElectronNativeAddon(dir))
+        return false;
+
+    return true;
+}
+
+bool isRenPy8GameDir(const QDir &dir) {
+    const QDir renpyDir(dir.filePath(QStringLiteral("renpy")));
+    const QDir gameDir(dir.filePath(QStringLiteral("game")));
+    if (!renpyDir.exists() || !gameDir.exists())
+        return false;
+
+    const QStringList gameFiles = gameDir.entryList(
+        {QStringLiteral("*.rpyc"), QStringLiteral("*.rpy"), QStringLiteral("*.rpyb"), QStringLiteral("*.rpa")},
+        QDir::Files);
+    if (gameFiles.isEmpty())
+        return false;
+
+    // Guard against legacy Ren'Py 7.x / Python 2.7 games (incompatible with Ren'Py 8 Python 3!)
+    const QDir libDir(dir.filePath(QStringLiteral("lib")));
+    bool hasPy3Marker = false;
+    bool hasPy2Marker = dirHasFileCaseInsensitive(dir, QStringLiteral("python27.dll"));
+    bool hasLegacyWinLib = false;
+    if (libDir.exists()) {
+        const QStringList subDirs = libDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &sub : subDirs) {
+            const QString low = sub.toLower();
+            if (low.startsWith(QLatin1String("py3-")) || low.startsWith(QLatin1String("python3"))) {
+                hasPy3Marker = true;
+            } else if (low.startsWith(QLatin1String("py2-")) || low.startsWith(QLatin1String("python2"))) {
+                hasPy2Marker = true;
+            } else if (low == QLatin1String("windows-x86_64") || low == QLatin1String("windows-i686")) {
+                hasLegacyWinLib = true;
+                if (dirHasFileCaseInsensitive(QDir(libDir.filePath(sub)), QStringLiteral("python27.dll")))
+                    hasPy2Marker = true;
+            }
+        }
+    }
+    if ((hasPy2Marker || hasLegacyWinLib) && !hasPy3Marker)
+        return false;
+
+    // Check renpy/vc_version.py or renpy/__init__.py for legacy Ren'Py 6.x/7.x version_tuple
+    for (const QString &verFile : {QStringLiteral("renpy/vc_version.py"), QStringLiteral("renpy/__init__.py")}) {
+        QFile vf(dir.filePath(verFile));
+        if (vf.open(QIODevice::ReadOnly)) {
+            const QByteArray head = vf.read(8192);
+            if (head.contains("version_tuple = (7,") || head.contains("version_tuple = (6,") ||
+                head.contains("version_tuple=(7,") || head.contains("version_tuple=(6,")) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool isHashLinkGameDir(const QDir &dir) {
+    QString bootPath;
+    for (const QString &name : dir.entryList(QDir::Files)) {
+        if (name.compare(QStringLiteral("hlboot.dat"), Qt::CaseInsensitive) == 0) {
+            bootPath = dir.filePath(name);
+            break;
+        }
+    }
+    if (bootPath.isEmpty())
+        return false;
+
+    QFile bf(bootPath);
+    if (!bf.open(QIODevice::ReadOnly))
+        return false;
+    unsigned char hdr[4]{};
+    if (bf.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) != 4)
+        return false;
+    if (hdr[0] != 'H' || hdr[1] != 'L' || hdr[2] != 'B' || hdr[3] < 2u || hdr[3] > 7u)
+        return false;
+
+    // Safety guard: reject if game ships custom proprietary/Windows-only .hdll plugins
+    // not provided by /opt/duosteam/arm64-hashlink/ (e.g. directx.hdll, steam.hdll, custom C++ hdlls).
+    static const QSet<QString> kSupportedHdlls = {
+        QStringLiteral("fmt"),
+        QStringLiteral("sdl"),
+        QStringLiteral("ssl"),
+        QStringLiteral("openal"),
+        QStringLiteral("ui"),
+        QStringLiteral("uv"),
+        QStringLiteral("sqlite"),
+        QStringLiteral("heaps"),
+    };
+    const QStringList files = dir.entryList(QDir::Files);
+    for (const QString &name : files) {
+        const QString low = name.toLower();
+        if (!low.endsWith(QLatin1String(".hdll")))
+            continue;
+        QString stem = low.left(low.size() - 5);
+        if (!kSupportedHdlls.contains(stem))
+            return false;
+    }
+
+    return true;
+}
+
 void detectSiblingEngineHints(PeBinaryProfile &prof) {
     const QFileInfo fi(prof.filePath);
     const QDir dir = fi.dir();
@@ -375,6 +569,28 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
     if (prof.engine == GameEngineKind::Unknown) {
         if (isNwjsGameDir(dir)) {
             prof.engine = GameEngineKind::NwjsNative;
+        }
+    }
+
+    // Electron apps: resources/app.asar or resources/app/package.json (disambiguated from NW.js,
+    // guarded against Windows PE / non-ARM64 native .node addons -> Wine fallback)
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isElectronGameDir(dir)) {
+            prof.engine = GameEngineKind::ElectronNative;
+        }
+    }
+
+    // Ren'Py 8.x (Python 3): renpy/ + game/*.{rpy,rpyc,rpyb,rpa} (guarded against legacy Ren'Py 7 Python 2)
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isRenPy8GameDir(dir)) {
+            prof.engine = GameEngineKind::RenPyNative;
+        }
+    }
+
+    // HashLink VM: valid HLB hlboot.dat (guarded against custom proprietary / directx Windows-only .hdlls)
+    if (prof.engine == GameEngineKind::Unknown) {
+        if (isHashLinkGameDir(dir)) {
+            prof.engine = GameEngineKind::HashLinkNative;
         }
     }
 
@@ -750,7 +966,8 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
             score += 240;
         }
         if ((prof.engine == GameEngineKind::NwjsNative || prof.engine == GameEngineKind::Love2dNative ||
-             prof.engine == GameEngineKind::FnaMonoNative) &&
+             prof.engine == GameEngineKind::FnaMonoNative || prof.engine == GameEngineKind::RenPyNative ||
+             prof.engine == GameEngineKind::ElectronNative || prof.engine == GameEngineKind::HashLinkNative) &&
             depth == 0) {
             score += 200;
         }
@@ -805,7 +1022,10 @@ void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProf
         profile.engine == GameEngineKind::Godot4Native ||
         profile.engine == GameEngineKind::NwjsNative ||
         profile.engine == GameEngineKind::Love2dNative ||
-        profile.engine == GameEngineKind::FnaMonoNative) {
+        profile.engine == GameEngineKind::FnaMonoNative ||
+        profile.engine == GameEngineKind::RenPyNative ||
+        profile.engine == GameEngineKind::ElectronNative ||
+        profile.engine == GameEngineKind::HashLinkNative) {
         // Native Wayland/XWayland compositor-paced 60 Hz (zero artificial sleep jitter!)
         cfg.fpsCap = FpsCap::FpsOff;
     } else if (profile.engine == GameEngineKind::JavaLibGdx) {

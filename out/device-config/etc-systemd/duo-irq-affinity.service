@@ -1,12 +1,14 @@
 [Unit]
-Description=Pin SM6125 peripheral IRQs to LITTLE A53 0-3 and isolate BIG A73 4-7
-After=local-fs.target network.target
+Description=Pin SM6125 peripheral IRQs, kernel workqueues, and housekeeping kthreads to LITTLE A53 0-3
+After=local-fs.target systemd-udevd.service network.target NetworkManager.service wpa_supplicant.service duo-usb-gadget.service
+Wants=network.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 AllowedCPUs=0-3
 ExecStart=/usr/local/sbin/duo-irq-affinity
+ExecStartPost=-/bin/sh -c 'systemctl stop duo-irq-affinity-late.timer 2>/dev/null || true; systemd-run --collect --no-block --quiet --on-active=12s --unit=duo-irq-affinity-late -p Slice=system.slice -p AllowedCPUs=0-3 /usr/local/sbin/duo-irq-affinity'
 
 [Install]
 WantedBy=multi-user.target

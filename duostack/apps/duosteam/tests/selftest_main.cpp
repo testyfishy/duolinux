@@ -1351,7 +1351,158 @@ sleep 30
                                 .arg(gameEngineLabel(pVx.engine)));
             }
 
-            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32 x86, PE32+ x64 + .bind, ELF64, Godot 3 Native, NW.js + RPG Maker MV/MZ Native ARM64; avg=%.2fms)\n",
+            // Verify Ren'Py 8.x (Python 3) detection -> RenPyNative + Native/Uncapped
+            const QString renpy8Dir = tempRoot.filePath(QStringLiteral("RenPy8Game"));
+            QDir().mkpath(renpy8Dir + QStringLiteral("/renpy"));
+            QDir().mkpath(renpy8Dir + QStringLiteral("/game"));
+            QDir().mkpath(renpy8Dir + QStringLiteral("/lib/py3-windows-x86_64"));
+            const QString renpy8Exe = renpy8Dir + QStringLiteral("/VisualNovel.exe");
+            if (!writeSyntheticPe(renpy8Exe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic Ren'Py 8 EXE fixture"));
+            {
+                QFile rf(renpy8Dir + QStringLiteral("/renpy/__init__.py"));
+                rf.open(QIODevice::WriteOnly);
+                rf.write("version_tuple = (8, 3, 7, 0)\n");
+                QFile sf(renpy8Dir + QStringLiteral("/game/script.rpy"));
+                sf.open(QIODevice::WriteOnly);
+                sf.write("label start:\n    return\n");
+            }
+            const PeBinaryProfile pRenpy8 = PeInspector::discoverBestExecutable(renpy8Dir);
+            if (!pRenpy8.valid || pRenpy8.filePath != renpy8Exe ||
+                pRenpy8.engine != GameEngineKind::RenPyNative ||
+                gameEngineLabel(pRenpy8.engine) != QLatin1String("Ren'Py 8 (Native ARM64)") ||
+                pRenpy8.recommendedGpu != GraphicsBackend::Native ||
+                pRenpy8.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed Ren'Py 8 native detection (exe=%1 engine=%2)")
+                                .arg(pRenpy8.filePath, gameEngineLabel(pRenpy8.engine)));
+            }
+            GameLaunchConfig recRenpy8;
+            PeInspector::applyRecommendations(recRenpy8, pRenpy8);
+            if (recRenpy8.fpsCap != FpsCap::FpsOff || recRenpy8.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for RenPyNative"));
+
+            // Verify legacy Ren'Py 7.x (Python 2.7) guard -> NOT promoted to RenPyNative (falls back to Wine)
+            const QString renpy7Dir = tempRoot.filePath(QStringLiteral("RenPy7LegacyGame"));
+            QDir().mkpath(renpy7Dir + QStringLiteral("/renpy"));
+            QDir().mkpath(renpy7Dir + QStringLiteral("/game"));
+            QDir().mkpath(renpy7Dir + QStringLiteral("/lib/python2.7"));
+            const QString renpy7Exe = renpy7Dir + QStringLiteral("/LegacyVN.exe");
+            if (!writeSyntheticPe(renpy7Exe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic Ren'Py 7 EXE fixture"));
+            {
+                QFile rf(renpy7Dir + QStringLiteral("/renpy/vc_version.py"));
+                rf.open(QIODevice::WriteOnly);
+                rf.write("version_tuple = (7, 4, 11, 2266)\n");
+                QFile sf(renpy7Dir + QStringLiteral("/game/script.rpyc"));
+                sf.open(QIODevice::WriteOnly);
+                sf.write("RENPY RPC2");
+            }
+            const PeBinaryProfile pRenpy7 = PeInspector::discoverBestExecutable(renpy7Dir);
+            if (!pRenpy7.valid || pRenpy7.engine == GameEngineKind::RenPyNative) {
+                return fail(QStringLiteral("PeInspector wrongly promoted legacy Ren'Py 7 (Python 2) to RenPyNative"));
+            }
+
+            // Verify clean Electron game detection -> ElectronNative (disambiguated from NW.js)
+            const QString elecDir = tempRoot.filePath(QStringLiteral("ElectronCleanGame"));
+            QDir().mkpath(elecDir + QStringLiteral("/resources/app"));
+            const QString elecExe = elecDir + QStringLiteral("/MyElectronGame.exe");
+            if (!writeSyntheticPe(elecExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic Electron EXE fixture"));
+            {
+                QFile pf(elecDir + QStringLiteral("/resources/app/package.json"));
+                pf.open(QIODevice::WriteOnly);
+                pf.write("{\"name\":\"MyElectronGame\",\"main\":\"main.js\"}\n");
+                QFile mf(elecDir + QStringLiteral("/resources/app/main.js"));
+                mf.open(QIODevice::WriteOnly);
+                mf.write("const { app } = require('electron'); app.quit();\n");
+                QFile cf(elecDir + QStringLiteral("/chrome_elf.dll"));
+                cf.open(QIODevice::WriteOnly);
+                cf.write("MZ");
+            }
+            const PeBinaryProfile pElec = PeInspector::discoverBestExecutable(elecDir);
+            if (!pElec.valid || pElec.filePath != elecExe ||
+                pElec.engine != GameEngineKind::ElectronNative ||
+                gameEngineLabel(pElec.engine) != QLatin1String("Electron (Native ARM64)") ||
+                pElec.recommendedGpu != GraphicsBackend::Native ||
+                pElec.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed Electron native detection (exe=%1 engine=%2)")
+                                .arg(pElec.filePath, gameEngineLabel(pElec.engine)));
+            }
+            GameLaunchConfig recElec;
+            PeInspector::applyRecommendations(recElec, pElec);
+            if (recElec.fpsCap != FpsCap::FpsOff || recElec.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for ElectronNative"));
+
+            // Verify Electron Windows PE .node safety guard -> falls back cleanly to Wine (NOT ElectronNative!)
+            const QString elecNodeDir = tempRoot.filePath(QStringLiteral("ElectronWinNodeGame"));
+            QDir().mkpath(elecNodeDir + QStringLiteral("/resources/app/node_modules/native_addon"));
+            const QString elecNodeExe = elecNodeDir + QStringLiteral("/NativeAddonGame.exe");
+            if (!writeSyntheticPe(elecNodeExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic Electron .node EXE fixture"));
+            {
+                QFile pf(elecNodeDir + QStringLiteral("/resources/app/package.json"));
+                pf.open(QIODevice::WriteOnly);
+                pf.write("{\"name\":\"NativeAddonGame\",\"main\":\"main.js\"}\n");
+                QFile cf(elecNodeDir + QStringLiteral("/chrome_elf.dll"));
+                cf.open(QIODevice::WriteOnly);
+                cf.write("MZ");
+                QFile nf(elecNodeDir + QStringLiteral("/resources/app/node_modules/native_addon/binding.node"));
+                nf.open(QIODevice::WriteOnly);
+                nf.write("MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00\xb8\x00\x00\x00", 20);
+            }
+            const PeBinaryProfile pElecNode = PeInspector::discoverBestExecutable(elecNodeDir);
+            if (!pElecNode.valid || pElecNode.engine == GameEngineKind::ElectronNative) {
+                return fail(QStringLiteral("PeInspector failed Windows PE .node safety guard for Electron"));
+            }
+
+            // Verify clean HashLink game detection (hlboot.dat HLB magic + standard HDLLs) -> HashLinkNative
+            const QString hlDir = tempRoot.filePath(QStringLiteral("HashLinkCleanGame"));
+            QDir().mkpath(hlDir);
+            const QString hlExe = hlDir + QStringLiteral("/HeapsGame.exe");
+            if (!writeSyntheticPe(hlExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic HashLink EXE fixture"));
+            {
+                QFile bf(hlDir + QStringLiteral("/hlboot.dat"));
+                bf.open(QIODevice::WriteOnly);
+                bf.write("HLB\x05\x00\x00\x00\x00", 8);
+                QFile sf(hlDir + QStringLiteral("/sdl.hdll"));
+                sf.open(QIODevice::WriteOnly);
+                sf.write("MZ");
+            }
+            const PeBinaryProfile pHl = PeInspector::discoverBestExecutable(hlDir);
+            if (!pHl.valid || pHl.filePath != hlExe ||
+                pHl.engine != GameEngineKind::HashLinkNative ||
+                gameEngineLabel(pHl.engine) != QLatin1String("HashLink (Native ARM64)") ||
+                pHl.recommendedGpu != GraphicsBackend::Native ||
+                pHl.recommendedSteamMode != SteamMode::None) {
+                return fail(QStringLiteral("PeInspector failed HashLink native detection (exe=%1 engine=%2)")
+                                .arg(pHl.filePath, gameEngineLabel(pHl.engine)));
+            }
+            GameLaunchConfig recHl;
+            PeInspector::applyRecommendations(recHl, pHl);
+            if (recHl.fpsCap != FpsCap::FpsOff || recHl.graphicsBackend != GraphicsBackend::Native)
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select Native + Uncapped for HashLinkNative"));
+
+            // Verify HashLink custom Windows-only .hdll safety guard -> falls back cleanly to Wine (NOT HashLinkNative!)
+            const QString hlCustomDir = tempRoot.filePath(QStringLiteral("HashLinkCustomHdllGame"));
+            QDir().mkpath(hlCustomDir);
+            const QString hlCustomExe = hlCustomDir + QStringLiteral("/CustomHdllGame.exe");
+            if (!writeSyntheticPe(hlCustomExe, true, false))
+                return fail(QStringLiteral("Failed writing synthetic HashLink custom .hdll EXE fixture"));
+            {
+                QFile bf(hlCustomDir + QStringLiteral("/hlboot.dat"));
+                bf.open(QIODevice::WriteOnly);
+                bf.write("HLB\x05\x00\x00\x00\x00", 8);
+                QFile df(hlCustomDir + QStringLiteral("/custom_proprietary.hdll"));
+                df.open(QIODevice::WriteOnly);
+                df.write("MZ");
+            }
+            const PeBinaryProfile pHlCustom = PeInspector::discoverBestExecutable(hlCustomDir);
+            if (!pHlCustom.valid || pHlCustom.engine == GameEngineKind::HashLinkNative) {
+                return fail(QStringLiteral("PeInspector failed custom .hdll safety guard for HashLink"));
+            }
+
+            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard; avg=%.2fms)\n",
                         peAvgMs);
         }
 

@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # /usr/local/sbin/duo-irq-affinity
-# Isolate SM6125 peripheral hardware IRQs onto LITTLE Cortex-A53 cores (0-3)
-# and spread high-rate GPU, storage/USB, and WiFi IRQs across CPUs 1, 2, 3 so
-# BIG Cortex-A73 cores (4-7) remain 100% interrupt-free for games, emulators & UI.
+# Isolate SM6125 peripheral hardware IRQs, unbound/writeback kernel workqueues,
+# and movable housekeeping kthreads onto LITTLE Cortex-A53 cores (0-3) so BIG
+# Cortex-A73 cores (4-7) remain free from OS/interrupt noise for KWin, games,
+# and emulators.
 set -euo pipefail
 
-[ -r /proc/interrupts ] || exit 0
-
-set_affinity() {
+set_irq_affinity() {
     local irq="$1"
     local cpus="$2"
     local aff="/proc/irq/${irq}/smp_affinity_list"
@@ -16,49 +15,169 @@ set_affinity() {
     return 0
 }
 
+cpulist_overlaps_a73() {
+    local list="$1"
+    local part a b
+    [ -n "$list" ] || return 1
+    IFS=',' read -ra _parts <<< "$list"
+    for part in "${_parts[@]}"; do
+        if [[ "$part" == *-* ]]; then
+            a="${part%-*}"
+            b="${part#*-}"
+            if [ "${b:-0}" -ge 4 ] 2>/dev/null; then
+                return 0
+            fi
+        else
+            if [ "${part:-0}" -ge 4 ] 2>/dev/null; then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+# 1. Pin peripheral hardware SPIs to A53 0-3 (spread GPU/disp->1, mmc/usb->2, wlan->3)
 pinned_all=0
 pinned_gpu=0
 pinned_io=0
 pinned_wifi=0
 
-while IFS= read -r line; do
-    # Match numeric IRQ rows only (skip header, IPI*, Err)
-    irq="${line%%:*}"
-    irq="${irq//[[:space:]]/}"
-    case "$irq" in
-        ''|*[!0-9]*) continue ;;
-    esac
-
-    # Skip per-CPU PPIs / timers / PMU that belong to every core
-    case "$line" in
-        *arch_timer*|*arch_mem_timer*|*arm-pmu*|*arm_pmu*) continue ;;
-    esac
-
-    target="0-3"
-    bucket="all"
-    case "$line" in
-        *gpu-irq*|*dsi_isr*|*dp_display_isr*|*venus*|*" msm")
-            target="1"
-            bucket="gpu"
-            ;;
-        *mmc0*|*mmc1*|*4744000.mmc*|*4784000.mmc*|*dwc3*)
-            target="2"
-            bucket="io"
-            ;;
-        *WLAN_CE_*)
-            target="3"
-            bucket="wifi"
-            ;;
-    esac
-
-    if set_affinity "$irq" "$target"; then
-        pinned_all=$((pinned_all + 1))
-        case "$bucket" in
-            gpu)  pinned_gpu=$((pinned_gpu + 1)) ;;
-            io)   pinned_io=$((pinned_io + 1)) ;;
-            wifi) pinned_wifi=$((pinned_wifi + 1)) ;;
+if [ -r /proc/interrupts ]; then
+    while IFS= read -r line; do
+        # Match numeric IRQ rows only (skip header, IPI*, Err)
+        irq="${line%%:*}"
+        irq="${irq//[[:space:]]/}"
+        case "$irq" in
+            ''|*[!0-9]*) continue ;;
         esac
-    fi
-done < /proc/interrupts
 
-echo "duo-irq-affinity: pinned ${pinned_all} peripheral IRQs to A53 0-3 (gpu/disp->cpu1:${pinned_gpu}, mmc/usb->cpu2:${pinned_io}, wlan->cpu3:${pinned_wifi}); A73 4-7 isolated."
+        # Skip per-CPU PPIs / timers / PMU that belong to every core
+        case "$line" in
+            *arch_timer*|*arch_mem_timer*|*arm-pmu*|*arm_pmu*) continue ;;
+        esac
+
+        target="0-3"
+        bucket="all"
+        case "$line" in
+            *gpu-irq*|*dsi_isr*|*dp_display_isr*|*venus*|*" msm")
+                target="1"
+                bucket="gpu"
+                ;;
+            *mmc0*|*mmc1*|*4744000.mmc*|*4784000.mmc*|*dwc3*)
+                target="2"
+                bucket="io"
+                ;;
+            *WLAN_CE_*)
+                target="3"
+                bucket="wifi"
+                ;;
+        esac
+
+        if set_irq_affinity "$irq" "$target"; then
+            pinned_all=$((pinned_all + 1))
+            case "$bucket" in
+                gpu)  pinned_gpu=$((pinned_gpu + 1)) ;;
+                io)   pinned_io=$((pinned_io + 1)) ;;
+                wifi) pinned_wifi=$((pinned_wifi + 1)) ;;
+            esac
+        fi
+    done < /proc/interrupts
+fi
+
+# 2. Confine unbound, writeback, and all writable virtual/bus workqueues to A53 0-3 (mask 0f)
+pinned_wq=0
+declare -A seen_wq=()
+shopt -s nullglob
+for wq_mask in \
+    /sys/devices/virtual/workqueue/cpumask \
+    /sys/bus/workqueue/devices/writeback/cpumask \
+    /sys/devices/virtual/workqueue/*/cpumask \
+    /sys/bus/workqueue/devices/*/cpumask
+do
+    [ -w "$wq_mask" ] || continue
+    real_path="$(readlink -f "$wq_mask" 2>/dev/null || printf '%s' "$wq_mask")"
+    if [ -n "${seen_wq[$real_path]:-}" ]; then
+        continue
+    fi
+    seen_wq[$real_path]=1
+    if printf '0f\n' > "$wq_mask" 2>/dev/null; then
+        pinned_wq=$((pinned_wq + 1))
+    fi
+done
+shopt -u nullglob
+
+get_cpus_allowed_list() {
+    local status_file="$1"
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            Cpus_allowed_list:*)
+                line="${line#Cpus_allowed_list:}"
+                printf '%s' "${line//[[:space:]]/}"
+                return 0
+                ;;
+        esac
+    done < "$status_file" 2>/dev/null || true
+    return 1
+}
+
+# 3. Safely pin movable non-per-CPU housekeeping kthreads to A53 0-3
+pinned_kthreads=0
+if command -v taskset >/dev/null 2>&1; then
+    for comm_path in /proc/[0-9]*/comm; do
+        [ -r "$comm_path" ] || continue
+        pid_dir="${comm_path%/comm}"
+        pid="${pid_dir#/proc/}"
+
+        # Kernel threads have an empty /proc/<pid>/cmdline; never touch PID 1/2
+        [ "$pid" -gt 2 ] 2>/dev/null || continue
+        [ -r "${pid_dir}/cmdline" ] || continue
+        _cmd=""
+        IFS= read -r -d '' _cmd < "${pid_dir}/cmdline" 2>/dev/null || true
+        [ -z "$_cmd" ] || continue
+
+        comm=""
+        IFS= read -r comm < "$comm_path" 2>/dev/null || continue
+        [ -n "$comm" ] || continue
+
+        # Skip per-CPU bound threads and display/GPU DRM workers
+        case "$comm" in
+            cpuhp/*|migration/*|ksoftirqd/*|idle_inject/*|kworker/[0-9]*:*)
+                continue
+                ;;
+            gpu-worker|disp_snapshot|atomic-worker-*|crtc_event:*|card*-crtc*|kworker/R-ring*)
+                continue
+                ;;
+            *arch_timer*|*arch_mem_timer*|*arm-pmu*|*arm_pmu*)
+                continue
+                ;;
+        esac
+
+        # Pin movable MM, FS/journal, RCU, housekeeping, rescuer, and chained-IRQ kthreads
+        should_pin=0
+        case "$comm" in
+            kswapd*|kcompactd*|khugepaged|ksmd|oom_reaper|kauditd|watchdogd|hwrng|psimon|kdevtmpfs|pool_workqueue_*)
+                should_pin=1
+                ;;
+            jbd2/*|ext4-*|rcu_preempt|rcu_sched|rcu_tasks*|rcu_exp_*|napi/*|irq/*)
+                should_pin=1
+                ;;
+            kworker/R-*)
+                should_pin=1
+                ;;
+        esac
+        [ "$should_pin" -eq 1 ] || continue
+
+        cur_aff="$(get_cpus_allowed_list "${pid_dir}/status" || true)"
+        if cpulist_overlaps_a73 "$cur_aff"; then
+            if taskset -pc 0-3 "$pid" >/dev/null 2>&1; then
+                new_aff="$(get_cpus_allowed_list "${pid_dir}/status" || true)"
+                if ! cpulist_overlaps_a73 "$new_aff"; then
+                    pinned_kthreads=$((pinned_kthreads + 1))
+                fi
+            fi
+        fi
+    done
+fi
+
+echo "duo-irq-affinity: pinned ${pinned_all} IRQs (gpu/disp->cpu1:${pinned_gpu}, mmc/usb->cpu2:${pinned_io}, wlan->cpu3:${pinned_wifi}), ${pinned_wq} workqueue cpumasks=0f, ${pinned_kthreads} housekeeping kthreads->A53 0-3; A73 4-7 isolated."

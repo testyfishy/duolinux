@@ -475,6 +475,9 @@ QString cloudRuntimeKindKey(CloudRuntimeKind kind) {
     case CloudRuntimeKind::NativeArm64Nwjs: return QStringLiteral("native-arm64-nwjs");
     case CloudRuntimeKind::NativeArm64Love2d: return QStringLiteral("native-arm64-love2d");
     case CloudRuntimeKind::NativeArm64FnaMono: return QStringLiteral("native-arm64-fna-mono");
+    case CloudRuntimeKind::NativeArm64RenPy: return QStringLiteral("native-arm64-renpy");
+    case CloudRuntimeKind::NativeArm64Electron: return QStringLiteral("native-arm64-electron");
+    case CloudRuntimeKind::NativeArm64HashLink: return QStringLiteral("native-arm64-hashlink");
     case CloudRuntimeKind::ThreeDMarkIpc: return QStringLiteral("3dmark-ipc");
     case CloudRuntimeKind::LinuxNative: return QStringLiteral("linux-native");
     case CloudRuntimeKind::LinuxX86_64: return QStringLiteral("linux-x86_64");
@@ -502,6 +505,12 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
         return CloudRuntimeKind::NativeArm64Love2d;
     case GameEngineKind::FnaMonoNative:
         return CloudRuntimeKind::NativeArm64FnaMono;
+    case GameEngineKind::RenPyNative:
+        return CloudRuntimeKind::NativeArm64RenPy;
+    case GameEngineKind::ElectronNative:
+        return CloudRuntimeKind::NativeArm64Electron;
+    case GameEngineKind::HashLinkNative:
+        return CloudRuntimeKind::NativeArm64HashLink;
     default:
         break;
     }
@@ -579,6 +588,12 @@ CloudRuntimeKind detectRuntimeKindForGame(const SteamGameEntry &game) {
                 return CloudRuntimeKind::NativeArm64Love2d;
             case GameEngineKind::FnaMonoNative:
                 return CloudRuntimeKind::NativeArm64FnaMono;
+            case GameEngineKind::RenPyNative:
+                return CloudRuntimeKind::NativeArm64RenPy;
+            case GameEngineKind::ElectronNative:
+                return CloudRuntimeKind::NativeArm64Electron;
+            case GameEngineKind::HashLinkNative:
+                return CloudRuntimeKind::NativeArm64HashLink;
             default:
                 break;
             }
