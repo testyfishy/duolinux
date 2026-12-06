@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "label": "system_post_m9",
+  "captured_utc": "2026-12-06T01:32:00Z",
+  "device": "Retroid Pocket Duo Lite (Qualcomm SM6125, 4x Cortex-A73 + 4x Cortex-A53, Adreno 610, 5.3 GiB RAM)",
+  "stack": {
+    "kernel": "Linux 7.2.11-nf-va48-a73-p2 #1 SMP PREEMPT_DYNAMIC aarch64 (K1 Lean C3 Clang 21.1.8 ThinLTO, NR_CPUS=8, NUMA=n, KVM=n, INIT_STACK_NONE, STACKPROTECTOR=n, 0 stack canaries, -6.1% .text, 282/282 .ko)",
+    "cmdline_unlocks": "nospectre_v2 ssbd=force-off (C4-1)",
+    "dtb_unlocks": "sm6125-retroid-pocket-duo-lite-phase2b.dtb (Kryo-260 DT cache sizes C1-5 + decoupled 1b8e200.pmu qcom-bwmon BIMC 547<->1804.8 MHz C2-5)",
+    "mesa": "Mesa 26.3.1 (/opt/mesa-a610, Clang 21.1.8 IR PGO + ThinLTO + Safe ICF + DT_RELR + 0001..0006: storage_16bit + THREAD128 FS + multiViewport + CS quirk + A6XX_2D direct scanout + ir3 /3 & tile-hoist + 0006 A610 LRZ fast-clear/feedback/dir-tracking)",
+    "dxvk_arm64ec": "DXVK 2.7.1 ARM64EC (-O3 -mcpu=cortex-a73 + gc-sections + safe ICF: -31.8% DLL footprint 12.04 -> 8.21 MB) + vkd3d-proton v2.14.1 ARM64EC + 32-bit dxvk-2.7.1/x32",
+    "fex": "FEX-2612 F1 (2 MiB PMD-aligned CodeBuffer & LookupCache, per-game fexTso ledger, DynamicL1Cache=0, MaxInst=500, SMCChecks=mtrack)",
+    "pipewire_dsp": "3-band native PipeWire builtin C biquad speaker DSP (0.0us suspended idle & USB-C bypass, -79% BUSY)",
+    "tier1_arm64_engines": 16,
+    "fan_profile": "balanced (L5-V4 2016<->1804.8 MHz A73 / 950 MHz GPU, PWM <= 80)",
+    "tainted": 0,
+    "boot_mount": "ro",
+    "dmesg_faults_delta": 0
+  },
+  "final_gates": {
+    "verify_global_persistence": { "pass": 52, "fail": 0 },
+    "duo_health_check": { "pass": 23, "warn": 0, "fail": 0 },
+    "apply_global_defaults_validate_only": "PASS",
+    "consecutive_clean_cold_reboots_verified": 2
+  },
+  "threedmark_ice_storm_m9": {
+    "cpu_full_suite_xwayland_windowed": {
+      "balanced": { "overall": 15543, "graphics": 16903, "physics": 12129, "gt1_fps": 72.00, "gt2_fps": 75.05, "phys_fps": 38.51, "faults": 0 },
+      "max": { "overall": 15984, "graphics": 16824, "physics": 13608, "gt1_fps": 72.00, "gt2_fps": 74.33, "phys_fps": 43.20, "faults": 0 }
+    },
+    "nl_inhibited_xwayland_windowed": {
+      "balanced": { "overall": 15567, "graphics": 16846, "physics": 12301, "gt1_fps": 72.41, "gt2_fps": 74.10, "phys_fps": 39.05, "faults": 0 },
+      "max": { "overall": 15928, "graphics": 16765, "physics": 13562, "gt1_fps": 71.83, "gt2_fps": 73.98, "phys_fps": 43.06, "faults": 0 }
+    },
+    "ceiling_breaker_peak_runs_same_stack": {
+      "lead_c_k1_max": { "overall": 16089, "graphics": 16998, "physics": 13554, "phys_fps": 43.03, "faults": 0 },
+      "lead_c_k1_balanced": { "overall": 15674, "graphics": 16964, "physics": 12381, "phys_fps": 39.30, "faults": 0 },
+      "lead_a_0006_dxvk_icf_max_cool": { "overall": 16183, "graphics": 17206, "physics": 13398, "gt1_fps": 74.11, "gt2_fps": 75.53, "phys_fps": 42.53, "faults": 0 }
+    }
+  },
+  "gpu_benchmarks": {
+    "vkpeak_950mhz_max": {
+      "fp32_scalar_gflops": 60.51,
+      "fp32_vec4_gflops": 59.22,
+      "fp16_scalar_gflops": 107.16,
+      "fp16_vec4_gflops": 115.47,
+      "int32_scalar_giops": 18.33,
+      "int32_vec4_giops": 20.07,
+      "int16_scalar_giops": 56.68,
+      "int16_vec4_giops": 59.21,
+      "int64_scalar_giops": 4.15,
+      "int64_vec4_giops": 2.04,
+      "int8_dotprod_giops": 334.79,
+      "copy_h2h_gbps": 5.12,
+      "copy_h2d_gbps": 5.00,
+      "copy_d2h_gbps": 0.50,
+      "copy_d2d_gbps": 4.11,
+      "faults": 0
+    },
+    "vkmark_2025_01_wayland_1280x720_immediate": {
+      "notes": "Measured with DUO_WSI_PREROTATE=0 and NightLight inhibited (duration=2s per scene, 6 scenes incl. desktop).",
+      "max_2016_950": {
+        "score": 1234,
+        "vertex_fps": 527,
+        "texture_fps": 619,
+        "shading_phong_fps": 523,
+        "effect2d_edge_fps": 753,
+        "desktop_fps": 1210,
+        "clear_fps": 3777,
+        "faults": 0
+      },
+      "balanced_l5v4_950": {
+        "score": 1248,
+        "vertex_fps": 680,
+        "texture_fps": 622,
+        "shading_phong_fps": 524,
+        "effect2d_edge_fps": 751,
+        "desktop_fps": 1172,
+        "clear_fps": 3740,
+        "faults": 0
+      }
+    },
+    "glmark2_es2_wayland_2023_01": {
+      "onscreen_phong_nightlight_inhibited_balanced_fps": 611,
+      "offscreen_5scene_max": {
+        "score": 381,
+        "build_fps": 599,
+        "texture_fps": 511,
+        "shading_phong_fps": 390,
+        "bump_high_poly_fps": 396,
+        "terrain_fps": 14
+      },
+      "faults": 0
+    }
+  },
+  "steam_and_arm64ec": {
+    "duobench_d3d11_x64_1200x675_10p": {
+      "balanced": { "avg_fps": 26.02, "avg_ms": 38.43, "p50_ms": 38.77, "p99_ms": 39.23, "init_ms": 948.03, "faults": 0 },
+      "max": { "avg_fps": 26.00, "avg_ms": 38.46, "p50_ms": 38.82, "p99_ms": 39.34, "init_ms": 762.51, "faults": 0 },
+      "k1_warm_init_ref": { "avg_fps": 25.71, "init_ms": 668.6, "p99_ms": 39.19, "faults": 0 }
+    },
+    "duobench_d3d11_x64_1200x675_12p": {
+      "balanced": { "avg_fps": 22.37, "avg_ms": 44.71, "p50_ms": 45.07, "p99_ms": 45.52, "init_ms": 940.58, "faults": 0 },
+      "max": { "avg_fps": 22.36, "avg_ms": 44.73, "p50_ms": 45.12, "p99_ms": 45.58, "init_ms": 828.08, "faults": 0 }
+    },
+    "duobench_d3d9_x64_arm64ec_1280x720_24p_balanced": {
+      "avg_fps": 6.87,
+      "p50_ms": 150.11,
+      "p99_ms": 151.15,
+      "init_ms": 1170.90,
+      "d3d9_stress_ref_fps": 137.13,
+      "faults": 0
+    },
+    "duobench_d3d12_x64_arm64ec_vkd3d_proton": {
+      "status": "verified_0_faults",
+      "unchanged_binary_ref_fps": 2650.96,
+      "p50_ms_ref": 0.339,
+      "faults": 0
+    },
+    "final_fantasy_vi_balanced_wayland_05x_tso1": {
+      "fps_med": 61.07,
+      "p50_ms": 16.38,
+      "p95_ms": 19.53,
+      "kwin_gpu_pct": 1.20,
+      "app_gpu_pct": 47.09,
+      "plane0": "XB24 UBWC 540x960 -> 1080x1920 QSEED3",
+      "faults": 0
+    },
+    "brotato_tier1_godot3_uncapped_balanced": {
+      "fps_avg": 115.75,
+      "fps_med": 90.12,
+      "p50_ms": 11.10,
+      "p99_ms": 12.76,
+      "fps_1pct_low": 78.34,
+      "sd_ms": 4.18,
+      "faults": 0
+    },
+    "crosscode_tier1_nwjs_balanced": {
+      "fps_med": 59.85,
+      "p50_ms": 16.71,
+      "faults": 0
+    }
+  },
+  "retro_emulators_balanced": {
+    "ppsspp_flower_2x_vulkan": {
+      "emu_gpu_pct": 22.65,
+      "kwin_gpu_pct": 0.0,
+      "plane0": "XB24 UBWC 1080x1920",
+      "a73_c": 65.1,
+      "gpu_c": 58.0,
+      "faults": 0
+    },
+    "ppsspp_flower_3x_vulkan": {
+      "emu_gpu_pct": 30.89,
+      "kwin_gpu_pct": 0.0,
+      "plane0": "XB24 UBWC 1080x1920",
+      "a73_c": 65.1,
+      "gpu_c": 58.7,
+      "faults": 0
+    },
+    "azahar_3ds_lenny_2x": {
+      "emu_gpu_pct": 25.59,
+      "kwin_gpu_pct": 0.0,
+      "plane0": "XB24 UBWC 1080x1920",
+      "a73_c": 63.8,
+      "gpu_c": 57.7,
+      "faults": 0
+    },
+    "azahar_3ds_toon_2x": {
+      "emu_gpu_pct": 27.35,
+      "kwin_gpu_pct": 0.0,
+      "plane0": "XB24 UBWC 1080x1920",
+      "a73_c": 64.5,
+      "gpu_c": 58.0,
+      "faults": 0
+    },
+    "ps2_armsx2_3_0_1_wayland_ui": {
+      "emu_gpu_pct": 8.53,
+      "kwin_gpu_pct": 0.0,
+      "a73_c": 64.1,
+      "gpu_c": 55.8,
+      "faults": 0
+    },
+    "ps2_play_mobile_vulkan_cube_elf": {
+      "emu_gpu_pct": 47.25,
+      "a73_c": 65.1,
+      "gpu_c": 60.3,
+      "faults": 0
+    },
+    "ps_vita_vita3k_r4518_duo3d_1x": {
+      "emu_gpu_pct": 18.20,
+      "kwin_gpu_pct": 1.11,
+      "plane0": "XB24 UBWC 675x1200 -> 1080x1920 QSEED3",
+      "a73_c": 65.1,
+      "gpu_c": 58.0,
+      "faults": 0
+    },
+    "ps_vita_vita3k_r4518_duo3d_2x": {
+      "emu_gpu_pct": 46.50,
+      "kwin_gpu_pct": 1.13,
+      "plane0": "XB24 UBWC 675x1200 -> 1080x1920 QSEED3",
+      "a73_c": 64.5,
+      "gpu_c": 59.3,
+      "faults": 0
+    },
+    "nds_melonds_ds_delve_3d": {
+      "emu_gpu_pct": 3.70,
+      "kwin_gpu_pct": 0.0,
+      "plane0": "XB24 UBWC 1080x1920",
+      "a73_c": 68.3,
+      "gpu_c": 57.7,
+      "faults": 0
+    },
+    "dc_flycast_ridgeline": {
+      "emu_gpu_pct": 13.47,
+      "kwin_gpu_pct": 0.0,
+      "plane0": "XB24 UBWC 1080x1920",
+      "a73_c": 66.1,
+      "gpu_c": 58.7,
+      "faults": 0
+    }
+  },
+  "video_playback_libmpv2_waylandvk": {
+    "1080p60_12mbps_h264_high42_duo_highfps_profile": {
+      "hwdec_current": "no (4x A73 NEON auto-profile >65M px/s)",
+      "fps_avg": 60.00,
+      "fps_med": 60.00,
+      "vo_drops_total": 0,
+      "vo_drops_steady": 0,
+      "dec_drops_total": 0,
+      "dec_drops_steady": 0,
+      "mpv_gpu_pct": 55.18,
+      "kwin_gpu_pct": 0.0,
+      "plane0": "XR24 UBWC 1080x1920",
+      "a73_c": 66.1,
+      "gpu_c": 61.9,
+      "faults": 0
+    }
+  },
+  "os_boot_idle_and_selftests": {
+    "systemd_analyze_kernel_initrd_s": 2.625,
+    "systemd_analyze_graphical_target_userspace_s": 25.621,
+    "core4_daemons_pss_mib": 3.07,
+    "core4_daemons_rss_mib": 14.99,
+    "kaccess_procs": 0,
+    "settled_idle_10s": {
+      "irq11_arch_timer_per_s": 64.5,
+      "inputplumber_cpu_pct": 0.0,
+      "gpu_cur_mhz": 320,
+      "pw_top_speaker_dsp_idle": "effect_input=S, effect_output=I 0.0us/0.0us (0 ERR), Speaker__sink=S",
+      "a73_max_c": 55.8,
+      "gpu_c": 53.8
+    },
+    "duosteam_selftest": {
+      "result": "11/11 PASS",
+      "elapsed_s": 36.15,
+      "sqlite_2k_bulk_ms": 584,
+      "sqlite_5pct_delta_ms": 496,
+      "fts5_search_ms": 3.81,
+      "pe_inspector_16_engines_avg_ms": 1.64,
+      "save_snapshotter_zstd1_ms": 26,
+      "save_snapshotter_ratio": 315.8
+    },
+    "duoretroid_selftest": {
+      "result": "9/9 PASS",
+      "elapsed_s": 3.58
+    }
+  }
+}

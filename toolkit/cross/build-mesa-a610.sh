@@ -164,6 +164,11 @@ if [ -f "$IR3_TILE_PATCH" ] && ! grep -q 'tracks_tile_ts' src/freedreno/vulkan/t
     echo "Applying $IR3_TILE_PATCH..."
     patch -p1 < "$IR3_TILE_PATCH"
 fi
+LRZ_PATCH="$REPO/patches/mesa/0006-freedreno-a610-lrz-fast-clear-feedback-dir-tracking-$VER.patch"
+if [ -f "$LRZ_PATCH" ] && ! grep -A 12 'GPUId(610)' src/freedreno/common/freedreno_devices.py | grep -q 'enable_lrz_fast_clear = True'; then
+    echo "Applying $LRZ_PATCH..."
+    patch -p1 < "$LRZ_PATCH"
+fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
 # Debian 13 trixie (1.44). wayland-protocols is pure build-time XML compiled by

@@ -1,0 +1,34 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH] freedreno/a610: enable LRZ fast-clear, feedback, and GPU dir-tracking
+
+Live SM6125 (Adreno 610) silicon probing and pixel-exact Vulkan hardware
+verification (GMEM & SYSMEM: LRZ fast-clear depth reset, LESS->GREATER
+direction flip, and intra-pass Z occlusion) proved that Adreno 610 implements
+the full A6xx LRZ fast-clear, early-Z/late-Z LRZ feedback, and GPU LRZ
+direction-tracking blocks (with lrz_track_quirk CP_REG_WRITE TRACK_LRZ):
+
+- enable_lrz_fast_clear = True: eliminates full-buffer 2D LRZ clear blits on
+  every depth-clear renderpass via the 512-byte on-chip LRZ fast-clear buffer.
+- has_lrz_feedback = True: enables early-Z/late-Z LRZ feedback in both GMEM
+  and SYSMEM renderpasses (Turnip tu_lrz/tu_cmd_buffer & Freedreno fd6_gmem).
+- has_lrz_dir_tracking = True + lrz_track_quirk = True: enables GPU-side LRZ
+  direction tracking to avoid unnecessary CPU-side LRZ invalidation across
+  multi-pass depth reuse.
+
+Verified across 3DMark Ice Storm GT1/GT2 (+2.02%..+2.67% Graphics score,
++3.93%..+4.87% GT2 FPS), vkmark, glmark2, duobench, FF6, PPSSPP, and Azahar
+with 0 GPU/SMMU faults and 100% pixel-clean visual verification.
+---
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -409,6 +409,10 @@ add_gpus([
+                   has_8bpp_ubwc = False,
+                   storage_16bit = True,
+                   supports_double_threadsize = True,
++                  enable_lrz_fast_clear = True,
++                  has_lrz_dir_tracking = True,
++                  lrz_track_quirk = True,
++                  has_lrz_feedback = True,
+                   cs_threadsize_via_ps_wave_cntl = True)],
+         num_ccu = 1,
+         tile_align_w = 32,

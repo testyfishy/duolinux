@@ -130,10 +130,10 @@ widl-mingw-tools-fallback = '$llvm_bin/arm64ec-w64-mingw32-widl'
 dlltool = '$llvm_bin/arm64ec-w64-mingw32-dlltool'
 
 [built-in options]
-c_args = ['-O3', '-mcpu=${TUNE_CPU}', '-Wno-unused-command-line-argument']
-cpp_args = ['-O3', '-mcpu=${TUNE_CPU}', '-Wno-unused-command-line-argument']
-c_link_args = ['-static-libgcc', '-Wl,--file-alignment=4096']
-cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,--file-alignment=4096']
+c_args = ['-O3', '-mcpu=${TUNE_CPU}', '-ffunction-sections', '-fdata-sections', '-Wno-unused-command-line-argument']
+cpp_args = ['-O3', '-mcpu=${TUNE_CPU}', '-ffunction-sections', '-fdata-sections', '-Wno-unused-command-line-argument']
+c_link_args = ['-static-libgcc', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,--file-alignment=4096']
+cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,--file-alignment=4096']
 
 [properties]
 needs_exe_wrapper = true

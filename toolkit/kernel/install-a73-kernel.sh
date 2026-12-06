@@ -33,8 +33,8 @@ TARGET_HOST="${DUO_ROOT_HOST:-root@10.55.0.1}"
 SSH_KEY="${DUO_KEY:-}"
 BOOT_DEV="${DUO_BOOT_DEV:-/dev/mmcblk1p88}"
 BOOT_MNT="/mnt/boot"
-PREV_KERNEL_NAME="KERNEL.7.2.11-nf-va48"
-PREV_ENTRY_NAME="duolinux-prev-va48.conf"
+PREV_KERNEL_NAME="${DUO_PREV_KERNEL_NAME:-KERNEL.7.2.11-nf-va48}"
+PREV_ENTRY_NAME="${DUO_PREV_ENTRY_NAME:-duolinux-prev-va48.conf}"
 
 MODE=""
 
@@ -68,6 +68,8 @@ while [ $# -gt 0 ]; do
         --status)        MODE="status"; shift ;;
         --out-dir)       OUT_DIR="${2:?--out-dir requires a path}"; shift 2 ;;
         --krel)          KREL="${2:?--krel requires a string}"; shift 2 ;;
+        --prev-kernel)   PREV_KERNEL_NAME="${2:?--prev-kernel requires a filename}"; shift 2 ;;
+        --prev-entry)    PREV_ENTRY_NAME="${2:?--prev-entry requires a filename}"; shift 2 ;;
         --host)          TARGET_HOST="${2:?--host requires USER@HOST}"; shift 2 ;;
         --key)           SSH_KEY="${2:?--key requires a path}"; shift 2 ;;
         -h|--help)       usage; exit 0 ;;
@@ -109,7 +111,7 @@ validate_local_artifacts() {
     fi
 
     # Verify kernel release string in Image
-    local banner
+    local banne
     banner="$(strings "$IMAGE_SRC" | grep -m1 "^Linux version ${KREL}" || true)"
     if [ -z "$banner" ]; then
         echo "ERROR: Kernel banner 'Linux version ${KREL}' not found in $IMAGE_SRC" >&2
@@ -347,15 +349,16 @@ if [ ! -s "${BOOT_MNT}/${PREV_KERNEL_NAME}" ]; then
 fi
 
 # Build fallback loader entry from current duolinux.conf (preserving exact Phase 2B DTB + cmdline)
+PREV_LABEL="${PREV_KERNEL_NAME#KERNEL.}"
 FALLBACK_ENTRY_TMP="$STAGE/${PREV_ENTRY_NAME}"
 if [ -f "${BOOT_MNT}/loader/entries/duolinux.conf" ]; then
     sed \
-        -e 's|^title[[:space:]].*|title      DuoLinux (Fallback 7.2.11-nf-va48)|' \
+        -e "s|^title[[:space:]].*|title      DuoLinux (Fallback ${PREV_LABEL})|" \
         -e "s|^linux[[:space:]].*|linux      /${PREV_KERNEL_NAME}|" \
         "${BOOT_MNT}/loader/entries/duolinux.conf" > "$FALLBACK_ENTRY_TMP"
 else
     cat > "$FALLBACK_ENTRY_TMP" <<FALLBACK_EOF
-title      DuoLinux (Fallback 7.2.11-nf-va48)
+title      DuoLinux (Fallback ${PREV_LABEL})
 linux      /${PREV_KERNEL_NAME}
 initrd     /initrd.img
 devicetree /dtbs/qcom/sm6125-retroid-pocket-duo-lite-phase2b.dtb

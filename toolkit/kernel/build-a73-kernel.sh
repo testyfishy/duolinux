@@ -28,6 +28,16 @@
 #     --compiler <clang-thinlto|clang|gcc>   Default: clang-thinlto
 #     --hz       <250|300|1000>              Default: 250
 #     --preempt  <full|lazy>                 Default: full (PREEMPT_DYNAMIC=y)
+#     --opt      <O2|O3>                     Default: O2 (O3 adds -O3 to KCFLAGS)
+#     --lean-c3                              Apply Phase-2 SM6125 C3 hot-path prune
+#                                            (NR_CPUS=8, NUMA=n, INIT_STACK_NONE,
+#                                             STACKPROTECTOR=n, RANDOMIZE_KSTACK_OFFSET=n,
+#                                             AUDIT=n, SLUB_DEBUG=n, UNMAP_KERNEL_AT_EL0=n,
+#                                             TASKSTATS/SCHED_INFO=n, KVM/HIBERNATION/KEXEC=n)
+#     --autofdo                              Enable CONFIG_AUTOFDO_CLANG=y (Stage-1 -gmlt
+#                                            or Stage-2 when paired with --autofdo-profile)
+#     --autofdo-profile PATH                 LLVM .afdo profile for CLANG_AUTOFDO_PROFILE=
+#     --tag STR                              Output subdir suffix (default: $COMPILER)
 #     --localversion STR                     Default: -nf-va48-a73
 #     --work-dir PATH                        Default: /root/duo-build/kernel-a73
 #     --src-repo PATH                        Default: /root/build-7211-va48/linux
@@ -40,6 +50,11 @@ set -euo pipefail
 COMPILER="clang-thinlto"
 HZ_VAL="250"
 PREEMPT_DEFAULT="full"
+OPT_LEVEL="O2"
+LEAN_C3=0
+AUTOFDO=0
+AUTOFDO_PROFILE=""
+TAG=""
 LOCALVER="-nf-va48-a73"
 WORK_DIR="/root/duo-build/kernel-a73"
 SRC_REPO="/root/build-7211-va48/linux"
@@ -49,25 +64,44 @@ CLEAN=0
 JOBS="$(nproc)"
 
 usage() {
-    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --compiler)     COMPILER="${2:?--compiler requires a value}"; shift 2 ;;
-        --hz)           HZ_VAL="${2:?--hz requires 250|300|1000}"; shift 2 ;;
-        --preempt)      PREEMPT_DEFAULT="${2:?--preempt requires full|lazy}"; shift 2 ;;
-        --localversion) LOCALVER="${2:?--localversion requires a value}"; shift 2 ;;
-        --work-dir)     WORK_DIR="${2:?--work-dir requires a path}"; shift 2 ;;
-        --src-repo)     SRC_REPO="${2:?--src-repo requires a path}"; shift 2 ;;
-        --base-config)  BASE_CONFIG="${2:?--base-config requires a path}"; shift 2 ;;
-        --config-only)  CONFIG_ONLY=1; shift ;;
-        --clean)        CLEAN=1; shift ;;
-        -j)             JOBS="${2:?--jobs requires N}"; shift 2 ;;
-        -h|--help)      usage; exit 0 ;;
-        *)              echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        --compiler)        COMPILER="${2:?--compiler requires a value}"; shift 2 ;;
+        --hz)              HZ_VAL="${2:?--hz requires 250|300|1000}"; shift 2 ;;
+        --preempt)         PREEMPT_DEFAULT="${2:?--preempt requires full|lazy}"; shift 2 ;;
+        --opt)             OPT_LEVEL="${2:?--opt requires O2|O3}"; shift 2 ;;
+        --lean-c3)         LEAN_C3=1; shift ;;
+        --autofdo)         AUTOFDO=1; shift ;;
+        --autofdo-profile) AUTOFDO=1; AUTOFDO_PROFILE="${2:?--autofdo-profile requires a path}"; shift 2 ;;
+        --tag)             TAG="${2:?--tag requires a string}"; shift 2 ;;
+        --localversion)    LOCALVER="${2:?--localversion requires a value}"; shift 2 ;;
+        --work-dir)        WORK_DIR="${2:?--work-dir requires a path}"; shift 2 ;;
+        --src-repo)        SRC_REPO="${2:?--src-repo requires a path}"; shift 2 ;;
+        --base-config)     BASE_CONFIG="${2:?--base-config requires a path}"; shift 2 ;;
+        --config-only)     CONFIG_ONLY=1; shift ;;
+        --clean)           CLEAN=1; shift ;;
+        -j)                JOBS="${2:?--jobs requires N}"; shift 2 ;;
+        -h|--help)         usage; exit 0 ;;
+        *)                 echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+case "$OPT_LEVEL" in
+    O2|O3) ;;
+    *) echo "ERROR: --opt must be O2 or O3 (got: $OPT_LEVEL)" >&2; exit 2 ;;
+esac
+if [ "$AUTOFDO" = "1" ] && [ "$COMPILER" = "gcc" ]; then
+    echo "ERROR: --autofdo requires --compiler clang or clang-thinlto" >&2
+    exit 2
+fi
+if [ -n "$AUTOFDO_PROFILE" ] && [ ! -f "$AUTOFDO_PROFILE" ]; then
+    echo "ERROR: AutoFDO profile not found: $AUTOFDO_PROFILE" >&2
+    exit 1
+fi
+[ -n "$TAG" ] || TAG="$COMPILER"
 
 case "$COMPILER" in
     clang-thinlto|clang|gcc) ;;
@@ -88,10 +122,10 @@ esac
 [ -f "$BASE_CONFIG" ]   || { echo "ERROR: Base config not found: $BASE_CONFIG" >&2; exit 1; }
 
 SRC_CLONE="$WORK_DIR/src"
-BUILD_DIR="$WORK_DIR/build-${COMPILER}"
-STAGE_DIR="$WORK_DIR/stage-${COMPILER}"
-OUT_DIR="$WORK_DIR/out-${COMPILER}"
-LOG_FILE="$WORK_DIR/build-${COMPILER}.log"
+BUILD_DIR="$WORK_DIR/build-${TAG}"
+STAGE_DIR="$WORK_DIR/stage-${TAG}"
+OUT_DIR="$WORK_DIR/out-${TAG}"
+LOG_FILE="$WORK_DIR/build-${TAG}.log"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR"
 
@@ -118,6 +152,11 @@ MAKE_ARGS=(
     LOCALVERSION=
 )
 
+OPT_FLAG=""
+if [ "$OPT_LEVEL" = "O3" ]; then
+    OPT_FLAG="-O3 "
+fi
+
 case "$COMPILER" in
     clang-thinlto)
         for tool in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip llvm-readelf llvm-objdump; do
@@ -125,23 +164,29 @@ case "$COMPILER" in
         done
         # Clang uses -mtune=cortex-a73 (Clang rejects GCC's big.LITTLE dot syntax);
         # -mtune only affects scheduling/cost model and preserves -mgeneral-regs-only & ARMv8.0 ISA.
-        KCFLAGS_VAL="-mtune=cortex-a73"
+        KCFLAGS_VAL="${OPT_FLAG}-mtune=cortex-a73"
         MAKE_ARGS+=(LLVM=1 LLVM_IAS=1 "KCFLAGS=$KCFLAGS_VAL")
-        COMPILER_DESC="$(clang --version | head -n 1) + $(ld.lld --version | head -n 1) | ThinLTO | KCFLAGS=$KCFLAGS_VAL"
+        if [ -n "$AUTOFDO_PROFILE" ]; then
+            MAKE_ARGS+=("CLANG_AUTOFDO_PROFILE=$AUTOFDO_PROFILE")
+        fi
+        COMPILER_DESC="$(clang --version | head -n 1) + $(ld.lld --version | head -n 1) | ThinLTO | ${OPT_LEVEL} | KCFLAGS=$KCFLAGS_VAL | lean_c3=${LEAN_C3} | autofdo=${AUTOFDO}"
         ;;
     clang)
         for tool in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip llvm-readelf llvm-objdump; do
             command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: Missing $tool (install lld llvm clang)" >&2; exit 1; }
         done
-        KCFLAGS_VAL="-mtune=cortex-a73"
+        KCFLAGS_VAL="${OPT_FLAG}-mtune=cortex-a73"
         MAKE_ARGS+=(LLVM=1 LLVM_IAS=1 "KCFLAGS=$KCFLAGS_VAL")
-        COMPILER_DESC="$(clang --version | head -n 1) + $(ld.lld --version | head -n 1) | No-LTO | KCFLAGS=$KCFLAGS_VAL"
+        if [ -n "$AUTOFDO_PROFILE" ]; then
+            MAKE_ARGS+=("CLANG_AUTOFDO_PROFILE=$AUTOFDO_PROFILE")
+        fi
+        COMPILER_DESC="$(clang --version | head -n 1) + $(ld.lld --version | head -n 1) | No-LTO | ${OPT_LEVEL} | KCFLAGS=$KCFLAGS_VAL | lean_c3=${LEAN_C3} | autofdo=${AUTOFDO}"
         ;;
     gcc)
         command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 || { echo "ERROR: Missing aarch64-linux-gnu-gcc" >&2; exit 1; }
-        KCFLAGS_VAL="-mtune=cortex-a73.cortex-a53"
+        KCFLAGS_VAL="${OPT_FLAG}-mtune=cortex-a73.cortex-a53"
         MAKE_ARGS+=(CROSS_COMPILE=aarch64-linux-gnu- "KCFLAGS=$KCFLAGS_VAL")
-        COMPILER_DESC="$(aarch64-linux-gnu-gcc --version | head -n 1) | No-LTO | KCFLAGS=$KCFLAGS_VAL"
+        COMPILER_DESC="$(aarch64-linux-gnu-gcc --version | head -n 1) | No-LTO | ${OPT_LEVEL} | KCFLAGS=$KCFLAGS_VAL | lean_c3=${LEAN_C3}"
         ;;
 esac
 
@@ -183,6 +228,38 @@ fi
 # Debug/trace slimming (keep KALLSYMS=y, PERF_EVENTS=y, ARM_PMU=y, DEBUG_FS=y)
 $SC -d DEBUG_INFO -e DEBUG_INFO_NONE -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -d DEBUG_INFO_REDUCED
 $SC -d RCU_TRACE
+
+# Optional Phase-2 SM6125 C3 hot-path & dead-subsystem prune
+# Preserves 282/282 .ko parity, EFI/PCI/ACPI, CGROUP_BPF/SECCOMP, all real
+# Cortex-A53/A73/QCOM errata, and Spectre v2/BHB/SSBD fallback for duolinux-hardened.conf.
+if [ "$LEAN_C3" = "1" ]; then
+    $SC -e EXPERT
+    # Exact 8-core SM6125 cpumask (8 bytes instead of 64B off-stack cpumask_var_t)
+    $SC --set-val NR_CPUS 8
+    # Single-node UMA SoC: drop NUMA, NUMA_BALANCING, FUTEX_MPOL, USE_PERCPU_NUMA_NODE_ID
+    $SC -d NUMA -d NUMA_BALANCING -d NUMA_BALANCING_DEFAULT_ENABLED -d OF_NUMA -d ACPI_NUMA
+    # Drop per-function zero-init stack stores (-ftrivial-auto-var-init=zero) & 13.8k stack canaries
+    $SC -d INIT_STACK_ALL_ZERO -e INIT_STACK_NONE
+    $SC -d STACKPROTECTOR -d STACKPROTECTOR_STRONG -d STACKPROTECTOR_PER_TASK
+    # Drop syscall-entry prandom_u32_state & audit hooks
+    $SC -d RANDOMIZE_KSTACK_OFFSET -d RANDOMIZE_KSTACK_OFFSET_DEFAULT
+    $SC -d AUDIT -d AUDITSYSCALL
+    # Drop SLUB debug overhead & Meltdown KPTI (Kryo 260 Gold/Silver both in kpti_safe_list)
+    $SC -d SLUB_DEBUG
+    $SC -d UNMAP_KERNEL_AT_EL0
+    # Drop per-task/per-I/O accounting & unreachable EL1 virtualization/hibernation/kexec
+    # (dropping KVM also drops CONFIG_PREEMPT_NOTIFIERS from __schedule and CONFIG_MMU_NOTIFIER from TLB/mm!)
+    $SC -d TASKSTATS -d TASK_XACCT -d TASK_IO_ACCOUNTING -d BSD_PROCESS_ACCT -d SCHED_INFO
+    $SC -d KVM -d VIRTUALIZATION
+    $SC -d HIBERNATION -d KEXEC -d KEXEC_CORE -d CRASH_DUMP
+fi
+
+# Optional Clang AutoFDO (Stage-1 -gmlt line tables or Stage-2 profile use)
+if [ "$AUTOFDO" = "1" ]; then
+    $SC -e AUTOFDO_CLANG
+else
+    $SC -d AUTOFDO_CLANG
+fi
 
 # Strip strictly post-ARMv8.0-A CPU extensions absent on SM6125 silicon
 # (MIDR 0x51af8002 Kryo 260 Gold + 0x51af8014 Kryo 260 Silver:
@@ -332,6 +409,24 @@ do
     assert_unset "$sym"
 done
 
+if [ "$LEAN_C3" = "1" ]; then
+    assert_cfg "NR_CPUS" "8"
+    assert_cfg "INIT_STACK_NONE" "y"
+    assert_cfg "MITIGATE_SPECTRE_BRANCH_HISTORY" "y"
+    for sym in \
+        NUMA NUMA_BALANCING FUTEX_MPOL CPUMASK_OFFSTACK \
+        INIT_STACK_ALL_ZERO STACKPROTECTOR STACKPROTECTOR_STRONG \
+        RANDOMIZE_KSTACK_OFFSET AUDIT AUDITSYSCALL SLUB_DEBUG \
+        UNMAP_KERNEL_AT_EL0 TASKSTATS SCHED_INFO \
+        KVM PREEMPT_NOTIFIERS MMU_NOTIFIER HIBERNATION KEXEC
+    do
+        assert_unset "$sym"
+    done
+fi
+if [ "$AUTOFDO" = "1" ]; then
+    assert_cfg "AUTOFDO_CLANG" "y"
+fi
+
 [ "$FAIL" = "0" ] || { echo "ERROR: $FAIL Kconfig assertion(s) failed!" >&2; exit 1; }
 
 KREL="$(make -s "${MAKE_ARGS[@]}" kernelrelease)"
@@ -386,7 +481,7 @@ K_MAGIC="$(od -An -tx1 -N2 "$OUT_DIR/KERNEL-${KREL}" | tr -d ' \n')"
 IMG_MAGIC="$(dd if="$OUT_DIR/Image-${KREL}" bs=1 skip=56 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
 [ "$IMG_MAGIC" = "41524d64" ] || { echo "ERROR: Image-${KREL} bad ARM64 magic: $IMG_MAGIC" >&2; exit 1; }
 
-# 7b. Verify kernel banner
+# 7b. Verify kernel banne
 BANNER="$(strings "$OUT_DIR/Image-${KREL}" | grep -m1 "^Linux version ${KREL}" || true)"
 [ -n "$BANNER" ] || { echo "ERROR: Kernel version banner not found in Image-${KREL}" >&2; exit 1; }
 
