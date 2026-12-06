@@ -57,6 +57,34 @@ Live post-2×-cold-reboot verification on **`7.2.11-nf-va48-a73-p2` (Lean `K1`) 
 - **Retro Emulators & `1080p60` Video (`Balanced`, `0` faults):** **PPSSPP** `2×` `22.65%` GPU / `3×` **`30.89%` GPU** (`0.00%` KWin, `XB24` UBWC `plane-0`); **Azahar 3DS** `lenny` **`25.59%` GPU** / `toon` **`27.35%` GPU** (`0.00%` KWin, `XB24` UBWC `plane-0`); **ARMSX2** `8.53%` App GPU (`0.00%` KWin) & **Play!** `cube.elf` `47.25%` Emu GPU; **Vita3K** `1×` **`18.20%` GPU** / `2×` `46.50%` GPU (`XB24` UBWC `plane-0`); **melonDS DS** `3.70%` GPU (`0.00%` KWin); **Dreamcast Flycast** `13.47%` GPU (`0.00%` KWin); **`1080p60` `libmpv2` Vulkan** **`60.00 FPS` avg/med (`0` VO drops / `0` dec drops, `0.00%` KWin GPU, `XR24` UBWC `plane-0`)**.
 - **OS Boot, Settled Idle & DuoStack Selftests:** `systemd-analyze` kernel + initrd **`2.625 s` ★** (`-4.9%` vs P2B `2.760 s`, **`6.84×`** vs early `17.957 s`; `graphical.target 25.621 s` ★ `-5.4%`); 4 core C++20 daemons **`3.07 MiB` unique PSS** (`14.99 MiB` RSS, `kaccess=0`, `0` idle Python); settled 10 s idle **`IRQ 11 64.5 /s` ★** (`-14.3%` vs P2B `75.3 /s`, **`-85.8%`** vs early), `InputPlumber 0.000%`, `gpu_cur=320 MHz`, `pw-top` speaker DSP **`S`/`I` `0.0us/0.0us` (`0` ERR)**; **`duosteam-selftest 11/11 PASS`** (SQLite 2K bulk **`584 ms` ★**, 5% delta **`496 ms` ★**, FTS5 **`3.81 ms`**, 16-engine `PeInspector` **`1.64 ms` ★**, zstd-1 `26 ms`); **`duoretroid-selftest 9/9 PASS` (`3.58 s`)**.
 
+#### Real In-Game Steam Gameplay Stress Tests — All 4 Installed Titles ([`steam_ingame_stress.json`](benchmarks/steam_ingame_stress.json), `Balanced`, `duosteam-run`, `2026-12-06`)
+
+Sustained real in-game gameplay (not title screens) across all 4 installed Steam games (`200.9 s` total active play, visually verified via live screenshots, `PWM ≤ 59`, Syncthing auto-paused `paused=True`, `0` crashes, `0` GPU/SMMU faults, user saves untouched):
+
+| Steam Title (`AppID`) | Runtime (`duosteam-run`) | Active Gameplay Window | Avg / Med FPS | `1% Low` | `p50` / `p99` ms | GPU % (`KWin %`) | CPU % | Temps (`GPU / A73 °C`) | Fan Max (`PWM / RPM`) | `plane-0` Scanout |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **Brotato** (`1942280`) | Tier 1 ARM64 Godot 3 (`GLES2`, `1080p` uncapped) | Wave 2 (`19.7 s`) · Wave 3 (`24.7 s`) arena combat | **`116.47 / 117.68`** · **`113.75 / 111.82`** | `75.44` · `55.88` | `8.50 / 13.26` · `8.94 / 17.89` | `98.3% (8.1%)` · `99.2% (8.4%)` | `16.7%` · `16.8%` | `68.9 / 62.1` · `69.9 / 63.0` | `47 / 7,126` · `50 / 7,448` | `AR30` UBWC `1080×1920` |
+| **CrossCode** (`368340`) | Tier 1 ARM64 NW.js `v0.121.0` (Wayland Ozone + ANGLE GLES 3.2) | `hideout.entrance` (`40.3 s`) traversal, dash, aim & throw | **`59.40 / 59.81`** | `47.85` | `16.72 / 20.90` (`SD 0.60`) | `78.3% (10.1%)` | `29.6%` | `71.5 / 69.5` | `59 / 8,320` | `AR30` UBWC `1080×1920` |
+| **Slay the Spire** (`646570`) | Tier 1 ARM64 OpenJDK 21 Gen-ZGC (`GL 4.6`, `675p→1080p` uncapped) | Floor 1 Combat (`36.5 s`) Ironclad vs Cultist card play | **`93.65 / 94.31`** | `45.43` | `10.60 / 22.01` (`SD 1.58`) | `98.9% (9.5%)` | `15.9%` | `72.3 / 66.1` | `59 / 8,331` | `AR30` UBWC `1080×1920` |
+| **FINAL FANTASY VI** (`1173820`) | Tier 2 Wine `11.16` `/dev/ntsync` + FEX-2612 `2M` PMD (`fexTso=true`) + DXVK `2.7.1` ICF + Wayland `0.5×` | Narshe Town (`40.4 s`) · Guard×2 ATB Battle (`39.2 s`) | **`20.73 / 22.08`** · **`20.58 / 21.63`** | `9.81` · `12.73` | `45.28 / 101.89` · `46.24 / 78.54` | `32.1% (0.31%)` · `23.0% (0.30%)` | `24.9%` · `24.6%` | `61.5 / 65.7` · `61.1 / 65.5` | `41 / 6,598` · `41 / 6,598` | **`XB24` UBWC `540×960→1080×1920` QSEED3 Direct Scanout** |
+
+#### Live Dual-Screen Audit — All 10 DuoStack & Control Apps ([`duostack_apps_audit.json`](benchmarks/duostack_apps_audit.json)) & Ultra-Low-Resource Syncthing (`2026-12-06`)
+
+All 10 native C++20/Qt6 apps visually inspected via live dual-screen screenshots (`10/10 PASS`, `0` QML/Wayland/GL errors, `0` crashes, `0` lingering processes, `0` faults; `duosteam-selftest 11/11` & `duoretroid-selftest 9/9` PASS), with `syncthing@duo.service` active on A53 `0–3` (`21.6–22.0 MiB` RSS / `13.4–13.6 MiB` PSS, `0.000%` idle CPU, `50 MiB` hash peak `21.6 MiB` RSS / `0` A73 hits / `0` PipeWire xruns, async `0 ms` Game Mode auto-pause/resume):
+
+| App | Launch (`1st / All` ms) | Placement (`DSI-1` + `DP-1`) | Settled PSS / RSS (MiB) | Settled Idle CPU | Exit (`ms`, stray) | Status |
+|---|---:|---|---:|---:|---:|---|
+| **DuoSteam** | `414.8 / 415.3` | `2` (`1200×675` FS + `800×536`) | `28.54 / 70.78` | `0.00%` | `116` (`0`) | **PASS** |
+| **DuoRetroid** | `1,034.9 / 1,052.5` | `2` (`1200×675` FS + `800×536`) | `46.62 / 94.28` | `0.00%` | `267` (`0`) | **PASS** |
+| **DuoFin** | `1,171.1 / 1,176.1` | `2` (`1200×675` FS + `800×536`) | `106.58 / 162.25` | `0.00%` | `117` (`0`) | **PASS** |
+| **DuoTube** | `991.0 / 992.6` | `2` (`1200×675` FS + `800×536`) | `81.26 / 144.10` | `1.47%` | `66` (`0`) | **PASS** |
+| **DuoBooks** | `732.5 / 734.3` | `2` (`1200×675` FS + `800×536`) | `31.99 / 74.17` | `0.40%` | `65` (`0`) | **PASS** |
+| **DuoManga** | `1,053.1 / 1,076.6` | `2` (`1200×675` FS + `800×536`) | `60.06 / 107.88` | `1.19%` | `166` (`0`) | **PASS** |
+| **DuoRead** | `2,021.2 / 2,049.4` | `2` (`1200×675` FS + `800×536`) | `100.83 / 153.68` | `0.00%` | `115` (`0`) | **PASS** |
+| **DuoSpot** | `590.3 / 615.5` | `2` (`1200×675` FS + `800×536`) | `33.02 / 78.24` | `0.00%` | `116` (`0`) | **PASS** |
+| **DuoSetup** | `396.1 / 398.2` | `2` (`1200×675` FS + `800×536`) | `32.22 / 77.60` | `0.40%` | `67` (`0`) | **PASS** |
+| **DuoLite Control** | `233.6 / 233.6` | `1` (`DP-1` `800×536`) | `21.28 / 56.10` | `0.00%` | `8` (`0`) | **PASS** |
+
 ---
 
 ## Thermal, Acoustic & USB-C Power Calibration (2026-12-02)

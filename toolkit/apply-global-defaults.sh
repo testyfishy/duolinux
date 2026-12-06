@@ -16,6 +16,7 @@
 #   - /usr/local/sbin/duo-irq-affinity                      (0755 root:root)
 #   - /etc/systemd/system/duo-irq-affinity.service          (0644 root:root, enabled + restarted)
 #   - /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf (0644 root:root, A53 OS isolation)
+#   - /etc/systemd/system/syncthing@duo.service.d/10-duo-lowres.conf (0644 root:root, ultra-low-resource A53 Syncthing isolation)
 #   - /etc/systemd/user/{background.slice,pipewire*,wireplumber,filter-chain,dbus,xdg-*,plasma-{kded6,ksmserver,plasmashell,krunner},mpris-proxy,gcr-ssh-agent,gnome-keyring-daemon,ssh-agent,duo-backkey,duo-touch-rclick}.d/*-duo-a53-isolate.conf (0644 root:root)
 #   - /etc/xdg/autostart/kaccess.desktop & ~/.config/autostart/kaccess.desktop (Hidden=true, reclaims ~27 MiB PSS)
 #   - /usr/share/kwin/scripts/duo-fullscreen-nightlight/{metadata.json,contents/code/main.js} (0644 root:root)
@@ -102,6 +103,7 @@ ZRAM_GEN_SRC="$REPO_ROOT/overlay/etc/systemd/zram-generator.conf"
 ZRAM_RECOMP_SVC_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-zram-recomp.service"
 ZRAM_RECOMP_TMR_SRC="$REPO_ROOT/overlay/etc/systemd/system/duo-zram-recomp.timer"
 SYS_SLICE_A53_SRC="$REPO_ROOT/overlay/etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf"
+SYNCTHING_DROPIN_SRC="$REPO_ROOT/overlay/etc/systemd/system/syncthing@duo.service.d/10-duo-lowres.conf"
 USER_A53_DROPINS=(
     "background.slice.d/10-duo-a53-isolate.conf"
     "pipewire.service.d/10-duo-a53-isolate.conf"
@@ -162,6 +164,7 @@ MIRROR_ZRAM_GEN="$REPO_ROOT/out/device-config/etc-systemd/zram-generator.conf/zr
 MIRROR_ZRAM_RECOMP_SVC="$REPO_ROOT/out/device-config/etc-systemd/duo-zram-recomp.service"
 MIRROR_ZRAM_RECOMP_TMR="$REPO_ROOT/out/device-config/etc-systemd/duo-zram-recomp.timer"
 MIRROR_SYS_SLICE_A53="$REPO_ROOT/out/device-config/etc-systemd/system.slice.d/10-duo-a53-isolate.conf"
+MIRROR_SYNCTHING_DROPIN="$REPO_ROOT/out/device-config/etc-systemd/syncthing@duo.service.d/10-duo-lowres.conf"
 MIRROR_KACCESS_AUTOSTART="$REPO_ROOT/out/device-config/autostart/kaccess.desktop"
 MIRROR_KWIN_NL_META="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/metadata.json"
 MIRROR_KWIN_NL_JS="$REPO_ROOT/out/device-config/usr-share-kwin-scripts/duo-fullscreen-nightlight/contents/code/main.js"
@@ -209,7 +212,7 @@ validate_local_sources() {
         "$ENV_CONF_SRC" "$PROFILE_SH_SRC" "$DRIRC_SRC" "$FEX_JSON_SRC" "$BOX64RC_SRC" "$UDEV_GPU_SRC" \
         "$MM_PERF_SRC" "$SYSCTL_SCHED_SRC" "$MPV_CONF_SRC" "$IRQ_AFF_SRC" "$IRQ_SVC_SRC" \
         "$UCLAMP_SRC" "$UCLAMP_DROPIN_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
-        "$SYS_SLICE_A53_SRC" \
+        "$SYS_SLICE_A53_SRC" "$SYNCTHING_DROPIN_SRC" \
         "$KACCESS_AUTOSTART_SRC" "$KWIN_NL_META_SRC" "$KWIN_NL_JS_SRC" "$DBUS_NL_SVC_SRC" \
         "$GAMEMODE_SRC" "$GAMEMODE_CTL_SRC" "$DDR_BOOST_SRC" "$POWER_PROFILE_SRC" \
         "$DOLPHIN_DUO_SRC" "$PS2_DUO_SRC" "$VITA3K_DUO_SRC" \
@@ -271,6 +274,7 @@ validate_local_sources() {
         "$ZRAM_RECOMP_SVC_SRC|$MIRROR_ZRAM_RECOMP_SVC" \
         "$ZRAM_RECOMP_TMR_SRC|$MIRROR_ZRAM_RECOMP_TMR" \
         "$SYS_SLICE_A53_SRC|$MIRROR_SYS_SLICE_A53" \
+        "$SYNCTHING_DROPIN_SRC|$MIRROR_SYNCTHING_DROPIN" \
         "$KACCESS_AUTOSTART_SRC|$MIRROR_KACCESS_AUTOSTART" \
         "$KWIN_NL_META_SRC|$MIRROR_KWIN_NL_META" \
         "$KWIN_NL_JS_SRC|$MIRROR_KWIN_NL_JS" \
@@ -317,7 +321,7 @@ validate_local_sources() {
         "$UCLAMP_SRC" "$UCLAMP_DROPIN_SRC" "$ZRAM_GEN_SRC" "$ZRAM_RECOMP_SVC_SRC" "$ZRAM_RECOMP_TMR_SRC" \
         "$BOX64RC_SRC" "$DOLPHIN_DUO_SRC" "$PS2_DUO_SRC" "$VITA3K_DUO_SRC" \
         "${#timerslack_user_srcs[@]}" "${timerslack_user_srcs[@]}" \
-        "$SYS_SLICE_A53_SRC" "${a53_user_srcs[@]}" <<'PY'
+        "$SYS_SLICE_A53_SRC" "$SYNCTHING_DROPIN_SRC" "${a53_user_srcs[@]}" <<'PY'
 import json
 import re
 import sys
@@ -656,6 +660,24 @@ for dp in a53_dropins:
     if parent in ("plasma-plasmashell.service.d", "plasma-krunner.service.d"):
         if "AllowedCPUs=" not in lines:
             sys.exit(f"ERROR: {dp} must reset AllowedCPUs= before AllowedCPUs=0-3 to override 10-duo-a73.conf")
+    if parent == "syncthing@duo.service.d":
+        txt = dp.read_text(encoding="utf-8")
+        for req in (
+            "AllowedCPUs=0-3",
+            "CPUWeight=15",
+            "CPUQuota=100%",
+            "Nice=19",
+            "IOSchedulingClass=idle",
+            "IOWeight=15",
+            "MemoryHigh=160M",
+            "MemoryMax=256M",
+            "GOMEMLIMIT=140MiB",
+            "GOGC=40",
+            "GOMAXPROCS=2",
+            "cpu.uclamp.max",
+        ):
+            if req not in txt:
+                sys.exit(f"ERROR: {dp} missing required Syncthing low-resource setting {req!r}")
 
 print(f"Validation PASS: zero CRLF, environment.d(5)+GLIBC_TUNABLES OK, box64.box64rc OK, drirc Mesa 26.3 XML OK, FEX Config.json OK, udev 10ms OK, THP/MGLRU/TEO/LAZY tmpfiles OK, {len(a53_dropins)} A53 isolation + {len(timerslack_dropins)} timerslack drop-ins OK, emulator uclamp=640 OK, KWin NightLight Guard OK, QML OK, mirrors match")
 PY
@@ -702,6 +724,8 @@ install_from_staging() {
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
     "${sudo_cmd[@]}" install -d -o root -g root -m 0755 /etc/systemd/system/user@1000.service.d
     "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/systemd-system/user@1000.service.d/10-duo-uclamp.conf" /etc/systemd/system/user@1000.service.d/10-duo-uclamp.conf
+    "${sudo_cmd[@]}" install -d -o root -g root -m 0755 /etc/systemd/system/syncthing@duo.service.d
+    "${sudo_cmd[@]}" install -o root -g root -m 0644 "$stage_dir/systemd-system/syncthing@duo.service.d/10-duo-lowres.conf" /etc/systemd/system/syncthing@duo.service.d/10-duo-lowres.conf
     if [ -d "$stage_dir/systemd-user" ]; then
         local _drop_dir _drop_file _rel_dir _base
         for _drop_dir in "$stage_dir"/systemd-user/*.d; do
@@ -896,6 +920,8 @@ mkdir -p "$LOCAL_STAGE/systemd-system/system.slice.d"
 cp "$SYS_SLICE_A53_SRC" "$LOCAL_STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf"
 mkdir -p "$LOCAL_STAGE/systemd-system/user@1000.service.d"
 cp "$UCLAMP_DROPIN_SRC" "$LOCAL_STAGE/systemd-system/user@1000.service.d/10-duo-uclamp.conf"
+mkdir -p "$LOCAL_STAGE/systemd-system/syncthing@duo.service.d"
+cp "$SYNCTHING_DROPIN_SRC" "$LOCAL_STAGE/systemd-system/syncthing@duo.service.d/10-duo-lowres.conf"
 for _rel in "${USER_A53_DROPINS[@]}" "${USER_TIMERSLACK_DROPINS[@]}"; do
     mkdir -p "$LOCAL_STAGE/systemd-user/$(dirname "$_rel")"
     cp "$REPO_ROOT/overlay/etc/systemd/user/$_rel" "$LOCAL_STAGE/systemd-user/$_rel"
@@ -1033,6 +1059,8 @@ $SUDO install -d -o root -g root -m 0755 /etc/systemd/system/system.slice.d
 $SUDO install -o root -g root -m 0644 "$STAGE/systemd-system/system.slice.d/10-duo-a53-isolate.conf" /etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf
 $SUDO install -d -o root -g root -m 0755 /etc/systemd/system/user@1000.service.d
 $SUDO install -o root -g root -m 0644 "$STAGE/systemd-system/user@1000.service.d/10-duo-uclamp.conf" /etc/systemd/system/user@1000.service.d/10-duo-uclamp.conf
+$SUDO install -d -o root -g root -m 0755 /etc/systemd/system/syncthing@duo.service.d
+$SUDO install -o root -g root -m 0644 "$STAGE/systemd-system/syncthing@duo.service.d/10-duo-lowres.conf" /etc/systemd/system/syncthing@duo.service.d/10-duo-lowres.conf
 if [ -d "$STAGE/systemd-user" ]; then
     for _drop_dir in "$STAGE"/systemd-user/*.d; do
         [ -d "$_drop_dir" ] || continue

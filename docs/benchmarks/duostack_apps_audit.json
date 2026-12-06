@@ -1,0 +1,655 @@
+{
+  "audit_name": "DuoStack & DuoLite Control Live Dual-Screen Verification & Performance Audit",
+  "date_utc": "2026-12-06T02:35:00Z",
+  "target": {
+    "host": "10.55.0.1",
+    "kernel": "7.2.11-nf-va48-a73-p2",
+    "mesa": "Mesa 26.3.1 (Clang IR PGO + 0006 LRZ)",
+    "wayland_session": {
+      "WAYLAND_DISPLAY": "wayland-0",
+      "XDG_RUNTIME_DIR": "/run/user/1000",
+      "DISPLAY": ":0",
+      "outputs": [
+        {
+          "name": "DSI-1",
+          "physical_mode": "1080x1920@60",
+          "rotation": 2,
+          "scale": 1.6,
+          "logical_geometry": "0,0 1200x675"
+        },
+        {
+          "name": "DP-1",
+          "physical_mode": "1280x960@60",
+          "rotation": 1,
+          "scale": 1.6,
+          "logical_geometry": "0,675 800x600"
+        }
+      ]
+    },
+    "background_services": {
+      "syncthing@duo.service": "active (A53 cores 0-3 isolated)"
+    }
+  },
+  "summary": {
+    "total_apps": 10,
+    "passed_apps": 10,
+    "failed_apps": 0,
+    "dual_screen_apps_verified": 9,
+    "single_screen_apps_verified": 1,
+    "visual_screenshots_inspected": 10,
+    "total_qml_wayland_gl_errors": 0,
+    "total_crashes": 0,
+    "total_lingering_procs": 0,
+    "dmesg_gpu_smmu_faults_before": 0,
+    "dmesg_gpu_smmu_faults_after": 0,
+    "median_launch_first_window_ms": 991.0,
+    "fastest_launch_ms": 233.6,
+    "median_pss_mib": 46.62
+  },
+  "selftests": {
+    "duosteam-selftest": {
+      "binary": "/usr/local/bin/duosteam-selftest",
+      "result": "PASS",
+      "cases_passed": 11,
+      "cases_total": 11,
+      "elapsed_ms": 35396,
+      "highlights": {
+        "sqlite_wal_2000_bulk_ms": 661,
+        "sqlite_wal_5pct_delta_ms": 544,
+        "fts5_search_ms": 3.91,
+        "pe_inspector_avg_ms": 1.66,
+        "save_snapshot_zstd1_ms": 27,
+        "save_snapshot_ratio": 314.4
+      }
+    },
+    "duoretroid-selftest": {
+      "binary": "/usr/local/bin/duoretroid-selftest",
+      "result": "PASS",
+      "cases_passed": 9,
+      "cases_total": 9,
+      "elapsed_ms": 3173,
+      "highlights": {
+        "roms_indexed": 3,
+        "library_bounds_verified": "800x520 (y=531/536)",
+        "themes_verified": [
+          "Cocoon Dual",
+          "iiSU",
+          "ES-DE"
+        ]
+      }
+    }
+  },
+  "apps": [
+    {
+      "id": "duosteam",
+      "name": "DuoSteam",
+      "binary": "/usr/local/bin/duosteam",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 414.8,
+      "launch_all_windows_ms": 415.3,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoSteam Stage \u2014 DuoSteam",
+          "resource_class": "duosteam",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoSteam Deck \u2014 DuoSteam",
+          "resource_class": "duosteam",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 28.54,
+      "settled_rss_mib": 70.78,
+      "threads": 8,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 0.0,
+      "settled_idle_cpu_pct": 0.0,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 115.8,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duosteam.png",
+        "notes": "PASS: Crisp full-bleed DSI-1 Stage ('DUOSTEAM / Sign in to Steam') + DP-1 Deck ('Steam Sign-In / Show QR Code / Quit'), upright, zero clipping."
+      }
+    },
+    {
+      "id": "duoretroid",
+      "name": "DuoRetroid",
+      "binary": "/usr/local/bin/duoretroid",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 1034.9,
+      "launch_all_windows_ms": 1052.5,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoRetroid Stage \u2014 DuoRetroid",
+          "resource_class": "duoretroid",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoRetroid Deck \u2014 DuoRetroid",
+          "resource_class": "duoretroid",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 46.62,
+      "settled_rss_mib": 94.28,
+      "threads": 18,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 0.0,
+      "settled_idle_cpu_pct": 0.0,
+      "clean_exit": true,
+      "exit_code": 0,
+      "exit_ms": 267.2,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 4,
+      "stderr_sample": [
+        "ATTENTION: default value of option mesa_glthread overridden by environment.",
+        "ATTENTION: default value of option mesa_glthread overridden by environment.",
+        "ATTENTION: default value of option mesa_glthread overridden by environment.",
+        "ATTENTION: default value of option mesa_glthread overridden by environment."
+      ],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duoretroid.png",
+        "notes": "PASS: Crisp DSI-1 Stage ('Game Boy Advance / Chrono Trigger Advance / Shader: LCD Grid / Save States' + GBA box art) + DP-1 Deck (Library/Cores & BIOS/Settings, console tabs, search, Fav/Play)."
+      }
+    },
+    {
+      "id": "duofin",
+      "name": "DuoFin",
+      "binary": "/usr/local/bin/duofin",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 1171.1,
+      "launch_all_windows_ms": 1176.1,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoFin Stage \u2014 DuoFin",
+          "resource_class": "duofin",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoFin Deck \u2014 DuoFin",
+          "resource_class": "duofin",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 106.58,
+      "settled_rss_mib": 162.25,
+      "threads": 23,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 11.51,
+      "settled_idle_cpu_pct": 0.0,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 116.8,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 1,
+      "stderr_sample": [
+        "duofin: screen routing: Dual-screen: Stage -> DSI-1 (1200x675 @ 0,0) | Deck -> DP-1 (800x600 @ 0,675)"
+      ],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duofin.png",
+        "notes": "PASS: Crisp live Jellyfin Stage on DSI-1 (Space Brothers S01E01 full backdrop + poster + metadata + resume progress) + DP-1 Continue Watching deck with crisp thumbnails & scrollbar."
+      },
+      "post_load_settle": {
+        "settled_post_load_cpu_pct": 0.0,
+        "window_sec": "14.0-16.5",
+        "settled_post_load_pss_mib": 108.51,
+        "settled_post_load_rss_mib": 163.36,
+        "note": "Initial 11.51% at t=4.0-6.5s was live Jellyfin library & poster backdrop download/decode; drops to 0.00% idle once loaded."
+      }
+    },
+    {
+      "id": "duotube",
+      "name": "DuoTube",
+      "binary": "/usr/local/bin/duotube",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 991.0,
+      "launch_all_windows_ms": 992.6,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoTube Library \u2014 DuoTube",
+          "resource_class": "duotube",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoTube Player \u2014 DuoTube",
+          "resource_class": "duotube",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 81.26,
+      "settled_rss_mib": 144.1,
+      "threads": 14,
+      "process_count": 2,
+      "idle_cpu_pct_4_to_6_5s": 17.44,
+      "settled_idle_cpu_pct": 1.47,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 65.5,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duotube.png",
+        "notes": "PASS: Crisp DSI-1 Library/Home Feed controls + DP-1 Player Deck (Level1Techs thumbnail, seek/transport controls, volume & brightness sliders), zero clipping."
+      },
+      "post_load_settle": {
+        "settled_post_load_cpu_pct": 1.47,
+        "window_sec": "27.3-36.4",
+        "note": "Initial 17.44% at t=4.0-6.5s was background yt-dlp Home feed fetch across 4 enabled categories; settles to 1.47% idle once loaded."
+      }
+    },
+    {
+      "id": "duobooks",
+      "name": "DuoBooks",
+      "binary": "/usr/local/bin/duobooks",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 732.5,
+      "launch_all_windows_ms": 734.3,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoBooks Library \u2014 DuoBooks",
+          "resource_class": "duobooks",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoBooks Player \u2014 DuoBooks",
+          "resource_class": "duobooks",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 31.99,
+      "settled_rss_mib": 74.17,
+      "threads": 8,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 0.4,
+      "settled_idle_cpu_pct": 0.4,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 65.2,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duobooks.png",
+        "notes": "PASS: Crisp DSI-1 Audiobookshelf server/account setup + DP-1 Player Deck ('No Audiobook Selected', Midnight Slate theme, orange accent)."
+      }
+    },
+    {
+      "id": "duomanga",
+      "name": "DuoManga",
+      "binary": "/usr/local/bin/duomanga",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 1053.1,
+      "launch_all_windows_ms": 1076.6,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoManga Reader \u2014 DuoManga",
+          "resource_class": "duomanga",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoManga Deck \u2014 DuoManga",
+          "resource_class": "duomanga",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 60.06,
+      "settled_rss_mib": 107.88,
+      "threads": 20,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 1.19,
+      "settled_idle_cpu_pct": 1.19,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 165.5,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duomanga.png",
+        "notes": "PASS: Crisp DSI-1 Manga Plugins library ('Clockwork Blade', purple accent) + DP-1 filter/chapter/download deck."
+      }
+    },
+    {
+      "id": "duoread",
+      "name": "DuoRead",
+      "binary": "/usr/local/bin/duoread",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 2021.2,
+      "launch_all_windows_ms": 2049.4,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoRead Reader \u2014 DuoRead",
+          "resource_class": "duoread",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoRead Deck \u2014 DuoRead",
+          "resource_class": "duoread",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 100.83,
+      "settled_rss_mib": 153.68,
+      "threads": 23,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 0.0,
+      "settled_idle_cpu_pct": 0.0,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 115.4,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duoread.png",
+        "notes": "PASS: Crisp DSI-1 Light Novel library (7 saved novels with crisp covers & Offline badges) + DP-1 synopsis/chapter/download deck."
+      }
+    },
+    {
+      "id": "duospot",
+      "name": "DuoSpot",
+      "binary": "/usr/local/bin/duospot",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 590.3,
+      "launch_all_windows_ms": 615.5,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoSpot Library \u2014 DuoSpot",
+          "resource_class": "duospot",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoSpot Player \u2014 DuoSpot",
+          "resource_class": "duospot",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 33.02,
+      "settled_rss_mib": 78.24,
+      "threads": 8,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 0.0,
+      "settled_idle_cpu_pct": 0.0,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 115.6,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duospot.png",
+        "notes": "PASS: Crisp DSI-1 Spotify Playlists/Albums/Search/Queue library + DP-1 Spotify server setup deck (green accent)."
+      }
+    },
+    {
+      "id": "duosetup",
+      "name": "Duo Suite Setup",
+      "binary": "/usr/local/bin/duosetup",
+      "expected_screens": "dual",
+      "status": "PASS",
+      "launch_first_window_ms": 396.1,
+      "launch_all_windows_ms": 398.2,
+      "window_count": 2,
+      "outputs": [
+        "DP-1",
+        "DSI-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoSetup Overview \u2014 Duo Suite Setup",
+          "resource_class": "duosetup",
+          "output": "DSI-1",
+          "geometry": "0,0 1200x675",
+          "fullscreen": true,
+          "minimized": false
+        },
+        {
+          "caption": "DuoSetup Checklist \u2014 Duo Suite Setup",
+          "resource_class": "duosetup",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 32.22,
+      "settled_rss_mib": 77.6,
+      "threads": 8,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 0.4,
+      "settled_idle_cpu_pct": 0.4,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 66.8,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duosetup.png",
+        "notes": "PASS: Crisp DSI-1 Duo Setup Overview ('7 / 7 Enabled \u00b7 2 / 7 Ready' with all 7 app icons) + DP-1 Apps/Status & Configure Accounts checklist deck."
+      }
+    },
+    {
+      "id": "duolite-control",
+      "name": "DuoLite Control",
+      "binary": "/usr/local/bin/duo-controller",
+      "expected_screens": "single",
+      "status": "PASS",
+      "launch_first_window_ms": 233.6,
+      "launch_all_windows_ms": 233.6,
+      "window_count": 1,
+      "outputs": [
+        "DP-1"
+      ],
+      "placement_ok": true,
+      "zero_size_windows": 0,
+      "offscreen_windows": 0,
+      "windows": [
+        {
+          "caption": "DuoLite Control",
+          "resource_class": "duo-controller",
+          "output": "DP-1",
+          "geometry": "0,739 800x536",
+          "fullscreen": false,
+          "minimized": false
+        }
+      ],
+      "settled_pss_mib": 21.28,
+      "settled_rss_mib": 56.1,
+      "threads": 8,
+      "process_count": 1,
+      "idle_cpu_pct_4_to_6_5s": 0.0,
+      "settled_idle_cpu_pct": 0.0,
+      "clean_exit": true,
+      "exit_code": -15,
+      "exit_ms": 8.2,
+      "lingering_pids": [],
+      "qml_wayland_gl_errors": 0,
+      "error_categories": {},
+      "stderr_lines": 0,
+      "stderr_sample": [],
+      "visual_qa": {
+        "inspected": true,
+        "result": "PASS",
+        "screenshot_file": "duolite-control.png",
+        "notes": "PASS: Crisp single-screen DP-1 DuoLite Control settings hub (8 category tabs, Midnight Slate theme, white-check checkboxes, zero clipping)."
+      }
+    }
+  ],
+  "post_audit_device_state": {
+    "fan_profile": "balanced",
+    "fan_pwm": 0,
+    "temp_c": 53.3,
+    "gamemode_refcount": 0,
+    "kernel_tainted": 0,
+    "dmesg_faults": 0,
+    "stray_app_processes": 0,
+    "syncthing_active": true,
+    "user_data_untouched": true
+  }
+}
