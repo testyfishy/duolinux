@@ -84,8 +84,8 @@ Every optimization in DuoLinux is measured head-to-head on real **Retroid Pocket
 </div>
 
 <div align="center">
-  <img src="docs/assets/system_workload_overview.png" alt="DuoLinux SM6125 physical silicon utilization and real-world gaming, emulation, and 1080p60 video frame rates" width="100%" />
-  <p><em>Real-world SM6125 silicon utilization (up to <code>99.5%</code> Adreno 610 FP32 / <code>100%</code> KWin direct-scanout bypass) and Balanced Quiet frame rates across Tier 1 ARM64 PC titles, Tier 2 DXVK, retro 3D emulators, and <code>1080p60</code> Vulkan video (<code>0</code> GPU/SMMU faults).</em></p>
+  <img src="docs/assets/system_workload_overview.png" alt="DuoLinux SM6125 physical silicon utilization and real in-game gameplay, emulation, and 1080p60 video frame rates" width="100%" />
+  <p><em>Real-world SM6125 silicon utilization (up to <code>99.5%</code> Adreno 610 FP32 / <code>100%</code> KWin direct-scanout bypass) and Balanced Quiet frame rates across real in-game Tier 1 ARM64 PC titles, Tier 2 DXVK (<code>FF VI</code> Narshe/ATB), retro 3D emulators, and <code>1080p60</code> Vulkan video (<code>0</code> GPU/SMMU faults).</em></p>
 </div>
 
 ### At-a-Glance Final Silicon & Real-World Summary (`7.2.11-nf-va48-a73-p2` · Clang IR PGO+`0006` LRZ `Mesa 26.3.1` · Ceiling-Breaker `M9`)
@@ -99,6 +99,9 @@ Every optimization in DuoLinux is measured head-to-head on real **Retroid Pocket
 | **19 Retro Consoles (`Balanced`)** | **`19/19` live-tested** riding global `Mesa 0004` `A6XX_2D` UBWC `plane-0` direct scanout (**`0.00%` KWin GPU**): **PPSSPP `2×/3×` `59.82`** (`22.65/30.89%` GPU, `SD 0.01 ms`), **Azahar 3DS `2×` `59.88–59.95`** (`25.59/27.35%` GPU), **ARMSX2 PS2 `59.98`** (`0.00%` KWin), **Vita3K `1×/2×` `60.09/60.06`** (`18.2/46.5%` GPU), **Dreamcast `46.0–51.7`** (`0.00%` KWin), **melonDS `60.34`** (`3.70%` GPU) | **`-99–100%`** KWin GPU · **`-35–47%`** emu GPU |
 | **`1080p60` Video, Native DSP & Idle** | **`1080p30`** (`30.00`, Venus HW) & **`1080p60`** (`60.00`, **`0` VO / `0` dec drops**) on `XR24` UBWC `plane-0` (**`0.00%` KWin GPU, `0 RPM` cold**) · **3-band native PipeWire C biquad DSP** (`-79%` BUSY `36–112 µs`, `-47%` CPU, **`0.0us` suspended idle & USB-C bypass**) · Settled idle **`IRQ 11 64.5 /s`** (`-85.8%`), **`3.07 MiB`** C++20 daemon PSS, `0.00%` InputPlumber, **`0`** bg PIDs/SPIs/WQs on A73 `4–7` | **`-100%`** `1080p60` drops · **`-79%`** audio DSP · **`-94.4%`** daemon PSS |
 | **Persistence & Health Gates** | **`52/52` Persistence PASS** + **`23/23` Health Gate PASS** + **`10/10` Live Dual-Screen DuoStack & Control App Audit PASS** (`0` QML/GL errors, median `46.6 MiB` PSS) + **Ultra-Low-Resource Syncthing** (`0.000%` idle CPU, `13.6 MiB` PSS on A53 `0–3`, Game Mode auto-pause) + `duosteam 11/11` & `duoretroid 9/9` PASS (`tainted=0`, `/mnt/boot` `ro`) | **100% zero-drift** across cold reboots |
+
+> [!NOTE]
+> **Benchmark Methodology Update (`2026-12-06`):** Earlier `FINAL FANTASY VI` (`59–61 FPS`) figures only captured the game's title/menu screen. All Steam benchmark tables and `system_workload_overview.png` now report **real active in-game gameplay stress** (Narshe Town walking + Guard×2 ATB Battle `35.3 / 35.0 FPS` Balanced, `37.1 / 35.9 FPS` Max — hardware-profiled via `perf` + `480×270` GPU-isolation as `97.1%` 1-core x86-64 Unity `2019.4` CPU across `353,966` loaded objects, while Adreno 610 GPU has `67–91 FPS` headroom). Real-ROM emulator gameplay benchmarks will follow the same active-gameplay methodology once personal ROMs are synced via Syncthing.
 
 > [!NOTE]
 > **Spectre v2 / v4 Security Opt-In (`C4-1`):** DuoLinux's default handheld boot entry enables `nospectre_v2 ssbd=force-off` to eliminate Cortex-A73's `28.8 µs` EL3 TrustZone SMC trap (paired with Lean `K1` `7.2.11-nf-va48-a73-p2`: **`211.0×` faster syscalls `136.5 ns`**, `+35.5–35.8%` gaming Physics). If you browse untrusted websites and want full EL3 branch-predictor & SSBD hardening, run **`toolkit/kernel/toggle-spectre-v2.sh --on`** (1 command, safe atomic `ro` boot partition toggle) or boot the untouched **`duolinux-hardened.conf`** fallback entry.

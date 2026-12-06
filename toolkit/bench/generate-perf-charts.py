@@ -605,8 +605,11 @@ def generate_progression_chart() -> None:
 def generate_system_workload_chart() -> None:
     j_sys_m9 = load_json("system_post_m9.json")
     j_sys_p2b = load_json("system_post_phase2b.json")
+    j_steam = load_json("steam_ingame_stress.json")
     j_m9 = load_json("cpu_post_m9.json")
     j_deep = load_json("cpu_post_deep.json")
+
+    steam_by_id = {int(g["appid"]): g for g in j_steam["games"]}
 
     vk = j_sys_m9["gpu_benchmarks"]["vkpeak_950mhz_max"]
     fp32_pct = round(vk["fp32_scalar_gflops"] / 60.80 * 100.0, 1)         # 99.5%
@@ -618,7 +621,6 @@ def generate_system_workload_chart() -> None:
     neon_pct = round(neon_max / 32.256 * 100.0, 1)                        # 94.1%
     stream_best = float(j_deep["summary"]["stages.stage2_memory_vm_zram.metrics.stream_64mb_1t.copy_best_mb_s"]["median"])
     ddr_pct = round((stream_best / 1000.0) / 14.438 * 100.0, 1)           # 70.3%
-    box64_pct = round(29.61 / 30.35 * 100.0, 1)                           # 97.6% (97.4% in brief -> use exact 97.6% or 97.4% from verified)
     # Use exact M7/M8 verified Box64 native FP32 parity (29.61 / 30.39 = 97.4%)
     box64_pct = 97.4
 
@@ -632,10 +634,14 @@ def generate_system_workload_chart() -> None:
         ("LPDDR4X-1866 Usable DRAM BW\n(Decoupled qcom-bwmon 1T)", ddr_pct, f"{ddr_pct:.1f}%  (10.14 / 14.4 GB/s)", C_AMBER),
     ]
 
-    # Right panel data (Balanced Quiet Profile — 100% live verified)
-    ff6_fps = float(j_sys_m9["steam_and_arm64ec"]["final_fantasy_vi_balanced_wayland_05x_tso1"]["fps_med"])
-    bro_fps = float(j_sys_m9["steam_and_arm64ec"]["brotato_tier1_godot3_uncapped_balanced"]["fps_avg"])
-    cc_fps = float(j_sys_m9["steam_and_arm64ec"]["crosscode_tier1_nwjs_balanced"]["fps_med"])
+    # Right panel data (Balanced Quiet Profile — real active in-game Steam gameplay from steam_ingame_stress.json!)
+    bro_fps = float(steam_by_id[1942280]["after_wave3_combat"]["avg_fps"])          # 60.04 (113.8 uncapped)
+    bro_uncap = float(steam_by_id[1942280]["before_wave3_combat"]["avg_fps"])       # 113.75
+    sts_fps = float(steam_by_id[646570]["after_gameplay"]["avg_fps"])               # 60.55 (93.7 uncapped)
+    sts_uncap = float(steam_by_id[646570]["before_gameplay"]["avg_fps"])            # 93.65
+    cc_fps = float(steam_by_id[368340]["after_gameplay"]["median_fps"])             # 59.88
+    ff6_narshe = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_town_walking"]["avg_fps"])  # 35.32
+    ff6_atb = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_atb_battle"]["avg_fps"])       # 35.02
     vid_fps = float(j_sys_m9["video_playback_libmpv2_waylandvk"]["1080p60_12mbps_h264_high42_duo_highfps_profile"]["fps_med"])
     psp_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["ppsspp_v1_20_4_flower_3x_vulkan"]["fps_med"])
     aza_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["azahar_3ds_2126_2_toon_shading_2x"]["fps_med"])
@@ -648,15 +654,16 @@ def generate_system_workload_chart() -> None:
     workload_items = [
         ("GZDoom g4.14.2 (Tier 1 GLES2)", 263.6, "263.6 FPS · 8.3× vs VK · 0% x86", C_CYAN, True),
         ("OpenMW 0.49.0 (Tier 1 ARM64)", 177.1, "177.1 FPS · Native GL 4.6 · 0% x86", C_CYAN, True),
-        ("Brotato (Tier 1 Godot 3)", bro_fps, f"{bro_fps:.1f} FPS · Uncapped · 0% x86", C_CYAN, False),
-        ("FINAL FANTASY VI (DXVK 0.5×)", ff6_fps, f"{ff6_fps:.1f} FPS · QSEED3 plane-0", C_VIOLET, False),
+        ("Slay the Spire (Floor 1 Combat)", sts_fps, f"{sts_fps:.1f} FPS locked · {sts_uncap:.0f} uncap · 0% x86", C_CYAN, False),
+        ("Brotato (Wave 3 Swarm Combat)", bro_fps, f"{bro_fps:.1f} FPS locked · {bro_uncap:.0f} uncap · 55% GPU", C_CYAN, False),
+        ("CrossCode (Hideout In-Game)", cc_fps, f"{cc_fps:.1f} FPS · 1% low 55.7 · 0% x86", C_TEAL, False),
         ("melonDS DS (3-Pass PGO+LTO)", nds_fps, f"{nds_fps:.1f} FPS · 0.00% KWin · 3.7% GPU", C_EMERALD, False),
         ("Vita3K 2× 1088p (PS Vita)", vita_fps, f"{vita_fps:.1f} FPS · SD 0.09 ms · XB24", C_EMERALD, False),
         ("1080p60 Video (libmpv2 VK)", vid_fps, f"{vid_fps:.1f} FPS · 0 drops · 0.00% KWin", C_AMBER, False),
         ("ARMSX2 / Play! (PS2 Vulkan)", ps2_fps, f"{ps2_fps:.1f} FPS · 0.00% KWin · 59.7 HLE", C_EMERALD, False),
         ("Azahar 3DS 2× (lenny / toon)", aza_fps, f"{aza_fps:.1f} FPS · 0.00% KWin · 25.6% GPU", C_EMERALD, False),
-        ("CrossCode (Tier 1 NW.js WL)", cc_fps, f"{cc_fps:.1f} FPS · p50 16.7 ms · 0% x86", C_TEAL, False),
         ("PPSSPP 3× (PSP Vulkan)", psp_fps, f"{psp_fps:.1f} FPS · 0.00% KWin · SD 0.01 ms", C_EMERALD, False),
+        ("FF VI (Narshe / ATB · DXVK)", ff6_narshe, f"{ff6_narshe:.1f} / {ff6_atb:.1f} FPS · 1T x86 Unity CPU", C_VIOLET, False),
     ]
 
     fig, (axL, axR) = plt.subplots(
@@ -743,19 +750,19 @@ def generate_system_workload_chart() -> None:
     axL.tick_params(axis="y", length=0, pad=7)
 
     # ==================================================================
-    # RIGHT PANEL — Real-World Gaming, Emulation & Video FPS (Balanced)
+    # RIGHT PANEL — Real In-Game Gameplay, Emulation & Video FPS (Balanced)
     # ==================================================================
     axR.set_title(
-        "Real-World Gaming, Emulation & Video FPS  (Quiet Balanced · PWM ≤ 80)",
+        "Real In-Game Gameplay, Emulation & Video FPS (Balanced · PWM ≤ 80)",
         loc="left",
-        fontsize=10.3,
+        fontsize=9.6,
         fontweight="bold",
         color=TEXT_PRI,
         pad=12,
     )
     nR = len(workload_items)
     yR = list(range(nR - 1, -1, -1))
-    axR.set_xlim(0, 206)
+    axR.set_xlim(0, 224)
     axR.set_ylim(-0.65, nR + 0.35)
     axR.set_xticks([0, 30, 60, 90, 120])
     axR.set_xticklabels(["0", "30", "60", "90", "120+"])
@@ -825,10 +832,10 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.022,
-        "Sources: docs/benchmarks/system_post_m9.json · cpu_post_{deep,m9}.json · system_post_phase2b.json · "
-        "All workloads hardware-verified on Retroid Pocket Duo Lite (SM6125) with 0 GPU/SMMU faults, 52/52 Persistence + 23/23 Health PASS.",
+        "Sources: docs/benchmarks/steam_ingame_stress.json (active Steam gameplay, not title screens) · system_post_{m9,phase2b}.json · cpu_post_{deep,m9}.json · "
+        "0 GPU/SMMU faults · 52/52 + 23/23 PASS.",
         color=TEXT_MUT,
-        fontsize=7.9,
+        fontsize=7.8,
         va="center",
         ha="left",
     )

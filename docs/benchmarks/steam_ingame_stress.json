@@ -366,6 +366,48 @@
         "narshe_p99_ms_pct": -66.4,
         "narshe_sd_ms_pct": -82.7,
         "atb_avg_fps_pct": 70.2
+      },
+      "ff6_60fps_feasibility_probe": {
+        "date_utc": "2026-12-06T19:58:00Z",
+        "bench_save_archived": "/home/duo/.local/share/duosteam/bench-saves/ff6-narshe/",
+        "unity_engine_version": "2019.4.26f1",
+        "loaded_unity_objects_narshe": 353966,
+        "pe_volatile_metadata_va": {
+          "UnityPlayer.dll": "0x0",
+          "GameAssembly.dll": "0x0"
+        },
+        "perf_main_thread_breakdown_narshe_balanced": {
+          "wall_frame_ms_shipped": 28.53,
+          "main_thread_cpu_pct": 97.1,
+          "main_thread_active_ms": 28.71,
+          "gpu_game_pct": 50.6,
+          "gpu_game_ms_per_frame": 14.95,
+          "gpu_kwin_pct": 0.17,
+          "gpu_implied_fps_headroom": 66.9,
+          "main_thread_cycle_share_pct": {
+            "x86_64_UnityPlayer_dll_jit": 61.2,
+            "x86_64_GameAssembly_dll_jit": 23.1,
+            "linux_kernel_ntsync_svc_irq": 4.0,
+            "x86_64_sead_dll_audio_jit": 3.2,
+            "wine_ntdll_ucrtbase_kernelbase": 4.0,
+            "arm64ec_fex_runtime": 1.2,
+            "arm64ec_dxvk_d3d11_dxgi": 0.7,
+            "other_libc_pulse_jit": 2.6
+          }
+        },
+        "ab_isolation_matrix_narshe_15s_balanced": {
+          "T0_shipped_960x540_gfx_direct_tso0": {"med_fps": 35.05, "p50_ms": 28.53, "main_cpu_pct": 97.1, "main_cpu_ms": 28.71, "game_gpu_pct": 50.6, "gpu_ms": 14.95},
+          "CPU_isolation_480x270_rs025": {"med_fps": 35.11, "p50_ms": 28.48, "main_cpu_pct": 96.8, "main_cpu_ms": 28.08, "game_gpu_pct": 37.8, "gpu_ms": 10.97},
+          "T1_fex_volatilemetadata_0": {"med_fps": 35.32, "p50_ms": 28.32, "main_cpu_pct": 96.9, "main_cpu_ms": 28.65, "game_gpu_pct": 50.8, "gpu_ms": 15.03},
+          "T2_fex_x87reduced_maxinst250": {"med_fps": 35.03, "p50_ms": 28.55, "main_cpu_pct": 97.2, "main_cpu_ms": 28.53, "game_gpu_pct": 49.7, "gpu_ms": 14.59},
+          "T3_640x360_rs0333_fastest": {"med_fps": 35.16, "p50_ms": 28.44, "main_cpu_pct": 97.3, "main_cpu_ms": 28.64, "game_gpu_pct": 42.2, "gpu_ms": 12.42},
+          "T4_force_gfx_mt_tso0_unsafe_ring": {"med_fps": 36.99, "p50_ms": 27.03, "main_cpu_pct": 96.8, "main_cpu_ms": 26.35, "gfx_worker_ms": 5.44, "game_gpu_pct": 54.1},
+          "T5_force_gfx_mt_tso1_halfbarrier": {"med_fps": 21.58, "p50_ms": 46.33, "main_cpu_pct": 99.4, "main_cpu_ms": 40.52, "gfx_worker_ms": 6.11, "game_gpu_pct": 26.2},
+          "T6_force_gfx_jobs_native_tso0_unsafe_ring": {"med_fps": 38.24, "p50_ms": 26.15, "main_cpu_pct": 97.0, "main_cpu_ms": 25.23, "gfx_worker_ms": 5.25, "game_gpu_pct": 56.0},
+          "T7_wined3d_vk": {"med_fps": 29.89, "p50_ms": 33.45, "main_cpu_pct": 95.4, "main_cpu_ms": 33.30, "wined3d_cs_ms": 8.05, "game_gpu_pct": 62.2},
+          "T8_wined3d_gl": {"med_fps": 29.66, "p50_ms": 33.72, "main_cpu_pct": 97.1, "main_cpu_ms": 33.08, "wined3d_cs_ms": 10.95, "game_gpu_pct": 34.2}
+        },
+        "verdict": "100% single-threaded x86-64 Unity 2019.4 CPU-bound (97.1% 1-core Cortex-A73: 61.2% UnityPlayer.dll across 353,966 loaded objects + 23.1% GameAssembly.dll; DXVK main-thread only 0.7% / 0.20 ms). Adreno 610 GPU has 67-91 FPS headroom (14.95 ms @ 540p, 10.97 ms @ 270p) and dropping resolution to 480x270 yields 0.0 FPS gain (35.11 vs 35.05). Even unsafely offloading GfxDeviceWorker via -force-gfx-jobs native + TSO=0 only reaches 38.24 FPS (main thread still 97.0% / 25.23 ms/f). Shipped safe zero-crash config retained at 35.3 FPS Balanced / 37.1 FPS Max."
       }
     }
   ],
