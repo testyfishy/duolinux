@@ -65,16 +65,16 @@ Orchestrated via [`overlay/usr/local/bin/duosteam-run`](../../../overlay/usr/loc
 | 2,000-Game Library Sync / FTS5 Search / `PeInspector` | — | **`584 ms` ★** bulk / **`496 ms` ★** 5% delta sync · **`3.81 ms`** FTS5 search · **`1.64 ms` ★** `PeInspector` (16-engine detection + guards) |
 | Save Snapshot (Zstd-1 + SHA-256) | — | **`19–26 ms`** per snapshot (`315.8×` ratio) with atomic restore |
 
-### Real In-Game Gameplay Stress Benchmarks (`Balanced`, `duosteam-run`, `0` Faults)
+### Real In-Game Gameplay Stress Benchmarks (`Balanced`, `duosteam-run` Zero Overrides, `0` Faults)
 
-Verified in sustained live gameplay (`200.9 s` total active combat/traversal across all 4 installed Steam titles on `7.2.11-nf-va48-a73-p2` + `Mesa 26.3.1` PGO+`0006` LRZ + `FEX-2612` `2M` PMD + `DXVK 2.7.1` ARM64EC ICF, `PWM ≤ 59`, Syncthing auto-paused `paused=True`, full JSON in [`docs/benchmarks/steam_ingame_stress.json`](../../../docs/benchmarks/steam_ingame_stress.json)):
+Verified in sustained live gameplay across all 4 installed Steam titles on `7.2.11-nf-va48-a73-p2` + `Mesa 26.3.1` PGO+`0006` LRZ + `FEX-2612` `2M` PMD + `DXVK 2.7.1` ARM64EC ICF after global `duosteam-run` runtime optimizations (**`PWM ≤ 46`** down from `59`, Syncthing auto-paused `paused=True`, full Before vs After JSON in [`docs/benchmarks/steam_ingame_stress.json`](../../../docs/benchmarks/steam_ingame_stress.json)):
 
-| Title (`AppID`) | Gameplay Scene Verified | Avg / Med FPS | `1% Low` | `p50` / `p99` ms | GPU % (`KWin %`) | Temps (`GPU / A73`) · Fan Max |
+| Title (`AppID`) | Gameplay Scene Verified | Avg / Med FPS (`Before → After`) | `1% Low` (`Before → After`) | `p50` / `p99` ms (`After`) | GPU % (`Before → After`) | Temps (`GPU / A73`) · Fan Max |
 |---|---|---:|---:|---:|---:|---|
-| **Brotato** (`1942280`) | Wave 2 (`19.7 s`) + Wave 3 (`24.7 s`) active arena combat (uncapped `1080p`) | **`116.47 / 117.68`** · **`113.75 / 111.82`** | `75.44` · `55.88` | `8.50 / 13.26` · `8.94 / 17.89` | `98.3% (8.1%)` · `99.2% (8.4%)` | `69.9 / 63.0 °C` · `PWM 50` (`7,448 RPM`) |
-| **CrossCode** (`368340`) | `hideout.entrance` (`40.3 s`) traversal, dash, aim & throw (`60 Hz` Wayland Ozone) | **`59.40 / 59.81`** | `47.85` | `16.72 / 20.90` (`SD 0.60`) | `78.3% (10.1%)` | `71.5 / 69.5 °C` · `PWM 59` (`8,320 RPM`) |
-| **Slay the Spire** (`646570`) | Floor 1 Combat (`36.5 s`) Ironclad vs Cultist active card play (uncapped `675p→1080p`) | **`93.65 / 94.31`** | `45.43` | `10.60 / 22.01` (`SD 1.58`) | `98.9% (9.5%)` | `72.3 / 66.1 °C` · `PWM 59` (`8,331 RPM`) |
-| **FINAL FANTASY VI** (`1173820`) | Narshe Town (`40.4 s`) + Guard×2 ATB Battle (`39.2 s`) (`XB24` QSEED3 `0.5×` direct scanout) | **`20.73 / 22.08`** · **`20.58 / 21.63`** | `9.81` · `12.73` | `45.28 / 101.89` · `46.24 / 78.54` | `32.1% (0.31%)` · `23.0% (0.30%)` | `61.5 / 65.7 °C` · `PWM 41` (`6,598 RPM`) |
+| **Brotato** (`1942280`) | Wave 3 active arena combat (`vblank_mode=3` 60 Hz panel lock; `--fps 0` unlocks `114–119 FPS`) | `113.75` → **`60.04 / 59.86`** | `55.88` → **`49.95`** | `16.71 / 20.02` (`SD 1.27` `-40%`) | `99.2%` → **`55.4%`** (`-43.8%`) | `65.4 / 62.6 °C` · `PWM 40` (`6,565 RPM`) |
+| **CrossCode** (`368340`) | `hideout.entrance` (`32.1 s`) bridge lighting & traversal (`1.0×` Wayland Ozone + `sysmem` + V8 `32M`) | `59.40` → **`59.64 / 59.88`** | `47.85` → **`55.69`** (`+16.4%`) | `16.71 / 17.96` (`-14.1%`, `SD 0.42`) | `78.3%` → **`65.6%`** (`-12.7%`) | `68.1 / 67.0 °C` · `PWM 46` (`7,038 RPM`) |
+| **Slay the Spire** (`646570`) | Floor 1 Combat (`31.2 s`) Ironclad vs 48 HP Cultist (`vblank_mode=3` + Gen-ZGC `0.044 ms` max GC) | `93.65` → **`60.55 / 60.06`** | `45.43` → **`52.88`** (`+16.4%`) | `16.65 / 18.91` (`-14.1%`) | `98.9%` → **`67.2%`** (`-31.7%`) | `68.0 / 64.5 °C` · `PWM 44` (`6,977 RPM`) |
+| **FINAL FANTASY VI** (`1173820`) | Narshe Town + Guard×2 ATB Battle (`fexTso=false` + `-force-gfx-direct` + `dxgi.syncInterval=0`, `XB24` QSEED3 `0.5×`) | `20.73` → **`35.32 / 35.41`** (`+70%`) · `20.58` → **`35.02 / 31.75`** *(Max `37.1 / 35.9`)* | `9.81` → **`29.19`** (**`2.98×`**) | `28.24 / 34.25` (`-66%`, `SD 2.05`) | `55.5% (0.74%)` · `39.0%` | `62.2 / 66.4 °C` · `PWM ≤ 44` |
 
 ## Build & Self-Test
 

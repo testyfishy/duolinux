@@ -18,6 +18,7 @@ GPU_MODE="dxvk"
 RES_MODE="675p"
 WINDOW_MODE="borderless"
 FPS_CAP="0"
+FPS_SET="0"
 STEAM_MODE="shim"
 A73_PIN="1"
 CACHE_ENABLED="1"
@@ -95,7 +96,7 @@ while [ $# -gt 0 ]; do
         --res)            RES_MODE="${2:-675p}"; shift 2 ;;
         --window-mode)    WINDOW_MODE="${2:-borderless}"; shift 2 ;;
         --borderless)     WINDOW_MODE="borderless"; shift ;;
-        --fps)            FPS_CAP="${2:-0}"; shift 2 ;;
+        --fps)            FPS_CAP="${2:-0}"; FPS_SET="1"; shift 2 ;;
         --steam-mode)     STEAM_MODE="${2:-shim}"; shift 2 ;;
         --account-name)   ACCOUNT_NAME="${2:-}"; shift 2 ;;
         --steamid64)      STEAMID64="${2:-}"; shift 2 ;;
@@ -1928,7 +1929,14 @@ fi
 if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
     RENV["MESA_GLTHREAD"]="true"
     RENV["mesa_glthread"]="true"
-    RENV["vblank_mode"]="0"
+    # Real in-game Brotato Wave 3 A/B winner: default to hardware DRI3 60 Hz VSync (vblank_mode=3)
+    # when --fps is not explicitly passed (-40.4% GPU 96.4->56.0%, -6.4C, -1,555 RPM, -56.9% jitter SD);
+    # explicit --fps 0 strictly honors uncapped vblank_mode=0 (preserves benchmark mode & selftest).
+    if [ "$FPS_SET" = "0" ]; then
+        RENV["vblank_mode"]="3"
+    else
+        RENV["vblank_mode"]="0"
+    fi
     RENV["DUOSTEAM_WM_CLASS"]="duosteam-godot3"
     RENV["DUOSTEAM_APPID"]="$APPID"
     RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
@@ -1970,10 +1978,15 @@ elif [ "$RUNTIME_KIND" = "native-arm64-godot4" ]; then
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
 elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
-    # Stage 1B jitter winner: mesa_glthread=false eliminates synchronous glGetIntegerv flush stalls
-    # in duosteam_scaler_pre_swap(), cutting std-dev -26.8% and max stutter -66.0%!
+    # Stage 1B + real Floor 1 Combat A/B winner: mesa_glthread=false eliminates synchronous glGetIntegerv
+    # flush stalls (-11.5% GPU, prevents 33.5 FPS 1% low drops), and defaulting to hardware DRI3 60 Hz
+    # VSync (vblank_mode=3) when --fps is omitted eliminates uncapped 98.6% Adreno 610 saturation
+    # (-30.9% GPU 98.6->67.7%, -3.1C, -872 RPM, 0 transition hitches: 18.26 ms max vs 85.7 ms uncapped).
     RENV["MESA_GLTHREAD"]="false"
     RENV["mesa_glthread"]="false"
+    if [ "$FPS_SET" = "0" ]; then
+        RENV["vblank_mode"]="3"
+    fi
     RENV["DUOSTEAM_WM_CLASS"]="duosteam-jvm"
     if [ "$WINDOW_MODE" = "borderless" ] && [ -n "$RES_WH" ]; then
         RENV["DUOSTEAM_INTERNAL_RES"]="$RES_WH"
@@ -1984,13 +1997,14 @@ elif [ "$RUNTIME_KIND" = "native-arm64-jvm" ]; then
         RENV["MESA_SHADER_CACHE_DISABLE"]="true"
     fi
 elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
-    # Stage 1 A/B winner: Native Wayland Ozone + MALLOC_ARENA_MAX=2 + ANGLE Freedreno GLES 3.2
-    # + mesa_glthread=false + vblank_mode=0 (tightens P50/P95/P99 to 16.7/16.8/16.8 ms, -16.3 MiB PSS,
-    # 100% upright full-bleed on DSI-1 with zero DP-1 spillover; DUOSTEAM_NWJS_OZONE=x11 fallback).
+    # Stage 1 + real hideout.entrance A/B winner: Native Wayland Ozone + MALLOC_ARENA_MAX=2 + ANGLE Freedreno
+    # GLES 3.2 + FD_MESA_DEBUG=sysmem (skips GMEM tile-binning overhead on 2D Canvas surfaces: -50% jitter SD,
+    # 50.1->34.2 ms max stall) + mesa_glthread=false + vblank_mode=0 (DUOSTEAM_NWJS_OZONE=x11 fallback).
     RENV["MESA_GLTHREAD"]="false"
     RENV["mesa_glthread"]="false"
     RENV["vblank_mode"]="0"
     RENV["MALLOC_ARENA_MAX"]="2"
+    RENV["FD_MESA_DEBUG"]="${FD_MESA_DEBUG:-sysmem}"
     RENV["NODE_PATH"]="${ARM64_NWJS_DIR}/node_modules"
     RENV["DUOSTEAM_APPID"]="$APPID"
     RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
@@ -2061,6 +2075,7 @@ elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
     RENV["mesa_glthread"]="false"
     RENV["vblank_mode"]="0"
     RENV["MALLOC_ARENA_MAX"]="2"
+    RENV["FD_MESA_DEBUG"]="${FD_MESA_DEBUG:-sysmem}"
     RENV["ELECTRON_OZONE_PLATFORM_HINT"]="${ELECTRON_OZONE_OPT:-wayland}"
     RENV["DUOSTEAM_APPID"]="$APPID"
     RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
@@ -2226,9 +2241,13 @@ else
     # - Disabling VK_EXT_graphics_pipeline_library fixes Unity 2019+ D3D11 black swapchains on A610.
     # - Omitting dxgi.maxFrameLatency = 1 lets DXVK use its default 3-frame pipeline instead of
     #   CPU/GPU lockstep stalls (+16.4% FF6 Title median, +13.3% 3DMark Ice Storm).
+    # - When uncapped (FPS_CAP=0), pair MESA_VK_WSI_PRESENT_MODE=immediate with dxgi.syncInterval=0 +
+    #   dxgi.tearFree=False so Unity/D3D11 Present(1) VSync cannot half-rate-cliff or spike frame pacing
+    #   (-62.0% FF6 Narshe frame-time SD 5.55->2.11 ms, -53.0% max spike 80.78->37.98 ms).
     RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3"
-    if [ "$GPU_MODE" = "dxvk" ] && [ "$FPS_CAP" = "0" ]; then
+    if { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; } && [ "$FPS_CAP" = "0" ]; then
         RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
+        RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.syncInterval = 0; dxgi.tearFree = False"
     fi
     if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
         RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
@@ -2242,7 +2261,8 @@ else
 
     # Safe scalar FEX TSO policy (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
     # Per-game hardware_compat_ledger.json "fexTso" beats heuristics when present:
-    # e.g. 3DMark (223850) fexTso=false (+30.0% Overall / +71.1% Physics), FFVI (1173820) fexTso=true (59.47 FPS zero-hitch).)
+    # e.g. 3DMark (223850) fexTso=false (+30.0% Overall / +71.1% Physics), FFVI (1173820) fexTso=false
+    # paired with auto -force-gfx-direct (+64-77% real in-game Narshe/ATB FPS, 0 GfxDeviceWorker races).)
     if [ -n "$LEDGER_FEX_TSO" ] && [ "$IS_WINE_JVM" = "0" ]; then
         RENV["FEX_TSOENABLED"]="$LEDGER_FEX_TSO"
     elif [ "$IS_WINE_JVM" = "0" ]; then
@@ -2344,6 +2364,8 @@ if [ "$MANGOHUD_ENABLE" = "1" ]; then
         if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
             if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
                 MH_CFG="fps_limit=${FPS_CAP},fps_limit_method=early,gl_vsync=0,${MH_CFG}"
+            elif [ "$FPS_SET" = "0" ]; then
+                MH_CFG="gl_vsync=1,${MH_CFG}"
             else
                 MH_CFG="gl_vsync=0,${MH_CFG}"
             fi
@@ -2466,6 +2488,10 @@ elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
     NWJS_APP_ARG="$NWJS_STAGE_DIR"
     [ ! -f "$ARM64_NWJS_STAGER" ] && NWJS_APP_ARG="$NWJS_GAME_DIR"
     NWJS_OZONE="${RENV[DUOSTEAM_NWJS_OZONE]:-${NWJS_OZONE_OPT:-wayland}}"
+    NWJS_SCALE="${RENV[DUOSTEAM_NWJS_SCALE]:-${DUOSTEAM_CHROMIUM_SCALE:-1}}"
+    # Real CrossCode hideout.entrance A/B winner: disable WaylandFractionalScaleV1/PerSurfaceScale +
+    # force-device-scale-factor=1 (stops Chromium over-rendering 2D Canvas at 1.6x 1920x1080 -> -15.4% GPU,
+    # -5C, -1,500+ RPM) + disable Canvas2D AA + 32 MiB V8 young-gen semi-space (eliminates minor GC hitches).
     CMD+=("$ARM64_NWJS_BIN" "$NWJS_APP_ARG"
           "--user-data-dir=${NWJS_USER_DATA_DIR}"
           "--class=duosteam-nwjs"
@@ -2473,10 +2499,15 @@ elif [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
           "--use-gl=angle"
           "--use-angle=gles"
           "--disable-vulkan"
-          "--disable-features=Vulkan"
+          "--disable-features=Vulkan,WaylandFractionalScaleV1,WaylandPerSurfaceScale"
+          "--force-device-scale-factor=${NWJS_SCALE}"
           "--ignore-gpu-blocklist"
           "--enable-gpu-rasterization"
           "--enable-zero-copy"
+          "--disable-software-rasterizer"
+          "--disable-canvas-aa"
+          "--disable-2d-canvas-clip-aa"
+          "--js-flags=--max-old-space-size=512 --max-semi-space-size=32"
           "--autoplay-policy=no-user-gesture-required"
           "--disable-component-update"
           "--disable-background-networking"
@@ -2492,6 +2523,7 @@ elif [ "$RUNTIME_KIND" = "native-arm64-renpy" ]; then
     CMD+=("$ARM64_RENPY_BIN" "$RENPY_GAME_DIR" "${GAME_ARGS[@]}")
 elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
     ELECTRON_OZONE="${RENV[DUOSTEAM_ELECTRON_OZONE]:-${ELECTRON_OZONE_OPT:-wayland}}"
+    ELECTRON_SCALE="${RENV[DUOSTEAM_ELECTRON_SCALE]:-${DUOSTEAM_CHROMIUM_SCALE:-1}}"
     CMD+=("$ARM64_ELECTRON_BIN" "$ELECTRON_APP_TARGET"
           "--user-data-dir=${ELECTRON_USER_DATA_DIR}"
           "--class=duosteam-electron"
@@ -2502,10 +2534,15 @@ elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
           "--use-gl=angle"
           "--use-angle=gles"
           "--disable-vulkan"
-          "--disable-features=Vulkan"
+          "--disable-features=Vulkan,WaylandFractionalScaleV1,WaylandPerSurfaceScale"
+          "--force-device-scale-factor=${ELECTRON_SCALE}"
           "--ignore-gpu-blocklist"
           "--enable-gpu-rasterization"
           "--enable-zero-copy"
+          "--disable-software-rasterizer"
+          "--disable-canvas-aa"
+          "--disable-2d-canvas-clip-aa"
+          "--js-flags=--max-old-space-size=512 --max-semi-space-size=32"
           "--autoplay-policy=no-user-gesture-required"
           "--disable-crash-reporter"
           "--disable-breakpad"
