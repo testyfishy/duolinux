@@ -43,6 +43,20 @@ export DUO_PPSSPP_NIGHTLIGHT_INHIBIT="${DUO_PPSSPP_NIGHTLIGHT_INHIBIT:-1}"
 
 mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
 
+# Auto-repair legacy Android/broken SDL2 Xbox 360 shoulder & pause mappings in controls.ini
+# (SDL_CONTROLLER_BUTTON_LEFTSHOULDER -> NKCODE_BUTTON_6=193, RIGHTSHOULDER -> NKCODE_BUTTON_5=192,
+#  Guide -> NKCODE_BACK=4, L3 -> 106, LT -> axis 4008). Preserves any custom user remaps.
+PPSSPP_CTRL="${XDG_CONFIG_HOME:-$HOME/.config}/ppsspp/PSP/SYSTEM/controls.ini"
+if [ -w "$PPSSPP_CTRL" ]; then
+    if grep -q '^L = 1-45,10-194$' "$PPSSPP_CTRL" 2>/dev/null; then
+        sed -i \
+            -e 's/^L = 1-45,10-194$/L = 1-45,10-193/' \
+            -e 's/^R = 1-51,10-195$/R = 1-51,10-192/' \
+            -e 's/^Pause = 1-111,10-109,10-104,10-4034$/Pause = 1-111,10-4,10-106,10-4008/' \
+            "$PPSSPP_CTRL" 2>/dev/null || true
+    fi
+fi
+
 # Build A73 affinity + uclamp prefix when available
 LAUNCH_PREFIX=()
 if command -v taskset >/dev/null 2>&1; then

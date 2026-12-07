@@ -842,7 +842,7 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
     connect(m_inGameIdleTimer, &QTimer::timeout, this, [this]() {
         if (m_cfg.autoDimBottomInGame &&
             (m_host->isRunning() || (m_standaloneProc && m_standaloneProc->state() != QProcess::NotRunning)) &&
-            !m_host->isDualScreenGame()) {
+            !isActiveGameDualScreen()) {
             setDeckSleep(true);
         }
     });
@@ -2872,9 +2872,14 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
             plan.env.insert(key, val);
     };
 
-    // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (matches OS-wide 60-duo-gpu.conf)
+    const QString emuBaseLower = QFileInfo(emuBin).fileName().toLower();
+    const bool isAzahar = (emuBaseLower == QLatin1String("azahar"));
+
+    // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (matches OS-wide 60-duo-gpu.conf;
+    // Azahar PICA200 multi-pass render splits need sysmem on Adreno 610's 256 KB GMEM for +99-117% FPS)
     setIfMissing(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD"), QStringLiteral("false"));
-    setIfMissing(QStringLiteral("TU_DEBUG"), QStringLiteral("noconform"));
+    setIfMissing(QStringLiteral("TU_DEBUG"),
+                 isAzahar ? QStringLiteral("noconform,sysmem") : QStringLiteral("noconform"));
     setIfMissing(QStringLiteral("mesa_glthread"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_GLTHREAD"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
@@ -2900,7 +2905,9 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
         plan.env.remove(QStringLiteral("DUORETROID_GAMEMODE_OWNED"));
 
     // MangoHud v0.7.x invisible CSV logging (NEVER use no_display which disables autostart_log!)
-    const bool enableMango = !mangohudDir.isEmpty() && (cfg.showFrameTimeGraph || cfg.showHardwareMetrics);
+    // Skip MangoHud on dual-swapchain Azahar (3DS): hooking both DSI-1 & DP-1 Vulkan swapchains
+    // costs -13% to -20% FPS on Adreno 610, and DP-1 hosts Azahar's own bottom touchscreen anyway.
+    const bool enableMango = !isAzahar && !mangohudDir.isEmpty() && (cfg.showFrameTimeGraph || cfg.showHardwareMetrics);
     if (enableMango) {
         QDir().mkpath(mangohudDir);
         setIfMissing(QStringLiteral("MANGOHUD"), QStringLiteral("1"));
@@ -2925,7 +2932,13 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
         chain.prepend(uclampsetBin);
     }
 
-    if (!tasksetBin.isEmpty()) {
+    // Azahar uses internal big.LITTLE thread pinning (Core0->4, Core1/DSP->5, Vulkan->6-7, Qt/Audio->0-3);
+    // do not trap its Qt/Audio/DiskCache threads onto BIG 4-7 with an outer taskset when DUO_AZAHAR_THREAD_PIN != 0.
+    const bool skipOuterTaskset =
+        isAzahar &&
+        (plan.env.value(QStringLiteral("DUO_AZAHAR_THREAD_PIN")) != QLatin1String("0"));
+
+    if (!tasksetBin.isEmpty() && !skipOuterTaskset) {
         chain.prepend(QStringLiteral("4-7"));
         chain.prepend(QStringLiteral("-c"));
         chain.prepend(tasksetBin);
@@ -3541,6 +3554,12 @@ QStringList RetroidDeckWindow::buildStandaloneArgs(const QString &emuBin, const 
         base == QLatin1String("vita3k-duo")) {
         return {rom.filePath};
     }
+    if (base == QLatin1String("ppssppsdl") || base == QLatin1String("ppsspp")) {
+        return {QStringLiteral("--fullscreen"), QStringLiteral("--pause-menu-exit"), rom.filePath};
+    }
+    if (base == QLatin1String("azahar")) {
+        return {QStringLiteral("--fullscreen"), rom.filePath};
+    }
     if (base.contains(QLatin1String("dolphin")))
         return {QStringLiteral("-e"), rom.filePath};
     if (base.contains(QLatin1String("armsx2"))) {
@@ -3695,10 +3714,20 @@ void RetroidDeckWindow::setDeckSleep(bool asleep) {
     }
 }
 
+bool RetroidDeckWindow::isActiveGameDualScreen() const {
+    if (m_host && m_host->isRunning() && m_host->isDualScreenGame())
+        return true;
+    if (m_lib && !m_activeSystemIdPlaying.isEmpty()) {
+        if (const SystemSpec *sys = m_lib->findSystem(m_activeSystemIdPlaying))
+            return sys->dualScreen;
+    }
+    return false;
+}
+
 void RetroidDeckWindow::resetInGameIdleTimer() {
     if (m_cfg.autoDimBottomInGame &&
         (m_host->isRunning() || (m_standaloneProc && m_standaloneProc->state() != QProcess::NotRunning)) &&
-        !m_host->isDualScreenGame()) {
+        !isActiveGameDualScreen()) {
         m_inGameIdleTimer->start(std::max(5, m_cfg.autoDimSeconds) * 1000);
     } else {
         m_inGameIdleTimer->stop();

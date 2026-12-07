@@ -167,6 +167,7 @@ public:
     void stopActiveGame();
     void setRunAheadOverride(bool enabled);
     bool loadBenchStateFile(const QString &statePath);
+    bool isActiveGameDualScreen() const;
     HostFrameStats liveHostStats() const { return m_host ? m_host->latestStats() : HostFrameStats{}; }
     bool isGamemodeActive() const { return m_gamemodeActive; }
 

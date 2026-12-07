@@ -425,6 +425,34 @@ public:
                 return fail(QStringLiteral("StandaloneLaunchPlan Mesa/Turnip/MangoHud env verification failed"));
             }
 
+            // Verify Tier 2 standalone arg builders & Azahar big.LITTLE launch plan (no outer taskset 4-7 trap)
+            const QStringList pspCli = RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/usr/local/bin/PPSSPPSDL"), pspRom);
+            if (pspCli != QStringList({QStringLiteral("--fullscreen"), QStringLiteral("--pause-menu-exit"), pspRom.filePath})) {
+                return fail(QStringLiteral("PPSSPPSDL buildStandaloneArgs mismatch: %1").arg(pspCli.join(QLatin1Char(' '))));
+            }
+            SystemSpec ds3Sys;
+            ds3Sys.id = QStringLiteral("3ds");
+            ds3Sys.dualScreen = true;
+            RomEntry ds3Rom;
+            ds3Rom.systemId = QStringLiteral("3ds");
+            ds3Rom.filePath = QStringLiteral("/tmp/test.3ds");
+            const QStringList azCli = RetroidDeckWindow::buildStandaloneArgs(QStringLiteral("/usr/local/bin/azahar"), ds3Rom);
+            if (azCli != QStringList({QStringLiteral("--fullscreen"), ds3Rom.filePath})) {
+                return fail(QStringLiteral("azahar buildStandaloneArgs mismatch: %1").arg(azCli.join(QLatin1Char(' '))));
+            }
+            const StandaloneLaunchPlan azPlan = RetroidDeckWindow::buildStandaloneLaunchPlan(
+                QStringLiteral("/usr/local/bin/azahar"), azCli, ds3Rom, ds3Sys, pspCfg, true, mhDir,
+                QStringLiteral("/usr/bin/taskset"), QStringLiteral("/usr/bin/uclampset"),
+                QStringLiteral("/usr/bin/mangohud"), cleanEnv);
+            if (azPlan.program != QLatin1String("/usr/bin/uclampset") ||
+                azPlan.args.contains(QStringLiteral("/usr/bin/taskset")) ||
+                azPlan.args.contains(QStringLiteral("/usr/bin/mangohud")) ||
+                azPlan.env.contains(QStringLiteral("MANGOHUD")) ||
+                azPlan.env.value(QStringLiteral("TU_DEBUG")) != QLatin1String("noconform,sysmem") ||
+                !azPlan.args.contains(QStringLiteral("/usr/local/bin/azahar"))) {
+                return fail(QStringLiteral("Azahar StandaloneLaunchPlan must set TU_DEBUG=noconform,sysmem and skip outer taskset/MangoHud"));
+            }
+
             // Verify RetroArch --appendconfig DSI-1 1200x675 swapchain fix (prevents 1728x3072 portrait-overscan bug)
             const QString raAppend = RetroidDeckWindow::buildRetroArchAppendConfig(
                 QStringLiteral("vulkan"), false,

@@ -11,7 +11,8 @@
 # - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
 set -euo pipefail
 
-export TU_DEBUG="${TU_DEBUG:-noconform}"
+# Adreno 610 Turnip: PICA200 multi-pass render-pass splits thrash 256 KB GMEM; sysmem yields +99% to +117% FPS on heavy 3D titles
+export TU_DEBUG="${TU_DEBUG:-noconform,sysmem}"
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
 export mesa_glthread="${mesa_glthread:-true}"
 export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
@@ -21,11 +22,12 @@ export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
 
-# Track 4 novel Azahar 3DS architectures (ON by default)
+# Track 4 + Stage 2 novel Azahar 3DS architectures (ON by default)
 export DUO_AZAHAR_DIRTY_DP1="${DUO_AZAHAR_DIRTY_DP1:-1}"
 export DUO_AZAHAR_DRS="${DUO_AZAHAR_DRS:-1}"
 export DUO_AZAHAR_THREAD_PIN="${DUO_AZAHAR_THREAD_PIN:-1}"
 export DUO_AZAHAR_PREROTATE="${DUO_AZAHAR_PREROTATE:-0}"
+export DUO_AZAHAR_JIT_THP="${DUO_AZAHAR_JIT_THP:-1}"
 export DUO_AZAHAR_NIGHTLIGHT_INHIBIT="${DUO_AZAHAR_NIGHTLIGHT_INHIBIT:-1}"
 
 NATIVE_BIN="${DUO_AZAHAR_BIN:-/opt/azahar-duo/bin/azahar}"
