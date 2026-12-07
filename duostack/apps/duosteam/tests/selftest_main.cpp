@@ -475,7 +475,7 @@ sleep 30
         }
         pumpEvents(200);
 
-        std::printf("PASS [1/11]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
+        std::printf("PASS [1/12]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
                     stage.width(), stage.height(), deck.width(), deck.height());
 
         // 3. Verify Logged-Out HARD QR-ONLY LOGIN GATE (DSI-1 + DP-1, ZERO password/2FA fields, tabs locked!)
@@ -500,6 +500,8 @@ sleep 30
         QString clipErr;
         if (!verifyWidgetInBounds(deck.m_showQrBtn, &deck, QStringLiteral("Gate Show QR"), clipErr))
             return fail(clipErr);
+        if (deck.m_playOfflineBtn && deck.m_playOfflineBtn->isVisible())
+            return fail(QStringLiteral("Play Installed (Offline) button must be hidden when installedCount() == 0"));
         if (!shotDir.isEmpty()) {
             QDir().mkpath(shotDir);
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_gate.png"));
@@ -693,7 +695,7 @@ sleep 30
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_qr.png"));
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_qr.png"));
         }
-        std::printf("PASS [2/11]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
+        std::printf("PASS [2/12]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
                     deck.m_deckQrWidget->challenge().qrWidth, deck.m_deckQrWidget->challenge().qrWidth);
 
         // Wait for PollAuthSessionStatus (+ / = request_id validation + had_remote_interaction + approval) -> unlock shell -> library sync + artwork!
@@ -997,7 +999,7 @@ sleep 30
             }
         }
 
-        std::printf("PASS [3/11]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
+        std::printf("PASS [3/12]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
                     syncedCount,
                     stageCoverArtSize.width(), stageCoverArtSize.height(),
                     heroBackdropArtSize.width(), heroBackdropArtSize.height());
@@ -1122,7 +1124,7 @@ sleep 30
         }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_settings.png"));
-        std::printf("PASS [4/11]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
+        std::printf("PASS [4/12]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
 
         // 6. Verify Normalized SQLite WAL 2,000-game bulk/delta sync & < 5 ms search (isolated DB)!
         {
@@ -1181,7 +1183,7 @@ sleep 30
                 return fail(QStringLiteral("2000-game SQLite search failed (hits=%1, time=%2 ms, limit=10.0 ms)")
                                 .arg(found.size()).arg(searchMs, 0, 'f', 2));
             }
-            std::printf("PASS [5/11]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
+            std::printf("PASS [5/12]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
                         static_cast<long long>(bulkMs), static_cast<long long>(deltaMs),
                         searchMs, static_cast<int>(found.size()));
             std::fflush(stdout);
@@ -1840,7 +1842,7 @@ sleep 30
                 return fail(QStringLiteral("PeInspector falsely classified modern idTech7 DOOMEternalx64vk.exe as GzDoomNative"));
             }
 
-            std::printf("PASS [6/11]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard; avg=%.2fms)\n",
+            std::printf("PASS [6/12]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -1900,7 +1902,7 @@ sleep 30
             QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
             if (restored != payload)
                 return fail(QStringLiteral("Restored save content mismatch"));
-            std::printf("PASS [7/11]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
+            std::printf("PASS [7/12]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
                         static_cast<long long>(snapMs), snapRatio,
                         static_cast<long long>(m1.rawBytes), static_cast<long long>(m1.sizeBytes));
         }
@@ -2174,7 +2176,7 @@ sleep 30
         if (deck.isGameRunning())
             return fail(QStringLiteral("forceExitGame() did not terminate game process"));
 
-        std::printf("PASS [8/11]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
+        std::printf("PASS [8/12]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
                     static_cast<long long>(macroEnqueueMs));
 
         // 10. Verify Borderless Fullscreen default runner arguments & real /usr/local/bin/duosteam-run v2.0.0 --dry-run!
@@ -2435,9 +2437,9 @@ sleep 30
                     }
                 }
 
-                std::printf("PASS [9/11]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs, openmw, devilutionx, gzdoom) verified\n");
+                std::printf("PASS [9/12]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs, openmw, devilutionx, gzdoom) verified\n");
             } else {
-                std::printf("PASS [9/11]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
+                std::printf("PASS [9/12]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }
         }
 
@@ -2450,7 +2452,7 @@ sleep 30
             !deck.isLockedBehindLoginGate() || !stage.isShowingLoginGate()) {
             return fail(QStringLiteral("Sign Out did not wipe session.vault and lock both DSI-1 & DP-1 back to QR Login Gate"));
         }
-        std::printf("PASS [10/11]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
+        std::printf("PASS [10/12]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
 
         // 12. Pass [11/11] Steam Cloud Bidirectional Sync Suite (Universal 4-Runtime Matrix,
         //     Pre-Launch PKZIP Download + SHA-1 + mtime + SQLite Baseline, Post-Exit Atomic Upload Batch,
@@ -3034,10 +3036,417 @@ sleep 30
                     return fail(QStringLiteral("Re-checking Auto-Sync Steam Cloud Saves did not persist to config"));
             }
 
-            std::printf("PASS [11/11]: Steam Cloud Bidirectional Sync Suite verified (4-runtime UFS + Root 0 + traversal reject, PKZIP download + SHA-1 + mtime, atomic upload/delete batch, conflict dialog + pre-download SaveSnapshotter restore, offline pending_upload recovery, dual-screen bounds)\n");
+            std::printf("PASS [11/12]: Steam Cloud Bidirectional Sync Suite verified (4-runtime UFS + Root 0 + traversal reject, PKZIP download + SHA-1 + mtime, atomic upload/delete batch, conflict dialog + pre-download SaveSnapshotter restore, offline pending_upload recovery, dual-screen bounds)\n");
         }
 
-        std::printf("DUOSTEAM_SELFTEST_PASS (11/11)\n");
+        // 12. Persistent Auth Lifecycle, CM Token Refresh, Non-Wipe Safety, Gate Status Race & Offline Play UX!
+        {
+            auto makeAuthJwt = [](const QString &steamId, qint64 expSec, const QString &audJsonArray) {
+                const QByteArray hdr = QByteArrayLiteral("{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}")
+                                           .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+                const QByteArray pay = QStringLiteral("{\"iss\":\"steam\",\"sub\":\"%1\",\"aud\":%2,\"exp\":%3}")
+                                           .arg(steamId, audJsonArray)
+                                           .arg(expSec)
+                                           .toUtf8()
+                                           .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+                return QString::fromLatin1(hdr + "." + pay + ".c2lnbmF0dXJl");
+            };
+
+            QString httpErr;
+            auto setAuthControl = [&](const QJsonObject &ctrl) -> bool {
+                return httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/auth_control"),
+                                       ctrl, nullptr, &httpErr);
+            };
+            auto getAuthState = [&](QJsonObject &out) -> bool {
+                return httpJsonRequest(QStringLiteral("GET"), mockHttpUrl + QStringLiteral("/test/auth_state"),
+                                       {}, &out, &httpErr);
+            };
+
+            // (a1) Fresh access_token restart: restores session.vault WITHOUT wiping AND makes ZERO Steam API calls!
+            if (!setAuthControl({{QStringLiteral("cm_logon_eresult"), 0},
+                                 {QStringLiteral("cm_refresh_eresult"), 1},
+                                 {QStringLiteral("fail_next_webapi_401"), 0},
+                                 {QStringLiteral("reset_counters"), true}})) {
+                return fail(httpErr);
+            }
+            {
+                SteamAuthDepotManager freshRestart(&lib);
+                freshRestart.setAuthApiBaseUrl(mockHttpUrl);
+                pumpEvents(350);
+                if (!freshRestart.isSignedIn() || freshRestart.isOfflineCachedSession() ||
+                    !QFileInfo::exists(vaultPath)) {
+                    return fail(QStringLiteral("Fresh-token restart failed to restore signed-in online state or wiped session.vault"));
+                }
+                QJsonObject st;
+                if (!getAuthState(st))
+                    return fail(httpErr);
+                if (st.value(QStringLiteral("http_generate_token_count")).toInt() != 0 ||
+                    st.value(QStringLiteral("cm_logon_count")).toInt() != 0 ||
+                    st.value(QStringLiteral("cm_refresh_count")).toInt() != 0) {
+                    return fail(QStringLiteral("Fresh-token restart hammered Steam APIs unnecessarily (http=%1 cmLogon=%2 cmRefresh=%3)")
+                                    .arg(st.value(QStringLiteral("http_generate_token_count")).toInt())
+                                    .arg(st.value(QStringLiteral("cm_logon_count")).toInt())
+                                    .arg(st.value(QStringLiteral("cm_refresh_count")).toInt()));
+                }
+            }
+
+            // Use an isolated XDG_CONFIG_HOME sandbox for (a2), (a3), (b), (c), (d)
+            const QByteArray prevXdgCfg = qgetenv("XDG_CONFIG_HOME");
+            const QString authIsoCfg = tempRoot.filePath(QStringLiteral("auth_persist_xdg_config"));
+            QDir().mkpath(authIsoCfg);
+            qputenv("XDG_CONFIG_HOME", authIsoCfg.toUtf8());
+
+            auto restoreEnvAndResetMock = [&]() {
+                qputenv("XDG_CONFIG_HOME", prevXdgCfg);
+                httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cm_offline"),
+                                QJsonObject{{QStringLiteral("offline"), false}}, nullptr, nullptr);
+                httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/auth_control"),
+                                QJsonObject{{QStringLiteral("cm_logon_eresult"), 0},
+                                            {QStringLiteral("cm_refresh_eresult"), 1},
+                                            {QStringLiteral("fail_next_webapi_401"), 0}},
+                                nullptr, nullptr);
+            };
+
+            const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+            const QString validClientRt = makeAuthJwt(QStringLiteral("76561198000012345"),
+                                                      nowSec + 10LL * 86400,
+                                                      QStringLiteral("[\"client\",\"renew\",\"derive\"]"));
+            const QString expiredClientAt = makeAuthJwt(QStringLiteral("76561198000012345"),
+                                                        nowSec - 300,
+                                                        QStringLiteral("[\"client\"]"));
+
+            auto seedIsoVault = [&](SteamLibrary &isoLib, const QString &rt, const QString &at, qint64 rtExp, qint64 atExp) -> bool {
+                QFile::remove(SteamAuthDepotManager::sessionVaultPath());
+                SteamAccountState a;
+                a.accountName = QStringLiteral("duo_qr_tester");
+                a.steamId64 = QStringLiteral("76561198000012345");
+                a.personaName = QStringLiteral("DuoSteam Tester");
+                a.authenticated = true;
+                a.offlineCachedSession = false;
+                a.lastValidatedEpochMs = QDateTime::currentMSecsSinceEpoch();
+                a.refreshTokenExpiresEpoch = rtExp;
+                a.accessTokenExpiresEpoch = atExp;
+                isoLib.setAccount(a);
+
+                SteamAuthDepotManager w(&isoLib);
+                w.m_refreshToken = rt;
+                w.m_accessToken = at;
+                w.m_signedIn = true;
+                return w.saveSessionVault();
+            };
+
+            {
+                SteamLibrary isoLib;
+                if (!isoLib.isDatabaseOpen()) {
+                    restoreEnvAndResetMock();
+                    return fail(QStringLiteral("Isolated auth SteamLibrary failed to open"));
+                }
+                DuoSteamConfig isoCfg = isoLib.config();
+                isoCfg.steamApiBaseUrl = mockHttpUrl;
+                isoCfg.steamCommunityBaseUrl = mockHttpUrl;
+                isoCfg.steamStoreBaseUrl = mockHttpUrl;
+                isoCfg.steamCdnBaseUrl = mockHttpUrl + QStringLiteral("/cdn");
+                isoCfg.libraryInstallRoot = tempRoot.filePath(QStringLiteral("AuthIsoGames"));
+                isoCfg.autoScreenSpecs = false;
+                isoLib.setConfig(isoCfg);
+
+                const QString isoVaultPath = SteamAuthDepotManager::sessionVaultPath();
+
+                // (a2) Expired access_token restart: refreshes over SteamCmSocket (Authentication.GenerateAccessTokenForApp#1),
+                //      persists updated token to session.vault, and NEVER calls unauthenticated HTTP GenerateAccessTokenForApp!
+                if (!seedIsoVault(isoLib, validClientRt, expiredClientAt, nowSec + 10LL * 86400, nowSec - 300)) {
+                    restoreEnvAndResetMock();
+                    return fail(QStringLiteral("Failed seeding expired-access-token session.vault"));
+                }
+                if (!setAuthControl({{QStringLiteral("cm_logon_eresult"), 0},
+                                     {QStringLiteral("cm_refresh_eresult"), 1},
+                                     {QStringLiteral("fail_next_webapi_401"), 0},
+                                     {QStringLiteral("reset_counters"), true}})) {
+                    restoreEnvAndResetMock();
+                    return fail(httpErr);
+                }
+
+                {
+                    SteamAuthDepotManager cmRefreshAuth(&isoLib);
+                    cmRefreshAuth.setAuthApiBaseUrl(mockHttpUrl);
+                    if (!waitUntil([&]() {
+                            return cmRefreshAuth.isSignedIn() && !cmRefreshAuth.isOfflineCachedSession() &&
+                                   isoLib.account().accessTokenExpiresEpoch > nowSec + 3600;
+                        }, 8000)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Expired access_token did not refresh over SteamCmSocket"));
+                    }
+                    if (!QFileInfo::exists(isoVaultPath) || cmRefreshAuth.m_accessToken == expiredClientAt) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("CM token refresh did not update/preserve session.vault"));
+                    }
+                    QJsonObject st;
+                    if (!getAuthState(st)) {
+                        restoreEnvAndResetMock();
+                        return fail(httpErr);
+                    }
+                    if (st.value(QStringLiteral("http_generate_token_count")).toInt() != 0 ||
+                        st.value(QStringLiteral("cm_logon_count")).toInt() < 1 ||
+                        st.value(QStringLiteral("cm_refresh_count")).toInt() < 1 ||
+                        st.value(QStringLiteral("last_renewal_type")).toInt() != 1) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("CM token refresh telemetry mismatch (http=%1 cmLogon=%2 cmRefresh=%3 renewal=%4)")
+                                        .arg(st.value(QStringLiteral("http_generate_token_count")).toInt())
+                                        .arg(st.value(QStringLiteral("cm_logon_count")).toInt())
+                                        .arg(st.value(QStringLiteral("cm_refresh_count")).toInt())
+                                        .arg(st.value(QStringLiteral("last_renewal_type")).toInt()));
+                    }
+
+                    // (a3) On-demand HTTP 401 refresh + single retry for GetOwnedGames AND GetPlayerLinkDetails!
+                    if (!setAuthControl({{QStringLiteral("fail_next_webapi_401"), 1},
+                                         {QStringLiteral("reset_counters"), true}})) {
+                        restoreEnvAndResetMock();
+                        return fail(httpErr);
+                    }
+                    bool retrySyncDone = false;
+                    bool retrySyncOk = false;
+                    int retrySyncCount = 0;
+                    auto connRetry = QObject::connect(&cmRefreshAuth, &SteamAuthDepotManager::librarySyncFinished,
+                                                      [&](bool ok, int count, const QString &) {
+                                                          retrySyncDone = true;
+                                                          retrySyncOk = ok;
+                                                          retrySyncCount = count;
+                                                      });
+                    cmRefreshAuth.syncOwnedLibrary();
+                    const bool syncWaited = waitUntil([&]() { return retrySyncDone; }, 8000);
+                    QObject::disconnect(connRetry);
+                    if (!syncWaited || !retrySyncOk || retrySyncCount < 5) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("GetOwnedGames HTTP 401 on-demand CM refresh + retry failed"));
+                    }
+                    if (!getAuthState(st) ||
+                        st.value(QStringLiteral("webapi_401_count")).toInt() != 1 ||
+                        st.value(QStringLiteral("cm_refresh_count")).toInt() != 1 ||
+                        st.value(QStringLiteral("http_generate_token_count")).toInt() != 0) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("GetOwnedGames 401 retry counters mismatch (401=%1 cmRefresh=%2 http=%3)")
+                                        .arg(st.value(QStringLiteral("webapi_401_count")).toInt())
+                                        .arg(st.value(QStringLiteral("cm_refresh_count")).toInt())
+                                        .arg(st.value(QStringLiteral("http_generate_token_count")).toInt()));
+                    }
+
+                    // Verify GetPlayerLinkDetails HTTP 401 refresh + single retry
+                    SteamAccountState clearP = isoLib.account();
+                    clearP.personaName.clear();
+                    isoLib.setAccount(clearP);
+                    if (!setAuthControl({{QStringLiteral("fail_next_webapi_401"), 1},
+                                         {QStringLiteral("reset_counters"), true}})) {
+                        restoreEnvAndResetMock();
+                        return fail(httpErr);
+                    }
+                    cmRefreshAuth.fetchPlayerSummaryAsync();
+                    if (!waitUntil([&]() { return isoLib.account().personaName == QLatin1String("DuoSteam Tester"); }, 8000)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("GetPlayerLinkDetails HTTP 401 on-demand CM refresh + retry failed"));
+                    }
+                }
+
+                // (b1) Offline/network failure preserves session.vault (NO wipe!) and stays in Offline Cached Session!
+                if (!seedIsoVault(isoLib, validClientRt, expiredClientAt, nowSec + 10LL * 86400, nowSec - 300)) {
+                    restoreEnvAndResetMock();
+                    return fail(QStringLiteral("Failed seeding vault for offline preservation test"));
+                }
+                if (!httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cm_offline"),
+                                     QJsonObject{{QStringLiteral("offline"), true}}, nullptr, &httpErr)) {
+                    restoreEnvAndResetMock();
+                    return fail(httpErr);
+                }
+                {
+                    SteamAuthDepotManager offlineAuth(&isoLib);
+                    offlineAuth.setAuthApiBaseUrl(mockHttpUrl);
+                    pumpEvents(80);
+                    waitUntil([&]() { return !offlineAuth.m_refreshInFlight; }, 8000);
+                    if (!offlineAuth.isSignedIn() || !offlineAuth.isOfflineCachedSession() ||
+                        !QFileInfo::exists(isoVaultPath)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Offline CM failure wiped session.vault or dropped Offline Cached Session (signedIn=%1 offline=%2 vault=%3)")
+                                        .arg(offlineAuth.isSignedIn() ? 1 : 0)
+                                        .arg(offlineAuth.isOfflineCachedSession() ? 1 : 0)
+                                        .arg(QFileInfo::exists(isoVaultPath) ? 1 : 0));
+                    }
+                }
+                if (!httpJsonRequest(QStringLiteral("POST"), mockHttpUrl + QStringLiteral("/test/cm_offline"),
+                                     QJsonObject{{QStringLiteral("offline"), false}}, nullptr, &httpErr)) {
+                    restoreEnvAndResetMock();
+                    return fail(httpErr);
+                }
+
+                // (b2) CM EResult 84 (RateLimitExceeded) preserves session.vault (NO wipe!)
+                if (!setAuthControl({{QStringLiteral("cm_logon_eresult"), 84},
+                                     {QStringLiteral("cm_refresh_eresult"), 1},
+                                     {QStringLiteral("reset_counters"), true}})) {
+                    restoreEnvAndResetMock();
+                    return fail(httpErr);
+                }
+                {
+                    SteamAuthDepotManager rateLimitAuth(&isoLib);
+                    rateLimitAuth.setAuthApiBaseUrl(mockHttpUrl);
+                    if (!waitUntil([&]() {
+                            QJsonObject st;
+                            return getAuthState(st) && st.value(QStringLiteral("cm_logon_count")).toInt() >= 1 &&
+                                   !rateLimitAuth.m_refreshInFlight;
+                        }, 8000)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("EResult 84 CM logon test did not settle"));
+                    }
+                    if (!rateLimitAuth.isSignedIn() || !rateLimitAuth.isOfflineCachedSession() ||
+                        !QFileInfo::exists(isoVaultPath)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("EResult 84 (RateLimitExceeded) wrongly wiped session.vault!"));
+                    }
+                }
+
+                // (b3) CM RPC EResult 15 (AccessDenied) preserves session.vault (NO wipe!)
+                if (!setAuthControl({{QStringLiteral("cm_logon_eresult"), 0},
+                                     {QStringLiteral("cm_refresh_eresult"), 15},
+                                     {QStringLiteral("reset_counters"), true}})) {
+                    restoreEnvAndResetMock();
+                    return fail(httpErr);
+                }
+                {
+                    SteamAuthDepotManager rpcDeniedAuth(&isoLib);
+                    rpcDeniedAuth.setAuthApiBaseUrl(mockHttpUrl);
+                    if (!waitUntil([&]() {
+                            QJsonObject st;
+                            return getAuthState(st) && st.value(QStringLiteral("cm_refresh_count")).toInt() >= 1 &&
+                                   !rpcDeniedAuth.m_refreshInFlight;
+                        }, 8000)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("EResult 15 CM RPC test did not settle"));
+                    }
+                    if (!rpcDeniedAuth.isSignedIn() || !QFileInfo::exists(isoVaultPath)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("EResult 15 (AccessDenied) wrongly wiped session.vault!"));
+                    }
+                }
+
+                // (c) Genuine CM InvalidPassword (5) properly wipes session.vault AND displays clear status message
+                //     on Login Gate (NO signedOut() -> handleSignOutCleanup() race hiding m_gateStatusLabel!)
+                //     + (d) Login Gate "Play Installed (Offline)" button works cleanly within 800x520 DP-1 bounds!
+                const QString offlineGameDir = tempRoot.filePath(QStringLiteral("AuthIsoGames/OfflineTestGame"));
+                QDir().mkpath(offlineGameDir);
+                const QString offlineGameExe = offlineGameDir + QStringLiteral("/OfflineTestGame.exe");
+                if (!writeSyntheticPe(offlineGameExe, true, false)) {
+                    restoreEnvAndResetMock();
+                    return fail(QStringLiteral("Failed writing synthetic EXE for offline play test"));
+                }
+                isoLib.addLocalExeGame(offlineGameExe);
+                if (isoLib.installedCount() < 1) {
+                    restoreEnvAndResetMock();
+                    return fail(QStringLiteral("Expected >= 1 installed game in isolated offline test library"));
+                }
+
+                if (!seedIsoVault(isoLib, validClientRt, expiredClientAt, nowSec + 10LL * 86400, nowSec - 300)) {
+                    restoreEnvAndResetMock();
+                    return fail(QStringLiteral("Failed seeding vault for CM InvalidPassword (5) revocation test"));
+                }
+                if (!setAuthControl({{QStringLiteral("cm_logon_eresult"), 5},
+                                     {QStringLiteral("cm_refresh_eresult"), 1},
+                                     {QStringLiteral("reset_counters"), true}})) {
+                    restoreEnvAndResetMock();
+                    return fail(httpErr);
+                }
+
+                {
+                    SteamAuthDepotManager revokedAuth(&isoLib);
+                    revokedAuth.setAuthApiBaseUrl(mockHttpUrl);
+                    SteamStageWindow revokedStage(&isoLib);
+                    SteamDeckWindow revokedDeck(&isoLib, &revokedAuth, &revokedStage);
+                    revokedStage.resize(1200, 675);
+                    revokedDeck.resize(800, 520);
+                    revokedStage.show();
+                    revokedDeck.show();
+
+                    if (!waitUntil([&]() {
+                            return !revokedAuth.isSignedIn() && !QFileInfo::exists(isoVaultPath);
+                        }, 8000)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Genuine CM InvalidPassword (5) did not wipe session.vault and sign out"));
+                    }
+                    pumpEvents(200);
+
+                    if (!revokedDeck.isLockedBehindLoginGate() || !revokedStage.isShowingLoginGate()) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Genuine CM InvalidPassword (5) did not lock Deck & Stage behind Login Gate"));
+                    }
+                    if (!revokedDeck.m_gateStatusLabel || !revokedDeck.m_gateStatusLabel->isVisible() ||
+                        !revokedDeck.m_gateStatusLabel->text().contains(QLatin1String("Session expired"), Qt::CaseInsensitive)) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Login Gate status label hidden or missing after sessionExpired (visible=%1 text='%2')")
+                                        .arg(revokedDeck.m_gateStatusLabel ? (revokedDeck.m_gateStatusLabel->isVisible() ? 1 : 0) : -1)
+                                        .arg(revokedDeck.m_gateStatusLabel ? revokedDeck.m_gateStatusLabel->text() : QStringLiteral("<null>")));
+                    }
+                    if (!revokedStage.m_gateStatusLabel || !revokedStage.m_gateStatusLabel->isVisible() ||
+                        revokedStage.m_gateStatusLabel->text().trimmed().isEmpty()) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Stage Login Gate status label hidden or empty after sessionExpired"));
+                    }
+
+                    // (d) Verify "Play Installed (Offline)" button on Login Gate within 800x520 DP-1 bounds
+                    if (!revokedDeck.m_playOfflineBtn || !revokedDeck.m_playOfflineBtn->isVisible()) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Login Gate 'Play Installed (Offline)' button missing when installedCount() > 0"));
+                    }
+                    if (!verifyWidgetInBounds(revokedDeck.m_showQrBtn, &revokedDeck, QStringLiteral("Gate Show QR (Offline)"), clipErr) ||
+                        !verifyWidgetInBounds(revokedDeck.m_playOfflineBtn, &revokedDeck, QStringLiteral("Gate Play Offline"), clipErr) ||
+                        !verifyWidgetInBounds(revokedDeck.m_gateStatusLabel, &revokedDeck, QStringLiteral("Gate Status Notice"), clipErr)) {
+                        restoreEnvAndResetMock();
+                        return fail(clipErr);
+                    }
+                    if (!shotDir.isEmpty()) {
+                        QDir().mkpath(shotDir);
+                        revokedStage.grab().save(shotDir + QStringLiteral("/duosteam_stage_gate_expired.png"));
+                        revokedDeck.grab().save(shotDir + QStringLiteral("/duosteam_deck_gate_offline.png"));
+                    }
+
+                    // Click "Play Installed (Offline)" -> Library unlocks to installed games + clear "Sign In with Steam" button
+                    revokedDeck.m_playOfflineBtn->click();
+                    pumpEvents(200);
+                    if (revokedDeck.isLockedBehindLoginGate() || !revokedDeck.isOfflineBypassActive() ||
+                        revokedStage.isShowingLoginGate()) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Clicking 'Play Installed (Offline)' did not unlock Offline Mode Library"));
+                    }
+                    if (!revokedDeck.m_gameModel || revokedDeck.m_gameModel->rowCount() < 1 ||
+                        !revokedDeck.m_primaryActionBtn || !revokedDeck.m_primaryActionBtn->isEnabled() ||
+                        !revokedDeck.m_primaryActionBtn->text().contains(QLatin1String("Play"))) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Offline Mode Library did not expose playable installed game"));
+                    }
+                    if (!revokedDeck.m_offlineSignInBtn || !revokedDeck.m_offlineSignInBtn->isVisible()) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Offline Mode Library missing visible 'Sign In with Steam' button"));
+                    }
+                    if (!verifyWidgetInBounds(revokedDeck.m_offlineSignInBtn, &revokedDeck, QStringLiteral("Offline Sign In Btn"), clipErr) ||
+                        !verifyWidgetInBounds(revokedDeck.m_primaryActionBtn, &revokedDeck, QStringLiteral("Offline Play Btn"), clipErr)) {
+                        restoreEnvAndResetMock();
+                        return fail(clipErr);
+                    }
+                    if (!shotDir.isEmpty()) {
+                        revokedStage.grab().save(shotDir + QStringLiteral("/duosteam_stage_offline_library.png"));
+                        revokedDeck.grab().save(shotDir + QStringLiteral("/duosteam_deck_offline_library.png"));
+                    }
+
+                    // Clicking "Sign In with Steam" returns cleanly to Login Gate!
+                    revokedDeck.m_offlineSignInBtn->click();
+                    pumpEvents(150);
+                    if (!revokedDeck.isLockedBehindLoginGate() || revokedDeck.isOfflineBypassActive()) {
+                        restoreEnvAndResetMock();
+                        return fail(QStringLiteral("Clicking 'Sign In with Steam' did not return cleanly to Login Gate"));
+                    }
+                }
+            }
+            restoreEnvAndResetMock();
+
+            std::printf("PASS [12/12]: Persistent Auth & Offline Play Suite verified (fresh restart 0 API calls, expired CM refresh + 401 retry, offline/EResult 84/15 preserve vault, CM InvalidPassword wipes + shows gate status, Play Installed Offline 800x520 zero-clip)\n");
+        }
+
+        std::printf("DUOSTEAM_SELFTEST_PASS (12/12)\n");
         return 0;
     }
 

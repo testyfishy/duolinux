@@ -329,6 +329,7 @@ public:
     void forceExitGame();
     bool isGameRunning() const;
     bool isLockedBehindLoginGate() const;
+    bool isOfflineBypassActive() const;
     void setActiveTab(DeckTab tab);
 
     // Exposes live bridge, cloud manager, dark trackpad & diagnostic log buffer for selftests
@@ -364,6 +365,9 @@ private:
 
     // Auth Gate lifecycle
     void syncAuthGateState(bool triggerPostLoginSync = false);
+    void updateLoginGateOfflineButton();
+    void enterOfflineInstalledMode();
+    void returnToLoginGateForSignIn();
     void startQrSignInFlow();
     void cancelQrSignInFlow();
     void updateQrCountdown();
@@ -447,6 +451,7 @@ private:
     QStackedWidget *m_gateSubStack = nullptr;
     QLabel *m_gateStatusLabel = nullptr;
     QPushButton *m_showQrBtn = nullptr;
+    QPushButton *m_playOfflineBtn = nullptr;
     QPushButton *m_gateQuitBtn = nullptr;
     QrMatrixWidget *m_deckQrWidget = nullptr;
     QLabel *m_deckQrStatusLabel = nullptr;
@@ -455,6 +460,7 @@ private:
     QPushButton *m_cancelQrBtn = nullptr;
     QTimer *m_qrCountdownTimer = nullptr;
     qint64 m_qrExpiresAtEpochMs = 0;
+    bool m_offlineBypassActive = false;
 
     // Main Unlocked Shell (lazily built!)
     QWidget *m_mainShellPage = nullptr;
@@ -485,6 +491,8 @@ private:
     QLabel *m_cloudBannerLabel = nullptr;
     QProgressBar *m_cloudBannerProgress = nullptr;
     QPushButton *m_cloudBannerSkipBtn = nullptr;
+    QFrame *m_offlineBannerFrame = nullptr;
+    QPushButton *m_offlineSignInBtn = nullptr;
     QString m_activeFilter = QStringLiteral("all");
     QString m_selectedGameId;
     QString m_lastListQueryKey;

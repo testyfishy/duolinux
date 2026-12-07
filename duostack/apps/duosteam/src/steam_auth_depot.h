@@ -10,9 +10,13 @@
 #include <QTimer>
 #include <QVector>
 
+#include <functional>
+
 class QNetworkAccessManager;
 
 namespace duosteam {
+
+class SteamCmSocket;
 
 // 100% QR-Only Steam IAuthenticationService client (P1A), 0600 AES-256-GCM session.vault (P1B),
 // zero-secret DepotDownloader v3.4.0 tmpfs account.config bridge (P1C), and dynamic-affinity
@@ -31,6 +35,8 @@ public:
     // override in selftests to point at mock_steam_server.py).
     void setAuthApiBaseUrl(const QString &baseUrl);
     QString authApiBaseUrl() const;
+    void setCmWsUrlOverride(const QString &wsUrl);
+    QString cmWsUrlOverride() const { return m_cmWsUrlOverride; }
 
     // 100% QR-Only Steam Authentication Lifecycle (P1A + P1B)
     void beginQrAuth();
@@ -104,10 +110,15 @@ private:
                        QString &outAccountName,
                        QString &outRefreshToken) const;
 
-    // Native Steam IAuthenticationService RPC helpers
+    // Native Steam IAuthenticationService / CM RPC helpers
     void pollQrAuthStatus();
-    void refreshAccessTokenAsync(bool isStartupValidation);
-    void fetchPlayerSummaryAsync();
+    void refreshAccessTokenAsync(bool isStartupValidation, std::function<void(bool)> onFinished = {});
+    void onAuthCmLoggedOn();
+    void onAuthCmLogonFailed(int eResult, const QString &errorMsg);
+    void onAuthCmDisconnected(const QString &reason);
+    void completeTokenRefreshCallbacks(bool ok);
+    void handleGenuineSessionRevocation(const QString &reason);
+    void fetchPlayerSummaryAsync(bool refreshedAfter401 = false);
     void completeSignIn(const QString &accountName,
                         const QString &refreshToken,
                         const QString &accessToken);
@@ -135,18 +146,20 @@ private:
     void parseDownloaderOutputLine(const QString &line);
     void updateKeepAwakeState();
     QStringList buildDownloaderArgs(const DownloadQueueItem &item) const;
-    void performLibrarySyncRequest(int retryAttempt);
+    void performLibrarySyncRequest(int retryAttempt, bool refreshedAfter401 = false);
     void finishLibrarySync(const QVector<SteamGameEntry> &parsedGames, const QString &sourceLabel);
     int indexOfJob(const QString &jobId) const;
     int indexOfActiveJob() const;
 
     SteamLibrary *m_lib = nullptr;
     QNetworkAccessManager *m_nam = nullptr;
+    QPointer<SteamCmSocket> m_authCm;
     QPointer<QProcess> m_dlProc;
     QTimer *m_qrPollTimer = nullptr;
     QTimer *m_speedTimer = nullptr;
 
     QString m_authApiBaseOverride;
+    QString m_cmWsUrlOverride;
     bool m_qrAuthActive = false;
     bool m_qrPollInFlight = false;
     int m_qrAutoRefreshCount = 0;
@@ -158,6 +171,9 @@ private:
     QString m_refreshToken;
     QString m_accessToken;
     bool m_signedIn = false;
+    bool m_refreshInFlight = false;
+    bool m_refreshIsStartup = false;
+    QVector<std::function<void(bool)>> m_pendingRefreshCallbacks;
     bool m_syncInFlight = false;
     bool m_gameRunning = false;
 

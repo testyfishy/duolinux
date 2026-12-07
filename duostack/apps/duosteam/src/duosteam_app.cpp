@@ -42,6 +42,7 @@
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -1193,12 +1194,12 @@ void SteamStageWindow::buildUi() {
 
     m_gateStatusLabel = new QLabel(standbyW);
     m_gateStatusLabel->setAlignment(Qt::AlignCenter);
-    m_gateStatusLabel->setWordWrap(true);
+    m_gateStatusLabel->setWordWrap(false);
     m_gateStatusLabel->setMinimumHeight(40);
-    m_gateStatusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_gateStatusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     m_gateStatusLabel->setStyleSheet(QStringLiteral(
         "color: #7DD3FC; background: rgba(15,23,42,0.72); border: 1px solid #263248;"
-        "border-radius: 12px; padding: 8px 20px; font-size: 14px; font-weight: 600;"));
+        "border-radius: 12px; padding: 8px 22px; font-size: 14px; font-weight: 600;"));
     m_gateStatusLabel->hide();
 
     stLay->addStretch(1);
@@ -1500,11 +1501,15 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
         m_rootStack->setCurrentWidget(m_browsePage);
     m_preOskPage = m_browsePage;
 
-    const QString offlineTag = acc.offlineCachedSession ? QStringLiteral(" (Offline)") : QString();
-    m_accountBadge->setText(QStringLiteral("%1%2 · %3/%4 Installed")
-                                .arg(acc.displayName(), offlineTag)
-                                .arg(installedGames)
-                                .arg(totalGames));
+    if (acc.authenticated) {
+        const QString offlineTag = acc.offlineCachedSession ? QStringLiteral(" (Offline)") : QString();
+        m_accountBadge->setText(QStringLiteral("%1%2 · %3/%4 Installed")
+                                    .arg(acc.displayName(), offlineTag)
+                                    .arg(installedGames)
+                                    .arg(totalGames));
+    } else {
+        m_accountBadge->setText(QStringLiteral("Offline Mode · %1 Installed").arg(installedGames));
+    }
 
     if (!game) {
         m_currentGameId.clear();
@@ -1806,6 +1811,7 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
     // Wire Library signals (decoupled themeChanged vs lightweight configChanged!)
     if (m_lib) {
         connect(m_lib, &SteamLibrary::libraryChanged, this, [this]() {
+            updateLoginGateOfflineButton();
             if (!isLockedBehindLoginGate() && m_tabBuilt[TabLibrary])
                 refreshLibraryList();
         });
@@ -1873,20 +1879,26 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
         });
         connect(m_authDepot, &SteamAuthDepotManager::authStatusChanged, this, [this](bool ok, const QString &msg) {
             if (ok) {
+                m_offlineBypassActive = false;
                 if (m_qrCountdownTimer)
                     m_qrCountdownTimer->stop();
                 syncAuthGateState(true);
                 if (m_stage)
                     m_stage->showToast(msg, 2200);
             } else {
-                m_gateStatusLabel->setText(msg);
-                m_gateStatusLabel->setVisible(!msg.trimmed().isEmpty());
+                const QString effectiveMsg =
+                    (!msg.trimmed().isEmpty() || (m_authDepot && m_authDepot->isQrAuthInProgress()))
+                        ? msg
+                        : (m_authDepot ? m_authDepot->sessionNotice() : QString());
+                m_gateStatusLabel->setText(effectiveMsg);
+                m_gateStatusLabel->setVisible(!effectiveMsg.trimmed().isEmpty());
                 if (m_deckQrStatusLabel) {
                     m_deckQrStatusLabel->setText(msg);
                     m_deckQrStatusLabel->setVisible(!msg.trimmed().isEmpty());
                 }
                 if (m_stage && isLockedBehindLoginGate()) {
-                    m_stage->showLoginGate(m_gateSubStack->currentIndex() == 1, msg,
+                    m_stage->showLoginGate(m_gateSubStack->currentIndex() == 1,
+                                           m_gateSubStack->currentIndex() == 1 ? msg : effectiveMsg,
                                            m_qrExpiresAtEpochMs > 0
                                                ? std::max(0, static_cast<int>((m_qrExpiresAtEpochMs - QDateTime::currentMSecsSinceEpoch()) / 1000LL))
                                                : -1);
@@ -1896,11 +1908,15 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
         connect(m_authDepot, &SteamAuthDepotManager::signedOut, this, &SteamDeckWindow::handleSignOutCleanup);
         connect(m_authDepot, &SteamAuthDepotManager::sessionExpired, this, [this](const QString &reason) {
             handleSignOutCleanup();
-            m_gateStatusLabel->setText(reason);
-            m_gateStatusLabel->setVisible(!reason.trimmed().isEmpty());
+            const QString msg = reason.trimmed().isEmpty()
+                                    ? (m_authDepot ? m_authDepot->sessionNotice().trimmed() : QString())
+                                    : reason.trimmed();
+            m_gateStatusLabel->setText(msg);
+            m_gateStatusLabel->setVisible(!msg.isEmpty());
             if (m_stage) {
-                m_stage->showLoginGate(false, reason);
-                m_stage->showToast(reason, 3000);
+                m_stage->showLoginGate(false, msg);
+                if (!msg.isEmpty())
+                    m_stage->showToast(msg, 3000);
             }
         });
         connect(m_authDepot, &SteamAuthDepotManager::queueChanged, this, [this]() {
@@ -2160,9 +2176,15 @@ SteamDeckWindow::~SteamDeckWindow() {
     forceExitGame();
 }
 
+bool SteamDeckWindow::isOfflineBypassActive() const {
+    return m_offlineBypassActive && (!m_authDepot || !m_authDepot->isSignedIn());
+}
+
 bool SteamDeckWindow::isLockedBehindLoginGate() const {
-    return !m_authDepot || !m_authDepot->isSignedIn() ||
-           (m_authStack && m_authStack->currentWidget() == m_loginGatePage);
+    const bool signedIn = m_authDepot && m_authDepot->isSignedIn();
+    if (!signedIn && !m_offlineBypassActive)
+        return true;
+    return (m_authStack && m_authStack->currentWidget() == m_loginGatePage);
 }
 
 QString SteamDeckWindow::recentLaunchLogs() const {
@@ -2236,8 +2258,8 @@ QWidget *SteamDeckWindow::createLoginGatePane() {
     auto *initCard = new QFrame(m_gateSubStack);
     initCard->setObjectName(QStringLiteral("CardFrame"));
     auto *iLay = new QVBoxLayout(initCard);
-    iLay->setContentsMargins(28, 22, 28, 22);
-    iLay->setSpacing(16);
+    iLay->setContentsMargins(28, 20, 28, 20);
+    iLay->setSpacing(12);
     iLay->addStretch(1);
 
     auto *titleLbl = new QLabel(QStringLiteral("Steam Sign-In"), initCard);
@@ -2252,6 +2274,14 @@ QWidget *SteamDeckWindow::createLoginGatePane() {
     m_showQrBtn->setStyleSheet(QStringLiteral("font-size: 17px; font-weight: 800; border-radius: 12px; padding: 8px 28px;"));
     connect(m_showQrBtn, &QPushButton::clicked, this, &SteamDeckWindow::startQrSignInFlow);
 
+    m_playOfflineBtn = new QPushButton(QStringLiteral("Play Installed (Offline)"), initCard);
+    m_playOfflineBtn->setMinimumHeight(44);
+    m_playOfflineBtn->setMaximumHeight(46);
+    m_playOfflineBtn->setMinimumWidth(260);
+    m_playOfflineBtn->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 700; border-radius: 10px; padding: 6px 22px;"));
+    connect(m_playOfflineBtn, &QPushButton::clicked, this, &SteamDeckWindow::enterOfflineInstalledMode);
+    m_playOfflineBtn->setVisible(m_lib && m_lib->installedCount() > 0);
+
     m_gateStatusLabel = new QLabel(initCard);
     m_gateStatusLabel->setAlignment(Qt::AlignCenter);
     m_gateStatusLabel->setWordWrap(true);
@@ -2259,8 +2289,9 @@ QWidget *SteamDeckWindow::createLoginGatePane() {
     m_gateStatusLabel->hide();
 
     iLay->addWidget(titleLbl);
-    iLay->addSpacing(6);
+    iLay->addSpacing(4);
     iLay->addWidget(m_showQrBtn, 0, Qt::AlignHCenter);
+    iLay->addWidget(m_playOfflineBtn, 0, Qt::AlignHCenter);
     iLay->addWidget(m_gateStatusLabel);
     iLay->addStretch(1);
     m_gateSubStack->addWidget(initCard);
@@ -2392,9 +2423,37 @@ void SteamDeckWindow::ensureTabBuilt(DeckTab tab) {
     m_tabBuilt[idx] = true;
 }
 
+void SteamDeckWindow::updateLoginGateOfflineButton() {
+    if (m_playOfflineBtn)
+        m_playOfflineBtn->setVisible(m_lib && m_lib->installedCount() > 0);
+}
+
+void SteamDeckWindow::enterOfflineInstalledMode() {
+    if (!m_lib || m_lib->installedCount() <= 0)
+        return;
+    if (m_qrCountdownTimer)
+        m_qrCountdownTimer->stop();
+    if (m_authDepot && m_authDepot->isQrAuthInProgress())
+        m_authDepot->cancelQrAuth();
+    m_offlineBypassActive = true;
+    m_activeFilter = QStringLiteral("installed");
+    syncAuthGateState(false);
+    if (m_stage)
+        m_stage->showToast(QStringLiteral("Offline Mode — playing installed games"), 2200);
+}
+
+void SteamDeckWindow::returnToLoginGateForSignIn() {
+    m_offlineBypassActive = false;
+    syncAuthGateState(false);
+}
+
 void SteamDeckWindow::syncAuthGateState(bool triggerPostLoginSync) {
     const bool signedIn = m_authDepot && m_authDepot->isSignedIn();
-    if (!signedIn) {
+    if (signedIn)
+        m_offlineBypassActive = false;
+
+    if (!signedIn && !m_offlineBypassActive) {
+        updateLoginGateOfflineButton();
         m_authStack->setCurrentWidget(m_loginGatePage);
         if (m_gateStatusLabel && m_gateStatusLabel->text().trimmed().isEmpty() &&
             m_authDepot && !m_authDepot->sessionNotice().trimmed().isEmpty()) {
@@ -2419,6 +2478,17 @@ void SteamDeckWindow::syncAuthGateState(bool triggerPostLoginSync) {
     if (m_qrCountdownTimer)
         m_qrCountdownTimer->stop();
 
+    if (m_filterAllBtn)
+        m_filterAllBtn->setChecked(m_activeFilter == QLatin1String("all"));
+    if (m_filterInstalledBtn)
+        m_filterInstalledBtn->setChecked(m_activeFilter == QLatin1String("installed"));
+    if (m_filterFavsBtn)
+        m_filterFavsBtn->setChecked(m_activeFilter == QLatin1String("favorites"));
+    if (m_filterLocalBtn)
+        m_filterLocalBtn->setChecked(m_activeFilter == QLatin1String("local"));
+    if (m_offlineBannerFrame)
+        m_offlineBannerFrame->setVisible(isOfflineBypassActive());
+
     updateHeaderMode();
     setActiveTab(TabLibrary);
     refreshLibraryList();
@@ -2429,9 +2499,9 @@ void SteamDeckWindow::syncAuthGateState(bool triggerPostLoginSync) {
         m_initialScanTriggered = true;
         m_lib->scanInstalledFoldersAsync();
     }
-    if (m_lib && m_lib->config().autoScreenSpecs && m_lib->totalCount() > 0)
+    if (signedIn && m_lib && m_lib->config().autoScreenSpecs && m_lib->totalCount() > 0)
         m_lib->startFeasibilityScreening();
-    if (triggerPostLoginSync && m_authDepot && m_lib && m_lib->totalCount() == 0)
+    if (signedIn && triggerPostLoginSync && m_authDepot && m_lib && m_lib->totalCount() == 0)
         m_authDepot->syncOwnedLibrary();
 }
 
@@ -2501,17 +2571,23 @@ void SteamDeckWindow::handleSignOutCleanup() {
 
     m_selectedGameId.clear();
     m_initialScanTriggered = false;
+    m_offlineBypassActive = false;
     if (m_gameModel)
         m_gameModel->clear();
     if (m_downloadList)
         m_downloadList->clear();
+    if (m_offlineBannerFrame)
+        m_offlineBannerFrame->hide();
 
+    // Preserve any active sessionNotice (e.g. genuine session expiry) so signedOut() never hides m_gateStatusLabel!
+    const QString notice = m_authDepot ? m_authDepot->sessionNotice().trimmed() : QString();
     m_gateSubStack->setCurrentIndex(0);
-    m_gateStatusLabel->clear();
-    m_gateStatusLabel->hide();
+    m_gateStatusLabel->setText(notice);
+    m_gateStatusLabel->setVisible(!notice.isEmpty());
+    updateLoginGateOfflineButton();
     m_authStack->setCurrentWidget(m_loginGatePage);
     if (m_stage)
-        m_stage->showLoginGate(false, QString());
+        m_stage->showLoginGate(false, notice);
 }
 
 // ---------------------------------------------------------------------------
@@ -2670,6 +2746,31 @@ QWidget *SteamDeckWindow::createLibraryPane() {
     m_cloudBannerFrame->hide();
     lay->addWidget(m_cloudBannerFrame);
 
+    // Slim 44px Offline Installed Mode banner with one-tap "Sign In with Steam" button (hidden when signed in)
+    m_offlineBannerFrame = new QFrame(w);
+    m_offlineBannerFrame->setObjectName(QStringLiteral("OfflineModeBanner"));
+    m_offlineBannerFrame->setFixedHeight(44);
+    m_offlineBannerFrame->setStyleSheet(QStringLiteral(
+        "#OfflineModeBanner { background: rgba(30,41,59,0.92); border: 1px solid #F59E0B; border-radius: 9px; }"));
+    auto *obLay = new QHBoxLayout(m_offlineBannerFrame);
+    obLay->setContentsMargins(12, 4, 8, 4);
+    obLay->setSpacing(10);
+
+    auto *obLbl = new QLabel(QStringLiteral("Offline Mode — Playing installed games"), m_offlineBannerFrame);
+    obLbl->setStyleSheet(QStringLiteral(
+        "color: #FCD34D; font-size: 12px; font-weight: 700; background: transparent; border: none;"));
+    m_offlineSignInBtn = new QPushButton(QStringLiteral("Sign In with Steam"), m_offlineBannerFrame);
+    m_offlineSignInBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_offlineSignInBtn->setFixedHeight(32);
+    m_offlineSignInBtn->setStyleSheet(QStringLiteral(
+        "padding: 0px 14px; font-size: 12px; font-weight: 800; border-radius: 7px;"));
+    connect(m_offlineSignInBtn, &QPushButton::clicked, this, &SteamDeckWindow::returnToLoginGateForSignIn);
+
+    obLay->addWidget(obLbl, 1);
+    obLay->addWidget(m_offlineSignInBtn, 0, Qt::AlignVCenter);
+    m_offlineBannerFrame->setVisible(isOfflineBypassActive());
+    lay->addWidget(m_offlineBannerFrame);
+
     // Bottom tactile action strip (strictly inside 800x520)
     auto *actRow = new QHBoxLayout();
     actRow->setSpacing(8);
@@ -2686,6 +2787,10 @@ QWidget *SteamDeckWindow::createLibraryPane() {
             return;
         if (g->installed) {
             launchGame(*g);
+        } else if (isOfflineBypassActive()) {
+            if (m_stage)
+                m_stage->showToast(QStringLiteral("Sign in with Steam to install games"), 2200);
+            returnToLoginGateForSignIn();
         } else if (m_authDepot && g->appId > 0) {
             m_authDepot->enqueueDownload(g->appId, g->title);
             setActiveTab(TabDownloads);
@@ -3242,8 +3347,11 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     m_signOutBtn->setMinimumHeight(38);
     m_signOutBtn->setMaximumHeight(40);
     connect(m_signOutBtn, &QPushButton::clicked, this, [this]() {
-        if (m_authDepot)
+        if (m_authDepot && m_authDepot->isSignedIn()) {
             m_authDepot->signOut();
+        } else {
+            returnToLoginGateForSignIn();
+        }
     });
     sessBtns->addWidget(m_syncLibBtn, 3);
     sessBtns->addWidget(m_signOutBtn, 2);
@@ -4098,6 +4206,9 @@ void SteamDeckWindow::onSelectedGameChanged() {
         } else if (g->installed) {
             m_primaryActionBtn->setText(QStringLiteral("▶ Play"));
             m_primaryActionBtn->setEnabled(true);
+        } else if (isOfflineBypassActive()) {
+            m_primaryActionBtn->setText(QStringLiteral("Sign In"));
+            m_primaryActionBtn->setEnabled(true);
         } else {
             m_primaryActionBtn->setText(QStringLiteral("⬇ Install"));
             m_primaryActionBtn->setEnabled(g->appId > 0);
@@ -4702,18 +4813,47 @@ void SteamDeckWindow::refreshSettingsUi() {
     const SteamAccountState acc = m_lib->account();
     const DuoSteamConfig cfg = m_lib->config();
 
-    m_sessionPersonaLabel->setText(acc.displayName().isEmpty() ? QStringLiteral("Steam Account") : acc.displayName());
-
-    if (acc.offlineCachedSession) {
-        m_sessionStatusPill->setText(QStringLiteral("● Offline"));
+    const bool signedIn = m_authDepot && m_authDepot->isSignedIn();
+    if (!signedIn) {
+        m_sessionPersonaLabel->setText(QStringLiteral("Offline Mode"));
+        m_sessionStatusPill->setText(QStringLiteral("● Not Signed In"));
         m_sessionStatusPill->setStyleSheet(QStringLiteral(
             "color: #FCD34D; background: rgba(245,158,11,0.16); border: 1px solid #F59E0B;"
             "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"));
+        if (m_syncLibBtn)
+            m_syncLibBtn->setEnabled(false);
+        if (m_signOutBtn) {
+            m_signOutBtn->setText(QStringLiteral("Sign In with Steam"));
+            m_signOutBtn->setObjectName(QStringLiteral("PrimaryButton"));
+            if (m_signOutBtn->style()) {
+                m_signOutBtn->style()->unpolish(m_signOutBtn);
+                m_signOutBtn->style()->polish(m_signOutBtn);
+            }
+        }
     } else {
-        m_sessionStatusPill->setText(QStringLiteral("● Online"));
-        m_sessionStatusPill->setStyleSheet(QStringLiteral(
-            "color: #86EFAC; background: rgba(34,197,94,0.16); border: 1px solid #22C55E;"
-            "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"));
+        m_sessionPersonaLabel->setText(acc.displayName().isEmpty() ? QStringLiteral("Steam Account") : acc.displayName());
+        if (m_syncLibBtn)
+            m_syncLibBtn->setEnabled(true);
+        if (m_signOutBtn) {
+            m_signOutBtn->setText(QStringLiteral("Sign Out"));
+            m_signOutBtn->setObjectName(QStringLiteral("DangerButton"));
+            if (m_signOutBtn->style()) {
+                m_signOutBtn->style()->unpolish(m_signOutBtn);
+                m_signOutBtn->style()->polish(m_signOutBtn);
+            }
+        }
+
+        if (acc.offlineCachedSession) {
+            m_sessionStatusPill->setText(QStringLiteral("● Offline"));
+            m_sessionStatusPill->setStyleSheet(QStringLiteral(
+                "color: #FCD34D; background: rgba(245,158,11,0.16); border: 1px solid #F59E0B;"
+                "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"));
+        } else {
+            m_sessionStatusPill->setText(QStringLiteral("● Online"));
+            m_sessionStatusPill->setStyleSheet(QStringLiteral(
+                "color: #86EFAC; background: rgba(34,197,94,0.16); border: 1px solid #22C55E;"
+                "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"));
+        }
     }
 
     const duoshared::ThemeMode mode = duoshared::parseThemeMode(cfg.themeMode);

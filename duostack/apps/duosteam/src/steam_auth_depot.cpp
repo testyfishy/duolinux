@@ -1,6 +1,7 @@
 #include "steam_auth_depot.h"
 #include "duo_power.h"
 #include "pe_inspector.h"
+#include "steam_cm_socket.h"
 #include "steam_pb_wire.h"
 
 #include <QCryptographicHash>
@@ -365,6 +366,12 @@ SteamAuthDepotManager::SteamAuthDepotManager(SteamLibrary *lib, QObject *parent)
 SteamAuthDepotManager::~SteamAuthDepotManager() {
     m_qrPollTimer->stop();
     m_speedTimer->stop();
+    m_refreshInFlight = false;
+    m_pendingRefreshCallbacks.clear();
+    if (m_authCm) {
+        m_authCm->disconnect(this);
+        m_authCm->disconnectFromCm();
+    }
     if (m_dlProc) {
         m_dlProc->disconnect(this);
         m_dlProc->terminate();
@@ -406,6 +413,10 @@ void SteamAuthDepotManager::setAuthApiBaseUrl(const QString &baseUrl) {
     m_authApiBaseOverride = baseUrl.trimmed();
     while (m_authApiBaseOverride.endsWith(QLatin1Char('/')))
         m_authApiBaseOverride.chop(1);
+}
+
+void SteamAuthDepotManager::setCmWsUrlOverride(const QString &wsUrl) {
+    m_cmWsUrlOverride = wsUrl.trimmed();
 }
 
 QString SteamAuthDepotManager::authApiBaseUrl() const {
@@ -729,6 +740,31 @@ void SteamAuthDepotManager::wipeSessionVaultAndMemory() {
     cleanupTmpfsAccountConfigDir();
 }
 
+void SteamAuthDepotManager::handleGenuineSessionRevocation(const QString &reason) {
+    m_refreshInFlight = false;
+    if (m_authCm)
+        m_authCm->disconnectFromCm();
+    m_sessionNotice = reason;
+    wipeSessionVaultAndMemory();
+    if (m_lib) {
+        SteamAccountState empty;
+        m_lib->setAccount(empty);
+    }
+    // Emit signedOut() BEFORE sessionExpired() so cleanup runs first and never hides m_gateStatusLabel.
+    Q_EMIT signedOut();
+    Q_EMIT sessionExpired(m_sessionNotice);
+    Q_EMIT authStatusChanged(false, m_sessionNotice);
+}
+
+void SteamAuthDepotManager::completeTokenRefreshCallbacks(bool ok) {
+    auto callbacks = std::move(m_pendingRefreshCallbacks);
+    m_pendingRefreshCallbacks.clear();
+    for (auto &cb : callbacks) {
+        if (cb)
+            cb(ok);
+    }
+}
+
 void SteamAuthDepotManager::restoreOrValidateSession() {
     if (!m_lib)
         return;
@@ -748,13 +784,13 @@ void SteamAuthDepotManager::restoreOrValidateSession() {
     }
 
     const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
-    if (vaultAcc.refreshTokenExpiresEpoch > 0 && vaultAcc.refreshTokenExpiresEpoch <= nowSec) {
-        wipeSessionVaultAndMemory();
-        m_sessionNotice = QStringLiteral("Session expired. Sign in again.");
-        SteamAccountState empty;
-        m_lib->setAccount(empty);
-        Q_EMIT sessionExpired(m_sessionNotice);
-        Q_EMIT signedOut();
+    const JwtClaims rtClaims = decodeJwtPayload(rt);
+    const JwtClaims atClaims = decodeJwtPayload(at);
+    const qint64 rtExp = (rtClaims.exp > 0) ? rtClaims.exp : vaultAcc.refreshTokenExpiresEpoch;
+    const qint64 atExp = (atClaims.exp > 0) ? atClaims.exp : vaultAcc.accessTokenExpiresEpoch;
+
+    if (rtExp > 0 && rtExp <= nowSec) {
+        handleGenuineSessionRevocation(QStringLiteral("Session expired. Sign in again."));
         return;
     }
 
@@ -762,12 +798,7 @@ void SteamAuthDepotManager::restoreOrValidateSession() {
     // Automatically invalidate legacy web-only ("web") tokens so the user gets a fresh SteamClient QR session.
     if (!isSteamClientRefreshToken(rt)) {
         qWarning() << "[DuoSteam] Existing session.vault refresh token lacks 'client' audience; requiring fresh QR sign-in.";
-        wipeSessionVaultAndMemory();
-        m_sessionNotice = QStringLiteral("Please sign in again with QR code");
-        SteamAccountState empty;
-        m_lib->setAccount(empty);
-        Q_EMIT sessionExpired(m_sessionNotice);
-        Q_EMIT signedOut();
+        handleGenuineSessionRevocation(QStringLiteral("Please sign in again with QR code"));
         return;
     }
 
@@ -776,22 +807,34 @@ void SteamAuthDepotManager::restoreOrValidateSession() {
     m_accessToken = at;
     m_signedIn = true;
 
+    const bool accessTokenFresh = !m_accessToken.isEmpty() && (atExp > nowSec + 3600);
+
     SteamAccountState merged = m_lib->account();
     merged.accountName = vaultAcc.accountName;
-    merged.steamId64 = vaultAcc.steamId64;
+    merged.steamId64 = !vaultAcc.steamId64.isEmpty() ? vaultAcc.steamId64 : rtClaims.sub;
     if (!vaultAcc.personaName.isEmpty())
         merged.personaName = vaultAcc.personaName;
     if (!vaultAcc.avatarUrl.isEmpty())
         merged.avatarUrl = vaultAcc.avatarUrl;
     merged.authenticated = true;
-    merged.offlineCachedSession = true; // Flips to false once background validation succeeds online
+    merged.offlineCachedSession = !accessTokenFresh;
     merged.lastValidatedEpochMs = vaultAcc.lastValidatedEpochMs;
-    merged.refreshTokenExpiresEpoch = vaultAcc.refreshTokenExpiresEpoch;
-    merged.accessTokenExpiresEpoch = vaultAcc.accessTokenExpiresEpoch;
+    merged.refreshTokenExpiresEpoch = rtExp;
+    merged.accessTokenExpiresEpoch = atExp;
     m_lib->setAccount(merged);
 
-    // Non-blocking background token refresh/validation (offline-safe!).
-    refreshAccessTokenAsync(true);
+    if (accessTokenFresh) {
+        // Fresh access_token (> 1h left): mark signed in immediately without hammering Steam APIs on launch!
+        return;
+    }
+
+    // Access token is empty, expired, or nearing expiry (<= 1h left): defer silent Steam CM refresh to the
+    // next event-loop tick so UI signal connections and any test overrides finish wiring first.
+    QPointer<SteamAuthDepotManager> self(this);
+    QTimer::singleShot(0, this, [self]() {
+        if (self && self->m_signedIn && !self->m_refreshToken.isEmpty())
+            self->refreshAccessTokenAsync(true);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1120,93 +1163,137 @@ void SteamAuthDepotManager::completeSignIn(const QString &accountName,
     syncOwnedLibrary();
 }
 
-void SteamAuthDepotManager::refreshAccessTokenAsync(bool isStartupValidation) {
-    if (!m_lib || m_refreshToken.isEmpty())
+void SteamAuthDepotManager::refreshAccessTokenAsync(bool isStartupValidation,
+                                                    std::function<void(bool)> onFinished) {
+    if (!m_lib || !m_signedIn || m_refreshToken.isEmpty()) {
+        if (onFinished)
+            onFinished(false);
         return;
+    }
 
     const SteamAccountState acc = m_lib->account();
-    const quint64 steamIdNum = acc.steamId64.toULongLong();
+    quint64 steamIdNum = acc.steamId64.toULongLong();
     if (steamIdNum == 0)
+        steamIdNum = decodeJwtPayload(m_refreshToken).sub.toULongLong();
+    if (steamIdNum == 0) {
+        if (onFinished)
+            onFinished(false);
         return;
+    }
+
+    if (onFinished)
+        m_pendingRefreshCallbacks.append(std::move(onFinished));
+
+    if (m_refreshInFlight)
+        return;
+
+    m_refreshInFlight = true;
+    m_refreshIsStartup = isStartupValidation;
+
+    if (!m_authCm) {
+        m_authCm = new SteamCmSocket(this);
+        connect(m_authCm, &SteamCmSocket::loggedOn, this, [this](int, quint32, quint64) {
+            onAuthCmLoggedOn();
+        });
+        connect(m_authCm, &SteamCmSocket::logonFailed, this, &SteamAuthDepotManager::onAuthCmLogonFailed);
+        connect(m_authCm, &SteamCmSocket::disconnected, this, &SteamAuthDepotManager::onAuthCmDisconnected);
+    }
+
+    // SteamClient (platform_type=1) refresh tokens MUST refresh via Authentication.GenerateAccessTokenForApp#1
+    // over an authenticated Steam CM session (Valve rejects SteamClient tokens on unauthenticated HTTP WebAPI
+    // with X-eresult: 15 AccessDenied).
+    m_authCm->connectAuthenticated(authApiBaseUrl(),
+                                   m_cmWsUrlOverride,
+                                   steamIdNum,
+                                   acc.accountName,
+                                   m_refreshToken,
+                                   12000);
+}
+
+void SteamAuthDepotManager::onAuthCmLoggedOn() {
+    if (!m_refreshInFlight)
+        return;
+    if (!m_lib || !m_signedIn || m_refreshToken.isEmpty() || !m_authCm) {
+        m_refreshInFlight = false;
+        if (m_authCm)
+            m_authCm->disconnectFromCm();
+        completeTokenRefreshCallbacks(false);
+        return;
+    }
+
+    const SteamAccountState acc = m_lib->account();
+    quint64 steamIdNum = acc.steamId64.toULongLong();
+    if (steamIdNum == 0)
+        steamIdNum = decodeJwtPayload(m_refreshToken).sub.toULongLong();
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    const qint64 rtExp = (acc.refreshTokenExpiresEpoch > 0)
+                             ? acc.refreshTokenExpiresEpoch
+                             : decodeJwtPayload(m_refreshToken).exp;
+    // Request k_ETokenRenewalType_Allow (1) only when refresh token is near expiry (< 30 days) or exp unknown.
+    const quint64 renewalType = (rtExp <= 0 || rtExp <= nowSec + 30LL * 86400) ? 1ULL : 0ULL;
 
     QByteArray reqPb;
     pbAppendString(reqPb, 1, m_refreshToken);
     pbAppendFixed64Field(reqPb, 2, steamIdNum);
-    pbAppendVarintField(reqPb, 3, 0);
+    pbAppendVarintField(reqPb, 3, renewalType);
 
-    QUrl url(authApiBaseUrl() + QStringLiteral("/IAuthenticationService/GenerateAccessTokenForApp/v1/"));
-    QNetworkRequest req(url);
-    req.setTransferTimeout(10000);
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
-    req.setRawHeader("User-Agent", "DuoSteam/2.0");
-
-    const QByteArray postData = encodeProtobufFormBody(reqPb);
-
-    QNetworkReply *reply = m_nam->post(req, postData);
     QPointer<SteamAuthDepotManager> self(this);
-    connect(reply, &QNetworkReply::finished, this, [self, reply, isStartupValidation]() {
-        const auto netErr = reply->error();
-        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const int eresult = reply->rawHeader("X-eresult").toInt();
-        const QByteArray raw = reply->readAll();
-        const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
-        reply->deleteLater();
-        if (!self || !self->m_lib || !self->m_signedIn)
-            return;
+    m_authCm->callServiceMethod(
+        QStringLiteral("Authentication.GenerateAccessTokenForApp#1"),
+        reqPb,
+        [self](int rpcEResult, const QString &rpcErr, const QByteArray &respBody) {
+            if (!self || !self->m_refreshInFlight)
+                return;
 
-        // Network unreachable -> stay in valid Offline Cached-Session mode!
-        if (netErr != QNetworkReply::NoError && httpCode == 0) {
-            if (isStartupValidation) {
-                SteamAccountState a = self->m_lib->account();
-                a.offlineCachedSession = true;
-                self->m_lib->setAccount(a);
+            self->m_refreshInFlight = false;
+            if (self->m_authCm)
+                self->m_authCm->disconnectFromCm();
+
+            if (!self->m_lib || !self->m_signedIn) {
+                self->completeTokenRefreshCallbacks(false);
+                return;
             }
-            return;
-        }
 
-        // Explicit Steam rejection (401/403 or EResult Expired/Invalid/AccessDenied: 15, 27, 84, 112)
-        if (httpCode == 401 || httpCode == 403 || eresult == 15 || eresult == 27 || eresult == 84 || eresult == 112) {
-            self->wipeSessionVaultAndMemory();
-            SteamAccountState empty;
-            self->m_lib->setAccount(empty);
-            Q_EMIT self->sessionExpired(QStringLiteral("Session expired. Sign in again."));
-            Q_EMIT self->signedOut();
-            Q_EMIT self->authStatusChanged(false, QStringLiteral("Session expired"));
-            return;
-        }
+            if (rpcEResult != 1) {
+                // NEVER wipe session.vault on RPC AccessDenied (15), RateLimitExceeded (84),
+                // LimitedUserAccount (112), timeouts (40), or transient errors!
+                qWarning() << "[DuoSteam] CM Authentication.GenerateAccessTokenForApp#1 failed:"
+                           << "EResult=" << rpcEResult << rpcErr << "(preserving session.vault)";
+                SteamAccountState a = self->m_lib->account();
+                const qint64 nowS = QDateTime::currentSecsSinceEpoch();
+                const qint64 curAtExp = (a.accessTokenExpiresEpoch > 0)
+                                            ? a.accessTokenExpiresEpoch
+                                            : decodeJwtPayload(self->m_accessToken).exp;
+                if (self->m_accessToken.isEmpty() || (curAtExp > 0 && curAtExp <= nowS))
+                    a.offlineCachedSession = true;
+                self->m_lib->setAccount(a);
+                self->completeTokenRefreshCallbacks(false);
+                return;
+            }
 
-        if (httpCode >= 400) {
-            qWarning() << "[DuoSteam] GenerateAccessTokenForApp HTTP error:"
-                       << httpCode << "eresult=" << eresult << "body=" << raw.left(200);
-            return;
-        }
-
-        QString newAccess;
-        QString newRefresh;
-        if (contentType.contains(QLatin1String("json")) || raw.trimmed().startsWith('{')) {
-            const QJsonDocument doc = QJsonDocument::fromJson(raw);
-            const QJsonObject resp = doc.object().contains(QStringLiteral("response"))
-                                         ? doc.object().value(QStringLiteral("response")).toObject()
-                                         : doc.object();
-            newAccess = resp.value(QStringLiteral("access_token")).toString().trimmed();
-            newRefresh = resp.value(QStringLiteral("refresh_token")).toString().trimmed();
-        } else {
-            const QVector<PbField> fields = pbDecodeMessage(raw);
-            for (const PbField &f : fields) {
+            QString newAccess;
+            QString newRefresh;
+            for (const PbField &f : pbDecodeMessage(respBody)) {
                 if (f.fieldNum == 1 && f.wireType == 2)
                     newAccess = QString::fromUtf8(f.bytesVal).trimmed();
                 else if (f.fieldNum == 2 && f.wireType == 2)
                     newRefresh = QString::fromUtf8(f.bytesVal).trimmed();
             }
-        }
 
-        if (!newAccess.isEmpty()) {
+            if (newAccess.isEmpty()) {
+                qWarning() << "[DuoSteam] CM Authentication.GenerateAccessTokenForApp#1 returned empty access_token";
+                self->completeTokenRefreshCallbacks(false);
+                return;
+            }
+
             self->m_accessToken = newAccess;
-            if (!newRefresh.isEmpty())
+            if (!newRefresh.isEmpty() && isSteamClientRefreshToken(newRefresh))
                 self->m_refreshToken = newRefresh;
+
             const JwtClaims atClaims = decodeJwtPayload(self->m_accessToken);
             const JwtClaims rtClaims = decodeJwtPayload(self->m_refreshToken);
             SteamAccountState a = self->m_lib->account();
+            a.authenticated = true;
             a.offlineCachedSession = false;
             a.lastValidatedEpochMs = QDateTime::currentMSecsSinceEpoch();
             if (atClaims.exp > 0)
@@ -1215,15 +1302,76 @@ void SteamAuthDepotManager::refreshAccessTokenAsync(bool isStartupValidation) {
                 a.refreshTokenExpiresEpoch = rtClaims.exp;
             self->m_lib->setAccount(a);
             self->saveSessionVault();
-        }
-    });
+            self->completeTokenRefreshCallbacks(true);
+        },
+        10000);
 }
 
-void SteamAuthDepotManager::fetchPlayerSummaryAsync() {
-    if (!m_lib || m_accessToken.isEmpty())
+void SteamAuthDepotManager::onAuthCmLogonFailed(int eResult, const QString &errorMsg) {
+    if (!m_refreshInFlight)
+        return;
+
+    m_refreshInFlight = false;
+    if (!m_lib || !m_signedIn) {
+        completeTokenRefreshCallbacks(false);
+        return;
+    }
+
+    // ONLY wipe session.vault on genuine CM credential rejection:
+    //   5  = EResult::InvalidPassword
+    //   27 = EResult::Expired
+    //   63 = EResult::AccountLogonDenied
+    // NEVER wipe on 15 (AccessDenied), 84 (RateLimitExceeded), 112 (LimitedUserAccount),
+    // 40 (Timeout/Network/DNS), 3 (NoConnection), 20 (ServiceUnavailable), or 35 (TryAnotherCM)!
+    const bool genuineCredentialRejection = (eResult == 5 || eResult == 27 || eResult == 63);
+    if (genuineCredentialRejection) {
+        qWarning() << "[DuoSteam] Steam CM rejected stored session token (EResult=" << eResult << "):" << errorMsg;
+        handleGenuineSessionRevocation(QStringLiteral("Session expired. Please sign in again with QR code."));
+        completeTokenRefreshCallbacks(false);
+        return;
+    }
+
+    qWarning() << "[DuoSteam] Steam CM unavailable for token refresh (EResult=" << eResult
+               << ", preserving cached session):" << errorMsg;
+    SteamAccountState a = m_lib->account();
+    a.offlineCachedSession = true;
+    m_lib->setAccount(a);
+    completeTokenRefreshCallbacks(false);
+}
+
+void SteamAuthDepotManager::onAuthCmDisconnected(const QString &reason) {
+    if (!m_refreshInFlight)
+        return;
+    qWarning() << "[DuoSteam] Steam CM disconnected during token refresh (preserving cached session):" << reason;
+    m_refreshInFlight = false;
+    if (m_lib && m_signedIn) {
+        SteamAccountState a = m_lib->account();
+        a.offlineCachedSession = true;
+        m_lib->setAccount(a);
+    }
+    completeTokenRefreshCallbacks(false);
+}
+
+void SteamAuthDepotManager::fetchPlayerSummaryAsync(bool refreshedAfter401) {
+    if (!m_lib || !m_signedIn)
         return;
     const SteamAccountState acc = m_lib->account();
     if (acc.steamId64.isEmpty())
+        return;
+
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    const qint64 atExp = (acc.accessTokenExpiresEpoch > 0)
+                             ? acc.accessTokenExpiresEpoch
+                             : decodeJwtPayload(m_accessToken).exp;
+    if (!refreshedAfter401 && (m_accessToken.isEmpty() || (atExp > 0 && atExp <= nowSec + 7200))) {
+        QPointer<SteamAuthDepotManager> self(this);
+        refreshAccessTokenAsync(false, [self](bool ok) {
+            if (self && ok && self->isSignedIn())
+                self->fetchPlayerSummaryAsync(true);
+        });
+        return;
+    }
+    if (m_accessToken.isEmpty())
         return;
 
     // ISteamUser/GetPlayerSummaries/v2 rejects access_token (requires WebAPI key=).
@@ -1242,7 +1390,7 @@ void SteamAuthDepotManager::fetchPlayerSummaryAsync() {
 
     QNetworkReply *reply = m_nam->get(req);
     QPointer<SteamAuthDepotManager> self(this);
-    connect(reply, &QNetworkReply::finished, this, [self, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [self, reply, refreshedAfter401]() {
         const bool ok = (reply->error() == QNetworkReply::NoError);
         const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray raw = ok ? reply->readAll() : QByteArray();
@@ -1250,7 +1398,18 @@ void SteamAuthDepotManager::fetchPlayerSummaryAsync() {
             qWarning() << "[DuoSteam] GetPlayerLinkDetails failed: http=" << httpCode << reply->errorString();
         }
         reply->deleteLater();
-        if (!self || !self->m_lib || !self->m_signedIn || raw.isEmpty())
+        if (!self || !self->m_lib || !self->m_signedIn)
+            return;
+
+        if (httpCode == 401 && !refreshedAfter401) {
+            qWarning() << "[DuoSteam] GetPlayerLinkDetails returned HTTP 401; refreshing token via Steam CM and retrying once.";
+            self->refreshAccessTokenAsync(false, [self](bool refreshed) {
+                if (self && refreshed && self->isSignedIn())
+                    self->fetchPlayerSummaryAsync(true);
+            });
+            return;
+        }
+        if (raw.isEmpty())
             return;
 
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
@@ -1292,6 +1451,11 @@ void SteamAuthDepotManager::fetchPlayerSummaryAsync() {
 
 void SteamAuthDepotManager::signOut() {
     cancelQrAuth();
+    m_sessionNotice.clear();
+    m_refreshInFlight = false;
+    if (m_authCm)
+        m_authCm->disconnectFromCm();
+    completeTokenRefreshCallbacks(false);
 
     // Cancel any active or queued downloads cleanly before wiping tokens
     if (!m_activeJobId.isEmpty() || m_dlProc)
@@ -1332,15 +1496,35 @@ void SteamAuthDepotManager::syncOwnedLibrary() {
         return;
     }
     m_syncInFlight = true;
-    performLibrarySyncRequest(0);
+    performLibrarySyncRequest(0, false);
 }
 
-void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt) {
+void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt, bool refreshedAfter401) {
     if (!m_lib) {
         m_syncInFlight = false;
         return;
     }
     const SteamAccountState acc = m_lib->account();
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    const qint64 atExp = (acc.accessTokenExpiresEpoch > 0)
+                             ? acc.accessTokenExpiresEpoch
+                             : decodeJwtPayload(m_accessToken).exp;
+
+    if (retryAttempt == 0 && !refreshedAfter401 &&
+        (m_accessToken.isEmpty() || (atExp > 0 && atExp <= nowSec + 7200))) {
+        QPointer<SteamAuthDepotManager> self(this);
+        refreshAccessTokenAsync(false, [self](bool refreshed) {
+            if (!self)
+                return;
+            if (refreshed && self->isSignedIn()) {
+                self->performLibrarySyncRequest(0, true);
+            } else {
+                self->m_syncInFlight = false;
+                Q_EMIT self->librarySyncFinished(false, 0, QStringLiteral("Offline — could not refresh Steam session."));
+            }
+        });
+        return;
+    }
 
     QUrl url(authApiBaseUrl() + QStringLiteral("/IPlayerService/GetOwnedGames/v1/"));
     QUrlQuery q;
@@ -1359,7 +1543,7 @@ void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt) {
 
     QNetworkReply *reply = m_nam->get(req);
     QPointer<SteamAuthDepotManager> self(this);
-    connect(reply, &QNetworkReply::finished, this, [self, reply, retryAttempt]() {
+    connect(reply, &QNetworkReply::finished, this, [self, reply, retryAttempt, refreshedAfter401]() {
         const auto netErr = reply->error();
         const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QString errStr = reply->errorString();
@@ -1368,12 +1552,28 @@ void SteamAuthDepotManager::performLibrarySyncRequest(int retryAttempt) {
         if (!self || !self->m_lib)
             return;
 
+        // On-demand CM refresh + single retry if Steam returns HTTP 401 for an expired/rejected access_token
+        if (httpCode == 401 && !refreshedAfter401 && self->isSignedIn()) {
+            qWarning() << "[DuoSteam] GetOwnedGames returned HTTP 401; refreshing token via Steam CM and retrying once.";
+            self->refreshAccessTokenAsync(false, [self](bool refreshed) {
+                if (!self)
+                    return;
+                if (refreshed && self->isSignedIn()) {
+                    self->performLibrarySyncRequest(0, true);
+                } else {
+                    self->m_syncInFlight = false;
+                    Q_EMIT self->librarySyncFinished(false, 0, QStringLiteral("Sync failed: Steam session refresh failed."));
+                }
+            });
+            return;
+        }
+
         // Retry with exponential backoff on HTTP 429 or 5xx
         if ((httpCode == 429 || httpCode >= 500) && retryAttempt < 2) {
             const int delayMs = (retryAttempt == 0) ? 2000 : 5000;
-            QTimer::singleShot(delayMs, self.data(), [self, retryAttempt]() {
+            QTimer::singleShot(delayMs, self.data(), [self, retryAttempt, refreshedAfter401]() {
                 if (self)
-                    self->performLibrarySyncRequest(retryAttempt + 1);
+                    self->performLibrarySyncRequest(retryAttempt + 1, refreshedAfter401);
             });
             return;
         }

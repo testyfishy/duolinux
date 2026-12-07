@@ -383,6 +383,16 @@ CLOUD_COMPLETED_BATCHES: list[dict] = []
 CM_OFFLINE = False
 ACTIVE_WS_CONNS: set[socket.socket] = set()
 
+# Auth lifecycle test controls & telemetry counters
+AUTH_CM_LOGON_ERESULT = 0       # 0 = normal JWT validation; non-zero = force EResult on non-anon ClientLogon
+AUTH_CM_REFRESH_ERESULT = 1     # 1 = OK; non-1 = force EResult on CM Authentication.GenerateAccessTokenForApp#1
+AUTH_FAIL_NEXT_WEBAPI_401 = 0   # >0 = return HTTP 401 for next N GetOwnedGames / GetPlayerLinkDetails calls
+AUTH_CM_LOGON_COUNT = 0
+AUTH_CM_REFRESH_COUNT = 0
+AUTH_HTTP_GENERATE_COUNT = 0
+AUTH_WEBAPI_401_COUNT = 0
+AUTH_LAST_RENEWAL_TYPE = -1
+
 
 def get_or_init_cloud_app(appid: int) -> dict:
     app = CLOUD_APPS.get(appid)
@@ -798,7 +808,35 @@ def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]
     return 2, f"Unsupported method {method}", b""
 
 
+def handle_auth_service_rpc(method: str, body: bytes, is_authenticated_cm: bool) -> tuple[int, str, bytes]:
+    global AUTH_CM_REFRESH_COUNT, AUTH_LAST_RENEWAL_TYPE
+    fields = decode_pb_fields(body) if body else {}
+    if method == "Authentication.GenerateAccessTokenForApp#1":
+        if not is_authenticated_cm:
+            return 15, "AccessDenied", b""
+        rt = pb_first_str(fields, 1)
+        req_steamid = pb_first_int(fields, 2)
+        renewal_type = pb_first_int(fields, 3, 0)
+        with STATE_LOCK:
+            AUTH_CM_REFRESH_COUNT += 1
+            AUTH_LAST_RENEWAL_TYPE = renewal_type
+            forced_er = AUTH_CM_REFRESH_ERESULT
+        if forced_er != 1:
+            return forced_er, f"MockAuthEResult_{forced_er}", b""
+        if not is_valid_client_jwt(rt):
+            return 5, "InvalidPassword", b""
+        sub = str(req_steamid) if req_steamid else MOCK_STEAMID64
+        new_access = make_mock_jwt(sub, 86400, ["client"])
+        resp = pb_str_field(1, new_access)
+        if renewal_type == 1:
+            new_refresh = make_mock_jwt(sub, 60 * 86400, ["client", "renew", "derive"])
+            resp += pb_str_field(2, new_refresh)
+        return 1, "", resp
+    return 2, f"Unsupported auth method {method}", b""
+
+
 def handle_cm_ws_client(conn: socket.socket):
+    global AUTH_CM_LOGON_COUNT
     with STATE_LOCK:
         if CM_OFFLINE:
             try:
@@ -840,6 +878,7 @@ def handle_cm_ws_client(conn: socket.socket):
         conn.settimeout(60.0)
 
         session_id = 4201
+        is_authenticated_cm = False
         while True:
             frame = ws_recv_frame(conn)
             if frame is None:
@@ -874,11 +913,21 @@ def handle_cm_ws_client(conn: socket.socket):
                 body_fields = decode_pb_fields(body_bytes) if body_bytes else {}
                 token = pb_first_str(body_fields, 108)
                 is_anon = (steamid == ANON_STEAMID or steamid == 0)
-                if not is_anon and not is_valid_client_jwt(token):
-                    logon_resp = pb_varint_field(1, 5)  # InvalidPassword
-                    pkt = build_cm_packet(751, logon_resp, session_id=0, eresult=5)
-                    ws_send_frame(conn, 0x02, pkt)
-                    continue
+                if not is_anon:
+                    with STATE_LOCK:
+                        AUTH_CM_LOGON_COUNT += 1
+                        forced_logon_er = AUTH_CM_LOGON_ERESULT
+                    if forced_logon_er != 0:
+                        logon_resp = pb_varint_field(1, forced_logon_er)
+                        pkt = build_cm_packet(751, logon_resp, session_id=0, eresult=forced_logon_er)
+                        ws_send_frame(conn, 0x02, pkt)
+                        continue
+                    if not is_valid_client_jwt(token):
+                        logon_resp = pb_varint_field(1, 5)  # InvalidPassword
+                        pkt = build_cm_packet(751, logon_resp, session_id=0, eresult=5)
+                        ws_send_frame(conn, 0x02, pkt)
+                        continue
+                    is_authenticated_cm = True
                 logon_resp = (
                     pb_varint_field(1, 1)          # eresult = OK
                     + pb_varint_field(3, 30)       # heartbeat_seconds
@@ -916,7 +965,10 @@ def handle_cm_ws_client(conn: socket.socket):
                 ws_send_frame(conn, 0x02, pkt)
 
             elif emsg == 151:  # ServiceMethodCallFromClient
-                eresult, err_msg, resp_body = handle_cloud_service_rpc(target_job, body_bytes)
+                if target_job.startswith("Authentication."):
+                    eresult, err_msg, resp_body = handle_auth_service_rpc(target_job, body_bytes, is_authenticated_cm)
+                else:
+                    eresult, err_msg, resp_body = handle_cloud_service_rpc(target_job, body_bytes)
                 if jobid_src != 0 and jobid_src != INVALID_JOBID:
                     pkt = build_cm_packet(147, resp_body, session_id=session_id,
                                           jobid_target=jobid_src, eresult=eresult, error_message=err_msg)
@@ -959,12 +1011,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send_json(self, obj: dict, status: int = 200):
+    def _send_json(self, obj: dict, status: int = 200, eresult: int = 1):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-eresult", "1")
+        self.send_header("X-eresult", str(eresult))
         self.end_headers()
         self.wfile.write(body)
 
@@ -1028,9 +1080,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         global NEXT_CLIENT_ID, ACTIVE_CLIENT_ID, ACTIVE_REQUEST_ID, POLL_COUNT, CM_OFFLINE
+        global AUTH_CM_LOGON_ERESULT, AUTH_CM_REFRESH_ERESULT, AUTH_FAIL_NEXT_WEBAPI_401
+        global AUTH_CM_LOGON_COUNT, AUTH_CM_REFRESH_COUNT, AUTH_HTTP_GENERATE_COUNT
+        global AUTH_WEBAPI_401_COUNT, AUTH_LAST_RENEWAL_TYPE
         content_len = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(content_len) if content_len > 0 else b""
         parsed = urllib.parse.urlparse(self.path)
+
+        # Auth lifecycle test control endpoint
+        if parsed.path == "/test/auth_control":
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            with STATE_LOCK:
+                if "cm_logon_eresult" in payload:
+                    AUTH_CM_LOGON_ERESULT = int(payload["cm_logon_eresult"])
+                if "cm_refresh_eresult" in payload:
+                    AUTH_CM_REFRESH_ERESULT = int(payload["cm_refresh_eresult"])
+                if "fail_next_webapi_401" in payload:
+                    AUTH_FAIL_NEXT_WEBAPI_401 = int(payload["fail_next_webapi_401"])
+                if payload.get("reset_counters", False):
+                    AUTH_CM_LOGON_COUNT = 0
+                    AUTH_CM_REFRESH_COUNT = 0
+                    AUTH_HTTP_GENERATE_COUNT = 0
+                    AUTH_WEBAPI_401_COUNT = 0
+                    AUTH_LAST_RENEWAL_TYPE = -1
+            self._send_json({"ok": True})
+            return
 
         # Test control endpoints for Steam Cloud E2E suite
         if parsed.path == "/test/cloud_seed":
@@ -1159,9 +1233,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fields = self._parse_input_protobuf(raw_body)
             if fields is None:
                 return
+            rt = pb_first_str(fields, 1)
+            with STATE_LOCK:
+                AUTH_HTTP_GENERATE_COUNT += 1
+            # Replicate real Valve behavior: SteamClient (aud=["client"]) refresh tokens are REJECTED
+            # on the unauthenticated HTTP WebAPI endpoint with X-eresult: 15 (AccessDenied)!
+            if is_valid_client_jwt(rt):
+                self._send_json({"response": {}}, status=200, eresult=15)
+                return
             self._send_json({
                 "response": {
-                    "access_token": make_mock_jwt(MOCK_STEAMID64, 86400, ["client"]),
+                    "access_token": make_mock_jwt(MOCK_STEAMID64, 86400, ["web"]),
                 }
             })
             return
@@ -1170,6 +1252,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        global AUTH_FAIL_NEXT_WEBAPI_401, AUTH_WEBAPI_401_COUNT
         parsed = urllib.parse.urlparse(self.path)
 
         if parsed.path.startswith("/ISteamDirectory/GetCMListForConnect/v1"):
@@ -1252,11 +1335,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
+        if parsed.path == "/test/auth_state":
+            with STATE_LOCK:
+                out = {
+                    "cm_logon_count": AUTH_CM_LOGON_COUNT,
+                    "cm_refresh_count": AUTH_CM_REFRESH_COUNT,
+                    "http_generate_token_count": AUTH_HTTP_GENERATE_COUNT,
+                    "webapi_401_count": AUTH_WEBAPI_401_COUNT,
+                    "last_renewal_type": AUTH_LAST_RENEWAL_TYPE,
+                    "cm_logon_eresult": AUTH_CM_LOGON_ERESULT,
+                    "cm_refresh_eresult": AUTH_CM_REFRESH_ERESULT,
+                    "cm_offline": CM_OFFLINE,
+                }
+            self._send_json(out)
+            return
+
         if parsed.path.startswith("/IPlayerService/GetOwnedGames/v1"):
+            with STATE_LOCK:
+                if AUTH_FAIL_NEXT_WEBAPI_401 > 0:
+                    AUTH_FAIL_NEXT_WEBAPI_401 -= 1
+                    AUTH_WEBAPI_401_COUNT += 1
+                    self._send_json({"error": "Unauthorized"}, status=401, eresult=15)
+                    return
             self._send_json({"response": {"game_count": len(MOCK_GAMES), "games": MOCK_GAMES}})
             return
 
         if parsed.path.startswith("/IPlayerService/GetPlayerLinkDetails/v1"):
+            with STATE_LOCK:
+                if AUTH_FAIL_NEXT_WEBAPI_401 > 0:
+                    AUTH_FAIL_NEXT_WEBAPI_401 -= 1
+                    AUTH_WEBAPI_401_COUNT += 1
+                    self._send_json({"error": "Unauthorized"}, status=401, eresult=15)
+                    return
             self._send_json({
                 "response": {
                     "accounts": [
