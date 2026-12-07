@@ -190,8 +190,12 @@ void FrameTimeGraphWidget::pushSamples(const QVector<double> &samplesMs) {
             m_samples.pop_front();
         changed = true;
     }
-    if (changed)
-        update();
+    if (changed && isVisible()) {
+        if (!m_repaintClock.isValid() || m_repaintClock.elapsed() >= 500) {
+            m_repaintClock.restart();
+            update();
+        }
+    }
 }
 
 void FrameTimeGraphWidget::clearSamples() {
@@ -844,7 +848,7 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
     });
 
     m_telemetryTimer = new QTimer(this);
-    m_telemetryTimer->setInterval(500);
+    m_telemetryTimer->setInterval(1000);
     connect(m_telemetryTimer, &QTimer::timeout, this, &RetroidDeckWindow::updateTelemetryStrip);
 
     m_headerClockTimer = new QTimer(this);
@@ -3288,6 +3292,15 @@ void RetroidDeckWindow::setRunAheadOverride(bool enabled) {
         m_host->setRunAheadEnabled(enabled);
 }
 
+bool RetroidDeckWindow::loadBenchStateFile(const QString &statePath) {
+    if (!m_host || !m_host->isRunning() || statePath.isEmpty())
+        return false;
+    const bool ok = m_host->loadStateFromFile(statePath);
+    if (ok && m_dsBottomCanvas)
+        m_dsBottomCanvas->forceNextUpload(2);
+    return ok;
+}
+
 void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
     m_activeSystemIdPlaying = sys.id;
@@ -3393,8 +3406,12 @@ QString RetroidDeckWindow::buildRetroArchAppendConfig(const QString &videoDriver
                                                       const QString &saveDir,
                                                       const QString &stateDir) {
     return QStringLiteral(
+        "config_save_on_exit = \"false\"\n"
+        "libretro_info_path = \"/usr/share/libretro/info\"\n"
+        "core_info_savestate_bypass = \"true\"\n"
         "video_driver = \"%1\"\n"
         "audio_driver = \"pulse\"\n"
+        "audio_latency = \"24\"\n"
         "menu_driver = \"ozone\"\n"
         "video_fullscreen = \"true\"\n"
         "video_windowed_fullscreen = \"true\"\n"
@@ -3403,6 +3420,7 @@ QString RetroidDeckWindow::buildRetroArchAppendConfig(const QString &videoDriver
         "video_max_swapchain_images = \"2\"\n"
         "vulkan_gpu_index = \"0\"\n"
         "video_vsync = \"true\"\n"
+        "vrr_runloop_enable = \"true\"\n"
         "network_cmd_enable = \"true\"\n"
         "network_cmd_port = \"55355\"\n"
         "savestate_auto_index = \"false\"\n"
@@ -3444,8 +3462,10 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
 
     QSaveFile cf(raCfgPath);
     if (cf.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        // Never enable per-frame RetroArch rewind on heavy 3D systems (12+ MB PS1/DC states cost +15% GPU & +40% CPU!)
+        const bool raRewind = m_cfg.rewindEnabled && !isDemandingSystem(sys.id);
         const QString cfgText = buildRetroArchAppendConfig(
-            videoDriver, m_cfg.rewindEnabled, RetroidLibrary::biosDir(), raCoreOptDir, saveDir, stateDir);
+            videoDriver, raRewind, RetroidLibrary::biosDir(), raCoreOptDir, saveDir, stateDir);
         cf.write(cfgText.toUtf8());
         cf.commit();
     }

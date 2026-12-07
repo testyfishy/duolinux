@@ -436,6 +436,10 @@ public:
                 !raAppend.contains(QLatin1String("video_fullscreen_x = \"1200\"")) ||
                 !raAppend.contains(QLatin1String("video_fullscreen_y = \"675\"")) ||
                 !raAppend.contains(QLatin1String("video_max_swapchain_images = \"2\"")) ||
+                !raAppend.contains(QLatin1String("config_save_on_exit = \"false\"")) ||
+                !raAppend.contains(QLatin1String("libretro_info_path = \"/usr/share/libretro/info\"")) ||
+                !raAppend.contains(QLatin1String("core_info_savestate_bypass = \"true\"")) ||
+                !raAppend.contains(QLatin1String("vrr_runloop_enable = \"true\"")) ||
                 !raAppend.contains(QLatin1String("sort_savefiles_enable = \"false\"")) ||
                 !raAppend.contains(QLatin1String("sort_savestates_enable = \"false\""))) {
                 return fail(QStringLiteral("RetroArch --appendconfig missing DSI-1 1200x675 swapchain or sort_savefiles_enable=false fix"));

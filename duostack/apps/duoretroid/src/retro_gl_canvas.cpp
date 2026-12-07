@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <time.h>
 
@@ -33,52 +34,50 @@ void main() {
 }
 )";
 
-// Unified zero-overhead Adreno 610 GLES fragment shader:
+// Unified Adreno 610 FP16-optimized GLES fragment shader:
+//   - Uses mediump (native 2x-rate FP16 on Adreno 610) for color/filter math while keeping highp texel UVs
+//   - Branchless LCD Grid (replaces 4x smoothstep) & branchless CRT scanlines (replaces trig sin())
 //   - Zero-cost BGR->RGB swizzle for native XRGB8888 cores (uSwizzleBGR == 1)
-//   - Mode 0 (SharpBilinear): true analytic sharp-bilinear (crisp pixels + zero shimmer on 16:9 non-integer scale!)
-//   - Mode 1 (IntegerPixel): exact nearest integer pixels
-//   - Mode 2 (LcdGrid): subtle retro handheld subpixel LCD grid (GB/GBC/GBA/NDS)
-//   - Mode 3 (CrtScanlines): subtle warm CRT scanlines (NES/SNES/Genesis/PS1/Arcade)
 const char *kFragSrc = R"(
 #ifdef GL_ES
-precision highp float;
+precision mediump float;
 #endif
 uniform sampler2D uTex;
-uniform vec2 uSrcSize;
-uniform vec2 uScale;
+uniform highp vec2 uSrcSize;
+uniform highp vec2 uScale;
 uniform int uMode;
 uniform int uSwizzleBGR;
-varying vec2 vUV;
+varying highp vec2 vUV;
 
-vec3 sampleSrc(vec2 uv) {
-    vec4 s = texture2D(uTex, uv);
+mediump vec3 sampleSrc(highp vec2 uv) {
+    mediump vec4 s = texture2D(uTex, uv);
     return (uSwizzleBGR != 0) ? s.bgr : s.rgb;
 }
 
 void main() {
-    vec2 uv = vUV;
+    highp vec2 uv = vUV;
     if (uMode == 0) {
         // True Sharp Bilinear: clamp interpolation strictly to the 1-output-pixel transition band between texels
-        vec2 texel = vUV * uSrcSize;
-        vec2 texelFloor = floor(texel);
-        vec2 f = texel - texelFloor;
-        vec2 sharpScale = max(vec2(1.0), floor(uScale));
-        vec2 regionRange = 0.5 - 0.5 / sharpScale;
-        vec2 centerDist = f - 0.5;
-        vec2 fMod = (centerDist - clamp(centerDist, -regionRange, regionRange)) * sharpScale + 0.5;
+        highp vec2 texel = vUV * uSrcSize;
+        highp vec2 texelFloor = floor(texel);
+        mediump vec2 f = texel - texelFloor;
+        mediump vec2 sharpScale = max(vec2(1.0), floor(uScale));
+        mediump vec2 regionRange = 0.5 - 0.5 / sharpScale;
+        mediump vec2 centerDist = f - 0.5;
+        mediump vec2 fMod = (centerDist - clamp(centerDist, -regionRange, regionRange)) * sharpScale + 0.5;
         uv = (texelFloor + fMod) / uSrcSize;
     }
 
-    vec3 col = sampleSrc(uv);
+    mediump vec3 col = sampleSrc(uv);
 
     if (uMode == 2) {
-        vec2 cell = fract(vUV * uSrcSize);
-        float gx = smoothstep(0.0, 0.09, cell.x) * smoothstep(1.0, 0.91, cell.x);
-        float gy = smoothstep(0.0, 0.09, cell.y) * smoothstep(1.0, 0.91, cell.y);
-        col *= mix(0.84, 1.0, gx * gy);
+        mediump vec2 cell = fract(vUV * uSrcSize);
+        mediump vec2 edge = min(cell, 1.0 - cell);
+        mediump vec2 g = clamp(edge * 11.0, 0.0, 1.0);
+        col *= mix(0.84, 1.0, g.x * g.y);
     } else if (uMode == 3) {
-        float scan = 0.88 + 0.12 * sin(vUV.y * uSrcSize.y * 6.2831853);
-        col *= scan;
+        mediump float tri = abs(fract(vUV.y * uSrcSize.y) - 0.5) * 2.0;
+        col *= (0.86 + 0.14 * tri);
     }
     gl_FragColor = vec4(col, 1.0);
 }
@@ -114,14 +113,17 @@ RetroGlCanvas::RetroGlCanvas(QWidget *parent, int swapInterval)
     setFormat(fmt);
 
     setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
     setFocusPolicy(Qt::StrongFocus);
 
     connect(this, &QOpenGLWidget::frameSwapped, this, [this]() {
         Q_EMIT vblankSwapped(static_cast<qint64>(monotonicNowNs()), static_cast<quint64>(m_paintedSeq));
-        // In pipelined VBlank pump mode, arm the NEXT Wayland wl_surface.frame IMMEDIATELY on swap!
-        // Emulation computes frame N+1 in parallel while KWin waits for next VBlank -> exact 1:1 59.8-60.0 Hz!
-        if (m_vblankPumpEnabled && isVisible()) {
+        // Only self-pump continuously if legacy blocking VBlank-wait mode is requested;
+        // in decoupled PLL hrtimer mode, stageFramePacket() triggers exactly 1 update() per new frame!
+        static const bool legacyPump = (std::getenv("DUO_RETROID_LEGACY_VBLANK_WAIT") != nullptr &&
+                                        std::getenv("DUO_RETROID_LEGACY_VBLANK_WAIT")[0] == '1');
+        if (legacyPump && m_vblankPumpEnabled && isVisible()) {
             update();
         }
     });
@@ -144,6 +146,11 @@ void RetroGlCanvas::stageFramePacket(const std::shared_ptr<const FramePacket> &p
     }
     if (!m_vblankPumpEnabled) {
         presentFrame(packet);
+    } else if (isVisible()) {
+        static const bool legacyPump = (std::getenv("DUO_RETROID_LEGACY_VBLANK_WAIT") != nullptr &&
+                                        std::getenv("DUO_RETROID_LEGACY_VBLANK_WAIT")[0] == '1');
+        if (!legacyPump)
+            update();
     }
 }
 
@@ -390,6 +397,12 @@ void RetroGlCanvas::initializeGL() {
     m_prog->bindAttributeLocation("aPos", 0);
     m_prog->bindAttributeLocation("aUV", 1);
     m_prog->link();
+    m_uTexLoc = m_prog->uniformLocation("uTex");
+    m_uSrcSizeLoc = m_prog->uniformLocation("uSrcSize");
+    m_uScaleLoc = m_prog->uniformLocation("uScale");
+    m_uModeLoc = m_prog->uniformLocation("uMode");
+    m_uSwizzleLoc = m_prog->uniformLocation("uSwizzleBGR");
+    m_lastTexFilter = -1;
 
     glGenTextures(1, &m_tex);
     glBindTexture(GL_TEXTURE_2D, m_tex);
@@ -529,6 +542,8 @@ void RetroGlCanvas::paintGL() {
                 m_texH = uploadH;
                 m_texFmt = pkt->format;
                 ++m_texReallocCount;
+                // Only query glGetError() on texture allocation (avoid per-frame mesa_glthread sync stall!)
+                m_lastGlError = glGetError();
             } else {
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pkt->width, uploadH,
                                 glFmt, glType, uploadPtr);
@@ -537,18 +552,19 @@ void RetroGlCanvas::paintGL() {
 
             if (usedUnpackRowLen)
                 glPixelStorei(kGlUnpackRowLength, 0);
-
-            m_lastGlError = glGetError();
         }
         m_uploadedSeq = pkt->sequence;
         m_uploadedSlice = m_slice;
         m_frameDirty = false;
     }
 
-    // Integer uses GL_NEAREST; SharpBilinear, LCD Grid & CRT use GL_LINEAR (SharpBilinear sharpens analytically!)
+    // Integer uses GL_NEAREST; SharpBilinear, LCD Grid & CRT use GL_LINEAR (cache to avoid redundant GL calls)
     const GLint filter = (m_shader == ShaderPreset::IntegerPixel) ? GL_NEAREST : GL_LINEAR;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    if (filter != m_lastTexFilter) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        m_lastTexFilter = filter;
+    }
 
     const QRectF targetPx = computeTargetRect(vpW, vpH);
     m_lastDrawRect = QRectF(targetPx.x() / dpr, targetPx.y() / dpr,
@@ -575,11 +591,11 @@ void RetroGlCanvas::paintGL() {
     const float scaleY = static_cast<float>(targetPx.height()) / effH;
 
     m_prog->bind();
-    m_prog->setUniformValue("uTex", 0);
-    m_prog->setUniformValue("uSrcSize", QVector2D(static_cast<float>(pkt->width), effH));
-    m_prog->setUniformValue("uScale", QVector2D(scaleX, scaleY));
-    m_prog->setUniformValue("uMode", static_cast<int>(m_shader));
-    m_prog->setUniformValue("uSwizzleBGR", (pkt->format == FramePixelFormat::Xrgb8888) ? 1 : 0);
+    if (m_uTexLoc >= 0) m_prog->setUniformValue(m_uTexLoc, 0);
+    if (m_uSrcSizeLoc >= 0) m_prog->setUniformValue(m_uSrcSizeLoc, QVector2D(static_cast<float>(pkt->width), effH));
+    if (m_uScaleLoc >= 0) m_prog->setUniformValue(m_uScaleLoc, QVector2D(scaleX, scaleY));
+    if (m_uModeLoc >= 0) m_prog->setUniformValue(m_uModeLoc, static_cast<int>(m_shader));
+    if (m_uSwizzleLoc >= 0) m_prog->setUniformValue(m_uSwizzleLoc, (pkt->format == FramePixelFormat::Xrgb8888) ? 1 : 0);
 
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);

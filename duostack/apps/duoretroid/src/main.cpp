@@ -117,6 +117,7 @@ int main(int argc, char *argv[]) {
     QCommandLineOption benchRomOpt(QStringLiteral("bench-rom"), QStringLiteral("ROM path for --bench-core"), QStringLiteral("romPath"));
     QCommandLineOption benchSysOpt(QStringLiteral("bench-sys"), QStringLiteral("System ID for --bench-core (e.g. gba, snes, nds)"), QStringLiteral("sysId"), QStringLiteral("gba"));
     QCommandLineOption benchMsOpt(QStringLiteral("bench-ms"), QStringLiteral("Duration in ms for --bench-core"), QStringLiteral("ms"), QStringLiteral("3500"));
+    QCommandLineOption benchStateOpt(QStringLiteral("bench-state"), QStringLiteral("Optional savestate file to load after ROM launch"), QStringLiteral("statePath"));
     QCommandLineOption noRunAheadOpt(QStringLiteral("no-runahead"), QStringLiteral("Disable 1-frame 2D Run-Ahead for A/B benchmarking"));
     parser.addOption(singleOpt);
     parser.addOption(benchOpt);
@@ -124,6 +125,7 @@ int main(int argc, char *argv[]) {
     parser.addOption(benchRomOpt);
     parser.addOption(benchSysOpt);
     parser.addOption(benchMsOpt);
+    parser.addOption(benchStateOpt);
     parser.addOption(noRunAheadOpt);
     parser.process(app);
 
@@ -157,9 +159,10 @@ int main(int argc, char *argv[]) {
         const QString romPath = parser.value(benchRomOpt);
         const QString sysId = parser.value(benchSysOpt);
         const int durMs = std::max(1000, parser.value(benchMsOpt).toInt());
+        const QString statePath = parser.value(benchStateOpt);
         const bool disableRunAhead = parser.isSet(noRunAheadOpt);
 
-        QTimer::singleShot(150, &app, [&deck, &stage, &app, corePath, romPath, sysId, durMs, disableRunAhead]() {
+        QTimer::singleShot(150, &app, [&deck, &stage, &app, corePath, romPath, sysId, durMs, statePath, disableRunAhead]() {
             if (disableRunAhead)
                 deck.setRunAheadOverride(false);
             duoretroid::RomEntry rom;
@@ -171,6 +174,12 @@ int main(int argc, char *argv[]) {
             rom.fileSizeBytes = QFileInfo(romPath).size();
 
             deck.launchRom(rom, corePath);
+            if (!statePath.isEmpty()) {
+                QTimer::singleShot(450, &app, [&deck, statePath]() {
+                    const bool ok = deck.loadBenchStateFile(statePath);
+                    std::fprintf(stderr, "[bench] loadBenchStateFile(%s) -> %d\n", qPrintable(statePath), ok ? 1 : 0);
+                });
+            }
             QTimer::singleShot(durMs, &app, [&deck, &stage, &app, corePath]() {
                 const auto st = deck.liveHostStats();
                 const double glMs = (stage.gameCanvas() ? stage.gameCanvas()->lastPaintMs() : 0.0);

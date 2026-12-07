@@ -620,6 +620,7 @@ void RetroidLibrary::rebuildUnifiedRoms() {
     // Build lookup maps for matching local ROMs to RomM items cleanly
     QHash<int, int> localByRommId;
     QHash<QString, int> localBySysAndFile;
+    QHash<QString, int> localBySysAndBase;
     QHash<QString, int> localBySysAndCleanTitle;
     for (int i = 0; i < unified.size(); ++i) {
         RomEntry &lr = unified[i];
@@ -628,6 +629,7 @@ void RetroidLibrary::rebuildUnifiedRoms() {
         if (lr.rommId > 0)
             localByRommId.insert(lr.rommId, i);
         localBySysAndFile.insert(lr.systemId + QLatin1Char('|') + lr.fileName.toLower(), i);
+        localBySysAndBase.insert(lr.systemId + QLatin1Char('|') + QFileInfo(lr.fileName).completeBaseName().toLower(), i);
         localBySysAndCleanTitle.insert(lr.systemId + QLatin1Char('|') + lr.title.toLower(), i);
     }
 
@@ -651,6 +653,8 @@ void RetroidLibrary::rebuildUnifiedRoms() {
             const QString fk = sysId + QLatin1Char('|') + rr.fsName.toLower();
             if (localBySysAndFile.contains(fk))
                 localIdx = localBySysAndFile.value(fk);
+            else if (localBySysAndBase.contains(fk))
+                localIdx = localBySysAndBase.value(fk);
         }
         if (localIdx >= 0 && !claimedLocalIndices.contains(localIdx)) {
             const int existingId = unified.at(localIdx).rommId;
@@ -782,12 +786,17 @@ int RetroidLibrary::rescanRoms() {
             const QString ext = fi.suffix().toLower();
             if (!extSet.contains(ext))
                 continue;
-            // Skip multi-track .bin files if a matching .cue exists in the same folder
+            // Skip multi-track .bin files if a matching .cue exists OR if inside a per-game subfolder with any .cue/.m3u
             if (ext == QLatin1String("bin") &&
                 (sys.id == QLatin1String("psx") || sys.id == QLatin1String("saturn") || sys.id == QLatin1String("megadrive"))) {
                 const QString cuePath = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".cue");
                 if (QFileInfo::exists(cuePath))
                     continue;
+                if (fi.absolutePath() != QDir(sysDir).absolutePath()) {
+                    const QDir subDir(fi.absolutePath());
+                    if (!subDir.entryList({QStringLiteral("*.cue"), QStringLiteral("*.m3u")}, QDir::Files).isEmpty())
+                        continue;
+                }
             }
             // Skip individual disc files when an .m3u playlist exists in the same per-game subfolder
             if ((ext == QLatin1String("chd") || ext == QLatin1String("cue") || ext == QLatin1String("iso") || ext == QLatin1String("rvz")) &&

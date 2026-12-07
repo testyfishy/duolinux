@@ -470,6 +470,11 @@ bool LibretroHost::cbSetRumble(unsigned port, enum retro_rumble_effect, uint16_t
 void LibretroHost::cbLog(enum retro_log_level level, const char *fmt, ...) {
     if (level < RETRO_LOG_WARN || !fmt)
         return;
+    // Throttle runaway core warning storms (e.g. corrupt savestate CPSR loops) so stderr never stalls emulation.
+    static std::atomic<uint64_t> s_logCount{0};
+    const uint64_t n = s_logCount.fetch_add(1, std::memory_order_relaxed);
+    if (n >= 200 && (n % 1000) != 0)
+        return;
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
@@ -1570,46 +1575,71 @@ bool LibretroHost::loadState(int slot) {
         return false;
     const auto slots = RetroidLibrary::saveSlotsForRom(m_activeRom);
     const SaveSlotInfo &info = slots.at(slot);
-    QFile f(info.statePath);
+    if (!loadStateFromFile(info.statePath))
+        return false;
+    Q_EMIT stateLoaded(slot);
+    return true;
+}
+
+bool LibretroHost::loadStateFromFile(const QString &statePath) {
+    if (!isRunning() || !m_retroUnserialize || statePath.isEmpty())
+        return false;
+    QFile f(statePath);
     if (!f.open(QIODevice::ReadOnly))
         return false;
     const QByteArray buf = f.readAll();
     if (buf.isEmpty())
         return false;
 
-    const bool ok = runOnEmuThreadSync([this, &buf]() {
+    return runOnEmuThreadSync([this, &buf]() {
         return m_retroUnserialize(buf.constData(), static_cast<size_t>(buf.size()));
     });
-    if (!ok)
-        return false;
-    Q_EMIT stateLoaded(slot);
-    return true;
 }
 
 void LibretroHost::setButtonState(int retroJoypadId, bool pressed) {
     if (retroJoypadId < 0 || retroJoypadId >= 16)
         return;
     const uint16_t bit = static_cast<uint16_t>(1u << retroJoypadId);
+    const uint16_t curMask = m_buttonMask.load(std::memory_order_acquire);
+    const bool wasPressed = (curMask & bit) != 0;
+    const bool selectHeld = (curMask & (1u << RETRO_DEVICE_ID_JOYPAD_SELECT)) != 0;
+
+    // Intercept Select+<combo> hotkeys cleanly without leaking SELECT/L/R/Start into the game
+    // (e.g. prevents Select+L Load State from opening Chrono Trigger's world map!).
+    if (selectHeld && retroJoypadId != RETRO_DEVICE_ID_JOYPAD_SELECT) {
+        const bool isHotkeyBtn =
+            (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_START ||
+             retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R ||
+             retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L ||
+             retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R2 ||
+             retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L2);
+        if (isHotkeyBtn) {
+            if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L2)
+                m_rewinding.store(pressed, std::memory_order_release);
+            if (pressed && !wasPressed) {
+                // Clear SELECT bit so the core never sees a spurious SELECT tap on hotkey press
+                const uint16_t clearBits = static_cast<uint16_t>((1u << RETRO_DEVICE_ID_JOYPAD_SELECT) | bit);
+                uint16_t p = m_buttonMask.load(std::memory_order_relaxed);
+                while (!m_buttonMask.compare_exchange_weak(p, static_cast<uint16_t>(p & ~clearBits),
+                                                           std::memory_order_release, std::memory_order_relaxed)) {
+                }
+                if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_START)
+                    Q_EMIT hotkeyTriggered(QStringLiteral("quick_menu"));
+                else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R)
+                    Q_EMIT hotkeyTriggered(QStringLiteral("save"));
+                else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L)
+                    Q_EMIT hotkeyTriggered(QStringLiteral("load"));
+                else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R2)
+                    Q_EMIT hotkeyTriggered(QStringLiteral("ff"));
+            }
+            return;
+        }
+    }
+
     uint16_t prev = m_buttonMask.load(std::memory_order_relaxed);
     uint16_t next = pressed ? static_cast<uint16_t>(prev | bit) : static_cast<uint16_t>(prev & ~bit);
     while (!m_buttonMask.compare_exchange_weak(prev, next, std::memory_order_release, std::memory_order_relaxed))
         next = pressed ? static_cast<uint16_t>(prev | bit) : static_cast<uint16_t>(prev & ~bit);
-
-    const bool wasPressed = (prev & bit) != 0;
-    const bool selectHeld = (next & (1u << RETRO_DEVICE_ID_JOYPAD_SELECT)) != 0;
-
-    if (pressed && !wasPressed && selectHeld) {
-        if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_START)
-            Q_EMIT hotkeyTriggered(QStringLiteral("quick_menu"));
-        else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R)
-            Q_EMIT hotkeyTriggered(QStringLiteral("save"));
-        else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L)
-            Q_EMIT hotkeyTriggered(QStringLiteral("load"));
-        else if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_R2)
-            Q_EMIT hotkeyTriggered(QStringLiteral("ff"));
-    }
-    if (retroJoypadId == RETRO_DEVICE_ID_JOYPAD_L2 && selectHeld)
-        m_rewinding.store(pressed, std::memory_order_release);
 }
 
 void LibretroHost::setAnalogState(int index, int axis, int16_t value) {
@@ -1905,13 +1935,14 @@ void LibretroHost::emuThreadLoop() {
             ++statFrames;
         }
 
-        // Pacing: Pipelined 1:1 Hardware-Locked DSI-1 Wayland VBlank Sync with 25 ms watchdog fallback!
-        // Because DSI-1's VBlank pump arms the next wl_surface.frame immediately on frameSwapped(),
-        // emuThread computes frame N in parallel with KWin's VBlank interval and wakes cleanly on VBlank N+1!
-        const bool useVblank = !ff && m_vblankSyncEnabled.load(std::memory_order_acquire) &&
-                               m_vblankLiveActive.load(std::memory_order_acquire);
+        // Pacing: Decoupled PLL Hrtimer locked to measured DSI-1 panel refresh (default, immune to DP-1 GUI repaints!)
+        // Optional DUO_RETROID_LEGACY_VBLANK_WAIT=1 restores blocking QOpenGLWidget::frameSwapped wait for A/B testing.
+        static const bool legacyVblankWait = (std::getenv("DUO_RETROID_LEGACY_VBLANK_WAIT") != nullptr &&
+                                              std::getenv("DUO_RETROID_LEGACY_VBLANK_WAIT")[0] == '1');
+        const bool vblankActive = !ff && m_vblankSyncEnabled.load(std::memory_order_acquire) &&
+                                  m_vblankLiveActive.load(std::memory_order_acquire);
         bool waitedOnVblank = false;
-        if (useVblank) {
+        if (legacyVblankWait && vblankActive) {
             std::unique_lock<std::mutex> lk(m_vblankMtx);
             const bool woken = m_vblankCv.wait_for(lk, std::chrono::milliseconds(25), [&]() {
                 if (m_emuStop.load(std::memory_order_acquire) || m_paused.load(std::memory_order_acquire))
@@ -1927,7 +1958,6 @@ void LibretroHost::emuThreadLoop() {
                 waitedOnVblank = true;
                 nextFrameNs = nowNs() + stepNs;
             } else {
-                // Window occluded/minimized (>25 ms watchdog): seamlessly switch to hrtimer until VBlank resumes
                 m_vblankLiveActive.store(false, std::memory_order_release);
                 nextFrameNs = nowNs() + stepNs;
             }
@@ -1935,6 +1965,16 @@ void LibretroHost::emuThreadLoop() {
         (void)emittedSeqThisTick;
 
         if (!ff && !waitedOnVblank) {
+            // Compute PLL-disciplined frame step: when DSI-1 VBlank is live and within 0.75 Hz of native core FPS
+            // (SNES 60.098 / GBA 59.727 / NDS 59.826 vs DSI-1 59.812 Hz), lock cadence 1:1 to panel VBlank
+            // without EVER stalling emuThread on Qt GUI-thread / DP-1 Wayland backingstore repaints!
+            int64_t effStepNs = stepNs;
+            if (vblankActive) {
+                const double panelHz = m_measuredVblankHz.load(std::memory_order_relaxed);
+                if (panelHz >= 50.0 && panelHz <= 72.0 && std::abs(fpsTarget - panelHz) <= 0.75) {
+                    effStepNs = static_cast<int64_t>(std::llround(1e9 / panelHz));
+                }
+            }
             // Exact sub-millisecond hrtimer pacing (clock_nanosleep + <0.35 ms busy-spin tail!)
             const int64_t now = nowNs();
             if (nextFrameNs > now) {
@@ -1948,10 +1988,10 @@ void LibretroHost::emuThreadLoop() {
                 while (!m_emuStop.load(std::memory_order_acquire) && nowNs() < nextFrameNs) {
                     cpuSpinYield();
                 }
-                nextFrameNs += stepNs;
+                nextFrameNs += effStepNs;
             } else {
                 // If we fell behind by > 2 frames, resync cleanly to avoid burst catch-up
-                nextFrameNs = (now - nextFrameNs > stepNs * 2) ? (now + stepNs) : (nextFrameNs + stepNs);
+                nextFrameNs = (now - nextFrameNs > effStepNs * 2) ? (now + effStepNs) : (nextFrameNs + effStepNs);
             }
         } else if (ff) {
             nextFrameNs = nowNs() + stepNs;

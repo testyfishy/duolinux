@@ -83,6 +83,7 @@ protected:
 private:
     std::deque<double> m_samples;
     duoshared::ThemeMode m_themeMode = duoshared::ThemeMode::SoftDark;
+    QElapsedTimer m_repaintClock;
 };
 
 struct StandaloneLaunchPlan {
@@ -165,6 +166,7 @@ public:
     void launchRom(const RomEntry &rom, const QString &explicitCoreOverride = {});
     void stopActiveGame();
     void setRunAheadOverride(bool enabled);
+    bool loadBenchStateFile(const QString &statePath);
     HostFrameStats liveHostStats() const { return m_host ? m_host->latestStats() : HostFrameStats{}; }
     bool isGamemodeActive() const { return m_gamemodeActive; }
 

@@ -134,6 +134,12 @@ private:
     uint64_t m_texReallocCount = 0;
     uint64_t m_texUploadCount = 0;
     GLenum m_lastGlError = GL_NO_ERROR;
+    GLint m_lastTexFilter = -1;
+    int m_uTexLoc = -1;
+    int m_uSrcSizeLoc = -1;
+    int m_uScaleLoc = -1;
+    int m_uModeLoc = -1;
+    int m_uSwizzleLoc = -1;
     std::vector<uint8_t> m_rowScratch;
     double m_lastPaintMs = 0.0;
 

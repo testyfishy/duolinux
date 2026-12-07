@@ -97,9 +97,10 @@ public:
     void setMuteAudio(bool mute) { m_muteAudio.store(mute, std::memory_order_relaxed); }
     void resetGame();
 
-    // Save/Load states (0..5) + SRAM persistence (synchronized safely with m_emuThread!)
+    // Save/Load states (0..5) + direct file load + SRAM persistence (synchronized safely with m_emuThread!)
     bool saveState(int slot, const QImage &thumbOverride = {});
     bool loadState(int slot);
+    bool loadStateFromFile(const QString &statePath);
     void flushSaveRam();
 
     // Thread-safe input setters (from keyboard / DuoGamepad / DS bottom touchscreen)
