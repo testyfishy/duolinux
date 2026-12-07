@@ -1,0 +1,27 @@
+game,platform,scene_tested,resolution,target_fps,avg_fps,low_1pct_fps,sd_ms,pct_of_target,status,date_tested,notes
+Slay the Spire,Steam,Act 1 Floor 1 Combat (Ironclad vs. Cultist),675p (60 Hz Lock),60,60.55,52.88,1.92,100.0,Locked,2026-12-06,"Reaches 93.7 FPS uncapped; locked to 60 Hz panel by default for cooler, quieter play"
+Brotato,Steam,Wave 3 Swarm Arena Combat,1080p (60 Hz Lock),60,60.04,49.95,1.27,100.0,Locked,2026-12-06,Reaches 113.8 FPS uncapped; locked to 60 Hz panel by default
+CrossCode,Steam,Hideout Entrance (Night Traversal & Effects),675p (60 Hz),60,59.64,55.69,0.42,99.4,Locked,2026-12-06,"Active dashing, aiming, and dynamic lighting/water; 59.88 median FPS"
+Final Fantasy VI Pixel Remaster,Steam,Narshe Town (Standing),540p -> 1080p,60,54.63,48.51,1.14,91.1,Near-Locked,2026-12-07,"Windows release; steady pacing, 10/10 clean cold launches"
+Final Fantasy VI Pixel Remaster,Steam,Narshe Town (Walking),540p -> 1080p,60,46.49,41.08,1.28,77.5,Playable,2026-12-07,Active town movement (47.07 median FPS); consistent frame pacing
+Final Fantasy VI Pixel Remaster,Steam,Narshe ATB Guard Combat,540p -> 1080p,60,42.14,30.32,4.1,70.2,Playable,2026-12-07,Turn-based Magitek Armor battle (38.81 median FPS); menus and commands responsive
+Chrono Trigger,SNES,1000 A.D. Overworld (Clouds & Movement),1x Native (CRT),60,59.9,59.07,0.057,99.8,Locked,2026-12-07,"Silent fan (0 RPM), 0 audio drops"
+Chrono Trigger,SNES,1000 A.D. Millennial Fair (Heavy Sprites),1x Native (CRT),60,59.94,58.98,0.108,99.9,Locked,2026-12-07,"Heavy sprite stress scene, 0 audio drops"
+EarthBound,SNES,Onett (Active Town Exploration),1x Native (CRT),60,59.99,59.39,0.114,100.0,Locked,2026-12-07,"Low-power efficiency mode, 0 audio drops"
+Golden Sun,GBA,Vale Town Thunderstorm (Rain & Lightning),1x Native (LCD),60,60.07,58.58,0.087,100.0,Locked,2026-12-07,"Re-verified at 59.73 avg / 58.80 1% low; low-power mode, 0 audio drops"
+Dragon Quest IX,NDS,3D Angel Falls Battle (Dual-Screen Touch),1x Native (Dual),60,59.99,58.5,0.096,100.0,Locked,2026-12-07,"Top 3D combat + bottom touch battle menu, 0 audio drops"
+Pokémon Black Version 2,NDS,3D Aspertia City (Dual-Screen Touch),1x Native (Dual),60,59.84,57.31,0.15,99.7,Locked,2026-12-07,"DSi-enhanced 512 MB title; top 3D town + bottom touch, 0 audio drops"
+Vagrant Story,PS1,Leá Monde Wine Cellar 3D (Camera Orbit),3x (960x720),60,59.84,58.12,0.058,99.7,Locked,2026-12-07,"Default preset; smooth 3D perspective, 0 frame drops, 0 audio drops"
+Vagrant Story,PS1,Leá Monde Wine Cellar 3D (Camera Orbit),4x HD (1280x960),60,59.82,58.07,0.063,99.7,Locked,2026-12-07,"Optional 4x HD preset; 0 frame drops, 0 audio drops"
+Chrono Cross,PS1,Fort Dragonia 3D Field (Active Walking),3x (960x720),60,59.81,57.61,0.079,99.7,Locked,2026-12-07,"Default preset; 0 frame drops, 0 audio drops"
+Chrono Cross,PS1,Fort Dragonia 3D Field (Active Walking),4x HD (1280x960),60,59.83,57.96,0.063,99.7,Locked,2026-12-07,"Optional 4x HD preset; 0 frame drops, 0 audio drops"
+Hatsune Miku: Project Diva Extend,PSP,Cat Ears Switch 3D Stage (Rhythm Gameplay),3x (1440x816),30,29.82,23.92,1.29,99.4,Locked,2026-12-07,"Default preset; 29.91 median FPS, silent fan (0 RPM), 0 audio drops"
+Hatsune Miku: Project Diva Extend,PSP,Cat Ears Switch 3D Stage (Rhythm Gameplay),4x HD (1920x1088),30,29.82,23.92,1.269,99.4,Locked,2026-12-07,"Optional 1080p preset; 29.91 median FPS, silent fan (0 RPM), 0 audio drops"
+Bravely Default,3DS,Dual-Screen 3D Gameplay,2x HD (800x480),60,70.24,,,100.0,Locked,2026-12-07,Overlay-free wall-clock FPS exceeds 60 FPS target at 2x HD dual-screen; 0 audio drops
+Resident Evil Revelations,3DS,Queen Zenobia Stormy 3D Deck (Dual-Screen),1x Native (Dual),30,29.68,,,98.9,Locked,2026-12-07,"Overlay-free wall-clock FPS; top 3D deck + bottom touch radar, quiet fan, 0 audio drops"
+Resident Evil Revelations,3DS,Queen Zenobia Stormy 3D Deck (Dual-Screen),2x HD (800x480),30,20.67,,,68.9,Playable,2026-12-07,Optional 2x HD dual-screen; heavy stormy deck dips below 30 FPS (1x recommended)
+The Legend of Zelda: The Wind Waker,GameCube,Outset Island 3D (Exploration & Camera Pan),1x Native,30,27.58,17.9,3.4,91.9,Near-Locked,2026-12-07,"Recommended 1x preset; smooth exploration, 0 audio drops"
+The Legend of Zelda: The Wind Waker,GameCube,Outset Island 3D (Exploration & Camera Pan),2x HD,30,15.99,11.26,5.3,53.3,Partial,2026-12-07,Runs around half speed at 2x HD (1x Native recommended)
+Fire Emblem: Radiant Dawn,Wii,Part 1 Prologue 3D Battlefield (Map Pan),1x Native,60,57.27,30.6,2.27,95.5,Near-Locked,2026-12-07,57.61 median FPS at 1x Native (2x HD drops to 18.3 FPS); 0 audio drops
+Dark Cloud,PS2,Norune Village 3D (Open-World Running),1x Native,60,21.05,11.51,3.9,35.1,Partial,2026-12-07,"Built-in HLE, no BIOS required; clean 3D visuals (~35% speed; user PS2 BIOS enables alternate emulator)"
+Dark Cloud,PS2,Norune Village 3D (Open-World Running),2x HD,60,19.67,14.63,3.2,32.8,Partial,2026-12-07,"Built-in HLE, no BIOS required; clean 3D visuals (~33% speed)"

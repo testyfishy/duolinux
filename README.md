@@ -12,7 +12,7 @@
 [![Global Persistence](https://img.shields.io/badge/2x%20Reboot%20Persistence-52%2F52%20PASS-00C853?style=flat-square)](toolkit/verify-global-persistence.sh)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 
-[Why DuoLinux](#-built-for-two-screens) · [DuoStack Apps](#-duostack--9-native-dual-screen-apps) · [Performance](#-performance--engineering-highlights) · [Gaming Philosophy](docs/ARCHITECTURE_PHILOSOPHY.md) · [Handheld Polish](#-handheld-polish) · [Quick Start](#-quick-start) · [Go Deeper](#-go-deeper) · [Policy & Issues](CONTRIBUTING.md)
+[Why DuoLinux](#-built-for-two-screens) · [DuoStack Apps](#-duostack--9-native-dual-screen-apps) · [Game Compatibility](#-verified-game-performance-matrix) · [Performance](#-performance--engineering-highlights) · [Gaming Philosophy](docs/ARCHITECTURE_PHILOSOPHY.md) · [Handheld Polish](#-handheld-polish) · [Quick Start](#-quick-start) · [Go Deeper](#-go-deeper) · [Policy & Issues](CONTRIBUTING.md)
 
 </div>
 
@@ -71,6 +71,21 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
   <img src="docs/assets/showcase-duostack-suite.png" alt="DuoStack gallery showing DuoTube, DuoBooks, DuoManga, DuoRead, DuoSpot, and DuoSetup" width="100%" />
   <p><em>One cohesive Midnight Slate / Soft Dark interface across video, music, audiobooks, manga, novels, retro emulation, and PC gaming — see <a href="duostack/README.md"><strong>DuoStack Architecture</strong></a>.</em></p>
 </div>
+
+---
+
+## 🎯 Verified Game Performance Matrix
+
+Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)**, recording the exact part of the game tested, preset, measured frame rate, status, and test date.
+
+<div align="center">
+  <img src="docs/assets/game_compatibility_matrix.png" alt="DuoLinux verified game-by-game compatibility and performance matrix across Steam and 9 consoles" width="100%" />
+  <p><em>17 hardware-tested titles (26 verified scene &amp; preset runs) across Steam, SNES, GBA, NDS, PS1, PSP, 3DS, GameCube, Wii, and PS2 — generated directly from <a href="docs/benchmarks/game_compatibility_dataset.json"><code>game_compatibility_dataset.json</code></a>.</em></p>
+</div>
+
+- [**Full Game-Wise Compatibility Tables & Notes (`docs/GAME_COMPATIBILITY.md`)**](docs/GAME_COMPATIBILITY.md)
+- [**Filterable Interactive Table on GitHub (`game_compatibility_dataset.csv`)**](docs/benchmarks/game_compatibility_dataset.csv)
+- [**Machine-Readable Dataset (`game_compatibility_dataset.json`)**](docs/benchmarks/game_compatibility_dataset.json)
 
 ---
 
@@ -141,7 +156,7 @@ Every optimization in DuoLinux is measured head-to-head on real **Retroid Pocket
 All hardware architecture, kernel patches, A/B benchmarks, and developer guides live in dedicated docs:
 
 - **DuoStack Architecture & App Guides:** [DuoStack Overview & Build Guide](duostack/README.md) · [UI Design Language](duostack/shared/UI_LANGUAGE.md) · Individual guides for [DuoFin](duostack/src/README.md), [DuoTube](duostack/apps/duotube/README.md), [DuoBooks](duostack/apps/duobooks/README.md), [DuoManga](duostack/apps/duomanga/README.md), [DuoRead](duostack/apps/duoread/README.md), [DuoSpot](duostack/apps/duospot/README.md), [DuoRetroid](duostack/apps/duoretroid/README.md), [DuoSteam](duostack/apps/duosteam/README.md), and [DuoSetup](duostack/apps/duosetup/README.md)
-- **Hardware Support & Optimization:** [**9-Console Real-Gameplay Emulator Matrix**](docs/benchmarks/emulator_9console_optimization_matrix.md) · [**Global Performance Lab & 44-Idea Manifesto**](docs/GLOBAL_PERFORMANCE_LAB.md) · [**6-Stage SM6125 CPU Architecture Lab**](docs/CPU_ARCHITECTURE_OPTIMIZATION_LAB.md) · [**SM6125 LPDDR4X DRAM BW Matrix**](docs/benchmarks/sm6125_dram_bw_optimization_matrix.md) · [**Unity Single-Core & FEX-2612 Optimization Matrix**](docs/benchmarks/unity_singlecore_optimization_matrix.md) · [**3-Tier Gaming Architecture Philosophy**](docs/ARCHITECTURE_PHILOSOPHY.md) · [Documentation Index](docs/README.md) · [Hardware Map](docs/HARDWARE.md) · [Performance & Power](docs/PERFORMANCE.md) · [Plasma 6 & Input](docs/PLASMA.md) · [Kernel Port](docs/KERNEL.md) · [Game Streaming](docs/GAMING.md) · [Hardware A/B Benchmarks](docs/benchmarks/README.md)
+- **Hardware Support & Optimization:** [**Verified Game Compatibility Matrix**](docs/GAME_COMPATIBILITY.md) · [**9-Console Real-Gameplay Emulator Matrix**](docs/benchmarks/emulator_9console_optimization_matrix.md) · [**Global Performance Lab & 44-Idea Manifesto**](docs/GLOBAL_PERFORMANCE_LAB.md) · [**6-Stage SM6125 CPU Architecture Lab**](docs/CPU_ARCHITECTURE_OPTIMIZATION_LAB.md) · [**SM6125 LPDDR4X DRAM BW Matrix**](docs/benchmarks/sm6125_dram_bw_optimization_matrix.md) · [**Unity Single-Core & FEX-2612 Optimization Matrix**](docs/benchmarks/unity_singlecore_optimization_matrix.md) · [**3-Tier Gaming Architecture Philosophy**](docs/ARCHITECTURE_PHILOSOPHY.md) · [Documentation Index](docs/README.md) · [Hardware Map](docs/HARDWARE.md) · [Performance & Power](docs/PERFORMANCE.md) · [Plasma 6 & Input](docs/PLASMA.md) · [Kernel Port](docs/KERNEL.md) · [Game Streaming](docs/GAMING.md) · [Hardware A/B Benchmarks](docs/benchmarks/README.md)
 - **Ongoing Work, Roadmap & Governance:** [Engineering Milestones & Roadmap](docs/MILESTONES.md) · [Subsystem State Ledger](docs/STATE.md) · [Full Changelog](CHANGELOG.md) · [Help Wanted](docs/HELP-WANTED.md) · [Contributing & PR Policy](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
 - **Install, Build, eMMC & Rescue Guides:** [Install Guide](docs/INSTALL.md) · [Image Build Guide](docs/BUILD.md) · [eMMC Dual-Boot Migration](docs/EMMC.md) · [Boot Chain & openABL](docs/BOOT.md) · [v0.1.0 Release Notes](docs/releases/v0.1.0.md)
 
