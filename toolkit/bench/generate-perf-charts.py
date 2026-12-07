@@ -605,13 +605,14 @@ def generate_progression_chart() -> None:
 
 def generate_system_workload_chart() -> None:
     j_sys_m9 = load_json("system_post_m9.json")
-    j_sys_p2b = load_json("system_post_phase2b.json")
     j_steam = load_json("steam_ingame_stress.json")
+    j_emu = load_json("emulator_9console_bench.json")
     j_m9 = load_json("cpu_post_m9.json")
     j_deep = load_json("cpu_post_deep.json")
     j_dram = load_json("dram_post_opt.json")
 
     steam_by_id = {int(g["appid"]): g for g in j_steam["games"]}
+    emu_by_id = {c["id"]: c for c in j_emu["consoles"]}
 
     vk = j_sys_m9["gpu_benchmarks"]["vkpeak_950mhz_max"]
     fp32_pct = round(vk["fp32_scalar_gflops"] / 60.80 * 100.0, 1)         # 99.5%
@@ -642,21 +643,31 @@ def generate_system_workload_chart() -> None:
         ("LPDDR4X-1804 Usable DRAM BW\n(1804.8 MHz Exact · DC ZVA / Copy)", ddr_pct, f"{ddr_pct:.1f}%  ({dram_dczva_gbs:.2f} / 14.4 GB/s)", C_AMBER),
     ]
 
-    # Right panel data (Balanced Quiet Profile — real active in-game Steam gameplay from steam_ingame_stress.json!)
+    # Right panel data (Balanced Quiet Profile — 100% real active in-game gameplay!)
     bro_fps = float(steam_by_id[1942280]["after_wave3_combat"]["avg_fps"])          # 60.04 (113.8 uncapped)
     bro_uncap = float(steam_by_id[1942280]["before_wave3_combat"]["avg_fps"])       # 113.75
     sts_fps = float(steam_by_id[646570]["after_gameplay"]["avg_fps"])               # 60.55 (93.7 uncapped)
     sts_uncap = float(steam_by_id[646570]["before_gameplay"]["avg_fps"])            # 93.65
     cc_fps = float(steam_by_id[368340]["after_gameplay"]["median_fps"])             # 59.88
-    ff6_narshe = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_town_standing"]["median_fps"])  # 53.52
+    ff6_narshe = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_town_standing"]["median_fps"])  # 54.63
     ff6_atb = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_atb_battle"]["avg_fps"])           # 42.14
-    ff6_max = float(steam_by_id[1173820]["after_windows_max_2016"]["narshe_town_standing"]["median_fps"])     # 55.66
+    ff6_max = float(steam_by_id[1173820]["after_windows_max_2016"]["narshe_town_standing"]["median_fps"])     # 55.52
     vid_fps = float(j_sys_m9["video_playback_libmpv2_waylandvk"]["1080p60_12mbps_h264_high42_duo_highfps_profile"]["fps_med"])
-    psp_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["ppsspp_v1_20_4_flower_3x_vulkan"]["fps_med"])
-    aza_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["azahar_3ds_2126_2_toon_shading_2x"]["fps_med"])
-    ps2_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["ps2_armsx2_3_0_1_wayland_vulkan_ui"]["fps_med"])
-    vita_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["ps_vita_vita3k_r4518_duo3d_2x_1088p"]["fps_med"])
-    nds_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["nds_melonds_ds_delve_3d"]["fps_med"])
+
+    # Real-gameplay 9-console campaign metrics (zero title screens, zero synthetic demos)
+    nds_fps = float(emu_by_id["nds"]["optimized"]["avg_fps"])                                       # 59.99 (DQ IX 3D)
+    nds_sd = float(emu_by_id["nds"]["optimized"]["sd_ms"])                                          # 0.096 ms
+    psx_fps = float(emu_by_id["psx"]["optimized"]["avg_fps"])                                       # 59.84 (Vagrant Story 3x)
+    psx_4x = float(emu_by_id["psx"]["stretch_tier"]["avg_fps"])                                     # 59.82 (4x HD)
+    wii_fps = float(emu_by_id["wii"]["optimized"]["med_fps"])                                       # 57.61 (FE Radiant Dawn)
+    wii_pct = float(emu_by_id["wii"]["optimized"]["pct_of_native_target"])                          # 96.0%
+    aza_bd_fps = float(emu_by_id["3ds"]["cross_title_validation"]["optimized_sysmem_wall_fps"])     # 70.24 (Bravely Def 2x)
+    aza_re_fps = float(emu_by_id["3ds"]["optimized"]["wall_fps"])                                   # 29.68 (RE Rev 1x, 99%)
+    aza_re_pct = float(emu_by_id["3ds"]["optimized"]["pct_of_native_target"])                       # 98.9%
+    psp_fps = float(emu_by_id["psp"]["optimized"]["med_fps"])                                       # 29.91 (Project Diva 30 cap)
+    psp_pct = float(emu_by_id["psp"]["optimized"]["pct_of_native_target"])                          # 99.7%
+    gc_fps = float(emu_by_id["gc"]["optimized"]["avg_fps"])                                         # 27.58 (Wind Waker 30 cap)
+    gc_pct = float(emu_by_id["gc"]["optimized"]["pct_of_native_target"])                            # 91.9%
 
     # Plot scale cap = 120 FPS for ultra-clear 60 Hz comparison, with crisp overflow badges for >120 FPS Tier 1 native titles
     BAR_CAP = 120.0
@@ -666,24 +677,25 @@ def generate_system_workload_chart() -> None:
         ("Slay the Spire (Floor 1 Combat)", sts_fps, f"{sts_fps:.1f} FPS locked · {sts_uncap:.0f} uncap · 0% x86", C_CYAN, False),
         ("Brotato (Wave 3 Swarm Combat)", bro_fps, f"{bro_fps:.1f} FPS locked · {bro_uncap:.0f} uncap · 55% GPU", C_CYAN, False),
         ("CrossCode (Hideout In-Game)", cc_fps, f"{cc_fps:.1f} FPS · 1% low 55.7 · 0% x86", C_TEAL, False),
-        ("melonDS DS (3-Pass PGO+LTO)", nds_fps, f"{nds_fps:.1f} FPS · 0.00% KWin · 3.7% GPU", C_EMERALD, False),
-        ("Vita3K 2× 1088p (PS Vita)", vita_fps, f"{vita_fps:.1f} FPS · SD 0.09 ms · XB24", C_EMERALD, False),
         ("1080p60 Video (libmpv2 VK)", vid_fps, f"{vid_fps:.1f} FPS · 0 drops · 0.00% KWin", C_AMBER, False),
-        ("ARMSX2 / Play! (PS2 Vulkan)", ps2_fps, f"{ps2_fps:.1f} FPS · 0.00% KWin · 59.7 HLE", C_EMERALD, False),
-        ("Azahar 3DS 2× (lenny / toon)", aza_fps, f"{aza_fps:.1f} FPS · 0.00% KWin · 25.6% GPU", C_EMERALD, False),
-        ("PPSSPP 3× (PSP Vulkan)", psp_fps, f"{psp_fps:.1f} FPS · 0.00% KWin · SD 0.01 ms", C_EMERALD, False),
+        ("Azahar 3DS 2× (Bravely Default)", aza_bd_fps, f"{aza_bd_fps:.1f} FPS · RE Rev 1× {aza_re_fps:.1f}/30 ({aza_re_pct:.0f}%)", C_EMERALD, False),
+        ("melonDS DS (DQ IX 3D Dual)", nds_fps, f"{nds_fps:.1f} FPS · SD {nds_sd:.2f} ms · 0 xruns", C_EMERALD, False),
+        ("PS1 3×/4× (Vagrant Story PGXP)", psx_fps, f"{psx_fps:.1f} FPS · 0.00% KWin · 4× {psx_4x:.1f}", C_EMERALD, False),
+        ("Dolphin Wii (FE Radiant Dawn)", wii_fps, f"{wii_fps:.1f} FPS ({wii_pct:.0f}%) · XR24 Direct Scanout", C_EMERALD, False),
         ("FF VI (Narshe / ATB · DXVK)", ff6_narshe, f"{ff6_narshe:.1f} / {ff6_atb:.1f} FPS · {ff6_max:.1f} Max", C_VIOLET, False),
+        ("PPSSPP 3×/4× (Project Diva)", psp_fps, f"{psp_fps:.1f}/30 ({psp_pct:.1f}%) · 0.00% KWin · 0 RPM", C_EMERALD, False),
+        ("Dolphin GC 1× (Wind Waker)", gc_fps, f"{gc_fps:.1f}/30 ({gc_pct:.0f}%) · 0.18% KWin · XR24", C_EMERALD, False),
     ]
 
     fig, (axL, axR) = plt.subplots(
         1,
         2,
-        figsize=(16.5, 7.0),
+        figsize=(16.5, 7.2),
         dpi=200,
-        gridspec_kw={"width_ratios": [0.94, 1.06], "wspace": 0.49},
+        gridspec_kw={"width_ratios": [0.92, 1.08], "wspace": 0.49},
     )
     fig.patch.set_facecolor(BG_FIG)
-    fig.subplots_adjust(left=0.158, right=0.978, top=0.790, bottom=0.125)
+    fig.subplots_adjust(left=0.158, right=0.980, top=0.790, bottom=0.120)
 
     # Header
     fig.text(0.032, 0.935, "DuoLinux", color=C_CYAN, fontsize=19.5, fontweight="bold", va="center", ha="left")
@@ -700,7 +712,7 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.882,
-        "Kernel 7.2.11-nf-va48-a73-p2 (K1) · Mesa 26.3.1 PGO+0006 LRZ · DXVK 2.7.1 ICF · FEX-2612 PMD+RAS · Unity Opt · 16 Tier 1 · 0 Faults",
+        "Kernel 7.2.11-nf-va48-a73-p2 (K1) · Mesa 26.3.1 PGO+0006 LRZ · DXVK 2.7.1 ICF · FEX-2612 PMD+RAS · 9-Console Real Gameplay · 0 Faults",
         color=TEXT_SEC,
         fontsize=9.3,
         va="center",
@@ -771,25 +783,26 @@ def generate_system_workload_chart() -> None:
     )
     nR = len(workload_items)
     yR = list(range(nR - 1, -1, -1))
-    axR.set_xlim(0, 224)
-    axR.set_ylim(-0.65, nR + 0.35)
+    axR.set_xlim(0, 240)
+    axR.set_ylim(-0.65, nR + 0.38)
     axR.set_xticks([0, 30, 60, 90, 120])
     axR.set_xticklabels(["0", "30", "60", "90", "120+"])
-    axR.set_xlabel("Measured Frame Rate (FPS · Bars capped at 120+ with exact FPS callouts)", fontsize=9.1, fontweight="bold", color=TEXT_SEC, labelpad=7)
+    axR.set_xlabel("Measured Frame Rate (FPS · Bars capped at 120+ · Native 30/60 caps noted)", fontsize=8.9, fontweight="bold", color=TEXT_SEC, labelpad=7)
 
-    # 60 FPS target line
+    # 30 FPS & 60 FPS target reference lines
+    axR.axvline(30.0, color=TEXT_MUT, linestyle=":", linewidth=1.1, alpha=0.65, zorder=2)
     axR.axvline(60.0, color=C_EMERALD, linestyle="--", linewidth=1.35, alpha=0.78, zorder=2)
     axR.text(
         61.6,
-        nR - 0.08,
+        nR - 0.04,
         "60 FPS Target (59.812 Hz Panel Lock)",
         color=C_EMERALD,
-        fontsize=7.9,
+        fontsize=7.8,
         fontweight="bold",
         va="center",
         ha="left",
         zorder=6,
-        bbox=dict(boxstyle="round,pad=0.22,rounding_size=0.25", facecolor="#0D1117", edgecolor=C_EMERALD, linewidth=0.85, alpha=0.95),
+        bbox=dict(boxstyle="round,pad=0.20,rounding_size=0.25", facecolor="#0D1117", edgecolor=C_EMERALD, linewidth=0.85, alpha=0.95),
     )
 
     for yi, (lbl, fps, note, col, overflow) in zip(yR, workload_items):
@@ -800,27 +813,27 @@ def generate_system_workload_chart() -> None:
             axR.plot([BAR_CAP - 3.5, BAR_CAP - 1.5], [yi - 0.27, yi + 0.27], color="#0D1117", linewidth=2.2, zorder=4)
             axR.plot([BAR_CAP - 6.0, BAR_CAP - 4.0], [yi - 0.27, yi + 0.27], color="#0D1117", linewidth=2.2, zorder=4)
         tx = max(w + 2.8, 62.6) if 48.0 <= w < 60.0 else w + 2.8
-        axR.text(
-            tx,
-            yi,
-            note,
+        txt_kw: dict = dict(
             color=col if overflow or fps >= 90 else TEXT_PRI,
-            fontsize=7.9,
+            fontsize=7.6,
             fontweight="bold" if overflow or fps >= 90 else "normal",
             va="center",
             ha="left",
             zorder=5,
         )
+        if w < 48.0:
+            txt_kw["bbox"] = dict(boxstyle="square,pad=0.14", facecolor=BG_AX, edgecolor="none", alpha=0.92)
+        axR.text(tx, yi, note, **txt_kw)
 
     axR.set_yticks(yR)
-    axR.set_yticklabels([x[0] for x in workload_items], fontsize=8.3, color=TEXT_PRI)
+    axR.set_yticklabels([x[0] for x in workload_items], fontsize=8.1, color=TEXT_PRI)
     axR.tick_params(axis="y", length=0, pad=7)
 
-    # Compact category legend bottom-right of Right Panel (in open space below 120+)
+    # Compact category legend bottom-right of Right Panel (clear of all bar callouts)
     legend_handles = [
         mpatches.Patch(color=C_CYAN, label="Tier 1 ARM64 (0% x86)"),
         mpatches.Patch(color=C_VIOLET, label="Tier 2 Wine+FEX+DXVK"),
-        mpatches.Patch(color=C_EMERALD, label="Retro Direct Scanout"),
+        mpatches.Patch(color=C_EMERALD, label="Retro Emulators (Real)"),
         mpatches.Patch(color=C_AMBER, label="1080p60 Vulkan Video"),
     ]
     legR = axR.legend(
@@ -832,9 +845,9 @@ def generate_system_workload_chart() -> None:
         facecolor="#0D1117",
         edgecolor=SPINE_COL,
         framealpha=0.94,
-        fontsize=7.6,
+        fontsize=7.4,
         handlelength=1.2,
-        borderpad=0.45,
+        borderpad=0.42,
     )
     for txt in legR.get_texts():
         txt.set_color(TEXT_PRI)
@@ -842,10 +855,10 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.022,
-        f"Sources: steam_ingame_stress.json · system_post_{{m9,phase2b}}.json · dram_post_opt.json (DC ZVA {dram_dczva_gbs:.2f} / Copy {stream_copy_gbs:.2f}–11.31 GB/s) · "
-        "0 GPU/SMMU faults · 52/52 + 23/23 PASS.",
+        f"Sources: emulator_9console_bench.json · steam_ingame_stress.json · system_post_m9.json · dram_post_opt.json (DC ZVA {dram_dczva_gbs:.2f} / Copy {stream_copy_gbs:.2f}–11.31 GB/s) · "
+        "0 faults · 0 xruns · 52/52 + 23/23 PASS.",
         color=TEXT_MUT,
-        fontsize=7.8,
+        fontsize=7.7,
         va="center",
         ha="left",
     )

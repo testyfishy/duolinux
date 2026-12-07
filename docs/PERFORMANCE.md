@@ -60,7 +60,7 @@ Live post-2×-cold-reboot verification on **`7.2.11-nf-va48-a73-p2` (Lean `K1`) 
 #### Real In-Game Steam Gameplay Stress Tests — All 4 Installed Titles ([`steam_ingame_stress.json`](benchmarks/steam_ingame_stress.json) & [`unity_singlecore_optimization_matrix.md`](benchmarks/unity_singlecore_optimization_matrix.md), `Balanced`, `duosteam-run` zero overrides, `2026-12-07`)
 
 > [!NOTE]
-> **Benchmark Methodology (`2026-12-06` / `2026-12-07`):** All Steam benchmarks and `docs/assets/system_workload_overview.png` strictly report **real active in-game gameplay** (zero title-screen padding, 100% identical visuals). Real-ROM emulator gameplay benchmarks follow the same active-gameplay methodology once personal ROMs are synced via Syncthing.
+> **Benchmark Methodology (`2026-12-07`):** All Steam benchmarks, the 9-console retro emulator matrix below, and `docs/assets/system_workload_overview.png` strictly report **real active in-game gameplay** (zero title-screen padding, explicit `30 FPS` vs `60 FPS` native targets, 100% identical visuals).
 
 Sustained real in-game gameplay (not title screens) across all 4 installed Steam games after landing global runtime optimizations in `duosteam-run`, `hardware_compat_ledger.json`, FEX-2612 Patches `0002`+`0003`, universal `duo_unity_opt.dll`, automatic `duosteam-unity-evmd.py`, and global Goldberg offline `configs.main.ini` (visually verified via live Wayland screenshots, **`PWM ≤ 52`** well below the `PWM ≤ 80` acoustic cap, Syncthing auto-paused `paused=True`, `0` crashes, `0` GPU/SMMU faults, user saves restored byte-identically):
 
@@ -89,6 +89,24 @@ After Phase 1 `perf` profiling proved `FINAL FANTASY VI Pixel Remaster` (`35.3 F
 | **SM6125 Frontier Hunt Final** (+ FEX `0004` `ubfiz` + Wine `03` `CNTVCT` QPC/Yield + zero-poll `winetopo` v2 + `pw1024` + `DXVK` no-descBuf + `duo_unity_opt` v2 + `sysmem`/`job3`) | **`54.63 / 54.63`** *(peak **`55.36 / 55.58`**)* · **`47.07 / 46.49`** walk · **`42.14`** ATB | **`48.51`** · **`18.31 / 20.61`** · walk **`41.08`** (`p99 24.34`) | **`86.7%`** · `PWM 54 (69.9°C)` | **`55.52 med`** · **`47.45 / 48.10`** walk (`42.77` 1% low) |
 
 Full per-solution A/B matrices in [**`docs/benchmarks/sm6125_frontier_hunt_matrix.md`**](benchmarks/sm6125_frontier_hunt_matrix.md) (26-case Wave 1–3 frontier sweep, 3DMark `15,554` / `12,554` Physics gate, honestly rejected LRZ-on-FF6 `+4.3%` GPU, smaller FEX L1 caches `+8M..+20M` dTLB, FEX ICF `-0.59 med`, `fastsync` walk 1% low, and `-force-gfx-mt`) and [**`docs/benchmarks/unity_singlecore_optimization_matrix.md`**](benchmarks/unity_singlecore_optimization_matrix.md).
+
+#### 9-Console Real-Gameplay Emulator Campaign ([`emulator_9console_optimization_matrix.md`](benchmarks/emulator_9console_optimization_matrix.md) · [`emulator_9console_bench.json`](benchmarks/emulator_9console_bench.json), `Balanced`, `0` Audio Xruns, `2026-12-07`)
+
+Three-stage real-gameplay bug-hunt & optimization campaign across `SNES`, `GBA`, `NDS`, `PS1` (`753b38b`), `PSP`, `3DS` (`3cb9e4b`), and `GameCube`, `Wii`, `PS2` (`d19216a`) — zero title screens, **22 real bugs fixed**, **`0` PipeWire xruns across all 9 consoles**, **`0` GPU/SMMU faults**, **`52/52` persistence + `23/23` health + `DUORETROID_SELFTEST_PASS`**:
+
+| Console & Real Gameplay Scene | Cap | Res | Before → After FPS (`% Full Speed`) | Key Telemetry & Fixes |
+|---|---:|---|---|---|
+| **SNES** — *Chrono Trigger* (Overworld) | `60` | `1×` | `58.66` → **`59.90`** (`99.8%`) | **`SD 4.79 → 0.057 ms` (`-98.8%`)**, `1% low 59.07`, `0 RPM` silent, 100% A53 + RA-1f *(RA VK: `60.0`, `3.85%` GPU, `0.00%` KWin)* |
+| **GBA** — *Golden Sun* (Vale Storm) | `60` | `1×` | `56.73` → **`60.07`** (`100%`) | Genuine 16KB BIOS + GCC 14 LTO `mgba` → **`100%` A53 + RA-1f**, **`SD 6.63 → 0.087 ms` (`-98.7%`)**, `1% low 58.58` |
+| **NDS Dual** — *Dragon Quest IX* (3D Battle) | `60` | `1×` | `59.84` → **`59.99`** (`100%`) | PLL + FP16 LCD + PGO `melondsds` → **`SD 0.493 → 0.096 ms` (`-80.5%`)**, `1% low 58.50`, `93.4%` DP-1 skip |
+| **PS1** — *Vagrant Story* (Wine Cellar 3D) | `60` | `3×`/`4×` | `59.99` (`129%` CPU) → **`59.84` / `59.82`** (`99.7%`) | `UseThread=false` + `vrr_runloop` + `rewind=false` + savestates fixed → **`-95.6%` CPU (`33.7%`)**, `-7.4°C`, **`0.00%` KWin `XB24`** |
+| **PSP** — *Project Diva Extend* (3D Stage) | `30` | `3×`/`4×` | `2×` `29.9` (L/R dead) → **`3×`/`4×` `29.91`** (`99.7%`) | `Inflight=1`, L/R/Pause/R3 fixed, `22.98%` (`3×`) / `32.87%` (`4×`) GPU, **`0.00%` KWin `XB24`**, **`0 RPM` silent** |
+| **3DS Dual** — *RE Revelations* (`1×`/`2×`) + *Bravely Default* (`2×`) | `30` / `60` | `1×`/`2×` | Blocked (`ErrorEncrypted`) / `21.7` (`1×`), `8.3–10.4` (`2×`) → **`29.68`** (`99%`), **`20.67`** (`+99–150%`); *BD* **`70.24`** | Zero-copy decrypted `.3ds` boot, Xbox pad, `CPUCore0` fix, **`TU_DEBUG=noconform,sysmem`**, THP, FS `DP-1` **`0.00%` KWin BOTH screens** |
+| **GameCube** — *Wind Waker* (Outset 3D) | `30` | `1×`/`2×` | `23.97` (`s50=98`) / `7.16` (`2×`) → **`27.58`** (`92%`) / **`15.99`** (`+123%`) | Native Wayland A73 Dolphin (`XR24` **`0.18%` KWin `-96%`**) + `sysmem` + `libduo_dolphin_opt.so` + GC pad/hotkeys |
+| **Wii** — *FE: Radiant Dawn* (Prologue 3D) | `60` | `1×`/`2×` | `46.19` (`44.9` med) → **`57.27` (`57.61` med, `96%`)** / `2×` **`18.32`** | Native Wayland `XR24` (`-84.6%` KWin), `sysmem` (`+28.3%` med), auto `SIDevice0=0` fixing GC/Classic A/B collision |
+| **PS2** — *Dark Cloud* (Norune 3D) | `60` | `1×`/`2×` | Vulkan **BROKEN** + 40% SIGSEGV → **`21.36` med (`1×`) / `19.67` (`2×`)** | Zero-BIOS `Play!` switched to Freedreno OpenGL + `CoverUtils` race/EvDev/LT-RT fix (`-9.7%` GPU, `-11.2%` CPU); **pre-hardened `ARMSX2 3.0.1`** auto-activates with user BIOS in `~/DuoLibrary/Games/BIOS/ps2/` |
+
+See full per-console A/B sweeps and all 22 root-caused fixes in [**`docs/benchmarks/emulator_9console_optimization_matrix.md`**](benchmarks/emulator_9console_optimization_matrix.md).
 
 #### SM6125 LPDDR4X-1804 DRAM Bandwidth & Hangover Wine `11.16` ARM64X CRT Optimization ([`sm6125_dram_bw_optimization_matrix.md`](benchmarks/sm6125_dram_bw_optimization_matrix.md) · [`dram_post_opt.json`](benchmarks/dram_post_opt.json), `2026-12-07`)
 
