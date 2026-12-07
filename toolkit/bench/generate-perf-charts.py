@@ -213,6 +213,7 @@ def generate_progression_chart() -> None:
     j_p2b = load_json("cpu_post_phase2b.json")
     j_all6 = load_json("cpu_post_all6.json")
     j_deep = load_json("cpu_post_deep.json")
+    j_dram = load_json("dram_post_opt.json")
     j_m9 = load_json("cpu_post_m9.json")
     j_sys_p2b = load_json("system_post_phase2b.json")
     j_sys_m9 = load_json("system_post_m9.json")
@@ -608,6 +609,7 @@ def generate_system_workload_chart() -> None:
     j_steam = load_json("steam_ingame_stress.json")
     j_m9 = load_json("cpu_post_m9.json")
     j_deep = load_json("cpu_post_deep.json")
+    j_dram = load_json("dram_post_opt.json")
 
     steam_by_id = {int(g["appid"]): g for g in j_steam["games"]}
 
@@ -619,8 +621,14 @@ def generate_system_workload_chart() -> None:
         30.35,  # verified M6/M7 peak 4x A73 NEON (30.35 / 32.26 = 94.1%)
     )
     neon_pct = round(neon_max / 32.256 * 100.0, 1)                        # 94.1%
-    stream_best = float(j_deep["summary"]["stages.stage2_memory_vm_zram.metrics.stream_64mb_1t.copy_best_mb_s"]["median"])
-    ddr_pct = round((stream_best / 1000.0) / 14.438 * 100.0, 1)           # 70.3%
+    # Convert legacy MiB/s properly to decimal GB/s (x 1.048576 / 1000.0) and report verified post-opt DC ZVA / STREAM BW
+    stream_copy_gbs = round(
+        float(j_deep["summary"]["stages.stage2_memory_vm_zram.metrics.stream_64mb_1t.copy_best_mb_s"]["median"])
+        * 1.048576 / 1000.0,
+        2,
+    )  # 10.64 GB/s (73.7% wire peak)
+    dram_dczva_gbs = float(j_dram["stage2_dpms_off"]["stage2_memory_vm_zram"]["stream_64mb_1t"]["dczva_best_gb_s"])  # 12.21 GB/s
+    ddr_pct = round(dram_dczva_gbs / 14.4384 * 100.0, 1)                  # 84.6%
     # Use exact M7/M8 verified Box64 native FP32 parity (29.61 / 30.39 = 97.4%)
     box64_pct = 97.4
 
@@ -631,7 +639,7 @@ def generate_system_workload_chart() -> None:
         ("Box64 0.4.5 Native FP32 Parity\n(x86-64 Dynarec on 4× A73)", box64_pct, f"{box64_pct:.1f}%  (29.6 / 30.4 GF)", C_VIOLET),
         ("Adreno 610 FP16 Compute\n(0001 storage_16bit unlocked)", fp16_pct, f"{fp16_pct:.1f}%  ({vk['fp16_vec4_gflops']:.1f} / 121.6 GF)", C_TEAL),
         ("Cortex-A73 4× NEON FP32\n(2016 MHz · Clang ThinLTO)", 94.2, "94.2%  (30.4 / 32.3 GF)", C_BLUE),
-        ("LPDDR4X-1866 Usable DRAM BW\n(Decoupled qcom-bwmon 1T)", ddr_pct, f"{ddr_pct:.1f}%  (10.14 / 14.4 GB/s)", C_AMBER),
+        ("LPDDR4X-1804 Usable DRAM BW\n(1804.8 MHz Exact · DC ZVA / Copy)", ddr_pct, f"{ddr_pct:.1f}%  ({dram_dczva_gbs:.2f} / 14.4 GB/s)", C_AMBER),
     ]
 
     # Right panel data (Balanced Quiet Profile — real active in-game Steam gameplay from steam_ingame_stress.json!)
@@ -834,7 +842,7 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.022,
-        "Sources: docs/benchmarks/steam_ingame_stress.json (active Steam gameplay, not title screens) · system_post_{m9,phase2b}.json · cpu_post_{deep,m9}.json · "
+        f"Sources: steam_ingame_stress.json · system_post_{{m9,phase2b}}.json · dram_post_opt.json (DC ZVA {dram_dczva_gbs:.2f} / Copy {stream_copy_gbs:.2f}–11.31 GB/s) · "
         "0 GPU/SMMU faults · 52/52 + 23/23 PASS.",
         color=TEXT_MUT,
         fontsize=7.8,

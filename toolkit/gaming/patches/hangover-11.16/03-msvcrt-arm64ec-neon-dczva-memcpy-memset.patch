@@ -1,0 +1,320 @@
+--- a/dlls/msvcrt/string.c
++++ b/dlls/msvcrt/string.c
+@@ -3050,8 +3050,299 @@
+ #else
+ # define MERGE(w1, sh1, w2, sh2) ((w1 >> sh1) | (w2 << sh2))
+ #endif
++
++#if defined(__aarch64__) || defined(__arm64ec__)
++static inline void *arm64_neon_memmove(void *dst, const void *src, size_t n)
++{
++    unsigned char *d = (unsigned char *)dst;
++    const unsigned char *s = (const unsigned char *)src;
++    typedef uint64_t __attribute__((aligned(1))) u64_u;
++    typedef uint32_t __attribute__((aligned(1))) u32_u;
++    typedef uint16_t __attribute__((aligned(1))) u16_u;
++
++    if (!n || d == s) return dst;
++
++    if (n <= 16)
++    {
++        if (n >= 8)
++        {
++            uint64_t lo = *(const u64_u *)s;
++            uint64_t hi = *(const u64_u *)(s + n - 8);
++            *(u64_u *)d = lo;
++            *(u64_u *)(d + n - 8) = hi;
++            return dst;
++        }
++        if (n >= 4)
++        {
++            uint32_t lo = *(const u32_u *)s;
++            uint32_t hi = *(const u32_u *)(s + n - 4);
++            *(u32_u *)d = lo;
++            *(u32_u *)(d + n - 4) = hi;
++            return dst;
++        }
++        if (n >= 2)
++        {
++            uint16_t lo = *(const u16_u *)s;
++            uint16_t hi = *(const u16_u *)(s + n - 2);
++            *(u16_u *)d = lo;
++            *(u16_u *)(d + n - 2) = hi;
++            return dst;
++        }
++        *d = *s;
++        return dst;
++    }
++
++    if (n <= 64)
++    {
++        if (n <= 32)
++        {
++            const unsigned char *se = s + n - 16;
++            unsigned char *de = d + n - 16;
++            __asm__ volatile(
++                "ldr q0, [%[s]]\n"
++                "ldr q1, [%[se]]\n"
++                "str q0, [%[d]]\n"
++                "str q1, [%[de]]\n"
++                : : [s]"r"(s), [se]"r"(se), [d]"r"(d), [de]"r"(de)
++                : "v0", "v1", "memory"
++            );
++            return dst;
++        }
++        {
++            const unsigned char *se = s + n - 32;
++            unsigned char *de = d + n - 32;
++            __asm__ volatile(
++                "ldp q0, q1, [%[s]]\n"
++                "ldp q2, q3, [%[se]]\n"
++                "stp q0, q1, [%[d]]\n"
++                "stp q2, q3, [%[de]]\n"
++                : : [s]"r"(s), [se]"r"(se), [d]"r"(d), [de]"r"(de)
++                : "v0", "v1", "v2", "v3", "memory"
++            );
++            return dst;
++        }
++    }
++
++    if ((size_t)(d - s) >= n)
++    {
++        /* Forward copy: safe for 64B streaming if non-overlapping or gap >= 64B */
++        if (d > s || (size_t)(s - d) >= 64)
++        {
++            const unsigned char *se = s + n;
++            unsigned char *de = d + n;
++            const unsigned char *s_end_64 = se - 64;
++            size_t mis = (uintptr_t)d & 15;
++            if (mis)
++            {
++                size_t head = 16 - mis;
++                __asm__ volatile(
++                    "ldr q0, [%[s]]\n"
++                    "str q0, [%[d]]\n"
++                    : : [s]"r"(s), [d]"r"(d)
++                    : "v0", "memory"
++                );
++                s += head;
++                d += head;
++            }
++            if (s <= s_end_64)
++            {
++                __asm__ volatile(
++                    "1:\n"
++                    "ldp q0, q1, [%[s]], #32\n"
++                    "ldp q2, q3, [%[s]], #32\n"
++                    "stp q0, q1, [%[d]], #32\n"
++                    "stp q2, q3, [%[d]], #32\n"
++                    "cmp %[s], %[lim]\n"
++                    "b.ls 1b\n"
++                    : [s]"+r"(s), [d]"+r"(d)
++                    : [lim]"r"(s_end_64)
++                    : "v0", "v1", "v2", "v3", "cc", "memory"
++                );
++            }
++            __asm__ volatile(
++                "ldp q0, q1, [%[se], #-64]\n"
++                "ldp q2, q3, [%[se], #-32]\n"
++                "stp q0, q1, [%[de], #-64]\n"
++                "stp q2, q3, [%[de], #-32]\n"
++                : : [se]"r"(se), [de]"r"(de)
++                : "v0", "v1", "v2", "v3", "memory"
++            );
++            return dst;
++        }
++        /* Small-gap forward overlap (1 <= s - d < 64) */
++        if ((size_t)(s - d) >= 16)
++        {
++            while (n >= 16)
++            {
++                __asm__ volatile("ldr q0, [%[s]], #16\n str q0, [%[d]], #16\n"
++                                 : [s]"+r"(s), [d]"+r"(d) : : "v0", "memory");
++                n -= 16;
++            }
++        }
++        while (n--) *d++ = *s++;
++        return dst;
++    }
++    else
++    {
++        /* Backward overlapping copy (s < d < s + n) */
++        if ((size_t)(d - s) >= 64)
++        {
++            const unsigned char *s0 = s;
++            unsigned char *d0 = d;
++            const unsigned char *s_lim = s0 + 64;
++            const unsigned char *sp = s0 + n;
++            unsigned char *dp = d0 + n;
++            __asm__ volatile(
++                "1:\n"
++                "ldp q2, q3, [%[s], #-32]!\n"
++                "ldp q0, q1, [%[s], #-32]!\n"
++                "stp q2, q3, [%[d], #-32]!\n"
++                "stp q0, q1, [%[d], #-32]!\n"
++                "cmp %[s], %[lim]\n"
++                "b.hs 1b\n"
++                : [s]"+r"(sp), [d]"+r"(dp)
++                : [lim]"r"(s_lim)
++                : "v0", "v1", "v2", "v3", "cc", "memory"
++            );
++            __asm__ volatile(
++                "ldp q0, q1, [%[s0]]\n"
++                "ldp q2, q3, [%[s0], #32]\n"
++                "stp q0, q1, [%[d0]]\n"
++                "stp q2, q3, [%[d0], #32]\n"
++                : : [s0]"r"(s0), [d0]"r"(d0)
++                : "v0", "v1", "v2", "v3", "memory"
++            );
++            return dst;
++        }
++        s += n;
++        d += n;
++        if ((size_t)(d - s) >= 16)
++        {
++            while (n >= 16)
++            {
++                __asm__ volatile("ldr q0, [%[s], #-16]!\n str q0, [%[d], #-16]!\n"
++                                 : [s]"+r"(s), [d]"+r"(d) : : "v0", "memory");
++                n -= 16;
++            }
++        }
++        while (n--) *--d = *--s;
++        return dst;
++    }
++}
++
++static inline void *arm64_neon_memset(void *dst, int c, size_t n)
++{
++    unsigned char *d = (unsigned char *)dst;
++    typedef uint64_t __attribute__((aligned(1))) u64_u;
++    typedef uint32_t __attribute__((aligned(1))) u32_u;
++    typedef uint16_t __attribute__((aligned(1))) u16_u;
++    uint8_t byte = (uint8_t)c;
++
++    if (!n) return dst;
++
++    if (n < 16)
++    {
++        uint64_t v = 0x0101010101010101ULL * byte;
++        if (n >= 8) { *(u64_u *)d = v; *(u64_u *)(d + n - 8) = v; return dst; }
++        if (n >= 4) { *(u32_u *)d = (uint32_t)v; *(u32_u *)(d + n - 4) = (uint32_t)v; return dst; }
++        if (n >= 2) { *(u16_u *)d = (uint16_t)v; *(u16_u *)(d + n - 2) = (uint16_t)v; return dst; }
++        *d = byte;
++        return dst;
++    }
++
++    unsigned char *de = d + n;
++    if (n <= 64)
++    {
++        if (n <= 32)
++        {
++            unsigned char *d_end16 = de - 16;
++            __asm__ volatile(
++                "dup v0.16b, %w[b]\n"
++                "str q0, [%[d]]\n"
++                "str q0, [%[de]]\n"
++                : : [b]"r"(byte), [d]"r"(d), [de]"r"(d_end16)
++                : "v0", "memory"
++            );
++            return dst;
++        }
++        {
++            unsigned char *d_end32 = de - 32;
++            __asm__ volatile(
++                "dup v0.16b, %w[b]\n"
++                "stp q0, q0, [%[d]]\n"
++                "stp q0, q0, [%[de]]\n"
++                : : [b]"r"(byte), [d]"r"(d), [de]"r"(d_end32)
++                : "v0", "memory"
++            );
++            return dst;
++        }
++    }
++
++    if (byte == 0 && n >= 256)
++    {
++        uint64_t dczid;
++        __asm__ volatile("mrs %[v], dczid_el0" : [v]"=r"(dczid));
++        if ((dczid & 0x1f) == 4)
++        {
++            unsigned char *p = (unsigned char *)(((uintptr_t)d + 64) & ~(uintptr_t)63);
++            unsigned char *lim = (unsigned char *)(((uintptr_t)de - 64) & ~(uintptr_t)63);
++            __asm__ volatile(
++                "movi v0.16b, #0\n"
++                "stp q0, q0, [%[d]]\n"
++                "stp q0, q0, [%[d], #32]\n"
++                "stp q0, q0, [%[de], #-64]\n"
++                "stp q0, q0, [%[de], #-32]\n"
++                : : [d]"r"(d), [de]"r"(de)
++                : "v0", "memory"
++            );
++            if (p <= lim)
++            {
++                __asm__ volatile(
++                    "1:\n"
++                    "dc zva, %[p]\n"
++                    "add %[p], %[p], #64\n"
++                    "cmp %[p], %[lim]\n"
++                    "b.ls 1b\n"
++                    : [p]"+r"(p)
++                    : [lim]"r"(lim)
++                    : "cc", "memory"
++                );
++            }
++            return dst;
++        }
++    }
++
++    {
++        unsigned char *p = (unsigned char *)(((uintptr_t)d + 64) & ~(uintptr_t)63);
++        unsigned char *lim = de - 64;
++        __asm__ volatile(
++            "dup v0.16b, %w[b]\n"
++            "stp q0, q0, [%[d]]\n"
++            "stp q0, q0, [%[d], #32]\n"
++            "cmp %[p], %[lim]\n"
++            "b.hi 2f\n"
++            "1:\n"
++            "stp q0, q0, [%[p]], #32\n"
++            "stp q0, q0, [%[p]], #32\n"
++            "cmp %[p], %[lim]\n"
++            "b.ls 1b\n"
++            "2:\n"
++            "stp q0, q0, [%[de], #-64]\n"
++            "stp q0, q0, [%[de], #-32]\n"
++            : [p]"+r"(p)
++            : [b]"r"(byte), [d]"r"(d), [de]"r"(de), [lim]"r"(lim)
++            : "v0", "cc", "memory"
++        );
++    }
++    return dst;
++}
++#endif
++
+ void * __cdecl memmove(void *dst, const void *src, size_t n)
+ {
++#if defined(__aarch64__) || defined(__arm64ec__)
++    return arm64_neon_memmove(dst, src, n);
++#else
+ #if defined(__x86_64__) && !defined(__arm64ec__)
+     return sse2_memmove(dst, src, n);
+ #else
+@@ -3152,6 +3443,7 @@
+     }
+     return dst;
+ #endif
++#endif
+ }
+ #undef MERGE
+ 
+@@ -3193,6 +3485,9 @@
+  */
+ void *__cdecl memset(void *dst, int c, size_t n)
+ {
++#if defined(__aarch64__) || defined(__arm64ec__)
++    return arm64_neon_memset(dst, c, n);
++#endif
+     typedef uint64_t DECLSPEC_ALIGN(1) unaligned_ui64;
+     typedef uint32_t DECLSPEC_ALIGN(1) unaligned_ui32;
+     typedef uint16_t DECLSPEC_ALIGN(1) unaligned_ui16;

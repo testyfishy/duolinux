@@ -728,7 +728,7 @@ else:
     min_peak = opps[0][1]
     max_peak = opps[-1][1]
     max_avg = max(x[2] for x in opps)
-    if min_peak <= 320000 and max_peak == 7216000 and max_avg >= 12000000:
+    if min_peak <= 320000 and 7216000 <= max_peak <= 7219200 and max_avg >= 12000000:
         print(f"OK:n={len(opps)},idle_peak={min_peak},max_peak={max_peak},max_avg={max_avg}")
     else:
         print(f"FAIL:min_peak={min_peak},max_peak={max_peak},max_avg={max_avg}")

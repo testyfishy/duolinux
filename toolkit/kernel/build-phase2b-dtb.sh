@@ -11,9 +11,9 @@
 #            1024KB shared L2 16-way).
 #   2. C2-5: Responsive CPU->BIMC LPDDR4X scaling on pmu@1b8e200 (qcom-bwmon):
 #            - opp-0 (idle <= 224 MB/s): opp-peak-kBps=224000, avg=0 (547.2 MHz idle)
-#            - opp-1 (224..352 MB/s):    opp-peak-kBps=352000, opp-avg-kBps=12440000 (1555/1804 MHz)
-#            - opp-2 (352..512 MB/s):    opp-peak-kBps=512000, opp-avg-kBps=13168000 (1804.8 MHz)
-#            - opp-3 (> 512 MB/s):       opp-peak-kBps=7216000, opp-avg-kBps=13168000 (1804.8 MHz)
+#            - opp-1 (224..352 MB/s):    opp-peak-kBps=352000, opp-avg-kBps=14438400 (1804.8 MHz exact)
+#            - opp-2 (352..512 MB/s):    opp-peak-kBps=512000, opp-avg-kBps=14438400 (1804.8 MHz exact)
+#            - opp-3 (> 512 MB/s):       opp-peak-kBps=7219200, opp-avg-kBps=14438400 (1804.8 MHz exact)
 #            Preserves ALL Adreno 610 GPU OPPs (320..950 MHz) and every other node untouched.
 #
 # Usage:
@@ -78,7 +78,7 @@ idle_kbps = int(sys.argv[2])
 opp1_peak = int(sys.argv[3])
 opp2_peak = int(sys.argv[4])
 
-assert 64000 <= idle_kbps < opp1_peak < opp2_peak < 7216000, (
+assert 64000 <= idle_kbps < opp1_peak < opp2_peak < 7219200, (
     f"Invalid OPP ladder: {idle_kbps}, {opp1_peak}, {opp2_peak}"
 )
 
@@ -182,24 +182,24 @@ new_opp_body = f"""
 
 \t\t\t\topp-1 {{
 \t\t\t\t\topp-peak-kBps = <{opp1_peak}>;
-\t\t\t\t\topp-avg-kBps = <12440000>;
+\t\t\t\t\topp-avg-kBps = <14438400>;
 \t\t\t\t}};
 
 \t\t\t\topp-2 {{
 \t\t\t\t\topp-peak-kBps = <{opp2_peak}>;
-\t\t\t\t\topp-avg-kBps = <13168000>;
+\t\t\t\t\topp-avg-kBps = <14438400>;
 \t\t\t\t}};
 
 \t\t\t\topp-3 {{
-\t\t\t\t\topp-peak-kBps = <7216000>;
-\t\t\t\t\topp-avg-kBps = <13168000>;
+\t\t\t\t\topp-peak-kBps = <7219200>;
+\t\t\t\t\topp-avg-kBps = <14438400>;
 \t\t\t\t}};"""
 
 pmu_body_new = pmu_body[:opp_m.start()] + opp_m.group(1) + new_opp_body + opp_m.group(3) + pmu_body[opp_m.end():]
 text = text[:pmu_m.start()] + pmu_m.group(1) + pmu_body_new + pmu_m.group(3) + text[pmu_m.end():]
 
 open(dts_path, "w", encoding="utf-8", newline="\n").write(text)
-print(f"Patched C1-5 (8 CPUs + 2 L2 nodes) and C2-5 (bwmon opp-0={idle_kbps}, opp-1={opp1_peak}, opp-2={opp2_peak}, opp-3=7216000 kB/s, phandle={phandle})")
+print(f"Patched C1-5 (8 CPUs + 2 L2 nodes) and C2-5 (bwmon opp-0={idle_kbps}, opp-1={opp1_peak}, opp-2={opp2_peak}, opp-3=7219200, avg=14438400 kB/s, phandle={phandle})")
 PY
 
 echo "==> [3/4] Compiling Phase 2B DTB: $OUT_DTB"

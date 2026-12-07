@@ -496,99 +496,221 @@ static void run_stage1(bool include_ptr_chase) {
  * STAGE 2: Memory Bandwidth (STREAM), Page Faults & Zram/LZ4 Compression
  * ============================================================================ */
 
+typedef enum {
+    STREAM_MODE_COPY = 0,
+    STREAM_MODE_TRIAD = 1,
+    STREAM_MODE_READ = 2,
+    STREAM_MODE_WRITE = 3,
+    STREAM_MODE_DCZVA = 4,
+    STREAM_MODE_EXIT = 99
+} stream_mode_t;
+
 typedef struct {
-    int tid;
-    int cpu;
     int n_threads;
-    int mode; /* 0 = copy, 1 = triad */
+    int cpus[4];
     size_t n_elems;
+    size_t thread_stagger_elems;
     double *a;
     double *b;
     double *c;
     double scalar;
-    pthread_barrier_t *bar;
-} stream_arg_t;
+    stream_mode_t mode;
+    pthread_barrier_t bar_start;
+    pthread_barrier_t bar_end;
+} stream_pool_t;
 
-static void *worker_stream(void *vp) {
-    stream_arg_t *s = (stream_arg_t *)vp;
-    pin_to_cpu(s->cpu);
-    size_t chunk = s->n_elems / (size_t)s->n_threads;
-    size_t start = (size_t)s->tid * chunk;
-    size_t end = (s->tid == s->n_threads - 1) ? s->n_elems : start + chunk;
+typedef struct {
+    stream_pool_t *pool;
+    int tid;
+} stream_worker_ctx_t;
 
-    double *restrict a = s->a;
-    double *restrict b = s->b;
-    double *restrict c = s->c;
-    double sc = s->scalar;
+static uint64_t stream_pure_read_slice(const uint8_t *src, size_t bytes) {
+    uint64_t out = 0;
+#if defined(__aarch64__)
+    const uint8_t *end = src + (bytes & ~(size_t)63);
+    __asm__ volatile(
+        "movi v0.16b, #0\n movi v1.16b, #0\n movi v2.16b, #0\n movi v3.16b, #0\n"
+        "1:\n"
+        "ldp q4, q5, [%[p]], #32\n ldp q6, q7, [%[p]], #32\n"
+        "eor v0.16b, v0.16b, v4.16b\n eor v1.16b, v1.16b, v5.16b\n"
+        "eor v2.16b, v2.16b, v6.16b\n eor v3.16b, v3.16b, v7.16b\n"
+        "cmp %[p], %[end]\n b.lo 1b\n"
+        "eor v0.16b, v0.16b, v1.16b\n eor v2.16b, v2.16b, v3.16b\n eor v0.16b, v0.16b, v2.16b\n"
+        "umov %[out], v0.d[0]\n"
+        : [p] "+r"(src), [out] "=r"(out)
+        : [end] "r"(end)
+        : "v0","v1","v2","v3","v4","v5","v6","v7","cc","memory"
+    );
+#else
+    const uint64_t *p = (const uint64_t *)src;
+    size_t n64 = bytes / sizeof(uint64_t);
+    for (size_t i = 0; i < n64; i++) out ^= p[i];
+#endif
+    return out;
+}
 
-    pthread_barrier_wait(s->bar);
-    if (s->mode == 0) {
-        for (size_t i = start; i < end; i++) {
-            c[i] = a[i];
-        }
-    } else {
-        for (size_t i = start; i < end; i++) {
-            a[i] = b[i] + sc * c[i];
-        }
+static void stream_pure_write_slice(uint8_t *dst, size_t bytes) {
+#if defined(__aarch64__)
+    uint8_t *end = dst + (bytes & ~(size_t)63);
+    __asm__ volatile(
+        "movi v0.16b, #0x5a\n"
+        "1:\n"
+        "stp q0, q0, [%[p]], #32\n stp q0, q0, [%[p]], #32\n"
+        "cmp %[p], %[end]\n b.lo 1b\n"
+        : [p] "+r"(dst) : [end] "r"(end) : "v0","cc","memory"
+    );
+#else
+    memset(dst, 0x5a, bytes);
+#endif
+}
+
+static void stream_dczva_write_slice(uint8_t *dst, size_t bytes) {
+#if defined(__aarch64__)
+    uint64_t dczid = 0;
+    __asm__ volatile("mrs %[v], dczid_el0" : [v] "=r"(dczid));
+    if ((dczid & 0x1f) == 4) {
+        uintptr_t p = ((uintptr_t)dst + 63) & ~(uintptr_t)63;
+        uintptr_t e = ((uintptr_t)dst + bytes) & ~(uintptr_t)63;
+        __asm__ volatile(
+            "1:\n"
+            "dc zva, %[p]\n add %[p], %[p], #64\n cmp %[p], %[end]\n b.lo 1b\n"
+            : [p] "+r"(p) : [end] "r"(e) : "cc","memory"
+        );
+        return;
     }
-    pthread_barrier_wait(s->bar);
+#endif
+    memset(dst, 0, bytes);
+}
+
+static void stream_exec_slice(stream_pool_t *p, int tid) {
+    size_t chunk = (p->n_elems / (size_t)p->n_threads) & ~(size_t)7;
+    size_t start = (size_t)tid * chunk;
+    size_t len = (tid == p->n_threads - 1) ? ((p->n_elems - start) & ~(size_t)7) : chunk;
+    size_t stag = (size_t)tid * p->thread_stagger_elems;
+
+    double *restrict a = p->a + start + stag;
+    double *restrict b = p->b + start + stag;
+    double *restrict c = p->c + start + stag;
+    double sc = p->scalar;
+    size_t bytes = len * sizeof(double);
+
+    switch (p->mode) {
+        case STREAM_MODE_COPY:
+            memcpy(c, a, bytes);
+            break;
+        case STREAM_MODE_TRIAD:
+            for (size_t i = 0; i < len; i++) {
+                a[i] = b[i] + sc * c[i];
+            }
+            break;
+        case STREAM_MODE_READ:
+            g_sink_u64 ^= stream_pure_read_slice((const uint8_t *)a, bytes);
+            break;
+        case STREAM_MODE_WRITE:
+            stream_pure_write_slice((uint8_t *)c, bytes);
+            break;
+        case STREAM_MODE_DCZVA:
+            stream_dczva_write_slice((uint8_t *)c, bytes);
+            break;
+        default:
+            break;
+    }
+}
+
+static void *worker_stream_pool(void *vp) {
+    stream_worker_ctx_t *ctx = (stream_worker_ctx_t *)vp;
+    stream_pool_t *p = ctx->pool;
+    int tid = ctx->tid;
+    pin_to_cpu(p->cpus[tid]);
+    for (;;) {
+        pthread_barrier_wait(&p->bar_start);
+        if (p->mode == STREAM_MODE_EXIT) break;
+        stream_exec_slice(p, tid);
+        pthread_barrier_wait(&p->bar_end);
+    }
     return NULL;
 }
 
-static void bench_stream(int n_threads, double *a, double *b, double *c,
-                         size_t n_elems, double *copy_best, double *copy_mean,
-                         double *triad_best, double *triad_mean) {
+typedef struct {
+    double copy_best_mib_s, copy_mean_mib_s, copy_best_gb_s;
+    double triad_best_mib_s, triad_mean_mib_s, triad_best_gb_s;
+    double read_best_gb_s, write_best_gb_s, dczva_best_gb_s;
+} stream_result_t;
+
+static void bench_stream_ex(int n_threads, const int *cpus, double *a, double *b, double *c,
+                            size_t n_elems, size_t thread_stagger_elems, stream_result_t *res) {
     const int WARMUP = 2;
     const int ITERS = 8;
-    const double bytes_copy  = 2.0 * (double)n_elems * (double)sizeof(double);
-    const double bytes_triad = 3.0 * (double)n_elems * (double)sizeof(double);
+    const double arr_bytes = (double)n_elems * (double)sizeof(double);
+
+    stream_pool_t pool;
+    memset(&pool, 0, sizeof(pool));
+    pool.n_threads = n_threads;
+    for (int i = 0; i < n_threads; i++) pool.cpus[i] = cpus[i];
+    pool.n_elems = n_elems;
+    pool.thread_stagger_elems = thread_stagger_elems;
+    pool.a = a;
+    pool.b = b;
+    pool.c = c;
+    pool.scalar = 3.0;
+    pthread_barrier_init(&pool.bar_start, NULL, (unsigned)n_threads);
+    pthread_barrier_init(&pool.bar_end, NULL, (unsigned)n_threads);
 
     pthread_t th[4];
-    stream_arg_t args[4];
-    pthread_barrier_t bar;
-    pthread_barrier_init(&bar, NULL, (unsigned)n_threads);
+    stream_worker_ctx_t ctxs[4];
+    pin_to_cpu(pool.cpus[0]);
+    for (int i = 1; i < n_threads; i++) {
+        ctxs[i].pool = &pool;
+        ctxs[i].tid = i;
+        pthread_create(&th[i], NULL, worker_stream_pool, &ctxs[i]);
+    }
 
-    for (int mode = 0; mode < 2; mode++) {
-        double best_mb_s = 0.0;
-        double sum_mb_s = 0.0;
+    const stream_mode_t modes[5] = {
+        STREAM_MODE_COPY, STREAM_MODE_TRIAD, STREAM_MODE_READ, STREAM_MODE_WRITE, STREAM_MODE_DCZVA
+    };
+    const double mults[5] = {2.0, 3.0, 1.0, 1.0, 1.0};
+
+    for (int mi = 0; mi < 5; mi++) {
+        pool.mode = modes[mi];
+        double best_mib = 0.0, sum_mib = 0.0, best_gb = 0.0;
+        double xfer = mults[mi] * arr_bytes;
         for (int it = 0; it < WARMUP + ITERS; it++) {
-            for (int i = 0; i < n_threads; i++) {
-                args[i].tid = i;
-                args[i].cpu = g_cpus[i % g_num_cpus];
-                args[i].n_threads = n_threads;
-                args[i].mode = mode;
-                args[i].n_elems = n_elems;
-                args[i].a = a;
-                args[i].b = b;
-                args[i].c = c;
-                args[i].scalar = 3.0;
-                args[i].bar = &bar;
-            }
             uint64_t t0 = now_ns();
-            for (int i = 1; i < n_threads; i++) {
-                pthread_create(&th[i], NULL, worker_stream, &args[i]);
-            }
-            worker_stream(&args[0]);
-            for (int i = 1; i < n_threads; i++) {
-                pthread_join(th[i], NULL);
-            }
+            pthread_barrier_wait(&pool.bar_start);
+            stream_exec_slice(&pool, 0);
+            pthread_barrier_wait(&pool.bar_end);
             uint64_t t1 = now_ns();
             if (it >= WARMUP) {
                 double sec = (double)(t1 - t0) / 1e9;
-                double mb_s = ((mode == 0 ? bytes_copy : bytes_triad) / (1024.0 * 1024.0)) / sec;
-                if (mb_s > best_mb_s) best_mb_s = mb_s;
-                sum_mb_s += mb_s;
+                double mib_s = (xfer / (1024.0 * 1024.0)) / sec;
+                double gb_s  = (xfer / 1e9) / sec;
+                if (mib_s > best_mib) best_mib = mib_s;
+                if (gb_s > best_gb) best_gb = gb_s;
+                sum_mib += mib_s;
             }
         }
-        if (mode == 0) {
-            *copy_best = best_mb_s;
-            *copy_mean = sum_mb_s / (double)ITERS;
-        } else {
-            *triad_best = best_mb_s;
-            *triad_mean = sum_mb_s / (double)ITERS;
+        if (modes[mi] == STREAM_MODE_COPY) {
+            res->copy_best_mib_s = best_mib;
+            res->copy_mean_mib_s = sum_mib / (double)ITERS;
+            res->copy_best_gb_s  = best_gb;
+        } else if (modes[mi] == STREAM_MODE_TRIAD) {
+            res->triad_best_mib_s = best_mib;
+            res->triad_mean_mib_s = sum_mib / (double)ITERS;
+            res->triad_best_gb_s  = best_gb;
+        } else if (modes[mi] == STREAM_MODE_READ) {
+            res->read_best_gb_s = best_gb;
+        } else if (modes[mi] == STREAM_MODE_WRITE) {
+            res->write_best_gb_s = best_gb;
+        } else if (modes[mi] == STREAM_MODE_DCZVA) {
+            res->dczva_best_gb_s = best_gb;
         }
     }
-    pthread_barrier_destroy(&bar);
+
+    pool.mode = STREAM_MODE_EXIT;
+    pthread_barrier_wait(&pool.bar_start);
+    for (int i = 1; i < n_threads; i++) pthread_join(th[i], NULL);
+    pthread_barrier_destroy(&pool.bar_start);
+    pthread_barrier_destroy(&pool.bar_end);
     g_sink_f64 += a[n_elems / 2] + c[n_elems / 3];
 }
 
@@ -836,28 +958,42 @@ static void bench_lz4_32mb(double *comp_mb_s, double *decomp_mb_s, double *ratio
 
 static void run_stage2(void) {
     const size_t ARR_BYTES = 64ULL * 1024 * 1024;
+    const size_t PAD_BYTES = 256ULL * 1024;
+    const size_t ALLOC_BYTES = ARR_BYTES + PAD_BYTES;
     const size_t N_ELEMS = ARR_BYTES / sizeof(double);
+    const size_t STAG_ELEMS = 6144 / sizeof(double); /* non-power-of-2 bank/L2 color stagger */
 
-    double *a = (double *)mmap(NULL, ARR_BYTES, PROT_READ | PROT_WRITE,
-                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    double *b = (double *)mmap(NULL, ARR_BYTES, PROT_READ | PROT_WRITE,
-                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    double *c = (double *)mmap(NULL, ARR_BYTES, PROT_READ | PROT_WRITE,
-                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    for (size_t i = 0; i < N_ELEMS; i++) {
+    uint8_t *raw_a = (uint8_t *)mmap(NULL, ALLOC_BYTES, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t *raw_b = (uint8_t *)mmap(NULL, ALLOC_BYTES, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t *raw_c = (uint8_t *)mmap(NULL, ALLOC_BYTES, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    /* Bank-colored array base offsets (+0, +6144 B, +12288 B) prevent 2MiB THP highest_bank_bit=14 aliasing */
+    double *a = (double *)(raw_a);
+    double *b = (double *)(raw_b + 6144);
+    double *c = (double *)(raw_c + 12288);
+    const size_t TOUCH_ELEMS = N_ELEMS + 4 * STAG_ELEMS;
+    for (size_t i = 0; i < TOUCH_ELEMS; i++) {
         a[i] = 1.0;
         b[i] = 2.0;
         c[i] = 0.5;
     }
 
-    double c1_best, c1_mean, t1_best, t1_mean;
-    double c4_best, c4_mean, t4_best, t4_mean;
-    bench_stream(1, a, b, c, N_ELEMS, &c1_best, &c1_mean, &t1_best, &t1_mean);
-    bench_stream(4, a, b, c, N_ELEMS, &c4_best, &c4_mean, &t4_best, &t4_mean);
+    int cpus_1t[1] = {g_cpus[0]};
+    int cpus_2t[2] = {g_cpus[0], g_cpus[1 % g_num_cpus]};
+    int cpus_4t[4] = {g_cpus[0], g_cpus[1 % g_num_cpus], g_cpus[2 % g_num_cpus], g_cpus[3 % g_num_cpus]};
+    int cpus_het[4] = {g_cpus[0], g_cpus[1 % g_num_cpus], 0, 1};
 
-    munmap(a, ARR_BYTES);
-    munmap(b, ARR_BYTES);
-    munmap(c, ARR_BYTES);
+    stream_result_t r1, r2, r4, rhet;
+    bench_stream_ex(1, cpus_1t, a, b, c, N_ELEMS, STAG_ELEMS, &r1);
+    bench_stream_ex(2, cpus_2t, a, b, c, N_ELEMS, STAG_ELEMS, &r2);
+    bench_stream_ex(4, cpus_4t, a, b, c, N_ELEMS, STAG_ELEMS, &r4);
+    bench_stream_ex(4, cpus_het, a, b, c, N_ELEMS, STAG_ELEMS, &rhet);
+
+    munmap(raw_a, ALLOC_BYTES);
+    munmap(raw_b, ALLOC_BYTES);
+    munmap(raw_c, ALLOC_BYTES);
 
     double pf1_k, pf1_ms, pf4_k, pf4_ms;
     bench_page_faults(1, &pf1_k, &pf1_ms);
@@ -868,12 +1004,32 @@ static void run_stage2(void) {
 
     printf("  \"stage2_memory_vm_zram\": {\n");
     printf("    \"stream_64mb_1t\": {\n");
-    printf("      \"copy_best_mb_s\": %.1f, \"copy_mean_mb_s\": %.1f,\n", c1_best, c1_mean);
-    printf("      \"triad_best_mb_s\": %.1f, \"triad_mean_mb_s\": %.1f\n", t1_best, t1_mean);
+    printf("      \"copy_best_mb_s\": %.1f, \"copy_mean_mb_s\": %.1f, \"copy_best_gb_s\": %.3f,\n",
+           r1.copy_best_mib_s, r1.copy_mean_mib_s, r1.copy_best_gb_s);
+    printf("      \"triad_best_mb_s\": %.1f, \"triad_mean_mb_s\": %.1f, \"triad_best_gb_s\": %.3f,\n",
+           r1.triad_best_mib_s, r1.triad_mean_mib_s, r1.triad_best_gb_s);
+    printf("      \"read_best_gb_s\": %.3f, \"write_best_gb_s\": %.3f, \"dczva_best_gb_s\": %.3f\n",
+           r1.read_best_gb_s, r1.write_best_gb_s, r1.dczva_best_gb_s);
+    printf("    },\n");
+    printf("    \"stream_64mb_2t\": {\n");
+    printf("      \"copy_best_mb_s\": %.1f, \"copy_mean_mb_s\": %.1f, \"copy_best_gb_s\": %.3f,\n",
+           r2.copy_best_mib_s, r2.copy_mean_mib_s, r2.copy_best_gb_s);
+    printf("      \"triad_best_mb_s\": %.1f, \"triad_mean_mb_s\": %.1f, \"triad_best_gb_s\": %.3f,\n",
+           r2.triad_best_mib_s, r2.triad_mean_mib_s, r2.triad_best_gb_s);
+    printf("      \"read_best_gb_s\": %.3f, \"write_best_gb_s\": %.3f, \"dczva_best_gb_s\": %.3f\n",
+           r2.read_best_gb_s, r2.write_best_gb_s, r2.dczva_best_gb_s);
     printf("    },\n");
     printf("    \"stream_64mb_4t\": {\n");
-    printf("      \"copy_best_mb_s\": %.1f, \"copy_mean_mb_s\": %.1f,\n", c4_best, c4_mean);
-    printf("      \"triad_best_mb_s\": %.1f, \"triad_mean_mb_s\": %.1f\n", t4_best, t4_mean);
+    printf("      \"copy_best_mb_s\": %.1f, \"copy_mean_mb_s\": %.1f, \"copy_best_gb_s\": %.3f,\n",
+           r4.copy_best_mib_s, r4.copy_mean_mib_s, r4.copy_best_gb_s);
+    printf("      \"triad_best_mb_s\": %.1f, \"triad_mean_mb_s\": %.1f, \"triad_best_gb_s\": %.3f,\n",
+           r4.triad_best_mib_s, r4.triad_mean_mib_s, r4.triad_best_gb_s);
+    printf("      \"read_best_gb_s\": %.3f, \"write_best_gb_s\": %.3f, \"dczva_best_gb_s\": %.3f\n",
+           r4.read_best_gb_s, r4.write_best_gb_s, r4.dczva_best_gb_s);
+    printf("    },\n");
+    printf("    \"stream_64mb_2a73_2a53\": {\n");
+    printf("      \"copy_best_gb_s\": %.3f, \"triad_best_gb_s\": %.3f, \"read_best_gb_s\": %.3f, \"dczva_best_gb_s\": %.3f\n",
+           rhet.copy_best_gb_s, rhet.triad_best_gb_s, rhet.read_best_gb_s, rhet.dczva_best_gb_s);
     printf("    },\n");
     printf("    \"page_fault_64mb\": {\n");
     printf("      \"1t_k_faults_s\": %.2f, \"1t_ms\": %.2f,\n", pf1_k, pf1_ms);

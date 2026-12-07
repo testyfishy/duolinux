@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "label": "dram_post_opt",
+  "timestamp_utc": "2026-12-07T07:00:54Z",
+  "silicon_wire_peak_gb_s": 14.4384,
+  "bimc_freq_mhz": 1804.8,
+  "dtb_sha256": "370ba41cb125c9375348c0543d8afb7af8831cece23ecdfe978ef4dfcd6a9aaf",
+  "stage1_displays_on": {
+    "arch": "aarch64",
+    "cpus": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "stage1_cache_tlb_ipc": {
+      "ptr_chase_ns": {
+        "16kb": 1.996,
+        "256kb": 11.374,
+        "2mb": 105.732,
+        "16mb": 144.185,
+        "64mb": 147.959,
+        "64mb_madv_hugepage": 147.964
+      },
+      "compute_1t": {
+        "int_alu_mops_s": 1005.54,
+        "int_alu_ms": 99.45,
+        "fp32_simd_gflops": 7.937,
+        "fp32_simd_ms": 32.25,
+        "crc32_arx_mb_s": 3352.49,
+        "crc32_arx_ms": 5.97,
+        "sgemm128_gflops": 4.654,
+        "sgemm128_ms": 36.05
+      },
+      "compute_4t": {
+        "int_alu_mops_s": 4003.84,
+        "int_alu_ms": 99.9,
+        "fp32_simd_gflops": 29.3,
+        "fp32_simd_ms": 34.95,
+        "crc32_arx_mb_s": 5673.34,
+        "crc32_arx_ms": 14.1,
+        "sgemm128_gflops": 18.103,
+        "sgemm128_ms": 37.07
+      }
+    },
+    "elapsed_s": 2.426,
+    "sink": 17073359584689276312
+  },
+  "stage2_displays_on": {
+    "arch": "aarch64",
+    "cpus": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "stage2_memory_vm_zram": {
+      "stream_64mb_1t": {
+        "copy_best_mb_s": 9442.2,
+        "copy_mean_mb_s": 9377.8,
+        "copy_best_gb_s": 9.901,
+        "triad_best_mb_s": 9083.1,
+        "triad_mean_mb_s": 9047.6,
+        "triad_best_gb_s": 9.524,
+        "read_best_gb_s": 9.462,
+        "write_best_gb_s": 11.702,
+        "dczva_best_gb_s": 12.108
+      },
+      "stream_64mb_2t": {
+        "copy_best_mb_s": 9225.4,
+        "copy_mean_mb_s": 9148.1,
+        "copy_best_gb_s": 9.673,
+        "triad_best_mb_s": 8608.2,
+        "triad_mean_mb_s": 8563.0,
+        "triad_best_gb_s": 9.026,
+        "read_best_gb_s": 9.971,
+        "write_best_gb_s": 11.451,
+        "dczva_best_gb_s": 11.837
+      },
+      "stream_64mb_4t": {
+        "copy_best_mb_s": 7497.5,
+        "copy_mean_mb_s": 7358.3,
+        "copy_best_gb_s": 7.862,
+        "triad_best_mb_s": 6297.4,
+        "triad_mean_mb_s": 6167.9,
+        "triad_best_gb_s": 6.603,
+        "read_best_gb_s": 9.175,
+        "write_best_gb_s": 7.477,
+        "dczva_best_gb_s": 11.164
+      },
+      "stream_64mb_2a73_2a53": {
+        "copy_best_gb_s": 7.547,
+        "triad_best_gb_s": 6.546,
+        "read_best_gb_s": 5.474,
+        "dczva_best_gb_s": 11.179
+      },
+      "page_fault_64mb": {
+        "1t_k_faults_s": 2181.33,
+        "1t_ms": 7.51,
+        "4t_k_faults_s": 2016.15,
+        "4t_ms": 8.13
+      },
+      "lz4_inproc_32mb": {
+        "compress_mb_s": 225.3,
+        "decompress_mb_s": 810.3,
+        "ratio": 2.44
+      }
+    },
+    "elapsed_s": 3.149,
+    "sink": 475161
+  },
+  "stage2_dpms_off": {
+    "arch": "aarch64",
+    "cpus": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "stage2_memory_vm_zram": {
+      "stream_64mb_1t": {
+        "copy_best_mb_s": 9901.6,
+        "copy_mean_mb_s": 9803.9,
+        "copy_best_gb_s": 10.383,
+        "triad_best_mb_s": 9188.8,
+        "triad_mean_mb_s": 9150.8,
+        "triad_best_gb_s": 9.635,
+        "read_best_gb_s": 9.46,
+        "write_best_gb_s": 12.104,
+        "dczva_best_gb_s": 12.212
+      },
+      "stream_64mb_2t": {
+        "copy_best_mb_s": 9506.4,
+        "copy_mean_mb_s": 9392.0,
+        "copy_best_gb_s": 9.968,
+        "triad_best_mb_s": 8778.2,
+        "triad_mean_mb_s": 8698.4,
+        "triad_best_gb_s": 9.205,
+        "read_best_gb_s": 9.954,
+        "write_best_gb_s": 11.458,
+        "dczva_best_gb_s": 11.711
+      },
+      "stream_64mb_4t": {
+        "copy_best_mb_s": 7634.3,
+        "copy_mean_mb_s": 7314.7,
+        "copy_best_gb_s": 8.005,
+        "triad_best_mb_s": 6655.7,
+        "triad_mean_mb_s": 6521.7,
+        "triad_best_gb_s": 6.979,
+        "read_best_gb_s": 9.614,
+        "write_best_gb_s": 8.428,
+        "dczva_best_gb_s": 11.623
+      },
+      "stream_64mb_2a73_2a53": {
+        "copy_best_gb_s": 7.922,
+        "triad_best_gb_s": 6.641,
+        "read_best_gb_s": 5.72,
+        "dczva_best_gb_s": 11.839
+      },
+      "page_fault_64mb": {
+        "1t_k_faults_s": 2317.21,
+        "1t_ms": 7.07,
+        "4t_k_faults_s": 2161.23,
+        "4t_ms": 7.58
+      },
+      "lz4_inproc_32mb": {
+        "compress_mb_s": 226.4,
+        "decompress_mb_s": 810.8,
+        "ratio": 2.44
+      }
+    },
+    "elapsed_s": 3.035,
+    "sink": 475161
+  }
+}
