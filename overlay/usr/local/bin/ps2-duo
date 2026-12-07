@@ -4,8 +4,10 @@
 #   ARM64 EE/IOP/VU0/VU1 JIT, 4 GB VA48 Fastmem, MTVU, and native Wayland Turnip Vulkan 1.3
 #   (automatically used when a user-supplied PS2 BIOS is present in ~/DuoLibrary/Games/BIOS/ps2
 #   or ~/.config/ARMSX2/bios, or when forced via DUO_PS2_ENGINE=armsx2).
-# - Zero-BIOS HLE fallback: Native ARM64 Play! (/opt/play-emu/Play, Adreno Mobile-Vulkan build)
+# - Zero-BIOS HLE fallback: Native ARM64 Play! (/opt/play-emu/Play, Cortex-A73 OpenGL/Vulkan build)
 #   used automatically when launching a ROM/ELF without an installed PS2 BIOS (or DUO_PS2_ENGINE=play).
+#   Uses Freedreno OpenGL (video.gshandler=0) + mesa_glthread=true on Adreno 610 because Play!'s
+#   mobile Vulkan storage-buffer GS renderer exhibits swizzle corruption on Turnip Adreno 610.
 # - Profile-aware duo-gamemode (Balanced 1804/950 by default, Cortex-A73 4-7 pinning + uclamp)
 # - Respects DUORETROID_GAMEMODE_OWNED=1 to keep duo-gamemode-ctl refcounts balanced
 # - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
@@ -18,6 +20,11 @@ export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/duostack/duoretroid/mesa_shaders/ps2}"
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
+
+# Prevent Debian Trixie SDL2 from remapping InputPlumber's Xbox 360 pad to Atari layout
+if [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ]; then
+    export SDL_GAMECONTROLLERCONFIG="030081b85e0400008e02000001000000,Xbox 360 Controller,platform:Linux,a:b0,b:b1,x:b2,y:b3,back:b6,guide:b8,start:b7,leftstick:b9,rightstick:b10,leftshoulder:b4,rightshoulder:b5,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,"
+fi
 
 mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
 
@@ -82,10 +89,22 @@ if [ "$ENGINE" = "play" ]; then
         echo "ps2-duo: Play! binary not found at $PLAY_BIN" >&2
         exit 127
     fi
-    # Play! Vulkan/Qt6 uses VK_KHR_xcb_surface -> route cleanly through KWin XWayland (:0)
+    # Play! Freedreno OpenGL backend (video.gshandler=0) + mesa_glthread on Adreno 610:
+    # avoids Turnip Adreno 610 mobile-Vulkan GS VRAM corruption and runs cleanly via XWayland (:0).
+    export mesa_glthread="${mesa_glthread:-true}"
+    PLAY_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/Play Data Files"
+    PLAY_CFG="$PLAY_DATA_DIR/config.xml"
+    if [ "${DUO_PLAY_ALLOW_VULKAN:-0}" != "1" ] && [ -f "$PLAY_CFG" ]; then
+        if grep -q 'Name="video.gshandler".*Value="1"' "$PLAY_CFG" 2>/dev/null; then
+            sed -i 's/Name="video.gshandler" Type="integer" Value="1"/Name="video.gshandler" Type="integer" Value="0"/' "$PLAY_CFG" 2>/dev/null || true
+        fi
+    fi
+    # Play! Qt6 OpenGL window container requires XCB (:0) rather than Wayland EGL subsurface
     if [ -z "${QT_QPA_PLATFORM:-}" ] && [ -S /tmp/.X11-unix/X0 ]; then
         setup_xwayland_env
     fi
+    # Play! checks fs::exists("portable.txt") relative to cwd; avoid EACCES if invoked from /root
+    cd "$HOME" 2>/dev/null || true
     LAUNCH_BIN="$PLAY_BIN"
     if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
         ROM_PATH="$1"

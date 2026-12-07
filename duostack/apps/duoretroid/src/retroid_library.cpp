@@ -651,10 +651,11 @@ void RetroidLibrary::rebuildUnifiedRoms() {
             localIdx = localByRommId.value(rr.id);
         } else {
             const QString fk = sysId + QLatin1Char('|') + rr.fsName.toLower();
+            const QString bk = sysId + QLatin1Char('|') + QFileInfo(rr.fsName).completeBaseName().toLower();
             if (localBySysAndFile.contains(fk))
                 localIdx = localBySysAndFile.value(fk);
-            else if (localBySysAndBase.contains(fk))
-                localIdx = localBySysAndBase.value(fk);
+            else if (localBySysAndBase.contains(bk))
+                localIdx = localBySysAndBase.value(bk);
         }
         if (localIdx >= 0 && !claimedLocalIndices.contains(localIdx)) {
             const int existingId = unified.at(localIdx).rommId;

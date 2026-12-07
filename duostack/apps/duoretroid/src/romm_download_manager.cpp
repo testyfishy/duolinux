@@ -1,16 +1,20 @@
 #include "romm_download_manager.h"
 #include "duo_paths.h"
 #include "duo_power.h"
+#include "retroid_models.h"
 
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QProcess>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QTimer>
 
 #include <algorithm>
@@ -174,6 +178,15 @@ RommDownloadManager::~RommDownloadManager() {
         m_activeAbortedByUser = true;
         m_activeReply->abort();
     }
+    if (m_extractProc) {
+        m_activeAbortedByUser = true;
+        m_extractProc->kill();
+        m_extractProc->waitForFinished(1000);
+    }
+    if (!m_extractStagingDir.isEmpty()) {
+        QDir(m_extractStagingDir).removeRecursively();
+        m_extractStagingDir.clear();
+    }
     if (m_activePartFile.isOpen()) {
         m_activePartFile.flush();
         m_activePartFile.close();
@@ -200,6 +213,23 @@ QString RommDownloadManager::sanitizeSubfolderName(const QString &raw) {
     }
     out = out.simplified();
     return out.isEmpty() ? QStringLiteral("rom_game") : out;
+}
+
+bool RommDownloadManager::needsArchiveExtraction(const QString &systemId, const QString &fileName) {
+    const QString ext = QFileInfo(fileName).suffix().toLower();
+    if (ext != QLatin1String("zip") && ext != QLatin1String("7z"))
+        return false;
+    const QString sysId = systemId.trimmed().toLower();
+    for (const SystemSpec &sys : defaultSystemSpecs()) {
+        if (sys.id == sysId) {
+            for (const QString &supported : sys.extensions) {
+                if (supported.compare(ext, Qt::CaseInsensitive) == 0)
+                    return false; // System natively consumes .zip/.7z (e.g., NES/SNES/GBA/NDS/Arcade/Vita)
+            }
+            return true; // Disc/standalone system (PS2/GC/Wii/PSP/3DS/PSX/DC) requires extracted image
+        }
+    }
+    return false;
 }
 
 bool RommDownloadManager::checkFreeSpacePreflight(const QString &dirPath,
@@ -400,6 +430,15 @@ void RommDownloadManager::pauseJob(const QString &jobId) {
         m_activeAbortedByUser = true;
         if (m_activeReply)
             m_activeReply->abort();
+        if (m_extractProc) {
+            m_extractProc->kill();
+            m_extractProc->deleteLater();
+            m_extractProc = nullptr;
+        }
+        if (!m_extractStagingDir.isEmpty()) {
+            QDir(m_extractStagingDir).removeRecursively();
+            m_extractStagingDir.clear();
+        }
         finishActiveTransferCleanup();
     }
     Q_EMIT jobsChanged();
@@ -433,6 +472,15 @@ void RommDownloadManager::cancelJob(const QString &jobId) {
         m_activeAbortedByUser = true;
         if (m_activeReply)
             m_activeReply->abort();
+        if (m_extractProc) {
+            m_extractProc->kill();
+            m_extractProc->deleteLater();
+            m_extractProc = nullptr;
+        }
+        if (!m_extractStagingDir.isEmpty()) {
+            QDir(m_extractStagingDir).removeRecursively();
+            m_extractStagingDir.clear();
+        }
         finishActiveTransferCleanup();
     }
     const int nFiles = std::max(1, job->totalFileCount);
@@ -530,10 +578,13 @@ void RommDownloadManager::startJob(RommDownloadJob &job) {
     updateKeepAwake();
 
     // Free-space preflight check on cache downloads dir AND destination ROM dir
+    // Compressed disc/standalone archives (.zip/.7z for PS2/GC/Wii/PSP/3DS/PSX/DC) need archive + extracted space
+    const bool willExtract = !job.multiFile && needsArchiveExtraction(job.systemId, job.singleFileName);
+    const qint64 requiredBytes = willExtract ? (job.bytesTotal + (job.bytesTotal * 12 / 10)) : job.bytesTotal;
     const qint64 margin = (job.bytesTotal >= 10LL * 1024LL * 1024LL) ? kDefaultFreeSpaceMarginBytes : (16LL * 1024LL * 1024LL);
     qint64 cacheAvail = 0, destAvail = 0;
-    if (!checkFreeSpacePreflight(downloadsCacheDir(), job.bytesTotal, margin, &cacheAvail) ||
-        !checkFreeSpacePreflight(job.destDir, job.bytesTotal, margin, &destAvail)) {
+    if (!checkFreeSpacePreflight(downloadsCacheDir(), requiredBytes, margin, &cacheAvail) ||
+        !checkFreeSpacePreflight(job.destDir, requiredBytes, margin, &destAvail)) {
         job.state = RommDownloadState::Failed;
         job.errorMessage = QStringLiteral("Insufficient free storage space");
         persistJob(job);
@@ -1036,6 +1087,10 @@ void RommDownloadManager::finalizeCompletedJob(RommDownloadJob &job) {
         }
     } else {
         const QString part = partPathForJobFile(job.jobId, 0);
+        if (needsArchiveExtraction(job.systemId, job.singleFileName)) {
+            startArchiveExtraction(job, part);
+            return;
+        }
         const QString dst = job.destDir + QLatin1Char('/') + safeRelativeFileName(job.singleFileName);
         if (!atomicMoveFile(part, dst, &moveErr)) {
             job.state = RommDownloadState::Failed;
@@ -1054,6 +1109,191 @@ void RommDownloadManager::finalizeCompletedJob(RommDownloadJob &job) {
         totalInstalledBytes = QFileInfo(dst).size();
     }
 
+    completeInstalledJob(job, installedPaths, entryPath, totalInstalledBytes);
+}
+
+void RommDownloadManager::startArchiveExtraction(RommDownloadJob &job, const QString &archivePartPath) {
+    const QString ext = QFileInfo(job.singleFileName).suffix().toLower();
+    QString bin;
+    QStringList args;
+    const QString stagingDir = downloadsCacheDir() + QStringLiteral("/extract_") + job.jobId;
+    QDir(stagingDir).removeRecursively();
+    QDir().mkpath(stagingDir);
+
+    if (ext == QLatin1String("zip")) {
+        bin = QStandardPaths::findExecutable(QStringLiteral("unzip"));
+        if (!bin.isEmpty()) {
+            args = {QStringLiteral("-o"), QStringLiteral("-q"), archivePartPath, QStringLiteral("-d"), stagingDir};
+        } else {
+            bin = QStandardPaths::findExecutable(QStringLiteral("7z"));
+            if (!bin.isEmpty())
+                args = {QStringLiteral("x"), QStringLiteral("-y"), QStringLiteral("-o") + stagingDir, archivePartPath};
+        }
+    } else if (ext == QLatin1String("7z")) {
+        bin = QStandardPaths::findExecutable(QStringLiteral("7z"));
+        if (bin.isEmpty())
+            bin = QStandardPaths::findExecutable(QStringLiteral("7zz"));
+        if (!bin.isEmpty())
+            args = {QStringLiteral("x"), QStringLiteral("-y"), QStringLiteral("-o") + stagingDir, archivePartPath};
+    }
+
+    if (bin.isEmpty()) {
+        QDir(stagingDir).removeRecursively();
+        job.state = RommDownloadState::Failed;
+        job.errorMessage = QStringLiteral("Missing archive extractor for .%1 (install unzip / 7zip)").arg(ext);
+        persistJob(job);
+        const QString jid = job.jobId;
+        const int rid = job.romId;
+        finishActiveTransferCleanup();
+        Q_EMIT jobFailed(jid, rid, job.errorMessage);
+        Q_EMIT jobsChanged();
+        pumpQueue();
+        return;
+    }
+
+    m_extractStagingDir = stagingDir;
+    auto *proc = new QProcess(this);
+    m_extractProc = proc;
+    const QString jid = job.jobId;
+    connect(proc, &QProcess::finished, this,
+            [this, proc, jid, archivePartPath, stagingDir](int exitCode, QProcess::ExitStatus exitStatus) {
+                if (m_extractProc == proc)
+                    m_extractProc = nullptr;
+                proc->deleteLater();
+                finishArchiveExtraction(jid, archivePartPath, stagingDir,
+                                        (exitStatus == QProcess::NormalExit) ? exitCode : -1);
+            });
+    connect(proc, &QProcess::errorOccurred, this,
+            [this, proc, jid, archivePartPath, stagingDir](QProcess::ProcessError) {
+                if (m_extractProc == proc)
+                    m_extractProc = nullptr;
+                proc->deleteLater();
+                finishArchiveExtraction(jid, archivePartPath, stagingDir, -1);
+            });
+    proc->start(bin, args);
+}
+
+void RommDownloadManager::finishArchiveExtraction(const QString &jobId,
+                                                  const QString &archivePartPath,
+                                                  const QString &stagingDir,
+                                                  int exitCode) {
+    if (m_extractStagingDir == stagingDir)
+        m_extractStagingDir.clear();
+
+    RommDownloadJob *job = mutableJobById(jobId);
+    if (!job || m_activeJobId != jobId || m_activeAbortedByUser) {
+        QDir(stagingDir).removeRecursively();
+        finishActiveTransferCleanup();
+        pumpQueue();
+        return;
+    }
+
+    auto failExtract = [&](const QString &msg) {
+        QDir(stagingDir).removeRecursively();
+        job->state = RommDownloadState::Failed;
+        job->errorMessage = msg;
+        persistJob(*job);
+        const int rid = job->romId;
+        finishActiveTransferCleanup();
+        Q_EMIT jobFailed(jobId, rid, msg);
+        Q_EMIT jobsChanged();
+        pumpQueue();
+    };
+
+    if (exitCode != 0) {
+        failExtract(QStringLiteral("Archive extraction failed (exit %1)").arg(exitCode));
+        return;
+    }
+
+    QSet<QString> allowedExts;
+    for (const SystemSpec &sys : defaultSystemSpecs()) {
+        if (sys.id == job->systemId) {
+            for (const QString &e : sys.extensions)
+                allowedExts.insert(e.toLower());
+            break;
+        }
+    }
+
+    const QString stagingCanon = QDir(stagingDir).canonicalPath();
+    QStringList extractedFiles;
+    QDirIterator it(stagingDir, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo fi = it.fileInfo();
+        const QString canon = fi.canonicalFilePath();
+        if (canon.isEmpty() || !canon.startsWith(stagingCanon + QLatin1Char('/')))
+            continue;
+        if (canon.contains(QStringLiteral("/__MACOSX/")) || fi.fileName().startsWith(QLatin1String("._")))
+            continue;
+        const QString ext = fi.suffix().toLower();
+        if (allowedExts.isEmpty() || allowedExts.contains(ext) ||
+            ext == QLatin1String("cue") || ext == QLatin1String("bin") || ext == QLatin1String("m3u")) {
+            extractedFiles.append(canon);
+        }
+    }
+
+    if (extractedFiles.isEmpty()) {
+        failExtract(QStringLiteral("Archive contained no playable %1 ROM files").arg(job->systemId.toUpper()));
+        return;
+    }
+
+    std::sort(extractedFiles.begin(), extractedFiles.end(), [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+
+    QStringList installedPaths;
+    QString entryPath;
+    qint64 totalInstalledBytes = 0;
+    QString moveErr;
+
+    if (extractedFiles.size() == 1) {
+        const QString src = extractedFiles.first();
+        const QString dst = job->destDir + QLatin1Char('/') + safeRelativeFileName(QFileInfo(src).fileName());
+        if (!atomicMoveFile(src, dst, &moveErr)) {
+            failExtract(QStringLiteral("Install move failed: %1").arg(moveErr));
+            return;
+        }
+        installedPaths.append(dst);
+        entryPath = dst;
+        totalInstalledBytes = QFileInfo(dst).size();
+    } else {
+        const QString gameDir = job->destDir + QLatin1Char('/') + sanitizeSubfolderName(job->title);
+        QDir().mkpath(gameDir);
+        for (const QString &src : extractedFiles) {
+            const QString dst = gameDir + QLatin1Char('/') + safeRelativeFileName(QFileInfo(src).fileName());
+            if (!atomicMoveFile(src, dst, &moveErr)) {
+                failExtract(QStringLiteral("Install move failed: %1").arg(moveErr));
+                return;
+            }
+            installedPaths.append(dst);
+            totalInstalledBytes += QFileInfo(dst).size();
+        }
+        const QString m3u = maybeCreateMultiDiscM3u(job->systemId, gameDir, job->title, installedPaths);
+        if (!m3u.isEmpty()) {
+            installedPaths.append(m3u);
+            entryPath = m3u;
+        } else {
+            entryPath = installedPaths.first();
+            for (const QString &p : installedPaths) {
+                const QString ext = QFileInfo(p).suffix().toLower();
+                if (ext == QLatin1String("m3u") || ext == QLatin1String("cue") || ext == QLatin1String("chd") ||
+                    ext == QLatin1String("iso") || ext == QLatin1String("rvz") || ext == QLatin1String("wbfs")) {
+                    entryPath = p;
+                    break;
+                }
+            }
+        }
+    }
+
+    QFile::remove(archivePartPath);
+    QDir(stagingDir).removeRecursively();
+    completeInstalledJob(*job, installedPaths, entryPath, totalInstalledBytes);
+}
+
+void RommDownloadManager::completeInstalledJob(RommDownloadJob &job,
+                                               const QStringList &installedPaths,
+                                               const QString &entryPath,
+                                               qint64 totalInstalledBytes) {
     job.installedPaths = installedPaths;
     job.destEntryPath = entryPath;
     job.bytesReceived = std::max(job.bytesTotal, totalInstalledBytes);

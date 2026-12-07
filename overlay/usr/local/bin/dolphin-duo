@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # SM6125-optimized standalone Dolphin (GameCube + Wii) launcher for Retroid Pocket Duo Lite.
-# - Native ARM64 JIT64 + 48-bit VA Fastmem + Turnip Vulkan 1.3 via /opt/mesa-a610
-# - Auto-selects Wayland WSI if Dolphin supports VK_KHR_wayland_surface, or seamless
-#   KWin XWayland (QT_QPA_PLATFORM=xcb) when Debian's dolphin-emu is built X11-WSI-only
-#   so Turnip Vulkan 1.3 renders fullscreen on DSI-1 without failing surface creation
-# - Profile-aware duo-gamemode (Balanced 1804/950 by default, Cortex-A73 4-7 pinning + uclamp)
+# - Prefers native Wayland-WSI Cortex-A73 Dolphin (/opt/dolphin-duo/bin/dolphin-emu with
+#   VK_KHR_wayland_surface + BGRA8/XR24 UBWC direct scanout -> ~0.2% KWin GPU vs 6-13% XWayland)
+#   and falls back cleanly to Debian /usr/games/dolphin-emu (XWayland) if absent.
+# - Turnip Adreno 610: TU_DEBUG=noconform,sysmem (+123% GC 2x FPS, +28% Wii 1x FPS, -64% frame SD)
+# - Fixes Debian SDL2 GameControllerDB naming mismatch (030081b8... -> "Xbox 360 Controller")
+# - Scoped libduo_dolphin_opt.so: A73/A53 thread pinning (CPU->4, Video->5, Audio/Hotkey->0-3)
+#   + 2 MiB THP (MADV_HUGEPAGE) for Dolphin ARM64 JIT64 code cache
+# - Auto-disables conflicting virtual GC Port 1 (-C Dolphin.Core.SIDevice0=0) on Wii launches
+#   so Wii Classic Controller has zero simultaneous GC/Classic A/B button collision
 # - Respects DUORETROID_GAMEMODE_OWNED=1 to keep duo-gamemode-ctl refcounts balanced
 # - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
 set -euo pipefail
 
-export TU_DEBUG="${TU_DEBUG:-noconform}"
+# Adreno 610 Turnip: GC/Wii EFB copy + TEV multi-pass splits thrash 256 KB GMEM; sysmem yields +19% to +123% FPS
+export TU_DEBUG="${TU_DEBUG:-noconform,sysmem}"
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
@@ -17,9 +22,22 @@ export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/duostack/duoretroid/mesa_shaders/gc}"
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
 
+# Fix Debian Trixie SDL2 GameControllerDB naming InputPlumber's Xbox 360 pad "Atari Xbox 360 Game Controller"
+# so GCPadNew.ini, WiimoteNew.ini, and Hotkeys.ini ("SDL/0/Xbox 360 Controller") work 100% out of the box!
+if [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ]; then
+    export SDL_GAMECONTROLLERCONFIG="030081b85e0400008e02000001000000,Xbox 360 Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,platform:Linux"
+fi
+
 mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
 
-DOLPHIN_BIN="${DUO_DOLPHIN_BIN:-/usr/games/dolphin-emu}"
+# Prefer native Wayland-WSI Cortex-A73 Dolphin build when installed; fall back to distro binary
+if [ -n "${DUO_DOLPHIN_BIN:-}" ]; then
+    DOLPHIN_BIN="$DUO_DOLPHIN_BIN"
+elif [ -x /opt/dolphin-duo/bin/dolphin-emu ]; then
+    DOLPHIN_BIN="/opt/dolphin-duo/bin/dolphin-emu"
+else
+    DOLPHIN_BIN="/usr/games/dolphin-emu"
+fi
 if [ ! -x "$DOLPHIN_BIN" ]; then
     DOLPHIN_BIN="$(command -v dolphin-emu || true)"
 fi
@@ -28,8 +46,8 @@ if [ -z "$DOLPHIN_BIN" ] || [ ! -x "$DOLPHIN_BIN" ]; then
     exit 127
 fi
 
-# WSI selection: Debian trixie dolphin-emu 2503 links VK_KHR_xlib_surface (no VK_KHR_wayland_surface).
-# When using Vulkan on an X11-WSI-only binary, route through KWin's rootless XWayland (:0) automatically.
+# WSI selection: native Wayland-WSI (VK_KHR_wayland_surface -> XR24 UBWC direct scanout) when supported,
+# or seamless KWin XWayland (QT_QPA_PLATFORM=xcb) fallback for X11-WSI-only distro binaries.
 if [ -z "${QT_QPA_PLATFORM:-}" ]; then
     if grep -qao 'VK_KHR_wayland_surface' "$DOLPHIN_BIN" 2>/dev/null; then
         export QT_QPA_PLATFORM="wayland"
@@ -45,20 +63,50 @@ if [ -z "${QT_QPA_PLATFORM:-}" ]; then
     fi
 fi
 
+# Scoped A73/A53 thread pinning + 2 MiB THP JIT arena micro-shim
+export DUO_DOLPHIN_THREAD_PIN="${DUO_DOLPHIN_THREAD_PIN:-1}"
+export DUO_DOLPHIN_JIT_THP="${DUO_DOLPHIN_JIT_THP:-1}"
+if [ -r /usr/local/lib/libduo_dolphin_opt.so ] && { [ "$DUO_DOLPHIN_THREAD_PIN" != "0" ] || [ "$DUO_DOLPHIN_JIT_THP" != "0" ]; }; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/libduo_dolphin_opt.so:*) ;;
+        *) export LD_PRELOAD="/usr/local/lib/libduo_dolphin_opt.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+
+# Detect Wii ROM launches so virtual GC Port 1 doesn't collide with Wii Classic Controller A/B buttons
+IS_WII_ROM=0
+for arg in "$@"; do
+    low="${arg,,}"
+    if [[ "$low" == *.wbfs || "$low" == *.wad || "$low" == */wii/* ]]; then
+        IS_WII_ROM=1
+        break
+    fi
+done
+
 # Build Dolphin arguments:
-# - If called with a ROM path (first arg does not start with '-'), launch directly in batch fullscreen mode (-b -e "$@")
+# - If called with a ROM path (first arg does not start with '-'), launch directly in batch fullscreen mode
 # - If caller already passed Dolphin flags (e.g. -b, -e, -C, --help), forward verbatim
 DOLPHIN_ARGS=()
 if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
-    DOLPHIN_ARGS=(-b -e "$@")
+    if [ "$IS_WII_ROM" -eq 1 ]; then
+        DOLPHIN_ARGS=(-b -C Dolphin.Core.SIDevice0=0 -e "$@")
+    else
+        DOLPHIN_ARGS=(-b -e "$@")
+    fi
 else
     DOLPHIN_ARGS=("$@")
 fi
 
-# When DuoRetroid already owns duo-gamemode-ctl, exec directly with A73 pinning and no double refcount
+# When libduo_dolphin_opt.so pins threads internally, skip outer taskset -c 4-7 so Audio/Hotkey reach A53 0-3
+USE_INNER_PIN=0
+if [ -r /usr/local/lib/libduo_dolphin_opt.so ] && [ "$DUO_DOLPHIN_THREAD_PIN" != "0" ]; then
+    USE_INNER_PIN=1
+fi
+
+# When DuoRetroid already owns duo-gamemode-ctl, exec directly with no double refcount
 if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
     LAUNCH_PREFIX=()
-    if command -v taskset >/dev/null 2>&1; then
+    if [ "$USE_INNER_PIN" -eq 0 ] && command -v taskset >/dev/null 2>&1; then
         LAUNCH_PREFIX+=(taskset -c 4-7)
     fi
     if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
@@ -74,6 +122,9 @@ if [ "$FAN_PROF" != "quiet" ] && command -v uclampset >/dev/null 2>&1 && uclamps
 fi
 
 if [ -x /usr/local/bin/duo-gamemode ]; then
+    if [ "$USE_INNER_PIN" -eq 1 ]; then
+        exec env DUO_GAMEMODE_NO_TASKSET=1 /usr/local/bin/duo-gamemode "${UCLAMP_PREFIX[@]}" "$DOLPHIN_BIN" "${DOLPHIN_ARGS[@]}"
+    fi
     exec /usr/local/bin/duo-gamemode "${UCLAMP_PREFIX[@]}" "$DOLPHIN_BIN" "${DOLPHIN_ARGS[@]}"
 fi
 

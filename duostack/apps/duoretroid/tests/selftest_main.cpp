@@ -453,6 +453,31 @@ public:
                 return fail(QStringLiteral("Azahar StandaloneLaunchPlan must set TU_DEBUG=noconform,sysmem and skip outer taskset/MangoHud"));
             }
 
+            // Verify Tier 3 Dolphin (GC/Wii) launch plan (TU_DEBUG=noconform,sysmem + inner big.LITTLE pin) & PS2/disc .zip/.7z archive extraction predicate
+            SystemSpec gcSys;
+            gcSys.id = QStringLiteral("gc");
+            RomEntry gcRom;
+            gcRom.systemId = QStringLiteral("gc");
+            gcRom.filePath = QStringLiteral("/tmp/windwaker.iso");
+            const StandaloneLaunchPlan dolPlan = RetroidDeckWindow::buildStandaloneLaunchPlan(
+                QStringLiteral("/usr/local/bin/dolphin-duo"), {gcRom.filePath}, gcRom, gcSys, pspCfg, true, mhDir,
+                QStringLiteral("/usr/bin/taskset"), QStringLiteral("/usr/bin/uclampset"),
+                QStringLiteral("/usr/bin/mangohud"), cleanEnv);
+            if (dolPlan.program != QLatin1String("/usr/bin/uclampset") ||
+                dolPlan.args.contains(QStringLiteral("/usr/bin/taskset")) ||
+                dolPlan.env.value(QStringLiteral("TU_DEBUG")) != QLatin1String("noconform,sysmem") ||
+                !dolPlan.args.contains(QStringLiteral("/usr/local/bin/dolphin-duo"))) {
+                return fail(QStringLiteral("Dolphin StandaloneLaunchPlan must set TU_DEBUG=noconform,sysmem and skip outer taskset"));
+            }
+            if (!RommDownloadManager::needsArchiveExtraction(QStringLiteral("ps2"), QStringLiteral("Dragon Quest VIII (USA).zip")) ||
+                !RommDownloadManager::needsArchiveExtraction(QStringLiteral("ps2"), QStringLiteral("Game.7z")) ||
+                !RommDownloadManager::needsArchiveExtraction(QStringLiteral("gc"), QStringLiteral("Zelda.zip")) ||
+                !RommDownloadManager::needsArchiveExtraction(QStringLiteral("wii"), QStringLiteral("FE.7z")) ||
+                RommDownloadManager::needsArchiveExtraction(QStringLiteral("ps2"), QStringLiteral("Dirge.iso")) ||
+                RommDownloadManager::needsArchiveExtraction(QStringLiteral("gba"), QStringLiteral("GoldenSun.zip"))) {
+                return fail(QStringLiteral("RommDownloadManager::needsArchiveExtraction predicate mismatch"));
+            }
+
             // Verify RetroArch --appendconfig DSI-1 1200x675 swapchain fix (prevents 1728x3072 portrait-overscan bug)
             const QString raAppend = RetroidDeckWindow::buildRetroArchAppendConfig(
                 QStringLiteral("vulkan"), false,

@@ -12,6 +12,7 @@
 #include <QVector>
 
 class QNetworkReply;
+class QProcess;
 class QTimer;
 
 namespace duoshared {
@@ -55,6 +56,7 @@ public:
     // Helpers exposed for selftest verification
     static bool checkFreeSpacePreflight(const QString &dirPath, qint64 requiredBytes, qint64 marginBytes, qint64 *availBytesOut = nullptr);
     static QString sanitizeSubfolderName(const QString &raw);
+    static bool needsArchiveExtraction(const QString &systemId, const QString &fileName);
 
 Q_SIGNALS:
     void jobsChanged();
@@ -75,6 +77,8 @@ private:
 
     QString m_activeJobId;
     QPointer<QNetworkReply> m_activeReply;
+    QPointer<QProcess> m_extractProc;
+    QString m_extractStagingDir;
     QFile m_activePartFile;
     qint64 m_activeFileResumeOffset = 0;
     qint64 m_activeJobPriorFilesBytes = 0;
@@ -99,6 +103,9 @@ private:
     void handleReplyReadyRead();
     void handleReplyFinished();
     void finalizeCompletedJob(RommDownloadJob &job);
+    void startArchiveExtraction(RommDownloadJob &job, const QString &archivePartPath);
+    void finishArchiveExtraction(const QString &jobId, const QString &archivePartPath, const QString &stagingDir, int exitCode);
+    void completeInstalledJob(RommDownloadJob &job, const QStringList &installedPaths, const QString &entryPath, qint64 totalInstalledBytes);
     void finishActiveTransferCleanup();
     void updateKeepAwake();
     bool atomicMoveFile(const QString &srcPath, const QString &dstPath, QString *errOut) const;

@@ -2874,12 +2874,15 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
 
     const QString emuBaseLower = QFileInfo(emuBin).fileName().toLower();
     const bool isAzahar = (emuBaseLower == QLatin1String("azahar"));
+    const bool isDolphin = (emuBaseLower == QLatin1String("dolphin-duo") ||
+                            emuBaseLower.startsWith(QLatin1String("dolphin-emu")));
 
     // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (matches OS-wide 60-duo-gpu.conf;
-    // Azahar PICA200 multi-pass render splits need sysmem on Adreno 610's 256 KB GMEM for +99-117% FPS)
+    // Azahar PICA200 and Dolphin GC/Wii EFB-copy multi-pass splits thrash Adreno 610's 256 KB GMEM;
+    // sysmem yields +99-117% 3DS 2x FPS, +123% GC 2x FPS, and +28% Wii 1x FPS!)
     setIfMissing(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD"), QStringLiteral("false"));
     setIfMissing(QStringLiteral("TU_DEBUG"),
-                 isAzahar ? QStringLiteral("noconform,sysmem") : QStringLiteral("noconform"));
+                 (isAzahar || isDolphin) ? QStringLiteral("noconform,sysmem") : QStringLiteral("noconform"));
     setIfMissing(QStringLiteral("mesa_glthread"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_GLTHREAD"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
@@ -2932,11 +2935,11 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
         chain.prepend(uclampsetBin);
     }
 
-    // Azahar uses internal big.LITTLE thread pinning (Core0->4, Core1/DSP->5, Vulkan->6-7, Qt/Audio->0-3);
-    // do not trap its Qt/Audio/DiskCache threads onto BIG 4-7 with an outer taskset when DUO_AZAHAR_THREAD_PIN != 0.
+    // Azahar & Dolphin use internal big.LITTLE thread pinning (Core0/CPU->4, Core1/Video->5,
+    // Vulkan/Shader->6-7, Qt/Audio/Hotkey->0-3); do not trap Audio/Qt onto BIG 4-7 with an outer taskset.
     const bool skipOuterTaskset =
-        isAzahar &&
-        (plan.env.value(QStringLiteral("DUO_AZAHAR_THREAD_PIN")) != QLatin1String("0"));
+        (isAzahar && (plan.env.value(QStringLiteral("DUO_AZAHAR_THREAD_PIN")) != QLatin1String("0"))) ||
+        (isDolphin && (plan.env.value(QStringLiteral("DUO_DOLPHIN_THREAD_PIN")) != QLatin1String("0")));
 
     if (!tasksetBin.isEmpty() && !skipOuterTaskset) {
         chain.prepend(QStringLiteral("4-7"));
