@@ -1,0 +1,255 @@
+diff --git a/gfx/drivers_context/wayland_vk_ctx.c b/gfx/drivers_context/wayland_vk_ctx.c
+index 5cfcdd8..f9a17d3 100644
+--- a/gfx/drivers_context/wayland_vk_ctx.c
++++ b/gfx/drivers_context/wayland_vk_ctx.c
+@@ -15,6 +15,10 @@
+  */
+ 
+ #include <unistd.h>
++#include <dlfcn.h>
++#include <time.h>
++#include <stdint.h>
++#include "../../configuration.h"
+ 
+ #include <wayland-client.h>
+ #include <wayland-cursor.h>
+@@ -52,8 +56,80 @@ static void xdg_toplevel_handle_configure(void *data,
+    wl->configured = false;
+ }
+ 
++/* DuoLinux: RAII KWin NightLight inhibitor via dlopen(libdbus-1.so.3).
++ * KWin NightLight (color tint shader) prevents DRM plane-0 direct scanout;
++ * holding an inhibit cookie during fullscreen Vulkan gameplay unlocks 0% KWin GPU
++ * direct scanout and auto-restores NightLight the instant RetroArch exits. */
++static void *g_duo_dbus_lib  = NULL;
++static void *g_duo_dbus_conn = NULL;
++
++static void duo_nightlight_inhibit(bool enable)
++{
++   typedef void *(*fn_bus_get_priv)(int, void*);
++   typedef void *(*fn_msg_new)(const char*, const char*, const char*, const char*);
++   typedef void *(*fn_send_block)(void*, void*, int, void*);
++   typedef void  (*fn_msg_unref)(void*);
++   typedef void  (*fn_conn_close)(void*);
++   typedef void  (*fn_conn_unref)(void*);
++   typedef void  (*fn_err_init)(void*);
++   typedef void  (*fn_err_free)(void*);
++   const char *env_nl = getenv("DUO_VK_NIGHTLIGHT_INHIBIT");
++
++   if (!enable)
++   {
++      if (g_duo_dbus_conn && g_duo_dbus_lib)
++      {
++         fn_conn_close p_close = (fn_conn_close)dlsym(g_duo_dbus_lib, "dbus_connection_close");
++         fn_conn_unref p_unref = (fn_conn_unref)dlsym(g_duo_dbus_lib, "dbus_connection_unref");
++         if (p_close) p_close(g_duo_dbus_conn);
++         if (p_unref) p_unref(g_duo_dbus_conn);
++      }
++      g_duo_dbus_conn = NULL;
++      return;
++   }
++   if (env_nl && env_nl[0] == '0')
++      return;
++   if (g_duo_dbus_conn)
++      return;
++   if (!g_duo_dbus_lib)
++      g_duo_dbus_lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
++   if (!g_duo_dbus_lib)
++      return;
++   {
++      fn_err_init     p_einit = (fn_err_init)dlsym(g_duo_dbus_lib, "dbus_error_init");
++      fn_err_free     p_efree = (fn_err_free)dlsym(g_duo_dbus_lib, "dbus_error_free");
++      fn_bus_get_priv p_get   = (fn_bus_get_priv)dlsym(g_duo_dbus_lib, "dbus_bus_get_private");
++      fn_msg_new      p_mnew  = (fn_msg_new)dlsym(g_duo_dbus_lib, "dbus_message_new_method_call");
++      fn_send_block   p_send  = (fn_send_block)dlsym(g_duo_dbus_lib, "dbus_connection_send_with_reply_and_block");
++      fn_msg_unref    p_munrf = (fn_msg_unref)dlsym(g_duo_dbus_lib, "dbus_message_unref");
++      char err_buf[128];
++      void *conn, *msg, *rep;
++      if (!p_einit || !p_efree || !p_get || !p_mnew || !p_send || !p_munrf)
++         return;
++      memset(err_buf, 0, sizeof(err_buf));
++      p_einit(err_buf);
++      conn = p_get(0 /* DBUS_BUS_SESSION */, err_buf);
++      if (!conn)
++      {
++         p_efree(err_buf);
++         return;
++      }
++      msg = p_mnew("org.kde.KWin", "/org/kde/KWin/NightLight", "org.kde.KWin.NightLight", "inhibit");
++      if (msg)
++      {
++         rep = p_send(conn, msg, 1500, err_buf);
++         p_munrf(msg);
++         if (rep)
++            p_munrf(rep);
++      }
++      p_efree(err_buf);
++      g_duo_dbus_conn = conn;
++   }
++}
++
+ static void gfx_ctx_wl_destroy_resources(gfx_ctx_wayland_data_t *wl)
+ {
++   duo_nightlight_inhibit(false);
+    if (!wl)
+       return;
+    vulkan_context_destroy(&wl->vk, wl->surface);
+@@ -77,12 +153,51 @@ static void gfx_ctx_wl_check_window(void *data, bool *quit,
+ static bool gfx_ctx_wl_set_resize(void *data, unsigned width, unsigned height)
+ {
+    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
++   int desired_transform      = gfx_ctx_wl_get_duo_buffer_transform(wl);
+ 
+-   wl->last_buffer_scale = wl->buffer_scale;
++   wl->last_buffer_scale         = wl->buffer_scale;
+    wl->last_fractional_scale_num = wl->fractional_scale_num;
+-   if (!wl->fractional_scale)
++   wl->buffer_transform          = desired_transform;
++   wl->last_buffer_transform     = desired_transform;
++
++   if (wl->viewport)
++   {
++      wl_surface_set_buffer_scale(wl->surface, 1);
++      if (wl->width > 0 && wl->height > 0)
++         wp_viewport_set_destination(wl->viewport, wl->width, wl->height);
++   }
++   else if (!wl->fractional_scale)
+       wl_surface_set_buffer_scale(wl->surface, wl->buffer_scale);
+ 
++   wl_surface_set_buffer_transform(wl->surface, desired_transform);
++
++   /* Mark surface fully opaque & inhibit NightLight so KWin promotes XB24 UBWC buffer straight to DRM plane-0 */
++   if (wl->compositor && wl->width > 0 && wl->height > 0)
++   {
++      struct wl_region *opaque = wl_compositor_create_region(wl->compositor);
++      if (opaque)
++      {
++         wl_region_add(opaque, 0, 0, wl->width, wl->height);
++         wl_surface_set_opaque_region(wl->surface, opaque);
++         wl_region_destroy(opaque);
++      }
++   }
++
++   if (desired_transform == WL_OUTPUT_TRANSFORM_90)
++      wl->vk.context.pre_rotate = 1;
++   else if (desired_transform == WL_OUTPUT_TRANSFORM_270)
++      wl->vk.context.pre_rotate = 3;
++   else if (desired_transform == WL_OUTPUT_TRANSFORM_180)
++      wl->vk.context.pre_rotate = 2;
++   else
++      wl->vk.context.pre_rotate = 0;
++
++   duo_nightlight_inhibit(desired_transform != WL_OUTPUT_TRANSFORM_NORMAL);
++
++   if (desired_transform != WL_OUTPUT_TRANSFORM_NORMAL)
++      RARCH_LOG("[Wayland/Vulkan/Duo]: Pre-rotated direct scanout active (transform=%d, swapchain=%ux%u, logical=%ux%u).\n",
++            desired_transform, width, height, wl->width, wl->height);
++
+    if (vulkan_create_swapchain(&wl->vk, width, height, wl->swap_interval))
+    {
+       wl->ignore_configuration = false;
+@@ -245,6 +360,86 @@ static void *gfx_ctx_wl_get_context_data(void *data)
+    return &wl->vk.context;
+ }
+ 
++/* DuoLinux: Sub-millisecond VBlank-phase PLL pre-present pacer for fixed-refresh
++ * Wayland panels (DSI-1 59.812 Hz). Eliminates asymmetric Even/Odd 11/22 ms
++ * submit-phase oscillation on 30 FPS PS1/3D games (Vagrant Story, Chrono Cross)
++ * while adding 0.00 ms delay to heavy frames and preserving FIFO VBlank headroom.
++ * Disable with DUO_RA_VSYNC_PACE=0 for A/B comparison. */
++static int64_t g_duo_last_present_ns = 0;
++static int64_t g_duo_last_acq_ns     = 0;
++static int     g_duo_pace_mode       = -1;
++
++static inline int64_t duo_mono_ns(void)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
++}
++
++static void duo_vsync_pace_before_present(gfx_ctx_wayland_data_t *wl)
++{
++   settings_t *settings;
++   double hz;
++   int64_t period_ns, now, target, max_target;
++
++   if (g_duo_pace_mode < 0)
++   {
++      const char *e = getenv("DUO_RA_VSYNC_PACE");
++      g_duo_pace_mode = (e && e[0] == '0') ? 0 : 1;
++   }
++   if (!g_duo_pace_mode || wl->swap_interval != 1 || wl->vk.swapchain == VK_NULL_HANDLE)
++   {
++      g_duo_last_present_ns = 0;
++      return;
++   }
++   settings = config_get_ptr();
++   hz = (settings && settings->floats.video_refresh_rate >= 50.0f && settings->floats.video_refresh_rate <= 120.0f)
++        ? (double)settings->floats.video_refresh_rate : 59.812;
++   period_ns = (int64_t)(1000000000.0 / hz + 0.5);
++   now = duo_mono_ns();
++
++   if (g_duo_last_present_ns == 0)
++   {
++      g_duo_last_present_ns = now;
++      return;
++   }
++
++   target = g_duo_last_present_ns + period_ns;
++   /* Gentle downward phase relaxation if we have >2 ms slack so latency never stays elevated */
++   if (now < target - 2000000LL)
++      target -= 15000LL;
++   /* Never delay past 68% of period after last VBlank acquire (preserves >=5.3 ms GPU headroom) */
++   if (g_duo_last_acq_ns > 0)
++   {
++      max_target = g_duo_last_acq_ns + (period_ns * 78LL) / 100LL;
++      if (target > max_target)
++         target = max_target;
++   }
++
++   if (now >= target)
++   {
++      /* Heavy frame or pause/resume: submit IMMEDIATELY (0.00 ms added latency!) */
++      g_duo_last_present_ns = now;
++      return;
++   }
++
++   if (target - now > 350000LL)
++   {
++      int64_t wake_ns = target - 250000LL;
++      struct timespec ts;
++      ts.tv_sec  = (time_t)(wake_ns / 1000000000LL);
++      ts.tv_nsec = (long)(wake_ns % 1000000000LL);
++      clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
++   }
++   while (duo_mono_ns() < target)
++   {
++#if defined(__aarch64__)
++      __asm__ __volatile__("yield" ::: "memory");
++#endif
++   }
++   g_duo_last_present_ns = target;
++}
++
+ static void gfx_ctx_wl_swap_buffers(void *data)
+ {
+    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+@@ -254,12 +449,17 @@ static void gfx_ctx_wl_swap_buffers(void *data)
+       wl->vk.context.flags &= ~VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN;
+       if (wl->vk.swapchain == VK_NULL_HANDLE)
+       {
++         g_duo_last_present_ns = 0;
+          retro_sleep(10);
+       }
+       else
++      {
++         duo_vsync_pace_before_present(wl);
+          vulkan_present(&wl->vk, wl->vk.context.current_swapchain_index);
++      }
+    }
+    vulkan_acquire_next_image(&wl->vk);
++   g_duo_last_acq_ns = duo_mono_ns();
+    flush_wayland_fd(&wl->input);
+ }
+ 

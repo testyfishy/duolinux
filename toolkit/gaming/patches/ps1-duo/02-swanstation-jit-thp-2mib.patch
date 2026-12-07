@@ -1,0 +1,20 @@
+diff --git a/src/common/jit_code_buffer.cpp b/src/common/jit_code_buffer.cpp
+index f768a57..1b7c981 100644
+--- a/src/common/jit_code_buffer.cpp
++++ b/src/common/jit_code_buffer.cpp
+@@ -44,8 +44,14 @@ bool JitCodeBuffer::Allocate(uint32_t size /* = 64 * 1024 * 1024 */, uint32_t fa
+ #endif
+ 
+   m_code_ptr = static_cast<uint8_t*>(mmap(nullptr, m_total_size, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0));
+-  if (!m_code_ptr)
++  if (!m_code_ptr || m_code_ptr == MAP_FAILED)
++  {
++    m_code_ptr = nullptr;
+     return false;
++  }
++#ifdef MADV_HUGEPAGE
++  madvise(m_code_ptr, m_total_size, MADV_HUGEPAGE);
++#endif
+ #else
+   return false;
+ #endif

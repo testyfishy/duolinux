@@ -32,6 +32,7 @@
 #include <QSurfaceFormat>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QThread>
 
 #include <cstdio>
@@ -492,10 +493,29 @@ public:
                 !raAppend.contains(QLatin1String("config_save_on_exit = \"false\"")) ||
                 !raAppend.contains(QLatin1String("libretro_info_path = \"/usr/share/libretro/info\"")) ||
                 !raAppend.contains(QLatin1String("core_info_savestate_bypass = \"true\"")) ||
-                !raAppend.contains(QLatin1String("vrr_runloop_enable = \"true\"")) ||
+                !raAppend.contains(QLatin1String("vrr_runloop_enable = \"false\"")) ||
+                !raAppend.contains(QLatin1String("video_refresh_rate = \"59.812000\"")) ||
+                !raAppend.contains(QLatin1String("audio_rate_control = \"true\"")) ||
+                !raAppend.contains(QLatin1String("audio_latency = \"64\"")) ||
                 !raAppend.contains(QLatin1String("sort_savefiles_enable = \"false\"")) ||
                 !raAppend.contains(QLatin1String("sort_savestates_enable = \"false\""))) {
-                return fail(QStringLiteral("RetroArch --appendconfig missing DSI-1 1200x675 swapchain or sort_savefiles_enable=false fix"));
+                return fail(QStringLiteral("RetroArch --appendconfig missing DSI-1 1200x675 swapchain, 59.812 Hz DRC, or sort_savefiles_enable=false fix"));
+            }
+            {
+                RomEntry psxRom;
+                psxRom.systemId = QStringLiteral("psx");
+                psxRom.filePath = QStringLiteral("/tmp/vagrant.cue");
+                SystemSpec psxSys;
+                psxSys.id = QStringLiteral("psx");
+                const StandaloneLaunchPlan raPlan = RetroidDeckWindow::buildStandaloneLaunchPlan(
+                    QStringLiteral("/usr/bin/retroarch"), {psxRom.filePath}, psxRom, psxSys, pspCfg, true, mhDir,
+                    QStringLiteral("/usr/bin/taskset"), QStringLiteral("/usr/bin/uclampset"),
+                    QStringLiteral("/usr/bin/mangohud"), cleanEnv);
+                if (raPlan.env.value(QStringLiteral("TU_DEBUG")) != QLatin1String("noconform") ||
+                    raPlan.env.value(QStringLiteral("MESA_VK_WSI_PRESENT_MODE")) != QLatin1String("fifo") ||
+                    raPlan.env.value(QStringLiteral("DUO_RA_VSYNC_PACE")) != QLatin1String("1")) {
+                    return fail(QStringLiteral("RetroArch launch plan missing GMEM+LRZ / FIFO / VBlank PLL pacer env"));
+                }
             }
 
             // Verify MangoHud v0.7.x timestamped CSV ingestion (skips _summary.csv, parses multi-line v0.7.1 header)
@@ -1551,6 +1571,21 @@ with ReusableServer(("127.0.0.1", PORT), Handler) as httpd:
 } // namespace duoretroid
 
 int main(int argc, char *argv[]) {
+    // Safety guard: never allow selftest mock ROMs/BIOS ("MOCK_BIOS") to clobber a real user HOME!
+    QTemporaryDir autoSandboxHome;
+    if (qEnvironmentVariableIsEmpty("DUORETROID_SELFTEST_ALLOW_REAL_HOME")) {
+        const QString curHome = QString::fromLocal8Bit(qgetenv("HOME"));
+        if (curHome.isEmpty() || curHome == QLatin1String("/home/duo") || curHome == QLatin1String("/root")) {
+            if (autoSandboxHome.isValid()) {
+                const QByteArray sb = autoSandboxHome.path().toLocal8Bit();
+                qputenv("HOME", sb);
+                qputenv("XDG_CONFIG_HOME", sb + "/.config");
+                qputenv("XDG_DATA_HOME", sb + "/.local/share");
+                qputenv("XDG_CACHE_HOME", sb + "/.cache");
+            }
+        }
+    }
+
     QSurfaceFormat glFmt;
     glFmt.setRenderableType(QSurfaceFormat::OpenGLES);
     glFmt.setVersion(3, 0);

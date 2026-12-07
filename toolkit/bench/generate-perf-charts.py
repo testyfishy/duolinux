@@ -658,6 +658,7 @@ def generate_system_workload_chart() -> None:
     nds_fps = float(emu_by_id["nds"]["optimized"]["avg_fps"])                                       # 59.99 (DQ IX 3D)
     nds_sd = float(emu_by_id["nds"]["optimized"]["sd_ms"])                                          # 0.096 ms
     psx_fps = float(emu_by_id["psx"]["optimized"]["avg_fps"])                                       # 59.84 (Vagrant Story 3x)
+    psx_sd = float(emu_by_id["psx"]["optimized"]["sd_ms"])                                          # 0.058 ms
     psx_4x = float(emu_by_id["psx"]["stretch_tier"]["avg_fps"])                                     # 59.82 (4x HD)
     wii_fps = float(emu_by_id["wii"]["optimized"]["med_fps"])                                       # 57.61 (FE Radiant Dawn)
     wii_pct = float(emu_by_id["wii"]["optimized"]["pct_of_native_target"])                          # 96.0%
@@ -679,8 +680,8 @@ def generate_system_workload_chart() -> None:
         ("CrossCode (Hideout In-Game)", cc_fps, f"{cc_fps:.1f} FPS · 1% low 55.7 · 0% x86", C_TEAL, False),
         ("1080p60 Video (libmpv2 VK)", vid_fps, f"{vid_fps:.1f} FPS · 0 drops · 0.00% KWin", C_AMBER, False),
         ("Azahar 3DS 2× (Bravely Default)", aza_bd_fps, f"{aza_bd_fps:.1f} FPS · RE Rev 1× {aza_re_fps:.1f}/30 ({aza_re_pct:.0f}%)", C_EMERALD, False),
-        ("melonDS DS (DQ IX 3D Dual)", nds_fps, f"{nds_fps:.1f} FPS · SD {nds_sd:.2f} ms · 0 xruns", C_EMERALD, False),
-        ("PS1 3×/4× (Vagrant Story PGXP)", psx_fps, f"{psx_fps:.1f} FPS · 0.00% KWin · 4× {psx_4x:.1f}", C_EMERALD, False),
+        ("melonDS DS (DQ IX / PKMN B2)", nds_fps, f"{nds_fps:.1f} FPS · SD {nds_sd:.2f} ms · B2 59.8", C_EMERALD, False),
+        ("PS1 3×/4× (Vagrant / Chrono PGXP)", psx_fps, f"{psx_fps:.1f} FPS · SD {psx_sd:.2f} ms · 0.00% KWin", C_EMERALD, False),
         ("Dolphin Wii (FE Radiant Dawn)", wii_fps, f"{wii_fps:.1f} FPS ({wii_pct:.0f}%) · XR24 Direct Scanout", C_EMERALD, False),
         ("FF VI (Narshe / ATB · DXVK)", ff6_narshe, f"{ff6_narshe:.1f} / {ff6_atb:.1f} FPS · {ff6_max:.1f} Max", C_VIOLET, False),
         ("PPSSPP 3×/4× (Project Diva)", psp_fps, f"{psp_fps:.1f}/30 ({psp_pct:.1f}%) · 0.00% KWin · 0 RPM", C_EMERALD, False),

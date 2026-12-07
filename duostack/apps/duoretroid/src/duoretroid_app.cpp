@@ -2876,13 +2876,19 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
     const bool isAzahar = (emuBaseLower == QLatin1String("azahar"));
     const bool isDolphin = (emuBaseLower == QLatin1String("dolphin-duo") ||
                             emuBaseLower.startsWith(QLatin1String("dolphin-emu")));
+    const bool isRetroArch = (emuBaseLower == QLatin1String("retroarch"));
 
     // Proven SM6125 Turnip Vulkan 1.3 + Freedreno GLES tuning (matches OS-wide 60-duo-gpu.conf;
     // Azahar PICA200 and Dolphin GC/Wii EFB-copy multi-pass splits thrash Adreno 610's 256 KB GMEM;
-    // sysmem yields +99-117% 3DS 2x FPS, +123% GC 2x FPS, and +28% Wii 1x FPS!)
+    // sysmem yields +99-117% 3DS 2x FPS, +123% GC 2x FPS, and +28% Wii 1x FPS!
+    // RetroArch Turnip Vulkan keeps GMEM+LRZ enabled and enforces deterministic FIFO + VBlank-phase PLL pacing.)
     setIfMissing(QStringLiteral("MESA_VK_ENABLE_SUBMIT_THREAD"), QStringLiteral("false"));
     setIfMissing(QStringLiteral("TU_DEBUG"),
                  (isAzahar || isDolphin) ? QStringLiteral("noconform,sysmem") : QStringLiteral("noconform"));
+    if (isRetroArch) {
+        setIfMissing(QStringLiteral("MESA_VK_WSI_PRESENT_MODE"), QStringLiteral("fifo"));
+        setIfMissing(QStringLiteral("DUO_RA_VSYNC_PACE"), QStringLiteral("1"));
+    }
     setIfMissing(QStringLiteral("mesa_glthread"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_GLTHREAD"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_SHADER_CACHE_MAX_SIZE"), QStringLiteral("2G"));
@@ -3427,16 +3433,20 @@ QString RetroidDeckWindow::buildRetroArchAppendConfig(const QString &videoDriver
         "core_info_savestate_bypass = \"true\"\n"
         "video_driver = \"%1\"\n"
         "audio_driver = \"pulse\"\n"
-        "audio_latency = \"24\"\n"
+        "audio_sync = \"true\"\n"
+        "audio_rate_control = \"true\"\n"
+        "audio_max_timing_skew = \"0.050000\"\n"
+        "audio_latency = \"64\"\n"
         "menu_driver = \"ozone\"\n"
         "video_fullscreen = \"true\"\n"
         "video_windowed_fullscreen = \"true\"\n"
         "video_fullscreen_x = \"1200\"\n"
         "video_fullscreen_y = \"675\"\n"
+        "video_refresh_rate = \"59.812000\"\n"
         "video_max_swapchain_images = \"2\"\n"
         "vulkan_gpu_index = \"0\"\n"
         "video_vsync = \"true\"\n"
-        "vrr_runloop_enable = \"true\"\n"
+        "vrr_runloop_enable = \"false\"\n"
         "network_cmd_enable = \"true\"\n"
         "network_cmd_port = \"55355\"\n"
         "savestate_auto_index = \"false\"\n"
