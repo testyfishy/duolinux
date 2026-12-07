@@ -2123,7 +2123,7 @@ private:
             return QStringLiteral("Quiet: Whisper airflow (≤60 PWM) · A73 1.40 GHz / GPU 600 MHz · 0 mA USB drain.");
         if (key == QLatin1String("performance"))
             return QStringLiteral("Max Override: Uncapped clocks (A73 2.02 GHz / GPU %1 MHz) & full fan · may drain on 1.5 A USB.").arg(gpuMax);
-        return QStringLiteral("Balanced (Default): Quiet & fast (≤80 PWM) · A73 1.80 GHz / GPU %1 MHz · CPU-first 74 °C thermal shield.").arg(gpuMax);
+        return QStringLiteral("Balanced (Default): Quiet & fast (≤80 PWM) · A73 2.02 GHz / GPU %1 MHz · CPU-first 76 °C thermal shield.").arg(gpuMax);
     }
 
     void discoverTelemetryPaths() {

@@ -183,7 +183,7 @@ struct ProfileCfg {
     double kickSec = 0.6;
     double minPwm = 26.0;
     double minStopPwm = 20.0;
-    double piTargetC = 73.0;
+    double piTargetC = 76.0;
     double acousticCap = 80.0;
     double slewUpPerSec = 2.0;
     double slewDownPerSec = 1.0;
@@ -242,8 +242,8 @@ ProfileCfg loadProfile(bool *fromOverride = nullptr) {
     } else {
         cfg.name = "balanced";
         cfg.curve = {
-            {54.0, 0.0}, {61.0, 26.0}, {68.0, 44.0},
-            {73.0, 60.0}, {77.0, 74.0}, {81.0, 80.0},
+            {54.0, 0.0}, {61.0, 28.0}, {68.0, 48.0},
+            {73.0, 66.0}, {76.0, 76.0}, {79.0, 80.0},
         };
         cfg.startC = 61.0;
         cfg.stopC = 54.0;
@@ -251,23 +251,23 @@ ProfileCfg loadProfile(bool *fromOverride = nullptr) {
         cfg.kickSec = 0.6;
         cfg.minPwm = 26.0;
         cfg.minStopPwm = 20.0;
-        cfg.piTargetC = 73.0;
+        cfg.piTargetC = 76.0;
         cfg.acousticCap = 80.0;
         cfg.slewUpPerSec = 2.0;
         cfg.slewDownPerSec = 1.0;
         cfg.softDvfsEnabled = true;
-        // Thermal-gated 2016 MHz quiet boost + CPU-first thermal shield (GPU uncapped through 78 C):
-        //   L0 (<68 C, re-engage <=64 C): cpufreq-cpu4 state 0 = 2016 MHz,   GPU uncapped (HW_MAX)
-        //   L1 (>=68 C, release <=64 C):  cpufreq-cpu4 state 1 = 1804.8 MHz, GPU uncapped (HW_MAX)
-        //   L2 (>=74 C, release <=70 C):  cpufreq-cpu4 state 2 = 1536 MHz,   GPU uncapped (HW_MAX)
-        //   L3 (>=78 C, release <=74 C):  cpufreq-cpu4 state 3 = 1401.6 MHz, GPU 820 MHz
-        //   L4 (>=82 C, release <=78 C):  cpufreq-cpu4 state 4 = 1056 MHz,   GPU 600 MHz
-        // Original quiet fan curve preserved (PWM strictly <= 80, zero 7.4-8.0 kHz cavity whine).
+        // Widened thermal-gated 2016 MHz quiet boost + CPU-first thermal shield (GPU uncapped through 83 C):
+        //   L0 (<76 C, re-engage <=72 C): cpufreq-cpu4 state 0 = 2016 MHz,   GPU uncapped (HW_MAX)
+        //   L1 (>=76 C, release <=72 C):  cpufreq-cpu4 state 1 = 1804.8 MHz, GPU uncapped (HW_MAX)
+        //   L2 (>=80 C, release <=76 C):  cpufreq-cpu4 state 2 = 1536 MHz,   GPU uncapped (HW_MAX)
+        //   L3 (>=83 C, release <=79 C):  cpufreq-cpu4 state 3 = 1401.6 MHz, GPU 820 MHz
+        //   L4 (>=86 C, release <=82 C):  cpufreq-cpu4 state 4 = 1056 MHz,   GPU 600 MHz
+        // Quiet acoustic cap preserved (PWM strictly <= 80, zero 7.4-8.0 kHz cavity whine).
         cfg.softSteps = {
-            {68.0, 64.0, 1, 0},
-            {74.0, 70.0, 2, 0},
-            {78.0, 74.0, 3, 820},
-            {82.0, 78.0, 4, 600},
+            {76.0, 72.0, 1, 0},
+            {80.0, 76.0, 2, 0},
+            {83.0, 79.0, 3, 820},
+            {86.0, 82.0, 4, 600},
         };
     }
     return cfg;
@@ -511,8 +511,8 @@ public:
             }
         }
 
-        // Fast 2.0 s downshift out of L0 turbo (2016 -> 1804.8 MHz) prevents heatsink pre-heat overshoot
-        const double reqDwell = (level_ == 0 && desired == 1 && cfg.name == "balanced") ? 2.0 : kSoftDvfsDwellSec;
+        // Fast 2.0 s downshift out of L0 turbo (2016 -> L1+) prevents heatsink pre-heat overshoot during rapid ramps
+        const double reqDwell = (level_ == 0 && desired >= 1 && cfg.name == "balanced") ? 2.0 : kSoftDvfsDwellSec;
         if ((now - pendingSince_) >= reqDwell) {
             level_ = desired;
             pendingSince_ = 0.0;
