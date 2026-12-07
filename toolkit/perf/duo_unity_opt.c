@@ -133,6 +133,10 @@ static int g_opt_icall_fast = 1;
 static int g_opt_rect_set   = 1;
 static int g_opt_rect_dirty = 1;
 static int g_opt_mat_float  = 1;
+static int g_opt_qpc        = 1;
+static int g_opt_tf_noop    = 1;
+static int g_opt_go_active  = 1;
+static int g_opt_shader_id  = 1;
 
 static void log_msg(const char *msg) {
     if (!g_log) return;
@@ -561,6 +565,11 @@ static void hook_tf_set_localPos(void *self, const float *in) {
     if (self && in) {
         uint8_t *nat = *(uint8_t **)((uint8_t *)self + 0x10);
         if (nat) {
+            if (g_opt_tf_noop && g_fn_native_tf_get_localPos) {
+                float cur[4];
+                float *r = (float *)g_fn_native_tf_get_localPos(nat, cur);
+                if (memcmp(r, in, 12) == 0) return;
+            }
             g_fn_native_tf_set_localPos(nat, in);
             return;
         }
@@ -572,11 +581,65 @@ static void hook_tf_set_pos(void *self, const float *in) {
     if (self && in) {
         uint8_t *nat = *(uint8_t **)((uint8_t *)self + 0x10);
         if (nat) {
+            if (g_opt_tf_noop && g_fn_native_tf_get_pos) {
+                float cur[4];
+                float *r = (float *)g_fn_native_tf_get_pos(nat, cur);
+                if (memcmp(r, in, 12) == 0) return;
+            }
             g_fn_native_tf_set_pos(nat, in);
             return;
         }
     }
     orig_tf_set_pos(self, in);
+}
+
+/* ---------------- [F4-S2A] GameObject::SetActive & Shader::PropertyToID ---------------- */
+typedef void (*pfn_go_setactive_t)(void *self, uint8_t val);
+static pfn_go_setactive_t orig_go_setActive = NULL;
+static void hook_go_setActive(void *self, uint8_t val) {
+    if (self && off_go_activeSelf) {
+        uint8_t *nat = *(uint8_t **)((uint8_t *)self + 0x10);
+        if (nat && ((*(uint8_t *)(nat + off_go_activeSelf) != 0) == (val != 0))) {
+            return;
+        }
+    }
+    orig_go_setActive(self, val);
+}
+
+typedef int32_t (*pfn_shader_prop_t)(void *il2cpp_str);
+static pfn_shader_prop_t orig_shader_propToId = NULL;
+typedef struct {
+    uint32_t hash;
+    int32_t len;
+    int32_t propId;
+    uint16_t chars[32];
+} ShaderPropCacheEntry;
+static ShaderPropCacheEntry g_sp_cache[256];
+
+static int32_t hook_shader_propToId(void *il2cpp_str) {
+    if (il2cpp_str) {
+        int32_t len = *(const int32_t *)((const uint8_t *)il2cpp_str + 0x10);
+        if (len > 0 && len <= 32) {
+            const uint16_t *ch = (const uint16_t *)((const uint8_t *)il2cpp_str + 0x14);
+            uint32_t h = 2166136261u;
+            for (int32_t i = 0; i < len; i++) {
+                h ^= ch[i];
+                h *= 16777619u;
+            }
+            if (h == 0) h = 1;
+            ShaderPropCacheEntry *e = &g_sp_cache[h & 255u];
+            if (e->hash == h && e->len == len && memcmp(e->chars, ch, (size_t)len * 2) == 0) {
+                return e->propId;
+            }
+            int32_t id = orig_shader_propToId(il2cpp_str);
+            e->hash = h;
+            e->len = len;
+            e->propId = id;
+            memcpy(e->chars, ch, (size_t)len * 2);
+            return id;
+        }
+    }
+    return orig_shader_propToId(il2cpp_str);
 }
 
 /* ---------------- [S3A] Universal Boehm GC Write-Barrier Scan & Patch ---------------- */
@@ -800,10 +863,88 @@ static void hook_il2cpp_add_internal_call(const char *name, void *method) {
             log_msg("[duo_unity_opt] S3C hooked Transform::set_position_Injected");
             g_real_add_icall(name, (void *)hook_tf_set_pos);
             return;
+        } else if (g_opt_go_active && strcmp(name, "UnityEngine.GameObject::SetActive") == 0) {
+            orig_go_setActive = (pfn_go_setactive_t)method;
+            log_msg("[duo_unity_opt] F4-S2A hooked GameObject::SetActive no-op guard");
+            g_real_add_icall(name, (void *)hook_go_setActive);
+            return;
+        } else if (g_opt_shader_id && strcmp(name, "UnityEngine.Shader::PropertyToID") == 0) {
+            orig_shader_propToId = (pfn_shader_prop_t)method;
+            log_msg("[duo_unity_opt] F4-S2A hooked Shader::PropertyToID L1d cache");
+            g_real_add_icall(name, (void *)hook_shader_propToId);
+            return;
         }
     }
 
     g_real_add_icall(name, method);
+}
+
+/* ---------------- [F4-S1A-IAT] Pure x86_64 RDTSC QPC Fastpath ---------------- */
+typedef BOOL (WINAPI *pfn_QPC_t)(LARGE_INTEGER *);
+static pfn_QPC_t g_real_QPC = NULL;
+static uint64_t g_qpc_mul = 0;
+static int64_t g_qpc_offset = 0;
+static int g_qpc_ready = 0;
+
+static inline uint64_t read_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static void calibrate_rdtsc_qpc(void) {
+    if (!g_real_QPC) return;
+    LARGE_INTEGER freq, q0, q1;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return;
+
+    uint64_t t0 = read_rdtsc();
+    g_real_QPC(&q0);
+    Sleep(15);
+    uint64_t t1 = read_rdtsc();
+    g_real_QPC(&q1);
+
+    int64_t dq = q1.QuadPart - q0.QuadPart;
+    uint64_t dt = t1 - t0;
+    if (dq <= 0 || dt == 0) return;
+
+    double meas_hz = (double)dt * (double)freq.QuadPart / (double)dq;
+    static const uint64_t bases[3] = { 19200000ULL, 24000000ULL, 25000000ULL };
+    uint64_t exact_hz = 0;
+    for (int b = 0; b < 3 && !exact_hz; b++) {
+        for (int s = 0; s <= 10; s++) {
+            uint64_t cand = bases[b] << s;
+            double rel = (meas_hz - (double)cand) / (double)cand;
+            if (rel < 0) rel = -rel;
+            if (rel < 0.025) {
+                exact_hz = cand;
+                break;
+            }
+        }
+    }
+    if (!exact_hz || exact_hz <= (uint64_t)freq.QuadPart) return;
+
+    g_qpc_mul = (uint64_t)((((unsigned __int128)(uint64_t)freq.QuadPart << 64) + (exact_hz >> 1)) / exact_hz);
+    uint64_t ta = read_rdtsc();
+    g_real_QPC(&q1);
+    uint64_t tb = read_rdtsc();
+    uint64_t tmid = ta + ((tb - ta) >> 1);
+    int64_t scaled = (int64_t)(((unsigned __int128)tmid * g_qpc_mul) >> 64);
+    g_qpc_offset = q1.QuadPart - scaled;
+    g_qpc_ready = 1;
+
+    char msg[160];
+    snprintf(msg, sizeof(msg), "[duo_unity_opt] F4-S1A-IAT armed RDTSC QPC: exact_hz=%llu qpc_freq=%lld",
+             (unsigned long long)exact_hz, (long long)freq.QuadPart);
+    log_msg(msg);
+}
+
+static BOOL WINAPI hook_QueryPerformanceCounter(LARGE_INTEGER *lpPerformanceCount) {
+    if (__builtin_expect(g_qpc_ready && lpPerformanceCount != NULL, 1)) {
+        uint64_t t = read_rdtsc();
+        lpPerformanceCount->QuadPart = g_qpc_offset + (int64_t)(((unsigned __int128)t * g_qpc_mul) >> 64);
+        return TRUE;
+    }
+    return g_real_QPC(lpPerformanceCount);
 }
 
 /* ---------------- Synchronous UnityPlayer.dll IAT Hook on GetProcAddress ---------------- */
@@ -868,12 +1009,21 @@ static int hook_module_iat_getprocaddress(HMODULE hMod) {
                     g_real_GetProcAddress = (pfn_GetProcAddress_t)(uintptr_t)iat->u1.Function;
                     iat->u1.Function = (ULONGLONG)(uintptr_t)hook_GetProcAddress;
                     VirtualProtect(&iat->u1.Function, sizeof(ULONGLONG), oldp, &oldp);
-                    return 1;
+                }
+            } else if (g_opt_qpc && strcmp((const char *)ibn->Name, "QueryPerformanceCounter") == 0) {
+                DWORD oldp = 0;
+                if (VirtualProtect(&iat->u1.Function, sizeof(ULONGLONG), PAGE_READWRITE, &oldp)) {
+                    g_real_QPC = (pfn_QPC_t)(uintptr_t)iat->u1.Function;
+                    calibrate_rdtsc_qpc();
+                    if (g_qpc_ready) {
+                        iat->u1.Function = (ULONGLONG)(uintptr_t)hook_QueryPerformanceCounter;
+                    }
+                    VirtualProtect(&iat->u1.Function, sizeof(ULONGLONG), oldp, &oldp);
                 }
             }
         }
     }
-    return 0;
+    return g_real_GetProcAddress != NULL;
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
@@ -888,6 +1038,10 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             g_opt_rect_set   = env_on("DUO_UNITY_OPT_RECT_SET", 1);
             g_opt_rect_dirty = env_on("DUO_UNITY_OPT_RECT_DIRTY", 1);
             g_opt_mat_float  = env_on("DUO_UNITY_OPT_MAT_FLOAT", 1);
+            g_opt_qpc        = env_on("DUO_UNITY_OPT_QPC", 1);
+            g_opt_tf_noop    = env_on("DUO_UNITY_OPT_TF_NOOP", 1);
+            g_opt_go_active  = env_on("DUO_UNITY_OPT_GO_ACTIVE", 1);
+            g_opt_shader_id  = env_on("DUO_UNITY_OPT_SHADER_ID", 1);
 
             HMODULE hUP = GetModuleHandleA("UnityPlayer.dll");
             if (hUP && hook_module_iat_getprocaddress(hUP)) {

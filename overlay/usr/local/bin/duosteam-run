@@ -29,6 +29,8 @@ LEDGER_FEX_TSO=""
 FEX_EVMD_EXPLICIT="0"
 LEDGER_FEX_EVMD=""
 LEDGER_UNITY_OPT=""
+LEDGER_DXVK_CONFIG=""
+LEDGER_FEX_HALFBARRIER=""
 UNITY_OPT_EXPLICIT="0"
 UNITY_OPT_MODE="${DUOSTEAM_UNITY_OPT:-auto}"
 WAYLAND_MODE="0"
@@ -327,6 +329,16 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_UNITY_OPT="${lline#UOPT=}"
                 fi
                 ;;
+            DXVK=*)
+                if [ -n "${lline#DXVK=}" ]; then
+                    LEDGER_DXVK_CONFIG="${lline#DXVK=}"
+                fi
+                ;;
+            HB=*)
+                if [ -n "${lline#HB=}" ]; then
+                    LEDGER_FEX_HALFBARRIER="${lline#HB=}"
+                fi
+                ;;
             ARG=*)
                 LEDGER_EXTRA_ARGS+=("${lline#ARG=}")
                 ;;
@@ -357,6 +369,12 @@ try:
                     print("EVMD=" + ev)
             if "unityOpt" in g and isinstance(g["unityOpt"], bool):
                 print("UOPT=" + ("1" if g["unityOpt"] else "0"))
+            if "dxvkConfig" in g and isinstance(g["dxvkConfig"], str):
+                dc = g["dxvkConfig"].strip()
+                if dc:
+                    print("DXVK=" + dc)
+            if "fexHalfBarrierTso" in g and isinstance(g["fexHalfBarrierTso"], bool):
+                print("HB=" + ("1" if g["fexHalfBarrierTso"] else "0"))
             if "extraArgs" in g and isinstance(g["extraArgs"], list):
                 for item in g["extraArgs"]:
                     s = str(item).strip()
@@ -2260,22 +2278,31 @@ else
     if [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
         # Stage 1 Layer 2B winner: bounds glibc heap arenas (-20 MiB RSS, -59% page faults, -3 s boot).
         RENV["MALLOC_ARENA_MAX"]="${MALLOC_ARENA_MAX:-2}"
+        # SM6125 Frontier Hunt F4-S2B winner: 21.3 ms PipeWire quantum cuts audio wakeups 4x
+        # (+1.93 med / +4.66 1% low / -2.00 ms p99 on FF6 with 0 xruns; overridable via --env).
+        RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-1024/48000}"
+        RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
     fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
     RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
     RENV["WINEPREFIX"]="$PREFIX"
     RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
-    # Stage 1B + Layer 3A Turnip A610 + DXVK 2.7.1 winners:
+    # Stage 1B + Layer 3A + Frontier Hunt F1-S1C Turnip A610 + DXVK 2.7.1 winners:
     # - Disabling VK_EXT_graphics_pipeline_library fixes Unity 2019+ D3D11 black swapchains on A610.
+    # - Disabling VK_EXT_descriptor_buffer uses legacy descriptor sets with better A610 UCHE locality
+    #   (+1.70 med / +1.64 avg FF6; +3 overall / +23 Physics / -0.75 s wall-clock on 3DMark Ice Storm).
     # - Omitting dxgi.maxFrameLatency = 1 lets DXVK use its default 3-frame pipeline instead of
     #   CPU/GPU lockstep stalls (+16.4% FF6 Title median, +13.3% 3DMark Ice Storm).
     # - When uncapped (FPS_CAP=0), pair MESA_VK_WSI_PRESENT_MODE=immediate with dxgi.syncInterval=0 +
     #   dxgi.tearFree=False so Unity/D3D11 Present(1) VSync cannot half-rate-cliff or spike frame pacing
     #   (-62.0% FF6 Narshe frame-time SD 5.55->2.11 ms, -53.0% max spike 80.78->37.98 ms).
-    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3"
+    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False"
     if { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; } && [ "$FPS_CAP" = "0" ]; then
         RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
         RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.syncInterval = 0; dxgi.tearFree = False"
+    fi
+    if [ -n "$LEDGER_DXVK_CONFIG" ]; then
+        RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; ${LEDGER_DXVK_CONFIG}"
     fi
     if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
         RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
@@ -2286,6 +2313,9 @@ else
     RENV["FEX_VECTORTSOENABLED"]="${FEX_VECTORTSOENABLED:-0}"
     RENV["FEX_MEMCPYSETTSOENABLED"]="${FEX_MEMCPYSETTSOENABLED:-0}"
     RENV["FEX_MULTIBLOCK"]="${FEX_MULTIBLOCK:-1}"
+    if [ "$LEDGER_FEX_HALFBARRIER" = "1" ] && [ "$IS_WINE_JVM" = "0" ]; then
+        RENV["FEX_HALFBARRIERTSOENABLED"]="${FEX_HALFBARRIERTSOENABLED:-1}"
+    fi
 
     # Universal Unity IL2CPP Runtime Optimizer Shim (duo_unity_opt.dll):
     # Synchronous, RVA-independent, zero-depot-modification version.dll proxy
@@ -3431,35 +3461,11 @@ else
 fi
 CHILD_PID=$!
 
-# Lightweight self-terminating background helper: offloads wineserver, Square Enix audio (Sead*),
-# HID/XInput, and Wine MMDevAPI audio threads to LITTLE A53 0-3 while CHILD_PID is alive.
-if [ "$BIN_KIND" = "windows-pe" ] && [ "$A73_PIN" = "1" ]; then
-    (
-        trap - EXIT INT TERM
-        set +euo pipefail
-        declare -A PINNED_TIDS=()
-        MY_UID="$(id -u)"
-        while kill -0 "$CHILD_PID" 2>/dev/null; do
-            for comm_file in /proc/[0-9]*/task/[0-9]*/comm; do
-                [ -r "$comm_file" ] || continue
-                tid_dir="${comm_file%/comm}"
-                tid="${tid_dir##*/}"
-                [ -n "${PINNED_TIDS[$tid]:-}" ] && continue
-                read -r tname < "$comm_file" 2>/dev/null || continue
-                case "$tname" in
-                    wineserver|Sead*|HIDInput|wine_xinput*|wine_mmdevapi*)
-                        if [ -O "$comm_file" ] || [ "$MY_UID" = "0" ]; then
-                            taskset -pc 0-3 "$tid" >/dev/null 2>&1 || true
-                            PINNED_TIDS["$tid"]=1
-                        fi
-                        ;;
-                esac
-            done
-            sleep 2
-        done
-    ) &
-    PINNER_PID=$!
-fi
+# SM6125 Frontier Hunt F4-S2C: Zero-poll A53 offload!
+# wineserver is already pinned to A53 0-3 at launch above, and libduo_winetopo.so
+# intercepts prctl(PR_SET_NAME), pthread_setname_np(), and Wine's /proc/<pid>/task/<tid>/comm
+# writes instantaneously at thread birth (Sead*, HIDInput, wine_xinput*, wine_mmdevapi*,
+# dxvk-shader*, Mesa disk$/sh*/traceq) — eliminating the prior 2-second /proc glob storm.
 
 # Write live telemetry/state JSON atomically
 if [ -n "$STATE_FILE" ]; then

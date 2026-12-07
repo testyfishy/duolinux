@@ -1,0 +1,49 @@
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -207,12 +207,20 @@
+     }
+ 
+     // L1 Cache
+-    ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
+-
+-    // Calculate (tmp1 + ((ripreg & L1_ENTRIES_MASK) << 4)) for the address
+-    // L1Mask is pre-shifted.
+-    and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, RipReg, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
+-    add(TMP1, TMP1, TMP2);
++    if (!ThreadState->LookupCache->IsDynamicL1Cache()) {
++      // Constant L1 mask fastpath (20-bit = 1M entries / 16 MiB THP-backed L1):
++      // ldr + independent ubfiz execute in parallel on Cortex-A73 (-1 load, -1 cycle latency).
++      ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
++      ubfiz(ARMEmitter::Size::i64Bit, TMP2, RipReg, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)),
++            FEXCore::ilog2(LookupCache::MAX_L1_ENTRIES));
++      add(TMP1, TMP1, TMP2);
++    } else {
++      ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
++      // Calculate (tmp1 + ((ripreg & L1_ENTRIES_MASK) << 4)) for the address
++      // L1Mask is pre-shifted.
++      and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, RipReg, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++      add(TMP1, TMP1, TMP2);
++    }
+ 
+     ldp<ARMEmitter::IndexType::OFFSET>(TargetReg, TMP1, TMP1, 0);
+ 
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -367,6 +367,7 @@
+   uintptr_t GetL1Pointer() const {
+     return L1Pointer;
+   }
++  bool IsDynamicL1Cache() const { return DynamicL1Cache(); }
+   uintptr_t GetScaledL1PointerMask() const {
+     return L1PointerMask << FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry));
+   }
+@@ -465,7 +466,9 @@
+   // Start with 8k entries in L1 to give 128KB of L1 cache to each thread.
+   // Max out at 1 million entries to give each thread 16MB of L1 cache maximum.
+   constexpr static size_t MIN_L1_ENTRIES = 8 * 1024;        // Must be a power of 2
++public:
+   constexpr static size_t MAX_L1_ENTRIES = 1 * 1024 * 1024; // Must be a power of 2
++private:
+ 
+   constexpr static size_t CODE_SIZE = 128 * 1024 * 1024;
+   constexpr static size_t SIZE_PER_PAGE = FEXCore::Utils::FEX_PAGE_SIZE * sizeof(LookupCacheEntry);

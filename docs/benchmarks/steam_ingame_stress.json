@@ -1,15 +1,15 @@
 {
   "benchmark_name": "DuoLinux Real In-Game Steam Gameplay Stress & Global Runtime Optimization Benchmarks (All 4 Installed Steam Games — Before vs After + FEX-2612 & Reusable Unity IL2CPP Stack)",
-  "date_utc": "2026-12-07T00:50:00Z",
+  "date_utc": "2026-12-07T04:15:00Z",
   "target": {
     "host": "10.55.0.1",
     "kernel": "7.2.11-nf-va48-a73-p2",
     "mesa": "Mesa 26.3.1 (Clang IR PGO + 0006 LRZ)",
-    "fex": "FEX-2612 F1 (2 MiB PMD JIT + 0002 ForceTSOValidRanges fix + 0003 Cortex-A73 RET x30 RAS)",
-    "dxvk": "DXVK 2.7.1 ARM64EC ICF (uncapped dxgi.syncInterval=0 / tearFree=False)",
-    "wine": "Wine 11.16 Hangover (/dev/ntsync + winewayland.drv)",
-    "launcher": "/usr/local/bin/duosteam-run (zero manual overrides)",
-    "fan_profile": "balanced (PWM <= 80)",
+    "fex": "FEX-2612 F1 (2 MiB PMD JIT + 0002 ForceTSO + 0003 Cortex-A73 RET x30 RAS + 0004 ubfiz constant L1 mask)",
+    "dxvk": "DXVK 2.7.1 ARM64EC ICF (dxvk.enableDescriptorBuffer=False, uncapped dxgi.syncInterval=0 / tearFree=False)",
+    "wine": "Wine 11.16 Hangover (/dev/ntsync + winewayland.drv + 03 CNTVCT_EL0 QPC + 1-syscall NtYieldExecution)",
+    "launcher": "/usr/local/bin/duosteam-run (zero manual overrides, zero-poll libduo_winetopo.so v2, PIPEWIRE_LATENCY=1024/48000)",
+    "fan_profile": "balanced (2016/950 quiet PWM <= 80)",
     "syncthing_gamemode_autopause": true
   },
   "summary": {
@@ -43,11 +43,13 @@
     "wine_pe_dxvk_and_unity_il2cpp": [
       "Global uncapped DXVK (FPS_CAP=0): MESA_VK_WSI_PRESENT_MODE=immediate + dxgi.syncInterval=0 + dxgi.tearFree=False (-62% FF6 Narshe frame-time SD, -53% max spike)",
       "Upstream FEX-2612 Patch 0002 (0002-fex-fix-force-tso-valid-ranges-empty-block.patch): fixes Core.cpp BlockInForceTSOValidRange nesting bug globally for every MSVC 2019-2026 Windows PE game with VolatileMetadata and every FEX_EXTENDEDVOLATILEMETADATA target",
-      "Global FEX-2612 Cortex-A73 RAS Patch 0003 (0003-fex-arm64-use-lr-for-return-ras-prediction.patch): emits canonical ret (x30) instead of ret x11 (TMP2) in BranchOps.cpp so Cortex-A73's 16-entry hardware RAS predicts x86 RET (+3.3% bit-exact duobench_cpu_x64.exe 699.74 -> 677.31 ms; +1.11 med / +1.65 avg / +2.62 walking FPS on FF6)",
-      "Universal synchronous RVA-independent Unity IL2CPP runtime optimizer (toolkit/perf/duo_unity_opt.c -> /usr/local/lib/duosteam/shims/unity/version.dll, DUOSTEAM_UNITY_OPT=auto|1|0): prefix-local version.dll proxy (zero Steam depot modification) accelerating Boehm GC_write_barrier sticky-bit fastpath (-82%), ICall stack/NULL write-barriers, 12 core Unity ICalls via il2cpp_add_internal_call, Material::SetFloatImpl 256-entry L1d RB-node cache, and O(1) UpdateIfTransformDispatchIsDirty clean-root exit (+5.44 med FPS alone)",
+      "Global FEX-2612 Cortex-A73 RAS Patch 0003 (0003-fex-arm64-use-lr-for-return-ras-prediction.patch) + Constant L1 Mask Patch 0004 (0004-fex-arm64-constant-l1-mask-ubfiz.patch): canonical ret (x30) + parallel ldr+ubfiz constant 20-bit L1 mask (-1 load/-1 cycle per indirect branch, +1.02 avg / -1.1M dTLB FF6, 697 ms best duobench, 0 regression 3DMark)",
+      "Global Wine 11.16 ntdll.so Patch 03 (patches/wine/03-ntdll-arm64-cntvct-qpc-and-fast-yield.patch): direct userspace CNTVCT_EL0 monotonic_counter() + 1-syscall NtYieldExecution() dropping 2x getrusage(RUSAGE_THREAD) (+0.67 to +1.48 med FF6, -0.75 s 3DMark wall, +23 Physics)",
+      "Global Zero-Poll libduo_winetopo.so v2 + PipeWire 1024/48000 + DXVK enableDescriptorBuffer=False: intercepts /proc/<pid>/task/<tid>/comm + prctl at thread birth (killing duosteam-run's 2-second /proc glob storm), 4x fewer audio wakeups (+1.93 med / +4.66 1% low / -2.00 ms p99), and better A610 UCHE locality (+1.70 med FF6, +3 overall / +23 Physics 3DMark)",
+      "Universal synchronous RVA-independent Unity IL2CPP runtime optimizer v2 (toolkit/perf/duo_unity_opt.c -> /usr/local/lib/duosteam/shims/unity/version.dll, DUOSTEAM_UNITY_OPT=auto|1|0): adds pure x86_64 RDTSC QueryPerformanceCounter IAT hook (eliminating 1.44% ARM64EC q6..q15 thunk + QPC/vDSO), Transform::set_{local,}Position no-op guards (+1.75/+1.91), GameObject::SetActive guard (50.04 1% low), and Shader::PropertyToID 256-entry L1d cache (+1.25/+1.40) on top of Boehm GC, 12 ICalls, Material L1d, and UpdateIfTransformDispatchIsDirty O(1)",
       "Reusable automatic Unity PE EVMD analyzer (overlay/usr/local/libexec/duosteam-unity-evmd.py): scans any x86-64 UnityPlayer.dll lacking native PE VolatileMetadata (384 ms cold / 106 ms cached) to carve safe TSO=1 guard bands around UnityGfxDeviceWorker + JobQueue and unlock -force-gfx-jobs native automatically (53.25 med FPS, matching hand-tuned EVMD)",
       "Global DuoSteam Goldberg offline config (configs.main.ini in duosteam-run: disable_networking=1, offline=1, disable_lan_only=1, disable_overlay=1; opt-out via DUOSTEAM_GBE_ONLINE=1): +1.01 med / +1.48 avg FPS, +4.48 1% low, -2.09 ms p99",
-      "Per-game FF6 ledger flags: -force-gfx-jobs native -job-worker-count 2 -disable-gpu-skinning -gc-max-time-slice 1 + tightened fexEvmd + unityOpt=true"
+      "Per-game FF6 ledger flags: TU_DEBUG=noconform,nolrz,sysmem, d3d11.relaxedBarriers=True, d3d11.zeroInitWorkgroupMemory=False, fexHalfBarrierTso=true, -force-gfx-jobs native -job-worker-count 3 -disable-gpu-skinning -gc-max-time-slice 1 + tightened fexEvmd + unityOpt=true"
     ]
   },
   "games": [
@@ -389,17 +391,18 @@
       },
       "after_windows_balanced": {
         "narshe_town_standing": {
-          "median_fps": 53.52,
-          "avg_fps": 53.67,
-          "low_1pct_fps": 49.79,
-          "p50_ms": 18.68,
-          "p99_ms": 20.08,
-          "sd_ms": 0.78,
-          "gpu_total_pct": 82.0,
-          "cpu_total_pct": 31.1,
-          "temp_c": 70.3,
-          "fan_pwm": 52,
-          "fan_rpm": 7683,
+          "median_fps": 54.63,
+          "avg_fps": 54.63,
+          "matrix_peak_med_fps": 55.36,
+          "matrix_peak_avg_fps": 55.58,
+          "low_1pct_fps": 48.51,
+          "p50_ms": 18.31,
+          "p99_ms": 20.61,
+          "sd_ms": 1.14,
+          "gpu_total_pct": 86.7,
+          "cpu_total_pct": 31.0,
+          "temp_c": 69.9,
+          "fan_pwm": 54,
           "plane0": "XB24 UBWC 540x960->1080x1920 QSEED3 Direct Scanout",
           "syncthing_paused": true,
           "faults_delta": 0,
@@ -407,16 +410,16 @@
           "auto_evmd_parity_avg_fps": 53.10
         },
         "narshe_town_walking": {
-          "median_fps": 45.12,
-          "avg_fps": 44.62,
-          "low_1pct_fps": 37.98,
-          "p50_ms": 22.16,
-          "p99_ms": 26.33,
-          "sd_ms": 1.51,
-          "gpu_total_pct": 69.1,
+          "median_fps": 47.07,
+          "avg_fps": 46.49,
+          "low_1pct_fps": 41.08,
+          "p50_ms": 21.25,
+          "p99_ms": 24.34,
+          "sd_ms": 1.28,
+          "gpu_total_pct": 71.0,
           "cpu_total_pct": 28.7,
-          "temp_c": 70.3,
-          "fan_pwm": 52,
+          "temp_c": 69.9,
+          "fan_pwm": 54,
           "plane0": "XB24 UBWC 540x960->1080x1920 QSEED3 Direct Scanout",
           "syncthing_paused": true,
           "faults_delta": 0
@@ -456,17 +459,17 @@
           "fan_rpm": 10981
         },
         "narshe_town_walking": {
-          "median_fps": 46.56,
-          "avg_fps": 45.93,
-          "low_1pct_fps": 33.02,
-          "p50_ms": 21.48,
-          "p99_ms": 30.29,
-          "sd_ms": 1.90,
+          "median_fps": 47.45,
+          "avg_fps": 48.10,
+          "low_1pct_fps": 42.77,
+          "p50_ms": 21.08,
+          "p99_ms": 23.38,
+          "sd_ms": 1.49,
           "matrix_peak_med_fps": 47.50,
-          "gpu_total_pct": 70.5,
-          "cpu_total_pct": 27.9,
-          "temp_c": 71.6,
-          "fan_pwm": 97
+          "gpu_total_pct": 72.0,
+          "cpu_total_pct": 28.0,
+          "temp_c": 69.5,
+          "fan_pwm": 87
         }
       },
       "deltas_balanced": {
@@ -484,13 +487,14 @@
       "zero_override_cold_launch_stress": {
         "runs": 10,
         "passed": 10,
-        "boot_to_live_d3d11_s": "13.1-13.2",
+        "boot_to_live_d3d11_s": "10.8-11.6 (11.11 avg)",
         "title_render_fps_range": "58.9-66.4",
         "crashes": 0,
         "hangs": 0,
         "dmesg_gpu_smmu_faults": 0
       },
       "optimization_matrix_ref": "docs/benchmarks/unity_singlecore_optimization_matrix.md",
+      "frontier_hunt_matrix_ref": "docs/benchmarks/sm6125_frontier_hunt_matrix.md",
       "ff6_60fps_feasibility_probe": {
         "date_utc": "2026-12-06T19:58:00Z",
         "bench_save_archived": "/home/duo/.local/share/duosteam/bench-saves/ff6-narshe/",
@@ -561,7 +565,7 @@
   },
   "post_stress_verification": {
     "duosteam_selftest": "PASS (11/11)",
-    "ff6_zero_override_cold_launch_stress": "PASS (10/10, 13.1-13.2s each, 0 crashes/hangs/faults)",
+    "ff6_zero_override_cold_launch_stress": "PASS (10/10, 11.11s avg, 0 crashes/hangs/faults)",
     "verify_global_persistence": "PASS=52 FAIL=0",
     "duo_health_check": "PASS=23 WARN=0 FAIL=0",
     "apply_global_defaults_validate_only": "PASS",

@@ -30,6 +30,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdarg.h>
@@ -49,6 +50,10 @@
  */
 extern long __sysconf(int name);
 extern FILE *_IO_fopen(const char *path, const char *mode);
+extern int __open(const char *path, int oflag, ...);
+extern int __open64(const char *path, int oflag, ...);
+extern ssize_t __write(int fd, const void *buf, size_t count);
+extern int __close(int fd);
 
 static volatile int g_inited = 0;
 static int g_ncpus = 0;
@@ -62,6 +67,8 @@ static cpu_set_t g_a53_mask;
 static int g_a53_mask_valid = 0;
 
 static __thread int t_offloaded_a53 = 0;
+static __thread int t_comm_fd = -1;
+static __thread pid_t t_comm_tid = 0;
 
 static int parse_cpulist_to_set(const char *s, cpu_set_t *out_set) {
     if (out_set) CPU_ZERO(out_set);
@@ -135,7 +142,11 @@ static int should_offload_a53(const char *name) {
         starts_with(name, "wine_pulse") ||
         starts_with(name, "wine_alsa") ||
         starts_with(name, "ALSoft") ||
-        starts_with(name, "SDLAudio")) {
+        starts_with(name, "SDLAudio") ||
+        starts_with(name, "Sead") ||
+        strcmp(name, "HIDInput") == 0 ||
+        starts_with(name, "wine_xinput") ||
+        starts_with(name, "wine_mmdevapi")) {
         return 1;
     }
 
@@ -362,4 +373,111 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t 
         real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
     }
     return real_fn ? real_fn(thread, cpusetsize, cpuset) : ENOSYS;
+}
+
+/*
+ * Zero-poll Wine thread-name interception: Wine's ntdll/unix/thread.c sets
+ * Windows thread names via open("/proc/<pid>/task/<tid>/comm", O_WRONLY) +
+ * write(fd, name, len). Tracking that fd in thread-local storage via direct
+ * glibc __open/__write/__close (zero dlsym, 100% MangoHud safe) offloads
+ * Sead*, HIDInput, wine_xinput*, and wine_mmdevapi* to LITTLE A53 0-3
+ * instantaneously at thread birth, eliminating duosteam-run's 2-second /proc glob loop.
+ */
+static pid_t parse_proc_task_comm_tid(const char *path) {
+    if (!path || path[0] != '/' || path[1] != 'p' || strncmp(path, "/proc/", 6) != 0)
+        return 0;
+    const char *p = path + 6;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    if (strncmp(p, "/task/", 6) != 0) return 0;
+    p += 6;
+    if (*p < '0' || *p > '9') return 0;
+    pid_t tid = 0;
+    while (*p >= '0' && *p <= '9') {
+        tid = tid * 10 + (*p - '0');
+        p++;
+    }
+    if (strcmp(p, "/comm") != 0) return 0;
+    return tid;
+}
+
+static void steer_tid_to_a53(pid_t tid, const char *reason_name) {
+    if (!g_a53_offload || !g_a53_mask_valid || tid <= 0) return;
+    long rc = syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask);
+    if (rc == 0) {
+        if (tid == (pid_t)syscall(SYS_gettid)) t_offloaded_a53 = 1;
+        if (g_a53_debug) {
+            fprintf(stderr, "[duo_winetopo] A53 offload (comm) tid=%ld name='%s'\n",
+                    (long)tid, reason_name ? reason_name : "?");
+        }
+    }
+}
+
+int open(const char *path, int oflag, ...) {
+    mode_t mode = 0;
+    if (oflag & (O_CREAT | O_TMPFILE)) {
+        va_list ap;
+        va_start(ap, oflag);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = __open(path, oflag, mode);
+    if (__builtin_expect(fd >= 0 && ((oflag & O_ACCMODE) != O_RDONLY) &&
+                         path[0] == '/' && path[1] == 'p', 0)) {
+        pid_t tid = parse_proc_task_comm_tid(path);
+        if (tid > 0) {
+            t_comm_fd = fd;
+            t_comm_tid = tid;
+        }
+    }
+    return fd;
+}
+
+int open64(const char *path, int oflag, ...) {
+    mode_t mode = 0;
+    if (oflag & (O_CREAT | O_TMPFILE)) {
+        va_list ap;
+        va_start(ap, oflag);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = __open64(path, oflag, mode);
+    if (__builtin_expect(fd >= 0 && ((oflag & O_ACCMODE) != O_RDONLY) &&
+                         path[0] == '/' && path[1] == 'p', 0)) {
+        pid_t tid = parse_proc_task_comm_tid(path);
+        if (tid > 0) {
+            t_comm_fd = fd;
+            t_comm_tid = tid;
+        }
+    }
+    return fd;
+}
+
+ssize_t write(int fd, const void *buf, size_t count) {
+    ssize_t rc = __write(fd, buf, count);
+    if (__builtin_expect(fd >= 0 && fd == t_comm_fd && rc > 0 && buf != NULL, 0)) {
+        pid_t tid = t_comm_tid;
+        t_comm_fd = -1;
+        t_comm_tid = 0;
+        if (!g_inited) init_topology();
+        char name[32];
+        size_t n = count < sizeof(name) - 1 ? count : sizeof(name) - 1;
+        memcpy(name, buf, n);
+        name[n] = '\0';
+        while (n > 0 && (name[n - 1] == '\n' || name[n - 1] == '\r' || name[n - 1] == '\0')) {
+            name[--n] = '\0';
+        }
+        if (g_a53_offload && should_offload_a53(name)) {
+            steer_tid_to_a53(tid, name);
+        }
+    }
+    return rc;
+}
+
+int close(int fd) {
+    if (__builtin_expect(fd >= 0 && fd == t_comm_fd, 0)) {
+        t_comm_fd = -1;
+        t_comm_tid = 0;
+    }
+    return __close(fd);
 }
