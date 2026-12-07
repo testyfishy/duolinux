@@ -1,10 +1,14 @@
 #pragma once
 
 #include "duo_screen_router.h"
+#include "duo_sqlite_store.h"
 #include "duo_theme.h"
 #include "libretro_host.h"
 #include "retro_gl_canvas.h"
 #include "retroid_library.h"
+#include "romm_client.h"
+#include "romm_download_manager.h"
+#include "romm_sync_manager.h"
 
 #include <QElapsedTimer>
 #include <QPointer>
@@ -26,6 +30,7 @@ class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QProgressBar;
 class QPushButton;
 class QStackedWidget;
 class QTimer;
@@ -94,7 +99,10 @@ public:
     explicit RetroidStageWindow(RetroidLibrary *lib, QWidget *parent = nullptr);
 
     void applyAppearance(FrontendThemePreset preset, const QString &colorTheme, const QString &accentHex);
-    void showBrowseShowcase(const RomEntry *rom, const SystemSpec *sys, const QVector<SaveSlotInfo> &slots);
+    void showBrowseShowcase(const RomEntry *rom,
+                            const SystemSpec *sys,
+                            const QVector<SaveSlotInfo> &slots,
+                            const RommDownloadJob *activeJob = nullptr);
     void showEmptyShowcase(const SystemSpec *sys, int totalRoms);
     void showGameStage(bool dualScreen, bool swapped, ShaderPreset shader);
     void showToast(const QString &text, int durationMs = 2200);
@@ -120,7 +128,9 @@ private:
     QLabel *m_sysBadgeLabel = nullptr;
     QLabel *m_titleLabel = nullptr;
     QLabel *m_metaLabel = nullptr;
+    QLabel *m_summaryLabel = nullptr;
     QLabel *m_engineSpecLabel = nullptr;
+    QProgressBar *m_dlProgressBar = nullptr;
     QFrame *m_slotsStrip = nullptr;
     QVector<QLabel *> m_slotPreviews;
     QLabel *m_themeTagLabel = nullptr;
@@ -188,6 +198,14 @@ public:
     // Optional hook for isolated selftests to assert exact balanced RAII duo-gamemode-ctl on/off calls
     void setGamemodeHookForTest(std::function<void(bool)> hook) { m_gamemodeHook = std::move(hook); }
 
+    // RomM 5.4.1 integration controllers
+    RommClient *rommClient() const { return m_rommClient; }
+    RommDownloadManager *rommDownloads() const { return m_rommDownloads; }
+    RommSyncManager *rommSync() const { return m_rommSync; }
+    void reconfigureRomm();
+    void syncRommCatalog(bool forceFull = false, std::function<void(bool, const QString &)> cb = {});
+    std::unique_ptr<QDialog> createRommSettingsDialog();
+
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
 
@@ -208,6 +226,10 @@ private:
 
     duoshared::DuoGamepad *m_gamepad = nullptr;
     duoshared::DuoScreenInhibitor *m_inhibitor = nullptr;
+    duoshared::DuoSqliteStore m_rommStore;
+    RommClient *m_rommClient = nullptr;
+    RommDownloadManager *m_rommDownloads = nullptr;
+    RommSyncManager *m_rommSync = nullptr;
     QPointer<QProcess> m_standaloneProc;
     QUdpSocket *m_raUdp = nullptr;
     bool m_retroArchIpcActive = false;
@@ -223,21 +245,36 @@ private:
     QVector<QPushButton *> m_sysChipBtns;
     QString m_activeSystemId = QStringLiteral("all");
     bool m_favsOnly = false;
+    LibrarySourceFilter m_sourceFilter = LibrarySourceFilter::All;
     QLineEdit *m_searchEdit = nullptr;
+    QPushButton *m_sourceFilterBtn = nullptr;
+    QPushButton *m_rommSyncBtn = nullptr;
+    QFrame *m_offlineBanner = nullptr;
+    QLabel *m_offlineBannerLabel = nullptr;
+    QPushButton *m_offlineRetryBtn = nullptr;
     QListWidget *m_gameList = nullptr;
     QVector<RomEntry> m_visibleRoms;
     QLabel *m_libStatusLabel = nullptr;
-    QPushButton *m_playBtn = nullptr;
+    QPushButton *m_evictBtn = nullptr;
+    QPushButton *m_syncRomSaveBtn = nullptr;
     QPushButton *m_favBtn = nullptr;
+    QPushButton *m_playBtn = nullptr;
 
-    // Tab 1: Cores & BIOS
+    // Tab 1: Cores & BIOS & Downloads
     QStackedWidget *m_mgmtStack = nullptr;
     QPushButton *m_coresTabBtn = nullptr;
     QPushButton *m_biosTabBtn = nullptr;
+    QPushButton *m_downloadsTabBtn = nullptr;
     QListWidget *m_coreList = nullptr;
     QListWidget *m_biosList = nullptr;
+    QListWidget *m_downloadsList = nullptr;
     QLabel *m_mgmtStatusLabel = nullptr;
+    QLabel *m_dlStatusLabel = nullptr;
     QPushButton *m_downloadCoreBtn = nullptr;
+    QPushButton *m_rommBiosBtn = nullptr;
+    QPushButton *m_dlPauseResumeBtn = nullptr;
+    QPushButton *m_dlCancelBtn = nullptr;
+    QPushButton *m_dlEvictBtn = nullptr;
 
     // Tab 2: Settings
     QComboBox *m_themePresetCombo = nullptr;
@@ -252,6 +289,7 @@ private:
     QCheckBox *m_hapticsCheck = nullptr;
     QLineEdit *m_extraRootEdit = nullptr;
     QLineEdit *m_raUserEdit = nullptr;
+    QPushButton *m_rommSettingsBtn = nullptr;
     QPushButton *m_aboutBtn = nullptr;
     QLabel *m_settingsStatusLabel = nullptr;
 
@@ -313,6 +351,9 @@ private:
     QElapsedTimer m_sessionTimer;
     QString m_activeRomId;
     QString m_activeSystemIdPlaying;
+    QString m_activeSessionStartIso;
+    QString m_activeEmulatorName;
+    RomEntry m_activeRomCopy;
     ShaderPreset m_activeShader = ShaderPreset::SharpBilinear;
     double m_lastFps = 0.0;
     double m_lastFrameMs = 0.0;
@@ -325,6 +366,12 @@ private:
     QWidget *createDsTouchPane();
     std::unique_ptr<QDialog> createAboutDialog();
     void showAboutDialog();
+    void showRommSettingsDialog();
+    void refreshDownloadsList();
+    void updateOfflineBanner();
+    void fetchMissingBiosFromRomm();
+    void triggerPrimaryActionForSelectedRom();
+    void launchRomResolved(const RomEntry &rom, const QString &explicitCoreOverride);
 
     void applyThemeAll();
     void rebuildSystemChips();

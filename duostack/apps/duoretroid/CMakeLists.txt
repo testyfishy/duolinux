@@ -2,6 +2,13 @@ find_package(ZLIB REQUIRED)
 
 add_library(duoretroid_core STATIC
     src/libretro.h
+    src/romm_models.h
+    src/romm_client.h
+    src/romm_client.cpp
+    src/romm_download_manager.h
+    src/romm_download_manager.cpp
+    src/romm_sync_manager.h
+    src/romm_sync_manager.cpp
     src/retroid_models.h
     src/retroid_library.h
     src/retroid_library.cpp

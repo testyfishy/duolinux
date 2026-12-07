@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <sys/stat.h>
 #include <zlib.h>
 
 namespace duoretroid {
@@ -103,6 +104,8 @@ RetroidLibrary::RetroidLibrary(QObject *parent)
     ensureDefaultFolders();
     m_cfg = loadConfig();
     loadIndex();
+    loadRommCatalogCache();
+    rebuildUnifiedRoms();
 }
 
 QString RetroidLibrary::configDir() {
@@ -149,6 +152,50 @@ QString RetroidLibrary::thumbCacheDir() {
     return d;
 }
 
+QString RetroidLibrary::rommAuthPath() {
+    return configDir() + QStringLiteral("/romm_auth.json");
+}
+
+QString RetroidLibrary::rommCatalogCachePath() {
+    const QString d = duoshared::DuoPaths::appCacheDir(QStringLiteral("duoretroid"));
+    QDir().mkpath(d);
+    return d + QStringLiteral("/romm_catalog.cbor");
+}
+
+QString RetroidLibrary::rommStateDbPath() {
+    QDir().mkpath(configDir());
+    return configDir() + QStringLiteral("/romm_state.db");
+}
+
+QString RetroidLibrary::loadRommToken() {
+    QFile f(rommAuthPath());
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    return o.value(QStringLiteral("token")).toString().trimmed();
+}
+
+bool RetroidLibrary::saveRommToken(const QString &token) {
+    QDir().mkpath(configDir());
+    const QString path = rommAuthPath();
+    if (token.trimmed().isEmpty()) {
+        if (QFileInfo::exists(path))
+            QFile::remove(path);
+        return true;
+    }
+    QJsonObject o;
+    o.insert(QStringLiteral("token"), token.trimmed());
+    QSaveFile sf(path);
+    if (!sf.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray bytes = QJsonDocument(o).toJson(QJsonDocument::Compact);
+    if (sf.write(bytes) != bytes.size() || !sf.commit())
+        return false;
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    ::chmod(QFile::encodeName(path).constData(), 0600);
+    return true;
+}
+
 void RetroidLibrary::ensureDefaultFolders() {
     const QString romsRoot = romsRootDir();
     QDir().mkpath(biosDir());
@@ -157,7 +204,8 @@ void RetroidLibrary::ensureDefaultFolders() {
     QDir().mkpath(mediaDir());
     QDir().mkpath(userCoresDir());
     for (const SystemSpec &sys : defaultSystemSpecs()) {
-        QDir().mkpath(romsRoot + QLatin1Char('/') + sys.id);
+        if (!sys.browseOnly)
+            QDir().mkpath(romsRoot + QLatin1Char('/') + sys.id);
     }
 }
 
@@ -230,6 +278,24 @@ RetroidConfig RetroidLibrary::loadConfig() {
     const QJsonObject ov = o.value(QStringLiteral("systemCoreOverrides")).toObject();
     for (auto it = ov.begin(); it != ov.end(); ++it)
         cfg.systemCoreOverrides.insert(it.key(), it.value().toString());
+    if (o.contains(QStringLiteral("romm")) && o.value(QStringLiteral("romm")).isObject()) {
+        const QJsonObject ro = o.value(QStringLiteral("romm")).toObject();
+        cfg.romm.enabled = ro.value(QStringLiteral("enabled")).toBool(false);
+        cfg.romm.serverUrl = ro.value(QStringLiteral("serverUrl")).toString().trimmed();
+        cfg.romm.fallbackUrl = ro.value(QStringLiteral("fallbackUrl")).toString().trimmed();
+        cfg.romm.allowSelfSignedSsl = ro.value(QStringLiteral("allowSelfSignedSsl")).toBool(false);
+        cfg.romm.username = ro.value(QStringLiteral("username")).toString().trimmed();
+        cfg.romm.deviceId = ro.value(QStringLiteral("deviceId")).toString().trimmed();
+        cfg.romm.saveSyncMode = rommSaveSyncModeKey(parseRommSaveSyncMode(ro.value(QStringLiteral("saveSyncMode")).toString()));
+        cfg.romm.periodicSyncMinutes = std::clamp(ro.value(QStringLiteral("periodicSyncMinutes")).toInt(5), 0, 120);
+        cfg.romm.lastCatalogSyncIso = ro.value(QStringLiteral("lastCatalogSyncIso")).toString().trimmed();
+        const QJsonObject pdo = ro.value(QStringLiteral("platformLocalDirOverrides")).toObject();
+        for (auto it = pdo.begin(); it != pdo.end(); ++it) {
+            const QString val = it.value().toString().trimmed();
+            if (!val.isEmpty())
+                cfg.romm.platformLocalDirOverrides.insert(it.key(), val);
+        }
+    }
     return cfg;
 }
 
@@ -271,6 +337,25 @@ bool RetroidLibrary::saveConfig(const RetroidConfig &cfg) {
         ov.insert(it.key(), it.value());
     o.insert(QStringLiteral("systemCoreOverrides"), ov);
 
+    // Non-secret RomM settings only (API token is NEVER written to config.json!)
+    QJsonObject ro;
+    ro.insert(QStringLiteral("enabled"), cfg.romm.enabled);
+    if (!cfg.romm.serverUrl.isEmpty()) ro.insert(QStringLiteral("serverUrl"), cfg.romm.serverUrl);
+    if (!cfg.romm.fallbackUrl.isEmpty()) ro.insert(QStringLiteral("fallbackUrl"), cfg.romm.fallbackUrl);
+    ro.insert(QStringLiteral("allowSelfSignedSsl"), cfg.romm.allowSelfSignedSsl);
+    if (!cfg.romm.username.isEmpty()) ro.insert(QStringLiteral("username"), cfg.romm.username);
+    if (!cfg.romm.deviceId.isEmpty()) ro.insert(QStringLiteral("deviceId"), cfg.romm.deviceId);
+    ro.insert(QStringLiteral("saveSyncMode"), rommSaveSyncModeKey(parseRommSaveSyncMode(cfg.romm.saveSyncMode)));
+    ro.insert(QStringLiteral("periodicSyncMinutes"), cfg.romm.periodicSyncMinutes);
+    if (!cfg.romm.lastCatalogSyncIso.isEmpty()) ro.insert(QStringLiteral("lastCatalogSyncIso"), cfg.romm.lastCatalogSyncIso);
+    if (!cfg.romm.platformLocalDirOverrides.isEmpty()) {
+        QJsonObject pdo;
+        for (auto it = cfg.romm.platformLocalDirOverrides.cbegin(); it != cfg.romm.platformLocalDirOverrides.cend(); ++it)
+            pdo.insert(it.key(), it.value());
+        ro.insert(QStringLiteral("platformLocalDirOverrides"), pdo);
+    }
+    o.insert(QStringLiteral("romm"), ro);
+
     QSaveFile f(configPath());
     if (!f.open(QIODevice::WriteOnly))
         return false;
@@ -292,6 +377,7 @@ const SystemSpec *RetroidLibrary::findSystem(const QString &systemId) const {
 }
 
 void RetroidLibrary::loadIndex() {
+    m_localRoms.clear();
     m_roms.clear();
     QFile f(indexPath());
     if (!f.open(QIODevice::ReadOnly))
@@ -300,7 +386,7 @@ void RetroidLibrary::loadIndex() {
     if (!root.isMap())
         return;
     const QCborArray arr = root.toMap().value(QStringLiteral("roms")).toArray();
-    m_roms.reserve(arr.size());
+    m_localRoms.reserve(arr.size());
     for (const QCborValue &v : arr) {
         const QCborMap m = v.toMap();
         RomEntry r;
@@ -317,15 +403,23 @@ void RetroidLibrary::loadIndex() {
         r.lastPlayedEpochMs = m.value(QStringLiteral("last")).toInteger();
         r.playTimeSeconds = m.value(QStringLiteral("secs")).toInteger();
         r.fileSizeBytes = m.value(QStringLiteral("size")).toInteger();
+        r.rommId = static_cast<int>(m.value(QStringLiteral("rommId")).toInteger());
+        r.rommSlug = m.value(QStringLiteral("rommSlug")).toString();
+        r.coverUrlSmall = m.value(QStringLiteral("covS")).toString();
+        r.coverUrlLarge = m.value(QStringLiteral("covL")).toString();
+        r.summary = m.value(QStringLiteral("sum")).toString();
+        r.installedLocally = true;
+        r.playableOnDevice = isPlayableOnSm6125(r.systemId);
         if (!r.id.isEmpty() && !r.filePath.isEmpty())
-            m_roms.append(r);
+            m_localRoms.append(r);
     }
+    m_roms = m_localRoms;
 }
 
 bool RetroidLibrary::saveIndex() const {
     QDir().mkpath(configDir());
     QCborArray arr;
-    for (const RomEntry &r : m_roms) {
+    for (const RomEntry &r : m_localRoms) {
         QCborMap m;
         m.insert(QStringLiteral("id"), r.id);
         m.insert(QStringLiteral("sys"), r.systemId);
@@ -340,10 +434,15 @@ bool RetroidLibrary::saveIndex() const {
         if (r.lastPlayedEpochMs > 0) m.insert(QStringLiteral("last"), r.lastPlayedEpochMs);
         if (r.playTimeSeconds > 0) m.insert(QStringLiteral("secs"), r.playTimeSeconds);
         m.insert(QStringLiteral("size"), r.fileSizeBytes);
+        if (r.rommId > 0) m.insert(QStringLiteral("rommId"), r.rommId);
+        if (!r.rommSlug.isEmpty()) m.insert(QStringLiteral("rommSlug"), r.rommSlug);
+        if (!r.coverUrlSmall.isEmpty()) m.insert(QStringLiteral("covS"), r.coverUrlSmall);
+        if (!r.coverUrlLarge.isEmpty()) m.insert(QStringLiteral("covL"), r.coverUrlLarge);
+        if (!r.summary.isEmpty()) m.insert(QStringLiteral("sum"), r.summary);
         arr.append(m);
     }
     QCborMap root;
-    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("version"), 2);
     root.insert(QStringLiteral("roms"), arr);
     QSaveFile f(indexPath());
     if (!f.open(QIODevice::WriteOnly))
@@ -352,10 +451,309 @@ bool RetroidLibrary::saveIndex() const {
     return f.write(bytes) == bytes.size() && f.commit();
 }
 
+bool RetroidLibrary::loadRommCatalogCache() {
+    m_rommCatalog.clear();
+    QFile f(rommCatalogCachePath());
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QCborValue root = QCborValue::fromCbor(f.readAll());
+    if (!root.isMap())
+        return false;
+    const QCborArray arr = root.toMap().value(QStringLiteral("items")).toArray();
+    m_rommCatalog.reserve(arr.size());
+    for (const QCborValue &v : arr) {
+        const QCborMap m = v.toMap();
+        RommRomItem r;
+        r.id = static_cast<int>(m.value(QStringLiteral("id")).toInteger());
+        r.platformId = static_cast<int>(m.value(QStringLiteral("pid")).toInteger());
+        r.platformSlug = m.value(QStringLiteral("pslug")).toString();
+        r.platformFsSlug = m.value(QStringLiteral("pfslug")).toString();
+        r.platformDisplayName = m.value(QStringLiteral("pname")).toString();
+        r.duoSystemId = m.value(QStringLiteral("sys")).toString();
+        if (r.duoSystemId.isEmpty())
+            r.duoSystemId = mapRommSlugToDuoSystem(r.platformSlug, r.platformFsSlug, &r.playableOnSm6125);
+        else
+            r.playableOnSm6125 = isPlayableOnSm6125(r.duoSystemId);
+        r.name = m.value(QStringLiteral("name")).toString();
+        r.summary = m.value(QStringLiteral("sum")).toString();
+        for (const QCborValue &rv : m.value(QStringLiteral("reg")).toArray())
+            r.regions.append(rv.toString());
+        for (const QCborValue &gv : m.value(QStringLiteral("gen")).toArray())
+            r.genres.append(gv.toString());
+        r.fsName = m.value(QStringLiteral("fsn")).toString();
+        r.fsNameNoTags = m.value(QStringLiteral("fsnt")).toString();
+        r.fsExtension = m.value(QStringLiteral("ext")).toString();
+        r.fsSizeBytes = m.value(QStringLiteral("sz")).toInteger();
+        r.hasSimpleSingleFile = m.value(QStringLiteral("sf")).toBool(true);
+        r.hasMultipleFiles = m.value(QStringLiteral("mf")).toBool(false);
+        r.crcHash = m.value(QStringLiteral("crc")).toString();
+        r.md5Hash = m.value(QStringLiteral("md5")).toString();
+        r.sha1Hash = m.value(QStringLiteral("sha1")).toString();
+        r.pathCoverSmall = m.value(QStringLiteral("covS")).toString();
+        r.pathCoverLarge = m.value(QStringLiteral("covL")).toString();
+        r.urlCover = m.value(QStringLiteral("urlC")).toString();
+        r.updatedAt = m.value(QStringLiteral("upd")).toString();
+        if (r.id > 0)
+            m_rommCatalog.append(r);
+    }
+    return !m_rommCatalog.isEmpty();
+}
+
+bool RetroidLibrary::saveRommCatalogCache() const {
+    QCborArray arr;
+    for (const RommRomItem &r : m_rommCatalog) {
+        QCborMap m;
+        m.insert(QStringLiteral("id"), r.id);
+        m.insert(QStringLiteral("pid"), r.platformId);
+        if (!r.platformSlug.isEmpty()) m.insert(QStringLiteral("pslug"), r.platformSlug);
+        if (!r.platformFsSlug.isEmpty()) m.insert(QStringLiteral("pfslug"), r.platformFsSlug);
+        if (!r.platformDisplayName.isEmpty()) m.insert(QStringLiteral("pname"), r.platformDisplayName);
+        if (!r.duoSystemId.isEmpty()) m.insert(QStringLiteral("sys"), r.duoSystemId);
+        m.insert(QStringLiteral("name"), r.name);
+        if (!r.summary.isEmpty()) m.insert(QStringLiteral("sum"), r.summary);
+        if (!r.regions.isEmpty()) {
+            QCborArray ra;
+            for (const QString &s : r.regions) ra.append(s);
+            m.insert(QStringLiteral("reg"), ra);
+        }
+        if (!r.genres.isEmpty()) {
+            QCborArray ga;
+            for (const QString &s : r.genres) ga.append(s);
+            m.insert(QStringLiteral("gen"), ga);
+        }
+        if (!r.fsName.isEmpty()) m.insert(QStringLiteral("fsn"), r.fsName);
+        if (!r.fsNameNoTags.isEmpty()) m.insert(QStringLiteral("fsnt"), r.fsNameNoTags);
+        if (!r.fsExtension.isEmpty()) m.insert(QStringLiteral("ext"), r.fsExtension);
+        m.insert(QStringLiteral("sz"), r.fsSizeBytes);
+        m.insert(QStringLiteral("sf"), r.hasSimpleSingleFile);
+        if (r.hasMultipleFiles) m.insert(QStringLiteral("mf"), true);
+        if (!r.crcHash.isEmpty()) m.insert(QStringLiteral("crc"), r.crcHash);
+        if (!r.md5Hash.isEmpty()) m.insert(QStringLiteral("md5"), r.md5Hash);
+        if (!r.sha1Hash.isEmpty()) m.insert(QStringLiteral("sha1"), r.sha1Hash);
+        if (!r.pathCoverSmall.isEmpty()) m.insert(QStringLiteral("covS"), r.pathCoverSmall);
+        if (!r.pathCoverLarge.isEmpty()) m.insert(QStringLiteral("covL"), r.pathCoverLarge);
+        if (!r.urlCover.isEmpty()) m.insert(QStringLiteral("urlC"), r.urlCover);
+        if (!r.updatedAt.isEmpty()) m.insert(QStringLiteral("upd"), r.updatedAt);
+        arr.append(m);
+    }
+    QCborMap root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("items"), arr);
+    QSaveFile f(rommCatalogCachePath());
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray bytes = QCborValue(root).toCbor();
+    return f.write(bytes) == bytes.size() && f.commit();
+}
+
+void RetroidLibrary::mergeRommCatalog(const QVector<RommRomItem> &remoteRoms, bool deltaMode) {
+    if (!deltaMode) {
+        m_rommCatalog = remoteRoms;
+    } else {
+        QHash<int, int> indexById;
+        for (int i = 0; i < m_rommCatalog.size(); ++i)
+            indexById.insert(m_rommCatalog.at(i).id, i);
+        for (const RommRomItem &r : remoteRoms) {
+            if (indexById.contains(r.id))
+                m_rommCatalog[indexById.value(r.id)] = r;
+            else {
+                indexById.insert(r.id, m_rommCatalog.size());
+                m_rommCatalog.append(r);
+            }
+        }
+    }
+    saveRommCatalogCache();
+    rebuildUnifiedRoms();
+    saveIndex();
+    Q_EMIT libraryUpdated();
+}
+
+const RommRomItem *RetroidLibrary::findRommCatalogItem(int rommId) const {
+    for (const RommRomItem &r : m_rommCatalog) {
+        if (r.id == rommId)
+            return &r;
+    }
+    return nullptr;
+}
+
+void RetroidLibrary::setBoxArtForRommId(int rommId, const QString &localPath) {
+    if (rommId <= 0 || localPath.isEmpty())
+        return;
+    QString updatedId;
+    for (RomEntry &r : m_localRoms) {
+        if (r.rommId == rommId) {
+            r.boxArtPath = localPath;
+            updatedId = r.id;
+        }
+    }
+    for (RomEntry &r : m_roms) {
+        if (r.rommId == rommId) {
+            r.boxArtPath = localPath;
+            if (updatedId.isEmpty())
+                updatedId = r.id;
+        }
+    }
+    if (!updatedId.isEmpty()) {
+        saveIndex();
+        Q_EMIT boxArtUpdated(updatedId, localPath);
+    }
+}
+
+void RetroidLibrary::linkLocalRomToRommId(const QString &localRomId, int rommId) {
+    if (localRomId.isEmpty() || rommId <= 0)
+        return;
+    for (RomEntry &r : m_localRoms) {
+        if (r.id == localRomId) {
+            r.rommId = rommId;
+            break;
+        }
+    }
+    rebuildUnifiedRoms();
+    saveIndex();
+    Q_EMIT libraryUpdated();
+}
+
+void RetroidLibrary::rebuildUnifiedRoms() {
+    QVector<RomEntry> unified = m_localRoms;
+    QSet<int> matchedRommIds;
+
+    // Build lookup maps for matching local ROMs to RomM items cleanly
+    QHash<int, int> localByRommId;
+    QHash<QString, int> localBySysAndFile;
+    QHash<QString, int> localBySysAndCleanTitle;
+    for (int i = 0; i < unified.size(); ++i) {
+        RomEntry &lr = unified[i];
+        lr.installedLocally = true;
+        lr.playableOnDevice = isPlayableOnSm6125(lr.systemId);
+        if (lr.rommId > 0)
+            localByRommId.insert(lr.rommId, i);
+        localBySysAndFile.insert(lr.systemId + QLatin1Char('|') + lr.fileName.toLower(), i);
+        localBySysAndCleanTitle.insert(lr.systemId + QLatin1Char('|') + lr.title.toLower(), i);
+    }
+
+    const QString rommCoverDir = duoshared::DuoPaths::appCacheDir(QStringLiteral("duoretroid")) + QStringLiteral("/covers/romm");
+    QSet<int> claimedLocalIndices;
+
+    // Two-pass matching so an exact rommId / exact filename match is NEVER overwritten by a duplicate title on RomM!
+    QHash<int, int> rommToLocal;
+    for (int i = 0; i < m_rommCatalog.size(); ++i) {
+        const RommRomItem &rr = m_rommCatalog.at(i);
+        if (rr.id <= 0)
+            continue;
+        bool playable = true;
+        const QString sysId = rr.duoSystemId.isEmpty()
+                                  ? mapRommSlugToDuoSystem(rr.platformSlug, rr.platformFsSlug, &playable)
+                                  : rr.duoSystemId;
+        int localIdx = -1;
+        if (localByRommId.contains(rr.id)) {
+            localIdx = localByRommId.value(rr.id);
+        } else {
+            const QString fk = sysId + QLatin1Char('|') + rr.fsName.toLower();
+            if (localBySysAndFile.contains(fk))
+                localIdx = localBySysAndFile.value(fk);
+        }
+        if (localIdx >= 0 && !claimedLocalIndices.contains(localIdx)) {
+            const int existingId = unified.at(localIdx).rommId;
+            if (existingId <= 0 || existingId == rr.id) {
+                rommToLocal.insert(i, localIdx);
+                claimedLocalIndices.insert(localIdx);
+            }
+        }
+    }
+
+    for (int i = 0; i < m_rommCatalog.size(); ++i) {
+        const RommRomItem &rr = m_rommCatalog.at(i);
+        if (rr.id <= 0)
+            continue;
+        bool playable = true;
+        const QString sysId = rr.duoSystemId.isEmpty()
+                                  ? mapRommSlugToDuoSystem(rr.platformSlug, rr.platformFsSlug, &playable)
+                                  : rr.duoSystemId;
+        playable = isPlayableOnSm6125(sysId);
+
+        int localIdx = rommToLocal.value(i, -1);
+        if (localIdx < 0) {
+            const QString cleanRemote = cleanRomTitle(rr.fsName.isEmpty() ? rr.name : rr.fsName).toLower();
+            const QString tk = sysId + QLatin1Char('|') + rr.name.toLower();
+            const QString ctk = sysId + QLatin1Char('|') + cleanRemote;
+            int cand = -1;
+            if (localBySysAndCleanTitle.contains(tk))
+                cand = localBySysAndCleanTitle.value(tk);
+            else if (localBySysAndCleanTitle.contains(ctk))
+                cand = localBySysAndCleanTitle.value(ctk);
+            if (cand >= 0 && !claimedLocalIndices.contains(cand)) {
+                const int existingId = unified.at(cand).rommId;
+                if (existingId <= 0 || existingId == rr.id) {
+                    localIdx = cand;
+                    claimedLocalIndices.insert(cand);
+                }
+            }
+        }
+
+        const QString cachedLarge = QStringLiteral("%1/%2_l.img").arg(rommCoverDir).arg(rr.id);
+        const QString cachedSmall = QStringLiteral("%1/%2_s.img").arg(rommCoverDir).arg(rr.id);
+        const QString cachedArt = QFileInfo::exists(cachedLarge)
+                                      ? cachedLarge
+                                      : (QFileInfo::exists(cachedSmall) ? cachedSmall : QString{});
+
+        if (localIdx >= 0) {
+            RomEntry &lr = unified[localIdx];
+            lr.rommId = rr.id;
+            lr.rommSlug = rr.platformSlug;
+            lr.hasMultipleFiles = rr.hasMultipleFiles;
+            if (!rr.name.isEmpty() && (lr.title.isEmpty() || lr.title == cleanRomTitle(lr.fileName)))
+                lr.title = rr.name;
+            lr.coverUrlSmall = !rr.pathCoverSmall.isEmpty() ? rr.pathCoverSmall : rr.urlCover;
+            lr.coverUrlLarge = !rr.pathCoverLarge.isEmpty() ? rr.pathCoverLarge : lr.coverUrlSmall;
+            if (!rr.summary.isEmpty()) lr.summary = rr.summary;
+            if (!rr.regions.isEmpty()) lr.regions = rr.regions;
+            if (!rr.genres.isEmpty()) lr.genres = rr.genres;
+            if ((lr.boxArtPath.isEmpty() || !QFileInfo::exists(lr.boxArtPath)) && !cachedArt.isEmpty())
+                lr.boxArtPath = cachedArt;
+            if (localIdx < m_localRoms.size()) {
+                m_localRoms[localIdx].rommId = lr.rommId;
+                m_localRoms[localIdx].rommSlug = lr.rommSlug;
+                m_localRoms[localIdx].title = lr.title;
+                m_localRoms[localIdx].coverUrlSmall = lr.coverUrlSmall;
+                m_localRoms[localIdx].coverUrlLarge = lr.coverUrlLarge;
+                m_localRoms[localIdx].summary = lr.summary;
+            }
+            matchedRommIds.insert(rr.id);
+        } else {
+            RomEntry cloud;
+            cloud.id = QStringLiteral("romm_%1").arg(rr.id);
+            cloud.systemId = sysId;
+            cloud.title = rr.name.isEmpty() ? cleanRomTitle(rr.fsName) : rr.name;
+            cloud.fileName = rr.fsName.isEmpty() ? (cloud.title + QStringLiteral(".rom")) : rr.fsName;
+            cloud.fileSizeBytes = rr.fsSizeBytes;
+            cloud.rommId = rr.id;
+            cloud.rommSlug = rr.platformSlug;
+            cloud.installedLocally = false;
+            cloud.playableOnDevice = playable;
+            cloud.hasMultipleFiles = rr.hasMultipleFiles;
+            cloud.coverUrlSmall = !rr.pathCoverSmall.isEmpty() ? rr.pathCoverSmall : rr.urlCover;
+            cloud.coverUrlLarge = !rr.pathCoverLarge.isEmpty() ? rr.pathCoverLarge : cloud.coverUrlSmall;
+            cloud.summary = rr.summary;
+            cloud.regions = rr.regions;
+            cloud.genres = rr.genres;
+            if (!cachedArt.isEmpty())
+                cloud.boxArtPath = cachedArt;
+            unified.append(cloud);
+        }
+    }
+
+    std::sort(unified.begin(), unified.end(), [](const RomEntry &a, const RomEntry &b) {
+        if (a.systemId != b.systemId)
+            return a.systemId < b.systemId;
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
+    });
+    m_roms = std::move(unified);
+}
+
 int RetroidLibrary::rescanRoms() {
-    // Preserve user favorites, playtimes, overrides, and local boxart paths across rescans
+    // Preserve user favorites, playtimes, overrides, RomM links, and local boxart paths across rescans
     QHash<QString, RomEntry> existing;
-    for (const RomEntry &r : m_roms)
+    for (const RomEntry &r : m_localRoms)
         existing.insert(r.id, r);
 
     QStringList roots;
@@ -369,69 +767,82 @@ int RetroidLibrary::rescanRoms() {
     QVector<RomEntry> scanned;
     QSet<QString> seenIds;
 
-    for (const QString &root : roots) {
-        for (const SystemSpec &sys : m_systems) {
-            const QString sysDir = root + QLatin1Char('/') + sys.id;
-            if (!QDir(sysDir).exists())
+    auto scanSysDir = [&](const SystemSpec &sys, const QString &sysDir) {
+        if (!QDir(sysDir).exists())
+            return;
+
+        QSet<QString> extSet;
+        for (const QString &e : sys.extensions)
+            extSet.insert(e.toLower());
+
+        QDirIterator it(sysDir, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo fi = it.fileInfo();
+            const QString ext = fi.suffix().toLower();
+            if (!extSet.contains(ext))
                 continue;
-
-            QSet<QString> extSet;
-            for (const QString &e : sys.extensions)
-                extSet.insert(e.toLower());
-
-            QDirIterator it(sysDir, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-            while (it.hasNext()) {
-                it.next();
-                const QFileInfo fi = it.fileInfo();
-                const QString ext = fi.suffix().toLower();
-                if (!extSet.contains(ext))
+            // Skip multi-track .bin files if a matching .cue exists in the same folder
+            if (ext == QLatin1String("bin") &&
+                (sys.id == QLatin1String("psx") || sys.id == QLatin1String("saturn") || sys.id == QLatin1String("megadrive"))) {
+                const QString cuePath = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".cue");
+                if (QFileInfo::exists(cuePath))
                     continue;
-                // Skip multi-track .bin files if a matching .cue exists in the same folder
-                if (ext == QLatin1String("bin") &&
-                    (sys.id == QLatin1String("psx") || sys.id == QLatin1String("saturn") || sys.id == QLatin1String("megadrive"))) {
-                    const QString cuePath = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".cue");
-                    if (QFileInfo::exists(cuePath))
-                        continue;
-                }
-
-                const QString canon = fi.canonicalFilePath().isEmpty() ? fi.absoluteFilePath() : fi.canonicalFilePath();
-                const QString id = stableRomId(sys.id, canon);
-                if (seenIds.contains(id))
+            }
+            // Skip individual disc files when an .m3u playlist exists in the same per-game subfolder
+            if ((ext == QLatin1String("chd") || ext == QLatin1String("cue") || ext == QLatin1String("iso") || ext == QLatin1String("rvz")) &&
+                fi.absolutePath() != QDir(sysDir).absolutePath()) {
+                if (!QDir(fi.absolutePath()).entryList({QStringLiteral("*.m3u")}, QDir::Files).isEmpty())
                     continue;
-                seenIds.insert(id);
+            }
 
-                RomEntry r;
-                if (existing.contains(id)) {
-                    r = existing.value(id);
-                } else {
-                    r.id = id;
-                    r.systemId = sys.id;
-                }
-                r.fileName = fi.fileName();
-                r.filePath = canon;
-                r.fileSizeBytes = fi.size();
-                if (r.title.isEmpty())
-                    r.title = cleanRomTitle(fi.fileName());
+            const QString canon = fi.canonicalFilePath().isEmpty() ? fi.absoluteFilePath() : fi.canonicalFilePath();
+            const QString id = stableRomId(sys.id, canon);
+            if (seenIds.contains(id))
+                continue;
+            seenIds.insert(id);
 
-                // Auto-attach pre-existing local box art if present in ~/DuoLibrary/Games/Media/<sys>/boxart/
-                if (r.boxArtPath.isEmpty() || !QFileInfo::exists(r.boxArtPath)) {
-                    const QString artDir = mediaDir() + QLatin1Char('/') + sys.id + QStringLiteral("/boxart");
-                    const QStringList artCands = {
-                        artDir + QLatin1Char('/') + r.id + QStringLiteral(".png"),
-                        artDir + QLatin1Char('/') + r.id + QStringLiteral(".jpg"),
-                        artDir + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".png"),
-                        artDir + QLatin1Char('/') + r.title + QStringLiteral(".png"),
-                    };
-                    for (const QString &ac : artCands) {
-                        if (QFileInfo::exists(ac)) {
-                            r.boxArtPath = ac;
-                            break;
-                        }
+            RomEntry r;
+            if (existing.contains(id)) {
+                r = existing.value(id);
+            } else {
+                r.id = id;
+                r.systemId = sys.id;
+            }
+            r.fileName = fi.fileName();
+            r.filePath = canon;
+            r.fileSizeBytes = fi.size();
+            r.installedLocally = true;
+            r.playableOnDevice = !sys.browseOnly && isPlayableOnSm6125(sys.id);
+            if (r.title.isEmpty())
+                r.title = cleanRomTitle(fi.fileName());
+
+            // Auto-attach pre-existing local box art if present in ~/DuoLibrary/Games/Media/<sys>/boxart/
+            if (r.boxArtPath.isEmpty() || !QFileInfo::exists(r.boxArtPath)) {
+                const QString artDir = mediaDir() + QLatin1Char('/') + sys.id + QStringLiteral("/boxart");
+                const QStringList artCands = {
+                    artDir + QLatin1Char('/') + r.id + QStringLiteral(".png"),
+                    artDir + QLatin1Char('/') + r.id + QStringLiteral(".jpg"),
+                    artDir + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".png"),
+                    artDir + QLatin1Char('/') + r.title + QStringLiteral(".png"),
+                };
+                for (const QString &ac : artCands) {
+                    if (QFileInfo::exists(ac)) {
+                        r.boxArtPath = ac;
+                        break;
                     }
                 }
-                scanned.append(r);
             }
+            scanned.append(r);
         }
+    };
+
+    for (const SystemSpec &sys : m_systems) {
+        for (const QString &root : roots)
+            scanSysDir(sys, root + QLatin1Char('/') + sys.id);
+        const QString customSysDir = m_cfg.romm.platformLocalDirOverrides.value(sys.id).trimmed();
+        if (!customSysDir.isEmpty())
+            scanSysDir(sys, customSysDir);
     }
 
     std::sort(scanned.begin(), scanned.end(), [](const RomEntry &a, const RomEntry &b) {
@@ -440,7 +851,8 @@ int RetroidLibrary::rescanRoms() {
         return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
     });
 
-    m_roms = std::move(scanned);
+    m_localRoms = std::move(scanned);
+    rebuildUnifiedRoms();
     saveIndex();
     Q_EMIT libraryUpdated();
     return m_roms.size();
@@ -448,7 +860,8 @@ int RetroidLibrary::rescanRoms() {
 
 QVector<RomEntry> RetroidLibrary::romsForSystem(const QString &systemId,
                                                 const QString &searchFilter,
-                                                bool favoritesOnly) const {
+                                                bool favoritesOnly,
+                                                LibrarySourceFilter sourceFilter) const {
     const QString q = searchFilter.trimmed().toLower();
     QVector<RomEntry> out;
     for (const RomEntry &r : m_roms) {
@@ -457,6 +870,10 @@ QVector<RomEntry> RetroidLibrary::romsForSystem(const QString &systemId,
             continue;
         }
         if (favoritesOnly && !r.favorite)
+            continue;
+        if (sourceFilter == LibrarySourceFilter::Local && !r.installedLocally)
+            continue;
+        if (sourceFilter == LibrarySourceFilter::RomM && r.rommId <= 0)
             continue;
         if (!q.isEmpty() &&
             !r.title.toLower().contains(q) &&
@@ -498,7 +915,23 @@ RomEntry *RetroidLibrary::findRomById(const QString &romId) {
     return nullptr;
 }
 
+RomEntry *RetroidLibrary::findRomByRommId(int rommId) {
+    if (rommId <= 0)
+        return nullptr;
+    for (RomEntry &r : m_roms) {
+        if (r.rommId == rommId)
+            return &r;
+    }
+    return nullptr;
+}
+
 void RetroidLibrary::toggleFavorite(const QString &romId) {
+    for (RomEntry &r : m_localRoms) {
+        if (r.id == romId) {
+            r.favorite = !r.favorite;
+            break;
+        }
+    }
     if (RomEntry *r = findRomById(romId)) {
         r->favorite = !r->favorite;
         saveIndex();
@@ -507,8 +940,17 @@ void RetroidLibrary::toggleFavorite(const QString &romId) {
 }
 
 void RetroidLibrary::recordPlaySession(const QString &romId, qint64 addedSeconds) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (RomEntry &r : m_localRoms) {
+        if (r.id == romId) {
+            r.lastPlayedEpochMs = now;
+            if (addedSeconds > 0)
+                r.playTimeSeconds += addedSeconds;
+            break;
+        }
+    }
     if (RomEntry *r = findRomById(romId)) {
-        r->lastPlayedEpochMs = QDateTime::currentMSecsSinceEpoch();
+        r->lastPlayedEpochMs = now;
         if (addedSeconds > 0)
             r->playTimeSeconds += addedSeconds;
         saveIndex();
@@ -888,6 +1330,12 @@ void RetroidLibrary::scrapeBoxArtForRom(const RomEntry &rom) {
                 const QString dstPath = artDir + QLatin1Char('/') + rom.id + QStringLiteral(".png");
                 QSaveFile sf(dstPath);
                 if (sf.open(QIODevice::WriteOnly) && sf.write(bytes) == bytes.size() && sf.commit()) {
+                    for (RomEntry &lr : m_localRoms) {
+                        if (lr.id == rom.id) {
+                            lr.boxArtPath = dstPath;
+                            break;
+                        }
+                    }
                     if (RomEntry *entry = findRomById(rom.id)) {
                         entry->boxArtPath = dstPath;
                         saveIndex();

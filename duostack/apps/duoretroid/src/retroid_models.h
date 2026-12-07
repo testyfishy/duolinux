@@ -1,5 +1,7 @@
 #pragma once
 
+#include "romm_models.h"
+
 #include <QColor>
 #include <QHash>
 #include <QString>
@@ -164,10 +166,11 @@ struct SystemSpec {
     bool dualScreen = false;      // True for NDS / 3DS
     bool preferStandalone = false;// True for GC / 3DS / heavy PSP when standalone exists
     bool prefersVulkanHw = false; // True for 3D HW-render cores routed to RetroArch Turnip Vulkan 1.3 + UDP Pod
+    bool browseOnly = false;      // True for non-playable SM6125 RomM systems (Wii U / Switch / PS3)
 };
 
 struct RomEntry {
-    QString id;          // Stable hash of canonical path
+    QString id;          // Stable hash of canonical path (or "romm_<id>" if cloud-only)
     QString systemId;
     QString title;       // Clean No-Intro display title
     QString fileName;
@@ -180,6 +183,17 @@ struct RomEntry {
     qint64 lastPlayedEpochMs = 0;
     qint64 playTimeSeconds = 0;
     qint64 fileSizeBytes = 0;
+    // RomM 5.4.1 cloud integration metadata (optional, zero overhead when unused)
+    int rommId = 0;
+    QString rommSlug;
+    bool installedLocally = true;
+    bool playableOnDevice = true;
+    bool hasMultipleFiles = false;
+    QString coverUrlSmall;
+    QString coverUrlLarge;
+    QString summary;
+    QStringList regions;
+    QStringList genres;
 };
 
 struct SaveSlotInfo {
@@ -227,6 +241,8 @@ struct RetroidConfig {
     QString buildbotBaseUrl = QStringLiteral("https://buildbot.libretro.com/nightly/linux/aarch64/latest");
     // Per-system preferred core overrides (systemId -> coreName or "standalone:<bin>")
     QHash<QString, QString> systemCoreOverrides;
+    // RomM 5.4.1 non-secret server configuration (API token stored strictly in 0600 romm_auth.json!)
+    RommConfig romm;
 };
 
 inline QVector<SystemSpec> defaultSystemSpecs() {
@@ -355,7 +371,23 @@ inline QVector<SystemSpec> defaultSystemSpecs() {
          QStringLiteral("Nintendo - Nintendo 3DS"), QStringLiteral("#EC4899"), QStringLiteral("sharp"),
          {QStringLiteral("3ds"), QStringLiteral("cci"), QStringLiteral("cxi"), QStringLiteral("cia"), QStringLiteral("3dsx")},
          {QStringLiteral("citra")},
-         {QStringLiteral("azahar"), QStringLiteral("citra-qt"), QStringLiteral("citra")}, true, true, true},
+         {QStringLiteral("azahar"), QStringLiteral("citra-qt"), QStringLiteral("citra")}, true, true, true, false},
+
+        // Browse / Download-Only RomM platforms on SM6125 (clearly marked non-playable on device)
+        {QStringLiteral("wiiu"), QStringLiteral("Wii U"), QStringLiteral("Nintendo Wii U"),
+         QStringLiteral("Nintendo - Wii U"), QStringLiteral("#0284C7"), QStringLiteral("sharp"),
+         {QStringLiteral("wua"), QStringLiteral("wux"), QStringLiteral("wud"), QStringLiteral("rpx")},
+         {}, {}, false, false, false, true},
+
+        {QStringLiteral("switch"), QStringLiteral("Switch"), QStringLiteral("Nintendo Switch"),
+         QStringLiteral("Nintendo - Nintendo Switch"), QStringLiteral("#EF4444"), QStringLiteral("sharp"),
+         {QStringLiteral("nsp"), QStringLiteral("xci"), QStringLiteral("nsz"), QStringLiteral("xcz")},
+         {}, {}, false, false, false, true},
+
+        {QStringLiteral("ps3"), QStringLiteral("PS3"), QStringLiteral("Sony PlayStation 3"),
+         QStringLiteral("Sony - PlayStation 3"), QStringLiteral("#3B82F6"), QStringLiteral("sharp"),
+         {QStringLiteral("iso"), QStringLiteral("pkg"), QStringLiteral("bin")},
+         {}, {}, false, false, false, true},
     };
 }
 

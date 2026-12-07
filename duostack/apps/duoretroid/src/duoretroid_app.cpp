@@ -31,6 +31,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSaveFile>
@@ -463,12 +464,28 @@ void RetroidStageWindow::buildUi() {
     m_metaLabel->setStyleSheet(QStringLiteral(
         "color: #CBD5E1; font-size: 16px; line-height: 1.4; background: transparent; border: none;"));
 
+    m_summaryLabel = new QLabel(m_heroCard);
+    m_summaryLabel->setWordWrap(true);
+    m_summaryLabel->setMaximumHeight(68);
+    m_summaryLabel->setStyleSheet(QStringLiteral(
+        "color: #94A3B8; font-size: 13px; line-height: 1.35; background: transparent; border: none;"));
+    m_summaryLabel->hide();
+
     m_engineSpecLabel = new QLabel(m_heroCard);
     m_engineSpecLabel->setWordWrap(true);
     m_engineSpecLabel->setStyleSheet(QStringLiteral(
         "color: #67E8F9; background: rgba(14,116,144,0.18); border: 1px solid rgba(34,211,238,0.35);"
         "border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 700;"));
     m_engineSpecLabel->hide();
+
+    m_dlProgressBar = new QProgressBar(m_heroCard);
+    m_dlProgressBar->setRange(0, 100);
+    m_dlProgressBar->setFixedHeight(24);
+    m_dlProgressBar->setTextVisible(true);
+    m_dlProgressBar->setStyleSheet(QStringLiteral(
+        "QProgressBar { background: rgba(15,23,42,0.85); color: #F8FAFC; border: 1px solid #22D3EE; border-radius: 8px; text-align: center; font-size: 12px; font-weight: 700; }"
+        "QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #06B6D4, stop:1 #22D3EE); border-radius: 6px; }"));
+    m_dlProgressBar->hide();
 
     // Save-State Thumbnail Filmstrip
     m_slotsStrip = new QFrame(m_heroCard);
@@ -498,7 +515,9 @@ void RetroidStageWindow::buildUi() {
 
     infoCol->addWidget(m_titleLabel);
     infoCol->addWidget(m_metaLabel);
+    infoCol->addWidget(m_summaryLabel);
     infoCol->addWidget(m_engineSpecLabel);
+    infoCol->addWidget(m_dlProgressBar);
     infoCol->addStretch(1);
     infoCol->addWidget(m_slotsStrip);
     hLay->addLayout(infoCol, 1);
@@ -634,7 +653,8 @@ void RetroidStageWindow::applyAppearance(FrontendThemePreset preset, const QStri
 
 void RetroidStageWindow::showBrowseShowcase(const RomEntry *rom,
                                             const SystemSpec *sys,
-                                            const QVector<SaveSlotInfo> &slots) {
+                                            const QVector<SaveSlotInfo> &slots,
+                                            const RommDownloadJob *activeJob) {
     m_rootStack->setCurrentIndex(0);
     if (!rom) {
         showEmptyShowcase(sys, m_lib ? m_lib->allRoms().size() : 0);
@@ -650,28 +670,74 @@ void RetroidStageWindow::showBrowseShowcase(const RomEntry *rom,
 
     QString specLine;
     const QString shaderLbl = shaderPresetLabel(parseShaderPreset(rom->shaderOverride.isEmpty() ? (sys ? sys->defaultShader : QStringLiteral("sharp")) : rom->shaderOverride));
-    if (m_lib) {
-        const QString corePath = m_lib->resolveCorePathForRom(*rom);
-        const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom->systemId);
-        if (corePath.isEmpty() && standalone.isEmpty()) {
-            specLine = QStringLiteral("Core not installed");
-        } else {
-            QStringList parts;
-            if (sys && sys->dualScreen)
-                parts.append(QStringLiteral("Dual Screen"));
-            parts.append(QStringLiteral("Shader: %1").arg(shaderLbl));
-            specLine = parts.join(QStringLiteral(" · "));
+    QStringList parts;
+    if (!rom->playableOnDevice) {
+        parts.append(QStringLiteral("Browse / Download Only on SM6125"));
+    } else if (!rom->installedLocally) {
+        parts.append(QStringLiteral("☁ RomM Cloud"));
+        if (rom->hasMultipleFiles)
+            parts.append(QStringLiteral("Multi-File"));
+    } else {
+        if (rom->rommId > 0)
+            parts.append(QStringLiteral("☁ RomM Synced"));
+        if (m_lib) {
+            const QString corePath = m_lib->resolveCorePathForRom(*rom);
+            const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom->systemId);
+            if (corePath.isEmpty() && standalone.isEmpty()) {
+                parts.append(QStringLiteral("Core not installed"));
+            } else {
+                if (sys && sys->dualScreen)
+                    parts.append(QStringLiteral("Dual Screen"));
+                parts.append(QStringLiteral("Shader: %1").arg(shaderLbl));
+            }
         }
     }
+    specLine = parts.join(QStringLiteral(" · "));
     if (m_engineSpecLabel) {
         m_engineSpecLabel->setText(specLine);
         m_engineSpecLabel->setVisible(!specLine.isEmpty());
     }
 
     QStringList meta;
-    meta.append(formatPlayTime(rom->playTimeSeconds));
-    meta.append(formatBytes(rom->fileSizeBytes));
+    if (rom->installedLocally)
+        meta.append(formatPlayTime(rom->playTimeSeconds));
+    else
+        meta.append(QStringLiteral("Cloud Catalog"));
+    if (rom->fileSizeBytes > 0)
+        meta.append(formatBytes(rom->fileSizeBytes));
+    if (!rom->regions.isEmpty())
+        meta.append(rom->regions.join(QStringLiteral(", ")));
+    if (!rom->genres.isEmpty())
+        meta.append(rom->genres.mid(0, 2).join(QStringLiteral(" / ")));
     m_metaLabel->setText(meta.join(QStringLiteral("  ·  ")));
+
+    if (m_summaryLabel) {
+        QString sum = rom->summary.simplified();
+        if (sum.size() > 210)
+            sum = sum.left(207) + QStringLiteral("...");
+        m_summaryLabel->setText(sum);
+        m_summaryLabel->setVisible(!sum.isEmpty());
+    }
+
+    if (m_dlProgressBar) {
+        if (activeJob && (activeJob->state == RommDownloadState::Downloading ||
+                          activeJob->state == RommDownloadState::Queued ||
+                          activeJob->state == RommDownloadState::Paused ||
+                          activeJob->state == RommDownloadState::Verifying)) {
+            m_dlProgressBar->setValue(activeJob->progressPercent());
+            const QString spd = (activeJob->speedBps > 1024.0)
+                                    ? QStringLiteral(" · %1/s").arg(formatBytes(static_cast<qint64>(activeJob->speedBps)))
+                                    : QString{};
+            const QString fileTag = (activeJob->totalFileCount > 1)
+                                        ? QStringLiteral(" (file %1/%2)").arg(std::min(activeJob->currentFileIndex + 1, activeJob->totalFileCount)).arg(activeJob->totalFileCount)
+                                        : QString{};
+            m_dlProgressBar->setFormat(QStringLiteral("%1 %p%%2%3")
+                                           .arg(rommDownloadStateLabel(activeJob->state), fileTag, spd));
+            m_dlProgressBar->show();
+        } else {
+            m_dlProgressBar->hide();
+        }
+    }
 
     QPixmap art = m_lib ? m_lib->loadScaledBoxArt(*rom, QSize(260, 336)) : QPixmap{};
     if (!art.isNull()) {
@@ -716,8 +782,12 @@ void RetroidStageWindow::showEmptyShowcase(const SystemSpec *sys, int totalRoms)
     m_metaLabel->setText(totalRoms > 0
                              ? QStringLiteral("%1 games in library").arg(totalRoms)
                              : QStringLiteral("No games found"));
+    if (m_summaryLabel)
+        m_summaryLabel->hide();
     if (m_engineSpecLabel)
         m_engineSpecLabel->hide();
+    if (m_dlProgressBar)
+        m_dlProgressBar->hide();
     m_boxArtLabel->setPixmap(renderSystemPlaceholder(sys, sys ? sys->fullName : QStringLiteral("DuoRetroid"), QSize(256, 332)));
     m_slotsStrip->hide();
     update();
@@ -757,6 +827,10 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
 
     m_gamepad = new duoshared::DuoGamepad(this);
     m_inhibitor = new duoshared::DuoScreenInhibitor(QStringLiteral("DuoRetroid"), this);
+    m_rommStore.open(RetroidLibrary::rommStateDbPath());
+    m_rommClient = new RommClient(this);
+    m_rommDownloads = new RommDownloadManager(m_rommClient, &m_rommStore, this);
+    m_rommSync = new RommSyncManager(m_rommClient, &m_rommStore, this);
     m_raUdp = new QUdpSocket(this);
 
     m_inGameIdleTimer = new QTimer(this);
@@ -941,8 +1015,109 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
                 m_host->setAnalogState(RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, static_cast<int16_t>(ry * 32767.0f));
             });
 
+    // Wire RomM Download & Sync signals
+    connect(m_rommDownloads, &RommDownloadManager::jobsChanged, this, [this]() {
+        refreshDownloadsList();
+        refreshGameGrid();
+        onSelectedRomChanged();
+    });
+    connect(m_rommDownloads, &RommDownloadManager::jobProgress, this, [this](const QString &, int romId, int, double) {
+        refreshDownloadsList();
+        const int row = m_gameList ? m_gameList->currentRow() : -1;
+        if (row >= 0 && row < m_visibleRoms.size() && m_visibleRoms.at(row).rommId == romId)
+            onSelectedRomChanged();
+    });
+    connect(m_rommDownloads, &RommDownloadManager::jobCompleted, this, [this](const QString &, int romId, const QString &destPath) {
+        m_lib->rescanRoms();
+        // Ensure downloaded local ROM is linked to rommId even if filename differed
+        for (const RomEntry &r : m_lib->allRoms()) {
+            if (r.installedLocally && r.filePath == destPath && r.rommId <= 0) {
+                m_lib->linkLocalRomToRommId(r.id, romId);
+                break;
+            }
+        }
+        if (m_stage) m_stage->showToast(QStringLiteral("✓ Download installed"), 2500);
+        refreshDownloadsList();
+    });
+    connect(m_rommDownloads, &RommDownloadManager::jobFailed, this, [this](const QString &, int, const QString &err) {
+        if (m_dlStatusLabel) m_dlStatusLabel->setText(QStringLiteral("✗ ") + err);
+        if (m_libStatusLabel) m_libStatusLabel->setText(QStringLiteral("Download: ") + err);
+    });
+    connect(m_rommDownloads, &RommDownloadManager::romEvicted, this, [this](int) {
+        m_lib->rescanRoms();
+        refreshDownloadsList();
+        if (m_stage) m_stage->showToast(QStringLiteral("🗑 Evicted local ROM (cloud & saves kept)"), 2400);
+    });
+    connect(m_rommSync, &RommSyncManager::offlineModeChanged, this, [this](bool, int) {
+        updateOfflineBanner();
+    });
+    connect(m_rommSync, &RommSyncManager::pendingQueueChanged, this, [this](int) {
+        updateOfflineBanner();
+    });
+    connect(m_rommSync, &RommSyncManager::syncStatusMessage, this, [this](const QString &msg) {
+        if (m_libStatusLabel) m_libStatusLabel->setText(msg);
+        if (m_stage) m_stage->showToast(msg, 2400);
+    });
+    connect(m_rommSync, &RommSyncManager::deviceIdAssigned, this, [this](const QString &devId) {
+        m_cfg.romm.deviceId = devId;
+        m_lib->setConfig(m_cfg);
+    });
+    m_rommSync->setEmulatorResolver([this](const RomEntry &rom) -> QString {
+        const QString corePath = m_lib->resolveCorePathForRom(rom);
+        if (!corePath.isEmpty())
+            return QFileInfo(corePath).baseName();
+        const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom.systemId);
+        if (!standalone.isEmpty())
+            return QFileInfo(standalone).baseName();
+        return QStringLiteral("libretro");
+    });
+    m_rommSync->setConflictResolver([this](const RommSyncOperation &op,
+                                           const QString &localPath,
+                                           qint64 localBytes,
+                                           const QString &localUpdatedIso) -> SyncConflictChoice {
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("Save Conflict"));
+        dlg.resize(std::min(560, std::max(400, width() - 80)), 230);
+        const auto mode = (m_cfg.colorTheme == QLatin1String("softdark"))
+                              ? duoshared::ThemeMode::SoftDark : duoshared::ThemeMode::Midnight;
+        dlg.setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoRetroid));
+        auto *l = new QVBoxLayout(&dlg);
+        l->setContentsMargins(16, 14, 16, 14);
+        l->setSpacing(10);
+        auto *hdr = new QLabel(QStringLiteral("Save Conflict: %1").arg(op.fileName), &dlg);
+        hdr->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 16px; font-weight: 800;"));
+        auto *body = new QLabel(
+            QStringLiteral("Local: %1 (%2, %3)\nServer: %4\n\nExisting local save is always backed up before overwrite.")
+                .arg(QFileInfo(localPath).fileName(), formatBytes(localBytes), localUpdatedIso, op.serverUpdatedAt),
+            &dlg);
+        body->setWordWrap(true);
+        body->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 12px;"));
+        l->addWidget(hdr);
+        l->addWidget(body, 1);
+        SyncConflictChoice choice = SyncConflictChoice::Skip;
+        auto *row = new QHBoxLayout();
+        auto *srvBtn = new QPushButton(QStringLiteral("Use Server Save"), &dlg);
+        srvBtn->setObjectName(QStringLiteral("PrimaryButton"));
+        srvBtn->setMinimumHeight(40);
+        auto *locBtn = new QPushButton(QStringLiteral("Keep Local Save"), &dlg);
+        locBtn->setMinimumHeight(40);
+        auto *skipBtn = new QPushButton(QStringLiteral("Skip"), &dlg);
+        skipBtn->setMinimumHeight(40);
+        connect(srvBtn, &QPushButton::clicked, &dlg, [&]() { choice = SyncConflictChoice::UseServer; dlg.accept(); });
+        connect(locBtn, &QPushButton::clicked, &dlg, [&]() { choice = SyncConflictChoice::KeepLocal; dlg.accept(); });
+        connect(skipBtn, &QPushButton::clicked, &dlg, [&]() { choice = SyncConflictChoice::Skip; dlg.reject(); });
+        row->addWidget(srvBtn, 1);
+        row->addWidget(locBtn, 1);
+        row->addWidget(skipBtn);
+        l->addLayout(row);
+        dlg.exec();
+        return choice;
+    });
+
+    reconfigureRomm();
     m_lib->rescanRoms();
     refreshCoresAndBios();
+    refreshDownloadsList();
     updateHeaderTelemetry();
 }
 
@@ -977,8 +1152,10 @@ void RetroidDeckWindow::buildUi() {
     m_header->setActiveTab(TabLibrary);
     connect(m_header, &duoshared::DuoHeaderBar::tabSelected, this, [this](int id) {
         m_tabStack->setCurrentIndex(id);
-        if (id == TabCores)
+        if (id == TabCores) {
             refreshCoresAndBios();
+            refreshDownloadsList();
+        }
     });
     mLay->addWidget(m_header);
 
@@ -1027,19 +1204,38 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     chipScroll->setWidget(chipHost);
     lay->addWidget(chipScroll);
 
-    // Row 2: Compact Filter + Search
+    // Row 2: Compact Filter (All | Local | RomM) + Search + Sync/Scan
     auto *searchRow = new QHBoxLayout();
     searchRow->setSpacing(6);
+    m_sourceFilterBtn = new QPushButton(QStringLiteral("All"), pane);
+    m_sourceFilterBtn->setFixedSize(64, 36);
+    m_sourceFilterBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 2px 6px; font-size: 12px; font-weight: 700; }"));
+    connect(m_sourceFilterBtn, &QPushButton::clicked, this, [this]() {
+        const int next = (static_cast<int>(m_sourceFilter) + 1) % 3;
+        m_sourceFilter = static_cast<LibrarySourceFilter>(next);
+        static const char *kLabels[] = {"All", "Local", "RomM"};
+        m_sourceFilterBtn->setText(QString::fromLatin1(kLabels[next]));
+        refreshGameGrid();
+    });
+
     m_searchEdit = new QLineEdit(pane);
     m_searchEdit->setPlaceholderText(QStringLiteral("Search games..."));
     m_searchEdit->setFixedHeight(36);
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() { refreshGameGrid(); });
 
     auto *oskBtn = new QPushButton(QStringLiteral("⌨"), pane);
-    oskBtn->setFixedSize(44, 36);
+    oskBtn->setFixedSize(40, 36);
     connect(oskBtn, &QPushButton::clicked, this, [this]() {
         m_searchEdit->setFocus();
         duoshared::DuoOskWatcher::toggleOsk();
+    });
+    m_rommSyncBtn = new QPushButton(QStringLiteral("☁ Sync"), pane);
+    m_rommSyncBtn->setFixedHeight(36);
+    m_rommSyncBtn->setVisible(m_cfg.romm.enabled);
+    connect(m_rommSyncBtn, &QPushButton::clicked, this, [this]() {
+        syncRommCatalog(false);
+        if (m_rommSync && m_rommSync->pendingQueueCount() > 0)
+            m_rommSync->flushPendingQueue();
     });
     auto *scanBtn = new QPushButton(QStringLiteral("↻ Scan"), pane);
     scanBtn->setFixedHeight(36);
@@ -1047,17 +1243,41 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
         const int n = m_lib->rescanRoms();
         m_libStatusLabel->setText(QStringLiteral("%1 games").arg(n));
     });
-    auto *scrapeBtn = new QPushButton(QStringLiteral("🎨 Art"), pane);
-    scrapeBtn->setFixedHeight(36);
+    auto *scrapeBtn = new QPushButton(QStringLiteral("🎨"), pane);
+    scrapeBtn->setFixedSize(40, 36);
+    scrapeBtn->setToolTip(QStringLiteral("Fetch Missing Box Art"));
     connect(scrapeBtn, &QPushButton::clicked, this, [this]() {
         m_lib->scrapeMissingForSystem(m_activeSystemId);
     });
 
+    searchRow->addWidget(m_sourceFilterBtn);
     searchRow->addWidget(m_searchEdit, 1);
     searchRow->addWidget(oskBtn);
+    searchRow->addWidget(m_rommSyncBtn);
     searchRow->addWidget(scrapeBtn);
     searchRow->addWidget(scanBtn);
     lay->addLayout(searchRow);
+
+    // Non-intrusive Offline Mode status pill (hidden when online & queue empty)
+    m_offlineBanner = new QFrame(pane);
+    m_offlineBanner->setFixedHeight(26);
+    m_offlineBanner->setStyleSheet(QStringLiteral(
+        "QFrame { background: rgba(245,158,11,0.16); border: 1px solid rgba(245,158,11,0.55); border-radius: 7px; }"));
+    auto *obLay = new QHBoxLayout(m_offlineBanner);
+    obLay->setContentsMargins(8, 1, 6, 1);
+    obLay->setSpacing(6);
+    m_offlineBannerLabel = new QLabel(QStringLiteral("Offline Mode"), m_offlineBanner);
+    m_offlineBannerLabel->setStyleSheet(QStringLiteral("color: #FBBF24; font-size: 11px; font-weight: 700; border: none; background: transparent;"));
+    m_offlineRetryBtn = new QPushButton(QStringLiteral("Retry"), m_offlineBanner);
+    m_offlineRetryBtn->setFixedHeight(20);
+    m_offlineRetryBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 18px; padding: 0px 8px; font-size: 11px; }"));
+    connect(m_offlineRetryBtn, &QPushButton::clicked, this, [this]() {
+        if (m_rommSync) m_rommSync->checkReconnectNow();
+    });
+    obLay->addWidget(m_offlineBannerLabel, 1);
+    obLay->addWidget(m_offlineRetryBtn);
+    m_offlineBanner->hide();
+    lay->addWidget(m_offlineBanner);
 
     // Row 3: Cartridge Grid / List (Adapts to Cocoon Dual / iiSU / ES-DE)
     m_gameList = new QListWidget(pane);
@@ -1071,10 +1291,8 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
             duoshared::DuoHaptics::instance().playTick();
         onSelectedRomChanged();
     });
-    connect(m_gameList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
-        const int r = m_gameList->row(item);
-        if (r >= 0 && r < m_visibleRoms.size())
-            launchRom(m_visibleRoms.at(r));
+    connect(m_gameList, &QListWidget::itemActivated, this, [this](QListWidgetItem *) {
+        triggerPrimaryActionForSelectedRom();
     });
     lay->addWidget(m_gameList, 1);
 
@@ -1083,6 +1301,36 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     actRow->setSpacing(6);
     m_libStatusLabel = new QLabel(QStringLiteral("Ready"), pane);
     m_libStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+
+    m_evictBtn = new QPushButton(QStringLiteral("🗑 Evict"), pane);
+    m_evictBtn->setFixedHeight(34);
+    m_evictBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 10px; }"));
+    m_evictBtn->hide();
+    connect(m_evictBtn, &QPushButton::clicked, this, [this]() {
+        const int r = m_gameList->currentRow();
+        if (r >= 0 && r < m_visibleRoms.size()) {
+            const RomEntry &rom = m_visibleRoms.at(r);
+            QString err;
+            if (rom.rommId > 0 && m_rommDownloads && !m_rommDownloads->evictRom(rom.rommId, &err))
+                m_libStatusLabel->setText(err);
+        }
+    });
+
+    m_syncRomSaveBtn = new QPushButton(QStringLiteral("☁ Saves"), pane);
+    m_syncRomSaveBtn->setFixedHeight(34);
+    m_syncRomSaveBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 10px; }"));
+    m_syncRomSaveBtn->hide();
+    connect(m_syncRomSaveBtn, &QPushButton::clicked, this, [this]() {
+        const int r = m_gameList->currentRow();
+        if (r >= 0 && r < m_visibleRoms.size() && m_rommSync) {
+            const RomEntry rom = m_visibleRoms.at(r);
+            m_libStatusLabel->setText(QStringLiteral("Syncing saves..."));
+            m_rommSync->syncSavesNegotiated({rom}, [this](bool, int, int, const QString &sum) {
+                if (m_libStatusLabel) m_libStatusLabel->setText(sum);
+            });
+        }
+    });
+
     m_favBtn = new QPushButton(QStringLiteral("☆ Fav"), pane);
     m_favBtn->setFixedHeight(34);
     m_favBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 12px; }"));
@@ -1098,12 +1346,10 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     m_playBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 16px; }"));
     m_playBtn->setMinimumWidth(130);
     m_playBtn->setEnabled(false);
-    connect(m_playBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_gameList->currentRow();
-        if (r >= 0 && r < m_visibleRoms.size())
-            launchRom(m_visibleRoms.at(r));
-    });
+    connect(m_playBtn, &QPushButton::clicked, this, &RetroidDeckWindow::triggerPrimaryActionForSelectedRom);
     actRow->addWidget(m_libStatusLabel, 1);
+    actRow->addWidget(m_evictBtn);
+    actRow->addWidget(m_syncRomSaveBtn);
     actRow->addWidget(m_favBtn);
     actRow->addWidget(m_playBtn);
     lay->addLayout(actRow);
@@ -1128,18 +1374,24 @@ QWidget *RetroidDeckWindow::createCoresBiosPane() {
     m_biosTabBtn->setCheckable(true);
     m_biosTabBtn->setFixedHeight(36);
 
-    connect(m_coresTabBtn, &QPushButton::clicked, this, [this]() {
-        m_coresTabBtn->setChecked(true);
-        m_biosTabBtn->setChecked(false);
-        m_mgmtStack->setCurrentIndex(0);
-    });
-    connect(m_biosTabBtn, &QPushButton::clicked, this, [this]() {
-        m_coresTabBtn->setChecked(false);
-        m_biosTabBtn->setChecked(true);
-        m_mgmtStack->setCurrentIndex(1);
-    });
+    m_downloadsTabBtn = new QPushButton(QStringLiteral("Downloads"), pane);
+    m_downloadsTabBtn->setCheckable(true);
+    m_downloadsTabBtn->setFixedHeight(36);
+
+    auto selectMgmtTab = [this](int idx) {
+        m_coresTabBtn->setChecked(idx == 0);
+        m_biosTabBtn->setChecked(idx == 1);
+        m_downloadsTabBtn->setChecked(idx == 2);
+        m_mgmtStack->setCurrentIndex(idx);
+        if (idx == 2)
+            refreshDownloadsList();
+    };
+    connect(m_coresTabBtn, &QPushButton::clicked, this, [selectMgmtTab]() { selectMgmtTab(0); });
+    connect(m_biosTabBtn, &QPushButton::clicked, this, [selectMgmtTab]() { selectMgmtTab(1); });
+    connect(m_downloadsTabBtn, &QPushButton::clicked, this, [selectMgmtTab]() { selectMgmtTab(2); });
     subRow->addWidget(m_coresTabBtn, 1);
     subRow->addWidget(m_biosTabBtn, 1);
+    subRow->addWidget(m_downloadsTabBtn, 1);
     lay->addLayout(subRow);
 
     m_mgmtStack = new QStackedWidget(pane);
@@ -1182,15 +1434,87 @@ QWidget *RetroidDeckWindow::createCoresBiosPane() {
     duoshared::enableTouchScroll(m_biosList);
     auto *biosHint = new QLabel(QStringLiteral("BIOS Files"), biosPage);
     biosHint->setObjectName(QStringLiteral("SecondaryText"));
+    m_rommBiosBtn = new QPushButton(QStringLiteral("☁ RomM BIOS"), biosPage);
+    m_rommBiosBtn->setFixedHeight(34);
+    m_rommBiosBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 12px; }"));
+    connect(m_rommBiosBtn, &QPushButton::clicked, this, &RetroidDeckWindow::fetchMissingBiosFromRomm);
     auto *recheckBtn = new QPushButton(QStringLiteral("Verify"), biosPage);
-    recheckBtn->setFixedHeight(38);
+    recheckBtn->setFixedHeight(34);
+    recheckBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 12px; }"));
     connect(recheckBtn, &QPushButton::clicked, this, &RetroidDeckWindow::refreshCoresAndBios);
     auto *bRow = new QHBoxLayout();
+    bRow->setSpacing(6);
     bRow->addWidget(biosHint, 1);
+    bRow->addWidget(m_rommBiosBtn);
     bRow->addWidget(recheckBtn);
     bLay->addWidget(m_biosList, 1);
     bLay->addLayout(bRow);
     m_mgmtStack->addWidget(biosPage);
+
+    // Sub-page 2: RomM Downloads Queue & Local Installed Eviction
+    auto *dlPage = new QWidget(pane);
+    auto *dLay = new QVBoxLayout(dlPage);
+    dLay->setContentsMargins(0, 0, 0, 0);
+    dLay->setSpacing(6);
+    m_downloadsList = new QListWidget(dlPage);
+    duoshared::enableTouchScroll(m_downloadsList);
+    dLay->addWidget(m_downloadsList, 1);
+
+    auto *dBtnRow = new QHBoxLayout();
+    dBtnRow->setSpacing(6);
+    m_dlStatusLabel = new QLabel(QStringLiteral("No downloads"), dlPage);
+    m_dlStatusLabel->setObjectName(QStringLiteral("SecondaryText"));
+
+    m_dlPauseResumeBtn = new QPushButton(QStringLiteral("⏸ Pause / Resume"), dlPage);
+    m_dlPauseResumeBtn->setFixedHeight(34);
+    m_dlPauseResumeBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 10px; }"));
+    connect(m_dlPauseResumeBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_downloadsList || !m_rommDownloads)
+            return;
+        QListWidgetItem *it = m_downloadsList->currentItem();
+        if (!it) return;
+        const QString jid = it->data(Qt::UserRole).toString();
+        if (const RommDownloadJob *job = m_rommDownloads->findJobById(jid)) {
+            if (job->state == RommDownloadState::Downloading || job->state == RommDownloadState::Queued)
+                m_rommDownloads->pauseJob(jid);
+            else if (job->state == RommDownloadState::Paused || job->state == RommDownloadState::Failed)
+                m_rommDownloads->resumeJob(jid);
+        }
+    });
+
+    m_dlCancelBtn = new QPushButton(QStringLiteral("✕ Cancel"), dlPage);
+    m_dlCancelBtn->setFixedHeight(34);
+    m_dlCancelBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 10px; }"));
+    connect(m_dlCancelBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_downloadsList || !m_rommDownloads)
+            return;
+        QListWidgetItem *it = m_downloadsList->currentItem();
+        if (!it) return;
+        const QString jid = it->data(Qt::UserRole).toString();
+        if (!jid.isEmpty())
+            m_rommDownloads->cancelJob(jid);
+    });
+
+    m_dlEvictBtn = new QPushButton(QStringLiteral("🗑 Evict"), dlPage);
+    m_dlEvictBtn->setFixedHeight(34);
+    m_dlEvictBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 10px; }"));
+    connect(m_dlEvictBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_downloadsList || !m_rommDownloads)
+            return;
+        QListWidgetItem *it = m_downloadsList->currentItem();
+        if (!it) return;
+        const int rid = it->data(Qt::UserRole + 1).toInt();
+        QString err;
+        if (rid > 0 && !m_rommDownloads->evictRom(rid, &err))
+            m_dlStatusLabel->setText(err);
+    });
+
+    dBtnRow->addWidget(m_dlStatusLabel, 1);
+    dBtnRow->addWidget(m_dlPauseResumeBtn);
+    dBtnRow->addWidget(m_dlCancelBtn);
+    dBtnRow->addWidget(m_dlEvictBtn);
+    dLay->addLayout(dBtnRow);
+    m_mgmtStack->addWidget(dlPage);
 
     lay->addWidget(m_mgmtStack, 1);
     return pane;
@@ -1342,6 +1666,10 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
         m_settingsStatusLabel->show();
     });
 
+    m_rommSettingsBtn = new QPushButton(QStringLiteral("☁ RomM..."), pane);
+    m_rommSettingsBtn->setFixedHeight(34);
+    connect(m_rommSettingsBtn, &QPushButton::clicked, this, &RetroidDeckWindow::showRommSettingsDialog);
+
     m_aboutBtn = new QPushButton(QStringLiteral("About DuoRetroid"), pane);
     m_aboutBtn->setFixedHeight(34);
     connect(m_aboutBtn, &QPushButton::clicked, this, &RetroidDeckWindow::showAboutDialog);
@@ -1378,8 +1706,9 @@ QWidget *RetroidDeckWindow::createSettingsPane() {
     grid->addWidget(m_raUserEdit, 4, 3);
 
     auto *btnRow = new QHBoxLayout();
-    btnRow->setSpacing(8);
+    btnRow->setSpacing(6);
     btnRow->addWidget(savePathsBtn, 1);
+    btnRow->addWidget(m_rommSettingsBtn, 1);
     btnRow->addWidget(syncSavesBtn, 1);
     btnRow->addWidget(m_aboutBtn, 1);
     grid->addLayout(btnRow, 5, 0, 1, 4);
@@ -1468,6 +1797,461 @@ std::unique_ptr<QDialog> RetroidDeckWindow::createAboutDialog() {
 void RetroidDeckWindow::showAboutDialog() {
     auto dlg = createAboutDialog();
     dlg->exec();
+}
+
+std::unique_ptr<QDialog> RetroidDeckWindow::createRommSettingsDialog() {
+    auto dlg = std::make_unique<QDialog>(this);
+    dlg->setWindowTitle(QStringLiteral("RomM Server Settings"));
+    const int dlgW = std::min(680, std::max(460, width() - 40));
+    const int dlgH = std::min(440, std::max(340, height() - 36));
+    dlg->resize(dlgW, dlgH);
+
+    const auto mode = (m_cfg.colorTheme == QLatin1String("softdark"))
+                          ? duoshared::ThemeMode::SoftDark
+                          : duoshared::ThemeMode::Midnight;
+    dlg->setStyleSheet(duoshared::duoAppStyleSheet(mode, duoshared::AppId::DuoRetroid));
+
+    auto *lay = new QVBoxLayout(dlg.get());
+    lay->setContentsMargins(14, 10, 14, 10);
+    lay->setSpacing(8);
+
+    auto *scroll = new QScrollArea(dlg.get());
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *content = new QWidget(scroll);
+    content->setObjectName(QStringLiteral("ScrollContent"));
+    auto *grid = new QGridLayout(content);
+    grid->setContentsMargins(2, 2, 6, 2);
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(6);
+
+    auto mkLbl = [content](const QString &t) {
+        auto *l = new QLabel(t, content);
+        l->setObjectName(QStringLiteral("SecondaryText"));
+        return l;
+    };
+
+    auto *enableChk = new QCheckBox(QStringLiteral("Enable RomM 5.4.1 Integration"), content);
+    enableChk->setChecked(m_cfg.romm.enabled);
+    auto *sslChk = new QCheckBox(QStringLiteral("Allow Self-Signed SSL"), content);
+    sslChk->setChecked(m_cfg.romm.allowSelfSignedSsl);
+    grid->addWidget(enableChk, 0, 0, 1, 2);
+    grid->addWidget(sslChk, 0, 2, 1, 2);
+
+    auto *urlEdit = new QLineEdit(m_cfg.romm.serverUrl, content);
+    urlEdit->setPlaceholderText(QStringLiteral("https://romm.example:8081"));
+    urlEdit->setFixedHeight(32);
+    auto *fallbackEdit = new QLineEdit(m_cfg.romm.fallbackUrl, content);
+    fallbackEdit->setPlaceholderText(QStringLiteral("Optional fallback URL"));
+    fallbackEdit->setFixedHeight(32);
+    grid->addWidget(mkLbl(QStringLiteral("Server URL")), 1, 0);
+    grid->addWidget(urlEdit, 1, 1, 1, 3);
+    grid->addWidget(mkLbl(QStringLiteral("Fallback URL")), 2, 0);
+    grid->addWidget(fallbackEdit, 2, 1, 1, 3);
+
+    auto *tokenEdit = new QLineEdit(RetroidLibrary::loadRommToken(), content);
+    tokenEdit->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    tokenEdit->setPlaceholderText(QStringLiteral("Client API Bearer token (stored 0600)"));
+    tokenEdit->setFixedHeight(32);
+    auto *pairBtn = new QPushButton(QStringLiteral("Pair Device"), content);
+    pairBtn->setFixedHeight(32);
+    grid->addWidget(mkLbl(QStringLiteral("API Token")), 3, 0);
+    grid->addWidget(tokenEdit, 3, 1, 1, 2);
+    grid->addWidget(pairBtn, 3, 3);
+
+    auto *userEdit = new QLineEdit(m_cfg.romm.username, content);
+    userEdit->setPlaceholderText(QStringLiteral("Auto-filled via /api/users/me"));
+    userEdit->setFixedHeight(32);
+    auto *testBtn = new QPushButton(QStringLiteral("Test Connection"), content);
+    testBtn->setFixedHeight(32);
+    grid->addWidget(mkLbl(QStringLiteral("Player")), 4, 0);
+    grid->addWidget(userEdit, 4, 1, 1, 2);
+    grid->addWidget(testBtn, 4, 3);
+
+    auto *syncModeCombo = new QComboBox(content);
+    syncModeCombo->addItems({
+        rommSaveSyncModeLabel(RommSaveSyncMode::Off),
+        rommSaveSyncModeLabel(RommSaveSyncMode::Manual),
+        rommSaveSyncModeLabel(RommSaveSyncMode::Auto),
+    });
+    syncModeCombo->setCurrentIndex(static_cast<int>(parseRommSaveSyncMode(m_cfg.romm.saveSyncMode)));
+    duoshared::enableTouchCombo(syncModeCombo);
+
+    auto *periodicCombo = new QComboBox(content);
+    periodicCombo->addItems({QStringLiteral("Off"), QStringLiteral("5 min"), QStringLiteral("10 min"), QStringLiteral("15 min")});
+    int perIdx = 1;
+    if (m_cfg.romm.periodicSyncMinutes <= 0) perIdx = 0;
+    else if (m_cfg.romm.periodicSyncMinutes >= 15) perIdx = 3;
+    else if (m_cfg.romm.periodicSyncMinutes >= 10) perIdx = 2;
+    periodicCombo->setCurrentIndex(perIdx);
+    duoshared::enableTouchCombo(periodicCombo);
+
+    grid->addWidget(mkLbl(QStringLiteral("Save Sync")), 5, 0);
+    grid->addWidget(syncModeCombo, 5, 1);
+    grid->addWidget(mkLbl(QStringLiteral("Periodic")), 5, 2);
+    grid->addWidget(periodicCombo, 5, 3);
+
+    // Per-platform local ROM directory override editor
+    auto *platCombo = new QComboBox(content);
+    for (const SystemSpec &sys : m_lib->systems())
+        platCombo->addItem(sys.shortName + QStringLiteral(" (") + sys.id + QStringLiteral(")"), sys.id);
+    duoshared::enableTouchCombo(platCombo);
+
+    auto *platDirEdit = new QLineEdit(content);
+    platDirEdit->setPlaceholderText(QStringLiteral("Default ~/DuoLibrary/Games/ROMs/<sys>"));
+    platDirEdit->setFixedHeight(32);
+    auto *platSetBtn = new QPushButton(QStringLiteral("Set Path"), content);
+    platSetBtn->setFixedHeight(32);
+
+    auto localOverrides = std::make_shared<QHash<QString, QString>>(m_cfg.romm.platformLocalDirOverrides);
+    auto refreshPlatPath = [platCombo, platDirEdit, localOverrides]() {
+        const QString sid = platCombo->currentData().toString();
+        platDirEdit->setText(localOverrides->value(sid));
+    };
+    refreshPlatPath();
+    connect(platCombo, qOverload<int>(&QComboBox::currentIndexChanged), content, [refreshPlatPath](int) { refreshPlatPath(); });
+    connect(platSetBtn, &QPushButton::clicked, content, [platCombo, platDirEdit, localOverrides]() {
+        const QString sid = platCombo->currentData().toString();
+        const QString p = platDirEdit->text().trimmed();
+        if (p.isEmpty()) localOverrides->remove(sid);
+        else localOverrides->insert(sid, p);
+    });
+
+    grid->addWidget(mkLbl(QStringLiteral("Platform Dir")), 6, 0);
+    grid->addWidget(platCombo, 6, 1);
+    grid->addWidget(platDirEdit, 6, 2);
+    grid->addWidget(platSetBtn, 6, 3);
+
+    auto *statusLbl = new QLabel(QStringLiteral("Ready"), content);
+    statusLbl->setWordWrap(true);
+    statusLbl->setStyleSheet(QStringLiteral("color: #67E8F9; font-size: 12px; font-weight: 600;"));
+    grid->addWidget(statusLbl, 7, 0, 1, 4);
+    grid->setRowStretch(8, 1);
+
+    scroll->setWidget(content);
+    lay->addWidget(scroll, 1);
+
+    auto applyDraftToClient = [this, enableChk, sslChk, urlEdit, fallbackEdit, tokenEdit, userEdit,
+                               syncModeCombo, periodicCombo, localOverrides]() {
+        m_cfg.romm.enabled = enableChk->isChecked();
+        m_cfg.romm.allowSelfSignedSsl = sslChk->isChecked();
+        m_cfg.romm.serverUrl = RommClient::normalizeBaseUrl(urlEdit->text());
+        m_cfg.romm.fallbackUrl = RommClient::normalizeBaseUrl(fallbackEdit->text());
+        m_cfg.romm.username = userEdit->text().trimmed();
+        m_cfg.romm.saveSyncMode = rommSaveSyncModeKey(static_cast<RommSaveSyncMode>(syncModeCombo->currentIndex()));
+        static const int kMins[] = {0, 5, 10, 15};
+        m_cfg.romm.periodicSyncMinutes = kMins[std::clamp(periodicCombo->currentIndex(), 0, 3)];
+        m_cfg.romm.platformLocalDirOverrides = *localOverrides;
+        RetroidLibrary::saveRommToken(tokenEdit->text().trimmed());
+        m_lib->setConfig(m_cfg);
+        reconfigureRomm();
+    };
+
+    connect(testBtn, &QPushButton::clicked, dlg.get(), [this, applyDraftToClient, statusLbl, userEdit]() {
+        applyDraftToClient();
+        statusLbl->setText(QStringLiteral("Testing connection..."));
+        m_rommClient->checkHeartbeat([this, statusLbl, userEdit](const RommHeartbeatInfo &hb) {
+            if (!hb.ok) {
+                statusLbl->setText(QStringLiteral("✗ Unreachable: %1").arg(hb.errorMessage));
+                return;
+            }
+            statusLbl->setText(QStringLiteral("✓ RomM %1 reachable (%2) — checking user...").arg(hb.version, hb.activeBaseUrl));
+            m_rommClient->verifyCurrentUser([this, statusLbl, userEdit, hb](bool ok, const RommUserInfo &u, const QString &err) {
+                if (ok) {
+                    userEdit->setText(u.username);
+                    m_cfg.romm.username = u.username;
+                    if (!u.currentDeviceId.isEmpty())
+                        m_cfg.romm.deviceId = u.currentDeviceId;
+                    m_lib->setConfig(m_cfg);
+                    statusLbl->setText(QStringLiteral("✓ Connected to RomM %1 as %2 (%3)").arg(hb.version, u.username, hb.activeBaseUrl));
+                } else {
+                    statusLbl->setText(QStringLiteral("✓ Server online (RomM %1), auth error: %2").arg(hb.version, err));
+                }
+            });
+        });
+    });
+
+    auto *pairPollTimer = new QTimer(dlg.get());
+    auto pairDeviceCode = std::make_shared<QString>();
+    connect(pairPollTimer, &QTimer::timeout, dlg.get(), [this, pairPollTimer, pairDeviceCode, tokenEdit, statusLbl]() {
+        if (pairDeviceCode->isEmpty()) {
+            pairPollTimer->stop();
+            return;
+        }
+        m_rommClient->pollDevicePairing(*pairDeviceCode, [this, pairPollTimer, tokenEdit, statusLbl](const RommDevicePairingToken &tok) {
+            if (tok.ok && !tok.accessToken.isEmpty()) {
+                pairPollTimer->stop();
+                tokenEdit->setText(tok.accessToken);
+                if (!tok.deviceId.isEmpty())
+                    m_cfg.romm.deviceId = tok.deviceId;
+                RetroidLibrary::saveRommToken(tok.accessToken);
+                m_lib->setConfig(m_cfg);
+                reconfigureRomm();
+                statusLbl->setText(QStringLiteral("✓ Paired! Token saved (0600)."));
+            } else if (!tok.pending) {
+                pairPollTimer->stop();
+                statusLbl->setText(QStringLiteral("✗ Pairing failed: %1").arg(tok.errorMessage));
+            }
+        });
+    });
+
+    connect(pairBtn, &QPushButton::clicked, dlg.get(), [this, applyDraftToClient, pairPollTimer, pairDeviceCode, statusLbl]() {
+        applyDraftToClient();
+        statusLbl->setText(QStringLiteral("Starting RFC-8628 device pairing..."));
+        const QString devIdent = QStringLiteral("duoretroid-") + QString::number(QDateTime::currentSecsSinceEpoch());
+        m_rommClient->beginDevicePairing(devIdent, QStringLiteral("Retroid Pocket Duo Lite"),
+            [this, pairPollTimer, pairDeviceCode, statusLbl](bool ok, const RommDevicePairingInit &init, const QString &err) {
+                if (!ok) {
+                    statusLbl->setText(QStringLiteral("✗ Pairing init failed: %1").arg(err));
+                    return;
+                }
+                *pairDeviceCode = init.deviceCode;
+                const QString fullVerifyUrl = m_rommClient->activeBaseUrl() + init.verificationPathComplete;
+                statusLbl->setText(QStringLiteral("Enter code %1 at %2").arg(init.userCode, fullVerifyUrl));
+                pairPollTimer->start(std::max(2, init.interval) * 1000);
+            });
+    });
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setSpacing(6);
+    auto *syncCatBtn = new QPushButton(QStringLiteral("Sync Catalog"), dlg.get());
+    syncCatBtn->setMinimumHeight(40);
+    auto *syncSavBtn = new QPushButton(QStringLiteral("Sync Saves"), dlg.get());
+    syncSavBtn->setMinimumHeight(40);
+    auto *saveBtn = new QPushButton(QStringLiteral("Save && Close"), dlg.get());
+    saveBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    saveBtn->setMinimumHeight(40);
+    auto *cancelBtn = new QPushButton(QStringLiteral("Close"), dlg.get());
+    cancelBtn->setMinimumHeight(40);
+
+    connect(syncCatBtn, &QPushButton::clicked, dlg.get(), [this, applyDraftToClient, statusLbl]() {
+        applyDraftToClient();
+        statusLbl->setText(QStringLiteral("Syncing RomM catalog..."));
+        syncRommCatalog(true, [statusLbl](bool ok, const QString &msg) {
+            statusLbl->setText(ok ? (QStringLiteral("✓ ") + msg) : (QStringLiteral("✗ ") + msg));
+        });
+    });
+    connect(syncSavBtn, &QPushButton::clicked, dlg.get(), [this, applyDraftToClient, statusLbl]() {
+        applyDraftToClient();
+        statusLbl->setText(QStringLiteral("Syncing saves with RomM..."));
+        m_rommSync->syncSavesNegotiated(m_lib->allRoms(), [statusLbl](bool ok, int, int, const QString &sum) {
+            statusLbl->setText(ok ? (QStringLiteral("✓ ") + sum) : (QStringLiteral("✗ ") + sum));
+        });
+    });
+    connect(saveBtn, &QPushButton::clicked, dlg.get(), [dlgPtr = dlg.get(), applyDraftToClient]() {
+        applyDraftToClient();
+        dlgPtr->accept();
+    });
+    connect(cancelBtn, &QPushButton::clicked, dlg.get(), &QDialog::reject);
+
+    btnRow->addWidget(syncCatBtn);
+    btnRow->addWidget(syncSavBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(saveBtn);
+    lay->addLayout(btnRow);
+
+    return dlg;
+}
+
+void RetroidDeckWindow::showRommSettingsDialog() {
+    auto dlg = createRommSettingsDialog();
+    dlg->exec();
+}
+
+void RetroidDeckWindow::reconfigureRomm() {
+    m_cfg = m_lib->config();
+    const QString token = RetroidLibrary::loadRommToken();
+    if (m_rommClient)
+        m_rommClient->configure(m_cfg.romm, token);
+    if (m_rommDownloads) {
+        m_rommDownloads->setBaseRomsDir(RetroidLibrary::romsRootDir());
+        m_rommDownloads->setLocalPlatformDirOverrides(m_cfg.romm.platformLocalDirOverrides);
+        m_rommDownloads->loadPersistedState();
+    }
+    if (m_rommSync) {
+        m_rommSync->setConfig(m_cfg.romm);
+        m_rommSync->loadPersistedQueue();
+    }
+    if (m_rommSyncBtn)
+        m_rommSyncBtn->setVisible(m_cfg.romm.enabled);
+    if (m_rommBiosBtn)
+        m_rommBiosBtn->setVisible(m_cfg.romm.enabled);
+    updateOfflineBanner();
+    if (m_cfg.romm.enabled && m_rommClient && m_rommClient->isConfigured()) {
+        m_rommClient->checkHeartbeat([this](const RommHeartbeatInfo &hb) {
+            updateOfflineBanner();
+            if (hb.ok && m_rommSync && m_rommSync->pendingQueueCount() > 0)
+                m_rommSync->flushPendingQueue();
+        }, 4000);
+    }
+}
+
+void RetroidDeckWindow::syncRommCatalog(bool forceFull, std::function<void(bool, const QString &)> cb) {
+    if (!m_rommClient || !m_rommClient->isConfigured()) {
+        if (cb) cb(false, QStringLiteral("RomM not configured"));
+        return;
+    }
+    if (m_libStatusLabel) m_libStatusLabel->setText(QStringLiteral("☁ Syncing RomM catalog..."));
+    const bool delta = !forceFull && !m_cfg.romm.lastCatalogSyncIso.isEmpty() && !m_lib->rommCatalog().isEmpty();
+    const QString updatedAfter = delta ? m_cfg.romm.lastCatalogSyncIso : QString{};
+
+    m_rommClient->fetchAllRoms({}, updatedAfter,
+        [this](int fetched, int total) {
+            if (m_libStatusLabel)
+                m_libStatusLabel->setText(QStringLiteral("☁ Syncing RomM (%1/%2)...").arg(fetched).arg(total));
+        },
+        [this, delta, cb](bool ok, const QVector<RommRomItem> &items, const QString &err) {
+            if (!ok) {
+                updateOfflineBanner();
+                const QString msg = QStringLiteral("Offline — showing cached RomM catalog (%1)").arg(err);
+                if (m_libStatusLabel) m_libStatusLabel->setText(msg);
+                if (cb) cb(false, msg);
+                return;
+            }
+            m_lib->mergeRommCatalog(items, delta);
+            m_cfg.romm.lastCatalogSyncIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+            m_lib->setConfig(m_cfg);
+            const QString msg = QStringLiteral("Synced %1 RomM games").arg(m_lib->rommCatalog().size());
+            if (m_libStatusLabel) m_libStatusLabel->setText(QStringLiteral("☁ ") + msg);
+            updateOfflineBanner();
+            if (cb) cb(true, msg);
+        });
+}
+
+void RetroidDeckWindow::updateOfflineBanner() {
+    if (!m_offlineBanner || !m_offlineBannerLabel)
+        return;
+    const int queued = m_rommSync ? m_rommSync->pendingQueueCount() : 0;
+    const bool offline = m_cfg.romm.enabled && m_rommSync && m_rommSync->isOffline();
+    if (!m_cfg.romm.enabled || (!offline && queued == 0)) {
+        m_offlineBanner->hide();
+        return;
+    }
+    if (offline && queued > 0)
+        m_offlineBannerLabel->setText(QStringLiteral("⚠ Offline Mode (%1 queued)").arg(queued));
+    else if (offline)
+        m_offlineBannerLabel->setText(QStringLiteral("⚠ Offline Mode — Cached Catalog"));
+    else
+        m_offlineBannerLabel->setText(QStringLiteral("☁ %1 queued save upload(s) pending").arg(queued));
+    m_offlineBanner->show();
+}
+
+void RetroidDeckWindow::refreshDownloadsList() {
+    if (!m_downloadsList || !m_rommDownloads)
+        return;
+    const int activeCnt = m_rommDownloads->activeOrQueuedCount();
+    if (m_downloadsTabBtn) {
+        m_downloadsTabBtn->setText(activeCnt > 0
+                                       ? QStringLiteral("Downloads (%1)").arg(activeCnt)
+                                       : QStringLiteral("Downloads"));
+    }
+
+    const int prevRow = m_downloadsList->currentRow();
+    m_downloadsList->clear();
+    const auto jobs = m_rommDownloads->jobs();
+    for (const RommDownloadJob &j : jobs) {
+        const QString spd = (j.state == RommDownloadState::Downloading && j.speedBps > 1024.0)
+                                ? QStringLiteral(" · %1/s").arg(formatBytes(static_cast<qint64>(j.speedBps)))
+                                : QString{};
+        const QString fileTag = (j.totalFileCount > 1)
+                                    ? QStringLiteral(" [%1/%2]").arg(std::min(j.currentFileIndex + 1, j.totalFileCount)).arg(j.totalFileCount)
+                                    : QString{};
+        const QString errTag = !j.errorMessage.isEmpty() ? (QStringLiteral(" — ") + j.errorMessage) : QString{};
+        const QString txt = QStringLiteral("[%1] %2%3  —  %4 %5%%6%7")
+                                .arg(j.systemId.toUpper(), j.title, fileTag,
+                                     rommDownloadStateLabel(j.state))
+                                .arg(j.progressPercent())
+                                .arg(spd, errTag);
+        auto *item = new QListWidgetItem(txt, m_downloadsList);
+        item->setData(Qt::UserRole, j.jobId);
+        item->setData(Qt::UserRole + 1, j.romId);
+    }
+
+    // Also list installed RomM games not already in active job list so user can evict from Downloads tab!
+    QSet<int> shownRomIds;
+    for (const RommDownloadJob &j : jobs)
+        shownRomIds.insert(j.romId);
+    for (const RommInstalledRecord &rec : m_rommDownloads->allInstalledRecords()) {
+        if (shownRomIds.contains(rec.romId))
+            continue;
+        auto *item = new QListWidgetItem(
+            QStringLiteral("[%1] %2  —  ✓ Installed (%3)")
+                .arg(rec.systemId.toUpper(), rec.title, formatBytes(rec.totalBytes)),
+            m_downloadsList);
+        item->setData(Qt::UserRole + 1, rec.romId);
+    }
+
+    if (m_downloadsList->count() > 0)
+        m_downloadsList->setCurrentRow(std::clamp(prevRow, 0, m_downloadsList->count() - 1));
+    if (m_dlStatusLabel) {
+        m_dlStatusLabel->setText(QStringLiteral("%1 active · %2 installed")
+                                     .arg(activeCnt)
+                                     .arg(m_rommDownloads->allInstalledRecords().size()));
+    }
+}
+
+void RetroidDeckWindow::fetchMissingBiosFromRomm() {
+    if (!m_rommClient || !m_rommClient->isConfigured()) {
+        if (m_mgmtStatusLabel) m_mgmtStatusLabel->setText(QStringLiteral("Configure RomM in Settings first"));
+        return;
+    }
+    if (m_mgmtStatusLabel) m_mgmtStatusLabel->setText(QStringLiteral("☁ Checking RomM firmware..."));
+    m_rommClient->fetchFirmware(0, [this](bool ok, const QVector<RommFirmware> &fws, const QString &err) {
+        if (!ok) {
+            if (m_mgmtStatusLabel) m_mgmtStatusLabel->setText(QStringLiteral("✗ Firmware error: %1").arg(err));
+            return;
+        }
+        const auto missing = m_lib->verifyBiosFiles();
+        QSet<QString> needed;
+        for (const BiosStatus &bs : missing) {
+            if (!bs.found || !bs.md5Match)
+                needed.insert(bs.req.fileName.toLower());
+        }
+        int started = 0;
+        for (const RommFirmware &fw : fws) {
+            if (!needed.contains(fw.fileName.toLower()))
+                continue;
+            ++started;
+            const QString dst = RetroidLibrary::biosDir() + QLatin1Char('/') + fw.fileName;
+            m_rommClient->downloadFirmware(fw.id, fw.fileName, dst, [this, fw](bool dlOk, const QString &, const QString &) {
+                if (dlOk)
+                    refreshCoresAndBios();
+            });
+        }
+        if (m_mgmtStatusLabel) {
+            m_mgmtStatusLabel->setText(started > 0
+                                           ? QStringLiteral("☁ Downloading %1 BIOS file(s) from RomM...").arg(started)
+                                           : QStringLiteral("No missing BIOS files available on RomM"));
+        }
+    });
+}
+
+void RetroidDeckWindow::triggerPrimaryActionForSelectedRom() {
+    const int r = m_gameList ? m_gameList->currentRow() : -1;
+    if (r < 0 || r >= m_visibleRoms.size())
+        return;
+    const RomEntry rom = m_visibleRoms.at(r);
+    if (rom.rommId > 0 && m_rommDownloads) {
+        if (const RommDownloadJob *job = m_rommDownloads->findActiveOrQueuedJobForRom(rom.rommId)) {
+            if (job->state == RommDownloadState::Downloading || job->state == RommDownloadState::Queued)
+                m_rommDownloads->pauseJob(job->jobId);
+            else if (job->state == RommDownloadState::Paused || job->state == RommDownloadState::Failed)
+                m_rommDownloads->resumeJob(job->jobId);
+            return;
+        }
+    }
+    if (!rom.installedLocally && rom.rommId > 0 && m_rommDownloads) {
+        if (const RommRomItem *cat = m_lib->findRommCatalogItem(rom.rommId)) {
+            m_rommDownloads->enqueueDownload(*cat);
+            if (m_stage) m_stage->showToast(QStringLiteral("⬇ Queued %1").arg(rom.title), 2200);
+        }
+        return;
+    }
+    launchRom(rom);
 }
 
 QWidget *RetroidDeckWindow::createCompanionPodPane() {
@@ -2153,6 +2937,7 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
 void RetroidDeckWindow::rebuildSystemChips() {
     for (QPushButton *b : m_sysChipBtns) {
         m_sysChipLayout->removeWidget(b);
+        b->hide();
         b->deleteLater();
     }
     m_sysChipBtns.clear();
@@ -2186,6 +2971,8 @@ void RetroidDeckWindow::rebuildSystemChips() {
 
     for (const SystemSpec &sys : m_lib->systems()) {
         const int cnt = m_lib->romsForSystem(sys.id).size();
+        if (sys.browseOnly && cnt == 0)
+            continue;
         const QString lbl = (cnt > 0) ? QStringLiteral("%1 (%2)").arg(sys.shortName).arg(cnt) : sys.shortName;
         addChip(sys.id, lbl, false, sys.accentHex);
     }
@@ -2214,7 +3001,10 @@ void RetroidDeckWindow::refreshGameGrid() {
                                ? m_visibleRoms.at(m_gameList->currentRow()).id
                                : QString{};
 
-    m_visibleRoms = m_lib->romsForSystem(m_activeSystemId, m_searchEdit ? m_searchEdit->text() : QString{}, m_favsOnly);
+    m_visibleRoms = m_lib->romsForSystem(m_activeSystemId,
+                                         m_searchEdit ? m_searchEdit->text() : QString{},
+                                         m_favsOnly,
+                                         m_sourceFilter);
     const auto preset = parseFrontendTheme(m_cfg.frontendTheme);
 
     QSignalBlocker blk(m_gameList);
@@ -2235,12 +3025,12 @@ void RetroidDeckWindow::refreshGameGrid() {
         m_gameList->setGridSize(QSize(148, 134));
         m_gameList->setSpacing(6);
     } else {
-        // Cocoon Dual: tactile 4x2 cartridge tiles with clean 2-line title + [SYS] room
+        // Cocoon Dual: tactile 4x2 cartridge tiles with clean 2-line title + [SYS · badge] room
         m_gameList->setViewMode(QListView::IconMode);
         m_gameList->setFlow(QListView::LeftToRight);
         m_gameList->setWrapping(true);
-        m_gameList->setIconSize(QSize(132, 76));
-        m_gameList->setGridSize(QSize(182, 134));
+        m_gameList->setIconSize(QSize(124, 66));
+        m_gameList->setGridSize(QSize(182, 138));
         m_gameList->setSpacing(6);
     }
 
@@ -2252,12 +3042,26 @@ void RetroidDeckWindow::refreshGameGrid() {
         const SystemSpec *sys = m_lib->findSystem(r.systemId);
         const QString sysTag = sys ? sys->shortName : r.systemId.toUpper();
 
+        QString badgeTag = sysTag;
+        if (r.rommId > 0 && m_rommDownloads) {
+            if (const RommDownloadJob *job = m_rommDownloads->findActiveOrQueuedJobForRom(r.rommId)) {
+                badgeTag = QStringLiteral("%1 · ⬇%2%").arg(sysTag).arg(job->progressPercent());
+            } else if (!r.playableOnDevice) {
+                badgeTag = QStringLiteral("%1 · ☁ Browse").arg(sysTag);
+            } else if (!r.installedLocally) {
+                badgeTag = QStringLiteral("%1 · ☁").arg(sysTag);
+            } else {
+                badgeTag = QStringLiteral("%1 · ✓").arg(sysTag);
+            }
+        }
+
         QString label;
         if (preset == FrontendThemePreset::EsdeCompact) {
             label = QStringLiteral("%1%2  ·  %3  ·  %4")
-                        .arg(r.favorite ? QStringLiteral("★ ") : QString{}, r.title, sysTag, formatPlayTime(r.playTimeSeconds));
+                        .arg(r.favorite ? QStringLiteral("★ ") : QString{}, r.title, badgeTag,
+                             r.installedLocally ? formatPlayTime(r.playTimeSeconds) : formatBytes(r.fileSizeBytes));
         } else {
-            label = QStringLiteral("%1%2\n[%3]").arg(r.favorite ? QStringLiteral("★ ") : QString{}, r.title, sysTag);
+            label = QStringLiteral("%1%2\n[%3]").arg(r.favorite ? QStringLiteral("★ ") : QString{}, r.title, badgeTag);
         }
 
         auto *item = new QListWidgetItem(label, m_gameList);
@@ -2284,6 +3088,8 @@ void RetroidDeckWindow::onSelectedRomChanged() {
     const bool valid = (row >= 0 && row < m_visibleRoms.size());
     if (m_playBtn) m_playBtn->setEnabled(valid);
     if (m_favBtn) m_favBtn->setEnabled(valid);
+    if (m_evictBtn) m_evictBtn->hide();
+    if (m_syncRomSaveBtn) m_syncRomSaveBtn->hide();
 
     if (!valid) {
         if (m_stage && !m_stage->isShowingGame())
@@ -2296,8 +3102,51 @@ void RetroidDeckWindow::onSelectedRomChanged() {
     if (m_favBtn)
         m_favBtn->setText(rom.favorite ? QStringLiteral("★ Fav") : QStringLiteral("☆ Fav"));
 
+    const RommDownloadJob *activeJob = (rom.rommId > 0 && m_rommDownloads)
+                                           ? m_rommDownloads->findActiveOrQueuedJobForRom(rom.rommId)
+                                           : nullptr;
+
+    if (m_playBtn) {
+        if (activeJob) {
+            if (activeJob->state == RommDownloadState::Downloading || activeJob->state == RommDownloadState::Queued) {
+                m_playBtn->setText(QStringLiteral("⏸ Pause %1%").arg(activeJob->progressPercent()));
+                m_playBtn->setEnabled(true);
+            } else {
+                m_playBtn->setText(QStringLiteral("▶ Resume %1%").arg(activeJob->progressPercent()));
+                m_playBtn->setEnabled(true);
+            }
+        } else if (!rom.installedLocally) {
+            m_playBtn->setText(QStringLiteral("⬇ Download"));
+            m_playBtn->setEnabled(rom.rommId > 0 && m_cfg.romm.enabled);
+        } else if (!rom.playableOnDevice) {
+            m_playBtn->setText(QStringLiteral("☁ Browse Only"));
+            m_playBtn->setEnabled(false);
+        } else {
+            m_playBtn->setText(QStringLiteral("▶ Play"));
+            m_playBtn->setEnabled(true);
+        }
+    }
+
+    if (m_evictBtn && rom.rommId > 0 && m_rommDownloads && m_rommDownloads->isRomInstalledLocally(rom.rommId))
+        m_evictBtn->show();
+    if (m_syncRomSaveBtn && rom.installedLocally && rom.rommId > 0 && m_cfg.romm.enabled)
+        m_syncRomSaveBtn->show();
+
+    // Auto-fetch RomM cover art on demand (same-origin safe, cached locally)
+    if (rom.rommId > 0 && (rom.boxArtPath.isEmpty() || !QFileInfo::exists(rom.boxArtPath)) &&
+        m_rommClient && m_rommClient->isConfigured()) {
+        const QString cov = !rom.coverUrlLarge.isEmpty() ? rom.coverUrlLarge : rom.coverUrlSmall;
+        if (!cov.isEmpty()) {
+            const int rid = rom.rommId;
+            m_rommClient->downloadCover(rid, cov, !rom.coverUrlLarge.isEmpty(), [this, rid](bool ok, const QString &p) {
+                if (ok && !p.isEmpty())
+                    m_lib->setBoxArtForRommId(rid, p);
+            });
+        }
+    }
+
     if (m_stage && !m_stage->isShowingGame())
-        m_stage->showBrowseShowcase(&rom, sys, RetroidLibrary::saveSlotsForRom(rom));
+        m_stage->showBrowseShowcase(&rom, sys, RetroidLibrary::saveSlotsForRom(rom), activeJob);
 }
 
 void RetroidDeckWindow::refreshCoresAndBios() {
@@ -2357,14 +3206,51 @@ void RetroidDeckWindow::refreshCompanionSlots() {
 }
 
 void RetroidDeckWindow::launchRom(const RomEntry &rom, const QString &explicitCoreOverride) {
+    if (!rom.installedLocally) {
+        if (rom.rommId > 0 && m_rommDownloads) {
+            if (const RommRomItem *cat = m_lib->findRommCatalogItem(rom.rommId))
+                m_rommDownloads->enqueueDownload(*cat);
+        }
+        return;
+    }
+    if (!rom.playableOnDevice) {
+        const QString msg = QStringLiteral("Browse / Download Only on SM6125 (%1)").arg(rom.systemId.toUpper());
+        if (m_libStatusLabel) m_libStatusLabel->setText(msg);
+        if (m_stage) m_stage->showToast(msg, 2800);
+        return;
+    }
+
     stopActiveGame();
 
+    // Auto Pre-Launch Save Pull (never blocks gameplay when offline!)
+    if (m_cfg.romm.enabled && rom.rommId > 0 && m_rommSync &&
+        parseRommSaveSyncMode(m_cfg.romm.saveSyncMode) == RommSaveSyncMode::Auto) {
+        const QString coreHint = explicitCoreOverride.isEmpty() ? m_lib->resolveCorePathForRom(rom) : explicitCoreOverride;
+        const QString emuName = coreHint.isEmpty() ? QStringLiteral("libretro") : QFileInfo(coreHint).baseName();
+        m_rommSync->pullBeforeLaunch(rom, emuName, [this, rom, explicitCoreOverride](bool, const QString &msg) {
+            if (!msg.isEmpty() && m_stage)
+                m_stage->showToast(msg, 1800);
+            launchRomResolved(rom, explicitCoreOverride);
+        });
+        return;
+    }
+    launchRomResolved(rom, explicitCoreOverride);
+}
+
+void RetroidDeckWindow::launchRomResolved(const RomEntry &rom, const QString &explicitCoreOverride) {
     const SystemSpec *sysPtr = m_lib->findSystem(rom.systemId);
     const SystemSpec fallbackSys = sysPtr ? *sysPtr : m_lib->systems().first();
 
     QString corePath = explicitCoreOverride.isEmpty() ? m_lib->resolveCorePathForRom(rom) : explicitCoreOverride;
     const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom.systemId);
     const QString raBin = QStandardPaths::findExecutable(QStringLiteral("retroarch"));
+
+    m_activeRomCopy = rom;
+    m_activeSessionStartIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    m_activeEmulatorName = !corePath.isEmpty() ? QFileInfo(corePath).baseName()
+                                               : (!standalone.isEmpty() ? QFileInfo(standalone).baseName() : QStringLiteral("libretro"));
+    if (m_rommSync && rom.rommId > 0)
+        m_rommSync->startPeriodicSessionSync(rom, m_activeEmulatorName);
 
     // 1. Dedicated native standalones (Dolphin, PPSSPP, Azahar) when installed & preferred
     if (fallbackSys.preferStandalone && !standalone.isEmpty() &&
@@ -2521,6 +3407,8 @@ QString RetroidDeckWindow::buildRetroArchAppendConfig(const QString &videoDriver
         "network_cmd_port = \"55355\"\n"
         "savestate_auto_index = \"false\"\n"
         "state_slot = \"0\"\n"
+        "sort_savefiles_enable = \"false\"\n"
+        "sort_savestates_enable = \"false\"\n"
         "rewind_enable = \"%2\"\n"
         "system_directory = \"%3\"\n"
         "rgui_config_directory = \"%4\"\n"
@@ -2729,12 +3617,24 @@ void RetroidDeckWindow::stopActiveGame() {
     m_mangohudDir.clear();
     resetMangoHudReader();
 
+    qint64 sessionDurationMs = 0;
     if (!m_activeRomId.isEmpty() && m_sessionTimer.isValid()) {
-        m_lib->recordPlaySession(m_activeRomId, std::max<qint64>(1, m_sessionTimer.elapsed() / 1000));
+        sessionDurationMs = std::max<qint64>(1000, m_sessionTimer.elapsed());
+        m_lib->recordPlaySession(m_activeRomId, std::max<qint64>(1, sessionDurationMs / 1000));
         m_sessionTimer.invalidate();
+    }
+    if (m_rommSync)
+        m_rommSync->stopPeriodicSessionSync();
+    if (m_cfg.romm.enabled && m_activeRomCopy.rommId > 0 && m_rommSync &&
+        parseRommSaveSyncMode(m_cfg.romm.saveSyncMode) == RommSaveSyncMode::Auto &&
+        (hadHost || hadStandalone)) {
+        m_rommSync->pushAfterSession(m_activeRomCopy, m_activeEmulatorName, m_activeSessionStartIso, sessionDurationMs);
     }
     m_activeRomId.clear();
     m_activeSystemIdPlaying.clear();
+    m_activeRomCopy = RomEntry{};
+    m_activeSessionStartIso.clear();
+    m_activeEmulatorName.clear();
 
     if (m_inhibitor) m_inhibitor->setInhibited(false);
     if (m_dsQuickOverlay) m_dsQuickOverlay->hide();
@@ -2742,6 +3642,8 @@ void RetroidDeckWindow::stopActiveGame() {
     if (m_dsPerfToggleBtn) m_dsPerfToggleBtn->setChecked(false);
     if (m_stage && m_stage->gameCanvas()) m_stage->gameCanvas()->clearFrame();
     if (m_dsBottomCanvas) m_dsBottomCanvas->clearFrame();
+    if (m_stage && m_stage->isShowingGame())
+        m_stage->showEmptyShowcase(m_lib->findSystem(m_activeSystemId), m_lib->allRoms().size());
 
     m_rootStack->setCurrentIndex(0);
     m_header->setTabVisible(TabPlaying, false);

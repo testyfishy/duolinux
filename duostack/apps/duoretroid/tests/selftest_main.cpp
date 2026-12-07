@@ -10,25 +10,33 @@
 #include <QComboBox>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDateTime>
 #include <QDialog>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QProcess>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QStyleFactory>
 #include <QSurfaceFormat>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QThread>
 
 #include <cstdio>
 #include <functional>
+#include <sys/stat.h>
 
 namespace duoretroid {
 
@@ -427,8 +435,10 @@ public:
                 !raAppend.contains(QLatin1String("video_windowed_fullscreen = \"true\"")) ||
                 !raAppend.contains(QLatin1String("video_fullscreen_x = \"1200\"")) ||
                 !raAppend.contains(QLatin1String("video_fullscreen_y = \"675\"")) ||
-                !raAppend.contains(QLatin1String("video_max_swapchain_images = \"2\""))) {
-                return fail(QStringLiteral("RetroArch --appendconfig missing DSI-1 1200x675 Vulkan swapchain fix"));
+                !raAppend.contains(QLatin1String("video_max_swapchain_images = \"2\"")) ||
+                !raAppend.contains(QLatin1String("sort_savefiles_enable = \"false\"")) ||
+                !raAppend.contains(QLatin1String("sort_savestates_enable = \"false\""))) {
+                return fail(QStringLiteral("RetroArch --appendconfig missing DSI-1 1200x675 swapchain or sort_savefiles_enable=false fix"));
             }
 
             // Verify MangoHud v0.7.x timestamped CSV ingestion (skips _summary.csv, parses multi-line v0.7.1 header)
@@ -773,6 +783,707 @@ public:
                 return fail(QStringLiteral("DuoCheckBoxStyle QCheckBox pixel check failed in DuoRetroid (whiteOn=%1 redOn=%2 redOff=%3 whiteOff=%4)")
                                 .arg(whiteOn).arg(redOn).arg(redOff).arg(whiteOff));
             std::printf("PASS: DuoRetroid zero-AMOLED & DuoCheckBoxStyle (white ✓ ON, red ✕ OFF) verified\n");
+        }
+
+        // 10. Full RomM 5.4.1 Mock-HTTP End-to-End Verification (Catalog, Offline CBOR, Covers, Interrupted HTTP 206 Multi-File Resume, Eviction, Save/State Sync + Mid-Sync Kill Offline Queue + Auto-Flush, Strict 800x520 UI Bounds)
+        {
+            // 10A. Verify exact 14-slug mapper & SM6125 playability metadata
+            struct SlugCase { const char *slug; const char *expected; bool playable; };
+            static const SlugCase kCases[] = {
+                {"gb", "gb", true}, {"gbc", "gbc", true}, {"gba", "gba", true},
+                {"snes", "snes", true}, {"nds", "nds", true}, {"n3ds", "3ds", true},
+                {"gamecube", "gc", true}, {"wii", "wii", true}, {"wiiu", "wiiu", false},
+                {"switch", "switch", false}, {"ps", "psx", true}, {"ps2", "ps2", true},
+                {"ps3", "ps3", false}, {"psp", "psp", true},
+            };
+            for (const auto &c : kCases) {
+                bool playable = true;
+                const QString mapped = mapRommSlugToDuoSystem(QString::fromLatin1(c.slug), {}, &playable);
+                if (mapped != QLatin1String(c.expected) || playable != c.playable) {
+                    return fail(QStringLiteral("RomM slug mapping failed for %1 (got %2 playable=%3)")
+                                    .arg(QString::fromLatin1(c.slug), mapped).arg(playable ? 1 : 0));
+                }
+            }
+
+            // 10B. Verify 0600 romm_auth.json secret storage (never in config.json)
+            const QString testToken = QStringLiteral("romm_selftest_secret_bearer_token_98765");
+            if (!RetroidLibrary::saveRommToken(testToken) || RetroidLibrary::loadRommToken() != testToken)
+                return fail(QStringLiteral("Failed roundtripping 0600 romm_auth.json token"));
+            struct stat stAuth{};
+            if (::stat(QFile::encodeName(RetroidLibrary::rommAuthPath()).constData(), &stAuth) != 0 ||
+                (stAuth.st_mode & 0777) != 0600) {
+                return fail(QStringLiteral("romm_auth.json does not have strict 0600 permissions"));
+            }
+
+            // Pick an ephemeral localhost port for our local Python mock RomM 5.4.1 HTTP server
+            quint16 mockPort = 0;
+            {
+                QTcpServer probe;
+                if (!probe.listen(QHostAddress::LocalHost, 0))
+                    return fail(QStringLiteral("Failed allocating ephemeral port for RomM mock server"));
+                mockPort = probe.serverPort();
+                probe.close();
+            }
+
+            const QString mockWorkDir = QDir::tempPath() + QStringLiteral("/duoretroid_romm_mock_%1").arg(mockPort);
+            QDir(mockWorkDir).removeRecursively();
+            QDir().mkpath(mockWorkDir);
+            const QString mockScript = mockWorkDir + QStringLiteral("/mock_romm.py");
+            const QString mockStateFile = mockWorkDir + QStringLiteral("/mock_state.json");
+
+            // Write compact deterministic RomM 5.4.1 Python mock HTTP server supporting:
+            //  - /api/heartbeat, /api/users/me, /api/platforms, /api/roms, /api/roms/{id}
+            //  - /assets/covers/101.png (PNG image, checks Bearer auth)
+            //  - /api/roms/{file_id}/files/content/{name} with simulated mid-transfer drop on first GET + HTTP 206 Range resume!
+            //  - /api/devices, /api/sync/negotiate, /api/sync/sessions/{id}/complete
+            //  - /api/saves, /api/saves/{id}/content, /api/saves/{id}/downloaded, /api/states, /api/states/{id}/content
+            {
+                QFile sf(mockScript);
+                if (!sf.open(QIODevice::WriteOnly | QIODevice::Text))
+                    return fail(QStringLiteral("Failed writing mock_romm.py"));
+                sf.write(R"PY(
+import hashlib, http.server, json, os, socketserver, struct, sys, urllib.parse, zlib
+
+PORT = int(sys.argv[1])
+STATE_PATH = sys.argv[2]
+TOKEN = "romm_selftest_secret_bearer_token_98765"
+
+DISC1_DATA = (b"PSX_DISC1_PAYLOAD_CHUNK_" * 2048) # 49152 bytes
+DISC2_DATA = (b"PSX_DISC2_PAYLOAD_CHUNK_" * 1024) # 24576 bytes
+DISC1_SHA1 = hashlib.sha1(DISC1_DATA).hexdigest()
+DISC2_SHA1 = hashlib.sha1(DISC2_DATA).hexdigest()
+SERVER_SAVE_V1 = b"ROMM_SERVER_SAVE_DATA_V1_GOLDEN_SUN_2026"
+SERVER_SAVE_V1_SHA256 = hashlib.sha256(SERVER_SAVE_V1).hexdigest()
+SERVER_STATE_V1 = b"ROMM_SERVER_STATE_SLOT0_DATA"
+
+def make_png(w, h):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            r = (40 + (x * 160) // max(1, w)) & 255
+            g = (90 + (y * 120) // max(1, h)) & 255
+            b = 220
+            raw.extend((r, g, b))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
+
+PNG_COVER = make_png(96, 128)
+
+def load_state():
+    if os.path.exists(STATE_PATH):
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {
+        "disc1_dropped_once": False,
+        "range_206_hits": 0,
+        "cover_bearer_ok": False,
+        "saves_uploaded": 0,
+        "states_uploaded": 0,
+        "saves_acked": 0,
+        "sessions_completed": 0,
+        "last_save_slot": "",
+    }
+
+def save_state(st):
+    with open(STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *args):
+        pass
+
+    def _send_json(self, code, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _check_auth(self):
+        return self.headers.get("Authorization", "") == f"Bearer {TOKEN}"
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        st = load_state()
+
+        if path == "/api/heartbeat":
+            self._send_json(200, {
+                "SYSTEM": {"VERSION": "5.4.1", "SHOW_SETUP_WIZARD": False},
+                "FILESYSTEM": {"FS_PLATFORMS": ["gba", "ps", "switch"]},
+                "DEVICE_INSTALL": {"ENABLED": True},
+            })
+            return
+
+        if not self._check_auth():
+            self._send_json(401, {"detail": "Unauthorized"})
+            return
+
+        if path == "/api/users/me":
+            self._send_json(200, {
+                "id": 1, "username": "duoplayer", "role": "admin",
+                "enabled": True, "oauth_scopes": ["me.read", "roms.read", "assets.write"],
+                "current_device_id": "dev-selftest-1",
+            })
+            return
+
+        if path == "/api/platforms":
+            self._send_json(200, [
+                {"id": 1, "slug": "gba", "fs_slug": "gba", "name": "Game Boy Advance", "display_name": "GBA", "rom_count": 1, "fs_size_bytes": 16777216},
+                {"id": 2, "slug": "ps", "fs_slug": "ps", "name": "PlayStation", "display_name": "PS1", "rom_count": 1, "fs_size_bytes": len(DISC1_DATA) + len(DISC2_DATA)},
+                {"id": 3, "slug": "switch", "fs_slug": "switch", "name": "Nintendo Switch", "display_name": "Switch", "rom_count": 1, "fs_size_bytes": 4294967296},
+            ])
+            return
+
+        if path == "/api/roms":
+            items = [
+                {
+                    "id": 101, "platform_id": 1, "platform_slug": "gba", "platform_fs_slug": "gba",
+                    "platform_display_name": "GBA", "name": "Chrono Trigger Advance",
+                    "summary": "Classic RPG synced via RomM 5.4.1 with cloud saves and box art.",
+                    "regions": ["USA"], "metadatum": {"genres": ["RPG"]},
+                    "fs_name": "Chrono Trigger Advance (USA).gba", "fs_name_no_tags": "Chrono Trigger Advance",
+                    "fs_extension": "gba", "fs_size_bytes": 34,
+                    "has_simple_single_file": True, "has_multiple_files": False,
+                    "path_cover_small": "/assets/covers/101.png", "path_cover_large": "/assets/covers/101.png",
+                },
+                {
+                    "id": 102, "platform_id": 2, "platform_slug": "ps", "platform_fs_slug": "ps",
+                    "platform_display_name": "PlayStation", "name": "Final Fantasy VII",
+                    "summary": "Multi-disc PlayStation RPG testing HTTP 206 resume and M3U playlists.",
+                    "regions": ["USA"], "metadatum": {"genres": ["RPG"]},
+                    "fs_name": "Final Fantasy VII", "fs_name_no_tags": "Final Fantasy VII",
+                    "fs_extension": "chd", "fs_size_bytes": len(DISC1_DATA) + len(DISC2_DATA),
+                    "has_simple_single_file": False, "has_multiple_files": True,
+                    "path_cover_small": "/assets/covers/101.png", "path_cover_large": "/assets/covers/101.png",
+                },
+                {
+                    "id": 103, "platform_id": 3, "platform_slug": "switch", "platform_fs_slug": "switch",
+                    "platform_display_name": "Nintendo Switch", "name": "Zelda TOTK",
+                    "summary": "Browse and download only on SM6125.",
+                    "regions": ["USA"], "metadatum": {"genres": ["Adventure"]},
+                    "fs_name": "Zelda TOTK.nsp", "fs_name_no_tags": "Zelda TOTK",
+                    "fs_extension": "nsp", "fs_size_bytes": 1048576,
+                    "has_simple_single_file": True, "has_multiple_files": False,
+                },
+            ]
+            self._send_json(200, {"items": items, "total": len(items), "limit": 200, "offset": 0})
+            return
+
+        if path == "/api/roms/102":
+            self._send_json(200, {
+                "id": 102, "platform_id": 2, "platform_slug": "ps", "platform_fs_slug": "ps",
+                "name": "Final Fantasy VII", "fs_name": "Final Fantasy VII",
+                "fs_size_bytes": len(DISC1_DATA) + len(DISC2_DATA),
+                "has_simple_single_file": False, "has_multiple_files": True,
+                "files": [
+                    {"id": 5001, "rom_id": 102, "file_name": "Disc 1.chd", "file_path": "Disc 1.chd", "file_size_bytes": len(DISC1_DATA), "category": "game", "sha1_hash": DISC1_SHA1},
+                    {"id": 5002, "rom_id": 102, "file_name": "Disc 2.chd", "file_path": "Disc 2.chd", "file_size_bytes": len(DISC2_DATA), "category": "game", "sha1_hash": DISC2_SHA1},
+                ],
+            })
+            return
+
+        if path == "/assets/covers/101.png":
+            st["cover_bearer_ok"] = True
+            save_state(st)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(PNG_COVER)))
+            self.end_headers()
+            self.wfile.write(PNG_COVER)
+            return
+
+        # Multi-file per-file static resumable endpoint (uses RomFileSchema.id 5001 / 5002!)
+        if path.startswith("/api/roms/5001/files/content/") or path.startswith("/api/roms/5002/files/content/"):
+            is_d1 = path.startswith("/api/roms/5001/")
+            data = DISC1_DATA if is_d1 else DISC2_DATA
+            rng = self.headers.get("Range", "")
+            start = 0
+            if rng.startswith("bytes="):
+                spec = rng[6:].split("-")[0]
+                start = int(spec) if spec else 0
+            if is_d1 and start == 0 and not st["disc1_dropped_once"]:
+                # Deliberately send half and drop connection to test HTTP 206 resume!
+                st["disc1_dropped_once"] = True
+                save_state(st)
+                half = len(data) // 2
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(data[:half])
+                self.wfile.flush()
+                self.close_connection = True
+                return
+            chunk = data[start:]
+            if start > 0:
+                st["range_206_hits"] += 1
+                save_state(st)
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.end_headers()
+            self.wfile.write(chunk)
+            return
+
+        if path == "/api/saves":
+            self._send_json(200, [{
+                "id": 701, "rom_id": 101, "user_id": 1,
+                "file_name": "Chrono_Trigger_Advance__USA_.srm",
+                "file_size_bytes": len(SERVER_SAVE_V1),
+                "emulator": "mgba", "slot": "default",
+                "content_hash": SERVER_SAVE_V1_SHA256,
+                "updated_at": "2030-01-01T00:00:00Z",
+            }])
+            return
+
+        if path == "/api/saves/701/content":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(SERVER_SAVE_V1)))
+            self.end_headers()
+            self.wfile.write(SERVER_SAVE_V1)
+            return
+
+        if path == "/api/states":
+            self._send_json(200, [{
+                "id": 801, "rom_id": 101, "user_id": 1,
+                "file_name": "Chrono_Trigger_Advance__USA_.slot0.state",
+                "file_size_bytes": len(SERVER_STATE_V1),
+                "emulator": "mgba", "core": "mgba",
+                "updated_at": "2030-01-01T00:00:00Z",
+            }])
+            return
+
+        if path == "/api/states/801/content":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(SERVER_STATE_V1)))
+            self.end_headers()
+            self.wfile.write(SERVER_STATE_V1)
+            return
+
+        self._send_json(404, {"detail": "Not Found"})
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        cl = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(cl) if cl > 0 else b""
+        st = load_state()
+
+        if not self._check_auth():
+            self._send_json(401, {"detail": "Unauthorized"})
+            return
+
+        if path == "/api/devices":
+            self._send_json(201, {"device_id": "dev-selftest-1", "name": "Retroid Pocket Duo Lite", "created_at": "2026-12-06T00:00:00Z"})
+            return
+
+        if path == "/api/sync/negotiate":
+            self._send_json(200, {
+                "session_id": 42,
+                "operations": [{
+                    "action": "upload", "rom_id": 101, "save_id": 701,
+                    "file_name": "Chrono_Trigger_Advance__USA_.srm", "slot": "default",
+                    "emulator": "libretro", "reason": "local_newer",
+                }],
+                "total_upload": 1, "total_download": 0, "total_conflict": 0, "total_no_op": 0, "total_delete": 0,
+            })
+            return
+
+        if path == "/api/saves":
+            if b"name=\"saveFile\"" not in body:
+                self._send_json(400, {"detail": "Missing saveFile part"})
+                return
+            st["saves_uploaded"] += 1
+            st["last_save_slot"] = (qs.get("slot") or [""])[0]
+            save_state(st)
+            self._send_json(201, {
+                "id": 702, "rom_id": 101, "user_id": 1,
+                "file_name": "Chrono_Trigger_Advance__USA_.srm",
+                "file_size_bytes": len(body), "emulator": "mgba",
+                "slot": st["last_save_slot"], "content_hash": hashlib.sha256(body).hexdigest(),
+                "updated_at": "2030-01-02T00:00:00Z",
+            })
+            return
+
+        if path == "/api/saves/701/downloaded":
+            st["saves_acked"] += 1
+            save_state(st)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/states":
+            if b"name=\"stateFile\"" not in body:
+                self._send_json(400, {"detail": "Missing stateFile part"})
+                return
+            st["states_uploaded"] += 1
+            save_state(st)
+            self._send_json(201, {
+                "id": 802, "rom_id": 101, "user_id": 1,
+                "file_name": "Chrono_Trigger_Advance__USA_.slot0.state",
+                "file_size_bytes": len(body), "emulator": "mgba", "core": "mgba",
+                "updated_at": "2030-01-02T00:00:00Z",
+            })
+            return
+
+        if path.startswith("/api/sync/sessions/") and path.endswith("/complete"):
+            st["sessions_completed"] += 1
+            save_state(st)
+            self._send_json(200, {"ok": True})
+            return
+
+        self._send_json(404, {"detail": "Not Found"})
+
+    def do_PUT(self):
+        cl = int(self.headers.get("Content-Length", "0"))
+        if cl > 0:
+            self.rfile.read(cl)
+        self._send_json(200, {"ok": True})
+
+class ReusableServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+with ReusableServer(("127.0.0.1", PORT), Handler) as httpd:
+    httpd.serve_forever()
+)PY");
+            }
+
+            auto startMockServer = [&](QProcess &proc) -> bool {
+                proc.start(QStringLiteral("python3"), {mockScript, QString::number(mockPort), mockStateFile});
+                if (!proc.waitForStarted(3000))
+                    return false;
+                // Wait deterministically until TCP port is actually accepting connections
+                QElapsedTimer waitT;
+                waitT.start();
+                while (waitT.elapsed() < 4000) {
+                    QTcpSocket sock;
+                    sock.connectToHost(QHostAddress::LocalHost, mockPort);
+                    if (sock.waitForConnected(120)) {
+                        sock.disconnectFromHost();
+                        return true;
+                    }
+                    QThread::msleep(60);
+                }
+                return false;
+            };
+            auto stopMockServer = [&](QProcess &proc) {
+                if (proc.state() != QProcess::NotRunning) {
+                    proc.terminate();
+                    if (!proc.waitForFinished(1500))
+                        proc.kill();
+                    proc.waitForFinished(1000);
+                }
+            };
+
+            QProcess mockProc;
+            if (!startMockServer(mockProc))
+                return fail(QStringLiteral("Failed starting Python mock RomM 5.4.1 HTTP server"));
+
+            const QString mockRommUrl = QStringLiteral("http://127.0.0.1:%1").arg(mockPort);
+
+            // Configure RomM with an unreachable primary URL + working fallbackUrl to verify fallback failover!
+            {
+                RetroidConfig cfg = lib.config();
+                cfg.romm.enabled = true;
+                cfg.romm.serverUrl = QStringLiteral("http://127.0.0.1:1");
+                cfg.romm.fallbackUrl = mockRommUrl;
+                cfg.romm.saveSyncMode = QStringLiteral("auto");
+                lib.setConfig(cfg);
+                // Confirm secret token is NEVER written to config.json!
+                QFile cfgF(RetroidLibrary::configPath());
+                cfgF.open(QIODevice::ReadOnly);
+                if (QString::fromUtf8(cfgF.readAll()).contains(testToken))
+                    return fail(QStringLiteral("SECURITY VIOLATION: RomM token leaked into config.json!"));
+            }
+            deck.reconfigureRomm();
+
+            // 10C. Heartbeat fallback + /api/users/me + /api/platforms + /api/roms + CBOR offline reload
+            bool hbDone = false, hbOk = false;
+            QString hbVer, hbErr, hbUrl;
+            deck.rommClient()->checkHeartbeat([&](const RommHeartbeatInfo &hb) {
+                hbDone = true;
+                hbOk = hb.ok && hb.activeBaseUrl == mockRommUrl;
+                hbVer = hb.version;
+                hbErr = hb.errorMessage;
+                hbUrl = hb.activeBaseUrl;
+            });
+            if (!waitUntil([&]() { return hbDone; }, 6000) || !hbOk || hbVer != QLatin1String("5.4.1")) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM heartbeat + fallback URL failover failed (done=%1 ok=%2 ver=%3 url=%4 err=%5)")
+                                .arg(hbDone ? 1 : 0).arg(hbOk ? 1 : 0).arg(hbVer, hbUrl, hbErr));
+            }
+
+            bool userDone = false, userOk = false;
+            QString fetchedUser;
+            deck.rommClient()->verifyCurrentUser([&](bool ok, const RommUserInfo &u, const QString &) {
+                userDone = true;
+                userOk = ok;
+                fetchedUser = u.username;
+            });
+            if (!waitUntil([&]() { return userDone; }, 5000) || !userOk || fetchedUser != QLatin1String("duoplayer")) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM /api/users/me verification failed"));
+            }
+
+            bool platDone = false;
+            int platCount = 0;
+            deck.rommClient()->fetchPlatforms({}, [&](bool ok, const QVector<RommPlatform> &ps, const QString &) {
+                platDone = ok;
+                platCount = ps.size();
+            });
+            if (!waitUntil([&]() { return platDone; }, 5000) || platCount != 3) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM /api/platforms fetch failed (count=%1)").arg(platCount));
+            }
+
+            bool catDone = false, catOk = false;
+            deck.syncRommCatalog(true, [&](bool ok, const QString &) {
+                catDone = true;
+                catOk = ok;
+            });
+            if (!waitUntil([&]() { return catDone; }, 6000) || !catOk || lib.rommCatalog().size() != 3) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM catalog sync failed (items=%1)").arg(lib.rommCatalog().size()));
+            }
+            const RomEntry *swRom = lib.findRomByRommId(103);
+            if (!swRom || swRom->playableOnDevice || swRom->installedLocally) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("Switch RomM entry not marked cloud-only & browse-only on SM6125"));
+            }
+
+            // 10D. Cover art fetch + disk cache (same-origin Bearer checked by mock!)
+            bool covDone = false;
+            QString covPath;
+            deck.rommClient()->downloadCover(101, QStringLiteral("/assets/covers/101.png"), true, [&](bool ok, const QString &p) {
+                covDone = ok;
+                covPath = p;
+            });
+            if (!waitUntil([&]() { return covDone; }, 5000) || !QFileInfo::exists(covPath)) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM cover download & cache failed"));
+            }
+            lib.setBoxArtForRommId(101, covPath);
+
+            // Verify offline CBOR cache reload works with server STOPPED!
+            stopMockServer(mockProc);
+            {
+                RetroidLibrary offlineLib;
+                if (offlineLib.rommCatalog().size() != 3 || !offlineLib.findRomByRommId(102)) {
+                    return fail(QStringLiteral("Offline romm_catalog.cbor reload failed while server stopped"));
+                }
+            }
+            if (!startMockServer(mockProc))
+                return fail(QStringLiteral("Failed restarting mock RomM server after offline CBOR check"));
+
+            // 10E. Multi-file download with simulated mid-transfer disconnect -> HTTP 206 Range resume -> atomic install -> .m3u -> Eviction!
+            const RommRomItem *ff7Item = lib.findRommCatalogItem(102);
+            if (!ff7Item) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("Missing FF7 multi-file RomM catalog item 102"));
+            }
+            bool dlCompleted = false;
+            QString dlEntryPath;
+            QObject::connect(deck.rommDownloads(), &RommDownloadManager::jobCompleted, [&](const QString &, int rid, const QString &ep) {
+                if (rid == 102) {
+                    dlCompleted = true;
+                    dlEntryPath = ep;
+                }
+            });
+            deck.rommDownloads()->enqueueDownload(*ff7Item);
+            if (!waitUntil([&]() { return dlCompleted; }, 10000)) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("Multi-file HTTP 206 resumable download did not complete"));
+            }
+            if (!dlEntryPath.endsWith(QLatin1String(".m3u"), Qt::CaseInsensitive) || !QFileInfo::exists(dlEntryPath) ||
+                !deck.rommDownloads()->isRomInstalledLocally(102)) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("Multi-file download did not produce .m3u or local installed index (%1)").arg(dlEntryPath));
+            }
+            // Verify zero .part files leaked into ~/DuoLibrary/Games/ROMs/
+            {
+                QDirIterator pit(RetroidLibrary::romsRootDir(), {QStringLiteral("*.part")}, QDir::Files, QDirIterator::Subdirectories);
+                if (pit.hasNext()) {
+                    stopMockServer(mockProc);
+                    return fail(QStringLiteral("Found leaked .part file inside ROMs folder: %1").arg(pit.next()));
+                }
+            }
+
+            // Capture live unified RomM + Local dual-screen screenshots BEFORE evicting FF7!
+            deck.m_header->setActiveTab(RetroidDeckWindow::TabLibrary);
+            deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabLibrary);
+            deck.selectSystem(QStringLiteral("all"), false);
+            pumpEvents(250);
+            if (!shotDir.isEmpty()) {
+                stage.grab().save(shotDir + QStringLiteral("/duoretroid_romm_stage.png"));
+                deck.grab().save(shotDir + QStringLiteral("/duoretroid_romm_deck.png"));
+            }
+
+            // Verify Downloads sub-tab strict 800x520 bounds + screenshot
+            deck.m_header->setActiveTab(RetroidDeckWindow::TabCores);
+            deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabCores);
+            deck.m_downloadsTabBtn->click();
+            deck.refreshDownloadsList();
+            pumpEvents(150);
+            const QPoint dlEvictBr = deck.m_dlEvictBtn->mapTo(&deck, QPoint(deck.m_dlEvictBtn->width(), deck.m_dlEvictBtn->height()));
+            if (dlEvictBr.x() > deck.width() || dlEvictBr.y() > deck.height()) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("Downloads sub-tab clipped 800x520 (%1,%2 > %3x%4)")
+                                .arg(dlEvictBr.x()).arg(dlEvictBr.y()).arg(deck.width()).arg(deck.height()));
+            }
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoretroid_downloads.png"));
+
+            // Verify RomM Settings dialog strict <= 680x440 bounds + screenshot
+            {
+                auto rommDlg = deck.createRommSettingsDialog();
+                if (!rommDlg || rommDlg->width() > 680 || rommDlg->height() > 440 ||
+                    rommDlg->width() > 800 || rommDlg->height() > 520) {
+                    stopMockServer(mockProc);
+                    return fail(QStringLiteral("RomM Settings dialog exceeded 680x440 bounds"));
+                }
+                if (!shotDir.isEmpty()) {
+                    rommDlg->show();
+                    pumpEvents(120);
+                    rommDlg->grab().save(shotDir + QStringLiteral("/duoretroid_romm_settings.png"));
+                    rommDlg->hide();
+                }
+            }
+
+            // Verify clean Eviction removes downloaded multi-file ROM while preserving cloud catalog!
+            QString evictErr;
+            if (!deck.rommDownloads()->evictRom(102, &evictErr) ||
+                QFileInfo::exists(dlEntryPath) ||
+                deck.rommDownloads()->isRomInstalledLocally(102) ||
+                !lib.findRommCatalogItem(102)) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM local ROM eviction failed: %1").arg(evictErr));
+            }
+
+            // 10F. Save & State Pre-Launch Pull (with atomic pre-download backup!) + Post-Exit Push + Mid-Sync Kill Offline Queue + Auto-Flush!
+            const RomEntry *gbaLinked = lib.findRomByRommId(101);
+            if (!gbaLinked || !gbaLinked->installedLocally) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("Local GBA ROM did not link to RomM ID 101"));
+            }
+            const QString gbaSavePath = RetroidLibrary::saveRamPathForRom(*gbaLinked);
+            {
+                QFile sf(gbaSavePath);
+                sf.open(QIODevice::WriteOnly);
+                sf.write("OLD_LOCAL_SAVE_BEFORE_PULL");
+            }
+            bool pullDone = false, pulledAny = false;
+            deck.rommSync()->pullBeforeLaunch(*gbaLinked, QStringLiteral("mgba"), [&](bool pulled, const QString &) {
+                pullDone = true;
+                pulledAny = pulled;
+            });
+            if (!waitUntil([&]() { return pullDone; }, 6000) || !pulledAny) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM pre-launch save/state pull failed"));
+            }
+            // Verify pulled save contents + atomic pre-download backup snapshot in save_backups/gba/
+            {
+                QFile sf(gbaSavePath);
+                sf.open(QIODevice::ReadOnly);
+                if (sf.readAll() != "ROMM_SERVER_SAVE_DATA_V1_GOLDEN_SUN_2026") {
+                    stopMockServer(mockProc);
+                    return fail(QStringLiteral("Pulled RomM save content mismatch"));
+                }
+                const QStringList baks = QDir(RommSyncManager::saveBackupsDir() + QStringLiteral("/gba")).entryList({QStringLiteral("*.bak")}, QDir::Files);
+                if (baks.isEmpty()) {
+                    stopMockServer(mockProc);
+                    return fail(QStringLiteral("Pre-download atomic local save backup snapshot missing!"));
+                }
+            }
+
+            // Modify local save + state, KILL mock server mid-sync, verify offline queue persisted in DuoSqliteStore + Offline banner visible!
+            {
+                QFile sf(gbaSavePath);
+                sf.open(QIODevice::WriteOnly);
+                sf.write("MODIFIED_OFFLINE_SAVE_DATA_V2");
+                const auto slots = RetroidLibrary::saveSlotsForRom(*gbaLinked);
+                QFile stf(slots.first().statePath);
+                stf.open(QIODevice::WriteOnly);
+                stf.write("MODIFIED_OFFLINE_STATE_SLOT0_V2");
+            }
+            stopMockServer(mockProc);
+
+            bool pushOfflineDone = false, pushOfflineOk = true;
+            deck.rommSync()->pushAfterSession(*gbaLinked, QStringLiteral("mgba"),
+                                              QDateTime::currentDateTimeUtc().toString(Qt::ISODate), 12000,
+                                              [&](bool ok, const QString &) {
+                                                  pushOfflineDone = true;
+                                                  pushOfflineOk = ok;
+                                              });
+            if (!waitUntil([&]() { return pushOfflineDone; }, 6000) || pushOfflineOk ||
+                deck.rommSync()->pendingQueueCount() < 1) {
+                return fail(QStringLiteral("Offline mid-sync push did not persist pending queue (queued=%1)")
+                                .arg(deck.rommSync()->pendingQueueCount()));
+            }
+            deck.m_header->setActiveTab(RetroidDeckWindow::TabLibrary);
+            deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabLibrary);
+            pumpEvents(120);
+            if (!deck.m_offlineBanner || !deck.m_offlineBanner->isVisible()) {
+                return fail(QStringLiteral("Offline Mode banner did not appear when RomM server was killed mid-sync"));
+            }
+
+            // Restart mock server -> trigger heartbeat reconnect -> verify automatic self-healing queue flush!
+            if (!startMockServer(mockProc))
+                return fail(QStringLiteral("Failed restarting mock RomM server for auto-flush test"));
+            deck.rommSync()->checkReconnectNow();
+            if (!waitUntil([&]() { return deck.rommSync()->pendingQueueCount() == 0 && !deck.rommSync()->isOffline(); }, 8000)) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("Offline sync queue did not auto-flush upon heartbeat reconnect (remaining=%1)")
+                                .arg(deck.rommSync()->pendingQueueCount()));
+            }
+
+            // Also verify 3-way negotiated save sync (/api/devices -> /api/sync/negotiate -> /complete)
+            bool negDone = false, negOk = false;
+            deck.rommSync()->syncSavesNegotiated({*gbaLinked}, [&](bool ok, int, int, const QString &) {
+                negDone = true;
+                negOk = ok;
+            });
+            if (!waitUntil([&]() { return negDone; }, 6000) || !negOk) {
+                stopMockServer(mockProc);
+                return fail(QStringLiteral("RomM 3-way /api/sync/negotiate failed"));
+            }
+            pumpEvents(200);
+
+            stopMockServer(mockProc);
+
+            // Assert mock server recorded HTTP 206 resume, Bearer cover auth, save upload with slot="default", state upload, ack, and session complete!
+            {
+                QFile msf(mockStateFile);
+                msf.open(QIODevice::ReadOnly);
+                const QJsonObject mso = QJsonDocument::fromJson(msf.readAll()).object();
+                if (!mso.value(QStringLiteral("disc1_dropped_once")).toBool() ||
+                    mso.value(QStringLiteral("range_206_hits")).toInt() < 1 ||
+                    !mso.value(QStringLiteral("cover_bearer_ok")).toBool() ||
+                    mso.value(QStringLiteral("saves_uploaded")).toInt() < 2 ||
+                    mso.value(QStringLiteral("states_uploaded")).toInt() < 1 ||
+                    mso.value(QStringLiteral("saves_acked")).toInt() < 1 ||
+                    mso.value(QStringLiteral("sessions_completed")).toInt() < 1 ||
+                    mso.value(QStringLiteral("last_save_slot")).toString() != QLatin1String("default")) {
+                    return fail(QStringLiteral("Mock RomM server telemetry assertions failed: %1")
+                                    .arg(QString::fromUtf8(QJsonDocument(mso).toJson(QJsonDocument::Compact))));
+                }
+            }
+            QDir(mockWorkDir).removeRecursively();
+            std::printf("PASS: RomM 5.4.1 full E2E verified (14-slug map, 0600 auth, fallback URL, CBOR offline cache, cover cache, HTTP 206 multi-file resume + M3U + eviction, save/state pull+backup+offline-queue+auto-flush, strict 800x520 UI bounds)\n");
         }
 
         std::printf("DUORETROID_SELFTEST_PASS\n");

@@ -28,9 +28,14 @@ public:
     static QString statesDir();       // ~/DuoLibrary/Games/States
     static QString mediaDir();        // ~/DuoLibrary/Games/Media
     static QString thumbCacheDir();   // ~/.cache/duostack/duoretroid/thumbs
+    static QString rommAuthPath();    // ~/.config/duostack/duoretroid/romm_auth.json (strict 0600)
+    static QString rommCatalogCachePath(); // ~/.cache/duostack/duoretroid/romm_catalog.cbor
+    static QString rommStateDbPath(); // ~/.config/duostack/duoretroid/romm_state.db
 
     static RetroidConfig loadConfig();
     static bool saveConfig(const RetroidConfig &cfg);
+    static QString loadRommToken();
+    static bool saveRommToken(const QString &token);
     static void ensureDefaultFolders();
     static QString cleanRomTitle(const QString &fileName);
 
@@ -43,13 +48,26 @@ public:
     // Library index
     void loadIndex();
     bool saveIndex() const;
-    int rescanRoms(); // Scans ~/DuoLibrary/Games/ROMs + extraRomRoots, preserves metadata
+    int rescanRoms(); // Scans ~/DuoLibrary/Games/ROMs + extraRomRoots + platform overrides, preserves metadata & RomM catalog
     const QVector<RomEntry> &allRoms() const { return m_roms; }
-    QVector<RomEntry> romsForSystem(const QString &systemId, const QString &searchFilter = {}, bool favoritesOnly = false) const;
+    QVector<RomEntry> romsForSystem(const QString &systemId,
+                                    const QString &searchFilter = {},
+                                    bool favoritesOnly = false,
+                                    LibrarySourceFilter sourceFilter = LibrarySourceFilter::All) const;
     QVector<RomEntry> recentRoms(int maxCount = 24) const;
     RomEntry *findRomById(const QString &romId);
+    RomEntry *findRomByRommId(int rommId);
     void toggleFavorite(const QString &romId);
     void recordPlaySession(const QString &romId, qint64 addedSeconds);
+
+    // RomM 5.4.1 offline catalog cache + unified Local/Cloud merge
+    bool loadRommCatalogCache();
+    bool saveRommCatalogCache() const;
+    void mergeRommCatalog(const QVector<RommRomItem> &remoteRoms, bool deltaMode = false);
+    const QVector<RommRomItem> &rommCatalog() const { return m_rommCatalog; }
+    const RommRomItem *findRommCatalogItem(int rommId) const;
+    void setBoxArtForRommId(int rommId, const QString &localPath);
+    void linkLocalRomToRommId(const QString &localRomId, int rommId);
 
     // Save states (6 slots per game)
     static QString saveRamPathForRom(const RomEntry &rom);
@@ -82,12 +100,15 @@ Q_SIGNALS:
 private:
     RetroidConfig m_cfg;
     QVector<SystemSpec> m_systems;
-    QVector<RomEntry> m_roms;
+    QVector<RomEntry> m_localRoms;
+    QVector<RommRomItem> m_rommCatalog;
+    QVector<RomEntry> m_roms; // Unified Local + RomM view
     QNetworkAccessManager *m_nam = nullptr;
     QSet<QString> m_inflightScrape;
     QVector<QString> m_scrapeQueue;
     bool m_scrapingBatch = false;
 
+    void rebuildUnifiedRoms();
     void pumpScrapeQueue();
     static bool extractSoFromZipBytes(const QByteArray &zipBytes, const QString &destDir, QString &outSoPath, QString &errMsg);
 };
