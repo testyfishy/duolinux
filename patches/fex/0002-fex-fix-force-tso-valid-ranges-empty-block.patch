@@ -1,0 +1,19 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 1946dc9..18c5d7e 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -579,12 +579,11 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+       }
+ #endif
+ 
+-      bool BlockInForceTSOValidRange = false;
++      bool BlockInForceTSOValidRange = ForceTSOValidRanges.Contains({Block.Entry, Block.Entry + Block.Size});
+       auto InstForceTSOIt = ForceTSOInstructions.end();
+-      if (ForceTSOValidRanges.Contains({Block.Entry, Block.Entry + Block.Size})) {
++      if (BlockInForceTSOValidRange) {
+         if (auto It = ForceTSOInstructions.lower_bound(Block.Entry); It != ForceTSOInstructions.end() && *It < Block.Entry + Block.Size) {
+           InstForceTSOIt = It;
+-          BlockInForceTSOValidRange = true;
+         }
+       }
+ 

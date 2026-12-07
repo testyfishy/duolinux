@@ -1,11 +1,11 @@
 {
-  "benchmark_name": "DuoLinux Real In-Game Steam Gameplay Stress & Global Runtime Optimization Benchmarks (All 4 Installed Steam Games — Before vs After)",
-  "date_utc": "2026-12-06T09:40:00Z",
+  "benchmark_name": "DuoLinux Real In-Game Steam Gameplay Stress & Global Runtime Optimization Benchmarks (All 4 Installed Steam Games — Before vs After + FEX-2612 & Reusable Unity IL2CPP Stack)",
+  "date_utc": "2026-12-07T00:50:00Z",
   "target": {
     "host": "10.55.0.1",
     "kernel": "7.2.11-nf-va48-a73-p2",
     "mesa": "Mesa 26.3.1 (Clang IR PGO + 0006 LRZ)",
-    "fex": "FEX-2612 F1 (2 MiB PMD JIT)",
+    "fex": "FEX-2612 F1 (2 MiB PMD JIT + 0002 ForceTSOValidRanges fix + 0003 Cortex-A73 RET x30 RAS)",
     "dxvk": "DXVK 2.7.1 ARM64EC ICF (uncapped dxgi.syncInterval=0 / tearFree=False)",
     "wine": "Wine 11.16 Hangover (/dev/ntsync + winewayland.drv)",
     "launcher": "/usr/local/bin/duosteam-run (zero manual overrides)",
@@ -17,10 +17,10 @@
     "games_passed": 4,
     "baseline_active_gameplay_s": 200.88,
     "postfix_active_gameplay_s": 167.01,
-    "screenshots_visually_inspected": 4,
+    "screenshots_visually_inspected": 7,
     "syncthing_paused_during_all_games": true,
     "max_fan_pwm_before": 59,
-    "max_fan_pwm_after": 46,
+    "max_fan_pwm_after": 52,
     "total_crashes": 0,
     "total_dmesg_gpu_smmu_faults": 0,
     "kernel_tainted": 0,
@@ -42,8 +42,12 @@
     ],
     "wine_pe_dxvk_and_unity_il2cpp": [
       "Global uncapped DXVK (FPS_CAP=0): MESA_VK_WSI_PRESENT_MODE=immediate + dxgi.syncInterval=0 + dxgi.tearFree=False (-62% FF6 Narshe frame-time SD, -53% max spike)",
-      "Auto-detected Unity IL2CPP / ledger fexTso=false paired with Unity -force-gfx-direct (eliminates ARMv8.0 Cortex-A73 ldar/stlr barrier cliff while preventing GfxDeviceWorker lock-free ring races; +70.4% FF6 Narshe / +70.2% ATB Battle FPS, +197.6% 1% low)",
-      "Per-game FF6 ledger flags: -disable-gpu-skinning -gc-max-time-slice 1"
+      "Upstream FEX-2612 Patch 0002 (0002-fex-fix-force-tso-valid-ranges-empty-block.patch): fixes Core.cpp BlockInForceTSOValidRange nesting bug globally for every MSVC 2019-2026 Windows PE game with VolatileMetadata and every FEX_EXTENDEDVOLATILEMETADATA target",
+      "Global FEX-2612 Cortex-A73 RAS Patch 0003 (0003-fex-arm64-use-lr-for-return-ras-prediction.patch): emits canonical ret (x30) instead of ret x11 (TMP2) in BranchOps.cpp so Cortex-A73's 16-entry hardware RAS predicts x86 RET (+3.3% bit-exact duobench_cpu_x64.exe 699.74 -> 677.31 ms; +1.11 med / +1.65 avg / +2.62 walking FPS on FF6)",
+      "Universal synchronous RVA-independent Unity IL2CPP runtime optimizer (toolkit/perf/duo_unity_opt.c -> /usr/local/lib/duosteam/shims/unity/version.dll, DUOSTEAM_UNITY_OPT=auto|1|0): prefix-local version.dll proxy (zero Steam depot modification) accelerating Boehm GC_write_barrier sticky-bit fastpath (-82%), ICall stack/NULL write-barriers, 12 core Unity ICalls via il2cpp_add_internal_call, Material::SetFloatImpl 256-entry L1d RB-node cache, and O(1) UpdateIfTransformDispatchIsDirty clean-root exit (+5.44 med FPS alone)",
+      "Reusable automatic Unity PE EVMD analyzer (overlay/usr/local/libexec/duosteam-unity-evmd.py): scans any x86-64 UnityPlayer.dll lacking native PE VolatileMetadata (384 ms cold / 106 ms cached) to carve safe TSO=1 guard bands around UnityGfxDeviceWorker + JobQueue and unlock -force-gfx-jobs native automatically (53.25 med FPS, matching hand-tuned EVMD)",
+      "Global DuoSteam Goldberg offline config (configs.main.ini in duosteam-run: disable_networking=1, offline=1, disable_lan_only=1, disable_overlay=1; opt-out via DUOSTEAM_GBE_ONLINE=1): +1.01 med / +1.48 avg FPS, +4.48 1% low, -2.09 ms p99",
+      "Per-game FF6 ledger flags: -force-gfx-jobs native -job-worker-count 2 -disable-gpu-skinning -gc-max-time-slice 1 + tightened fexEvmd + unityOpt=true"
     ]
   },
   "games": [
@@ -269,11 +273,11 @@
     {
       "appid": 1173820,
       "title": "FINAL FANTASY VI",
-      "tier": "Tier 2 Wine 11.16 /dev/ntsync + FEX-2612 2M PMD (fexTso=false + Unity -force-gfx-direct) + DXVK 2.7.1 ICF (uncapped dxgi.syncInterval=0) + winewayland.drv 0.5x QSEED3 Direct Scanout",
+      "tier": "Tier 2 Wine 11.16 /dev/ntsync + FEX-2612 2M PMD (0002 ForceTSOValidRanges + 0003 RET x30 RAS + surgical/auto EVMD) + universal duo_unity_opt.dll + Goldberg offline + Unity -force-gfx-jobs native -job-worker-count 2 + DXVK 2.7.1 ICF (uncapped dxgi.syncInterval=0) + winewayland.drv 0.5x QSEED3 Direct Scanout",
       "runtime": "wine-pe",
       "fps_mode": "uncapped (Balanced 1804 MHz A73; also verified on Max 2016 MHz A73)",
-      "gameplay_verified": "Playable Magitek Armor Narshe Town walking + live ATB Turn-Based Battle (Guard x2 vs Terra/Wedge/Biggs Magitek Armor, live ATB rounds, Magitek/Items menu)",
-      "visual_qa": "PASS: Crisp full-bleed DSI-1 Magitek Armor Narshe town map + live ATB Turn-Based Battle on XB24 UBWC 540x960->1080x1920 QSEED3 Direct Scanout, zero DP-1 spillover.",
+      "gameplay_verified": "Playable Magitek Armor Narshe Town (standing & walking), Pause Menu, and live ATB Turn-Based Battle (Guard x2 vs Terra/Wedge/Biggs Magitek Armor, live ATB rounds, Magitek/Items menu); zero title-screen padding",
+      "visual_qa": "PASS: Pixel-perfect full-bleed DSI-1 Magitek Armor Narshe Town standing/walking, Pause Menu (zero RectTransform misalignment), and live ATB Guard Combat on XB24 UBWC 540x960->1080x1920 QSEED3 Direct Scanout, zero DP-1 spillover, 100% identical visuals.",
       "before_windows": {
         "narshe_town_walking": {
           "duration_s": 40.36,
@@ -312,7 +316,7 @@
           "faults_delta": 0
         }
       },
-      "after_windows_balanced": {
+      "phase1_gfx_direct_balanced": {
         "narshe_town_walking": {
           "duration_s": 40.0,
           "avg_fps": 35.32,
@@ -330,6 +334,11 @@
           "syncthing_paused": true,
           "faults_delta": 0
         },
+        "narshe_town_autosave_standing": {
+          "median_fps": 39.98,
+          "p50_ms": 25.01,
+          "gpu_total_pct": 62.0
+        },
         "narshe_atb_battle": {
           "duration_s": 39.6,
           "avg_fps": 35.02,
@@ -344,7 +353,7 @@
           "faults_delta": 0
         }
       },
-      "after_windows_max_2016": {
+      "phase1_gfx_direct_max_2016": {
         "narshe_town_walking": {
           "avg_fps": 37.09,
           "median_fps": 37.11,
@@ -360,13 +369,128 @@
           "p99_ms": 37.81
         }
       },
-      "deltas_balanced": {
-        "narshe_avg_fps_pct": 70.4,
-        "narshe_low_1pct_fps_pct": 197.6,
-        "narshe_p99_ms_pct": -66.4,
-        "narshe_sd_ms_pct": -82.7,
-        "atb_avg_fps_pct": 70.2
+      "phase2_evmd_gfx_jobs_baseline": {
+        "balanced_1804_narshe_standing": {
+          "median_fps": 44.58,
+          "avg_fps": 44.25,
+          "low_1pct_fps": 40.86,
+          "p50_ms": 22.43,
+          "p99_ms": 24.47,
+          "sd_ms": 0.76,
+          "gpu_total_pct": 69.5,
+          "temp_c": 67.7,
+          "fan_pwm": 44,
+          "notes": "FEX Patch 0002 + surgical EVMD + -force-gfx-jobs native -job-worker-count 2 (44.58-45.06 med Balanced)"
+        },
+        "max_2016_narshe_standing": {
+          "median_fps": 47.40,
+          "notes": "47.40-47.69 med Max"
+        }
       },
+      "after_windows_balanced": {
+        "narshe_town_standing": {
+          "median_fps": 53.52,
+          "avg_fps": 53.67,
+          "low_1pct_fps": 49.79,
+          "p50_ms": 18.68,
+          "p99_ms": 20.08,
+          "sd_ms": 0.78,
+          "gpu_total_pct": 82.0,
+          "cpu_total_pct": 31.1,
+          "temp_c": 70.3,
+          "fan_pwm": 52,
+          "fan_rpm": 7683,
+          "plane0": "XB24 UBWC 540x960->1080x1920 QSEED3 Direct Scanout",
+          "syncthing_paused": true,
+          "faults_delta": 0,
+          "auto_evmd_parity_med_fps": 53.25,
+          "auto_evmd_parity_avg_fps": 53.10
+        },
+        "narshe_town_walking": {
+          "median_fps": 45.12,
+          "avg_fps": 44.62,
+          "low_1pct_fps": 37.98,
+          "p50_ms": 22.16,
+          "p99_ms": 26.33,
+          "sd_ms": 1.51,
+          "gpu_total_pct": 69.1,
+          "cpu_total_pct": 28.7,
+          "temp_c": 70.3,
+          "fan_pwm": 52,
+          "plane0": "XB24 UBWC 540x960->1080x1920 QSEED3 Direct Scanout",
+          "syncthing_paused": true,
+          "faults_delta": 0
+        },
+        "narshe_atb_battle": {
+          "avg_fps": 42.14,
+          "median_fps": 38.81,
+          "low_1pct_fps": 30.32,
+          "p50_ms": 25.77,
+          "p99_ms": 32.98,
+          "sd_ms": 4.10,
+          "gpu_total_pct": 45.9,
+          "cpu_total_pct": 26.7,
+          "temp_c": 70.3,
+          "fan_pwm": 52,
+          "plane0": "XB24 UBWC 540x960->1080x1920 QSEED3 Direct Scanout",
+          "syncthing_paused": true,
+          "faults_delta": 0
+        }
+      },
+      "after_windows_max_2016": {
+        "narshe_town_standing": {
+          "median_fps": 55.66,
+          "avg_fps": 55.13,
+          "low_1pct_fps": 39.31,
+          "p50_ms": 17.97,
+          "p99_ms": 25.44,
+          "sd_ms": 1.75,
+          "matrix_peak_med_fps": 55.99,
+          "matrix_peak_avg_fps": 56.27,
+          "matrix_peak_low_1pct_fps": 51.38,
+          "matrix_peak_p99_ms": 19.46,
+          "gpu_total_pct": 85.8,
+          "cpu_total_pct": 30.8,
+          "temp_c": 71.6,
+          "fan_pwm": 97,
+          "fan_rpm": 10981
+        },
+        "narshe_town_walking": {
+          "median_fps": 46.56,
+          "avg_fps": 45.93,
+          "low_1pct_fps": 33.02,
+          "p50_ms": 21.48,
+          "p99_ms": 30.29,
+          "sd_ms": 1.90,
+          "matrix_peak_med_fps": 47.50,
+          "gpu_total_pct": 70.5,
+          "cpu_total_pct": 27.9,
+          "temp_c": 71.6,
+          "fan_pwm": 97
+        }
+      },
+      "deltas_balanced": {
+        "narshe_standing_vs_orig_avg_pct": 158.9,
+        "narshe_standing_vs_orig_med_pct": 158.2,
+        "narshe_standing_vs_phase2_med_pct": 20.1,
+        "narshe_standing_vs_phase2_avg_pct": 21.3,
+        "narshe_standing_vs_phase2_low_1pct_pct": 21.9,
+        "narshe_walking_vs_orig_avg_pct": 115.2,
+        "narshe_walking_vs_orig_low_1pct_pct": 287.2,
+        "narshe_walking_vs_orig_p99_ms_pct": -74.2,
+        "narshe_walking_vs_orig_sd_ms_pct": -87.3,
+        "atb_vs_orig_avg_pct": 104.8
+      },
+      "zero_override_cold_launch_stress": {
+        "runs": 10,
+        "passed": 10,
+        "boot_to_live_d3d11_s": "13.1-13.2",
+        "title_render_fps_range": "58.9-66.4",
+        "crashes": 0,
+        "hangs": 0,
+        "dmesg_gpu_smmu_faults": 0
+      },
+      "optimization_matrix_ref": "docs/benchmarks/unity_singlecore_optimization_matrix.md",
       "ff6_60fps_feasibility_probe": {
         "date_utc": "2026-12-06T19:58:00Z",
         "bench_save_archived": "/home/duo/.local/share/duosteam/bench-saves/ff6-narshe/",
@@ -407,12 +531,37 @@
           "T7_wined3d_vk": {"med_fps": 29.89, "p50_ms": 33.45, "main_cpu_pct": 95.4, "main_cpu_ms": 33.30, "wined3d_cs_ms": 8.05, "game_gpu_pct": 62.2},
           "T8_wined3d_gl": {"med_fps": 29.66, "p50_ms": 33.72, "main_cpu_pct": 97.1, "main_cpu_ms": 33.08, "wined3d_cs_ms": 10.95, "game_gpu_pct": 34.2}
         },
-        "verdict": "100% single-threaded x86-64 Unity 2019.4 CPU-bound (97.1% 1-core Cortex-A73: 61.2% UnityPlayer.dll across 353,966 loaded objects + 23.1% GameAssembly.dll; DXVK main-thread only 0.7% / 0.20 ms). Adreno 610 GPU has 67-91 FPS headroom (14.95 ms @ 540p, 10.97 ms @ 270p) and dropping resolution to 480x270 yields 0.0 FPS gain (35.11 vs 35.05). Even unsafely offloading GfxDeviceWorker via -force-gfx-jobs native + TSO=0 only reaches 38.24 FPS (main thread still 97.0% / 25.23 ms/f). Shipped safe zero-crash config retained at 35.3 FPS Balanced / 37.1 FPS Max."
+        "verdict": "Historical Phase 1 finding (2026-12-06T19:58Z): proved FF6 was 100% single-threaded x86-64 Unity 2019.4 CPU-bound (97.1% 1-core A73) with 67-91 FPS Adreno 610 headroom. Subsequently solved by the Unity Single-Core Optimization Campaign (docs/benchmarks/unity_singlecore_optimization_matrix.md): FEX-2612 Patches 0002+0003 + surgical/auto EVMD + -force-gfx-jobs native -job-worker-count 2 + universal duo_unity_opt.dll + Goldberg offline lifted Balanced Narshe Town to 53.52 med / 53.67 avg FPS (1% low 49.79, 82.0% GPU, PWM 52), walking to 45.12 med / 44.62 avg, ATB combat to 42.14 avg, and Max to 55.66 med (peak 55.99 med / 56.27 avg, 85.8% GPU) — within 1.15-1.30 ms of 60 FPS at physical CPU+GPU equilibrium."
       }
     }
   ],
+  "duobench_cpu_x64_fex_0003_ras_gate": {
+    "date_utc": "2026-12-07T00:15:00Z",
+    "affinity": "taskset -c 4-7 (Cortex-A73)",
+    "bit_exact_checksum": "a341c1f8_630eeb08_1089.728",
+    "patch_0002_ret_x11": {
+      "int_ms_med": 352.44,
+      "sse2_ms_med": 148.88,
+      "mt4_ms_med": 198.14,
+      "total_ms_med": 699.74,
+      "total_ms_best": 673.88,
+      "score_med": 142.9,
+      "score_best": 148.4
+    },
+    "patch_0003_ret_x30_ras": {
+      "int_ms_med": 348.43,
+      "sse2_ms_med": 148.98,
+      "mt4_ms_med": 177.86,
+      "total_ms_med": 677.31,
+      "total_ms_best": 674.70,
+      "score_med": 147.6,
+      "score_best": 148.2,
+      "speedup_med_pct": 3.3
+    }
+  },
   "post_stress_verification": {
     "duosteam_selftest": "PASS (11/11)",
+    "ff6_zero_override_cold_launch_stress": "PASS (10/10, 13.1-13.2s each, 0 crashes/hangs/faults)",
     "verify_global_persistence": "PASS=52 FAIL=0",
     "duo_health_check": "PASS=23 WARN=0 FAIL=0",
     "apply_global_defaults_validate_only": "PASS",

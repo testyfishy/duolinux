@@ -1,0 +1,43 @@
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index ae3ed51..2dc7b08 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -195,9 +195,13 @@ DEF_OP(ExitFunction) {
+     ARMEmitter::ForwardLabel SkipFullLookup;
+     auto RipReg = GetReg(Op->NewRIP);
+ 
++    // Cortex-A73 (ARMv8.0-A) Hardware Return Address Stack (RAS) predicts canonical
++    // ret (x30/lr) paired with bl/blr; ret x11 (TMP2) falls back to generic indirect
++    // branch prediction. Loading directly into x30 adds zero extra instructions.
++    const auto TargetReg = (Op->Hint == IR::BranchHint::Return) ? ARMEmitter::XReg::lr : TMP2;
+     if (Op->Hint == IR::BranchHint::Return) {
+       // First try to pop from the call-ret stack, otherwise follow the normal path (but ending in a ret)
+-      ldp<ARMEmitter::IndexType::POST>(TMP1, TMP2, REG_CALLRET_SP, 0x10);
++      ldp<ARMEmitter::IndexType::POST>(TMP1, TargetReg, REG_CALLRET_SP, 0x10);
+       sub(TMP1, TMP1, RipReg.X());
+       (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
+     }
+@@ -210,12 +214,12 @@ DEF_OP(ExitFunction) {
+     and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, RipReg, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
+     add(TMP1, TMP1, TMP2);
+ 
+-    ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
++    ldp<ARMEmitter::IndexType::OFFSET>(TargetReg, TMP1, TMP1, 0);
+ 
+     // Note: sub+cbnz used over cmp+br to preserve flags.
+     sub(TMP1, TMP1, RipReg.X());
+     (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
+-    ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
++    ldr(TargetReg, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
+     str(RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+ 
+     (void)Bind(&SkipFullLookup);
+@@ -232,7 +236,7 @@ DEF_OP(ExitFunction) {
+       blr(TMP2);
+       (void)Bind(&l_CallReturn);
+     } else if (Op->Hint == IR::BranchHint::Return) {
+-      ret(TMP2);
++      ret();
+     } else {
+       br(TMP2);
+     }

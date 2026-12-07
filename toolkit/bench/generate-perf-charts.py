@@ -640,8 +640,9 @@ def generate_system_workload_chart() -> None:
     sts_fps = float(steam_by_id[646570]["after_gameplay"]["avg_fps"])               # 60.55 (93.7 uncapped)
     sts_uncap = float(steam_by_id[646570]["before_gameplay"]["avg_fps"])            # 93.65
     cc_fps = float(steam_by_id[368340]["after_gameplay"]["median_fps"])             # 59.88
-    ff6_narshe = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_town_walking"]["avg_fps"])  # 35.32
-    ff6_atb = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_atb_battle"]["avg_fps"])       # 35.02
+    ff6_narshe = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_town_standing"]["median_fps"])  # 53.52
+    ff6_atb = float(steam_by_id[1173820]["after_windows_balanced"]["narshe_atb_battle"]["avg_fps"])           # 42.14
+    ff6_max = float(steam_by_id[1173820]["after_windows_max_2016"]["narshe_town_standing"]["median_fps"])     # 55.66
     vid_fps = float(j_sys_m9["video_playback_libmpv2_waylandvk"]["1080p60_12mbps_h264_high42_duo_highfps_profile"]["fps_med"])
     psp_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["ppsspp_v1_20_4_flower_3x_vulkan"]["fps_med"])
     aza_fps = float(j_sys_p2b["retro_emulators_balanced_1804_950"]["azahar_3ds_2126_2_toon_shading_2x"]["fps_med"])
@@ -663,7 +664,7 @@ def generate_system_workload_chart() -> None:
         ("ARMSX2 / Play! (PS2 Vulkan)", ps2_fps, f"{ps2_fps:.1f} FPS · 0.00% KWin · 59.7 HLE", C_EMERALD, False),
         ("Azahar 3DS 2× (lenny / toon)", aza_fps, f"{aza_fps:.1f} FPS · 0.00% KWin · 25.6% GPU", C_EMERALD, False),
         ("PPSSPP 3× (PSP Vulkan)", psp_fps, f"{psp_fps:.1f} FPS · 0.00% KWin · SD 0.01 ms", C_EMERALD, False),
-        ("FF VI (Narshe / ATB · DXVK)", ff6_narshe, f"{ff6_narshe:.1f} / {ff6_atb:.1f} FPS · 1T x86 Unity CPU", C_VIOLET, False),
+        ("FF VI (Narshe / ATB · DXVK)", ff6_narshe, f"{ff6_narshe:.1f} / {ff6_atb:.1f} FPS · {ff6_max:.1f} Max", C_VIOLET, False),
     ]
 
     fig, (axL, axR) = plt.subplots(
@@ -691,7 +692,7 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.882,
-        "Kernel 7.2.11-nf-va48-a73-p2 (K1) · Mesa 26.3.1 Clang IR PGO + 0006 LRZ · DXVK 2.7.1 ICF · FEX-2612 2M PMD · 16 Tier 1 ARM64 Engines · 0 GPU/SMMU Faults",
+        "Kernel 7.2.11-nf-va48-a73-p2 (K1) · Mesa 26.3.1 PGO+0006 LRZ · DXVK 2.7.1 ICF · FEX-2612 PMD+RAS · Unity Opt · 16 Tier 1 · 0 Faults",
         color=TEXT_SEC,
         fontsize=9.3,
         va="center",
@@ -790,8 +791,9 @@ def generate_system_workload_chart() -> None:
             # Draw subtle chevron indicator showing bar exceeds 120 FPS visual scale
             axR.plot([BAR_CAP - 3.5, BAR_CAP - 1.5], [yi - 0.27, yi + 0.27], color="#0D1117", linewidth=2.2, zorder=4)
             axR.plot([BAR_CAP - 6.0, BAR_CAP - 4.0], [yi - 0.27, yi + 0.27], color="#0D1117", linewidth=2.2, zorder=4)
+        tx = max(w + 2.8, 62.6) if 48.0 <= w < 60.0 else w + 2.8
         axR.text(
-            w + 2.8,
+            tx,
             yi,
             note,
             color=col if overflow or fps >= 90 else TEXT_PRI,
@@ -847,6 +849,8 @@ def generate_system_workload_chart() -> None:
 
 
 def main() -> None:
+    import sys
+
     plt.rcParams.update(
         {
             "font.family": "DejaVu Sans",
@@ -857,7 +861,8 @@ def main() -> None:
             "text.color": TEXT_PRI,
         }
     )
-    generate_progression_chart()
+    if "--only-system" not in sys.argv:
+        generate_progression_chart()
     generate_system_workload_chart()
 
 

@@ -26,6 +26,11 @@ TU_DEBUG_OPT="${TU_DEBUG:-noconform}"
 TU_DEBUG_EXPLICIT="0"
 FEX_TSO_EXPLICIT="0"
 LEDGER_FEX_TSO=""
+FEX_EVMD_EXPLICIT="0"
+LEDGER_FEX_EVMD=""
+LEDGER_UNITY_OPT=""
+UNITY_OPT_EXPLICIT="0"
+UNITY_OPT_MODE="${DUOSTEAM_UNITY_OPT:-auto}"
 WAYLAND_MODE="0"
 WAYLAND_SET="0"
 RENDER_SCALE=""
@@ -218,6 +223,13 @@ prescan_custom_override() {
         FEX_TSOENABLED)
             FEX_TSO_EXPLICIT="1"
             ;;
+        FEX_EXTENDEDVOLATILEMETADATA)
+            FEX_EVMD_EXPLICIT="1"
+            ;;
+        DUOSTEAM_UNITY_OPT)
+            UNITY_OPT_MODE="$v"
+            UNITY_OPT_EXPLICIT="1"
+            ;;
         DUOSTEAM_GODOT4_DRIVER)
             GODOT4_DRIVER_OPT="$v"
             ;;
@@ -305,6 +317,16 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_FEX_TSO="${lline#TSO=}"
                 fi
                 ;;
+            EVMD=*)
+                if [ "$FEX_EVMD_EXPLICIT" = "0" ] && [ -n "${lline#EVMD=}" ]; then
+                    LEDGER_FEX_EVMD="${lline#EVMD=}"
+                fi
+                ;;
+            UOPT=*)
+                if [ "$UNITY_OPT_EXPLICIT" = "0" ] && [ -n "${lline#UOPT=}" ]; then
+                    LEDGER_UNITY_OPT="${lline#UOPT=}"
+                fi
+                ;;
             ARG=*)
                 LEDGER_EXTRA_ARGS+=("${lline#ARG=}")
                 ;;
@@ -329,6 +351,12 @@ try:
                     print("TD=" + td)
             if "fexTso" in g and isinstance(g["fexTso"], bool):
                 print("TSO=" + ("1" if g["fexTso"] else "0"))
+            if "fexEvmd" in g and isinstance(g["fexEvmd"], str):
+                ev = g["fexEvmd"].strip()
+                if ev:
+                    print("EVMD=" + ev)
+            if "unityOpt" in g and isinstance(g["unityOpt"], bool):
+                print("UOPT=" + ("1" if g["unityOpt"] else "0"))
             if "extraArgs" in g and isinstance(g["extraArgs"], list):
                 for item in g["extraArgs"]:
                     s = str(item).strip()
@@ -2259,16 +2287,58 @@ else
     RENV["FEX_MEMCPYSETTSOENABLED"]="${FEX_MEMCPYSETTSOENABLED:-0}"
     RENV["FEX_MULTIBLOCK"]="${FEX_MULTIBLOCK:-1}"
 
+    # Universal Unity IL2CPP Runtime Optimizer Shim (duo_unity_opt.dll):
+    # Synchronous, RVA-independent, zero-depot-modification version.dll proxy
+    # (Boehm GC sticky-bit fastpath, Unity ICall stack/NULL wbarrier stub, 12 hot
+    # Unity ICall fastpaths, Material::SetFloat L1d cache, UpdateIfTransformDispatchIsDirty O(1)).
+    UNITY_OPT_SHIM="/usr/local/lib/duosteam/shims/unity/version.dll"
+    UNITY_OPT_ACTIVE="0"
+    EFF_UNITY_OPT="$UNITY_OPT_MODE"
+    if [ "$UNITY_OPT_EXPLICIT" = "0" ] && [ -n "$LEDGER_UNITY_OPT" ]; then
+        EFF_UNITY_OPT="$LEDGER_UNITY_OPT"
+    fi
+    if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$IS_UNITY_IL2CPP" = "1" ] && [ -f "$UNITY_OPT_SHIM" ]; then
+        case "$EFF_UNITY_OPT" in
+            1|auto|true|on) UNITY_OPT_ACTIVE="1" ;;
+            *) UNITY_OPT_ACTIVE="0" ;;
+        esac
+    fi
+
     # Safe scalar FEX TSO policy (NEVER apply FEX_TSOENABLED=0 to JVM/Java EXEs!
-    # Per-game hardware_compat_ledger.json "fexTso" beats heuristics when present:
-    # e.g. 3DMark (223850) fexTso=false (+30.0% Overall / +71.1% Physics), FFVI (1173820) fexTso=false
-    # paired with auto -force-gfx-direct (+64-77% real in-game Narshe/ATB FPS, 0 GfxDeviceWorker races).)
+    # Per-game hardware_compat_ledger.json "fexTso" / "fexEvmd" beats heuristics;
+    # for uncatalogued Unity x86_64 games, duosteam-unity-evmd.py automatically
+    # carves safe TSO=1 guard bands around UnityGfxDeviceWorker + JobQueue and
+    # marks the remaining ~97% of UnityPlayer.dll + GameAssembly.dll as TSO=0!)
+    AUTO_UNITY_EVMD=""
+    if [ -z "$LEDGER_FEX_EVMD" ] && [ "$FEX_EVMD_EXPLICIT" = "0" ] && \
+       [ "$IS_UNITY_GAME" = "1" ] && [ "$IS_WINE_JVM" = "0" ] && \
+       [ -x /usr/local/libexec/duosteam-unity-evmd.py ] && [ -d "$WORKDIR" ]; then
+        if [ "$UNITY_OPT_ACTIVE" = "1" ]; then
+            AUTO_UNITY_EVMD="$(python3 /usr/local/libexec/duosteam-unity-evmd.py "$WORKDIR" --with-version-shim 2>/dev/null || true)"
+        else
+            AUTO_UNITY_EVMD="$(python3 /usr/local/libexec/duosteam-unity-evmd.py "$WORKDIR" 2>/dev/null || true)"
+        fi
+    fi
+
     if [ -n "$LEDGER_FEX_TSO" ] && [ "$IS_WINE_JVM" = "0" ]; then
         RENV["FEX_TSOENABLED"]="$LEDGER_FEX_TSO"
+    elif [ -n "$AUTO_UNITY_EVMD" ] && [ "$IS_WINE_JVM" = "0" ]; then
+        RENV["FEX_TSOENABLED"]="1"
     elif [ "$IS_WINE_JVM" = "0" ]; then
         if [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; then
             RENV["FEX_TSOENABLED"]="0"
         fi
+    fi
+    EFF_EVMD="${LEDGER_FEX_EVMD:-$AUTO_UNITY_EVMD}"
+    if [ -n "$EFF_EVMD" ] && [ "$IS_WINE_JVM" = "0" ]; then
+        if [ "$UNITY_OPT_ACTIVE" = "1" ]; then
+            case ":${EFF_EVMD}:" in
+                *:version.dll:*) ;;
+                *) EFF_EVMD="version.dll:VERSION.DLL:${EFF_EVMD}" ;;
+            esac
+        fi
+        RENV["FEX_VOLATILEMETADATA"]="1"
+        RENV["FEX_EXTENDEDVOLATILEMETADATA"]="$EFF_EVMD"
     fi
 
     # Cache configuration (P6C: per-game Mesa & DXVK caches; stripped phantom FEX_DISKCACHE)
@@ -2662,7 +2732,7 @@ else
         HAS_SCREEN_W=0
         HAS_NOLOG=0
         HAS_NO_STEREO=0
-        for ga in "${GAME_ARGS[@]}"; do
+        for ga in "${GAME_ARGS[@]}" "${LEDGER_EXTRA_ARGS[@]}"; do
             case "$ga" in
                 -job-worker-count) HAS_JOB_WORKERS=1 ;;
                 -force-gfx-direct|-force-gfx-mt|-force-gfx-jobs) HAS_GFX_FLAG=1 ;;
@@ -2931,6 +3001,32 @@ provision_prefix() {
         esac
         printf '%s\n' "$GPU_MODE" > "$marker"
     fi
+
+    # Stage or cleanly restore universal Unity IL2CPP runtime optimizer shim (version.dll proxy)
+    # ALWAYS uses --remove-destination so base-prefix hardlinks are NEVER mutated!
+    local sys32_u="$PREFIX/drive_c/windows/system32"
+    local bak32_u="$PREFIX/.duosteam-builtin/system32"
+    if [ "${UNITY_OPT_ACTIVE:-0}" = "1" ] && [ -f "${UNITY_OPT_SHIM:-}" ] && [ -d "$sys32_u" ]; then
+        mkdir -p "$bak32_u"
+        if [ ! -f "$bak32_u/version.dll" ] && [ -f "$sys32_u/version.dll" ]; then
+            local vsz
+            vsz="$(stat -c %s "$sys32_u/version.dll" 2>/dev/null || echo 0)"
+            if [ "$vsz" -gt 100000 ]; then
+                cp --remove-destination -a "$sys32_u/version.dll" "$bak32_u/version.dll" 2>/dev/null || true
+            elif [ -f "/usr/lib/wine/aarch64-windows/version.dll" ]; then
+                cp --remove-destination -a "/usr/lib/wine/aarch64-windows/version.dll" "$bak32_u/version.dll" 2>/dev/null || true
+            fi
+        fi
+        ln -sfn "/usr/lib/wine/aarch64-windows/version.dll" "$sys32_u/duo_sys_version.dll"
+        cp --remove-destination -f "$UNITY_OPT_SHIM" "$sys32_u/version.dll"
+    elif [ -d "$sys32_u" ] && [ -L "$sys32_u/duo_sys_version.dll" ]; then
+        if [ -f "$bak32_u/version.dll" ]; then
+            cp --remove-destination -f "$bak32_u/version.dll" "$sys32_u/version.dll" 2>/dev/null || true
+        elif [ -f "/usr/lib/wine/aarch64-windows/version.dll" ]; then
+            cp --remove-destination -f "/usr/lib/wine/aarch64-windows/version.dll" "$sys32_u/version.dll" 2>/dev/null || true
+        fi
+        rm -f "$sys32_u/duo_sys_version.dll" 2>/dev/null || true
+    fi
 }
 
 # P6B: Scoped Single-Prefix wineserver -p 30 Pre-Warming (protects 5.3 GiB RAM!)
@@ -3005,9 +3101,28 @@ account_name=${eff_name}
 account_steamid=${eff_id}
 language=english
 EOF
+            if [ "${RENV[DUOSTEAM_GBE_ONLINE]:-${DUOSTEAM_GBE_ONLINE:-0}}" != "1" ]; then
+                # Global DuoSteam Goldberg win: disable LAN discovery/broadcast socket polling
+                # & overlay hooks in SteamAPI_RunCallbacks (+1.0-1.5 FPS, +4.5 FPS 1% low, -2.1 ms p99!).
+                cat > "$WORKDIR/steam_settings/configs.main.ini" <<EOF
+[main::connectivity]
+disable_networking=1
+offline=1
+disable_lan_only=1
+
+[main::general]
+disable_overlay=1
+EOF
+            else
+                rm -f "$WORKDIR/steam_settings/configs.main.ini" 2>/dev/null || true
+            fi
             if [ "$exe_dir" != "$WORKDIR" ] && [ -d "$exe_dir/steam_settings" ]; then
                 cp --remove-destination -f "$WORKDIR/steam_settings/configs.user.ini" \
                    "$exe_dir/steam_settings/configs.user.ini"
+                if [ -f "$WORKDIR/steam_settings/configs.main.ini" ]; then
+                    cp --remove-destination -f "$WORKDIR/steam_settings/configs.main.ini" \
+                       "$exe_dir/steam_settings/configs.main.ini"
+                fi
             fi
         fi
 
