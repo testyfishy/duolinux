@@ -267,18 +267,21 @@ private:
     QLabel *m_stageQrCountdownLabel = nullptr;
     QLabel *m_stageQrStatusLabel = nullptr;
 
-    // Page 1: Browse Hero Showcase
+    // Page 1: Browse Hero Showcase (Clean Console-Grade Layout — Zero Stack Jargon!)
     QWidget *m_browsePage = nullptr;
-    QLabel *m_compatBadge = nullptr;
-    QLabel *m_installBadge = nullptr;
-    QLabel *m_cloudSyncBadge = nullptr;
-    QLabel *m_peProfileBadge = nullptr;
     QLabel *m_accountBadge = nullptr;
     QLabel *m_coverLabel = nullptr;
     QLabel *m_titleLabel = nullptr;
-    QLabel *m_metaLabel = nullptr;
-    QLabel *m_backendSpecLabel = nullptr;
-    QLabel *m_notesLabel = nullptr;
+    QLabel *m_compatBadge = nullptr;
+    QLabel *m_testedCueLabel = nullptr;
+    QWidget *m_summaryTilesRow = nullptr;
+    QLabel *m_installBadge = nullptr;    // Tile 1 primary: Status & Storage
+    QLabel *m_storageSubLabel = nullptr; // Tile 1 secondary: Playtime / Download Ready
+    QLabel *m_perfPresetLabel = nullptr; // Tile 2 primary: Performance Preset & FPS
+    QLabel *m_perfDisplayLabel = nullptr;// Tile 2 secondary: Resolution & Display Mode
+    QLabel *m_cloudSyncBadge = nullptr;  // Tile 3 primary: Cloud Saves Status
+    QLabel *m_cloudSubLabel = nullptr;   // Tile 3 secondary: Last Sync / Local Detail
+    QLabel *m_notesLabel = nullptr;      // Optional 1-2 line plain-English player note
 
     // Page 2: Active Game Running Status Backdrop
     QWidget *m_runningPage = nullptr;
@@ -292,6 +295,8 @@ private:
 
     QString m_currentGameId;
     quint32 m_currentAppId = 0;
+    bool m_currentGameInstalled = false;
+    bool m_currentSessionOnline = false;
     QPixmap m_heroBackdrop;
 };
 

@@ -72,6 +72,131 @@ QString formatPlaytime(qint64 minutes) {
     return QStringLiteral("%1.%2h").arg(minutes / 60).arg((minutes % 60) / 6);
 }
 
+QString formatPlaytimePlain(qint64 minutes) {
+    if (minutes <= 0)
+        return QStringLiteral("Never played");
+    if (minutes < 60)
+        return QStringLiteral("%1 min played").arg(minutes);
+    return QStringLiteral("%1.%2 hrs played").arg(minutes / 60).arg((minutes % 60) / 6);
+}
+
+QString readActivePowerPresetName() {
+    static const QStringList kProfilePaths = {
+        QStringLiteral("/run/duo-gamemode/active-profile"),
+        QStringLiteral("/run/duo-gamemode/profile-override"),
+        QStringLiteral("/etc/duo/fan-profile"),
+    };
+    for (const QString &path : kProfilePaths) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QString val = QString::fromUtf8(f.read(64)).trimmed().toLower();
+        if (val.isEmpty())
+            continue;
+        if (val == QLatin1String("quiet") || val == QLatin1String("eco") ||
+            val == QLatin1String("power-saver") || val == QLatin1String("powersave")) {
+            return QStringLiteral("Eco");
+        }
+        if (val == QLatin1String("performance") || val == QLatin1String("max"))
+            return QStringLiteral("Max");
+        return QStringLiteral("Balanced");
+    }
+    return QStringLiteral("Balanced");
+}
+
+QString formatPerformancePresetPrimary(const GameLaunchConfig &cfg) {
+    const QString preset = readActivePowerPresetName();
+    if (cfg.fpsCap == FpsCap::FpsOff) {
+        return (preset == QLatin1String("Eco"))
+                   ? QStringLiteral("Eco · Quiet")
+                   : QStringLiteral("%1 · Uncapped").arg(preset);
+    }
+    return QStringLiteral("%1 · %2").arg(preset, fpsCapLabel(cfg.fpsCap));
+}
+
+QString formatPerformanceDisplaySecondary(const GameLaunchConfig &cfg) {
+    QString res;
+    switch (cfg.resolution) {
+    case ResolutionPreset::Res675p: res = QStringLiteral("675p Native"); break;
+    case ResolutionPreset::Res720p: res = QStringLiteral("720p"); break;
+    case ResolutionPreset::Res576p: res = QStringLiteral("576p"); break;
+    case ResolutionPreset::Res540p: res = QStringLiteral("540p"); break;
+    }
+    const QString win = (cfg.windowMode == WindowMode::Windowed)
+                            ? QStringLiteral("Windowed")
+                            : QStringLiteral("Fullscreen");
+    return QStringLiteral("%1 · %2").arg(res, win);
+}
+
+bool containsTechnicalJargon(const QString &text) {
+    if (text.isEmpty())
+        return false;
+    const QString low = text.toLower();
+    static const QStringList kJargonTokens = {
+        QStringLiteral("fex"), QStringLiteral("arm64"), QStringLiteral("wow64"),
+        QStringLiteral("dxvk"), QStringLiteral("turnip"), QStringLiteral("freedreno"),
+        QStringLiteral("tu_debug"), QStringLiteral("evmd"), QStringLiteral("tso"),
+        QStringLiteral("qseed3"), QStringLiteral("xb24"), QStringLiteral("ntsync"),
+        QStringLiteral("wine"), QStringLiteral("wined3d"), QStringLiteral("tier 1"),
+        QStringLiteral("tier 2"), QStringLiteral("openjdk"), QStringLiteral("zgc"),
+        QStringLiteral("lwjgl"), QStringLiteral("libgdx"), QStringLiteral("godot"),
+        QStringLiteral("nw.js"), QStringLiteral("nwjs"), QStringLiteral("chromium"),
+        QStringLiteral("ozone"), QStringLiteral("angle"), QStringLiteral("vblank"),
+        QStringLiteral("glthread"), QStringLiteral("pwm"), QStringLiteral("choros"),
+        QStringLiteral("cef"), QStringLiteral("pm qos"), QStringLiteral("sm6125"),
+        QStringLiteral("adreno"), QStringLiteral("rdtsc"), QStringLiteral("boehm"),
+        QStringLiteral("uclamp"), QStringLiteral("pipewire"), QStringLiteral("wayland"),
+        QStringLiteral("wp_viewporter"), QStringLiteral("ubwc"), QStringLiteral("d3d11"),
+        QStringLiteral("d3d9"), QStringLiteral("d3d12"), QStringLiteral("vkd3d"),
+        QStringLiteral("win64"), QStringLiteral("win32"), QStringLiteral("mesa"),
+        QStringLiteral("/opt/"), QStringLiteral("/usr/"), QStringLiteral("p99"),
+        QStringLiteral("p50"), QStringLiteral("gib"), QStringLiteral("mib"),
+        QStringLiteral("0001-"), QStringLiteral("libduo_"), QStringLiteral("duo_unity_opt"),
+        QStringLiteral("steam shim"), QStringLiteral("goldberg"), QStringLiteral("steamless"),
+    };
+    for (const QString &tok : kJargonTokens) {
+        if (low.contains(tok))
+            return true;
+    }
+    return false;
+}
+
+QString formatPlayerStageNote(const SteamGameEntry &game) {
+    if (!game.hardwareTest.isTested())
+        return {};
+
+    // Preserve a user's own short plain-English note; always summarize verbose/technical ledger notes.
+    const QString rawNote = game.hardwareTest.notes.trimmed();
+    if (game.hardwareTest.source != QLatin1String("bundled") &&
+        !rawNote.isEmpty() && rawNote.size() <= 140 && !containsTechnicalJargon(rawNote)) {
+        return rawNote;
+    }
+
+    const int roundedFps = static_cast<int>(std::lround(game.hardwareTest.avgFps));
+    switch (game.hardwareTest.status) {
+    case CompatTestStatus::Verified:
+        if (roundedFps >= 55)
+            return QStringLiteral("Runs smoothly at 60 FPS on Duo Lite.");
+        if (roundedFps >= 25)
+            return QStringLiteral("Verified on Duo Lite — runs smoothly around %1 FPS.").arg(roundedFps);
+        return QStringLiteral("Verified to run smoothly on Duo Lite.");
+    case CompatTestStatus::Playable:
+        if (roundedFps >= 45)
+            return QStringLiteral("Playable on Duo Lite — runs well around %1 FPS in Balanced mode.").arg(roundedFps);
+        if (roundedFps >= 25)
+            return QStringLiteral("Playable on Duo Lite — tested around %1 FPS. Adjust settings in Config if needed.").arg(roundedFps);
+        return QStringLiteral("Playable on Duo Lite. Adjust resolution or FPS cap in Config if needed.");
+    case CompatTestStatus::Issues:
+        return QStringLiteral("Runs on Duo Lite with minor issues — tweak settings in Config if needed.");
+    case CompatTestStatus::Unsupported:
+        return QStringLiteral("Not currently supported on Duo Lite.");
+    case CompatTestStatus::Untested:
+    case CompatTestStatus::UnlikelyPlayable:
+        break;
+    }
+    return {};
+}
+
 QString formatSizeBytes(qint64 bytes) {
     if (bytes <= 0)
         return QStringLiteral("--");
@@ -101,68 +226,100 @@ QString formatUnixTimestamp(qint64 epochSecs) {
     return QDateTime::fromSecsSinceEpoch(epochSecs).toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
 }
 
-void applyCloudSyncBadgeState(QLabel *badge, quint32 appId, const CloudGameState *state) {
-    if (!badge)
+void applyCloudTileState(QLabel *valLbl,
+                         QLabel *subLbl,
+                         quint32 appId,
+                         bool installed,
+                         bool online,
+                         bool autoSync,
+                         const CloudGameState *state) {
+    if (!valLbl)
         return;
-    if (appId == 0 || !state || state->status == CloudSyncStatus::Unsupported ||
-        (state->status == CloudSyncStatus::Idle && state->lastSyncEpochMs <= 0)) {
-        badge->hide();
-        return;
+
+    QString primary;
+    QString detail;
+    QString fg = QStringLiteral("#CBD5E1");
+
+    if (appId == 0) {
+        primary = QStringLiteral("Local Only");
+        detail = QStringLiteral("Saved on this device");
+        fg = QStringLiteral("#94A3B8");
+    } else if (!state || (state->status == CloudSyncStatus::Idle && state->lastSyncEpochMs <= 0)) {
+        if (!online) {
+            primary = QStringLiteral("Offline Mode");
+            detail = QStringLiteral("Syncs when back online");
+            fg = QStringLiteral("#CBD5E1");
+        } else if (installed) {
+            primary = autoSync ? QStringLiteral("Cloud Ready") : QStringLiteral("Manual Sync");
+            detail = autoSync ? QStringLiteral("Auto-syncs on launch") : QStringLiteral("Sync in Config tab");
+            fg = QStringLiteral("#7DD3FC");
+        } else {
+            primary = QStringLiteral("Steam Cloud");
+            detail = QStringLiteral("Syncs after install");
+            fg = QStringLiteral("#CBD5E1");
+        }
+    } else {
+        switch (state->status) {
+        case CloudSyncStatus::Synced: {
+            primary = QStringLiteral("Cloud Synced");
+            const QString rel = formatRelativeTime(state->lastSyncEpochMs);
+            detail = rel.isEmpty() ? QStringLiteral("Saves up to date")
+                                   : QStringLiteral("Updated %1").arg(rel);
+            fg = QStringLiteral("#86EFAC");
+            break;
+        }
+        case CloudSyncStatus::Syncing:
+            primary = QStringLiteral("Syncing...");
+            detail = QStringLiteral("Updating Steam Cloud");
+            fg = QStringLiteral("#7DD3FC");
+            break;
+        case CloudSyncStatus::PendingUpload:
+            primary = QStringLiteral("Pending Upload");
+            detail = QStringLiteral("Uploads when online");
+            fg = QStringLiteral("#FCD34D");
+            break;
+        case CloudSyncStatus::Conflict:
+            primary = QStringLiteral("Sync Conflict");
+            detail = QStringLiteral("Choose save before play");
+            fg = QStringLiteral("#FCA5A5");
+            break;
+        case CloudSyncStatus::Offline:
+            primary = QStringLiteral("Offline Mode");
+            detail = QStringLiteral("Saves stored locally");
+            fg = QStringLiteral("#CBD5E1");
+            break;
+        case CloudSyncStatus::Error:
+            primary = QStringLiteral("Sync Error");
+            detail = QStringLiteral("Retry in Config tab");
+            fg = QStringLiteral("#FDBA74");
+            break;
+        case CloudSyncStatus::Unsupported:
+            primary = QStringLiteral("Local Only");
+            detail = QStringLiteral("Saved on this device");
+            fg = QStringLiteral("#94A3B8");
+            break;
+        case CloudSyncStatus::Idle: {
+            if (!online) {
+                primary = QStringLiteral("Offline Mode");
+                detail = QStringLiteral("Saves stored locally");
+                fg = QStringLiteral("#CBD5E1");
+            } else {
+                primary = QStringLiteral("Cloud Synced");
+                const QString rel = formatRelativeTime(state->lastSyncEpochMs);
+                detail = rel.isEmpty() ? QStringLiteral("Saves up to date")
+                                       : QStringLiteral("Updated %1").arg(rel);
+                fg = QStringLiteral("#86EFAC");
+            }
+            break;
+        }
+        }
     }
 
-    QString text;
-    QString bg;
-    QString fg;
-    QString border;
-    switch (state->status) {
-    case CloudSyncStatus::Synced:
-        text = QStringLiteral("☁ Synced");
-        bg = QStringLiteral("rgba(34,197,94,0.22)");
-        fg = QStringLiteral("#86EFAC");
-        border = QStringLiteral("#22C55E");
-        break;
-    case CloudSyncStatus::Syncing:
-        text = QStringLiteral("☁ Syncing...");
-        bg = QStringLiteral("rgba(56,189,248,0.20)");
-        fg = QStringLiteral("#7DD3FC");
-        border = QStringLiteral("#38BDF8");
-        break;
-    case CloudSyncStatus::PendingUpload:
-        text = QStringLiteral("☁ Pending Upload");
-        bg = QStringLiteral("rgba(245,158,11,0.22)");
-        fg = QStringLiteral("#FCD34D");
-        border = QStringLiteral("#F59E0B");
-        break;
-    case CloudSyncStatus::Conflict:
-        text = QStringLiteral("☁ Conflict");
-        bg = QStringLiteral("rgba(239,68,68,0.24)");
-        fg = QStringLiteral("#FCA5A5");
-        border = QStringLiteral("#EF4444");
-        break;
-    case CloudSyncStatus::Offline:
-        text = QStringLiteral("☁ Offline");
-        bg = QStringLiteral("rgba(148,163,184,0.18)");
-        fg = QStringLiteral("#CBD5E1");
-        border = QStringLiteral("#94A3B8");
-        break;
-    case CloudSyncStatus::Error:
-        text = QStringLiteral("☁ Sync Error");
-        bg = QStringLiteral("rgba(249,115,22,0.22)");
-        fg = QStringLiteral("#FDBA74");
-        border = QStringLiteral("#F97316");
-        break;
-    case CloudSyncStatus::Idle:
-    case CloudSyncStatus::Unsupported:
-        badge->hide();
-        return;
-    }
-
-    badge->setText(text);
-    badge->setStyleSheet(QStringLiteral(
-        "background: %1; color: %2; border: 1px solid %3;"
-        "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;")
-                             .arg(bg, fg, border));
-    badge->show();
+    valLbl->setText(primary);
+    valLbl->setStyleSheet(QStringLiteral(
+        "color: %1; font-size: 16px; font-weight: 800; background: transparent; border: none;").arg(fg));
+    if (subLbl)
+        subLbl->setText(detail);
 }
 
 QString sanitizeKey(const QString &raw) {
@@ -1250,96 +1407,129 @@ void SteamStageWindow::buildUi() {
     m_rootStack->addWidget(m_gatePage);
 
     // -----------------------------------------------------------------------
-    // Page 1: Steam Hero Browse Showcase (Unlocked Only!)
+    // Page 1: Steam Hero Browse Showcase (Clean Console-Grade, Zero Jargon!)
     // -----------------------------------------------------------------------
     m_browsePage = new QWidget(this);
     m_browsePage->setObjectName(QStringLiteral("SteamBrowsePage"));
     m_browsePage->setAttribute(Qt::WA_TranslucentBackground, true);
     m_browsePage->setStyleSheet(QStringLiteral("#SteamBrowsePage { background: transparent; border: none; }"));
     auto *bLay = new QVBoxLayout(m_browsePage);
-    bLay->setContentsMargins(38, 28, 38, 26);
+    bLay->setContentsMargins(40, 26, 40, 28);
     bLay->setSpacing(18);
 
+    // Minimal, uncluttered top header: Brand pill on left, Account summary on right
     auto *topRow = new QHBoxLayout();
-    topRow->setSpacing(10);
+    topRow->setSpacing(12);
     auto *brandPill = new QLabel(QStringLiteral("DUOSTEAM"), m_browsePage);
     brandPill->setStyleSheet(QStringLiteral(
-        "background: rgba(27,79,114,0.65); color: #66C0F4; border: 1px solid #66C0F4;"
-        "border-radius: 12px; padding: 6px 16px; font-size: 13px; font-weight: 800;"));
-    m_compatBadge = new QLabel(QStringLiteral("Untested"), m_browsePage);
-    m_compatBadge->setStyleSheet(QStringLiteral(
-        "background: rgba(15,23,42,0.72); color: #94A3B8; border: 1px solid #475569;"
-        "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
-    m_installBadge = new QLabel(QStringLiteral("Ready"), m_browsePage);
-    m_installBadge->setStyleSheet(QStringLiteral(
-        "background: rgba(15,23,42,0.72); color: #CBD5E1; border: 1px solid #334155;"
-        "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
-    m_cloudSyncBadge = new QLabel(m_browsePage);
-    m_cloudSyncBadge->hide();
-    m_peProfileBadge = new QLabel(m_browsePage);
-    m_peProfileBadge->setStyleSheet(QStringLiteral(
-        "background: rgba(168,85,247,0.18); color: #E9D5FF; border: 1px solid #A855F7;"
-        "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
-    m_peProfileBadge->hide();
+        "background: rgba(27,79,114,0.58); color: #66C0F4; border: 1px solid rgba(102,192,244,0.55);"
+        "border-radius: 12px; padding: 6px 16px; font-size: 12px; font-weight: 800; letter-spacing: 0.6px;"));
     m_accountBadge = new QLabel(QStringLiteral("Steam"), m_browsePage);
     m_accountBadge->setStyleSheet(QStringLiteral(
-        "background: rgba(15,23,42,0.72); color: #94A3B8; border: 1px solid #263248;"
-        "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 600;"));
+        "background: rgba(15,23,42,0.68); color: #CBD5E1; border: 1px solid rgba(148,163,184,0.22);"
+        "border-radius: 12px; padding: 6px 16px; font-size: 13px; font-weight: 600;"));
     topRow->addWidget(brandPill);
-    topRow->addWidget(m_compatBadge);
-    topRow->addWidget(m_installBadge);
-    topRow->addWidget(m_cloudSyncBadge);
-    topRow->addWidget(m_peProfileBadge);
     topRow->addStretch(1);
     topRow->addWidget(m_accountBadge);
     bLay->addLayout(topRow);
 
     auto *heroCard = new QFrame(m_browsePage);
     heroCard->setStyleSheet(QStringLiteral(
-        "QFrame { background: rgba(11,16,26,0.72); border: 1px solid rgba(102,192,244,0.32); border-radius: 20px; }"));
+        "QFrame { background: rgba(11,16,26,0.76); border: 1px solid rgba(102,192,244,0.28); border-radius: 22px; }"));
     auto *hLay = new QHBoxLayout(heroCard);
-    hLay->setContentsMargins(28, 24, 28, 24);
-    hLay->setSpacing(30);
+    hLay->setContentsMargins(34, 28, 34, 28);
+    hLay->setSpacing(34);
 
     m_coverLabel = new QLabel(heroCard);
-    m_coverLabel->setFixedSize(250, 375);
+    m_coverLabel->setFixedSize(256, 384);
     m_coverLabel->setAlignment(Qt::AlignCenter);
     m_coverLabel->setStyleSheet(QStringLiteral(
-        "background: #0A0F1A; border: 2px solid rgba(102,192,244,0.45); border-radius: 14px;"));
+        "background: #0A0F1A; border: 2px solid rgba(102,192,244,0.40); border-radius: 14px;"));
     hLay->addWidget(m_coverLabel, 0, Qt::AlignVCenter);
 
     auto *infoCol = new QVBoxLayout();
-    infoCol->setSpacing(14);
+    infoCol->setSpacing(18);
+    infoCol->addStretch(1);
+
+    // 1. Clean Hero Title + Single Concise Status Pill
+    auto *headerBlock = new QVBoxLayout();
+    headerBlock->setSpacing(12);
 
     m_titleLabel = new QLabel(QStringLiteral("DuoSteam"), heroCard);
     m_titleLabel->setWordWrap(true);
     m_titleLabel->setStyleSheet(QStringLiteral(
-        "color: #F8FAFC; font-size: 34px; font-weight: 800; background: transparent; border: none;"));
+        "color: #F8FAFC; font-size: 36px; font-weight: 800; background: transparent; border: none;"));
+    headerBlock->addWidget(m_titleLabel);
 
-    m_metaLabel = new QLabel(QStringLiteral("No games yet"), heroCard);
-    m_metaLabel->setWordWrap(true);
-    m_metaLabel->setStyleSheet(QStringLiteral(
-        "color: #CBD5E1; font-size: 16px; background: transparent; border: none;"));
+    auto *statusRow = new QHBoxLayout();
+    statusRow->setSpacing(12);
+    m_compatBadge = new QLabel(QStringLiteral("Untested"), heroCard);
+    m_compatBadge->setStyleSheet(QStringLiteral(
+        "background: rgba(15,23,42,0.74); color: #94A3B8; border: 1px solid #475569;"
+        "border-radius: 11px; padding: 5px 14px; font-size: 13px; font-weight: 700;"));
+    m_testedCueLabel = new QLabel(heroCard);
+    m_testedCueLabel->setStyleSheet(QStringLiteral(
+        "color: #CBD5E1; font-size: 14px; font-weight: 600; background: transparent; border: none;"));
+    m_testedCueLabel->hide();
+    statusRow->addWidget(m_compatBadge);
+    statusRow->addWidget(m_testedCueLabel);
+    statusRow->addStretch(1);
+    headerBlock->addLayout(statusRow);
+    infoCol->addLayout(headerBlock);
 
-    m_backendSpecLabel = new QLabel(heroCard);
-    m_backendSpecLabel->setWordWrap(true);
-    m_backendSpecLabel->setStyleSheet(QStringLiteral(
-        "color: #7DD3FC; background: rgba(27,79,114,0.34); border: 1px solid rgba(102,192,244,0.42);"
-        "border-radius: 12px; padding: 12px 16px; font-size: 15px; font-weight: 700;"));
-    m_backendSpecLabel->hide();
+    // 2. Structured 3-Tile Quick Summary Row (Status & Storage | Performance | Cloud Saves)
+    m_summaryTilesRow = new QWidget(heroCard);
+    m_summaryTilesRow->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+    auto *tilesLay = new QHBoxLayout(m_summaryTilesRow);
+    tilesLay->setContentsMargins(0, 4, 0, 4);
+    tilesLay->setSpacing(14);
 
+    auto makeSummaryTile = [&](const QString &eyebrow, QLabel *&valOut, QLabel *&subOut) -> QFrame * {
+        auto *tile = new QFrame(m_summaryTilesRow);
+        tile->setStyleSheet(QStringLiteral(
+            "QFrame { background: rgba(15,23,42,0.74); border: 1px solid rgba(148,163,184,0.18);"
+            "border-radius: 14px; }"));
+        tile->setMinimumHeight(96);
+        auto *tLay = new QVBoxLayout(tile);
+        tLay->setContentsMargins(16, 14, 16, 14);
+        tLay->setSpacing(5);
+
+        auto *kLbl = new QLabel(eyebrow, tile);
+        kLbl->setStyleSheet(QStringLiteral(
+            "color: #94A3B8; font-size: 11px; font-weight: 800; letter-spacing: 0.7px;"
+            "background: transparent; border: none;"));
+
+        valOut = new QLabel(QStringLiteral("--"), tile);
+        valOut->setStyleSheet(QStringLiteral(
+            "color: #F8FAFC; font-size: 16px; font-weight: 800; background: transparent; border: none;"));
+
+        subOut = new QLabel(QString(), tile);
+        subOut->setStyleSheet(QStringLiteral(
+            "color: #94A3B8; font-size: 13px; font-weight: 500; background: transparent; border: none;"));
+
+        tLay->addWidget(kLbl);
+        tLay->addWidget(valOut);
+        tLay->addWidget(subOut);
+        tLay->addStretch(1);
+        return tile;
+    };
+
+    tilesLay->addWidget(makeSummaryTile(QStringLiteral("STATUS & STORAGE"), m_installBadge, m_storageSubLabel), 1);
+    tilesLay->addWidget(makeSummaryTile(QStringLiteral("PERFORMANCE"), m_perfPresetLabel, m_perfDisplayLabel), 1);
+    tilesLay->addWidget(makeSummaryTile(QStringLiteral("CLOUD SAVES"), m_cloudSyncBadge, m_cloudSubLabel), 1);
+    infoCol->addWidget(m_summaryTilesRow);
+
+    // 3. Optional 1-2 Line Plain-English Note (ONLY shown when genuinely helpful)
     m_notesLabel = new QLabel(heroCard);
     m_notesLabel->setWordWrap(true);
+    m_notesLabel->setMaximumHeight(68);
     m_notesLabel->setStyleSheet(QStringLiteral(
-        "color: #94A3B8; background: rgba(15,23,42,0.58); border: 1px solid rgba(148,163,184,0.16);"
-        "border-radius: 12px; padding: 12px 16px; font-size: 14px;"));
+        "color: #CBD5E1; background: rgba(15,23,42,0.56); border: 1px solid rgba(148,163,184,0.16);"
+        "border-radius: 13px; padding: 12px 16px; font-size: 14px; font-weight: 500;"));
     m_notesLabel->hide();
-
-    infoCol->addWidget(m_titleLabel);
-    infoCol->addWidget(m_metaLabel);
-    infoCol->addWidget(m_backendSpecLabel);
     infoCol->addWidget(m_notesLabel);
-    infoCol->addStretch(1);
+
+    infoCol->addStretch(2);
     hLay->addLayout(infoCol, 1);
 
     bLay->addWidget(heroCard, 1);
@@ -1501,6 +1691,9 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
         m_rootStack->setCurrentWidget(m_browsePage);
     m_preOskPage = m_browsePage;
 
+    const bool sessionOnline = acc.authenticated && !acc.offlineCachedSession;
+    m_currentSessionOnline = sessionOnline;
+
     if (acc.authenticated) {
         const QString offlineTag = acc.offlineCachedSession ? QStringLiteral(" (Offline)") : QString();
         m_accountBadge->setText(QStringLiteral("%1%2 · %3/%4 Installed")
@@ -1514,18 +1707,26 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
     if (!game) {
         m_currentGameId.clear();
         m_currentAppId = 0;
+        m_currentGameInstalled = false;
         m_heroBackdrop = QPixmap();
-        m_compatBadge->setText(QStringLiteral("Ready"));
-        m_installBadge->setText(QStringLiteral("%1 Games").arg(totalGames));
-        applyCloudSyncBadgeState(m_cloudSyncBadge, 0, nullptr);
-        m_peProfileBadge->hide();
         m_titleLabel->setText(QStringLiteral("DuoSteam"));
-        m_metaLabel->setText(QStringLiteral("No games yet"));
-        m_backendSpecLabel->hide();
+        m_compatBadge->setText(QStringLiteral("Ready"));
+        m_compatBadge->setStyleSheet(QStringLiteral(
+            "background: rgba(27,79,114,0.44); color: #7DD3FC; border: 1px solid rgba(102,192,244,0.45);"
+            "border-radius: 11px; padding: 5px 14px; font-size: 13px; font-weight: 700;"));
+        m_testedCueLabel->hide();
+        m_summaryTilesRow->hide();
         if (downloadSummary.isEmpty()) {
-            m_notesLabel->hide();
+            m_notesLabel->setText(QStringLiteral("Select a game on the bottom screen to view details or launch."));
+            m_notesLabel->setStyleSheet(QStringLiteral(
+                "color: #CBD5E1; background: rgba(15,23,42,0.56); border: 1px solid rgba(148,163,184,0.16);"
+                "border-radius: 13px; padding: 12px 16px; font-size: 14px; font-weight: 500;"));
+            m_notesLabel->show();
         } else {
             m_notesLabel->setText(downloadSummary);
+            m_notesLabel->setStyleSheet(QStringLiteral(
+                "color: #BAE6FD; background: rgba(27,79,114,0.38); border: 1px solid rgba(102,192,244,0.45);"
+                "border-radius: 13px; padding: 12px 16px; font-size: 14px; font-weight: 600;"));
             m_notesLabel->show();
         }
         m_coverLabel->setPixmap(renderCoverPlaceholder(nullptr, m_coverLabel->size()));
@@ -1536,84 +1737,103 @@ void SteamStageWindow::showBrowseShowcase(const SteamGameEntry *game,
     const bool changedGame = (m_currentGameId != game->id);
     m_currentGameId = game->id;
     m_currentAppId = game->appId;
+    m_currentGameInstalled = game->installed;
 
-    // Honest Hardware-Tested Compatibility Badge (defaults to neutral "Untested", NEVER fake Playable/Verified!)
-    // Asymmetric fuzzy screener may ONLY flag UnlikelyPlayable when published Steam minimum specs overwhelm Duo Lite.
+    // 1. Clean Hero Title & Single Honest Compatibility Status Pill (ZERO internal stack jargon!)
+    m_titleLabel->setText(game->title);
+
     const QString statusHex = compatTestStatusColorHex(game->compatStatus);
     m_compatBadge->setText(compatTestStatusLabel(game->compatStatus));
     if (game->compatStatus == CompatTestStatus::Untested) {
         m_compatBadge->setStyleSheet(QStringLiteral(
             "background: rgba(15,23,42,0.74); color: #94A3B8; border: 1px solid #475569;"
-            "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
+            "border-radius: 11px; padding: 5px 14px; font-size: 13px; font-weight: 700;"));
     } else if (game->compatStatus == CompatTestStatus::UnlikelyPlayable) {
         m_compatBadge->setStyleSheet(QStringLiteral(
             "background: rgba(244,132,95,0.22); color: #FDA4AF; border: 1px solid #F4845F;"
-            "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;"));
+            "border-radius: 11px; padding: 5px 14px; font-size: 13px; font-weight: 800;"));
     } else {
         m_compatBadge->setStyleSheet(QStringLiteral(
             "background: rgba(15,23,42,0.78); color: %1; border: 1px solid %1;"
-            "border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;").arg(statusHex));
+            "border-radius: 11px; padding: 5px 14px; font-size: 13px; font-weight: 800;").arg(statusHex));
     }
 
-    m_installBadge->setText(game->installed
-                                ? (game->installSizeBytes > 0
-                                       ? QStringLiteral("Installed Locally · %1").arg(formatSizeBytes(game->installSizeBytes))
-                                       : QStringLiteral("Installed Locally"))
-                                : QStringLiteral("Cloud Library"));
-    m_installBadge->setStyleSheet(game->installed
-                                      ? QStringLiteral("background: rgba(34,197,94,0.22); color: #86EFAC; border: 1px solid #22C55E; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 800;")
-                                      : QStringLiteral("background: rgba(102,192,244,0.14); color: #7DD3FC; border: 1px solid #38BDF8; border-radius: 12px; padding: 6px 14px; font-size: 13px; font-weight: 700;"));
-
-    applyCloudSyncBadgeState(m_cloudSyncBadge, game->appId, cloudState);
-
-    if (game->binaryProfile.valid) {
-        m_peProfileBadge->setText(game->binaryProfile.summaryString());
-        m_peProfileBadge->show();
+    if (game->hardwareTest.isTested() && game->hardwareTest.avgFps > 0.1) {
+        const double avgFps = game->hardwareTest.avgFps;
+        const QString fpsText = (avgFps >= 58.5 && avgFps <= 62.0)
+                                    ? QStringLiteral("Tested at 60 FPS")
+                                    : QStringLiteral("Tested at ~%1 FPS").arg(static_cast<int>(std::lround(avgFps)));
+        m_testedCueLabel->setText(fpsText);
+        m_testedCueLabel->show();
     } else {
-        m_peProfileBadge->hide();
+        m_testedCueLabel->hide();
     }
 
-    m_titleLabel->setText(game->title);
-    QStringList metaParts;
-    metaParts << formatPlaytime(game->playtimeMinutes);
-    if (game->installed && game->installSizeBytes > 0)
-        metaParts << formatSizeBytes(game->installSizeBytes);
-    if (game->hardwareTest.isTested()) {
-        const QString mSum = game->hardwareTest.metricsSummary();
-        if (!mSum.isEmpty())
-            metaParts << mSum;
-    }
-    m_metaLabel->setText(metaParts.join(QStringLiteral("  ·  ")));
+    // 2. Structured 3-Tile Quick Summary Row (Pertinent Player Info Only)
+    m_summaryTilesRow->show();
 
-    m_backendSpecLabel->setText(QStringLiteral("%1 · %2")
-                                    .arg(game->launchCfg.summaryString(),
-                                         steamModeLabel(game->launchCfg.steamMode)));
-    m_backendSpecLabel->show();
-    QString noteText = downloadSummary;
+    // Tile 1: Status & Storage + Playtime
+    if (game->installed) {
+        m_installBadge->setText(game->installSizeBytes > 0
+                                    ? QStringLiteral("Installed · %1").arg(formatSizeBytes(game->installSizeBytes))
+                                    : QStringLiteral("Installed"));
+        m_installBadge->setStyleSheet(QStringLiteral(
+            "color: #86EFAC; font-size: 16px; font-weight: 800; background: transparent; border: none;"));
+        m_storageSubLabel->setText(formatPlaytimePlain(game->playtimeMinutes));
+    } else {
+        m_installBadge->setText(QStringLiteral("Not Installed"));
+        m_installBadge->setStyleSheet(QStringLiteral(
+            "color: #7DD3FC; font-size: 16px; font-weight: 800; background: transparent; border: none;"));
+        if (game->playtimeMinutes > 0) {
+            m_storageSubLabel->setText(QStringLiteral("Download Ready · %1").arg(formatPlaytime(game->playtimeMinutes)));
+        } else {
+            m_storageSubLabel->setText(sessionOnline ? QStringLiteral("Download Ready")
+                                                     : QStringLiteral("Sign in to download"));
+        }
+    }
+
+    // Tile 2: Performance Preset (Plain English active power preset + FPS + Resolution)
+    m_perfPresetLabel->setText(formatPerformancePresetPrimary(game->launchCfg));
+    m_perfDisplayLabel->setText(formatPerformanceDisplaySecondary(game->launchCfg));
+
+    // Tile 3: Cloud Saves (Plain English sync state)
+    const bool autoSync = !m_lib || m_lib->config().autoSyncCloudSaves;
+    applyCloudTileState(m_cloudSyncBadge, m_cloudSubLabel, game->appId,
+                        game->installed, sessionOnline, autoSync, cloudState);
+
+    // 3. Short, Plain-English Note (1-2 lines max, ONLY when helpful; ZERO developer/stack dumps!)
+    QString noteText = downloadSummary.trimmed();
+    bool isDownloadNote = !noteText.isEmpty();
     bool isUnlikelyInfoBox = false;
-    if (noteText.isEmpty() && game->hardwareTest.isTested() && !game->hardwareTest.notes.trimmed().isEmpty()) {
-        noteText = QStringLiteral("Hardware Test (%1): %2")
-                       .arg(game->hardwareTest.source == QLatin1String("bundled")
-                                ? QStringLiteral("Verified Ledger")
-                                : QStringLiteral("Your Device"),
-                            game->hardwareTest.notes.trimmed());
+    if (noteText.isEmpty() && game->hardwareTest.isTested()) {
+        noteText = formatPlayerStageNote(*game);
     } else if (noteText.isEmpty() && !game->hardwareTest.isTested() &&
                game->compatStatus == CompatTestStatus::UnlikelyPlayable) {
         isUnlikelyInfoBox = true;
-        const QString reason = game->feasibility.reasonSummary.trimmed();
+        QString reason = game->feasibility.reasonSummary.trimmed();
+        const int parenIdx = reason.indexOf(QStringLiteral(" (exceeds"));
+        if (parenIdx > 0)
+            reason = reason.left(parenIdx).trimmed();
+        if (reason.startsWith(QLatin1String("Min: ")))
+            reason = QStringLiteral("Requires ") + reason.mid(5);
         noteText = reason.isEmpty()
-                       ? QStringLiteral("PC Spec Estimate · Steam minimum specs exceed Duo Lite (5.3 GB RAM / Adreno 610)")
-                       : QStringLiteral("PC Spec Estimate · %1").arg(reason);
+                       ? QStringLiteral("Heavy PC requirements — may not run smoothly on Duo Lite.")
+                       : QStringLiteral("May not run smoothly on Duo Lite · %1").arg(reason);
     }
+
     if (!noteText.isEmpty()) {
         if (isUnlikelyInfoBox) {
             m_notesLabel->setStyleSheet(QStringLiteral(
                 "color: #FED7AA; background: rgba(124,45,18,0.44); border: 1px solid rgba(244,132,95,0.55);"
-                "border-radius: 12px; padding: 12px 16px; font-size: 14px; font-weight: 600;"));
+                "border-radius: 13px; padding: 12px 16px; font-size: 14px; font-weight: 600;"));
+        } else if (isDownloadNote) {
+            m_notesLabel->setStyleSheet(QStringLiteral(
+                "color: #BAE6FD; background: rgba(27,79,114,0.38); border: 1px solid rgba(102,192,244,0.45);"
+                "border-radius: 13px; padding: 12px 16px; font-size: 14px; font-weight: 600;"));
         } else {
             m_notesLabel->setStyleSheet(QStringLiteral(
-                "color: #94A3B8; background: rgba(15,23,42,0.58); border: 1px solid rgba(148,163,184,0.16);"
-                "border-radius: 12px; padding: 12px 16px; font-size: 14px;"));
+                "color: #CBD5E1; background: rgba(15,23,42,0.56); border: 1px solid rgba(148,163,184,0.16);"
+                "border-radius: 13px; padding: 12px 16px; font-size: 14px; font-weight: 500;"));
         }
         m_notesLabel->setText(noteText);
         m_notesLabel->show();
@@ -1661,7 +1881,9 @@ void SteamStageWindow::setArtworkPixmap(const QString &gameId, bool hero, const 
 void SteamStageWindow::updateCloudSyncBadge(quint32 appId, const CloudGameState &state) {
     if (appId == 0 || appId != m_currentAppId)
         return;
-    applyCloudSyncBadgeState(m_cloudSyncBadge, appId, &state);
+    const bool autoSync = !m_lib || m_lib->config().autoSyncCloudSaves;
+    applyCloudTileState(m_cloudSyncBadge, m_cloudSubLabel, appId,
+                        m_currentGameInstalled, m_currentSessionOnline, autoSync, &state);
 }
 
 void SteamStageWindow::showRunningOverlay(const SteamGameEntry &game, const RuntimeTelemetry &tel, qint64 elapsedSec) {
@@ -1671,15 +1893,14 @@ void SteamStageWindow::showRunningOverlay(const SteamGameEntry &game, const Runt
 
     m_runTitleLabel->setText(QStringLiteral("▶  %1").arg(game.title));
     m_runBackendLabel->setText(QStringLiteral("%1  ·  %2")
-                                   .arg(game.launchCfg.summaryString(), steamModeLabel(game.launchCfg.steamMode)));
+                                   .arg(formatPerformancePresetPrimary(game.launchCfg),
+                                        resolutionKey(game.launchCfg.resolution)));
     const QString fpsStr = tel.liveGameFpsAvailable
-                               ? QStringLiteral("%1 FPS (%2 ms)").arg(tel.fps, 0, 'f', 1).arg(tel.frameTimeMs, 0, 'f', 1)
-                               : QStringLiteral("Active");
-    m_runTelemetryLabel->setText(QStringLiteral("%1  ·  CPU %2°C  ·  GPU %3 MHz  ·  %4")
-                                     .arg(fpsStr)
-                                     .arg(tel.cpuTempC)
-                                     .arg(tel.gpuMhz)
-                                     .arg(duoshared::formatDuration(static_cast<double>(elapsedSec))));
+                               ? QStringLiteral("%1 FPS").arg(static_cast<int>(std::lround(tel.fps)))
+                               : QStringLiteral("Playing");
+    m_runTelemetryLabel->setText(QStringLiteral("%1  ·  Session %2")
+                                     .arg(fpsStr,
+                                          duoshared::formatDuration(static_cast<double>(elapsedSec))));
 }
 
 void SteamStageWindow::showToast(const QString &text, int durationMs) {
@@ -4351,12 +4572,12 @@ void SteamDeckWindow::refreshTuningFields() {
                                                 .arg(sit->avgFps, 0, 'f', 1)
                                                 .arg(sit->avgFrameMs, 0, 'f', 1)
                                                 .arg(sit->p99FrameMs, 0, 'f', 1));
-            } else if (rec.isTested() && !rec.metricsSummary().isEmpty()) {
+            } else if (rec.isTested() && !rec.compactMetricsSummary().isEmpty()) {
                 m_testMetricsLabel->setText(QStringLiteral("%1: %2")
                                                 .arg(rec.source == QLatin1String("bundled")
                                                          ? QStringLiteral("Ledger")
                                                          : QStringLiteral("Measured"),
-                                                     rec.metricsSummary()));
+                                                     rec.compactMetricsSummary()));
             } else {
                 m_testMetricsLabel->setText(QStringLiteral("Untested on this device"));
             }
@@ -4617,7 +4838,7 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
         m_lib->updateLaunchConfig(m_selectedGameId, cfg);
         onSelectedGameChanged();
         if (m_stage)
-            m_stage->showToast(QStringLiteral("Saved profile: %1").arg(cfg.summaryString()), 2000);
+            m_stage->showToast(QStringLiteral("Saved settings: %1").arg(cfg.playerSummaryString()), 2000);
         if (launchAfter) {
             if (const SteamGameEntry *updated = m_lib->findById(m_selectedGameId)) {
                 if (updated->installed)
@@ -4635,24 +4856,43 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
 
 void SteamDeckWindow::showLogsDialog() {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Launch Logs"));
+    dlg.setWindowTitle(QStringLiteral("Diagnostics & Launch Logs"));
     dlg.resize(std::min(760, width() - 20), std::min(460, height() - 20));
     auto *lay = new QVBoxLayout(&dlg);
     lay->setContentsMargins(12, 10, 12, 10);
     lay->setSpacing(8);
 
-    auto *lbl = new QLabel(QStringLiteral("Recent Output"), &dlg);
+    auto *lbl = new QLabel(QStringLiteral("Diagnostics & Recent Output"), &dlg);
     lbl->setStyleSheet(QStringLiteral("color: #66C0F4; font-size: 13px; font-weight: 800;"));
     lay->addWidget(lbl);
 
     auto *edit = new QPlainTextEdit(&dlg);
     edit->setReadOnly(true);
-    edit->setLineWrapMode(QPlainTextEdit::NoWrap);
+    edit->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     edit->setStyleSheet(QStringLiteral(
         "QPlainTextEdit { background: #070B12; color: #CBD5E1; border: 1px solid #263248;"
         "border-radius: 8px; font-family: monospace; font-size: 11px; }"));
+    QStringList sections;
+    if (m_lib && !m_selectedGameId.isEmpty()) {
+        if (const SteamGameEntry *g = m_lib->findById(m_selectedGameId)) {
+            QStringList diag;
+            diag << QStringLiteral("Game: %1 (AppID %2)").arg(g->title).arg(g->appId);
+            if (g->binaryProfile.valid)
+                diag << QStringLiteral("Binary: %1").arg(g->binaryProfile.summaryString());
+            diag << QStringLiteral("Launch Stack: %1 · %2").arg(g->launchCfg.summaryString(), steamModeLabel(g->launchCfg.steamMode));
+            if (g->hardwareTest.isTested()) {
+                if (!g->hardwareTest.testedProfile.trimmed().isEmpty())
+                    diag << QStringLiteral("Tested Profile: %1").arg(g->hardwareTest.testedProfile.trimmed());
+                if (!g->hardwareTest.notes.trimmed().isEmpty())
+                    diag << QStringLiteral("Compat Notes: %1").arg(g->hardwareTest.notes.trimmed());
+            }
+            sections << QStringLiteral("=== Game Diagnostics ===\n") + diag.join(QLatin1Char('\n'));
+        }
+    }
     const QString logs = recentLaunchLogs();
-    edit->setPlainText(logs.isEmpty() ? QStringLiteral("No logs yet.") : logs);
+    sections << QStringLiteral("=== Recent Launch Output ===\n") +
+                    (logs.isEmpty() ? QStringLiteral("No launch logs yet.") : logs);
+    edit->setPlainText(sections.join(QStringLiteral("\n\n")));
     edit->moveCursor(QTextCursor::End);
     lay->addWidget(edit, 1);
 

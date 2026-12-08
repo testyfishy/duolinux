@@ -546,6 +546,17 @@ struct HardwareTestRecord {
         return {};
     }
 
+    QString compactMetricsSummary() const {
+        QStringList parts;
+        if (avgFps > 0.1)
+            parts << QStringLiteral("%1 FPS").arg(avgFps, 0, 'f', 1);
+        if (avgFrameMs > 0.1)
+            parts << QStringLiteral("%1 ms avg").arg(avgFrameMs, 0, 'f', 1);
+        if (p99FrameMs > 0.1)
+            parts << QStringLiteral("%1 ms p99").arg(p99FrameMs, 0, 'f', 1);
+        return parts.join(QStringLiteral(" · "));
+    }
+
     QString metricsSummary() const {
         QStringList parts;
         if (avgFps > 0.1)
@@ -825,6 +836,11 @@ struct GameLaunchConfig {
                  resolutionKey(resolution),
                  windowMode == WindowMode::BorderlessFullscreen ? QStringLiteral("Borderless") : QStringLiteral("Windowed"),
                  fpsCapLabel(fpsCap));
+    }
+
+    QString playerSummaryString() const {
+        return QStringLiteral("%1 · %2")
+            .arg(resolutionKey(resolution), fpsCapLabel(fpsCap));
     }
 };
 

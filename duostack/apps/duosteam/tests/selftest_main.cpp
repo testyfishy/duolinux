@@ -942,6 +942,10 @@ sleep 30
                 return fail(QStringLiteral("DSI-1 Stage Unlikely Playable badge/info box or Install button check failed (badge='%1', note='%2')")
                                 .arg(stage.m_compatBadge->text(), stage.m_notesLabel->text()));
             }
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_unlikely.png"));
+            }
             if (!deck.m_libraryStatusLabel->text().contains(QLatin1String("unlikely"))) {
                 return fail(QStringLiteral("DP-1 footer missing unlikely summary count (got '%1')")
                                 .arg(deck.m_libraryStatusLabel->text()));
@@ -1996,7 +2000,7 @@ sleep 30
                 return fail(QStringLiteral("'Local' filter missing downloaded Steam game (stardew=%1) or custom EXE (ftl=%2)")
                                 .arg(stardewInLocal ? 1 : 0).arg(ftlInLocal ? 1 : 0));
             }
-            // Select Stardew Valley in Library and verify Stage shows "Installed Locally" & Deck shows "▶ Play"
+            // Select Stardew Valley in Library and verify Stage shows "Installed" & Deck shows "▶ Play"
             deck.setActiveTab(SteamDeckWindow::TabLibrary);
             deck.m_filterLocalBtn->click();
             pumpEvents(120);
@@ -2005,10 +2009,15 @@ sleep 30
                 return fail(QStringLiteral("Clicking 'Local' filter button did not show downloaded Stardew Valley"));
             deck.m_gameView->setCurrentIndex(deck.m_gameModel->index(sdRow, 0));
             pumpEvents(100);
-            if (!stage.m_installBadge->text().contains(QLatin1String("Installed Locally")) ||
+            if (!stage.m_installBadge->text().startsWith(QLatin1String("Installed")) ||
                 !deck.m_primaryActionBtn->text().contains(QLatin1String("Play"))) {
-                return fail(QStringLiteral("Installed Steam game missing 'Installed Locally' Stage badge ('%1') or '▶ Play' button ('%2')")
+                return fail(QStringLiteral("Installed Steam game missing 'Installed' Stage tile ('%1') or '▶ Play' button ('%2')")
                                 .arg(stage.m_installBadge->text(), deck.m_primaryActionBtn->text()));
+            }
+            if (!verifyWidgetInBounds(stage.m_installBadge, &stage, QStringLiteral("Stage Tile1 Storage"), clipErr) ||
+                !verifyWidgetInBounds(stage.m_perfPresetLabel, &stage, QStringLiteral("Stage Tile2 Perf"), clipErr) ||
+                !verifyWidgetInBounds(stage.m_cloudSyncBadge, &stage, QStringLiteral("Stage Tile3 Cloud"), clipErr)) {
+                return fail(clipErr);
             }
             deck.m_filterAllBtn->click();
             pumpEvents(80);
@@ -2110,6 +2119,26 @@ sleep 30
             pumpEvents(60);
             if (!deck.m_frameTimeGraph->isVisible() || (deck.m_telRamCard && !deck.m_telRamCard->isVisible()))
                 return fail(QStringLiteral("Telemetry widgets did not re-show when toggled ON in Settings"));
+        }
+
+        // Verify clean plain-English running overlay on DSI-1 Stage (zero stack jargon)
+        if (stage.m_runningPage) {
+            static const QStringList kRunForbidden = {
+                QStringLiteral("dxvk"), QStringLiteral("opengl"), QStringLiteral("steam shim"),
+                QStringLiteral("fex"), QStringLiteral("wine"), QStringLiteral("turnip"),
+                QStringLiteral("mhz"),
+            };
+            for (QLabel *lbl : stage.m_runningPage->findChildren<QLabel *>()) {
+                if (!lbl->isVisible())
+                    continue;
+                const QString low = lbl->text().toLower();
+                for (const QString &bad : kRunForbidden) {
+                    if (low.contains(bad)) {
+                        return fail(QStringLiteral("DSI-1 Stage running overlay leaked technical jargon '%1' in '%2'")
+                                        .arg(bad, lbl->text()));
+                    }
+                }
+            }
         }
 
         if (!shotDir.isEmpty()) {
@@ -2692,8 +2721,36 @@ sleep 30
                     return fail(QStringLiteral("DSI-1 Stage m_cloudSyncBadge missing or wrong text ('%1')")
                                     .arg(stage.m_cloudSyncBadge ? stage.m_cloudSyncBadge->text() : QStringLiteral("null")));
                 }
-                if (!verifyWidgetInBounds(stage.m_cloudSyncBadge, &stage, QStringLiteral("Stage CloudBadge"), clipErr))
+                if (!verifyWidgetInBounds(stage.m_cloudSyncBadge, &stage, QStringLiteral("Stage CloudBadge"), clipErr) ||
+                    !verifyWidgetInBounds(stage.m_installBadge, &stage, QStringLiteral("Stage StorageTile"), clipErr) ||
+                    !verifyWidgetInBounds(stage.m_perfPresetLabel, &stage, QStringLiteral("Stage PerfTile"), clipErr) ||
+                    !verifyWidgetInBounds(stage.m_notesLabel, &stage, QStringLiteral("Stage NoteCard"), clipErr)) {
                     return fail(clipErr);
+                }
+                // Verify ZERO low-level stack/engine jargon leaks onto DSI-1 Stage even for bundled ledger titles!
+                if (stage.m_browsePage) {
+                    static const QStringList kStageForbidden = {
+                        QStringLiteral("fex"), QStringLiteral("arm64"), QStringLiteral("wow64"),
+                        QStringLiteral("dxvk"), QStringLiteral("turnip"), QStringLiteral("freedreno"),
+                        QStringLiteral("tu_debug"), QStringLiteral("evmd"), QStringLiteral("tso="),
+                        QStringLiteral("qseed3"), QStringLiteral("xb24"), QStringLiteral("ntsync"),
+                        QStringLiteral("wine"), QStringLiteral("openjdk"), QStringLiteral("gen-zgc"),
+                        QStringLiteral("win64"), QStringLiteral("win32"), QStringLiteral("steam shim"),
+                        QStringLiteral("mesa_glthread"), QStringLiteral("vblank_mode"),
+                        QStringLiteral("pm qos"), QStringLiteral("p99"), QStringLiteral("ms avg"),
+                    };
+                    for (QLabel *lbl : stage.m_browsePage->findChildren<QLabel *>()) {
+                        if (!lbl->isVisible())
+                            continue;
+                        const QString low = lbl->text().toLower();
+                        for (const QString &bad : kStageForbidden) {
+                            if (low.contains(bad)) {
+                                return fail(QStringLiteral("DSI-1 Stage browse page leaked technical jargon '%1' in '%2'")
+                                                .arg(bad, lbl->text()));
+                            }
+                        }
+                    }
+                }
 
                 deck.setActiveTab(SteamDeckWindow::TabTuning);
                 pumpEvents(140);
