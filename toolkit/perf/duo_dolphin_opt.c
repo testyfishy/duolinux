@@ -1,8 +1,11 @@
 // duo_dolphin_opt.c: Lightweight SM6125 LD_PRELOAD helper for Dolphin (GC/Wii).
-// - Pins Dolphin "CPU thread" -> Cortex-A73 cpu4, "Video thread" -> Cortex-A73 cpu5,
-//   AsyncShader/DSP -> A73 cpu6-7, and audio/hotkey/IO threads -> LITTLE A53 cpu0-3.
-// - Applies MADV_HUGEPAGE (2 MiB THP) to >=2 MiB PROT_EXEC JIT code cache mappings.
-// - Individually toggleable via DUO_DOLPHIN_THREAD_PIN=0 and DUO_DOLPHIN_JIT_THP=0.
+// - Pins Dolphin "CPU thread" -> Cortex-A73 cpu4 (+ 1 us PR_SET_TIMERSLACK),
+//   "Video thread" -> Cortex-A73 cpu5, AsyncShader/DSP/VK submission/Emuthread -> A73 cpu6-7,
+//   and audio/hotkey/IO threads -> LITTLE A53 cpu0-3.
+// - Applies MADV_HUGEPAGE (2 MiB THP) to >=2 MiB PROT_EXEC JIT code cache mappings
+//   AND >=8 MiB RW emulated RAM (MEM1/MEM2) mappings (cuts Cortex-A73 Fastmem DTLB misses).
+// - Individually toggleable via DUO_DOLPHIN_THREAD_PIN=0, DUO_DOLPHIN_JIT_THP=0,
+//   DUO_DOLPHIN_RAM_THP=0, and DUO_DOLPHIN_TIMERSLACK=0.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
@@ -14,26 +17,27 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 
-static int opt_pin_enabled(void) {
-    const char *e = getenv("DUO_DOLPHIN_THREAD_PIN");
-    return !e || e[0] != '0';
-}
-
-static int opt_thp_enabled(void) {
-    const char *e = getenv("DUO_DOLPHIN_JIT_THP");
-    return !e || e[0] != '0';
+static int env_enabled(const char *key, int defv) {
+    const char *e = getenv(key);
+    if (!e || !*e)
+        return defv;
+    return e[0] != '0';
 }
 
 static void apply_pin_by_name(pthread_t tid, const char *name) {
-    if (!opt_pin_enabled() || !name)
+    if (!env_enabled("DUO_DOLPHIN_THREAD_PIN", 1) || !name)
         return;
     cpu_set_t set;
     CPU_ZERO(&set);
     if (strcmp(name, "CPU thread") == 0) {
         CPU_SET(4, &set);
+        if (env_enabled("DUO_DOLPHIN_TIMERSLACK", 1)) {
+            prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+        }
     } else if (strcmp(name, "Video thread") == 0) {
         CPU_SET(5, &set);
-    } else if (strncmp(name, "AsyncShader", 11) == 0 || strncmp(name, "DSP", 3) == 0) {
+    } else if (strncmp(name, "AsyncShader", 11) == 0 || strncmp(name, "DSP", 3) == 0 ||
+               strncmp(name, "VK submission", 13) == 0 || strncmp(name, "Emuthread", 9) == 0) {
         CPU_SET(6, &set);
         CPU_SET(7, &set);
     } else if (strncmp(name, "threaded-ml", 11) == 0 || strncmp(name, "Hotkey", 6) == 0 ||
@@ -79,8 +83,13 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
     if (!real_mmap)
         real_mmap = dlsym(RTLD_NEXT, "mmap");
     void *p = real_mmap(addr, length, prot, flags, fd, offset);
-    if (p != MAP_FAILED && opt_thp_enabled() && (prot & PROT_EXEC) && length >= (2u << 20)) {
-        madvise(p, length, MADV_HUGEPAGE);
+    if (p != MAP_FAILED) {
+        if (env_enabled("DUO_DOLPHIN_JIT_THP", 1) && (prot & PROT_EXEC) && length >= (2u << 20)) {
+            madvise(p, length, MADV_HUGEPAGE);
+        } else if (env_enabled("DUO_DOLPHIN_RAM_THP", 1) && (prot & PROT_WRITE) &&
+                   !(prot & PROT_EXEC) && length >= (8u << 20) && length <= (256u << 20)) {
+            madvise(p, length, MADV_HUGEPAGE);
+        }
     }
     return p;
 }

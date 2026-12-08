@@ -20,8 +20,9 @@ Hatsune Miku: Project Diva Extend,PSP,Cat Ears Switch 3D Stage (Rhythm Gameplay)
 Bravely Default,3DS,Dual-Screen 3D Gameplay,2x HD (800x480),60,70.24,,,100.0,Locked,2026-12-07,Overlay-free wall-clock FPS exceeds 60 FPS target at 2x HD dual-screen; 0 audio drops
 Resident Evil Revelations,3DS,Queen Zenobia Stormy 3D Deck (Dual-Screen),1x Native (Dual),30,29.68,,,98.9,Locked,2026-12-07,"Overlay-free wall-clock FPS; top 3D deck + bottom touch radar, quiet fan, 0 audio drops"
 Resident Evil Revelations,3DS,Queen Zenobia Stormy 3D Deck (Dual-Screen),2x HD (800x480),30,20.67,,,68.9,Playable,2026-12-07,Optional 2x HD dual-screen; heavy stormy deck dips below 30 FPS (1x recommended)
-The Legend of Zelda: The Wind Waker,GameCube,Outset Island 3D (Exploration & Camera Pan),1x Native,30,27.58,17.9,3.4,91.9,Near-Locked,2026-12-07,"Recommended 1x preset; smooth exploration, 0 audio drops"
-The Legend of Zelda: The Wind Waker,GameCube,Outset Island 3D (Exploration & Camera Pan),2x HD,30,15.99,11.26,5.3,53.3,Partial,2026-12-07,Runs around half speed at 2x HD (1x Native recommended)
-Fire Emblem: Radiant Dawn,Wii,Part 1 Prologue 3D Battlefield (Map Pan),1x Native,60,57.27,30.6,2.27,95.5,Near-Locked,2026-12-07,57.61 median FPS at 1x Native (2x HD drops to 18.3 FPS); 0 audio drops
+The Legend of Zelda: The Wind Waker,GameCube,Outset Island 3D (Exploration & Camera Pan),1x Native,30,29.9,28.83,0.33,99.7,Locked,2026-12-07,"Recommended 1x preset; 42.6 FPS uncapped headroom, 0 frame drops during active orbit, 0 audio drops"
+The Legend of Zelda: The Wind Waker,GameCube,Outset Island 3D (Exploration & Camera Pan),2x HD,30,18.62,18.32,0.32,62.1,Partial,2026-12-07,Steady 18.6 FPS at 2x HD (1x Native recommended for locked 30 FPS)
+The Legend of Zelda: Twilight Princess,GameCube,Ordon Village 3D (Active Exploration & Pan),1x Native,30,29.92,27.48,0.59,99.7,Locked,2026-12-07,"Recommended 1x preset; 57.6 FPS uncapped headroom, steady 30 FPS lock, 0 audio drops"
+Fire Emblem: Radiant Dawn,Wii,Part 1 Prologue 3D Battlefield (Map Pan),1x Native,60,58.76,51.03,0.9,97.9,Near-Locked,2026-12-07,"58.92 median FPS (98.2% of 60), 0.00% KWin overhead, 0 audio drops"
 Dark Cloud,PS2,Norune Village 3D (Open-World Running),1x Native,60,21.05,11.51,3.9,35.1,Partial,2026-12-07,"Built-in HLE, no BIOS required; clean 3D visuals (~35% speed; user PS2 BIOS enables alternate emulator)"
 Dark Cloud,PS2,Norune Village 3D (Open-World Running),2x HD,60,19.67,14.63,3.2,32.8,Partial,2026-12-07,"Built-in HLE, no BIOS required; clean 3D visuals (~33% speed)"

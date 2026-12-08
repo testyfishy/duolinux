@@ -52,9 +52,10 @@
 | **Bravely Default** | 3DS | Dual-Screen 3D Gameplay | 2× HD (800×480) | **70.24** (60) | — | — | **Locked** | 2026-12-07 |
 | **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 1× Native (Dual) | **29.68** (30) | — | — | **Locked** | 2026-12-07 |
 | **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 2× HD (800×480) | **20.67** (30) | — | — | **Playable** | 2026-12-07 |
-| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 1× Native | **27.58** (30) | 17.90 | 3.40 ms | **Near-Locked** | 2026-12-07 |
-| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 2× HD | **15.99** (30) | 11.26 | 5.30 ms | **Partial** | 2026-12-07 |
-| **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Battlefield (Map Pan) | 1× Native | **57.27** (60) | 30.60 | 2.27 ms | **Near-Locked** | 2026-12-07 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 1× Native | **29.90** (30) | 28.83 | 0.33 ms | **Locked** | 2026-12-07 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 2× HD | **18.62** (30) | 18.32 | 0.32 ms | **Partial** | 2026-12-07 |
+| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 1× Native | **29.92** (30) | 27.48 | 0.59 ms | **Locked** | 2026-12-07 |
+| **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Battlefield (Map Pan) | 1× Native | **58.76** (60) | 51.03 | 0.90 ms | **Near-Locked** | 2026-12-07 |
 | **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 1× Native | **21.05** (60) | 11.51 | 3.90 ms | **Partial** | 2026-12-07 |
 | **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 2× HD | **19.67** (60) | 14.63 | 3.20 ms | **Partial** | 2026-12-07 |
 

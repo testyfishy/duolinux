@@ -660,15 +660,17 @@ def generate_system_workload_chart() -> None:
     psx_fps = float(emu_by_id["psx"]["optimized"]["avg_fps"])                                       # 59.84 (Vagrant Story 3x)
     psx_sd = float(emu_by_id["psx"]["optimized"]["sd_ms"])                                          # 0.058 ms
     psx_4x = float(emu_by_id["psx"]["stretch_tier"]["avg_fps"])                                     # 59.82 (4x HD)
-    wii_fps = float(emu_by_id["wii"]["optimized"]["med_fps"])                                       # 57.61 (FE Radiant Dawn)
-    wii_pct = float(emu_by_id["wii"]["optimized"]["pct_of_native_target"])                          # 96.0%
+    wii_fps = float(emu_by_id["wii"]["optimized"]["med_fps"])                                       # 58.92 (FE Radiant Dawn)
+    wii_pct = float(emu_by_id["wii"]["optimized"].get("pct_of_native_target_med", emu_by_id["wii"]["optimized"]["pct_of_native_target"]))  # 98.2%
+    wii_sd = float(emu_by_id["wii"]["optimized"]["sd_ms"])                                          # 0.90 ms
     aza_bd_fps = float(emu_by_id["3ds"]["cross_title_validation"]["optimized_sysmem_wall_fps"])     # 70.24 (Bravely Def 2x)
     aza_re_fps = float(emu_by_id["3ds"]["optimized"]["wall_fps"])                                   # 29.68 (RE Rev 1x, 99%)
     aza_re_pct = float(emu_by_id["3ds"]["optimized"]["pct_of_native_target"])                       # 98.9%
     psp_fps = float(emu_by_id["psp"]["optimized"]["med_fps"])                                       # 29.91 (Project Diva 30 cap)
     psp_pct = float(emu_by_id["psp"]["optimized"]["pct_of_native_target"])                          # 99.7%
-    gc_fps = float(emu_by_id["gc"]["optimized"]["avg_fps"])                                         # 27.58 (Wind Waker 30 cap)
-    gc_pct = float(emu_by_id["gc"]["optimized"]["pct_of_native_target"])                            # 91.9%
+    gc_fps = float(emu_by_id["gc"]["optimized"]["avg_fps"])                                         # 29.90 (Wind Waker 30 cap)
+    gc_pct = float(emu_by_id["gc"]["optimized"]["pct_of_native_target"])                            # 99.7%
+    gc_sd = float(emu_by_id["gc"]["optimized"]["sd_ms"])                                            # 0.33 ms
 
     # Plot scale cap = 120 FPS for ultra-clear 60 Hz comparison, with crisp overflow badges for >120 FPS Tier 1 native titles
     BAR_CAP = 120.0
@@ -682,10 +684,10 @@ def generate_system_workload_chart() -> None:
         ("Azahar 3DS 2× (Bravely Default)", aza_bd_fps, f"{aza_bd_fps:.1f} FPS · RE Rev 1× {aza_re_fps:.1f}/30 ({aza_re_pct:.0f}%)", C_EMERALD, False),
         ("melonDS DS (DQ IX / PKMN B2)", nds_fps, f"{nds_fps:.1f} FPS · SD {nds_sd:.2f} ms · B2 59.8", C_EMERALD, False),
         ("PS1 3×/4× (Vagrant / Chrono PGXP)", psx_fps, f"{psx_fps:.1f} FPS · SD {psx_sd:.2f} ms · 0.00% KWin", C_EMERALD, False),
-        ("Dolphin Wii (FE Radiant Dawn)", wii_fps, f"{wii_fps:.1f} FPS ({wii_pct:.0f}%) · XR24 Direct Scanout", C_EMERALD, False),
+        ("Dolphin Wii (FE Radiant Dawn)", wii_fps, f"{wii_fps:.1f} FPS ({wii_pct:.1f}%) · SD {wii_sd:.2f} ms · 0.00% KWin", C_EMERALD, False),
         ("FF VI (Narshe / ATB · DXVK)", ff6_narshe, f"{ff6_narshe:.1f} / {ff6_atb:.1f} FPS · {ff6_max:.1f} Max", C_VIOLET, False),
         ("PPSSPP 3×/4× (Project Diva)", psp_fps, f"{psp_fps:.1f}/30 ({psp_pct:.1f}%) · 0.00% KWin · 0 RPM", C_EMERALD, False),
-        ("Dolphin GC 1× (Wind Waker)", gc_fps, f"{gc_fps:.1f}/30 ({gc_pct:.0f}%) · 0.18% KWin · XR24", C_EMERALD, False),
+        ("Dolphin GC 1× (Wind Waker / TP)", gc_fps, f"{gc_fps:.1f}/30 ({gc_pct:.1f}%) · SD {gc_sd:.2f} ms · 0.00% KWin", C_EMERALD, False),
     ]
 
     fig, (axL, axR) = plt.subplots(

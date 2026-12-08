@@ -1,0 +1,50 @@
+diff --git a/Source/Core/Core/CoreTiming.cpp b/Source/Core/Core/CoreTiming.cpp
+index 549c455..4ac9aea 100644
+--- a/Source/Core/Core/CoreTiming.cpp
++++ b/Source/Core/Core/CoreTiming.cpp
+@@ -23,6 +23,9 @@
+ #include "Core/Core.h"
+ #include "Core/PowerPC/PowerPC.h"
+ #include "Core/System.h"
++#include "Core/HW/VideoInterface.h"
++#include <cmath>
++#include <cstdlib>
+ 
+ #include "VideoCommon/Fifo.h"
+ #include "VideoCommon/OnScreenDisplay.h"
+@@ -367,7 +370,21 @@ void CoreTimingManager::Throttle(const s64 target_cycle)
+ 
+   m_throttle_last_cycle = target_cycle;
+ 
+-  const double speed = Core::GetIsThrottlerTempDisabled() ? 0.0 : m_emulation_speed;
++  double speed = Core::GetIsThrottlerTempDisabled() ? 0.0 : m_emulation_speed;
++  if (std::abs(speed - 1.0) < 1e-4)
++  {
++    static const double duo_panel_scale = []() -> double {
++      const char* env = std::getenv("DUO_DOLPHIN_PANEL_HZ");
++      if (!env || !*env)
++        return 1.0;
++      const double hz = std::atof(env);
++      if (hz > 58.5 && hz < 61.5)
++        return hz / 59.94005994;
++      return 1.0;
++    }();
++    if (duo_panel_scale != 1.0 && m_system.GetVideoInterface().GetTargetRefreshRate() > 55.0)
++      speed = duo_panel_scale;
++  }
+ 
+   if (0.0 < speed)
+     m_throttle_deadline +=
+diff --git a/Source/Core/VideoCommon/DriverDetails.cpp b/Source/Core/VideoCommon/DriverDetails.cpp
+index 037c5c0..462c126 100644
+--- a/Source/Core/VideoCommon/DriverDetails.cpp
++++ b/Source/Core/VideoCommon/DriverDetails.cpp
+@@ -128,6 +128,8 @@ constexpr BugInfo m_known_bugs[] = {
+      -1.0, -1.0, true},
+     {API_VULKAN, OS_ALL, VENDOR_QUALCOMM, DRIVER_QUALCOMM, Family::UNKNOWN,
+      BUG_SLOW_CACHED_READBACK_MEMORY, -1.0, -1.0, true},
++    {API_VULKAN, OS_ALL, VENDOR_MESA, DRIVER_FREEDRENO, Family::UNKNOWN,
++     BUG_SLOW_CACHED_READBACK_MEMORY, -1.0, -1.0, true},
+     {API_OPENGL, OS_ALL, VENDOR_ARM, DRIVER_ARM, Family::UNKNOWN, BUG_BROKEN_VECTOR_BITWISE_AND,
+      -1.0, -1.0, true},
+     {API_VULKAN, OS_ALL, VENDOR_ARM, DRIVER_ARM, Family::UNKNOWN, BUG_BROKEN_VECTOR_BITWISE_AND,

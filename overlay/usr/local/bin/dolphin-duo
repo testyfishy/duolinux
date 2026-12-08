@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
 # SM6125-optimized standalone Dolphin (GameCube + Wii) launcher for Retroid Pocket Duo Lite.
-# - Prefers native Wayland-WSI Cortex-A73 Dolphin (/opt/dolphin-duo/bin/dolphin-emu with
-#   VK_KHR_wayland_surface + BGRA8/XR24 UBWC direct scanout -> ~0.2% KWin GPU vs 6-13% XWayland)
-#   and falls back cleanly to Debian /usr/games/dolphin-emu (XWayland) if absent.
+# - Prefers native Wayland-WSI Clang 19 ThinLTO Cortex-A73 Dolphin (/opt/dolphin-duo/bin/dolphin-emu):
+#   * VK_KHR_wayland_surface + BGRA8/XR24 UBWC direct scanout + [dolphin-top] Force rule -> 0.00% KWin GPU
+#   * Turnip DriverDetails BUG_SLOW_CACHED_READBACK_MEMORY fix -> eliminates 21.5% util_flush_inval_range burn
+#     with full upstream GameINI accuracy intact (Wind Waker 1x uncapped 30.3 -> 42.6 FPS, Twilight Princess 39.7 -> 57.6 FPS!)
+#   * Exact 59.812 Hz DSI-1 panel-sync pacer (DUO_DOLPHIN_PANEL_HZ=59.812) -> locked 29.9 FPS (SD 0.34 ms, 0 drops)
 # - Turnip Adreno 610: TU_DEBUG=noconform,sysmem (+123% GC 2x FPS, +28% Wii 1x FPS, -64% frame SD)
+# - PipeWire 1024/48000 quantum (-67% audio CPU, 0 xruns)
 # - Fixes Debian SDL2 GameControllerDB naming mismatch (030081b8... -> "Xbox 360 Controller")
-# - Scoped libduo_dolphin_opt.so: A73/A53 thread pinning (CPU->4, Video->5, Audio/Hotkey->0-3)
-#   + 2 MiB THP (MADV_HUGEPAGE) for Dolphin ARM64 JIT64 code cache
-# - Auto-disables conflicting virtual GC Port 1 (-C Dolphin.Core.SIDevice0=0) on Wii launches
-#   so Wii Classic Controller has zero simultaneous GC/Classic A/B button collision
+# - Scoped libduo_dolphin_opt.so: A73/A53 thread pinning (CPU->4 + 1us timerslack, Video->5,
+#   AsyncShader/DSP/VK-submit->6-7, Audio/Hotkey->0-3) + 2 MiB THP for JIT code cache & MEM1/MEM2 RAM arena
+# - Auto-disables conflicting virtual GC Port 1 (-C Dolphin.Core.SIDevice0=0) and sets VSync=False on Wii
+#   launches (58.8/60 FPS, 51.0 1% low) while keeping tear-free FIFO VSync=True on 30 FPS GameCube titles
 # - Respects DUORETROID_GAMEMODE_OWNED=1 to keep duo-gamemode-ctl refcounts balanced
 # - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
 set -euo pipefail
 
-# Adreno 610 Turnip: GC/Wii EFB copy + TEV multi-pass splits thrash 256 KB GMEM; sysmem yields +19% to +123% FPS
-export TU_DEBUG="${TU_DEBUG:-noconform,sysmem}"
+# Adreno 610 Turnip: GC/Wii EFB copy + TEV multi-pass splits thrash 256 KB GMEM; sysmem yields +19% to +123% FPS.
+# GameCube additionally disables LRZ in sysmem (TU_DEBUG=noconform,sysmem,nolrz -> -23% to -26% GPU on Wind Waker
+# & Twilight Princess active 3D, locking 29.9 FPS with SD 0.34-0.59 ms), while Wii keeps LRZ ON (58.8-58.9/60 FPS).
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export PIPEWIRE_LATENCY="${PIPEWIRE_LATENCY:-1024/48000}"
+export DUO_DOLPHIN_PANEL_HZ="${DUO_DOLPHIN_PANEL_HZ:-59.812}"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/duostack/duoretroid/mesa_shaders/gc}"
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
 
@@ -63,17 +69,22 @@ if [ -z "${QT_QPA_PLATFORM:-}" ]; then
     fi
 fi
 
-# Scoped A73/A53 thread pinning + 2 MiB THP JIT arena micro-shim
+# Scoped A73/A53 thread pinning + 2 MiB THP JIT & MEM1/MEM2 RAM arena micro-shim
 export DUO_DOLPHIN_THREAD_PIN="${DUO_DOLPHIN_THREAD_PIN:-1}"
 export DUO_DOLPHIN_JIT_THP="${DUO_DOLPHIN_JIT_THP:-1}"
-if [ -r /usr/local/lib/libduo_dolphin_opt.so ] && { [ "$DUO_DOLPHIN_THREAD_PIN" != "0" ] || [ "$DUO_DOLPHIN_JIT_THP" != "0" ]; }; then
+export DUO_DOLPHIN_RAM_THP="${DUO_DOLPHIN_RAM_THP:-1}"
+export DUO_DOLPHIN_TIMERSLACK="${DUO_DOLPHIN_TIMERSLACK:-1}"
+if [ -r /usr/local/lib/libduo_dolphin_opt.so ] && { [ "$DUO_DOLPHIN_THREAD_PIN" != "0" ] || [ "$DUO_DOLPHIN_JIT_THP" != "0" ] || [ "$DUO_DOLPHIN_RAM_THP" != "0" ]; }; then
     case ":${LD_PRELOAD:-}:" in
         *:/usr/local/lib/libduo_dolphin_opt.so:*) ;;
         *) export LD_PRELOAD="/usr/local/lib/libduo_dolphin_opt.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
     esac
 fi
 
-# Detect Wii ROM launches so virtual GC Port 1 doesn't collide with Wii Classic Controller A/B buttons
+# Detect Wii ROM launches so virtual GC Port 1 doesn't collide with Wii Classic Controller A/B buttons,
+# keep VSync=False + ImmediateXFBEnable=True + sysmem (LRZ on) for 60 FPS GPU-bound Wii titles (58.8/60 FPS,
+# 51.0 1% low), and use tear-free panel-synced FIFO VSync=True + ImmediateXFBEnable=False + sysmem,nolrz
+# (-23..26% GPU!) on 30 FPS GameCube titles for rock-solid 29.9 FPS (SD 0.34-0.59 ms, 0 drops).
 IS_WII_ROM=0
 for arg in "$@"; do
     low="${arg,,}"
@@ -83,15 +94,28 @@ for arg in "$@"; do
     fi
 done
 
+# Override system-wide default TU_DEBUG=noconform (inherited from /etc/environment.d/60-duo-gpu.conf and
+# /etc/profile.d/duo-gpu.sh) so desktop & DuoRetroid launches actually get sysmem/nolrz; callers can still
+# override via DUO_DOLPHIN_TU_DEBUG or a custom TU_DEBUG value.
+if [ -n "${DUO_DOLPHIN_TU_DEBUG:-}" ]; then
+    export TU_DEBUG="$DUO_DOLPHIN_TU_DEBUG"
+elif [ -z "${TU_DEBUG:-}" ] || [ "${TU_DEBUG}" = "noconform" ]; then
+    if [ "$IS_WII_ROM" -eq 1 ]; then
+        export TU_DEBUG="noconform,sysmem"
+    else
+        export TU_DEBUG="noconform,sysmem,nolrz"
+    fi
+fi
+
 # Build Dolphin arguments:
 # - If called with a ROM path (first arg does not start with '-'), launch directly in batch fullscreen mode
 # - If caller already passed Dolphin flags (e.g. -b, -e, -C, --help), forward verbatim
 DOLPHIN_ARGS=()
 if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
     if [ "$IS_WII_ROM" -eq 1 ]; then
-        DOLPHIN_ARGS=(-b -C Dolphin.Core.SIDevice0=0 -e "$@")
+        DOLPHIN_ARGS=(-b -C Dolphin.Core.SIDevice0=0 -C GFX.Hardware.VSync=False -C GFX.Hacks.ImmediateXFBEnable=True -e "$@")
     else
-        DOLPHIN_ARGS=(-b -e "$@")
+        DOLPHIN_ARGS=(-b -C GFX.Hardware.VSync=True -C GFX.Hacks.ImmediateXFBEnable=False -e "$@")
     fi
 else
     DOLPHIN_ARGS=("$@")
