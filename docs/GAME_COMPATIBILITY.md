@@ -1,9 +1,10 @@
 # Verified Game Compatibility & Performance Matrix
 
-![Verified Game Compatibility Matrix](assets/game_compatibility_matrix.png)
-
+> **Summary:** **19 hardware-tested titles** (**28 verified scene & preset runs** — `20` 🟢 Locked · `2` 🔵 Near-Locked · `4` 🟡 Playable · `2` 🔴 Partial) across **Steam / PC** and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
+>
 > **Scope & Test Conditions:** Real, player-controlled in-game gameplay only — no title screens or menus. All runs were measured on the **Retroid Pocket Duo Lite** using **DuoLinux Balanced Mode** (quiet fan cap `PWM ≤ 80`) with exact UTC test dates (`YYYY-MM-DD`).
-> **Raw Datasets:** [**Interactive Table (`game_compatibility_dataset.csv`)**](benchmarks/game_compatibility_dataset.csv) · [**Machine-Readable JSON (`game_compatibility_dataset.json`)**](benchmarks/game_compatibility_dataset.json) · [**Chart Generator (`generate-game-matrix.py`)**](../toolkit/bench/generate-game-matrix.py)
+>
+> **Raw Datasets:** [**Filterable Interactive Table (`game_compatibility_dataset.csv`)**](benchmarks/game_compatibility_dataset.csv) · [**Machine-Readable JSON (`game_compatibility_dataset.json`)**](benchmarks/game_compatibility_dataset.json)
 
 ---
 
@@ -11,23 +12,23 @@
 
 | Status | Meaning |
 |---|---|
-| **Locked** | `≥ 98%` of the game's native target frame rate (`30` or `60 FPS`) — steady full-speed gameplay |
-| **Near-Locked** | `90% – 97.9%` of native target — smooth gameplay with minor dips below target |
-| **Playable** | `65% – 89.9%` of native target — noticeably below full speed, still responsive and playable |
-| **Partial** | `< 65%` of native target — boots and renders cleanly, runs noticeably slow |
+| 🟢 **Locked** | `≥ 98%` of the game's native target frame rate (`30` or `60 FPS`) — steady full-speed gameplay |
+| 🔵 **Near-Locked** | `90% – 97.9%` of native target — smooth gameplay with minor dips below target |
+| 🟡 **Playable** | `65% – 89.9%` of native target — noticeably below full speed, still responsive and playable |
+| 🔴 **Partial** | `< 65%` of native target — boots and renders cleanly, runs noticeably slow |
 
 ---
 
-## PC / Steam Games
+## Steam / PC Games
 
-| Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Frame-Time SD | Status | Date Tested |
+| Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Frame SD | Status | Date Tested |
 |---|---|---|---|---:|---:|---:|---|---|
-| **Slay the Spire** | Steam | Act 1 Floor 1 Combat (Ironclad vs. Cultist) | 675p (60 Hz Lock) | **60.55** (60) | 52.88 | 1.92 ms | **Locked** | 2026-12-06 |
-| **Brotato** | Steam | Wave 3 Swarm Arena Combat | 1080p (60 Hz Lock) | **60.04** (60) | 49.95 | 1.27 ms | **Locked** | 2026-12-06 |
-| **CrossCode** | Steam | Hideout Entrance (Night Traversal & Effects) | 675p (60 Hz) | **59.64** (60) | 55.69 | 0.42 ms | **Locked** | 2026-12-06 |
-| **Final Fantasy VI Pixel Remaster** | Steam | Narshe Town (Standing) | 540p → 1080p | **54.63** (60) | 48.51 | 1.14 ms | **Near-Locked** | 2026-12-07 |
-| **Final Fantasy VI Pixel Remaster** | Steam | Narshe Town (Walking) | 540p → 1080p | **46.49** (60) | 41.08 | 1.28 ms | **Playable** | 2026-12-07 |
-| **Final Fantasy VI Pixel Remaster** | Steam | Narshe ATB Guard Combat | 540p → 1080p | **42.14** (60) | 30.32 | 4.10 ms | **Playable** | 2026-12-07 |
+| **Slay the Spire** | Steam | Act 1 Floor 1 Combat (Ironclad vs. Cultist) | 675p (60 Hz Lock) | **60.55** (60) | 52.88 | 1.92 ms | 🟢 Locked | 2026-12-06 |
+| **Brotato** | Steam | Wave 3 Swarm Arena Combat | 1080p (60 Hz Lock) | **60.04** (60) | 49.95 | 1.27 ms | 🟢 Locked | 2026-12-06 |
+| **CrossCode** | Steam | Hideout Entrance (Night Traversal & Effects) | 675p (60 Hz) | **59.64** (60) | 55.69 | 0.42 ms | 🟢 Locked | 2026-12-06 |
+| **Final Fantasy VI Pixel Remaster** | Steam | Narshe Town (Standing) | 540p → 1080p | **54.63** (60) | 48.51 | 1.14 ms | 🔵 Near-Locked | 2026-12-07 |
+| **Final Fantasy VI Pixel Remaster** | Steam | Narshe Town (Walking) | 540p → 1080p | **46.49** (60) | 41.08 | 1.28 ms | 🟡 Playable | 2026-12-07 |
+| **Final Fantasy VI Pixel Remaster** | Steam | Narshe ATB Guard Combat | 540p → 1080p | **42.14** (60) | 30.32 | 4.10 ms | 🟡 Playable | 2026-12-07 |
 
 *Notes:* *Slay the Spire* and *Brotato* reach `93.7 FPS` and `113.8 FPS` uncapped; both default to a `60 Hz` panel lock for cooler, quieter play. *Final Fantasy VI Pixel Remaster* was verified across standing, walking, and turn-based combat with `10/10` clean cold launches.
 
@@ -35,33 +36,33 @@
 
 ## Console Games
 
-| Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Frame-Time SD | Status | Date Tested |
+| Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Frame SD | Status | Date Tested |
 |---|---|---|---|---:|---:|---:|---|---|
-| **Chrono Trigger** | SNES | 1000 A.D. Overworld (Clouds & Movement) | 1× Native (CRT) | **59.90** (60) | 59.07 | 0.057 ms | **Locked** | 2026-12-07 |
-| **Chrono Trigger** | SNES | 1000 A.D. Millennial Fair (Heavy Sprites) | 1× Native (CRT) | **59.94** (60) | 58.98 | 0.108 ms | **Locked** | 2026-12-07 |
-| **EarthBound** | SNES | Onett (Active Town Exploration) | 1× Native (CRT) | **59.99** (60) | 59.39 | 0.114 ms | **Locked** | 2026-12-07 |
-| **Golden Sun** | GBA | Vale Town Thunderstorm (Rain & Lightning) | 1× Native (LCD) | **60.07** (60) | 58.58 | 0.087 ms | **Locked** | 2026-12-07 |
-| **Dragon Quest IX** | NDS | 3D Angel Falls Battle (Dual-Screen Touch) | 1× Native (Dual) | **59.99** (60) | 58.50 | 0.096 ms | **Locked** | 2026-12-07 |
-| **Pokémon Black Version 2** | NDS | 3D Aspertia City (Dual-Screen Touch) | 1× Native (Dual) | **59.84** (60) | 57.31 | 0.150 ms | **Locked** | 2026-12-07 |
-| **Vagrant Story** | PS1 | Leá Monde Wine Cellar 3D (Camera Orbit) | 3× (960×720) | **59.84** (60) | 58.12 | 0.058 ms | **Locked** | 2026-12-07 |
-| **Vagrant Story** | PS1 | Leá Monde Wine Cellar 3D (Camera Orbit) | 4× HD (1280×960) | **59.82** (60) | 58.07 | 0.063 ms | **Locked** | 2026-12-07 |
-| **Chrono Cross** | PS1 | Fort Dragonia 3D Field (Active Walking) | 3× (960×720) | **59.81** (60) | 57.61 | 0.079 ms | **Locked** | 2026-12-07 |
-| **Chrono Cross** | PS1 | Fort Dragonia 3D Field (Active Walking) | 4× HD (1280×960) | **59.83** (60) | 57.96 | 0.063 ms | **Locked** | 2026-12-07 |
-| **Hatsune Miku: Project Diva Extend** | PSP | Cat Ears Switch 3D Stage (Rhythm Gameplay) | 3× (1440×816) | **29.82** (30) | 23.92 | 1.290 ms | **Locked** | 2026-12-07 |
-| **Hatsune Miku: Project Diva Extend** | PSP | Cat Ears Switch 3D Stage (Rhythm Gameplay) | 4× HD (1920×1088) | **29.82** (30) | 23.92 | 1.269 ms | **Locked** | 2026-12-07 |
-| **Bravely Default** | 3DS | Dual-Screen 3D Gameplay | 2× HD (800×480) | **70.24** (60) | — | — | **Locked** | 2026-12-07 |
-| **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 1× Native (Dual) | **29.68** (30) | — | — | **Locked** | 2026-12-07 |
-| **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 2× HD (800×480) | **20.67** (30) | — | — | **Playable** | 2026-12-07 |
-| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 1× Native | **29.90** (30) | 28.83 | 0.33 ms | **Locked** | 2026-12-07 |
-| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 2× HD | **18.62** (30) | 18.32 | 0.32 ms | **Partial** | 2026-12-07 |
-| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 1× Native | **29.92** (30) | 27.48 | 0.59 ms | **Locked** | 2026-12-07 |
-| **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Battlefield (Map Pan) | 1× Native | **58.76** (60) | 51.03 | 0.90 ms | **Near-Locked** | 2026-12-07 |
-| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 1× Native | **59.74** (60) | 52.07 | 0.53 ms | **Locked** | 2026-12-08 |
-| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 2× HD | **52.19** (60) | 47.18 | 0.96 ms | **Playable** | 2026-12-08 |
-| **Dirge of Cerberus: Final Fantasy VII** | PS2 | Chapter 1 Kalm Rooftop 3D Action | 1× Native | **35.59** (60) | 26.22 | 2.53 ms | **Partial** | 2026-12-08 |
+| **Chrono Trigger** | SNES | 1000 A.D. Overworld (Clouds & Movement) | 1× Native (CRT) | **59.90** (60) | 59.07 | 0.057 ms | 🟢 Locked | 2026-12-07 |
+| **Chrono Trigger** | SNES | 1000 A.D. Millennial Fair (Heavy Sprites) | 1× Native (CRT) | **59.94** (60) | 58.98 | 0.108 ms | 🟢 Locked | 2026-12-07 |
+| **EarthBound** | SNES | Onett (Active Town Exploration) | 1× Native (CRT) | **59.99** (60) | 59.39 | 0.114 ms | 🟢 Locked | 2026-12-07 |
+| **Golden Sun** | GBA | Vale Town Thunderstorm (Rain & Lightning) | 1× Native (LCD) | **60.07** (60) | 58.58 | 0.087 ms | 🟢 Locked | 2026-12-07 |
+| **Dragon Quest IX** | NDS | 3D Angel Falls Battle (Dual-Screen Touch) | 1× Native (Dual) | **59.99** (60) | 58.50 | 0.096 ms | 🟢 Locked | 2026-12-07 |
+| **Pokémon Black Version 2** | NDS | 3D Aspertia City (Dual-Screen Touch) | 1× Native (Dual) | **59.84** (60) | 57.31 | 0.150 ms | 🟢 Locked | 2026-12-07 |
+| **Vagrant Story** | PS1 | Leá Monde Wine Cellar 3D (Camera Orbit) | 3× (960×720) | **59.84** (60) | 58.12 | 0.058 ms | 🟢 Locked | 2026-12-07 |
+| **Vagrant Story** | PS1 | Leá Monde Wine Cellar 3D (Camera Orbit) | 4× HD (1280×960) | **59.82** (60) | 58.07 | 0.063 ms | 🟢 Locked | 2026-12-07 |
+| **Chrono Cross** | PS1 | Fort Dragonia 3D Field (Active Walking) | 3× (960×720) | **59.81** (60) | 57.61 | 0.079 ms | 🟢 Locked | 2026-12-07 |
+| **Chrono Cross** | PS1 | Fort Dragonia 3D Field (Active Walking) | 4× HD (1280×960) | **59.83** (60) | 57.96 | 0.063 ms | 🟢 Locked | 2026-12-07 |
+| **Hatsune Miku: Project Diva Extend** | PSP | Cat Ears Switch 3D Stage (Rhythm Gameplay) | 3× (1440×816) | **29.82** (30) | 23.92 | 1.290 ms | 🟢 Locked | 2026-12-07 |
+| **Hatsune Miku: Project Diva Extend** | PSP | Cat Ears Switch 3D Stage (Rhythm Gameplay) | 4× HD (1920×1088) | **29.82** (30) | 23.92 | 1.269 ms | 🟢 Locked | 2026-12-07 |
+| **Bravely Default** | 3DS | Dual-Screen 3D Gameplay | 2× HD (800×480) | **70.24** (60) | — | — | 🟢 Locked | 2026-12-07 |
+| **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 1× Native (Dual) | **29.68** (30) | — | — | 🟢 Locked | 2026-12-07 |
+| **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 2× HD (800×480) | **20.67** (30) | — | — | 🟡 Playable | 2026-12-07 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 1× Native | **29.90** (30) | 28.83 | 0.33 ms | 🟢 Locked | 2026-12-07 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 2× HD | **18.62** (30) | 18.32 | 0.32 ms | 🔴 Partial | 2026-12-07 |
+| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 1× Native | **29.92** (30) | 27.48 | 0.59 ms | 🟢 Locked | 2026-12-07 |
+| **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Battlefield (Map Pan) | 1× Native | **58.76** (60) | 51.03 | 0.90 ms | 🔵 Near-Locked | 2026-12-07 |
+| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 1× Native | **59.74** (60) | 52.07 | 0.53 ms | 🟢 Locked | 2026-12-08 |
+| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 2× HD | **52.19** (60) | 47.18 | 0.96 ms | 🟡 Playable | 2026-12-08 |
+| **Dirge of Cerberus: Final Fantasy VII** | PS2 | Chapter 1 Kalm Rooftop 3D Action | 1× Native | **35.59** (60) | 26.22 | 2.53 ms | 🔴 Partial | 2026-12-08 |
 
 *Notes:*
 - **Audio:** Zero audio dropouts (`0` xruns) were recorded across every tested console title.
 - **3DS (`—`):** 3DS dual-screen runs were measured cleanly via wall-clock frame counters without an on-screen overlay to avoid distorting dual-display performance.
 - **PS2 (*Dark Cloud* & *Dirge of Cerberus: FFVII*):** Tested via native ARM64 **`ARMSX2 3.0.1`** with a user-supplied PS2 BIOS in `~/DuoLibrary/Games/BIOS/ps2/` (synced on-device via DuoRetroid's `☁ RomM BIOS` button; never bundled in git). *Dark Cloud* locks full **`59.74 avg / 59.84 med FPS`** at `1×` (`52.19 avg / 56.35 med` at `2×` HD), while heavy 3D action shooter *Dirge of Cerberus: FFVII* achieves **`35.59 avg / 36.52 med FPS`** (`+41.4%` vs GMEM baseline via `HWDownloadMode=2`, `0.00%` KWin). Without a PS2 BIOS, `ps2-duo` falls back cleanly to **Clang 19 ThinLTO `Play!` Zero-BIOS HLE** on Freedreno OpenGL (`~21.2 med FPS` in *Dark Cloud*).
-- **Updating the Chart & CSV:** Edit [`docs/benchmarks/game_compatibility_dataset.json`](benchmarks/game_compatibility_dataset.json) and run `uv run --python 3.12 --with matplotlib python toolkit/bench/generate-game-matrix.py` to regenerate both the CSV and PNG chart in sync.
+- **Maintaining the Matrix:** Keep these Markdown tables in sync with [`docs/benchmarks/game_compatibility_dataset.csv`](benchmarks/game_compatibility_dataset.csv) (GitHub's native searchable table view) and [`docs/benchmarks/game_compatibility_dataset.json`](benchmarks/game_compatibility_dataset.json) whenever new games or presets are verified on hardware.

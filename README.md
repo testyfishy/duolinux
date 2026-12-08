@@ -76,14 +76,31 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
 
 ## 🎯 Verified Game Performance Matrix
 
-Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)**, recording the exact part of the game tested, preset, measured frame rate, status, and test date.
+Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **19 hardware-tested titles** (**28 verified scene & preset runs**: `20` 🟢 Locked · `2` 🔵 Near-Locked · `4` 🟡 Playable · `2` 🔴 Partial) across **Steam** and **9 consoles**.
 
-<div align="center">
-  <img src="docs/assets/game_compatibility_matrix.png" alt="DuoLinux verified game-by-game compatibility and performance matrix across Steam and 9 consoles" width="100%" />
-  <p><em>19 hardware-tested titles (28 verified scene &amp; preset runs — 20 Locked) across Steam, SNES, GBA, NDS, PS1, PSP, 3DS, GameCube, Wii, and PS2 — generated directly from <a href="docs/benchmarks/game_compatibility_dataset.json"><code>game_compatibility_dataset.json</code></a>.</em></p>
-</div>
+| Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Status | Date |
+|---|---|---|---|---:|---:|---|---|
+| **Slay the Spire** | Steam | Act 1 Floor 1 Combat | 675p (60 Hz) | **60.55** (60) | 52.88 | 🟢 Locked | 2026-12-06 |
+| **Brotato** | Steam | Wave 3 Swarm Arena | 1080p (60 Hz) | **60.04** (60) | 49.95 | 🟢 Locked | 2026-12-06 |
+| **CrossCode** | Steam | Hideout Entrance (Night) | 675p (60 Hz) | **59.64** (60) | 55.69 | 🟢 Locked | 2026-12-06 |
+| **Final Fantasy VI Pixel Remaster** | Steam | Narshe (Stand / Walk / ATB) | 540p → 1080p | **54.63** / 46.49 / 42.14 (60) | 48.51 / 41.08 / 30.32 | 🔵 Near-Locked / 🟡 Playable | 2026-12-07 |
+| **Chrono Trigger** | SNES | Overworld & Millennial Fair | 1× Native (CRT) | **59.90–59.94** (60) | 58.98 | 🟢 Locked | 2026-12-07 |
+| **EarthBound** | SNES | Onett Town Exploration | 1× Native (CRT) | **59.99** (60) | 59.39 | 🟢 Locked | 2026-12-07 |
+| **Golden Sun** | GBA | Vale Town Thunderstorm | 1× Native (LCD) | **60.07** (60) | 58.58 | 🟢 Locked | 2026-12-07 |
+| **Dragon Quest IX** | NDS | 3D Angel Falls Battle (Dual) | 1× Native (Dual) | **59.99** (60) | 58.50 | 🟢 Locked | 2026-12-07 |
+| **Pokémon Black Version 2** | NDS | 3D Aspertia City (Dual) | 1× Native (Dual) | **59.84** (60) | 57.31 | 🟢 Locked | 2026-12-07 |
+| **Vagrant Story** | PS1 | Leá Monde Wine Cellar 3D | 3× / 4× HD | **59.84** / **59.82** (60) | 58.12 / 58.07 | 🟢 Locked | 2026-12-07 |
+| **Chrono Cross** | PS1 | Fort Dragonia 3D Field | 3× / 4× HD | **59.81** / **59.83** (60) | 57.61 / 57.96 | 🟢 Locked | 2026-12-07 |
+| **Hatsune Miku: Project Diva Extend** | PSP | Cat Ears Switch 3D Stage | 3× / 4× HD | **29.82** / **29.82** (30) | 23.92 | 🟢 Locked | 2026-12-07 |
+| **Bravely Default** | 3DS | Dual-Screen 3D Gameplay | 2× HD | **70.24** (60) | — | 🟢 Locked | 2026-12-07 |
+| **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy Deck | 1× Native *(2× HD)* | **29.68** *(20.67)* (30) | — | 🟢 Locked *(🟡 2×)* | 2026-12-07 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D | 1× Native *(2× HD)* | **29.90** *(18.62)* (30) | 28.83 | 🟢 Locked *(🔴 2×)* | 2026-12-07 |
+| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D | 1× Native | **29.92** (30) | 27.48 | 🟢 Locked | 2026-12-07 |
+| **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Map | 1× Native | **58.76** (60) | 51.03 | 🔵 Near-Locked | 2026-12-07 |
+| **Dark Cloud** | PS2 | Norune Village 3D | 1× Native *(2× HD)* | **59.74** *(52.19)* (60) | 52.07 *(47.18)* | 🟢 Locked *(🟡 2×)* | 2026-12-08 |
+| **Dirge of Cerberus: Final Fantasy VII** | PS2 | Ch. 1 Kalm Rooftop 3D | 1× Native | **35.59** (60) | 26.22 | 🔴 Partial | 2026-12-08 |
 
-- [**Full Game-Wise Compatibility Tables & Notes (`docs/GAME_COMPATIBILITY.md`)**](docs/GAME_COMPATIBILITY.md)
+- [**Full 28-Run Compatibility Tables, Frame SD & Notes (`docs/GAME_COMPATIBILITY.md`)**](docs/GAME_COMPATIBILITY.md)
 - [**Filterable Interactive Table on GitHub (`game_compatibility_dataset.csv`)**](docs/benchmarks/game_compatibility_dataset.csv)
 - [**Machine-Readable Dataset (`game_compatibility_dataset.json`)**](docs/benchmarks/game_compatibility_dataset.json)
 
