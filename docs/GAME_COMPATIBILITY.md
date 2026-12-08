@@ -1,6 +1,6 @@
 # Verified Game Compatibility & Performance Matrix
 
-> **Summary:** **35 hardware-tested titles** (**44 verified scene & preset runs** — `27` 🟢 Locked · `4` 🔵 Near-Locked · `5` 🟡 Playable · `4` 🔴 Partial · `4` ⚫ Unplayable) across **Steam / PC** and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
+> **Summary:** **42 hardware-tested titles** (**51 verified scene & preset runs** — `28` 🟢 Locked · `4` 🔵 Near-Locked · `5` 🟡 Playable · `5` 🔴 Partial · `9` ⚫ Unplayable) across **Steam / PC** and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
 >
 > **Scope & Test Conditions:** Real, player-controlled in-game gameplay only — no title screens or menus. All runs were measured on the **Retroid Pocket Duo Lite** using **DuoLinux Balanced Mode** (quiet fan cap `PWM ≤ 80`) with exact UTC test dates (`YYYY-MM-DD`).
 >
@@ -46,8 +46,15 @@
 | **The Legend of Heroes: Trails in the Sky** | Steam | Prologue Transition (Post-Intro) | 1080p | **0.00** (60) | — | — | 🔴 Partial | 2026-12-08 |
 | **FINAL FANTASY VII (2013)** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
 | **Mega Man Legacy Collection** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **Gurumin: A Monstrous Adventure** | Steam | Tiese Town & House (Active 3D Exploration) | 1080p (60 Hz Lock) | **60.00** (60) | 58.88 | 0.25 ms | 🟢 Locked | 2026-12-08 |
+| **FINAL FANTASY IX** | Steam | Prima Vista Hold (Opening Gameplay) | 1080p | **1.92** (60) | 1.88 | 4.36 ms | 🔴 Partial | 2026-12-08 |
+| **Phoenix Wright: Ace Attorney Trilogy** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **STEINS;GATE** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **Persona 4 Golden** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **Tales of Symphonia** | Steam | Startup Initialization | 1080p | **0.00** (30) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **Sonic Adventure 2** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
 
-*Notes:* *Slay the Spire*, *Brotato*, and *Ys Origin* reach `93.7`, `113.8`, and `75.05 FPS` uncapped; all three default to a `60 Hz` lock for cooler, quieter play. *Final Fantasy VI Pixel Remaster* was verified across standing, walking, and turn-based combat with `10/10` clean cold launches. All playable Steam entries (*Crypt of the NecroDancer*, *Ara Fell: Enhanced Edition*, *Shadows of Adam*, *Evoland 2*, *Cosmic Star Heroine*, *Ys Origin*, *The Banner Saga*, *Sonic CD*, *CHRONO TRIGGER*, and *Disgaea PC*) run with zero audio dropouts under Balanced Mode. *The Banner Saga*'s brief opening intro video plays slowly before active tactical combat runs above `60 FPS`, and *Disgaea PC* requires installing its bundled OpenAL audio runtime. *Thomas Was Alone* renders cleanly in gameplay but runs very slowly; *The Legend of Heroes: Trails in the Sky* renders 3D intro sequences cleanly at `60 FPS` before stalling on a black screen during the opening video transition. *Turnip Boy Commits Tax Evasion* and *Cat Quest* hang during startup initialization, while *FINAL FANTASY VII (2013)* and *Mega Man Legacy Collection* fail to launch offline due to store authentication wrappers.
+*Notes:* *Slay the Spire*, *Brotato*, *Ys Origin*, and *Gurumin: A Monstrous Adventure* reach `93.7`, `113.8`, `75.05`, and `91.19 FPS` uncapped; all four default to a `60 Hz` lock for cooler, quieter play. *Final Fantasy VI Pixel Remaster* was verified across standing, walking, and turn-based combat with `10/10` clean cold launches. All playable Steam entries (*Crypt of the NecroDancer*, *Ara Fell: Enhanced Edition*, *Shadows of Adam*, *Evoland 2*, *Cosmic Star Heroine*, *Ys Origin*, *The Banner Saga*, *Sonic CD*, *CHRONO TRIGGER*, *Disgaea PC*, and *Gurumin: A Monstrous Adventure*) run with zero audio dropouts under Balanced Mode. *The Banner Saga*'s brief opening intro video plays slowly before active tactical combat runs above `60 FPS`, and *Disgaea PC* requires installing its bundled OpenAL audio runtime. *Thomas Was Alone* and *FINAL FANTASY IX* render cleanly into gameplay with zero audio dropouts but run very slowly; *The Legend of Heroes: Trails in the Sky* renders 3D intro sequences cleanly at `60 FPS` before stalling on a black screen during the opening video transition. *Turnip Boy Commits Tax Evasion*, *Cat Quest*, and *Tales of Symphonia* hang on a black screen during startup initialization, while *FINAL FANTASY VII (2013)*, *Mega Man Legacy Collection*, *Phoenix Wright: Ace Attorney Trilogy*, *STEINS;GATE*, *Persona 4 Golden*, and *Sonic Adventure 2* fail to launch offline due to store authentication wrappers or online anti-tamper activation checks.
 
 ---
 
