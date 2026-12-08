@@ -10,10 +10,10 @@
     "Playable": "65% - 89.9% of native target FPS (below full speed, still playable)",
     "Partial": "< 65% of native target FPS (renders cleanly, runs noticeably slow)"
   },
-  "last_updated": "2026-12-07",
+  "last_updated": "2026-12-08",
   "summary": {
-    "unique_games": 18,
-    "tested_entries": 27,
+    "unique_games": 19,
+    "tested_entries": 28,
     "platforms_covered": [
       "Steam",
       "SNES",
@@ -27,10 +27,10 @@
       "PS2"
     ],
     "status_counts": {
-      "Locked": 19,
+      "Locked": 20,
       "Near-Locked": 2,
-      "Playable": 3,
-      "Partial": 3
+      "Playable": 4,
+      "Partial": 2
     }
   },
   "games": [
@@ -416,13 +416,13 @@
       "scene_tested": "Norune Village 3D (Open-World Running)",
       "resolution": "1x Native",
       "target_fps": 60,
-      "avg_fps": 21.05,
-      "low_1pct_fps": 11.51,
-      "sd_ms": 3.90,
-      "pct_of_target": 35.1,
-      "status": "Partial",
-      "date_tested": "2026-12-07",
-      "notes": "Built-in HLE, no BIOS required; clean 3D visuals (~35% speed; user PS2 BIOS enables alternate emulator)"
+      "avg_fps": 59.74,
+      "low_1pct_fps": 52.07,
+      "sd_ms": 0.53,
+      "pct_of_target": 99.6,
+      "status": "Locked",
+      "date_tested": "2026-12-08",
+      "notes": "ARMSX2 3.0.1 with user PS2 BIOS (Turnip sysmem + HWDownloadMode=2 + FIFO + THP); 59.84 med FPS, 0.00% KWin, 0 audio drops (zero-BIOS Play! HLE fallback: 21.2 med FPS)"
     },
     {
       "game": "Dark Cloud",
@@ -431,13 +431,28 @@
       "scene_tested": "Norune Village 3D (Open-World Running)",
       "resolution": "2x HD",
       "target_fps": 60,
-      "avg_fps": 19.67,
-      "low_1pct_fps": 14.63,
-      "sd_ms": 3.20,
-      "pct_of_target": 32.8,
+      "avg_fps": 52.19,
+      "low_1pct_fps": 47.18,
+      "sd_ms": 0.96,
+      "pct_of_target": 87.0,
+      "status": "Playable",
+      "date_tested": "2026-12-08",
+      "notes": "ARMSX2 3.0.1 with user PS2 BIOS; 56.35 med FPS, 0.00% KWin, 0 audio drops (1x Native recommended for locked 60 FPS)"
+    },
+    {
+      "game": "Dirge of Cerberus: Final Fantasy VII",
+      "platform": "PS2",
+      "category": "Console",
+      "scene_tested": "Chapter 1 Kalm Rooftop 3D Action",
+      "resolution": "1x Native",
+      "target_fps": 60,
+      "avg_fps": 35.59,
+      "low_1pct_fps": 26.22,
+      "sd_ms": 2.53,
+      "pct_of_target": 59.3,
       "status": "Partial",
-      "date_tested": "2026-12-07",
-      "notes": "Built-in HLE, no BIOS required; clean 3D visuals (~33% speed)"
+      "date_tested": "2026-12-08",
+      "notes": "Heavy 3D action shooter (ARMSX2 3.0.1 + HWDownloadMode=2: +41.4% vs GMEM baseline, 36.52 med FPS, 0.00% KWin, 0 audio drops; GS CPU-bound at 36 FPS)"
     }
   ]
 }

@@ -671,6 +671,9 @@ def generate_system_workload_chart() -> None:
     gc_fps = float(emu_by_id["gc"]["optimized"]["avg_fps"])                                         # 29.90 (Wind Waker 30 cap)
     gc_pct = float(emu_by_id["gc"]["optimized"]["pct_of_native_target"])                            # 99.7%
     gc_sd = float(emu_by_id["gc"]["optimized"]["sd_ms"])                                            # 0.33 ms
+    ps2_fps = float(emu_by_id["ps2"]["optimized"]["avg_fps"])                                       # 59.74 (Dark Cloud 1x ARMSX2)
+    ps2_2x = float(emu_by_id["ps2"]["stretch_tier"]["avg_fps"])                                     # 52.19 (Dark Cloud 2x HD)
+    ps2_sd = float(emu_by_id["ps2"]["optimized"]["sd_ms"])                                          # 0.527 ms
 
     # Plot scale cap = 120 FPS for ultra-clear 60 Hz comparison, with crisp overflow badges for >120 FPS Tier 1 native titles
     BAR_CAP = 120.0
@@ -684,6 +687,7 @@ def generate_system_workload_chart() -> None:
         ("Azahar 3DS 2× (Bravely Default)", aza_bd_fps, f"{aza_bd_fps:.1f} FPS · RE Rev 1× {aza_re_fps:.1f}/30 ({aza_re_pct:.0f}%)", C_EMERALD, False),
         ("melonDS DS (DQ IX / PKMN B2)", nds_fps, f"{nds_fps:.1f} FPS · SD {nds_sd:.2f} ms · B2 59.8", C_EMERALD, False),
         ("PS1 3×/4× (Vagrant / Chrono PGXP)", psx_fps, f"{psx_fps:.1f} FPS · SD {psx_sd:.2f} ms · 0.00% KWin", C_EMERALD, False),
+        ("ARMSX2 PS2 1× (Dark Cloud)", ps2_fps, f"{ps2_fps:.1f} FPS · SD {ps2_sd:.2f} ms · 2× {ps2_2x:.1f} · 0.00% KWin", C_EMERALD, False),
         ("Dolphin Wii (FE Radiant Dawn)", wii_fps, f"{wii_fps:.1f} FPS ({wii_pct:.1f}%) · SD {wii_sd:.2f} ms · 0.00% KWin", C_EMERALD, False),
         ("FF VI (Narshe / ATB · DXVK)", ff6_narshe, f"{ff6_narshe:.1f} / {ff6_atb:.1f} FPS · {ff6_max:.1f} Max", C_VIOLET, False),
         ("PPSSPP 3×/4× (Project Diva)", psp_fps, f"{psp_fps:.1f}/30 ({psp_pct:.1f}%) · 0.00% KWin · 0 RPM", C_EMERALD, False),

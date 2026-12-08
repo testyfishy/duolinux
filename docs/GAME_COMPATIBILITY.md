@@ -56,11 +56,12 @@
 | **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 2× HD | **18.62** (30) | 18.32 | 0.32 ms | **Partial** | 2026-12-07 |
 | **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 1× Native | **29.92** (30) | 27.48 | 0.59 ms | **Locked** | 2026-12-07 |
 | **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Battlefield (Map Pan) | 1× Native | **58.76** (60) | 51.03 | 0.90 ms | **Near-Locked** | 2026-12-07 |
-| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 1× Native | **21.05** (60) | 11.51 | 3.90 ms | **Partial** | 2026-12-07 |
-| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 2× HD | **19.67** (60) | 14.63 | 3.20 ms | **Partial** | 2026-12-07 |
+| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 1× Native | **59.74** (60) | 52.07 | 0.53 ms | **Locked** | 2026-12-08 |
+| **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 2× HD | **52.19** (60) | 47.18 | 0.96 ms | **Playable** | 2026-12-08 |
+| **Dirge of Cerberus: Final Fantasy VII** | PS2 | Chapter 1 Kalm Rooftop 3D Action | 1× Native | **35.59** (60) | 26.22 | 2.53 ms | **Partial** | 2026-12-08 |
 
 *Notes:*
 - **Audio:** Zero audio dropouts (`0` xruns) were recorded across every tested console title.
 - **3DS (`—`):** 3DS dual-screen runs were measured cleanly via wall-clock frame counters without an on-screen overlay to avoid distorting dual-display performance.
-- **PS2 (*Dark Cloud*):** Tested out of the box using the built-in HLE mode (no BIOS required). Visuals render cleanly at ~33–35% speed; supplying your own PS2 BIOS automatically activates an alternate PS2 emulator.
+- **PS2 (*Dark Cloud* & *Dirge of Cerberus: FFVII*):** Tested via native ARM64 **`ARMSX2 3.0.1`** with a user-supplied PS2 BIOS in `~/DuoLibrary/Games/BIOS/ps2/` (synced on-device via DuoRetroid's `☁ RomM BIOS` button; never bundled in git). *Dark Cloud* locks full **`59.74 avg / 59.84 med FPS`** at `1×` (`52.19 avg / 56.35 med` at `2×` HD), while heavy 3D action shooter *Dirge of Cerberus: FFVII* achieves **`35.59 avg / 36.52 med FPS`** (`+41.4%` vs GMEM baseline via `HWDownloadMode=2`, `0.00%` KWin). Without a PS2 BIOS, `ps2-duo` falls back cleanly to **Clang 19 ThinLTO `Play!` Zero-BIOS HLE** on Freedreno OpenGL (`~21.2 med FPS` in *Dark Cloud*).
 - **Updating the Chart & CSV:** Edit [`docs/benchmarks/game_compatibility_dataset.json`](benchmarks/game_compatibility_dataset.json) and run `uv run --python 3.12 --with matplotlib python toolkit/bench/generate-game-matrix.py` to regenerate both the CSV and PNG chart in sync.

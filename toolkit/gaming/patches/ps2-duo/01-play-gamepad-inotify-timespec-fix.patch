@@ -1,0 +1,23 @@
+diff --git a/Source/ui_qt/unix/GamePadDeviceListener.cpp b/Source/ui_qt/unix/GamePadDeviceListener.cpp
+index c0f0340..126066a 100644
+--- a/Source/ui_qt/unix/GamePadDeviceListener.cpp
++++ b/Source/ui_qt/unix/GamePadDeviceListener.cpp
+@@ -98,8 +98,7 @@ void CGamePadDeviceListener::InputDeviceListenerThread()
+ 		return;
+ 	}
+ 
+-	struct timespec ts;
+-	ts.tv_nsec = 5e+8; // 500 millisecond
++	struct timespec ts = {0, 500000000}; // 500 millisecond
+ 
+ 	fd_set fds;
+ 
+@@ -116,7 +115,7 @@ void CGamePadDeviceListener::InputDeviceListenerThread()
+ 	{
+ 		FD_ZERO(&fds);
+ 		FD_SET(fd, &fds);
+-		if(pselect(fd + 1, &fds, NULL, NULL, &ts, &mask) == 0) continue;
++		if(pselect(fd + 1, &fds, NULL, NULL, &ts, &mask) <= 0) continue;
+ 
+ 		int length = read(fd, buffer, EVENT_BUF_LEN);
+ 		if(length < 0)

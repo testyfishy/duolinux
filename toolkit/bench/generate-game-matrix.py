@@ -557,7 +557,7 @@ def generate_matrix_chart(data: dict) -> None:
     fig.text(
         0.022,
         0.017,
-        "Data: docs/benchmarks/game_compatibility_dataset.json & .csv  ·  PS2 Dark Cloud uses built-in HLE (no BIOS)  ·  "
+        "Data: docs/benchmarks/game_compatibility_dataset.json & .csv  ·  PS2 uses ARMSX2 3.0.1 (user BIOS; Play! HLE fallback)  ·  "
         "3DS wall-clock FPS measured without overlay overhead  ·  Dates in UTC (YYYY-MM-DD)",
         color=TEXT_DIM,
         fontsize=8.4,

@@ -2210,21 +2210,65 @@ void RetroidDeckWindow::fetchMissingBiosFromRomm() {
             return;
         }
         const auto missing = m_lib->verifyBiosFiles();
-        QSet<QString> needed;
+        QHash<QString, QString> neededSys;
+        bool needPs2 = false;
         for (const BiosStatus &bs : missing) {
-            if (!bs.found || !bs.md5Match)
-                needed.insert(bs.req.fileName.toLower());
+            if (!bs.found || !bs.md5Match) {
+                neededSys.insert(bs.req.fileName.toLower(), bs.req.systemId);
+                if (bs.req.systemId == QLatin1String("ps2"))
+                    needPs2 = true;
+            }
         }
         int started = 0;
+        QSet<int> queuedIds;
         for (const RommFirmware &fw : fws) {
-            if (!needed.contains(fw.fileName.toLower()))
+            const QString low = fw.fileName.toLower();
+            if (!neededSys.contains(low))
                 continue;
             ++started;
-            const QString dst = RetroidLibrary::biosDir() + QLatin1Char('/') + fw.fileName;
+            queuedIds.insert(fw.id);
+            const QString sys = neededSys.value(low);
+            const QString subDir = (sys == QLatin1String("ps2"))
+                                       ? (RetroidLibrary::biosDir() + QStringLiteral("/ps2"))
+                                       : RetroidLibrary::biosDir();
+            QDir().mkpath(subDir);
+            const QString dst = subDir + QLatin1Char('/') + fw.fileName;
             m_rommClient->downloadFirmware(fw.id, fw.fileName, dst, [this, fw](bool dlOk, const QString &, const QString &) {
                 if (dlOk)
                     refreshCoresAndBios();
             });
+        }
+        // Also match standard Redump PS2 BIOS packs on RomM (ps2-0230a/e/j-*.bin, scph*.bin >= 4 MiB) -> BIOS/ps2/
+        if (needPs2) {
+            auto pickBestRegion = [&](const QStringList &preferredPrefixes) -> const RommFirmware * {
+                for (const QString &pfx : preferredPrefixes) {
+                    for (const RommFirmware &fw : fws) {
+                        if (queuedIds.contains(fw.id) || fw.fileSizeBytes < 4000000)
+                            continue;
+                        if (fw.fileName.toLower().startsWith(pfx) && fw.fileName.toLower().endsWith(QLatin1String(".bin")))
+                            return &fw;
+                    }
+                }
+                return nullptr;
+            };
+            const QVector<QStringList> regions = {
+                {QStringLiteral("ps2-0230a-"), QStringLiteral("ps2-0220a-"), QStringLiteral("ps2-0160a-"), QStringLiteral("scph39001"), QStringLiteral("scph70012"), QStringLiteral("scph90001")},
+                {QStringLiteral("ps2-0230e-"), QStringLiteral("ps2-0220e-")},
+                {QStringLiteral("ps2-0230j-"), QStringLiteral("ps2-0220j-")},
+            };
+            const QString ps2Dir = RetroidLibrary::biosDir() + QStringLiteral("/ps2");
+            QDir().mkpath(ps2Dir);
+            for (const QStringList &prefs : regions) {
+                if (const RommFirmware *cand = pickBestRegion(prefs)) {
+                    ++started;
+                    queuedIds.insert(cand->id);
+                    const QString dst = ps2Dir + QLatin1Char('/') + cand->fileName;
+                    m_rommClient->downloadFirmware(cand->id, cand->fileName, dst, [this](bool dlOk, const QString &, const QString &) {
+                        if (dlOk)
+                            refreshCoresAndBios();
+                    });
+                }
+            }
         }
         if (m_mgmtStatusLabel) {
             m_mgmtStatusLabel->setText(started > 0

@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
 # SM6125-optimized standalone PlayStation 2 launcher for Retroid Pocket Duo Lite.
 # - Primary engine: Native ARM64 ARMSX2 3.0.1 (/opt/armsx2/usr/bin/armsx2-qt) with
-#   ARM64 EE/IOP/VU0/VU1 JIT, 4 GB VA48 Fastmem, MTVU, and native Wayland Turnip Vulkan 1.3
-#   (automatically used when a user-supplied PS2 BIOS is present in ~/DuoLibrary/Games/BIOS/ps2
-#   or ~/.config/ARMSX2/bios, or when forced via DUO_PS2_ENGINE=armsx2).
-# - Zero-BIOS HLE fallback: Native ARM64 Play! (/opt/play-emu/Play, Cortex-A73 OpenGL/Vulkan build)
-#   used automatically when launching a ROM/ELF without an installed PS2 BIOS (or DUO_PS2_ENGINE=play).
-#   Uses Freedreno OpenGL (video.gshandler=0) + mesa_glthread=true on Adreno 610 because Play!'s
-#   mobile Vulkan storage-buffer GS renderer exhibits swizzle corruption on Turnip Adreno 610.
-# - Profile-aware duo-gamemode (Balanced 1804/950 by default, Cortex-A73 4-7 pinning + uclamp)
+#   ARM64 EE/IOP/VU0/VU1 JIT, 4 GB VA48 Fastmem, MTVU, Turnip Vulkan sysmem (LRZ ON: -14.8% GPU at 1x,
+#   +11.7% FPS / -18.9% GPU at 2x), tear-free FIFO VSync, PIPEWIRE_LATENCY=1024/48000, scoped
+#   libduo_ps2_opt.so (2 MiB THP + LITTLE A53 audio offload + 1 us timerslack), and [armsx2-top] 0.00% KWin.
+#   Automatically used when a user-supplied PS2 BIOS is present in ~/DuoLibrary/Games/BIOS/ps2
+#   or ~/.config/ARMSX2/bios, or when forced via DUO_PS2_ENGINE=armsx2.
+# - Zero-BIOS HLE fallback: Native ARM64 Play! (/opt/play-emu/Play) used automatically when
+#   launching a ROM/ELF without an installed PS2 BIOS (or DUO_PS2_ENGINE=play).
+# - Profile-aware duo-gamemode (Balanced 2016/950 quiet boost by default, A73 pinning + uclamp=640)
 # - Respects DUORETROID_GAMEMODE_OWNED=1 to keep duo-gamemode-ctl refcounts balanced
 # - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
 set -euo pipefail
 
-export TU_DEBUG="${TU_DEBUG:-noconform}"
+# Override global /etc/environment.d/60-duo-gpu.conf TU_DEBUG=noconform so desktop & DuoRetroid
+# launches get Turnip sysmem (LRZ ON -> -14.8% GPU at 1x, +11.7% FPS & -18.9% GPU at 2x).
+if [ -n "${DUO_PS2_TU_DEBUG:-}" ]; then
+    export TU_DEBUG="$DUO_PS2_TU_DEBUG"
+elif [ -z "${TU_DEBUG:-}" ] || [ "${TU_DEBUG}" = "noconform" ]; then
+    export TU_DEBUG="noconform,sysmem"
+fi
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export PIPEWIRE_LATENCY="${PIPEWIRE_LATENCY:-1024/48000}"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/duostack/duoretroid/mesa_shaders/ps2}"
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
 
@@ -136,16 +143,31 @@ else
             export QT_QPA_PLATFORM="wayland"
         fi
     fi
+    # Auto-prefer a USA PS2 BIOS (v2.30 / v2.20 / SCPH-39001) when PCSX2.ini [Filenames] BIOS is empty
+    ARMSX2_INI="${XDG_CONFIG_HOME:-$HOME/.config}/ARMSX2/inis/PCSX2.ini"
+    if [ -f "$ARMSX2_INI" ] && grep -qE '^BIOS[[:space:]]*=[[:space:]]*$' "$ARMSX2_INI" 2>/dev/null; then
+        for cand in \
+            "$HOME/DuoLibrary/Games/BIOS/ps2"/ps2-0230a-*.bin \
+            "$HOME/DuoLibrary/Games/BIOS/ps2"/ps2-0220a-*.bin \
+            "$HOME/DuoLibrary/Games/BIOS/ps2"/scph39001*.bin \
+            "$HOME/DuoLibrary/Games/BIOS/ps2"/SCPH39001*.bin \
+            "$HOME/DuoLibrary/Games/BIOS/ps2"/ps2-*a-*.bin; do
+            if [ -f "$cand" ] && [ "$(stat -c '%s' "$cand" 2>/dev/null || echo 0)" -ge 4000000 ]; then
+                sed -i "s|^BIOS[[:space:]]*=.*|BIOS = $(basename "$cand")|" "$ARMSX2_INI" 2>/dev/null || true
+                break
+            fi
+        done
+    fi
     LAUNCH_BIN="$ARMSX2_BIN"
     if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
         ROM_PATH="$1"
         shift
         case "${ROM_PATH,,}" in
             *.elf)
-                LAUNCH_ARGS=(-batch -fullscreen -elf "$ROM_PATH" "$@")
+                LAUNCH_ARGS=(-batch -fullscreen "$@" -elf "$ROM_PATH")
                 ;;
             *)
-                LAUNCH_ARGS=(-batch -fullscreen -fastboot -- "$ROM_PATH" "$@")
+                LAUNCH_ARGS=(-batch -fullscreen -fastboot "$@" -- "$ROM_PATH")
                 ;;
         esac
     elif [ $# -eq 0 ]; then
@@ -155,10 +177,25 @@ else
     fi
 fi
 
-# When DuoRetroid already owns duo-gamemode-ctl, exec directly with A73 pinning and no double refcount
+# Scoped 2 MiB THP + LITTLE A53 audio offload + 1 us timerslack micro-shim
+export DUO_PS2_THP="${DUO_PS2_THP:-1}"
+export DUO_PS2_THREAD_PIN="${DUO_PS2_THREAD_PIN:-1}"
+export DUO_PS2_TIMERSLACK="${DUO_PS2_TIMERSLACK:-1}"
+USE_INNER_PIN=0
+if [ -r /usr/local/lib/libduo_ps2_opt.so ] && { [ "$DUO_PS2_THP" != "0" ] || [ "$DUO_PS2_THREAD_PIN" != "0" ] || [ "$DUO_PS2_TIMERSLACK" != "0" ]; }; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/libduo_ps2_opt.so:*) ;;
+        *) export LD_PRELOAD="/usr/local/lib/libduo_ps2_opt.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+    if [ "$ENGINE" = "armsx2" ] && [ "$DUO_PS2_THREAD_PIN" != "0" ]; then
+        USE_INNER_PIN=1
+    fi
+fi
+
+# When DuoRetroid already owns duo-gamemode-ctl, exec directly with no double refcount
 if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
     LAUNCH_PREFIX=()
-    if command -v taskset >/dev/null 2>&1; then
+    if [ "$USE_INNER_PIN" -eq 0 ] && command -v taskset >/dev/null 2>&1; then
         LAUNCH_PREFIX+=(taskset -c 4-7)
     fi
     if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
@@ -174,6 +211,9 @@ if [ "$FAN_PROF" != "quiet" ] && command -v uclampset >/dev/null 2>&1 && uclamps
 fi
 
 if [ -x /usr/local/bin/duo-gamemode ]; then
+    if [ "$USE_INNER_PIN" -eq 1 ]; then
+        exec env DUO_GAMEMODE_NO_TASKSET=1 /usr/local/bin/duo-gamemode "${UCLAMP_PREFIX[@]}" "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
+    fi
     exec /usr/local/bin/duo-gamemode "${UCLAMP_PREFIX[@]}" "$LAUNCH_BIN" "${LAUNCH_ARGS[@]}"
 fi
 

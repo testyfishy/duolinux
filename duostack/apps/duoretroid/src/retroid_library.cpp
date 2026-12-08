@@ -1023,7 +1023,36 @@ QVector<BiosStatus> RetroidLibrary::verifyBiosFiles() const {
             if (st.found)
                 break;
         }
-        if (st.found) {
+        if (!st.found && req.systemId == QLatin1String("ps2")) {
+            // Accept any genuine >= 4 MiB PS2 BIOS dump (e.g. Redump ps2-0230a-*.bin or SCPH-*.bin) in BIOS/ps2/
+            const QString ps2Dir = dir + QStringLiteral("/ps2");
+            const QFileInfoList entries = QDir(ps2Dir).entryInfoList(QDir::Files | QDir::Readable);
+            QFileInfo best;
+            auto rankPs2 = [](const QString &name) -> int {
+                const QString l = name.toLower();
+                if (l.startsWith(QLatin1String("ps2-0230a"))) return 100;
+                if (l.startsWith(QLatin1String("ps2-0220a")) || l.contains(QLatin1String("39001"))) return 90;
+                if (l.startsWith(QLatin1String("ps2-")) && l.contains(QLatin1String("a-"))) return 80;
+                return 50;
+            };
+            int bestRank = -1;
+            for (const QFileInfo &fi : entries) {
+                const QString ext = fi.suffix().toLower();
+                if ((ext == QLatin1String("bin") || ext == QLatin1String("rom")) && fi.size() >= 4000000) {
+                    const int r = rankPs2(fi.fileName());
+                    if (r > bestRank) {
+                        bestRank = r;
+                        best = fi;
+                    }
+                }
+            }
+            if (best.exists()) {
+                st.found = true;
+                st.resolvedPath = best.absoluteFilePath();
+                st.actualMd5 = computeFileMd5(st.resolvedPath);
+                st.md5Match = true;
+            }
+        } else if (st.found) {
             st.actualMd5 = computeFileMd5(st.resolvedPath);
             st.md5Match = req.expectedMd5.isEmpty() ||
                           (st.actualMd5.compare(req.expectedMd5, Qt::CaseInsensitive) == 0);
