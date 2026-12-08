@@ -1,6 +1,6 @@
 # Verified Game Compatibility & Performance Matrix
 
-> **Summary:** **19 hardware-tested titles** (**28 verified scene & preset runs** — `20` 🟢 Locked · `2` 🔵 Near-Locked · `4` 🟡 Playable · `2` 🔴 Partial) across **Steam / PC** and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
+> **Summary:** **27 hardware-tested titles** (**36 verified scene & preset runs** — `24` 🟢 Locked · `2` 🔵 Near-Locked · `5` 🟡 Playable · `3` 🔴 Partial · `2` ⚫ Unplayable) across **Steam / PC** and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
 >
 > **Scope & Test Conditions:** Real, player-controlled in-game gameplay only — no title screens or menus. All runs were measured on the **Retroid Pocket Duo Lite** using **DuoLinux Balanced Mode** (quiet fan cap `PWM ≤ 80`) with exact UTC test dates (`YYYY-MM-DD`).
 >
@@ -16,6 +16,7 @@
 | 🔵 **Near-Locked** | `90% – 97.9%` of native target — smooth gameplay with minor dips below target |
 | 🟡 **Playable** | `65% – 89.9%` of native target — noticeably below full speed, still responsive and playable |
 | 🔴 **Partial** | `< 65%` of native target — boots and renders cleanly, runs noticeably slow |
+| ⚫ **Unplayable** | Fails to reach active gameplay (hangs or crashes during startup) |
 
 ---
 
@@ -29,8 +30,16 @@
 | **Final Fantasy VI Pixel Remaster** | Steam | Narshe Town (Standing) | 540p → 1080p | **54.63** (60) | 48.51 | 1.14 ms | 🔵 Near-Locked | 2026-12-07 |
 | **Final Fantasy VI Pixel Remaster** | Steam | Narshe Town (Walking) | 540p → 1080p | **46.49** (60) | 41.08 | 1.28 ms | 🟡 Playable | 2026-12-07 |
 | **Final Fantasy VI Pixel Remaster** | Steam | Narshe ATB Guard Combat | 540p → 1080p | **42.14** (60) | 30.32 | 4.10 ms | 🟡 Playable | 2026-12-07 |
+| **Crypt of the NecroDancer** | Steam | Zone 1-1 Crypt Dungeon (Active Rhythm Combat) | 1080p (60 Hz) | **60.26** (60) | 56.64 | 0.27 ms | 🟢 Locked | 2026-12-08 |
+| **Ara Fell: Enhanced Edition** | Steam | Ancient Ruins (Active Exploration) | 1080p (60 Hz) | **59.45** (60) | 51.74 | 0.76 ms | 🟢 Locked | 2026-12-08 |
+| **Shadows of Adam** | Steam | The Tangle Forest (Active Exploration) | 1080p (60 Hz) | **59.85** (60) | 59.81 | 0.01 ms | 🟢 Locked | 2026-12-08 |
+| **Evoland 2** | Steam | Opening Dungeon (Exploration & Combat) | 540p → 1080p | **60.26** (60) | 54.93 | 0.82 ms | 🟢 Locked | 2026-12-08 |
+| **Cosmic Star Heroine** | Steam | Rhomu Courtyard (Active Rain Exploration) | 540p → 1080p | **45.09** (60) | 38.55 | 1.06 ms | 🟡 Playable | 2026-12-08 |
+| **Thomas Was Alone** | Steam | Level 1.1 (Platforming) | 1080p | **3.16** (60) | 2.61 | 86.58 ms | 🔴 Partial | 2026-12-08 |
+| **Turnip Boy Commits Tax Evasion** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **Cat Quest** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
 
-*Notes:* *Slay the Spire* and *Brotato* reach `93.7 FPS` and `113.8 FPS` uncapped; both default to a `60 Hz` panel lock for cooler, quieter play. *Final Fantasy VI Pixel Remaster* was verified across standing, walking, and turn-based combat with `10/10` clean cold launches.
+*Notes:* *Slay the Spire* and *Brotato* reach `93.7 FPS` and `113.8 FPS` uncapped; both default to a `60 Hz` panel lock for cooler, quieter play. *Final Fantasy VI Pixel Remaster* was verified across standing, walking, and turn-based combat with `10/10` clean cold launches. *Crypt of the NecroDancer*, *Ara Fell: Enhanced Edition*, *Shadows of Adam*, *Evoland 2*, and *Cosmic Star Heroine* all run with zero audio dropouts under Balanced Mode. *Thomas Was Alone* renders cleanly in gameplay but runs very slowly; *Turnip Boy Commits Tax Evasion* and *Cat Quest* currently hang during startup initialization before reaching the title screen.
 
 ---
 

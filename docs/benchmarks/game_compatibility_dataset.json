@@ -8,12 +8,13 @@
     "Locked": ">= 98% of native target FPS (full-speed gameplay)",
     "Near-Locked": "90% - 97.9% of native target FPS (smooth with minor dips)",
     "Playable": "65% - 89.9% of native target FPS (below full speed, still playable)",
-    "Partial": "< 65% of native target FPS (renders cleanly, runs noticeably slow)"
+    "Partial": "< 65% of native target FPS (renders cleanly, runs noticeably slow)",
+    "Unplayable": "Fails to reach active gameplay (hangs or crashes during startup)"
   },
   "last_updated": "2026-12-08",
   "summary": {
-    "unique_games": 19,
-    "tested_entries": 28,
+    "unique_games": 27,
+    "tested_entries": 36,
     "platforms_covered": [
       "Steam",
       "SNES",
@@ -27,10 +28,11 @@
       "PS2"
     ],
     "status_counts": {
-      "Locked": 20,
+      "Locked": 24,
       "Near-Locked": 2,
-      "Playable": 4,
-      "Partial": 2
+      "Playable": 5,
+      "Partial": 3,
+      "Unplayable": 2
     }
   },
   "games": [
@@ -123,6 +125,126 @@
       "status": "Playable",
       "date_tested": "2026-12-07",
       "notes": "Turn-based Magitek Armor battle (38.81 median FPS); menus and commands responsive"
+    },
+    {
+      "game": "Crypt of the NecroDancer",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Zone 1-1 Crypt Dungeon (Active Rhythm Combat)",
+      "resolution": "1080p (60 Hz)",
+      "target_fps": 60,
+      "avg_fps": 60.26,
+      "low_1pct_fps": 56.64,
+      "sd_ms": 0.27,
+      "pct_of_target": 100.0,
+      "status": "Locked",
+      "date_tested": "2026-12-08",
+      "notes": "Steady 60.29 median FPS with ultra-tight beat pacing, quiet fan, and 0 audio drops"
+    },
+    {
+      "game": "Ara Fell: Enhanced Edition",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Ancient Ruins (Active Exploration)",
+      "resolution": "1080p (60 Hz)",
+      "target_fps": 60,
+      "avg_fps": 59.45,
+      "low_1pct_fps": 51.74,
+      "sd_ms": 0.76,
+      "pct_of_target": 99.1,
+      "status": "Locked",
+      "date_tested": "2026-12-08",
+      "notes": "59.77 median FPS, whisper-quiet cooling (56 C), and 0 audio drops"
+    },
+    {
+      "game": "Shadows of Adam",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "The Tangle Forest (Active Exploration)",
+      "resolution": "1080p (60 Hz)",
+      "target_fps": 60,
+      "avg_fps": 59.85,
+      "low_1pct_fps": 59.81,
+      "sd_ms": 0.01,
+      "pct_of_target": 99.8,
+      "status": "Locked",
+      "date_tested": "2026-12-08",
+      "notes": "Rock-solid 59.86 median FPS locked to the 60 Hz display with 0 audio drops"
+    },
+    {
+      "game": "Evoland 2",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Opening Dungeon (Exploration & Combat)",
+      "resolution": "540p -> 1080p",
+      "target_fps": 60,
+      "avg_fps": 60.26,
+      "low_1pct_fps": 54.93,
+      "sd_ms": 0.82,
+      "pct_of_target": 100.0,
+      "status": "Locked",
+      "date_tested": "2026-12-08",
+      "notes": "59.81 median FPS at crisp 540p->1080p scaling, quiet fan, and 0 audio drops"
+    },
+    {
+      "game": "Cosmic Star Heroine",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Rhomu Courtyard (Active Rain Exploration)",
+      "resolution": "540p -> 1080p",
+      "target_fps": 60,
+      "avg_fps": 45.09,
+      "low_1pct_fps": 38.55,
+      "sd_ms": 1.06,
+      "pct_of_target": 75.2,
+      "status": "Playable",
+      "date_tested": "2026-12-08",
+      "notes": "Smooth 45.40 median FPS with consistent pacing and 0 audio drops"
+    },
+    {
+      "game": "Thomas Was Alone",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Level 1.1 (Platforming)",
+      "resolution": "1080p",
+      "target_fps": 60,
+      "avg_fps": 3.16,
+      "low_1pct_fps": 2.61,
+      "sd_ms": 86.58,
+      "pct_of_target": 5.3,
+      "status": "Partial",
+      "date_tested": "2026-12-08",
+      "notes": "Boots and renders cleanly with 0 audio drops, but runs very slowly during gameplay"
+    },
+    {
+      "game": "Turnip Boy Commits Tax Evasion",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Startup Initialization",
+      "resolution": "1080p",
+      "target_fps": 60,
+      "avg_fps": 0.0,
+      "low_1pct_fps": null,
+      "sd_ms": null,
+      "pct_of_target": 0.0,
+      "status": "Unplayable",
+      "date_tested": "2026-12-08",
+      "notes": "Hangs on black screen during startup initialization before reaching the title menu"
+    },
+    {
+      "game": "Cat Quest",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Startup Initialization",
+      "resolution": "1080p",
+      "target_fps": 60,
+      "avg_fps": 0.0,
+      "low_1pct_fps": null,
+      "sd_ms": null,
+      "pct_of_target": 0.0,
+      "status": "Unplayable",
+      "date_tested": "2026-12-08",
+      "notes": "Hangs during startup loading before rendering the title menu"
     },
     {
       "game": "Chrono Trigger",

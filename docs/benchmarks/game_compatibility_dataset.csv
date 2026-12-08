@@ -5,6 +5,14 @@ CrossCode,Steam,Hideout Entrance (Night Traversal & Effects),675p (60 Hz),60,59.
 Final Fantasy VI Pixel Remaster,Steam,Narshe Town (Standing),540p -> 1080p,60,54.63,48.51,1.14,91.1,Near-Locked,2026-12-07,"Windows release; steady pacing, 10/10 clean cold launches"
 Final Fantasy VI Pixel Remaster,Steam,Narshe Town (Walking),540p -> 1080p,60,46.49,41.08,1.28,77.5,Playable,2026-12-07,Active town movement (47.07 median FPS); consistent frame pacing
 Final Fantasy VI Pixel Remaster,Steam,Narshe ATB Guard Combat,540p -> 1080p,60,42.14,30.32,4.1,70.2,Playable,2026-12-07,Turn-based Magitek Armor battle (38.81 median FPS); menus and commands responsive
+Crypt of the NecroDancer,Steam,Zone 1-1 Crypt Dungeon (Active Rhythm Combat),1080p (60 Hz),60,60.26,56.64,0.27,100.0,Locked,2026-12-08,"Steady 60.29 median FPS with ultra-tight beat pacing, quiet fan, and 0 audio drops"
+Ara Fell: Enhanced Edition,Steam,Ancient Ruins (Active Exploration),1080p (60 Hz),60,59.45,51.74,0.76,99.1,Locked,2026-12-08,"59.77 median FPS, whisper-quiet cooling (56 C), and 0 audio drops"
+Shadows of Adam,Steam,The Tangle Forest (Active Exploration),1080p (60 Hz),60,59.85,59.81,0.01,99.8,Locked,2026-12-08,"Rock-solid 59.86 median FPS locked to the 60 Hz display with 0 audio drops"
+Evoland 2,Steam,Opening Dungeon (Exploration & Combat),540p -> 1080p,60,60.26,54.93,0.82,100.0,Locked,2026-12-08,"59.81 median FPS at crisp 540p->1080p scaling, quiet fan, and 0 audio drops"
+Cosmic Star Heroine,Steam,Rhomu Courtyard (Active Rain Exploration),540p -> 1080p,60,45.09,38.55,1.06,75.2,Playable,2026-12-08,"Smooth 45.40 median FPS with consistent pacing and 0 audio drops"
+Thomas Was Alone,Steam,Level 1.1 (Platforming),1080p,60,3.16,2.61,86.58,5.3,Partial,2026-12-08,"Boots and renders cleanly with 0 audio drops, but runs very slowly during gameplay"
+Turnip Boy Commits Tax Evasion,Steam,Startup Initialization,1080p,60,0.0,,,0.0,Unplayable,2026-12-08,"Hangs on black screen during startup initialization before reaching the title menu"
+Cat Quest,Steam,Startup Initialization,1080p,60,0.0,,,0.0,Unplayable,2026-12-08,"Hangs during startup loading before rendering the title menu"
 Chrono Trigger,SNES,1000 A.D. Overworld (Clouds & Movement),1x Native (CRT),60,59.9,59.07,0.057,99.8,Locked,2026-12-07,"Silent fan (0 RPM), 0 audio drops"
 Chrono Trigger,SNES,1000 A.D. Millennial Fair (Heavy Sprites),1x Native (CRT),60,59.94,58.98,0.108,99.9,Locked,2026-12-07,"Heavy sprite stress scene, 0 audio drops"
 EarthBound,SNES,Onett (Active Town Exploration),1x Native (CRT),60,59.99,59.39,0.114,100.0,Locked,2026-12-07,"Low-power efficiency mode, 0 audio drops"

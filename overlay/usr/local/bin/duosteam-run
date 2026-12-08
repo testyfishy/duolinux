@@ -14,8 +14,10 @@ GAME_ID=""
 WORKDIR=""
 PREFIX=""
 CPU_MODE="box64-tuned"
+CPU_SET="0"
 GPU_MODE="dxvk"
 RES_MODE="675p"
+RES_SET="0"
 WINDOW_MODE="borderless"
 FPS_CAP="0"
 FPS_SET="0"
@@ -98,9 +100,9 @@ while [ $# -gt 0 ]; do
         --workdir)        WORKDIR="${2:-}"; shift 2 ;;
         --prefix)         PREFIX="${2:-}"; shift 2 ;;
         --runtime)        RUNTIME_MODE="${2:-auto}"; shift 2 ;;
-        --cpu)            CPU_MODE="${2:-box64-tuned}"; shift 2 ;;
+        --cpu)            CPU_MODE="${2:-box64-tuned}"; CPU_SET="1"; shift 2 ;;
         --gpu)            GPU_MODE="${2:-dxvk}"; shift 2 ;;
-        --res)            RES_MODE="${2:-675p}"; shift 2 ;;
+        --res)            RES_MODE="${2:-675p}"; RES_SET="1"; shift 2 ;;
         --window-mode)    WINDOW_MODE="${2:-borderless}"; shift 2 ;;
         --borderless)     WINDOW_MODE="borderless"; shift ;;
         --fps)            FPS_CAP="${2:-0}"; FPS_SET="1"; shift 2 ;;
@@ -339,6 +341,23 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_FEX_HALFBARRIER="${lline#HB=}"
                 fi
                 ;;
+            CPU=*)
+                if [ "$CPU_SET" = "0" ] && [ -n "${lline#CPU=}" ]; then
+                    CPU_MODE="${lline#CPU=}"
+                fi
+                ;;
+            RES=*)
+                if [ "$RES_SET" = "0" ] && [ -n "${lline#RES=}" ]; then
+                    RES_MODE="${lline#RES=}"
+                    case "$RES_MODE" in
+                        540p)   RES_WH="960x540" ;;
+                        576p)   RES_WH="1024x576" ;;
+                        675p)   RES_WH="1200x675" ;;
+                        720p)   RES_WH="1280x720" ;;
+                        native) RES_WH="" ;;
+                    esac
+                fi
+                ;;
             ARG=*)
                 LEDGER_EXTRA_ARGS+=("${lline#ARG=}")
                 ;;
@@ -375,6 +394,14 @@ try:
                     print("DXVK=" + dc)
             if "fexHalfBarrierTso" in g and isinstance(g["fexHalfBarrierTso"], bool):
                 print("HB=" + ("1" if g["fexHalfBarrierTso"] else "0"))
+            if "cpu" in g and isinstance(g["cpu"], str):
+                cm = g["cpu"].strip()
+                if cm in ("box64-tuned", "box64-safe", "hangover-fex", "fex"):
+                    print("CPU=" + cm)
+            if "res" in g and isinstance(g["res"], str):
+                rm = g["res"].strip()
+                if rm in ("540p", "576p", "675p", "720p", "native"):
+                    print("RES=" + rm)
             if "extraArgs" in g and isinstance(g["extraArgs"], list):
                 for item in g["extraArgs"]:
                     s = str(item).strip()
@@ -1083,6 +1110,8 @@ def asar_tree_has_bad_node(tree, unpacked_root, prefix=""):
             if asar_tree_has_bad_node(entry, unpacked_root, rel):
                 return True
         elif name.lower().endswith(".node"):
+            if "greenworks" in name.lower():
+                continue
             upath = os.path.join(unpacked_root, rel)
             if not (os.path.isfile(upath) and is_arm64_elf(upath)):
                 return True
@@ -1099,6 +1128,8 @@ def has_incompatible_native_node(d):
             if scanned > 4096:
                 break
             if fn.lower().endswith(".node"):
+                if "greenworks" in fn.lower():
+                    continue
                 fp = os.path.join(root, fn)
                 if not is_arm64_elf(fp):
                     return True
@@ -2624,7 +2655,19 @@ elif [ "$RUNTIME_KIND" = "native-arm64-renpy" ]; then
 elif [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
     ELECTRON_OZONE="${RENV[DUOSTEAM_ELECTRON_OZONE]:-${ELECTRON_OZONE_OPT:-wayland}}"
     ELECTRON_SCALE="${RENV[DUOSTEAM_ELECTRON_SCALE]:-${DUOSTEAM_CHROMIUM_SCALE:-1}}"
-    CMD+=("$ARM64_ELECTRON_BIN" "$ELECTRON_APP_TARGET"
+    ELECTRON_ENTRY="$ELECTRON_APP_TARGET"
+    ELECTRON_BOOTSTRAP=""
+    if [ -f "/usr/share/duosteam/electron/duosteam-electron-bootstrap.js" ]; then
+        ELECTRON_BOOTSTRAP="/usr/share/duosteam/electron/duosteam-electron-bootstrap.js"
+    elif [ -f "${ARM64_ELECTRON_DIR}/duosteam-electron-bootstrap.js" ]; then
+        ELECTRON_BOOTSTRAP="${ARM64_ELECTRON_DIR}/duosteam-electron-bootstrap.js"
+    fi
+    if [ -n "$ELECTRON_BOOTSTRAP" ]; then
+        RENV["DUOSTEAM_ELECTRON_TARGET"]="$ELECTRON_APP_TARGET"
+        RENV["DUOSTEAM_ELECTRON_RESOURCES"]="$(dirname "$ELECTRON_APP_TARGET")"
+        ELECTRON_ENTRY="$ELECTRON_BOOTSTRAP"
+    fi
+    CMD+=("$ARM64_ELECTRON_BIN" "$ELECTRON_ENTRY"
           "--user-data-dir=${ELECTRON_USER_DATA_DIR}"
           "--class=duosteam-electron"
           "--no-sandbox"
@@ -3098,9 +3141,11 @@ manage_steam_shim() {
     if [ "$STEAM_MODE" = "shim" ]; then
         # Deep-tree search up to depth 8 (handles Unreal Engine & nested Unity plugins!)
         local dll
+        local shimmed_origs=()
         while IFS= read -r -d '' dll; do
             local orig="${dll}.duosteam.orig"
             [ ! -f "$orig" ] && cp -a "$dll" "$orig"
+            shimmed_origs+=("$orig")
             cp --remove-destination -f /opt/duosteam/gbe_fork/x64/steam_api64.dll "$dll"
         done < <(find "$WORKDIR" -maxdepth 8 \
                  \( -name "drive_c" -o -name ".DepotDownloader" -o -name "steam_settings" \) -prune -o \
@@ -3109,10 +3154,75 @@ manage_steam_shim() {
         while IFS= read -r -d '' dll; do
             local orig="${dll}.duosteam.orig"
             [ ! -f "$orig" ] && cp -a "$dll" "$orig"
+            shimmed_origs+=("$orig")
             cp --remove-destination -f /opt/duosteam/gbe_fork/x32/steam_api.dll "$dll"
         done < <(find "$WORKDIR" -maxdepth 8 \
                  \( -name "drive_c" -o -name ".DepotDownloader" -o -name "steam_settings" \) -prune -o \
                  -type f -iname "steam_api.dll" -print0 2>/dev/null)
+
+        # Auto-generate steam_settings/steam_interfaces.txt for legacy Steamworks SDK (<1.37,
+        # lacking SteamInternal_CreateInterface) so gbe_fork never pops a fatal interface dialog.
+        if [ "${#shimmed_origs[@]}" -gt 0 ] && command -v python3 >/dev/null 2>&1; then
+            python3 - "$WORKDIR" "${shimmed_origs[@]}" <<'PY' 2>/dev/null || true
+import os, re, sys
+wdir = sys.argv[1]
+origs = sys.argv[2:]
+pats = [
+    rb"SteamClient\d{3}", rb"SteamGameServer\d{3}", rb"SteamGameServerStats\d{3}",
+    rb"SteamUser\d{3}", rb"SteamFriends\d{3}", rb"SteamUtils\d{3}",
+    rb"SteamMatchMaking\d{3}", rb"SteamMatchMakingServers\d{3}",
+    rb"STEAMUSERSTATS_INTERFACE_VERSION\d{3}", rb"STEAMAPPS_INTERFACE_VERSION\d{3}",
+    rb"SteamNetworking\d{3}", rb"STEAMREMOTESTORAGE_INTERFACE_VERSION\d{3}",
+    rb"STEAMSCREENSHOTS_INTERFACE_VERSION\d{3}", rb"STEAMHTTP_INTERFACE_VERSION\d{3}",
+    rb"STEAMUNIFIEDMESSAGES_INTERFACE_VERSION\d{3}", rb"STEAMUGC_INTERFACE_VERSION\d{3}",
+    rb"STEAMAPPLIST_INTERFACE_VERSION\d{3}", rb"STEAMMUSIC_INTERFACE_VERSION\d{3}",
+    rb"STEAMMUSICREMOTE_INTERFACE_VERSION\d{3}", rb"STEAMHTMLSURFACE_INTERFACE_VERSION_\d{3}",
+    rb"STEAMINVENTORY_INTERFACE_V\d{3}", rb"STEAMVIDEO_INTERFACE_V\d{3}",
+    rb"SteamMasterServerUpdater\d{3}", rb"SteamController\d{3}",
+    rb"STEAMCONTROLLER_INTERFACE_VERSION\d*", rb"SteamInput\d{3}",
+]
+for orig in origs:
+    if not os.path.isfile(orig):
+        continue
+    try:
+        data = open(orig, "rb").read()
+    except Exception:
+        continue
+    if b"SteamInternal_CreateInterface" in data:
+        continue
+    dll_dir = os.path.dirname(orig)
+    sdir = os.path.join(dll_dir, "steam_settings")
+    out_p = os.path.join(sdir, "steam_interfaces.txt")
+    if os.path.isfile(out_p) and os.path.getsize(out_p) > 0:
+        continue
+    found = []
+    scan_blobs = [data]
+    for extra in ("SteamworksNative.dll",):
+        ep = os.path.join(dll_dir, extra)
+        if os.path.isfile(ep):
+            try:
+                scan_blobs.append(open(ep, "rb").read())
+            except Exception:
+                pass
+    for blob in scan_blobs:
+        for pat in pats:
+            for m in re.findall(pat, blob):
+                s = m.decode("ascii", "ignore")
+                if s and s not in found:
+                    found.append(s)
+    if found:
+        os.makedirs(sdir, exist_ok=True)
+        with open(out_p, "w", encoding="utf-8") as f:
+            f.write("\n".join(found) + "\n")
+        if dll_dir != wdir:
+            wsdir = os.path.join(wdir, "steam_settings")
+            wout = os.path.join(wsdir, "steam_interfaces.txt")
+            if not (os.path.isfile(wout) and os.path.getsize(wout) > 0):
+                os.makedirs(wsdir, exist_ok=True)
+                with open(wout, "w", encoding="utf-8") as f:
+                    f.write("\n".join(found) + "\n")
+PY
+        fi
 
         local eff_name="${ACCOUNT_NAME:-DuoPlayer}"
         local eff_id="${STEAMID64:-76561198000000001}"

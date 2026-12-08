@@ -76,7 +76,7 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
 
 ## 🎯 Verified Game Performance Matrix
 
-Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **19 hardware-tested titles** (**28 verified scene & preset runs**: `20` 🟢 Locked · `2` 🔵 Near-Locked · `4` 🟡 Playable · `2` 🔴 Partial) across **Steam** and **9 consoles**.
+Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **27 hardware-tested titles** (**36 verified scene & preset runs**: `24` 🟢 Locked · `2` 🔵 Near-Locked · `5` 🟡 Playable · `3` 🔴 Partial · `2` ⚫ Unplayable) across **Steam** and **9 consoles**.
 
 | Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Status | Date |
 |---|---|---|---|---:|---:|---|---|
@@ -84,6 +84,14 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **Brotato** | Steam | Wave 3 Swarm Arena | 1080p (60 Hz) | **60.04** (60) | 49.95 | 🟢 Locked | 2026-12-06 |
 | **CrossCode** | Steam | Hideout Entrance (Night) | 675p (60 Hz) | **59.64** (60) | 55.69 | 🟢 Locked | 2026-12-06 |
 | **Final Fantasy VI Pixel Remaster** | Steam | Narshe (Stand / Walk / ATB) | 540p → 1080p | **54.63** / 46.49 / 42.14 (60) | 48.51 / 41.08 / 30.32 | 🔵 Near-Locked / 🟡 Playable | 2026-12-07 |
+| **Crypt of the NecroDancer** | Steam | Zone 1-1 Crypt Dungeon | 1080p (60 Hz) | **60.26** (60) | 56.64 | 🟢 Locked | 2026-12-08 |
+| **Ara Fell: Enhanced Edition** | Steam | Ancient Ruins Exploration | 1080p (60 Hz) | **59.45** (60) | 51.74 | 🟢 Locked | 2026-12-08 |
+| **Shadows of Adam** | Steam | The Tangle Forest | 1080p (60 Hz) | **59.85** (60) | 59.81 | 🟢 Locked | 2026-12-08 |
+| **Evoland 2** | Steam | Opening Dungeon Combat | 540p → 1080p | **60.26** (60) | 54.93 | 🟢 Locked | 2026-12-08 |
+| **Cosmic Star Heroine** | Steam | Rhomu Courtyard Rain | 540p → 1080p | **45.09** (60) | 38.55 | 🟡 Playable | 2026-12-08 |
+| **Thomas Was Alone** | Steam | Level 1.1 Platforming | 1080p | **3.16** (60) | 2.61 | 🔴 Partial | 2026-12-08 |
+| **Turnip Boy Commits Tax Evasion** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
+| **Cat Quest** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **Chrono Trigger** | SNES | Overworld & Millennial Fair | 1× Native (CRT) | **59.90–59.94** (60) | 58.98 | 🟢 Locked | 2026-12-07 |
 | **EarthBound** | SNES | Onett Town Exploration | 1× Native (CRT) | **59.99** (60) | 59.39 | 🟢 Locked | 2026-12-07 |
 | **Golden Sun** | GBA | Vale Town Thunderstorm | 1× Native (LCD) | **60.07** (60) | 58.58 | 🟢 Locked | 2026-12-07 |
@@ -100,7 +108,7 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **Dark Cloud** | PS2 | Norune Village 3D | 1× Native *(2× HD)* | **59.74** *(52.19)* (60) | 52.07 *(47.18)* | 🟢 Locked *(🟡 2×)* | 2026-12-08 |
 | **Dirge of Cerberus: Final Fantasy VII** | PS2 | Ch. 1 Kalm Rooftop 3D | 1× Native | **35.59** (60) | 26.22 | 🔴 Partial | 2026-12-08 |
 
-- [**Full 28-Run Compatibility Tables, Frame SD & Notes (`docs/GAME_COMPATIBILITY.md`)**](docs/GAME_COMPATIBILITY.md)
+- [**Full 36-Run Compatibility Tables, Frame SD & Notes (`docs/GAME_COMPATIBILITY.md`)**](docs/GAME_COMPATIBILITY.md)
 - [**Filterable Interactive Table on GitHub (`game_compatibility_dataset.csv`)**](docs/benchmarks/game_compatibility_dataset.csv)
 - [**Machine-Readable Dataset (`game_compatibility_dataset.json`)**](docs/benchmarks/game_compatibility_dataset.json)
 
