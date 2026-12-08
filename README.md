@@ -76,7 +76,7 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
 
 ## 🎯 Verified Game Performance Matrix
 
-Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **27 hardware-tested titles** (**36 verified scene & preset runs**: `24` 🟢 Locked · `2` 🔵 Near-Locked · `5` 🟡 Playable · `3` 🔴 Partial · `2` ⚫ Unplayable) across **Steam** and **9 consoles**.
+Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **35 hardware-tested titles** (**44 verified scene & preset runs**: `27` 🟢 Locked · `4` 🔵 Near-Locked · `5` 🟡 Playable · `4` 🔴 Partial · `4` ⚫ Unplayable) across **Steam** and **9 consoles**.
 
 | Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Status | Date |
 |---|---|---|---|---:|---:|---|---|
@@ -92,6 +92,14 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **Thomas Was Alone** | Steam | Level 1.1 Platforming | 1080p | **3.16** (60) | 2.61 | 🔴 Partial | 2026-12-08 |
 | **Turnip Boy Commits Tax Evasion** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **Cat Quest** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
+| **Ys Origin** | Steam | Darm Tower 1F Combat | 1080p (60 Hz) | **59.81** (60) | 58.13 | 🟢 Locked | 2026-12-08 |
+| **The Banner Saga** | Steam | Strand Great Hall Battle | 540p → 1080p | **69.85** (60) | 52.30 | 🟢 Locked | 2026-12-08 |
+| **Sonic CD** | Steam | Palmtree Panic Zone 1 | 1080p (60 Hz) | **60.06** (60) | 59.53 | 🟢 Locked | 2026-12-08 |
+| **CHRONO TRIGGER** | Steam | 1000 A.D. Overworld | 1080p | **58.51** (60) | 43.71 | 🔵 Near-Locked | 2026-12-08 |
+| **Disgaea PC** | Steam | Overlord's Castle 3D | 1080p | **54.45** (60) | 49.56 | 🔵 Near-Locked | 2026-12-08 |
+| **The Legend of Heroes: Trails in the Sky** | Steam | Prologue Transition | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-08 |
+| **FINAL FANTASY VII (2013)** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
+| **Mega Man Legacy Collection** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **Chrono Trigger** | SNES | Overworld & Millennial Fair | 1× Native (CRT) | **59.90–59.94** (60) | 58.98 | 🟢 Locked | 2026-12-07 |
 | **EarthBound** | SNES | Onett Town Exploration | 1× Native (CRT) | **59.99** (60) | 59.39 | 🟢 Locked | 2026-12-07 |
 | **Golden Sun** | GBA | Vale Town Thunderstorm | 1× Native (LCD) | **60.07** (60) | 58.58 | 🟢 Locked | 2026-12-07 |
@@ -108,7 +116,7 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **Dark Cloud** | PS2 | Norune Village 3D | 1× Native *(2× HD)* | **59.74** *(52.19)* (60) | 52.07 *(47.18)* | 🟢 Locked *(🟡 2×)* | 2026-12-08 |
 | **Dirge of Cerberus: Final Fantasy VII** | PS2 | Ch. 1 Kalm Rooftop 3D | 1× Native | **35.59** (60) | 26.22 | 🔴 Partial | 2026-12-08 |
 
-- [**Full 36-Run Compatibility Tables, Frame SD & Notes (`docs/GAME_COMPATIBILITY.md`)**](docs/GAME_COMPATIBILITY.md)
+- [**Full 44-Run Compatibility Tables, Frame SD & Notes (`docs/GAME_COMPATIBILITY.md`)**](docs/GAME_COMPATIBILITY.md)
 - [**Filterable Interactive Table on GitHub (`game_compatibility_dataset.csv`)**](docs/benchmarks/game_compatibility_dataset.csv)
 - [**Machine-Readable Dataset (`game_compatibility_dataset.json`)**](docs/benchmarks/game_compatibility_dataset.json)
 

@@ -2455,7 +2455,7 @@ else
             RENV["DXVK_FRAME_PACE"]="low-latency"
             ;;
         dxvk)
-            RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
+            RENV["WINEDLLOVERRIDES"]="ddraw=b;d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
             ;;
         wined3d-gl)
             RENV["WINEDLLOVERRIDES"]="ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=b;mscoree,mshtml,winemenubuilder.exe="
@@ -3054,8 +3054,12 @@ provision_prefix() {
             dxvk)
                 cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/arm64ec/{d3d8,d3d9,d3d10core,d3d11,dxgi}.dll "$sys32/" 2>/dev/null || true
                 cp --remove-destination -f /opt/duosteam/vkd3d-proton/arm64ec/{d3d12,d3d12core}.dll "$sys32/" 2>/dev/null || true
-                cp --remove-destination -f /opt/duosteam/dxvk-sarek/x32/{ddraw,d3d8}.dll "$sys64/" 2>/dev/null || true
-                cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/x32/{d3d9,d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
+                if [ -f "$bak64/ddraw.dll" ]; then
+                    cp --remove-destination -f "$bak64/ddraw.dll" "$sys64/ddraw.dll" 2>/dev/null || true
+                elif [ -f "/usr/lib/wine/i386-windows/ddraw.dll" ]; then
+                    cp --remove-destination -f "/usr/lib/wine/i386-windows/ddraw.dll" "$sys64/ddraw.dll" 2>/dev/null || true
+                fi
+                cp --remove-destination -f /opt/duosteam/dxvk-2.7.1/x32/{d3d8,d3d9,d3d10core,d3d11,dxgi}.dll "$sys64/" 2>/dev/null || true
                 ;;
             wined3d-gl|wined3d-vk|native)
                 for f in ddraw.dll d3d8.dll d3d9.dll d3d10core.dll d3d11.dll d3d12.dll d3d12core.dll dxgi.dll; do

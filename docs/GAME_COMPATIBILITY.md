@@ -1,6 +1,6 @@
 # Verified Game Compatibility & Performance Matrix
 
-> **Summary:** **27 hardware-tested titles** (**36 verified scene & preset runs** — `24` 🟢 Locked · `2` 🔵 Near-Locked · `5` 🟡 Playable · `3` 🔴 Partial · `2` ⚫ Unplayable) across **Steam / PC** and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
+> **Summary:** **35 hardware-tested titles** (**44 verified scene & preset runs** — `27` 🟢 Locked · `4` 🔵 Near-Locked · `5` 🟡 Playable · `4` 🔴 Partial · `4` ⚫ Unplayable) across **Steam / PC** and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
 >
 > **Scope & Test Conditions:** Real, player-controlled in-game gameplay only — no title screens or menus. All runs were measured on the **Retroid Pocket Duo Lite** using **DuoLinux Balanced Mode** (quiet fan cap `PWM ≤ 80`) with exact UTC test dates (`YYYY-MM-DD`).
 >
@@ -38,8 +38,16 @@
 | **Thomas Was Alone** | Steam | Level 1.1 (Platforming) | 1080p | **3.16** (60) | 2.61 | 86.58 ms | 🔴 Partial | 2026-12-08 |
 | **Turnip Boy Commits Tax Evasion** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
 | **Cat Quest** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **Ys Origin** | Steam | Darm Tower 1F (Active Combat) | 1080p (60 Hz Lock) | **59.81** (60) | 58.13 | 0.17 ms | 🟢 Locked | 2026-12-08 |
+| **The Banner Saga** | Steam | Strand Great Hall (First Tactical Battle) | 540p → 1080p | **69.85** (60) | 52.30 | 1.51 ms | 🟢 Locked | 2026-12-08 |
+| **Sonic CD** | Steam | Palmtree Panic Zone 1 (Running & Jumping) | 1080p (60 Hz) | **60.06** (60) | 59.53 | 0.11 ms | 🟢 Locked | 2026-12-08 |
+| **CHRONO TRIGGER** | Steam | 1000 A.D. Overworld (Active Movement) | 1080p | **58.51** (60) | 43.71 | 1.94 ms | 🔵 Near-Locked | 2026-12-08 |
+| **Disgaea PC** | Steam | Overlord's Castle (Active 3D Exploration) | 1080p | **54.45** (60) | 49.56 | 0.70 ms | 🔵 Near-Locked | 2026-12-08 |
+| **The Legend of Heroes: Trails in the Sky** | Steam | Prologue Transition (Post-Intro) | 1080p | **0.00** (60) | — | — | 🔴 Partial | 2026-12-08 |
+| **FINAL FANTASY VII (2013)** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
+| **Mega Man Legacy Collection** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | — | ⚫ Unplayable | 2026-12-08 |
 
-*Notes:* *Slay the Spire* and *Brotato* reach `93.7 FPS` and `113.8 FPS` uncapped; both default to a `60 Hz` panel lock for cooler, quieter play. *Final Fantasy VI Pixel Remaster* was verified across standing, walking, and turn-based combat with `10/10` clean cold launches. *Crypt of the NecroDancer*, *Ara Fell: Enhanced Edition*, *Shadows of Adam*, *Evoland 2*, and *Cosmic Star Heroine* all run with zero audio dropouts under Balanced Mode. *Thomas Was Alone* renders cleanly in gameplay but runs very slowly; *Turnip Boy Commits Tax Evasion* and *Cat Quest* currently hang during startup initialization before reaching the title screen.
+*Notes:* *Slay the Spire*, *Brotato*, and *Ys Origin* reach `93.7`, `113.8`, and `75.05 FPS` uncapped; all three default to a `60 Hz` lock for cooler, quieter play. *Final Fantasy VI Pixel Remaster* was verified across standing, walking, and turn-based combat with `10/10` clean cold launches. All playable Steam entries (*Crypt of the NecroDancer*, *Ara Fell: Enhanced Edition*, *Shadows of Adam*, *Evoland 2*, *Cosmic Star Heroine*, *Ys Origin*, *The Banner Saga*, *Sonic CD*, *CHRONO TRIGGER*, and *Disgaea PC*) run with zero audio dropouts under Balanced Mode. *The Banner Saga*'s brief opening intro video plays slowly before active tactical combat runs above `60 FPS`, and *Disgaea PC* requires installing its bundled OpenAL audio runtime. *Thomas Was Alone* renders cleanly in gameplay but runs very slowly; *The Legend of Heroes: Trails in the Sky* renders 3D intro sequences cleanly at `60 FPS` before stalling on a black screen during the opening video transition. *Turnip Boy Commits Tax Evasion* and *Cat Quest* hang during startup initialization, while *FINAL FANTASY VII (2013)* and *Mega Man Legacy Collection* fail to launch offline due to store authentication wrappers.
 
 ---
 
