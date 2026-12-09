@@ -30,8 +30,8 @@
     "status_counts": {
       "Locked": 28,
       "Near-Locked": 4,
-      "Playable": 5,
-      "Partial": 13,
+      "Playable": 6,
+      "Partial": 12,
       "Unplayable": 17
     }
   },
@@ -1003,13 +1003,13 @@
       "scene_tested": "Norune Village 3D (Open-World Running)",
       "resolution": "1x Native",
       "target_fps": 60,
-      "avg_fps": 59.74,
-      "low_1pct_fps": 52.07,
-      "sd_ms": 0.53,
-      "pct_of_target": 99.6,
+      "avg_fps": 59.85,
+      "low_1pct_fps": 56.64,
+      "sd_ms": 0.27,
+      "pct_of_target": 99.8,
       "status": "Locked",
-      "date_tested": "2026-12-08",
-      "notes": "ARMSX2 3.0.1 with user PS2 BIOS (Turnip sysmem + HWDownloadMode=2 + FIFO + THP); 59.84 med FPS, 0.00% KWin, 0 audio drops (zero-BIOS Play! HLE fallback: 21.2 med FPS)"
+      "date_tested": "2026-12-09",
+      "notes": "Clang 19.1.7 IR PGO + ThinLTO+Crypto (2 MiB ELF) ARMSX2 3.0.1 with user PS2 BIOS (Turnip sysmem + HWDownloadMode=2 + FIFO + StretchUseQuickSeek + libduo_ps2_opt.so v2); 59.86 med FPS, 0.00% KWin, 0 audio drops, GS@6 down -7.6% to 82.1% (zero-BIOS Play! HLE fallback: 21.2 med FPS)"
     },
     {
       "game": "Dark Cloud",
@@ -1023,8 +1023,8 @@
       "sd_ms": 0.96,
       "pct_of_target": 87.0,
       "status": "Playable",
-      "date_tested": "2026-12-08",
-      "notes": "ARMSX2 3.0.1 with user PS2 BIOS; 56.35 med FPS, 0.00% KWin, 0 audio drops (1x Native recommended for locked 60 FPS)"
+      "date_tested": "2026-12-09",
+      "notes": "Clang 19.1.7 IR PGO + ThinLTO+Crypto ARMSX2 3.0.1 with user PS2 BIOS (zero-override PGO steady 47.56-50.22 avg / 49.45-52.98 med at -28.8% CPU / 67.4 C; peak sweep 52.19 avg / 56.35 med), 0.00% KWin, 0 audio drops (1x Native recommended for locked 60 FPS)"
     },
     {
       "game": "Dirge of Cerberus: Final Fantasy VII",
@@ -1033,13 +1033,13 @@
       "scene_tested": "Chapter 1 Kalm Rooftop 3D Action",
       "resolution": "1x Native",
       "target_fps": 60,
-      "avg_fps": 35.59,
-      "low_1pct_fps": 26.22,
-      "sd_ms": 2.53,
-      "pct_of_target": 59.3,
-      "status": "Partial",
-      "date_tested": "2026-12-08",
-      "notes": "Heavy 3D action shooter (ARMSX2 3.0.1 + HWDownloadMode=2: +41.4% vs GMEM baseline, 36.52 med FPS, 0.00% KWin, 0 audio drops; GS CPU-bound at 36 FPS)"
+      "avg_fps": 43.60,
+      "low_1pct_fps": 32.47,
+      "sd_ms": 2.17,
+      "pct_of_target": 72.7,
+      "status": "Playable",
+      "date_tested": "2026-12-09",
+      "notes": "Heavy 3D action shooter upgraded Partial -> Playable via Clang 19.1.7 IR PGO + ThinLTO+Crypto (2 MiB ELF) ARMSX2 3.0.1 + 5-core heterogeneous offload (EE@4 80%, MTVU@5 38%, GS Front@6 35%, GS Back@7 86%, IOP@A53-3 84%, AudioQuickSeek@A53 3%): 43.60 avg / 46.32 med (5/5 cold stress 42.51-44.46 avg / 45.40-46.81 med, +22.5% vs prebuilt / +73.2% vs GMEM), 86.4% GPU, 0.00% KWin, 0 audio drops"
     }
   ]
 }

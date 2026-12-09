@@ -132,7 +132,12 @@ else
         echo "ps2-duo: ARMSX2 binary not found at $ARMSX2_BIN" >&2
         exit 127
     fi
-    export LD_LIBRARY_PATH="$ARMSX2_DIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    if readelf -d "$ARMSX2_BIN" 2>/dev/null | grep -q "lib-trixie"; then
+        export QT_PLUGIN_PATH="/usr/lib/aarch64-linux-gnu/qt6/plugins"
+        export QT_QPA_PLATFORM_PLUGIN_PATH="/usr/lib/aarch64-linux-gnu/qt6/plugins/platforms"
+    else
+        export LD_LIBRARY_PATH="$ARMSX2_DIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
     # ARMSX2 3.0.1 supports native VK_KHR_wayland_surface on Wayland (fallback to XWayland if needed)
     if [ -z "${QT_QPA_PLATFORM:-}" ]; then
         if [ -n "${WAYLAND_DISPLAY:-}" ] && grep -qao 'VK_KHR_wayland_surface' "$ARMSX2_BIN" 2>/dev/null; then

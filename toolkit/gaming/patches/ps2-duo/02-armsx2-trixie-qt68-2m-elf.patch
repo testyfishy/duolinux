@@ -1,0 +1,82 @@
+diff --git a/cmake/BuildParameters.cmake b/cmake/BuildParameters.cmake
+index 31df0dc..f03d906 100644
+--- a/cmake/BuildParameters.cmake
++++ b/cmake/BuildParameters.cmake
+@@ -178,7 +178,7 @@ elseif("${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "arm64" OR "${CMAKE_SYSTEM_PROCESSOR
+ 	# threads write (alignas), and 128 also keeps them apart on 64-byte cores, so
+ 	# it is fixed rather than taken from the build machine, as on Windows below.
+ 	if(LINUX)
+-		add_link_options("LINKER:-z,max-page-size=65536")
++		add_link_options("LINKER:-z,max-page-size=2097152")
+ 		list(APPEND PCSX2_DEFS OVERRIDE_HOST_CACHE_LINE_SIZE=128)
+ 	endif()
+ 
+diff --git a/cmake/SearchForStuff.cmake b/cmake/SearchForStuff.cmake
+index 8667bca..a531803 100644
+--- a/cmake/SearchForStuff.cmake
++++ b/cmake/SearchForStuff.cmake
+@@ -89,8 +89,9 @@ if (FREETYPE_NEEDS_HARFBUZZ)
+ endif()
+ unset(FREETYPE_NEEDS_HARFBUZZ)
+ unset(FREETYPE_LIBRARY_EXT)
+-find_package(plutovg 1.1.0 REQUIRED)
+-find_package(plutosvg 0.0.7 REQUIRED)
++set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
++add_subdirectory(3rdparty/plutovg EXCLUDE_FROM_ALL)
++add_subdirectory(3rdparty/plutosvg EXCLUDE_FROM_ALL)
+ # NOT taking upstream's find_package(ryml): we re-vendor rapidyaml in-tree (see the
+ # add_subdirectory note further down) precisely so handheld and cross builds stay
+ # self-contained. Upstream un-bundled it; we deliberately did not follow.
+@@ -193,7 +194,7 @@ disable_compiler_warnings_for_target(speex)
+ 
+ # Find the Qt components that we need.
+ if(ENABLE_QT_UI)
+-	find_package(Qt6 6.10 COMPONENTS CoreTools Core GuiTools Gui WidgetsTools Widgets LinguistTools REQUIRED)
++	find_package(Qt6 6.8 COMPONENTS CoreTools Core GuiTools Gui WidgetsTools Widgets LinguistTools REQUIRED)
+ 
+ 	if(NOT WIN32 AND NOT APPLE)
+ 		if (Qt6_VERSION VERSION_GREATER_EQUAL 6.10.0)
+diff --git a/pcsx2-qt/GameList/GameListWidget.cpp b/pcsx2-qt/GameList/GameListWidget.cpp
+index 808ab3f..c105b03 100644
+--- a/pcsx2-qt/GameList/GameListWidget.cpp
++++ b/pcsx2-qt/GameList/GameListWidget.cpp
+@@ -78,21 +78,39 @@ public:
+ 
+ 	void setFilterType(GameList::EntryType type)
+ 	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		beginFilterChange();
++#endif
+ 		m_filter_type = type;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		endFilterChange(Direction::Rows);
++#else
++		invalidateFilter();
++#endif
+ 	}
+ 	void setFilterRegion(GameList::Region region)
+ 	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		beginFilterChange();
++#endif
+ 		m_filter_region = region;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		endFilterChange(Direction::Rows);
++#else
++		invalidateFilter();
++#endif
+ 	}
+ 	void setFilterName(const QString& name)
+ 	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		beginFilterChange();
++#endif
+ 		m_filter_name = name;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		endFilterChange(Direction::Rows);
++#else
++		invalidateFilter();
++#endif
+ 	}
+ 
+ 	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
