@@ -1,6 +1,7 @@
 #include "romm_download_manager.h"
 #include "duo_paths.h"
 #include "duo_power.h"
+#include "port_manager.h"
 #include "retroid_models.h"
 
 #include <QDateTime>
@@ -59,7 +60,8 @@ RommFile deserializeFile(const QJsonObject &o) {
     f.fileName = o.value(QStringLiteral("fileName")).toString();
     f.filePath = o.value(QStringLiteral("filePath")).toString();
     f.fileSizeBytes = static_cast<qint64>(o.value(QStringLiteral("fileSizeBytes")).toDouble());
-    f.category = o.value(QStringLiteral("category")).toString(QStringLiteral("game"));
+    const QJsonValue catVal = o.value(QStringLiteral("category"));
+    f.category = catVal.isString() ? catVal.toString() : QString{};
     f.crcHash = o.value(QStringLiteral("crcHash")).toString();
     f.md5Hash = o.value(QStringLiteral("md5Hash")).toString();
     f.sha1Hash = o.value(QStringLiteral("sha1Hash")).toString();
@@ -73,6 +75,13 @@ QString serializeJob(const RommDownloadJob &j) {
     o.insert(QStringLiteral("systemId"), j.systemId);
     o.insert(QStringLiteral("title"), j.title);
     o.insert(QStringLiteral("multiFile"), j.multiFile);
+    o.insert(QStringLiteral("preserveSubdirs"), j.preserveSubdirs);
+    o.insert(QStringLiteral("skipAndroidApks"), j.skipAndroidApks);
+    o.insert(QStringLiteral("scope"), static_cast<int>(j.scope));
+    o.insert(QStringLiteral("romPathPrefix"), j.romPathPrefix);
+    o.insert(QStringLiteral("gameRootDir"), j.gameRootDir);
+    o.insert(QStringLiteral("completedFilesBytes"), static_cast<double>(j.completedFilesBytes));
+    o.insert(QStringLiteral("completedFileCount"), j.completedFileCount);
     o.insert(QStringLiteral("singleFileName"), j.singleFileName);
     o.insert(QStringLiteral("singleExpectedHash"), j.singleExpectedHash);
     QJsonArray farr;
@@ -106,6 +115,13 @@ RommDownloadJob deserializeJob(const QString &jsonStr) {
     j.systemId = o.value(QStringLiteral("systemId")).toString();
     j.title = o.value(QStringLiteral("title")).toString();
     j.multiFile = o.value(QStringLiteral("multiFile")).toBool();
+    j.preserveSubdirs = o.value(QStringLiteral("preserveSubdirs")).toBool(false);
+    j.skipAndroidApks = o.value(QStringLiteral("skipAndroidApks")).toBool(true);
+    j.scope = static_cast<RommDownloadScope>(o.value(QStringLiteral("scope")).toInt(static_cast<int>(RommDownloadScope::All)));
+    j.romPathPrefix = o.value(QStringLiteral("romPathPrefix")).toString();
+    j.gameRootDir = o.value(QStringLiteral("gameRootDir")).toString();
+    j.completedFilesBytes = static_cast<qint64>(o.value(QStringLiteral("completedFilesBytes")).toDouble());
+    j.completedFileCount = o.value(QStringLiteral("completedFileCount")).toInt();
     j.singleFileName = o.value(QStringLiteral("singleFileName")).toString();
     j.singleExpectedHash = o.value(QStringLiteral("singleExpectedHash")).toString();
     for (const QJsonValue &v : o.value(QStringLiteral("files")).toArray()) {
@@ -232,6 +248,150 @@ bool RommDownloadManager::needsArchiveExtraction(const QString &systemId, const 
     return false;
 }
 
+QString RommDownloadManager::computeCommonRomPathPrefix(const RommRomItem &rom) {
+    QString pref;
+    if (!rom.fsPath.trimmed().isEmpty() && !rom.fsName.trimmed().isEmpty()) {
+        pref = rom.fsPath.trimmed();
+        pref.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (pref.endsWith(QLatin1Char('/')))
+            pref.chop(1);
+        QString fn = rom.fsName.trimmed();
+        fn.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (fn.startsWith(QLatin1Char('/')))
+            fn.remove(0, 1);
+        while (fn.endsWith(QLatin1Char('/')))
+            fn.chop(1);
+        if (!pref.isEmpty() && !fn.isEmpty())
+            return pref + QLatin1Char('/') + fn;
+    }
+
+    // Fallback: longest common directory prefix across rom.files[].filePath
+    QStringList commonParts;
+    bool initialized = false;
+    for (const RommFile &rf : rom.files) {
+        QString p = rf.filePath.trimmed();
+        p.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (p.startsWith(QLatin1Char('/')))
+            p.remove(0, 1);
+        while (p.endsWith(QLatin1Char('/')))
+            p.chop(1);
+        if (p.isEmpty())
+            continue;
+        const QStringList segs = p.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (!initialized) {
+            commonParts = segs;
+            initialized = true;
+        } else {
+            int k = 0;
+            while (k < commonParts.size() && k < segs.size() && commonParts.at(k) == segs.at(k))
+                ++k;
+            commonParts.resize(k);
+        }
+    }
+    return commonParts.join(QLatin1Char('/'));
+}
+
+QString RommDownloadManager::normalizeRelativePortFilePath(const RommFile &file,
+                                                           const QString &romPathPrefix,
+                                                           bool *isRuntimeOut) {
+    if (isRuntimeOut)
+        *isRuntimeOut = false;
+
+    QString dir = file.filePath.trimmed();
+    dir.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (dir.startsWith(QLatin1Char('/')))
+        dir.remove(0, 1);
+    while (dir.endsWith(QLatin1Char('/')))
+        dir.chop(1);
+
+    QString pref = romPathPrefix.trimmed();
+    pref.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (pref.startsWith(QLatin1Char('/')))
+        pref.remove(0, 1);
+    while (pref.endsWith(QLatin1Char('/')))
+        pref.chop(1);
+
+    QString fn = file.fileName.trimmed();
+    fn.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (fn.isEmpty() || fn.contains(QLatin1Char('/')) || fn == QLatin1String(".") || fn == QLatin1String(".."))
+        return {};
+
+    // Handle RomM API payloads where file_path already includes the trailing file_name
+    if (dir == fn) {
+        dir.clear();
+    } else if (dir.endsWith(QLatin1Char('/') + fn)) {
+        dir.chop(fn.size() + 1);
+    }
+
+    QString relDir;
+    if (!pref.isEmpty()) {
+        if (dir == pref) {
+            relDir.clear();
+        } else if (dir.startsWith(pref + QLatin1Char('/'))) {
+            relDir = dir.mid(pref.size() + 1);
+        } else {
+            relDir = dir;
+        }
+    } else {
+        relDir = dir;
+    }
+
+    // Combine relDir + fileName, validate every segment strictly (no path traversal!)
+    QString combined = relDir.isEmpty() ? fn : (relDir + QLatin1Char('/') + fn);
+    if (combined.startsWith(QLatin1Char('/')) || (combined.size() >= 2 && combined.at(1) == QLatin1Char(':')))
+        return {};
+    const QStringList segs = combined.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segs.isEmpty())
+        return {};
+    for (const QString &seg : segs) {
+        if (seg == QLatin1String("..") || seg == QLatin1String("."))
+            return {};
+        if (seg.contains(QLatin1Char(':')))
+            return {};
+    }
+
+    const QString clean = segs.join(QLatin1Char('/'));
+    const bool isRt = (segs.first().compare(QStringLiteral("runtime"), Qt::CaseInsensitive) == 0);
+    if (isRuntimeOut)
+        *isRuntimeOut = isRt;
+    return clean;
+}
+
+QVector<RommFile> RommDownloadManager::filterFilesForScope(const QVector<RommFile> &allFiles,
+                                                           const QString &romPathPrefix,
+                                                           RommDownloadScope scope,
+                                                           bool skipAndroidApks) {
+    QVector<RommFile> out;
+    out.reserve(allFiles.size());
+    for (const RommFile &rf : allFiles) {
+        bool isRt = false;
+        const QString rel = normalizeRelativePortFilePath(rf, romPathPrefix, &isRt);
+        if (rel.isEmpty())
+            continue;
+        if (skipAndroidApks && isRt && rf.fileName.endsWith(QLatin1String(".apk"), Qt::CaseInsensitive))
+            continue;
+        if (scope == RommDownloadScope::GameDataOnly && isRt)
+            continue;
+        if (scope == RommDownloadScope::RuntimeOnly && !isRt)
+            continue;
+        out.append(rf);
+    }
+    return out;
+}
+
+QString RommDownloadManager::targetPathForPreservedFile(const RommDownloadJob &job, const RommFile &file) {
+    bool isRt = false;
+    const QString rel = normalizeRelativePortFilePath(file, job.romPathPrefix, &isRt);
+    if (rel.isEmpty() || job.gameRootDir.isEmpty())
+        return {};
+    if (job.systemId == QLatin1String("ports")) {
+        if (isRt)
+            return job.gameRootDir + QLatin1Char('/') + rel;
+        return job.gameRootDir + QStringLiteral("/gamedata/") + rel;
+    }
+    return job.gameRootDir + QLatin1Char('/') + rel;
+}
+
 bool RommDownloadManager::checkFreeSpacePreflight(const QString &dirPath,
                                                   qint64 requiredBytes,
                                                   qint64 marginBytes,
@@ -258,8 +418,22 @@ void RommDownloadManager::setBaseRomsDir(const QString &romsDir) {
 void RommDownloadManager::loadPersistedState() {
     m_jobs.clear();
     m_installed.clear();
+    m_completedFileIds.clear();
     if (!m_store || !m_store->isOpen())
         return;
+
+    const auto doneMap = m_store->listValuesByPrefix(QStringLiteral("dl_job_done:"));
+    for (auto it = doneMap.cbegin(); it != doneMap.cend(); ++it) {
+        const QString jid = it.key().mid(QStringLiteral("dl_job_done:").size());
+        QSet<int> ids;
+        for (const QJsonValue &v : QJsonDocument::fromJson(it.value().toUtf8()).array()) {
+            const int id = v.toInt();
+            if (id > 0)
+                ids.insert(id);
+        }
+        if (!jid.isEmpty() && !ids.isEmpty())
+            m_completedFileIds.insert(jid, ids);
+    }
 
     const auto jobMap = m_store->listValuesByPrefix(QStringLiteral("dl_job:"));
     for (auto it = jobMap.cbegin(); it != jobMap.cend(); ++it) {
@@ -313,6 +487,24 @@ void RommDownloadManager::persistJob(const RommDownloadJob &job) {
 void RommDownloadManager::removePersistedJob(const QString &jobId) {
     if (m_store && m_store->isOpen() && !jobId.isEmpty())
         m_store->removeValue(QStringLiteral("dl_job:") + jobId);
+    removePersistedJobCompletedIds(jobId);
+}
+
+void RommDownloadManager::persistJobCompletedIds(const QString &jobId) {
+    if (!m_store || !m_store->isOpen() || jobId.isEmpty())
+        return;
+    const QSet<int> ids = m_completedFileIds.value(jobId);
+    QJsonArray arr;
+    for (int id : ids)
+        arr.append(id);
+    m_store->setValue(QStringLiteral("dl_job_done:") + jobId,
+                      QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+}
+
+void RommDownloadManager::removePersistedJobCompletedIds(const QString &jobId) {
+    m_completedFileIds.remove(jobId);
+    if (m_store && m_store->isOpen() && !jobId.isEmpty())
+        m_store->removeValue(QStringLiteral("dl_job_done:") + jobId);
 }
 
 void RommDownloadManager::persistInstalledRecord(const RommInstalledRecord &rec) {
@@ -366,7 +558,9 @@ int RommDownloadManager::activeOrQueuedCount() const {
     return n;
 }
 
-QString RommDownloadManager::enqueueDownload(const RommRomItem &rom) {
+QString RommDownloadManager::enqueueDownload(const RommRomItem &rom,
+                                             RommDownloadScope scope,
+                                             bool skipAndroidApks) {
     if (rom.id <= 0)
         return {};
     if (const RommDownloadJob *existing = findActiveOrQueuedJobForRom(rom.id)) {
@@ -380,23 +574,42 @@ QString RommDownloadManager::enqueueDownload(const RommRomItem &rom) {
     job.romId = rom.id;
     job.systemId = rom.duoSystemId.isEmpty() ? mapRommSlugToDuoSystem(rom.platformSlug, rom.platformFsSlug) : rom.duoSystemId;
     job.title = rom.name.isEmpty() ? rom.fsName : rom.name;
-    job.multiFile = rom.hasMultipleFiles || rom.files.size() > 1;
+    job.multiFile = rom.hasMultipleFiles || rom.files.size() > 1 || job.systemId == QLatin1String("ports");
+    job.scope = scope;
+    job.skipAndroidApks = skipAndroidApks;
+    job.preserveSubdirs = (job.systemId == QLatin1String("ports"));
+    job.romPathPrefix = computeCommonRomPathPrefix(rom);
     job.singleFileName = rom.fsName.isEmpty() ? (job.title + QStringLiteral(".rom")) : rom.fsName;
     job.singleExpectedHash = !rom.sha1Hash.isEmpty() ? rom.sha1Hash : rom.md5Hash;
     job.bytesTotal = rom.fsSizeBytes;
     job.destDir = resolveDestDirForSystem(job.systemId);
+    job.gameRootDir = job.destDir + QLatin1Char('/') +
+                      sanitizeSubfolderName(rom.fsName.isEmpty() ? job.title : rom.fsName);
     job.partPath = partPathForJobFile(job.jobId, 0);
     job.state = RommDownloadState::Queued;
     job.createdEpochMs = QDateTime::currentMSecsSinceEpoch();
     job.updatedEpochMs = job.createdEpochMs;
 
     if (job.multiFile && !rom.files.isEmpty()) {
-        for (const RommFile &f : rom.files) {
-            if (f.category.isEmpty() || f.category == QLatin1String("game"))
-                job.files.append(f);
+        if (!job.preserveSubdirs) {
+            for (const RommFile &f : rom.files) {
+                const QString rel = normalizeRelativePortFilePath(f, job.romPathPrefix);
+                if (rel.contains(QLatin1Char('/'))) {
+                    job.preserveSubdirs = true;
+                    break;
+                }
+            }
         }
-        if (job.files.isEmpty())
-            job.files = rom.files;
+        if (job.preserveSubdirs) {
+            job.files = filterFilesForScope(rom.files, job.romPathPrefix, job.scope, job.skipAndroidApks);
+        } else {
+            for (const RommFile &f : rom.files) {
+                if (f.category.isEmpty() || f.category == QLatin1String("game"))
+                    job.files.append(f);
+            }
+            if (job.files.isEmpty())
+                job.files = rom.files;
+        }
         job.totalFileCount = std::max(1, static_cast<int>(job.files.size()));
         qint64 sumBytes = 0;
         for (const RommFile &f : job.files)
@@ -519,10 +732,16 @@ bool RommDownloadManager::evictRom(int romId, QString *errOut) {
         return false;
     }
     const RommInstalledRecord rec = m_installed.value(romId);
+    const QString sysDir = QDir(resolveDestDirForSystem(rec.systemId)).canonicalPath();
     QSet<QString> touchedDirs;
     for (const QString &path : rec.installedPaths) {
         if (path.isEmpty())
             continue;
+        // Preserve user career saves under AppData/ on port eviction!
+        if (rec.systemId == QLatin1String("ports") &&
+            path.contains(QStringLiteral("/AppData/"), Qt::CaseInsensitive)) {
+            continue;
+        }
         touchedDirs.insert(QFileInfo(path).absolutePath());
         if (QFileInfo::exists(path))
             QFile::remove(path);
@@ -531,12 +750,32 @@ bool RommDownloadManager::evictRom(int romId, QString *errOut) {
         touchedDirs.insert(QFileInfo(rec.entryPath).absolutePath());
         QFile::remove(rec.entryPath);
     }
-    // Remove empty per-game subfolder (never remove top-level system folder!)
-    const QString sysDir = QDir(resolveDestDirForSystem(rec.systemId)).canonicalPath();
-    for (const QString &d : touchedDirs) {
-        const QString cd = QDir(d).canonicalPath();
-        if (!cd.isEmpty() && cd != sysDir && cd.startsWith(sysDir + QLatin1Char('/'))) {
-            QDir().rmdir(cd); // rmdir only removes if empty
+    if (rec.systemId == QLatin1String("ports")) {
+        // Also remove extracted runtime binaries directory while preserving AppData/ saves!
+        RomEntry probe;
+        probe.systemId = rec.systemId;
+        probe.filePath = rec.entryPath;
+        probe.title = rec.title;
+        const QString portRoot = PortManager::resolvePortRootDir(probe);
+        const QString rtExtracted = PortManager::resolvePortRuntimeExtractedDir(portRoot);
+        const QString rtCanon = QDir(rtExtracted).canonicalPath();
+        if (!rtCanon.isEmpty() && !sysDir.isEmpty() && rtCanon.startsWith(sysDir + QLatin1Char('/'))) {
+            QDir(rtCanon).removeRecursively();
+            touchedDirs.insert(QFileInfo(rtCanon).absolutePath());
+            touchedDirs.insert(portRoot);
+        }
+    }
+    // Remove empty per-game subfolders bottom-up (never remove top-level system folder or non-empty AppData/)
+    QStringList dirsToPrune = touchedDirs.values();
+    std::sort(dirsToPrune.begin(), dirsToPrune.end(), [](const QString &a, const QString &b) {
+        return a.size() > b.size();
+    });
+    for (const QString &d : dirsToPrune) {
+        QString cur = QDir(d).canonicalPath();
+        while (!cur.isEmpty() && cur != sysDir && cur.startsWith(sysDir + QLatin1Char('/'))) {
+            if (!QDir().rmdir(cur))
+                break; // Stops as soon as directory is non-empty (e.g., preserves AppData/ saves)
+            cur = QFileInfo(cur).absolutePath();
         }
     }
 
@@ -615,15 +854,33 @@ void RommDownloadManager::startJob(RommDownloadJob &job) {
                 pumpQueue();
                 return;
             }
-            for (const RommFile &f : detail.files) {
-                if (f.category.isEmpty() || f.category == QLatin1String("game"))
-                    cur->files.append(f);
+            cur->romPathPrefix = computeCommonRomPathPrefix(detail);
+            if (!detail.fsName.trimmed().isEmpty()) {
+                cur->gameRootDir = cur->destDir + QLatin1Char('/') + sanitizeSubfolderName(detail.fsName);
             }
-            if (cur->files.isEmpty())
-                cur->files = detail.files;
+            if (!cur->preserveSubdirs) {
+                for (const RommFile &f : detail.files) {
+                    const QString rel = normalizeRelativePortFilePath(f, cur->romPathPrefix);
+                    if (rel.contains(QLatin1Char('/'))) {
+                        cur->preserveSubdirs = true;
+                        break;
+                    }
+                }
+            }
+            if (cur->preserveSubdirs) {
+                cur->files = filterFilesForScope(detail.files, cur->romPathPrefix, cur->scope, cur->skipAndroidApks);
+            } else {
+                for (const RommFile &f : detail.files) {
+                    if (f.category.isEmpty() || f.category == QLatin1String("game"))
+                        cur->files.append(f);
+                }
+                if (cur->files.isEmpty())
+                    cur->files = detail.files;
+            }
             if (cur->files.isEmpty()) {
                 // Fallback to single file if server returned empty files[]
                 cur->multiFile = false;
+                cur->preserveSubdirs = false;
                 cur->totalFileCount = 1;
             } else {
                 cur->totalFileCount = cur->files.size();
@@ -642,18 +899,148 @@ void RommDownloadManager::startJob(RommDownloadJob &job) {
     startCurrentFileTransfer(job);
 }
 
+bool RommDownloadManager::commitPreservedCurrentFile(RommDownloadJob &job,
+                                                     const QString &partPath,
+                                                     QString *errOut) {
+    if (!job.preserveSubdirs || job.currentFileIndex < 0 || job.currentFileIndex >= job.files.size())
+        return true;
+    const RommFile &rf = job.files.at(job.currentFileIndex);
+    const QString dst = targetPathForPreservedFile(job, rf);
+    if (dst.isEmpty()) {
+        if (errOut) *errOut = QStringLiteral("Rejected unsafe relative path for %1").arg(rf.fileName);
+        return false;
+    }
+
+    const QString expected = !rf.sha1Hash.isEmpty() ? rf.sha1Hash : rf.md5Hash;
+    if (!expected.isEmpty() && !verifyFileContentHash(partPath, expected)) {
+        QFile::remove(partPath);
+        if (errOut) *errOut = QStringLiteral("Checksum mismatch on %1").arg(rf.fileName);
+        return false;
+    }
+
+    if (!atomicMoveFile(partPath, dst, errOut))
+        return false;
+
+    const qint64 committedSz = QFileInfo(dst).size();
+    QSet<int> &doneIds = m_completedFileIds[job.jobId];
+    if (rf.id > 0 && !doneIds.contains(rf.id)) {
+        doneIds.insert(rf.id);
+        job.completedFileCount += 1;
+        job.completedFilesBytes += committedSz;
+    } else if (rf.id <= 0) {
+        job.completedFileCount += 1;
+        job.completedFilesBytes += committedSz;
+    }
+    if (!job.installedPaths.contains(dst))
+        job.installedPaths.append(dst);
+    job.bytesReceived = job.completedFilesBytes;
+    persistJobCompletedIds(job.jobId);
+    return true;
+}
+
+void RommDownloadManager::advanceAfterFileCompleted(RommDownloadJob &job) {
+    job.retryCount = 0;
+    job.errorMessage.clear();
+    job.currentFileIndex += 1;
+    job.updatedEpochMs = QDateTime::currentMSecsSinceEpoch();
+    persistJob(job);
+    Q_EMIT jobProgress(job.jobId, job.romId, job.progressPercent(), job.speedBps);
+
+    if (!job.multiFile || job.currentFileIndex >= job.files.size()) {
+        finalizeCompletedJob(job);
+        return;
+    }
+    const QString jid = job.jobId;
+    QTimer::singleShot(0, this, [this, jid]() {
+        RommDownloadJob *cur = mutableJobById(jid);
+        if (cur && m_activeJobId == jid && cur->state == RommDownloadState::Downloading)
+            startCurrentFileTransfer(*cur);
+    });
+}
+
 void RommDownloadManager::startCurrentFileTransfer(RommDownloadJob &job) {
+    // For directory-preserving multi-file downloads (e.g., 1,255-file NFSU2 port):
+    // Skip already-checkpointed files in O(1) and materialize 0-byte files atomically without HTTP Range requests!
+    if (job.multiFile && job.preserveSubdirs) {
+        const QSet<int> &doneIds = m_completedFileIds[job.jobId];
+        bool progressedAny = false;
+        while (job.currentFileIndex < job.files.size()) {
+            const RommFile &rf = job.files.at(job.currentFileIndex);
+            const QString dst = targetPathForPreservedFile(job, rf);
+            if (dst.isEmpty()) {
+                job.state = RommDownloadState::Failed;
+                job.errorMessage = QStringLiteral("Rejected unsafe file path: %1").arg(rf.filePath);
+                persistJob(job);
+                const QString jid = job.jobId;
+                const int rid = job.romId;
+                finishActiveTransferCleanup();
+                Q_EMIT jobFailed(jid, rid, job.errorMessage);
+                Q_EMIT jobsChanged();
+                pumpQueue();
+                return;
+            }
+
+            const QFileInfo dfi(dst);
+            if (rf.id > 0 && doneIds.contains(rf.id) && dfi.exists() &&
+                (rf.fileSizeBytes <= 0 || dfi.size() == rf.fileSizeBytes)) {
+                if (!job.installedPaths.contains(dst))
+                    job.installedPaths.append(dst);
+                job.currentFileIndex += 1;
+                progressedAny = true;
+                continue;
+            }
+
+            if (rf.fileSizeBytes == 0) {
+                QDir().mkpath(dfi.absolutePath());
+                QSaveFile zf(dst);
+                if (!zf.open(QIODevice::WriteOnly) || !zf.commit()) {
+                    job.state = RommDownloadState::Failed;
+                    job.errorMessage = QStringLiteral("Failed creating zero-byte file: %1").arg(rf.fileName);
+                    persistJob(job);
+                    const QString jid = job.jobId;
+                    const int rid = job.romId;
+                    finishActiveTransferCleanup();
+                    Q_EMIT jobFailed(jid, rid, job.errorMessage);
+                    Q_EMIT jobsChanged();
+                    pumpQueue();
+                    return;
+                }
+                if (rf.id > 0)
+                    m_completedFileIds[job.jobId].insert(rf.id);
+                job.completedFileCount += 1;
+                if (!job.installedPaths.contains(dst))
+                    job.installedPaths.append(dst);
+                job.currentFileIndex += 1;
+                progressedAny = true;
+                continue;
+            }
+
+            break;
+        }
+        if (progressedAny) {
+            job.bytesReceived = job.completedFilesBytes;
+            job.updatedEpochMs = QDateTime::currentMSecsSinceEpoch();
+            persistJobCompletedIds(job.jobId);
+            persistJob(job);
+            Q_EMIT jobProgress(job.jobId, job.romId, job.progressPercent(), job.speedBps);
+        }
+    }
+
     if (job.multiFile && job.currentFileIndex >= job.files.size()) {
         finalizeCompletedJob(job);
         return;
     }
 
-    // Sum bytes of already completed prior files for accurate total progress
-    m_activeJobPriorFilesBytes = 0;
-    for (int i = 0; i < job.currentFileIndex; ++i) {
-        const QFileInfo pfi(partPathForJobFile(job.jobId, i));
-        if (pfi.exists())
-            m_activeJobPriorFilesBytes += pfi.size();
+    // Sum bytes of already completed prior files for accurate total progress (O(1) for preserved tree jobs!)
+    if (job.preserveSubdirs) {
+        m_activeJobPriorFilesBytes = job.completedFilesBytes;
+    } else {
+        m_activeJobPriorFilesBytes = 0;
+        for (int i = 0; i < job.currentFileIndex; ++i) {
+            const QFileInfo pfi(partPathForJobFile(job.jobId, i));
+            if (pfi.exists())
+                m_activeJobPriorFilesBytes += pfi.size();
+        }
     }
 
     QUrl url;
@@ -673,16 +1060,26 @@ void RommDownloadManager::startCurrentFileTransfer(RommDownloadJob &job) {
 
     const qint64 existingSize = QFileInfo::exists(partPath) ? QFileInfo(partPath).size() : 0;
     if (expectedFileSize > 0 && existingSize == expectedFileSize) {
-        // This file was already fully downloaded into .part before pause/restart -> advance immediately!
+        // This file was already fully downloaded into .part before pause/restart -> commit & advance immediately!
         job.currentFileBytesReceived = existingSize;
         job.currentFileBytesTotal = expectedFileSize;
         job.bytesReceived = m_activeJobPriorFilesBytes + existingSize;
-        job.currentFileIndex += 1;
-        persistJob(job);
-        if (!job.multiFile || job.currentFileIndex >= job.files.size())
-            finalizeCompletedJob(job);
-        else
-            startCurrentFileTransfer(job);
+        if (job.preserveSubdirs) {
+            QString cerr;
+            if (!commitPreservedCurrentFile(job, partPath, &cerr)) {
+                job.state = RommDownloadState::Failed;
+                job.errorMessage = cerr;
+                persistJob(job);
+                const QString jid = job.jobId;
+                const int rid = job.romId;
+                finishActiveTransferCleanup();
+                Q_EMIT jobFailed(jid, rid, cerr);
+                Q_EMIT jobsChanged();
+                pumpQueue();
+                return;
+            }
+        }
+        advanceAfterFileCompleted(job);
         return;
     }
 
@@ -842,13 +1239,22 @@ void RommDownloadManager::handleReplyFinished() {
     if (code == 416) {
         const qint64 partSz = QFileInfo(job->partPath).size();
         if (job->currentFileBytesTotal > 0 && partSz >= job->currentFileBytesTotal) {
-            // File already complete on disk
-            job->currentFileIndex += 1;
-            persistJob(*job);
-            if (!job->multiFile || job->currentFileIndex >= job->files.size())
-                finalizeCompletedJob(*job);
-            else
-                startCurrentFileTransfer(*job);
+            if (job->preserveSubdirs) {
+                QString cerr;
+                if (!commitPreservedCurrentFile(*job, job->partPath, &cerr)) {
+                    job->state = RommDownloadState::Failed;
+                    job->errorMessage = cerr;
+                    persistJob(*job);
+                    const QString jid = job->jobId;
+                    const int rid = job->romId;
+                    finishActiveTransferCleanup();
+                    Q_EMIT jobFailed(jid, rid, cerr);
+                    Q_EMIT jobsChanged();
+                    pumpQueue();
+                    return;
+                }
+            }
+            advanceAfterFileCompleted(*job);
             return;
         }
         // Corrupt/oversized part -> reset and retry once
@@ -896,18 +1302,23 @@ void RommDownloadManager::handleReplyFinished() {
         return;
     }
 
-    // Current file finished! Reset retry count and advance to next file or finalize
-    job->retryCount = 0;
-    job->errorMessage.clear();
-    job->currentFileIndex += 1;
-    job->updatedEpochMs = QDateTime::currentMSecsSinceEpoch();
-    persistJob(*job);
-    Q_EMIT jobProgress(job->jobId, job->romId, job->progressPercent(), job->speedBps);
-
-    if (!job->multiFile || job->currentFileIndex >= job->files.size())
-        finalizeCompletedJob(*job);
-    else
-        startCurrentFileTransfer(*job);
+    // Current file finished! Commit preserved file immediately (O(1) SQLite checkpoint) and advance
+    if (job->preserveSubdirs) {
+        QString cerr;
+        if (!commitPreservedCurrentFile(*job, job->partPath, &cerr)) {
+            job->state = RommDownloadState::Failed;
+            job->errorMessage = cerr;
+            persistJob(*job);
+            const QString jid = job->jobId;
+            const int rid = job->romId;
+            finishActiveTransferCleanup();
+            Q_EMIT jobFailed(jid, rid, cerr);
+            Q_EMIT jobsChanged();
+            pumpQueue();
+            return;
+        }
+    }
+    advanceAfterFileCompleted(*job);
 }
 
 bool RommDownloadManager::atomicMoveFile(const QString &srcPath, const QString &dstPath, QString *errOut) const {
@@ -1003,6 +1414,75 @@ void RommDownloadManager::finalizeCompletedJob(RommDownloadJob &job) {
     job.speedBps = 0.0;
     persistJob(job);
     Q_EMIT jobsChanged();
+
+    // Directory-preserving multi-file jobs (e.g., 1,255-file NFSU2 port): every file was already atomically committed!
+    if (job.multiFile && job.preserveSubdirs) {
+        QStringList installedPaths = job.installedPaths;
+        qint64 totalInstalledBytes = 0;
+        QString entryPath;
+        QString runtimeZipPath;
+
+        for (const RommFile &rf : job.files) {
+            const QString dst = targetPathForPreservedFile(job, rf);
+            if (!dst.isEmpty() && QFileInfo::exists(dst)) {
+                if (!installedPaths.contains(dst))
+                    installedPaths.append(dst);
+                totalInstalledBytes += QFileInfo(dst).size();
+                if (dst.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive) &&
+                    dst.contains(QStringLiteral("/runtime/"), Qt::CaseInsensitive)) {
+                    runtimeZipPath = dst;
+                }
+                if (QFileInfo(dst).fileName().compare(QStringLiteral("SPEED2.EXE"), Qt::CaseInsensitive) == 0) {
+                    entryPath = dst;
+                }
+            }
+        }
+
+        // Automatically extract Linux ARM64 runtime archive when downloaded!
+        if (job.systemId == QLatin1String("ports") && !runtimeZipPath.isEmpty()) {
+            QString stageErr;
+            if (!PortManager::stageRuntimeArchive(job.gameRootDir, runtimeZipPath, &stageErr)) {
+                job.state = RommDownloadState::Failed;
+                job.errorMessage = QStringLiteral("Runtime extraction failed: %1").arg(stageErr);
+                persistJob(job);
+                const QString jid = job.jobId;
+                const int rid = job.romId;
+                finishActiveTransferCleanup();
+                Q_EMIT jobFailed(jid, rid, job.errorMessage);
+                Q_EMIT jobsChanged();
+                pumpQueue();
+                return;
+            }
+        }
+
+        // Merge with any previously installed scope for the same romId (e.g., GameDataOnly followed by RuntimeOnly)
+        if (m_installed.contains(job.romId)) {
+            const RommInstalledRecord prev = m_installed.value(job.romId);
+            for (const QString &p : prev.installedPaths) {
+                if (QFileInfo::exists(p) && !installedPaths.contains(p)) {
+                    installedPaths.append(p);
+                    totalInstalledBytes += QFileInfo(p).size();
+                }
+            }
+            if (entryPath.isEmpty() && !prev.entryPath.isEmpty() && QFileInfo::exists(prev.entryPath))
+                entryPath = prev.entryPath;
+        }
+
+        if (entryPath.isEmpty()) {
+            for (const QString &p : installedPaths) {
+                if (QFileInfo(p).suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) == 0) {
+                    entryPath = p;
+                    break;
+                }
+            }
+        }
+        if (entryPath.isEmpty() && !installedPaths.isEmpty())
+            entryPath = installedPaths.first();
+
+        removePersistedJobCompletedIds(job.jobId);
+        completeInstalledJob(job, installedPaths, entryPath, totalInstalledBytes);
+        return;
+    }
 
     // 1. Streaming hash verification (if RomM provided sha1/md5)
     if (job.multiFile) {

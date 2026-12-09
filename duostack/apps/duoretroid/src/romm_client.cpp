@@ -175,7 +175,8 @@ RommFile RommClient::parseRomFile(const QJsonObject &o) {
     f.fileName = o.value(QStringLiteral("file_name")).toString();
     f.filePath = o.value(QStringLiteral("file_path")).toString();
     f.fileSizeBytes = static_cast<qint64>(o.value(QStringLiteral("file_size_bytes")).toDouble());
-    f.category = o.value(QStringLiteral("category")).toString(QStringLiteral("game")).toLower();
+    const QJsonValue catVal = o.value(QStringLiteral("category"));
+    f.category = catVal.isString() ? catVal.toString().trimmed().toLower() : QString{};
     f.crcHash = o.value(QStringLiteral("crc_hash")).toString().toLower();
     f.md5Hash = o.value(QStringLiteral("md5_hash")).toString().toLower();
     f.sha1Hash = o.value(QStringLiteral("sha1_hash")).toString().toLower();
@@ -199,6 +200,7 @@ RommRomItem RommClient::parseRomItem(const QJsonObject &o) {
     r.genres = jsonStringArray(meta.value(QStringLiteral("genres")));
     r.fsName = o.value(QStringLiteral("fs_name")).toString();
     r.fsNameNoTags = o.value(QStringLiteral("fs_name_no_tags")).toString();
+    r.fsPath = o.value(QStringLiteral("fs_path")).toString();
     r.fsExtension = o.value(QStringLiteral("fs_extension")).toString();
     r.fsSizeBytes = static_cast<qint64>(o.value(QStringLiteral("fs_size_bytes")).toDouble());
     r.hasSimpleSingleFile = o.value(QStringLiteral("has_simple_single_file")).toBool(true);

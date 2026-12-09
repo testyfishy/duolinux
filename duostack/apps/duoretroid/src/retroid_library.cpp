@@ -1,5 +1,6 @@
 #include "retroid_library.h"
 #include "duo_paths.h"
+#include "port_manager.h"
 
 #include <QCborArray>
 #include <QCborMap>
@@ -296,6 +297,33 @@ RetroidConfig RetroidLibrary::loadConfig() {
                 cfg.romm.platformLocalDirOverrides.insert(it.key(), val);
         }
     }
+    if (o.contains(QStringLiteral("ports")) && o.value(QStringLiteral("ports")).isObject()) {
+        const QJsonObject po = o.value(QStringLiteral("ports")).toObject();
+        for (auto it = po.begin(); it != po.end(); ++it) {
+            if (!it.value().isObject())
+                continue;
+            const QJsonObject psObj = it.value().toObject();
+            PortSettings ps;
+            ps.renderScalePercent = std::clamp(psObj.value(QStringLiteral("renderScalePercent")).toInt(ps.renderScalePercent), 25, 100);
+            ps.fpsCap = (psObj.value(QStringLiteral("fpsCap")).toInt(ps.fpsCap) <= 30) ? 30 : 60;
+            const QString gb = psObj.value(QStringLiteral("graphicsBackend")).toString(ps.graphicsBackend).trimmed().toLower();
+            if (gb == QLatin1String("gles32") || gb == QLatin1String("gles20") || gb == QLatin1String("vulkan"))
+                ps.graphicsBackend = gb;
+            const QString gq = psObj.value(QStringLiteral("graphicsQuality")).toString(ps.graphicsQuality).trimmed().toLower();
+            if (gq == QLatin1String("performance") || gq == QLatin1String("balanced") || gq == QLatin1String("quality"))
+                ps.graphicsQuality = gq;
+            const int dd = psObj.value(QStringLiteral("drawDistanceMeters")).toInt(ps.drawDistanceMeters);
+            ps.drawDistanceMeters = (dd <= 0) ? 0 : std::clamp(dd, 100, 400);
+            const QString lang = psObj.value(QStringLiteral("language")).toString(ps.language).trimmed();
+            if (!lang.isEmpty())
+                ps.language = lang;
+            ps.widescreen = psObj.value(QStringLiteral("widescreen")).toBool(ps.widescreen);
+            ps.showOnScreenFps = psObj.value(QStringLiteral("showOnScreenFps")).toBool(ps.showOnScreenFps);
+            ps.nintendoFaceLayout = psObj.value(QStringLiteral("nintendoFaceLayout")).toBool(ps.nintendoFaceLayout);
+            ps.downloadScope = rommDownloadScopeKey(parseRommDownloadScope(psObj.value(QStringLiteral("downloadScope")).toString(ps.downloadScope)));
+            cfg.portSettings.insert(it.key().trimmed().toLower(), ps);
+        }
+    }
     return cfg;
 }
 
@@ -355,6 +383,26 @@ bool RetroidLibrary::saveConfig(const RetroidConfig &cfg) {
         ro.insert(QStringLiteral("platformLocalDirOverrides"), pdo);
     }
     o.insert(QStringLiteral("romm"), ro);
+
+    if (!cfg.portSettings.isEmpty()) {
+        QJsonObject po;
+        for (auto it = cfg.portSettings.cbegin(); it != cfg.portSettings.cend(); ++it) {
+            const PortSettings &ps = it.value();
+            QJsonObject psObj;
+            psObj.insert(QStringLiteral("renderScalePercent"), std::clamp(ps.renderScalePercent, 25, 100));
+            psObj.insert(QStringLiteral("fpsCap"), (ps.fpsCap <= 30) ? 30 : 60);
+            psObj.insert(QStringLiteral("graphicsBackend"), ps.graphicsBackend);
+            psObj.insert(QStringLiteral("graphicsQuality"), ps.graphicsQuality);
+            psObj.insert(QStringLiteral("drawDistanceMeters"), ps.drawDistanceMeters);
+            psObj.insert(QStringLiteral("language"), ps.language);
+            psObj.insert(QStringLiteral("widescreen"), ps.widescreen);
+            psObj.insert(QStringLiteral("showOnScreenFps"), ps.showOnScreenFps);
+            psObj.insert(QStringLiteral("nintendoFaceLayout"), ps.nintendoFaceLayout);
+            psObj.insert(QStringLiteral("downloadScope"), rommDownloadScopeKey(parseRommDownloadScope(ps.downloadScope)));
+            po.insert(it.key().trimmed().toLower(), psObj);
+        }
+        o.insert(QStringLiteral("ports"), po);
+    }
 
     QSaveFile f(configPath());
     if (!f.open(QIODevice::WriteOnly))
@@ -482,6 +530,7 @@ bool RetroidLibrary::loadRommCatalogCache() {
             r.genres.append(gv.toString());
         r.fsName = m.value(QStringLiteral("fsn")).toString();
         r.fsNameNoTags = m.value(QStringLiteral("fsnt")).toString();
+        r.fsPath = m.value(QStringLiteral("fsp")).toString();
         r.fsExtension = m.value(QStringLiteral("ext")).toString();
         r.fsSizeBytes = m.value(QStringLiteral("sz")).toInteger();
         r.hasSimpleSingleFile = m.value(QStringLiteral("sf")).toBool(true);
@@ -523,6 +572,7 @@ bool RetroidLibrary::saveRommCatalogCache() const {
         }
         if (!r.fsName.isEmpty()) m.insert(QStringLiteral("fsn"), r.fsName);
         if (!r.fsNameNoTags.isEmpty()) m.insert(QStringLiteral("fsnt"), r.fsNameNoTags);
+        if (!r.fsPath.isEmpty()) m.insert(QStringLiteral("fsp"), r.fsPath);
         if (!r.fsExtension.isEmpty()) m.insert(QStringLiteral("ext"), r.fsExtension);
         m.insert(QStringLiteral("sz"), r.fsSizeBytes);
         m.insert(QStringLiteral("sf"), r.hasSimpleSingleFile);
@@ -622,15 +672,20 @@ void RetroidLibrary::rebuildUnifiedRoms() {
     QHash<QString, int> localBySysAndFile;
     QHash<QString, int> localBySysAndBase;
     QHash<QString, int> localBySysAndCleanTitle;
+    QHash<QString, int> localByPortSlug;
     for (int i = 0; i < unified.size(); ++i) {
         RomEntry &lr = unified[i];
         lr.installedLocally = true;
         lr.playableOnDevice = isPlayableOnSm6125(lr.systemId);
+        if (lr.systemId == QLatin1String("ports") && lr.portSlug.isEmpty())
+            lr.portSlug = PortManager::resolvePortSlug(lr);
         if (lr.rommId > 0)
             localByRommId.insert(lr.rommId, i);
         localBySysAndFile.insert(lr.systemId + QLatin1Char('|') + lr.fileName.toLower(), i);
         localBySysAndBase.insert(lr.systemId + QLatin1Char('|') + QFileInfo(lr.fileName).completeBaseName().toLower(), i);
         localBySysAndCleanTitle.insert(lr.systemId + QLatin1Char('|') + lr.title.toLower(), i);
+        if (!lr.portSlug.isEmpty())
+            localByPortSlug.insert(lr.portSlug.toLower(), i);
     }
 
     const QString rommCoverDir = duoshared::DuoPaths::appCacheDir(QStringLiteral("duoretroid")) + QStringLiteral("/covers/romm");
@@ -681,11 +736,25 @@ void RetroidLibrary::rebuildUnifiedRoms() {
             const QString cleanRemote = cleanRomTitle(rr.fsName.isEmpty() ? rr.name : rr.fsName).toLower();
             const QString tk = sysId + QLatin1Char('|') + rr.name.toLower();
             const QString ctk = sysId + QLatin1Char('|') + cleanRemote;
+            QString noColonName = rr.name.toLower();
+            noColonName.remove(QLatin1Char(':'));
+            const QString nck = sysId + QLatin1Char('|') + noColonName.simplified();
             int cand = -1;
             if (localBySysAndCleanTitle.contains(tk))
                 cand = localBySysAndCleanTitle.value(tk);
             else if (localBySysAndCleanTitle.contains(ctk))
                 cand = localBySysAndCleanTitle.value(ctk);
+            else if (localBySysAndCleanTitle.contains(nck))
+                cand = localBySysAndCleanTitle.value(nck);
+            else if (sysId == QLatin1String("ports")) {
+                RomEntry probe;
+                probe.rommId = rr.id;
+                probe.title = rr.name;
+                probe.fileName = rr.fsName;
+                const QString ps = PortManager::resolvePortSlug(probe);
+                if (localByPortSlug.contains(ps))
+                    cand = localByPortSlug.value(ps);
+            }
             if (cand >= 0 && !claimedLocalIndices.contains(cand)) {
                 const int existingId = unified.at(cand).rommId;
                 if (existingId <= 0 || existingId == rr.id) {
@@ -741,6 +810,8 @@ void RetroidLibrary::rebuildUnifiedRoms() {
             cloud.summary = rr.summary;
             cloud.regions = rr.regions;
             cloud.genres = rr.genres;
+            if (sysId == QLatin1String("ports"))
+                cloud.portSlug = PortManager::resolvePortSlug(cloud);
             if (!cachedArt.isEmpty())
                 cloud.boxArtPath = cachedArt;
             unified.append(cloud);
@@ -805,6 +876,15 @@ int RetroidLibrary::rescanRoms() {
                 if (!QDir(fi.absolutePath()).entryList({QStringLiteral("*.m3u")}, QDir::Files).isEmpty())
                     continue;
             }
+            // For Recompiled Ports, skip executables inside runtime/AppData/memcard helper trees
+            if (sys.id == QLatin1String("ports")) {
+                const QString relFromSys = QDir(sysDir).relativeFilePath(fi.absoluteFilePath());
+                const QString lowRel = relFromSys.toLower();
+                if (lowRel.contains(QLatin1String("/runtime/")) || lowRel.startsWith(QLatin1String("runtime/")) ||
+                    lowRel.contains(QLatin1String("/appdata/")) || lowRel.contains(QLatin1String("/memcard/"))) {
+                    continue;
+                }
+            }
 
             const QString canon = fi.canonicalFilePath().isEmpty() ? fi.absoluteFilePath() : fi.canonicalFilePath();
             const QString id = stableRomId(sys.id, canon);
@@ -824,8 +904,18 @@ int RetroidLibrary::rescanRoms() {
             r.fileSizeBytes = fi.size();
             r.installedLocally = true;
             r.playableOnDevice = !sys.browseOnly && isPlayableOnSm6125(sys.id);
-            if (r.title.isEmpty())
+            if (sys.id == QLatin1String("ports")) {
+                QDir pDir = fi.dir();
+                if (pDir.dirName().compare(QStringLiteral("gamedata"), Qt::CaseInsensitive) == 0)
+                    pDir.cdUp();
+                if (r.title.isEmpty() || r.title.compare(QStringLiteral("SPEED2"), Qt::CaseInsensitive) == 0)
+                    r.title = pDir.dirName();
+                r.portSlug = PortManager::resolvePortSlug(r);
+                if (r.portSlug == QLatin1String("nfsu2") && r.title.compare(QStringLiteral("Need for Speed Underground 2"), Qt::CaseInsensitive) == 0)
+                    r.title = QStringLiteral("Need for Speed: Underground 2");
+            } else if (r.title.isEmpty()) {
                 r.title = cleanRomTitle(fi.fileName());
+            }
 
             // Auto-attach pre-existing local box art if present in ~/DuoLibrary/Games/Media/<sys>/boxart/
             if (r.boxArtPath.isEmpty() || !QFileInfo::exists(r.boxArtPath)) {
@@ -884,6 +974,8 @@ QVector<RomEntry> RetroidLibrary::romsForSystem(const QString &systemId,
         if (sourceFilter == LibrarySourceFilter::Local && !r.installedLocally)
             continue;
         if (sourceFilter == LibrarySourceFilter::RomM && r.rommId <= 0)
+            continue;
+        if (sourceFilter == LibrarySourceFilter::Ports && r.systemId != QLatin1String("ports"))
             continue;
         if (!q.isEmpty() &&
             !r.title.toLower().contains(q) &&
@@ -969,6 +1061,8 @@ void RetroidLibrary::recordPlaySession(const QString &romId, qint64 addedSeconds
 }
 
 QString RetroidLibrary::saveRamPathForRom(const RomEntry &rom) {
+    if (rom.systemId == QLatin1String("ports"))
+        return PortManager::portSaveZipPath(rom);
     const QString d = savesDir() + QLatin1Char('/') + rom.systemId;
     QDir().mkpath(d);
     const QString stem = sanitizeFileKey(QFileInfo(rom.fileName).completeBaseName());

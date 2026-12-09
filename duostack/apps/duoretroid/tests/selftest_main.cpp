@@ -3,6 +3,7 @@
 #include "duo_theme.h"
 #include "duo_ui.h"
 #include "duoretroid_app.h"
+#include "port_manager.h"
 #include "retroid_library.h"
 
 #include <QApplication>
@@ -1561,6 +1562,694 @@ with ReusableServer(("127.0.0.1", PORT), Handler) as httpd:
             }
             QDir(mockWorkDir).removeRecursively();
             std::printf("PASS: RomM 5.4.1 full E2E verified (14-slug map, 0600 auth, fallback URL, CBOR offline cache, cover cache, HTTP 206 multi-file resume + M3U + eviction, save/state pull+backup+offline-queue+auto-flush, strict 800x520 UI bounds)\n");
+        }
+
+        // 12. Recompiled Ports Manager E2E (NFSU2 / RomM rom 990 quirks, sheets, SHA-256 matching,
+        //     0-byte files + category:null + scope filter + mid-download kill/SQLite checkpoint resume,
+        //     GLES 3.2 Wayland launch plan, [NFSU2 PERF] telemetry, deterministic memcard zip sync,
+        //     save-preserving eviction, & strict 800x520 DP-1 Port Companion Pod bounds!)
+        {
+            const QString portWorkDir = QDir::tempPath() + QStringLiteral("/duoretroid_ports_selftest_%1")
+                                            .arg(QCoreApplication::applicationPid());
+            QDir(portWorkDir).removeRecursively();
+            QDir().mkpath(portWorkDir + QStringLiteral("/sheets/nfsu2"));
+
+            // 12A. Verify win/windows -> ports mapping & GAME.md / upstream.lock / TESTS.md parsing
+            bool winPlayable = false;
+            if (mapRommSlugToDuoSystem(QStringLiteral("win"), QStringLiteral("windows"), &winPlayable) != QLatin1String("ports") ||
+                !winPlayable || !isDemandingSystem(QStringLiteral("ports"))) {
+                return fail(QStringLiteral("win/windows -> ports mapping or demanding-system check failed"));
+            }
+
+            {
+                QFile gmd(portWorkDir + QStringLiteral("/sheets/nfsu2/GAME.md"));
+                gmd.open(QIODevice::WriteOnly | QIODevice::Text);
+                gmd.write(
+                    "# Need for Speed: Underground 2\n"
+                    "- **Slug:** `nfsu2`\n"
+                    "- **Title:** `Need for Speed: Underground 2`\n"
+                    "- **RomM ID:** `990`\n"
+                    "- **Status:** `Ready for Live QA`\n"
+                    "- **GPTK Config:** `nfsu2/nfsu2.gptk`\n"
+                    "- **Save Paths:** `AppData/Local/NFS Underground 2`, `memcard`\n"
+                    "- `exe_v10_sha256: 04b83e2d13c91c6ec294b578a08240ebcfff6fa9513df584edaa968e4ab9990c`\n"
+                    "- `exe_v10_bin: nfsu2/nfsu2.aarch64.v10`\n"
+                    "- `exe_v12_sha256: f9dd86c054878ce6276beb07c1fd61874f7a1e4bf1f241b084c65b73e24168a7`\n"
+                    "- `exe_v12_bin: nfsu2/nfsu2.aarch64.v12`\n");
+                QFile ulk(portWorkDir + QStringLiteral("/sheets/nfsu2/upstream.lock"));
+                ulk.open(QIODevice::WriteOnly | QIODevice::Text);
+                ulk.write(
+                    "port_slug=nfsu2\n"
+                    "romm_id=990\n"
+                    "r36s_repo=manuelpllull/nfsu2-recompiled-r36s\n"
+                    "r36s_tag=v1.1.0\n"
+                    "r36s_asset=NFSU2-R36S-v1.1.0.zip\n"
+                    "r36s_latest_tag_quirk=GitHub latest tag can point to skeleton pr6 zip with no binaries\n"
+                    "android_repo=codepdbh/nfsu2-recompiled\n"
+                    "android_tag=v0.14.19\n");
+                QFile tmd(portWorkDir + QStringLiteral("/sheets/nfsu2/TESTS.md"));
+                tmd.open(QIODevice::WriteOnly | QIODevice::Text);
+                tmd.write(
+                    "| Date | FW/Kernel | Runtime Pin | EXE Hash | Result | Notes |\n"
+                    "|---|---|---|---|---|---|\n"
+                    "| 2026-12-09 | DuoLinux Trixie | r36s v1.1.0 | 04b83e2d | PASS_UNIT | Selftest |\n");
+            }
+            const QVector<PortSpec> loadedSpecs = PortManager::loadPortSpecs(portWorkDir + QStringLiteral("/sheets"));
+            if (loadedSpecs.size() != 1 || loadedSpecs.first().slug != QLatin1String("nfsu2") ||
+                loadedSpecs.first().rommId != 990 || loadedSpecs.first().runtimeTag != QLatin1String("v1.1.0") ||
+                loadedSpecs.first().exeRules.size() != 2 || loadedSpecs.first().r36sLatestQuirk.isEmpty() ||
+                loadedSpecs.first().lastTestedResult != QLatin1String("PASS_UNIT")) {
+                return fail(QStringLiteral("Port sheet parsing (GAME.md/upstream.lock/TESTS.md) failed"));
+            }
+
+            // 12B. Path-traversal guard & scope filter assertions
+            {
+                RommFile bad1{1, 990, QStringLiteral("evil.bin"), QStringLiteral("roms/windows/Need for Speed Underground 2/../../etc"), 10, {}, {}, {}, {}};
+                RommFile bad2{2, 990, QStringLiteral("../passwd"), QStringLiteral("roms/windows/Need for Speed Underground 2"), 10, {}, {}, {}, {}};
+                if (!RommDownloadManager::normalizeRelativePortFilePath(bad1, QStringLiteral("roms/windows/Need for Speed Underground 2")).isEmpty() ||
+                    !RommDownloadManager::normalizeRelativePortFilePath(bad2, QStringLiteral("roms/windows/Need for Speed Underground 2")).isEmpty()) {
+                    return fail(QStringLiteral("Path traversal rejection failed in normalizeRelativePortFilePath"));
+                }
+            }
+
+            // Build synthetic runtime ZIP (containing nfsu2.aarch64.v10, v12, widescreen dat, nfsu2.gptk, nfsu2.cfg)
+            const QString mockRuntimeZip = portWorkDir + QStringLiteral("/NFSU2-R36S-v1.1.0.zip");
+            {
+                QVector<PortManager::ZipEntryInput> rtEntries;
+                rtEntries.append({QStringLiteral("nfsu2/nfsu2.aarch64.v10"), QByteArray("#!/bin/sh\necho V10\n")});
+                rtEntries.append({QStringLiteral("nfsu2/nfsu2.aarch64.v12"), QByteArray("#!/bin/sh\necho V12\n")});
+                rtEntries.append({QStringLiteral("nfsu2/widescreen/NFSUnderground2.WidescreenFix.dat"), QByteArray("WIDESCREEN_DAT_V1")});
+                rtEntries.append({QStringLiteral("nfsu2/nfsu2.cfg"), QByteArray("width=1280\nheight=720\n")});
+                rtEntries.append({QStringLiteral("nfsu2/nfsu2.gptk"),
+                                  QByteArray("a = space\nb = up\ny = down\nx = c\nr1 = leftshift\nl1 = l\nr2 = a\nl2 = z\n"
+                                             "up = enter\ndown = t\nleft = m\nright = tab\nstart = esc\nback = r\n")});
+                QString zErr;
+                if (!PortManager::writeDeterministicZip(mockRuntimeZip, rtEntries, &zErr))
+                    return fail(QStringLiteral("Failed building synthetic runtime zip: %1").arg(zErr));
+            }
+
+            // Synthetic SPEED2.EXE bytes & hash for live mock download test
+            const QByteArray mockExeV10Bytes("MOCK_SPEED2_EXE_V10_UNPACKED_2004_" + QByteArray(1024, 'A'));
+            const QByteArray mockExeV12Bytes("MOCK_SPEED2_EXE_V12_EU_UNPACKED_2004_" + QByteArray(1024, 'B'));
+            const QString mockExeV10Sha = QString::fromLatin1(QCryptographicHash::hash(mockExeV10Bytes, QCryptographicHash::Sha256).toHex()).toLower();
+            const QString mockExeV12Sha = QString::fromLatin1(QCryptographicHash::hash(mockExeV12Bytes, QCryptographicHash::Sha256).toHex()).toLower();
+
+            // Launch isolated Python mock RomM server for rom 990 (1,255-style directory tree, 0-byte files, category:null, HTTP 206 resume, /api/saves)
+            QTcpServer portProbe;
+            if (!portProbe.listen(QHostAddress::LocalHost, 0))
+                return fail(QStringLiteral("Could not reserve TCP port for Ports mock RomM server"));
+            const quint16 portRommPort = portProbe.serverPort();
+            portProbe.close();
+
+            const QString portMockScript = portWorkDir + QStringLiteral("/mock_romm_ports.py");
+            const QString portMockState = portWorkDir + QStringLiteral("/mock_state.json");
+            const QString portMockSaveBin = portWorkDir + QStringLiteral("/server_save.zip");
+            const QString portToken = QStringLiteral("ports_selftest_token_54321");
+            {
+                QFile pf(portMockScript);
+                pf.open(QIODevice::WriteOnly | QIODevice::Text);
+                const QString py = QString::fromUtf8(R"PY(
+import http.server, json, os, sys, hashlib, re
+
+PORT = int(sys.argv[1])
+STATE_FILE = sys.argv[2]
+RT_ZIP = sys.argv[3]
+SAVE_BIN = sys.argv[4]
+TOKEN = "ports_selftest_token_54321"
+
+EXE_DATA = b"MOCK_SPEED2_EXE_V10_UNPACKED_2004_" + (b"A" * 1024)
+GEO_DATA = b"NFSU2_240SX_GEOMETRY_" + (b"G" * 24576)
+LOC_DATA = b"LOCALE_ENGLISH_STOCK_" + (b"L" * 128)
+with open(RT_ZIP, "rb") as f:
+    RT_DATA = f.read()
+APK_DATA = b"ANDROID_APK_SHOULD_BE_SKIPPED_" + (b"X" * 1024)
+
+FILES = {
+    197366: ("SPEED2.EXE", "roms/windows/Need for Speed Underground 2", "game", EXE_DATA),
+    197401: ("GEOMETRY.BIN", "roms/windows/Need for Speed Underground 2/CARS/240SX", None, GEO_DATA),
+    197402: ("FRONTA.BUN", "roms/windows/Need for Speed Underground 2/FRONTEND", None, b""),
+    197403: ("Scene_IntroNis09_EvtTrk.txt", "roms/windows/Need for Speed Underground 2/NIS", None, b""),
+    197404: ("LOCALE_ENGLISH.loc", "roms/windows/Need for Speed Underground 2/memcard", None, LOC_DATA),
+    198615: ("NFSU2-R36S-v1.1.0.zip", "roms/windows/Need for Speed Underground 2/runtime", None, RT_DATA),
+    198614: ("NFSU2-AndroidEvolved-v0.14.19-arm64.apk", "roms/windows/Need for Speed Underground 2/runtime", None, APK_DATA),
+}
+
+def load_state():
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r") as f:
+            return json.load(f)
+    return {
+        "hits": {}, "geo_dropped_once": False, "range_206_hits": 0,
+        "saves_uploaded": 0, "last_save_md5": "", "last_save_name": "",
+    }
+
+def save_state(st):
+    with open(STATE_FILE, "w") as f:
+        json.dump(st, f)
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, fmt, *args):
+        pass
+    def _auth_ok(self):
+        return self.headers.get("Authorization") == f"Bearer {TOKEN}"
+    def _send_json(self, code, obj):
+        b = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_HEAD(self):
+        self.send_response(405)
+        self.end_headers()
+    def do_GET(self):
+        p = self.path.split("?", 1)[0]
+        if p == "/api/heartbeat":
+            return self._send_json(200, {"SYSTEM": {"VERSION": "5.4.1"}, "FILESYSTEM": {"FS_PLATFORMS": ["win"]}})
+        if not self._auth_ok():
+            return self._send_json(401, {"detail": "unauthorized"})
+        if p == "/api/roms":
+            return self._send_json(200, {"total": 1, "items": [self._rom_json(False)]})
+        if p == "/api/roms/990":
+            return self._send_json(200, self._rom_json(True))
+        m = re.match(r"^/api/roms/(\d+)/files/content/(.+)$", p)
+        if m:
+            fid = int(m.group(1))
+            if fid not in FILES:
+                return self._send_json(404, {"detail": "missing"})
+            st = load_state()
+            st["hits"][str(fid)] = st["hits"].get(str(fid), 0) + 1
+            data = FILES[fid][3]
+            rng = self.headers.get("Range")
+            if fid == 197401 and not st["geo_dropped_once"] and not rng:
+                st["geo_dropped_once"] = True
+                save_state(st)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data[:8192])
+                self.wfile.flush()
+                self.close_connection = True
+                return
+            if rng and rng.startswith("bytes="):
+                start = int(rng.split("=")[1].split("-")[0])
+                chunk = data[start:]
+                st["range_206_hits"] += 1
+                save_state(st)
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+            save_state(st)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if p == "/api/saves":
+            st = load_state()
+            if os.path.exists(SAVE_BIN):
+                with open(SAVE_BIN, "rb") as f:
+                    sb = f.read()
+                return self._send_json(200, [{
+                    "id": 9901, "rom_id": 990, "user_id": 1,
+                    "file_name": st.get("last_save_name") or "nfsu2_memcard.zip",
+                    "file_size_bytes": len(sb), "emulator": "nfsu2-recompiled",
+                    "slot": "default", "content_hash": hashlib.md5(sb).hexdigest(),
+                    "updated_at": "2026-12-09T12:00:00Z",
+                }])
+            return self._send_json(200, [])
+        if p == "/api/states":
+            return self._send_json(200, [])
+        if p == "/api/saves/9901/content":
+            with open(SAVE_BIN, "rb") as f:
+                sb = f.read()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(sb)))
+            self.end_headers()
+            self.wfile.write(sb)
+            return
+        return self._send_json(404, {"detail": "not found"})
+    def do_POST(self):
+        p = self.path.split("?", 1)[0]
+        if not self._auth_ok():
+            return self._send_json(401, {"detail": "unauthorized"})
+        n = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(n) if n > 0 else b""
+        if p == "/api/devices":
+            return self._send_json(200, {"device_id": "duo-ports-test-dev"})
+        if p == "/api/saves":
+            # Extract multipart file bytes cleanly
+            ct = self.headers.get("Content-Type", "")
+            bm = re.search(r"boundary=([^;\s]+)", ct)
+            raw_save = body
+            fname = "nfsu2_memcard.zip"
+            if bm:
+                bnd = bm.group(1).strip('"').encode("utf-8")
+                for part in body.split(b"--" + bnd):
+                    if b'name="saveFile"' in part and b"\r\n\r\n" in part:
+                        hdr, payload = part.split(b"\r\n\r\n", 1)
+                        if payload.endswith(b"\r\n"):
+                            payload = payload[:-2]
+                        raw_save = payload
+                        fnm = re.search(rb'filename="([^"]+)"', hdr)
+                        if fnm:
+                            fname = fnm.group(1).decode("utf-8", "ignore")
+                        break
+            with open(SAVE_BIN, "wb") as f:
+                f.write(raw_save)
+            md5 = hashlib.md5(raw_save).hexdigest()
+            st = load_state()
+            st["saves_uploaded"] += 1
+            st["last_save_md5"] = md5
+            st["last_save_name"] = fname
+            save_state(st)
+            return self._send_json(200, {"id": 9901, "rom_id": 990, "file_name": fname, "content_hash": md5})
+        if p.startswith("/api/saves/9901/downloaded"):
+            return self._send_json(200, {"ok": True})
+        return self._send_json(200, {"ok": True})
+    def do_PUT(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n > 0:
+            self.rfile.read(n)
+        return self._send_json(200, {"ok": True})
+    def _rom_json(self, with_files):
+        flist = []
+        if with_files:
+            for fid, (fn, fp, cat, d) in FILES.items():
+                flist.append({
+                    "id": fid, "rom_id": 990, "file_name": fn, "file_path": fp,
+                    "file_size_bytes": len(d), "category": cat,
+                    "crc_hash": "", "md5_hash": "", "sha1_hash": "",
+                })
+        return {
+            "id": 990, "platform_id": 16, "platform_slug": "win", "platform_fs_slug": "windows",
+            "platform_display_name": "Windows", "name": "Need for Speed: Underground 2",
+            "fs_name": "Need for Speed Underground 2", "fs_path": "roms/windows",
+            "fs_size_bytes": sum(len(x[3]) for x in FILES.values()),
+            "has_simple_single_file": False, "has_multiple_files": True,
+            "summary": "Bayview street racing native ARM64 recompiled port.",
+            "files": flist,
+        }
+
+http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+)PY");
+                pf.write(py.toUtf8());
+            }
+
+            QProcess portMockProc;
+            auto startPortMock = [&]() -> bool {
+                portMockProc.start(QStringLiteral("python3"), {portMockScript, QString::number(portRommPort), portMockState, mockRuntimeZip, portMockSaveBin});
+                if (!portMockProc.waitForStarted(3000))
+                    return false;
+                return waitUntil([&]() {
+                    QTcpSocket s;
+                    s.connectToHost(QHostAddress::LocalHost, portRommPort);
+                    const bool ok = s.waitForConnected(120);
+                    s.close();
+                    return ok;
+                }, 4000);
+            };
+            auto stopPortMock = [&]() {
+                if (portMockProc.state() != QProcess::NotRunning) {
+                    portMockProc.terminate();
+                    if (!portMockProc.waitForFinished(1200))
+                        portMockProc.kill();
+                }
+            };
+            if (!startPortMock())
+                return fail(QStringLiteral("Failed starting mock Ports RomM HTTP server"));
+
+            // Configure DuoRetroid RomM client against the mock Ports server
+            RetroidConfig pCfg = lib.config();
+            pCfg.romm.enabled = true;
+            pCfg.romm.serverUrl = QStringLiteral("http://127.0.0.1:%1").arg(portRommPort);
+            pCfg.romm.fallbackUrl.clear();
+            pCfg.romm.saveSyncMode = QStringLiteral("auto");
+            pCfg.romm.deviceId = QStringLiteral("duo-ports-test-dev");
+            lib.setConfig(pCfg);
+            RetroidLibrary::saveRommToken(portToken);
+            deck.reconfigureRomm();
+
+            bool pCatDone = false, pCatOk = false;
+            deck.syncRommCatalog(true, [&](bool ok, const QString &) {
+                pCatDone = true;
+                pCatOk = ok;
+            });
+            if (!waitUntil([&]() { return pCatDone; }, 6000) || !pCatOk) {
+                stopPortMock();
+                return fail(QStringLiteral("Ports RomM catalog sync failed"));
+            }
+
+            const RommRomItem *nfsu2Cat = lib.findRommCatalogItem(990);
+            if (!nfsu2Cat || nfsu2Cat->duoSystemId != QLatin1String("ports") || !nfsu2Cat->hasMultipleFiles) {
+                stopPortMock();
+                return fail(QStringLiteral("RomM rom 990 did not map to duoSystemId='ports'"));
+            }
+
+            // Fetch detail to verify scope filtering (RuntimeOnly=1, GameDataOnly=5, All=6 skipping .apk!)
+            bool detDone = false;
+            RommRomItem detItem;
+            deck.rommClient()->fetchRomDetail(990, [&](bool ok, const RommRomItem &it, const QString &) {
+                if (ok) detItem = it;
+                detDone = true;
+            });
+            if (!waitUntil([&]() { return detDone; }, 5000) || detItem.files.size() != 7) {
+                stopPortMock();
+                return fail(QStringLiteral("RomM rom 990 detail fetch failed"));
+            }
+            const QString pref990 = RommDownloadManager::computeCommonRomPathPrefix(detItem);
+            const auto rtOnly = RommDownloadManager::filterFilesForScope(detItem.files, pref990, RommDownloadScope::RuntimeOnly, true);
+            const auto gdOnly = RommDownloadManager::filterFilesForScope(detItem.files, pref990, RommDownloadScope::GameDataOnly, true);
+            const auto allLinux = RommDownloadManager::filterFilesForScope(detItem.files, pref990, RommDownloadScope::All, true);
+            if (rtOnly.size() != 1 || gdOnly.size() != 5 || allLinux.size() != 6) {
+                stopPortMock();
+                return fail(QStringLiteral("Download scope filtering mismatch (rt=%1 gd=%2 all=%3)")
+                                .arg(rtOnly.size()).arg(gdOnly.size()).arg(allLinux.size()));
+            }
+
+            // Run full directory-preserving download with mid-file HTTP 206 disconnect & pause/reload checkpoint resume!
+            bool pDlDone = false;
+            QString pDlEntry, pDlFail;
+            auto c12Done = QObject::connect(deck.rommDownloads(), &RommDownloadManager::jobCompleted,
+                                            [&](const QString &, int rid, const QString &ep) {
+                                                if (rid == 990) { pDlDone = true; pDlEntry = ep; }
+                                            });
+            auto c12Fail = QObject::connect(deck.rommDownloads(), &RommDownloadManager::jobFailed,
+                                            [&](const QString &, int rid, const QString &em) {
+                                                if (rid == 990) pDlFail = em;
+                                            });
+            const QString portJobId = deck.rommDownloads()->enqueueDownload(*nfsu2Cat, RommDownloadScope::All, true);
+
+            // Wait until first file (SPEED2.EXE) is committed AND second file (GEOMETRY.BIN) wrote partial bytes & dropped,
+            // then pause + reload persisted SQLite state (simulating kill/restart) + resume!
+            const QString expectedExePath = RetroidLibrary::romsRootDir() + QStringLiteral("/ports/Need for Speed Underground 2/gamedata/SPEED2.EXE");
+            const QString geoPartPath = RommDownloadManager::downloadsCacheDir() + QStringLiteral("/%1_f1.part").arg(portJobId);
+            if (!waitUntil([&]() {
+                    return QFileInfo::exists(expectedExePath) &&
+                           ((QFileInfo::exists(geoPartPath) && QFileInfo(geoPartPath).size() >= 4096) || pDlDone);
+                }, 6000)) {
+                QObject::disconnect(c12Done); QObject::disconnect(c12Fail);
+                stopPortMock();
+                return fail(QStringLiteral("Port SPEED2.EXE / partial GEOMETRY.BIN never materialized during download"));
+            }
+            if (!pDlDone) {
+                deck.rommDownloads()->pauseJob(portJobId);
+                deck.rommDownloads()->loadPersistedState(); // Simulates full app restart from SQLite WAL checkpoints!
+                deck.rommDownloads()->resumeJob(portJobId);
+            }
+            if (!waitUntil([&]() { return pDlDone || !pDlFail.isEmpty(); }, 10000) || !pDlDone) {
+                QObject::disconnect(c12Done); QObject::disconnect(c12Fail);
+                stopPortMock();
+                return fail(QStringLiteral("Port directory-preserving download failed: %1").arg(pDlFail));
+            }
+            QObject::disconnect(c12Done);
+            QObject::disconnect(c12Fail);
+
+            // Assert directory tree layout, 0-byte files, skipped .apk, extracted executable, HTTP 206 resume, and 0 re-downloads of SPEED2.EXE!
+            const QString portRoot990 = RetroidLibrary::romsRootDir() + QStringLiteral("/ports/Need for Speed Underground 2");
+            const QString frontaPath = portRoot990 + QStringLiteral("/gamedata/FRONTEND/FRONTA.BUN");
+            const QString nisPath = portRoot990 + QStringLiteral("/gamedata/NIS/Scene_IntroNis09_EvtTrk.txt");
+            const QString geoPath = portRoot990 + QStringLiteral("/gamedata/CARS/240SX/GEOMETRY.BIN");
+            const QString apkPath = portRoot990 + QStringLiteral("/runtime/NFSU2-AndroidEvolved-v0.14.19-arm64.apk");
+            const QString v10BinPath = portRoot990 + QStringLiteral("/runtime/extracted/nfsu2/nfsu2.aarch64.v10");
+            if (!QFileInfo::exists(expectedExePath) ||
+                !QFileInfo::exists(frontaPath) || QFileInfo(frontaPath).size() != 0 ||
+                !QFileInfo::exists(nisPath) || QFileInfo(nisPath).size() != 0 ||
+                !QFileInfo::exists(geoPath) || QFileInfo(geoPath).size() != (21 + 24576) ||
+                QFileInfo::exists(apkPath) ||
+                !QFileInfo::exists(v10BinPath)) {
+                stopPortMock();
+                return fail(QStringLiteral("Port downloaded directory tree / 0-byte / runtime extraction assertion failed"));
+            }
+            {
+                QFile msf(portMockState);
+                msf.open(QIODevice::ReadOnly);
+                const QJsonObject mso = QJsonDocument::fromJson(msf.readAll()).object();
+                const QJsonObject hits = mso.value(QStringLiteral("hits")).toObject();
+                if (hits.value(QStringLiteral("197366")).toInt() != 1 || // SPEED2.EXE downloaded ONCE (SQLite checkpoint skipped it on resume!)
+                    hits.value(QStringLiteral("197402")).toInt() != 0 || // 0-byte FRONTA.BUN made ZERO HTTP requests!
+                    hits.value(QStringLiteral("197403")).toInt() != 0 || // 0-byte NIS txt made ZERO HTTP requests!
+                    hits.value(QStringLiteral("198614")).toInt() != 0 || // Android .apk skipped!
+                    mso.value(QStringLiteral("range_206_hits")).toInt() < 1) {
+                    stopPortMock();
+                    return fail(QStringLiteral("Port mock server resume/checkpoint assertions failed: %1")
+                                    .arg(QString::fromUtf8(QJsonDocument(mso).toJson(QJsonDocument::Compact))));
+                }
+            }
+
+            // 12C. SPEED2.EXE SHA-256 Matching (v1.0 vs v1.2 vs SecuROM rejection), GPTK parsing, GLES 3.2 Launch Plan & Telemetry Parser
+            PortSpec testSpec = loadedSpecs.first();
+            testSpec.exeRules = {
+                {mockExeV10Sha, QStringLiteral("v1.0"), QStringLiteral("nfsu2/nfsu2.aarch64.v10"), {}},
+                {mockExeV12Sha, QStringLiteral("v1.2"), QStringLiteral("nfsu2/nfsu2.aarch64.v12"), {QStringLiteral("NFSU2_PARALLEL_THREADS=7263c7")}},
+            };
+            const PortExeMatchResult mV10 = PortManager::resolvePortExecutable(portRoot990, testSpec);
+            if (!mV10.ok || mV10.edition != QLatin1String("v1.0") || !mV10.runtimeBinaryPath.endsWith(QLatin1String("nfsu2.aarch64.v10"))) {
+                stopPortMock();
+                return fail(QStringLiteral("SPEED2.EXE v1.0 SHA-256 match failed: %1").arg(mV10.errorMessage));
+            }
+
+            // Test v1.2 matching & SecuROM mismatch rejection on a temp copy
+            const QString tmpV12Root = portWorkDir + QStringLiteral("/v12_test");
+            QDir().mkpath(tmpV12Root + QStringLiteral("/gamedata"));
+            QDir().mkpath(tmpV12Root + QStringLiteral("/runtime/extracted/nfsu2"));
+            {
+                QFile f(tmpV12Root + QStringLiteral("/gamedata/SPEED2.EXE"));
+                f.open(QIODevice::WriteOnly); f.write(mockExeV12Bytes);
+                QFile b(tmpV12Root + QStringLiteral("/runtime/extracted/nfsu2/nfsu2.aarch64.v12"));
+                b.open(QIODevice::WriteOnly); b.write("#!/bin/sh\n");
+            }
+            const PortExeMatchResult mV12 = PortManager::resolvePortExecutable(tmpV12Root, testSpec);
+            if (!mV12.ok || mV12.edition != QLatin1String("v1.2") || !mV12.extraEnv.contains(QStringLiteral("NFSU2_PARALLEL_THREADS=7263c7"))) {
+                stopPortMock();
+                return fail(QStringLiteral("SPEED2.EXE v1.2 SHA-256 match failed"));
+            }
+            {
+                QFile f(tmpV12Root + QStringLiteral("/gamedata/SPEED2.EXE"));
+                f.open(QIODevice::WriteOnly | QIODevice::Truncate); f.write("SECUROM_ENCRYPTED_BAD_EXE");
+            }
+            const PortExeMatchResult mBad = PortManager::resolvePortExecutable(tmpV12Root, testSpec);
+            if (mBad.ok || mBad.errorMessage.isEmpty()) {
+                stopPortMock();
+                return fail(QStringLiteral("SecuROM mismatched SPEED2.EXE was NOT rejected!"));
+            }
+
+            // GPTK parsing + Launch Plan (GLES 3.2 without MESA_GLES_VERSION_OVERRIDE, GLES 2.0, Vulkan fallback)
+            const auto gptkBindings = PortManager::parseGptkFile(mV10.gptkPath);
+            if (gptkBindings.size() < 8) {
+                stopPortMock();
+                return fail(QStringLiteral("nfsu2.gptk parsing produced too few bindings"));
+            }
+            QProcessEnvironment dirtyEnv = QProcessEnvironment::systemEnvironment();
+            dirtyEnv.insert(QStringLiteral("MESA_GLES_VERSION_OVERRIDE"), QStringLiteral("2.0"));
+            dirtyEnv.insert(QStringLiteral("NFSU2_ROTATE"), QStringLiteral("1"));
+            PortSettings ps32;
+            ps32.renderScalePercent = 75;
+            ps32.fpsCap = 60;
+            ps32.graphicsBackend = QStringLiteral("gles32");
+            const PortLaunchPlan plan32 = PortManager::buildPortLaunchPlan(
+                portRoot990, testSpec, ps32, true, QStringLiteral("/usr/bin/taskset"), QStringLiteral("/usr/bin/uclampset"), dirtyEnv);
+            if (!plan32.ok ||
+                plan32.env.value(QStringLiteral("SDL_VIDEODRIVER")) != QLatin1String("wayland") ||
+                plan32.env.contains(QStringLiteral("MESA_GLES_VERSION_OVERRIDE")) ||
+                plan32.env.contains(QStringLiteral("NFSU2_ROTATE")) ||
+                plan32.env.value(QStringLiteral("NFSU2_RENDER_SCALE")) != QLatin1String("0.75") ||
+                !plan32.args.contains(QStringLiteral("--cap60")) ||
+                !plan32.args.contains(QStringLiteral("--lang=English")) ||
+                plan32.env.value(QStringLiteral("NFSU2_ASPECT")) != QLatin1String("auto") ||
+                plan32.env.value(QStringLiteral("NFSU2_WIDESCREEN")) != QLatin1String("0")) {
+                stopPortMock();
+                return fail(QStringLiteral("Port GLES 3.2 Wayland launch plan assertions failed: %1").arg(plan32.errorMessage));
+            }
+
+            PortSettings ps20 = ps32;
+            ps20.renderScalePercent = 50;
+            ps20.fpsCap = 30;
+            ps20.graphicsBackend = QStringLiteral("gles20");
+            const PortLaunchPlan plan20 = PortManager::buildPortLaunchPlan(portRoot990, testSpec, ps20, false, {}, {}, dirtyEnv);
+            if (!plan20.ok || plan20.env.value(QStringLiteral("MESA_GLES_VERSION_OVERRIDE")) != QLatin1String("2.0") ||
+                plan20.env.value(QStringLiteral("NFSU2_RENDER_SCALE")) != QLatin1String("0.50") ||
+                !plan20.args.contains(QStringLiteral("--cap30"))) {
+                stopPortMock();
+                return fail(QStringLiteral("Port GLES 2.0 / --cap30 launch plan failed"));
+            }
+
+            PortSettings psVk = ps32;
+            psVk.graphicsBackend = QStringLiteral("vulkan");
+            const PortLaunchPlan planVk = PortManager::buildPortLaunchPlan(portRoot990, testSpec, psVk, true, {}, {}, dirtyEnv);
+            if (!planVk.ok || planVk.env.contains(QStringLiteral("MESA_GLES_VERSION_OVERRIDE")) ||
+                planVk.env.value(QStringLiteral("VK_ICD_FILENAMES")).isEmpty() || planVk.statusNote.isEmpty()) {
+                stopPortMock();
+                return fail(QStringLiteral("Port Vulkan fallback launch plan failed"));
+            }
+
+            // [NFSU2 PERF] / [NFSU2 GPU] / [NFSU2 HITCH] telemetry parser
+            const auto tPerf = PortManager::parseNfsu2TelemetryLine(
+                QStringLiteral("[NFSU2 PERF] frame=1200 game-thread CPU 5.42 ms/frame, wall 16.68 ms/frame (59.9 fps), 412 draws/frame, 3.10 ms/frame of CPU inside the GL driver"));
+            const auto tGpu = PortManager::parseNfsu2TelemetryLine(QStringLiteral("[NFSU2 GPU] load 78% (min 60, max 92 over 10 samples)"));
+            const auto tHitch = PortManager::parseNfsu2TelemetryLine(QStringLiteral("[NFSU2 HITCH] frame=1201 44 ms (avg 16), 510 draws; shader compile"));
+            if (!tPerf.valid || !tPerf.hasPerf || tPerf.draws != 412 || std::abs(tPerf.fps - 59.9) > 0.2 ||
+                !tGpu.valid || !tGpu.hasGpu || tGpu.gpuLoadPct != 78 ||
+                !tHitch.valid || !tHitch.hasHitch || tHitch.draws != 510) {
+                stopPortMock();
+                return fail(QStringLiteral("NFSU2 telemetry line parser assertions failed"));
+            }
+
+            // 12D. Rescan local ports, test deterministic memcard zip save sync (push + offline queue + pull + backup) & safe eviction!
+            lib.rescanRoms();
+            const RomEntry *nfsu2Entry = lib.findRomByRommId(990);
+            if (!nfsu2Entry || !nfsu2Entry->installedLocally || nfsu2Entry->systemId != QLatin1String("ports")) {
+                stopPortMock();
+                return fail(QStringLiteral("Rescan did not discover local NFSU2 port linked to rom 990"));
+            }
+
+            const QString careerDir = portRoot990 + QStringLiteral("/gamedata/AppData/Local/NFS Underground 2/DUO_RACER");
+            QDir().mkpath(careerDir);
+            const QString careerFile = careerDir + QStringLiteral("/DUO_RACER");
+            {
+                QFile cf(careerFile);
+                cf.open(QIODevice::WriteOnly);
+                cf.write("NFSU2_CAREER_SAVE_NIGHT_RACE_V1_240SX");
+            }
+            QString zipA, zipB;
+            if (!PortManager::packPortSaveBundle(*nfsu2Entry, &zipA)) {
+                stopPortMock();
+                return fail(QStringLiteral("packPortSaveBundle first run failed"));
+            }
+            const QString md5A = computeFileMd5Hex(zipA);
+            QThread::msleep(50);
+            if (!PortManager::packPortSaveBundle(*nfsu2Entry, &zipB) || computeFileMd5Hex(zipB) != md5A) {
+                stopPortMock();
+                return fail(QStringLiteral("packPortSaveBundle is NOT deterministic (MD5 changed across runs!)"));
+            }
+
+            // Push save to mock RomM rom 990
+            bool pPushDone = false, pPushOk = false;
+            deck.rommSync()->pushAfterSession(*nfsu2Entry, QStringLiteral("nfsu2-recompiled"),
+                                              QDateTime::currentDateTimeUtc().toString(Qt::ISODate), 15000,
+                                              [&](bool ok, const QString &) { pPushDone = true; pPushOk = ok; });
+            if (!waitUntil([&]() { return pPushDone; }, 6000) || !pPushOk) {
+                stopPortMock();
+                return fail(QStringLiteral("Port RomM save push failed"));
+            }
+
+            // Modify save, kill server -> verify offline queue -> restart server -> auto-flush!
+            {
+                QFile cf(careerFile);
+                cf.open(QIODevice::WriteOnly | QIODevice::Truncate);
+                cf.write("NFSU2_CAREER_SAVE_NIGHT_RACE_V2_RX7");
+            }
+            stopPortMock();
+            bool pOffDone = false, pOffOk = true;
+            deck.rommSync()->pushAfterSession(*nfsu2Entry, QStringLiteral("nfsu2-recompiled"),
+                                              QDateTime::currentDateTimeUtc().toString(Qt::ISODate), 10000,
+                                              [&](bool ok, const QString &) { pOffDone = true; pOffOk = ok; });
+            if (!waitUntil([&]() { return pOffDone; }, 6000) || pOffOk || deck.rommSync()->pendingQueueCount() < 1) {
+                return fail(QStringLiteral("Port offline save queue did not persist pending upload"));
+            }
+            if (!startPortMock())
+                return fail(QStringLiteral("Failed restarting mock Ports RomM server"));
+            deck.rommSync()->checkReconnectNow();
+            if (!waitUntil([&]() { return deck.rommSync()->pendingQueueCount() == 0; }, 7000)) {
+                stopPortMock();
+                return fail(QStringLiteral("Port offline save queue did not auto-flush on reconnect"));
+            }
+
+            // Wipe local career save + zip, pull from RomM -> verify unpacked into AppData AND bridged to memcard/profiles!
+            QFile::remove(careerFile);
+            QFile::remove(zipA);
+            bool pPullDone = false, pPullAny = false;
+            deck.rommSync()->pullBeforeLaunch(*nfsu2Entry, QStringLiteral("nfsu2-recompiled"),
+                                              [&](bool pulled, const QString &) { pPullDone = true; pPullAny = pulled; });
+            if (!waitUntil([&]() { return pPullDone; }, 6000) || !pPullAny) {
+                stopPortMock();
+                return fail(QStringLiteral("Port RomM pre-launch save pull failed"));
+            }
+            {
+                QFile cf(careerFile);
+                cf.open(QIODevice::ReadOnly);
+                const QString bridged = portRoot990 + QStringLiteral("/gamedata/memcard/profiles/DUO_RACER/DUO_RACER");
+                if (cf.readAll() != "NFSU2_CAREER_SAVE_NIGHT_RACE_V2_RX7" || !QFileInfo::exists(bridged)) {
+                    stopPortMock();
+                    return fail(QStringLiteral("Pulled port save was not unpacked to AppData + bridged to memcard/profiles"));
+                }
+            }
+
+            // 12E. Strict 800x520 DP-1 UI Bounds & Visual QA Screenshots (Ports Browse, Port Settings Dialog, Port Companion Pod + No Auto-Dim!)
+            deck.m_header->setActiveTab(RetroidDeckWindow::TabLibrary);
+            deck.m_tabStack->setCurrentIndex(RetroidDeckWindow::TabLibrary);
+            deck.selectSystem(QStringLiteral("ports"), false);
+            pumpEvents(200);
+            if (!deck.m_portCfgBtn || !deck.m_portCfgBtn->isVisible()) {
+                stopPortMock();
+                return fail(QStringLiteral("⚙ Port button not visible when Ports game selected"));
+            }
+            const QPoint portCfgBr = deck.m_portCfgBtn->mapTo(&deck, QPoint(deck.m_portCfgBtn->width(), deck.m_portCfgBtn->height()));
+            if (portCfgBr.x() > deck.width() || portCfgBr.y() > deck.height()) {
+                stopPortMock();
+                return fail(QStringLiteral("Ports library action bar clipped 800x520"));
+            }
+            if (!shotDir.isEmpty()) {
+                stage.grab().save(shotDir + QStringLiteral("/duoretroid_ports_stage.png"));
+                deck.grab().save(shotDir + QStringLiteral("/duoretroid_ports_deck.png"));
+            }
+
+            {
+                auto pDlg = deck.createPortSettingsDialog(*nfsu2Entry);
+                if (!pDlg || pDlg->width() > 680 || pDlg->height() > 440 ||
+                    pDlg->width() > 800 || pDlg->height() > 520) {
+                    stopPortMock();
+                    return fail(QStringLiteral("Port Settings dialog exceeded 680x440 bounds"));
+                }
+                if (!shotDir.isEmpty()) {
+                    pDlg->show();
+                    pumpEvents(120);
+                    pDlg->grab().save(shotDir + QStringLiteral("/duoretroid_ports_settings.png"));
+                    pDlg->hide();
+                }
+            }
+
+            // Port Companion Pod strict 800x520 bounds + autoDimBottomInGame MUST NOT arm idle timer!
+            deck.m_cfg.autoDimBottomInGame = true;
+            deck.enterPortCompanionViewForTest(*nfsu2Entry, testSpec, ps32);
+            pumpEvents(180);
+            if (deck.m_inGameIdleTimer && deck.m_inGameIdleTimer->isActive()) {
+                stopPortMock();
+                return fail(QStringLiteral("autoDimBottomInGame armed idle timer while Port Companion Pod was active!"));
+            }
+            const QPoint portSyncBr = deck.m_portSyncSaveBtn->mapTo(&deck, QPoint(deck.m_portSyncSaveBtn->width(), deck.m_portSyncSaveBtn->height()));
+            const QPoint portVolBr = deck.m_podVolSlider->mapTo(&deck, QPoint(deck.m_podVolSlider->width(), deck.m_podVolSlider->height()));
+            if (portSyncBr.x() > deck.width() || portSyncBr.y() > deck.height() ||
+                portVolBr.x() > deck.width() || portVolBr.y() > deck.height()) {
+                stopPortMock();
+                return fail(QStringLiteral("Port Companion Pod exceeded 800x520 DP-1 bounds (%1,%2 / %3,%4 > %5x%6)")
+                                .arg(portSyncBr.x()).arg(portSyncBr.y())
+                                .arg(portVolBr.x()).arg(portVolBr.y())
+                                .arg(deck.width()).arg(deck.height()));
+            }
+            if (!shotDir.isEmpty())
+                deck.grab().save(shotDir + QStringLiteral("/duoretroid_ports_companion.png"));
+            deck.stopActiveGame();
+            deck.m_cfg.autoDimBottomInGame = false;
+
+            // Safe Eviction: removes game & runtime files while preserving AppData career save & RomM catalog!
+            QString pEvictErr;
+            if (!deck.rommDownloads()->evictRom(990, &pEvictErr) ||
+                QFileInfo::exists(expectedExePath) ||
+                QFileInfo::exists(v10BinPath) ||
+                !QFileInfo::exists(careerFile) ||
+                !lib.findRommCatalogItem(990)) {
+                stopPortMock();
+                return fail(QStringLiteral("Port safe eviction failed or deleted user AppData career save: %1").arg(pEvictErr));
+            }
+
+            stopPortMock();
+            QDir(portWorkDir).removeRecursively();
+            std::printf("PASS: Recompiled Ports Manager E2E verified (sheets/lock, win->ports, 0-byte + category:null + scope + HTTP 206 SQLite checkpoint resume, SHA-256 v10/v12/SecuROM guard, GLES 3.2 Wayland plan, [NFSU2 PERF], deterministic memcard zip sync, save-preserving eviction, strict 800x520 UI + no auto-dim)\n");
         }
 
         std::printf("DUORETROID_SELFTEST_PASS\n");

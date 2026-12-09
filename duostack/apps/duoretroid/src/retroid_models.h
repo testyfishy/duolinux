@@ -116,7 +116,7 @@ inline bool isDemandingSystem(const QString &systemId) {
            s == QLatin1String("psp") || s == QLatin1String("n64") || s == QLatin1String("dc") ||
            s == QLatin1String("psx") || s == QLatin1String("gc") || s == QLatin1String("wii") ||
            s == QLatin1String("saturn") || s == QLatin1String("ps2") || s == QLatin1String("vita") ||
-           s == QLatin1String("arcade");
+           s == QLatin1String("arcade") || s == QLatin1String("ports");
 }
 
 inline bool isLightweight2DSystem(const QString &systemId) {
@@ -194,6 +194,20 @@ struct RomEntry {
     QString summary;
     QStringList regions;
     QStringList genres;
+    QString portSlug;    // Optional recompiled port slug (e.g., "nfsu2")
+};
+
+struct PortSettings {
+    int renderScalePercent = 100;                          // 25..100 -> NFSU2_RENDER_SCALE (100% locked 30 FPS default)
+    int fpsCap = 30;                                       // 30 | 60 -> --cap30 / --cap60 (30 = 29.85 FPS / 0.02 ms SD)
+    QString graphicsBackend = QStringLiteral("gles32");    // gles32 | gles20 | vulkan
+    QString graphicsQuality = QStringLiteral("balanced");  // performance | balanced | quality
+    int drawDistanceMeters = 200;                          // 0 = engine default, 100..400
+    QString language = QStringLiteral("English");          // English | Spanish | French | German | Italian
+    bool widescreen = true;                                // NFSU2_ASPECT=auto (v1.0 keeps NFSU2_WIDESCREEN=0 for unclipped HUD)
+    bool showOnScreenFps = false;                          // NFSU2_SHOW_FPS=1
+    bool nintendoFaceLayout = false;                       // Optional B/A <-> A/B face swap
+    QString downloadScope = QStringLiteral("all");         // all | gamedata | runtime
 };
 
 struct SaveSlotInfo {
@@ -243,10 +257,17 @@ struct RetroidConfig {
     QHash<QString, QString> systemCoreOverrides;
     // RomM 5.4.1 non-secret server configuration (API token stored strictly in 0600 romm_auth.json!)
     RommConfig romm;
+    // Recompiled native ports per-slug settings (e.g., "nfsu2")
+    QHash<QString, PortSettings> portSettings;
 };
 
 inline QVector<SystemSpec> defaultSystemSpecs() {
     return {
+        {QStringLiteral("ports"), QStringLiteral("Ports"), QStringLiteral("Recompiled Native Ports"),
+         QString{}, QStringLiteral("#F97316"), QStringLiteral("sharp"),
+         {QStringLiteral("exe")},
+         {}, {}, false, true, false, false},
+
         {QStringLiteral("nes"), QStringLiteral("NES"), QStringLiteral("Nintendo Entertainment System"),
          QStringLiteral("Nintendo - Nintendo Entertainment System"), QStringLiteral("#EF4444"), QStringLiteral("crt"),
          {QStringLiteral("nes"), QStringLiteral("fds"), QStringLiteral("unf"), QStringLiteral("zip")},

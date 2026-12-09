@@ -44,7 +44,39 @@ enum class LibrarySourceFilter {
     All = 0,
     Local = 1,
     RomM = 2,
+    Ports = 3,
 };
+
+enum class RommDownloadScope {
+    All = 0,
+    GameDataOnly = 1,
+    RuntimeOnly = 2,
+};
+
+inline RommDownloadScope parseRommDownloadScope(const QString &v) {
+    const QString s = v.trimmed().toLower();
+    if (s == QLatin1String("gamedata") || s == QLatin1String("game_data") || s == QLatin1String("data"))
+        return RommDownloadScope::GameDataOnly;
+    if (s == QLatin1String("runtime") || s == QLatin1String("runtime_only"))
+        return RommDownloadScope::RuntimeOnly;
+    return RommDownloadScope::All;
+}
+
+inline QString rommDownloadScopeKey(RommDownloadScope sc) {
+    switch (sc) {
+    case RommDownloadScope::GameDataOnly: return QStringLiteral("gamedata");
+    case RommDownloadScope::RuntimeOnly:  return QStringLiteral("runtime");
+    default:                              return QStringLiteral("all");
+    }
+}
+
+inline QString rommDownloadScopeLabel(RommDownloadScope sc) {
+    switch (sc) {
+    case RommDownloadScope::GameDataOnly: return QStringLiteral("Game Data Only");
+    case RommDownloadScope::RuntimeOnly:  return QStringLiteral("Runtime Only");
+    default:                              return QStringLiteral("All (Linux)");
+    }
+}
 
 struct RommConfig {
     bool enabled = false;
@@ -138,6 +170,7 @@ struct RommRomItem {
     QString revision;
     QString fsName;
     QString fsNameNoTags;
+    QString fsPath;
     QString fsExtension;
     qint64 fsSizeBytes = 0;
     bool hasSimpleSingleFile = true;
@@ -243,6 +276,13 @@ struct RommDownloadJob {
     QString systemId;
     QString title;
     bool multiFile = false;
+    bool preserveSubdirs = false;
+    bool skipAndroidApks = true;
+    RommDownloadScope scope = RommDownloadScope::All;
+    QString romPathPrefix;
+    QString gameRootDir;
+    qint64 completedFilesBytes = 0;
+    int completedFileCount = 0;
     QString singleFileName;
     QString singleExpectedHash;
     QVector<RommFile> files;
@@ -359,6 +399,9 @@ inline QString mapRommSlugToDuoSystem(const QString &slug,
             return QStringLiteral("vita");
         if (s == QLatin1String("arcade") || s == QLatin1String("fbneo") || s == QLatin1String("mame"))
             return QStringLiteral("arcade");
+        if (s == QLatin1String("win") || s == QLatin1String("windows") || s == QLatin1String("pc") ||
+            s == QLatin1String("ports") || s == QLatin1String("recompiled"))
+            return QStringLiteral("ports");
         return {};
     };
 

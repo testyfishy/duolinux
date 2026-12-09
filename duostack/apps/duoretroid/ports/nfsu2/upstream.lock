@@ -1,0 +1,22 @@
+# Upstream release lock for Need for Speed: Underground 2 (DuoRetroid Recompiled Port)
+# Checked by duostack/apps/duoretroid/scripts/watch_upstream.sh
+
+port_slug=nfsu2
+romm_id=990
+
+# Primary DuoLinux ARM64 glibc runtime (contains nfsu2.aarch64.v10, nfsu2.aarch64.v12, widescreen fix, nfsu2.gptk)
+# QUIRK: GitHub "latest" release on manuelpllull/nfsu2-recompiled-r36s may point to a skeleton "pr6" zip with NO binaries!
+# Always verify asset NFSU2-R36S-v*.zip (>50 MiB, containing nfsu2.aarch64.v10/v12) before bumping this pin!
+r36s_repo=manuelpllull/nfsu2-recompiled-r36s
+r36s_tag=v1.1.0
+r36s_asset=NFSU2-R36S-v1.1.0.zip
+r36s_asset_sha256=572f3797f91c8238452c75c765f470bdb97338b8f274b0c5f56a80aaddc3599b
+r36s_bin_v10_sha256=dc60024e4b8318c513543874519807f1ecf9e7a1341aa8aa355a95f08e697805
+r36s_bin_v12_sha256=9664d4d866ca323b9d9ab424d0beb4db9ddadf99ebadd1e24458d943f59dabb7
+r36s_latest_tag_quirk=GitHub latest tag on manuelpllull/nfsu2-recompiled-r36s can point to skeleton pr6 zip with no binaries; validate real binary release assets before bumping.
+
+# Upstream Android ARM64 / recompiler reference (DXVK-Native/Vulkan; .apk skipped by default on Linux)
+android_repo=codepdbh/nfsu2-recompiled
+android_tag=v0.14.19
+android_asset=NFSU2-AndroidEvolved-v0.14.19-arm64.apk
+android_asset_sha256=70b17d3afbe742b1d21bfad8466bd042e521c83fcc00b89fcc79d6e1ca6e990c

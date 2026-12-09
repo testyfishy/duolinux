@@ -4,6 +4,7 @@
 #include "duo_sqlite_store.h"
 #include "duo_theme.h"
 #include "libretro_host.h"
+#include "port_manager.h"
 #include "retro_gl_canvas.h"
 #include "retroid_library.h"
 #include "romm_client.h"
@@ -208,6 +209,10 @@ public:
     void reconfigureRomm();
     void syncRommCatalog(bool forceFull = false, std::function<void(bool, const QString &)> cb = {});
     std::unique_ptr<QDialog> createRommSettingsDialog();
+    std::unique_ptr<QDialog> createPortSettingsDialog(const RomEntry &rom);
+    PortSettings portSettingsForSlug(const QString &slug) const;
+    void savePortSettingsForSlug(const QString &slug, const PortSettings &ps);
+    void enterPortCompanionViewForTest(const RomEntry &rom, const PortSpec &spec, const PortSettings &ps);
 
 public Q_SLOTS:
     void onScreensChanged(const duoshared::ScreenAssignment &assignment);
@@ -259,6 +264,7 @@ private:
     QVector<RomEntry> m_visibleRoms;
     QLabel *m_libStatusLabel = nullptr;
     QPushButton *m_evictBtn = nullptr;
+    QPushButton *m_portCfgBtn = nullptr;
     QPushButton *m_syncRomSaveBtn = nullptr;
     QPushButton *m_favBtn = nullptr;
     QPushButton *m_playBtn = nullptr;
@@ -305,6 +311,7 @@ private:
     QLabel *m_metricCpuLbl = nullptr;
     QLabel *m_metricGpuLbl = nullptr;
     QLabel *m_metricRamLbl = nullptr;
+    QStackedWidget *m_podBodyStack = nullptr;
     QPushButton *m_podSaveModeBtn = nullptr;
     QPushButton *m_podLoadModeBtn = nullptr;
     bool m_podSaveMode = true;
@@ -313,6 +320,18 @@ private:
     QPushButton *m_podFfBtn = nullptr;
     QPushButton *m_podRewindBtn = nullptr;
     QPushButton *m_podShaderBtn = nullptr;
+    // Recompiled Port Companion Sub-View (DP-1 <= 800x520)
+    QPushButton *m_portScaleBtn = nullptr;
+    QPushButton *m_portCapBtn = nullptr;
+    QPushButton *m_portApplyBtn = nullptr;
+    QPushButton *m_portSyncSaveBtn = nullptr;
+    QPushButton *m_portCardToggleBtn = nullptr;
+    QStackedWidget *m_portInfoStack = nullptr;
+    QGridLayout *m_portControlsGrid = nullptr;
+    QLabel *m_portSaveStatusLbl = nullptr;
+    QLabel *m_portCardArtLbl = nullptr;
+    QLabel *m_portCardMetaLbl = nullptr;
+    QLabel *m_portCardSummaryLbl = nullptr;
     duoshared::TouchSlider *m_podBrightSlider = nullptr;
     duoshared::TouchSlider *m_podVolSlider = nullptr;
     int m_selectedSlot = 0;
@@ -360,6 +379,13 @@ private:
     ShaderPreset m_activeShader = ShaderPreset::SharpBilinear;
     double m_lastFps = 0.0;
     double m_lastFrameMs = 0.0;
+    bool m_portPlayingActive = false;
+    QString m_activePortSlug;
+    QString m_activePortBackendLabel;
+    int m_portLastDraws = 0;
+    int m_portLastGpuLoadPct = -1;
+    QByteArray m_portStdoutBuf;
+    QFile m_portLogFile;
 
     void buildUi();
     QWidget *createLibraryPane();
@@ -370,6 +396,10 @@ private:
     std::unique_ptr<QDialog> createAboutDialog();
     void showAboutDialog();
     void showRommSettingsDialog();
+    void showPortSettingsDialog(const RomEntry &rom);
+    void populatePortCompanion(const RomEntry &rom, const PortSpec &spec, const PortSettings &ps, const QString &gptkPath = {});
+    void launchPortGame(const RomEntry &rom, const SystemSpec &sys);
+    void ingestPortTelemetryBytes(const QByteArray &chunk);
     void refreshDownloadsList();
     void updateOfflineBanner();
     void fetchMissingBiosFromRomm();

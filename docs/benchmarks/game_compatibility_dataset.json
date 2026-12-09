@@ -13,10 +13,11 @@
   },
   "last_updated": "2026-12-09",
   "summary": {
-    "unique_games": 58,
-    "tested_entries": 67,
+    "unique_games": 59,
+    "tested_entries": 69,
     "platforms_covered": [
       "Steam",
+      "Recompiled Port",
       "SNES",
       "GBA",
       "NDS",
@@ -28,9 +29,9 @@
       "PS2"
     ],
     "status_counts": {
-      "Locked": 28,
+      "Locked": 29,
       "Near-Locked": 4,
-      "Playable": 6,
+      "Playable": 7,
       "Partial": 12,
       "Unplayable": 17
     }
@@ -1040,6 +1041,36 @@
       "status": "Playable",
       "date_tested": "2026-12-09",
       "notes": "Heavy 3D action shooter upgraded Partial -> Playable via Clang 19.1.7 IR PGO + ThinLTO+Crypto (2 MiB ELF) ARMSX2 3.0.1 + 5-core heterogeneous offload (EE@4 80%, MTVU@5 38%, GS Front@6 35%, GS Back@7 86%, IOP@A53-3 84%, AudioQuickSeek@A53 3%): 43.60 avg / 46.32 med (5/5 cold stress 42.51-44.46 avg / 45.40-46.81 med, +22.5% vs prebuilt / +73.2% vs GMEM), 86.4% GPU, 0.00% KWin, 0 audio drops"
+    },
+    {
+      "game": "Need for Speed: Underground 2",
+      "platform": "Recompiled Port",
+      "category": "PC / Recompiled Port",
+      "scene_tested": "Bayview Circuit Night Race (Active Driving)",
+      "resolution": "100% (1200x674, 30 FPS Cap, GLES 3.2)",
+      "target_fps": 30,
+      "avg_fps": 29.85,
+      "low_1pct_fps": 29.82,
+      "sd_ms": 0.02,
+      "pct_of_target": 99.5,
+      "status": "Locked",
+      "date_tested": "2026-12-09",
+      "notes": "Native ARM64 static recompilation (nfsu2.aarch64.v10, manuelpllull/nfsu2-recompiled-r36s @ v1.1.0) via DuoRetroid Ports manager on Wayland Adreno 610 GLES 3.2 (NFSU2_WIDESCREEN=0 v1.0 HUD fix, A73 taskset 4-7, uclamp 640): default 100% --cap30 locks 29.85 avg / 29.82 1% low / 0.02 ms SD (28.8% GPU, 4.08% KWin, 65.8 C, PWM 27, 0 audio drops); full DP-1 live companion & RomM rom 990 memcard save sync"
+    },
+    {
+      "game": "Need for Speed: Underground 2",
+      "platform": "Recompiled Port",
+      "category": "PC / Recompiled Port",
+      "scene_tested": "Bayview Circuit Night Race (Active Driving)",
+      "resolution": "100% (1200x674, 60 FPS Cap, GLES 3.2)",
+      "target_fps": 60,
+      "avg_fps": 41.29,
+      "low_1pct_fps": 35.50,
+      "sd_ms": 2.33,
+      "pct_of_target": 68.8,
+      "status": "Playable",
+      "date_tested": "2026-12-09",
+      "notes": "Native ARM64 static recompilation (nfsu2.aarch64.v10, r36s v1.1.0) via DuoRetroid Ports manager on Wayland Adreno 610 GLES 3.2: optional --cap60 runs 41.29 avg / 35.50 1% low at 100% (600 draws/f, 53.0% GPU, PWM 38) and 45.05 avg / 38.52 1% low at 50% (23.2% GPU, PWM 38), 0 audio drops (100% 30 FPS Cap default recommended for locked 0.02 ms SD)"
     }
   ]
 }

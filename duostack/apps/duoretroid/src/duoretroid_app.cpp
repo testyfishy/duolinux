@@ -675,7 +675,27 @@ void RetroidStageWindow::showBrowseShowcase(const RomEntry *rom,
     QString specLine;
     const QString shaderLbl = shaderPresetLabel(parseShaderPreset(rom->shaderOverride.isEmpty() ? (sys ? sys->defaultShader : QStringLiteral("sharp")) : rom->shaderOverride));
     QStringList parts;
-    if (!rom->playableOnDevice) {
+    if (rom->systemId == QLatin1String("ports")) {
+        const PortSpec spec = PortManager::findPortSpecForRom(*rom);
+        const PortSettings ps = m_lib ? m_lib->config().portSettings.value(spec.slug) : PortSettings{};
+        if (!spec.runtimeTag.isEmpty())
+            parts.append(QStringLiteral("Runtime: r36s %1").arg(spec.runtimeTag));
+        if (!rom->installedLocally) {
+            parts.append(QStringLiteral("☁ RomM Cloud"));
+            if (rom->hasMultipleFiles)
+                parts.append(QStringLiteral("Multi-File"));
+        } else {
+            const PortExeMatchResult m = PortManager::resolvePortExecutable(PortManager::resolvePortRootDir(*rom), spec);
+            if (m.ok)
+                parts.append(QStringLiteral("✓ %1 Verified").arg(m.edition));
+            else
+                parts.append(QStringLiteral("⚠ %1").arg(m.errorMessage.left(42)));
+        }
+        const QString beLbl = (ps.graphicsBackend == QLatin1String("gles20")) ? QStringLiteral("GLES 2.0")
+                              : (ps.graphicsBackend == QLatin1String("vulkan") ? QStringLiteral("Vulkan/GLES 3.2")
+                                                                               : QStringLiteral("GLES 3.2"));
+        parts.append(QStringLiteral("%1 · %2% · %3 FPS").arg(beLbl).arg(ps.renderScalePercent).arg(ps.fpsCap));
+    } else if (!rom->playableOnDevice) {
         parts.append(QStringLiteral("Browse / Download Only on SM6125"));
     } else if (!rom->installedLocally) {
         parts.append(QStringLiteral("☁ RomM Cloud"));
@@ -771,7 +791,10 @@ void RetroidStageWindow::showBrowseShowcase(const RomEntry *rom,
                 "background: #141B29; color: #475569; border: 1px solid #263248; border-radius: 8px; font-size: 11px; font-weight: 600;"));
         }
     }
-    m_slotsStrip->show();
+    if (rom->systemId == QLatin1String("ports"))
+        m_slotsStrip->hide();
+    else
+        m_slotsStrip->show();
     update();
 }
 
@@ -972,6 +995,11 @@ RetroidDeckWindow::RetroidDeckWindow(RetroidLibrary *lib, RetroidStageWindow *st
             }
             return;
         }
+        // Never hijack gamepad buttons while a standalone emulator or recompiled port is running!
+        if ((m_standaloneProc && m_standaloneProc->state() != QProcess::NotRunning) || m_portPlayingActive)
+            return;
+        if (m_tabStack && m_tabStack->currentIndex() != TabLibrary)
+            return;
         // Frontend console browsing
         if (btn == B::L1) cycleSystem(-1);
         else if (btn == B::R1) cycleSystem(+1);
@@ -1208,17 +1236,22 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     chipScroll->setWidget(chipHost);
     lay->addWidget(chipScroll);
 
-    // Row 2: Compact Filter (All | Local | RomM) + Search + Sync/Scan
+    // Row 2: Compact Filter (All | Local | RomM | Ports) + Search + Sync/Scan
     auto *searchRow = new QHBoxLayout();
     searchRow->setSpacing(6);
     m_sourceFilterBtn = new QPushButton(QStringLiteral("All"), pane);
     m_sourceFilterBtn->setFixedSize(64, 36);
     m_sourceFilterBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 2px 6px; font-size: 12px; font-weight: 700; }"));
     connect(m_sourceFilterBtn, &QPushButton::clicked, this, [this]() {
-        const int next = (static_cast<int>(m_sourceFilter) + 1) % 3;
+        const int next = (static_cast<int>(m_sourceFilter) + 1) % 4;
         m_sourceFilter = static_cast<LibrarySourceFilter>(next);
-        static const char *kLabels[] = {"All", "Local", "RomM"};
+        static const char *kLabels[] = {"All", "Local", "RomM", "Ports"};
         m_sourceFilterBtn->setText(QString::fromLatin1(kLabels[next]));
+        if (m_sourceFilter == LibrarySourceFilter::Ports &&
+            m_activeSystemId != QLatin1String("all") && m_activeSystemId != QLatin1String("ports")) {
+            m_activeSystemId = QStringLiteral("ports");
+            rebuildSystemChips();
+        }
         refreshGameGrid();
     });
 
@@ -1320,6 +1353,16 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
         }
     });
 
+    m_portCfgBtn = new QPushButton(QStringLiteral("⚙ Port"), pane);
+    m_portCfgBtn->setFixedHeight(34);
+    m_portCfgBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 10px; }"));
+    m_portCfgBtn->hide();
+    connect(m_portCfgBtn, &QPushButton::clicked, this, [this]() {
+        const int r = m_gameList->currentRow();
+        if (r >= 0 && r < m_visibleRoms.size())
+            showPortSettingsDialog(m_visibleRoms.at(r));
+    });
+
     m_syncRomSaveBtn = new QPushButton(QStringLiteral("☁ Saves"), pane);
     m_syncRomSaveBtn->setFixedHeight(34);
     m_syncRomSaveBtn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 3px 10px; }"));
@@ -1353,6 +1396,7 @@ QWidget *RetroidDeckWindow::createLibraryPane() {
     connect(m_playBtn, &QPushButton::clicked, this, &RetroidDeckWindow::triggerPrimaryActionForSelectedRom);
     actRow->addWidget(m_libStatusLabel, 1);
     actRow->addWidget(m_evictBtn);
+    actRow->addWidget(m_portCfgBtn);
     actRow->addWidget(m_syncRomSaveBtn);
     actRow->addWidget(m_favBtn);
     actRow->addWidget(m_playBtn);
@@ -2066,6 +2110,190 @@ void RetroidDeckWindow::showRommSettingsDialog() {
     dlg->exec();
 }
 
+PortSettings RetroidDeckWindow::portSettingsForSlug(const QString &slug) const {
+    const QString k = slug.trimmed().toLower();
+    if (!k.isEmpty() && m_cfg.portSettings.contains(k))
+        return m_cfg.portSettings.value(k);
+    return PortSettings{};
+}
+
+void RetroidDeckWindow::savePortSettingsForSlug(const QString &slug, const PortSettings &ps) {
+    const QString k = slug.trimmed().toLower();
+    if (k.isEmpty())
+        return;
+    m_cfg.portSettings.insert(k, ps);
+    if (m_lib)
+        m_lib->setConfig(m_cfg);
+}
+
+std::unique_ptr<QDialog> RetroidDeckWindow::createPortSettingsDialog(const RomEntry &rom) {
+    auto dlg = std::make_unique<QDialog>(this);
+    const PortSpec spec = PortManager::findPortSpecForRom(rom);
+    const QString slug = spec.isValid() ? spec.slug : PortManager::resolvePortSlug(rom);
+    PortSettings ps = portSettingsForSlug(slug);
+
+    dlg->setWindowTitle(QStringLiteral("Port Settings — %1").arg(rom.title));
+    dlg->setFixedSize(640, 420);
+    dlg->setStyleSheet(QStringLiteral(
+        "QDialog { background: #141B29; color: #F1F5F9; }"
+        "QLabel { color: #CBD5E1; font-size: 12px; }"
+        "QComboBox, QCheckBox { font-size: 12px; min-height: 26px; }"
+        "QPushButton { min-height: 30px; padding: 4px 12px; font-size: 12px; }"));
+
+    auto *lay = new QVBoxLayout(dlg.get());
+    lay->setContentsMargins(14, 10, 14, 10);
+    lay->setSpacing(6);
+
+    auto *hdrLbl = new QLabel(QStringLiteral("%1  ·  RomM #%2")
+                                  .arg(spec.title.isEmpty() ? rom.title : spec.title)
+                                  .arg(rom.rommId > 0 ? rom.rommId : spec.rommId),
+                              dlg.get());
+    hdrLbl->setStyleSheet(QStringLiteral("color: #F97316; font-size: 14px; font-weight: 800;"));
+    lay->addWidget(hdrLbl);
+
+    // Runtime pin + SPEED2.EXE SHA-256 live verification status
+    QString verifyTxt;
+    if (rom.installedLocally) {
+        const PortExeMatchResult m = PortManager::resolvePortExecutable(PortManager::resolvePortRootDir(rom), spec);
+        if (m.ok) {
+            verifyTxt = QStringLiteral("✓ SPEED2.EXE %1 (%2...)  ·  Runtime: %3")
+                            .arg(m.edition, m.exeSha256.left(10), spec.runtimePin);
+        } else {
+            verifyTxt = QStringLiteral("⚠ %1  ·  Pin: %2").arg(m.errorMessage, spec.runtimePin);
+        }
+    } else {
+        verifyTxt = QStringLiteral("☁ Not installed locally  ·  Pin: %1").arg(spec.runtimePin);
+    }
+    auto *statusLbl = new QLabel(verifyTxt, dlg.get());
+    statusLbl->setWordWrap(true);
+    statusLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px;"));
+    lay->addWidget(statusLbl);
+
+    auto *grid = new QGridLayout();
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(6);
+
+    auto *scopeCombo = new QComboBox(dlg.get());
+    scopeCombo->addItem(QStringLiteral("All (Linux: Game + Runtime, ~1.8 GB)"), QStringLiteral("all"));
+    scopeCombo->addItem(QStringLiteral("Game Data Only (~1.7 GB)"), QStringLiteral("gamedata"));
+    scopeCombo->addItem(QStringLiteral("Runtime Only (r36s v1.1.0, ~93 MB)"), QStringLiteral("runtime"));
+    scopeCombo->setCurrentIndex(std::max(0, scopeCombo->findData(rommDownloadScopeKey(parseRommDownloadScope(ps.downloadScope)))));
+
+    auto *scaleCombo = new QComboBox(dlg.get());
+    const int scales[] = {25, 50, 60, 75, 85, 100};
+    int scaleIdx = 3;
+    for (int i = 0; i < 6; ++i) {
+        const QString lbl = (scales[i] == 75) ? QStringLiteral("75% (Recommended)") : QStringLiteral("%1%").arg(scales[i]);
+        scaleCombo->addItem(lbl, scales[i]);
+        if (scales[i] == ps.renderScalePercent)
+            scaleIdx = i;
+    }
+    scaleCombo->setCurrentIndex(scaleIdx);
+
+    auto *capCombo = new QComboBox(dlg.get());
+    capCombo->addItem(QStringLiteral("60 FPS (--cap60)"), 60);
+    capCombo->addItem(QStringLiteral("30 FPS (--cap30)"), 30);
+    capCombo->setCurrentIndex(ps.fpsCap <= 30 ? 1 : 0);
+
+    auto *backendCombo = new QComboBox(dlg.get());
+    backendCombo->addItem(QStringLiteral("GLES 3.2 (Adreno 610 Native)"), QStringLiteral("gles32"));
+    backendCombo->addItem(QStringLiteral("Vulkan / DXVK-Native (Auto GLES 3.2)"), QStringLiteral("vulkan"));
+    backendCombo->addItem(QStringLiteral("GLES 2.0 (Compatibility)"), QStringLiteral("gles20"));
+    backendCombo->setCurrentIndex(std::max(0, backendCombo->findData(ps.graphicsBackend)));
+
+    auto *qualCombo = new QComboBox(dlg.get());
+    qualCombo->addItem(QStringLiteral("Performance"), QStringLiteral("performance"));
+    qualCombo->addItem(QStringLiteral("Balanced (Recommended)"), QStringLiteral("balanced"));
+    qualCombo->addItem(QStringLiteral("Quality"), QStringLiteral("quality"));
+    qualCombo->setCurrentIndex(std::max(0, qualCombo->findData(ps.graphicsQuality)));
+
+    auto *langCombo = new QComboBox(dlg.get());
+    for (const QString &l : {QStringLiteral("English"), QStringLiteral("Spanish"), QStringLiteral("French"), QStringLiteral("German"), QStringLiteral("Italian")})
+        langCombo->addItem(l, l);
+    langCombo->setCurrentIndex(std::max(0, langCombo->findData(ps.language)));
+
+    grid->addWidget(new QLabel(QStringLiteral("Download Scope"), dlg.get()), 0, 0);
+    grid->addWidget(scopeCombo, 0, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Render Scale"), dlg.get()), 1, 0);
+    grid->addWidget(scaleCombo, 1, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Frame Rate Cap"), dlg.get()), 2, 0);
+    grid->addWidget(capCombo, 2, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Graphics Backend"), dlg.get()), 3, 0);
+    grid->addWidget(backendCombo, 3, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Graphics Quality"), dlg.get()), 4, 0);
+    grid->addWidget(qualCombo, 4, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Language"), dlg.get()), 5, 0);
+    grid->addWidget(langCombo, 5, 1);
+    lay->addLayout(grid);
+
+    auto *chkRow = new QHBoxLayout();
+    auto *wideChk = new QCheckBox(QStringLiteral("16:9 Widescreen"), dlg.get());
+    wideChk->setChecked(ps.widescreen);
+    auto *fpsChk = new QCheckBox(QStringLiteral("On-Screen FPS"), dlg.get());
+    fpsChk->setChecked(ps.showOnScreenFps);
+    auto *ninChk = new QCheckBox(QStringLiteral("Nintendo A/B Swap"), dlg.get());
+    ninChk->setChecked(ps.nintendoFaceLayout);
+    chkRow->addWidget(wideChk);
+    chkRow->addWidget(fpsChk);
+    chkRow->addWidget(ninChk);
+    lay->addLayout(chkRow);
+
+    lay->addStretch(1);
+
+    auto readUiToSettings = [=]() {
+        PortSettings out = ps;
+        out.downloadScope = scopeCombo->currentData().toString();
+        out.renderScalePercent = scaleCombo->currentData().toInt();
+        out.fpsCap = capCombo->currentData().toInt();
+        out.graphicsBackend = backendCombo->currentData().toString();
+        out.graphicsQuality = qualCombo->currentData().toString();
+        out.language = langCombo->currentData().toString();
+        out.widescreen = wideChk->isChecked();
+        out.showOnScreenFps = fpsChk->isChecked();
+        out.nintendoFaceLayout = ninChk->isChecked();
+        return out;
+    };
+
+    auto *btnRow = new QHBoxLayout();
+    auto *dlScopeBtn = new QPushButton(QStringLiteral("⬇ Download Selected Scope"), dlg.get());
+    dlScopeBtn->setEnabled(rom.rommId > 0 && m_cfg.romm.enabled && m_rommDownloads != nullptr);
+    connect(dlScopeBtn, &QPushButton::clicked, dlg.get(), [this, dlgPtr = dlg.get(), slug, rom, readUiToSettings]() {
+        const PortSettings updated = readUiToSettings();
+        savePortSettingsForSlug(slug, updated);
+        if (const RommRomItem *cat = m_lib->findRommCatalogItem(rom.rommId)) {
+            const RommDownloadScope sc = parseRommDownloadScope(updated.downloadScope);
+            m_rommDownloads->enqueueDownload(*cat, sc, true);
+            if (m_stage)
+                m_stage->showToast(QStringLiteral("⬇ Queued %1 (%2)").arg(rom.title, rommDownloadScopeLabel(sc)), 2400);
+        }
+        dlgPtr->accept();
+    });
+
+    auto *saveBtn = new QPushButton(QStringLiteral("Save Settings"), dlg.get());
+    saveBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    connect(saveBtn, &QPushButton::clicked, dlg.get(), [this, dlgPtr = dlg.get(), slug, readUiToSettings]() {
+        savePortSettingsForSlug(slug, readUiToSettings());
+        onSelectedRomChanged();
+        dlgPtr->accept();
+    });
+
+    auto *closeBtn = new QPushButton(QStringLiteral("Close"), dlg.get());
+    connect(closeBtn, &QPushButton::clicked, dlg.get(), &QDialog::reject);
+
+    btnRow->addWidget(dlScopeBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(saveBtn);
+    btnRow->addWidget(closeBtn);
+    lay->addLayout(btnRow);
+
+    return dlg;
+}
+
+void RetroidDeckWindow::showPortSettingsDialog(const RomEntry &rom) {
+    auto dlg = createPortSettingsDialog(rom);
+    dlg->exec();
+}
+
 void RetroidDeckWindow::reconfigureRomm() {
     m_cfg = m_lib->config();
     const QString token = RetroidLibrary::loadRommToken();
@@ -2294,7 +2522,12 @@ void RetroidDeckWindow::triggerPrimaryActionForSelectedRom() {
     }
     if (!rom.installedLocally && rom.rommId > 0 && m_rommDownloads) {
         if (const RommRomItem *cat = m_lib->findRommCatalogItem(rom.rommId)) {
-            m_rommDownloads->enqueueDownload(*cat);
+            RommDownloadScope sc = RommDownloadScope::All;
+            if (rom.systemId == QLatin1String("ports")) {
+                const PortSettings ps = portSettingsForSlug(PortManager::resolvePortSlug(rom));
+                sc = parseRommDownloadScope(ps.downloadScope);
+            }
+            m_rommDownloads->enqueueDownload(*cat, sc, true);
             if (m_stage) m_stage->showToast(QStringLiteral("⬇ Queued %1").arg(rom.title), 2200);
         }
         return;
@@ -2341,9 +2574,9 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     hLay->addWidget(exitBtn);
     lay->addWidget(hdrCard);
 
-    // Live Horizontal Frame-Time Graph (ms) — 100px, toggleable in Settings
+    // Live Horizontal Frame-Time Graph (ms) — 96px, toggleable in Settings
     m_podFrameTimeGraph = new FrameTimeGraphWidget(pane);
-    m_podFrameTimeGraph->setFixedHeight(100);
+    m_podFrameTimeGraph->setFixedHeight(96);
     lay->addWidget(m_podFrameTimeGraph);
 
     // Compact Live Hardware Telemetry Badges (FPS, CPU, GPU, RAM) — 26px, toggleable in Settings
@@ -2370,16 +2603,23 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     metLay->addWidget(m_metricRamLbl, 2);
     lay->addWidget(m_podMetricsRow);
 
+    // Body Stack: Page 0 = Retro Save States + Tactical Controls; Page 1 = Recompiled Port Companion Pod
+    m_podBodyStack = new QStackedWidget(pane);
+    auto *retroBody = new QWidget(m_podBodyStack);
+    auto *retroLay = new QVBoxLayout(retroBody);
+    retroLay->setContentsMargins(0, 0, 0, 0);
+    retroLay->setSpacing(4);
+
     // Save-State Mode Strip + 6-Slot Visual Save-State Grid (3x2)
     auto *modeRow = new QHBoxLayout();
     modeRow->setSpacing(6);
-    auto *slotsLbl = new QLabel(QStringLiteral("SAVE STATES"), pane);
+    auto *slotsLbl = new QLabel(QStringLiteral("SAVE STATES"), retroBody);
     slotsLbl->setObjectName(QStringLiteral("SectionHeading"));
-    m_podSaveModeBtn = new QPushButton(QStringLiteral("Save"), pane);
+    m_podSaveModeBtn = new QPushButton(QStringLiteral("Save"), retroBody);
     m_podSaveModeBtn->setCheckable(true);
     m_podSaveModeBtn->setChecked(true);
     m_podSaveModeBtn->setFixedHeight(28);
-    m_podLoadModeBtn = new QPushButton(QStringLiteral("Load"), pane);
+    m_podLoadModeBtn = new QPushButton(QStringLiteral("Load"), retroBody);
     m_podLoadModeBtn->setCheckable(true);
     m_podLoadModeBtn->setFixedHeight(28);
     connect(m_podSaveModeBtn, &QPushButton::clicked, this, [this]() {
@@ -2395,13 +2635,13 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     modeRow->addWidget(slotsLbl, 1);
     modeRow->addWidget(m_podSaveModeBtn);
     modeRow->addWidget(m_podLoadModeBtn);
-    lay->addLayout(modeRow);
+    retroLay->addLayout(modeRow);
 
     auto *slotsGrid = new QGridLayout();
     slotsGrid->setHorizontalSpacing(6);
     slotsGrid->setVerticalSpacing(6);
     for (int i = 0; i < 6; ++i) {
-        auto *btn = new QPushButton(QStringLiteral("Slot %1\nEmpty").arg(i + 1), pane);
+        auto *btn = new QPushButton(QStringLiteral("Slot %1\nEmpty").arg(i + 1), retroBody);
         btn->setFixedHeight(62);
         btn->setIconSize(QSize(78, 48));
         connect(btn, &QPushButton::clicked, this, [this, i]() {
@@ -2426,12 +2666,12 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
         slotsGrid->addWidget(btn, i / 3, i % 3);
         m_slotBtns.append(btn);
     }
-    lay->addLayout(slotsGrid, 1);
+    retroLay->addLayout(slotsGrid, 1);
 
     // Tactical Controls Row (32px)
     auto *ctrlRow = new QHBoxLayout();
     ctrlRow->setSpacing(6);
-    m_podPauseBtn = new QPushButton(QStringLiteral("⏸ Pause"), pane);
+    m_podPauseBtn = new QPushButton(QStringLiteral("⏸ Pause"), retroBody);
     m_podPauseBtn->setCheckable(true);
     m_podPauseBtn->setFixedHeight(32);
     connect(m_podPauseBtn, &QPushButton::toggled, this, [this](bool p) {
@@ -2442,7 +2682,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
         m_podPauseBtn->setText(p ? QStringLiteral("▶ Resume") : QStringLiteral("⏸ Pause"));
     });
 
-    m_podFfBtn = new QPushButton(QStringLiteral("⏩ FF %1×").arg(m_cfg.fastForwardRate), pane);
+    m_podFfBtn = new QPushButton(QStringLiteral("⏩ FF %1×").arg(m_cfg.fastForwardRate), retroBody);
     m_podFfBtn->setCheckable(true);
     m_podFfBtn->setFixedHeight(32);
     connect(m_podFfBtn, &QPushButton::toggled, this, [this](bool on) {
@@ -2453,7 +2693,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
         if (m_stage) m_stage->showToast(on ? QStringLiteral("⏩ Fast-Forward %1×").arg(m_cfg.fastForwardRate) : QStringLiteral("▶ Normal Speed"));
     });
 
-    m_podRewindBtn = new QPushButton(QStringLiteral("⏪ Rewind"), pane);
+    m_podRewindBtn = new QPushButton(QStringLiteral("⏪ Rewind"), retroBody);
     m_podRewindBtn->setFixedHeight(32);
     connect(m_podRewindBtn, &QPushButton::pressed, this, [this]() {
         if (m_retroArchIpcActive) sendRetroArchCmd(QByteArrayLiteral("REWIND"));
@@ -2463,7 +2703,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
         if (!m_retroArchIpcActive) m_host->setRewinding(false);
     });
 
-    m_podShaderBtn = new QPushButton(QStringLiteral("🎨 %1").arg(shaderPresetLabel(m_activeShader)), pane);
+    m_podShaderBtn = new QPushButton(QStringLiteral("🎨 %1").arg(shaderPresetLabel(m_activeShader)), retroBody);
     m_podShaderBtn->setFixedHeight(32);
     connect(m_podShaderBtn, &QPushButton::clicked, this, [this]() {
         if (m_retroArchIpcActive)
@@ -2472,7 +2712,7 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
             cycleActiveShader();
     });
 
-    auto *resetBtn = new QPushButton(QStringLiteral("↻ Reset"), pane);
+    auto *resetBtn = new QPushButton(QStringLiteral("↻ Reset"), retroBody);
     resetBtn->setFixedHeight(32);
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
         if (m_retroArchIpcActive)
@@ -2487,7 +2727,138 @@ QWidget *RetroidDeckWindow::createCompanionPodPane() {
     ctrlRow->addWidget(m_podRewindBtn, 1);
     ctrlRow->addWidget(m_podShaderBtn, 1);
     ctrlRow->addWidget(resetBtn);
-    lay->addLayout(ctrlRow);
+    retroLay->addLayout(ctrlRow);
+    m_podBodyStack->addWidget(retroBody);
+
+    // Page 1: Recompiled Port Companion Pod (strictly fits <= 800x520 DP-1 bounds!)
+    auto *portBody = new QWidget(m_podBodyStack);
+    auto *portLay = new QVBoxLayout(portBody);
+    portLay->setContentsMargins(0, 0, 0, 0);
+    portLay->setSpacing(4);
+
+    // Quick Port Settings Strip (32px)
+    auto *tuneRow = new QHBoxLayout();
+    tuneRow->setSpacing(6);
+    m_portScaleBtn = new QPushButton(QStringLiteral("Res: 75%"), portBody);
+    m_portScaleBtn->setFixedHeight(32);
+    connect(m_portScaleBtn, &QPushButton::clicked, this, [this]() {
+        if (m_activePortSlug.isEmpty()) return;
+        PortSettings ps = portSettingsForSlug(m_activePortSlug);
+        static const int kSteps[] = {25, 50, 75, 100};
+        int next = 75;
+        for (int i = 0; i < 4; ++i) {
+            if (ps.renderScalePercent <= kSteps[i]) {
+                next = kSteps[(i + 1) % 4];
+                break;
+            }
+        }
+        ps.renderScalePercent = next;
+        savePortSettingsForSlug(m_activePortSlug, ps);
+        m_portScaleBtn->setText(QStringLiteral("Res: %1%").arg(next));
+    });
+
+    m_portCapBtn = new QPushButton(QStringLiteral("Cap: 60"), portBody);
+    m_portCapBtn->setFixedHeight(32);
+    connect(m_portCapBtn, &QPushButton::clicked, this, [this]() {
+        if (m_activePortSlug.isEmpty()) return;
+        PortSettings ps = portSettingsForSlug(m_activePortSlug);
+        ps.fpsCap = (ps.fpsCap <= 30) ? 60 : 30;
+        savePortSettingsForSlug(m_activePortSlug, ps);
+        m_portCapBtn->setText(QStringLiteral("Cap: %1").arg(ps.fpsCap));
+    });
+
+    m_portApplyBtn = new QPushButton(QStringLiteral("↻ Apply"), portBody);
+    m_portApplyBtn->setFixedHeight(32);
+    connect(m_portApplyBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_activeRomCopy.id.isEmpty() && m_activeRomCopy.systemId == QLatin1String("ports")) {
+            const RomEntry restartRom = m_activeRomCopy;
+            launchRom(restartRom);
+        }
+    });
+
+    m_portSyncSaveBtn = new QPushButton(QStringLiteral("☁ Save Now"), portBody);
+    m_portSyncSaveBtn->setFixedHeight(32);
+    connect(m_portSyncSaveBtn, &QPushButton::clicked, this, [this]() {
+        if (m_activeRomCopy.id.isEmpty()) return;
+        QString zipPath, err;
+        const bool packed = PortManager::packPortSaveBundle(m_activeRomCopy, &zipPath, &err);
+        if (m_portSaveStatusLbl)
+            m_portSaveStatusLbl->setText(packed ? QStringLiteral("☁ Syncing memcard to RomM...") : QStringLiteral("☁ %1").arg(err));
+        if (packed && m_rommSync && m_activeRomCopy.rommId > 0 && m_cfg.romm.enabled) {
+            m_rommSync->pushAfterSession(m_activeRomCopy, m_activeEmulatorName, m_activeSessionStartIso,
+                                         m_sessionTimer.isValid() ? m_sessionTimer.elapsed() : 1000,
+                                         [this](bool, const QString &msg) {
+                                             if (m_portSaveStatusLbl && !msg.isEmpty())
+                                                 m_portSaveStatusLbl->setText(msg);
+                                         });
+        }
+    });
+
+    m_portCardToggleBtn = new QPushButton(QStringLiteral("🎴 RomM Card"), portBody);
+    m_portCardToggleBtn->setFixedHeight(32);
+    connect(m_portCardToggleBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_portInfoStack) return;
+        const int next = (m_portInfoStack->currentIndex() == 0) ? 1 : 0;
+        m_portInfoStack->setCurrentIndex(next);
+        m_portCardToggleBtn->setText(next == 0 ? QStringLiteral("🎴 RomM Card") : QStringLiteral("🎮 Controls"));
+    });
+
+    tuneRow->addWidget(m_portScaleBtn, 1);
+    tuneRow->addWidget(m_portCapBtn, 1);
+    tuneRow->addWidget(m_portApplyBtn, 1);
+    tuneRow->addWidget(m_portSyncSaveBtn, 1);
+    tuneRow->addWidget(m_portCardToggleBtn, 1);
+    portLay->addLayout(tuneRow);
+
+    // Compact Info Stack: Sub-Page 0 = Controls Reference Card; Sub-Page 1 = RomM Game Card
+    m_portInfoStack = new QStackedWidget(portBody);
+
+    auto *ctrlCard = new QFrame(m_portInfoStack);
+    ctrlCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *ccLay = new QVBoxLayout(ctrlCard);
+    ccLay->setContentsMargins(10, 6, 10, 6);
+    ccLay->setSpacing(4);
+    auto *ccHdrRow = new QHBoxLayout();
+    auto *ccTitle = new QLabel(QStringLiteral("DRIVING & TUNE-SHOP CONTROLS (GPTK / X360)"), ctrlCard);
+    ccTitle->setStyleSheet(QStringLiteral("color: #F97316; font-size: 11px; font-weight: 800;"));
+    m_portSaveStatusLbl = new QLabel(QStringLiteral("☁ RomM Save Sync Ready"), ctrlCard);
+    m_portSaveStatusLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px; font-weight: 600;"));
+    ccHdrRow->addWidget(ccTitle, 1);
+    ccHdrRow->addWidget(m_portSaveStatusLbl);
+    ccLay->addLayout(ccHdrRow);
+
+    m_portControlsGrid = new QGridLayout();
+    m_portControlsGrid->setHorizontalSpacing(10);
+    m_portControlsGrid->setVerticalSpacing(3);
+    ccLay->addLayout(m_portControlsGrid, 1);
+    m_portInfoStack->addWidget(ctrlCard);
+
+    auto *rommCard = new QFrame(m_portInfoStack);
+    rommCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *rcLay = new QHBoxLayout(rommCard);
+    rcLay->setContentsMargins(10, 6, 10, 6);
+    rcLay->setSpacing(10);
+    m_portCardArtLbl = new QLabel(rommCard);
+    m_portCardArtLbl->setFixedSize(90, 122);
+    m_portCardArtLbl->setAlignment(Qt::AlignCenter);
+    m_portCardArtLbl->setStyleSheet(QStringLiteral("background: #0F172A; border: 1px solid #334155; border-radius: 6px;"));
+    auto *rcTextCol = new QVBoxLayout();
+    rcTextCol->setSpacing(4);
+    m_portCardMetaLbl = new QLabel(QStringLiteral("Recompiled Native Port"), rommCard);
+    m_portCardMetaLbl->setStyleSheet(QStringLiteral("color: #F97316; font-size: 12px; font-weight: 700;"));
+    m_portCardMetaLbl->setWordWrap(true);
+    m_portCardSummaryLbl = new QLabel(QStringLiteral("Running natively on Adreno 610 OpenGL ES 3.2."), rommCard);
+    m_portCardSummaryLbl->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 11px;"));
+    m_portCardSummaryLbl->setWordWrap(true);
+    rcTextCol->addWidget(m_portCardMetaLbl);
+    rcTextCol->addWidget(m_portCardSummaryLbl, 1);
+    rcLay->addWidget(m_portCardArtLbl);
+    rcLay->addLayout(rcTextCol, 1);
+    m_portInfoStack->addWidget(rommCard);
+
+    portLay->addWidget(m_portInfoStack, 1);
+    m_podBodyStack->addWidget(portBody);
+    lay->addWidget(m_podBodyStack, 1);
 
     // Compact Brightness & Volume Row (28px)
     auto *slRow = new QHBoxLayout();
@@ -3159,6 +3530,7 @@ void RetroidDeckWindow::onSelectedRomChanged() {
     if (m_playBtn) m_playBtn->setEnabled(valid);
     if (m_favBtn) m_favBtn->setEnabled(valid);
     if (m_evictBtn) m_evictBtn->hide();
+    if (m_portCfgBtn) m_portCfgBtn->hide();
     if (m_syncRomSaveBtn) m_syncRomSaveBtn->hide();
 
     if (!valid) {
@@ -3199,6 +3571,8 @@ void RetroidDeckWindow::onSelectedRomChanged() {
 
     if (m_evictBtn && rom.rommId > 0 && m_rommDownloads && m_rommDownloads->isRomInstalledLocally(rom.rommId))
         m_evictBtn->show();
+    if (m_portCfgBtn && rom.systemId == QLatin1String("ports"))
+        m_portCfgBtn->show();
     if (m_syncRomSaveBtn && rom.installedLocally && rom.rommId > 0 && m_cfg.romm.enabled)
         m_syncRomSaveBtn->show();
 
@@ -3295,8 +3669,13 @@ void RetroidDeckWindow::launchRom(const RomEntry &rom, const QString &explicitCo
     // Auto Pre-Launch Save Pull (never blocks gameplay when offline!)
     if (m_cfg.romm.enabled && rom.rommId > 0 && m_rommSync &&
         parseRommSaveSyncMode(m_cfg.romm.saveSyncMode) == RommSaveSyncMode::Auto) {
-        const QString coreHint = explicitCoreOverride.isEmpty() ? m_lib->resolveCorePathForRom(rom) : explicitCoreOverride;
-        const QString emuName = coreHint.isEmpty() ? QStringLiteral("libretro") : QFileInfo(coreHint).baseName();
+        QString emuName;
+        if (rom.systemId == QLatin1String("ports")) {
+            emuName = PortManager::resolvePortSlug(rom) + QStringLiteral("-recompiled");
+        } else {
+            const QString coreHint = explicitCoreOverride.isEmpty() ? m_lib->resolveCorePathForRom(rom) : explicitCoreOverride;
+            emuName = coreHint.isEmpty() ? QStringLiteral("libretro") : QFileInfo(coreHint).baseName();
+        }
         m_rommSync->pullBeforeLaunch(rom, emuName, [this, rom, explicitCoreOverride](bool, const QString &msg) {
             if (!msg.isEmpty() && m_stage)
                 m_stage->showToast(msg, 1800);
@@ -3310,6 +3689,16 @@ void RetroidDeckWindow::launchRom(const RomEntry &rom, const QString &explicitCo
 void RetroidDeckWindow::launchRomResolved(const RomEntry &rom, const QString &explicitCoreOverride) {
     const SystemSpec *sysPtr = m_lib->findSystem(rom.systemId);
     const SystemSpec fallbackSys = sysPtr ? *sysPtr : m_lib->systems().first();
+
+    if (rom.systemId == QLatin1String("ports")) {
+        m_activeRomCopy = rom;
+        m_activeSessionStartIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        m_activeEmulatorName = PortManager::resolvePortSlug(rom) + QStringLiteral("-recompiled");
+        if (m_rommSync && rom.rommId > 0)
+            m_rommSync->startPeriodicSessionSync(rom, m_activeEmulatorName);
+        launchPortGame(rom, fallbackSys);
+        return;
+    }
 
     QString corePath = explicitCoreOverride.isEmpty() ? m_lib->resolveCorePathForRom(rom) : explicitCoreOverride;
     const QString standalone = m_lib->resolveStandaloneBinaryForSystem(rom.systemId);
@@ -3370,6 +3759,8 @@ bool RetroidDeckWindow::loadBenchStateFile(const QString &statePath) {
 void RetroidDeckWindow::launchEmbeddedCore(const QString &corePath, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
     m_activeSystemIdPlaying = sys.id;
+    m_portPlayingActive = false;
+    if (m_podBodyStack) m_podBodyStack->setCurrentIndex(0);
     m_activeShader = parseShaderPreset(rom.shaderOverride.isEmpty() ? sys.defaultShader : rom.shaderOverride);
     m_dsSwapped = false;
     m_retroArchIpcActive = false;
@@ -3594,6 +3985,8 @@ void RetroidDeckWindow::launchRetroArchVulkan(const QString &corePath, const Rom
         QSignalBlocker b2(m_podFfBtn);
         m_podFfBtn->setChecked(false);
     }
+    m_portPlayingActive = false;
+    if (m_podBodyStack) m_podBodyStack->setCurrentIndex(0);
     refreshCompanionSlots();
     readTopScreenBrightness();
     updateTelemetryStrip();
@@ -3636,6 +4029,8 @@ QStringList RetroidDeckWindow::buildStandaloneArgs(const QString &emuBin, const 
 void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const RomEntry &rom, const SystemSpec &sys) {
     m_activeRomId = rom.id;
     m_activeSystemIdPlaying = sys.id;
+    m_portPlayingActive = false;
+    if (m_podBodyStack) m_podBodyStack->setCurrentIndex(0);
     m_retroArchIpcActive = false;
     m_sessionTimer.start();
     m_standaloneLaunchEpochSec = QDateTime::currentSecsSinceEpoch();
@@ -3686,6 +4081,221 @@ void RetroidDeckWindow::launchStandaloneEmulator(const QString &emuBin, const Ro
     proc->start(plan.program, plan.args);
 }
 
+void RetroidDeckWindow::populatePortCompanion(const RomEntry &rom,
+                                              const PortSpec &spec,
+                                              const PortSettings &ps,
+                                              const QString &gptkPath) {
+    if (m_portScaleBtn)
+        m_portScaleBtn->setText(QStringLiteral("Res: %1%").arg(std::clamp(ps.renderScalePercent, 25, 100)));
+    if (m_portCapBtn)
+        m_portCapBtn->setText(QStringLiteral("Cap: %1").arg(ps.fpsCap <= 30 ? 30 : 60));
+    if (m_portSaveStatusLbl) {
+        m_portSaveStatusLbl->setText((rom.rommId > 0 && m_cfg.romm.enabled)
+                                         ? QStringLiteral("☁ RomM #%1 Sync Ready").arg(rom.rommId)
+                                         : QStringLiteral("💾 Local Memcard"));
+    }
+
+    if (m_portControlsGrid) {
+        while (QLayoutItem *it = m_portControlsGrid->takeAt(0)) {
+            if (it->widget())
+                it->widget()->deleteLater();
+            delete it;
+        }
+        const QVector<PortGptkBinding> bindings = (!gptkPath.isEmpty() && QFileInfo::exists(gptkPath))
+                                                      ? PortManager::parseGptkFile(gptkPath)
+                                                      : PortManager::defaultNfsu2Controls();
+        const int maxItems = std::min<int>(bindings.size(), 12);
+        for (int i = 0; i < maxItems; ++i) {
+            const PortGptkBinding &b = bindings.at(i);
+            auto *rowLbl = new QLabel(
+                QStringLiteral("<b style='color:#F8FAFC;'>%1</b>  <span style='color:#94A3B8;'>%2</span>")
+                    .arg(b.button.toHtmlEscaped(), b.action.toHtmlEscaped()));
+            rowLbl->setStyleSheet(QStringLiteral("font-size: 11px; background: rgba(15,23,42,0.55); border-radius: 5px; padding: 2px 6px;"));
+            m_portControlsGrid->addWidget(rowLbl, i / 2, i % 2);
+        }
+    }
+
+    if (m_portCardArtLbl) {
+        QPixmap px = m_lib ? m_lib->loadScaledBoxArt(rom, QSize(86, 118)) : QPixmap{};
+        if (!px.isNull()) {
+            m_portCardArtLbl->setPixmap(px);
+        } else {
+            m_portCardArtLbl->setPixmap(QPixmap{});
+            m_portCardArtLbl->setText(QStringLiteral("NFSU2\nARM64"));
+        }
+    }
+    if (m_portCardMetaLbl) {
+        m_portCardMetaLbl->setText(QStringLiteral("%1\nPin: %2 · %3")
+                                       .arg(rom.title,
+                                            spec.runtimePin.isEmpty() ? QStringLiteral("r36s v1.1.0") : spec.runtimePin,
+                                            spec.status.isEmpty() ? QStringLiteral("Native Port") : spec.status));
+    }
+    if (m_portCardSummaryLbl) {
+        QString sum = rom.summary.simplified();
+        if (sum.isEmpty())
+            sum = QStringLiteral("Native AArch64 static recompilation running directly on Adreno 610 OpenGL ES 3.2 under KWin Wayland with built-in SDL2 GameController & RomM memcard sync.");
+        if (sum.size() > 220)
+            sum = sum.left(217) + QStringLiteral("...");
+        m_portCardSummaryLbl->setText(sum);
+    }
+    if (m_portInfoStack)
+        m_portInfoStack->setCurrentIndex(0);
+    if (m_portCardToggleBtn)
+        m_portCardToggleBtn->setText(QStringLiteral("🎴 RomM Card"));
+}
+
+void RetroidDeckWindow::enterPortCompanionViewForTest(const RomEntry &rom, const PortSpec &spec, const PortSettings &ps) {
+    m_activeRomId = rom.id;
+    m_activeSystemIdPlaying = QStringLiteral("ports");
+    m_activeRomCopy = rom;
+    m_activePortSlug = spec.isValid() ? spec.slug : PortManager::resolvePortSlug(rom);
+    m_activePortBackendLabel = (ps.graphicsBackend == QLatin1String("gles20")) ? QStringLiteral("GLES 2.0") : QStringLiteral("GLES 3.2");
+    m_portPlayingActive = true;
+    m_portLastDraws = 418;
+    m_portLastGpuLoadPct = 62;
+    m_lastFps = 59.6;
+    m_lastFrameMs = 16.78;
+    if (m_podBodyStack) m_podBodyStack->setCurrentIndex(1);
+    if (m_podFrameTimeGraph) {
+        m_podFrameTimeGraph->clearSamples();
+        for (int i = 0; i < 40; ++i)
+            m_podFrameTimeGraph->pushSample(16.4 + (i % 5) * 0.25);
+    }
+    populatePortCompanion(rom, spec, ps);
+    m_header->setTabVisible(TabPlaying, true);
+    m_header->setActiveTab(TabPlaying);
+    m_tabStack->setCurrentIndex(TabPlaying);
+    m_rootStack->setCurrentIndex(0);
+    if (m_podTitleLabel) m_podTitleLabel->setText(rom.title);
+    resetInGameIdleTimer();
+    updateTelemetryStrip();
+}
+
+void RetroidDeckWindow::ingestPortTelemetryBytes(const QByteArray &chunk) {
+    if (chunk.isEmpty())
+        return;
+    if (m_portLogFile.isOpen()) {
+        m_portLogFile.write(chunk);
+        m_portLogFile.flush();
+    }
+    m_portStdoutBuf.append(chunk);
+    int nl = m_portStdoutBuf.indexOf('\n');
+    while (nl >= 0) {
+        const QString line = QString::fromUtf8(m_portStdoutBuf.left(nl));
+        m_portStdoutBuf.remove(0, nl + 1);
+        const Nfsu2TelemetrySample s = PortManager::parseNfsu2TelemetryLine(line);
+        if (s.valid) {
+            if (s.hasPerf || s.hasHitch) {
+                if (s.wallMs > 0.1) {
+                    m_lastFrameMs = s.wallMs;
+                    pushFrameTimeSamples({s.wallMs});
+                }
+                if (s.fps > 0.1)
+                    m_lastFps = s.fps;
+                if (s.draws > 0)
+                    m_portLastDraws = s.draws;
+            }
+            if (s.hasGpu && s.gpuLoadPct >= 0)
+                m_portLastGpuLoadPct = s.gpuLoadPct;
+        }
+        nl = m_portStdoutBuf.indexOf('\n');
+    }
+    if (m_portStdoutBuf.size() > 8192)
+        m_portStdoutBuf.clear();
+}
+
+void RetroidDeckWindow::launchPortGame(const RomEntry &rom, const SystemSpec &sys) {
+    const PortSpec spec = PortManager::findPortSpecForRom(rom);
+    const QString slug = spec.isValid() ? spec.slug : PortManager::resolvePortSlug(rom);
+    const PortSettings ps = portSettingsForSlug(slug);
+    const QString portRoot = PortManager::resolvePortRootDir(rom);
+
+    const bool gmOwned = acquireGamemodeForSystem(sys.id);
+    const PortLaunchPlan plan = PortManager::buildPortLaunchPlan(
+        portRoot, spec, ps, gmOwned,
+        QStandardPaths::findExecutable(QStringLiteral("taskset")),
+        QStandardPaths::findExecutable(QStringLiteral("uclampset")));
+
+    if (!plan.ok) {
+        releaseGamemode();
+        if (m_libStatusLabel) m_libStatusLabel->setText(plan.errorMessage);
+        if (m_stage) m_stage->showToast(plan.errorMessage, 4200);
+        return;
+    }
+
+    // Sync memcard <-> AppData before launching
+    PortManager::syncMemcardBridge(PortManager::resolvePortGameDataDir(portRoot), true);
+
+    m_activeRomId = rom.id;
+    m_activeSystemIdPlaying = sys.id;
+    m_activePortSlug = slug;
+    m_activePortBackendLabel = plan.resolvedBackendLabel;
+    m_portPlayingActive = true;
+    m_retroArchIpcActive = false;
+    m_portLastDraws = 0;
+    m_portLastGpuLoadPct = -1;
+    m_portStdoutBuf.clear();
+    m_lastFps = 0.0;
+    m_lastFrameMs = 0.0;
+    m_sessionTimer.start();
+    if (m_podFrameTimeGraph) m_podFrameTimeGraph->clearSamples();
+    if (m_dsFrameTimeGraph) m_dsFrameTimeGraph->clearSamples();
+    resetMangoHudReader();
+
+    // Rotate log.txt -> log.prev.txt and open fresh log stream
+    if (m_portLogFile.isOpen())
+        m_portLogFile.close();
+    if (!plan.logPath.isEmpty()) {
+        const QString prevLog = portRoot + QStringLiteral("/log.prev.txt");
+        if (QFileInfo::exists(plan.logPath)) {
+            QFile::remove(prevLog);
+            QFile::rename(plan.logPath, prevLog);
+        }
+        m_portLogFile.setFileName(plan.logPath);
+        m_portLogFile.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    }
+
+    if (m_inhibitor) m_inhibitor->setInhibited(true, QStringLiteral("DuoRetroid recompiled port active"));
+    m_telemetryTimer->start();
+    applyTelemetryVisibility();
+
+    auto *proc = new QProcess(this);
+    proc->setWorkingDirectory(plan.workingDir);
+    proc->setProcessEnvironment(plan.env);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    m_standaloneProc = proc;
+    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc]() {
+        if (m_standaloneProc == proc)
+            ingestPortTelemetryBytes(proc->readAllStandardOutput());
+    });
+    connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
+        if (m_standaloneProc == proc) {
+            ingestPortTelemetryBytes(proc->readAllStandardOutput());
+            m_standaloneProc = nullptr;
+        }
+        proc->deleteLater();
+        stopActiveGame();
+    });
+
+    const PortExeMatchResult matchInfo = PortManager::resolvePortExecutable(portRoot, spec);
+    if (m_podBodyStack) m_podBodyStack->setCurrentIndex(1);
+    populatePortCompanion(rom, spec, ps, matchInfo.gptkPath);
+    if (!plan.statusNote.isEmpty() && m_portSaveStatusLbl)
+        m_portSaveStatusLbl->setText(plan.statusNote);
+
+    m_header->setTabVisible(TabPlaying, true);
+    m_header->setActiveTab(TabPlaying);
+    m_tabStack->setCurrentIndex(TabPlaying);
+    m_rootStack->setCurrentIndex(0);
+    if (m_podTitleLabel) m_podTitleLabel->setText(rom.title);
+    readTopScreenBrightness();
+    updateTelemetryStrip();
+    // Never auto-dim DP-1 while Port Companion Pod is active!
+    resetInGameIdleTimer();
+
+    proc->start(plan.program, plan.args);
+}
+
 void RetroidDeckWindow::stopActiveGame() {
     m_inGameIdleTimer->stop();
     m_telemetryTimer->stop();
@@ -3693,6 +4303,7 @@ void RetroidDeckWindow::stopActiveGame() {
 
     const bool hadHost = m_host && m_host->isRunning();
     const bool hadStandalone = m_standaloneProc && m_standaloneProc->state() != QProcess::NotRunning;
+    const bool hadActiveSession = hadHost || hadStandalone || !m_activeRomId.isEmpty() || m_portPlayingActive;
 
     if (hadHost)
         m_host->unloadGame();
@@ -3709,6 +4320,18 @@ void RetroidDeckWindow::stopActiveGame() {
         m_standaloneProc = nullptr;
     }
     m_retroArchIpcActive = false;
+    m_portPlayingActive = false;
+    m_activePortSlug.clear();
+    m_activePortBackendLabel.clear();
+    m_portLastDraws = 0;
+    m_portLastGpuLoadPct = -1;
+    m_portStdoutBuf.clear();
+    if (m_portLogFile.isOpen()) {
+        m_portLogFile.flush();
+        m_portLogFile.close();
+    }
+    if (m_podBodyStack)
+        m_podBodyStack->setCurrentIndex(0);
     releaseGamemode();
     m_mangohudDir.clear();
     resetMangoHudReader();
@@ -3723,7 +4346,7 @@ void RetroidDeckWindow::stopActiveGame() {
         m_rommSync->stopPeriodicSessionSync();
     if (m_cfg.romm.enabled && m_activeRomCopy.rommId > 0 && m_rommSync &&
         parseRommSaveSyncMode(m_cfg.romm.saveSyncMode) == RommSaveSyncMode::Auto &&
-        (hadHost || hadStandalone)) {
+        hadActiveSession) {
         m_rommSync->pushAfterSession(m_activeRomCopy, m_activeEmulatorName, m_activeSessionStartIso, sessionDurationMs);
     }
     m_activeRomId.clear();
@@ -3782,6 +4405,10 @@ bool RetroidDeckWindow::isActiveGameDualScreen() const {
 }
 
 void RetroidDeckWindow::resetInGameIdleTimer() {
+    if (m_portPlayingActive) {
+        m_inGameIdleTimer->stop();
+        return;
+    }
     if (m_cfg.autoDimBottomInGame &&
         (m_host->isRunning() || (m_standaloneProc && m_standaloneProc->state() != QProcess::NotRunning)) &&
         !isActiveGameDualScreen()) {
@@ -3951,6 +4578,12 @@ void RetroidDeckWindow::updateTelemetryStrip() {
             m_podTelemetryLabel->setText(QStringLiteral("%1 · %2%3 · core %4 ms")
                                              .arg(m_host->coreName(), boostTag, raTag)
                                              .arg(st.coreExecMs, 0, 'f', 2));
+        } else if (m_portPlayingActive) {
+            const PortSettings ps = portSettingsForSlug(m_activePortSlug);
+            const QString be = m_activePortBackendLabel.isEmpty() ? QStringLiteral("GLES 3.2") : m_activePortBackendLabel;
+            const QString drawTag = (m_portLastDraws > 0) ? QStringLiteral(" · %1 drw").arg(m_portLastDraws) : QString{};
+            m_podTelemetryLabel->setText(QStringLiteral("%1 · %2% · %3 FPS · %4%5")
+                                             .arg(be).arg(ps.renderScalePercent).arg(ps.fpsCap).arg(boostTag, drawTag));
         } else if (m_retroArchIpcActive) {
             m_podTelemetryLabel->setText(QStringLiteral("RetroArch Vulkan · %1").arg(boostTag));
         } else {
@@ -3964,9 +4597,13 @@ void RetroidDeckWindow::updateTelemetryStrip() {
     const QString cpuTxt = (cpuMhz > 0)
                                ? QStringLiteral("CPU %1°C · %2 MHz").arg(cpuTempC).arg(cpuMhz)
                                : QStringLiteral("CPU %1°C").arg(cpuTempC);
-    const QString gpuTxt = (gpuTempC > 0)
-                               ? QStringLiteral("GPU %1 MHz · %2°C").arg(gpuMhz).arg(gpuTempC)
-                               : QStringLiteral("GPU %1 MHz").arg(gpuMhz);
+    const QString gpuTxt = (m_portPlayingActive && m_portLastGpuLoadPct >= 0)
+                               ? (gpuTempC > 0
+                                      ? QStringLiteral("GPU %1% · %2°C").arg(m_portLastGpuLoadPct).arg(gpuTempC)
+                                      : QStringLiteral("GPU %1% · %2 MHz").arg(m_portLastGpuLoadPct).arg(gpuMhz))
+                               : ((gpuTempC > 0)
+                                      ? QStringLiteral("GPU %1 MHz · %2°C").arg(gpuMhz).arg(gpuTempC)
+                                      : QStringLiteral("GPU %1 MHz").arg(gpuMhz));
     const QString ramTxt = (ramTotalMb > 0)
                                ? QStringLiteral("RAM %1/%2 GB")
                                      .arg(static_cast<double>(ramUsedMb) / 1024.0, 0, 'f', 1)

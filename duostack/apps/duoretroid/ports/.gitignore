@@ -1,0 +1,19 @@
+# Never commit copyrighted game data, extracted binaries, runtime archives, or user saves
+*/gamedata/
+*/runtime/
+*/runtime_extracted/
+*/memcard/
+*/AppData/
+*.apk
+*.zip
+*.exe
+*.EXE
+*.dll
+*.DLL
+*.bin
+*.BIN
+*.bun
+*.BUN
+*.aarch64*
+log.txt
+log.prev.txt

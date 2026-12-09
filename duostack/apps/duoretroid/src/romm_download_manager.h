@@ -9,6 +9,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QVector>
 
 class QNetworkReply;
@@ -36,7 +37,9 @@ public:
     void loadPersistedState();
 
     // Enqueue single-file or multi-file RomM ROM download (fetches /api/roms/{id} first if multi-file files[] missing)
-    QString enqueueDownload(const RommRomItem &rom);
+    QString enqueueDownload(const RommRomItem &rom,
+                            RommDownloadScope scope = RommDownloadScope::All,
+                            bool skipAndroidApks = true);
     void pauseJob(const QString &jobId);
     void resumeJob(const QString &jobId);
     void cancelJob(const QString &jobId);
@@ -57,6 +60,15 @@ public:
     static bool checkFreeSpacePreflight(const QString &dirPath, qint64 requiredBytes, qint64 marginBytes, qint64 *availBytesOut = nullptr);
     static QString sanitizeSubfolderName(const QString &raw);
     static bool needsArchiveExtraction(const QString &systemId, const QString &fileName);
+    static QString computeCommonRomPathPrefix(const RommRomItem &rom);
+    static QString normalizeRelativePortFilePath(const RommFile &file,
+                                                 const QString &romPathPrefix,
+                                                 bool *isRuntimeOut = nullptr);
+    static QVector<RommFile> filterFilesForScope(const QVector<RommFile> &allFiles,
+                                                 const QString &romPathPrefix,
+                                                 RommDownloadScope scope,
+                                                 bool skipAndroidApks = true);
+    static QString targetPathForPreservedFile(const RommDownloadJob &job, const RommFile &file);
 
 Q_SIGNALS:
     void jobsChanged();
@@ -74,6 +86,7 @@ private:
 
     QVector<RommDownloadJob> m_jobs;
     QHash<int, RommInstalledRecord> m_installed;
+    QHash<QString, QSet<int>> m_completedFileIds;
 
     QString m_activeJobId;
     QPointer<QNetworkReply> m_activeReply;
@@ -93,8 +106,12 @@ private:
     QString partPathForJobFile(const QString &jobId, int fileIndex) const;
     void persistJob(const RommDownloadJob &job);
     void removePersistedJob(const QString &jobId);
+    void persistJobCompletedIds(const QString &jobId);
+    void removePersistedJobCompletedIds(const QString &jobId);
     void persistInstalledRecord(const RommInstalledRecord &rec);
     void removePersistedInstalledRecord(int romId);
+    bool commitPreservedCurrentFile(RommDownloadJob &job, const QString &partPath, QString *errOut);
+    void advanceAfterFileCompleted(RommDownloadJob &job);
 
     void pumpQueue();
     void startJob(RommDownloadJob &job);

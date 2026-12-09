@@ -1,5 +1,6 @@
 #include "romm_sync_manager.h"
 #include "duo_paths.h"
+#include "port_manager.h"
 #include "retroid_library.h"
 
 #include <QDateTime>
@@ -123,6 +124,11 @@ QString RommSyncManager::backupLocalFile(const QString &localFilePath, const QSt
 }
 
 QString RommSyncManager::locateLocalSaveFile(const RomEntry &rom) {
+    if (rom.systemId == QLatin1String("ports")) {
+        QString zipPath;
+        PortManager::packPortSaveBundle(rom, &zipPath);
+        return zipPath.isEmpty() ? PortManager::portSaveZipPath(rom) : zipPath;
+    }
     const QString canonical = RetroidLibrary::saveRamPathForRom(rom);
     const QString sysDir = RetroidLibrary::savesDir() + QLatin1Char('/') + rom.systemId;
     const QString rawStem = QFileInfo(rom.fileName).completeBaseName();
@@ -456,6 +462,9 @@ void RommSyncManager::pullBeforeLaunch(const RomEntry &rom,
                         return;
                     }
                     QFile::remove(tmpDest);
+                    if (rom.systemId == QLatin1String("ports")) {
+                        PortManager::unpackPortSaveBundle(canonicalSavePath, rom);
+                    }
                     m_lastPushedSaveHash = computePreferredHash(canonicalSavePath);
                     if (!m_cfg.deviceId.isEmpty()) {
                         m_client->confirmSaveDownloaded(saveId, m_cfg.deviceId, expectedHash);
@@ -830,6 +839,8 @@ void RommSyncManager::syncSavesNegotiated(const QVector<RomEntry> &roms,
                                     if (QFileInfo::exists(localPath))
                                         backupLocalFile(localPath, rom.systemId);
                                     if (atomicCopyFile(tmp, canonicalPath)) {
+                                        if (rom.systemId == QLatin1String("ports"))
+                                            PortManager::unpackPortSaveBundle(canonicalPath, rom);
                                         st->downloaded += 1;
                                         m_client->confirmSaveDownloaded(op.saveId, devId, op.serverContentHash);
                                     } else {

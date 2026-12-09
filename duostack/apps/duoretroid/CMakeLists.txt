@@ -10,6 +10,8 @@ add_library(duoretroid_core STATIC
     src/romm_sync_manager.h
     src/romm_sync_manager.cpp
     src/retroid_models.h
+    src/port_manager.h
+    src/port_manager.cpp
     src/retroid_library.h
     src/retroid_library.cpp
     src/retro_gl_canvas.h
