@@ -14,7 +14,7 @@
   "last_updated": "2026-12-09",
   "summary": {
     "unique_games": 59,
-    "tested_entries": 69,
+    "tested_entries": 72,
     "platforms_covered": [
       "Steam",
       "Recompiled Port",
@@ -29,10 +29,10 @@
       "PS2"
     ],
     "status_counts": {
-      "Locked": 29,
-      "Near-Locked": 4,
-      "Playable": 9,
-      "Partial": 12,
+      "Locked": 33,
+      "Near-Locked": 3,
+      "Playable": 10,
+      "Partial": 11,
       "Unplayable": 15
     }
   },
@@ -944,13 +944,28 @@
       "scene_tested": "Outset Island 3D (Exploration & Camera Pan)",
       "resolution": "1x Native",
       "target_fps": 30,
-      "avg_fps": 29.90,
-      "low_1pct_fps": 28.83,
-      "sd_ms": 0.33,
-      "pct_of_target": 99.7,
+      "avg_fps": 29.89,
+      "low_1pct_fps": 27.45,
+      "sd_ms": 0.59,
+      "pct_of_target": 99.6,
       "status": "Locked",
-      "date_tested": "2026-12-07",
-      "notes": "Recommended 1x preset; 42.6 FPS uncapped headroom, 0 frame drops during active orbit, 0 audio drops"
+      "date_tested": "2026-12-09",
+      "notes": "Phase A Native FP16 TEV + UMA ring + libduo_sched.so: locked 29.89 avg / 29.92 med at 36.7% GPU @ 794 MHz (-25.6% norm GPU vs 46.4% @ 843 MHz), 0.00% KWin, PWM 44, 0 audio drops"
+    },
+    {
+      "game": "The Legend of Zelda: The Wind Waker",
+      "platform": "GameCube",
+      "category": "Console",
+      "scene_tested": "Outset Island 3D (Exploration & Camera Pan)",
+      "resolution": "1.5x HD QSEED3+RCAS",
+      "target_fps": 30,
+      "avg_fps": 29.89,
+      "low_1pct_fps": 28.02,
+      "sd_ms": 0.53,
+      "pct_of_target": 99.6,
+      "status": "Locked",
+      "date_tested": "2026-12-09",
+      "notes": "Recommended HD preset (--hd15): Native FP16 TEV + 1.5x EFB + hardware SDE/DPU QSEED3 (1408x792->1920x1080) + <0.4 ms FP16 RCAS locks 29.89 avg / 29.92 med with 34.3% GPU headroom (65.7% @ 931 MHz), PWM 47, 0 audio drops"
     },
     {
       "game": "The Legend of Zelda: The Wind Waker",
@@ -959,13 +974,13 @@
       "scene_tested": "Outset Island 3D (Exploration & Camera Pan)",
       "resolution": "2x HD",
       "target_fps": 30,
-      "avg_fps": 18.62,
-      "low_1pct_fps": 18.32,
-      "sd_ms": 0.32,
-      "pct_of_target": 62.1,
-      "status": "Partial",
-      "date_tested": "2026-12-07",
-      "notes": "Steady 18.6 FPS at 2x HD (1x Native recommended for locked 30 FPS)"
+      "avg_fps": 26.02,
+      "low_1pct_fps": 24.38,
+      "sd_ms": 0.50,
+      "pct_of_target": 86.7,
+      "status": "Playable",
+      "date_tested": "2026-12-09",
+      "notes": "Phase A (--hd2x) Native FP16 TEV + QSEED3 1280x720 + UMA ring + submit thread: +40.4% avg (18.53->26.02) & +71.1% 1% low (14.25->24.38), p99 40.29 ms (-27.7 ms), PWM 47; use --hd15 for locked 30 FPS HD"
     },
     {
       "game": "The Legend of Zelda: Twilight Princess",
@@ -974,13 +989,43 @@
       "scene_tested": "Ordon Village 3D (Active Exploration & Pan)",
       "resolution": "1x Native",
       "target_fps": 30,
-      "avg_fps": 29.92,
-      "low_1pct_fps": 27.48,
-      "sd_ms": 0.59,
-      "pct_of_target": 99.7,
+      "avg_fps": 29.93,
+      "low_1pct_fps": 23.04,
+      "sd_ms": 2.25,
+      "pct_of_target": 99.8,
       "status": "Locked",
-      "date_tested": "2026-12-07",
-      "notes": "Recommended 1x preset; 57.6 FPS uncapped headroom, steady 30 FPS lock, 0 audio drops"
+      "date_tested": "2026-12-09",
+      "notes": "Phase A Native FP16 TEV + libduo_sched.so: locked 29.93 avg / 29.92 med at 39.0% GPU (-22% rel GPU), 0.00% KWin, 59.3 C / PWM 34, 0 audio drops"
+    },
+    {
+      "game": "The Legend of Zelda: Twilight Princess",
+      "platform": "GameCube",
+      "category": "Console",
+      "scene_tested": "Ordon Village 3D (Active Exploration & Pan)",
+      "resolution": "1.5x HD QSEED3+RCAS",
+      "target_fps": 30,
+      "avg_fps": 29.93,
+      "low_1pct_fps": 23.02,
+      "sd_ms": 2.17,
+      "pct_of_target": 99.8,
+      "status": "Locked",
+      "date_tested": "2026-12-09",
+      "notes": "Phase A (--hd15) Native FP16 TEV + hardware QSEED3 (1408x792) + FP16 RCAS: locked 29.93 avg / 29.91 med with 33.1% GPU headroom (66.9% GPU), 63.8 C / PWM 55, 0 audio drops"
+    },
+    {
+      "game": "The Legend of Zelda: Twilight Princess",
+      "platform": "GameCube",
+      "category": "Console",
+      "scene_tested": "Ordon Village 3D (Active Exploration & Pan)",
+      "resolution": "2x HD",
+      "target_fps": 30,
+      "avg_fps": 29.87,
+      "low_1pct_fps": 24.98,
+      "sd_ms": 1.34,
+      "pct_of_target": 99.6,
+      "status": "Locked",
+      "date_tested": "2026-12-09",
+      "notes": "Phase A (--hd2x) Native FP16 TEV + hardware QSEED3 (1280x720) + UMA ring + submit thread: locks full 2x HD (1280x1056 EFB) at 29.87 avg / 29.90 med (p99 34.85 ms, SD 1.34 ms), 64.1 C / PWM 55, 0 audio drops"
     },
     {
       "game": "Fire Emblem: Radiant Dawn",
@@ -989,13 +1034,13 @@
       "scene_tested": "Part 1 Prologue 3D Battlefield (Map Pan)",
       "resolution": "1x Native",
       "target_fps": 60,
-      "avg_fps": 58.76,
-      "low_1pct_fps": 51.03,
-      "sd_ms": 0.90,
-      "pct_of_target": 97.9,
-      "status": "Near-Locked",
-      "date_tested": "2026-12-07",
-      "notes": "58.92 median FPS (98.2% of 60), 0.00% KWin overhead, 0 audio drops"
+      "avg_fps": 59.78,
+      "low_1pct_fps": 53.17,
+      "sd_ms": 0.54,
+      "pct_of_target": 99.6,
+      "status": "Locked",
+      "date_tested": "2026-12-09",
+      "notes": "Phase A Native FP16 TEV + hardware QSEED3 (960x540->1920x1080) + FP16 RCAS + libduo_sched.so: promoted Near-Locked->Locked at 59.78 avg / 59.89 med, SD 0.54 ms (-44%), GPU 99.8%->70.5% (-29.2% abs GPU saved!), 0 audio drops"
     },
     {
       "game": "Dark Cloud",

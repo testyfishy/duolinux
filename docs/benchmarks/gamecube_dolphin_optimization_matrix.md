@@ -95,3 +95,24 @@ Running *The Wind Waker* `1×` (`gc_wind_waker_outset.sav`) uncapped (`Emulation
   - `toolkit/verify-global-persistence.sh`: **`PASS=52 FAIL=0`**
   - `toolkit/duo-health-check.sh`: **`PASS=23 WARN=0 FAIL=0`**
   - `syncthing@duo`: **`active`** · `/home` free: **`18G`** · Stray processes: **`0`** · `dmesg` GPU/SMMU faults: **`0`** · PipeWire audio xruns: **`0`** · Visual QA: **`3/3 PASS`** (*Wind Waker*, *Twilight Princess*, *Fire Emblem: Radiant Dawn*).
+
+---
+
+## 5. Phase A Continuation (`2026-12-09`) — Native Adreno 610 FP16 TEV, Hardware QSEED3 + `<0.4 ms` FP16 RCAS, UMA Ring & `libduo_sched.so`
+
+Building on the locked `1×` foundation above, **Phase A** ([`phase_a_modern_gpu_uma_reconstruction_matrix.md`](phase_a_modern_gpu_uma_reconstruction_matrix.md)) landed a pruned, winners-only patch ([`toolkit/gaming/patches/04-dolphin-phase-a-fp16-tev-qseed3-uma.patch`](../../toolkit/gaming/patches/04-dolphin-phase-a-fp16-tev-qseed3-uma.patch)) rebuilt with Clang 19.1.7 ThinLTO (`/opt/dolphin-duo/bin/dolphin-emu`, `14 MiB`) and wired into [`overlay/usr/local/bin/dolphin-duo`](../../overlay/usr/local/bin/dolphin-duo):
+
+- **`P2-A2 v2` Native Adreno 610 FP16 TEV Combiner (`DUO_P2A_FP16_TEV=1`):** Lowers eligible GameCube/Wii `int4` TEV stages + `sampleTextureF16` onto Adreno 610's `2×`-rate `486 GFLOPS` FP16 ALU while keeping `zCoord`/depth/`WriteFog`/UVs/UBOs exact `highp` FP32 (preventing FP16 fog overflow on Wii), with a one-time `.phase_a_fp16_tev_v2` SPIR-V disk-cache migration guard in `dolphin-duo`.
+- **`P3-A` Hardware SDE/DPU QSEED3 (`wp_viewport`) + `<0.4 ms` FP16 RCAS:** Zero-GPU-cost hardware upscaling on DRM `plane-0` (`XR24` UBWC) — defaults to `1280×720` on GC `2×` HD and `960×540` + RCAS on Wii `1×`, plus `--hd15` (`1.5×` `960×792` EFB → `1408×792` QSEED3 + RCAS), `--hd133`, `--hd2x`, and `--native` presets.
+- **`P1-A` UMA Coherent 2× Ring (`DUO_P1A_UMA_RING=1`), `P4-C` Scoped Turnip Submit Thread (`MESA_VK_ENABLE_SUBMIT_THREAD=true`), `P4-A` Unified `libduo_sched.so`, & `P1-C` Non-GPU IRQ A53 Isolation.**
+- **Honest Rejections Pruned Out of Production:** Software VRS (`P2-B1`, `-2.0%`), 50% CBR (`P3-B`, Visual QA FAIL + `-2.0%`), TAAU (`P3-C`, Visual QA FAIL ghosting), GPU FSR 1 (`P3-D`, `+25.4%` slower than hardware QSEED3+RCAS), and asymmetric `uclamp` (`P4-B`, `+3.1 °C` / `PWM 35→62`).
+
+| Title & Preset (`2026-12-09`, Balanced `PWM ≤ 80`, `0` Faults, `5/5` Cold-Launch PASS) | Before (Dec 7 Baseline) | **Phase A Combined** | Telemetry & Visual QA |
+|---|---|---|---|
+| **GC *Wind Waker* Full `2×` HD** (`--hd2x`) | `18.53 avg / 14.25 1% low` (`SD 1.80 ms`, 🔴 Partial) | **`26.02 avg / 26.09 med / 24.38 1% low`** (`SD 0.50 ms`, **🟡 Playable**) | **`+40.4%` avg / `+71.1%` 1% low**, `89.5%` GPU, `62.8 °C`, `PWM 47`, **Visual QA PASS** |
+| **GC *Wind Waker* `1.5×` HD QSEED3+RCAS** (`--hd15`) | *(New HD preset)* | **LOCKED `29.89 avg / 29.92 med / 28.02 1% low`** (`SD 0.53 ms`, **🟢 Locked HD**) | **`65.73% @ 931 MHz` GPU (`34.3%` headroom!)**, `63.5 °C`, `PWM 47`, **Visual QA PASS** |
+| **GC *Wind Waker* `1×` Native** (default) | `29.91 avg` (`46.44% @ 843 MHz` GPU) | **LOCKED `29.89 avg / 29.92 med / 27.45 1% low`** (`SD 0.59 ms`) | **`36.66% @ 794 MHz` GPU (`0.00%` KWin, `-25.6%` norm GPU)**, `PWM 44`, **Visual QA PASS** |
+| **GC *Twilight Princess* Full `2×` HD** (`--hd2x`) | *(Sub-30 FPS pre-Phase A)* | **LOCKED `29.87 avg / 29.90 med / 24.98 1% low`** (`SD 1.34 ms`, **🟢 Locked `2×` HD**) | `99.58%` GPU, `64.1 °C`, `PWM 55`, **Visual QA PASS** |
+| **GC *Twilight Princess* `1.5×` HD QSEED3+RCAS** (`--hd15`) | *(New HD preset)* | **LOCKED `29.93 avg / 29.91 med / 23.02 1% low`** (`SD 2.17 ms`, **🟢 Locked HD**) | **`66.89%` GPU (`33.1%` headroom!)**, `63.8 °C`, `PWM 55`, **Visual QA PASS** |
+| **GC *Twilight Princess* `1×` Native** (default) | `29.92 avg` (`48.8–52.5%` GPU) | **LOCKED `29.93 avg / 29.92 med / 23.04 1% low`** | **`39.04%` GPU (`0.00%` KWin, `-22%` rel GPU)**, `59.3 °C`, `PWM 34`, **Visual QA PASS** |
+| **Wii *Fire Emblem: Radiant Dawn* `1×`** (default) | `58.80 avg / 49.99 1% low` (`99.75%` GPU, 🔵 Near-Locked) | **LOCKED `59.78 avg / 59.89 med / 53.17 1% low`** (`SD 0.54 ms`, **🟢 Locked**) | **`70.54%` GPU (`-29.21%` abs GPU saved!)**, `960×540` QSEED3+RCAS, **Visual QA PASS** |

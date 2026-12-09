@@ -1,6 +1,6 @@
 # Verified Game Compatibility & Performance Matrix
 
-> **Summary:** **59 hardware-tested titles** (**69 verified scene & preset runs** — `29` 🟢 Locked · `4` 🔵 Near-Locked · `9` 🟡 Playable · `12` 🔴 Partial · `15` ⚫ Unplayable) across **Steam / PC**, **Recompiled Native Ports**, and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
+> **Summary:** **59 hardware-tested titles** (**72 verified scene & preset runs** — `33` 🟢 Locked · `3` 🔵 Near-Locked · `10` 🟡 Playable · `11` 🔴 Partial · `15` ⚫ Unplayable) across **Steam / PC**, **Recompiled Native Ports**, and **9 consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`).
 >
 > **Scope & Test Conditions:** Real, player-controlled in-game gameplay only — no title screens or menus. All runs were measured on the **Retroid Pocket Duo Lite** using **DuoLinux Balanced Mode** (quiet fan cap `PWM ≤ 80`) with exact UTC test dates (`YYYY-MM-DD`).
 >
@@ -95,10 +95,13 @@
 | **Bravely Default** | 3DS | Dual-Screen 3D Gameplay | 2× HD (800×480) | **70.24** (60) | — | — | 🟢 Locked | 2026-12-07 |
 | **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 1× Native (Dual) | **29.68** (30) | — | — | 🟢 Locked | 2026-12-07 |
 | **Resident Evil Revelations** | 3DS | Queen Zenobia Stormy 3D Deck (Dual-Screen) | 2× HD (800×480) | **20.67** (30) | — | — | 🟡 Playable | 2026-12-07 |
-| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 1× Native | **29.90** (30) | 28.83 | 0.33 ms | 🟢 Locked | 2026-12-07 |
-| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 2× HD | **18.62** (30) | 18.32 | 0.32 ms | 🔴 Partial | 2026-12-07 |
-| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 1× Native | **29.92** (30) | 27.48 | 0.59 ms | 🟢 Locked | 2026-12-07 |
-| **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Battlefield (Map Pan) | 1× Native | **58.76** (60) | 51.03 | 0.90 ms | 🔵 Near-Locked | 2026-12-07 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 1× Native | **29.89** (30) | 27.45 | 0.59 ms | 🟢 Locked | 2026-12-09 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 1.5× HD QSEED3+RCAS | **29.89** (30) | 28.02 | 0.53 ms | 🟢 Locked | 2026-12-09 |
+| **The Legend of Zelda: The Wind Waker** | GameCube | Outset Island 3D (Exploration & Camera Pan) | 2× HD | **26.02** (30) | 24.38 | 0.50 ms | 🟡 Playable | 2026-12-09 |
+| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 1× Native | **29.93** (30) | 23.04 | 2.25 ms | 🟢 Locked | 2026-12-09 |
+| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 1.5× HD QSEED3+RCAS | **29.93** (30) | 23.02 | 2.17 ms | 🟢 Locked | 2026-12-09 |
+| **The Legend of Zelda: Twilight Princess** | GameCube | Ordon Village 3D (Active Exploration & Pan) | 2× HD | **29.87** (30) | 24.98 | 1.34 ms | 🟢 Locked | 2026-12-09 |
+| **Fire Emblem: Radiant Dawn** | Wii | Part 1 Prologue 3D Battlefield (Map Pan) | 1× Native | **59.78** (60) | 53.17 | 0.54 ms | 🟢 Locked | 2026-12-09 |
 | **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 1× Native | **59.85** (60) | 56.64 | 0.27 ms | 🟢 Locked | 2026-12-09 |
 | **Dark Cloud** | PS2 | Norune Village 3D (Open-World Running) | 2× HD | **52.19** (60) | 47.18 | 0.96 ms | 🟡 Playable | 2026-12-09 |
 | **Dirge of Cerberus: Final Fantasy VII** | PS2 | Chapter 1 Kalm Rooftop 3D Action | 1× Native | **43.60** (60) | 32.47 | 2.17 ms | 🟡 Playable | 2026-12-09 |
@@ -106,6 +109,7 @@
 *Notes:*
 - **Audio:** Zero audio dropouts (`0` xruns) were recorded across every tested console title.
 - **3DS (`—`):** 3DS dual-screen runs were measured cleanly via wall-clock frame counters without an on-screen overlay to avoid distorting dual-display performance.
+- **GameCube & Wii (Phase A — Native Adreno 610 FP16 TEV + Hardware SDE/DPU QSEED3 + `<0.4 ms` FP16 RCAS + `libduo_sched.so` — see [`phase_a_modern_gpu_uma_reconstruction_matrix.md`](benchmarks/phase_a_modern_gpu_uma_reconstruction_matrix.md)):** Lowering eligible Dolphin TEV stages to Adreno 610's `2×`-rate `486 GFLOPS` FP16 ALU (with exact `highp` FP32 depth/fog) plus zero-GPU-cost hardware QSEED3 `wp_viewport` upscaling and `<0.4 ms` FP16 RCAS lifted ***The Wind Waker* `2×` HD** by **`+40.4%` avg / `+71.1%` 1% low** (`18.53 → 26.02 avg / 24.38 1% low`, 🔴 Partial → **🟡 Playable**), unlocked **🟢 Locked `1.5×` HD QSEED3+RCAS (`--hd15`)** on *Wind Waker* (`29.89 avg / 28.02 1% low @ 65.7% GPU`, `34.3%` headroom) and *Twilight Princess* (`29.93 avg @ 66.9% GPU`), **locked full `2×` HD on *Twilight Princess*** (**`29.87 avg / 29.90 med / 24.98 1% low`**, `SD 1.34 ms`, `PWM 55`), and promoted ***Fire Emblem: Radiant Dawn* Wii `1×`** from 🔵 Near-Locked (`58.76 @ 99.8% GPU`) to **🟢 Locked (`59.78 avg / 59.89 med / 53.17 1% low @ 70.5% GPU`, `-29.2%` abs GPU saved!)** — `5/5` crash-free cold launches and pixel-perfect Visual QA across all presets.
 - **PS2 (*Dark Cloud* & *Dirge of Cerberus: FFVII*):** Tested via native ARM64 **Clang 19.1.7 IR PGO + ThinLTO+Crypto (`2 MiB` ELF) `ARMSX2 3.0.1`** with a user-supplied PS2 BIOS in `~/DuoLibrary/Games/BIOS/ps2/` (synced on-device via DuoRetroid's `☁ RomM BIOS` button; never bundled in git). *Dark Cloud* locks full **`59.85 avg / 59.86 med FPS`** (`56.64` 1% low, `SD 0.27 ms`, `GS@6 -7.6%`) at `1×` (`47.56–52.19` at `2×` HD with `-28.8%` CPU), while heavy 3D action shooter *Dirge of Cerberus: FFVII* jumps from 🔴 Partial (`35.59`) to **🟡 Playable `43.60 avg / 46.32 med FPS`** (`42.51–44.46` across `5/5` cold launches, `+22.5%` vs prebuilt / `+73.2%` vs GMEM, `86.4%` GPU, `0.00%` KWin) via Clang 19 IR PGO + 5-core heterogeneous offload (`EE@4`, `MTVU@5`, `GS Front@6`, `GS Back@7`, `IOP@A53-3`, `AudioQuickSeek@A53`). Without a PS2 BIOS, `ps2-duo` falls back cleanly to **Clang 19 ThinLTO `Play!` Zero-BIOS HLE** on Freedreno OpenGL (`~21.2 med FPS` in *Dark Cloud*).
 - **Maintaining the Matrix:** Keep these Markdown tables in sync with [`docs/benchmarks/game_compatibility_dataset.csv`](benchmarks/game_compatibility_dataset.csv) (GitHub's native searchable table view) and [`docs/benchmarks/game_compatibility_dataset.json`](benchmarks/game_compatibility_dataset.json) whenever new games or presets are verified on hardware.
 

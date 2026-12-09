@@ -2315,6 +2315,14 @@ else
         RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
     fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
+    # Phase A P2-C1 + P2-C2 v2 verified Mesa 26.3.1 Turnip winners (env-overridable via --env or env):
+    # - TU_AUTOTUNE_ALGO=profiled: hardware GPU-timestamp GMEM/sysmem autotune (+2.7% Gfx)
+    # - DUO_TU_FP16_FS=1: guarded driver-side FP16 fragment ALU auto-promotion (+13.7% 3DMark Gfx,
+    #   3DMark Ice Storm Balanced 15,786 -> 17,285.5, pixel-perfect Visual QA on 3DMark/FF6/STS)
+    if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ] || [ "$GPU_MODE" = "wined3d-vk" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
+        RENV["TU_AUTOTUNE_ALGO"]="${TU_AUTOTUNE_ALGO:-profiled}"
+        RENV["DUO_TU_FP16_FS"]="${DUO_TU_FP16_FS:-1}"
+    fi
     RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
     RENV["WINEPREFIX"]="$PREFIX"
     RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
@@ -2538,21 +2546,25 @@ for kv in "${CUSTOM_ENV_ARGS[@]}"; do
     apply_custom_env_pair "$kv"
 done
 
-# Novel CPU Wave 2 (N6-2): Virtualized 4-core BIG-only Windows CPU topology for Hangover Wine 11.16.
-# Vanilla Hangover Wine lacks Proton's WINE_CPU_TOPOLOGY patch and reports all 8 SM6125 cores even
-# under taskset -c 4-7, causing 2x thread oversubscription on the 4 Cortex-A73 cores.
-# libduo_winetopo.so mirrors sched_getaffinity() (4-7 -> 4 CPUs): +18.6% 3DMark Balanced Physics,
-# +9.4% Max Physics (30.49 FPS), -2.6C cooler, -15.1% duobench_d3d11 p99! Override: DUOSTEAM_CPU_TOPOLOGY=0|auto|<list>.
+# Phase A P4-A (unifies N6-2 libduo_winetopo.so): Virtualized 4-core BIG-only Windows CPU topology +
+# zero-poll A53 background offload via libduo_sched.so (falls back to libduo_winetopo.so if absent).
+# Override: DUOSTEAM_CPU_TOPOLOGY=0|auto|<list>.
 if { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && [ "$A73_PIN" = "1" ]; then
     TOPO_OPT="${RENV[DUOSTEAM_CPU_TOPOLOGY]:-${DUOSTEAM_CPU_TOPOLOGY:-auto}}"
-    if [ "$TOPO_OPT" != "0" ] && [ "$TOPO_OPT" != "off" ] && [ -r /usr/local/lib/libduo_winetopo.so ]; then
+    SCHED_SHIM=""
+    if [ -r /usr/local/lib/libduo_sched.so ]; then
+        SCHED_SHIM="/usr/local/lib/libduo_sched.so"
+    elif [ -r /usr/local/lib/libduo_winetopo.so ]; then
+        SCHED_SHIM="/usr/local/lib/libduo_winetopo.so"
+    fi
+    if [ "$TOPO_OPT" != "0" ] && [ "$TOPO_OPT" != "off" ] && [ -n "$SCHED_SHIM" ]; then
         if [ "$TOPO_OPT" != "auto" ] && [ "$TOPO_OPT" != "1" ]; then
             RENV["DUO_WINE_TOPOLOGY_CPUS"]="$TOPO_OPT"
         fi
         CUR_PRELOAD="${RENV[LD_PRELOAD]:-${LD_PRELOAD:-}}"
         case ":${CUR_PRELOAD}:" in
-            *:/usr/local/lib/libduo_winetopo.so:*) ;;
-            *) RENV["LD_PRELOAD"]="/usr/local/lib/libduo_winetopo.so${CUR_PRELOAD:+:$CUR_PRELOAD}" ;;
+            *:"$SCHED_SHIM":*) ;;
+            *) RENV["LD_PRELOAD"]="${SCHED_SHIM}${CUR_PRELOAD:+:$CUR_PRELOAD}" ;;
         esac
     fi
 fi

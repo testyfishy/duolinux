@@ -62,10 +62,23 @@ else
     VITA_ARGS=("$@")
 fi
 
+# Unified SM6125 heterogeneous scheduler & 2 MiB THP shim (libduo_sched.so)
+export DUO_SCHED_A53_OFFLOAD="${DUO_SCHED_A53_OFFLOAD:-1}"
+USE_INNER_PIN=0
+if [ -r /usr/local/lib/libduo_sched.so ] && [ "${DUO_VITA3K_SCHED:-1}" != "0" ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/libduo_sched.so:*) ;;
+        *) export LD_PRELOAD="/usr/local/lib/libduo_sched.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+    if [ "$DUO_SCHED_A53_OFFLOAD" != "0" ]; then
+        USE_INNER_PIN=1
+    fi
+fi
+
 # When DuoRetroid already owns duo-gamemode-ctl, exec directly with A73 pinning and no double refcount
 if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
     LAUNCH_PREFIX=()
-    if command -v taskset >/dev/null 2>&1; then
+    if [ "$USE_INNER_PIN" -eq 0 ] && command -v taskset >/dev/null 2>&1; then
         LAUNCH_PREFIX+=(taskset -c 4-7)
     fi
     if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then
@@ -81,6 +94,9 @@ if [ "$FAN_PROF" != "quiet" ] && command -v uclampset >/dev/null 2>&1 && uclamps
 fi
 
 if [ -x /usr/local/bin/duo-gamemode ]; then
+    if [ "$USE_INNER_PIN" -eq 1 ]; then
+        exec env DUO_GAMEMODE_NO_TASKSET=1 /usr/local/bin/duo-gamemode "${UCLAMP_PREFIX[@]}" "$VITA3K_BIN" "${VITA_ARGS[@]}"
+    fi
     exec /usr/local/bin/duo-gamemode "${UCLAMP_PREFIX[@]}" "$VITA3K_BIN" "${VITA_ARGS[@]}"
 fi
 

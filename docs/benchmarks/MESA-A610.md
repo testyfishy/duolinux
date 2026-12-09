@@ -50,3 +50,24 @@ System-wide activation uses [`00-mesa-a610.conf`](../../out/device-config/etc-ld
   sudo dpkg-divert --remove --rename /usr/share/vulkan/icd.d/freedreno_icd.json
   sudo ldconfig
   ```
+
+---
+
+## Phase A Upgrade (`2026-12-09`) — Mesa `26.3.1` Clang IR PGO + ThinLTO + Patch `0007` Guarded FP16 Fragment Auto-Promotion (`DUO_TU_FP16_FS=1`) & `TU_AUTOTUNE_ALGO=profiled`
+
+Building on the `Mesa 26.3.1` (`0001..0006`) Clang IR PGO + ThinLTO + Safe ICF + `DT_RELR` stack, **Phase A** added **Patch `0007`** ([`patches/mesa/0007-spirv-turnip-a610-duo-fp16-fs-guarded-26.3.1.patch`](../../patches/mesa/0007-spirv-turnip-a610-duo-fp16-fs-guarded-26.3.1.patch), wired into [`toolkit/cross/build-mesa-a610.sh`](../../toolkit/cross/build-mesa-a610.sh) and deployed atomically via [`toolkit/cross/deploy-mesa-a610.sh`](../../toolkit/cross/deploy-mesa-a610.sh)):
+
+- **Mechanism (`P2-C2 v2`):** When `DUO_TU_FP16_FS=1` is set (default for DXVK/3DMark/Vulkan titles in `duosteam-run` and `duosteam-3dmark-runner`, 100% env-overridable via `DUO_TU_FP16_FS=0`), SPIR-V → NIR (`vtn_alu.c` & `vtn_glsl450.c`) promotes safe fragment-stage float ALU & GLSL.std.450 math onto Adreno 610's `2×`-rate native FP16 pipelines (`486 GFLOPS` vs `243 GFLOPS` FP32) while strictly guarding `load_const` values outside `[1e-4, 512.0]`, `i2f32`/`u2f32` integer-derived math, and `frag_coord.z` depth calculations in exact FP32.
+- **Hardware-Timestamp Adaptive Autotune (`P2-C1`):** Paired with `TU_AUTOTUNE_ALGO=profiled` so Turnip chooses GMEM vs `sysmem` per renderpass using live Adreno 610 hardware timestamps rather than static `bandwidth` heuristics.
+- **Verified Balanced Mode (`PWM ≤ 80`) Combined Results (`10.55.0.1`, `0` GPU/SMMU faults, pixel-perfect Visual QA on 3DMark GT1/GT2, *Final Fantasy VI Pixel Remaster*, *Slay the Spire*, Dolphin, and PS2 *Dark Cloud*):**
+
+| 3DMark Ice Storm (`1280×720`, Balanced `PWM ≤ 80`) | Overall | Graphics | GT1 FPS | GT2 FPS | Physics (`FPS`) | Wall | Max Temp / PWM / Faults |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Pre-Phase A Baseline (`Mesa 26.3.1` `0001..0006`, `bandwidth`) | `15,786` | `17,010` | `72.63` | `75.34` | `12,611` (`40.04`) | `131.27 s` | `80.3 °C` / `PWM 78` / `0` |
+| `P2-C1` Alone (`TU_AUTOTUNE_ALGO=profiled`) | `16,029` | `17,469` | `77.41` | `74.55` | `12,440` (`39.49`) | `126.73 s` | `PWM 79` / `0` |
+| `P2-C2 v2` Alone (`DUO_TU_FP16_FS=1`) | `16,877` | `18,741` | `79.69` | `83.36` | `12,521` (`39.75`) | `127.47 s` | `PWM 78` / `0` |
+| **Combined Run 1 (`0007` + `profiled` + `libduo_sched.so` + `P1-C`)** | **`17,281`** | **`19,348`** | **`84.97`** | **`83.29`** | `12,578` (`39.93`) | `127.76 s` | `71.2 °C` / `PWM 79` / `0` |
+| **Combined Run 2 (consecutive matched)** | **`17,290`** | **`19,335`** | **`84.90`** | **`83.26`** | **`12,621` (`40.07`)** | `127.62 s` | `69.6 °C` / `PWM 79` / `0` |
+| **Combined 2-Run Mean (vs Baseline)** | **`17,285.5` (`+9.50%`)** | **`19,341.5` (`+13.71%`)** | **`84.94` (`+17.0%`)** | **`83.28` (`+10.5%`)** | **`12,599.5` (`40.00`)** | **`127.69 s`** | **`PWM 79 ≤ 80` / `0` faults** |
+
+See full Phase A A/B tables, rejected `P2-C3` (`THREAD128 /2`), and Phase B/C extrapolation in [`phase_a_modern_gpu_uma_reconstruction_matrix.md`](phase_a_modern_gpu_uma_reconstruction_matrix.md).

@@ -169,6 +169,11 @@ if [ -f "$LRZ_PATCH" ] && ! grep -A 12 'GPUId(610)' src/freedreno/common/freedre
     echo "Applying $LRZ_PATCH..."
     patch -p1 < "$LRZ_PATCH"
 fi
+FP16_FS_PATCH="$REPO/patches/mesa/0007-spirv-turnip-a610-duo-fp16-fs-guarded-$VER.patch"
+if [ -f "$FP16_FS_PATCH" ] && ! grep -q 'duo_tu_fp16_fs_enabled' src/compiler/spirv/vtn_alu.c; then
+    echo "Applying $FP16_FS_PATCH..."
+    patch -p1 < "$FP16_FS_PATCH"
+fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
 # Debian 13 trixie (1.44). wayland-protocols is pure build-time XML compiled by

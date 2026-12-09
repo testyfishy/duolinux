@@ -182,15 +182,21 @@ else
     fi
 fi
 
-# Scoped 2 MiB THP + LITTLE A53 audio offload + 1 us timerslack micro-shim
+# Unified SM6125 heterogeneous scheduler & 2 MiB THP shim (libduo_sched.so, fallback libduo_ps2_opt.so)
 export DUO_PS2_THP="${DUO_PS2_THP:-1}"
 export DUO_PS2_THREAD_PIN="${DUO_PS2_THREAD_PIN:-1}"
 export DUO_PS2_TIMERSLACK="${DUO_PS2_TIMERSLACK:-1}"
 USE_INNER_PIN=0
-if [ -r /usr/local/lib/libduo_ps2_opt.so ] && { [ "$DUO_PS2_THP" != "0" ] || [ "$DUO_PS2_THREAD_PIN" != "0" ] || [ "$DUO_PS2_TIMERSLACK" != "0" ]; }; then
+SCHED_SO=""
+if [ -r /usr/local/lib/libduo_sched.so ]; then
+    SCHED_SO="/usr/local/lib/libduo_sched.so"
+elif [ -r /usr/local/lib/libduo_ps2_opt.so ]; then
+    SCHED_SO="/usr/local/lib/libduo_ps2_opt.so"
+fi
+if [ -n "$SCHED_SO" ] && { [ "$DUO_PS2_THP" != "0" ] || [ "$DUO_PS2_THREAD_PIN" != "0" ] || [ "$DUO_PS2_TIMERSLACK" != "0" ]; }; then
     case ":${LD_PRELOAD:-}:" in
-        *:/usr/local/lib/libduo_ps2_opt.so:*) ;;
-        *) export LD_PRELOAD="/usr/local/lib/libduo_ps2_opt.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+        *:"$SCHED_SO":*) ;;
+        *) export LD_PRELOAD="${SCHED_SO}${LD_PRELOAD:+:$LD_PRELOAD}" ;;
     esac
     if [ "$ENGINE" = "armsx2" ] && [ "$DUO_PS2_THREAD_PIN" != "0" ]; then
         USE_INNER_PIN=1

@@ -1,0 +1,469 @@
+/*
+ * duo_sched.c — Unified SM6125 Heterogeneous Scheduler & Memory Shim (libduo_sched.so)
+ * Replaces fragmented libduo_dolphin_opt.so / libduo_ps2_opt.so / libduo_winetopo.so.
+ *
+ * Features (all independently toggleable for clean A/B):
+ *   DUO_SCHED_A53_OFFLOAD=1|0    Offload async/audio/IO/shader/cache threads to A53 0-3
+ *   DUO_SCHED_BIG_PIN=1|0        Anti-collision BIG-core pinning (cpu4/5/6-7) for hot threads
+ *   DUO_SCHED_WINETOPO=auto|1|0  Virtualized 4-core BIG-only topology (Wine/DXVK/3DMark)
+ *   DUO_SCHED_THP=1|0            2 MiB MADV_HUGEPAGE for >=2 MiB JIT & >=8 MiB RAM arenas
+ *   DUO_SCHED_TIMERSLACK=1|0     1 us PR_SET_TIMERSLACK on hot latency-critical threads
+ *   DUO_SCHED_ASYM_UCLAMP=0|1    Asymmetric uclamp: hot=min 1024 / A53 bg=max 256
+ *   DUO_SCHED_VKSUBMIT_CPU=<lst> Pin Mesa Turnip vk_queue_submit_thread (e.g. "6-7")
+ *
+ * 100% zero-dlsym on self-thread / sysconf / fopen / open / write / close / mmap paths
+ * (safe with MangoHud libMangoHud_dlsym.so, Wine/FEX, Dolphin, ARMSX2).
+ *
+ * Build (ARM64):
+ *   aarch64-linux-gnu-gcc -O3 -mcpu=cortex-a73 -shared -fPIC -Wall -Wextra \
+ *     duo_sched.c -o libduo_sched.so -ldl -lpthread
+ */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+extern long __sysconf(int name);
+extern FILE *_IO_fopen(const char *path, const char *mode);
+extern int __open(const char *path, int oflag, ...);
+extern int __open64(const char *path, int oflag, ...);
+extern ssize_t __write(int fd, const void *buf, size_t count);
+extern int __close(int fd);
+
+#ifndef SCHED_FLAG_KEEP_POLICY
+#define SCHED_FLAG_KEEP_POLICY 0x08
+#endif
+#ifndef SCHED_FLAG_KEEP_PARAMS
+#define SCHED_FLAG_KEEP_PARAMS 0x10
+#endif
+#ifndef SCHED_FLAG_UTIL_CLAMP_MIN
+#define SCHED_FLAG_UTIL_CLAMP_MIN 0x20
+#endif
+#ifndef SCHED_FLAG_UTIL_CLAMP_MAX
+#define SCHED_FLAG_UTIL_CLAMP_MAX 0x40
+#endif
+
+struct duo_sched_attr {
+    uint32_t size;
+    uint32_t sched_policy;
+    uint64_t sched_flags;
+    int32_t  sched_nice;
+    uint32_t sched_priority;
+    uint64_t sched_runtime;
+    uint64_t sched_deadline;
+    uint64_t sched_period;
+    uint32_t sched_util_min;
+    uint32_t sched_util_max;
+};
+
+static volatile int g_inited = 0;
+static int g_a53_offload = 1;
+static int g_big_pin = 1;
+static int g_thp = 1;
+static int g_timerslack = 1;
+static int g_asym_uclamp = 0;
+static int g_winetopo = 0;
+static int g_ncpus = 4;
+static char g_cpulist[64] = "4-7\n";
+static cpu_set_t g_a53_mask;
+static int g_a53_mask_valid = 0;
+static int g_is_wine = 0;
+
+static __thread int t_offloaded_a53 = 0;
+static __thread int t_pinned_big = 0;
+static __thread int t_comm_fd = -1;
+static __thread pid_t t_comm_tid = 0;
+
+static int env_flag(const char *k, int defv) {
+    const char *v = getenv(k);
+    if (!v || !*v) return defv;
+    if (v[0] == '0' || strcmp(v, "off") == 0 || strcmp(v, "false") == 0) return 0;
+    return 1;
+}
+
+static int parse_cpulist(const char *s, cpu_set_t *out) {
+    if (out) CPU_ZERO(out);
+    int cnt = 0;
+    const char *p = s;
+    while (p && *p) {
+        char *end = NULL;
+        long a = strtol(p, &end, 10);
+        if (end == p) break;
+        long b = a;
+        if (*end == '-') {
+            char *end2 = NULL;
+            b = strtol(end + 1, &end2, 10);
+            if (end2 == end + 1) break;
+            end = end2;
+        }
+        if (a < 0) a = 0;
+        if (b > 7) b = 7;
+        for (long c = a; c <= b; ++c) {
+            if (out) CPU_SET((int)c, out);
+            cnt++;
+        }
+        p = end;
+        if (*p == ',') p++;
+    }
+    return cnt;
+}
+
+static inline int sw(const char *s, const char *pfx) {
+    return strncmp(s, pfx, strlen(pfx)) == 0;
+}
+
+static void apply_uclamp(pid_t tid, uint32_t umin, uint32_t umax) {
+    if (!g_asym_uclamp) return;
+    struct duo_sched_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.size = sizeof(attr);
+    attr.sched_flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS |
+                       SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX;
+    attr.sched_util_min = umin;
+    attr.sched_util_max = umax;
+    syscall(SYS_sched_setattr, tid, &attr, 0U);
+}
+
+static void init_sched(void) {
+    if (g_inited) return;
+
+    /* Detect Wine/3DMark process first so Wine defaults (g_big_pin=0, g_thp=0, g_winetopo=1) apply cleanly */
+    char comm[32] = {0};
+    if (syscall(SYS_prctl, PR_GET_NAME, (unsigned long)comm, 0UL, 0UL, 0UL) == 0) {
+        if (strstr(comm, "wine") || strstr(comm, ".exe") || strstr(comm, "3DMark") ||
+            getenv("WINEPREFIX") != NULL) {
+            g_is_wine = 1;
+        }
+    }
+
+    g_a53_offload = env_flag("DUO_SCHED_A53_OFFLOAD", 1);
+    /* Default BIG-core hard-pin ON for emulators, OFF for Wine/DXVK (let 4T Physics migrate freely across 4-7) */
+    g_big_pin = env_flag("DUO_SCHED_BIG_PIN", g_is_wine ? 0 : 1);
+    g_timerslack = env_flag("DUO_SCHED_TIMERSLACK", 1);
+    g_asym_uclamp = env_flag("DUO_SCHED_ASYM_UCLAMP", 0);
+
+    const char *a53_spec = getenv("DUO_A53_OFFLOAD_CPUS");
+    if (!a53_spec || !*a53_spec) a53_spec = "0-3";
+    g_a53_mask_valid = parse_cpulist(a53_spec, &g_a53_mask) > 0;
+
+    const char *wt = getenv("DUO_SCHED_WINETOPO");
+    if (!wt || !*wt || strcmp(wt, "auto") == 0)
+        g_winetopo = g_is_wine;
+    else
+        g_winetopo = env_flag("DUO_SCHED_WINETOPO", 0);
+
+    /* Default THP ON for emulators, opt-in for Wine (avoid RSS bloat on 4KB VirtualAlloc) */
+    g_thp = env_flag("DUO_SCHED_THP", g_is_wine ? 0 : 1);
+
+    /* Compute virtualized CPU topology string matching affinity (e.g. "4-7\n") */
+    const char *topo = getenv("DUO_WINE_TOPOLOGY_CPUS");
+    if (topo && *topo) {
+        int n = parse_cpulist(topo, NULL);
+        if (n > 0) {
+            g_ncpus = n;
+            snprintf(g_cpulist, sizeof(g_cpulist), "%s\n", topo);
+        }
+    } else {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        if (syscall(SYS_sched_getaffinity, 0, sizeof(set), &set) >= 0) {
+            int n = CPU_COUNT(&set);
+            if (n > 0 && n <= 8) {
+                g_ncpus = n;
+                size_t pos = 0;
+                int first = 1;
+                for (int c = 0; c < 8; c++) {
+                    if (!CPU_ISSET(c, &set)) continue;
+                    int st = c;
+                    while (c + 1 < 8 && CPU_ISSET(c + 1, &set)) c++;
+                    if (!first && pos < sizeof(g_cpulist) - 2) g_cpulist[pos++] = ',';
+                    first = 0;
+                    pos += (size_t)(st == c ? snprintf(g_cpulist + pos, sizeof(g_cpulist) - pos, "%d", st)
+                                            : snprintf(g_cpulist + pos, sizeof(g_cpulist) - pos, "%d-%d", st, c));
+                }
+                if (pos < sizeof(g_cpulist) - 1) {
+                    g_cpulist[pos++] = '\n';
+                    g_cpulist[pos] = '\0';
+                }
+            }
+        }
+    }
+
+    g_inited = 1;
+
+    /* Apply asymmetric uclamp to main foreground thread (unless wineserver) */
+    if (g_asym_uclamp && strcmp(comm, "wineserver") != 0) {
+        apply_uclamp(0, 1024, 1024);
+    }
+    if (g_timerslack && strcmp(comm, "wineserver") != 0) {
+        syscall(SYS_prctl, PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
+    }
+}
+
+__attribute__((constructor(101)))
+static void duo_sched_ctor(void) {
+    init_sched();
+}
+
+static int is_a53_background(const char *name) {
+    if (!name || !*name) return 0;
+    /* Denylist: latency-critical threads NEVER go to A53 */
+    if (strcmp(name, "CPU thread") == 0 || strcmp(name, "CPU Thread") == 0 ||
+        strcmp(name, "Video thread") == 0 || strcmp(name, "GS") == 0 ||
+        strcmp(name, "GS Back") == 0 || strcmp(name, "MTVU") == 0 ||
+        sw(name, "dxvk-submit") || sw(name, "dxvk-queue") || sw(name, "dxvk-cs") ||
+        sw(name, "dxvk-frame") || sw(name, "Job.Worker") || sw(name, "UnityGfx") ||
+        sw(name, "Emuthread") || sw(name, "EmuThread") || sw(name, "VK submission")) {
+        return 0;
+    }
+    /* Universal async/background allowlist */
+    if (sw(name, "threaded-ml") || sw(name, "Hotkey") || sw(name, "DVD") ||
+        sw(name, "Audio") || sw(name, "Cubeb") || sw(name, "Pulse") ||
+        sw(name, "SDLAudio") || sw(name, "PipeWire") || sw(name, "pw-") ||
+        sw(name, "CDVD") || sw(name, "QDBus") || sw(name, "ALSA") ||
+        sw(name, "dxvk-shader") || sw(name, "shader") || sw(name, "disk_cache") ||
+        sw(name, "gallium") || sw(name, "mesa") || sw(name, "zstd") ||
+        sw(name, "wine_audio") || sw(name, "wine_pulse") || sw(name, "wine_alsa") ||
+        sw(name, "ALSoft") || sw(name, "Sead") || strcmp(name, "HIDInput") == 0 ||
+        sw(name, "wine_xinput") || sw(name, "wine_mmdevapi") ||
+        strstr(name, ":disk$") || strstr(name, ":shlo") || strstr(name, ":sh0") ||
+        strstr(name, ":sh1") || strstr(name, ":sh2") || strstr(name, ":sh3") ||
+        strstr(name, ":traceq")) {
+        return 1;
+    }
+    return 0;
+}
+
+static void classify_and_apply(pid_t tid, const char *name) {
+    if (!name || !*name) return;
+    if (!g_inited) init_sched();
+
+    int is_self = (tid == 0 || tid == (pid_t)syscall(SYS_gettid));
+
+    /* 1. Background / async A53 offload + uclamp_max=256 */
+    if (g_a53_offload && g_a53_mask_valid && is_a53_background(name)) {
+        if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
+            t_offloaded_a53 = 1;
+        }
+        apply_uclamp(tid, 0, 256);
+        return;
+    }
+
+    /* 2. Anti-collision BIG-core (4-7) hot-thread pinning + 1us timerslack + uclamp_min=1024 */
+    if (!g_big_pin) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int matched = 0;
+    int hottest = 0;
+
+    if (strcmp(name, "CPU thread") == 0 || strcmp(name, "CPU Thread") == 0) {
+        CPU_SET(4, &set);
+        matched = 1;
+        hottest = 1;
+    } else if (strcmp(name, "Video thread") == 0 || strcmp(name, "GS") == 0 || sw(name, "dxvk-submit")) {
+        CPU_SET(5, &set);
+        matched = 1;
+        hottest = 1;
+    } else if (sw(name, "AsyncShader") || sw(name, "DSP") || sw(name, "VK submission") ||
+               sw(name, "Emuthread") || sw(name, "vk-submit") || sw(name, "dxvk-cs") ||
+               sw(name, "dxvk-queue") || strcmp(name, "MTVU") == 0 || strcmp(name, "GS Back") == 0 ||
+               strcmp(name, "IOP") == 0) {
+        CPU_SET(6, &set);
+        CPU_SET(7, &set);
+        matched = 1;
+    }
+
+    if (matched) {
+        if (syscall(SYS_sched_setaffinity, tid, sizeof(set), &set) == 0 && is_self) {
+            t_pinned_big = 1;
+        }
+        if (g_timerslack && is_self) {
+            syscall(SYS_prctl, PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
+        }
+        if (hottest) {
+            apply_uclamp(tid, 1024, 1024);
+        } else {
+            apply_uclamp(tid, 640, 1024);
+        }
+    }
+}
+
+/* Virtualized 4-core topology for Wine/3DMark */
+long sysconf(int name) {
+    if (!g_inited) init_sched();
+    if (g_winetopo && (name == _SC_NPROCESSORS_ONLN || name == _SC_NPROCESSORS_CONF) && g_ncpus > 0)
+        return (long)g_ncpus;
+    return __sysconf(name);
+}
+int get_nprocs(void) {
+    if (!g_inited) init_sched();
+    return (g_winetopo && g_ncpus > 0) ? g_ncpus : (int)__sysconf(_SC_NPROCESSORS_ONLN);
+}
+int get_nprocs_conf(void) {
+    if (!g_inited) init_sched();
+    return (g_winetopo && g_ncpus > 0) ? g_ncpus : (int)__sysconf(_SC_NPROCESSORS_CONF);
+}
+static FILE *maybe_vcpu_file(const char *path, const char *mode) {
+    if (!g_winetopo || !path || !mode || mode[0] != 'r') return NULL;
+    if (strcmp(path, "/sys/devices/system/cpu/online") == 0 ||
+        strcmp(path, "/sys/devices/system/cpu/present") == 0) {
+        size_t len = strlen(g_cpulist);
+        if (len > 0) return fmemopen(g_cpulist, len, "r");
+    }
+    return NULL;
+}
+FILE *fopen(const char *path, const char *mode) {
+    if (!g_inited) init_sched();
+    FILE *vf = maybe_vcpu_file(path, mode);
+    return vf ? vf : _IO_fopen(path, mode);
+}
+FILE *fopen64(const char *path, const char *mode) {
+    if (!g_inited) init_sched();
+    FILE *vf = maybe_vcpu_file(path, mode);
+    return vf ? vf : _IO_fopen(path, mode);
+}
+
+int pthread_setname_np(pthread_t thread, const char *name) {
+    if (!g_inited) init_sched();
+    if (!name) return EINVAL;
+    if (strlen(name) > 15) return ERANGE;
+    if (pthread_equal(thread, pthread_self())) {
+        if (syscall(SYS_prctl, PR_SET_NAME, (unsigned long)name, 0UL, 0UL, 0UL) != 0)
+            return errno;
+        classify_and_apply(0, name);
+        return 0;
+    }
+    typedef int (*real_fn_t)(pthread_t, const char *);
+    static real_fn_t real_fn = NULL;
+    if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setname_np");
+    int rc = real_fn ? real_fn(thread, name) : ENOSYS;
+    /* Also apply affinity via pthread_setaffinity_np when naming another thread */
+    if (rc == 0 && is_a53_background(name) && g_a53_offload && g_a53_mask_valid) {
+        pthread_setaffinity_np(thread, sizeof(g_a53_mask), &g_a53_mask);
+    }
+    return rc;
+}
+
+int prctl(int option, ...) {
+    va_list ap;
+    va_start(ap, option);
+    unsigned long a2 = va_arg(ap, unsigned long);
+    unsigned long a3 = va_arg(ap, unsigned long);
+    unsigned long a4 = va_arg(ap, unsigned long);
+    unsigned long a5 = va_arg(ap, unsigned long);
+    va_end(ap);
+    int rc = (int)syscall(SYS_prctl, option, a2, a3, a4, a5);
+    if (rc == 0 && option == PR_SET_NAME && a2) {
+        classify_and_apply(0, (const char *)a2);
+    }
+    return rc;
+}
+
+int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
+    if (!g_inited) init_sched();
+    if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid &&
+        (pid == 0 || pid == (pid_t)syscall(SYS_gettid))) {
+        return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_a53_mask), &g_a53_mask);
+    }
+    return (int)syscall(SYS_sched_setaffinity, pid, cpusetsize, mask);
+}
+
+int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t *cpuset) {
+    if (!g_inited) init_sched();
+    if (pthread_equal(thread, pthread_self())) {
+        if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid) {
+            return syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask) == 0 ? 0 : errno;
+        }
+        return syscall(SYS_sched_setaffinity, 0, cpusetsize, cpuset) == 0 ? 0 : errno;
+    }
+    typedef int (*real_fn_t)(pthread_t, size_t, const cpu_set_t *);
+    static real_fn_t real_fn = NULL;
+    if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
+    return real_fn ? real_fn(thread, cpusetsize, cpuset) : ENOSYS;
+}
+
+/* Zero-poll Wine /proc/<pid>/task/<tid>/comm hook */
+static pid_t parse_comm_tid(const char *path) {
+    if (!path || path[0] != '/' || path[1] != 'p' || strncmp(path, "/proc/", 6) != 0) return 0;
+    const char *p = path + 6;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    if (strncmp(p, "/task/", 6) != 0) return 0;
+    p += 6;
+    if (*p < '0' || *p > '9') return 0;
+    pid_t tid = 0;
+    while (*p >= '0' && *p <= '9') { tid = tid * 10 + (*p - '0'); p++; }
+    return (strcmp(p, "/comm") == 0) ? tid : 0;
+}
+
+int open(const char *path, int oflag, ...) {
+    mode_t mode = 0;
+    if (oflag & (O_CREAT | O_TMPFILE)) {
+        va_list ap; va_start(ap, oflag); mode = (mode_t)va_arg(ap, int); va_end(ap);
+    }
+    int fd = __open(path, oflag, mode);
+    if (__builtin_expect(fd >= 0 && ((oflag & O_ACCMODE) != O_RDONLY) && path[0] == '/' && path[1] == 'p', 0)) {
+        pid_t tid = parse_comm_tid(path);
+        if (tid > 0) { t_comm_fd = fd; t_comm_tid = tid; }
+    }
+    return fd;
+}
+int open64(const char *path, int oflag, ...) {
+    mode_t mode = 0;
+    if (oflag & (O_CREAT | O_TMPFILE)) {
+        va_list ap; va_start(ap, oflag); mode = (mode_t)va_arg(ap, int); va_end(ap);
+    }
+    int fd = __open64(path, oflag, mode);
+    if (__builtin_expect(fd >= 0 && ((oflag & O_ACCMODE) != O_RDONLY) && path[0] == '/' && path[1] == 'p', 0)) {
+        pid_t tid = parse_comm_tid(path);
+        if (tid > 0) { t_comm_fd = fd; t_comm_tid = tid; }
+    }
+    return fd;
+}
+ssize_t write(int fd, const void *buf, size_t count) {
+    ssize_t rc = __write(fd, buf, count);
+    if (__builtin_expect(fd >= 0 && fd == t_comm_fd && rc > 0 && buf != NULL, 0)) {
+        pid_t tid = t_comm_tid;
+        t_comm_fd = -1; t_comm_tid = 0;
+        char name[32];
+        size_t n = count < sizeof(name) - 1 ? count : sizeof(name) - 1;
+        memcpy(name, buf, n);
+        name[n] = '\0';
+        while (n > 0 && (name[n - 1] == '\n' || name[n - 1] == '\r' || name[n - 1] == '\0')) name[--n] = '\0';
+        classify_and_apply(tid, name);
+    }
+    return rc;
+}
+int close(int fd) {
+    if (__builtin_expect(fd >= 0 && fd == t_comm_fd, 0)) { t_comm_fd = -1; t_comm_tid = 0; }
+    return __close(fd);
+}
+
+/* Universal 2 MiB THP for JIT & RAM arenas */
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+    void *p = (void *)syscall(SYS_mmap, addr, length, prot, flags, fd, offset);
+    if ((uintptr_t)p > (uintptr_t)-4096UL) {
+        errno = (int)-(intptr_t)p;
+        return MAP_FAILED;
+    }
+    if (g_inited && g_thp) {
+        if ((prot & PROT_EXEC) && length >= (2u << 20)) {
+            syscall(SYS_madvise, p, length, MADV_HUGEPAGE);
+        } else if ((prot & PROT_WRITE) && !(prot & PROT_EXEC) &&
+                   length >= (8u << 20) && length <= (256u << 20)) {
+            syscall(SYS_madvise, p, length, MADV_HUGEPAGE);
+        }
+    }
+    return p;
+}

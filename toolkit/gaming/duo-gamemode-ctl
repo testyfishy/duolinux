@@ -132,6 +132,47 @@ set_a73_deep_idle_disable() {
     done
 }
 
+pin_non_gpu_irqs_a53() {
+    # Phase A P1-C: Isolate non-GPU hardware IRQs onto LITTLE Cortex-A53 cores (0-3) during
+    # active gaming so storage/Wi-Fi/USB/I2C/audio interrupts never preempt BIG A73 cores (4-7).
+    # GPU (gpu-irq), display (msm/dsi_isr/dp_display_isr), and per-CPU timer/PMU IRQs stay untouched.
+    local save_file="$STATE_DIR/orig_irq_affinity"
+    [ -f "$save_file" ] && return 0
+    : > "$save_file"
+    local d irq aff_file cur line
+    for d in /proc/irq/[0-9]*; do
+        irq="${d##*/}"
+        aff_file="$d/smp_affinity_list"
+        [ -w "$aff_file" ] || continue
+        cur="$(tr -d ' \t\r\n' < "$aff_file" 2>/dev/null || true)"
+        [ -n "$cur" ] || continue
+        case "$cur" in
+            0|1|2|3|0-3|0-1|0-2|1-3|2-3) continue ;;
+        esac
+        line="$(awk -v id="^ *${irq}:" '$0 ~ id {print; exit}' /proc/interrupts 2>/dev/null || true)"
+        case "$line" in
+            *gpu-irq*|*kgsl*|*adreno*|*5900000*|*msm_mdss*|*dsi_isr*|*dp_display*|*arch_timer*|*arch_mem_timer*|*arm-pmu*)
+                continue
+                ;;
+        esac
+        if echo "0-3" > "$aff_file" 2>/dev/null; then
+            printf '%s:%s\n' "$irq" "$cur" >> "$save_file"
+        fi
+    done
+}
+
+restore_irq_affinities() {
+    local save_file="$STATE_DIR/orig_irq_affinity"
+    [ -r "$save_file" ] || return 0
+    local irq cur aff_file
+    while IFS=':' read -r irq cur; do
+        [ -n "$irq" ] && [ -n "$cur" ] || continue
+        aff_file="/proc/irq/${irq}/smp_affinity_list"
+        [ -w "$aff_file" ] && echo "$cur" > "$aff_file" 2>/dev/null || true
+    done < "$save_file"
+    rm -f "$save_file"
+}
+
 syncthing_async_ctl() {
     # Non-blocking Syncthing auto-pause/resume on Game Mode 0->1 / 1->0 transitions.
     # Detaches stdio and closes flock FD 9 so game launch adds 0 ms and never holds the lock.
@@ -218,6 +259,7 @@ apply_profile_clocks() {
 restore_originals() {
     stop_legacy_pmqos_holder
     set_a73_deep_idle_disable 0
+    restore_irq_affinities
     local GPU_HW_MAX
     GPU_HW_MAX="$(detect_gpu_hw_max)"
 
@@ -271,6 +313,7 @@ case "$CMD" in
             PROF="$(resolve_profile "$EXPLICIT_PROF")"
             apply_profile_clocks "$PROF"
             set_a73_deep_idle_disable 1
+            pin_non_gpu_irqs_a53
             syncthing_async_ctl pause
         elif [ -n "$EXPLICIT_PROF" ]; then
             # Explicit profile override (e.g. --max) upgrades an already-active session immediately
