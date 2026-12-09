@@ -76,7 +76,7 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
 
 ## 🎯 Verified Game Performance Matrix
 
-Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **48 hardware-tested titles** (**57 verified scene & preset runs**: `28` 🟢 Locked · `4` 🔵 Near-Locked · `5` 🟡 Playable · `9` 🔴 Partial · `11` ⚫ Unplayable) across **Steam** and **9 consoles**.
+Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **58 hardware-tested titles** (**67 verified scene & preset runs**: `28` 🟢 Locked · `4` 🔵 Near-Locked · `5` 🟡 Playable · `13` 🔴 Partial · `17` ⚫ Unplayable) across **Steam** and **9 consoles**.
 
 | Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Status | Date |
 |---|---|---|---|---:|---:|---|---|
@@ -113,6 +113,16 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **Bloons TD 6** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **Age of Empires II (2013)** | Steam | Startup Mod Validation | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-08 |
 | **Disco Elysium** | Steam | Startup Loading Screen | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-08 |
+| **Epic Battle Fantasy 4** | Steam | Opening Prologue Sequence | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
+| **Epic Battle Fantasy 5** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **PAC-MAN 256** | Steam | Title & First-Run EULA Menu | 540p → 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
+| **One Way Heroics** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **Unholy Heights** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **Fairy Bloom Freesia** | Steam | First-Run Gamepad Setup | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
+| **Astebreed: Definitive Edition** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **Cat Quest II** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **Eiyuden Chronicle: Rising** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **FINAL FANTASY** | Steam | Party Setup & Music Player | 540p → 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
 | **Chrono Trigger** | SNES | Overworld & Millennial Fair | 1× Native (CRT) | **59.90–59.94** (60) | 58.98 | 🟢 Locked | 2026-12-07 |
 | **EarthBound** | SNES | Onett Town Exploration | 1× Native (CRT) | **59.99** (60) | 59.39 | 🟢 Locked | 2026-12-07 |
 | **Golden Sun** | GBA | Vale Town Thunderstorm | 1× Native (LCD) | **60.07** (60) | 58.58 | 🟢 Locked | 2026-12-07 |
