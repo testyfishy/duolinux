@@ -13,8 +13,8 @@
   },
   "last_updated": "2026-12-08",
   "summary": {
-    "unique_games": 42,
-    "tested_entries": 51,
+    "unique_games": 48,
+    "tested_entries": 57,
     "platforms_covered": [
       "Steam",
       "SNES",
@@ -31,8 +31,8 @@
       "Locked": 28,
       "Near-Locked": 4,
       "Playable": 5,
-      "Partial": 5,
-      "Unplayable": 9
+      "Partial": 9,
+      "Unplayable": 11
     }
   },
   "games": [
@@ -470,6 +470,96 @@
       "status": "Unplayable",
       "date_tested": "2026-12-08",
       "notes": "Exits immediately on launch in offline mode due to store client authentication check"
+    },
+    {
+      "game": "Hyperdimension Neptunia Re;Birth1",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Virtua Forest 3D (Active Exploration)",
+      "resolution": "576p",
+      "target_fps": 60,
+      "avg_fps": 10.58,
+      "low_1pct_fps": 8.57,
+      "sd_ms": 10.89,
+      "pct_of_target": 17.6,
+      "status": "Partial",
+      "date_tested": "2026-12-08",
+      "notes": "Boots and renders full 3D dungeons cleanly with 0 audio drops after installing system WMA audio codecs, but runs slowly (10.58 avg at 576p, 10.34 avg at 1080p)"
+    },
+    {
+      "game": "Battle Chasers: Nightwar",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Title & First-Run Language Menu",
+      "resolution": "540p -> 1080p",
+      "target_fps": 60,
+      "avg_fps": 0.0,
+      "low_1pct_fps": null,
+      "sd_ms": null,
+      "pct_of_target": 0.0,
+      "status": "Partial",
+      "date_tested": "2026-12-08",
+      "notes": "Boots cleanly and renders the 3D title scene smoothly at 540p->1080p (29.0 avg FPS vs 16.0 at 1080p) with 0 audio drops, but first-run language selection did not confirm via gamepad/keyboard within the menu timebox"
+    },
+    {
+      "game": "Symphony of War: The Nephilim Saga",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Startup Initialization",
+      "resolution": "1080p",
+      "target_fps": 60,
+      "avg_fps": 0.0,
+      "low_1pct_fps": null,
+      "sd_ms": null,
+      "pct_of_target": 0.0,
+      "status": "Unplayable",
+      "date_tested": "2026-12-08",
+      "notes": "Exits during startup in offline mode due to store authentication initialization failure"
+    },
+    {
+      "game": "Bloons TD 6",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Startup Initialization",
+      "resolution": "540p -> 1080p",
+      "target_fps": 60,
+      "avg_fps": 0.0,
+      "low_1pct_fps": null,
+      "sd_ms": null,
+      "pct_of_target": 0.0,
+      "status": "Unplayable",
+      "date_tested": "2026-12-08",
+      "notes": "Renders the initial loading screen smoothly at 60 FPS, then crashes or stalls offline during online account service initialization"
+    },
+    {
+      "game": "Age of Empires II (2013)",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Startup Mod Validation Dialog",
+      "resolution": "1080p",
+      "target_fps": 60,
+      "avg_fps": 0.0,
+      "low_1pct_fps": null,
+      "sd_ms": null,
+      "pct_of_target": 0.0,
+      "status": "Partial",
+      "date_tested": "2026-12-08",
+      "notes": "Boots cleanly fullscreen with 0 audio drops into the offline mod validation dialog, which requires a pointer click to continue to the main menu"
+    },
+    {
+      "game": "Disco Elysium",
+      "platform": "Steam",
+      "category": "PC / Steam",
+      "scene_tested": "Startup Loading Screen",
+      "resolution": "1080p",
+      "target_fps": 60,
+      "avg_fps": 0.0,
+      "low_1pct_fps": null,
+      "sd_ms": null,
+      "pct_of_target": 0.0,
+      "status": "Partial",
+      "date_tested": "2026-12-08",
+      "notes": "Boots cleanly into the opening loading screen with 0 audio drops using compatibility safe defaults; testing stopped prior to active gameplay under the Wave 4 timebox"
     },
     {
       "game": "Chrono Trigger",
