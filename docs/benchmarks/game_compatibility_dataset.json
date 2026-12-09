@@ -31,9 +31,9 @@
     "status_counts": {
       "Locked": 29,
       "Near-Locked": 4,
-      "Playable": 7,
+      "Playable": 9,
       "Partial": 12,
-      "Unplayable": 17
+      "Unplayable": 15
     }
   },
   "games": [
@@ -214,38 +214,38 @@
       "sd_ms": 86.58,
       "pct_of_target": 5.3,
       "status": "Partial",
-      "date_tested": "2026-12-08",
-      "notes": "Boots and renders cleanly with 0 audio drops, but runs very slowly during gameplay"
+      "date_tested": "2026-12-09",
+      "notes": "Boots and renders cleanly with 0 audio drops; FEX 0005-0008 eliminates 2,445/s non-LSE2 SIGBUS on libwow64fex (0.00/s), though Unity 4 Mono GC remains CPU-bound"
     },
     {
       "game": "Turnip Boy Commits Tax Evasion",
       "platform": "Steam",
       "category": "PC / Steam",
       "scene_tested": "Startup Initialization",
-      "resolution": "1080p",
+      "resolution": "540p -> 1080p",
       "target_fps": 60,
       "avg_fps": 0.0,
       "low_1pct_fps": null,
       "sd_ms": null,
       "pct_of_target": 0.0,
       "status": "Unplayable",
-      "date_tested": "2026-12-08",
-      "notes": "Hangs on black screen during startup initialization before reaching the title menu"
+      "date_tested": "2026-12-09",
+      "notes": "FEX 0005-0008 cures SMC/SIGBUS/mprotect storm (0/s), isolating a separate upstream Unity 2019.4 URP-2D Wine-DXVK C++ heap leak (+25-38 MB/s post-Static Data Manager; wined3d-gl crashes at 0x5A0)"
     },
     {
       "game": "Cat Quest",
       "platform": "Steam",
       "category": "PC / Steam",
-      "scene_tested": "Startup Initialization",
-      "resolution": "1080p",
+      "scene_tested": "Felingard Overworld (Mewtown & Greenfields Combat)",
+      "resolution": "540p -> 1080p (60 Hz)",
       "target_fps": 60,
-      "avg_fps": 0.0,
-      "low_1pct_fps": null,
-      "sd_ms": null,
-      "pct_of_target": 0.0,
-      "status": "Unplayable",
-      "date_tested": "2026-12-08",
-      "notes": "Hangs during startup loading before rendering the title menu"
+      "avg_fps": 53.03,
+      "low_1pct_fps": 30.15,
+      "sd_ms": 5.59,
+      "pct_of_target": 88.4,
+      "status": "Playable",
+      "date_tested": "2026-12-09",
+      "notes": "Unlocked from 0.00 FPS TIMEOUT (5,690-6,650/s SIGBUS) via FEX 0005-0008 + auto PE32 EVMD + Wayland 540p QSEED3 + nolrz,sysmem: 58.93 med FPS, 49.5% GPU, 0.52% KWin, 0.00/s SIGBUS, 0 audio drops"
     },
     {
       "game": "Ys Origin",
@@ -389,13 +389,13 @@
       "scene_tested": "Prima Vista Hold (Opening Gameplay)",
       "resolution": "1080p",
       "target_fps": 60,
-      "avg_fps": 1.92,
-      "low_1pct_fps": 1.88,
-      "sd_ms": 4.36,
-      "pct_of_target": 3.2,
+      "avg_fps": 17.16,
+      "low_1pct_fps": 12.95,
+      "sd_ms": 8.21,
+      "pct_of_target": 28.6,
       "status": "Partial",
-      "date_tested": "2026-12-08",
-      "notes": "Boots and renders cleanly into opening gameplay with 0 audio drops, but runs very slowly due to heavy single-core CPU overhead"
+      "date_tested": "2026-12-09",
+      "notes": "8.94x speedup via FEX 0005-0008 (1.92 -> 17.16 avg / 17.12 med FPS, 0.00/s SIGBUS, 11.4% CPU, 0 audio drops); now 98.1% GPU-bound at 1080p D3D9 (native field target 30 FPS)"
     },
     {
       "game": "Phoenix Wright: Ace Attorney Trilogy",
@@ -596,16 +596,16 @@
       "game": "PAC-MAN 256",
       "platform": "Steam",
       "category": "PC / Steam",
-      "scene_tested": "Title & First-Run EULA Menu",
-      "resolution": "540p -> 1080p",
+      "scene_tested": "Endless 256 Maze (Active Pellet Combo & Ghost Chase)",
+      "resolution": "540p -> 1080p (60 Hz)",
       "target_fps": 60,
-      "avg_fps": 0.0,
-      "low_1pct_fps": null,
-      "sd_ms": null,
-      "pct_of_target": 0.0,
-      "status": "Partial",
+      "avg_fps": 51.15,
+      "low_1pct_fps": 13.94,
+      "sd_ms": 10.47,
+      "pct_of_target": 85.3,
+      "status": "Playable",
       "date_tested": "2026-12-09",
-      "notes": "Boots cleanly full-bleed 540p->1080p with 0 audio drops through the title screen into the first-run EULA menu (26.7 avg / 30.6 med FPS) using offline Steamworks interface definitions and compatibility CPU defaults; stopped prior to maze gameplay under the menu timebox"
+      "notes": "Unlocked into active maze gameplay via FEX 0005-0008 + steam_interfaces.txt + Wayland 540p QSEED3 + nolrz,sysmem: 59.20 med FPS, 30.8% GPU, 0.54% KWin, 0 audio drops"
     },
     {
       "game": "One Way Heroics",
@@ -671,16 +671,16 @@
       "game": "Cat Quest II",
       "platform": "Steam",
       "category": "PC / Steam",
-      "scene_tested": "Startup Initialization",
-      "resolution": "540p -> 1080p",
+      "scene_tested": "Mewment Shores Overworld (Active Exploration)",
+      "resolution": "540p -> 1080p (60 Hz)",
       "target_fps": 60,
-      "avg_fps": 0.0,
-      "low_1pct_fps": null,
-      "sd_ms": null,
-      "pct_of_target": 0.0,
-      "status": "Unplayable",
+      "avg_fps": 29.3,
+      "low_1pct_fps": 8.88,
+      "sd_ms": 37.26,
+      "pct_of_target": 48.8,
+      "status": "Partial",
       "date_tested": "2026-12-09",
-      "notes": "Renders studio splash screen then hangs at 0% GPU during startup initialization before reaching the title menu"
+      "notes": "Unlocked from 0.00 FPS post-splash stall into active Mewment Shores Overworld gameplay via FEX 0005-0008 + auto PE32 EVMD + Wayland 540p QSEED3: 35.18 med FPS, 21.9% GPU, 0.35% KWin, 0.00/s SIGBUS, 0 audio drops"
     },
     {
       "game": "Eiyuden Chronicle: Rising",

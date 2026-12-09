@@ -1,0 +1,246 @@
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index cce4d51..b7b8cff 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -404,7 +404,7 @@ public:
+   // This is used as a replacement for the SMC writes in the mono callsite backpatcher that avoids atomic operations
+   // (safe as the invalidation mutex is locked) and manually invalidates the modified range. Allowing SMC to be detected
+   // even if faulting is disabled.
+-  static void MonoBackpatcherWrite(FEXCore::Core::CpuStateFrame* Frame, uint8_t Size, uint64_t Address, uint64_t Value);
++  static uint64_t MonoBackpatcherWrite(FEXCore::Core::CpuStateFrame* Frame, uint8_t Size, uint64_t Address, uint64_t Value);
+ 
+   void RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* Thread, uintptr_t Entrypoint);
+ 
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 18c5d7e..943e2dd 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1173,22 +1173,50 @@ void ContextImpl::RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* T
+   SyscallHandler->InvalidateGuestCodeRange(Thread, Entrypoint, 1);
+ }
+ 
+-void ContextImpl::MonoBackpatcherWrite(FEXCore::Core::CpuStateFrame* Frame, uint8_t Size, uint64_t Address, uint64_t Value) {
++uint64_t ContextImpl::MonoBackpatcherWrite(FEXCore::Core::CpuStateFrame* Frame, uint8_t Size, uint64_t Address, uint64_t Value) {
+   auto Thread = Frame->Thread;
+   auto CTX = static_cast<ContextImpl*>(Thread->CTX);
+-  {
+-    auto lk = GuardSignalDeferringSection(CTX->CodeInvalidationMutex, Thread);
+ 
++  // If this block is shared (e.g. WOW64 kernel32!InterlockedExchange), skip code invalidation for non-executable data addresses.
++  const bool IsExec = CTX->SyscallHandler->QueryGuestExecutableRange(Thread, Address).Size != 0;
++  uint64_t OldVal = 0;
++
++  auto DoSwap = [&]() {
+     if (Size == 8) {
+-      *reinterpret_cast<uint64_t*>(Address) = Value;
++      if ((Address & 7) == 0) {
++        OldVal = std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(Address)).exchange(Value, std::memory_order_seq_cst);
++      } else {
++        memcpy(&OldVal, reinterpret_cast<const void*>(Address), 8);
++        memcpy(reinterpret_cast<void*>(Address), &Value, 8);
++        __atomic_thread_fence(__ATOMIC_SEQ_CST);
++      }
+     } else if (Size == 4) {
+-      *reinterpret_cast<uint32_t*>(Address) = Value;
++      if ((Address & 3) == 0) {
++        OldVal = std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(Address))
++                   .exchange(static_cast<uint32_t>(Value), std::memory_order_seq_cst);
++      } else {
++        uint32_t Old32 = 0;
++        uint32_t New32 = static_cast<uint32_t>(Value);
++        memcpy(&Old32, reinterpret_cast<const void*>(Address), 4);
++        memcpy(reinterpret_cast<void*>(Address), &New32, 4);
++        __atomic_thread_fence(__ATOMIC_SEQ_CST);
++        OldVal = Old32;
++      }
+     } else {
+       ERROR_AND_DIE_FMT("Unexpected write size for backpatcher: {}", Size);
+     }
+-  }
++  };
+ 
+-  CTX->SyscallHandler->InvalidateGuestCodeRange(Thread, Address, Size);
++  if (IsExec) {
++    {
++      auto lk = GuardSignalDeferringSection(CTX->CodeInvalidationMutex, Thread);
++      DoSwap();
++    }
++    CTX->SyscallHandler->InvalidateGuestCodeRange(Thread, Address, Size);
++  } else {
++    DoSwap();
++  }
++  return OldVal;
+ }
+ 
+ void ContextImpl::ConfigureAOTGen(FEXCore::Core::InternalThreadState* Thread, fextl::set<uint64_t>* ExternalBranches, uint64_t SectionMaxAddress) {
+diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+index d15ef9a..76f9340 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+@@ -341,6 +341,7 @@ DEF_OP(Yield) {
+ 
+ DEF_OP(MonoBackpatcherWrite) {
+   auto Op = IROp->C<IR::IROp_MonoBackpatcherWrite>();
++  const auto EmitSize = ConvertSize(IROp);
+ 
+   mov(ARMEmitter::Size::i64Bit, TMP3, GetReg(Op->Addr));
+   mov(ARMEmitter::Size::i64Bit, TMP4, GetReg(Op->Value));
+@@ -349,7 +350,7 @@ DEF_OP(MonoBackpatcherWrite) {
+   SpillStaticRegs(TMP1);
+ 
+   mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r0, STATE.R());
+-  mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r1, IR::OpSizeToSize(Op->Size));
++  mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r1, IR::OpSizeToSize(IROp->Size));
+ 
+   if (!TMP_ABIARGS) {
+     mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r2, TMP3);
+@@ -364,7 +365,7 @@ DEF_OP(MonoBackpatcherWrite) {
+ 
+   ldr(ARMEmitter::XReg::x4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.MonoBackpatcherWrite));
+   if (!CTX->Config.DisableVixlIndirectCalls) [[unlikely]] {
+-    GenerateIndirectRuntimeCall<void, void*, uint8_t, uint64_t, uint64_t>(ARMEmitter::Reg::r4);
++    GenerateIndirectRuntimeCall<uint64_t, void*, uint8_t, uint64_t, uint64_t>(ARMEmitter::Reg::r4);
+   } else {
+     blr(ARMEmitter::Reg::r4);
+   }
+@@ -374,8 +375,14 @@ DEF_OP(MonoBackpatcherWrite) {
+   strb(ARMEmitter::WReg::zr, TMP2, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
+ #endif
+ 
++  if (!TMP_ABIARGS) {
++    mov(ARMEmitter::Size::i64Bit, TMP1, ARMEmitter::Reg::r0);
++  }
++
+   FillStaticRegs();
+   PopDynamicRegs();
++
++  mov(EmitSize, GetReg(Node), TMP1.R());
+ }
+ 
+ } // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 356fc3b..96f4cf1 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -1111,11 +1111,10 @@ std::optional<Ref> OpDispatchBuilder::XCHGOpImpl(OpcodeArgs, Ref Src) {
+ 
+     Ref Dest = MakeSegmentAddress(Op, Op->Dest);
+     if (IsMonoBackpatcherBlock) {
+-      _MonoBackpatcherWrite(OpSizeFromSrc(Op), Src, Dest);
++      return _MonoBackpatcherWrite(OpSizeFromSrc(Op), Src, Dest);
+     } else {
+       return _AtomicSwap(OpSizeFromSrc(Op), Src, Dest);
+     }
+-    return std::nullopt;
+   } else {
+     // AllowUpperGarbage: OK to allow as it will be overwritten by StoreResult.
+     Ref Dest = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.AllowUpperGarbage = true});
+diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
+index 4b79cf3..867f0ca 100644
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -294,9 +294,10 @@
+           "Will spuriously wake up."
+ 	]
+       },
+-      "MonoBackpatcherWrite OpSize:$Size, GPR:$Value, GPR:$Addr": {
++      "GPR = MonoBackpatcherWrite OpSize:#Size, GPR:$Value, GPR:$Addr": {
+         "HasSideEffects": true,
+-        "Desc": [ "Writes and invalidates the target address with the invalidation mutex locked. This is a fault-avoiding",
++        "DestSize": "Size",
++        "Desc": [ "Swaps and invalidates the target address with the invalidation mutex locked. This is a fault-avoiding",
+                   "replacement for the atomic SMC writes used in the mono callsite backpatcher." ],
+         "EmitValidation": [
+           "Size == FEXCore::IR::OpSize::i32Bit || Size == FEXCore::IR::OpSize::i64Bit"
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 011aadb..43f44f9 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -1931,6 +1931,14 @@ static uint64_t HandleAtomicLoadstoreExclusive(uintptr_t ProgramCounter, uint64_
+ uint64_t EmulateUnalignedAtomicOp(FEXCore::Core::CpuStateFrame* Frame, uint64_t Addr, uint64_t Value, uint64_t Expected, uint64_t OpAndSize) {
+ #ifdef ARCHITECTURE_arm64
+   auto* Thread = Frame->Thread;
++  // Record calling JIT PC so MonoHacks DetectMonoBackpatcherBlock can resolve the x86 RIP
++  // if DoCAS* triggers an RWX SMC access violation while writing to Mono JIT code.
++  struct UnalignedPcGuard {
++    uint64_t& Slot;
++    uint64_t Prev;
++    UnalignedPcGuard(uint64_t& S, uint64_t Pc) : Slot(S), Prev(S) { Slot = Pc; }
++    ~UnalignedPcGuard() { Slot = Prev; }
++  } PcGuard(Thread->LastUnalignedHostPc, reinterpret_cast<uint64_t>(__builtin_return_address(0)) - 4);
+   auto* CTX = static_cast<Context::ContextImpl*>(Thread->CTX);
+   uint32_t* StrictSplitLockMutex {CTX->Config.StrictInProcessSplitLocks ? &CTX->StrictSplitLockMutex : nullptr};
+ 
+diff --git a/FEXCore/include/FEXCore/Debug/InternalThreadState.h b/FEXCore/include/FEXCore/Debug/InternalThreadState.h
+index 42feabb..d5e45f9 100644
+--- a/FEXCore/include/FEXCore/Debug/InternalThreadState.h
++++ b/FEXCore/include/FEXCore/Debug/InternalThreadState.h
+@@ -106,6 +106,9 @@ struct alignas(FEXCore::Utils::FEX_PAGE_SIZE) InternalThreadState : public FEXCo
+ 
+   UnalignedExclusiveStore ExclusiveStore;
+ 
++  ///< Host PC of the faulting JIT instruction while emulating an unaligned atomic (for MonoHacks detection)
++  uint64_t LastUnalignedHostPc {};
++
+   ///< Data pointer for exclusive use by the frontend
+   void* FrontendPtr;
+ 
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 476f972..0f40cce 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -377,8 +377,10 @@ struct alignas(16) KiUserExceptionDispatcherStackLayout {
+ static bool HandleUnalignedAccess(const ThreadCPUArea CPUArea, ARM64_NT_CONTEXT& Context, bool IsJIT) {
+   auto Thread = CPUArea.ThreadState();
+   FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedSIGBUSCount, 1);
++  Thread->LastUnalignedHostPc = IsJIT ? Context.Pc : 0;
+   const auto Result =
+     FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(Thread, HandlerConfig->GetUnalignedHandlerType(), Context.Pc, &Context.X0, IsJIT);
++  Thread->LastUnalignedHostPc = 0;
+   Context.Pc += Result.value_or(0);
+   return Result.has_value();
+ }
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 155403d..de11b57 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -269,11 +269,22 @@ void InvalidationTracker::DetectMonoBackpatcherBlock(FEXCore::Core::InternalThre
+   }
+ 
+   if (!CTX.IsAddressInCodeBuffer(Thread, HostPc)) {
+-    return;
++    if (Thread->LastUnalignedHostPc && CTX.IsAddressInCodeBuffer(Thread, Thread->LastUnalignedHostPc)) {
++      HostPc = Thread->LastUnalignedHostPc;
++    } else {
++      return;
++    }
+   }
+ 
+   uint64_t RIP = CTX.RestoreRIPFromHostPC(Thread, HostPc);
+-  if (!RIP || RIP < MonoBase || RIP >= MonoEnd) {
++  if (!RIP) {
++    return;
++  }
++
++  // On 64-bit, require RIP inside mono-2.0-bdwgc.dll. On 32-bit WOW64, mono.dll calls
++  // kernel32!InterlockedExchange (an xchg writing directly to Mono's tracked RWX code page).
++  FEX_CONFIG_OPT(Is64BitMode, IS64BIT_MODE);
++  if (Is64BitMode() && (RIP < MonoBase || RIP >= MonoEnd)) {
+     return;
+   }
+ 
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index c0a35ae..91f2ec0 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -425,8 +425,10 @@ bool HandleUnalignedAccess(CONTEXT* Context) {
+     return false;
+   }
+ 
++  Thread->LastUnalignedHostPc = Context->Pc;
+   const auto Result =
+     FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(Thread, HandlerConfig->GetUnalignedHandlerType(), Context->Pc, &Context->X0);
++  Thread->LastUnalignedHostPc = 0;
+   Context->Pc += Result.value_or(0);
+   return Result.has_value();
+ }

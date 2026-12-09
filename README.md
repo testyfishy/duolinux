@@ -64,7 +64,7 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
 | **DuoRead** | Read **Calibre-Web**, **LNReader** web novels, and **EPUBs** with instant chapter opening, full-book search, character memory, and a flickable trackpad. | Calibre-Web · LNReader plugins | [DuoRead Guide](duostack/apps/duoread/README.md) |
 | **DuoSpot** | Control **Spotify Connect** devices, browse playlists and Liked Songs, manage your queue, and listen with the screen dimmed or lid closed. | Spotify Connect · `librespot` · `mpv` | [DuoSpot Guide](duostack/apps/duospot/README.md) |
 | **DuoRetroid** | Play **19 hardware-tested consoles & handhelds** plus **Native ARM64 Recompiled PC Ports** ([*Need for Speed: Underground 2*](duostack/apps/duoretroid/README.md#recompiled-games)) — **NES**, **SNES**, **GB/GBC/GBA**, **NDS/DSi**, **3DS** via native ARM64 Azahar `sysmem`+THP, **GameCube/Wii** via native Wayland Clang 19 ThinLTO Dolphin 2503 `XR24` Vulkan with Turnip coherent readback fix + `59.812 Hz` panel-sync + `sysmem,nolrz`/`sysmem` + `0.00%` KWin, **PS1** via SwanStation `3×/4×` PGXP, **PS2** via native Wayland ARM64 Clang 19 IR PGO + ThinLTO+Crypto (`2 MiB` ELF) `ARMSX2 3.0.1` (`sysmem` LRZ ON + `HWDownloadMode=2` + `FIFO` + `StretchUseQuickSeek` + `libduo_ps2_opt.so` v2 THP/A53 audio + 5-core heterogeneous offload + `0.00%` KWin) with user PS2 BIOS + Clang 19 ThinLTO zero-BIOS `Play!` Freedreno GL HLE fallback, **PSP** via PPSSPP `3×/4×`, **PS Vita** via native ARM64 `Vita3K` Turnip Vulkan, **Genesis/MD/CD**, **32X**, **Master System**, **Game Gear**, **Saturn**, and **Dreamcast** via Flycast GMEM OIT — with native **RomM 5.4.1** cloud library browsing (incl. Redump PS2 BIOS sync & multi-file resumable Recompiled Port downloads with SQLite checkpointing), async `.zip`/`.7z` disc archive extraction, 3-way cloud save/state & `memcard` zip sync with offline queue self-heal, PLL hrtimer 2D pacing, FP16 shaders, pre-rotated `0.0%` KWin GPU direct scanout, native DS/3DS dual-screen stylus play, `DP-1` Recompiled Port Companion Pod, and visual save states. | RomM 5.4.1 · Native Recompiled Ports · ARMSX2 / Play! · Vita3K · Dolphin · Azahar · PPSSPP · Flycast · SwanStation · YabaSanshiro · melonDS DS · RetroArch | [DuoRetroid Guide](duostack/apps/duoretroid/README.md) · [Recompiled Games](duostack/apps/duoretroid/README.md#recompiled-games) |
-| **DuoSteam** | Sign into **Steam** via QR code to download and play Windows & indie games with automatic bidirectional Steam Cloud Sync, **16 native ARM64 Tier 1 engine families** (`JVM/libGDX`, `Godot 3.7`, `Godot 4.4`, `NW.js/HTML5` + `RPG Maker MV/MZ`, `LÖVE 2D`, `Mono/FNA`, `Ren'Py 8.6.2`, `Electron 35.7.5`, `HashLink 2.0.0` AArch64 IR-JIT, `EasyRPG 0.8.1.1`, `ScummVM 2.9.0`, `AGS v3.6.3.17`, **`OpenMW 0.49.0`**, **`DevilutionX 1.5.5`**, **`GZDoom g4.14.2`** — `0%` x86 translation), a hardened `Wine 11.16 ARM64EC + FEX-2612 (2 MiB PMD + 0002 EVMD + 0003 Cortex-A73 RET x30 RAS) + /dev/ntsync + universal Unity IL2CPP optimizer (duo_unity_opt) + auto Unity PE EVMD + Goldberg offline + Cortex-A73 ARM64EC DXVK 2.7.1 (D3D8/9/10/11) + 32-bit dxvk-2.7.1/x32 + wined3d-vk + vkd3d-proton v2.14.1 (D3D12)` Tier 2 stack ([**3-Tier Gaming Philosophy**](docs/ARCHITECTURE_PHILOSOPHY.md)), save backups, and a bottom-screen PC trackpad & macro deck. | Steam · 16 Native ARM64 Engines · Hangover (Wine) · FEX-2612 / Box64 · ARM64EC DXVK & vkd3d-proton · DepotDownloader | [DuoSteam Guide](duostack/apps/duosteam/README.md) · [3-Tier Philosophy](docs/ARCHITECTURE_PHILOSOPHY.md) |
+| **DuoSteam** | Sign into **Steam** via QR code to download and play Windows & indie games with automatic bidirectional Steam Cloud Sync, **16 native ARM64 Tier 1 engine families** (`JVM/libGDX`, `Godot 3.7`, `Godot 4.4`, `NW.js/HTML5` + `RPG Maker MV/MZ`, `LÖVE 2D`, `Mono/FNA`, `Ren'Py 8.6.2`, `Electron 35.7.5`, `HashLink 2.0.0` AArch64 IR-JIT, `EasyRPG 0.8.1.1`, `ScummVM 2.9.0`, `AGS v3.6.3.17`, **`OpenMW 0.49.0`**, **`DevilutionX 1.5.5`**, **`GZDoom g4.14.2`** — `0%` x86 translation), a hardened `Wine 11.16 ARM64EC + FEX-2612 (2 MiB PMD + 0002 EVMD + 0003 Cortex-A73 RET x30 RAS + 0005–0008 ARMv8.0 non-LSE2 SIGBUS & lock-free CallRetStack Unity Mono fixes) + /dev/ntsync + universal Unity IL2CPP optimizer (duo_unity_opt) + auto PE32/PE32+ Unity EVMD + Goldberg offline + Cortex-A73 ARM64EC DXVK 2.7.1 (D3D8/9/10/11) + 32-bit dxvk-2.7.1/x32 + wined3d-vk + vkd3d-proton v2.14.1 (D3D12)` Tier 2 stack ([**3-Tier Gaming Philosophy**](docs/ARCHITECTURE_PHILOSOPHY.md)), save backups, and a bottom-screen PC trackpad & macro deck. | Steam · 16 Native ARM64 Engines · Hangover (Wine) · FEX-2612 / Box64 · ARM64EC DXVK & vkd3d-proton · DepotDownloader | [DuoSteam Guide](duostack/apps/duosteam/README.md) · [3-Tier Philosophy](docs/ARCHITECTURE_PHILOSOPHY.md) |
 | **DuoSetup** | Connect your self-hosted servers, sign in once, and toggle which DuoStack apps appear on your launcher from one unified dashboard. | DuoStack clients · [OpenMobileGuac](https://github.com/testyfishy/OpenMobileGuac) | [DuoSetup Guide](duostack/apps/duosetup/README.md) |
 
 <div align="center">
@@ -76,7 +76,7 @@ Rather than locking you into closed forks, every DuoStack app integrates directl
 
 ## 🎯 Verified Game Performance Matrix
 
-Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **59 hardware-tested titles** (**69 verified scene & preset runs**: `29` 🟢 Locked · `4` 🔵 Near-Locked · `7` 🟡 Playable · `12` 🔴 Partial · `17` ⚫ Unplayable) across **Steam**, **Recompiled Native Ports**, and **9 consoles**.
+Every game below was tested in **real, active in-game gameplay** (no title screens or menus) on the **Retroid Pocket Duo Lite** under **DuoLinux Balanced Mode (`PWM ≤ 80`)** — **59 hardware-tested titles** (**69 verified scene & preset runs**: `29` 🟢 Locked · `4` 🔵 Near-Locked · `9` 🟡 Playable · `12` 🔴 Partial · `15` ⚫ Unplayable) across **Steam**, **Recompiled Native Ports**, and **9 consoles**.
 
 | Game | Platform | Part of Game Tested | Preset | Avg FPS (Target) | 1% Low | Status | Date |
 |---|---|---|---|---:|---:|---|---|
@@ -89,9 +89,9 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **Shadows of Adam** | Steam | The Tangle Forest | 1080p (60 Hz) | **59.85** (60) | 59.81 | 🟢 Locked | 2026-12-08 |
 | **Evoland 2** | Steam | Opening Dungeon Combat | 540p → 1080p | **60.26** (60) | 54.93 | 🟢 Locked | 2026-12-08 |
 | **Cosmic Star Heroine** | Steam | Rhomu Courtyard Rain | 540p → 1080p | **45.09** (60) | 38.55 | 🟡 Playable | 2026-12-08 |
-| **Thomas Was Alone** | Steam | Level 1.1 Platforming | 1080p | **3.16** (60) | 2.61 | 🔴 Partial | 2026-12-08 |
-| **Turnip Boy Commits Tax Evasion** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
-| **Cat Quest** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
+| **Thomas Was Alone** | Steam | Level 1.1 Platforming | 1080p | **3.16** (60) | 2.61 | 🔴 Partial | 2026-12-09 |
+| **Turnip Boy Commits Tax Evasion** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **Cat Quest** | Steam | Felingard Overworld Combat | 540p → 1080p (60 Hz) | **53.03** (60) | 30.15 | 🟡 Playable | 2026-12-09 |
 | **Ys Origin** | Steam | Darm Tower 1F Combat | 1080p (60 Hz) | **59.81** (60) | 58.13 | 🟢 Locked | 2026-12-08 |
 | **The Banner Saga** | Steam | Strand Great Hall Battle | 540p → 1080p | **69.85** (60) | 52.30 | 🟢 Locked | 2026-12-08 |
 | **Sonic CD** | Steam | Palmtree Panic Zone 1 | 1080p (60 Hz) | **60.06** (60) | 59.53 | 🟢 Locked | 2026-12-08 |
@@ -101,7 +101,7 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **FINAL FANTASY VII (2013)** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **Mega Man Legacy Collection** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **Gurumin: A Monstrous Adventure** | Steam | Tiese Town & House 3D | 1080p (60 Hz) | **60.00** (60) | 58.88 | 🟢 Locked | 2026-12-08 |
-| **FINAL FANTASY IX** | Steam | Prima Vista Hold | 1080p | **1.92** (60) | 1.88 | 🔴 Partial | 2026-12-08 |
+| **FINAL FANTASY IX** | Steam | Prima Vista Hold | 1080p | **17.16** (60) | 12.95 | 🔴 Partial | 2026-12-09 |
 | **Phoenix Wright: Ace Attorney Trilogy** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **STEINS;GATE** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
 | **Persona 4 Golden** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-08 |
@@ -115,12 +115,12 @@ Every game below was tested in **real, active in-game gameplay** (no title scree
 | **Disco Elysium** | Steam | Startup Loading Screen | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-08 |
 | **Epic Battle Fantasy 4** | Steam | Opening Prologue Sequence | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
 | **Epic Battle Fantasy 5** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
-| **PAC-MAN 256** | Steam | Title & First-Run EULA Menu | 540p → 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
+| **PAC-MAN 256** | Steam | Endless 256 Maze Gameplay | 540p → 1080p (60 Hz) | **51.15** (60) | 13.94 | 🟡 Playable | 2026-12-09 |
 | **One Way Heroics** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
 | **Unholy Heights** | Steam | Startup Initialization | 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
 | **Fairy Bloom Freesia** | Steam | First-Run Gamepad Setup | 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
 | **Astebreed: Definitive Edition** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
-| **Cat Quest II** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
+| **Cat Quest II** | Steam | Mewment Shores Overworld | 540p → 1080p (60 Hz) | **29.30** (60) | 8.88 | 🔴 Partial | 2026-12-09 |
 | **Eiyuden Chronicle: Rising** | Steam | Startup Initialization | 540p → 1080p | **0.00** (60) | — | ⚫ Unplayable | 2026-12-09 |
 | **FINAL FANTASY** | Steam | Party Setup & Music Player | 540p → 1080p | **0.00** (60) | — | 🔴 Partial | 2026-12-09 |
 | **Need for Speed: Underground 2** | [Recompiled Port](duostack/apps/duoretroid/README.md#recompiled-games) | Bayview Circuit Night Race | 100% 30 cap *(60 cap)* | **29.85** (30) *(41.29 / 60)* | 29.82 *(35.50)* | 🟢 Locked *(🟡 60 cap)* | 2026-12-09 |

@@ -163,8 +163,8 @@
       "p99FrameMs": 383.11,
       "testedBackend": "dxvk",
       "testedRes": "native",
-      "testedProfile": "wine-11.16-ntsync / wowbox64 / dxvk 2.7.1 D3D9 / auto steam_interfaces.txt",
-      "notes": "Auto-generated steam_settings/steam_interfaces.txt cures legacy Steamworks interface popup so Level 1.1 boots and renders cleanly with 0 faults and 0 audio xruns, but remains severely single-core CPU-bound (94.0% 1-core CPU, 19.3% GPU) at 3.16 avg / 2.88 med FPS (2.61 1% low, 86.58 ms SD). Switching to libwow64fex hits ~2,445/s non-LSE2 SIGBUS traps in Level 1.1."
+      "testedProfile": "wine-11.16-ntsync / wowbox64 & libwow64fex (0005-0008) / dxvk 2.7.1 D3D9 / auto steam_interfaces.txt",
+      "notes": "Auto-generated steam_settings/steam_interfaces.txt cures legacy Steamworks interface popup so Level 1.1 boots and renders cleanly with 0 faults and 0 audio xruns (3.16 avg / 2.88 med / 2.61 1% low FPS, 86.58 ms SD on wowbox64). FEX-2612 Patches 0005-0008 completely eliminate the prior ~2,445/s non-LSE2 SIGBUS trap storm on libwow64fex (0.00/s SIGBUS, 10.17-11.78 avg / 23.21-27.41 med FPS on Unity 4 menu at 5.3-15.9% GPU), though Unity 4 Mono GC frame spikes (p99 431-480 ms) remain single-core CPU-bound."
     },
     {
       "appId": 1205450,
@@ -175,22 +175,31 @@
       "avgFrameMs": 0.0,
       "p99FrameMs": 0.0,
       "testedBackend": "dxvk",
-      "testedRes": "native",
-      "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC (Unity 2019.4.10f1 x64 MonoBleedingEdge)",
-      "notes": "Unplayable: Unity 2019.4.10f1 x64 MonoBleedingEdge hangs at 0% GPU in a runaway 4 MiB Boehm GC memory allocation / SIGSEGV loop immediately after Static Data Manager initialization across DXVK, Wayland, strict FEX TSO, and FEX_SMCCHECKS=full; crashes in UnityPlayer.dll under wined3d-gl."
+      "testedRes": "540p",
+      "wayland": true,
+      "renderScale": 0.5,
+      "tuDebug": "noconform,nolrz,sysmem",
+      "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC 0005-0008 (Unity 2019.4.10f1 x64 MonoBleedingEdge)",
+      "notes": "Unplayable: FEX-2612 Patches 0005-0008 eliminated the ARMv8.0 SMC/mprotect storm (SMC 10,542->4, mprotect(4 MiB) 454/s->0/s, SIGBUS 0.00/s, SIGSEGV 0.00/s), advancing past Static Data Manager caching. A separate upstream Unity 2019.4 URP-2D / Wine-DXVK C++ rw-p heap leak (+25-38 MB/s from 1.13->1.96+ GB at 0 ns GPU) persists identically across DXVK_STATE_CACHE=0, MONO_GC_PARAMS, MONO_THREADS_SUSPEND=preemptive, and FEX_VOLATILEMETADATA=0; -force-glcore/-force-vulkan lack built shaders, -force-gfx-direct exits at 5s, and wined3d-gl crashes on null read 0x5A0 in UnityPlayer.dll."
     },
     {
       "appId": 593280,
       "title": "Cat Quest",
-      "tier": "Unplayable",
-      "status": "unplayable",
-      "avgFps": 0.0,
-      "avgFrameMs": 0.0,
-      "p99FrameMs": 0.0,
+      "tier": "Playable",
+      "status": "playable",
+      "avgFps": 53.03,
+      "avgFrameMs": 18.86,
+      "p99FrameMs": 33.17,
       "testedBackend": "dxvk",
-      "testedRes": "native",
-      "testedProfile": "wine-11.16-ntsync / wowbox64 & libwow64fex (Unity 2018.4.25f1 x86 Mono)",
-      "notes": "Unplayable: Unity 2018.4.25f1 32-bit Mono hangs in MonoManager ReloadAssembly under wowbox64 (box64-tuned, box64-safe, STRONGMEM=2) and stalls at 0% GPU in a 6,650/s non-LSE2 SIGBUS BUS_ADRALN trap loop post-UnloadTime/DOTween init under libwow64fex across DXVK and wined3d-vk."
+      "testedRes": "540p",
+      "cpu": "hangover-fex",
+      "res": "540p",
+      "wayland": true,
+      "renderScale": 0.5,
+      "tuDebug": "noconform,nolrz,sysmem",
+      "fexTso": true,
+      "testedProfile": "wine-11.16-ntsync / libwow64fex 0005-0008 + auto PE32 EVMD (TSO=1) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 / Turnip nolrz,sysmem / 60 Hz lock (Unity 2018.4.25f1 x86 Mono)",
+      "notes": "Unlocked from 0.00 FPS TIMEOUT (5,690-6,650/s non-LSE2 SIGBUS) to smooth Playable overworld combat via FEX-2612 Patches 0005-0008 + automatic PE32 EVMD (unityplayer.dll;1000-427000,478000-5ef000,618000-eddbbc) + Wayland 540p->1080p QSEED3 + Turnip nolrz,sysmem + 60 Hz lock. Live visually verified Felingard Overworld (Mewtown & Greenfields combat) in Balanced Mode: 53.03 avg / 58.93 med FPS (+111% vs 25.12 avg / 92.4% GPU at 1.0x Wayland), 30.15 FPS 1% low, 16.97 ms p50 / 33.17 ms p99, 5.59 ms SD, 49.45% game GPU, 0.52% KWin GPU, 20.1% CPU, 62.2 C GPU, PWM 43 / 6,801 RPM, SIGBUS 0.00/s (-100%), 0 xruns, 0 faults (global FEX_TSOENABLED=0 stalls startup; surgical PE32 EVMD + TSO=1 required)."
     },
     {
       "appId": 207350,
@@ -328,14 +337,15 @@
       "title": "FINAL FANTASY IX",
       "tier": "Partial",
       "status": "partial",
-      "avgFps": 1.92,
-      "avgFrameMs": 522.08,
-      "p99FrameMs": 532.78,
+      "avgFps": 17.16,
+      "avgFrameMs": 58.27,
+      "p99FrameMs": 77.21,
       "testedBackend": "dxvk",
       "testedRes": "native",
       "wayland": false,
-      "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC (x64/FF9.exe) / XWayland / dxvk 2.7.1 (Unity 5.2.3p2 Mono)",
-      "notes": "Partial: x64/FF9.exe (bypassing FF9_Launcher.exe) boots cleanly into real Prima Vista Hold gameplay with 0 audio xruns and 0 faults, but runs at 1.92 avg / 1.92 med / 1.88 1% low FPS (520.4 ms p50, 532.8 ms p99, 4.36 ms SD, 11.27% GPU, 98.3% 1-core CPU). perf trace pins >31% kernel signal-delivery overhead (el0_da -> arch_do_signal_or_restart -> rt_sigreturn) from Cortex-A73 non-LSE2 SIGBUS traps in Unity 5.2 Mono; FEX_TSOENABLED=0 briefly lifts to 4.0-4.7 FPS but stalls on reload with HalfBarrier=0, and x86/FF9.exe stalls at 1,059 objects on wowbox64 and on scene load under hangover-fex TSO=0."
+      "tuDebug": "noconform",
+      "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC 0005-0008 (x64/FF9.exe --workdir <root>) / XWayland / dxvk 2.7.1 D3D9 / Turnip GMEM+LRZ (Unity 5.2.3p2 Mono)",
+      "notes": "Partial (8.94x speedup!): FEX-2612 Patches 0005-0008 eliminate the >31% kernel el0_da SIGBUS bottleneck (SIGBUS 0.00/s, SIGSEGV 2.20/s), cutting CPU from 98.3% 1-core pegged to 11.4% total and lifting Prima Vista Hold active gameplay (x64/FF9.exe with --workdir <install_root> for StreamingAssets) from 1.92 avg / 1.92 med / 1.88 1% low FPS to 17.16 avg / 17.12 med / 12.95 1% low FPS (58.42 ms p50 / 77.21 ms p99, 8.21 ms SD, 61.6 C, PWM 34 / 5,790 RPM, 0 xruns, 0 faults; native field target 30 FPS). Now 98.12% GPU-bound at 1080p D3D9 (GMEM+LRZ beats sysmem; FEX_TSOENABLED=0 adds 442 ms stutters; -force-d3d11 hits 29.04 med FPS at 17.4% GPU but renders solid magenta because FF9 Steam only ships D3D9 shaders)."
     },
     {
       "appId": 787480,
@@ -528,11 +538,11 @@
     {
       "appId": 455400,
       "title": "PAC-MAN 256",
-      "tier": "Partial",
-      "status": "partial",
-      "avgFps": 0.0,
-      "avgFrameMs": 0.0,
-      "p99FrameMs": 0.0,
+      "tier": "Playable",
+      "status": "playable",
+      "avgFps": 51.15,
+      "avgFrameMs": 19.55,
+      "p99FrameMs": 71.76,
       "testedBackend": "dxvk",
       "testedRes": "540p",
       "cpu": "hangover-fex",
@@ -540,8 +550,8 @@
       "wayland": true,
       "renderScale": 0.5,
       "tuDebug": "noconform,nolrz,sysmem",
-      "testedProfile": "wine-11.16-ntsync / libwow64fex (hangover-fex, TSO=1) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 / Turnip nolrz,sysmem (Unity 5.5.2f1 x86 Mono + steam_interfaces.txt)",
-      "notes": "Partial: Unity 5.5.2f1 32-bit Mono pops a missing STEAMUNIFIEDMESSAGES_INTERFACE_VERSION001 dialog under gbe_fork unless steam_interfaces.txt is supplied alongside PAC-MAN256_Data/Plugins/steam_api.dll, and crashes with 'Collecting from unknown thread' on wowbox64. Pairing steam_interfaces.txt + libwow64fex (hangover-fex) boots cleanly full-bleed 540p->1080p QSEED3 (0.01% KWin, 0 xruns, 0 faults) through title into the first-run EULA screen (26.72 avg / 30.61 med FPS) before concluding under the menu timebox."
+      "testedProfile": "wine-11.16-ntsync / libwow64fex 0005-0008 (hangover-fex, TSO=1) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 / Turnip nolrz,sysmem / 60 Hz lock (Unity 5.5.2f1 x86 Mono + steam_interfaces.txt)",
+      "notes": "Upgraded from Partial (26.72 avg EULA menu) to Playable active Endless 256 Maze gameplay on FEX-2612 Patches 0005-0008 + steam_interfaces.txt + Wayland 540p->1080p QSEED3 + Turnip nolrz,sysmem + 60 Hz lock. Visually verified active maze gameplay (14-pellet combo & ghost chase) in Balanced Mode: 51.15 avg / 59.20 med FPS, 13.94 FPS 1% low, 16.89 ms p50 / 71.76 ms p99, 10.47 ms SD, 30.83% game GPU, 0.54% KWin GPU, 21.2% CPU, 59.3 C GPU, PWM 36 / 5,980 RPM, 0 xruns, 0 faults."
     },
     {
       "appId": 266210,
@@ -602,18 +612,21 @@
     {
       "appId": 914710,
       "title": "Cat Quest II",
-      "tier": "Unplayable",
-      "status": "unplayable",
-      "avgFps": 0.0,
-      "avgFrameMs": 0.0,
-      "p99FrameMs": 0.0,
+      "tier": "Partial",
+      "status": "partial",
+      "avgFps": 29.3,
+      "avgFrameMs": 34.13,
+      "p99FrameMs": 112.61,
       "testedBackend": "dxvk",
       "testedRes": "540p",
+      "cpu": "hangover-fex",
+      "res": "540p",
       "wayland": true,
       "renderScale": 0.5,
       "tuDebug": "noconform,nolrz,sysmem",
-      "testedProfile": "wine-11.16-ntsync / wowbox64 & libwow64fex (Unity 2020.3.5f1 x86 MonoBleedingEdge)",
-      "notes": "Unplayable: Unity 2020.3.5f1 32-bit MonoBleedingEdge hangs at Begin MonoManager ReloadAssembly (0% GPU) under wowbox64 and renders The Gentlebros splash cleanly full-bleed on libwow64fex before stalling at 0.0% GPU / 14.1% CPU (1 core pegged) post-SavedSettings.GetDefaultLanguage() (same ARMv8.0 non-LSE2 SIGBUS pattern as Cat Quest 1)."
+      "fexTso": true,
+      "testedProfile": "wine-11.16-ntsync / libwow64fex 0005-0008 + auto PE32 EVMD (TSO=1) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 / Turnip nolrz,sysmem / 60 Hz lock (Unity 2020.3.5f1 x86 MonoBleedingEdge)",
+      "notes": "Unlocked from 0.00 FPS post-splash stall into active Mewment Shores Overworld gameplay via FEX-2612 Patches 0005-0008 + automatic PE32 EVMD (unityplayer.dll;1000-5a2000,5cb000-b77000,bc8000-11ea207) + Wayland 540p->1080p QSEED3 + Turnip nolrz,sysmem + 60 Hz lock. Visually verified active Mewment Shores Overworld (Cat & Dog heroes, Brave Cave) in Balanced Mode: 29.30 avg / 35.18 med FPS (8.88 1% low, 28.42 ms p50 / 112.61 ms p99, 37.26 ms SD incl. scene transition), 21.92% game GPU, 0.35% KWin GPU, 16.2% CPU, 58.9 C GPU, PWM 40 / 6,530 RPM, SIGBUS 0.00/s (-100%), SIGSEGV 6.00/s, 0 xruns, 0 faults."
     },
     {
       "appId": 1658290,

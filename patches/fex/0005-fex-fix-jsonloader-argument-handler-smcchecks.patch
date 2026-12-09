@@ -1,0 +1,39 @@
+diff --git a/FEXCore/Scripts/config_generator.py b/FEXCore/Scripts/config_generator.py
+index 47ba588..894606b 100644
+--- a/FEXCore/Scripts/config_generator.py
++++ b/FEXCore/Scripts/config_generator.py
+@@ -363,6 +363,11 @@ def print_parse_jsonloader_options(options):
+                 output_argloader.write("else if (KeyName == \"{0}\") {{\n".format(op_key))
+                 output_argloader.write("\tAppendStrArrayValue(KeyOption, ConfigString);\n")
+                 output_argloader.write("}\n")
++            elif ("ArgumentHandler" in op_vals):
++                conversion_func = "FEXCore::Config::Handler::{0}".format(op_vals["ArgumentHandler"])
++                output_argloader.write("else if (KeyName == \"{0}\") {{\n".format(op_key))
++                output_argloader.write("\tif (auto Val = {0}(Value_View); Val.has_value()) Set(KeyOption, *Val);\n".format(conversion_func))
++                output_argloader.write("}\n")
+     assert op_key is not None, "No options found in JSONLOADER"
+     output_argloader.write("else {\n")
+     output_argloader.write("\tSet(KeyOption, ConfigString);\n")
+diff --git a/FEXCore/include/FEXCore/Config/Config.h b/FEXCore/include/FEXCore/Config/Config.h
+index 76428de..3166c65 100644
+--- a/FEXCore/include/FEXCore/Config/Config.h
++++ b/FEXCore/include/FEXCore/Config/Config.h
+@@ -19,14 +19,14 @@
+ namespace FEXCore::Config {
+ namespace Handler {
+   static inline std::optional<fextl::string> SMCCheckHandler(std::string_view Value) {
+-    if (Value == "none") {
++    if (Value == "none" || Value == "0") {
+       return "0";
+-    } else if (Value == "mtrack") {
++    } else if (Value == "mtrack" || Value == "1") {
+       return "1";
+-    } else if (Value == "full") {
++    } else if (Value == "full" || Value == "2") {
+       return "2";
+     }
+-    return "0";
++    return "1";
+   }
+ } // namespace Handler
+ 
