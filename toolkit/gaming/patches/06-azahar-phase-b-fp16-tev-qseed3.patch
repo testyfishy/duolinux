@@ -1,0 +1,397 @@
+--- a/src/video_core/shader/generator/spv_fs_shader_gen.h
++++ b/src/video_core/shader/generator/spv_fs_shader_gen.h
+@@ -263,6 +263,15 @@
+     Id texture_buffer_lut_rgba_id{};
+     Id shadow_texture_px_id{};
+ 
++    bool duo_fp16_tev{false};
++
++    [[nodiscard]] Id RelaxTev(Id id) {
++        if (duo_fp16_tev && Sirit::ValidId(id)) {
++            Decorate(id, spv::Decoration::RelaxedPrecision);
++        }
++        return id;
++    }
++
+     Id texture_buffer_lut_lf{};
+     Id texture_buffer_lut_rg{};
+     Id texture_buffer_lut_rgba{};
+--- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
++++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <cstdlib>
+ #include <boost/container/small_vector.hpp>
+ #include "video_core/shader/generator/pica_fs_config.h"
+ #include "video_core/shader/generator/spv_fs_shader_gen.h"
+@@ -22,6 +23,10 @@
+       use_fragment_shader_barycentric{profile.has_fragment_shader_barycentric &&
+                                       config.lighting.enable} {
+     config.ApplyProfile(profile_);
++    {
++        const char* e_tev = std::getenv("DUO_AZAHAR_FP16_TEV");
++        duo_fp16_tev = (e_tev && e_tev[0] != '\0' && e_tev[0] != '0');
++    }
+     DefineArithmeticTypes();
+     DefineUniformStructs();
+     DefineInterface();
+@@ -673,14 +678,14 @@
+             alpha_output = Byteround(AppendAlphaCombiner(stage.alpha_op));
+         }
+ 
+-        color_output = OpVectorTimesScalar(
+-            vec_ids.Get(3), color_output, ConstF32(static_cast<float>(stage.GetColorMultiplier())));
+-        color_output = OpFClamp(vec_ids.Get(3), color_output, ConstF32(0.f, 0.f, 0.f),
+-                                ConstF32(1.f, 1.f, 1.f));
++        color_output = RelaxTev(OpVectorTimesScalar(
++            vec_ids.Get(3), color_output, ConstF32(static_cast<float>(stage.GetColorMultiplier()))));
++        color_output = RelaxTev(OpFClamp(vec_ids.Get(3), color_output, ConstF32(0.f, 0.f, 0.f),
++                                ConstF32(1.f, 1.f, 1.f)));
+         alpha_output =
+-            OpFMul(f32_id, alpha_output, ConstF32(static_cast<float>(stage.GetAlphaMultiplier())));
+-        alpha_output = OpFClamp(f32_id, alpha_output, ConstF32(0.f), ConstF32(1.f));
+-        combiner_output = OpCompositeConstruct(vec_ids.Get(4), color_output, alpha_output);
++            RelaxTev(OpFMul(f32_id, alpha_output, ConstF32(static_cast<float>(stage.GetAlphaMultiplier()))));
++        alpha_output = RelaxTev(OpFClamp(f32_id, alpha_output, ConstF32(0.f), ConstF32(1.f)));
++        combiner_output = RelaxTev(OpCompositeConstruct(vec_ids.Get(4), color_output, alpha_output));
+     }
+ 
+     combiner_buffer = next_combiner_buffer;
+@@ -1147,12 +1152,13 @@
+ Id FragmentModule::Byteround(Id variable_id, u32 size) {
+     if (size > 1) {
+         const Id scaled_vec_id{
+-            OpVectorTimesScalar(vec_ids.Get(size), variable_id, ConstF32(255.f))};
+-        const Id rounded_id{OpRound(vec_ids.Get(size), scaled_vec_id)};
+-        return OpVectorTimesScalar(vec_ids.Get(size), rounded_id, ConstF32(1.f / 255.f));
++            RelaxTev(OpVectorTimesScalar(vec_ids.Get(size), variable_id, ConstF32(255.f)))};
++        const Id rounded_id{RelaxTev(OpRound(vec_ids.Get(size), scaled_vec_id))};
++        return RelaxTev(OpVectorTimesScalar(vec_ids.Get(size), rounded_id, ConstF32(1.f / 255.f)));
+     } else {
+-        const Id rounded_id{OpRound(f32_id, OpFMul(f32_id, variable_id, ConstF32(255.f)))};
+-        return OpFMul(f32_id, rounded_id, ConstF32(1.f / 255.f));
++        const Id scaled_id{RelaxTev(OpFMul(f32_id, variable_id, ConstF32(255.f)))};
++        const Id rounded_id{RelaxTev(OpRound(f32_id, scaled_id))};
++        return RelaxTev(OpFMul(f32_id, rounded_id, ConstF32(1.f / 255.f)));
+     }
+ }
+ 
+@@ -1336,23 +1342,23 @@
+     case ColorModifier::SourceColor:
+         return shuffle(0, 1, 2);
+     case ColorModifier::OneMinusSourceColor:
+-        return OpFSub(vec_ids.Get(3), one_vec, shuffle(0, 1, 2));
++        return RelaxTev(OpFSub(vec_ids.Get(3), one_vec, shuffle(0, 1, 2)));
+     case ColorModifier::SourceRed:
+         return shuffle(0, 0, 0);
+     case ColorModifier::OneMinusSourceRed:
+-        return OpFSub(vec_ids.Get(3), one_vec, shuffle(0, 0, 0));
++        return RelaxTev(OpFSub(vec_ids.Get(3), one_vec, shuffle(0, 0, 0)));
+     case ColorModifier::SourceGreen:
+         return shuffle(1, 1, 1);
+     case ColorModifier::OneMinusSourceGreen:
+-        return OpFSub(vec_ids.Get(3), one_vec, shuffle(1, 1, 1));
++        return RelaxTev(OpFSub(vec_ids.Get(3), one_vec, shuffle(1, 1, 1)));
+     case ColorModifier::SourceBlue:
+         return shuffle(2, 2, 2);
+     case ColorModifier::OneMinusSourceBlue:
+-        return OpFSub(vec_ids.Get(3), one_vec, shuffle(2, 2, 2));
++        return RelaxTev(OpFSub(vec_ids.Get(3), one_vec, shuffle(2, 2, 2)));
+     case ColorModifier::SourceAlpha:
+         return shuffle(3, 3, 3);
+     case ColorModifier::OneMinusSourceAlpha:
+-        return OpFSub(vec_ids.Get(3), one_vec, shuffle(3, 3, 3));
++        return RelaxTev(OpFSub(vec_ids.Get(3), one_vec, shuffle(3, 3, 3)));
+     default:
+         LOG_CRITICAL(Render, "Unknown color modifier op {}", modifier);
+         return one_vec;
+@@ -1374,19 +1380,19 @@
+     case AlphaModifier::SourceAlpha:
+         return component(3);
+     case AlphaModifier::OneMinusSourceAlpha:
+-        return OpFSub(f32_id, one_f32, component(3));
++        return RelaxTev(OpFSub(f32_id, one_f32, component(3)));
+     case AlphaModifier::SourceRed:
+         return component(0);
+     case AlphaModifier::OneMinusSourceRed:
+-        return OpFSub(f32_id, one_f32, component(0));
++        return RelaxTev(OpFSub(f32_id, one_f32, component(0)));
+     case AlphaModifier::SourceGreen:
+         return component(1);
+     case AlphaModifier::OneMinusSourceGreen:
+-        return OpFSub(f32_id, one_f32, component(1));
++        return RelaxTev(OpFSub(f32_id, one_f32, component(1)));
+     case AlphaModifier::SourceBlue:
+         return component(2);
+     case AlphaModifier::OneMinusSourceBlue:
+-        return OpFSub(f32_id, one_f32, component(2));
++        return RelaxTev(OpFSub(f32_id, one_f32, component(2)));
+     default:
+         LOG_CRITICAL(Render, "Unknown alpha modifier op {}", modifier);
+         return one_f32;
+@@ -1405,34 +1411,34 @@
+         color = color_results_1;
+         break;
+     case Operation::Modulate:
+-        color = OpFMul(vec_ids.Get(3), color_results_1, color_results_2);
++        color = RelaxTev(OpFMul(vec_ids.Get(3), color_results_1, color_results_2));
+         break;
+     case Operation::Add:
+-        color = OpFAdd(vec_ids.Get(3), color_results_1, color_results_2);
++        color = RelaxTev(OpFAdd(vec_ids.Get(3), color_results_1, color_results_2));
+         break;
+     case Operation::AddSigned:
+-        color = OpFSub(vec_ids.Get(3), OpFAdd(vec_ids.Get(3), color_results_1, color_results_2),
+-                       half_vec);
++        color = RelaxTev(OpFSub(vec_ids.Get(3), RelaxTev(OpFAdd(vec_ids.Get(3), color_results_1, color_results_2)),
++                       half_vec));
+         break;
+     case Operation::Lerp:
+-        color = OpFMix(vec_ids.Get(3), color_results_2, color_results_1, color_results_3);
++        color = RelaxTev(OpFMix(vec_ids.Get(3), color_results_2, color_results_1, color_results_3));
+         break;
+     case Operation::Subtract:
+-        color = OpFSub(vec_ids.Get(3), color_results_1, color_results_2);
++        color = RelaxTev(OpFSub(vec_ids.Get(3), color_results_1, color_results_2));
+         break;
+     case Operation::MultiplyThenAdd:
+-        color = OpFma(vec_ids.Get(3), color_results_1, color_results_2, color_results_3);
++        color = RelaxTev(OpFma(vec_ids.Get(3), color_results_1, color_results_2, color_results_3));
+         break;
+     case Operation::AddThenMultiply:
+-        color = OpFMin(vec_ids.Get(3), OpFAdd(vec_ids.Get(3), color_results_1, color_results_2),
+-                       one_vec);
+-        color = OpFMul(vec_ids.Get(3), color, color_results_3);
++        color = RelaxTev(OpFMin(vec_ids.Get(3), RelaxTev(OpFAdd(vec_ids.Get(3), color_results_1, color_results_2)),
++                       one_vec));
++        color = RelaxTev(OpFMul(vec_ids.Get(3), color, color_results_3));
+         break;
+     case Operation::Dot3_RGB:
+     case Operation::Dot3_RGBA:
+-        color = OpDot(f32_id, OpFSub(vec_ids.Get(3), color_results_1, half_vec),
+-                      OpFSub(vec_ids.Get(3), color_results_2, half_vec));
+-        color = OpFMul(f32_id, color, ConstF32(4.f));
++        color = RelaxTev(OpDot(f32_id, RelaxTev(OpFSub(vec_ids.Get(3), color_results_1, half_vec)),
++                      RelaxTev(OpFSub(vec_ids.Get(3), color_results_2, half_vec))));
++        color = RelaxTev(OpFMul(f32_id, color, ConstF32(4.f)));
+         color = OpCompositeConstruct(vec_ids.Get(3), color, color, color);
+         break;
+     default:
+@@ -1442,7 +1448,7 @@
+     }
+ 
+     // Clamp result to 0.0, 1.0
+-    return OpFClamp(vec_ids.Get(3), color, zero_vec, one_vec);
++    return RelaxTev(OpFClamp(vec_ids.Get(3), color, zero_vec, one_vec));
+ }
+ 
+ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1454,26 +1460,26 @@
+         color = alpha_results_1;
+         break;
+     case Operation::Modulate:
+-        color = OpFMul(f32_id, alpha_results_1, alpha_results_2);
++        color = RelaxTev(OpFMul(f32_id, alpha_results_1, alpha_results_2));
+         break;
+     case Operation::Add:
+-        color = OpFAdd(f32_id, alpha_results_1, alpha_results_2);
++        color = RelaxTev(OpFAdd(f32_id, alpha_results_1, alpha_results_2));
+         break;
+     case Operation::AddSigned:
+-        color = OpFSub(f32_id, OpFAdd(f32_id, alpha_results_1, alpha_results_2), ConstF32(0.5f));
++        color = RelaxTev(OpFSub(f32_id, RelaxTev(OpFAdd(f32_id, alpha_results_1, alpha_results_2)), ConstF32(0.5f)));
+         break;
+     case Operation::Lerp:
+-        color = OpFMix(f32_id, alpha_results_2, alpha_results_1, alpha_results_3);
++        color = RelaxTev(OpFMix(f32_id, alpha_results_2, alpha_results_1, alpha_results_3));
+         break;
+     case Operation::Subtract:
+-        color = OpFSub(f32_id, alpha_results_1, alpha_results_2);
++        color = RelaxTev(OpFSub(f32_id, alpha_results_1, alpha_results_2));
+         break;
+     case Operation::MultiplyThenAdd:
+-        color = OpFma(f32_id, alpha_results_1, alpha_results_2, alpha_results_3);
++        color = RelaxTev(OpFma(f32_id, alpha_results_1, alpha_results_2, alpha_results_3));
+         break;
+     case Operation::AddThenMultiply:
+-        color = OpFMin(f32_id, OpFAdd(f32_id, alpha_results_1, alpha_results_2), ConstF32(1.f));
+-        color = OpFMul(f32_id, color, alpha_results_3);
++        color = RelaxTev(OpFMin(f32_id, RelaxTev(OpFAdd(f32_id, alpha_results_1, alpha_results_2)), ConstF32(1.f)));
++        color = RelaxTev(OpFMul(f32_id, color, alpha_results_3));
+         break;
+     default:
+         color = ConstF32(0.f);
+@@ -1481,7 +1487,7 @@
+         break;
+     }
+ 
+-    return OpFClamp(f32_id, color, ConstF32(0.f), ConstF32(1.f));
++    return RelaxTev(OpFClamp(f32_id, color, ConstF32(0.f), ConstF32(1.f)));
+ }
+ 
+ void FragmentModule::DefineArithmeticTypes() {
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+@@ -230,7 +231,11 @@
+     const u32 device_id = instance.GetDeviceID();
+     const u64 program_id = GetProgramID();
+     const auto cache_file_path =
+-        fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
++        fmt::format("{}{:016X}-{:X}{:X}{}.bin", cache_dir, program_id, vendor_id, device_id,
++            []() -> const char* {
++                const char* t = std::getenv("DUO_AZAHAR_FP16_TEV");
++                return (t && t[0] != '\0' && t[0] != '0') ? "_fp16t" : "";
++            }());
+ 
+     std::vector<u8> cache_data;
+     FileUtil::IOFile cache_file{cache_file_path, "rb"};
+@@ -279,7 +284,11 @@
+     // Include both device info and program id in cache path to handle both GPU changes and
+     // different games
+     const auto cache_file_path =
+-        fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
++        fmt::format("{}{:016X}-{:X}{:X}{}.bin", cache_dir, program_id, vendor_id, device_id,
++            []() -> const char* {
++                const char* t = std::getenv("DUO_AZAHAR_FP16_TEV");
++                return (t && t[0] != '\0' && t[0] != '0') ? "_fp16t" : "";
++            }());
+ 
+     FileUtil::IOFile cache_file{cache_file_path, "wb"};
+     if (!cache_file.IsOpen()) {
+--- a/src/video_core/host_shaders/vulkan_present.frag
++++ b/src/video_core/host_shaders/vulkan_present.frag
+@@ -35,6 +35,56 @@
+ #endif
+ }
+ 
++vec4 GetScreenOffset(int screen_id, vec2 uv) {
++#ifdef ARRAY_DYNAMIC_INDEX
++    return texture(screen_textures[screen_id], uv);
++#else
++    switch (screen_id) {
++    case 0:
++        return texture(screen_textures[0], uv);
++    case 1:
++        return texture(screen_textures[1], uv);
++    case 2:
++        return texture(screen_textures[2], uv);
++    }
++#endif
++}
++
++vec2 GetScreenTexelStep(int screen_id) {
++#ifdef ARRAY_DYNAMIC_INDEX
++    return 1.0 / max(vec2(textureSize(screen_textures[screen_id], 0)), vec2(1.0));
++#else
++    switch (screen_id) {
++    case 0:
++        return 1.0 / max(vec2(textureSize(screen_textures[0], 0)), vec2(1.0));
++    case 1:
++        return 1.0 / max(vec2(textureSize(screen_textures[1], 0)), vec2(1.0));
++    case 2:
++        return 1.0 / max(vec2(textureSize(screen_textures[2], 0)), vec2(1.0));
++    }
++#endif
++}
++
+ void main() {
++#ifdef DUO_RCAS_STRENGTH
++    mediump vec4 e4 = GetScreen(screen_id_l);
++    vec2 step_uv = GetScreenTexelStep(screen_id_l);
++    mediump vec3 b = GetScreenOffset(screen_id_l, frag_tex_coord + vec2(0.0, -step_uv.y)).rgb;
++    mediump vec3 d = GetScreenOffset(screen_id_l, frag_tex_coord + vec2(-step_uv.x, 0.0)).rgb;
++    mediump vec3 e = e4.rgb;
++    mediump vec3 f = GetScreenOffset(screen_id_l, frag_tex_coord + vec2(step_uv.x, 0.0)).rgb;
++    mediump vec3 h = GetScreenOffset(screen_id_l, frag_tex_coord + vec2(0.0, step_uv.y)).rgb;
++
++    mediump vec3 mn = min(min(min(b, d), min(f, h)), e);
++    mediump vec3 mx = max(max(max(b, d), max(f, h)), e);
++    mediump vec3 hitMin = mn / max(4.0 * mx, vec3(1e-4));
++    mediump vec3 hitMax = (1.0 - mx) / max(4.0 * mn - 4.0, vec3(-1e-4));
++    mediump vec3 lobeRGB = max(-hitMin, hitMax);
++    mediump float rcas_s = DUO_RCAS_STRENGTH;
++    mediump float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * rcas_s;
++    mediump vec3 out_rgb = clamp((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), vec3(0.0), vec3(1.0));
++    color = vec4(out_rgb, e4.a);
++#else
+     color = GetScreen(screen_id_l);
++#endif
+ }
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -338,9 +338,37 @@
+         Core::PerfStats::game_frames_updated) {
+         Frame* frame = window.GetRenderFrame();
+ 
++        Layout::FramebufferLayout eff_layout = layout;
++        if (!isSecondaryWindow) {
++            static const std::pair<u32, u32> duo_qseed3 = []() -> std::pair<u32, u32> {
++                const char* e = std::getenv("DUO_AZAHAR_QSEED3");
++                int qw = 0, qh = 0;
++                if (e && std::sscanf(e, "%dx%d", &qw, &qh) == 2 &&
++                    qw >= 320 && qh >= 240 && qw <= 1920 && qh <= 1080) {
++                    return {static_cast<u32>(qw), static_cast<u32>(qh)};
++                }
++                return {0u, 0u};
++            }();
++            if (duo_qseed3.first > 0 && eff_layout.width > 0 && eff_layout.height > 0) {
++                const double sx = static_cast<double>(duo_qseed3.first) / static_cast<double>(eff_layout.width);
++                const double sy = static_cast<double>(duo_qseed3.second) / static_cast<double>(eff_layout.height);
++                auto scale_rect = [sx, sy](Common::Rectangle<u32>& r) {
++                    r.left = static_cast<u32>(std::lround(r.left * sx));
++                    r.right = static_cast<u32>(std::lround(r.right * sx));
++                    r.top = static_cast<u32>(std::lround(r.top * sy));
++                    r.bottom = static_cast<u32>(std::lround(r.bottom * sy));
++                };
++                eff_layout.width = duo_qseed3.first;
++                eff_layout.height = duo_qseed3.second;
++                scale_rect(eff_layout.top_screen);
++                scale_rect(eff_layout.bottom_screen);
++                scale_rect(eff_layout.additional_screen);
++            }
++        }
++
+         const bool pre_rot = (!isSecondaryWindow && window.GetDuoPreRotateTransform() != 0);
+-        const u32 target_w = pre_rot ? layout.height : layout.width;
+-        const u32 target_h = pre_rot ? layout.width : layout.height;
++        const u32 target_w = pre_rot ? eff_layout.height : eff_layout.width;
++        const u32 target_h = pre_rot ? eff_layout.width : eff_layout.height;
+         if (target_w != frame->width || target_h != frame->height) {
+             window.WaitPresent();
+             scheduler.Finish();
+@@ -352,7 +380,7 @@
+         clear_color.float32[2] = Settings::values.bg_blue.GetValue();
+         clear_color.float32[3] = 1.0f;
+ 
+-        DrawScreens(frame, layout, flipped);
++        DrawScreens(frame, eff_layout, flipped);
+         scheduler.Flush(frame->render_ready);
+         window.Present(frame);
+         if ((secondaryWindowEnabled && isSecondaryWindow) || (!secondaryWindowEnabled)) {
+@@ -398,10 +426,18 @@
+     const vk::Device device = instance.GetDevice();
+     const std::string_view preamble =
+         instance.IsImageArrayDynamicIndexSupported() ? "#define ARRAY_DYNAMIC_INDEX" : "";
++    std::string pres0_preamble(preamble);
++    if (const char* e_rcas = std::getenv("DUO_AZAHAR_RCAS")) {
++        float strength = std::strtof(e_rcas, nullptr);
++        if (strength > 0.01f && strength <= 1.0f) {
++            if (!pres0_preamble.empty()) pres0_preamble += "\n";
++            pres0_preamble += fmt::format("#define DUO_RCAS_STRENGTH {:.4f}", strength);
++        }
++    }
+     present_vertex_shader =
+         Compile(HostShaders::VULKAN_PRESENT_VERT, vk::ShaderStageFlagBits::eVertex, device);
+     present_shaders[0] = Compile(HostShaders::VULKAN_PRESENT_FRAG,
+-                                 vk::ShaderStageFlagBits::eFragment, device, preamble);
++                                 vk::ShaderStageFlagBits::eFragment, device, pres0_preamble);
+     present_shaders[1] = Compile(HostShaders::VULKAN_PRESENT_ANAGLYPH_FRAG,
+                                  vk::ShaderStageFlagBits::eFragment, device, preamble);
+     present_shaders[2] = Compile(HostShaders::VULKAN_PRESENT_INTERLACED_FRAG,

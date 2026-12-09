@@ -7,28 +7,42 @@
 #     * DUO_AZAHAR_DIRTY_DP1=1     Adaptive dirty-frame DP-1 bottom-screen present gating (ARMv8 CRC32 + GPU-write tracking)
 #     * DUO_AZAHAR_DRS=1           Rolling-p95 Dynamic Resolution Scaling (auto 60/30 Hz cadence + hysteresis)
 #     * DUO_AZAHAR_THREAD_PIN=1    Strict 3DS Core0 (A73 #4) / Core1+DSP (A73 #5) / PICA200-Vulkan (A73 #6-7) / Qt+Audio+IO (A53 #0-3)
+# - Phase B Verified Adreno 610 / SDE QSEED3 Winners (all individually overridable via env):
+#     * FIX-0: Override bare TU_DEBUG=noconform -> noconform,sysmem (+85.4% RE Rev 2x, +37.7% LOCKED 1x)
+#     * DUO_AZAHAR_FP16_TEV=1      Sirit RelaxedPrecision PICA200 6-stage TEV (highp depth/fog/UVs/shadow)
+#     * DUO_AZAHAR_QSEED3=856x480  Top-screen DSI-1 hardware SDE QSEED3 upscale (0.00% KWin BOTH screens)
+#     * DUO_AZAHAR_RCAS=0          Optional <0.4 ms FP16 RCAS sharpen (off by default for max FPS/headroom)
 # - RAII duo-gamemode-ctl on/off (skipped when DUORETROID_GAMEMODE_OWNED=1 to keep refcounts balanced)
 # - Preserves caller-provided MANGOHUD* and VK_LAYER_MESA_overlay env vars verbatim
 set -euo pipefail
 
-# Adreno 610 Turnip: PICA200 multi-pass render-pass splits thrash 256 KB GMEM; sysmem yields +99% to +117% FPS on heavy 3D titles
-export TU_DEBUG="${TU_DEBUG:-noconform,sysmem}"
-export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+# Override global /etc/environment.d/60-duo-gpu.conf TU_DEBUG=noconform so desktop & DuoRetroid
+# launches get Turnip sysmem (PICA200 multi-pass splits thrash 128 KiB GMEM; sysmem yields +85.4% on RE Rev 2x).
+if [ -n "${DUO_AZAHAR_TU_DEBUG:-}" ]; then
+    export TU_DEBUG="$DUO_AZAHAR_TU_DEBUG"
+elif [ -z "${TU_DEBUG:-}" ] || [ "${TU_DEBUG}" = "noconform" ]; then
+    export TU_DEBUG="noconform,sysmem"
+fi
+export MESA_VK_ENABLE_SUBMIT_THREAD="${DUO_AZAHAR_SUBMIT_THREAD:-true}"
 export mesa_glthread="${mesa_glthread:-true}"
 export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export PIPEWIRE_LATENCY="${PIPEWIRE_LATENCY:-1024/48000}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
 
-# Track 4 + Stage 2 novel Azahar 3DS architectures (ON by default)
+# Track 4 + Stage 2 + Phase B verified Azahar 3DS architectures (all env-overridable)
 export DUO_AZAHAR_DIRTY_DP1="${DUO_AZAHAR_DIRTY_DP1:-1}"
 export DUO_AZAHAR_DRS="${DUO_AZAHAR_DRS:-1}"
 export DUO_AZAHAR_THREAD_PIN="${DUO_AZAHAR_THREAD_PIN:-1}"
 export DUO_AZAHAR_PREROTATE="${DUO_AZAHAR_PREROTATE:-0}"
 export DUO_AZAHAR_JIT_THP="${DUO_AZAHAR_JIT_THP:-1}"
 export DUO_AZAHAR_NIGHTLIGHT_INHIBIT="${DUO_AZAHAR_NIGHTLIGHT_INHIBIT:-1}"
+export DUO_AZAHAR_FP16_TEV="${DUO_AZAHAR_FP16_TEV:-1}"
+export DUO_AZAHAR_QSEED3="${DUO_AZAHAR_QSEED3:-856x480}"
+export DUO_AZAHAR_RCAS="${DUO_AZAHAR_RCAS:-0}"
 
 NATIVE_BIN="${DUO_AZAHAR_BIN:-/opt/azahar-duo/bin/azahar}"
 USE_NATIVE=0

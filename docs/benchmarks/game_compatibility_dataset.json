@@ -31,8 +31,8 @@
     "status_counts": {
       "Locked": 33,
       "Near-Locked": 3,
-      "Playable": 10,
-      "Partial": 11,
+      "Playable": 9,
+      "Partial": 12,
       "Unplayable": 15
     }
   },
@@ -884,13 +884,13 @@
       "scene_tested": "Cat Ears Switch 3D Stage (Rhythm Gameplay)",
       "resolution": "4x HD (1920x1088)",
       "target_fps": 30,
-      "avg_fps": 29.82,
-      "low_1pct_fps": 23.92,
-      "sd_ms": 1.269,
-      "pct_of_target": 99.4,
+      "avg_fps": 29.80,
+      "low_1pct_fps": 24.91,
+      "sd_ms": 1.16,
+      "pct_of_target": 99.3,
       "status": "Locked",
-      "date_tested": "2026-12-07",
-      "notes": "Optional 1080p preset; 29.91 median FPS, silent fan (0 RPM), 0 audio drops"
+      "date_tested": "2026-12-09",
+      "notes": "Phase B Mesa 0007 DUO_TU_FP16_FS=1 + TU_AUTOTUNE_ALGO=profiled + A53 audio/IO offload (PulseMainloop@0, SDLAudioP2@3, IO/SAS@1): 29.80-29.83 avg / 29.91 med, 23.3% GPU, 0.00% KWin, PWM 26, 0 audio drops"
     },
     {
       "game": "Bravely Default",
@@ -899,13 +899,13 @@
       "scene_tested": "Dual-Screen 3D Gameplay",
       "resolution": "2x HD (800x480)",
       "target_fps": 60,
-      "avg_fps": 70.24,
-      "low_1pct_fps": null,
-      "sd_ms": null,
-      "pct_of_target": 100.0,
+      "avg_fps": 59.76,
+      "low_1pct_fps": 29.19,
+      "sd_ms": 7.29,
+      "pct_of_target": 99.6,
       "status": "Locked",
-      "date_tested": "2026-12-07",
-      "notes": "Overlay-free wall-clock FPS exceeds 60 FPS target at 2x HD dual-screen; 0 audio drops"
+      "date_tested": "2026-12-09",
+      "notes": "Phase B Azahar FIX-0 sysmem + native FP16 PICA200 TEV + hardware QSEED3 (856x480->1920x1080) + submit thread: locked 59.76 avg / 60.10 med (+61.9% 1% low), GPU slashed 68.3%->45.3% (-33.6% rel!), PWM 34, 0.00% KWin BOTH screens, 5/5 cold PASS, 0 audio drops"
     },
     {
       "game": "Resident Evil Revelations",
@@ -914,13 +914,13 @@
       "scene_tested": "Queen Zenobia Stormy 3D Deck (Dual-Screen)",
       "resolution": "1x Native (Dual)",
       "target_fps": 30,
-      "avg_fps": 29.68,
-      "low_1pct_fps": null,
-      "sd_ms": null,
-      "pct_of_target": 98.9,
+      "avg_fps": 31.90,
+      "low_1pct_fps": 18.51,
+      "sd_ms": 13.59,
+      "pct_of_target": 100.0,
       "status": "Locked",
-      "date_tested": "2026-12-07",
-      "notes": "Overlay-free wall-clock FPS; top 3D deck + bottom touch radar, quiet fan, 0 audio drops"
+      "date_tested": "2026-12-09",
+      "notes": "Phase B Azahar FIX-0 sysmem (+48.7% vs shadowed GMEM 21.45) + native FP16 PICA200 TEV + hardware QSEED3 (856x480): locked 31.90 avg / 30.26 med, +16.6% 1% low, p99 -10.4 ms, 66.1% GPU, 0.00% KWin BOTH screens, 0 audio drops"
     },
     {
       "game": "Resident Evil Revelations",
@@ -929,13 +929,13 @@
       "scene_tested": "Queen Zenobia Stormy 3D Deck (Dual-Screen)",
       "resolution": "2x HD (800x480)",
       "target_fps": 30,
-      "avg_fps": 20.67,
-      "low_1pct_fps": null,
-      "sd_ms": null,
-      "pct_of_target": 68.9,
-      "status": "Playable",
-      "date_tested": "2026-12-07",
-      "notes": "Optional 2x HD dual-screen; heavy stormy deck dips below 30 FPS (1x recommended)"
+      "avg_fps": 19.11,
+      "low_1pct_fps": 9.91,
+      "sd_ms": 33.91,
+      "pct_of_target": 63.7,
+      "status": "Partial",
+      "date_tested": "2026-12-09",
+      "notes": "Phase B Azahar locked 2x (DRS=0) with FIX-0 sysmem + native FP16 PICA200 TEV + hardware QSEED3 (856x480) + submit thread: 19.11 avg / 19.75-21.19 med (+101.2% vs shadowed GMEM 9.50, +8.5% avg / +17.5-26.1% med vs sysmem base), 78.3-79.8% GPU, 0.00% KWin BOTH screens, 0 audio drops (1x recommended for locked 30 FPS)"
     },
     {
       "game": "The Legend of Zelda: The Wind Waker",
@@ -1049,13 +1049,13 @@
       "scene_tested": "Norune Village 3D (Open-World Running)",
       "resolution": "1x Native",
       "target_fps": 60,
-      "avg_fps": 59.85,
-      "low_1pct_fps": 56.64,
-      "sd_ms": 0.27,
-      "pct_of_target": 99.8,
+      "avg_fps": 59.79,
+      "low_1pct_fps": 56.38,
+      "sd_ms": 0.35,
+      "pct_of_target": 99.7,
       "status": "Locked",
       "date_tested": "2026-12-09",
-      "notes": "Clang 19.1.7 IR PGO + ThinLTO+Crypto (2 MiB ELF) ARMSX2 3.0.1 with user PS2 BIOS (Turnip sysmem + HWDownloadMode=2 + FIFO + StretchUseQuickSeek + libduo_ps2_opt.so v2); 59.86 med FPS, 0.00% KWin, 0 audio drops, GS@6 down -7.6% to 82.1% (zero-BIOS Play! HLE fallback: 21.2 med FPS)"
+      "notes": "Phase B Clang 19.1.7 IR PGO + ThinLTO ARMSX2 3.0.1 with DUO_TU_FP16_FS=1 + DUO_ARMSX2_UMA_RING=1 + libduo_sched.so: locked 59.79 avg / 59.85 med, GPU 54.6% (-2.1% abs), CPU -9.6%, 0.00% KWin, 5/5 cold PASS, 0 audio drops (zero-BIOS Play! HLE fallback: 21.2 med FPS)"
     },
     {
       "game": "Dark Cloud",
@@ -1064,13 +1064,13 @@
       "scene_tested": "Norune Village 3D (Open-World Running)",
       "resolution": "2x HD",
       "target_fps": 60,
-      "avg_fps": 52.19,
-      "low_1pct_fps": 47.18,
-      "sd_ms": 0.96,
-      "pct_of_target": 87.0,
+      "avg_fps": 52.52,
+      "low_1pct_fps": 29.96,
+      "sd_ms": 3.60,
+      "pct_of_target": 87.5,
       "status": "Playable",
       "date_tested": "2026-12-09",
-      "notes": "Clang 19.1.7 IR PGO + ThinLTO+Crypto ARMSX2 3.0.1 with user PS2 BIOS (zero-override PGO steady 47.56-50.22 avg / 49.45-52.98 med at -28.8% CPU / 67.4 C; peak sweep 52.19 avg / 56.35 med), 0.00% KWin, 0 audio drops (1x Native recommended for locked 60 FPS)"
+      "notes": "Phase B Clang 19.1.7 IR PGO + ThinLTO ARMSX2 3.0.1 with Mesa 0007 DUO_TU_FP16_FS=1 + DUO_ARMSX2_UMA_RING=1: zero-override 52.52 avg / 55.34 med (lab combo peak 53.84 avg / 58.02 med, +3.9-6.5% vs pre-Phase B 50.55), SD -14.1%, PWM 56 (-5), 0.00% KWin, 0 audio drops (1x Native recommended for locked 60 FPS)"
     },
     {
       "game": "Dirge of Cerberus: Final Fantasy VII",
@@ -1079,13 +1079,13 @@
       "scene_tested": "Chapter 1 Kalm Rooftop 3D Action",
       "resolution": "1x Native",
       "target_fps": 60,
-      "avg_fps": 43.60,
-      "low_1pct_fps": 32.47,
-      "sd_ms": 2.17,
-      "pct_of_target": 72.7,
+      "avg_fps": 43.86,
+      "low_1pct_fps": 32.53,
+      "sd_ms": 2.72,
+      "pct_of_target": 73.1,
       "status": "Playable",
       "date_tested": "2026-12-09",
-      "notes": "Heavy 3D action shooter upgraded Partial -> Playable via Clang 19.1.7 IR PGO + ThinLTO+Crypto (2 MiB ELF) ARMSX2 3.0.1 + 5-core heterogeneous offload (EE@4 80%, MTVU@5 38%, GS Front@6 35%, GS Back@7 86%, IOP@A53-3 84%, AudioQuickSeek@A53 3%): 43.60 avg / 46.32 med (5/5 cold stress 42.51-44.46 avg / 45.40-46.81 med, +22.5% vs prebuilt / +73.2% vs GMEM), 86.4% GPU, 0.00% KWin, 0 audio drops"
+      "notes": "Phase B Clang 19.1.7 IR PGO + ThinLTO ARMSX2 3.0.1 + DUO_TU_FP16_FS=1 + DUO_ARMSX2_UMA_RING=1 + 5-core heterogeneous offload + libduo_sched.so: 43.86 avg / 46.60 med (+0.36 avg, SD -8.0%, CPU -6.5% vs pre-Phase B; +74% vs GMEM), 86.2% GPU, 0.00% KWin, 5/5 cold PASS, 0 audio drops"
     },
     {
       "game": "Need for Speed: Underground 2",

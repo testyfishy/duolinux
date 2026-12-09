@@ -13,6 +13,10 @@ set -euo pipefail
 
 export TU_DEBUG="${TU_DEBUG:-noconform}"
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+# Phase B verified PSP winners: Mesa 0007 guarded FP16 FS (+8.3% 1% low, -17.7% SD) + profiled GMEM autotune
+export DUO_TU_FP16_FS="${DUO_TU_FP16_FS:-1}"
+export TU_AUTOTUNE_ALGO="${TU_AUTOTUNE_ALGO:-profiled}"
+export PIPEWIRE_LATENCY="${PIPEWIRE_LATENCY:-1024/48000}"
 export mesa_glthread="${mesa_glthread:-true}"
 export MESA_GLTHREAD="${MESA_GLTHREAD:-true}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
@@ -57,9 +61,27 @@ if [ -w "$PPSSPP_CTRL" ]; then
     fi
 fi
 
-# Build A73 affinity + uclamp prefix when available
+# Unified SM6125 heterogeneous scheduler & 2 MiB THP shim (libduo_sched.so: offloads Pulse/PipeWire/IO to A53 0-3)
+export DUO_PPSSPP_SCHED="${DUO_PPSSPP_SCHED:-1}"
+export DUO_SCHED_A53_OFFLOAD="${DUO_SCHED_A53_OFFLOAD:-1}"
+USE_INNER_PIN=0
+if [ "$DUO_PPSSPP_SCHED" != "0" ] && [ -r /usr/local/lib/libduo_sched.so ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *:/usr/local/lib/libduo_sched.so:*) ;;
+        *) export LD_PRELOAD="/usr/local/lib/libduo_sched.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+    if [ "$DUO_SCHED_A53_OFFLOAD" != "0" ]; then
+        USE_INNER_PIN=1
+    fi
+fi
+if [ "$DUO_PPSSPP_THREAD_PARTITION" != "0" ]; then
+    USE_INNER_PIN=1
+fi
+
+# Build A73 affinity + uclamp prefix when available (skip outer taskset when inner A73/A53 partitioning is active
+# so PulseAudio/PipeWire & IO threads reach LITTLE Cortex-A53 cores 0-3 cleanly)
 LAUNCH_PREFIX=()
-if command -v taskset >/dev/null 2>&1; then
+if [ "$USE_INNER_PIN" -eq 0 ] && command -v taskset >/dev/null 2>&1; then
     LAUNCH_PREFIX+=(taskset -c 4-7)
 fi
 if command -v uclampset >/dev/null 2>&1 && uclampset -m 640 true >/dev/null 2>&1; then

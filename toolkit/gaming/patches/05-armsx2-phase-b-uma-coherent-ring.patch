@@ -1,0 +1,30 @@
+diff --git a/pcsx2/GS/Renderers/Vulkan/VKStreamBuffer.cpp b/pcsx2/GS/Renderers/Vulkan/VKStreamBuffer.cpp
+index cb3c41d..20665a0 100644
+--- a/pcsx2/GS/Renderers/Vulkan/VKStreamBuffer.cpp
++++ b/pcsx2/GS/Renderers/Vulkan/VKStreamBuffer.cpp
+@@ -105,8 +105,23 @@ bool VKStreamBuffer::Create(VkBufferUsageFlags usage, u32 size, const char* name
+ 	// default and adds nothing, so an unnamed device gets literally the selection it had before the
+ 	// decision existed rather than a reconstruction of it; on the two cached roads it adds the bits
+ 	// the policy already proved some type carries.
+-	const GSStreamRingMemoryDecision& memory = GSDeviceVK::GetInstance()->GetStreamRingMemory();
+-	aci.requiredFlags |= static_cast<VkMemoryPropertyFlags>(memory.extra_required_flags);
++	static const bool duo_uma_ring = []() {
++		const char* e = std::getenv("DUO_ARMSX2_UMA_RING");
++		return e && e[0] != '\0' && e[0] != '0';
++	}();
++	if (duo_uma_ring)
++	{
++		aci.usage = VMA_MEMORY_USAGE_UNKNOWN;
++		aci.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
++		                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++		                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++		aci.preferredFlags = 0;
++	}
++	else
++	{
++		const GSStreamRingMemoryDecision& memory = GSDeviceVK::GetInstance()->GetStreamRingMemory();
++		aci.requiredFlags |= static_cast<VkMemoryPropertyFlags>(memory.extra_required_flags);
++	}
+ 
+ 	VmaAllocationInfo ai = {};
+ 	VkBuffer new_buffer = VK_NULL_HANDLE;

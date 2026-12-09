@@ -11,7 +11,12 @@
 set -euo pipefail
 
 export TU_DEBUG="${TU_DEBUG:-noconform}"
-export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+# Phase B verified Vita3K winners: explicitly override global MESA_VK_ENABLE_SUBMIT_THREAD=false -> true
+# (-35.7% SD, +0.50 1% low), Mesa 0007 guarded FP16 FS, profiled GMEM autotune, and standardized PW latency.
+export MESA_VK_ENABLE_SUBMIT_THREAD="${DUO_VITA3K_SUBMIT_THREAD:-true}"
+export DUO_TU_FP16_FS="${DUO_TU_FP16_FS:-1}"
+export TU_AUTOTUNE_ALGO="${TU_AUTOTUNE_ALGO:-profiled}"
+export PIPEWIRE_LATENCY="${PIPEWIRE_LATENCY:-1024/48000}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"

@@ -2,8 +2,9 @@
 # SM6125-optimized standalone PlayStation 2 launcher for Retroid Pocket Duo Lite.
 # - Primary engine: Native ARM64 ARMSX2 3.0.1 (/opt/armsx2/usr/bin/armsx2-qt) with
 #   ARM64 EE/IOP/VU0/VU1 JIT, 4 GB VA48 Fastmem, MTVU, Turnip Vulkan sysmem (LRZ ON: -14.8% GPU at 1x,
-#   +11.7% FPS / -18.9% GPU at 2x), tear-free FIFO VSync, PIPEWIRE_LATENCY=1024/48000, scoped
-#   libduo_ps2_opt.so (2 MiB THP + LITTLE A53 audio offload + 1 us timerslack), and [armsx2-top] 0.00% KWin.
+#   +11.7% FPS / -18.9% GPU at 2x), Phase B Mesa 0007 guarded FP16 FS (DUO_TU_FP16_FS=1) + zero-flush
+#   coherent UMA stream ring (DUO_ARMSX2_UMA_RING=1), tear-free FIFO VSync, PIPEWIRE_LATENCY=1024/48000,
+#   unified libduo_sched.so (2 MiB THP + LITTLE A53 audio offload + 1 us timerslack), and [armsx2-top] 0.00% KWin.
 #   Automatically used when a user-supplied PS2 BIOS is present in ~/DuoLibrary/Games/BIOS/ps2
 #   or ~/.config/ARMSX2/bios, or when forced via DUO_PS2_ENGINE=armsx2.
 # - Zero-BIOS HLE fallback: Native ARM64 Play! (/opt/play-emu/Play) used automatically when
@@ -21,6 +22,10 @@ elif [ -z "${TU_DEBUG:-}" ] || [ "${TU_DEBUG}" = "noconform" ]; then
     export TU_DEBUG="noconform,sysmem"
 fi
 export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
+# Phase B verified PS2 winners: Mesa Turnip Patch 0007 guarded FP16 FS (+3.6% DC 2x, -8.5% norm GPU DoC 1x)
+# + zero-flush coherent UMA stream ring (+3.9% DC 2x, -9.2% SD DoC 1x); combined +6.5% DC 2x, -8 PWM, -13% CPU.
+export DUO_TU_FP16_FS="${DUO_TU_FP16_FS:-1}"
+export DUO_ARMSX2_UMA_RING="${DUO_ARMSX2_UMA_RING:-1}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
