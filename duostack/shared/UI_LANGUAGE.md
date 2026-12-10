@@ -4,17 +4,17 @@ All standalone dual-screen applications in the `duofin` suite share one unified 
 
 ## 1. Surface & Theme Tokens (`duo_theme.h` / `duo_theme.cpp`)
 
-| Surface Token | AMOLED Black (default) | Midnight Slate |
+| Surface Token | Midnight Slate (IPS Default) | High-Contrast Dark (Optional) |
 | --- | --- | --- |
-| Canvas (`#DuoRoot`, `#PageContainer`, `#ScrollContent`) | `#000000` | `#0D1117` |
-| Cards (`#CardFrame`, `QGroupBox`) | `#08080C` | `#121823` |
-| Inputs (`QLineEdit`, `QComboBox`, `#UserPill`) | `#0B0B10` | `#151C28` |
-| Buttons | `#111118` | `#1A2332` |
-| Primary Text / Secondary Text / Muted Text | `#DCE3EE` / `#8B95A7` / `#566073` | `#F1F5F9` / `#94A3B8` / `#64748B` |
-| Borders (`border` / `borderSoft`) | `#232332` / `#1A1A26` | `#2A364B` / `#222C3D` |
-| Destructive (`#DangerButton`) | `#450A0A` / `#DC2626` | `#7F1D1D` / `#EF4444` |
+| Canvas (`#DuoRoot`, `#PageContainer`, `#ScrollContent`) | `#0D1117` | `#000000` |
+| Cards (`#CardFrame`, `QGroupBox`) | `#121823` | `#08080C` |
+| Inputs (`QLineEdit`, `QComboBox`, `#UserPill`) | `#151C28` | `#0B0B10` |
+| Buttons | `#1A2332` | `#111118` |
+| Primary Text / Secondary Text / Muted Text | `#F1F5F9` / `#94A3B8` / `#64748B` | `#DCE3EE` / `#8B95A7` / `#566073` |
+| Borders (`border` / `borderSoft`) | `#2A364B` / `#222C3D` | `#232332` / `#1A1A26` |
+| Destructive (`#DangerButton`) | `#7F1D1D` / `#EF4444` | `#450A0A` / `#DC2626` |
 
-Selected pill/tab backgrounds mix a subtle accent tint (`12%–20%`) into the canvas rather than a fixed hue, keeping every app's AMOLED look consistent.
+Selected pill/tab backgrounds mix a subtle accent tint (`12%–20%`) into the canvas rather than a fixed hue, keeping every app's IPS-tuned Midnight Slate / Soft Dark look consistent without pure-black IPS crush.
 
 ## 2. Per-App Signature Accents (`duoshared::appBrand(AppId)`)
 

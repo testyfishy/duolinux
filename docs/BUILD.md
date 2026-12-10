@@ -1,5 +1,8 @@
 # Build
 
+> [!NOTE]
+> **Image Builder vs. Live Production Stack (`2026-12-10`):** The `duo` image-builder commands below describe assembling the initial microSD bootstrap image (`ROCKNIX 7.2.0` base). The current production eMMC stack — Lean `K1` kernel **`7.2.11-nf-va48-a73-p2`** (`toolkit/kernel/build-a73-kernel.sh`), Clang IR PGO **`Mesa 26.3.1`** (`toolkit/cross/build-mesa-a610.sh`), **`FEX-2612`** (`toolkit/cross/build-fex-arm64ec.sh`), **`DXVK 2.7.1`** (`toolkit/cross/build-dxvk-arm64ec.sh`), **`InputPlumber v0.85.0`** (`toolkit/cross/build-inputplumber.sh`), and the **9-app DuoStack** C++20/Qt6 suite (`duostack/scripts/`) — is cross-compiled cleanly from WSL/Linux using the scripts under `toolkit/`. See [KERNEL.md](KERNEL.md) and [STATE.md](STATE.md).
+
 ## Host requirements
 
 - Windows 10/11 + WSL2 (tested with Ubuntu 26.04), or Linux.

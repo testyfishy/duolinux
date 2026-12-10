@@ -1,7 +1,7 @@
 # Phase A — Modern 2016–2026 GPU / UMA / Hardware Image Reconstruction & Global Scheduling Matrix (`SM6125`)
 
-**Device:** Retroid Pocket Duo Lite (`10.55.0.1`) — Qualcomm SM6125 (`4× Cortex-A73 @ 2016 MHz + 4× Cortex-A53 @ 1804 MHz`, Adreno 610 `@ 950 MHz`: `243 GFLOPS` FP32 / **`486 GFLOPS` FP16** `2×`-rate ALU, `128 KiB` on-chip GMEM, hardware UBWC, **hardware SDE/DPU QSEED3 upscaler**, `12.21 GB/s` shared LPDDR4X-1804 UMA bus).  
-**OS / Stack:** DuoLinux Debian 13 (`trixie`), Lean `K1` kernel `7.2.11-nf-va48-a73-p2`, Clang IR PGO + ThinLTO **`Mesa 26.3.1` Turnip** (`0001..0007`), Clang 19.1.7 ThinLTO **`Dolphin 2503`** (`03` + `04`), unified **`libduo_sched.so`**, `duo-gamemode-ctl` (`P1-C` IRQ A53 isolation), **Balanced Mode (`PWM ≤ 80`)**.  
+**Device:** Retroid Pocket Duo Lite (`10.55.0.1`) — Qualcomm SM6125 (`4× Cortex-A73 @ 2016 MHz + 4× Cortex-A53 @ 1804 MHz`, Adreno 610 `@ 950 MHz`: `60.51 GFLOPS` FP32 `99.5%` ceiling / **`115.47 GFLOPS` FP16** `2×`-rate ALU measured `vkpeak`, `128 KiB` on-chip GMEM, hardware UBWC, **hardware SDE/DPU QSEED3 upscaler**, `12.14–12.33 GB/s` shared LPDDR4X-1804 UMA bus).  
+**OS / Stack:** DuoLinux Debian 13 (`trixie`), Lean `K1` kernel `7.2.11-nf-va48-a73-p2`, Clang IR PGO + ThinLTO **`Mesa 26.3.1` Turnip** (`0001..0007`), Clang 19.1.7 ThinLTO **`Dolphin 2503`** (`03` + `04`), unified **`libduo_sched.so`**, `duo-gamemode-ctl` (`P1-C` IRQ A53 isolation), **Balanced Mode (`PWM ≤ 80`)** — see matched `fd48507` **Balanced vs. Max Performance** pairs in [`docs/PERFORMANCE.md`](../PERFORMANCE.md#balanced-pwm--80-vs-max-performance-2016950-mhz-master-scorecard-fd48507--2026-12-10).  
 **Date (UTC):** `2026-12-09`  
 **Methodology:** Strict zero-title-screen real gameplay + official 3DMark Ice Storm Choros IPC runs under matched thermal start windows (`±2 °C`), zero-overhead Vulkan `vkQueuePresentKHR` frametime logging (`libduo_vk_ft.so`), DRM `fdinfo` per-process GPU% (App & KWin), DRM `plane-0` scanout verification, live `spectacle` Wayland Visual QA on every candidate (rejecting any visual corruption, ghosting, or haloing regardless of FPS), and `5/5` cold-launch stability + cross-system regression gates.
 
@@ -29,13 +29,13 @@
 Instrumented on `10.55.0.1` via zero-overhead `LD_PRELOAD` Vulkan counter shim (`libduo_vk_ft.so`) + DRM `fdinfo` + `/proc` + `sysfs`:
 
 1. **GameCube *Wind Waker* `2×` HD (`12.0` render passes/frame, `424.6` draws/frame, `4.0` `vkQueueSubmit`/frame, `3.0` `vkCmdCopyImageToBuffer` EFB2RAM readbacks = `117,248 px/frame`):**
-   - **Fragment ALU bottleneck:** Dolphin generates 32-bit `int4` multi-stage TEV combiners across `1.35M` pixels (`1280×1056`) running at Adreno 610's half-rate FP32/INT32 ALU (`243 GFLOPS`) instead of native `2×`-rate FP16 (`486 GFLOPS`, half register footprint, higher wave occupancy).
+   - **Fragment ALU bottleneck:** Dolphin generates 32-bit `int4` multi-stage TEV combiners across `1.35M` pixels (`1280×1056`) running at Adreno 610's half-rate FP32/INT32 ALU (`60.51 GFLOPS` `vkpeak`) instead of native `2×`-rate FP16 (`115.47 GFLOPS` `vkpeak`, half register footprint, higher wave occupancy).
    - **Scanout & present BW:** Full `1920×1080` GPU present blit consumes shared `12.21 GB/s` LPDDR4X UMA bandwidth despite SM6125's fixed-function SDE/DPU **QSEED3** hardware upscaler sitting idle on `plane-0`.
    - **Submission bubble:** `8.6%` GPU idle bubble from synchronous EFB2RAM readbacks and inline Vulkan submission on Dolphin's single `Video thread`.
 2. **Wii *Fire Emblem: Radiant Dawn* `1×` (`11.0` render passes/frame, `267.5` draws/frame, `1.0` submit/frame, `0` readbacks):**
    - **`99.75–99.94%` pure fragment-ALU GPU-bound** at `950 MHz` — an ideal workload for native FP16 TEV + hardware QSEED3 present offload.
 3. **3DMark Ice Storm (DXVK D3D9 → Vulkan on Mesa 26.3.1 Turnip):**
-   - DXVK emits SPIR-V `float` without `RelaxedPrecision`, leaving Adreno 610's `486 GFLOPS` FP16 ALU completely idle in fragment shaders, and defaults to Mesa's static `bandwidth` autotuner instead of hardware GPU-timestamp `profiled` GMEM/sysmem selection.
+   - DXVK emits SPIR-V `float` without `RelaxedPrecision`, leaving Adreno 610's `115.47 GFLOPS` `2×`-rate FP16 ALU completely idle in fragment shaders, and defaults to Mesa's static `bandwidth` autotuner instead of hardware GPU-timestamp `profiled` GMEM/sysmem selection.
 4. **OS / IRQ Topology:**
    - `/sys/fs/cgroup/system.slice/cpuset.cpus` was already `0-3`, but **31+ routable non-GPU GICv3 hardware IRQs** defaulted to `0-7` on boot, periodically preempting BIG Cortex-A73 cores (`4-7`).
 
@@ -52,7 +52,7 @@ Instrumented on `10.55.0.1` via zero-overhead `LD_PRELOAD` Vulkan counter shim (
 | **P1-B2** | **Turnip `TU_DEBUG` GMEM / sysmem / LRZ Matrix** | `noconform`: `14.52 (-21.6%)`; `gmem`: `12.77 (-31.1%)`; `sysmem` (LRZ ON): `18.08 (-2.4%)` | `sysmem,nolrz`: `58.36 (-0.7%)` | Covered by `P2-C1` | **REJECTED** (existing GC `sysmem,nolrz` & Wii `sysmem` optimal) |
 | **P1-C** | **OS Non-GPU IRQ A53 Isolation (`duo-gamemode-ctl`)** (pin writable non-GPU GICv3 IRQs to `0-3` during gaming; restore exact `smp_affinity_list` on exit) | `18.58 / 18.62`, **`1% low 15.22 (+6.8%)`**, **`p99 55.01 ms (-13.0 ms)`** | `58.94 / 59.04`, **`1% low 52.14 (+2.15)`** | `15,724`, **`wall 126.45 s (-4.82 s)`** | **KEPT** (global `duo-gamemode-ctl`) |
 
-### P2 — Adreno 610 FP16 (`486 GFLOPS` `2×`-Rate) ALU/Occupancy, Software VRS & Mesa Turnip Compiler
+### P2 — Adreno 610 FP16 (`115.47 GFLOPS` `2×`-Rate) ALU/Occupancy, Software VRS & Mesa Turnip Compiler
 
 | ID | Candidate & Mechanism | Dolphin WW `2×` HD | Dolphin Wii FE `1×` | 3DMark Ice Storm | Visual QA & Verdict |
 |---|---|---|---|---|---|
@@ -99,7 +99,10 @@ Instrumented on `10.55.0.1` via zero-overhead `LD_PRELOAD` Vulkan counter shim (
 
 ---
 
-## 5. Phase B & Phase C Extrapolation Blueprint (Next Campaigns)
+## 5. Phase B & Phase C Extrapolation Blueprint (Now Shipped!)
+
+> [!NOTE]
+> **Completed (`2026-12-09`–`2026-12-10`):** Both follow-up campaigns below are now shipped and verified in [`phase_b_emulators_fp16_qseed3_matrix.md`](phase_b_emulators_fp16_qseed3_matrix.md) and [`phase_c_global_steam_runtime_matrix.md`](phase_c_global_steam_runtime_matrix.md), with matched **Balanced vs. Max Performance** results in [`docs/PERFORMANCE.md`](../PERFORMANCE.md#balanced-pwm--80-vs-max-performance-2016950-mhz-master-scorecard-fd48507--2026-12-10).
 
 ### Phase B — All Emulators (`PS2 ARMSX2`, `3DS Azahar`, `PPSSPP`, `Vita3K`)
 1. **PS2 (`ARMSX2 3.0.1`):**
@@ -115,7 +118,7 @@ Instrumented on `10.55.0.1` via zero-overhead `LD_PRELOAD` Vulkan counter shim (
 
 ### Phase C — Global Steam / DXVK / Windows Gaming (`duosteam-run`)
 1. **Expand Guarded `DUO_TU_FP16_FS=1` + `TU_AUTOTUNE_ALGO=profiled` Validation Across GPU-Bound Steam Catalog:**
-   - Benchmark GPU-bound Steam titles immediately benefiting from Adreno 610's `486 GFLOPS` FP16 ALU + `profiled` autotune (e.g., ***FINAL FANTASY IX*** currently `98.1%` GPU-bound at `17.16 FPS`, *Cosmic Star Heroine* `45.09 FPS`, *Disgaea PC* `54.45 FPS`, *Hyperdimension Neptunia Re;Birth1*, *Battle Chasers: Nightwar*).
+   - Benchmark GPU-bound Steam titles immediately benefiting from Adreno 610's `115.47 GFLOPS` `2×`-rate FP16 ALU + `profiled` autotune (e.g., ***FINAL FANTASY IX*** currently `98.1%` GPU-bound at `17.16 FPS`, *Cosmic Star Heroine* `45.09 FPS`, *Disgaea PC* `54.45 FPS`, *Hyperdimension Neptunia Re;Birth1*, *Battle Chasers: Nightwar*).
    - Add per-game `"tuFp16Fs": false` opt-out field in `hardware_compat_ledger.json` if any future DX9/DX11 title exhibits FP16 precision sensitivity.
 2. **Wayland QSEED3 + Optional `<0.4 ms` FP16 RCAS Post-Pass for DXVK (`540p → 1080p`):**
    - `duosteam-run` already uses `WINE_WAYLAND_RENDER_SCALE=0.5` (`960×540` QSEED3 direct scanout on `plane-0`) for Unity/DXVK titles (`FF6`, `Cat Quest`, `Evoland 2`, `Cosmic Star Heroine`); adding an optional lightweight Vulkan layer or DXVK FP16 RCAS sharpen pass brings Dolphin `P3-A2`-grade crispness to every `540p`/`675p` Steam title at `<0.4 ms` cost.

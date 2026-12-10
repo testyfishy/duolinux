@@ -1,4 +1,7 @@
-# Final-Pass Hardware, Efficiency & Cleanup Audit (Items 1–5)
+# Final-Pass Hardware, Efficiency & Cleanup Audit (Items 1–5 — Point-in-Time Snapshot, `2026-11-29`)
+
+> [!NOTE]
+> **Historical Point-in-Time Snapshot (`2026-11-29`):** Preserved for audit traceability. Subsequent milestones (`M0–M9` + Phases A–C, `fd48507`, `2026-12-10`) upgraded the stack to Lean `K1` **`7.2.11-nf-va48-a73-p2`** (`2.625 s` boot), **`Mesa 26.3.1` `0001..0007`**, **`10 ms` GPU polling**, **9-app DuoStack**, and **`52/52` Persistence + `23/23` Health (`PASS=23 WARN=0 FAIL=0`)** — see [`docs/STATE.md`](../STATE.md) and [`docs/PERFORMANCE.md`](../PERFORMANCE.md).
 
 **Device:** Retroid Pocket Duo Lite (`Qualcomm SM6125`) · Debian 13 `trixie` (`aarch64`) · KDE Plasma `6.3.6` Wayland  
 **Kernel:** `Linux duo 7.2.11-nf #12 SMP PREEMPT_DYNAMIC Sun Nov 29 01:28:15 MST 2026 aarch64`  

@@ -1,10 +1,25 @@
 # Kernel
 
-## Current: 7.2.11-nf
+## Current Production: Lean `K1` `7.2.11-nf-va48-a73-p2` (`2026-12-10`)
 
-Stock ROCKNIX ships 7.2.0 from its own SM6115 tree. This device runs **7.2.11-nf**:
-the same 79-patch device series, rebased onto the 7.2.11 stable tarball, with
-netfilter enabled so Tailscale can run in TUN mode.
+Production DuoLinux runs the custom-compiled Lean `K1` kernel **`7.2.11-nf-va48-a73-p2`** — built with **Clang `21.1.8` ThinLTO**, **`VA_BITS=48`** (required for modern FEX-Emu / Wine64 / emulator JIT address spaces), `NR_CPUS=8`, `NUMA=n`, `KVM=n`, zero stack canaries (`CONFIG_STACKPROTECTOR=n`), `-74.3%` fewer modules, and **`96` device/platform patches** (`0001..0096` under [`kernel/patches/7.2.11/`](../kernel/patches/7.2.11/README.md)):
+
+| Item | Production Value (`fd48507`, `2026-12-10`) |
+|---|---|
+| Kernel | **`7.2.11-nf-va48-a73-p2`** (`Clang 21.1.8 ThinLTO`, `VA_BITS=48`) |
+| Patch series | **`96` patches (`0001..0096`)**: 79 ROCKNIX SM6115 rebase + `0080..0096` (Q6DSP `VOL_CTRL`, `VA_DMIC`, `qnoc-sm6125`, Venus `AR50`, `aw88166` stop fault mask, `0091` DMIC power, `0092`–`0096` CPU/scheduler/thermal/mem optimizations) |
+| Device tree | Custom `phase2b.dtb` (`dtbs/qcom/sm6125-retroid-pocket-duo-lite.dtb`, exact `1804.8 MHz` little / `2016 MHz` big OPP parity & `950 MHz` GPU) |
+| Boot time & cmdline | **`2.625 s`** kernel + userspace boot; `nospectre_v2 ssbd=force-off` + `duolinux-hardened.conf` sysctl tuning |
+| Initrd | Unchanged, contains **no modules** — all boot-critical storage/display/clock drivers remain `=y` |
+| Rollback images | Kept on FAT (`KERNEL.7211nf`, `KERNEL.720nf`, `KERNEL.720`) |
+
+See [CPU_ARCHITECTURE_OPTIMIZATION_LAB.md](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md) and [PERFORMANCE.md](PERFORMANCE.md) for the Lean `K1` build methodology, `VA_BITS=48` migration, and before/after benchmarks.
+
+---
+
+## Historical Base Rebase: `7.2.11-nf` (`79`-Patch Rebase from `7.2.0`)
+
+The sections below document the initial `79`-patch rebase from stock ROCKNIX `7.2.0` onto stable `7.2.11` with netfilter enabled (before patches `0080..0096` and the Lean `K1` `VA_BITS=48` Clang ThinLTO build were layered on top).
 
 | Item | Value |
 |---|---|

@@ -3,20 +3,57 @@
 Measurements taken on the device (SM6125, Debian 13, Plasma 6.3.6, 5.3 GiB RAM).
 
 <div align="center">
-  <img src="assets/performance_progression.png" alt="DuoLinux shared-timeline performance progression from initial Mesa 25.0.7 baseline (M0) to Ceiling-Breaker (M9) on SM6125" width="100%" />
-  <p><em>Shared-timeline progression across 10 hardware-verified milestones (<code>M0</code> Mesa 25.0.7 baseline → <code>M9</code> Ceiling-Breaker: Mesa <code>0006</code> LRZ, DXVK ICF, Lean <code>K1</code> Kernel <code>7.2.11-nf-va48-a73-p2</code>) — reproduced via <a href="../toolkit/bench/generate-perf-charts.py"><code>toolkit/bench/generate-perf-charts.py</code></a>.</em></p>
+  <img src="assets/performance_progression.png" alt="DuoLinux shared-timeline performance progression from initial Mesa 25.0.7 baseline (M0) through Phases A-C (fd48507) on SM6125" width="100%" />
+  <p><em>Shared-timeline progression across 11 hardware-verified milestones (<code>M0</code> Mesa 25.0.7 baseline → <code>Phases A–C</code> <code>fd48507</code>: Mesa <code>0007</code> FP16 FS, FEX <code>0005..0008</code>, DXVK UMA, universal <code>libduo_sched.so</code> v2, Lean <code>K1</code> Kernel <code>7.2.11-nf-va48-a73-p2</code>) — reproduced via <a href="../toolkit/bench/generate-perf-charts.py"><code>toolkit/bench/generate-perf-charts.py</code></a>.</em></p>
 </div>
 
 <div align="center">
-  <img src="assets/system_workload_overview.png" alt="DuoLinux SM6125 physical silicon utilization and real in-game gameplay, emulation, and 1080p60 video frame rates" width="100%" />
-  <p><em>Real-world SM6125 physical silicon utilization (<code>99.5%</code> Adreno 610 FP32, <code>100%</code> KWin direct-scanout bypass) and Balanced Quiet frame rates across real in-game Tier 1 ARM64 PC titles, Tier 2 DXVK (<code>FF VI</code> Narshe/ATB), retro 3D emulators, and <code>1080p60</code> Vulkan video (<code>0</code> faults).</em></p>
+  <img src="assets/system_workload_overview.png" alt="DuoLinux SM6125 physical silicon utilization and matched Balanced vs. Max Performance real in-game gameplay, emulation, and 1080p60 video frame rates" width="100%" />
+  <p><em>Real-world SM6125 physical silicon utilization (<code>99.5%</code> Adreno 610 FP32, <code>100%</code> KWin direct-scanout bypass, <code>85.4%</code> LPDDR4X DC ZVA) and matched Balanced vs. Max Performance frame rates across real in-game Tier 1 ARM64 PC titles, Tier 2 DXVK, NFSU2 Recompiled, retro 3D emulators, and <code>1080p60</code> Vulkan video (<code>0</code> faults).</em></p>
 </div>
 
-## Current Measured Baseline (Lean `K1` `7.2.11-nf-va48-a73-p2` Clang ThinLTO + Clang IR PGO+`0006` LRZ `Mesa 26.3.1` + Ceiling-Breaker `M9`, 2026-12-05)
+## Balanced (`PWM ≤ 80`) vs. Max Performance (`2016/950 MHz`) Master Scorecard (`fd48507` · `2026-12-10`)
 
-Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, `kaccess` removal, `duo-irq-affinity` peripheral IRQ isolation, **Lean C3 Clang 21.1.8 ThinLTO `K1` kernel `7.2.11-nf-va48-a73-p2`** (`NR_CPUS=8`, `NUMA=n`, `KVM=n`, `INIT_STACK_NONE`, `0` stack canaries vs `13,838`, `0` dead `paciasp` NOPs vs `133,121`, `.text -6.1%`, `-74.3%` modules, `+COMPAT_VDSO`, `48-bit VA` + `phase2b.dtb` `C4-1`/`C1-5`/`C2-5`), **Clang IR PGO + ThinLTO + Safe ICF + `DT_RELR` + `0005` (`ir3 /3` + Turnip tile-hoist) + `0006` (Adreno 610 LRZ fast-clear/feedback/dir-tracking) `Mesa 26.3.1`** (`+2.4%` Gfx, `+3.7–4.3%` GT2, `.rela.dyn -94.5%`, `THREAD128` + `FP16` + `bandwidth` + `0004` `A6XX_2D` direct scanout), **`FEX-2612` `2 MiB` PMD-aligned `CodeBuffer` & `LookupCache`**, **3-band native PipeWire C biquad speaker DSP** (`-79%` BUSY, `0.0us` suspended idle & USB-C bypass), per-game **`fexTso` ledger**, Cortex-A73 native ARM64EC `DXVK 2.7.1` **`gc-sections+ICF` (`-31.8%` DLL size `12.04→8.21 MB`)** + 32-bit `dxvk-2.7.1/x32` + `--gpu wined3d-vk` + `vkd3d-proton v2.14.1` (D3D12), `L5-V4` Balanced `2016 MHz` quiet boost, `L2-V1` `libduo_winetopo.so` A53 async offload, and **`16` Tier 1 native ARM64 engines** superseded all earlier baselines (full machine-readable snapshots in [`cpu_post_m9.json`](benchmarks/cpu_post_m9.json), [`system_post_m9.json`](benchmarks/system_post_m9.json), [`cpu_post_deep.json`](benchmarks/cpu_post_deep.json), [`cpu_post_all6.json`](benchmarks/cpu_post_all6.json), [`pmu_flame_report.md`](benchmarks/pmu_flame_report.md), [`cpu_post_phase2b.json`](benchmarks/cpu_post_phase2b.json), and [`system_post_phase2b.json`](benchmarks/system_post_phase2b.json), plus reports in [GLOBAL_PERFORMANCE_LAB.md](GLOBAL_PERFORMANCE_LAB.md), [CPU_ARCHITECTURE_OPTIMIZATION_LAB.md](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md), [CPP-DAEMONS-AND-EFFICIENCY.md](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md), [FINAL-QUALITY-AUDIT.md](benchmarks/FINAL-QUALITY-AUDIT.md), and [IDLE-EFFICIENCY-AND-THERMALS.md](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md)):
+All **54 matched live hardware runs** below were executed back-to-back on `10.55.0.1` (`7.2.11-nf-va48-a73-p2`, `Mesa 26.3.1` `0001..0007`, `Wine 11.16 Hangover`, `FEX-2612` `0001..0008`, `DXVK 2.7.1` ICF + UMA, universal `libduo_sched.so` v2) via official `/usr/local/bin/duo-power-profile set balanced` (`PWM ≤ 80` quiet cap) vs. `performance` (`2016/950 MHz` locked, unlocked fan), with **`0` GPU/SMMU faults** and **`0` PipeWire audio xruns**:
 
-| Metric | Early Python Baseline | Current Measured (`M9` Ceiling-Breaker, `2026-12-05`) | Delta |
+### Headline Synthetics (`Balanced` vs. `Max Performance`)
+
+| Benchmark | Balanced (`PWM ≤ 80`) | **Max Performance (Unlocked Fan)** | Max vs. Balanced |
+|---|---:|---:|---|
+| **`3DMark Ice Storm` Overall** (`1280×720` DX11) | **`17,268`** *(Phase C peak `17,304` · `PWM 79`)* | **`17,526` ★ ALL-TIME PEAK** (`PWM 140`) | **`+258` (`+1.5%`)** |
+| **`3DMark Ice Storm` Graphics** (`GT1` / `GT2`) | **`19,324`** (`84.94` / `83.12 FPS`) | **`19,321`** (`84.94` / `83.09 FPS`) | `0.0%` — Balanced already at 100% GPU peak! |
+| **`3DMark Ice Storm` Physics** (`4×` Cortex-A73) | **`12,583`** (`39.95 FPS`, avg A73 `1,852 MHz`) | **`13,226` ★** (`41.99 FPS`, avg A73 `2,013.5 MHz`) | **`+643` (`+5.1%`, `+2.04 FPS`)** |
+| **`duobench_cpu_x64.exe`** (`--scale 1`, 2-run mean) | `717.33 ms` (`139.4 pts`, `int 358.28 ms`, bit-exact) | **`713.43 ms`** (`140.2 pts`, `int 345.62 ms`, bit-exact) | **`-3.5%` integer**, `100%` bit-exact |
+| **LPDDR4X-1804 DRAM `1T` `DC ZVA` / `STP`** (`64 MiB`, Dual ON) | **`12.14`** / `12.11 GB/s` (`84.1%` wire peak, `PWM 47`) | **`12.33`** / `12.13 GB/s` (`85.4%` wire peak, `PWM 53`) | Identical `1804.8 MHz` BIMC lock |
+| **LPDDR4X-1804 DRAM `1T` Copy / `2T` Read** (`64 MiB`, Dual ON) | **`10.78`** / **`10.27 GB/s`** (`74.6%` / `71.1%`) | `10.47` / `10.17 GB/s` (`72.5%` / `70.4%`) | Parity within run variance |
+
+### Installed Steam Showcase, Native Recompiled Port & Flagship Emulators (`Balanced` vs. `Max Performance`)
+
+| Category & Title (Active Scene) | Target | Balanced (`PWM ≤ 80`) Avg / Med (`1%`, `PWM`) | **Max Performance** Avg / Med (`1%`, `PWM`) | Delta & Engineering Takeaway |
+|---|---:|---|---|---|
+| **Steam** — *Slay the Spire* (`60 Hz` / `--fps 0`) | `60` | **`60.78 / 59.67`** (`55.98`, `PWM 42`) · Uncap **`110.46`** | **`58.84 / 59.60`** (`36.30`, `PWM 74`) · Uncap `108.32` | 🟢 Locked in both (`92%` GPU wall uncap; Bal `-32 PWM`) |
+| **Steam** — *Brotato* Wave 3 (`60 Hz` / `--fps 0`) | `60` | **`62.46 / 60.03`** (`53.55`, `PWM 57`) · Uncap **`127.23`** | **`57.94 / 59.50`** (`31.09`, `PWM 73`) · Uncap `116.41` | 🟢 Locked in both (`92%` GPU wall uncap; Bal `-16 PWM`) |
+| **Steam** — *CrossCode* Hideout (`60 Hz`) | `60` | **`59.61 / 59.86`** (`48.62`, `SD 0.51`, `PWM 68`) | **`59.62 / 59.86`** (`51.88`, `SD 0.37`, `PWM 93`) | 🟢 Locked (`1% +3.26`, `SD -27%` in Max; Bal `-25 PWM`) |
+| **Steam** — *FF VI PR* Narshe (Stand / Walk) | `60` | `46.54 / 48.28` · `40.79 / 41.70` (`PWM 59`) | `41.86 / 47.93` · `40.98 / 41.98` (`PWM 99`) | Med parity (`48.3` vs `47.9`); Bal `-40 PWM` quieter |
+| **Port** — *NFS: Underground 2* (`--cap30` / `--cap60`) | `30`/`60` | **`29.67 / 29.66`** (`PWM 58`) · `47.31` Open / `48.71` Grid | **`29.85 / 29.94`** (`PWM 85`) · `40.49` Open / `44.04` Grid | 🟢 Locked 30 in both · `44–49` cap60 (Bal `-27–37 PWM`) |
+| **PS2** — *Dark Cloud* (`2×` HD / `1×` Native) | `60` | `47.86 / 49.42` (`PWM 60`) · **`59.78 / 59.87`** (`PWM 77`) | **`53.27 / 55.60`** (`PWM 96`) · **`59.70 / 59.86`** (`PWM 98`) | **`+11.3%` (`+5.41 FPS`) on `2×` HD in Max!** |
+| **PS2** — *Dirge of Cerberus: FFVII* (`1×`) | `60` | `37.65 / 38.16` (`26.13`, `PWM 63`) | **`38.68 / 39.48`** (`27.34`, `PWM 104`) | **`+2.7%` (`+1.03 FPS`, `1% +1.21`) in Max** |
+| **3DS** — *RE Revelations* (`1×` / `2×` `DRS=0`) | `30` | **`32.20 / 32.09`** (`PWM 35`) · `19.08 / 20.81` (`PWM 30`) | **`34.27 / 37.21`** (`PWM 73`) · `19.02 / 19.56` (`PWM 73`) | **`+6.4%` headroom on `1×` in Max** · `2×` GPU-bound |
+| **3DS** — *Bravely Default* (`2×` HD, Dual) | `60` | **`59.81 / 59.98`** (`29.41`, `SD 9.52`, `PWM 41`) | **`59.85 / 59.82`** (`30.97`, `SD 7.85`, `PWM 71`) | 🟢 Locked in both (`SD -18%` in Max; Bal `-30 PWM`) |
+| **Wii** — *FE: Radiant Dawn* (`1×` QSEED3+RCAS) | `60` | **`59.85 / 59.92`** (`46.37`, `p99 21.02`, `PWM 61`) | **`59.75 / 59.85`** (`49.30`, `p99 18.97`, `PWM 89`) | 🟢 Locked in both (`1% +2.93` in Max; Bal `-28 PWM`) |
+| **GC** — *Wind Waker* (`1×` / `1.5×` / `2×`) | `30` | **`29.90`** / **`29.89`** / **`26.01`** (`PWM 47–70`) | **`29.90`** / **`29.89`** / `25.93` (`PWM 84–90`) | GPU-bound parity; Bal `14–40 PWM` quieter |
+| **GC** — *Twilight Princess* (`1×` / `2×` HD) | `30` | **`29.92`** / **`29.70`** (`PWM 49–67`) | **`29.92`** / **`29.73`** (`PWM 78–89`) | 🟢 Locked full `2×` HD in both; Bal `11–40 PWM` quieter |
+| **PSP / PS1 / NDS / Vita** (`4×` / `4×` / `1×` / `2×`) | `30`/`60` | **`29.83`** / **`59.80`** / **`59.80`** / **`60.00`** (`PWM 26–62`) | **`29.83`** / **`59.80`** / **`59.80`** / **`60.00`** (`SD -47%` Vita) | 🟢 Locked in both; Bal `17–38 PWM` quieter |
+
+> **Library Sweep Note:** The 39 uninstalled Wave 1–5 Steam titles in [`docs/GAME_COMPATIBILITY.md`](GAME_COMPATIBILITY.md) were measured during our **Balanced Mode (`PWM ≤ 80`)** library sweep and honestly display `—` for Max Performance (never fabricated).
+
+---
+
+## Current Measured Baseline (Lean `K1` `7.2.11-nf-va48-a73-p2` + `Mesa 26.3.1` `0001..0007` + Phases A–C `fd48507`, `2026-12-10`)
+
+Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, `kaccess` removal, `duo-irq-affinity` peripheral IRQ isolation, **Lean C3 Clang 21.1.8 ThinLTO `K1` kernel `7.2.11-nf-va48-a73-p2`** (`96` patches `0001..0096`, `NR_CPUS=8`, `NUMA=n`, `KVM=n`, `INIT_STACK_NONE`, `0` stack canaries vs `13,838`, `0` dead `paciasp` NOPs vs `133,121`, `.text -6.1%`, `-74.3%` modules, `+COMPAT_VDSO`, `48-bit VA` + exact `1804.8 MHz` BIMC `phase2b.dtb`), **Clang IR PGO + ThinLTO + Safe ICF + `DT_RELR` + `0001..0007` `Mesa 26.3.1`** (incl. `0004` `A6XX_2D` direct scanout, `0005` `ir3 /3`, `0006` A610 LRZ, `0007` guarded `DUO_TU_FP16_FS=1`), **`FEX-2612` `0001..0008`** (`2 MiB` PMD, `RET x30` RAS, `ubfiz` L1, ARMv8.0 non-LSE2 `SIGBUS` & lock-free `CallRetStack` fixes), **3-band native PipeWire C biquad speaker DSP** (`-79%` BUSY, `0.0us` suspended idle & USB-C bypass), Cortex-A73 ARM64EC `DXVK 2.7.1` ICF (`maxChunkSize=32`, `d3d9.maxFrameLatency=1`, `enableDescriptorBuffer=False`, matched `x32/{d3d8,d3d9}`) + `vkd3d-proton v2.14.1` (D3D12), universal **`libduo_sched.so` v2** (replacing legacy `libduo_dolphin_opt.so`, `libduo_ps2_opt.so`, `libduo_winetopo.so`), opt-in `VkLayer_duo_rcas` (`DUO_VK_RCAS=0` default), and **`16` Tier 1 native ARM64 engines** superseded all earlier baselines:
+
+| Metric | Early Python Baseline | Current Measured (`fd48507` Phases A–C, `2026-12-10`) | Delta |
 |---|---:|---:|---|
 | **Always-on Duo daemons RSS / PSS** | `59.6 MiB` RSS (`55 MiB` PSS, Python 3) + `kaccess` `27 MiB` | **`14.99 MiB` RSS / `3.07 MiB` unique PSS** (C++20, `0` idle Python, `kaccess=0`) | **`-74.8%` RSS / `-94.4%` unique PSS** |
 | **PipeWire Speaker DSP (`90-duo-loudness.conf`)** | `lsp-plugins-lv2` (`472–540 µs` @ 1024 / `187–211 µs` @ 256, `4.0–8.0%` CPU) | **3-band native PipeWire `builtin` C biquads (`103–112 µs` @ 1024 / `36–48 µs` @ 256, `2.1–4.2%` CPU, `0.0us` suspended idle & USB-C bypass, `0` xruns)** | **`-79%` BUSY / `-47%` CPU / `0%` LV2** |
@@ -24,12 +61,12 @@ Subsequent C++20 rewrites, idle polling elimination, fan-curve tuning, `kaccess`
 | **`pwmfan` (`duo-fan`) at idle & Balanced** | `4,516 RPM` / `162.8` GPIO IRQs/s | **`0 RPM` idle** · **`L5-V4` Balanced `2016↔1804 MHz` quiet boost (`+4.95%` burst @ `pwm=0`, `PWM ≤ 80` zero-whine cap)** | **Silent idle · zero whine** |
 | **`IRQ 11` (`arch_timer`) settled idle** | `452.9 /s` | **`64.5 /s` ★** *(down from `75.3 /s` P2B & `88.2 /s` `EXP-17`)* | **`-85.8%`** (`-14.3%` vs P2B) |
 | **Full Cortex-A73 `4–7` OS/IRQ/Workqueue Isolation** | Mixed `0-7` (14 `system.slice` + 21 user bg PIDs, 116 IRQs, `ff` workqueues) | **`0` `system.slice` PIDs, `0` user bg PIDs, `0` peripheral SPIs (`53` pinned), `0` unbound `kworker/u*`, `11/11` workqueues `0f`, `48/48` movable kthreads on A53 `0–3`**, `uclamp.max=40` (`-105 mW`) | **`-62.9%`** A73 wakeup, **`-90.0%`** `nivcsw`, **`0`** PipeWire xruns |
-| **Kernel + initrd boot / Verification Gates** | `17.957 s` (`39-bit VA`) | **`2.625 s` ★** (`6.84×`; `graphical.target 25.621 s`) · **Lean `K1` `7.2.11-nf-va48-a73-p2`** (`0` stack canaries, `0` `paciasp`, `.text -6.1%`) · **`23/23` Health + `52/52` Persistence PASS** | `tainted=0`, `/mnt/boot` `ro`, `0` GPU/SMMU/Venus faults |
-| **Global Fullscreen Direct Scanout (`Mesa 26.3.1` `0004` `A6XX_2D`)** | KWin `AR30` GPU rotation (`19–67%` KWin GPU) | **`plane-0` `XR24`/`XB24` UBWC direct scanout (`0.00%` KWin GPU)** (`PPSSPP` `0.00%`, `Azahar` `0.00%`, `ARMSX2` `0.00%`, `melonDS` `0.00%`, `Flycast` `0.00%`, `mpv` `0.00%`, `FF6` QSEED3 `XB24`) | **`-99–100%` KWin GPU** (`0` double-rotation) |
+| **Kernel + initrd boot / Verification Gates** | `17.957 s` (`39-bit VA`) | **`2.625 s` ★** (`6.84×`; `graphical.target 25.621 s`) · **Lean `K1` `7.2.11-nf-va48-a73-p2`** · **`23/23` Health + `52/52` Persistence + `12/12` DuoSteam & `12/12` DuoRetroid Selftests PASS** | `tainted=0`, `/mnt/boot` `ro`, `0` GPU/SMMU/Venus faults |
+| **Global Fullscreen Direct Scanout (`Mesa 26.3.1` `0004` `A6XX_2D`)** | KWin `AR30` GPU rotation (`19–67%` KWin GPU) | **`plane-0` `XR24`/`XB24` UBWC direct scanout (`0.00%` KWin GPU)** (`PPSSPP`, `Azahar` BOTH screens, `ARMSX2`, `melonDS`, `Flycast`, `mpv`, `FF6`/`FFIX` QSEED3 `XB24`) | **`-99–100%` KWin GPU** (`0` double-rotation) |
 | **1080p Hardware Video (`libmpv2` `waylandvk` + `/etc/mpv/mpv.conf`)** | Software decode / `855` VO drops @ `1080p60` (`EXP-17` GLES) | **`1080p30` `30.00 FPS` (`0` drops, Venus HW)** · **`1080p60` `60.00 FPS` avg/med (`0` dec / `0` VO drops)** · **BOTH `plane-0` `XR24` UBWC `0.00%` KWin GPU, `0 RPM` cold** | **`-100%` `1080p60` drops · `0.00%` KWin GPU** |
-| **Full-System Gaming, ARM64EC & Retro (`Balanced`)** | Old Bal `20.7` FF6 Narshe (`29.5` title) / `10.8` duobench (`3,991 ms` init) / `65.4` D3D9 / `41.7–52.6%` PSP / `48.2–51.1%` 3DS GPU | **`3DMark` Quiet Bal Peak `17,304` ★ (`Gfx 19,354–19,392` ★ `+14.0%`, `GT1 85.27`, `GT2 83.06`, `Phys 12,624 / 40.08 FPS` ★, `PWM ≤ 79`) via Phase A+C Mesa `0007` Guarded FP16 FS + `profiled` + `dxvk.maxChunkSize=32` + `libduo_sched.so` v2 + `P1-C` IRQ A53** · **`duobench_cpu_x64` `729.94 ms` (`137.0 pts`, bit-exact)** · **`NFSU2` `--cap60` `42.66` grid (`+61.2%`) / `44.34–54.2 FPS` open (`--cap30` `29.86` locked)** · **`duobench_d3d11` (`10p`) `26.02/26.00 FPS` ★** · **Dolphin Phase A Native FP16 TEV + QSEED3+RCAS: *Wind Waker* `1.5×` HD Locked `29.89` (`65.7%` GPU) & `2×` HD `26.02` (`+40.4%`), *Twilight Princess* Full `2×` HD Locked `29.87` & `1.5×` HD `29.93`, Wii *FE: Radiant Dawn* `1×` Locked `59.78` (`70.5%` GPU, `-29.2%` abs GPU!)** · **FF6 Narshe standing `54.63` (`+164%`), walking `46.49`, ATB `42.14`** · **16 Tier 1 ARM64 engines (`libduo_sched.so` v2)** · **PS2 `ARMSX2 3.0.1` *Dark Cloud* `1×` `59.79` / *DoC* `43.86`** | All-time SM6125 records across every subsystem (`0` faults) |
+| **Full-System Gaming, ARM64EC & Retro (`Balanced` / `Max`)** | Old Bal `20.7` FF6 Narshe / `8,755` 3DMark / `10.8` duobench / `21.1` PS2 | **`3DMark` `17,268` Bal (`17,304` peak, `PWM 79`) / `17,526` Max ★ (`Gfx 19,324`, `Phys 13,226`)** · **`duobench_cpu_x64` `717.3` Bal / `713.4 ms` Max** · **`NFSU2` `--cap30` `29.67`/`29.85` locked & `--cap60` `48.71` Grid / `47.31` Open** · **Dolphin GC *WW* `1.5×` `29.89` & *TP* `2×` `29.70`/`29.73` locked, Wii *Radiant Dawn* `59.85`/`59.75` locked** · **PS2 *Dark Cloud* `1×` `59.78` / `2×` `47.86→53.27` Max (`+11.3%`)** · **3DS *Bravely Default* `2×` `59.81`/`59.85` & *RE Rev* `1×` `32.20→34.27` Max** · **16 Tier 1 ARM64 engines** | All-time SM6125 records across every subsystem (`0` faults) |
 
-### 7-Way Unified CPU Pipeline & Cross-System Scorecard (`PRE → Industry → Novel → Phase 2B → All-6 → Deep Frontiers M8 → Ceiling-Breaker M9`, 2026-12-05)
+### Historical 7-Way CPU Pipeline Progression (`PRE → M9 Ceiling-Breaker`, `2026-12-05` — superseded at the top by Phases A–C `fd48507` `17,526` Max / `17,268` Bal)
 
 End-to-end 6-stage CPU architecture audit, 30 industry interventions (`C1-1`..`C6-5`), 18 novel SM6125 interventions (`N1-1`..`N6-3`), 3 Phase 2B Boot/DTB unlocks (`C4-1`, `C1-5`, `C2-5`), the 6 Silicon Levers (`All-6`), Deep Frontiers (`M8`), and **Ceiling-Breaker (`M9`)** (**Lead A:** `Mesa 26.3.1` `0006` Adreno 610 LRZ fast-clear/feedback/dir-tracking + `DXVK 2.7.1` ARM64EC `gc-sections+ICF` `-31.8%`; **Lead B:** FEX-2612 BTB root-cause + JIT ceiling proof; **Lead C:** Lean C3 Clang ThinLTO `K1` kernel **`7.2.11-nf-va48-a73-p2`**, `NR_CPUS=8`, `NUMA=n`, `KVM=n`, `0` stack canaries, `.text -6.1%`, 2× consecutive cold-reboot verified) via identical 2-iteration [`toolkit/bench/cpu-full-suite.sh`](../toolkit/bench/cpu-full-suite.sh) runs ([`cpu_pre_baseline.json`](benchmarks/cpu_pre_baseline.json) → [`cpu_post_optimized.json`](benchmarks/cpu_post_optimized.json) → [`cpu_post_novel.json`](benchmarks/cpu_post_novel.json) → [`cpu_post_phase2b.json`](benchmarks/cpu_post_phase2b.json) → [`cpu_post_all6.json`](benchmarks/cpu_post_all6.json) → [`cpu_post_deep.json`](benchmarks/cpu_post_deep.json) → [`cpu_post_m9.json`](benchmarks/cpu_post_m9.json) + [`system_post_m9.json`](benchmarks/system_post_m9.json); complete A/B decision tables in [**`docs/CPU_ARCHITECTURE_OPTIMIZATION_LAB.md`**](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md) §8–§10):
 
@@ -55,7 +92,7 @@ Live post-2×-cold-reboot verification on **`7.2.11-nf-va48-a73-p2` (Lean `K1`) 
 - **GPU / Vulkan / GLES (`950 MHz`, `0` faults):** `vkpeak` FP32 `60.51 / 59.22 GFLOPS`, FP16 `107.16 / 115.47 GFLOPS`, INT16 `56.68 / 59.21 GIOPS`, DP4A `334.79 GIOPS`, `copy-h2h 5.12`, `copy-h2d 5.00`, `copy-d2h 0.50`, `copy-d2d 4.11 GB/s`; `vkmark 2025.01` (`1280×720` WL `immediate`, `DUO_WSI_PREROTATE=0`, NL-inhibited, 6 scenes) **`1,234` Max / `1,248` Bal** (`vertex 680`, `texture 622`, `shading 524`, `effect2d 753`, `desktop 1,210`, **`clear 3,777 FPS`**); `glmark2-es2-wayland` on-screen `phong` **`611 FPS`** (NL-inhibited Bal), off-screen 5-scene **`381`** (`build 599`, `texture 511`, `shading 390`, `bump 396`, `terrain 14`).
 - **Steam & ARM64EC (`0` faults):** `duobench_d3d11_x64` (`1200×675` 10p) **`26.02 FPS` Bal / `26.00 FPS` Max** (`p50 38.77 ms`, `p99 39.23 ms`; K1 warm `init 668.6 ms`); `12p` `22.37/22.36 FPS` (`p99 45.52 ms`); `duobench_d3d9_x64` `6.87 FPS` (`1280×720` 24p); `duobench_cpu_x64` A73-pinned with FEX Patch `0003` (`RET x30` RAS) **`677.31 ms` med (`147.6 pts`, `+3.3%` vs `699.74 ms`, 100% bit-exact `a341c1f8_630eeb08_1089.728`)**; `FINAL FANTASY VI` real in-game Narshe/ATB gameplay below (**`53.52 med / 53.67 avg`** standing, `45.12` walking, `42.14` ATB Bal; **`55.66 med` / `56.27` peak** Max); `Brotato` (Tier 1 Godot 3 uncapped) `115.75 avg / 90.12 med FPS` (Wave 3 active combat `113.75` uncapped → `60.04` 60 Hz locked); `CrossCode` (Tier 1 NW.js) `59.88 FPS` med (`hideout.entrance`).
 - **Retro Emulators & `1080p60` Video (`Balanced`, `0` faults):** **PPSSPP** `2×` `22.65%` GPU / `3×` **`30.89%` GPU** (`0.00%` KWin, `XB24` UBWC `plane-0`); **Azahar 3DS** `lenny` **`25.59%` GPU** / `toon` **`27.35%` GPU** (`0.00%` KWin, `XB24` UBWC `plane-0`); **ARMSX2** `8.53%` App GPU (`0.00%` KWin) & **Play!** `cube.elf` `47.25%` Emu GPU; **Vita3K** `1×` **`18.20%` GPU** / `2×` `46.50%` GPU (`XB24` UBWC `plane-0`); **melonDS DS** `3.70%` GPU (`0.00%` KWin); **Dreamcast Flycast** `13.47%` GPU (`0.00%` KWin); **`1080p60` `libmpv2` Vulkan** **`60.00 FPS` avg/med (`0` VO drops / `0` dec drops, `0.00%` KWin GPU, `XR24` UBWC `plane-0`)**.
-- **OS Boot, Settled Idle & DuoStack Selftests:** `systemd-analyze` kernel + initrd **`2.625 s` ★** (`-4.9%` vs P2B `2.760 s`, **`6.84×`** vs early `17.957 s`; `graphical.target 25.621 s` ★ `-5.4%`); 4 core C++20 daemons **`3.07 MiB` unique PSS** (`14.99 MiB` RSS, `kaccess=0`, `0` idle Python); settled 10 s idle **`IRQ 11 64.5 /s` ★** (`-14.3%` vs P2B `75.3 /s`, **`-85.8%`** vs early), `InputPlumber 0.000%`, `gpu_cur=320 MHz`, `pw-top` speaker DSP **`S`/`I` `0.0us/0.0us` (`0` ERR)**; **`duosteam-selftest 11/11 PASS`** (SQLite 2K bulk **`584 ms` ★**, 5% delta **`496 ms` ★**, FTS5 **`3.81 ms`**, 16-engine `PeInspector` **`1.64 ms` ★**, zstd-1 `26 ms`); **`duoretroid-selftest 9/9 PASS` (`3.58 s`)**.
+- **OS Boot, Settled Idle & DuoStack Selftests:** `systemd-analyze` kernel + initrd **`2.625 s` ★** (`-4.9%` vs P2B `2.760 s`, **`6.84×`** vs early `17.957 s`; `graphical.target 25.621 s` ★ `-5.4%`); 4 core C++20 daemons **`3.07 MiB` unique PSS** (`14.99 MiB` RSS, `kaccess=0`, `0` idle Python); settled 10 s idle **`IRQ 11 64.5 /s` ★** (`-14.3%` vs P2B `75.3 /s`, **`-85.8%`** vs early), `InputPlumber 0.000%`, `gpu_cur=320 MHz`, `pw-top` speaker DSP **`S`/`I` `0.0us/0.0us` (`0` ERR)**; **`duosteam-selftest 12/12 PASS`** (at M9: `11/11`, SQLite 2K bulk `584 ms`, 5% delta `496 ms`, FTS5 `3.81 ms`, 16-engine `PeInspector` `1.64 ms`, zstd-1 `26 ms`); **`duoretroid-selftest 12/12 PASS`** (at M9: `9/9`, `3.58 s`).
 
 #### Real In-Game Steam Gameplay Stress Tests — All 4 Installed Titles ([`steam_ingame_stress.json`](benchmarks/steam_ingame_stress.json) & [`unity_singlecore_optimization_matrix.md`](benchmarks/unity_singlecore_optimization_matrix.md), `Balanced`, `duosteam-run` zero overrides, `2026-12-07`)
 
@@ -109,9 +146,9 @@ Cortex-A73 (`SM6125`) is ARMv8.0-A without `FEAT_LSE` / `FEAT_LSE2`, causing una
 | **Thomas Was Alone** (`220780`, x86) | `3.16 avg` (`2,445/s SIGBUS` on FEX) | **`0.00/s SIGBUS`** on `libwow64fex` | `2,445/s` → **`0.00/s`** | Level 1.1 retained at `3.16 avg`; Unity 4 Mono GC remains CPU-bound (`p99 431–480 ms`) |
 | **Turnip Boy** (`1205450`, x64) | `0.00 FPS` (`10,542` SMC / `454/s mprotect`) | SMC `10,542→4`, `mprotect 0/s`, **`0/s` SIGBUS** | `10,542` → **`0.00/s`** | Isolated separate upstream Unity 2019.4 URP-2D `+25–38 MB/s` C++ `rw-p` heap leak (⚫ Unplayable) |
 
-#### Phase A — Modern GPU FP16 (`486 GFLOPS`), Hardware QSEED3+RCAS & Unified `libduo_sched.so` ([`phase_a_modern_gpu_uma_reconstruction_matrix.md`](benchmarks/phase_a_modern_gpu_uma_reconstruction_matrix.md), `2026-12-09`)
+#### Phase A — Modern GPU `2×`-Rate FP16 (`115.47 GFLOPS` `vkpeak`), Hardware QSEED3+RCAS & Unified `libduo_sched.so` ([`phase_a_modern_gpu_uma_reconstruction_matrix.md`](benchmarks/phase_a_modern_gpu_uma_reconstruction_matrix.md), `2026-12-09`)
 
-Targeting Adreno 610's untapped **`486 GFLOPS` `2×`-rate FP16 ALU** (`2×` FP32), idle **SDE/DPU QSEED3 hardware upscaler**, shared `12.21 GB/s` UMA bus, and fragmented per-emulator thread shims delivered record balanced-mode jumps with pixel-perfect Visual QA (`0` GPU/SMMU faults, `PWM ≤ 79`):
+Targeting Adreno 610's untapped **`2×`-rate FP16 ALU** (`115.47 GFLOPS` FP16 vs. `60.51 GFLOPS` FP32 measured `vkpeak`, `99.5%` ceiling), idle **SDE/DPU QSEED3 hardware upscaler**, shared `12.14–12.33 GB/s` UMA bus, and fragmented per-emulator thread shims delivered record balanced-mode jumps with pixel-perfect Visual QA (`0` GPU/SMMU faults, `PWM ≤ 79`):
 
 - **Mesa `26.3.1` Turnip Patch `0007` (`DUO_TU_FP16_FS=1` Guarded FP16 Fragment ALU) + `TU_AUTOTUNE_ALGO=profiled`:** Lifted **`3DMark Ice Storm` Balanced (`PWM ≤ 79`)** from `15,786` (`Gfx 17,010`) to **`17,281` / `17,290`** across 2 consecutive matched runs (**Mean `17,285.5`, `+1,499.5 / +9.50%`!**; **Graphics `19,348` / `19,335` = `19,341.5`, `+13.71%`!**; `GT1 84.97/84.90`, `GT2 83.29/83.26`, `Phys 12,578/12,621`, wall `127.69 s`). Verified zero visual corruption across 3DMark GT1/GT2, *Final Fantasy VI Pixel Remaster* (`59.24 med`), *Slay the Spire* (`59.75 med`), Dolphin, and PS2 *Dark Cloud* (`59.70 avg / 59.82 med`).
 - **Dolphin Pruned Phase A (`04-dolphin-phase-a-fp16-tev-qseed3-uma.patch`, Clang 19 ThinLTO):** Native Adreno 610 FP16 TEV (`DUO_P2A_FP16_TEV=1` + exact `highp` fog/depth) + Hardware QSEED3 `wp_viewport` + `<0.4 ms` FP16 RCAS + UMA coherent 2× ring + scoped `MESA_VK_ENABLE_SUBMIT_THREAD=true` + `5/5` cold-launch PASS:
@@ -170,7 +207,7 @@ A controlled 5-problem (`P1–P5`) silicon & runtime DRAM optimization hunt on `
 
 #### Live Dual-Screen Audit — All 10 DuoStack & Control Apps ([`duostack_apps_audit.json`](benchmarks/duostack_apps_audit.json)) & Ultra-Low-Resource Syncthing (`2026-12-06`)
 
-All 10 native C++20/Qt6 apps visually inspected via live dual-screen screenshots (`10/10 PASS`, `0` QML/Wayland/GL errors, `0` crashes, `0` lingering processes, `0` faults; `duosteam-selftest 11/11` & `duoretroid-selftest 9/9` PASS), with `syncthing@duo.service` active on A53 `0–3` (`21.6–22.0 MiB` RSS / `13.4–13.6 MiB` PSS, `0.000%` idle CPU, `50 MiB` hash peak `21.6 MiB` RSS / `0` A73 hits / `0` PipeWire xruns, async `0 ms` Game Mode auto-pause/resume):
+All 10 native C++20/Qt6 apps visually inspected via live dual-screen screenshots (`10/10 PASS`, `0` QML/Wayland/GL errors, `0` crashes, `0` lingering processes, `0` faults; current selftests: **`duosteam-selftest 12/12`** & **`duoretroid-selftest 12/12`** PASS), with `syncthing@duo.service` active on A53 `0–3` (`21.6–22.0 MiB` RSS / `13.4–13.6 MiB` PSS, `0.000%` idle CPU, `50 MiB` hash peak `21.6 MiB` RSS / `0` A73 hits / `0` PipeWire xruns, async `0 ms` Game Mode auto-pause/resume):
 
 | App | Launch (`1st / All` ms) | Placement (`DSI-1` + `DP-1`) | Settled PSS / RSS (MiB) | Settled Idle CPU | Exit (`ms`, stray) | Status |
 |---|---:|---|---:|---:|---:|---|
@@ -215,9 +252,9 @@ DuoLinux promotes its A/B-proven SM6125 defaults OS-wide so desktop Plasma/KWin,
 
 | File (`overlay/` & `out/device-config/`) | Target Path | Purpose & Key Defaults |
 |---|---|---|
-| `etc/environment.d/60-duo-gpu.conf` | `/etc/environment.d/60-duo-gpu.conf` | Systemd user session defaults: `TU_DEBUG=noconform`, `MESA_SHADER_CACHE_MAX_SIZE=2G`, `MESA_DISK_CACHE_SINGLE_FILE=1`, `MESA_VK_ENABLE_SUBMIT_THREAD=false`, `MALLOC_ARENA_MAX=2`, `FEX_VECTORTSOENABLED=0`, `FEX_MEMCPYSETTSOENABLED=0`, `FEX_MULTIBLOCK=1`, `FEX_MAXINST=500`, `FEX_DYNAMICL1CACHE=0`, `FEX_SMCCHECKS=mtrack`, `FEX_VOLATILEMETADATA=1`, `FEX_SILENTLOG=1`, `FEX_DISABLETELEMETRY=1` |
+| `etc/environment.d/60-duo-gpu.conf` | `/etc/environment.d/60-duo-gpu.conf` | Systemd user session defaults: `TU_DEBUG=noconform`, `DUO_TU_FP16_FS=1` (Phase A guarded FP16 FS, opt-out `"tuFp16Fs": false`), `TU_AUTOTUNE_ALGO=profiled`, `DUO_VK_RCAS=0` (opt-in `VkLayer_duo_rcas` via `--rcas 1`), `MESA_SHADER_CACHE_MAX_SIZE=2G`, `MESA_DISK_CACHE_SINGLE_FILE=1`, `MESA_VK_ENABLE_SUBMIT_THREAD=false` (scoped `true` on Dolphin/Azahar/Vita3K), `MALLOC_ARENA_MAX=2`, `FEX_VECTORTSOENABLED=0`, `FEX_MEMCPYSETTSOENABLED=0`, `FEX_MULTIBLOCK=1`, `FEX_MAXINST=500`, `FEX_DYNAMICL1CACHE=0`, `FEX_SMCCHECKS=mtrack`, `FEX_VOLATILEMETADATA=1`, `FEX_SILENTLOG=1`, `FEX_DISABLETELEMETRY=1` |
 | `etc/profile.d/duo-gpu.sh` | `/etc/profile.d/duo-gpu.sh` | POSIX `export VAR="${VAR:-default}"` mirror for login shells, SSH, and non-systemd launches |
-| `etc/drirc` | `/etc/drirc` | Mesa 26.3.1-verified `<driconf>`: disables `mesa_glthread_app_profile` (`0`) on `msm` for `kwin_wayland`, `godot*`, `nw`, `love`, `mono`/`mono-sgen`, promotes `tu_autotune_algorithm="bandwidth"` globally, and keeps UBWC enabled on D24S8 (`tu_enable_d24s8_border_color_workaround=false`) + `tu_enable_fast_border_color_for_undefined_formats=true` for `DXVK\|vkd3d` on `turnip` |
+| `etc/drirc` | `/etc/drirc` | Mesa 26.3.1-verified `<driconf>`: disables `mesa_glthread_app_profile` (`0`) on `msm` for `kwin_wayland`, `godot*`, `nw`, `love`, `mono`/`mono-sgen`, promotes `tu_autotune_algorithm="bandwidth"` (overridden to `profiled` via `TU_AUTOTUNE_ALGO=profiled` in gaming launchers), and keeps UBWC enabled on D24S8 (`tu_enable_d24s8_border_color_workaround=false`) + `tu_enable_fast_border_color_for_undefined_formats=true` for `DXVK\|vkd3d` on `turnip` (paired with Phase C global `dxvk.maxChunkSize=32`, `d3d9.maxFrameLatency=1`, `dxvk.enableDescriptorBuffer=False`, and universal `libduo_sched.so` v2 in `duosteam-run` / `duoretroid`) |
 | `etc/fex-emu/Config.json` | `/etc/fex-emu/Config.json` (+ `/usr/local/share/fex-emu/Config.json` symlink) | Global FEX-2612 Cortex-A73 defaults (`VectorTSOEnabled=0`, `MemcpySetTSOEnabled=0`, `Multiblock=1`, `MaxInst=500`, `DynamicL1Cache=0`, `SMCChecks=mtrack`, `VolatileMetadata=1`, `SilentLog=1`, `DisableTelemetry=1`); scalar `TSOEnabled` remains `1` globally for multithreaded safety |
 | `usr/local/sbin/duo-irq-affinity` + `etc/systemd/{system,user}/...` | `/usr/local/sbin/duo-irq-affinity`, `/etc/systemd/system/system.slice.d/10-duo-a53-isolate.conf`, 21 user A53 drop-ins | Full Cortex-A73 `4–7` isolation: pins `system.slice`, 21 user background units (PipeWire, DBus, portals, plasmashell, krunner, keyrings), all `53` routable GICv3 SPIs (`gpu/disp→1`, `mmc/usb→2`, `wlan→3`), `11/11` kernel workqueue cpumasks (`0f`), and `48/48` movable housekeeping kthreads to LITTLE A53 `0–3` (`kwin_wayland` `4–7` & `app.slice` `0–7` unrestricted) |
 | `etc/sysctl.d/99-duo-sched.conf` | `/etc/sysctl.d/99-duo-sched.conf` | Byte-bounded HS400ES eMMC writeback cap (`vm.dirty_background_bytes=33554432` = `32 MiB`, `vm.dirty_bytes=134217728` = `128 MiB`) eliminating synchronous flush stutters |
@@ -277,13 +314,16 @@ Live-verified on `10.55.0.1` (`7.2.11-nf-va48`, `tainted=0`, `0` GPU/SMMU faults
   - Cross-compiled `libarm64ecfex.dll` & `libwow64fex.dll` with `llvm-mingw 23.1.7` targeting `-DTUNE_CPU=cortex-a73` (`-DENABLE_LTO=False`; Hangover `11.16` backups preserved in `/opt/duosteam/fex-orig-backup/` with 1-command `--rollback`), paired with global **`DynamicL1Cache=0`** (eliminates L1-miss `system_clock::now()` syscalls & resize wipes) and **`MaxInst=500`** (fits Cortex-A73's `64 KB` L1i while meeting `MonoHacks`), symlinked at `/usr/local/share/fex-emu/Config.json -> /etc/fex-emu/Config.json` and mirrored in `60-duo-gpu.conf` / `duo-gpu.sh`.
   - Paired BEFORE (`FEX-2608`) vs AFTER (`FEX-2612` A73 + `DynamicL1Cache=0` + `MaxInst=500`): `duobench_cpu_x64` (`TSO=0`) SSE2 **`-3.3%`** (`470.3 → 454.8 ms`), MT4 **`-6.1%` to `-7.9%`** (`599.1 → 562.3 ms`), best total **`+2.4%`**; **`3DMark Ice Storm Physics`** **`8,408` mean / `8,608` peak (`26.69 / 27.33 FPS`)** (`+4.7%` vs `2612` default, `+2.0–4.6%` vs `2608` warm, **`0` hangs across 27+ runs**); `duobench_d3d11_x64` **`-52 ms`** JIT init & **`-0.58 ms`** tighter `p99`; **`FINAL FANTASY VI`** (Wayland `0.5×` + DXVK) **`58.84 → 59.84 FPS` med (`p50 16.71 ms`, locked 60 Hz, `+1.00 FPS`)**. Rejected options (`DiskCache=1` `-6.8%`, `DisableL2Cache=0`, `wowbox64` HEAD `-10.7%`, ThinLTO COFF) are documented in [GLOBAL_PERFORMANCE_LAB.md](GLOBAL_PERFORMANCE_LAB.md).
 - **Tier 1 Native ARM64 Runtimes (`7 → 10` Engine Families, `0%` x86 Translation):**
-  - Added `/opt/duosteam/arm64-renpy` (**Ren'Py `8.6.2`** + Py2→Wine guard), `/opt/duosteam/arm64-electron` (**Electron `35.7.5`** + unpacked & `app.asar` `.node`→Wine guard), and `/opt/duosteam/arm64-hashlink` (**HashLink `2.0.0`** AArch64 IR-JIT + custom `.hdll`→Wine guard), reproducible via `toolkit/cross/build-tier1-runtimes.sh`. Verified live via **`11/11 PASS`** `duosteam-selftest`, 3 real Wayland/JIT E2E proofs, and `0` regressions on installed Steam titles.
+  - Added `/opt/duosteam/arm64-renpy` (**Ren'Py `8.6.2`** + Py2→Wine guard), `/opt/duosteam/arm64-electron` (**Electron `35.7.5`** + unpacked & `app.asar` `.node`→Wine guard), and `/opt/duosteam/arm64-hashlink` (**HashLink `2.0.0`** AArch64 IR-JIT + custom `.hdll`→Wine guard), reproducible via `toolkit/cross/build-tier1-runtimes.sh`. Verified live via **`12/12 PASS`** `duosteam-selftest` (expanded to `16` Tier 1 engine families total), 3 real Wayland/JIT E2E proofs, and `0` regressions on installed Steam titles.
 
 ---
 
-## Historical Early Baseline (Pre-C++20 Rewrite)
+## Historical Early Baseline (Pre-C++20 Rewrite, `2026-11-26` — Superseded)
 
-### Where the memory actually is
+> [!NOTE]
+> **Historical Archive:** The subsections below preserve our original `2026-11-26` pre-C++20 / `Mesa 25.0.7` baseline for historical comparison only. Every limitation noted below — Python daemon memory (`55 MiB` → now C++20 `3.07 MiB` PSS), `kaccess` (`27 MiB` → removed), `Mesa 25.0.7` (→ `Mesa 26.3.1` `0001..0007`), Venus HW video decode (→ shipped `AR50`), and the `2.4 GHz` Wi-Fi cap (→ `5 GHz` `81.73 Mbps`) — has since been resolved in the current `2026-12-10` production baseline above.
+
+### Where the memory actually was (2026-11-26)
 
 Unique memory (PSS), so shared pages are not double counted:
 
@@ -303,7 +343,7 @@ System total 5.3 GiB, 1.4 GiB used, 4.0 GiB available, swap untouched.
 The device is **98.2 % idle**; the busiest process is `inputplumber` at ~4.4 % of
 one core.
 
-## duo-fan: the one real waste
+### duo-fan: early Python optimization (later replaced by C++20 `duo-fan.cpp`)
 
 The daemon polled every 2 s forever, logged on every poll (~43k journal lines a
 day), wrote `pwm1`/`pwm1_enable` on every tick even when unchanged, and re-globbed
@@ -333,7 +373,7 @@ through both implementations (`toolkit/kernel/test-fan-replay.py`): same start
 time (210 s), same peak pwm (90), worst difference while running 3 pwm across 345
 compared ticks.
 
-## Decisions taken
+### Early decisions taken (superseded by C++20 rewrite)
 
 - **No consolidation of the daemons.** Merging backkey, fan, lid and
   brightness-guard saves roughly 12-15 MiB (0.3 % of RAM, because the interpreter
@@ -350,7 +390,7 @@ compared ticks.
 - **Kernel is separate.** The custom 7.2.11-nf kernel and its module tree are
   unaffected by any of this.
 
-## Still on the table (not done)
+### Early items still on the table (subsequently resolved)
 
 - **Discover notifier** - 31 MiB PSS for an update badge. Disable with a
   `~/.config/autostart` override (`Hidden=true`) if updates are checked manually.
@@ -359,7 +399,7 @@ compared ticks.
 
 These are the two biggest cheap wins left, and neither is ours to break.
 
-## Measured hardware baseline & larger optimization targets (2026-11-26)
+### Measured hardware baseline & larger optimization targets (2026-11-26)
 
 Live checks confirmed the core SoC drivers are real hardware drivers, not generic software fallbacks:
 

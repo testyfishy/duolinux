@@ -1,5 +1,8 @@
 # Speakers: why they are quiet, and what is left
 
+> [!NOTE]
+> **Status (`2026-12-10`): Solved in production.** Both defects investigated below are now resolved on `7.2.11-nf-va48-a73-p2`: kernel patch [`0080`](../kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch) restores Q6DSP `POPP VOL_CTRL` gain, local `aw883xx_acf.bin` attenuation is lowered to `0x8001`, WirePlumber soft-mixer enables smooth `0–100%` volume control, and native PipeWire 3-band C biquads (`90-duo-loudness.conf`) deliver full loudness with `0` clipping and `0.0us` idle CPU. Kernel patch [`0089`](../kernel/patches/7.2.11/0089-ASoC-codecs-aw88166-check-fault-bits-on-stop.patch) also resolves `pa stop check fail:0x0330`. The remainder of this document is preserved as the original hardware root-cause investigation. See [benchmarks/AUDIO-AND-DMIC.md](benchmarks/AUDIO-AND-DMIC.md).
+
 ## Measured state (stable across reboots)
 
 | Check | Result |

@@ -1,50 +1,26 @@
 # Daily use — Duo Lite
 
+> [!NOTE]
+> **Updated `2026-12-10`:** DuoLinux runs **KDE Plasma 6 Wayland** (`kwin_wayland` over `/opt/mesa-a610` Mesa `26.3.1`) with the 9-app **DuoStack** C++20/Qt6 suite (`DuoLaunch`, `DuoSteam`, `DuoRetroid`, `DuoFin`, `DuoApps`, `DuoStore`, `DuoNet`, `DuoMedia`, `DuoSettings`), **`DuoLite Control`**, **`duo-kbd`** on-screen keyboard, and **`InputPlumber v0.85.0`** (`Select +` shortcuts & mouse/gamepad profiles). Early Sway/cockpit notes have been replaced with current daily workflows.
+
 ## First five minutes
 
 The image ships with user `duo` and password `duo`.
 
 ```sh
 passwd
-nano /etc/duo/duo.conf     # add your server(s)
 duo-keys                   # copy the device public key to your server
-duo-tailscale login        # join your tailnet
+sudo tailscale up --ssh    # join your tailnet (native TUN mode works on 7.2.11-nf-va48-a73-p2)
 ```
 
-## The cockpit
+## Dual-Screen Desktop & DuoStack
 
-Top screen (1920×1080):
+- **Top screen (`DSI-1`, 5.5" `1920×1080` @ 60 Hz):** Full-screen gaming (DuoSteam, DuoRetroid, native Linux/Wine ports), video (`DuoFin` with Venus `AR50` HW decode), browsers, and desktop apps — running with `0.00%` KWin direct-scanout overhead.
+- **Bottom screen (`DP-1`, 4.2" `1280×960` @ 60 Hz):** `DuoLaunch` home launcher, **`DuoLite Control`** (fan/power profiles: Quiet / Balanced `PWM ≤ 80` / Max Performance, Wi-Fi, Bluetooth, brightness, audio, controller mode), `duo-kbd` touch keyboard, or secondary emulator screen (NDS / 3DS dual-screen play).
 
-```
-FLEET      per-host reachability, SSH latency, load average
-LLM / GPU  GPU utilisation/VRAM/temperature, ollama/vLLM processes, top CPU
-LOCAL      load, memory, temperature, battery, Wi-Fi, tailscale peers
-```
+### On-Screen Keyboard & Touch
 
-Bottom screen (1280×960): large tiles for Terminal, SSH, LLM, Tailscale, Wi-Fi, Files, Keys,
-Settings, Keyboard, Dashboard, Reboot, Power off.
-
-### Controls
-
-| Input | Action |
-|---|---|
-| D-pad | move |
-| A | select / open |
-| B | back |
-| X | on-screen keyboard |
-| Y | refresh |
-| L1 / R1 | switch screens |
-| Start | launcher |
-| Select | keyboard |
-| Mode | dashboard |
-
-The face buttons are mapped to Enter/Esc/F2/F1, so they work in `nmtui`, `nnn`, `nano` and `tmux`.
-The Lite's panels are 60 Hz; the UI does not animate, so this is fine.
-
-### Touch
-
-Tap a row in the cockpit. `wvkbd` provides a full keyboard; toggle with X or Select. The keyboard
-appears on the focused output. If it covers the wrong screen, focus the bottom screen first.
+Touch works on both `DSI-1` (Himax HX83112A) and `DP-1` (Focaltech FT5452). The built-in **`duo-kbd`** Qt/Wayland on-screen keyboard replaces the early `wvkbd` prototype and toggles from `DuoLite Control` or via `duo-backkey.service`.
 
 ## SSH and tmux
 
@@ -59,22 +35,9 @@ tmux new -As main
 mosh server -- tmux new -As main
 ```
 
-The cockpit reads hosts from `/etc/duo/duo.conf`:
-
-```ini
-[ssh]
-hosts = server, root@<host-ip>, desktop
-```
-
-Anything `ssh` accepts works, including aliases from `~/.ssh/config`.
-
 ## Tailscale
 
-**Blocked on this kernel.** Tailscale's normal mode needs netfilter tables and policy routing, and
-the ROCKNIX 7.2.0 kernel ships neither (`CONFIG_NF_TABLES` off, `ip_tables.ko` missing,
-`CONFIG_IP_MULTIPLE_TABLES` unset). `tailscaled` exits in a restart loop. See
-[TAILSCALE.md](TAILSCALE.md) for the evidence, the userspace-networking workaround and the kernel
-options. The commands below work on a kernel that has those features.
+**Fully working in native TUN mode** on `7.2.11-nf-va48-a73-p2` (`CONFIG_NF_TABLES`, `iptables`, and policy routing `CONFIG_IP_MULTIPLE_TABLES` enabled since the `7.2.11-nf` kernel rebase; see [TAILSCALE.md](TAILSCALE.md) for historical `7.2.0` context).
 
 ```sh
 tailscale status
@@ -89,26 +52,6 @@ key on the device.
 Tailscale SSH (`--ssh`) is the easy way in from your laptop. Plain OpenSSH is also running; password
 auth is off. Add keys with `duo-keys add`.
 
-## LLM / GPU monitoring
-
-The cockpit runs a command **on your server** over SSH. Edit it in `/etc/duo/duo.conf`:
-
-```ini
-[llm]
-host = server
-command = echo '== GPU'; nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader; echo '== OLLAMA'; ollama ps; echo '== TOP'; ps -eo pcpu,pmem,comm --sort=-pcpu | head -6
-```
-
-For AMD:
-
-```sh
-rocm-smi --showuse --showmemuse
-```
-
-For vLLM, add `curl -s localhost:8000/metrics | grep -E 'gpu_cache_usage|num_requests'`.
-
-`duo-llm` gives the same view in a normal terminal, refreshed every five seconds.
-
 ## Wi-Fi
 
 ```sh
@@ -118,23 +61,23 @@ nmcli device wifi list
 nmcli device wifi connect "SSID" password "..."
 ```
 
-WCN3990 is 2.4/5 GHz Wi-Fi 5. `NetworkManager` is the only network manager; `systemd-resolved`
-handles DNS.
+WCN3990 is 2.4/5 GHz Wi-Fi 5. `NetworkManager` is the only network manager (with `DuoNet` / KDE Plasma NM applet on the desktop); `systemd-resolved` handles DNS.
 
 ## Files and USB drives
 
-`nnn` is installed. `udisks2` mounts USB drives under `/media`. exFAT is supported; install
-`ntfs-3g` if you need NTFS writes.
+Dolphin (KDE file manager) and `nnn` are installed. `udisks2` mounts USB drives under `/media`. exFAT is supported; install `ntfs-3g` if you need NTFS writes.
 
-## Power and thermals
+## Power, Fan Profiles & Suspend
 
 ```sh
+/usr/local/bin/duo-power-profile status          # quiet | balanced (default, PWM <= 80) | max
 cat /sys/class/thermal/thermal_zone*/temp
 cat /sys/class/hwmon/hwmon*/fan1_input 2>/dev/null
 ```
 
-The fan is driven by the kernel's PWM/thermal zones; the DTS trips start at 45 °C. Suspend is not
-trusted yet on this platform; prefer poweroff, the boot is fast.
+- **Balanced Mode (default):** `schedutil` + `simple_ondemand` + fan cap `PWM ≤ 80` (~40% fan speed, quiet daily gaming; `98–100%` of Max Performance on most workloads).
+- **Max Performance:** `duo-power-profile max` (or toggle in `DuoLite Control`) pins Cortex-A73 `2016 MHz` + Adreno 610 `950 MHz` + high cooling (`PWM 140`) for CPU/GPU-heavy PS2 `2×` HD, 3DS, and synthetic benchmarks.
+- **Lid Suspend:** Verified working with `s2idle` / hall-sensor lid close & wake, clean Wi-Fi/BT/audio/display resume (`2.625 s` cold boot is also available). See [SUSPEND.md](SUSPEND.md).
 
 ## Updates
 
@@ -144,8 +87,7 @@ sudo apt full-upgrade
 sudo reboot
 ```
 
-The kernel is not in Debian's archive. To update the hardware base, change `rocknix_version` in
-`duo.json`, rebuild, and reinstall; or move to a source-built kernel (BUILD.md).
+Custom kernel (`7.2.11-nf-va48-a73-p2`), `/opt/mesa-a610`, `/opt/fex-2612`, and DuoStack packages are deployed from this repository rather than Debian's archive; see [BUILD.md](BUILD.md) and [KERNEL.md](KERNEL.md).
 
 Back up:
 
@@ -157,15 +99,15 @@ sudo tar -C / -czf /home/duo/duo-backup.tgz etc/duo home/duo/.ssh var/lib/tailsc
 
 | Symptom | Check |
 |---|---|
-| No cockpit after boot | `cat ~/.local/state/duo/session.log`, `systemctl status duo-inputd` |
-| One screen black | `swaymsg -t get_outputs`, `dmesg | grep -i -E 'panel|hx83112|wl818'` |
-| Touch on wrong screen | `swaymsg -t get_inputs`, add `map_to_output` |
-| No Wi-Fi | `dmesg | grep -i ath10k`, `ath10k/WCN3990/hw1.0/retroid-duolite/` |
-| No Bluetooth | `dmesg | grep -i wcn3950`, `retroid-duolite/cmnv13.bin` |
-| No audio | `aplay -l`, UCM under `/usr/share/alsa/ucm2`, `alsamixer` |
+| Health / persistence audit | `sudo /usr/local/bin/duo-health-check.sh` (`PASS=23 WARN=0 FAIL=0`) |
+| Desktop / compositor issue | `journalctl --user -u plasma-kwin_wayland.service -b`, `kscreen-doctor -o` |
+| One screen black | `kscreen-doctor -o`, `dmesg \| grep -i -E 'panel\|hx83112\|wl818'` |
+| Power / fan profile check | `/usr/local/bin/duo-power-profile status` (check `refcount` and `pwm1`) |
+| No Wi-Fi | `dmesg \| grep -i ath10k`, `ath10k/WCN3990/hw1.0/retroid-duolite/` |
+| No Bluetooth | `dmesg \| grep -i wcn3950`, `retroid-duolite/cmnv13.bin` |
+| No audio / mic | `wpctl status`, `amixer -D hw:0 controls`, see [SPEAKERS-NEXT.md](SPEAKERS-NEXT.md) & [MICROPHONE.md](MICROPHONE.md) |
 | Tailscale stuck | `journalctl -u tailscaled`, `tailscale netcheck` |
-| Cockpit empty | `nano /etc/duo/duo.conf`, test `ssh server` manually |
-| Boots ROCKNIX instead of Debian | ABL ignored the external initrd; see BOOT.md |
+| Boots ROCKNIX instead of Debian | ABL ignored the external initrd; see [BOOT.md](BOOT.md) |
 
 ## Controller profiles, `Select +` window actions & soak checks
 

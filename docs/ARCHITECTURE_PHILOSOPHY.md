@@ -2,6 +2,12 @@
 
 > **How a 5.3 GiB ARM64 Linux handheld (`Qualcomm SM6125` · 4× Cortex-A73 + 4× Cortex-A53 · Adreno 610) plays PC & Steam games at locked 60 FPS without per-game hacks — by routing at the engine layer, hardening the global Windows translation stack, and keeping per-title hints strictly declarative.**
 
+> [!IMPORTANT]
+> **Current Production Baseline (`2026-12-10`, `fd48507`):** The architecture below has scaled far beyond its initial 6-runtime / `Mesa 25.0.7` / `39-bit VA` / `FEX-2608` launch draft:
+> - **Tier 1 Native ARM64 Runtimes:** Expanded from `6` → **`16` shipped & verified engine families** (`JVM/libGDX`, `Godot 3.7`, `Godot 4.4`, `NW.js/RPG Maker MV/MZ`, `LÖVE 2D`, `Mono/FNA`, **`Ren'Py 8.6.2`**, **`Electron 35.7.5`**, **`HashLink 2.0.0`**, **`EasyRPG 0.8.1.1`**, **`ScummVM 2.9.0`**, **`AGS v3.6.3.17`**, **`OpenMW 0.49.0`**, **`DevilutionX 1.5.5`**, **`GZDoom g4.14.2`**), all wired to universal **`libduo_sched.so` v2**!
+> - **Tier 2 Stack & Kernel:** Now runs **48-bit VA Lean `K1` `7.2.11-nf-va48-a73-p2`**, Clang IR PGO **`Mesa 26.3.1` `0001..0007`** (`0004` direct scanout, `0006` LRZ, `0007` guarded FP16 FS), **`FEX-2612` (`0001..0008` — `2 MiB` PMD, `RET x30` RAS, `ubfiz`, ARMv8.0 non-LSE2 `SIGBUS` & lock-free `CallRetStack` fixes)**, ARM64EC **`DXVK 2.7.1` ICF/UMA** (`maxChunkSize=32`, `d3d9.maxFrameLatency=1`, `enableDescriptorBuffer=False`), **`duo_unity_opt.dll` v2**, PE32/PE32+ **`duosteam-unity-evmd.py` v2**, opt-in `VkLayer_duo_rcas` (`DUO_VK_RCAS=0` default), and Quiet-First **Balanced `1804.8/950` (`PWM ≤ 80`, `uclamp=384` Bal / `512` Max)** — delivering **`3DMark Ice Storm` `17,268` (`17,304` peak) Bal / `17,526` Max ★** (`Gfx 19,324`, `Phys 13,226`).
+> - **Retro Emulation & Ports:** Expanded from `14` → **`19` hardware-tested consoles + Recompiled Native Ports** (*NFS: Underground 2*) — see [**`docs/PERFORMANCE.md`**](PERFORMANCE.md) and [**`docs/GAME_COMPATIBILITY.md`**](GAME_COMPATIBILITY.md) for current matched Balanced vs. Max Performance numbers.
+
 ---
 
 ## 1. Why 1-to-1 Per-Game Tuning Fails
@@ -28,7 +34,7 @@ flowchart TD
 
     Inspect --> T1Check{"Matches Tier 1 Native ARM64 Engine Signature?"}
 
-    T1Check -- "Yes (0% x86 / 0% Wine / 0% FEX)" --> T1Hub["Tier 1: Native ARM64 Engine Bypass (6 Shipped Runtimes)"]
+    T1Check -- "Yes (0% x86 / 0% Wine / 0% FEX)" --> T1Hub["Tier 1: Native ARM64 Engine Bypass (16 Shipped Engine Families)"]
     T1Hub --> R_JVM["JVM / libGDX (OpenJDK 21 Gen-ZGC)"]
     T1Hub --> R_G3["Godot 3.x (GDPC ver_major=3 · ARM64 Godot 3.7)"]
     T1Hub --> R_G4["Godot 4.x (GDPC ver_major=4 · ARM64 Godot 4.4.1)"]
@@ -56,7 +62,7 @@ A massive fraction of beloved indie and handheld-friendly Steam games are **not*
 
 Instead of translating a Windows JVM, a Windows Chromium engine, or a Windows Godot executable through FEX and Wine on a 4-core Cortex-A73, **DuoSteam detects the underlying engine by fast, deterministic file signatures** and launches the untouched Windows game files directly on a native `aarch64` Linux runtime.
 
-### All 6 Shipped & Hardware-Verified Tier 1 Runtimes (`10.55.0.1` SM6125)
+### Initial 6 Shipped Tier 1 Runtimes (Now Expanded to `16` Engine Families via `build-tier1-runtimes.sh`)
 
 | Runtime (`--runtime`) | Auto-Detection Signature (Zero Hardcoded Titles) | Native ARM64 Engine & Offline Steamworks Stub | Steam Cloud (`ufs`) Compatibility | Measured SM6125 Performance |
 |---|---|---|---|---|
@@ -80,11 +86,11 @@ Instead of translating a Windows JVM, a Windows Chromium engine, or a Windows Go
   - [`setup-arm64-love2d-runtime.sh`](../toolkit/gaming/setup-arm64-love2d-runtime.sh)
   - [`setup-arm64-fna-mono-runtime.sh`](../toolkit/gaming/setup-arm64-fna-mono-runtime.sh)
 
-### Tier 1 Expansion Roadmap
+### Tier 1 Expansion (Shipped Post-Launch: `6 → 16` Engine Families!)
 
-- **`native-arm64-renpy` (Audited & Ready for Fast Follow-Up):** Debian Trixie `arm64` ships native `renpy 8.3.4+dfsg-2+deb13u1`, `python3-renpy 8.3.4`, and `python3-pygame-sdl2 8.2.2` (`~17 MB` installed, zero compilation required). Detection signature: `renpy/` + `game/` (`*.rpyc`/`*.rpa`) + Windows `.exe`. Unlocks modern Ren'Py 8 visual novels (*Slay the Princess*, *Katawa Shoujo*, etc.) with zero Wine/FEX.
-- **`native-arm64-electron`:** Native ARM64 Electron shell for `resources/app.asar` titles (e.g., *Vampire Survivors* legacy builds, *Melvor Idle*, *Universal Paperclips*-style apps).
-- **`native-arm64-rpgmaker` (mkxp-z / EasyRPG) & `Solar2D`:** Native ARM64 Ruby RGSS (`mkxp-z`) for classic RPG Maker XP/VX/VX Ace titles (`RGSS301.dll` / `RGSS202E.dll`) where NW.js doesn't apply, plus `Solar2D` Lua runtimes.
+All three original roadmap items plus 7 additional native ARM64 engine families are now **shipped & verified** via [`toolkit/cross/build-tier1-runtimes.sh`](../toolkit/cross/build-tier1-runtimes.sh) (see [`duostack/apps/duosteam/README.md`](../duostack/apps/duosteam/README.md)):
+- **Shipped:** `Ren'Py 8.6.2`, `Electron 35.7.5`, `HashLink 2.0.0` (AArch64 IR-JIT), `EasyRPG 0.8.1.1`, `ScummVM 2.9.0`, `AGS v3.6.3.17`, `OpenMW 0.49.0`, `DevilutionX 1.5.5`, and `GZDoom g4.14.2` (`gles2` `263.6 FPS`).
+- **Remaining Future Opportunity:** `mkxp-z` (Ruby RGSS for RPG Maker XP/VX/VXAce) & `Solar2D`.
 
 ---
 
@@ -147,15 +153,15 @@ DuoLinux is intentionally architected to **ride upstream ARM64 Linux gaming mome
 
 - **Valve `Proton-ARM64` & Steamworks:** By targeting native ARM64 Wine/ARM64EC (`Hangover`), FEX, DXVK ARM64EC, and standard Steam Cloud PICS `ufs` + `ISteamRemoteStorage` semantics, DuoLinux aligns 1:1 with Valve's own ARM64 Steam/Proton trajectory — including Steam's official `IAuthenticationService` QR auth and CM WebSocket cloud protocols.
 - **`FEX-Emu` & `Wine ARM64EC`:** Running `libarm64ecfex.dll` inside ARM64EC Wine means only actual x86-64 game code is JIT-translated; Wine's `ntdll`, `kernel32`, `win32u`, `winewayland`, and **DXVK 2.7.1** execute as native `aarch64` machine code. Every upstream FEX JIT optimization and Wine ARM64EC improvement drops straight in.
-- **`Mesa Turnip` & `Freedreno` (`FD610`):** DuoLinux uses mainline Mesa `25.0.7` Freedreno/Turnip with zero closed binary blobs. As upstream Turnip improves Adreno 6xx Vulkan conformance, shader compiler optimizations, and WSI presentation, both Tier 1 (`Godot 4 Vulkan Mobile`) and Tier 2 (`DXVK`) benefit automatically.
-- **Linux Kernel `/dev/ntsync` & `48-bit VA`:** Our Wine `11.16` patchset uses standard mainline Linux 6.14+/7.2 `<linux/ntsync.h>` ioctls and works cleanly on both 39-bit VA kernels (via our zero-alloc VMA-skip patch) and future **48-bit VA** kernels (`7.3.x`/`7.4+`), where `try_map_free_area()` hits zero contention natively.
+- **`Mesa Turnip` & `Freedreno` (`FD610`):** DuoLinux uses mainline **`Mesa 26.3.1`** (`/opt/mesa-a610`, Clang IR PGO + ThinLTO + patches `0001..0007`) Freedreno/Turnip with zero closed binary blobs. As upstream Turnip improves Adreno 6xx Vulkan conformance, shader compiler optimizations, and WSI presentation, both Tier 1 and Tier 2 benefit automatically.
+- **Linux Kernel `/dev/ntsync` & `48-bit VA`:** DuoLinux ships Lean `K1` **48-bit VA** **`7.2.11-nf-va48-a73-p2`** (`CONFIG_ARM64_VA_BITS=48`) with mainline `/dev/ntsync` ioctls so Wine/FEX run natively without 39-bit VA address pressure.
 
 ---
 
 ## 7. Quick Reference: Where Everything Lives
 
 - **Launcher & Runtime Orchestrator:** [`overlay/usr/local/bin/duosteam-run`](../overlay/usr/local/bin/duosteam-run) (`v2.0.0`)
-- **Tier 1 Setup Scripts (6 Runtimes):** [`toolkit/gaming/setup-arm64-{jvm,godot3,godot4,nwjs,love2d,fna-mono}-runtime.sh`](../toolkit/gaming/)
-- **Tier 2 Translation Stack Builders & Helpers:** [`toolkit/gaming/build-hangover-ntsync.sh`](../toolkit/gaming/build-hangover-ntsync.sh), [`toolkit/gaming/duo-nightlight-inhibit.c`](../toolkit/gaming/duo-nightlight-inhibit.c), [`toolkit/gaming/duo-gamemode-ctl`](../toolkit/gaming/duo-gamemode-ctl), [`toolkit/gaming/duosteam-3dmark-runner.py`](../toolkit/gaming/duosteam-3dmark-runner.py)
+- **Tier 1 Setup Scripts (`16` Engine Families):** [`toolkit/gaming/setup-arm64-{jvm,godot3,godot4,nwjs,love2d,fna-mono}-runtime.sh`](../toolkit/gaming/) + [`toolkit/cross/build-tier1-runtimes.sh`](../toolkit/cross/build-tier1-runtimes.sh)
+- **Tier 2 Translation Stack Builders & Helpers:** [`toolkit/gaming/build-hangover-ntsync.sh`](../toolkit/gaming/build-hangover-ntsync.sh), [`toolkit/cross/build-fex-arm64ec.sh`](../toolkit/cross/build-fex-arm64ec.sh), [`toolkit/cross/build-dxvk-arm64ec.sh`](../toolkit/cross/build-dxvk-arm64ec.sh), [`toolkit/perf/duo_sched.c`](../toolkit/perf/duo_sched.c), [`toolkit/gaming/duo-gamemode-ctl`](../toolkit/gaming/duo-gamemode-ctl), [`toolkit/gaming/duosteam-3dmark-runner.py`](../toolkit/gaming/duosteam-3dmark-runner.py)
 - **Tier 3 Ledger & DuoSteam C++ App:** [`overlay/usr/share/duosteam/hardware_compat_ledger.json`](../overlay/usr/share/duosteam/hardware_compat_ledger.json), [`duostack/apps/duosteam/`](../duostack/apps/duosteam/README.md)
-- **Dual-Screen Retro Emulation (14 SM6125 Architectures):** [`duostack/apps/duoretroid/README.md`](../duostack/apps/duoretroid/README.md)
+- **Dual-Screen Retro Emulation (`19` Hardware-Tested Consoles + Recompiled Ports):** [`duostack/apps/duoretroid/README.md`](../duostack/apps/duoretroid/README.md)

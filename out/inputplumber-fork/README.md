@@ -11,7 +11,7 @@ Four patches, applied in order:
 
 ## Axis to wheel
 
-InputPlumber 0.82.0 has wheel support for **buttons** (`MouseButton::WheelUp` and
+InputPlumber 0.85.0 (and earlier 0.82.0) has wheel support for **buttons** (`MouseButton::WheelUp` and
 the `mouse: {wheel: {direction: ...}}` profile target), but a stick pointed at a
 wheel target produces nothing: the axis path returns
 `TranslationError::NotImplemented`, and the mouse target has no wheel state to
@@ -131,13 +131,13 @@ Rollback is `rm -rf /etc/systemd/system/inputplumber.service.d` and a restart.
 
 ## Publishing this fork
 
-The patch here is a `git format-patch` from a local clone of tag `v0.82.0`:
+The patches here are `git format-patch` exports against upstream tag `v0.85.0` (originally ported from `v0.82.0`):
 
 ```sh
 git clone https://github.com/ShadowBlip/InputPlumber
 cd InputPlumber
-git checkout v0.82.0
-git am /path/to/0001-axis-to-wheel.patch
+git checkout v0.85.0
+git am /path/to/000*.patch
 git push origin HEAD:wheel-axis          # your fork
 ```
 

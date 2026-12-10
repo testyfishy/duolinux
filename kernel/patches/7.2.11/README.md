@@ -13,8 +13,9 @@ upstream will not take in this form (see *Upstream status*).
 
 | File | |
 |---|---|
-| `0001`–`0079` | the series, cleanly applicable **in order** onto vanilla 7.2.11 |
-| `SERIES` | index with the author of each patch and its provenance |
+| `0001`–`0079` | base ROCKNIX SM6115 series, cleanly applicable **in order** onto vanilla `7.2.11` |
+| `0080`–`0096` | DuoLinux platform series (`96` patches total): Q6DSP `VOL_CTRL` (`0080`), `VA_DMIC` (`0081`/`0091`), `qnoc-sm6125` + Venus `AR50` (`0084`–`0086`), `aw88166` stop fault mask (`0089`), `BWMONv4`/SDHC ICC (`0093`), `ath10k` WCN3990 hwmon skip (`0094`), and CPU/scheduler/thermal/memory fixes (`0092`, `0095`–`0096`) |
+| `SERIES` | index with the author of each base patch and its provenance |
 | this file | how to apply, build, install and test |
 
 Base: vanilla `7.2.11` tarball from kernel.org.

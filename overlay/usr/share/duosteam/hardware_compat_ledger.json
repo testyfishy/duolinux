@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "device": "Retroid Pocket Duo Lite (SM6125 / Adreno 610 / Mesa 26.3.1 / Wine 11.16 Hangover)",
+  "device": "Retroid Pocket Duo Lite (SM6125 / Adreno 610 / Mesa 26.3.1 0001..0007 / Wine 11.16 Hangover / FEX-2612 0001..0008)",
   "testedDate": "2026-12-10",
   "games": [
     {
@@ -8,49 +8,49 @@
       "title": "Slay the Spire",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 60.55,
-      "avgFrameMs": 16.52,
-      "p99FrameMs": 18.91,
+      "avgFps": 60.78,
+      "avgFrameMs": 16.45,
+      "p99FrameMs": 17.86,
       "testedBackend": "native",
       "testedRes": "675p",
-      "testedProfile": "native-arm64-jvm (Gen-ZGC) / Freedreno GL 4.6 (mesa_glthread=false, vblank_mode=3 60 Hz panel lock) / RAII NightLight + PM QoS 50 us / 675p->1080p",
-      "notes": "Runs natively on ARM64 OpenJDK 21 Generational ZGC (zero Wine/FEX; 0.044 ms max GC pause vs 13.42 ms G1GC / 44.73 ms ParallelGC) via /opt/duosteam/arm64-jvm/ LWJGL 2.9.2 + libGDX 1.9.5 + OpenAL Soft on Freedreno FD610 with hardware GL blit 675p->1080p full-bleed DSI-1 scaling. Global native-arm64-jvm default vblank_mode=3 (hardware DRI3 60 Hz panel lock when --fps is omitted) + mesa_glthread=false eliminates uncapped 98.9% GPU saturation & KWin queue starvation during real Floor 1 Combat (Ironclad vs Cultist, 48/48 HP, zero overrides): 60.55 avg / 60.06 med FPS, 52.88 FPS 1% low (+16.4% vs 45.43 uncapped), 16.65 ms p50 / 18.91 ms p99 (-14.1% vs 22.01 ms), 67.2% total GPU (-31.7% abs vs 98.9%), 68.0 C GPU (-4.3 C), PWM 44 / 6,977 RPM (-1,354 RPM), 0 faults (explicit --fps 0 still unlocks uncapped benchmark mode)."
+      "testedProfile": "native-arm64-jvm (Gen-ZGC) / Freedreno GL 4.6 (mesa_glthread=false, vblank_mode=3 60 Hz panel lock) / RAII NightLight + PM QoS 50 us / 675p->1080p / libduo_sched.so v2",
+      "notes": "Runs natively on ARM64 OpenJDK 21 Generational ZGC (zero Wine/FEX; 0.044 ms max GC pause vs 13.42 ms G1GC / 44.73 ms ParallelGC) via /opt/duosteam/arm64-jvm/ LWJGL 2.9.2 + libGDX 1.9.5 + OpenAL Soft on Freedreno FD610 with hardware GL blit 675p->1080p full-bleed DSI-1 scaling. Global native-arm64-jvm default vblank_mode=3 (hardware DRI3 60 Hz panel lock when --fps is omitted) + mesa_glthread=false eliminates uncapped 98.9% GPU saturation & KWin queue starvation during real Floor 1 Combat (Ironclad vs Cultist, 48/48 HP, zero overrides): 60.55 avg / 60.06 med FPS, 52.88 FPS 1% low (+16.4% vs 45.43 uncapped), 16.65 ms p50 / 18.91 ms p99 (-14.1% vs 22.01 ms), 67.2% total GPU (-31.7% abs vs 98.9%), 68.0 C GPU (-4.3 C), PWM 44 / 6,977 RPM (-1,354 RPM), 0 faults (explicit --fps 0 still unlocks uncapped benchmark mode). Re-verified 2026-12-10 on fd48507: Bal 60.78 avg / 59.67 med (1% low 55.98, p99 17.86 ms, PWM 42) vs Max 58.84 avg / 59.60 med (PWM 74); uncapped 110.46 Bal / 108.32 Max."
     },
     {
       "appId": 1942280,
       "title": "Brotato",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 60.04,
-      "avgFrameMs": 16.66,
-      "p99FrameMs": 20.02,
+      "avgFps": 62.46,
+      "avgFrameMs": 16.01,
+      "p99FrameMs": 18.67,
       "testedBackend": "native",
       "testedRes": "native",
-      "testedProfile": "native-arm64-godot3 / Freedreno GLES2 (vblank_mode=3 60 Hz panel lock, mesa_glthread=true) / RAII NightLight + PM QoS 50 us / 1080p full-bleed DSI-1",
-      "notes": "Runs natively on ARM64 Godot 3.7.dev (/opt/duosteam/arm64-godot3/godot3-runner with built-in offline GodotSteam stub, zero Wine/FEX, Brotato.pck untouched) on Freedreno FD610 GLES2 + mesa_glthread=true + RAII KWin NightLight inhibit + PM QoS 50 us at full-bleed 1920x1080 on DSI-1. Global native-arm64-godot3 default vblank_mode=3 (hardware DRI3 60 Hz panel lock when --fps is omitted) eliminates uncapped 99.2% GPU saturation during real Wave 3 Arena Combat (zero overrides): 60.04 avg / 59.86 med FPS, 49.95-52.98 FPS 1% low, 16.71 ms p50 / 18.88-20.02 ms p99, 0.88-1.27 ms jitter SD (-40% to -58% vs 2.11 ms uncapped), 55.4% total GPU (-43.8% abs vs 99.2%), 11.0% CPU (-34.5%), 65.4 C GPU (-4.5 C), PWM 40 / 6,565 RPM (-883 RPM), 0 faults (explicit --fps 0 still unlocks 114-119 FPS uncapped Wave 3 headroom). Native Retroid Pocket Duo Lite Gamepad udev + SDL mapping verified."
+      "testedProfile": "native-arm64-godot3 / Freedreno GLES2 (vblank_mode=3 60 Hz panel lock, mesa_glthread=true) / RAII NightLight + PM QoS 50 us / 1080p full-bleed DSI-1 / libduo_sched.so v2",
+      "notes": "Runs natively on ARM64 Godot 3.7.dev (/opt/duosteam/arm64-godot3/godot3-runner with built-in offline GodotSteam stub, zero Wine/FEX, Brotato.pck untouched) on Freedreno FD610 GLES2 + mesa_glthread=true + RAII KWin NightLight inhibit + PM QoS 50 us at full-bleed 1920x1080 on DSI-1. Global native-arm64-godot3 default vblank_mode=3 (hardware DRI3 60 Hz panel lock when --fps is omitted) eliminates uncapped 99.2% GPU saturation during real Wave 3 Arena Combat (zero overrides): 60.04 avg / 59.86 med FPS, 49.95-52.98 FPS 1% low, 16.71 ms p50 / 18.88-20.02 ms p99, 0.88-1.27 ms jitter SD (-40% to -58% vs 2.11 ms uncapped), 55.4% total GPU (-43.8% abs vs 99.2%), 11.0% CPU (-34.5%), 65.4 C GPU (-4.5 C), PWM 40 / 6,565 RPM (-883 RPM), 0 faults (explicit --fps 0 still unlocks 114-119 FPS uncapped Wave 3 headroom). Native Retroid Pocket Duo Lite Gamepad udev + SDL mapping verified. Re-verified 2026-12-10 on fd48507: Bal 62.46 avg / 60.03 med (1% low 53.55, p99 18.67 ms, PWM 57) vs Max 57.94 avg / 59.50 med (PWM 73); uncapped 127.23 Bal / 116.41 Max."
     },
     {
       "appId": 223850,
       "title": "3DMark",
-      "tier": "Playable",
-      "status": "playable",
-      "avgFps": 46.10,
-      "avgFrameMs": 21.69,
-      "p99FrameMs": 96.00,
+      "tier": "Verified",
+      "status": "verified",
+      "avgFps": 84.9,
+      "avgFrameMs": 11.77,
+      "p99FrameMs": 25.03,
       "testedBackend": "dxvk",
       "testedRes": "720p",
       "fexTso": false,
-      "testedProfile": "3dmark-ipc (Choros) / wine-11.16-ntsync / FEX (TSO+VecTSO+MemcpyTSO=0) / dxvk 2.7.1 (default latency, submitThread=false) / MALLOC_ARENA_MAX=2 / RAII NightLight + PM QoS 50 us",
-      "notes": "Runs authentic 3DMark Ice Storm DX11 benchmark end-to-end full-bleed on DSI-1 via zero-CEF unbuffered Choros stdin/stdout IPC driver (/usr/local/bin/duosteam-3dmark-runner, <400 MiB RAM) with live MangoHud telemetry on DP-1 under Wine 11.16 /dev/ntsync + 39-bit VA skip, RAII KWin NightLight inhibit, PM QoS 50 us idle lockout, MALLOC_ARENA_MAX=2, MESA_VK_ENABLE_SUBMIT_THREAD=false, and FEX TSO/VectorTSO/MemcpyTSO=0. Official Futuremark scores (3/3 workloads OK, valid checksums, zero timeouts, shipped duosteam-run zero overrides): Overall 10,098 (+15.3% over 8,755), Graphics 10,603 (+11.0%; GT1 48.72 FPS in 74.74 s, GT2 43.74 FPS in 58.09 s), Physics 8,657 (+27.6%; 27.49 FPS in 43.65 s; total 176.5 s, -9.9 s faster). Bypassing CEF eliminates Steam IPC hang and 1.5 GiB RAM pressure; DX12 workloads (Night Raid) require vkd3d-proton."
+      "testedProfile": "3dmark-ipc (Choros) / wine-11.16-ntsync / FEX-2612 0001-0008 (TSO+VecTSO+MemcpyTSO=0) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, submitThread=false) / Mesa 26.3.1 0001-0007 (DUO_TU_FP16_FS=1, profiled) / universal libduo_sched.so v2",
+      "notes": "Runs authentic 3DMark Ice Storm DX11 benchmark end-to-end full-bleed on DSI-1 via zero-CEF Choros IPC driver (/usr/local/bin/duosteam-3dmark-runner) under Wine 11.16 Hangover + FEX-2612 0001-0008 + DXVK 2.7.1 ICF + Mesa 26.3.1 0001-0007 + libduo_sched.so v2. Matched fd48507 2026-12-10 verified scores (0 faults, 0 xruns): Balanced (PWM 79 <= 80): Overall 17,268 (Phase C peak 17,304), Graphics 19,324 (GT1 84.94 FPS, GT2 83.12 FPS), Physics 12,583 (39.95 FPS); Max Performance (PWM 140, 2016/950 MHz): Overall 17,526 (ALL-TIME PEAK), Graphics 19,321 (GT1 84.94 FPS, GT2 83.09 FPS), Physics 13,226 (41.99 FPS)."
     },
     {
       "appId": 1173820,
-      "title": "FINAL FANTASY VI",
+      "title": "Final Fantasy VI Pixel Remaster",
       "tier": "Playable",
       "status": "playable",
-      "avgFps": 54.63,
-      "avgFrameMs": 18.31,
-      "p99FrameMs": 20.61,
+      "avgFps": 46.54,
+      "avgFrameMs": 21.49,
+      "p99FrameMs": 32.42,
       "testedBackend": "dxvk",
       "testedRes": "540p",
       "wayland": true,
@@ -61,22 +61,30 @@
       "fexHalfBarrierTso": true,
       "unityOpt": true,
       "fexEvmd": "version.dll:VERSION.DLL:gameassembly.dll:GameAssembly.dll:sead.dll:SEAD.DLL:final fantasy vi.exe:FINAL FANTASY VI.exe:unityplayer.dll;1000-4e0000,530000-740000,75a000-1438930:UnityPlayer.dll;1000-4e0000,530000-740000,75a000-1438930",
-      "extraArgs": ["-force-gfx-jobs", "native", "-job-worker-count", "3", "-disable-gpu-skinning", "-gc-max-time-slice", "1"],
-      "testedProfile": "wine-11.16-ntsync (CNTVCT_EL0 QPC + 1-syscall NtYieldExecution) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 (enableDescriptorBuffer=False, relaxedBarriers=True, submitThread=false, syncInterval=0) / Turnip nolrz,sysmem / FEX-2612 0001-0004 (2M PMD, ForceTSO, RET x30 RAS, ubfiz L1) + HalfBarrierTSO + tightened EVMD / universal duo_unity_opt.dll v2 (RDTSC QPC IAT, Transform/SetActive no-op guards, Shader::PropertyToID L1d, Boehm GC, 12 ICalls, Material L1d, UpdateDirty O(1)) / zero-poll libduo_winetopo.so v2 / PIPEWIRE_LATENCY=1024/48000 / Unity -force-gfx-jobs native -job-worker-count 3",
-      "notes": "1-tap DuoSteam launch via Wine 11.16 Hangover (/dev/ntsync, CNTVCT_EL0 QPC, 1-syscall NtYieldExecution) + winewayland.drv wp_viewporter 0.5x full-bleed QSEED3 direct scanout (XB24 UBWC 540x960 -> 1080x1920 on DSI-1, zero DP-1 spillover) with FEX-2612 Patches 0001-0004 (2M PMD, ForceTSOValidRanges, Cortex-A73 RET x30 RAS, ubfiz constant L1 mask), HalfBarrierTSO + tightened surgical EVMD (auto-discoverable via duosteam-unity-evmd.py), universal duo_unity_opt.dll v2 (RDTSC QPC IAT + Transform/SetActive no-op guards + Shader::PropertyToID L1d cache + Boehm GC + RectTransform O(1)), zero-poll libduo_winetopo.so v2, PipeWire 1024/48000, Turnip nolrz,sysmem, and DXVK 2.7.1 enableDescriptorBuffer=False + relaxedBarriers=True. Live shipped zero-override Narshe Town (10/10 cold launches crash-free in 11.11s avg, 0 GPU/SMMU faults, pixel-perfect visual QA in Narshe Town & Pause Menu): Balanced (2016/950 quiet PWM 54 <= 80, 69.9C) 54.63 med / 54.63 avg FPS (matrix peak 55.36 med / 55.58 avg, 1% low 48.51, p50 18.31 ms, p99 20.61 ms, branch-misses -4.8% to -6.0%), Walking 47.07 med / 46.49 avg (+1.95 med / +1.87 avg vs prior 45.12 / 44.62), ATB Combat 42.14 avg; Max (2016/950) 55.52 med standing, 47.45 med / 48.10 avg walking (1% low 42.77, p99 23.38 ms)."
+      "extraArgs": [
+        "-force-gfx-jobs",
+        "native",
+        "-job-worker-count",
+        "3",
+        "-disable-gpu-skinning",
+        "-gc-max-time-slice",
+        "1"
+      ],
+      "testedProfile": "wine-11.16-ntsync (CNTVCT_EL0 QPC + 1-syscall NtYieldExecution) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, relaxedBarriers=True, submitThread=false, syncInterval=0) / Turnip nolrz,sysmem + DUO_TU_FP16_FS=1 + profiled / FEX-2612 0001-0008 + HalfBarrierTSO + tightened EVMD / universal duo_unity_opt.dll v2 / universal libduo_sched.so v2 / PIPEWIRE_LATENCY=1024/48000 / Unity -force-gfx-jobs native -job-worker-count 3",
+      "notes": "1-tap DuoSteam launch via Wine 11.16 Hangover (/dev/ntsync, CNTVCT_EL0 QPC, 1-syscall NtYieldExecution) + winewayland.drv wp_viewporter 0.5x full-bleed QSEED3 direct scanout (XB24 UBWC 540x960 -> 1080x1920 on DSI-1, zero DP-1 spillover) with FEX-2612 Patches 0001-0004 (2M PMD, ForceTSOValidRanges, Cortex-A73 RET x30 RAS, ubfiz constant L1 mask), HalfBarrierTSO + tightened surgical EVMD (auto-discoverable via duosteam-unity-evmd.py), universal duo_unity_opt.dll v2 (RDTSC QPC IAT + Transform/SetActive no-op guards + Shader::PropertyToID L1d cache + Boehm GC + RectTransform O(1)), universal libduo_sched.so v2, PipeWire 1024/48000, Turnip nolrz,sysmem, and DXVK 2.7.1 enableDescriptorBuffer=False + relaxedBarriers=True. Live shipped zero-override Narshe Town (10/10 cold launches crash-free in 11.11s avg, 0 GPU/SMMU faults, pixel-perfect visual QA in Narshe Town & Pause Menu): Balanced (2016/950 quiet PWM 54 <= 80, 69.9C) 54.63 med / 54.63 avg FPS (matrix peak 55.36 med / 55.58 avg, 1% low 48.51, p50 18.31 ms, p99 20.61 ms, branch-misses -4.8% to -6.0%), Walking 47.07 med / 46.49 avg (+1.95 med / +1.87 avg vs prior 45.12 / 44.62), ATB Combat 42.14 avg; Max (2016/950) 55.52 med standing, 47.45 med / 48.10 avg walking (1% low 42.77, p99 23.38 ms). Re-verified 2026-12-10 on fd48507: Narshe Standing Bal 46.54 avg / 48.28 med (PWM 59) vs Max 41.86 avg / 47.93 med (PWM 99, steady med parity); Walking Bal 40.79 avg / 41.70 med vs Max 40.98 avg / 41.98 med (Dec 7 steady Narshe peak 54.63 Bal / 55.66 med Max)."
     },
     {
       "appId": 368340,
       "title": "CrossCode",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 59.64,
-      "avgFrameMs": 16.77,
-      "p99FrameMs": 17.96,
+      "avgFps": 59.61,
+      "avgFrameMs": 16.78,
+      "p99FrameMs": 20.57,
       "testedBackend": "native",
       "testedRes": "native",
-      "testedProfile": "native-arm64-nwjs (v0.121.0) / Wayland Ozone 1.0x (no fractional HiDPI over-render) + ANGLE Freedreno GLES 3.2 + FD_MESA_DEBUG=sysmem + V8 32M young-gen + no-canvas-aa",
-      "notes": "Runs natively on ARM64 NW.js v0.121.0 (/opt/duosteam/arm64-nwjs/nw with read-only shadow overlay staging & offline Greenworks JS stub, zero Wine/FEX, CrossCode install directory 100% untouched) via native Wayland Ozone + ANGLE Freedreno GLES 3.2 (mesa_glthread=false, vblank_mode=0, MALLOC_ARENA_MAX=2). Global native-arm64-nwjs/electron Chromium fixes (--disable-features=Vulkan,WaylandFractionalScaleV1,WaylandPerSurfaceScale --force-device-scale-factor=1 --disable-canvas-aa --disable-2d-canvas-clip-aa --disable-software-rasterizer --js-flags='--max-old-space-size=512 --max-semi-space-size=32' + FD_MESA_DEBUG=sysmem) stop Chromium over-rendering 568x320 pixel art at 1.6x 1920x1080 and skip GMEM tile-binning overhead on 2D Canvas surfaces. Live Balanced hideout.entrance gameplay (zero overrides, 0 faults): 59.64 avg / 59.88 med FPS (b250 1% low 55.69 FPS +16.4% vs 47.85; raw 1% low 57.14 FPS; b250 p99 17.96 ms -14.1% vs 20.90 ms; raw p99 17.50 ms; b250 SD 0.42 ms -30.0%), 65.6% total GPU (-12.7% abs vs 78.3%), 68.1 C GPU (-3.4 C), PWM 46 / 7,038 RPM (-1,282 RPM vs PWM 59 / 8,320 RPM). Active PipeWire stereo audio, persistent local saves, Retroid Pocket Duo Lite Gamepad, and zero-leak PGID + crashpad teardown verified."
+      "testedProfile": "native-arm64-nwjs (v0.121.0) / Wayland Ozone 1.0x (no fractional HiDPI over-render) + ANGLE Freedreno GLES 3.2 + FD_MESA_DEBUG=sysmem + V8 32M young-gen + no-canvas-aa / libduo_sched.so v2",
+      "notes": "Runs natively on ARM64 NW.js v0.121.0 (/opt/duosteam/arm64-nwjs/nw with read-only shadow overlay staging & offline Greenworks JS stub, zero Wine/FEX, CrossCode install directory 100% untouched) via native Wayland Ozone + ANGLE Freedreno GLES 3.2 (mesa_glthread=false, vblank_mode=0, MALLOC_ARENA_MAX=2). Global native-arm64-nwjs/electron Chromium fixes (--disable-features=Vulkan,WaylandFractionalScaleV1,WaylandPerSurfaceScale --force-device-scale-factor=1 --disable-canvas-aa --disable-2d-canvas-clip-aa --disable-software-rasterizer --js-flags='--max-old-space-size=512 --max-semi-space-size=32' + FD_MESA_DEBUG=sysmem) stop Chromium over-rendering 568x320 pixel art at 1.6x 1920x1080 and skip GMEM tile-binning overhead on 2D Canvas surfaces. Live Balanced hideout.entrance gameplay (zero overrides, 0 faults): 59.64 avg / 59.88 med FPS (b250 1% low 55.69 FPS +16.4% vs 47.85; raw 1% low 57.14 FPS; b250 p99 17.96 ms -14.1% vs 20.90 ms; raw p99 17.50 ms; b250 SD 0.42 ms -30.0%), 65.6% total GPU (-12.7% abs vs 78.3%), 68.1 C GPU (-3.4 C), PWM 46 / 7,038 RPM (-1,282 RPM vs PWM 59 / 8,320 RPM). Active PipeWire stereo audio, persistent local saves, Retroid Pocket Duo Lite Gamepad, and zero-leak PGID + crashpad teardown verified. Re-verified 2026-12-10 on fd48507: Bal 59.61 avg / 59.86 med (PWM 68) vs Max 59.62 avg / 59.86 med (1% low 51.88, p99 19.28 ms, SD 0.37 ms, PWM 93)."
     },
     {
       "appId": 247080,
@@ -257,7 +265,7 @@
       "avgFps": 58.51,
       "avgFrameMs": 17.09,
       "p99FrameMs": 22.88,
-      "testedBackend": "dxvk",
+      "testedBackend": "wined3d-gl",
       "testedRes": "native",
       "wayland": false,
       "testedProfile": "wine-11.16-ntsync / wowbox64 / XWayland / Freedreno OpenGL (GMEM default)",
@@ -271,7 +279,7 @@
       "avgFps": 54.45,
       "avgFrameMs": 18.36,
       "p99FrameMs": 20.18,
-      "testedBackend": "dxvk",
+      "testedBackend": "wined3d-gl",
       "testedRes": "native",
       "wayland": true,
       "testedProfile": "wine-11.16-ntsync / wowbox64 / winewayland.drv / Freedreno OpenGL + OpenAL32.dll",
@@ -293,7 +301,7 @@
     },
     {
       "appId": 39140,
-      "title": "FINAL FANTASY VII",
+      "title": "FINAL FANTASY VII (2013)",
       "tier": "Unplayable",
       "status": "unplayable",
       "avgFps": 0.0,
@@ -346,9 +354,16 @@
       "wayland": true,
       "renderScale": 0.5,
       "tuDebug": "noconform",
-      "extraArgs": ["-screen-width", "960", "-screen-height", "540", "-screen-fullscreen", "1"],
+      "extraArgs": [
+        "-screen-width",
+        "960",
+        "-screen-height",
+        "540",
+        "-screen-fullscreen",
+        "1"
+      ],
       "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC 0005-0008 (x64/FF9.exe --workdir <root>) / winewayland.drv QSEED3 (-screen-width 960 -screen-height 540 -screen-fullscreen 1, no -popupwindow) / dxvk 2.7.1 D3D9 (maxChunkSize=32, d3d9.maxFrameLatency=1) / Turnip GMEM+LRZ + DUO_TU_FP16_FS=1 + profiled / libduo_sched.so v2",
-      "notes": "Phase C Wayland QSEED3 breakthrough: omitting -popupwindow and passing -screen-width 960 -screen-height 540 -screen-fullscreen 1 on winewayland.drv unlocks full-bleed hardware SDE/DPU QSEED3 direct scanout (XB24 UBWC 540x960 -> 1080x1920, 0.12-0.42% KWin, 0 xruns, 0 faults), lifting the 95.1% GPU-bound 1080p D3D9 scene from 36.66 avg FPS to dead-locked 59.8 avg / 59.9 med FPS (+63.1%, p99 20.1 ms, -47.6% abs GPU; outperforms 720p QSEED3 53.4 avg / p99 35.3 ms), while global DXVK UMA tuning (dxvk.maxChunkSize=32, d3d9.maxFrameLatency=1) lifts 1080p 1% low +49.8% and cuts SD -57.1%. Prior directly-measured active Prima Vista Hold gameplay record (17.16 avg / 17.12 med FPS at 98.12% GPU 1080p after FEX 0005-0008 8.94x CPU speedup) is preserved honestly."
+      "notes": "Phase C Wayland QSEED3 breakthrough: omitting -popupwindow and passing -screen-width 960 -screen-height 540 -screen-fullscreen 1 on winewayland.drv unlocks full-bleed hardware SDE/DPU QSEED3 direct scanout (XB24 UBWC 540x960 -> 1080x1920, 0.12-0.42% KWin, 0 xruns, 0 faults), lifting the 95.1% GPU-bound 1080p D3D9 scene from 36.66 avg FPS to dead-locked 59.8 avg / 59.9 med FPS (+63.1%, p99 20.1 ms, -47.6% abs GPU), while global DXVK UMA tuning (dxvk.maxChunkSize=32, d3d9.maxFrameLatency=1) lifts 1080p 1% low +49.8% and cuts SD -57.1%. avgFps (17.16) honestly preserves the last directly-measured 1080p Prima Vista Hold active gameplay capture (57.2% of 30 FPS native field target, 8.94x CPU speedup from 1.92 FPS via FEX 0005-0008, 98.12% GPU-bound at 1080p) pending 540p Prima Vista recapture."
     },
     {
       "appId": 787480,
@@ -423,7 +438,7 @@
       "avgFps": 10.58,
       "avgFrameMs": 94.49,
       "p99FrameMs": 116.65,
-      "testedBackend": "dxvk",
+      "testedBackend": "wined3d-gl",
       "testedRes": "576p",
       "wayland": false,
       "testedProfile": "wine-11.16-ntsync / wowbox64 / XWayland / Freedreno OpenGL + gstreamer1.0-libav (WMA/xWMA)",

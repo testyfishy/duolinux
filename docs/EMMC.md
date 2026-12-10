@@ -1,8 +1,6 @@
 # Moving the rootfs to eMMC
 
-Status: **planned, not started.** The microSD is the bottleneck, not the CPU, and the eMMC is
-dramatically faster. This document records the measurements, the method borrowed from ROCKNIX's
-`installtointernal`, and the exact steps and risks.
+Status: **Implemented & running in production (`mmcblk1p89` `LINUXROOT` + `mmcblk1p88` `ROCKNIX` boot FAT).** The microSD was the early bottleneck, not the CPU, and the internal HS400 eMMC is dramatically faster. This document preserves the measurements, the method borrowed from ROCKNIX's `installtointernal`, and the exact steps/risks used to migrate the rootfs to internal eMMC.
 
 ## Why
 

@@ -1,7 +1,10 @@
 # Deep PS2 (`ARMSX2 3.0.1` PCSX2 ARM64 & `Play!` Zero-BIOS HLE) Optimization Matrix (`SM6125`)
 
-**Device:** Retroid Pocket Duo Lite (`10.55.0.1`) — Qualcomm SM6125 (`4× Cortex-A53` + `4× Cortex-A73 @ 2016 MHz`, Adreno 610 `@ 950 MHz`, `DSI-1` `1080×1920@59.812 Hz` + `DP-1` `800×600@59.812 Hz`, Lean `K1` Kernel `7.2.11-nf-va48-a73-p2`, Clang IR PGO `Mesa 26.3.1` `0001..0006`, Quiet `Balanced` profile `PWM ≤ 80`).
-**Date (UTC):** `2026-12-08`
+**Device:** Retroid Pocket Duo Lite (`10.55.0.1`) — Qualcomm SM6125 (`4× Cortex-A53` + `4× Cortex-A73 @ 2016 MHz`, Adreno 610 `@ 950 MHz`, `DSI-1` `1080×1920@59.812 Hz` + `DP-1` `800×600@59.812 Hz`, Lean `K1` Kernel `7.2.11-nf-va48-a73-p2`, Clang IR PGO `Mesa 26.3.1` `0001..0006` during Phase 1–2; upgraded to `0001..0007` + `05` UMA ring + universal `libduo_sched.so` v2 in Phase B).
+**Date (UTC):** `2026-12-08` *(Phase B continuation & matched `fd48507` Balanced vs. Max Performance results: `2026-12-09`–`2026-12-10`)*
+
+> [!NOTE]
+> **Phase B + Matched Balanced vs. Max Performance Continuation (`2026-12-10`, `fd48507`):** Building on this Phase 1–2 foundation, **Phase B** ([`phase_b_emulators_fp16_qseed3_matrix.md`](phase_b_emulators_fp16_qseed3_matrix.md)) added Mesa `0007` `DUO_TU_FP16_FS=1`, zero-flush coherent UMA stream ring (`05-armsx2-phase-b-uma-coherent-ring.patch`), and replaced `libduo_ps2_opt.so` with universal **`libduo_sched.so` v2** — lifting *Dark Cloud* `1×` to **`59.78` Bal / `59.70` Max** (`54.6%` GPU), *Dark Cloud* `2×` HD to **`47.86` Bal → `53.27` Max (`+11.3%` / `55.60` med)** (Phase B Balanced peak `52.52/55.34`), and *Dirge of Cerberus* `1×` to **`37.65` Bal → `38.68` Max (`+2.7%`, Phase B Kalm segment `43.86/46.60`)** — see [`docs/PERFORMANCE.md`](../PERFORMANCE.md#balanced-pwm--80-vs-max-performance-2016950-mhz-master-scorecard-fd48507--2026-12-10).
 **Methodology:** Strict zero-title-screen policy with zero-overhead standard Vulkan explicit layer (`VK_LAYER_DUO_frameprof` hooking `vkQueuePresentKHR` — `0.00%` MangoHud tax; `GALLIUM_HUD_DUMP_DIR` for Freedreno OpenGL), `999 Hz` `perf` symbol autopsy, per-thread `/proc/<pid>/task/*/stat`, DRM `fdinfo` per-process GPU% (emulator & KWin), active dual-stick 3D running + camera orbit stress testing, PipeWire `pw-top` audio xrun deltas, and live Wayland `spectacle` screenshot visual QA (`read_file`). Every problem was itemized with **≥3 distinct solutions** tested individually before combining verified winners.
 
 ---

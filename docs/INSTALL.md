@@ -73,7 +73,7 @@ Stock Retroid firmware does not expose a Linux/SD boot selector menu. This one-t
 4. Select **Start**.
 
 > [!NOTE]
-> **First boot takes slightly longer (~60–90 seconds):** `duo-init` pauses intentionally for 15 seconds so console logs are readable, `duo-firstboot` automatically grows `STORAGE` to fill your microSD card, `systemd` creates a unique `/etc/machine-id`, and `duo-sshfix` generates fresh SSH host keys.
+> **First boot of the `v0.1.0` microSD image takes slightly longer (~60–90 seconds):** `duo-init` pauses intentionally for 15 seconds on `v0.1.0` so console logs are readable, `duo-firstboot` automatically grows `STORAGE` to fill your microSD card, `systemd` creates a unique `/etc/machine-id`, and `duo-sshfix` generates fresh SSH host keys. Subsequent normal boots on current `main` (`7.2.11-nf-va48-a73-p2` on eMMC) complete in **`2.625 s`** (`systemd-analyze`).
 
 ---
 
@@ -101,7 +101,7 @@ Stock Retroid firmware does not expose a Linux/SD boot selector menu. This one-t
 7. **Optional add-ons:**
    - **Tailscale VPN:** Run `sudo duo-tailscale login` (or put an auth key in `/etc/duo/tailscale.authkey` before first boot).
    - **Optional local Whisper STT (`duo-dictate`):** Excluded from the `v0.1.0` image to keep download size compact; you can point `DUO_STT_URL` to a LAN/Tailscale Whisper server or build local `whisper.cpp` models via `toolkit/cross/build-whispercpp.sh`.
-   - **Advanced — Move Linux to internal eMMC (~17× faster storage):** See [EMMC.md](EMMC.md) once your microSD install is proven. *(Warning: shrinking internal `userdata` resets Android user data to factory defaults.)*
+   - **Advanced — Move Linux to internal eMMC (`~6.4–6.7×` faster sequential reads vs fast UHS-I SD at `280–294` vs `43.9 MB/s`, up to `17×` vs slower `18.3 MiB/s` cards):** See [EMMC.md](EMMC.md) once your microSD install is proven. *(Warning: shrinking internal `userdata` resets Android user data to factory defaults.)*
 
 ---
 

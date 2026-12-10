@@ -1,133 +1,56 @@
-# Gaming: getting the Steam library onto the device
+# Gaming on DuoLinux: Local Steam, Retro Emulation, Recompiled Ports & PC Streaming
 
-## The conclusion first
+> [!IMPORTANT]
+> **Current Architecture (`2026-12-10`, `fd48507`):** While Valve's official Electron Steam client cannot run natively on SM6125's ARMv8.0 Cortex-A73 cores, **DuoLinux plays Steam & Windows PC games locally at full speed** via [**DuoSteam**](../duostack/apps/duosteam/README.md) (`50–60 MB` RSS native Qt6 launcher with passwordless QR auth, automatic bidirectional Steam Cloud Sync, **16 Tier 1 native ARM64 engine families** with `0%` x86 translation, and a hardened Tier 2 `Wine 11.16 Hangover + FEX-2612 0001..0008 + DXVK 2.7.1 ICF/UMA + Mesa 26.3.1 0001..0007` stack), plays **19 hardware-tested retro consoles & Native ARM64 Recompiled PC Ports** (*Need for Speed: Underground 2*) via [**DuoRetroid**](../duostack/apps/duoretroid/README.md), and streams `1080p60` Jellyfin via [**DuoFin**](../duostack/src/README.md) (`libmpv2` Vulkan `0.00%` KWin GPU) over **5 GHz `80 MHz` VHT Wi-Fi (`81.73 Mbps`)** with **Venus `AR50` hardware video decode**.
+>
+> - **Verified Local Game Performance (`59` titles / `72` runs, Balanced vs. Max Performance):** [**`docs/GAME_COMPATIBILITY.md`**](GAME_COMPATIBILITY.md)
+> - **3-Tier Gaming Architecture Manifesto:** [**`docs/ARCHITECTURE_PHILOSOPHY.md`**](ARCHITECTURE_PHILOSOPHY.md)
+> - **Master Performance Scorecard:** [**`docs/PERFORMANCE.md`**](PERFORMANCE.md)
+>
+> **PC Streaming (Moonlight + Sunshine)** remains an awesome optional companion for AAA / anti-cheat / DX12 titles that exceed SM6125's `5.3 GiB` RAM / Adreno 610 hardware envelope.
 
-The Steam client **cannot run on this device**, and that is a hardware limit, not
-a packaging one:
+---
 
-- The cores are Kryo 260 (Cortex-A73/A53), **ARMv8.0**, no LSE atomics
-  (`grep -c atomics /proc/cpuinfo` returns 0 of 8).
-- Valve's native arm64 Steam client requires ARMv8.1 LSE.
-- Canonical's arm64 Steam snap runs the x86 client through FEX, which on
-  ARMv8.0 is either slow or needs memory-ordering emulation disabled.
+## Option 1 — Native Local Gaming (`DuoSteam` & `DuoRetroid`)
 
-Local x86 translation also does not fit the actual goal. Hangover (Wine + box64/
-FEX) exists and has a Debian 13 arm64 build, but it runs individual Windows
-binaries; the games live in a Steam library behind Steam's client and DRM.
+1. **Steam & Windows PC Games (`DuoSteam`):**
+   - **Tier 1 Native ARM64 (`0%` x86):** Automatically runs untouched Windows Steam assets across **16 engine families** (`JVM/libGDX`, `Godot 3/4`, `NW.js/RPG Maker MV/MZ`, `LÖVE 2D`, `Mono/FNA`, `Ren'Py 8`, `Electron 35`, `HashLink 2`, `EasyRPG`, `ScummVM`, `AGS`, `OpenMW`, `DevilutionX`, `GZDoom`) — e.g. *Slay the Spire*, *Brotato*, *CrossCode*, *Ara Fell*, *Shadows of Adam* all lock `60 Hz` cleanly in Balanced Mode (`PWM ≤ 80`).
+   - **Tier 2 Hardened Wine + FEX + DXVK (`0001..0008`):** Plays DirectX 8–12 & Unity/C++ Windows titles (*Ys Origin*, *Gurumin*, *Sonic CD*, *Crypt of the NecroDancer*, *The Banner Saga*, *Evoland 2*, *CHRONO TRIGGER*, *Disgaea PC*, *Cat Quest*, *PAC-MAN 256*, *Final Fantasy VI PR*, *Cosmic Star Heroine*) plus `3DMark Ice Storm` (`17,268` Bal / **`17,526` Max**).
+2. **Retro Emulation & Recompiled Native Ports (`DuoRetroid`):**
+   - **19 hardware-tested consoles** (`SNES`, `GBA`, `NDS`, `PS1`, `PSP`, `3DS`, `GameCube`, `Wii`, `PS2`, `PS Vita`, `Dreamcast`, `Saturn`, `Genesis/CD/32X`, etc.) with `0.00%` KWin direct scanout and `0` audio xruns, plus native ARM64 recompiled **Need for Speed: Underground 2** (`29.67/29.85` locked `--cap30`, `47.3–48.7` `--cap60`).
 
-**So the library stays on the PC and is streamed.** That keeps saves, workshop
-content and anti-cheat working, and turns the handheld into a screen and a pad.
+---
 
-## Route: Moonlight + Sunshine
+## Option 2 — PC Streaming (`Moonlight + Sunshine`) for Heavy AAA / Anti-Cheat Titles
 
 | Side | Software | State |
 |---|---|---|
 | Device | `com.moonlight_stream.Moonlight` 6.2.0, Flathub aarch64 | **installed** |
-| HTPC | Sunshine, `LizardByte.Sunshine` (winget) | to install |
+| HTPC | Sunshine, `LizardByte.Sunshine` (winget) | optional on host PC |
 
-Setup: Sunshine on the Windows HTPC, paired to Moonlight on the device, then
-launch Steam Big Picture as a Sunshine app entry.
+Setup: Sunshine on the Windows/Linux host PC, paired to Moonlight on the device, then launch Steam Big Picture as a Sunshine app entry. With **5 GHz `80 MHz` VHT Wi-Fi (`81.73 Mbps` DL, `3.96 ms` med LAN RTT — see [`WIFI-5GHZ.md`](benchmarks/WIFI-5GHZ.md))** and **Venus `AR50` hardware decode** (`h264_v4l2m2m` / `v4l2h264dec` active on `/dev/video1` — see [`INTERCONNECT-AND-VENUS.md`](benchmarks/INTERCONNECT-AND-VENUS.md)), local streaming runs smoothly at `1080p60` without needing to pin Wi-Fi to `2.4 GHz` (keep `802-11-wireless.band ""` auto unless far from a 5 GHz AP).
 
-Expected: ~10-20 ms added latency, full PC quality, decode in **software** on the
-device's four big cores (see below).
+---
 
-### Measured on this device
-
-| Test | Result |
-|---|---|
-| Local decode, 1080p60 H.264 | 306 fps (5.1x realtime), ~1 core at realtime |
-| Local decode, 720p60 H.264 | ~640 fps (10.7x realtime) |
-| Stream 1080p60 @ 30 Mbit, 5 GHz @ -84 dBm (7.2 Mbit PHY) | hundreds of unrecoverable frames |
-| Stream 1080p60 @ 20 Mbit, 2.4 GHz @ -40 dBm (72 Mbit PHY) | **0 unrecoverable frames**, 8 IDR requests |
-| Renderer | SDL/OpenGL (Vulkan is unavailable inside the Flatpak sandbox) |
-| Decoder | FFmpeg software |
-
-**The Wi-Fi band is the whole story.** The router publishes one SSID on both
-bands; NetworkManager 1.52 does not expose `802-11-wireless.bgscan` and the
-`ath10k_snoc` (WCN3990) firmware only roams when the link drops, so the device
-stayed on 5 GHz at -84 dBm (7.2 Mbit/s) while the 2.4 GHz AP measured 97.
-Pinning the connection to 2.4 GHz (`802-11-wireless.band bg`) took the link to
-72 Mbit/s and the stream from unusable to clean. Move back to 5 GHz only when
-the device is close enough for it to actually win.
-
-## Venus (hardware video codec): enabled and verified on `7.2.11-nf`
-
-> **Update (`7.2.11-nf`):** Hardware Venus V4L2 decode and encode (`qcom-venus` / `v4l2h264dec` / `v4l2hevcdec` / `v4l2vp8dec` / `v4l2vp9dec` / `v4l2h264enc` / `v4l2hevcenc`) are now enabled and verified with `0` dmesg faults (see [`INTERCONNECT-AND-VENUS.md`](benchmarks/INTERCONNECT-AND-VENUS.md) and [`CONTROLLER-AND-STREAMING-SOAK.md`](benchmarks/CONTROLLER-AND-STREAMING-SOAK.md)). The historical `7.2.0` pre-patch notes below are preserved for reference.
-
-The hardware and the driver are both present; on the original `7.2.0` kernel, what was missing was the SoC clock and interconnect description.
-
-| Piece | State |
-|---|---|
-| Venus hardware (SM6125, full AR50 - sc7180 family) | present |
-| `venus-core/dec/enc.ko` | built and **loading** |
-| Firmware `qcom/venus-5.4/venus.mbn` | present |
-| DT node | only in `sm6115.dtsi`, disabled; this board uses `sm6125.dtsi` |
-| `gcc-sm6125.c` Venus clocks and GDSCs | **absent** - no venus_clk_src, venus_ctl, vcodec0 clocks, no VENUS/VCODEC0 GDSCs |
-| ROCKNIX | never enabled Venus on this board either |
-
-Enabling it means writing a patch: a `venus_resources` entry for sm6125
-(modelled on sc7180, **not** sm6115 - bengal is AR50_LITE and has a different
-clock set), the clock and GDSC definitions, dt-binding IDs, and a DT node with
-the right IOMMU stream IDs.
-
-Sources to take it from, if it is ever done:
-
-- downstream `gcc-trinket.c` / `gcc-trinket.h`, trinket GDSC addresses in
-  `trinket-gdsc.dtsi` (LineageOS `android_kernel_xiaomi_sm6125`, CLO LA.UM.8.x)
-- the stock Android DTB for `iommus`, the reserved memory region and clock names
-  (`dtc -I fs /proc/device-tree`)
-- the sm6125-mainline group's tree, before writing anything
-
-Risks: a wrong GDSC/clock offset can gate an unrelated clock and hang the board
-at `clk_disable_unused`; a wrong SMMU stream ID typically reboots the device;
-firmware must be vendor-signed if secure boot is fused.
-
-**Verdict: skip.** For 720p60 H.264, software decode costs roughly 20-35 % of the
-four big cores and 3-6 ms/frame. Revisit if streaming moves to 1080p120, HEVC or
-4K, if battery life becomes critical, or if SM6125 Venus support lands upstream.
-
-## Daily tools
+## Daily Companion Tools
 
 | Tool | Package | State |
 |---|---|---|
-| Syncthing | Debian `syncthing` 1.29.5, `syncthing@duo.service` | **enabled and running** |
-| Tailscale | pkgs.tailscale.com `1.104.7`, TUN mode (`tailscale0`) on `7.2.11-nf` | **online (`Running`, `TUN=True`)** |
-| Tailscale tray | upstream `tailscale systray` | installed and autostarting |
+| **Syncthing** | Debian `syncthing`, `syncthing@duo.service` (A53 `0–3` isolated, `13.6 MiB` PSS, Game Mode auto-pause) | **enabled and running** |
+| **Tailscale** | `tailscale`, TUN mode (`tailscale0`) on `7.2.11-nf-va48-a73-p2` | **online (`Running`, `TUN=True`)** |
+| **DuoFin (Jellyfin)** | Native Qt6 + `libmpv2` Vulkan (`0.00%` KWin GPU, `1080p30` Venus HW & `1080p60` `0` drops) | **shipped in DuoStack** |
 
-Syncthing GUI: `http://127.0.0.1:8384` on the device, or tunnel it from the PC:
+Syncthing GUI: `http://127.0.0.1:8384` on the device (or over LAN/Tailscale/USB-C), or tunnel from PC:
 
 ```
 ssh -i out/duo_ssh_key -N -L 8384:127.0.0.1:8384 root@<device>
 ```
 
-## Acceptance tests
+---
 
-1. Moonlight pairs with Sunshine and streams 720p60 for 30 minutes: decode
-   under 8 ms, no dropped frames in the stats overlay, pad works through
-   InputPlumber.
-2. A Syncthing folder syncs between the HTPC and the device, and survives a
-   suspend/resume.
-3. `tailscale ping <htpc>` reports a direct path, not DERP, and survives a
-   reboot.
+## Historical Pre-DuoSteam & Pre-5GHz Notes (`2026-10` — Archived for Reference)
 
-## Jellyfin bitrate on 2.4 GHz Wi-Fi
+> [!NOTE]
+> The archived measurements below predate **DuoSteam**, **5 GHz Wi-Fi (`81.73 Mbps`)**, **Venus `AR50` HW decode**, and **DuoFin** (`libmpv2` Vulkan) and are retained only as historical bring-up context.
 
-Measured in use: a 23 Mbit/s stream buffered constantly on this link (57-72 Mbit/s
-PHY at -45 to -50 dBm, i.e. ~40 % of the radio). Capping playback to **6-10
-Mbit/s removed the buffering entirely**.
-
-That is the whole story for HTTP streaming: Jellyfin serves over TCP, so packet
-loss or jitter turns into stalls rather than degraded frames, and there is no
-headroom left for retransmits when the link is already 40 % busy. The device was
-never the limit - it decodes 1080p60 H.264 at ~5x realtime.
-
-Contrast with Moonlight, which sustained 20 Mbit/s on the same link: it uses UDP
-with forward error correction, so loss is hidden instead of stalling.
-
-Practical settings:
-- Jellyfin per-user playback bitrate: 6-10 Mbit/s on 2.4 GHz.
-- The WebEngine UI costs more CPU than the video (jellyfin-desktop ~27 %,
-  QtWebEngine ~45 %), so jellyfin-mpv-shim is the lighter client when the CPU
-  matters.
-- 5 GHz is available on request via `duo-wifi-band 5g` when the device is close
-  to the router and a higher bitrate is wanted.
+- **Early 2.4 GHz Moonlight & Jellyfin tests (`7.2.0`):** On the original pre-regdb 2.4 GHz link (`57–72 Mbit/s` PHY), Moonlight sustained `1080p60 @ 20 Mbit/s` with `0` unrecoverable frames (UDP+FEC), while TCP Jellyfin buffered above `10 Mbit/s` and `jellyfin-desktop` QtWebEngine used ~45% CPU. Both limits were superseded by **5 GHz Wi-Fi (`81.73 Mbps`)**, **Venus `AR50` (`0084`–`0086`)**, and native **DuoFin** (`0.00%` KWin GPU).

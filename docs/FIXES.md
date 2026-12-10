@@ -46,14 +46,11 @@ used here.
 
 For the Lite, the authoritative source is ROCKNIX's SM6115 tree and nightly.
 
-## Open questions
+## Open questions (Historical — All 3 Resolved in Production)
 
-1. Does the ROCKNIX ABL/BLS loader honor an external `initrd` line? If not, the embedded ROCKNIX
-   initramfs runs and looks for their SYSTEM squashfs. `fastboot boot` avoids this; a source-built
-   kernel with our initramfs linked in is the permanent fix.
-2. Touch device names on a Debian/udev system (`hx83112a`, `fts_ts` or vendor names). `duo-layout`
-   maps by name and can be overridden.
-3. Whether the qrb4210 sound card needs an extra topology file beyond UCM.
+1. **Resolved:** ROCKNIX ABL/BLS honors external `initrd` cleanly (`duo-init` resolves `LABEL=LINUXROOT` on eMMC `mmcblk1p89`, booting `7.2.11-nf-va48-a73-p2` in `2.625 s`).
+2. **Resolved:** Both touchscreens (`himax,hx83112a` on `DSI-1` and `focaltech,ft5452` on `DP-1`) map cleanly under KDE Plasma 6 Wayland (`kwin_wayland`), replacing the early Sway + `duo-layout` prototype.
+3. **Resolved:** The `qrb4210` sound card works cleanly with UCM2 + kernel patches `0080`/`0081`/`0089`/`0091` + WirePlumber soft-mixer (`51-duo-soft-volume.conf`) + native PipeWire 3-band C biquads (`90-duo-loudness.conf`) and `52-duo-mic-s16.conf` (`TX_DEC0 = 120`).
 
 ## Re-run the sweep
 

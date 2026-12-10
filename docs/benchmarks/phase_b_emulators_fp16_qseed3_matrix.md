@@ -1,7 +1,7 @@
 # Phase B — Multi-Emulator Adreno 610 FP16, Hardware QSEED3, Coherent UMA & Scheduler Matrix (`SM6125`)
 
-**Device:** Retroid Pocket Duo Lite (`10.55.0.1`) — Qualcomm SM6125 (`4× Cortex-A73 @ 2016 MHz + 4× Cortex-A53 @ 1804 MHz`, Adreno 610 `@ 950 MHz`: `243 GFLOPS` FP32 / **`486 GFLOPS` FP16** `2×`-rate ALU, `128 KiB` on-chip GMEM, hardware UBWC, **hardware SDE/DPU QSEED3 upscaler** on DRM `plane-0`, `12.21 GB/s` shared LPDDR4X-1804 UMA bus).  
-**OS / Stack:** DuoLinux Debian 13 (`trixie`), Lean `K1` kernel `7.2.11-nf-va48-a73-p2`, Clang IR PGO + ThinLTO **`Mesa 26.3.1` Turnip (`0001..0007`)**, Clang 19.1.7 IR PGO + ThinLTO **`ARMSX2 3.0.1`** (`05`), ARM64 LTO **`Azahar`** (`06`), **`PPSSPP`**, **`Vita3K`**, unified **`libduo_sched.so`**, `duo-gamemode-ctl` (`P1-C` IRQ A53 isolation), **Balanced Mode (`PWM ≤ 80`)**.  
+**Device:** Retroid Pocket Duo Lite (`10.55.0.1`) — Qualcomm SM6125 (`4× Cortex-A73 @ 2016 MHz + 4× Cortex-A53 @ 1804 MHz`, Adreno 610 `@ 950 MHz`: `60.51 GFLOPS` FP32 `99.5%` ceiling / **`115.47 GFLOPS` FP16** `2×`-rate ALU measured `vkpeak`, `128 KiB` on-chip GMEM, hardware UBWC, **hardware SDE/DPU QSEED3 upscaler** on DRM `plane-0`, `12.14–12.33 GB/s` shared LPDDR4X-1804 UMA bus).  
+**OS / Stack:** DuoLinux Debian 13 (`trixie`), Lean `K1` kernel `7.2.11-nf-va48-a73-p2`, Clang IR PGO + ThinLTO **`Mesa 26.3.1` Turnip (`0001..0007`)**, Clang 19.1.7 IR PGO + ThinLTO **`ARMSX2 3.0.1`** (`05`), ARM64 LTO **`Azahar`** (`06`), **`PPSSPP`**, **`Vita3K`**, unified **`libduo_sched.so`**, `duo-gamemode-ctl` (`P1-C` IRQ A53 isolation), **Balanced Mode (`PWM ≤ 80`)** — see matched `fd48507` **Balanced vs. Max Performance** results (incl. PS2 *Dark Cloud* `2×` **`47.86 → 53.27` `+11.3%`** in Max!) in [`docs/PERFORMANCE.md`](../PERFORMANCE.md#balanced-pwm--80-vs-max-performance-2016950-mhz-master-scorecard-fd48507--2026-12-10).  
 **Date (UTC):** `2026-12-09`  
 **Methodology:** Strict single-instance (`pgrep -xc == 1`), matched-thermal start windows (`±2 °C`), zero-overhead explicit Vulkan layer `VK_LAYER_DUO_frameprof` v2 (per-swapchain `vkQueuePresentKHR` timestamping for dual-screen 3DS + single-screen PS2/PSP/PS Vita), DRM `fdinfo` App & KWin GPU%, DRM `plane-0` (`plane[47]`) `src-pos → crtc-pos` & UBWC inspection, PipeWire `pw-top` xruns (`0` across every run), `dmesg` GPU/SMMU fault delta (`0` across every run), simulated desktop `/etc/environment.d/60-duo-gpu.conf` env (`TU_DEBUG=noconform`, `MESA_VK_ENABLE_SUBMIT_THREAD=false`) during Stage B2 zero-override verification, `5/5` cold-launch stability gates, cross-system 3DMark/Dolphin/`duobench_cpu_x64` regression gates, and live Wayland `spectacle` Visual QA inspected pixel-by-pixel on every candidate.
 
@@ -102,9 +102,12 @@ Baselines (`DRS=0`): ***RE Revelations* `2×` HD** = `9.50` (buggy prod GMEM) / 
 
 ---
 
-## 5. Phase C Readiness — Global Steam / DXVK / Windows Gaming (`duosteam-run`)
+## 5. Phase C Readiness — Global Steam / DXVK / Windows Gaming (`duosteam-run` — Now Shipped!)
 
-Phase A + Phase B proved that **Adreno 610's `486 GFLOPS` FP16 ALU (`0007`), `TU_AUTOTUNE_ALGO=profiled`, hardware SDE/DPU QSEED3, and unified `libduo_sched.so` + `P1-C` IRQ A53 isolation** work cleanly together with `0` faults and zero cross-system regression (`3DMark Ice Storm 17,254 / Gfx 19,392`, `Dolphin --hd15 29.90`, `duobench_cpu_x64` bit-exact). The stack is ready for **Phase C (Global Steam / DXVK):**
+> [!NOTE]
+> **Completed (`2026-12-10`):** Phase C is now shipped and verified in [`phase_c_global_steam_runtime_matrix.md`](phase_c_global_steam_runtime_matrix.md), with matched **Balanced vs. Max Performance** benchmarks in [`docs/PERFORMANCE.md`](../PERFORMANCE.md#balanced-pwm--80-vs-max-performance-2016950-mhz-master-scorecard-fd48507--2026-12-10).
+
+Phase A + Phase B proved that **Adreno 610's `115.47 GFLOPS` `2×`-rate FP16 ALU (`0007`), `TU_AUTOTUNE_ALGO=profiled`, hardware SDE/DPU QSEED3, and unified `libduo_sched.so` + `P1-C` IRQ A53 isolation** work cleanly together with `0` faults and zero cross-system regression (`3DMark Ice Storm 17,254 / Gfx 19,392`, `Dolphin --hd15 29.90`, `duobench_cpu_x64` bit-exact). The stack advanced into **Phase C (Global Steam / DXVK):**
 
 1. **Immediate GPU-Bound Steam Candidates for Phase A+B `DUO_TU_FP16_FS=1` + `profiled` + `540p → 1080p` QSEED3 Sweep:**
    - ***FINAL FANTASY IX*** (`377840`): currently `98.1%` GPU-bound at `17.16 FPS` (`1080p` D3D9, `11.4%` CPU after FEX `0005..0008`) — prime candidate for `540p`/`720p` Wayland QSEED3 + `DUO_TU_FP16_FS=1` + `profiled` (`30 FPS` field lock target!).

@@ -55,7 +55,7 @@ qcom/sm6125/modem.mbn
 qcom/sm6125/aw883xx_acf.bin
 qcom/sm6125/a610_zap.mbn
 qcom/a630_sqe.fw
-qcom/venus-6.0/venus.mbn
+qcom/sm6125/venus.mdt (+ venus.b00..b04; AR50 firmware)
 Himax_firmware.bin
 ```
 
@@ -64,13 +64,7 @@ the build copies the nightly's files and also installs Debian's `firmware-athero
 
 ## Display notes
 
-Both panels are on the MSM DRM card. Expect `DSI-1` (top) and `DSI-2` (bottom). The top panel's
-native mode is portrait 1080×1920; `duo-layout` sets `transform 270` to get 1920×1080 landscape.
-The bottom panel is 1280×960 landscape.
-
-If the top image is upside down, change `transform 270` to `90` in
-`overlay/usr/local/bin/duo-layout`. If touch is rotated relative to the image, add a `calibration`
-matrix in `/etc/sway/config`.
+Both panels are on the MSM DRM card: **`DSI-1`** (top 5.5" 1080×1920 portrait panel, rotated 270° to `1920×1080` landscape) and **`DP-1`** (bottom 4.2" `1280×960` landscape panel behind the WL818S bridge). On the current KDE Plasma 6 Wayland stack, display orientation, touchscreen mapping, and KWin window rules are managed by `kwin_wayland` (`0.00%` direct-scanout overhead for full-screen top-panel apps) and DuoStack (`DuoLite Control` / `duo-backkey.service`), replacing the early Sway + `duo-layout` prototype.
 
 ## Speakers: AW88166 volume control
 
@@ -116,30 +110,10 @@ All five rows are measured on the device, not predicted, by driving the control
 through `alsactl` and reading register 05 from both amps. The ACF blob agrees:
 all three of its register sections set register 05 to `0x800B`.
 
-**Audible, but far too quiet - open defect.** A full-scale 1 kHz tone at control
-1023 is audible, with both amps reporting attenuation 11 and status `0x0311`
-(PLL locked, clocks stable). It is however much quieter than the same hardware
-in stock Android, so *attenuation 11 is not the end of the story*.
-
-What has been ruled out:
-
-- the control mapping (the ladder above tracks the register exactly);
-- PipeWire's sink volume (1.00) and stream volume;
-- the codec's digital volumes (`RX_RX0..2 Digital Volume` = 84 = 0 dB);
-- the speaker switches (`SPK_L/R Speaker Switch` = true, profile "Music");
-- `amixer`, which cannot touch this card at all (see below).
-
-Android is not a volume reference here: its `mixer_paths.xml` contains **no**
-`SPK_*`/`AW88166` controls, and its `aw883xx_dlkm.ko` uses the same
-`min(control + base, max)` arithmetic, so it lands on the same attenuation 11.
-Whatever makes Android louder is therefore *not* a mixer setting - candidates
-are the DSP firmware section / speaker-protection profile applied by the vendor
-HAL, the ACF profile's own gain registers (0x06+), or a boost/Class-H setting
-that mainline's profile load does not apply.
-
-Next step: read `aw_dev_set_volume` and the profile-load code in the vendor
-`aw883xx_dlkm.ko` (it keeps symbols) and compare the full register set it writes
-against what mainline's ACF load writes, at the same volume.
+**Status (2026-12-10): Solved in production.** The early "too quiet" defect was traced to missing Q6DSP `POPP VOL_CTRL` gain and the stock `0x800B` ACF attenuation. Production fixes:
+- Kernel patch [`0080`](../kernel/patches/7.2.11/0080-ASoC-qcom-qdsp6-q6asm-add-POPP-VOL_CTRL-gain-params.patch) restores in-band Q6DSP `POPP VOL_CTRL` gain (`popp_topo=0x10be4`, `vol_gain=0xffff`, `ch_gain=0x4500`).
+- Local `aw883xx_acf.bin` attenuation lowered from `0x800B` to `0x8001` (`-0.125 dB` via [`patch-aw88166-acf-vol0.py`](../toolkit/apps/patch-aw88166-acf-vol0.py)).
+- Native PipeWire C `bq_highpass` (`180 Hz`) + `bq_peaking` DSP filter chain in [`90-duo-loudness.conf`](../out/device-config/home-duo-pipewire/90-duo-loudness.conf) (with WirePlumber soft-mixer) delivers full speaker output with `0` clipping (`+3.87 dB` broadband RMS lift). See [SPEAKERS-NEXT.md](SPEAKERS-NEXT.md) and [benchmarks/AUDIO-AND-DMIC.md](benchmarks/AUDIO-AND-DMIC.md).
 
 Mute, fade-in and fade-out keep their upstream attenuation semantics: the conversion happens only at
 the ALSA control boundary. An earlier attempt (`fix-aw88166-volume-v2.sh`) put the mapping inside
@@ -151,16 +125,14 @@ loudest value. That kernel was installed for a short while and is superseded.
 ### Notes
 
 - The register is readable at `/sys/kernel/debug/regmap/0-003{4,5}/registers` and read-only there.
-- `amixer sget`/`cget` **by name can abort**; `amixer -c0 controls` lists controls and
-  `amixer -c0 cset numid=N` sets them.
-- `pa stop check fail:0x0330` still appears on every playback start. Unresolved and separate from
-  volume; bit 0 (PLL locked) is clear in that status word.
+- `amixer sget`/`cget` **by name can abort**; `amixer -D hw:0 controls` lists controls and
+  `amixer -D hw:0 cset numid=N` sets them.
+- `pa stop check fail:0x0330` is **solved** by kernel patch [`0089`](../kernel/patches/7.2.11/0089-ASoC-codecs-aw88166-check-fault-bits-on-stop.patch), which checks only genuine stop-time fault bits (`OTHS | OCDS | BSTOCS | UVLS`) once BCLK/WCLK stop on `POST_PMD` (`0` errors in `dmesg`).
 - PipeWire exposes the sink correctly as "Built-in Audio Speaker Playback".
 
 ## Microphone
 
-There is no working built-in microphone: no DMIC input delivers data and the analog codec path reads
-a floating input. The capture chain itself works. See `docs/MICROPHONE.md` for the full evidence.
+**Solved in production (`0081` + `0091` + `52-duo-mic-s16.conf`).** Built-in DMIC2 works out of the box via sibling `va-macro` clock bring-up ([`0081`](../kernel/patches/7.2.11/0081-ASoC-codecs-lpass-tx-macro-enable-VA-DMIC-clock-on-S.patch)), DT `VA_DMIC` sample-rate/clock configuration ([`0091`](../kernel/patches/7.2.11/0091-arm64-dts-qcom-sm6125-duo-lite-set-VA-DMIC-rate-and-.patch)), forced `S16LE` capture format ([`52-duo-mic-s16.conf`](../out/device-config/etc-wireplumber/52-duo-mic-s16.conf)), and `TX_DEC0 Volume = 120` (`+36 dB`). See [MICROPHONE.md](MICROPHONE.md) and [benchmarks/AUDIO-AND-DMIC.md](benchmarks/AUDIO-AND-DMIC.md).
 
 ## Sources
 

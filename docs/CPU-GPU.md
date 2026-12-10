@@ -1,12 +1,10 @@
 # CPU and GPU stack
 
-Checked 2026-10-31 on kernel `7.2.0` (ROCKNIX SM6115 tree), Debian 13, Mesa 25.0.7.
+Updated `2026-12-10` for the production Lean `K1` kernel **`7.2.11-nf-va48-a73-p2`** (`96` patches `0001..0096`, Clang 21.1.8 ThinLTO, `VA_BITS=48`), Debian 13 (Trixie), and system-wide **`/opt/mesa-a610` Mesa `26.3.1` (`0001..0007`)** (superseding the initial `2026-10-31` `7.2.0` / stock `Mesa 25.0.7` check).
 
 ## Verdict
 
-Both processors are on the correct upstream drivers. There is no wrong or missing CPU or GPU driver;
-the gaps that exist are in the device tree and in subsystems upstream does not support for this part
-yet.
+Both processors run upstream Linux drivers tuned specifically for SM6125 / Adreno 610: `qcom-cpufreq-hw` + `msm` DRM + custom-patched Freedreno / Turnip **`Mesa 26.3.1`** (`0001..0007` with A610 register tables, `DUO_TU_FP16_FS=1` auto-narrowing, `TU_AUTOTUNE_ALGO=profiled`, and zero-copy UMA), plus Venus `AR50` hardware video decode/encode (`0085`/`0086`) and `qnoc-sm6125` interconnect (`0084`). See [PERFORMANCE.md](PERFORMANCE.md) for current `fd48507` Balanced vs. Max Performance numbers.
 
 ## CPU
 
@@ -24,41 +22,36 @@ Full OPP tables are exposed for both clusters, so nothing is capped by a speed g
 
 Gaps:
 
-- **No energy model.** `/sys/kernel/debug/energy_model` is empty and the device tree has no
-  `dynamic-power-coefficient` on the CPU nodes. EAS is on (`sched_energy_aware=1`, capacities 573 vs
-  1024) but works from capacity alone. Fixing it means a device-tree patch, so it is a kernel-side
-  change, not tuning.
+- **No energy model / EAS disabled by policy.** `/sys/kernel/debug/energy_model` is empty and the device tree has no
+  `dynamic-power-coefficient` on the CPU nodes. Production `7.2.11-nf-va48-a73-p2` ships with `sched_energy_aware=0` (and `libduo_sched.so` v2 auto-pinning for heavy game threads onto the big Cortex-A73 cluster `4-7`) rather than capacity-only EAS.
 - **No cluster idle state.** Only per-core `WFI` and `cpu-sleep-*` exist, so the L2 cache and cluster
   rails are not powered down at idle. Again a device-tree gap.
 - `clk_ignore_unused` is on the kernel command line, and dmesg shows `sync_state() pending due to
   596a000.gmu` and `due to pwm`. Clocks that no driver claimed are therefore never released at boot.
-  The flag is in the boot image, not in `/boot` (which is empty and has no extlinux), so removing it
-  means rebuilding the boot image and risks the display handoff. Do not remove it blindly: find the
-  driver that fails to load first.
+  Do not remove it blindly: verify every driver handoff first.
 
 ## GPU
 
 ```
-msm DRM + freedreno, Mesa 25.0.7, OpenGL 4.6 core, renderer FD610
+msm DRM + freedreno, /opt/mesa-a610 Mesa 26.3.1 (0001..0007), OpenGL 4.6 core, renderer FD610
 devfreq 5900000.gpu: simple_ondemand, 320 / 465 / 600 / 745 / 820 / 900 / 950 MHz
 runtime_status: suspended at idle
-Vulkan: Turnip Adreno (TM) 610, Mesa 25.0.7 (after installing mesa-vulkan-drivers)
+Vulkan: Turnip Adreno (TM) 610, Mesa 26.3.1 (system-wide via /opt/mesa-a610 + GLVND/ICD)
+Measured vkpeak ceiling: 60.51 GFLOPS FP32 (99.5% of 60.8 GFLOPS HW peak) / 115.47 GFLOPS FP16 (2x rate)
 firmware: qcom/sm6125/a610_zap.mbn + qcom/a630_sqe.fw
 ```
 
 There is no GMU on Adreno 610, so devfreq is the intended design; `simple_ondemand` is what `msm`
-expects and needs no change. At idle the device is `suspended` and spends most of its time at
-320 MHz.
+expects in Balanced mode (and `duo-power-profile max` pins `950 MHz` when requested). At idle the
+device is `suspended` and spends most of its time at 320 MHz.
 
-**Install Turnip** if any Vulkan software is used (emulators, vkmark, DXVK):
+**Turnip Vulkan is pre-installed and active system-wide** via `/opt/mesa-a610` (`10_freedreno_a610.json` / `10_mesa_a610.json`), powering DXVK (`D3D8`/`D3D9`/`D3D10`/`D3D11`), Dolphin, PCSX2/ARMSX2, PPSSPP, Azahar, Vita3K, RetroArch, and `VkLayer_duo_rcas` CAS sharpening. Verify with:
 
 ```sh
-apt-get install -y mesa-vulkan-drivers vulkan-tools
-vulkaninfo --summary | grep -i turnip    # Turnip Adreno (TM) 610
+vulkaninfo --summary | grep -i turnip    # Turnip Adreno (TM) 610 (Mesa 26.3.1)
 ```
 
-It only affects Vulkan. KWin composites with GL ES, and browsers use GL, so it does nothing for the
-desktop or WebGL.
+KWin composites via EGL/GLES on the same `/opt/mesa-a610` stack (`0.00%` direct-scanout overhead on full-screen top-screen apps).
 
 ## What is genuinely missing
 
@@ -74,14 +67,15 @@ them means replacing the kernel GPU driver, which breaks the display stack. Newe
 releases target QCS6490 and newer rather than QRB4210. Firmware from another board will not
 authenticate on a Retroid; the blobs used here come from this device's own Android partitions.
 
-## Do not bother
+## Tuning notes (what helps vs. what does not)
 
-- Swapping `schedutil` or `simple_ondemand` for something else.
-- VA-API/VDPAU, or chasing Venus without an upstream port.
-- A kernel upgrade for CPU or GPU performance: capability there comes from Mesa, and desktop
-  performance from the compositor's GL path.
+- **Leave default governors in Balanced mode (`schedutil` + `simple_ondemand`):** Use `duo-power-profile balanced|max|quiet` instead of ad-hoc governor swaps.
+- **What actually moved the needle:** Upgrading Mesa from `25.0.7` to patched `26.3.1` (`0001..0007`), building Lean `K1` `7.2.11-nf-va48-a73-p2` (`VA_BITS=48`, Clang ThinLTO, `0092`–`0096` thermal/sched/mem optimization), enabling Venus `AR50` (`0085`/`0086`), and deploying `libduo_sched.so` v2 + `FEX-2612` (`0001..0008`). Together these lifted 3DMark Ice Storm from `7,660` (`M0`) to **`17,268` Balanced (`17,304` peak) / `17,526` Max Performance**.
 
-## Goal 5: Mesa 25.0.7 Adreno 610 Register Backport (`/opt/mesa-a610`, Promoted System-Wide)
+## Historical Goal 5: Initial Mesa 25.0.7 A610 Register Backport (Superseded by Mesa 26.3.1 `0001..0007`)
+
+> [!NOTE]
+> The section below documents the original Goal 5 (`2026-11-27`) Mesa `25.0.7` A610 register backport. Production DuoLinux now runs **`/opt/mesa-a610` Mesa `26.3.1`** with the full 7-patch series (`patches/mesa/0001`..`0007`, including `DUO_TU_FP16_FS=1` and `TU_AUTOTUNE_ALGO=profiled`); see [benchmarks/MESA-A610.md](benchmarks/MESA-A610.md) and [PERFORMANCE.md](PERFORMANCE.md).
 
 Stock Debian 13 `Mesa 25.0.7-2+deb13u1` groups `GPUId(610)` under the generic A605 `a6xx_gen1_low` table (`highest_bank_bit = 13`, `has_8bpp_ubwc = True` from `a6xx_base`, `prim_alloc_threshold = 0x7`, and stock A605 magic registers).
 

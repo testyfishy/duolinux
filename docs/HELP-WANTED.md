@@ -31,5 +31,4 @@ for SM4450. One agreed upstream shape would be better than three forks.
 
 - **Repository history** contains a Windows username in early commits; purging
   needs `git filter-repo` and a force-push, so it is an owner decision.
-- **No native Steam**: the arm64 client needs LSE atomics this SoC lacks. The
-  box64 + Hangover route is untested.
+- **Steam & Windows PC gaming (Solved via DuoSteam + FEX-2612 + Wine 11.16):** While Valve's Linux arm64 client is unavailable on ARMv8.0-A (no LSE atomics), local Steam downloading and PC gaming are **solved in production** via **DuoSteam** (`duosteam` + `duosteam-run` + `FEX-2612` `0001..0008` + `Wine 11.16` ARM64EC/WoW64 + `DXVK 2.7.1` + `16` native Tier 1 runtime bypasses + `libduo_sched.so` v2). See [GAME_COMPATIBILITY.md](GAME_COMPATIBILITY.md) and [GAMING.md](GAMING.md) (`45` Steam titles verified on hardware). Help is still welcome for upstreaming `0080`–`0096` kernel patches, Mesa `26.3.1` A610 heuristics, and expanding tested PC/console titles.

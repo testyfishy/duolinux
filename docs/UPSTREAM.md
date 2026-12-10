@@ -1,7 +1,10 @@
 # Upstream position
 
-What could be contributed, who to, and what not to bother with. Written after
-the 7.2.11 port; the series itself is published in `kernel/patches/7.2.11/`.
+> [!NOTE]
+> **Updated `2026-12-10`:** Beyond the original 79-patch `7.2.11` rebase described below, DuoLinux now carries `17` additional platform patches (`0080`–`0096` in [`kernel/patches/7.2.11/`](../kernel/patches/7.2.11/README.md), `20` kernel + `1` Mesa + `4` `7.3.5` patches staged under [`patches/upstream-ready/`](../patches/upstream-ready/)), `7` Mesa `26.3.1` Adreno 610 patches (`patches/mesa/0001..0007`), and `8` `FEX-2612` ARMv8.0-A patches (`patches/fex/0001..0008`).
+
+What could be contributed, who to, and what not to bother with. Originally written after
+the 7.2.11 port; the full series is published in `kernel/patches/7.2.11/`.
 
 ## Recommendation
 

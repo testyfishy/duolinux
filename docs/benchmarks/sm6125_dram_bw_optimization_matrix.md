@@ -2,7 +2,7 @@
 
 **Target Silicon:** Qualcomm Snapdragon 665 (`SM6125` / `trinket`, 11 nm LPP) — `4× Cortex-A73 @ 2016.0 MHz` (`64 KiB` L1i / `64 KiB` L1d / shared `1 MiB` 16-way L2, no L3) + `4× Cortex-A53 @ 1804.8 MHz` (`32 KiB` L1i / `32 KiB` L1d / shared `512 KiB` L2) + Adreno 610 @ `950 MHz` + Dual-Channel `2× 16-bit` (32-bit) LPDDR4X (`5.3 GiB`, `highest_bank_bit = 14`, RPM hard-capped at `94 × 19.2 MHz = 1804.8 MHz` BIMC = `3609.6 MT/s` = **`14.4384 GB/s`** theoretical wire peak).  
 **Kernel & Stack:** `Linux 7.2.11-nf-va48-a73-p2` (`K1` Clang 21.1.8 ThinLTO), `sm6125-retroid-pocket-duo-lite-phase2b.dtb` (`SHA-256: 370ba41cb125c9375348c0543d8afb7af8831cece23ecdfe978ef4dfcd6a9aaf`), Debian `glibc 2.41-12+deb13u5`, Hangover Wine `11.16` (`COFF-ARM64X` hybrid `arm64ec` + `aarch64`), `99-duo-mm-perf.conf` (`2048kB/512kB/64kB=always` mTHP).  
-**Methodology:** Itemize Problems (`P1–P5`) → Propose ≥3 Solutions per Problem → Individual Controlled A/B on `10.55.0.1` → Honest Keep/Reject Gates → Combined Verification & Real-World Gaming Validation.
+**Methodology:** Itemize Problems (`P1–P5`) → Propose ≥3 Solutions per Problem → Individual Controlled A/B on `10.55.0.1` → Honest Keep/Reject Gates → Combined Verification & Real-World Gaming Validation. *(Note: DRAM microbenchmarks ran at locked `policy4 = 2016 MHz` + `1804.8 MHz` BIMC; the Dec 7 Balanced 3DMark gate `15,724` was subsequently lifted by Phases A–C `fd48507` to **`17,268` Bal (`17,304` peak) / `17,526` Max**, with matched dual-display-ON DRAM BW `12.14` Bal / `12.33` Max GB/s `DC ZVA` — see [`docs/PERFORMANCE.md`](../PERFORMANCE.md#balanced-pwm--80-vs-max-performance-2016950-mhz-master-scorecard-fd48507--2026-12-10).)*
 
 ---
 

@@ -1,55 +1,58 @@
 # DuoLinux Documentation Index
 
-Structured index of engineering docs, benchmarks, bring-up records, and kernel notes for **Retroid Pocket Duo Lite** (`SM6125`, `7.2.11-nf`).
+Structured index of engineering docs, benchmarks, bring-up records, and kernel notes for **Retroid Pocket Duo Lite** (`SM6125`, Lean `K1` kernel **`7.2.11-nf-va48-a73-p2`**, Clang IR PGO **`Mesa 26.3.1` `0001..0007`**, `Wine 11.16 Hangover` + `FEX-2612` `0001..0008`, `fd48507`).
 
-- [**v0.1.0 Installation Guide**](INSTALL.md) · [**v0.1.0 Release Notes**](releases/v0.1.0.md) · [**DuoStack Architecture & App Guides**](../duostack/README.md) · [**Changelog**](../CHANGELOG.md)
+- [**v0.1.0 Installation Guide**](INSTALL.md) · [**v0.1.0 Release Notes**](releases/v0.1.0.md) · [**Verified Game Compatibility Matrix**](GAME_COMPATIBILITY.md) · [**DuoStack Architecture & App Guides**](../duostack/README.md) · [**Changelog**](../CHANGELOG.md)
 
 ---
 
 ## Benchmarks & Quantitative Verification (`docs/benchmarks/`)
 
-Independent hardware benchmarks, paired A/B comparisons, and qualitative validation reports covering every resolved goal:
+Independent hardware benchmarks, matched **Balanced vs. Max Performance** scorecards, paired A/B comparisons, and qualitative validation reports:
 
-- [**Master Benchmark Index**](benchmarks/README.md) — Summary table across Goals 1–13 with citations to patches, scripts, and configs
-- [**Audio & Built-in DMIC (Goals 1 & 3)**](benchmarks/AUDIO-AND-DMIC.md) — `q6asm` POPP gain (`0x4500`), `aw883xx_acf.bin` (`0x8001`), PipeWire HPF/EQ, and VA DMIC multi-frequency THD/clip sweeps
-- [**5 GHz Wi-Fi (Goal 2)**](benchmarks/WIFI-5GHZ.md) — Paired multi-run throughput (`81.73` vs `14.90 Mbps`) & RTT (`3.96` vs `5.88 ms`) on `WCN3990` / `ath10k_snoc`
-- [**Dual-Display Refresh Sync & DPU 5.4 Cursor Plane (Goals 4 & 8a)**](benchmarks/DISPLAY-SYNC-AND-DPU.md) — Hardware `DRM_IOCTL_WAIT_VBLANK` cadence analysis, `84848 kHz` `DP-1` alignment, SmartDMA (`_SDMA`), and `plane-2` cursor scanout
-- [**Mesa `25.0.7` Adreno 610 Backport (Goal 5)**](benchmarks/MESA-A610.md) — Paired interleaved `vkcube` & `es2gears_wayland` A/B results (`/opt/mesa-a610` vs stock) and GPU devfreq health
-- [**SM6125 Interconnect (`qnoc`) & Venus `AR50` Video (Goals 6 & 7)**](benchmarks/INTERCONNECT-AND-VENUS.md) — Idle vs active `qnoc-sm6125` / `videocc-qcs615` clock/BW telemetry, SW vs `h264_v4l2m2m` decode speed/CPU, and `PSNR`/`SSIM` fidelity
-- [**System Responsiveness & Stall Elimination (Goal 9)**](benchmarks/SYSTEM-RESPONSIVENESS.md) — Active `BIMC`/NoC floor (`0087`, `10.6×` DRAM bandwidth), `uclamp` A73 placement, GPU/MMC tuning, and stall fixes
-- [**Hardware & Plasma 6 Polish (Goal 10)**](benchmarks/HARDWARE-AND-PLASMA-POLISH.md) — `qcom_hwrng` (`4.9 MB/s`), `krunner` `42.4×` speedup, `rtkit`, `power-profiles-daemon`, and `0094` WCN3990 `204×` `hwmon` fix
-- [**C++20 Stack Rewrite & System Efficiency (Goal 11)**](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md) — `-76.2%` daemon RSS (`14.2 MiB`), zero idle Python processes, `DuoLite Control` Qt6 startup, and PipeWire `1024` quantum
-- [**Controller Profiles & 1080p Streaming Soak**](benchmarks/CONTROLLER-AND-STREAMING-SOAK.md) — `duo-controller-apply` trigger/scroll verification and `60 s` `1080p30` `8 Mbps` Venus HW vs SW soak (`-94.2%` CPU)
-- [**Final-Pass Quality Audit & Boot Optimization (Goal 12)**](benchmarks/FINAL-QUALITY-AUDIT.md) — `2.975 s` kernel+initrd boot (`6.04×`), `0` DPU `LM_1` errors, `0` systemd perm warnings, and full hardware checklist
-- [**Idle Efficiency, Zero-Poll InputPlumber & Silent Fan Curve (Goal 13)**](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md) — `InputPlumber 0.85.0` `451.2 → 0.00 ctx/s`, `pwmfan` `0 RPM` idle (`60 °C / 54 °C`), and full Cortex-A53 daemon pinning
+- [**Master Benchmark Index**](benchmarks/README.md) — Complete summary table covering Phases A–C, 9-Console Emulators, Unity/DRAM/CPU Labs, and Bring-Up Goals 1–13
+- [**Verified Game Compatibility Matrix**](GAME_COMPATIBILITY.md) ([`game_compatibility_dataset.csv`](benchmarks/game_compatibility_dataset.csv) · [`.json`](benchmarks/game_compatibility_dataset.json)) — 59 hardware-tested titles / 72 runs (`22` matched Balanced vs. Max pairs) across Steam, Recompiled Ports, and 9 consoles
+- [**Phase C: Global Steam/DXVK UMA, Opt-In FP16 RCAS & `libduo_sched.so` v2**](benchmarks/phase_c_global_steam_runtime_matrix.md) — `dxvk.maxChunkSize=32`, `d3d9.maxFrameLatency=1`, FF IX `540p` QSEED3, NFSU2 `+61.2%` grid, RetroArch & Tier-1 unification
+- [**Phase B: Multi-Emulator FP16, Hardware QSEED3 & Coherent UMA**](benchmarks/phase_b_emulators_fp16_qseed3_matrix.md) — 41 live A/B runs across PS2 `ARMSX2`, 3DS `Azahar`, PSP `PPSSPP`, and PS Vita `Vita3K`
+- [**Phase A: Modern GPU FP16, Hardware QSEED3+RCAS & Unified Scheduler**](benchmarks/phase_a_modern_gpu_uma_reconstruction_matrix.md) — Mesa `0007` guarded FP16 FS, Dolphin `04` FP16 TEV + QSEED3+RCAS, `libduo_sched.so`, and `P1-C` IRQ A53 isolation
+- [**Unity Mono ARMv8.0 Non-LSE2 `SIGBUS` Elimination (`FEX 0005..0008`)**](benchmarks/unity_mono_sigbus_optimization_matrix.md) — Eliminating `LDAXR*` `SIGBUS` & `CallRetStack` `mprotect` storms + PE32 EVMD
+- [**9-Console Real-Gameplay Emulator Matrix**](benchmarks/emulator_9console_optimization_matrix.md) ([`emulator_9console_bench.json`](benchmarks/emulator_9console_bench.json)) — Real active gameplay across SNES, GBA, NDS, PS1, PSP, 3DS, GameCube, Wii, and PS2 (`35` bugs fixed, `0` xruns)
+- [**Deep PS2 (`ARMSX2 3.0.1` & `Play!`) Matrix**](benchmarks/ps2_optimization_matrix.md) · [**GameCube & Wii Dolphin Matrix**](benchmarks/gamecube_dolphin_optimization_matrix.md) · [**Deep PS1 PLL & Heavy Retro Stress Matrix**](benchmarks/ps1_and_retro_stress_matrix.md)
+- [**SM6125 LPDDR4X-1804 DRAM BW & Wine ARM64X CRT Matrix**](benchmarks/sm6125_dram_bw_optimization_matrix.md) — Exact `1804.8 MHz` BIMC DTB (`12.14` Bal / `12.33` Max GB/s `DC ZVA`), bank-colored harness, Wine NEON/`DC ZVA` CRT (`+85.3%` `4 KB`)
+- [**SM6125 Frontier Hunt Matrix**](benchmarks/sm6125_frontier_hunt_matrix.md) · [**Unity Single-Core & FEX-2612 (`0002`+`0003`) Matrix**](benchmarks/unity_singlecore_optimization_matrix.md) · [**Hardware PMU Flame Report**](benchmarks/pmu_flame_report.md)
+- [**6-Stage SM6125 CPU Architecture Lab (`M0 → M9`)**](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md) — `211×` syscalls (`136.5 ns`), `78×` page faults, `47×` IPC, Lean `K1` kernel (`2.625 s` boot)
+- [**Mesa Adreno 610 Stack (`/opt/mesa-a610`: Goal 5 `25.0.7` → Phase A–C `26.3.1` `0001..0007`)**](benchmarks/MESA-A610.md) — Measured `60.51` FP32 / `115.47` FP16 GFLOPS (`vkpeak`), `0007` FP16 FS, 3DMark `17,268` Bal / `17,526` Max
+- [**Audio & Built-in DMIC (Goals 1 & 3)**](benchmarks/AUDIO-AND-DMIC.md) · [**5 GHz Wi-Fi (Goal 2)**](benchmarks/WIFI-5GHZ.md) · [**Dual-Display Sync & DPU Cursor (Goals 4 & 8a)**](benchmarks/DISPLAY-SYNC-AND-DPU.md) · [**Interconnect & Venus `AR50` Video (Goals 6 & 7)**](benchmarks/INTERCONNECT-AND-VENUS.md)
+- [**System Responsiveness (Goal 9)**](benchmarks/SYSTEM-RESPONSIVENESS.md) · [**Hardware & Plasma 6 Polish (Goal 10)**](benchmarks/HARDWARE-AND-PLASMA-POLISH.md) · [**C++20 Stack Rewrite (Goal 11)**](benchmarks/CPP-DAEMONS-AND-EFFICIENCY.md) · [**Controller & 1080p Soak**](benchmarks/CONTROLLER-AND-STREAMING-SOAK.md)
+- [**Final-Pass Quality Audit (Goal 12)**](benchmarks/FINAL-QUALITY-AUDIT.md) · [**Idle Efficiency & Silent Fan Curve (Goal 13)**](benchmarks/IDLE-EFFICIENCY-AND-THERMALS.md) · [**`7.3.5-nf` Audio Diff Analysis**](benchmarks/KERNEL-7.3.5-AUDIO-ANALYSIS.md)
 
 ---
 
 ## Status, Hardware & Architecture
 
-- [**Global Performance Lab & 44-Idea Experiment Manifesto**](GLOBAL_PERFORMANCE_LAB.md) — Live-verified `Mesa 26.3.1` + `1804/950` Balanced silicon scorecard (`vkpeak 3.96×` copy-d2d / `99.6%` peak, `vkmark +42.6%`, `3DMark Ice Storm 12,561` / `Graphics 14,637`, DMIC2 `-38.29 dBA-FS` zero whine), OS-wide propagation matrix, 44 concrete global optimization ideas (11 Novel · 11 Vendor-Inspired · 11 Open-Source Community · 11 Re-Examined/Dismissed), and chronological A/B decision ledger
-- [**3-Tier Gaming Architecture Philosophy**](ARCHITECTURE_PHILOSOPHY.md) — Flagship manifesto on DuoLinux's 3-tier umbrella gaming strategy: 6 live-verified Tier 1 native ARM64 engine runtimes (`0%` x86 translation), hardened Tier 2 `Wine 11.16 /dev/ntsync + FEX + DXVK 2.7.1 + Turnip` stack, Tier 3 declarative hints, and upstream alignment
-- [**Port Status & Open Roadmap**](STATE.md) — Current `7.2.11-nf` subsystem ledger, Goal 8b `7.3.5-nf` audio stall diff, and open items
-- [**Engineering Milestones (Upcoming & Archived)**](MILESTONES.md) — Future target roadmap (ROCKNIX `7.3.x`/`7.4` kernel rebase) and archived Priorities 1–8 verification ledger
-- [**Help Wanted**](HELP-WANTED.md) — Remaining upstream/kernel work (`pa stop check fail:0x0330`, AW88166 upstreaming, `7.3.5-nf` audio)
-- [**Hardware Map**](HARDWARE.md) — Pinout, I2C/SPI buses, panels, regulators, soundwire, and storage layout
-- [**CPU, GPU, Interconnect & Video**](CPU-GPU.md) — `cpufreq-hw`, Freedreno `FD610`, `/opt/mesa-a610`, `qnoc-sm6125`, and Venus `AR50`
-- [**Performance & Resource Use**](PERFORMANCE.md) — Per-process PSS footprint, `duo-fan` optimization, and display/bus baseline
+- [**Performance & Resource Use (Master Scorecard)**](PERFORMANCE.md) — Matched `fd48507` **Balanced (`PWM ≤ 80`) vs. Max Performance** Master Scorecard (`3DMark 17,268 / 17,526`), thermal/acoustic calibration, global OS defaults, and progression charts
+- [**Global Performance Lab & 44-Idea Experiment Manifesto**](GLOBAL_PERFORMANCE_LAB.md) — OS-wide propagation matrix, 44 concrete global optimization ideas, and chronological A/B decision ledger (current production `fd48507`: `3DMark 17,268` Bal / `17,526` Max, `Gfx 19,324–19,392`)
+- [**3-Tier Gaming Architecture Philosophy**](ARCHITECTURE_PHILOSOPHY.md) — Flagship manifesto on DuoLinux's 3-tier umbrella gaming strategy: **16 live-verified Tier 1 native ARM64 engine families** (`0%` x86 translation), hardened Tier 2 `Wine 11.16 Hangover + FEX-2612 0001..0008 + DXVK 2.7.1 ICF/UMA + Mesa 26.3.1 0001..0007` stack, and Tier 3 declarative ledger
+- [**Port Status & Open Roadmap**](STATE.md) — Current `7.2.11-nf-va48-a73-p2` subsystem ledger (`2026-12-10`), `52/52` persistence + `23/23` health status, and open items
+- [**Engineering Milestones (Upcoming & Archived)**](MILESTONES.md) — Future target roadmap (ROCKNIX `7.3.x`/`7.4` kernel rebase) and completed engineering milestones
+- [**Help Wanted**](HELP-WANTED.md) — Remaining upstream/kernel work (AW88166 upstreaming, `7.3.5-nf` audio diff, experimental N64/Arcade tuning)
+- [**Hardware Map**](HARDWARE.md) — Pinout, I2C/SPI buses, `DSI-1`/`DP-1` panels, regulators, soundwire, speakers/DMIC, and storage layout
+- [**CPU, GPU, Interconnect & Video**](CPU-GPU.md) — `cpufreq-hw`, Adreno 610 `FD610`, `/opt/mesa-a610` `Mesa 26.3.1` `0001..0007`, `qnoc-sm6125`, and Venus `AR50`
 
 ---
 
 ## Subsystem & Feature Guides
 
-- [**Kernel Port (`7.2.11-nf` / `7.3.5-nf`)**](KERNEL.md) — Patch rebase procedure, boot-critical gates, install & rollback
+- [**Kernel Port (`7.2.11-nf-va48-a73-p2` / `7.3.5-nf`)**](KERNEL.md) — Lean `K1` Clang ThinLTO build, 96-patch series `0001..0096`, `phase2b.dtb`, boot-critical gates, install & rollback
 - [**Community Kernel & Mesa Library Notes**](COMMUNITY-LIBRARY.md) — Upstream/ROCKNIX delta reference
-- [**Speakers & Q6DSP / AW88166 RE**](SPEAKERS-NEXT.md) — Deep register, ACF, ACDB, and `q6asm` POPP bring-up record
-- [**Built-in Microphone (DMIC)**](MICROPHONE.md) — `lpass-tx-macro` VA clock fix, WirePlumber `S16LE`, UCM `+24 dB`, and sweeps
+- [**Speakers & Q6DSP / AW88166 RE**](SPEAKERS-NEXT.md) — Deep register, ACF, ACDB, and `q6asm` POPP bring-up record (resolved via `0080` + `0x8001` + native PipeWire C biquads)
+- [**Built-in Microphone (DMIC)**](MICROPHONE.md) — `lpass-tx-macro` VA clock fix (`0081`/`0091`), WirePlumber `S16LE`, UCM `TX_DEC0=120`, and sweeps
 - [**Wireless Setup & 5 GHz Band Tuning**](WIRELESS.md) — ADB/Wi-Fi deploy, WCN3990 roaming analysis, and `duo-wifi-band`
 - [**Tailscale (TUN Mode)**](TAILSCALE.md) — Netfilter requirements, `duo-clock-restore.service`, and MagicDNS
 - [**Suspend & Lid Sleep**](SUSPEND.md) — PowerDevil vs `duo-lid`, `s2idle`/deep sleep verification
 - [**Plasma 6 Desktop & Input**](PLASMA.md) — User systemd desktop session, native C++20 `duo-kbd` Wayland OSK + offline `whisper.cpp` voice dictation, dual-screen layout
-- [**Daily Use & InputPlumber**](DAILY.md) — Controller mapping, mouse mode, fan profiles, OSK workflows
-- [**Game Streaming (Moonlight / Sunshine)**](GAMING.md) — Streaming setup and notes
+- [**Daily Use & InputPlumber**](DAILY.md) — KDE Plasma 6 Wayland, DuoStack, controller profiles, mouse mode, fan profiles, OSK workflows
+- [**Gaming (Local Steam, Emulation, Ports & Streaming)**](GAMING.md) — DuoSteam, DuoRetroid, Recompiled Ports, and optional Moonlight/Sunshine streaming
 
 ---
 
