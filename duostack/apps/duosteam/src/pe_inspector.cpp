@@ -810,6 +810,22 @@ void detectSiblingEngineHints(PeBinaryProfile &prof) {
             prof.engine = GameEngineKind::Unity;
         }
     }
+    // Distinguish Unity Mono (without GameAssembly.dll) so x86 Unity Mono titles auto-route to
+    // hangover-fex (shipped FEX 0005..0008), avoiding wowbox64 Mono Boehm GC thread crashes globally.
+    const bool hasIl2Cpp = dirHasFileCaseInsensitive(dir, QStringLiteral("gameassembly.dll"));
+    if (!hasIl2Cpp) {
+        const bool hasMonoRuntime =
+            dir.exists(QStringLiteral("MonoBleedingEdge")) ||
+            dir.exists(base + QStringLiteral("_Data/Mono")) ||
+            dir.exists(base + QStringLiteral("_Data/MonoBleedingEdge")) ||
+            dirHasFileCaseInsensitive(dir, QStringLiteral("mono.dll")) ||
+            dirHasFileCaseInsensitive(dir, QStringLiteral("mono-2.0-bdwgc.dll"));
+        if (prof.engine == GameEngineKind::Unity || hasMonoRuntime) {
+            if (hasMonoRuntime && prof.engine == GameEngineKind::Unknown)
+                prof.engine = GameEngineKind::Unity;
+            prof.isUnityMono = true;
+        }
+    }
 
     // Unreal Engine: *-Win64-Shipping.exe / *-Win32-Shipping.exe or Binaries/Win64 path
     if (prof.engine == GameEngineKind::Unknown) {
@@ -1000,6 +1016,15 @@ void computeRecommendations(PeBinaryProfile &prof) {
         break;
     }
 
+    // Global Stage-2 Auto-CPU Routing:
+    // - VMProtect (.dsstext/.vmp0..2) -> Box64Safe (cleanly avoids VMProtect JIT faults)
+    // - x86 Unity Mono (without GameAssembly.dll) -> FexEmu (hangover-fex 0005..0008 avoids box64 Mono GC crashes)
+    if (prof.hasVmProtect) {
+        prof.recommendedCpu = CpuBackend::Box64Safe;
+    } else if (prof.isUnityMono && prof.arch == PeArch::X86) {
+        prof.recommendedCpu = CpuBackend::FexEmu;
+    }
+
     if (prof.arch == PeArch::LinuxElfX64 || prof.arch == PeArch::LinuxElfArm64 ||
         prof.arch == PeArch::LinuxElfX86 || isNativeArm64Tier1Engine(prof.engine)) {
         prof.recommendedGpu = GraphicsBackend::Native;
@@ -1020,7 +1045,11 @@ void computeRecommendations(PeBinaryProfile &prof) {
         prof.recommendedGpu = GraphicsBackend::DxvkMainline;
     }
 
-    prof.recommendedSteamMode = prof.hasSteamApi ? SteamMode::LowRamShim : SteamMode::None;
+    if (prof.requiresRealSteam()) {
+        prof.recommendedSteamMode = SteamMode::RealSteam;
+    } else {
+        prof.recommendedSteamMode = prof.hasSteamApi ? SteamMode::LowRamShim : SteamMode::None;
+    }
 }
 
 } // namespace
@@ -1187,6 +1216,7 @@ PeBinaryProfile PeInspector::inspectFile(const QString &filePath) {
     // Section Table
     QVector<PeSection> sections;
     sections.reserve(numSections);
+    bool hasDenuvoSection = false;
     const qint64 secOff = optOff + static_cast<qint64>(optSize);
     if (numSections > 0 && secOff + static_cast<qint64>(numSections) * 40 <= f.size()) {
         QByteArray secBuf(numSections * 40, Qt::Uninitialized);
@@ -1203,13 +1233,28 @@ PeBinaryProfile PeInspector::inspectFile(const QString &filePath) {
                 s.rawOffset = readU32Le(e + 20);
                 sections.append(s);
 
-                if (std::strncmp(s.name, ".a64xrm", 7) == 0) {
+                const QString secLower = QString::fromLatin1(s.name).toLower();
+                if (secLower.startsWith(QLatin1String(".a64xrm"))) {
                     prof.arch = PeArch::ARM64EC;
-                } else if (std::strcmp(s.name, ".bind") == 0) {
+                } else if (secLower == QLatin1String(".bind")) {
                     prof.hasSteamStubBind = true;
+                } else if (secLower == QLatin1String(".dsstext") ||
+                           secLower == QLatin1String(".vmp0") ||
+                           secLower == QLatin1String(".vmp1") ||
+                           secLower == QLatin1String(".vmp2")) {
+                    prof.hasVmProtect = true;
+                } else if (secLower == QLatin1String(".arch") ||
+                           secLower == QLatin1String(".xcode") ||
+                           secLower == QLatin1String(".ecode") ||
+                           secLower == QLatin1String(".sdata") ||
+                           secLower == QLatin1String(".denuvo")) {
+                    hasDenuvoSection = true;
                 }
             }
         }
+    }
+    if (hasDenuvoSection && prof.fileSizeBytes > 100LL * 1024LL * 1024LL) {
+        prof.hasDenuvo = true;
     }
 
     // Import Directory DLL Names
@@ -1367,7 +1412,9 @@ void PeInspector::applyRecommendations(GameLaunchConfig &cfg, const PeBinaryProf
     cfg.cpuBackend = profile.recommendedCpu;
     cfg.graphicsBackend = profile.recommendedGpu;
     cfg.steamMode = profile.recommendedSteamMode;
-    cfg.autoUnpackSteamless = profile.hasSteamStubBind;
+    // 100% ToS-clean: DRM-protected binaries (.bind / VMProtect / Denuvo) run untouched through
+    // official Steam.exe (SteamMode::RealSteam) with Steamless unpacking forcibly disabled.
+    cfg.autoUnpackSteamless = (profile.recommendedSteamMode != SteamMode::RealSteam) && profile.hasSteamStubBind;
     if (profile.engine == GameEngineKind::Godot3Native ||
         profile.engine == GameEngineKind::Godot4Native ||
         profile.engine == GameEngineKind::NwjsNative ||

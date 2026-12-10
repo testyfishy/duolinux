@@ -638,6 +638,32 @@ bool SteamAuthDepotManager::saveSessionVault() const {
     return true;
 }
 
+void SteamAuthDepotManager::triggerRealSteamAuthBridgeAsync() const {
+    if (qEnvironmentVariableIsSet("DUOSTEAM_DISABLE_REAL_BRIDGE"))
+        return;
+    const QString ctlBin = QStringLiteral("/usr/local/libexec/duosteam-real-ctl");
+    if (!QFileInfo::exists(ctlBin))
+        return;
+    const QString vaultPath = sessionVaultPath();
+    if (!QFileInfo::exists(vaultPath))
+        return;
+    QString realPrefix = qEnvironmentVariable("DUOSTEAM_REAL_PREFIX").trimmed();
+    if (realPrefix.isEmpty())
+        realPrefix = QDir::homePath() + QStringLiteral("/.local/share/duosteam/steam-real-prefix");
+    const QString steamDir = realPrefix + QStringLiteral("/drive_c/Program Files (x86)/Steam");
+    if (!QFileInfo::exists(steamDir + QStringLiteral("/steam.exe")) &&
+        !QFileInfo::exists(steamDir + QStringLiteral("/Steam.exe"))) {
+        return;
+    }
+    // Zero secrets in argv/env: duosteam-real-ctl reads session.vault and seals via stdin-only DPAPI helper.
+    QProcess::startDetached(ctlBin, {
+        QStringLiteral("bridge-auth"),
+        QStringLiteral("--prefix"), realPrefix,
+        QStringLiteral("--vault"), vaultPath,
+        QStringLiteral("--force"),
+    });
+}
+
 bool SteamAuthDepotManager::loadSessionVault(QString &outRefreshToken,
                                              QString &outAccessToken,
                                              SteamAccountState &outAccount) const {
@@ -1153,6 +1179,8 @@ void SteamAuthDepotManager::completeSignIn(const QString &accountName,
 
     if (!saveSessionVault()) {
         qWarning() << "[DuoSteam] Failed to save encrypted session vault:" << sessionVaultPath();
+    } else {
+        triggerRealSteamAuthBridgeAsync();
     }
     const QString label = m_lib ? m_lib->account().displayName() : accountName;
     Q_EMIT authStatusChanged(true, QStringLiteral("Signed in as %1").arg(label));
@@ -1301,7 +1329,8 @@ void SteamAuthDepotManager::onAuthCmLoggedOn() {
             if (rtClaims.exp > 0)
                 a.refreshTokenExpiresEpoch = rtClaims.exp;
             self->m_lib->setAccount(a);
-            self->saveSessionVault();
+            if (self->saveSessionVault())
+                self->triggerRealSteamAuthBridgeAsync();
             self->completeTokenRefreshCallbacks(true);
         },
         10000);
@@ -1444,7 +1473,8 @@ void SteamAuthDepotManager::fetchPlayerSummaryAsync(bool refreshedAfter401) {
             if (!avatar.isEmpty())
                 a.avatarUrl = avatar;
             self->m_lib->setAccount(a);
-            self->saveSessionVault();
+            if (self->saveSessionVault())
+                self->triggerRealSteamAuthBridgeAsync();
         }
     });
 }

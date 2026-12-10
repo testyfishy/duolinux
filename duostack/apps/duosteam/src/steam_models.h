@@ -658,7 +658,10 @@ struct PeBinaryProfile {
     QStringList importedDlls;
     bool isDotNet = false;
     bool hasSteamApi = false;
-    bool hasSteamStubBind = false; // .bind PE section -> Steamless unpackable
+    bool hasSteamStubBind = false; // .bind PE section -> official Steam.exe runtime
+    bool hasVmProtect = false;     // .dsstext / .vmp0..2 PE section -> official Steam.exe runtime
+    bool hasDenuvo = false;        // .arch/.xcode/.ecode/.sdata + >100 MB PE -> official Steam.exe runtime
+    bool isUnityMono = false;      // Unity Mono (without GameAssembly.dll) -> hangover-fex 0005..0008
     bool isConsole = false;        // Subsystem == CUI (3) vs GUI (2)
     GameEngineKind engine = GameEngineKind::Unknown;
     CpuBackend recommendedCpu = CpuBackend::Box64Tuned;
@@ -666,6 +669,10 @@ struct PeBinaryProfile {
     SteamMode recommendedSteamMode = SteamMode::LowRamShim;
     qint64 fileSizeBytes = 0;
     int candidateScore = 0;
+
+    bool requiresRealSteam() const {
+        return hasSteamStubBind || hasVmProtect || hasDenuvo;
+    }
 
     QString summaryString() const {
         QStringList parts;
@@ -688,6 +695,9 @@ struct PeBinaryProfile {
         o.insert(QStringLiteral("isDotNet"), isDotNet);
         o.insert(QStringLiteral("hasSteamApi"), hasSteamApi);
         o.insert(QStringLiteral("hasSteamStubBind"), hasSteamStubBind);
+        o.insert(QStringLiteral("hasVmProtect"), hasVmProtect);
+        o.insert(QStringLiteral("hasDenuvo"), hasDenuvo);
+        o.insert(QStringLiteral("isUnityMono"), isUnityMono);
         o.insert(QStringLiteral("isConsole"), isConsole);
         o.insert(QStringLiteral("engine"), gameEngineKey(engine));
         o.insert(QStringLiteral("recommendedCpu"), cpuBackendKey(recommendedCpu));
@@ -711,6 +721,9 @@ struct PeBinaryProfile {
         p.isDotNet = o.value(QStringLiteral("isDotNet")).toBool(false);
         p.hasSteamApi = o.value(QStringLiteral("hasSteamApi")).toBool(false);
         p.hasSteamStubBind = o.value(QStringLiteral("hasSteamStubBind")).toBool(false);
+        p.hasVmProtect = o.value(QStringLiteral("hasVmProtect")).toBool(false);
+        p.hasDenuvo = o.value(QStringLiteral("hasDenuvo")).toBool(false);
+        p.isUnityMono = o.value(QStringLiteral("isUnityMono")).toBool(false);
         p.isConsole = o.value(QStringLiteral("isConsole")).toBool(false);
         p.engine = parseGameEngine(o.value(QStringLiteral("engine")).toString());
         p.recommendedCpu = parseCpuBackend(o.value(QStringLiteral("recommendedCpu")).toString());

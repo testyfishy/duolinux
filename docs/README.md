@@ -10,8 +10,9 @@ Structured index of engineering docs, benchmarks, bring-up records, and kernel n
 
 Independent hardware benchmarks, matched **Balanced vs. Max Performance** scorecards, paired A/B comparisons, and qualitative validation reports:
 
-- [**Master Benchmark Index**](benchmarks/README.md) — Complete summary table covering Phases A–C, 9-Console Emulators, Unity/DRAM/CPU Labs, and Bring-Up Goals 1–13
-- [**Verified Game Compatibility Matrix**](GAME_COMPATIBILITY.md) ([`game_compatibility_dataset.csv`](benchmarks/game_compatibility_dataset.csv) · [`.json`](benchmarks/game_compatibility_dataset.json)) — 59 hardware-tested titles / 72 runs (`22` matched Balanced vs. Max pairs) across Steam, Recompiled Ports, and 9 consoles
+- [**Master Benchmark Index**](benchmarks/README.md) — Complete summary table covering Unified Official `Steam.exe` DRM, Phases A–C, 9-Console Emulators, Unity/DRAM/CPU Labs, and Bring-Up Goals 1–13
+- [**Verified Game Compatibility Matrix**](GAME_COMPATIBILITY.md) ([`game_compatibility_dataset.csv`](benchmarks/game_compatibility_dataset.csv) · [`.json`](benchmarks/game_compatibility_dataset.json)) — 59 hardware-tested titles / 72 runs (`25` matched Balanced vs. Max pairs) across Steam, Recompiled Ports, and 9 consoles
+- [**ToS-Clean Unified Official `Steam.exe` Runtime & Multi-Class DRM Matrix**](benchmarks/unified_steam_real_drm_matrix.md) — Single-sign-in DPAPI token bridge, Wine+NTSync Chromium fix, S3-B v2 A53 containment, global auto-DRM/CPU routing, and 7-title `.bind` + VMProtect + Denuvo hardware re-test (5/7 unlocked + Denuvo ARM64 online activation verified)
 - [**Phase C: Global Steam/DXVK UMA, Opt-In FP16 RCAS & `libduo_sched.so` v2**](benchmarks/phase_c_global_steam_runtime_matrix.md) — `dxvk.maxChunkSize=32`, `d3d9.maxFrameLatency=1`, FF IX `540p` QSEED3, NFSU2 `+61.2%` grid, RetroArch & Tier-1 unification
 - [**Phase B: Multi-Emulator FP16, Hardware QSEED3 & Coherent UMA**](benchmarks/phase_b_emulators_fp16_qseed3_matrix.md) — 41 live A/B runs across PS2 `ARMSX2`, 3DS `Azahar`, PSP `PPSSPP`, and PS Vita `Vita3K`
 - [**Phase A: Modern GPU FP16, Hardware QSEED3+RCAS & Unified Scheduler**](benchmarks/phase_a_modern_gpu_uma_reconstruction_matrix.md) — Mesa `0007` guarded FP16 FS, Dolphin `04` FP16 TEV + QSEED3+RCAS, `libduo_sched.so`, and `P1-C` IRQ A53 isolation

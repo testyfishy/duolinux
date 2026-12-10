@@ -466,6 +466,12 @@ QString formatCountdown(int remainingSec) {
 QString resolvePrefixDirForGame(const SteamGameEntry &game, const DuoSteamConfig &cfg) {
     if (!game.launchCfg.prefixDir.trimmed().isEmpty())
         return game.launchCfg.prefixDir.trimmed();
+    if (game.launchCfg.steamMode == SteamMode::RealSteam) {
+        const QString envReal = qEnvironmentVariable("DUOSTEAM_REAL_PREFIX").trimmed();
+        if (!envReal.isEmpty())
+            return envReal;
+        return QDir::homePath() + QStringLiteral("/.local/share/duosteam/steam-real-prefix");
+    }
     const QString root = cfg.prefixesRoot.trimmed().isEmpty()
                              ? SteamLibrary::defaultPrefixesRoot()
                              : cfg.prefixesRoot.trimmed();
@@ -5214,6 +5220,8 @@ QStringList SteamDeckWindow::buildRunnerArguments(const SteamGameEntry &game,
     const QString sMode = steamModeKey(game.launchCfg.steamMode);
     const QString prefixDir = resolvePrefixDirForGame(game, cfg);
 
+    const bool effectiveSteamless = (game.launchCfg.steamMode != SteamMode::RealSteam) &&
+                                    game.launchCfg.autoUnpackSteamless;
     args << QStringLiteral("--exe") << game.exePath
          << QStringLiteral("--game-id") << (game.id.isEmpty() ? sanitizeKey(game.title) : game.id)
          << QStringLiteral("--cpu") << cpuKey
@@ -5225,7 +5233,7 @@ QStringList SteamDeckWindow::buildRunnerArguments(const SteamGameEntry &game,
          << QStringLiteral("--a73-pin") << (game.launchCfg.pinA73BigCores ? QStringLiteral("1") : QStringLiteral("0"))
          << QStringLiteral("--cache") << (game.launchCfg.shaderDynarecCache ? QStringLiteral("1") : QStringLiteral("0"))
          << QStringLiteral("--mangohud") << (game.launchCfg.mangohudEnabled ? QStringLiteral("1") : QStringLiteral("0"))
-         << QStringLiteral("--steamless") << (game.launchCfg.autoUnpackSteamless ? QStringLiteral("1") : QStringLiteral("0"))
+         << QStringLiteral("--steamless") << (effectiveSteamless ? QStringLiteral("1") : QStringLiteral("0"))
          << QStringLiteral("--prewarm") << (cfg.prewarmWineserver ? QStringLiteral("1") : QStringLiteral("0"))
          << QStringLiteral("--gamemode-owner") << QStringLiteral("caller")
          << QStringLiteral("--prefix") << prefixDir

@@ -163,7 +163,7 @@ bool httpJsonRequest(const QString &method,
 }
 
 // Writes a minimal synthetic valid PE32 (is64=false) or PE32+ (is64=true) binary for PeInspector verification
-bool writeSyntheticPe(const QString &path, bool is64, bool withBindSection) {
+bool writeSyntheticPe(const QString &path, bool is64, bool withBindSection, const char *extraSection = nullptr, qint64 minFileSize = 0) {
     QByteArray buf(512, '\0');
     // DOS header ("MZ") + e_lfanew = 0x80
     buf[0] = 'M';
@@ -182,7 +182,8 @@ bool writeSyntheticPe(const QString &path, bool is64, bool withBindSection) {
     const quint16 machine = is64 ? 0x8664u : 0x014Cu;
     buf[coff + 0] = static_cast<char>(machine & 0xFFu);
     buf[coff + 1] = static_cast<char>((machine >> 8) & 0xFFu);
-    const quint16 numSections = withBindSection ? 2 : 1;
+    const bool hasExtraSec = withBindSection || (extraSection != nullptr && extraSection[0] != '\0');
+    const quint16 numSections = hasExtraSec ? 2 : 1;
     buf[coff + 2] = static_cast<char>(numSections & 0xFFu);
     const quint16 optSize = is64 ? 112 : 96;
     buf[coff + 16] = static_cast<char>(optSize & 0xFFu);
@@ -198,14 +199,24 @@ bool writeSyntheticPe(const QString &path, bool is64, bool withBindSection) {
     // Section table starts at opt + optSize
     const int sec = opt + optSize;
     std::memcpy(buf.data() + sec, ".text\0\0\0", 8);
-    if (withBindSection) {
+    if (extraSection != nullptr && extraSection[0] != '\0') {
+        char nm[8]{};
+        std::strncpy(nm, extraSection, 8);
+        std::memcpy(buf.data() + sec + 40, nm, 8);
+    } else if (withBindSection) {
         std::memcpy(buf.data() + sec + 40, ".bind\0\0\0", 8);
     }
 
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return false;
-    return f.write(buf) == buf.size();
+    if (f.write(buf) != buf.size())
+        return false;
+    if (minFileSize > buf.size()) {
+        if (!f.resize(minFileSize))
+            return false;
+    }
+    return true;
 }
 
 bool writeSyntheticElf64(const QString &path) {
@@ -352,6 +363,7 @@ public:
         qputenv("XDG_CONFIG_HOME", xdgCfg.toUtf8());
         qputenv("XDG_DATA_HOME", xdgData.toUtf8());
         qputenv("XDG_CACHE_HOME", xdgCache.toUtf8());
+        qputenv("DUOSTEAM_DISABLE_REAL_BRIDGE", "1");
 
         // 1. Create deterministic mock DepotDownloader + mock duosteam-run
         const QString seedPePath = tempRoot.filePath(QStringLiteral("seed_game_x64.exe"));
@@ -1216,8 +1228,48 @@ sleep 30
             }
             GameLaunchConfig rec64;
             PeInspector::applyRecommendations(rec64, p64);
-            if (rec64.cpuBackend != CpuBackend::FexEmu || !rec64.autoUnpackSteamless)
-                return fail(QStringLiteral("PeInspector::applyRecommendations did not select FEX ARM64EC + Steamless for Win64 .bind"));
+            if (rec64.cpuBackend != CpuBackend::FexEmu ||
+                rec64.steamMode != SteamMode::RealSteam ||
+                rec64.autoUnpackSteamless) {
+                return fail(QStringLiteral("PeInspector::applyRecommendations did not select FEX + RealSteam (steamless=false) for Win64 .bind"));
+            }
+
+            // Verify VMProtect (.dsstext) and Denuvo (.arch + >100 MB) auto-detection -> SteamMode::RealSteam
+            const QString peVmpPath = tempRoot.filePath(QStringLiteral("sample_vmp.exe"));
+            const QString peDenuvoPath = tempRoot.filePath(QStringLiteral("sample_denuvo.exe"));
+            if (!writeSyntheticPe(peVmpPath, false, false, ".dsstext") ||
+                !writeSyntheticPe(peDenuvoPath, true, false, ".arch", 105LL * 1024LL * 1024LL)) {
+                return fail(QStringLiteral("Failed writing synthetic VMProtect/Denuvo test binaries"));
+            }
+            const PeBinaryProfile pVmp = PeInspector::inspectFile(peVmpPath);
+            const PeBinaryProfile pDen = PeInspector::inspectFile(peDenuvoPath);
+            if (!pVmp.valid || !pVmp.hasVmProtect ||
+                pVmp.recommendedSteamMode != SteamMode::RealSteam ||
+                pVmp.recommendedCpu != CpuBackend::Box64Safe ||
+                !pDen.valid || !pDen.hasDenuvo ||
+                pDen.recommendedSteamMode != SteamMode::RealSteam) {
+                return fail(QStringLiteral("PeInspector failed VMProtect(box64-safe)/Denuvo -> RealSteam detection"));
+            }
+
+            // Verify x86 Unity Mono (UnityPlayer.dll + MonoBleedingEdge without GameAssembly.dll)
+            // auto-routes to hangover-fex (FexEmu) globally to avoid wowbox64 Mono Boehm GC crashes.
+            const QString unityMonoDir = tempRoot.filePath(QStringLiteral("UnityMonoGame"));
+            QDir().mkpath(unityMonoDir + QStringLiteral("/MonoBleedingEdge"));
+            const QString unityMonoExe = unityMonoDir + QStringLiteral("/PWAAT.exe");
+            {
+                QFile uf(unityMonoDir + QStringLiteral("/UnityPlayer.dll"));
+                if (!uf.open(QIODevice::WriteOnly))
+                    return fail(QStringLiteral("Failed writing synthetic UnityPlayer.dll"));
+                uf.write("MZ");
+            }
+            if (!writeSyntheticPe(unityMonoExe, false, true))
+                return fail(QStringLiteral("Failed writing synthetic x86 Unity Mono .bind EXE"));
+            const PeBinaryProfile pUnityMono = PeInspector::inspectFile(unityMonoExe);
+            if (!pUnityMono.valid || !pUnityMono.isUnityMono ||
+                pUnityMono.recommendedCpu != CpuBackend::FexEmu ||
+                pUnityMono.recommendedSteamMode != SteamMode::RealSteam) {
+                return fail(QStringLiteral("PeInspector failed x86 Unity Mono -> FexEmu + RealSteam routing"));
+            }
 
             // Verify Godot 3.x GDPC .pck detection & executable priority over workshop utilities
             const QString godotDir = tempRoot.filePath(QStringLiteral("Godot3Game"));
@@ -3691,6 +3743,7 @@ sleep 30
         qputenv("XDG_CONFIG_HOME", xdgCfg.toUtf8());
         qputenv("XDG_DATA_HOME", xdgData.toUtf8());
         qputenv("XDG_CACHE_HOME", xdgCache.toUtf8());
+        qputenv("DUOSTEAM_DISABLE_REAL_BRIDGE", "1");
 
         // Seed synthetic client JWT into isolated temp vault so Hard Login Gate unlocks on temp DB
         {

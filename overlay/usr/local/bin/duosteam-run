@@ -15,6 +15,7 @@ WORKDIR=""
 PREFIX=""
 CPU_MODE="box64-tuned"
 CPU_SET="0"
+LEDGER_CPU_SET="0"
 GPU_MODE="dxvk"
 RES_MODE="675p"
 RES_SET="0"
@@ -22,6 +23,10 @@ WINDOW_MODE="borderless"
 FPS_CAP="0"
 FPS_SET="0"
 STEAM_MODE="shim"
+STEAM_MODE_EXPLICIT="0"
+STEAM_AUTO_ESCALATED="0"
+LEDGER_STEAM_MODE=""
+DETECTED_DRM="none"
 A73_PIN="1"
 CACHE_ENABLED="1"
 TU_DEBUG_OPT="${TU_DEBUG:-noconform}"
@@ -46,6 +51,7 @@ UNITY_OPT_EXPLICIT="0"
 UNITY_OPT_MODE="${DUOSTEAM_UNITY_OPT:-auto}"
 WAYLAND_MODE="0"
 WAYLAND_SET="0"
+LEDGER_WAYLAND_SET="0"
 RENDER_SCALE=""
 RENDER_SCALE_SET="0"
 COMPAT_LEDGER="${DUOSTEAM_COMPAT_LEDGER:-/usr/share/duosteam/hardware_compat_ledger.json}"
@@ -80,7 +86,7 @@ Options:
   --window-mode <mode>      borderless | windowed (default: borderless on top DSI-1 1200x675)
   --borderless              Shorthand alias for --window-mode borderless
   --fps <int>               0 | 30 | 40 | 60 (default: 0 = uncapped)
-  --steam-mode <mode>       shim | real | none (default: shim)
+  --steam-mode <mode>       auto | shim | real | none (default: shim; auto-escalates DRM -> real)
   --account-name <name>     Real Steam account/persona name for Goldberg configs.user.ini
   --steamid64 <uint64>      Real SteamID64 for Goldberg configs.user.ini
   --steamless <0|1>         Auto-unpack SteamStub (.bind) via Steamless.CLI.exe (default: 0)
@@ -116,7 +122,7 @@ while [ $# -gt 0 ]; do
         --window-mode)    WINDOW_MODE="${2:-borderless}"; shift 2 ;;
         --borderless)     WINDOW_MODE="borderless"; shift ;;
         --fps)            FPS_CAP="${2:-0}"; FPS_SET="1"; shift 2 ;;
-        --steam-mode)     STEAM_MODE="${2:-shim}"; shift 2 ;;
+        --steam-mode)     STEAM_MODE="${2:-shim}"; STEAM_MODE_EXPLICIT="1"; shift 2 ;;
         --account-name)   ACCOUNT_NAME="${2:-}"; shift 2 ;;
         --steamid64)      STEAMID64="${2:-}"; shift 2 ;;
         --steamless)      STEAMLESS_ENABLE="${2:-0}"; shift 2 ;;
@@ -171,7 +177,7 @@ case "$RES_MODE" in
     *) echo "ERROR: Invalid --res '$RES_MODE'" >&2; exit 2 ;;
 esac
 case "$STEAM_MODE" in
-    shim|real|none) ;;
+    auto|shim|real|none) ;;
     *) echo "ERROR: Invalid --steam-mode '$STEAM_MODE'" >&2; exit 2 ;;
 esac
 case "$WINDOW_MODE" in
@@ -327,6 +333,7 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
             WL=*)
                 if [ "$WAYLAND_SET" = "0" ] && [ -n "${lline#WL=}" ]; then
                     WAYLAND_MODE="${lline#WL=}"
+                    LEDGER_WAYLAND_SET="1"
                 fi
                 ;;
             RS=*)
@@ -377,6 +384,7 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
             CPU=*)
                 if [ "$CPU_SET" = "0" ] && [ -n "${lline#CPU=}" ]; then
                     CPU_MODE="${lline#CPU=}"
+                    LEDGER_CPU_SET="1"
                 fi
                 ;;
             RES=*)
@@ -389,6 +397,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                         720p)   RES_WH="1280x720" ;;
                         native) RES_WH="" ;;
                     esac
+                fi
+                ;;
+            SMODE=*)
+                if [ -n "${lline#SMODE=}" ]; then
+                    LEDGER_STEAM_MODE="${lline#SMODE=}"
                 fi
                 ;;
             ARG=*)
@@ -441,6 +454,10 @@ try:
                 rm = g["res"].strip()
                 if rm in ("540p", "576p", "675p", "720p", "native"):
                     print("RES=" + rm)
+            if "steamMode" in g and isinstance(g["steamMode"], str):
+                sm = g["steamMode"].strip()
+                if sm in ("auto", "shim", "real", "none"):
+                    print("SMODE=" + sm)
             if "extraArgs" in g and isinstance(g["extraArgs"], list):
                 for item in g["extraArgs"]:
                     s = str(item).strip()
@@ -494,7 +511,118 @@ else
     GAME_KEY="default"
 fi
 
-if [ -z "$PREFIX" ]; then
+STEAM_REAL_PREFIX="${DUOSTEAM_REAL_PREFIX:-$HOME_DIR/.local/share/duosteam/steam-real-prefix}"
+STEAM_REAL_READY="0"
+if [ -f "$STEAM_REAL_PREFIX/drive_c/Program Files (x86)/Steam/steam.exe" ] || \
+   [ -f "$STEAM_REAL_PREFIX/drive_c/Program Files (x86)/Steam/Steam.exe" ]; then
+    STEAM_REAL_READY="1"
+fi
+
+# Detect target executable type: windows-pe | linux-x86_64 | linux-native
+BIN_KIND="windows-pe"
+if [ -n "$EXE" ] && [ -f "$EXE" ]; then
+    MAGIC="$(od -An -tx1 -N4 "$EXE" 2>/dev/null | tr -d ' \n' || true)"
+    if [ "$MAGIC" = "7f454c46" ]; then
+        EMACH="$(od -An -tx1 -j18 -N2 "$EXE" 2>/dev/null | tr -d ' \n' || true)"
+        if [ "$EMACH" = "3e00" ] || [ "$EMACH" = "0300" ]; then
+            BIN_KIND="linux-x86_64"
+        else
+            BIN_KIND="linux-native"
+        fi
+    elif [ "${MAGIC:0:4}" = "2321" ]; then
+        BIN_KIND="linux-native"
+    fi
+fi
+
+# Automatic ToS-clean DRM detection on Windows PE binaries:
+#   - .bind                         -> SteamStub (steamstub)
+#   - .dsstext / .vmp0 / .vmp1      -> VMProtect (vmprotect)
+#   - .arch/.xcode/.ecode/.sdata + >100 MB PE -> Denuvo Anti-Tamper (denuvo)
+if [ "$BIN_KIND" = "windows-pe" ] && [ -n "$EXE" ] && [ -f "$EXE" ] && command -v python3 >/dev/null 2>&1; then
+    DETECTED_DRM="$(python3 - "$EXE" <<'PY' 2>/dev/null || echo "none"
+import os, struct, sys
+
+path = sys.argv[1]
+try:
+    sz = os.path.getsize(path)
+    with open(path, "rb") as f:
+        head = f.read(64)
+        if len(head) < 64 or head[:2] != b"MZ":
+            print("none")
+            sys.exit(0)
+        pe_off = struct.unpack("<I", head[0x3C:0x40])[0]
+        if pe_off < 0x40 or pe_off + 24 > sz:
+            print("none")
+            sys.exit(0)
+        f.seek(pe_off)
+        coff = f.read(24)
+        if len(coff) < 24 or coff[:4] != b"PE\x00\x00":
+            print("none")
+            sys.exit(0)
+        num_sec = min(struct.unpack("<H", coff[6:8])[0], 128)
+        opt_sz = struct.unpack("<H", coff[20:22])[0]
+        sec_off = pe_off + 24 + opt_sz
+        if num_sec == 0 or sec_off + num_sec * 40 > sz:
+            print("none")
+            sys.exit(0)
+        f.seek(sec_off)
+        sec_raw = f.read(num_sec * 40)
+        names = set()
+        for i in range(num_sec):
+            raw_name = sec_raw[i * 40 : i * 40 + 8].split(b"\x00", 1)[0]
+            names.add(raw_name.decode("latin1", "ignore").lower())
+        if any(n in names for n in (".arch", ".xcode", ".ecode", ".sdata", ".denuvo")) and sz > 100 * 1024 * 1024:
+            print("denuvo")
+        elif any(n in names for n in (".dsstext", ".vmp0", ".vmp1", ".vmp2")):
+            print("vmprotect")
+        elif ".bind" in names:
+            print("steamstub")
+        else:
+            print("none")
+except Exception:
+    print("none")
+PY
+)"
+fi
+
+# Auto-escalate DRM-protected Windows PE titles (or ledger steamMode=real) -> official Steam.exe
+# when steam-real-prefix is provisioned, with graceful fallback to shim when unavailable.
+if [ "$BIN_KIND" = "windows-pe" ]; then
+    if [ "$STEAM_MODE" = "auto" ] || { [ "$STEAM_MODE" = "shim" ] && [ "${DUOSTEAM_FORCE_SHIM:-0}" != "1" ]; }; then
+        if [ "$DETECTED_DRM" != "none" ] || { [ "$LEDGER_STEAM_MODE" = "real" ] && [ "$STEAM_MODE_EXPLICIT" = "0" -o "$STEAM_MODE" = "auto" ]; }; then
+            if [ "$STEAM_REAL_READY" = "1" ]; then
+                STEAM_MODE="real"
+                STEAM_AUTO_ESCALATED="1"
+            elif [ "$STEAM_MODE" = "auto" ]; then
+                STEAM_MODE="shim"
+            fi
+        elif [ "$STEAM_MODE" = "auto" ]; then
+            STEAM_MODE="shim"
+        fi
+    fi
+elif [ "$STEAM_MODE" = "auto" ]; then
+    STEAM_MODE="none"
+fi
+
+if [ "$STEAM_MODE" = "real" ]; then
+    # Hard ToS-clean invariant: NEVER unpack or mutate game binaries in real Steam mode!
+    STEAMLESS_ENABLE="0"
+    if [ "$WAYLAND_SET" = "0" ] && [ "$LEDGER_WAYLAND_SET" = "0" ]; then
+        WAYLAND_MODE="0"
+    fi
+fi
+
+if [ "$STEAM_MODE" = "real" ]; then
+    # Even if a caller passed a per-game prefix dir, route real Steam mode into the shared
+    # persistent steam-real-prefix unless the caller's custom prefix itself contains Steam.exe!
+    if [ -z "$PREFIX" ]; then
+        PREFIX="$STEAM_REAL_PREFIX"
+    elif [ ! -f "$PREFIX/drive_c/Program Files (x86)/Steam/steam.exe" ] && \
+         [ ! -f "$PREFIX/drive_c/Program Files (x86)/Steam/Steam.exe" ] && \
+         [ "$STEAM_REAL_READY" = "1" ]; then
+        PREFIX="$STEAM_REAL_PREFIX"
+    fi
+elif [ -z "$PREFIX" ]; then
     if [ "$GAME_KEY" != "default" ]; then
         PREFIX="$HOME_DIR/.local/share/duosteam/prefixes/$GAME_KEY"
     else
@@ -514,22 +642,6 @@ MANGOHUD_DIR="${RUNTIME_DIR}/duosteam-mangohud"
 MANGOHUD_LOG=""
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
     MANGOHUD_LOG="${MANGOHUD_DIR}/mangohud-${GAME_KEY}.csv"
-fi
-
-# Detect target executable type: windows-pe | linux-x86_64 | linux-native
-BIN_KIND="windows-pe"
-if [ -n "$EXE" ] && [ -f "$EXE" ]; then
-    MAGIC="$(od -An -tx1 -N4 "$EXE" 2>/dev/null | tr -d ' \n' || true)"
-    if [ "$MAGIC" = "7f454c46" ]; then
-        EMACH="$(od -An -tx1 -j18 -N2 "$EXE" 2>/dev/null | tr -d ' \n' || true)"
-        if [ "$EMACH" = "3e00" ] || [ "$EMACH" = "0300" ]; then
-            BIN_KIND="linux-x86_64"
-        else
-            BIN_KIND="linux-native"
-        fi
-    elif [ "${MAGIC:0:4}" = "2321" ]; then
-        BIN_KIND="linux-native"
-    fi
 fi
 
 # Generalizable Native ARM64 JVM / libGDX / LWJGL2 Auto-Detection
@@ -1999,9 +2111,11 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && \
     fi
 fi
 
-# Detect Unity & Unity IL2CPP (for Turnip A610 DXVK full-bleed args and safe non-JVM FEX tuning)
+# Detect Unity, Unity Mono, & Unity IL2CPP (for Turnip A610 DXVK full-bleed args, safe non-JVM FEX tuning,
+# and global Unity Mono -> hangover-fex 0005..0008 / VMProtect -> box64-safe auto-CPU routing)
 IS_UNITY_GAME="0"
 IS_UNITY_IL2CPP="0"
+IS_UNITY_MONO="0"
 IS_WINE_JVM="0"
 if [ "$RUNTIME_KIND" = "wine-pe" ] && [ -n "$EXE" ]; then
     EXE_DIR_CHK="$(dirname "$EXE")"
@@ -2014,9 +2128,31 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && [ -n "$EXE" ]; then
     if [ -f "$EXE_DIR_CHK/GameAssembly.dll" ] || [ -f "$WORKDIR/GameAssembly.dll" ]; then
         IS_UNITY_IL2CPP="1"
     fi
+    if [ "$IS_UNITY_IL2CPP" = "0" ]; then
+        if [ "$IS_UNITY_GAME" = "1" ] || \
+           [ -d "$EXE_DIR_CHK/MonoBleedingEdge" ] || [ -d "$WORKDIR/MonoBleedingEdge" ] || \
+           [ -d "$EXE_DIR_CHK/${EXE_STEM_CHK}_Data/Mono" ] || [ -d "$WORKDIR/${EXE_STEM_CHK}_Data/Mono" ] || \
+           [ -d "$EXE_DIR_CHK/${EXE_STEM_CHK}_Data/MonoBleedingEdge" ] || [ -d "$WORKDIR/${EXE_STEM_CHK}_Data/MonoBleedingEdge" ] || \
+           [ -f "$EXE_DIR_CHK/mono.dll" ] || [ -f "$WORKDIR/mono.dll" ] || \
+           [ -f "$EXE_DIR_CHK/mono-2.0-bdwgc.dll" ] || [ -f "$WORKDIR/mono-2.0-bdwgc.dll" ]; then
+            IS_UNITY_MONO="1"
+        fi
+    fi
     if [ -f "$WORKDIR/jre/bin/java.exe" ] || [ -f "$EXE_DIR_CHK/jre/bin/java.exe" ] || \
        [ -f "$WORKDIR/jvm.dll" ] || [ -f "$EXE_DIR_CHK/jvm.dll" ]; then
         IS_WINE_JVM="1"
+    fi
+
+    # Global Auto-CPU Routing (applies when neither CLI --cpu nor hardware_compat_ledger sets a CPU override):
+    # - VMProtect (.dsstext/.vmp0..2) -> box64-safe (avoids VMProtect JIT faults cleanly, e.g. Tales of Symphonia)
+    # - Unity Mono (without GameAssembly.dll) -> hangover-fex (shipped FEX 0005..0008 avoids wowbox64 Mono Boehm GC
+    #   'Collecting from unknown thread.' crashes globally across x86 Unity Mono titles!)
+    if [ "$CPU_SET" = "0" ] && [ "$LEDGER_CPU_SET" = "0" ]; then
+        if [ "$DETECTED_DRM" = "vmprotect" ]; then
+            CPU_MODE="box64-safe"
+        elif [ "$IS_UNITY_MONO" = "1" ]; then
+            CPU_MODE="hangover-fex"
+        fi
     fi
 fi
 
@@ -2524,6 +2660,32 @@ else
             RENV["WINEDLLOVERRIDES"]="mscoree,mshtml,winemenubuilder.exe="
             ;;
     esac
+
+    # Global Crash-Dialog & Browser Hijack Guard:
+    # - Disable winedbg.exe so Wine never hangs on interactive crash modals (opt-out: DUOSTEAM_ALLOW_WINEDBG=1).
+    # - Disable winebrowser.exe so EULA/Privacy dialogs never spawn orphaned firefox-esr windows
+    #   (opt-out: DUOSTEAM_ALLOW_WINEBROWSER=1).
+    if [ "${DUOSTEAM_ALLOW_WINEDBG:-0}" != "1" ]; then
+        RENV["WINEDLLOVERRIDES"]="${RENV[WINEDLLOVERRIDES]};winedbg.exe=d"
+    fi
+    if [ "${DUOSTEAM_ALLOW_WINEBROWSER:-0}" != "1" ]; then
+        RENV["WINEDLLOVERRIDES"]="${RENV[WINEDLLOVERRIDES]};winebrowser.exe="
+    fi
+
+    # Official Steam.exe runtime (ToS-clean shared steam-real-prefix):
+    # - Match steam-real-prefix's non-NTSync wineserver (prevents Wine 11.16 Chromium deadlock
+    #   while keeping /dev/ntsync enabled globally for every other prefix!).
+    # - Keep Steam background processes jailed on LITTLE A53 0-3 while promoting game onto BIG 4-7.
+    # - Disable GameOverlayRenderer injection into DXVK on the game process.
+    if [ "$STEAM_MODE" = "real" ]; then
+        RENV["DUO_SCHED_NO_NTSYNC"]="1"
+        RENV["DUO_SCHED_STEAM_CONTAIN"]="1"
+        if [ "$APPID" != "0" ] && [ -n "$APPID" ]; then
+            RENV["SteamAppId"]="$APPID"
+            RENV["SteamGameId"]="$APPID"
+        fi
+        RENV["WINEDLLOVERRIDES"]="${RENV[WINEDLLOVERRIDES]};gameoverlayrenderer=d;gameoverlayrenderer64=d"
+    fi
 fi
 
 # FPS cap & MangoHud live telemetry/control (P6B + Stage 1A/1B jitter winners:
@@ -2614,7 +2776,7 @@ fi
 # 4-core BIG-only topology for Wine/3DMark; falls back to libduo_winetopo.so on Wine if absent).
 # Override: DUOSTEAM_SCHED_SHIM=0 or DUOSTEAM_CPU_TOPOLOGY=0|auto|<list>.
 SCHED_OPT="${RENV[DUOSTEAM_SCHED_SHIM]:-${DUOSTEAM_SCHED_SHIM:-1}}"
-if [ "$A73_PIN" = "1" ] && [ "$SCHED_OPT" != "0" ] && [ "$SCHED_OPT" != "off" ]; then
+if { [ "$A73_PIN" = "1" ] || [ "$STEAM_MODE" = "real" ]; } && [ "$SCHED_OPT" != "0" ] && [ "$SCHED_OPT" != "off" ]; then
     TOPO_OPT="${RENV[DUOSTEAM_CPU_TOPOLOGY]:-${DUOSTEAM_CPU_TOPOLOGY:-auto}}"
     SCHED_SHIM=""
     if [ -r /usr/local/lib/libduo_sched.so ]; then
@@ -2942,12 +3104,12 @@ else
             fi
         done
     fi
-    if [ "$STEAM_MODE" = "real" ] && [ "$APPID" != "0" ]; then
+    if [ "$STEAM_MODE" = "real" ] && [ "$APPID" != "0" ] && [ "${DUOSTEAM_REAL_APPLAUNCH:-0}" = "1" ]; then
         STEAM_EXE="$PREFIX/drive_c/Program Files (x86)/Steam/steam.exe"
         if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
-            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
+            CMD+=(/usr/bin/wine explorer "/desktop=DuoSteam,${RES_WH}" "$STEAM_EXE" -applaunch "$APPID" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
         else
-            CMD+=(/usr/bin/wine "$STEAM_EXE" -silent -no-browser -nofriendsui -noverifyfiles -applaunch "$APPID" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
+            CMD+=(/usr/bin/wine "$STEAM_EXE" -applaunch "$APPID" "${EXTRA_WINE_ARGS[@]}" "${GAME_ARGS[@]}")
         fi
     else
         if [ "$WINDOW_MODE" = "windowed" ] && [ -n "$RES_WH" ]; then
@@ -2962,14 +3124,14 @@ emit_dry_run_json() {
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
         "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
         "$BIN_KIND" "$RUNTIME_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
-        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" -- "${CMD[@]}" <<'PY'
+        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" "$DETECTED_DRM" -- "${CMD[@]}" <<'PY'
 import json, os, sys
 args = sys.argv[1:]
 sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
 (ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
- bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync) = meta
+ bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync, drm) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
     "version": ver,
@@ -2988,6 +3150,7 @@ out = {
     "ntsyncReady": ntsync == "1",
     "fps": int(fps) if fps.isdigit() else 0,
     "steamMode": steam,
+    "detectedDrm": drm,
     "steamless": steamless == "1",
     "a73Pin": a73 == "1",
     "gamemodeOwner": gm_owner,
@@ -3454,7 +3617,86 @@ cleanup() {
     fi
 
     if [ "$BIN_KIND" = "windows-pe" ]; then
-        if [ "$PREWARM_ENABLE" = "1" ] && [ "$rc" -eq 0 ]; then
+        if [ "$STEAM_MODE" = "real" ]; then
+            # Global Stray-Process & Crash-Dialog Guard for real Steam mode:
+            # Reap orphaned game child processes (e.g. launcher-spawned FF7_EN/Game.exe,
+            # UnityCrashHandler*, winedbg) referencing this game's directory WITHOUT ever
+            # touching persistent Steam.exe / steamwebhelper / wineserver core processes!
+            if command -v python3 >/dev/null 2>&1; then
+                python3 - "${ORIG_WORKDIR:-$WORKDIR}" "$WORKDIR" "$$" <<'PY' 2>/dev/null || true
+import os, signal, sys, time
+
+roots = []
+for r in (sys.argv[1], sys.argv[2]):
+    if r and os.path.isdir(r):
+        rp = os.path.realpath(r).rstrip("/")
+        if rp and rp not in ("/", "/home", "/home/duo") and rp not in roots:
+            roots.append(rp)
+        raw = r.rstrip("/")
+        if raw and raw not in ("/", "/home", "/home/duo") and raw not in roots:
+            roots.append(raw)
+
+my_uid = os.getuid()
+my_pid = int(sys.argv[3]) if sys.argv[3].isdigit() else os.getpid()
+protected = {
+    "steam.exe", "steamwebhelper", "steamwebhelper.", "steamservice.ex", "steamservice",
+    "crbrowsermain", "crgpumain", "crrenderermain", "network.crutili", "storage.crutili",
+    "wineserver", "explorer.exe", "services.exe", "winedevice.exe", "plugplay.exe",
+    "svchost.exe", "rpcss.exe", "conhost.exe", "start.exe", "tabtip.exe", "depotdownloader",
+}
+
+def find_strays():
+    hits = []
+    for ent in os.listdir("/proc"):
+        if not ent.isdigit():
+            continue
+        pid = int(ent)
+        if pid in (my_pid, os.getpid()):
+            continue
+        try:
+            st = os.stat(f"/proc/{pid}")
+            if st.st_uid != my_uid:
+                continue
+            comm = open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="ignore").read().strip().lower()
+            if comm in protected or any(comm.startswith(p) for p in ("steam", "crbrowser", "crgpu", "crrenderer", "network.cr", "storage.cr")):
+                continue
+            if comm.startswith("winedbg") or comm.startswith("unitycrashhandl"):
+                hits.append(pid)
+                continue
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\x00", b" ").decode("utf-8", "ignore")
+            try:
+                cwd = os.path.realpath(f"/proc/{pid}/cwd")
+            except OSError:
+                cwd = ""
+            for root in roots:
+                if (root in cmd) or (cwd == root) or cwd.startswith(root + "/"):
+                    hits.append(pid)
+                    break
+        except OSError:
+            continue
+    return hits
+
+pids = find_strays()
+for p in pids:
+    try:
+        os.kill(p, signal.SIGTERM)
+    except OSError:
+        pass
+if pids:
+    time.sleep(0.4)
+    for p in find_strays():
+        try:
+            os.kill(p, signal.SIGKILL)
+        except OSError:
+            pass
+PY
+            fi
+            # Keep persistent authenticated Steam.exe warm & contained on A53 0-3
+            # (zero re-login between titles and protects Denuvo 5-activations/24h token!)
+            if [ -x /usr/local/libexec/duosteam-real-ctl ]; then
+                /usr/local/libexec/duosteam-real-ctl contain >/dev/null 2>&1 || true
+            fi
+        elif [ "$PREWARM_ENABLE" = "1" ] && [ "$rc" -eq 0 ]; then
             prewarm_single_prefix
         else
             WINEPREFIX="$PREFIX" /usr/bin/wineserver -k >/dev/null 2>&1 || true
@@ -3476,6 +3718,52 @@ trap cleanup EXIT INT TERM
 
 provision_prefix
 manage_steam_shim
+
+# ToS-clean persistent official Steam.exe S2+S3-B+S3-C staging & daemon startup
+ORIG_WORKDIR="$WORKDIR"
+if [ "$STEAM_MODE" = "real" ] && [ "$BIN_KIND" = "windows-pe" ] && [ -x /usr/local/libexec/duosteam-real-ctl ]; then
+    if [ "$APPID" != "0" ] && [ -n "$APPID" ] && [ -d "$WORKDIR" ]; then
+        # Ensure steam_appid.txt exists alongside the game & EXE (non-destructive, prevents SteamStub 6:0000065432)
+        if [ ! -f "$WORKDIR/steam_appid.txt" ]; then
+            printf '%s\n' "$APPID" > "$WORKDIR/steam_appid.txt" 2>/dev/null || true
+        fi
+        EXE_PARENT_DIR="$(dirname "$EXE")"
+        if [ -d "$EXE_PARENT_DIR" ] && [ ! -f "$EXE_PARENT_DIR/steam_appid.txt" ]; then
+            printf '%s\n' "$APPID" > "$EXE_PARENT_DIR/steam_appid.txt" 2>/dev/null || true
+        fi
+        STAGED_DIR="$(/usr/local/libexec/duosteam-real-ctl stage-app \
+            --prefix "$PREFIX" --appid "$APPID" --workdir "$WORKDIR" --print-staged-dir 2>/dev/null || true)"
+        # Rebase CMD's EXE path & CWD into the symlinked steamapps/common/<installdir> path so SteamStub v3.1
+        # validates the binary inside Valve's official Steam library tree (zero bytes copied/mutated!).
+        if [ -n "$STAGED_DIR" ] && [ -d "$STAGED_DIR" ] && [ -n "$EXE" ]; then
+            REL_EXE="$(python3 - "$WORKDIR" "$EXE" <<'PY' 2>/dev/null || true
+import os, sys
+w = os.path.realpath(sys.argv[1])
+e = os.path.realpath(sys.argv[2])
+try:
+    rel = os.path.relpath(e, w)
+    if not rel.startswith(".."):
+        print(rel)
+except Exception:
+    pass
+PY
+)"
+            if [ -n "$REL_EXE" ] && [ -f "$STAGED_DIR/$REL_EXE" ]; then
+                STAGED_EXE="$STAGED_DIR/$REL_EXE"
+                for ci in "${!CMD[@]}"; do
+                    if [ "${CMD[$ci]}" = "$EXE" ]; then
+                        CMD[$ci]="$STAGED_EXE"
+                    fi
+                done
+                WORKDIR="$(dirname "$STAGED_EXE")"
+            fi
+        fi
+    fi
+    if ! /usr/local/libexec/duosteam-real-ctl ensure-running --prefix "$PREFIX"; then
+        echo "ERROR: Official Steam.exe runtime failed to authenticate in $PREFIX" >&2
+        exit 1
+    fi
+fi
 
 # Sync Unity Screenmanager PlayerPrefs in user.reg to match borderless Wayland/X11 resolution
 # (prevents stale 1920x1080 / Use Native=1 registry values from overflowing wp_viewporter scale!)
@@ -3614,17 +3902,21 @@ done
 # Native winewayland.drv requires DISPLAY unset (unless explicitly overridden by user --env DISPLAY=...)
 # Also restart any stale prewarmed/Steamless wineserver+explorer.exe so explorer.exe starts fresh
 # under winewayland.drv with WINE_WAYLAND_RENDER_SCALE (preventing stale 1920x1080 X11 display metrics!).
+# In STEAM_MODE=real, we unset DISPLAY ONLY for the launched game child process (NEVER killing
+# the shared persistent Steam.exe wineserver!).
 if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ]; then
     if [ -z "${RENV[DISPLAY]+x}" ]; then
         unset DISPLAY
     fi
-    WINEPREFIX="$PREFIX" /usr/bin/wineserver -k >/dev/null 2>&1 || true
-    WINEPREFIX="$PREFIX" /usr/bin/wineserver -w >/dev/null 2>&1 || true
+    if [ "$STEAM_MODE" != "real" ]; then
+        WINEPREFIX="$PREFIX" /usr/bin/wineserver -k >/dev/null 2>&1 || true
+        WINEPREFIX="$PREFIX" /usr/bin/wineserver -w >/dev/null 2>&1 || true
+    fi
 fi
 
 # Asymmetric BIG.little offload: pre-start wineserver pinned to LITTLE Cortex-A53 cluster (0-3)
 # so it never contends with FEX JIT / DXVK threads on BIG Cortex-A73 L2 cache (4-7).
-if [ "$BIN_KIND" = "windows-pe" ] && [ "$A73_PIN" = "1" ]; then
+if [ "$BIN_KIND" = "windows-pe" ] && [ "$A73_PIN" = "1" ] && [ "$STEAM_MODE" != "real" ]; then
     WINEPREFIX="$PREFIX" WINEDEBUG=-all taskset -c 0-3 /usr/bin/wineserver -p 60 >/dev/null 2>&1 || true
 fi
 

@@ -73,6 +73,83 @@ static cpu_set_t g_a53_mask;
 static int g_a53_mask_valid = 0;
 static int g_is_wine = 0;
 static int g_is_managed_mem = 0;
+static int g_steam_contain = 1;
+static int g_is_steam_daemon = 0;
+static int g_is_wine_system = 0;
+static int g_steam_uclamp_max = 384;
+static int g_disable_ntsync = 0;
+
+static int ci_strstr(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i]) {
+            char a = p[i];
+            char b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a != b) break;
+            ++i;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static int is_steam_daemon_name(const char *s) {
+    if (!s || !*s) return 0;
+    return ci_strstr(s, "steam.exe") ||
+           ci_strstr(s, "steamwebhelper") ||
+           ci_strstr(s, "steamservice") ||
+           ci_strstr(s, "steamerrorrepor") ||
+           ci_strstr(s, "gameoverlayui") ||
+           ci_strstr(s, "streaming_clien") ||
+           ci_strstr(s, "gldriverquery") ||
+           ci_strstr(s, "vulkandriverque") ||
+           ci_strstr(s, "fossilize_repla");
+}
+
+static int is_wine_system_name(const char *s) {
+    if (!s || !*s) return 0;
+    return ci_strstr(s, "services.exe") ||
+           ci_strstr(s, "winedevice.exe") ||
+           ci_strstr(s, "plugplay.exe") ||
+           ci_strstr(s, "svchost.exe") ||
+           ci_strstr(s, "rpcss.exe") ||
+           ci_strstr(s, "explorer.exe") ||
+           ci_strstr(s, "conhost.exe") ||
+           ci_strstr(s, "start.exe") ||
+           ci_strstr(s, "tabtip.exe") ||
+           ci_strstr(s, "wineboot.exe") ||
+           ci_strstr(s, "reg.exe") ||
+           ci_strstr(s, "rundll32.exe");
+}
+
+static void read_self_cmdline(char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    int fd = __open("/proc/self/cmdline", O_RDONLY);
+    if (fd < 0) return;
+    ssize_t n = read(fd, buf, cap - 1);
+    __close(fd);
+    if (n <= 0) { buf[0] = '\0'; return; }
+    for (ssize_t i = 0; i < n; ++i) {
+        if (buf[i] == '\0') buf[i] = ' ';
+    }
+    buf[n] = '\0';
+}
+
+static void apply_uclamp_force(pid_t tid, uint32_t umin, uint32_t umax) {
+    struct duo_sched_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.size = sizeof(attr);
+    attr.sched_flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS |
+                       SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX;
+    attr.sched_util_min = umin;
+    attr.sched_util_max = umax;
+    syscall(SYS_sched_setattr, tid, &attr, 0U);
+}
 
 static __thread int t_offloaded_a53 = 0;
 static __thread int t_pinned_big = 0;
@@ -134,9 +211,11 @@ static void init_sched(void) {
     if (g_inited) return;
 
     char comm[32] = {0};
+    char cmdline[512] = {0};
+    read_self_cmdline(cmdline, sizeof(cmdline));
     if (syscall(SYS_prctl, PR_GET_NAME, (unsigned long)comm, 0UL, 0UL, 0UL) == 0) {
         if (strstr(comm, "wine") || strstr(comm, ".exe") || strstr(comm, "3DMark") ||
-            getenv("WINEPREFIX") != NULL) {
+            ci_strstr(cmdline, ".exe") || getenv("WINEPREFIX") != NULL) {
             g_is_wine = 1;
         }
         if (strcmp(comm, "nw") == 0 || strcmp(comm, "electron") == 0 ||
@@ -146,6 +225,8 @@ static void init_sched(void) {
     }
 
     g_a53_offload = env_flag("DUO_SCHED_A53_OFFLOAD", 1);
+    g_steam_contain = env_flag("DUO_SCHED_STEAM_CONTAIN", 1);
+    g_disable_ntsync = env_flag("DUO_SCHED_NO_NTSYNC", 0);
     g_big_pin = env_flag("DUO_SCHED_BIG_PIN", g_is_wine ? 0 : 1);
     g_remap_little = env_flag("DUO_SCHED_REMAP_LITTLE", g_is_wine ? 0 : 1);
     g_timerslack = env_flag("DUO_SCHED_TIMERSLACK", 1);
@@ -154,6 +235,44 @@ static void init_sched(void) {
     const char *a53_spec = getenv("DUO_A53_OFFLOAD_CPUS");
     if (!a53_spec || !*a53_spec) a53_spec = "0-3";
     g_a53_mask_valid = parse_cpulist(a53_spec, &g_a53_mask) > 0;
+
+    const char *su = getenv("DUO_SCHED_STEAM_UCLAMP_MAX");
+    if (su && *su) {
+        int v = atoi(su);
+        if (v >= 0 && v <= 1024) g_steam_uclamp_max = v;
+    }
+
+    /* Stage 1 S3-B: Contain official Steam.exe daemon & CEF helpers strictly on LITTLE A53 0-3,
+     * while auto-promoting any launched game .exe spawned by Steam onto BIG Cortex-A73 4-7! */
+    if (g_steam_contain && g_is_wine && g_a53_mask_valid) {
+        if (is_steam_daemon_name(comm) || is_steam_daemon_name(cmdline)) {
+            g_is_steam_daemon = 1;
+            g_big_pin = 0;
+            g_remap_little = 0;
+            g_timerslack = 0;
+            syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask);
+            if (g_steam_uclamp_max > 0) {
+                apply_uclamp_force(0, 0, (uint32_t)g_steam_uclamp_max);
+            }
+        } else if (is_wine_system_name(comm) || is_wine_system_name(cmdline)) {
+            g_is_wine_system = 1;
+        } else if (ci_strstr(cmdline, ".exe") || ci_strstr(comm, ".exe")) {
+            cpu_set_t cur;
+            CPU_ZERO(&cur);
+            if (syscall(SYS_sched_getaffinity, 0, sizeof(cur), &cur) >= 0) {
+                int has_big = 0;
+                for (int c = 4; c < 8; ++c) if (CPU_ISSET(c, &cur)) has_big = 1;
+                if (!has_big) {
+                    /* Child game spawned by A53-contained Steam.exe -> promote onto BIG A73 4-7! */
+                    cpu_set_t big;
+                    CPU_ZERO(&big);
+                    for (int c = 4; c < 8; ++c) CPU_SET(c, &big);
+                    syscall(SYS_sched_setaffinity, 0, sizeof(big), &big);
+                    apply_uclamp_force(0, 640, 1024);
+                }
+            }
+        }
+    }
 
     const char *wt = getenv("DUO_SCHED_WINETOPO");
     if (!wt || !*wt || strcmp(wt, "auto") == 0)
@@ -253,6 +372,27 @@ static void classify_and_apply(pid_t tid, const char *name) {
     if (!g_inited) init_sched();
 
     int is_self = (tid == 0 || tid == (pid_t)syscall(SYS_gettid));
+
+    /* 0. Process-level Steam daemon containment: keep ALL threads of Steam client on A53 0-3 */
+    if (g_is_steam_daemon && g_a53_mask_valid) {
+        syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask);
+        if (g_steam_uclamp_max > 0)
+            apply_uclamp_force(tid, 0, (uint32_t)g_steam_uclamp_max);
+        return;
+    }
+
+    /* Wine sets process comm to the .exe name after startup: detect late Steam daemon or game promotion */
+    if (g_steam_contain && g_is_wine && g_a53_mask_valid) {
+        if (is_steam_daemon_name(name)) {
+            g_is_steam_daemon = 1;
+            g_big_pin = 0;
+            g_remap_little = 0;
+            syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask);
+            if (g_steam_uclamp_max > 0)
+                apply_uclamp_force(tid, 0, (uint32_t)g_steam_uclamp_max);
+            return;
+        }
+    }
 
     /* 1. Background / async A53 offload */
     if (g_a53_offload && g_a53_mask_valid && is_a53_background(name)) {
@@ -390,6 +530,9 @@ int prctl(int option, ...) {
 
 int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
     if (!g_inited) init_sched();
+    if (g_is_steam_daemon && g_a53_mask_valid) {
+        return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_a53_mask), &g_a53_mask);
+    }
     int is_self = (pid == 0 || pid == (pid_t)syscall(SYS_gettid));
     if (is_self) {
         if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
@@ -406,6 +549,14 @@ int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
 
 int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t *cpuset) {
     if (!g_inited) init_sched();
+    if (g_is_steam_daemon && g_a53_mask_valid) {
+        if (pthread_equal(thread, pthread_self()))
+            return syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask) == 0 ? 0 : errno;
+        typedef int (*real_fn_t)(pthread_t, size_t, const cpu_set_t *);
+        static real_fn_t real_fn = NULL;
+        if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
+        return real_fn ? real_fn(thread, sizeof(g_a53_mask), &g_a53_mask) : ENOSYS;
+    }
     if (pthread_equal(thread, pthread_self())) {
         if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
             return syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask) == 0 ? 0 : errno;
@@ -439,6 +590,11 @@ static pid_t parse_comm_tid(const char *path) {
 }
 
 int open(const char *path, int oflag, ...) {
+    if (!g_inited) init_sched();
+    if (__builtin_expect(g_disable_ntsync && path && strcmp(path, "/dev/ntsync") == 0, 0)) {
+        errno = ENOENT;
+        return -1;
+    }
     mode_t mode = 0;
     if (oflag & (O_CREAT | O_TMPFILE)) {
         va_list ap; va_start(ap, oflag); mode = (mode_t)va_arg(ap, int); va_end(ap);
@@ -451,6 +607,11 @@ int open(const char *path, int oflag, ...) {
     return fd;
 }
 int open64(const char *path, int oflag, ...) {
+    if (!g_inited) init_sched();
+    if (__builtin_expect(g_disable_ntsync && path && strcmp(path, "/dev/ntsync") == 0, 0)) {
+        errno = ENOENT;
+        return -1;
+    }
     mode_t mode = 0;
     if (oflag & (O_CREAT | O_TMPFILE)) {
         va_list ap; va_start(ap, oflag); mode = (mode_t)va_arg(ap, int); va_end(ap);

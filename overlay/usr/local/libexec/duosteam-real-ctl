@@ -1,0 +1,770 @@
+#!/usr/bin/env python3
+"""
+duosteam-real-ctl — ToS-Clean Persistent Official Steam.exe Runtime Controller
+
+Manages DuoSteam's shared persistent official Valve Windows Steam.exe prefix
+(/home/duo/.local/share/duosteam/steam-real-prefix) for legitimately owned
+SteamStub (.bind), VMProtect, and Denuvo titles with ZERO DRM bypassing:
+
+  1. S2 Unified Auth Bridge (bridge-auth):
+     Decrypts DuoSteam's local session.vault (DSV2 AES-256-GCM) in memory and
+     seals the official SteamClient refresh_token into Valve Steam.exe's native
+     Windows DPAPI ConnectCache (local.vdf + config.vdf + loginusers.vdf +
+     HKCU\\Software\\Valve\\Steam\\AutoLoginUser) via stdin-only Win64 helper.
+     Zero secrets are ever passed via argv, env, logs, or temp files.
+
+  2. S3-C Zero-Redownload App Staging (stage-app):
+     Symlinks any DuoSteam-installed game directory into steamapps/common/<dir>
+     and emits a valid appmanifest_<appid>.acf (StateFlags="4" + real
+     InstalledDepots parsed from .DepotDownloader/*_*.manifest) without
+     mutating a single byte of the game directory.
+
+  3. S3-A/S3-B Daemon Lifecycle & LITTLE A53 Containment (ensure-running /
+     contain / shutdown):
+     Boots official Steam.exe cleanly on Hangover Wine 11.16 + FEX-2612 with
+     DUO_SCHED_NO_NTSYNC=1 (preventing Wine 11.16 /dev/ntsync deadlocks in
+     Chromium 126 steamwebhelper.exe while keeping NTSync enabled globally for
+     all other prefixes), clean Wine builtins (never DXVK on Steam.exe), and
+     post-auth LITTLE Cortex-A53 (0-3) + uclamp_max containment so the launched
+     game retains exclusive BIG Cortex-A73 (4-7) compute!
+"""
+
+import argparse
+import ctypes
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
+
+DEFAULT_PREFIX = os.path.expanduser("~/.local/share/duosteam/steam-real-prefix")
+DEFAULT_VAULT = os.path.expanduser("~/.config/duostack/duosteam/session.vault")
+DEFAULT_SEAL_EXE = "/usr/local/libexec/duosteam-dpapi-seal.exe"
+DUO_SCHED_SO = "/usr/local/lib/libduo_sched.so"
+
+STEAM_CONTAIN_TOKENS = (
+    "steam.exe",
+    "steamwebhelper",
+    "steamservice",
+    "gameoverlayui",
+    "steamerrorreporter",
+    "wineserver",
+)
+
+STEAM_BOOT_ARGS = [
+    "-nochatui",
+    "-nofriendsui",
+    "-noverifyfiles",
+    "-nobigpicture",
+    "-disable-libusb",
+    "-cef-disable-gpu",
+    "-cef-disable-gpu-compositing",
+    "-cef-disable-gpu-sandbox",
+    "-cef-disable-sandbox",
+    "-cef-disable-occlusion",
+    "-cef-disable-site-isolation",
+    "-cef-disable-renderer-restart",
+]
+
+
+def _aes256_gcm_decrypt(key: bytes, iv: bytes, tag: bytes, ct: bytes) -> bytes:
+    """Decrypt AES-256-GCM using cryptography if available, else libcrypto.so.3."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return AESGCM(key).decrypt(iv, ct + tag, None)
+    except ImportError:
+        pass
+
+    lib = ctypes.CDLL("libcrypto.so.3")
+    lib.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
+    lib.EVP_aes_256_gcm.restype = ctypes.c_void_p
+    lib.EVP_DecryptInit_ex.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p
+    ]
+    lib.EVP_CIPHER_CTX_ctrl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    lib.EVP_DecryptUpdate.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int
+    ]
+    lib.EVP_DecryptFinal_ex.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+    lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+
+    EVP_CTRL_GCM_SET_IVLEN = 0x9
+    EVP_CTRL_GCM_SET_TAG = 0x11
+
+    ctx = lib.EVP_CIPHER_CTX_new()
+    if not ctx:
+        raise RuntimeError("EVP_CIPHER_CTX_new failed")
+    try:
+        if lib.EVP_DecryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+            raise RuntimeError("EVP_DecryptInit_ex cipher failed")
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, len(iv), None) != 1:
+            raise RuntimeError("EVP_CTRL_GCM_SET_IVLEN failed")
+        if lib.EVP_DecryptInit_ex(ctx, None, None, key, iv) != 1:
+            raise RuntimeError("EVP_DecryptInit_ex key/iv failed")
+        out_buf = ctypes.create_string_buffer(len(ct) + 16)
+        out_len = ctypes.c_int(0)
+        if lib.EVP_DecryptUpdate(ctx, out_buf, ctypes.byref(out_len), ct, len(ct)) != 1:
+            raise RuntimeError("EVP_DecryptUpdate failed")
+        tag_buf = ctypes.create_string_buffer(tag, len(tag))
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, len(tag), tag_buf) != 1:
+            raise RuntimeError("EVP_CTRL_GCM_SET_TAG failed")
+        fin_buf = ctypes.create_string_buffer(16)
+        fin_len = ctypes.c_int(0)
+        if lib.EVP_DecryptFinal_ex(ctx, fin_buf, ctypes.byref(fin_len)) != 1:
+            raise RuntimeError("session.vault GCM authentication failed")
+        return out_buf.raw[: out_len.value] + fin_buf.raw[: fin_len.value]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
+
+def read_session_vault(vault_path: str) -> dict:
+    raw = Path(vault_path).read_bytes()
+    if len(raw) < 4 + 16 + 12 + 16 + 2 or raw[:4] != b"DSV2":
+        raise ValueError("Unsupported or invalid session.vault format (expected DSV2)")
+    salt = raw[4:20]
+    iv = raw[20:32]
+    tag = raw[32:48]
+    ct = raw[48:]
+
+    machine_id = ""
+    for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        if os.path.isfile(p):
+            machine_id = Path(p).read_text(encoding="utf-8", errors="ignore").strip()
+            if machine_id:
+                break
+    uid = os.getuid()
+    passphrase = f"{machine_id}:uid={uid}:DuoSteam-SessionVault-v2".encode("utf-8")
+    key = hashlib.pbkdf2_hmac("sha256", passphrase, salt, 100000, dklen=32)
+    pt = _aes256_gcm_decrypt(key, iv, tag, ct)
+    data = json.loads(pt.decode("utf-8"))
+    return {
+        "account_name": str(data.get("accountName") or data.get("account_name") or "").strip(),
+        "steamid64": str(data.get("steamId") or data.get("steamid64") or data.get("steamId64") or "").strip(),
+        "persona_name": str(data.get("personaName") or data.get("persona_name") or "").strip(),
+        "refresh_token": str(data.get("refreshToken") or data.get("refresh_token") or "").strip(),
+    }
+
+
+def steam_dir_for(prefix: str) -> Path:
+    return Path(prefix) / "drive_c" / "Program Files (x86)" / "Steam"
+
+
+def wine_user_for(prefix: str) -> str:
+    users_dir = Path(prefix) / "drive_c" / "users"
+    preferred = os.environ.get("USER", "duo")
+    if (users_dir / preferred).is_dir():
+        return preferred
+    if users_dir.is_dir():
+        for entry in sorted(users_dir.iterdir()):
+            if entry.is_dir() and entry.name.lower() not in ("public", "default"):
+                return entry.name
+    return preferred
+
+
+def clean_steam_env(prefix: str, contain: bool = False) -> dict:
+    env = os.environ.copy()
+    env.pop("GLIBC_TUNABLES", None)
+    # Strip any DXVK / game overrides that would break Steam CEF!
+    for bad in (
+        "DXVK_CONFIG",
+        "DXVK_FILTER_DEVICE_NAME",
+        "DXVK_FRAME_RATE",
+        "MANGOHUD",
+        "MANGOHUD_CONFIG",
+        "MANGOHUD_DLSYM",
+        "WINE_WAYLAND_RENDER_SCALE",
+        "FEX_TSOENABLED",
+        "FEX_EXTENDEDVOLATILEMETADATA",
+    ):
+        env.pop(bad, None)
+
+    env["WINEPREFIX"] = prefix
+    env["WINEDEBUG"] = "-all"
+    env["HODLL"] = "libwow64fex.dll"
+    env["HODLL64"] = "libarm64ecfex.dll"
+    env["FEX_SILENTLOG"] = "1"
+    env["FEX_DISABLETELEMETRY"] = "1"
+    env["MALLOC_ARENA_MAX"] = "2"
+    env["WINEDLLOVERRIDES"] = "mscoree,mshtml,winemenubuilder.exe="
+
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+    if not env.get("WAYLAND_DISPLAY") and os.path.exists(f"{runtime_dir}/wayland-0"):
+        env["WAYLAND_DISPLAY"] = "wayland-0"
+    if not env.get("DISPLAY"):
+        env["DISPLAY"] = ":0"
+    if not env.get("XAUTHORITY"):
+        xauths = sorted(glob.glob(f"{runtime_dir}/xauth_*"))
+        if xauths:
+            env["XAUTHORITY"] = xauths[0]
+
+    if os.path.isfile(DUO_SCHED_SO):
+        env["LD_PRELOAD"] = DUO_SCHED_SO
+        env["DUO_SCHED_NO_NTSYNC"] = "1"
+        env["DUO_SCHED_STEAM_CONTAIN"] = "1" if contain else "0"
+    return env
+
+
+def _vdf_escape(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _upsert_connect_cache_vdf(vdf_path: Path, root_key: str, entries: dict, account_name: str = "", steamid64: str = "") -> None:
+    """Safely insert/update ConnectCache keys in local.vdf or config.vdf without clobbering existing Steam config."""
+    vdf_path.parent.mkdir(parents=True, exist_ok=True)
+    if vdf_path.is_file():
+        txt = vdf_path.read_text(encoding="utf-8", errors="ignore")
+        if '"ConnectCache"' in txt:
+            m = re.search(r'("ConnectCache"\s*\{)([^}]*)(\})', txt, flags=re.S)
+            if m:
+                body = m.group(2)
+                for k, v in entries.items():
+                    pat = rf'"{re.escape(k)}"\s+"[^"]*"'
+                    repl = f'"{k}"\t\t"{v}"'
+                    if re.search(pat, body):
+                        body = re.sub(pat, repl, body)
+                    else:
+                        body = body.rstrip() + f'\n\t\t\t\t\t"{k}"\t\t"{v}"\n\t\t\t\t'
+                new_txt = txt[: m.start(2)] + body + txt[m.end(2) :]
+                vdf_path.write_text(new_txt, encoding="utf-8")
+                return
+
+    cc_lines = "\n".join(f'\t\t\t\t\t"{k}"\t\t"{v}"' for k, v in entries.items())
+    acct_block = ""
+    if account_name and steamid64:
+        acct_block = (
+            '\t\t\t\t"Accounts"\n'
+            "\t\t\t\t{\n"
+            f'\t\t\t\t\t"{_vdf_escape(account_name)}"\n'
+            "\t\t\t\t\t{\n"
+            f'\t\t\t\t\t\t"SteamID"\t\t"{steamid64}"\n'
+            "\t\t\t\t\t}\n"
+            "\t\t\t\t}\n"
+        )
+    content = (
+        f'"{root_key}"\n'
+        "{\n"
+        '\t"Software"\n'
+        "\t{\n"
+        '\t\t"Valve"\n'
+        "\t\t{\n"
+        '\t\t\t"Steam"\n'
+        "\t\t\t{\n"
+        '\t\t\t\t"ConnectCache"\n'
+        "\t\t\t\t{\n"
+        f"{cc_lines}\n"
+        "\t\t\t\t}\n"
+        f"{acct_block}"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t}\n"
+        "}\n"
+    )
+    vdf_path.write_text(content, encoding="utf-8")
+
+
+def cmd_bridge_auth(args: argparse.Namespace) -> int:
+    prefix = args.prefix
+    sdir = steam_dir_for(prefix)
+    if not (sdir / "steam.exe").is_file() and not (sdir / "Steam.exe").is_file():
+        print("duosteam-real-ctl: official Steam.exe not installed in prefix", file=sys.stderr)
+        return 1
+    if not os.path.isfile(args.vault):
+        print("duosteam-real-ctl: session.vault not found (sign into DuoSteam first)", file=sys.stderr)
+        return 1
+
+    info = read_session_vault(args.vault)
+    acct = info["account_name"]
+    sid = info["steamid64"]
+    persona = info["persona_name"] or acct
+    token = info["refresh_token"]
+    if not acct or not sid or not token:
+        print("duosteam-real-ctl: session.vault missing account/steamid/refresh_token", file=sys.stderr)
+        return 1
+
+    crc = zlib.crc32(acct.encode("utf-8")) & 0xFFFFFFFF
+    k_short = f"{crc:x}1"
+    k_pad = f"{crc:08x}1"
+    keys = {k_short, k_pad}
+
+    wuser = wine_user_for(prefix)
+    local_vdf = Path(prefix) / "drive_c" / "users" / wuser / "AppData" / "Local" / "Steam" / "local.vdf"
+    config_vdf = sdir / "config" / "config.vdf"
+    loginusers_vdf = sdir / "config" / "loginusers.vdf"
+
+    if not args.force and local_vdf.is_file() and loginusers_vdf.is_file():
+        ltxt = local_vdf.read_text(encoding="utf-8", errors="ignore")
+        utxt = loginusers_vdf.read_text(encoding="utf-8", errors="ignore")
+        if any(f'"{k}"' in ltxt for k in keys) and '"AllowAutoLogin"\t\t"1"' in utxt and f'"{sid}"' in utxt:
+            return 0
+
+    if not os.path.isfile(args.seal_exe):
+        print(f"duosteam-real-ctl: missing DPAPI seal helper {args.seal_exe}", file=sys.stderr)
+        return 1
+
+    env = clean_steam_env(prefix, contain=False)
+    proc = subprocess.run(
+        ["/usr/bin/wine", args.seal_exe],
+        input=f"{acct}\n{token}\n".encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=45,
+    )
+    if proc.returncode != 0:
+        print(f"duosteam-real-ctl: DPAPI seal helper failed rc={proc.returncode}", file=sys.stderr)
+        return 1
+
+    blob_hex = ""
+    for line in proc.stdout.decode("utf-8", errors="ignore").splitlines():
+        cand = line.strip().lower()
+        if len(cand) >= 64 and re.fullmatch(r"[0-9a-f]+", cand):
+            blob_hex = cand
+            break
+    if not blob_hex:
+        print("duosteam-real-ctl: DPAPI seal helper produced no valid blob", file=sys.stderr)
+        return 1
+
+    entries = {k_short: blob_hex}
+    if k_pad != k_short:
+        entries[k_pad] = blob_hex
+
+    _upsert_connect_cache_vdf(local_vdf, "MachineUserConfigStore", entries)
+    _upsert_connect_cache_vdf(config_vdf, "InstallConfigStore", entries, acct, sid)
+
+    loginusers_vdf.parent.mkdir(parents=True, exist_ok=True)
+    now_ts = int(time.time())
+    loginusers_vdf.write_text(
+        '"users"\n'
+        "{\n"
+        f'\t"{sid}"\n'
+        "\t{\n"
+        f'\t\t"AccountName"\t\t"{_vdf_escape(acct)}"\n'
+        f'\t\t"PersonaName"\t\t"{_vdf_escape(persona)}"\n'
+        '\t\t"RememberPassword"\t\t"1"\n'
+        '\t\t"WantsOfflineMode"\t\t"0"\n'
+        '\t\t"SkipOfflineModeWarning"\t\t"0"\n'
+        '\t\t"AllowAutoLogin"\t\t"1"\n'
+        '\t\t"AutoLogin"\t\t"1"\n'
+        '\t\t"MostRecent"\t\t"1"\n'
+        f'\t\t"Timestamp"\t\t"{now_ts}"\n'
+        "\t}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    subprocess.run(
+        [
+            "/usr/bin/wine", "reg", "add",
+            r"HKCU\Software\Valve\Steam",
+            "/v", "AutoLoginUser", "/t", "REG_SZ", "/d", acct, "/f",
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    subprocess.run(
+        [
+            "/usr/bin/wine", "reg", "add",
+            r"HKCU\Software\Valve\Steam",
+            "/v", "RememberPassword", "/t", "REG_DWORD", "/d", "1", "/f",
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    return 0
+
+
+def _detect_last_owner(prefix: str, vault_path: str) -> str:
+    lu = steam_dir_for(prefix) / "config" / "loginusers.vdf"
+    if lu.is_file():
+        m = re.search(r'"(7656119[0-9]{10})"', lu.read_text(encoding="utf-8", errors="ignore"))
+        if m:
+            return m.group(1)
+    if os.path.isfile(vault_path):
+        try:
+            return read_session_vault(vault_path).get("steamid64", "0") or "0"
+        except Exception:
+            pass
+    return "0"
+
+
+def _scan_dir_size(path: Path) -> int:
+    total = 0
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d != ".DepotDownloader"]
+        for fn in files:
+            try:
+                total += (Path(root) / fn).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def cmd_stage_app(args: argparse.Namespace) -> int:
+    prefix = args.prefix
+    appid = str(args.appid).strip()
+    workdir = Path(args.workdir).resolve()
+    if not appid.isdigit() or int(appid) <= 0:
+        print(f"duosteam-real-ctl: invalid appid '{appid}'", file=sys.stderr)
+        return 2
+    if not workdir.is_dir():
+        print(f"duosteam-real-ctl: workdir does not exist: {workdir}", file=sys.stderr)
+        return 2
+
+    sdir = steam_dir_for(prefix)
+    steamapps = sdir / "steamapps"
+    common = steamapps / "common"
+    common.mkdir(parents=True, exist_ok=True)
+    acf_path = steamapps / f"appmanifest_{appid}.acf"
+
+    # Preserve canonical installdir if an ACF already exists for this appid
+    installdir = ""
+    existing_name = ""
+    if acf_path.is_file():
+        txt = acf_path.read_text(encoding="utf-8", errors="ignore")
+        m_dir = re.search(r'"installdir"\s+"([^"]+)"', txt)
+        m_name = re.search(r'"name"\s+"([^"]+)"', txt)
+        if m_dir:
+            installdir = m_dir.group(1)
+        if m_name:
+            existing_name = m_name.group(1)
+
+    if args.name:
+        game_name = args.name.strip()
+    elif existing_name:
+        game_name = existing_name
+    else:
+        game_name = workdir.name
+
+    if not installdir:
+        safe = re.sub(r'[<>:"/\\|?*]', "_", game_name).strip() or f"app_{appid}"
+        installdir = safe
+
+    link_path = common / installdir
+    if link_path.is_symlink():
+        if link_path.resolve() != workdir:
+            link_path.unlink()
+            link_path.symlink_to(workdir)
+    elif not link_path.exists():
+        link_path.symlink_to(workdir)
+
+    depots = {}
+    dd_dir = workdir / ".DepotDownloader"
+    if dd_dir.is_dir():
+        for mf in sorted(dd_dir.glob("*_*.manifest")):
+            m = re.match(r"^(\d+)_(\d+)\.manifest$", mf.name)
+            if m:
+                depots[m.group(1)] = m.group(2)
+
+    size_bytes = _scan_dir_size(workdir)
+    last_owner = _detect_last_owner(prefix, args.vault)
+    now_ts = int(time.time())
+
+    depot_lines = []
+    for dep_id, man_id in sorted(depots.items()):
+        depot_lines.append(
+            f'\t\t"{dep_id}"\n'
+            "\t\t{\n"
+            f'\t\t\t"manifest"\t\t"{man_id}"\n'
+            f'\t\t\t"size"\t\t"{size_bytes}"\n'
+            "\t\t}"
+        )
+    depots_block = "\n".join(depot_lines)
+
+    acf_content = (
+        '"AppState"\n'
+        "{\n"
+        f'\t"appid"\t\t"{appid}"\n'
+        '\t"Universe"\t\t"1"\n'
+        '\t"LauncherPath"\t\t"C:\\\\Program Files (x86)\\\\Steam\\\\steam.exe"\n'
+        f'\t"name"\t\t"{_vdf_escape(game_name)}"\n'
+        '\t"StateFlags"\t\t"4"\n'
+        f'\t"installdir"\t\t"{_vdf_escape(installdir)}"\n'
+        f'\t"LastUpdated"\t\t"{now_ts}"\n'
+        '\t"UpdateResult"\t\t"0"\n'
+        f'\t"SizeOnDisk"\t\t"{size_bytes}"\n'
+        '\t"StagingSize"\t\t"0"\n'
+        '\t"buildid"\t\t"0"\n'
+        f'\t"LastOwner"\t\t"{last_owner}"\n'
+        '\t"BytesToDownload"\t\t"0"\n'
+        '\t"BytesDownloaded"\t\t"0"\n'
+        '\t"BytesToStage"\t\t"0"\n'
+        '\t"BytesStaged"\t\t"0"\n'
+        '\t"AutoUpdateBehavior"\t\t"1"\n'
+        '\t"AllowOtherDownloadsWhileRunning"\t\t"0"\n'
+        '\t"ScheduledAutoUpdate"\t\t"0"\n'
+        '\t"InstalledDepots"\n'
+        "\t{\n"
+        f"{depots_block}\n"
+        "\t}\n"
+        '\t"UserConfig"\n'
+        "\t{\n"
+        '\t\t"language"\t\t"english"\n'
+        "\t}\n"
+        "}\n"
+    )
+    acf_path.write_text(acf_content, encoding="utf-8")
+    if getattr(args, "print_staged_dir", False):
+        print(str(link_path))
+    return 0
+
+
+def _find_steam_pids() -> list:
+    pids = []
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
+            cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
+            low = f"{comm} {cmd}"
+            if any(tok in low for tok in STEAM_CONTAIN_TOKENS):
+                pids.append((int(os.path.basename(p)), comm))
+        except OSError:
+            pass
+    return pids
+
+
+def _is_steam_exe_running() -> bool:
+    for _pid, comm in _find_steam_pids():
+        if comm in ("steam.exe", "steam"):
+            return True
+    return False
+
+
+def _active_user_nonzero(prefix: str) -> bool:
+    """Fast check of ActiveUser via user.reg or wine reg query without spawning storms."""
+    if not _is_steam_exe_running():
+        return False
+    env = clean_steam_env(prefix, contain=False)
+    try:
+        res = subprocess.run(
+            ["/usr/bin/wine", "reg", "query", r"HKCU\Software\Valve\Steam\ActiveProcess", "/v", "ActiveUser"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        out = res.stdout.decode("utf-8", errors="ignore").replace("\r", "")
+        for ln in out.splitlines():
+            if "ActiveUser" in ln:
+                val = ln.split()[-1].strip().lower()
+                return bool(val) and val != "0x0" and val != "0"
+    except Exception:
+        pass
+    return False
+
+
+def apply_a53_containment(uclamp_max: int = 384) -> int:
+    count = 0
+    for pid, comm in _find_steam_pids():
+        subprocess.run(["taskset", "-apc", "0-3", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if comm == "wineserver":
+            # Keep wineserver on A53 0-3 at FULL clock (uclamp_max=1024) so game Wine IPC is never throttled!
+            subprocess.run(["uclampset", "-p", str(pid), "-M", "1024"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            if uclamp_max > 0:
+                subprocess.run(
+                    ["uclampset", "-p", str(pid), "-M", str(uclamp_max)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            subprocess.run(["renice", "-n", "12", "-p", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        count += 1
+    return count
+
+
+def cmd_contain(args: argparse.Namespace) -> int:
+    apply_a53_containment(args.uclamp)
+    return 0
+
+
+def cmd_shutdown(args: argparse.Namespace) -> int:
+    prefix = args.prefix
+    sdir = steam_dir_for(prefix)
+    steam_exe = sdir / "steam.exe"
+    if not steam_exe.is_file():
+        steam_exe = sdir / "Steam.exe"
+    env = clean_steam_env(prefix, contain=False)
+    if _is_steam_exe_running() and steam_exe.is_file():
+        subprocess.run(
+            ["/usr/bin/wine", str(steam_exe), "-shutdown"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+        )
+        for _ in range(16):
+            time.sleep(0.5)
+            if not _is_steam_exe_running():
+                break
+    subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 0
+
+
+def tune_steam_prefs(prefix: str) -> None:
+    """Apply lightweight official Steam client preferences (disable Remote Play + Overlay)."""
+    sdir = steam_dir_for(prefix)
+    for lc in glob.glob(str(sdir / "userdata" / "*" / "config" / "localconfig.vdf")):
+        try:
+            p = Path(lc)
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            orig = txt
+            # Disable In-Home Streaming / Remote Play (stops port 27036 bind loop)
+            txt = re.sub(r'("EnableStreaming"\s+)"1"', r'\g<1>"0"', txt)
+            # Disable In-Game Steam Overlay (prevents GameOverlayRenderer DXVK hook + gameoverlayui64.exe)
+            if '"InGameOverlayEnabled"' in txt:
+                txt = re.sub(r'("InGameOverlayEnabled"\s+)"1"', r'\g<1>"0"', txt)
+            elif '"OverlayLogCleanupDone"' in txt:
+                txt = re.sub(
+                    r'("OverlayLogCleanupDone"\s+"[^"]*")',
+                    r'\1\n\t\t"InGameOverlayEnabled"\t\t"0"\n\t\t"EnableGameOverlay"\t\t"0"\n\t\t"LowPerfMode"\t\t"1"\n\t\t"LowBandwidthMode"\t\t"1"',
+                    txt,
+                    count=1,
+                )
+            if txt != orig:
+                p.write_text(txt, encoding="utf-8")
+        except OSError:
+            pass
+
+
+def cmd_ensure_running(args: argparse.Namespace) -> int:
+    prefix = args.prefix
+    sdir = steam_dir_for(prefix)
+    steam_exe = sdir / "steam.exe"
+    if not steam_exe.is_file():
+        steam_exe = sdir / "Steam.exe"
+    if not steam_exe.is_file():
+        print(f"duosteam-real-ctl: Steam.exe not found in {sdir}", file=sys.stderr)
+        return 1
+
+    if _active_user_nonzero(prefix):
+        apply_a53_containment(args.uclamp)
+        return 0
+
+    # Ensure unified session.vault -> DPAPI ConnectCache bridge is seeded
+    if os.path.isfile(args.vault):
+        bridge_ns = argparse.Namespace(
+            prefix=prefix,
+            vault=args.vault,
+            seal_exe=args.seal_exe,
+            force=False,
+        )
+        cmd_bridge_auth(bridge_ns)
+
+    tune_steam_prefs(prefix)
+
+    wuser = wine_user_for(prefix)
+    htmlcache = Path(prefix) / "drive_c" / "users" / wuser / "AppData" / "Local" / "Steam" / "htmlcache"
+    clog = sdir / "logs" / "connection_log.txt"
+
+    for attempt in range(1, args.retries + 1):
+        env = clean_steam_env(prefix, contain=False)
+        subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        if attempt >= 3 and htmlcache.is_dir():
+            shutil.rmtree(htmlcache, ignore_errors=True)
+
+        subprocess.run(["/usr/bin/wineserver", "-p", "180"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.5)
+
+        start_lines = 0
+        if clog.is_file():
+            try:
+                start_lines = sum(1 for _ in clog.open("rb"))
+            except OSError:
+                start_lines = 0
+
+        log_path = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "duosteam-real-steam.log"
+        with log_path.open("wb") as logf:
+            subprocess.Popen(
+                ["/usr/bin/wine", str(steam_exe), *STEAM_BOOT_ARGS],
+                env=env,
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+        deadline = time.monotonic() + args.timeout
+        logged_in = False
+        poll_idx = 0
+        while time.monotonic() < deadline:
+            time.sleep(2.0)
+            poll_idx += 1
+            if clog.is_file():
+                try:
+                    lines = clog.read_text(encoding="utf-8", errors="ignore").replace("\r", "").splitlines()
+                    for ln in lines[start_lines:]:
+                        if "RecvMsgClientLogOnResponse" in ln and "'OK'" in ln:
+                            logged_in = True
+                            break
+                except OSError:
+                    pass
+            # Offline cached session support: if Steam authenticates locally via loginusers.vdf
+            # without CM connectivity, ActiveUser becomes non-zero after ~12s.
+            if not logged_in and poll_idx >= 6 and (poll_idx % 4 == 0):
+                if _active_user_nonzero(prefix):
+                    logged_in = True
+            if logged_in:
+                break
+
+        if logged_in:
+            time.sleep(3.0)
+            apply_a53_containment(args.uclamp)
+            return 0
+
+    print("duosteam-real-ctl: Steam.exe failed to reach authenticated state within timeout", file=sys.stderr)
+    return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="duosteam-real-ctl")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_auth = sub.add_parser("bridge-auth")
+    p_auth.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_auth.add_argument("--vault", default=DEFAULT_VAULT)
+    p_auth.add_argument("--seal-exe", default=DEFAULT_SEAL_EXE)
+    p_auth.add_argument("--force", action="store_true")
+    p_auth.set_defaults(func=cmd_bridge_auth)
+
+    p_stage = sub.add_parser("stage-app")
+    p_stage.add_argument("--appid", required=True)
+    p_stage.add_argument("--workdir", required=True)
+    p_stage.add_argument("--name", default="")
+    p_stage.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_stage.add_argument("--vault", default=DEFAULT_VAULT)
+    p_stage.add_argument("--print-staged-dir", action="store_true")
+    p_stage.set_defaults(func=cmd_stage_app)
+
+    p_run = sub.add_parser("ensure-running")
+    p_run.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_run.add_argument("--vault", default=DEFAULT_VAULT)
+    p_run.add_argument("--seal-exe", default=DEFAULT_SEAL_EXE)
+    p_run.add_argument("--timeout", type=int, default=85)
+    p_run.add_argument("--retries", type=int, default=3)
+    p_run.add_argument("--uclamp", type=int, default=384)
+    p_run.set_defaults(func=cmd_ensure_running)
+
+    p_con = sub.add_parser("contain")
+    p_con.add_argument("--uclamp", type=int, default=384)
+    p_con.set_defaults(func=cmd_contain)
+
+    p_stop = sub.add_parser("shutdown")
+    p_stop.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_stop.set_defaults(func=cmd_shutdown)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

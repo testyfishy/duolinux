@@ -126,6 +126,7 @@ private:
 
     // Encrypted 0600 AES-256-GCM session.vault persistence (P1B)
     bool saveSessionVault() const;
+    void triggerRealSteamAuthBridgeAsync() const;
     bool loadSessionVault(QString &outRefreshToken,
                           QString &outAccessToken,
                           SteamAccountState &outAccount) const;

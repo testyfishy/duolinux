@@ -1,0 +1,126 @@
+# DuoLinux ToS-Clean Unified Official `Steam.exe` Runtime & Multi-Class DRM Matrix
+
+**Date:** 2026-12-10  
+**Hardware:** Retroid Pocket Duo Lite (`Qualcomm SM6125` · `4×` Cortex-A53 LITTLE `0–3` + `4×` Cortex-A73 BIG `4–7` · Adreno 610 GPU · `5.3 GiB` RAM + ZRAM)  
+**Production Stack:** Lean `K1` kernel `7.2.11-nf-va48-a73-p2`, Clang IR PGO + ThinLTO `Mesa 26.3.1` (`0001..0007`), `Wine 11.16 Hangover`, `FEX-2612` (`0001..0008`), `DXVK 2.7.1` ICF/UMA, universal `libduo_sched.so` v2, official Valve Windows `steam_client_win64` build `1794536281`  
+**Compliance:** **100% ToS-Clean** — ZERO cracking, unpacking (`Steamless.CLI.exe` forcibly disabled in `real` mode), patching, or bypassing of SteamStub (`.bind`), VMProtect (`.dsstext`), or Denuvo Anti-Tamper binaries. Every title executes its untouched original Steam depot `.exe` and `steam_api*.dll` against official Valve `Steam.exe`. Zero `session.vault` secrets or credentials are logged or committed.
+
+---
+
+## 1. Executive Summary
+
+DuoLinux's offline `gbe_fork` Steamworks shim keeps non-DRM games lean (`50–60 MiB` DuoSteam RSS, zero Steam daemon overhead), but legitimately DRM-protected titles carrying **SteamStub `.bind`**, **VMProtect `.dsstext`**, or **Denuvo Anti-Tamper** previously exited immediately (`EXIT=0`/`53`) or stalled without a live official Valve client.
+
+This two-stage engineering campaign built a **100% ToS-clean, single-sign-in Unified Official `Steam.exe` Runtime** integrated directly into DuoSteam and `duosteam-run`:
+
+1. **Stage 1 — Persistent Official `Steam.exe`, Zero-Double-Login DPAPI Token Bridge, Wine+NTSync Chromium Fix & A53 Containment:**
+   - Provisioned one persistent shared prefix (`/home/duo/.local/share/duosteam/steam-real-prefix/` — preserved permanently across runs so Denuvo's machine-GUID activation budget is never churned) running official 64-bit **`steam_client_win64` build `1794536281`**.
+   - Built a zero-secret **DSV2 `session.vault` → Win32 DPAPI (`CryptProtectData`) → Valve `ConnectCache`** single-sign-in bridge (`toolkit/perf/duosteam_dpapi_seal.c`, `toolkit/perf/build-duosteam-dpapi-seal.sh`, `overlay/usr/local/libexec/duosteam-real-ctl`). Official `Steam.exe` authenticates directly to Valve CM (`RecvMsgClientLogOnResponse() : 'OK'`, synced `licensecache`) with **zero second password or Steam Guard prompt**.
+   - Root-caused and resolved the **Wine 11.16 `/dev/ntsync` + Chromium 126 `CrRendererMain` deadlock** (`NtWaitForMultipleObjects` stuck inside `ntsync_char_ioctl`) via opt-in `DUO_SCHED_NO_NTSYNC=1` in `toolkit/perf/duo_sched.c` (default `0`, zero impact on all other prefixes).
+   - Optimized `Steam.exe` daemon overhead via **S3-B v2 LITTLE Cortex-A53 (`0–3`) Containment** (`wineserver` unthrottled on `0–3` `uclamp_max=1024`; `steam.exe`/`steamwebhelper.exe`/`steamservice.exe` jailed on `0–3` `uclamp_max=384` `nice 12`; Overlay + Remote Play disabled; game pinned to BIG A73 `4–7` `uclamp_min=640`), slashing frame-time SD by **`-65.5%`** (`2.20 → 0.76 ms`), lifting `1% low` **`+8.6%`** (`49.65 → 53.92 FPS`), and achieving **`3.1 s` (`3,109 ms`) warm re-launch** with **0 bytes re-downloaded** via symlinked `steamapps/common` + `appmanifest_<appid>.acf`.
+2. **Stage 2 — Automatic DRM Detection, DuoSteam Integration & 7-Title Multi-Class DRM Re-Test:**
+   - Wired automatic PE DRM inspection (`.bind` SteamStub, `.dsstext`/`.vmp0..2` VMProtect, Denuvo `.arch`/`.xcode`/`.ecode`/`.sdata`/`.denuvo` + `>100 MiB`) into both `overlay/usr/local/bin/duosteam-run` (`--steam-mode auto`, graceful offline fallback when unprovisioned, automatic `steam_appid.txt` + `steamapps/common` EXE rebasing fixing SteamStub v3.1 `Application load error 6:0000065432`) and DuoSteam C++ (`pe_inspector.cpp`, `duosteam_app.cpp`, `steam_auth_depot.cpp` detached post-sign-in `bridge-auth`), verified by isolated **`duosteam-selftest` `12/12 PASS`**.
+   - Re-tested **all 7 previously Unplayable (`0.00 FPS`) DRM titles** across all 3 DRM classes on `10.55.0.1` in **Balanced (`PWM ≤ 80`)** and **Max Performance (`2016/950 MHz`)** with live `spectacle` Visual QA (`0` GPU/SMMU faults, `0` PipeWire audio xruns):
+     - **5 of 7 previously Unplayable DRM titles UNLOCKED (`4/5` Class 1 `.bind` + `1/1` Class 2 VMProtect!)** — including **`412830` *STEINS;GATE* jumping `0.00 → 60.95 avg / 60.29 med FPS` (🟢 Locked!)**, **`372360` *Tales of Symphonia* (Class 2 VMProtect `.dsstext`) unlocked `0.00 → 14.81` Bal / `16.48` Max FPS (`+11.3%`, `1% low +275%`)**, **`787480` *Phoenix Wright: Ace Attorney Trilogy* `0.00 → 38.12 avg / 48.94 med FPS`**, **`39140` *FINAL FANTASY VII (2013)* `0.00 → 14.95 / 15.00 med FPS`** (`99.7%` locked to native 15 FPS FMV), and **`363440` *Mega Man Legacy Collection* `0.00 → 10.92` active Cut Man stage (`60.21` menus)**.
+     - **Class 3 Denuvo (`1113000` *Persona 4 Golden*):** **Online Denuvo activation SUCCEEDED legitimately on ARM64 SM6125!** Untouched `415.83 MB` `P4G.exe` authenticated through `steamclient64.dll`, unpacked to `552–639 MB` RSS, created its window (`WM_SIZE`), and initialized DXVK 2.7.1 `D3D11DXGIDevice` before hitting an upstream Wine 11.16 ARM64EC DEP execute fault (`c0000005`, `info[0]=8` at `0x6FFFEA{82,64}2894`) & recursive `ntdll` SEH unwind stack overflow reading `0x00027FFEFDFFFFF8` across ARM64EC DXVK, pure x64 DXVK, and `wined3d-gl` (remains honestly ⚫ Unplayable).
+     - **`213610` *Sonic Adventure 2*:** Cleanly passes `.bind` SteamStub and creates its DXVK 2.7.1 D3D9 swapchain (`1282×722`), then hits a separate post-`ddraw`/`wbemprox` crash (`0x008635A8` reading `0xA6675AD0` on `hangover-fex`; SEH NULL-call spin on `box64`, remains honestly ⚫ Unplayable).
+
+---
+
+## 2. Stage 1 Engineering: Persistent Official `Steam.exe`, Single-Sign-In DPAPI Bridge & S3 A/B Optimization
+
+### 2.1 S1 & Wine 11.16 + Chromium 126 Compatibility Fixes
+
+| Component | Verified Design & Finding |
+|---|---|
+| **Persistent Prefix** | `/home/duo/.local/share/duosteam/steam-real-prefix/` (hardlink clone of `base-prefix` with private mutable registry, `Program Files (x86)`, and genuine `DXVK 2.7.1` DLLs in `system32/` & `syswow64/`). Never wiped/recreated. |
+| **Official Valve Client** | `SteamSetup.exe` `/S` + full 2-stage self-update to native 64-bit **`steam_client_win64` build `1794536281`** (`SteamClient023`, `steamwebhelper.exe` Chrome `126.0.6478.183`). |
+| **Wine 11.16 `/dev/ntsync` Deadlock Fix (`DUO_SCHED_NO_NTSYNC=1`)** | Chromium 126 `CrRendererMain` deadlocked inside `ntsync_char_ioctl` when `steam-real-prefix` used `/dev/ntsync`. Adding opt-in `DUO_SCHED_NO_NTSYNC=1` in [`toolkit/perf/duo_sched.c`](../../toolkit/perf/duo_sched.c) intercepts `open("/dev/ntsync") → ENOENT` strictly for `steam-real-prefix`, leaving `/dev/ntsync` active globally across every other Wine prefix. |
+| **Clean DLL Separation & XWayland Scope** | `steam.exe` runs on clean Wine builtins (`WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe="`) so CEF boots 6/6 cleanly, while DXVK overrides apply strictly to the launched game process. Because `steam-real-prefix`'s shared `explorer.exe` binds to XWayland (`DISPLAY=:0`), `real`-mode games run on XWayland (`wayland=0`) with `unset GLIBC_TUNABLES` + `MALLOC_ARENA_MAX=2` + `-disable-libusb`. |
+| **SteamStub v3.1 `6:0000065432` Fix** | SteamStub v3.1 rejects launching from outside `steamapps/common/<installdir>` or without `steam_appid.txt`. [`duosteam-real-ctl`](../../overlay/usr/local/libexec/duosteam-real-ctl) `stage-app --print-staged-dir` + [`duosteam-run`](../../overlay/usr/local/bin/duosteam-run) non-destructively writes `steam_appid.txt` and rebases the launched EXE path through the symlinked `steamapps/common/<installdir>` with **0 bytes copied or modified**. |
+
+### 2.2 S2: Unified Single-Sign-In DPAPI Token Bridge (`duosteam-real-ctl bridge-auth`)
+
+1. DuoSteam signs in once via passwordless Steam QR (`k_EAuthTokenPlatformType_SteamClient`), saving encrypted AES-256-GCM credentials into `0600` `session.vault` (`DSV2`) and automatically spawning `/usr/local/libexec/duosteam-real-ctl bridge-auth --prefix ... --vault ... --force` detached in the background (`duostack/apps/duosteam/src/steam_auth_depot.cpp`).
+2. `duosteam-real-ctl bridge-auth` decrypts the `SteamClient` JWT strictly in memory and pipes `accountName\nrefreshToken\n` over **stdin** (never argv, env, or temp files) to `/usr/local/libexec/duosteam-dpapi-seal.exe` (reproducibly compiled from [`toolkit/perf/duosteam_dpapi_seal.c`](../../toolkit/perf/duosteam_dpapi_seal.c) via [`toolkit/perf/build-duosteam-dpapi-seal.sh`](../../toolkit/perf/build-duosteam-dpapi-seal.sh)), which invokes Win32 `CryptProtectData(..., pOptionalEntropy=accountName, CRYPTPROTECT_UI_FORBIDDEN)` inside `steam-real-prefix` and calls `SecureZeroMemory()` on all buffers before exit.
+3. The sealed hex blob is written under Valve's `ConnectCache` CRC32 keys in `0600` `local.vdf`, `config.vdf`, `loginusers.vdf`, and `HKCU\Software\Valve\Steam` (`AutoLoginUser`, `RememberPassword=1`). Valve's `logs/connection_log.txt` confirms automatic CM login (`RecvMsgClientLogOnResponse() : 'OK'`, synced `licensecache`) with **zero interactive prompts** and offline cached-session fallback (`ActiveUser != 0`).
+
+### 2.3 S3-A & S3-B: Itemized A/B Optimization of `Steam.exe` Daemon Overhead
+
+#### S3-A: Headless / Minimal CEF Flag Matrix & Post-Auth Process Pruning
+
+| Variant | Configuration | SteamTree PSS (MB) | SteamTree CPU% | `steamwebhelper` Procs | Game `SteamAPI_Init` / Reliability | Verdict |
+|---|---|---:|---:|---:|---|---|
+| **Baseline (Default CEF)** | Clean boot, no `-silent`, 6 CEF procs | 2,997 M (idle) / 1,713 M (in-game) | 21.5% idle / 161.8% in-game | 6 | PASS | Baseline reference |
+| **A1 (`-silent -no-browser`)** | `-silent -no-browser -nofriendsui -noverifyfiles -nobigpicture` | — | — | 5–6 | FAIL (cold boot stalls at `setting locale: en`) | Rejected |
+| **A2 (`-cef-single-process`)** | `-nochatui -nofriendsui -cef-disable-gpu -cef-single-process` | ~2,950 M | ~21% | 5–6 (ignored in 2026 client) | PASS | No-op |
+| **A3-Stop (`SIGSTOP` all)** | Freeze all 6 webhelpers post-auth | ~2,997 M | 9.0% idle | 6 (stopped) | FAIL (`Proteus.exe` exits at t=8s; IPC blocked) | Rejected |
+| **A3-Prune (`SIGSTOP`+`SIGKILL`)** | Freeze `CrBrowserMain`, kill 5 children | 1,310 M | 10.4% | 1 (stopped) | FAIL (breaks IPC & corrupts `htmlcache` LevelDB) | Rejected |
+| **A3-KillAll (`SIGKILL` all)** | Kill all webhelpers post-auth | 3,310 M | 156.8% (respawn storm) | 7 (respawned) | Unstable | Rejected |
+| **A4 (Minimal CEF + Official Prefs)** | `-nochatui -nofriendsui -noverifyfiles -nobigpicture -disable-libusb -cef-disable-gpu* -cef-disable-sandbox -cef-disable-occlusion -cef-disable-site-isolation -cef-disable-renderer-restart` + `InGameOverlayEnabled=0` + `EnableStreaming=0` + `LowPerfMode=1` + `gameoverlayrenderer=d` | **1,713–2,158 M** (swap-backed idle pages) | **143.4%** in-game (6× webhelpers **15.1%** total) | 6 (0 overlay procs) | **PASS (100% IPC & clean `htmlcache`)** | **ADOPTED** |
+
+#### S3-B: `libduo_sched.so` v2 LITTLE Cortex-A53 (`0–3`) Containment A/B (`363440` Title Menu Baseline)
+
+| Variant | Scheduler & Containment Policy | Median FPS | Avg FPS | 1% Low FPS | Frame SD (ms) | SteamTree PSS / CPU% | Steam Allowed CPUs |
+|---|---|---:|---:|---:|---:|---:|---|
+| **Run 1: Uncontained Baseline** | Steam + game free on `0–7`, Overlay ON, Remote Play ON | 60.12 | 64.36 | 49.65 | 2.20 ms | 1,713.2 M / 161.8% | `0–7` |
+| **Run 2: S3-B v1 (Over-Throttled `wineserver`)** | Steam + `wineserver` jailed `0–3` + `uclamp_max=384`; game `4–7` | 59.66 | 59.39 | 31.75 *(IPC starved)* | 2.40 ms | 1,862.8 M / 165.6% | `0–3` |
+| **Run 3: S3-B v2 (Winner)** | **`wineserver` `0–3` unthrottled (`uclamp_max=1024`)**; Steam `0–3` (`uclamp_max=384`, `nice 12`); Overlay & Remote Play OFF; game **BIG A73 `4–7` (`uclamp_min=640`)** | **59.38** | **60.21** | **53.92 (`+8.6%` vs Base, `+69.8%` vs v1)** | **0.76 ms (`-65.5%`!)** | 2,158.4 M / **143.4%** | **`0–3` (100% Steam)** |
+
+- **Cold vs. Warm Latency:** One-time session cold `Steam.exe` auth takes `58.4–62.4 s`; subsequent warm game launches with persistent `Steam.exe` take **`3,109 ms` (`3.1 s`)** with zero Steam reboot and zero re-login. Clean shutdown via `duosteam-real-ctl shutdown` flushes Chromium `htmlcache` cleanly.
+
+---
+
+## 3. Stage 2: Promoted Global Rules, Automatic DRM Detection & DuoSteam Integration
+
+Every compatibility and stability lesson discovered during Stage 2 was promoted **globally** in `duosteam-run`, `duosteam-real-ctl`, and DuoSteam C++ (`PeInspector` / `DuoSteamApp` / `SteamAuthDepotManager`) so **all** current and future games benefit automatically without one-off per-game workarounds:
+
+| Component / Promoted Global Rule | Implementation & Live Verification |
+|---|---|
+| **`toolkit/perf/build-duosteam-dpapi-seal.sh`** | Reproducible cross-build script (`x86_64-w64-mingw32-gcc` / `llvm-mingw`, `-O2 -s -Wall -Wextra -Werror -lcrypt32`) compiling `duosteam-dpapi-seal.exe` (`42 KB`, SHA-256 `5445165d...`) from `toolkit/perf/duosteam_dpapi_seal.c`. |
+| **Global Rule 1 — `steamapps/common` CWD + `steam_appid.txt` Staging** (`duosteam-run` + `duosteam-real-ctl stage-app`) | Non-destructively writes `steam_appid.txt` alongside the game/EXE, symlinks `steamapps/common/<installdir>` + writes `appmanifest_<appid>.acf`, and rebases both the launched EXE path AND working directory (`WORKDIR="$(dirname "$STAGED_EXE")"`) into Valve's official Steam tree so **no `.bind` game ever hits SteamStub v3.1 `Application load error 6:0000065432`** (0 bytes copied/mutated). |
+| **Global Rule 2 — Auto-DRM & Auto-CPU Routing** (`duosteam-run` + `PeInspector`) | Automatically inspects PE sections & siblings across all titles: (1) **`.bind` SteamStub / `.dsstext`–`.vmp0..2` VMProtect / Denuvo (`.arch`/`.xcode`/`.ecode`/`.sdata`/`.denuvo` + `>100 MiB`)** auto-escalate to `--steam-mode real` with forced `STEAMLESS_ENABLE=0` (`autoUnpackSteamless = false`) and graceful offline fallback to `shim` when unprovisioned; (2) **`.dsstext` VMProtect** auto-routes to `box64-safe` (`CpuBackend::Box64Safe`); (3) **x86 Unity Mono** (`UnityPlayer.dll` / `MonoBleedingEdge` / `mono*.dll` without `GameAssembly.dll`) auto-routes to `hangover-fex` (`CpuBackend::FexEmu`, shipped FEX `0005..0008`), eliminating `wowbox64` Mono Boehm GC `Collecting from unknown thread.` crashes globally! |
+| **Global Rule 3 — Phase A–C Perf Env Propagation into `--steam-mode real`** (`duosteam-run`) | Guarantees `DUO_TU_FP16_FS=1`, `TU_AUTOTUNE_ALGO=profiled`, `dxvk.maxChunkSize = 32`, `d3d9.maxFrameLatency = 1`, `LD_PRELOAD=/usr/local/lib/libduo_sched.so` v2, `DUO_SCHED_STEAM_CONTAIN=1`, `DUO_SCHED_NO_NTSYNC=1`, and `taskset -c 4-7 uclampset -m 640` propagate into **every** `--steam-mode real` game launch (never dropped across `Steam.exe`). |
+| **Global Rule 4 — Stray-Process & Crash-Dialog Guard** (`duosteam-run`) | Appends `winedbg.exe=d` (`DUOSTEAM_ALLOW_WINEDBG=1` opt-out) and `winebrowser.exe=` (`DUOSTEAM_ALLOW_WINEBROWSER=1` opt-out) globally to `WINEDLLOVERRIDES` so games never hang on Wine crash dialogs or spawn orphan `firefox-esr` windows from EULA/Privacy buttons. On `--steam-mode real` exit, `cleanup()` cleanly reaps orphaned reparented launcher children (`FF7_EN`/`Game.exe`-style procs referencing the game dir), `UnityCrashHandler*`, and `winedbg` while strictly preserving persistent `Steam.exe`/`steamwebhelper`/`wineserver`. |
+| **DuoSteam Single-Sign-In Integration** (`duosteam_app.cpp`, `steam_auth_depot.{h,cpp}`) | Routes `SteamMode::RealSteam` to shared `steam-real-prefix` (`resolvePrefixDirForGame()`), forces `--steamless 0`, and spawns detached `duosteam-real-ctl bridge-auth --force` after `saveSessionVault()` on QR sign-in and CM token refresh. |
+| **Automated Verification (`10.55.0.1`)** | Verified all 4 `--dry-run` global route cases (`VMProtect → real + box64-safe + Phase A–C env + guards`, `x86 Unity Mono + .bind → real + hangover-fex`, `Denuvo → real + steamless=false`, offline fallback → `shim + hangover-fex`) AND isolated **`DUOSTEAM_SELFTEST_PASS (12/12)`** (live `session.vault` untouched at `0600`). |
+
+---
+
+## 4. Multi-Class DRM Hardware Re-Test Matrix (`10.55.0.1` · Balanced `PWM ≤ 80` vs. Max Performance)
+
+Every title below was tested sequentially on `10.55.0.1` (immediately deleting `_bench_tmp/<appid>` after each title so `/` remained `~14 GiB` free), with **untouched original depot binaries**, **`0` GPU/SMMU faults**, **`0` PipeWire audio xruns**, and **live `spectacle` Visual QA verification**.
+
+| # | AppID | Title | DRM Class | Before (Offline Shim) | Optimal Runtime Profile (Official `Steam.exe`) | Active Gameplay Scene | Balanced (`PWM ≤ 80`) Avg / Med (`1%`, `SD`, `GPU`, `PWM`) | Max Performance (`2016/950`) Avg / Med (`1%`, `SD`, `GPU`, `PWM`) | New Status |
+|---:|---:|---|---|---|---|---|---|---|---|
+| 1 | `363440` | **Mega Man Legacy Collection** | Class 1: SteamStub `.bind` | `0.00` ⚫ Unplayable | `hangover-fex` (`TSO=0`), DXVK 2.7.1, XWayland `1080p` | Mega Man 1 — Cut Man Stage *(menus `60.21/59.38`)* | **`10.92 / 11.06`** (`8.88`, `3.43 ms`, `14.7%`, `PWM 46`) | **`10.69 / 11.15`** (`3.01`, `15.1%`, `PWM 77`) | 🔴 **Partial** (`18.2%` of 60; `+28.5%` vs `box64-tuned` `8.50`) |
+| 2 | `213610` | **Sonic Adventure 2** | Class 1: SteamStub `.bind` | `0.00` ⚫ Unplayable | Passes `.bind` & DXVK D3D9 swapchain (`1282×722`) | Post-`ddraw`/`wbemprox` startup crash | `0.00` (FEX fault `0x008635A8` reading `0xA6675AD0`; Box64 SEH NULL-call spin) | — | ⚫ **Unplayable** |
+| 3 | `787480` | **Phoenix Wright: Ace Attorney Trilogy** | Class 1: SteamStub `.bind` (Unity 2017.4 x86 Mono) | `0.00` ⚫ Unplayable | `hangover-fex` (`0005..0008`, `TSO=0`, `winebrowser.exe=`), DXVK 2.7.1 | Ep. 1 *The First Turnabout* (Active Courtroom/Intro) | **`38.12 / 48.94`** (`14.06`, `15.31 ms`, `31.2%`, `PWM 46`) | **`30.57 / 43.83`** (`12.36`, `19.65 ms`, `38.9%`, `PWM 79`) | 🔴 **Partial** (`63.5%` avg / `81.6%` med; avoids `box64` Mono GC crash) |
+| 4 | `39140` | **FINAL FANTASY VII (2013)** | Class 1: SteamStub `.bind` + Qt4 Launcher | `0.00` ⚫ Unplayable | `hangover-fex` (`TSO=0`), DXVK 2.7.1, `FF7_Launcher.exe → FF7_EN` | Midgar Opening Sequence / FMV (`15 FPS` native FMV) | **`14.95 / 15.00`** (`10.61`, `3.36 ms`, `19.3%`, `PWM 51`) | — *(launcher verified `10.2%` GPU, `PWM 71`, `0` faults)* | 🔴 **Partial** (`49.8%` of 30 field / **`99.7%` of 15 FMV**) |
+| 5 | `412830` | **STEINS;GATE** | Class 1: SteamStub `.bind` (`Launcher.exe` + `Game.exe`) | `0.00` ⚫ Unplayable | `hangover-fex` (`TSO=0`), DXVK 2.7.1, `Launcher.exe → Game.exe` | Active Prologue — Akihabara Station & Mayuri | **`60.95 / 60.29`** (`28.57`, `2.92 ms`, `76.2%`, `PWM 64`) | — *(visually verified `81.3%` GPU, `PWM 128`, `0` faults)* | 🟢 **Locked** (**`100.0%` of 60!**) |
+| 6 | `372360` | **Tales of Symphonia** | **Class 2: VMProtect `.dsstext`** | `0.00` ⚫ Unplayable | `box64-safe`, DXVK 2.7.1 (`~55 s` legitimate unpack) | Opening Anime Sequence (`30 FPS` cap) | **`14.81 / 16.12`** (`2.82`, `35.93 ms`, `25.6%`, `PWM 77`) | **`16.48 / 16.98`** (`+11.3%`; **`10.57` `+275%`**, `14.24 ms` **`-60.4%`**, `27.3%`, `PWM 115`) | 🔴 **Partial** (`49.4%` Bal / `54.9%` Max of 30 — **VMProtect unlocked!**) |
+| 7 | `1113000` | **Persona 4 Golden** | **Class 3: Denuvo Anti-Tamper** | `0.00` ⚫ Unplayable | `hangover-fex` (`libarm64ecfex.dll`), DXVK 2.7.1 / x64 DXVK / `wined3d-gl` | **Denuvo online activation PASSED** (`552–639 MB` RSS, `WM_SIZE`, `D3D11DXGIDevice`) | `0.00` (post-D3D11 DEP execute fault `c0000005` `info[0]=8` at `0x6FFFEA{82,64}2894` → `ntdll` SEH stack overflow reading `0x00027FFEFDFFFFF8`) | — | ⚫ **Unplayable** *(Denuvo auth verified; Wine ARM64EC SEH/DEP limit)* |
+
+### Key Per-Title Engineering Insights
+
+1. ***STEINS;GATE* (`412830`) — Locked 60 FPS Verified:** Passing both `Launcher.exe` and `Game.exe` `.bind` checks legitimately via `steamapps/common` staging unlocks razor-sharp full-bleed 1080p visual-novel rendering at **`60.95 avg / 60.29 med FPS`** (`2.92 ms` SD, `76.22%` GPU, `72.4 °C`, `PWM 64`, `0` faults).
+2. ***Tales of Symphonia* (`372360`) — Class 2 VMProtect Breakthrough:** Previously misclassified as a permanent black-screen stall (`0.00 FPS`) under short 30-second probes, legitimate VMProtect `.dsstext` unpacking under ARM64 `box64-safe` simply takes **~55 seconds** (climbing `306 → 569 MB` RSS) before DXVK 2.7.1 begins rendering cleanly at `14.81` Bal / **`16.48` Max FPS (`+11.3%`, `1% low +275%`, `SD -60.4%`)** with `0` faults and `0` binary mutations.
+3. ***Phoenix Wright: Ace Attorney Trilogy* (`787480`) — Dual Benefit of `Steam.exe` + FEX `0005..0008`:** Runs smoothly on `hangover-fex` (`FEX_TSOENABLED=0`, `38.12 avg / 48.94 med FPS`, `PWM 46`) with zero Unity Mono Boehm GC crashes (whereas `box64-tuned` hits `Collecting from unknown thread.`). Disabling `winebrowser.exe=` prevents Capcom's first-run privacy prompt from spawning Firefox.
+4. ***Mega Man Legacy Collection* (`363440`):** Title/museum menus lock `60.21/59.38 FPS` (`0.76 ms` SD), while active NES stage gameplay (Cut Man) is single-thread CPU-bound inside Digital Eclipse's cycle-accurate 6502/PPU emulator under x86-32 JIT (`hangover-fex TSO=0` `10.92 avg` beats `box64-tuned` `8.50 avg` by **`+28.5%`**).
+5. ***FINAL FANTASY VII (2013)* (`39140`):** Official Qt4 `FF7_Launcher.exe` renders and launches `FF7_EN` cleanly into full-bleed 1080p Midgar opening FMV (`14.95 avg / 15.00 med FPS`, `99.7%` locked to the native 15 FPS AVI/battle cadence, `PWM 51`).
+6. ***Sonic Adventure 2* (`213610`):** Official `Steam.exe` cleanly resolves `.bind` SteamStub (advancing all the way through `UserConfig.cfg` and DXVK 2.7.1 D3D9 `1282×722` swapchain creation), isolating a separate post-`ddraw`/`wbemprox` memory fault (`0x008635A8` reading `0xA6675AD0` on `hangover-fex`; SEH NULL-call spin on `box64`) unrelated to DRM.
+7. ***Persona 4 Golden* (`1113000`) — Class 3 Denuvo Online Activation Verified on ARM64:** Auto-detected cleanly as `detectedDrm: "denuvo"` → `steamMode: "real"` (`steamless: false`). With zero binary modifications and one single activation in persistent `steam-real-prefix`, untouched `415.83 MB` `P4G.exe` **passed legitimate online Denuvo activation via `steamclient64.dll`**, unpacked to `552–639 MB` RSS, initialized `crashpad_handler.exe`, opened its window (`WM_SIZE`), and initialized DXVK 2.7.1 `D3D11DXGIDevice` (`0` GPU/SMMU faults). Immediately post-D3D11 init, execution hits an identical DEP execute fault (`c0000005`, `info[0]=8` at `+0x2894`: `0x6FFFEA822894` DXVK / `0x6FFFEA642894` `wined3d-gl`) followed by a recursive `ntdll.dll` SEH unwind loop (`0x6FFFFFA3ADC4` reading `0x00027FFEFDFFFFF8`, `rax=0x00007ffefe000000` → `virtual_setup_exception stack overflow 1152 bytes`) across ARM64EC DXVK, pure x64 DXVK, and `wined3d-gl`. Documented honestly as ⚫ Unplayable pending upstream Hangover Wine 11.16 ARM64EC SEH/DEP fixes.
+
+---
+
+## 5. Verification, Regression & Device Health Gates
+
+| Gate | Command / Scope | Verified Result (`2026-12-10`, `10.55.0.1`) |
+|---|---|---|
+| **DuoSteam Isolated Selftest** | `/usr/local/bin/duosteam-selftest --mock-http ... --single-screen` (isolated `/var/tmp` sandbox, `DUOSTEAM_DISABLE_REAL_BRIDGE=1`) | **`DUOSTEAM_SELFTEST_PASS (12/12)`** (live `session.vault` untouched at `0600` `1,385 B`) |
+| **Global `--dry-run` Route Matrix** | VMProtect (`.dsstext`), x86 Unity Mono + `.bind`, Denuvo (`.arch` `>100 MiB`), graceful offline fallback | **4/4 PASS** (Phase A–C perf env + `libduo_sched.so` v2 + `winedbg.exe=d` + `winebrowser.exe=` verified) |
+| **`--steam-mode shim` Zero Regression** | Installed `1173820` (*FINAL FANTASY VI*, `wine-pe`, `ntsyncReady: true`, `wayland: true`) & `1942280` (*Brotato*, `native-arm64-godot3`) | **PASS** (isolated per-game prefix, `/dev/ntsync` intact, zero `DUO_SCHED_NO_NTSYNC` leak) |
+| **`3DMark Ice Storm` Balanced Zero Regression** | `duosteam-3dmark-runner --suite ice-storm` (`winewayland.drv`, `60-duo-gpu.conf`, `duo-gamemode-ctl on balanced`, `PWM ≤ 80`) | **Overall `17,379`** (`Gfx 19,395`: `GT1 85.64 FPS`, `GT2 83.06 FPS`; `Phys 12,744`: `40.46 FPS`; `refcount=0`, `0` GPU/SMMU faults — exceeds `>= 17,100` gate!) |
+| **Automated Repo QC & 4-Way Parity** | `qc_validate.py` across all 81 tracked `.md` files + `GAME_COMPATIBILITY.md` / `.csv` / `.json` / `README.md` | **`0` broken links/images/anchors · `0` parity errors** (`59` unique titles / `72` runs: `34` Locked · `2` Near-Locked · `9` Playable · `17` Partial · `10` Unplayable · `25` matched Bal vs. Max) |
+| **Device Health Check** | `toolkit/duo-health-check.sh root@10.55.0.1` | **`PASS=23 WARN=0 FAIL=0`** (`balanced` profile, `refcount=0`, `14 GiB` free on `/`, `_bench_tmp` deleted, `0` strays, `syncthing@duo` active, 5 original Steam games + `session.vault` + `romm_auth.json` untouched) |
+| **Global Persistence Audit** | `toolkit/verify-global-persistence.sh --host root@10.55.0.1` | **`PASS=51 FAIL=1`** (`0` GPU faults, `0` SMMU faults, `0` kernel BUG/Oops, `tainted=0`; single `G02` flag reflects 6 historical `kswapd0` OOM `Call trace:` entries logged prior to deploying the global `winebrowser.exe=` Firefox-spawn guard) |
