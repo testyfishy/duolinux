@@ -514,8 +514,9 @@ public:
                     QStringLiteral("/usr/bin/mangohud"), cleanEnv);
                 if (raPlan.env.value(QStringLiteral("TU_DEBUG")) != QLatin1String("noconform") ||
                     raPlan.env.value(QStringLiteral("MESA_VK_WSI_PRESENT_MODE")) != QLatin1String("fifo") ||
-                    raPlan.env.value(QStringLiteral("DUO_RA_VSYNC_PACE")) != QLatin1String("1")) {
-                    return fail(QStringLiteral("RetroArch launch plan missing GMEM+LRZ / FIFO / VBlank PLL pacer env"));
+                    raPlan.env.value(QStringLiteral("DUO_RA_VSYNC_PACE")) != QLatin1String("1") ||
+                    raPlan.env.contains(QStringLiteral("PIPEWIRE_LATENCY"))) {
+                    return fail(QStringLiteral("RetroArch launch plan missing GMEM+LRZ / FIFO / VBlank PLL pacer env or unexpectedly set PIPEWIRE_LATENCY"));
                 }
             }
 
@@ -2061,7 +2062,9 @@ http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
                 !plan32.args.contains(QStringLiteral("--cap60")) ||
                 !plan32.args.contains(QStringLiteral("--lang=English")) ||
                 plan32.env.value(QStringLiteral("NFSU2_ASPECT")) != QLatin1String("auto") ||
-                plan32.env.value(QStringLiteral("NFSU2_WIDESCREEN")) != QLatin1String("0")) {
+                plan32.env.value(QStringLiteral("NFSU2_WIDESCREEN")) != QLatin1String("0") ||
+                plan32.env.value(QStringLiteral("PIPEWIRE_LATENCY")) != QLatin1String("1024/48000") ||
+                plan32.env.value(QStringLiteral("mesa_glthread")) != QLatin1String("true")) {
                 stopPortMock();
                 return fail(QStringLiteral("Port GLES 3.2 Wayland launch plan assertions failed: %1").arg(plan32.errorMessage));
             }

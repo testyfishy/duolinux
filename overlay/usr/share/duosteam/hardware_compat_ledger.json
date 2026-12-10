@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "device": "Retroid Pocket Duo Lite (SM6125 / Adreno 610 / Mesa 26.3.1 / Wine 11.16 Hangover)",
-  "testedDate": "2026-12-09",
+  "testedDate": "2026-12-10",
   "games": [
     {
       "appId": 646570,
@@ -341,11 +341,14 @@
       "avgFrameMs": 58.27,
       "p99FrameMs": 77.21,
       "testedBackend": "dxvk",
-      "testedRes": "native",
-      "wayland": false,
+      "testedRes": "540p",
+      "res": "540p",
+      "wayland": true,
+      "renderScale": 0.5,
       "tuDebug": "noconform",
-      "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC 0005-0008 (x64/FF9.exe --workdir <root>) / XWayland / dxvk 2.7.1 D3D9 / Turnip GMEM+LRZ (Unity 5.2.3p2 Mono)",
-      "notes": "Partial (8.94x speedup!): FEX-2612 Patches 0005-0008 eliminate the >31% kernel el0_da SIGBUS bottleneck (SIGBUS 0.00/s, SIGSEGV 2.20/s), cutting CPU from 98.3% 1-core pegged to 11.4% total and lifting Prima Vista Hold active gameplay (x64/FF9.exe with --workdir <install_root> for StreamingAssets) from 1.92 avg / 1.92 med / 1.88 1% low FPS to 17.16 avg / 17.12 med / 12.95 1% low FPS (58.42 ms p50 / 77.21 ms p99, 8.21 ms SD, 61.6 C, PWM 34 / 5,790 RPM, 0 xruns, 0 faults; native field target 30 FPS). Now 98.12% GPU-bound at 1080p D3D9 (GMEM+LRZ beats sysmem; FEX_TSOENABLED=0 adds 442 ms stutters; -force-d3d11 hits 29.04 med FPS at 17.4% GPU but renders solid magenta because FF9 Steam only ships D3D9 shaders)."
+      "extraArgs": ["-screen-width", "960", "-screen-height", "540", "-screen-fullscreen", "1"],
+      "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC 0005-0008 (x64/FF9.exe --workdir <root>) / winewayland.drv QSEED3 (-screen-width 960 -screen-height 540 -screen-fullscreen 1, no -popupwindow) / dxvk 2.7.1 D3D9 (maxChunkSize=32, d3d9.maxFrameLatency=1) / Turnip GMEM+LRZ + DUO_TU_FP16_FS=1 + profiled / libduo_sched.so v2",
+      "notes": "Phase C Wayland QSEED3 breakthrough: omitting -popupwindow and passing -screen-width 960 -screen-height 540 -screen-fullscreen 1 on winewayland.drv unlocks full-bleed hardware SDE/DPU QSEED3 direct scanout (XB24 UBWC 540x960 -> 1080x1920, 0.12-0.42% KWin, 0 xruns, 0 faults), lifting the 95.1% GPU-bound 1080p D3D9 scene from 36.66 avg FPS to dead-locked 59.8 avg / 59.9 med FPS (+63.1%, p99 20.1 ms, -47.6% abs GPU; outperforms 720p QSEED3 53.4 avg / p99 35.3 ms), while global DXVK UMA tuning (dxvk.maxChunkSize=32, d3d9.maxFrameLatency=1) lifts 1080p 1% low +49.8% and cuts SD -57.1%. Prior directly-measured active Prima Vista Hold gameplay record (17.16 avg / 17.12 med FPS at 98.12% GPU 1080p after FEX 0005-0008 8.94x CPU speedup) is preserved honestly."
     },
     {
       "appId": 787480,

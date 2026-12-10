@@ -33,6 +33,15 @@ LEDGER_FEX_EVMD=""
 LEDGER_UNITY_OPT=""
 LEDGER_DXVK_CONFIG=""
 LEDGER_FEX_HALFBARRIER=""
+TU_FP16_EXPLICIT="0"
+LEDGER_TU_FP16_FS=""
+TU_AUTOTUNE_EXPLICIT="0"
+LEDGER_TU_AUTOTUNE=""
+RCAS_ENABLE="${DUO_VK_RCAS:-0}"
+RCAS_SET="0"
+if [ -n "${DUO_TU_FP16_FS:-}" ]; then TU_FP16_EXPLICIT="1"; fi
+if [ -n "${TU_AUTOTUNE_ALGO:-}" ]; then TU_AUTOTUNE_EXPLICIT="1"; fi
+if [ -n "${DUO_VK_RCAS:-}" ]; then RCAS_SET="1"; fi
 UNITY_OPT_EXPLICIT="0"
 UNITY_OPT_MODE="${DUOSTEAM_UNITY_OPT:-auto}"
 WAYLAND_MODE="0"
@@ -81,6 +90,7 @@ Options:
   --tu-debug <flags>        Turnip TU_DEBUG flags (default: noconform)
   --wayland <0|1>           Use native winewayland.drv (1) or XWayland (0, default)
   --render-scale <float>    Wayland wp_viewporter scale factor (0.25..1.0, e.g. 0.5)
+  --rcas <0|1>              Opt-in Vulkan FP16 RCAS post-sharpen layer (default: 0 = Pure QSEED3)
   --state-file <path>       Live state JSON path (default: $XDG_RUNTIME_DIR/duosteam-active.json)
   --mangohud <0|1>          Enable MangoHud frame logging + live FPS cap (default: 0)
   --prewarm <0|1>           Keep single-prefix wineserver -p 30 warm (default: 0)
@@ -125,6 +135,7 @@ while [ $# -gt 0 ]; do
             ;;
         --wayland)        WAYLAND_MODE="${2:-0}"; WAYLAND_SET="1"; shift 2 ;;
         --render-scale)   RENDER_SCALE="${2:-}"; RENDER_SCALE_SET="1"; shift 2 ;;
+        --rcas)           RCAS_ENABLE="${2:-0}"; RCAS_SET="1"; shift 2 ;;
         --state-file)     STATE_FILE="${2:-}"; shift 2 ;;
         --mangohud)       MANGOHUD_ENABLE="${2:-0}"; shift 2 ;;
         --prewarm)        PREWARM_ENABLE="${2:-0}"; shift 2 ;;
@@ -224,6 +235,18 @@ prescan_custom_override() {
         TU_DEBUG)
             TU_DEBUG_EXPLICIT="1"
             ;;
+        DUO_TU_FP16_FS)
+            TU_FP16_EXPLICIT="1"
+            ;;
+        TU_AUTOTUNE_ALGO)
+            TU_AUTOTUNE_EXPLICIT="1"
+            ;;
+        DUO_VK_RCAS)
+            if [ "$RCAS_SET" = "0" ]; then
+                RCAS_ENABLE="$v"
+                RCAS_SET="1"
+            fi
+            ;;
         FEX_TSOENABLED)
             FEX_TSO_EXPLICIT="1"
             ;;
@@ -316,6 +339,16 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     TU_DEBUG_OPT="${lline#TD=}"
                 fi
                 ;;
+            FP16=*)
+                if [ "$TU_FP16_EXPLICIT" = "0" ] && [ -n "${lline#FP16=}" ]; then
+                    LEDGER_TU_FP16_FS="${lline#FP16=}"
+                fi
+                ;;
+            ATUNE=*)
+                if [ "$TU_AUTOTUNE_EXPLICIT" = "0" ] && [ -n "${lline#ATUNE=}" ]; then
+                    LEDGER_TU_AUTOTUNE="${lline#ATUNE=}"
+                fi
+                ;;
             TSO=*)
                 if [ "$FEX_TSO_EXPLICIT" = "0" ] && [ -n "${lline#TSO=}" ]; then
                     LEDGER_FEX_TSO="${lline#TSO=}"
@@ -380,6 +413,12 @@ try:
                 td = g["tuDebug"].strip()
                 if td:
                     print("TD=" + td)
+            if "tuFp16Fs" in g and isinstance(g["tuFp16Fs"], bool):
+                print("FP16=" + ("1" if g["tuFp16Fs"] else "0"))
+            if "tuAutotune" in g and isinstance(g["tuAutotune"], str):
+                at = g["tuAutotune"].strip()
+                if at:
+                    print("ATUNE=" + at)
             if "fexTso" in g and isinstance(g["fexTso"], bool):
                 print("TSO=" + ("1" if g["fexTso"] else "0"))
             if "fexEvmd" in g and isinstance(g["fexEvmd"], str):
@@ -2315,27 +2354,35 @@ else
         RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
     fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
-    # Phase A P2-C1 + P2-C2 v2 verified Mesa 26.3.1 Turnip winners (env-overridable via --env or env):
+    # Phase A/C verified Mesa 26.3.1 Turnip winners (env-overridable via --env or ledger opt-out):
     # - TU_AUTOTUNE_ALGO=profiled: hardware GPU-timestamp GMEM/sysmem autotune (+2.7% Gfx)
     # - DUO_TU_FP16_FS=1: guarded driver-side FP16 fragment ALU auto-promotion (+13.7% 3DMark Gfx,
-    #   3DMark Ice Storm Balanced 15,786 -> 17,285.5, pixel-perfect Visual QA on 3DMark/FF6/STS)
+    #   0 FP16 defects across all 6 tested Steam titles; per-game opt-out via ledger "tuFp16Fs": false)
     if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ] || [ "$GPU_MODE" = "wined3d-vk" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
-        RENV["TU_AUTOTUNE_ALGO"]="${TU_AUTOTUNE_ALGO:-profiled}"
-        RENV["DUO_TU_FP16_FS"]="${DUO_TU_FP16_FS:-1}"
+        if [ "$TU_AUTOTUNE_EXPLICIT" = "0" ] && [ -n "$LEDGER_TU_AUTOTUNE" ]; then
+            RENV["TU_AUTOTUNE_ALGO"]="$LEDGER_TU_AUTOTUNE"
+        else
+            RENV["TU_AUTOTUNE_ALGO"]="${TU_AUTOTUNE_ALGO:-profiled}"
+        fi
+        if [ "$TU_FP16_EXPLICIT" = "0" ] && [ -n "$LEDGER_TU_FP16_FS" ]; then
+            RENV["DUO_TU_FP16_FS"]="$LEDGER_TU_FP16_FS"
+        else
+            RENV["DUO_TU_FP16_FS"]="${DUO_TU_FP16_FS:-1}"
+        fi
     fi
     RENV["WINEDEBUG"]="${WINEDEBUG:--all}"
     RENV["WINEPREFIX"]="$PREFIX"
     RENV["DXVK_LOG_LEVEL"]="${DXVK_LOG_LEVEL:-warn}"
-    # Stage 1B + Layer 3A + Frontier Hunt F1-S1C Turnip A610 + DXVK 2.7.1 winners:
-    # - Disabling VK_EXT_graphics_pipeline_library fixes Unity 2019+ D3D11 black swapchains on A610.
-    # - Disabling VK_EXT_descriptor_buffer uses legacy descriptor sets with better A610 UCHE locality
-    #   (+1.70 med / +1.64 avg FF6; +3 overall / +23 Physics / -0.75 s wall-clock on 3DMark Ice Storm).
-    # - Omitting dxgi.maxFrameLatency = 1 lets DXVK use its default 3-frame pipeline instead of
-    #   CPU/GPU lockstep stalls (+16.4% FF6 Title median, +13.3% 3DMark Ice Storm).
+    # Stage 1B + Layer 3A + Frontier Hunt F1-S1C + Phase C C1-C Turnip A610 + DXVK 2.7.1 winners:
+    # - Disabling VK_EXT_graphics_pipeline_library fixes Unity 2019+ D3D11 black swapchains on A610
+    #   (and avoids -14.0% 3DMark Gfx regression vs GPL=True).
+    # - Disabling VK_EXT_descriptor_buffer uses legacy descriptor sets with better A610 UCHE locality.
+    # - Phase C C1-C UMA tuning: dxvk.maxChunkSize = 32 (+2.48% 3DMark Gfx / +3.69% GT2; tighter UMA
+    #   pool granularity) + d3d9.maxFrameLatency = 1 (+49.8% FF IX D3D9 1% low, -57.1% SD; keeps D3D11
+    #   dxgi.maxFrameLatency at default 3-frame pipeline!).
     # - When uncapped (FPS_CAP=0), pair MESA_VK_WSI_PRESENT_MODE=immediate with dxgi.syncInterval=0 +
-    #   dxgi.tearFree=False so Unity/D3D11 Present(1) VSync cannot half-rate-cliff or spike frame pacing
-    #   (-62.0% FF6 Narshe frame-time SD 5.55->2.11 ms, -53.0% max spike 80.78->37.98 ms).
-    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False"
+    #   dxgi.tearFree=False so Unity/D3D11 Present(1) VSync cannot half-rate-cliff or spike frame pacing.
+    RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False; dxvk.maxChunkSize = 32; d3d9.maxFrameLatency = 1"
     if { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; } && [ "$FPS_CAP" = "0" ]; then
         RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
         RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.syncInterval = 0; dxgi.tearFree = False"
@@ -2546,19 +2593,38 @@ for kv in "${CUSTOM_ENV_ARGS[@]}"; do
     apply_custom_env_pair "$kv"
 done
 
-# Phase A P4-A (unifies N6-2 libduo_winetopo.so): Virtualized 4-core BIG-only Windows CPU topology +
-# zero-poll A53 background offload via libduo_sched.so (falls back to libduo_winetopo.so if absent).
-# Override: DUOSTEAM_CPU_TOPOLOGY=0|auto|<list>.
-if { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && [ "$A73_PIN" = "1" ]; then
+# Phase C C2-A Opt-In Zero-Dep ARM64 Vulkan FP16 RCAS Layer (DUO_VK_RCAS=0 DEFAULT = Pure QSEED3).
+# Only attaches VK_LAYER_DUO_rcas when explicitly opted in via --rcas 1 or DUO_VK_RCAS=1.
+EFF_RCAS="${RENV[DUO_VK_RCAS]:-$RCAS_ENABLE}"
+if [ "$EFF_RCAS" = "1" ] || [ "$EFF_RCAS" = "true" ] || [ "$EFF_RCAS" = "on" ]; then
+    if [ -r /usr/local/lib/libVkLayer_duo_rcas.so ]; then
+        RENV["DUO_VK_RCAS"]="1"
+        RENV["DUO_VK_RCAS_SHARPNESS"]="${RENV[DUO_VK_RCAS_SHARPNESS]:-${DUO_VK_RCAS_SHARPNESS:-0.35}}"
+        RENV["DUO_VK_RCAS_MAX_W"]="${RENV[DUO_VK_RCAS_MAX_W]:-${DUO_VK_RCAS_MAX_W:-1400}}"
+        CUR_VKL="${RENV[VK_INSTANCE_LAYERS]:-${VK_INSTANCE_LAYERS:-}}"
+        case ":${CUR_VKL}:" in
+            *:VK_LAYER_DUO_rcas:*) ;;
+            *) RENV["VK_INSTANCE_LAYERS"]="${CUR_VKL:+${CUR_VKL}:}VK_LAYER_DUO_rcas" ;;
+        esac
+    fi
+fi
+
+# Phase A P4-A + Phase C C3-A: Universal libduo_sched.so v2 (A53 background/audio/IO/shader offload,
+# anti-collision A73 pinning, managed-memory THP auto-bypass for NW.js/JVM/Electron, and virtualized
+# 4-core BIG-only topology for Wine/3DMark; falls back to libduo_winetopo.so on Wine if absent).
+# Override: DUOSTEAM_SCHED_SHIM=0 or DUOSTEAM_CPU_TOPOLOGY=0|auto|<list>.
+SCHED_OPT="${RENV[DUOSTEAM_SCHED_SHIM]:-${DUOSTEAM_SCHED_SHIM:-1}}"
+if [ "$A73_PIN" = "1" ] && [ "$SCHED_OPT" != "0" ] && [ "$SCHED_OPT" != "off" ]; then
     TOPO_OPT="${RENV[DUOSTEAM_CPU_TOPOLOGY]:-${DUOSTEAM_CPU_TOPOLOGY:-auto}}"
     SCHED_SHIM=""
     if [ -r /usr/local/lib/libduo_sched.so ]; then
         SCHED_SHIM="/usr/local/lib/libduo_sched.so"
-    elif [ -r /usr/local/lib/libduo_winetopo.so ]; then
+    elif { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && [ -r /usr/local/lib/libduo_winetopo.so ]; then
         SCHED_SHIM="/usr/local/lib/libduo_winetopo.so"
     fi
     if [ "$TOPO_OPT" != "0" ] && [ "$TOPO_OPT" != "off" ] && [ -n "$SCHED_SHIM" ]; then
-        if [ "$TOPO_OPT" != "auto" ] && [ "$TOPO_OPT" != "1" ]; then
+        if { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && \
+           [ "$TOPO_OPT" != "auto" ] && [ "$TOPO_OPT" != "1" ]; then
             RENV["DUO_WINE_TOPOLOGY_CPUS"]="$TOPO_OPT"
         fi
         CUR_PRELOAD="${RENV[LD_PRELOAD]:-${LD_PRELOAD:-}}"

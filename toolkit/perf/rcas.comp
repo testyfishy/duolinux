@@ -1,0 +1,36 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D uSrc;
+layout(set = 0, binding = 1, rgba8) writeonly uniform image2D uDst;
+
+layout(push_constant) uniform Push {
+    float strength;
+    int maxX;
+    int maxY;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x > pc.maxX || p.y > pc.maxY) return;
+    ivec2 mxCoord = ivec2(pc.maxX, pc.maxY);
+
+    mediump vec4 e4 = texelFetch(uSrc, p, 0);
+    mediump vec3 e = e4.rgb;
+    mediump vec3 b = texelFetch(uSrc, clamp(p + ivec2( 0, -1), ivec2(0), mxCoord), 0).rgb;
+    mediump vec3 d = texelFetch(uSrc, clamp(p + ivec2(-1,  0), ivec2(0), mxCoord), 0).rgb;
+    mediump vec3 f = texelFetch(uSrc, clamp(p + ivec2( 1,  0), ivec2(0), mxCoord), 0).rgb;
+    mediump vec3 h = texelFetch(uSrc, clamp(p + ivec2( 0,  1), ivec2(0), mxCoord), 0).rgb;
+
+    mediump vec3 mn = min(min(min(b, d), min(f, h)), e);
+    mediump vec3 mx = max(max(max(b, d), max(f, h)), e);
+
+    mediump vec3 hitMin = mn / max(4.0 * mx, vec3(1e-4));
+    mediump vec3 hitMax = (vec3(1.0) - mx) / min(4.0 * mn - vec3(4.0), vec3(-1e-4));
+    mediump vec3 lobeRGB = max(-hitMin, hitMax);
+    mediump float lobe = clamp(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), -0.1875, 0.0);
+
+    mediump float strength = pc.strength;
+    mediump float w = lobe * strength;
+    mediump vec3 outC = (e + w * (b + d + f + h)) / (1.0 + 4.0 * w);
+    imageStore(uDst, p, vec4(clamp(outC, vec3(0.0), vec3(1.0)), e4.a));
+}

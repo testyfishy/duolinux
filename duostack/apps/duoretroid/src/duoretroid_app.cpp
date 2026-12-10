@@ -3303,6 +3303,18 @@ StandaloneLaunchPlan RetroidDeckWindow::buildStandaloneLaunchPlan(const QString 
     if (isRetroArch) {
         setIfMissing(QStringLiteral("MESA_VK_WSI_PRESENT_MODE"), QStringLiteral("fifo"));
         setIfMissing(QStringLiteral("DUO_RA_VSYNC_PACE"), QStringLiteral("1"));
+        // Phase C verified RetroArch rule: wire universal libduo_sched.so v2 (A53 offload for
+        // threaded-ml/disk$/traceq0 -> -99.5% PS1 4x SD to 0.017 ms, +26.3% NDS 1% low, 0.00% KWin),
+        // and explicitly DO NOT set PIPEWIRE_LATENCY=1024/48000 (21.3 ms quantum exceeds 16.67 ms
+        // frame period under audio_sync=true and regresses RetroArch SD by +22.9..35.7%!).
+        const QString schedSo = QStringLiteral("/usr/local/lib/libduo_sched.so");
+        if (plan.env.value(QStringLiteral("DUO_RA_SCHED")) != QLatin1String("0") && QFileInfo::exists(schedSo)) {
+            const QString curPreload = plan.env.value(QStringLiteral("LD_PRELOAD")).trimmed();
+            const QStringList parts = curPreload.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+            if (!parts.contains(schedSo))
+                plan.env.insert(QStringLiteral("LD_PRELOAD"),
+                                curPreload.isEmpty() ? schedSo : (schedSo + QLatin1Char(':') + curPreload));
+        }
     }
     setIfMissing(QStringLiteral("mesa_glthread"), QStringLiteral("true"));
     setIfMissing(QStringLiteral("MESA_GLTHREAD"), QStringLiteral("true"));

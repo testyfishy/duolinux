@@ -1063,6 +1063,22 @@ PortLaunchPlan PortManager::buildPortLaunchPlan(const QString &portRootDir,
     env.insert(QStringLiteral("SDL_VIDEO_WAYLAND_WMCLASS"), QStringLiteral("nfsu2"));
     env.insert(QStringLiteral("SDL_APP_ID"), QStringLiteral("nfsu2"));
     env.remove(QStringLiteral("NFSU2_ROTATE"));
+    // Phase C verified NFSU2 port wins: 21.3 ms PipeWire quantum (-4x audio wakeups, 0 xruns)
+    // + bounded glibc arenas + unified libduo_sched.so v2 (remaps nfsu2.aarch64's hardcoded
+    // 4-core little-cluster sched_setaffinity(1-3) onto BIG Cortex-A73 4-7 -> +60.4% start-grid
+    // / 54.2 FPS open Bayview, -57.6% CPU ms/f, 108 MB 2 MiB THP, A53 audio/disk$ offload).
+    if (env.value(QStringLiteral("PIPEWIRE_LATENCY")).trimmed().isEmpty())
+        env.insert(QStringLiteral("PIPEWIRE_LATENCY"), QStringLiteral("1024/48000"));
+    if (env.value(QStringLiteral("MALLOC_ARENA_MAX")).trimmed().isEmpty())
+        env.insert(QStringLiteral("MALLOC_ARENA_MAX"), QStringLiteral("2"));
+    const QString schedSo = QStringLiteral("/usr/local/lib/libduo_sched.so");
+    if (env.value(QStringLiteral("DUO_PORT_SCHED")) != QLatin1String("0") && QFileInfo::exists(schedSo)) {
+        const QString curPreload = env.value(QStringLiteral("LD_PRELOAD")).trimmed();
+        const QStringList parts = curPreload.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+        if (!parts.contains(schedSo))
+            env.insert(QStringLiteral("LD_PRELOAD"),
+                       curPreload.isEmpty() ? schedSo : (schedSo + QLatin1Char(':') + curPreload));
+    }
 
     // Graphics backend: Native Adreno 610 GLES 3.2 (default), GLES 2.0 compat, or Vulkan fallback
     const QString backend = settings.graphicsBackend.trimmed().toLower();

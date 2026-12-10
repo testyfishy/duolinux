@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_DUO_rcas",
+    "type": "GLOBAL",
+    "library_path": "/usr/local/lib/libVkLayer_duo_rcas.so",
+    "api_version": "1.4.303",
+    "implementation_version": "1",
+    "description": "DuoLinux Adreno 610 opt-in FP16 RCAS post-sharpen layer (DUO_VK_RCAS=1)"
+  }
+}
