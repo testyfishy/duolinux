@@ -11,7 +11,7 @@
     "Partial": "< 65% of native target FPS (renders cleanly, runs noticeably slow)",
     "Unplayable": "Fails to reach active gameplay (hangs or crashes during startup)"
   },
-  "last_updated": "2026-12-10",
+  "last_updated": "2026-12-11",
   "summary": {
     "unique_games": 59,
     "tested_entries": 72,
@@ -30,10 +30,10 @@
       "PS2"
     ],
     "status_counts": {
-      "Locked": 35,
+      "Locked": 36,
       "Near-Locked": 2,
       "Playable": 9,
-      "Partial": 16,
+      "Partial": 15,
       "Unplayable": 10
     }
   },
@@ -423,16 +423,16 @@
       "scene_tested": "Mega Man 1 Cut Man Stage (Active Gameplay)",
       "resolution": "1080p",
       "target_fps": 60,
-      "avg_fps": 15.12,
-      "low_1pct_fps": 11.25,
-      "sd_ms": 6.09,
-      "max_perf_avg_fps": 17.36,
-      "max_perf_1pct_low": 11.33,
-      "max_perf_pwm": 69,
-      "pct_of_target": 25.2,
-      "status": "Partial",
-      "date_tested": "2026-12-10",
-      "notes": "Boosted +38.5% Bal / +62.4% Max by global Stage-2 real-Steam fixes (P5-C +3.07 GB CEF prune, P1-A BIG A73 wineserver, P1-C CrGpuMain pause, P2-I d3d11.relaxedBarriers=True): Bal 15.12 avg / 15.10 med / 11.25 1% low (PWM 40; Cut Man hold 14.27/14.93) vs Max 17.36 avg / 19.51 med / 11.33 1% low (PWM 69, inversion cured; menus lock 60.21/59.38) — remaining ceiling single-thread 6502/PPU NES emulation in Proteus.exe"
+      "avg_fps": 60.15,
+      "low_1pct_fps": 55.55,
+      "sd_ms": 0.61,
+      "max_perf_avg_fps": 59.95,
+      "max_perf_1pct_low": 54.8,
+      "max_perf_pwm": 49,
+      "pct_of_target": 100.0,
+      "status": "Locked",
+      "date_tested": "2026-12-11",
+      "notes": "Promoted from Partial (11.28-15.12 FPS) to Locked 60 FPS (+433% / 5.33x) via 100% global platform fixes (untouched .bind Proteus.exe + official Steam.exe): Mesa 26.3.1 Turnip patch 0008 (tu_bo_unmap after initial MSM_BO_CACHED sync fixing 32-bit VK_EXT_map_memory_placed) + DXVK 2.7.1 patches 0001-0003 (util_env.cpp dynamic buffer fix removing 260-char DXVK_CONFIG truncation, native non-coherent MSM_BO_CACHED staging textures for 48x faster readbacks, bit-exact staging-to-read-only-image mirror elision) + UBWC OPTIMAL dynamic textures (d3d11.disableDirectImageMapping=True, -8.15 pp GPU) + FIFO VSync: Bal 60.15 avg / 60.01 med / 55.55 1% low (0.61 ms SD, PWM 25) vs Max 59.95 avg / 60.01 med / 54.80 1% low (0.51 ms SD, PWM 49); 5/5 cold launches PASS, 0 faults, 0 xruns"
     },
     {
       "game": "Gurumin: A Monstrous Adventure",

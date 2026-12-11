@@ -320,19 +320,21 @@
     {
       "appId": 363440,
       "title": "Mega Man Legacy Collection",
-      "tier": "Partial",
-      "status": "partial",
-      "avgFps": 15.12,
-      "avgFrameMs": 66.13,
-      "p99FrameMs": 88.87,
+      "tier": "Locked",
+      "status": "locked",
+      "avgFps": 60.15,
+      "avgFrameMs": 16.63,
+      "p99FrameMs": 18.0,
       "testedBackend": "dxvk",
       "testedRes": "native",
       "steamMode": "real",
       "cpu": "hangover-fex",
       "fexTso": false,
+      "dxvkConfig": "d3d11.disableDirectImageMapping=True;dxgi.syncInterval=1;dxgi.tearFree=True",
+      "presentMode": "fifo",
       "wayland": false,
-      "testedProfile": "official Steam.exe (steam-real-prefix, P5-C CrRendererMain prune + P1-A BIG A73 wineserver + P1-C CrGpuMain pause, DPAPI single-sign-in) / wine-11.16 / libwow64fex (hangover-fex, TSO=0) / XWayland / dxvk 2.7.1 (d3d11.relaxedBarriers=True) / untouched Proteus.exe (.bind)",
-      "notes": "Unlocked from 0.00 FPS via ToS-clean Unified Official Steam.exe Runtime (auto-detected .bind -> steamMode=real, untouched Proteus.exe + steam_api.dll) and boosted +38.5% Bal / +62.4% Max by global Stage-2 real-Steam fixes (P5-C +3.07 GB CEF renderer reclaim, P1-A BIG A73 wineserver promotion, P1-C CrGpuMain pause, P2-I d3d11.relaxedBarriers=True): Mega Man 1 active NES emulation Balanced (PWM 40 <= 80, 66.2 C, 4.51 W, 3,290 MB RAM free) 15.12 avg / 15.10 med / 11.25 1% low FPS (peak 19.35, 20.4% GPU; Cut Man hold 14.27/14.93); Max Performance (PWM 69 <= 80, 66.2 C, 5.06 W) 17.36 avg / 19.51 med / 11.33 1% low FPS (+62.4% avg / +75.0% med / +276.4% 1% low vs prior 10.69/11.15/3.01, inversion cured; menus lock 60.21/59.38), remaining ceiling strictly single-thread 6502/PPU NES emulation in Proteus.exe (95.5% 1-core A73, 23.3% GPU), 0 faults, 0 xruns."
+      "testedProfile": "official Steam.exe (steam-real-prefix, DPAPI single-sign-in) / wine-11.16 / libwow64fex (hangover-fex, TSO=0) / XWayland / Mesa 26.3.1 Turnip (patch 0008 tu_bo_unmap) / DXVK 2.7.1 (patches 0001-0003: util_env dynamic buffer + MSM_BO_CACHED staging + bit-exact mirror elision, d3d11.disableDirectImageMapping=True, FIFO VSync) / untouched Proteus.exe (.bind)",
+      "notes": "Promoted from Partial (11.28-15.12 FPS) to Locked 60 FPS (+433% / 5.33x) via 100% global platform fixes with untouched .bind Proteus.exe + official Steam.exe: Mesa Turnip patch 0008 (tu_bo_unmap after initial MSM_BO_CACHED sync fixing 32-bit VK_EXT_map_memory_placed) + DXVK util_env.cpp dynamic buffer fix (removing 260-char DXVK_CONFIG truncation) + DXVK native non-coherent MSM_BO_CACHED staging textures (48x faster staging readbacks) + DXVK bit-exact staging-to-read-only-image mirror elision + UBWC OPTIMAL dynamic textures (d3d11.disableDirectImageMapping=True, -8.15 pp GPU) + FIFO VSync. Cut Man Stage active gameplay: Balanced (PWM 25 <= 80) 60.15 avg / 60.01 med / 55.55 1% low FPS (18.00 ms p99, 0.61 ms SD); Max Perf (PWM 49) 59.95 avg / 60.01 med / 54.80 1% low (0.51 ms SD); 5/5 cold launch PASS, 0 GPU/SMMU faults, 0 xruns."
     },
     {
       "appId": 322290,

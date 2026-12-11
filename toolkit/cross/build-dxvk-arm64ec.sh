@@ -19,6 +19,7 @@
 #     and installs vkd3d-proton into /opt/duosteam/vkd3d-proton/arm64ec/.
 set -euo pipefail
 
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DXVK_REF="${DXVK_REF:-v2.7.1}"
 VKD3D_REF="${VKD3D_REF:-v2.14.1}"
 TUNE_CPU="${DXVK_TUNE_CPU:-cortex-a73}"
@@ -39,6 +40,8 @@ DEPLOY_VKD3D="1"
 
 TARGET_DXVK_DIR="/opt/duosteam/dxvk-2.7.1/arm64ec"
 BACKUP_DXVK_DIR="/opt/duosteam/dxvk-2.7.1/arm64ec.bak-orig"
+TARGET_DXVK_X32_DIR="/opt/duosteam/dxvk-2.7.1/x32"
+BACKUP_DXVK_X32_DIR="/opt/duosteam/dxvk-2.7.1/x32.bak-orig"
 TARGET_VKD3D_DIR="/opt/duosteam/vkd3d-proton/arm64ec"
 
 while [ $# -gt 0 ]; do
@@ -146,6 +149,56 @@ endian = 'little'
 EOF
 }
 
+write_cross_file_x32() {
+    local out_file="$1"
+    local llvm_bin="$LLVM_MINGW_DIR/bin"
+    cat > "$out_file" <<EOF
+[binaries]
+c = '$llvm_bin/i686-w64-mingw32-clang'
+cpp = '$llvm_bin/i686-w64-mingw32-clang++'
+ar = '$llvm_bin/i686-w64-mingw32-ar'
+strip = '$llvm_bin/i686-w64-mingw32-strip'
+windres = '$llvm_bin/i686-w64-mingw32-windres'
+widl = '$llvm_bin/i686-w64-mingw32-widl'
+widl-mingw-tools-fallback = '$llvm_bin/i686-w64-mingw32-widl'
+dlltool = '$llvm_bin/i686-w64-mingw32-dlltool'
+
+[built-in options]
+c_args = ['-O2', '-msse2', '-mfpmath=sse', '-ffunction-sections', '-fdata-sections', '-Wno-unused-command-line-argument']
+cpp_args = ['-O2', '-msse2', '-mfpmath=sse', '-ffunction-sections', '-fdata-sections', '-Wno-unused-command-line-argument']
+c_link_args = ['-static-libgcc', '-Wl,--gc-sections']
+cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,--gc-sections']
+
+[properties]
+needs_exe_wrapper = true
+
+[host_machine]
+system = 'windows'
+cpu_family = 'x86'
+cpu = 'i686'
+endian = 'little'
+EOF
+}
+
+validate_pe_x32() {
+    local dll="$1"
+    local min_bytes="$2"
+    if [ ! -f "$dll" ]; then
+        echo "FAIL: missing x32 DLL: $dll" >&2
+        exit 1
+    fi
+    local sz
+    sz="$(stat -c %s "$dll")"
+    if [ "$sz" -lt "$min_bytes" ]; then
+        echo "FAIL: x32 DLL too small ($sz < $min_bytes): $dll" >&2
+        exit 1
+    fi
+    local finfo
+    finfo="$(file "$dll")"
+    echo "  $finfo ($sz bytes)"
+    echo "$finfo" | grep -q "PE32 executable.*DLL.*Intel" || { echo "FAIL: not a PE32 x86 DLL: $dll" >&2; exit 1; }
+}
+
 validate_pe_arm64ec() {
     local dll="$1"
     local min_bytes="$2"
@@ -184,11 +237,16 @@ validate_pe_arm64ec() {
 
 validate_outputs() {
     resolve_llvm_mingw
-    echo "=== Validating built ARM64EC PE DLLs ==="
+    echo "=== Validating built ARM64EC & x32 PE DLLs ==="
     if [ "$BUILD_DXVK" = "1" ]; then
         for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
             validate_pe_arm64ec "$OUT_DIR/dxvk-arm64ec/$f" 100000
         done
+        if [ -d "$OUT_DIR/dxvk-x32" ]; then
+            for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+                validate_pe_x32 "$OUT_DIR/dxvk-x32/$f" 100000
+            done
+        fi
     fi
     if [ "$BUILD_VKD3D" = "1" ]; then
         for f in d3d12.dll d3d12core.dll; do
@@ -196,8 +254,8 @@ validate_outputs() {
         done
     fi
     echo "=== SHA-256 checksums ==="
-    sha256sum "$OUT_DIR"/dxvk-arm64ec/*.dll "$OUT_DIR"/vkd3d-proton-arm64ec/*.dll 2>/dev/null || true
-    echo "PASS: all ARM64EC DLLs validated (PE32+ with active CHPE/ARM64EC metadata)"
+    sha256sum "$OUT_DIR"/dxvk-arm64ec/*.dll "$OUT_DIR"/dxvk-x32/*.dll "$OUT_DIR"/vkd3d-proton-arm64ec/*.dll 2>/dev/null || true
+    echo "PASS: all DXVK/vkd3d PE DLLs validated"
 }
 
 build_all() {
@@ -211,9 +269,11 @@ build_all() {
     export PATH="$LLVM_MINGW_DIR/bin:$PATH"
     echo "=== Toolchain: $(arm64ec-w64-mingw32-clang++ --version | head -n 1) ==="
 
-    mkdir -p "$WORK_DIR" "$OUT_DIR/dxvk-arm64ec" "$OUT_DIR/vkd3d-proton-arm64ec"
+    mkdir -p "$WORK_DIR" "$OUT_DIR/dxvk-arm64ec" "$OUT_DIR/dxvk-x32" "$OUT_DIR/vkd3d-proton-arm64ec"
     local cross_file="$WORK_DIR/meson-arm64ec-${TUNE_CPU}.txt"
+    local cross_file_x32="$WORK_DIR/meson-x32-i686.txt"
     write_cross_file "$cross_file"
+    write_cross_file_x32 "$cross_file_x32"
 
     if [ "$BUILD_DXVK" = "1" ]; then
         local dxvk_src="$WORK_DIR/dxvk"
@@ -221,6 +281,22 @@ build_all() {
             echo "=== Cloning doitsujin/dxvk (${DXVK_REF}) ==="
             git clone --depth 1 --branch "$DXVK_REF" --recurse-submodules --shallow-submodules \
                 https://github.com/doitsujin/dxvk.git "$dxvk_src"
+        fi
+        # Apply DuoLinux global DXVK patches idempotently:
+        local p1="$REPO/patches/dxvk/0001-util-env-dynamic-buffer-fix-260-char-truncation.patch"
+        if [ -f "$p1" ] && grep -q 'result.resize(MAX_PATH + 1)' "$dxvk_src/src/util/util_env.cpp"; then
+            echo "Applying $(basename "$p1")..."
+            (cd "$dxvk_src" && patch -p1 < "$p1")
+        fi
+        local p2="$REPO/patches/dxvk/0002-d3d11-non-coherent-host-cached-staging-textures.patch"
+        if [ -f "$p2" ] && ! grep -q 'hasNonCoherentCachedOnly' "$dxvk_src/src/dxvk/dxvk_memory.h"; then
+            echo "Applying $(basename "$p2")..."
+            (cd "$dxvk_src" && patch -p1 < "$p2")
+        fi
+        local p3="$REPO/patches/dxvk/0003-d3d11-staging-readonly-image-mirror-elision.patch"
+        if [ -f "$p3" ] && ! grep -q 'MirrorElideEnabled' "$dxvk_src/src/d3d11/d3d11_texture.h"; then
+            echo "Applying $(basename "$p3")..."
+            (cd "$dxvk_src" && patch -p1 < "$p3")
         fi
         # LLVM 23 libc++ compatibility fixes:
         # 1) tightened transitive <algorithm> includes (std::transform)
@@ -251,6 +327,28 @@ build_all() {
         ninja -C "$dxvk_build" -j"${JOBS:-$(nproc)}" install
         for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
             cp -f "$dxvk_stage/bin/$f" "$OUT_DIR/dxvk-arm64ec/$f"
+        done
+
+        local dxvk_x32_build="$WORK_DIR/build-dxvk-x32-i686"
+        local dxvk_x32_stage="$WORK_DIR/stage-dxvk-x32"
+        rm -rf "$dxvk_x32_build" "$dxvk_x32_stage"
+        echo "=== Building DXVK ${DXVK_REF} x32 (-O2 -msse2 -mfpmath=sse) ==="
+        meson setup "$dxvk_x32_build" "$dxvk_src" \
+            --cross-file "$cross_file_x32" \
+            --buildtype=release \
+            --prefix="$dxvk_x32_stage" \
+            --bindir=bin \
+            --libdir=lib \
+            --strip \
+            -Denable_d3d8=true \
+            -Denable_d3d9=true \
+            -Denable_d3d10=true \
+            -Denable_d3d11=true \
+            -Denable_dxgi=true \
+            -Db_ndebug=if-release
+        ninja -C "$dxvk_x32_build" -j"${JOBS:-$(nproc)}" install
+        for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+            cp -f "$dxvk_x32_stage/bin/$f" "$OUT_DIR/dxvk-x32/$f"
         done
     fi
 
@@ -306,12 +404,15 @@ EOF
 deploy_all() {
     validate_outputs
     if [ "$DEPLOY_DXVK" = "1" ]; then
-        echo "=== Backing up & deploying DXVK ARM64EC to ${HOST}:${TARGET_DXVK_DIR} ==="
+        echo "=== Backing up & deploying DXVK ARM64EC + x32 to ${HOST} ==="
         ssh_cmd bash -s <<REMOTE
 set -euo pipefail
-mkdir -p "${TARGET_DXVK_DIR}"
+mkdir -p "${TARGET_DXVK_DIR}" "${TARGET_DXVK_X32_DIR}"
 if [ ! -d "${BACKUP_DXVK_DIR}" ] && [ -d "${TARGET_DXVK_DIR}" ] && [ -n "\$(ls -A "${TARGET_DXVK_DIR}" 2>/dev/null || true)" ]; then
     cp -a "${TARGET_DXVK_DIR}" "${BACKUP_DXVK_DIR}"
+fi
+if [ ! -d "${BACKUP_DXVK_X32_DIR}" ] && [ -d "${TARGET_DXVK_X32_DIR}" ] && [ -n "\$(ls -A "${TARGET_DXVK_X32_DIR}" 2>/dev/null || true)" ]; then
+    cp -a "${TARGET_DXVK_X32_DIR}" "${BACKUP_DXVK_X32_DIR}"
 fi
 REMOTE
         for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
@@ -320,6 +421,14 @@ REMOTE
             scp_cmd "$OUT_DIR/dxvk-arm64ec/$f" "${HOST}:${TARGET_DXVK_DIR}/${f}.new"
             ssh_cmd "echo '${sha}  ${TARGET_DXVK_DIR}/${f}.new' | sha256sum -c - && chmod 0755 '${TARGET_DXVK_DIR}/${f}.new' && mv -f '${TARGET_DXVK_DIR}/${f}.new' '${TARGET_DXVK_DIR}/${f}'"
         done
+        if [ -d "$OUT_DIR/dxvk-x32" ]; then
+            for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+                local sha32
+                sha32="$(sha256sum "$OUT_DIR/dxvk-x32/$f" | awk '{print $1}')"
+                scp_cmd "$OUT_DIR/dxvk-x32/$f" "${HOST}:${TARGET_DXVK_X32_DIR}/${f}.new"
+                ssh_cmd "echo '${sha32}  ${TARGET_DXVK_X32_DIR}/${f}.new' | sha256sum -c - && chmod 0755 '${TARGET_DXVK_X32_DIR}/${f}.new' && mv -f '${TARGET_DXVK_X32_DIR}/${f}.new' '${TARGET_DXVK_X32_DIR}/${f}'"
+            done
+        fi
     fi
 
     if [ "$DEPLOY_VKD3D" = "1" ]; then
@@ -343,13 +452,17 @@ if [ ! -d "${BACKUP_DXVK_DIR}" ]; then
     echo "ERROR: backup missing: ${BACKUP_DXVK_DIR}" >&2
     exit 1
 fi
-for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
-    if [ -f "${BACKUP_DXVK_DIR}/\$f" ]; then
-        cp -a "${BACKUP_DXVK_DIR}/\$f" "${TARGET_DXVK_DIR}/\$f.rollback"
-        mv -f "${TARGET_DXVK_DIR}/\$f.rollback" "${TARGET_DXVK_DIR}/\$f"
-    fi
-done
-ls -lh "${TARGET_DXVK_DIR}/"
+    for f in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+        if [ -f "${BACKUP_DXVK_DIR}/\$f" ]; then
+            cp -a "${BACKUP_DXVK_DIR}/\$f" "${TARGET_DXVK_DIR}/\$f.rollback"
+            mv -f "${TARGET_DXVK_DIR}/\$f.rollback" "${TARGET_DXVK_DIR}/\$f"
+        fi
+        if [ -d "${BACKUP_DXVK_X32_DIR}" ] && [ -f "${BACKUP_DXVK_X32_DIR}/\$f" ]; then
+            cp -a "${BACKUP_DXVK_X32_DIR}/\$f" "${TARGET_DXVK_X32_DIR}/\$f.rollback"
+            mv -f "${TARGET_DXVK_X32_DIR}/\$f.rollback" "${TARGET_DXVK_X32_DIR}/\$f"
+        fi
+    done
+    ls -lh "${TARGET_DXVK_DIR}/" "${TARGET_DXVK_X32_DIR}/"
 REMOTE
 }
 

@@ -1,0 +1,360 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 2/3] d3d11: use non-coherent HOST_CACHED memory for staging/CPU-read textures on UMA GPUs
+
+On non-coherent ARM UMA GPUs such as Adreno 610 (Turnip / MSM), Vulkan
+exposes HOST_VISIBLE|HOST_COHERENT (uncached write-combined MSM_BO_WC)
+and HOST_VISIBLE|HOST_CACHED (cached non-coherent MSM_BO_CACHED), with
+no HOST_COHERENT|HOST_CACHED memory type.
+
+Stock DXVK remaps HOST_VISIBLE|HOST_COHERENT|HOST_CACHED to uncached WC,
+causing CPU reads of D3D11_USAGE_STAGING / D3D11_CPU_ACCESS_READ textures
+to run at ~77 MB/s instead of cached DRAM speed (~48x slower).
+
+Detect non-coherent-cached-only adapters in DxvkMemoryAllocator, expose
+aligned vkFlushMappedMemoryRanges / vkInvalidateMappedMemoryRanges via
+DxvkDevice::syncMappedMemoryRange(), and opt STAGING / CPU_ACCESS_READ
+D3D11 textures into non-coherent HOST_CACHED memory (escape hatch:
+DUO_DXVK_CACHED_MAP=off) with exact flush-on-Init/Unmap and dirty-tracked
+invalidate-on-Map synchronization.
+
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -4345,6 +4345,7 @@ namespace dxvk {
+             VkImageSubresourceLayers srcLayer = { srcAspectMask,
+               pSrcLayers->mipLevel, pSrcLayers->baseArrayLayer + i, 1 };
+ 
++            pDstTexture->MarkGpuDirty(dstSubresource);
+             EmitCs([
+               cSrcImage   = pSrcTexture->GetImage(),
+               cSrcFormat  = pSrcTexture->GetPackedFormat(),
+@@ -4380,6 +4381,7 @@ namespace dxvk {
+               elementSize = plane->elementSize;
+             }
+ 
++            pDstTexture->MarkGpuDirty(dstSubresource);
+             EmitCs([
+               cPixelSize = elementSize,
+               cSrcBuffer = pSrcTexture->GetMappedBuffer(srcSubresource),
+@@ -5696,6 +5698,7 @@ namespace dxvk {
+ 
+         VkExtent3D blockCount = util::computeBlockCount(DstExtent, blockSize);
+ 
++        pDstTexture->MarkGpuDirty(dstSubresource);
+         EmitCs([
+           cDstBuffer      = pDstTexture->GetMappedBuffer(dstSubresource),
+           cDstStart       = pDstTexture->GetSubresourceLayout(dstAspectMask, dstSubresource).Offset,
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -626,6 +626,12 @@ namespace dxvk {
+     // Mark the subresource as successfully mapped
+     pResource->NotifyMap(Subresource, MapType);
+ 
++    if (pResource->IsNonCoherentCached()
++     && (MapType == D3D11_MAP_READ || MapType == D3D11_MAP_READ_WRITE || MapType == D3D11_MAP_WRITE)
++     && pResource->ConsumeGpuDirty(Subresource)) {
++      pResource->SyncMappedRange(Subresource, false);
++    }
++
+     if (pMappedResource) {
+       pMappedResource->pData      = pResource->GetMapPtr(Subresource, layout.Offset);
+       pMappedResource->RowPitch   = layout.RowPitch;
+@@ -650,6 +656,9 @@ namespace dxvk {
+     // the given subresource is actually mapped right now
+     m_mappedImageCount -= 1;
+ 
++    if (pResource->IsNonCoherentCached() && mapType != uint32_t(D3D11_MAP_READ))
++      pResource->SyncMappedRange(Subresource, true);
++
+     // If the texture has an image as well as a staging buffer,
+     // upload the written buffer data to the image
+     bool needsUpload = mapType != uint32_t(D3D11_MAP_READ)
+@@ -678,6 +687,8 @@ namespace dxvk {
+     VkImageAspectFlags aspectMask = lookupFormatInfo(pResource->GetPackedFormat())->aspectMask;
+     VkImageSubresource subresource = pResource->GetSubresourceFromIndex(aspectMask, Subresource);
+ 
++    pResource->MarkGpuDirty(Subresource);
++
+     EmitCs([
+       cSrcImage           = pResource->GetImage(),
+       cSrcSubresource     = vk::makeSubresourceLayers(subresource),
+diff --git a/src/d3d11/d3d11_initializer.cpp b/src/d3d11/d3d11_initializer.cpp
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -46,8 +46,11 @@ namespace dxvk {
+     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
+     if (pTexture->Desc()->MiscFlags & D3D11_RESOURCE_MISC_TILED)
+       InitTiledTexture(pTexture);
+-    else if (pTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT)
++    else if (pTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
+       InitHostVisibleTexture(pTexture, pInitialData);
++      if (pTexture->IsNonCoherentCached())
++        pTexture->SyncMappedRange(0, true);
++    }
+     else
+       InitDeviceLocalTexture(pTexture, pInitialData);
+ 
+@@ -208,6 +211,8 @@ namespace dxvk {
+             util::packImageData(pTexture->GetMapPtr(index, 0),
+               pInitialData[index].pSysMem, pInitialData[index].SysMemPitch, pInitialData[index].SysMemSlicePitch,
+               0, 0, pTexture->GetVkImageType(), mipLevelExtent, 1, formatInfo, formatInfo->aspectMask);
++            if (pTexture->IsNonCoherentCached())
++              pTexture->SyncMappedRange(index, true);
+           }
+         }
+       }
+@@ -243,6 +248,8 @@ namespace dxvk {
+         for (uint32_t i = 0; i < pTexture->CountSubresources(); i++) {
+           auto layout = pTexture->GetSubresourceLayout(formatInfo->aspectMask, i);
+           std::memset(pTexture->GetMapPtr(i, layout.Offset), 0, layout.Size);
++          if (pTexture->IsNonCoherentCached())
++            pTexture->SyncMappedRange(i, true);
+         }
+       }
+     }
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -7,6 +7,15 @@
+ #include "../util/util_win32_compat.h"
+ 
+ namespace dxvk {
++
++  static bool DuoCachedMapEnabled() {
++    static const bool enabled = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_CACHED_MAP");
++      return !(v == "off" || v == "0");
++    }();
++    return enabled;
++  }
++
+   
+   D3D11CommonTexture::D3D11CommonTexture(
+           ID3D11Resource*             pInterface,
+@@ -244,8 +253,14 @@ namespace dxvk {
+     else
+       m_image = m_device->GetDXVKDevice()->importImage(imageInfo, vkImage, memoryProperties);
+ 
+-    if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT)
+-      m_mapPtr = m_image->mapPtr(0);
++    if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
++      m_mapStorage = m_image->storage();
++      m_mapPtr = m_mapStorage->mapPtr();
++    }
++    if ((memoryProperties & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
++     && !(memoryProperties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
++      m_isNonCoherentCached = true;
++    }
+ 
+     if (imageInfo.sharing.mode == DxvkSharedHandleMode::Export)
+       ExportImageInfo();
+@@ -590,8 +605,13 @@ namespace dxvk {
+                   || (m_device->GetOptions()->cachedDynamicResources & m_desc.BindFlags)
+                   || (m_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ);
+ 
+-    if (m_desc.Usage == D3D11_USAGE_STAGING || useCached)
++    if (m_desc.Usage == D3D11_USAGE_STAGING || useCached) {
+       memoryFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      if (DuoCachedMapEnabled()
++       && m_device->GetDXVKDevice()->hasNonCoherentCachedOnly()
++       && (m_desc.Usage == D3D11_USAGE_STAGING || (m_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ)))
++        memoryFlags &= ~VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    }
+     else if (m_desc.BindFlags)
+       memoryFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ 
+@@ -797,8 +817,15 @@ namespace dxvk {
+     
+     bool useCached = m_device->GetOptions()->cachedDynamicResources == ~0u;
+ 
+-    if (m_desc.Usage == D3D11_USAGE_STAGING || useCached)
++    if (m_desc.Usage == D3D11_USAGE_STAGING || useCached) {
+       memType |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      if (DuoCachedMapEnabled()
++       && m_device->GetDXVKDevice()->hasNonCoherentCachedOnly()
++       && (m_desc.Usage == D3D11_USAGE_STAGING || (m_desc.CPUAccessFlags & D3D11_CPU_ACCESS_READ))) {
++        memType &= ~VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++        m_isNonCoherentCached = true;
++      }
++    }
+ 
+     auto& entry = m_buffers[Subresource];
+     entry.buffer = m_device->GetDXVKDevice()->createBuffer(info, memType);
+@@ -814,6 +841,20 @@ namespace dxvk {
+   }
+   
+   
++  void D3D11CommonTexture::SyncMappedRange(UINT Subresource, bool Flush) const {
++    if (!m_isNonCoherentCached)
++      return;
++    DxvkResourceMemoryInfo memInfo = { };
++    if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
++      if (m_mapStorage != nullptr)
++        memInfo = m_mapStorage->getMemoryInfo();
++    } else if (Subresource < m_buffers.size() && m_buffers[Subresource].slice != nullptr) {
++      memInfo = m_buffers[Subresource].slice->getMemoryInfo();
++    }
++    if (memInfo.memory && memInfo.size)
++      m_device->GetDXVKDevice()->syncMappedMemoryRange(memInfo, Flush);
++  }
++
+   VkImageType D3D11CommonTexture::GetImageTypeFromResourceDim(D3D11_RESOURCE_DIMENSION Dimension) {
+     switch (Dimension) {
+       case D3D11_RESOURCE_DIMENSION_TEXTURE1D: return VK_IMAGE_TYPE_1D;
+diff --git a/src/d3d11/d3d11_texture.h b/src/d3d11/d3d11_texture.h
+--- a/src/d3d11/d3d11_texture.h
++++ b/src/d3d11/d3d11_texture.h
+@@ -358,10 +358,31 @@ namespace dxvk {
+      */
+     Rc<DxvkResourceAllocation> DiscardStorage() {
+       auto storage = m_image->allocateStorage();
++      m_mapStorage = storage;
+       m_mapPtr = storage->mapPtr();
+       return storage;
+     }
+ 
++    bool IsNonCoherentCached() const {
++      return m_isNonCoherentCached;
++    }
++
++    void MarkGpuDirty(UINT Subresource) {
++      if (Subresource >= m_gpuDirty.size())
++        m_gpuDirty.resize(Subresource + 1u, 0);
++      m_gpuDirty[Subresource] = 1;
++    }
++
++    bool ConsumeGpuDirty(UINT Subresource) {
++      if (Subresource < m_gpuDirty.size() && m_gpuDirty[Subresource]) {
++        m_gpuDirty[Subresource] = 0;
++        return true;
++      }
++      return false;
++    }
++
++    void SyncMappedRange(UINT Subresource, bool Flush) const;
++
+     /**
+      * \brief Queries map pointer of the raw image
+      *
+@@ -586,7 +607,10 @@ namespace dxvk {
+     small_vector<MappedBuffer, 6> m_buffers;
+     small_vector<MappedInfo, 6>   m_mapInfo;
+ 
++    Rc<DxvkResourceAllocation>    m_mapStorage;
+     void*                         m_mapPtr = nullptr;
++    bool                          m_isNonCoherentCached = false;
++    std::vector<uint8_t>          m_gpuDirty;
+ 
+     void CreateMappedBuffer(
+             UINT                  Subresource);
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -490,6 +490,18 @@ namespace dxvk {
+   }
+ 
+ 
++  bool DxvkDevice::hasNonCoherentCachedOnly() {
++    return m_objects.memoryManager().hasNonCoherentCachedOnly();
++  }
++
++
++  void DxvkDevice::syncMappedMemoryRange(
++    const DxvkResourceMemoryInfo& info,
++          bool                  flush) {
++    m_objects.memoryManager().syncMappedMemoryRange(info, flush);
++  }
++
++
+   DxvkSharedAllocationCacheStats DxvkDevice::getMemoryAllocationStats(DxvkMemoryAllocationStats& stats) {
+     m_objects.memoryManager().getAllocationStats(stats);
+     return m_objects.memoryManager().getAllocationCacheStats();
+diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -474,6 +474,12 @@ namespace dxvk {
+      */
+     DxvkMemoryStats getMemoryStats(uint32_t heap);
+ 
++    bool hasNonCoherentCachedOnly();
++
++    void syncMappedMemoryRange(
++      const DxvkResourceMemoryInfo& info,
++            bool                  flush);
++
+     /**
+      * \brief Queries detailed memory allocation statistics
+      *
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -2045,11 +2045,42 @@ namespace dxvk {
+       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+ 
++    uint32_t hostNonCoherentCachedIndex = uint32_t(
++      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++      VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
++
++    m_hasNonCoherentCachedOnly = !m_memTypesByPropertyFlags[hostCachedIndex]
++      && m_memTypesByPropertyFlags[hostNonCoherentCachedIndex] != 0u;
++
+     if (!m_memTypesByPropertyFlags[hostCachedIndex])
+       m_memTypesByPropertyFlags[hostCachedIndex] = m_memTypesByPropertyFlags[hostCoherentIndex];
+   }
+ 
+ 
++  void DxvkMemoryAllocator::syncMappedMemoryRange(
++    const DxvkResourceMemoryInfo& info,
++          bool                  flush) const {
++    if (!info.memory || !info.size)
++      return;
++
++    VkDeviceSize atom = std::max<VkDeviceSize>(1u,
++      m_device->properties().core.properties.limits.nonCoherentAtomSize);
++    VkDeviceSize start = info.offset & ~(atom - 1u);
++    VkDeviceSize end   = align(info.offset + info.size, atom);
++
++    VkMappedMemoryRange range = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
++    range.memory = info.memory;
++    range.offset = start;
++    range.size   = end - start;
++
++    auto vk = m_device->vkd();
++    if (flush)
++      vk->vkFlushMappedMemoryRanges(vk->device(), 1, &range);
++    else
++      vk->vkInvalidateMappedMemoryRanges(vk->device(), 1, &range);
++  }
++
++
+   DxvkMemoryStats DxvkMemoryAllocator::getMemoryStats(uint32_t heap) const {
+     DxvkMemoryStats result = { };
+ 
+diff --git a/src/dxvk/dxvk_memory.h b/src/dxvk/dxvk_memory.h
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -1236,6 +1236,14 @@ namespace dxvk {
+      */
+     DxvkMemoryStats getMemoryStats(uint32_t heap) const;
+ 
++    bool hasNonCoherentCachedOnly() const {
++      return m_hasNonCoherentCachedOnly;
++    }
++
++    void syncMappedMemoryRange(
++      const DxvkResourceMemoryInfo& info,
++            bool                  flush) const;
++
+     /**
+      * \brief Retrieves detailed memory statistics
+      *
+@@ -1351,6 +1359,7 @@ namespace dxvk {
+     uint32_t            m_sparseMemoryTypes = 0u;
+ 
+     std::array<uint32_t, 16> m_memTypesByPropertyFlags = { };
++    bool m_hasNonCoherentCachedOnly = false;
+ 
+     DxvkResourceAllocationPool  m_allocationPool;
+ 

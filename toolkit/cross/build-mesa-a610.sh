@@ -165,7 +165,7 @@ if [ -f "$IR3_TILE_PATCH" ] && ! grep -q 'tracks_tile_ts' src/freedreno/vulkan/t
     patch -p1 < "$IR3_TILE_PATCH"
 fi
 LRZ_PATCH="$REPO/patches/mesa/0006-freedreno-a610-lrz-fast-clear-feedback-dir-tracking-$VER.patch"
-if [ -f "$LRZ_PATCH" ] && ! grep -A 12 'GPUId(610)' src/freedreno/common/freedreno_devices.py | grep -q 'enable_lrz_fast_clear = True'; then
+if [ -f "$LRZ_PATCH" ] && ! grep -A 20 'GPUId(610)' src/freedreno/common/freedreno_devices.py | grep -q 'enable_lrz_fast_clear = True'; then
     echo "Applying $LRZ_PATCH..."
     patch -p1 < "$LRZ_PATCH"
 fi
@@ -173,6 +173,11 @@ FP16_FS_PATCH="$REPO/patches/mesa/0007-spirv-turnip-a610-duo-fp16-fs-guarded-$VE
 if [ -f "$FP16_FS_PATCH" ] && ! grep -q 'duo_tu_fp16_fs_enabled' src/compiler/spirv/vtn_alu.c; then
     echo "Applying $FP16_FS_PATCH..."
     patch -p1 < "$FP16_FS_PATCH"
+fi
+UNMAP_CACHED_PATCH="$REPO/patches/mesa/0008-turnip-a610-unmap-cached-bo-after-initial-sync-$VER.patch"
+if [ -f "$UNMAP_CACHED_PATCH" ] && ! grep -A 2 'TU_MEM_SYNC_CACHE_TO_GPU' src/freedreno/vulkan/tu_knl_drm_msm.cc | grep -q 'tu_bo_unmap'; then
+    echo "Applying $UNMAP_CACHED_PATCH..."
+    patch -p1 < "$UNMAP_CACHED_PATCH"
 fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than

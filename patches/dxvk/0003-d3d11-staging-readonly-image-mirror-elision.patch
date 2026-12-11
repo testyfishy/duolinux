@@ -1,0 +1,229 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 3/3] d3d11: bit-exact staging-to-read-only-image mirror elision
+
+When a D3D11 application uploads a full staging texture subresource to a
+GPU-read-only image (DEFAULT/DYNAMIC, no RT/DS/UAV/Shared/GenerateMips,
+MSAA=1) and later copies that exact unmodified image back to the exact
+same unmodified staging subresource before mapping it for CPU updates,
+the GPU CopyImg2Buf transfer, cache invalidation, and WaitForResource
+pipeline stall are 100% redundant.
+
+Track monotonic object IDs, write generations, and a deferred command
+list execution epoch so immediate-context full-subresource CopyImg2Buf
+readbacks of an exact mirror are bit-exactly elided (escape hatch:
+DUO_DXVK_MIRROR_ELIDE=0).
+
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -4264,7 +4264,10 @@ namespace dxvk {
+     bool dstIsImage = pDstTexture->HasImage();
+     bool srcIsImage = pSrcTexture->HasImage();
+ 
++    bool elidedCopy = false;
+     if (dstIsImage && srcIsImage) {
++      if constexpr (!IsDeferred)
++        pDstTexture->BumpWriteGen();
+       EmitCs([
+         cDstImage  = pDstTexture->GetImage(),
+         cSrcImage  = pSrcTexture->GetImage(),
+@@ -4325,6 +4328,17 @@ namespace dxvk {
+             VkImageSubresourceLayers dstLayer = { dstAspectMask,
+               pDstLayers->mipLevel, pDstLayers->baseArrayLayer + i, 1 };
+ 
++            if constexpr (!IsDeferred) {
++              pDstTexture->BumpWriteGen();
++              bool fullCopy = (planeCount == 1)
++                && DstOffset.x == 0 && DstOffset.y == 0 && DstOffset.z == 0
++                && SrcOffset.x == 0 && SrcOffset.y == 0 && SrcOffset.z == 0
++                && dstExtent == dstMipExtent && SrcExtent == srcMipExtent && dstMipExtent == srcMipExtent
++                && pDstTexture->GetPackedFormat() == pSrcTexture->GetPackedFormat();
++              if (fullCopy && pDstTexture->IsGpuReadOnly() && pSrcTexture->Desc()->Usage == D3D11_USAGE_STAGING)
++                pSrcTexture->SetMirror(srcSubresource, pDstTexture, dstSubresource);
++            }
++
+             EmitCs([
+               cDstImage   = pDstTexture->GetImage(),
+               cDstLayers  = dstLayer,
+@@ -4342,6 +4356,19 @@ namespace dxvk {
+                 cDstFormat);
+             });
+           } else if (srcIsImage) {
++            if constexpr (!IsDeferred) {
++              bool fullCopy = (planeCount == 1) && (pDstLayers->layerCount == 1)
++                && DstOffset.x == 0 && DstOffset.y == 0 && DstOffset.z == 0
++                && SrcOffset.x == 0 && SrcOffset.y == 0 && SrcOffset.z == 0
++                && dstExtent == dstMipExtent && SrcExtent == srcMipExtent && dstMipExtent == srcMipExtent
++                && pDstTexture->GetPackedFormat() == pSrcTexture->GetPackedFormat();
++              if (fullCopy && D3D11CommonTexture::MirrorElideEnabled()
++               && pDstTexture->MatchesMirror(dstSubresource, pSrcTexture, srcSubresource)) {
++                elidedCopy = true;
++                continue;
++              }
++            }
++
+             VkImageSubresourceLayers srcLayer = { srcAspectMask,
+               pSrcLayers->mipLevel, pSrcLayers->baseArrayLayer + i, 1 };
+ 
+@@ -4404,7 +4431,7 @@ namespace dxvk {
+       }
+     }
+ 
+-    if (pDstTexture->HasSequenceNumber()) {
++    if (!elidedCopy && pDstTexture->HasSequenceNumber()) {
+       for (uint32_t i = 0; i < pDstLayers->layerCount; i++) {
+         GetTypedContext()->TrackTextureSequenceNumber(pDstTexture, D3D11CalcSubresource(
+           pDstLayers->mipLevel, pDstLayers->baseArrayLayer + i, pDstTexture->Desc()->MipLevels));
+@@ -5650,6 +5677,8 @@ namespace dxvk {
+       pDstSubresource->arrayLayer, pDstTexture->Desc()->MipLevels);
+ 
+     if (dstIsImage) {
++      if constexpr (!IsDeferred)
++        pDstTexture->BumpWriteGen();
+       EmitCs([
+         cDstImage         = pDstTexture->GetImage(),
+         cDstLayers        = vk::makeSubresourceLayers(*pDstSubresource),
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -238,6 +238,7 @@ namespace dxvk {
+           ID3D11CommandList*  pCommandList,
+           BOOL                RestoreContextState) {
+     D3D10DeviceLock lock = LockContext();
++    D3D11CommonTexture::BumpDeferredMirrorEpoch();
+ 
+     auto commandList = static_cast<D3D11CommandList*>(pCommandList);
+ 
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -16,6 +16,9 @@ namespace dxvk {
+     return enabled;
+   }
+ 
++  static std::atomic<uint64_t> s_nextTextureObjectId = { 1u };
++  static std::atomic<uint64_t> s_deferredMirrorEpoch = { 1u };
++
+   
+   D3D11CommonTexture::D3D11CommonTexture(
+           ID3D11Resource*             pInterface,
+@@ -27,7 +30,8 @@ namespace dxvk {
+           VkImage                     vkImage,
+           HANDLE                      hSharedHandle)
+   : m_interface(pInterface), m_device(pDevice), m_dimension(Dimension), m_desc(*pDesc),
+-    m_11on12(p11on12Info ? *p11on12Info : D3D11_ON_12_RESOURCE_INFO()), m_dxgiUsage(DxgiUsage) {
++    m_11on12(p11on12Info ? *p11on12Info : D3D11_ON_12_RESOURCE_INFO()), m_dxgiUsage(DxgiUsage),
++    m_objectId(s_nextTextureObjectId.fetch_add(1u, std::memory_order_relaxed)) {
+     DXGI_VK_FORMAT_MODE   formatMode   = GetFormatMode();
+     DXGI_VK_FORMAT_INFO   formatInfo   = m_device->LookupFormat(m_desc.Format, formatMode);
+     DXGI_VK_FORMAT_FAMILY formatFamily = m_device->LookupFamily(m_desc.Format, formatMode);
+@@ -841,6 +845,44 @@ namespace dxvk {
+   }
+   
+   
++  bool D3D11CommonTexture::MirrorElideEnabled() {
++    static const bool enabled = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_MIRROR_ELIDE");
++      return !(v == "0" || v == "off");
++    }();
++    return enabled;
++  }
++
++  void D3D11CommonTexture::BumpDeferredMirrorEpoch() {
++    s_deferredMirrorEpoch.fetch_add(1u, std::memory_order_relaxed);
++  }
++
++  void D3D11CommonTexture::SetMirror(UINT Subresource, const D3D11CommonTexture* Target, UINT TargetSubresource) {
++    if (Subresource >= m_mirrors.size())
++      m_mirrors.resize(Subresource + 1u);
++    auto& m = m_mirrors[Subresource];
++    m.targetId = Target->GetObjectId();
++    m.targetWriteGen = Target->GetWriteGen();
++    m.deferredEpoch = s_deferredMirrorEpoch.load(std::memory_order_relaxed);
++    m.targetSubresource = TargetSubresource;
++  }
++
++  bool D3D11CommonTexture::MatchesMirror(UINT Subresource, const D3D11CommonTexture* Source, UINT SourceSubresource) const {
++    if (Subresource >= m_mirrors.size())
++      return false;
++    const auto& m = m_mirrors[Subresource];
++    return m.targetId != 0
++        && m.targetId == Source->GetObjectId()
++        && m.targetSubresource == SourceSubresource
++        && m.targetWriteGen == Source->GetWriteGen()
++        && m.deferredEpoch == s_deferredMirrorEpoch.load(std::memory_order_relaxed);
++  }
++
++  void D3D11CommonTexture::ClearMirror(UINT Subresource) {
++    if (Subresource < m_mirrors.size())
++      m_mirrors[Subresource].targetId = 0;
++  }
++
+   void D3D11CommonTexture::SyncMappedRange(UINT Subresource, bool Flush) const {
+     if (!m_isNonCoherentCached)
+       return;
+diff --git a/src/d3d11/d3d11_texture.h b/src/d3d11/d3d11_texture.h
+--- a/src/d3d11/d3d11_texture.h
++++ b/src/d3d11/d3d11_texture.h
+@@ -221,6 +221,10 @@ namespace dxvk {
+         if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DYNAMIC)
+           CreateMappedBuffer(Subresource);
+       }
++      if (MapType != D3D11_MAP_READ) {
++        m_writeGen++;
++        ClearMirror(Subresource);
++      }
+     }
+ 
+     /**
+@@ -360,6 +364,7 @@ namespace dxvk {
+       auto storage = m_image->allocateStorage();
+       m_mapStorage = storage;
+       m_mapPtr = storage->mapPtr();
++      m_writeGen++;
+       return storage;
+     }
+ 
+@@ -367,7 +372,26 @@ namespace dxvk {
+       return m_isNonCoherentCached;
+     }
+ 
++    static bool MirrorElideEnabled();
++    static void BumpDeferredMirrorEpoch();
++
++    uint64_t GetObjectId() const { return m_objectId; }
++    uint64_t GetWriteGen() const { return m_writeGen; }
++    void BumpWriteGen() { m_writeGen++; }
++
++    bool IsGpuReadOnly() const {
++      return (m_desc.Usage == D3D11_USAGE_DEFAULT || m_desc.Usage == D3D11_USAGE_DYNAMIC)
++          && !(m_desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS))
++          && !(m_desc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_GENERATE_MIPS))
++          && m_desc.SampleDesc.Count <= 1u;
++    }
++
++    void SetMirror(UINT Subresource, const D3D11CommonTexture* Target, UINT TargetSubresource);
++    bool MatchesMirror(UINT Subresource, const D3D11CommonTexture* Source, UINT SourceSubresource) const;
++    void ClearMirror(UINT Subresource);
++
+     void MarkGpuDirty(UINT Subresource) {
++      ClearMirror(Subresource);
+       if (Subresource >= m_gpuDirty.size())
+         m_gpuDirty.resize(Subresource + 1u, 0);
+       m_gpuDirty[Subresource] = 1;
+@@ -610,6 +634,15 @@ namespace dxvk {
+     Rc<DxvkResourceAllocation>    m_mapStorage;
+     void*                         m_mapPtr = nullptr;
+     bool                          m_isNonCoherentCached = false;
++    struct MirrorInfo {
++      uint64_t targetId = 0;
++      uint64_t targetWriteGen = 0;
++      uint64_t deferredEpoch = 0;
++      UINT     targetSubresource = 0;
++    };
++    uint64_t                      m_objectId = 0;
++    uint64_t                      m_writeGen = 1;
++    std::vector<MirrorInfo>       m_mirrors;
+     std::vector<uint8_t>          m_gpuDirty;
+ 
+     void CreateMappedBuffer(

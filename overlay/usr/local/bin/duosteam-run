@@ -2541,6 +2541,7 @@ else
     #   dxgi.maxFrameLatency at default 3-frame pipeline!).
     # - When uncapped (FPS_CAP=0), pair MESA_VK_WSI_PRESENT_MODE=immediate with dxgi.syncInterval=0 +
     #   dxgi.tearFree=False so Unity/D3D11 Present(1) VSync cannot half-rate-cliff or spike frame pacing.
+    # Full DXVK_CONFIG (>260 chars safely parsed via patches/dxvk/0001-util-env-dynamic-buffer-fix-260-char-truncation.patch)
     RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False; dxvk.maxChunkSize = 32; d3d9.maxFrameLatency = 1"
     EFF_RELAXED_BARRIERS="${DUOSTEAM_DXVK_RELAXED_BARRIERS:-}"
     if [ -z "$EFF_RELAXED_BARRIERS" ] && [ -n "$LEDGER_DXVK_RELAXED_BARRIERS" ]; then
