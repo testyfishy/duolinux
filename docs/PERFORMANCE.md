@@ -20,9 +20,9 @@ All **54 matched live hardware runs** below were executed back-to-back on `10.55
 
 | Benchmark | Balanced (`PWM ≤ 80`) | **Max Performance (Unlocked Fan)** | Max vs. Balanced |
 |---|---:|---:|---|
-| **`3DMark Ice Storm` Overall** (`1280×720` DX11) | **`17,268`** *(Phase C peak `17,304` · `PWM 79`)* | **`17,526` ★ ALL-TIME PEAK** (`PWM 140`) | **`+258` (`+1.5%`)** |
-| **`3DMark Ice Storm` Graphics** (`GT1` / `GT2`) | **`19,324`** (`84.94` / `83.12 FPS`) | **`19,321`** (`84.94` / `83.09 FPS`) | `0.0%` — Balanced already at 100% GPU peak! |
-| **`3DMark Ice Storm` Physics** (`4×` Cortex-A73) | **`12,583`** (`39.95 FPS`, avg A73 `1,852 MHz`) | **`13,226` ★** (`41.99 FPS`, avg A73 `2,013.5 MHz`) | **`+643` (`+5.1%`, `+2.04 FPS`)** |
+| **`3DMark Ice Storm` Overall** (`1280×720` DX11, global `d3d11.relaxedBarriers = True`) | **`17,809` ★ ALL-TIME PEAK** (`PWM 75 ≤ 80`, `+541` vs `17,268`) | **`17,709`** (`PWM 112`; prior pre-`relaxedBarriers` `17,526`) | **Balanced hits `100%+` peak @ `PWM 75` (`-37 PWM`!)** |
+| **`3DMark Ice Storm` Graphics** (`GT1` / `GT2`) | **`19,743` ★** (`87.37` / `84.36 FPS`, `+419` vs `19,324`) | **`19,574`** (`86.13` / `84.11 FPS`) | **`+2.17%` Gfx via global `d3d11.relaxedBarriers = True`!** |
+| **`3DMark Ice Storm` Physics** (`4×` Cortex-A73) | **`13,263`** (`42.11 FPS`) | **`13,281` ★** (`42.16 FPS`) | Parity at `42.1–42.2 FPS` (`0` faults) |
 | **`duobench_cpu_x64.exe`** (`--scale 1`, 2-run mean) | `717.33 ms` (`139.4 pts`, `int 358.28 ms`, bit-exact) | **`713.43 ms`** (`140.2 pts`, `int 345.62 ms`, bit-exact) | **`-3.5%` integer**, `100%` bit-exact |
 | **LPDDR4X-1804 DRAM `1T` `DC ZVA` / `STP`** (`64 MiB`, Dual ON) | **`12.14`** / `12.11 GB/s` (`84.1%` wire peak, `PWM 47`) | **`12.33`** / `12.13 GB/s` (`85.4%` wire peak, `PWM 53`) | Identical `1804.8 MHz` BIMC lock |
 | **LPDDR4X-1804 DRAM `1T` Copy / `2T` Read** (`64 MiB`, Dual ON) | **`10.78`** / **`10.27 GB/s`** (`74.6%` / `71.1%`) | `10.47` / `10.17 GB/s` (`72.5%` / `70.4%`) | Parity within run variance |

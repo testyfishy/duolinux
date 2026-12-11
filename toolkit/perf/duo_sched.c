@@ -78,6 +78,7 @@ static int g_is_steam_daemon = 0;
 static int g_is_wine_system = 0;
 static int g_steam_uclamp_max = 384;
 static int g_disable_ntsync = 0;
+static int g_offload_unity_workers = 0;
 
 static int ci_strstr(const char *hay, const char *needle) {
     if (!hay || !needle || !*needle) return 0;
@@ -227,6 +228,7 @@ static void init_sched(void) {
     g_a53_offload = env_flag("DUO_SCHED_A53_OFFLOAD", 1);
     g_steam_contain = env_flag("DUO_SCHED_STEAM_CONTAIN", 1);
     g_disable_ntsync = env_flag("DUO_SCHED_NO_NTSYNC", 0);
+    g_offload_unity_workers = env_flag("DUO_SCHED_OFFLOAD_UNITY_WORKERS", g_disable_ntsync);
     g_big_pin = env_flag("DUO_SCHED_BIG_PIN", g_is_wine ? 0 : 1);
     g_remap_little = env_flag("DUO_SCHED_REMAP_LITTLE", g_is_wine ? 0 : 1);
     g_timerslack = env_flag("DUO_SCHED_TIMERSLACK", 1);
@@ -341,6 +343,7 @@ static int is_a53_background(const char *name) {
         strcmp(name, "present") == 0 || strstr(name, ":gdrv") ||
         sw(name, "dxvk-submit") || sw(name, "dxvk-queue") || sw(name, "dxvk-cs") ||
         sw(name, "dxvk-frame") || sw(name, "Job.Worker") || sw(name, "UnityGfx") ||
+        sw(name, "UnityMain") || strcmp(name, "wineserver") == 0 ||
         sw(name, "Emuthread") || sw(name, "EmuThread") || sw(name, "VK submission") ||
         sw(name, "LWJGL") || sw(name, "CrRendererMain") || sw(name, "CrGpuMain")) {
         return 0;
@@ -365,6 +368,18 @@ static int is_a53_background(const char *name) {
         return 1;
     }
     return 0;
+}
+
+/* Under non-NTSync pipe-IPC (DUO_SCHED_NO_NTSYNC=1, where wineserver is promoted onto BIG A73 4-7),
+ * Unity's background worker pools (Worker Thread / EnlightenWorker / BackgroundWorker) generate
+ * heavy sleep/wake pipe traffic; offloading them to LITTLE A53 0-3 (uclamp 0..384) reserves the
+ * 4 BIG A73 cores exclusively for main + dxvk-cs + dxvk-submit + wineserver (-88% migrations,
+ * -97% wineserver preemptions!). */
+static int is_unity_bg_worker(const char *name) {
+    if (!g_offload_unity_workers || !name || !*name) return 0;
+    return sw(name, "Worker Thread") ||
+           sw(name, "EnlightenWorker") ||
+           sw(name, "BackgroundWork");
 }
 
 static void classify_and_apply(pid_t tid, const char *name) {
@@ -395,6 +410,13 @@ static void classify_and_apply(pid_t tid, const char *name) {
     }
 
     /* 1. Background / async A53 offload */
+    if (g_a53_offload && g_a53_mask_valid && is_unity_bg_worker(name)) {
+        if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
+            t_offloaded_a53 = 1;
+        }
+        apply_uclamp_force(tid, 0, 384);
+        return;
+    }
     if (g_a53_offload && g_a53_mask_valid && is_a53_background(name)) {
         if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
             t_offloaded_a53 = 1;
@@ -504,7 +526,7 @@ int pthread_setname_np(pthread_t thread, const char *name) {
     static real_fn_t real_fn = NULL;
     if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setname_np");
     int rc = real_fn ? real_fn(thread, name) : ENOSYS;
-    if (rc == 0 && is_a53_background(name) && g_a53_offload && g_a53_mask_valid) {
+    if (rc == 0 && (is_a53_background(name) || is_unity_bg_worker(name)) && g_a53_offload && g_a53_mask_valid) {
         typedef int (*real_aff_t)(pthread_t, size_t, const cpu_set_t *);
         static real_aff_t real_aff = NULL;
         if (!real_aff) real_aff = (real_aff_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
@@ -618,6 +640,40 @@ int open64(const char *path, int oflag, ...) {
     }
     int fd = __open64(path, oflag, mode);
     if (__builtin_expect(fd >= 0 && ((oflag & O_ACCMODE) != O_RDONLY) && path[0] == '/' && path[1] == 'p', 0)) {
+        pid_t tid = parse_comm_tid(path);
+        if (tid > 0) { t_comm_fd = fd; t_comm_tid = tid; }
+    }
+    return fd;
+}
+int openat(int dirfd, const char *path, int oflag, ...) {
+    if (!g_inited) init_sched();
+    if (__builtin_expect(g_disable_ntsync && path && strcmp(path, "/dev/ntsync") == 0, 0)) {
+        errno = ENOENT;
+        return -1;
+    }
+    mode_t mode = 0;
+    if (oflag & (O_CREAT | O_TMPFILE)) {
+        va_list ap; va_start(ap, oflag); mode = (mode_t)va_arg(ap, int); va_end(ap);
+    }
+    int fd = (int)syscall(SYS_openat, dirfd, path, oflag, mode);
+    if (__builtin_expect(fd >= 0 && path && ((oflag & O_ACCMODE) != O_RDONLY) && path[0] == '/' && path[1] == 'p', 0)) {
+        pid_t tid = parse_comm_tid(path);
+        if (tid > 0) { t_comm_fd = fd; t_comm_tid = tid; }
+    }
+    return fd;
+}
+int openat64(int dirfd, const char *path, int oflag, ...) {
+    if (!g_inited) init_sched();
+    if (__builtin_expect(g_disable_ntsync && path && strcmp(path, "/dev/ntsync") == 0, 0)) {
+        errno = ENOENT;
+        return -1;
+    }
+    mode_t mode = 0;
+    if (oflag & (O_CREAT | O_TMPFILE)) {
+        va_list ap; va_start(ap, oflag); mode = (mode_t)va_arg(ap, int); va_end(ap);
+    }
+    int fd = (int)syscall(SYS_openat, dirfd, path, oflag, mode);
+    if (__builtin_expect(fd >= 0 && path && ((oflag & O_ACCMODE) != O_RDONLY) && path[0] == '/' && path[1] == 'p', 0)) {
         pid_t tid = parse_comm_tid(path);
         if (tid > 0) { t_comm_fd = fd; t_comm_tid = tid; }
     }

@@ -39,10 +39,17 @@ import sys
 
 LEA_RIP_RE = re.compile(rb"[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]")
 
-# (string_candidates, guard_before_bytes, guard_after_bytes)
+# Required anchor groups: (string_candidates, guard_before_bytes, guard_after_bytes)
 TSO_ANCHORS = [
     ([b"UnityGfxDeviceWorker", b"GfxDeviceWorker"], 0x30000, 0x20000),
-    ([b"JobSystem: Creating JobQueue", b"JobSystem: Creating JobQueue using", b"JobQueue"], 0x18000, 0x10000),
+    ([b"JobSystem: Creating JobQueue", b"JobSystem: Creating JobQueue using", b"JobQueue", b"Worker Thread"], 0x20000, 0x18000),
+]
+
+# Optional lock-free subsystem anchors (guarded whenever present, without failing if absent)
+OPTIONAL_TSO_ANCHORS = [
+    ([b"AsyncReadManager"], 0x18000, 0x10000),
+    ([b"EnlightenWorker"], 0x10000, 0x10000),
+    ([b"BatchDeleteObjects"], 0x10000, 0x10000),
 ]
 
 
@@ -167,6 +174,16 @@ def analyze_unity_player(up_path: str):
     if anchors_found_groups < 2:
         return {"status": "anchors_incomplete", "found": anchors_found_groups}
 
+    # Add optional lock-free ring/async-loader anchors when present (grp_idx = -1 -> optional)
+    for cands, before, after in OPTIONAL_TSO_ANCHORS:
+        for s in cands:
+            pos = data.find(s)
+            if pos >= 0:
+                srva = off_to_rva(pe["secs"], pos)
+                if srva is not None and srva not in target_rvas:
+                    target_rvas[srva] = (s.decode("latin1"), before, after, -1)
+                    break
+
     tso1_bands = []
     anchors_hit = {}
     groups_hit = set()
@@ -188,7 +205,8 @@ def analyze_unity_player(up_path: str):
                 hi = min(text_end, (xref_rva + after + 0xFFF) & ~0xFFF)
                 tso1_bands.append((lo, hi))
                 anchors_hit.setdefault(label, []).append(hex(xref_rva))
-                groups_hit.add(grp_idx)
+                if grp_idx >= 0:
+                    groups_hit.add(grp_idx)
     else:
         # PE32 x86: direct 32-bit VA immediates inside .text
         img_base = pe["image_base"]
@@ -205,7 +223,8 @@ def analyze_unity_player(up_path: str):
                 hi = min(text_end, (xref_rva + after + 0xFFF) & ~0xFFF)
                 tso1_bands.append((lo, hi))
                 anchors_hit.setdefault(label, []).append(hex(xref_rva))
-                groups_hit.add(grp_idx)
+                if grp_idx >= 0:
+                    groups_hit.add(grp_idx)
 
     if len(groups_hit) < 2:
         return {"status": "xrefs_incomplete", "hits": anchors_hit}
@@ -244,7 +263,7 @@ def analyze_unity_player(up_path: str):
 def quick_fingerprint(path: str) -> str:
     st = os.stat(path)
     h = hashlib.sha256()
-    h.update(f"v2:{os.path.basename(path)}:{st.st_size}:{st.st_mtime_ns}:".encode())
+    h.update(f"v3:{os.path.basename(path)}:{st.st_size}:{st.st_mtime_ns}:".encode())
     with open(path, "rb") as f:
         h.update(f.read(65536))
         if st.st_size > 65536:

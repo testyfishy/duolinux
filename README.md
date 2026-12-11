@@ -92,7 +92,7 @@ Every number below was measured in **real active gameplay or live hardware workl
 
 | Highlight / Workload | Balanced (`PWM ≤ 80`) | **Max Performance** | Biggest Win |
 |---|---|---|---|
-| **`3DMark Ice Storm` (`720p` DX11)** | **`17,268`** *(peak `17,304` · Gfx `19,324` · Phys `12,583`)* | **`17,526` ★** *(Gfx `19,321` · Phys `13,226`)* | **`+100%` Overall / `+102%` Gfx vs. M0** (`+5.1%` Phys in Max) |
+| **`3DMark Ice Storm` (`720p` DX11)** | **`17,809` ★** *(Gfx `19,743` · Phys `13,263` · `PWM 75`)* | **`17,709`** *(Gfx `19,574` · Phys `13,281` ★)* | **`+103%` Overall / `+106%` Gfx vs. M0** (`+541` Bal via global `d3d11.relaxedBarriers`) |
 | **CPU, LPDDR4X-1804 DRAM & Lean `K1` Kernel** | `duobench_cpu_x64` **`717.3 ms`** · `DC ZVA` **`12.14 GB/s`** | **`713.4 ms`** *(bit-exact)* · `DC ZVA` **`12.33 GB/s`** | **`85.4%`** DRAM wire peak · **`2.625 s`** boot · **`211×`** faster syscalls (`136.5 ns`) |
 | **Adreno 610 GPU (`950 MHz`, PGO Mesa 26.3.1)** | **`60.51 GFLOPS`** FP32 (`99.5%`) · **`115.47 GFLOPS`** FP16 | `950 MHz` lock · `vkmark` **`1,234–1,248`** | **`6.4–6.6×`** GLES `phong` · **`3.7–4.0×`** `copy-d2d` · `0` faults |
 | **Steam Tier 1 & Official `Steam.exe` DRM** | *Brotato* **`62.46`**, *Slay* **`60.78`**, *CrossCode* **`59.61`**, *STEINS;GATE* (`.bind`) **`60.95`**, *Ys Origin* **`59.81`**, *NecroDancer* **`60.26`**, *Gurumin* **`60.00`** | *Brotato* **`57.94`** *(116.4 uncap)*, *Slay* **`58.84`** *(108.3)*, *CrossCode* **`59.62`** | **🟢 Locked 60 FPS** · `16` native ARM64 engines + ToS-clean single-sign-in `Steam.exe` (`.bind` & VMProtect) |

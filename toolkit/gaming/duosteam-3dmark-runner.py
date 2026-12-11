@@ -618,7 +618,7 @@ def main() -> int:
     env.setdefault("DUO_TU_FP16_FS", "1")
     env.setdefault(
         "DXVK_CONFIG",
-        "dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False; dxvk.maxChunkSize = 32; d3d9.maxFrameLatency = 1",
+        "dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False; dxvk.maxChunkSize = 32; d3d9.maxFrameLatency = 1; d3d11.relaxedBarriers = True",
     )
     env.setdefault("WINEDLLOVERRIDES", "ddraw,d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe=")
     env.setdefault("DXVK_STATE_CACHE", "1")

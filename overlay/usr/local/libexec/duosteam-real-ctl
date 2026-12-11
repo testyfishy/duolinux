@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -520,23 +521,86 @@ def cmd_stage_app(args: argparse.Namespace) -> int:
 
 
 def _find_steam_pids() -> list:
+    my_uid = os.getuid()
     pids = []
     for p in glob.glob("/proc/[0-9]*"):
         try:
+            if os.stat(p).st_uid != my_uid:
+                continue
             comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
             cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
             low = f"{comm} {cmd}"
             if any(tok in low for tok in STEAM_CONTAIN_TOKENS):
-                pids.append((int(os.path.basename(p)), comm))
+                pids.append((int(os.path.basename(p)), comm, cmd))
         except OSError:
             pass
     return pids
 
 
 def _is_steam_exe_running() -> bool:
-    for _pid, comm in _find_steam_pids():
+    for _pid, comm, _cmd in _find_steam_pids():
         if comm in ("steam.exe", "steam"):
             return True
+    return False
+
+
+def _prune_cef_renderers() -> int:
+    """Reap idle Chromium 126 CrRendererMain tabs post-auth (-cef-disable-renderer-restart prevents respawns).
+
+    Reclaims ~3.0+ GB RAM+ZRAM on 5.35 GiB devices while keeping Steam IPC/auth 100% intact.
+    """
+    my_uid = os.getuid()
+    killed = 0
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(p).st_uid != my_uid:
+                continue
+            comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
+            is_rend = comm == "crrenderermain"
+            if not is_rend:
+                cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
+                is_rend = "steamwebhelper" in cmd and "--type=renderer" in cmd
+            if is_rend:
+                os.kill(int(os.path.basename(p)), signal.SIGKILL)
+                killed += 1
+        except OSError:
+            pass
+    return killed
+
+
+def _signal_cr_gpu(sig: int) -> int:
+    """Pause (SIGSTOP) or resume (SIGCONT) Steam CEF CrGpuMain during active gameplay."""
+    my_uid = os.getuid()
+    count = 0
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(p).st_uid != my_uid:
+                continue
+            comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
+            is_gpu = comm == "crgpumain"
+            if not is_gpu:
+                cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
+                is_gpu = "steamwebhelper" in cmd and "--type=gpu-process" in cmd
+            if is_gpu:
+                os.kill(int(os.path.basename(p)), sig)
+                count += 1
+        except OSError:
+            pass
+    return count
+
+
+def _wineserver_matches_prefix(pid: int, prefix: str) -> bool:
+    if not prefix:
+        return True
+    want = os.path.realpath(prefix).rstrip("/")
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+        for entry in raw.split(b"\x00"):
+            if entry.startswith(b"WINEPREFIX="):
+                val = entry[len(b"WINEPREFIX="):].decode("utf-8", "ignore")
+                return os.path.realpath(val).rstrip("/") == want
+    except OSError:
+        return True
     return False
 
 
@@ -563,17 +627,35 @@ def _active_user_nonzero(prefix: str) -> bool:
     return False
 
 
-def apply_a53_containment(uclamp_max: int = 384) -> int:
+def apply_a53_containment(uclamp_max: int = 384, prefix: str = "", wineserver_big: bool = False) -> int:
     count = 0
-    for pid, comm in _find_steam_pids():
-        subprocess.run(["taskset", "-apc", "0-3", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for pid, comm, _cmd in _find_steam_pids():
         if comm == "wineserver":
-            # Keep wineserver on A53 0-3 at FULL clock (uclamp_max=1024) so game Wine IPC is never throttled!
-            subprocess.run(["uclampset", "-p", str(pid), "-M", "1024"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if prefix and not _wineserver_matches_prefix(pid, prefix):
+                continue
+            if wineserver_big:
+                # Active non-NTSync gameplay: promote wineserver onto BIG A73 4-7 so pipe-IPC
+                # never stalls the game or causes Balanced-vs-Max inversion.
+                subprocess.run(["taskset", "-apc", "4-7", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(
+                    ["uclampset", "-p", str(pid), "-m", "640", "-M", "1024"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                subprocess.run(["renice", "-n", "0", "-p", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                # Idle / non-game containment: keep wineserver on A53 0-3 at full clock (uclamp_max=1024).
+                subprocess.run(["taskset", "-apc", "0-3", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(
+                    ["uclampset", "-p", str(pid), "-m", "0", "-M", "1024"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
         else:
+            subprocess.run(["taskset", "-apc", "0-3", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if uclamp_max > 0:
                 subprocess.run(
-                    ["uclampset", "-p", str(pid), "-M", str(uclamp_max)],
+                    ["uclampset", "-p", str(pid), "-m", "0", "-M", str(uclamp_max)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -583,7 +665,24 @@ def apply_a53_containment(uclamp_max: int = 384) -> int:
 
 
 def cmd_contain(args: argparse.Namespace) -> int:
-    apply_a53_containment(args.uclamp)
+    _prune_cef_renderers()
+    apply_a53_containment(args.uclamp, prefix=getattr(args, "prefix", ""), wineserver_big=False)
+    return 0
+
+
+def cmd_game_enter(args: argparse.Namespace) -> int:
+    """Prepare steam-real-prefix for active gameplay: prune CEF renderers, promote wineserver to BIG A73 4-7, pause CrGpuMain."""
+    _prune_cef_renderers()
+    apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=True)
+    _signal_cr_gpu(signal.SIGSTOP)
+    return 0
+
+
+def cmd_game_exit(args: argparse.Namespace) -> int:
+    """Restore steam-real-prefix after game exit: resume CrGpuMain, demote wineserver to A53 0-3, re-contain Steam."""
+    _signal_cr_gpu(signal.SIGCONT)
+    _prune_cef_renderers()
+    apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=False)
     return 0
 
 
@@ -594,6 +693,7 @@ def cmd_shutdown(args: argparse.Namespace) -> int:
     if not steam_exe.is_file():
         steam_exe = sdir / "Steam.exe"
     env = clean_steam_env(prefix, contain=False)
+    _signal_cr_gpu(signal.SIGCONT)
     if _is_steam_exe_running() and steam_exe.is_file():
         subprocess.run(
             ["/usr/bin/wine", str(steam_exe), "-shutdown"],
@@ -647,7 +747,8 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
         return 1
 
     if _active_user_nonzero(prefix):
-        apply_a53_containment(args.uclamp)
+        _prune_cef_renderers()
+        apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False)
         return 0
 
     # Ensure unified session.vault -> DPAPI ConnectCache bridge is seeded
@@ -718,7 +819,10 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
 
         if logged_in:
             time.sleep(3.0)
-            apply_a53_containment(args.uclamp)
+            _prune_cef_renderers()
+            time.sleep(0.3)
+            _prune_cef_renderers()
+            apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False)
             return 0
 
     print("duosteam-real-ctl: Steam.exe failed to reach authenticated state within timeout", file=sys.stderr)
@@ -755,8 +859,19 @@ def main() -> int:
     p_run.set_defaults(func=cmd_ensure_running)
 
     p_con = sub.add_parser("contain")
+    p_con.add_argument("--prefix", default=DEFAULT_PREFIX)
     p_con.add_argument("--uclamp", type=int, default=384)
     p_con.set_defaults(func=cmd_contain)
+
+    p_enter = sub.add_parser("game-enter")
+    p_enter.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_enter.add_argument("--uclamp", type=int, default=384)
+    p_enter.set_defaults(func=cmd_game_enter)
+
+    p_exit = sub.add_parser("game-exit")
+    p_exit.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_exit.add_argument("--uclamp", type=int, default=384)
+    p_exit.set_defaults(func=cmd_game_exit)
 
     p_stop = sub.add_parser("shutdown")
     p_stop.add_argument("--prefix", default=DEFAULT_PREFIX)

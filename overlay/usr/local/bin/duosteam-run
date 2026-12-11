@@ -37,6 +37,7 @@ FEX_EVMD_EXPLICIT="0"
 LEDGER_FEX_EVMD=""
 LEDGER_UNITY_OPT=""
 LEDGER_DXVK_CONFIG=""
+LEDGER_DXVK_RELAXED_BARRIERS=""
 LEDGER_FEX_HALFBARRIER=""
 TU_FP16_EXPLICIT="0"
 LEDGER_TU_FP16_FS=""
@@ -376,6 +377,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_DXVK_CONFIG="${lline#DXVK=}"
                 fi
                 ;;
+            DRB=*)
+                if [ -n "${lline#DRB=}" ]; then
+                    LEDGER_DXVK_RELAXED_BARRIERS="${lline#DRB=}"
+                fi
+                ;;
             HB=*)
                 if [ -n "${lline#HB=}" ]; then
                     LEDGER_FEX_HALFBARRIER="${lline#HB=}"
@@ -444,6 +450,8 @@ try:
                 dc = g["dxvkConfig"].strip()
                 if dc:
                     print("DXVK=" + dc)
+            if "dxvkRelaxedBarriers" in g and isinstance(g["dxvkRelaxedBarriers"], bool):
+                print("DRB=" + ("1" if g["dxvkRelaxedBarriers"] else "0"))
             if "fexHalfBarrierTso" in g and isinstance(g["fexHalfBarrierTso"], bool):
                 print("HB=" + ("1" if g["fexHalfBarrierTso"] else "0"))
             if "cpu" in g and isinstance(g["cpu"], str):
@@ -2519,6 +2527,13 @@ else
     # - When uncapped (FPS_CAP=0), pair MESA_VK_WSI_PRESENT_MODE=immediate with dxgi.syncInterval=0 +
     #   dxgi.tearFree=False so Unity/D3D11 Present(1) VSync cannot half-rate-cliff or spike frame pacing.
     RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False; dxvk.maxChunkSize = 32; d3d9.maxFrameLatency = 1"
+    EFF_RELAXED_BARRIERS="${DUOSTEAM_DXVK_RELAXED_BARRIERS:-}"
+    if [ -z "$EFF_RELAXED_BARRIERS" ] && [ -n "$LEDGER_DXVK_RELAXED_BARRIERS" ]; then
+        EFF_RELAXED_BARRIERS="$LEDGER_DXVK_RELAXED_BARRIERS"
+    fi
+    if [ "${EFF_RELAXED_BARRIERS:-1}" != "0" ]; then
+        RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; d3d11.relaxedBarriers = True"
+    fi
     if { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; } && [ "$FPS_CAP" = "0" ]; then
         RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
         RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.syncInterval = 0; dxgi.tearFree = False"
@@ -3055,13 +3070,13 @@ else
             esac
         done
         if [ "$HAS_JOB_WORKERS" = "0" ]; then
-            if [ "$NTSYNC_READY" = "1" ]; then
+            if [ "$NTSYNC_READY" = "1" ] && [ "${RENV[DUO_SCHED_NO_NTSYNC]:-0}" != "1" ]; then
                 EXTRA_WINE_ARGS+=(-job-worker-count 3)
             else
                 EXTRA_WINE_ARGS+=(-job-worker-count 1)
             fi
         fi
-        if [ "$HAS_GFX_FLAG" = "0" ] && [ "${RENV[FEX_TSOENABLED]:-1}" = "0" ]; then
+        if [ "$HAS_GFX_FLAG" = "0" ] && { [ "${RENV[FEX_TSOENABLED]:-1}" = "0" ] || [ "${RENV[DUO_SCHED_NO_NTSYNC]:-0}" = "1" ]; }; then
             EXTRA_WINE_ARGS+=(-force-gfx-direct)
         fi
         if [ "$HAS_NOLOG" = "0" ]; then
@@ -3691,10 +3706,10 @@ if pids:
             pass
 PY
             fi
-            # Keep persistent authenticated Steam.exe warm & contained on A53 0-3
-            # (zero re-login between titles and protects Denuvo 5-activations/24h token!)
+            # Restore persistent authenticated Steam.exe post-game: resume CrGpuMain, demote
+            # wineserver back to A53 0-3, and keep Steam contained (protects Denuvo token!).
             if [ -x /usr/local/libexec/duosteam-real-ctl ]; then
-                /usr/local/libexec/duosteam-real-ctl contain >/dev/null 2>&1 || true
+                /usr/local/libexec/duosteam-real-ctl game-exit --prefix "$PREFIX" >/dev/null 2>&1 || true
             fi
         elif [ "$PREWARM_ENABLE" = "1" ] && [ "$rc" -eq 0 ]; then
             prewarm_single_prefix
@@ -3766,26 +3781,66 @@ PY
 fi
 
 # Sync Unity Screenmanager PlayerPrefs in user.reg to match borderless Wayland/X11 resolution
-# (prevents stale 1920x1080 / Use Native=1 registry values from overflowing wp_viewporter scale!)
+# (prevents stale 1920x1080 / Use Native=1 registry values from overflowing wp_viewporter scale!).
+# CRITICAL (Bug #0): In STEAM_MODE=real, NEVER call wineserver -k after ensure-running; apply live
+# `wine reg add` updates against the running persistent Steam.exe prefix instead!
 if [ "$IS_UNITY_GAME" = "1" ] && [ -n "${UNITY_SYNC_W:-}" ] && [ -f "$PREFIX/user.reg" ]; then
-    python3 - "$PREFIX/user.reg" "$UNITY_SYNC_W" "$UNITY_SYNC_H" "$PREFIX" "$WAYLAND_MODE" <<'PY' 2>/dev/null || true
+    python3 - "$PREFIX/user.reg" "$UNITY_SYNC_W" "$UNITY_SYNC_H" "$PREFIX" "$WAYLAND_MODE" "$STEAM_MODE" <<'PY' 2>/dev/null || true
 import os, re, subprocess, sys
-reg_path, w, h, pfx, wl = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+reg_path, w, h, pfx, wl, smode = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]
 txt = open(reg_path, "r", encoding="utf-8", errors="ignore").read()
 w_hex, h_hex = f"{w:08x}", f"{h:08x}"
 fs_hex = "00000003" if wl == "1" else "00000001"
-new_txt = re.sub(r'("Screenmanager Resolution Width_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{w_hex}', txt)
-new_txt = re.sub(r'("Screenmanager Resolution Height_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{h_hex}', new_txt)
-new_txt = re.sub(r'("Screenmanager Resolution Use Native_h\d+"=dword:)[0-9a-fA-F]{8}', r'\g<1>00000000', new_txt)
-new_txt = re.sub(r'("Screenmanager Fullscreen mode_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{fs_hex}', new_txt)
-if new_txt != txt:
-    env = {**os.environ, "WINEPREFIX": pfx}
-    subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["/usr/bin/wineserver", "-w"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    tmp = reg_path + ".duosteam.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(new_txt)
-    os.replace(tmp, reg_path)
+is_fs_hex = "00000000" if wl == "1" else "00000001"
+if smode == "real":
+    # Live registry update via `wine reg add` without ever killing persistent Steam.exe wineserver
+    cur_sec = None
+    updates = []
+    patterns = [
+        (re.compile(r'^"(Screenmanager Resolution Width_h\d+)"=dword:([0-9a-fA-F]{8})'), w_hex, str(w)),
+        (re.compile(r'^"(Screenmanager Resolution Height_h\d+)"=dword:([0-9a-fA-F]{8})'), h_hex, str(h)),
+        (re.compile(r'^"(Screenmanager Resolution Use Native_h\d+)"=dword:([0-9a-fA-F]{8})'), "00000000", "0"),
+        (re.compile(r'^"(Screenmanager Fullscreen mode_h\d+)"=dword:([0-9a-fA-F]{8})'), fs_hex, "3" if wl == "1" else "1"),
+        (re.compile(r'^"(Screenmanager Is Fullscreen mode_h\d+)"=dword:([0-9a-fA-F]{8})'), is_fs_hex, "0" if wl == "1" else "1"),
+    ]
+    for line in txt.splitlines():
+        if line.startswith("[") and "]" in line:
+            sec = line[1:line.index("]")].replace("\\\\", "\\")
+            cur_sec = sec
+            continue
+        if not cur_sec or not line.startswith('"Screenmanager '):
+            continue
+        for pat, want_hex, want_dec in patterns:
+            m = pat.match(line)
+            if m and m.group(2).lower() != want_hex:
+                updates.append((cur_sec, m.group(1), want_dec))
+                break
+    if updates:
+        env = {**os.environ, "WINEPREFIX": pfx, "WINEDEBUG": "-all", "DUO_SCHED_NO_NTSYNC": "1"}
+        if os.path.isfile("/usr/local/lib/libduo_sched.so"):
+            env["LD_PRELOAD"] = "/usr/local/lib/libduo_sched.so"
+        for sec, val_name, val_dec in updates:
+            subprocess.run(
+                ["/usr/bin/wine", "reg", "add", f"HKCU\\{sec}", "/v", val_name, "/t", "REG_DWORD", "/d", val_dec, "/f"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+else:
+    new_txt = re.sub(r'("Screenmanager Resolution Width_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{w_hex}', txt)
+    new_txt = re.sub(r'("Screenmanager Resolution Height_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{h_hex}', new_txt)
+    new_txt = re.sub(r'("Screenmanager Resolution Use Native_h\d+"=dword:)[0-9a-fA-F]{8}', r'\g<1>00000000', new_txt)
+    new_txt = re.sub(r'("Screenmanager Fullscreen mode_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{fs_hex}', new_txt)
+    new_txt = re.sub(r'("Screenmanager Is Fullscreen mode_h\d+"=dword:)[0-9a-fA-F]{8}', rf'\g<1>{is_fs_hex}', new_txt)
+    if new_txt != txt:
+        env = {**os.environ, "WINEPREFIX": pfx}
+        subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["/usr/bin/wineserver", "-w"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tmp = reg_path + ".duosteam.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_txt)
+        os.replace(tmp, reg_path)
 PY
 fi
 
@@ -3928,6 +3983,12 @@ fi
 if [ -x /usr/local/bin/duo-nightlight-inhibit ] && [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "$NL_DBUS_ADDR" ]; then
     DBUS_SESSION_BUS_ADDRESS="$NL_DBUS_ADDR" /usr/local/bin/duo-nightlight-inhibit >/dev/null 2>&1 &
     NL_INHIBIT_PID=$!
+fi
+
+# Promote non-NTSync steam-real-prefix wineserver onto BIG A73 4-7, prune idle CrRendererMain,
+# and pause CrGpuMain while the game runs (guaranteed SIGCONT + demote in cleanup() trap!).
+if [ "$STEAM_MODE" = "real" ] && [ "$BIN_KIND" = "windows-pe" ] && [ -x /usr/local/libexec/duosteam-real-ctl ]; then
+    /usr/local/libexec/duosteam-real-ctl game-enter --prefix "$PREFIX" >/dev/null 2>&1 || true
 fi
 
 # Launch child process in its own session / process group (setsid) from WORKDIR!
