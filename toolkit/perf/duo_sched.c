@@ -357,7 +357,7 @@ static int is_a53_background(const char *name) {
         sw(name, "gallium") || sw(name, "mesa") || sw(name, "zstd") ||
         sw(name, "wine_audio") || sw(name, "wine_pulse") || sw(name, "wine_alsa") ||
         sw(name, "ALSoft") || sw(name, "Sead") || strcmp(name, "HIDInput") == 0 ||
-        sw(name, "wine_xinput") || sw(name, "wine_mmdevapi") ||
+        sw(name, "wine_xinput") || sw(name, "wine_mmdevapi") || sw(name, "wine_dsound") ||
         sw(name, "OpenAL") || sw(name, "pulse") || sw(name, "AudioThread") ||
         sw(name, "Media") || sw(name, "NetworkService") || sw(name, "CacheThread") ||
         sw(name, "ThreadPoolBack") || sw(name, "inotify") || sw(name, "gdbus") ||

@@ -751,13 +751,17 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
         apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False)
         return 0
 
-    # Ensure unified session.vault -> DPAPI ConnectCache bridge is seeded
+    # Ensure unified session.vault -> DPAPI ConnectCache bridge is seeded.
+    # P3-D: After a cold Steam.exe shutdown, Steam consumes/rotates its ConnectCache
+    # token while leaving the key name in local.vdf. Force re-sealing from session.vault
+    # on cold boot (Steam.exe not running) and on retry >= 2 so stale tokens never time out.
+    cold_boot = not _is_steam_exe_running()
     if os.path.isfile(args.vault):
         bridge_ns = argparse.Namespace(
             prefix=prefix,
             vault=args.vault,
             seal_exe=args.seal_exe,
-            force=False,
+            force=cold_boot,
         )
         cmd_bridge_auth(bridge_ns)
 
@@ -771,6 +775,14 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
         env = clean_steam_env(prefix, contain=False)
         subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1.5)
+        if attempt >= 2 and os.path.isfile(args.vault):
+            bridge_ns = argparse.Namespace(
+                prefix=prefix,
+                vault=args.vault,
+                seal_exe=args.seal_exe,
+                force=True,
+            )
+            cmd_bridge_auth(bridge_ns)
         if attempt >= 3 and htmlcache.is_dir():
             shutil.rmtree(htmlcache, ignore_errors=True)
 

@@ -1,6 +1,6 @@
 [General]
-count=37
-rules=armsx2-top,azahar-bottom,azahar-top,desktop-skip-taskbar,dolphin-top,duo-guac-controls,duo-guac-display,duo-maximize-all,duo-moonlight,duo-tsukimi-player,duobooks-bottom,duobooks-top,duofin-deck,duofin-stage,duomanga-bottom,duomanga-top,duoread-bottom,duoread-top,duoretroid-bottom,duoretroid-top,duosetup-bottom,duosetup-top,duospot-bottom,duospot-top,duosteam-bottom,duosteam-game-top,duosteam-godot3-top,duosteam-nwjs-top,duosteam-top,duotube-bottom,duotube-sink-top,duotube-top,nfsu2-top,play-top,ppsspp-top,retroarch-top,vita3k-top
+count=38
+rules=armsx2-top,azahar-bottom,azahar-top,desktop-skip-taskbar,dolphin-top,duo-guac-controls,duo-guac-display,duo-maximize-all,duo-moonlight,duo-tsukimi-player,duobooks-bottom,duobooks-top,duofin-deck,duofin-stage,duomanga-bottom,duomanga-top,duoread-bottom,duoread-top,duoretroid-bottom,duoretroid-top,duosetup-bottom,duosetup-top,duospot-bottom,duospot-top,duosteam-bottom,duosteam-game-top,duosteam-godot3-top,duosteam-launcher-top,duosteam-nwjs-top,duosteam-top,duotube-bottom,duotube-sink-top,duotube-top,nfsu2-top,play-top,ppsspp-top,retroarch-top,vita3k-top
 
 [armsx2-top]
 Description=ARMSX2 PS2 Native Wayland Fullscreen on Top DSI-1
@@ -464,7 +464,7 @@ size=1200,675
 sizerule=3
 types=1
 typesrule=2
-wmclass=.*[.]exe$|wine|steam_app_|^nw$|^java$|^javaw$|duosteam-jvm|(?i)lwjgl|(?i)slay the spire
+wmclass=^(?!(?i).*launcher).*[.]exe$|wine|steam_app_|^nw$|^java$|^javaw$|duosteam-jvm|(?i)lwjgl|(?i)slay the spire
 wmclasscomplete=false
 wmclassmatch=3
 
@@ -485,6 +485,25 @@ screen=0
 screenrule=3
 types=1
 wmclass=(?i)godot|duosteam-godot3
+wmclasscomplete=false
+wmclassmatch=3
+
+
+[duosteam-launcher-top]
+Description=DuoSteam Fixed-Size PC Game Launchers Centered on Top DSI-1 (Non-Fullscreen)
+fullscreen=false
+fullscreenrule=3
+maximizehoriz=false
+maximizehorizrule=3
+maximizevert=false
+maximizevertrule=3
+placement=6
+placementrule=2
+screen=0
+screenrule=3
+types=1
+typesrule=2
+wmclass=(?i).*launcher.*[.]exe$
 wmclasscomplete=false
 wmclassmatch=3
 

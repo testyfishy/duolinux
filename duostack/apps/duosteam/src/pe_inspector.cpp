@@ -4,6 +4,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
@@ -1292,6 +1293,143 @@ PeBinaryProfile PeInspector::inspectFile(const QString &filePath) {
     return prof;
 }
 
+namespace {
+
+bool containsAsciiOrUtf16LeCaseInsensitive(const QByteArray &blob, const QByteArray &lowerNeedle) {
+    if (blob.isEmpty() || lowerNeedle.isEmpty())
+        return false;
+    const int n = lowerNeedle.size();
+    const int m = blob.size();
+    const auto toLower = [](unsigned char c) -> unsigned char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c - 'A' + 'a') : c;
+    };
+    if (m >= n) {
+        const unsigned char first = static_cast<unsigned char>(lowerNeedle[0]);
+        for (int i = 0; i <= m - n; ++i) {
+            if (toLower(static_cast<unsigned char>(blob[i])) != first)
+                continue;
+            int j = 1;
+            while (j < n &&
+                   toLower(static_cast<unsigned char>(blob[i + j])) == static_cast<unsigned char>(lowerNeedle[j])) {
+                ++j;
+            }
+            if (j == n)
+                return true;
+        }
+    }
+    if (m >= n * 2) {
+        const unsigned char first = static_cast<unsigned char>(lowerNeedle[0]);
+        for (int i = 0; i <= m - n * 2; ++i) {
+            if (toLower(static_cast<unsigned char>(blob[i])) != first || blob[i + 1] != '\0')
+                continue;
+            int j = 1;
+            while (j < n &&
+                   toLower(static_cast<unsigned char>(blob[i + j * 2])) == static_cast<unsigned char>(lowerNeedle[j]) &&
+                   blob[i + j * 2 + 1] == '\0') {
+                ++j;
+            }
+            if (j == n)
+                return true;
+        }
+    }
+    return false;
+}
+
+// P3-A: Global detection of games whose main binary or sibling driver DLL explicitly requires
+// starting via a companion *launcher*.exe (e.g. FF7's AF3DN.P "Please use the launcher 'FF7_Launcher.exe'").
+// Bounded to same-directory non-runtime modules (<= 4 MiB read, max 24 files) so normal games pay 0 overhead.
+QSet<QString> detectRequiredLaunchersInDir(const QString &dirPath,
+                                           const QStringList &launcherLowerNames,
+                                           const QStringList &nonLauncherExePaths) {
+    QSet<QString> required;
+    if (launcherLowerNames.isEmpty() || nonLauncherExePaths.isEmpty())
+        return required;
+
+    static const QByteArray kEnforcementPhrases[] = {
+        QByteArrayLiteral("please use the launcher"),
+        QByteArrayLiteral("must be launched from"),
+        QByteArrayLiteral("please run the launcher"),
+        QByteArrayLiteral("please start the launcher"),
+        QByteArrayLiteral("cannot be run directly"),
+        QByteArrayLiteral("sharedmemorywithlauncher"),
+        QByteArrayLiteral("launchercanreadmsg"),
+    };
+
+    QStringList probeFiles = nonLauncherExePaths;
+    const QDir dir(dirPath);
+    const QFileInfoList mods = dir.entryInfoList(
+        {QStringLiteral("*.p"), QStringLiteral("*.P"),
+         QStringLiteral("*.dll"), QStringLiteral("*.DLL"),
+         QStringLiteral("*.asi"), QStringLiteral("*.ASI"),
+         QStringLiteral("*.ocx"), QStringLiteral("*.OCX")},
+        QDir::Files | QDir::Readable,
+        QDir::Size);
+    for (const QFileInfo &mfi : mods) {
+        if (probeFiles.size() >= 24)
+            break;
+        const qint64 sz = mfi.size();
+        if (sz <= 0 || sz > 16LL * 1024LL * 1024LL)
+            continue;
+        const QString ln = mfi.fileName().toLower();
+        if (ln.startsWith(QLatin1String("qt")) ||
+            ln.startsWith(QLatin1String("avcodec")) ||
+            ln.startsWith(QLatin1String("avformat")) ||
+            ln.startsWith(QLatin1String("avutil")) ||
+            ln.startsWith(QLatin1String("unityplayer")) ||
+            ln.startsWith(QLatin1String("gameassembly")) ||
+            ln.startsWith(QLatin1String("steam_api")) ||
+            ln.startsWith(QLatin1String("d3d")) ||
+            ln.startsWith(QLatin1String("d3dx")) ||
+            ln.startsWith(QLatin1String("vcruntime")) ||
+            ln.startsWith(QLatin1String("msvcp")) ||
+            ln.startsWith(QLatin1String("libeay")) ||
+            ln.startsWith(QLatin1String("libssl")) ||
+            ln.startsWith(QLatin1String("ssleay")) ||
+            ln.startsWith(QLatin1String("phonon")) ||
+            ln.startsWith(QLatin1String("libvgmstream"))) {
+            continue;
+        }
+        probeFiles.append(mfi.absoluteFilePath());
+    }
+
+    constexpr qint64 kMaxScanBytes = 4LL * 1024LL * 1024LL;
+    for (const QString &path : probeFiles) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray blob = f.read(kMaxScanBytes);
+        if (blob.isEmpty())
+            continue;
+
+        bool enforced = false;
+        for (const QByteArray &phrase : kEnforcementPhrases) {
+            if (containsAsciiOrUtf16LeCaseInsensitive(blob, phrase)) {
+                enforced = true;
+                break;
+            }
+        }
+        if (!enforced)
+            continue;
+
+        bool matchedSpecific = false;
+        for (const QString &lname : launcherLowerNames) {
+            if (containsAsciiOrUtf16LeCaseInsensitive(blob, lname.toUtf8())) {
+                required.insert(lname);
+                matchedSpecific = true;
+            }
+        }
+        if (!matchedSpecific && launcherLowerNames.size() == 1) {
+            required.insert(launcherLowerNames.first());
+        }
+        if (required.size() == launcherLowerNames.size())
+            break;
+    }
+
+    return required;
+}
+
+} // namespace
+
 QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir) {
     QVector<PeBinaryProfile> candidates;
     const QString rootClean = QDir::cleanPath(gameDir);
@@ -1388,6 +1526,58 @@ QVector<PeBinaryProfile> PeInspector::discoverExecutables(const QString &gameDir
 
         prof.candidateScore = score;
         candidates.append(prof);
+    }
+
+    // P3-A: Promote companion *launcher*.exe when a sibling binary or driver DLL explicitly
+    // enforces launching through it (avoiding "Please use the launcher" failure modals).
+    if (candidates.size() >= 2) {
+        struct DirGroup {
+            QStringList launcherNames;
+            QStringList nonLauncherPaths;
+            QVector<int> launcherIdx;
+            bool siblingRequiresRealSteam = false;
+            bool siblingHasBind = false;
+        };
+        QHash<QString, DirGroup> byDir;
+        for (int i = 0; i < candidates.size(); ++i) {
+            const QFileInfo cfi(candidates[i].filePath);
+            const QString dkey = cfi.absolutePath();
+            const QString lname = cfi.fileName().toLower();
+            DirGroup &grp = byDir[dkey];
+            if (lname.contains(QLatin1String("launcher"))) {
+                grp.launcherNames.append(lname);
+                grp.launcherIdx.append(i);
+            } else {
+                grp.nonLauncherPaths.append(candidates[i].filePath);
+                if (candidates[i].recommendedSteamMode == SteamMode::RealSteam ||
+                    candidates[i].hasSteamStubBind || candidates[i].hasVmProtect || candidates[i].hasDenuvo) {
+                    grp.siblingRequiresRealSteam = true;
+                }
+                if (candidates[i].hasSteamStubBind)
+                    grp.siblingHasBind = true;
+            }
+        }
+        for (auto it = byDir.cbegin(); it != byDir.cend(); ++it) {
+            const DirGroup &grp = it.value();
+            if (grp.launcherIdx.isEmpty() || grp.nonLauncherPaths.isEmpty())
+                continue;
+            const QSet<QString> reqLaunchers =
+                detectRequiredLaunchersInDir(it.key(), grp.launcherNames, grp.nonLauncherPaths);
+            if (reqLaunchers.isEmpty())
+                continue;
+            for (int idx : grp.launcherIdx) {
+                const QString lname = QFileInfo(candidates[idx].filePath).fileName().toLower();
+                if (!reqLaunchers.contains(lname))
+                    continue;
+                // Undo the -120 optional-launcher penalty and decisively outrank the inner game .exe
+                candidates[idx].candidateScore += 500;
+                if (grp.siblingRequiresRealSteam) {
+                    candidates[idx].recommendedSteamMode = SteamMode::RealSteam;
+                    if (grp.siblingHasBind)
+                        candidates[idx].hasSteamStubBind = true;
+                }
+            }
+        }
     }
 
     std::sort(candidates.begin(), candidates.end(),

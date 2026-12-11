@@ -1898,7 +1898,53 @@ sleep 30
                 return fail(QStringLiteral("PeInspector falsely classified modern idTech7 DOOMEternalx64vk.exe as GzDoomNative"));
             }
 
-            std::printf("PASS [6/12]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard; avg=%.2fms)\n",
+            // P3-A: Verify global launcher-required detection (positive + optional-launcher negative guard)
+            {
+                const QString reqLauncherDir = tempRoot.filePath(QStringLiteral("LauncherRequiredGame"));
+                QDir().mkpath(reqLauncherDir);
+                const QString mainExe = reqLauncherDir + QStringLiteral("/game_en.exe");
+                const QString launcherExe = reqLauncherDir + QStringLiteral("/Game_Launcher.exe");
+                if (!writeSyntheticPe(mainExe, false, true, nullptr, 4 * 1024 * 1024) ||
+                    !writeSyntheticPe(launcherExe, false, false, nullptr, 512 * 1024)) {
+                    return fail(QStringLiteral("Failed writing synthetic P3-A launcher-required EXE fixtures"));
+                }
+                {
+                    QFile drv(reqLauncherDir + QStringLiteral("/AF3DN.P"));
+                    if (!drv.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                        return fail(QStringLiteral("Failed writing synthetic P3-A companion driver"));
+                    drv.write("stub\0Please use the launcher 'Game_Launcher.exe' ...\0ff7_sharedMemoryWithLauncher\0", 82);
+                }
+                const PeBinaryProfile pReq = PeInspector::discoverBestExecutable(reqLauncherDir);
+                if (!pReq.valid || QFileInfo(pReq.filePath).fileName() != QLatin1String("Game_Launcher.exe")) {
+                    return fail(QStringLiteral("PeInspector P3-A failed to select required Game_Launcher.exe (got: %1)")
+                                    .arg(pReq.filePath));
+                }
+                if (pReq.recommendedSteamMode != SteamMode::RealSteam) {
+                    return fail(QStringLiteral("PeInspector P3-A failed to propagate RealSteam from sibling .bind main EXE"));
+                }
+
+                // Negative guard: optional launcher without enforcement string must STILL prefer main game EXE!
+                const QString optLauncherDir = tempRoot.filePath(QStringLiteral("OptionalLauncherGame"));
+                QDir().mkpath(optLauncherDir);
+                const QString optMainExe = optLauncherDir + QStringLiteral("/RealGame.exe");
+                const QString optLauncherExe = optLauncherDir + QStringLiteral("/GameLauncher.exe");
+                if (!writeSyntheticPe(optMainExe, true, false, nullptr, 4 * 1024 * 1024) ||
+                    !writeSyntheticPe(optLauncherExe, true, false, nullptr, 512 * 1024)) {
+                    return fail(QStringLiteral("Failed writing synthetic P3-A optional-launcher guard fixtures"));
+                }
+                {
+                    QFile helper(optLauncherDir + QStringLiteral("/helper.dll"));
+                    helper.open(QIODevice::WriteOnly | QIODevice::Truncate);
+                    helper.write("normal runtime library with no launcher requirement");
+                }
+                const PeBinaryProfile pOpt = PeInspector::discoverBestExecutable(optLauncherDir);
+                if (!pOpt.valid || QFileInfo(pOpt.filePath).fileName() != QLatin1String("RealGame.exe")) {
+                    return fail(QStringLiteral("PeInspector P3-A falsely selected optional GameLauncher.exe (got: %1)")
+                                    .arg(pOpt.filePath));
+                }
+            }
+
+            std::printf("PASS [6/12]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard, P3-A required-launcher + optional guard; avg=%.2fms)\n",
                         peAvgMs);
         }
 

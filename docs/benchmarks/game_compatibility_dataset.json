@@ -15,7 +15,7 @@
   "summary": {
     "unique_games": 59,
     "tested_entries": 72,
-    "matched_balanced_vs_max_entries": 25,
+    "matched_balanced_vs_max_entries": 26,
     "platforms_covered": [
       "Steam",
       "Recompiled Port",
@@ -30,10 +30,10 @@
       "PS2"
     ],
     "status_counts": {
-      "Locked": 34,
+      "Locked": 35,
       "Near-Locked": 2,
       "Playable": 9,
-      "Partial": 17,
+      "Partial": 16,
       "Unplayable": 10
     }
   },
@@ -402,19 +402,19 @@
       "game": "FINAL FANTASY VII (2013)",
       "platform": "Steam",
       "category": "PC / Steam",
-      "scene_tested": "Midgar Opening Sequence (FF7_Launcher -> FF7_EN)",
+      "scene_tested": "Sector 1 Train Platform 3D Field (Active Walking)",
       "resolution": "1080p",
       "target_fps": 30,
-      "avg_fps": 14.95,
-      "low_1pct_fps": 10.61,
-      "sd_ms": 3.36,
-      "max_perf_avg_fps": null,
-      "max_perf_1pct_low": null,
-      "max_perf_pwm": null,
-      "pct_of_target": 49.8,
-      "status": "Partial",
+      "avg_fps": 30.37,
+      "low_1pct_fps": 29.65,
+      "sd_ms": 0.24,
+      "max_perf_avg_fps": 30.38,
+      "max_perf_1pct_low": 30.09,
+      "max_perf_pwm": 33,
+      "pct_of_target": 100.0,
+      "status": "Locked",
       "date_tested": "2026-12-10",
-      "notes": "Unlocked via official Steam.exe Runtime (.bind -> steamMode=real, hangover-fex TSO=0, DXVK 2.7.1): 14.95 avg / 15.00 med FPS (99.7% locked to native 15 FPS FMV/battle cadence, 49.8% of 30 FPS field target, 19.3% GPU, PWM 51, 0 faults, 0 xruns); launcher also verified in Max Perf (PWM 71)"
+      "notes": "100% Locked across all four native engine targets via official Steam.exe Runtime + box64-tuned (21x faster libvgmstream x87 OGG BGM) + DXVK d3d9.presentInterval=1 + Turnip FIFO VSync + libduo_sched.so wine_dsound A53 offload (0 faults, 0 xruns): Sector 1 3D Field (30 native) Bal 30.37 avg / 30.40 med / 29.65 1% low (0.24 ms SD, PWM 21) vs Max 30.38 avg / 30.39 med / 30.09 1% low (0.14 ms SD, PWM 33); In-Game Menu (60 native) 59.73 Bal / 59.92 Max (58.0 / 59.0 C, -18.7 C, SD 0.16 / 0.06 ms); First Shinra MP Battle (15 native) 14.85 Bal / 14.86 Max; Opening FMV (15 native) 14.99 / 15.00; un-tiled centered FF7_Launcher.exe (5/5 cold launches PASS)"
     },
     {
       "game": "Mega Man Legacy Collection",

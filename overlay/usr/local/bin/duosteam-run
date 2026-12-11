@@ -37,6 +37,9 @@ FEX_EVMD_EXPLICIT="0"
 LEDGER_FEX_EVMD=""
 LEDGER_UNITY_OPT=""
 LEDGER_DXVK_CONFIG=""
+LEDGER_PRESENT_MODE=""
+WSI_PRESENT_EXPLICIT="0"
+if [ -n "${MESA_VK_WSI_PRESENT_MODE:-}" ]; then WSI_PRESENT_EXPLICIT="1"; fi
 LEDGER_DXVK_RELAXED_BARRIERS=""
 LEDGER_FEX_HALFBARRIER=""
 TU_FP16_EXPLICIT="0"
@@ -254,6 +257,9 @@ prescan_custom_override() {
                 RCAS_SET="1"
             fi
             ;;
+        MESA_VK_WSI_PRESENT_MODE)
+            WSI_PRESENT_EXPLICIT="1"
+            ;;
         FEX_TSOENABLED)
             FEX_TSO_EXPLICIT="1"
             ;;
@@ -377,6 +383,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_DXVK_CONFIG="${lline#DXVK=}"
                 fi
                 ;;
+            PMODE=*)
+                if [ -n "${lline#PMODE=}" ]; then
+                    LEDGER_PRESENT_MODE="${lline#PMODE=}"
+                fi
+                ;;
             DRB=*)
                 if [ -n "${lline#DRB=}" ]; then
                     LEDGER_DXVK_RELAXED_BARRIERS="${lline#DRB=}"
@@ -450,6 +461,10 @@ try:
                 dc = g["dxvkConfig"].strip()
                 if dc:
                     print("DXVK=" + dc)
+            if "presentMode" in g and isinstance(g["presentMode"], str):
+                pm = g["presentMode"].strip().lower()
+                if pm in ("fifo", "mailbox", "immediate", "fifo_relaxed"):
+                    print("PMODE=" + pm)
             if "dxvkRelaxedBarriers" in g and isinstance(g["dxvkRelaxedBarriers"], bool):
                 print("DRB=" + ("1" if g["dxvkRelaxedBarriers"] else "0"))
             if "fexHalfBarrierTso" in g and isinstance(g["fexHalfBarrierTso"], bool):
@@ -2534,9 +2549,26 @@ else
     if [ "${EFF_RELAXED_BARRIERS:-1}" != "0" ]; then
         RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; d3d11.relaxedBarriers = True"
     fi
+    # P1-E global VSync/FIFO opt-in guard: honor ledger presentMode, explicit
+    # MESA_VK_WSI_PRESENT_MODE, or ledger d3d9.presentInterval=1 / dxgi.syncInterval=1
+    # cleanly instead of clobbering them to immediate/syncInterval=0.
+    LEDGER_WANTS_VSYNC="0"
+    if [ -n "$LEDGER_PRESENT_MODE" ] && [ "$LEDGER_PRESENT_MODE" != "immediate" ]; then
+        LEDGER_WANTS_VSYNC="1"
+    elif printf '%s' "$LEDGER_DXVK_CONFIG" | grep -Eiq '(d3d9\.presentInterval|dxgi\.syncInterval)[[:space:]]*=[[:space:]]*1'; then
+        LEDGER_WANTS_VSYNC="1"
+    fi
     if { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; } && [ "$FPS_CAP" = "0" ]; then
-        RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
-        RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.syncInterval = 0; dxgi.tearFree = False"
+        if [ "$WSI_PRESENT_EXPLICIT" = "1" ] && [ -n "${MESA_VK_WSI_PRESENT_MODE:-}" ] && [ "$MESA_VK_WSI_PRESENT_MODE" != "immediate" ]; then
+            RENV["MESA_VK_WSI_PRESENT_MODE"]="$MESA_VK_WSI_PRESENT_MODE"
+        elif [ "$LEDGER_WANTS_VSYNC" = "1" ]; then
+            RENV["MESA_VK_WSI_PRESENT_MODE"]="${LEDGER_PRESENT_MODE:-fifo}"
+        else
+            RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
+            RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.syncInterval = 0; dxgi.tearFree = False"
+        fi
+    elif [ -n "$LEDGER_PRESENT_MODE" ] && [ "$WSI_PRESENT_EXPLICIT" = "0" ]; then
+        RENV["MESA_VK_WSI_PRESENT_MODE"]="$LEDGER_PRESENT_MODE"
     fi
     if [ -n "$LEDGER_DXVK_CONFIG" ]; then
         RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; ${LEDGER_DXVK_CONFIG}"
