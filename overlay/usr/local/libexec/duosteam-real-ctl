@@ -181,6 +181,7 @@ def clean_steam_env(prefix: str, contain: bool = False) -> dict:
         "MANGOHUD_DLSYM",
         "WINE_WAYLAND_RENDER_SCALE",
         "FEX_TSOENABLED",
+        "FEX_X87REDUCEDPRECISION",
         "FEX_EXTENDEDVOLATILEMETADATA",
     ):
         env.pop(bad, None)

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "device": "Retroid Pocket Duo Lite (SM6125 / Adreno 610 / Mesa 26.3.1 0001..0007 / Wine 11.16 Hangover / FEX-2612 0001..0008)",
-  "testedDate": "2026-12-10",
+  "device": "Retroid Pocket Duo Lite (SM6125 / Adreno 610 / Mesa 26.3.1 0001..0008 / DXVK 2.7.1 0001..0003 / Wine 11.16 Hangover / FEX-2612 0001..0008)",
+  "testedDate": "2026-12-11",
   "games": [
     {
       "appId": 646570,
@@ -443,17 +443,29 @@
     {
       "appId": 213610,
       "title": "Sonic Adventure 2",
-      "tier": "Unplayable",
-      "status": "unplayable",
-      "avgFps": 0.0,
-      "avgFrameMs": 0.0,
-      "p99FrameMs": 0.0,
+      "tier": "Locked",
+      "status": "locked",
+      "avgFps": 59.85,
+      "avgFrameMs": 16.71,
+      "p99FrameMs": 26.21,
       "testedBackend": "dxvk",
-      "testedRes": "native",
+      "testedRes": "540p",
+      "cpu": "hangover-fex",
+      "res": "540p",
       "steamMode": "real",
       "wayland": false,
-      "testedProfile": "official Steam.exe (steam-real-prefix, S3-B v2 A53-contained) / wine-11.16 / libwow64fex & wowbox64 / XWayland / dxvk 2.7.1 & wined3d-gl (x86 D3D9 + SteamStub .bind)",
-      "notes": "Unplayable: official Steam.exe Runtime cleanly passes sonic2app.exe's .bind SteamStub check, reads UserConfig.cfg (1280x720 windowed), and initializes a DXVK 2.7.1 D3D9 swapchain (1282x722), but then crashes post-ddraw/wbemprox with an unhandled page fault reading 0xA6675AD0 at 0x008635A8 under hangover-fex (across DXVK, wined3d-gl, and FEX_SMCCHECKS=full) and spins in SEH NULL-call exceptions (0xC0000005 pc=0x0, 0% GPU black window) under box64-tuned/box64-safe."
+      "fexTso": false,
+      "fexX87ReducedPrecision": true,
+      "dxvkMaxFrameLatency": 3,
+      "dxvkMaxFrameRate": 60,
+      "dxvkConfig": "d3d9.presentInterval = 0",
+      "presentMode": "immediate",
+      "firstRunConfigs": {
+        "Config/UserConfig.cfg": "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<Configs FullScreen=\"0\" Display=\"0\" Res=\"1\" Width=\"960\" Height=\"540\" RefreshRate=\"60\" Language=\"0\" Analytics=\"0\" />\n",
+        "Config/Keyboard.cfg": "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<Players>\n  <Player InputWay=\"1\" Vibrate=\"1\">\n    <key index=\"0\" /><key index=\"1\" /><key index=\"2\" /><key index=\"3\" />\n    <key index=\"4\" /><key index=\"5\" /><key index=\"6\" /><key index=\"7\" />\n    <key index=\"8\" /><key index=\"9\" /><key index=\"10\" /><key index=\"11\" />\n    <key index=\"12\" /><key index=\"13\" /><key index=\"14\" /><key index=\"15\" />\n    <key index=\"16\" /><key index=\"17\" /><key index=\"18\" /><key index=\"19\" />\n  </Player>\n  <Player InputWay=\"0\" Vibrate=\"0\">\n    <key index=\"0\" /><key index=\"1\" /><key index=\"2\" /><key index=\"3\" />\n    <key index=\"4\" /><key index=\"5\" /><key index=\"6\" /><key index=\"7\" />\n    <key index=\"8\" /><key index=\"9\" /><key index=\"10\" /><key index=\"11\" />\n    <key index=\"12\" /><key index=\"13\" /><key index=\"14\" /><key index=\"15\" />\n    <key index=\"16\" /><key index=\"17\" /><key index=\"18\" /><key index=\"19\" />\n  </Player>\n</Players>\n"
+      },
+      "testedProfile": "official Steam.exe (steam-real-prefix, P5-C/P1-A/P3-D) / wine-11.16 / hangover-fex (FEX_X87REDUCEDPRECISION=1, FEX_TSOENABLED=0) / XWayland / DXVK 2.7.1 0001-0003 (d3d9.maxFrameLatency=3, d3d9.maxFrameRate=60, d3d9.presentInterval=0, immediate) / Mesa 26.3.1 0001-0008 (profiled, DUO_TU_FP16_FS=1) / 540p 2x integer / firstRunConfigs (UserConfig.cfg + Keyboard.cfg InputWay=1)",
+      "notes": "CLASS 1 STEAMSTUB (.bind) UNLOCKED from 0.00 FPS (0x008635A8 crash) to LOCKED 60 FPS (+276.7% / 3.77x vs 15.89 FPS baseline) via 100% ToS-clean global fixes (untouched sonic2app.exe): (1) Non-destructive firstRunConfigs seeds Config/UserConfig.cfg (960x540 FullScreen=0) and <Players> Config/Keyboard.cfg (InputWay=1 native Xbox 360 gamepad) when absent, curing the missing-config 0x00401C13 / 0x008635A8 uninitialized-heap DIK lookup crash without needing mixed-mode .NET Launcher.exe; (2) global FEX_X87REDUCEDPRECISION=1 replaces 80-bit extF80 softfloat with native ARM64 FP64 NEON (+249% / 3.49x alone: 15.89 -> 55.51 FPS), paired with FEX_TSOENABLED=0 (-21.4 pp CPU), 540p exact 2x integer scaling, d3d9.maxFrameLatency=3, d3d9.maxFrameRate=60, and immediate present. Active City Escape 3D snowboarding (5/5 cold launches PASS in 8.70-8.73 s, 0 faults, 0 xruns, Visual QA PASS): Balanced (PWM 26.9 <= 80) 59.85 avg / 60.26 med / 38.15 1% low FPS (26.21 ms p99, 2.69 ms SD); Max Performance (PWM 42.8) 59.81 avg / 60.08 med / 41.62 1% low FPS (24.03 ms p99, 2.04 ms SD -84.8%)."
     },
     {
       "appId": 282900,

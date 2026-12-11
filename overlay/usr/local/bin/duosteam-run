@@ -33,10 +33,16 @@ TU_DEBUG_OPT="${TU_DEBUG:-noconform}"
 TU_DEBUG_EXPLICIT="0"
 FEX_TSO_EXPLICIT="0"
 LEDGER_FEX_TSO=""
+FEX_X87RP_EXPLICIT="0"
+if [ -n "${FEX_X87REDUCEDPRECISION:-}" ]; then FEX_X87RP_EXPLICIT="1"; fi
+LEDGER_FEX_X87RP=""
 FEX_EVMD_EXPLICIT="0"
 LEDGER_FEX_EVMD=""
 LEDGER_UNITY_OPT=""
 LEDGER_DXVK_CONFIG=""
+LEDGER_DXVK_MFL=""
+LEDGER_DXVK_MFR=""
+LEDGER_FIRST_RUN_CONFIGS=()
 LEDGER_PRESENT_MODE=""
 WSI_PRESENT_EXPLICIT="0"
 if [ -n "${MESA_VK_WSI_PRESENT_MODE:-}" ]; then WSI_PRESENT_EXPLICIT="1"; fi
@@ -263,6 +269,9 @@ prescan_custom_override() {
         FEX_TSOENABLED)
             FEX_TSO_EXPLICIT="1"
             ;;
+        FEX_X87REDUCEDPRECISION)
+            FEX_X87RP_EXPLICIT="1"
+            ;;
         FEX_EXTENDEDVOLATILEMETADATA)
             FEX_EVMD_EXPLICIT="1"
             ;;
@@ -368,6 +377,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_FEX_TSO="${lline#TSO=}"
                 fi
                 ;;
+            X87RP=*)
+                if [ "$FEX_X87RP_EXPLICIT" = "0" ] && [ -n "${lline#X87RP=}" ]; then
+                    LEDGER_FEX_X87RP="${lline#X87RP=}"
+                fi
+                ;;
             EVMD=*)
                 if [ "$FEX_EVMD_EXPLICIT" = "0" ] && [ -n "${lline#EVMD=}" ]; then
                     LEDGER_FEX_EVMD="${lline#EVMD=}"
@@ -381,6 +395,21 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
             DXVK=*)
                 if [ -n "${lline#DXVK=}" ]; then
                     LEDGER_DXVK_CONFIG="${lline#DXVK=}"
+                fi
+                ;;
+            DMFL=*)
+                if [ -n "${lline#DMFL=}" ]; then
+                    LEDGER_DXVK_MFL="${lline#DMFL=}"
+                fi
+                ;;
+            DMFR=*)
+                if [ -n "${lline#DMFR=}" ]; then
+                    LEDGER_DXVK_MFR="${lline#DMFR=}"
+                fi
+                ;;
+            FRCFG=*)
+                if [ -n "${lline#FRCFG=}" ]; then
+                    LEDGER_FIRST_RUN_CONFIGS+=("${lline#FRCFG=}")
                 fi
                 ;;
             PMODE=*)
@@ -451,6 +480,8 @@ try:
                     print("ATUNE=" + at)
             if "fexTso" in g and isinstance(g["fexTso"], bool):
                 print("TSO=" + ("1" if g["fexTso"] else "0"))
+            if "fexX87ReducedPrecision" in g and isinstance(g["fexX87ReducedPrecision"], bool):
+                print("X87RP=" + ("1" if g["fexX87ReducedPrecision"] else "0"))
             if "fexEvmd" in g and isinstance(g["fexEvmd"], str):
                 ev = g["fexEvmd"].strip()
                 if ev:
@@ -461,6 +492,15 @@ try:
                 dc = g["dxvkConfig"].strip()
                 if dc:
                     print("DXVK=" + dc)
+            if "dxvkMaxFrameLatency" in g and isinstance(g["dxvkMaxFrameLatency"], int) and g["dxvkMaxFrameLatency"] > 0:
+                print("DMFL=" + str(g["dxvkMaxFrameLatency"]))
+            if "dxvkMaxFrameRate" in g and isinstance(g["dxvkMaxFrameRate"], int) and g["dxvkMaxFrameRate"] > 0:
+                print("DMFR=" + str(g["dxvkMaxFrameRate"]))
+            if "firstRunConfigs" in g and isinstance(g["firstRunConfigs"], dict):
+                for rel_p in sorted(g["firstRunConfigs"].keys()):
+                    rp = str(rel_p).strip()
+                    if rp:
+                        print("FRCFG=" + rp)
             if "presentMode" in g and isinstance(g["presentMode"], str):
                 pm = g["presentMode"].strip().lower()
                 if pm in ("fifo", "mailbox", "immediate", "fifo_relaxed"):
@@ -2571,8 +2611,35 @@ else
     elif [ -n "$LEDGER_PRESENT_MODE" ] && [ "$WSI_PRESENT_EXPLICIT" = "0" ]; then
         RENV["MESA_VK_WSI_PRESENT_MODE"]="$LEDGER_PRESENT_MODE"
     fi
+    if [ -n "$LEDGER_DXVK_MFL" ]; then
+        LEDGER_DXVK_CONFIG="d3d9.maxFrameLatency = ${LEDGER_DXVK_MFL}${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
+    fi
+    if [ -n "$LEDGER_DXVK_MFR" ]; then
+        LEDGER_DXVK_CONFIG="d3d9.maxFrameRate = ${LEDGER_DXVK_MFR}${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
+    fi
     if [ -n "$LEDGER_DXVK_CONFIG" ]; then
-        RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; ${LEDGER_DXVK_CONFIG}"
+        # Deduplicate conflicting DXVK_CONFIG keys cleanly so ledger overrides (e.g.
+        # d3d9.maxFrameLatency = 3, d3d9.maxFrameRate = 60) replace base defaults without duplicates.
+        RENV["DXVK_CONFIG"]="$(python3 - "${RENV[DXVK_CONFIG]}" "$LEDGER_DXVK_CONFIG" <<'PY' 2>/dev/null || printf '%s; %s' "${RENV[DXVK_CONFIG]}" "$LEDGER_DXVK_CONFIG"
+import sys
+order = []
+vals = {}
+for chunk in sys.argv[1:]:
+    for seg in chunk.split(";"):
+        seg = seg.strip()
+        if not seg or "=" not in seg:
+            continue
+        k, v = seg.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if not k:
+            continue
+        if k not in vals:
+            order.append(k)
+        vals[k] = v
+print("; ".join(f"{k} = {vals[k]}" for k in order))
+PY
+)"
     fi
     if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
         RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
@@ -2585,6 +2652,13 @@ else
     RENV["FEX_MULTIBLOCK"]="${FEX_MULTIBLOCK:-1}"
     if [ "$LEDGER_FEX_HALFBARRIER" = "1" ] && [ "$IS_WINE_JVM" = "0" ]; then
         RENV["FEX_HALFBARRIERTSOENABLED"]="${FEX_HALFBARRIERTSOENABLED:-1}"
+    fi
+    # Global opt-in FEX x87 reduced precision (FP64 NEON instead of 80-bit extF80 softfloat;
+    # +249% / 3.49x speedup on x87-heavy 32-bit FEX titles such as Sonic Adventure 2).
+    if [ "$FEX_X87RP_EXPLICIT" = "1" ] && [ -n "${FEX_X87REDUCEDPRECISION:-}" ]; then
+        RENV["FEX_X87REDUCEDPRECISION"]="$FEX_X87REDUCEDPRECISION"
+    elif [ -n "$LEDGER_FEX_X87RP" ] && [ "$IS_WINE_JVM" = "0" ]; then
+        RENV["FEX_X87REDUCEDPRECISION"]="$LEDGER_FEX_X87RP"
     fi
 
     # Universal Unity IL2CPP Runtime Optimizer Shim (duo_unity_opt.dll):
@@ -3169,17 +3243,22 @@ else
 fi
 
 emit_dry_run_json() {
+    local fr_csv=""
+    if [ "${#LEDGER_FIRST_RUN_CONFIGS[@]}" -gt 0 ]; then
+        local IFS=","
+        fr_csv="${LEDGER_FIRST_RUN_CONFIGS[*]}"
+    fi
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
         "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
         "$BIN_KIND" "$RUNTIME_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
-        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" "$DETECTED_DRM" -- "${CMD[@]}" <<'PY'
+        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" "$DETECTED_DRM" "$fr_csv" -- "${CMD[@]}" <<'PY'
 import json, os, sys
 args = sys.argv[1:]
 sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
 (ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
- bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync, drm) = meta
+ bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync, drm, fr_csv) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
     "version": ver,
@@ -3204,6 +3283,7 @@ out = {
     "gamemodeOwner": gm_owner,
     "prefix": prefix,
     "stateFile": sfile,
+    "firstRunConfigs": [x for x in fr_csv.split(",") if x],
     "cacheDirs": {
         "box64": box64_c,
         "fex": fex_c,
@@ -3972,6 +4052,100 @@ else:
     lines[5] = "true"
 p.write_text("\n".join(lines[:6]) + "\n", encoding="utf-8")
 PY
+fi
+
+# Global non-destructive first-run config seeding (e.g. mixed-mode .NET Launcher.exe titles
+# like Sonic Adventure 2 AppID 213610): writes declarative ledger firstRunConfigs (or built-in
+# 213610 defaults) ONLY when the target file does not already exist in WORKDIR (case-insensitive).
+if [ "$RUNTIME_KIND" = "wine-pe" ] && [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ] && [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]]; then
+    if [ "${#LEDGER_FIRST_RUN_CONFIGS[@]}" -gt 0 ] || [ "$APPID" = "213610" ]; then
+        python3 - "$COMPAT_LEDGER" "$APPID" "$WORKDIR" <<'PY' 2>/dev/null || true
+import json, os, sys
+
+ledger_path, appid_s, workdir = sys.argv[1:4]
+aid = int(appid_s)
+configs = {}
+
+if os.path.isfile(ledger_path):
+    try:
+        with open(ledger_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for g in data.get("games", []):
+            if g.get("appId") == aid and isinstance(g.get("firstRunConfigs"), dict):
+                for k, v in g["firstRunConfigs"].items():
+                    if isinstance(k, str) and isinstance(v, str):
+                        configs[k] = v
+                break
+    except Exception:
+        pass
+
+if not configs and aid == 213610:
+    configs = {
+        "Config/UserConfig.cfg": (
+            '<?xml version="1.0" encoding="utf-8" ?>\n'
+            '<Configs FullScreen="0" Display="0" Res="1" Width="960" Height="540" RefreshRate="60" Language="0" Analytics="0" />\n'
+        ),
+        "Config/Keyboard.cfg": (
+            '<?xml version="1.0" encoding="utf-8" ?>\n'
+            '<Players>\n'
+            '  <Player InputWay="1" Vibrate="1">\n'
+            '    <key index="0" /><key index="1" /><key index="2" /><key index="3" />\n'
+            '    <key index="4" /><key index="5" /><key index="6" /><key index="7" />\n'
+            '    <key index="8" /><key index="9" /><key index="10" /><key index="11" />\n'
+            '    <key index="12" /><key index="13" /><key index="14" /><key index="15" />\n'
+            '    <key index="16" /><key index="17" /><key index="18" /><key index="19" />\n'
+            '  </Player>\n'
+            '  <Player InputWay="0" Vibrate="0">\n'
+            '    <key index="0" /><key index="1" /><key index="2" /><key index="3" />\n'
+            '    <key index="4" /><key index="5" /><key index="6" /><key index="7" />\n'
+            '    <key index="8" /><key index="9" /><key index="10" /><key index="11" />\n'
+            '    <key index="12" /><key index="13" /><key index="14" /><key index="15" />\n'
+            '    <key index="16" /><key index="17" /><key index="18" /><key index="19" />\n'
+            '  </Player>\n'
+            '</Players>\n'
+        ),
+    }
+
+wreal = os.path.realpath(workdir)
+
+def exists_case_insensitive(base, rel_parts):
+    cur = base
+    for part in rel_parts:
+        if not os.path.isdir(cur):
+            return False
+        low = part.lower()
+        hit = None
+        try:
+            for e in os.listdir(cur):
+                if e.lower() == low:
+                    hit = os.path.join(cur, e)
+                    break
+        except OSError:
+            return False
+        if hit is None:
+            return False
+        cur = hit
+    return os.path.exists(cur)
+
+for rel, content in configs.items():
+    norm = os.path.normpath(rel.replace("\\", "/"))
+    if not norm or norm.startswith("/") or norm.startswith("..") or "/../" in f"/{norm}/":
+        continue
+    parts = [p for p in norm.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        continue
+    if exists_case_insensitive(wreal, parts):
+        continue
+    target = os.path.join(wreal, *parts)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    if os.path.commonpath([wreal, os.path.realpath(parent)]) != wreal:
+        continue
+    if not os.path.exists(target):
+        with open(target, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+PY
+    fi
 fi
 
 if [ "$A73_PIN" = "1" ] && [ "$GAMEMODE_OWNER" = "self" ] && [ -x "$GAMEMODE_HELPER" ]; then

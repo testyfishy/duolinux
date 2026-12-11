@@ -15,7 +15,7 @@
   "summary": {
     "unique_games": 59,
     "tested_entries": 72,
-    "matched_balanced_vs_max_entries": 26,
+    "matched_balanced_vs_max_entries": 27,
     "platforms_covered": [
       "Steam",
       "Recompiled Port",
@@ -30,11 +30,11 @@
       "PS2"
     ],
     "status_counts": {
-      "Locked": 36,
+      "Locked": 37,
       "Near-Locked": 2,
       "Playable": 9,
       "Partial": 15,
-      "Unplayable": 10
+      "Unplayable": 9
     }
   },
   "games": [
@@ -546,19 +546,19 @@
       "game": "Sonic Adventure 2",
       "platform": "Steam",
       "category": "PC / Steam",
-      "scene_tested": "Startup Initialization (Post-DXVK D3D9 Swapchain)",
-      "resolution": "1080p",
+      "scene_tested": "City Escape 3D (Active Snowboarding Gameplay)",
+      "resolution": "540p -> 1080p (60 Hz)",
       "target_fps": 60,
-      "avg_fps": 0.0,
-      "low_1pct_fps": null,
-      "sd_ms": null,
-      "max_perf_avg_fps": null,
-      "max_perf_1pct_low": null,
-      "max_perf_pwm": null,
-      "pct_of_target": 0.0,
-      "status": "Unplayable",
-      "date_tested": "2026-12-10",
-      "notes": "Official Steam.exe passes .bind SteamStub and initializes DXVK 2.7.1 D3D9 swapchain (1282x722), then faults reading 0xA6675AD0 at 0x008635A8 post-ddraw/wbemprox on hangover-fex (DXVK/wined3d-gl) and spins in SEH NULL-call exceptions on box64"
+      "avg_fps": 59.85,
+      "low_1pct_fps": 38.15,
+      "sd_ms": 2.69,
+      "max_perf_avg_fps": 59.81,
+      "max_perf_1pct_low": 41.62,
+      "max_perf_pwm": 43,
+      "pct_of_target": 99.8,
+      "status": "Locked",
+      "date_tested": "2026-12-11",
+      "notes": "CLASS 1 STEAMSTUB (.bind) UNLOCKED 0.00 -> LOCKED 60 FPS (+276.7% / 3.77x vs 15.89 baseline, untouched sonic2app.exe): non-destructive firstRunConfigs cures missing-Keyboard.cfg 0x008635A8 uninitialized-heap DIK crash with native Xbox 360 prompts; global FEX_X87REDUCEDPRECISION=1 (+249% / 3.49x alone) + FEX_TSOENABLED=0 + 540p 2x integer + d3d9.maxFrameLatency=3 + d3d9.maxFrameRate=60 + immediate locks City Escape 3D at 59.85 avg / 60.26 med / 38.15 1% low Bal (2.69 ms SD, PWM 27) and 59.81 avg / 60.08 med / 41.62 1% low Max (2.04 ms SD -84.8%, PWM 43), 5/5 cold launches PASS, 0 faults, 0 xruns"
     },
     {
       "game": "Hyperdimension Neptunia Re;Birth1",
