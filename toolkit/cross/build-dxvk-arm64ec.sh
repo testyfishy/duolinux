@@ -298,6 +298,11 @@ build_all() {
             echo "Applying $(basename "$p3")..."
             (cd "$dxvk_src" && patch -p1 < "$p3")
         fi
+        local p4="$REPO/patches/dxvk/0004-d3d9-xwayland-fullscreen-scale.patch"
+        if [ -f "$p4" ] && ! grep -q 'getDuoD3D9MaxHeight' "$dxvk_src/src/d3d9/d3d9_adapter.cpp"; then
+            echo "Applying $(basename "$p4")..."
+            (cd "$dxvk_src" && patch -p1 < "$p4")
+        fi
         # LLVM 23 libc++ compatibility fixes:
         # 1) tightened transitive <algorithm> includes (std::transform)
         if ! grep -q '#include <algorithm>' "$dxvk_src/src/util/config/config.cpp"; then

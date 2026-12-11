@@ -1245,10 +1245,10 @@ sleep 30
             const PeBinaryProfile pDen = PeInspector::inspectFile(peDenuvoPath);
             if (!pVmp.valid || !pVmp.hasVmProtect ||
                 pVmp.recommendedSteamMode != SteamMode::RealSteam ||
-                pVmp.recommendedCpu != CpuBackend::Box64Safe ||
+                pVmp.recommendedCpu != CpuBackend::FexEmu ||
                 !pDen.valid || !pDen.hasDenuvo ||
                 pDen.recommendedSteamMode != SteamMode::RealSteam) {
-                return fail(QStringLiteral("PeInspector failed VMProtect(box64-safe)/Denuvo -> RealSteam detection"));
+                return fail(QStringLiteral("PeInspector failed VMProtect(hangover-fex)/Denuvo -> RealSteam detection"));
             }
 
             // Verify x86 Unity Mono (UnityPlayer.dll + MonoBleedingEdge without GameAssembly.dll)

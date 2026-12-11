@@ -32,8 +32,8 @@
     "status_counts": {
       "Locked": 37,
       "Near-Locked": 2,
-      "Playable": 9,
-      "Partial": 15,
+      "Playable": 10,
+      "Partial": 14,
       "Unplayable": 9
     }
   },
@@ -528,19 +528,19 @@
       "game": "Tales of Symphonia",
       "platform": "Steam",
       "category": "PC / Steam",
-      "scene_tested": "Opening Anime Sequence (Post-VMProtect Unpack)",
-      "resolution": "1080p",
+      "scene_tested": "Sylvarant 3D World Map (Overworld; Iselia 30.0 Locked)",
+      "resolution": "720p -> 1080p",
       "target_fps": 30,
-      "avg_fps": 14.81,
-      "low_1pct_fps": 2.82,
-      "sd_ms": 35.93,
-      "max_perf_avg_fps": 16.48,
-      "max_perf_1pct_low": 10.57,
-      "max_perf_pwm": 115,
-      "pct_of_target": 49.4,
-      "status": "Partial",
-      "date_tested": "2026-12-10",
-      "notes": "Class 2 VMProtect (.dsstext) UNLOCKED via official Steam.exe Runtime + box64-safe + DXVK 2.7.1 (~55 s legitimate unpack, zero binary mutation): Bal 14.81 avg / 16.12 med (25.6% GPU, PWM 77) vs Max 16.48 avg (+11.3%) / 16.98 med (1% low 10.57 +275%, SD 14.24 ms -60.4%, PWM 115), 0 faults, 0 xruns"
+      "avg_fps": 21.66,
+      "low_1pct_fps": 15.65,
+      "sd_ms": 4.34,
+      "max_perf_avg_fps": 24.02,
+      "max_perf_1pct_low": 15.04,
+      "max_perf_pwm": 84,
+      "pct_of_target": 72.2,
+      "status": "Playable",
+      "date_tested": "2026-12-11",
+      "notes": "CLASS 2 VMPROTECT (.dsstext) PROMOTED Partial -> Playable (strict 30.00 FPS native cap, untouched TOS.exe) via 4 global fixes: hangover-fex VMProtect auto-route (x87RP=1/TSO=0/mtrack, -56.8% unpack 60.73->26.1-26.7 s, 5/5 cold boots), DXVK 0004 DUO_D3D9_MAX_HEIGHT=720 full-bleed 1080p blit, Turnip nolrz,sysmem + D3D9 fast flags + immediate, Core-4 anti-collision (wineserver@6, dxvk-cs@5, dxvk-submit@7, FAudio/CRI/dinput@0-3): World Map 21.66 Bal (20.48 S1, PWM 49) / 24.02 Max (22.81 S1, 29.91 open); Iselia Village LOCKED 29.72-30.10 Bal / 29.99-30.03 Max (SD 0.25-0.72 ms); 3D Battle 17.78 Bal / 18.92 med Max (+40-48%); 0 faults, 0 xruns"
     },
     {
       "game": "Sonic Adventure 2",

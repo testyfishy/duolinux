@@ -62,6 +62,7 @@ struct duo_sched_attr {
 static volatile int g_inited = 0;
 static int g_a53_offload = 1;
 static int g_big_pin = 1;
+static int g_dxvk_pin = 1;
 static int g_remap_little = 1;
 static int g_thp = 1;
 static int g_timerslack = 1;
@@ -230,6 +231,7 @@ static void init_sched(void) {
     g_disable_ntsync = env_flag("DUO_SCHED_NO_NTSYNC", 0);
     g_offload_unity_workers = env_flag("DUO_SCHED_OFFLOAD_UNITY_WORKERS", g_disable_ntsync);
     g_big_pin = env_flag("DUO_SCHED_BIG_PIN", g_is_wine ? 0 : 1);
+    g_dxvk_pin = env_flag("DUO_SCHED_DXVK_PIN", 1);
     g_remap_little = env_flag("DUO_SCHED_REMAP_LITTLE", g_is_wine ? 0 : 1);
     g_timerslack = env_flag("DUO_SCHED_TIMERSLACK", 1);
     g_asym_uclamp = env_flag("DUO_SCHED_ASYM_UCLAMP", 0);
@@ -250,6 +252,7 @@ static void init_sched(void) {
         if (is_steam_daemon_name(comm) || is_steam_daemon_name(cmdline)) {
             g_is_steam_daemon = 1;
             g_big_pin = 0;
+            g_dxvk_pin = 0;
             g_remap_little = 0;
             g_timerslack = 0;
             syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask);
@@ -357,7 +360,8 @@ static int is_a53_background(const char *name) {
         sw(name, "gallium") || sw(name, "mesa") || sw(name, "zstd") ||
         sw(name, "wine_audio") || sw(name, "wine_pulse") || sw(name, "wine_alsa") ||
         sw(name, "ALSoft") || sw(name, "Sead") || strcmp(name, "HIDInput") == 0 ||
-        sw(name, "wine_xinput") || sw(name, "wine_mmdevapi") || sw(name, "wine_dsound") ||
+        sw(name, "wine_xinput") || sw(name, "wine_dinput") || sw(name, "wine_mmdevapi") || sw(name, "wine_dsound") ||
+        sw(name, "FAudio") || sw(name, "CRI ") ||
         sw(name, "OpenAL") || sw(name, "pulse") || sw(name, "AudioThread") ||
         sw(name, "Media") || sw(name, "NetworkService") || sw(name, "CacheThread") ||
         sw(name, "ThreadPoolBack") || sw(name, "inotify") || sw(name, "gdbus") ||
@@ -401,6 +405,7 @@ static void classify_and_apply(pid_t tid, const char *name) {
         if (is_steam_daemon_name(name)) {
             g_is_steam_daemon = 1;
             g_big_pin = 0;
+            g_dxvk_pin = 0;
             g_remap_little = 0;
             syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask);
             if (g_steam_uclamp_max > 0)
@@ -425,6 +430,31 @@ static void classify_and_apply(pid_t tid, const char *name) {
         return;
     }
 
+    /* 1.5. Global DXVK thread anti-collision (keeps Core 4 uncontested for main game thread
+     *      and Core 6 free for non-NTSync wineserver: dxvk-cs@5, dxvk-submit/queue/frame@7). */
+    if (g_dxvk_pin && !g_is_steam_daemon) {
+        int dxvk_core = -1;
+        if (sw(name, "dxvk-cs")) {
+            dxvk_core = 5;
+        } else if (sw(name, "dxvk-submit") || sw(name, "dxvk-queue") || sw(name, "dxvk-frame")) {
+            dxvk_core = 7;
+        }
+        if (dxvk_core >= 0) {
+            cpu_set_t dset;
+            CPU_ZERO(&dset);
+            CPU_SET(dxvk_core, &dset);
+            if (syscall(SYS_sched_setaffinity, tid, sizeof(dset), &dset) == 0 && is_self) {
+                t_pinned_big = 1;
+                t_big_mask = dset;
+            }
+            if (g_timerslack && is_self) {
+                syscall(SYS_prctl, PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
+            }
+            apply_uclamp(tid, 1024, 1024);
+            return;
+        }
+    }
+
     /* 2. Anti-collision BIG-core (4-7) hot-thread pinning */
     if (!g_big_pin) return;
     cpu_set_t set;
@@ -438,13 +468,17 @@ static void classify_and_apply(pid_t tid, const char *name) {
         matched = 1;
         hottest = 1;
     } else if (strcmp(name, "Video thread") == 0 || strcmp(name, "GS") == 0 ||
-               strcmp(name, "render") == 0 || sw(name, "dxvk-submit")) {
+               strcmp(name, "render") == 0 || sw(name, "dxvk-cs")) {
         CPU_SET(5, &set);
         matched = 1;
         hottest = 1;
+    } else if (sw(name, "dxvk-submit") || sw(name, "dxvk-queue") || sw(name, "dxvk-frame")) {
+        CPU_SET(7, &set);
+        matched = 1;
+        hottest = 1;
     } else if (sw(name, "AsyncShader") || sw(name, "DSP") || sw(name, "VK submission") ||
-               sw(name, "Emuthread") || sw(name, "vk-submit") || sw(name, "dxvk-cs") ||
-               sw(name, "dxvk-queue") || strcmp(name, "MTVU") == 0 || strcmp(name, "GS Back") == 0 ||
+               sw(name, "Emuthread") || sw(name, "vk-submit") ||
+               strcmp(name, "MTVU") == 0 || strcmp(name, "GS Back") == 0 ||
                strcmp(name, "IOP") == 0 || strcmp(name, "present") == 0 || strstr(name, ":gdrv")) {
         CPU_SET(6, &set);
         CPU_SET(7, &set);
@@ -531,6 +565,19 @@ int pthread_setname_np(pthread_t thread, const char *name) {
         static real_aff_t real_aff = NULL;
         if (!real_aff) real_aff = (real_aff_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
         if (real_aff) real_aff(thread, sizeof(g_a53_mask), &g_a53_mask);
+    } else if (rc == 0 && g_dxvk_pin && !g_is_steam_daemon) {
+        int dxvk_core = -1;
+        if (sw(name, "dxvk-cs")) dxvk_core = 5;
+        else if (sw(name, "dxvk-submit") || sw(name, "dxvk-queue") || sw(name, "dxvk-frame")) dxvk_core = 7;
+        if (dxvk_core >= 0) {
+            cpu_set_t dset;
+            CPU_ZERO(&dset);
+            CPU_SET(dxvk_core, &dset);
+            typedef int (*real_aff_t)(pthread_t, size_t, const cpu_set_t *);
+            static real_aff_t real_aff = NULL;
+            if (!real_aff) real_aff = (real_aff_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
+            if (real_aff) real_aff(thread, sizeof(dset), &dset);
+        }
     }
     return rc;
 }
@@ -559,7 +606,7 @@ int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
     if (is_self) {
         if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_a53_mask), &g_a53_mask);
-        if (t_pinned_big && g_big_pin)
+        if (t_pinned_big && (g_big_pin || g_dxvk_pin))
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(t_big_mask), &t_big_mask);
     }
     cpu_set_t remapped;
@@ -582,7 +629,7 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t 
     if (pthread_equal(thread, pthread_self())) {
         if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
             return syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask) == 0 ? 0 : errno;
-        if (t_pinned_big && g_big_pin)
+        if (t_pinned_big && (g_big_pin || g_dxvk_pin))
             return syscall(SYS_sched_setaffinity, 0, sizeof(t_big_mask), &t_big_mask) == 0 ? 0 : errno;
         cpu_set_t remapped;
         if (maybe_remap_little_to_big(cpusetsize, cpuset, &remapped))

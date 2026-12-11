@@ -183,6 +183,7 @@ def clean_steam_env(prefix: str, contain: bool = False) -> dict:
         "FEX_TSOENABLED",
         "FEX_X87REDUCEDPRECISION",
         "FEX_EXTENDEDVOLATILEMETADATA",
+        "DUO_D3D9_MAX_HEIGHT",
     ):
         env.pop(bad, None)
 
@@ -635,9 +636,10 @@ def apply_a53_containment(uclamp_max: int = 384, prefix: str = "", wineserver_bi
             if prefix and not _wineserver_matches_prefix(pid, prefix):
                 continue
             if wineserver_big:
-                # Active non-NTSync gameplay: promote wineserver onto BIG A73 4-7 so pipe-IPC
-                # never stalls the game or causes Balanced-vs-Max inversion.
-                subprocess.run(["taskset", "-apc", "4-7", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                # Active non-NTSync gameplay: pin wineserver onto BIG A73 Core 6
+                # (keeping Core 4 uncontested for the game main thread, Core 5 for dxvk-cs,
+                # and Core 7 for dxvk-submit/queue/frame — prevents Core-4 pipe-IPC collision!).
+                subprocess.run(["taskset", "-apc", "6", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 subprocess.run(
                     ["uclampset", "-p", str(pid), "-m", "640", "-M", "1024"],
                     stdout=subprocess.DEVNULL,
@@ -672,7 +674,7 @@ def cmd_contain(args: argparse.Namespace) -> int:
 
 
 def cmd_game_enter(args: argparse.Namespace) -> int:
-    """Prepare steam-real-prefix for active gameplay: prune CEF renderers, promote wineserver to BIG A73 4-7, pause CrGpuMain."""
+    """Prepare steam-real-prefix for active gameplay: prune CEF renderers, pin wineserver to BIG A73 Core 6, pause CrGpuMain."""
     _prune_cef_renderers()
     apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=True)
     _signal_cr_gpu(signal.SIGSTOP)

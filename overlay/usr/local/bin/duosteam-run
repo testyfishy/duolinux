@@ -42,6 +42,9 @@ LEDGER_UNITY_OPT=""
 LEDGER_DXVK_CONFIG=""
 LEDGER_DXVK_MFL=""
 LEDGER_DXVK_MFR=""
+D3D9_MAX_HEIGHT_EXPLICIT="0"
+if [ -n "${DUO_D3D9_MAX_HEIGHT:-}" ]; then D3D9_MAX_HEIGHT_EXPLICIT="1"; fi
+LEDGER_D3D9_MAX_HEIGHT=""
 LEDGER_FIRST_RUN_CONFIGS=()
 LEDGER_PRESENT_MODE=""
 WSI_PRESENT_EXPLICIT="0"
@@ -272,6 +275,9 @@ prescan_custom_override() {
         FEX_X87REDUCEDPRECISION)
             FEX_X87RP_EXPLICIT="1"
             ;;
+        DUO_D3D9_MAX_HEIGHT)
+            D3D9_MAX_HEIGHT_EXPLICIT="1"
+            ;;
         FEX_EXTENDEDVOLATILEMETADATA)
             FEX_EVMD_EXPLICIT="1"
             ;;
@@ -407,6 +413,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_DXVK_MFR="${lline#DMFR=}"
                 fi
                 ;;
+            D3D9MH=*)
+                if [ "$D3D9_MAX_HEIGHT_EXPLICIT" = "0" ] && [ -n "${lline#D3D9MH=}" ]; then
+                    LEDGER_D3D9_MAX_HEIGHT="${lline#D3D9MH=}"
+                fi
+                ;;
             FRCFG=*)
                 if [ -n "${lline#FRCFG=}" ]; then
                     LEDGER_FIRST_RUN_CONFIGS+=("${lline#FRCFG=}")
@@ -496,6 +507,8 @@ try:
                 print("DMFL=" + str(g["dxvkMaxFrameLatency"]))
             if "dxvkMaxFrameRate" in g and isinstance(g["dxvkMaxFrameRate"], int) and g["dxvkMaxFrameRate"] > 0:
                 print("DMFR=" + str(g["dxvkMaxFrameRate"]))
+            if "d3d9MaxHeight" in g and isinstance(g["d3d9MaxHeight"], int) and 240 <= g["d3d9MaxHeight"] <= 2160:
+                print("D3D9MH=" + str(g["d3d9MaxHeight"]))
             if "firstRunConfigs" in g and isinstance(g["firstRunConfigs"], dict):
                 for rel_p in sorted(g["firstRunConfigs"].keys()):
                     rp = str(rel_p).strip()
@@ -2207,13 +2220,11 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && [ -n "$EXE" ]; then
     fi
 
     # Global Auto-CPU Routing (applies when neither CLI --cpu nor hardware_compat_ledger sets a CPU override):
-    # - VMProtect (.dsstext/.vmp0..2) -> box64-safe (avoids VMProtect JIT faults cleanly, e.g. Tales of Symphonia)
+    # - VMProtect (.dsstext/.vmp0..2) -> hangover-fex (2.31x faster unpack + +25-42% FPS vs box64-safe, e.g. Tales of Symphonia)
     # - Unity Mono (without GameAssembly.dll) -> hangover-fex (shipped FEX 0005..0008 avoids wowbox64 Mono Boehm GC
     #   'Collecting from unknown thread.' crashes globally across x86 Unity Mono titles!)
     if [ "$CPU_SET" = "0" ] && [ "$LEDGER_CPU_SET" = "0" ]; then
-        if [ "$DETECTED_DRM" = "vmprotect" ]; then
-            CPU_MODE="box64-safe"
-        elif [ "$IS_UNITY_MONO" = "1" ]; then
+        if [ "$DETECTED_DRM" = "vmprotect" ] || [ "$IS_UNITY_MONO" = "1" ]; then
             CPU_MODE="hangover-fex"
         fi
     fi
@@ -2644,6 +2655,22 @@ PY
     if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
         RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
     fi
+    # Global DXVK 0004 XWayland D3D9 full-bleed scaling (DUO_D3D9_MAX_HEIGHT):
+    # Honors explicit env override, ledger d3d9MaxHeight, or explicit XWayland borderless --res 540p..720p.
+    if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; then
+        if [ "$D3D9_MAX_HEIGHT_EXPLICIT" = "1" ] && [ -n "${DUO_D3D9_MAX_HEIGHT:-}" ]; then
+            RENV["DUO_D3D9_MAX_HEIGHT"]="$DUO_D3D9_MAX_HEIGHT"
+        elif [ -n "$LEDGER_D3D9_MAX_HEIGHT" ]; then
+            RENV["DUO_D3D9_MAX_HEIGHT"]="$LEDGER_D3D9_MAX_HEIGHT"
+        elif [ "$WAYLAND_MODE" = "0" ] && [ "$WINDOW_MODE" = "borderless" ] && [ "$RES_SET" = "1" ]; then
+            case "$RES_MODE" in
+                540p) RENV["DUO_D3D9_MAX_HEIGHT"]="540" ;;
+                576p) RENV["DUO_D3D9_MAX_HEIGHT"]="576" ;;
+                675p) RENV["DUO_D3D9_MAX_HEIGHT"]="675" ;;
+                720p) RENV["DUO_D3D9_MAX_HEIGHT"]="720" ;;
+            esac
+        fi
+    fi
     RENV["FEX_SILENTLOG"]="${FEX_SILENTLOG:-1}"
     RENV["FEX_DISABLETELEMETRY"]="${FEX_DISABLETELEMETRY:-1}"
     # Global safe FEX defaults (matches /etc/environment.d/60-duo-gpu.conf & /etc/fex-emu/Config.json)
@@ -2654,11 +2681,17 @@ PY
         RENV["FEX_HALFBARRIERTSOENABLED"]="${FEX_HALFBARRIERTSOENABLED:-1}"
     fi
     # Global opt-in FEX x87 reduced precision (FP64 NEON instead of 80-bit extF80 softfloat;
-    # +249% / 3.49x speedup on x87-heavy 32-bit FEX titles such as Sonic Adventure 2).
+    # +249% / 3.49x speedup on x87-heavy 32-bit FEX titles such as Sonic Adventure 2,
+    # +56% on VMProtect x86 titles such as Tales of Symphonia).
     if [ "$FEX_X87RP_EXPLICIT" = "1" ] && [ -n "${FEX_X87REDUCEDPRECISION:-}" ]; then
         RENV["FEX_X87REDUCEDPRECISION"]="$FEX_X87REDUCEDPRECISION"
     elif [ -n "$LEDGER_FEX_X87RP" ] && [ "$IS_WINE_JVM" = "0" ]; then
         RENV["FEX_X87REDUCEDPRECISION"]="$LEDGER_FEX_X87RP"
+    elif [ "$DETECTED_DRM" = "vmprotect" ] && { [ "$CPU_MODE" = "hangover-fex" ] || [ "$CPU_MODE" = "fex" ]; } && [ "$IS_WINE_JVM" = "0" ]; then
+        RENV["FEX_X87REDUCEDPRECISION"]="1"
+    fi
+    if [ "$DETECTED_DRM" = "vmprotect" ] && { [ "$CPU_MODE" = "hangover-fex" ] || [ "$CPU_MODE" = "fex" ]; }; then
+        RENV["FEX_SMCCHECKS"]="${FEX_SMCCHECKS:-mtrack}"
     fi
 
     # Universal Unity IL2CPP Runtime Optimizer Shim (duo_unity_opt.dll):
@@ -2699,7 +2732,7 @@ PY
     elif [ -n "$AUTO_UNITY_EVMD" ] && [ "$IS_WINE_JVM" = "0" ]; then
         RENV["FEX_TSOENABLED"]="1"
     elif [ "$IS_WINE_JVM" = "0" ]; then
-        if [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ]; then
+        if [ "$RUNTIME_KIND" = "3dmark-ipc" ] || [ "$IS_UNITY_IL2CPP" = "1" ] || [ "$DETECTED_DRM" = "vmprotect" ]; then
             RENV["FEX_TSOENABLED"]="0"
         fi
     fi

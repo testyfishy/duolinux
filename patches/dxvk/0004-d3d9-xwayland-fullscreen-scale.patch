@@ -1,0 +1,96 @@
+diff --git a/src/d3d9/d3d9_adapter.cpp b/src/d3d9/d3d9_adapter.cpp
+index 8ef6200..483f5d5 100644
+--- a/src/d3d9/d3d9_adapter.cpp
++++ b/src/d3d9/d3d9_adapter.cpp
+@@ -788,6 +788,25 @@ namespace dxvk {
+   }
+ 
+ 
++
++  static uint32_t getDuoD3D9MaxHeight() {
++    static int cached = -1;
++    if (cached < 0) {
++      std::string v = env::getEnvVar("DUO_D3D9_MAX_HEIGHT");
++      int h = v.empty() ? 0 : std::atoi(v.c_str());
++      cached = (h >= 240 && h <= 2160) ? h : 0;
++    }
++    return uint32_t(cached);
++  }
++
++  static void clampDuoWsiMode(wsi::WsiMode& mode, uint32_t maxH) {
++    if (maxH > 0 && mode.height > maxH && mode.height > 0) {
++      uint32_t w = uint32_t((uint64_t(mode.width) * maxH + mode.height / 2) / mode.height);
++      mode.width = (w + 1u) & ~1u;
++      mode.height = maxH;
++    }
++  }
++
+   HRESULT D3D9Adapter::GetAdapterDisplayModeEx(
+           D3DDISPLAYMODEEX*   pMode,
+           D3DDISPLAYROTATION* pRotation) {
+@@ -807,6 +826,7 @@ namespace dxvk {
+       return D3DERR_INVALIDCALL;
+     }
+ 
++    clampDuoWsiMode(mode, getDuoD3D9MaxHeight());
+     *pMode = ConvertDisplayMode(mode);
+     return D3D_OK;
+   }
+@@ -976,6 +996,10 @@ namespace dxvk {
+           !IsCountCompatibleMode(devMode))
+         continue;
+ 
++      const uint32_t duoMaxH = getDuoD3D9MaxHeight();
++      if (duoMaxH > 0 && devMode.height > duoMaxH)
++        continue;
++
+       D3DDISPLAYMODEEX mode = ConvertDisplayMode(devMode);
+       // Fix up the D3DFORMAT to match what we are enumerating
+       mode.Format = static_cast<D3DFORMAT>(Format);
+@@ -983,6 +1007,18 @@ namespace dxvk {
+       if (std::count(m_modes.begin(), m_modes.end(), mode) == 0)
+         m_modes.push_back(mode);
+     }
++
++    const uint32_t duoMaxH = getDuoD3D9MaxHeight();
++    if (duoMaxH > 0) {
++      wsi::WsiMode cur = { };
++      if (wsi::getCurrentDisplayMode(wsi::getDefaultMonitor(), &cur) && cur.height > duoMaxH) {
++        clampDuoWsiMode(cur, duoMaxH);
++        D3DDISPLAYMODEEX vmode = ConvertDisplayMode(cur);
++        vmode.Format = static_cast<D3DFORMAT>(Format);
++        if (std::count(m_modes.begin(), m_modes.end(), vmode) == 0)
++          m_modes.push_back(vmode);
++      }
++    }
+   }
+ 
+ 
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index 1daaaa6..348bc1c 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -1292,8 +1292,21 @@ namespace dxvk {
+     
+     HMONITOR monitor = wsi::getDefaultMonitor();
+ 
+-    if (!wsi::setWindowMode(monitor, m_window, &m_windowState, wsiMode))
+-      return D3DERR_NOTAVAILABLE;
++    std::string duoMaxHStr = env::getEnvVar("DUO_D3D9_MAX_HEIGHT");
++    int duoMaxH = duoMaxHStr.empty() ? 0 : std::atoi(duoMaxHStr.c_str());
++    if (duoMaxH >= 240 && duoMaxH <= 2160) {
++      Logger::info(str::format("D3D9: DUO_D3D9_MAX_HEIGHT=", duoMaxH,
++        " active — keeping native desktop mode and scaling ", wsiMode.width, "x", wsiMode.height, " full-bleed"));
++    } else if (!wsi::setWindowMode(monitor, m_window, &m_windowState, wsiMode)) {
++      wsi::WsiMode curMode = { };
++      if (wsi::getCurrentDisplayMode(monitor, &curMode) &&
++          curMode.width >= wsiMode.width && curMode.height >= wsiMode.height) {
++        Logger::warn(str::format("D3D9: setWindowMode(", wsiMode.width, "x", wsiMode.height,
++          ") unavailable on compositor; scaling full-bleed onto ", curMode.width, "x", curMode.height));
++      } else {
++        return D3DERR_NOTAVAILABLE;
++      }
++    }
+ 
+     m_displayRefreshRate = 0.0;
+ 
