@@ -1,0 +1,121 @@
+From e680ef1e6aec7a7654d7dda00f3c7343bd9e06b3 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Fri, 11 Dec 2026 21:42:36 -0700
+Subject: [PATCH 101/125] soc: qcom: icc-bwmon: expose runtime-writable
+ zone1_thres_count parameter
+
+Expose /sys/module/icc_bwmon/parameters/zone1_thres_count (0644, range
+1..255, default 3) so BWMONv4 step-down window count (e.g. 16 vs 3 vs 6)
+can be A/B tested live on the same boot without rebooting.
+
+Writes immediately reprogram F_THRESHOLD_COUNT_ZONE1 on all registered
+BWMON instances via the spinlock-protected MMIO regmap while preserving
+active thresholds and IRQ state.
+---
+ drivers/soc/qcom/icc-bwmon.c | 48 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soc/qcom/icc-bwmon.c b/drivers/soc/qcom/icc-bwmon.c
+index e46975da7..6b1cfc9b6 100644
+--- a/drivers/soc/qcom/icc-bwmon.c
++++ b/drivers/soc/qcom/icc-bwmon.c
+@@ -11,7 +11,9 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/kernel.h>
++#include <linux/list.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
+@@ -182,6 +184,7 @@ struct icc_bwmon {
+ 	struct device *dev;
+ 	const struct icc_bwmon_data *data;
+ 	int irq;
++	struct list_head list;
+ 
+ 	struct regmap_field *regs[F_NUM_FIELDS];
+ 	struct regmap_field *global_regs[F_NUM_GLOBAL_FIELDS];
+@@ -560,10 +563,46 @@ static void bwmon_set_threshold(struct icc_bwmon *bwmon,
+ 	regmap_field_write(reg, thres);
+ }
+ 
++static LIST_HEAD(bwmon_list);
++static DEFINE_MUTEX(bwmon_list_lock);
++static unsigned int zone1_thres_count = 3;
++
++static int bwmon_zone1_thres_set(const char *val, const struct kernel_param *kp)
++{
++	struct icc_bwmon *bwmon;
++	unsigned int count;
++	int ret;
++
++	ret = kstrtouint(val, 0, &count);
++	if (ret)
++		return ret;
++	if (count < 1 || count > 255)
++		return -EINVAL;
++
++	mutex_lock(&bwmon_list_lock);
++	zone1_thres_count = count;
++	list_for_each_entry(bwmon, &bwmon_list, list)
++		regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE1], count);
++	mutex_unlock(&bwmon_list_lock);
++
++	return 0;
++}
++
++static const struct kernel_param_ops bwmon_zone1_thres_ops = {
++	.set = bwmon_zone1_thres_set,
++	.get = param_get_uint,
++};
++
++module_param_cb(zone1_thres_count, &bwmon_zone1_thres_ops,
++		&zone1_thres_count, 0644);
++MODULE_PARM_DESC(zone1_thres_count,
++		 "BWMON zone1 step-down threshold window count (1..255, default 3)");
++
+ static void bwmon_start(struct icc_bwmon *bwmon)
+ {
+ 	const struct icc_bwmon_data *data = bwmon->data;
+ 	u32 bw_low = 0;
++	u8 z1_count;
+ 	int window;
+ 
+ 	/* No need to check for errors, as this must have succeeded before. */
+@@ -581,8 +620,9 @@ static void bwmon_start(struct icc_bwmon *bwmon)
+ 
+ 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE0],
+ 			   BWMON_THRESHOLD_COUNT_ZONE0_DEFAULT);
++	z1_count = zone1_thres_count ? (u8)zone1_thres_count : data->zone1_thres_count;
+ 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE1],
+-			   data->zone1_thres_count);
++			   z1_count);
+ 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE2],
+ 			   BWMON_THRESHOLD_COUNT_ZONE2_DEFAULT);
+ 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE3],
+@@ -802,7 +842,10 @@ static int bwmon_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
+ 
+ 	platform_set_drvdata(pdev, bwmon);
++	mutex_lock(&bwmon_list_lock);
++	list_add_tail(&bwmon->list, &bwmon_list);
+ 	bwmon_start(bwmon);
++	mutex_unlock(&bwmon_list_lock);
+ 
+ 	return 0;
+ }
+@@ -811,6 +854,9 @@ static void bwmon_remove(struct platform_device *pdev)
+ {
+ 	struct icc_bwmon *bwmon = platform_get_drvdata(pdev);
+ 
++	mutex_lock(&bwmon_list_lock);
++	list_del(&bwmon->list);
++	mutex_unlock(&bwmon_list_lock);
+ 	bwmon_disable(bwmon);
+ 	free_irq(bwmon->irq, bwmon);
+ }
+-- 
+2.53.0
+

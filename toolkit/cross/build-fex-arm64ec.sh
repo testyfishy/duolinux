@@ -4,7 +4,7 @@
 # Wine on Retroid Pocket Duo Lite (SM6125, Cortex-A73 ARMv8.0-A).
 #
 # Usage:
-#   bash toolkit/cross/build-fex-arm64ec.sh [--ref FEX-2612] [--cpu cortex-a73] [--out-dir PATH]
+#   bash toolkit/cross/build-fex-arm64ec.sh [--ref FEX-2612.1] [--cpu cortex-a73] [--out-dir PATH]
 #   bash toolkit/cross/build-fex-arm64ec.sh --deploy [--host root@10.55.0.1] [--key /root/.ssh/duo_key]
 #   bash toolkit/cross/build-fex-arm64ec.sh --rollback [--host root@10.55.0.1] [--key /root/.ssh/duo_key]
 #   bash toolkit/cross/build-fex-arm64ec.sh --status [--host root@10.55.0.1] [--key /root/.ssh/duo_key]
@@ -23,7 +23,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-FEX_REF="${FEX_REF:-FEX-2612}"
+FEX_REF="${FEX_REF:-FEX-2612.1}"
 TUNE_CPU="${FEX_TUNE_CPU:-cortex-a73}"
 WORK_DIR="${FEX_WORK_DIR:-/root/fex2612_build}"
 OUT_DIR="${FEX_OUT_DIR:-$WORK_DIR/out}"

@@ -26,6 +26,7 @@ export MESA_VK_ENABLE_SUBMIT_THREAD="${MESA_VK_ENABLE_SUBMIT_THREAD:-false}"
 # + zero-flush coherent UMA stream ring (+3.9% DC 2x, -9.2% SD DoC 1x); combined +6.5% DC 2x, -8 PWM, -13% CPU.
 export DUO_TU_FP16_FS="${DUO_TU_FP16_FS:-1}"
 export DUO_ARMSX2_UMA_RING="${DUO_ARMSX2_UMA_RING:-1}"
+export DUO_ARMSX2_TURNIP_IA_BATCH="${DUO_ARMSX2_TURNIP_IA_BATCH:-2}"
 export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-2G}"
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
@@ -188,9 +189,18 @@ else
 fi
 
 # Unified SM6125 heterogeneous scheduler & 2 MiB THP shim (libduo_sched.so, fallback libduo_ps2_opt.so)
-export DUO_PS2_THP="${DUO_PS2_THP:-1}"
-export DUO_PS2_THREAD_PIN="${DUO_PS2_THREAD_PIN:-1}"
-export DUO_PS2_TIMERSLACK="${DUO_PS2_TIMERSLACK:-1}"
+# ARMSX2 3.0.3+ has a native @bmdhacks big.LITTLE placement controller (EE/MTVU/GSBack -> A73 4-7,
+# IOP/GS/Audio/disk$ -> A53 0-3) that gains +23.5% avg / +37.8% med FPS on Dirge of Cerberus when not
+# overridden by outer taskset 4-7 or libduo_sched.so A53->A73 remapping.
+if [ "$ENGINE" = "armsx2" ]; then
+    export DUO_PS2_THP="${DUO_PS2_THP:-0}"
+    export DUO_PS2_THREAD_PIN="${DUO_PS2_THREAD_PIN:-0}"
+    export DUO_PS2_TIMERSLACK="${DUO_PS2_TIMERSLACK:-0}"
+else
+    export DUO_PS2_THP="${DUO_PS2_THP:-1}"
+    export DUO_PS2_THREAD_PIN="${DUO_PS2_THREAD_PIN:-1}"
+    export DUO_PS2_TIMERSLACK="${DUO_PS2_TIMERSLACK:-1}"
+fi
 USE_INNER_PIN=0
 SCHED_SO=""
 if [ -r /usr/local/lib/libduo_sched.so ]; then
@@ -206,6 +216,9 @@ if [ -n "$SCHED_SO" ] && { [ "$DUO_PS2_THP" != "0" ] || [ "$DUO_PS2_THREAD_PIN" 
     if [ "$ENGINE" = "armsx2" ] && [ "$DUO_PS2_THREAD_PIN" != "0" ]; then
         USE_INNER_PIN=1
     fi
+fi
+if [ "$ENGINE" = "armsx2" ] && [ "$DUO_PS2_THREAD_PIN" = "0" ]; then
+    USE_INNER_PIN=1
 fi
 
 # When DuoRetroid already owns duo-gamemode-ctl, exec directly with no double refcount

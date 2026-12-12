@@ -1,11 +1,11 @@
 diff --git a/GPU/Common/FramebufferManagerCommon.cpp b/GPU/Common/FramebufferManagerCommon.cpp
-index 18bc85c..f510b94 100644
+index 05e2572..d6987b8 100644
 --- a/GPU/Common/FramebufferManagerCommon.cpp
 +++ b/GPU/Common/FramebufferManagerCommon.cpp
-@@ -506,8 +506,14 @@ VirtualFramebuffer *FramebufferManagerCommon::DoSetRenderFrameBuffer(Framebuffer
+@@ -590,8 +590,14 @@ VirtualFramebuffer *FramebufferManagerCommon::DoSetRenderFrameBuffer(Framebuffer
  		}
  
- 		if (!resized && renderScaleFactor_ != 1 && vfb->renderScaleFactor == 1) {
+ 		if (!resized && renderScaleFactor_ != 1 && vfb->renderScaleFactor == 1 && !ShouldDownloadFramebufferColor(vfb)) {
 -			// Might be time to change this framebuffer - have we used depth?
 -			if ((vfb->usageFlags & FB_USAGE_COLOR_MIXED_DEPTH) && !PSP_CoreParameter().compat.flags().ForceLowerResolutionForEffectsOn) {
 +			// Might be time to change this framebuffer - have we used depth or become a primary display FBO?
@@ -19,7 +19,7 @@ index 18bc85c..f510b94 100644
  				ResizeFramebufFBO(vfb, vfb->width, vfb->height, true);
  				_assert_(vfb->renderScaleFactor != 1);
  			}
-@@ -1807,6 +1813,43 @@ void FramebufferManagerCommon::DecimateFBOs() {
+@@ -2125,6 +2131,43 @@ void FramebufferManagerCommon::DecimateFBOs() {
  }
  
  // Requires width/height to be set already.
@@ -63,7 +63,7 @@ index 18bc85c..f510b94 100644
  void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w, int h, bool force, bool skipCopy) {
  	_dbg_assert_(w > 0);
  	_dbg_assert_(h > 0);
-@@ -1848,6 +1891,11 @@ void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w,
+@@ -2171,6 +2214,11 @@ void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w,
  		force1x = true;
  	}
  
@@ -75,7 +75,7 @@ index 18bc85c..f510b94 100644
  	if (force1x && g_Config.iInternalResolution != 1) {
  		vfb->renderScaleFactor = 1;
  		vfb->renderWidth = vfb->bufferWidth;
-@@ -1857,6 +1905,19 @@ void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w,
+@@ -2180,6 +2228,19 @@ void FramebufferManagerCommon::ResizeFramebufFBO(VirtualFramebuffer *vfb, int w,
  		vfb->renderWidth = (u16)(vfb->bufferWidth * renderScaleFactor_);
  		vfb->renderHeight = (u16)(vfb->bufferHeight * renderScaleFactor_);
  	}
@@ -94,13 +94,13 @@ index 18bc85c..f510b94 100644
 +	}
  
  	bool creating = old.bufferWidth == 0;
- 	if (creating) {
+ 	vfb->multisampled = ShouldMultisample(vfb);
 diff --git a/GPU/Common/FramebufferManagerCommon.h b/GPU/Common/FramebufferManagerCommon.h
-index 883a51a..654d2f7 100644
+index 2d1f4fc..e34328d 100644
 --- a/GPU/Common/FramebufferManagerCommon.h
 +++ b/GPU/Common/FramebufferManagerCommon.h
-@@ -543,6 +543,7 @@ class FramebufferManagerCommon {
- 	void BlitFramebufferDepth(VirtualFramebuffer *src, VirtualFramebuffer *dst, bool allowSizeMismatch = false);
+@@ -643,6 +643,7 @@ class FramebufferManagerCommon {
+ 	void DrawStencilWritePasses(GEBufferFormat format, int values, u8 usedBits, bool useExportShader);
  
  	void ResizeFramebufFBO(VirtualFramebuffer *vfb, int w, int h, bool force = false, bool skipCopy = false);
 +	bool DuoShouldClampFboTo1x(const VirtualFramebuffer *vfb) const;

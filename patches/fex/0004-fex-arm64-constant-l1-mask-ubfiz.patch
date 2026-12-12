@@ -1,6 +1,8 @@
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index 2dc7b08..6e80615 100644
 --- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
-@@ -207,12 +207,20 @@
+@@ -207,12 +207,20 @@ DEF_OP(ExitFunction) {
      }
  
      // L1 Cache
@@ -27,9 +29,11 @@
  
      ldp<ARMEmitter::IndexType::OFFSET>(TargetReg, TMP1, TMP1, 0);
  
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index ab0dfcd..0dc0b0c 100644
 --- a/FEXCore/Source/Interface/Core/LookupCache.h
 +++ b/FEXCore/Source/Interface/Core/LookupCache.h
-@@ -367,6 +367,7 @@
+@@ -367,6 +367,7 @@ public:
    uintptr_t GetL1Pointer() const {
      return L1Pointer;
    }
@@ -37,7 +41,7 @@
    uintptr_t GetScaledL1PointerMask() const {
      return L1PointerMask << FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry));
    }
-@@ -465,7 +466,9 @@
+@@ -465,7 +466,9 @@ private:
    // Start with 8k entries in L1 to give 128KB of L1 cache to each thread.
    // Max out at 1 million entries to give each thread 16MB of L1 cache maximum.
    constexpr static size_t MIN_L1_ENTRIES = 8 * 1024;        // Must be a power of 2

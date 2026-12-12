@@ -1,0 +1,44 @@
+From c0e3f893b74db2ed490b318e18ea849d85ef37b5 Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Fri, 11 Dec 2026 21:42:44 -0700
+Subject: [PATCH 117/125] arm64: dts: qcom: sm6125-duo-lite: wire verified
+ tsens0 uplow IRQ
+
+Wire the SM6125 tsens0 upper/lower threshold interrupt (GIC_SPI 275,
+level-high) directly on GICv3 (&intc) alongside the existing critical
+interrupt (GIC_SPI 190).
+
+Verified from two authoritative sources:
+- Official downstream Qualcomm/Xiaomi trinket.dtsi (ginkgo-q-oss):
+  interrupts = <0 275 0>, <0 190 0>;
+  interrupt-names = "tsens-upper-lower", "tsens-critical";
+- Mainline arch/arm64/boot/dts/qcom/sm6115.dtsi:
+  qcom,mpm-pin-map = <2 275>, /* TSENS0 uplow */ (same MPM/GIC table as SM6125).
+
+Paired with 2a8c260939 ("Do not arm a threshold outside the trip range"),
+this eliminates the boot "IRQ uplow not found" warning and enables
+interrupt-driven thermal trips without level-IRQ storms. Routing via
+&intc rather than &mpm keeps tsens0 from waking s2idle suspend.
+---
+ arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+index b0890fc43..602da8454 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
++++ b/arch/arm64/boot/dts/qcom/sm6125-retroid-pocket-duo-lite.dts
+@@ -912,8 +912,9 @@ tsens0: thermal-sensor@4411000 {
+ 		reg = <0x0 0x04411000 0x0 0x1ff>, /* TM */
+ 		      <0x0 0x04410000 0x0 0x8>; /* SROT */
+ 		#qcom,sensors = <16>;
+-		interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
+-		interrupt-names = "critical";
++		interrupts = <GIC_SPI 275 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "uplow", "critical";
+ 		#thermal-sensor-cells = <1>;
+ 	};
+ 
+-- 
+2.53.0
+

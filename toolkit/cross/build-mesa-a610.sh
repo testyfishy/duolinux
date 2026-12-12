@@ -1,12 +1,12 @@
 #!/bin/bash
-# Cross-build upstream Mesa (default: 26.3.1) with the Adreno 610 stock
+# Cross-build upstream Mesa (default: 26.3.2) with the Adreno 610 stock
 # Android 14 context-init register & 8bpp UBWC fix
 # (patches/mesa/0001-freedreno-a610-registers-<ver>.patch)
 # into an isolated /opt/mesa-a610 prefix for ARM64 Debian 13 (trixie) and
 # package ~/duo-build/mesa-a610-<ver>.tar.gz (+ mesa-a610.tar.gz symlink).
 #
 # Usage:
-#   bash toolkit/cross/build-mesa-a610.sh [--version 26.3.1] [--opt O3|O2] [--compiler clang|gcc] \
+#   bash toolkit/cross/build-mesa-a610.sh [--version 26.3.2] [--opt O3|O2] [--compiler clang|gcc] \
 #     [--pgo-gen /tmp/mesa-pgo | --pgo-use /path/to/mesa.profdata] [--tag suffix]
 #
 # Prerequisites on WSL2 Ubuntu host:
@@ -34,7 +34,7 @@
 #   ~/duo-build/mesa-a610.tar.gz -> mesa-a610-<ver>.tar.gz
 set -euo pipefail
 
-VER="${MESA_VERSION:-26.3.1}"
+VER="${MESA_VERSION:-26.3.2}"
 OPT_LEVEL="${MESA_OPT_LEVEL:-O3}"
 COMPILER="${MESA_COMPILER:-clang}"
 PGO_GEN="${MESA_PGO_GEN:-}"
@@ -135,6 +135,8 @@ if [ ! -d "$SRC" ]; then
     xz -t "$TARBALL_SRC"
     if [ "$VER" = "26.3.1" ]; then
         echo "4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961  $TARBALL_SRC" | sha256sum -c -
+    elif [ "$VER" = "26.3.2" ]; then
+        echo "a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d  $TARBALL_SRC" | sha256sum -c -
     fi
     tar -C "$WORK" -xf "$TARBALL_SRC"
 fi
@@ -178,6 +180,11 @@ UNMAP_CACHED_PATCH="$REPO/patches/mesa/0008-turnip-a610-unmap-cached-bo-after-in
 if [ -f "$UNMAP_CACHED_PATCH" ] && ! grep -A 2 'TU_MEM_SYNC_CACHE_TO_GPU' src/freedreno/vulkan/tu_knl_drm_msm.cc | grep -q 'tu_bo_unmap'; then
     echo "Applying $UNMAP_CACHED_PATCH..."
     patch -p1 < "$UNMAP_CACHED_PATCH"
+fi
+UPSTREAM_ROLLUP_PATCH="$REPO/patches/mesa/0009-turnip-a610-upstream-hang-fixes-and-ir3-opts-$VER.patch"
+if [ -f "$UPSTREAM_ROLLUP_PATCH" ] && ! grep -q 'DUO_TU_MAX_SAMPLER_PRELOAD' src/freedreno/vulkan/tu_pipeline.cc; then
+    echo "Applying $UPSTREAM_ROLLUP_PATCH..."
+    patch -p1 < "$UPSTREAM_ROLLUP_PATCH"
 fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than

@@ -1,0 +1,55 @@
+From 8b9caa1296fe7f523eefa0c101ef77d927d52f13 Mon Sep 17 00:00:00 2001
+From: David Heidelberg <david@ixit.cz>
+Date: Sat, 21 Nov 2026 23:37:58 +0100
+Subject: [PATCH 111/125] power: supply: qcom_smbx: Stop clearing software
+ control select
+
+Charger should not touch OTG block registers now handled by the vbus
+driver. This change stops clearing OTG_EN_SRC_CFG_BIT (software control
+select).
+
+Signed-off-by: David Heidelberg <david@ixit.cz>
+Acked-by: Sebastian Reichel <sebastian.reichel@collabora.com>
+Link: https://patch.msgid.link/20261121-pmi8998-vbus-v3-4-91ba2e61a877@ixit.cz
+Signed-off-by: Mark Brown <broonie@kernel.org>
+
+[Backport: upstream commit 6dfd79a8b3806301549f586fd3716c171e260885; verified compatible with 0065 and 0088]
+---
+ drivers/power/supply/qcom_smbx.c | 14 --------------
+ 1 file changed, 14 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+index c492f8001..305ad29b9 100644
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -177,18 +177,6 @@
+ #define USBIN_LT_3P6V_RT_STS_BIT			BIT(1)
+ #define USBIN_COLLAPSE_RT_STS_BIT			BIT(0)
+ 
+-#define OTG_CFG						0x153
+-#define OTG_RESERVED_MASK				GENMASK(7, 6)
+-#define DIS_OTG_ON_TLIM_BIT				BIT(5)
+-#define QUICKSTART_OTG_FASTROLESWAP_BIT			BIT(4)
+-#define INCREASE_DFP_TIME_BIT				BIT(3)
+-#define ENABLE_OTG_IN_DEBUG_MODE_BIT			BIT(2)
+-#define OTG_EN_SRC_CFG_BIT				BIT(1)
+-#define CONCURRENT_MODE_CFG_BIT				BIT(0)
+-
+-#define OTG_ENG_OTG_CFG					0x1C0
+-#define ENG_BUCKBOOST_HALT1_8_MODE_BIT			BIT(0)
+-
+ #define APSD_STATUS					0x307
+ #define APSD_STATUS_7_BIT				BIT(7)
+ #define HVDCP_CHECK_TIMEOUT_BIT				BIT(6)
+@@ -2358,8 +2346,6 @@ static const struct smb_init_register smb2_init_seq[] = {
+ 	{ .addr = TYPE_C_CFG,
+ 	  .mask = FACTORY_MODE_DETECTION_EN_BIT | VCONN_OC_CFG_BIT,
+ 	  .val = 0 },
+-	/* Configure VBUS for software control */
+-	{ .addr = OTG_CFG, .mask = OTG_EN_SRC_CFG_BIT, .val = 0 },
+ 	/*
+ 	 * Use VBAT to determine the recharge threshold when battery is full
+ 	 * rather than the state of charge.
+-- 
+2.53.0
+

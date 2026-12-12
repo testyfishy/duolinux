@@ -12,10 +12,10 @@ index cce4d51..b7b8cff 100644
    void RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* Thread, uintptr_t Entrypoint);
  
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 18c5d7e..943e2dd 100644
+index 3f4696b..7825383 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -1173,22 +1173,50 @@ void ContextImpl::RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* T
+@@ -1176,22 +1176,50 @@ void ContextImpl::RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* T
    SyscallHandler->InvalidateGuestCodeRange(Thread, Entrypoint, 1);
  }
  

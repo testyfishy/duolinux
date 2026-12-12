@@ -1,0 +1,41 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH] turnip: expose multiViewport and MAX_VIEWPORTS on Adreno 610 for DXVK compatibility
+
+Mesa 26.3 gated features->multiViewport and props->maxViewports on
+props.has_hw_multiview, which is false on a6xx_gen1_low (Adreno 610).
+DXVK 2.x unconditionally requires Vulkan multiViewport and maxViewports >= 16
+during adapter enumeration even for single-viewport D3D9/D3D10/D3D11 titles,
+causing all DXVK games to fail with "Skipping: Device does not support
+required feature 'multiViewport'".
+
+Mesa 25.0.7 exposed multiViewport=true and maxViewports=MAX_VIEWPORTS on
+Adreno 610 while still using software multiview draw replay when
+!has_hw_multiview. Restore that behavior on a6xx while keeping software
+multiview emulation intact.
+---
+ src/freedreno/vulkan/tu_device.cc | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index de5f396..1ee8860 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -472,7 +472,7 @@ tu_get_features(struct tu_physical_device *pdevice,
+    features->wideLines = pdevice->info->props.line_width_max > 1.0;
+    features->largePoints = true;
+    features->alphaToOne = true;
+-   features->multiViewport = pdevice->info->props.has_hw_multiview;
++   features->multiViewport = true;
+    features->samplerAnisotropy = true;
+    features->textureCompressionETC2 = true;
+    features->textureCompressionASTC_LDR = true;
+@@ -1272,8 +1272,7 @@ tu_get_properties(struct tu_physical_device *pdevice,
+    props->maxDrawIndirectCount = UINT32_MAX;
+    props->maxSamplerLodBias = 4095.0 / 256.0; /* [-16, 15.99609375] */
+    props->maxSamplerAnisotropy = 16;
+-   props->maxViewports =
+-         pdevice->info->props.has_hw_multiview ? MAX_VIEWPORTS : 1;
++   props->maxViewports = MAX_VIEWPORTS;
+    props->maxViewportDimensions[0] =
+       props->maxViewportDimensions[1] = MAX_VIEWPORT_SIZE;
+    props->viewportBoundsRange[0] = INT16_MIN;

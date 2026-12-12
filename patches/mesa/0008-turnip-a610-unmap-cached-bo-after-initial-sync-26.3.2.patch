@@ -1,0 +1,29 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH] turnip: unmap non-coherent MSM_BO_CACHED BO after initial cache sync
+
+When allocating non-coherent VK_MEMORY_PROPERTY_HOST_CACHED_BIT memory
+(MSM_BO_CACHED), msm_bo_init() maps the BO via tu_bo_map(dev, bo, NULL) to
+clean dirty CPU cache lines with tu_bo_sync_cache(..., TU_MEM_SYNC_CACHE_TO_GPU)
+before the GPU can write into it, but never unmaps the BO afterwards.
+
+Leaving bo->map permanently populated at an arbitrary 64-bit address breaks
+VK_EXT_map_memory_placed (used by 32-bit Wine / winevulkan to map Vulkan
+memory below 4 GiB), causing tu_bo_map() in tu_knl.cc to fail with
+"Cannot remap BO to a different address" (VK_ERROR_MEMORY_MAP_FAILED).
+
+Call tu_bo_unmap(dev, bo, false) immediately after the initial cache sync so
+subsequent vkMapMemory / vkMapMemory2KHR(VK_MEMORY_MAP_PLACED_BIT_EXT) calls
+can place the mapping at any requested address.
+
+diff --git a/src/freedreno/vulkan/tu_knl_drm_msm.cc b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+index 7943da9..9208bca 100644
+--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+@@ -730,6 +730,7 @@ msm_bo_init(struct tu_device *dev,
+        * MSM already does this automatically for uncached (MSM_BO_WC) memory.
+        */
+       tu_bo_sync_cache(dev, bo, 0, VK_WHOLE_SIZE, TU_MEM_SYNC_CACHE_TO_GPU);
++      tu_bo_unmap(dev, bo, false);
+    }
+ 
+    return result;

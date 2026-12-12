@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 910f322..6c11779 100644
+index 49fa206..bbbf412 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -249,6 +249,9 @@ if(UNIX AND NOT (APPLE OR ANDROID) AND VULKAN)
+@@ -267,6 +267,9 @@ if(UNIX AND NOT (APPLE OR ANDROID) AND VULKAN)
  	elseif(USE_WAYLAND_WSI)
  		include_directories(${WAYLAND_INCLUDE_DIR})
  		add_compile_definitions(VK_USE_PLATFORM_WAYLAND_KHR)
@@ -13,7 +13,7 @@ index 910f322..6c11779 100644
  
  	if(USE_VULKAN_DISPLAY_KHR)
 diff --git a/Common/GPU/Vulkan/VulkanContext.cpp b/Common/GPU/Vulkan/VulkanContext.cpp
-index 9b38473..511b23a 100644
+index 054700e..df6eea4 100644
 --- a/Common/GPU/Vulkan/VulkanContext.cpp
 +++ b/Common/GPU/Vulkan/VulkanContext.cpp
 @@ -7,6 +7,10 @@
@@ -26,11 +26,15 @@ index 9b38473..511b23a 100644
 +#endif
  #include "Common/Log.h"
  #include "Common/GPU/Shader.h"
- #include "Common/GPU/Vulkan/VulkanContext.h"
-@@ -391,7 +395,210 @@ void VulkanContext::DestroySwapchain() {
- 	swapchainInited_ = false;
+ #include "Common/GPU/MiscTypes.h"
+@@ -492,7 +496,214 @@ void VulkanContext::DestroySwapchain() {
+ 	swapchainTransformMismatch_ = false;
  }
  
++#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
++#include <wayland-client.h>
++#include <dlfcn.h>
++#endif
 +#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
 +static void *g_duoDbusLib = nullptr;
 +static void *g_duoDbusConn = nullptr;
@@ -238,7 +242,7 @@ index 9b38473..511b23a 100644
  	if (surface_ != VK_NULL_HANDLE) {
  		vkDestroySurfaceKHR(instance_, surface_, nullptr);
  		surface_ = VK_NULL_HANDLE;
-@@ -1472,6 +1679,28 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
+@@ -1671,6 +1882,28 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
  		preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
  	}
  
@@ -264,14 +268,14 @@ index 9b38473..511b23a 100644
 +	}
 +#endif
 +
+ 	swapchainTransformMismatch_ = preTransform != surfCapabilities_.currentTransform;
+ 
  	// Only log transforms if relevant.
- 	if (surfCapabilities_.supportedTransforms != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
- 		std::string preTransformStr = surface_transforms_to_string(preTransform);
 diff --git a/Core/HLE/sceDisplay.cpp b/Core/HLE/sceDisplay.cpp
-index 9cc9bc7..794853d 100644
+index 5f52c8a..2538cba 100644
 --- a/Core/HLE/sceDisplay.cpp
 +++ b/Core/HLE/sceDisplay.cpp
-@@ -114,6 +114,24 @@ static int framerate;
+@@ -165,6 +165,24 @@ static int framerate;
  // 1.001f to compensate for the classic 59.94 NTSC framerate that the PSP seems to have.
  static double timePerVblank;
  
@@ -296,7 +300,7 @@ index 9cc9bc7..794853d 100644
  // Don't include this in the state, time increases regardless of state.
  static double curFrameTime;
  static double lastFrameTime;
-@@ -402,7 +420,7 @@ static void DoFrameDropLogging(float scaledTimestep) {
+@@ -584,7 +602,7 @@ static void DoFrameDropLogging(float scaledTimestep) {
  
  // All the throttling and frameskipping logic is here.
  // This is called just before we drop out of the main loop, in order to allow the submit and present to happen.
@@ -305,8 +309,8 @@ index 9cc9bc7..794853d 100644
  	PROFILE_THIS_SCOPE("timing");
  	*skipFrame = false;
  
-@@ -677,9 +695,9 @@ void __DisplayFlip(int cyclesLate) {
- 		gpuStats.numFlips++;
+@@ -935,9 +953,9 @@ void __DisplayFlip(int cyclesLate) {
+ 		gpuStats.totals.numFlips++;
  	}
  
 -	float scaledTimestep = (float)numVBlanksSinceFlip * timePerVblank;
@@ -317,7 +321,7 @@ index 9cc9bc7..794853d 100644
  	}
  	bool skipFrame;
  	DoFrameTiming(throttle, &skipFrame, scaledTimestep, nextFrame);
-@@ -1160,6 +1178,20 @@ static void __DisplaySetFramerate(void) {
+@@ -1515,6 +1533,20 @@ static void __DisplaySetFramerate(void) {
  	else
  		framerate = g_Config.iDisplayRefreshRate;
  

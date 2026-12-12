@@ -1,4 +1,4 @@
-# DuoLinux SM6125 (Cortex-A73 ARMv8.0-A) global Box64 0.4.5 dynarec defaults.
+# DuoLinux SM6125 (Cortex-A73 ARMv8.0-A) global Box64 0.4.5+ (main f79fa61cee71) dynarec defaults.
 # Placed BEFORE upstream per-app sections so fragile installers ([*setup*], [*install*])
 # and app-specific workarounds automatically override these defaults.
 # Empirically verified on 10.55.0.1:

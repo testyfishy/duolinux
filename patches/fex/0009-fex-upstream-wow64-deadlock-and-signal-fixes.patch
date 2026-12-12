@@ -1,0 +1,892 @@
+From a14cf5229aab565f0b248ab231b0394c7070b2cb Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Fri, 11 Dec 2026 21:36:20 -0700
+Subject: [PATCH] FEX upstream cherry-picks: WOW64 ThreadCreationMutex deadlock
+ (74270a77e8), signal sa_mask (23a6a1e26d), EmulatedFDManager heterogeneous
+ lookup (c8fc6e91fc)
+
+---
+ FEXCore/include/FEXCore/fextl/unordered_map.h |  12 +-
+ .../EmulatedFiles/EmulatedFiles.cpp           |   7 +-
+ .../EmulatedFiles/EmulatedFiles.h             |   2 +-
+ .../LinuxSyscalls/SignalDelegator.cpp         |  56 ++++++--
+ .../LinuxSyscalls/SignalDelegator.h           |  18 +--
+ .../SignalDelegator/GuestFramesManagement.cpp |  44 ++++++-
+ Source/Windows/WOW64/Module.cpp               | 101 +++++++++-----
+ unittests/FEXLinuxTests/Known_Failures        |   6 -
+ .../tests/signal/sigtest_sigmask.cpp          |  19 +++
+ unittests/POSIX/Disabled_Tests                | 123 ------------------
+ unittests/POSIX/Known_Failures                | 123 ------------------
+ 11 files changed, 200 insertions(+), 311 deletions(-)
+
+diff --git a/FEXCore/include/FEXCore/fextl/unordered_map.h b/FEXCore/include/FEXCore/fextl/unordered_map.h
+index 7090207..2d23d00 100644
+--- a/FEXCore/include/FEXCore/fextl/unordered_map.h
++++ b/FEXCore/include/FEXCore/fextl/unordered_map.h
+@@ -5,7 +5,17 @@
+ #include <unordered_map>
+ 
+ namespace fextl {
+-template<class Key, class T, class Hash = std::hash<Key>, class KeyEqual = std::equal_to<Key>, class Allocator = fextl::FEXAlloc<std::pair<const Key, T>>>
++
++struct StringHasher {
++  using is_transparent = void;
++
++  // Allow hashing of char* without string allocation
++  [[nodiscard]] size_t operator()(const std::string_view sv) const noexcept {
++    return std::hash<std::string_view> {}(sv);
++  }
++};
++
++template<class Key, class T, class Hash = std::hash<Key>, class KeyEqual = std::equal_to<>, class Allocator = fextl::FEXAlloc<std::pair<const Key, T>>>
+ using unordered_map = std::unordered_map<Key, T, Hash, KeyEqual, Allocator>;
+ 
+ template<class Key, class T, class Hash = std::hash<Key>, class KeyEqual = std::equal_to<Key>, class Allocator = fextl::FEXAlloc<std::pair<const Key, T>>>
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.cpp
+index 2095d4d..9eb0706 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.cpp
+@@ -603,11 +603,12 @@ EmulatedFDManager::EmulatedFDManager(FEXCore::Context::Context* ctx)
+ EmulatedFDManager::~EmulatedFDManager() {}
+ 
+ int32_t EmulatedFDManager::Open(const char* pathname, int flags, uint32_t mode) {
+-  auto Creator = FDReadCreators.end();
+-  if (pathname) {
+-    Creator = FDReadCreators.find(pathname);
++  if (!pathname) {
++    return -1;
+   }
+ 
++  const auto Creator = FDReadCreators.find(pathname);
++
+   if (Creator == FDReadCreators.end()) {
+     return -1;
+   }
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.h
+index 8542323..3996558 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.h
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/EmulatedFiles/EmulatedFiles.h
+@@ -31,7 +31,7 @@ private:
+   std::once_flag cpu_info_initialized {};
+   fextl::string cpu_info {};
+   using FDReadStringFunc = std::function<int32_t(FEXCore::Context::Context* ctx, int32_t fd, const char* pathname, int32_t flags, mode_t mode)>;
+-  fextl::unordered_map<fextl::string, FDReadStringFunc> FDReadCreators;
++  fextl::unordered_map<fextl::string, FDReadStringFunc, fextl::StringHasher> FDReadCreators;
+ 
+   static int32_t ProcAuxv(FEXCore::Context::Context* ctx, int32_t fd, const char* pathname, int32_t flags, mode_t mode);
+   const uint32_t ThreadsConfig;
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
+index 345f4d8..3f90b7a 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
+@@ -198,6 +198,9 @@ ArchHelpers::Context::ContextBackup* SignalDelegator::StoreThreadState(FEXCore::
+   return Context;
+ }
+ 
++// Forward declare so we can call it in RestoreThreadState
++static void CheckForPendingSignals(const FEX::HLE::ThreadStateObject* Thread);
++
+ void SignalDelegator::RestoreThreadState(FEXCore::Core::InternalThreadState* Thread, void* ucontext, RestoreType Type) {
+   uint64_t OldSP {};
+   if (Type == RestoreType::TYPE_PAUSE) [[unlikely]] {
+@@ -288,15 +291,32 @@ void SignalDelegator::RestoreThreadState(FEXCore::Core::InternalThreadState* Thr
+       // We can't currently support this since it might result in tearing without real state reconstruction
+     }
+ 
++    uint64_t FrameSigMask {};
+     if (Is64BitMode) {
+-      RestoreFrame_x64(Thread, Context, Frame, ucontext);
++      RestoreFrame_x64(Thread, Context, Frame, ucontext, &FrameSigMask);
+     } else {
+       if (Type == RestoreType::TYPE_NONREALTIME) {
+-        RestoreFrame_ia32(Thread, Context, Frame, ucontext);
++        RestoreFrame_ia32(Thread, Context, Frame, ucontext, &FrameSigMask);
+       } else {
+-        RestoreRTFrame_ia32(Thread, Context, Frame, ucontext);
++        RestoreRTFrame_ia32(Thread, Context, Frame, ucontext, &FrameSigMask);
+       }
+     }
++
++    // Replace our view of the guest's signal mask with the mask from the signal frame.
++    // SIGKILL and SIGSTOP are removed first, to match kernel semantics.
++    auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
++    auto& GuestSigMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
++    const uint64_t SigKillMask = 1ULL << (SIGKILL - 1);
++    const uint64_t SigStopMask = 1ULL << (SIGSTOP - 1);
++    GuestSigMask = FrameSigMask & ~(SigKillMask | SigStopMask);
++
++    // Requeue signals that landed while the signal handler was running,
++    // and have been unblocked by the new signal mask.
++    const uint64_t Unblocked = ThreadObject->SignalInfo.PendingSignals & ~GuestSigMask;
++    if (Unblocked != 0) {
++      ::syscall(SYS_rt_sigprocmask, SIG_BLOCK, &Unblocked, nullptr, sizeof(Unblocked));
++      CheckForPendingSignals(ThreadObject);
++    }
+   }
+ }
+ 
+@@ -377,17 +397,38 @@ bool SignalDelegator::HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadS
+   ContextBackup->OriginalRIP = Thread->CurrentFrame->State.rip;
+   uint32_t eflags = CTX->ReconstructCompactedEFLAGS(Thread, false, nullptr, 0);
+ 
++  // Fetch the current guest signal mask so we can pass it to the signal frame setup functions
++  auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
++  uint64_t GuestSigMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
++
+   if (Is64BitMode) {
+-    NewGuestSP = SetupFrame_x64(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags);
++    NewGuestSP =
++      SetupFrame_x64(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags, GuestSigMask);
+   } else {
+     const bool SigInfoFrame = (GuestAction->sa_flags & SA_SIGINFO) == SA_SIGINFO;
+     if (SigInfoFrame) {
+-      NewGuestSP = SetupRTFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags);
++      NewGuestSP = SetupRTFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP,
++                                     eflags, GuestSigMask);
+     } else {
+-      NewGuestSP = SetupFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags);
++      NewGuestSP =
++        SetupFrame_ia32(Thread, ContextBackup, Frame, Signal, HostSigInfo, ucontext, GuestAction, GuestStack, NewGuestSP, eflags, GuestSigMask);
+     }
+   }
+ 
++  // While a signal handler executes, the kernel blocks reentrant signals
++  // of the same type (modulo SA_NODEFER), as well as any signals specified in the sa_mask,
++  // so we need to match those semantics here by updating our view of the guest's signal mask.
++  const uint64_t SigKillMask = 1ULL << (SIGKILL - 1);
++  const uint64_t SigStopMask = 1ULL << (SIGSTOP - 1);
++  GuestSigMask |= GuestAction->sa_mask.Val & ~(SigKillMask | SigStopMask);
++
++  if (!(GuestAction->sa_flags & SA_NODEFER)) {
++    GuestSigMask |= 1ULL << (Signal - 1);
++  }
++
++  // Update the guest's signal mask to match what the kernel would have done
++  ThreadObject->SignalInfo.CurrentSignalMask.Val = GuestSigMask;
++
+   Frame->State.rip = reinterpret_cast<uint64_t>(GuestAction->sigaction_handler.sigaction);
+   Frame->State.gregs[FEXCore::X86State::REG_RSP] = NewGuestSP;
+ 
+@@ -1340,9 +1381,6 @@ uint64_t SignalDelegator::GuestSigSuspend(FEX::HLE::ThreadStateObject* Thread, u
+   uint64_t Result = sigsuspend(&HostSet);
+ 
+   // Restore Previous signal mask we are emulating
+-  // XXX: Might be unsafe if the signal handler adjusted the thread's signal mask
+-  // But since we don't support the guest adjusting the mask through the context object
+-  // then this is safe-ish
+   Thread->SignalInfo.CurrentSignalMask = Thread->SignalInfo.PreviousSuspendMask;
+ 
+   CheckForPendingSignals(Thread);
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.h
+index 9e6820b..4acb8c7 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.h
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.h
+@@ -261,26 +261,26 @@ private:
+   };
+ 
+   void RestoreFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
+-                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext);
++                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask);
+   void RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
+-                         FEXCore::Core::CpuStateFrame* Frame, void* ucontext);
++                         FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask);
+   void RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
+-                           FEXCore::Core::CpuStateFrame* Frame, void* ucontext);
++                           FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask);
+ 
+   ///< Setup the signal frame for x64.
+   uint64_t SetupFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
+-                          FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
+-                          GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags);
++                          FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext, GuestSigAction* GuestAction,
++                          stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags, uint64_t GuestSigMask);
+ 
+   ///< Setup the signal frame for a 32-bit signal without SA_SIGINFO.
+   uint64_t SetupFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
+-                           FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
+-                           GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags);
++                           FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext, GuestSigAction* GuestAction,
++                           stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags, uint64_t GuestSigMask);
+ 
+   ///< Setup the signal frame for a 32-bit signal with SA_SIGINFO.
+   uint64_t SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
+-                             FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
+-                             GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags);
++                             FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext, GuestSigAction* GuestAction,
++                             stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags, uint64_t GuestSigMask);
+ 
+   enum class RestoreType {
+     TYPE_REALTIME,    ///< Signal restore type is from a `realtime` signal.
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp
+index fa62609..5458d20 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp
+@@ -123,7 +123,7 @@ static void SetXStateInfo(T* xstate, bool is_avx_enabled) {
+ }
+ 
+ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
+-                                       FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
++                                       FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask) {
+   auto* guest_uctx = reinterpret_cast<FEXCore::x86_64::ucontext_t*>(Context->UContextLocation);
+   [[maybe_unused]] auto* guest_siginfo = reinterpret_cast<siginfo_t*>(Context->SigInfoLocation);
+ 
+@@ -203,10 +203,15 @@ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Threa
+       memcpy(&Frame->State.mm[modulo_i], &fpstate->_st[i], sizeof(Frame->State.mm[0]));
+     }
+   }
++
++  // Pass back the signal mask from the frame since the guest may have modified it.
++  if (GuestSigMask) {
++    *GuestSigMask = guest_uctx->uc_sigmask.val[0];
++  }
+ }
+ 
+ void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
+-                                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
++                                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask) {
+   SigFrame_i32* guest_uctx = reinterpret_cast<SigFrame_i32*>(Context->UContextLocation);
+   // If the guest modified the RIP then we need to take special precautions here
+   if (Context->OriginalRIP != guest_uctx->sc.ip || Context->FaultToTopAndGeneratedException) {
+@@ -281,10 +286,15 @@ void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thre
+       memcpy(&Frame->State.mm[modulo_i], &fpstate->_st[i], 10);
+     }
+   }
++
++  // Pass back the signal mask from the frame since the guest may have modified it.
++  if (GuestSigMask) {
++    *GuestSigMask = (static_cast<uint64_t>(guest_uctx->extramask[0]) << 32) | guest_uctx->sc.oldmask;
++  }
+ }
+ 
+ void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
+-                                          FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
++                                          FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask) {
+   RTSigFrame_i32* guest_uctx = reinterpret_cast<RTSigFrame_i32*>(Context->UContextLocation);
+   // If the guest modified the RIP then we need to take special precautions here
+   if (Context->OriginalRIP != guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_EIP] || Context->FaultToTopAndGeneratedException) {
+@@ -360,11 +370,17 @@ void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Th
+       memcpy(&Frame->State.mm[modulo_i], &fpstate->_st[i], 10);
+     }
+   }
++
++  // Pass back the signal mask from the frame since the guest may have modified it.
++  if (GuestSigMask) {
++    *GuestSigMask = guest_uctx->uc.uc_sigmask.val[0];
++  }
+ }
+ 
+ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
+                                          FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
+-                                         GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
++                                         GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags,
++                                         uint64_t GuestSigMask) {
+ 
+   // Back up past the redzone, which is 128bytes
+   // 32-bit doesn't have a redzone
+@@ -499,6 +515,10 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
+   guest_uctx->uc_stack.ss_sp = GuestStack->ss_sp;
+   guest_uctx->uc_stack.ss_size = GuestStack->ss_size;
+ 
++  // Save the signal mask in the frame so the handler can see it,
++  // and so sigreturn can restore it.
++  guest_uctx->uc_sigmask.val[0] = GuestSigMask;
++
+   // Apparently RAX is always set to zero in case of badly misbehaving C applications and variadics.
+   Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
+   Frame->State.gregs[FEXCore::X86State::REG_RDI] = Signal;
+@@ -522,7 +542,8 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
+ 
+ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
+                                           FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
+-                                          GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
++                                          GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags,
++                                          uint64_t GuestSigMask) {
+ 
+   const uint64_t SignalReturn = reinterpret_cast<uint64_t>(VDSOPointers.VDSO_kernel_sigreturn);
+ 
+@@ -578,6 +599,12 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
+   guest_uctx->sc.flags = eflags;
+   guest_uctx->sc.sp_at_signal = 0;
+ 
++  // Save the signal mask in the frame so the handler can see it,
++  // and so sigreturn can restore it.
++  // NB: We have to split it since the fields are only 32-bit here.
++  guest_uctx->sc.oldmask = static_cast<uint32_t>(GuestSigMask);
++  guest_uctx->extramask[0] = static_cast<uint32_t>(GuestSigMask >> 32);
++
+ #define COPY_REG(x, y) guest_uctx->sc.x = Frame->State.gregs[FEXCore::X86State::REG_##y];
+   COPY_REG(di, RDI);
+   COPY_REG(si, RSI);
+@@ -653,7 +680,8 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
+ 
+ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
+                                             FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
+-                                            GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
++                                            GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags,
++                                            uint64_t GuestSigMask) {
+ 
+   const uint64_t SignalReturn = reinterpret_cast<uint64_t>(VDSOPointers.VDSO_kernel_rt_sigreturn);
+ 
+@@ -760,6 +788,10 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState*
+   guest_uctx->uc.uc_stack.ss_sp = static_cast<uint32_t>(reinterpret_cast<uint64_t>(GuestStack->ss_sp));
+   guest_uctx->uc.uc_stack.ss_size = GuestStack->ss_size;
+ 
++  // Save the signal mask in the frame so the handler can see it,
++  // and so sigreturn can restore it.
++  guest_uctx->uc.uc_sigmask.val[0] = GuestSigMask;
++
+   // Setup siginfo
+   if (ContextBackup->FaultToTopAndGeneratedException) {
+     guest_uctx->info.si_signo = Frame->SynchronousFaultData.Signal;
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 91f2ec0..9d60408 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -199,6 +199,33 @@ void HandleImageUnmap(uint64_t Address, uint64_t Size) {
+ } // namespace
+ 
+ namespace Context {
++
++void LoadStateFromWowContext(FEXCore::Core::InternalThreadState* Thread);
++enum class NeedStateSave {
++  True,
++  False,
++};
++
++void LockJITContext(Context::NeedStateSave NeedSave = Context::NeedStateSave::True) {
++  TLS TLS = GetTLS();
++  TLS.CpuArea()->InSimulation = -1;
++  if (NeedSave == Context::NeedStateSave::True) {
++    LoadStateFromWowContext(TLS.ThreadState());
++  }
++}
++
++void UnlockJITContext() {
++  CHPE_V2_CPU_AREA_INFO* CpuArea = GetTLS().CpuArea();
++  CpuArea->InSimulation = 0;
++  if (*CpuArea->SuspendDoorbell) {
++    CONTEXT ResumeContext;
++    RtlCaptureContext(&ResumeContext);
++    if (*CpuArea->SuspendDoorbell) {
++      NtContinue(&ResumeContext, FALSE);
++    }
++  }
++}
++
+ void LoadStateFromWowContext(FEXCore::Core::InternalThreadState* Thread) {
+   auto& State = Thread->CurrentFrame->State;
+   WOW64_CONTEXT* Context = GetWow64Context();
+@@ -433,24 +460,6 @@ bool HandleUnalignedAccess(CONTEXT* Context) {
+   return Result.has_value();
+ }
+ 
+-void LockJITContext() {
+-  TLS TLS = GetTLS();
+-  TLS.CpuArea()->InSimulation = -1;
+-  LoadStateFromWowContext(TLS.ThreadState());
+-}
+-
+-void UnlockJITContext() {
+-  CHPE_V2_CPU_AREA_INFO* CpuArea = GetTLS().CpuArea();
+-  CpuArea->InSimulation = 0;
+-  if (*CpuArea->SuspendDoorbell) {
+-    CONTEXT ResumeContext;
+-    RtlCaptureContext(&ResumeContext);
+-    if (*CpuArea->SuspendDoorbell) {
+-      NtContinue(&ResumeContext, FALSE);
+-    }
+-  }
+-}
+-
+ bool HandleSuspendInterrupt(CONTEXT* Context) {
+   static constexpr uint32_t SuspendTrapMagic {0xD4395FC0}; // brk #0xCAFE
+   if (*reinterpret_cast<uint32_t*>(Context->Pc) != SuspendTrapMagic) {
+@@ -981,22 +990,35 @@ NTSTATUS BTCpuResetToConsistentState(EXCEPTION_POINTERS* Ptrs) {
+ }
+ 
+ void BTCpuFlushInstructionCache2(const void* Address, SIZE_T Size) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
+-  InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  Context::LockJITContext(Context::NeedStateSave::False);
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  }
++  Context::UnlockJITContext();
+ }
+ 
+ void BTCpuFlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
+-  InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  Context::LockJITContext(Context::NeedStateSave::False);
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  }
++  Context::UnlockJITContext();
+ }
+ 
+ void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
+-  InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  Context::LockJITContext(Context::NeedStateSave::False);
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  }
++  Context::UnlockJITContext();
+ }
+ 
+ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, ULONG Status) {
+   if (!After) {
++    Context::LockJITContext(Context::NeedStateSave::False);
+     ThreadCreationMutex.lock();
+   } else {
+     // MEM_RESET(_UNDO) ignores the passed permissions.
+@@ -1011,39 +1033,49 @@ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot,
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
+     ThreadCreationMutex.unlock();
++    Context::UnlockJITContext();
+   }
+ }
+ 
+ void BTCpuNotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After, ULONG Status) {
+   if (!After) {
++    Context::LockJITContext(Context::NeedStateSave::False);
+     ThreadCreationMutex.lock();
+   } else {
+     if (!Status) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
+     ThreadCreationMutex.unlock();
++    Context::UnlockJITContext();
+   }
+ }
+ 
+ void BTCpuNotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, ULONG Status) {
+   if (!After) {
++    Context::LockJITContext(Context::NeedStateSave::False);
+     ThreadCreationMutex.lock();
+   } else {
+     if (!Status) {
+       InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), true);
+     }
+     ThreadCreationMutex.unlock();
++    Context::UnlockJITContext();
+   }
+ }
+ 
+ NTSTATUS BTCpuNotifyMapViewOfSection(void* Unk1, void* Address, void* Unk2, SIZE_T Size, ULONG AllocType, ULONG Prot) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
+-  HandleImageMap(reinterpret_cast<uint64_t>(Address));
++  Context::LockJITContext(Context::NeedStateSave::False);
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    HandleImageMap(reinterpret_cast<uint64_t>(Address));
++  }
++  Context::UnlockJITContext();
+   return STATUS_SUCCESS;
+ }
+ 
+ void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {
+   if (!After) {
++    Context::LockJITContext(Context::NeedStateSave::False);
+     ThreadCreationMutex.lock();
+     auto [Start, Size] = InvalidationTracker->InvalidateContainingSection(reinterpret_cast<uint64_t>(Address), true);
+     if (Size) {
+@@ -1051,6 +1083,7 @@ void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {
+     }
+   } else {
+     ThreadCreationMutex.unlock();
++    Context::UnlockJITContext();
+   }
+ }
+ 
+@@ -1062,14 +1095,22 @@ void BTCpuNotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After,
+ 
+   // See arm64ec `BTCpu64NotifyReadFile` for why this like this.
+   if (After && Status == STATUS_SUCCESS) {
+-    std::scoped_lock Lock(ThreadCreationMutex);
+-    InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++    Context::LockJITContext(Context::NeedStateSave::False);
++    {
++      std::scoped_lock Lock(ThreadCreationMutex);
++      InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++    }
++    Context::UnlockJITContext();
+   }
+ }
+ 
+ void BTCpuNotifyProcessExecuteFlagsChange(ULONG Flags) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
+-  InvalidationTracker->HandleProcessExecuteFlagsChange(Flags);
++  Context::LockJITContext(Context::NeedStateSave::False);
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    InvalidationTracker->HandleProcessExecuteFlagsChange(Flags);
++  }
++  Context::UnlockJITContext();
+ }
+ 
+ BOOLEAN WINAPI BTCpuIsProcessorFeaturePresent(UINT Feature) {
+diff --git a/unittests/FEXLinuxTests/Known_Failures b/unittests/FEXLinuxTests/Known_Failures
+index 9fcd3dd..f3e556a 100644
+--- a/unittests/FEXLinuxTests/Known_Failures
++++ b/unittests/FEXLinuxTests/Known_Failures
+@@ -14,12 +14,6 @@ synchronous-signal-block.64
+ ### Failing Tests ###
+ ###
+ 
+-# these will be fixed with FEX_TICKET(1725)
+-sigtest_samask.32
+-sigtest_samask.64
+-sigtest_sigmask.32
+-sigtest_sigmask.64
+-
+ # Disabled since FEX's FaultSafeMemcpy is intentionally stub-implemented
+ syscalls_efault.32
+ syscalls_efault.64
+diff --git a/unittests/FEXLinuxTests/tests/signal/sigtest_sigmask.cpp b/unittests/FEXLinuxTests/tests/signal/sigtest_sigmask.cpp
+index 16f8b32..7f382ea 100644
+--- a/unittests/FEXLinuxTests/tests/signal/sigtest_sigmask.cpp
++++ b/unittests/FEXLinuxTests/tests/signal/sigtest_sigmask.cpp
+@@ -8,6 +8,7 @@
+ 
+ volatile bool loop = false;
+ volatile bool inhandler = false;
++volatile bool frame_correct = false;
+ 
+ #define SIGN SIGTSTP
+ 
+@@ -22,6 +23,10 @@ void sig_handler(int signum, siginfo_t* info, void* context) {
+   raise(signum);
+ 
+   auto uctx = (ucontext_t*)context;
++  // Check that sigmask was propagated correctly
++  const bool has_blocked_signal = sigismember(&uctx->uc_sigmask, SIGUSR1) == 1;
++  const bool has_handler_signal = sigismember(&uctx->uc_sigmask, signum) == 1;
++  frame_correct = has_blocked_signal && !has_handler_signal;
+   sigfillset(&uctx->uc_sigmask);
+ }
+ 
+@@ -32,6 +37,12 @@ TEST_CASE("Signals: sigmask") {
+   act.sa_sigaction = &sig_handler;
+   REQUIRE(sigaction(SIGN, &act, NULL) == 0);
+ 
++  // Block a signal so we can check in the signal handler that the mask is correct
++  sigset_t blocked;
++  sigemptyset(&blocked);
++  sigaddset(&blocked, SIGUSR1);
++  REQUIRE(sigprocmask(SIG_BLOCK, &blocked, NULL) == 0);
++
+   loop = true;
+   while (loop) {
+     printf("Inside main loop, raising signal\n");
+@@ -40,4 +51,12 @@ TEST_CASE("Signals: sigmask") {
+     // Ensure the signal got indeed raised
+     REQUIRE_FALSE(loop);
+   }
++  CHECK(frame_correct);
++
++  // Check that the signal mask is correct after the handler returns
++  sigset_t current;
++  sigprocmask(0, NULL, &current);
++  CHECK(sigismember(&current, SIGN) == 1);
++  CHECK(sigismember(&current, SIGKILL) == 0);
++  CHECK(sigismember(&current, SIGSTOP) == 0);
+ }
+diff --git a/unittests/POSIX/Disabled_Tests b/unittests/POSIX/Disabled_Tests
+index 600fc33..2d137c3 100644
+--- a/unittests/POSIX/Disabled_Tests
++++ b/unittests/POSIX/Disabled_Tests
+@@ -195,103 +195,11 @@ src-conformance-interfaces-shm_open-29-1.test
+ src-conformance-interfaces-shm_open-6-1.test
+ 
+ # These use signals and will fail on x86-64
+-conformance-interfaces-sigaction-8-1.test
+-conformance-interfaces-sigaction-8-10.test
+-conformance-interfaces-sigaction-8-11.test
+-conformance-interfaces-sigaction-8-12.test
+-conformance-interfaces-sigaction-8-13.test
+-conformance-interfaces-sigaction-8-14.test
+-conformance-interfaces-sigaction-8-15.test
+-conformance-interfaces-sigaction-8-16.test
+-conformance-interfaces-sigaction-8-17.test
+-conformance-interfaces-sigaction-8-18.test
+-conformance-interfaces-sigaction-8-19.test
+-conformance-interfaces-sigaction-8-2.test
+-conformance-interfaces-sigaction-8-20.test
+-conformance-interfaces-sigaction-8-21.test
+-conformance-interfaces-sigaction-8-22.test
+-conformance-interfaces-sigaction-8-23.test
+-conformance-interfaces-sigaction-8-24.test
+-conformance-interfaces-sigaction-8-25.test
+-conformance-interfaces-sigaction-8-26.test
+-conformance-interfaces-sigaction-8-3.test
+-conformance-interfaces-sigaction-8-4.test
+-conformance-interfaces-sigaction-8-5.test
+-conformance-interfaces-sigaction-8-6.test
+-conformance-interfaces-sigaction-8-7.test
+-conformance-interfaces-sigaction-8-8.test
+-conformance-interfaces-sigaction-8-9.test
+-conformance-interfaces-sigaction-12-27.test
+-conformance-interfaces-sigaction-12-28.test
+-conformance-interfaces-sigaction-12-29.test
+-conformance-interfaces-sigaction-12-30.test
+-conformance-interfaces-sigaction-12-31.test
+-conformance-interfaces-sigaction-12-32.test
+-conformance-interfaces-sigaction-12-33.test
+-conformance-interfaces-sigaction-12-34.test
+-conformance-interfaces-sigaction-12-35.test
+-conformance-interfaces-sigaction-12-36.test
+-conformance-interfaces-sigaction-12-37.test
+-conformance-interfaces-sigaction-12-38.test
+-conformance-interfaces-sigaction-12-39.test
+-conformance-interfaces-sigaction-12-40.test
+-conformance-interfaces-sigaction-12-41.test
+-conformance-interfaces-sigaction-12-42.test
+-conformance-interfaces-sigaction-12-43.test
+-conformance-interfaces-sigaction-12-44.test
+-conformance-interfaces-sigaction-12-45.test
+-conformance-interfaces-sigaction-12-46.test
+-conformance-interfaces-sigaction-12-47.test
+-conformance-interfaces-sigaction-12-48.test
+-conformance-interfaces-sigaction-12-49.test
+-conformance-interfaces-sigaction-12-50.test
+-conformance-interfaces-sigaction-12-51.test
+-conformance-interfaces-sigaction-12-52.test
+-conformance-interfaces-sigaction-13-1.test
+-conformance-interfaces-sigaction-13-10.test
+-conformance-interfaces-sigaction-13-11.test
+-conformance-interfaces-sigaction-13-12.test
+-conformance-interfaces-sigaction-13-13.test
+-conformance-interfaces-sigaction-13-14.test
+-conformance-interfaces-sigaction-13-15.test
+-conformance-interfaces-sigaction-13-16.test
+-conformance-interfaces-sigaction-13-17.test
+-conformance-interfaces-sigaction-13-18.test
+-conformance-interfaces-sigaction-13-19.test
+-conformance-interfaces-sigaction-13-2.test
+-conformance-interfaces-sigaction-13-20.test
+-conformance-interfaces-sigaction-13-21.test
+-conformance-interfaces-sigaction-13-22.test
+-conformance-interfaces-sigaction-13-23.test
+-conformance-interfaces-sigaction-13-24.test
+-conformance-interfaces-sigaction-13-25.test
+-conformance-interfaces-sigaction-13-26.test
+-conformance-interfaces-sigaction-13-3.test
+-conformance-interfaces-sigaction-13-4.test
+-conformance-interfaces-sigaction-13-5.test
+-conformance-interfaces-sigaction-13-6.test
+-conformance-interfaces-sigaction-13-7.test
+-conformance-interfaces-sigaction-13-8.test
+-conformance-interfaces-sigaction-13-9.test
+-conformance-interfaces-sigaltstack-1-1.test
+-conformance-interfaces-sigaltstack-6-1.test
+-conformance-interfaces-sigaltstack-7-1.test
+ conformance-interfaces-sigaltstack-9-1.test
+-conformance-interfaces-signal-3-1.test
+-conformance-interfaces-sigset-3-1.test
+-conformance-interfaces-sigset-4-1.test
+-conformance-interfaces-sigset-5-1.test
+-conformance-interfaces-raise-10000-1.test
+-conformance-interfaces-raise-2-1.test
+-
+-# Signals change this behaviour
+-conformance-interfaces-sigpending-1-1.test
+-conformance-interfaces-sigpending-2-1.test
+ 
+ # Both of these pass signals in their handler
+ # Since we exit the signal handler our sa_mask changes
+ # and we don't currently resolve this
+-conformance-interfaces-sigpending-1-2.test
+ conformance-interfaces-sigpending-1-3.test
+ 
+ # Causes long timeout with signal change
+@@ -345,37 +253,6 @@ conformance-interfaces-killpg-8-1.test
+ # If the kernel is doing other things then this 10ms time is too strict and fails periodically
+ conformance-interfaces-sigtimedwait-1-1.test
+ 
+-# We accidentally pass through signals to the guest that shouldn't be
+-conformance-interfaces-sigsuspend-1-1.test
+-
+-# Received signal in handler even though it should be masked
+-conformance-interfaces-sigaction-25-1.test
+-conformance-interfaces-sigaction-25-2.test
+-conformance-interfaces-sigaction-25-3.test
+-conformance-interfaces-sigaction-25-4.test
+-conformance-interfaces-sigaction-25-5.test
+-conformance-interfaces-sigaction-25-6.test
+-conformance-interfaces-sigaction-25-7.test
+-conformance-interfaces-sigaction-25-8.test
+-conformance-interfaces-sigaction-25-9.test
+-conformance-interfaces-sigaction-25-10.test
+-conformance-interfaces-sigaction-25-11.test
+-conformance-interfaces-sigaction-25-12.test
+-conformance-interfaces-sigaction-25-13.test
+-conformance-interfaces-sigaction-25-14.test
+-conformance-interfaces-sigaction-25-15.test
+-conformance-interfaces-sigaction-25-16.test
+-conformance-interfaces-sigaction-25-17.test
+-conformance-interfaces-sigaction-25-18.test
+-conformance-interfaces-sigaction-25-19.test
+-conformance-interfaces-sigaction-25-20.test
+-conformance-interfaces-sigaction-25-21.test
+-conformance-interfaces-sigaction-25-22.test
+-conformance-interfaces-sigaction-25-23.test
+-conformance-interfaces-sigaction-25-24.test
+-conformance-interfaces-sigaction-25-25.test
+-conformance-interfaces-sigaction-25-26.test
+-
+ # This test is flakey on the interpreter
+ conformance-behavior-WIFEXITED-1-3.test
+ 
+diff --git a/unittests/POSIX/Known_Failures b/unittests/POSIX/Known_Failures
+index eb1ee75..4e1c841 100644
+--- a/unittests/POSIX/Known_Failures
++++ b/unittests/POSIX/Known_Failures
+@@ -191,103 +191,11 @@ src-conformance-interfaces-shm_open-29-1.test
+ src-conformance-interfaces-shm_open-6-1.test
+ 
+ # These use signals and will fail on x86-64
+-conformance-interfaces-sigaction-8-1.test
+-conformance-interfaces-sigaction-8-10.test
+-conformance-interfaces-sigaction-8-11.test
+-conformance-interfaces-sigaction-8-12.test
+-conformance-interfaces-sigaction-8-13.test
+-conformance-interfaces-sigaction-8-14.test
+-conformance-interfaces-sigaction-8-15.test
+-conformance-interfaces-sigaction-8-16.test
+-conformance-interfaces-sigaction-8-17.test
+-conformance-interfaces-sigaction-8-18.test
+-conformance-interfaces-sigaction-8-19.test
+-conformance-interfaces-sigaction-8-2.test
+-conformance-interfaces-sigaction-8-20.test
+-conformance-interfaces-sigaction-8-21.test
+-conformance-interfaces-sigaction-8-22.test
+-conformance-interfaces-sigaction-8-23.test
+-conformance-interfaces-sigaction-8-24.test
+-conformance-interfaces-sigaction-8-25.test
+-conformance-interfaces-sigaction-8-26.test
+-conformance-interfaces-sigaction-8-3.test
+-conformance-interfaces-sigaction-8-4.test
+-conformance-interfaces-sigaction-8-5.test
+-conformance-interfaces-sigaction-8-6.test
+-conformance-interfaces-sigaction-8-7.test
+-conformance-interfaces-sigaction-8-8.test
+-conformance-interfaces-sigaction-8-9.test
+-conformance-interfaces-sigaction-12-27.test
+-conformance-interfaces-sigaction-12-28.test
+-conformance-interfaces-sigaction-12-29.test
+-conformance-interfaces-sigaction-12-30.test
+-conformance-interfaces-sigaction-12-31.test
+-conformance-interfaces-sigaction-12-32.test
+-conformance-interfaces-sigaction-12-33.test
+-conformance-interfaces-sigaction-12-34.test
+-conformance-interfaces-sigaction-12-35.test
+-conformance-interfaces-sigaction-12-36.test
+-conformance-interfaces-sigaction-12-37.test
+-conformance-interfaces-sigaction-12-38.test
+-conformance-interfaces-sigaction-12-39.test
+-conformance-interfaces-sigaction-12-40.test
+-conformance-interfaces-sigaction-12-41.test
+-conformance-interfaces-sigaction-12-42.test
+-conformance-interfaces-sigaction-12-43.test
+-conformance-interfaces-sigaction-12-44.test
+-conformance-interfaces-sigaction-12-45.test
+-conformance-interfaces-sigaction-12-46.test
+-conformance-interfaces-sigaction-12-47.test
+-conformance-interfaces-sigaction-12-48.test
+-conformance-interfaces-sigaction-12-49.test
+-conformance-interfaces-sigaction-12-50.test
+-conformance-interfaces-sigaction-12-51.test
+-conformance-interfaces-sigaction-12-52.test
+-conformance-interfaces-sigaction-13-1.test
+-conformance-interfaces-sigaction-13-10.test
+-conformance-interfaces-sigaction-13-11.test
+-conformance-interfaces-sigaction-13-12.test
+-conformance-interfaces-sigaction-13-13.test
+-conformance-interfaces-sigaction-13-14.test
+-conformance-interfaces-sigaction-13-15.test
+-conformance-interfaces-sigaction-13-16.test
+-conformance-interfaces-sigaction-13-17.test
+-conformance-interfaces-sigaction-13-18.test
+-conformance-interfaces-sigaction-13-19.test
+-conformance-interfaces-sigaction-13-2.test
+-conformance-interfaces-sigaction-13-20.test
+-conformance-interfaces-sigaction-13-21.test
+-conformance-interfaces-sigaction-13-22.test
+-conformance-interfaces-sigaction-13-23.test
+-conformance-interfaces-sigaction-13-24.test
+-conformance-interfaces-sigaction-13-25.test
+-conformance-interfaces-sigaction-13-26.test
+-conformance-interfaces-sigaction-13-3.test
+-conformance-interfaces-sigaction-13-4.test
+-conformance-interfaces-sigaction-13-5.test
+-conformance-interfaces-sigaction-13-6.test
+-conformance-interfaces-sigaction-13-7.test
+-conformance-interfaces-sigaction-13-8.test
+-conformance-interfaces-sigaction-13-9.test
+-conformance-interfaces-sigaltstack-1-1.test
+-conformance-interfaces-sigaltstack-6-1.test
+-conformance-interfaces-sigaltstack-7-1.test
+ conformance-interfaces-sigaltstack-9-1.test
+-conformance-interfaces-signal-3-1.test
+-conformance-interfaces-sigset-3-1.test
+-conformance-interfaces-sigset-4-1.test
+-conformance-interfaces-sigset-5-1.test
+-conformance-interfaces-raise-10000-1.test
+-conformance-interfaces-raise-2-1.test
+-
+-# Signals change this behaviour
+-conformance-interfaces-sigpending-1-1.test
+-conformance-interfaces-sigpending-2-1.test
+ 
+ # Both of these pass signals in their handler
+ # Since we exit the signal handler our sa_mask changes
+ # and we don't currently resolve this
+-conformance-interfaces-sigpending-1-2.test
+ conformance-interfaces-sigpending-1-3.test
+ 
+ # Causes long timeout with signal change
+@@ -357,36 +265,5 @@ conformance-interfaces-sigaltstack-11-1.test
+ # This test fails since FEX doesn't fully support SS_DISABLE
+ conformance-interfaces-sigaltstack-2-1.test
+ 
+-# We accidentally pass through signals to the guest that shouldn't be
+-conformance-interfaces-sigsuspend-1-1.test
+-
+-# Received signal in handler even though it should be masked
+-conformance-interfaces-sigaction-25-1.test
+-conformance-interfaces-sigaction-25-2.test
+-conformance-interfaces-sigaction-25-3.test
+-conformance-interfaces-sigaction-25-4.test
+-conformance-interfaces-sigaction-25-5.test
+-conformance-interfaces-sigaction-25-6.test
+-conformance-interfaces-sigaction-25-7.test
+-conformance-interfaces-sigaction-25-8.test
+-conformance-interfaces-sigaction-25-9.test
+-conformance-interfaces-sigaction-25-10.test
+-conformance-interfaces-sigaction-25-11.test
+-conformance-interfaces-sigaction-25-12.test
+-conformance-interfaces-sigaction-25-13.test
+-conformance-interfaces-sigaction-25-14.test
+-conformance-interfaces-sigaction-25-15.test
+-conformance-interfaces-sigaction-25-16.test
+-conformance-interfaces-sigaction-25-17.test
+-conformance-interfaces-sigaction-25-18.test
+-conformance-interfaces-sigaction-25-19.test
+-conformance-interfaces-sigaction-25-20.test
+-conformance-interfaces-sigaction-25-21.test
+-conformance-interfaces-sigaction-25-22.test
+-conformance-interfaces-sigaction-25-23.test
+-conformance-interfaces-sigaction-25-24.test
+-conformance-interfaces-sigaction-25-25.test
+-conformance-interfaces-sigaction-25-26.test
+-
+ # This test is flakey on the interpreter
+ conformance-behavior-WIFEXITED-1-3.test
+-- 
+2.53.0
+

@@ -1,0 +1,46 @@
+From bcd9a71111c6faa8018d99fd8c2b7fcbf2832bcb Mon Sep 17 00:00:00 2001
+From: Riccardo Mereu <r.mereu@arduino.cc>
+Date: Tue, 1 Dec 2026 14:15:47 +0100
+Subject: [PATCH 107/125] ASoC: qcom: q6afe: do not report the unvote response
+ as unknown
+
+q6afe_unvote_lpass_core_hw() sends
+AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST and does not wait for the
+answer. The DSP acknowledges the request with a basic response, which
+the callback does not expect, so every unvote logs
+
+  qcom-q6afe aprsvc:service:4:4: Unknown cmd 0x100f6
+
+This happens each time an LPASS codec macro is runtime suspended, that
+is after every use of the codec path.
+
+Accept the response and ignore it. A failed unvote is still reported
+through the status check above the switch.
+
+Fixes: 55e07531d922 ("ASoC: q6dsp: q6afe: add lpass hw voting support")
+Signed-off-by: Riccardo Mereu <r.mereu@arduino.cc>
+Link: https://patch.msgid.link/20261201131548.161908-1-r.mereu.kernel@arduino.cc
+Signed-off-by: Mark Brown <broonie@kernel.org>
+
+[Backport: upstream commit 978f8f9b05d9e1c338bc2b6fd83c5606e3a5c2e6]
+---
+ sound/soc/qcom/qdsp6/q6afe.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index 28b5b6b91..9560c80c7 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -996,6 +996,9 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
+ 				wake_up(&afe->wait);
+ 			}
+ 			break;
++		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
++			/* nobody waits for the unvote to be acknowledged */
++			break;
+ 		default:
+ 			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
+ 			break;
+-- 
+2.53.0
+

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # toolkit/gaming/build-ppsspp-duo.sh
 # Reproducible ARM64 Cortex-A73 LTO cross-builder, atomic deployer & rollback tool
-# for DuoLinux Track 3 PPSSPP Standalone (PPSSPPSDL v1.20.4) on Retroid Pocket Duo Lite
-# (Qualcomm SM6125 4x A73 + 4x A53, Adreno 610 Mesa Turnip 25.0.7, DSI-1 1080x1920@59.812 Hz).
+# for DuoLinux Track 3 PPSSPP Standalone (PPSSPPSDL v2.0 / 4106f78a3cd6) on Retroid Pocket Duo Lite
+# (Qualcomm SM6125 4x A73 + 4x A53, Adreno 610 Mesa Turnip 26.3.2, DSI-1 1080x1920@59.812 Hz).
 #
 # Builds optimized ARM64 PPSSPPSDL inside duofin-cross-trixie:latest (-O3 -mcpu=cortex-a73 -flto=auto):
 #   1. Arch 1 (01-ppsspp-asymmetric-fbo-scaling.patch):
@@ -19,7 +19,7 @@
 #      (DUO_PPSSPP_PREROTATE=1 + RAII KWin NightLight inhibit -> 0.0% KWin GPU overhead).
 #
 # Usage:
-#   # Cross-build PPSSPPSDL from pinned v1.20.4 + repo patches:
+#   # Cross-build PPSSPPSDL from pinned v2.0 + Adreno 6xx fixes (4106f78a3cd6) + repo patches:
 #   bash toolkit/gaming/build-ppsspp-duo.sh [--out-dir <dir>] [--deploy root@10.55.0.1]
 #
 #   # Deploy prebuilt PPSSPPSDL from a directory atomically (preserving /opt/duoretroid/orig-backup/PPSSPPSDL.orig):
@@ -36,7 +36,7 @@ CMAKE_DIR="${REPO_ROOT}/duostack/cmake"
 LAUNCHER_SRC="${REPO_ROOT}/overlay/usr/local/bin/PPSSPPSDL"
 
 PPSSPP_REPO="${PPSSPP_REPO:-https://github.com/hrydgard/ppsspp.git}"
-PPSSPP_REF="${PPSSPP_REF:-v1.20.4}"
+PPSSPP_REF="${PPSSPP_REF:-4106f78a3cd6282015f82bf5681515517c147de0}"
 
 CROSS_DOCKER_IMAGE="${CROSS_DOCKER_IMAGE:-duofin-cross-trixie:latest}"
 BUILDER_IMAGE="${BUILDER_IMAGE:-ppsspp-duo-builder:trixie}"
@@ -164,7 +164,7 @@ if ! docker image inspect "${BUILDER_IMAGE}" >/dev/null 2>&1; then
 FROM ${CROSS_DOCKER_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git ca-certificates ninja-build cmake pkg-config python3 \
-    libsdl2-dev:arm64 libsdl2-ttf-dev:arm64 libfontconfig1-dev:arm64 \
+    libsdl3-dev:arm64 libsdl3-ttf-dev:arm64 libfribidi-dev:arm64 libfontconfig1-dev:arm64 \
     libwayland-dev:arm64 wayland-protocols libwayland-bin \
     libx11-dev:arm64 libxext-dev:arm64 \
     libgl-dev:arm64 libgles-dev:arm64 libegl-dev:arm64 \
@@ -175,8 +175,10 @@ fi
 
 if [ ! -d "${WORK_DIR}/ppsspp/.git" ]; then
     echo "==> Cloning PPSSPP (${PPSSPP_REF}) with submodules..."
-    git clone --depth 1 --branch "${PPSSPP_REF}" --recurse-submodules --shallow-submodules \
-        "${PPSSPP_REPO}" "${WORK_DIR}/ppsspp"
+    git clone --depth 1 "${PPSSPP_REPO}" "${WORK_DIR}/ppsspp"
+    git -C "${WORK_DIR}/ppsspp" fetch --depth 1 origin "${PPSSPP_REF}" || true
+    git -C "${WORK_DIR}/ppsspp" checkout -f "${PPSSPP_REF}"
+    git -C "${WORK_DIR}/ppsspp" submodule update --init --recursive --depth 1
 fi
 
 echo "==> Applying DuoLinux Track 3 patches cleanly to PPSSPP ${PPSSPP_REF}..."
@@ -190,7 +192,7 @@ for patch_file in \
     echo "    applied: ${patch_file}"
 done
 
-echo "==> Cross-compiling PPSSPPSDL v1.20.4 (ARM64 Cortex-A73 LTO)..."
+echo "==> Cross-compiling PPSSPPSDL v2.0 (${PPSSPP_REF}, ARM64 Cortex-A73 LTO)..."
 docker run --rm \
     -v "${WORK_DIR}:/work" \
     -v "${CMAKE_DIR}:/cmake:ro" \
@@ -211,7 +213,7 @@ docker run --rm \
             -DUNITTEST=OFF \
             -DUSING_QT_UI=OFF \
             -DUSE_DISCORD=OFF \
-            -DUSE_SYSTEM_LIBSDL2=ON \
+            -DUSE_SYSTEM_LIBSDL3=ON \
             -DUSE_SYSTEM_LIBPNG=ON \
             -DUSE_SYSTEM_FFMPEG=OFF \
             -DUSE_SYSTEM_ZSTD=OFF \

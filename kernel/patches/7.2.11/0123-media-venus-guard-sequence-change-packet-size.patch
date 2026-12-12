@@ -1,0 +1,45 @@
+From 7eb6cee7167fca3bb0901dcb48d1cd6cddf15172 Mon Sep 17 00:00:00 2001
+From: Guangshuo Li <lgs201920130244@gmail.com>
+Date: Wed, 8 Jul 2026 19:23:32 +0800
+Subject: [PATCH 123/125] media: venus: guard sequence change packet size
+
+The change referenced by the Fixes tag added remaining-byte checks while
+parsing sequence-change event properties.
+
+However, rem_bytes is initialized by subtracting the fixed event packet
+header size from the firmware-provided packet size. If the packet size is
+smaller than the fixed header, the unsigned subtraction underflows and
+rem_bytes becomes a large value. The per-property bounds checks then no
+longer protect the parser from walking past the received packet buffer.
+
+Reject undersized sequence-change event packets before computing
+rem_bytes.
+
+Fixes: 06d6770ff0d8 ("media: venus: Fix OOB read due to missing payload bound check")
+Cc: stable@vger.kernel.org
+Signed-off-by: Guangshuo Li <lgs201920130244@gmail.com>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Signed-off-by: Bryan O'Donoghue <bod@kernel.org>
+
+[Backport: upstream commit a84b75ab2b3c2c04e058bf4c5b22a117c7a0b0be]
+---
+ drivers/media/platform/qcom/venus/hfi_msgs.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/venus/hfi_msgs.c b/drivers/media/platform/qcom/venus/hfi_msgs.c
+index 47b99d5b5..ff60bc745 100644
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -55,6 +55,9 @@ static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
+ 	if (!num_properties_changed)
+ 		goto error;
+ 
++	if (pkt->shdr.hdr.size < sizeof(*pkt))
++		goto error;
++
+ 	data_ptr = (u8 *)&pkt->ext_event_data[0];
+ 	rem_bytes = pkt->shdr.hdr.size - sizeof(*pkt);
+ 
+-- 
+2.53.0
+

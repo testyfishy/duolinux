@@ -38,7 +38,7 @@
 #                                            or Stage-2 when paired with --autofdo-profile)
 #     --autofdo-profile PATH                 LLVM .afdo profile for CLANG_AUTOFDO_PROFILE=
 #     --tag STR                              Output subdir suffix (default: $COMPILER)
-#     --localversion STR                     Default: -nf-va48-a73
+#     --localversion STR                     Default: -nf-va48-a73-p3
 #     --work-dir PATH                        Default: /root/duo-build/kernel-a73
 #     --src-repo PATH                        Default: /root/build-7211-va48/linux
 #     --base-config PATH                     Default: /root/build-7211-va48/linux/.config
@@ -55,7 +55,7 @@ LEAN_C3=0
 AUTOFDO=0
 AUTOFDO_PROFILE=""
 TAG=""
-LOCALVER="-nf-va48-a73"
+LOCALVER="-nf-va48-a73-p3"
 WORK_DIR="/root/duo-build/kernel-a73"
 SRC_REPO="/root/build-7211-va48/linux"
 BASE_CONFIG="/root/build-7211-va48/linux/.config"
@@ -497,7 +497,7 @@ fi
 # 7d. Verify required modules are present in tarball + DRM MSM built into vmlinux
 KO_COUNT="$(printf '%s\n' "$TAR_LIST" | grep -c '\.ko$' || true)"
 for req_mod in videocc-qcs615.ko gcc-qcs615.ko zram.ko ath10k_snoc.ko venus-dec.ko venus-core.ko pwm-fan.ko rsinput.ko himax_hx83112a.ko himax_hx83112b.ko aw86927.ko; do
-    if ! printf '%s\n' "$TAR_LIST" | grep -q "/${req_mod}$"; then
+    if ! grep -q "/${req_mod}$" <<< "$TAR_LIST"; then
         echo "ERROR: Required module missing from tarball: $req_mod" >&2
         exit 1
     fi

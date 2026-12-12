@@ -14,7 +14,8 @@ upstream will not take in this form (see *Upstream status*).
 | File | |
 |---|---|
 | `0001`–`0079` | base ROCKNIX SM6115 series, cleanly applicable **in order** onto vanilla `7.2.11` |
-| `0080`–`0096` | DuoLinux platform series (`96` patches total): Q6DSP `VOL_CTRL` (`0080`), `VA_DMIC` (`0081`/`0091`), `qnoc-sm6125` + Venus `AR50` (`0084`–`0086`), `aw88166` stop fault mask (`0089`), `BWMONv4`/SDHC ICC (`0093`), `ath10k` WCN3990 hwmon skip (`0094`), and CPU/scheduler/thermal/memory fixes (`0092`, `0095`–`0096`) |
+| `0080`–`0096` | DuoLinux platform series: Q6DSP `VOL_CTRL` (`0080`), `VA_DMIC` (`0081`/`0091`), `qnoc-sm6125` + Venus `AR50` (`0084`–`0086`), `aw88166` stop fault mask (`0089`), `BWMONv4`/SDHC ICC (`0093`), `ath10k` WCN3990 hwmon skip (`0094`), and CPU/scheduler/thermal/memory fixes (`0092`, `0095`–`0096`) |
+| `0097`–`0125` | Wave 1 upstream OSS backports & DuoLinux-Better enhancements (`125` patches total, Lean `K1` `7.2.11-nf-va48-a73-p3`): DP-1 8 bpc + WL818S `gpio100` HPD (`0097`–`0098`), DPU idle `frame_pending` fix (`0099`, `120.40 → 0.00 IRQ/s`), BWMONv4 `zone1_thres_count=3` + live sysfs knob (`0100`–`0101`), `drm/msm` prio/devfreq/a6xx PM fixes (`0102`–`0105`), Q6DSP/Q6AFE fixes (`0106`–`0109`), `qcom_smbx` charger fixes (`0110`–`0113`), `tsens0` `uplow` `GIC_SPI 275` (`0114`–`0117`), and Venus `460 MHz` turbo OPP + 7 V4L2/HFI fixes (`0118`–`0125`) |
 | `SERIES` | index with the author of each base patch and its provenance |
 | this file | how to apply, build, install and test |
 

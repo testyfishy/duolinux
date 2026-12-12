@@ -1,0 +1,52 @@
+From 161de4fcc8bea37125dada2b35a4b29eff5e9aa3 Mon Sep 17 00:00:00 2001
+From: Fabricio Akio <fabricioakio@gmail.com>
+Date: Thu, 8 Oct 2026 17:56:18 -0300
+Subject: [PATCH 112/125] power: supply: qcom_smbx: read the charging status
+ without the power supply
+
+smb_get_iio_chan() reads the charging status through
+power_supply_get_property(chip->chg_psy), but chip->chg_psy is assigned
+only when devm_power_supply_register() returns, and the power supply
+core already calls get_property() from inside the registration, for its
+uevents. If another driver has taken a reference to the supply by then,
+as a fuel gauge naming the charger in power-supplies does, the core lets
+the call through, and reading CURRENT_NOW or VOLTAGE_NOW dereferences
+the NULL chg_psy.
+
+Read the status from the hardware with smb_get_prop_status(), as the
+STATUS property itself does.
+
+Fixes: 8648aeb5d7b7 ("power: supply: add Qualcomm PMI8998 SMB2 Charger driver")
+Signed-off-by: Fabricio Akio <fabricioakio@gmail.com>
+Tested-by: Alexey Minnekhanov <alexeymin@minlexx.ru>
+Link: https://patch.msgid.link/20261008-qcom-smbx-psy-race-v1-1-cb49fe7b4336@gmail.com
+Signed-off-by: Sebastian Reichel <sebastian.reichel@collabora.com>
+
+[Backport: upstream commit a291a224a0f42bafd7a3e013751f897662c3affc; verified compatible with 0088]
+---
+ drivers/power/supply/qcom_smbx.c | 8 +++-----
+ 1 file changed, 3 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+index 305ad29b9..c999f1e04 100644
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1195,12 +1195,10 @@ static void smb_status_change_work(struct work_struct *work)
+ static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
+ 			     int *val)
+ {
+-	int rc;
+-	union power_supply_propval status;
++	int rc, status;
+ 
+-	rc = power_supply_get_property(chip->chg_psy, POWER_SUPPLY_PROP_STATUS,
+-				       &status);
+-	if (rc < 0 || status.intval != POWER_SUPPLY_STATUS_CHARGING) {
++	rc = smb_get_prop_status(chip, &status);
++	if (rc < 0 || status != POWER_SUPPLY_STATUS_CHARGING) {
+ 		*val = 0;
+ 		return 0;
+ 	}
+-- 
+2.53.0
+

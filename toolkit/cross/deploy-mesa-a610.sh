@@ -9,7 +9,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-DEFAULT_VER="${MESA_VERSION:-26.3.1}"
+DEFAULT_VER="${MESA_VERSION:-26.3.2}"
 HOST="${DUO_HOST:-duo@10.55.0.1}"
 SSH_KEY="${DUO_KEY:-}"
 MODE="deploy"

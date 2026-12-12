@@ -1,5 +1,5 @@
 /*
- * duo_sched.c (Phase C v2.3) — Unified SM6125 Heterogeneous Scheduler & Memory Shim (libduo_sched.so)
+ * duo_sched.c (Phase C v2.4) — Unified SM6125 Heterogeneous Scheduler & Memory Shim (libduo_sched.so)
  *
  * Phase C additions over Phase A v1:
  *   1. Remaps hardcoded 4-core little-cluster affinity calls (e.g. R36S ports like nfsu2.aarch64
@@ -15,7 +15,12 @@
  *      triggered when dxvk-cs spawns in a non-NTSync real-Steam game process (where wineserver@6,
  *      dxvk-cs@5, dxvk-submit@7 occupy Cores 5-7), pinning main thread getpid() exclusively onto Core 4
  *      while leaving /dev/ntsync multi-core workloads (3DMark 4-thread Physics, FFVI 3-worker IL2CPP,
- *      duobench_cpu_x64) 100% free across all 4 BIG A73 cores (4-7)! */
+ *      duobench_cpu_x64) 100% free across all 4 BIG A73 cores (4-7)!
+ *   5. v2.4 Optional DXVK shader compiler A53 offload (DUO_SCHED_SHADER_A53, default 0/OFF):
+ *      gates offloading dxvk-shader* compile threads (e.g. DXVK 3.x dxvk-shader-l/n/h) to LITTLE
+ *      A53 cores 0-3 behind DUO_SCHED_SHADER_A53=1 (proven OFF by Wave 1 A/B: A53=1 regressed FFVI
+ *      Walking 1%L -19.2% & SD +40.9%), while keeping DXVK async disk-cache I/O threads (dxvk-cache)
+ *      on A53s alongside disk_cache. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -88,6 +93,7 @@ static int g_is_wine_system = 0;
 static int g_steam_uclamp_max = 384;
 static int g_disable_ntsync = 0;
 static int g_offload_unity_workers = 0;
+static int g_shader_a53 = 0;
 
 static int ci_strstr(const char *hay, const char *needle) {
     if (!hay || !needle || !*needle) return 0;
@@ -238,6 +244,7 @@ static void init_sched(void) {
     g_steam_contain = env_flag("DUO_SCHED_STEAM_CONTAIN", 1);
     g_disable_ntsync = env_flag("DUO_SCHED_NO_NTSYNC", 0);
     g_offload_unity_workers = env_flag("DUO_SCHED_OFFLOAD_UNITY_WORKERS", g_disable_ntsync);
+    g_shader_a53 = env_flag("DUO_SCHED_SHADER_A53", 0);
     g_big_pin = env_flag("DUO_SCHED_BIG_PIN", g_is_wine ? 0 : 1);
     g_dxvk_pin = env_flag("DUO_SCHED_DXVK_PIN", 1);
     g_main_pin = env_flag("DUO_SCHED_MAIN_PIN", g_disable_ntsync);
@@ -365,7 +372,7 @@ static int is_a53_background(const char *name) {
         sw(name, "Audio") || sw(name, "Cubeb") || sw(name, "Pulse") ||
         sw(name, "SDLAudio") || sw(name, "PipeWire") || sw(name, "pw-") ||
         sw(name, "CDVD") || sw(name, "QDBus") || sw(name, "ALSA") ||
-        sw(name, "dxvk-shader") || sw(name, "shader") || sw(name, "disk_cache") ||
+        sw(name, "dxvk-cache") || sw(name, "shader") || sw(name, "disk_cache") ||
         sw(name, "gallium") || sw(name, "mesa") || sw(name, "zstd") ||
         sw(name, "wine_audio") || sw(name, "wine_pulse") || sw(name, "wine_alsa") ||
         sw(name, "ALSoft") || sw(name, "Sead") || strcmp(name, "HIDInput") == 0 ||
@@ -396,6 +403,11 @@ static int is_unity_bg_worker(const char *name) {
     return sw(name, "Worker Thread") ||
            sw(name, "EnlightenWorker") ||
            sw(name, "BackgroundWork");
+}
+
+static int is_dxvk_shader_thread(const char *name) {
+    if (!g_shader_a53 || !name || !*name) return 0;
+    return sw(name, "dxvk-shader");
 }
 
 static void classify_and_apply(pid_t tid, const char *name) {
@@ -434,7 +446,7 @@ static void classify_and_apply(pid_t tid, const char *name) {
         apply_uclamp_force(tid, 0, 384);
         return;
     }
-    if (g_a53_offload && g_a53_mask_valid && is_a53_background(name)) {
+    if (g_a53_offload && g_a53_mask_valid && (is_a53_background(name) || is_dxvk_shader_thread(name))) {
         if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
             t_offloaded_a53 = 1;
         }
@@ -580,7 +592,7 @@ int pthread_setname_np(pthread_t thread, const char *name) {
     static real_fn_t real_fn = NULL;
     if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setname_np");
     int rc = real_fn ? real_fn(thread, name) : ENOSYS;
-    if (rc == 0 && (is_a53_background(name) || is_unity_bg_worker(name)) && g_a53_offload && g_a53_mask_valid) {
+    if (rc == 0 && (is_a53_background(name) || is_unity_bg_worker(name) || is_dxvk_shader_thread(name)) && g_a53_offload && g_a53_mask_valid) {
         typedef int (*real_aff_t)(pthread_t, size_t, const cpu_set_t *);
         static real_aff_t real_aff = NULL;
         if (!real_aff) real_aff = (real_aff_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");

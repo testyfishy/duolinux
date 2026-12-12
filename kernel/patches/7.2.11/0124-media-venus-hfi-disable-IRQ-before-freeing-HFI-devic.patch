@@ -1,0 +1,50 @@
+From 9514a1fd24a1ca9226ff56b54ae4c01a332dc8a5 Mon Sep 17 00:00:00 2001
+From: Myeonghun Pak <mhun512@gmail.com>
+Date: Fri, 23 Oct 2026 22:40:50 -0400
+Subject: [PATCH 124/125] media: venus: hfi: disable IRQ before freeing HFI
+ device
+
+venus_hfi_destroy() frees hdev and its interface queues before disabling
+the IRQ. A handler that already loaded core->priv can therefore access
+freed state even after core->priv is cleared.
+
+Move disable_irq() before clearing core->priv and releasing HFI state so
+both the hard and threaded handlers have completed before teardown.
+
+Fixes: 640803003cd9 ("media: venus: hfi: explicitly release IRQ during teardown")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/20260612103333.5585D1F000E9@smtp.kernel.org/
+Cc: stable@vger.kernel.org
+Co-developed-by: Ijae Kim <ae878000@gmail.com>
+Signed-off-by: Ijae Kim <ae878000@gmail.com>
+Signed-off-by: Myeonghun Pak <mhun512@gmail.com>
+Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+[bod: Corrected the Fixes: tag]
+[bod: Dropped defunct Assisted-by: tag]
+Signed-off-by: Bryan O'Donoghue <bod@kernel.org>
+
+[Backport: upstream commit 00ef7a12d2f723a909fbb2aef12fb131253dc3a3]
+---
+ drivers/media/platform/qcom/venus/hfi_venus.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+index bd82066bb..e7e4e78a1 100644
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -1689,11 +1689,11 @@ void venus_hfi_destroy(struct venus_core *core)
+ {
+ 	struct venus_hfi_device *hdev = to_hfi_priv(core);
+ 
++	disable_irq(core->irq);
+ 	core->priv = NULL;
+ 	venus_interface_queues_release(hdev);
+ 	mutex_destroy(&hdev->lock);
+ 	kfree(hdev);
+-	disable_irq(core->irq);
+ 	core->ops = NULL;
+ }
+ 
+-- 
+2.53.0
+

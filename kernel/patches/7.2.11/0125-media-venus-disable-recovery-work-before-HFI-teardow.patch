@@ -1,0 +1,48 @@
+From 5b2a948c3019172933c9e9d6899a9117d4125150 Mon Sep 17 00:00:00 2001
+From: Myeonghun Pak <mhun512@gmail.com>
+Date: Fri, 23 Oct 2026 22:40:51 -0400
+Subject: [PATCH 125/125] media: venus: disable recovery work before HFI
+ teardown
+
+venus_remove() cancels core->work while the IRQ can still schedule it.
+A later IRQ can requeue recovery work, which may access HFI state after
+it has been freed.
+
+Use disable_delayed_work_sync() at the start of remove to drain recovery
+and prevent further IRQ or worker requeues. Drain the work before
+disabling the IRQ so recovery can finish completion waits that depend
+on IRQs.
+
+Fixes: c5a85ed88e04 ("media: venus: fix use after free bug in venus_remove due to race condition")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Link: https://lore.kernel.org/all/20260730153912.BAC5E1F00A3D@smtp.kernel.org/
+Cc: stable@vger.kernel.org
+Co-developed-by: Ijae Kim <ae878000@gmail.com>
+Signed-off-by: Ijae Kim <ae878000@gmail.com>
+Signed-off-by: Myeonghun Pak <mhun512@gmail.com>
+Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+[bod: Changed the Fixes: tag to the appropriate commit]
+[bod: Dropped defunct Assisted-by: tag]
+Signed-off-by: Bryan O'Donoghue <bod@kernel.org>
+
+[Backport: upstream commit 1cf60040e088c38553c57803af2b941d396a7d45]
+---
+ drivers/media/platform/qcom/venus/core.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 94dfba435..9a302d8c2 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -538,7 +538,7 @@ static void venus_remove(struct platform_device *pdev)
+ 	struct device *dev = core->dev;
+ 	int ret;
+ 
+-	cancel_delayed_work_sync(&core->work);
++	disable_delayed_work_sync(&core->work);
+ 	ret = pm_runtime_get_sync(dev);
+ 	WARN_ON(ret < 0);
+ 
+-- 
+2.53.0
+

@@ -1,19 +1,19 @@
 # Kernel
 
-## Current Production: Lean `K1` `7.2.11-nf-va48-a73-p2` (`2026-12-10`)
+## Current Production: Lean `K1` `7.2.11-nf-va48-a73-p3` (`2026-12-12`, Wave 1 OSS Integration)
 
-Production DuoLinux runs the custom-compiled Lean `K1` kernel **`7.2.11-nf-va48-a73-p2`** — built with **Clang `21.1.8` ThinLTO**, **`VA_BITS=48`** (required for modern FEX-Emu / Wine64 / emulator JIT address spaces), `NR_CPUS=8`, `NUMA=n`, `KVM=n`, zero stack canaries (`CONFIG_STACKPROTECTOR=n`), `-74.3%` fewer modules, and **`96` device/platform patches** (`0001..0096` under [`kernel/patches/7.2.11/`](../kernel/patches/7.2.11/README.md)):
+Production DuoLinux runs the custom-compiled Lean `K1` kernel **`7.2.11-nf-va48-a73-p3`** — built with **Clang `21.1.8` ThinLTO**, **`VA_BITS=48`** (required for modern FEX-Emu / Wine64 / emulator JIT address spaces), `NR_CPUS=8`, `NUMA=n`, `KVM=n`, zero stack canaries (`CONFIG_STACKPROTECTOR=n`), `-74.3%` fewer modules, and **`125` device/platform/upstream patches** (`0001..0125` under [`kernel/patches/7.2.11/`](../kernel/patches/7.2.11/README.md)):
 
-| Item | Production Value (`fd48507`, `2026-12-10`) |
+| Item | Production Value (`Wave 1 p3`, `2026-12-12`) |
 |---|---|
-| Kernel | **`7.2.11-nf-va48-a73-p2`** (`Clang 21.1.8 ThinLTO`, `VA_BITS=48`) |
-| Patch series | **`96` patches (`0001..0096`)**: 79 ROCKNIX SM6115 rebase + `0080..0096` (Q6DSP `VOL_CTRL`, `VA_DMIC`, `qnoc-sm6125`, Venus `AR50`, `aw88166` stop fault mask, `0091` DMIC power, `0092`–`0096` CPU/scheduler/thermal/mem optimizations) |
-| Device tree | Custom `phase2b.dtb` (`dtbs/qcom/sm6125-retroid-pocket-duo-lite.dtb`, exact `1804.8 MHz` little / `2016 MHz` big OPP parity & `950 MHz` GPU) |
+| Kernel | **`7.2.11-nf-va48-a73-p3`** (`Clang 21.1.8 ThinLTO`, `VA_BITS=48`, `282/282` merged-`/usr` `.ko` parity) |
+| Patch series | **`125` patches (`0001..0125`)**: 79 ROCKNIX SM6115 rebase + `0080..0096` DuoLinux platform + **`0097..0125` Wave 1 upstream backports** (DP-1 8 bpc + WL818S `gpio100` HPD, DPU `frame_pending` `120.40 → 0.00 IRQ/s`, BWMONv4 `zone1_thres_count=3` `+12.0%` DRAM burst BW + writable sysfs knob, `drm/msm` prio/devfreq/a6xx PM fixes, Q6DSP/Q6AFE fixes `222d04cf55`+`54e89fab72`, `qcom_smbx` charger fixes, `tsens0 uplow` `GIC_SPI 275`, Venus `460 MHz` turbo OPP `75 → 135 fps` `+80%` + 7 V4L2/HFI fixes) |
+| Device tree | Order-preserving merged **`phase2b+p3` DTB** (`dtbs/qcom/sm6125-retroid-pocket-duo-lite-phase2b.dtb`, reproduced bit-for-bit via [`toolkit/kernel/merge-p3-dtb.sh`](../toolkit/kernel/merge-p3-dtb.sh): preserves `C51` Kryo-260 L1/L2 caches, `C52` 4-OPP BWMON, and `950 MHz` stock GPU OPPs while adding WL818S `gpio100` HPD, `tsens0` `uplow` `GIC_SPI 275`, and Venus `460 MHz` turbo OPP) |
 | Boot time & cmdline | **`2.625 s`** kernel + userspace boot; `nospectre_v2 ssbd=force-off` + `duolinux-hardened.conf` sysctl tuning |
 | Initrd | Unchanged, contains **no modules** — all boot-critical storage/display/clock drivers remain `=y` |
-| Rollback images | Kept on FAT (`KERNEL.7211nf`, `KERNEL.720nf`, `KERNEL.720`) |
+| Rollback images | Kept on FAT (`KERNEL.bak-p2`, `sm6125-retroid-pocket-duo-lite-phase2b.dtb.bak-p2`, `KERNEL.7211nf`, `KERNEL.720nf`, `KERNEL.720`) |
 
-See [CPU_ARCHITECTURE_OPTIMIZATION_LAB.md](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md) and [PERFORMANCE.md](PERFORMANCE.md) for the Lean `K1` build methodology, `VA_BITS=48` migration, and before/after benchmarks.
+See [benchmarks/upstream_oss_wave1_integration_matrix.md](benchmarks/upstream_oss_wave1_integration_matrix.md), [CPU_ARCHITECTURE_OPTIMIZATION_LAB.md](CPU_ARCHITECTURE_OPTIMIZATION_LAB.md), and [PERFORMANCE.md](PERFORMANCE.md) for the Wave 1 `p3` A/B verification, Lean `K1` build methodology, and `VA_BITS=48` migration.
 
 ---
 

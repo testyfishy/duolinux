@@ -1,0 +1,969 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 0009] turnip/a610: upstream hang workarounds, 4444/1555 resolve, ir3 opts & DUO_TU_MAX_SAMPLER_PRELOAD
+
+Cherry-picked upstream mesa/main commits onto Mesa 26.3.2 + DuoLinux 0001..0008:
+  - 15d4459ec6d6: tu/a6xx: Add and handle QCTDD05884411_stencil_toggle quirk
+  - d4fa0bb9b6f6: tu: Workaround DRAW_INDIRECT_MULTI fw issue on a6xx gen1 and gen2
+  - e95c868c1572: tu: Use legacy indirect draw packets on a6xx gen1 and gen2
+  - 51b547df5051: tu: Avoid GMEM blit-event resolves for 4444 and 1555 formats (code only)
+  - 4e2ca4826223: freedreno: Avoid GMEM blit-event resolves for 4444 and 1555 formats (code only)
+  - df4ac9017f82: ir3: keep separate dominance stacks in merge_sets_interfere
+  - 905c83903d34: ir3: only fuse imad24 if the imul24 is only used by iadd
+  - 35043582a93f: ir3: fuse umad24
+  - 4381ad6ffc61: ir3: disable imul -> umul_16x16 optimization
+  - 9e285a37f995: ir3/sched: allow a0.x/a1.x writes to be scheduled earlier
+  - c0eb605afdfc: ir3/sched: order kills after bary.f's with DAG edges
+  - 71b1ea636178: ir3/cf: only fold when all uses convert to the same size
+  - 07f3b0b45d36: tu/a6xx: Limit combined image sampler preload to 16 per stage
+    (+ DuoLinux env DUO_TU_MAX_SAMPLER_PRELOAD: default 16, 0/off/unlimited = unlimited, or N)
+
+Notes on skipped/already-present commits:
+  - c8c572b018fd (tu: Fix software multiview with indirect draws): ALREADY PRESENT in Mesa 26.3.2
+  - d30ddc5d29a6 (ir3: implement umul_32x16) & dbb6d6d963c0 (ir3: fuse 8/16bit imad):
+    SKIPPED because core NIR options has_umul_32x16 / has_imad8 / has_imad16 are not in 26.3.2.
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 2d00702..abfc1f6 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -141,6 +141,37 @@ struct fd_dev_info {
+        */
+       bool draw_auto_stale_stride_quirk;
+ 
++      /* The a630_sqe firmware (all a6xx gen1 and gen2 GPUs except a620 and
++       * a702) can hang in a GMEM render pass when CP_DRAW_INDIRECT_MULTI has
++       * a draw with zero vertices (or indices) and one or more instances.
++       *
++       * Firmware logic for each draw of CP_DRAW_INDIRECT_MULTI:
++       *
++       *    if (instance_count == 0)
++       *       continue;
++       *    if (mode == BINNING || (mode == GMEM && !use_visibility)) {
++       *       if (vertex_count == 0)
++       *          continue;
++       *    }
++       *    if (mode == GMEM && use_visibility) {
++       *       draw_idx++;
++       *       if (!visible_in_bin(vis_stream, draw_idx))
++       *          continue;
++       *    }
++       *    execute draw;
++       *
++       * In the binning pass the empty draw is skipped, so it gets no entry in
++       * the visibility stream. In the rendering pass with visibility, the
++       * vertex count is not checked, so the empty draw increments draw_idx.
++       * After that, draw_idx and the visibility stream do not match, and the
++       * next visible draw hangs the GPU.
++       *
++       * The legacy CP_DRAW_INDIRECT and CP_DRAW_INDX_INDIRECT packets do not
++       * have this bug, but they cannot do multi-draw or indirect count, and
++       * copying the draw params for them is slow.
++       */
++      bool indirect_multi_binning_quirk;
++
+       /* On some GPUs, the depth test needs to be enabled when the
+        * depth bounds test is enabled and the depth attachment uses UBWC.
+        */
+@@ -506,6 +537,11 @@ struct fd_dev_info {
+       /* Set RB_DBG_ECO_CNTL b24 for 2d blits
+        */
+       bool QCTDD04536579 : 1;
++      /* Two back-to-back draws in EARLY_Z_LATE_Z mode with D32_SFLOAT_S8_UINT
++       * depth/stencil, which differ in whether stencil test is enabled, may
++       * hang the GPU.
++       */
++      bool QCTDD05884411_stencil_toggle : 1;
+       /* movs performs half->full conversion if src_type is half, regardless
+        * of dst_type
+        */
+diff --git a/src/freedreno/common/freedreno_dev_info.py b/src/freedreno/common/freedreno_dev_info.py
+index d0da7f2..98c2857 100644
+--- a/src/freedreno/common/freedreno_dev_info.py
++++ b/src/freedreno/common/freedreno_dev_info.py
+@@ -40,6 +40,7 @@ class CCUColorCacheFraction(Enum):
+     THREE_QUARTER = 3  # a8xx_gen2 and later
+ 
+ quirk_names = {
++    "QCTDD05884411": "stencil_toggle",
+     "QCTDD06363318": "movs_half",
+     "QCTDD08407086": "cs_lock_unlock",
+     "QCTDD08517960": "fs_constlen",
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index e4aa5a5..4ef9742 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -206,8 +206,10 @@ a6xx_gen1_low = GPUProps(
+         reg_size_vec4 = 48,
+         instr_cache_size = 64,
+         indirect_draw_wfm_quirk = True,
++        indirect_multi_binning_quirk = True,
+         draw_auto_stale_stride_quirk = True,
+         depth_bounds_require_depth_test_quirk = True,
++        QCTDD05884411 = True,
+ 
+         has_gmem_fast_clear = False,
+         has_hw_multiview = False,
+@@ -226,8 +228,10 @@ a6xx_gen1 = GPUProps(
+         reg_size_vec4 = 96,
+         instr_cache_size = 64,
+         indirect_draw_wfm_quirk = True,
++        indirect_multi_binning_quirk = True,
+         draw_auto_stale_stride_quirk = True,
+         depth_bounds_require_depth_test_quirk = True,
++        QCTDD05884411 = True,
+     )
+ 
+ a6xx_gen2 = GPUProps(
+@@ -236,10 +240,12 @@ a6xx_gen2 = GPUProps(
+         supports_multiview_mask = True,
+         has_z24uint_s8uint = True,
+         indirect_draw_wfm_quirk = True,
++        indirect_multi_binning_quirk = True,
+         draw_auto_stale_stride_quirk = True,
+         depth_bounds_require_depth_test_quirk = True, # TODO: check if true
+         has_dp2acc = False, # TODO: check if true
+         has_8bpp_ubwc = False,
++        QCTDD05884411 = True,
+     )
+ 
+ a6xx_gen3 = GPUProps(
+@@ -269,6 +275,7 @@ a6xx_gen3 = GPUProps(
+         # Be safe and don't enable it either.
+         # supports_linear_mipmap_threshold_in_blocks = True,
+         round_robin_errata = True,
++        QCTDD05884411 = True,
+     )
+ 
+ a6xx_gen4 = GPUProps(
+@@ -490,7 +497,8 @@ add_gpus([
+         GPUId(620),
+     ], A6xxGPUInfo(
+         CHIP.A6XX,
+-        [a6xx_base, a6xx_gen1, GPUProps(draw_auto_stale_stride_quirk = False)],
++        [a6xx_base, a6xx_gen1, GPUProps(draw_auto_stale_stride_quirk = False,
++                                         indirect_multi_binning_quirk = False)],
+         num_ccu = 1,
+         tile_align_w = 32,
+         tile_align_h = 16,
+@@ -829,6 +837,7 @@ add_gpus([
+             storage_16bit = True,
+             is_a702 = True,
+             draw_auto_stale_stride_quirk = False,
++            indirect_multi_binning_quirk = False,
+             )
+         ],
+         num_ccu = 1,
+diff --git a/src/freedreno/ir3/ir3_cf.c b/src/freedreno/ir3/ir3_cf.c
+index 1874701..e066162 100644
+--- a/src/freedreno/ir3/ir3_cf.c
++++ b/src/freedreno/ir3/ir3_cf.c
+@@ -9,8 +9,8 @@
+ #include "ir3_shader.h"
+ 
+ static bool
+-is_safe_conv(struct ir3_instruction *instr, type_t src_type, opc_t *src_opc,
+-             struct ir3_instruction *src_instr)
++is_safe_conv(struct ir3_instruction *instr, type_t src_type, type_t dst_type,
++             opc_t *src_opc, struct ir3_instruction *src_instr)
+ {
+    if (instr->opc != OPC_MOV)
+       return false;
+@@ -22,6 +22,12 @@ is_safe_conv(struct ir3_instruction *instr, type_t src_type, opc_t *src_opc,
+        full_type(instr->cat1.src_type) != full_type(instr->cat1.dst_type))
+       return false;
+ 
++   /* All uses are retyped to dst_type, so they must convert to the same size
++    * (u8 is a half type, so u16->u8 and u16->u32 can't both fold).
++    */
++   if (type_size(instr->cat1.dst_type) != type_size(dst_type))
++      return false;
++
+    /* mul.s24/u24 always return 32b result regardless of its sources size,
+     * hence we cannot guarantee the high 16b of dst being zero or sign extended.
+     */
+@@ -80,13 +86,14 @@ is_safe_conv(struct ir3_instruction *instr, type_t src_type, opc_t *src_opc,
+ }
+ 
+ static bool
+-all_uses_safe_conv(struct ir3_instruction *conv_src, type_t src_type)
++all_uses_safe_conv(struct ir3_instruction *conv_src, type_t src_type,
++                   type_t dst_type)
+ {
+    opc_t opc = conv_src->opc;
+    bool first = true;
+    foreach_ssa_use (use, conv_src) {
+       opc_t new_opc = conv_src->opc;
+-      if (!is_safe_conv(use, src_type, &new_opc, conv_src))
++      if (!is_safe_conv(use, src_type, dst_type, &new_opc, conv_src))
+          return false;
+       /* Check if multiple uses have conflicting requirements on the opcode.
+        */
+@@ -210,7 +217,7 @@ try_conversion_folding(struct ir3_instruction *conv,
+ 
+       src->cat1.src_type = conv->cat1.src_type;
+       src->cat1.dst_type = conv->cat1.dst_type;
+-   } else if (!all_uses_safe_conv(src, src_type)) {
++   } else if (!all_uses_safe_conv(src, src_type, conv->cat1.dst_type)) {
+       return false;
+    }
+ 
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index bc91885..d3250c9 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -161,7 +161,13 @@ static const nir_shader_compiler_options ir3_base_options = {
+    .has_find_msb_rev = true,
+    .has_imul24 = true,
+    .has_umul24 = true,
+-   .has_umul_16x16 = true,
++   .has_umad24 = true,
++
++    /* umul24 can be fused to umad24, there is no known umad version
++     * that does 16bit * 16bit + 32bit.
++     */
++   .has_umul_16x16 = false,
++
+    .has_icsel_eqz32 = true,
+    .has_icsel_eqz16 = true,
+    .has_fsub = true,
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index af8db30..ca90d54 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -872,6 +872,15 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+          dst = ir3_MAD_S24_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
+       }
+       break;
++   case nir_op_umad24:
++      if (use_shared) {
++         dst = ir3_ADD_U_rpt(b, dst_sz,
++                             ir3_MUL_U24_rpt(b, dst_sz, src[0], 0, src[1], 0),
++                             0, src[2], 0);
++      } else {
++         dst = ir3_MAD_U24_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
++      }
++      break;
+    case nir_op_imul:
+       compile_assert(ctx, alu->def.bit_size == 8 || alu->def.bit_size == 16);
+       dst = ir3_MUL_S24_rpt(b, dst_sz, src[0], 0, src[1], 0);
+diff --git a/src/freedreno/ir3/ir3_merge_regs.c b/src/freedreno/ir3/ir3_merge_regs.c
+index 593790a..e0dad50 100644
+--- a/src/freedreno/ir3/ir3_merge_regs.c
++++ b/src/freedreno/ir3/ir3_merge_regs.c
+@@ -241,9 +241,10 @@ merge_sets_interfere(struct ir3_liveness *live, struct ir3_merge_set *a,
+    if (b_offset < 0)
+       return merge_sets_interfere(live, b, a, -b_offset);
+ 
+-   struct merge_def dom[a->regs_count + b->regs_count];
++   struct merge_def a_dom[a->regs_count];
++   struct merge_def b_dom[b->regs_count];
+    unsigned a_index = 0, b_index = 0;
+-   int dom_index = -1;
++   int a_dom_index = -1, b_dom_index = -1;
+ 
+    /* Reject trying to merge the sets if the alignment doesn't work out */
+    if ((a->alignment + b_offset) % b->alignment != 0)
+@@ -251,58 +252,72 @@ merge_sets_interfere(struct ir3_liveness *live, struct ir3_merge_set *a,
+ 
+    while (a_index < a->regs_count || b_index < b->regs_count) {
+       struct merge_def current;
++      bool current_in_b;
+       if (a_index == a->regs_count) {
+          current.reg = b->regs[b_index];
+          current.offset = current.reg->merge_set_offset + b_offset;
++         current_in_b = true;
+          b_index++;
+       } else if (b_index == b->regs_count) {
+          current.reg = a->regs[a_index];
+          current.offset = current.reg->merge_set_offset;
++         current_in_b = false;
+          a_index++;
+       } else {
+          if (def_after(b->regs[b_index], a->regs[a_index])) {
+             current.reg = a->regs[a_index];
+             current.offset = current.reg->merge_set_offset;
++            current_in_b = false;
+             a_index++;
+          } else {
+             current.reg = b->regs[b_index];
+             current.offset = current.reg->merge_set_offset + b_offset;
++            current_in_b = true;
+             b_index++;
+          }
+       }
+ 
+-      while (dom_index >= 0 &&
+-             !def_dominates(dom[dom_index].reg, current.reg)) {
+-         dom_index--;
++      while (a_dom_index >= 0 &&
++             !def_dominates(a_dom[a_dom_index].reg, current.reg)) {
++         a_dom_index--;
++      }
++      while (b_dom_index >= 0 &&
++             !def_dominates(b_dom[b_dom_index].reg, current.reg)) {
++         b_dom_index--;
+       }
+ 
+-      /* TODO: in the original paper, just dom[dom_index] needs to be
++      /* TODO: in the original paper, just other_dom[other_dom_index] needs to be
+        * checked for interference. We implement the value-chasing extension
+        * as well as support for sub-registers, which complicates this
+        * significantly because it's no longer the case that if a dominates b
+        * dominates c and a and b don't interfere then we only need to check
+        * interference between b and c to be sure a and c don't interfere --
+        * this means we may have to check for interference against values
+-       * higher in the stack then dom[dom_index]. In the paper there's a
++       * higher in the stack then other_dom[other_dom_index]. In the paper there's a
+        * description of a way to do less interference tests with the
+        * value-chasing extension, but we'd have to come up with something
+        * ourselves for handling the similar problems that come up with
+        * allowing values to contain subregisters. For now we just test
+-       * everything in the stack.
++       * everything in the other merge set's stack.
+        */
+-      for (int i = 0; i <= dom_index; i++) {
+-         if (can_skip_interference(&current, &dom[i]))
++      struct merge_def *other_dom = current_in_b ? a_dom : b_dom;
++      int other_dom_index = current_in_b ? a_dom_index : b_dom_index;
++      for (int i = 0; i <= other_dom_index; i++) {
++         if (can_skip_interference(&current, &other_dom[i]))
+             continue;
+ 
+          /* Ok, now we actually have to check interference. Since we know
+-          * that dom[i] dominates current, this boils down to checking
+-          * whether dom[i] is live after current.
++          * that other_dom[i] dominates current, this boils down to checking
++          * whether other_dom[i] is live after current.
+           */
+-         if (ir3_def_live_after(live, dom[i].reg, current.reg->instr))
++         if (ir3_def_live_after(live, other_dom[i].reg, current.reg->instr))
+             return true;
+       }
+ 
+-      dom[++dom_index] = current;
++      if (current_in_b)
++         b_dom[++b_dom_index] = current;
++      else
++         a_dom[++a_dom_index] = current;
+    }
+ 
+    return false;
+diff --git a/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c b/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c
+index 3a1a41d..ba1afb8 100644
+--- a/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c
++++ b/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c
+@@ -219,7 +219,7 @@ handle_partial_const(nir_builder *b, nir_def **srcp, int *offp)
+    nir_alu_instr *alu = nir_def_as_alu((*srcp));
+    assert(alu->def.num_components == 1);
+ 
+-   if (alu->op == nir_op_imad24_ir3) {
++   if (alu->op == nir_op_imad24_ir3 || alu->op == nir_op_umad24) {
+       /* This case is slightly more complicated as we need to
+        * replace the imad24_ir3 with an imul24:
+        */
+@@ -227,8 +227,13 @@ handle_partial_const(nir_builder *b, nir_def **srcp, int *offp)
+          return;
+ 
+       *offp += nir_src_as_uint(alu->src[2].src);
+-      *srcp = nir_imul24(b, nir_ssa_for_alu_src(b, alu, 0),
+-                         nir_ssa_for_alu_src(b, alu, 1));
++      if (alu->op == nir_op_imad24_ir3) {
++         *srcp = nir_imul24(b, nir_ssa_for_alu_src(b, alu, 0),
++                            nir_ssa_for_alu_src(b, alu, 1));
++      } else {
++         *srcp = nir_umul24(b, nir_ssa_for_alu_src(b, alu, 0),
++                            nir_ssa_for_alu_src(b, alu, 1));
++      }
+ 
+       return;
+    }
+diff --git a/src/freedreno/ir3/ir3_nir_imul.py b/src/freedreno/ir3/ir3_nir_imul.py
+index e623513..f91ff28 100644
+--- a/src/freedreno/ir3/ir3_nir_imul.py
++++ b/src/freedreno/ir3/ir3_nir_imul.py
+@@ -12,7 +12,8 @@ imul_lowering = [
+         # with constant folding the (imul24, a, b).  Since this pass is
+         # run late, and this is kinda imul related, this seems like a
+         # good place for it:
+-        (('iadd', ('imul24', 'a', 'b'), 'c'), ('imad24_ir3', 'a', 'b', 'c')),
++        (('iadd', ('imul24(is_only_used_by_iadd)', 'a', 'b'), 'c'), ('imad24_ir3', 'a', 'b', 'c')),
++        (('iadd', ('umul24(is_only_used_by_iadd)', 'a', 'b'), 'c'), ('umad24', 'a', 'b', 'c')),
+ ]
+ 
+ 
+diff --git a/src/freedreno/ir3/ir3_sched.c b/src/freedreno/ir3/ir3_sched.c
+index 3f7bb6f..f1663e7 100644
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -82,12 +82,16 @@ struct ir3_sched_ctx {
+    struct ir3_instruction *addr1;     /* current a1.x user, if any */
+    unsigned addr0_uses;               /* number of unscheduled uses of addr0 */
+    unsigned addr1_uses;               /* number of unscheduled uses of addr1 */
++   unsigned addr0_scheduled_uses;     /* number of scheduled uses of addr0 */
++   unsigned addr1_scheduled_uses;     /* number of scheduled uses of addr1 */
+ 
+    struct ir3_instruction *split; /* most-recently-split a0/a1 producer */
+ 
+    int remaining_kills;
+    int remaining_tex;
+ 
++   unsigned visit_gen;
++
+    bool error;
+ 
+    unsigned ip;
+@@ -151,6 +155,8 @@ struct ir3_sched_node {
+     * register pressure (or at least are neutral)
+     */
+    bool output;
++
++   unsigned visit_gen;
+ };
+ 
+ #define foreach_sched_node(__n, __list)                                        \
+@@ -246,6 +252,10 @@ cycle_count(struct ir3_instruction *instr)
+    }
+ }
+ 
++static struct ir3_instruction *
++split_addr(struct ir3_sched_ctx *ctx, struct ir3_instruction **addr,
++           struct ir3_instruction **users, unsigned users_count);
++
+ static void
+ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+ {
+@@ -256,7 +266,11 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+    list_delinit(&instr->node);
+ 
+    if (writes_addr0(instr)) {
+-      assert(ctx->addr0 == NULL);
++      if (ctx->addr0) {
++         split_addr(ctx, &ctx->addr0, ctx->block->shader->a0_users,
++                    ctx->block->shader->a0_users_count);
++      }
++
+       if (instr->opc != OPC_MOV) {
+          /* If a0 is written but not actually used (i.e., bar in REUSEGPRMODE or
+           * alias-using texture instructions), we shouldn't keep track of the
+@@ -271,10 +285,16 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+          ctx->addr0 = instr;
+          ctx->addr0_uses = instr->uses->entries;
+       }
++
++      ctx->addr0_scheduled_uses = 0;
+    }
+ 
+    if (writes_addr1(instr)) {
+-      assert(ctx->addr1 == NULL);
++      if (ctx->addr1) {
++         split_addr(ctx, &ctx->addr1, ctx->block->shader->a1_users,
++                    ctx->block->shader->a1_users_count);
++      }
++
+       if (instr->opc != OPC_MOV) {
+          /* See note above for a0. */
+          ctx->addr1 = NULL;
+@@ -283,6 +303,8 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+          ctx->addr1 = instr;
+          ctx->addr1_uses = instr->uses->entries;
+       }
++
++      ctx->addr1_scheduled_uses = 0;
+    }
+ 
+    if (reads_addr0(instr)) {
+@@ -291,6 +313,9 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+ 
+       if (--ctx->addr0_uses == 0) {
+          ctx->addr0 = NULL;
++         ctx->addr0_scheduled_uses = 0;
++      } else {
++         ctx->addr0_scheduled_uses++;
+       }
+    }
+ 
+@@ -300,6 +325,9 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+ 
+       if (--ctx->addr1_uses == 0) {
+          ctx->addr1 = NULL;
++         ctx->addr1_scheduled_uses = 0;
++      } else {
++         ctx->addr1_scheduled_uses++;
+       }
+    }
+ 
+@@ -382,10 +410,6 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+ }
+ 
+ struct ir3_sched_notes {
+-   /* there is at least one kill which could be scheduled, except
+-    * for unscheduled bary.f's:
+-    */
+-   bool blocked_kill;
+    /* there is at least one instruction that could be scheduled,
+     * except for conflicting address register usage:
+     */
+@@ -494,62 +518,36 @@ check_instr(struct ir3_sched_ctx *ctx, struct ir3_sched_notes *notes,
+          return false;
+    }
+ 
+-   /* if this is a write to address/predicate register, and that
+-    * register is currently in use, we need to defer until it is
+-    * free:
++   /* if this is a write to address register, and that register is currently in
++    * use, we need to defer until it is free. Don't defer it indefinitely,
++    * though, as scheduling a new a0.x write might free up more instructions
++    * that can lower register pressure.
+     */
+-   if (writes_addr0(instr) && ctx->addr0) {
++   if (writes_addr0(instr) && ctx->addr0 && ctx->addr0_scheduled_uses < 4) {
+       assert(ctx->addr0 != instr);
+       notes->addr0_conflict = true;
+       return false;
+    }
+ 
+-   if (writes_addr1(instr) && ctx->addr1) {
++   /* Same as above but allow a1.x writes to be scheduled even earlier.
++    * Preambles often contain many sequential sequences like this:
++    * mova1 ...
++    * isam.v ..., a1.x
++    * ; process SSBO values
++    * mova1 ...
++    * stc c[a1.x] ; store processed SSBO values
++    *
++    * If the a1.x value is the same for all isam.v but different for stc, we
++    * might end up with a huge register pressure because all the SSBO values
++    * pile up. Experimentally, it was found that just allowing a1.x writes to be
++    * scheduled again immediately gives the best results.
++    */
++   if (writes_addr1(instr) && ctx->addr1 && ctx->addr1_scheduled_uses < 1) {
+       assert(ctx->addr1 != instr);
+       notes->addr1_conflict = true;
+       return false;
+    }
+ 
+-   /* if the instruction is a kill, we need to ensure *every*
+-    * bary.f is scheduled.  The hw seems unhappy if the thread
+-    * gets killed before the end-input (ei) flag is hit.
+-    *
+-    * TODO: this isn't true anymore on newer gens (probably a5xx+) so we should
+-    * evaluate if scheduling kills earlier would be better for performance.
+-    *
+-    * We could do this by adding each bary.f instruction as
+-    * virtual ssa src for the kill instruction.  But we have
+-    * fixed length instr->srcs[].
+-    *
+-    * TODO we could handle this by false-deps now, probably.
+-    */
+-   if (is_kill_or_demote(instr)) {
+-      struct ir3 *ir = instr->block->shader;
+-
+-      for (unsigned i = 0; i < ir->baryfs_count; i++) {
+-         struct ir3_instruction *baryf = ir->baryfs[i];
+-         if (baryf->block != instr->block) {
+-            /* It's impossible to schedule the kill relative to instructions in
+-             * a different block so ignore those. This could, in theory, lead to
+-             * issues on gens where the hw really wants kills before (ei).
+-             * However, this shouldn't happen because we don't support
+-             * interpolateAt* there which is the only source of bary.f
+-             * instructions that cannot be moved to the first block (see
+-             * 1201aa9332a ("ir3: do not move varying inputs that depend on
+-             * unmovable instrs")). Just assert that we are new enough.
+-             */
+-            assert(is_scheduled(baryf) || ctx->compiler->gen >= 5);
+-            continue;
+-         }
+-         if (baryf->flags & IR3_INSTR_UNUSED)
+-            continue;
+-         if (!is_scheduled(baryf)) {
+-            notes->blocked_kill = true;
+-            return false;
+-         }
+-      }
+-   }
+-
+    return true;
+ }
+ 
+@@ -676,6 +674,11 @@ should_defer(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+    if (ctx->ss_index - ctx->first_outstanding_ss_index >= 8 && is_ss_producer(instr))
+       return true;
+ 
++   if (writes_addr0(instr) && ctx->addr0)
++      return true;
++   if (writes_addr1(instr) && ctx->addr1)
++      return true;
++
+    return false;
+ }
+ 
+@@ -1139,6 +1142,72 @@ sched_dag_validate_cb(const struct dag_node *node, void *data)
+ }
+ #endif
+ 
++/* Does 'to' depend on 'from'? */
++static bool
++sched_node_reaches(struct ir3_sched_ctx *ctx, struct ir3_sched_node *from,
++                   struct ir3_sched_node *to)
++{
++   if (from == to)
++      return true;
++
++   if (from->visit_gen == ctx->visit_gen)
++      return false;
++   from->visit_gen = ctx->visit_gen;
++
++   util_dynarray_foreach (&from->dag.edges, struct dag_edge, edge) {
++      if (sched_node_reaches(ctx, (struct ir3_sched_node *)edge->child, to))
++         return true;
++   }
++
++   return false;
++}
++
++/* Schedule every bary.f before kills, older gens hang if a kill comes before
++ * (ei), Skip bary.f's that depend on the kill, which is fine on a6xx+ where
++ * (ei) is only a hint.
++ */
++static void
++add_kill_input_deps(struct ir3_sched_ctx *ctx)
++{
++   struct ir3 *ir = ctx->block->shader;
++
++   foreach_instr (instr, &ctx->unscheduled_list) {
++      if (!is_kill_or_demote(instr))
++         continue;
++
++      struct ir3_sched_node *n = instr->data;
++
++      for (unsigned i = 0; i < ir->baryfs_count; i++) {
++         struct ir3_instruction *baryf = ir->baryfs[i];
++         if (baryf->block != instr->block) {
++            /* Can't order against other blocks. Only interpolateAt* leaves
++             * bary.f's outside the first block, see 1201aa9332a.
++             */
++            if (!is_scheduled(baryf) && ctx->compiler->gen < 5) {
++               mesa_loge("BARY.F in a different block than KILL");
++               ctx->error = true;
++            }
++            continue;
++         }
++         if (baryf->flags & IR3_INSTR_UNUSED)
++            continue;
++
++         struct ir3_sched_node *bn = baryf->data;
++
++         ctx->visit_gen++;
++         if (sched_node_reaches(ctx, n, bn)) {
++            if (ctx->compiler->gen < 6) {
++               mesa_loge("BARY.F depends on KILL");
++               ctx->error = true;
++            }
++            continue;
++         }
++
++         dag_add_edge_max_data(&bn->dag, &n->dag, 0);
++      }
++   }
++}
++
+ static void
+ sched_dag_init(struct ir3_sched_ctx *ctx)
+ {
+@@ -1154,6 +1223,8 @@ sched_dag_init(struct ir3_sched_ctx *ctx)
+    foreach_instr (instr, &ctx->unscheduled_list)
+       sched_node_add_deps(ctx, instr);
+ 
++   add_kill_input_deps(ctx);
++
+    dag_traverse_bottom_up(ctx->dag, sched_dag_max_delay_cb, NULL);
+ }
+ 
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 4abd1fa..c9e3109 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1985,6 +1985,15 @@ tu_autotune::get_tile_size_divisor(struct tu_cmd_buffer *cmd_buffer)
+    return tile_size_divisor;
+ }
+ 
++bool
++tu_autotune::sysmem_by_default() const
++{
++   /* Keep in sync with the early return in get_optimal_mode(). */
++   config_t config = active_config.load();
++   return config.is_enabled(algorithm::PREFER_SYSMEM) && !config.test(mod_flag::BIG_GMEM) &&
++          !config.test(mod_flag::PREEMPT_OPTIMIZE);
++}
++
+ void
+ tu_autotune::disable_preempt_optimize()
+ {
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index b2aff65..52e279a 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -319,6 +319,11 @@ struct tu_autotune {
+    /* Note: For preemption latency tracking to work, key_opt from emit_preempt_latency_tracking_rp_hash() must be used. */
+    render_mode get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx, rp_key_opt key_opt);
+ 
++   /* Returns true if the autotuner picks SYSMEM for every render pass that it
++    * decides on, for example with TU_AUTOTUNE_ALGO=prefer_sysmem.
++    */
++   bool sysmem_by_default() const;
++
+    /* Returns the optimal tile size divisor for the given CB state. */
+    uint32_t get_tile_size_divisor(struct tu_cmd_buffer *cmd_buffer);
+ 
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 714b103..5ae6692 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -5704,6 +5704,15 @@ blit_can_resolve(VkFormat format)
+    case VK_FORMAT_R8G8_UINT:
+    case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R8G8_SRGB:
++   /* For 4444 and 1555 blit event store doesn't seem to average samples */
++   case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
++   case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
++   case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
++   case VK_FORMAT_A4B4G4R4_UNORM_PACK16:
++   case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
++   case VK_FORMAT_B5G5R5A1_UNORM_PACK16:
++   case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
++   case VK_FORMAT_A1B5G5R5_UNORM_PACK16:
+       return false;
+    default:
+       break;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 993d719..4e9bb14 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8339,6 +8339,10 @@ tu6_build_depth_plane_z_mode(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+        fs_kill_fragments)
+       zmode = A6XX_LATE_Z;
+ 
++   if (CHIP == A6XX && FD_QUIRK(cmd->device->physical_device->info, QCTDD05884411_stencil_toggle) &&
++       zmode == A6XX_EARLY_Z_LATE_Z && depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT && stencil_test_enable)
++      zmode = A6XX_LATE_Z;
++
+    if ((stencil_test_enable && depth_format == VK_FORMAT_S8_UINT) ||
+        (ds_test_enable &&
+         (fs->fs.lrz.force_late_z || cmd->state.lrz.force_late_z)))
+@@ -9309,6 +9313,25 @@ draw_wfm(struct tu_cmd_buffer *cmd)
+    cmd->state.renderpass_cache.pending_flush_bits &= ~TU_CMD_FLAG_WAIT_FOR_ME;
+ }
+ 
++/* See indirect_multi_binning_quirk. Returns true if legacy packets must be used. */
++template <chip CHIP>
++static bool
++tu6_indirect_draw_quirk(struct tu_cmd_buffer *cmd, bool can_use_legacy)
++{
++   if (CHIP > A6XX || !cmd->device->physical_device->info->props.indirect_multi_binning_quirk)
++      return false;
++
++   if (cmd->state.rp.disable_gmem)
++      return false;
++
++   if (can_use_legacy && cmd->device->a6xx_use_legacy_indirect_draws && !vs_params_offset(cmd))
++      return true;
++
++   cmd->state.rp.disable_gmem = true;
++   cmd->state.rp.force_render_mode_reason = "Indirect draw on a630_sqe firmware (CP_DRAW_INDIRECT_MULTI hang)";
++   return false;
++}
++
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+@@ -9321,6 +9344,7 @@ tu_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   const bool legacy = tu6_indirect_draw_quirk<CHIP>(cmd, true);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+    if (cmd->device->physical_device->info->props.indirect_draw_wfm_quirk)
+@@ -9328,6 +9352,17 @@ tu_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+ 
+    tu6_draw_common<CHIP>(cmd, cs, false, 0);
+ 
++   if (legacy) {
++      uint64_t indirect_va = vk_buffer_address(&buf->vk, offset);
++      for (uint32_t i = 0; i < drawCount; i++) {
++         tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT, 3);
++         tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
++         tu_cs_emit_qw(cs, indirect_va + (uint64_t) i * stride);
++      }
++      trace_end_draw(&cmd->rp_trace, cs);
++      return;
++   }
++
+    tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 6);
+    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+    tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_NORMAL) |
+@@ -9352,6 +9387,7 @@ tu_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   const bool legacy = tu6_indirect_draw_quirk<CHIP>(cmd, true);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+    if (cmd->device->physical_device->info->props.indirect_draw_wfm_quirk)
+@@ -9359,6 +9395,19 @@ tu_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+ 
+    tu6_draw_common<CHIP>(cmd, cs, true, 0);
+ 
++   if (legacy) {
++      uint64_t indirect_va = vk_buffer_address(&buf->vk, offset);
++      for (uint32_t i = 0; i < drawCount; i++) {
++         tu_cs_emit_pkt7(cs, CP_DRAW_INDX_INDIRECT, 6);
++         tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
++         tu_cs_emit_qw(cs, cmd->state.index_va);
++         tu_cs_emit(cs, cmd->state.max_index_count);
++         tu_cs_emit_qw(cs, indirect_va + (uint64_t) i * stride);
++      }
++      trace_end_draw(&cmd->rp_trace, cs);
++      return;
++   }
++
+    tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 9);
+    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+    tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_INDEXED) |
+@@ -9388,6 +9437,7 @@ tu_CmdDrawIndirectCount(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, count_buf, countBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   tu6_indirect_draw_quirk<CHIP>(cmd, false);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+    /* It turns out that the firmware we have for a650 only partially fixed the
+@@ -9427,6 +9477,7 @@ tu_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, count_buf, countBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   tu6_indirect_draw_quirk<CHIP>(cmd, false);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+    draw_wfm(cmd);
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 1ee8860..015df71 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3222,6 +3222,10 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (autotune_disable_preempt_optimize)
+       device->autotune->disable_preempt_optimize();
+ 
++   device->a6xx_use_legacy_indirect_draws = physical_device->info->props.indirect_multi_binning_quirk &&
++                                            !TU_DEBUG(SYSMEM) &&
++                                            (TU_DEBUG(GMEM) || !device->autotune->sysmem_by_default());
++
+    result = tu_init_bin_preamble(device);
+    if (result != VK_SUCCESS)
+       goto fail_bin_preamble;
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 1ff7b80..0d4f1c4 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -455,6 +455,8 @@ struct tu_device
+ 
+    struct tu_autotune *autotune;
+ 
++   bool a6xx_use_legacy_indirect_draws;
++
+    struct breadcrumbs_context *breadcrumbs_ctx;
+ 
+    struct tu_cs *dbg_cmdbuf_stomp_cs;
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 654c823..6a54d7e 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -53,6 +53,36 @@ emit_load_state(struct tu_cs *cs, unsigned opcode, enum a6xx_state_type st,
+    tu_cs_emit_qw(cs, offset | (base << 28));
+ }
+ 
++/* Combined image samplers need two CP_LOAD_STATE6 packets per array element and stage, and each packet costs CP time,
++ * so we have to put some limit to reduce CP overhead. From tests preloading more than 16 is never beneficial.
++ *
++ * DuoLinux A/B override: DUO_TU_MAX_SAMPLER_PRELOAD
++ *   unset / empty        -> 16 (upstream default)
++ *   0 / off / unlimited  -> UINT32_MAX (unlimited, matches pre-07f3b0b4 behavior)
++ *   positive integer N   -> N (e.g. 8, 12, 16, 32)
++ */
++#define TU_MAX_PRELOAD_COMBINED_SAMPLERS_PER_STAGE 16
++
++static unsigned
++duo_tu_max_sampler_preload(void)
++{
++   static unsigned cached = []() -> unsigned {
++      const char *env = getenv("DUO_TU_MAX_SAMPLER_PRELOAD");
++      if (!env || !*env)
++         return TU_MAX_PRELOAD_COMBINED_SAMPLERS_PER_STAGE;
++      if (strcmp(env, "0") == 0 || strcmp(env, "off") == 0 || strcmp(env, "unlimited") == 0)
++         return UINT32_MAX;
++      char *end = NULL;
++      unsigned long val = strtoul(env, &end, 10);
++      if (end == env || *end != '\0')
++         return TU_MAX_PRELOAD_COMBINED_SAMPLERS_PER_STAGE;
++      if (val == 0)
++         return UINT32_MAX;
++      return val > UINT32_MAX ? UINT32_MAX : (unsigned)val;
++   }();
++   return cached;
++}
++
+ static unsigned
+ tu6_load_state_size(struct tu_pipeline *pipeline,
+                     struct tu_pipeline_layout *layout)
+@@ -98,7 +128,7 @@ tu6_load_state_size(struct tu_pipeline *pipeline,
+             /* Because of how we pack combined images and samplers, we
+              * currently can't use one packet for the whole array.
+              */
+-            count = stage_count * binding->array_size * 2;
++            count = stage_count * MIN2(binding->array_size, duo_tu_max_sampler_preload()) * 2;
+             break;
+          case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
+          case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
+@@ -125,6 +155,10 @@ tu6_emit_load_state(struct tu_device *device,
+    struct tu_cs cs;
+    tu_cs_begin_sub_stream(&pipeline->cs, size, &cs);
+ 
++   unsigned combined_samplers_budget[MESA_SHADER_STAGES];
++   for (unsigned s = 0; s < MESA_SHADER_STAGES; s++)
++      combined_samplers_budget[s] = duo_tu_max_sampler_preload();
++
+    for (unsigned i = 0; i < layout->num_sets; i++) {
+       /* From 13.2.7. Descriptor Set Binding:
+        *
+@@ -226,7 +260,9 @@ tu6_emit_load_state(struct tu_device *device,
+                /* TODO: We could emit less CP_LOAD_STATE6 if we used
+                 * struct-of-arrays instead of array-of-structs.
+                 */
+-               for (unsigned i = 0; i < count; i++) {
++               unsigned num = MIN2(count, combined_samplers_budget[stage]);
++               combined_samplers_budget[stage] -= num;
++               for (unsigned i = 0; i < num; i++) {
+                   unsigned tex_offset = offset + 2 * i * FDL6_TEX_CONST_DWORDS;
+                   unsigned sam_offset = offset + (2 * i + 1) * FDL6_TEX_CONST_DWORDS;
+                   emit_load_state(&cs, tu6_stage2opcode(stage),
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc b/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc
+index 23e34af..b1a3490 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc
+@@ -2018,6 +2018,16 @@ blit_can_resolve(enum pipe_format format)
+    case PIPE_FORMAT_R8G8_UINT:
+    case PIPE_FORMAT_R8G8_SINT:
+    case PIPE_FORMAT_R8G8_SRGB:
++   /* For 4444 and 1555 blit event store doesn't seem to average samples */
++   case PIPE_FORMAT_R4G4B4A4_UNORM:
++   case PIPE_FORMAT_B4G4R4A4_UNORM:
++   case PIPE_FORMAT_A4R4G4B4_UNORM:
++   case PIPE_FORMAT_A4B4G4R4_UNORM:
++   case PIPE_FORMAT_R5G5B5A1_UNORM:
++   case PIPE_FORMAT_B5G5R5A1_UNORM:
++   case PIPE_FORMAT_B5G5R5X1_UNORM:
++   case PIPE_FORMAT_A1R5G5B5_UNORM:
++   case PIPE_FORMAT_A1B5G5R5_UNORM:
+    /* TODO: this one should be able to work? */
+    case PIPE_FORMAT_Z24_UNORM_S8_UINT:
+       return false;

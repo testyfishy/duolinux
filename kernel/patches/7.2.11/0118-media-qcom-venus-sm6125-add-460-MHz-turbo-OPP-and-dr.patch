@@ -1,0 +1,72 @@
+From 0b5f0398fb0367d823df5c608be489287d63740e Mon Sep 17 00:00:00 2001
+From: DuoLinux Builder <builder@duolinux.local>
+Date: Fri, 11 Dec 2026 21:42:45 -0700
+Subject: [PATCH 118/125] media: qcom: venus: sm6125: add 460 MHz turbo OPP and
+ drop 133.33 MHz
+
+Align SM6125 Venus OPPs with ROCKNIX PR #3699 (commit 5f0d763b31) and
+downstream trinket-vidc.dtsi while keeping DuoLinux SM6125 interconnect
+wiring and the in-tree videocc-qcs615 clock driver:
+- Add 460 MHz turbo OPP (rpmpd_opp_turbo), +12.2% over the previous
+  410 MHz cap. Verified directly supported by drivers/clk/qcom/videocc-qcs615.c:
+  F(460000000, P_VIDEO_PLL0_OUT_MAIN, 2, 0, 0) (920 MHz PLL inside
+  video_cc_pll0_vco [500..1000] MHz, register offsets identical to
+  videocc-sm6125.c).
+- Map 410 MHz to rpmpd_opp_nom_plus.
+- Drop the 133.33 MHz step which drops frames at 1080p60 without
+  downstream DCVS.
+---
+ arch/arm64/boot/dts/qcom/sm6125.dtsi     | 10 +++++-----
+ drivers/media/platform/qcom/venus/core.c |  3 ++-
+ 2 files changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm6125.dtsi b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+index 912143efc..0944f7875 100644
+--- a/arch/arm64/boot/dts/qcom/sm6125.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm6125.dtsi
+@@ -1609,11 +1609,6 @@ &bimc SM6125_ICC_SLAVE_EBI_CH0>,
+ 			venus_opp_table: opp-table {
+ 				compatible = "operating-points-v2";
+ 
+-				opp-133333333 {
+-					opp-hz = /bits/ 64 <133333333>;
+-					required-opps = <&rpmpd_opp_low_svs>;
+-				};
+-
+ 				opp-240000000 {
+ 					opp-hz = /bits/ 64 <240000000>;
+ 					required-opps = <&rpmpd_opp_svs>;
+@@ -1631,6 +1626,11 @@ opp-380000000 {
+ 
+ 				opp-410000000 {
+ 					opp-hz = /bits/ 64 <410000000>;
++					required-opps = <&rpmpd_opp_nom_plus>;
++				};
++
++				opp-460000000 {
++					opp-hz = /bits/ 64 <460000000>;
+ 					required-opps = <&rpmpd_opp_turbo>;
+ 				};
+ 			};
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 64e879f95..94dfba435 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -964,12 +964,13 @@ static const struct bw_tbl sc7180_bw_table_dec[] = {
+ 	{  244800,  530000, 0,  583000, 0 },	/* 1920x1080@30 */
+ };
+ 
++/* No 133.33 MHz step: without downstream DCVS it drops frames at 1080p60 */
+ static const struct freq_tbl sm6125_freq_table[] = {
++	{  0, 460000000 },
+ 	{  0, 410000000 },
+ 	{  0, 380000000 },
+ 	{  0, 300000000 },
+ 	{  0, 240000000 },
+-	{  0, 133333333 },
+ };
+ 
+ static const struct venus_resources sm6125_res = {
+-- 
+2.53.0
+

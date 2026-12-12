@@ -1,0 +1,40 @@
+diff --git a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
+index a556da2..5ac8497 100644
+--- a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
++++ b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
+@@ -4425,6 +4425,23 @@ GSSelfReadRoadDecision GSDeviceVK::ResolveSelfReadRoad()
+ 	// Turnip on the Adreno 613: the copy road, with the destination-alpha draws alone in a declared loop.
+ 	road_inputs.driver_prefers_destination_alpha_loop =
+ 		GetMobileDriverProfile().prefers_declared_loop_for_destination_alpha;
++	// DuoLinux opt-in (default OFF): allow Stage 2 A/B testing of feedback-loop / input-attachment
++	// pass batching on Adreno 6xx Turnip (1 = destination-alpha declared loop, 2 = full declared loop w/ barriers).
++	static const int duo_turnip_ia_batch = []() {
++		const char* e = std::getenv("DUO_ARMSX2_TURNIP_IA_BATCH");
++		if (!e || e[0] == '\0' || e[0] == '0')
++			return 0;
++		return (e[0] == '2') ? 2 : 1;
++	}();
++	if (duo_turnip_ia_batch > 0 && IsDeviceAdreno() && m_optional_extensions.vk_ext_attachment_feedback_loop_layout)
++	{
++		if (duo_turnip_ia_batch == 2)
++			road_inputs.driver_prefers_declared_loop_with_barriers = true;
++		else
++			road_inputs.driver_prefers_destination_alpha_loop = true;
++		Console.WriteLn("VK: DUO_ARMSX2_TURNIP_IA_BATCH=%d active on %s (declared feedback-loop pass batching opt-in)",
++			duo_turnip_ia_batch, m_device_properties.deviceName);
++	}
+ 	road_inputs.override_texture_barriers = GSConfig.OverrideTextureBarriers;
+ 	// Harness-only (gsrunner -declare-feedback-loop); Off on every other run.
+ 	road_inputs.arm = static_cast<u8>(g_gs_measurement_overrides.self_read_arm);
+@@ -4658,7 +4675,10 @@ void GSDeviceVK::ResolveFeedbackConsumers(const GSSelfReadRoadDecision& road)
+ 	// one unused input attachment. Without the carry every switch between a destination-reading draw
+ 	// and a plain one ends the pass: 588 passes for ~1150 draws in NFS Underground at Full blending
+ 	// on a Pixel 11 Pro, against 151 at Basic, each one a tile store and reload at the upscaled size.
+-	carry.device_is_measured_vendor = IsDeviceMali() || m_device_rules.ordered_input_attachment_read;
++	const char* duo_ia_env = std::getenv("DUO_ARMSX2_TURNIP_IA_BATCH");
++	const bool duo_ia_optin = duo_ia_env && duo_ia_env[0] != '\0' && duo_ia_env[0] != '0';
++	carry.device_is_measured_vendor = IsDeviceMali() || m_device_rules.ordered_input_attachment_read ||
++	                                  (duo_ia_optin && IsDeviceAdreno());
+ 	carry.device_is_layout_road_vendor = IsDeviceAdreno();
+ 	// texture_barrier is what makes SendHWDraw issue the reader's feedback barrier at all. With it
+ 	// off there is no ordering, so the layout road carries nothing. Consulted only on the layout

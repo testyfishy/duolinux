@@ -202,3 +202,61 @@
                DuoLinux Builder <builder@duolinux.local>
 0096  duolinux  gpu: drm/msm: responsive devfreq polling and wake submit-boost
                DuoLinux Builder <builder@duolinux.local>
+0097  backport  drm/msm/dp: don't clamp bpp before the link caps are read (ROCKNIX PR #3737 cb9ffa3beb)
+               ROCKNIX / DuoLinux Wave 1
+0098  backport  drm/bridge: wl818s: poll gpio100 HPD and retry reset on timeout (ROCKNIX PR #3737 cb9ffa3beb)
+               ROCKNIX / DuoLinux Wave 1
+0099  backport  drm/msm/dpu: count the pending frame before kicking it off (linux-next 656e607302)
+               linux-next / DuoLinux Wave 1
+0100  backport  soc: qcom: icc-bwmon: Reduce zone1 threshold count to 3 (linux-next f72fe18f5e)
+               linux-next / DuoLinux Wave 1
+0101  duolinux  soc: qcom: icc-bwmon: expose runtime-writable zone1_thres_count parameter
+               DuoLinux Builder <builder@duolinux.local>
+0102  backport  drm/msm: Fix sched_prio inversion within a ring (mainline 3c3050df31)
+               mainline / DuoLinux Wave 1
+0103  backport  drm/msm/devfreq: Record idle_time at GPU idle onset (mainline 393dc23e41)
+               mainline / DuoLinux Wave 1
+0104  backport  drm/msm/a6xx: fix use-after-free of OPP in a6xx_pm_resume (mainline 8128ae7af6)
+               mainline / DuoLinux Wave 1
+0105  backport  drm/msm/a6xx: check pm_runtime_resume_and_get during resume (mainline e2f57c576f)
+               mainline / DuoLinux Wave 1
+0106  backport  ASoC: qcom: q6dsp-lpass-clocks: Set driver data before registering clocks (mainline bd6e011c81)
+               mainline / DuoLinux Wave 1
+0107  backport  ASoC: qcom: q6afe: do not report the unvote response as unknown (linux-next 978f8f9b05)
+               linux-next / DuoLinux Wave 1
+0108  backport  ASoC: qcom: q6asm-dai: wrap the position of a full ring to 0 (mainline 222d04cf55)
+               mainline / DuoLinux Wave 1
+0109  backport  ASoC: qcom: q6asm: Reset PCM positions when preparing a stream (mainline 54e89fab72)
+               mainline / DuoLinux Wave 1
+0110  backport  power: supply: qcom_smbx: set the charge enable after software control (linux-next 1fba787142)
+               linux-next / DuoLinux Wave 1
+0111  backport  power: supply: qcom_smbx: Stop clearing software control select (linux-next 6dfd79a8b3)
+               linux-next / DuoLinux Wave 1
+0112  backport  power: supply: qcom_smbx: read the charging status without psy (linux-next a291a224a0)
+               linux-next / DuoLinux Wave 1
+0113  backport  power: supply: qcom_smbx: report charger state changes (linux-next 275c40e43b)
+               linux-next / DuoLinux Wave 1
+0114  backport  thermal/drivers/qcom/tsens: Validate the sensor count (linux-next bdec89b78a)
+               linux-next / DuoLinux Wave 1
+0115  backport  thermal/drivers/qcom/tsens: Disable hardware on probe failure (linux-next ebd431a43a)
+               linux-next / DuoLinux Wave 1
+0116  backport  thermal/drivers/qcom/tsens: Do not arm a threshold outside the trip range (linux-next 2a8c260939)
+               linux-next / DuoLinux Wave 1
+0117  duolinux  arm64: dts: qcom: sm6125-duo-lite: wire verified tsens0 uplow IRQ (GIC_SPI 275)
+               DuoLinux Builder <builder@duolinux.local>
+0118  backport  media: qcom: venus: sm6125: add 460 MHz turbo OPP and drop 133.33 MHz (ROCKNIX PR #3699 5f0d763b31)
+               ROCKNIX / DuoLinux Wave 1
+0119  backport  media: venus: vdec: signal EOS with a real buffer (linux-next 0cafce97b4)
+               linux-next / DuoLinux Wave 1
+0120  backport  media: venus: vdec: Start capture after a seek that streams CAPTURE first (linux-next 0fe4227272)
+               linux-next / DuoLinux Wave 1
+0121  backport  media: venus: vdec: Clear streamon flags on streaming errors (linux-next 5e979d1b7d)
+               linux-next / DuoLinux Wave 1
+0122  backport  media: venus: venc: avoid modulo by zero when computing B-frames (linux-next c0aa6ecff9)
+               linux-next / DuoLinux Wave 1
+0123  backport  media: venus: guard sequence change packet size (linux-next a84b75ab2b)
+               linux-next / DuoLinux Wave 1
+0124  backport  media: venus: hfi: disable IRQ before freeing HFI device (linux-next 00ef7a12d2)
+               linux-next / DuoLinux Wave 1
+0125  backport  media: venus: disable recovery work before HFI teardown (linux-next 1cf60040e0)
+               linux-next / DuoLinux Wave 1

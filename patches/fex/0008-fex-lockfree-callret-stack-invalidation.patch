@@ -1,8 +1,8 @@
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 943e2dd..e799e85 100644
+index 7825383..4cec2fb 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -503,7 +503,7 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo
+@@ -506,7 +506,7 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo
      auto lk = Thread->LookupCache->AcquireWriteLock();
      Thread->LookupCache->ClearCache(lk);
    }
@@ -11,7 +11,7 @@ index 943e2dd..e799e85 100644
  }
  
  static void IRDumper(FEXCore::Core::InternalThreadState* Thread, IR::IREmitter* IREmitter, uint64_t GuestRIP) {
-@@ -1076,8 +1076,8 @@ void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadS
+@@ -1079,8 +1079,8 @@ void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadS
    if (Thread->LookupCache->InvalidateCacheRange(Start, Length)) {
      FEXCORE_PROFILE_SCOPED("InvalidateCallRet");
  
