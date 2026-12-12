@@ -303,6 +303,16 @@ build_all() {
             echo "Applying $(basename "$p4")..."
             (cd "$dxvk_src" && patch -p1 < "$p4")
         fi
+        local p5="$REPO/patches/dxvk/0005-d3d11-ubwc-typeless-and-sdr-rt.patch"
+        if [ -f "$p5" ] && ! grep -q 'DuoUbwcTypelessEnabled' "$dxvk_src/src/d3d11/d3d11_texture.cpp"; then
+            echo "Applying $(basename "$p5")..."
+            (cd "$dxvk_src" && patch -p1 < "$p5")
+        fi
+        local p6="$REPO/patches/dxvk/0006-dxgi-xwayland-fullscreen-scale.patch"
+        if [ -f "$p6" ] && ! grep -q 'getDuoDxgiMaxHeight' "$dxvk_src/src/dxgi/dxgi_output.cpp"; then
+            echo "Applying $(basename "$p6")..."
+            (cd "$dxvk_src" && patch -p1 < "$p6")
+        fi
         # LLVM 23 libc++ compatibility fixes:
         # 1) tightened transitive <algorithm> includes (std::transform)
         if ! grep -q '#include <algorithm>' "$dxvk_src/src/util/config/config.cpp"; then

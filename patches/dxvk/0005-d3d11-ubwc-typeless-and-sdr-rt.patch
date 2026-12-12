@@ -1,0 +1,246 @@
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+index 73a6bb1..9a2148c 100644
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -16,6 +16,23 @@ namespace dxvk {
+     return enabled;
+   }
+ 
++  static bool DuoUbwcTypelessEnabled() {
++    static const bool enabled = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_UBWC_TYPELESS");
++      return !(v == "off" || v == "0");
++    }();
++    return enabled;
++  }
++
++  static VkFormat DuoSdrRtFormat() {
++    static const VkFormat fmt = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_SDR_RT");
++      if (v == "rgba8" || v == "1") return VK_FORMAT_R8G8B8A8_UNORM;
++      return VK_FORMAT_UNDEFINED;
++    }();
++    return fmt;
++  }
++
+   static std::atomic<uint64_t> s_nextTextureObjectId = { 1u };
+   static std::atomic<uint64_t> s_deferredMirrorEpoch = { 1u };
+ 
+@@ -99,6 +116,84 @@ namespace dxvk {
+     bool isMultiPlane = (formatProperties->aspectMask & VK_IMAGE_ASPECT_PLANE_0_BIT) != 0;
+     bool isColorFormat = (formatProperties->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+ 
++    if (DuoUbwcTypelessEnabled() && isMutable && isColorFormat && !isMultiPlane &&
++        !imageInfo.shared && (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET) &&
++        !(m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) &&
++        !(m_desc.BindFlags & D3D11_BIND_DEPTH_STENCIL)) {
++      DXGI_VK_FORMAT_FAMILY ubwcFamily = { };
++      VkFormat preferredBase = VK_FORMAT_UNDEFINED;
++      switch (m_desc.Format) {
++        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
++          preferredBase = VK_FORMAT_R8G8B8A8_UNORM;
++          ubwcFamily.Add(VK_FORMAT_R8G8B8A8_UNORM);
++          ubwcFamily.Add(VK_FORMAT_R8G8B8A8_SRGB);
++          break;
++        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
++          preferredBase = VK_FORMAT_B8G8R8A8_UNORM;
++          ubwcFamily.Add(VK_FORMAT_B8G8R8A8_UNORM);
++          ubwcFamily.Add(VK_FORMAT_B8G8R8A8_SRGB);
++          break;
++        case DXGI_FORMAT_R8G8_TYPELESS:
++          preferredBase = VK_FORMAT_R8G8_UNORM;
++          ubwcFamily.Add(VK_FORMAT_R8G8_UNORM);
++          ubwcFamily.Add(VK_FORMAT_R8G8_SRGB);
++          break;
++        case DXGI_FORMAT_R16G16B16A16_TYPELESS: {
++          VkFormat sdrFmt = (m_desc.Width >= 256 && m_desc.Height >= 256) ? DuoSdrRtFormat() : VK_FORMAT_UNDEFINED;
++          if (sdrFmt != VK_FORMAT_UNDEFINED) {
++            preferredBase = sdrFmt;
++            ubwcFamily.Add(sdrFmt);
++            m_sdrRtOverrideFmt = sdrFmt;
++          } else {
++            preferredBase = VK_FORMAT_R16G16B16A16_SFLOAT;
++            ubwcFamily.Add(VK_FORMAT_R16G16B16A16_SFLOAT);
++          }
++          break;
++        }
++        case DXGI_FORMAT_R16G16_TYPELESS:
++          preferredBase = VK_FORMAT_R16G16_SFLOAT;
++          ubwcFamily.Add(VK_FORMAT_R16G16_SFLOAT);
++          break;
++        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
++          preferredBase = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
++          ubwcFamily.Add(VK_FORMAT_A2B10G10R10_UNORM_PACK32);
++          break;
++        case DXGI_FORMAT_R32_TYPELESS:
++          preferredBase = VK_FORMAT_R32_SFLOAT;
++          ubwcFamily.Add(VK_FORMAT_R32_SFLOAT);
++          break;
++        case DXGI_FORMAT_R32G32_TYPELESS:
++          preferredBase = VK_FORMAT_R32G32_SFLOAT;
++          ubwcFamily.Add(VK_FORMAT_R32G32_SFLOAT);
++          break;
++        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
++          preferredBase = VK_FORMAT_R32G32B32A32_SFLOAT;
++          ubwcFamily.Add(VK_FORMAT_R32G32B32A32_SFLOAT);
++          break;
++        default:
++          break;
++      }
++      if (preferredBase != VK_FORMAT_UNDEFINED && ubwcFamily.FormatCount > 0) {
++        imageInfo.format = preferredBase;
++        formatFamily = ubwcFamily;
++        m_ubwcFmt0 = ubwcFamily.Formats[0];
++        m_ubwcFmt1 = ubwcFamily.FormatCount > 1 ? ubwcFamily.Formats[1] : ubwcFamily.Formats[0];
++        m_ubwcNarrowed.store(true, std::memory_order_relaxed);
++      }
++    }
++
++    if (m_sdrRtOverrideFmt == VK_FORMAT_UNDEFINED &&
++        m_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
++        !imageInfo.shared && (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET) &&
++        !(m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) &&
++        m_desc.Width >= 256 && m_desc.Height >= 256) {
++      VkFormat sdrFmt = DuoSdrRtFormat();
++      if (sdrFmt != VK_FORMAT_UNDEFINED) {
++        imageInfo.format = sdrFmt;
++        m_sdrRtOverrideFmt = sdrFmt;
++      }
++    }
++
+     if (isMutable && (isColorFormat || isMultiPlane)) {
+       imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+       imageInfo.viewFormatCount = formatFamily.FormatCount;
+@@ -376,6 +471,14 @@ namespace dxvk {
+         }
+       }
+ 
++      if (m_ubwcNarrowed.load(std::memory_order_acquire) && planeCount == 1) {
++        DXGI_VK_FORMAT_FAMILY fullFamily = m_device->LookupFamily(m_desc.Format, formatMode);
++        for (size_t i = 0; i < fullFamily.FormatCount; i++) {
++          if (fullFamily.Formats[i] == viewFormat.Format)
++            return true;
++        }
++      }
++
+       // Otherwise, all bit-compatible formats can be used.
+       if (imageInfo.viewFormatCount == 0 && planeCount == 1) {
+         auto baseFormatInfo = lookupFormatInfo(baseFormat.Format);
+@@ -394,6 +497,39 @@ namespace dxvk {
+   }
+ 
+ 
++  void D3D11CommonTexture::EnsureViewFormat(VkFormat ViewFormat) {
++    if (likely(!m_ubwcNarrowed.load(std::memory_order_acquire)))
++      return;
++    if (likely(ViewFormat == m_ubwcFmt0 || ViewFormat == m_ubwcFmt1))
++      return;
++
++    std::lock_guard<dxvk::mutex> lock(m_ubwcMutex);
++    if (!m_ubwcNarrowed.load(std::memory_order_acquire))
++      return;
++
++    if (m_image) {
++      DXGI_VK_FORMAT_FAMILY fullFamily = m_device->LookupFamily(m_desc.Format, GetFormatMode());
++      fullFamily.Add(ViewFormat);
++
++      m_device->FlushInitCommands();
++      auto chunk = m_device->AllocCsChunk(DxvkCsChunkFlag::SingleUse);
++      chunk->push([
++        cImage  = m_image,
++        cFamily = fullFamily
++      ] (DxvkContext* ctx) {
++        DxvkImageUsageInfo usageInfo;
++        usageInfo.viewFormatCount = cFamily.FormatCount;
++        usageInfo.viewFormats     = cFamily.Formats;
++        ctx->ensureImageCompatibility(cImage, usageInfo);
++      });
++      m_device->GetContext()->InjectCsChunk(DxvkCsQueue::HighPriority, std::move(chunk), true);
++      Logger::info(str::format("D3D11: UBWC typeless fallback expanded format ", m_desc.Format,
++        " for view format ", ViewFormat, " (", m_desc.Width, "x", m_desc.Height, ")"));
++    }
++    m_ubwcNarrowed.store(false, std::memory_order_release);
++  }
++
++
+   void D3D11CommonTexture::SetDebugName(const char* pName) {
+     if (m_image) {
+       m_device->GetContext()->InjectCs(DxvkCsQueue::HighPriority, [
+diff --git a/src/d3d11/d3d11_texture.h b/src/d3d11/d3d11_texture.h
+index cb1f23f..3610716 100644
+--- a/src/d3d11/d3d11_texture.h
++++ b/src/d3d11/d3d11_texture.h
+@@ -561,6 +561,13 @@ namespace dxvk {
+             UINT                BindFlags,
+             DXGI_FORMAT         Format,
+             UINT                Plane) const;
++
++    void EnsureViewFormat(
++            VkFormat            ViewFormat);
++
++    VkFormat GetSdrRtOverrideFormat() const {
++      return m_sdrRtOverrideFmt;
++    }
+     
+     /**
+      * \brief Retrieves D3D11on12 resource info
+@@ -634,6 +641,11 @@ namespace dxvk {
+     Rc<DxvkResourceAllocation>    m_mapStorage;
+     void*                         m_mapPtr = nullptr;
+     bool                          m_isNonCoherentCached = false;
++    std::atomic<bool>             m_ubwcNarrowed = { false };
++    VkFormat                      m_ubwcFmt0 = VK_FORMAT_UNDEFINED;
++    VkFormat                      m_ubwcFmt1 = VK_FORMAT_UNDEFINED;
++    VkFormat                      m_sdrRtOverrideFmt = VK_FORMAT_UNDEFINED;
++    dxvk::mutex                   m_ubwcMutex;
+     struct MirrorInfo {
+       uint64_t targetId = 0;
+       uint64_t targetWriteGen = 0;
+diff --git a/src/d3d11/d3d11_view_rtv.cpp b/src/d3d11/d3d11_view_rtv.cpp
+index 4f6a4c0..f1d1cdb 100644
+--- a/src/d3d11/d3d11_view_rtv.cpp
++++ b/src/d3d11/d3d11_view_rtv.cpp
+@@ -113,6 +113,12 @@ namespace dxvk {
+     m_info.Image.NumLevels = viewInfo.mipCount;
+     m_info.Image.NumLayers = viewInfo.layerCount;
+     
++    if (texture->GetSdrRtOverrideFormat() != VK_FORMAT_UNDEFINED) {
++      viewInfo.format = texture->GetSdrRtOverrideFormat();
++      viewInfo.aspects = lookupFormatInfo(viewInfo.format)->aspectMask;
++    }
++    texture->EnsureViewFormat(viewInfo.format);
++
+     // Create the underlying image view object
+     m_view = texture->GetImage()->createView(viewInfo);
+   }
+diff --git a/src/d3d11/d3d11_view_srv.cpp b/src/d3d11/d3d11_view_srv.cpp
+index 78f4830..abd4dda 100644
+--- a/src/d3d11/d3d11_view_srv.cpp
++++ b/src/d3d11/d3d11_view_srv.cpp
+@@ -176,6 +176,12 @@ namespace dxvk {
+       m_info.Image.NumLevels = viewInfo.mipCount;
+       m_info.Image.NumLayers = viewInfo.layerCount;
+ 
++      if (texture->GetSdrRtOverrideFormat() != VK_FORMAT_UNDEFINED) {
++        viewInfo.format = texture->GetSdrRtOverrideFormat();
++        viewInfo.aspects = lookupFormatInfo(viewInfo.format)->aspectMask;
++      }
++      texture->EnsureViewFormat(viewInfo.format);
++
+       // Create the underlying image view object
+       m_imageView = texture->GetImage()->createView(viewInfo);
+     }
+diff --git a/src/d3d11/d3d11_view_uav.cpp b/src/d3d11/d3d11_view_uav.cpp
+index a76262e..123607f 100644
+--- a/src/d3d11/d3d11_view_uav.cpp
++++ b/src/d3d11/d3d11_view_uav.cpp
+@@ -123,7 +123,8 @@ namespace dxvk {
+       m_info.Image.NumLevels = viewInfo.mipCount;
+       m_info.Image.NumLayers = viewInfo.layerCount;
+ 
+-      m_imageView = GetCommonTexture(pResource)->GetImage()->createView(viewInfo);
++      texture->EnsureViewFormat(viewInfo.format);
++      m_imageView = texture->GetImage()->createView(viewInfo);
+     }
+   }
+   

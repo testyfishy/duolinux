@@ -1,0 +1,60 @@
+diff --git a/src/dxgi/dxgi_output.cpp b/src/dxgi/dxgi_output.cpp
+index 8814f5c..cd41714 100644
+--- a/src/dxgi/dxgi_output.cpp
++++ b/src/dxgi/dxgi_output.cpp
+@@ -20,6 +20,16 @@
+ 
+ namespace dxvk {
+ 
++  static uint32_t getDuoDxgiMaxHeight() {
++    static int cached = -1;
++    if (cached < 0) {
++      std::string v = env::getEnvVar("DUO_DXGI_MAX_HEIGHT");
++      int h = v.empty() ? 0 : std::atoi(v.c_str());
++      cached = (h >= 240 && h <= 2160) ? h : 0;
++    }
++    return uint32_t(cached);
++  }
++
+   DxgiOutput::DxgiOutput(
+     const Com<DxgiFactory>& factory,
+     const Com<DxgiAdapter>& adapter,
+@@ -322,6 +332,10 @@ namespace dxvk {
+       // Skip modes with incompatible formats
+       if (devMode.bitsPerPixel != GetMonitorFormatBpp(EnumFormat))
+         continue;
++
++      const uint32_t duoMaxH = getDuoDxgiMaxHeight();
++      if (duoMaxH > 0 && devMode.height > duoMaxH)
++        continue;
+       
+       if (pDesc != nullptr) {
+         DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);
+diff --git a/src/dxgi/dxgi_swapchain.cpp b/src/dxgi/dxgi_swapchain.cpp
+index 9b9e4c3..a694783 100644
+--- a/src/dxgi/dxgi_swapchain.cpp
++++ b/src/dxgi/dxgi_swapchain.cpp
+@@ -829,8 +829,21 @@ namespace dxvk {
+     if (!selectedMode.RefreshRate.Denominator)
+       selectedMode.RefreshRate.Denominator = 1;
+ 
+-    if (!wsi::setWindowMode(outputDesc.Monitor, m_window, &m_windowState, ConvertDisplayMode(selectedMode)))
+-      return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
++    std::string duoMaxHStr = env::getEnvVar("DUO_DXGI_MAX_HEIGHT");
++    int duoMaxH = duoMaxHStr.empty() ? 0 : std::atoi(duoMaxHStr.c_str());
++    if (duoMaxH >= 240 && duoMaxH <= 2160) {
++      Logger::warn(str::format("DXGI: DUO_DXGI_MAX_HEIGHT=", duoMaxH,
++        " active — keeping native desktop mode and scaling ", selectedMode.Width, "x", selectedMode.Height, " full-bleed"));
++    } else if (!wsi::setWindowMode(outputDesc.Monitor, m_window, &m_windowState, ConvertDisplayMode(selectedMode))) {
++      wsi::WsiMode curMode = { };
++      if (wsi::getCurrentDisplayMode(outputDesc.Monitor, &curMode) &&
++          curMode.width >= selectedMode.Width && curMode.height >= selectedMode.Height) {
++        Logger::warn(str::format("DXGI: setWindowMode(", selectedMode.Width, "x", selectedMode.Height,
++          ") unavailable on compositor; scaling full-bleed onto ", curMode.width, "x", curMode.height));
++      } else {
++        return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
++      }
++    }
+ 
+     DXGI_VK_MONITOR_DATA* monitorData = nullptr;
+ 

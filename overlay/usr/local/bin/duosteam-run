@@ -42,9 +42,19 @@ LEDGER_UNITY_OPT=""
 LEDGER_DXVK_CONFIG=""
 LEDGER_DXVK_MFL=""
 LEDGER_DXVK_MFR=""
+DXVK_SDR_RT_EXPLICIT="0"
+if [ -n "${DUO_DXVK_SDR_RT:-}" ]; then DXVK_SDR_RT_EXPLICIT="1"; fi
+LEDGER_DXVK_SDR_RT=""
+LEDGER_DXVK_DISABLE_MSAA=""
+DXVK_FRAMERATE_EXPLICIT="0"
+if [ -n "${DXVK_FRAME_RATE:-}" ]; then DXVK_FRAMERATE_EXPLICIT="1"; fi
+LEDGER_DXVK_FRAME_RATE=""
 D3D9_MAX_HEIGHT_EXPLICIT="0"
 if [ -n "${DUO_D3D9_MAX_HEIGHT:-}" ]; then D3D9_MAX_HEIGHT_EXPLICIT="1"; fi
 LEDGER_D3D9_MAX_HEIGHT=""
+DXGI_MAX_HEIGHT_EXPLICIT="0"
+if [ -n "${DUO_DXGI_MAX_HEIGHT:-}" ]; then DXGI_MAX_HEIGHT_EXPLICIT="1"; fi
+LEDGER_DXGI_MAX_HEIGHT=""
 LEDGER_FIRST_RUN_CONFIGS=()
 LEDGER_PRESENT_MODE=""
 WSI_PRESENT_EXPLICIT="0"
@@ -278,6 +288,15 @@ prescan_custom_override() {
         DUO_D3D9_MAX_HEIGHT)
             D3D9_MAX_HEIGHT_EXPLICIT="1"
             ;;
+        DUO_DXGI_MAX_HEIGHT)
+            DXGI_MAX_HEIGHT_EXPLICIT="1"
+            ;;
+        DUO_DXVK_SDR_RT)
+            DXVK_SDR_RT_EXPLICIT="1"
+            ;;
+        DXVK_FRAME_RATE)
+            DXVK_FRAMERATE_EXPLICIT="1"
+            ;;
         FEX_EXTENDEDVOLATILEMETADATA)
             FEX_EVMD_EXPLICIT="1"
             ;;
@@ -418,6 +437,26 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_D3D9_MAX_HEIGHT="${lline#D3D9MH=}"
                 fi
                 ;;
+            DXGIMH=*)
+                if [ "$DXGI_MAX_HEIGHT_EXPLICIT" = "0" ] && [ -n "${lline#DXGIMH=}" ]; then
+                    LEDGER_DXGI_MAX_HEIGHT="${lline#DXGIMH=}"
+                fi
+                ;;
+            DSDR=*)
+                if [ "$DXVK_SDR_RT_EXPLICIT" = "0" ] && [ -n "${lline#DSDR=}" ]; then
+                    LEDGER_DXVK_SDR_RT="${lline#DSDR=}"
+                fi
+                ;;
+            DNOMSAA=*)
+                if [ -n "${lline#DNOMSAA=}" ]; then
+                    LEDGER_DXVK_DISABLE_MSAA="${lline#DNOMSAA=}"
+                fi
+                ;;
+            DXVKFR=*)
+                if [ "$DXVK_FRAMERATE_EXPLICIT" = "0" ] && [ -n "${lline#DXVKFR=}" ]; then
+                    LEDGER_DXVK_FRAME_RATE="${lline#DXVKFR=}"
+                fi
+                ;;
             FRCFG=*)
                 if [ -n "${lline#FRCFG=}" ]; then
                     LEDGER_FIRST_RUN_CONFIGS+=("${lline#FRCFG=}")
@@ -509,6 +548,16 @@ try:
                 print("DMFR=" + str(g["dxvkMaxFrameRate"]))
             if "d3d9MaxHeight" in g and isinstance(g["d3d9MaxHeight"], int) and 240 <= g["d3d9MaxHeight"] <= 2160:
                 print("D3D9MH=" + str(g["d3d9MaxHeight"]))
+            if "dxgiMaxHeight" in g and isinstance(g["dxgiMaxHeight"], int) and 240 <= g["dxgiMaxHeight"] <= 2160:
+                print("DXGIMH=" + str(g["dxgiMaxHeight"]))
+            if "dxvkSdrRt" in g and isinstance(g["dxvkSdrRt"], str):
+                sdr = g["dxvkSdrRt"].strip()
+                if sdr:
+                    print("DSDR=" + sdr)
+            if "dxvkDisableMsaa" in g and isinstance(g["dxvkDisableMsaa"], bool):
+                print("DNOMSAA=" + ("1" if g["dxvkDisableMsaa"] else "0"))
+            if "dxvkFrameRate" in g and isinstance(g["dxvkFrameRate"], int) and g["dxvkFrameRate"] > 0:
+                print("DXVKFR=" + str(g["dxvkFrameRate"]))
             if "firstRunConfigs" in g and isinstance(g["firstRunConfigs"], dict):
                 for rel_p in sorted(g["firstRunConfigs"].keys()):
                     rp = str(rel_p).strip()
@@ -2623,10 +2672,15 @@ else
         RENV["MESA_VK_WSI_PRESENT_MODE"]="$LEDGER_PRESENT_MODE"
     fi
     if [ -n "$LEDGER_DXVK_MFL" ]; then
-        LEDGER_DXVK_CONFIG="d3d9.maxFrameLatency = ${LEDGER_DXVK_MFL}${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
+        LEDGER_DXVK_CONFIG="d3d9.maxFrameLatency = ${LEDGER_DXVK_MFL}; dxgi.maxFrameLatency = ${LEDGER_DXVK_MFL}${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
     fi
     if [ -n "$LEDGER_DXVK_MFR" ]; then
         LEDGER_DXVK_CONFIG="d3d9.maxFrameRate = ${LEDGER_DXVK_MFR}${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
+    fi
+    if [ "$LEDGER_DXVK_DISABLE_MSAA" = "1" ]; then
+        LEDGER_DXVK_CONFIG="d3d11.disableMsaa = True${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
+    elif [ "$LEDGER_DXVK_DISABLE_MSAA" = "0" ]; then
+        LEDGER_DXVK_CONFIG="d3d11.disableMsaa = False${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
     fi
     if [ -n "$LEDGER_DXVK_CONFIG" ]; then
         # Deduplicate conflicting DXVK_CONFIG keys cleanly so ledger overrides (e.g.
@@ -2655,9 +2709,13 @@ PY
     if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
         RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
     fi
-    # Global DXVK 0004 XWayland D3D9 full-bleed scaling (DUO_D3D9_MAX_HEIGHT):
-    # Honors explicit env override, ledger d3d9MaxHeight, or explicit XWayland borderless --res 540p..720p.
+    # Global DXVK 0004/0005/0006 & libduo_sched.so v2.3 controls:
+    # - 0004: XWayland D3D9 full-bleed scaling (DUO_D3D9_MAX_HEIGHT)
+    # - 0005: Opt-in SDR RT 64->32 bpp narrowing (DUO_DXVK_SDR_RT; UBWC typeless narrowing is always ON)
+    # - 0006: XWayland DXGI full-bleed scaling (DUO_DXGI_MAX_HEIGHT)
+    # - libduo_sched.so v2.3: DXVK anti-collision pinning (Core 4 main + Core 5 dxvk-cs + Core 7 dxvk-submit)
     if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; then
+        RENV["DUO_SCHED_DXVK_PIN"]="${DUO_SCHED_DXVK_PIN:-1}"
         if [ "$D3D9_MAX_HEIGHT_EXPLICIT" = "1" ] && [ -n "${DUO_D3D9_MAX_HEIGHT:-}" ]; then
             RENV["DUO_D3D9_MAX_HEIGHT"]="$DUO_D3D9_MAX_HEIGHT"
         elif [ -n "$LEDGER_D3D9_MAX_HEIGHT" ]; then
@@ -2669,6 +2727,16 @@ PY
                 675p) RENV["DUO_D3D9_MAX_HEIGHT"]="675" ;;
                 720p) RENV["DUO_D3D9_MAX_HEIGHT"]="720" ;;
             esac
+        fi
+        if [ "$DXGI_MAX_HEIGHT_EXPLICIT" = "1" ] && [ -n "${DUO_DXGI_MAX_HEIGHT:-}" ]; then
+            RENV["DUO_DXGI_MAX_HEIGHT"]="$DUO_DXGI_MAX_HEIGHT"
+        elif [ -n "$LEDGER_DXGI_MAX_HEIGHT" ]; then
+            RENV["DUO_DXGI_MAX_HEIGHT"]="$LEDGER_DXGI_MAX_HEIGHT"
+        fi
+        if [ "$DXVK_SDR_RT_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_SDR_RT:-}" ]; then
+            RENV["DUO_DXVK_SDR_RT"]="$DUO_DXVK_SDR_RT"
+        elif [ -n "$LEDGER_DXVK_SDR_RT" ]; then
+            RENV["DUO_DXVK_SDR_RT"]="$LEDGER_DXVK_SDR_RT"
         fi
     fi
     RENV["FEX_SILENTLOG"]="${FEX_SILENTLOG:-1}"
@@ -2846,8 +2914,7 @@ fi
 # FPS cap & MangoHud live telemetry/control (P6B + Stage 1A/1B jitter winners:
 # avoid no_display which disables autostart_log; use alpha=0 invisible HUD + MANGOHUD_DLSYM=1;
 # Godot3 GLES2 uses gl_vsync=0 + early limiter; JVM/general uses gl_vsync=0 + late limiter!)
-if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && \
-   [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
+if [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-godot4" ] && [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-love2d" ] && [ "$RUNTIME_KIND" != "native-arm64-fna-mono" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-renpy" ] && [ "$RUNTIME_KIND" != "native-arm64-electron" ] && \
@@ -2856,7 +2923,13 @@ if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-openmw" ] && [ "$RUNTIME_KIND" != "native-arm64-devilutionx" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-gzdoom" ] && \
    [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
-    RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
+    if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
+        RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
+    elif [ "$DXVK_FRAMERATE_EXPLICIT" = "1" ] && [ -n "${DXVK_FRAME_RATE:-}" ]; then
+        RENV["DXVK_FRAME_RATE"]="$DXVK_FRAME_RATE"
+    elif [ -n "$LEDGER_DXVK_FRAME_RATE" ]; then
+        RENV["DXVK_FRAME_RATE"]="$LEDGER_DXVK_FRAME_RATE"
+    fi
 fi
 if [ "$MANGOHUD_ENABLE" = "1" ]; then
     if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ] || [ "$RUNTIME_KIND" = "native-arm64-electron" ]; then
@@ -3951,7 +4024,7 @@ if smode == "real":
     ]
     for line in txt.splitlines():
         if line.startswith("[") and "]" in line:
-            sec = line[1:line.index("]")].replace("\\\\", "\\")
+            sec = re.sub(r'\\x([0-9a-fA-F]{4})', lambda m: chr(int(m.group(1), 16)), line[1:line.index("]")].replace("\\\\", "\\"))
             cur_sec = sec
             continue
         if not cur_sec or not line.startswith('"Screenmanager '):

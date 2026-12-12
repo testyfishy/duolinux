@@ -1,15 +1,21 @@
 /*
- * duo_sched.c (Phase C v2) — Unified SM6125 Heterogeneous Scheduler & Memory Shim (libduo_sched.so)
+ * duo_sched.c (Phase C v2.3) — Unified SM6125 Heterogeneous Scheduler & Memory Shim (libduo_sched.so)
  *
  * Phase C additions over Phase A v1:
  *   1. Remaps hardcoded 4-core little-cluster affinity calls (e.g. R36S ports like nfsu2.aarch64
  *      calling sched_setaffinity(1-3)) onto BIG Cortex-A73 cores (4-7) for non-background threads,
  *      while keeping anti-collision BIG pins (game@4, render@5, present/gdrv@6-7) intact.
  *   2. Expanded universal A53 0-3 background/audio/IO/shader allowlist for Tier-1 native runtimes
- *      (NW.js/Chromium AudioThread/Media/ThreadPool, JVM Audio/GC, Godot3 AudioServer, RetroArch, NFSU2).
+ *      (NW.js/Chromium AudioThread/Media/ThreadPool, JVM Audio/GC, Godot3 AudioServer, RetroArch, NFSU2)
+ *      plus Wine/Unity/Steam async helpers (SteamNetwork, XAudio, FMOD, wine_threadpool/rpcrt4/sechost,
+ *      AsyncReadManage, Preload Manager, UnityWebRequest).
  *   3. Safe THP auto-guard: disables mmap THP interception on Chromium/NW.js/Electron (PartitionAlloc)
  *      and JVM (ZGC manages its own pages) unless DUO_SCHED_THP=1 is explicitly forced.
- */
+ *   4. v2.3 Core-4 main-thread anti-collision (DUO_SCHED_MAIN_PIN, default = DUO_SCHED_NO_NTSYNC):
+ *      triggered when dxvk-cs spawns in a non-NTSync real-Steam game process (where wineserver@6,
+ *      dxvk-cs@5, dxvk-submit@7 occupy Cores 5-7), pinning main thread getpid() exclusively onto Core 4
+ *      while leaving /dev/ntsync multi-core workloads (3DMark 4-thread Physics, FFVI 3-worker IL2CPP,
+ *      duobench_cpu_x64) 100% free across all 4 BIG A73 cores (4-7)! */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -63,6 +69,8 @@ static volatile int g_inited = 0;
 static int g_a53_offload = 1;
 static int g_big_pin = 1;
 static int g_dxvk_pin = 1;
+static int g_main_pin = 1;
+static volatile int g_main_pinned = 0;
 static int g_remap_little = 1;
 static int g_thp = 1;
 static int g_timerslack = 1;
@@ -232,6 +240,7 @@ static void init_sched(void) {
     g_offload_unity_workers = env_flag("DUO_SCHED_OFFLOAD_UNITY_WORKERS", g_disable_ntsync);
     g_big_pin = env_flag("DUO_SCHED_BIG_PIN", g_is_wine ? 0 : 1);
     g_dxvk_pin = env_flag("DUO_SCHED_DXVK_PIN", 1);
+    g_main_pin = env_flag("DUO_SCHED_MAIN_PIN", g_disable_ntsync);
     g_remap_little = env_flag("DUO_SCHED_REMAP_LITTLE", g_is_wine ? 0 : 1);
     g_timerslack = env_flag("DUO_SCHED_TIMERSLACK", 1);
     g_asym_uclamp = env_flag("DUO_SCHED_ASYM_UCLAMP", 0);
@@ -362,6 +371,9 @@ static int is_a53_background(const char *name) {
         sw(name, "ALSoft") || sw(name, "Sead") || strcmp(name, "HIDInput") == 0 ||
         sw(name, "wine_xinput") || sw(name, "wine_dinput") || sw(name, "wine_mmdevapi") || sw(name, "wine_dsound") ||
         sw(name, "FAudio") || sw(name, "CRI ") ||
+        sw(name, "SteamNetwork") || sw(name, "XAudio") || sw(name, "FMOD") ||
+        sw(name, "wine_threadpool") || sw(name, "wine_rpcrt4") || sw(name, "wine_sechost") ||
+        sw(name, "AsyncReadManage") || sw(name, "Preload Manager") || sw(name, "UnityWebRequest") ||
         sw(name, "OpenAL") || sw(name, "pulse") || sw(name, "AudioThread") ||
         sw(name, "Media") || sw(name, "NetworkService") || sw(name, "CacheThread") ||
         sw(name, "ThreadPoolBack") || sw(name, "inotify") || sw(name, "gdbus") ||
@@ -436,6 +448,14 @@ static void classify_and_apply(pid_t tid, const char *name) {
         int dxvk_core = -1;
         if (sw(name, "dxvk-cs")) {
             dxvk_core = 5;
+            if (g_main_pin && !g_is_wine_system && !__atomic_exchange_n(&g_main_pinned, 1, __ATOMIC_ACQ_REL)) {
+                pid_t main_tid = getpid();
+                cpu_set_t mset;
+                CPU_ZERO(&mset);
+                CPU_SET(4, &mset);
+                syscall(SYS_sched_setaffinity, main_tid, sizeof(mset), &mset);
+                apply_uclamp_force(main_tid, 1024, 1024);
+            }
         } else if (sw(name, "dxvk-submit") || sw(name, "dxvk-queue") || sw(name, "dxvk-frame")) {
             dxvk_core = 7;
         }
@@ -608,6 +628,13 @@ int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_a53_mask), &g_a53_mask);
         if (t_pinned_big && (g_big_pin || g_dxvk_pin))
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(t_big_mask), &t_big_mask);
+        if (g_main_pin && __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE) &&
+            (pid_t)syscall(SYS_gettid) == getpid()) {
+            cpu_set_t mset;
+            CPU_ZERO(&mset);
+            CPU_SET(4, &mset);
+            return (int)syscall(SYS_sched_setaffinity, pid, sizeof(mset), &mset);
+        }
     }
     cpu_set_t remapped;
     if (maybe_remap_little_to_big(cpusetsize, mask, &remapped)) {

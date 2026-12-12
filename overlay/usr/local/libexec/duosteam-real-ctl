@@ -184,6 +184,11 @@ def clean_steam_env(prefix: str, contain: bool = False) -> dict:
         "FEX_X87REDUCEDPRECISION",
         "FEX_EXTENDEDVOLATILEMETADATA",
         "DUO_D3D9_MAX_HEIGHT",
+        "DUO_DXGI_MAX_HEIGHT",
+        "DUO_DXVK_SDR_RT",
+        "DUO_DXVK_UBWC_TYPELESS",
+        "DUO_SCHED_MAIN_PIN",
+        "DUO_SCHED_DXVK_PIN",
     ):
         env.pop(bad, None)
 
