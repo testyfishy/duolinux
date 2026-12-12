@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DuoLinux — Community Game Compatibility &amp; Log Submission Portal</title>
+  <style>
+    :root {
+      --canvas: #0D1117;
+      --card: #121823;
+      --card-alt: #141B27;
+      --input: #151C28;
+      --button: #1A2332;
+      --button-hover: #222F42;
+      --text: #F1F5F9;
+      --text-secondary: #94A3B8;
+      --text-muted: #64748B;
+      --border: #2A364B;
+      --border-soft: #222C3D;
+      --accent: #38BDF8;
+      --accent-dark: #0284C7;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #22C55E;
+      --green-soft: rgba(34, 197, 94, 0.15);
+      --blue: #38BDF8;
+      --blue-soft: rgba(56, 189, 248, 0.15);
+      --yellow: #EAB308;
+      --yellow-soft: rgba(234, 179, 8, 0.15);
+      --red: #EF4444;
+      --red-soft: rgba(239, 68, 68, 0.15);
+      --gray: #94A3B8;
+      --gray-soft: rgba(148, 163, 184, 0.14);
+      --radius: 12px;
+      --radius-sm: 8px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--canvas);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code, pre, textarea.mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 18px 64px;
+    }
+
+    header.hero {
+      background: linear-gradient(135deg, #121823 0%, #101929 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 26px;
+      margin-bottom: 20px;
+    }
+
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: linear-gradient(180deg, #1E293B 0%, #0F172A 100%);
+      border: 1px solid var(--accent);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .brand-badge .top-scr {
+      width: 24px;
+      height: 12px;
+      border-radius: 2px;
+      background: rgba(56, 189, 248, 0.35);
+      border: 1px solid var(--accent);
+    }
+
+    .brand-badge .hinge {
+      width: 18px;
+      height: 2px;
+      border-radius: 2px;
+      background: var(--accent);
+    }
+
+    .brand-badge .bot-scr {
+      width: 18px;
+      height: 10px;
+      border-radius: 2px;
+      background: rgba(56, 189, 248, 0.2);
+      border: 1px solid #334155;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 2px 0 0;
+      color: var(--text-secondary);
+      font-size: 0.92rem;
+    }
+
+    .hero-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .pill-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: var(--button);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 500;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .pill-link:hover {
+      background: var(--button-hover);
+      border-color: var(--accent);
+      text-decoration: none;
+    }
+
+    .notice-banner {
+      background: rgba(245, 158, 11, 0.09);
+      border: 1px solid rgba(245, 158, 11, 0.38);
+      border-left: 4px solid #F59E0B;
+      border-radius: var(--radius-sm);
+      padding: 13px 16px;
+      margin-top: 14px;
+      font-size: 0.9rem;
+      color: var(--text);
+    }
+
+    .notice-banner strong { color: #FBBF24; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      margin-bottom: 22px;
+    }
+
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .card-header h2 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 650;
+    }
+
+    .card-header .meta {
+      color: var(--text-secondary);
+      font-size: 0.85rem;
+    }
+
+    .search-controls {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    @media (max-width: 680px) {
+      .search-controls { grid-template-columns: 1fr; }
+    }
+
+    input[type="text"],
+    input[type="search"],
+    select,
+    textarea {
+      width: 100%;
+      background: var(--input);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 0.92rem;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15);
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 92px;
+    }
+
+    textarea.mono {
+      font-size: 0.82rem;
+      line-height: 1.45;
+      min-height: 165px;
+    }
+
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .filter-pill {
+      background: var(--button);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .filter-pill:hover { color: var(--text); border-color: var(--accent); }
+    .filter-pill.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-sm);
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+
+    thead th {
+      position: sticky;
+      top: 0;
+      background: #161F2E;
+      color: var(--text-secondary);
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      font-weight: 600;
+      white-space: nowrap;
+      z-index: 1;
+    }
+
+    tbody td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+    }
+
+    tbody tr:hover { background: rgba(56, 189, 248, 0.06); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .badge-locked { background: var(--green-soft); color: var(--green); border: 1px solid rgba(34, 197, 94, 0.35); }
+    .badge-near-locked { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .badge-playable { background: var(--yellow-soft); color: var(--yellow); border: 1px solid rgba(234, 179, 8, 0.35); }
+    .badge-partial { background: var(--red-soft); color: var(--red); border: 1px solid rgba(239, 68, 68, 0.35); }
+    .badge-unplayable { background: var(--gray-soft); color: var(--gray); border: 1px solid rgba(148, 163, 184, 0.35); }
+
+    .mini-btn {
+      background: var(--button);
+      color: var(--accent);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 0.76rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mini-btn:hover { background: var(--button-hover); border-color: var(--accent); }
+
+    .offline-fallback {
+      background: var(--card-alt);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px;
+      color: var(--text-secondary);
+      font-size: 0.88rem;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    @media (max-width: 760px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field.full { grid-column: 1 / -1; }
+
+    label.field-label {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    label.field-label .req { color: #F87171; margin-left: 3px; }
+
+    .hint {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: -2px;
+    }
+
+    .dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: var(--radius-sm);
+      background: #101622;
+      padding: 14px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+    }
+
+    .dropzone-info {
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+    }
+
+    .dropzone-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .scrub-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+
+    .scrub-status.warn {
+      background: var(--yellow-soft);
+      color: var(--yellow);
+      border-color: rgba(234, 179, 8, 0.35);
+    }
+
+    .checks {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: #101622;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+
+    .check-row input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      margin-top: 2px;
+      accent-color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .actions-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+      align-items: center;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 10px 18px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--button);
+      color: var(--text);
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.06s;
+    }
+
+    .btn:hover { background: var(--button-hover); border-color: var(--accent); }
+    .btn:active { transform: translateY(1px); }
+
+    .btn-primary {
+      background: var(--accent-dark);
+      border-color: var(--accent);
+      color: #FFFFFF;
+    }
+    .btn-primary:hover { background: #0369A1; }
+
+    .btn-secondary {
+      background: var(--button);
+      color: var(--text);
+    }
+
+    .alert-box {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 0.86rem;
+      display: none;
+    }
+
+    .alert-box.show { display: block; }
+    .alert-box.info { background: var(--blue-soft); border: 1px solid rgba(56, 189, 248, 0.4); color: #BAE6FD; }
+    .alert-box.warn { background: var(--yellow-soft); border: 1px solid rgba(234, 179, 8, 0.4); color: #FDE68A; }
+    .alert-box.error { background: var(--red-soft); border: 1px solid rgba(239, 68, 68, 0.4); color: #FECACA; }
+    .alert-box.ok { background: var(--green-soft); border: 1px solid rgba(34, 197, 94, 0.4); color: #BBF7D0; }
+
+    pre.preview-box {
+      margin-top: 14px;
+      padding: 14px;
+      background: #0A0E14;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: #CBD5E1;
+      font-size: 0.8rem;
+      overflow-x: auto;
+      max-height: 360px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      display: none;
+    }
+    pre.preview-box.show { display: block; }
+
+    .cli-box {
+      background: #0A0E14;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      font-size: 0.84rem;
+      color: #CBD5E1;
+      overflow-x: auto;
+    }
+
+    footer {
+      margin-top: 28px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.82rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div class="hero-top">
+        <div class="brand">
+          <div class="brand-badge" aria-hidden="true">
+            <div class="top-scr"></div>
+            <div class="hinge"></div>
+            <div class="bot-scr"></div>
+          </div>
+          <div>
+            <h1>DuoLinux Community Game Compatibility &amp; Log Portal</h1>
+            <p class="subtitle">Retroid Pocket Duo Lite (<code>SM6125</code>) — Search verified games, scrub logs locally, and submit structured reports.</p>
+          </div>
+        </div>
+        <div class="hero-links">
+          <a class="pill-link" href="https://github.com/testyfishy/duolinux/blob/main/docs/GAME_COMPATIBILITY.md" target="_blank" rel="noopener">Verified Matrix</a>
+          <a class="pill-link" href="https://github.com/testyfishy/duolinux/issues?q=is%3Aissue+label%3Agame-report" target="_blank" rel="noopener">Community Reports</a>
+          <a class="pill-link" href="https://github.com/testyfishy/duolinux/issues/new?template=game_report.yml" target="_blank" rel="noopener">Direct GitHub Form</a>
+        </div>
+      </div>
+
+      <div class="notice-banner">
+        <strong>Global Optimizations — No Individual Game Promises:</strong>
+        Submitted reports and logs help the maintainer test titles locally and target <strong>global DuoLinux platform improvements</strong>
+        (kernel, Mesa/Turnip, Wine/Hangover, FEX-2612, Box64, DXVK, emulators, and <code>libduo_sched.so</code>).
+        Individual game fixes are <strong>not promised or guaranteed</strong> — hopefully global stack upgrades unlock more titles over time, but no promises!
+      </div>
+    </header>
+
+    <!-- Section 1: Verified Compatibility Search -->
+    <section class="card" aria-labelledby="matrix-heading">
+      <div class="card-header">
+        <h2 id="matrix-heading">1. Check Already-Verified Games First</h2>
+        <span id="dataset-meta" class="meta">Loading <code>game_compatibility_dataset.json</code>…</span>
+      </div>
+
+      <div id="dataset-controls">
+        <div class="search-controls">
+          <input id="matrix-search" type="search" placeholder="Search by game title, scene, or notes (e.g., Slay the Spire, Wind Waker, PS2, VMProtect)..." autocomplete="off" />
+          <select id="matrix-platform" aria-label="Filter by platform">
+            <option value="">All Platforms</option>
+          </select>
+        </div>
+
+        <div class="filter-pills" id="status-pills" role="group" aria-label="Filter by compatibility status">
+          <button type="button" class="filter-pill active" data-status="">All</button>
+          <button type="button" class="filter-pill" data-status="Locked">🟢 Locked</button>
+          <button type="button" class="filter-pill" data-status="Near-Locked">🔵 Near-Locked</button>
+          <button type="button" class="filter-pill" data-status="Playable">🟡 Playable</button>
+          <button type="button" class="filter-pill" data-status="Partial">🔴 Partial</button>
+          <button type="button" class="filter-pill" data-status="Unplayable">⚫ Unplayable</button>
+        </div>
+      </div>
+
+      <div id="dataset-table-container" class="table-wrap" style="display:none;">
+        <table>
+          <thead>
+            <tr>
+              <th>Game</th>
+              <th>Platform</th>
+              <th>Scene &amp; Preset</th>
+              <th>Balanced FPS</th>
+              <th>Max Perf</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="matrix-tbody"></tbody>
+        </table>
+      </div>
+
+      <div id="dataset-fallback" class="offline-fallback" style="display:none;">
+        <p style="margin:0 0 10px;">
+          <strong>Local <code>file://</code> browser security blocked auto-loading <code>../benchmarks/game_compatibility_dataset.json</code>.</strong>
+          You can either load the JSON file directly below, serve <code>docs/</code> locally, or browse the live matrix on
+          <a href="https://github.com/testyfishy/duolinux/blob/main/docs/GAME_COMPATIBILITY.md" target="_blank" rel="noopener">GitHub (<code>GAME_COMPATIBILITY.md</code>)</a>.
+          The submission form &amp; log scrubber below work 100% offline!
+        </p>
+        <input id="dataset-file-input" type="file" accept=".json,application/json" style="display:none;" />
+        <button type="button" class="btn btn-secondary" id="load-dataset-btn">Load game_compatibility_dataset.json…</button>
+      </div>
+    </section>
+
+    <!-- Section 2: Pre-Determined Game Test Submission Form -->
+    <section class="card" aria-labelledby="submit-heading">
+      <div class="card-header">
+        <h2 id="submit-heading">2. Submit Your Game Test Report &amp; Scrubbed Logs</h2>
+        <span class="meta">100% client-side privacy scrubbing · Pre-fills <code>game_report.yml</code></span>
+      </div>
+
+      <div class="cli-box" style="margin-bottom:18px;">
+        <strong>Pro tip on your Duo Lite:</strong> Auto-collect kernel, Mesa Turnip, FEX/Box64/DXVK versions, GPU/SMMU <code>dmesg</code> lines, and your latest game log (already privacy-scrubbed!) with:
+        <br />
+        <code>duo-game-report --game "Hollow Knight" --platform steam --verdict playable</code>
+      </div>
+
+      <form id="report-form" novalidate>
+        <div class="form-grid">
+          <div class="field">
+            <label class="field-label" for="game_title">Game Title &amp; Steam AppID / Console Serial <span class="req">*</span></label>
+            <input id="game_title" name="game_title" type="text" required placeholder="e.g., Hollow Knight (Steam AppID 367520) or Persona 3 FES (PS2 SLUS-21621)" />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="platform">Platform / Storefront <span class="req">*</span></label>
+            <select id="platform" name="platform" required>
+              <option value="Steam (DuoSteam)">Steam (DuoSteam)</option>
+              <option value="PS2 (ARMSX2)">PS2 (ARMSX2)</option>
+              <option value="GameCube (Dolphin)">GameCube (Dolphin)</option>
+              <option value="Wii (Dolphin)">Wii (Dolphin)</option>
+              <option value="3DS (Azahar)">3DS (Azahar)</option>
+              <option value="PSP (PPSSPP)">PSP (PPSSPP)</option>
+              <option value="PS Vita (Vita3K)">PS Vita (Vita3K)</option>
+              <option value="PS1 / RetroArch">PS1 / RetroArch</option>
+              <option value="NDS / SNES / GBA / RetroArch">NDS / SNES / GBA / RetroArch</option>
+              <option value="Recompiled PC Port">Recompiled PC Port</option>
+              <option value="Native Linux / Other">Native Linux / Other</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="verdict">Did It Work? (Gameplay Verdict) <span class="req">*</span></label>
+            <select id="verdict" name="verdict" required>
+              <option value="🟢 Locked (Target 30/60 FPS, smooth frame pacing)">🟢 Locked (Target 30/60 FPS, smooth frame pacing)</option>
+              <option value="🔵 Near-Locked (Minor dips, very playable)">🔵 Near-Locked (Minor dips, very playable)</option>
+              <option value="🟡 Playable (In-game playable with dips or caveats)" selected>🟡 Playable (In-game playable with dips or caveats)</option>
+              <option value="🔴 Partial (Boots/title or severe slowdown/glitches)">🔴 Partial (Boots/title or severe slowdown/glitches)</option>
+              <option value="⚫ Unplayable / Crash (Fails to launch or crashes)">⚫ Unplayable / Crash (Fails to launch or crashes)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="power_profile">Power / Fan Profile <span class="req">*</span></label>
+            <select id="power_profile" name="power_profile" required>
+              <option value="Balanced (PWM <= 80 default)">Balanced (PWM <= 80 default)</option>
+              <option value="Max Performance">Max Performance</option>
+              <option value="Both Balanced & Max Performance">Both Balanced &amp; Max Performance</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="duolinux_version">DuoLinux Release / Build <span class="req">*</span></label>
+            <input id="duolinux_version" name="duolinux_version" type="text" required value="v0.2.0" placeholder="e.g., v0.2.0 (kernel 7.2.11-nf-va48-a73-p3, Mesa 26.3.2)" />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="scene_tested">Active Gameplay Scene Tested <span class="req">*</span></label>
+            <input id="scene_tested" name="scene_tested" type="text" required placeholder="e.g., Forgotten Crossroads exploration &amp; combat (not just title screen!)" />
+            <span class="hint">Describe real in-game gameplay unless the game crashes or hangs before reaching gameplay.</span>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="metrics">Observed FPS, 1% Low, Stutter, Fan PWM, Visuals &amp; Audio <span class="req">*</span></label>
+            <textarea id="metrics" name="metrics" required placeholder="- Average FPS / 1% Low (target 30 or 60):&#10;- Frame pacing / stutters:&#10;- Fan PWM / temps:&#10;- Visual/audio glitches or crash details:"></textarea>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="settings">Runtime / Emulator / Resolution Scale / Launch Flags <span class="req">*</span></label>
+            <textarea id="settings" name="settings" required placeholder="- Runtime / Emulator:&#10;- Resolution / Scale:&#10;- Renderer / VSync / FPS Cap:&#10;- Custom launch flags or env vars:"></textarea>
+          </div>
+
+          <div class="field full">
+            <label class="field-label" for="logs">Privacy-Scrubbed Game &amp; System Logs (optional, strongly encouraged)</label>
+            <div class="dropzone" id="log-dropzone">
+              <div class="dropzone-info">
+                <strong>Drop a <code>.log</code> / <code>.txt</code> file here</strong> or paste below.
+                Everything is scrubbed <em>locally in your browser</em> — IPs, <code>.ts.net</code> hosts, Wi-Fi PSKs, <code>rmm_*</code> tokens, Steam auth strings, SSH keys, and <code>/home/&lt;user&gt;</code> paths are stripped.
+              </div>
+              <div class="dropzone-actions">
+                <input id="log-file-input" type="file" accept=".log,.txt,.md,text/plain" style="display:none;" />
+                <button type="button" class="mini-btn" id="pick-log-btn">Choose .log File</button>
+                <button type="button" class="mini-btn" id="scrub-now-btn">Scrub Privacy Data Now</button>
+                <span id="scrub-badge" class="scrub-status" style="display:none;"></span>
+              </div>
+            </div>
+            <textarea id="logs" name="logs" class="mono" placeholder="Paste duo-game-report output, DXVK/Wine/FEX/emulator logs, or dmesg GPU/SMMU snippets here..."></textarea>
+            <span class="hint" id="log-size-hint">0 characters · Logs longer than ~3,800 chars are safely truncated in the GitHub URL (use "Copy Full Scrubbed Markdown" to paste the complete log).</span>
+          </div>
+
+          <div class="field full">
+            <div class="checks">
+              <label class="check-row">
+                <input type="checkbox" id="confirm_privacy" required />
+                <span>I confirm no copyrighted ROMs, BIOS files, Steam credentials, Wi-Fi passwords, or personal API tokens are included.</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="confirm_global" required />
+                <span>I understand reports are queued for future <strong>global</strong> optimization passes and individual game fixes are not guaranteed.</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions-bar">
+          <button type="submit" class="btn btn-primary" id="submit-github-btn">Submit to GitHub Issues ↗</button>
+          <button type="button" class="btn btn-secondary" id="copy-md-btn">Copy Full Scrubbed Markdown</button>
+          <button type="button" class="btn btn-secondary" id="download-md-btn">Download .md Report</button>
+          <button type="button" class="btn btn-secondary" id="toggle-preview-btn">Preview Markdown</button>
+          <button type="button" class="btn btn-secondary" id="reset-form-btn">Reset</button>
+        </div>
+
+        <div id="status-alert" class="alert-box" role="status" aria-live="polite"></div>
+        <pre id="md-preview" class="preview-box"></pre>
+      </form>
+    </section>
+
+    <footer>
+      DuoLinux Community Portal · Offline-capable single-file HTML (zero trackers, zero external scripts) ·
+      <a href="https://github.com/testyfishy/duolinux" target="_blank" rel="noopener">github.com/testyfishy/duolinux</a>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const REPO_ISSUES_NEW = 'https://github.com/testyfishy/duolinux/issues/new';
+      const MAX_URL_LENGTH = 6500;
+      const MAX_LOG_URL_CHARS = 3800;
+
+      // ---------- Privacy Scrubber (mirrors overlay/usr/local/bin/duo-game-report) ----------
+      function scrubPrivacy(rawText) {
+        if (!rawText) return { text: '', redactions: 0 };
+        let text = String(rawText);
+        let redactions = 0;
+
+        function replaceCount(regex, replacer) {
+          text = text.replace(regex, function () {
+            redactions += 1;
+            if (typeof replacer === 'function') {
+              return replacer.apply(null, arguments);
+            }
+            return replacer;
+          });
+        }
+
+        // 1. SSH private key blocks
+        replaceCount(
+          /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+          '[REDACTED_SSH_KEY]'
+        );
+
+        // 2. SSH public keys
+        replaceCount(
+          /\b(?:ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521))\s+[A-Za-z0-9+/=]{20,}(?:\s+[^\s\r\n]+)?/g,
+          '[REDACTED_SSH_PUBKEY]'
+        );
+
+        // 3. JWT / Steam refresh tokens (3-part base64url)
+        replaceCount(
+          /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+          '[REDACTED_TOKEN]'
+        );
+
+        // 4. RomM / Duo tokens (rmm_...)
+        replaceCount(/\brmm_[0-9a-fA-F]{8,}\b/g, 'rmm_[REDACTED]');
+
+        // 5. Authorization Bearer tokens
+        replaceCount(
+          /\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+          '$1 [REDACTED]'
+        );
+
+        // 6. Key=Value / Key:Value secrets (Wi-Fi PSKs, passwords, tokens, Steam auth/refresh fields)
+        replaceCount(
+          /\b(psk|wpa_passphrase|password|passwd|pass|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|token|secret|steam[_-]?(?:token|refresh|guard|password)|ConnectCache|WebAPIKey)\s*([=:])\s*(?!\[REDACTED)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"\r\n]+)/gi,
+          '$1$2[REDACTED]'
+        );
+
+        // 7. Tailscale MagicDNS hostnames (*.ts.net)
+        replaceCount(/\b[a-zA-Z0-9._-]+\.ts\.net\b/gi, '[REDACTED_TAILNET]');
+
+        // 8. Private / Tailscale CGNAT IPv4 addresses (10/8, 100.64/10, 172.16/12, 192.168/16)
+        replaceCount(
+          /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b/g,
+          '[REDACTED_IP]'
+        );
+
+        // 9. Local usernames in /home/<user> (keep /home/duo unchanged) and Windows C:\Users\<user>
+        text = text.replace(/\/home\/([A-Za-z0-9._-]+)/g, function (match, user) {
+          if (user === 'duo') return match;
+          redactions += 1;
+          return '/home/duo';
+        });
+        text = text.replace(/([A-Za-z]:\\Users\\)([^\\\s\r\n]+)/g, function (match, prefix, user) {
+          if (user.toLowerCase() === 'duo') return match;
+          redactions += 1;
+          return prefix + 'duo';
+        });
+
+        return { text: text, redactions: redactions };
+      }
+
+      // Expose self-test hook for automated verification
+      window.__duoPortalScrub = scrubPrivacy;
+
+      // ---------- Compatibility Dataset Search ----------
+      let datasetGames = [];
+      let activeStatus = '';
+
+      const metaEl = document.getElementById('dataset-meta');
+      const searchEl = document.getElementById('matrix-search');
+      const platformFilterEl = document.getElementById('matrix-platform');
+      const tbodyEl = document.getElementById('matrix-tbody');
+      const tableWrapEl = document.getElementById('dataset-table-container');
+      const fallbackEl = document.getElementById('dataset-fallback');
+      const controlsEl = document.getElementById('dataset-controls');
+
+      function escapeHtml(s) {
+        return String(s == null ? '' : s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function statusBadgeHtml(status) {
+        const key = String(status || '').toLowerCase();
+        if (key === 'locked') return '<span class="badge badge-locked">🟢 Locked</span>';
+        if (key === 'near-locked') return '<span class="badge badge-near-locked">🔵 Near-Locked</span>';
+        if (key === 'playable') return '<span class="badge badge-playable">🟡 Playable</span>';
+        if (key === 'partial') return '<span class="badge badge-partial">🔴 Partial</span>';
+        return '<span class="badge badge-unplayable">⚫ Unplayable</span>';
+      }
+
+      function mapDatasetPlatformToForm(plat) {
+        const p = String(plat || '').toLowerCase();
+        if (p === 'steam') return 'Steam (DuoSteam)';
+        if (p === 'ps2') return 'PS2 (ARMSX2)';
+        if (p === 'gamecube') return 'GameCube (Dolphin)';
+        if (p === 'wii') return 'Wii (Dolphin)';
+        if (p === '3ds') return '3DS (Azahar)';
+        if (p === 'psp') return 'PSP (PPSSPP)';
+        if (p === 'ps vita' || p === 'vita') return 'PS Vita (Vita3K)';
+        if (p === 'ps1') return 'PS1 / RetroArch';
+        if (p === 'nds' || p === 'snes' || p === 'gba') return 'NDS / SNES / GBA / RetroArch';
+        if (p.indexOf('recompiled') !== -1) return 'Recompiled PC Port';
+        return 'Native Linux / Other';
+      }
+
+      function loadDatasetObject(data) {
+        datasetGames = Array.isArray(data && data.games) ? data.games : [];
+        const summary = (data && data.summary) || {};
+        const updated = (data && data.last_updated) || '';
+        metaEl.textContent =
+          (summary.unique_games || datasetGames.length) + ' titles · ' +
+          (summary.tested_entries || datasetGames.length) + ' verified runs' +
+          (updated ? ' · updated ' + updated : '');
+
+        const platforms = Array.from(new Set(datasetGames.map(function (g) { return g.platform; }).filter(Boolean)));
+        platformFilterEl.innerHTML = '<option value="">All Platforms (' + platforms.length + ')</option>';
+        platforms.forEach(function (p) {
+          const opt = document.createElement('option');
+          opt.value = p;
+          opt.textContent = p;
+          platformFilterEl.appendChild(opt);
+        });
+
+        fallbackEl.style.display = 'none';
+        controlsEl.style.display = 'block';
+        tableWrapEl.style.display = 'block';
+        renderMatrix();
+      }
+
+      function renderMatrix() {
+        const q = (searchEl.value || '').trim().toLowerCase();
+        const plat = platformFilterEl.value;
+
+        const filtered = datasetGames.filter(function (g) {
+          if (activeStatus && g.status !== activeStatus) return false;
+          if (plat && g.platform !== plat) return false;
+          if (!q) return true;
+          const hay = [g.game, g.platform, g.scene_tested, g.resolution, g.notes, g.status].join(' ').toLowerCase();
+          return hay.indexOf(q) !== -1;
+        });
+
+        if (filtered.length === 0) {
+          tbodyEl.innerHTML = '<tr><td colspan="7" style="color:var(--text-muted);text-align:center;padding:18px;">No verified entries match your filter — test it locally and submit a report below!</td></tr>';
+          return;
+        }
+
+        tbodyEl.innerHTML = filtered.map(function (g, idx) {
+          const bal = g.avg_fps != null ? '<strong>' + Number(g.avg_fps).toFixed(2) + '</strong> / ' + g.target_fps : '—';
+          const low = g.low_1pct_fps != null ? '<div style="color:var(--text-muted);font-size:0.76rem;">1%L ' + Number(g.low_1pct_fps).toFixed(1) + '</div>' : '';
+          const max = g.max_perf_avg_fps != null
+            ? '<strong>' + Number(g.max_perf_avg_fps).toFixed(2) + '</strong>' + (g.max_perf_pwm != null ? '<div style="color:var(--text-muted);font-size:0.76rem;">PWM ' + g.max_perf_pwm + '</div>' : '')
+            : '<span style="color:var(--text-muted);">—</span>';
+          return '<tr>' +
+            '<td><strong>' + escapeHtml(g.game) + '</strong></td>' +
+            '<td>' + escapeHtml(g.platform) + '</td>' +
+            '<td>' + escapeHtml(g.scene_tested) + '<div style="color:var(--text-muted);font-size:0.76rem;">' + escapeHtml(g.resolution) + '</div></td>' +
+            '<td>' + bal + low + '</td>' +
+            '<td>' + max + '</td>' +
+            '<td>' + statusBadgeHtml(g.status) + '</td>' +
+            '<td><button type="button" class="mini-btn prefill-btn" data-idx="' + idx + '">Use in Form</button></td>' +
+            '</tr>';
+        }).join('');
+
+        tbodyEl.querySelectorAll('.prefill-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            const item = filtered[Number(btn.getAttribute('data-idx'))];
+            if (!item) return;
+            document.getElementById('game_title').value = item.game || '';
+            document.getElementById('platform').value = mapDatasetPlatformToForm(item.platform);
+            document.getElementById('scene_tested').value = item.scene_tested || '';
+            document.getElementById('submit-heading').scrollIntoView({ behavior: 'smooth' });
+            showAlert('info', 'Pre-filled "' + item.game + '" (' + item.platform + ') into the report form below.');
+          });
+        });
+      }
+
+      searchEl.addEventListener('input', renderMatrix);
+      platformFilterEl.addEventListener('change', renderMatrix);
+      document.getElementById('status-pills').addEventListener('click', function (ev) {
+        const btn = ev.target.closest('.filter-pill');
+        if (!btn) return;
+        document.querySelectorAll('.filter-pill').forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        activeStatus = btn.getAttribute('data-status') || '';
+        renderMatrix();
+      });
+
+      document.getElementById('load-dataset-btn').addEventListener('click', function () {
+        document.getElementById('dataset-file-input').click();
+      });
+      document.getElementById('dataset-file-input').addEventListener('change', function (ev) {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function () {
+          try {
+            loadDatasetObject(JSON.parse(String(reader.result)));
+          } catch (err) {
+            metaEl.textContent = 'Invalid JSON file selected.';
+          }
+        };
+        reader.readAsText(file);
+      });
+
+      // Attempt to fetch relative JSON (works on GitHub Pages & local HTTP servers; degrades cleanly on file://)
+      fetch('../benchmarks/game_compatibility_dataset.json')
+        .then(function (resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.json();
+        })
+        .then(loadDatasetObject)
+        .catch(function () {
+          metaEl.textContent = 'Offline file:// mode — load JSON locally or view on GitHub';
+          controlsEl.style.display = 'none';
+          tableWrapEl.style.display = 'none';
+          fallbackEl.style.display = 'block';
+        });
+
+      // ---------- Log Dropzone & Scrubber ----------
+      const logsEl = document.getElementById('logs');
+      const logSizeHintEl = document.getElementById('log-size-hint');
+      const scrubBadgeEl = document.getElementById('scrub-badge');
+      const dropzoneEl = document.getElementById('log-dropzone');
+      const logFileInput = document.getElementById('log-file-input');
+
+      function updateLogHint() {
+        const len = logsEl.value.length;
+        const suffix = len > MAX_LOG_URL_CHARS
+          ? ' · Exceeds GitHub URL budget (~3,800 chars) — URL will safely truncate logs; click "Copy Full Scrubbed Markdown" to paste full logs.'
+          : ' · Fits cleanly inside GitHub Issue pre-fill URL.';
+        logSizeHintEl.textContent = len.toLocaleString() + ' characters' + suffix;
+      }
+
+      function applyScrubToTextarea(sourceLabel) {
+        const res = scrubPrivacy(logsEl.value);
+        logsEl.value = res.text;
+        updateLogHint();
+        scrubBadgeEl.style.display = 'inline-flex';
+        if (res.redactions > 0) {
+          scrubBadgeEl.className = 'scrub-status';
+          scrubBadgeEl.textContent = 'Scrubbed ' + res.redactions + ' sensitive item(s)' + (sourceLabel ? ' (' + sourceLabel + ')' : '');
+        } else {
+          scrubBadgeEl.className = 'scrub-status';
+          scrubBadgeEl.textContent = 'Privacy check clean (0 secrets found)';
+        }
+        return res;
+      }
+
+      function readLogFile(file) {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function () {
+          const content = String(reader.result || '');
+          // Keep last 40,000 chars if huge file dropped
+          const trimmed = content.length > 40000
+            ? '[... earlier lines trimmed for report readability ...]\n' + content.slice(-40000)
+            : content;
+          logsEl.value = logsEl.value.trim()
+            ? logsEl.value.trim() + '\n\n--- ' + file.name + ' ---\n' + trimmed
+            : '--- ' + file.name + ' ---\n' + trimmed;
+          applyScrubToTextarea(file.name);
+        };
+        reader.readAsText(file);
+      }
+
+      document.getElementById('pick-log-btn').addEventListener('click', function () {
+        logFileInput.click();
+      });
+      logFileInput.addEventListener('change', function (ev) {
+        if (ev.target.files && ev.target.files[0]) readLogFile(ev.target.files[0]);
+        ev.target.value = '';
+      });
+      document.getElementById('scrub-now-btn').addEventListener('click', function () {
+        applyScrubToTextarea('manual');
+      });
+      logsEl.addEventListener('input', updateLogHint);
+
+      ['dragenter', 'dragover'].forEach(function (evt) {
+        dropzoneEl.addEventListener(evt, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          dropzoneEl.classList.add('dragover');
+        });
+      });
+      ['dragleave', 'drop'].forEach(function (evt) {
+        dropzoneEl.addEventListener(evt, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          dropzoneEl.classList.remove('dragover');
+        });
+      });
+      dropzoneEl.addEventListener('drop', function (e) {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files[0]) readLogFile(files[0]);
+      });
+
+      // ---------- Form Serialization & GitHub Issue URL Builder ----------
+      const formEl = document.getElementById('report-form');
+      const alertEl = document.getElementById('status-alert');
+      const previewEl = document.getElementById('md-preview');
+
+      function showAlert(kind, msg) {
+        alertEl.className = 'alert-box show ' + kind;
+        alertEl.textContent = msg;
+      }
+
+      function getFormDataScrubbed() {
+        // Always scrub logs (and metrics/settings just in case a user pasted an IP or token there)
+        const logScrub = scrubPrivacy(logsEl.value);
+        if (logScrub.text !== logsEl.value) {
+          logsEl.value = logScrub.text;
+          updateLogHint();
+        }
+        return {
+          game_title: document.getElementById('game_title').value.trim(),
+          platform: document.getElementById('platform').value,
+          verdict: document.getElementById('verdict').value,
+          power_profile: document.getElementById('power_profile').value,
+          duolinux_version: document.getElementById('duolinux_version').value.trim(),
+          scene_tested: document.getElementById('scene_tested').value.trim(),
+          metrics: scrubPrivacy(document.getElementById('metrics').value.trim()).text,
+          settings: scrubPrivacy(document.getElementById('settings').value.trim()).text,
+          logs: logScrub.text.trim(),
+          confirm_privacy: document.getElementById('confirm_privacy').checked,
+          confirm_global: document.getElementById('confirm_global').checked,
+          redactions: logScrub.redactions
+        };
+      }
+
+      function validateForm(d) {
+        const missing = [];
+        if (!d.game_title) missing.push('Game Title');
+        if (!d.duolinux_version) missing.push('DuoLinux Release / Build');
+        if (!d.scene_tested) missing.push('Active Gameplay Scene Tested');
+        if (!d.metrics) missing.push('Observed FPS / Metrics');
+        if (!d.settings) missing.push('Runtime / Settings');
+        if (!d.confirm_privacy || !d.confirm_global) missing.push('both Submission Confirmations');
+        if (missing.length > 0) {
+          showAlert('error', 'Please fill out required field(s): ' + missing.join(', ') + '.');
+          return false;
+        }
+        return true;
+      }
+
+      function buildMarkdown(d) {
+        const shortVerdict = d.verdict.split('(')[0].trim();
+        const parts = [
+          '# [Game Report]: ' + (d.game_title || 'Untitled Game') + ' — ' + shortVerdict,
+          '',
+          '### Game Title & Steam AppID / Console Serial',
+          d.game_title || '_Not specified_',
+          '',
+          '### Platform / Storefront',
+          d.platform,
+          '',
+          '### Did It Work? (Gameplay Verdict)',
+          d.verdict,
+          '',
+          '### Power / Fan Profile',
+          d.power_profile,
+          '',
+          '### DuoLinux Release / Build',
+          d.duolinux_version || '_Not specified_',
+          '',
+          '### Active Gameplay Scene Tested',
+          d.scene_tested || '_Not specified_',
+          '',
+          '### Observed FPS, 1% Low, Stutter, Fan PWM, Visuals & Audio',
+          d.metrics || '_Not specified_',
+          '',
+          '### Runtime / Emulator / Resolution Scale / Launch Flags',
+          d.settings || '_Not specified_',
+          '',
+          '### Privacy-Scrubbed Game & System Logs',
+          d.logs ? '```text\n' + d.logs + '\n```' : '_No response_',
+          '',
+          '### Submission Confirmations',
+          '- [' + (d.confirm_privacy ? 'x' : ' ') + '] I confirm no copyrighted ROMs, BIOS files, Steam credentials, Wi-Fi passwords, or personal API tokens are included.',
+          '- [' + (d.confirm_global ? 'x' : ' ') + '] I understand reports are queued for future global optimization passes and individual game fixes are not guaranteed.'
+        ];
+        return parts.join('\n');
+      }
+
+      function buildGitHubIssueUrl(d) {
+        const shortVerdict = d.verdict.split('(')[0].trim();
+        const title = '[Game Report]: ' + d.game_title + ' (' + shortVerdict + ')';
+
+        function encodeParams(logsText) {
+          const params = new URLSearchParams();
+          params.set('template', 'game_report.yml');
+          params.set('title', title);
+          params.set('game_title', d.game_title);
+          params.set('platform', d.platform);
+          params.set('verdict', d.verdict);
+          params.set('power_profile', d.power_profile);
+          params.set('duolinux_version', d.duolinux_version);
+          params.set('scene_tested', d.scene_tested);
+          params.set('metrics', d.metrics);
+          params.set('settings', d.settings);
+          if (logsText) params.set('logs', logsText);
+          return REPO_ISSUES_NEW + '?' + params.toString();
+        }
+
+        let truncated = false;
+        let candidateLogs = d.logs;
+        let url = encodeParams(candidateLogs);
+
+        if (url.length > MAX_URL_LENGTH && candidateLogs) {
+          truncated = true;
+          const note = '[... truncated to fit GitHub URL limit — paste full scrubbed log from clipboard ...]\n';
+          let budget = Math.min(MAX_LOG_URL_CHARS, candidateLogs.length);
+          while (budget > 200) {
+            candidateLogs = note + d.logs.slice(-budget);
+            url = encodeParams(candidateLogs);
+            if (url.length <= MAX_URL_LENGTH) break;
+            budget = Math.floor(budget * 0.72);
+          }
+          if (url.length > MAX_URL_LENGTH) {
+            candidateLogs = '[Log too large for URL — click "Copy Full Scrubbed Markdown" and paste directly into the GitHub Issue.]';
+            url = encodeParams(candidateLogs);
+          }
+        }
+
+        return { url: url, truncated: truncated };
+      }
+
+      formEl.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        const d = getFormDataScrubbed();
+        if (!validateForm(d)) return;
+
+        const built = buildGitHubIssueUrl(d);
+        if (built.truncated) {
+          showAlert(
+            'warn',
+            'Opening GitHub Issue form with safely truncated logs (URL limit). Click "Copy Full Scrubbed Markdown" to paste the complete untruncated log into the issue!'
+          );
+        } else {
+          showAlert('ok', 'Opening pre-filled GitHub Issue form in a new tab. Check the confirmation boxes on GitHub and click Submit!');
+        }
+        window.open(built.url, '_blank', 'noopener');
+      });
+
+      document.getElementById('copy-md-btn').addEventListener('click', function () {
+        const d = getFormDataScrubbed();
+        const md = buildMarkdown(d);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(md).then(
+            function () { showAlert('ok', 'Copied full privacy-scrubbed Markdown report (' + md.length.toLocaleString() + ' chars) to clipboard!'); },
+            function () { fallbackCopy(md); }
+          );
+        } else {
+          fallbackCopy(md);
+        }
+      });
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          showAlert('ok', 'Copied full privacy-scrubbed Markdown report to clipboard!');
+        } catch (err) {
+          showAlert('warn', 'Clipboard blocked — use "Preview Markdown" or "Download .md Report" instead.');
+        }
+        document.body.removeChild(ta);
+      }
+
+      document.getElementById('download-md-btn').addEventListener('click', function () {
+        const d = getFormDataScrubbed();
+        const md = buildMarkdown(d);
+        const slug = (d.game_title || 'game-report').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'game-report';
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'duolinux-' + slug + '-report.md';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(a.href);
+        showAlert('ok', 'Downloaded scrubbed report: duolinux-' + slug + '-report.md');
+      });
+
+      document.getElementById('toggle-preview-btn').addEventListener('click', function () {
+        const isShown = previewEl.classList.contains('show');
+        if (isShown) {
+          previewEl.classList.remove('show');
+        } else {
+          const d = getFormDataScrubbed();
+          previewEl.textContent = buildMarkdown(d);
+          previewEl.classList.add('show');
+        }
+      });
+
+      document.getElementById('reset-form-btn').addEventListener('click', function () {
+        formEl.reset();
+        document.getElementById('duolinux_version').value = 'v0.2.0';
+        scrubBadgeEl.style.display = 'none';
+        alertEl.className = 'alert-box';
+        previewEl.classList.remove('show');
+        updateLogHint();
+      });
+
+      updateLogHint();
+    })();
+  </script>
+</body>
+</html>

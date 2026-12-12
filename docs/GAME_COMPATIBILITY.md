@@ -6,6 +6,10 @@
 >
 > **Raw Datasets:** [**Filterable Interactive Table (`game_compatibility_dataset.csv`)**](benchmarks/game_compatibility_dataset.csv) · [**Machine-Readable JSON (`game_compatibility_dataset.json`)**](benchmarks/game_compatibility_dataset.json)
 
+> [!TIP]
+> **🎮 Tested a Game? Submit Your Results & Logs!**
+> Tried a Steam game, native port, or console title on your Duo Lite? Share whether it worked (or crashed) using the [**Structured Game Report Form**](https://github.com/testyfishy/duolinux/issues/new?template=game_report.yml), the offline [**Interactive Log Scrubber & Submission Portal (`docs/community/submit-game.html`)**](community/README.md), or **`duo-game-report`** right on your handheld (`duo-game-report --game "Title" --platform steam --verdict playable`). Community logs guide future **global DuoLinux optimization passes** (kernel, Mesa/Turnip, FEX/Box64, DXVK, emulators, scheduler) — *individual game fixes are not promised or guaranteed*.
+
 ---
 
 ## Status Legend

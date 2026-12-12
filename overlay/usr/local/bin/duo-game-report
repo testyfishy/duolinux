@@ -1,0 +1,793 @@
+#!/usr/bin/env python3
+"""
+duo-game-report — On-device privacy-scrubbed game log & fingerprint collector
+for DuoLinux (Retroid Pocket Duo Lite, SM6125).
+
+Collects read-only system versions (DuoLinux release, kernel, Mesa Turnip,
+Wine/Hangover, DXVK, FEX, Box64, active power profile, free disk space),
+recent GPU/SMMU/OOM/fault dmesg lines, and the tail of a game/emulator log,
+applies strict privacy redaction, and outputs both a ready-to-paste log block
+and a pre-filled GitHub Issue submission URL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import urllib.parse
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
+
+REPO_ISSUES_NEW = "https://github.com/testyfishy/duolinux/issues/new"
+MAX_URL_LENGTH = 6500
+MAX_LOG_URL_CHARS = 3600
+
+PLATFORM_OPTIONS: Dict[str, str] = {
+    "steam": "Steam (DuoSteam)",
+    "duosteam": "Steam (DuoSteam)",
+    "ps2": "PS2 (ARMSX2)",
+    "armsx2": "PS2 (ARMSX2)",
+    "gamecube": "GameCube (Dolphin)",
+    "gc": "GameCube (Dolphin)",
+    "wii": "Wii (Dolphin)",
+    "3ds": "3DS (Azahar)",
+    "azahar": "3DS (Azahar)",
+    "psp": "PSP (PPSSPP)",
+    "ppsspp": "PSP (PPSSPP)",
+    "vita": "PS Vita (Vita3K)",
+    "psvita": "PS Vita (Vita3K)",
+    "vita3k": "PS Vita (Vita3K)",
+    "ps1": "PS1 / RetroArch",
+    "psx": "PS1 / RetroArch",
+    "nds": "NDS / SNES / GBA / RetroArch",
+    "snes": "NDS / SNES / GBA / RetroArch",
+    "gba": "NDS / SNES / GBA / RetroArch",
+    "retroarch": "NDS / SNES / GBA / RetroArch",
+    "port": "Recompiled PC Port",
+    "recompiled": "Recompiled PC Port",
+    "other": "Native Linux / Other",
+    "linux": "Native Linux / Other",
+    "native": "Native Linux / Other",
+}
+
+VERDICT_OPTIONS: Dict[str, str] = {
+    "locked": "🟢 Locked (Target 30/60 FPS, smooth frame pacing)",
+    "near-locked": "🔵 Near-Locked (Minor dips, very playable)",
+    "near_locked": "🔵 Near-Locked (Minor dips, very playable)",
+    "nearlocked": "🔵 Near-Locked (Minor dips, very playable)",
+    "playable": "🟡 Playable (In-game playable with dips or caveats)",
+    "partial": "🔴 Partial (Boots/title or severe slowdown/glitches)",
+    "unplayable": "⚫ Unplayable / Crash (Fails to launch or crashes)",
+    "crash": "⚫ Unplayable / Crash (Fails to launch or crashes)",
+}
+
+PROFILE_OPTIONS: Dict[str, str] = {
+    "balanced": "Balanced (PWM <= 80 default)",
+    "max": "Max Performance",
+    "max-performance": "Max Performance",
+    "both": "Both Balanced & Max Performance",
+}
+
+# Ordered privacy-redaction rules (more specific / multi-line patterns first).
+_SCRUB_RULES: List[Tuple[re.Pattern[str], object]] = [
+    # 1. SSH private key blocks
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+        "[REDACTED_SSH_KEY]",
+    ),
+    # 2. SSH public keys
+    (
+        re.compile(
+            r"\b(?:ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521))\s+[A-Za-z0-9+/=]{20,}(?:\s+[^\s\r\n]+)?"
+        ),
+        "[REDACTED_SSH_PUBKEY]",
+    ),
+    # 3. JWT / Steam refresh tokens (3-part base64url)
+    (
+        re.compile(
+            r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
+        ),
+        "[REDACTED_TOKEN]",
+    ),
+    # 4. RomM / Duo tokens (rmm_<hex>)
+    (
+        re.compile(r"\brmm_[0-9a-fA-F]{8,}\b"),
+        "rmm_[REDACTED]",
+    ),
+    # 5. Authorization Bearer tokens
+    (
+        re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
+        r"\1 [REDACTED]",
+    ),
+    # 6. Key=Value / Key:Value credentials (Wi-Fi PSKs, passwords, tokens, Steam auth)
+    (
+        re.compile(
+            r"\b(psk|wpa_passphrase|password|passwd|pass|api[_-]?key|access[_-]?token|"
+            r"refresh[_-]?token|client[_-]?secret|auth[_-]?token|token|secret|"
+            r"steam[_-]?(?:token|refresh|guard|password)|ConnectCache|WebAPIKey)"
+            r"\s*([=:])\s*(?!\[REDACTED)(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;'\"]\S*)",
+            re.IGNORECASE,
+        ),
+        r"\1\2[REDACTED]",
+    ),
+    # 7. Tailscale MagicDNS hostnames (*.ts.net)
+    (
+        re.compile(r"\b[a-zA-Z0-9._-]+\.ts\.net\b", re.IGNORECASE),
+        "[REDACTED_TAILNET]",
+    ),
+    # 8. Private & Tailscale CGNAT IPv4 addresses (10/8, 100.64/10, 172.16/12, 192.168/16)
+    (
+        re.compile(
+            r"\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|"
+            r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|"
+            r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
+            r"192\.168\.\d{1,3}\.\d{1,3})\b"
+        ),
+        "[REDACTED_IP]",
+    ),
+    # 9. Network MAC / BSSID addresses (6 colon-separated hex octets)
+    (
+        re.compile(r"\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b"),
+        "[REDACTED_MAC]",
+    ),
+]
+
+_HOME_LINUX_RE = re.compile(r"/home/([A-Za-z0-9._-]+)")
+_HOME_WIN_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\\s\r\n]+)")
+
+
+def scrub_text(raw: str) -> Tuple[str, int]:
+    """Redact sensitive tokens, credentials, IPs, Tailnet hosts, keys, and usernames."""
+    if not raw:
+        return "", 0
+    text = raw
+    count = 0
+
+    for pattern, repl in _SCRUB_RULES:
+        text, n = pattern.subn(repl, text)  # type: ignore[arg-type]
+        count += n
+
+    def _replace_linux_home(match: re.Match[str]) -> str:
+        nonlocal count
+        user = match.group(1)
+        if user == "duo":
+            return match.group(0)
+        count += 1
+        return "/home/duo"
+
+    def _replace_win_home(match: re.Match[str]) -> str:
+        nonlocal count
+        user = match.group(2)
+        if user.lower() == "duo":
+            return match.group(0)
+        count += 1
+        return f"{match.group(1)}duo"
+
+    text = _HOME_LINUX_RE.sub(_replace_linux_home, text)
+    text = _HOME_WIN_RE.sub(_replace_win_home, text)
+    return text, count
+
+
+def _run_cmd(cmd: List[str], timeout: float = 4.0) -> str:
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return (proc.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _scan_binary_string(paths: List[str], regex: bytes) -> str:
+    compiled = re.compile(regex)
+    for p in paths:
+        path = pathlib.Path(p)
+        if not path.is_file():
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        m = compiled.search(data)
+        if m:
+            return m.group(0).decode("ascii", "ignore").strip()
+    return ""
+
+
+def detect_duolinux_version() -> str:
+    for p in ("/etc/duolinux-release", "/usr/share/duolinux/version"):
+        path = pathlib.Path(p)
+        if path.is_file():
+            try:
+                content = path.read_text(encoding="utf-8", errors="ignore").strip()
+                if content:
+                    return content.splitlines()[0].strip()
+            except OSError:
+                pass
+    # Fallback to /etc/os-release + kernel
+    os_pretty = ""
+    os_rel = pathlib.Path("/etc/os-release")
+    if os_rel.is_file():
+        try:
+            for line in os_rel.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    os_pretty = line.split("=", 1)[1].strip().strip('"')
+                    break
+        except OSError:
+            pass
+    kern = platform.release()
+    return f"DuoLinux ({os_pretty or 'Linux'}, kernel {kern})"
+
+
+def detect_power_profile() -> Tuple[str, str]:
+    """Return (summary_str, form_option_key)."""
+    raw = _run_cmd(["duo-power-profile", "status"])
+    if raw:
+        try:
+            obj = json.loads(raw)
+            prof = str(obj.get("effective_profile") or obj.get("profile") or "balanced").lower()
+            gpu_mhz = obj.get("gpu_max_mhz")
+            fan_pwm = obj.get("fan_pwm_pct")
+            fan_rpm = obj.get("fan_rpm")
+            cpu_c = obj.get("cpu_c")
+            gpu_c = obj.get("gpu_c")
+            parts = [prof]
+            if gpu_mhz is not None:
+                parts.append(f"GPU {gpu_mhz} MHz")
+            if cpu_c is not None or gpu_c is not None:
+                parts.append(f"CPU {cpu_c}C / GPU {gpu_c}C")
+            if fan_pwm is not None:
+                parts.append(f"Fan {fan_pwm}% ({fan_rpm} RPM)")
+            key = "max" if "max" in prof or "perf" in prof else "balanced"
+            return " | ".join(parts), key
+        except (ValueError, TypeError):
+            pass
+    return "unknown", "balanced"
+
+
+def detect_df_summary() -> str:
+    out = _run_cmd(["df", "-hP", "/", "/home"])
+    if not out:
+        return "unavailable"
+    lines = out.splitlines()
+    seen = set()
+    kept: List[str] = []
+    for idx, line in enumerate(lines):
+        if idx == 0:
+            kept.append(line)
+            continue
+        if line not in seen:
+            seen.add(line)
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def collect_fingerprint() -> Tuple[Dict[str, str], str]:
+    kernel = platform.release()
+    release = detect_duolinux_version()
+
+    mesa = _scan_binary_string(
+        [
+            "/opt/mesa-a610/lib/aarch64-linux-gnu/libvulkan_freedreno.so",
+            "/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so",
+        ],
+        rb"Mesa [0-9]+\.[0-9]+\.[0-9]+[^\x00\r\n]{0,36}",
+    ) or "unknown"
+
+    wine_ver = _run_cmd(["wine", "--version"]) or _run_cmd(
+        ["/opt/duosteam/wine-11.16-ntsync/bin/wine", "--version"]
+    ) or "unknown"
+
+    dxvk_path = pathlib.Path("/opt/duosteam/dxvk")
+    if dxvk_path.exists():
+        dxvk = os.path.basename(os.path.realpath(str(dxvk_path)))
+    else:
+        dxvk = "unknown"
+
+    fex = _scan_binary_string(
+        [
+            "/usr/lib/wine/aarch64-windows/libarm64ecfex.dll",
+            "/usr/lib/wine/aarch64-windows/libwow64fex.dll",
+        ],
+        rb"FEX-[0-9A-Za-z._-]+",
+    ) or "unknown"
+
+    box64_raw = _run_cmd(["/usr/local/bin/box64", "--version"]) or _run_cmd(["box64", "--version"])
+    box64 = box64_raw.splitlines()[0].strip() if box64_raw else "unknown"
+
+    power_summary, profile_key = detect_power_profile()
+    df_summary = detect_df_summary()
+
+    fp = {
+        "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "duolinux_release": release,
+        "kernel": kernel,
+        "mesa_turnip": mesa,
+        "wine": wine_ver,
+        "dxvk": dxvk,
+        "fex": fex,
+        "box64": box64,
+        "power_profile": power_summary,
+        "disk_free": df_summary,
+    }
+    return fp, profile_key
+
+
+def collect_dmesg_gpu_lines(max_lines: int = 30) -> List[str]:
+    raw = _run_cmd(["dmesg", "--color=never"], timeout=5.0)
+    if not raw or "Operation not permitted" in raw:
+        raw = _run_cmd(["journalctl", "-k", "-n", "400", "--no-pager"], timeout=5.0)
+    if not raw or "Operation not permitted" in raw:
+        return ["(dmesg unavailable for current user)"]
+
+    kw = re.compile(
+        r"kgsl|adreno|msm|drm|smmu|iommu|oom|out of memory|segfault|sigbus|"
+        r"page allocation failure|gpu|hang|fence|xrun|thermal|throttle|fault",
+        re.IGNORECASE,
+    )
+    matched = [line for line in raw.splitlines() if kw.search(line)]
+    if not matched:
+        return ["(0 GPU/SMMU/OOM/fault lines in current dmesg buffer)"]
+    return matched[-max_lines:]
+
+
+def find_latest_game_log(platform_key: str, appid: Optional[str]) -> Optional[pathlib.Path]:
+    home = pathlib.Path(os.path.expanduser("~"))
+    candidates: List[pathlib.Path] = []
+
+    if platform_key in ("steam", "duosteam") and appid:
+        direct = home / ".cache" / "duosteam" / "logs" / f"steam_{appid}-last.log"
+        if direct.is_file():
+            return direct
+
+    patterns_by_platform: Dict[str, List[str]] = {
+        "steam": [str(home / ".cache" / "duosteam" / "logs" / "*.log")],
+        "ps2": [
+            str(home / ".config" / "ARMSX2" / "logs" / "*.log"),
+            str(home / ".config" / "PCSX2" / "logs" / "*.log"),
+        ],
+        "gamecube": [str(home / ".local" / "share" / "dolphin-emu" / "Logs" / "*.log")],
+        "wii": [str(home / ".local" / "share" / "dolphin-emu" / "Logs" / "*.log")],
+        "3ds": [
+            str(home / ".local" / "share" / "azahar-emu" / "log" / "*.txt"),
+            str(home / ".local" / "share" / "azahar-emu" / "log" / "*.log"),
+        ],
+        "psp": [str(home / ".config" / "ppsspp" / "PSP" / "SYSTEM" / "*.log")],
+        "vita": [str(home / ".cache" / "Vita3K" / "*.log")],
+        "ps1": [str(home / ".config" / "retroarch" / "logs" / "*.log")],
+        "retroarch": [str(home / ".config" / "retroarch" / "logs" / "*.log")],
+    }
+
+    search_patterns = patterns_by_platform.get(platform_key, [])
+    if not search_patterns:
+        for plist in patterns_by_platform.values():
+            search_patterns.extend(plist)
+
+    for pat in search_patterns:
+        for hit in glob.glob(pat):
+            p = pathlib.Path(hit)
+            if p.is_file() and p.stat().st_size > 0:
+                candidates.append(p)
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return candidates[0]
+
+
+def tail_file(path: pathlib.Path, max_lines: int) -> List[str]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return [f"(could not read log {path}: {exc})"]
+    lines = text.splitlines()
+    return lines[-max_lines:]
+
+
+def normalize_platform(val: str) -> Tuple[str, str]:
+    k = val.strip().lower()
+    if k in PLATFORM_OPTIONS:
+        return k, PLATFORM_OPTIONS[k]
+    for opt in set(PLATFORM_OPTIONS.values()):
+        if opt.lower() == k:
+            return k, opt
+    return "other", PLATFORM_OPTIONS["other"]
+
+
+def normalize_verdict(val: str) -> str:
+    k = val.strip().lower()
+    if k in VERDICT_OPTIONS:
+        return VERDICT_OPTIONS[k]
+    for opt in set(VERDICT_OPTIONS.values()):
+        if opt.lower() == k:
+            return opt
+    return VERDICT_OPTIONS["playable"]
+
+
+def normalize_profile(val: Optional[str], detected_key: str) -> str:
+    k = (val or detected_key or "balanced").strip().lower()
+    if k in PROFILE_OPTIONS:
+        return PROFILE_OPTIONS[k]
+    return PROFILE_OPTIONS["balanced"]
+
+
+def build_log_block(
+    fp: Dict[str, str],
+    dmesg_lines: List[str],
+    log_path: Optional[pathlib.Path],
+    log_lines: List[str],
+) -> Tuple[str, int]:
+    parts: List[str] = [
+        "=== DUOLINUX GAME REPORT (PRIVACY-SCRUBBED) ===",
+        f"Collected UTC : {fp['timestamp_utc']}",
+        f"DuoLinux      : {fp['duolinux_release']}",
+        f"Kernel        : {fp['kernel']}",
+        f"Mesa Turnip   : {fp['mesa_turnip']}",
+        f"Wine          : {fp['wine']}",
+        f"DXVK          : {fp['dxvk']}",
+        f"FEX           : {fp['fex']}",
+        f"Box64         : {fp['box64']}",
+        f"Power Profile : {fp['power_profile']}",
+        "",
+        "--- Disk Free ---",
+        fp["disk_free"],
+        "",
+        "--- dmesg (last 30 GPU/SMMU/OOM/fault lines) ---",
+        "\n".join(dmesg_lines),
+    ]
+
+    if log_path is not None:
+        parts.extend(
+            [
+                "",
+                f"--- Game / Emulator Log ({log_path}) [last {len(log_lines)} lines] ---",
+                "\n".join(log_lines) if log_lines else "(empty log file)",
+            ]
+        )
+    else:
+        parts.extend(["", "--- Game / Emulator Log ---", "(no log file found or specified)"])
+
+    raw_block = "\n".join(parts)
+    return scrub_text(raw_block)
+
+
+def build_github_url(
+    game_title: str,
+    platform_label: str,
+    verdict_label: str,
+    profile_label: str,
+    version_str: str,
+    scene: str,
+    metrics: str,
+    settings: str,
+    scrubbed_logs: str,
+) -> Tuple[str, bool]:
+    short_verdict = verdict_label.split("(", 1)[0].strip()
+    issue_title = f"[Game Report]: {game_title} ({short_verdict})"
+
+    def _encode(logs_val: str) -> str:
+        params = {
+            "template": "game_report.yml",
+            "title": issue_title,
+            "game_title": game_title,
+            "platform": platform_label,
+            "verdict": verdict_label,
+            "power_profile": profile_label,
+            "duolinux_version": version_str,
+        }
+        if scene:
+            params["scene_tested"] = scene
+        if metrics:
+            params["metrics"] = metrics
+        if settings:
+            params["settings"] = settings
+        if logs_val:
+            params["logs"] = logs_val
+        return f"{REPO_ISSUES_NEW}?{urllib.parse.urlencode(params)}"
+
+    url = _encode(scrubbed_logs)
+    truncated = False
+    if len(url) > MAX_URL_LENGTH and scrubbed_logs:
+        truncated = True
+        note = "[... truncated to fit URL limit — paste full output from duo-game-report ...]\n"
+        budget = min(MAX_LOG_URL_CHARS, len(scrubbed_logs))
+        while budget > 250:
+            candidate = note + scrubbed_logs[-budget:]
+            url = _encode(candidate)
+            if len(url) <= MAX_URL_LENGTH:
+                break
+            budget = int(budget * 0.72)
+        if len(url) > MAX_URL_LENGTH:
+            url = _encode("[Log too large for URL — paste duo-game-report output directly.]")
+    return url, truncated
+
+
+def build_markdown_report(
+    game_title: str,
+    platform_label: str,
+    verdict_label: str,
+    profile_label: str,
+    version_str: str,
+    scene: str,
+    metrics: str,
+    settings: str,
+    scrubbed_logs: str,
+) -> str:
+    return "\n".join(
+        [
+            f"# [Game Report]: {game_title}",
+            "",
+            "### Game Title & Steam AppID / Console Serial",
+            game_title,
+            "",
+            "### Platform / Storefront",
+            platform_label,
+            "",
+            "### Did It Work? (Gameplay Verdict)",
+            verdict_label,
+            "",
+            "### Power / Fan Profile",
+            profile_label,
+            "",
+            "### DuoLinux Release / Build",
+            version_str,
+            "",
+            "### Active Gameplay Scene Tested",
+            scene or "_Fill in the active gameplay scene tested_",
+            "",
+            "### Observed FPS, 1% Low, Stutter, Fan PWM, Visuals & Audio",
+            metrics or "_Fill in observed FPS, 1% low, stutter, fan PWM, visuals & audio_",
+            "",
+            "### Runtime / Emulator / Resolution Scale / Launch Flags",
+            settings or "_Fill in runtime/emulator, resolution scale, and flags_",
+            "",
+            "### Privacy-Scrubbed Game & System Logs",
+            "```text",
+            scrubbed_logs,
+            "```",
+            "",
+            "### Submission Confirmations",
+            "- [x] I confirm no copyrighted ROMs, BIOS files, Steam credentials, Wi-Fi passwords, or personal API tokens are included.",
+            "- [x] I understand reports are queued for future global optimization passes and individual game fixes are not guaranteed.",
+            "",
+        ]
+    )
+
+
+def run_self_test() -> int:
+    """Verify privacy scrubber redacts all secret/PII classes with 0 leaks."""
+    sample = "\n".join(
+        [
+            "LAN host 192.168.1.42 and USB 10.55.0.1 and Docker 172.17.0.2 and Tailscale 100.101.202.55",
+            "Tailnet URL https://duolite.tail9f8e7d.ts.net:8384/api",
+            "RomM key rmm_0123456789abcdefdeadbeef",
+            'wifi psk="MySuperSecretWifiPass123!" password=TopSecret99 token=abcDEF123456789',
+            "Authorization: Bearer sk_live_secret_bearer_token_987654321",
+            "SteamRefresh=eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3NjU2MTE5ODAwMDAwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+            "ConnectCache=99aabbccddeeff001122334455667788",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockPublicKeyMaterialForSelfTestOnly alice@laptop",
+            "wlan0: associate with 90:ca:fa:5d:94:30 (try 1/3)",
+            "User path /home/alice/.local/share/Steam and C:\\Users\\Alice\\Documents and /home/duo/.cache/duosteam",
+            "Benign metrics: Mesa 26.3.2-lto 60.00 FPS 1%L 55.98 PWM 42",
+        ]
+    )
+
+    scrubbed, count = scrub_text(sample)
+
+    forbidden_leaks = [
+        "192.168.1.42",
+        "10.55.0.1",
+        "172.17.0.2",
+        "100.101.202.55",
+        "duolite.tail9f8e7d.ts.net",
+        "0123456789abcdefdeadbeef",
+        "MySuperSecretWifiPass123",
+        "TopSecret99",
+        "abcDEF123456789",
+        "sk_live_secret_bearer_token_987654321",
+        "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9",
+        "99aabbccddeeff001122334455667788",
+        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=",
+        "AAAAC3NzaC1lZDI1NTE5AAAAIMockPublicKeyMaterialForSelfTestOnly",
+        "90:ca:fa:5d:94:30",
+        "/home/alice",
+        "C:\\Users\\Alice",
+    ]
+    leaked = [item for item in forbidden_leaks if item in scrubbed]
+
+    required_preserved = [
+        "/home/duo/.cache/duosteam",
+        "Mesa 26.3.2-lto",
+        "60.00 FPS",
+        "[REDACTED_IP]",
+        "[REDACTED_TAILNET]",
+        "rmm_[REDACTED]",
+        "[REDACTED_SSH_KEY]",
+        "[REDACTED_SSH_PUBKEY]",
+        "[REDACTED_TOKEN]",
+        "[REDACTED_MAC]",
+    ]
+    missing = [item for item in required_preserved if item not in scrubbed]
+
+    # Verify URL length bounding even on oversized logs
+    huge_log = "frame=60.00 FPS ok\n" * 600
+    url, truncated = build_github_url(
+        game_title="Hollow Knight (Steam AppID 367520)",
+        platform_label=PLATFORM_OPTIONS["steam"],
+        verdict_label=VERDICT_OPTIONS["playable"],
+        profile_label=PROFILE_OPTIONS["balanced"],
+        version_str="v0.2.0",
+        scene="Forgotten Crossroads",
+        metrics="60 FPS",
+        settings="1080p",
+        scrubbed_logs=huge_log,
+    )
+    url_ok = len(url) <= MAX_URL_LENGTH and truncated and "template=game_report.yml" in url
+
+    if leaked or missing or not url_ok:
+        print(f"SELF-TEST FAIL: redactions={count}", file=sys.stderr)
+        if leaked:
+            print(f"  LEAKED: {leaked}", file=sys.stderr)
+        if missing:
+            print(f"  MISSING: {missing}", file=sys.stderr)
+        if not url_ok:
+            print(f"  URL CHECK FAILED: len={len(url)} truncated={truncated}", file=sys.stderr)
+        return 1
+
+    print(
+        f"SELF-TEST PASS: {count} sensitive items scrubbed, 0 leaks across "
+        f"{len(forbidden_leaks)} secret classes, URL bounded ({len(url)} <= {MAX_URL_LENGTH} chars)."
+    )
+    return 0
+
+
+def parse_args(argv: List[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="duo-game-report",
+        description="Collect privacy-scrubbed DuoLinux game test logs and generate a pre-filled GitHub Issue URL.",
+    )
+    parser.add_argument("--game", help="Game title (e.g. 'Hollow Knight')")
+    parser.add_argument(
+        "--platform",
+        default="steam",
+        help="Platform: steam, ps2, gamecube, wii, 3ds, psp, vita, ps1, retroarch, port, other",
+    )
+    parser.add_argument(
+        "--verdict",
+        default="playable",
+        help="Verdict: locked, near-locked, playable, partial, unplayable",
+    )
+    parser.add_argument("--appid", help="Steam AppID or Console Serial (appended to title)")
+    parser.add_argument(
+        "--profile",
+        help="Power profile override: balanced, max, both (default: auto-detected)",
+    )
+    parser.add_argument("--scene", default="", help="Active gameplay scene tested")
+    parser.add_argument("--metrics", default="", help="Observed FPS, 1%% low, stutter, temps")
+    parser.add_argument("--settings", default="", help="Runtime, resolution scale, launch flags")
+    parser.add_argument("--log", help="Explicit path to a game/emulator log file")
+    parser.add_argument(
+        "--max-log-lines",
+        type=int,
+        default=120,
+        help="Max tail lines to include from game/emulator log (default: 120)",
+    )
+    parser.add_argument("--out", help="Optional path to write full scrubbed Markdown report")
+    parser.add_argument("--no-url", action="store_true", help="Do not print pre-filled GitHub URL")
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run built-in privacy scrubber and URL builder unit tests",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: List[str]) -> int:
+    args = parse_args(argv)
+
+    if args.self_test:
+        return run_self_test()
+
+    if not args.game:
+        print("Error: --game is required (or pass --self-test).", file=sys.stderr)
+        return 2
+
+    plat_key, platform_label = normalize_platform(args.platform)
+    verdict_label = normalize_verdict(args.verdict)
+
+    game_title = args.game.strip()
+    if args.appid:
+        suffix = (
+            f"Steam AppID {args.appid}"
+            if plat_key in ("steam", "duosteam") and str(args.appid).isdigit()
+            else str(args.appid)
+        )
+        if str(args.appid) not in game_title:
+            game_title = f"{game_title} ({suffix})"
+
+    fp, detected_profile_key = collect_fingerprint()
+    profile_label = normalize_profile(args.profile, detected_profile_key)
+    dmesg_lines = collect_dmesg_gpu_lines(30)
+
+    log_path: Optional[pathlib.Path] = None
+    log_lines: List[str] = []
+    if args.log:
+        log_path = pathlib.Path(os.path.expanduser(args.log))
+        log_lines = tail_file(log_path, max(1, args.max_log_lines))
+    else:
+        log_path = find_latest_game_log(plat_key, args.appid)
+        if log_path is not None:
+            log_lines = tail_file(log_path, max(1, args.max_log_lines))
+
+    scrubbed_logs, redactions = build_log_block(fp, dmesg_lines, log_path, log_lines)
+
+    version_str = f"{fp['duolinux_release']} (kernel {fp['kernel']}, {fp['mesa_turnip']})"
+    version_str, _ = scrub_text(version_str)
+    scene_clean, _ = scrub_text(args.scene)
+    metrics_clean, _ = scrub_text(args.metrics)
+    settings_clean, _ = scrub_text(args.settings)
+
+    print(scrubbed_logs)
+    print("")
+    print(f"[duo-game-report] Privacy scrubber sanitized {redactions} item(s).")
+
+    if args.out:
+        md = build_markdown_report(
+            game_title=game_title,
+            platform_label=platform_label,
+            verdict_label=verdict_label,
+            profile_label=profile_label,
+            version_str=version_str,
+            scene=scene_clean,
+            metrics=metrics_clean,
+            settings=settings_clean,
+            scrubbed_logs=scrubbed_logs,
+        )
+        out_path = pathlib.Path(os.path.expanduser(args.out))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(md, encoding="utf-8")
+        print(f"[duo-game-report] Wrote full scrubbed Markdown report to: {out_path}")
+
+    if not args.no_url:
+        url, truncated = build_github_url(
+            game_title=game_title,
+            platform_label=platform_label,
+            verdict_label=verdict_label,
+            profile_label=profile_label,
+            version_str=version_str,
+            scene=scene_clean,
+            metrics=metrics_clean,
+            settings=settings_clean,
+            scrubbed_logs=scrubbed_logs,
+        )
+        print("")
+        print("=== PRE-FILLED GITHUB ISSUE URL ===")
+        print(url)
+        if truncated:
+            print(
+                "[duo-game-report] Note: logs were shortened in the URL to stay under browser limits. "
+                "Paste the full scrubbed log block above (or from --out) into the GitHub Issue."
+            )
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

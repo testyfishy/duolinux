@@ -1,0 +1,159 @@
+name: Game Report Triage
+
+on:
+  issues:
+    types: [opened, reopened, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  triage-game-report:
+    name: Label & Acknowledge Game Compatibility Report
+    runs-on: ubuntu-latest
+    if: >-
+      contains(github.event.issue.labels.*.name, 'game-report') ||
+      contains(github.event.issue.labels.*.name, 'compatibility')
+    steps:
+      - name: Parse structured report fields and sync labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue = context.payload.issue;
+            const issue_number = issue.number;
+            const action = context.payload.action;
+            const body = typeof issue.body === 'string' ? issue.body : '';
+
+            // Extract the body text under a GitHub Issue Form "### <Heading>" block.
+            function extractSection(markdown, heading) {
+              const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const re = new RegExp(`^###\\s+${escaped}\\s*\\r?\\n([\\s\\S]*?)(?=^###\\s+|$)`, 'm');
+              const m = markdown.match(re);
+              if (!m) return '';
+              return m[1].trim();
+            }
+
+            const platformRaw = extractSection(body, 'Platform / Storefront');
+            const verdictRaw = extractSection(body, 'Did It Work? (Gameplay Verdict)');
+            const logsRaw = extractSection(body, 'Privacy-Scrubbed Game & System Logs');
+
+            const PLATFORM_MAP = [
+              { match: /steam\s*\(duosteam\)/i, label: 'platform:steam', color: '1D4ED8', desc: 'Steam / PC game tested via DuoSteam' },
+              { match: /ps2\s*\(armsx2\)/i, label: 'platform:ps2', color: '2563EB', desc: 'PlayStation 2 title tested via ARMSX2' },
+              { match: /gamecube\s*\(dolphin\)/i, label: 'platform:gamecube', color: '6D28D9', desc: 'Nintendo GameCube title tested via Dolphin' },
+              { match: /wii\s*\(dolphin\)/i, label: 'platform:wii', color: '0284C7', desc: 'Nintendo Wii title tested via Dolphin' },
+              { match: /3ds\s*\(azahar\)/i, label: 'platform:3ds', color: 'DC2626', desc: 'Nintendo 3DS title tested via Azahar' },
+              { match: /psp\s*\(ppsspp\)/i, label: 'platform:psp', color: '0F766E', desc: 'PlayStation Portable title tested via PPSSPP' },
+              { match: /ps\s*vita\s*\(vita3k\)/i, label: 'platform:vita', color: '4F46E5', desc: 'PlayStation Vita title tested via Vita3K' },
+              { match: /retroarch|ps1|nds\s*\/\s*snes\s*\/\s*gba/i, label: 'platform:retroarch', color: '0D9488', desc: 'Console/handheld title tested via RetroArch' },
+              { match: /recompiled\s*pc\s*port/i, label: 'platform:port', color: 'D97706', desc: 'Native ARM64 recompiled PC port' },
+              { match: /native\s*linux|other/i, label: 'platform:other', color: '475569', desc: 'Native Linux or other platform' },
+            ];
+
+            const VERDICT_MAP = [
+              { match: /near-locked/i, label: 'verdict:near-locked', color: '3B82F6', desc: '90-97.9% of target FPS, very playable' },
+              { match: /locked/i, label: 'verdict:locked', color: '16A34A', desc: 'Target 30/60 FPS locked gameplay' },
+              { match: /unplayable/i, label: 'verdict:unplayable', color: '1E293B', desc: 'Fails to launch or crashes before gameplay' },
+              { match: /playable/i, label: 'verdict:playable', color: 'EAB308', desc: 'In-game playable with dips or caveats' },
+              { match: /partial/i, label: 'verdict:partial', color: 'EF4444', desc: 'Boots/title or severe slowdown/glitches' },
+            ];
+
+            const matchedPlatform = PLATFORM_MAP.find((entry) => entry.match.test(platformRaw)) || null;
+            const matchedVerdict = VERDICT_MAP.find((entry) => entry.match.test(verdictRaw)) || null;
+
+            async function ensureLabel(meta) {
+              try {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: meta.label,
+                  color: meta.color,
+                  description: meta.desc,
+                });
+              } catch (err) {
+                if (err.status !== 422) {
+                  throw err;
+                }
+              }
+            }
+
+            const existingLabels = new Set((issue.labels || []).map((l) => l.name));
+            const desiredLabels = [];
+
+            if (matchedPlatform) {
+              await ensureLabel(matchedPlatform);
+              desiredLabels.push(matchedPlatform.label);
+            }
+            if (matchedVerdict) {
+              await ensureLabel(matchedVerdict);
+              desiredLabels.push(matchedVerdict.label);
+            }
+
+            // On edit/reopen, remove stale platform:* or verdict:* labels if the selection changed.
+            for (const label of existingLabels) {
+              if (matchedPlatform && label.startsWith('platform:') && label !== matchedPlatform.label) {
+                try {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number, name: label });
+                } catch (err) {
+                  if (err.status !== 404) throw err;
+                }
+              }
+              if (matchedVerdict && label.startsWith('verdict:') && label !== matchedVerdict.label) {
+                try {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number, name: label });
+                } catch (err) {
+                  if (err.status !== 404) throw err;
+                }
+              }
+            }
+
+            const labelsToAdd = desiredLabels.filter((l) => !existingLabels.has(l));
+            if (labelsToAdd.length > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number,
+                labels: labelsToAdd,
+              });
+              core.info(`Applied labels to #${issue_number}: ${labelsToAdd.join(', ')}`);
+            }
+
+            // Post welcome / expectation-setting comment once when the issue is first opened.
+            if (action !== 'opened') {
+              return;
+            }
+
+            const normalizedLogs = logsRaw
+              .replace(/^```[\s\S]*?\r?\n/, '')
+              .replace(/\r?\n```$/, '')
+              .trim();
+            const hasLogs = normalizedLogs.length > 0 && normalizedLogs !== '_No response_';
+
+            const summaryBits = [];
+            if (matchedPlatform) summaryBits.push(`\`${matchedPlatform.label}\``);
+            if (matchedVerdict) summaryBits.push(`\`${matchedVerdict.label}\``);
+
+            const lines = [
+              `Thanks for testing and sharing your **DuoLinux** game report!`,
+              ``,
+              summaryBits.length > 0
+                ? `Auto-tagged with ${summaryBits.join(' · ')} and queued for review.`
+                : `Queued for review.`,
+              ``,
+              `> **Note on fixes:** Community reports and logs help guide future **global DuoLinux optimization passes** (kernel, Mesa/Turnip, Wine/Hangover, FEX/Box64, DXVK, emulators, and \`libduo_sched.so\`). Individual game fixes are **not promised or guaranteed** — hopefully global stack improvements unlock more titles over time, with no promises per game.`,
+            ];
+
+            if (!hasLogs) {
+              lines.push(
+                ``,
+                `**Tip — attach privacy-scrubbed logs if you can:** Run \`duo-game-report\` directly on your Duo Lite (or drop a \`.log\` file into [\`docs/community/submit-game.html\`](https://github.com/${owner}/${repo}/blob/main/docs/community/README.md)) and paste the scrubbed output in a reply here. That makes reproducing crashes or GPU/CPU bottlenecks much faster!`
+              );
+            }
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body: lines.join('\n'),
+            });

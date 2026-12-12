@@ -1,0 +1,140 @@
+name: Game Compatibility & Log Report
+description: Report whether a Steam game, native port, or console title worked on your Retroid Pocket Duo Lite and share privacy-scrubbed logs.
+title: "[Game Report]: "
+labels: ["game-report", "compatibility", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Share Your Local Game Test Results on DuoLinux
+
+        Thank you for testing games on the **Retroid Pocket Duo Lite (`SM6125`)** and sharing what worked (or didn't)!
+
+        > **Honest Expectations — Global Fixes, No Per-Game Promises:**
+        > Every submitted report and log is cataloged so the maintainer can reproduce failures locally and target **global DuoLinux platform improvements** (kernel, Mesa/Turnip, Wine/Hangover, FEX-2612, Box64, DXVK, emulators, and `libduo_sched.so`). **Individual game fixes are not promised or guaranteed** — hopefully global stack improvements unlock more titles over time, but no promises!
+
+        - **Already tested?** Check the [**Verified Game Compatibility Matrix**](https://github.com/testyfishy/duolinux/blob/main/docs/GAME_COMPATIBILITY.md) first.
+        - **Want auto-collected, privacy-scrubbed logs?** Run `duo-game-report` directly on your Duo Lite, or use the offline [**Interactive Submission Portal (`docs/community/submit-game.html`)**](https://github.com/testyfishy/duolinux/blob/main/docs/community/README.md) to scrub `.log` files in your browser and pre-fill this form.
+        - **Never upload copyrighted ROMs, BIOS files, commercial game assets, Steam credentials, Wi-Fi passwords, or personal API tokens.**
+
+  - type: input
+    id: game_title
+    attributes:
+      label: Game Title & Steam AppID / Console Serial
+      description: Full title name along with Steam AppID (for DuoSteam) or Console / Region / Serial (for DuoRetroid).
+      placeholder: "e.g., Hollow Knight (Steam AppID 367520) or Persona 3 FES (PS2 SLUS-21621)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / Storefront
+      description: Select the storefront, emulator, or runtime used to launch the game.
+      options:
+        - "Steam (DuoSteam)"
+        - "PS2 (ARMSX2)"
+        - "GameCube (Dolphin)"
+        - "Wii (Dolphin)"
+        - "3DS (Azahar)"
+        - "PSP (PPSSPP)"
+        - "PS Vita (Vita3K)"
+        - "PS1 / RetroArch"
+        - "NDS / SNES / GBA / RetroArch"
+        - "Recompiled PC Port"
+        - "Native Linux / Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Did It Work? (Gameplay Verdict)
+      description: Pick the status that best matches real, player-controlled in-game gameplay (not just menus).
+      options:
+        - "🟢 Locked (Target 30/60 FPS, smooth frame pacing)"
+        - "🔵 Near-Locked (Minor dips, very playable)"
+        - "🟡 Playable (In-game playable with dips or caveats)"
+        - "🔴 Partial (Boots/title or severe slowdown/glitches)"
+        - "⚫ Unplayable / Crash (Fails to launch or crashes)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: power_profile
+    attributes:
+      label: Power / Fan Profile
+      description: Which DuoLinux power/fan profile did you test under?
+      options:
+        - "Balanced (PWM <= 80 default)"
+        - "Max Performance"
+        - "Both Balanced & Max Performance"
+    validations:
+      required: true
+
+  - type: input
+    id: duolinux_version
+    attributes:
+      label: DuoLinux Release / Build
+      description: DuoLinux release tag, microSD image build, or git commit SHA (auto-populated by duo-game-report).
+      placeholder: "e.g., v0.2.0 (kernel 7.2.11-nf-va48-a73-p3, Mesa 26.3.2)"
+    validations:
+      required: true
+
+  - type: input
+    id: scene_tested
+    attributes:
+      label: Active Gameplay Scene Tested
+      description: Describe the actual in-game scene you played (not just the title screen or menu, unless the title crashes/hangs before gameplay).
+      placeholder: "e.g., Forgotten Crossroads exploration & combat (~10 min active gameplay)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: metrics
+    attributes:
+      label: Observed FPS, 1% Low, Stutter, Fan PWM, Visuals & Audio
+      description: Share observed average FPS, 1% low, frame pacing/stutters, fan PWM/temps, visual artifacts, audio glitches, or crash behavior.
+      placeholder: |
+        - Average FPS / 1% Low (native target 30 or 60):
+        - Frame pacing / Stutters / Input feel:
+        - Fan PWM / Approximate temps:
+        - Visual glitches, audio issues, or crash point:
+    validations:
+      required: true
+
+  - type: textarea
+    id: settings
+    attributes:
+      label: Runtime / Emulator / Resolution Scale / Launch Flags
+      description: Specify the DuoSteam runtime or emulator core, internal resolution/scale, renderer (Vulkan/DXVK/GLES/WineD3D), Wayland vs. XWayland, FPS cap, and any custom flags or env vars.
+      placeholder: |
+        - Runtime / Emulator:
+        - Resolution / Scale:
+        - Renderer / VSync / FPS Cap:
+        - Custom launch flags or env vars (if any):
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Privacy-Scrubbed Game & System Logs
+      description: Paste output from `duo-game-report` on your Duo Lite, or scrubbed DXVK / Wine / FEX / emulator logs and GPU/SMMU `dmesg` snippets.
+      placeholder: |
+        # Run on your Duo Lite to auto-collect and scrub logs:
+        # duo-game-report --game "Hollow Knight" --platform steam --verdict playable
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Submission Confirmations
+      description: Both confirmations are required before submitting.
+      options:
+        - label: I confirm no copyrighted ROMs, BIOS files, Steam credentials, Wi-Fi passwords, or personal API tokens are included.
+          required: true
+        - label: I understand reports are queued for future global optimization passes and individual game fixes are not guaranteed.
+          required: true

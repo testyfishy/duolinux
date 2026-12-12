@@ -20,7 +20,7 @@ Community feedback is welcome through **structured GitHub Issues**! Use [`Issues
 
 - **Bug Report** — OS, kernel, thermal, UI, or DuoStack app bugs and regressions.
 - **Feature Request / Idea** — New feature suggestions or handheld workflow improvements.
-- **Game / Emulator Compatibility Report** — Observed FPS, jitter, thermal behavior, and settings for Steam games (DuoSteam) or retro consoles (DuoRetroid).
+- **Game Compatibility & Log Report** ([Direct Form](https://github.com/testyfishy/duolinux/issues/new?template=game_report.yml) · [Submission Portal & `duo-game-report` Guide](docs/community/README.md)) — Report whether Steam games (DuoSteam), native ports, or retro console titles (DuoRetroid) worked on your Duo Lite with privacy-scrubbed logs. Submitted logs feed future **global** DuoLinux optimization passes (individual game fixes are not guaranteed).
 
 Blank issues are disabled so every report includes the context needed to investigate efficiently.
 

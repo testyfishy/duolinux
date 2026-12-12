@@ -1,6 +1,6 @@
-# Installing DuoLinux `v0.1.0` (Retroid Pocket Duo Lite)
+# Installing DuoLinux `v0.2.0` (Retroid Pocket Duo Lite)
 
-This guide walks through flashing the DuoLinux `v0.1.0` microSD image onto your **Retroid Pocket Duo Lite** (`SM6125`) without touching or wiping your Android installation.
+This guide walks through flashing the DuoLinux `v0.2.0` microSD image onto your **Retroid Pocket Duo Lite** (`SM6125`) without touching or wiping your Android installation.
 
 > [!IMPORTANT]
 > Booting Linux requires installing the **ROCKNIX SM6115 `openABL`** bootloader once (`abl_signed-SM6115.elf` is included on the microSD image). Android stays intact on internal storage, and you can switch back to Android or restore your backed-up stock ABL at any time.
@@ -10,37 +10,42 @@ This guide walks through flashing the DuoLinux `v0.1.0` microSD image onto your 
 ## What you need before starting
 
 - **Retroid Pocket Duo Lite** (`SM6125`) charged above ~50% (Android bootloader unlocked / root script option available in Handheld Settings)
-- **microSD card (`16 GB` or larger)** — `A2` / `UHS-I U3` recommended
+- **microSD card (`32 GB+` recommended, `16 GB` minimum)** — `A2` / `UHS-I U3` recommended
 - **PC (Windows, macOS, or Linux)** with a microSD reader and USB-C data cable
-- Image files from the `v0.1.0` release:
-  - `duolinux-v0.1.0-duol-sd.img.xz`
+- Image files from the [**`v0.2.0` release**](releases/v0.2.0.md) *(split into two `< 2 GiB` parts for GitHub Releases)*:
+  - `duolinux-v0.2.0-duol-sd.img.xz.partaa` (`1,800 MiB`)
+  - `duolinux-v0.2.0-duol-sd.img.xz.partab` (`1,608.5 MiB`)
   - `SHA256SUMS`
 
 ---
 
-## Step 1: Verify the download (recommended)
+## Step 1: Reassemble & verify the download (recommended)
+
+Place `.partaa`, `.partab`, and `SHA256SUMS` in the same directory, then reassemble `duolinux-v0.2.0-duol-sd.img.xz` and verify the checksums:
 
 - **Linux / macOS / WSL:**
   ```sh
+  cat duolinux-v0.2.0-duol-sd.img.xz.partaa duolinux-v0.2.0-duol-sd.img.xz.partab > duolinux-v0.2.0-duol-sd.img.xz
   sha256sum -c SHA256SUMS
   ```
 - **Windows PowerShell:**
   ```powershell
-  Get-FileHash .\duolinux-v0.1.0-duol-sd.img.xz -Algorithm SHA256
+  cmd /c copy /b duolinux-v0.2.0-duol-sd.img.xz.partaa+duolinux-v0.2.0-duol-sd.img.xz.partab duolinux-v0.2.0-duol-sd.img.xz
+  Get-FileHash .\duolinux-v0.2.0-duol-sd.img.xz -Algorithm SHA256
   ```
-  Confirm the hash matches `SHA256SUMS`.
+  Confirm the hash matches `e2e80a8602aa27eb8b2c06adc3e3e6dfd916a5449579a459bfcd22680514ef70` in `SHA256SUMS`.
 
 ---
 
 ## Step 2: Flash the microSD card
 
 1. Plug the microSD card into your PC. *(Everything on the microSD card will be overwritten.)*
-2. Flash **`duolinux-v0.1.0-duol-sd.img.xz`** directly to the microSD card using any standard imager:
-   - **BalenaEtcher** / **Rufus** (`dd` image mode): select `duolinux-v0.1.0-duol-sd.img.xz` → select your microSD card → Flash.
-   - **Raspberry Pi Imager**: choose *Use custom image* → `duolinux-v0.1.0-duol-sd.img.xz` → select your microSD card → choose **No** to OS customization settings → Write.
+2. Flash the reassembled **`duolinux-v0.2.0-duol-sd.img.xz`** directly to the microSD card using any standard imager:
+   - **BalenaEtcher** / **Rufus** (`dd` image mode): select `duolinux-v0.2.0-duol-sd.img.xz` → select your microSD card → Flash.
+   - **Raspberry Pi Imager**: choose *Use custom image* → `duolinux-v0.2.0-duol-sd.img.xz` → select your microSD card → choose **No** to OS customization settings → Write.
    - **Linux CLI:**
      ```sh
-     xzcat duolinux-v0.1.0-duol-sd.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+     xzcat duolinux-v0.2.0-duol-sd.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
      ```
      *(Replace `/dev/sdX` carefully with your microSD device node, never a partition like `/dev/sdX1`.)*
 3. Safely eject the microSD card.
@@ -73,7 +78,7 @@ Stock Retroid firmware does not expose a Linux/SD boot selector menu. This one-t
 4. Select **Start**.
 
 > [!NOTE]
-> **First boot of the `v0.1.0` microSD image takes slightly longer (~60–90 seconds):** `duo-init` pauses intentionally for 15 seconds on `v0.1.0` so console logs are readable, `duo-firstboot` automatically grows `STORAGE` to fill your microSD card, `systemd` creates a unique `/etc/machine-id`, and `duo-sshfix` generates fresh SSH host keys. Subsequent normal boots on current `main` (`7.2.11-nf-va48-a73-p2` on eMMC) complete in **`2.625 s`** (`systemd-analyze`).
+> **First boot of the `v0.2.0` microSD image takes slightly longer (~60–90 seconds):** `duo-firstboot` automatically grows `STORAGE` to fill your microSD card, `systemd` creates a unique `/etc/machine-id`, and `duo-sshfix` generates fresh SSH host keys. Subsequent normal boots on Lean `K1` kernel **`7.2.11-nf-va48-a73-p3`** complete in **`2.625 s`** (`systemd-analyze` on eMMC). An opt-in hardened boot entry (`duolinux-hardened.conf`, Spectre v2/v4 mitigations enabled) is also included on `ROCKNIX/loader/entries/`.
 
 ---
 
@@ -100,7 +105,7 @@ Stock Retroid firmware does not expose a Linux/SD boot selector menu. This one-t
    - Enter your Jellyfin server URL on the bottom screen (`DP-1`) and tap **Check Server**, then **Start Quick Connect** (6-digit pairing code — no typing needed) or sign in with your Jellyfin account.
 7. **Optional add-ons:**
    - **Tailscale VPN:** Run `sudo duo-tailscale login` (or put an auth key in `/etc/duo/tailscale.authkey` before first boot).
-   - **Optional local Whisper STT (`duo-dictate`):** Excluded from the `v0.1.0` image to keep download size compact; you can point `DUO_STT_URL` to a LAN/Tailscale Whisper server or build local `whisper.cpp` models via `toolkit/cross/build-whispercpp.sh`.
+   - **Optional local Whisper STT (`duo-dictate`):** Excluded from the `v0.2.0` image to keep download size compact; you can point `DUO_STT_URL` to a LAN/Tailscale Whisper server or build local `whisper.cpp` models via `toolkit/cross/build-whispercpp.sh`.
    - **Advanced — Move Linux to internal eMMC (`~6.4–6.7×` faster sequential reads vs fast UHS-I SD at `280–294` vs `43.9 MB/s`, up to `17×` vs slower `18.3 MiB/s` cards):** See [EMMC.md](EMMC.md) once your microSD install is proven. *(Warning: shrinking internal `userdata` resets Android user data to factory defaults.)*
 
 ---
@@ -111,5 +116,5 @@ Stock Retroid firmware does not expose a Linux/SD boot selector menu. This one-t
 |---|---|
 | **Want to boot back into Android** | Power off → hold **Volume Down** at power-on → set **Boot mode = Android** → **Start**. |
 | **First SSH attempt refuses or times out** | Wait ~20–30 s on first boot for `ssh-keygen -A` (`duo-sshfix`), then retry `ssh duo@10.55.0.1`. Check USB network interface IP (`10.55.0.2` on host). |
-| **Bottom screen (`DP-1`) looks scaled weirdly** | Ensure `drm.edid_firmware=DP-1:edid/bottom-screen.bin` is on the kernel command line in `ROCKNIX/loader/entries/duolinux.conf` (included by default in `v0.1.0`), or trigger **Re-detect Bottom Screen (DP-1)** in **DuoLite Control**. |
+| **Bottom screen (`DP-1`) looks scaled weirdly** | Ensure `drm.edid_firmware=DP-1:edid/bottom-screen.bin` is on the kernel command line in `ROCKNIX/loader/entries/duolinux.conf` (included by default in `v0.2.0`), or trigger **Re-detect Bottom Screen (DP-1)** in **DuoLite Control**. |
 | **Need to restore stock Retroid bootloader** | In Android root script menu, run `restore_backup_abl.sh` inside the folder holding your `abl_a.img` and `abl_b.img` backups. |
