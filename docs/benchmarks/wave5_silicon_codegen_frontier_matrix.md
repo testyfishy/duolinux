@@ -109,3 +109,21 @@ Upstream remains at **`wine-12.0-rc2`** (stable `12.0` not yet tagged). Our 5-pa
 - **`toolkit/duo-health-check.sh`:** **`PASS=23 WARN=0 FAIL=0`** (both displays `DSI-1=47` & `serial0-0=47` ON, `duo-fan active`, `InputPlumber active`, PipeWire `effect_input.speaker_loudness` active, `0` failed units).
 - **`toolkit/verify-global-persistence.sh`:** **`PASS=50/52`** (`refcount=0`, `0` stray processes, all `15/15` global GPU/GLIBC/FEX vars propagated across systemd user, login shell, `kwin_wayland`, and `plasmashell`; the 2 pre-existing entries are `tainted=512` `TAINT_WARN` + 5 prior `Call trace:` entries from 4-day continuous `345,673 s` uptime — **`0` new GPU/SMMU faults** across all Wave 5 runs).
 - **Storage & `/tmp`:** **`13 GiB` free** on `/` (`mmcblk1p89`), **`511 MiB` free** (`1%` used) on `/tmp`.
+
+---
+
+## Wave 6 Addendum — Full Upstream Refresh (`2026-12-18`) & Extra Codegen Frontier
+
+On **`2026-12-18`**, the entire local stack on `10.55.0.1` was refreshed to latest verified upstream releases, rebuilt with **Clang-19/21 IR PGO + ThinLTO + `-Wl,-mllvm,-enable-ext-tsp-block-placement=1`**, and verified with live A/B tests and a clean cold reboot (`0` GPU/SMMU faults, `tainted=0`, **`PASS=23/23` health & `PASS=52/52` global persistence**):
+
+| Component | Before → After (`2026-12-18`) | Live Hardware Verification & Extra Perf Result (`0` Faults) |
+|---|---|---|
+| **Lean `K1` Kernel** | `7.3.8` → **`7.3.9-nf-va48-a73`** (`511` stable fixes) | `123/123` patches clean (`0` fuzz), `603/603` DTB parity, `2.381 s` boot, `tainted=0`, **`PASS=52/52` persistence** (`7.3.8` kept as `KERNEL.bak-738`) |
+| **`FEX-Emu` + `0012`** | `FEX-2612.1` → **`main` (`9e48af430ede`, `+61` commits) + `0012` Adaptive MIC** | **`3DMark Ice Storm` Bal shattered `20,000` Gfx: `18,312 ★` Overall / `20,160 ★` Gfx (`GT1 87.30` / `GT2 88.01`) / `13,865` Phys** (`W5=2`, `duobench` `x64 699.70 ms` / `x86 729.75 ms`); `W5=4` Adaptive MIC hit **`18,317 ★` / `13,909` Phys** (cut `W5=3` `duobench` `int_ms` penalty `491 → 419 ms`, kept opt-in) |
+| **`Mesa` Turnip** | `26.3.2-w5` → **`26.3.2-w6` (`ext-tsp`)** | Clang-21 PGO + ThinLTO + `ext-tsp`; live A/B proved **`SP=2` (`20,142` Gfx) beats `SP=3` (`19,965`, `-0.88%`)** → `SP=2` kept global default |
+| **`Box64` + `wowbox64`** | `f79fa61c` → **`c1e220fd638b` (`+66` dynarec commits, PGO + `ext-tsp`)** | `wowbox64.dll` bit-exact `865.33 ms` (vs W1 `870.2 ms`); apt `box64` held to prevent shadowing |
+| **`ARMSX2`** | `3.0.3` → **`3.0.4` (`+183` commits, PGO + `ext-tsp` + rebased `0001` DS-as-RT)** | Updated `GameIndex.yaml` & Vulkan `tfx.glsl`, `0` missing libs, clean Qt/Wayland init |
+| **`Azahar`** | `219d743 + 07` → **`219d743 + 06 + 07 + #2994 Right-Eye Disabler` (PGO + `ext-tsp`)** | Clean backport of `2127.1.1` `#2994` (`08-azahar-right-eye-disabler-backport.patch`) without `2127.1` dual-swapchain freeze; live *Bravely Default* smoke PASS (`0` faults) |
+| **`PPSSPP`** | `v2.0` → **`v2.0.1` (`+376` commits, PGO + `ext-tsp` + `assets/`)** | Live *Project Diva Extend* smoke PASS (`0` faults) |
+| **`InputPlumber` / `UZDoom` / Tools** | `InputPlumber v0.86.1`, `UZDoom 5.0.4` (`ext-tsp`), `Tailscale 1.106.6`, `yt-dlp 2026.12.12` | **`0` cold-boot `InputPlumber` errors & `0.00 ctx/s` idle**; `yt-dlp` updated 20 months forward for DuoTube; cold-boot `duo-brightness-guard` sync race fixed |
+| **Post-Reboot `7.3.9` Zero-Override `3DMark`** | Balanced (`PWM ≤ 80`) / Max Perf | **`17,992` Bal (`Gfx 19,609`, `Phys 13,964 / 44.33`)** / **`18,004` Max (`Gfx 19,634`, `Phys 13,952 / 44.30`)** (`99.93%` Bal/Max parity, `0` faults) |

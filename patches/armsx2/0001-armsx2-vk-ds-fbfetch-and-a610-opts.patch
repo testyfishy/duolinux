@@ -1,20 +1,8 @@
-From dc317cfcdb650200d7895e950a330e6bb995bf65 Mon Sep 17 00:00:00 2001
-From: DuoLinux <duolinux@local>
-Date: Sun, 13 Dec 2026 14:47:39 -0700
-Subject: [PATCH] DuoLinux Wave 4: opt-in Vulkan depth fbfetch (DS-as-RT),
- FB-loop ordering, and Adreno 610 GMEM opts
-
----
- pcsx2/GS/Renderers/Common/GSDevice.h         |  2 +
- pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp     | 90 +++++++++++++++++---
- pcsx2/GS/Renderers/Vulkan/GSRunEmitterVK.cpp |  5 ++
- 3 files changed, 86 insertions(+), 11 deletions(-)
-
 diff --git a/pcsx2/GS/Renderers/Common/GSDevice.h b/pcsx2/GS/Renderers/Common/GSDevice.h
-index 589bda2..44791a2 100644
+index dd38f3d66..d6f0113b7 100644
 --- a/pcsx2/GS/Renderers/Common/GSDevice.h
 +++ b/pcsx2/GS/Renderers/Common/GSDevice.h
-@@ -1673,6 +1673,8 @@ public:
+@@ -1686,6 +1686,8 @@ public:
  		}
  		/// Supports feedback loops through either texture barriers or rt copies.
  		bool feedback_loops() const { return texture_barrier || multidraw_fb_copy; }
@@ -24,10 +12,10 @@ index 589bda2..44791a2 100644
  
  	struct MultiStretchRect
 diff --git a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-index 5ac8497..72616a5 100644
+index ce726f685..7a30363ab 100644
 --- a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
 +++ b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-@@ -4442,6 +4442,49 @@ GSSelfReadRoadDecision GSDeviceVK::ResolveSelfReadRoad()
+@@ -4656,6 +4656,49 @@ GSSelfReadRoadDecision GSDeviceVK::ResolveSelfReadRoad()
  		Console.WriteLn("VK: DUO_ARMSX2_TURNIP_IA_BATCH=%d active on %s (declared feedback-loop pass batching opt-in)",
  			duo_turnip_ia_batch, m_device_properties.deviceName);
  	}
@@ -77,7 +65,7 @@ index 5ac8497..72616a5 100644
  	road_inputs.override_texture_barriers = GSConfig.OverrideTextureBarriers;
  	// Harness-only (gsrunner -declare-feedback-loop); Off on every other run.
  	road_inputs.arm = static_cast<u8>(g_gs_measurement_overrides.self_read_arm);
-@@ -4459,7 +4502,7 @@ GSSelfReadRoadDecision GSDeviceVK::ResolveSelfReadRoad()
+@@ -4673,7 +4716,7 @@ GSSelfReadRoadDecision GSDeviceVK::ResolveSelfReadRoad()
  		.spelling = g_gs_measurement_overrides.LoopSpelling(),
  		.layout_road_live = UseFeedbackLoopLayout(),
  		.dynamic_state_available = m_optional_extensions.vk_ext_attachment_feedback_loop_dynamic_state,
@@ -86,7 +74,7 @@ index 5ac8497..72616a5 100644
  	m_declare_loop_per_draw = GSDeclaresLoopPerDraw(dynamic_loop_inputs);
  	if (GSLoopSpellingFallsBackToCreateFlag(dynamic_loop_inputs))
  	{
-@@ -4526,10 +4569,22 @@ void GSDeviceVK::ResolveFeatureTable()
+@@ -4740,10 +4783,22 @@ void GSDeviceVK::ResolveFeatureTable()
  	// sashkinbro/EmuCoreX.
  	m_features.prefer_new_textures = GetMobileGSTuning().prefer_new_textures;
  	// The profile leaves Texture Preloading alone: the user's setting outranks a pool-size heuristic.
@@ -108,8 +96,8 @@ index 5ac8497..72616a5 100644
 +	}
  	m_features.sprite_edge_clamp = true;
  	m_features.sprite_ramp = true;
- 
-@@ -4675,8 +4730,12 @@ void GSDeviceVK::ResolveFeedbackConsumers(const GSSelfReadRoadDecision& road)
+ 	// The line rule's vertex program reads its quads from the vertex buffer as a storage buffer, as
+@@ -4892,8 +4947,12 @@ void GSDeviceVK::ResolveFeedbackConsumers(const GSSelfReadRoadDecision& road)
  	// one unused input attachment. Without the carry every switch between a destination-reading draw
  	// and a plain one ends the pass: 588 passes for ~1150 draws in NFS Underground at Full blending
  	// on a Pixel 11 Pro, against 151 at Basic, each one a tile store and reload at the upscaled size.
@@ -124,7 +112,7 @@ index 5ac8497..72616a5 100644
  	carry.device_is_measured_vendor = IsDeviceMali() || m_device_rules.ordered_input_attachment_read ||
  	                                  (duo_ia_optin && IsDeviceAdreno());
  	carry.device_is_layout_road_vendor = IsDeviceAdreno();
-@@ -4684,7 +4743,8 @@ void GSDeviceVK::ResolveFeedbackConsumers(const GSSelfReadRoadDecision& road)
+@@ -4901,7 +4960,8 @@ void GSDeviceVK::ResolveFeedbackConsumers(const GSSelfReadRoadDecision& road)
  	// off there is no ordering, so the layout road carries nothing. Consulted only on the layout
  	// road; framebuffer_fetch is itself masked by texture_barrier.
  	carry.barriers_order_reads = m_features.texture_barrier;
@@ -134,7 +122,7 @@ index 5ac8497..72616a5 100644
  	carry.framebuffer_fetch = m_features.framebuffer_fetch;
  	carry.feedback_loop_layout = UseFeedbackLoopLayout();
  	m_features.feedback_carry = GSFeedbackCarryForDevice(carry);
-@@ -4702,9 +4762,15 @@ bool GSDeviceVK::ResolveDepthFeedback(const GSSelfReadRoadDecision& road)
+@@ -4919,9 +4979,15 @@ bool GSDeviceVK::ResolveDepthFeedback(const GSSelfReadRoadDecision& road)
  	//
  	// On any declared colour loop, from the key or from a driver fact, the depth read stays off unless
  	// the probe asks for it: turning barriers on for colour must not enable an unmeasured depth road.
@@ -151,27 +139,27 @@ index 5ac8497..72616a5 100644
  	else if (road.loop_declared)
  	{
  		// Barriers are on for the colour loop; that alone must not enable the depth road.
-@@ -8240,16 +8306,17 @@ VkPipeline GSDeviceVK::CreateTFXPipeline(const PipelineSelector& p)
+@@ -10050,16 +10116,17 @@ void GSDeviceVK::AddFeedbackLoopState(Vulkan::GraphicsPipelineBuilder& gpb, bool
  		// changes; that is why the two are byte-identical. The two spellings
  		// are mutually exclusive by more than taste: the Vulkan runtime filters the create flags
  		// out of a pipeline that declares the state dynamic. See GSDynamicFeedbackLoopPolicy.h.
-+		const bool depth_loop_enabled = (m_features.depth_feedback || m_features.test_and_sample_depth) && p.IsTestingAndSamplingDepth();
++		const bool depth_loop_enabled = (m_features.depth_feedback || m_features.test_and_sample_depth) && depth_loop;
  		if (m_declare_loop_per_draw)
  		{
--			if (p.IsRTFeedbackLoop() || p.IsTestingAndSamplingDepth())
-+			if (p.IsRTFeedbackLoop() || depth_loop_enabled)
+-			if (rt_loop || depth_loop)
++			if (rt_loop || depth_loop_enabled)
  				gpb.AddDynamicState(VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT);
  		}
  		else
  		{
- 			if (p.IsRTFeedbackLoop())
+ 			if (rt_loop)
  				gpb.AddPipelineFlags(VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT);
--			if (p.IsTestingAndSamplingDepth())
+-			if (depth_loop)
 +			if (depth_loop_enabled)
  				gpb.AddPipelineFlags(VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT);
  		}
  	}
-@@ -11724,18 +11791,19 @@ void GSDeviceVK::DeclareDrawFeedbackLoop(const GSHWDrawConfig& config, const Pip
+@@ -11980,18 +12047,19 @@ void GSDeviceVK::DeclareDrawFeedbackLoop(const GSHWDrawConfig& config, const Pip
  	// statically is itself illegal (VUID-vkCmdDraw*-None-08608, which the Khronos layer raises on
  	// every ordinary draw if this early-out is missing). A pipeline without the dynamic state has
  	// no loop to declare anyway -- its static value is "none", which is what those draws want.
@@ -193,13 +181,13 @@ index 5ac8497..72616a5 100644
 -	if (pipe.IsTestingAndSamplingDepth())
 +	if (depth_loop_enabled && (pipe.IsDepthFeedbackLoop() || config.IsFeedbackLoopDepth(pipe.ps) || (pipe.feedback_loop_flags & FeedbackLoopFlag_ReadDepth)))
  		aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
- 
- 	// ⚠️ Issued after the pipeline bind, every draw, deliberately. The Mesa runtime resets this
+ 	DeclareFeedbackLoop(aspects);
+ }
 diff --git a/pcsx2/GS/Renderers/Vulkan/GSRunEmitterVK.cpp b/pcsx2/GS/Renderers/Vulkan/GSRunEmitterVK.cpp
-index e50cfa5..ecc120c 100644
+index bf511bafd..bc198f7c8 100644
 --- a/pcsx2/GS/Renderers/Vulkan/GSRunEmitterVK.cpp
 +++ b/pcsx2/GS/Renderers/Vulkan/GSRunEmitterVK.cpp
-@@ -213,6 +213,11 @@ bool GSRunEmitterVK::Init()
+@@ -220,6 +220,11 @@ bool GSRunEmitterVK::Init()
  	m_class = &GSRunsPolicy::DeviceClassFor(m_dev->m_device_properties.deviceName);
  	m_one_call = m_dev->GetMobileDriverProfile().HasBug(DriverBug::BrokenMixedSamplingDerivatives);
  	m_fetch = m_dev->GetMobileDriverProfile().HasBug(DriverBug::StallsOnFilteredRunSampling);
@@ -211,6 +199,3 @@ index e50cfa5..ecc120c 100644
  	Console.WriteLn("VK: run program on, up to %u textures a group, groups open at %u rows, split rule of class %s (%s), %s%s",
  		m_max_textures, m_open_rows, m_class->name, m_class->source,
  		m_one_call ? "one sampling call a group" : "mixed sampling calls",
--- 
-2.53.0
-

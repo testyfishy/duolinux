@@ -1,0 +1,312 @@
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -15,15 +15,16 @@
+ #include <type_traits>
+ 
+ namespace FEXCore::Core {
+-// DuoLinux Cortex-A73 Wave 5 emitter optimization mode (DUO_FEX_A73_W5=0|1|2|3):
++// DuoLinux Cortex-A73 Wave 5/6 emitter optimization mode (DUO_FEX_A73_W5=0|1|2|3|4):
+ //   0 = Wave 4 baseline (default)
+ //   1 = ARMv8.0-A Virtual FlagM (CarryInvert/RmifNZCV + DFE + NZCV coalescing + TBZ/AXFlag FoldBranch)
+ //   2 = Level 1 + Cortex-A73 compact ALU/MulH/movn-movk/GPR-zero-upper-32/ApplyMemOperand peepholes
+ //   3 = Level 2 + Direct-patched Monomorphic Inline Cache (MIC) for indirect JMP/CALL
++//   4 = Level 3 + Adaptive Self-Disabling MIC (polymorphic sites self-disable after 2 misses -> direct b IC_ColdL1 + fall-through L1)
+ inline uint8_t GetA73W5Mode() {
+   static const uint8_t Mode = []() -> uint8_t {
+     if (const char* Env = std::getenv("DUO_FEX_A73_W5")) {
+-      if (Env[0] >= '0' && Env[0] <= '3' && Env[1] == '\0') {
++      if (Env[0] >= '0' && Env[0] <= '4' && Env[1] == '\0') {
+         return static_cast<uint8_t>(Env[0] - '0');
+       }
+     }
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -165,13 +165,21 @@
+   fextl::vector<PendingJumpThunk> PendingJumpThunks;
+ 
+   struct IndirectICData {
++    static constexpr uint32_t FLAG_IS_CALL = 1U << 0;
++    static constexpr uint32_t FLAG_ADAPTIVE = 1U << 1;
++
++    static constexpr uint32_t STATE_UNLINKED = 0U;
++    static constexpr uint32_t STATE_ARMED = 1U;
++    static constexpr uint32_t STATE_ARMED_1MISS = 2U;
++    static constexpr uint32_t STATE_DISABLED = 3U;
++
+     uint64_t CachedGuestRIP; // Offset 0 (8-byte aligned, PC-relative ldr literal target)
+     int32_t EntryOffset;     // Offset 8: IC_Entry - &Record
+     int32_t ColdL1Offset;    // Offset 12: IC_ColdL1 - &Record
+     int32_t BranchOffset;    // Offset 16: IC_DirectBranch - &Record
+     int32_t HookOffset;      // Offset 20: IC_PopulateHook - &Record
+-    uint32_t IsCall;         // Offset 24: 1 if BranchHint::Call, 0 if indirect JMP
+-    uint32_t Linked;         // Offset 28: 0 = unlinked, 1 = linked/disabled
++    uint32_t Flags;          // Offset 24: bit 0 = IsCall, bit 1 = Adaptive (DUO_FEX_A73_W5>=4)
++    uint32_t Linked;         // Offset 28: STATE_UNLINKED(0) -> STATE_ARMED(1) [-> STATE_ARMED_1MISS(2) -> STATE_DISABLED(3)]
+   };
+   static_assert(sizeof(IndirectICData) == 32);
+ 
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -623,21 +623,37 @@
+   return HostCode;
+ }
+ 
+-void Arm64JITCore::IndirectICDelinker(FEXCore::Context::ExitFunctionLinkData* RawRecord) {
+-  auto* Record = reinterpret_cast<Arm64JITCore::IndirectICData*>(RawRecord);
+-  const uintptr_t RecordAddr = reinterpret_cast<uintptr_t>(Record);
+-  const uintptr_t EntryAddr = RecordAddr + static_cast<intptr_t>(Record->EntryOffset);
+-  const uintptr_t ColdL1Addr = RecordAddr + static_cast<intptr_t>(Record->ColdL1Offset);
+-  const auto BranchOffset = static_cast<int64_t>(ColdL1Addr) / 4 - static_cast<int64_t>(EntryAddr) / 4;
++static void PatchIndirectICHookToNop(uintptr_t HookAddr) {
++  uint32_t NopInst = 0;
++  ARMEmitter::Emitter NopEmit(reinterpret_cast<uint8_t*>(&NopInst), 4);
++  NopEmit.nop();
++  std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(HookAddr)).store(NopInst, std::memory_order::relaxed);
++  ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(HookAddr), 4);
++}
+ 
++static void PatchIndirectICEntryToColdL1(uintptr_t EntryAddr, uintptr_t ColdL1Addr) {
++  const auto BranchOffset = static_cast<int64_t>(ColdL1Addr) / 4 - static_cast<int64_t>(EntryAddr) / 4;
+   uint32_t BranchInst = 0;
+   ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
+   BranchEmit.b(static_cast<int32_t>(BranchOffset));
+-
+   std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(EntryAddr)).store(BranchInst, std::memory_order::relaxed);
+   ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(EntryAddr), 4);
+ }
+ 
++void Arm64JITCore::IndirectICDelinker(FEXCore::Context::ExitFunctionLinkData* RawRecord) {
++  auto* Record = reinterpret_cast<Arm64JITCore::IndirectICData*>(RawRecord);
++  const uintptr_t RecordAddr = reinterpret_cast<uintptr_t>(Record);
++  const uintptr_t EntryAddr = RecordAddr + static_cast<intptr_t>(Record->EntryOffset);
++  const uintptr_t ColdL1Addr = RecordAddr + static_cast<intptr_t>(Record->ColdL1Offset);
++
++  std::atomic_ref<uint32_t>(Record->Linked).store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
++  PatchIndirectICEntryToColdL1(EntryAddr, ColdL1Addr);
++  if ((Record->Flags & IndirectICData::FLAG_ADAPTIVE) != 0) {
++    const uintptr_t HookAddr = RecordAddr + static_cast<intptr_t>(Record->HookOffset);
++    PatchIndirectICHookToNop(HookAddr);
++  }
++}
++
+ uint64_t Arm64JITCore::IndirectICLink(FEXCore::Core::CpuStateFrame* Frame, IndirectICData* Record, uint64_t GuestRip, uint64_t HostCode) {
+   auto Thread = Frame->Thread;
+   const bool TFSet = Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
+@@ -665,23 +681,46 @@
+     return VerifiedHostCode;
+   }
+ 
++  const bool Adaptive = (Record->Flags & IndirectICData::FLAG_ADAPTIVE) != 0;
++  const uintptr_t EntryAddr = RecordAddr + static_cast<intptr_t>(Record->EntryOffset);
++  const uintptr_t ColdL1Addr = RecordAddr + static_cast<intptr_t>(Record->ColdL1Offset);
++  const uintptr_t BranchAddr = RecordAddr + static_cast<intptr_t>(Record->BranchOffset);
++  const uintptr_t HookAddr = RecordAddr + static_cast<intptr_t>(Record->HookOffset);
++
+   auto LinkedRef = std::atomic_ref<uint32_t>(Record->Linked);
+-  if (LinkedRef.load(std::memory_order::relaxed) != 0) {
++  const uint32_t State = LinkedRef.load(std::memory_order::relaxed);
++
++  if (State != IndirectICData::STATE_UNLINKED) {
++    if (!Adaptive || State >= IndirectICData::STATE_DISABLED) {
++      return VerifiedHostCode;
++    }
++
++    // Wave 6 (DUO_FEX_A73_W5=4): Adaptive Self-Disabling MIC.
++    // Ignore concurrent-arming races where GuestRip already matches CachedGuestRIP.
++    if (std::atomic_ref<uint64_t>(Record->CachedGuestRIP).load(std::memory_order::relaxed) == GuestRip) {
++      return VerifiedHostCode;
++    }
++
++    if (State == IndirectICData::STATE_ARMED) {
++      // 1st polymorphic mismatch: keep MIC armed for monomorphic-with-cold-init sites.
++      LinkedRef.store(IndirectICData::STATE_ARMED_1MISS, std::memory_order::relaxed);
++      return VerifiedHostCode;
++    }
++
++    // 2nd polymorphic mismatch (State == STATE_ARMED_1MISS): confirm polymorphic site.
++    // Patch HookAddr -> nop first, then IC_Entry -> direct `b IC_ColdL1` so the site
++    // bypasses literal load + compare + mispredicted cbnz and runs pure L1 lookup forever.
++    LinkedRef.store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
++    PatchIndirectICHookToNop(HookAddr);
++    PatchIndirectICEntryToColdL1(EntryAddr, ColdL1Addr);
+     return VerifiedHostCode;
+   }
+-  LinkedRef.store(1, std::memory_order::relaxed);
+ 
+-  const uintptr_t EntryAddr = RecordAddr + static_cast<intptr_t>(Record->EntryOffset);
+-  const uintptr_t BranchAddr = RecordAddr + static_cast<intptr_t>(Record->BranchOffset);
+-  const uintptr_t HookAddr = RecordAddr + static_cast<intptr_t>(Record->HookOffset);
++  LinkedRef.store(IndirectICData::STATE_ARMED, std::memory_order::relaxed);
+ 
+-  // Always disable the cold populate hook first so subsequent L1 hits stay inline without calling C++.
+-  {
+-    uint32_t NopInst = 0;
+-    ARMEmitter::Emitter NopEmit(reinterpret_cast<uint8_t*>(&NopInst), 4);
+-    NopEmit.nop();
+-    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(HookAddr)).store(NopInst, std::memory_order::relaxed);
+-    ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(HookAddr), 4);
++  if (!Adaptive) {
++    // W5=3: Always disable the cold populate hook once linked so subsequent L1 hits stay inline.
++    PatchIndirectICHookToNop(HookAddr);
+   }
+ 
+   const int64_t LitOffset = static_cast<int64_t>(RecordAddr) - static_cast<int64_t>(EntryAddr);
+@@ -696,7 +735,7 @@
+     {
+       uint32_t BranchInst = 0;
+       ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
+-      if (Record->IsCall) {
++      if ((Record->Flags & IndirectICData::FLAG_IS_CALL) != 0) {
+         BranchEmit.bl(static_cast<int32_t>(DirectBranchOffset));
+       } else {
+         BranchEmit.b(static_cast<int32_t>(DirectBranchOffset));
+@@ -717,6 +756,10 @@
+       std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(EntryAddr)).store(LdrInst, std::memory_order::relaxed);
+       ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(EntryAddr), 4);
+     }
++  } else if (Adaptive) {
++    // Out-of-range target cannot be direct-branched; immediately disable hook so L1 stays inline.
++    LinkedRef.store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
++    PatchIndirectICHookToNop(HookAddr);
+   }
+ 
+   return VerifiedHostCode;
+@@ -2295,45 +2338,88 @@
+       add(TMP1, TMP1, TMP2);
+     }
+ 
+-    ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
+-    sub(TMP1, TMP1, IC.RipReg.X());
+-    (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &l_ColdL1Hit);
+-
+-    // L1 miss -> DispatcherLoopTop (handles compilation + ARM64EC exit bitmap).
+-    ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
+-    str(IC.RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+-    (void)b(&l_ColdDispatch);
++    uint64_t HookAddr = 0;
++    if (A73W5Mode >= 4) {
++      // Wave 6 (W5=4): Fall-through on L1 hit (cbnz on miss -> l_ColdDispatch) to eliminate
++      // 1 taken branch + 1 jump on every L1 hit for self-disabled polymorphic sites.
++      ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
++      sub(TMP1, TMP1, IC.RipReg.X());
++      (void)cbnz(ARMEmitter::Size::i64Bit, TMP1, &l_ColdDispatch);
++
++      if (IC.IsCall) {
++        if (IC.HasCallReturnBlock) {
++          adr_OrRestart(TMP1, &IC.CallReturnLabel);
++          stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++        } else {
++          stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        }
++      }
++      HookAddr = GetCursorAddress<uint64_t>();
++      (void)b(&l_PopulateStub); // Stays active for up to 2 misses, then patched to `nop` + Entry->b ColdL1.
++      if (IC.IsCall) {
++        blr(TMP2);
++        b_OrRestart(&IC.CallReturnLabel);
++      } else {
++        br(TMP2);
++      }
+ 
+-    (void)Bind(&l_ColdL1Hit);
+-    if (IC.IsCall) {
+-      if (IC.HasCallReturnBlock) {
+-        adr_OrRestart(TMP1, &IC.CallReturnLabel);
+-        stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++      (void)Bind(&l_ColdDispatch);
++      // L1 miss -> DispatcherLoopTop (handles compilation + ARM64EC exit bitmap).
++      ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
++      str(IC.RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
++      if (IC.IsCall) {
++        if (IC.HasCallReturnBlock) {
++          adr_OrRestart(TMP1, &IC.CallReturnLabel);
++          stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++        } else {
++          stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        }
++        blr(TMP2);
++        b_OrRestart(&IC.CallReturnLabel);
+       } else {
+-        stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        br(TMP2);
+       }
+-    }
+-    const uint64_t HookAddr = GetCursorAddress<uint64_t>();
+-    (void)b(&l_PopulateStub); // Patched once to `nop` after first L1 hit populates IC.
+-    if (IC.IsCall) {
+-      blr(TMP2);
+-      b_OrRestart(&IC.CallReturnLabel);
+     } else {
+-      br(TMP2);
+-    }
++      ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
++      sub(TMP1, TMP1, IC.RipReg.X());
++      (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &l_ColdL1Hit);
++
++      // L1 miss -> DispatcherLoopTop (handles compilation + ARM64EC exit bitmap).
++      ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
++      str(IC.RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
++      (void)b(&l_ColdDispatch);
++
++      (void)Bind(&l_ColdL1Hit);
++      if (IC.IsCall) {
++        if (IC.HasCallReturnBlock) {
++          adr_OrRestart(TMP1, &IC.CallReturnLabel);
++          stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++        } else {
++          stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        }
++      }
++      HookAddr = GetCursorAddress<uint64_t>();
++      (void)b(&l_PopulateStub); // Patched once to `nop` after first L1 hit populates IC.
++      if (IC.IsCall) {
++        blr(TMP2);
++        b_OrRestart(&IC.CallReturnLabel);
++      } else {
++        br(TMP2);
++      }
+ 
+-    (void)Bind(&l_ColdDispatch);
+-    if (IC.IsCall) {
+-      if (IC.HasCallReturnBlock) {
+-        adr_OrRestart(TMP1, &IC.CallReturnLabel);
+-        stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++      (void)Bind(&l_ColdDispatch);
++      if (IC.IsCall) {
++        if (IC.HasCallReturnBlock) {
++          adr_OrRestart(TMP1, &IC.CallReturnLabel);
++          stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++        } else {
++          stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        }
++        blr(TMP2);
++        b_OrRestart(&IC.CallReturnLabel);
+       } else {
+-        stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        br(TMP2);
+       }
+-      blr(TMP2);
+-      b_OrRestart(&IC.CallReturnLabel);
+-    } else {
+-      br(TMP2);
+     }
+ 
+     (void)Bind(&l_PopulateStub);
+@@ -2351,13 +2437,15 @@
+     Align(8);
+     const uint64_t RecordAddr = GetCursorAddress<uint64_t>();
+     (void)Bind(&l_Record);
++    const uint32_t ICFlags = (IC.IsCall ? IndirectICData::FLAG_IS_CALL : 0U) |
++                             (A73W5Mode >= 4 ? IndirectICData::FLAG_ADAPTIVE : 0U);
+     dc64(~0ULL);                                                                         // CachedGuestRIP
+     dc32(static_cast<uint32_t>(static_cast<int32_t>(IC.EntryAddr - RecordAddr)));        // EntryOffset
+     dc32(static_cast<uint32_t>(static_cast<int32_t>(ColdL1Addr - RecordAddr)));          // ColdL1Offset
+     dc32(static_cast<uint32_t>(static_cast<int32_t>(IC.DirectBranchAddr - RecordAddr))); // BranchOffset
+     dc32(static_cast<uint32_t>(static_cast<int32_t>(HookAddr - RecordAddr)));            // HookOffset
+-    dc32(IC.IsCall ? 1U : 0U);                                                           // IsCall
+-    dc32(0U);                                                                            // Linked
++    dc32(ICFlags);                                                                       // Flags
++    dc32(IndirectICData::STATE_UNLINKED);                                                // Linked
+   }
+ 
+   // CodeSize not including the header or tail data.

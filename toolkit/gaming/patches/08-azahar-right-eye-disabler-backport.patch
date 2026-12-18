@@ -1,0 +1,724 @@
+diff --git a/src/common/hacks/hack_list.cpp b/src/common/hacks/hack_list.cpp
+index bd3c22e..b46c991 100644
+--- a/src/common/hacks/hack_list.cpp
++++ b/src/common/hacks/hack_list.cpp
+@@ -9,30 +9,6 @@ namespace Common::Hacks {
+ HackManager hack_manager = {
+     .entries = {
+ 
+-        // The following games cannot use the right eye disable hack due to the way they
+-        // handle rendering.
+-        {HackType::RIGHT_EYE_DISABLE,
+-         HackEntry{
+-             .mode = HackAllowMode::DISALLOW,
+-             .affected_title_ids =
+-                 {
+-                     // Luigi's Mansion
+-                     0x00040000001D1900,
+-                     0x00040000001D1A00,
+-
+-                     // Luigi's Mansion 2
+-                     0x0004000000055F00,
+-                     0x0004000000076500,
+-                     0x0004000000076400,
+-                     0x00040000000D0000,
+-
+-                     // Rayman Origins
+-                     0x000400000005A500,
+-                     0x0004000000084400,
+-                     0x0004000000057600,
+-                 },
+-         }},
+-
+         // The following games require accurate multiplication to render properly.
+         {HackType::ACCURATE_MULTIPLICATION,
+          HackEntry{
+diff --git a/src/video_core/gpu.cpp b/src/video_core/gpu.cpp
+index 40f29fe..54c339c 100644
+--- a/src/video_core/gpu.cpp
++++ b/src/video_core/gpu.cpp
+@@ -280,9 +280,9 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
+     }
+ 
+     if (screen_id == 0) {
++        right_eye_disabler->OnTopScreenSwap(phys_address_left, phys_address_right);
+         MicroProfileFlip();
+         impl->system.perf_stats->EndGameFrame();
+-        right_eye_disabler->ReportEndFrame();
+     }
+ }
+ 
+@@ -407,8 +407,7 @@ void GPU::SubmitCmdList(u32 index) {
+     // Forward command list processing to the PICA core.
+     const PAddr addr = config.GetPhysicalAddress(index);
+     const u32 size = config.GetSize(index);
+-    impl->pica.ProcessCmdList(addr, size,
+-                              !right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size));
++    impl->pica.ProcessCmdList(addr, size);
+     config.trigger[index] = 0;
+ }
+ 
+@@ -420,7 +419,8 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
+     }
+ 
+     // Perform memory fill.
+-    if (!impl->rasterizer->AccelerateFill(config)) {
++    if (right_eye_disabler->ShouldAllowFill(config.GetStartAddress(), config.GetEndAddress()) &&
++        !impl->rasterizer->AccelerateFill(config)) {
+         impl->sw_blitter->MemoryFill(config);
+     }
+ 
+@@ -462,6 +462,7 @@ void GPU::MemoryTransfer() {
+     u64 delay{};
+     // Perform memory transfer
+     if (config.is_texture_copy) {
++        right_eye_disabler->OnTextureCopy(config.GetPhysicalInputAddress());
+         if (!impl->rasterizer->AccelerateTextureCopy(config)) {
+             impl->sw_blitter->TextureCopy(config);
+         }
+@@ -469,11 +470,9 @@ void GPU::MemoryTransfer() {
+             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
+             config.texture_copy.size);
+     } else {
+-        if (right_eye_disabler->ShouldAllowDisplayTransfer(config.GetPhysicalInputAddress(),
+-                                                           config.input_height)) {
+-            if (!impl->rasterizer->AccelerateDisplayTransfer(config)) {
+-                impl->sw_blitter->DisplayTransfer(config);
+-            }
++        right_eye_disabler->OnDisplayTransfer(config);
++        if (!impl->rasterizer->AccelerateDisplayTransfer(config)) {
++            impl->sw_blitter->DisplayTransfer(config);
+         }
+         delay = DelayGenerator::CalculateDelayNanoseconds(
+             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
+@@ -547,6 +546,9 @@ void GPU::ReleaseRenderer() {
+ template <class Archive>
+ void GPU::serialize(Archive& ar, const u32 file_version) {
+     ar & impl->pica;
++    if (Archive::is_loading::value) {
++        right_eye_disabler->Reset();
++    }
+ }
+ 
+ SERIALIZE_IMPL(GPU)
+diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
+index 910ebc2..a11d85a 100644
+--- a/src/video_core/pica/pica_core.cpp
++++ b/src/video_core/pica/pica_core.cpp
+@@ -254,12 +254,7 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
+  * On the other hand, if PICA debugging is enabled we should avoid optimizations
+  * that would make debugging more complicated.
+  */
+-void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
+-    if (ignore_list) {
+-        signal_interrupt(Service::GSP::InterruptId::P3D, delay_generator.CalculateAndResetDelay());
+-        return;
+-    }
+-
++void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
+     const u8* head = memory.GetPhysicalPointer(list);
+     cmd_list.Reset(list, head, size);
+ 
+@@ -626,6 +621,9 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
+     case PICA_REG_INDEX(pipeline.trigger_draw):
+     case PICA_REG_INDEX(pipeline.trigger_draw_indexed): {
+         const bool is_indexed = (id == PICA_REG_INDEX(pipeline.trigger_draw_indexed));
++        if (track_drawn_targets && TrackRightEyeDraw()) [[unlikely]] {
++            break;
++        }
+         DrawArrays(is_indexed);
+         break;
+     }
+@@ -1181,71 +1179,64 @@ void PicaCore::LoadVertices(bool is_indexed) {
+     }
+ }
+ 
+-PicaCore::RenderPropertiesGuess PicaCore::GuessCmdRenderProperties(PAddr list, u32 size) {
+-    // Initialize command list tracking.
+-    const u8* head = memory.GetPhysicalPointer(list);
+-    cmd_list.Reset(list, head, size);
+-
+-    constexpr size_t max_iterations = 0x100;
+-
+-    RenderPropertiesGuess find_info{};
+-
+-    find_info.vp_height = regs.internal.rasterizer.viewport_size_y.Value();
+-    find_info.paddr = regs.internal.framebuffer.framebuffer.color_buffer_address.Value() * 8;
+-
+-    auto process_write = [this, &find_info](u32 cmd_id, u32 value) {
+-        switch (cmd_id) {
+-        case PICA_REG_INDEX(rasterizer.viewport_size_y):
+-            find_info.vp_height = value;
+-            find_info.vp_heigh_found = true;
+-            break;
+-        case PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address):
+-            find_info.paddr = value * 8;
+-            find_info.paddr_found = true;
+-            break;
+-        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
+-        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]): {
+-            const u32 index =
+-                static_cast<u32>(cmd_id - PICA_REG_INDEX(pipeline.command_buffer.trigger[0]));
+-            const PAddr addr = regs.internal.pipeline.command_buffer.GetPhysicalAddress(index);
+-            const u32 size = regs.internal.pipeline.command_buffer.GetSize(index);
+-            const u8* head = memory.GetPhysicalPointer(addr);
+-            cmd_list.Reset(addr, head, size);
+-            break;
+-        }
+-        default:
+-            break;
+-        }
+-        return find_info.vp_heigh_found && find_info.paddr_found;
+-    };
+-
+-    size_t iterations = 0;
+-    while (cmd_list.current_index < cmd_list.length && iterations < max_iterations) {
+-        // Align read pointer to 8 bytes
+-        if (cmd_list.current_index % 2 != 0) {
+-            cmd_list.current_index++;
+-        }
+-
+-        // Read the header and the value to write.
+-        const u32 value = cmd_list.head[cmd_list.current_index++];
+-        const CommandHeader header{cmd_list.head[cmd_list.current_index++]};
++bool PicaCore::TrackRightEyeDraw() {
++    const auto& framebuffer = regs.internal.framebuffer.framebuffer;
++    const auto& rasterizer_regs = regs.internal.rasterizer;
++    const PAddr color_buffer = framebuffer.GetColorBufferPhysicalAddress();
++    const PAddr depth_buffer = framebuffer.GetDepthBufferPhysicalAddress();
++    const u32 viewport_height = rasterizer_regs.viewport_size_y.Value();
++    const s32 viewport_y = rasterizer_regs.viewport_corner.y.Value();
++    const DrawnTarget& last = drawn_targets[last_drawn_target];
++    if (color_buffer != last.color_buffer || depth_buffer != last.depth_buffer ||
++        viewport_height != last.viewport_height || viewport_y != last.viewport_y) [[unlikely]] {
++        const auto format = framebuffer.color_format.Value();
++        const u32 bytes_per_pixel =
++            static_cast<u32>(format) <= static_cast<u32>(FramebufferRegs::ColorFormat::RGBA4)
++                ? FramebufferRegs::BytesPerColorPixel(format)
++                : 4;
++        const u32 stride = framebuffer.GetWidth() * bytes_per_pixel;
++        last_drawn_target = (last_drawn_target + 1) % drawn_targets.size();
++        drawn_targets[last_drawn_target] = {
++            .color_buffer = color_buffer,
++            .color_buffer_size = stride * framebuffer.GetHeight(),
++            .stride = stride,
++            .height = static_cast<s32>(framebuffer.GetHeight()),
++            .depth_buffer = depth_buffer,
++            .viewport_height = viewport_height,
++            .viewport_y = viewport_y,
++            .viewport_rows = static_cast<s32>(f24::FromRaw(viewport_height).ToFloat32() * 2),
++        };
++    }
++    if (skipped_draws.color_buffer == 0 || color_buffer != skipped_draws.color_buffer ||
++        viewport_height != skipped_draws.viewport_height ||
++        (skipped_draws.check_viewport_y && viewport_y != skipped_draws.viewport_y)) {
++        return false;
++    }
++    // The draw still takes its time on the emulated GPU.
++    delay_generator.AddVertices(regs.internal.pipeline.num_vertices,
++                                regs.internal.pipeline.triangle_topology);
++    return true;
++}
+ 
+-        // Write to the requested PICA register.
+-        if (process_write(header.cmd_id, value))
+-            break;
++void PicaCore::SetTrackDrawnTargets(bool enable) {
++    track_drawn_targets = enable;
++    if (!enable) {
++        skipped_draws = {};
++        drawn_targets = {};
++        last_drawn_target = 0;
++    }
++}
+ 
+-        // Write any extra paramters as well.
+-        for (u32 i = 0; i < header.extra_data_length; ++i) {
+-            const u32 cmd = header.cmd_id + (header.group_commands ? i + 1 : 0);
+-            const u32 extra_value = cmd_list.head[cmd_list.current_index++];
+-            if (process_write(cmd, extra_value))
+-                break;
++std::optional<PicaCore::DrawnTarget> PicaCore::FindDrawnTarget(PAddr address) const {
++    for (u32 i = 0; i < drawn_targets.size(); i++) {
++        const DrawnTarget& target =
++            drawn_targets[(last_drawn_target + drawn_targets.size() - i) % drawn_targets.size()];
++        if (target.color_buffer != 0 && target.stride != 0 && address >= target.color_buffer &&
++            address < target.color_buffer + target.color_buffer_size) {
++            return target;
+         }
+-
+-        iterations++;
+     }
+-
+-    return find_info;
++    return std::nullopt;
+ }
+ 
+ template <class Archive>
+diff --git a/src/video_core/pica/pica_core.h b/src/video_core/pica/pica_core.h
+index 62b0495..d54b941 100644
+--- a/src/video_core/pica/pica_core.h
++++ b/src/video_core/pica/pica_core.h
+@@ -4,6 +4,8 @@
+ 
+ #pragma once
+ 
++#include <array>
++#include <optional>
+ #include "common/common_types.h"
+ #include "core/hle/service/gsp/gsp_interrupt.h"
+ #include "video_core/pica/dirty_regs.h"
+@@ -118,7 +120,36 @@ public:
+ 
+     void SetInterruptHandler(Service::GSP::InterruptHandler& signal_interrupt);
+ 
+-    void ProcessCmdList(PAddr list, u32 size, bool ignore_list);
++    void ProcessCmdList(PAddr list, u32 size);
++
++    /// Draws to a render target that are not carried out (VideoCore::RightEyeDisabler).
++    struct SkippedDraws {
++        PAddr color_buffer{};
++        u32 viewport_height{};
++        bool check_viewport_y{};
++        s32 viewport_y{};
++    };
++
++    void SetSkippedDraws(const SkippedDraws& draws) {
++        skipped_draws = draws;
++    }
++
++    /// A render target used by recent draws (VideoCore::RightEyeDisabler).
++    struct DrawnTarget {
++        PAddr color_buffer{};
++        u32 color_buffer_size{};
++        u32 stride{};
++        s32 height{};
++        PAddr depth_buffer{};
++        u32 viewport_height{};
++        s32 viewport_y{};
++        s32 viewport_rows{};
++    };
++
++    /// Draws are only tracked and skipped while enabled.
++    void SetTrackDrawnTargets(bool enable);
++
++    std::optional<DrawnTarget> FindDrawnTarget(PAddr address) const;
+ 
+ private:
+     void InitializeRegs();
+@@ -141,6 +172,9 @@ private:
+ 
+     void DrawArrays(bool is_indexed);
+ 
++    /// Remembers the render target of a draw and returns whether the draw is skipped.
++    bool TrackRightEyeDraw();
++
+     void LoadVertices(bool is_indexed);
+ 
+ public:
+@@ -368,6 +402,10 @@ public:
+     ImmediateModeState immediate{};
+ 
+     DelayGenerator delay_generator{};
++    bool track_drawn_targets = false;
++    SkippedDraws skipped_draws{};
++    std::array<DrawnTarget, 8> drawn_targets{};
++    u32 last_drawn_target = 0;
+ 
+ private:
+     friend class boost::serialization::access;
+@@ -392,16 +430,6 @@ private:
+         }
+     }
+ 
+-public:
+-    struct RenderPropertiesGuess {
+-        u32 vp_height;
+-        PAddr paddr;
+-        bool vp_heigh_found = false;
+-        bool paddr_found = false;
+-    };
+-
+-    RenderPropertiesGuess GuessCmdRenderProperties(PAddr list, u32 size);
+-
+ private:
+     Memory::MemorySystem& memory;
+     VideoCore::RasterizerInterface* rasterizer;
+diff --git a/src/video_core/right_eye_disabler.cpp b/src/video_core/right_eye_disabler.cpp
+index 2cecfc2..2ccae46 100644
+--- a/src/video_core/right_eye_disabler.cpp
++++ b/src/video_core/right_eye_disabler.cpp
+@@ -1,75 +1,211 @@
+-// Copyright 2024 Azahar Emulator Project
++// Copyright 2024-2026 Citra Emulator Project / Azahar Emulator Project
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <algorithm>
+ #include "common/settings.h"
+ #include "right_eye_disabler.h"
+ #include "video_core/gpu.h"
+ #include "video_core/gpu_impl.h"
+ 
+ namespace VideoCore {
+-bool RightEyeDisabler::ShouldAllowCmdQueueTrigger(PAddr addr, u32 size) {
+-    if (!enabled || !enable_for_frame)
+-        return true;
+ 
+-    constexpr u32 top_screen_size = 0x00469000;
++namespace {
+ 
+-    if (report_end_frame_pending) {
+-        ReportEndFrame();
+-        report_end_frame_pending = false;
++template <std::size_t N>
++void Register(std::array<PAddr, N>& buffers, u32& next, PAddr address) {
++    if (address != 0 && std::find(buffers.begin(), buffers.end(), address) == buffers.end()) {
++        buffers[next] = address;
++        next = (next + 1) % N;
+     }
+-    cmd_queue_trigger_happened = true;
++}
+ 
+-    auto guess = gpu.impl->pica.GuessCmdRenderProperties(addr, size);
+-    if (guess.vp_height == top_screen_size && !top_screen_blocked) {
+-        if (top_screen_buf == 0) {
+-            top_screen_buf = guess.paddr;
+-        }
+-        top_screen_drawn = true;
+-        if (top_screen_transfered) {
+-            cmd_trigger_blocked = true;
+-            return false;
+-        }
++template <std::size_t N>
++bool AnyWithin(const std::array<PAddr, N>& buffers, PAddr start, PAddr end) {
++    return std::any_of(buffers.begin(), buffers.end(), [start, end](PAddr address) {
++        return address != 0 && address >= start && address < end;
++    });
++}
++
++u32 TransferBytesPerPixel(Pica::PixelFormat format) {
++    switch (format) {
++    case Pica::PixelFormat::RGB8:
++        return 3;
++    case Pica::PixelFormat::RGB565:
++    case Pica::PixelFormat::RGB5A1:
++    case Pica::PixelFormat::RGBA4:
++        return 2;
++    default:
++        return 4;
+     }
++}
+ 
+-    cmd_trigger_blocked = false;
+-    return true;
++} // Anonymous namespace
++
++void RightEyeDisabler::SetEnabled(bool enable) {
++    enabled = enable;
++    if (!enabled) {
++        SetActive(false);
++    }
+ }
+-bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size) {
+-    if (!enabled || !enable_for_frame)
+-        return true;
+ 
+-    if (size >= 400 && !top_screen_blocked) {
+-        if (top_screen_drawn && src_address == top_screen_buf) {
+-            top_screen_transfered = true;
+-        }
++void RightEyeDisabler::SetActive(bool enable) {
++    if (active == enable) {
++        return;
++    }
++    Reset();
++    active = enable;
++    gpu.impl->pica.SetTrackDrawnTargets(active);
++}
+ 
+-        if (src_address == top_screen_buf && cmd_trigger_blocked) {
+-            top_screen_blocked = true;
+-            return false;
+-        }
++void RightEyeDisabler::Reset() {
++    left_buffers = {};
++    right_buffers = {};
++    left_next = 0;
++    right_next = 0;
++    left_targets = {};
++    left_target_next = 0;
++    left_input = 0;
++    ResetEye();
++}
++
++void RightEyeDisabler::ResetEye() {
++    layout = Layout::None;
++    eye_candidate = Layout::None;
++    eye_window = false;
++    eye_read = false;
++    eye_input = 0;
++    eye_color_buffer = 0;
++    eye_color_buffer_size = 0;
++    eye_depth_buffer = 0;
++    eye_viewport_height = 0;
++    eye_viewport_y = 0;
++    skipping = false;
++    UpdateSkippedDraws();
++}
++
++void RightEyeDisabler::OnTopScreenSwap(PAddr left, PAddr right) {
++    // Nothing is tracked in 2D mode, where the game draws no right eye.
++    SetActive(enabled && Settings::values.disable_right_eye_render.GetValue() && right != 0 &&
++              right != left);
++    if (!active) {
++        return;
+     }
+ 
+-    if (cmd_queue_trigger_happened)
+-        display_tranfer_happened = true;
+-    return true;
++    skipping = layout == Layout::Separate || layout == Layout::Split;
++    eye_window = false;
++    UpdateSkippedDraws();
++
++    Register(left_buffers, left_next, left);
++    if (std::find(left_buffers.begin(), left_buffers.end(), right) == left_buffers.end()) {
++        Register(right_buffers, right_next, right);
++    }
+ }
+-void RightEyeDisabler::ReportEndFrame() {
+-    if (!enabled)
++
++void RightEyeDisabler::OnDisplayTransfer(const Pica::DisplayTransferConfig& config) {
++    if (!active) {
++        return;
++    }
++
++    const PAddr input = config.GetPhysicalInputAddress();
++    const PAddr output = config.GetPhysicalOutputAddress();
++    const PAddr output_end = output + config.output_width * config.output_height *
++                                          TransferBytesPerPixel(config.output_format);
++    // The input may start some rows into the target.
++    const auto target = gpu.impl->pica.FindDrawnTarget(input);
++
++    if (AnyWithin(left_buffers, output, output_end)) {
++        Register(left_targets, left_target_next, target ? target->color_buffer : input);
++        left_input = input;
++        if (eye_color_buffer != 0 && input == eye_input) {
++            eye_window = true;
++            if (layout == Layout::Shared) {
++                skipping = true;
++                UpdateSkippedDraws();
++            }
++        }
+         return;
++    }
+ 
+-    enable_for_frame = Settings::values.disable_right_eye_render.GetValue();
++    if (!AnyWithin(right_buffers, output, output_end)) {
++        return;
++    }
++    if (!target) {
++        ResetEye();
++        return;
++    }
+ 
+-    if (display_tranfer_happened) {
+-        top_screen_drawn = false;
+-        top_screen_transfered = false;
+-        top_screen_blocked = false;
+-        cmd_queue_trigger_happened = false;
+-        cmd_trigger_blocked = false;
+-        display_tranfer_happened = false;
+-        top_screen_buf = 0;
++    const bool again = target->color_buffer == eye_color_buffer && input == eye_input && !eye_read;
++    const bool copied_to_left = std::find(left_targets.begin(), left_targets.end(),
++                                          target->color_buffer) != left_targets.end();
++    const bool left_in_target = left_input >= target->color_buffer &&
++                                left_input < target->color_buffer + target->color_buffer_size;
++    if (!copied_to_left) {
++        eye_candidate = Layout::Separate;
++    } else if (left_in_target && left_input != input) {
++        eye_candidate = Layout::Split;
+     } else {
+-        report_end_frame_pending = true;
++        eye_candidate = Layout::Shared;
++    }
++    layout = again ? eye_candidate : Layout::None;
++    eye_window = false;
++    eye_read = false;
++
++    eye_input = input;
++    eye_color_buffer = target->color_buffer;
++    eye_color_buffer_size = target->color_buffer_size;
++    eye_depth_buffer = target->depth_buffer;
++    eye_viewport_height = target->viewport_height;
++
++    const s32 row = static_cast<s32>((input - target->color_buffer) / target->stride);
++    eye_viewport_y = target->height - row - target->viewport_rows;
++
++    skipping = layout == Layout::Separate || layout == Layout::Split;
++    UpdateSkippedDraws();
++}
++
++void RightEyeDisabler::OnTextureCopy(PAddr input) {
++    if (!active || eye_color_buffer == 0) {
++        return;
++    }
++    const bool in_color =
++        input >= eye_color_buffer && input < eye_color_buffer + eye_color_buffer_size;
++    const bool in_depth =
++        input >= eye_depth_buffer && input < eye_depth_buffer + eye_color_buffer_size;
++    if (!in_color && !in_depth) {
++        return;
+     }
++
++    if (eye_candidate == Layout::Shared && !eye_window) {
++        return;
++    }
++
++    eye_read = true;
++    if (layout != Layout::None) {
++        layout = Layout::None;
++        skipping = false;
++        UpdateSkippedDraws();
++    }
++}
++
++bool RightEyeDisabler::ShouldAllowFill(PAddr start, PAddr end) const {
++    if (!skipping || layout == Layout::Split) {
++        return true;
++    }
++    if (start == eye_color_buffer) {
++        return end - start < eye_color_buffer_size;
++    }
++
++    return layout == Layout::Separate || start != eye_depth_buffer;
+ }
++
++void RightEyeDisabler::UpdateSkippedDraws() {
++    gpu.impl->pica.SetSkippedDraws({
++        .color_buffer = skipping ? eye_color_buffer : 0,
++        .viewport_height = eye_viewport_height,
++        .check_viewport_y = layout == Layout::Split,
++        .viewport_y = eye_viewport_y,
++    });
++}
++
+ } // namespace VideoCore
+diff --git a/src/video_core/right_eye_disabler.h b/src/video_core/right_eye_disabler.h
+index fe5b1b5..6c99880 100644
+--- a/src/video_core/right_eye_disabler.h
++++ b/src/video_core/right_eye_disabler.h
+@@ -4,39 +4,90 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include "common/common_types.h"
+ 
++namespace Pica {
++struct DisplayTransferConfig;
++}
++
+ namespace VideoCore {
+ class GPU;
+ 
++/**
++ * Skips the rendering of the right eye, controlled by a setting.
++ *
++ * In stereoscopic mode games draw each eye into a render target and copy the image to the
++ * corresponding framebuffer with a display transfer. Many of them do so even with 3D disabled,
++ * and on emulator with a non 3D capable screen that causes a lot of GPU work to be lost.
++ *
++ * A transfer to a right eye framebuffer shows which target holds the right eye, in one of three
++ * layouts.
++ *
++ * Shared: both eyes are drawn into the same target, one after the other, and copied from the
++ * same place. The draws and fills to that target between the transfer to a left eye
++ * framebuffer and the next transfer to a right eye framebuffer are skipped. The target then
++ * still holds the left eye, which the right eye transfer copies.
++ *
++ * Separate: the right eye has a target of its own, never copied to a left eye framebuffer.
++ * Its draws and whole fills are skipped.
++ *
++ * Split: both eyes are in one large target, side by side, and copied from different places in it.
++ * The draws whose viewport lands in the right eye part are skipped. Fills are kept, as they
++ * cover both parts.
++ *
++ * Command lists are always processed, so the register state they set is kept.
++ */
+ class RightEyeDisabler {
+ public:
+-    RightEyeDisabler(GPU& gpu) : gpu{gpu} {}
++    explicit RightEyeDisabler(GPU& gpu) : gpu{gpu} {}
++
++    void SetEnabled(bool enable);
++
++    /// Resets the state that what was guessed from the game and stops skipping.
++    void Reset();
+ 
+-    bool ShouldAllowCmdQueueTrigger(PAddr addr, u32 size);
+-    bool ShouldAllowDisplayTransfer(PAddr src_address, size_t size);
++    void OnTopScreenSwap(PAddr left, PAddr right);
+ 
+-    void ReportEndFrame();
++    void OnDisplayTransfer(const Pica::DisplayTransferConfig& config);
+ 
+-    void SetEnabled(bool enable) {
+-        enabled = enable;
+-    }
++    void OnTextureCopy(PAddr input);
++
++    bool ShouldAllowFill(PAddr start, PAddr end) const;
+ 
+ private:
++    enum class Layout { None, Shared, Separate, Split };
++
++    void SetActive(bool enable);
++    void ResetEye();
++    void UpdateSkippedDraws();
++
++    GPU& gpu;
++
+     bool enabled = true;
+-    // Enabled by ReportEndFrame() once the user setting has been read.
+-    bool enable_for_frame = false;
++    bool active = false;
+ 
+-    bool top_screen_drawn = false;
+-    bool top_screen_transfered = false;
+-    bool top_screen_blocked = false;
+-    bool cmd_trigger_blocked = false;
+-    PAddr top_screen_buf = 0;
++    std::array<PAddr, 4> left_buffers{};
++    std::array<PAddr, 4> right_buffers{};
++    u32 left_next = 0;
++    u32 right_next = 0;
+ 
+-    bool cmd_queue_trigger_happened = false;
+-    bool display_tranfer_happened = false;
+-    bool report_end_frame_pending = false;
++    std::array<PAddr, 4> left_targets{};
++    u32 left_target_next = 0;
++    PAddr left_input = 0;
+ 
+-    GPU& gpu;
++    PAddr eye_input = 0;
++    PAddr eye_color_buffer = 0;
++    u32 eye_color_buffer_size = 0;
++    PAddr eye_depth_buffer = 0;
++    u32 eye_viewport_height = 0;
++    s32 eye_viewport_y = 0;
++
++    Layout layout = Layout::None;
++    Layout eye_candidate = Layout::None;
++    bool eye_window = false;
++    bool eye_read = false;
++
++    bool skipping = false;
+ };
+-} // namespace VideoCore
+\ No newline at end of file
++} // namespace VideoCore

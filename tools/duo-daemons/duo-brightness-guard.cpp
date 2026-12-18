@@ -139,43 +139,55 @@ void checkStaleBottomDim() {
 }
 
 // On cold boot, serial0-0 defaults to 255 (100% full blast, +0.80 W waste heat) even when
-// the user dimmed the top DSI-1 panel (e.g. 18% / 47). Sync serial0-0 once on startup if
-// no explicit user level (/run/duo-bottom-level) or off flag (/run/duo-bottom-off) exists.
-void syncInitialBottomToTop() {
+// Plasma/powerdevil restores the top DSI-1 panel to a lower level (e.g. 18% / 47) ~20-30s
+// after early boot. Returns true once synced (or once an explicit user level/off flag exists
+// or serial0-0 was already adjusted), so early-boot startup can retry during the boot window.
+bool syncInitialBottomToTop() {
     std::error_code ec;
-    if (fs::exists(kBottomOffFlag, ec) || fs::exists(kBottomLevelFile, ec))
-        return;
+    if (fs::exists(kBottomOffFlag, ec))
+        return true;
 
     ScopedFileLock lock(kLockFile);
-    if (fs::exists(kBottomOffFlag, ec) || fs::exists(kBottomLevelFile, ec))
-        return;
+    if (fs::exists(kBottomOffFlag, ec))
+        return true;
 
     auto topCur = readInt(kBacklightRoot / kTop / "brightness");
     auto topMax = readInt(kBacklightRoot / kTop / "max_brightness");
     auto botCur = readInt(kBacklightRoot / kBottom / "brightness");
     auto botMax = readInt(kBacklightRoot / kBottom / "max_brightness");
     if (!topCur || !topMax || !botCur || !botMax || *topMax <= 0 || *botMax <= 0)
-        return;
-    if (*botCur < *botMax || *topCur >= *topMax)
-        return;
+        return false;
+    auto savedBot = readInt(kBottomLevelFile);
+    if (savedBot && *savedBot < *botMax)
+        return true;  // explicit user-saved level already exists
+    if (*botCur < *botMax)
+        return true;
+    if (*topCur >= *topMax)
+        return false;  // Plasma may not have restored top brightness yet
 
     const int floorVal = floorFor(*botMax);
     const int scaled = static_cast<int>(
         std::lround(static_cast<double>(*topCur) * (*botMax) / (*topMax)));
     const int target = std::clamp(scaled, floorVal, *botMax);
     if (target == *botCur)
-        return;
+        return true;
 
     std::ofstream out(kBacklightRoot / kBottom / "brightness");
     if (out) {
         out << target;
         out.flush();
         if (out) {
+            if (savedBot) {
+                std::ofstream lvlOut(kBottomLevelFile);
+                if (lvlOut) lvlOut << target;
+            }
             std::printf("brightness-guard: initial sync %s %d -> %d (matching %s=%d)\n",
                         kBottom, *botCur, target, kTop, *topCur);
             std::fflush(stdout);
+            return true;
         }
     }
+    return false;
 }
 
 }  // namespace
@@ -187,10 +199,15 @@ int main() {
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT, &sa, nullptr);
 
-    syncInitialBottomToTop();
+    bool bootSynced = syncInitialBottomToTop();
+    int bootChecks = 0;
 
     std::error_code ec;
     while (!gStop) {
+        if (!bootSynced && bootChecks < 30) {
+            bootSynced = syncInitialBottomToTop();
+            ++bootChecks;
+        }
         checkStaleBottomDim();
         clampFloor(kTop);
         if (!fs::exists(kBottomOffFlag, ec))

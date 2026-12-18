@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # verify-global-persistence.sh: Read-only cold-boot persistence & OS-wide propagation
-# verifier for DuoLinux on SM6125 (Retroid Pocket Duo Lite, Linux 7.3.8 / 7.2.11-nf-va48).
+# verifier for DuoLinux on SM6125 (Retroid Pocket Duo Lite, Linux 7.3.9 / 7.3.8 / 7.2.11-nf-va48).
 #
 # Checks 47+ GPU, CPU, Novel Wave 1 & Wave 2, cgroup/IRQ isolation, environment
 # propagation, translator/emulator, and clean-idle invariants live on the device.
@@ -90,7 +90,7 @@ echo "=== DuoLinux Global Persistence & Propagation Audit ($(hostname), $(uname 
 # ---------------------------------------------------------------------------
 KREL="$(uname -r)"
 TAINT="$(read_val /proc/sys/kernel/tainted)"
-if [[ "$KREL" == 7.3.8-nf-va48* || "$KREL" == 7.2.11-nf-va48* ]] && [ "$TAINT" = "0" ]; then
+if [[ "$KREL" == 7.3.9-nf-va48* || "$KREL" == 7.3.8-nf-va48* || "$KREL" == 7.2.11-nf-va48* ]] && [ "$TAINT" = "0" ]; then
     ok "A01 Kernel $KREL & tainted=0"
 else
     fail "A01 Kernel/taint mismatch (kernel=$KREL tainted=$TAINT)"
