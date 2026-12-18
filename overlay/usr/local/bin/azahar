@@ -66,6 +66,19 @@ build_launch_cmd() {
         export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
         export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-$AZAHAR_SHADER_CACHE}"
 
+        # Wave 7: Unified SM6125 scheduler shim (libduo_sched.so v3.0.1):
+        # Offloads azahar:traceq0 to LITTLE A53 0-3 and spreads 4x Shader workers off Core 5 onto BIG 6-7
+        # (dedicating Core 5 exclusively to CPUCore1+DSP: -36.5% SD on Bravely Default, +29.3% avg on RE Rev;
+        #  DUO_SCHED_AZAHAR_SHADER_MODE=1 A53 opt-in).
+        export DUO_AZAHAR_SCHED="${DUO_AZAHAR_SCHED:-1}"
+        export DUO_SCHED_AZAHAR_SHADER_MODE="${DUO_SCHED_AZAHAR_SHADER_MODE:-2}"
+        if [ "$DUO_AZAHAR_SCHED" != "0" ] && [ -r /usr/local/lib/libduo_sched.so ]; then
+            case ":${LD_PRELOAD:-}:" in
+                *:/usr/local/lib/libduo_sched.so:*) ;;
+                *) export LD_PRELOAD="/usr/local/lib/libduo_sched.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+            esac
+        fi
+
         # When DUO_AZAHAR_THREAD_PIN=1, Arch 3 pins each thread internally (Core0->4, Core1->5,
         # Vulkan->6-7, Qt/Audio/DiskCache->0-3); do not trap all threads onto 4-7 via taskset.
         if [ "$DUO_AZAHAR_THREAD_PIN" = "0" ]; then

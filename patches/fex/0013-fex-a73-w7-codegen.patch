@@ -1,0 +1,1650 @@
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -33,6 +33,27 @@
+   return Mode;
+ }
+ 
++// DuoLinux Cortex-A73 Wave 7 deep codegen optimization mode (DUO_FEX_A73_W7=0|1|2|3):
++//   0 = Wave 6 baseline (default)
++//   1 = ARMv8.0-A ALU/Address shrink (expanded 32-bit KillMove, shifted-operand folding,
++//       MADD/MSUB/MNEG fusion, extended GPRZeroUpper32 tracking & redundant zero-ext/copy elision)
++//   2 = Level 1 + ARMv8.0-A NZCV/CMP/Branch peepholes (extended NZCV cache across Load/StoreNZCV
++//       & CmpPairZ, dead msr discard, contiguous RmifNZCV, sign-bit TBZ/TBNZ, redundant cmp/tst #0
++//       elision, AXFlag->NZCVSelect folding)
++//   3 = Level 2 + Zero-Branch-Penalty Inline 1-Entry Adaptive MIC (inline fall-through L1 lookup,
++//       100% CMODX-safe nop<->b/bl patching, polymorphic disable -> nop sled into inline L1)
++inline uint8_t GetA73W7Mode() {
++  static const uint8_t Mode = []() -> uint8_t {
++    if (const char* Env = std::getenv("DUO_FEX_A73_W7")) {
++      if (Env[0] >= '0' && Env[0] <= '3' && Env[1] == '\0') {
++        return static_cast<uint8_t>(Env[0] - '0');
++      }
++    }
++    return 0;
++  }();
++  return Mode;
++}
++
+ // Wrapper around std::atomic using std::memory_order_relaxed.
+ // This allows compilers to emit more performant code at the expense of visibly tearing.
+ // In particular, increments/decrements may visibly tear if a signal is received half-way through.
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -498,7 +498,7 @@
+ 
+   // Wave 5 L2: generalized movn+movk whenever inverted halfwords need fewer
+   // instructions than movz+movk (for both 64-bit and 32-bit non-padded constants).
+-  if (!NOPPad && MaxBytes == 0 && Core::GetA73W5Mode() >= 2) {
++  if (!NOPPad && MaxBytes == 0 && (Core::GetA73W5Mode() >= 2 || Core::GetA73W7Mode() >= 1)) {
+     int NonOnesSegments = 0;
+     for (int i = 0; i < Segments; ++i) {
+       uint16_t Part = (Constant >> (i * 16)) & 0xFFFF;
+--- a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
+@@ -24,7 +24,7 @@
+       const auto Dst = GetReg(Node);                                                      \
+       const auto Src1 = GetReg(Op->Src1);                                                 \
+       if constexpr (ElideZeroImm) {                                                       \
+-        if (A73W5Mode >= 2 && Const == 0 && Dst == Src1 &&                                \
++        if ((A73W5Mode >= 2 || A73W7Mode >= 1) && Const == 0 && Dst == Src1 &&            \
+             (IROp->Size == IR::OpSize::i64Bit ||                                          \
+              (IROp->Size == IR::OpSize::i32Bit && IsGPRZeroAbove32(Src1)))) {             \
+           return;                                                                         \
+@@ -289,7 +289,9 @@
+   const auto EmitSize = ConvertSize(IROp);
+ 
+   // Save NZCV
+-  mrs(TMP1, ARMEmitter::SystemRegister::NZCV);
++  if (!(A73W7Mode >= 2 && !HostSupportsFlagM && NZCVCachedInTMP1)) {
++    mrs(TMP1, ARMEmitter::SystemRegister::NZCV);
++  }
+ 
+   // Compare, setting Z and clobbering NzCV
+   cmp(EmitSize, GetReg(Op->Src1Lo), GetReg(Op->Src2Lo));
+@@ -301,7 +303,11 @@
+   } else {
+     cset(ARMEmitter::Size::i32Bit, TMP2, ARMEmitter::Condition::CC_EQ);
+     bfi(ARMEmitter::Size::i32Bit, TMP1, TMP2, 30 /* lsb: Z */, 1);
+-    msr(ARMEmitter::SystemRegister::NZCV, TMP1);
++    if (A73W7Mode >= 2) {
++      NZCVCachedInTMP1 = true;
++    } else {
++      msr(ARMEmitter::SystemRegister::NZCV, TMP1);
++    }
+   }
+ }
+ 
+@@ -311,7 +317,7 @@
+     return;
+   }
+ 
+-  LOGMAN_THROW_A_FMT(A73W5Mode >= 1, "Unsupported flagm op");
++  LOGMAN_THROW_A_FMT(A73W5Mode >= 1 || A73W7Mode >= 2, "Unsupported flagm op");
+   if (!NZCVCachedInTMP1) {
+     mrs(TMP1, ARMEmitter::SystemRegister::NZCV);
+     NZCVCachedInTMP1 = true;
+@@ -326,7 +332,7 @@
+     return;
+   }
+ 
+-  LOGMAN_THROW_A_FMT(A73W5Mode >= 1, "Unsupported flagm op");
++  LOGMAN_THROW_A_FMT(A73W5Mode >= 1 || A73W7Mode >= 2, "Unsupported flagm op");
+   const uint8_t Mask = Op->Mask & 0xf;
+   if (Mask == 0) {
+     return;
+@@ -356,16 +362,40 @@
+     NZCVCachedInTMP1 = true;
+   }
+ 
++  const uint32_t Lo = static_cast<uint32_t>(std::countr_zero(Mask));
++  const uint32_t Width = static_cast<uint32_t>(std::popcount(Mask));
++  const bool Contiguous = (Mask == (((1u << Width) - 1u) << Lo));
++
+   if (std::has_single_bit(Mask)) {
+-    const uint32_t RmifBit = static_cast<uint32_t>(std::countr_zero(Mask));
+-    const uint32_t SrcBit = (Rotate + RmifBit) & 63;
++    const uint32_t SrcBit = (Rotate + Lo) & 63;
+     if (Src == ARMEmitter::Reg::zr) {
+-      and_(ARMEmitter::Size::i32Bit, TMP1, TMP1, ~(1u << (28 + RmifBit)));
++      and_(ARMEmitter::Size::i32Bit, TMP1, TMP1, ~(1u << (28 + Lo)));
+     } else if (SrcBit == 0) {
+-      bfi(ARMEmitter::Size::i32Bit, TMP1, Src, 28 + RmifBit, 1);
++      bfi(ARMEmitter::Size::i32Bit, TMP1, Src, 28 + Lo, 1);
+     } else {
+       lsr(ARMEmitter::Size::i64Bit, TMP2, Src, SrcBit);
+-      bfi(ARMEmitter::Size::i32Bit, TMP1, TMP2, 28 + RmifBit, 1);
++      bfi(ARMEmitter::Size::i32Bit, TMP1, TMP2, 28 + Lo, 1);
++    }
++  } else if (A73W7Mode >= 2 && Contiguous &&
++             (Src == ARMEmitter::Reg::zr || (((Rotate + Lo) & 63) + Width) <= 64)) {
++    // Wave 7 L2: contiguous multi-bit NZCV mask (e.g. CV=0x3, ZC=0x6, NZ=0xC, ZCV=0x7, NZC=0xE)
++    // folds 5 instructions (movz+ror+bic+and+orr) into 1-2 instructions (and / lsr+bfi).
++    if (Src == ARMEmitter::Reg::zr) {
++      const uint32_t ClearMask = ~(static_cast<uint32_t>(Mask) << 28);
++      if (ARMEmitter::Emitter::IsImmLogical(ClearMask, 32)) {
++        and_(ARMEmitter::Size::i32Bit, TMP1, TMP1, ClearMask);
++      } else {
++        movz(ARMEmitter::Size::i32Bit, TMP3, static_cast<uint32_t>(Mask) << 12, 16);
++        bic(ARMEmitter::Size::i32Bit, TMP1, TMP1, TMP3);
++      }
++    } else {
++      const uint32_t SrcLo = (Rotate + Lo) & 63;
++      if (SrcLo == 0) {
++        bfi(ARMEmitter::Size::i32Bit, TMP1, Src, 28 + Lo, Width);
++      } else {
++        lsr(ARMEmitter::Size::i64Bit, TMP2, Src, SrcLo);
++        bfi(ARMEmitter::Size::i32Bit, TMP1, TMP2, 28 + Lo, Width);
++      }
+     }
+   } else {
+     movz(ARMEmitter::Size::i32Bit, TMP3, static_cast<uint32_t>(Mask) << 12, 16);
+@@ -510,7 +540,7 @@
+   const auto Src2 = GetReg(Op->Src2);
+ 
+   if (OpSize == IR::OpSize::i32Bit) {
+-    if (A73W5Mode >= 2) {
++    if (A73W5Mode >= 2 || A73W7Mode >= 1) {
+       smull(Dst.X(), Src1.W(), Src2.W());
+       lsr(ARMEmitter::Size::i64Bit, Dst, Dst, 32);
+     } else {
+@@ -535,7 +565,7 @@
+   const auto Src2 = GetReg(Op->Src2);
+ 
+   if (OpSize == IR::OpSize::i32Bit) {
+-    if (A73W5Mode >= 2) {
++    if (A73W5Mode >= 2 || A73W7Mode >= 1) {
+       umull(Dst.X(), Src1.W(), Src2.W());
+       lsr(ARMEmitter::Size::i64Bit, Dst, Dst, 32);
+     } else {
+@@ -652,7 +682,7 @@
+   uint64_t Const;
+   if (IsInlineConstant(Op->Src2, &Const)) {
+     if (OpSize >= IR::OpSize::i32Bit) {
+-      if (A73W5Mode >= 2 && Const == 0 && Dst == Src1 &&
++      if ((A73W5Mode >= 2 || A73W7Mode >= 1) && Const == 0 && Dst == Src1 &&
+           (OpSize == IR::OpSize::i64Bit || IsGPRZeroAbove32(Src1))) {
+         return;
+       }
+@@ -1157,8 +1187,12 @@
+   }
+   case IR::OpSize::i32Bit: {
+     // TODO: 32-bit operation should be guaranteed not to leave garbage in the upper bits.
+-    mov(EmitSize, TMP1, Lower);
+-    bfi(EmitSize, TMP1, Upper, 32, 32);
++    if (A73W7Mode >= 1 && IsGPRZeroAbove32(Lower)) {
++      orr(EmitSize, TMP1, Lower, Upper, ARMEmitter::ShiftType::LSL, 32);
++    } else {
++      mov(EmitSize, TMP1, Lower);
++      bfi(EmitSize, TMP1, Upper, 32, 32);
++    }
+     sxtw(TMP2, Divisor.W());
+     sdiv(EmitSize, Quotient, TMP1, TMP2);
+     msub(EmitSize, Remainder, Quotient, TMP2, TMP1);
+@@ -1268,13 +1302,22 @@
+   case IR::OpSize::i32Bit: {
+     // We need to mask divisor if we have Upper bits, since the frontend does
+     // not on the hope that we can optimize to use the path above.
+-    mov(ARMEmitter::Size::i32Bit, TMP2, Divisor);
++    ARMEmitter::Register DivReg = TMP2;
++    if (A73W7Mode >= 1 && Divisor != Quotient && IsGPRZeroAbove32(Divisor)) {
++      DivReg = Divisor;
++    } else {
++      mov(ARMEmitter::Size::i32Bit, TMP2, Divisor);
++    }
+ 
+     // TODO: 32-bit operation should be guaranteed not to leave garbage in the upper bits.
+-    mov(EmitSize, TMP1, Lower);
+-    bfi(EmitSize, TMP1, Upper, 32, 32);
+-    udiv(EmitSize, Quotient, TMP1, TMP2);
+-    msub(EmitSize, Remainder, Quotient, TMP2, TMP1);
++    if (A73W7Mode >= 1 && IsGPRZeroAbove32(Lower)) {
++      orr(EmitSize, TMP1, Lower, Upper, ARMEmitter::ShiftType::LSL, 32);
++    } else {
++      mov(EmitSize, TMP1, Lower);
++      bfi(EmitSize, TMP1, Upper, 32, 32);
++    }
++    udiv(EmitSize, Quotient, TMP1, DivReg);
++    msub(EmitSize, Remainder, Quotient, DivReg, TMP1);
+     break;
+   }
+   case IR::OpSize::i64Bit: {
+@@ -1502,11 +1545,15 @@
+   const auto SrcDst = GetReg(Op->Dest);
+   const auto Src = GetReg(Op->Src);
+ 
+-  if (A73W5Mode >= 2 && EmitSize == ARMEmitter::Size::i32Bit && Op->lsb == 0 && Op->Width == 32) {
++  if ((A73W5Mode >= 2 || A73W7Mode >= 1) && EmitSize == ARMEmitter::Size::i32Bit && Op->lsb == 0 && Op->Width == 32) {
+     if (Dst == Src && IsGPRZeroAbove32(Src)) {
+       return;
+     }
+-    mov(ARMEmitter::Size::i32Bit, Dst, Src);
++    if (A73W7Mode >= 1 && IsGPRZeroAbove32(Src)) {
++      mov(ARMEmitter::Size::i64Bit, Dst, Src);
++    } else {
++      mov(ARMEmitter::Size::i32Bit, Dst, Src);
++    }
+     return;
+   }
+ 
+@@ -1542,6 +1589,14 @@
+   const auto SrcDst = GetReg(Op->Dest);
+   const auto Src = GetReg(Op->Src);
+ 
++  if (A73W7Mode >= 1 && EmitSize == ARMEmitter::Size::i32Bit && Op->lsb == 0 && Op->Width == 32) {
++    if (Dst == Src && IsGPRZeroAbove32(Src)) {
++      return;
++    }
++    mov(IsGPRZeroAbove32(Src) ? ARMEmitter::Size::i64Bit : ARMEmitter::Size::i32Bit, Dst, Src);
++    return;
++  }
++
+   if (Dst == SrcDst) {
+     // If Dst and SrcDst match then this turns in to a single instruction.
+     bfxil(EmitSize, Dst, Src, Op->lsb, Op->Width);
+@@ -1568,13 +1623,18 @@
+   const auto Src = GetReg(Op->Src);
+ 
+   if (Op->lsb == 0 && Op->Width == 32) {
+-    if (A73W5Mode >= 2 && Dst == Src && IsGPRZeroAbove32(Src)) {
++    if ((A73W5Mode >= 2 || A73W7Mode >= 1) && Dst == Src && IsGPRZeroAbove32(Src)) {
+       return;
+     }
+-    mov(ARMEmitter::Size::i32Bit, Dst, Src);
++    if (A73W7Mode >= 1 && IsGPRZeroAbove32(Src)) {
++      // Upper 32 bits already known zero: 64-bit mov is rename-friendly on Cortex-A73.
++      mov(ARMEmitter::Size::i64Bit, Dst, Src);
++    } else {
++      mov(ARMEmitter::Size::i32Bit, Dst, Src);
++    }
+   } else if (Op->lsb == 0 && Op->Width == 64) {
+     LOGMAN_THROW_A_FMT(IROp->Size == IR::OpSize::i64Bit, "Must be 64-bit wide register");
+-    if (A73W5Mode >= 2 && Dst == Src) {
++    if ((A73W5Mode >= 2 || A73W7Mode >= 1) && Dst == Src) {
+       return;
+     }
+     mov(ARMEmitter::Size::i64Bit, Dst, Src);
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -194,6 +194,70 @@
+   } else {
+     auto RipReg = GetReg(Op->NewRIP);
+ 
++    // Wave 7 L3: Zero-Branch-Penalty Inline 1-Entry Adaptive MIC for indirect JMP/CALL.
++    // Layout puts fast fall-through L1 lookup directly inline after a single CMODX-safe `nop` entry slot:
++    //   - Unlinked / Disabled (polymorphic after 2 misses): IC_Entry=`nop` + IC_PopulateHook=`nop` ->
++    //     falls straight through inline L1 lookup with ZERO taken branch, ZERO out-of-line jump,
++    //     and 100% hardware RAS match on `blr TMP2` -> `l_CallReturn`!
++    //   - Armed (monomorphic): IC_Entry patched (`nop` -> `b IC_MonoGuard`), IC_DirectBranch patched
++    //     (`b IC_InlineL1` -> `b/bl HostCode`) with exact RAS match (`adr l_MonoRet` + `bl HostCode`).
++    //   - ARMv8.0-A CMODX: EVERY patched instruction is strictly `nop` <-> `b`/`bl`.
++    if (A73W7Mode >= 3 && !RequiresFarARM64Jumps && Op->Hint != IR::BranchHint::Return) {
++      auto& IC = PendingIndirectICs.emplace_back();
++      IC.RipReg = RipReg;
++      IC.IsCall = (Op->Hint == IR::BranchHint::Call);
++      IC.HasCallReturnBlock = IC.IsCall && !Op->CallReturnBlock.IsInvalid();
++      IC.IsInlineL1 = true;
++      if (IC.HasCallReturnBlock) {
++        IC.CallRetAddrReg = GetReg(Op->CallReturnAddress);
++        PendingCallReturnTargetLabel = &CallReturnTargets.try_emplace(Op->CallReturnBlock.ID()).first->second;
++      }
++
++      ARMEmitter::ForwardLabel l_CallReturn;
++      IC.EntryAddr = GetCursorAddress<uint64_t>();
++      // [PATCH SLOT 0]: `nop` (unlinked/disabled fall-through) <-> `b IC_MonoGuard` (armed).
++      nop();
++
++      // Inline L1 LookupCache fastpath (EntryAddr + 4, preserves NZCV flags).
++      (void)Bind(&IC.InlineL1Label);
++      if (!ThreadState->LookupCache->IsDynamicL1Cache()) {
++        ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
++        ubfiz(ARMEmitter::Size::i64Bit, TMP2, RipReg, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)),
++              FEXCore::ilog2(LookupCache::MAX_L1_ENTRIES));
++        add(TMP1, TMP1, TMP2);
++      } else {
++        ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
++        and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, RipReg, ARMEmitter::ShiftType::LSL,
++             FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++        add(TMP1, TMP1, TMP2);
++      }
++
++      ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
++      sub(TMP1, TMP1, RipReg.X());
++      cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP1, &IC.ColdL1Label);
++
++      // L1 hit fall-through (zero taken branch!).
++      if (IC.IsCall) {
++        if (IC.HasCallReturnBlock) {
++          (void)adr(TMP1, &l_CallReturn);
++          stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++        } else {
++          stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        }
++      }
++      IC.HookAddr = GetCursorAddress<uint64_t>();
++      // [PATCH SLOT 1]: `b l_PopulateStub` (arms + counts up to 2 misses) -> `nop` (disabled forever).
++      b_OrRestart(&IC.PopulateLabel);
++      if (IC.IsCall) {
++        blr(TMP2);
++        (void)Bind(&l_CallReturn);
++        (void)Bind(&IC.CallReturnLabel);
++      } else {
++        br(TMP2);
++      }
++      return;
++    }
++
+     // Wave 5 L3: Compact direct-patched Monomorphic Inline Cache (MIC) for indirect JMP/CALL.
+     // Indirect Returns already use the 3-instruction REG_CALLRET_SP shadow stack + canonical `ret` RAS.
+     if (A73W5Mode >= 3 && !RequiresFarARM64Jumps && Op->Hint != IR::BranchHint::Return) {
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -647,6 +647,17 @@
+   const uintptr_t ColdL1Addr = RecordAddr + static_cast<intptr_t>(Record->ColdL1Offset);
+ 
+   std::atomic_ref<uint32_t>(Record->Linked).store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
++  if ((Record->Flags & IndirectICData::FLAG_INLINE_L1) != 0) {
++    // Wave 7 L3 (100% CMODX-safe): disable IC_Entry (`b IC_MonoGuard` -> `nop` falling straight
++    // into inline L1 at EntryAddr+4), delink IC_DirectBranch -> `b InlineL1`, and nop hook.
++    const uintptr_t BranchAddr = RecordAddr + static_cast<intptr_t>(Record->BranchOffset);
++    const uintptr_t HookAddr = RecordAddr + static_cast<intptr_t>(Record->HookOffset);
++    PatchIndirectICHookToNop(EntryAddr);
++    PatchIndirectICEntryToColdL1(BranchAddr, EntryAddr + 4);
++    PatchIndirectICHookToNop(HookAddr);
++    return;
++  }
++
+   PatchIndirectICEntryToColdL1(EntryAddr, ColdL1Addr);
+   if ((Record->Flags & IndirectICData::FLAG_ADAPTIVE) != 0) {
+     const uintptr_t HookAddr = RecordAddr + static_cast<intptr_t>(Record->HookOffset);
+@@ -682,6 +693,7 @@
+   }
+ 
+   const bool Adaptive = (Record->Flags & IndirectICData::FLAG_ADAPTIVE) != 0;
++  const bool InlineL1 = (Record->Flags & IndirectICData::FLAG_INLINE_L1) != 0;
+   const uintptr_t EntryAddr = RecordAddr + static_cast<intptr_t>(Record->EntryOffset);
+   const uintptr_t ColdL1Addr = RecordAddr + static_cast<intptr_t>(Record->ColdL1Offset);
+   const uintptr_t BranchAddr = RecordAddr + static_cast<intptr_t>(Record->BranchOffset);
+@@ -695,7 +707,7 @@
+       return VerifiedHostCode;
+     }
+ 
+-    // Wave 6 (DUO_FEX_A73_W5=4): Adaptive Self-Disabling MIC.
++    // Wave 6/7 Adaptive Self-Disabling MIC.
+     // Ignore concurrent-arming races where GuestRip already matches CachedGuestRIP.
+     if (std::atomic_ref<uint64_t>(Record->CachedGuestRIP).load(std::memory_order::relaxed) == GuestRip) {
+       return VerifiedHostCode;
+@@ -708,11 +720,15 @@
+     }
+ 
+     // 2nd polymorphic mismatch (State == STATE_ARMED_1MISS): confirm polymorphic site.
+-    // Patch HookAddr -> nop first, then IC_Entry -> direct `b IC_ColdL1` so the site
+-    // bypasses literal load + compare + mispredicted cbnz and runs pure L1 lookup forever.
+     LinkedRef.store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
+     PatchIndirectICHookToNop(HookAddr);
+-    PatchIndirectICEntryToColdL1(EntryAddr, ColdL1Addr);
++    if (InlineL1) {
++      // Wave 7 L3: patch IC_Entry (`b IC_MonoGuard` -> `nop`) so the site falls straight
++      // into inline L1 with zero taken branch and zero out-of-line jump (100% CMODX-safe).
++      PatchIndirectICHookToNop(EntryAddr);
++    } else {
++      PatchIndirectICEntryToColdL1(EntryAddr, ColdL1Addr);
++    }
+     return VerifiedHostCode;
+   }
+ 
+@@ -723,49 +739,82 @@
+     PatchIndirectICHookToNop(HookAddr);
+   }
+ 
+-  const int64_t LitOffset = static_cast<int64_t>(RecordAddr) - static_cast<int64_t>(EntryAddr);
+   const int64_t DirectBranchOffset = static_cast<int64_t>(VerifiedHostCode) / 4 - static_cast<int64_t>(BranchAddr) / 4;
+ 
+-  if (LitOffset >= -1048576 && LitOffset <= 1048575 && (LitOffset & 0b11) == 0 &&
+-      ARMEmitter::Emitter::IsInt26(DirectBranchOffset)) {
+-    // Step 1: Publish CachedGuestRIP.
+-    std::atomic_ref<uint64_t>(Record->CachedGuestRIP).store(GuestRip, std::memory_order::seq_cst);
+-
+-    // Step 2: Patch IC_DirectBranch to direct b/bl HostCode and flush I-cache + DSB ISH.
+-    {
+-      uint32_t BranchInst = 0;
+-      ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
+-      if ((Record->Flags & IndirectICData::FLAG_IS_CALL) != 0) {
+-        BranchEmit.bl(static_cast<int32_t>(DirectBranchOffset));
+-      } else {
+-        BranchEmit.b(static_cast<int32_t>(DirectBranchOffset));
++  if (InlineL1) {
++    const int64_t EntryToGuardOffset = static_cast<int64_t>(ColdL1Addr) / 4 - static_cast<int64_t>(EntryAddr) / 4;
++    if (ARMEmitter::Emitter::IsInt26(EntryToGuardOffset) && ARMEmitter::Emitter::IsInt26(DirectBranchOffset)) {
++      // Step 1: Publish CachedGuestRIP.
++      std::atomic_ref<uint64_t>(Record->CachedGuestRIP).store(GuestRip, std::memory_order::seq_cst);
++
++      // Step 2: Patch IC_DirectBranch (`b InlineL1` -> `b/bl HostCode`, CMODX-safe).
++      {
++        uint32_t BranchInst = 0;
++        ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
++        if ((Record->Flags & IndirectICData::FLAG_IS_CALL) != 0) {
++          BranchEmit.bl(static_cast<int32_t>(DirectBranchOffset));
++        } else {
++          BranchEmit.b(static_cast<int32_t>(DirectBranchOffset));
++        }
++        std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(BranchAddr)).store(BranchInst, std::memory_order::relaxed);
++        ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(BranchAddr), 4);
+       }
+-      std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(BranchAddr)).store(BranchInst, std::memory_order::relaxed);
+-      ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(BranchAddr), 4);
+-    }
+ 
+-    // Step 3: Register delinker for SMC / VirtualFree / Erase invalidation.
+-    Thread->LookupCache->AddBlockLink(
+-      GuestRip, reinterpret_cast<FEXCore::Context::ExitFunctionLinkData*>(Record), IndirectICDelinker, lk);
++      // Step 3: Register delinker for SMC / VirtualFree / Erase invalidation.
++      Thread->LookupCache->AddBlockLink(
++        GuestRip, reinterpret_cast<FEXCore::Context::ExitFunctionLinkData*>(Record), IndirectICDelinker, lk);
+ 
+-    // Step 4 (LAST): Arm IC_Entry by patching `b IC_ColdL1` -> `ldr TMP1, [CachedGuestRIP]`.
+-    {
+-      uint32_t LdrInst = 0;
+-      ARMEmitter::Emitter LdrEmit(reinterpret_cast<uint8_t*>(&LdrInst), 4);
+-      LdrEmit.ldr(TMP1, static_cast<int32_t>(LitOffset));
+-      std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(EntryAddr)).store(LdrInst, std::memory_order::relaxed);
+-      ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(EntryAddr), 4);
++      // Step 4 (LAST): Arm IC_Entry (`nop` -> `b IC_MonoGuard`, CMODX-safe).
++      PatchIndirectICEntryToColdL1(EntryAddr, ColdL1Addr);
++    } else {
++      // Out-of-range target: disable hook and keep IC_Entry as `nop` falling into inline L1.
++      LinkedRef.store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
++      PatchIndirectICHookToNop(HookAddr);
++    }
++  } else {
++    const int64_t LitOffset = static_cast<int64_t>(RecordAddr) - static_cast<int64_t>(EntryAddr);
++    if (LitOffset >= -1048576 && LitOffset <= 1048575 && (LitOffset & 0b11) == 0 &&
++        ARMEmitter::Emitter::IsInt26(DirectBranchOffset)) {
++      // Step 1: Publish CachedGuestRIP.
++      std::atomic_ref<uint64_t>(Record->CachedGuestRIP).store(GuestRip, std::memory_order::seq_cst);
++
++      // Step 2: Patch IC_DirectBranch to direct b/bl HostCode and flush I-cache + DSB ISH.
++      {
++        uint32_t BranchInst = 0;
++        ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
++        if ((Record->Flags & IndirectICData::FLAG_IS_CALL) != 0) {
++          BranchEmit.bl(static_cast<int32_t>(DirectBranchOffset));
++        } else {
++          BranchEmit.b(static_cast<int32_t>(DirectBranchOffset));
++        }
++        std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(BranchAddr)).store(BranchInst, std::memory_order::relaxed);
++        ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(BranchAddr), 4);
++      }
++
++      // Step 3: Register delinker for SMC / VirtualFree / Erase invalidation.
++      Thread->LookupCache->AddBlockLink(
++        GuestRip, reinterpret_cast<FEXCore::Context::ExitFunctionLinkData*>(Record), IndirectICDelinker, lk);
++
++      // Step 4 (LAST): Arm IC_Entry by patching `b IC_ColdL1` -> `ldr TMP1, [CachedGuestRIP]`.
++      {
++        uint32_t LdrInst = 0;
++        ARMEmitter::Emitter LdrEmit(reinterpret_cast<uint8_t*>(&LdrInst), 4);
++        LdrEmit.ldr(TMP1, static_cast<int32_t>(LitOffset));
++        std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(EntryAddr)).store(LdrInst, std::memory_order::relaxed);
++        ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(EntryAddr), 4);
++      }
++    } else if (Adaptive) {
++      // Out-of-range target cannot be direct-branched; immediately disable hook so L1 stays inline.
++      LinkedRef.store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
++      PatchIndirectICHookToNop(HookAddr);
+     }
+-  } else if (Adaptive) {
+-    // Out-of-range target cannot be direct-branched; immediately disable hook so L1 stays inline.
+-    LinkedRef.store(IndirectICData::STATE_DISABLED, std::memory_order::relaxed);
+-    PatchIndirectICHookToNop(HookAddr);
+   }
+ 
+   return VerifiedHostCode;
+ }
+ 
+-static bool CanKeepNZCVCachedAcrossOp(IR::IROps Op) {
++static bool CanKeepNZCVCachedAcrossOp(const IR::IROp_Header* IROp, uint8_t A73W5Mode, uint8_t A73W7Mode, bool HostSupportsSVE256) {
++  const auto Op = IROp->Op;
+   switch (Op) {
+   case IR::OP_GUESTOPCODE:
+   case IR::OP_INLINECONSTANT:
+@@ -787,6 +836,77 @@
+   case IR::OP_BFE:
+     return true;
+   default:
++    break;
++  }
++
++  if (A73W7Mode < 2) {
++    return false;
++  }
++
++  // Wave 7 L2: Non-faulting register/context ops that never touch TMP1 or read hardware NZCV.
++  // Guest memory ops are intentionally excluded so SIGSEGV/SEH handlers always observe exact NZCV.
++  switch (Op) {
++  case IR::OP_INLINEENTRYPOINTOFFSET:
++  case IR::OP_CONSTANT:
++  case IR::OP_COPY:
++  case IR::OP_RMWHANDLE:
++  case IR::OP_LSHL:
++  case IR::OP_LSHR:
++  case IR::OP_ROR:
++  case IR::OP_ADDSHIFT:
++  case IR::OP_SUBSHIFT:
++  case IR::OP_ANDSHIFT:
++  case IR::OP_XORSHIFT:
++  case IR::OP_XORNSHIFT:
++  case IR::OP_ORLSHL:
++  case IR::OP_ORLSHR:
++  case IR::OP_ORNROR:
++  case IR::OP_MUL:
++  case IR::OP_UMUL:
++  case IR::OP_SMULL:
++  case IR::OP_UMULL:
++  case IR::OP_SBFE:
++  case IR::OP_EXTR:
++  case IR::OP_REV:
++  case IR::OP_RBIT:
++  case IR::OP_FINDLSB:
++  case IR::OP_FINDTRAILINGZEROES:
++  case IR::OP_COUNTLEADINGZEROES:
++  case IR::OP_LOADNZCV:
++  case IR::OP_CMPPAIRZ:
++    return true;
++  case IR::OP_ASHR:
++    return IROp->Size >= IR::OpSize::i32Bit;
++  case IR::OP_MULH:
++  case IR::OP_UMULH:
++    return IROp->Size == IR::OpSize::i64Bit || A73W5Mode >= 2 || A73W7Mode >= 1;
++  case IR::OP_NEG:
++    return IROp->C<IR::IROp_Neg>()->Cond == IR::CondClass::AL;
++  case IR::OP_LOADCONTEXT:
++  case IR::OP_STORECONTEXT:
++  case IR::OP_LOADCONTEXTPAIR:
++  case IR::OP_STORECONTEXTPAIR:
++    return !HostSupportsSVE256;
++  default:
++    return false;
++  }
++}
++
++static bool ClobbersAllNZCVWithoutReading(IR::IROps Op) {
++  switch (Op) {
++  case IR::OP_ADDNZCV:
++  case IR::OP_SUBNZCV:
++  case IR::OP_TESTNZ:
++  case IR::OP_TESTZ:
++  case IR::OP_ADDWITHFLAGS:
++  case IR::OP_SUBWITHFLAGS:
++  case IR::OP_ANDWITHFLAGS:
++  case IR::OP_FCMP:
++  case IR::OP_STORENZCV:
++  case IR::OP_SELECT:
++  case IR::OP_RDRAND:
++    return true;
++  default:
+     return false;
+   }
+ }
+@@ -1040,6 +1160,64 @@
+     return;
+   }
+ 
++  case IR::OP_PUSH: {
++    if (A73W7Mode >= 1) {
++      // Push only updates its destination stack pointer register; preserve all other GPR bits.
++      SetZero(GetReg(CodeNode).Idx(), false);
++      return;
++    }
++    ResetGPRZeroUpper32();
++    return;
++  }
++
++  case IR::OP_STORECONTEXTINDEXED:
++  case IR::OP_ROTATEFLAGS: {
++    if (A73W7Mode >= 1) {
++      return;
++    }
++    ResetGPRZeroUpper32();
++    return;
++  }
++
++  case IR::OP_SHIFTFLAGS: {
++    if (A73W7Mode >= 1) {
++      SetZero(GetReg(CodeNode).Idx(), false);
++      return;
++    }
++    ResetGPRZeroUpper32();
++    return;
++  }
++
++  case IR::OP_COPY:
++  case IR::OP_RMWHANDLE: {
++    if (A73W7Mode >= 1) {
++      SetZero(GetReg(CodeNode).Idx(), (GPRZeroUpper32 & (1u << GetReg(IROp->Args[0]).Idx())) != 0);
++      return;
++    }
++    SetZero(GetReg(CodeNode).Idx(), false);
++    return;
++  }
++
++  case IR::OP_PARITY:
++  case IR::OP_LOADNZCV: {
++    SetZero(GetReg(CodeNode).Idx(), A73W7Mode >= 1);
++    return;
++  }
++
++  case IR::OP_ENTRYPOINTOFFSET: {
++    SetZero(GetReg(CodeNode).Idx(), A73W7Mode >= 1 && IROp->Size <= IR::OpSize::i32Bit);
++    return;
++  }
++
++  case IR::OP_LOADDF: {
++    if (A73W7Mode >= 1) {
++      SetZero(GetReg(CodeNode).Idx(), false);
++      return;
++    }
++    ResetGPRZeroUpper32();
++    return;
++  }
++
+   default: {
+     if (IR::HasSideEffects(OpCode)) {
+       ResetGPRZeroUpper32();
+@@ -1861,6 +2039,7 @@
+     }
+   }
+   A73W5Mode = Core::GetA73W5Mode();
++  A73W7Mode = Core::GetA73W7Mode();
+   StaticFPRMask = 0;
+   for (const auto& VReg : StaticFPRegisters) {
+     StaticFPRMask |= (1u << VReg.Idx());
+@@ -2221,13 +2400,111 @@
+ 
+     NZCVCachedInTMP1 = false;
+     ResetGPRZeroUpper32();
+-    const bool TrackW5NZCV = A73W5Mode >= 1 && !HostSupportsFlagM;
+-    const bool TrackW5GPR = A73W5Mode >= 2;
++    const bool TrackW5NZCV = (A73W5Mode >= 1 || A73W7Mode >= 2) && !HostSupportsFlagM;
++    const bool TrackW5GPR = A73W5Mode >= 2 || A73W7Mode >= 1;
++
++    struct PendingMulState {
++      bool Active {false};
++      IR::OpSize Size {IR::OpSize::iInvalid};
++      ARMEmitter::Register Dst {ARMEmitter::Reg::r0};
++      ARMEmitter::Register Src1 {ARMEmitter::Reg::r0};
++      ARMEmitter::Register Src2 {ARMEmitter::Reg::r0};
++    } PendingMul {};
++
++    auto CanFuseMulWithNext = [&](IR::Ref MulNode, const IR::IROp_Header* MulIROp) -> bool {
++      if (A73W7Mode < 1 || (MulIROp->Size != IR::OpSize::i32Bit && MulIROp->Size != IR::OpSize::i64Bit)) {
++        return false;
++      }
++      const auto MulDst = GetReg(MulNode);
++      auto NextWrap = MulNode->Header.Next;
++      while (true) {
++        const auto* NextOp = IR->GetOp<IR::IROp_Header>(NextWrap);
++        if (NextOp->Op == IR::OP_GUESTOPCODE || NextOp->Op == IR::OP_INLINECONSTANT || NextOp->Op == IR::OP_INLINEENTRYPOINTOFFSET) {
++          NextWrap = IR->GetNode(NextWrap)->Header.Next;
++          continue;
++        }
++        if (NextOp->Size != MulIROp->Size) {
++          return false;
++        }
++        const auto NextNode = IR->GetNode(NextWrap);
++        if (NextOp->Op == IR::OP_ADD) {
++          const auto* AddOp = NextOp->C<IR::IROp_Add>();
++          uint64_t Dummy {};
++          if (GetReg(NextNode) != MulDst || IsInlineConstant(AddOp->Src1, &Dummy) || IsInlineConstant(AddOp->Src2, &Dummy)) {
++            return false;
++          }
++          const auto S1 = GetReg(AddOp->Src1);
++          const auto S2 = GetReg(AddOp->Src2);
++          return (S1 == MulDst) != (S2 == MulDst);
++        }
++        if (NextOp->Op == IR::OP_SUB) {
++          const auto* SubOp = NextOp->C<IR::IROp_Sub>();
++          uint64_t Dummy {};
++          if (GetReg(NextNode) != MulDst || IsInlineConstant(SubOp->Src1, &Dummy) || IsInlineConstant(SubOp->Src2, &Dummy)) {
++            return false;
++          }
++          return GetReg(SubOp->Src2) == MulDst && GetReg(SubOp->Src1) != MulDst;
++        }
++        if (NextOp->Op == IR::OP_NEG) {
++          const auto* NegOp = NextOp->C<IR::IROp_Neg>();
++          return NegOp->Cond == IR::CondClass::AL && GetReg(NextNode) == MulDst && GetReg(NegOp->Src) == MulDst;
++        }
++        return false;
++      }
++    };
+ 
+     auto EmitOneOp = [&](IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+-      if (TrackW5NZCV && NZCVCachedInTMP1 && !CanKeepNZCVCachedAcrossOp(IROp->Op)) {
+-        FlushCachedNZCV();
++      if (TrackW5NZCV && NZCVCachedInTMP1) {
++        if (A73W7Mode >= 2 && ClobbersAllNZCVWithoutReading(IROp->Op)) {
++          // Dead msr NZCV discard: this op unconditionally overwrites all 4 NZCV flags without reading them.
++          NZCVCachedInTMP1 = false;
++        } else if (!CanKeepNZCVCachedAcrossOp(IROp, A73W5Mode, A73W7Mode, HostSupportsSVE256)) {
++          FlushCachedNZCV();
++        }
++      }
++
++      if (A73W7Mode >= 1) {
++        if (PendingMul.Active) {
++          if (IROp->Op == IR::OP_GUESTOPCODE) {
++            Op_GuestOpcode(IROp, CodeNode);
++            return;
++          }
++          if (IROp->Op == IR::OP_INLINECONSTANT || IROp->Op == IR::OP_INLINEENTRYPOINTOFFSET) {
++            return;
++          }
++          const auto EmitSize = PendingMul.Size == IR::OpSize::i64Bit ? ARMEmitter::Size::i64Bit : ARMEmitter::Size::i32Bit;
++          if (IROp->Op == IR::OP_ADD) {
++            const auto* AddOp = IROp->C<IR::IROp_Add>();
++            const auto S1 = GetReg(AddOp->Src1);
++            const auto S2 = GetReg(AddOp->Src2);
++            const auto Acc = (S1 == PendingMul.Dst) ? S2 : S1;
++            madd(EmitSize, PendingMul.Dst, PendingMul.Src1, PendingMul.Src2, Acc);
++          } else if (IROp->Op == IR::OP_SUB) {
++            const auto* SubOp = IROp->C<IR::IROp_Sub>();
++            msub(EmitSize, PendingMul.Dst, PendingMul.Src1, PendingMul.Src2, GetReg(SubOp->Src1));
++          } else {
++            mneg(EmitSize, PendingMul.Dst, PendingMul.Src1, PendingMul.Src2);
++          }
++          PendingMul.Active = false;
++          if (TrackW5GPR) {
++            UpdateGPRZeroUpper32AfterOp(IROp, CodeNode);
++          }
++          return;
++        }
++
++        if ((IROp->Op == IR::OP_MUL || IROp->Op == IR::OP_UMUL) && CanFuseMulWithNext(CodeNode, IROp)) {
++          const auto* MulOp = IROp->C<IR::IROp_Mul>();
++          PendingMul = {
++            .Active = true,
++            .Size = IROp->Size,
++            .Dst = GetReg(CodeNode),
++            .Src1 = GetReg(MulOp->Src1),
++            .Src2 = GetReg(MulOp->Src2),
++          };
++          return;
++        }
+       }
++
+       switch (IROp->Op) {
+ #define REGISTER_OP(op, x) \
+   case FEXCore::IR::IROps::OP_##op: Op_##x(IROp, CodeNode); break
+@@ -2317,6 +2594,80 @@
+   PlaceNamedSymbolLiteral(InsertNamedSymbolLiteral(RelocNamedSymbolLiteral::NamedSymbol::SYMBOL_LITERAL_EXITFUNCTION_LINKER));
+ 
+   for (auto& IC : PendingIndirectICs) {
++    if (IC.IsInlineL1) {
++      // Wave 7 L3 tail: cold L1-miss dispatcher, monomorphic guard, populate stub, and 32-byte record.
++      ARMEmitter::ForwardLabel l_Record;
++
++      // L1 miss handler (only executed on L1 miss -> DispatcherLoopTop).
++      BindOrRestart(&IC.ColdL1Label);
++      ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
++      str(IC.RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
++      if (IC.IsCall) {
++        ARMEmitter::ForwardLabel l_ColdDispatchRet;
++        if (IC.HasCallReturnBlock) {
++          (void)adr(TMP1, &l_ColdDispatchRet);
++          stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++        } else {
++          stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        }
++        blr(TMP2);
++        (void)Bind(&l_ColdDispatchRet);
++        b_OrRestart(&IC.CallReturnLabel);
++      } else {
++        br(TMP2);
++      }
++
++      // Monomorphic guard (target of armed IC_Entry `b IC_MonoGuard`).
++      const uint64_t MonoGuardAddr = GetCursorAddress<uint64_t>();
++      ldr(TMP1, &l_Record); // CachedGuestRIP (immediately below in the same cache line!)
++      sub(TMP1, TMP1, IC.RipReg.X());
++      cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP1, &IC.InlineL1Label);
++      ARMEmitter::ForwardLabel l_MonoRet;
++      if (IC.IsCall) {
++        if (IC.HasCallReturnBlock) {
++          (void)adr(TMP1, &l_MonoRet);
++          stp<ARMEmitter::IndexType::PRE>(IC.CallRetAddrReg.X(), TMP1, REG_CALLRET_SP, -0x10);
++        } else {
++          stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::zr, ARMEmitter::XReg::zr, REG_CALLRET_SP, -0x10);
++        }
++      }
++      const uint64_t DirectBranchAddr = GetCursorAddress<uint64_t>();
++      // [PATCH SLOT 2]: Patched to `bl HostCode` (Call) or `b HostCode` (Jmp) BEFORE arming IC_Entry.
++      b_OrRestart(&IC.InlineL1Label);
++      if (IC.IsCall) {
++        (void)Bind(&l_MonoRet);
++        b_OrRestart(&IC.CallReturnLabel);
++      }
++
++      // Populate / adaptive-disable stub (target of inline IC_PopulateHook).
++      BindOrRestart(&IC.PopulateLabel);
++      mov(ARMEmitter::Size::i64Bit, TMP1, IC.RipReg);
++      (void)adr(TMP3, &l_Record);
++      ldr(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.IndirectICLinker));
++      blr(TMP4);
++      if (IC.IsCall) {
++        blr(TMP1);
++        b_OrRestart(&IC.CallReturnLabel);
++      } else {
++        br(TMP1);
++      }
++
++      Align(8);
++      const uint64_t RecordAddr = GetCursorAddress<uint64_t>();
++      (void)Bind(&l_Record);
++      const uint32_t ICFlags = (IC.IsCall ? IndirectICData::FLAG_IS_CALL : 0U) |
++                               IndirectICData::FLAG_ADAPTIVE |
++                               IndirectICData::FLAG_INLINE_L1;
++      dc64(~0ULL);                                                                      // CachedGuestRIP
++      dc32(static_cast<uint32_t>(static_cast<int32_t>(IC.EntryAddr - RecordAddr)));     // EntryOffset
++      dc32(static_cast<uint32_t>(static_cast<int32_t>(MonoGuardAddr - RecordAddr)));    // ColdL1Offset (IC_MonoGuard)
++      dc32(static_cast<uint32_t>(static_cast<int32_t>(DirectBranchAddr - RecordAddr))); // BranchOffset
++      dc32(static_cast<uint32_t>(static_cast<int32_t>(IC.HookAddr - RecordAddr)));      // HookOffset
++      dc32(ICFlags);                                                                    // Flags
++      dc32(IndirectICData::STATE_UNLINKED);                                             // Linked
++      continue;
++    }
++
+     ARMEmitter::ForwardLabel l_ColdL1Hit;
+     ARMEmitter::ForwardLabel l_ColdDispatch;
+     ARMEmitter::ForwardLabel l_PopulateStub;
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -89,6 +89,7 @@
+   };
+   uint8_t A73FPMode {0};
+   uint8_t A73W5Mode {0};
++  uint8_t A73W7Mode {0};
+   bool NZCVCachedInTMP1 {false};
+   uint32_t GPRZeroUpper32 {0};
+ 
+@@ -102,7 +103,7 @@
+     GPRZeroUpper32 = 0;
+   }
+   [[nodiscard]] bool IsGPRZeroAbove32(ARMEmitter::Register Reg) const {
+-    return A73W5Mode >= 2 && (GPRZeroUpper32 & (1u << Reg.Idx())) != 0;
++    return (A73W5Mode >= 2 || A73W7Mode >= 1) && (GPRZeroUpper32 & (1u << Reg.Idx())) != 0;
+   }
+   void UpdateGPRZeroUpper32AfterOp(const IR::IROp_Header* IROp, IR::Ref CodeNode);
+   uint32_t StaticFPRMask {0};
+@@ -167,6 +168,7 @@
+   struct IndirectICData {
+     static constexpr uint32_t FLAG_IS_CALL = 1U << 0;
+     static constexpr uint32_t FLAG_ADAPTIVE = 1U << 1;
++    static constexpr uint32_t FLAG_INLINE_L1 = 1U << 2;
+ 
+     static constexpr uint32_t STATE_UNLINKED = 0U;
+     static constexpr uint32_t STATE_ARMED = 1U;
+@@ -175,10 +177,10 @@
+ 
+     uint64_t CachedGuestRIP; // Offset 0 (8-byte aligned, PC-relative ldr literal target)
+     int32_t EntryOffset;     // Offset 8: IC_Entry - &Record
+-    int32_t ColdL1Offset;    // Offset 12: IC_ColdL1 - &Record
++    int32_t ColdL1Offset;    // Offset 12: W5: IC_ColdL1 - &Record; W7-3 (FLAG_INLINE_L1): IC_MonoGuard - &Record
+     int32_t BranchOffset;    // Offset 16: IC_DirectBranch - &Record
+     int32_t HookOffset;      // Offset 20: IC_PopulateHook - &Record
+-    uint32_t Flags;          // Offset 24: bit 0 = IsCall, bit 1 = Adaptive (DUO_FEX_A73_W5>=4)
++    uint32_t Flags;          // Offset 24: bit 0 = IsCall, bit 1 = Adaptive, bit 2 = InlineL1 (DUO_FEX_A73_W7>=3)
+     uint32_t Linked;         // Offset 28: STATE_UNLINKED(0) -> STATE_ARMED(1) [-> STATE_ARMED_1MISS(2) -> STATE_DISABLED(3)]
+   };
+   static_assert(sizeof(IndirectICData) == 32);
+@@ -186,12 +188,16 @@
+   struct PendingIndirectIC {
+     uint64_t EntryAddr {};
+     uint64_t DirectBranchAddr {};
++    uint64_t HookAddr {};
+     ARMEmitter::ForwardLabel ColdL1Label {};
++    ARMEmitter::ForwardLabel PopulateLabel {};
++    ARMEmitter::BackwardLabel InlineL1Label {};
+     ARMEmitter::BackwardLabel CallReturnLabel {};
+     ARMEmitter::Register RipReg {ARMEmitter::Reg::r0};
+     ARMEmitter::Register CallRetAddrReg {ARMEmitter::Reg::zr};
+     bool IsCall {false};
+     bool HasCallReturnBlock {false};
++    bool IsInlineL1 {false};
+   };
+   fextl::vector<PendingIndirectIC> PendingIndirectICs;
+ 
+--- a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+@@ -140,7 +140,7 @@
+ 
+     const auto Dst = GetReg(Node);
+     const auto Src = StaticRegisters[Op->Reg];
+-    if (A73W5Mode >= 2 && Dst == Src) {
++    if ((A73W5Mode >= 2 || A73W7Mode >= 1) && Dst == Src) {
+       return;
+     }
+     mov(Dst.X(), Src.X());
+@@ -187,7 +187,7 @@
+     // Always use 64-bit, it's faster. Upper bits ignored for 32-bit mode.
+     const auto Dst = GetReg(Reg);
+     const auto Src = GetReg(Op->Value);
+-    if (A73W5Mode >= 2 && Dst == Src) {
++    if ((A73W5Mode >= 2 || A73W7Mode >= 1) && Dst == Src) {
+       return;
+     }
+     mov(ARMEmitter::Size::i64Bit, Dst, Src);
+@@ -559,13 +559,40 @@
+ DEF_OP(LoadNZCV) {
+   auto Dst = GetReg(Node);
+ 
++  if (A73W7Mode >= 2 && !HostSupportsFlagM && NZCVCachedInTMP1) {
++    // NZCV is already live in TMP1[31:28]; mask bits [27:0] and [63:32] to match mrs exactly.
++    and_(ARMEmitter::Size::i32Bit, Dst, TMP1, 0xF0000000u);
++    return;
++  }
++
+   mrs(Dst, ARMEmitter::SystemRegister::NZCV);
+ }
+ 
+ DEF_OP(StoreNZCV) {
+   auto Op = IROp->C<IR::IROp_StoreNZCV>();
++  const auto Src = GetReg(Op->Value);
++
++  if (A73W7Mode >= 2 && !HostSupportsFlagM) {
++    auto NextWrap = Node->Header.Next;
++    while (true) {
++      const auto* NextOp = IR->GetOp<IR::IROp_Header>(NextWrap);
++      if (NextOp->Op == IR::OP_GUESTOPCODE || NextOp->Op == IR::OP_INLINECONSTANT || NextOp->Op == IR::OP_INLINEENTRYPOINTOFFSET) {
++        NextWrap = IR->GetNode(NextWrap)->Header.Next;
++      } else {
++        const bool IsFullRmif = NextOp->Op == IR::OP_RMIFNZCV && (NextOp->C<IR::IROp_RmifNZCV>()->Mask & 0xf) == 0xf;
++        if (NextOp->Op == IR::OP_CARRYINVERT || NextOp->Op == IR::OP_LOADNZCV ||
++            (NextOp->Op == IR::OP_RMIFNZCV && !IsFullRmif)) {
++          mov(ARMEmitter::Size::i32Bit, TMP1, Src);
++          NZCVCachedInTMP1 = true;
++          return;
++        }
++        break;
++      }
++    }
++    NZCVCachedInTMP1 = false;
++  }
+ 
+-  msr(ARMEmitter::SystemRegister::NZCV, GetReg(Op->Value));
++  msr(ARMEmitter::SystemRegister::NZCV, Src);
+ }
+ 
+ DEF_OP(LoadDF) {
+@@ -637,7 +664,7 @@
+     if (Const == 0) {
+       return Base;
+     }
+-    if (A73W5Mode >= 2) {
++    if (A73W5Mode >= 2 || A73W7Mode >= 1) {
+       const uint64_t Scaled = Const << FEXCore::ilog2(OffsetScale);
+       if (ARMEmitter::IsImmAddSub(Scaled)) {
+         add(ARMEmitter::Size::i64Bit, Tmp, Base, Scaled);
+--- a/FEXCore/Source/Interface/Core/JIT/MoveOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MoveOps.cpp
+@@ -10,12 +10,23 @@
+ namespace FEXCore::CPU {
+ DEF_OP(Copy) {
+   auto Op = IROp->C<IR::IROp_Copy>();
++  const auto Dst = GetReg(Node);
++  const auto Src = GetReg(Op->Source);
++  if (A73W7Mode >= 1 && Dst == Src) {
++    return;
++  }
+ 
+-  mov(ARMEmitter::Size::i64Bit, GetReg(Node), GetReg(Op->Source));
++  mov(ARMEmitter::Size::i64Bit, Dst, Src);
+ }
+ 
+ DEF_OP(RMWHandle) {
+-  mov(ARMEmitter::Size::i64Bit, GetReg(Node), GetReg(IROp->Args[0]));
++  const auto Dst = GetReg(Node);
++  const auto Src = GetReg(IROp->Args[0]);
++  if (A73W7Mode >= 1 && Dst == Src) {
++    return;
++  }
++
++  mov(ARMEmitter::Size::i64Bit, Dst, Src);
+ }
+ 
+ } // namespace FEXCore::CPU
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -5253,7 +5253,7 @@
+   // OF, SF, ZF, AF, PF all zero. CF indicates if valid.
+   ZeroPF_AF();
+ 
+-  if (!CTX->HostFeatures.SupportsFlagM && Core::GetA73W5Mode() < 1) {
++  if (!CTX->HostFeatures.SupportsFlagM && Core::GetA73W5Mode() < 1 && Core::GetA73W7Mode() < 2) {
+     ZeroNZCV();
+     SetCFInverted(CF_inv);
+   } else {
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1858,7 +1858,7 @@
+     // Heuristic to choose rmif vs msr.
+     bool PreferRmif = !NZCVDirty || FlagOffset || MustMask;
+ 
+-    if ((CTX->HostFeatures.SupportsFlagM || Core::GetA73W5Mode() >= 1) && PreferRmif) {
++    if ((CTX->HostFeatures.SupportsFlagM || Core::GetA73W5Mode() >= 1 || Core::GetA73W7Mode() >= 2) && PreferRmif) {
+       // Update NZCV
+       if (NZCVDirty && CachedNZCV) {
+         _StoreNZCV(CachedNZCV);
+@@ -1898,7 +1898,7 @@
+   // operation reading carry or at the end of a block.
+   void RectifyCarryInvert(bool RequiredInvert) {
+     if (CFInverted != RequiredInvert) {
+-      if ((CTX->HostFeatures.SupportsFlagM || Core::GetA73W5Mode() >= 1) && !NZCVDirty) {
++      if ((CTX->HostFeatures.SupportsFlagM || Core::GetA73W5Mode() >= 1 || Core::GetA73W7Mode() >= 2) && !NZCVDirty) {
+         // Invert as NZCV.
+         _CarryInvert();
+         CachedNZCV = nullptr;
+--- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+@@ -161,6 +161,7 @@
+   void FoldBranch(IREmitter* IREmit, IRListView& CurrentIR, IROp_CondJump* Op, Ref CodeNode);
+   CondClass X86ToArmFloatCond(CondClass X86);
+   bool ProcessBlock(IREmitter* IREmit, IRListView& CurrentIR, Ref Block, ControlFlowGraph& CFG);
++  void RunW7FlagPeepholes(IREmitter* IREmit, IRListView& CurrentIR, ControlFlowGraph& CFG);
+   void OptimizeParity(IREmitter* IREmit, IRListView& CurrentIR, ControlFlowGraph& CFG);
+ };
+ 
+@@ -476,9 +477,10 @@
+ }
+ 
+ void DeadFlagCalculationEliminination::FoldBranch(IREmitter* IREmit, IRListView& CurrentIR, IROp_CondJump* Op, Ref CodeNode) {
+-  const bool EnableW5 = Core::GetA73W5Mode() >= 1;
++  const bool EnableW7 = Core::GetA73W7Mode() >= 2;
++  const bool EnableW5 = Core::GetA73W5Mode() >= 1 || EnableW7;
+ 
+-  // Skip past StoreRegisters (and metadata/inline-constants in W5) at the end -- they don't touch flags.
++  // Skip past StoreRegisters (and metadata/inline-constants in W5/W7) at the end -- they don't touch flags.
+   auto PrevWrap = CodeNode->Header.Previous;
+   while (true) {
+     const auto PrevOp = CurrentIR.GetOp<IR::IROp_Header>(PrevWrap)->Op;
+@@ -503,55 +505,90 @@
+       DeadAXFlagArg = CurrentIR.GetNode(Prev->Args[0]);
+     }
+     Op->Cond = ArmCond;
+-  } else if (Prev->Op == OP_SUBNZCV) {
+-    // Pattern match a branch fed by a compare against 0 -> cbz/cbnz.
+-    if (!(Op->Cond == CondClass::NEQ || Op->Cond == CondClass::EQ) || (Prev->Size < OpSize::i32Bit)) {
++  } else if (Prev->Op == OP_SUBNZCV || (EnableW7 && Prev->Op == OP_ADDNZCV)) {
++    if (Prev->Size < OpSize::i32Bit) {
++      return;
++    }
++    auto FirstArg = CurrentIR.GetOp<IR::IROp_Header>(Prev->Args[0]);
++    if (FirstArg->Op == OP_INLINECONSTANT) {
+       return;
+     }
+-
+     auto SecondArg = CurrentIR.GetOp<IR::IROp_Header>(Prev->Args[1]);
+     if (SecondArg->Op != OP_INLINECONSTANT || SecondArg->C<IR::IROp_InlineConstant>()->Constant != 0) {
+       return;
+     }
+ 
+-    // We've matched. Fold the compare into branch.
+-    IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Prev->Args[0]));
+-    IREmit->ReplaceNodeArgument(CodeNode, 1, CurrentIR.GetNode(Prev->Args[1]));
+-    Op->FromNZCV = false;
+-    Op->CompareSize = Prev->Size;
+-  } else if (EnableW5 && (Prev->Op == OP_TESTNZ || Prev->Op == OP_TESTZ) &&
+-             (Op->Cond == CondClass::NEQ || Op->Cond == CondClass::EQ)) {
++    if (Op->Cond == CondClass::NEQ || Op->Cond == CondClass::EQ) {
++      // Pattern match a branch fed by a compare against 0 -> cbz/cbnz.
++      IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Prev->Args[0]));
++      IREmit->ReplaceNodeArgument(CodeNode, 1, CurrentIR.GetNode(Prev->Args[1]));
++      Op->FromNZCV = false;
++      Op->CompareSize = Prev->Size;
++    } else if (EnableW7 &&
++               (Op->Cond == CondClass::MI || Op->Cond == CondClass::PL ||
++                Op->Cond == CondClass::SLT || Op->Cond == CondClass::SGE)) {
++      // Wave 7 L2: For `cmp/cmn reg, #0`, V is always 0, so MI/SLT <=> sign bit set (tbnz)
++      // and PL/SGE <=> sign bit clear (tbz).
++      const uint64_t SignBit = static_cast<uint64_t>(IR::OpSizeAsBits(Prev->Size) - 1);
++      IREmit->SetWriteCursorBefore(CodeNode);
++      auto BitConst = IREmit->_InlineConstant(SignBit);
++      IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Prev->Args[0]));
++      IREmit->ReplaceNodeArgument(CodeNode, 1, BitConst);
++      Op->Cond = (Op->Cond == CondClass::MI || Op->Cond == CondClass::SLT) ? CondClass::TSTNZ : CondClass::TSTZ;
++      Op->FromNZCV = false;
++      Op->CompareSize = Prev->Size;
++    } else {
++      return;
++    }
++  } else if (EnableW5 && (Prev->Op == OP_TESTNZ || Prev->Op == OP_TESTZ)) {
+     auto FirstArg = CurrentIR.GetOp<IR::IROp_Header>(Prev->Args[0]);
+     if (FirstArg->Op == OP_INLINECONSTANT) {
+       return;
+     }
+     auto SecondArg = CurrentIR.GetOp<IR::IROp_Header>(Prev->Args[1]);
+-    if (SecondArg->Op == OP_INLINECONSTANT) {
+-      // Fold single-bit test (e.g. `test reg, (1<<k); jz/jnz`) into tbz/tbnz.
+-      // Arm64JITCore uses tbz_OrRestart/tbnz_OrRestart to safely handle >32KiB branches.
+-      const uint32_t Width = IR::OpSizeAsBits(Prev->Size);
+-      const uint64_t Mask = Width == 64 ? ~0ULL : ((1ULL << Width) - 1);
+-      const uint64_t Const = SecondArg->C<IR::IROp_InlineConstant>()->Constant & Mask;
+-      if (!std::has_single_bit(Const)) {
++    if (Op->Cond == CondClass::NEQ || Op->Cond == CondClass::EQ) {
++      if (SecondArg->Op == OP_INLINECONSTANT) {
++        // Fold single-bit test (e.g. `test reg, (1<<k); jz/jnz`) into tbz/tbnz.
++        // Arm64JITCore uses tbz_OrRestart/tbnz_OrRestart to safely handle >32KiB branches.
++        const uint32_t Width = IR::OpSizeAsBits(Prev->Size);
++        const uint64_t Mask = Width == 64 ? ~0ULL : ((1ULL << Width) - 1);
++        const uint64_t Const = SecondArg->C<IR::IROp_InlineConstant>()->Constant & Mask;
++        if (!std::has_single_bit(Const)) {
++          return;
++        }
++
++        const uint64_t Bit = static_cast<uint64_t>(std::countr_zero(Const));
++        IREmit->SetWriteCursorBefore(CodeNode);
++        auto BitConst = IREmit->_InlineConstant(Bit);
++        IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Prev->Args[0]));
++        IREmit->ReplaceNodeArgument(CodeNode, 1, BitConst);
++        Op->Cond = (Op->Cond == CondClass::EQ) ? CondClass::TSTZ : CondClass::TSTNZ;
++        Op->FromNZCV = false;
++        Op->CompareSize = std::max(OpSize::i32Bit, Prev->Size);
++      } else if (Prev->Args[0] == Prev->Args[1] && Prev->Size >= OpSize::i32Bit) {
++        // Fold `tst reg, reg; b.eq/b.ne` into cbz/cbnz.
++        IREmit->SetWriteCursorBefore(CodeNode);
++        auto ZeroConst = IREmit->_InlineConstant(0);
++        IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Prev->Args[0]));
++        IREmit->ReplaceNodeArgument(CodeNode, 1, ZeroConst);
++        Op->FromNZCV = false;
++        Op->CompareSize = Prev->Size;
++      } else {
+         return;
+       }
+-
+-      const uint64_t Bit = static_cast<uint64_t>(std::countr_zero(Const));
++    } else if (EnableW7 && Prev->Op == OP_TESTNZ && Prev->Args[0] == Prev->Args[1] &&
++               (Op->Cond == CondClass::MI || Op->Cond == CondClass::PL ||
++                Op->Cond == CondClass::SLT || Op->Cond == CondClass::SGE)) {
++      // Wave 7 L2: For `test reg, reg` (8/16/32/64-bit), V=0 and N=reg[Width-1],
++      // so js/jns/jl/jge fold directly into single `tbnz/tbz reg, #(Width-1)`.
++      const uint64_t SignBit = static_cast<uint64_t>(IR::OpSizeAsBits(Prev->Size) - 1);
+       IREmit->SetWriteCursorBefore(CodeNode);
+-      auto BitConst = IREmit->_InlineConstant(Bit);
++      auto BitConst = IREmit->_InlineConstant(SignBit);
+       IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Prev->Args[0]));
+       IREmit->ReplaceNodeArgument(CodeNode, 1, BitConst);
+-      Op->Cond = (Op->Cond == CondClass::EQ) ? CondClass::TSTZ : CondClass::TSTNZ;
++      Op->Cond = (Op->Cond == CondClass::MI || Op->Cond == CondClass::SLT) ? CondClass::TSTNZ : CondClass::TSTZ;
+       Op->FromNZCV = false;
+       Op->CompareSize = std::max(OpSize::i32Bit, Prev->Size);
+-    } else if (Prev->Args[0] == Prev->Args[1] && Prev->Size >= OpSize::i32Bit) {
+-      // Fold `tst reg, reg; b.eq/b.ne` into cbz/cbnz.
+-      IREmit->SetWriteCursorBefore(CodeNode);
+-      auto ZeroConst = IREmit->_InlineConstant(0);
+-      IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Prev->Args[0]));
+-      IREmit->ReplaceNodeArgument(CodeNode, 1, ZeroConst);
+-      Op->FromNZCV = false;
+-      Op->CompareSize = Prev->Size;
+     } else {
+       return;
+     }
+@@ -671,6 +708,208 @@
+   return (OldFlagsRead != FlagsRead);
+ }
+ 
++static bool IsSafeToCrossForFlagPeephole(IROps Op) {
++  switch (Op) {
++  case OP_LOADMEM:
++  case OP_LOADMEMTSO:
++  case OP_LOADMEMPAIR:
++  case OP_LOADMEMX87SVEOPTPREDICATE:
++  case OP_VLOADVECTORMASKED:
++  case OP_VLOADVECTORGATHERMASKED:
++  case OP_VLOADVECTORGATHERMASKEDQPS:
++  case OP_VLOADVECTORELEMENT:
++  case OP_VBROADCASTFROMMEM:
++  case OP_VLOADNONTEMPORAL:
++  case OP_POP:
++  case OP_POPTWO:
++    return false;
++  case OP_GUESTOPCODE:
++  case OP_STOREREGISTER:
++  case OP_STOREPF:
++  case OP_STOREAF:
++  case OP_STORECONTEXT:
++  case OP_STORECONTEXTPAIR:
++    return true;
++  default:
++    return !IR::HasSideEffects(Op);
++  }
++}
++
++static CondClass X86ToArmFloatCondStrict(CondClass X86) {
++  // Exact 1-to-1 ARM64 fcmp conditions for IEEE-754 unsigned float compares (A/AE/B/BE).
++  switch (X86) {
++  case CondClass::UGE: return CondClass::FGE;
++  case CondClass::UGT: return CondClass::FGT;
++  case CondClass::ULT: return CondClass::SLT;
++  case CondClass::ULE: return CondClass::SLE;
++  default: return CondClass::AL;
++  }
++}
++
++void DeadFlagCalculationEliminination::RunW7FlagPeepholes(IREmitter* IREmit, IRListView& CurrentIR, ControlFlowGraph& CFG) {
++  for (auto [Block, _] : CurrentIR.GetBlocks()) {
++    auto BlockIROp = CurrentIR.GetOp<IR::IROp_CodeBlock>(Block);
++    auto CodeBegin = CurrentIR.at(BlockIROp->Begin);
++    auto CodeLast = CurrentIR.at(BlockIROp->Last);
++    --CodeLast;
++
++    uint32_t FlagsLive = FLAG_ALL;
++    {
++      auto [ExitNode, ExitOp] = CodeLast();
++      if (ExitOp->Op == IR::OP_CONDJUMP) {
++        auto Op = ExitOp->C<IR::IROp_CondJump>();
++        FlagsLive = CFG.Get(Op->TrueBlock)->Flags | CFG.Get(Op->FalseBlock)->Flags;
++      } else if (ExitOp->Op == IR::OP_JUMP) {
++        FlagsLive = CFG.Get(ExitOp->Args[0])->Flags;
++      }
++    }
++
++    while (true) {
++      auto [CodeNode, IROp] = CodeLast();
++      const bool AtBegin = (CodeLast == CodeBegin);
++      auto PrevIter = CodeLast;
++      if (!AtBegin) {
++        --PrevIter;
++      }
++
++      FlagInfo Info = Classify(IROp);
++
++      // Peephole 1: Eliminate redundant `tst x, x` / `cmp x, #0` when x's producer in the same
++      // block is an adjacent 32/64-bit Add/Sub/And (or *WithFlags) with no intervening NZCV access.
++      bool RemovedSelf = false;
++      const bool IsZeroTest =
++        (IROp->Op == OP_TESTNZ && IROp->Size >= OpSize::i32Bit && IROp->Args[0] == IROp->Args[1] &&
++         !IROp->Args[0].IsInvalid() && !IROp->Args[0].IsImmediate());
++      bool IsZeroCmp = false;
++      if (IROp->Op == OP_SUBNZCV && IROp->Size >= OpSize::i32Bit &&
++          !IROp->Args[0].IsInvalid() && !IROp->Args[0].IsImmediate() &&
++          !IROp->Args[1].IsInvalid() && !IROp->Args[1].IsImmediate()) {
++        auto SecondArg = CurrentIR.GetOp<IR::IROp_Header>(IROp->Args[1]);
++        IsZeroCmp = (SecondArg->Op == OP_INLINECONSTANT && SecondArg->C<IR::IROp_InlineConstant>()->Constant == 0);
++      }
++
++      if ((IsZeroTest || IsZeroCmp) && (FlagsLive & FLAG_NZCV) != 0) {
++        auto ProducerNode = CurrentIR.GetNode(IROp->Args[0]);
++        auto ProducerOp = CurrentIR.GetOp<IR::IROp_Header>(ProducerNode);
++        if (ProducerOp->Size == IROp->Size && ProducerOp->Op != OP_INLINECONSTANT) {
++          bool MatchesAnd = (ProducerOp->Op == OP_AND || ProducerOp->Op == OP_ANDWITHFLAGS) &&
++                            (IsZeroTest || (FlagsLive & FLAG_C) == 0);
++          bool MatchesAddSub = (ProducerOp->Op == OP_ADD || ProducerOp->Op == OP_ADDWITHFLAGS ||
++                                ProducerOp->Op == OP_SUB || ProducerOp->Op == OP_SUBWITHFLAGS ||
++                                ProducerOp->Op == OP_ADCWITHFLAGS || ProducerOp->Op == OP_SBBWITHFLAGS) &&
++                               ((FlagsLive & (FLAG_C | FLAG_V)) == 0);
++          // For OP_AND -> OP_ANDWITHFLAGS, ensure Src1 is not an inline constant (Op_AndWithFlags uses GetReg).
++          if ((MatchesAnd || MatchesAddSub) && !ProducerOp->Args[0].IsInvalid() && !ProducerOp->Args[0].IsImmediate() &&
++              CurrentIR.GetOp<IR::IROp_Header>(ProducerOp->Args[0])->Op != OP_INLINECONSTANT) {
++            auto WalkWrap = CodeNode->Header.Previous;
++            bool FoundClean = false;
++            for (int Steps = 0; Steps < 16; ++Steps) {
++              auto WalkNode = CurrentIR.GetNode(WalkWrap);
++              auto WalkOp = CurrentIR.GetOp<IR::IROp_Header>(WalkNode);
++              if (WalkNode == ProducerNode) {
++                FoundClean = true;
++                break;
++              }
++              if (WalkOp->Op == OP_BEGINBLOCK || !IsSafeToCrossForFlagPeephole(WalkOp->Op)) {
++                break;
++              }
++              FlagInfo WalkInfo = Classify(WalkOp);
++              if (((WalkInfo.Read() | WalkInfo.Write()) & FLAG_NZCV) != 0) {
++                break;
++              }
++              WalkWrap = WalkNode->Header.Previous;
++            }
++
++            if (FoundClean) {
++              if (ProducerOp->Op == OP_ADD) {
++                ProducerOp->Op = OP_ADDWITHFLAGS;
++              } else if (ProducerOp->Op == OP_SUB) {
++                ProducerOp->Op = OP_SUBWITHFLAGS;
++              } else if (ProducerOp->Op == OP_AND) {
++                ProducerOp->Op = OP_ANDWITHFLAGS;
++              }
++              IREmit->Remove(CodeNode);
++              RemovedSelf = true;
++            }
++          }
++        }
++      }
++
++      if (!RemovedSelf) {
++        // Peephole 2: Fold `fcmp + axflag + nzcvselect(A/AE/B/BE)` -> `fcmp + nzcvselect(FGT/FGE/SLT/SLE)`
++        // when NZCV is dead after the select (eliminates 3-instruction software AXFlag on ARMv8.0-A!).
++        if ((FlagsLive & FLAG_NZCV) == 0 &&
++            (IROp->Op == OP_NZCVSELECT || IROp->Op == OP_NZCVSELECTV || IROp->Op == OP_NZCVSELECTINCREMENT)) {
++          CondClass OrigCond = CondClass::AL;
++          if (IROp->Op == OP_NZCVSELECT) {
++            OrigCond = IROp->C<IR::IROp_NZCVSelect>()->Cond;
++          } else if (IROp->Op == OP_NZCVSELECTV) {
++            OrigCond = IROp->C<IR::IROp_NZCVSelectV>()->Cond;
++          } else {
++            OrigCond = IROp->C<IR::IROp_NZCVSelectIncrement>()->Cond;
++          }
++
++          const CondClass ArmCond = X86ToArmFloatCondStrict(OrigCond);
++          if (ArmCond != CondClass::AL) {
++            auto WalkWrap = CodeNode->Header.Previous;
++            for (int Steps = 0; Steps < 16; ++Steps) {
++              auto WalkNode = CurrentIR.GetNode(WalkWrap);
++              auto WalkOp = CurrentIR.GetOp<IR::IROp_Header>(WalkNode);
++              if (WalkOp->Op == OP_BEGINBLOCK) {
++                break;
++              }
++              if (WalkOp->Op == OP_AXFLAG) {
++                Ref DeadAXFlagArg = nullptr;
++                if (!WalkOp->Args[0].IsInvalid() && !WalkOp->Args[0].IsImmediate()) {
++                  DeadAXFlagArg = CurrentIR.GetNode(WalkOp->Args[0]);
++                }
++                if (IROp->Op == OP_NZCVSELECT) {
++                  IROp->CW<IR::IROp_NZCVSelect>()->Cond = ArmCond;
++                } else if (IROp->Op == OP_NZCVSELECTV) {
++                  IROp->CW<IR::IROp_NZCVSelectV>()->Cond = ArmCond;
++                } else {
++                  IROp->CW<IR::IROp_NZCVSelectIncrement>()->Cond = ArmCond;
++                }
++                IREmit->Remove(WalkNode);
++                if (DeadAXFlagArg && DeadAXFlagArg->GetUses() == 0) {
++                  auto DeadOp = CurrentIR.GetOp<IR::IROp_Header>(DeadAXFlagArg);
++                  if (!IR::HasSideEffects(DeadOp->Op)) {
++                    IREmit->Remove(DeadAXFlagArg);
++                  }
++                }
++                Info = Classify(IROp);
++                // Recompute PrevIter since WalkNode or DeadAXFlagArg may have been CodeNode->Header.Previous.
++                if (!AtBegin) {
++                  PrevIter = CurrentIR.at(CodeNode->Header.Previous);
++                }
++                break;
++              }
++              if (!IsSafeToCrossForFlagPeephole(WalkOp->Op)) {
++                break;
++              }
++              FlagInfo WalkInfo = Classify(WalkOp);
++              if (((WalkInfo.Read() | WalkInfo.Write()) & FLAG_NZCV) != 0) {
++                break;
++              }
++              WalkWrap = WalkNode->Header.Previous;
++            }
++          }
++        }
++
++        if (!Info.Trivial()) {
++          FlagsLive &= ~Info.Write();
++          FlagsLive |= Info.Read();
++        }
++      }
++
++      if (AtBegin) {
++        break;
++      }
++      CodeLast = PrevIter;
++    }
++  }
++}
++
+ void DeadFlagCalculationEliminination::OptimizeParity(IREmitter* IREmit, IRListView& CurrentIR, ControlFlowGraph& CFG) {
+   // Mapping for flags inside this pass.
+   const uint8_t PARTIAL = 0;
+@@ -799,6 +1038,10 @@
+     }
+   }
+ 
++  if (Core::GetA73W7Mode() >= 2) {
++    RunW7FlagPeepholes(IREmit, CurrentIR, CFG);
++  }
++
+   if (CurrentIR.GetHeader()->ReadsParity) {
+     OptimizeParity(IREmit, CurrentIR, CFG);
+   }
+--- a/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
+@@ -11,6 +11,7 @@
+ #include "Interface/IR/RegisterAllocationData.h"
+ #include "Interface/IR/Passes.h"
+ #include "Interface/Core/CPUID.h"
++#include <FEXCore/Core/CoreState.h>
+ #include <FEXCore/IR/IR.h>
+ #include <FEXCore/Utils/EnumUtils.h>
+ #include <FEXCore/Utils/LogManager.h>
+@@ -63,7 +64,8 @@
+     : CPUID {CPUID} {}
+   void Run(IREmitter* IREmit) override;
+   void AddRegisters(IR::RegClass Class, uint32_t RegisterCount) override;
+-  bool TryPostRAMerge(Ref LastNode, Ref CodeNode, IROp_Header* IROp);
++  bool TryPostRAMerge(Ref LastNode, Ref CodeNode, IROp_Header* IROp, uint32_t LastNodeUseCount, int LastNodeArgIdx, bool LastNodeKilled,
++                      bool DidSpill);
+ 
+ private:
+   RegisterClassData Classes[IR::NumClasses];
+@@ -223,6 +225,7 @@
+     case OP_ALLOCATEGPRAFTER: return true;
+     case OP_ALLOCATEFPR: return true;
+     case OP_RMWHANDLE: return PhysicalRegister(Node) == PhysicalRegister(Header->Args[0]);
++    case OP_COPY: return Core::GetA73W7Mode() >= 1 && PhysicalRegister(Node) == PhysicalRegister(Header->Args[0]);
+     case OP_LOADREGISTER: return PhysicalRegister(Node) == DecodeSRAReg(Header, Node);
+     case OP_STOREREGISTER: return PhysicalRegister(Header->Args[0]) == DecodeSRAReg(Header, Node);
+     default: return false;
+@@ -451,7 +454,8 @@
+ 
+ static bool KillMove(const IROp_Header* LastOp, IROp_Header* IROp, Ref LastNode, Ref CodeNode) {
+   // 32-bit moves in x86_64 are represented as a Bfe, detect them.
+-  if (LastOp->Op == OP_BFE && LastOp->C<IR::IROp_Bfe>()->lsb == 0 && LastOp->C<IR::IROp_Bfe>()->Width == 32) {
++  if (LastOp->Op == OP_BFE && LastOp->C<IR::IROp_Bfe>()->lsb == 0 && LastOp->C<IR::IROp_Bfe>()->Width == 32 &&
++      LastOp->Args[0].IsImmediate()) {
+     auto Op = IROp->Op;
+ 
+     if (Op == OP_AND) {
+@@ -460,7 +464,64 @@
+       IROp->Size = OpSize::i32Bit;
+       return true;
+     } else if (IROp->Size == OpSize::i32Bit) {
+-      return Op == OP_OR || Op == OP_XOR || Op == OP_AND || Op == OP_SUB || Op == OP_LSHL || Op == OP_LSHR || Op == OP_ASHR;
++      if (Op == OP_OR || Op == OP_XOR || Op == OP_AND || Op == OP_SUB || Op == OP_LSHL || Op == OP_LSHR || Op == OP_ASHR) {
++        return true;
++      }
++      if (Core::GetA73W7Mode() >= 1) {
++        switch (Op) {
++        case OP_ADD:
++        case OP_ADDWITHFLAGS:
++        case OP_SUBWITHFLAGS:
++        case OP_ANDWITHFLAGS:
++        case OP_ANDN:
++        case OP_ROR:
++        case OP_NOT:
++        case OP_NEG:
++        case OP_MUL:
++        case OP_UMUL:
++        case OP_MULH:
++        case OP_UMULH:
++        case OP_ADDSHIFT:
++        case OP_SUBSHIFT:
++        case OP_ANDSHIFT:
++        case OP_XORSHIFT:
++        case OP_XORNSHIFT:
++        case OP_ORLSHL:
++        case OP_ORLSHR:
++        case OP_ORNROR:
++        case OP_ADC:
++        case OP_ADCWITHFLAGS:
++        case OP_ADCZERO:
++        case OP_ADCZEROWITHFLAGS:
++        case OP_SBB:
++        case OP_SBBWITHFLAGS:
++        case OP_EXTR:
++        case OP_REV:
++        case OP_RBIT:
++        case OP_COUNTLEADINGZEROES:
++        case OP_FINDLSB:
++        case OP_FINDTRAILINGZEROES:
++        case OP_NZCVSELECT:
++        case OP_NZCVSELECTINCREMENT:
++          return true;
++        default:
++          break;
++        }
++      }
++    }
++
++    if (Core::GetA73W7Mode() >= 1) {
++      if (Op == OP_SMULL || Op == OP_UMULL) {
++        return true;
++      }
++      if (Op == OP_BFE) {
++        const auto* Bfe = IROp->C<IR::IROp_Bfe>();
++        return static_cast<uint32_t>(Bfe->lsb) + static_cast<uint32_t>(Bfe->Width) <= 32;
++      }
++      if (Op == OP_SBFE) {
++        const auto* Sbfe = IROp->C<IR::IROp_Sbfe>();
++        return static_cast<uint32_t>(Sbfe->lsb) + static_cast<uint32_t>(Sbfe->Width) <= 32;
++      }
+     }
+   }
+ 
+@@ -480,7 +541,8 @@
+   return IROp->Op == OP_CONSTANT && IROp->C<IROp_Constant>()->Constant == 0;
+ }
+ 
+-bool ConstrainedRAPass::TryPostRAMerge(Ref LastNode, Ref CodeNode, IROp_Header* IROp) {
++bool ConstrainedRAPass::TryPostRAMerge(Ref LastNode, Ref CodeNode, IROp_Header* IROp, uint32_t LastNodeUseCount, int LastNodeArgIdx,
++                                       bool LastNodeKilled, bool DidSpill) {
+   auto LastOp = IR->GetOp<IROp_Header>(LastNode);
+ 
+   if (IROp->Op == OP_PUSH && LastOp->Op == OP_PUSH) {
+@@ -529,6 +591,84 @@
+     }
+   }
+ 
++  // Wave 7 L1: Fold killed constant-shift + ALU into single AArch64 shifted-operand instruction.
++  if (Core::GetA73W7Mode() >= 1 && !DidSpill && LastNodeUseCount == 1 && LastNodeKilled &&
++      (LastNodeArgIdx == 0 || LastNodeArgIdx == 1) &&
++      PhysicalRegister(LastNode).AsRegClass() == RegClass::GPR &&
++      (LastOp->Op == OP_LSHL || LastOp->Op == OP_LSHR || LastOp->Op == OP_ASHR || LastOp->Op == OP_ROR) &&
++      (LastOp->Size == OpSize::i32Bit || LastOp->Size == OpSize::i64Bit) &&
++      IROp->Size == LastOp->Size &&
++      (IROp->Op == OP_ADD || IROp->Op == OP_SUB || IROp->Op == OP_AND || IROp->Op == OP_XOR || IROp->Op == OP_OR) &&
++      LastOp->Args[0].IsImmediate() && !LastOp->Args[1].IsInvalid() && !LastOp->Args[1].IsImmediate() &&
++      IROp->Args[0].IsImmediate() && IROp->Args[1].IsImmediate()) {
++    const auto* ShiftConstOp = IR->GetOp<IROp_Header>(LastOp->Args[1]);
++    if (ShiftConstOp->Op == OP_INLINECONSTANT) {
++      const uint64_t ShiftAmt = ShiftConstOp->C<IROp_InlineConstant>()->Constant;
++      const uint32_t SizeBits = IR::OpSizeAsBits(LastOp->Size);
++      const auto ShiftedArg = LastOp->Args[0];
++      const auto OtherArg = IROp->Args[1 - LastNodeArgIdx];
++      const auto ShiftedRC = PhysicalRegister(ShiftedArg).AsRegClass();
++      const auto OtherRC = PhysicalRegister(OtherArg).AsRegClass();
++      const bool ValidRegs = (ShiftedRC == RegClass::GPR || ShiftedRC == RegClass::GPRFixed) &&
++                             (OtherRC == RegClass::GPR || OtherRC == RegClass::GPRFixed);
++
++      if (ValidRegs && ShiftAmt > 0 && ShiftAmt < SizeBits) {
++        const auto Amt = static_cast<uint8_t>(ShiftAmt);
++        const auto ShiftKind = [&]() -> ShiftType {
++          switch (LastOp->Op) {
++          case OP_LSHL: return ShiftType::LSL;
++          case OP_LSHR: return ShiftType::LSR;
++          case OP_ASHR: return ShiftType::ASR;
++          default: return ShiftType::ROR;
++          }
++        }();
++
++        if (IROp->Op == OP_ADD && LastOp->Op != OP_ROR) {
++          IREmit->SetWriteCursorBefore(CodeNode);
++          auto NewOp = IREmit->_AddShift(IROp->Size, OtherArg, ShiftedArg, ShiftKind, Amt);
++          NewOp.Node->Reg = CodeNode->Reg;
++          IREmit->RemovePostRA(CodeNode);
++          return true;
++        }
++        if (IROp->Op == OP_SUB && LastNodeArgIdx == 1 && LastOp->Op != OP_ROR) {
++          IREmit->SetWriteCursorBefore(CodeNode);
++          auto NewOp = IREmit->_SubShift(IROp->Size, OtherArg, ShiftedArg, ShiftKind, Amt);
++          NewOp.Node->Reg = CodeNode->Reg;
++          IREmit->RemovePostRA(CodeNode);
++          return true;
++        }
++        if (IROp->Op == OP_AND) {
++          IREmit->SetWriteCursorBefore(CodeNode);
++          auto NewOp = IREmit->_AndShift(IROp->Size, OtherArg, ShiftedArg, ShiftKind, Amt);
++          NewOp.Node->Reg = CodeNode->Reg;
++          IREmit->RemovePostRA(CodeNode);
++          return true;
++        }
++        if (IROp->Op == OP_XOR) {
++          IREmit->SetWriteCursorBefore(CodeNode);
++          auto NewOp = IREmit->_XorShift(IROp->Size, OtherArg, ShiftedArg, ShiftKind, Amt);
++          NewOp.Node->Reg = CodeNode->Reg;
++          IREmit->RemovePostRA(CodeNode);
++          return true;
++        }
++        if (IROp->Op == OP_OR && LastOp->Op == OP_LSHL) {
++          IREmit->SetWriteCursorBefore(CodeNode);
++          auto NewOp = IREmit->_Orlshl(IROp->Size, OtherArg, ShiftedArg, Amt);
++          NewOp.Node->Reg = CodeNode->Reg;
++          IREmit->RemovePostRA(CodeNode);
++          return true;
++        }
++        if (IROp->Op == OP_OR && LastOp->Op == OP_LSHR) {
++          IREmit->SetWriteCursorBefore(CodeNode);
++          auto NewOp = IREmit->_Orlshr(IROp->Size, OtherArg, ShiftedArg, Amt);
++          NewOp.Node->Reg = CodeNode->Reg;
++          IREmit->RemovePostRA(CodeNode);
++          return true;
++        }
++      }
++    }
++  }
++
+   // Merge moves that are immediately consumed.
+   //
+   // x86 code inserts such moves to workaround x86's 2-address code. Because
+@@ -716,6 +856,9 @@
+         }
+       }
+ 
++      uint32_t LastNodeUseCount = 0;
++      int LastNodeArgIdx = -1;
++      bool LastNodeKilled = false;
+       for (int s = 0; s < NumArgs; ++s) {
+         if (IROp->Args[s].IsInvalid()) {
+           continue;
+@@ -724,6 +867,13 @@
+         bool Kill = IROp->Args[s].HasKill();
+         IROp->Args[s].ClearKill();
+         Ref Node = IR->GetNode(IROp->Args[s]);
++        if (Node == LastNode) {
++          ++LastNodeUseCount;
++          LastNodeArgIdx = s;
++          if (Kill) {
++            LastNodeKilled = true;
++          }
++        }
+         auto ID = IR->GetID(Node).Value;
+         auto Reg = SSAToReg[ID];
+ 
+@@ -737,15 +887,17 @@
+         }
+       }
+ 
++      const uint32_t SpillSlotsBefore = IR->GetHeader()->SpillSlots;
+       // Assign destinations.
+       if (GetHasDest(IROp->Op) && PhysicalRegister(CodeNode).IsInvalid()) {
+         AssignReg(IROp, BlockIROp, CodeNode, IROp);
+       }
++      const bool DidSpill = (IR->GetHeader()->SpillSlots != SpillSlotsBefore);
+ 
+       if (IsTrivial(CodeNode, IROp)) {
+         // Delete instructions that only exist for RA
+         IREmit->RemovePostRA(CodeNode);
+-      } else if (LastNode && TryPostRAMerge(LastNode, CodeNode, IROp)) {
++      } else if (LastNode && TryPostRAMerge(LastNode, CodeNode, IROp, LastNodeUseCount, LastNodeArgIdx, LastNodeKilled, DidSpill)) {
+         // Merge adjacent instructions
+         IREmit->RemovePostRA(LastNode);
+         LastNode = nullptr;

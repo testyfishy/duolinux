@@ -1,26 +1,18 @@
 /*
- * duo_sched.c (Phase C v2.4) — Unified SM6125 Heterogeneous Scheduler & Memory Shim (libduo_sched.so)
+ * duo_sched.c (Wave 7 v3.0) — Unified SM6125 Heterogeneous Scheduler & Memory Shim (libduo_sched.so)
  *
- * Phase C additions over Phase A v1:
- *   1. Remaps hardcoded 4-core little-cluster affinity calls (e.g. R36S ports like nfsu2.aarch64
- *      calling sched_setaffinity(1-3)) onto BIG Cortex-A73 cores (4-7) for non-background threads,
- *      while keeping anti-collision BIG pins (game@4, render@5, present/gdrv@6-7) intact.
- *   2. Expanded universal A53 0-3 background/audio/IO/shader allowlist for Tier-1 native runtimes
- *      (NW.js/Chromium AudioThread/Media/ThreadPool, JVM Audio/GC, Godot3 AudioServer, RetroArch, NFSU2)
- *      plus Wine/Unity/Steam async helpers (SteamNetwork, XAudio, FMOD, wine_threadpool/rpcrt4/sechost,
- *      AsyncReadManage, Preload Manager, UnityWebRequest).
- *   3. Safe THP auto-guard: disables mmap THP interception on Chromium/NW.js/Electron (PartitionAlloc)
- *      and JVM (ZGC manages its own pages) unless DUO_SCHED_THP=1 is explicitly forced.
- *   4. v2.3 Core-4 main-thread anti-collision (DUO_SCHED_MAIN_PIN, default = DUO_SCHED_NO_NTSYNC):
- *      triggered when dxvk-cs spawns in a non-NTSync real-Steam game process (where wineserver@6,
- *      dxvk-cs@5, dxvk-submit@7 occupy Cores 5-7), pinning main thread getpid() exclusively onto Core 4
- *      while leaving /dev/ntsync multi-core workloads (3DMark 4-thread Physics, FFVI 3-worker IL2CPP,
- *      duobench_cpu_x64) 100% free across all 4 BIG A73 cores (4-7)!
- *   5. v2.4 Optional DXVK shader compiler A53 offload (DUO_SCHED_SHADER_A53, default 0/OFF):
- *      gates offloading dxvk-shader* compile threads (e.g. DXVK 3.x dxvk-shader-l/n/h) to LITTLE
- *      A53 cores 0-3 behind DUO_SCHED_SHADER_A53=1 (proven OFF by Wave 1 A/B: A53=1 regressed FFVI
- *      Walking 1%L -19.2% & SD +40.9%), while keeping DXVK async disk-cache I/O threads (dxvk-cache)
- *      on A53s alongside disk_cache. */
+ * Wave 7 v3.0 additions over Phase C v2.4:
+ *   6. Complete emulator background-thread offload from live SM6125 thread audits:
+ *      - Dolphin: offloads WaylandEventThr, libusb_event/thread, Analytics, GameList Tracke,
+ *        SDL Hotplug, evdev cleanup/Hotplug, Wiimote Scannin/Pool, Savestate Worke, Memcard Slot,
+ *        Asset Loader, resource-worker to LITTLE A53 0-3 (fixes Asset Loader / resource-worker
+ *        colliding on Core 5 with Video thread!). Also moves Dolphin Qt GUI main thread to A53 0-3
+ *        once CPU thread starts (DUO_SCHED_GUI_A53=1), matching Azahar's LaunchQtFrontend isolation.
+ *      - PPSSPP v2.0.1: offloads PoolW IO 8..23, SDLPw*, module-rt, FlushMemInfo, IO to A53 0-3.
+ *      - Azahar: detects azahar process (defers BIG core pinning to Azahar's own Arch-3 pin table
+ *        so CPUCore1_DSP stays on Core 5), offloads azahar:traceq0 to A53 0-3, and exposes
+ *        DUO_SCHED_AZAHAR_SHADER_MODE=0|1|2 (0=passthrough Core 5, 1=A53 0-3, 2=BIG 6-7) to
+ *        eliminate the 4x Shader workers collision on Core 5 with CPUCore1+DSP. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -86,6 +78,8 @@ static char g_cpulist[64] = "4-7\n";
 static cpu_set_t g_a53_mask;
 static int g_a53_mask_valid = 0;
 static int g_is_wine = 0;
+static int g_is_dolphin = 0;
+static int g_is_azahar = 0;
 static int g_is_managed_mem = 0;
 static int g_steam_contain = 1;
 static int g_is_steam_daemon = 0;
@@ -94,6 +88,10 @@ static int g_steam_uclamp_max = 384;
 static int g_disable_ntsync = 0;
 static int g_offload_unity_workers = 0;
 static int g_shader_a53 = 0;
+static int g_gui_a53 = 0;
+static volatile int g_gui_pinned_a53 = 0;
+static int g_dolphin_aggr = 0;
+static int g_azahar_shader_mode = 2;
 
 static int ci_strstr(const char *hay, const char *needle) {
     if (!hay || !needle || !*needle) return 0;
@@ -234,6 +232,12 @@ static void init_sched(void) {
             ci_strstr(cmdline, ".exe") || getenv("WINEPREFIX") != NULL) {
             g_is_wine = 1;
         }
+        if (strcmp(comm, "dolphin-emu") == 0 || ci_strstr(cmdline, "dolphin-emu")) {
+            g_is_dolphin = 1;
+        }
+        if (strcmp(comm, "azahar") == 0 || ci_strstr(cmdline, "/azahar")) {
+            g_is_azahar = 1;
+        }
         if (strcmp(comm, "nw") == 0 || strcmp(comm, "electron") == 0 ||
             strcmp(comm, "java") == 0 || sw(comm, "chrome")) {
             g_is_managed_mem = 1;
@@ -245,10 +249,17 @@ static void init_sched(void) {
     g_disable_ntsync = env_flag("DUO_SCHED_NO_NTSYNC", 0);
     g_offload_unity_workers = env_flag("DUO_SCHED_OFFLOAD_UNITY_WORKERS", g_disable_ntsync);
     g_shader_a53 = env_flag("DUO_SCHED_SHADER_A53", 0);
-    g_big_pin = env_flag("DUO_SCHED_BIG_PIN", g_is_wine ? 0 : 1);
+    g_gui_a53 = env_flag("DUO_SCHED_GUI_A53", 0);
+    g_dolphin_aggr = env_flag("DUO_SCHED_DOLPHIN_AGGR", 0);
+    const char *az_sm = getenv("DUO_SCHED_AZAHAR_SHADER_MODE");
+    if (az_sm && *az_sm) {
+        int m = atoi(az_sm);
+        if (m >= 0 && m <= 2) g_azahar_shader_mode = m;
+    }
+    g_big_pin = env_flag("DUO_SCHED_BIG_PIN", (g_is_wine || g_is_azahar) ? 0 : 1);
     g_dxvk_pin = env_flag("DUO_SCHED_DXVK_PIN", 1);
     g_main_pin = env_flag("DUO_SCHED_MAIN_PIN", g_disable_ntsync);
-    g_remap_little = env_flag("DUO_SCHED_REMAP_LITTLE", g_is_wine ? 0 : 1);
+    g_remap_little = env_flag("DUO_SCHED_REMAP_LITTLE", (g_is_wine || g_is_azahar) ? 0 : 1);
     g_timerslack = env_flag("DUO_SCHED_TIMERSLACK", 1);
     g_asym_uclamp = env_flag("DUO_SCHED_ASYM_UCLAMP", 0);
 
@@ -387,7 +398,16 @@ static int is_a53_background(const char *name) {
         sw(name, "gmain") || sw(name, "dconf") || sw(name, "Signal Dispatch") ||
         strstr(name, ":disk$") || strstr(name, ":shlo") || strstr(name, ":sh0") ||
         strstr(name, ":sh1") || strstr(name, ":sh2") || strstr(name, ":sh3") ||
-        strstr(name, ":traceq")) {
+        strstr(name, ":traceq") ||
+        /* Wave 7 v3.0: Dolphin live-audited pure I/O/USB/hotplug/Wiimote/savestate background threads */
+        sw(name, "libusb") || strcmp(name, "Analytics") == 0 ||
+        sw(name, "GameList Track") || sw(name, "SDL Hotplug") || sw(name, "evdev ") ||
+        sw(name, "Wiimote ") || sw(name, "Savestate Work") || sw(name, "Memcard Slot") ||
+        sw(name, "Play Time") ||
+        (g_dolphin_aggr && (sw(name, "WaylandEvent") || sw(name, "Asset Loader") || sw(name, "resource-worker"))) ||
+        /* Wave 7 v3.0: PPSSPP v2.0.1 live-audited IO/audio/PipeWire threads */
+        sw(name, "PoolW IO") || sw(name, "SDLPw") || sw(name, "module-rt") ||
+        sw(name, "FlushMemInfo") || strcmp(name, "IO") == 0) {
         return 1;
     }
     return 0;
@@ -454,6 +474,28 @@ static void classify_and_apply(pid_t tid, const char *name) {
         return;
     }
 
+    /* 1.2. Wave 7 v3.0: Azahar Shader workers collision fix (4x threads on Core 5 with CPUCore1+DSP) */
+    if (g_is_azahar && g_azahar_shader_mode > 0 && sw(name, "Shader worker")) {
+        if (g_azahar_shader_mode == 1 && g_a53_mask_valid) {
+            if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
+                t_offloaded_a53 = 1;
+            }
+            apply_uclamp_force(tid, 0, 1024);
+            return;
+        } else if (g_azahar_shader_mode == 2) {
+            cpu_set_t sset;
+            CPU_ZERO(&sset);
+            CPU_SET(6, &sset);
+            CPU_SET(7, &sset);
+            if (syscall(SYS_sched_setaffinity, tid, sizeof(sset), &sset) == 0 && is_self) {
+                t_pinned_big = 1;
+                t_big_mask = sset;
+            }
+            apply_uclamp_force(tid, 512, 1024);
+            return;
+        }
+    }
+
     /* 1.5. Global DXVK thread anti-collision (keeps Core 4 uncontested for main game thread
      *      and Core 6 free for non-NTSync wineserver: dxvk-cs@5, dxvk-submit/queue/frame@7). */
     if (g_dxvk_pin && !g_is_steam_daemon) {
@@ -499,6 +541,14 @@ static void classify_and_apply(pid_t tid, const char *name) {
         CPU_SET(4, &set);
         matched = 1;
         hottest = 1;
+        /* Wave 7 v3.0: Once Dolphin CPU thread starts, offload Qt GUI main thread off Core 4 onto A53 0-3 */
+        if (g_is_dolphin && g_gui_a53 && g_a53_offload && g_a53_mask_valid &&
+            !__atomic_exchange_n(&g_gui_pinned_a53, 1, __ATOMIC_ACQ_REL)) {
+            pid_t main_tid = getpid();
+            if (main_tid != (pid_t)syscall(SYS_gettid)) {
+                syscall(SYS_sched_setaffinity, main_tid, sizeof(g_a53_mask), &g_a53_mask);
+            }
+        }
     } else if (strcmp(name, "Video thread") == 0 || strcmp(name, "GS") == 0 ||
                strcmp(name, "render") == 0 || sw(name, "dxvk-cs")) {
         CPU_SET(5, &set);
@@ -638,7 +688,7 @@ int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
     if (is_self) {
         if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_a53_mask), &g_a53_mask);
-        if (t_pinned_big && (g_big_pin || g_dxvk_pin))
+        if (t_pinned_big && (g_big_pin || g_dxvk_pin || g_azahar_shader_mode == 2))
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(t_big_mask), &t_big_mask);
         if (g_main_pin && __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE) &&
             (pid_t)syscall(SYS_gettid) == getpid()) {
@@ -668,7 +718,7 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t 
     if (pthread_equal(thread, pthread_self())) {
         if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
             return syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask) == 0 ? 0 : errno;
-        if (t_pinned_big && (g_big_pin || g_dxvk_pin))
+        if (t_pinned_big && (g_big_pin || g_dxvk_pin || g_azahar_shader_mode == 2))
             return syscall(SYS_sched_setaffinity, 0, sizeof(t_big_mask), &t_big_mask) == 0 ? 0 : errno;
         cpu_set_t remapped;
         if (maybe_remap_little_to_big(cpusetsize, cpuset, &remapped))

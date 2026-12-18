@@ -614,6 +614,7 @@ def main() -> int:
     env.setdefault("DUO_TU_IR3_SCHED_PRESSURE", "2")
     env.setdefault("DUO_FEX_A73_FP_MODE", "3")
     env.setdefault("DUO_FEX_A73_W5", "2")
+    env.setdefault("DUO_FEX_A73_W7", "2")
     env.setdefault("DXVK_FILTER_DEVICE_NAME", "Turnip")
     env.setdefault("MESA_VK_DEVICE_SELECT", "5143:6010000")
     env.setdefault("MESA_VK_ENABLE_SUBMIT_THREAD", "false")

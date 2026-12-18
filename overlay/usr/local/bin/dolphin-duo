@@ -74,11 +74,11 @@ if [ -n "${DUO_DOLPHIN_BIN:-}" ]; then
     DOLPHIN_BIN="$DUO_DOLPHIN_BIN"
 elif [ -x /opt/dolphin-duo/bin/dolphin-emu ]; then
     DOLPHIN_BIN="/opt/dolphin-duo/bin/dolphin-emu"
-    if [ -d /opt/dolphin-duo/lib ]; then
-        export LD_LIBRARY_PATH="/opt/dolphin-duo/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    fi
 else
     DOLPHIN_BIN="/usr/games/dolphin-emu"
+fi
+if [ -d /opt/dolphin-duo/lib ]; then
+    export LD_LIBRARY_PATH="/opt/dolphin-duo/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 if [ ! -x "$DOLPHIN_BIN" ]; then
     DOLPHIN_BIN="$(command -v dolphin-emu || true)"
@@ -203,17 +203,33 @@ case "$PRESET" in
 esac
 
 # Build Dolphin arguments:
+# - Upstream Dolphin Qt6 may default to xcb even when QT_QPA_PLATFORM=wayland unless -platform wayland
+#   is passed explicitly on argv; prepend it automatically when Wayland WSI is selected.
 # - If called with a ROM path (first arg does not start with '-'), launch directly in batch fullscreen mode
 # - If caller already passed Dolphin flags (e.g. -b, -e, -C, --help), forward verbatim
+QT_PLAT_ARGS=()
+if [ "${QT_QPA_PLATFORM:-}" = "wayland" ]; then
+    HAS_PLAT_ARG=0
+    for arg in "$@"; do
+        if [ "$arg" = "-platform" ] || [[ "$arg" == -platform=* ]]; then
+            HAS_PLAT_ARG=1
+            break
+        fi
+    done
+    if [ "$HAS_PLAT_ARG" -eq 0 ]; then
+        QT_PLAT_ARGS=(-platform wayland)
+    fi
+fi
+
 DOLPHIN_ARGS=()
 if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
     if [ "$IS_WII_ROM" -eq 1 ]; then
-        DOLPHIN_ARGS=(-b -C Dolphin.Core.SIDevice0=0 -C GFX.Hardware.VSync=False -C GFX.Hacks.ImmediateXFBEnable=True "${EXTRA_PRESET_ARGS[@]}" -e "$@")
+        DOLPHIN_ARGS=("${QT_PLAT_ARGS[@]}" -b -C Dolphin.Core.SIDevice0=0 -C GFX.Hardware.VSync=False -C GFX.Hacks.ImmediateXFBEnable=True "${EXTRA_PRESET_ARGS[@]}" -e "$@")
     else
-        DOLPHIN_ARGS=(-b -C GFX.Hardware.VSync=True -C GFX.Hacks.ImmediateXFBEnable=False "${EXTRA_PRESET_ARGS[@]}" -e "$@")
+        DOLPHIN_ARGS=("${QT_PLAT_ARGS[@]}" -b -C GFX.Hardware.VSync=True -C GFX.Hacks.ImmediateXFBEnable=False "${EXTRA_PRESET_ARGS[@]}" -e "$@")
     fi
 else
-    DOLPHIN_ARGS=("${EXTRA_PRESET_ARGS[@]}" "$@")
+    DOLPHIN_ARGS=("${QT_PLAT_ARGS[@]}" "${EXTRA_PRESET_ARGS[@]}" "$@")
 fi
 
 # When libduo_sched.so / libduo_dolphin_opt.so pins threads internally, skip outer taskset -c 4-7 so Audio/Hotkey reach A53 0-3

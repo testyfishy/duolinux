@@ -107,5 +107,14 @@ if [ "$UCLAMP_MIN" -gt 0 ] && command -v uclampset >/dev/null 2>&1; then
     uclampset -m "$UCLAMP_MIN" -p $$ >/dev/null 2>&1 || true
 fi
 
-# Pin game/emulator to the 4 BIG Cortex-A73 cores (CPUs 4-7); background OS daemons remain on LITTLE (0-3)
-taskset -c 4-7 "$@"
+# Pin game/emulator to the 4 BIG Cortex-A73 cores (CPUs 4-7) by default; background OS daemons remain on LITTLE (0-3).
+# Honor DUO_GAMEMODE_NO_TASKSET=1 (used by ps2-duo, dolphin-duo, vita3k-duo when internal big.LITTLE
+# controllers or libduo_sched.so partition hot threads onto A73 4-7 and helpers onto A53 0-3!) and
+# optional DUO_GAMEMODE_CPUS override (e.g. 0-7 or 2-7).
+if [ "${DUO_GAMEMODE_NO_TASKSET:-0}" = "1" ]; then
+    "$@"
+elif [ -n "${DUO_GAMEMODE_CPUS:-}" ]; then
+    taskset -c "$DUO_GAMEMODE_CPUS" "$@"
+else
+    taskset -c 4-7 "$@"
+fi

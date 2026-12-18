@@ -25,6 +25,9 @@ export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mesa_shader_cache}"
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/10_freedreno_a610.json}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+if [ -d /opt/ppsspp/lib ]; then
+    export LD_LIBRARY_PATH="/opt/ppsspp/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 
 # Novel CPU Wave 2 (N5-2): scoped libjemalloc 5.3 (-3.9% A73 IPI1 shootdowns, -2.5 MiB RSS, 0 faults)
 export DUO_PPSSPP_JEMALLOC="${DUO_PPSSPP_JEMALLOC:-1}"
