@@ -1,0 +1,449 @@
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -408,9 +408,12 @@
+         CHIP.A6XX,
+         # The blob tiles R8 without UBWC, and 8bpp UBWC produces garbled
+         # textures in GL on Adreno 610. Live SM6125 silicon probing verified
+-        # 16-bit storage (107.2/115.6 GFLOPS FP16) and fragment double-size
+-        # waves (THREAD128) with 0 faults when preserving A610's compute
+-        # SP_PS_WAVE_CNTL quirk (see 0003-freedreno-a610-cs-wave-cntl-quirk).
++        # 16-bit storage (107.2/115.6 GFLOPS FP16), fragment double-size
++        # waves (THREAD128) with A610's compute SP_PS_WAVE_CNTL quirk,
++        # early preamble (with prede_nop_quirk), and QUARTER GMEM CCU color
++        # cache fraction (reclaiming GMEM tile capacity) with 0 faults across
++        # 3DMark and PPSSPP stress. Keep has_fs_tex_prefetch inherited False
++        # from a6xx_gen1_low (causes GPU rb0 lockup in PPSSPP).
+         [a6xx_base, a6xx_gen1_low,
+          GPUProps(prim_alloc_threshold = 0x3,
+                   has_8bpp_ubwc = False,
+@@ -420,7 +423,10 @@
+                   has_lrz_dir_tracking = True,
+                   lrz_track_quirk = True,
+                   has_lrz_feedback = True,
+-                  cs_threadsize_via_ps_wave_cntl = True)],
++                  cs_threadsize_via_ps_wave_cntl = True,
++                  has_early_preamble = True,
++                  prede_nop_quirk = True,
++                  gmem_ccu_color_cache_fraction = CCUColorCacheFraction.QUARTER.value)],
+         num_ccu = 1,
+         tile_align_w = 32,
+         tile_align_h = 16,
+--- a/src/freedreno/ir3/ir3_disk_cache.cpp
++++ b/src/freedreno/ir3/ir3_disk_cache.cpp
+@@ -76,6 +76,16 @@
+       if (duo_w5_key[1] || duo_w5_key[2] || duo_w5_key[3])
+          _mesa_blake3_update(&ctx, duo_w5_key, sizeof(duo_w5_key));
+    }
++   {
++      /* Isolate ir3 disk cache across DuoLinux Wave 8 post-RA scheduler env A/B runs */
++      const char *e_ps = getenv("DUO_TU_IR3_POSTSCHED");
++      uint32_t duo_w8_key[2] = {
++         0x57384455u,
++         (e_ps && e_ps[0] != '\0' && e_ps[0] != '0') ? (atoi(e_ps) >= 2 ? 2u : 1u) : 0u,
++      };
++      if (duo_w8_key[1])
++         _mesa_blake3_update(&ctx, duo_w8_key, sizeof(duo_w8_key));
++   }
+    _mesa_blake3_final(&ctx, blake3);
+ 
+    char timestamp[BLAKE3_HEX_LEN];
+--- a/src/freedreno/ir3/ir3_postsched.c
++++ b/src/freedreno/ir3/ir3_postsched.c
+@@ -6,6 +6,8 @@
+  *    Rob Clark <robclark@freedesktop.org>
+  */
+ 
++#include <stdlib.h>
++
+ #include "util/dag.h"
+ #include "util/u_math.h"
+ 
+@@ -51,8 +53,54 @@
+    struct dag *dag;
+ 
+    struct list_head unscheduled_list; /* unscheduled instructions */
++
++   /* DuoLinux Wave 8: DUO_TU_IR3_POSTSCHED (0=upstream, 1=1.5x soft sy/ss delay,
++    * 2=2.0x soft sy/ss delay + early zero-delay sy/ss producer issue) active only
++    * on gen>=6 small-regfile (reg_size_vec4<=48) GPUs like Adreno 610.
++    */
++   int duo_postsched;
+ };
+ 
++static int
++duo_tu_ir3_postsched_mode(void)
++{
++   static int cached = -1;
++   if (cached < 0) {
++      const char *e = getenv("DUO_TU_IR3_POSTSCHED");
++      if (!e || e[0] == '\0' || e[0] == '0') {
++         cached = 0;
++      } else {
++         int v = atoi(e);
++         cached = (v >= 2) ? 2 : 1;
++      }
++   }
++   return cached;
++}
++
++static unsigned
++postsched_soft_ss_delay(struct ir3_postsched_ctx *ctx,
++                        struct ir3_instruction *instr)
++{
++   unsigned d = soft_ss_delay(instr);
++   if (ctx->duo_postsched == 1)
++      d = (d * 3 + 1) / 2;
++   else if (ctx->duo_postsched >= 2)
++      d = d * 2;
++   return d;
++}
++
++static unsigned
++postsched_soft_sy_delay(struct ir3_postsched_ctx *ctx,
++                        struct ir3_instruction *instr)
++{
++   unsigned d = soft_sy_delay(instr, ctx->block->shader);
++   if (ctx->duo_postsched == 1)
++      d = (d * 3 + 1) / 2;
++   else if (ctx->duo_postsched >= 2)
++      d = d * 2;
++   return d;
++}
++
+ struct ir3_postsched_node {
+    struct dag_node dag; /* must be first for util_dynarray_foreach */
+    struct list_head false_dep_link;
+@@ -128,7 +176,7 @@
+       return;
+ 
+    if (is_ss_producer(instr)) {
+-      bd->ss_delay = soft_ss_delay(instr);
++      bd->ss_delay = postsched_soft_ss_delay(ctx, instr);
+    } else if (has_ss_src(instr)) {
+       bd->ss_delay = 0;
+    } else if (bd->ss_delay > 0) {
+@@ -136,7 +184,7 @@
+    }
+ 
+    if (is_sy_producer(instr)) {
+-      bd->sy_delay = soft_sy_delay(instr, ctx->block->shader);
++      bd->sy_delay = postsched_soft_sy_delay(ctx, instr);
+    } else if (has_sy_src(instr)) {
+       bd->sy_delay = 0;
+    } else if (bd->sy_delay > 0) {
+@@ -232,6 +280,35 @@
+       return chosen->instr;
+    }
+ 
++   /* DuoLinux Wave 8 (DUO_TU_IR3_POSTSCHED=2): launch zero-delay sy/ss
++    * producers before unrelated bary.f inputs so remaining inputs help hide
++    * texture/SFU latency on 1-SP Adreno 610, while never jumping ahead of a
++    * ready kill/demote.
++    */
++   if (ctx->duo_postsched >= 2) {
++      bool has_ready_kill = false;
++      foreach_sched_node (n, &ctx->dag->heads) {
++         if (node_delay(ctx, n) == 0 && is_kill_or_demote(n->instr)) {
++            has_ready_kill = true;
++            break;
++         }
++      }
++      if (!has_ready_kill) {
++         foreach_sched_node (n, &ctx->dag->heads) {
++            if (node_delay_soft(ctx, n) > 0)
++               continue;
++            if (!(is_sy_producer(n->instr) || is_ss_producer(n->instr)))
++               continue;
++            if (!chosen || (chosen->max_delay < n->max_delay))
++               chosen = n;
++         }
++         if (chosen) {
++            di(chosen->instr, "csp: chose (duo w8 early sfu/tex)");
++            return chosen->instr;
++         }
++      }
++   }
++
+    /* Try to schedule inputs with a higher priority, if possible, as
+     * the last bary.f unlocks varying storage to unblock more VS
+     * warps.
+@@ -590,12 +667,12 @@
+       unsigned ss_delay = 0;
+ 
+       if (child->has_sy_src && is_sy_producer(n->instr)) {
+-         sy_delay = soft_sy_delay(n->instr, ctx->block->shader);
++         sy_delay = postsched_soft_sy_delay(ctx, n->instr);
+       }
+ 
+       if (child->has_ss_src &&
+           needs_ss(ctx->v->compiler, n->instr, child->instr)) {
+-         ss_delay = soft_ss_delay(n->instr);
++         ss_delay = postsched_soft_ss_delay(ctx, n->instr);
+       }
+ 
+       delay = MAX3(delay, sy_delay, ss_delay);
+@@ -850,6 +927,9 @@
+       .mem_ctx = ralloc_context(NULL),
+    };
+ 
++   if (ir->compiler->gen >= 6 && ir->compiler->reg_size_vec4 <= 48)
++      ctx.duo_postsched = duo_tu_ir3_postsched_mode();
++
+    cleanup_self_movs(ir);
+ 
+    foreach_block (block, &ir->block_list) {
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1107,6 +1107,21 @@
+       }
+    } bandwidth;
+ 
++   /* DuoLinux Wave 8: DUO_TU_AUTOTUNE_FAST_LOCK (0=upstream, 1=fast-lock + zero post-lock metrics,
++    * 2=fast-lock + zero post-lock metrics + 1-in-600 periodic re-probe).
++    */
++   static int fast_lock_mode()
++   {
++      static int cached = []() -> int {
++         const char *e = getenv("DUO_TU_AUTOTUNE_FAST_LOCK");
++         if (!e || e[0] == '\0' || e[0] == '0')
++            return 0;
++         int v = atoi(e);
++         return v >= 2 ? 2 : (v >= 1 ? 1 : 0);
++      }();
++      return cached;
++   }
++
+    /** Profiled Algorithms **/
+    struct profiled_algo {
+     private:
+@@ -1115,8 +1130,9 @@
+       constexpr static uint32_t PROBABILITY_PREFER_SYSMEM = 80, PROBABILITY_PREFER_GMEM = 20;
+ 
+       std::atomic<uint32_t> sysmem_probability = PROBABILITY_MID;
+-      bool should_reset = false; /* If true, will reset sysmem_probability before next update. */
+-      bool locked = false;       /* If true, the probability will no longer be updated. */
++      bool should_reset = false;              /* If true, will reset sysmem_probability before next update. */
++      std::atomic<bool> locked{false};        /* If true, the probability will no longer be updated. */
++      std::atomic<uint32_t> locked_uses{0};   /* Used for 1-in-600 re-probe when fast_lock == 2. */
+       uint64_t seed[2] { 0x3bffb83978e24f88, 0x9238d5d56c71cd35 };
+ 
+       bool is_sysmem_winning = false;
+@@ -1128,14 +1144,53 @@
+          seed[1] = hash;
+       }
+ 
+-      void update(rp_history &history, bool immediate)
++      bool is_locked() const
+       {
+-         if (locked)
+-            return;
++         return locked.load(std::memory_order_acquire);
++      }
++
++      bool should_skip_tracking(int fast_lock)
++      {
++         if (!is_locked())
++            return false;
++         if (fast_lock >= 2) {
++            uint32_t uses = locked_uses.fetch_add(1, std::memory_order_relaxed) + 1;
++            if ((uses % 600u) == 0u)
++               return false;
++         }
++         return true;
++      }
+ 
++      void update(rp_history &history, bool immediate)
++      {
++         const int fast_lock = fast_lock_mode();
+          auto &sysmem_ema = history.sysmem_rp_average;
+          auto &gmem_ema = history.gmem_rp_average;
+          uint32_t sysmem_prob = sysmem_probability.load(std::memory_order_relaxed);
++         bool lock_now = false;
++
++         if (locked.load(std::memory_order_relaxed)) {
++            if (fast_lock < 2)
++               return;
++
++            /* Periodic 1-in-600 re-probe: only unlock if the locked mode regressed >=15% behind the alternate EMA. */
++            uint64_t avg_sysmem = sysmem_ema.get();
++            uint64_t avg_gmem = gmem_ema.get();
++            bool regressed = false;
++            if (sysmem_prob >= PROBABILITY_MAX && avg_gmem > 0 && avg_sysmem > avg_gmem)
++               regressed = (100 * (avg_sysmem - avg_gmem)) / avg_gmem >= 15;
++            else if (sysmem_prob == 0 && avg_sysmem > 0 && avg_gmem > avg_sysmem)
++               regressed = (100 * (avg_gmem - avg_sysmem)) / avg_sysmem >= 15;
++
++            if (!regressed)
++               return;
++
++            sysmem_prob = (avg_gmem < avg_sysmem) ? PROBABILITY_PREFER_GMEM : PROBABILITY_PREFER_SYSMEM;
++            sysmem_probability.store(sysmem_prob, std::memory_order_relaxed);
++            locked.store(false, std::memory_order_release);
++            return;
++         }
++
+          if (immediate) {
+             /* Try to immediately resolve the probability, this is useful for CI running a single trace of frames where
+              * the probabilites aren't expected to change from run to run. This environment also gives us a best case
+@@ -1148,10 +1203,11 @@
+                sysmem_prob = 0;
+             } else {
+                sysmem_prob = gmem_ema.get() < sysmem_ema.get() ? 0 : PROBABILITY_MAX;
+-               locked = true;
++               lock_now = true;
+             }
+          } else {
+-            if (sysmem_ema.count < MIN_PROFILE_DURATION_COUNT || gmem_ema.count < MIN_PROFILE_DURATION_COUNT) {
++            const uint32_t min_profile_count = (fast_lock >= 1) ? 4 : MIN_PROFILE_DURATION_COUNT;
++            if (sysmem_ema.count < min_profile_count || gmem_ema.count < min_profile_count) {
+                /* Not enough data to make a decision, bias towards least used. */
+                sysmem_prob = sysmem_ema.count < gmem_ema.count ? PROBABILITY_PREFER_SYSMEM : PROBABILITY_PREFER_GMEM;
+                should_reset = true;
+@@ -1180,55 +1236,77 @@
+                      sysmem_prob = MIN2(sysmem_prob + SLOW_STEP_DELTA, SLOW_MAX_PROBABILITY);
+                }
+ 
+-               /* If the RP duration exceeds a certain minimum duration threshold (i.e. has a large impact on frametime)
+-                * and the percentage difference between the modes is large enough, we lock into the optimal mode. This
+-                * avoids performance hazards from switching to an extremely suboptimal mode even if done very rarely.
+-                * Note: Due to the potentially huge negative impact of a bad lock, this is a very conservative check.
+-                */
+-               constexpr uint32_t MIN_LOCK_DURATION_COUNT = 15;
+-               constexpr uint64_t MIN_LOCK_THRESHOLD = GPU_TICKS_PER_US * 1'000; /* 1ms */
+-               constexpr uint32_t LOCK_PERCENT_DIFF = 30;
+-               constexpr uint64_t LOCK_TIME_WINDOW_NS = 30'000'000'000; /* 30s */
+-
+-               uint64_t now = os_time_get_nano();
+-               bool current_sysmem_winning = avg_sysmem < avg_gmem;
+-
+-               if (winning_since_ts == 0 || current_sysmem_winning != is_sysmem_winning) {
+-                  winning_since_ts = now;
+-                  is_sysmem_winning = current_sysmem_winning;
+-               }
+-
+-               bool has_resolved = sysmem_prob == SLOW_MAX_PROBABILITY || sysmem_prob == SLOW_MIN_PROBABILITY;
+-               bool enough_samples =
+-                  sysmem_ema.count >= MIN_LOCK_DURATION_COUNT && gmem_ema.count >= MIN_LOCK_DURATION_COUNT;
+                uint64_t min_avg = MIN2(avg_sysmem, avg_gmem);
+                uint64_t max_avg = MAX2(avg_sysmem, avg_gmem);
+-               uint64_t percent_diff = (100 * (max_avg - min_avg)) / min_avg;
++               uint64_t percent_diff = min_avg > 0 ? (100 * (max_avg - min_avg)) / min_avg : 100;
+ 
+-               if (has_resolved && enough_samples && max_avg >= MIN_LOCK_THRESHOLD &&
+-                   percent_diff >= LOCK_PERCENT_DIFF && (now - winning_since_ts) >= LOCK_TIME_WINDOW_NS) {
+-                  if (avg_gmem < avg_sysmem)
+-                     sysmem_prob = 0;
+-                  else
+-                     sysmem_prob = 100;
+-                  locked = true;
++               if (fast_lock >= 1) {
++                  /* DuoLinux Wave 8 fast-lock: converge in ~0.25s without the 30s/1ms/30% barriers. */
++                  if (sysmem_ema.count >= 5 && gmem_ema.count >= 5 &&
++                      (percent_diff >= 3 || (sysmem_ema.count + gmem_ema.count) >= 16)) {
++                     sysmem_prob = (avg_gmem < avg_sysmem) ? 0 : PROBABILITY_MAX;
++                     lock_now = true;
++                  }
++               } else {
++                  /* If the RP duration exceeds a certain minimum duration threshold (i.e. has a large impact on frametime)
++                   * and the percentage difference between the modes is large enough, we lock into the optimal mode. This
++                   * avoids performance hazards from switching to an extremely suboptimal mode even if done very rarely.
++                   * Note: Due to the potentially huge negative impact of a bad lock, this is a very conservative check.
++                   */
++                  constexpr uint32_t MIN_LOCK_DURATION_COUNT = 15;
++                  constexpr uint64_t MIN_LOCK_THRESHOLD = GPU_TICKS_PER_US * 1'000; /* 1ms */
++                  constexpr uint32_t LOCK_PERCENT_DIFF = 30;
++                  constexpr uint64_t LOCK_TIME_WINDOW_NS = 30'000'000'000; /* 30s */
++
++                  uint64_t now = os_time_get_nano();
++                  bool current_sysmem_winning = avg_sysmem < avg_gmem;
++
++                  if (winning_since_ts == 0 || current_sysmem_winning != is_sysmem_winning) {
++                     winning_since_ts = now;
++                     is_sysmem_winning = current_sysmem_winning;
++                  }
++
++                  bool has_resolved = sysmem_prob == SLOW_MAX_PROBABILITY || sysmem_prob == SLOW_MIN_PROBABILITY;
++                  bool enough_samples =
++                     sysmem_ema.count >= MIN_LOCK_DURATION_COUNT && gmem_ema.count >= MIN_LOCK_DURATION_COUNT;
++
++                  if (has_resolved && enough_samples && max_avg >= MIN_LOCK_THRESHOLD &&
++                      percent_diff >= LOCK_PERCENT_DIFF && (now - winning_since_ts) >= LOCK_TIME_WINDOW_NS) {
++                     if (avg_gmem < avg_sysmem)
++                        sysmem_prob = 0;
++                     else
++                        sysmem_prob = 100;
++                     lock_now = true;
++                  }
+                }
+             }
+          }
+ 
++         /* Store final probability before publishing locked=true (release) so readers observing
++          * is_locked() (acquire) are guaranteed to read the converged probability.
++          */
+          sysmem_probability.store(sysmem_prob, std::memory_order_relaxed);
++         if (lock_now)
++            locked.store(true, std::memory_order_release);
+ 
+          at_log_profiled_h("update%s avg_gmem: %" PRIu64 " us (%" PRIu64 " samples) avg_sysmem: %" PRIu64
+                            " us (%" PRIu64 " samples) = sysmem_probability: %" PRIu32 " locked: %u",
+                            history.hash, immediate ? "-imm" : "", ticks_to_us(gmem_ema.get()), gmem_ema.count,
+-                           ticks_to_us(sysmem_ema.get()), sysmem_ema.count, sysmem_prob, locked);
++                           ticks_to_us(sysmem_ema.get()), sysmem_ema.count, sysmem_prob,
++                           static_cast<unsigned>(locked.load(std::memory_order_relaxed)));
+       }
+ 
+     public:
+       render_mode get_optimal_mode(rp_history &history)
+       {
+          uint32_t l_sysmem_probability = sysmem_probability.load(std::memory_order_relaxed);
+-         bool select_sysmem = (rand_xorshift128plus(seed) % PROBABILITY_MAX) < l_sysmem_probability;
++         bool select_sysmem;
++         if (l_sysmem_probability == 0)
++            select_sysmem = false;
++         else if (l_sysmem_probability >= PROBABILITY_MAX)
++            select_sysmem = true;
++         else
++            select_sysmem = (rand_xorshift128plus(seed) % PROBABILITY_MAX) < l_sysmem_probability;
+          render_mode mode = select_sysmem ? render_mode::SYSMEM : render_mode::GMEM;
+ 
+          at_log_profiled_h("%" PRIu32 "%% sysmem chance, using %s", history.hash, l_sysmem_probability,
+@@ -1970,6 +2048,19 @@
+          history.preempt_optimize.mark_as_latency_sensitive();
+       }
+    }
++
++   /* DuoLinux Wave 8: Once profiled_algo has locked, skip attach_rp_entry() so *rp_ctx remains
++    * nullptr, eliminating post-convergence GPU timestamp packets, BO suballocations, process_entries()
++    * CPU work, and CACHE_FLUSH_TS fence syncs.
++    */
++   const int fast_lock = rp_history::fast_lock_mode();
++   if (fast_lock >= 1 && !early_return_mode &&
++       (config.is_enabled(algorithm::PROFILED) || config.is_enabled(algorithm::PROFILED_IMM)) &&
++       !config.test(mod_flag::PREEMPT_OPTIMIZE) &&
++       history.profiled.should_skip_tracking(fast_lock)) {
++      return history.profiled.get_optimal_mode(history);
++   }
++
+    *rp_ctx = cb_ctx.attach_rp_entry(device, std::move(history_handle), config, rp_state->drawcall_count);
+ 
+    if (config.test(mod_flag::PREEMPT_OPTIMIZE) && history.preempt_optimize.is_latency_sensitive()) {
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -159,6 +159,16 @@
+       if (duo_w5_key[1] || duo_w5_key[2] || duo_w5_key[3])
+          _mesa_blake3_update(&ctx, duo_w5_key, sizeof(duo_w5_key));
+    }
++   {
++      /* Isolate Vulkan pipeline cache across DuoLinux Wave 8 post-RA scheduler env A/B runs */
++      const char *e_ps = getenv("DUO_TU_IR3_POSTSCHED");
++      uint32_t duo_w8_key[2] = {
++         0x57384455u,
++         (e_ps && e_ps[0] != '\0' && e_ps[0] != '0') ? (atoi(e_ps) >= 2 ? 2u : 1u) : 0u,
++      };
++      if (duo_w8_key[1])
++         _mesa_blake3_update(&ctx, duo_w8_key, sizeof(duo_w8_key));
++   }
+    _mesa_blake3_final(&ctx, blake3);
+ 
+    memcpy(uuid, blake3, VK_UUID_SIZE);

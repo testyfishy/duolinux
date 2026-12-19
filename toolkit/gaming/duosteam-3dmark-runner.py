@@ -611,6 +611,8 @@ def main() -> int:
     env.setdefault("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/10_freedreno_a610.json")
     env.setdefault("DUO_TU_FP16_FS", "2")
     env.setdefault("DUO_TU_FP16_MIN_WAVES", "3")
+    env.setdefault("DUO_TU_FP16_SAM", "2")
+    env.setdefault("DUO_TU_IR3_HALF_IO", "1")
     env.setdefault("DUO_TU_IR3_SCHED_PRESSURE", "2")
     env.setdefault("DUO_FEX_A73_FP_MODE", "3")
     env.setdefault("DUO_FEX_A73_W5", "2")
@@ -620,7 +622,8 @@ def main() -> int:
     env.setdefault("MESA_VK_ENABLE_SUBMIT_THREAD", "false")
     env.setdefault("MESA_VK_WSI_PRESENT_MODE", "immediate")
     env.setdefault("TU_DEBUG", "noconform")
-    env.setdefault("TU_AUTOTUNE_ALGO", "profiled")
+    env.setdefault("TU_AUTOTUNE_ALGO", "bandwidth")
+    env.setdefault("DUO_TU_GMEM_BIAS", "-15")
     env.setdefault(
         "DXVK_CONFIG",
         "dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False; dxvk.maxChunkSize = 32; d3d9.maxFrameLatency = 1; d3d11.relaxedBarriers = True",

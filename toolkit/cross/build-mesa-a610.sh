@@ -196,6 +196,11 @@ if [ -f "$WAVE5_PATCH" ] && ! grep -q 'DUO_TU_IR3_SCHED_PRESSURE' src/freedreno/
     echo "Applying $WAVE5_PATCH..."
     patch -p1 < "$WAVE5_PATCH"
 fi
+WAVE8_PATCH="$REPO/patches/mesa/0012-turnip-a610-wave8-hw-unlock-and-autotune.patch"
+if [ -f "$WAVE8_PATCH" ] && ! grep -q 'DUO_TU_AUTOTUNE_FAST_LOCK' src/freedreno/vulkan/tu_autotune.cc; then
+    echo "Applying $WAVE8_PATCH..."
+    patch -p1 < "$WAVE8_PATCH"
+fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than
 # Debian 13 trixie (1.44). wayland-protocols is pure build-time XML compiled by

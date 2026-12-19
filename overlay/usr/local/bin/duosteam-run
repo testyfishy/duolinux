@@ -2613,15 +2613,20 @@ else
         RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
     fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
-    # Phase A/C verified Mesa 26.3.1 Turnip winners (env-overridable via --env or ledger opt-out):
-    # - TU_AUTOTUNE_ALGO=profiled: hardware GPU-timestamp GMEM/sysmem autotune (+2.7% Gfx)
-    # - DUO_TU_FP16_FS=1: guarded driver-side FP16 fragment ALU auto-promotion (+13.7% 3DMark Gfx,
-    #   0 FP16 defects across all 6 tested Steam titles; per-game opt-out via ledger "tuFp16Fs": false)
+    # Phase A/C + Wave 8 verified Mesa 26.3.2-w8 Turnip winners (env-overridable via --env or ledger opt-out):
+    # - TU_AUTOTUNE_ALGO=bandwidth + DUO_TU_GMEM_BIAS=-15: dynamic per-RP bandwidth model with SM6125
+    #   A610 GMEM bias (-15% peak: +588 pts 3DMark Gfx / +8.97% GT2 vs Wave 7 profiled, 0 faults)
+    # - DUO_TU_FP16_FS=2 + DUO_TU_FP16_SAM=2 + DUO_TU_IR3_HALF_IO=1: guarded driver-side FP16 fragment
+    #   ALU + half-precision sam.f16 + half-IO pipeline (pixel-identical Visual QA, 0 faults; respects
+    #   per-game ledger opt-out "tuFp16Fs": false; scoped to DXVK/Vulkan Steam titles, not emulators)
     if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ] || [ "$GPU_MODE" = "wined3d-vk" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
         if [ "$TU_AUTOTUNE_EXPLICIT" = "0" ] && [ -n "$LEDGER_TU_AUTOTUNE" ]; then
             RENV["TU_AUTOTUNE_ALGO"]="$LEDGER_TU_AUTOTUNE"
         else
-            RENV["TU_AUTOTUNE_ALGO"]="${TU_AUTOTUNE_ALGO:-profiled}"
+            RENV["TU_AUTOTUNE_ALGO"]="${TU_AUTOTUNE_ALGO:-bandwidth}"
+        fi
+        if [ "${RENV["TU_AUTOTUNE_ALGO"]}" = "bandwidth" ]; then
+            RENV["DUO_TU_GMEM_BIAS"]="${DUO_TU_GMEM_BIAS:--15}"
         fi
         if [ "$TU_FP16_EXPLICIT" = "0" ] && [ -n "$LEDGER_TU_FP16_FS" ]; then
             RENV["DUO_TU_FP16_FS"]="$LEDGER_TU_FP16_FS"
@@ -2630,6 +2635,8 @@ else
         fi
         if [ "${RENV["DUO_TU_FP16_FS"]}" != "0" ]; then
             RENV["DUO_TU_FP16_MIN_WAVES"]="${DUO_TU_FP16_MIN_WAVES:-3}"
+            RENV["DUO_TU_FP16_SAM"]="${DUO_TU_FP16_SAM:-2}"
+            RENV["DUO_TU_IR3_HALF_IO"]="${DUO_TU_IR3_HALF_IO:-1}"
         fi
         RENV["DUO_TU_IR3_SCHED_PRESSURE"]="${DUO_TU_IR3_SCHED_PRESSURE:-2}"
     fi
