@@ -258,6 +258,21 @@ void SteamCloudManager::syncGame(const SteamGameEntry &game, SyncMode mode) {
     setAndPersistState(syncingState);
     Q_EMIT syncProgress(game.appId, QStringLiteral("Connecting to Steam Cloud..."), 0, 0);
 
+    if (m_authDepot && m_authDepot->isTokenRefreshInFlight()) {
+        QPointer<SteamCloudManager> self(this);
+        m_authDepot->waitForTokenRefreshIfNeeded([self, token]() {
+            if (!self || !self->isSessionCurrent(token) || !self->m_authDepot)
+                return;
+            QString sid, acct, rt;
+            if (!self->m_authDepot->cmCredentials(sid, acct, rt)) {
+                self->handleOfflineOrConnectFailure(token, 15, QStringLiteral("Steam session requires sign-in"));
+                return;
+            }
+            self->stepEnsureCmConnected(token, sid, acct, rt);
+        });
+        return;
+    }
+
     stepEnsureCmConnected(token, steamId64, accountName, refreshToken);
 }
 

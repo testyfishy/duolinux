@@ -638,7 +638,25 @@ bool SteamAuthDepotManager::saveSessionVault() const {
     return true;
 }
 
+void SteamAuthDepotManager::waitForTokenRefreshIfNeeded(std::function<void()> onReady) {
+    if (!onReady)
+        return;
+    if (!m_refreshInFlight) {
+        onReady();
+        return;
+    }
+    // Serialize SteamCloudManager CM logon behind any active token refresh so DuoSteam never
+    // opens two competing authenticated CM sessions with the same refresh_token simultaneously.
+    m_pendingRefreshCallbacks.append([cb = std::move(onReady)](bool) { cb(); });
+}
+
 void SteamAuthDepotManager::triggerRealSteamAuthBridgeAsync() const {
+    // Do NOT replay DuoSteam's Linux SteamClient refresh_token into Windows Wine steam.exe on
+    // routine vault saves — cross-OS token replay (Linux -203 vs Win10 16 with differing machine_id)
+    // triggers Valve's Steam Guard session revocation (EResult=15 AccessDenied).
+    // Real-Steam DRM bridging is invoked strictly on demand by duosteam-run when explicitly needed.
+    if (!qEnvironmentVariableIsSet("DUOSTEAM_FORCE_EAGER_REAL_BRIDGE"))
+        return;
     if (qEnvironmentVariableIsSet("DUOSTEAM_DISABLE_REAL_BRIDGE"))
         return;
     const QString ctlBin = QStringLiteral("/usr/local/libexec/duosteam-real-ctl");
@@ -886,6 +904,8 @@ void SteamAuthDepotManager::beginQrAuth() {
     pbAppendVarintField(devDetails, 2, kPlatformSteamClient); // CAuthentication_DeviceDetails.platform_type = SteamClient
     pbAppendVarintField(devDetails, 3, static_cast<quint64>(static_cast<qint64>(-203))); // Linux
     pbAppendVarintField(devDetails, 4, 528); // Handheld
+    pbAppendBytes(devDetails, 6, SteamCmSocket::buildDeviceMachineId()); // Deterministic Valve binary VDF machine_id
+    pbAppendVarintField(devDetails, 7, 1); // EAuthTokenAppType = SteamClient
 
     QByteArray reqPb;
     pbAppendString(reqPb, 1, QStringLiteral("DuoSteam (Retroid Pocket Duo)"));
@@ -1253,12 +1273,10 @@ void SteamAuthDepotManager::onAuthCmLoggedOn() {
     quint64 steamIdNum = acc.steamId64.toULongLong();
     if (steamIdNum == 0)
         steamIdNum = decodeJwtPayload(m_refreshToken).sub.toULongLong();
-    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
-    const qint64 rtExp = (acc.refreshTokenExpiresEpoch > 0)
-                             ? acc.refreshTokenExpiresEpoch
-                             : decodeJwtPayload(m_refreshToken).exp;
-    // Request k_ETokenRenewalType_Allow (1) only when refresh token is near expiry (< 30 days) or exp unknown.
-    const quint64 renewalType = (rtExp <= 0 || rtExp <= nowSec + 30LL * 86400) ? 1ULL : 0ULL;
+    // Always pass k_ETokenRenewalType_Allow (1) — matching official Steam & node-steam-user
+    // renewRefreshTokens — so Valve can proactively roll/extend the refresh token seamlessly
+    // on authenticated CM refreshes instead of letting it go stale.
+    const quint64 renewalType = 1ULL;
 
     QByteArray reqPb;
     pbAppendString(reqPb, 1, m_refreshToken);

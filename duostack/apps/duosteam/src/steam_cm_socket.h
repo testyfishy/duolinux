@@ -58,6 +58,10 @@ public:
     explicit SteamCmSocket(QObject *parent = nullptr);
     ~SteamCmSocket() override;
 
+    // Deterministic Valve binary-VDF hardware MachineID (MessageObject { BB3, FF2, 3B3 })
+    // shared consistently across BeginAuthSessionViaQR, ClientLogon, and Steam Cloud sync.
+    static QByteArray buildDeviceMachineId();
+
     State state() const { return m_state; }
     bool isLoggedOn() const { return m_state == State::LoggedOn; }
     bool isAnonymous() const { return m_anonymous; }

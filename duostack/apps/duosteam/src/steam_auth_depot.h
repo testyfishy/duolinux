@@ -109,6 +109,8 @@ private:
     bool cmCredentials(QString &outSteamId64,
                        QString &outAccountName,
                        QString &outRefreshToken) const;
+    bool isTokenRefreshInFlight() const { return m_refreshInFlight; }
+    void waitForTokenRefreshIfNeeded(std::function<void()> onReady);
     void notifyCmAuthRejected(int eResult, const QString &reason);
 
     // Native Steam IAuthenticationService / CM RPC helpers

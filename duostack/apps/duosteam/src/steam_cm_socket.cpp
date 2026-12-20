@@ -2,6 +2,7 @@
 #include "steam_pb_wire.h"
 
 #include <QCryptographicHash>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -33,6 +34,8 @@ using namespace duosteam::pb;
 
 constexpr quint32 kProtoMask = 0x80000000u;
 constexpr quint32 kSteamProtocolVersion = 65580u;
+constexpr quint32 kSteamClientPackageVersion = 1794536281u;
+constexpr quint32 kSteamObfuscationMask = 0xBAADF00Du;
 constexpr qint32 kSteamOsTypeLinux = -203;
 constexpr quint32 kSteamGamingDeviceHandheld = 528u;
 constexpr quint64 kAnonSteamId64 = (1ULL << 56) | (10ULL << 52);
@@ -871,15 +874,66 @@ void SteamCmSocket::sendCmProtoPacket(quint32 emsg,
     sendWebSocketFrame(0x02u, pkt);
 }
 
+QByteArray SteamCmSocket::buildDeviceMachineId() {
+    static QByteArray s_cached;
+    if (!s_cached.isEmpty())
+        return s_cached;
+
+    QByteArray seed;
+    for (const QString &p : {QStringLiteral("/etc/machine-id"), QStringLiteral("/var/lib/dbus/machine-id")}) {
+        QFile f(p);
+        if (f.open(QIODevice::ReadOnly)) {
+            seed = f.read(128).trimmed();
+            if (!seed.isEmpty())
+                break;
+        }
+    }
+    if (seed.isEmpty())
+        seed = "duosteam-sm6125-default-machine";
+
+    auto appendVdfString = [](QByteArray &out, const char *key, const QByteArray &val) {
+        out.append('\x01'); // Binary VDF Type::String
+        out.append(key);
+        out.append('\x00');
+        out.append(val);
+        out.append('\x00');
+    };
+
+    const QByteArray bb3 = QCryptographicHash::hash(seed + ":BB3", QCryptographicHash::Sha1).toHex();
+    const QByteArray ff2 = QCryptographicHash::hash(seed + ":FF2", QCryptographicHash::Sha1).toHex();
+    const QByteArray b33 = QCryptographicHash::hash(seed + ":3B3", QCryptographicHash::Sha1).toHex();
+
+    QByteArray vdf;
+    vdf.append('\x00'); // Binary VDF Type::None (nested MessageObject)
+    vdf.append("MessageObject");
+    vdf.append('\x00');
+    appendVdfString(vdf, "BB3", bb3);
+    appendVdfString(vdf, "FF2", ff2);
+    appendVdfString(vdf, "3B3", b33);
+    vdf.append('\x08'); // End MessageObject
+    vdf.append('\x08'); // End root
+    s_cached = vdf;
+    return s_cached;
+}
+
 void SteamCmSocket::sendClientLogon() {
     QByteArray body;
     pbAppendVarintField(body, 1, kSteamProtocolVersion); // protocol_version
     if (!m_anonymous) {
+        // CMsgIPAddress (field 1 = v4 fixed32/varint obfuscated private IP)
+        QByteArray obfIp;
+        pbAppendVarintField(obfIp, 1, 0x0A000001u ^ kSteamObfuscationMask);
+        pbAppendBytes(body, 2, obfIp);                                    // obfuscated_private_ip
+        pbAppendVarintField(body, 4, kSteamClientPackageVersion);         // client_package_version
         pbAppendString(body, 6, QStringLiteral("english"));               // client_language
         pbAppendInt32Field(body, 7, kSteamOsTypeLinux);                   // client_os_type = -203
+        pbAppendVarintField(body, 8, 1);                                  // should_remember_password = true
+        pbAppendBytes(body, 11, buildDeviceMachineId());                  // machine_id (deterministic Valve binary VDF)
         if (!m_accountName.isEmpty())
             pbAppendString(body, 50, m_accountName);                      // account_name
+        pbAppendVarintField(body, 68, 1);                                 // supports_rate_limit_response = true
         pbAppendString(body, 96, QStringLiteral("DuoSteam"));             // machine_name
+        pbAppendVarintField(body, 104, 2);                                // chat_mode = NewSteamChat
         pbAppendString(body, 108, m_refreshToken);                        // access_token (= SteamClient refresh_token JWT)
         pbAppendVarintField(body, 111, kSteamGamingDeviceHandheld);       // gaming_device_type = 528
     }
