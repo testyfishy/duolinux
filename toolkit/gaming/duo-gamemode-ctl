@@ -136,29 +136,54 @@ pin_non_gpu_irqs_a53() {
     # Phase A P1-C: Isolate non-GPU hardware IRQs onto LITTLE Cortex-A53 cores (0-3) during
     # active gaming so storage/Wi-Fi/USB/I2C/audio interrupts never preempt BIG A73 cores (4-7).
     # GPU (gpu-irq), display (msm/dsi_isr/dp_display_isr), and per-CPU timer/PMU IRQs stay untouched.
+    # Runs asynchronously in a detached subshell closing flock FD 9 so game launch adds 0 ms,
+    # and parses /proc/interrupts in a single pass writing atomically to orig_irq_affinity.
     local save_file="$STATE_DIR/orig_irq_affinity"
     [ -f "$save_file" ] && return 0
-    : > "$save_file"
-    local d irq aff_file cur line
-    for d in /proc/irq/[0-9]*; do
-        irq="${d##*/}"
-        aff_file="$d/smp_affinity_list"
-        [ -w "$aff_file" ] || continue
-        cur="$(tr -d ' \t\r\n' < "$aff_file" 2>/dev/null || true)"
-        [ -n "$cur" ] || continue
-        case "$cur" in
-            0|1|2|3|0-3|0-1|0-2|1-3|2-3) continue ;;
-        esac
-        line="$(awk -v id="^ *${irq}:" '$0 ~ id {print; exit}' /proc/interrupts 2>/dev/null || true)"
-        case "$line" in
-            *gpu-irq*|*kgsl*|*adreno*|*5900000*|*msm_mdss*|*dsi_isr*|*dp_display*|*arch_timer*|*arch_mem_timer*|*arm-pmu*)
-                continue
-                ;;
-        esac
-        if echo "0-3" > "$aff_file" 2>/dev/null; then
-            printf '%s:%s\n' "$irq" "$cur" >> "$save_file"
+    (
+        set +e
+        local tmp_file="${save_file}.tmp.$$"
+        : > "$tmp_file"
+        declare -A skip_irq=()
+        local line irq_id
+        while IFS= read -r line; do
+            case "$line" in
+                *gpu-irq*|*kgsl*|*adreno*|*5900000*|*msm_mdss*|*dsi_isr*|*dp_display*|*arch_timer*|*arch_mem_timer*|*arm-pmu*)
+                    irq_id="${line%%:*}"
+                    irq_id="${irq_id#"${irq_id%%[![:space:]]*}"}"
+                    [ -n "$irq_id" ] && skip_irq["$irq_id"]=1
+                    ;;
+            esac
+        done < /proc/interrupts 2>/dev/null || true
+
+        local d irq aff_file cur
+        for d in /proc/irq/[0-9]*; do
+            irq="${d##*/}"
+            [ -n "${skip_irq[$irq]+x}" ] && continue
+            aff_file="$d/smp_affinity_list"
+            [ -w "$aff_file" ] || continue
+            IFS= read -r cur < "$aff_file" 2>/dev/null || continue
+            cur="${cur//[$' \t\r\n']/}"
+            [ -n "$cur" ] || continue
+            case "$cur" in
+                0|1|2|3|0-3|0-1|0-2|1-3|2-3) continue ;;
+            esac
+            if echo "0-3" > "$aff_file" 2>/dev/null; then
+                printf '%s:%s\n' "$irq" "$cur" >> "$tmp_file"
+            fi
+        done
+        if [ -f "$LOCK_FILE" ] && [ "$(cat "$LOCK_FILE" 2>/dev/null || echo 0)" -gt 0 ]; then
+            mv -f "$tmp_file" "$save_file" 2>/dev/null || rm -f "$tmp_file"
+        else
+            # Game already exited before async IRQ pinning finished -> immediately restore what we touched
+            while IFS=':' read -r irq cur; do
+                [ -n "$irq" ] && [ -n "$cur" ] || continue
+                aff_file="/proc/irq/${irq}/smp_affinity_list"
+                [ -w "$aff_file" ] && echo "$cur" > "$aff_file" 2>/dev/null || true
+            done < "$tmp_file"
+            rm -f "$tmp_file"
         fi
-    done
+    ) </dev/null >/dev/null 2>&1 9>&- &
 }
 
 restore_irq_affinities() {
@@ -203,7 +228,7 @@ switch_input_to_gamepad() {
         cur="$(busctl get-property org.shadowblip.InputPlumber \
             /org/shadowblip/InputPlumber/CompositeDevice0 \
             org.shadowblip.Input.CompositeDevice ProfilePath 2>/dev/null | awk '{print $2}' | tr -d '"' || true)"
-        if [ -n "$cur" ] && [ -r "$cur" ]; then
+        if [ -n "$cur" ] && [ -r "$cur" ] && [ "$cur" != "$target" ] && [ "$cur" != "/etc/inputplumber/profiles/gamepad.yaml" ]; then
             printf '%s\n' "$cur" > "$save_file"
         fi
     fi
@@ -296,10 +321,10 @@ apply_profile_clocks() {
 }
 
 restore_originals() {
+    restore_input_profile
     stop_legacy_pmqos_holder
     set_a73_deep_idle_disable 0
     restore_irq_affinities
-    restore_input_profile
     local GPU_HW_MAX
     GPU_HW_MAX="$(detect_gpu_hw_max)"
 
@@ -348,20 +373,26 @@ case "$CMD" in
             printf '%s\n' "$NORM_OV" > "$PROFILE_OVERRIDE"
         fi
         if [ "$COUNT" -eq 0 ]; then
+            # Switch InputPlumber FIRST (<15 ms) so the game always sees pure Xbox 360 gamepad input immediately!
+            switch_input_to_gamepad
             save_originals_if_missing
             stop_legacy_pmqos_holder
             PROF="$(resolve_profile "$EXPLICIT_PROF")"
             apply_profile_clocks "$PROF"
             set_a73_deep_idle_disable 1
+            echo 1 > "$LOCK_FILE"
             pin_non_gpu_irqs_a53
-            switch_input_to_gamepad
             syncthing_async_ctl pause
-        elif [ -n "$EXPLICIT_PROF" ]; then
-            # Explicit profile override (e.g. --max) upgrades an already-active session immediately
-            PROF="$(resolve_profile "$EXPLICIT_PROF")"
-            apply_profile_clocks "$PROF"
+        else
+            # Re-assert gamepad profile even when refcount > 0 (e.g. after desktop profile switch or stale lock)
+            switch_input_to_gamepad
+            if [ -n "$EXPLICIT_PROF" ]; then
+                # Explicit profile override (e.g. --max) upgrades an already-active session immediately
+                PROF="$(resolve_profile "$EXPLICIT_PROF")"
+                apply_profile_clocks "$PROF"
+            fi
+            echo $((COUNT + 1)) > "$LOCK_FILE"
         fi
-        echo $((COUNT + 1)) > "$LOCK_FILE"
         ;;
     refresh)
         COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)

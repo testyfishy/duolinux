@@ -5972,12 +5972,20 @@ void SteamDeckWindow::toggleGamemodeHelper(bool on) {
     const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
     if (!QFileInfo::exists(helper))
         return;
-    // Run synchronously with a short 800 ms ceiling when enabling so InputPlumber switches
-    // to gamepad-pure.yaml BEFORE the game opens /dev/input/js* / SDL controllers!
+    // Run synchronously when enabling so InputPlumber switches to gamepad-pure.yaml
+    // BEFORE the game opens /dev/input/js* / SDL controllers! duo-gamemode-ctl now
+    // switches InputPlumber first and pins IRQs asynchronously (< 50 ms typical).
     if (on) {
         QProcess proc;
         proc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("on")});
-        proc.waitForFinished(800);
+        if (!proc.waitForFinished(3000)) {
+            qWarning() << "[DuoSteam] duo-gamemode-ctl on exceeded 3000 ms; detaching wait";
+            proc.terminate();
+            proc.waitForFinished(300);
+        } else if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+            qWarning() << "[DuoSteam] duo-gamemode-ctl on exited with code" << proc.exitCode()
+                       << proc.readAllStandardError().trimmed();
+        }
     } else {
         QProcess::startDetached(QStringLiteral("sudo"),
                                 {QStringLiteral("-n"), helper, QStringLiteral("off")});

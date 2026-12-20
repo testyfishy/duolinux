@@ -918,24 +918,36 @@ QByteArray SteamCmSocket::buildDeviceMachineId() {
 
 void SteamCmSocket::sendClientLogon() {
     QByteArray body;
-    pbAppendVarintField(body, 1, kSteamProtocolVersion); // protocol_version
+    pbAppendVarintField(body, 1, kSteamProtocolVersion); // protocol_version = 65580
     if (!m_anonymous) {
-        // CMsgIPAddress (field 1 = v4 fixed32/varint obfuscated private IP)
+        // Exact official SteamDatabase/Protobufs CMsgClientLogon field numbers & wire types:
+        //   5   = uint32 client_package_version
+        //   6   = string client_language
+        //   7   = uint32 client_os_type (-203 = Linux)
+        //   8   = bool   should_remember_password
+        //   11  = CMsgIPAddress obfuscated_private_ip (field 1 = fixed32 v4)
+        //   30  = bytes  machine_id (deterministic Valve binary VDF MessageObject)
+        //   33  = uint32 chat_mode (2 = NewSteamChat)
+        //   50  = string account_name
+        //   96  = string machine_name
+        //   102 = bool   supports_rate_limit_response
+        //   108 = string access_token (SteamClient refresh_token JWT)
+        //   111 = uint32 gaming_device_type (528 = Handheld)
         QByteArray obfIp;
-        pbAppendVarintField(obfIp, 1, 0x0A000001u ^ kSteamObfuscationMask);
-        pbAppendBytes(body, 2, obfIp);                                    // obfuscated_private_ip
-        pbAppendVarintField(body, 4, kSteamClientPackageVersion);         // client_package_version
-        pbAppendString(body, 6, QStringLiteral("english"));               // client_language
-        pbAppendInt32Field(body, 7, kSteamOsTypeLinux);                   // client_os_type = -203
-        pbAppendVarintField(body, 8, 1);                                  // should_remember_password = true
-        pbAppendBytes(body, 11, buildDeviceMachineId());                  // machine_id (deterministic Valve binary VDF)
+        pbAppendFixed32Field(obfIp, 1, 0x0A000001u ^ kSteamObfuscationMask);
+        pbAppendVarintField(body, 5, kSteamClientPackageVersion);
+        pbAppendString(body, 6, QStringLiteral("english"));
+        pbAppendVarintField(body, 7, static_cast<quint32>(kSteamOsTypeLinux));
+        pbAppendBoolField(body, 8, true);
+        pbAppendBytes(body, 11, obfIp);
+        pbAppendBytes(body, 30, buildDeviceMachineId());
+        pbAppendVarintField(body, 33, 2);
         if (!m_accountName.isEmpty())
-            pbAppendString(body, 50, m_accountName);                      // account_name
-        pbAppendVarintField(body, 68, 1);                                 // supports_rate_limit_response = true
-        pbAppendString(body, 96, QStringLiteral("DuoSteam"));             // machine_name
-        pbAppendVarintField(body, 104, 2);                                // chat_mode = NewSteamChat
-        pbAppendString(body, 108, m_refreshToken);                        // access_token (= SteamClient refresh_token JWT)
-        pbAppendVarintField(body, 111, kSteamGamingDeviceHandheld);       // gaming_device_type = 528
+            pbAppendString(body, 50, m_accountName);
+        pbAppendString(body, 96, QStringLiteral("DuoSteam"));
+        pbAppendBoolField(body, 102, true);
+        pbAppendString(body, 108, m_refreshToken);
+        pbAppendVarintField(body, 111, kSteamGamingDeviceHandheld);
     }
     sendCmProtoPacket(kEMsgClientLogon, body);
 }

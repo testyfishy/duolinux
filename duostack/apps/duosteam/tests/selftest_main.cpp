@@ -3748,6 +3748,391 @@ sleep 30
         return 0;
     }
 
+    static int runLiveCloudProbe() {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        auto fail = [](const QString &msg) -> int {
+            std::fprintf(stderr, "DUOSTEAM_LIVE_CLOUD_PROBE_FAIL: %s\n", qPrintable(msg));
+            return 1;
+        };
+
+        // Locate real on-device duosteam.db + session.vault BEFORE isolating XDG_CONFIG_HOME
+        const QString realCfgDir = SteamLibrary::configDir();
+        QString srcDb = realCfgDir + QStringLiteral("/duosteam.db");
+        QString srcVault = realCfgDir + QStringLiteral("/session.vault");
+        if (!QFileInfo::exists(srcVault)) {
+            const QString altDir = QDir::homePath() + QStringLiteral("/.config/duosteam");
+            if (QFileInfo::exists(altDir + QStringLiteral("/session.vault"))) {
+                srcVault = altDir + QStringLiteral("/session.vault");
+                if (!QFileInfo::exists(srcDb) && QFileInfo::exists(altDir + QStringLiteral("/duosteam.db")))
+                    srcDb = altDir + QStringLiteral("/duosteam.db");
+            }
+        }
+        if (!QFileInfo::exists(srcDb) || !QFileInfo::exists(srcVault))
+            return fail(QStringLiteral("Missing real duosteam.db or session.vault (db=%1 vault=%2)").arg(srcDb, srcVault));
+
+        // Copy DB + vault into an isolated temp XDG dir so user's real DB, vault, and saves are NEVER modified!
+        const QString tempTemplate = QDir(QStringLiteral("/var/tmp")).exists()
+                                         ? QStringLiteral("/var/tmp/duosteam-livecloud-XXXXXX")
+                                         : QStringLiteral("duosteam-livecloud-XXXXXX");
+        QTemporaryDir tempRoot(tempTemplate);
+        if (!tempRoot.isValid())
+            return fail(QStringLiteral("Unable to create temp live-cloud dir"));
+
+        const QString xdgCfg = tempRoot.filePath(QStringLiteral("xdg_config"));
+        const QString xdgData = tempRoot.filePath(QStringLiteral("xdg_data"));
+        const QString xdgCache = tempRoot.filePath(QStringLiteral("xdg_cache"));
+        qputenv("XDG_CONFIG_HOME", xdgCfg.toUtf8());
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("XDG_CACHE_HOME", xdgCache.toUtf8());
+        qputenv("DUOSTEAM_DISABLE_REAL_BRIDGE", "1");
+
+        const QString isoCfgDir = SteamLibrary::configDir();
+        QDir().mkpath(isoCfgDir);
+        QDir().mkpath(xdgData);
+        QDir().mkpath(xdgCache);
+        if (!QFile::copy(srcDb, isoCfgDir + QStringLiteral("/duosteam.db")))
+            return fail(QStringLiteral("Failed copying real duosteam.db into isolated probe dir"));
+        for (const char *suffix : {"-wal", "-shm"}) {
+            const QString extra = srcDb + QString::fromLatin1(suffix);
+            if (QFileInfo::exists(extra))
+                QFile::copy(extra, isoCfgDir + QStringLiteral("/duosteam.db") + QString::fromLatin1(suffix));
+        }
+        const QString dstVault = isoCfgDir + QStringLiteral("/session.vault");
+        if (!QFile::copy(srcVault, dstVault))
+            return fail(QStringLiteral("Failed copying real session.vault into isolated probe dir"));
+        QFile::setPermissions(dstVault, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+
+        SteamLibrary lib;
+        if (!lib.isDatabaseOpen())
+            return fail(QStringLiteral("Isolated copy of duosteam.db failed to open"));
+        SteamAuthDepotManager authDepot(&lib);
+        if (!authDepot.isSignedIn())
+            return fail(QStringLiteral("Real session.vault is not signed in — scan Steam QR first"));
+
+        QString steamId64, accountName, refreshToken;
+        if (!authDepot.cmCredentials(steamId64, accountName, refreshToken))
+            return fail(QStringLiteral("cmCredentials() returned false despite signed-in session.vault"));
+
+        // Step 1: Verify REAL Valve production CM authenticated ClientLogon using exact SteamCmSocket encoder!
+        SteamCmSocket probeCm;
+        bool logonOk = false;
+        bool logonFail = false;
+        int logonErrCode = 0;
+        QString logonErrMsg;
+        quint32 cellId = 0;
+        quint64 instanceId = 0;
+        QObject::connect(&probeCm, &SteamCmSocket::loggedOn, [&](int, quint32 cid, quint64 iid) {
+            logonOk = true;
+            cellId = cid;
+            instanceId = iid;
+        });
+        QObject::connect(&probeCm, &SteamCmSocket::logonFailed, [&](int eRes, const QString &err) {
+            logonFail = true;
+            logonErrCode = eRes;
+            logonErrMsg = err;
+        });
+        QElapsedTimer logonTimer;
+        logonTimer.start();
+        probeCm.connectAuthenticated(authDepot.authApiBaseUrl(), QString(),
+                                     steamId64.toULongLong(), accountName, refreshToken, 15000);
+        if (!waitUntil([&]() { return logonOk || logonFail; }, 16000) || !logonOk) {
+            probeCm.disconnectFromCm();
+            return fail(QStringLiteral("REAL Valve CM authenticated ClientLogon failed (EResult=%1): %2")
+                            .arg(logonErrCode)
+                            .arg(logonErrMsg.isEmpty() ? QStringLiteral("timeout") : logonErrMsg));
+        }
+        std::printf("LIVE_CM_AUTH_LOGON_OK: cell_id=%u instance_id=%llu latency=%lldms\n",
+                    cellId, static_cast<unsigned long long>(instanceId), static_cast<long long>(logonTimer.elapsed()));
+        // Disconnect standalone probeCm before SteamCloudManager connects its own CM session
+        // (two simultaneous authenticated CM sessions with the same token trigger Valve LogonSessionReplaced).
+        probeCm.disconnectFromCm();
+
+        // Step 2: Run 100% ReadOnlyProbe via SteamCloudManager across ALL installed Steam games!
+        int syncedGames = 0;
+        int unsupportedGames = 0;
+        quint32 cdnSampleAppId = 0;
+        QString cdnSampleCloudPath;
+        {
+            SteamCloudManager cloudMgr(&lib, &authDepot);
+            cloudMgr.setTimeoutMs(15000);
+
+            QVector<SteamGameEntry> installedSteam;
+            for (const SteamGameEntry &g : lib.allGames()) {
+                if (g.installed && g.appId > 0)
+                    installedSteam.append(g);
+            }
+            if (installedSteam.isEmpty())
+                return fail(QStringLiteral("No installed Steam games found in duosteam.db"));
+
+            for (const SteamGameEntry &g : installedSteam) {
+                bool done = false;
+                CloudSyncResult res;
+                QMetaObject::Connection conn = QObject::connect(
+                    &cloudMgr, &SteamCloudManager::syncFinished,
+                    [&](quint32 aid, const CloudSyncResult &r) {
+                        if (aid == g.appId) {
+                            done = true;
+                            res = r;
+                        }
+                    });
+                QElapsedTimer t;
+                t.start();
+                cloudMgr.syncGame(g, SteamCloudManager::SyncMode::ReadOnlyProbe);
+                const bool completed = waitUntil([&]() { return done; }, 20000);
+                QObject::disconnect(conn);
+                if (!completed)
+                    return fail(QStringLiteral("ReadOnlyProbe timed out for %1 (%2)").arg(g.title).arg(g.appId));
+                if (!res.ok) {
+                    return fail(QStringLiteral("ReadOnlyProbe failed for %1 (%2): status=%3 msg=%4")
+                                    .arg(g.title)
+                                    .arg(g.appId)
+                                    .arg(static_cast<int>(res.status))
+                                    .arg(res.message));
+                }
+                std::printf("  LIVE_CLOUD_PROBE app=%u (%s) status=%s mapped=%d latency=%lldms msg=\"%s\"\n",
+                            g.appId, qPrintable(g.title),
+                            res.status == CloudSyncStatus::Unsupported ? "Unsupported" : "Synced",
+                            res.mappedCloudFileCount,
+                            static_cast<long long>(t.elapsed()),
+                            qPrintable(res.message));
+                if (res.status == CloudSyncStatus::Unsupported) {
+                    ++unsupportedGames;
+                } else {
+                    ++syncedGames;
+                    if (cdnSampleAppId == 0 && !res.mappedCloudToLocal.isEmpty()) {
+                        cdnSampleAppId = g.appId;
+                        cdnSampleCloudPath = res.mappedCloudToLocal.first().first;
+                    }
+                }
+            }
+        }
+
+        if (syncedGames == 0)
+            return fail(QStringLiteral("Expected at least 1 installed Steam Cloud game to probe cleanly"));
+
+        // Step 3: Read-only REAL Cloud.ClientFileDownload#1 + HTTPS CDN download-to-RAM + SHA-1 check!
+        if (cdnSampleAppId > 0 && !cdnSampleCloudPath.isEmpty()) {
+            logonOk = false;
+            logonFail = false;
+            logonErrCode = 0;
+            logonErrMsg.clear();
+            probeCm.connectAuthenticated(authDepot.authApiBaseUrl(), QString(),
+                                         steamId64.toULongLong(), accountName, refreshToken, 15000);
+            if (!waitUntil([&]() { return logonOk || logonFail; }, 16000) || !logonOk) {
+                probeCm.disconnectFromCm();
+                return fail(QStringLiteral("Reconnect for CDN check failed (EResult=%1): %2")
+                                .arg(logonErrCode)
+                                .arg(logonErrMsg.isEmpty() ? QStringLiteral("timeout") : logonErrMsg));
+            }
+            QByteArray dlReq;
+            pb::pbAppendVarintField(dlReq, 1, cdnSampleAppId);
+            pb::pbAppendString(dlReq, 2, cdnSampleCloudPath);
+            pb::pbAppendVarintField(dlReq, 3, 1); // k_ESteamRealmGlobal
+            pb::pbAppendBoolField(dlReq, 4, false);
+
+            bool rpcDone = false;
+            int rpcEr = 0;
+            QString rpcErr;
+            QByteArray rpcBody;
+            probeCm.callServiceMethod(
+                QStringLiteral("Cloud.ClientFileDownload#1"),
+                dlReq,
+                [&](int er, const QString &em, const QByteArray &b) {
+                    rpcDone = true;
+                    rpcEr = er;
+                    rpcErr = em;
+                    rpcBody = b;
+                },
+                15000);
+            if (!waitUntil([&]() { return rpcDone; }, 16000) || rpcEr != 1) {
+                probeCm.disconnectFromCm();
+                return fail(QStringLiteral("Cloud.ClientFileDownload#1 failed for %1 (%2): EResult=%3 %4")
+                                .arg(cdnSampleCloudPath)
+                                .arg(cdnSampleAppId)
+                                .arg(rpcEr)
+                                .arg(rpcErr));
+            }
+
+            quint32 fileSize = 0;
+            quint32 rawFileSize = 0;
+            QByteArray expectedSha;
+            QString urlHost;
+            QString urlPath;
+            bool useHttps = true;
+            bool encrypted = false;
+            QVector<QPair<QString, QString>> headers;
+            for (const pb::PbField &f : pb::pbDecodeMessage(rpcBody)) {
+                if (f.fieldNum == 2 && f.wireType == 0) fileSize = static_cast<quint32>(f.varintVal);
+                else if (f.fieldNum == 3 && f.wireType == 0) rawFileSize = static_cast<quint32>(f.varintVal);
+                else if (f.fieldNum == 4 && f.wireType == 2) expectedSha = f.bytesVal;
+                else if (f.fieldNum == 7 && f.wireType == 2) urlHost = QString::fromUtf8(f.bytesVal);
+                else if (f.fieldNum == 8 && f.wireType == 2) urlPath = QString::fromUtf8(f.bytesVal);
+                else if (f.fieldNum == 9 && f.wireType == 0) useHttps = (f.varintVal != 0);
+                else if (f.fieldNum == 11 && f.wireType == 0) encrypted = (f.varintVal != 0);
+                else if (f.fieldNum == 10 && f.wireType == 2) {
+                    QString hk, hv;
+                    for (const pb::PbField &hf : pb::pbDecodeMessage(f.bytesVal)) {
+                        if (hf.fieldNum == 1 && hf.wireType == 2) hk = QString::fromUtf8(hf.bytesVal);
+                        else if (hf.fieldNum == 2 && hf.wireType == 2) hv = QString::fromUtf8(hf.bytesVal);
+                    }
+                    if (!hk.isEmpty()) headers.append(qMakePair(hk, hv));
+                }
+            }
+            if (urlHost.isEmpty()) {
+                probeCm.disconnectFromCm();
+                return fail(QStringLiteral("Cloud.ClientFileDownload#1 returned empty url_host"));
+            }
+            QString cleanPath = urlPath.trimmed();
+            if (!cleanPath.startsWith(QLatin1Char('/')))
+                cleanPath.prepend(QLatin1Char('/'));
+            const QUrl cdnUrl(QStringLiteral("%1://%2%3")
+                                  .arg(useHttps ? QStringLiteral("https") : QStringLiteral("http"), urlHost, cleanPath));
+            QNetworkAccessManager nam;
+            QNetworkRequest req(cdnUrl);
+            req.setTransferTimeout(15000);
+            for (const auto &kv : headers)
+                req.setRawHeader(kv.first.toUtf8(), kv.second.toUtf8());
+            QNetworkReply *reply = nam.get(req);
+            QEventLoop loop;
+            QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            const auto netErr = reply->error();
+            const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray payload = reply->readAll();
+            reply->deleteLater();
+            if (netErr != QNetworkReply::NoError || httpCode >= 400 || payload.isEmpty()) {
+                probeCm.disconnectFromCm();
+                return fail(QStringLiteral("Real CDN download failed for %1 (HTTP %2)").arg(cdnSampleCloudPath).arg(httpCode));
+            }
+            QByteArray rawBytes = payload;
+            if (!encrypted && !expectedSha.isEmpty() &&
+                QCryptographicHash::hash(rawBytes, QCryptographicHash::Sha1) != expectedSha &&
+                fileSize != rawFileSize && rawFileSize > 0) {
+                QByteArray decomp;
+                QString decompErr;
+                if (!SteamCmSocket::decompressPayload(rawBytes, decomp, &decompErr)) {
+                    probeCm.disconnectFromCm();
+                    return fail(QStringLiteral("Real CDN decompression failed: %1").arg(decompErr));
+                }
+                rawBytes = std::move(decomp);
+            }
+            if (!encrypted && !expectedSha.isEmpty()) {
+                const QByteArray actualSha = QCryptographicHash::hash(rawBytes, QCryptographicHash::Sha1);
+                if (actualSha != expectedSha) {
+                    probeCm.disconnectFromCm();
+                    return fail(QStringLiteral("Real CDN SHA-1 mismatch for %1").arg(cdnSampleCloudPath));
+                }
+            }
+            std::printf("LIVE_CLOUD_CDN_DOWNLOAD_OK: app=%u file=%s bytes=%d raw=%d sha1_verified=%s (read-only RAM)\n",
+                        cdnSampleAppId, qPrintable(cdnSampleCloudPath),
+                        static_cast<int>(payload.size()), static_cast<int>(rawBytes.size()),
+                        encrypted ? "encrypted" : "yes");
+        }
+
+        probeCm.disconnectFromCm();
+        std::printf("DUOSTEAM_LIVE_CLOUD_PROBE_PASS (synced=%d unsupported=%d total=%d)\n",
+                    syncedGames, unsupportedGames, syncedGames + unsupportedGames);
+        return 0;
+    }
+
+    static int runLiveGamepadProbe() {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        auto fail = [](const QString &msg) -> int {
+            std::fprintf(stderr, "DUOSTEAM_LIVE_GAMEPAD_PROBE_FAIL: %s\n", qPrintable(msg));
+            return 1;
+        };
+
+        auto queryProfile = []() -> QString {
+            QProcess p;
+            p.start(QStringLiteral("busctl"),
+                    {QStringLiteral("get-property"),
+                     QStringLiteral("org.shadowblip.InputPlumber"),
+                     QStringLiteral("/org/shadowblip/InputPlumber/CompositeDevice0"),
+                     QStringLiteral("org.shadowblip.Input.CompositeDevice"),
+                     QStringLiteral("ProfilePath")});
+            if (!p.waitForFinished(2000) || p.exitCode() != 0)
+                return {};
+            const QString out = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+            const int q1 = out.indexOf(QLatin1Char('"'));
+            const int q2 = out.lastIndexOf(QLatin1Char('"'));
+            if (q1 >= 0 && q2 > q1)
+                return out.mid(q1 + 1, q2 - q1 - 1);
+            return out;
+        };
+
+        const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
+        if (!QFileInfo::exists(helper))
+            return fail(QStringLiteral("Missing helper: %1").arg(helper));
+
+        const QString initialProfile = queryProfile();
+        if (initialProfile.isEmpty())
+            return fail(QStringLiteral("Unable to query InputPlumber ProfilePath via busctl"));
+        std::printf("LIVE_GAMEPAD_INITIAL_PROFILE: %s\n", qPrintable(initialProfile));
+
+        // Time duo-gamemode-ctl on and verify it finishes rapidly (< 500 ms) AND switches to gamepad-pure.yaml!
+        QElapsedTimer onTimer;
+        onTimer.start();
+        QProcess onProc;
+        onProc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("on")});
+        const bool onFinished = onProc.waitForFinished(3000);
+        const qint64 onMs = onTimer.elapsed();
+        if (!onFinished || onProc.exitStatus() != QProcess::NormalExit || onProc.exitCode() != 0)
+            return fail(QStringLiteral("duo-gamemode-ctl on failed (finished=%1 rc=%2 elapsed=%3ms)")
+                            .arg(onFinished)
+                            .arg(onProc.exitCode())
+                            .arg(onMs));
+
+        const QString activeProfile = queryProfile();
+        std::printf("LIVE_GAMEPAD_ON_OK: elapsed=%lldms profile=%s\n",
+                    static_cast<long long>(onMs), qPrintable(activeProfile));
+
+        // Always restore cleanly via duo-gamemode-ctl off even if assertions below fail!
+        auto runOff = [&]() -> QPair<bool, qint64> {
+            QElapsedTimer offTimer;
+            offTimer.start();
+            QProcess offProc;
+            offProc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("off")});
+            const bool ok = offProc.waitForFinished(3000) && offProc.exitCode() == 0;
+            return qMakePair(ok, offTimer.elapsed());
+        };
+
+        if (onMs > 500) {
+            runOff();
+            return fail(QStringLiteral("duo-gamemode-ctl on took %1ms (> 500ms budget — risk of launch race)").arg(onMs));
+        }
+        if (activeProfile != QLatin1String("/etc/inputplumber/profiles/gamepad-pure.yaml")) {
+            runOff();
+            return fail(QStringLiteral("Expected gamepad-pure.yaml after gamemode on, got: %1").arg(activeProfile));
+        }
+
+        // Verify virtual Xbox 360 gamepad input device is present in /proc/bus/input/devices
+        QFile devs(QStringLiteral("/proc/bus/input/devices"));
+        bool hasXboxPad = false;
+        if (devs.open(QIODevice::ReadOnly)) {
+            const QByteArray raw = devs.readAll();
+            hasXboxPad = raw.contains("X-Box 360") || raw.contains("Xbox 360");
+        }
+        const auto offRes = runOff();
+        if (!offRes.first)
+            return fail(QStringLiteral("duo-gamemode-ctl off failed"));
+
+        const QString restoredProfile = queryProfile();
+        std::printf("LIVE_GAMEPAD_OFF_OK: elapsed=%lldms restored_profile=%s xbox360_evdev=%s\n",
+                    static_cast<long long>(offRes.second),
+                    qPrintable(restoredProfile),
+                    hasXboxPad ? "present" : "missing");
+
+        if (!hasXboxPad)
+            return fail(QStringLiteral("No virtual Microsoft X-Box 360 pad found in /proc/bus/input/devices"));
+        if (restoredProfile != initialProfile)
+            return fail(QStringLiteral("ProfilePath did not restore cleanly (expected %1, got %2)")
+                            .arg(initialProfile, restoredProfile));
+
+        std::printf("DUOSTEAM_LIVE_GAMEPAD_PROBE_PASS (on=%lldms off=%lldms)\n",
+                    static_cast<long long>(onMs), static_cast<long long>(offRes.second));
+        return 0;
+    }
+
     static int runLiveRealDbQc(const QString &sourceDbPath, const QString &sourceArtDir,
                                const QString &shotDir, const QString &mockAuthUrl) {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -3997,6 +4382,8 @@ int main(int argc, char *argv[]) {
     QCommandLineOption qcDbOpt(QStringLiteral("qc-real-db"), QStringLiteral("Run live real-store visual QC on copied DB"), QStringLiteral("path"));
     QCommandLineOption qcArtOpt(QStringLiteral("qc-art-dir"), QStringLiteral("Optional art cache directory to copy for live QC"), QStringLiteral("dir"));
     QCommandLineOption livePicsOpt(QStringLiteral("live-pics-probe"), QStringLiteral("Run read-only live Valve CM anonymous PICS UFS + 5-game path mapping probe"));
+    QCommandLineOption liveCloudOpt(QStringLiteral("live-cloud-probe"), QStringLiteral("Run read-only live Valve CM authenticated Steam Cloud E2E probe using real session.vault"));
+    QCommandLineOption liveGamepadOpt(QStringLiteral("live-gamepad-probe"), QStringLiteral("Run live on-device duo-gamemode-ctl + InputPlumber gamepad-pure.yaml switch/restore timing probe"));
     parser.addOption(httpOpt);
     parser.addOption(shotOpt);
     parser.addOption(liveQrOpt);
@@ -4004,10 +4391,18 @@ int main(int argc, char *argv[]) {
     parser.addOption(qcDbOpt);
     parser.addOption(qcArtOpt);
     parser.addOption(livePicsOpt);
+    parser.addOption(liveCloudOpt);
+    parser.addOption(liveGamepadOpt);
     parser.process(app);
 
     if (parser.isSet(livePicsOpt))
         return duosteam::DuoSteamSelfTest::runLivePicsProbe();
+
+    if (parser.isSet(liveCloudOpt))
+        return duosteam::DuoSteamSelfTest::runLiveCloudProbe();
+
+    if (parser.isSet(liveGamepadOpt))
+        return duosteam::DuoSteamSelfTest::runLiveGamepadProbe();
 
     if (parser.isSet(qcDbOpt)) {
         return duosteam::DuoSteamSelfTest::runLiveRealDbQc(

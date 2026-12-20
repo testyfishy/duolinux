@@ -536,6 +536,100 @@ def pb_first_str(fields: dict, fn: int, default: str = "") -> str:
     return raw.decode("utf-8", errors="replace") if raw else default
 
 
+# Strict official SteamDatabase/Protobufs wire-type schemas (0=varint, 1=fixed64, 2=bytes/str/msg, 5=fixed32).
+# Any unknown field number or wrong wire type causes real Valve CM to drop or reject the packet —
+# enforcing the exact schema here prevents regressions like writing bytes on deprecated uint32 field 2!
+PB_SCHEMA_CLIENT_LOGON: dict[int, int] = {
+    1: 0,    # protocol_version (uint32)
+    2: 0,    # deprecated_obfustucated_private_ip (uint32)
+    3: 0,    # cell_id (uint32)
+    4: 0,    # last_session_id (uint32)
+    5: 0,    # client_package_version (uint32)
+    6: 2,    # client_language (string)
+    7: 0,    # client_os_type (uint32)
+    8: 0,    # should_remember_password (bool)
+    9: 2,    # wine_version (string)
+    11: 2,   # obfuscated_private_ip (CMsgIPAddress: field 1=fixed32 v4 OR field 2=bytes v6)
+    21: 0,   # qos_level (uint32)
+    22: 1,   # client_supplied_steam_id (fixed64)
+    23: 2,   # public_ip (CMsgIPAddress)
+    30: 2,   # machine_id (bytes, Valve binary VDF MessageObject)
+    31: 0,   # launcher_type (uint32)
+    32: 0,   # ui_mode (uint32)
+    33: 0,   # chat_mode (uint32)
+    50: 2,   # account_name (string)
+    51: 2,   # password (string)
+    60: 2,   # login_key (string)
+    70: 0,   # was_converted_deprecated_msg (bool)
+    96: 2,   # machine_name (string)
+    97: 2,   # machine_name_userchosen (string)
+    98: 2,   # country_override (string)
+    100: 0,  # client_instance_id (uint64)
+    101: 2,  # two_factor_code (string)
+    102: 0,  # supports_rate_limit_response (bool)
+    103: 2,  # web_logon_nonce (string)
+    104: 0,  # priority_reason (int32)
+    106: 0,  # disable_partner_autogrants (bool)
+    108: 2,  # access_token (string)
+    109: 0,  # is_chrome_os (bool)
+    111: 0,  # gaming_device_type (uint32)
+}
+
+PB_SCHEMAS_RPC: dict[str, dict[int, int]] = {
+    "Cloud.SignalAppLaunchIntent#1": {1: 0, 2: 0, 3: 2, 4: 0, 5: 0, 6: 0},
+    "Cloud.SignalAppExitSyncDone#1": {1: 0, 2: 0, 3: 0, 4: 0},
+    "Cloud.GetClientEncryptionKey#1": {},
+    "Cloud.ClientGetAppQuotaUsage#1": {1: 0},
+    "Cloud.GetAppFileChangelist#1": {1: 0, 2: 0},
+    "Cloud.ClientFileDownload#1": {1: 0, 2: 2, 3: 0, 4: 0},
+    "Cloud.BeginAppUploadBatch#1": {1: 0, 2: 2, 3: 2, 4: 2, 5: 0, 6: 0},
+    "Cloud.ClientBeginFileUpload#1": {1: 0, 2: 0, 3: 0, 4: 2, 5: 0, 6: 2, 7: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0},
+    "Cloud.ClientCommitFileUpload#1": {1: 0, 2: 0, 3: 2, 4: 2},
+    "Cloud.ClientDeleteFile#1": {1: 0, 2: 2, 3: 0, 4: 0},
+    "Cloud.CompleteAppUploadBatchBlocking#1": {1: 0, 2: 0, 3: 0},
+    "Authentication.GenerateAccessTokenForApp#1": {1: 2, 2: 1, 3: 0},
+}
+
+
+def validate_pb_schema(name: str, fields: dict[int, list[tuple[int, object]]], schema: dict[int, int]) -> str | None:
+    for fn, entries in fields.items():
+        if fn not in schema:
+            return f"{name}: unexpected protobuf field #{fn}"
+        expected_wt = schema[fn]
+        for wt, _ in entries:
+            if wt != expected_wt:
+                return f"{name}: field #{fn} wire type {wt} != expected {expected_wt}"
+    return None
+
+
+def validate_client_logon_strict(fields: dict[int, list[tuple[int, object]]], is_anon: bool) -> str | None:
+    err = validate_pb_schema("CMsgClientLogon", fields, PB_SCHEMA_CLIENT_LOGON)
+    if err:
+        return err
+    if pb_first_int(fields, 1) < 65575:
+        return "CMsgClientLogon: missing or invalid protocol_version (field 1)"
+    if is_anon:
+        return None
+    if 11 in fields:
+        ip_raw = pb_first_bytes(fields, 11)
+        try:
+            ip_fields = decode_pb_fields(ip_raw)
+        except Exception as exc:
+            return f"CMsgClientLogon: invalid CMsgIPAddress in field 11: {exc}"
+        ip_err = validate_pb_schema("CMsgIPAddress", ip_fields, {1: 5, 2: 2})
+        if ip_err:
+            return ip_err
+    if 30 in fields:
+        mid = pb_first_bytes(fields, 30)
+        if not (b"MessageObject\x00" in mid and b"BB3\x00" in mid and b"FF2\x00" in mid and b"3B3\x00" in mid):
+            return "CMsgClientLogon: field 30 machine_id is not a valid Valve binary VDF MessageObject"
+    else:
+        return "CMsgClientLogon: authenticated logon missing deterministic machine_id (field 30)"
+    if 5 not in fields or pb_first_int(fields, 5) == 0:
+        return "CMsgClientLogon: authenticated logon missing client_package_version (field 5)"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Raw TCP RFC-6455 Binary WebSocket Steam CM Server
 # ---------------------------------------------------------------------------
@@ -612,7 +706,17 @@ def ws_recv_frame(conn: socket.socket) -> tuple[int, bytes] | None:
 
 def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]:
     global CLOUD_NEXT_BATCH_ID
-    fields = decode_pb_fields(body) if body else {}
+    try:
+        fields = decode_pb_fields(body) if body else {}
+    except Exception as exc:
+        sys.stderr.write(f"[mock_steam_server] malformed protobuf in {method}: {exc}\n")
+        return 8, f"MalformedProtobuf:{exc}", b""
+    schema = PB_SCHEMAS_RPC.get(method)
+    if schema is not None:
+        schema_err = validate_pb_schema(method, fields, schema)
+        if schema_err:
+            sys.stderr.write(f"[mock_steam_server] SCHEMA VIOLATION {schema_err}\n")
+            return 8, schema_err, b""
 
     with STATE_LOCK:
         CLOUD_RPC_LOG.append(method)
@@ -810,7 +914,17 @@ def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]
 
 def handle_auth_service_rpc(method: str, body: bytes, is_authenticated_cm: bool) -> tuple[int, str, bytes]:
     global AUTH_CM_REFRESH_COUNT, AUTH_LAST_RENEWAL_TYPE
-    fields = decode_pb_fields(body) if body else {}
+    try:
+        fields = decode_pb_fields(body) if body else {}
+    except Exception as exc:
+        sys.stderr.write(f"[mock_steam_server] malformed protobuf in {method}: {exc}\n")
+        return 8, f"MalformedProtobuf:{exc}", b""
+    schema = PB_SCHEMAS_RPC.get(method)
+    if schema is not None:
+        schema_err = validate_pb_schema(method, fields, schema)
+        if schema_err:
+            sys.stderr.write(f"[mock_steam_server] SCHEMA VIOLATION {schema_err}\n")
+            return 8, schema_err, b""
     if method == "Authentication.GenerateAccessTokenForApp#1":
         if not is_authenticated_cm:
             return 15, "AccessDenied", b""
@@ -910,9 +1024,18 @@ def handle_cm_ws_client(conn: socket.socket):
             target_job = pb_first_str(hdr_fields, 12)
 
             if emsg == 5514:  # ClientLogon
-                body_fields = decode_pb_fields(body_bytes) if body_bytes else {}
+                try:
+                    body_fields = decode_pb_fields(body_bytes) if body_bytes else {}
+                except Exception as exc:
+                    sys.stderr.write(f"[mock_steam_server] Dropping malformed ClientLogon (real Valve CM behavior): {exc}\n")
+                    continue
                 token = pb_first_str(body_fields, 108)
                 is_anon = (steamid == ANON_STEAMID or steamid == 0)
+                schema_err = validate_client_logon_strict(body_fields, is_anon)
+                if schema_err:
+                    # Simulate real Valve production CM: silently drop malformed protobuf logon so client times out!
+                    sys.stderr.write(f"[mock_steam_server] DROPPING INVALID ClientLogon: {schema_err}\n")
+                    continue
                 if not is_anon:
                     with STATE_LOCK:
                         AUTH_CM_LOGON_COUNT += 1
