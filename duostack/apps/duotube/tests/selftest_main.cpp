@@ -141,9 +141,9 @@ public:
                 defCfg.maxVideoHeight != 1080 ||
                 defCfg.libraryViewMode != QLatin1String("cards") ||
                 defCfg.backendMode != QLatin1String("builtin") ||
-                !defCfg.useHardwareSink ||
+                defCfg.useHardwareSink ||
                 !defCfg.freezeDeckWhenIdle) {
-                return fail(QStringLiteral("Unexpected v2/v3 defaults: theme=%1 hwdec=%2 maxH=%3 view=%4 mode=%5 sink=%6 freeze=%7")
+                return fail(QStringLiteral("Unexpected v3 defaults: theme=%1 hwdec=%2 maxH=%3 view=%4 mode=%5 sink=%6 freeze=%7")
                                 .arg(defCfg.themeMode, defCfg.hwdecMode)
                                 .arg(defCfg.maxVideoHeight)
                                 .arg(defCfg.libraryViewMode, defCfg.backendMode)
@@ -154,8 +154,8 @@ public:
                 return fail(QStringLiteral("Legacy 'amoled' theme did not migrate to 'midnight'"));
             if (TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 30.0, QStringLiteral("avc1")) != QLatin1String("v4l2m2m-copy") ||
                 TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 60.0, QStringLiteral("avc1")) != QLatin1String("v4l2m2m-copy") ||
-                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 60.0, QStringLiteral("avc1")) != QLatin1String("no") ||
-                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("vp9")) != QLatin1String("no") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1920, 1080, 60.0, QStringLiteral("avc1")) != QLatin1String("v4l2m2m-copy") ||
+                TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("vp9")) != QLatin1String("v4l2m2m-copy") ||
                 TubeVideoWidget::resolveEffectiveHwdec(QStringLiteral("auto"), 1280, 720, 30.0, QStringLiteral("av01")) != QLatin1String("no")) {
                 return fail(QStringLiteral("Smart Auto-HWDec Guard matrix failed"));
             }
@@ -302,8 +302,9 @@ public:
             return fail(QStringLiteral("DuoTube v2 must launch directly into Mini Player (Page 0)"));
         if (!stage.m_homeSetupCard->isVisible())
             return fail(QStringLiteral("First-run dismissible Home Setup card should be visible when !homeConfigured"));
-        if (!deck.m_subscribeBtn || !deck.m_favoriteBtn || !deck.m_brightSlider || !deck.m_seekBackBtn || !deck.m_seekFwdBtn)
-            return fail(QStringLiteral("Decluttered Mini Player missing required v2 controls (+Sub, ★Fav, Brightness, ±10s)"));
+        if (!deck.m_subscribeBtn || !deck.m_favoriteBtn || !deck.m_seekBackBtn || !deck.m_seekFwdBtn ||
+            !deck.m_searchModeBtn || !stage.m_videoBrightSlider || !stage.m_subChannelSearchList)
+            return fail(QStringLiteral("Decluttered Mini Player / Top-Screen Overlay missing required v3 controls (+Sub, ★Fav, ±10s, SearchMode, TopBrightHUD, SubChanSearch)"));
 
         deck.autoConnectSavedSession();
         if (!waitUntil([&]() { return !stage.m_homeTracks.isEmpty(); }, 8000))

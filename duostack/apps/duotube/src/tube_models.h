@@ -149,7 +149,7 @@ struct TubePlaylist {
 };
 
 struct TubeConfig {
-    static constexpr int kCurrentConfigVersion = 2;
+    static constexpr int kCurrentConfigVersion = 3;
 
     int configVersion = kCurrentConfigVersion;
     QString serverUrl;
@@ -192,10 +192,10 @@ struct TubeConfig {
     bool showCodecBadge = true;
 
     // Playback & ergonomics
-    int volume = 90;
+    int volume = 100;
     int maxVideoHeight = 1080; // 360 | 480 | 720 | 1080 (1080 prefers 1080p30 / 720p60 VP9/H.264 unless allow1080p60)
     bool allow1080p60 = false;
-    bool useHardwareSink = true;    // Rec #4: Split-process zero-copy Venus DMABUF sink (duotube-sink)
+    bool useHardwareSink = false;   // Default false: embedded libmpv2 + duo-venus-env Venus HW decode (instant pause/seek, native top-screen HUD/gestures, zero Burst-Fill/Sleep stalls)
     bool freezeDeckWhenIdle = true; // Rec #3: Touch-gated DP-1 zero-commit freeze after 3 s idle
     bool musicOnlyMode = false;
     bool sponsorBlockEnabled = true;

@@ -27,8 +27,10 @@ class QListWidget;
 class QListWidgetItem;
 class QProgressBar;
 class QPushButton;
+class QResizeEvent;
 class QScrollArea;
 class QStackedWidget;
+class QTimer;
 class QVBoxLayout;
 
 namespace duoshared {
@@ -43,6 +45,7 @@ class DuoScreenInhibitor;
 class DuoScrubOverlay;
 class DuoStageGestureFilter;
 class DuoToastPill;
+class TouchSlider;
 } // namespace duoshared
 
 namespace duotube {
@@ -93,8 +96,11 @@ public:
 
     void setTracksForSource(const QString &sourceTag, const QVector<TubeTrack> &tracks);
     void setSearchChannels(const QVector<TubeChannel> &channels);
+    void setSubSearchChannels(const QString &query, const QVector<TubeChannel> &channels);
+    void clearSubChannelSearch();
     void setSearchModeChannels(bool channelsMode);
     bool isSearchModeChannels() const { return m_searchChannelsMode; }
+    void setVideoHudPaused(bool paused);
 
     void setPlaylists(const QVector<TubePlaylist> &playlists);
     void setSubscriptions(const QVector<TubeChannel> &subs);
@@ -133,6 +139,7 @@ Q_SIGNALS:
     void channelVideosRequested(const QString &channelId, bool forceInnerTube);
     void subscriptionsFeedRequested(bool favoritesOnly);
     void addChannelHandleRequested(const QString &handleOrUrl);
+    void channelSearchInSubsRequested(const QString &query);
     void channelSubscribeToggleRequested(const duotube::TubeChannel &channel);
     void channelFavoriteToggleRequested(const duotube::TubeChannel &channel);
     void unsubscribeRequested(const QString &channelId);
@@ -143,6 +150,9 @@ Q_SIGNALS:
     void searchModeChanged(bool channelsMode);
     void gestureVolumeRequested(int percent);
     void gestureBrightnessChanged(int percent);
+    void videoHudPlayPauseRequested();
+    void videoHudSeekRelativeRequested(double deltaSec);
+    void videoHudLibraryRequested();
     void nextUpPlayNowRequested();
     void nextUpCancelRequested();
     void themeToggleRequested();
@@ -151,6 +161,7 @@ Q_SIGNALS:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     TubeClient *m_client = nullptr;
@@ -205,12 +216,27 @@ private:
     QListWidget *m_homeList = nullptr;
     TubeTrackDelegate *m_homeDelegate = nullptr;
 
+    // On-screen video HUD overlay (tap video to show top-screen brightness + playback controls)
+    QFrame *m_videoHudOverlay = nullptr;
+    QPushButton *m_videoHudLibraryBtn = nullptr;
+    QPushButton *m_videoHudBackBtn = nullptr;
+    QPushButton *m_videoHudPlayBtn = nullptr;
+    QPushButton *m_videoHudFwdBtn = nullptr;
+    duoshared::TouchSlider *m_videoBrightSlider = nullptr;
+    QLabel *m_videoBrightLabel = nullptr;
+    QTimer *m_videoHudHideTimer = nullptr;
+
     QLineEdit *m_addChannelEdit = nullptr;
     QPushButton *m_addChannelBtn = nullptr;
     QListWidget *m_subsList = nullptr;
     QPushButton *m_favSubBtn = nullptr;
     QPushButton *m_unsubTabBtn = nullptr;
     QPushButton *m_loadMoreChannelBtn = nullptr;
+    QStackedWidget *m_subsRightStack = nullptr;
+    QLabel *m_subSearchHeaderLbl = nullptr;
+    QListWidget *m_subChannelSearchList = nullptr;
+    QVector<TubeChannel> m_subSearchChannels;
+    QString m_subSearchQuery;
     QListWidget *m_subVideosList = nullptr;
     TubeTrackDelegate *m_subVideosDelegate = nullptr;
     QString m_activeSingleChannelId;
@@ -251,7 +277,11 @@ private:
     void configureTrackListForViewMode(QListWidget *lw, TubeTrackDelegate *del, bool splitPane);
     void applyViewModeToAllLists();
     void populateTrackList(QListWidget *lw, const QVector<TubeTrack> &tracks, bool showQueueIndex = false);
+    void populateChannelListWidget(QListWidget *lw, const QVector<TubeChannel> &channels);
     void populateChannelSearchList();
+    void updateSubBarForTab(int tabIdx);
+    void toggleVideoHudOverlay();
+    void positionVideoHudOverlay();
     void updateSelectedTrackPreview(const TubeTrack &t, const QVector<TubeTrack> &ctx, int idx);
     void refreshActionPreviewButtons();
     void refreshFavoriteStarsOnLists();
@@ -323,6 +353,11 @@ private:
     duoshared::DuoOskWatcher *m_oskWatcher = nullptr;
     duoshared::DuoScreenInhibitor *m_screenInhibitor = nullptr;
     QTimer *m_volSaveTimer = nullptr;
+    QTimer *m_volWriteTimer = nullptr;
+    QTimer *m_sysVolSyncTimer = nullptr;
+    int m_pendingSysVol = -1;
+    bool m_subInlineSearchPending = false;
+    QString m_subInlineSearchQuery;
     QTimer *m_deckIdleFreezeTimer = nullptr;
     QTimer *m_sponsorWakeTimer = nullptr;
     QLineEdit *m_activeInput = nullptr;
@@ -351,6 +386,7 @@ private:
 
     // Page 0: Decluttered Mini Player Deck
     QLineEdit *m_searchEdit = nullptr;
+    QPushButton *m_searchModeBtn = nullptr;
     QPushButton *m_searchBtn = nullptr;
     QPushButton *m_playerOskBtn = nullptr;
     QPushButton *m_stageToggleBtn = nullptr;
@@ -384,8 +420,6 @@ private:
     QLabel *m_volLabel = nullptr;
     QPushButton *m_dimBtn = nullptr;
 
-    duoshared::TouchSlider *m_brightSlider = nullptr;
-    QLabel *m_brightLabel = nullptr;
     QPushButton *m_shuffleBtn = nullptr;
     QPushButton *m_repeatBtn = nullptr;
     QPushButton *m_bgPlayBtn = nullptr;
@@ -484,6 +518,8 @@ private:
     void seekActive(double seconds);
     void toggleActivePause();
     void setActiveVolume(int val);
+    void syncVolumeFromSystem();
+    void updateVolumeLabel(int val);
     void setActiveSpeed(double speed);
     void onPlaybackPositionTick(bool fromVideo, double sec);
     void onPlaybackDurationTick(bool fromVideo, double dur);

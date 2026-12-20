@@ -804,6 +804,13 @@ public:
 
     uint64_t totalBursts() const { return burstCount_.load(); }
     int64_t contentLength() const { return totalSize_; }
+    bool hasFatalError(std::string &outMsg) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!fatalError_) return false;
+        outMsg = fatalErrMsg_;
+        return true;
+    }
+    void setWakeFd(int fd) { wakeFd_ = fd; }
 
 private:
     struct WriteCtx {
@@ -1042,6 +1049,7 @@ private:
                     continue;
                 }
                 if (rc == 0 && (httpCode == 206 || httpCode == 200)) {
+                    consecutiveErrors_ = 0;
                     burstCount_.fetch_add(1);
                     if (httpCode == 200 ||
                         (totalSize_ > 0 && static_cast<int64_t>(fetchOffset_) >= totalSize_) ||
@@ -1053,17 +1061,33 @@ private:
                     burstState_ = "HIBERNATING";
                     cvPush_.notify_all();
                 } else if (httpCode == 416) {
+                    consecutiveErrors_ = 0;
                     fetchEof_ = true;
                     inBurstCycle_ = false;
                     burstState_ = "HIBERNATING";
                     cvPush_.notify_all();
                 } else if (rc != kCurlEAbortedByCallback) {
-                    // Transient network hiccup: brief backoff before retrying
+                    // Track consecutive failures so YouTube 403/throttle NEVER spins Burst-Fill <-> Burst-Sleep forever!
+                    consecutiveErrors_++;
                     inBurstCycle_ = false;
                     burstState_ = "HIBERNATING";
+                    const bool hardHttpDeny = (httpCode == 403 || httpCode == 404 || httpCode == 410);
+                    if (hardHttpDeny || consecutiveErrors_ >= 3) {
+                        fatalError_ = true;
+                        fatalErrMsg_ = "HTTP stream burst failed (rc=" + std::to_string(rc) +
+                                       ", http=" + std::to_string(httpCode) + ")";
+                        fetchEof_ = true;
+                        cvPush_.notify_all();
+                        if (wakeFd_ >= 0) {
+                            const char b = 'W';
+                            ssize_t ignored = ::write(wakeFd_, &b, 1);
+                            (void)ignored;
+                        }
+                        break;
+                    }
                     cvPush_.notify_all();
                     lk.unlock();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 }
             }
         }
@@ -1276,6 +1300,10 @@ private:
     bool fetchEof_ = false;
     bool inBurstCycle_ = false;
     bool needData_ = false;
+    int consecutiveErrors_ = 0;
+    bool fatalError_ = false;
+    std::string fatalErrMsg_;
+    int wakeFd_ = -1;
     std::string burstState_ = "IDLE";
     double measuredBytesPerSec_ = 0.0;
 
@@ -1369,8 +1397,8 @@ struct SinkRuntimeConfig {
     bool pinLittle = true;
     uint32_t uclampMax = 512;
     size_t staticSkipBytes = 256;
-    size_t videoBurstBytes = 8 * 1024 * 1024;
-    size_t audioBurstBytes = 2 * 1024 * 1024;
+    size_t videoBurstBytes = 2 * 1024 * 1024;
+    size_t audioBurstBytes = 1 * 1024 * 1024;
 };
 
 class HardwarePipeline {
@@ -1633,6 +1661,16 @@ public:
             errorSignaled_ = true;
             return ev;
         }
+        std::string netErr;
+        if (!errorSignaled_ &&
+            ((videoSrc_ && videoSrc_->hasFatalError(netErr)) ||
+             (audioSrc_ && audioSrc_->hasFatalError(netErr)))) {
+            errorSignaled_ = true;
+            ev.error = true;
+            ev.errCode = "NETWORK_ERROR";
+            ev.errMsg = netErr;
+            return ev;
+        }
 
         while (GstMessage *msg = g_api.gst_bus_pop(bus_)) {
             const uint32_t mtype = msg->type;
@@ -1838,6 +1876,7 @@ private:
         const size_t ringBytes = isVideoBranch ? cfg_.videoBurstBytes : cfg_.audioBurstBytes;
         const double estBitrate = isVideoBranch ? 2000000.0 : 128000.0;
         auto src = std::make_unique<BurstHttpSource>(url, headers, ringBytes, estBitrate);
+        src->setWakeFd(wakeFd_);
         if (!src->attachAndStart(reinterpret_cast<GstAppSrc *>(appsrcEl))) {
             errMsg = "Failed to initialize BurstHttpSource for " + tag;
             return false;

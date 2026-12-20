@@ -175,12 +175,14 @@ TubeConfig TubeConfigStore::loadConfig() {
     cfg.showCodecBadge = obj.value(QStringLiteral("showCodecBadge")).toBool(cfg.showCodecBadge);
 
     // Playback & ergonomics
-    cfg.volume = std::clamp(obj.value(QStringLiteral("volume")).toInt(cfg.volume), 0, 100);
+    cfg.volume = std::clamp(obj.value(QStringLiteral("volume")).toInt(cfg.volume), 0, 125);
     cfg.maxVideoHeight = clampMaxHeight(obj.value(QStringLiteral("maxVideoHeight")).toInt(cfg.maxVideoHeight));
     if (savedVersion < 2 && cfg.maxVideoHeight == 720)
         cfg.maxVideoHeight = 1080; // v2 smart 1080p Auto (1080p30 / 720p60 H.264)
     cfg.allow1080p60 = obj.value(QStringLiteral("allow1080p60")).toBool(cfg.allow1080p60);
     cfg.useHardwareSink = obj.value(QStringLiteral("useHardwareSink")).toBool(cfg.useHardwareSink);
+    if (savedVersion < 3)
+        cfg.useHardwareSink = false; // v3: migrate to embedded libmpv2 + duo-venus-env Venus HW decode (eliminates Burst-Fill/Sleep loops & unlocks top-screen HUD)
     cfg.freezeDeckWhenIdle = obj.value(QStringLiteral("freezeDeckWhenIdle")).toBool(cfg.freezeDeckWhenIdle);
     cfg.musicOnlyMode = obj.value(QStringLiteral("musicOnlyMode")).toBool(cfg.musicOnlyMode);
     cfg.sponsorBlockEnabled = obj.value(QStringLiteral("sponsorBlockEnabled")).toBool(cfg.sponsorBlockEnabled);
@@ -229,7 +231,7 @@ bool TubeConfigStore::saveConfig(const TubeConfig &cfg) {
     obj.insert(QStringLiteral("showMetadataBadges"), cfg.showMetadataBadges);
     obj.insert(QStringLiteral("showCodecBadge"), cfg.showCodecBadge);
 
-    obj.insert(QStringLiteral("volume"), std::clamp(cfg.volume, 0, 100));
+    obj.insert(QStringLiteral("volume"), std::clamp(cfg.volume, 0, 125));
     obj.insert(QStringLiteral("maxVideoHeight"), clampMaxHeight(cfg.maxVideoHeight));
     obj.insert(QStringLiteral("allow1080p60"), cfg.allow1080p60);
     obj.insert(QStringLiteral("useHardwareSink"), cfg.useHardwareSink);

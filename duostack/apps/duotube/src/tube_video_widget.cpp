@@ -6,7 +6,7 @@
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
-#include <QOpenGLWindow>
+#include <QOpenGLWidget>
 #include <QSurfaceFormat>
 #include <QVBoxLayout>
 
@@ -23,10 +23,13 @@ constexpr double kVenusMaxPixelsPerSec = 65000000.0; // SM6125 Venus AR50 ceilin
 constexpr double kPositionUiThrottleSec = 0.25;      // 4 Hz UI tick to keep DSI-1 60Hz free of DP-1 stalls
 } // namespace
 
-class TubeVideoWindow : public QOpenGLWindow {
+class TubeVideoWindow : public QOpenGLWidget {
 public:
     explicit TubeVideoWindow(TubeVideoWidget *owner)
-        : QOpenGLWindow(QOpenGLWindow::NoPartialUpdate), m_owner(owner) {
+        : QOpenGLWidget(owner), m_owner(owner) {
+        setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+        setFocusPolicy(Qt::NoFocus);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
         QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
         fmt.setRenderableType(QSurfaceFormat::OpenGLES);
         fmt.setVersion(3, 0);
@@ -50,34 +53,7 @@ protected:
             m_owner->onWindowPaintGL();
     }
 
-    void mousePressEvent(QMouseEvent *event) override {
-        forwardMouseEvent(event);
-        QOpenGLWindow::mousePressEvent(event);
-    }
-
-    void mouseMoveEvent(QMouseEvent *event) override {
-        forwardMouseEvent(event);
-        QOpenGLWindow::mouseMoveEvent(event);
-    }
-
-    void mouseReleaseEvent(QMouseEvent *event) override {
-        forwardMouseEvent(event);
-        QOpenGLWindow::mouseReleaseEvent(event);
-    }
-
 private:
-    void forwardMouseEvent(QMouseEvent *event) {
-        if (!m_owner || !event)
-            return;
-        QMouseEvent mapped(event->type(),
-                           event->position(),
-                           event->globalPosition(),
-                           event->button(),
-                           event->buttons(),
-                           event->modifiers());
-        QCoreApplication::sendEvent(m_owner, &mapped);
-    }
-
     TubeVideoWidget *m_owner = nullptr;
 };
 
@@ -92,18 +68,15 @@ QString TubeVideoWidget::resolveEffectiveHwdec(const QString &configuredMode,
     if (m == QLatin1String("v4l2m2m-copy") || m == QLatin1String("venus") || m == QLatin1String("hw"))
         return QStringLiteral("v4l2m2m-copy");
 
-    // Smart Auto-HWDec Guard:
-    // Qualcomm Venus AR50 excels at H.264 <= 65M px/s (1080p30 / 720p60),
-    // but drops to 5-9 fps on 1080p60 H.264 or VP9/AV1. Drop cleanly to tuned SW decode in those cases.
+    // Smart Auto-HWDec Guard (Wave 3+ duo-venus-env /opt/ffmpeg-venus/lib-codec):
+    // Patched FFmpeg 7.1.5 Qualcomm Venus AR50 decodes H.264, HEVC, and VP9 up to 1080p60 at
+    // 60.0 FPS / ~29% CPU / 0 drops. Only AV1 (unsupported by Venus AR50) falls back to SW decode.
+    Q_UNUSED(width);
+    Q_UNUSED(height);
+    Q_UNUSED(fps);
     const QString c = codec.trimmed().toLower();
-    if (!c.isEmpty() && !c.contains(QLatin1String("avc")) && !c.contains(QLatin1String("h264")))
+    if (!c.isEmpty() && (c.contains(QLatin1String("av01")) || c.contains(QLatin1String("av1"))))
         return QStringLiteral("no");
-
-    if (width > 0 && height > 0 && fps > 0.5) {
-        const double pxPerSec = static_cast<double>(width) * static_cast<double>(height) * fps;
-        if (pxPerSec > kVenusMaxPixelsPerSec)
-            return QStringLiteral("no");
-    }
     return QStringLiteral("v4l2m2m-copy");
 }
 
@@ -112,9 +85,7 @@ TubeVideoWidget::TubeVideoWidget(QWidget *parent) : QWidget(parent) {
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
-    // QOpenGLWindow + 10.5 MB AR30 framebuffer are created lazily in ensureSurfaceResources()
-    // only when libmpv video fallback is actually used, and torn down in releaseSurfaceResources()
-    // when duotube-sink owns DSI-1!
+    ensureSurfaceResources();
 }
 
 TubeVideoWidget::~TubeVideoWidget() {
@@ -122,14 +93,15 @@ TubeVideoWidget::~TubeVideoWidget() {
 }
 
 void TubeVideoWidget::ensureSurfaceResources() {
-    if (m_glWindow && m_container)
+    if (m_glWindow)
         return;
+    // QOpenGLWidget (matching DuoFin's MpvWidget) renders inside the parent Qt surface on Wayland,
+    // so top-screen overlays (Brightness HUD, Swipe Gesture Pill, SponsorBlock Toast, Next-Up Card)
+    // composite cleanly ON TOP of live Venus hardware video without a Wayland subsurface occluding them!
     m_glWindow = new TubeVideoWindow(this);
-    m_container = QWidget::createWindowContainer(m_glWindow, this);
-    m_container->setFocusPolicy(Qt::NoFocus);
     if (layout())
-        layout()->addWidget(m_container);
-    m_container->show();
+        layout()->addWidget(m_glWindow);
+    m_glWindow->show();
 }
 
 void TubeVideoWidget::releaseSurfaceResources() {
@@ -146,34 +118,31 @@ void TubeVideoWidget::releaseSurfaceResources() {
         m_api->terminate_destroy(m_mpv);
         m_mpv = nullptr;
     }
-    if (m_glWindow)
+    if (m_glWindow) {
         m_glWindow->detachOwner();
-    if (m_container) {
         if (layout())
-            layout()->removeWidget(m_container);
-        m_container->hide();
-        delete m_container.data();
-        m_container.clear();
+            layout()->removeWidget(m_glWindow);
+        m_glWindow->hide();
+        QWidget *old = m_glWindow.data();
         m_glWindow.clear();
-    } else if (m_glWindow) {
-        delete m_glWindow.data();
-        m_glWindow.clear();
+        old->setParent(nullptr);
+        old->deleteLater();
     }
 }
 
 void TubeVideoWidget::destroyRenderContext() {
     if (!m_mpvGl || !m_api)
         return;
-    if (m_glWindow && m_glWindow->context()) {
+    mpv_render_context *ctxToFree = m_mpvGl;
+    m_mpvGl = nullptr;
+    if (m_glWindow && m_glWindow->isValid() && m_glWindow->context()) {
         m_glWindow->makeCurrent();
-        m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-        m_api->render_context_free(m_mpvGl);
-        m_mpvGl = nullptr;
+        m_api->render_context_set_update_callback(ctxToFree, nullptr, nullptr);
+        m_api->render_context_free(ctxToFree);
         m_glWindow->doneCurrent();
     } else {
-        m_api->render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
-        m_api->render_context_free(m_mpvGl);
-        m_mpvGl = nullptr;
+        m_api->render_context_set_update_callback(ctxToFree, nullptr, nullptr);
+        m_api->render_context_free(ctxToFree);
     }
 }
 
@@ -215,8 +184,10 @@ bool TubeVideoWidget::ensureMpvInitialized() {
     m_api->set_option_string(m_mpv, "cache", "yes");
     m_api->set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
     m_api->set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
-    m_api->set_option_string(m_mpv, "demuxer-readahead-secs", "20");
+    m_api->set_option_string(m_mpv, "demuxer-readahead-secs", "25");
     m_api->set_option_string(m_mpv, "network-timeout", "15");
+    m_api->set_option_string(m_mpv, "stream-lavf-o",
+                             "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
     m_api->set_option_string(m_mpv, "ytdl", "no");
 
     if (m_api->initialize(m_mpv) < 0) {
@@ -264,10 +235,12 @@ void TubeVideoWidget::ensureRenderContext() {
         return;
     }
     m_api->render_context_set_update_callback(m_mpvGl, &TubeVideoWidget::onRenderUpdate, this);
-    if (QOpenGLContext *ctx = m_glWindow->context()) {
-        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this]() {
-            destroyRenderContext();
-        });
+    if (QOpenGLContext *ctx = QOpenGLContext::currentContext()) {
+        QPointer<TubeVideoWidget> self(this);
+        connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, [self]() {
+            if (self)
+                self->destroyRenderContext();
+        }, Qt::DirectConnection);
     }
 }
 
@@ -497,7 +470,7 @@ void TubeVideoWidget::stop() {
     m_hwdecCurrent.clear();
     m_videoCodec.clear();
     m_droppedFrames = 0;
-    if (m_glWindow && m_glWindow->isExposed())
+    if (m_glWindow && m_glWindow->isVisible())
         m_glWindow->update();
     if (!m_mpv || !m_api)
         return;

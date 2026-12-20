@@ -41,6 +41,13 @@ constexpr double kHoldCancelTapCutoffSec = 0.55;
 constexpr int kHoldPollMs = 30;
 constexpr int kScrollTickMs = 5;
 constexpr int kIdleTickMs = 250;
+constexpr int kVolStepPct = 5;
+constexpr int kVolSoftMaxPct = 100;
+constexpr int kVolBoostMaxPct = 125;
+constexpr double kVolRepeatDelaySec = 0.35;
+constexpr double kVolRepeatIntervalSec = 0.16;
+constexpr double kVolBoostHoldSec = 0.70;
+constexpr double kVolBoostStepSec = 0.24;
 constexpr double kScrollDeadzone = 0.12;
 constexpr double kScrollMaxHiResPerSec = 2400.0;
 constexpr int kHiResStep = 120;
@@ -52,6 +59,8 @@ const char *kScrollSourcePath = "/etc/duo/scroll-source";
 const char *kOverlayBin = "/usr/local/bin/duo-hold-overlay";
 
 const char *kWatchedDevices[] = {
+    "gpio-keys",
+    "pm8941_resin",
     "InputPlumber Keyboard",
     "duo-on-screen keyboard",
     "Retroid Pocket Duo Lite Gamepad",
@@ -775,6 +784,56 @@ void handleHome() {
         toggleKeyboard();
 }
 
+int readOsVolumePercent(int fallbackPct = 70) {
+    std::string out;
+    if (runExecWait({"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"}, &out) != 0)
+        return std::clamp(fallbackPct, 0, kVolBoostMaxPct);
+    const bool muted = (out.find("[MUTED]") != std::string::npos);
+    if (muted)
+        return 0;
+    const auto pos = out.find("Volume:");
+    if (pos == std::string::npos)
+        return std::clamp(fallbackPct, 0, kVolBoostMaxPct);
+    const char *p = out.c_str() + pos + 7;
+    char *end = nullptr;
+    double linear = std::strtod(p, &end);
+    if (end == p)
+        return std::clamp(fallbackPct, 0, kVolBoostMaxPct);
+    return std::clamp(static_cast<int>(std::lround(linear * 100.0)), 0, kVolBoostMaxPct);
+}
+
+void applyOsVolumePercent(sd_bus *&bus, int pct) {
+    const int clamped = std::clamp(pct, 0, kVolBoostMaxPct);
+    char valBuf[16];
+    std::snprintf(valBuf, sizeof(valBuf), "%.2f", static_cast<double>(clamped) / 100.0);
+    if (clamped > 0) {
+        runExecWait({"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"});
+    }
+    runExecWait({"wpctl", "set-volume", "-l", "1.25", "@DEFAULT_AUDIO_SINK@", valBuf});
+
+    if (!bus) {
+        sd_bus_open_user(&bus);
+    }
+    if (bus) {
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        sd_bus_message *reply = nullptr;
+        const int osdMax = (clamped > kVolSoftMaxPct) ? kVolBoostMaxPct : kVolSoftMaxPct;
+        sd_bus_call_method(bus,
+                           "org.kde.plasmashell",
+                           "/org/kde/osdService",
+                           "org.kde.osdService",
+                           "volumeChanged",
+                           &err,
+                           &reply,
+                           "ii",
+                           clamped,
+                           osdMax);
+        sd_bus_error_free(&err);
+        if (reply)
+            sd_bus_message_unref(reply);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -826,6 +885,18 @@ int main(int argc, char *argv[]) {
     };
     HoldState closeHold;
     std::map<uint16_t, HoldState> swapDown;
+
+    // OS-wide volume rocker + 100% -> 125% manual hold-to-boost override state
+    struct VolHoldState {
+        bool upDown = false;
+        bool downDown = false;
+        int curPct = 70;
+        double pressedAt = 0.0;
+        double lastStepAt = 0.0;
+        double atSoftMaxSince = 0.0;
+        bool boostUnlocked = false;
+    };
+    VolHoldState volState;
 
     double emitLast = monoNow();
     double accumV = 0.0, accumH = 0.0;
@@ -907,7 +978,8 @@ int main(int argc, char *argv[]) {
         bool scrolling = scrollEnabled() && !activeSource.empty() &&
                          devs.count(activeSource) &&
                          (now - devs[activeSource].lastAbs) < 3.0;
-        const bool anyHoldActive = closeHold.active || !swapDown.empty();
+        const bool anyHoldActive = closeHold.active || !swapDown.empty() ||
+                                   volState.upDown || volState.downDown;
         int timeoutMs = anyHoldActive ? kHoldPollMs : (scrolling ? kScrollTickMs : kIdleTickMs);
 
         std::vector<struct pollfd> pfds;
@@ -1026,6 +1098,58 @@ int main(int argc, char *argv[]) {
                             }
                             moveWindow(kwinBus, (ev.code == BTN_DPAD_RIGHT) ? "next" : "previous");
                         }
+                    } else if (ev.type == EV_KEY && (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN)) {
+                        const double evNow = monoNow();
+                        if (ev.code == KEY_VOLUMEUP) {
+                            if (ev.value == 1) {
+                                volState.upDown = true;
+                                volState.downDown = false;
+                                volState.pressedAt = evNow;
+                                volState.lastStepAt = evNow;
+                                volState.curPct = readOsVolumePercent(volState.curPct);
+                                if (volState.curPct < kVolSoftMaxPct) {
+                                    volState.curPct = std::min(
+                                        kVolSoftMaxPct,
+                                        ((volState.curPct / kVolStepPct) + 1) * kVolStepPct);
+                                    volState.boostUnlocked = false;
+                                    volState.atSoftMaxSince = (volState.curPct >= kVolSoftMaxPct) ? evNow : 0.0;
+                                    applyOsVolumePercent(kwinBus, volState.curPct);
+                                } else if (volState.curPct == kVolSoftMaxPct) {
+                                    // Stop cleanly at 100% on tap; holding >= 0.70s unlocks 105..125% boost
+                                    volState.boostUnlocked = false;
+                                    volState.atSoftMaxSince = evNow;
+                                    applyOsVolumePercent(kwinBus, kVolSoftMaxPct);
+                                } else {
+                                    // Already in manual boost override (>100%): step +5% up to 125%
+                                    volState.boostUnlocked = true;
+                                    volState.curPct = std::min(
+                                        kVolBoostMaxPct,
+                                        ((volState.curPct / kVolStepPct) + 1) * kVolStepPct);
+                                    applyOsVolumePercent(kwinBus, volState.curPct);
+                                }
+                            } else if (ev.value == 0) {
+                                volState.upDown = false;
+                                volState.atSoftMaxSince = 0.0;
+                            }
+                        } else {
+                            if (ev.value == 1) {
+                                volState.downDown = true;
+                                volState.upDown = false;
+                                volState.pressedAt = evNow;
+                                volState.lastStepAt = evNow;
+                                volState.atSoftMaxSince = 0.0;
+                                volState.curPct = readOsVolumePercent(volState.curPct);
+                                const int next = std::max(
+                                    0,
+                                    (((volState.curPct + kVolStepPct - 1) / kVolStepPct) - 1) * kVolStepPct);
+                                volState.curPct = next;
+                                if (volState.curPct <= kVolSoftMaxPct)
+                                    volState.boostUnlocked = false;
+                                applyOsVolumePercent(kwinBus, volState.curPct);
+                            } else if (ev.value == 0) {
+                                volState.downDown = false;
+                            }
+                        }
                     } else if (ev.type == EV_KEY && (ev.code == KEY_F1 || ev.code == KEY_HOME)) {
                         if (ev.value == 0) {
                             if (ev.code == KEY_F1) f1Down = false;
@@ -1082,6 +1206,44 @@ int main(int argc, char *argv[]) {
                     hs.fired = true;
                     stopOverlay(hs.overlayPid);
                     toggleBottomScreen();
+                }
+            }
+        }
+
+        if (volState.upDown || volState.downDown) {
+            const double vNow = monoNow();
+            if (volState.upDown) {
+                if (volState.curPct < kVolSoftMaxPct) {
+                    if ((vNow - volState.pressedAt) >= kVolRepeatDelaySec &&
+                        (vNow - volState.lastStepAt) >= kVolRepeatIntervalSec) {
+                        volState.curPct = std::min(kVolSoftMaxPct, volState.curPct + kVolStepPct);
+                        volState.lastStepAt = vNow;
+                        if (volState.curPct >= kVolSoftMaxPct)
+                            volState.atSoftMaxSince = vNow;
+                        applyOsVolumePercent(kwinBus, volState.curPct);
+                    }
+                } else if (!volState.boostUnlocked) {
+                    if (volState.atSoftMaxSince > 0.0 && (vNow - volState.atSoftMaxSince) >= kVolBoostHoldSec) {
+                        volState.boostUnlocked = true;
+                        volState.curPct = std::min(kVolBoostMaxPct, volState.curPct + kVolStepPct);
+                        volState.lastStepAt = vNow;
+                        applyOsVolumePercent(kwinBus, volState.curPct);
+                    }
+                } else if (volState.curPct < kVolBoostMaxPct) {
+                    if ((vNow - volState.lastStepAt) >= kVolBoostStepSec) {
+                        volState.curPct = std::min(kVolBoostMaxPct, volState.curPct + kVolStepPct);
+                        volState.lastStepAt = vNow;
+                        applyOsVolumePercent(kwinBus, volState.curPct);
+                    }
+                }
+            } else if (volState.downDown && volState.curPct > 0) {
+                if ((vNow - volState.pressedAt) >= kVolRepeatDelaySec &&
+                    (vNow - volState.lastStepAt) >= kVolRepeatIntervalSec) {
+                    volState.curPct = std::max(0, volState.curPct - kVolStepPct);
+                    volState.lastStepAt = vNow;
+                    if (volState.curPct <= kVolSoftMaxPct)
+                        volState.boostUnlocked = false;
+                    applyOsVolumePercent(kwinBus, volState.curPct);
                 }
             }
         }

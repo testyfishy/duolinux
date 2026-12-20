@@ -70,6 +70,7 @@ public:
 Q_SIGNALS:
     void volumeRequested(int percent);
     void brightnessChanged(int percent);
+    void surfaceTapped();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

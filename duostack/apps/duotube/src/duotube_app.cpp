@@ -6,6 +6,7 @@
 #include "duo_osk.h"
 #include "duo_power.h"
 #include "duo_stage_gestures.h"
+#include "duo_system_audio.h"
 #include "duo_ui.h"
 #include "tube_client.h"
 #include "tube_config.h"
@@ -38,6 +39,7 @@
 #include <QResizeEvent>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
@@ -196,17 +198,23 @@ public:
         m_mode = mode;
         m_splitPane = splitPane;
     }
+    void setCardSize(const QSize &sz) { m_cardSize = sz; }
     void setThemeMode(duoshared::ThemeMode mode) { m_theme = mode; }
     void setShowBadges(bool show) { m_showBadges = show; }
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-        Q_UNUSED(option);
         Q_UNUSED(index);
-        if (m_mode == TubeStageWindow::ViewCards)
-            return m_splitPane ? QSize(270, 220) : QSize(278, 224);
-        if (m_mode == TubeStageWindow::ViewTwoCol)
-            return m_splitPane ? QSize(405, 108) : QSize(556, 110);
-        return QSize(option.rect.width() > 100 ? option.rect.width() : 800, 64);
+        if (m_mode == TubeStageWindow::ViewCards) {
+            if (m_cardSize.isValid())
+                return m_cardSize;
+            return m_splitPane ? QSize(276, 212) : QSize(284, 214);
+        }
+        if (m_mode == TubeStageWindow::ViewTwoCol) {
+            if (m_cardSize.isValid())
+                return m_cardSize;
+            return m_splitPane ? QSize(415, 104) : QSize(566, 106);
+        }
+        return QSize(option.rect.width() > 100 ? option.rect.width() : 800, 62);
     }
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
@@ -427,6 +435,7 @@ public:
 private:
     TubeStageWindow::ViewMode m_mode = TubeStageWindow::ViewCards;
     bool m_splitPane = false;
+    QSize m_cardSize;
     duoshared::ThemeMode m_theme = duoshared::ThemeMode::Midnight;
     bool m_showBadges = true;
 };
@@ -458,12 +467,12 @@ void TubeStageWindow::buildUi() {
     m_rootStack = new QStackedWidget(this);
     outer->addWidget(m_rootStack);
 
-    // Page 0: Main Widescreen Browser on DSI-1
+    // Page 0: Main Widescreen Browser on DSI-1 (space-optimized, zero right-side overflow)
     auto *mainPage = new QWidget(this);
     mainPage->setObjectName(QStringLiteral("PageContainer"));
     auto *lay = new QVBoxLayout(mainPage);
-    lay->setContentsMargins(16, 10, 16, 10);
-    lay->setSpacing(8);
+    lay->setContentsMargins(10, 6, 10, 6);
+    lay->setSpacing(5);
 
     m_header = new duoshared::DuoHeaderBar(mainPage);
     m_header->addTab(TabHome, QStringLiteral("Home"));
@@ -477,23 +486,48 @@ void TubeStageWindow::buildUi() {
     connect(m_header, &duoshared::DuoHeaderBar::quitClicked, this, &TubeStageWindow::quitRequested);
     lay->addWidget(m_header);
 
-    // Sub-toolbar: Status banner + Segmented Multi-View Switcher (Cards | 2-Col | Compact)
+    // Unified compact sub-toolbar (36px): Home topic chips OR tab status banner on left + View Mode pills on right
     auto *subBar = new QHBoxLayout();
-    subBar->setSpacing(8);
+    subBar->setContentsMargins(0, 0, 0, 0);
+    subBar->setSpacing(6);
+
+    m_topicChipScroll = new QScrollArea(mainPage);
+    m_topicChipScroll->setWidgetResizable(true);
+    m_topicChipScroll->setFrameShape(QFrame::NoFrame);
+    m_topicChipScroll->setFixedHeight(48);
+    m_topicChipScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_topicChipScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_topicChipScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_topicChipScroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+    m_topicChipScroll->viewport()->setAutoFillBackground(false);
+    m_topicChipScroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
+    duoshared::enableHorizontalTouchScroll(m_topicChipScroll);
+    m_topicChipHost = new QWidget(m_topicChipScroll);
+    m_topicChipHost->setAutoFillBackground(false);
+    m_topicChipHost->setStyleSheet(QStringLiteral("background: transparent;"));
+    m_topicChipLayout = new QHBoxLayout(m_topicChipHost);
+    m_topicChipLayout->setContentsMargins(0, 4, 0, 4);
+    m_topicChipLayout->setSpacing(6);
+    m_topicChipScroll->setWidget(m_topicChipHost);
+
     m_bannerLabel = new QLabel(QStringLiteral("Home"), mainPage);
     m_bannerLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_bannerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_bannerLabel->setMinimumWidth(0);
+    m_bannerLabel->hide();
 
     m_viewCardsBtn = new QPushButton(QStringLiteral("⊞ Cards"), mainPage);
     m_viewTwoColBtn = new QPushButton(QStringLiteral("▤ 2-Col"), mainPage);
-    m_viewCompactBtn = new QPushButton(QStringLiteral("☰ Compact"), mainPage);
+    m_viewCompactBtn = new QPushButton(QStringLiteral("☰ List"), mainPage);
     for (QPushButton *b : {m_viewCardsBtn, m_viewTwoColBtn, m_viewCompactBtn}) {
         b->setCheckable(true);
-        b->setMinimumHeight(34);
+        b->setFixedHeight(38);
     }
     connect(m_viewCardsBtn, &QPushButton::clicked, this, [this]() { setViewMode(QStringLiteral("cards"), true); });
     connect(m_viewTwoColBtn, &QPushButton::clicked, this, [this]() { setViewMode(QStringLiteral("two_col"), true); });
     connect(m_viewCompactBtn, &QPushButton::clicked, this, [this]() { setViewMode(QStringLiteral("compact"), true); });
 
+    subBar->addWidget(m_topicChipScroll, 1);
     subBar->addWidget(m_bannerLabel, 1);
     subBar->addWidget(m_viewCardsBtn);
     subBar->addWidget(m_viewTwoColBtn);
@@ -579,26 +613,6 @@ void TubeStageWindow::buildUi() {
     });
     homeLay->addWidget(m_homeSetupCard);
 
-    // Horizontal topic filter chip bar
-    m_topicChipScroll = new QScrollArea(homePage);
-    m_topicChipScroll->setWidgetResizable(true);
-    m_topicChipScroll->setFrameShape(QFrame::NoFrame);
-    m_topicChipScroll->setFixedHeight(44);
-    m_topicChipScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_topicChipScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_topicChipScroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
-    m_topicChipScroll->viewport()->setAutoFillBackground(false);
-    m_topicChipScroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
-    duoshared::enableHorizontalTouchScroll(m_topicChipScroll);
-    m_topicChipHost = new QWidget(m_topicChipScroll);
-    m_topicChipHost->setAutoFillBackground(false);
-    m_topicChipHost->setStyleSheet(QStringLiteral("background: transparent;"));
-    m_topicChipLayout = new QHBoxLayout(m_topicChipHost);
-    m_topicChipLayout->setContentsMargins(0, 2, 0, 2);
-    m_topicChipLayout->setSpacing(6);
-    m_topicChipScroll->setWidget(m_topicChipHost);
-    homeLay->addWidget(m_topicChipScroll);
-
     m_homeList = makeTrackList(homePage, m_homeDelegate);
     connect(m_homeList, &QListWidget::currentRowChanged, this, [this](int r) {
         if (r >= 0 && r < m_homeTracks.size())
@@ -619,36 +633,46 @@ void TubeStageWindow::buildUi() {
     m_tabStack->addWidget(homePage);
 
     // -----------------------------------------------------------------------
-    // Tab 1: Subscriptions (★ Favorites pinned + All Feed + @handle quick add)
+    // Tab 1: Subscriptions (★ Favorites pinned + All Feed + Channel Search & Quick-Add)
     // -----------------------------------------------------------------------
     auto *subsPage = new QWidget(mainPage);
     auto *subsLay = new QHBoxLayout(subsPage);
     subsLay->setContentsMargins(0, 0, 0, 0);
-    subsLay->setSpacing(10);
+    subsLay->setSpacing(8);
 
     auto *subsLeftWidget = new QWidget(subsPage);
-    subsLeftWidget->setFixedWidth(296);
+    subsLeftWidget->setFixedWidth(264);
     auto *subsLeftCol = new QVBoxLayout(subsLeftWidget);
     subsLeftCol->setContentsMargins(0, 0, 0, 0);
-    subsLeftCol->setSpacing(6);
+    subsLeftCol->setSpacing(5);
 
     auto *addChanRow = new QHBoxLayout();
-    addChanRow->setSpacing(6);
+    addChanRow->setSpacing(5);
     m_addChannelEdit = new QLineEdit(subsLeftWidget);
-    m_addChannelEdit->setPlaceholderText(QStringLiteral("@handle, URL, or UC..."));
-    m_addChannelEdit->setMinimumHeight(38);
-    m_addChannelBtn = new QPushButton(QStringLiteral("+ Add"), subsLeftWidget);
+    m_addChannelEdit->setPlaceholderText(QStringLiteral("Search channels or @handle..."));
+    m_addChannelEdit->setMinimumHeight(36);
+    m_addChannelBtn = new QPushButton(QStringLiteral("🔍 Find"), subsLeftWidget);
     m_addChannelBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_addChannelBtn->setMinimumHeight(38);
-    auto doAddChan = [this]() {
+    m_addChannelBtn->setMinimumHeight(36);
+    auto doAddOrSearchChan = [this]() {
         const QString txt = m_addChannelEdit->text().trimmed();
-        if (!txt.isEmpty()) {
+        if (txt.isEmpty())
+            return;
+        const bool isDirect = txt.startsWith(QLatin1Char('@')) ||
+                              txt.startsWith(QLatin1String("UC")) ||
+                              txt.contains(QLatin1String("youtube.com"), Qt::CaseInsensitive) ||
+                              txt.contains(QLatin1String("youtu.be"), Qt::CaseInsensitive) ||
+                              txt.startsWith(QLatin1String("http://"), Qt::CaseInsensitive) ||
+                              txt.startsWith(QLatin1String("https://"), Qt::CaseInsensitive);
+        if (isDirect) {
             Q_EMIT addChannelHandleRequested(txt);
             m_addChannelEdit->clear();
+        } else {
+            Q_EMIT channelSearchInSubsRequested(txt);
         }
     };
-    connect(m_addChannelEdit, &QLineEdit::returnPressed, this, doAddChan);
-    connect(m_addChannelBtn, &QPushButton::clicked, this, doAddChan);
+    connect(m_addChannelEdit, &QLineEdit::returnPressed, this, doAddOrSearchChan);
+    connect(m_addChannelBtn, &QPushButton::clicked, this, doAddOrSearchChan);
     addChanRow->addWidget(m_addChannelEdit, 1);
     addChanRow->addWidget(m_addChannelBtn);
     subsLeftCol->addLayout(addChanRow);
@@ -659,9 +683,9 @@ void TubeStageWindow::buildUi() {
     subsLeftCol->addWidget(m_subsList, 1);
 
     auto *subManageRow = new QHBoxLayout();
-    subManageRow->setSpacing(6);
+    subManageRow->setSpacing(5);
     m_favSubBtn = new QPushButton(QStringLiteral("☆ Favorite"), subsLeftWidget);
-    m_favSubBtn->setMinimumHeight(40);
+    m_favSubBtn->setMinimumHeight(36);
     m_favSubBtn->setEnabled(false);
     connect(m_favSubBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_subsList->currentRow();
@@ -670,7 +694,7 @@ void TubeStageWindow::buildUi() {
             Q_EMIT channelFavoriteToggleRequested(m_subs.at(cIdx));
     });
     m_unsubTabBtn = new QPushButton(QStringLiteral("✕ Unsub"), subsLeftWidget);
-    m_unsubTabBtn->setMinimumHeight(40);
+    m_unsubTabBtn->setMinimumHeight(36);
     m_unsubTabBtn->setEnabled(false);
     connect(m_unsubTabBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_subsList->currentRow();
@@ -682,12 +706,17 @@ void TubeStageWindow::buildUi() {
     subManageRow->addWidget(m_unsubTabBtn);
     subsLeftCol->addLayout(subManageRow);
 
-    auto *subsRightCol = new QVBoxLayout();
-    subsRightCol->setSpacing(6);
+    // Right pane stack: Page 0 = Subscribed videos feed, Page 1 = Inline Channel Search results
+    m_subsRightStack = new QStackedWidget(subsPage);
+
+    auto *subsVideosPage = new QWidget(m_subsRightStack);
+    auto *subsRightCol = new QVBoxLayout(subsVideosPage);
+    subsRightCol->setContentsMargins(0, 0, 0, 0);
+    subsRightCol->setSpacing(5);
     auto *subRightBar = new QHBoxLayout();
     subRightBar->addStretch(1);
-    m_loadMoreChannelBtn = new QPushButton(QStringLiteral("Load More (30)"), subsPage);
-    m_loadMoreChannelBtn->setMinimumHeight(34);
+    m_loadMoreChannelBtn = new QPushButton(QStringLiteral("Load More (30)"), subsVideosPage);
+    m_loadMoreChannelBtn->setMinimumHeight(32);
     m_loadMoreChannelBtn->hide();
     connect(m_loadMoreChannelBtn, &QPushButton::clicked, this, [this]() {
         if (!m_activeSingleChannelId.isEmpty())
@@ -696,10 +725,37 @@ void TubeStageWindow::buildUi() {
     subRightBar->addWidget(m_loadMoreChannelBtn);
     subsRightCol->addLayout(subRightBar);
 
-    m_subVideosList = makeTrackList(subsPage, m_subVideosDelegate);
+    m_subVideosList = makeTrackList(subsVideosPage, m_subVideosDelegate);
     subsRightCol->addWidget(m_subVideosList, 1);
+    m_subsRightStack->addWidget(subsVideosPage);
+
+    auto *subsSearchPage = new QWidget(m_subsRightStack);
+    auto *subsSearchLay = new QVBoxLayout(subsSearchPage);
+    subsSearchLay->setContentsMargins(0, 0, 0, 0);
+    subsSearchLay->setSpacing(5);
+    auto *ssBar = new QHBoxLayout();
+    ssBar->setSpacing(6);
+    m_subSearchHeaderLbl = new QLabel(QStringLiteral("Channel Search"), subsSearchPage);
+    m_subSearchHeaderLbl->setObjectName(QStringLiteral("SectionHeading"));
+    m_subSearchHeaderLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_subSearchHeaderLbl->setMinimumWidth(0);
+    auto *ssBackBtn = new QPushButton(QStringLiteral("✕ Back to Feed"), subsSearchPage);
+    ssBackBtn->setMinimumHeight(32);
+    connect(ssBackBtn, &QPushButton::clicked, this, &TubeStageWindow::clearSubChannelSearch);
+    ssBar->addWidget(m_subSearchHeaderLbl, 1);
+    ssBar->addWidget(ssBackBtn);
+    subsSearchLay->addLayout(ssBar);
+
+    m_subChannelSearchList = new QListWidget(subsSearchPage);
+    m_subChannelSearchList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    duoshared::enableTouchScroll(m_subChannelSearchList);
+    subsSearchLay->addWidget(m_subChannelSearchList, 1);
+    m_subsRightStack->addWidget(subsSearchPage);
+    m_subsRightStack->setCurrentIndex(0);
 
     auto loadSubRow = [this](int r) {
+        if (m_subsRightStack)
+            m_subsRightStack->setCurrentIndex(0);
         if (r < 0 || r == m_lastLoadedSubRow)
             return;
         m_lastLoadedSubRow = r;
@@ -736,6 +792,8 @@ void TubeStageWindow::buildUi() {
     };
     connect(m_subsList, &QListWidget::currentRowChanged, this, loadSubRow);
     connect(m_subsList, &QListWidget::itemClicked, this, [this, loadSubRow](QListWidgetItem *item) {
+        if (m_subsRightStack)
+            m_subsRightStack->setCurrentIndex(0);
         const int r = m_subsList->row(item);
         if (r != m_lastLoadedSubRow)
             loadSubRow(r);
@@ -757,7 +815,7 @@ void TubeStageWindow::buildUi() {
     });
 
     subsLay->addWidget(subsLeftWidget);
-    subsLay->addLayout(subsRightCol, 1);
+    subsLay->addWidget(m_subsRightStack, 1);
     m_tabStack->addWidget(subsPage);
 
     // -----------------------------------------------------------------------
@@ -769,7 +827,7 @@ void TubeStageWindow::buildUi() {
     plLay->setSpacing(10);
 
     auto *plLeftWidget = new QWidget(plPage);
-    plLeftWidget->setFixedWidth(296);
+    plLeftWidget->setFixedWidth(264);
     auto *plLeftCol = new QVBoxLayout(plLeftWidget);
     plLeftCol->setContentsMargins(0, 0, 0, 0);
     plLeftCol->setSpacing(6);
@@ -947,22 +1005,24 @@ void TubeStageWindow::buildUi() {
     qLay->addWidget(m_queueList, 1);
     m_tabStack->addWidget(queuePage);
 
-    // Quick Video Action / Preview Strip (1-tap Play, +Queue, +Subscribe, ★ Favorite)
+    // Quick Video Action / Preview Strip (compact, zero horizontal overflow on long titles)
     m_actionPreviewBar = new QFrame(mainPage);
     m_actionPreviewBar->setObjectName(QStringLiteral("ActionBar"));
     auto *abLay = new QHBoxLayout(m_actionPreviewBar);
-    abLay->setContentsMargins(12, 6, 12, 6);
-    abLay->setSpacing(8);
+    abLay->setContentsMargins(10, 4, 10, 4);
+    abLay->setSpacing(6);
 
     m_previewTitleLbl = new QLabel(QStringLiteral("Select a video to play or subscribe"), m_actionPreviewBar);
     m_previewTitleLbl->setObjectName(QStringLiteral("ActionSummary"));
+    m_previewTitleLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_previewTitleLbl->setMinimumWidth(0);
     m_previewPlayBtn = new QPushButton(QStringLiteral("▶ Play"), m_actionPreviewBar);
     m_previewPlayBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_previewQueueBtn = new QPushButton(QStringLiteral("+ Queue"), m_actionPreviewBar);
-    m_previewSubBtn = new QPushButton(QStringLiteral("+ Subscribe"), m_actionPreviewBar);
-    m_previewFavBtn = new QPushButton(QStringLiteral("☆ Favorite"), m_actionPreviewBar);
+    m_previewSubBtn = new QPushButton(QStringLiteral("+ Sub"), m_actionPreviewBar);
+    m_previewFavBtn = new QPushButton(QStringLiteral("☆ Fav"), m_actionPreviewBar);
     for (QPushButton *b : {m_previewPlayBtn, m_previewQueueBtn, m_previewSubBtn, m_previewFavBtn}) {
-        b->setMinimumHeight(36);
+        b->setFixedHeight(32);
         b->setEnabled(false);
     }
     connect(m_previewPlayBtn, &QPushButton::clicked, this, [this]() {
@@ -1008,7 +1068,85 @@ void TubeStageWindow::buildUi() {
     connect(m_videoGestures, &duoshared::DuoStageGestureFilter::volumeRequested,
             this, &TubeStageWindow::gestureVolumeRequested);
     connect(m_videoGestures, &duoshared::DuoStageGestureFilter::brightnessChanged,
-            this, &TubeStageWindow::gestureBrightnessChanged);
+            this, [this](int pct) {
+                if (m_videoBrightSlider) {
+                    QSignalBlocker b(m_videoBrightSlider);
+                    m_videoBrightSlider->setValue(std::clamp(pct, 5, 100));
+                }
+                if (m_videoBrightLabel)
+                    m_videoBrightLabel->setText(QStringLiteral("%1%").arg(std::clamp(pct, 5, 100)));
+                Q_EMIT gestureBrightnessChanged(pct);
+            });
+    connect(m_videoGestures, &duoshared::DuoStageGestureFilter::surfaceTapped,
+            this, &TubeStageWindow::toggleVideoHudOverlay);
+
+    // On-screen translucent Video HUD Overlay (tap video -> Top Brightness slider + quick transport, DuoFin style)
+    m_videoHudOverlay = new QFrame(this);
+    m_videoHudOverlay->setObjectName(QStringLiteral("VideoHudOverlay"));
+    m_videoHudOverlay->setStyleSheet(QStringLiteral(
+        "#VideoHudOverlay { background: rgba(10, 14, 24, 218); border: 1px solid rgba(255,255,255,38); border-radius: 16px; }"));
+    auto *vhLay = new QHBoxLayout(m_videoHudOverlay);
+    vhLay->setContentsMargins(12, 8, 12, 8);
+    vhLay->setSpacing(8);
+
+    m_videoHudLibraryBtn = new QPushButton(QStringLiteral("← Library"), m_videoHudOverlay);
+    m_videoHudBackBtn = new QPushButton(QStringLiteral("-10s"), m_videoHudOverlay);
+    m_videoHudPlayBtn = new QPushButton(QStringLiteral("⏸ Pause"), m_videoHudOverlay);
+    m_videoHudPlayBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_videoHudFwdBtn = new QPushButton(QStringLiteral("+10s"), m_videoHudOverlay);
+    for (QPushButton *b : {m_videoHudLibraryBtn, m_videoHudBackBtn, m_videoHudPlayBtn, m_videoHudFwdBtn})
+        b->setFixedHeight(36);
+
+    auto *vhSunLbl = new QLabel(QStringLiteral("☀"), m_videoHudOverlay);
+    vhSunLbl->setStyleSheet(QStringLiteral("font-size: 16px; color: #F8FAFC; background: transparent;"));
+    const int initTopBright = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
+    m_videoBrightSlider = new duoshared::TouchSlider(Qt::Horizontal, m_videoHudOverlay);
+    m_videoBrightSlider->setRange(5, 100);
+    m_videoBrightSlider->setValue(initTopBright);
+    m_videoBrightSlider->setMinimumWidth(180);
+    m_videoBrightLabel = new QLabel(QStringLiteral("%1%").arg(initTopBright), m_videoHudOverlay);
+    m_videoBrightLabel->setStyleSheet(QStringLiteral("color: #CBD5E1; font-weight: bold; min-width: 40px; background: transparent;"));
+
+    m_videoHudHideTimer = new QTimer(this);
+    m_videoHudHideTimer->setSingleShot(true);
+    m_videoHudHideTimer->setInterval(3600);
+    connect(m_videoHudHideTimer, &QTimer::timeout, this, [this]() {
+        if (m_videoHudOverlay)
+            m_videoHudOverlay->hide();
+    });
+
+    connect(m_videoHudLibraryBtn, &QPushButton::clicked, this, [this]() {
+        if (m_videoHudOverlay) m_videoHudOverlay->hide();
+        Q_EMIT videoHudLibraryRequested();
+    });
+    connect(m_videoHudBackBtn, &QPushButton::clicked, this, [this]() {
+        m_videoHudHideTimer->start();
+        Q_EMIT videoHudSeekRelativeRequested(-10.0);
+    });
+    connect(m_videoHudPlayBtn, &QPushButton::clicked, this, [this]() {
+        m_videoHudHideTimer->start();
+        Q_EMIT videoHudPlayPauseRequested();
+    });
+    connect(m_videoHudFwdBtn, &QPushButton::clicked, this, [this]() {
+        m_videoHudHideTimer->start();
+        Q_EMIT videoHudSeekRelativeRequested(10.0);
+    });
+    connect(m_videoBrightSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_videoHudHideTimer) m_videoHudHideTimer->start();
+        if (m_videoBrightLabel) m_videoBrightLabel->setText(QStringLiteral("%1%").arg(val));
+        duoshared::DuoStageGestureFilter::writeTopScreenBrightnessPercent(val);
+        Q_EMIT gestureBrightnessChanged(val);
+    });
+
+    vhLay->addWidget(m_videoHudLibraryBtn);
+    vhLay->addWidget(m_videoHudBackBtn);
+    vhLay->addWidget(m_videoHudPlayBtn);
+    vhLay->addWidget(m_videoHudFwdBtn);
+    vhLay->addSpacing(8);
+    vhLay->addWidget(vhSunLbl);
+    vhLay->addWidget(m_videoBrightSlider, 1);
+    vhLay->addWidget(m_videoBrightLabel);
+    m_videoHudOverlay->hide();
 
     m_browserGestures = new duoshared::DuoStageGestureFilter(
         this, m_tabStack, duoshared::DuoStageGestureFilter::Mode::EdgeStrips, this);
@@ -1086,7 +1224,8 @@ void TubeStageWindow::rebuildHomeTopicChips() {
         auto *btn = new QPushButton(label, m_topicChipHost);
         btn->setCheckable(true);
         btn->setChecked(label.compare(m_activeHomeTopic, Qt::CaseInsensitive) == 0);
-        btn->setMinimumHeight(34);
+        btn->setStyleSheet(QStringLiteral("QPushButton { min-height: 28px; padding: 4px 12px; }"));
+        btn->setFixedHeight(36);
         connect(btn, &QPushButton::clicked, this, [this, label]() {
             m_activeHomeTopic = label;
             rebuildHomeTopicChips();
@@ -1123,10 +1262,11 @@ void TubeStageWindow::configureTrackListForViewMode(QListWidget *lw, TubeTrackDe
         return;
     del->setViewMode(m_viewMode, splitPane);
     if (m_viewMode == ViewCompact) {
+        del->setCardSize(QSize());
         lw->setViewMode(QListView::ListMode);
         lw->setFlow(QListView::TopToBottom);
         lw->setWrapping(false);
-        lw->setSpacing(4);
+        lw->setSpacing(3);
         lw->setGridSize(QSize());
     } else {
         lw->setViewMode(QListView::IconMode);
@@ -1135,9 +1275,31 @@ void TubeStageWindow::configureTrackListForViewMode(QListWidget *lw, TubeTrackDe
         lw->setResizeMode(QListView::Adjust);
         lw->setMovement(QListView::Static);
         lw->setSpacing(0);
-        const QSize sz = (m_viewMode == ViewCards)
-                             ? (splitPane ? QSize(270, 220) : QSize(278, 224))
-                             : (splitPane ? QSize(405, 108) : QSize(556, 110));
+
+        // Compute exact responsive card width from the actual viewport/window width so cards NEVER
+        // clip on the right edge and 4 full columns (2 full rows = 8 cards) fit cleanly on 1200x675 DSI-1!
+        const int fallbackWinW = (width() > 300) ? width() : 1200;
+        const int fallbackAvail = splitPane ? (fallbackWinW - 264 - 44) : (fallbackWinW - 36);
+        const bool sbVisible = lw->verticalScrollBar() && lw->verticalScrollBar()->isVisible();
+        const int vpW = (lw->viewport() && lw->viewport()->width() > 240)
+                            ? lw->viewport()->width()
+                            : fallbackAvail;
+        // Always reserve vertical scrollbar width + frame padding so populating 40 items never wraps 4 cols -> 3!
+        const int reserve = sbVisible ? 10 : 34;
+        const int usableW = std::max(260, vpW - reserve);
+
+        QSize sz;
+        if (m_viewMode == ViewCards) {
+            const int cols = splitPane ? 3 : 4;
+            const int cw = std::clamp(usableW / cols, 220, 300);
+            const int ch = splitPane ? 206 : 210;
+            sz = QSize(cw, ch);
+        } else {
+            const int cols = 2;
+            const int cw = std::clamp(usableW / cols, 320, 620);
+            sz = QSize(cw, 102);
+        }
+        del->setCardSize(sz);
         lw->setGridSize(sz);
     }
     lw->doItemsLayout();
@@ -1167,16 +1329,28 @@ void TubeStageWindow::applyTheme(duoshared::ThemeMode mode) {
     }
 }
 
+void TubeStageWindow::updateSubBarForTab(int tabIdx) {
+    const bool isHome = (tabIdx == TabHome);
+    if (m_topicChipScroll)
+        m_topicChipScroll->setVisible(isHome);
+    if (m_bannerLabel)
+        m_bannerLabel->setVisible(!isHome);
+}
+
 void TubeStageWindow::switchTab(int tabIdx) {
     m_tabStack->setCurrentIndex(tabIdx);
     m_header->setActiveTab(tabIdx);
+    updateSubBarForTab(tabIdx);
     if (m_rootStack->currentIndex() != 1)
         m_rootStack->setCurrentIndex(0);
+    applyViewModeToAllLists();
 }
 
 void TubeStageWindow::showVideoStage() {
     if (!m_rootStack)
         return;
+    if (m_videoHudOverlay)
+        m_videoHudOverlay->hide();
     if (m_rootStack->currentIndex() == 1)
         m_preMirrorIdx = 2;
     else
@@ -1186,12 +1360,51 @@ void TubeStageWindow::showVideoStage() {
 void TubeStageWindow::showLibraryStage() {
     if (!m_rootStack)
         return;
+    if (m_videoHudOverlay)
+        m_videoHudOverlay->hide();
     hideScrubPreview();
     hideNextUpCountdown();
     if (m_rootStack->currentIndex() == 1)
         m_preMirrorIdx = 0;
     else
         m_rootStack->setCurrentIndex(0);
+}
+
+void TubeStageWindow::setVideoHudPaused(bool paused) {
+    if (m_videoHudPlayBtn)
+        m_videoHudPlayBtn->setText(paused ? QStringLiteral("▶ Play") : QStringLiteral("⏸ Pause"));
+}
+
+void TubeStageWindow::positionVideoHudOverlay() {
+    if (!m_videoHudOverlay)
+        return;
+    const int hudW = std::clamp(width() - 96, 520, 860);
+    const int hudH = 56;
+    const int x = std::max(16, (width() - hudW) / 2);
+    const int y = std::max(16, height() - hudH - 22);
+    m_videoHudOverlay->setGeometry(x, y, hudW, hudH);
+}
+
+void TubeStageWindow::toggleVideoHudOverlay() {
+    if (!m_videoHudOverlay || !isShowingVideo() || m_hardwareSinkActive)
+        return;
+    if (m_videoHudOverlay->isVisible()) {
+        m_videoHudOverlay->hide();
+        if (m_videoHudHideTimer) m_videoHudHideTimer->stop();
+        return;
+    }
+    const int curBright = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
+    if (m_videoBrightSlider) {
+        QSignalBlocker b(m_videoBrightSlider);
+        m_videoBrightSlider->setValue(curBright);
+    }
+    if (m_videoBrightLabel)
+        m_videoBrightLabel->setText(QStringLiteral("%1%").arg(curBright));
+    positionVideoHudOverlay();
+    m_videoHudOverlay->show();
+    m_videoHudOverlay->raise();
+    if (m_videoHudHideTimer)
+        m_videoHudHideTimer->start();
 }
 
 void TubeStageWindow::enterHardwareSinkMode() {
@@ -1325,6 +1538,8 @@ void TubeStageWindow::refreshFavoriteStarsOnLists() {
     refreshActionPreviewButtons();
     if (!m_searchChannels.isEmpty())
         populateChannelSearchList();
+    if (!m_subSearchChannels.isEmpty() && m_subChannelSearchList)
+        populateChannelListWidget(m_subChannelSearchList, m_subSearchChannels);
 }
 
 void TubeStageWindow::updateSelectedTrackPreview(const TubeTrack &t, const QVector<TubeTrack> &ctx, int idx) {
@@ -1352,11 +1567,11 @@ void TubeStageWindow::refreshActionPreviewButtons() {
 
     if (m_previewSubBtn) {
         m_previewSubBtn->setEnabled(hasChan);
-        m_previewSubBtn->setText(isSub ? QStringLiteral("✓ Subscribed") : QStringLiteral("+ Subscribe"));
+        m_previewSubBtn->setText(isSub ? QStringLiteral("✓ Subbed") : QStringLiteral("+ Sub"));
     }
     if (m_previewFavBtn) {
         m_previewFavBtn->setEnabled(hasChan);
-        m_previewFavBtn->setText(isFav ? QStringLiteral("★ Favorited") : QStringLiteral("☆ Favorite"));
+        m_previewFavBtn->setText(isFav ? QStringLiteral("★ Fav") : QStringLiteral("☆ Fav"));
     }
 }
 
@@ -1376,63 +1591,99 @@ void TubeStageWindow::setSearchChannels(const QVector<TubeChannel> &channels) {
     m_bannerLabel->setText(QStringLiteral("Channel Search: %1 creators").arg(channels.size()));
 }
 
-void TubeStageWindow::populateChannelSearchList() {
-    if (!m_searchChannelsList)
-        return;
-    m_searchChannelsList->clear();
-    for (const TubeChannel &ch : m_searchChannels) {
-        auto *item = new QListWidgetItem(m_searchChannelsList);
-        item->setSizeHint(QSize(0, 74));
+void TubeStageWindow::setSubSearchChannels(const QString &query, const QVector<TubeChannel> &channels) {
+    m_subSearchQuery = query;
+    m_subSearchChannels = channels;
+    if (m_subSearchHeaderLbl) {
+        m_subSearchHeaderLbl->setText(
+            channels.isEmpty()
+                ? QStringLiteral("No channels found for \"%1\"").arg(query)
+                : QStringLiteral("Channels matching \"%1\" (%2)").arg(query).arg(channels.size()));
+    }
+    populateChannelListWidget(m_subChannelSearchList, m_subSearchChannels);
+    if (m_subsRightStack)
+        m_subsRightStack->setCurrentIndex(1);
+    if (!isShowingVideo())
+        switchTab(TabSubs);
+    m_bannerLabel->setText(QStringLiteral("Subscriptions · Found %1 channels").arg(channels.size()));
+}
 
-        auto *row = new QFrame(m_searchChannelsList);
+void TubeStageWindow::clearSubChannelSearch() {
+    m_subSearchQuery.clear();
+    m_subSearchChannels.clear();
+    if (m_subsRightStack)
+        m_subsRightStack->setCurrentIndex(0);
+}
+
+void TubeStageWindow::populateChannelSearchList() {
+    populateChannelListWidget(m_searchChannelsList, m_searchChannels);
+}
+
+void TubeStageWindow::populateChannelListWidget(QListWidget *lw, const QVector<TubeChannel> &channels) {
+    if (!lw)
+        return;
+    lw->clear();
+    QVector<QPair<QString, QString>> pendingAvatars;
+    for (const TubeChannel &ch : channels) {
+        auto *item = new QListWidgetItem(lw);
+        item->setSizeHint(QSize(0, 68));
+
+        auto *row = new QFrame(lw);
         row->setObjectName(QStringLiteral("CardFrame"));
         auto *rLay = new QHBoxLayout(row);
-        rLay->setContentsMargins(12, 8, 12, 8);
-        rLay->setSpacing(12);
+        rLay->setContentsMargins(10, 6, 10, 6);
+        rLay->setSpacing(10);
 
         auto *ava = new QLabel(row);
-        ava->setFixedSize(48, 48);
+        ava->setFixedSize(44, 44);
         const QString artKey = QStringLiteral("ch_") + ch.id;
+        ava->setObjectName(artKey);
         if (m_artCache.contains(artKey))
-            ava->setPixmap(duoshared::roundedCoverPixmap(m_artCache.value(artKey), 48, 24));
+            ava->setPixmap(duoshared::roundedCoverPixmap(m_artCache.value(artKey), 44, 22));
         else {
-            ava->setPixmap(duoshared::renderDualScreenAppIconPixmap(48, duoshared::AppId::DuoTube));
+            ava->setPixmap(duoshared::renderDualScreenAppIconPixmap(44, duoshared::AppId::DuoTube));
             if (m_client && !ch.avatarUrl.isEmpty())
-                m_client->requestArtwork(artKey, ch.avatarUrl);
+                pendingAvatars.append({artKey, ch.avatarUrl});
         }
 
         auto *meta = new QVBoxLayout();
         meta->setSpacing(2);
         auto *nameLbl = new QLabel(ch.name, row);
         nameLbl->setObjectName(QStringLiteral("ActionSummary"));
+        nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        nameLbl->setMinimumWidth(0);
         QStringList subParts;
         if (!ch.handle.isEmpty()) subParts.append(ch.handle);
         if (!ch.subscriberText.isEmpty()) subParts.append(ch.subscriberText);
         auto *subLbl = new QLabel(subParts.isEmpty() ? ch.id : subParts.join(QStringLiteral(" · ")), row);
         subLbl->setObjectName(QStringLiteral("SecondaryText"));
+        subLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        subLbl->setMinimumWidth(0);
         meta->addWidget(nameLbl);
         meta->addWidget(subLbl);
 
         const bool isSub = TubeConfigStore::isChannelSubscribed(m_subs, ch.id);
         const bool isFav = TubeConfigStore::isChannelFavorited(m_subs, ch.id);
 
-        auto *subBtn = new QPushButton(isSub ? QStringLiteral("✓ Subscribed") : QStringLiteral("+ Subscribe"), row);
+        auto *subBtn = new QPushButton(isSub ? QStringLiteral("✓ Subbed") : QStringLiteral("+ Sub"), row);
         if (!isSub)
             subBtn->setObjectName(QStringLiteral("PrimaryButton"));
-        subBtn->setMinimumHeight(40);
+        subBtn->setFixedHeight(36);
         connect(subBtn, &QPushButton::clicked, this, [this, ch]() {
             Q_EMIT channelSubscribeToggleRequested(ch);
         });
 
-        auto *favBtn = new QPushButton(isFav ? QStringLiteral("★ Favorited") : QStringLiteral("☆ Favorite"), row);
-        favBtn->setMinimumHeight(40);
+        auto *favBtn = new QPushButton(isFav ? QStringLiteral("★ Fav") : QStringLiteral("☆ Fav"), row);
+        favBtn->setFixedHeight(36);
         connect(favBtn, &QPushButton::clicked, this, [this, ch]() {
             Q_EMIT channelFavoriteToggleRequested(ch);
         });
 
         auto *openBtn = new QPushButton(QStringLiteral("Videos"), row);
-        openBtn->setMinimumHeight(40);
+        openBtn->setFixedHeight(36);
         connect(openBtn, &QPushButton::clicked, this, [this, ch]() {
+            if (m_subsRightStack)
+                m_subsRightStack->setCurrentIndex(0);
             switchTab(TabSubs);
             Q_EMIT channelVideosRequested(ch.id, false);
         });
@@ -1442,7 +1693,11 @@ void TubeStageWindow::populateChannelSearchList() {
         rLay->addWidget(subBtn);
         rLay->addWidget(favBtn);
         rLay->addWidget(openBtn);
-        m_searchChannelsList->setItemWidget(item, row);
+        lw->setItemWidget(item, row);
+    }
+    if (m_client) {
+        for (const auto &req : pendingAvatars)
+            m_client->requestArtwork(req.first, req.second);
     }
 }
 
@@ -1554,6 +1809,12 @@ void TubeStageWindow::closeEvent(QCloseEvent *event) {
     QWidget::closeEvent(event);
 }
 
+void TubeStageWindow::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    applyViewModeToAllLists();
+    positionVideoHudOverlay();
+}
+
 void TubeStageWindow::setStatusMessage(const QString &msg) {
     if (m_bannerLabel)
         m_bannerLabel->setText(msg);
@@ -1620,8 +1881,20 @@ void TubeStageWindow::onArtworkReady(const QString &cacheKey, const QPixmap &pix
         if (m_playlists.at(i).id == cacheKey)
             m_playlistsList->item(i)->setIcon(plIcon);
     }
-    if (cacheKey.startsWith(QLatin1String("ch_")) && !m_searchChannels.isEmpty())
-        populateChannelSearchList();
+    if (cacheKey.startsWith(QLatin1String("ch_"))) {
+        const QPixmap rounded = duoshared::roundedCoverPixmap(pixmap, 44, 22);
+        auto patchAvatars = [&](QListWidget *lw) {
+            if (!lw) return;
+            for (int i = 0; i < lw->count(); ++i) {
+                if (QWidget *w = lw->itemWidget(lw->item(i))) {
+                    if (auto *ava = w->findChild<QLabel *>(cacheKey))
+                        ava->setPixmap(rounded);
+                }
+            }
+        };
+        patchAvatars(m_searchChannelsList);
+        patchAvatars(m_subChannelSearchList);
+    }
 }
 
 void TubeStageWindow::dockInteractiveDeck(QWidget *deckContent) {
@@ -1659,11 +1932,15 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
     m_subs = TubeConfigStore::loadSubscriptions();
     m_playlists = TubeConfigStore::loadPlaylists();
 
+    // Read live OS system volume so DuoTube stays 100% unified with PipeWire/WirePlumber
+    // while keeping internal libmpv2 / GStreamer audio pipelines at 100% unity!
+    m_cfg.volume = duoshared::SystemAudio::readVolumePercent(m_cfg.volume);
+
     m_audio = new duoshared::DuoMpvAudio(this);
-    m_audio->setVolume(m_cfg.volume);
+    m_audio->setVolume(100);
     m_video = m_stage ? m_stage->videoWidget() : nullptr;
     if (m_video) {
-        m_video->setVolume(m_cfg.volume);
+        m_video->setVolume(100);
         m_video->setHwdec(m_cfg.hwdecMode);
     }
     m_sink = new TubeSinkClient(this);
@@ -1740,6 +2017,25 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
     connect(m_volSaveTimer, &QTimer::timeout, this, [this]() {
         TubeConfigStore::saveConfig(m_cfg);
     });
+
+    m_volWriteTimer = new QTimer(this);
+    m_volWriteTimer->setSingleShot(true);
+    m_volWriteTimer->setInterval(35);
+    connect(m_volWriteTimer, &QTimer::timeout, this, [this]() {
+        if (m_pendingSysVol >= 0) {
+            const int v = m_pendingSysVol;
+            m_pendingSysVol = -1;
+            duoshared::SystemAudio::writeVolumePercent(v, false);
+        }
+    });
+
+    m_sysVolSyncTimer = new QTimer(this);
+    m_sysVolSyncTimer->setInterval(1500);
+    connect(m_sysVolSyncTimer, &QTimer::timeout, this, [this]() {
+        if (!m_deckFrozen && isVisible() && (!m_volSlider || !m_volSlider->isSliderDown()))
+            syncVolumeFromSystem();
+    });
+    m_sysVolSyncTimer->start();
 
     m_dimClockTimer = new QTimer(this);
     m_dimClockTimer->setInterval(15000);
@@ -1839,8 +2135,9 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
             if (!m_playingVideo)
                 return;
             // Automatic silent yt-dlp fallback if InnerTube IOS direct URL hits HTTP 403/expiry
+            // (allow up to 20s / before 2s played so FFmpeg reconnect attempts never miss the fallback!)
             if (m_lastResolvedWasInnerTube && !m_retriedViaYtDlp &&
-                m_playStartClock.isValid() && m_playStartClock.elapsed() < 4000 &&
+                ((m_playStartClock.isValid() && m_playStartClock.elapsed() < 20000) || activePosition() < 2.0) &&
                 m_queueIdx >= 0 && m_queueIdx < m_queue.size() && m_client) {
                 m_retriedViaYtDlp = true;
                 m_statusLabel->setText(QStringLiteral("Switching to fallback extractor…"));
@@ -1980,6 +2277,17 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
             if (m_stage) m_stage->setLoading(true, QStringLiteral("Resolving channel %1...").arg(raw));
             if (m_client) m_client->resolveChannelHandle(raw);
         });
+        connect(m_stage, &TubeStageWindow::channelSearchInSubsRequested, this, [this](const QString &query) {
+            const QString q = query.trimmed();
+            if (q.isEmpty() || !m_client)
+                return;
+            duoshared::DuoOskWatcher::hideOsk();
+            m_subInlineSearchPending = true;
+            m_subInlineSearchQuery = q;
+            if (m_loadingBar) m_loadingBar->show();
+            if (m_stage) m_stage->setLoading(true, QStringLiteral("Searching channels for \"%1\"...").arg(q));
+            m_client->searchChannels(q);
+        });
         connect(m_stage, &TubeStageWindow::channelSubscribeToggleRequested, this, &TubeDeckWindow::toggleSubscribeChannel);
         connect(m_stage, &TubeStageWindow::channelFavoriteToggleRequested, this, &TubeDeckWindow::toggleFavoriteChannel);
         connect(m_stage, &TubeStageWindow::unsubscribeRequested, this, [this](const QString &cid) {
@@ -2022,8 +2330,14 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
             }
         });
         connect(m_stage, &TubeStageWindow::searchModeChanged, this, [this](bool channelsMode) {
+            if (m_searchModeBtn) {
+                QSignalBlocker b(m_searchModeBtn);
+                m_searchModeBtn->setChecked(channelsMode);
+                m_searchModeBtn->setText(channelsMode ? QStringLiteral("Channels") : QStringLiteral("Videos"));
+            }
             const QString q = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
             if (!q.isEmpty() && m_client) {
+                m_subInlineSearchPending = false;
                 if (m_loadingBar) m_loadingBar->show();
                 if (m_stage) m_stage->setLoading(true, channelsMode ? QStringLiteral("Searching channels...")
                                                                     : QStringLiteral("Searching videos..."));
@@ -2054,18 +2368,22 @@ TubeDeckWindow::TubeDeckWindow(TubeClient *client, TubeStageWindow *stage, QWidg
         });
         connect(m_stage, &TubeStageWindow::gestureVolumeRequested, this, [this](int pct) {
             if (m_volSlider)
-                m_volSlider->setValue(std::clamp(pct, 0, 100));
+                m_volSlider->setValue(std::clamp(pct, 0, duoshared::SystemAudio::kBoostMaxPercent));
         });
-        connect(m_stage, &TubeStageWindow::gestureBrightnessChanged, this, [this](int pct) {
-            if (m_brightSlider) {
-                QSignalBlocker b(m_brightSlider);
-                m_brightSlider->setValue(std::clamp(pct, 5, 100));
-                if (m_brightLabel)
-                    m_brightLabel->setText(QStringLiteral("%1%").arg(std::clamp(pct, 5, 100)));
+        connect(m_stage, &TubeStageWindow::videoHudPlayPauseRequested, this, [this]() {
+            toggleActivePause();
+        });
+        connect(m_stage, &TubeStageWindow::videoHudSeekRelativeRequested, this, [this](double deltaSec) {
+            seekActive(activePosition() + deltaSec);
+        });
+        connect(m_stage, &TubeStageWindow::videoHudLibraryRequested, this, [this]() {
+            if (m_stage) {
+                m_stage->showLibraryStage();
+                updateModeUiState();
             }
         });
         if (auto *gf = m_stage->videoGestureFilter()) {
-            gf->setVolumeGetter([this]() { return m_cfg.volume; });
+            gf->setVolumeGetter([this]() { return duoshared::SystemAudio::readVolumePercent(m_cfg.volume); });
         }
         connect(m_stage, &TubeStageWindow::themeToggleRequested, this, [this]() {
             const auto next = duoshared::toggleThemeMode(duoshared::parseThemeMode(m_cfg.themeMode));
@@ -2208,8 +2526,11 @@ QWidget *TubeDeckWindow::createPlayerPage() {
         if (m_usingHardwareSink)
             stopHardwareSinkAndRestoreStage();
         if (m_loadingBar) m_loadingBar->show();
-        const bool chanMode = m_stage && m_stage->isSearchModeChannels();
+        m_subInlineSearchPending = false;
+        const bool chanMode = (m_searchModeBtn && m_searchModeBtn->isChecked()) ||
+                              (m_stage && m_stage->isSearchModeChannels());
         if (m_stage) {
+            m_stage->setSearchModeChannels(chanMode);
             m_stage->showLibraryStage();
             m_stage->switchTab(TubeStageWindow::TabSearch);
             m_stage->setLoading(true, chanMode ? QStringLiteral("Searching channels...")
@@ -2222,13 +2543,23 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     };
     connect(m_searchEdit, &QLineEdit::returnPressed, this, submitSearch);
 
+    m_searchModeBtn = new QPushButton(QStringLiteral("Videos"), page);
+    m_searchModeBtn->setCheckable(true);
+    m_searchModeBtn->setChecked(false);
+    m_searchModeBtn->setMinimumHeight(42);
+    connect(m_searchModeBtn, &QPushButton::toggled, this, [this](bool chanMode) {
+        m_searchModeBtn->setText(chanMode ? QStringLiteral("Channels") : QStringLiteral("Videos"));
+        if (m_stage)
+            m_stage->setSearchModeChannels(chanMode);
+    });
+
     m_searchBtn = new QPushButton(QStringLiteral("Search"), page);
     m_searchBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_searchBtn->setMinimumHeight(42);
     connect(m_searchBtn, &QPushButton::clicked, this, submitSearch);
 
     m_playerOskBtn = new QPushButton(QStringLiteral("⌨"), page);
-    m_playerOskBtn->setMinimumSize(46, 42);
+    m_playerOskBtn->setMinimumSize(44, 42);
     connect(m_playerOskBtn, &QPushButton::clicked, this, [this]() {
         m_activeInput = m_searchEdit;
         m_searchEdit->setFocus();
@@ -2256,14 +2587,16 @@ QWidget *TubeDeckWindow::createPlayerPage() {
         }
     });
 
-    m_settingsOpenBtn = new QPushButton(QStringLiteral("⚙ Settings"), page);
-    m_settingsOpenBtn->setMinimumHeight(42);
+    m_settingsOpenBtn = new QPushButton(QStringLiteral("⚙"), page);
+    m_settingsOpenBtn->setToolTip(QStringLiteral("Settings"));
+    m_settingsOpenBtn->setMinimumSize(44, 42);
     connect(m_settingsOpenBtn, &QPushButton::clicked, this, [this]() {
         // NEVER stops active playback!
         openSettingsHub(0);
     });
 
     topRow->addWidget(m_searchEdit, 1);
+    topRow->addWidget(m_searchModeBtn);
     topRow->addWidget(m_searchBtn);
     topRow->addWidget(m_playerOskBtn);
     topRow->addWidget(m_stageToggleBtn);
@@ -2292,11 +2625,15 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_titleLabel->setObjectName(QStringLiteral("PlayTitle"));
     m_titleLabel->setWordWrap(true);
     m_titleLabel->setMaximumHeight(46);
+    m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_titleLabel->setMinimumWidth(0);
 
     auto *chanRow = new QHBoxLayout();
     chanRow->setSpacing(6);
     m_artistLabel = new QLabel(QStringLiteral("Select a video from Top Screen"), playerCard);
     m_artistLabel->setObjectName(QStringLiteral("AccentText"));
+    m_artistLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_artistLabel->setMinimumWidth(0);
     m_subscribeBtn = new QPushButton(QStringLiteral("+ Sub"), playerCard);
     m_subscribeBtn->setMinimumHeight(36);
     m_subscribeBtn->setEnabled(false);
@@ -2315,6 +2652,8 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     toolsRow->setSpacing(6);
     m_statusLabel = new QLabel(QStringLiteral("Ready"), playerCard);
     m_statusLabel->setObjectName(QStringLiteral("SecondaryText"));
+    m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_statusLabel->setMinimumWidth(0);
 
     m_speedBtn = new QPushButton(QStringLiteral("1.0x"), playerCard);
     m_speedBtn->setMinimumHeight(36);
@@ -2329,7 +2668,7 @@ QWidget *TubeDeckWindow::createPlayerPage() {
 
     m_chapterCombo = new QComboBox(playerCard);
     m_chapterCombo->setMinimumHeight(36);
-    m_chapterCombo->setMaximumWidth(175);
+    m_chapterCombo->setMaximumWidth(140);
     duoshared::enableTouchCombo(m_chapterCombo);
     m_chapterCombo->hide();
     connect(m_chapterCombo, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
@@ -2454,74 +2793,43 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     transRow->addWidget(m_stopBtn);
     lay->addLayout(transRow);
 
-    // Row 4a: Volume + Cinema Dim
+    // Row 4: Unified OS System Volume (0..125%, synced with PipeWire) + Shuffle / Repeat / Bg / Cinema Dim
+    // (Top-screen brightness lives directly on the top video screen overlay & swipe gesture, matching DuoFin!)
     auto *volRow = new QHBoxLayout();
     volRow->setSpacing(6);
-    auto *volDown = new QPushButton(QStringLiteral("🔊 -"), page);
-    volDown->setMinimumHeight(40);
+    auto *volDown = new QPushButton(QStringLiteral("🔊-"), page);
+    volDown->setMinimumSize(44, 42);
     connect(volDown, &QPushButton::clicked, this, [this]() {
-        m_volSlider->setValue(std::max(0, m_cfg.volume - 10));
+        const int cur = m_volSlider ? m_volSlider->value() : m_cfg.volume;
+        m_volSlider->setValue(std::max(0, cur - 5));
     });
 
     m_volSlider = new duoshared::TouchSlider(Qt::Horizontal, page);
-    m_volSlider->setRange(0, 100);
-    m_volSlider->setValue(m_cfg.volume);
+    m_volSlider->setRange(0, duoshared::SystemAudio::kBoostMaxPercent);
+    m_volSlider->setValue(std::clamp(m_cfg.volume, 0, duoshared::SystemAudio::kBoostMaxPercent));
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int val) {
         m_cfg.volume = val;
         setActiveVolume(val);
-        m_volLabel->setText(val == 0 ? QStringLiteral("Mute") : QStringLiteral("%1%").arg(val));
-        if (m_volSaveTimer)
-            m_volSaveTimer->start();
+        updateVolumeLabel(val);
     });
 
-    auto *volUp = new QPushButton(QStringLiteral("🔊 +"), page);
-    volUp->setMinimumHeight(40);
+    auto *volUp = new QPushButton(QStringLiteral("🔊+"), page);
+    volUp->setMinimumSize(44, 42);
     connect(volUp, &QPushButton::clicked, this, [this]() {
-        m_volSlider->setValue(std::min(100, m_cfg.volume + 10));
+        const int cur = m_volSlider ? m_volSlider->value() : m_cfg.volume;
+        const int cap = (cur >= 100) ? duoshared::SystemAudio::kBoostMaxPercent : 100;
+        m_volSlider->setValue(std::min(cap, cur + 5));
     });
 
-    m_volLabel = new QLabel(m_cfg.volume == 0 ? QStringLiteral("Mute") : QStringLiteral("%1%").arg(m_cfg.volume), page);
+    m_volLabel = new QLabel(page);
     m_volLabel->setObjectName(QStringLiteral("SecondaryText"));
-    m_volLabel->setMinimumWidth(44);
-
-    m_dimBtn = new QPushButton(QStringLiteral("🌙 Dim"), page);
-    m_dimBtn->setMinimumHeight(40);
-    connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
-        exitDeckFrozenState();
-        updateDimDetails();
-        m_dimOverlay->setGeometry(rect());
-        m_dimOverlay->show();
-        m_dimOverlay->raise();
-    });
-
-    volRow->addWidget(volDown);
-    volRow->addWidget(m_volSlider, 1);
-    volRow->addWidget(volUp);
-    volRow->addWidget(m_volLabel);
-    volRow->addWidget(m_dimBtn);
-    lay->addLayout(volRow);
-
-    // Row 4b: Top Screen (DSI-1) Brightness Slider + Shuffle / Repeat / Bg
-    auto *brightRow = new QHBoxLayout();
-    brightRow->setSpacing(6);
-    auto *sunLbl = new QLabel(QStringLiteral("☀ Top"), page);
-    sunLbl->setObjectName(QStringLiteral("SecondaryText"));
-    const int initBright = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
-    m_brightSlider = new duoshared::TouchSlider(Qt::Horizontal, page);
-    m_brightSlider->setRange(5, 100);
-    m_brightSlider->setValue(initBright);
-    m_brightLabel = new QLabel(QStringLiteral("%1%").arg(initBright), page);
-    m_brightLabel->setObjectName(QStringLiteral("SecondaryText"));
-    m_brightLabel->setMinimumWidth(44);
-    connect(m_brightSlider, &QSlider::valueChanged, this, [this](int val) {
-        m_brightLabel->setText(QStringLiteral("%1%").arg(val));
-        duoshared::DuoStageGestureFilter::writeTopScreenBrightnessPercent(val);
-    });
+    m_volLabel->setMinimumWidth(48);
+    updateVolumeLabel(m_cfg.volume);
 
     m_shuffleBtn = new QPushButton(QStringLiteral("🔀"), page);
     m_shuffleBtn->setCheckable(true);
     m_shuffleBtn->setChecked(m_cfg.shuffle);
-    m_shuffleBtn->setMinimumSize(46, 40);
+    m_shuffleBtn->setMinimumSize(44, 42);
     connect(m_shuffleBtn, &QPushButton::clicked, this, [this](bool on) {
         m_cfg.shuffle = on;
         TubeConfigStore::saveConfig(m_cfg);
@@ -2530,21 +2838,20 @@ QWidget *TubeDeckWindow::createPlayerPage() {
     m_repeatBtn = new QPushButton(QStringLiteral("🔁"), page);
     m_repeatBtn->setCheckable(true);
     m_repeatBtn->setChecked(m_cfg.repeatOne);
-    m_repeatBtn->setMinimumSize(46, 40);
+    m_repeatBtn->setMinimumSize(44, 42);
     connect(m_repeatBtn, &QPushButton::clicked, this, [this](bool on) {
         m_cfg.repeatOne = on;
         TubeConfigStore::saveConfig(m_cfg);
     });
 
-    m_bgPlayBtn = new QPushButton(QStringLiteral("🌙 Bg"), page);
-    m_bgPlayBtn->setMinimumHeight(40);
+    m_bgPlayBtn = new QPushButton(QStringLiteral("🎵 Bg"), page);
+    m_bgPlayBtn->setMinimumHeight(42);
     connect(m_bgPlayBtn, &QPushButton::clicked, this, [this]() {
         const QString title = (m_queueIdx >= 0 && m_queueIdx < m_queue.size())
                                   ? m_queue.at(m_queueIdx).displayTitle()
                                   : QString();
         if (duoshared::enterBackgroundAudioPlay(QStringLiteral("DuoTube"), title, m_stage, this, true)) {
             if (m_usingHardwareSink && m_sink && m_mediaLoaded) {
-                // Tear down DSI-1 surface via VIDEO_ENABLE false while duotube-sink keeps playing LITTLE-core 48 kHz Opus!
                 m_sinkVideoVisible = false;
                 m_sink->setVideoEnabled(false);
                 updateVideoTelemetryLabel();
@@ -2557,13 +2864,25 @@ QWidget *TubeDeckWindow::createPlayerPage() {
         }
     });
 
-    brightRow->addWidget(sunLbl);
-    brightRow->addWidget(m_brightSlider, 1);
-    brightRow->addWidget(m_brightLabel);
-    brightRow->addWidget(m_shuffleBtn);
-    brightRow->addWidget(m_repeatBtn);
-    brightRow->addWidget(m_bgPlayBtn);
-    lay->addLayout(brightRow);
+    m_dimBtn = new QPushButton(QStringLiteral("🌙 Dim"), page);
+    m_dimBtn->setMinimumHeight(42);
+    connect(m_dimBtn, &QPushButton::clicked, this, [this]() {
+        exitDeckFrozenState();
+        updateDimDetails();
+        m_dimOverlay->setGeometry(rect());
+        m_dimOverlay->show();
+        m_dimOverlay->raise();
+    });
+
+    volRow->addWidget(volDown);
+    volRow->addWidget(m_volSlider, 1);
+    volRow->addWidget(volUp);
+    volRow->addWidget(m_volLabel);
+    volRow->addWidget(m_shuffleBtn);
+    volRow->addWidget(m_repeatBtn);
+    volRow->addWidget(m_bgPlayBtn);
+    volRow->addWidget(m_dimBtn);
+    lay->addLayout(volRow);
 
     return page;
 }
@@ -3325,11 +3644,13 @@ void TubeDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignm
 }
 
 void TubeDeckWindow::setPlayPauseButtonState(bool paused) {
-    if (!m_playPauseBtn)
-        return;
-    m_playPauseBtn->setIcon(duoshared::transportIcon(paused ? QStringLiteral("play") : QStringLiteral("pause"), 18));
-    m_playPauseBtn->setIconSize(QSize(18, 18));
-    m_playPauseBtn->setText(paused ? QStringLiteral("  Play") : QStringLiteral("  Pause"));
+    if (m_playPauseBtn) {
+        m_playPauseBtn->setIcon(duoshared::transportIcon(paused ? QStringLiteral("play") : QStringLiteral("pause"), 18));
+        m_playPauseBtn->setIconSize(QSize(18, 18));
+        m_playPauseBtn->setText(paused ? QStringLiteral("  Play") : QStringLiteral("  Pause"));
+    }
+    if (m_stage)
+        m_stage->setVideoHudPaused(paused);
 }
 
 void TubeDeckWindow::startNextUpCountdown(int targetIdx) {
@@ -3496,9 +3817,43 @@ void TubeDeckWindow::toggleActivePause() {
 }
 
 void TubeDeckWindow::setActiveVolume(int val) {
-    if (m_sink && m_usingHardwareSink) m_sink->setVolume(val);
-    if (m_audio) m_audio->setVolume(val);
-    if (m_video) m_video->setVolume(val);
+    // Unify DuoTube directly with main OS PipeWire/WirePlumber volume (keep players at 100% unity!)
+    if (m_sink && m_usingHardwareSink) m_sink->setVolume(100);
+    if (m_audio) m_audio->setVolume(100);
+    if (m_video) m_video->setVolume(100);
+
+    m_pendingSysVol = std::clamp(val, 0, duoshared::SystemAudio::kBoostMaxPercent);
+    if (m_volWriteTimer)
+        m_volWriteTimer->start();
+    else
+        duoshared::SystemAudio::writeVolumePercent(m_pendingSysVol, false);
+}
+
+void TubeDeckWindow::syncVolumeFromSystem() {
+    const int sysVol = duoshared::SystemAudio::readVolumePercent(m_cfg.volume);
+    if (sysVol == m_cfg.volume && m_volSlider && m_volSlider->value() == sysVol)
+        return;
+    m_cfg.volume = sysVol;
+    if (m_volSlider) {
+        QSignalBlocker b(m_volSlider);
+        m_volSlider->setValue(sysVol);
+    }
+    updateVolumeLabel(sysVol);
+}
+
+void TubeDeckWindow::updateVolumeLabel(int val) {
+    if (!m_volLabel)
+        return;
+    if (val <= 0) {
+        m_volLabel->setText(QStringLiteral("Mute"));
+        m_volLabel->setStyleSheet(QString());
+    } else if (val > 100) {
+        m_volLabel->setText(QStringLiteral("%1%★").arg(val));
+        m_volLabel->setStyleSheet(QStringLiteral("color: #F59E0B; font-weight: bold;"));
+    } else {
+        m_volLabel->setText(QStringLiteral("%1%").arg(val));
+        m_volLabel->setStyleSheet(QString());
+    }
 }
 
 void TubeDeckWindow::setActiveSpeed(double speed) {
@@ -3711,12 +4066,19 @@ void TubeDeckWindow::onTracksLoaded(const QString &sourceTag, bool ok, const QVe
 void TubeDeckWindow::onChannelsLoaded(const QString &, bool ok, const QVector<TubeChannel> &channels, const QString &error) {
     if (m_loadingBar) m_loadingBar->hide();
     if (m_stage) m_stage->setLoading(false);
+    const bool inlineSubs = m_subInlineSearchPending;
+    const QString inlineQuery = m_subInlineSearchQuery;
+    m_subInlineSearchPending = false;
     if (!ok) {
         if (m_stage) m_stage->setStatusMessage(QStringLiteral("Channel search error: %1").arg(error));
         return;
     }
-    if (m_stage)
-        m_stage->setSearchChannels(channels);
+    if (m_stage) {
+        if (inlineSubs)
+            m_stage->setSubSearchChannels(inlineQuery, channels);
+        else
+            m_stage->setSearchChannels(channels);
+    }
 }
 
 void TubeDeckWindow::onChannelResolved(bool ok, const TubeChannel &channel, const QString &error) {
@@ -3871,7 +4233,7 @@ void TubeDeckWindow::startHardwareSinkPlayback(const ResolvedPlayback &pb, doubl
     req.headers = pb.httpHeaders;
     req.startSec = startSec;
     req.paused = startPaused;
-    req.volumePercent = m_cfg.volume;
+    req.volumePercent = 100;
     req.speed = m_playbackSpeed;
     req.audioOnly = !m_sinkVideoVisible;
     req.videoCodec = pb.videoCodec;
@@ -3911,7 +4273,7 @@ void TubeDeckWindow::startMpvVideoPlayback(const ResolvedPlayback &pb, double st
             m_stage->showVideoStage();
     }
     if (m_video) {
-        m_video->setVolume(m_cfg.volume);
+        m_video->setVolume(100);
         m_video->setSpeed(m_playbackSpeed);
         m_video->setHwdec(m_cfg.hwdecMode);
         m_video->loadMedia(pb.primaryUrl, pb.separateAudioUrl, startSec, pb.httpHeaders,
@@ -3945,7 +4307,7 @@ void TubeDeckWindow::startMpvAudioPlayback(const ResolvedPlayback &pb, double st
             m_stage->showLibraryStage();
     }
     if (m_audio) {
-        m_audio->setVolume(m_cfg.volume);
+        m_audio->setVolume(100);
         m_audio->setSpeed(m_playbackSpeed);
         m_audio->loadTrack(pb.primaryUrl, startSec, {}, pb.httpHeaders);
         if (startPaused)

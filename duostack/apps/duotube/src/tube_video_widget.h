@@ -86,7 +86,6 @@ private:
     void ensureRenderContext();
 
     QPointer<TubeVideoWindow> m_glWindow;
-    QPointer<QWidget> m_container;
 
     const duoshared::MpvApi *m_api = nullptr;
     mpv_handle *m_mpv = nullptr;

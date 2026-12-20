@@ -84,7 +84,7 @@ void DuoGestureOverlayWidget::setAccentColor(const QColor &color) {
 void DuoGestureOverlayWidget::showHud(const QString &icon, const QString &label, int percent, bool onRightSide) {
     m_icon = icon;
     m_label = label;
-    m_percent = std::clamp(percent, 0, 100);
+    m_percent = std::clamp(percent, 0, 125);
 
     if (QWidget *p = parentWidget()) {
         const int margin = 38;
@@ -128,11 +128,11 @@ void DuoGestureOverlayWidget::paintEvent(QPaintEvent *event) {
     p.setBrush(QColor(255, 255, 255, 34));
     p.drawRoundedRect(trackRect, 5.0, 5.0);
 
-    const qreal fillRatio = static_cast<qreal>(m_percent) / 100.0;
+    const qreal fillRatio = std::clamp(static_cast<qreal>(m_percent) / 100.0, 0.0, 1.0);
     if (fillRatio > 0.0) {
         const qreal fillH = std::max(8.0, trackH * fillRatio);
         const QRectF fillRect(trackX, trackTop + (trackH - fillH), trackW, fillH);
-        p.setBrush(m_accentColor);
+        p.setBrush(m_percent > 100 ? QColor(245, 158, 11) : m_accentColor);
         p.drawRoundedRect(fillRect, 5.0, 5.0);
     }
 
@@ -175,9 +175,11 @@ void DuoStageGestureFilter::setAccentColor(const QColor &color) {
 void DuoStageGestureFilter::showVolumeHud(int percent) {
     if (!m_hud)
         return;
-    const int clamped = std::clamp(percent, 0, 100);
+    const int clamped = std::clamp(percent, 0, 125);
     const QString icon = (clamped == 0) ? QStringLiteral("🔇") : QStringLiteral("🔊");
-    const QString label = (clamped == 0) ? QStringLiteral("Muted") : QStringLiteral("Volume");
+    const QString label = (clamped == 0)
+                              ? QStringLiteral("Muted")
+                              : (clamped > 100 ? QStringLiteral("Boost") : QStringLiteral("Volume"));
     m_hud->showHud(icon, label, clamped, false);
 }
 
@@ -296,7 +298,7 @@ bool DuoStageGestureFilter::eventFilter(QObject *watched, QEvent *event) {
         m_startPos = me->position();
         m_lastApplied = -1;
         m_startValue = (m_side == Side::LeftVolume)
-                           ? std::clamp(m_getVolume ? m_getVolume() : 100, 0, 100)
+                           ? std::clamp(m_getVolume ? m_getVolume() : 100, 0, 125)
                            : readTopScreenBrightnessPercent();
         // Do NOT consume press yet so taps/clicks still work normally when not swiping.
         break;
@@ -349,6 +351,8 @@ bool DuoStageGestureFilter::eventFilter(QObject *watched, QEvent *event) {
             m_side = Side::None;
             if (wasDragging)
                 return true; // Consume release so swipe doesn't trigger a click/page-turn!
+            if (m_mode == Mode::FullSplit)
+                Q_EMIT surfaceTapped();
         }
         break;
     }
