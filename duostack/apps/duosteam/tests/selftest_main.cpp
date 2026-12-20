@@ -2622,8 +2622,12 @@ sleep 30
                 const CloudUfsConfig ufsSts = SteamCloudPaths::parseUfsConfig(
                     ufsResp.value(QStringLiteral("data")).toObject().value(QStringLiteral("646570")).toObject().value(QStringLiteral("ufs")).toObject());
                 const QString mappedSts = SteamCloudPaths::mapCloudFileToLocalPath(ctxSts, ufsSts, QStringLiteral("%gameinstall%preferences/STSPlayer"));
-                if (mappedSts != QDir::cleanPath(gSts.installDir + QStringLiteral("/preferences/STSPlayer")))
-                    return fail(QStringLiteral("UFS 646570 JVM mapping mismatch: got '%1'").arg(mappedSts));
+                const QString mappedStsPascal = SteamCloudPaths::mapCloudFileToLocalPath(ctxSts, ufsSts, QStringLiteral("%GameInstall%preferences/STSPlayer"));
+                if (mappedSts != QDir::cleanPath(gSts.installDir + QStringLiteral("/preferences/STSPlayer")) ||
+                    mappedStsPascal != mappedSts ||
+                    SteamCloudPaths::canonicalizeCloudPath(QStringLiteral("%gameinstall%preferences/STSPlayer")) !=
+                        QStringLiteral("%GameInstall%preferences/STSPlayer"))
+                    return fail(QStringLiteral("UFS 646570 JVM mapping/canonicalization mismatch: got '%1'").arg(mappedSts));
 
                 // 1942280 Brotato (Godot3 LinuxXdgDataHome + {64BitSteamID})
                 SteamGameEntry gBro;
@@ -2746,14 +2750,14 @@ sleep 30
             {
                 QJsonArray filesArr;
                 filesArr.append(QJsonObject{
-                    {QStringLiteral("cloud_path"), QStringLiteral("%gameinstall%preferences/STSPlayer")},
+                    {QStringLiteral("cloud_path"), QStringLiteral("%GameInstall%preferences/STSPlayer")},
                     {QStringLiteral("content_b64"), QString::fromLatin1(seedPlayerBytes.toBase64())},
                     {QStringLiteral("mtime"), seedMtime1},
                     {QStringLiteral("machine_name"), QStringLiteral("SteamDeck-PC")},
                     {QStringLiteral("compress_zip"), true},
                 });
                 filesArr.append(QJsonObject{
-                    {QStringLiteral("cloud_path"), QStringLiteral("%gameinstall%saves/IRONCLAD.autosave")},
+                    {QStringLiteral("cloud_path"), QStringLiteral("%GameInstall%saves/IRONCLAD.autosave")},
                     {QStringLiteral("content_b64"), QString::fromLatin1(seedAutoBytes.toBase64())},
                     {QStringLiteral("mtime"), seedMtime2},
                     {QStringLiteral("machine_name"), QStringLiteral("SteamDeck-PC")},
@@ -2951,13 +2955,13 @@ sleep 30
                     return fail(QStringLiteral("CompleteAppUploadBatchBlocking did not commit with eresult=1"));
 
                 const QJsonObject cloudFiles = afterState.value(QStringLiteral("files")).toObject();
-                if (!cloudFiles.contains(QStringLiteral("%gameinstall%preferences/STSPlayer")) ||
-                    !cloudFiles.contains(QStringLiteral("%gameinstall%preferences/STSDataTheSilent")) ||
-                    cloudFiles.contains(QStringLiteral("%gameinstall%saves/IRONCLAD.autosave"))) {
+                if (!cloudFiles.contains(QStringLiteral("%GameInstall%preferences/STSPlayer")) ||
+                    !cloudFiles.contains(QStringLiteral("%GameInstall%preferences/STSDataTheSilent")) ||
+                    cloudFiles.contains(QStringLiteral("%GameInstall%saves/IRONCLAD.autosave"))) {
                     return fail(QStringLiteral("Mock cloud file map after PostExit batch does not match add/modify/delete"));
                 }
                 const QByteArray srvPlayer = QByteArray::fromBase64(
-                    cloudFiles.value(QStringLiteral("%gameinstall%preferences/STSPlayer")).toObject().value(QStringLiteral("content_b64")).toString().toLatin1());
+                    cloudFiles.value(QStringLiteral("%GameInstall%preferences/STSPlayer")).toObject().value(QStringLiteral("content_b64")).toString().toLatin1());
                 if (srvPlayer != modPlayerBytes)
                     return fail(QStringLiteral("Uploaded STSPlayer content mismatch on mock cloud server"));
             }
@@ -2974,7 +2978,7 @@ sleep 30
                 }
                 QJsonArray seedArr;
                 seedArr.append(QJsonObject{
-                    {QStringLiteral("cloud_path"), QStringLiteral("%gameinstall%preferences/STSPlayer")},
+                    {QStringLiteral("cloud_path"), QStringLiteral("%GameInstall%preferences/STSPlayer")},
                     {QStringLiteral("content_b64"), QString::fromLatin1(cloudDiverged.toBase64())},
                     {QStringLiteral("mtime"), QDateTime::currentSecsSinceEpoch() + 60},
                     {QStringLiteral("machine_name"), QStringLiteral("Gaming-PC")},
@@ -2985,6 +2989,11 @@ sleep 30
                                      QJsonObject{{QStringLiteral("appid"), 646570}, {QStringLiteral("replace"), false}, {QStringLiteral("files"), seedArr}},
                                      nullptr, &httpErr)) {
                     return fail(httpErr);
+                }
+
+                // Verify ZERO Skip / Cancel buttons exist inside the Cloud Sync progress banner!
+                if (deck.m_cloudBannerFrame && !deck.m_cloudBannerFrame->findChildren<QPushButton *>().isEmpty()) {
+                    return fail(QStringLiteral("CloudSyncBanner must NOT contain any Skip/Cancel QPushButton!"));
                 }
 
                 bool sawConflict = false;
@@ -2999,14 +3008,15 @@ sleep 30
                                                if (aid == 646570) { resolvedDone = true; resolvedRes = r; }
                                            });
 
+                // (4a) PreLaunch conflict -> verify NO Skip/"Play Without Syncing" button & Cancel aborts launch cleanly!
                 deck.setActiveTab(SteamDeckWindow::TabLibrary);
                 pumpEvents(80);
-                cloudMgr->syncGame(stsGame, SteamCloudManager::SyncMode::Manual);
-                const bool conflictOk = waitUntil([&]() { return sawConflict && deck.m_activeConflictDialog && deck.m_activeConflictDialog->isVisible(); }, 8000);
-                if (!conflictOk) {
+                deck.requestLaunchGame(stsGame);
+                const bool preConflictOk = waitUntil([&]() { return sawConflict && deck.m_activeConflictDialog && deck.m_activeConflictDialog->isVisible(); }, 8000);
+                if (!preConflictOk) {
                     QObject::disconnect(c1);
                     QObject::disconnect(c2);
-                    return fail(QStringLiteral("True conflict did not emit conflictDetected and open CloudConflictDialog"));
+                    return fail(QStringLiteral("PreLaunch conflict did not emit conflictDetected and open CloudConflictDialog"));
                 }
                 pumpEvents(140);
 
@@ -3022,22 +3032,32 @@ sleep 30
                 }
 
                 CloudConflictDialog *cdlg = deck.m_activeConflictDialog.data();
+                for (QPushButton *btn : cdlg->findChildren<QPushButton *>()) {
+                    const QString low = btn->text().toLower();
+                    if (low.contains(QLatin1String("skip")) || low.contains(QLatin1String("without sync"))) {
+                        QObject::disconnect(c1);
+                        QObject::disconnect(c2);
+                        return fail(QStringLiteral("Forbidden Skip/Play Without Syncing button found in CloudConflictDialog: '%1'")
+                                        .arg(btn->text()));
+                    }
+                }
                 if (cdlg->width() > 800 || cdlg->height() > 520 ||
-                    cdlg->m_useCloudBtn->height() < 44 || cdlg->m_keepLocalBtn->height() < 44 || cdlg->m_skipSyncBtn->height() < 44 ||
+                    !cdlg->m_useCloudBtn || !cdlg->m_keepLocalBtn || !cdlg->m_cancelBtn ||
+                    cdlg->m_useCloudBtn->height() < 44 || cdlg->m_keepLocalBtn->height() < 44 || cdlg->m_cancelBtn->height() < 44 ||
                     !verifyWidgetInBounds(cdlg->m_headerLabel, cdlg, QStringLiteral("Conflict Header"), clipErr) ||
                     !verifyWidgetInBounds(cdlg->m_localCardBody, cdlg, QStringLiteral("Conflict LocalCard"), clipErr) ||
                     !verifyWidgetInBounds(cdlg->m_cloudCardBody, cdlg, QStringLiteral("Conflict CloudCard"), clipErr) ||
                     !verifyWidgetInBounds(cdlg->m_useCloudBtn, cdlg, QStringLiteral("Conflict UseCloud"), clipErr) ||
                     !verifyWidgetInBounds(cdlg->m_keepLocalBtn, cdlg, QStringLiteral("Conflict KeepLocal"), clipErr) ||
-                    !verifyWidgetInBounds(cdlg->m_skipSyncBtn, cdlg, QStringLiteral("Conflict SkipSync"), clipErr)) {
+                    !verifyWidgetInBounds(cdlg->m_cancelBtn, cdlg, QStringLiteral("Conflict Cancel"), clipErr)) {
                     QObject::disconnect(c1);
                     QObject::disconnect(c2);
                     return fail(clipErr.isEmpty()
                                     ? QStringLiteral("CloudConflictDialog failed 800x520 / >=44px bounds check (dlg=%1x%2 btns=%3,%4,%5)")
                                           .arg(cdlg->width()).arg(cdlg->height())
-                                          .arg(cdlg->m_useCloudBtn->height())
-                                          .arg(cdlg->m_keepLocalBtn->height())
-                                          .arg(cdlg->m_skipSyncBtn->height())
+                                          .arg(cdlg->m_useCloudBtn ? cdlg->m_useCloudBtn->height() : -1)
+                                          .arg(cdlg->m_keepLocalBtn ? cdlg->m_keepLocalBtn->height() : -1)
+                                          .arg(cdlg->m_cancelBtn ? cdlg->m_cancelBtn->height() : -1)
                                     : clipErr);
                 }
                 if (!shotDir.isEmpty()) {
@@ -3045,7 +3065,42 @@ sleep 30
                     cdlg->grab().save(shotDir + QStringLiteral("/cloud_conflict_dialog.png"));
                 }
 
-                // Choose "Use Cloud Saves" -> verify mandatory SaveSnapshotter pre-cloud-conflict backup + cloud download!
+                // Cancel conflict during PreLaunch -> MUST abort launch cleanly without starting the game or altering saves!
+                cdlg->m_cancelBtn->click();
+                const bool cancelWait = waitUntil([&]() { return resolvedDone; }, 6000);
+                pumpEvents(220);
+                if (!cancelWait || !resolvedRes.cancelled || resolvedRes.status != CloudSyncStatus::Conflict ||
+                    deck.isGameRunning() || deck.m_pendingLaunchActive) {
+                    QObject::disconnect(c1);
+                    QObject::disconnect(c2);
+                    return fail(QStringLiteral("Cancelling CloudConflictDialog did not cleanly abort PreLaunch (wait=%1 cancelled=%2 running=%3 pending=%4)")
+                                    .arg(cancelWait ? 1 : 0).arg(resolvedRes.cancelled ? 1 : 0)
+                                    .arg(deck.isGameRunning() ? 1 : 0).arg(deck.m_pendingLaunchActive ? 1 : 0));
+                }
+                {
+                    QFile afterCancelF(playerPath);
+                    afterCancelF.open(QIODevice::ReadOnly);
+                    if (afterCancelF.readAll() != localDiverged) {
+                        QObject::disconnect(c1);
+                        QObject::disconnect(c2);
+                        return fail(QStringLiteral("Cancelling CloudConflictDialog modified local save!"));
+                    }
+                }
+
+                // (4b) Re-open conflict via Manual sync and choose "Use Cloud Saves" -> verify mandatory SaveSnapshotter pre-cloud-conflict backup + cloud download!
+                sawConflict = false;
+                resolvedDone = false;
+                resolvedRes = {};
+                cloudMgr->syncGame(stsGame, SteamCloudManager::SyncMode::Manual);
+                const bool conflictOk = waitUntil([&]() { return sawConflict && deck.m_activeConflictDialog && deck.m_activeConflictDialog->isVisible(); }, 8000);
+                if (!conflictOk) {
+                    QObject::disconnect(c1);
+                    QObject::disconnect(c2);
+                    return fail(QStringLiteral("True conflict did not emit conflictDetected and open CloudConflictDialog"));
+                }
+                pumpEvents(100);
+
+                cdlg = deck.m_activeConflictDialog.data();
                 cdlg->m_useCloudBtn->click();
                 const bool resWait = waitUntil([&]() { return resolvedDone; }, 8000);
                 QObject::disconnect(c1);
@@ -3160,7 +3215,7 @@ sleep 30
                     return fail(httpErr);
                 const QByteArray flushedSrvBytes = QByteArray::fromBase64(
                     finalSrv.value(QStringLiteral("files")).toObject()
-                        .value(QStringLiteral("%gameinstall%preferences/STSPlayer")).toObject()
+                        .value(QStringLiteral("%GameInstall%preferences/STSPlayer")).toObject()
                         .value(QStringLiteral("content_b64")).toString().toLatin1());
                 if (flushedSrvBytes != offlineBytes)
                     return fail(QStringLiteral("Flushed offline save bytes did not reach mock cloud server"));

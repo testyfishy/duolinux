@@ -235,6 +235,13 @@ switch_input_to_gamepad() {
     busctl call org.shadowblip.InputPlumber \
         /org/shadowblip/InputPlumber/CompositeDevice0 \
         org.shadowblip.Input.CompositeDevice LoadProfilePath s "$target" >/dev/null 2>&1 || true
+    # Park virtual mouse off top DSI-1 game screen onto DP-1 bottom edge (<4 ms):
+    # hides stray desktop cursor from games AND avoids KWin's XWayland warp-pointer bug
+    # where launching LWJGL2/XWayland games (Slay the Spire) directly under the Wayland
+    # cursor on DSI-1 drops X11 child focus (child=0x0) and freezes controller navigation.
+    busctl call org.shadowblip.InputPlumber \
+        /org/shadowblip/InputPlumber/devices/target/mouse0 \
+        org.shadowblip.Input.Mouse MoveCursor ii -- 0 1400 >/dev/null 2>&1 || true
 }
 
 restore_input_profile() {

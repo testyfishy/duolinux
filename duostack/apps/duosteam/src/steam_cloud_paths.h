@@ -106,7 +106,17 @@ public:
     // Expands {64BitSteamID}, %64BitSteamID%, {Steam3AccountID}, %Steam3AccountID%.
     static QString expandPlaceholders(const QString &input, const QString &steamId64);
 
-    // Joins pathPrefix + fileName into canonical Steam Cloud key (forward slashes, proper separator).
+    // Canonicalizes a Valve UFS root name (e.g. "gameinstall" -> "GameInstall", "winmydocuments" -> "WinMyDocuments").
+    // Returns empty string for Root 0 ("SteamRemoteStorage", "Default", or empty).
+    static QString canonicalizeRootName(const QString &rootName);
+
+    // Canonicalizes a Steam Cloud path's slashes, "%RootName%" PascalCase prefix, and redundant "./" segments.
+    static QString canonicalizeCloudPath(const QString &fullCloudName);
+
+    // Case-insensitive lookup key matching Valve Steam Cloud's case-insensitive cloud namespace.
+    static QString cloudLookupKey(const QString &fullCloudName);
+
+    // Joins pathPrefix + fileName into canonical Steam Cloud key (forward slashes, canonical %RootName%).
     static QString buildFullCloudName(const QString &pathPrefix, const QString &fileName);
 
     // Returns true iff relPath contains no traversal (".."), NUL, drive letters, or leading slash.

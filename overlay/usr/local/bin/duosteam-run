@@ -2301,6 +2301,38 @@ else
     RENV["XAUTHORITY"]="$XAUTHORITY"
 fi
 
+# Dual-screen handheld input invariant: keep SDL2 / Wine winebus gamepad delivery active even
+# when the user taps the bottom DP-1 screen (telemetry, FPS cap, dark trackpad).
+RENV["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"]="${SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS:-1}"
+
+# InputPlumber exposes its virtual Xbox 360 target (Bus=0003 VID=045e PID=028e Ver=0001) as GUID
+# 030000005e0400008e02000001000000 (SDL 2.26+ CRC16: 030081b85e0400008e02000001000000).
+# Upstream Godot 3 / Godot 4 built-in controller DBs ship an inverted D-pad mapping for that exact
+# GUID (dpdown:h0.1,dpleft:h0.2,dpright:h0.8,dpup:h0.4), and Debian Trixie SDL2 maps it to an Atari
+# controller unless overridden. Always export newline-separated canonical mappings globally.
+DUO_DEFAULT_GCDB="030000005e0400008e02000001000000,Microsoft X-Box 360 pad,a:b0,b:b1,x:b2,y:b3,back:b6,guide:b8,start:b7,leftstick:b9,rightstick:b10,leftshoulder:b4,rightshoulder:b5,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:Linux,
+030081b85e0400008e02000001000000,Microsoft X-Box 360 pad,a:b0,b:b1,x:b2,y:b3,back:b6,guide:b8,start:b7,leftstick:b9,rightstick:b10,leftshoulder:b4,rightshoulder:b5,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:Linux,
+03000000242f00000100000001000000,Retroid Pocket Duo Lite Gamepad,a:b0,b:b1,x:b3,y:b2,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,back:b8,start:b9,guide:b10,leftstick:b11,rightstick:b12,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
+merge_sdl_gamecontrollerconfig() {
+    local extra_file="${1:-}"
+    local merged=""
+    if [ -n "$extra_file" ] && [ -f "$extra_file" ]; then
+        local file_lines=""
+        file_lines="$(grep -v '^#' "$extra_file" | grep -v '^[[:space:]]*$' || true)"
+        [ -n "$file_lines" ] && merged="$file_lines"
+    fi
+    if [ -n "$merged" ]; then
+        merged="${merged}"$'\n'"${DUO_DEFAULT_GCDB}"
+    else
+        merged="${DUO_DEFAULT_GCDB}"
+    fi
+    if [ -n "${SDL_GAMECONTROLLERCONFIG:-}" ]; then
+        merged="${merged}"$'\n'"${SDL_GAMECONTROLLERCONFIG}"
+    fi
+    RENV["SDL_GAMECONTROLLERCONFIG"]="$merged"
+}
+merge_sdl_gamecontrollerconfig ""
+
 if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
     RENV["MESA_GLTHREAD"]="true"
     RENV["mesa_glthread"]="true"
@@ -2319,10 +2351,7 @@ if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
     if [ "$GODOT3_HAS_STEAM" = "1" ]; then
         RENV["DUOSTEAM_GODOT_FEATURES"]="steam"
     fi
-    if [ -f "${ARM64_GODOT3_DIR}/gamecontrollerdb.txt" ]; then
-        GCDB_STR="$(grep -v '^#' "${ARM64_GODOT3_DIR}/gamecontrollerdb.txt" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-        [ -n "$GCDB_STR" ] && RENV["SDL_GAMECONTROLLERCONFIG"]="$GCDB_STR"
-    fi
+    merge_sdl_gamecontrollerconfig "${ARM64_GODOT3_DIR}/gamecontrollerdb.txt"
     if [ "$CACHE_ENABLED" = "1" ]; then
         RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
     else
@@ -2343,10 +2372,7 @@ elif [ "$RUNTIME_KIND" = "native-arm64-godot4" ]; then
     RENV["DUOSTEAM_APPID"]="$APPID"
     RENV["DUOSTEAM_STEAMID64"]="${STEAMID64:-76561198000000001}"
     RENV["DUOSTEAM_ACCOUNT_NAME"]="${ACCOUNT_NAME:-DuoPlayer}"
-    if [ -f "${ARM64_GODOT4_DIR}/gamecontrollerdb.txt" ]; then
-        GCDB_STR="$(grep -v '^#' "${ARM64_GODOT4_DIR}/gamecontrollerdb.txt" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-        [ -n "$GCDB_STR" ] && RENV["SDL_GAMECONTROLLERCONFIG"]="$GCDB_STR"
-    fi
+    merge_sdl_gamecontrollerconfig "${ARM64_GODOT4_DIR}/gamecontrollerdb.txt"
     if [ "$CACHE_ENABLED" = "1" ]; then
         RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
     else
@@ -3629,17 +3655,19 @@ manage_steam_shim() {
         return 0
     fi
 
-    local exe_di
+    local exe_dir
     exe_dir="$(dirname "$EXE")"
 
     if [ "$STEAM_MODE" = "shim" ]; then
         # Deep-tree search up to depth 8 (handles Unreal Engine & nested Unity plugins!)
         local dll
         local shimmed_origs=()
+        local shimmed_dirs=()
         while IFS= read -r -d '' dll; do
             local orig="${dll}.duosteam.orig"
             [ ! -f "$orig" ] && cp -a "$dll" "$orig"
             shimmed_origs+=("$orig")
+            shimmed_dirs+=("$(dirname "$dll")")
             cp --remove-destination -f /opt/duosteam/gbe_fork/x64/steam_api64.dll "$dll"
         done < <(find "$WORKDIR" -maxdepth 8 \
                  \( -name "drive_c" -o -name ".DepotDownloader" -o -name "steam_settings" \) -prune -o \
@@ -3649,6 +3677,7 @@ manage_steam_shim() {
             local orig="${dll}.duosteam.orig"
             [ ! -f "$orig" ] && cp -a "$dll" "$orig"
             shimmed_origs+=("$orig")
+            shimmed_dirs+=("$(dirname "$dll")")
             cp --remove-destination -f /opt/duosteam/gbe_fork/x32/steam_api.dll "$dll"
         done < <(find "$WORKDIR" -maxdepth 8 \
                  \( -name "drive_c" -o -name ".DepotDownloader" -o -name "steam_settings" \) -prune -o \
@@ -3750,12 +3779,47 @@ EOF
             else
                 rm -f "$WORKDIR/steam_settings/configs.main.ini" 2>/dev/null || true
             fi
-            if [ "$exe_dir" != "$WORKDIR" ] && [ -d "$exe_dir/steam_settings" ]; then
-                cp --remove-destination -f "$WORKDIR/steam_settings/configs.user.ini" \
-                   "$exe_dir/steam_settings/configs.user.ini"
-                if [ -f "$WORKDIR/steam_settings/configs.main.ini" ]; then
-                    cp --remove-destination -f "$WORKDIR/steam_settings/configs.main.ini" \
-                       "$exe_dir/steam_settings/configs.main.ini"
+            # Propagate steam_settings/configs.{user,main}.ini to $exe_dir AND every nested shimmed
+            # steam_api*.dll directory (e.g. Unity *_Data/Plugins/x86_64/, Unreal ThirdParty/Steamworks/)
+            # so gbe_fork always reads the real SteamID64 instead of generating a random fallback ID!
+            local target_dirs=()
+            if [ "$exe_dir" != "$WORKDIR" ] && [ -d "$exe_dir" ]; then
+                target_dirs+=("$exe_dir")
+            fi
+            if [ "${#shimmed_dirs[@]}" -gt 0 ]; then
+                local sd
+                for sd in "${shimmed_dirs[@]}"; do
+                    if [ -n "$sd" ] && [ "$sd" != "$WORKDIR" ] && [ -d "$sd" ]; then
+                        target_dirs+=("$sd")
+                    fi
+                done
+            fi
+            if [ "${#target_dirs[@]}" -gt 0 ]; then
+                local td
+                for td in "${target_dirs[@]}"; do
+                    mkdir -p "$td/steam_settings"
+                    printf '%s\n' "$APPID" > "$td/steam_appid.txt"
+                    printf '%s\n' "$APPID" > "$td/steam_settings/steam_appid.txt"
+                    cp --remove-destination -f "$WORKDIR/steam_settings/configs.user.ini" \
+                       "$td/steam_settings/configs.user.ini"
+                    if [ -f "$WORKDIR/steam_settings/configs.main.ini" ]; then
+                        cp --remove-destination -f "$WORKDIR/steam_settings/configs.main.ini" \
+                           "$td/steam_settings/configs.main.ini"
+                    fi
+                done
+            fi
+            # Also sync prefix-level GSE Saves/settings/configs.user.ini when a real SteamID64
+            # was passed so Goldberg's global fallback matches Steam Cloud's {64BitSteamID} path.
+            if [ -n "$STEAMID64" ] && [ -n "$PREFIX" ] && [ -d "$PREFIX/drive_c/users" ]; then
+                local gse_user="${USER:-duo}"
+                if [ ! -d "$PREFIX/drive_c/users/$gse_user" ] && [ -d "$PREFIX/drive_c/users/duo" ]; then
+                    gse_user="duo"
+                fi
+                if [ -d "$PREFIX/drive_c/users/$gse_user" ]; then
+                    local gse_set_dir="$PREFIX/drive_c/users/$gse_user/AppData/Roaming/GSE Saves/settings"
+                    mkdir -p "$gse_set_dir"
+                    cp --remove-destination -f "$WORKDIR/steam_settings/configs.user.ini" \
+                       "$gse_set_dir/configs.user.ini"
                 fi
             fi
         fi

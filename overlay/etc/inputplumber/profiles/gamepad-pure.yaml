@@ -1,7 +1,9 @@
 # Pure 1:1 Xbox 360 gamepad pass-through profile for active games (Game Mode).
-# Preserves hardware volume/brightness dials & back paddles while sending ZERO
-# synthetic keyboard/mouse events on D-pad, A/B/X/Y, or L1/R1 so PC & emulated
+# Explicitly maps every standard gameplay button, D-pad, bumper, trigger, and
+# analog stick 1:1 to Xbox 360 gamepad capabilities with ZERO synthetic
+# keyboard/mouse events on D-pad, A/B/X/Y, bumpers, or sticks so PC & emulated
 # games stay cleanly in controller mode without phantom key/click interference.
+# Preserves hardware volume/brightness dials & back paddles.
 version: 1
 kind: DeviceProfile
 name: Gamepad Pure
@@ -66,3 +68,137 @@ mapping:
           direction: clockwise
     target_events:
       - keyboard: KeyBrightnessUp
+  - name: Pure South
+    source_event:
+      gamepad:
+        button: South
+    target_events:
+      - gamepad:
+          button: South
+  - name: Pure East
+    source_event:
+      gamepad:
+        button: East
+    target_events:
+      - gamepad:
+          button: East
+  - name: Pure North
+    source_event:
+      gamepad:
+        button: North
+    target_events:
+      - gamepad:
+          button: North
+  - name: Pure West
+    source_event:
+      gamepad:
+        button: West
+    target_events:
+      - gamepad:
+          button: West
+  - name: Pure DPad Up
+    source_event:
+      gamepad:
+        button: DPadUp
+    target_events:
+      - gamepad:
+          button: DPadUp
+  - name: Pure DPad Down
+    source_event:
+      gamepad:
+        button: DPadDown
+    target_events:
+      - gamepad:
+          button: DPadDown
+  - name: Pure DPad Left
+    source_event:
+      gamepad:
+        button: DPadLeft
+    target_events:
+      - gamepad:
+          button: DPadLeft
+  - name: Pure DPad Right
+    source_event:
+      gamepad:
+        button: DPadRight
+    target_events:
+      - gamepad:
+          button: DPadRight
+  - name: Pure Left Bumper
+    source_event:
+      gamepad:
+        button: LeftBumper
+    target_events:
+      - gamepad:
+          button: LeftBumper
+  - name: Pure Right Bumper
+    source_event:
+      gamepad:
+        button: RightBumper
+    target_events:
+      - gamepad:
+          button: RightBumper
+  - name: Pure Left Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: LeftTrigger
+    target_events:
+      - gamepad:
+          trigger:
+            name: LeftTrigger
+  - name: Pure Right Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: RightTrigger
+    target_events:
+      - gamepad:
+          trigger:
+            name: RightTrigger
+  - name: Pure Left Stick Click
+    source_event:
+      gamepad:
+        button: LeftStick
+    target_events:
+      - gamepad:
+          button: LeftStick
+  - name: Pure Right Stick Click
+    source_event:
+      gamepad:
+        button: RightStick
+    target_events:
+      - gamepad:
+          button: RightStick
+  - name: Pure Select
+    source_event:
+      gamepad:
+        button: Select
+    target_events:
+      - gamepad:
+          button: Select
+  - name: Pure Start
+    source_event:
+      gamepad:
+        button: Start
+    target_events:
+      - gamepad:
+          button: Start
+  - name: Pure Left Stick
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+    target_events:
+      - gamepad:
+          axis:
+            name: LeftStick
+  - name: Pure Right Stick
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+    target_events:
+      - gamepad:
+          axis:
+            name: RightStick

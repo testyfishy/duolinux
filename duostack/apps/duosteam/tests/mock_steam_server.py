@@ -788,6 +788,12 @@ def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]
             filename = pb_first_str(fields, 2)
             app = get_or_init_cloud_app(appid)
             info = app["files"].get(filename)
+            if info is None:
+                low_target = filename.lower()
+                for k, v in app["files"].items():
+                    if k.lower() == low_target:
+                        info = v
+                        break
             if not info or info.get("persist_state", 0) != 0:
                 return 9, "FileNotFound", b""
             raw_data = info["data"]
@@ -822,6 +828,7 @@ def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]
                 "machine": machine,
                 "uploads": {},
                 "deletes": [],
+                "seen_upload_keys": set(),
             }
             resp = pb_varint_field(1, bid) + pb_varint_field(4, app["change_number"] + 1)
             return 1, "", resp
@@ -834,6 +841,13 @@ def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]
             mtime = pb_first_int(fields, 5)
             filename = pb_first_str(fields, 6)
             batch_id = pb_first_int(fields, 13)
+            batch = CLOUD_BATCHES.get(batch_id)
+            if batch is not None:
+                fkey = filename.lower()
+                if fkey in batch["seen_upload_keys"]:
+                    # Match real Valve Steam Cloud CM: reject duplicate case-insensitive upload in same batch!
+                    return 29, "DuplicateRequest", b""
+                batch["seen_upload_keys"].add(fkey)
             CLOUD_STAGED_PUTS[(appid, filename)] = {
                 "expected_sha": file_sha,
                 "mtime": mtime,
@@ -903,9 +917,14 @@ def handle_cloud_service_rpc(method: str, body: bytes) -> tuple[int, str, bytes]
             if batch and batch_eresult == 1:
                 app = get_or_init_cloud_app(appid)
                 for fname, finfo in batch["uploads"].items():
+                    low = fname.lower()
+                    for existing_k in [k for k in app["files"] if k.lower() == low and k != fname]:
+                        app["files"].pop(existing_k, None)
                     app["files"][fname] = finfo
                 for del_name in batch["deletes"]:
-                    app["files"].pop(del_name, None)
+                    low = del_name.lower()
+                    for existing_k in [k for k in app["files"] if k.lower() == low]:
+                        app["files"].pop(existing_k, None)
                 app["change_number"] += 1
             return 1, "", b""
 

@@ -205,7 +205,7 @@ private:
     QLabel *m_cloudCardBody = nullptr;
     QPushButton *m_useCloudBtn = nullptr;
     QPushButton *m_keepLocalBtn = nullptr;
-    QPushButton *m_skipSyncBtn = nullptr;
+    QPushButton *m_cancelBtn = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -397,8 +397,9 @@ private:
     void triggerSaveSnapshotAsync(const SteamGameEntry &game, const QString &reason, bool showToastOnDone);
     void startGameProcess(const SteamGameEntry &game);
     void triggerPostExitCloudSync(const SteamGameEntry &exitedGame);
-    void showCloudSyncBanner(const QString &message, int current, int total, bool preLaunchSkippable);
+    void showCloudSyncBanner(const QString &message, int current, int total);
     void hideCloudSyncBanner();
+    void refreshCloudSyncActionGating();
     std::unique_ptr<CloudConflictDialog> createCloudConflictDialog(const CloudConflictSummary &summary);
     void presentCloudConflictDialog(quint32 appId, const CloudConflictSummary &summary);
     void showLogsDialog();
@@ -495,7 +496,6 @@ private:
     QFrame *m_cloudBannerFrame = nullptr;
     QLabel *m_cloudBannerLabel = nullptr;
     QProgressBar *m_cloudBannerProgress = nullptr;
-    QPushButton *m_cloudBannerSkipBtn = nullptr;
     QFrame *m_offlineBannerFrame = nullptr;
     QPushButton *m_offlineSignInBtn = nullptr;
     QString m_activeFilter = QStringLiteral("all");

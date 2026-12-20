@@ -1193,6 +1193,7 @@ CloudConflictDialog::CloudConflictDialog(const CloudConflictSummary &summary,
 
     auto *subLbl = new QLabel(
         QStringLiteral("Both local and Steam Cloud saves changed since your last sync (%1 conflicted file%2). "
+                       "Choose which saves to keep, or Cancel to return to the library without launching. "
                        "Choosing Cloud saves creates an automatic local backup first.")
             .arg(summary.conflictedFiles.size())
             .arg(summary.conflictedFiles.size() == 1 ? QString() : QStringLiteral("s")),
@@ -1260,7 +1261,7 @@ CloudConflictDialog::CloudConflictDialog(const CloudConflictSummary &summary,
                                   cloudBody, m_cloudCardBody), 1);
     lay->addLayout(cardsRow, 1);
 
-    // Three >= 44px touch buttons strictly within 744px width
+    // Touch buttons strictly within 744px width — NO skip / "Play Without Syncing" bypass!
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
 
@@ -1283,18 +1284,18 @@ CloudConflictDialog::CloudConflictDialog(const CloudConflictSummary &summary,
         accept();
     });
 
-    m_skipSyncBtn = new QPushButton(QStringLiteral("Play Without Syncing"), this);
-    m_skipSyncBtn->setMinimumHeight(48);
-    m_skipSyncBtn->setMaximumHeight(52);
-    m_skipSyncBtn->setStyleSheet(QStringLiteral("font-size: 13px; font-weight: 700; padding: 6px 12px;"));
-    connect(m_skipSyncBtn, &QPushButton::clicked, this, [this]() {
+    m_cancelBtn = new QPushButton(QStringLiteral("Cancel"), this);
+    m_cancelBtn->setMinimumHeight(48);
+    m_cancelBtn->setMaximumHeight(52);
+    m_cancelBtn->setStyleSheet(QStringLiteral("font-size: 13px; font-weight: 700; padding: 6px 12px;"));
+    connect(m_cancelBtn, &QPushButton::clicked, this, [this]() {
         m_resolution = SteamCloudManager::ConflictResolution::Cancel;
         reject();
     });
 
-    btnRow->addWidget(m_useCloudBtn, 1);
-    btnRow->addWidget(m_keepLocalBtn, 1);
-    btnRow->addWidget(m_skipSyncBtn, 1);
+    btnRow->addWidget(m_useCloudBtn, 2);
+    btnRow->addWidget(m_keepLocalBtn, 2);
+    btnRow->addWidget(m_cancelBtn, 1);
     lay->addLayout(btnRow);
 }
 
@@ -2202,8 +2203,8 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
                     const QString verb = (mode == SteamCloudManager::SyncMode::PostExit)
                                              ? QStringLiteral("Uploading")
                                              : QStringLiteral("Syncing");
-                    showCloudSyncBanner(QStringLiteral("☁ %1 %2 saves...").arg(verb, name),
-                                        0, 0, mode == SteamCloudManager::SyncMode::PreLaunch);
+                    showCloudSyncBanner(QStringLiteral("☁ %1 %2 saves...").arg(verb, name), 0, 0);
+                    refreshCloudSyncActionGating();
                     if (m_tabBuilt[TabTuning])
                         refreshCloudStatusForSelected();
                 });
@@ -2212,9 +2213,7 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
                 [this](quint32 appId, const QString &message, int current, int total) {
                     const SteamGameEntry *g = m_lib ? m_lib->findByAppId(appId) : nullptr;
                     const QString prefix = g ? QStringLiteral("☁ %1: ").arg(g->title) : QStringLiteral("☁ ");
-                    showCloudSyncBanner(prefix + message,
-                                        current, total,
-                                        m_pendingLaunchActive && m_pendingLaunchGame.appId == appId);
+                    showCloudSyncBanner(prefix + message, current, total);
                 });
 
         connect(m_cloudMgr, &SteamCloudManager::gameCloudStateChanged, this,
@@ -2244,29 +2243,64 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
                     if (m_pendingLaunchActive && m_pendingLaunchGame.appId == appId) {
                         const SteamGameEntry toLaunch = m_pendingLaunchGame;
                         m_pendingLaunchActive = false;
-                        if (m_stage) {
-                            if (result.status == CloudSyncStatus::Offline) {
+                        refreshCloudSyncActionGating();
+
+                        // Never silently launch when cancelled, conflicted, or failed with a sync error!
+                        if (result.cancelled || result.status == CloudSyncStatus::Conflict) {
+                            if (m_stage) {
+                                m_stage->showToast(
+                                    result.status == CloudSyncStatus::Conflict
+                                        ? QStringLiteral("Launch cancelled — resolve Steam Cloud conflict before playing")
+                                        : QStringLiteral("Launch cancelled — saves left untouched"),
+                                    3200);
+                            }
+                            return;
+                        }
+
+                        if (result.status == CloudSyncStatus::Offline) {
+                            if (m_stage)
                                 m_stage->showToast(QStringLiteral("Offline — launching with local saves"), 2200);
-                            } else if (result.downloadedCount > 0) {
+                            startGameProcess(toLaunch);
+                            return;
+                        }
+
+                        const bool syncSafeToLaunch =
+                            result.ok && (result.status == CloudSyncStatus::Synced ||
+                                          result.status == CloudSyncStatus::Unsupported);
+                        if (!syncSafeToLaunch) {
+                            if (m_stage) {
+                                const bool authErr =
+                                    result.message.contains(QLatin1String("EResult=15")) ||
+                                    result.message.contains(QLatin1String("authentication rejected"), Qt::CaseInsensitive);
+                                m_stage->showToast(
+                                    authErr ? QStringLiteral("Steam session expired — re-sign in with QR to sync Cloud saves")
+                                            : QStringLiteral("Cloud sync failed — launch blocked to protect saves (%1)")
+                                                  .arg(result.message.isEmpty() ? QStringLiteral("try again") : result.message),
+                                    4000);
+                            }
+                            return;
+                        }
+
+                        if (m_stage) {
+                            if (result.downloadedCount > 0) {
                                 m_stage->showToast(
                                     QStringLiteral("☁ Cloud saves updated (%1 file%2)")
                                         .arg(result.downloadedCount)
                                         .arg(result.downloadedCount == 1 ? QString() : QStringLiteral("s")),
                                     2200);
-                            } else if (result.cancelled) {
-                                m_stage->showToast(QStringLiteral("Launching with local saves"), 2000);
-                            } else if (result.status == CloudSyncStatus::Error) {
-                                const bool authErr = result.message.contains(QLatin1String("EResult=15")) ||
-                                                     result.message.contains(QLatin1String("authentication rejected"), Qt::CaseInsensitive);
+                            } else if (result.uploadedCount > 0) {
                                 m_stage->showToast(
-                                    authErr ? QStringLiteral("Steam session expired — re-sign in with QR to sync Cloud saves")
-                                            : QStringLiteral("Cloud sync issue — launching with local saves"),
-                                    3200);
+                                    QStringLiteral("☁ Synced %1 local save%2 to Steam Cloud")
+                                        .arg(result.uploadedCount)
+                                        .arg(result.uploadedCount == 1 ? QString() : QStringLiteral("s")),
+                                    2200);
                             }
                         }
                         startGameProcess(toLaunch);
                         return;
                     }
+
+                    refreshCloudSyncActionGating();
 
                     if (m_stage && !m_destroying && !isLockedBehindLoginGate()) {
                         const int uploadedTotal = result.uploadedCount + result.deletedCloudCount;
@@ -2317,6 +2351,10 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
         }
         if (isGameRunning())
             return; // Let the Windows game own the controller while running!
+        if (m_activeConflictDialog)
+            return; // Do not drive background library/tabs while conflict modal is open!
+        if (m_pendingLaunchActive || (m_cloudMgr && m_cloudMgr->isSyncing()))
+            return; // Do not double-launch or navigate away during active Cloud Sync!
         if (!m_tabStack)
             return;
 
@@ -2935,51 +2973,27 @@ QWidget *SteamDeckWindow::createLibraryPane() {
     });
     lay->addWidget(m_gameView, 1);
 
-    // Slim non-blocking 36px collapsible Steam Cloud Sync Banner (hidden when idle)
+    // Slim non-skippable 36px collapsible Steam Cloud Sync Banner (hidden when idle)
     m_cloudBannerFrame = new QFrame(w);
     m_cloudBannerFrame->setObjectName(QStringLiteral("CloudSyncBanner"));
     m_cloudBannerFrame->setFixedHeight(36);
     m_cloudBannerFrame->setStyleSheet(QStringLiteral(
         "#CloudSyncBanner { background: rgba(14,32,54,0.92); border: 1px solid #38BDF8; border-radius: 9px; }"));
     auto *cbLay = new QHBoxLayout(m_cloudBannerFrame);
-    cbLay->setContentsMargins(10, 3, 6, 3);
-    cbLay->setSpacing(8);
+    cbLay->setContentsMargins(10, 3, 10, 3);
+    cbLay->setSpacing(10);
 
     m_cloudBannerLabel = new QLabel(QStringLiteral("☁ Syncing saves..."), m_cloudBannerFrame);
     m_cloudBannerLabel->setStyleSheet(QStringLiteral(
         "color: #BAE6FD; font-size: 12px; font-weight: 700; background: transparent; border: none;"));
     m_cloudBannerProgress = new QProgressBar(m_cloudBannerFrame);
-    m_cloudBannerProgress->setFixedWidth(104);
+    m_cloudBannerProgress->setFixedWidth(120);
     m_cloudBannerProgress->setFixedHeight(10);
     m_cloudBannerProgress->setTextVisible(false);
     m_cloudBannerProgress->setRange(0, 0);
 
-    m_cloudBannerSkipBtn = new QPushButton(QStringLiteral("Skip"), m_cloudBannerFrame);
-    m_cloudBannerSkipBtn->setMinimumHeight(28);
-    m_cloudBannerSkipBtn->setMaximumHeight(28);
-    m_cloudBannerSkipBtn->setMinimumWidth(68);
-    m_cloudBannerSkipBtn->setStyleSheet(QStringLiteral(
-        "padding: 2px 10px; font-size: 11px; font-weight: 800; border-radius: 6px;"));
-    connect(m_cloudBannerSkipBtn, &QPushButton::clicked, this, [this]() {
-        if (m_pendingLaunchActive) {
-            const SteamGameEntry toLaunch = m_pendingLaunchGame;
-            m_pendingLaunchActive = false;
-            if (m_cloudMgr)
-                m_cloudMgr->cancelActiveSync();
-            hideCloudSyncBanner();
-            if (m_stage)
-                m_stage->showToast(QStringLiteral("Skipped cloud sync — launching offline"), 2000);
-            startGameProcess(toLaunch);
-        } else {
-            if (m_cloudMgr)
-                m_cloudMgr->cancelActiveSync();
-            hideCloudSyncBanner();
-        }
-    });
-
     cbLay->addWidget(m_cloudBannerLabel, 1);
     cbLay->addWidget(m_cloudBannerProgress);
-    cbLay->addWidget(m_cloudBannerSkipBtn);
     m_cloudBannerFrame->hide();
     lay->addWidget(m_cloudBannerFrame);
 
@@ -3344,7 +3358,7 @@ QWidget *SteamDeckWindow::createTuningPane() {
     m_restoreSnapBtn->setMinimumHeight(44);
     m_restoreSnapBtn->setMaximumHeight(44);
     connect(m_restoreSnapBtn, &QPushButton::clicked, this, [this]() {
-        if (!m_lib || m_selectedGameId.isEmpty())
+        if (!m_lib || m_selectedGameId.isEmpty() || (m_cloudMgr && m_cloudMgr->isSyncing()))
             return;
         const SteamGameEntry *g = m_lib->findById(m_selectedGameId);
         if (!g)
@@ -4437,12 +4451,13 @@ void SteamDeckWindow::onSelectedGameChanged() {
         m_lib->prioritizeFeasibilityAppId(g->appId);
 
     if (m_primaryActionBtn) {
+        const bool cloudSyncing = m_pendingLaunchActive || (m_cloudMgr && m_cloudMgr->isSyncing());
         if (!g) {
             m_primaryActionBtn->setText(QStringLiteral("▶ Play"));
             m_primaryActionBtn->setEnabled(false);
         } else if (g->installed) {
-            m_primaryActionBtn->setText(QStringLiteral("▶ Play"));
-            m_primaryActionBtn->setEnabled(true);
+            m_primaryActionBtn->setText(m_pendingLaunchActive ? QStringLiteral("☁ Syncing...") : QStringLiteral("▶ Play"));
+            m_primaryActionBtn->setEnabled(!cloudSyncing);
         } else if (isOfflineBypassActive()) {
             m_primaryActionBtn->setText(QStringLiteral("Sign In"));
             m_primaryActionBtn->setEnabled(true);
@@ -4667,7 +4682,7 @@ void SteamDeckWindow::refreshSnapshotStatusForSelected() {
                                            .arg(snaps.size())
                                            .arg(formatSizeBytes(latest.sizeBytes)));
         if (m_restoreSnapBtn)
-            m_restoreSnapBtn->setEnabled(true);
+            m_restoreSnapBtn->setEnabled(!(m_cloudMgr && m_cloudMgr->isSyncing()));
     }
 }
 
@@ -4741,9 +4756,8 @@ void SteamDeckWindow::refreshCloudStatusForSelected() {
     m_cloudStatusLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 11px; font-weight: 700;").arg(color));
 }
 
-void SteamDeckWindow::showCloudSyncBanner(const QString &message, int current, int total, bool preLaunchSkippable) {
-    if (!m_tabBuilt[TabLibrary] || !m_cloudBannerFrame || !m_cloudBannerLabel ||
-        !m_cloudBannerProgress || !m_cloudBannerSkipBtn) {
+void SteamDeckWindow::showCloudSyncBanner(const QString &message, int current, int total) {
+    if (!m_tabBuilt[TabLibrary] || !m_cloudBannerFrame || !m_cloudBannerLabel || !m_cloudBannerProgress) {
         return;
     }
     m_cloudBannerLabel->setText(message);
@@ -4753,14 +4767,27 @@ void SteamDeckWindow::showCloudSyncBanner(const QString &message, int current, i
     } else {
         m_cloudBannerProgress->setRange(0, 0);
     }
-    m_cloudBannerSkipBtn->setText(preLaunchSkippable ? QStringLiteral("Skip") : QStringLiteral("Cancel"));
-    m_cloudBannerSkipBtn->show();
     m_cloudBannerFrame->show();
 }
 
 void SteamDeckWindow::hideCloudSyncBanner() {
     if (m_cloudBannerFrame)
         m_cloudBannerFrame->hide();
+}
+
+void SteamDeckWindow::refreshCloudSyncActionGating() {
+    const bool cloudSyncing = m_pendingLaunchActive || (m_cloudMgr && m_cloudMgr->isSyncing());
+    const SteamGameEntry *g = (m_lib && !m_selectedGameId.isEmpty()) ? m_lib->findById(m_selectedGameId) : nullptr;
+    if (m_primaryActionBtn && g && g->installed) {
+        m_primaryActionBtn->setText(m_pendingLaunchActive ? QStringLiteral("☁ Syncing...") : QStringLiteral("▶ Play"));
+        m_primaryActionBtn->setEnabled(!cloudSyncing);
+    }
+    if (m_saveLaunchBtn)
+        m_saveLaunchBtn->setEnabled(!cloudSyncing);
+    if (m_tabBuilt[TabTuning]) {
+        refreshCloudStatusForSelected();
+        refreshSnapshotStatusForSelected();
+    }
 }
 
 std::unique_ptr<CloudConflictDialog> SteamDeckWindow::createCloudConflictDialog(const CloudConflictSummary &summary) {
@@ -5320,8 +5347,29 @@ void SteamDeckWindow::launchGame(const SteamGameEntry &game) {
 }
 
 void SteamDeckWindow::requestLaunchGame(const SteamGameEntry &game) {
-    if (isGameRunning())
+    if (m_activeConflictDialog) {
+        if (m_stage)
+            m_stage->showToast(QStringLiteral("Resolve the Steam Cloud conflict before launching"), 2400);
+        return;
+    }
+    if (m_pendingLaunchActive || (m_cloudMgr && m_cloudMgr->isSyncing())) {
+        if (m_stage) {
+            m_stage->showToast(
+                m_pendingLaunchActive
+                    ? QStringLiteral("Steam Cloud sync in progress — launching when complete...")
+                    : QStringLiteral("Waiting for Steam Cloud sync to finish before launching..."),
+                2200);
+        }
+        return;
+    }
+    if (isGameRunning()) {
         forceExitGame();
+        if (m_cloudMgr && m_cloudMgr->isSyncing()) {
+            if (m_stage)
+                m_stage->showToast(QStringLiteral("Uploading previous game's saves — tap Play once finished"), 2600);
+            return;
+        }
+    }
     if (!m_lib)
         return;
 
@@ -5335,11 +5383,12 @@ void SteamDeckWindow::requestLaunchGame(const SteamGameEntry &game) {
 
     if (m_cloudMgr && cfg.autoSyncCloudSaves && game.appId > 0 &&
         m_authDepot && m_authDepot->isSignedIn() && !m_authDepot->isOfflineCachedSession()) {
-        if (m_cloudMgr->isSyncing())
-            m_cloudMgr->cancelActiveSync();
+        if (!isLockedBehindLoginGate() && m_tabStack && m_tabStack->currentIndex() != TabLibrary)
+            setActiveTab(TabLibrary);
         m_pendingLaunchActive = true;
         m_pendingLaunchGame = game;
-        showCloudSyncBanner(QStringLiteral("☁ Syncing %1 saves...").arg(game.title), 0, 0, true);
+        refreshCloudSyncActionGating();
+        showCloudSyncBanner(QStringLiteral("☁ Syncing %1 saves...").arg(game.title), 0, 0);
         m_cloudMgr->syncGame(game, SteamCloudManager::SyncMode::PreLaunch);
         return;
     }
@@ -5348,8 +5397,19 @@ void SteamDeckWindow::requestLaunchGame(const SteamGameEntry &game) {
 }
 
 void SteamDeckWindow::startGameProcess(const SteamGameEntry &game) {
-    if (isGameRunning())
+    if (m_activeConflictDialog || (m_cloudMgr && m_cloudMgr->isSyncing())) {
+        if (m_stage)
+            m_stage->showToast(QStringLiteral("Steam Cloud sync in progress — cannot launch yet"), 2400);
+        return;
+    }
+    if (isGameRunning()) {
         forceExitGame();
+        if (m_cloudMgr && m_cloudMgr->isSyncing()) {
+            if (m_stage)
+                m_stage->showToast(QStringLiteral("Uploading previous game's saves — tap Play once finished"), 2600);
+            return;
+        }
+    }
     if (!m_lib)
         return;
 
@@ -5588,7 +5648,7 @@ void SteamDeckWindow::triggerPostExitCloudSync(const SteamGameEntry &exitedGame)
         return;
     if (m_cloudMgr->isSyncing())
         return;
-    showCloudSyncBanner(QStringLiteral("☁ Uploading %1 saves...").arg(exitedGame.title), 0, 0, false);
+    showCloudSyncBanner(QStringLiteral("☁ Uploading %1 saves...").arg(exitedGame.title), 0, 0);
     m_cloudMgr->syncGame(exitedGame, SteamCloudManager::SyncMode::PostExit);
 }
 

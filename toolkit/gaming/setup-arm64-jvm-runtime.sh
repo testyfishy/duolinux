@@ -81,10 +81,9 @@ JAVA_FILES=(
     src/java/org/lwjgl/opengl/NVVideoCaptureUtil.java
     src/java/org/lwjgl/opengl/Pbuffer.java
 )
-CP_EXTRA=""
-[ -f "$STEAMWORKS_REF_JAR" ] && CP_EXTRA="-cp $STEAMWORKS_REF_JAR"
-# shellcheck disable=SC2086
-javac --release 8 -Xlint:none $CP_EXTRA \
+CP_EXTRA=()
+[ -f "$STEAMWORKS_REF_JAR" ] && CP_EXTRA=(-cp "$STEAMWORKS_REF_JAR")
+javac --release 8 -Xlint:none "${CP_EXTRA[@]}" \
     -sourcepath "src/java:src/generated" \
     -d "$BUILD_DIR/lwjgl-javac" \
     -h "$BUILD_DIR/lwjgl-jni-headers" \
@@ -120,6 +119,8 @@ int  duosteam_scaler_int_h(void);
 void duosteam_scaler_note_real_size(int w, int h);
 int  duosteam_scaler_scale_x(int x);
 int  duosteam_scaler_scale_y(int y);
+int  duosteam_scaler_unscale_x(int x);
+int  duosteam_scaler_unscale_y(int y);
 void duosteam_scaler_pre_swap(Display *disp, unsigned long drawable);
 
 #endif
@@ -219,6 +220,14 @@ int duosteam_scaler_scale_x(int x) {
 int duosteam_scaler_scale_y(int y) {
     if (!duosteam_scaler_active() || g_real_h <= 0 || g_real_h == g_int_h) return y;
     return (int)((long long)y * g_int_h / g_real_h);
+}
+int duosteam_scaler_unscale_x(int x) {
+    if (!duosteam_scaler_active() || g_real_w <= 0 || g_real_w == g_int_w || x <= 0) return x;
+    return (int)(((long long)x * g_real_w + g_int_w - 1) / g_int_w);
+}
+int duosteam_scaler_unscale_y(int y) {
+    if (!duosteam_scaler_active() || g_real_h <= 0 || g_real_h == g_int_h || y <= 0) return y;
+    return (int)(((long long)y * g_real_h + g_int_h - 1) / g_int_h);
 }
 
 static void init_gl_funcs(void) {
@@ -333,6 +342,10 @@ if "duosteam_scaler.h" not in t:
     t = t.replace(
         "\tgetWindowAttributes(display_ptr, window_ptr, &window_attributes);\n\treturn window_attributes.width;",
         "\tgetWindowAttributes(display_ptr, window_ptr, &window_attributes);\n\tduosteam_scaler_note_real_size(window_attributes.width, window_attributes.height);\n\tif (duosteam_scaler_active() && window_attributes.width > duosteam_scaler_int_w()) return duosteam_scaler_int_w();\n\treturn window_attributes.width;"
+    )
+    t = t.replace(
+        "\tXWarpPointer(disp, None, win, 0, 0, 0, 0, x, y);",
+        "\tXWindowAttributes attr;\n\tif (duosteam_scaler_active() && XGetWindowAttributes(disp, win, &attr)) duosteam_scaler_note_real_size(attr.width, attr.height);\n\tXWarpPointer(disp, None, win, 0, 0, 0, 0, duosteam_scaler_unscale_x(x), duosteam_scaler_unscale_y(y));"
     )
     t = t.replace(
         "\tresult[2] = win_x;\n\tresult[3] = win_y;",

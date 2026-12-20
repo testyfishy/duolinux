@@ -359,12 +359,18 @@ void SteamCloudManager::handleOfflineOrConnectFailure(quint64 token, int eResult
         const QVector<CloudFileBaseline> baseList = m_lib->loadCloudFileBaselines(appId);
 
         QHash<QString, QString> baseMap;
-        for (const CloudFileBaseline &b : baseList)
-            baseMap.insert(b.cloudPath, b.baselineSha1);
+        for (const CloudFileBaseline &b : baseList) {
+            const QString k = SteamCloudPaths::cloudLookupKey(b.cloudPath);
+            if (!k.isEmpty())
+                baseMap.insert(k, b.baselineSha1);
+        }
 
         QHash<QString, QString> localMap;
-        for (const CloudLocalFile &lf : localList)
-            localMap.insert(lf.cloudPath, lf.sha1Hex);
+        for (const CloudLocalFile &lf : localList) {
+            const QString k = SteamCloudPaths::cloudLookupKey(lf.cloudPath);
+            if (!k.isEmpty())
+                localMap.insert(k, lf.sha1Hex);
+        }
 
         if (localMap.size() != baseMap.size()) {
             localDirty = true;
@@ -675,14 +681,15 @@ void SteamCloudManager::stepFetchChangelist(quint64 token) {
                     rf.machineName = machineNames.at(static_cast<int>(machineIdx));
 
                 rf.cloudPath = SteamCloudPaths::buildFullCloudName(rf.pathPrefix, rf.fileName);
-                if (rf.cloudPath.isEmpty())
+                const QString lookupKey = SteamCloudPaths::cloudLookupKey(rf.cloudPath);
+                if (rf.cloudPath.isEmpty() || lookupKey.isEmpty())
                     continue;
                 if (rf.persistState != 0u) // Forgotten (1) or Deleted (2) -> absent on cloud
                     continue;
 
                 rf.mappedLocalPath = SteamCloudPaths::mapCloudFileToLocalPath(
                     self->m_session->pathCtx, self->m_session->ufs, rf.cloudPath);
-                self->m_session->remoteFiles.insert(rf.cloudPath, std::move(rf));
+                self->m_session->remoteFiles.insert(lookupKey, std::move(rf));
             }
 
             self->stepComputeDiffAndExecute(token);
@@ -745,36 +752,56 @@ void SteamCloudManager::stepComputeDiffAndExecute(quint64 token) {
         return;
     }
 
-    // Scan local save files + load SQLite baselines.
+    // Scan local save files + load SQLite baselines (all maps keyed by case-insensitive canonical lookupKey).
     s.localFiles.clear();
+    QSet<QString> seenLocalAbsPaths;
     const QVector<CloudLocalFile> scanned = SteamCloudPaths::scanLocalSaveFiles(s.pathCtx, s.ufs);
-    for (const CloudLocalFile &lf : scanned)
-        s.localFiles.insert(lf.cloudPath, lf);
+    for (CloudLocalFile lf : scanned) {
+        const QString key = SteamCloudPaths::cloudLookupKey(lf.cloudPath);
+        const QString cleanLocal = QDir::cleanPath(lf.localPath);
+        if (key.isEmpty() || s.localFiles.contains(key) || seenLocalAbsPaths.contains(cleanLocal))
+            continue;
+        // Preserve exact wire filename casing already tracked by Valve CM if present.
+        const auto cit = s.remoteFiles.constFind(key);
+        if (cit != s.remoteFiles.constEnd() && !cit->cloudPath.isEmpty())
+            lf.cloudPath = cit->cloudPath;
+        seenLocalAbsPaths.insert(cleanLocal);
+        s.localFiles.insert(key, std::move(lf));
+    }
 
     // Also inspect localPath for every mappable remote file in case it already exists on disk outside glob scan.
     for (auto it = s.remoteFiles.constBegin(); it != s.remoteFiles.constEnd(); ++it) {
-        if (it->mappedLocalPath.isEmpty() || s.localFiles.contains(it.key()))
+        const QString cleanMapped = QDir::cleanPath(it->mappedLocalPath);
+        if (cleanMapped.isEmpty() || s.localFiles.contains(it.key()) || seenLocalAbsPaths.contains(cleanMapped))
             continue;
-        const QFileInfo fi(it->mappedLocalPath);
+        const QFileInfo fi(cleanMapped);
         if (fi.exists() && fi.isFile()) {
             qint64 sz = 0;
-            const QString sha1 = SteamCloudPaths::computeFileSha1Hex(it->mappedLocalPath, &sz);
+            const QString sha1 = SteamCloudPaths::computeFileSha1Hex(cleanMapped, &sz);
             if (!sha1.isEmpty()) {
                 CloudLocalFile lf;
                 lf.cloudPath = it->cloudPath;
-                lf.localPath = it->mappedLocalPath;
+                lf.localPath = cleanMapped;
                 lf.sha1Hex = sha1;
                 lf.sizeBytes = sz;
                 lf.mtimeSecs = fi.lastModified().toSecsSinceEpoch();
                 lf.platformsToSync = it->platformsToSync;
-                s.localFiles.insert(lf.cloudPath, std::move(lf));
+                seenLocalAbsPaths.insert(cleanMapped);
+                s.localFiles.insert(it.key(), std::move(lf));
             }
         }
     }
 
     s.baselines.clear();
-    for (const CloudFileBaseline &b : m_lib->loadCloudFileBaselines(appId))
-        s.baselines.insert(b.cloudPath, b);
+    for (CloudFileBaseline b : m_lib->loadCloudFileBaselines(appId)) {
+        b.cloudPath = SteamCloudPaths::canonicalizeCloudPath(b.cloudPath);
+        const QString key = SteamCloudPaths::cloudLookupKey(b.cloudPath);
+        if (key.isEmpty())
+            continue;
+        auto existing = s.baselines.constFind(key);
+        if (existing == s.baselines.constEnd() || b.lastSyncedEpochMs >= existing->lastSyncedEpochMs)
+            s.baselines.insert(key, std::move(b));
+    }
 
     // Build union of all tracked cloud keys.
     QSet<QString> allKeys;
@@ -846,13 +873,13 @@ void SteamCloudManager::stepComputeDiffAndExecute(quint64 token) {
 
         // Case 7: Local Deleted (L=∅, B=X, C=X)
         if (!hasL && hasB && hasC && C == B) {
-            s.toDeleteCloudPaths.append(key);
+            s.toDeleteCloudPaths.append(cit->cloudPath);
             continue;
         }
 
         // Case 8 (True Conflict) & Case 9 (Delete vs Modify Conflict)
         CloudConflictFileInfo ci;
-        ci.cloudPath = key;
+        ci.cloudPath = hasC ? cit->cloudPath : (hasL ? lit->cloudPath : bit->cloudPath);
         if (hasL) {
             ci.localPath = lit->localPath;
             ci.localSha1 = lit->sha1Hex;
@@ -978,16 +1005,20 @@ void SteamCloudManager::resolveConflict(quint32 appId, ConflictResolution choice
     s.toDeleteCloudPaths.clear();
 
     if (choice == ConflictResolution::UseCloud) {
-        // Download all cloud files that differ from local; remove local files absent on cloud.
+        // Download all cloud files that differ from local; remove ONLY local files genuinely absent on cloud.
+        // Never mark a localPath for deletion if ANY remote cloud file maps to that same physical file!
+        QSet<QString> protectedLocalPaths;
         for (auto it = s.remoteFiles.constBegin(); it != s.remoteFiles.constEnd(); ++it) {
             if (it->mappedLocalPath.isEmpty())
                 continue;
+            protectedLocalPaths.insert(QDir::cleanPath(it->mappedLocalPath));
             const auto lit = s.localFiles.constFind(it.key());
             if (lit == s.localFiles.constEnd() || lit->sha1Hex != it->sha1Hex)
                 s.toDownload.append(it.value());
         }
         for (auto it = s.localFiles.constBegin(); it != s.localFiles.constEnd(); ++it) {
-            if (!s.remoteFiles.contains(it.key()))
+            const QString cleanLocal = QDir::cleanPath(it->localPath);
+            if (!s.remoteFiles.contains(it.key()) && !protectedLocalPaths.contains(cleanLocal))
                 s.toDeleteLocalCloudPaths.append(it.key());
         }
         s.activeBackupReason = QStringLiteral("pre-cloud-conflict");
@@ -1000,7 +1031,7 @@ void SteamCloudManager::resolveConflict(quint32 appId, ConflictResolution choice
         }
         for (auto it = s.remoteFiles.constBegin(); it != s.remoteFiles.constEnd(); ++it) {
             if (!it->mappedLocalPath.isEmpty() && !s.localFiles.contains(it.key()))
-                s.toDeleteCloudPaths.append(it.key());
+                s.toDeleteCloudPaths.append(it->cloudPath);
         }
     }
 
@@ -1170,7 +1201,7 @@ void SteamCloudManager::executeNextDownload(quint64 token, int index) {
                     QFile::remove(rf.mappedLocalPath);
                     ++self->m_session->deletedLocalCount;
                 }
-                self->m_session->localFiles.remove(rf.cloudPath);
+                self->m_session->localFiles.remove(SteamCloudPaths::cloudLookupKey(rf.cloudPath));
                 ++self->m_session->completedOps;
                 self->executeNextDownload(token, index + 1);
                 return;
@@ -1392,7 +1423,7 @@ void SteamCloudManager::finalizeDownloadedFile(quint64 token,
     updated.sizeBytes = rawBytes.size();
     updated.mtimeSecs = static_cast<qint64>(timestampSecs);
     updated.platformsToSync = rf.platformsToSync;
-    m_session->localFiles.insert(rf.cloudPath, std::move(updated));
+    m_session->localFiles.insert(SteamCloudPaths::cloudLookupKey(rf.cloudPath), std::move(updated));
 
     ++m_session->downloadedCount;
     ++m_session->completedOps;
@@ -1404,14 +1435,40 @@ void SteamCloudManager::applyLocalDeletions(quint64 token) {
         return;
 
     auto &s = *m_session;
-    for (const QString &cloudPath : s.toDeleteLocalCloudPaths) {
-        auto lit = s.localFiles.find(cloudPath);
+
+    // Defense-in-depth invariant: NEVER delete a physical local save file that was just downloaded
+    // or is still mapped by any active remote cloud file!
+    QSet<QString> protectedLocalPaths;
+    auto markProtected = [&protectedLocalPaths](const QString &p) {
+        if (p.trimmed().isEmpty())
+            return;
+        const QString clean = QDir::cleanPath(p);
+        protectedLocalPaths.insert(clean);
+        const QString canon = QFileInfo(clean).canonicalFilePath();
+        if (!canon.isEmpty())
+            protectedLocalPaths.insert(canon);
+    };
+    for (const RemoteCloudFile &rf : s.toDownload)
+        markProtected(rf.mappedLocalPath);
+    for (auto it = s.remoteFiles.constBegin(); it != s.remoteFiles.constEnd(); ++it)
+        markProtected(it->mappedLocalPath);
+
+    for (const QString &lookupKey : s.toDeleteLocalCloudPaths) {
+        auto lit = s.localFiles.find(lookupKey);
         if (lit != s.localFiles.end()) {
-            if (QFileInfo::exists(lit->localPath)) {
-                QFile::remove(lit->localPath);
+            const QString cleanLocal = QDir::cleanPath(lit->localPath);
+            const QString canonLocal = QFileInfo(cleanLocal).canonicalFilePath();
+            if (protectedLocalPaths.contains(cleanLocal) ||
+                (!canonLocal.isEmpty() && protectedLocalPaths.contains(canonLocal))) {
+                qWarning() << "[DuoSteam] Refusing to delete protected local save file:" << cleanLocal
+                           << "key=" << lookupKey;
+            } else if (QFileInfo::exists(cleanLocal)) {
+                QFile::remove(cleanLocal);
                 ++s.deletedLocalCount;
+                s.localFiles.erase(lit);
+            } else {
+                s.localFiles.erase(lit);
             }
-            s.localFiles.erase(lit);
         }
         ++s.completedOps;
     }
@@ -1424,6 +1481,44 @@ void SteamCloudManager::startUploadBatchPhase(quint64 token) {
         return;
 
     auto &s = *m_session;
+
+    // Deduplicate upload & delete lists by Valve's case-insensitive cloud key space and physical localPath
+    // to prevent EResult=29 (DuplicateRequest) in BeginAppUploadBatch / ClientBeginFileUpload.
+    {
+        QVector<CloudLocalFile> uniqueUploads;
+        uniqueUploads.reserve(s.toUpload.size());
+        QSet<QString> seenUploadKeys;
+        QSet<QString> seenUploadLocals;
+        for (CloudLocalFile lf : s.toUpload) {
+            lf.cloudPath = SteamCloudPaths::canonicalizeCloudPath(lf.cloudPath);
+            const QString key = SteamCloudPaths::cloudLookupKey(lf.cloudPath);
+            const QString cleanLocal = QDir::cleanPath(lf.localPath);
+            if (key.isEmpty() || seenUploadKeys.contains(key) || seenUploadLocals.contains(cleanLocal))
+                continue;
+            const auto cit = s.remoteFiles.constFind(key);
+            if (cit != s.remoteFiles.constEnd() && !cit->cloudPath.isEmpty())
+                lf.cloudPath = cit->cloudPath;
+            seenUploadKeys.insert(key);
+            seenUploadLocals.insert(cleanLocal);
+            uniqueUploads.append(std::move(lf));
+        }
+        s.toUpload = std::move(uniqueUploads);
+
+        QVector<QString> uniqueDeletes;
+        uniqueDeletes.reserve(s.toDeleteCloudPaths.size());
+        QSet<QString> seenDeleteKeys;
+        for (const QString &rawDel : s.toDeleteCloudPaths) {
+            const QString delPath = SteamCloudPaths::canonicalizeCloudPath(rawDel);
+            const QString key = SteamCloudPaths::cloudLookupKey(delPath);
+            if (key.isEmpty() || seenUploadKeys.contains(key) || seenDeleteKeys.contains(key))
+                continue;
+            seenDeleteKeys.insert(key);
+            const auto cit = s.remoteFiles.constFind(key);
+            uniqueDeletes.append((cit != s.remoteFiles.constEnd() && !cit->cloudPath.isEmpty()) ? cit->cloudPath : delPath);
+        }
+        s.toDeleteCloudPaths = std::move(uniqueDeletes);
+    }
+
     if (s.toUpload.isEmpty() && s.toDeleteCloudPaths.isEmpty()) {
         if (s.mode == SyncMode::PostExit) {
             QByteArray exitBody;
@@ -1534,7 +1629,7 @@ void SteamCloudManager::executeNextUploadFile(quint64 token, int index) {
         return;
     }
 
-    const CloudLocalFile lf = s.toUpload.at(index);
+    CloudLocalFile lf = s.toUpload.at(index);
     Q_EMIT syncProgress(s.game.appId,
                         QStringLiteral("Uploading %1 (%2/%3)...")
                             .arg(QFileInfo(lf.localPath).fileName())
@@ -1551,6 +1646,8 @@ void SteamCloudManager::executeNextUploadFile(quint64 token, int index) {
     const QByteArray rawBytes = f.readAll();
     f.close();
     const QByteArray sha1Raw = computeSha1Raw(rawBytes);
+    lf.sizeBytes = rawBytes.size();
+    lf.sha1Hex = QString::fromLatin1(sha1Raw.toHex());
 
     QByteArray reqBody;
     pbAppendVarintField(reqBody, 1, s.game.appId);
@@ -1573,6 +1670,11 @@ void SteamCloudManager::executeNextUploadFile(quint64 token, int index) {
             if (!self || !self->isSessionCurrent(token))
                 return;
             if (eResult != 1) {
+                qWarning() << "[DuoSteam] ClientBeginFileUpload failed:" << lf.cloudPath
+                           << "appId=" << self->m_session->game.appId
+                           << "batchId=" << self->m_session->activeBatchId
+                           << "size=" << rawBytes.size()
+                           << "eResult=" << eResult << errMsg;
                 const bool quotaFull = isQuotaExceededEResult(eResult);
                 const QString msg = quotaFull
                                         ? QStringLiteral("Steam Cloud quota full")
@@ -1742,7 +1844,8 @@ void SteamCloudManager::commitSingleUpload(quint64 token,
                 return;
             }
 
-            // Update remote mirror in session so baseline calculation reflects newly uploaded file.
+            // Update remote & local mirrors in session so baseline calculation reflects newly uploaded file.
+            const QString lookupKey = SteamCloudPaths::cloudLookupKey(lf.cloudPath);
             RemoteCloudFile rf;
             rf.cloudPath = lf.cloudPath;
             rf.fileName = QFileInfo(lf.localPath).fileName();
@@ -1754,7 +1857,8 @@ void SteamCloudManager::commitSingleUpload(quint64 token,
             rf.platformsToSync = lf.platformsToSync;
             rf.machineName = QStringLiteral("DuoSteam");
             rf.mappedLocalPath = lf.localPath;
-            self->m_session->remoteFiles.insert(lf.cloudPath, std::move(rf));
+            self->m_session->remoteFiles.insert(lookupKey, std::move(rf));
+            self->m_session->localFiles.insert(lookupKey, lf);
 
             ++self->m_session->uploadedCount;
             ++self->m_session->completedOps;
@@ -1801,7 +1905,7 @@ void SteamCloudManager::executeNextCloudDelete(quint64 token, int index) {
                                           formatErrorFromEResult(QStringLiteral("ClientDeleteFile"), eResult, errMsg));
                 return;
             }
-            self->m_session->remoteFiles.remove(cloudPath);
+            self->m_session->remoteFiles.remove(SteamCloudPaths::cloudLookupKey(cloudPath));
             ++self->m_session->deletedCloudCount;
             ++self->m_session->completedOps;
             self->executeNextCloudDelete(token, index + 1);
@@ -1884,7 +1988,7 @@ void SteamCloudManager::finalizeSyncedBaselinesAndComplete(quint64 token) {
         if (cit != s.remoteFiles.constEnd() && cit->sha1Hex == it->sha1Hex) {
             CloudFileBaseline b;
             b.appId = appId;
-            b.cloudPath = it->cloudPath;
+            b.cloudPath = cit->cloudPath.isEmpty() ? it->cloudPath : cit->cloudPath;
             b.localPath = it->localPath;
             b.baselineSha1 = it->sha1Hex;
             b.baselineSize = it->sizeBytes;

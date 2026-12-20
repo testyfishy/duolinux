@@ -680,6 +680,25 @@ CloudPathContext CloudPathContext::fromGame(const SteamGameEntry &game,
         ctx.prefixDir = QDir::cleanPath(basePfx + QLatin1Char('/') + ctx.gameKey);
     }
 
+    // Match duosteam-run's RealSteam routing: when steamMode == RealSteam, use the shared
+    // steam-real-prefix if provisioned and the configured prefix does not contain Steam.exe.
+    if (game.launchCfg.steamMode == SteamMode::RealSteam &&
+        (ctx.runtime == CloudRuntimeKind::WinePe || ctx.runtime == CloudRuntimeKind::ThreeDMarkIpc)) {
+        const auto hasSteamExe = [](const QString &pfx) {
+            if (pfx.isEmpty())
+                return false;
+            return QFileInfo::exists(pfx + QStringLiteral("/drive_c/Program Files (x86)/Steam/steam.exe")) ||
+                   QFileInfo::exists(pfx + QStringLiteral("/drive_c/Program Files (x86)/Steam/Steam.exe"));
+        };
+        if (!hasSteamExe(ctx.prefixDir)) {
+            const QString envReal = qEnvironmentVariable("DUOSTEAM_REAL_PREFIX").trimmed();
+            const QString realPfx = QDir::cleanPath(
+                envReal.isEmpty() ? (ctx.homeDir + QStringLiteral("/.local/share/duosteam/steam-real-prefix")) : envReal);
+            if (hasSteamExe(realPfx))
+                ctx.prefixDir = realPfx;
+        }
+    }
+
     ctx.wineUser = detectWineUser(ctx.prefixDir);
     return ctx;
 }
@@ -825,6 +844,81 @@ QString SteamCloudPaths::expandPlaceholders(const QString &input, const QString 
     return out;
 }
 
+QString SteamCloudPaths::canonicalizeRootName(const QString &rootName) {
+    const QString trimmed = rootName.trimmed();
+    const QString low = trimmed.toLower();
+    if (low.isEmpty() || low == QLatin1String("steamremotestorage") || low == QLatin1String("default"))
+        return {};
+    if (low == QLatin1String("gameinstall"))
+        return QStringLiteral("GameInstall");
+    if (low == QLatin1String("appinstalldirectory"))
+        return QStringLiteral("AppInstallDirectory");
+    if (low == QLatin1String("winmydocuments"))
+        return QStringLiteral("WinMyDocuments");
+    if (low == QLatin1String("winappdatalocal"))
+        return QStringLiteral("WinAppDataLocal");
+    if (low == QLatin1String("winappdataroaming"))
+        return QStringLiteral("WinAppDataRoaming");
+    if (low == QLatin1String("winappdatalocallow") || low == QLatin1String("winappdatallocallow"))
+        return QStringLiteral("WinAppDataLocalLow");
+    if (low == QLatin1String("winsavedgames"))
+        return QStringLiteral("WinSavedGames");
+    if (low == QLatin1String("steamuserbasefixed"))
+        return QStringLiteral("SteamUserBaseFixed");
+    if (low == QLatin1String("steamuserdata"))
+        return QStringLiteral("SteamUserData");
+    if (low == QLatin1String("steamclouddocuments"))
+        return QStringLiteral("SteamCloudDocuments");
+    if (low == QLatin1String("linuxhome"))
+        return QStringLiteral("LinuxHome");
+    if (low == QLatin1String("linuxxdgdatahome"))
+        return QStringLiteral("LinuxXdgDataHome");
+    if (low == QLatin1String("linuxxdgconfighome"))
+        return QStringLiteral("LinuxXdgConfigHome");
+    if (low == QLatin1String("machome"))
+        return QStringLiteral("MacHome");
+    if (low == QLatin1String("macappsupport"))
+        return QStringLiteral("MacAppSupport");
+    if (low == QLatin1String("macdocuments"))
+        return QStringLiteral("MacDocuments");
+    if (low == QLatin1String("maccaches"))
+        return QStringLiteral("MacCaches");
+    if (low == QLatin1String("maclibrary"))
+        return QStringLiteral("MacLibrary");
+    return trimmed;
+}
+
+QString SteamCloudPaths::canonicalizeCloudPath(const QString &fullCloudName) {
+    QString norm = normalizeSlashes(fullCloudName.trimmed());
+    if (norm.isEmpty())
+        return {};
+    if (norm.startsWith(QLatin1Char('%'))) {
+        const int secondPct = norm.indexOf(QLatin1Char('%'), 1);
+        if (secondPct > 1) {
+            const QString canonRoot = canonicalizeRootName(norm.mid(1, secondPct - 1));
+            QString rel = norm.mid(secondPct + 1);
+            while (rel.startsWith(QLatin1Char('/')))
+                rel.remove(0, 1);
+            while (rel.startsWith(QLatin1String("./")))
+                rel.remove(0, 2);
+            if (rel == QLatin1String("."))
+                rel.clear();
+            if (canonRoot.isEmpty())
+                return rel;
+            return QLatin1Char('%') + canonRoot + QLatin1Char('%') + rel;
+        }
+    }
+    while (norm.startsWith(QLatin1String("./")))
+        norm.remove(0, 2);
+    if (norm == QLatin1String("."))
+        norm.clear();
+    return norm;
+}
+
+QString SteamCloudPaths::cloudLookupKey(const QString &fullCloudName) {
+    return canonicalizeCloudPath(fullCloudName).toLower();
+}
+
 QString SteamCloudPaths::buildFullCloudName(const QString &pathPrefix, const QString &fileName) {
     QString prefix = normalizeSlashes(pathPrefix.trimmed());
     QString name = normalizeSlashes(fileName.trimmed());
@@ -832,13 +926,13 @@ QString SteamCloudPaths::buildFullCloudName(const QString &pathPrefix, const QSt
         name.remove(0, 1);
 
     if (prefix.isEmpty())
-        return name;
+        return canonicalizeCloudPath(name);
     if (name.isEmpty())
-        return prefix;
+        return canonicalizeCloudPath(prefix);
 
     if (!prefix.endsWith(QLatin1Char('/')) && !prefix.endsWith(QLatin1Char('%')))
         prefix.append(QLatin1Char('/'));
-    return prefix + name;
+    return canonicalizeCloudPath(prefix + name);
 }
 
 bool SteamCloudPaths::isSafeRelativePath(const QString &relPath) {
@@ -959,13 +1053,17 @@ QString SteamCloudPaths::mapCloudFileToLocalPath(const CloudPathContext &ctx,
                 *errorOut = QStringLiteral("Malformed root prefix in cloud path: %1").arg(norm);
             return {};
         }
-        baseRoot = norm.mid(1, secondPct - 1).trimmed();
+        baseRoot = canonicalizeRootName(norm.mid(1, secondPct - 1));
         cloudRel = norm.mid(secondPct + 1);
         while (cloudRel.startsWith(QLatin1Char('/')))
             cloudRel.remove(0, 1);
+        while (cloudRel.startsWith(QLatin1String("./")))
+            cloudRel.remove(0, 2);
     } else {
         baseRoot.clear(); // Root 0 (ISteamRemoteStorage)
         cloudRel = norm;
+        while (cloudRel.startsWith(QLatin1String("./")))
+            cloudRel.remove(0, 2);
     }
 
     const QString expandedRel = expandPlaceholders(cloudRel, ctx.steamId64);
@@ -1037,6 +1135,7 @@ QVector<CloudLocalFile> SteamCloudPaths::scanLocalSaveFiles(const CloudPathConte
                                                             const CloudUfsConfig &ufs) {
     QVector<CloudLocalFile> results;
     QSet<QString> seenCloudKeys;
+    QSet<QString> seenLocalPaths;
 
     auto scanDirectory = [&](const QString &localDir,
                              const QString &canonicalPrefix,
@@ -1066,15 +1165,19 @@ QVector<CloudLocalFile> SteamCloudPaths::scanLocalSaveFiles(const CloudPathConte
                 continue;
 
             const QString cloudPath = buildFullCloudName(canonicalPrefix, relFromRuleDir);
-            if (cloudPath.isEmpty() || seenCloudKeys.contains(cloudPath))
+            const QString lookupKey = cloudLookupKey(cloudPath);
+            if (cloudPath.isEmpty() || lookupKey.isEmpty() ||
+                seenCloudKeys.contains(lookupKey) || seenLocalPaths.contains(absFile)) {
                 continue;
+            }
 
             qint64 fileSize = 0;
             const QString sha1 = computeFileSha1Hex(absFile, &fileSize);
             if (sha1.isEmpty())
                 continue;
 
-            seenCloudKeys.insert(cloudPath);
+            seenCloudKeys.insert(lookupKey);
+            seenLocalPaths.insert(absFile);
             CloudLocalFile clf;
             clf.cloudPath = cloudPath;
             clf.localPath = absFile;
@@ -1094,9 +1197,13 @@ QVector<CloudLocalFile> SteamCloudPaths::scanLocalSaveFiles(const CloudPathConte
         if (localRuleDir.isEmpty())
             continue;
 
-        // Canonical Steam Cloud prefix ALWAYS uses the base (un-overridden) rule.root + expanded rule.path!
+        // Canonical Steam Cloud prefix ALWAYS uses Valve's canonical PascalCase root + expanded rule.path!
+        // (PICS ufs.savefiles often writes lowercase "gameinstall", while Valve CM returns "%GameInstall%".)
+        const QString canonRoot = canonicalizeRootName(rule.root);
         const QString expandedBaseRel = trimRelPath(expandPlaceholders(rule.path, ctx.steamId64));
-        QString canonicalPrefix = QLatin1Char('%') + rule.root.trimmed() + QLatin1Char('%');
+        QString canonicalPrefix;
+        if (!canonRoot.isEmpty())
+            canonicalPrefix = QLatin1Char('%') + canonRoot + QLatin1Char('%');
         if (!expandedBaseRel.isEmpty())
             canonicalPrefix += expandedBaseRel + QLatin1Char('/');
 
