@@ -109,6 +109,7 @@ private:
     bool cmCredentials(QString &outSteamId64,
                        QString &outAccountName,
                        QString &outRefreshToken) const;
+    void notifyCmAuthRejected(int eResult, const QString &reason);
 
     // Native Steam IAuthenticationService / CM RPC helpers
     void pollQrAuthStatus();

@@ -323,8 +323,10 @@ void SteamCloudManager::handleOfflineOrConnectFailure(quint64 token, int eResult
         res.appId = appId;
         res.status = CloudSyncStatus::Error;
         res.ok = false;
-        res.message = QStringLiteral("Steam Cloud authentication rejected (EResult=%1)").arg(eResult);
+        res.message = QStringLiteral("Steam Cloud authentication rejected (EResult=%1) — sign in again with QR").arg(eResult);
         finishSession(token, res, CloudSyncStatus::Error, res.message);
+        if (m_authDepot)
+            m_authDepot->notifyCmAuthRejected(eResult, errMsg);
         return;
     }
 

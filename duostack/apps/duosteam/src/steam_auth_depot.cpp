@@ -1336,6 +1336,17 @@ void SteamAuthDepotManager::onAuthCmLoggedOn() {
         10000);
 }
 
+void SteamAuthDepotManager::notifyCmAuthRejected(int eResult, const QString &reason) {
+    if (!m_lib || !m_signedIn)
+        return;
+    const bool genuineCredentialRejection = (eResult == 5 || eResult == 15 || eResult == 27 || eResult == 63);
+    if (!genuineCredentialRejection)
+        return;
+    qWarning() << "[DuoSteam] Steam Cloud CM rejected stored session token (EResult=" << eResult << "):" << reason;
+    handleGenuineSessionRevocation(
+        QStringLiteral("Steam session expired or revoked (EResult=%1). Scan QR code to reconnect Steam Cloud.").arg(eResult));
+}
+
 void SteamAuthDepotManager::onAuthCmLogonFailed(int eResult, const QString &errorMsg) {
     if (!m_refreshInFlight)
         return;
@@ -1346,16 +1357,19 @@ void SteamAuthDepotManager::onAuthCmLogonFailed(int eResult, const QString &erro
         return;
     }
 
-    // ONLY wipe session.vault on genuine CM credential rejection:
+    // ONLY wipe session.vault on genuine CM ClientLogon credential rejection:
     //   5  = EResult::InvalidPassword
+    //   15 = EResult::AccessDenied (revoked/invalidated refresh_token on ClientLogon!)
     //   27 = EResult::Expired
     //   63 = EResult::AccountLogonDenied
-    // NEVER wipe on 15 (AccessDenied), 84 (RateLimitExceeded), 112 (LimitedUserAccount),
+    // NEVER wipe on 84 (RateLimitExceeded), 112 (LimitedUserAccount),
     // 40 (Timeout/Network/DNS), 3 (NoConnection), 20 (ServiceUnavailable), or 35 (TryAnotherCM)!
-    const bool genuineCredentialRejection = (eResult == 5 || eResult == 27 || eResult == 63);
+    // (Note: RPC-level EResult=15 on GenerateAccessTokenForApp#1 is handled separately above and never wipes.)
+    const bool genuineCredentialRejection = (eResult == 5 || eResult == 15 || eResult == 27 || eResult == 63);
     if (genuineCredentialRejection) {
         qWarning() << "[DuoSteam] Steam CM rejected stored session token (EResult=" << eResult << "):" << errorMsg;
-        handleGenuineSessionRevocation(QStringLiteral("Session expired. Please sign in again with QR code."));
+        handleGenuineSessionRevocation(
+            QStringLiteral("Steam session expired or revoked (EResult=%1). Sign in again with QR code.").arg(eResult));
         completeTokenRefreshCallbacks(false);
         return;
     }

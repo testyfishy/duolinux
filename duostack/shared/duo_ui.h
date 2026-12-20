@@ -42,6 +42,8 @@ public:
     void setThemeButtonVisible(bool visible);
     void setQuitButtonVisible(bool visible);
     void setThemeMode(ThemeMode mode);
+    void setCompactHeight(int heightPx);
+    void addRightWidget(QWidget *widget);
 
 Q_SIGNALS:
     void tabSelected(int id);
@@ -50,11 +52,13 @@ Q_SIGNALS:
 
 private:
     QHBoxLayout *m_tabLayout = nullptr;
+    QHBoxLayout *m_rightLayout = nullptr;
     QLabel *m_userPill = nullptr;
     QPushButton *m_themeBtn = nullptr;
     QPushButton *m_quitBtn = nullptr;
     QHash<int, QPushButton *> m_tabs;
     ThemeMode m_themeMode = ThemeMode::Midnight;
+    int m_buttonHeight = 48;
 };
 
 } // namespace duoshared

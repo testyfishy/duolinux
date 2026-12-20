@@ -189,6 +189,45 @@ syncthing_async_ctl() {
     ) </dev/null >/dev/null 2>&1 9>&- &
 }
 
+switch_input_to_gamepad() {
+    # Switch InputPlumber from desktop mouse/nav profile to pure 1:1 Xbox 360 gamepad profile
+    # while a game is active, saving the prior ProfilePath for exact restoration on exit.
+    [ "${DUO_GAMEMODE_KEEP_MOUSE:-0}" = "1" ] && return 0
+    command -v busctl >/dev/null 2>&1 || return 0
+    local target="/etc/inputplumber/profiles/gamepad-pure.yaml"
+    [ -r "$target" ] || target="/etc/inputplumber/profiles/gamepad.yaml"
+    [ -r "$target" ] || return 0
+    local save_file="$STATE_DIR/orig_input_profile"
+    if [ ! -f "$save_file" ]; then
+        local cur=""
+        cur="$(busctl get-property org.shadowblip.InputPlumber \
+            /org/shadowblip/InputPlumber/CompositeDevice0 \
+            org.shadowblip.Input.CompositeDevice ProfilePath 2>/dev/null | awk '{print $2}' | tr -d '"' || true)"
+        if [ -n "$cur" ] && [ -r "$cur" ]; then
+            printf '%s\n' "$cur" > "$save_file"
+        fi
+    fi
+    busctl call org.shadowblip.InputPlumber \
+        /org/shadowblip/InputPlumber/CompositeDevice0 \
+        org.shadowblip.Input.CompositeDevice LoadProfilePath s "$target" >/dev/null 2>&1 || true
+}
+
+restore_input_profile() {
+    command -v busctl >/dev/null 2>&1 || return 0
+    local save_file="$STATE_DIR/orig_input_profile"
+    local orig=""
+    if [ -r "$save_file" ]; then
+        orig="$(tr -d '\r\n' < "$save_file" 2>/dev/null || true)"
+    fi
+    if [ -n "$orig" ] && [ -r "$orig" ]; then
+        busctl call org.shadowblip.InputPlumber \
+            /org/shadowblip/InputPlumber/CompositeDevice0 \
+            org.shadowblip.Input.CompositeDevice LoadProfilePath s "$orig" >/dev/null 2>&1 || true
+    elif [ -x /usr/local/bin/duo-mouse-apply ]; then
+        /usr/local/bin/duo-mouse-apply >/dev/null 2>&1 || true
+    fi
+}
+
 apply_profile_clocks() {
     local prof="$1"
     local GPU_HW_MAX
@@ -260,6 +299,7 @@ restore_originals() {
     stop_legacy_pmqos_holder
     set_a73_deep_idle_disable 0
     restore_irq_affinities
+    restore_input_profile
     local GPU_HW_MAX
     GPU_HW_MAX="$(detect_gpu_hw_max)"
 
@@ -314,6 +354,7 @@ case "$CMD" in
             apply_profile_clocks "$PROF"
             set_a73_deep_idle_disable 1
             pin_non_gpu_irqs_a53
+            switch_input_to_gamepad
             syncthing_async_ctl pause
         elif [ -n "$EXPLICIT_PROF" ]; then
             # Explicit profile override (e.g. --max) upgrades an already-active session immediately

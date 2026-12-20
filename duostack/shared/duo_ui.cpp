@@ -94,9 +94,14 @@ DuoHeaderBar::DuoHeaderBar(QWidget *parent) : QWidget(parent) {
 
     m_tabLayout = new QHBoxLayout();
     m_tabLayout->setContentsMargins(0, 0, 0, 0);
-    m_tabLayout->setSpacing(8);
+    m_tabLayout->setSpacing(6);
     rootLay->addLayout(m_tabLayout);
     rootLay->addStretch(1);
+
+    m_rightLayout = new QHBoxLayout();
+    m_rightLayout->setContentsMargins(0, 0, 0, 0);
+    m_rightLayout->setSpacing(6);
+    rootLay->addLayout(m_rightLayout);
 
     m_userPill = new QLabel(QStringLiteral("Offline"), this);
     m_userPill->setObjectName(QStringLiteral("UserPill"));
@@ -120,7 +125,7 @@ DuoHeaderBar::DuoHeaderBar(QWidget *parent) : QWidget(parent) {
 QPushButton *DuoHeaderBar::addTab(int id, const QString &label) {
     auto *btn = new QPushButton(label, this);
     btn->setCheckable(true);
-    btn->setMinimumHeight(48);
+    btn->setMinimumHeight(m_buttonHeight);
     connect(btn, &QPushButton::clicked, this, [this, id]() {
         setActiveTab(id);
         Q_EMIT tabSelected(id);
@@ -128,6 +133,27 @@ QPushButton *DuoHeaderBar::addTab(int id, const QString &label) {
     m_tabs.insert(id, btn);
     m_tabLayout->addWidget(btn);
     return btn;
+}
+
+void DuoHeaderBar::setCompactHeight(int heightPx) {
+    m_buttonHeight = std::max(30, heightPx);
+    for (auto it = m_tabs.cbegin(); it != m_tabs.cend(); ++it) {
+        it.value()->setMinimumHeight(m_buttonHeight);
+        it.value()->setFixedHeight(m_buttonHeight);
+    }
+    if (m_themeBtn) {
+        m_themeBtn->setMinimumHeight(m_buttonHeight);
+        m_themeBtn->setFixedHeight(m_buttonHeight);
+    }
+    if (m_quitBtn) {
+        m_quitBtn->setMinimumSize(68, m_buttonHeight);
+        m_quitBtn->setFixedHeight(m_buttonHeight);
+    }
+}
+
+void DuoHeaderBar::addRightWidget(QWidget *widget) {
+    if (m_rightLayout && widget)
+        m_rightLayout->addWidget(widget);
 }
 
 void DuoHeaderBar::setActiveTab(int id) {

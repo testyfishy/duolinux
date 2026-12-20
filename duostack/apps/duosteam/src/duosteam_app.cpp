@@ -288,11 +288,16 @@ void applyCloudTileState(QLabel *valLbl,
             detail = QStringLiteral("Saves stored locally");
             fg = QStringLiteral("#CBD5E1");
             break;
-        case CloudSyncStatus::Error:
-            primary = QStringLiteral("Sync Error");
-            detail = QStringLiteral("Retry in Config tab");
+        case CloudSyncStatus::Error: {
+            const bool authErr = state->statusDetail.contains(QLatin1String("EResult=15")) ||
+                                 state->statusDetail.contains(QLatin1String("EResult=5")) ||
+                                 state->statusDetail.contains(QLatin1String("EResult=27")) ||
+                                 state->statusDetail.contains(QLatin1String("authentication rejected"), Qt::CaseInsensitive);
+            primary = authErr ? QStringLiteral("Sign In Required") : QStringLiteral("Sync Error");
+            detail = authErr ? QStringLiteral("Re-scan Steam QR to sync") : QStringLiteral("Retry in Config tab");
             fg = QStringLiteral("#FDBA74");
             break;
+        }
         case CloudSyncStatus::Unsupported:
             primary = QStringLiteral("Local Only");
             detail = QStringLiteral("Saved on this device");
@@ -2251,7 +2256,12 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
                             } else if (result.cancelled) {
                                 m_stage->showToast(QStringLiteral("Launching with local saves"), 2000);
                             } else if (result.status == CloudSyncStatus::Error) {
-                                m_stage->showToast(QStringLiteral("Cloud sync issue — launching with local saves"), 2400);
+                                const bool authErr = result.message.contains(QLatin1String("EResult=15")) ||
+                                                     result.message.contains(QLatin1String("authentication rejected"), Qt::CaseInsensitive);
+                                m_stage->showToast(
+                                    authErr ? QStringLiteral("Steam session expired — re-sign in with QR to sync Cloud saves")
+                                            : QStringLiteral("Cloud sync issue — launching with local saves"),
+                                    3200);
                             }
                         }
                         startGameProcess(toLaunch);
@@ -5962,8 +5972,16 @@ void SteamDeckWindow::toggleGamemodeHelper(bool on) {
     const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
     if (!QFileInfo::exists(helper))
         return;
-    QProcess::startDetached(QStringLiteral("sudo"),
-                            {QStringLiteral("-n"), helper, on ? QStringLiteral("on") : QStringLiteral("off")});
+    // Run synchronously with a short 800 ms ceiling when enabling so InputPlumber switches
+    // to gamepad-pure.yaml BEFORE the game opens /dev/input/js* / SDL controllers!
+    if (on) {
+        QProcess proc;
+        proc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("on")});
+        proc.waitForFinished(800);
+    } else {
+        QProcess::startDetached(QStringLiteral("sudo"),
+                                {QStringLiteral("-n"), helper, QStringLiteral("off")});
+    }
 }
 
 void SteamDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {

@@ -1931,12 +1931,12 @@ void TubeClient::fetchSubscriptionsFeed(const QVector<TubeChannel> &channels, co
             fetchSingleChannelRss(ch.id, [this, gen, gather, ch, finish](bool ok, const QString &, const QVector<TubeTrack> &tracks) {
                 if (gen != m_subsFeedGen || gather->done)
                     return;
-                if (ok) {
+                if (ok && !tracks.isEmpty()) {
                     gather->tracks.append(tracks);
                     if (--gather->remaining <= 0)
                         finish();
                 } else {
-                    // Fallback to InnerTube browse for this channel
+                    // Fallback to InnerTube browse for this channel (matches single-channel tryFetchChannelViaRss)
                     fetchInnerTubeBrowse(ch.id, QStringLiteral("EgZ2aWRlb3PyBgQKAjoA"),
                                          [this, gen, gather, finish](bool bok, const QJsonObject &root, const QString &) {
                                              if (gen != m_subsFeedGen || gather->done)

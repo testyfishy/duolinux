@@ -297,11 +297,11 @@ public:
         router.applyPlacement();
         pumpEvents(300);
 
-        // 1. Direct launch into Decluttered Mini Player (NO setup wizard!) + Native InnerTube Home Feed
+        // 1. Direct launch into Decluttered Mini Player + Single-Row Top Screen (NO setup wizard / NO bottom preview bar!)
         if (deck.m_rootStack->currentIndex() != 0 || deck.isSettingsOpen())
             return fail(QStringLiteral("DuoTube v2 must launch directly into Mini Player (Page 0)"));
-        if (!stage.m_homeSetupCard->isVisible())
-            return fail(QStringLiteral("First-run dismissible Home Setup card should be visible when !homeConfigured"));
+        if (stage.m_homeSetupCard->isVisible() || stage.m_actionPreviewBar->isVisible())
+            return fail(QStringLiteral("Streamlined top screen must hide homeSetupCard and actionPreviewBar"));
         if (!deck.m_subscribeBtn || !deck.m_favoriteBtn || !deck.m_seekBackBtn || !deck.m_seekFwdBtn ||
             !deck.m_searchModeBtn || !stage.m_videoBrightSlider || !stage.m_subChannelSearchList)
             return fail(QStringLiteral("Decluttered Mini Player / Top-Screen Overlay missing required v3 controls (+Sub, ★Fav, ±10s, SearchMode, TopBrightHUD, SubChanSearch)"));

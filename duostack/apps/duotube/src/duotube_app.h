@@ -192,10 +192,11 @@ private:
     QPushButton *m_viewCompactBtn = nullptr;
     QLabel *m_bannerLabel = nullptr;
 
-    // Home setup banner + topic chip bar
+    // Home setup banner + single-row topic selector
     QFrame *m_homeSetupCard = nullptr;
     QVector<QCheckBox *> m_setupTopicChecks;
     QCheckBox *m_setupIncludeSubsCheck = nullptr;
+    QComboBox *m_topicCombo = nullptr;
     QScrollArea *m_topicChipScroll = nullptr;
     QWidget *m_topicChipHost = nullptr;
     QHBoxLayout *m_topicChipLayout = nullptr;
