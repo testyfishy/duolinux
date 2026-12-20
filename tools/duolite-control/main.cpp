@@ -1487,7 +1487,7 @@ private:
         m_suppressBr = true;
         int topPct = -1, botPct = -1;
         for (const auto &d : dbusDisplays()) {
-            const int pct = qBound(12, static_cast<int>(std::lround(d.brightness * 100.0 / d.maxBrightness)), 100);
+            const int pct = qBound(1, static_cast<int>(std::lround(d.brightness * 100.0 / d.maxBrightness)), 100);
             if (d.isInternal) {
                 m_topDispId = d.id;
                 m_topDispMax = d.maxBrightness;
@@ -1514,7 +1514,8 @@ private:
         const int mx = isTop ? m_topDispMax : m_botDispMax;
         if (did.isEmpty())
             return;
-        const int val = qMax(1, static_cast<int>(std::lround(pct * mx / 100.0)));
+        const int hwMin = qMax(1, static_cast<int>(std::ceil(static_cast<double>(mx) / 255.0)));
+        const int val = (pct <= 1) ? hwMin : qBound(hwMin, static_cast<int>(std::lround(pct * mx / 100.0)), mx);
         dbusSetBrightnessAsync(did, val);
     }
 
@@ -1532,7 +1533,7 @@ private:
 
         auto makeSlider = []() {
             auto *s = new TouchSlider(Qt::Horizontal);
-            s->setRange(12, 100);
+            s->setRange(1, 100);
             return s;
         };
         m_bothSlider = makeSlider();

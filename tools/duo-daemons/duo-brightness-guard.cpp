@@ -23,7 +23,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr int kFloorPercent = 12;
+// Hardware floor = 1/255 (~0.39%) on both panels so dark-room dimming & Cinema Dim reach true minimum (never 0/blank).
+constexpr int kMinHardwareBrightness = 1;
 constexpr int kPollActiveDimMs = 1000;
 constexpr int kPollIdleMs = 3000;
 constexpr int kCompanionDimIdleSec = 15;
@@ -83,7 +84,7 @@ bool isPidAlive(int pid) {
 }
 
 int floorFor(int maximum) {
-    return std::max(1, maximum * kFloorPercent / 100);
+    return (maximum > 0) ? kMinHardwareBrightness : 1;
 }
 
 void clampFloor(const char *device) {

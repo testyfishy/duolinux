@@ -1071,10 +1071,10 @@ void TubeStageWindow::buildUi() {
             this, [this](int pct) {
                 if (m_videoBrightSlider) {
                     QSignalBlocker b(m_videoBrightSlider);
-                    m_videoBrightSlider->setValue(std::clamp(pct, 5, 100));
+                    m_videoBrightSlider->setValue(std::clamp(pct, 1, 100));
                 }
                 if (m_videoBrightLabel)
-                    m_videoBrightLabel->setText(QStringLiteral("%1%").arg(std::clamp(pct, 5, 100)));
+                    m_videoBrightLabel->setText(QStringLiteral("%1%").arg(std::clamp(pct, 1, 100)));
                 Q_EMIT gestureBrightnessChanged(pct);
             });
     connect(m_videoGestures, &duoshared::DuoStageGestureFilter::surfaceTapped,
@@ -1101,7 +1101,7 @@ void TubeStageWindow::buildUi() {
     vhSunLbl->setStyleSheet(QStringLiteral("font-size: 16px; color: #F8FAFC; background: transparent;"));
     const int initTopBright = duoshared::DuoStageGestureFilter::readTopScreenBrightnessPercent();
     m_videoBrightSlider = new duoshared::TouchSlider(Qt::Horizontal, m_videoHudOverlay);
-    m_videoBrightSlider->setRange(5, 100);
+    m_videoBrightSlider->setRange(1, 100);
     m_videoBrightSlider->setValue(initTopBright);
     m_videoBrightSlider->setMinimumWidth(180);
     m_videoBrightLabel = new QLabel(QStringLiteral("%1%").arg(initTopBright), m_videoHudOverlay);
@@ -1553,6 +1553,8 @@ void TubeStageWindow::updateSelectedTrackPreview(const TubeTrack &t, const QVect
         m_previewTitleLbl->setText(txt);
     }
     refreshActionPreviewButtons();
+    if (m_client && !t.id.isEmpty())
+        m_client->prefetchTracks({t}, m_cfg.musicOnlyMode);
 }
 
 void TubeStageWindow::refreshActionPreviewButtons() {
@@ -4059,6 +4061,10 @@ void TubeDeckWindow::onTracksLoaded(const QString &sourceTag, bool ok, const QVe
     }
     if (m_stage)
         m_stage->setTracksForSource(sourceTag, tracks);
+    if (m_client && !tracks.isEmpty()) {
+        // Speculatively pre-resolve the top 3 visible cards so clicking plays in milliseconds!
+        m_client->prefetchTracks(tracks.mid(0, 3), m_cfg.musicOnlyMode);
+    }
     if (m_queue.isEmpty() && !tracks.isEmpty()) {
         m_queue = tracks;
         m_queueIdx = 0;
@@ -4213,6 +4219,12 @@ void TubeDeckWindow::onPlaybackResolved(const ResolvedPlayback &pb, bool ok, con
 
     if (m_cfg.sponsorBlockEnabled && m_client)
         m_client->fetchSponsorSegments(pb.track.id);
+    // Speculatively pre-resolve the next track in queue so pressing Next / Auto-Next is instant!
+    if (m_client && m_queue.size() > 1 && m_queueIdx >= 0) {
+        const int nextIdx = (m_queueIdx + 1) % m_queue.size();
+        if (nextIdx != m_queueIdx)
+            m_client->prefetchTracks({m_queue.at(nextIdx)}, m_cfg.musicOnlyMode);
+    }
 }
 
 void TubeDeckWindow::startHardwareSinkPlayback(const ResolvedPlayback &pb, double startSec, bool startPaused) {

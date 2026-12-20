@@ -424,9 +424,12 @@ struct BrightnessSyncState {
 void queueHwLevel(BrightnessSyncState &st, int brightness, int maxBrightness) {
     if (maxBrightness <= 0)
         return;
-    int lvl = std::clamp(
-        static_cast<int>(std::lround(static_cast<double>(brightness) * 255.0 / maxBrightness)),
-        0, 255);
+    // Allow true dark-room hardware minimum 1/255 (~0.4%) whenever top screen is non-zero.
+    int lvl = (brightness <= 0)
+                  ? 1
+                  : std::clamp(
+                        static_cast<int>(std::lround(static_cast<double>(brightness) * 255.0 / maxBrightness)),
+                        1, 255);
     {
         std::lock_guard<std::mutex> lock(st.mtx);
         st.pendingLevel = lvl;
@@ -817,7 +820,8 @@ void applyOsVolumePercent(sd_bus *&bus, int pct) {
     if (bus) {
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message *reply = nullptr;
-        const int osdMax = (clamped > kVolSoftMaxPct) ? kVolBoostMaxPct : kVolSoftMaxPct;
+        // Always pass osdMax=125 so the unified Plasma volume OSD displays one continuous
+        // 0..100% blue + 100..125% orange bar with zero scale-jump when crossing 100%.
         sd_bus_call_method(bus,
                            "org.kde.plasmashell",
                            "/org/kde/osdService",
@@ -827,7 +831,7 @@ void applyOsVolumePercent(sd_bus *&bus, int pct) {
                            &reply,
                            "ii",
                            clamped,
-                           osdMax);
+                           kVolBoostMaxPct);
         sd_bus_error_free(&err);
         if (reply)
             sd_bus_message_unref(reply);

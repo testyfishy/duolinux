@@ -55,6 +55,7 @@ public:
     void resolveChannelHandle(const QString &handleOrUrl);
     void resolveStream(const TubeTrack &track, bool forceAudioOnly = false, bool skipInnerTubeFastPath = false);
     void resolveAudioStream(const TubeTrack &track) { resolveStream(track, true, false); }
+    void prefetchTracks(const QVector<TubeTrack> &tracks, bool audioOnly = false);
     void fetchSponsorSegments(const QString &videoId);
     void requestArtwork(const QString &cacheKey, const QString &url);
 

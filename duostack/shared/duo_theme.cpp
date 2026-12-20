@@ -715,7 +715,7 @@ void CinemaDimOverlay::restoreBacklightIfDimmed() {
     if (!m_backlightDimmed)
         return;
     m_backlightDimmed = false;
-    releaseBottomBacklightDim(m_savedBottomBacklight > 30 ? m_savedBottomBacklight : 255);
+    releaseBottomBacklightDim(m_savedBottomBacklight > 1 ? m_savedBottomBacklight : 255);
     m_savedBottomBacklight = -1;
 }
 
@@ -761,9 +761,9 @@ void CinemaDimOverlay::showEvent(QShowEvent *event) {
     if (m_dimBottomBacklight && !m_backlightDimmed) {
         const int cur = readBottomBacklight();
         if (cur > 0) {
-            if (cur > 30)
+            if (cur > 1)
                 m_savedBottomBacklight = cur;
-            else if (m_savedBottomBacklight <= 30)
+            else if (m_savedBottomBacklight <= 1)
                 m_savedBottomBacklight = 255;
             m_backlightDimmed = true;
             acquireBottomBacklightDim(1);

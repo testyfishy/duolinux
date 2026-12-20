@@ -184,8 +184,11 @@ bool TubeVideoWidget::ensureMpvInitialized() {
     m_api->set_option_string(m_mpv, "keep-open", "no");
     m_api->set_option_string(m_mpv, "cache", "yes");
     m_api->set_option_string(m_mpv, "cache-pause", "yes");
-    m_api->set_option_string(m_mpv, "cache-pause-initial", "yes");
-    m_api->set_option_string(m_mpv, "cache-pause-wait", "1.5");
+    m_api->set_option_string(m_mpv, "cache-pause-initial", "no");
+    m_api->set_option_string(m_mpv, "cache-pause-wait", "0.25");
+    m_api->set_option_string(m_mpv, "demuxer-lavf-probesize", "262144");
+    m_api->set_option_string(m_mpv, "demuxer-lavf-analyzeduration", "0.5");
+    m_api->set_option_string(m_mpv, "audio-file-auto", "no");
     m_api->set_option_string(m_mpv, "demuxer-max-bytes", "48MiB");
     m_api->set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
     m_api->set_option_string(m_mpv, "demuxer-readahead-secs", "30");
@@ -450,6 +453,22 @@ void TubeVideoWidget::loadMedia(const QString &videoUrl,
     }
 
     m_api->set_property_string(m_mpv, "pause", "no");
+
+    // Attach separate DASH audio track via audio-files BEFORE loadfile so libmpv opens
+    // video + audio in a single pass instead of waiting for FILE_LOADED + audio-add!
+    QByteArray audioUtf8 = m_pendingAudioUrl.toUtf8();
+    mpv_node audioElem{};
+    audioElem.format = MPV_FORMAT_STRING;
+    audioElem.u.string = audioUtf8.isEmpty() ? nullptr : const_cast<char *>(audioUtf8.constData());
+    mpv_node_list audioList{};
+    audioList.num = audioUtf8.isEmpty() ? 0 : 1;
+    audioList.values = audioUtf8.isEmpty() ? nullptr : &audioElem;
+    mpv_node audioArr{};
+    audioArr.format = MPV_FORMAT_NODE_ARRAY;
+    audioArr.u.list = &audioList;
+    m_api->set_property(m_mpv, "audio-files", MPV_FORMAT_NODE, &audioArr);
+    m_pendingAudioUrl.clear();
+    m_pendingAudioGen = 0;
 
     const QByteArray utf8Url = videoUrl.toUtf8();
     const char *cmd[] = {"loadfile", utf8Url.constData(), "replace", nullptr};

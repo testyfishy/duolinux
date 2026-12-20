@@ -59,8 +59,8 @@ void SystemAudio::showPlasmaVolumeOsd(int percent) {
         QStringLiteral("/org/kde/osdService"),
         QStringLiteral("org.kde.osdService"),
         QStringLiteral("volumeChanged"));
-    const int osdMax = (clamped > kSoftMaxPercent) ? kBoostMaxPercent : kSoftMaxPercent;
-    msg << clamped << osdMax;
+    // Always pass 125 so Plasma's unified 0..100% blue + 100..125% orange OSD bar never rescales.
+    msg << clamped << kBoostMaxPercent;
     QDBusConnection::sessionBus().send(msg);
 }
 

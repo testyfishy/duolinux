@@ -118,7 +118,7 @@ void DuoGestureOverlayWidget::paintEvent(QPaintEvent *event) {
     p.setPen(QColor(241, 245, 249));
     p.drawText(QRectF(0, 12, width(), 30), Qt::AlignCenter, m_icon);
 
-    // Vertical filling track + bar
+    // Vertical filling track + unified 0..100% accent + 100..125% orange boost bar
     const qreal trackW = 10.0;
     const qreal trackX = (width() - trackW) / 2.0;
     const qreal trackTop = 52.0;
@@ -128,12 +128,32 @@ void DuoGestureOverlayWidget::paintEvent(QPaintEvent *event) {
     p.setBrush(QColor(255, 255, 255, 34));
     p.drawRoundedRect(trackRect, 5.0, 5.0);
 
-    const qreal fillRatio = std::clamp(static_cast<qreal>(m_percent) / 100.0, 0.0, 1.0);
-    if (fillRatio > 0.0) {
-        const qreal fillH = std::max(8.0, trackH * fillRatio);
-        const QRectF fillRect(trackX, trackTop + (trackH - fillH), trackW, fillH);
-        p.setBrush(m_percent > 100 ? QColor(245, 158, 11) : m_accentColor);
-        p.drawRoundedRect(fillRect, 5.0, 5.0);
+    const bool isVolHud = (m_label == QLatin1String("Volume") || m_label == QLatin1String("Boost") || m_label == QLatin1String("Muted"));
+    if (isVolHud) {
+        const qreal splitY = trackTop + trackH * (1.0 - 100.0 / 125.0);
+        const qreal normalH = trackH * (std::clamp(static_cast<qreal>(m_percent), 0.0, 100.0) / 125.0);
+        if (normalH > 0.5) {
+            const QRectF blueRect(trackX, trackTop + (trackH - normalH), trackW, normalH);
+            p.setBrush(m_accentColor);
+            p.drawRoundedRect(blueRect, 5.0, 5.0);
+        }
+        if (m_percent > 100) {
+            const qreal boostH = trackH * (std::clamp(static_cast<qreal>(m_percent - 100), 0.0, 25.0) / 125.0);
+            const QRectF boostRect(trackX, splitY - boostH, trackW, boostH);
+            p.setBrush(QColor(245, 158, 11));
+            p.drawRoundedRect(boostRect, 5.0, 5.0);
+        }
+        // Subtle 100% threshold notch
+        p.setBrush(QColor(255, 255, 255, 150));
+        p.drawRect(QRectF(trackX - 2.0, splitY - 1.0, trackW + 4.0, 2.0));
+    } else {
+        const qreal fillRatio = std::clamp(static_cast<qreal>(m_percent) / 100.0, 0.0, 1.0);
+        if (fillRatio > 0.0) {
+            const qreal fillH = std::max(6.0, trackH * fillRatio);
+            const QRectF fillRect(trackX, trackTop + (trackH - fillH), trackW, fillH);
+            p.setBrush(m_accentColor);
+            p.drawRoundedRect(fillRect, 5.0, 5.0);
+        }
     }
 
     // Percentage readout
@@ -141,7 +161,7 @@ void DuoGestureOverlayWidget::paintEvent(QPaintEvent *event) {
     pctFont.setPixelSize(18);
     pctFont.setBold(true);
     p.setFont(pctFont);
-    p.setPen(QColor(248, 250, 252));
+    p.setPen(m_percent > 100 ? QColor(245, 158, 11) : QColor(248, 250, 252));
     p.drawText(QRectF(0, 184, width(), 26), Qt::AlignCenter, QStringLiteral("%1%").arg(m_percent));
 
     // Subtle caption
@@ -186,7 +206,7 @@ void DuoStageGestureFilter::showVolumeHud(int percent) {
 void DuoStageGestureFilter::showBrightnessHud(int percent) {
     if (!m_hud)
         return;
-    const int clamped = std::clamp(percent, 5, 100);
+    const int clamped = std::clamp(percent, 1, 100);
     m_hud->showHud(QStringLiteral("☀"), QStringLiteral("Top Screen"), clamped, true);
 }
 
@@ -215,7 +235,7 @@ int DuoStageGestureFilter::readTopScreenBrightnessPercent() {
     const int maxV = maxRep.value().toInt();
     if (maxV <= 0)
         return 60;
-    return std::clamp(static_cast<int>(std::lround(100.0 * static_cast<double>(cur) / static_cast<double>(maxV))), 5, 100);
+    return std::clamp(static_cast<int>(std::lround(100.0 * static_cast<double>(cur) / static_cast<double>(maxV))), 1, 100);
 }
 
 bool DuoStageGestureFilter::writeTopScreenBrightnessPercent(int percent) {
@@ -240,10 +260,14 @@ bool DuoStageGestureFilter::writeTopScreenBrightnessPercent(int percent) {
     if (maxV <= 0)
         return false;
 
-    const int clamped = std::clamp(percent, 5, 100);
-    const int target = std::clamp(static_cast<int>(std::lround(static_cast<double>(maxV) * clamped / 100.0)),
-                                  std::max(1, maxV / 20),
-                                  maxV);
+    // 1% maps down to true dark-room hardware minimum (~0.4% = 1/255 -> 40/10000); never 0 (blank).
+    const int clamped = std::clamp(percent, 1, 100);
+    const int hwMin = std::max(1, static_cast<int>(std::ceil(static_cast<double>(maxV) / 255.0)));
+    const int target = (clamped <= 1)
+                           ? hwMin
+                           : std::clamp(static_cast<int>(std::lround(static_cast<double>(maxV) * clamped / 100.0)),
+                                        hwMin,
+                                        maxV);
 
     QDBusMessage msg = QDBusMessage::createMethodCall(
         QStringLiteral("org.kde.Solid.PowerManagement"),
@@ -333,7 +357,7 @@ bool DuoStageGestureFilter::eventFilter(QObject *watched, QEvent *event) {
                 showVolumeHud(target);
             }
         } else if (m_side == Side::RightBrightness) {
-            const int target = std::clamp(m_startValue + deltaPct, 5, 100);
+            const int target = std::clamp(m_startValue + deltaPct, 1, 100);
             if (target != m_lastApplied) {
                 m_lastApplied = target;
                 writeTopScreenBrightnessPercent(target);

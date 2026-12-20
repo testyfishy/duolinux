@@ -2969,6 +2969,48 @@ void TubeClient::resolveStream(const TubeTrack &track, bool forceAudioOnly, bool
     resolveStreamFromPool(track, audioOnly, gen, pool, 0, {});
 }
 
+void TubeClient::prefetchTracks(const QVector<TubeTrack> &tracks, bool audioOnly) {
+    if (tracks.isEmpty())
+        return;
+    const auto mode = parseBackendMode(m_cfg.backendMode);
+    if (mode != TubeBackendMode::Builtin && mode != TubeBackendMode::Auto)
+        return;
+    const QString itBase = m_cfg.innertubeBaseUrl.trimmed().toLower();
+    const bool isCustomInnerTubeHost = !itBase.isEmpty() &&
+                                       !itBase.contains(QLatin1String("youtube.com")) &&
+                                       !itBase.contains(QLatin1String("youtu.be"));
+    if (isCustomInnerTubeHost)
+        return;
+    if (locateBackendWorkerScript().isEmpty() ||
+        QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty())
+        return;
+
+    QJsonArray ids;
+    for (const TubeTrack &t : tracks) {
+        if (!t.id.trimmed().isEmpty() && ids.size() < 4)
+            ids.append(t.id.trimmed());
+    }
+    if (ids.isEmpty())
+        return;
+
+    QJsonObject req;
+    req.insert(QStringLiteral("op"), QStringLiteral("prefetch"));
+    req.insert(QStringLiteral("videoIds"), ids);
+    req.insert(QStringLiteral("audioOnly"), audioOnly);
+    req.insert(QStringLiteral("maxVideoHeight"), m_cfg.maxVideoHeight);
+    req.insert(QStringLiteral("allow1080p60"), m_cfg.allow1080p60);
+    req.insert(QStringLiteral("useHardwareSink"), m_cfg.useHardwareSink);
+    req.insert(QStringLiteral("poTokenServer"), m_cfg.poTokenServer);
+    if (!m_cfg.cookiesFile.isEmpty())
+        req.insert(QStringLiteral("cookiesFile"), m_cfg.cookiesFile);
+    QJsonArray clients;
+    for (const QString &c : m_cfg.playerClients)
+        clients.append(c);
+    req.insert(QStringLiteral("playerClients"), clients);
+
+    sendWorkerRpc(req, 5000, {});
+}
+
 void TubeClient::resolveStreamFromPool(const TubeTrack &track,
                                        bool audioOnly,
                                        quint64 gen,

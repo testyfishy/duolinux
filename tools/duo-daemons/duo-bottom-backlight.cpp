@@ -30,7 +30,8 @@ const fs::path kBottomOffFlag("/run/duo-bottom-off");
 const fs::path kBottomLevelFile("/run/duo-bottom-level");
 const fs::path kBottomDimPidFile("/run/duo-bottom-dim.pid");
 const char *kLockFile = "/run/duo-bottom-backlight.lock";
-constexpr int kFloorPercent = 12;
+// Hardware floor = 1/255 (~0.39%) for dark-room comfort and true minimum Cinema Dim (never 0/blank).
+constexpr int kMinHardwareBrightness = 1;
 
 class ScopedFileLock {
 public:
@@ -89,7 +90,7 @@ bool isPidAlive(int pid) {
 }
 
 int floorFor(int maximum) {
-    return std::max(1, maximum * kFloorPercent / 100);
+    return (maximum > 0) ? kMinHardwareBrightness : 1;
 }
 
 std::optional<int> clampedBottom(int level) {
