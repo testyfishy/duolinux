@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -174,7 +175,7 @@ bool TubeVideoWidget::ensureMpvInitialized() {
     m_api->set_option_string(m_mpv, "linear-downscaling", "no");
     m_api->set_option_string(m_mpv, "sigmoid-upscaling", "no");
     m_api->set_option_string(m_mpv, "dither-depth", "no");
-    m_api->set_option_string(m_mpv, "opengl-pbo", "yes");
+    m_api->set_option_string(m_mpv, "opengl-pbo", "no");
     m_api->set_option_string(m_mpv, "framedrop", "vo");
     m_api->set_option_string(m_mpv, "video-sync", "audio");
     m_api->set_option_string(m_mpv, "vd-lavc-fast", "yes");
@@ -182,12 +183,15 @@ bool TubeVideoWidget::ensureMpvInitialized() {
     m_api->set_option_string(m_mpv, "ao", "pipewire,pulse,alsa");
     m_api->set_option_string(m_mpv, "keep-open", "no");
     m_api->set_option_string(m_mpv, "cache", "yes");
-    m_api->set_option_string(m_mpv, "demuxer-max-bytes", "32MiB");
+    m_api->set_option_string(m_mpv, "cache-pause", "yes");
+    m_api->set_option_string(m_mpv, "cache-pause-initial", "yes");
+    m_api->set_option_string(m_mpv, "cache-pause-wait", "1.5");
+    m_api->set_option_string(m_mpv, "demuxer-max-bytes", "48MiB");
     m_api->set_option_string(m_mpv, "demuxer-max-back-bytes", "16MiB");
-    m_api->set_option_string(m_mpv, "demuxer-readahead-secs", "25");
+    m_api->set_option_string(m_mpv, "demuxer-readahead-secs", "30");
     m_api->set_option_string(m_mpv, "network-timeout", "15");
     m_api->set_option_string(m_mpv, "stream-lavf-o",
-                             "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
+                             "reconnect_on_network_error=1,reconnect_delay_max=2");
     m_api->set_option_string(m_mpv, "ytdl", "no");
 
     if (m_api->initialize(m_mpv) < 0) {
@@ -592,6 +596,25 @@ void TubeVideoWidget::handlePropertyChange(const char *name, int format, void *d
         if (std::abs(m_position - m_lastEmittedPos) >= kPositionUiThrottleSec) {
             m_lastEmittedPos = m_position;
             Q_EMIT positionChanged(m_position);
+            static const bool dbgStats = !qEnvironmentVariableIsEmpty("DUOTUBE_DEBUG_STATS");
+            if (dbgStats && m_mpv && m_api) {
+                static int tick = 0;
+                if ((++tick % 4) == 0) {
+                    double vfps = 0.0, cdur = 0.0;
+                    int64_t fdrops = 0, ddrops = 0;
+                    int pfc = 0;
+                    m_api->get_property(m_mpv, "estimated-vf-fps", MPV_FORMAT_DOUBLE, &vfps);
+                    m_api->get_property(m_mpv, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &cdur);
+                    m_api->get_property(m_mpv, "frame-drop-count", MPV_FORMAT_INT64, &fdrops);
+                    m_api->get_property(m_mpv, "decoder-frame-drop-count", MPV_FORMAT_INT64, &ddrops);
+                    m_api->get_property(m_mpv, "paused-for-cache", MPV_FORMAT_FLAG, &pfc);
+                    std::fprintf(stderr, "DUOTUBE_STATS pos=%.2f/%0.1f %dx%d@%.1f vc=%s hw=%s vf_fps=%.1f drops=%lld dec_drops=%lld cache=%.1fs pfc=%d\n",
+                                 m_position, m_duration, m_videoWidth, m_videoHeight, m_containerFps,
+                                 qPrintable(m_videoCodec), qPrintable(m_hwdecCurrent),
+                                 vfps, static_cast<long long>(fdrops), static_cast<long long>(ddrops), cdur, pfc);
+                    std::fflush(stderr);
+                }
+            }
         }
     } else if (std::strcmp(name, "duration") == 0 && format == MPV_FORMAT_DOUBLE) {
         m_duration = *static_cast<double *>(data);

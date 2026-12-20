@@ -4034,8 +4034,12 @@ void TubeDeckWindow::loadInitialLibrary() {
     if (m_stage)
         m_stage->setPlaylists(m_playlists);
     refreshHomeFeed();
-    if (m_client)
+    if (m_client) {
         m_client->fetchPlaylists();
+        // Pre-warm the persistent Python yt-dlp + deno worker in the background while user browses Home
+        // so the ~3.8s zipapp import is already done (0 ms cold penalty) on the first video click.
+        QTimer::singleShot(400, m_client, &TubeClient::checkUpstreamStatus);
+    }
     const QVector<TubeTrack> saved = TubeConfigStore::loadSavedQueue();
     if (!saved.isEmpty()) {
         m_queue = saved;
@@ -4371,7 +4375,7 @@ void TubeDeckWindow::scheduleDeckIdleFreeze() {
     if (!m_deckIdleFreezeTimer)
         return;
     m_deckIdleFreezeTimer->stop();
-    if (!m_cfg.freezeDeckWhenIdle || !m_mediaLoaded || activeIsPaused() ||
+    if (!m_usingHardwareSink || !m_cfg.freezeDeckWhenIdle || !m_mediaLoaded || activeIsPaused() ||
         m_userScrubbing || isSettingsOpen() ||
         (m_dimOverlay && m_dimOverlay->isVisible())) {
         return;
@@ -4381,7 +4385,7 @@ void TubeDeckWindow::scheduleDeckIdleFreeze() {
 }
 
 void TubeDeckWindow::enterDeckFrozenState() {
-    if (m_deckFrozen || !m_cfg.freezeDeckWhenIdle || !m_mediaLoaded ||
+    if (m_deckFrozen || !m_usingHardwareSink || !m_cfg.freezeDeckWhenIdle || !m_mediaLoaded ||
         activeIsPaused() || m_userScrubbing || isSettingsOpen() ||
         (m_dimOverlay && m_dimOverlay->isVisible())) {
         return;

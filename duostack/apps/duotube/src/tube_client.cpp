@@ -2943,7 +2943,17 @@ void TubeClient::resolveStream(const TubeTrack &track, bool forceAudioOnly, bool
 
     const auto mode = parseBackendMode(m_cfg.backendMode);
     if (mode == TubeBackendMode::Builtin || mode == TubeBackendMode::Auto) {
-        if (!skipInnerTubeFastPath && !m_cfg.innertubeBaseUrl.trimmed().isEmpty()) {
+        // Real youtube.com InnerTube IOS adaptive URLs now require a GVS PO Token and return HTTP 403.
+        // Go straight to the pre-warmed yt-dlp + deno worker for real YouTube so clicks never hit
+        // a 403 -> "loading failed" -> fallback error loop, while preserving the InnerTube player
+        // fast-path for custom/local mock endpoints (e.g. selftest) or when yt-dlp is unavailable.
+        const QString itBase = m_cfg.innertubeBaseUrl.trimmed().toLower();
+        const bool isCustomInnerTubeHost = !itBase.isEmpty() &&
+                                           !itBase.contains(QLatin1String("youtube.com")) &&
+                                           !itBase.contains(QLatin1String("youtu.be"));
+        const bool hasYtDlpWorker = !locateBackendWorkerScript().isEmpty() &&
+                                    !QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty();
+        if (!skipInnerTubeFastPath && (isCustomInnerTubeHost || !hasYtDlpWorker)) {
             resolveViaInnerTubePlayer(track, audioOnly, gen, mode == TubeBackendMode::Auto);
         } else {
             resolveViaYtDlp(track, audioOnly, gen, mode == TubeBackendMode::Auto);
