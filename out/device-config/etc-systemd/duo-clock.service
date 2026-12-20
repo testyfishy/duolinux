@@ -4,8 +4,7 @@ After=network.target duo-usb-route.service
 Wants=duo-usb-route.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=simple
 ExecStart=/usr/local/bin/duo-clock
 
 [Install]

@@ -7,9 +7,11 @@
 #     * DUO_AZAHAR_DIRTY_DP1=1     Adaptive dirty-frame DP-1 bottom-screen present gating (ARMv8 CRC32 + GPU-write tracking)
 #     * DUO_AZAHAR_DRS=1           Rolling-p95 Dynamic Resolution Scaling (auto 60/30 Hz cadence + hysteresis)
 #     * DUO_AZAHAR_THREAD_PIN=1    Strict 3DS Core0 (A73 #4) / Core1+DSP (A73 #5) / PICA200-Vulkan (A73 #6-7) / Qt+Audio+IO (A53 #0-3)
-# - Phase B Verified Adreno 610 / SDE QSEED3 Winners (all individually overridable via env):
+# - Phase B + Wave 9 Verified Adreno 610 / SDE QSEED3 Winners (all individually overridable via env):
 #     * FIX-0: Override bare TU_DEBUG=noconform -> noconform,sysmem (+85.4% RE Rev 2x, +37.7% LOCKED 1x)
-#     * DUO_AZAHAR_FP16_TEV=1      Sirit RelaxedPrecision PICA200 6-stage TEV (highp depth/fog/UVs/shadow)
+#     * DUO_AZAHAR_FP16_TEV=2      Wave 9 full Sirit RelaxedPrecision PICA200 6-stage TEV + combiner/lighting
+#                                  (highp depth/fog/UVs/shadow + alpha-test rounding fix; -14.8..16.0% p99,
+#                                   +17.4..19.1% 1% low, +37.0% dual-present throughput on RE Rev 2x 3D Ship Deck)
 #     * DUO_AZAHAR_QSEED3=856x480  Top-screen DSI-1 hardware SDE QSEED3 upscale (0.00% KWin BOTH screens)
 #     * DUO_AZAHAR_RCAS=0          Optional <0.4 ms FP16 RCAS sharpen (off by default for max FPS/headroom)
 # - RAII duo-gamemode-ctl on/off (skipped when DUORETROID_GAMEMODE_OWNED=1 to keep refcounts balanced)
@@ -40,7 +42,7 @@ export DUO_AZAHAR_THREAD_PIN="${DUO_AZAHAR_THREAD_PIN:-1}"
 export DUO_AZAHAR_PREROTATE="${DUO_AZAHAR_PREROTATE:-0}"
 export DUO_AZAHAR_JIT_THP="${DUO_AZAHAR_JIT_THP:-1}"
 export DUO_AZAHAR_NIGHTLIGHT_INHIBIT="${DUO_AZAHAR_NIGHTLIGHT_INHIBIT:-1}"
-export DUO_AZAHAR_FP16_TEV="${DUO_AZAHAR_FP16_TEV:-1}"
+export DUO_AZAHAR_FP16_TEV="${DUO_AZAHAR_FP16_TEV:-2}"
 export DUO_AZAHAR_QSEED3="${DUO_AZAHAR_QSEED3:-856x480}"
 export DUO_AZAHAR_RCAS="${DUO_AZAHAR_RCAS:-0}"
 

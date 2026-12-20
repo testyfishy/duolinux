@@ -1,13 +1,11 @@
 [Unit]
-Description=DuoLinux hardware diagnostics to SD boot partition
+Description=DuoLinux legacy Sway hardware diagnostics (disabled by default; manual-only)
 After=multi-user.target network.target duo-usb-gadget.service
 Wants=duo-usb-gadget.service
 
 [Service]
-Type=oneshot
-ExecStartPre=/bin/sleep 25
+Type=simple
 ExecStart=/usr/local/bin/duo-diag
-RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target

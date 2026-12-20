@@ -2,6 +2,16 @@
 # Make sshd work no matter what state the image was assembled in, and leave a
 # log where the PC can read it.  If sshd still refuses, start a rescue shell
 # bound ONLY to the USB link (10.55.0.1:2222).
+
+# Wave 9 fast path: if sshd is already listening on :22, skip mount/restart/sync.
+if ss -ltn 2>/dev/null | grep -q ':22 '; then
+  exit 0
+fi
+sleep 2
+if ss -ltn 2>/dev/null | grep -q ':22 '; then
+  exit 0
+fi
+
 LOG=/mnt/duoboot/duo-ssh.log
 mkdir -p /mnt/duoboot
 mount -t vfat -o rw LABEL=ROCKNIX /mnt/duoboot 2>/dev/null

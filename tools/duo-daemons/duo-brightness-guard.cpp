@@ -7,9 +7,12 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <linux/input.h>
 #include <optional>
 #include <poll.h>
 #include <string>
@@ -23,12 +26,15 @@ namespace {
 constexpr int kFloorPercent = 12;
 constexpr int kPollActiveDimMs = 1000;
 constexpr int kPollIdleMs = 3000;
+constexpr int kCompanionDimIdleSec = 15;
 const fs::path kBacklightRoot("/sys/class/backlight");
 const char *kTop = "backlight";
 const char *kBottom = "serial0-0";
 const fs::path kBottomOffFlag("/run/duo-bottom-off");
 const fs::path kBottomLevelFile("/run/duo-bottom-level");
 const fs::path kBottomDimPidFile("/run/duo-bottom-dim.pid");
+const fs::path kCompanionDimFlag("/var/lib/duo/companion-dim");
+const fs::path kGamemodeRefcount("/run/duo-gamemode/refcount");
 const char *kLockFile = "/run/duo-bottom-backlight.lock";
 
 volatile std::sig_atomic_t gStop = 0;
@@ -190,6 +196,37 @@ bool syncInitialBottomToTop() {
     return false;
 }
 
+int openBottomTouchFd() {
+    std::error_code ec;
+    for (const auto &ent : fs::directory_iterator("/sys/class/input", ec)) {
+        const std::string name = ent.path().filename().string();
+        if (name.rfind("event", 0) != 0)
+            continue;
+        std::ifstream in(ent.path() / "device/name");
+        std::string devName;
+        if (!in || !std::getline(in, devName))
+            continue;
+        // Bottom panel touch controller (ft5x06 / edt-ft5x06) on Duo Lite
+        if (devName.find("ft5x06") != std::string::npos ||
+            devName.find("FT5x06") != std::string::npos ||
+            devName.find("edt-ft") != std::string::npos) {
+            const std::string devPath = "/dev/input/" + name;
+            int fd = ::open(devPath.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd >= 0)
+                return fd;
+        }
+    }
+    return -1;
+}
+
+void writeBottomBrightness(int val) {
+    std::ofstream out(kBacklightRoot / kBottom / "brightness");
+    if (out) {
+        out << val;
+        out.flush();
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -202,6 +239,15 @@ int main() {
     bool bootSynced = syncInitialBottomToTop();
     int bootChecks = 0;
 
+    // Opt-in DP-1 Game Companion Dim (/var/lib/duo/companion-dim):
+    // When enabled and Game Mode is active (refcount > 0), dims serial0-0 to floor (12%)
+    // after 15 s of bottom-touch inactivity and wakes instantly on tap or Game Mode exit.
+    // Default OFF (0 extra wakeups / 0 behavior change unless opt-in flag exists).
+    int touchFd = -1;
+    bool companionDimmed = false;
+    int savedBeforeCompanion = -1;
+    auto lastTouch = std::chrono::steady_clock::now();
+
     std::error_code ec;
     while (!gStop) {
         if (!bootSynced && bootChecks < 30) {
@@ -212,8 +258,87 @@ int main() {
         clampFloor(kTop);
         if (!fs::exists(kBottomOffFlag, ec))
             clampFloor(kBottom);
-        const int pollMs = fs::exists(kBottomDimPidFile, ec) ? kPollActiveDimMs : kPollIdleMs;
-        ::poll(nullptr, 0, pollMs);
+
+        const bool optIn = fs::exists(kCompanionDimFlag, ec);
+        const auto gmRef = optIn ? readInt(kGamemodeRefcount) : std::nullopt;
+        const bool wantCompanion = optIn && gmRef && *gmRef > 0 &&
+                                   !fs::exists(kBottomOffFlag, ec) &&
+                                   !fs::exists(kBottomDimPidFile, ec);
+
+        if (wantCompanion) {
+            if (touchFd < 0) {
+                touchFd = openBottomTouchFd();
+                lastTouch = std::chrono::steady_clock::now();
+            }
+            const auto now = std::chrono::steady_clock::now();
+            const auto idleSec = std::chrono::duration_cast<std::chrono::seconds>(now - lastTouch).count();
+            if (!companionDimmed && idleSec >= kCompanionDimIdleSec) {
+                ScopedFileLock lock(kLockFile);
+                auto botCur = readInt(kBacklightRoot / kBottom / "brightness");
+                auto botMax = readInt(kBacklightRoot / kBottom / "max_brightness");
+                if (botCur && botMax && *botMax > 0) {
+                    const int floorVal = floorFor(*botMax);
+                    if (*botCur > floorVal) {
+                        savedBeforeCompanion = *botCur;
+                        writeBottomBrightness(floorVal);
+                        companionDimmed = true;
+                        std::printf("brightness-guard: companion-dim %s %d -> %d\n",
+                                    kBottom, *botCur, floorVal);
+                        std::fflush(stdout);
+                    }
+                }
+            }
+        } else {
+            if (companionDimmed) {
+                ScopedFileLock lock(kLockFile);
+                if (!fs::exists(kBottomOffFlag, ec) && !fs::exists(kBottomDimPidFile, ec) &&
+                    savedBeforeCompanion > 0) {
+                    writeBottomBrightness(savedBeforeCompanion);
+                    std::printf("brightness-guard: companion-undim %s -> %d\n",
+                                kBottom, savedBeforeCompanion);
+                    std::fflush(stdout);
+                }
+                companionDimmed = false;
+                savedBeforeCompanion = -1;
+            }
+            if (touchFd >= 0) {
+                ::close(touchFd);
+                touchFd = -1;
+            }
+        }
+
+        const int pollMs = (fs::exists(kBottomDimPidFile, ec) || wantCompanion)
+                               ? kPollActiveDimMs
+                               : kPollIdleMs;
+        if (touchFd >= 0) {
+            struct pollfd pfd{};
+            pfd.fd = touchFd;
+            pfd.events = POLLIN;
+            int pr = ::poll(&pfd, 1, pollMs);
+            if (pr > 0 && (pfd.revents & POLLIN)) {
+                struct input_event ev[16];
+                while (::read(touchFd, ev, sizeof(ev)) > 0) {}
+                lastTouch = std::chrono::steady_clock::now();
+                if (companionDimmed) {
+                    ScopedFileLock lock(kLockFile);
+                    if (!fs::exists(kBottomOffFlag, ec) && savedBeforeCompanion > 0) {
+                        writeBottomBrightness(savedBeforeCompanion);
+                        std::printf("brightness-guard: companion-wake (touch) %s -> %d\n",
+                                    kBottom, savedBeforeCompanion);
+                        std::fflush(stdout);
+                    }
+                    companionDimmed = false;
+                    savedBeforeCompanion = -1;
+                }
+            } else if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                ::close(touchFd);
+                touchFd = -1;
+            }
+        } else {
+            ::poll(nullptr, 0, pollMs);
+        }
     }
+    if (touchFd >= 0)
+        ::close(touchFd);
     return 0;
 }

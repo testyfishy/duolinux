@@ -241,7 +241,7 @@ def generate_progression_chart() -> None:
         "W1–W3 · Dec 12\nKernel 7.3.8\nMesa 26.3.2 · IMU",
         "W4 · Dec 14\nSilicon Frontier\nFEX M3 · PGO · W4",
         "W5 · Dec 17\nCodegen Frontier\nSP=2 · W5 · ext-tsp",
-        "W6–W8 · Dec 18\nA610 GPU Gap\nMesa w8 · BW-15",
+        "W6–W9 · Dec 19\nFull-Stack W9\nPGO · Boot 13.5s",
     ]
 
     # ------------------------------------------------------------------
@@ -250,8 +250,9 @@ def generate_progression_chart() -> None:
     #     Max Overall 17,778 / Gfx 19,673 / Phys 13,949 (44.28 FPS)
     #   Wave 5 Silicon & Codegen Frontier (2026-12-17, wave5_silicon_codegen_frontier_matrix.md):
     #     Zero-override Bal Overall 18,104 ★ / Max Overall 18,100 ★ / Gfx 19,870 ★ / Phys 14,095 ★ (44.75 FPS)
-    #   Wave 6–8 Adreno 610 GPU Gap Closure (2026-12-18, wave8_adreno610_gpu_gap_closure_matrix.md):
-    #     Cold-boot zero-override Max Overall 18,612 ★ / Gfx 20,590 ★ (GT2 94.54 ★) / Bal 18,336 ★ (PWM 79)
+    #   Wave 6–9 Adreno 610 GPU Gap + Full-Stack Frontier (2026-12-18..19, wave8 + wave9 matrices):
+    #     Cold-boot zero-override Max Overall 18,612 ★ / Gfx 20,590 ★ (GT2 94.54 ★, W8)
+    #     Wave 9 Clang-21 IR PGO Mesa: Bal 18,406 ★ (Gfx 20,307 ★, GT2 93.28 ★, PWM 79) & Full-Suite Phys 14,046 ★ (44.59 FPS)
     # ------------------------------------------------------------------
     m9_peaks = j_sys_m9["threedmark_ice_storm_m9"]["ceiling_breaker_peak_runs_same_stack"]
     m9_max_ov = m9_peaks["lead_a_0006_dxvk_icf_max_cool"]["overall"]      # 16,183
@@ -260,7 +261,7 @@ def generate_progression_chart() -> None:
     m9_max_phys = j_m9["stage6_3dmark_ice_storm"]["max"]["scores"]["physics_score"]  # 13,608
     w4_max_phys = j_w4["stage6_3dmark_ice_storm"]["max"]["scores"]["physics_score"]  # 13,949
     w5_peak_phys = 14095  # 44.75 FPS ★ ALL-TIME SM6125 SOLO RECORD (duo-fan W5 + FEX 0011)
-    w8_max_phys = 14035   # 44.56 FPS ★ ALL-TIME FULL-SUITE PHYSICS RECORD (W8 cold boot)
+    w9_max_phys = 14046   # 44.59 FPS ★ ALL-TIME FULL-SUITE PHYSICS RECORD (W9 cold boot)
 
     max_overall = (
         [8755, 12561, 13319]
@@ -275,12 +276,12 @@ def generate_progression_chart() -> None:
     bal_overall = (
         [None, None, 12344]
         + [r["stage6_3dmark_ice_storm"]["balanced"]["scores"]["overall_score"] for r in runs_m3_m8]
-        + [m9_bal_ov, 17268, 17809, 17634, 18104, 18336]
+        + [m9_bal_ov, 17268, 17809, 17634, 18104, 18406]
     )
     max_physics = (
         [None, None, 8312]
         + [r["stage6_3dmark_ice_storm"]["max"]["scores"]["physics_score"] for r in runs_m3_m8]
-        + [m9_max_phys, 13226, 13437, w4_max_phys, w5_peak_phys, w8_max_phys]
+        + [m9_max_phys, 13226, 13437, w4_max_phys, w5_peak_phys, w9_max_phys]
     )
 
     # ------------------------------------------------------------------
@@ -347,7 +348,7 @@ def generate_progression_chart() -> None:
     fig.text(
         0.062,
         0.919,
-        "Shared-timeline progression from Mesa 25.0.7 baseline (M0) to Wave 8 A610 GPU Gap Closure (3DMark 18,612 Max ★ · 20,590 Gfx ★ · 18,336 Bal ★ · Mesa 26.3.2-w8 · Kernel 7.3.9 · FEX 0013)  ·  "
+        "Shared-timeline progression from Mesa 25.0.7 baseline (M0) to Wave 9 Full-Stack Frontier (3DMark 18,612 Max ★ · 20,590 Gfx ★ · 18,406 Bal ★ · Phys 14,046 ★ · 13.5s Boot · Azahar FP16 TEV)  ·  "
         "0 faults · 23/23 & 52/52 PASS",
         color=TEXT_SEC,
         fontsize=8.5,
@@ -373,7 +374,7 @@ def generate_progression_chart() -> None:
     # TOP PANEL — 3DMark Ice Storm Progression
     # ==================================================================
     ax1.set_title(
-        "3DMark Ice Storm Score Progression  (Wine 11.16 ARM64EC + FEX main 0013 + DXVK 2.7.1 UMA + Mesa 26.3.2-w8 + Kernel 7.3.9 · Higher is Better)",
+        "3DMark Ice Storm Score Progression  (Wine 11.16 ARM64EC + FEX main 0013 + DXVK 2.7.1 UMA + Mesa 26.3.2-w9-pgo + Kernel 7.3.9 · Higher is Better)",
         loc="left",
         fontsize=10.6,
         fontweight="bold",
@@ -387,7 +388,7 @@ def generate_progression_chart() -> None:
 
     # Era header banners cleanly placed in headroom above 21,500
     ax1.text(1.18, 22350, "GPU, MESA 26.3.1 & WSI WAVE", color=TEXT_MUT, fontsize=7.6, fontweight="bold", ha="center", va="center", zorder=2)
-    ax1.text(8.40, 22350, "CPU ARCHITECTURE, BOOT/DTB, ALL-6 LEVERS, M9, PHASES A–C & WAVES 1–8 SILICON & GPU GAP CLOSURE", color="#8AB4E8", fontsize=7.6, fontweight="bold", ha="center", va="center", zorder=2)
+    ax1.text(8.40, 22350, "CPU ARCHITECTURE, BOOT/DTB, ALL-6 LEVERS, M9, PHASES A–C & WAVES 1–9 SILICON, GPU & FULL-STACK FRONTIER", color="#8AB4E8", fontsize=7.6, fontweight="bold", ha="center", va="center", zorder=2)
 
     # Reference line for old M3 Max (13,221)
     ax1.axhline(13221, color=C_AMBER, linestyle=(0, (4, 4)), linewidth=1.0, alpha=0.40, zorder=2)
@@ -407,8 +408,8 @@ def generate_progression_chart() -> None:
     ep_max = plot_verified_series(
         ax1, xs, max_overall, color=C_CYAN, label="Overall — Max (2016/950 MHz, W8 18,612 ★)", marker="o", linewidth=3.0, markersize=7.5, fill_alpha=0.06, fill_base=6400
     )
-    ep_bal = plot_verified_series(ax1, xs, bal_overall, color=C_AMBER, label="Overall — Balanced Quiet (PWM ≤ 80, W8 18,336 ★)", marker="D", linewidth=2.6)
-    ep_phys = plot_verified_series(ax1, xs, max_physics, color=C_VIOLET, label=f"Physics Score — 4× A73 (W5 {w5_peak_phys:,.0f} / W8 {w8_max_phys:,.0f} ★)", marker="^", linewidth=2.6)
+    ep_bal = plot_verified_series(ax1, xs, bal_overall, color=C_AMBER, label="Overall — Balanced Quiet (PWM ≤ 80, W9 18,406 ★)", marker="D", linewidth=2.6)
+    ep_phys = plot_verified_series(ax1, xs, max_physics, color=C_VIOLET, label=f"Physics Score — 4× A73 (W5 {w5_peak_phys:,.0f} / W9 {w9_max_phys:,.0f} ★)", marker="^", linewidth=2.6)
 
     # Right-margin endpoint pills (cleanly spaced, zero collisions)
     pct_gfx = (ep_gfx[1] / max_graphics[0] - 1.0) * 100.0
@@ -476,7 +477,7 @@ def generate_progression_chart() -> None:
         zorder=7,
     )
     ax1.annotate(
-        "W8 GPU Gap Closure (Dec 18):\nMax 18,612 ★ · Gfx 20,590 ★ (GT2 94.5 ★)\nBal 18,336 ★ (PWM 79) · Mesa 26.3.2-w8",
+        "W8–W9 Full-Stack Frontier (Dec 19):\nMax 18,612 ★ · Gfx 20,590 ★ · Phys 14,046 ★\nBal 18,406 ★ (PWM 79) · Boot 13.5s (4.4×)",
         xy=(14, 20590),
         xytext=(10.35, 11350),
         color=TEXT_PRI,
@@ -611,8 +612,8 @@ def generate_progression_chart() -> None:
     fig.text(
         0.062,
         0.018,
-        "Sources: docs/benchmarks/cpu_{pre_baseline..post_w4}.json · system_post_{phase2b,m9,w4}.json · wave8_adreno610_gpu_gap_closure_matrix.md (2026-12-18): "
-        "3DMark 18,612 Max / 20,590 Gfx / 18,336 Bal (PWM 79), Mesa 26.3.2-w8 0012, Kernel 7.3.9, FEX 0013.",
+        "Sources: docs/benchmarks/cpu_{pre_baseline..post_w4}.json · system_post_{phase2b,m9,w4}.json · wave8 + wave9_fullstack_frontier_matrix.md (2026-12-19): "
+        "3DMark 18,612 Max / 20,590 Gfx / 18,406 Bal (PWM 79) / 14,046 Phys, Mesa 26.3.2-w9-pgo, Kernel 7.3.9 (13.5s boot).",
         color=TEXT_MUT,
         fontsize=7.2,
         va="center",
