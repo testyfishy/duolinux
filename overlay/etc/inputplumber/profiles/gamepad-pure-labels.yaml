@@ -1,0 +1,203 @@
+# Pure Xbox 360 gamepad profile matching Retroid Duo Lite's printed A/B/X/Y labels.
+# Swaps South <-> East (physical A Right -> Xbox A, physical B Bottom -> Xbox B)
+# and North <-> West (physical X Top -> Xbox X, physical Y Left -> Xbox Y) while
+# keeping D-pad, bumpers, triggers, analog sticks, paddles, and volume/brightness
+# dials identical to gamepad-pure.yaml with ZERO phantom keyboard/mouse events.
+version: 1
+kind: DeviceProfile
+name: Gamepad Pure (Match Labels)
+mapping:
+  - name: LeftTop
+    source_event:
+      gamepad:
+        button: LeftTop
+    target_events:
+      - gamepad:
+          button: LeftPaddle1
+  - name: RightTop
+    source_event:
+      gamepad:
+        button: RightTop
+    target_events:
+      - gamepad:
+          button: RightPaddle1
+  - name: Keyboard
+    source_event:
+      gamepad:
+        button: Keyboard
+    target_events:
+      - gamepad:
+          button: Guide
+  - name: QuickAccess2
+    source_event:
+      gamepad:
+        button: QuickAccess2
+    target_events:
+      - gamepad:
+          button: Screenshot
+  - name: Left Dial Counter-clockwise
+    source_event:
+      gamepad:
+        dial:
+          name: LeftStickDial
+          direction: counter-clockwise
+    target_events:
+      - keyboard: KeyVolumeDown
+  - name: Left Dial Clockwise
+    source_event:
+      gamepad:
+        dial:
+          name: LeftStickDial
+          direction: clockwise
+    target_events:
+      - keyboard: KeyVolumeUp
+  - name: Right Dial Counter-clockwise
+    source_event:
+      gamepad:
+        dial:
+          name: RightStickDial
+          direction: counter-clockwise
+    target_events:
+      - keyboard: KeyBrightnessDown
+  - name: Right Dial Clockwise
+    source_event:
+      gamepad:
+        dial:
+          name: RightStickDial
+          direction: clockwise
+    target_events:
+      - keyboard: KeyBrightnessUp
+  - name: Label Match Physical B (South -> Xbox B East)
+    source_event:
+      gamepad:
+        button: South
+    target_events:
+      - gamepad:
+          button: East
+  - name: Label Match Physical A (East -> Xbox A South)
+    source_event:
+      gamepad:
+        button: East
+    target_events:
+      - gamepad:
+          button: South
+  - name: Label Match Physical X (North -> Xbox X West)
+    source_event:
+      gamepad:
+        button: North
+    target_events:
+      - gamepad:
+          button: West
+  - name: Label Match Physical Y (West -> Xbox Y North)
+    source_event:
+      gamepad:
+        button: West
+    target_events:
+      - gamepad:
+          button: North
+  - name: Pure DPad Up
+    source_event:
+      gamepad:
+        button: DPadUp
+    target_events:
+      - gamepad:
+          button: DPadUp
+  - name: Pure DPad Down
+    source_event:
+      gamepad:
+        button: DPadDown
+    target_events:
+      - gamepad:
+          button: DPadDown
+  - name: Pure DPad Left
+    source_event:
+      gamepad:
+        button: DPadLeft
+    target_events:
+      - gamepad:
+          button: DPadLeft
+  - name: Pure DPad Right
+    source_event:
+      gamepad:
+        button: DPadRight
+    target_events:
+      - gamepad:
+          button: DPadRight
+  - name: Pure Left Bumper
+    source_event:
+      gamepad:
+        button: LeftBumper
+    target_events:
+      - gamepad:
+          button: LeftBumper
+  - name: Pure Right Bumper
+    source_event:
+      gamepad:
+        button: RightBumper
+    target_events:
+      - gamepad:
+          button: RightBumper
+  - name: Pure Left Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: LeftTrigger
+    target_events:
+      - gamepad:
+          trigger:
+            name: LeftTrigger
+  - name: Pure Right Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: RightTrigger
+    target_events:
+      - gamepad:
+          trigger:
+            name: RightTrigger
+  - name: Pure Left Stick Click
+    source_event:
+      gamepad:
+        button: LeftStick
+    target_events:
+      - gamepad:
+          button: LeftStick
+  - name: Pure Right Stick Click
+    source_event:
+      gamepad:
+        button: RightStick
+    target_events:
+      - gamepad:
+          button: RightStick
+  - name: Pure Select
+    source_event:
+      gamepad:
+        button: Select
+    target_events:
+      - gamepad:
+          button: Select
+  - name: Pure Start
+    source_event:
+      gamepad:
+        button: Start
+    target_events:
+      - gamepad:
+          button: Start
+  - name: Pure Left Stick
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+    target_events:
+      - gamepad:
+          axis:
+            name: LeftStick
+  - name: Pure Right Stick
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+    target_events:
+      - gamepad:
+          axis:
+            name: RightStick

@@ -78,6 +78,8 @@ const QString kConfigJson = QStringLiteral("/etc/duo/controller.json");
 const QString kScrollFile = QStringLiteral("/etc/duo/scroll-direction");
 const QString kFanFile = QStringLiteral("/etc/duo/fan-profile");
 const QString kMouseFile = QStringLiteral("/etc/duo/mouse-mode");
+const QString kGamepadLayoutFile = QStringLiteral("/etc/duo/gamepad-layout");
+const QString kGamemodeCtl = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
 const QString kMouseProfileRight = QStringLiteral("/etc/inputplumber/profiles/mouse-right.yaml");
 const QString kChargeFile = QStringLiteral("/etc/duo/charge-limit");
 const QString kBatDir = QStringLiteral("/sys/class/power_supply/battery");
@@ -1084,6 +1086,32 @@ private:
                      });
         });
         box->addWidget(m_naturalCheck);
+
+        auto *layoutRow = new QHBoxLayout();
+        layoutRow->setSpacing(10);
+        layoutRow->addWidget(new QLabel(QStringLiteral("In-game face buttons:")));
+        m_faceLayoutCombo = new QComboBox();
+        m_faceLayoutCombo->addItem(QStringLiteral("Match Labels (A/B/X/Y)"), QStringLiteral("labels"));
+        m_faceLayoutCombo->addItem(QStringLiteral("Xbox Positional (B=Confirm)"), QStringLiteral("xbox"));
+        tuneTouchCombo(m_faceLayoutCombo);
+        const QString layoutCur = readTrimmed(kGamepadLayoutFile, QStringLiteral("labels")).toLower();
+        m_faceLayoutCombo->setCurrentIndex((layoutCur == QStringLiteral("xbox") || layoutCur == QStringLiteral("positional")) ? 1 : 0);
+        connect(m_faceLayoutCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+            const QString layout = m_faceLayoutCombo->currentData().toString();
+            runAsync(QStringLiteral("sudo"), {QStringLiteral("-n"), kGamemodeCtl, QStringLiteral("set-layout"), layout}, {},
+                     [this, layout](int rc, const QString &out) {
+                         if (rc == 0) {
+                             setStatus(layout == QStringLiteral("xbox")
+                                           ? QStringLiteral("In-game face buttons: Xbox Positional")
+                                           : QStringLiteral("In-game face buttons: Match Retroid Labels (A/B/X/Y)"));
+                         } else {
+                             setStatus(QStringLiteral("Failed setting face button layout: ") + out);
+                         }
+                     });
+        });
+        layoutRow->addWidget(m_faceLayoutCombo);
+        layoutRow->addStretch(1);
+        box->addLayout(layoutRow);
 
         box->addWidget(makeSectionLabel(QStringLiteral("Pointer Speed")));
         auto *speedGrid = new QGridLayout();
@@ -2953,6 +2981,7 @@ private:
     QMap<QString, QString> m_bindings;
     QCheckBox *m_mouseCheck = nullptr;
     QComboBox *m_stickCombo = nullptr;
+    QComboBox *m_faceLayoutCombo = nullptr;
     QCheckBox *m_naturalCheck = nullptr;
     QMap<QString, QPushButton *> m_mouseSpeedBtns;
     QCheckBox *m_selectHoldCloseCheck = nullptr;

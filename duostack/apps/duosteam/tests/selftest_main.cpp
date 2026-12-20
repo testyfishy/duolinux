@@ -4155,9 +4155,43 @@ sleep 30
             runOff();
             return fail(QStringLiteral("duo-gamemode-ctl on took %1ms (> 500ms budget — risk of launch race)").arg(onMs));
         }
-        if (activeProfile != QLatin1String("/etc/inputplumber/profiles/gamepad-pure.yaml")) {
+        // Determine expected profile from /etc/duo/gamepad-layout (default: labels -> gamepad-pure-labels.yaml)
+        QString sysLayout = QStringLiteral("labels");
+        {
+            QFile lf(QStringLiteral("/etc/duo/gamepad-layout"));
+            if (lf.open(QIODevice::ReadOnly)) {
+                const QString raw = QString::fromUtf8(lf.readAll()).trimmed().toLower();
+                if (raw == QLatin1String("xbox") || raw == QLatin1String("positional"))
+                    sysLayout = QStringLiteral("xbox");
+            }
+        }
+        const QString expectedProfile = (sysLayout == QLatin1String("xbox"))
+                                            ? QStringLiteral("/etc/inputplumber/profiles/gamepad-pure.yaml")
+                                            : QStringLiteral("/etc/inputplumber/profiles/gamepad-pure-labels.yaml");
+        if (activeProfile != expectedProfile) {
             runOff();
-            return fail(QStringLiteral("Expected gamepad-pure.yaml after gamemode on, got: %1").arg(activeProfile));
+            return fail(QStringLiteral("Expected %1 after gamemode on (layout=%2), got: %3")
+                            .arg(expectedProfile, sysLayout, activeProfile));
+        }
+
+        // Verify per-game layout override works (switch live to opposite layout and back)
+        const QString altLayout = (sysLayout == QLatin1String("xbox")) ? QStringLiteral("labels") : QStringLiteral("xbox");
+        const QString altExpected = (altLayout == QLatin1String("xbox"))
+                                        ? QStringLiteral("/etc/inputplumber/profiles/gamepad-pure.yaml")
+                                        : QStringLiteral("/etc/inputplumber/profiles/gamepad-pure-labels.yaml");
+        runOff();
+        {
+            QProcess altProc;
+            altProc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("on"), altLayout});
+            const bool altOk = altProc.waitForFinished(3000) && altProc.exitCode() == 0;
+            const QString altActive = queryProfile();
+            if (!altOk || altActive != altExpected) {
+                runOff();
+                return fail(QStringLiteral("Per-game layout override '%1' failed: expected %2, got %3")
+                                .arg(altLayout, altExpected, altActive));
+            }
+            std::printf("LIVE_GAMEPAD_OVERRIDE_OK: override=%s profile=%s\n",
+                        qPrintable(altLayout), qPrintable(altActive));
         }
 
         // Verify virtual Xbox 360 gamepad input device is present in /proc/bus/input/devices

@@ -52,6 +52,39 @@ enum class WindowMode {
     Windowed = 1,
 };
 
+enum class GamepadFaceLayout {
+    GlobalDefault = 0,
+    MatchLabels = 1,    // Swaps A<->B & X<->Y to match Retroid Duo Lite printed labels
+    XboxPositional = 2, // 1:1 Xbox 360 thumb positions (Bottom=A, Right=B)
+};
+
+inline QString gamepadFaceLayoutKey(GamepadFaceLayout l) {
+    switch (l) {
+    case GamepadFaceLayout::MatchLabels: return QStringLiteral("labels");
+    case GamepadFaceLayout::XboxPositional: return QStringLiteral("xbox");
+    case GamepadFaceLayout::GlobalDefault: break;
+    }
+    return QStringLiteral("global");
+}
+
+inline QString gamepadFaceLayoutLabel(GamepadFaceLayout l) {
+    switch (l) {
+    case GamepadFaceLayout::MatchLabels: return QStringLiteral("Match Labels (A/B/X/Y)");
+    case GamepadFaceLayout::XboxPositional: return QStringLiteral("Xbox Positional");
+    case GamepadFaceLayout::GlobalDefault: break;
+    }
+    return QStringLiteral("Global Default");
+}
+
+inline GamepadFaceLayout parseGamepadFaceLayout(const QString &s) {
+    const QString low = s.trimmed().toLower();
+    if (low == QLatin1String("labels") || low == QLatin1String("nintendo") || low == QLatin1String("retroid"))
+        return GamepadFaceLayout::MatchLabels;
+    if (low == QLatin1String("xbox") || low == QLatin1String("positional"))
+        return GamepadFaceLayout::XboxPositional;
+    return GamepadFaceLayout::GlobalDefault;
+}
+
 enum class CompatTestStatus {
     Untested = 0,
     Verified = 1,
@@ -785,6 +818,7 @@ struct GameLaunchConfig {
     WindowMode windowMode = WindowMode::BorderlessFullscreen;
     FpsCap fpsCap = FpsCap::Fps60;
     SteamMode steamMode = SteamMode::LowRamShim;
+    GamepadFaceLayout faceButtonLayout = GamepadFaceLayout::GlobalDefault;
     bool pinA73BigCores = true;
     bool shaderDynarecCache = true;
     bool mangohudEnabled = true;
@@ -803,6 +837,7 @@ struct GameLaunchConfig {
         o.insert(QStringLiteral("windowMode"), windowModeKey(windowMode));
         o.insert(QStringLiteral("fpsCap"), fpsCapValue(fpsCap));
         o.insert(QStringLiteral("steamMode"), steamModeKey(steamMode));
+        o.insert(QStringLiteral("faceButtonLayout"), gamepadFaceLayoutKey(faceButtonLayout));
         o.insert(QStringLiteral("pinA73BigCores"), pinA73BigCores);
         o.insert(QStringLiteral("shaderDynarecCache"), shaderDynarecCache);
         o.insert(QStringLiteral("mangohudEnabled"), mangohudEnabled);
@@ -829,6 +864,8 @@ struct GameLaunchConfig {
             c.fpsCap = parseFpsCap(o.value(QStringLiteral("fpsCap")).toInt(60));
         if (o.contains(QStringLiteral("steamMode")))
             c.steamMode = parseSteamMode(o.value(QStringLiteral("steamMode")).toString());
+        if (o.contains(QStringLiteral("faceButtonLayout")))
+            c.faceButtonLayout = parseGamepadFaceLayout(o.value(QStringLiteral("faceButtonLayout")).toString());
         c.pinA73BigCores = o.value(QStringLiteral("pinA73BigCores")).toBool(true);
         c.shaderDynarecCache = o.value(QStringLiteral("shaderDynarecCache")).toBool(true);
         c.mangohudEnabled = o.value(QStringLiteral("mangohudEnabled")).toBool(true);
@@ -1050,6 +1087,7 @@ struct DuoSteamConfig {
     int autoSleepSeconds = 20;
     bool hapticsEnabled = true;
     bool useGamemode = true;
+    QString gamepadFaceLayout = QStringLiteral("labels"); // "labels" (Match Retroid A/B/X/Y) or "xbox" (positional)
     bool autoSnapshotSaves = true;
     int maxSnapshotsPerGame = 5;
     bool autoSyncCloudSaves = true;
@@ -1093,6 +1131,7 @@ struct DuoSteamConfig {
         o.insert(QStringLiteral("autoSleepSeconds"), autoSleepSeconds);
         o.insert(QStringLiteral("hapticsEnabled"), hapticsEnabled);
         o.insert(QStringLiteral("useGamemode"), useGamemode);
+        o.insert(QStringLiteral("gamepadFaceLayout"), gamepadFaceLayout);
         o.insert(QStringLiteral("autoSnapshotSaves"), autoSnapshotSaves);
         o.insert(QStringLiteral("maxSnapshotsPerGame"), maxSnapshotsPerGame);
         o.insert(QStringLiteral("autoSyncCloudSaves"), autoSyncCloudSaves);
@@ -1140,6 +1179,12 @@ struct DuoSteamConfig {
         c.autoSleepSeconds = o.value(QStringLiteral("autoSleepSeconds")).toInt(20);
         c.hapticsEnabled = o.value(QStringLiteral("hapticsEnabled")).toBool(true);
         c.useGamemode = o.value(QStringLiteral("useGamemode")).toBool(true);
+        if (o.contains(QStringLiteral("gamepadFaceLayout"))) {
+            const QString raw = o.value(QStringLiteral("gamepadFaceLayout")).toString(QStringLiteral("labels")).trimmed().toLower();
+            c.gamepadFaceLayout = (raw == QLatin1String("xbox") || raw == QLatin1String("positional"))
+                                      ? QStringLiteral("xbox")
+                                      : QStringLiteral("labels");
+        }
         c.autoSnapshotSaves = o.value(QStringLiteral("autoSnapshotSaves")).toBool(true);
         c.maxSnapshotsPerGame = o.value(QStringLiteral("maxSnapshotsPerGame")).toInt(5);
         c.autoSyncCloudSaves = o.value(QStringLiteral("autoSyncCloudSaves")).toBool(true);

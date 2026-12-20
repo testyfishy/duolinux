@@ -3228,6 +3228,10 @@ QWidget *SteamDeckWindow::createTuningPane() {
                 m_stage->showToast(QStringLiteral("Executable set: %1").arg(QFileInfo(path).fileName()), 1800);
         }
     });
+    m_faceLayoutCombo = addComboField(3, 1, QStringLiteral("FACE BUTTONS"),
+                                      {gamepadFaceLayoutLabel(GamepadFaceLayout::GlobalDefault),
+                                       gamepadFaceLayoutLabel(GamepadFaceLayout::MatchLabels),
+                                       gamepadFaceLayoutLabel(GamepadFaceLayout::XboxPositional)});
 
     scLay->addWidget(gridCard);
 
@@ -3753,6 +3757,43 @@ QWidget *SteamDeckWindow::createSettingsPane() {
     screenRow->addWidget(m_screenSpecsProgressLabel, 1);
     screenRow->addWidget(m_screenSpecsBtn);
     tLay->addLayout(screenRow);
+
+    auto *faceRow = new QHBoxLayout();
+    faceRow->setSpacing(6);
+    auto *faceLbl = new QLabel(QStringLiteral("Controller Face Buttons"), togglesBox);
+    faceLbl->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 13px; font-weight: 700;"));
+    m_globalFaceLayoutCombo = new QComboBox(togglesBox);
+    m_globalFaceLayoutCombo->addItem(QStringLiteral("Match Labels (A/B/X/Y)"), QStringLiteral("labels"));
+    m_globalFaceLayoutCombo->addItem(QStringLiteral("Xbox Positional (B=Confirm)"), QStringLiteral("xbox"));
+    m_globalFaceLayoutCombo->setMinimumWidth(210);
+    m_globalFaceLayoutCombo->setMinimumHeight(36);
+    m_globalFaceLayoutCombo->setMaximumHeight(38);
+    m_globalFaceLayoutCombo->setStyleSheet(QStringLiteral(
+        "QComboBox { padding: 4px 8px; font-size: 13px; font-weight: 700; }"
+        "QComboBox::drop-down { width: 22px; }"));
+    duoshared::enableTouchCombo(m_globalFaceLayoutCombo);
+    connect(m_globalFaceLayoutCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
+        if (!m_lib || idx < 0)
+            return;
+        const QString layout = m_globalFaceLayoutCombo->itemData(idx).toString();
+        DuoSteamConfig c = m_lib->config();
+        c.gamepadFaceLayout = layout;
+        m_lib->setConfig(c);
+        const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
+        if (QFileInfo::exists(helper)) {
+            QProcess::startDetached(QStringLiteral("sudo"),
+                                    {QStringLiteral("-n"), helper, QStringLiteral("set-layout"), layout});
+        }
+        if (m_stage) {
+            m_stage->showToast(layout == QLatin1String("xbox")
+                                   ? QStringLiteral("Face buttons: Xbox Positional")
+                                   : QStringLiteral("Face buttons: Match Retroid Labels (A/B/X/Y)"),
+                               1800);
+        }
+    });
+    faceRow->addWidget(faceLbl, 1);
+    faceRow->addWidget(m_globalFaceLayoutCombo);
+    tLay->addLayout(faceRow);
 
     auto *sleepRow = new QHBoxLayout();
     sleepRow->setSpacing(6);
@@ -4537,6 +4578,10 @@ void SteamDeckWindow::refreshTuningFields() {
         m_windowModeCombo->setCurrentIndex(static_cast<int>(cfg.windowMode));
     m_fpsCombo->setCurrentIndex(static_cast<int>(cfg.fpsCap));
     m_steamModeCombo->setCurrentIndex(static_cast<int>(cfg.steamMode));
+    if (m_faceLayoutCombo) {
+        const QSignalBlocker bf(m_faceLayoutCombo);
+        m_faceLayoutCombo->setCurrentIndex(static_cast<int>(cfg.faceButtonLayout));
+    }
     m_launchArgsEdit->setText(cfg.customLaunchArgs);
     m_envVarsEdit->setText(cfg.customEnvVars);
 
@@ -4870,6 +4915,8 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
         cfg.windowMode = static_cast<WindowMode>(std::max(0, m_windowModeCombo->currentIndex()));
     cfg.fpsCap = static_cast<FpsCap>(std::max(0, m_fpsCombo->currentIndex()));
     cfg.steamMode = static_cast<SteamMode>(std::max(0, m_steamModeCombo->currentIndex()));
+    if (m_faceLayoutCombo)
+        cfg.faceButtonLayout = static_cast<GamepadFaceLayout>(std::max(0, m_faceLayoutCombo->currentIndex()));
     cfg.customLaunchArgs = m_launchArgsEdit->text().trimmed();
     cfg.customEnvVars = m_envVarsEdit->text().trimmed();
     cfg.pinA73BigCores = m_a73PinCheck->isChecked();
@@ -5194,6 +5241,21 @@ void SteamDeckWindow::refreshSettingsUi() {
         m_autoSleepSecCombo->setCurrentIndex(secIdx);
         m_autoSleepSecCombo->setEnabled(cfg.autoSleepDarkTrackpad);
 
+        if (m_globalFaceLayoutCombo) {
+            const QSignalBlocker bfl(m_globalFaceLayoutCombo);
+            QString sysLayout = cfg.gamepadFaceLayout;
+            QFile lf(QStringLiteral("/etc/duo/gamepad-layout"));
+            if (lf.open(QIODevice::ReadOnly)) {
+                const QString raw = QString::fromUtf8(lf.readAll()).trimmed().toLower();
+                if (raw == QLatin1String("xbox") || raw == QLatin1String("positional"))
+                    sysLayout = QStringLiteral("xbox");
+                else if (!raw.isEmpty())
+                    sysLayout = QStringLiteral("labels");
+            }
+            const int flIdx = m_globalFaceLayoutCombo->findData(sysLayout);
+            m_globalFaceLayoutCombo->setCurrentIndex(flIdx >= 0 ? flIdx : 0);
+        }
+
         if (m_telShowGraphCheck) {
             const QSignalBlocker bg(m_telShowGraphCheck);
             m_telShowGraphCheck->setChecked(cfg.telemetryShowFrameTimeGraph);
@@ -5441,7 +5503,12 @@ void SteamDeckWindow::startGameProcess(const SteamGameEntry &game) {
     m_sessionTimer.restart();
 
     if (cfg.useGamemode) {
-        toggleGamemodeHelper(true);
+        QString layoutArg;
+        if (game.launchCfg.faceButtonLayout == GamepadFaceLayout::MatchLabels)
+            layoutArg = QStringLiteral("labels");
+        else if (game.launchCfg.faceButtonLayout == GamepadFaceLayout::XboxPositional)
+            layoutArg = QStringLiteral("xbox");
+        toggleGamemodeHelper(true, layoutArg);
         m_gamemodeActiveByUs = true;
     }
     if (m_inhibitor)
@@ -6028,16 +6095,20 @@ void SteamDeckWindow::updateHeaderClock() {
         m_header->setUserText(duoshared::readDeviceTelemetry());
 }
 
-void SteamDeckWindow::toggleGamemodeHelper(bool on) {
+void SteamDeckWindow::toggleGamemodeHelper(bool on, const QString &layoutOverride) {
     const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
     if (!QFileInfo::exists(helper))
         return;
-    // Run synchronously when enabling so InputPlumber switches to gamepad-pure.yaml
-    // BEFORE the game opens /dev/input/js* / SDL controllers! duo-gamemode-ctl now
-    // switches InputPlumber first and pins IRQs asynchronously (< 50 ms typical).
+    // Run synchronously when enabling so InputPlumber switches to the active pure gamepad
+    // profile (gamepad-pure-labels.yaml or gamepad-pure.yaml) BEFORE the game opens
+    // /dev/input/js* / SDL controllers! duo-gamemode-ctl switches InputPlumber first and
+    // pins IRQs asynchronously (< 300 ms typical).
     if (on) {
+        QStringList args = {QStringLiteral("-n"), helper, QStringLiteral("on")};
+        if (!layoutOverride.trimmed().isEmpty())
+            args << layoutOverride.trimmed();
         QProcess proc;
-        proc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("on")});
+        proc.start(QStringLiteral("sudo"), args);
         if (!proc.waitForFinished(3000)) {
             qWarning() << "[DuoSteam] duo-gamemode-ctl on exceeded 3000 ms; detaching wait";
             proc.terminate();

@@ -426,7 +426,7 @@ private:
     void activateDarkTrackpad();
     void onOskVisibilityChanged(bool open);
     void updateHeaderClock();
-    void toggleGamemodeHelper(bool on);
+    void toggleGamemodeHelper(bool on, const QString &layoutOverride = {});
     void releaseHeldInputsSafely();
     void appendLogRing(const QByteArray &chunk);
     void persistLastLogFile(const QString &gameId) const;
@@ -516,6 +516,7 @@ private:
     QComboBox *m_fpsCombo = nullptr;
     QComboBox *m_steamModeCombo = nullptr;
     QComboBox *m_exeCombo = nullptr;
+    QComboBox *m_faceLayoutCombo = nullptr;
     QLineEdit *m_launchArgsEdit = nullptr;
     QLineEdit *m_envVarsEdit = nullptr;
     DuoToggleCheckBox *m_a73PinCheck = nullptr;
@@ -563,6 +564,7 @@ private:
     QLabel *m_screenSpecsProgressLabel = nullptr;
     DuoToggleCheckBox *m_autoSleepCheck = nullptr;
     QComboBox *m_autoSleepSecCombo = nullptr;
+    QComboBox *m_globalFaceLayoutCombo = nullptr;
     DuoToggleCheckBox *m_hapticsCheck = nullptr;
     DuoToggleCheckBox *m_gamemodeCheck = nullptr;
     DuoToggleCheckBox *m_autoSnapshotCheck = nullptr;
