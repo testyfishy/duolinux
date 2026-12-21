@@ -576,7 +576,12 @@ def _prune_cef_renderers() -> int:
 
 
 def _signal_cr_gpu(sig: int) -> int:
-    """Pause (SIGSTOP) or resume (SIGCONT) Steam CEF CrGpuMain during active gameplay."""
+    """Pause (SIGSTOP) or resume (SIGCONT) Steam CEF CrGpuMain + utility helpers during active gameplay.
+
+    Freezing CrGpuMain, network.CrUtili, and storage.CrUtili (while leaving CrBrowserMain
+    responsive for Steam IPC) reclaims ~1.2+ GiB of RAM/ZRAM and eliminates helper CPU chatter
+    across all RealSteam titles without triggering Steam.exe CEF respawn loops.
+    """
     my_uid = os.getuid()
     count = 0
     for p in glob.glob("/proc/[0-9]*"):
@@ -584,11 +589,11 @@ def _signal_cr_gpu(sig: int) -> int:
             if os.stat(p).st_uid != my_uid:
                 continue
             comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
-            is_gpu = comm == "crgpumain"
-            if not is_gpu:
+            is_aux = comm in ("crgpumain", "network.crutili", "storage.crutili")
+            if not is_aux:
                 cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
-                is_gpu = "steamwebhelper" in cmd and "--type=gpu-process" in cmd
-            if is_gpu:
+                is_aux = "steamwebhelper" in cmd and ("--type=gpu-process" in cmd or "--type=utility" in cmd)
+            if is_aux:
                 os.kill(int(os.path.basename(p)), sig)
                 count += 1
         except OSError:

@@ -730,6 +730,25 @@
       "unityOpt": true,
       "testedProfile": "wine-11.16-ntsync / FEX-2612 ARM64EC + HalfBarrierTSO + auto duosteam-unity-evmd.py + duo_unity_opt.dll v2 / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 relaxedBarriers / Turnip nolrz,sysmem (Unity 2019.4.26f1 x64 IL2CPP)",
       "notes": "Partial: Pixel Remaster I validates zero-ledger generalization of duosteam-unity-evmd.py (auto-discovering surgical PE EVMD ranges unityplayer.dll;1000-4e0000,531000-737000,760000-1438930) + duo_unity_opt.dll v2 + HalfBarrierTSO + Wayland 540p->1080p QSEED3 + Turnip nolrz,sysmem across 3/3 crash-free cold launches (0 xruns, 0 faults), locking 60.41 avg / 60.23 med FPS (54.78 1% low, 0.74 ms SD, 39.9% GPU, 0.30% KWin, PWM 26) in New Game party setup and 59.81 avg / 60.46 med FPS (43.6% GPU, 0.27% KWin) in the animated Music Player before concluding under the Wave 5 menu timebox."
+    },
+    {
+      "appId": 1761390,
+      "title": "Hatsune Miku: Project DIVA Mega Mix+",
+      "tier": "Partial",
+      "status": "partial",
+      "avgFps": 14.08,
+      "avgFrameMs": 71.02,
+      "p99FrameMs": 94.29,
+      "testedBackend": "dxvk",
+      "testedRes": "native",
+      "steamMode": "real",
+      "wayland": false,
+      "tuDebug": "noconform,nolrz,sysmem",
+      "tuFp16Fs": false,
+      "fexTso": false,
+      "dxvkConfig": "d3d11.maxFrameLatency = 1; d3d11.zeroInitWorkgroupMemory = False",
+      "testedProfile": "official Steam.exe (steam-real-prefix, DPAPI single-sign-in, CEF aux SIGSTOP, 5.3 GiB ZRAM) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / XWayland / DXVK 2.7.1 (d3d11.maxFrameLatency=1, relaxedBarriers=True) / Turnip nolrz,sysmem + DUO_TU_FP16_FS=0 / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections)",
+      "notes": "FIRST DENUVO ANTI-TAMPER TITLE BOOTED TO FULL 3D GAMEPLAY ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced 2/2). Global 5.3 GiB ZRAM (zram-size=ram) + duosteam-real-ctl CEF aux SIGSTOP eliminated kwin_wayland OOM kills; DUO_TU_FP16_FS=0 fixed black-eye fragment shader lowering (restoring crisp cyan eyes); Turnip nolrz,sysmem cured 34-render-pass / 75-barrier GMEM+LRZ thrashing (+46-62% FPS, +218% 1% low, -71% SD vs 9.65 avg / 8.49 med / 3.34 1% low GMEM baseline; Future Tone visual style peaks 17.30 avg, Song Select 24.08 avg). Zero-override live 3D Far Away (Low 50%, 0 faults, 0 OOM kills, Visual QA PASS): Balanced (PWM 56, 69.9 C) 14.08 avg / 13.53 med / 10.61 1% low FPS (73.88 ms p50, 94.29 ms p99, 11.05 ms SD, 94.2% GPU); Max Performance (PWM 88, 70.3 C) 14.33 avg / 13.72 med / 10.33 1% low FPS (72.87 ms p50, 96.76 ms p99, 11.60 ms SD, 96.1% GPU). Remains Adreno 610 hardware-bound (~95% GPU) across 34 render passes/frame on heavy 3D stages."
     }
   ]
 }
