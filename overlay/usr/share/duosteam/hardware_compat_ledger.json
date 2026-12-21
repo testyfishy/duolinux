@@ -734,21 +734,24 @@
     {
       "appId": 1761390,
       "title": "Hatsune Miku: Project DIVA Mega Mix+",
-      "tier": "Partial",
-      "status": "partial",
-      "avgFps": 14.08,
-      "avgFrameMs": 71.02,
-      "p99FrameMs": 94.29,
+      "tier": "Playable",
+      "status": "playable",
+      "avgFps": 29.82,
+      "avgFrameMs": 33.53,
+      "p99FrameMs": 41.56,
       "testedBackend": "dxvk",
-      "testedRes": "native",
+      "testedRes": "540p",
       "steamMode": "real",
-      "wayland": false,
-      "tuDebug": "noconform,nolrz,sysmem",
+      "wayland": true,
+      "renderScale": 0.5,
+      "tuDebug": "noconform,sysmem",
       "tuFp16Fs": false,
       "fexTso": false,
-      "dxvkConfig": "d3d11.maxFrameLatency = 1; d3d11.zeroInitWorkgroupMemory = False",
-      "testedProfile": "official Steam.exe (steam-real-prefix, DPAPI single-sign-in, CEF aux SIGSTOP, 5.3 GiB ZRAM) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / XWayland / DXVK 2.7.1 (d3d11.maxFrameLatency=1, relaxedBarriers=True) / Turnip nolrz,sysmem + DUO_TU_FP16_FS=0 / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections)",
-      "notes": "FIRST DENUVO ANTI-TAMPER TITLE BOOTED TO FULL 3D GAMEPLAY ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced 2/2). Global 5.3 GiB ZRAM (zram-size=ram) + duosteam-real-ctl CEF aux SIGSTOP eliminated kwin_wayland OOM kills; DUO_TU_FP16_FS=0 fixed black-eye fragment shader lowering (restoring crisp cyan eyes); Turnip nolrz,sysmem cured 34-render-pass / 75-barrier GMEM+LRZ thrashing (+46-62% FPS, +218% 1% low, -71% SD vs 9.65 avg / 8.49 med / 3.34 1% low GMEM baseline; Future Tone visual style peaks 17.30 avg, Song Select 24.08 avg). Zero-override live 3D Far Away (Low 50%, 0 faults, 0 OOM kills, Visual QA PASS): Balanced (PWM 56, 69.9 C) 14.08 avg / 13.53 med / 10.61 1% low FPS (73.88 ms p50, 94.29 ms p99, 11.05 ms SD, 94.2% GPU); Max Performance (PWM 88, 70.3 C) 14.33 avg / 13.72 med / 10.33 1% low FPS (72.87 ms p50, 96.76 ms p99, 11.60 ms SD, 96.1% GPU). Remains Adreno 610 hardware-bound (~95% GPU) across 34 render passes/frame on heavy 3D stages."
+      "dxvkSdrRt": "1",
+      "dxvkFrameRate": 30,
+      "dxvkConfig": "d3d11.maxFrameLatency = 1; d3d11.zeroInitWorkgroupMemory = False; d3d11.samplerAnisotropy = 0",
+      "testedProfile": "official Steam.exe on native winewayland.drv (steam-real-prefix, ShowSystray=0, DPAPI single-sign-in, CEF aux SIGSTOP, 5.3 GiB ZRAM) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / winewayland.drv renderScale=0.5 (960x540 -> 1920x1080 QSEED3 direct scanout, 0.29% KWin) / DXVK 2.7.1 (DUO_DXVK_SDR_RT=1, samplerAnisotropy=0, maxFrameLatency=1, DXVK_FRAME_RATE=30) / Turnip sysmem + HW LRZ ON + DUO_TU_FP16_FS=0 + DUO_TU_FP16_SAM=2 + DUO_TU_IR3_HALF_IO=1 / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections, Mega Mix style)",
+      "notes": "FIRST DENUVO ANTI-TAMPER TITLE LOCKED ~30 FPS ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced 2/2). Per-pass Adreno 610 Vulkan GPU timestamp profiling uncovered 77.5% of frame time (48.66/62.79 ms) in 9 full 1920x1088/1920x1080 render passes + 64-bit RGBA16F MRTs (plus unsaved High/100%/MLAA settings). Global native winewayland.drv --render-scale 0.5 support in duosteam-real-ctl (with ShowSystray=0 eliminating floating tray KWin overhead 16.08% -> 0.29%) + DUO_DXVK_SDR_RT=1 + decoupled DUO_TU_FP16_SAM=2/IR3_HALF_IO=1 + Turnip HW LRZ ON (TU_DEBUG=noconform,sysmem) + samplerAnisotropy=0 + committed Low 50% boosted live 3D Far Away from 14.08-14.33 avg FPS (94-96% GPU) to 36.53-40.23 avg uncapped (30.95 ms GPU, 28.01 1% low) and locked ~30 FPS capped at ~68% GPU (~32% headroom, 0 faults, 0 OOM kills, Visual QA PASS with crisp cyan eyes): Balanced (cold boot, PWM 48, 67.0 C, 0.29% KWin, 67.9% GPU) 29.82 avg / 29.75 med / 24.06 1% low FPS (33.62 ms p50, 41.56 ms p99); Max Performance (PWM 78, 66.7 C, 0.29% KWin, 67.5% GPU) 29.57 avg / 29.71 med / 21.59 1% low FPS (33.66 ms p50, 46.33 ms p99, 3.31 ms SD)."
     }
   ]
 }

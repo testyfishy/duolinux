@@ -2661,9 +2661,11 @@ else
         fi
         if [ "${RENV["DUO_TU_FP16_FS"]}" != "0" ]; then
             RENV["DUO_TU_FP16_MIN_WAVES"]="${DUO_TU_FP16_MIN_WAVES:-3}"
-            RENV["DUO_TU_FP16_SAM"]="${DUO_TU_FP16_SAM:-2}"
-            RENV["DUO_TU_IR3_HALF_IO"]="${DUO_TU_IR3_HALF_IO:-1}"
         fi
+        # sam.f16 + lossless half-precision color output IO + pre-RA pressure scheduler are safe
+        # even when a title opts out of DUO_TU_FP16_FS ALU lowering (verified pixel-clean on Miku).
+        RENV["DUO_TU_FP16_SAM"]="${DUO_TU_FP16_SAM:-2}"
+        RENV["DUO_TU_IR3_HALF_IO"]="${DUO_TU_IR3_HALF_IO:-1}"
         RENV["DUO_TU_IR3_SCHED_PRESSURE"]="${DUO_TU_IR3_SCHED_PRESSURE:-2}"
     fi
     RENV["DUO_FEX_A73_FP_MODE"]="${DUO_FEX_A73_FP_MODE:-3}"
@@ -4072,7 +4074,14 @@ PY
             fi
         fi
     fi
-    if ! /usr/local/libexec/duosteam-real-ctl ensure-running --prefix "$PREFIX"; then
+    REAL_ENSURE_ARGS=(--prefix "$PREFIX")
+    if [ "$WAYLAND_MODE" = "1" ]; then
+        REAL_ENSURE_ARGS+=(--wayland)
+        if [ -n "$RENDER_SCALE" ]; then
+            REAL_ENSURE_ARGS+=(--render-scale "$RENDER_SCALE")
+        fi
+    fi
+    if ! /usr/local/libexec/duosteam-real-ctl ensure-running "${REAL_ENSURE_ARGS[@]}"; then
         echo "ERROR: Official Steam.exe runtime failed to authenticate in $PREFIX" >&2
         exit 1
     fi

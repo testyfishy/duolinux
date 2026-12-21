@@ -168,7 +168,7 @@ def wine_user_for(prefix: str) -> str:
     return preferred
 
 
-def clean_steam_env(prefix: str, contain: bool = False) -> dict:
+def clean_steam_env(prefix: str, contain: bool = False, wayland: bool = False, render_scale: str = "") -> dict:
     env = os.environ.copy()
     env.pop("GLIBC_TUNABLES", None)
     # Strip any DXVK / game overrides that would break Steam CEF!
@@ -205,12 +205,19 @@ def clean_steam_env(prefix: str, contain: bool = False) -> dict:
     env["XDG_RUNTIME_DIR"] = runtime_dir
     if not env.get("WAYLAND_DISPLAY") and os.path.exists(f"{runtime_dir}/wayland-0"):
         env["WAYLAND_DISPLAY"] = "wayland-0"
-    if not env.get("DISPLAY"):
-        env["DISPLAY"] = ":0"
-    if not env.get("XAUTHORITY"):
-        xauths = sorted(glob.glob(f"{runtime_dir}/xauth_*"))
-        if xauths:
-            env["XAUTHORITY"] = xauths[0]
+    if wayland:
+        # Native winewayland.drv requires DISPLAY unset; render_scale sets explorer.exe's desktop metrics
+        # so fullscreen RealSteam/Denuvo titles natively get QSEED3 direct scanout at scaled resolution.
+        env.pop("DISPLAY", None)
+        if render_scale:
+            env["WINE_WAYLAND_RENDER_SCALE"] = render_scale
+    else:
+        if not env.get("DISPLAY"):
+            env["DISPLAY"] = ":0"
+        if not env.get("XAUTHORITY"):
+            xauths = sorted(glob.glob(f"{runtime_dir}/xauth_*"))
+            if xauths:
+                env["XAUTHORITY"] = xauths[0]
 
     if os.path.isfile(DUO_SCHED_SO):
         env["LD_PRELOAD"] = DUO_SCHED_SO
@@ -724,7 +731,30 @@ def cmd_shutdown(args: argparse.Namespace) -> int:
 
 
 def tune_steam_prefs(prefix: str) -> None:
-    """Apply lightweight official Steam client preferences (disable Remote Play + Overlay)."""
+    """Apply lightweight official Steam client preferences (disable Remote Play + Overlay + Wine floating systray)."""
+    # Disable Wine explorer.exe floating "Wine System Tray" window (which appears on native Wayland
+    # when no X11 systray exists and breaks KWin direct scanout: 16.0% -> 0.30% KWin GPU!).
+    # Wine reads HKCU\Software\Wine\Explorer\ShowSystray as REG_DWORD (0 = disabled).
+    user_reg = Path(prefix) / "user.reg"
+    if user_reg.is_file():
+        try:
+            rtxt = user_reg.read_text(encoding="utf-8", errors="ignore")
+            orig = rtxt
+            rtxt = re.sub(r'^"ShowSystray"=.*$', '"ShowSystray"=dword:00000000', rtxt, flags=re.M)
+            if '"ShowSystray"=dword:00000000' not in rtxt:
+                if "[Software\\\\Wine\\\\Explorer]" in rtxt:
+                    rtxt = rtxt.replace(
+                        "[Software\\\\Wine\\\\Explorer]",
+                        '[Software\\\\Wine\\\\Explorer]\n"ShowSystray"=dword:00000000',
+                        1,
+                    )
+                else:
+                    rtxt = rtxt.rstrip() + '\n\n[Software\\\\Wine\\\\Explorer]\n"ShowSystray"=dword:00000000\n'
+            if rtxt != orig:
+                user_reg.write_text(rtxt, encoding="utf-8")
+        except OSError:
+            pass
+
     sdir = steam_dir_for(prefix)
     for lc in glob.glob(str(sdir / "userdata" / "*" / "config" / "localconfig.vdf")):
         try:
@@ -759,7 +789,18 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
         print(f"duosteam-real-ctl: Steam.exe not found in {sdir}", file=sys.stderr)
         return 1
 
-    if _active_user_nonzero(prefix):
+    use_wayland = bool(getattr(args, "wayland", False))
+    render_scale = str(getattr(args, "render_scale", "") or "").strip() if use_wayland else ""
+    desired_mode = f"wayland:{render_scale or '1'}" if use_wayland else "x11"
+    mode_stamp = Path(prefix) / ".duo-display-mode"
+    current_mode = ""
+    if mode_stamp.is_file():
+        try:
+            current_mode = mode_stamp.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            current_mode = ""
+
+    if _active_user_nonzero(prefix) and current_mode == desired_mode:
         _prune_cef_renderers()
         apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False)
         return 0
@@ -768,7 +809,7 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
     # P3-D: After a cold Steam.exe shutdown, Steam consumes/rotates its ConnectCache
     # token while leaving the key name in local.vdf. Force re-sealing from session.vault
     # on cold boot (Steam.exe not running) and on retry >= 2 so stale tokens never time out.
-    cold_boot = not _is_steam_exe_running()
+    cold_boot = (not _is_steam_exe_running()) or (current_mode != desired_mode)
     if os.path.isfile(args.vault):
         bridge_ns = argparse.Namespace(
             prefix=prefix,
@@ -778,16 +819,18 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
         )
         cmd_bridge_auth(bridge_ns)
 
-    tune_steam_prefs(prefix)
-
     wuser = wine_user_for(prefix)
     htmlcache = Path(prefix) / "drive_c" / "users" / wuser / "AppData" / "Local" / "Steam" / "htmlcache"
     clog = sdir / "logs" / "connection_log.txt"
 
     for attempt in range(1, args.retries + 1):
-        env = clean_steam_env(prefix, contain=False)
+        env = clean_steam_env(prefix, contain=False, wayland=use_wayland, render_scale=render_scale)
+        _signal_cr_gpu(signal.SIGCONT)
         subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1.5)
+        # Apply user.reg (ShowSystray=0) and Steam localconfig tweaks AFTER wineserver -k so
+        # exiting wineserver cannot flush stale registry state over user.reg!
+        tune_steam_prefs(prefix)
         if attempt >= 2 and os.path.isfile(args.vault):
             bridge_ns = argparse.Namespace(
                 prefix=prefix,
@@ -843,6 +886,10 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
                 break
 
         if logged_in:
+            try:
+                mode_stamp.write_text(desired_mode + "\n", encoding="utf-8")
+            except OSError:
+                pass
             time.sleep(3.0)
             _prune_cef_renderers()
             time.sleep(0.3)
@@ -881,6 +928,8 @@ def main() -> int:
     p_run.add_argument("--timeout", type=int, default=85)
     p_run.add_argument("--retries", type=int, default=3)
     p_run.add_argument("--uclamp", type=int, default=384)
+    p_run.add_argument("--wayland", action="store_true")
+    p_run.add_argument("--render-scale", default="")
     p_run.set_defaults(func=cmd_ensure_running)
 
     p_con = sub.add_parser("contain")

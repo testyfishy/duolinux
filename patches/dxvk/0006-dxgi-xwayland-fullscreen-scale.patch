@@ -1,5 +1,5 @@
 diff --git a/src/dxgi/dxgi_output.cpp b/src/dxgi/dxgi_output.cpp
-index 8814f5c..cd41714 100644
+index 8814f5c..9b390e4 100644
 --- a/src/dxgi/dxgi_output.cpp
 +++ b/src/dxgi/dxgi_output.cpp
 @@ -20,6 +20,16 @@
@@ -19,17 +19,76 @@ index 8814f5c..cd41714 100644
    DxgiOutput::DxgiOutput(
      const Com<DxgiFactory>& factory,
      const Com<DxgiAdapter>& adapter,
-@@ -322,6 +332,10 @@ namespace dxvk {
+@@ -322,17 +332,62 @@ namespace dxvk {
        // Skip modes with incompatible formats
        if (devMode.bitsPerPixel != GetMonitorFormatBpp(EnumFormat))
          continue;
-+
+-      
+-      if (pDesc != nullptr) {
+-        DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);
+-        // Fix up the DXGI_FORMAT to match what we were enumerating.
+-        mode.Format = EnumFormat;
+ 
+-        modeList.push_back(mode);
 +      const uint32_t duoMaxH = getDuoDxgiMaxHeight();
-+      if (duoMaxH > 0 && devMode.height > duoMaxH)
-+        continue;
-       
-       if (pDesc != nullptr) {
-         DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);
++      if (duoMaxH > 0) {
++        if (devMode.height > duoMaxH)
++          continue;
++        wsi::WsiMode curCheck = { };
++        if (wsi::getCurrentDisplayMode(m_monitor, &curCheck) &&
++            curCheck.width > curCheck.height && devMode.height > devMode.width)
++          continue;
+       }
+-      
++
++      DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);
++      // Fix up the DXGI_FORMAT to match what we were enumerating.
++      mode.Format = EnumFormat;
++      modeList.push_back(mode);
+       dstModeId += 1;
+     }
++
++    // DuoLinux: on rotated panels (e.g. 1080x1920 rotated left -> 1920x1080),
++    // XWayland's non-native modes are rotated into portrait, leaving no clean
++    // landscape modes <= DUO_DXGI_MAX_HEIGHT. Synthesize clean landscape modes
++    // matching the current monitor aspect ratio (plus standard 16:9 steps).
++    const uint32_t duoMaxH = getDuoDxgiMaxHeight();
++    if (duoMaxH > 0) {
++      wsi::WsiMode cur = { };
++      if (wsi::getCurrentDisplayMode(m_monitor, &cur) && cur.height > 0 && cur.width > 0) {
++        auto addVirtualMode = [&](uint32_t w, uint32_t h) {
++          if (h > duoMaxH || w < 320 || h < 240)
++            return;
++          wsi::WsiMode vm = cur;
++          vm.width = (w + 1u) & ~1u;
++          vm.height = (h + 1u) & ~1u;
++          DXGI_MODE_DESC1 d = ConvertDisplayMode(vm);
++          d.Format = EnumFormat;
++          for (const auto& ex : modeList) {
++            if (ex.Width == d.Width && ex.Height == d.Height &&
++                ex.RefreshRate.Numerator == d.RefreshRate.Numerator &&
++                ex.RefreshRate.Denominator == d.RefreshRate.Denominator)
++              return;
++          }
++          modeList.push_back(d);
++          dstModeId += 1;
++        };
++        if (cur.height > duoMaxH) {
++          uint32_t w = uint32_t((uint64_t(cur.width) * duoMaxH + cur.height / 2) / cur.height);
++          addVirtualMode(w, duoMaxH);
++        }
++        static const uint32_t kHeights[] = { 720, 675, 576, 540, 480, 360 };
++        for (uint32_t kh : kHeights) {
++          if (kh <= duoMaxH && kh <= cur.height) {
++            uint32_t w = uint32_t((uint64_t(cur.width) * kh + cur.height / 2) / cur.height);
++            addVirtualMode(w, kh);
++          }
++        }
++      }
++    }
+     
+     // Sort display modes by width, height and refresh rate,
+     // in that order. Some games rely on correct ordering.
 diff --git a/src/dxgi/dxgi_swapchain.cpp b/src/dxgi/dxgi_swapchain.cpp
 index 9b9e4c3..a694783 100644
 --- a/src/dxgi/dxgi_swapchain.cpp
