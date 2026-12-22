@@ -734,24 +734,28 @@
     {
       "appId": 1761390,
       "title": "Hatsune Miku: Project DIVA Mega Mix+",
-      "tier": "Playable",
-      "status": "playable",
-      "avgFps": 29.82,
-      "avgFrameMs": 33.53,
-      "p99FrameMs": 41.56,
+      "tier": "Locked",
+      "status": "locked",
+      "avgFps": 29.98,
+      "avgFrameMs": 33.36,
+      "p99FrameMs": 35.63,
       "testedBackend": "dxvk",
       "testedRes": "540p",
       "steamMode": "real",
       "wayland": true,
       "renderScale": 0.5,
-      "tuDebug": "noconform,sysmem",
+      "tuDebug": "noconform",
+      "tuAutotune": "profiled",
+      "tuAutotuneFastLock": 2,
       "tuFp16Fs": false,
       "fexTso": false,
       "dxvkSdrRt": "1",
-      "dxvkFrameRate": 30,
-      "dxvkConfig": "d3d11.maxFrameLatency = 1; d3d11.zeroInitWorkgroupMemory = False; d3d11.samplerAnisotropy = 0",
-      "testedProfile": "official Steam.exe on native winewayland.drv (steam-real-prefix, ShowSystray=0, DPAPI single-sign-in, CEF aux SIGSTOP, 5.3 GiB ZRAM) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / winewayland.drv renderScale=0.5 (960x540 -> 1920x1080 QSEED3 direct scanout, 0.29% KWin) / DXVK 2.7.1 (DUO_DXVK_SDR_RT=1, samplerAnisotropy=0, maxFrameLatency=1, DXVK_FRAME_RATE=30) / Turnip sysmem + HW LRZ ON + DUO_TU_FP16_FS=0 + DUO_TU_FP16_SAM=2 + DUO_TU_IR3_HALF_IO=1 / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections, Mega Mix style)",
-      "notes": "FIRST DENUVO ANTI-TAMPER TITLE LOCKED ~30 FPS ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced 2/2). Per-pass Adreno 610 Vulkan GPU timestamp profiling uncovered 77.5% of frame time (48.66/62.79 ms) in 9 full 1920x1088/1920x1080 render passes + 64-bit RGBA16F MRTs (plus unsaved High/100%/MLAA settings). Global native winewayland.drv --render-scale 0.5 support in duosteam-real-ctl (with ShowSystray=0 eliminating floating tray KWin overhead 16.08% -> 0.29%) + DUO_DXVK_SDR_RT=1 + decoupled DUO_TU_FP16_SAM=2/IR3_HALF_IO=1 + Turnip HW LRZ ON (TU_DEBUG=noconform,sysmem) + samplerAnisotropy=0 + committed Low 50% boosted live 3D Far Away from 14.08-14.33 avg FPS (94-96% GPU) to 36.53-40.23 avg uncapped (30.95 ms GPU, 28.01 1% low) and locked ~30 FPS capped at ~68% GPU (~32% headroom, 0 faults, 0 OOM kills, Visual QA PASS with crisp cyan eyes): Balanced (cold boot, PWM 48, 67.0 C, 0.29% KWin, 67.9% GPU) 29.82 avg / 29.75 med / 24.06 1% low FPS (33.62 ms p50, 41.56 ms p99); Max Performance (PWM 78, 66.7 C, 0.29% KWin, 67.5% GPU) 29.57 avg / 29.71 med / 21.59 1% low FPS (33.66 ms p50, 46.33 ms p99, 3.31 ms SD)."
+      "dxvkR16fRt": true,
+      "fpsCap": 30,
+      "fpsLimitMethod": "early",
+      "dxvkConfig": "d3d11.zeroInitWorkgroupMemory = False; d3d11.samplerAnisotropy = 0",
+      "testedProfile": "official Steam.exe on native winewayland.drv (steam-real-prefix, -silent, ShowSystray=0, game-enter cpu0 SCHED_IDLE/uclamp64 + steamservice/CEF SIGSTOP, 5.3 GiB ZRAM swappiness=60) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / winewayland.drv renderScale=0.5 (960x540 -> 1920x1080 QSEED3 direct scanout, 0.00% KWin) / DXVK 2.7.1 (DUO_DXVK_SDR_RT=1, DUO_DXVK_R16F_RT=1, samplerAnisotropy=0, default MFL=3) / MangoHud implicit Vulkan pacer (fps_limit=30, early) / Turnip profiled+fast_lock=2 + Wave 8/9 ir3 (POSTSCHED=2, IMAD=1, MAX_SAMPLER_PRELOAD=0, FP16_SAM=2, HALF_IO=1, FP16_FS=0) / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections, Mega Mix style)",
+      "notes": "FIRST DENUVO ANTI-TAMPER TITLE LOCKED 30.00 FPS ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced 2/2). Upgraded from 14.08 avg -> 29.82 avg / 21.59-24.06 1% low -> DEAD-LOCKED 30.00 FPS via 5 global CPU/IPC/RAM/GPU pipeline fixes: (1) RealSteam cpu0 SCHED_IDLE/uclamp64 + steamservice/CEF SIGSTOP during gameplay (Steam.exe 210-277% -> 33%, wineserver 56-99% -> 7.5-8.5%, cpu1-3 90% -> 8-9%); (2) MangoHud implicit Vulkan layer pacer (fps_limit_method=early, zero-HUD no_display when --mangohud 0) eliminating dxvk-frame's 28% Core-7 spin (-26% game CPU) and beat oscillations; (3) global Turnip Wave 8/9 ir3 opts (POSTSCHED=2, IMAD=1, MAX_SAMPLER_PRELOAD=0) + hardware-profiled autotune (fast_lock=2, -3.4% GPU); (4) DXVK 0005 DUO_DXVK_R16F_RT=1 halving R32F ESM shadow-blur RT bandwidth (-3.65% GPU, -3.14 ms p95) + default MFL=3; (5) global vm.swappiness=60 stopping ZRAM paging thrash with 3+ GiB RAM free. Zero-override live 3D Far Away (0.00% KWin direct scanout, 0 faults, 0 OOM kills, Visual QA PASS): Balanced (PWM 14% / 5,947 RPM, 64.5 C) 25s Verse 30.02 avg / 30.00 med / 29.88 1% low (33.46 ms p99, 0.15 ms SD, 77.2% GPU) and 35s Full Heavy Chorus 29.98 avg / 30.00 med / 28.07 1% low (35.63 ms p99, 0.48 ms SD, 82.7% GPU); Max Performance (PWM 24% / 8,291 RPM, 63.8 C) 25s Verse 30.01 avg / 30.00 med / 29.95 1% low (33.38 ms p99, 0.14 ms SD, 76.6% GPU) and 35s Full Heavy Chorus 29.97 avg / 30.00 med / 28.00 1% low (35.71 ms p99, 0.39 ms SD, 82.4% GPU)."
     }
   ]
 }

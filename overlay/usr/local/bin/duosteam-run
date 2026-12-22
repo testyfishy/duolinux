@@ -45,10 +45,21 @@ LEDGER_DXVK_MFR=""
 DXVK_SDR_RT_EXPLICIT="0"
 if [ -n "${DUO_DXVK_SDR_RT:-}" ]; then DXVK_SDR_RT_EXPLICIT="1"; fi
 LEDGER_DXVK_SDR_RT=""
+DXVK_R16F_RT_EXPLICIT="0"
+if [ -n "${DUO_DXVK_R16F_RT:-}" ]; then DXVK_R16F_RT_EXPLICIT="1"; fi
+LEDGER_DXVK_R16F_RT=""
+DXVK_DISABLE_MSAA=""
 LEDGER_DXVK_DISABLE_MSAA=""
 DXVK_FRAMERATE_EXPLICIT="0"
 if [ -n "${DXVK_FRAME_RATE:-}" ]; then DXVK_FRAMERATE_EXPLICIT="1"; fi
 LEDGER_DXVK_FRAME_RATE=""
+LEDGER_FPS_CAP=""
+LEDGER_FPS_LIMIT_METHOD=""
+FPS_LIMIT_METHOD_EXPLICIT="0"
+if [ -n "${DUOSTEAM_FPS_LIMIT_METHOD:-}" ]; then FPS_LIMIT_METHOD_EXPLICIT="1"; fi
+TU_AUTOTUNE_FAST_LOCK_EXPLICIT="0"
+if [ -n "${DUO_TU_AUTOTUNE_FAST_LOCK:-}" ]; then TU_AUTOTUNE_FAST_LOCK_EXPLICIT="1"; fi
+LEDGER_TU_AUTOTUNE_FAST_LOCK=""
 D3D9_MAX_HEIGHT_EXPLICIT="0"
 if [ -n "${DUO_D3D9_MAX_HEIGHT:-}" ]; then D3D9_MAX_HEIGHT_EXPLICIT="1"; fi
 LEDGER_D3D9_MAX_HEIGHT=""
@@ -294,6 +305,15 @@ prescan_custom_override() {
         DUO_DXVK_SDR_RT)
             DXVK_SDR_RT_EXPLICIT="1"
             ;;
+        DUO_DXVK_R16F_RT)
+            DXVK_R16F_RT_EXPLICIT="1"
+            ;;
+        DUO_TU_AUTOTUNE_FAST_LOCK)
+            TU_AUTOTUNE_FAST_LOCK_EXPLICIT="1"
+            ;;
+        DUOSTEAM_FPS_LIMIT_METHOD)
+            FPS_LIMIT_METHOD_EXPLICIT="1"
+            ;;
         DXVK_FRAME_RATE)
             DXVK_FRAMERATE_EXPLICIT="1"
             ;;
@@ -397,6 +417,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_TU_AUTOTUNE="${lline#ATUNE=}"
                 fi
                 ;;
+            ATFL=*)
+                if [ "$TU_AUTOTUNE_FAST_LOCK_EXPLICIT" = "0" ] && [ -n "${lline#ATFL=}" ]; then
+                    LEDGER_TU_AUTOTUNE_FAST_LOCK="${lline#ATFL=}"
+                fi
+                ;;
             TSO=*)
                 if [ "$FEX_TSO_EXPLICIT" = "0" ] && [ -n "${lline#TSO=}" ]; then
                     LEDGER_FEX_TSO="${lline#TSO=}"
@@ -447,6 +472,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_DXVK_SDR_RT="${lline#DSDR=}"
                 fi
                 ;;
+            DR16F=*)
+                if [ "$DXVK_R16F_RT_EXPLICIT" = "0" ] && [ -n "${lline#DR16F=}" ]; then
+                    LEDGER_DXVK_R16F_RT="${lline#DR16F=}"
+                fi
+                ;;
             DNOMSAA=*)
                 if [ -n "${lline#DNOMSAA=}" ]; then
                     LEDGER_DXVK_DISABLE_MSAA="${lline#DNOMSAA=}"
@@ -455,6 +485,16 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
             DXVKFR=*)
                 if [ "$DXVK_FRAMERATE_EXPLICIT" = "0" ] && [ -n "${lline#DXVKFR=}" ]; then
                     LEDGER_DXVK_FRAME_RATE="${lline#DXVKFR=}"
+                fi
+                ;;
+            FCAP=*)
+                if [ "$FPS_SET" = "0" ] && [ -n "${lline#FCAP=}" ]; then
+                    LEDGER_FPS_CAP="${lline#FCAP=}"
+                fi
+                ;;
+            FLM=*)
+                if [ "$FPS_LIMIT_METHOD_EXPLICIT" = "0" ] && [ -n "${lline#FLM=}" ]; then
+                    LEDGER_FPS_LIMIT_METHOD="${lline#FLM=}"
                 fi
                 ;;
             FRCFG=*)
@@ -528,6 +568,8 @@ try:
                 at = g["tuAutotune"].strip()
                 if at:
                     print("ATUNE=" + at)
+            if "tuAutotuneFastLock" in g and isinstance(g["tuAutotuneFastLock"], int) and g["tuAutotuneFastLock"] >= 0:
+                print("ATFL=" + str(g["tuAutotuneFastLock"]))
             if "fexTso" in g and isinstance(g["fexTso"], bool):
                 print("TSO=" + ("1" if g["fexTso"] else "0"))
             if "fexX87ReducedPrecision" in g and isinstance(g["fexX87ReducedPrecision"], bool):
@@ -554,10 +596,18 @@ try:
                 sdr = g["dxvkSdrRt"].strip()
                 if sdr:
                     print("DSDR=" + sdr)
+            if "dxvkR16fRt" in g and isinstance(g["dxvkR16fRt"], bool):
+                print("DR16F=" + ("1" if g["dxvkR16fRt"] else "0"))
             if "dxvkDisableMsaa" in g and isinstance(g["dxvkDisableMsaa"], bool):
                 print("DNOMSAA=" + ("1" if g["dxvkDisableMsaa"] else "0"))
             if "dxvkFrameRate" in g and isinstance(g["dxvkFrameRate"], int) and g["dxvkFrameRate"] > 0:
                 print("DXVKFR=" + str(g["dxvkFrameRate"]))
+            if "fpsCap" in g and isinstance(g["fpsCap"], int) and g["fpsCap"] > 0:
+                print("FCAP=" + str(g["fpsCap"]))
+            if "fpsLimitMethod" in g and isinstance(g["fpsLimitMethod"], str):
+                flm = g["fpsLimitMethod"].strip().lower()
+                if flm in ("early", "late"):
+                    print("FLM=" + flm)
             if "firstRunConfigs" in g and isinstance(g["firstRunConfigs"], dict):
                 for rel_p in sorted(g["firstRunConfigs"].keys()):
                     rp = str(rel_p).strip()
@@ -2653,6 +2703,14 @@ else
         fi
         if [ "${RENV["TU_AUTOTUNE_ALGO"]}" = "bandwidth" ]; then
             RENV["DUO_TU_GMEM_BIAS"]="${DUO_TU_GMEM_BIAS:--15}"
+        elif [ "${RENV["TU_AUTOTUNE_ALGO"]}" = "profiled" ]; then
+            if [ "$TU_AUTOTUNE_FAST_LOCK_EXPLICIT" = "1" ] && [ -n "${DUO_TU_AUTOTUNE_FAST_LOCK:-}" ]; then
+                RENV["DUO_TU_AUTOTUNE_FAST_LOCK"]="$DUO_TU_AUTOTUNE_FAST_LOCK"
+            elif [ -n "$LEDGER_TU_AUTOTUNE_FAST_LOCK" ]; then
+                RENV["DUO_TU_AUTOTUNE_FAST_LOCK"]="$LEDGER_TU_AUTOTUNE_FAST_LOCK"
+            else
+                RENV["DUO_TU_AUTOTUNE_FAST_LOCK"]="2"
+            fi
         fi
         if [ "$TU_FP16_EXPLICIT" = "0" ] && [ -n "$LEDGER_TU_FP16_FS" ]; then
             RENV["DUO_TU_FP16_FS"]="$LEDGER_TU_FP16_FS"
@@ -2662,11 +2720,14 @@ else
         if [ "${RENV["DUO_TU_FP16_FS"]}" != "0" ]; then
             RENV["DUO_TU_FP16_MIN_WAVES"]="${DUO_TU_FP16_MIN_WAVES:-3}"
         fi
-        # sam.f16 + lossless half-precision color output IO + pre-RA pressure scheduler are safe
-        # even when a title opts out of DUO_TU_FP16_FS ALU lowering (verified pixel-clean on Miku).
+        # sam.f16 + lossless half-precision color output IO + Wave 8/9 ir3 post-RA scheduler,
+        # IMAD opts, and sampler preload regfile guard are safe even when DUO_TU_FP16_FS=0.
         RENV["DUO_TU_FP16_SAM"]="${DUO_TU_FP16_SAM:-2}"
         RENV["DUO_TU_IR3_HALF_IO"]="${DUO_TU_IR3_HALF_IO:-1}"
         RENV["DUO_TU_IR3_SCHED_PRESSURE"]="${DUO_TU_IR3_SCHED_PRESSURE:-2}"
+        RENV["DUO_TU_IR3_POSTSCHED"]="${DUO_TU_IR3_POSTSCHED:-2}"
+        RENV["DUO_TU_IMAD_OPTS"]="${DUO_TU_IMAD_OPTS:-1}"
+        RENV["DUO_TU_MAX_SAMPLER_PRELOAD"]="${DUO_TU_MAX_SAMPLER_PRELOAD:-0}"
     fi
     RENV["DUO_FEX_A73_FP_MODE"]="${DUO_FEX_A73_FP_MODE:-3}"
     RENV["DUO_FEX_A73_W5"]="${DUO_FEX_A73_W5:-2}"
@@ -2779,6 +2840,11 @@ PY
             RENV["DUO_DXVK_SDR_RT"]="$DUO_DXVK_SDR_RT"
         elif [ -n "$LEDGER_DXVK_SDR_RT" ]; then
             RENV["DUO_DXVK_SDR_RT"]="$LEDGER_DXVK_SDR_RT"
+        fi
+        if [ "$DXVK_R16F_RT_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_R16F_RT:-}" ]; then
+            RENV["DUO_DXVK_R16F_RT"]="$DUO_DXVK_R16F_RT"
+        elif [ -n "$LEDGER_DXVK_R16F_RT" ]; then
+            RENV["DUO_DXVK_R16F_RT"]="$LEDGER_DXVK_R16F_RT"
         fi
     fi
     RENV["FEX_SILENTLOG"]="${FEX_SILENTLOG:-1}"
@@ -2953,9 +3019,28 @@ PY
     fi
 fi
 
-# FPS cap & MangoHud live telemetry/control (P6B + Stage 1A/1B jitter winners:
-# avoid no_display which disables autostart_log; use alpha=0 invisible HUD + MANGOHUD_DLSYM=1;
-# Godot3 GLES2 uses gl_vsync=0 + early limiter; JVM/general uses gl_vsync=0 + late limiter!)
+# FPS cap & MangoHud live telemetry/control (P6B + Stage 1A/1B + RealSteam 1% low jitter winners:
+# - Prefer MangoHud's implicit Vulkan layer (MANGOHUD=1) over DXVK_FRAME_RATE whenever a ledger
+#   fpsCap or --fps cap is active on DXVK: eliminates dxvk-frame's 28% Core-7 busy-spin and beat
+#   oscillations (-26% total game CPU, SD 3.32 -> 0.24-0.64 ms, even when --mangohud 0 via no_display!).
+# - Avoid no_display when --mangohud 1 (disables autostart_log); use alpha=0 invisible HUD + MANGOHUD_DLSYM=1.)
+EFF_FPS_CAP="$FPS_CAP"
+if { [ "$EFF_FPS_CAP" = "0" ] || [ -z "$EFF_FPS_CAP" ]; } && [ -n "$LEDGER_FPS_CAP" ]; then
+    EFF_FPS_CAP="$LEDGER_FPS_CAP"
+fi
+EFF_FPS_METHOD="${DUOSTEAM_FPS_LIMIT_METHOD:-${LEDGER_FPS_LIMIT_METHOD:-late}}"
+MH_VK_LAYER_PRESENT="0"
+if [ -f /usr/share/vulkan/implicit_layer.d/MangoHud.aarch64.json ]; then
+    MH_VK_LAYER_PRESENT="1"
+fi
+USE_MH_VK_PACER="0"
+if [ "$MH_VK_LAYER_PRESENT" = "1" ] && [ "$EFF_FPS_CAP" != "0" ] && [ -n "$EFF_FPS_CAP" ] && \
+   [ "$DXVK_FRAMERATE_EXPLICIT" = "0" ] && \
+   { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ] || [ "$GPU_MODE" = "wined3d-vk" ]; } && \
+   [ "$RUNTIME_KIND" = "wine-pe" ]; then
+    USE_MH_VK_PACER="1"
+fi
+
 if [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && [ "$RUNTIME_KIND" != "native-arm64-godot3" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-godot4" ] && [ "$RUNTIME_KIND" != "native-arm64-nwjs" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-love2d" ] && [ "$RUNTIME_KIND" != "native-arm64-fna-mono" ] && \
@@ -2965,10 +3050,12 @@ if [ "$RUNTIME_KIND" != "native-arm64-jvm" ] && [ "$RUNTIME_KIND" != "native-arm
    [ "$RUNTIME_KIND" != "native-arm64-openmw" ] && [ "$RUNTIME_KIND" != "native-arm64-devilutionx" ] && \
    [ "$RUNTIME_KIND" != "native-arm64-gzdoom" ] && \
    [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
-    if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
-        RENV["DXVK_FRAME_RATE"]="$FPS_CAP"
-    elif [ "$DXVK_FRAMERATE_EXPLICIT" = "1" ] && [ -n "${DXVK_FRAME_RATE:-}" ]; then
+    if [ "$DXVK_FRAMERATE_EXPLICIT" = "1" ] && [ -n "${DXVK_FRAME_RATE:-}" ]; then
         RENV["DXVK_FRAME_RATE"]="$DXVK_FRAME_RATE"
+    elif [ "$USE_MH_VK_PACER" = "1" ]; then
+        : # Paced cleanly via MangoHud implicit Vulkan layer (no 28% dxvk-frame Core-7 spin!)
+    elif [ "$EFF_FPS_CAP" != "0" ] && [ -n "$EFF_FPS_CAP" ]; then
+        RENV["DXVK_FRAME_RATE"]="$EFF_FPS_CAP"
     elif [ -n "$LEDGER_DXVK_FRAME_RATE" ]; then
         RENV["DXVK_FRAME_RATE"]="$LEDGER_DXVK_FRAME_RATE"
     fi
@@ -2980,8 +3067,8 @@ if [ "$MANGOHUD_ENABLE" = "1" ]; then
     else
         MH_CFG="alpha=0,background_alpha=0,fps_only,log_interval=250,autostart_log=2,output_folder=${MANGOHUD_DIR}"
         if [ "$RUNTIME_KIND" = "native-arm64-godot3" ]; then
-            if [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
-                MH_CFG="fps_limit=${FPS_CAP},fps_limit_method=early,gl_vsync=0,${MH_CFG}"
+            if [ "$EFF_FPS_CAP" != "0" ] && [ -n "$EFF_FPS_CAP" ]; then
+                MH_CFG="fps_limit=${EFF_FPS_CAP},fps_limit_method=early,gl_vsync=0,${MH_CFG}"
             elif [ "$FPS_SET" = "0" ]; then
                 MH_CFG="gl_vsync=1,${MH_CFG}"
             else
@@ -2989,13 +3076,17 @@ if [ "$MANGOHUD_ENABLE" = "1" ]; then
             fi
         elif [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
             : # Benchmarks run uncapped so official Futuremark scores are accurate
-        elif [ "$FPS_CAP" != "0" ] && [ -n "$FPS_CAP" ]; then
-            MH_CFG="gl_vsync=0,fps_limit=${FPS_CAP},fps_limit_method=late,${MH_CFG}"
+        elif [ "$EFF_FPS_CAP" != "0" ] && [ -n "$EFF_FPS_CAP" ]; then
+            MH_CFG="gl_vsync=0,fps_limit=${EFF_FPS_CAP},fps_limit_method=${EFF_FPS_METHOD},${MH_CFG}"
         fi
         RENV["MANGOHUD_CONFIG"]="$MH_CFG"
         RENV["MANGOHUD_LOG_FILE"]="$MANGOHUD_LOG"
         RENV["MANGOHUD_DLSYM"]="1"
     fi
+elif [ "$USE_MH_VK_PACER" = "1" ]; then
+    # Zero-HUD, zero-LD_PRELOAD Vulkan implicit layer pacing for production user launches (--mangohud 0)
+    RENV["MANGOHUD"]="1"
+    RENV["MANGOHUD_CONFIG"]="no_display,fps_limit=${EFF_FPS_CAP},fps_limit_method=${EFF_FPS_METHOD}"
 fi
 
 # Safely merge DUOSTEAM_CUSTOM_ENV (newline/semicolon separated KEY=VAL) & --env args without eval

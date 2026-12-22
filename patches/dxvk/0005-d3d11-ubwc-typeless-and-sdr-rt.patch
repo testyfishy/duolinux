@@ -1,8 +1,8 @@
 diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
-index 73a6bb1..9a2148c 100644
+index 73a6bb1..522a474 100644
 --- a/src/d3d11/d3d11_texture.cpp
 +++ b/src/d3d11/d3d11_texture.cpp
-@@ -16,6 +16,23 @@ namespace dxvk {
+@@ -16,6 +16,31 @@ namespace dxvk {
      return enabled;
    }
  
@@ -23,10 +23,18 @@ index 73a6bb1..9a2148c 100644
 +    return fmt;
 +  }
 +
++  static bool DuoR16fRtEnabled() {
++    static const bool enabled = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_R16F_RT");
++      return v == "1" || v == "on" || v == "true";
++    }();
++    return enabled;
++  }
++
    static std::atomic<uint64_t> s_nextTextureObjectId = { 1u };
    static std::atomic<uint64_t> s_deferredMirrorEpoch = { 1u };
  
-@@ -99,6 +116,84 @@ namespace dxvk {
+@@ -99,6 +124,111 @@ namespace dxvk {
      bool isMultiPlane = (formatProperties->aspectMask & VK_IMAGE_ASPECT_PLANE_0_BIT) != 0;
      bool isColorFormat = (formatProperties->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
  
@@ -73,12 +81,24 @@ index 73a6bb1..9a2148c 100644
 +          ubwcFamily.Add(VK_FORMAT_A2B10G10R10_UNORM_PACK32);
 +          break;
 +        case DXGI_FORMAT_R32_TYPELESS:
-+          preferredBase = VK_FORMAT_R32_SFLOAT;
-+          ubwcFamily.Add(VK_FORMAT_R32_SFLOAT);
++          if (DuoR16fRtEnabled() && m_desc.Width >= 256 && m_desc.Height >= 256) {
++            preferredBase = VK_FORMAT_R16_SFLOAT;
++            ubwcFamily.Add(VK_FORMAT_R16_SFLOAT);
++            m_sdrRtOverrideFmt = VK_FORMAT_R16_SFLOAT;
++          } else {
++            preferredBase = VK_FORMAT_R32_SFLOAT;
++            ubwcFamily.Add(VK_FORMAT_R32_SFLOAT);
++          }
 +          break;
 +        case DXGI_FORMAT_R32G32_TYPELESS:
-+          preferredBase = VK_FORMAT_R32G32_SFLOAT;
-+          ubwcFamily.Add(VK_FORMAT_R32G32_SFLOAT);
++          if (DuoR16fRtEnabled() && m_desc.Width >= 256 && m_desc.Height >= 256) {
++            preferredBase = VK_FORMAT_R16G16_SFLOAT;
++            ubwcFamily.Add(VK_FORMAT_R16G16_SFLOAT);
++            m_sdrRtOverrideFmt = VK_FORMAT_R16G16_SFLOAT;
++          } else {
++            preferredBase = VK_FORMAT_R32G32_SFLOAT;
++            ubwcFamily.Add(VK_FORMAT_R32G32_SFLOAT);
++          }
 +          break;
 +        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
 +          preferredBase = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -108,10 +128,25 @@ index 73a6bb1..9a2148c 100644
 +      }
 +    }
 +
++    if (m_sdrRtOverrideFmt == VK_FORMAT_UNDEFINED &&
++        DuoR16fRtEnabled() &&
++        !imageInfo.shared && (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET) &&
++        !(m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) &&
++        !(m_desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) &&
++        m_desc.Width >= 256 && m_desc.Height >= 256) {
++      if (m_desc.Format == DXGI_FORMAT_R32_FLOAT) {
++        imageInfo.format = VK_FORMAT_R16_SFLOAT;
++        m_sdrRtOverrideFmt = VK_FORMAT_R16_SFLOAT;
++      } else if (m_desc.Format == DXGI_FORMAT_R32G32_FLOAT) {
++        imageInfo.format = VK_FORMAT_R16G16_SFLOAT;
++        m_sdrRtOverrideFmt = VK_FORMAT_R16G16_SFLOAT;
++      }
++    }
++
      if (isMutable && (isColorFormat || isMultiPlane)) {
        imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
        imageInfo.viewFormatCount = formatFamily.FormatCount;
-@@ -376,6 +471,14 @@ namespace dxvk {
+@@ -376,6 +506,14 @@ namespace dxvk {
          }
        }
  
@@ -126,7 +161,7 @@ index 73a6bb1..9a2148c 100644
        // Otherwise, all bit-compatible formats can be used.
        if (imageInfo.viewFormatCount == 0 && planeCount == 1) {
          auto baseFormatInfo = lookupFormatInfo(baseFormat.Format);
-@@ -394,6 +497,39 @@ namespace dxvk {
+@@ -394,6 +532,39 @@ namespace dxvk {
    }
  
  
