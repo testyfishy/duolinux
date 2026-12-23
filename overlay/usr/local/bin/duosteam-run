@@ -2328,6 +2328,10 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && [ -n "$EXE" ]; then
         fi
     fi
 fi
+if [ "$RUNTIME_KIND" = "3dmark-ipc" ] && [ "$CPU_SET" = "0" ] && [ "$LEDGER_CPU_SET" = "0" ]; then
+    # 3DMark Ice Storm / Sky Diver 32-bit workloads gain +76% on FEX-2612 Wave 5/7 A73 codegen vs wowbox64.
+    CPU_MODE="hangover-fex"
+fi
 
 # Build validated environment associative array (P6C: zero phantom vars, inherits OS-wide 60-duo-gpu.conf defaults!)
 declare -A RENV
@@ -2338,7 +2342,7 @@ RENV["MESA_DISK_CACHE_SINGLE_FILE"]="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
 RENV["MALLOC_ARENA_MAX"]="${MALLOC_ARENA_MAX:-2}"
 RENV["XDG_RUNTIME_DIR"]="$RUNTIME_DIR"
 RENV["WAYLAND_DISPLAY"]="${WAYLAND_DISPLAY:-wayland-0}"
-if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ]; then
+if { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && [ "$WAYLAND_MODE" = "1" ]; then
     : # Native winewayland.drv requires DISPLAY unset (also unset before exec below)
 else
     RENV["DISPLAY"]="${DISPLAY:-:0}"
@@ -2767,6 +2771,11 @@ else
             RENV["MESA_VK_WSI_PRESENT_MODE"]="$MESA_VK_WSI_PRESENT_MODE"
         elif [ "$LEDGER_WANTS_VSYNC" = "1" ]; then
             RENV["MESA_VK_WSI_PRESENT_MODE"]="${LEDGER_PRESENT_MODE:-fifo}"
+        elif [ "$RUNTIME_KIND" = "3dmark-ipc" ] && [ "$WAYLAND_MODE" = "1" ]; then
+            # 3DMark sets enable_vertical_sync=0 itself; under native winewayland.drv XB24 QSEED3
+            # direct scanout (MSM DPU lacks async flips), MAILBOX without forced dxgi.syncInterval /
+            # dxgi.tearFree avoids 60 Hz wl_buffer.release stalls (3/3 GT1 89-91.6 FPS, GT2 98-100.8 FPS!).
+            RENV["MESA_VK_WSI_PRESENT_MODE"]="mailbox"
         else
             RENV["MESA_VK_WSI_PRESENT_MODE"]="immediate"
             RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.syncInterval = 0; dxgi.tearFree = False"
@@ -2818,7 +2827,9 @@ PY
     # - 0006: XWayland DXGI full-bleed scaling (DUO_DXGI_MAX_HEIGHT)
     # - libduo_sched.so v2.3: DXVK anti-collision pinning (Core 4 main + Core 5 dxvk-cs + Core 7 dxvk-submit)
     if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; then
-        RENV["DUO_SCHED_DXVK_PIN"]="${DUO_SCHED_DXVK_PIN:-1}"
+        if [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
+            RENV["DUO_SCHED_DXVK_PIN"]="${DUO_SCHED_DXVK_PIN:-1}"
+        fi
         if [ "$D3D9_MAX_HEIGHT_EXPLICIT" = "1" ] && [ -n "${DUO_D3D9_MAX_HEIGHT:-}" ]; then
             RENV["DUO_D3D9_MAX_HEIGHT"]="$DUO_D3D9_MAX_HEIGHT"
         elif [ -n "$LEDGER_D3D9_MAX_HEIGHT" ]; then
@@ -4451,7 +4462,7 @@ done
 # under winewayland.drv with WINE_WAYLAND_RENDER_SCALE (preventing stale 1920x1080 X11 display metrics!).
 # In STEAM_MODE=real, we unset DISPLAY ONLY for the launched game child process (NEVER killing
 # the shared persistent Steam.exe wineserver!).
-if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ]; then
+if { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && [ "$WAYLAND_MODE" = "1" ]; then
     if [ -z "${RENV[DISPLAY]+x}" ]; then
         unset DISPLAY
     fi
@@ -4461,9 +4472,18 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ]; then
     fi
 fi
 
+# When launching any non-RealSteam game or benchmark (e.g. 3DMark, FF6, Brotato, CrossCode,
+# Slay the Spire), cleanly shut down any idle persistent steam.exe daemon from a previous
+# RealSteam session so it cannot steal CPU, 2.5+ GiB ZRAM, or ~2.5 W thermal headroom!
+if [ "$STEAM_MODE" != "real" ] && [ -d "$STEAM_REAL_PREFIX" ] && [ -x /usr/local/libexec/duosteam-real-ctl ]; then
+    if pgrep -u "$(id -u)" -x "steam.exe" >/dev/null 2>&1; then
+        /usr/local/libexec/duosteam-real-ctl shutdown --prefix "$STEAM_REAL_PREFIX" >/dev/null 2>&1 || true
+    fi
+fi
+
 # Asymmetric BIG.little offload: pre-start wineserver pinned to LITTLE Cortex-A53 cluster (0-3)
 # so it never contends with FEX JIT / DXVK threads on BIG Cortex-A73 L2 cache (4-7).
-if [ "$BIN_KIND" = "windows-pe" ] && [ "$A73_PIN" = "1" ] && [ "$STEAM_MODE" != "real" ]; then
+if [ "$BIN_KIND" = "windows-pe" ] && [ "$RUNTIME_KIND" != "3dmark-ipc" ] && [ "$A73_PIN" = "1" ] && [ "$STEAM_MODE" != "real" ]; then
     WINEPREFIX="$PREFIX" WINEDEBUG=-all taskset -c 0-3 /usr/bin/wineserver -p 60 >/dev/null 2>&1 || true
 fi
 

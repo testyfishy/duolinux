@@ -654,7 +654,9 @@ def _active_user_nonzero(prefix: str) -> bool:
     return False
 
 
-def apply_a53_containment(uclamp_max: int = 384, prefix: str = "", wineserver_big: bool = False) -> int:
+def apply_a53_containment(
+    uclamp_max: int = 384, prefix: str = "", wineserver_big: bool = False, idle_tight: bool = False
+) -> int:
     count = 0
     for pid, comm, _cmd in _find_steam_pids():
         if comm == "wineserver":
@@ -679,9 +681,9 @@ def apply_a53_containment(uclamp_max: int = 384, prefix: str = "", wineserver_bi
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-        elif wineserver_big and comm in ("steam.exe", "steam"):
-            # Active gameplay: strictly confine Steam.exe to single LITTLE Core 0 with
-            # SCHED_IDLE + uclamp_max=64 (cuts Steam.exe 210-277% -> ~20-34% CPU and
+        elif (wineserver_big or idle_tight) and comm in ("steam.exe", "steam"):
+            # Active gameplay OR post-game idle: strictly confine Steam.exe to single LITTLE Core 0
+            # with SCHED_IDLE + uclamp_max=64 (cuts Steam.exe 210-277% -> ~20-34% CPU and
             # wineserver IPC storm 56-99% -> ~8.3% while keeping SteamAPI/Denuvo IPC alive!).
             subprocess.run(["taskset", "-apc", "0", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             for tpath in glob.glob(f"/proc/{pid}/task/*"):
@@ -738,10 +740,11 @@ def cmd_game_enter(args: argparse.Namespace) -> int:
 
 
 def cmd_game_exit(args: argparse.Namespace) -> int:
-    """Restore steam-real-prefix after game exit: resume CrGpuMain, demote wineserver to A53 0-3, re-contain Steam."""
-    _signal_cr_gpu(signal.SIGCONT)
+    """Quietly idle steam-real-prefix after game exit: demote wineserver to A53 0-3, keep steam.exe
+    confined to cpu0 (SCHED_IDLE + uclamp_max=64) and auxiliary CEF/steamservice paused so desktop
+    idle stays cool (~0 RPM) instead of burning 153% CPU / 5.7 W / 70 C while awaiting the next game."""
     _prune_cef_renderers()
-    apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=False)
+    apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=False, idle_tight=True)
     return 0
 
 
@@ -753,18 +756,26 @@ def cmd_shutdown(args: argparse.Namespace) -> int:
         steam_exe = sdir / "Steam.exe"
     env = clean_steam_env(prefix, contain=False)
     _signal_cr_gpu(signal.SIGCONT)
+    for pid, comm, _cmd in _find_steam_pids():
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except OSError:
+            pass
     if _is_steam_exe_running() and steam_exe.is_file():
-        subprocess.run(
-            ["/usr/bin/wine", str(steam_exe), "-shutdown"],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=20,
-        )
-        for _ in range(16):
-            time.sleep(0.5)
-            if not _is_steam_exe_running():
-                break
+        try:
+            subprocess.run(
+                ["/usr/bin/wine", str(steam_exe), "-shutdown"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=12,
+            )
+            for _ in range(12):
+                time.sleep(0.5)
+                if not _is_steam_exe_running():
+                    break
+        except subprocess.TimeoutExpired:
+            pass
     subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return 0
 
@@ -839,6 +850,12 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
         except OSError:
             current_mode = ""
 
+    if _is_steam_exe_running():
+        for pid, _comm, _cmd in _find_steam_pids():
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except OSError:
+                pass
     if _active_user_nonzero(prefix) and current_mode == desired_mode:
         _prune_cef_renderers()
         apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False)

@@ -614,13 +614,20 @@ def main() -> int:
     env.setdefault("DUO_TU_FP16_SAM", "2")
     env.setdefault("DUO_TU_IR3_HALF_IO", "1")
     env.setdefault("DUO_TU_IR3_SCHED_PRESSURE", "2")
+    env.setdefault("DUO_TU_IR3_POSTSCHED", "2")
+    env.setdefault("DUO_TU_IMAD_OPTS", "1")
+    env.setdefault("DUO_TU_MAX_SAMPLER_PRELOAD", "0")
     env.setdefault("DUO_FEX_A73_FP_MODE", "3")
     env.setdefault("DUO_FEX_A73_W5", "2")
     env.setdefault("DUO_FEX_A73_W7", "2")
     env.setdefault("DXVK_FILTER_DEVICE_NAME", "Turnip")
     env.setdefault("MESA_VK_DEVICE_SELECT", "5143:6010000")
     env.setdefault("MESA_VK_ENABLE_SUBMIT_THREAD", "false")
-    env.setdefault("MESA_VK_WSI_PRESENT_MODE", "immediate")
+    is_wl_init = bool(env.get("WAYLAND_DISPLAY")) and not bool(env.get("DISPLAY"))
+    if is_wl_init:
+        env.setdefault("MESA_VK_WSI_PRESENT_MODE", "mailbox")
+    else:
+        env.setdefault("MESA_VK_WSI_PRESENT_MODE", "immediate")
     env.setdefault("TU_DEBUG", "noconform")
     env.setdefault("TU_AUTOTUNE_ALGO", "bandwidth")
     env.setdefault("DUO_TU_GMEM_BIAS", "-15")
@@ -661,8 +668,51 @@ def main() -> int:
     wine_cmd += ["/usr/bin/wine"]
 
     print(f"=== {suite['title']} ({width}x{height}) ===", flush=True)
+    native_wayland = bool(env.get("WAYLAND_DISPLAY")) and not bool(env.get("DISPLAY"))
+    explicit_wl_scale = env.get("WINE_WAYLAND_RENDER_SCALE", "").strip()
+    prev_wl_scale: Optional[str] = "__init__"
     results_map: Dict[str, dict] = {}
     for w in workloads:
+        w_env = env.copy()
+        w_windowed = bool(args.windowed)
+        if native_wayland:
+            # On native winewayland.drv (SM6125 DSI-1 1920x1080):
+            # - GPU workloads use exclusive fullscreen + exact wp_viewporter scale (width/1920)
+            #   for hardware XB24 QSEED3 direct scanout (KWin GPU 31.1% -> 2.3%, +1,098 Gfx!).
+            # - CPU Physics uses windowed without wp_viewporter scale (+835 Physics pts!).
+            if w.get("kind") == "graphics":
+                w_windowed = False
+                if not explicit_wl_scale and 0 < width < 1920:
+                    w_env["WINE_WAYLAND_RENDER_SCALE"] = f"{width / 1920.0:.4f}"
+            else:
+                w_windowed = True
+                if not explicit_wl_scale:
+                    w_env.pop("WINE_WAYLAND_RENDER_SCALE", None)
+                # Keep all 4 BIG Cortex-A73 cores free for Bullet Physics worker threads.
+                w_env["DUO_SCHED_DXVK_PIN"] = "0"
+            cur_wl_scale = w_env.get("WINE_WAYLAND_RENDER_SCALE", "")
+            # Only reset wineserver when WINE_WAYLAND_RENDER_SCALE changes (initial workload
+            # or graphics -> physics transition). Avoid pre-starting wineserver -p 60 here so
+            # explorer.exe initializes cleanly on the exact workload scale without singleinit races.
+            if cur_wl_scale != prev_wl_scale:
+                subprocess.run(
+                    ["/usr/bin/wineserver", "-k"],
+                    env=w_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                try:
+                    subprocess.run(
+                        ["/usr/bin/wineserver", "-w"],
+                        env=w_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=8,
+                    )
+                except subprocess.TimeoutExpired:
+                    pass
+                time.sleep(0.5)
+                prev_wl_scale = cur_wl_scale
         shot_path = os.path.join(args.shot_dir, f"3dmark_{args.suite}_{w['id']}.png") if args.shot_dir else None
         res = run_workload(
             exe_path=exe_path,
@@ -670,11 +720,11 @@ def main() -> int:
             workload=w,
             width=width,
             height=height,
-            windowed=bool(args.windowed),
+            windowed=w_windowed,
             extra_settings=suite["extra_settings"],
             log_dir=log_dir,
             wine_cmd=wine_cmd,
-            env=env,
+            env=w_env,
             timeout_s=args.timeout,
             shot_path=shot_path,
             shot_delay_s=args.shot_delay,

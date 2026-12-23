@@ -34,23 +34,25 @@
       "title": "3DMark",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 87.37,
-      "avgFrameMs": 11.45,
-      "p99FrameMs": 23.75,
+      "avgFps": 98.5,
+      "avgFrameMs": 10.15,
+      "p99FrameMs": 18.2,
       "testedBackend": "dxvk",
       "testedRes": "720p",
+      "cpu": "hangover-fex",
+      "wayland": true,
       "fexTso": false,
-      "testedProfile": "3dmark-ipc (Choros) / wine-11.16-ntsync / FEX-2612 0001-0008 (TSO+VecTSO+MemcpyTSO=0) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, d3d11.relaxedBarriers=True, submitThread=false) / Mesa 26.3.1 0001-0007 (DUO_TU_FP16_FS=1, profiled) / universal libduo_sched.so v2.1",
-      "notes": "Runs authentic 3DMark Ice Storm DX11 benchmark end-to-end full-bleed on DSI-1 via zero-CEF Choros IPC driver (/usr/local/bin/duosteam-3dmark-runner) under Wine 11.16 Hangover + FEX-2612 0001-0008 + DXVK 2.7.1 ICF (global d3d11.relaxedBarriers=True) + Mesa 26.3.1 0001-0007 + libduo_sched.so v2.1. Verified 2026-12-10 with global d3d11.relaxedBarriers=True (0 faults, 0 xruns, GT1/GT2 Visual QA PASS): Balanced (PWM 75 <= 80): Overall 17,809 ALL-TIME PEAK (+541 vs 17,268), Graphics 19,743 (GT1 87.37 FPS, GT2 84.36 FPS), Physics 13,263 (42.11 FPS); Max Performance (PWM 112): Overall 17,709, Graphics 19,574 (GT1 86.13 FPS, GT2 84.11 FPS), Physics 13,281 (42.16 FPS)."
+      "testedProfile": "3dmark-ipc (Choros) / wine-11.16-ntsync / winewayland.drv (XB24 QSEED3 0.6667x direct scanout on GT1/GT2, unscaled windowed Physics, MESA_VK_WSI_PRESENT_MODE=mailbox) / FEX-2612 0001-0013 (TSO+VecTSO+MemcpyTSO=0, W5=2, W7=2) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, d3d11.relaxedBarriers=True, submitThread=false) / Mesa 26.3.2-w9-pgo (bandwidth BIAS=-15, FP16_FS=2, FP16_SAM=2, IR3_HALF_IO=1, IR3_POSTSCHED=2, IMAD_OPTS=1, MAX_SAMPLER_PRELOAD=0) / universal libduo_sched.so",
+      "notes": "Runs authentic 3DMark Ice Storm DX11 benchmark end-to-end full-bleed on DSI-1 via zero-CEF Choros IPC driver (/usr/local/bin/duosteam-3dmark-runner) under Wine 11.16 Hangover + native winewayland.drv XB24 QSEED3 hardware direct scanout (0.6667x on GT1/GT2 cutting KWin GPU 31.15% -> 2.34%, unscaled windowed Physics) + FEX-2612 + DXVK 2.7.1 ICF + Mesa 26.3.2-w9-pgo. Verified 2026-12-23 zero-override via duosteam-run (0 GPU/SMMU faults, GT1/GT2 Visual QA PASS, DMESG_CLEAN): Max Performance (PWM 47%, 62C): Overall 19,204 ALL-TIME SM6125 WORLD RECORD (+592 vs 18,612, +1,395 vs 17,809), Graphics 21,631 ALL-TIME RECORD (+1,041 vs 20,590; GT1 89.98 FPS, GT2 98.50 FPS), Physics 13,790 (43.78 FPS); Balanced (PWM 31%, 61C): Overall 17,659, Graphics 19,179 (GT1 72.34 FPS with intermittent 17s Wayland scanout settle / 89.80-91.57 steady-state, GT2 98.42 FPS), Physics 13,827 (43.90 FPS; peak 13,955 / 44.30 FPS); direct duosteam-3dmark-runner Balanced scored Overall 18,723 / Graphics 21,406 (GT1 89.80, GT2 96.59) and Max 18,849 / Graphics 21,688 (GT1 90.63, GT2 98.28)."
     },
     {
       "appId": 1173820,
       "title": "Final Fantasy VI Pixel Remaster",
       "tier": "Playable",
       "status": "playable",
-      "avgFps": 46.54,
-      "avgFrameMs": 21.49,
-      "p99FrameMs": 32.42,
+      "avgFps": 58.67,
+      "avgFrameMs": 17.04,
+      "p99FrameMs": 29.27,
       "testedBackend": "dxvk",
       "testedRes": "540p",
       "wayland": true,
@@ -70,8 +72,8 @@
         "-gc-max-time-slice",
         "1"
       ],
-      "testedProfile": "wine-11.16-ntsync (CNTVCT_EL0 QPC + 1-syscall NtYieldExecution) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, relaxedBarriers=True, submitThread=false, syncInterval=0) / Turnip nolrz,sysmem + DUO_TU_FP16_FS=1 + profiled / FEX-2612 0001-0008 + HalfBarrierTSO + tightened EVMD / universal duo_unity_opt.dll v2 / universal libduo_sched.so v2 / PIPEWIRE_LATENCY=1024/48000 / Unity -force-gfx-jobs native -job-worker-count 3",
-      "notes": "1-tap DuoSteam launch via Wine 11.16 Hangover (/dev/ntsync, CNTVCT_EL0 QPC, 1-syscall NtYieldExecution) + winewayland.drv wp_viewporter 0.5x full-bleed QSEED3 direct scanout (XB24 UBWC 540x960 -> 1080x1920 on DSI-1, zero DP-1 spillover) with FEX-2612 Patches 0001-0004 (2M PMD, ForceTSOValidRanges, Cortex-A73 RET x30 RAS, ubfiz constant L1 mask), HalfBarrierTSO + tightened surgical EVMD (auto-discoverable via duosteam-unity-evmd.py), universal duo_unity_opt.dll v2 (RDTSC QPC IAT + Transform/SetActive no-op guards + Shader::PropertyToID L1d cache + Boehm GC + RectTransform O(1)), universal libduo_sched.so v2, PipeWire 1024/48000, Turnip nolrz,sysmem, and DXVK 2.7.1 enableDescriptorBuffer=False + relaxedBarriers=True. Live shipped zero-override Narshe Town (10/10 cold launches crash-free in 11.11s avg, 0 GPU/SMMU faults, pixel-perfect visual QA in Narshe Town & Pause Menu): Balanced (2016/950 quiet PWM 54 <= 80, 69.9C) 54.63 med / 54.63 avg FPS (matrix peak 55.36 med / 55.58 avg, 1% low 48.51, p50 18.31 ms, p99 20.61 ms, branch-misses -4.8% to -6.0%), Walking 47.07 med / 46.49 avg (+1.95 med / +1.87 avg vs prior 45.12 / 44.62), ATB Combat 42.14 avg; Max (2016/950) 55.52 med standing, 47.45 med / 48.10 avg walking (1% low 42.77, p99 23.38 ms). Re-verified 2026-12-10 on fd48507: Narshe Standing Bal 46.54 avg / 48.28 med (PWM 59) vs Max 41.86 avg / 47.93 med (PWM 99, steady med parity); Walking Bal 40.79 avg / 41.70 med vs Max 40.98 avg / 41.98 med (Dec 7 steady Narshe peak 54.63 Bal / 55.66 med Max)."
+      "testedProfile": "wine-11.16-ntsync (CNTVCT_EL0 QPC + 1-syscall NtYieldExecution) / winewayland.drv (renderScale 0.5 -> 1920x1080 QSEED3) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, relaxedBarriers=True, submitThread=false, syncInterval=0) / Turnip nolrz,sysmem + Mesa 26.3.2-w9-pgo (DUO_TU_FP16_FS=2, FP16_SAM=2, IR3_POSTSCHED=2, IMAD_OPTS=1) / FEX-2612 0001-0013 + HalfBarrierTSO + tightened EVMD / universal duo_unity_opt.dll v2 / universal libduo_sched.so v2 / PIPEWIRE_LATENCY=1024/48000 / Unity -force-gfx-jobs native -job-worker-count 3",
+      "notes": "1-tap DuoSteam launch via Wine 11.16 Hangover (/dev/ntsync, CNTVCT_EL0 QPC, 1-syscall NtYieldExecution) + winewayland.drv wp_viewporter 0.5x full-bleed QSEED3 direct scanout (XB24 UBWC 540x960 -> 1080x1920 on DSI-1, zero DP-1 spillover) with FEX-2612 0001-0013 + HalfBarrierTSO + surgical EVMD, universal duo_unity_opt.dll v2, universal libduo_sched.so v2, PipeWire 1024/48000, Turnip nolrz,sysmem + Mesa 26.3.2-w9-pgo IR3 defaults, and DXVK 2.7.1 ICF. Re-verified 2026-12-22 zero-override with global Wave 8/9 Turnip IR3 + ZRAM swappiness=60 + idle Steam cleanup (0 GPU/SMMU faults, DMESG_CLEAN): Balanced (PWM 12% / 5,513 RPM, 61C, 50.5% GPU) 58.67 avg / 59.75 med FPS (+12.13 avg vs prior 46.54); Max Performance (PWM 24%, 64C, 52.6% GPU) 58.86 avg / 59.61 med / 34.17 1% low (29.27 ms p99, 2.40 ms SD)."
     },
     {
       "appId": 368340,
