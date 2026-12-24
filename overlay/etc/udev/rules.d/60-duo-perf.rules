@@ -1,0 +1,3 @@
+ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="5900000.gpu", ATTR{polling_interval}="10"
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="mmcblk1", ATTR{queue/scheduler}="none", ATTR{queue/read_ahead_kb}="256", ATTR{queue/iostats}="0"
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="mmcblk0", ATTR{queue/scheduler}="none", ATTR{queue/read_ahead_kb}="256", ATTR{queue/iostats}="0"

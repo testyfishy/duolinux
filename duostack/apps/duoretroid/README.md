@@ -102,7 +102,7 @@ DuoRetroid includes a built-in **Recompiled Native Ports Manager** (`port_manage
 
 | Game | RomM ROM | Runtime Pin | Status | Last Tested |
 |---|---|---|---|---|
-| [**Need for Speed: Underground 2**](ports/nfsu2/GAME.md) | `rom 990` (`win`) | `manuelpllull/nfsu2-recompiled-r36s @ v1.1.0` (`nfsu2.aarch64.v10`, ref `codepdbh/nfsu2-recompiled @ v0.14.19`) | 🟢 **Verified** (`--cap30` **`29.67` Bal / `29.85` Max** Locked; `--cap60` **`48.71` Grid / `47.31` Open** Bal via `libduo_sched.so` v2 A73 remap · [Test Log](ports/nfsu2/TESTS.md)) | `2026-12-10` |
+| [**Need for Speed: Underground 2**](ports/nfsu2/GAME.md) | `rom 990` (`win`) | `manuelpllull/nfsu2-recompiled-r36s @ v1.1.0` (`nfsu2.aarch64.v10`, ref `codepdbh/nfsu2-recompiled @ v0.14.19` — upstream `v0.14.21` noted by `watch_upstream.sh`) | 🟢 **Verified** (Wave 10 microSD: `--cap30` **`29.9` Bal / `30.0` Max** Locked `PWM 12–19%`; `--cap60` **`51.1` Bal (`0 RPM`) / `53.6` Max** · [Test Log](ports/nfsu2/TESTS.md)) | `2026-12-23` |
 | [**Star Fox 64**](ports/starfox64/GAME.md) | User `.z64` (`n64`) | `sonicdcer/Starfox64Recomp @ 1.0.3` (`Linux-ARM64`, RT64 Vulkan) | ⚪ **Ready for testing** *(Unverified on Duo Lite · [Test Log](ports/starfox64/TESTS.md))* | `Unverified` |
 | [**Banjo-Kazooie**](ports/banjo/GAME.md) | User `.z64` (`n64`) | `BanjoRecomp/BanjoRecomp @ v1.0.2` (`Linux-ARM64`, RT64 Vulkan) | ⚪ **Ready for testing** *(Unverified on Duo Lite · [Test Log](ports/banjo/TESTS.md))* | `Unverified` |
 | [**The Legend of Zelda: Majora's Mask**](ports/zelda64/GAME.md) | User `.z64` (`n64`) | `Zelda64Recomp/Zelda64Recomp @ v1.2.2` (`Linux-ARM64`, RT64 Vulkan) | ⚪ **Ready for testing** *(Unverified on Duo Lite · [Test Log](ports/zelda64/TESTS.md))* | `Unverified` |

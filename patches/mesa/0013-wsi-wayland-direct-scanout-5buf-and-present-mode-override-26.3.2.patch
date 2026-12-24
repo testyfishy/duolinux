@@ -1,0 +1,85 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 0013] wsi/wayland: 5-buffer direct-scanout ring and MESA_VK_WSI_PRESENT_MODE lock
+
+Under Wayland explicit sync (wp_linux_drm_syncobj_surface_v1) + DRM plane-0
+hardware pre-rotated direct scanout (0004) on MSM DPU (no async page-flips),
+DXVK's default 3-frame pipeline (dxgi.maxFrameLatency = 3) plus 1 active CRTC
+scanout buffer and 1 KWin pending atomic commit requires 5 buffers; a 4-image
+ring can starve vkAcquireNextImageKHR in drm_syncobj_timeline_wait_ioctl at
+60.0 Hz.
+
+1. Honor wsi->override_present_mode inside wsi_wl_swapchain_set_present_mode()
+   as defense-in-depth against VK_EXT_swapchain_maintenance1 downgrades.
+2. Size chain->images[] allocation conservatively to >= 5 entries so bumping
+   num_images to 5 never overflows chain->images[].
+3. Compute wsi_swapchain_get_present_mode() before the fifo_manager image count
+   check so MESA_VK_WSI_PRESENT_MODE=mailbox overrides bump minImageCount.
+4. Bump pre-rotated direct-scanout swapchains to >= 5 images for uncapped
+   MAILBOX/IMMEDIATE present modes while keeping FIFO at >= 3 images.
+
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -3024,6 +3024,8 @@
+                                   VkPresentModeKHR mode)
+ {
+    struct wsi_wl_swapchain *chain = (struct wsi_wl_swapchain *)wsi_chain;
++   if (wsi_chain->wsi->override_present_mode != VK_PRESENT_MODE_MAX_ENUM_KHR)
++      mode = wsi_chain->wsi->override_present_mode;
+    chain->base.present_mode = mode;
+    wsi_wl_swapchain_update_tearing_hint(chain);
+ }
+@@ -4180,7 +4182,8 @@
+    /* We need to allocate the chain handle early, since display initialization code relies on it.
+     * We do not know the actual image count until we have initialized the display handle,
+     * so allocate conservatively in case we need to bump the image count. */
+-   size_t size = sizeof(*chain) + MAX2(WSI_WL_BUMPED_NUM_IMAGES, pCreateInfo->minImageCount) * sizeof(chain->images[0]);
++   uint32_t max_alloc_images = MAX2(5u, MAX2(WSI_WL_BUMPED_NUM_IMAGES, pCreateInfo->minImageCount));
++   size_t size = sizeof(*chain) + max_alloc_images * sizeof(chain->images[0]);
+    chain = vk_zalloc(pAllocator, size, 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+    if (chain == NULL)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+@@ -4243,14 +4246,16 @@
+    bool uses_present_mode_group = vk_find_struct_const(
+          pCreateInfo->pNext, SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR) != NULL;
+ 
++   VkPresentModeKHR present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
++
+    /* If FIFO manager is not used, minImageCount is already the bumped value for reasons outlined in
+     * wsi_wl_surface_get_min_image_count(), so skip any attempt to bump the counts. */
+    if (wsi_wl_surface->display->fifo_manager && !uses_present_mode_group) {
+       /* With proper FIFO, we return a lower minImageCount to make FIFO viable without requiring the use of KHR_present_wait.
+        * The image count for MAILBOX should be bumped for performance reasons in this case.
+-       * This matches strategy for X11. */
++       * This matches strategy for X11. Use the effective (possibly overridden) present_mode. */
+       const VkSurfacePresentModeKHR mode =
+-            { VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR, NULL, pCreateInfo->presentMode };
++            { VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR, NULL, present_mode };
+ 
+       uint32_t min_images = wsi_wl_surface_get_min_image_count(wsi_wl_surface->display, &mode);
+       bool requires_image_count_bump = min_images == WSI_WL_BUMPED_NUM_IMAGES;
+@@ -4258,8 +4263,6 @@
+          num_images = MAX2(min_images, num_images);
+    }
+ 
+-   VkPresentModeKHR present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
+-
+    chain->color.colorspace = pCreateInfo->imageColorSpace;
+ 
+    enum wsi_wl_buffer_type buffer_type;
+@@ -4346,10 +4349,12 @@
+          drm_image_params.prerotate_transform = prerotate_vk_transform;
+          drm_image_params.prerotate_dst_extent = prerotate_dst_extent;
+          drm_image_params.prerotate_dst_format = prerotate_dst_format;
+-         /* Ensure >= 4 images when scanning out directly to DRM plane-0 so
+-          * KMS-pinned buffers never stall vkAcquireNextImageKHR. */
+-         if (num_images < 4 && present_mode == VK_PRESENT_MODE_MAILBOX_KHR)
+-            num_images = 4;
++         /* Ensure >= 5 images for uncapped MAILBOX/IMMEDIATE direct scanout on DRM plane-0:
++          * DXVK maxFrameLatency=3 + 1 active CRTC scanout + 1 KWin pending flip = 5 buffers,
++          * preventing 60 Hz drm_syncobj_timeline_wait_ioctl stalls under explicit sync. */
++         if (num_images < 5 && (present_mode == VK_PRESENT_MODE_MAILBOX_KHR ||
++                                present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR))
++            num_images = 5;
+          else if (num_images < 3)
+             num_images = 3;
+       }

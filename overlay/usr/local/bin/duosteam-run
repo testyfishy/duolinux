@@ -3038,6 +3038,11 @@ fi
 EFF_FPS_CAP="$FPS_CAP"
 if { [ "$EFF_FPS_CAP" = "0" ] || [ -z "$EFF_FPS_CAP" ]; } && [ -n "$LEDGER_FPS_CAP" ]; then
     EFF_FPS_CAP="$LEDGER_FPS_CAP"
+elif { [ "$EFF_FPS_CAP" = "0" ] || [ -z "$EFF_FPS_CAP" ]; } && [ -n "$LEDGER_DXVK_FRAME_RATE" ] && [ "$DXVK_FRAMERATE_EXPLICIT" = "0" ]; then
+    # Globally promote legacy ledger dxvkFrameRate entries onto MangoHud's zero-spin implicit
+    # Vulkan layer (eliminating dxvk-frame's ~28% Core-7 busy-spin; falls back to DXVK_FRAME_RATE
+    # automatically if MangoHud's implicit Vulkan layer is absent or --env DXVK_FRAME_RATE is passed).
+    EFF_FPS_CAP="$LEDGER_DXVK_FRAME_RATE"
 fi
 EFF_FPS_METHOD="${DUOSTEAM_FPS_LIMIT_METHOD:-${LEDGER_FPS_LIMIT_METHOD:-late}}"
 MH_VK_LAYER_PRESENT="0"

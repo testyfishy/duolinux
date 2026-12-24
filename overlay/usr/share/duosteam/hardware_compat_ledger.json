@@ -34,16 +34,16 @@
       "title": "3DMark",
       "tier": "Verified",
       "status": "verified",
-      "avgFps": 98.5,
-      "avgFrameMs": 10.15,
-      "p99FrameMs": 18.2,
+      "avgFps": 99.66,
+      "avgFrameMs": 10.03,
+      "p99FrameMs": 17.8,
       "testedBackend": "dxvk",
       "testedRes": "720p",
       "cpu": "hangover-fex",
       "wayland": true,
       "fexTso": false,
-      "testedProfile": "3dmark-ipc (Choros) / wine-11.16-ntsync / winewayland.drv (XB24 QSEED3 0.6667x direct scanout on GT1/GT2, unscaled windowed Physics, MESA_VK_WSI_PRESENT_MODE=mailbox) / FEX-2612 0001-0013 (TSO+VecTSO+MemcpyTSO=0, W5=2, W7=2) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, d3d11.relaxedBarriers=True, submitThread=false) / Mesa 26.3.2-w9-pgo (bandwidth BIAS=-15, FP16_FS=2, FP16_SAM=2, IR3_HALF_IO=1, IR3_POSTSCHED=2, IMAD_OPTS=1, MAX_SAMPLER_PRELOAD=0) / universal libduo_sched.so",
-      "notes": "Runs authentic 3DMark Ice Storm DX11 benchmark end-to-end full-bleed on DSI-1 via zero-CEF Choros IPC driver (/usr/local/bin/duosteam-3dmark-runner) under Wine 11.16 Hangover + native winewayland.drv XB24 QSEED3 hardware direct scanout (0.6667x on GT1/GT2 cutting KWin GPU 31.15% -> 2.34%, unscaled windowed Physics) + FEX-2612 + DXVK 2.7.1 ICF + Mesa 26.3.2-w9-pgo. Verified 2026-12-23 zero-override via duosteam-run (0 GPU/SMMU faults, GT1/GT2 Visual QA PASS, DMESG_CLEAN): Max Performance (PWM 47%, 62C): Overall 19,204 ALL-TIME SM6125 WORLD RECORD (+592 vs 18,612, +1,395 vs 17,809), Graphics 21,631 ALL-TIME RECORD (+1,041 vs 20,590; GT1 89.98 FPS, GT2 98.50 FPS), Physics 13,790 (43.78 FPS); Balanced (PWM 31%, 61C): Overall 17,659, Graphics 19,179 (GT1 72.34 FPS with intermittent 17s Wayland scanout settle / 89.80-91.57 steady-state, GT2 98.42 FPS), Physics 13,827 (43.90 FPS; peak 13,955 / 44.30 FPS); direct duosteam-3dmark-runner Balanced scored Overall 18,723 / Graphics 21,406 (GT1 89.80, GT2 96.59) and Max 18,849 / Graphics 21,688 (GT1 90.63, GT2 98.28)."
+      "testedProfile": "3dmark-ipc (Choros) / wine-11.16-ntsync / winewayland.drv (XB24 QSEED3 0.6667x direct scanout on GT1/GT2, unscaled windowed Physics, MESA_VK_WSI_PRESENT_MODE=mailbox) / FEX-2612 0001-0013 (TSO+VecTSO+MemcpyTSO=0, W5=2, W7=2) / dxvk 2.7.1 ICF (maxChunkSize=32, enableDescriptorBuffer=False, d3d11.relaxedBarriers=True, submitThread=false) / Mesa 26.3.2-w9-pgo + 0013 (5-buf direct-scanout ring, bandwidth BIAS=-15, FP16_FS=2, FP16_SAM=2, IR3_HALF_IO=1, IR3_POSTSCHED=2, IMAD_OPTS=1, MAX_SAMPLER_PRELOAD=0) / universal libduo_sched.so",
+      "notes": "Runs authentic 3DMark Ice Storm DX11 benchmark end-to-end full-bleed on DSI-1 via zero-CEF Choros IPC driver (/usr/local/bin/duosteam-3dmark-runner) under Wine 11.16 Hangover + native winewayland.drv XB24 QSEED3 hardware direct scanout (0.6667x on GT1/GT2 cutting KWin GPU 31.15% -> 2.34%, unscaled windowed Physics) + FEX-2612 + DXVK 2.7.1 ICF + Mesa 26.3.2-w9-pgo + 0013 (5-buffer direct-scanout ring eliminating 60 Hz drm_syncobj_timeline_wait_ioctl starvation under DXVK maxFrameLatency=3). Verified 2026-12-23 zero-override via duosteam-run (0 GPU/SMMU faults, GT1/GT2 Visual QA PASS, DMESG_CLEAN): Balanced (PWM 31%, 62C, 3.5W USB): Overall 19,404 ALL-TIME SM6125 WORLD RECORD (+1,745 vs prior Bal 17,659, +792 vs prior all-time 18,612), Graphics 21,873 ALL-TIME RECORD (+1,283 vs 20,590; GT1 90.94 FPS, GT2 99.66 FPS; balanced_1 peak GT2 101.10 FPS), Physics 13,910 (44.16 FPS); Max Performance (PWM 45-47%, 61-62C): Overall 18,883-19,204, Graphics 21,116-21,631 (GT1 89.98-90.05 FPS, GT2 93.64-98.50 FPS), Physics 13,782-13,790 (43.75-43.78 FPS)."
     },
     {
       "appId": 1173820,
@@ -395,10 +395,11 @@
       "dxvkDisableMsaa": true,
       "dxvkSdrRt": "rgba8",
       "dxvkMaxFrameLatency": 3,
-      "dxvkFrameRate": 60,
+      "fpsCap": 60,
+      "fpsLimitMethod": "late",
       "presentMode": "immediate",
-      "testedProfile": "official Steam.exe (steam-real-prefix, P5-C CrRendererMain prune + P1-A BIG A73 Core-6 wineserver + P1-C CrGpuMain pause, Unicode user.reg live reg add) / wine-11.16 / libwow64fex 0005-0008 + FEX_X87REDUCEDPRECISION=1 + duosteam-unity-evmd v3 (89.4% TSO=0) + -force-gfx-direct -job-worker-count 1 / libduo_sched.so v2.3 (Core-4 main anti-collision + Core-5 dxvk-cs + Core-7 dxvk-submit + extended A53 offload) / XWayland / dxvk 2.7.1 0001-0006 (always-on UBWC typeless narrowing + DUO_DXVK_SDR_RT=rgba8 + d3d11.disableMsaa=True + d3d11.relaxedBarriers=True + DXVK_FRAME_RATE=60 + immediate MFL=3) / untouched PWAAT.exe (Unity 2017.4.8f1 x86 Mono + .bind)",
-      "notes": "Promoted to Locked 60 FPS at full 1920x1080 internal rendering via 100% ToS-clean global platform fixes (DXVK 0005 always-on UBWC typeless narrowing +38.4% standalone + opt-in DUO_DXVK_SDR_RT=rgba8 64->32 bpp SDR RT bandwidth cut +20.9%, DXVK 0006 DXGI XWayland fullscreen fallback, libduo_sched.so v2.3 scoped Core-4 main-thread anti-collision, FEX_X87REDUCEDPRECISION=1, d3d11.disableMsaa=True, immediate + DXVK_FRAME_RATE=60 MFL=3, and duosteam-run Unicode user.reg fix). Courtroom No. 2 verified pixel-identical Visual QA PASS with 0 GPU/SMMU faults and 0 PipeWire xruns: Balanced (PWM 19-22 <= 80) 59.64-59.94 avg / 59.94-59.99 med FPS (uncapped 61.17-63.26 avg, 1% low 37.41-40.65, p99 21.7-22.4 ms, SD 1.64-1.74 ms); Max Performance zero-override (PWM 39) 59.64 avg / 60.08 med FPS (1% low 35.82, p99 23.2 ms, SD 1.81 ms)."
+      "testedProfile": "official Steam.exe (steam-real-prefix, -silent, ShowSystray=0, game-enter cpu0 SCHED_IDLE/uclamp64 + steamservice/CEF SIGSTOP) / wine-11.16 / libwow64fex 0005-0013 + FEX_X87REDUCEDPRECISION=1 + duosteam-unity-evmd v3 (89.4% TSO=0) + -force-gfx-direct -job-worker-count 1 / libduo_sched.so v2.3 / XWayland / dxvk 2.7.1 0001-0006 (UBWC typeless narrowing + DUO_DXVK_SDR_RT=rgba8 + d3d11.disableMsaa=True + d3d11.relaxedBarriers=True + immediate MFL=3) / MangoHud zero-spin implicit Vulkan pacer (fpsCap=60, late) / untouched PWAAT.exe (Unity 2017.4.8f1 x86 Mono + .bind)",
+      "notes": "Promoted to Locked 60 FPS at full 1920x1080 internal rendering via 100% ToS-clean global platform fixes (DXVK 0005 always-on UBWC typeless narrowing +38.4% standalone + opt-in DUO_DXVK_SDR_RT=rgba8 64->32 bpp SDR RT bandwidth cut +20.9%, DXVK 0006 DXGI XWayland fullscreen fallback, libduo_sched.so v2.3 scoped Core-4 main-thread anti-collision, FEX_X87REDUCEDPRECISION=1, d3d11.disableMsaa=True, immediate MFL=3, zero-spin MangoHud implicit Vulkan 60-cap replacing DXVK_FRAME_RATE=60 -> -29.4% total game CPU / dxvk-frame 23.67% -> 0.00% verified live on DXVK 60-cap A/B, and duosteam-run Unicode user.reg fix). Courtroom No. 2 verified pixel-identical Visual QA PASS with 0 GPU/SMMU faults and 0 PipeWire xruns: Balanced (PWM 19-22 <= 80) 59.64-59.94 avg / 59.94-59.99 med FPS (uncapped 61.17-63.26 avg, 1% low 37.41-40.65, p99 21.7-22.4 ms, SD 1.64-1.74 ms); Max Performance zero-override (PWM 39) 59.64 avg / 60.08 med FPS (1% low 35.82, p99 23.2 ms, SD 1.81 ms)."
     },
     {
       "appId": 412830,
