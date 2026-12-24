@@ -658,7 +658,7 @@ def generate_system_workload_chart() -> None:
 
     # Left panel data (top to bottom) — exact measured vkpeak 60.51 FP32 / 115.47 FP16 GFLOPS
     silicon_items = [
-        ("KWin Direct Scanout Bypass\n(Mesa 26.3.2-w9 0004+0013 5-Buf)", 100.0, "100.0%  (0.00% KWin GPU)", C_EMERALD),
+        ("KWin Direct Scanout Bypass\n(Mesa 26.3.2-w9 0004+0013+0014)", 100.0, "100.0%  (Vulkan + EGL A6XX_2D)", C_EMERALD),
         ("Adreno 610 FP32 Compute\n(950 MHz · Turnip Mesa 26.3.2-w9)", fp32_pct, f"{fp32_pct:.1f}%  ({vk['fp32_scalar_gflops']:.2f} / 60.8 GF)", C_CYAN),
         ("Box64 Clang-19 PGO Parity\n(641.8 ms ★ · x86-64 on 4× A73)", box64_pct, f"{box64_pct:.1f}%  (29.6 / 30.4 GF)", C_VIOLET),
         ("Adreno 610 FP16 Compute\n(W9 PGO + SP=2 + FP16_FS=2)", fp16_pct, f"{fp16_pct:.1f}%  ({vk['fp16_vec4_gflops']:.2f} / 121.6 GF)", C_TEAL),
@@ -679,7 +679,7 @@ def generate_system_workload_chart() -> None:
         ("Dolphin PGO Wii (FE Radiant W10)", 59.82, "59.8 Bal (0 RPM, 56.0 1%L) · 59.8 Max", C_EMERALD, False),
         ("ARMSX2 3.0.4 PS2 (PGO+ext-tsp)", 59.78, "DC 1× 59.8 · 1.5× 50.6 · Dirge 42.3 ★", C_EMERALD, False),
         ("FF VI PR (Narshe 540p · W10)", 58.67, "58.7 Bal (59.8 med, 12% PWM) · 58.9 Max ★", C_VIOLET, False),
-        ("NFSU2 Recompiled (W10 cap60/30)", 53.60, "51.1 Bal (0 RPM) / 53.6 Max ★ · 30.0 Lock", C_CYAN, False),
+        ("NFSU2 Recompiled (W11 EGL 0014)", 54.80, "51.7 Bal (-23.5% GPU) / 54.8 Max ★ · 30 Lock", C_CYAN, False),
         ("Hatsune Miku Mega Mix+ (W10)", 30.02, "30.0 Bal (29.9 1%L) / 30.0 Max (SD 0.14 ms)", C_VIOLET, False),
         ("Dolphin GC & PPSSPP 4× (W10)", 29.90, "WW 29.9 (29.2 1%L) · Diva 4× 29.9 (29.3 1%L)", C_EMERALD, False),
     ]
