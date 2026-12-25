@@ -679,8 +679,8 @@ def generate_system_workload_chart() -> None:
         ("Dolphin PGO Wii (FE Radiant W10)", 59.82, "59.8 Bal (0 RPM, 56.0 1%L) · 59.8 Max", C_EMERALD, False),
         ("ARMSX2 3.0.4 PS2 (PGO+ext-tsp)", 59.78, "DC 1× 59.8 · 1.5× 50.6 · Dirge 42.3 ★", C_EMERALD, False),
         ("FF VI PR (Narshe 540p · W10)", 58.67, "58.7 Bal (59.8 med, 12% PWM) · 58.9 Max ★", C_VIOLET, False),
+        ("Hatsune Miku (Denuvo · W12 0007)", 58.66, "57.6/60.6m Bal · 58.0/60.2m Max · 10ms Audio ★", C_VIOLET, False),
         ("NFSU2 Recompiled (W11 EGL 0014)", 54.80, "51.7 Bal (-23.5% GPU) / 54.8 Max ★ · 30 Lock", C_CYAN, False),
-        ("Hatsune Miku Mega Mix+ (W10)", 30.02, "30.0 Bal (29.9 1%L) / 30.0 Max (SD 0.14 ms)", C_VIOLET, False),
         ("Dolphin GC & PPSSPP 4× (W10)", 29.90, "WW 29.9 (29.2 1%L) · Diva 4× 29.9 (29.3 1%L)", C_EMERALD, False),
     ]
 
@@ -699,7 +699,7 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.132,
         0.935,
-        "Real-World Workload & Silicon Utilization Snapshot (SM6125 · Wave 10 WSI 0013 Frontier)",
+        "Real-World Workload & Silicon Utilization Snapshot (SM6125 · Waves 10–12 Frontier)",
         color=TEXT_PRI,
         fontsize=16.4,
         fontweight="bold",
@@ -709,7 +709,7 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.882,
-        "Kernel 7.3.9 (13.5 s boot) · Mesa 26.3.2-w9-pgo 0013 (5-Buf) · FEX 0013 (3DMark 19,404 Bal ★ · 21,873 Gfx ★) · Zero-Spin MangoHud · 0 Faults",
+        "Kernel 7.3.9 (11.3 s boot) · Mesa 0013+0014 · DXVK 0007 (Miku 60 FPS / 10ms audio ★) · 3DMark 19,404 Bal ★ · 0 Faults",
         color=TEXT_SEC,
         fontsize=8.6,
         va="center",

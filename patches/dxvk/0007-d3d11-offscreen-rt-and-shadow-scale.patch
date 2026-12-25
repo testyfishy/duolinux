@@ -1,0 +1,366 @@
+diff --git a/src/d3d11/d3d11_texture.h b/src/d3d11/d3d11_texture.h
+index 80bdc5a..02a9a6e 100644
+--- a/src/d3d11/d3d11_texture.h
++++ b/src/d3d11/d3d11_texture.h
+@@ -516,6 +561,17 @@ namespace dxvk {
+             UINT                BindFlags,
+             DXGI_FORMAT         Format,
+             UINT                Plane) const;
++
++    void EnsureViewFormat(
++            VkFormat            ViewFormat);
++
++    VkFormat GetSdrRtOverrideFormat() const {
++      return m_sdrRtOverrideFmt;
++    }
++
++    float GetDuoScaleX() const { return m_duoScaleX; }
++    float GetDuoScaleY() const { return m_duoScaleY; }
++    bool IsDuoScaled() const { return m_duoScaleX != 1.0f || m_duoScaleY != 1.0f; }
+     
+     /**
+      * \brief Retrieves D3D11on12 resource info
+@@ -586,7 +642,26 @@ namespace dxvk {
+     small_vector<MappedBuffer, 6> m_buffers;
+     small_vector<MappedInfo, 6>   m_mapInfo;
+ 
++    Rc<DxvkResourceAllocation>    m_mapStorage;
+     void*                         m_mapPtr = nullptr;
++    bool                          m_isNonCoherentCached = false;
++    std::atomic<bool>             m_ubwcNarrowed = { false };
++    VkFormat                      m_ubwcFmt0 = VK_FORMAT_UNDEFINED;
++    VkFormat                      m_ubwcFmt1 = VK_FORMAT_UNDEFINED;
++    VkFormat                      m_sdrRtOverrideFmt = VK_FORMAT_UNDEFINED;
++    float                         m_duoScaleX = 1.0f;
++    float                         m_duoScaleY = 1.0f;
++    dxvk::mutex                   m_ubwcMutex;
++    struct MirrorInfo {
++      uint64_t targetId = 0;
++      uint64_t targetWriteGen = 0;
++      uint64_t deferredEpoch = 0;
++      UINT     targetSubresource = 0;
++    };
++    uint64_t                      m_objectId = 0;
++    uint64_t                      m_writeGen = 1;
++    std::vector<MirrorInfo>       m_mirrors;
++    std::vector<uint8_t>          m_gpuDirty;
+ 
+     void CreateMappedBuffer(
+             UINT                  Subresource);
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+index b9dbc3a..8e6d8b8 100644
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -7,6 +7,65 @@
+ #include "../util/util_win32_compat.h"
+ 
+ namespace dxvk {
++
++  static bool DuoCachedMapEnabled() {
++    static const bool enabled = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_CACHED_MAP");
++      return !(v == "off" || v == "0");
++    }();
++    return enabled;
++  }
++
++  static bool DuoUbwcTypelessEnabled() {
++    static const bool enabled = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_UBWC_TYPELESS");
++      return !(v == "off" || v == "0");
++    }();
++    return enabled;
++  }
++
++  static VkFormat DuoSdrRtFormat() {
++    static const VkFormat fmt = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_SDR_RT");
++      if (v == "rgba8" || v == "1") return VK_FORMAT_R8G8B8A8_UNORM;
++      return VK_FORMAT_UNDEFINED;
++    }();
++    return fmt;
++  }
++
++  static float DuoParseScaleEnv(const char* name) {
++    std::string v = env::getEnvVar(name);
++    if (v.empty()) return 1.0f;
++    try {
++      float f = std::stof(v);
++      if (f >= 0.25f && f < 0.995f) return f;
++    } catch (...) {}
++    return 1.0f;
++  }
++
++  static float DuoRtScaleFactor() {
++    static const float s = DuoParseScaleEnv("DUO_DXVK_RT_SCALE");
++    return s;
++  }
++
++  static float DuoShadowScaleFactor() {
++    static const float s = DuoParseScaleEnv("DUO_DXVK_SHADOW_SCALE");
++    return s;
++  }
++
++  static bool DuoR16fRtEnabled() {
++    static const bool enabled = [] {
++      std::string v = env::getEnvVar("DUO_DXVK_R16F_RT");
++      return v == "1" || v == "on" || v == "true";
++    }();
++    return enabled;
++  }
++
++
++
++  static std::atomic<uint64_t> s_nextTextureObjectId = { 1u };
++  static std::atomic<uint64_t> s_deferredMirrorEpoch = { 1u };
++
+   
+   D3D11CommonTexture::D3D11CommonTexture(
+           ID3D11Resource*             pInterface,
+@@ -45,6 +105,28 @@ namespace dxvk {
+     imageInfo.initialLayout   = VK_IMAGE_LAYOUT_UNDEFINED;
+     imageInfo.shared          = vkImage != VK_NULL_HANDLE;
+ 
++    // Opt-in global offscreen RT & shadow-map resolution scaling (default 1.0 = disabled).
++    if (m_dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D &&
++        m_dxgiUsage == 0 && !imageInfo.shared &&
++        m_desc.Usage == D3D11_USAGE_DEFAULT && m_desc.CPUAccessFlags == 0 &&
++        m_desc.MipLevels == 1 && !(m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) &&
++        (m_desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL))) {
++      float scale = 1.0f;
++      if (m_desc.Width == m_desc.Height && m_desc.Width >= 1024) {
++        scale = DuoShadowScaleFactor();
++      } else if (m_desc.Width > m_desc.Height && m_desc.Width >= 1024 && m_desc.Height >= 576) {
++        scale = DuoRtScaleFactor();
++      }
++      if (scale < 0.995f) {
++        uint32_t sw = std::max(64u, (uint32_t(m_desc.Width * scale + 0.5f) + 1u) & ~1u);
++        uint32_t sh = std::max(64u, (uint32_t(m_desc.Height * scale + 0.5f) + 1u) & ~1u);
++        imageInfo.extent.width  = sw;
++        imageInfo.extent.height = sh;
++        m_duoScaleX = float(sw) / float(m_desc.Width);
++        m_duoScaleY = float(sh) / float(m_desc.Height);
++      }
++    }
++
+     // Normalise hSharedhandle to INVALID_HANDLE_VALUE to allow passing in nullptr
+     if (hSharedHandle == nullptr)
+       hSharedHandle = INVALID_HANDLE_VALUE;
+diff --git a/src/d3d11/d3d11_view_rtv.h b/src/d3d11/d3d11_view_rtv.h
+index 377da30..64e532c 100644
+--- a/src/d3d11/d3d11_view_rtv.h
++++ b/src/d3d11/d3d11_view_rtv.h
+@@ -55,6 +55,9 @@ namespace dxvk {
+       return UINT(m_view->image()->info().sampleCount);
+     }
+ 
++    float GetDuoScaleX() const { return m_duoScaleX; }
++    float GetDuoScaleY() const { return m_duoScaleY; }
++
+     D3D10RenderTargetView* GetD3D10Iface() {
+       return &m_d3d10;
+     }
+@@ -80,6 +83,8 @@ namespace dxvk {
+     D3D11_RENDER_TARGET_VIEW_DESC1    m_desc;
+     D3D11_VK_VIEW_INFO                m_info;
+     Rc<DxvkImageView>                 m_view;
++    float                             m_duoScaleX = 1.0f;
++    float                             m_duoScaleY = 1.0f;
+     D3D10RenderTargetView             m_d3d10;
+ 
+     D3DDestructionNotifier            m_destructionNotifier;
+diff --git a/src/d3d11/d3d11_view_rtv.cpp b/src/d3d11/d3d11_view_rtv.cpp
+index 4f6a4c0..46520d8 100644
+--- a/src/d3d11/d3d11_view_rtv.cpp
++++ b/src/d3d11/d3d11_view_rtv.cpp
+@@ -113,6 +113,14 @@ namespace dxvk {
+     m_info.Image.NumLevels = viewInfo.mipCount;
+     m_info.Image.NumLayers = viewInfo.layerCount;
+     
++    if (texture->GetSdrRtOverrideFormat() != VK_FORMAT_UNDEFINED) {
++      viewInfo.format = texture->GetSdrRtOverrideFormat();
++      viewInfo.aspects = lookupFormatInfo(viewInfo.format)->aspectMask;
++    }
++    texture->EnsureViewFormat(viewInfo.format);
++
++    m_duoScaleX = texture->GetDuoScaleX();
++    m_duoScaleY = texture->GetDuoScaleY();
+     // Create the underlying image view object
+     m_view = texture->GetImage()->createView(viewInfo);
+   }
+diff --git a/src/d3d11/d3d11_view_dsv.h b/src/d3d11/d3d11_view_dsv.h
+index 1b4c71e..6ee0420 100644
+--- a/src/d3d11/d3d11_view_dsv.h
++++ b/src/d3d11/d3d11_view_dsv.h
+@@ -53,6 +53,9 @@ namespace dxvk {
+       return UINT(m_view->image()->info().sampleCount);
+     }
+ 
++    float GetDuoScaleX() const { return m_duoScaleX; }
++    float GetDuoScaleY() const { return m_duoScaleY; }
++
+     VkImageAspectFlags GetWritableAspectMask() const {
+       VkImageAspectFlags mask = m_view->formatInfo()->aspectMask;
+       if (m_desc.Flags & D3D11_DSV_READ_ONLY_DEPTH)   mask &= ~VK_IMAGE_ASPECT_DEPTH_BIT;
+@@ -82,6 +85,8 @@ namespace dxvk {
+     D3D11_DEPTH_STENCIL_VIEW_DESC     m_desc;
+     D3D11_VK_VIEW_INFO                m_info;
+     Rc<DxvkImageView>                 m_view;
++    float                             m_duoScaleX = 1.0f;
++    float                             m_duoScaleY = 1.0f;
+     D3D10DepthStencilView             m_d3d10;
+ 
+     D3DDestructionNotifier            m_destructionNotifier;
+diff --git a/src/d3d11/d3d11_view_dsv.cpp b/src/d3d11/d3d11_view_dsv.cpp
+index ba6523e..ce10d55 100644
+--- a/src/d3d11/d3d11_view_dsv.cpp
++++ b/src/d3d11/d3d11_view_dsv.cpp
+@@ -102,8 +102,11 @@ namespace dxvk {
+     if (m_desc.Flags & D3D11_DSV_READ_ONLY_STENCIL)
+       m_info.Image.Aspects &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+ 
++    auto texture = GetCommonTexture(pResource);
++    m_duoScaleX = texture->GetDuoScaleX();
++    m_duoScaleY = texture->GetDuoScaleY();
+     // Create the underlying image view object
+-    m_view = GetCommonTexture(pResource)->GetImage()->createView(viewInfo);
++    m_view = texture->GetImage()->createView(viewInfo);
+   }
+   
+   
+diff --git a/src/d3d11/d3d11_context.h b/src/d3d11/d3d11_context.h
+index c659337..34358dc 100644
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -1248,6 +1248,9 @@ namespace dxvk {
+ 
+   private:
+ 
++    float m_duoRtScaleX = 1.0f;
++    float m_duoRtScaleY = 1.0f;
++
+     ContextType* GetTypedContext() {
+       return static_cast<ContextType*>(this);
+     }
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index 84aa147..89a8f0b 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -3457,10 +3457,12 @@ namespace dxvk {
+         const auto& vp = m_state.rs.viewports[i];
+ 
+         auto* dst = new (m_csData->at(i)) DxvkViewport();
+-        dst->viewport.x = vp.TopLeftX;
+-        dst->viewport.y = vp.Height + vp.TopLeftY;
+-        dst->viewport.width = vp.Width;
+-        dst->viewport.height = -vp.Height;
++        float sx = m_duoRtScaleX;
++        float sy = m_duoRtScaleY;
++        dst->viewport.x = vp.TopLeftX * sx;
++        dst->viewport.y = (vp.Height + vp.TopLeftY) * sy;
++        dst->viewport.width = vp.Width * sx;
++        dst->viewport.height = -vp.Height * sy;
+         dst->viewport.minDepth = vp.MinDepth;
+         dst->viewport.maxDepth = vp.MaxDepth;
+ 
+@@ -3651,16 +3656,28 @@ namespace dxvk {
+     // D3D11 doesn't have the concept of a framebuffer object,
+     // so we'll just create a new one every time the render
+     // target bindings are updated. Set up the attachments.
++    float duoSx = 1.0f, duoSy = 1.0f;
++    bool haveDuoScale = false;
+     for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
+       if (m_state.om.rtvs[i] != nullptr) {
+         attachments.color[i].view = m_state.om.rtvs[i]->GetImageView();
+         sampleCount = m_state.om.rtvs[i]->GetSampleCount();
++        if (!haveDuoScale) {
++          duoSx = m_state.om.rtvs[i]->GetDuoScaleX();
++          duoSy = m_state.om.rtvs[i]->GetDuoScaleY();
++          haveDuoScale = true;
++        }
+       }
+     }
+ 
+     if (m_state.om.dsv != nullptr) {
+       attachments.depth.view = m_state.om.dsv->GetImageView();
+       sampleCount = m_state.om.dsv->GetSampleCount();
++      if (!haveDuoScale) {
++        duoSx = m_state.om.dsv->GetDuoScaleX();
++        duoSy = m_state.om.dsv->GetDuoScaleY();
++        haveDuoScale = true;
++      }
+ 
+       if (m_device->features().extDepthBiasControl.leastRepresentableValueForceUnormRepresentation)
+         depthBiasRepresentation.depthBiasRepresentation = FormatToDepthBiasRepresentation(m_state.om.dsv->GetViewFormat());
+@@ -3675,6 +3692,12 @@ namespace dxvk {
+       ctx->bindRenderTargets(Forwarder::move(cAttachments), 0u);
+     });
+ 
++    if (unlikely(duoSx != m_duoRtScaleX || duoSy != m_duoRtScaleY)) {
++      m_duoRtScaleX = duoSx;
++      m_duoRtScaleY = duoSy;
++      ApplyViewportState();
++    }
++
+     // If necessary, update push constant for the sample count
+     if (m_state.om.sampleCount != sampleCount) {
+       m_state.om.sampleCount = sampleCount;
+@@ -4264,7 +4287,58 @@ namespace dxvk {
+     bool dstIsImage = pDstTexture->HasImage();
+     bool srcIsImage = pSrcTexture->HasImage();
+ 
++    bool elidedCopy = false;
+     if (dstIsImage && srcIsImage) {
++      if constexpr (!IsDeferred)
++        pDstTexture->BumpWriteGen();
++      if (unlikely(pDstTexture->IsDuoScaled() || pSrcTexture->IsDuoScaled())) {
++        float dsx = pDstTexture->GetDuoScaleX(), dsy = pDstTexture->GetDuoScaleY();
++        float ssx = pSrcTexture->GetDuoScaleX(), ssy = pSrcTexture->GetDuoScaleY();
++        if (dsx == ssx && dsy == ssy) {
++          DstOffset.x = int32_t(DstOffset.x * dsx + 0.5f);
++          DstOffset.y = int32_t(DstOffset.y * dsy + 0.5f);
++          SrcOffset.x = int32_t(SrcOffset.x * ssx + 0.5f);
++          SrcOffset.y = int32_t(SrcOffset.y * ssy + 0.5f);
++          SrcExtent.width  = std::max(1u, uint32_t(SrcExtent.width  * ssx + 0.5f));
++          SrcExtent.height = std::max(1u, uint32_t(SrcExtent.height * ssy + 0.5f));
++        } else {
++          std::array<VkOffset3D, 2> srcOff = {{
++            { int32_t(SrcOffset.x * ssx + 0.5f), int32_t(SrcOffset.y * ssy + 0.5f), SrcOffset.z },
++            { int32_t((SrcOffset.x + int32_t(SrcExtent.width)) * ssx + 0.5f), int32_t((SrcOffset.y + int32_t(SrcExtent.height)) * ssy + 0.5f), SrcOffset.z + int32_t(SrcExtent.depth) }
++          }};
++          std::array<VkOffset3D, 2> dstOff = {{
++            { int32_t(DstOffset.x * dsx + 0.5f), int32_t(DstOffset.y * dsy + 0.5f), DstOffset.z },
++            { int32_t((DstOffset.x + int32_t(dstExtent.width)) * dsx + 0.5f), int32_t((DstOffset.y + int32_t(dstExtent.height)) * dsy + 0.5f), DstOffset.z + int32_t(dstExtent.depth) }
++          }};
++          DxvkImageViewKey srcViewKey = { };
++          srcViewKey.viewType   = VK_IMAGE_VIEW_TYPE_2D;
++          srcViewKey.format     = pSrcTexture->GetImage()->info().format;
++          srcViewKey.aspects    = pSrcLayers->aspectMask;
++          srcViewKey.mipIndex   = pSrcLayers->mipLevel;
++          srcViewKey.mipCount   = 1u;
++          srcViewKey.layerIndex = pSrcLayers->baseArrayLayer;
++          srcViewKey.layerCount = pSrcLayers->layerCount;
++          srcViewKey.usage      = VK_IMAGE_USAGE_SAMPLED_BIT;
++          DxvkImageViewKey dstViewKey = { };
++          dstViewKey.viewType   = VK_IMAGE_VIEW_TYPE_2D;
++          dstViewKey.format     = pDstTexture->GetImage()->info().format;
++          dstViewKey.aspects    = pDstLayers->aspectMask;
++          dstViewKey.mipIndex   = pDstLayers->mipLevel;
++          dstViewKey.mipCount   = 1u;
++          dstViewKey.layerIndex = pDstLayers->baseArrayLayer;
++          dstViewKey.layerCount = pDstLayers->layerCount;
++          dstViewKey.usage      = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++          EmitCs([
++            cDstView = pDstTexture->GetImage()->createView(dstViewKey),
++            cSrcView = pSrcTexture->GetImage()->createView(srcViewKey),
++            cDstOff  = dstOff,
++            cSrcOff  = srcOff
++          ] (DxvkContext* ctx) {
++            ctx->blitImageView(cDstView, cDstOff.data(), cSrcView, cSrcOff.data(), VK_FILTER_LINEAR);
++          });
++          return;
++        }
++      }
+       EmitCs([
+         cDstImage  = pDstTexture->GetImage(),
+         cSrcImage  = pSrcTexture->GetImage(),

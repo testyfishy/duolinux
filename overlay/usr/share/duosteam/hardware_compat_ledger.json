@@ -739,9 +739,9 @@
       "title": "Hatsune Miku: Project DIVA Mega Mix+",
       "tier": "Locked",
       "status": "locked",
-      "avgFps": 29.98,
-      "avgFrameMs": 33.36,
-      "p99FrameMs": 35.63,
+      "avgFps": 57.60,
+      "avgFrameMs": 17.36,
+      "p99FrameMs": 31.81,
       "testedBackend": "dxvk",
       "testedRes": "540p",
       "steamMode": "real",
@@ -754,11 +754,14 @@
       "fexTso": false,
       "dxvkSdrRt": "1",
       "dxvkR16fRt": true,
-      "fpsCap": 30,
-      "fpsLimitMethod": "early",
-      "dxvkConfig": "d3d11.zeroInitWorkgroupMemory = False; d3d11.samplerAnisotropy = 0",
-      "testedProfile": "official Steam.exe on native winewayland.drv (steam-real-prefix, -silent, ShowSystray=0, game-enter cpu0 SCHED_IDLE/uclamp64 + steamservice/CEF SIGSTOP, 5.3 GiB ZRAM swappiness=60) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / winewayland.drv renderScale=0.5 (960x540 -> 1920x1080 QSEED3 direct scanout, 0.00% KWin) / DXVK 2.7.1 (DUO_DXVK_SDR_RT=1, DUO_DXVK_R16F_RT=1, samplerAnisotropy=0, default MFL=3) / MangoHud implicit Vulkan pacer (fps_limit=30, early) / Turnip profiled+fast_lock=2 + Wave 8/9 ir3 (POSTSCHED=2, IMAD=1, MAX_SAMPLER_PRELOAD=0, FP16_SAM=2, HALF_IO=1, FP16_FS=0) / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections, Mega Mix style)",
-      "notes": "FIRST DENUVO ANTI-TAMPER TITLE LOCKED 30.00 FPS ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced 2/2). Upgraded from 14.08 avg -> 29.82 avg / 21.59-24.06 1% low -> DEAD-LOCKED 30.00 FPS via 5 global CPU/IPC/RAM/GPU pipeline fixes: (1) RealSteam cpu0 SCHED_IDLE/uclamp64 + steamservice/CEF SIGSTOP during gameplay (Steam.exe 210-277% -> 33%, wineserver 56-99% -> 7.5-8.5%, cpu1-3 90% -> 8-9%); (2) MangoHud implicit Vulkan layer pacer (fps_limit_method=early, zero-HUD no_display when --mangohud 0) eliminating dxvk-frame's 28% Core-7 spin (-26% game CPU) and beat oscillations; (3) global Turnip Wave 8/9 ir3 opts (POSTSCHED=2, IMAD=1, MAX_SAMPLER_PRELOAD=0) + hardware-profiled autotune (fast_lock=2, -3.4% GPU); (4) DXVK 0005 DUO_DXVK_R16F_RT=1 halving R32F ESM shadow-blur RT bandwidth (-3.65% GPU, -3.14 ms p95) + default MFL=3; (5) global vm.swappiness=60 stopping ZRAM paging thrash with 3+ GiB RAM free. Zero-override live 3D Far Away (0.00% KWin direct scanout, 0 faults, 0 OOM kills, Visual QA PASS): Balanced (PWM 14% / 5,947 RPM, 64.5 C) 25s Verse 30.02 avg / 30.00 med / 29.88 1% low (33.46 ms p99, 0.15 ms SD, 77.2% GPU) and 35s Full Heavy Chorus 29.98 avg / 30.00 med / 28.07 1% low (35.63 ms p99, 0.48 ms SD, 82.7% GPU); Max Performance (PWM 24% / 8,291 RPM, 63.8 C) 25s Verse 30.01 avg / 30.00 med / 29.95 1% low (33.38 ms p99, 0.14 ms SD, 76.6% GPU) and 35s Full Heavy Chorus 29.97 avg / 30.00 med / 28.00 1% low (35.71 ms p99, 0.39 ms SD, 82.4% GPU)."
+      "dxvkRtScale": 0.5,
+      "dxvkShadowScale": 0.5,
+      "dxvkMaxFrameLatency": 1,
+      "presentMode": "mailbox",
+      "pipewireQuantum": 480,
+      "dxvkConfig": "d3d11.zeroInitWorkgroupMemory = False; d3d11.samplerAnisotropy = 0; d3d11.maxFrameLatency = 1; dxgi.syncInterval = 0",
+      "testedProfile": "official Steam.exe on native winewayland.drv (steam-real-prefix, -silent, ShowSystray=0, game-enter cpu0 SCHED_IDLE/uclamp64 + steamservice/CEF SIGSTOP, 5.3 GiB ZRAM swappiness=60) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / winewayland.drv renderScale=0.5 (960x540 HUD/notes -> 1920x1080 QSEED3 direct scanout, 0.6% KWin) / DXVK 2.7.1 0001-0007 (DUO_DXVK_RT_SCALE=0.5 640x360 3D scene, DUO_DXVK_SHADOW_SCALE=0.5 512x512 shadows, DUO_DXVK_SDR_RT=1, DUO_DXVK_R16F_RT=1, samplerAnisotropy=0, maxFrameLatency=1, syncInterval=0, MAILBOX) / RAII PipeWire QUANT=480 (10.0 ms Q6DSP period, PULSE_LATENCY_MSEC=15, 0 game xruns) / Turnip profiled+fast_lock=2 + Wave 8/9 ir3 (POSTSCHED=2, IMAD=1, MAX_SAMPLER_PRELOAD=0, FP16_SAM=2, HALF_IO=1, FP16_FS=0) / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections, Mega Mix style)",
+      "notes": "FIRST DENUVO ANTI-TAMPER TITLE AT 60 FPS ULTRA-LOW-LATENCY ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced 2/2). Per-pass GPU profiling revealed DivaMegaMix.exe clamps its 7 main 3D/post passes (21.73 ms, 75% of GPU frame) to a hardcoded 1280x720 floor plus 1024x1024 shadows (4.88 ms), scaling only the final UI/notes passes to 960x540. Opt-in global DXVK 0007 offscreen RT & shadow-map scaling (DUO_DXVK_RT_SCALE=0.5 -> 640x360 3D scene, DUO_DXVK_SHADOW_SCALE=0.5 -> 512x512 shadows, keeping UI/rhythm notes crisp at 960x540 QSEED3) slashed GPU frame time -56.9% (28.98 -> 12.48 ms) while eliminating 30-cap queue lag via MFL=1 + MAILBOX + syncInterval=0 + RAII PipeWire QUANT=480 (10.0 ms exact Q6DSP period, -53% audio quantum, ~85 ms lower input-to-photon + ~25-34 ms lower audio latency). Zero-override live 3D Far Away (0.6% KWin XB24 540x960 direct scanout, 0 game audio xruns, bright cyan eyes Visual QA PASS, 0 faults, DMESG_CLEAN): Balanced (56.6% GPU, 67.7 C CPU, PWM 45 / 6,744 RPM) Full 60s 57.60 avg / 60.58 med (Verse 57.88/61.26, Heavy Chorus 57.39 avg / 60.00 med / 31.44 1% low, 16.67 ms p50, 31.81 ms p99, 3.55 ms SD); Max Performance (54.0% GPU, 67.4 C CPU, PWM 72 / 9,032 RPM) Full 60s 58.01 avg / 60.19 med (Verse 57.17/59.97, Heavy Chorus 58.66 avg / 60.21 med / 34.03 1% low, 16.61 ms p50, 29.39 ms p99, 3.10 ms SD)."
     }
   ]
 }

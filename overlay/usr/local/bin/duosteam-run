@@ -48,6 +48,16 @@ LEDGER_DXVK_SDR_RT=""
 DXVK_R16F_RT_EXPLICIT="0"
 if [ -n "${DUO_DXVK_R16F_RT:-}" ]; then DXVK_R16F_RT_EXPLICIT="1"; fi
 LEDGER_DXVK_R16F_RT=""
+DXVK_RT_SCALE_EXPLICIT="0"
+if [ -n "${DUO_DXVK_RT_SCALE:-}" ]; then DXVK_RT_SCALE_EXPLICIT="1"; fi
+LEDGER_DXVK_RT_SCALE=""
+DXVK_SHADOW_SCALE_EXPLICIT="0"
+if [ -n "${DUO_DXVK_SHADOW_SCALE:-}" ]; then DXVK_SHADOW_SCALE_EXPLICIT="1"; fi
+LEDGER_DXVK_SHADOW_SCALE=""
+PW_QUANTUM_EXPLICIT="0"
+if [ -n "${PIPEWIRE_LATENCY:-}" ] || [ -n "${DUOSTEAM_PW_QUANTUM:-}" ]; then PW_QUANTUM_EXPLICIT="1"; fi
+LEDGER_PW_QUANTUM=""
+PW_QUANTUM_FORCED="0"
 DXVK_DISABLE_MSAA=""
 LEDGER_DXVK_DISABLE_MSAA=""
 DXVK_FRAMERATE_EXPLICIT="0"
@@ -308,6 +318,15 @@ prescan_custom_override() {
         DUO_DXVK_R16F_RT)
             DXVK_R16F_RT_EXPLICIT="1"
             ;;
+        DUO_DXVK_RT_SCALE)
+            DXVK_RT_SCALE_EXPLICIT="1"
+            ;;
+        DUO_DXVK_SHADOW_SCALE)
+            DXVK_SHADOW_SCALE_EXPLICIT="1"
+            ;;
+        PIPEWIRE_LATENCY|DUOSTEAM_PW_QUANTUM)
+            PW_QUANTUM_EXPLICIT="1"
+            ;;
         DUO_TU_AUTOTUNE_FAST_LOCK)
             TU_AUTOTUNE_FAST_LOCK_EXPLICIT="1"
             ;;
@@ -477,6 +496,21 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_DXVK_R16F_RT="${lline#DR16F=}"
                 fi
                 ;;
+            DRTSC=*)
+                if [ "$DXVK_RT_SCALE_EXPLICIT" = "0" ] && [ -n "${lline#DRTSC=}" ]; then
+                    LEDGER_DXVK_RT_SCALE="${lline#DRTSC=}"
+                fi
+                ;;
+            DSHSC=*)
+                if [ "$DXVK_SHADOW_SCALE_EXPLICIT" = "0" ] && [ -n "${lline#DSHSC=}" ]; then
+                    LEDGER_DXVK_SHADOW_SCALE="${lline#DSHSC=}"
+                fi
+                ;;
+            PWQ=*)
+                if [ "$PW_QUANTUM_EXPLICIT" = "0" ] && [ -n "${lline#PWQ=}" ]; then
+                    LEDGER_PW_QUANTUM="${lline#PWQ=}"
+                fi
+                ;;
             DNOMSAA=*)
                 if [ -n "${lline#DNOMSAA=}" ]; then
                     LEDGER_DXVK_DISABLE_MSAA="${lline#DNOMSAA=}"
@@ -598,6 +632,16 @@ try:
                     print("DSDR=" + sdr)
             if "dxvkR16fRt" in g and isinstance(g["dxvkR16fRt"], bool):
                 print("DR16F=" + ("1" if g["dxvkR16fRt"] else "0"))
+            if "dxvkRtScale" in g and g["dxvkRtScale"] is not None:
+                rts = str(g["dxvkRtScale"]).strip()
+                if rts:
+                    print("DRTSC=" + rts)
+            if "dxvkShadowScale" in g and g["dxvkShadowScale"] is not None:
+                shs = str(g["dxvkShadowScale"]).strip()
+                if shs:
+                    print("DSHSC=" + shs)
+            if "pipewireQuantum" in g and isinstance(g["pipewireQuantum"], int) and 128 <= g["pipewireQuantum"] <= 2048:
+                print("PWQ=" + str(g["pipewireQuantum"]))
             if "dxvkDisableMsaa" in g and isinstance(g["dxvkDisableMsaa"], bool):
                 print("DNOMSAA=" + ("1" if g["dxvkDisableMsaa"] else "0"))
             if "dxvkFrameRate" in g and isinstance(g["dxvkFrameRate"], int) and g["dxvkFrameRate"] > 0:
@@ -2688,9 +2732,16 @@ else
         # Stage 1 Layer 2B winner: bounds glibc heap arenas (-20 MiB RSS, -59% page faults, -3 s boot).
         RENV["MALLOC_ARENA_MAX"]="${MALLOC_ARENA_MAX:-2}"
         # SM6125 Frontier Hunt F4-S2B winner: 21.3 ms PipeWire quantum cuts audio wakeups 4x
-        # (+1.93 med / +4.66 1% low / -2.00 ms p99 on FF6 with 0 xruns; overridable via --env).
-        RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-1024/48000}"
-        RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
+        # (+1.93 med / +4.66 1% low / -2.00 ms p99 on FF6 with 0 xruns; overridable via --env
+        # or per-game ledger pipewireQuantum, e.g. 480 = 10.0 ms Q6DSP period for rhythm games).
+        EFF_PW_QUANTUM="${DUOSTEAM_PW_QUANTUM:-$LEDGER_PW_QUANTUM}"
+        if [ -n "$EFF_PW_QUANTUM" ] && [[ "$EFF_PW_QUANTUM" =~ ^[0-9]+$ ]]; then
+            RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-${EFF_PW_QUANTUM}/48000}"
+            RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-$(( (EFF_PW_QUANTUM * 1000) / 48000 + 5 ))}"
+        else
+            RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-1024/48000}"
+            RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
+        fi
     fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
     # Phase A/C + Wave 8 verified Mesa 26.3.2-w8 Turnip winners (env-overridable via --env or ledger opt-out):
@@ -2856,6 +2907,16 @@ PY
             RENV["DUO_DXVK_R16F_RT"]="$DUO_DXVK_R16F_RT"
         elif [ -n "$LEDGER_DXVK_R16F_RT" ]; then
             RENV["DUO_DXVK_R16F_RT"]="$LEDGER_DXVK_R16F_RT"
+        fi
+        if [ "$DXVK_RT_SCALE_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_RT_SCALE:-}" ]; then
+            RENV["DUO_DXVK_RT_SCALE"]="$DUO_DXVK_RT_SCALE"
+        elif [ -n "$LEDGER_DXVK_RT_SCALE" ]; then
+            RENV["DUO_DXVK_RT_SCALE"]="$LEDGER_DXVK_RT_SCALE"
+        fi
+        if [ "$DXVK_SHADOW_SCALE_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_SHADOW_SCALE:-}" ]; then
+            RENV["DUO_DXVK_SHADOW_SCALE"]="$DUO_DXVK_SHADOW_SCALE"
+        elif [ -n "$LEDGER_DXVK_SHADOW_SCALE" ]; then
+            RENV["DUO_DXVK_SHADOW_SCALE"]="$LEDGER_DXVK_SHADOW_SCALE"
         fi
     fi
     RENV["FEX_SILENTLOG"]="${FEX_SILENTLOG:-1}"
@@ -4125,6 +4186,11 @@ PY
         fi
     fi
 
+    if [ "$PW_QUANTUM_FORCED" -eq 1 ]; then
+        PW_QUANTUM_FORCED=0
+        pw-metadata -n settings 0 clock.force-quantum 0 >/dev/null 2>&1 || true
+    fi
+
     if [ "$BOOSTED" -eq 1 ]; then
         BOOSTED=0
         if [ "$(id -u)" -eq 0 ]; then
@@ -4500,6 +4566,15 @@ fi
 if [ -x /usr/local/bin/duo-nightlight-inhibit ] && [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "$NL_DBUS_ADDR" ]; then
     DBUS_SESSION_BUS_ADDRESS="$NL_DBUS_ADDR" /usr/local/bin/duo-nightlight-inhibit >/dev/null 2>&1 &
     NL_INHIBIT_PID=$!
+fi
+
+# Scoped RAII low-latency PipeWire quantum override (e.g. 480 = 10.0 ms Q6DSP hardware period
+# for rhythm/competitive games; restored to 0 = dynamic default 1024 in cleanup() trap!).
+EFF_PW_QUANTUM="${DUOSTEAM_PW_QUANTUM:-$LEDGER_PW_QUANTUM}"
+if [ -n "$EFF_PW_QUANTUM" ] && [[ "$EFF_PW_QUANTUM" =~ ^[0-9]+$ ]] && command -v pw-metadata >/dev/null 2>&1; then
+    if pw-metadata -n settings 0 clock.force-quantum "$EFF_PW_QUANTUM" >/dev/null 2>&1; then
+        PW_QUANTUM_FORCED=1
+    fi
 fi
 
 # Promote non-NTSync steam-real-prefix wineserver onto BIG A73 4-7, prune idle CrRendererMain,

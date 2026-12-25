@@ -197,7 +197,7 @@ expected = {
     "vm.min_free_kbytes": "65536",
     "vm.watermark_boost_factor": "0",
     "vm.watermark_scale_factor": "125",
-    "vm.swappiness": "150",
+    "vm.swappiness": "60",
     "vm.page-cluster": "0",
 }
 errs = []
